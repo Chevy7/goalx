@@ -237,9 +237,10 @@ def run_smoke(feature_names: tuple[str, ...], head_days: int = 120) -> dict[str,
     }
     if not folds or not any(f["train"] for f in folds):
         raise RuntimeError("无有效折（训练面为空）——扩大 head_days")
-    # τ 选择规则机械执行（仅开发窗内数据；读数不外发）
+    # τ 选择规则机械执行（仅开发窗内数据；读数不外发）——逐场 mean log-loss
+    # （跨折按场合并，非折均值平均：折宽不均时不偏置，prereg §1.3 字面口径）
     for tau in TAU_GRID:
-        losses: list[float] = []
+        row_losses: list[float] = []
         for fold in folds:
             train, evals = fold["train"], fold["eval"]
             if not train or not evals:
@@ -249,9 +250,13 @@ def run_smoke(feature_names: tuple[str, ...], head_days: int = 120) -> dict[str,
             if not ok:
                 raise RuntimeError(f"τ={tau} MAP 未收敛（折 {fold['cut_ms']}）")
             q_ev, z_ev, y_ev = _design(evals, std, feature_names)
-            losses.append(logloss(q_ev, z_ev, y_ev, theta))
-        if losses:
-            report["per_tau_mean_logloss"][tau] = float(np.mean(losses))  # type: ignore[index]
+            p = _probs(q_ev, z_ev, theta)
+            row_losses.extend(
+                -float(np.log(max(p[i, y_ev[i]], 1e-12)))
+                for i in range(len(y_ev))
+            )
+        if row_losses:
+            report["per_tau_mean_logloss"][tau] = float(np.mean(row_losses))  # type: ignore[index]
     if not report["per_tau_mean_logloss"]:  # type: ignore[index]
         raise RuntimeError("冒烟无 eval 段——扩大 head_days")
     report["chosen_tau"] = min(  # type: ignore[index]
