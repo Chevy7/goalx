@@ -10,12 +10,14 @@ import type {
 	FixtureEvidence,
 	FixtureResearch,
 	GoalsFixture,
+	PoolMatch,
 	PoolPeriod,
 	PoolPeriodDetail,
 	Slip,
 	TodayFixture,
 	ValidationProgress,
 } from "../api/goalx";
+import { COLD_SHARE_MAX, POOL_RETURN_RATE } from "../components/pool-slots";
 import { beijingBusinessDate } from "../lib/ui";
 import { summarizeBets } from "./bets-summary";
 
@@ -1142,7 +1144,7 @@ type PoolSelectionArgs = {
 };
 
 const poolSelection = ({ code, label, prob, probSource, share }: PoolSelectionArgs) => {
-	const odds = Number((0.65 / share).toFixed(2));
+	const odds = Number((POOL_RETURN_RATE / share).toFixed(2));
 	return {
 		code,
 		label,
@@ -1156,8 +1158,9 @@ const poolSelection = ({ code, label, prob, probSource, share }: PoolSelectionAr
 };
 
 const poolMatchFixture = (seq: number, home: string, away: string, league: string) => {
-	// 份额形态：主热偏置 + 平局低注；场 2/5 为"低份额冷门正 EV"样本
-	// （客胜 EV>0 且推荐位=主胜 → 搏冷标记落在客胜，票 pool-v2/01 判定）
+	// 份额形态：主热偏置 + 平局低注；场 2/5 为冷门样本（客胜份额 18%<25% 且
+	// p/s = 0.34/0.18 ≈ 1.89 压过基础向主胜 0.48/0.34 ≈ 1.41 → 搏冷标记落客胜，
+	// 票 12 因子化判定——与后端 cold_candidates 同口径）
 	const [shareH, shareD, shareA] = seq === 2 || seq === 5 ? [0.34, 0.24, 0.18] : [0.5, 0.28, 0.42];
 	const [probH, probD, probA] = seq === 2 || seq === 5 ? [0.48, 0.22, 0.34] : [0.45, 0.27, 0.33];
 	const source = seq % 3 === 2 ? "model" : "euro_devig";
@@ -1356,6 +1359,71 @@ const poolSyncStatusFixture = {
 	period_count: 2,
 };
 
+/**
+ * 冷门口径文案（票 12）：逐字镜像后端 betting/pool_strategy.py 的
+ * COLD_CALIBER_TEXT——该模块是单源，改口径须两侧同步。
+ */
+const COLD_CALIBER_TEXT =
+	"变体 = 基础票按「单处替换的整票 EV 增益」降序贪心替换 1..N 处" +
+	"（冷选项 = 份额 <25% 且替换后整票 EV 增益为正——单腿弱负 EV 可凭" +
+	"连乘转正，与整票 EV 列同口径；份额可为 JC 隐含投影 P0，" +
+	"冷判定随之带投影不确定性）；" +
+	"命中概率 = 各场概率连乘；估计派彩赔率 = 返奖率 65% ÷ 各场份额连乘" +
+	"（单次抽水近似，未建模 price impact 与分彩风险）；EV = 概率 × 赔率 − 1。";
+
+/** 冷替换候选（票 12）：与后端 cold_candidates 同形状的最小面。 */
+type ColdCandidate = { gain: number; seq: number; from: string; to: string };
+
+/**
+ * 后端 betting/pool_strategy.py cold_candidates 的镜像（票 12：web 不能
+ * import python——该模块是单源，改口径须两侧同步）。冷选项 = 份额
+ * <COLD_SHARE_MAX 且 r = p/s 压过基础向（该场基础票选项）——增益>0 ⟺
+ * r_to > r_from；gain = POOL_RETURN_RATE × ∏p/∏s × (r_to/r_from − 1)
+ * （对基础票单处替换后的整票 EV 增益）。任一基础腿缺概率/份额 →
+ * 整票增益不可证 → 无候选（诚实降级，不退回单腿口径排序）。排序镜像
+ * Python 元组降序（gain → seq → from → to）：同增益时大场号在前。
+ */
+function poolColdCandidates(matches: PoolMatch[], basePicks: Record<string, string>): ColdCandidate[] {
+	const selOf = (seq: number, code: string) =>
+		matches.find((m) => m.match_seq === seq)?.selections.find((s) => s.code === code);
+	let probProd = 1;
+	let shareProd = 1;
+	for (const [seqStr, code] of Object.entries(basePicks)) {
+		const sel = selOf(Number(seqStr), code);
+		const prob = sel?.prob ?? null;
+		const share = sel?.share ?? null;
+		if (prob === null || share === null || share <= 0) return [];
+		probProd *= prob;
+		shareProd *= share;
+	}
+	const candidates: ColdCandidate[] = [];
+	for (const [seqStr, fromCode] of Object.entries(basePicks)) {
+		const seq = Number(seqStr);
+		const fromSel = selOf(seq, fromCode);
+		const fromProb = fromSel?.prob ?? null;
+		const fromShare = fromSel?.share ?? null;
+		if (fromProb === null || fromShare === null || fromShare <= 0) continue;
+		const fromRatio = fromProb / fromShare;
+		for (const sel of matches.find((m) => m.match_seq === seq)?.selections ?? []) {
+			const share = sel.share ?? null;
+			const prob = sel.prob ?? null;
+			if (sel.code === fromCode || share === null || share <= 0) continue;
+			if (share >= COLD_SHARE_MAX || prob === null) continue;
+			const ratioGain = prob / share - fromRatio;
+			if (ratioGain <= 0) continue;
+			candidates.push({
+				gain: Number((POOL_RETURN_RATE * (probProd / shareProd) * (ratioGain / fromRatio)).toFixed(6)),
+				seq,
+				from: fromCode,
+				to: sel.code,
+			});
+		}
+	}
+	return candidates.sort(
+		(a, b) => b.gain - a.gain || b.seq - a.seq || b.from.localeCompare(a.from) || b.to.localeCompare(b.to),
+	);
+}
+
 handlers.push(
 	http.get("*/api/v1/pool/periods", ({ request }) =>
 		HttpResponse.json(
@@ -1376,36 +1444,26 @@ handlers.push(
 	}),
 	http.get("*/api/v1/pool-sync/status", () => HttpResponse.json(poolSyncStatusFixture)),
 	http.post("*/api/v1/pool/cold-variants", async ({ request }) => {
-		const body = (await request.json()) as { coldness?: number };
+		const body = (await request.json()) as { coldness?: number; base_picks?: Record<string, string> };
 		const coldness = body.coldness ?? 2;
-		// 与后端同口径的最小贪心（mock 只服务前端测试：fixture 场 2/5 为冷门样本）
-		const basePicks: Record<string, string> = {};
-		for (const match of poolPeriodDetailFixture.matches) {
-			const best = match.selections.reduce((acc, sel) => ((sel.prob ?? 0) > (acc.prob ?? 0) ? sel : acc));
-			basePicks[String(match.match_seq)] = best.code;
+		// 与后端 cold_variants 镜像（票 12）：基础票缺省 = 各场最高概率
+		// （default_base_picks），请求带 base_picks 时以其为准（同 api/pool.py
+		// 端点）；贪心 = 候选按整票 EV 增益降序、各场至多一处替换，
+		// 输出冷度 1..N 变体（mock 只服务前端测试：fixture 场 2/5 为冷门样本）。
+		const matches = poolPeriodDetailFixture.matches;
+		let basePicks: Record<string, string> = {};
+		if (body.base_picks) {
+			basePicks = body.base_picks;
+		} else {
+			for (const match of matches) {
+				const best = match.selections.reduce((acc, sel) => ((sel.prob ?? 0) > (acc.prob ?? 0) ? sel : acc));
+				basePicks[String(match.match_seq)] = best.code;
+			}
 		}
 		const baseSel = (seq: number, code: string) =>
-			poolPeriodDetailFixture.matches.find((m) => m.match_seq === seq)?.selections.find((s) => s.code === code);
-		const candidates = poolPeriodDetailFixture.matches.flatMap((match) => {
-			const from = basePicks[String(match.match_seq)] ?? "h";
-			const fromEv = baseSel(match.match_seq, from)?.ev ?? -9;
-			return match.selections
-				.filter(
-					(sel) =>
-						sel.share !== null &&
-						sel.share < 0.25 &&
-						sel.code !== from &&
-						sel.ev !== null &&
-						sel.ev > 0 &&
-						sel.ev > fromEv,
-				)
-				.map((sel) => ({ gain: (sel.ev ?? 0) - fromEv, seq: match.match_seq, from, to: sel.code }));
-		});
-		candidates.sort((a, b) => b.gain - a.gain);
-		const ticket = (
-			picks: Record<string, string>,
-			swaps: Array<{ seq: number; from: string; to: string; gain: number }>,
-		) => {
+			matches.find((m) => m.match_seq === seq)?.selections.find((s) => s.code === code);
+		const candidates = poolColdCandidates(matches, basePicks);
+		const ticket = (picks: Record<string, string>, swaps: ColdCandidate[]) => {
 			let prob = 1;
 			let shareProd = 1;
 			for (const [seqStr, code] of Object.entries(picks)) {
@@ -1413,7 +1471,7 @@ handlers.push(
 				prob *= sel?.prob ?? 0;
 				shareProd *= sel?.share ?? 1;
 			}
-			const odds = 0.65 / shareProd;
+			const odds = POOL_RETURN_RATE / shareProd;
 			return {
 				picks,
 				swaps: swaps.map((s) => ({
@@ -1428,8 +1486,11 @@ handlers.push(
 			};
 		};
 		const variants = [];
-		for (let k = 1; k <= coldness && k <= candidates.length; k += 1) {
-			const taken = candidates.slice(0, k);
+		const taken: ColdCandidate[] = [];
+		for (const candidate of candidates) {
+			if (taken.length >= coldness) break;
+			if (taken.some((swap) => swap.seq === candidate.seq)) continue;
+			taken.push(candidate);
 			const picks = { ...basePicks };
 			for (const swap of taken) picks[String(swap.seq)] = swap.to;
 			variants.push(ticket(picks, taken));
@@ -1438,7 +1499,7 @@ handlers.push(
 			period_no: "26999",
 			base: ticket(basePicks, []),
 			variants,
-			caliber: "变体 = 基础票按「冷选项 EV − 基础向 EV」降序贪心替换 1..N 处。",
+			caliber: COLD_CALIBER_TEXT,
 		});
 	}),
 	http.post("*/api/v1/pool-sync/run", () => HttpResponse.json(poolSyncStatusFixture)),
@@ -1463,17 +1524,14 @@ handlers.push(
 				prob *= selOf(seq, code)?.prob ?? 0;
 				shareProd *= selOf(seq, code)?.share ?? 1;
 			}
-			return { prob, odds: 0.65 / shareProd };
+			return { prob, odds: POOL_RETURN_RATE / shareProd };
 		};
-		const ticketOf = (
-			picks: Record<string, string>,
-			swaps: Array<{ seq: string; from: string; to: string; gain: number }>,
-		) => {
+		const ticketOf = (picks: Record<string, string>, swaps: ColdCandidate[]) => {
 			const { prob, odds } = estimate(picks);
 			return {
 				picks,
 				swaps: swaps.map((s) => ({
-					match_seq: Number(s.seq),
+					match_seq: s.seq,
 					from_code: s.from,
 					to_code: s.to,
 					ev_gain: Number(s.gain.toFixed(4)),
@@ -1501,13 +1559,15 @@ handlers.push(
 			.slice(0, 9);
 		const picks: Record<string, string> = {};
 		for (const seq of top9) picks[seq] = basePicks[seq] ?? "h";
-		// 搏档：场 2（fixture 冷门样本）若入选则替换到客胜
-		const swaps: Array<{ seq: string; from: string; to: string; gain: number }> = [];
-		if (risk === "bold" && "2" in picks && picks["2"] === "h") {
-			picks["2"] = "a";
-			const fromEv = selOf("2", "h")?.ev ?? 0;
-			const toEv = selOf("2", "a")?.ev ?? 0;
-			swaps.push({ seq: "2", from: "h", to: "a", gain: toEv - fromEv });
+		// 冷替换镜像后端 target_plan（票 12）：候选按整票 EV 增益降序，限入选场
+		// （top9），中档至多 1 处、搏档至多 3 处——增益符号与生成器同因子化口径。
+		const maxSwaps = risk === "bold" ? 3 : 1;
+		const swaps: ColdCandidate[] = [];
+		for (const candidate of poolColdCandidates(poolPeriodDetailFixture.matches, basePicks)) {
+			if (swaps.length >= maxSwaps) break;
+			if (!(String(candidate.seq) in picks)) continue;
+			picks[String(candidate.seq)] = candidate.to;
+			swaps.push(candidate);
 		}
 		const t = ticketOf(picks, swaps);
 		return HttpResponse.json({
@@ -1517,7 +1577,9 @@ handlers.push(
 			est_payout_per_unit: Number((t.est_odds * 2).toFixed(2)),
 			suggested_units: Math.ceil(target / (t.est_odds * 2)),
 			target_reached: t.est_odds * 2 >= target,
-			note: `${risk === "bold" ? "搏" : "中"}档：任9 贪心选场${swaps.length ? " + 1 处冷替换抬派彩" : ""}。`,
+			note: `${risk === "bold" ? "搏" : "中"}档：任9 贪心选场${
+				swaps.length ? ` + ${swaps.length} 处冷替换抬派彩` : "（无整票增益冷门可换）"
+			}。`,
 			caliber: "估计派彩随最终池变，不承诺目标达成。",
 		});
 	}),
