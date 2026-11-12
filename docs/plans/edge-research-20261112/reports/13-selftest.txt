@@ -1,0 +1,7 @@
+=== 票 13 路线 A 跑数 · stage=selftest · 2026-11-13T07:53:08+08:00 ===
+数据面：corpus=/Users/chevy/goalx-data/duckdb/corpus.duckdb face=/tmp/goalx-ro-snapshot.db bronze=/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz
+embargo=窗界两侧 14 日（中点约定，头注 §2）；refit 网格=DEV_START 锚 28 日连续推进（头注 §4）
+selftest：英伦合并 拟合面 n=6564（搜索 4514）——只跑开发窗 τ CV，不产读数
+  τ CV[②]：{0.05: 0.995504, 0.1: 0.995679, 0.2: 0.996009} → τ*=0.05
+  τ CV[③a]：{0.05: 0.995667, 0.1: 0.996368, 0.2: 0.997698} → τ*=0.05
+selftest ok：装配+τ CV 机械运转；验证/确认窗未触碰
