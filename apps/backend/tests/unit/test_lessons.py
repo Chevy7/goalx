@@ -374,12 +374,12 @@ def _section3_entries(ledger_text: str) -> dict[int, str]:
 
 
 class TestSeedIntegrity:
-    """seed 29 条迁移完整性：读真实受控文档，即迁移验收面（人裁=29 条全迁）。"""
+    """教训库完整性：seed 29 条迁移（人裁=29 条全迁）+ L-30（票 07 重开纪律追加）。"""
 
-    def test_29_entries_ids_unique_status_review_policy(self) -> None:
+    def test_30_entries_ids_unique_status_review_policy(self) -> None:
         loaded = lesson_mod.load_lessons()
         assert [lesson.id for lesson in loaded] == [
-            f"L-{num:02d}" for num in range(1, 30)
+            f"L-{num:02d}" for num in range(1, 31)
         ]
         for lesson in loaded:
             assert lesson.status == "active", lesson.id
@@ -397,8 +397,13 @@ class TestSeedIntegrity:
                 assert lesson.review_due == lesson.created.replace(
                     year=lesson.created.year + years
                 ), lesson.id
-            # seed 定稿日（§3 建 2026-11-09；#21-#29 为 2026-11-10 审计/B 批回写）
-            assert lesson.created in {date(2026, 11, 9), date(2026, 11, 10)}
+            # seed 定稿日（§3 建 2026-11-09；#21-#29 为 2026-11-10 审计/B 批回写；
+            # L-30 为 2026-11-12 票 07 重开纪律）
+            assert lesson.created in {
+                date(2026, 11, 9),
+                date(2026, 11, 10),
+                date(2026, 11, 12),
+            }
 
     def test_evidence_refs_resolve_against_real_ledger(self) -> None:
         root = lesson_mod.repo_root()
@@ -416,6 +421,6 @@ class TestSeedIntegrity:
             encoding="utf-8"
         )
         entries = _section3_entries(ledger_text)
-        assert set(entries) == set(range(1, 30))  # 账本 §3 实况=29 条
+        assert set(entries) == set(range(1, 31))  # 账本 §3 实况=30 条（#30 票 07 立）
         for num, text in entries.items():
             assert f"已迁移→docs/plans/lessons/L-{num:02d}.md" in text, num
