@@ -13,6 +13,11 @@
 #    fair 锚=sporttery had 收盘（bronze jc 档，sid 直连优先/名字匹配兜底）
 #    + corpus match_features 收盘（mf 档，avgc 优先 psc 回落）——**票 30
 #    重建机器直用**（匹配器 sid 子样本验证吻合率 1.000，报告带验证行）。
+#    收盘锚 PIT 已验证（三轴 review 2026-11-13）：sid 直连子样本
+#    n=10,217，末笔 updateDate/updateTime 无一晚于开球日（日粒度
+#    0 违例，最晚样本落开球日 23:18 北京钟）。库内 kickoff_utc 为
+#    日粒度（16:00Z≡北京日界，占 10,823/10,835）——小时级时刻验证
+#    数据面不可得（如需更细须引入真实开球时刻源）。
 #    share=人群模型份额（份额代理）：库内实测份额仅 4 期（源B死后）、
 #    P0 投影仅 242 fixtures PIT——全量份额只能按人群设定代理，
 #    **份额代理 ≠ 公众真实购票份额**，边界全程标注。
@@ -40,15 +45,19 @@ import datetime as dt
 import gzip
 import json
 import math
+import os
 import sqlite3
 import sys
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import duckdb
 import numpy as np
 
-BRONZE = "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz"
-DUCK = "/Users/chevy/goalx-data/duckdb/corpus.duckdb"
+# 数据面路径与兄弟脚本 build_face.py 同惯例：Path.home() 定位、GOALX_CORPUS
+# 可覆写（跑数环境无 /Users/chevy 假设）。
+BRONZE = str(Path.home() / "goalx-data" / "bronze" / "jc" / "sp_history.ndjson.gz")
+DUCK = os.environ.get("GOALX_CORPUS", str(Path.home() / "goalx-data" / "duckdb" / "corpus.duckdb"))
 DB = sys.argv[1] if len(sys.argv) > 1 else "/tmp/goalx-ro-snapshot.db"
 
 # —— 票 30 冻结常量（直用）——

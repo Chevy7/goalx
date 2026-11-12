@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-11-13T00:06:30+08:00",
+  "built_at": "2026-11-13T01:18:53+08:00",
   "universe": {
     "rows": 12324,
     "by_league": {
@@ -9,7 +9,7 @@
     }
   },
   "npxg_pairing": {
-    "understat_rows_english": 22020,
+    "understat_rows_english": 4648,
     "paired_sids": 3289,
     "epl_fixture_rows": 4090,
     "pair_rate_vs_epl": 0.8042

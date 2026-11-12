@@ -163,7 +163,9 @@ def load_fixtures(corpus: Path) -> list[FixtureLite]:
 
 
 def load_understat(face: sqlite3.Connection) -> list[UnderstatRow]:
-    """运行面快照 understat_matches → ① 配对侧（npxG 双侧齐备行）。"""
+    """运行面快照 understat_matches → ① 配对侧（npxG 双侧齐备行；限英伦
+    联赛域=universe——映射面其余联赛与英伦 fixture 联赛键恒不配，过滤使
+    覆盖账键 understat_rows_english 名实一致，review 2026-11-13）。"""
     rows = face.execute(
         """
         SELECT league, datetime_utc, goals_home, goals_away, npxg_home, npxg_away
@@ -176,7 +178,7 @@ def load_understat(face: sqlite3.Connection) -> list[UnderstatRow]:
     out = []
     for league, dt, gh, ga, nh, na in rows:
         league_cn = UNDERSTAT_LEAGUE_MAP.get(str(league))
-        if league_cn is None:
+        if league_cn is None or league_cn not in ENGLISH_LEAGUES:
             continue
         out.append(
             UnderstatRow(
@@ -211,6 +213,10 @@ def load_jc_bronze(bronze: Path) -> list[JcAnchor]:
             for r in raw
         ]
     latest: dict[str, dict[str, Any]] = {}
+    # append 序已验证（三轴 review 2026-11-13）：bronze 全量 69,820 sid /
+    # 73,914 行——逐 sid 文件序逐记录末笔时刻单调不降、单记录 hadList
+    # 内部时间序、末记录末笔=全史最大末笔，三项各 0 违例 → 后行胜出
+    # = 最新快照成立（违例才需改按时间戳取末笔）。
     with gzip.open(bronze, "rt") as fh:
         for line in fh:
             rec = json.loads(line)
