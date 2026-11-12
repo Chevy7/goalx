@@ -1369,10 +1369,17 @@ const COLD_CALIBER_TEXT =
 	"连乘转正，与整票 EV 列同口径；份额可为 JC 隐含投影 P0，" +
 	"冷判定随之带投影不确定性）；" +
 	"命中概率 = 各场概率连乘；估计派彩赔率 = 返奖率 65% ÷ 各场份额连乘" +
-	"（单次抽水近似，未建模 price impact 与分彩风险）；EV = 概率 × 赔率 − 1。";
+	"（单次抽水近似，未建模分彩与 price impact）；EV = 概率 × 赔率 − 1。";
 
 /** 冷替换候选（票 12）：与后端 cold_candidates 同形状的最小面。 */
 type ColdCandidate = { gain: number; seq: number; from: string; to: string };
+
+/** 按 match_seq 定位场次视图（mock 内三处同形导航的单源）。 */
+const matchOf = (matches: PoolMatch[], seq: number) => matches.find((m) => m.match_seq === seq);
+
+/** 按 seq+code 定位选项视图（后端 by_seq[seq] → code 扫描的镜像导航）。 */
+const selOf = (matches: PoolMatch[], seq: number, code: string) =>
+	matchOf(matches, seq)?.selections.find((s) => s.code === code);
 
 /**
  * 后端 betting/pool_strategy.py cold_candidates 的镜像（票 12：web 不能
@@ -1384,12 +1391,10 @@ type ColdCandidate = { gain: number; seq: number; from: string; to: string };
  * Python 元组降序（gain → seq → from → to）：同增益时大场号在前。
  */
 function poolColdCandidates(matches: PoolMatch[], basePicks: Record<string, string>): ColdCandidate[] {
-	const selOf = (seq: number, code: string) =>
-		matches.find((m) => m.match_seq === seq)?.selections.find((s) => s.code === code);
 	let probProd = 1;
 	let shareProd = 1;
 	for (const [seqStr, code] of Object.entries(basePicks)) {
-		const sel = selOf(Number(seqStr), code);
+		const sel = selOf(matches, Number(seqStr), code);
 		const prob = sel?.prob ?? null;
 		const share = sel?.share ?? null;
 		if (prob === null || share === null || share <= 0) return [];
@@ -1399,12 +1404,12 @@ function poolColdCandidates(matches: PoolMatch[], basePicks: Record<string, stri
 	const candidates: ColdCandidate[] = [];
 	for (const [seqStr, fromCode] of Object.entries(basePicks)) {
 		const seq = Number(seqStr);
-		const fromSel = selOf(seq, fromCode);
+		const fromSel = selOf(matches, seq, fromCode);
 		const fromProb = fromSel?.prob ?? null;
 		const fromShare = fromSel?.share ?? null;
 		if (fromProb === null || fromShare === null || fromShare <= 0) continue;
 		const fromRatio = fromProb / fromShare;
-		for (const sel of matches.find((m) => m.match_seq === seq)?.selections ?? []) {
+		for (const sel of matchOf(matches, seq)?.selections ?? []) {
 			const share = sel.share ?? null;
 			const prob = sel.prob ?? null;
 			if (sel.code === fromCode || share === null || share <= 0) continue;
@@ -1420,7 +1425,7 @@ function poolColdCandidates(matches: PoolMatch[], basePicks: Record<string, stri
 		}
 	}
 	return candidates.sort(
-		(a, b) => b.gain - a.gain || b.seq - a.seq || b.from.localeCompare(a.from) || b.to.localeCompare(b.to),
+		(a, b) => b.gain - a.gain || b.seq - a.seq || b.from.localeCompare(a.from) || b.to.localeCompare(a.to),
 	);
 }
 
@@ -1460,8 +1465,7 @@ handlers.push(
 				basePicks[String(match.match_seq)] = best.code;
 			}
 		}
-		const baseSel = (seq: number, code: string) =>
-			matches.find((m) => m.match_seq === seq)?.selections.find((s) => s.code === code);
+		const baseSel = (seq: number, code: string) => selOf(matches, seq, code);
 		const candidates = poolColdCandidates(matches, basePicks);
 		const ticket = (picks: Record<string, string>, swaps: ColdCandidate[]) => {
 			let prob = 1;
