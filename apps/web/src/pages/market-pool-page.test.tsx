@@ -64,7 +64,7 @@ test("real periods render 14 matches with probability/share/odds/ev chain", asyn
 	expect(slots.querySelectorAll('[data-testid^="pool-slot-empty-"]')).toHaveLength(0);
 	expect(screen.queryByTestId("pool-skeleton-banner")).toBeNull();
 
-	// 场 1 三向链路：概率 + 份额 + 估计赔率@ + EV；推荐标记（无冷门正 EV → 无搏冷）
+	// 场 1 三向链路：概率 + 份额 + 估计赔率@ + EV；推荐标记（无整票增益冷门 → 无搏冷）
 	const pickGroup = screen.getByTestId("pool-pick-1");
 	expect(within(pickGroup).getByText(/推荐/)).toBeInTheDocument();
 	expect(within(pickGroup).queryByText(/搏冷/)).toBeNull();
@@ -74,10 +74,14 @@ test("real periods render 14 matches with probability/share/odds/ev chain", asyn
 	expect(home).toHaveTextContent("@1.30"); // 估计派彩赔率 = 0.65/0.5
 	expect(home).toHaveTextContent("EV-42%"); // 0.45×1.3−1
 
-	// 场 2 价值判定搏冷：客胜份额 18%<25% 且 EV 0.34×3.61−1≈+23% 优于推荐位主胜
+	// 场 2 因子化搏冷（票 12）：客胜份额 18%<25% 且 p/s = 0.34/0.18 ≈ 1.89 压过
+	// 基础向主胜 0.48/0.34 ≈ 1.41——单处替换后整票 EV 增益为正（与后端 cold_candidates 同口径）
 	const coldSlot = screen.getByTestId("pool-pick-2-a");
-	expect(within(coldSlot).getByText(/搏冷/)).toHaveAttribute("title", expect.stringContaining("冷门正期望"));
-	expect(within(coldSlot).getByText(/搏冷/)).toHaveAttribute("title", expect.stringContaining("EV+23%"));
+	expect(within(coldSlot).getByText(/搏冷/)).toHaveAttribute("title", expect.stringContaining("整票 EV 增益为正"));
+	expect(within(coldSlot).getByText(/搏冷/)).toHaveAttribute(
+		"title",
+		expect.stringContaining("p/s 1.89 > 基础向（最高概率）1.41"),
+	);
 });
 
 test("picks are one-per-match toggles and prefill fills best selections", async () => {
@@ -478,7 +482,7 @@ test("target reverse builds a plan and adopting applies picks", async () => {
 	expect(units).toHaveTextContent(/建议 \d+ 注/);
 	expect(units).toHaveTextContent("¥2/注");
 
-	// 搏档：任9 + 场 2 冷替换（fixture 冷门样本）
+	// 搏档：任9 + 场 5/2 冷替换（两候选整票增益并列，镜像后端元组降序 → 大场号先）
 	await userEvent.selectOptions(screen.getByTestId("pool-target-risk"), "bold");
 	await userEvent.click(screen.getByTestId("pool-target-generate"));
 	await waitFor(() => {
@@ -522,7 +526,7 @@ test("panels degrade honestly on missing data and endpoint errors", async () => 
 	await userEvent.click(screen.getByTestId("pool-generate"));
 	expect(await screen.findByTestId("pool-variants")).toBeVisible();
 	expect(screen.getByTestId("pool-variant-base")).toHaveTextContent("命中率缺数据");
-	expect(screen.getByTestId("pool-variants-empty")).toHaveTextContent("无正期望冷门");
+	expect(screen.getByTestId("pool-variants-empty")).toHaveTextContent("无整票增益冷门");
 	await userEvent.click(screen.getByTestId("pool-target-generate"));
 	expect(await screen.findByTestId("pool-target-result")).toBeVisible();
 	expect(screen.getByTestId("pool-target-ticket")).toHaveTextContent("命中率缺数据");
@@ -541,23 +545,25 @@ test("cold generator produces greedy variants and adopting applies picks", async
 	await renderAt("/markets/pool");
 	await screen.findByTestId("pool-slot-1");
 
-	// 默认冷度 2；fixture 场 2/5 为冷门样本（客胜 EV+23% 优于主胜推荐位）
+	// 默认冷度 2；fixture 场 2/5 为冷门样本（客胜 p/s 1.89 压过基础向主胜 1.41，
+	// 整票增益 ≈ +12%）。两候选增益并列——镜像后端元组降序（gain→seq），大场号 5 先换
 	await userEvent.click(screen.getByTestId("pool-generate"));
 	const variants = await screen.findByTestId("pool-variants");
 	expect(screen.getByTestId("pool-variant-base")).toHaveTextContent("基础票（14 场）");
 	const variant1 = within(screen.getByTestId("pool-variant-1"));
 	expect(variant1.getByText(/1 处冷门/)).toBeVisible();
-	expect(screen.getByTestId("pool-variant-1")).toHaveTextContent("第2场 胜→负");
-	expect(screen.getByTestId("pool-variant-1")).toHaveTextContent("EV+");
+	expect(screen.getByTestId("pool-variant-1")).toHaveTextContent("第5场 胜→负");
+	expect(screen.getByTestId("pool-variant-1")).toHaveTextContent("EV+12%");
 	expect(screen.getByTestId("pool-variant-2")).toHaveTextContent("第2场");
 	expect(screen.getByTestId("pool-variant-2")).toHaveTextContent("第5场");
 	expect(variants).toBeVisible();
 
-	// 采用变体 1 → 场 2 选择变为负（冷选项），其余保持基础票
+	// 采用变体 1 → 场 5 选择变为负（冷选项），其余保持基础票（场 2 仍主胜）
 	await userEvent.click(screen.getByTestId("pool-variant-1-adopt"));
 	expect(await screen.findByTestId("pool-generator-message")).toHaveTextContent("已采用变体 1");
-	expect(screen.getByTestId("pool-pick-2-a")).toHaveAttribute("aria-pressed", "true");
-	expect(screen.getByTestId("pool-pick-2-h")).toHaveAttribute("aria-pressed", "false");
+	expect(screen.getByTestId("pool-pick-5-a")).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByTestId("pool-pick-5-h")).toHaveAttribute("aria-pressed", "false");
+	expect(screen.getByTestId("pool-pick-2-h")).toHaveAttribute("aria-pressed", "true");
 });
 
 test("backend-unavailable degrades honestly with dashed slots", async () => {

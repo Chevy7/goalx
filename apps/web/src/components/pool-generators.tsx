@@ -109,8 +109,9 @@ export function PoolGenerator({
 				搏冷生成器
 			</h2>
 			<p className="mt-1 text-xs text-muted-foreground">
-				基础票 = 当前全选（未选满时用各场最高概率），按「冷选项 EV − 基础向 EV」降序贪心替换；
-				变体牺牲命中率抬估计派彩，采用前看 EV 与命中概率两栏。
+				基础票 = 当前全选（未选满时用各场最高概率），按「单处替换的整票 EV 增益」降序贪心替换 1..N 处； 冷选项 =
+				份额低于 25% 且 p/s（概率÷份额）压过基础向——单腿弱负 EV 可凭连乘转正。变体牺牲命中率抬估计派彩，采用前看 EV
+				与命中概率两栏。
 			</p>
 			<div className="mt-3 flex flex-wrap items-center gap-2">
 				<label className="text-xs text-muted-foreground" htmlFor="pool-coldness">
@@ -179,7 +180,8 @@ export function PoolGenerator({
 					))}
 					{variants.variants.length === 0 ? (
 						<p className="text-xs text-muted-foreground" data-testid="pool-variants-empty">
-							本期无正期望冷门可替换（冷选项 EV 均为负或不如基础向）——跟大众是更优解。
+							本期无整票增益冷门可替换（冷选项份额均 ≥25% 或 p/s 未压过基础向；基础腿缺数据时增益不可证）——
+							跟大众是更优解。
 						</p>
 					) : null}
 					{generatorMessage ? (

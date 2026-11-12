@@ -8,8 +8,13 @@ import { SELECTION_LABELS, SELECTIONS, shortTime, TABULAR_NUMS } from "../lib/ui
  * 页面预选与生成器区共用。
  */
 
-/** 冷门阈值（票 pool-v2/01）：公众份额低于此值才算冷门。 */
-const COLD_SHARE_MAX = 0.25;
+/**
+ * 冷门口径常量（票 12 单源镜像：后端 data/pool.py 的 COLD_SHARE_MAX /
+ * POOL_RETURN_RATE——web 不能 import python，在此定义一次供组件与 mock 共用，
+ * 改口径须与后端两侧同步）。
+ */
+export const COLD_SHARE_MAX = 0.25; // 冷门阈值：公众份额低于此值才算冷门
+export const POOL_RETURN_RATE = 0.65; // 彩池返奖率（估计派彩赔率 = 返奖率 ÷ 份额）
 
 /** 池页三向短标（官方口径：胜/平/负，非 had 页的主胜/客胜）。 */
 export const POOL_LABELS: Record<string, string> = { h: "胜", d: "平", a: "负" };
@@ -38,24 +43,33 @@ export function selectionOf(match: PoolMatch, code: string): PoolSelection | und
 }
 
 /**
- * 一场"值得搏冷"的选项（票 pool-v2/01 价值判定，替代旧"概率最低"标注）：
- * 冷选项（份额 <25% 且 EV>0）中 EV 最高者，且 EV 须高于本场推荐（最高概率）
- * 选项的 EV——牺牲命中换赔率只在正期望且优于稳妥选时值得。无则 null。
+ * 一场"值得搏冷"的选项（票 12 因子化口径，与后端 betting/pool_strategy.py
+ * cold_candidates 的逐场判定一致——单源在后端，此处镜像）：冷选项 =
+ * 份额 <25% 且 r = p/s 压过基础向（该场最高概率向）——r_s > r_基础 ⟺
+ * 单处替换后整票 EV 增益为正（单腿弱负 EV 可凭连乘转正）。取 r 最高
+ * （= 整票增益最大）者；基础向或冷选项缺概率/份额 → 增益不可证 → 无标记
+ * （诚实降级）。无则 null。
  */
-function coldWorthySelection(match: PoolMatch): { code: string; ev: number } | null {
-	let best: { code: string; ev: number } | null = null;
+function coldWorthySelection(match: PoolMatch): { code: string; ratio: number; baseRatio: number } | null {
+	const base = bestSelection(match);
+	if (base === null) return null;
+	const baseSel = selectionOf(match, base);
+	const baseProb = baseSel?.prob ?? null;
+	const baseShare = baseSel?.share ?? null;
+	if (baseProb === null || baseShare === null || baseShare <= 0) return null;
+	const baseRatio = baseProb / baseShare;
+	let best: { code: string; ratio: number } | null = null;
 	for (const sel of match.selections) {
+		if (sel.code === base) continue;
 		const share = sel.share ?? null;
-		const ev = sel.ev ?? null;
-		if (share === null || share >= COLD_SHARE_MAX) continue;
-		if (ev === null || ev <= 0) continue;
-		if (best === null || ev > best.ev) best = { code: sel.code, ev };
+		if (share === null || share <= 0 || share >= COLD_SHARE_MAX) continue;
+		const prob = sel.prob ?? null;
+		if (prob === null) continue;
+		const ratio = prob / share;
+		if (ratio <= baseRatio) continue;
+		if (best === null || ratio > best.ratio) best = { code: sel.code, ratio };
 	}
-	if (!best) return null;
-	const recommended = bestSelection(match);
-	const recommendedEv = recommended ? (selectionOf(match, recommended)?.ev ?? null) : null;
-	if (recommendedEv !== null && recommendedEv >= best.ev) return null;
-	return best;
+	return best ? { ...best, baseRatio } : null;
 }
 
 export function PoolSlotList({
@@ -145,7 +159,7 @@ export function PoolSlotList({
 										{cold?.code === sel ? (
 											<span
 												className="ml-1 rounded bg-warning/10 px-1"
-												title={`冷门正期望：概率 ${((data?.prob ?? 0) * 100).toFixed(0)}% vs 份额 ${((data?.share ?? 0) * 100).toFixed(0)}%，估计赔率 @${(data?.implied_odds ?? 0).toFixed(2)}，EV+${(cold.ev * 100).toFixed(0)}%（高于推荐向）`}
+												title={`冷门替换整票增益为正：概率 ${((data?.prob ?? 0) * 100).toFixed(0)}% vs 份额 ${((data?.share ?? 0) * 100).toFixed(0)}%，p/s ${cold.ratio.toFixed(2)} > 基础向（最高概率）${cold.baseRatio.toFixed(2)}——单处替换后整票 EV 增益为正（单腿弱负 EV 可凭连乘转正）`}
 											>
 												搏冷
 											</span>
