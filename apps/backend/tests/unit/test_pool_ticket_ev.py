@@ -140,3 +140,20 @@ def test_cold_candidates_still_exclude_swaps_without_ticket_gain() -> None:
     assert [(seq, from_code, to_code) for _, seq, from_code, to_code in candidates] == [
         (2, "h", "d")
     ]
+
+
+def test_ticket_view_zero_share_degrades_to_none() -> None:
+    """回归（三轴 review 2026-11-13）：份额 0.0 可流入基础腿（非 None）——
+    与缺数据同路降级（picks 照返、估值为 None），否则 POOL_RETURN_RATE/
+    ∏share 会 ZeroDivision；cold_candidates 已自护栏，本测试钉 ticket_view。"""
+    views = [
+        _leg(1, [("h", 0.5, 0.0), ("d", 0.3, 0.3), ("a", 0.2, 0.7)]),
+        _leg(2, [("h", 0.5, 0.4), ("d", 0.3, 0.3), ("a", 0.2, 0.3)]),
+    ]
+
+    ticket = ticket_view({1: "h", 2: "h"}, views)
+
+    assert ticket.picks == {"1": "h", "2": "h"}
+    assert ticket.hit_prob is None
+    assert ticket.est_odds is None
+    assert ticket.ev is None

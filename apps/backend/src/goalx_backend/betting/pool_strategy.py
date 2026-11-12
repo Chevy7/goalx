@@ -45,7 +45,8 @@ COLD_CALIBER_TEXT = (
 TARGET_CALIBER_TEXT = (
     "任9 选场 = 各场最高概率的前 9（log 概率和最大化贪心）；"
     "派彩不足目标时按「单处替换的整票 EV 增益」降序替换抬赔率"
-    "（与生成器同口径）；"
+    "（与生成器同口径；增益相对 14 场基础票口径——排序等价，"
+    "9 腿票上绝对值按同比例缩放）；"
     "估计派彩 = 返奖率 65% ÷ 份额连乘 × ¥2/注（单次抽水近似）——"
     '实际派彩随最终池变，输出是"若命中估计得 X"，不承诺目标达成；'
     "份额可为 JC 隐含投影 P0（非实测），估计派彩不确定性随之放大。"
@@ -76,14 +77,16 @@ def ticket_view(
     views: list[PoolMatchView],
     swaps: list[ColdSwapView] | None = None,
 ) -> ColdTicketView:
-    """票面 → 估值视图（任一场缺概率/份额时概率/赔率/EV 为 None，picks 照返）。"""
+    """票面 → 估值视图（任一场缺概率/份额或份额 ≤0 时估值 None，picks 照返）。"""
     by_seq = {v.match_seq: v for v in views}
     hit_prob: float | None = 1.0
     est_odds: float | None = None
     share_prod = 1.0
     for seq, code in sorted(picks.items()):
         sel = next((s for s in by_seq[seq].selections if s.code == code), None)
-        if sel is None or sel.prob is None or sel.share is None:
+        # share ≤0（实测 0.0 可流入，与 cold_candidates 同护栏）与缺数据同路：
+        # 否则 POOL_RETURN_RATE/share_prod 会 ZeroDivision
+        if sel is None or sel.prob is None or sel.share is None or sel.share <= 0:
             hit_prob, est_odds = None, None
             break
         hit_prob *= sel.prob
