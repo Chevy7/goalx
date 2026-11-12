@@ -18,6 +18,10 @@ shadow→probe 需最新门评估通过记录，不过=拒绝留痕）→ 门挂
 - 门指标在 challenger 注册时冻结，不得事后改（prereg 纪律）——冻结面
   append-only，首写恒胜。
 - 永无自动晋升不变（票 01）：门只落账与拒绝晋升，不写 transitions。
+- 非劣≠未检出更差（edge-research 票 08，05 号裁决）：本门「未检出显著
+  更差」只是退化报警语义，不得当非劣结论——非劣判定须按预注册 Δ
+  （UpperCI(D)<Δ，D=新模型损失−基线损失），模板见
+  docs/plans/prereg-template.md（代码对齐随批二）。
 """
 
 from __future__ import annotations

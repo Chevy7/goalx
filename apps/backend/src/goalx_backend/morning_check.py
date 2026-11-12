@@ -764,6 +764,9 @@ def check_quality_gate(conn: sqlite3.Connection) -> CheckItem:
     连续 ≥GATE_CONSECUTIVE_FAIL_N（初始默认 3）→ 红（挂项告警：影子重训
     连续产不出过门 challenger=系统性信号）；1..N−1 → 黄（观察）；零事件
     （门未跑过）/最新过门 → 绿。只读红线——门账由人 CLI 评估写。
+
+    口径：非劣≠未检出更差——本项只读门挂（退化报警面），非劣判定
+    （UpperCI(D)<Δ）见 docs/plans/prereg-template.md（票 08）。
     """
     threshold = quality_gate.GATE_CONSECUTIVE_FAIL_N
     consecutive = quality_gate.consecutive_gate_failures(conn)  # 版本迭代数（F5）
