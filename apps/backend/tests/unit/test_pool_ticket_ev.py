@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from goalx_backend.betting.pool_strategy import ticket_view
-from goalx_backend.data.pool import PoolMatchView, PoolSelectionView
+from goalx_backend.betting.pool_strategy import cold_candidates, ticket_view
+from goalx_backend.data.pool import PoolMatchView, PoolSelectionView, parimutuel_ev
 
 
 def _match(seq: int, prob: float, share: float) -> PoolMatchView:
@@ -64,3 +64,79 @@ def test_ticket_view_nine_singles_mirror_frontend_fixture() -> None:
     # ticket_view 输出按 4 位小数舍入：真值 −0.380366 → −0.3804
     assert ticket.ev == pytest.approx(expected - 1, abs=1e-4)
     assert ticket.ev == pytest.approx(-0.3804, abs=5e-5)
+
+
+def _leg(seq: int, selections: list[tuple[str, float, float]]) -> PoolMatchView:
+    """按 (code, prob, share) 显式构造一场；单腿 EV 按数据域公式随构随算。"""
+    return PoolMatchView(
+        match_seq=seq,
+        league="测试",
+        kickoff_utc="2026-11-06T10:00:00+00:00",
+        home_team=f"主{seq}",
+        away_team=f"客{seq}",
+        selections=[
+            PoolSelectionView(
+                code=code,
+                label={"h": "胜", "d": "平", "a": "负"}[code],
+                prob=prob,
+                prob_source="model",
+                share=share,
+                ev=parimutuel_ev(prob, share),
+            )
+            for code, prob, share in selections
+        ],
+    )
+
+
+def test_cold_candidates_admit_weak_advantage_leg_with_ticket_gain() -> None:
+    """票 06（E-22 修正）：弱优势单腿（自身 EV≤0）替换后整票增益为正 → 合法候选。
+
+    旧口径「候选自身单腿 EV>0」下这类乘积票型候选恒为空集（E-22 撤回外推
+    指出的盲区）；新口径门槛 = 整票增益 > 0 ⟺ p_to/s_to > p_from/s_from。
+    """
+    views = [
+        _leg(1, [("h", 0.5, 0.55), ("d", 0.3, 0.2), ("a", 0.2, 0.25)]),
+        _leg(2, [("h", 0.6, 0.5), ("d", 0.2, 0.3), ("a", 0.2, 0.2)]),
+        _leg(3, [("h", 0.7, 0.6), ("d", 0.2, 0.2), ("a", 0.1, 0.2)]),
+    ]
+    base = {1: "h", 2: "h", 3: "h"}
+    # 前提钉死：场 1 平局自身单腿 EV = 0.65×(0.3/0.2)−1 = −2.5% ≤ 0（弱优势），
+    # 但 p/s = 1.5 > 基础向 h 的 0.5/0.55 ≈ 0.909 → 整票增益为正
+    assert views[0].selections[1].ev == pytest.approx(-0.025, abs=1e-6)
+
+    candidates = cold_candidates(views, base)
+
+    assert [(seq, from_code, to_code) for _, seq, from_code, to_code in candidates] == [
+        (1, "h", "d")
+    ]
+    # gain 语义 = 对基础票做该单处替换后的整票 EV 增益（与 ticket_view 同口径）：
+    # 0.65×(0.3·0.6·0.7)/(0.2·0.5·0.6) − [0.65×(0.5·0.6·0.7)/(0.55·0.5·0.6)]
+    # = 0.365 − (−0.172727…) ≈ 0.5377
+    gain = candidates[0][0]
+    base_ev = 0.65 * (0.5 * 0.6 * 0.7) / (0.55 * 0.5 * 0.6) - 1
+    assert gain == pytest.approx(0.365 - base_ev, abs=1e-4)
+    swapped = dict(base)
+    swapped[1] = "d"
+    assert gain == pytest.approx(
+        ticket_view(swapped, views).ev - ticket_view(base, views).ev, abs=1e-3
+    )
+
+
+def test_cold_candidates_still_exclude_swaps_without_ticket_gain() -> None:
+    """整票 EV 不增益的替换仍被排除：单腿自身 EV 为正（旧「正期望冷门」样本）
+    也不豁免——门槛是整票增益，不是单腿正期望。"""
+    views = [
+        _leg(1, [("h", 0.6, 0.36), ("d", 0.34, 0.21), ("a", 0.06, 0.43)]),
+        _leg(2, [("h", 0.5, 0.55), ("d", 0.3, 0.2), ("a", 0.2, 0.25)]),
+    ]
+    base = {1: "h", 2: "h"}
+    # 前提钉死：场 1 平局自身单腿 EV = 0.65×(0.34/0.21)−1 ≈ +5.2% > 0（正期望
+    # 冷门存在），但 p/s ≈ 1.619 < 基础向 h 的 0.6/0.36 ≈ 1.667 → 整票增益 ≤ 0
+    assert views[0].selections[1].ev is not None
+    assert views[0].selections[1].ev > 0
+
+    candidates = cold_candidates(views, base)
+
+    assert [(seq, from_code, to_code) for _, seq, from_code, to_code in candidates] == [
+        (2, "h", "d")
+    ]

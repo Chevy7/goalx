@@ -2012,13 +2012,18 @@ def test_pool_target_plan_risk_tiers_and_units(demo_client: TestClient) -> None:
     )
     assert bold.status_code == 200
     bold_body = bold.json()
-    # 任9：9 场；搏档冷替换命中 demo 唯一冷门样本（场 6 平局，含于 top9）
+    # 任9：9 场。整票增益口径（票 06/E-22 修正）下冷平替换候选不再唯一
+    # （demo 份额的平局压缩使 p/s 普遍高于基础向）；只钉：设计冷门样本
+    # 场 6 平局在替换内、搏档 3 处预算打满且各场至多一处——不钉排序细节。
     assert len(bold_body["ticket"]["picks"]) == 9
-    assert [
+    bold_swaps = [
         (swap["match_seq"], swap["to_code"]) for swap in bold_body["ticket"]["swaps"]
-    ] == [(6, "d")]
+    ]
+    assert (6, "d") in bold_swaps
+    assert len(bold_swaps) == 3
+    assert len({seq for seq, _ in bold_swaps}) == 3
     assert bold_body["ticket"]["picks"]["6"] == "d"
-    # 中档与搏档同选场逻辑（无第二冷门样本时注数同）
+    # 中档至多 1 处冷替换（只钉 9 场选场；注数随冷替换处数变，不钉）
     balanced = demo_client.post(
         "/api/v1/pool/target-plan",
         json={"period_no": "26999", "target_amount": 50000, "risk": "balanced"},

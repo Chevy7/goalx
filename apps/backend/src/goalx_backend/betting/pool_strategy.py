@@ -9,7 +9,10 @@ PoolMatchView/PoolSelectionView，票 08 与装配同住所），api/pool.py 只
 口径（与期次详情页一致，单一正典在数据域）：
 - 冷门阈值 COLD_SHARE_MAX、返奖率 POOL_RETURN_RATE 均自 data.pool 直引；
 - 估计派彩赔率 = POOL_RETURN_RATE ÷ 各场份额连乘（单次抽水近似，
-  未建模分彩与 price impact）；EV = 概率 × 赔率 − 1。
+  未建模分彩与 price impact）；EV = 概率 × 赔率 − 1；
+- 冷替换候选（票 06，E-22 修正）：按「对基础票单处替换后的整票 EV 增益 > 0」
+  过滤，增益>0 ⟺ p_to/s_to > p_from/s_from——单腿自身 EV≤0 的弱优势选项可凭
+  整票连乘入选；任一基础腿缺概率/份额 → 增益不可证 → 无候选（诚实降级）。
 """
 
 from __future__ import annotations
@@ -31,8 +34,9 @@ STAKE_PER_UNIT = 2.0  # 任9/14场 每注 ¥2
 PICK9_COUNT = PICK9_LEGS
 
 COLD_CALIBER_TEXT = (
-    "变体 = 基础票按「冷选项 EV − 基础向 EV」降序贪心替换 1..N 处"
-    "（冷选项 = 份额 <25% 且 EV 为正；份额可为 JC 隐含投影 P0，"
+    "变体 = 基础票按「单处替换的整票 EV 增益」降序贪心替换 1..N 处"
+    "（冷选项 = 份额 <25% 且替换后整票 EV 增益为正——单腿弱负 EV 可凭"
+    "连乘转正，与整票 EV 列同口径；份额可为 JC 隐含投影 P0，"
     "冷判定随之带投影不确定性）；"
     "命中概率 = 各场概率连乘；估计派彩赔率 = 返奖率 65% ÷ 各场份额连乘"
     "（单次抽水近似，未建模分彩与 price impact）；EV = 概率 × 赔率 − 1。"
@@ -40,7 +44,8 @@ COLD_CALIBER_TEXT = (
 
 TARGET_CALIBER_TEXT = (
     "任9 选场 = 各场最高概率的前 9（log 概率和最大化贪心）；"
-    "派彩不足目标时按冷选项 EV 增益降序替换抬赔率（与生成器同口径）；"
+    "派彩不足目标时按「单处替换的整票 EV 增益」降序替换抬赔率"
+    "（与生成器同口径）；"
     "估计派彩 = 返奖率 65% ÷ 份额连乘 × ¥2/注（单次抽水近似）——"
     '实际派彩随最终池变，输出是"若命中估计得 X"，不承诺目标达成；'
     "份额可为 JC 隐含投影 P0（非实测），估计派彩不确定性随之放大。"
@@ -53,7 +58,7 @@ class ColdSwapView(BaseModel):
     match_seq: int
     from_code: str
     to_code: str
-    ev_gain: float  # to.ev − from.ev
+    ev_gain: float  # 对基础票单处替换后的整票 EV 增益（票 06 口径）
 
 
 class ColdTicketView(BaseModel):
@@ -116,30 +121,43 @@ def default_base_picks(views: list[PoolMatchView]) -> dict[int, str]:
 def cold_candidates(
     views: list[PoolMatchView], base_picks: dict[int, str]
 ) -> list[tuple[float, int, str, str]]:
-    """冷替换候选（gain, seq, from, to），EV 增益降序；与判定口径一致。"""
+    """
+    冷替换候选（gain, seq, from, to），整票 EV 增益降序；与 ticket_view 整票口径一致。
+
+    候选 gain = 对基础票做该单处替换后的整票 EV 增益
+    = POOL_RETURN_RATE × ∏p/∏s × (r_to/r_from − 1)，r = p/s（其余腿不动）；
+    增益 > 0 ⟺ r_to > r_from——单腿自身 EV≤0 的弱优势选项可凭整票
+    连乘入选（票 06，E-22 修正：旧「候选自身单腿 EV>0 且高于被替换向」口径下
+    乘积票型候选恒为空集）。任一基础腿缺概率/份额 → 整票增益不可证 → 无候选
+    （诚实降级，不退回单腿口径排序）。
+    """
     by_seq = {v.match_seq: v for v in views}
+    base_legs: dict[int, tuple[float, float]] = {}
+    for seq, from_code in base_picks.items():
+        sel = next((s for s in by_seq[seq].selections if s.code == from_code), None)
+        if sel is None or sel.prob is None or sel.share is None or sel.share <= 0:
+            return []
+        base_legs[seq] = (sel.prob, sel.share)
+    prob_prod = math.prod(prob for prob, _ in base_legs.values())
+    share_prod = math.prod(share for _, share in base_legs.values())
     candidates: list[tuple[float, int, str, str]] = []
     for seq, from_code in base_picks.items():
-        from_ev = next(
-            (
-                s.ev
-                for s in by_seq[seq].selections
-                if s.code == from_code and s.ev is not None
-            ),
-            None,
-        )
-        if from_ev is None:
-            continue
+        from_prob, from_share = base_legs[seq]
+        from_ratio = from_prob / from_share
         for sel in by_seq[seq].selections:
             if (
                 sel.code == from_code
                 or sel.share is None
+                or sel.share <= 0
                 or sel.share >= COLD_SHARE_MAX
+                or sel.prob is None
             ):
                 continue
-            if sel.ev is None or sel.ev <= 0 or sel.ev <= from_ev:
+            ratio_gain = sel.prob / sel.share - from_ratio
+            if ratio_gain <= 0:
                 continue
-            candidates.append((round(sel.ev - from_ev, 6), seq, from_code, sel.code))
+            gain = POOL_RETURN_RATE * prob_prod / share_prod * ratio_gain / from_ratio
+            candidates.append((round(gain, 6), seq, from_code, sel.code))
     candidates.sort(reverse=True)
     return candidates
 
@@ -149,7 +167,7 @@ def cold_variants(
     base_picks: dict[int, str],
     coldness: int,
 ) -> tuple[ColdTicketView, list[ColdTicketView]]:
-    """贪心：全局按 EV 增益降序候选，各场至多一处替换，输出冷度 1..N 变体。"""
+    """贪心：全局按整票 EV 增益降序候选，各场至多一处替换，输出冷度 1..N 变体。"""
     base = ticket_view(base_picks, views)
     candidates = cold_candidates(views, base_picks)
     variants: list[ColdTicketView] = []
@@ -229,7 +247,7 @@ def target_plan(
             )
         note = (
             f"{'中' if risk == 'balanced' else '搏'}档：任9 贪心选场"
-            + (f" + {len(swaps)} 处冷替换抬派彩" if swaps else "（无正期望冷门可换）")
+            + (f" + {len(swaps)} 处冷替换抬派彩" if swaps else "（无整票增益冷门可换）")
             + "。"
         )
 
