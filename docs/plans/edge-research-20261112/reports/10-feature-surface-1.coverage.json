@@ -1,0 +1,1045 @@
+{
+  "built_at": "2026-11-13T00:06:30+08:00",
+  "universe": {
+    "rows": 12324,
+    "by_league": {
+      "英冠": 5964,
+      "苏超": 2270,
+      "英超": 4090
+    }
+  },
+  "npxg_pairing": {
+    "understat_rows_english": 22020,
+    "paired_sids": 3289,
+    "epl_fixture_rows": 4090,
+    "pair_rate_vs_epl": 0.8042
+  },
+  "jc_anchor_pairing": {
+    "bronze_anchors_english": 7846,
+    "paired_sids": 7131,
+    "rounds": {
+      "score_day_unique": 4413,
+      "ambiguous_or_noscore": 3433,
+      "alias_score": 2724,
+      "paired_total": 7131
+    }
+  },
+  "slices": {
+    "英伦合并": {
+      "audit": {
+        "anchor_pit_dropped": 23,
+        "universe_rows": 12324
+      },
+      "windows": {
+        "搜索": {
+          "n": 6897,
+          "anchored": 4540,
+          "npxg_paired": 1869,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 6812,
+              "zero_fallback": 85
+            },
+            "surprise_diff_hl6": {
+              "derivable": 6812,
+              "zero_fallback": 85
+            },
+            "surprise_diff_hl20": {
+              "derivable": 6812,
+              "zero_fallback": 85
+            },
+            "surprise_diff_season": {
+              "derivable": 4688,
+              "zero_fallback": 2209
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 2535,
+              "blank": 4362
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 2535,
+              "blank": 4362
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 1768,
+              "blank": 4362,
+              "zero_fallback": 767
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 1768,
+              "blank": 4362,
+              "zero_fallback": 767
+            }
+          }
+        },
+        "验证": {
+          "n": 2249,
+          "anchored": 1000,
+          "npxg_paired": 621,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 2220,
+              "zero_fallback": 29
+            },
+            "surprise_diff_hl6": {
+              "derivable": 2220,
+              "zero_fallback": 29
+            },
+            "surprise_diff_hl20": {
+              "derivable": 2220,
+              "zero_fallback": 29
+            },
+            "surprise_diff_season": {
+              "derivable": 1008,
+              "zero_fallback": 1241
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 1041,
+              "blank": 1208
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 1041,
+              "blank": 1208
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 575,
+              "blank": 1208,
+              "zero_fallback": 466
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 575,
+              "blank": 1208,
+              "zero_fallback": 466
+            }
+          }
+        },
+        "确认": {
+          "n": 2260,
+          "anchored": 1084,
+          "npxg_paired": 578,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 2147,
+              "zero_fallback": 113
+            },
+            "surprise_diff_hl6": {
+              "derivable": 2147,
+              "zero_fallback": 113
+            },
+            "surprise_diff_hl20": {
+              "derivable": 2147,
+              "zero_fallback": 113
+            },
+            "surprise_diff_season": {
+              "derivable": 1202,
+              "zero_fallback": 1058
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 1025,
+              "blank": 1235
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 1025,
+              "blank": 1235
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 577,
+              "blank": 1235,
+              "zero_fallback": 448
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 577,
+              "blank": 1235,
+              "zero_fallback": 448
+            }
+          }
+        },
+        "热身2015-16": {
+          "n": 563,
+          "anchored": 392,
+          "npxg_paired": 153,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 432,
+              "zero_fallback": 131
+            },
+            "surprise_diff_hl6": {
+              "derivable": 432,
+              "zero_fallback": 131
+            },
+            "surprise_diff_hl20": {
+              "derivable": 432,
+              "zero_fallback": 131
+            },
+            "surprise_diff_season": {
+              "derivable": 248,
+              "zero_fallback": 315
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 162,
+              "blank": 401
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 162,
+              "blank": 401
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 89,
+              "blank": 401,
+              "zero_fallback": 73
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 89,
+              "blank": 401,
+              "zero_fallback": 73
+            }
+          }
+        },
+        "未入窗2026-27": {
+          "n": 355,
+          "anchored": 115,
+          "npxg_paired": 68,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 316,
+              "zero_fallback": 39
+            },
+            "surprise_diff_hl6": {
+              "derivable": 316,
+              "zero_fallback": 39
+            },
+            "surprise_diff_hl20": {
+              "derivable": 316,
+              "zero_fallback": 39
+            },
+            "surprise_diff_season": {
+              "derivable": 21,
+              "zero_fallback": 334
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 143,
+              "blank": 212
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 143,
+              "blank": 212
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 18,
+              "blank": 212,
+              "zero_fallback": 125
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 18,
+              "blank": 212,
+              "zero_fallback": 125
+            }
+          }
+        }
+      },
+      "entry_threshold_200": {
+        "search_window_anchored": 4540,
+        "met": true
+      }
+    },
+    "E1英冠": {
+      "audit": {
+        "anchor_pit_dropped": 10,
+        "universe_rows": 5964
+      },
+      "windows": {
+        "搜索": {
+          "n": 3322,
+          "anchored": 2465,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 3229,
+              "zero_fallback": 93
+            },
+            "surprise_diff_hl6": {
+              "derivable": 3229,
+              "zero_fallback": 93
+            },
+            "surprise_diff_hl20": {
+              "derivable": 3229,
+              "zero_fallback": 93
+            },
+            "surprise_diff_season": {
+              "derivable": 2552,
+              "zero_fallback": 770
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 3322
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 3322
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 3322,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 3322,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "验证": {
+          "n": 1093,
+          "anchored": 434,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 1061,
+              "zero_fallback": 32
+            },
+            "surprise_diff_hl6": {
+              "derivable": 1061,
+              "zero_fallback": 32
+            },
+            "surprise_diff_hl20": {
+              "derivable": 1061,
+              "zero_fallback": 32
+            },
+            "surprise_diff_season": {
+              "derivable": 478,
+              "zero_fallback": 615
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 1093
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 1093
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 1093,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 1093,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "确认": {
+          "n": 1104,
+          "anchored": 422,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 1055,
+              "zero_fallback": 49
+            },
+            "surprise_diff_hl6": {
+              "derivable": 1055,
+              "zero_fallback": 49
+            },
+            "surprise_diff_hl20": {
+              "derivable": 1055,
+              "zero_fallback": 49
+            },
+            "surprise_diff_season": {
+              "derivable": 575,
+              "zero_fallback": 529
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 1104
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 1104
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 1104,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 1104,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "热身2015-16": {
+          "n": 265,
+          "anchored": 169,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 210,
+              "zero_fallback": 55
+            },
+            "surprise_diff_hl6": {
+              "derivable": 210,
+              "zero_fallback": 55
+            },
+            "surprise_diff_hl20": {
+              "derivable": 210,
+              "zero_fallback": 55
+            },
+            "surprise_diff_season": {
+              "derivable": 117,
+              "zero_fallback": 148
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 265
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 265
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 265,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 265,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "未入窗2026-27": {
+          "n": 180,
+          "anchored": 46,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 158,
+              "zero_fallback": 22
+            },
+            "surprise_diff_hl6": {
+              "derivable": 158,
+              "zero_fallback": 22
+            },
+            "surprise_diff_hl20": {
+              "derivable": 158,
+              "zero_fallback": 22
+            },
+            "surprise_diff_season": {
+              "derivable": 0,
+              "zero_fallback": 180
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 180
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 180
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 180,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 180,
+              "zero_fallback": 0
+            }
+          }
+        }
+      },
+      "entry_threshold_200": {
+        "search_window_anchored": 2465,
+        "met": true
+      }
+    },
+    "E0英超": {
+      "audit": {
+        "anchor_pit_dropped": 11,
+        "universe_rows": 4090
+      },
+      "windows": {
+        "搜索": {
+          "n": 2280,
+          "anchored": 1607,
+          "npxg_paired": 1869,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 2231,
+              "zero_fallback": 49
+            },
+            "surprise_diff_hl6": {
+              "derivable": 2231,
+              "zero_fallback": 49
+            },
+            "surprise_diff_hl20": {
+              "derivable": 2231,
+              "zero_fallback": 49
+            },
+            "surprise_diff_season": {
+              "derivable": 1615,
+              "zero_fallback": 665
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 2263,
+              "blank": 17
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 2263,
+              "blank": 17
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 1768,
+              "blank": 17,
+              "zero_fallback": 495
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 1768,
+              "blank": 17,
+              "zero_fallback": 495
+            }
+          }
+        },
+        "验证": {
+          "n": 760,
+          "anchored": 566,
+          "npxg_paired": 621,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 743,
+              "zero_fallback": 17
+            },
+            "surprise_diff_hl6": {
+              "derivable": 743,
+              "zero_fallback": 17
+            },
+            "surprise_diff_hl20": {
+              "derivable": 743,
+              "zero_fallback": 17
+            },
+            "surprise_diff_season": {
+              "derivable": 530,
+              "zero_fallback": 230
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 756,
+              "blank": 4
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 756,
+              "blank": 4
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 575,
+              "blank": 4,
+              "zero_fallback": 181
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 575,
+              "blank": 4,
+              "zero_fallback": 181
+            }
+          }
+        },
+        "确认": {
+          "n": 760,
+          "anchored": 662,
+          "npxg_paired": 578,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 756,
+              "zero_fallback": 4
+            },
+            "surprise_diff_hl6": {
+              "derivable": 756,
+              "zero_fallback": 4
+            },
+            "surprise_diff_hl20": {
+              "derivable": 756,
+              "zero_fallback": 4
+            },
+            "surprise_diff_season": {
+              "derivable": 627,
+              "zero_fallback": 133
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 759,
+              "blank": 1
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 759,
+              "blank": 1
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 577,
+              "blank": 1,
+              "zero_fallback": 182
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 577,
+              "blank": 1,
+              "zero_fallback": 182
+            }
+          }
+        },
+        "热身2015-16": {
+          "n": 190,
+          "anchored": 155,
+          "npxg_paired": 153,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 149,
+              "zero_fallback": 41
+            },
+            "surprise_diff_hl6": {
+              "derivable": 149,
+              "zero_fallback": 41
+            },
+            "surprise_diff_hl20": {
+              "derivable": 149,
+              "zero_fallback": 41
+            },
+            "surprise_diff_season": {
+              "derivable": 92,
+              "zero_fallback": 98
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 162,
+              "blank": 28
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 162,
+              "blank": 28
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 89,
+              "blank": 28,
+              "zero_fallback": 73
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 89,
+              "blank": 28,
+              "zero_fallback": 73
+            }
+          }
+        },
+        "未入窗2026-27": {
+          "n": 100,
+          "anchored": 69,
+          "npxg_paired": 68,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 94,
+              "zero_fallback": 6
+            },
+            "surprise_diff_hl6": {
+              "derivable": 94,
+              "zero_fallback": 6
+            },
+            "surprise_diff_hl20": {
+              "derivable": 94,
+              "zero_fallback": 6
+            },
+            "surprise_diff_season": {
+              "derivable": 21,
+              "zero_fallback": 79
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 99,
+              "blank": 1
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 99,
+              "blank": 1
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 18,
+              "blank": 1,
+              "zero_fallback": 81
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 18,
+              "blank": 1,
+              "zero_fallback": 81
+            }
+          }
+        }
+      },
+      "entry_threshold_200": {
+        "search_window_anchored": 1607,
+        "met": true
+      }
+    },
+    "SC0苏超": {
+      "audit": {
+        "anchor_pit_dropped": 2,
+        "universe_rows": 2270
+      },
+      "windows": {
+        "搜索": {
+          "n": 1295,
+          "anchored": 468,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 1276,
+              "zero_fallback": 19
+            },
+            "surprise_diff_hl6": {
+              "derivable": 1276,
+              "zero_fallback": 19
+            },
+            "surprise_diff_hl20": {
+              "derivable": 1276,
+              "zero_fallback": 19
+            },
+            "surprise_diff_season": {
+              "derivable": 519,
+              "zero_fallback": 776
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 1295
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 1295
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 1295,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 1295,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "验证": {
+          "n": 396,
+          "anchored": 0,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 396,
+              "zero_fallback": 0
+            },
+            "surprise_diff_hl6": {
+              "derivable": 396,
+              "zero_fallback": 0
+            },
+            "surprise_diff_hl20": {
+              "derivable": 396,
+              "zero_fallback": 0
+            },
+            "surprise_diff_season": {
+              "derivable": 0,
+              "zero_fallback": 396
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 396
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 396
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 396,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 396,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "确认": {
+          "n": 396,
+          "anchored": 0,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 332,
+              "zero_fallback": 64
+            },
+            "surprise_diff_hl6": {
+              "derivable": 332,
+              "zero_fallback": 64
+            },
+            "surprise_diff_hl20": {
+              "derivable": 332,
+              "zero_fallback": 64
+            },
+            "surprise_diff_season": {
+              "derivable": 0,
+              "zero_fallback": 396
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 396
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 396
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 396,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 396,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "热身2015-16": {
+          "n": 108,
+          "anchored": 68,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 73,
+              "zero_fallback": 35
+            },
+            "surprise_diff_hl6": {
+              "derivable": 73,
+              "zero_fallback": 35
+            },
+            "surprise_diff_hl20": {
+              "derivable": 73,
+              "zero_fallback": 35
+            },
+            "surprise_diff_season": {
+              "derivable": 39,
+              "zero_fallback": 69
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 108
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 108
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 108,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 108,
+              "zero_fallback": 0
+            }
+          }
+        },
+        "未入窗2026-27": {
+          "n": 75,
+          "anchored": 0,
+          "npxg_paired": 0,
+          "features": {
+            "surprise_diff_hl10": {
+              "derivable": 51,
+              "zero_fallback": 24
+            },
+            "surprise_diff_hl6": {
+              "derivable": 51,
+              "zero_fallback": 24
+            },
+            "surprise_diff_hl20": {
+              "derivable": 51,
+              "zero_fallback": 24
+            },
+            "surprise_diff_season": {
+              "derivable": 0,
+              "zero_fallback": 75
+            },
+            "npxg_adj_for_short_diff": {
+              "derivable": 0,
+              "blank": 75
+            },
+            "npxg_adj_against_short_diff": {
+              "derivable": 0,
+              "blank": 75
+            },
+            "npxg_adj_for_long_diff": {
+              "derivable": 0,
+              "blank": 75,
+              "zero_fallback": 0
+            },
+            "npxg_adj_against_long_diff": {
+              "derivable": 0,
+              "blank": 75,
+              "zero_fallback": 0
+            }
+          }
+        }
+      },
+      "entry_threshold_200": {
+        "search_window_anchored": 468,
+        "met": true
+      }
+    }
+  },
+  "nonpenalty_audit": {
+    "scanned_sources": {
+      "understat_matches": [
+        "id",
+        "match_id",
+        "league",
+        "season",
+        "datetime_utc",
+        "home_team_id",
+        "home_team",
+        "away_team_id",
+        "away_team",
+        "is_result",
+        "goals_home",
+        "goals_away",
+        "xg_home",
+        "xg_away",
+        "npxg_home",
+        "npxg_away",
+        "prior_npxg_home",
+        "prior_npxga_home",
+        "prior_matches_home",
+        "prior_npxg_away",
+        "prior_npxga_away",
+        "prior_matches_away",
+        "forecast_w",
+        "forecast_d",
+        "forecast_l",
+        "fixture_id",
+        "first_seen_at",
+        "observed_at"
+      ],
+      "xg_observation": [
+        "sid",
+        "has_xg",
+        "xg_home",
+        "xg_away",
+        "stats",
+        "fetched_at",
+        "competition",
+        "season"
+      ],
+      "match_features": [
+        "sid",
+        "league",
+        "kickoff",
+        "season",
+        "home",
+        "away",
+        "home_goals",
+        "away_goals",
+        "stage",
+        "era",
+        "admin_excluded",
+        "pit_max_ms",
+        "elo_home_pre",
+        "elo_away_pre",
+        "xg_home",
+        "xg_away",
+        "xg_source",
+        "psc_home",
+        "psc_draw",
+        "psc_away",
+        "psh_home",
+        "psh_draw",
+        "psh_away",
+        "avgc_home",
+        "avgc_draw",
+        "avgc_away",
+        "fd_avg_ou_over",
+        "fd_avg_ou_under",
+        "fd_avgc_ou_over",
+        "fd_avgc_ou_under",
+        "fd_ah_line",
+        "fd_avg_ah_home",
+        "fd_avg_ah_away",
+        "fd_ahc_line",
+        "fd_avgc_ah_home",
+        "fd_avgc_ah_away",
+        "fd_hthg",
+        "fd_htag",
+        "fd_htr",
+        "fd_referee",
+        "fd_shots_home",
+        "fd_shots_away",
+        "fd_sot_home",
+        "fd_sot_away",
+        "fd_corners_home",
+        "fd_corners_away",
+        "fd_fouls_home",
+        "fd_fouls_away",
+        "fd_yellow_home",
+        "fd_yellow_away",
+        "fd_red_home",
+        "fd_red_away",
+        "close1x2_books",
+        "close1x2_h",
+        "close1x2_d",
+        "close1x2_a",
+        "close1x2_cons_h",
+        "close1x2_cons_d",
+        "close1x2_cons_a",
+        "q1h1x2_h",
+        "q1h1x2_d",
+        "q1h1x2_a",
+        "q24h1x2_h",
+        "q24h1x2_d",
+        "q24h1x2_a",
+        "q1hah_line",
+        "q1hah_home_water",
+        "q1hah_away_water",
+        "q24hah_line",
+        "q24hah_home_water",
+        "q24hah_away_water",
+        "ah_n_books",
+        "ah_open_line_med",
+        "ah_close_line_med",
+        "ah_line_drift",
+        "ah_close_dispersion",
+        "ah_close_home_water_med",
+        "ah_close_away_water_med",
+        "ah_anchor_open_line",
+        "ah_anchor_close_line",
+        "ah_anchor_drift",
+        "ah_anchor_close_home_water",
+        "ah_anchor_close_away_water",
+        "ou_n_books",
+        "ou_open_line_med",
+        "ou_close_line_med",
+        "ou_line_drift",
+        "ou_close_dispersion",
+        "ou_close_over_water_med",
+        "ou_close_under_water_med",
+        "ah_n_early",
+        "ah_n_pre",
+        "ah_n_inplay",
+        "ou_n_early",
+        "ou_n_pre",
+        "ou_n_inplay",
+        "version"
+      ]
+    },
+    "pattern": "penalt|np_goal|npg|goals_np",
+    "direct_column_hits": {},
+    "derivable_rate": 0.0,
+    "threshold_70pct": false,
+    "verdict": "规格注册不判读（数据面前置未满足）"
+  }
+}
