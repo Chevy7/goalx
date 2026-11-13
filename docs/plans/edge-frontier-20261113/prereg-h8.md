@@ -226,3 +226,30 @@ docs/plans/edge-research-20261112/prereg-route-a.md；仪器代码=
 evaluation/edge_scan.py（S1/RW）+ data/gold_reader.py（match_features
 读数口）。实现落位：evaluation/h8_drift.py（读数面）、tasks.h8_drift_weekly
 （周一 09:10）、datasets `h8-drift-weekly`、晨检项 27 `check_h8_drift`。
+
+---
+
+## 修订 1（2026-11-13 人裁，append-only——原文零回改）
+
+> **R1/R3 的窗与基线源整体改置**。同日冻结时裁定「选项 A 向前积累」被人裁
+> 当日推翻：「这个积累太扯淡了，还是先拿历史数据验证，我们没那么多时间
+> 再去等数据积累」——与验证介质=历史回放优先系统级裁定（2026-11-10/11）
+> 一致。修订后的冻结面如下：
+
+- **R1/R3 数据面（替换 §1.1/§1.3 的「生产 settled as-of 面」表述）**：
+  bronze `sp_history` **JC 自包含十年面**——每场 SP 末笔（hadList 末条，
+  append 序后行胜出，末笔单调性 E-40 三轴审计 0 违例）×**官方比分
+  （sectionsNo999）同一行**，69,407 场 2016–2026（修订时实测：72,109 sid
+  中 69,833 有 had、69,407 有比分）。**窗与基线同源同文件同口径**（去水
+  =normalized_implied 简单归一，S1/E-01 同式）——无跨仓口径混装。
+- **行日口径**：末笔 updateDate（≈停售日，北京日历日）；基线=day 严格早于
+  window_from，窗=[from,end]，窗后弃（原 business_date 口径随生产面一并
+  替换；±1 日钟面差语义与 E-40 `_window_days` 同族）。
+- **R2 不变**（gold close1x2_cons 面，2016-17 起全史）。
+- **降级语义**：bronze 缺席/损坏 ⇒ R1/R3「JC 十年面不可读（宁缺毋假）」黄
+  而 R2 照算（面源故障≠供给间歇，注记成因分立）；门值/族/校正/注册数 25
+  **零改动**。
+- §6.2 的「生产 as-of 面始于 ~2026-09、基线向前积累」叙述自此仅作历史
+  记录读（首读 W45 曾按该面出黄）；生产 settled as-of 面不再是 H8 读数源。
+- 实现落位：`evaluation/h8_drift.jc_face_from_payloads/load_bronze_jc_payloads`
+  （装载核心纯函数）+ `tasks.h8_drift_weekly` 接 corpus bronze（只读）。
