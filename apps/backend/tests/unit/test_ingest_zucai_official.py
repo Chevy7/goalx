@@ -115,9 +115,12 @@ _DRAW_VALUE: dict[str, Any] = {
 
 
 def _mock_client(
-    *, jqc_on_sale: bool = False, draw_values: dict[str, dict[str, Any]] | None = None
+    *,
+    jqc_on_sale: bool = False,
+    draw_values: dict[str, dict[str, Any]] | None = None,
+    seen: list[httpx.Request] | None = None,
 ) -> httpx.Client:
-    """按端点分发的 MockTransport（当期 + 历史两族）。"""
+    """按端点分发的 MockTransport（当期 + 历史两族；seen 记录出网请求）。"""
     draws = draw_values or {
         "90|26130": _DRAW_VALUE,
         "90|26129": _DRAW_VALUE | {"lotteryDrawNum": "26129"},
@@ -144,6 +147,8 @@ def _mock_client(
         jqc_current = {"jqcMatch": jqc_face}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
         path = request.url.path
         if path.endswith("getFootBallMatchV1.qry"):
             param = str(request.url.params["param"])
@@ -413,3 +418,166 @@ def test_parse_match_list_missing_start_time_skipped() -> None:
     )
     assert [r.match_seq for r in rows] == [1]  # 缺值/空串行都跳
     assert rows[0].kickoff_utc == "2026-09-25T16:00:00+00:00"
+
+
+# —— 票 11 B 线：htft6（98）回填消费面 ————————————————————————
+# 样本为 2026-11-13 实测 V2 98|07001 裁剪（2007-01-02 首期）：单奖级一等
+# 奖；老期 stakeAmountFormat/totalSaleAmount 实测空串；matchList 队名与
+# startTime 全空（仅 result 半/全码）。V1 98,0 实测当期面键=bqcMatch。
+
+
+_HTFT6_DRAW_VALUE: dict[str, Any] = {
+    "lotteryDrawNum": "07001",
+    "lotteryGameName": "6场半全场",
+    "lotterySaleEndtime": "2007-01-02 19:00:00",
+    "lotteryDrawTime": "2007-01-02",
+    "totalSaleAmount": "",  # 老期实测空串 → None 落档（不造销量）
+    "poolBalanceAfterdraw": "0",
+    "totalSaleAmountRj": "",  # 98 无任9 面，实测恒空
+    "poolBalanceAfterdrawRj": "",
+    "lotteryDrawResult": "1 3 1 1 1 3 1 3 3 1 1 1",
+    "matchList": [
+        {
+            "matchNum": 1,
+            "matchName": "",
+            "masterTeamAllName": "",
+            "guestTeamAllName": "",
+            "infohubMatchId": 0,
+            "startTime": "",  # 2007 段实测队名/开球日全空 → 跳行不造假
+            "result": "1,3",
+        },
+        {
+            "matchNum": 2,
+            "matchName": "",
+            "masterTeamAllName": "",
+            "guestTeamAllName": "",
+            "infohubMatchId": 0,
+            "startTime": "",
+            "result": "1,1",
+        },
+    ],
+    "prizeLevelList": [
+        {
+            "prizeLevel": "一等奖",
+            "stakeCount": "25",
+            "stakeAmount": "215,301",
+            "stakeAmountFormat": "",  # 老期实测空串 → stakeAmount 兜底
+            "totalPrizeamount": "5,382,525",
+        }
+    ],
+}
+
+
+def test_parse_draw_info_htft6_single_tier_bqc_face() -> None:
+    """票 11 B 线：98→htft6 消费——face 键 "bqc"（V1 98,0 实测键 bqcMatch
+    去 Match 后缀的档内约定）、单奖级一等奖、老期空串金额不造假。"""
+    period = zucai_official.parse_draw_info(
+        zucai_official.MARKET_HTFT6, _HTFT6_DRAW_VALUE
+    )
+    assert period is not None
+    assert period.market == "htft6"
+    assert period.period_no == "07001"
+    assert period.published_at is not None
+    assert period.prize_tiers is not None
+    bqc = period.prize_tiers["bqc"]
+    # 单奖级 100% 按注均分：仅一等奖一行（「九」是每腿 hafu 选码空间非奖级）
+    assert bqc["tiers"] == [
+        {
+            "level": "一等奖",
+            "stake_count": 25.0,
+            "stake_amount": 215301.0,  # stakeAmountFormat 空串 → stakeAmount 兜底
+            "prize_amount": 5382525.0,
+        }
+    ]
+    assert bqc["total_sale"] is None  # 老期实测空串 → None
+    assert bqc["pool_after"] == 0.0
+    assert "rj_amounts" not in period.prize_tiers  # 98 无任9 面
+    assert period.matches == []  # 队名/startTime 全空 → 跳行不造假
+
+
+def test_backfill_htft6_explicit_start_and_idempotent(db) -> None:
+    """年段驱动模式（显式 start）：98 独立期号序列落 htft6 市场 + 幂等重跑
+    已落期零请求（复跑零损耗依赖「已有官方 prize_tiers 即跳过」口径）。"""
+    draws = {
+        "98|07002": _HTFT6_DRAW_VALUE | {"lotteryDrawNum": "07002"},
+        "98|07001": _HTFT6_DRAW_VALUE,
+    }
+    stats = zucai_official.backfill_draws(
+        db,
+        Settings(),
+        _mock_client(draw_values=draws),
+        periods=2,
+        start="07002",
+        games=(zucai_official.GAME_HTFT6,),
+        sleeper=0,
+    )
+    assert stats.pages == 2  # 显式 start → 无 V1 起点请求
+    assert set(stats.period_nos) == {"07002", "07001"}
+    for period_no in ("07002", "07001"):
+        pid = pool_store.pool_period_id(db, "htft6", period_no)
+        assert pid is not None
+        state = pool_store.pool_state_for_period(db, pid)
+        assert state is not None
+        assert state["prize_tiers"] is not None
+    # sfc 序列不给 htft6 落期（期号按玩法独立，goals4 断供前科镜像）
+    assert pool_store.pool_period_id(db, "ttt14", "07001") is None
+    # 幂等重跑：已落官方面的期直接跳过（零 V2 请求）
+    stats2 = zucai_official.backfill_draws(
+        db,
+        Settings(),
+        _mock_client(draw_values=draws),
+        periods=2,
+        start="07002",
+        games=(zucai_official.GAME_HTFT6,),
+        sleeper=0,
+    )
+    assert stats2.pages == 0
+    assert stats2.period_nos == []
+
+
+def test_backfill_htft6_without_start_skips_honestly(db) -> None:
+    """98 当期面发现不在本票范围（夜间同步仍 90/94）：无 start 的 98 回填
+    按缺起点跳过留痕（skipped_games），不误拿 sfc/jqc 号、不落任何期。"""
+    stats = zucai_official.backfill_draws(
+        db,
+        Settings(),
+        _mock_client(),
+        periods=1,
+        games=(zucai_official.GAME_HTFT6,),
+        sleeper=0,
+    )
+    assert stats.skipped_games == 1
+    assert stats.pages == 2  # fetch_current 双面（90/94）；98 无当期请求
+    assert stats.empty_periods == 1
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM pool_periods WHERE market_code = 'htft6'"
+        ).fetchone()[0]
+        == 0
+    )
+
+
+def test_backfill_htft6_start_guard_rejects_jqc_face_pollution(db) -> None:
+    """票 11 三轴 review F1 起点 face 污染：94 面恒供 jqcMatch 的生产形态
+    下（jqc_on_sale=True），98 无 start 不得拿 goals4 当期号当游标去倒查
+    98 序列——起点 face 显式白名单，白名单外（98）按缺起点跳过留痕。"""
+    seen: list[httpx.Request] = []
+    # 98|26233 供数：污染形态下会被误当游标倒查并落 htft6 期（红的第三断言）
+    draws = {"98|26233": _HTFT6_DRAW_VALUE | {"lotteryDrawNum": "26233"}}
+    stats = zucai_official.backfill_draws(
+        db,
+        Settings(),
+        _mock_client(jqc_on_sale=True, draw_values=draws, seen=seen),
+        periods=1,
+        games=(zucai_official.GAME_HTFT6,),
+        sleeper=0,
+    )
+    assert stats.skipped_games == 1  # 修复前：误拿 jqc 当期号 → 0
+    # 零 V2 draw 请求（修复前：误发 98|26233）
+    assert [r for r in seen if "DrawInfo" in str(r.url)] == []
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM pool_periods WHERE market_code = 'htft6'"
+        ).fetchone()[0]
+        == 0
+    )

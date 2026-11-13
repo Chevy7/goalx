@@ -17,8 +17,9 @@
   14 场对阵（含比分/开奖码 ``lotteryDrawResult``）+ 奖级注数/奖金 +
   销量/奖池（14场与任9 双份）。**存档深至 2007（07001 实测有数据）**。
 - 游戏号族谱：90=胜负游戏（14场，任9 同期同场次沿 zucai 先例 ttt14 一份
-  对阵）；94=4场进球（goals4 首采）；98=6场半全场（留档不消费——V1 响应
-  原文自带，不建消费链）。
+  对阵）；94=4场进球（goals4 首采）；98=6场半全场（htft6，票 11 B 线起
+  回填消费——V1 ``param=98,0`` 实测独供 ``bqcMatch`` 当期面，夜间当期同步
+  仍 90/94 不变；历史走 V2 显式 start 年段驱动，动态起点发现不支持 98）。
 
 口径：
 
@@ -30,6 +31,8 @@
 - Q8 published 注数落点：``prize_tiers`` json = ``{"sfc": {...}, "rj": {...}}``
   （奖级 stakeCount/stakeAmount/prizeAmount + 销量/奖池），替代 AI 代采
   与源B 人气份额（人气随源B 死亡无源，官方口径已覆盖 published 面）。
+  htft6 面 = ``{"bqc": {...}}`` 单奖级（100% 按注均分，「九」是每腿 hafu
+  选码空间非奖级数——票 11 B 线）。
 - 幂等：period/matches 当前态刷新、states 同值跳过异值覆盖；历史回填按
   "该期已有官方 prize_tiers" 跳过。
 """
@@ -58,12 +61,19 @@ DRAW_INFO_URL = (
 CURRENT_REFERER = "https://www.sporttery.cn/ctzc/jsq/index.html"
 DRAW_REFERER = "https://www.sporttery.cn/ctzc/kjgg/"
 CST = timezone(timedelta(hours=8))
-# 14场=任9 同期同场次（zucai 先例 ttt14 一份对阵）；4场进球独立市场
+# 14场=任9 同期同场次（zucai 先例 ttt14 一份对阵）；4场进球独立市场；
+# 6场半全场（98）票 11 B 线起回填消费（当期同步仍 90/94）
 MARKET_SFC = "ttt14"
 MARKET_JQC = "goals4"
+MARKET_HTFT6 = "htft6"
 GAME_SFC = "90"
 GAME_JQC = "94"
-GAME_MARKET = {GAME_SFC: MARKET_SFC, GAME_JQC: MARKET_JQC}
+GAME_HTFT6 = "98"
+GAME_MARKET = {
+    GAME_SFC: MARKET_SFC,
+    GAME_JQC: MARKET_JQC,
+    GAME_HTFT6: MARKET_HTFT6,
+}
 # 历史回填请求间距=20/min 等效（spec 69 story 12：官方采集同 20/min 护栏）
 BACKFILL_SLEEP_SECONDS = 3.2
 
@@ -211,6 +221,21 @@ def _tier_rows(prize_list: object) -> list[dict[str, object]]:
     return rows
 
 
+def _tiers_face(market: str) -> str:
+    """
+    市场码 → prize_tiers 档内 face 键（sfc/jqc/bqc）。
+
+    "bqc" 为 htft6 档内约定（票 11 B 线）：V1 ``param=98,0`` 实测当期面键
+    为 ``bqcMatch``（与 sfcMatch/jqcMatch 同构），档案键沿袭去 Match 后缀；
+    下游按 ``state.get("sfc")`` 型读面的分析脚本对 htft6 同理取 "bqc"。
+    """
+    if market == MARKET_JQC:
+        return "jqc"
+    if market == MARKET_HTFT6:
+        return "bqc"
+    return "sfc"
+
+
 def _game_state(
     game: dict[str, Any], *, market: str = MARKET_SFC, rj: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -218,7 +243,7 @@ def _game_state(
     tiers = _tier_rows(game.get("prizeLevelList"))
     if not tiers:
         return None
-    face = "jqc" if market == MARKET_JQC else "sfc"
+    face = _tiers_face(market)
     state: dict[str, Any] = {
         face: {
             "total_sale": _money(game.get("totalSaleAmount")),
@@ -336,7 +361,7 @@ def _period_from_game(
         published_at=_cst_naive_to_utc(game.get("lotteryDrawTime")),
         matches=parse_match_list(game.get("matchList")),
     )
-    face = "jqc" if market == MARKET_JQC else "sfc"
+    face = _tiers_face(market)
     tiers = _game_state(game, market=market, rj=rj)
     if tiers is not None:
         period.prize_tiers = tiers
@@ -442,23 +467,32 @@ def _backfill_starts(
     start: str | None,
     stats: PoolSyncStats,
 ) -> dict[str, str]:
-    """回填起点：显式 start 两玩法同序；否则各取自家当期号（缺者跳过）。"""
+    """
+    回填起点：显式 start 各玩法同序；否则各取自家当期号（缺者跳过）。
+
+    动态发现只认 90/94 当期面（fetch_current 双请求）——98（htft6）无
+    start 时取不到当期号，按缺起点跳过留痕（skipped_games），不误拿
+    sfc/jqc 序列（goals4 断供前科的镜像守卫，票 11 B 线）。
+    """
     if start is not None:
         return dict.fromkeys(games, start)
     value = fetch_current(client, settings, stats=stats)
+    # 起点 face 白名单（三轴 review F1）：仅 90/94 有自家当期面可当起点；
+    # 其余玩法（98）不得借 jqcMatch——94 面生产形态恒供 jqcMatch，旧三元
+    # 表达式会让 98 误拿 goals4 当期号当游标。白名单外 face 恒缺 → 起点
+    # 空 → 走下方缺起点跳过留痕分支。
+    start_faces = {GAME_SFC: "sfcMatch", GAME_JQC: "jqcMatch"}
     starts = {
         game: str(
-            (
-                cast(
-                    "dict[str, Any]",
-                    value.get("sfcMatch" if game == GAME_SFC else "jqcMatch") or {},
-                )
-            ).get("lotteryDrawNum")
+            (cast("dict[str, Any]", value.get(start_faces.get(game, "")) or {})).get(
+                "lotteryDrawNum"
+            )
             or ""
         )
         for game in games
     }
-    if not starts.get(GAME_SFC):
+    # sfc 面失败维持硬失败（fail-loud）；仅当 sfc 真在本次回填玩法内才适用
+    if GAME_SFC in games and not starts.get(GAME_SFC):
         msg = "当期响应无 sfc 期号，回填起点未知"
         raise RuntimeError(msg)
     missing = [GAME_MARKET.get(g, g) for g in games if not starts[g]]
@@ -486,6 +520,10 @@ def backfill_draws(
     官方 prize_tiers 的期跳过（幂等重跑零请求耗在已落期）；jqc 大多数期
     无数据（空响应跳过留痕于计数）。一次坐十年 ≈1000 期 ×2 玩法 ≈2000
     请求，官方域低频礼貌推进。显式 start 时两玩法同序回填（兼容旧用法）。
+    htft6（98）票 11 B 线起可回填：须显式 start（年段驱动，见
+    docs/plans/edge-deep-20261113/research/htft6-backfill-driver.py——
+    2026 年内期号已至 26227，直线下倒查跨年段烧请求；无 start 时按缺
+    起点跳过留痕）。
     """
     stats = PoolSyncStats(observed_at=datetime.now(UTC).isoformat(timespec="seconds"))
     starts = _backfill_starts(client, settings, games, start, stats)
