@@ -51,7 +51,8 @@ RW_ALPHA = 0.05  # R1 族内校正显著水平（Romano-Wolf stepdown）
 RW_REPLICATES = 2000  # RW Monte Carlo 复制数（S1 同值）
 BH_ALPHA = 0.05  # R2 族内校正显著水平（BH step-up）
 FLB_PROB_CEILING = 0.30  # R3 长赔界（E-01 口径 p<0.30 三带）
-#: 基线带起点哨值=窗前全部可得史（JC/cons 面自 2016-17 起，prereg-h8 §6）
+#: 基线带起点哨值=窗前全部可得史（生产 JC as-of 面锚可解史自 ~2026-09 起、
+#: cons 面自 2016-17 起——首读实测：R1/R3 基线随生产面向前积累，prereg-h8 §6.2）
 BASELINE_FROM = "0000-01-01"
 
 #: 注册检验总数（prereg-h8 §3：族分列 21+3+1=25）
@@ -61,6 +62,12 @@ READING_R1 = "r1_bucket_displacement"
 READING_R2 = "r2_close_displacement"
 READING_R3 = "r3_flb_bandwidth"
 READINGS: tuple[str, ...] = (READING_R1, READING_R2, READING_R3)
+
+#: R3 单读数的 findings/越门键（_land_findings 与 crossed_keys 同键——correctness F1）
+R3_FINDING_KEY = "flb:p00-30"
+
+#: 缺周探测所需最少周键数（correctness F3：最新两键间连续性）
+_GAP_PROBE_KEYS = 2
 
 #: 读数三态（读数面状态机：黄=供给不足不判门；红=族内校正后越门）
 STATUS_OK = "ok"
@@ -77,9 +84,6 @@ SUPPLY_NOTE = (
 #: gold_reader.fetch_market_face_rows；行形状=match_features 面 dict，
 #: 本模块只取 day/close1x2_cons_*/home_goals/away_goals）
 CloseRows = Callable[[], list[dict[str, Any]]]
-
-#: 方向字母（edge_scan._LETTER_BY_DIRECTION 同语义；包内私有不跨模块引）
-_LETTER_BY_DIRECTION = {"h": "H", "d": "D", "a": "A"}
 
 
 # ---- 纯函数（prereg-h8 §1 各读数的统计口径，测试直证） ----
@@ -129,21 +133,11 @@ def bh_stepup(p_raw: dict[str, float]) -> dict[str, float]:
     return adjusted
 
 
-def pool_face(
-    rows: list[edge_scan.ObsRow], *, ceiling: float = FLB_PROB_CEILING
-) -> dict[str, Any] | None:
-    """
-    R3 长赔单池统计（纯）：p<ceiling 观测合并的单池二项统计。
-
-    n/mp̄/af/dev/se——代数上等价于各带 dev 的 n 加权均值（prereg-h8
-    §1.3）；空池 None。
-    """
-    pooled = [row for row in rows if row.prob < ceiling]
-    if not pooled:
-        return None
-    n = len(pooled)
-    mean_prob = sum(row.prob for row in pooled) / n
-    actual_freq = sum(row.hit for row in pooled) / n
+def _binom_face(rows: list[edge_scan.ObsRow]) -> dict[str, Any]:
+    """观测行组的二项统计（纯）：n/mp̄/af/dev/se（S1 `_binomial_gate` 同式）。"""
+    n = len(rows)
+    mean_prob = sum(row.prob for row in rows) / n
+    actual_freq = sum(row.hit for row in rows) / n
     return {
         "n": n,
         "mean_prob": round(mean_prob, 6),
@@ -153,29 +147,30 @@ def pool_face(
     }
 
 
+def pool_face(
+    rows: list[edge_scan.ObsRow], *, ceiling: float = FLB_PROB_CEILING
+) -> dict[str, Any] | None:
+    """
+    R3 长赔单池统计（纯）：p<ceiling 观测合并的单池二项统计。
+
+    代数上等价于各带 dev 的 n 加权均值（prereg-h8 §1.3）；空池 None。
+    """
+    pooled = [row for row in rows if row.prob < ceiling]
+    return _binom_face(pooled) if pooled else None
+
+
 def direction_face(rows: list[edge_scan.ObsRow]) -> dict[str, dict[str, Any]]:
     """
     R2 三向校准统计（纯）：h/d/a 各自的二项统计。
 
-    n/mp̄/af/dev/se（cons 为 Shin 去水概率原值，不再二次归一——
-    prereg-h8 §1.2）。
+    （cons 为 Shin 去水概率原值，不再二次归一——prereg-h8 §1.2。）
     """
     grouped: dict[str, list[edge_scan.ObsRow]] = {}
     for row in rows:
         grouped.setdefault(row.direction, []).append(row)
-    face: dict[str, dict[str, Any]] = {}
-    for direction, group in sorted(grouped.items()):
-        n = len(group)
-        mean_prob = sum(r.prob for r in group) / n
-        actual_freq = sum(r.hit for r in group) / n
-        face[direction] = {
-            "n": n,
-            "mean_prob": round(mean_prob, 6),
-            "actual_freq": round(actual_freq, 6),
-            "dev": round(actual_freq - mean_prob, 6),
-            "se": round(math.sqrt(mean_prob * (1.0 - mean_prob) / n), 6),
-        }
-    return face
+    return {
+        direction: _binom_face(group) for direction, group in sorted(grouped.items())
+    }
 
 
 def displacement_segments(
@@ -212,11 +207,18 @@ def displacement_segments(
 # ---- 读数计算（R1/R2/R3 各自：供给面 → 状态机） ----
 
 
-def _insufficient_reading(note: str, coverage: dict[str, Any]) -> dict[str, Any]:
-    """黄读数（不判门不触发）：注记带供给原文（prereg-h8 §2）。"""
+def _insufficient_reading(
+    note: str, coverage: dict[str, Any], *, supply_gap: bool
+) -> dict[str, Any]:
+    """
+    黄读数（不判门不触发），注记成因分立（correctness F2）。
+
+    窗内侧供给不足附间歇原文（prereg-h8 §2——比赛周形态勿虚警）；基线侧
+    不足是历史深度事实，不附间歇文案（成因误指会训练操作者无视「勿虚警」）。
+    """
     return {
         "status": STATUS_INSUFFICIENT,
-        "note": f"{note}{SUPPLY_NOTE}",
+        "note": f"{note}{SUPPLY_NOTE if supply_gap else '宁缺毋假。'}",
         "coverage": coverage,
     }
 
@@ -232,9 +234,13 @@ def _r1_reading(
     """R1：21 段位移 + RW stepdown（落账门=未校正门 ∧ p_rw≤α，只收紧）。"""
     coverage = {"n_win": win_n, "n_base": base_n, "floor": MIN_N}
     if win_n < MIN_N:
-        return _insufficient_reading("窗内 JC 面覆盖不足（基线带另判）。", coverage)
+        return _insufficient_reading(
+            "窗内 JC 面覆盖不足（基线带另判）。", coverage, supply_gap=True
+        )
     if base_n < MIN_N:
-        return _insufficient_reading("基线带覆盖不足（位移无锚可依）。", coverage)
+        return _insufficient_reading(
+            "基线带覆盖不足（位移无锚可依）。", coverage, supply_gap=False
+        )
     segments = displacement_segments(
         edge_scan.calibration_segments(win_rows),
         edge_scan.calibration_segments(base_rows),
@@ -283,7 +289,7 @@ def _r2_partition(
             target = None  # 窗后行（未来场）不进任何面
         if target is None:
             continue
-        letter = _outcome_letter(int(home_goals), int(away_goals))
+        letter = edge_scan.outcome_letter(int(home_goals), int(away_goals))
         for direction, prob in (
             ("h", float(cons_h)),
             ("d", float(cons_d)),
@@ -293,7 +299,7 @@ def _r2_partition(
                 edge_scan.ObsRow(
                     direction=direction,
                     prob=prob,
-                    hit=letter == _LETTER_BY_DIRECTION[direction],
+                    hit=letter == edge_scan.LETTER_BY_DIRECTION[direction],
                 )
             )
     return win_rows, base_rows
@@ -309,11 +315,13 @@ def _r2_reading(
     coverage = {"n_win": n_win, "n_base": n_base, "floor": MIN_N}
     if n_win < MIN_N:
         return _insufficient_reading(
-            "窗内 srct 共识收盘覆盖不足（供给断续窗形态）。", coverage
+            "窗内 srct 共识收盘覆盖不足（供给断续窗形态）。",
+            coverage,
+            supply_gap=True,
         )
     if n_base < MIN_N:
         return _insufficient_reading(
-            "基线带共识收盘覆盖不足（位移无锚可依）。", coverage
+            "基线带共识收盘覆盖不足（位移无锚可依）。", coverage, supply_gap=False
         )
     directions = displacement_segments(
         direction_face(win_rows), direction_face(base_rows)
@@ -351,9 +359,11 @@ def _r3_reading(
         "floor": MIN_N,
     }
     if win_pool is None or int(win_pool["n"]) < MIN_N:
-        return _insufficient_reading("窗内长赔池观测不足。", coverage)
+        return _insufficient_reading("窗内长赔池观测不足。", coverage, supply_gap=True)
     if base_pool is None or int(base_pool["n"]) < MIN_N:
-        return _insufficient_reading("基线带长赔池观测不足（位移无锚可依）。", coverage)
+        return _insufficient_reading(
+            "基线带长赔池观测不足（位移无锚可依）。", coverage, supply_gap=False
+        )
     gate = displacement_gate(
         int(win_pool["n"]),
         float(win_pool["dev"]),
@@ -380,15 +390,6 @@ def _r3_reading(
         "crossed": gate["crossed"],
         "correction": "single-test",
     }
-
-
-def _outcome_letter(home_goals: int, away_goals: int) -> str:
-    """1X2 实现向（edge_scan._outcome_letter 同语义，本模块本地形态）。"""
-    if home_goals > away_goals:
-        return "H"
-    if home_goals < away_goals:
-        return "A"
-    return "D"
 
 
 # ---- 周读编排：三读数 + 留痕 + 发现落账 ----
@@ -497,7 +498,7 @@ def _land_findings(
             }
     r3 = readings[READING_R3]
     if r3["status"] == STATUS_DRIFT:
-        segments["flb:p00-30"] = {
+        segments[R3_FINDING_KEY] = {
             **r3["pool"]["finding"],
             "crossed_rw": r3["crossed"],
             "face": READING_R3,
@@ -540,11 +541,64 @@ def latest_h8_face(conn: sqlite3.Connection) -> dict[str, Any] | None:
 
 
 def crossed_keys(report: dict[str, Any]) -> list[str]:
-    """周报 payload → 越门读数键清单（晨检红态 detail 的 scope 用）。"""
+    """
+    周报 payload → 越门读数键清单（晨检红态 detail 的 scope 用）。
+
+    键与 ``_land_findings`` 的 findings 键同构（R2 带 close1x2: 前缀、
+    R3=R3_FINDING_KEY 单键——correctness F1：R3-only 触发时红面不得空 scope）。
+    """
     keys: list[str] = []
     readings: dict[str, Any] = report.get("readings", {})
     for name in READINGS:
         reading: dict[str, Any] = readings.get(name, {})
+        if name == READING_R3:
+            if reading.get("crossed"):
+                keys.append(R3_FINDING_KEY)
+            continue
         raw: Any = reading.get("crossed_rw") or reading.get("crossed_bh") or ()
-        keys.extend(str(key) for key in raw)
+        prefix = "close1x2:" if name == READING_R2 else ""
+        keys.extend(f"{prefix}{key}" for key in raw)
     return keys
+
+
+def latest_window_keys(conn: sqlite3.Connection, *, limit: int = 2) -> list[str]:
+    """读面：最新 k 个周读 window_key（字典序=年-周单调；晨检缺周探测用）。"""
+    rows = conn.execute(
+        """
+        SELECT window_key FROM edge_observations
+        WHERE scanner = ?
+        ORDER BY window_key DESC LIMIT ?
+        """,
+        (SCANNER, limit),
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def week_gap_note(keys: list[str]) -> str | None:
+    """
+    周键序列缺档探测（纯）：最新两键间跳档 ≥2 周 ⇒ 指名缺周（correctness F3）。
+
+    单周 deferred/失败被次周成功静默吸收的可见性面——8 天新鲜线只盯
+    「最新行年龄」，不校验序列连续性。键序=字典序降序（最新在前）。
+    """
+    if len(keys) < _GAP_PROBE_KEYS:
+        return None
+    newest = keys[0]
+    second = keys[1]
+    prev_year, prev_week = (int(part) for part in second.split("-W"))
+    prev_end = date.fromisocalendar(prev_year, prev_week, 7)
+    # 上一读数周到最新读数周逐周走，缺的中途周全点名
+    missing: list[str] = []
+    cursor = prev_end + timedelta(days=1)
+    while True:
+        iso = cursor.isocalendar()
+        key = f"{iso[0]}-W{iso[1]:02d}"
+        if key >= newest:
+            break
+        missing.append(key)
+        cursor += timedelta(days=7)
+    if not missing:
+        return None
+    return (
+        f"周读缺档 {'、'.join(missing)}（deferred/失败周；按周键补跑 goalx h8-drift）"
+    )

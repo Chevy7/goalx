@@ -610,3 +610,93 @@ def test_morning_check_item_yellow_states(db: sqlite3.Connection) -> None:
     stale = check_h8_drift(db, now=datetime(2026, 11, 30, 1, 5, tzinfo=UTC))
     assert stale.status == "degraded"  # >8 天无新周行 → 黄
     assert "8" in stale.detail
+
+
+# ---- 三轴 review 修正回归（F1 crossed_keys R3 / F2 注记成因分立 / F3 周键缺档） ----
+
+
+def test_crossed_keys_covers_r3_only_trigger() -> None:
+    """F1：仅 R3 越门（单检验无族）→ 红面 scope 不得为空（与 findings 键同构）。"""
+    payload: dict[str, Any] = {
+        "triggered": True,
+        "readings": {
+            h8_drift.READING_R1: {"status": "ok", "crossed_rw": []},
+            h8_drift.READING_R2: {"status": "ok", "crossed_bh": []},
+            h8_drift.READING_R3: {"status": "drift", "crossed": True},
+        },
+    }
+    assert h8_drift.crossed_keys(payload) == [h8_drift.R3_FINDING_KEY]
+    mixed: dict[str, Any] = {
+        "triggered": True,
+        "readings": {
+            h8_drift.READING_R1: {"status": "ok", "crossed_rw": []},
+            h8_drift.READING_R2: {"status": "drift", "crossed_bh": ["d"]},
+            h8_drift.READING_R3: {"status": "drift", "crossed": True},
+        },
+    }
+    assert h8_drift.crossed_keys(mixed) == ["close1x2:d", h8_drift.R3_FINDING_KEY]
+
+
+def test_morning_check_red_detail_names_r3_scope(db: sqlite3.Connection) -> None:
+    """F1 接线：R3-only 触发 → 晨检红面 scope 含 flb:p00-30（人裁入口不空指）。"""
+    from goalx_backend.morning_check import check_h8_drift
+
+    edge_scan.record_observation(
+        db,
+        h8_drift.SCANNER,
+        "2026-W46",
+        {
+            "triggered": True,
+            "readings": {
+                h8_drift.READING_R1: {"status": "ok", "crossed_rw": []},
+                h8_drift.READING_R2: {"status": "ok", "crossed_bh": []},
+                h8_drift.READING_R3: {"status": "drift", "crossed": True},
+            },
+        },
+    )
+    db.commit()
+    item = check_h8_drift(db, now=datetime(2026, 11, 16, 1, 5, tzinfo=UTC))
+    assert item.is_fail
+    assert "flb:p00-30" in item.detail
+
+
+def test_baseline_insufficient_note_has_no_matchweek_claim(
+    db: sqlite3.Connection, small_floor: None
+) -> None:
+    """F2：基线侧不足成因分立——宁缺毋假，不带比赛周间歇文案。"""
+    _seed_baseline(db, n=2, home_win=True)
+    _seed_window(db, n=4, home_win=True)
+    report = h8_drift.compute_h8_week(
+        db, 2026, 46, close_rows=_close_rows(_green_close_rows(n=4))
+    )
+    note = str(report["readings"][h8_drift.READING_R1]["note"])
+    assert "宁缺毋假" in note
+    assert "国际比赛周" not in note
+
+
+def test_week_gap_note_names_missing_weeks() -> None:
+    """F3 纯函数：最新两键跳档 ≥2 周指名缺周；相邻/单键/跨年界不误报。"""
+    gap = h8_drift.week_gap_note(["2026-W47", "2026-W45"])
+    assert gap is not None
+    assert "2026-W46" in gap
+    assert h8_drift.week_gap_note(["2026-W46", "2026-W45"]) is None
+    # 2026=ISO 53 周年（1/1 周四）：W52→W01 间真缺 W53；W53→W01 才相邻
+    assert h8_drift.week_gap_note(["2027-W01", "2026-W53"]) is None
+    assert "2026-W53" in (h8_drift.week_gap_note(["2027-W01", "2026-W52"]) or "")
+    assert h8_drift.week_gap_note(["2026-W46"]) is None
+
+
+def test_morning_check_degrades_on_week_gap(db: sqlite3.Connection) -> None:
+    """F3 接线：W45+W47 留痕（W46 deferred 缺档）→ 晨检黄并点名缺周。"""
+    from goalx_backend.morning_check import check_h8_drift
+
+    _seed_baseline(db, home_win=True)
+    _seed_window(db, home_win=True)
+    green = _close_rows(_green_close_rows())
+    h8_drift.compute_h8_week(db, 2026, 45, close_rows=green)
+    h8_drift.compute_h8_week(db, 2026, 47, close_rows=green)
+    assert h8_drift.latest_window_keys(db) == ["2026-W47", "2026-W45"]
+    item = check_h8_drift(db, now=datetime(2026, 11, 23, 1, 5, tzinfo=UTC))
+    assert item.status == "degraded"
+    assert "缺档" in item.detail
+    assert "2026-W46" in item.detail

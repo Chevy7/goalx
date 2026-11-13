@@ -621,9 +621,11 @@ def check_h8_drift(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
 
     读 latest_h8_face（周读留痕，晨检日读最新行）：红=漂移门越线（任一
     读数族内校正后触发 ⇒ H8 漂移事件——触发 prereg-h8 §4 重扫协议，人裁
-    执行不自动接线）；黄=供给不足（比赛周间歇注记原文随 detail——勿虚警）
-    或留痕 >8 天无新周行或未首跑（不绿冒充）；绿=读数齐备未触发。告警
-    动作到此为止=留痕+红面（停机规则：监测不作搜索手段）。
+    执行不自动接线）；黄=供给不足（比赛周间歇注记原文随 detail——勿虚警；
+    基线侧不足成因分立不带间歇文案）或留痕 >8 天无新周行或周键序列缺档
+    （correctness F3：单周 deferred 被次周成功吸收不可静默）或未首跑
+    （不绿冒充）；绿=读数齐备未触发。告警动作到此为止=留痕+红面
+    （停机规则：监测不作搜索手段）。
     """
     face = h8_drift.latest_h8_face(conn)
     if face is None:
@@ -635,6 +637,11 @@ def check_h8_drift(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
         crossed = h8_drift.crossed_keys(payload)
         scope = f"（越门 {','.join(crossed)}）" if crossed else ""
         parts.append(f"H8 漂移事件{scope}——触发重扫协议（人裁执行，prereg-h8 §4）")
+    gap = h8_drift.week_gap_note(h8_drift.latest_window_keys(conn))
+    if gap is not None:
+        if worst != FAIL:
+            worst = DEGRADED
+        parts.append(gap)
     age = _age_hours(face["created_at"], now)
     if age is None or age > _H8_STALE_DAYS * 24:
         if worst != FAIL:

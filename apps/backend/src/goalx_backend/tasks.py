@@ -1697,6 +1697,29 @@ def anchor_sentinel_capture(
     }
 
 
+def _resolve_week_args(
+    iso_year: int | None, iso_week: int | None, now: datetime | None
+) -> tuple[int, int]:
+    """
+    周读任务共用的 ISO 周实参解析（anchor-sentinel/h8-drift 同规则）。
+
+    成对校验 + 缺省=最近完整周 + 未来周拒收（未来周行会钉死晨检面）。
+    """
+    if (iso_year is None) != (iso_week is None):
+        msg = "--iso-year 与 --iso-week 须成对给出（缺省=最近完整周）"
+        raise ValueError(msg)
+    latest_year, latest_week = anchor_sentinel.latest_complete_iso_week(now)
+    if iso_year is None or iso_week is None:
+        return latest_year, latest_week
+    if (iso_year, iso_week) > (latest_year, latest_week):
+        msg = (
+            f"拒绝未来 ISO 周 {iso_year}-W{iso_week:02d}"
+            f"（最近完整周={latest_year}-W{latest_week:02d}；未来周行会钉死晨检面）"
+        )
+        raise ValueError(msg)
+    return iso_year, iso_week
+
+
 def anchor_sentinel_weekly(
     *,
     iso_year: int | None = None,
@@ -1718,18 +1741,7 @@ def anchor_sentinel_weekly(
     resolved = settings if settings is not None else get_settings()
     if not resolved.db_path.exists():
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
-    if (iso_year is None) != (iso_week is None):
-        msg = "--iso-year 与 --iso-week 须成对给出（缺省=最近完整周）"
-        raise ValueError(msg)
-    latest_year, latest_week = anchor_sentinel.latest_complete_iso_week(now)
-    if iso_year is None or iso_week is None:
-        iso_year, iso_week = latest_year, latest_week
-    elif (iso_year, iso_week) > (latest_year, latest_week):
-        msg = (
-            f"拒绝未来 ISO 周 {iso_year}-W{iso_week:02d}"
-            f"（最近完整周={latest_year}-W{latest_week:02d}；未来周行会钉死晨检面）"
-        )
-        raise ValueError(msg)
+    iso_year, iso_week = _resolve_week_args(iso_year, iso_week, now)
     conn = connect(resolved.db_path)
     try:
         migrate(conn)
@@ -1788,18 +1800,7 @@ def h8_drift_weekly(
     resolved = settings if settings is not None else get_settings()
     if not resolved.db_path.exists():
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
-    if (iso_year is None) != (iso_week is None):
-        msg = "--iso-year 与 --iso-week 须成对给出（缺省=最近完整周）"
-        raise ValueError(msg)
-    latest_year, latest_week = anchor_sentinel.latest_complete_iso_week(now)
-    if iso_year is None or iso_week is None:
-        iso_year, iso_week = latest_year, latest_week
-    elif (iso_year, iso_week) > (latest_year, latest_week):
-        msg = (
-            f"拒绝未来 ISO 周 {iso_year}-W{iso_week:02d}"
-            f"（最近完整周={latest_year}-W{latest_week:02d}；未来周行会钉死晨检面）"
-        )
-        raise ValueError(msg)
+    iso_year, iso_week = _resolve_week_args(iso_year, iso_week, now)
     conn = connect(resolved.db_path)
     try:
         migrate(conn)

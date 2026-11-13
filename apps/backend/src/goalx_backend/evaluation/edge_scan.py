@@ -530,6 +530,15 @@ def settled_jc_rows_face(
     return _settled_jc_rows(conn, date_from=date_from, date_to=date_to)
 
 
+#: 包内复用门面（H8 R2 落窗）：实现向字母映射公共形态（同上不跨模块引私有）
+LETTER_BY_DIRECTION: dict[str, str] = dict(_LETTER_BY_DIRECTION)
+
+
+def outcome_letter(home_goals: int, away_goals: int) -> str:
+    """包内复用门面（H8 R2 落窗）：``_outcome_letter`` 公共入口。"""
+    return _outcome_letter(home_goals, away_goals)
+
+
 def record_observation(
     conn: sqlite3.Connection, scanner: str, window_key: str, payload: dict[str, Any]
 ) -> None:

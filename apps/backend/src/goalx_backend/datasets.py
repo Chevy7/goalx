@@ -512,7 +512,7 @@ _SHADOW_RETRAIN = DatasetSpec(
     ),
 )
 
-#: 注册面（vision-build 票 07 起 21 条，edge-frontier 票 01 加 h8 成 23 条）：
+#: 注册面（edge-frontier 票 01 加 h8-drift-weekly 成 23 条）：
 #: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
     _GUARDIAN,
