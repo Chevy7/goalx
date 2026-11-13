@@ -831,7 +831,7 @@ def test_check_rag_index_lag_states(
 
 def test_morning_check_survives_poison_guardian_bronze(tmp_path: Path) -> None:
     """correctness F2（vision-build 票 06）：bronze 毒丸行/截断 gzip 不炸整检
-    ——run_morning_check 仍产 25 项、项 25 降黄、残行/截断计数可见。"""
+    ——run_morning_check 仍产 27 项、项 25 降黄、残行/截断计数可见。"""
     import gzip as _gzip
 
     from goalx_backend import morning_check as _mc
@@ -868,7 +868,7 @@ def test_morning_check_survives_poison_guardian_bronze(tmp_path: Path) -> None:
         raw_fh.write(b"\x00\x01garbage-not-gzip")
 
     items = _mc.run_morning_check(settings, now=NOW, serve_log=tmp_path / "serve.log")
-    assert len(items) == 26  # 毒丸不废整检：26 项全产出（票 11 加质量门项）
+    assert len(items) == 27  # 毒丸不废整检：27 项全产出（票 11 质量门项+票 01 H8 项）
     rag_item = next(item for item in items if item.name == "rag_index_lag")
     assert rag_item.status == DEGRADED
     assert "残行 1" in rag_item.detail
