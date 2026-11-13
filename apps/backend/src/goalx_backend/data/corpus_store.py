@@ -268,6 +268,28 @@ CREATE TABLE IF NOT EXISTS srct_remat_lock (
     run_token TEXT
 )
 """
+# U11 票 13 lottery.gov.cn 公告列表页周拍（薄面）：逐拍摘要（news_pit_beats
+# 同形，缺周可见面；同日重试按 beat_date 累加计数、最新状态覆盖）+
+# 已知条目账（新条目 diff 的单一真相源；entry_key=公告详情 URL path）
+_LOTTERY_GOV_BEATS_SQL = """
+CREATE TABLE IF NOT EXISTS lottery_gov_beats (
+    beat_date TEXT PRIMARY KEY,
+    observed_at TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    new_entries INTEGER NOT NULL,
+    total_entries INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+_LOTTERY_GOV_ENTRIES_SQL = """
+CREATE TABLE IF NOT EXISTS lottery_gov_entries (
+    entry_key TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    publish_date TEXT,
+    first_seen_at TEXT NOT NULL
+)
+"""
 # live 锚定 sid 的末次发射分区（票 03 correctness F2）：当期班行跨拍改档
 # （league/kickoff 漂移）时旧分区无从从现行数据推导——sidecar 记末次
 # 发射分区，增量触及集并入迁出，防跨分区残留分叉
@@ -322,6 +344,8 @@ _CHECKPOINT_TABLE_SQL = (
     _SRCT_REMAT_STATE_SQL,
     _SRCT_REMAT_LOCK_SQL,
     _SRCT_LIVE_SID_PARTITIONS_SQL,
+    _LOTTERY_GOV_BEATS_SQL,
+    _LOTTERY_GOV_ENTRIES_SQL,
 )
 _TABLE_NAME_RE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)")
 
@@ -1409,6 +1433,79 @@ class CorpusStore:
             .fetchall()
         )
         return {str(row["beat_date"]) for row in rows}
+
+    # ---- U11 票 13：lottery.gov.cn 公告列表页周拍（薄面）----
+
+    def record_lottery_gov_beat(self, row: Mapping[str, object]) -> None:
+        """逐拍摘要落账（同日重试按 beat_date 累加请求计数、最新状态覆盖）。"""
+        conn = self._checkpoint()
+        conn.execute(
+            """
+            INSERT INTO lottery_gov_beats
+                (beat_date, observed_at, requests, status,
+                 new_entries, total_entries, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(beat_date) DO UPDATE SET
+                observed_at = excluded.observed_at,
+                requests = lottery_gov_beats.requests + excluded.requests,
+                status = excluded.status,
+                new_entries = lottery_gov_beats.new_entries + excluded.new_entries,
+                total_entries = excluded.total_entries,
+                updated_at = excluded.updated_at
+            """,
+            (
+                str(row["beat_date"]),
+                str(row["observed_at"]),
+                int(cast("int", row["requests"])),
+                str(row["status"]),
+                int(cast("int", row["new_entries"])),
+                int(cast("int", row["total_entries"])),
+                utc_now_iso(),
+            ),
+        )
+        conn.commit()
+
+    def lottery_gov_beats(self, limit: int = 8) -> list[dict[str, object]]:
+        """最近 N 拍摘要（新→旧；晨检缺周可见面数源）。"""
+        rows = (
+            self._checkpoint()
+            .execute(
+                "SELECT * FROM lottery_gov_beats ORDER BY beat_date DESC LIMIT ?",
+                (limit,),
+            )
+            .fetchall()
+        )
+        return [dict(row) for row in rows]
+
+    def lottery_gov_known_entries(self) -> set[str]:
+        """已知条目键集（新条目 diff 的快照基线；表量级=公告存档条数，无害）。"""
+        rows = (
+            self._checkpoint().execute("SELECT entry_key FROM lottery_gov_entries")
+        ).fetchall()
+        return {str(row["entry_key"]) for row in rows}
+
+    def insert_lottery_gov_entries(
+        self, entries: Mapping[str, Mapping[str, object]], *, first_seen_at: str
+    ) -> int:
+        """条目账追加（INSERT OR IGNORE；返回新插入行数=拍内新条目数）。"""
+        conn = self._checkpoint()
+        before = conn.total_changes
+        for key, entry in entries.items():
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO lottery_gov_entries
+                    (entry_key, title, publish_date, first_seen_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    key,
+                    str(entry["title"]),
+                    str(entry["publish_date"]) if entry.get("publish_date") else None,
+                    first_seen_at,
+                ),
+            )
+        conn.commit()
+        return conn.total_changes - before
 
     def close(self) -> None:
         """关 checkpoint 连接（树文件保留）。"""

@@ -35,7 +35,7 @@ from typing import cast
 from goalx_backend.betting.versioning import rolling_clv_window_rows
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import atomic, utc_now_iso
-from goalx_backend.evaluation import edge_scan
+from goalx_backend.evaluation import edge_scan, h8_drift, jc_overround
 
 # ---- prereg 常数（附录 D 节冻结值；调整=改代码=PR 人审） ----
 
@@ -453,11 +453,16 @@ def rescan_signals(
     四信号重扫唤醒读数（prereg C 节；收缩态下恢复探索的唯一口子）。
 
     信号触发只告警不自动恢复（晨检黄面+月读记档；恢复走人 CLI 相邻
-    步进）。已接线面=③ 联赛分布（fixtures 面，类别 PSI 当前 30 日 vs
-    前 90 日）；① PSI 函数已落、统计量定义随消费票人裁后接线；②④
-    无在滚检测面，如实 unwired（不伪造绿）。第五面 l3l4_timer=B.3 到期
-    读数（票 04 接线）：状态词表独立于四信号（not_applicable|timing|
-    due_*，永不为 fired——B.3 建议的是再收缩，不是唤醒重扫）。
+    步进）。四信号全数接线（U11 票 13 后）：① 赔率结构=H8 周读载体
+    （h8-drift-weekly，读 ``edge_observations`` scanner='h8' 最新行）；
+    ② JC 规则抽水=jc-overround 周读（lottery-ann-weekly 同拍，公告爬拍
+    腿晨检项可见）；③ 联赛分布=fixtures 面类别 PSI（当前 30 日 vs 前
+    90 日）+ league-mix 周读（JC∩Scope 13 周窗 vs corpus 基期）；④
+    季度轻扫=quarterly-sweep deployment（cron 1/4/7/10 月 1 日，跑拍即
+    本面落 ``rescan_signal_events``）。载体已建未首跑=unwired（不伪造
+    绿）。第五面 l3l4_timer=B.3 到期读数（票 04 接线）：状态词表独立于
+    四信号（not_applicable|timing|due_*，永不为 fired——B.3 建议的是
+    再收缩，不是唤醒重扫）。
     """
     resolved = now or datetime.now(UTC)
     iso = resolved.isoformat(timespec="seconds")
@@ -487,25 +492,19 @@ def rescan_signals(
             detail=f"PSI={value:.4f}（当前窗 {sum(current.values())} 场"
             + f" · 最重 {top} {current[top]} 场；阈 0.25 严格 >）",
         )
+    odds = _odds_psi_face(conn)
+    jc_rules = _jc_rules_face(conn)
     timer = l3l4_timer_reading(conn, now=resolved)
     return [
-        RescanSignalFace(
-            name="odds_psi",
-            status="unwired",
-            detail="PSI 函数已落（contraction.psi）；场级结构统计量"
-            + "（had 归一化热门度候选）与 PIT 准入随消费票人裁钉后接线",
-        ),
-        RescanSignalFace(
-            name="jc_rules",
-            status="unwired",
-            detail="JC 玩法/抽水面无在滚检测面（jc-audit 为一次性分析面）",
-        ),
+        odds,
+        jc_rules,
         league,
         RescanSignalFace(
             name="quarterly_sweep",
-            status="unwired",
-            detail=f"下次季度轻扫 {_next_quarter_start(resolved)}"
-            + "（定拍 deployment 未建，四信号静默期保底）",
+            status="ok",
+            detail="载体已建（quarterly-sweep deployment，季度定拍）；下次轻扫"
+            + f" {_next_quarter_start(resolved)}；记账面=rescan_signal_events"
+            + "（季度 period={YYYY}Q{q}，U11 票 13）",
         ),
         # prereg B.3 计时面（票 04 接线）：L2+ 满 183 日且四信号零触发→
         # 建议再降一级；触发史账=rescan_signal_events（v55，月读写口）。
@@ -515,6 +514,65 @@ def rescan_signals(
             detail=timer.detail,
         ),
     ]
+
+
+def _odds_psi_face(conn: sqlite3.Connection) -> RescanSignalFace:
+    """信号①面：H8 周读载体最新行的触发读数（未首跑=unwired 不伪造绿）。"""
+    face = h8_drift.latest_h8_face(conn)
+    if face is None:
+        return RescanSignalFace(
+            name="odds_psi",
+            status="unwired",
+            detail="载体已建（h8-drift-weekly 周读）未首跑——H8 三读数即"
+            + "赔率结构监测腿（census §d：信号①已建）",
+        )
+    payload = face["payload"]
+    if payload.get("triggered"):
+        crossed = h8_drift.crossed_keys(payload)
+        scope = f"（越门 {','.join(crossed)}）" if crossed else ""
+        return RescanSignalFace(
+            name="odds_psi",
+            status="fired",
+            detail=f"H8 漂移事件{scope} @ {face['window_key']}"
+            + "——触发 prereg-h8 §4 重扫协议（人裁执行）",
+        )
+    readings = payload.get("readings", {})
+    summary = ",".join(
+        f"{name.split('_', 1)[0]}={item.get('status')!s}"
+        for name, item in readings.items()
+    )
+    return RescanSignalFace(
+        name="odds_psi",
+        status="ok",
+        detail=f"H8 周读 {face['window_key']}（{summary}）未触发",
+    )
+
+
+def _jc_rules_face(conn: sqlite3.Connection) -> RescanSignalFace:
+    """信号②面：jc-overround 周读最新行（公告爬拍腿=晨检项 lottery_gov 可见）。"""
+    face = jc_overround.latest_overround_face(conn)
+    if face is None:
+        return RescanSignalFace(
+            name="jc_rules",
+            status="unwired",
+            detail="载体已建（lottery-ann-weekly：jc-overround 周读"
+            + "+lottery.gov.cn 公告爬拍）未首跑",
+        )
+    payload = face["payload"]
+    status = str(payload.get("status"))
+    plays = payload.get("plays", {})
+    crossed = [play for play, item in plays.items() if item.get("crossed")]
+    if status == jc_overround.STATUS_DRIFT:
+        detail = (
+            f"分玩法 overround 位移越门 {','.join(crossed)}"
+            + f" @ {face['window_key']}——规则/抽水变化唤醒读数（人裁定夺）"
+        )
+        return RescanSignalFace(name="jc_rules", status="fired", detail=detail)
+    detail = (
+        f"overround 周读 {face['window_key']}（{status}）未越门；"
+        + "公告面=lottery.gov.cn 列表页周拍（晨检项 lottery_gov_beats 可见）"
+    )
+    return RescanSignalFace(name="jc_rules", status=status, detail=detail)
 
 
 # ---- B.3 探针全停计时（prereg 附录 B.3；票 04 缝回填） ----

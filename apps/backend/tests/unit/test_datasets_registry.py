@@ -6,7 +6,8 @@ RESUME/DEAD 推导、checkpoint 表核对钉进字面量，任一漂移即红。
 入列（或撤采翻 resume）必须同步改本文件——这就是"改表"动作的测试面。
 
 钉死时点：vision-build 票 07 = 21 条注册（srct-cutover 票 08 加
-srct-tenure-sync 成 22 条；edge-frontier 票 01 加 h8-drift-weekly 成 23 条）
+srct-tenure-sync 成 22 条；edge-frontier 票 01 加 h8-drift-weekly 成 23 条；
+edge-deep 票 13 加 lottery-ann-weekly+quarterly-sweep 成 25 条）
 （含判死面 eu-odds-closing/
 srcb-collect resume=False；票 04 monthly-read 开月定拍先例 cron 日-of-月位；
 票 07 shadow-retrain 日拍承载漂移即时+月度兜底双触发面）
@@ -51,6 +52,8 @@ _RECORD_NAMES = (
     "anchor-sentinel-capture",
     "anchor-sentinel-weekly",
     "h8-drift-weekly",
+    "lottery-ann-weekly",
+    "quarterly-sweep",
     "weekly-agent",
     "monthly-read",
     "shadow-retrain",
@@ -58,7 +61,7 @@ _RECORD_NAMES = (
 
 
 def test_registry_pinned_to_full_batch() -> None:
-    """全量 23 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
+    """全量 25 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
     by_name = {spec.name: spec for spec in datasets.DATASETS}
     assert tuple(by_name) == _RECORD_NAMES
     # dispatch 与定拍命中同一 tasks 函数（一份实现，两个 adapter）
@@ -81,6 +84,8 @@ def test_registry_pinned_to_full_batch() -> None:
     assert by_name["anchor-sentinel-capture"].task is tasks.anchor_sentinel_capture
     assert by_name["anchor-sentinel-weekly"].task is tasks.anchor_sentinel_weekly
     assert by_name["h8-drift-weekly"].task is tasks.h8_drift_weekly
+    assert by_name["lottery-ann-weekly"].task is tasks.lottery_ann_weekly
+    assert by_name["quarterly-sweep"].task is tasks.quarterly_light_sweep
     assert by_name["weekly-agent"].task is tasks.weekly_agent_batch
     assert by_name["monthly-read"].task is tasks.monthly_read_run
     assert by_name["shadow-retrain"].task is tasks.shadow_retrain_beat
@@ -122,6 +127,8 @@ def test_registry_pinned_to_full_batch() -> None:
         "srct-tenure-sync",
         "anchor-sentinel",
         "h8-drift",
+        "lottery-ann",
+        "quarterly-sweep",
         "weekly-agent",
         "monthly-read",
         "shadow-retrain",
@@ -139,6 +146,19 @@ def test_registry_pinned_to_full_batch() -> None:
     }
     # 判死面 resume=False，其余 True
     assert datasets.dead_names() == ("srcb-collect", "eu-odds-closing")
+
+
+def test_u11_specs_cron_and_checkpoint_tables() -> None:
+    """edge-deep 票 13（U11）两新面钉死：周二 09:30 周拍（避开周一 09 点
+    晨检拥挤带）+ 季度轻扫 1/4/7/10 月 1 日 09:30（月读 09:35 前）；
+    lottery-ann 带语料 checkpoint 表规格核对。"""
+    by_name = {spec.name: spec for spec in datasets.DATASETS}
+    assert by_name["lottery-ann-weekly"].cron == "30 9 * * 2"
+    assert by_name["quarterly-sweep"].cron == "30 9 1 1,4,7,10 *"
+    assert by_name["lottery-ann-weekly"].checkpoint_tables == (
+        "lottery_gov_beats",
+        "lottery_gov_entries",
+    )
 
 
 def test_schedules_serve_list_pinned_golden() -> None:
@@ -194,6 +214,8 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "anchor-sentinel-capture": "*/30 * * * *",
         "anchor-sentinel-weekly": "50 8 * * 1",
         "h8-drift-weekly": "10 9 * * 1",
+        "lottery-ann-weekly": "30 9 * * 2",
+        "quarterly-sweep": "30 9 1 1,4,7,10 *",
         "weekly-agent": "0 6 * * 1",
         "monthly-read": "35 9 1 * *",
         "shadow-retrain": "35 10 * * *",
@@ -358,6 +380,8 @@ def test_checkpoint_tables_registered() -> None:
     registered = corpus_store.checkpoint_table_names()
     for spec in datasets.DATASETS:
         assert set(spec.checkpoint_tables) <= set(registered), spec.name
+    assert "lottery_gov_beats" in registered
+    assert "lottery_gov_entries" in registered
     assert "guardian_sync_state" in registered
     assert "guardian_request_days" in registered
     assert "srct_night_summaries" in registered

@@ -1,5 +1,5 @@
 """
-09:05 晨检代码化：27 项只读红绿面。
+09:05 晨检代码化：29 项只读红绿面。
 
 （ingest-orchestration 票 01 起；票 08 加第 14 项；auto-paper 票 04 加第
 15 项；identity 票 02 加第 16 项；autoresearch 票 04 加第 17 项；
@@ -8,7 +8,8 @@ autoresearch 票 14 加第 18 项；autoresearch 票 19 加第 19 项；
 vision-build 票 05 加第 22 项教训库复审到期；vision-build 票 08 加
 23 项收缩双钟与第 24 项四信号重扫唤醒；vision-build 票 06 加第 25 项
 RAG 两索引落后条数；vision-build 票 11 加第 26 项质量门连续门挂告警；
-edge-frontier-20261113 票 01 加第 27 项 H8 漂移读数面。）
+edge-frontier-20261113 票 01 加第 27 项 H8 漂移读数面；edge-deep
+票 13 加第 28 项公告爬拍缺档与第 29 项 U11 读数面缺周可见。）
 
 goals4 断供 4 个月零痕迹的教训：日志全绿 ≠ 数据在进——护栏防错数据，
 晨检防缺数据。本模块只读不修（repair 各归其主）；网络面第 10 项漂移
@@ -60,6 +61,8 @@ from goalx_backend.evaluation import (
     contraction,
     edge_scan,
     h8_drift,
+    jc_overround,
+    league_mix,
     lessons,
     quality_gate,
     rag,
@@ -93,6 +96,8 @@ _PREMATCH_RECENT_HOURS = 26
 _SENTINEL_STALE_DAYS = 8
 # 项 27 H8 漂移读数面（edge-frontier 票 01）：周读留痕同款 8 天黄线
 _H8_STALE_DAYS = 8
+# 项 28/29 U11 监测面（edge-deep 票 13）：周拍同款 8 天黄线（缺周可见）
+_U11_STALE_DAYS = 8
 # 新闻 PIT 夜拍新鲜界（票 17）：26h 同口径——每晚不开=永久缺口，
 # 断夜黄（degraded）不红（ponytail 睡眠漏跑协议允许，缺夜可见即可）
 _NEWS_PIT_FRESH_HOURS = 26
@@ -651,6 +656,97 @@ def check_h8_drift(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
     return CheckItem("h8_drift", worst, "; ".join(parts))
 
 
+def check_lottery_gov_beats(store: CorpusStore, *, now: datetime) -> CheckItem:
+    """
+    项 28 lottery.gov.cn 公告爬拍缺档可见（edge-deep 票 13，U11）。
+
+    E-36 信号②公告腿的可见面：未开拍=部署前合法态绿面如实标注（news_pit
+    先例）；已开拍后最新拍非 ok（TLS/WAF 前科归因留痕）或 >8 天无新拍
+    =黄。黄态勿虚警：规则类新公告由人读 diff 判读，本项只保「缺档可见」。
+    """
+    beats = store.lottery_gov_beats(limit=1)
+    if not beats:
+        return CheckItem(
+            "lottery_gov_beats",
+            OK,
+            "未开拍（拍挂 lottery-ann-weekly 周二 09:30，U11 票 13）",
+        )
+    latest = beats[0]
+    if str(latest["status"]) != "ok":
+        return CheckItem(
+            "lottery_gov_beats",
+            DEGRADED,
+            f"最新拍 {latest['beat_date']} 状态 {latest['status']}"
+            + "（出网失败留痕——TLS/WAF 前科按指纹/头归因，人查）",
+        )
+    age = _age_hours(str(latest["observed_at"]), now)
+    if age is None or age > _U11_STALE_DAYS * 24:
+        age_note = "坏时间戳" if age is None else f"{age:.0f}h"
+        return CheckItem(
+            "lottery_gov_beats",
+            DEGRADED,
+            f"最新 ok 拍 {latest['beat_date']} 已 {age_note}（>8 天线缺周）",
+        )
+    return CheckItem(
+        "lottery_gov_beats",
+        OK,
+        f"最新 ok 拍 {latest['beat_date']} · 条目 {latest['total_entries']}"
+        + f"（本拍新 {latest['new_entries']}）",
+    )
+
+
+def check_u11_readings(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
+    """
+    项 29 U11 读数面缺周可见（edge-deep 票 13：jc-overround+league-mix）。
+
+    E-36 信号②③周读的可见面（observations-only，永不红）：黄=未首跑/
+    供给不足（间歇注记原文随 detail——勿虚警）/越门唤醒读数（人裁定夺）
+    /周键缺档或留痕 >8 天；绿=两读数齐备未越门。缺周补跑=goalx
+    lottery-ann（--iso-year/--iso-week 成对）。
+    """
+    faces: list[tuple[str, dict[str, Any] | None, list[str], str]] = [
+        (
+            "overround",
+            jc_overround.latest_overround_face(conn),
+            jc_overround.latest_window_keys(conn),
+            "信号②唤醒读数（规则/抽水变化，人裁定夺）",
+        ),
+        (
+            "league_mix",
+            league_mix.latest_league_mix_face(conn),
+            league_mix.latest_window_keys(conn),
+            "信号③唤醒读数（联赛构成漂移，人裁定夺）",
+        ),
+    ]
+    parts: list[str] = []
+    worst = OK
+    for label, face, keys, wake_note in faces:
+        if face is None:
+            worst = DEGRADED
+            parts.append(f"{label}=未首跑")
+            continue
+        payload: dict[str, Any] = face["payload"]
+        status = str(payload.get("status"))
+        parts.append(f"{label}={status}")
+        if status == "drift":
+            worst = DEGRADED
+            parts.append(f"{label}越门：{wake_note}")
+        elif status == "insufficient":
+            worst = DEGRADED
+            note = str(payload.get("note", "供给不足。"))
+            parts.append(f"{label}注记：{note}")
+        gap = h8_drift.week_gap_note(keys, command="goalx lottery-ann")
+        if gap is not None:
+            worst = DEGRADED
+            parts.append(gap)
+        age = _age_hours(face["created_at"], now)
+        if age is None or age > _U11_STALE_DAYS * 24:
+            worst = DEGRADED
+            age_note = "坏时间戳" if age is None else f"{age:.0f}h"
+            parts.append(f"{label} 读数面 {age_note} 无新周行（>8 天线）")
+    return CheckItem("u11_readings", worst, "; ".join(parts))
+
+
 def check_srct_season_rhythm(
     duck_con: duckdb.DuckDBPyConnection | None, *, now: datetime
 ) -> CheckItem:
@@ -958,7 +1054,7 @@ def run_morning_check(
     now: datetime | None = None,
     serve_log: Path | None = None,
 ) -> list[CheckItem]:
-    """跑全部 27 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
+    """跑全部 29 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
     resolved_now = now or datetime.now(UTC)
     log_path = serve_log or Path.cwd() / ".scratch" / "prefect-serve.log"
     items = [check_stack(), check_runtime_fingerprint(log_path)]
@@ -989,7 +1085,9 @@ def run_morning_check(
                 check_prematch_snapshots(store, now=resolved_now),
                 check_anchor_sentinel(conn, now=resolved_now),
                 check_h8_drift(conn, now=resolved_now),
+                check_u11_readings(conn, now=resolved_now),
                 check_news_pit_beats(store, now=resolved_now),
+                check_lottery_gov_beats(store, now=resolved_now),
                 check_lessons_review_due(now=resolved_now),
                 check_contraction_clocks(conn, now=resolved_now),
                 check_rescan_signals(conn, now=resolved_now),
