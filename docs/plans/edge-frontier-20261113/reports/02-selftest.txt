@@ -1,0 +1,10 @@
+=== 票 02 J3 · stage=selftest · 2026-11-13T17:54:58+08:00 ===
+E-39 模块：/Users/chevy/Desktop/code/goalx-wt-frontier-02/docs/plans/edge-research-20261112/reports/11-constructive-upper-bound.py
+  [1] E-39 常量+纯函数 fixture：ok（devig/e_9/quasi_phi/shift/mix 手算一致）
+  [2] 支付函数常量：ok（0.192×sale / 0.64×rj_sale / 500 万封顶手算一致）
+  [3] D1 闭式 vs 独立枚举（4 腿全枚举，票面口径 1/(1+ρ)）：ok；ρ=0 退化 E-39 独立项：ok
+  [4] D1 任9 闭式 0.000273 vs MC 0.000350（SE 0.000042，5σ 内）：ok
+  [5] D2 因子化 e_9(x∘w)/e_9(w) vs 显式子集归一枚举（κ=1/2/4）：ok；κ=0 退化均匀：ok
+  [6] S5 读缝（latest_odds_by_selection_asof PIT/缺腿/兜底/未知时刻）：ok
+  [7] 快照钉账：ttt14 1625 + goals4 113 = 1738（1,738 口径）| public_shares 4 期：ok
+selftest ok：装配+fixture 断言全过；未产出任何研究读数。
