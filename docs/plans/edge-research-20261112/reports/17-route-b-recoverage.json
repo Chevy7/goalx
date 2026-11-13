@@ -1,0 +1,259 @@
+{
+  "built_at": "2026-11-13T12:49:45+08:00",
+  "revision": "修订 1 主样本=JC 在售期内首个达门事件（prereg 修订记录 2026-11-13）",
+  "slices": {
+    "英伦合并": {
+      "windows": {
+        "搜索": {
+          "paired_matches_reading_face": 4508,
+          "main_events": 3648,
+          "main_event_types": {
+            "J": 220,
+            "S": 3428
+          },
+          "main_events_with_q": 3648,
+          "z_J_nonnull_main": 220,
+          "z_S_nonnull_main": 3428,
+          "main_event_hours_before_kickoff": {
+            "p10": 16.695,
+            "p50": 45.11666666666667,
+            "p90": 67.03166666666667
+          },
+          "executable_J_main": 220
+        },
+        "验证": {
+          "paired_matches_reading_face": 966,
+          "main_events": 929,
+          "main_event_types": {
+            "J": 42,
+            "S": 887
+          },
+          "main_events_with_q": 929,
+          "z_J_nonnull_main": 42,
+          "z_S_nonnull_main": 887,
+          "main_event_hours_before_kickoff": {
+            "p10": 10.833333333333334,
+            "p50": 33.53333333333333,
+            "p90": 58.60333333333334
+          },
+          "executable_J_main": 42
+        },
+        "确认": {
+          "paired_matches_reading_face": 1082,
+          "main_events": 1036,
+          "main_event_types": {
+            "J": 12,
+            "S": 1024
+          },
+          "main_events_with_q": 1036,
+          "z_J_nonnull_main": 12,
+          "z_S_nonnull_main": 1024,
+          "main_event_hours_before_kickoff": {
+            "p10": 10.891666666666666,
+            "p50": 33.916666666666664,
+            "p90": 57.55833333333334
+          },
+          "executable_J_main": 12
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 4508,
+        "search_joint_main_events": 220,
+        "met_200": true,
+        "met_100_joint": true,
+        "verdict": "进读数族"
+      }
+    },
+    "E1英冠": {
+      "windows": {
+        "搜索": {
+          "paired_matches_reading_face": 2446,
+          "main_events": 1946,
+          "main_event_types": {
+            "J": 109,
+            "S": 1837
+          },
+          "main_events_with_q": 1946,
+          "z_J_nonnull_main": 109,
+          "z_S_nonnull_main": 1837,
+          "main_event_hours_before_kickoff": {
+            "p10": 12.0,
+            "p50": 32.733333333333334,
+            "p90": 50.325
+          },
+          "executable_J_main": 109
+        },
+        "验证": {
+          "paired_matches_reading_face": 417,
+          "main_events": 386,
+          "main_event_types": {
+            "J": 19,
+            "S": 367
+          },
+          "main_events_with_q": 386,
+          "z_J_nonnull_main": 19,
+          "z_S_nonnull_main": 367,
+          "main_event_hours_before_kickoff": {
+            "p10": 9.441666666666666,
+            "p50": 12.941666666666666,
+            "p90": 33.891666666666666
+          },
+          "executable_J_main": 19
+        },
+        "确认": {
+          "paired_matches_reading_face": 422,
+          "main_events": 394,
+          "main_event_types": {
+            "J": 8,
+            "S": 386
+          },
+          "main_events_with_q": 394,
+          "z_J_nonnull_main": 8,
+          "z_S_nonnull_main": 386,
+          "main_event_hours_before_kickoff": {
+            "p10": 9.205,
+            "p50": 15.725,
+            "p90": 36.595
+          },
+          "executable_J_main": 8
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 2446,
+        "search_joint_main_events": 109,
+        "met_200": true,
+        "met_100_joint": true,
+        "verdict": "进读数族"
+      }
+    },
+    "E0英超": {
+      "windows": {
+        "搜索": {
+          "paired_matches_reading_face": 1595,
+          "main_events": 1345,
+          "main_event_types": {
+            "J": 59,
+            "S": 1286
+          },
+          "main_events_with_q": 1345,
+          "z_J_nonnull_main": 59,
+          "z_S_nonnull_main": 1286,
+          "main_event_hours_before_kickoff": {
+            "p10": 34.913333333333334,
+            "p50": 47.483333333333334,
+            "p90": 71.76
+          },
+          "executable_J_main": 59
+        },
+        "验证": {
+          "paired_matches_reading_face": 549,
+          "main_events": 543,
+          "main_event_types": {
+            "J": 23,
+            "S": 520
+          },
+          "main_events_with_q": 543,
+          "z_J_nonnull_main": 23,
+          "z_S_nonnull_main": 520,
+          "main_event_hours_before_kickoff": {
+            "p10": 31.78666666666667,
+            "p50": 36.983333333333334,
+            "p90": 60.47666666666667
+          },
+          "executable_J_main": 23
+        },
+        "确认": {
+          "paired_matches_reading_face": 660,
+          "main_events": 642,
+          "main_event_types": {
+            "J": 4,
+            "S": 638
+          },
+          "main_events_with_q": 642,
+          "z_J_nonnull_main": 4,
+          "z_S_nonnull_main": 638,
+          "main_event_hours_before_kickoff": {
+            "p10": 28.486666666666668,
+            "p50": 35.94166666666666,
+            "p90": 59.1
+          },
+          "executable_J_main": 4
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 1595,
+        "search_joint_main_events": 59,
+        "met_200": true,
+        "met_100_joint": false,
+        "verdict": "规格注册不判读（§6.6：修订规则下门槛仍未达——只报覆盖账）"
+      }
+    },
+    "SC0苏超": {
+      "windows": {
+        "搜索": {
+          "paired_matches_reading_face": 467,
+          "main_events": 357,
+          "main_event_types": {
+            "J": 52,
+            "S": 305
+          },
+          "main_events_with_q": 357,
+          "z_J_nonnull_main": 52,
+          "z_S_nonnull_main": 305,
+          "main_event_hours_before_kickoff": {
+            "p10": 28.80666666666667,
+            "p50": 46.55,
+            "p90": 66.81666666666666
+          },
+          "executable_J_main": 52
+        },
+        "验证": {
+          "paired_matches_reading_face": 0,
+          "main_events": 0,
+          "main_event_types": {
+            "J": 0,
+            "S": 0
+          },
+          "main_events_with_q": 0,
+          "z_J_nonnull_main": 0,
+          "z_S_nonnull_main": 0,
+          "main_event_hours_before_kickoff": {
+            "p10": NaN,
+            "p50": NaN,
+            "p90": NaN
+          },
+          "executable_J_main": 0
+        },
+        "确认": {
+          "paired_matches_reading_face": 0,
+          "main_events": 0,
+          "main_event_types": {
+            "J": 0,
+            "S": 0
+          },
+          "main_events_with_q": 0,
+          "z_J_nonnull_main": 0,
+          "z_S_nonnull_main": 0,
+          "main_event_hours_before_kickoff": {
+            "p10": NaN,
+            "p50": NaN,
+            "p90": NaN
+          },
+          "executable_J_main": 0
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 467,
+        "search_joint_main_events": 52,
+        "met_200": true,
+        "met_100_joint": false,
+        "verdict": "规格注册不判读（§6.6：修订规则下门槛仍未达——只报覆盖账）"
+      }
+    }
+  },
+  "preread_gate": {
+    "main_slice_verdict": "进读数族",
+    "stop_66_triggered": false
+  },
+  "reading_a_surface_reference": "读数 A 面（全部联合事件）不受修订影响——票 16 覆盖账数字引用见报告"
+}

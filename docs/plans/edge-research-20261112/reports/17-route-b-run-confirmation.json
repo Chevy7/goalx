@@ -1,0 +1,5 @@
+{
+  "stage": "confirmation",
+  "consumed": false,
+  "reason": "gate FAIL（验证窗零存活）"
+}

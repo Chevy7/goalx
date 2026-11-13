@@ -1,0 +1,81 @@
+=== 票 17 路线 B 修订规则跑数 · stage=arms · 2026-11-13T12:44:40+08:00 ===
+[wk] odds chunk 1/66: cum sids=0
+[wk] odds chunk 2/66: cum sids=0
+[wk] odds chunk 3/66: cum sids=0
+[wk] odds chunk 4/66: cum sids=0
+[wk] odds chunk 5/66: cum sids=0
+[wk] odds chunk 6/66: cum sids=0
+[wk] odds chunk 7/66: cum sids=26
+[wk] odds chunk 8/66: cum sids=126
+[wk] odds chunk 9/66: cum sids=226
+[wk] odds chunk 10/66: cum sids=326
+[wk] odds chunk 11/66: cum sids=426
+[wk] odds chunk 12/66: cum sids=526
+[wk] odds chunk 13/66: cum sids=626
+[wk] odds chunk 14/66: cum sids=726
+[wk] odds chunk 15/66: cum sids=826
+[wk] odds chunk 16/66: cum sids=926
+[wk] odds chunk 17/66: cum sids=1026
+[wk] odds chunk 18/66: cum sids=1126
+[wk] odds chunk 19/66: cum sids=1226
+[wk] odds chunk 20/66: cum sids=1326
+[wk] odds chunk 21/66: cum sids=1426
+[wk] odds chunk 22/66: cum sids=1526
+[wk] odds chunk 23/66: cum sids=1626
+[wk] odds chunk 24/66: cum sids=1726
+[wk] odds chunk 25/66: cum sids=1826
+[wk] odds chunk 26/66: cum sids=1926
+[wk] odds chunk 27/66: cum sids=2026
+[wk] odds chunk 28/66: cum sids=2126
+[wk] odds chunk 29/66: cum sids=2226
+[wk] odds chunk 30/66: cum sids=2326
+[wk] odds chunk 31/66: cum sids=2426
+[wk] odds chunk 32/66: cum sids=2526
+[wk] odds chunk 33/66: cum sids=2626
+[wk] odds chunk 34/66: cum sids=2726
+[wk] odds chunk 35/66: cum sids=2826
+[wk] odds chunk 36/66: cum sids=2926
+[wk] odds chunk 37/66: cum sids=3026
+[wk] odds chunk 38/66: cum sids=3126
+[wk] odds chunk 39/66: cum sids=3226
+[wk] odds chunk 40/66: cum sids=3326
+[wk] odds chunk 41/66: cum sids=3426
+[wk] odds chunk 42/66: cum sids=3526
+[wk] odds chunk 43/66: cum sids=3626
+[wk] odds chunk 44/66: cum sids=3726
+[wk] odds chunk 45/66: cum sids=3826
+[wk] odds chunk 46/66: cum sids=3926
+[wk] odds chunk 47/66: cum sids=4026
+[wk] odds chunk 48/66: cum sids=4126
+[wk] odds chunk 49/66: cum sids=4226
+[wk] odds chunk 50/66: cum sids=4326
+[wk] odds chunk 51/66: cum sids=4426
+[wk] odds chunk 52/66: cum sids=4526
+[wk] odds chunk 53/66: cum sids=4626
+[wk] odds chunk 54/66: cum sids=4726
+[wk] odds chunk 55/66: cum sids=4826
+[wk] odds chunk 56/66: cum sids=4926
+[wk] odds chunk 57/66: cum sids=5026
+[wk] odds chunk 58/66: cum sids=5126
+[wk] odds chunk 59/66: cum sids=5226
+[wk] odds chunk 60/66: cum sids=5326
+[wk] odds chunk 61/66: cum sids=5426
+[wk] odds chunk 62/66: cum sids=5526
+[wk] odds chunk 63/66: cum sids=5626
+[wk] odds chunk 64/66: cum sids=5726
+[wk] odds chunk 65/66: cum sids=5826
+[wk] odds chunk 66/66: cum sids=5925
+[wk] 1000/6599 场装配完成
+[wk] 1500/6599 场装配完成
+[wk] 2000/6599 场装配完成
+[wk] 2500/6599 场装配完成
+[wk] 3000/6599 场装配完成
+[wk] 3500/6599 场装配完成
+[wk] 4000/6599 场装配完成
+[wk] 4500/6599 场装配完成
+[wk] 5000/6599 场装配完成
+[wk] 5500/6599 场装配完成
+[wk] 6000/6599 场装配完成
+[wk] 6500/6599 场装配完成
+[wk] main 臂交叉核对（重抽 vs 缓存重选）：{'cache_mains': 5613, 'rebuilt_mains': 5613, 'sid_diff': 0, 'event_mismatch': 0, 'z_mismatch': 0}
+[wk] W×K 臂修订主事件缓存 → /tmp/route_b_cache/b_wk_main_events.json.gz
