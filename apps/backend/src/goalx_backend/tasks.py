@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import multiprocessing
 import sqlite3
 import time
@@ -1785,22 +1786,47 @@ def h8_drift_weekly(
     settings: Settings | None = None,
     now: datetime | None = None,
     close_rows: h8_drift.CloseRows | None = None,
+    jc_face: h8_drift.JcFace | None = None,
 ) -> dict[str, object]:
     """
-    H8 漂移监测周读（edge-frontier-20261113 票 01，prereg-h8）。
+    H8 漂移监测周读（edge-frontier-20261113 票 01，prereg-h8 含修订 1）。
 
     周一 09:10（anchor-sentinel 08:50 后）三读数位移计算+留痕。缺省=
     最近完整 ISO 周（晚于它的周拒收——未来周行会钉死晨检面）；R2 收盘面
     经 corpus duckdb 只读桥（gold_reader 单一读数口）；桥缺席/视图缺
     （金丝雀读 close1x2_cons 列）=deferred 不落行——系统故障不冒充
-    「供给不足-黄」（anchor-sentinel F2 先例）。iso_year/iso_week/
-    settings/now/close_rows 注入口只服务测试接缝。红态=漂移事件触发
-    prereg-h8 §4 重扫协议（人裁执行，本任务无自动重扫接线）。
+    「供给不足-黄」（anchor-sentinel F2 先例）。R1/R3=bronze JC 十年
+    自包含面（修订 1：SP 末笔×官方比分同源行，窗与基线同口径）；bronze
+    缺席/损坏=R1/R3 黄（基线源不可读）而 R2 照算。iso_year/iso_week/
+    settings/now/close_rows/jc_face 注入口只服务测试接缝。红态=漂移事件
+    触发 prereg-h8 §4 重扫协议（人裁执行，本任务无自动重扫接线）。
     """
     resolved = settings if settings is not None else get_settings()
     if not resolved.db_path.exists():
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
     iso_year, iso_week = _resolve_week_args(iso_year, iso_week, now)
+    if jc_face is None:
+        bronze = resolved.corpus_root.joinpath(*h8_drift.BRONZE_JC_REL)
+
+        def _bronze_face() -> tuple[
+            list[Any], list[tuple[float, float, float]], list[Any], dict[str, int]
+        ]:
+            window_from, _window_end = h8_drift.week_window(iso_year, iso_week)
+            payloads = h8_drift.load_bronze_jc_payloads(str(bronze))
+            return h8_drift.jc_face_from_payloads(
+                payloads.values(), window_from=window_from, window_end=_window_end
+            )
+
+        def _jc_face() -> tuple[
+            list[Any], list[tuple[float, float, float]], list[Any], dict[str, int]
+        ]:
+            try:
+                return _bronze_face()
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError, KeyError) as exc:
+                logger.warning("h8-drift-weekly bronze JC 面不可读: {}", exc)
+                return [], [], [], {"n_win": 0, "n_base": 0, "bronze_error": 1}
+
+        jc_face = _jc_face
     conn = connect(resolved.db_path)
     try:
         migrate(conn)
@@ -1827,7 +1853,7 @@ def h8_drift_weekly(
 
                 close_rows = _bridge_rows
             report = h8_drift.compute_h8_week(
-                conn, iso_year, iso_week, close_rows=close_rows
+                conn, iso_year, iso_week, close_rows=close_rows, jc_face=jc_face
             )
         finally:
             if duck_con is not None:

@@ -9,9 +9,10 @@ H8 漂移事件（红态），触发 prereg-h8 §4 重扫协议（人裁执行�
 
 三读数（prereg-h8 §1，判据先于读数冻结）：
 
-- **R1 S1 桶读数位移**（21 段族）：JC had as-of 开球简单归一（edge_scan
-  同仪器：``settled_jc_rows_face``/``calibration_segments``/``BUCKET_EDGES``），
-  滚动 90 日窗段 dev vs 窗前全部已结算史基线带；门=|dev_win−dev_base|>
+- **R1 S1 桶读数位移**（21 段族）：JC had SP 末笔简单归一（修订 1=bronze
+  sp_history 自包含面：SP 末笔×官方比分同一行，窗与基线同源同口径；
+  分桶/统计 ``calibration_segments``/``BUCKET_EDGES`` 与 S1 同仪器），
+  滚动 90 日窗段 dev vs 窗前全部可得史基线带；门=|dev_win−dev_base|>
   2·√(SE_win²+SE_base²) 且 n_win≥100；RW stepdown α=0.05（重抽样单元=场）。
 - **R2 收盘校准面位移**（3 读数族）：gold ``match_features`` 的
   ``close1x2_cons_h/d/a``（srct 共识收盘，PR#296；经 close_rows 注入缝
@@ -31,13 +32,15 @@ duckdb 只读桥 gold_reader.fetch_market_face_rows）。
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, cast
 
+from goalx_backend import odds_math as om
 from goalx_backend.evaluation import edge_scan
 
 #: 读数面身份（edge_observations/edge_findings 的 scanner 键）
@@ -51,9 +54,9 @@ RW_ALPHA = 0.05  # R1 族内校正显著水平（Romano-Wolf stepdown）
 RW_REPLICATES = 2000  # RW Monte Carlo 复制数（S1 同值）
 BH_ALPHA = 0.05  # R2 族内校正显著水平（BH step-up）
 FLB_PROB_CEILING = 0.30  # R3 长赔界（E-01 口径 p<0.30 三带）
-#: 基线带起点哨值=窗前全部可得史（生产 JC as-of 面锚可解史自 ~2026-09 起、
-#: cons 面自 2016-17 起——首读实测：R1/R3 基线随生产面向前积累，prereg-h8 §6.2）
-BASELINE_FROM = "0000-01-01"
+#: R1/R3 JC 十年自包含面（修订 1）：bronze sp_history——SP 末笔×官方比分
+#: （sectionsNo999）同一行，69,407 场 2016–2026；窗与基线同源同口径。
+BRONZE_JC_REL = ("bronze", "jc", "sp_history.ndjson.gz")
 
 #: 注册检验总数（prereg-h8 §3：族分列 21+3+1=25）
 REGISTERED_TESTS: dict[str, int] = {"r1": 21, "r2": 3, "r3": 1, "total": 25}
@@ -84,6 +87,118 @@ SUPPLY_NOTE = (
 #: gold_reader.fetch_market_face_rows；行形状=match_features 面 dict，
 #: 本模块只取 day/close1x2_cons_*/home_goals/away_goals）
 CloseRows = Callable[[], list[dict[str, Any]]]
+
+#: R1/R3 JC 面注入缝（生产=tasks 侧 bronze 十年自包含面装载；返回
+#: (窗行, 窗 match 三元组, 基线行, 覆盖账)——修订 1：窗与基线同源同口径）
+JcFace = Callable[
+    [],
+    tuple[
+        list[edge_scan.ObsRow],
+        list[tuple[float, float, float]],
+        list[edge_scan.ObsRow],
+        dict[str, int],
+    ],
+]
+
+
+def load_bronze_jc_payloads(path: str) -> dict[str, dict[str, Any]]:
+    """
+    Bronze sp_history → latest-per-sid payload（append-only 后行胜出）。
+
+    末笔时刻单调性=E-40 三轴 review 审计先例（0 违例）；isCancel 行不进 latest。
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            rec = cast("dict[str, Any]", json.loads(line))
+            payload = cast("dict[str, Any]", rec.get("payload") or {})
+            if payload.get("isCancel"):
+                continue
+            latest[str(rec["sid"])] = payload
+    return latest
+
+
+def _parse_jc_terminal(
+    payload: dict[str, Any],
+) -> tuple[str, tuple[float, float, float], int, int] | None:
+    """单场终值解析：末笔 SP 三价+官方比分；守门=有比分/可解析/min(odds)>1。"""
+    history = cast("dict[str, Any]", payload.get("oddsHistory") or {})
+    had = cast("list[dict[str, Any]]", history.get("hadList") or [])
+    if not had:
+        return None
+    close = had[-1]
+    day = str(close.get("updateDate") or "")
+    score = payload.get("sectionsNo999")
+    if not day or not isinstance(score, str) or ":" not in score:
+        return None
+    try:
+        odds = (float(close["h"]), float(close["d"]), float(close["a"]))
+        home_goals, away_goals = (int(part) for part in score.split(":"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if min(odds) <= 1.0:
+        return None
+    return day, odds, home_goals, away_goals
+
+
+def jc_face_from_payloads(
+    payloads: Iterable[dict[str, Any]],
+    *,
+    window_from: str,
+    window_end: str,
+) -> tuple[
+    list[edge_scan.ObsRow],
+    list[tuple[float, float, float]],
+    list[edge_scan.ObsRow],
+    dict[str, int],
+]:
+    """
+    JC 自包含面（纯）：SP 末笔×官方比分（sectionsNo999）→ 窗/基线两列观测。
+
+    行日=末笔 updateDate（≈停售日，北京钟面日粒度）；基线=day 严格早于
+    window_from，窗=[from,end]，窗后弃。解析失败/无比分行入覆盖账跳过。
+    """
+    win_rows: list[edge_scan.ObsRow] = []
+    base_rows: list[edge_scan.ObsRow] = []
+    win_probs: list[tuple[float, float, float]] = []
+    cov = {"n_bronze": 0, "n_had": 0, "n_scored": 0, "n_win": 0, "n_base": 0}
+    for payload in payloads:
+        cov["n_bronze"] += 1
+        history = cast("dict[str, Any]", payload.get("oddsHistory") or {})
+        if not history.get("hadList"):
+            continue
+        cov["n_had"] += 1
+        parsed = _parse_jc_terminal(payload)
+        if parsed is None:
+            continue
+        cov["n_scored"] += 1
+        day, odds, home_goals, away_goals = parsed
+        probs = cast("tuple[float, float, float]", om.normalized_implied(odds))
+        letter = edge_scan.outcome_letter(home_goals, away_goals)
+        target: list[edge_scan.ObsRow] | None
+        probs_target: list[tuple[float, float, float]] | None = None
+        if window_from <= day <= window_end:
+            target = win_rows
+            probs_target = win_probs
+            cov["n_win"] += 1
+        elif day < window_from:
+            target = base_rows
+            cov["n_base"] += 1
+        else:
+            target = None
+        if target is None:
+            continue
+        for position, direction in enumerate(edge_scan.DIRECTIONS):
+            target.append(
+                edge_scan.ObsRow(
+                    direction=direction,
+                    prob=probs[position],
+                    hit=letter == edge_scan.LETTER_BY_DIRECTION[direction],
+                )
+            )
+        if probs_target is not None:
+            probs_target.append(probs)
+    return win_rows, win_probs, base_rows, cov
 
 
 # ---- 纯函数（prereg-h8 §1 各读数的统计口径，测试直证） ----
@@ -401,46 +516,48 @@ def compute_h8_week(
     iso_week: int,
     *,
     close_rows: CloseRows,
+    jc_face: JcFace | None = None,
 ) -> dict[str, Any]:
     """
     周读（幂等=同周键 REPLACE 观测、findings UNIQUE 吸收）。
 
     三读数计算 + ``edge_observations``（scanner='h8'，window_key=ISO
     周键）留痕 + 越门 ``edge_findings`` 落账（复用 edge_scan.insert_findings）。
-    只读数据源：R1/R3 走主库已结算面（deferred 读事务，run_s1 同款），
-    R2 走 close_rows 注入缝（生产=tasks 侧 duck 只读桥）。触发位=任一
-    读数族内校正后越门（prereg-h8 §1.4）；黄读数不参与触发。
+    只读数据源：R1/R3 走 jc_face 注入缝（修订 1=bronze JC 十年自包含面，
+    窗与基线同源；缝缺席=R1/R3 黄不判门）、R2 走 close_rows 注入缝
+    （生产=tasks 侧 duck 只读桥）。触发位=任一读数族内校正后越门
+    （prereg-h8 §1.4）；黄读数不参与触发。
     """
     window_from, window_end = week_window(iso_year, iso_week)
     window_key = f"{iso_year}-W{iso_week:02d}"
-    # 读相一个 deferred 读事务（run_s1 同款 correctness F3）：窗行+基线行
-    # 不被并发采集拍涂改；读毕回滚再进写相
-    own_txn = not conn.in_transaction
-    if own_txn:
-        conn.execute("BEGIN")
-    try:
-        win_rows, win_probs, win_cov = edge_scan.settled_jc_rows_face(
-            conn, date_from=window_from, date_to=window_end
-        )
-        base_to = (date.fromisoformat(window_from) - timedelta(days=1)).isoformat()
-        base_rows, _base_probs, base_cov = edge_scan.settled_jc_rows_face(
-            conn, date_from=BASELINE_FROM, date_to=base_to
-        )
-    finally:
-        if own_txn:
-            conn.execute("ROLLBACK")
+    if jc_face is None:
+        win_rows: list[edge_scan.ObsRow] = []
+        win_probs: list[tuple[float, float, float]] = []
+        base_rows: list[edge_scan.ObsRow] = []
+        jc_cov: dict[str, int] = {"n_win": 0, "n_base": 0, "unwired": 1}
+    else:
+        win_rows, win_probs, base_rows, jc_cov = jc_face()
     readings = {
         READING_R1: _r1_reading(
             win_rows,
             win_probs,
-            int(win_cov["n_with_jc"]),
+            int(jc_cov.get("n_win", 0)),
             base_rows,
-            int(base_cov["n_with_jc"]),
+            int(jc_cov.get("n_base", 0)),
             window_key,
         ),
         READING_R2: _r2_reading(close_rows(), window_from, window_end),
         READING_R3: _r3_reading(win_rows, base_rows),
     }
+    if jc_cov.get("bronze_error") or jc_cov.get("unwired"):
+        # 成因分立（F2 同族）：面源故障/未接线 ≠ 供给间歇，注记如实
+        cause = (
+            "JC 十年面不可读（bronze 缺席/损坏）"
+            if jc_cov.get("bronze_error")
+            else "JC 面未接线（jc_face 缝缺席）"
+        )
+        for name in (READING_R1, READING_R3):
+            readings[name]["note"] = f"{cause}。宁缺毋假。"
     triggered = any(reading["status"] == STATUS_DRIFT for reading in readings.values())
     report: dict[str, Any] = {
         "face": "h8-drift-weekly",
@@ -448,6 +565,7 @@ def compute_h8_week(
         "iso_week": iso_week,
         "window_key": window_key,
         "window": {"from": window_from, "to": window_end, "days": WINDOW_DAYS},
+        "jc_face_coverage": jc_cov,
         "gate": {
             "gate_se": GATE_SE,
             "min_n": MIN_N,

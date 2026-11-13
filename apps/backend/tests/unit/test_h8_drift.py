@@ -21,11 +21,8 @@ from typing import Any
 
 import pytest
 
-from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import results as rs_store
 from goalx_backend.db import connect, migrate
 from goalx_backend.evaluation import edge_scan, h8_drift
-from goalx_backend.models import DrawResultInput, MatchCodeInput, SnapshotInput
 
 # ---- 冻结常量（prereg-h8 §5 自由度清单逐字钉死） ----
 
@@ -150,52 +147,25 @@ def test_displacement_segments_join_and_gate() -> None:
 # ---- 库面 fixture：已结算竞彩场（test_edge_scan 同款种子形态） ----
 
 
-def _seed_jc_settled(
-    db: sqlite3.Connection,
-    *,
-    kickoff: str,
-    business_date: str,
-    home_goals: int,
-    away_goals: int,
-    jc_odds: tuple[float, float, float],
-    tag: str,
-) -> int:
-    """一场已结算竞彩场：场档+业务日码+赛果+JC had 报价（as-of 开球可用）。"""
-    comp = fx_store.upsert_competition(db, "测试联赛")
-    home = fx_store.upsert_team(db, f"主队{tag}")
-    away = fx_store.upsert_team(db, f"客队{tag}")
-    fixture = fx_store.upsert_fixture(db, comp, kickoff, home, away)
-    fx_store.upsert_match_code(
-        db,
-        MatchCodeInput(
-            fixture_id=fixture,
-            kind="jingcai",
-            business_date=business_date,
-            code=f"码{tag}",
-        ),
-    )
-    rs_store.upsert_draw_result(
-        db,
-        DrawResultInput(
-            fixture_id=fixture, home_goals=home_goals, away_goals=away_goals
-        ),
-    )
-    captured = kickoff[:11] + "09:00:00+00:00"  # 开球当日早于开球
-    for selection, odds in zip(("h", "d", "a"), jc_odds, strict=True):
-        fx_store.insert_odds_snapshot(
-            db,
-            SnapshotInput(
-                fixture_id=fixture,
-                market_code="had",
-                selection_code=selection,
-                source="sporttery",
-                odds=odds,
-                captured_at=captured,
-                observed_at=captured,  # PIT 纪律：无 observed_at 不进 as-of 读取
-            ),
-        )
-    db.commit()
-    return fixture
+def _jc_payload(day: str, *, hg: int, ag: int) -> dict[str, Any]:
+    """bronze 形态 payload（SP 末笔+官方比分同一行）。"""
+    return {
+        "oddsHistory": {
+            "hadList": [
+                {
+                    "updateDate": day,
+                    "updateTime": "22:00:00",
+                    "h": JC_ODDS[0],
+                    "d": JC_ODDS[1],
+                    "a": JC_ODDS[2],
+                }
+            ]
+        },
+        "sectionsNo999": f"{hg}:{ag}",
+    }
+
+
+_JC_PAYLOADS: list[dict[str, Any]] = []
 
 
 #: 合成 JC 场价组（去水后 h≈0.439/d≈0.276/a≈0.284——h 在 p40-50，d/a 长赔入 R3 池）
@@ -222,31 +192,55 @@ def _close_rows(rows: list[dict[str, Any]]) -> Any:
 def _seed_baseline(
     db: sqlite3.Connection, n: int = 4, *, home_win: bool = True
 ) -> None:
-    """基线带：2026-07 上旬 n 场（business_date < 窗起 2026-08-18）。"""
+    """基线带：2026-07 上旬 n 场（day < 窗起 2026-08-18）。"""
     for i in range(n):
-        _seed_jc_settled(
-            db,
-            kickoff=f"2026-07-{10 + i:02d}T18:00:00+00:00",
-            business_date=f"2026-07-{10 + i:02d}",
-            home_goals=2 if home_win else 0,
-            away_goals=0 if home_win else 2,
-            jc_odds=JC_ODDS,
-            tag=f"基{i}",
+        _JC_PAYLOADS.append(
+            _jc_payload(
+                f"2026-07-{10 + i:02d}",
+                hg=2 if home_win else 0,
+                ag=0 if home_win else 2,
+            )
         )
 
 
 def _seed_window(db: sqlite3.Connection, n: int = 4, *, home_win: bool = True) -> None:
     """窗内（2026-W46=[08-18..11-15]）：11 月中旬 n 场。"""
     for i in range(n):
-        _seed_jc_settled(
-            db,
-            kickoff=f"2026-11-{10 + i:02d}T18:00:00+00:00",
-            business_date=f"2026-11-{10 + i:02d}",
-            home_goals=2 if home_win else 0,
-            away_goals=0 if home_win else 2,
-            jc_odds=JC_ODDS,
-            tag=f"窗{i}",
+        _JC_PAYLOADS.append(
+            _jc_payload(
+                f"2026-11-{10 + i:02d}",
+                hg=2 if home_win else 0,
+                ag=0 if home_win else 2,
+            )
         )
+
+
+def _jc_face(iso_year: int, iso_week: int) -> h8_drift.JcFace:
+    """快照当前种子 payload，按指定周窗用真装载核心切窗/基线（消费即清）。"""
+    payloads = [dict(row) for row in _JC_PAYLOADS]
+    _JC_PAYLOADS.clear()
+
+    def face() -> tuple[
+        list[Any], list[tuple[float, float, float]], list[Any], dict[str, int]
+    ]:
+        window_from, window_end = h8_drift.week_window(iso_year, iso_week)
+        return h8_drift.jc_face_from_payloads(
+            payloads, window_from=window_from, window_end=window_end
+        )
+
+    return face
+
+
+def _compute(
+    db: sqlite3.Connection, iso_year: int, iso_week: int, *, close_rows: Any
+) -> dict[str, Any]:
+    return h8_drift.compute_h8_week(
+        db,
+        iso_year,
+        iso_week,
+        close_rows=close_rows,
+        jc_face=_jc_face(iso_year, iso_week),
+    )
 
 
 def _green_close_rows(n: int = 4) -> list[dict[str, Any]]:
@@ -280,9 +274,7 @@ def test_compute_week_green_lands_observation_only(
     """窗/基线同分布 → 三读数绿、不触发、只留观测零发现。"""
     _seed_baseline(db, home_win=True)
     _seed_window(db, home_win=True)
-    report = h8_drift.compute_h8_week(
-        db, 2026, 46, close_rows=_close_rows(_green_close_rows())
-    )
+    report = _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
     assert report["window_key"] == "2026-W46"
     assert report["window"] == {"from": "2026-08-18", "to": "2026-11-15", "days": 90}
     assert report["registered_tests"] == {"r1": 21, "r2": 3, "r3": 1, "total": 25}
@@ -314,9 +306,7 @@ def test_compute_week_r1_r3_drift_on_outcome_flip(
     """基线全主胜、窗全客胜（同价组）→ R1/R3 位移越门（RW/单检验），R2 绿。"""
     _seed_baseline(db, home_win=True)
     _seed_window(db, home_win=False)
-    report = h8_drift.compute_h8_week(
-        db, 2026, 46, close_rows=_close_rows(_green_close_rows())
-    )
+    report = _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
     readings = report["readings"]
     assert readings[h8_drift.READING_R1]["status"] == "drift"
     assert readings[h8_drift.READING_R3]["status"] == "drift"
@@ -326,7 +316,7 @@ def test_compute_week_r1_r3_drift_on_outcome_flip(
     assert "p40-50:h" in keys  # R1 段位移发现
     assert "flb:p00-30" in keys  # R3 池位移发现
     # 幂等：同窗重跑不重复落发现（UNIQUE 吸收），观测 REPLACE 单行
-    h8_drift.compute_h8_week(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
+    _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
     assert db.execute(
         "SELECT COUNT(*) FROM edge_findings WHERE scanner='h8'"
     ).fetchone()[0] == len(keys)
@@ -350,7 +340,7 @@ def test_compute_week_r2_drift_lands_close_findings(
     rows += [
         _gold_row(f"2026-11-{10 + i:02d}", home_goals=0, away_goals=2) for i in range(4)
     ]
-    report = h8_drift.compute_h8_week(db, 2026, 46, close_rows=_close_rows(rows))
+    report = _compute(db, 2026, 46, close_rows=_close_rows(rows))
     reading = report["readings"][h8_drift.READING_R2]
     assert reading["status"] == "drift"
     directions = reading["directions"]
@@ -372,7 +362,7 @@ def test_compute_week_insufficient_window_is_yellow_not_trigger(
     rows = [
         _gold_row(f"2026-07-{10 + i:02d}", home_goals=2, away_goals=0) for i in range(6)
     ] + [_gold_row(f"2026-11-1{i}", home_goals=0, away_goals=2) for i in range(2)]
-    report = h8_drift.compute_h8_week(db, 2026, 46, close_rows=_close_rows(rows))
+    report = _compute(db, 2026, 46, close_rows=_close_rows(rows))
     for name in h8_drift.READINGS:
         reading = report["readings"][name]
         assert reading["status"] == "insufficient", (name, reading)
@@ -393,9 +383,7 @@ def test_compute_week_insufficient_baseline_is_yellow(
     """基线带不足（<地板）→ 位移无锚可依 → 黄不判（宁缺毋假）。"""
     _seed_baseline(db, n=2, home_win=True)
     _seed_window(db, n=4, home_win=True)
-    report = h8_drift.compute_h8_week(
-        db, 2026, 46, close_rows=_close_rows(_green_close_rows(n=4))
-    )
+    report = _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows(n=4)))
     readings = report["readings"]
     assert readings[h8_drift.READING_R1]["status"] == "insufficient"
     assert "基线" in str(readings[h8_drift.READING_R1].get("note", ""))
@@ -416,9 +404,7 @@ def test_compute_week_r1_landing_gate_is_rw_corrected(
             key: {"p_raw": 1.0, "p_rw": 1.0, "crossed_rw": False} for key in segments
         },
     )
-    report = h8_drift.compute_h8_week(
-        db, 2026, 46, close_rows=_close_rows(_green_close_rows())
-    )
+    report = _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
     reading = report["readings"][h8_drift.READING_R1]
     assert reading["status"] == "ok"  # 未越 RW 落账门 → 读数非 drift
     assert not any(re.fullmatch(r"p\d\d-\d\d:[hda]", k) for k in _h8_finding_keys(db))
@@ -431,7 +417,7 @@ def test_latest_h8_face_reads_latest_week(
     assert h8_drift.latest_h8_face(db) is None
     _seed_baseline(db, home_win=True)
     _seed_window(db, home_win=True)
-    h8_drift.compute_h8_week(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
+    _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
     face = h8_drift.latest_h8_face(db)
     assert face is not None
     assert face["window_key"] == "2026-W46"
@@ -561,7 +547,7 @@ def test_morning_check_item_green(db: sqlite3.Connection, small_floor: None) -> 
 
     _seed_baseline(db, home_win=True)
     _seed_window(db, home_win=True)
-    h8_drift.compute_h8_week(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
+    _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
     item = check_h8_drift(db, now=datetime(2026, 11, 16, 1, 5, tzinfo=UTC))
     assert item.status == "ok"
     assert "r1=ok" in item.detail
@@ -576,7 +562,7 @@ def test_morning_check_item_red_on_drift(
 
     _seed_baseline(db, home_win=True)
     _seed_window(db, home_win=False)
-    h8_drift.compute_h8_week(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
+    _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows()))
     item = check_h8_drift(db, now=datetime(2026, 11, 16, 1, 5, tzinfo=UTC))
     assert item.is_fail
     assert "drift" in item.detail
@@ -600,7 +586,7 @@ def test_morning_check_item_yellow_states(db: sqlite3.Connection) -> None:
             _gold_row(f"2026-07-{10 + i:02d}", home_goals=2, away_goals=0)
             for i in range(6)
         ] + [_gold_row(f"2026-11-1{i}", home_goals=0, away_goals=2) for i in range(2)]
-        h8_drift.compute_h8_week(db, 2026, 46, close_rows=_close_rows(rows))
+        _compute(db, 2026, 46, close_rows=_close_rows(rows))
     finally:
         monkey.undo()
     yellow = check_h8_drift(db, now=now)
@@ -666,9 +652,7 @@ def test_baseline_insufficient_note_has_no_matchweek_claim(
     """F2：基线侧不足成因分立——宁缺毋假，不带比赛周间歇文案。"""
     _seed_baseline(db, n=2, home_win=True)
     _seed_window(db, n=4, home_win=True)
-    report = h8_drift.compute_h8_week(
-        db, 2026, 46, close_rows=_close_rows(_green_close_rows(n=4))
-    )
+    report = _compute(db, 2026, 46, close_rows=_close_rows(_green_close_rows(n=4)))
     note = str(report["readings"][h8_drift.READING_R1]["note"])
     assert "宁缺毋假" in note
     assert "国际比赛周" not in note
@@ -693,10 +677,97 @@ def test_morning_check_degrades_on_week_gap(db: sqlite3.Connection) -> None:
     _seed_baseline(db, home_win=True)
     _seed_window(db, home_win=True)
     green = _close_rows(_green_close_rows())
-    h8_drift.compute_h8_week(db, 2026, 45, close_rows=green)
-    h8_drift.compute_h8_week(db, 2026, 47, close_rows=green)
+    _compute(db, 2026, 45, close_rows=green)
+    _compute(db, 2026, 47, close_rows=green)
     assert h8_drift.latest_window_keys(db) == ["2026-W47", "2026-W45"]
     item = check_h8_drift(db, now=datetime(2026, 11, 23, 1, 5, tzinfo=UTC))
     assert item.status == "degraded"
     assert "缺档" in item.detail
     assert "2026-W46" in item.detail
+
+
+# ---- 修订 1：bronze JC 十年自包含面（窗与基线同源） ----
+
+
+def test_jc_face_from_payloads_splits_window_baseline_and_guards() -> None:
+    """装载核心：窗/基线/窗后三分；无比分与 min(odds)≤1 跳过；命中向正确。"""
+    payloads = [
+        _jc_payload("2026-11-10", hg=2, ag=0),  # 窗内（W46=[08-18..11-15]）
+        _jc_payload("2026-07-10", hg=0, ag=2),  # 基线（< 窗起）
+        _jc_payload("2026-11-20", hg=1, ag=1),  # 窗后弃
+        {
+            "oddsHistory": {
+                "hadList": [{"updateDate": "2026-11-11", "h": 2.2, "d": 3.5, "a": 3.4}]
+            }
+        },  # 无比分
+        _jc_payload("2026-11-12", hg=1, ag=1),  # 覆写为坏赔率后剔除
+    ]
+    payloads[-1]["oddsHistory"]["hadList"][0]["h"] = 1.0
+    window_from, window_end = h8_drift.week_window(2026, 46)
+    win_rows, win_probs, base_rows, cov = h8_drift.jc_face_from_payloads(
+        payloads, window_from=window_from, window_end=window_end
+    )
+    assert cov == {"n_bronze": 5, "n_had": 5, "n_scored": 3, "n_win": 1, "n_base": 1}
+    assert len(win_rows) == 3
+    assert len(base_rows) == 3
+    assert len(win_probs) == 1
+    home_row = next(r for r in win_rows if r.direction == "h")
+    away_row = next(r for r in base_rows if r.direction == "a")
+    assert home_row.hit is True  # 官方比分→命中向
+    assert away_row.hit is True
+    assert home_row.prob == pytest.approx(
+        (1 / 2.2) / (1 / 2.2 + 1 / 3.5 + 1 / 3.4), abs=1e-9
+    )  # normalized_implied(2.2,3.5,3.4)
+
+
+def test_load_bronze_jc_payloads_latest_wins_and_cancel_skipped(tmp_path: Any) -> None:
+    """gz 壳：append 序后行胜出；isCancel 行不进 latest。"""
+    import gzip as _gzip
+
+    path = tmp_path / "sp_history.ndjson.gz"
+    lines = [
+        {"sid": "s1", "payload": {"isCancel": True, "oddsHistory": {}}},
+        {
+            "sid": "s2",
+            "payload": {"oddsHistory": {"hadList": [{"updateDate": "2026-11-10"}]}},
+        },
+        {
+            "sid": "s2",
+            "payload": {
+                "oddsHistory": {"hadList": [{"updateDate": "2026-11-11"}]},
+                "sectionsNo999": "1:0",
+            },
+        },
+    ]
+    with _gzip.open(path, "wt", encoding="utf-8") as fh:
+        for line in lines:
+            fh.write(json.dumps(line) + "\n")
+    latest = h8_drift.load_bronze_jc_payloads(str(path))
+    assert set(latest) == {"s2"}
+    assert latest["s2"]["sectionsNo999"] == "1:0"
+
+
+def test_weekly_task_bronze_missing_degrades_r1r3_not_r2(tmp_path: Path) -> None:
+    """任务降落：bronze 缺席 → R1/R3 黄（成因注记=面源不可读），R2 照算。"""
+    from goalx_backend import tasks
+
+    settings = _isolated_settings(tmp_path)
+    settings.db_path.parent.mkdir(parents=True, exist_ok=True)
+    face = connect(settings.db_path)
+    try:
+        migrate(face)
+    finally:
+        face.close()
+    report = tasks.h8_drift_weekly(
+        iso_year=2026,
+        iso_week=46,
+        settings=settings,
+        now=datetime(2026, 11, 16, 1, 10, tzinfo=UTC),
+        close_rows=_close_rows([]),
+    )
+    readings = report["readings"]
+    assert readings[h8_drift.READING_R1]["status"] == "insufficient"
+    assert "不可读" in str(readings[h8_drift.READING_R1]["note"])
+    assert readings[h8_drift.READING_R2]["status"] == "insufficient"  # 空行=窗内覆盖 0
+    assert report["jc_face_coverage"].get("bronze_error") == 1
+    assert report["triggered"] is False
