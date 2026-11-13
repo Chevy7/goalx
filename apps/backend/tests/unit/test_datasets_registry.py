@@ -6,7 +6,8 @@ RESUME/DEAD 推导、checkpoint 表核对钉进字面量，任一漂移即红。
 入列（或撤采翻 resume）必须同步改本文件——这就是"改表"动作的测试面。
 
 钉死时点：vision-build 票 07 = 21 条注册（srct-cutover 票 08 加
-srct-tenure-sync 成 22 条）（含判死面 eu-odds-closing/
+srct-tenure-sync 成 22 条；edge-frontier 票 01 加 h8-drift-weekly 成 23 条）
+（含判死面 eu-odds-closing/
 srcb-collect resume=False；票 04 monthly-read 开月定拍先例 cron 日-of-月位；
 票 07 shadow-retrain 日拍承载漂移即时+月度兜底双触发面）
 + 手写 5 面（daily-capture、draw-results 双 cron、weekly、daily-wrap）；
@@ -49,6 +50,7 @@ _RECORD_NAMES = (
     "gold-rebuild",
     "anchor-sentinel-capture",
     "anchor-sentinel-weekly",
+    "h8-drift-weekly",
     "weekly-agent",
     "monthly-read",
     "shadow-retrain",
@@ -56,7 +58,7 @@ _RECORD_NAMES = (
 
 
 def test_registry_pinned_to_full_batch() -> None:
-    """全量 18 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
+    """全量 23 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
     by_name = {spec.name: spec for spec in datasets.DATASETS}
     assert tuple(by_name) == _RECORD_NAMES
     # dispatch 与定拍命中同一 tasks 函数（一份实现，两个 adapter）
@@ -78,6 +80,7 @@ def test_registry_pinned_to_full_batch() -> None:
     assert by_name["gold-rebuild"].task is tasks.gold_rebuild
     assert by_name["anchor-sentinel-capture"].task is tasks.anchor_sentinel_capture
     assert by_name["anchor-sentinel-weekly"].task is tasks.anchor_sentinel_weekly
+    assert by_name["h8-drift-weekly"].task is tasks.h8_drift_weekly
     assert by_name["weekly-agent"].task is tasks.weekly_agent_batch
     assert by_name["monthly-read"].task is tasks.monthly_read_run
     assert by_name["shadow-retrain"].task is tasks.shadow_retrain_beat
@@ -97,6 +100,8 @@ def test_registry_pinned_to_full_batch() -> None:
     assert by_name["gold-rebuild"].cron == "40 8 * * *"
     assert by_name["anchor-sentinel-capture"].cron == "*/30 * * * *"
     assert by_name["anchor-sentinel-weekly"].cron == "50 8 * * 1"
+    # edge-frontier 票 01：周一 09:10（anchor-sentinel 08:50 后、晨检后）
+    assert by_name["h8-drift-weekly"].cron == "10 9 * * 1"
     assert by_name["weekly-agent"].cron == "0 6 * * 1"
     # 票 04 月定拍先例：日-of-month 位（每月 1 日 09:35）
     assert by_name["monthly-read"].cron == "35 9 1 * *"
@@ -116,6 +121,7 @@ def test_registry_pinned_to_full_batch() -> None:
         "srct-remat",
         "srct-tenure-sync",
         "anchor-sentinel",
+        "h8-drift",
         "weekly-agent",
         "monthly-read",
         "shadow-retrain",
@@ -187,6 +193,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "scout-line": "50 10,22 * * *",
         "anchor-sentinel-capture": "*/30 * * * *",
         "anchor-sentinel-weekly": "50 8 * * 1",
+        "h8-drift-weekly": "10 9 * * 1",
         "weekly-agent": "0 6 * * 1",
         "monthly-read": "35 9 1 * *",
         "shadow-retrain": "35 10 * * *",

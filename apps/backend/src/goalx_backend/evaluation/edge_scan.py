@@ -518,6 +518,25 @@ def _settled_jc_rows(
     return rows, match_probs, coverage
 
 
+def settled_jc_rows_face(
+    conn: sqlite3.Connection, *, date_from: str, date_to: str
+) -> tuple[list[ObsRow], list[tuple[float, float, float]], dict[str, int]]:
+    """
+    包内复用门面（edge-frontier 票 01 H8 读数面）：``_settled_jc_rows`` 公共入口。
+
+    H8 漂移监测 R1/R3 与 S1 同仪器同口径消费该面（简单归一去水 +
+    as-of 开球）；私有函数不跨模块 import，本门面即唯一公共形状。
+    """
+    return _settled_jc_rows(conn, date_from=date_from, date_to=date_to)
+
+
+def record_observation(
+    conn: sqlite3.Connection, scanner: str, window_key: str, payload: dict[str, Any]
+) -> None:
+    """包内复用门面（同上）：``_record_observation`` 公共入口（H8 周键留痕）。"""
+    _record_observation(conn, scanner, window_key, payload)
+
+
 def run_s1(conn: sqlite3.Connection, ctx: ScanContext) -> dict[str, Any]:
     """S1 市场校准滚动窗扫描（发现+观测留痕；同窗重跑幂等）。"""
     window_end = _validated_business_date(ctx.business_date)

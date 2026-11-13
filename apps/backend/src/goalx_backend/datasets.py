@@ -433,6 +433,27 @@ _ANCHOR_SENTINEL_WEEKLY = DatasetSpec(
     ),
 )
 
+_H8_DRIFT_WEEKLY = DatasetSpec(
+    name="h8-drift-weekly",
+    cron="10 9 * * 1",
+    task=tasks.h8_drift_weekly,
+    cli_command="h8-drift",
+    cli_help="H8漂移监测周读(edge-frontier票01;缺省=最近完整ISO周,三读数位移+RW/BH,幂等)",
+    flow_help=(
+        "H8 漂移监测周读（edge-frontier-20261113 票 01，prereg-h8）：周一\n"
+        "09:10（anchor-sentinel 08:50 后）三读数位移——R1 S1 桶 21 段（RW\n"
+        "α=0.05）/R2 srct 共识收盘 3 向（BH α=0.05）/R3 FLB 长赔池（单检验）\n"
+        "vs 窗前全部已结算史基线带；任一族内校正后越门=H8 漂移事件（红态，\n"
+        "触发预注册重扫协议=人裁执行）。覆盖不足=供给不足-黄（比赛周间歇\n"
+        "勿虚警）；桥缺席 deferred 不落行。注册检验总数 25，判据先于读数\n"
+        "冻结（prereg-h8 冻结待人裁批准）。"
+    ),
+    cli_args=(
+        CliArg("--iso-year", help="目标 ISO 年(缺省=最近完整周)", type=int),
+        CliArg("--iso-week", help="目标 ISO 周(缺省=最近完整周)", type=int),
+    ),
+)
+
 _WEEKLY_AGENT = DatasetSpec(
     name="weekly-agent",
     cron="0 6 * * 1",
@@ -491,8 +512,8 @@ _SHADOW_RETRAIN = DatasetSpec(
     ),
 )
 
-#: 注册面（vision-build 票 07 起 21 条）：单 cron 定拍数据集；
-#: 组合面/双 cron 另见 flows/schedules
+#: 注册面（vision-build 票 07 起 21 条，edge-frontier 票 01 加 h8 成 23 条）：
+#: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
     _GUARDIAN,
     _POOL_SNAPSHOT,
@@ -513,6 +534,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _GOLD_REBUILD,
     _ANCHOR_SENTINEL_CAPTURE,
     _ANCHOR_SENTINEL_WEEKLY,
+    _H8_DRIFT_WEEKLY,
     _WEEKLY_AGENT,
     _MONTHLY_READ,
     _SHADOW_RETRAIN,

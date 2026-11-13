@@ -163,6 +163,19 @@ def fetch_market_face_rows(
     return list(seen.values())
 
 
+def assert_close_cons_face(con: duckdb.DuckDBPyConnection) -> None:
+    """
+    金丝雀读（edge-frontier 票 01 H8 R2 面）：cons 列须可解析。
+
+    match_features 视图与 close1x2_cons 列缺则抛 duckdb.Error——桥文件
+    在而视图/列缺（gold-rebuild 崩一半等）时整面塌缩会被覆盖地板吸成
+    「供给不足-黄」（系统故障冒充供给间歇）。对账面前置金丝雀把该形态
+    转 deferred 不落行（quote_evidence.assert_odds_change_event_view
+    同款，票 34 哨兵先例）。match_features 读侧属主查询（ADR-0008）。
+    """
+    con.execute("SELECT close1x2_cons_h FROM match_features LIMIT 1").fetchall()
+
+
 def fetch_close_rows_by_sids(
     duck_con: duckdb.DuckDBPyConnection, sids: list[str]
 ) -> dict[str, dict[str, Any]]:

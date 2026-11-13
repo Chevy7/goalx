@@ -1,13 +1,14 @@
 """
-09:05 晨检代码化：26 项只读红绿面。
+09:05 晨检代码化：27 项只读红绿面。
 
 （ingest-orchestration 票 01 起；票 08 加第 14 项；auto-paper 票 04 加第
 15 项；identity 票 02 加第 16 项；autoresearch 票 04 加第 17 项；
 autoresearch 票 14 加第 18 项；autoresearch 票 19 加第 19 项；
 票 34 加第 20 项断点哨兵；autoresearch 票 17 加第 21 项；
-vision-build 票 05 加第 22 项教训库复审到期；vision-build 票 08 加第
+vision-build 票 05 加第 22 项教训库复审到期；vision-build 票 08 加
 23 项收缩双钟与第 24 项四信号重扫唤醒；vision-build 票 06 加第 25 项
-RAG 两索引落后条数；vision-build 票 11 加第 26 项质量门连续门挂告警。）
+RAG 两索引落后条数；vision-build 票 11 加第 26 项质量门连续门挂告警；
+edge-frontier-20261113 票 01 加第 27 项 H8 漂移读数面。）
 
 goals4 断供 4 个月零痕迹的教训：日志全绿 ≠ 数据在进——护栏防错数据，
 晨检防缺数据。本模块只读不修（repair 各归其主）；网络面第 10 项漂移
@@ -58,6 +59,7 @@ from goalx_backend.evaluation import (
     anchor_sentinel,
     contraction,
     edge_scan,
+    h8_drift,
     lessons,
     quality_gate,
     rag,
@@ -89,6 +91,8 @@ _PREMATCH_RECENT_HOURS = 26
 # 项 20 断点哨兵（票 34）：对账面无新周行的黄线（周级定拍，8 天=错过
 # 一个周一仍无周报即黄）
 _SENTINEL_STALE_DAYS = 8
+# 项 27 H8 漂移读数面（edge-frontier 票 01）：周读留痕同款 8 天黄线
+_H8_STALE_DAYS = 8
 # 新闻 PIT 夜拍新鲜界（票 17）：26h 同口径——每晚不开=永久缺口，
 # 断夜黄（degraded）不红（ponytail 睡眠漏跑协议允许，缺夜可见即可）
 _NEWS_PIT_FRESH_HOURS = 26
@@ -589,6 +593,57 @@ def check_anchor_sentinel(conn: sqlite3.Connection, *, now: datetime) -> CheckIt
     return CheckItem("anchor_sentinel", worst, "; ".join(parts))
 
 
+def _h8_reading_summary(readings: dict[str, Any]) -> tuple[str, list[str]]:
+    """三读数一行摘要 + 最差态（红=drift / 黄=insufficient / 绿）。"""
+    parts: list[str] = []
+    worst = OK
+    for name in h8_drift.READINGS:
+        short = name.split("_", 1)[0]
+        reading = readings.get(name)
+        if reading is None:
+            worst = DEGRADED
+            parts.append(f"{short}=missing")
+            continue
+        status = str(reading["status"])
+        parts.append(f"{short}={status}")
+        if status == h8_drift.STATUS_DRIFT:
+            worst = FAIL
+        elif status == h8_drift.STATUS_INSUFFICIENT and worst != FAIL:
+            worst = DEGRADED
+            # 黄态注记原文（供给间歇预期，勿虚警——prereg-h8 §2）
+            parts.append(f"{short}注记：{reading['note']}")
+    return worst, parts
+
+
+def check_h8_drift(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
+    """
+    项 27 H8 漂移读数面（edge-frontier-20261113 票 01，prereg-h8）。
+
+    读 latest_h8_face（周读留痕，晨检日读最新行）：红=漂移门越线（任一
+    读数族内校正后触发 ⇒ H8 漂移事件——触发 prereg-h8 §4 重扫协议，人裁
+    执行不自动接线）；黄=供给不足（比赛周间歇注记原文随 detail——勿虚警）
+    或留痕 >8 天无新周行或未首跑（不绿冒充）；绿=读数齐备未触发。告警
+    动作到此为止=留痕+红面（停机规则：监测不作搜索手段）。
+    """
+    face = h8_drift.latest_h8_face(conn)
+    if face is None:
+        return CheckItem("h8_drift", DEGRADED, "H8 漂移读数面未首跑（无周读行）")
+    payload: dict[str, Any] = face["payload"]
+    readings: dict[str, Any] = payload["readings"]
+    worst, parts = _h8_reading_summary(readings)
+    if payload.get("triggered"):
+        crossed = h8_drift.crossed_keys(payload)
+        scope = f"（越门 {','.join(crossed)}）" if crossed else ""
+        parts.append(f"H8 漂移事件{scope}——触发重扫协议（人裁执行，prereg-h8 §4）")
+    age = _age_hours(face["created_at"], now)
+    if age is None or age > _H8_STALE_DAYS * 24:
+        if worst != FAIL:
+            worst = DEGRADED
+        age_note = "坏时间戳" if age is None else f"{age:.0f}h"
+        parts.append(f"读数面 {age_note} 无新周行（>8 天线）")
+    return CheckItem("h8_drift", worst, "; ".join(parts))
+
+
 def check_srct_season_rhythm(
     duck_con: duckdb.DuckDBPyConnection | None, *, now: datetime
 ) -> CheckItem:
@@ -896,7 +951,7 @@ def run_morning_check(
     now: datetime | None = None,
     serve_log: Path | None = None,
 ) -> list[CheckItem]:
-    """跑全部 26 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
+    """跑全部 27 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
     resolved_now = now or datetime.now(UTC)
     log_path = serve_log or Path.cwd() / ".scratch" / "prefect-serve.log"
     items = [check_stack(), check_runtime_fingerprint(log_path)]
@@ -926,6 +981,7 @@ def run_morning_check(
                 check_edge_scan(conn, now=resolved_now),
                 check_prematch_snapshots(store, now=resolved_now),
                 check_anchor_sentinel(conn, now=resolved_now),
+                check_h8_drift(conn, now=resolved_now),
                 check_news_pit_beats(store, now=resolved_now),
                 check_lessons_review_due(now=resolved_now),
                 check_contraction_clocks(conn, now=resolved_now),
