@@ -16,7 +16,11 @@ rank_total_pre/tie_flag + snapshot_observed_at（audit）。
 - match_analysis 快照（bronze homeScoreStr/guestScoreStr）只作**构建期
   cross-validation**：逐格（联赛×赛季）逐队一致率 ≥0.90 断言，fail→
   该格行不入表（quarantine），逐格 agreement/n_obs 落 face_derive_state
-  stats 可查。无快照格（cv_uncovered）仍准入——特征值主从=重建本身。
+  stats 可查（晨检项 28 消费）。无快照格（cv_uncovered）仍准入——特征值
+  主从=重建本身。快照解析失败行/队名不匹配行独立计数
+  （snapshot_rows_dropped/snapshot_teams_unmatched），全拒或全不匹配致
+  n_obs=0 的格标 cv_degraded_parse 仍准入但 stats 单列——CV 分母塌缩不
+  与真无快照混淆（correctness F1）。
 - 快照 observed_at 随行 snapshot_observed_at 列仅作 audit trail。
 
 **首版准入面**：联赛 stage=league、2023-24 起三完整季+滚动季、票 29 点名
@@ -26,7 +30,9 @@ rank_total_pre/tie_flag + snapshot_observed_at（audit）。
 §覆盖面）不建面。
 
 **轮次号 matchday_index**：kickoff 聚类——隔 96h 或同轮队重复即断轮
-  （补赛晚踢按实际开球落轮，轮号近似；末两轮判读消费面按此口径）。
+  （补赛晚踢按实际开球落轮，轮号近似；末两轮判读主判读面=队相对口径
+  （prereg-e48 §1.4），本聚类口径仅作敏感性臂随报，碎裂度（每格
+  cluster_count/cluster_overshoot）随 stats 冻结进 prereg——correctness F2）。
 
 **排名 tie-break**：payload 无净胜球——定长规则=(积分降序, 场次升序,
   队名 Unicode 码点升序)；(积分, 场次) 与他队并列 → tie_flag=1（名次
@@ -109,6 +115,7 @@ class Snapshot:
     observed_at: str
     home: dict[str, int]  # 主场拆分榜：队名 → 积分
     away: dict[str, int]  # 客场拆分榜
+    rows_dropped: int = 0  # 解析失败行数（correctness F1：拒行不静默）
 
 
 class StandingRow(TypedDict):
@@ -140,20 +147,35 @@ class CellCV(TypedDict):
     n_hit: int
     agreement: float | None
     admitted: bool
+    snapshot_rows_dropped: int  # correctness F1：bronze 快照行解析失败计数
+    snapshot_teams_unmatched: int  # correctness F1：队名漂移不入分母计数
+    cv_degraded_parse: bool  # 有快照但 n_obs=0（全拒/全不匹配）≠真无快照
+    cluster_count: int  # correctness F2：本格轮次簇数（碎裂度敏感性臂）
+    cluster_overshoot: int  # 簇数 − 每队场数/2 整数近似（期望轮数）
 
 
-def parse_score_table(rows: Sequence[str]) -> dict[str, int]:
+def _parse_score_rows(rows: Sequence[str]) -> tuple[dict[str, int], int]:
     """
-    快照行 → {队名: 积分}（票 29 同款正则；坏行跳过，rank 列不消费）。
+    快照行 → ({队名: 积分}, 解析失败行数)（correctness F1：拒行不静默）。
 
-    重建侧无净胜球可比，快照 rank 不进比对口径。
+    坏行计数上抛（Snapshot.rows_dropped）——_ROW_RE 全拒形态由 stats 的
+    snapshot_rows_dropped 显形，防 CV 分母塌缩与真无快照混淆。重建侧无
+    净胜球可比，快照 rank 不进比对口径（票 29 同款正则）。
     """
     out: dict[str, int] = {}
+    dropped = 0
     for line in rows:
         found = _ROW_RE.match(line.strip())
         if found:
             out[found.group(3)] = int(found.group(4))
-    return out
+        else:
+            dropped += 1
+    return out, dropped
+
+
+def parse_score_table(rows: Sequence[str]) -> dict[str, int]:
+    """快照行 → {队名: 积分}（坏行跳过计数走 rows_dropped，rank 列不消费）。"""
+    return _parse_score_rows(rows)[0]
 
 
 def cluster_matchdays(matches: Sequence[LeagueMatch]) -> list[int]:
@@ -161,8 +183,9 @@ def cluster_matchdays(matches: Sequence[LeagueMatch]) -> list[int]:
     轮次号聚类（1 起，输入需按 kickoff 升序；matchday_index 口径）。
 
     断轮两守卫：距上一场 > ROUND_GAP_HOURS（跨轮窗）或主/客已在本轮
-    出现（每队每轮一场）。补赛按实际开球落入时近的轮——轮号近似，
-    消费面（末两轮判读）接受此口径。
+    出现（每队每轮一场）。补赛按实际开球落入时近的轮——轮号近似；
+    末两轮判读主判读面=队相对口径（prereg-e48 §1.4），本聚类口径仅作
+    敏感性臂随报。
     """
     rounds: list[int] = []
     current_teams: set[str] = set()
@@ -270,31 +293,41 @@ def _cross_validate_cell(
     ordered: Sequence[LeagueMatch],
     states: Sequence[dict[str, _TeamState]],
     snapshots: Mapping[str, Snapshot],
-) -> tuple[int, int, dict[str, str]]:
+) -> tuple[int, int, dict[str, str], int, int]:
     """
     一格交叉验证（票 29 条 3）：快照 vs 重建逐队积分比对。
 
     口径=票 29 agree：快照队不在重建态（未出场）不入分母；主客两拆分
-    榜各计一观测。返回 (hit, tot, {sid: 快照抓取时刻})。
+    榜各计一观测。correctness F1 分母防塌缩：解析失败行随
+    Snapshot.rows_dropped 累计；快照队不在本格 fixture 全集且带积分
+    （非真未出场——队名漂移形态）单独计 snapshot_teams_unmatched，都
+    不再静默从分母消失。返回 (hit, tot, {sid: 抓取时刻}, rows_dropped,
+    teams_unmatched)。
     """
+    universe = {team for match in ordered for team in (match.home, match.away)}
     agree_hit = 0
     agree_tot = 0
+    rows_dropped = 0
+    teams_unmatched = 0
     snap_observed: dict[str, str] = {}
     for i, match in enumerate(ordered):
         snap = snapshots.get(match.sid)
         if snap is None:
             continue
         snap_observed[match.sid] = snap.observed_at
+        rows_dropped += snap.rows_dropped
         state = states[i]
         for table, split in ((snap.home, "home"), (snap.away, "away")):
             for team, pts in table.items():
                 entry = state.get(team)
                 if entry is None:
+                    if team not in universe and pts > 0:
+                        teams_unmatched += 1  # 队名漂移：不在任何 fixture 行
                     continue  # 未出场队不入分母（票 29 同口径）
                 agree_tot += 1
                 actual = entry.pts_home if split == "home" else entry.pts_away
                 agree_hit += actual == pts
-    return agree_hit, agree_tot, snap_observed
+    return agree_hit, agree_tot, snap_observed, rows_dropped, teams_unmatched
 
 
 def reconstruct_cell_rows(
@@ -311,17 +344,23 @@ def reconstruct_cell_rows(
     输入需按 (kickoff, sid) 升序（load_league_matches 保证）。赛前态只
     累计 kickoff < 本场开球−12h 的场次；admitted=无快照观测
     （cv_uncovered）或逐格一致率 ≥0.90；fail 格返回零行（quarantine
-    由 rebuild 层记账）。
+    由 rebuild 层记账）。有快照痕迹但 n_obs 塌缩为 0（全拒/全不匹配）
+    标 cv_degraded_parse 仍准入（correctness F1）；碎裂度
+    cluster_count/cluster_overshoot 随 CellCV 上抛（correctness F2）。
     """
     ordered = sorted(matches, key=lambda m: (m.kickoff, m.sid))
     teams = sorted({t for m in ordered for t in (m.home, m.away)})
     rounds = cluster_matchdays(ordered)
+    # 期望轮数=每队场数/2 的整数近似（纯轮次赛每队每轮一场）——簇数超出
+    # 即碎裂度（补赛/拆号形态），prereg 冻结时随 stats 写死（F2）
+    expected_rounds = max(1, round(2 * len(ordered) / len(teams))) if teams else 1
     states = _accumulate_states(ordered)
-    agree_hit, agree_tot, snap_observed = _cross_validate_cell(
-        ordered, states, snapshots
+    agree_hit, agree_tot, snap_observed, rows_dropped, teams_unmatched = (
+        _cross_validate_cell(ordered, states, snapshots)
     )
     agreement = agree_hit / agree_tot if agree_tot else None
     admitted = agreement is None or agreement >= CV_AGREEMENT_MIN
+    cv_degraded_parse = agree_tot == 0 and (rows_dropped > 0 or teams_unmatched > 0)
     cv = CellCV(
         league=league,
         season=season,
@@ -329,6 +368,11 @@ def reconstruct_cell_rows(
         n_hit=agree_hit,
         agreement=agreement,
         admitted=admitted,
+        snapshot_rows_dropped=rows_dropped,
+        snapshot_teams_unmatched=teams_unmatched,
+        cv_degraded_parse=cv_degraded_parse,
+        cluster_count=rounds[-1] if rounds else 0,
+        cluster_overshoot=(rounds[-1] if rounds else 0) - expected_rounds,
     )
     rows: list[StandingRow] = []
     if not admitted:
@@ -409,17 +453,38 @@ def load_league_matches(duck_con: DuckCon | None) -> list[LeagueMatch]:
     return out
 
 
+def _parse_fetched_at(raw: str, lineno: int) -> dt.datetime:
+    """
+    解析 bronze fetched_at → datetime（correctness F4：选行前先解析再比较）。
+
+    坏串 fail-loud ValueError 带 bronze 行号——时间审计键不容静默串比。
+    naive 串按 UTC 折（morning_check._age_hours 同约定，防混排比较崩）。
+    """
+    try:
+        parsed = dt.datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"bronze fetched_at 坏串 {raw!r}（第 {lineno} 行）") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed
+
+
 def load_standings_snapshots(store: CorpusStore) -> dict[str, Snapshot]:
     """
     Bronze match_analysis 流式遍 → {sid: 最新捕获快照}（票 29 §B 口径）。
 
     latest_bronze_rows 全物化对 analysis 语料（~10 万行）过重——本装载只
     留每 sid（当前 parser_version、fetched_at 后行胜出）的抓取时刻与
-    两 standings 数组；表解析在选中后一次完成。
+    两 standings 数组；表解析在选中后一次完成。fetched_at 胜出判定=
+    解析成 datetime 后比较（Z 后缀与 +08:00 偏移混排时原串字典序会选错
+    行，correctness F4）；解析失败行计数随 Snapshot.rows_dropped 上抛
+    （CV 分母塌缩可见，correctness F1）。
     """
     version = srct.BRONZE_VERSIONS[srct.ANALYSIS_DATASET]
-    latest: dict[str, tuple[str, list[str], list[str]]] = {}
-    for line in store.iter_bronze_lines(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET):
+    latest: dict[str, tuple[str, dt.datetime, list[str], list[str]]] = {}
+    for lineno, line in enumerate(
+        store.iter_bronze_lines(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET), start=1
+    ):
         row = cast("dict[str, object]", json.loads(line))
         if row.get("parser_version") != version:
             continue
@@ -427,8 +492,9 @@ def load_standings_snapshots(store: CorpusStore) -> dict[str, Snapshot]:
         fetched_at = row.get("fetched_at")
         if sid is None or not isinstance(fetched_at, str):
             continue
+        fetched_dt = _parse_fetched_at(fetched_at, lineno)
         current = latest.get(str(sid))
-        if current is not None and current[0] > fetched_at:
+        if current is not None and current[1] > fetched_dt:
             continue
         payload = cast("dict[str, object] | None", row.get("payload"))
         arrays = cast(
@@ -441,17 +507,21 @@ def load_standings_snapshots(store: CorpusStore) -> dict[str, Snapshot]:
         away_rows = cast("list[object] | None", arrays.get("guestScoreStr"))
         latest[str(sid)] = (
             fetched_at,
+            fetched_dt,
             [str(r) for r in home_rows] if home_rows is not None else [],
             [str(r) for r in away_rows] if away_rows is not None else [],
         )
-    return {
-        sid: Snapshot(
+    out: dict[str, Snapshot] = {}
+    for sid, (fetched_at, _fetched_dt, home_rows, away_rows) in latest.items():
+        home, home_dropped = _parse_score_rows(home_rows)
+        away, away_dropped = _parse_score_rows(away_rows)
+        out[sid] = Snapshot(
             observed_at=fetched_at,
-            home=parse_score_table(home_rows),
-            away=parse_score_table(away_rows),
+            home=home,
+            away=away,
+            rows_dropped=home_dropped + away_dropped,
         )
-        for sid, (fetched_at, home_rows, away_rows) in latest.items()
-    }
+    return out
 
 
 def _resolve_team_ids(
@@ -496,7 +566,8 @@ def rebuild_prematch_standings(
 
     只读语料与 duck 桥、只写运行面表与 face_derive_state。duck 桥缺席
     （degraded）零动作不清旧面；逐格一致率 <0.90 的格 quarantine（行不
-    入表，stats 可查）。
+    入表，stats 可查）；快照拒行/队名漂移独立计数、n_obs 塌缩格单列
+    cv_degraded_parse（correctness F1）；每格碎裂度入 cells_cluster（F2）。
     """
     if duck_con is None:
         return {
@@ -514,8 +585,12 @@ def rebuild_prematch_standings(
     cells_admitted = 0
     cells_cv_uncovered = 0
     quarantined: list[dict[str, object]] = []
+    degraded_parse_cells: list[dict[str, object]] = []
+    cells_cluster: list[dict[str, object]] = []
     cv_hit = 0
     cv_tot = 0
+    snap_rows_dropped = 0
+    snap_teams_unmatched = 0
     for (league, season), cell_matches in sorted(by_cell.items()):
         rows, cell_cv = reconstruct_cell_rows(
             cell_matches,
@@ -526,9 +601,31 @@ def rebuild_prematch_standings(
         )
         cv_hit += cell_cv["n_hit"]
         cv_tot += cell_cv["n_obs"]
+        snap_rows_dropped += cell_cv["snapshot_rows_dropped"]
+        snap_teams_unmatched += cell_cv["snapshot_teams_unmatched"]
+        cells_cluster.append(
+            {
+                "league": league,
+                "season": season,
+                "matches": len(cell_matches),
+                "cluster_count": cell_cv["cluster_count"],
+                "cluster_overshoot": cell_cv["cluster_overshoot"],
+            }
+        )
         if cell_cv["admitted"]:
             cells_admitted += 1
-            if cell_cv["agreement"] is None:
+            if cell_cv["cv_degraded_parse"]:
+                # 有快照但分母塌缩为 0：单列不冒充 cv_uncovered（F1）
+                degraded_parse_cells.append(
+                    {
+                        "league": league,
+                        "season": season,
+                        "n_obs": cell_cv["n_obs"],
+                        "snapshot_rows_dropped": cell_cv["snapshot_rows_dropped"],
+                        "snapshot_teams_unmatched": cell_cv["snapshot_teams_unmatched"],
+                    }
+                )
+            elif cell_cv["agreement"] is None:
                 cells_cv_uncovered += 1
             all_rows.extend(rows)
         else:
@@ -549,6 +646,11 @@ def rebuild_prematch_standings(
         "cells_cv_uncovered": cells_cv_uncovered,
         "cells_quarantined": len(quarantined),
         "quarantined": quarantined,
+        "snapshot_rows_dropped": snap_rows_dropped,
+        "snapshot_teams_unmatched": snap_teams_unmatched,
+        "cells_cv_degraded_parse": len(degraded_parse_cells),
+        "cv_degraded_parse_cells": degraded_parse_cells,
+        "cells_cluster": cells_cluster,
         "cv_observations": cv_tot,
         "cv_hits": cv_hit,
         "cv_agreement_global": (cv_hit / cv_tot) if cv_tot else None,
@@ -585,3 +687,14 @@ def rebuild_prematch_standings(
             (FACE_NAME, rebuilt_at, json.dumps(stats, ensure_ascii=False)),
         )
     return stats
+
+
+def derive_state(conn: sqlite3.Connection) -> dict[str, object] | None:
+    """最近一次派生现态（face_derive_state 属主读口；从未派生=None）。"""
+    row = conn.execute(
+        "SELECT stats FROM face_derive_state WHERE face = ?", (FACE_NAME,)
+    ).fetchone()
+    if row is None:
+        return None
+    parsed: dict[str, object] = json.loads(str(row["stats"]))
+    return parsed

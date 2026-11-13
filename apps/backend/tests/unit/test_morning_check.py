@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -831,7 +832,7 @@ def test_check_rag_index_lag_states(
 
 def test_morning_check_survives_poison_guardian_bronze(tmp_path: Path) -> None:
     """correctness F2（vision-build 票 06）：bronze 毒丸行/截断 gzip 不炸整检
-    ——run_morning_check 仍产 27 项、项 25 降黄、残行/截断计数可见。"""
+    ——run_morning_check 仍产 28 项、项 25 降黄、残行/截断计数可见。"""
     import gzip as _gzip
 
     from goalx_backend import morning_check as _mc
@@ -868,7 +869,9 @@ def test_morning_check_survives_poison_guardian_bronze(tmp_path: Path) -> None:
         raw_fh.write(b"\x00\x01garbage-not-gzip")
 
     items = _mc.run_morning_check(settings, now=NOW, serve_log=tmp_path / "serve.log")
-    assert len(items) == 27  # 毒丸不废整检：27 项全产出（票 11 质量门项+票 01 H8 项）
+    assert (
+        len(items) == 28
+    )  # 毒丸不废整检：28 项全产出（票 11 质量门项+票 01 H8 项+票 12 派生面项）
     rag_item = next(item for item in items if item.name == "rag_index_lag")
     assert rag_item.status == DEGRADED
     assert "残行 1" in rag_item.detail
@@ -988,3 +991,76 @@ def test_check_rescan_signals_states(db: sqlite3.Connection) -> None:
     item = mc.check_rescan_signals(db, now=now)
     assert item.status == DEGRADED
     assert "league_mix=fired" in item.detail
+
+
+# —— 项 28 赛前积分榜派生面 quarantine 可见性（edge-deep 票 12 / E-48） ——
+
+
+def _seed_prematch_face_state(db: sqlite3.Connection, stats: dict[str, Any]) -> None:
+    db.execute(
+        """
+        INSERT INTO face_derive_state (face, rebuilt_at, stats)
+        VALUES ('prematch_standings', '2026-11-01T00:00:00+00:00', ?)
+        """,
+        (json.dumps(stats, ensure_ascii=False),),
+    )
+
+
+def test_check_prematch_standings_no_face_row_degrades(
+    db: sqlite3.Connection,
+) -> None:
+    """未建面：黄不红（缺档黄态勿虚警，check_h8_drift 未首跑同款）。"""
+    item = mc.check_prematch_standings(db)
+    assert item.status == DEGRADED
+    assert "未建面" in item.detail
+
+
+def test_check_prematch_standings_zero_quarantine_ok(db: sqlite3.Connection) -> None:
+    """零 quarantine → 绿：准入格数/行数/CV 全局一致率对账面。"""
+    _seed_prematch_face_state(
+        db,
+        {
+            "rows": 4,
+            "cells": 1,
+            "cells_admitted": 1,
+            "cells_quarantined": 0,
+            "quarantined": [],
+            "cv_agreement_global": 0.976,
+        },
+    )
+    item = mc.check_prematch_standings(db)
+    assert item.status == OK
+    assert "quarantine 0" in item.detail
+    assert "0.976" in item.detail
+
+
+def test_check_prematch_standings_quarantined_degrades(
+    db: sqlite3.Connection,
+) -> None:
+    """cells_quarantined>0 → 黄 + 格名与 agreement/n_obs（fail→quarantine
+    晨检可见——土超 2024-25 整格被隔离不再静默）。"""
+    _seed_prematch_face_state(
+        db,
+        {
+            "rows": 662,
+            "cells": 40,
+            "cells_admitted": 39,
+            "cells_quarantined": 1,
+            "quarantined": [
+                {
+                    "league": "土超",
+                    "season": "2024-25",
+                    "agreement": 0.849,
+                    "n_obs": 341,
+                }
+            ],
+            "cv_agreement_global": 0.976,
+        },
+    )
+    item = mc.check_prematch_standings(db)
+    assert item.status == DEGRADED
+    assert "quarantine 1 格" in item.detail
+    assert "土超" in item.detail
+    assert "2024-25" in item.detail
+    assert "0.849" in item.detail
+    assert "n=341" in item.detail

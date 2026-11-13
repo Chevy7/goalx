@@ -109,6 +109,53 @@ def test_cluster_matchdays_empty() -> None:
     assert ps.cluster_matchdays([]) == []
 
 
+def test_cluster_fragmentation_wednesday_makeup_saturday_split() -> None:
+    """
+    钉住合成「周三补赛+周六整轮拆两号」现行行为：[1,1,1,1,2,2,3] 型。
+
+    聚类=敏感性臂（末两轮判读主判读面=队相对口径，prereg-e48 §1.4）——
+    本测试只钉碎裂度口径（cluster_count/cluster_overshoot 随 stats 冻结
+    进 prereg）；改聚类算法须先过 prereg 修订，不得静默漂移。
+    """
+    base = dt.datetime(2024, 10, 12, 15, 0)
+    matches = [
+        # 周六整轮（4 场同轮）
+        _m("r5a", base, "甲", "乙"),
+        _m("r5b", base, "丙", "丁"),
+        _m("r5c", dt.datetime(2024, 10, 12, 17, 0), "戊", "己"),
+        _m("r5d", dt.datetime(2024, 10, 12, 19, 0), "庚", "辛"),
+        # 周三补赛：距上轮末场 >96h → 新簇 2（甲再出场）
+        _m("mk", dt.datetime(2024, 10, 16, 19, 45), "甲", "壬"),
+        # 次周六整轮被拆两号：早场无重复并入簇 2；壬再出场 → 拆出簇 3
+        _m("r6a", dt.datetime(2024, 10, 19, 15, 0), "丑", "寅"),
+        _m("r6b", dt.datetime(2024, 10, 19, 20, 0), "壬", "卯"),
+    ]
+    assert ps.cluster_matchdays(matches) == [1, 1, 1, 1, 2, 2, 3]
+    rows, cv = ps.reconstruct_cell_rows(
+        matches, league="英超", season="2024-25", snapshots={}, rebuilt_at="t0"
+    )
+    assert cv["cluster_count"] == 3
+    # 期望轮数=每队场数/2 的整数近似：12 队 7 场 → 2*7/12≈1 → 超出 +2
+    assert cv["cluster_overshoot"] == 2
+    # 每场两队一行：r5×4 → 簇 1；mk/r6a → 簇 2；r6b → 簇 3
+    assert [r["matchday_index"] for r in rows] == [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        2,
+        3,
+        3,
+    ]
+
+
 # —— 纯函数：快照解析 ——
 
 
@@ -485,6 +532,90 @@ def test_rebuild_quarantines_disagreeing_cell(
     duck_con.close()
 
 
+def test_rebuild_cv_degraded_parse_on_all_rows_dropped(
+    tmp_path: Path, face_db: sqlite3.Connection
+) -> None:
+    """correctness F1 回归：快照格式全不匹配 → n_obs=0 不冒充真无快照
+    （cv_uncovered）——标 cv_degraded_parse 单列、仍准入、拒行计数可见。"""
+    duck_con = duckdb.connect(":memory:")
+    _seed_fixture_universe(
+        duck_con,
+        [
+            _fixture_row(
+                "s1", "英超", "2024-25", "2024-08-17 15:00:00", "甲", "乙", 2, 0
+            ),
+            _fixture_row(
+                "s2", "英超", "2024-25", "2024-08-24 15:00:00", "丙", "甲", 0, 3
+            ),
+        ],
+    )
+    store = CorpusStore(tmp_path / "corpus")
+    # _ROW_RE 全拒形态（源格式漂移）：bronze 有快照但一行都解析不出
+    _seed_analysis_bronze(
+        store,
+        [
+            _bronze_row(
+                "s2",
+                {
+                    "arrays": {
+                        "homeScoreStr": ["not|a|row", "###"],
+                        "guestScoreStr": [""],
+                    }
+                },
+            ),
+        ],
+    )
+    report = ps.rebuild_prematch_standings(face_db, store, duck_con)
+    assert report["cells_admitted"] == 1
+    assert report["cells_cv_uncovered"] == 0  # 有快照痕迹，不静默当真无快照
+    assert report["cells_cv_degraded_parse"] == 1
+    assert report["snapshot_rows_dropped"] == 3
+    degraded = report["cv_degraded_parse_cells"][0]
+    assert degraded["league"] == "英超"
+    assert degraded["n_obs"] == 0
+    assert degraded["snapshot_rows_dropped"] == 3
+    assert report["rows"] == 4  # 仍准入（特征值主从=构造性重建）
+    store.close()
+    duck_con.close()
+
+
+def test_rebuild_snapshot_teams_unmatched_denominator_shrink(
+    tmp_path: Path, face_db: sqlite3.Connection
+) -> None:
+    """correctness F1 回归：系统性队名漂移（差一名）从分母静默消失——
+    snapshot_teams_unmatched 计数可见，分母缩水如实显形。"""
+    duck_con = duckdb.connect(":memory:")
+    _seed_fixture_universe(
+        duck_con,
+        [
+            _fixture_row(
+                "s1", "英超", "2024-25", "2024-08-17 15:00:00", "甲", "乙", 2, 0
+            ),
+            _fixture_row(
+                "s2", "英超", "2024-25", "2024-08-24 15:00:00", "丙", "甲", 0, 3
+            ),
+        ],
+    )
+    store = CorpusStore(tmp_path / "corpus")
+    # s2 赛前真值：甲主胜 3 分；快照把「甲」写成「甲甲」（漂移）且带积分
+    _seed_analysis_bronze(
+        store,
+        [_bronze_row("s2", _snap_payload({"甲甲": 3, "丙": 0}, {"乙": 0}))],
+    )
+    report = ps.rebuild_prematch_standings(face_db, store, duck_con)
+    assert report["snapshot_teams_unmatched"] == 1  # 甲甲：不在任何 fixture 行
+    assert report["snapshot_rows_dropped"] == 0
+    # 分母缩水可见：n_obs=1（只剩乙客拆分可比；丙=真未出场不计），1.0 准入
+    assert report["cv_observations"] == 1
+    assert report["cv_hits"] == 1
+    assert report["cells_admitted"] == 1
+    assert report["cells_cv_uncovered"] == 0
+    assert report["cells_cv_degraded_parse"] == 0  # n_obs>0 不触发塌缩标
+    assert report["rows"] == 4
+    store.close()
+    duck_con.close()
+
+
 def test_rebuild_empty_corpus_no_crash(
     tmp_path: Path, face_db: sqlite3.Connection
 ) -> None:
@@ -548,6 +679,50 @@ def test_stream_snapshots_latest_per_sid(tmp_path: Path) -> None:
     assert snap.home == {"甲": 6}
     assert snap.away == {"乙": 1}
     assert snap.observed_at == "2026-10-02T00:00:00+00:00"
+    store.close()
+
+
+def test_stream_snapshots_mixed_offsets_pick_true_latest(tmp_path: Path) -> None:
+    """correctness F4：Z 后缀与 +08:00 偏移混排——原串字典序会选错行，
+    解析成 datetime 后比较选真正最新捕获。"""
+    store = CorpusStore(tmp_path / "corpus")
+    _seed_analysis_bronze(
+        store,
+        [
+            # 字典序更大（T20>T15）但实为 2026-10-01T12:00Z——非最新
+            _bronze_row(
+                "s1",
+                _snap_payload({"甲": 3}, {"乙": 1}),
+                fetched_at="2026-10-01T20:00:00+08:00",
+            ),
+            # 字典序更小但实为 2026-10-01T15:00Z——真正最新
+            _bronze_row(
+                "s1",
+                _snap_payload({"甲": 6}, {"乙": 1}),
+                fetched_at="2026-10-01T15:00:00Z",
+            ),
+        ],
+    )
+    snapshots = ps.load_standings_snapshots(store)
+    snap = snapshots["s1"]
+    assert snap.observed_at == "2026-10-01T15:00:00Z"
+    assert snap.home == {"甲": 6}
+    store.close()
+
+
+def test_stream_snapshots_bad_fetched_at_fails_loud(tmp_path: Path) -> None:
+    """correctness F4：fetched_at 坏串 fail-loud——ValueError 带 bronze 行号。"""
+    store = CorpusStore(tmp_path / "corpus")
+    _seed_analysis_bronze(
+        store,
+        [
+            _bronze_row(
+                "s1", _snap_payload({"甲": 3}, {"乙": 1}), fetched_at="not-a-time"
+            ),
+        ],
+    )
+    with pytest.raises(ValueError, match="第 1 行"):
+        ps.load_standings_snapshots(store)
     store.close()
 
 
