@@ -49,6 +49,7 @@
 | `cost_ledger` | 成本台账 | category+note 是口径维度（llm_call 的 note=model/surface/purpose） | append |
 | `srct_coach_tenures` | 源T 教练任期 silver（票 09） | coach_id=playerInfo id（钉①）；coach_key=英文名优先缺则 id（钉②）；coachCount 竞赛分行折总分行；表内容=语料确定性投影 | 幂等（DELETE+INSERT 全量重建） |
 | `srct_club_seasons` | 源T 逐季队籍枚举 silver（票 09） | matchResult arrTeam=当季全枚举，按构造完整（无 TM 现役名单快照缺口） | 幂等（DELETE+INSERT 全量重建） |
+| `prematch_standings` | 赛前积分榜派生面（edge-deep 票 12 / E-48 H13） | 内容 PIT：特征值=fixture_universe 已结算赛果确定性重建（12h 赛日窗，构造性永不前视）；match_analysis 快照只作构建期 cross-validation（逐格 ≥0.90，fail→quarantine 记 face_derive_state）；observed_at 不作准入键仅随行 audit；首版准入=票 29 点名联赛集 2023-24 起 | 幂等（DELETE+INSERT 全量重建） |
 
 ### modelling 域
 
@@ -306,6 +307,8 @@ erDiagram
     }
     pool_sync_runs {
         INTEGER id PK
+    }
+    prematch_standings {
     }
     price_deviation_ledger {
         INTEGER id PK
@@ -1281,6 +1284,42 @@ NULL 不写假 0（F2/F3/F6）。
 
 唯一键 `UNIQUE(`league_id`, `season`, `team_id`)`
 <!-- schema-doc:END:table:srct_club_seasons -->
+
+<!-- schema-doc:BEGIN:table:prematch_standings -->
+#### `prematch_standings`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `sid` | TEXT | NOT NULL |
+| `league` | TEXT | NOT NULL |
+| `season` | TEXT | NOT NULL |
+| `kickoff` | TEXT | NOT NULL |
+| `team_id` | INTEGER | — |
+| `team_name` | TEXT | NOT NULL |
+| `pts_home_pre` | INTEGER | NOT NULL |
+| `pts_away_pre` | INTEGER | NOT NULL |
+| `pts_total_pre` | INTEGER | NOT NULL |
+| `played_pre` | INTEGER | NOT NULL |
+| `matchday_index` | INTEGER | NOT NULL |
+| `rank_total_pre` | INTEGER | NOT NULL |
+| `tie_flag` | INTEGER | NOT NULL |
+| `snapshot_observed_at` | TEXT | — |
+| `rebuilt_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`sid`, `team_name`)`
+<!-- schema-doc:END:table:prematch_standings -->
+
+赛前积分榜派生面（edge-deep 票 12 / E-48 D 线 H13 先行；data/
+prematch_standings.py 派生重建，票 29 设计稿）。per (sid, team) 长表：
+特征值=fixture_universe 已结算赛果的确定性重建（构造性 PIT 永不前视，
+赛前态只累计 kickoff < 本场开球−12h 的已赛场）；match_analysis 快照仅作
+构建期 cross-validation（逐格逐队一致率 ≥0.90，fail→该格行不入表，
+quarantine 记 face_derive_state.stats）；snapshot_observed_at 随行仅作
+audit trail 不作准入键。matchday_index=kickoff 聚类轮次号（96h 断轮+同
+轮队重复断轮）；rank 定长 tie-break=(积分降序, 场次升序, 队名码点)，
+(积分,场次) 并列 tie_flag=1；team_id=srct 同站折（GB 队籍面覆盖域，域外
+NULL 诚实缺）。首版准入面=英超/西甲/德甲/意甲/法甲/英冠/苏超/土超/荷甲/
+葡超（票 29 点名集）、2023-24 起含滚动季、stage=league。
 ### modelling 域
 
 <!-- schema-doc:BEGIN:table:forecasts -->

@@ -103,6 +103,9 @@ OWNERS: dict[str, set[str]] = {
         # 全量重建；票 10 身份切换的读缝底座，v61）
         "srct_coach_tenures",
         "srct_club_seasons",
+        # edge-deep 票 12（E-48 H13 先行）：赛前积分榜派生面
+        # （data/prematch_standings.rebuild 全量重建，票 29 设计稿，v63）
+        "prematch_standings",
     },
     "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
     "evaluation": {

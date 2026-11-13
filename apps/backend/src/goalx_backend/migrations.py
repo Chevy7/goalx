@@ -3300,6 +3300,58 @@ def _apply_v62(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v63(conn: sqlite3.Connection) -> None:
+    """
+    v63（edge-deep 票 12 / E-48 H13 先行）：赛前积分榜派生表。
+
+    ``prematch_standings``（data 域归属，ADR-0008）：per (sid, team) 长表，
+    dead rubber 战意轴的读数底座（票 29 设计稿）。特征值=fixture_universe
+    已结算赛果的确定性重建（构造性 PIT，永不前视）；match_analysis 快照
+    仅作构建期 cross-validation（逐格一致率 ≥0.90，fail→quarantine 记
+    face_derive_state）；observed_at 不作准入键、快照抓取时刻随行仅作
+    audit trail（snapshot_observed_at 列）。
+
+    派生面纪律：表内容由 data/prematch_standings.rebuild 全量重建
+    （DELETE+INSERT 一事务，幂等；v61 srct_tenure_silver 先例），采集
+    永不直写。team_id=srct 同站折（srct_club_seasons 队籍面覆盖域，非 GB
+    联赛诚实 NULL）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS prematch_standings (
+            sid TEXT NOT NULL,
+            league TEXT NOT NULL,
+            season TEXT NOT NULL,
+            kickoff TEXT NOT NULL,
+            team_id INTEGER,
+            team_name TEXT NOT NULL,
+            pts_home_pre INTEGER NOT NULL,
+            pts_away_pre INTEGER NOT NULL,
+            pts_total_pre INTEGER NOT NULL,
+            played_pre INTEGER NOT NULL,
+            matchday_index INTEGER NOT NULL,
+            rank_total_pre INTEGER NOT NULL,
+            tie_flag INTEGER NOT NULL,
+            snapshot_observed_at TEXT,
+            rebuilt_at TEXT NOT NULL,
+            UNIQUE (sid, team_name)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_prematch_standings_cell
+        ON prematch_standings (league, season, matchday_index)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_prematch_standings_season_team
+        ON prematch_standings (season, team_name)
+        """
+    )
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3363,6 +3415,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (60, _apply_v60),
     (61, _apply_v61),
     (62, _apply_v62),
+    (63, _apply_v63),
 )
 
 

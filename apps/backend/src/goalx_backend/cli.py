@@ -75,6 +75,7 @@ from goalx_backend.data import (
     corpus_gate,
     delay_survival,
     mapping,
+    prematch_standings,
     reconcile,
     srct_tenure_reconcile,
 )
@@ -1906,6 +1907,35 @@ def _cmd_srct_tenure_silver() -> None:
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_prematch_standings(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """
+    赛前积分榜派生面重建（edge-deep 票 12 / E-48 H13 先行；幂等零请求）。
+
+    fixture_universe 已结算赛果构造性重建（内容 PIT，票 29 设计稿）→
+    prematch_standings（v63）；match_analysis 快照构建期 cross-validation
+    （逐格一致率 ≥0.90，fail→quarantine 落 face_derive_state 可查）。
+    settings 注入口只服务测试接缝（connect/migrate 走 settings.db_path，
+    duck 桥缺席 degraded 零动作）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        conn = connect(resolved.db_path)
+        try:
+            migrate(conn)
+            with corpus_duckdb.reader(resolved) as duck_con:
+                report = prematch_standings.rebuild_prematch_standings(
+                    conn, store, duck_con
+                )
+        finally:
+            conn.close()
+    finally:
+        store.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_srct_tenure_reconcile(args: argparse.Namespace) -> None:
     """两源对账报告（票 09；只读，ADR-0012 报告不硬配）。"""
     report = srct_tenure_two_source_report(db_path=args.db_path)
@@ -2464,6 +2494,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="fd联赛域(默认E0 E1=GB双联赛)",
     )
     sub.add_parser(
+        "prematch-standings",
+        help="赛前积分榜派生面重建(edge-deep票12/E-48 H13;构造性PIT,幂等)",
+    )
+    sub.add_parser(
         "six-axes-derive",
         help="六轴②阵型族条件面+④底蕴硬层重建(vision-build票09;幂等)",
     )
@@ -2933,6 +2967,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-tenure-silver": _cmd_srct_tenure_silver,
         "srct-tenure-reconcile": lambda: _cmd_srct_tenure_reconcile(args),
         "srct-tenure-replay": lambda: _cmd_srct_tenure_replay(args),
+        "prematch-standings": lambda: _cmd_prematch_standings(args),
         "six-axes-derive": _cmd_six_axes_derive,
         "six-axes-report": _cmd_six_axes_report,
         "archive-538": lambda: _cmd_archive_538(args),
