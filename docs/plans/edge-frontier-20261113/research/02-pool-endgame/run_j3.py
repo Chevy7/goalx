@@ -97,6 +97,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import datetime as dt
 import gzip
 import importlib.util
@@ -111,6 +112,7 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
+from scipy.stats import norm
 
 HERE = Path(__file__).resolve().parent
 E39_PATH = HERE.parents[2] / "edge-research-20261112" / "reports" / "11-constructive-upper-bound.py"
@@ -1582,10 +1584,188 @@ def s5count(db_path: str) -> int:
     return 0
 
 
+
+def e23hist(db_path: str) -> int:
+    """E-23 重判门·历史面（prereg-e23-reeval 修订 1）：pool×bronze 售止口径 J1。
+
+    前向积累门废除（2026-11-13 人裁「历史回放优先」再强调）——J1 直接在
+    bronze JC 十年自包含面上重判：pool_matches（ttt14 全期）× bronze sid/名
+    字解析 → 该场售止时刻（所属期 sales_deadline）前的最后一份 had 报价 →
+    简单归一去水三向=投影份额（P0 口径）→ 热门命中校准检验（J1 同式）。
+    同场多期不重复计数（取最早所属期售止读数——prereg P1 冻结语义）。
+    """
+    print("=== 票 02 J3 · stage=e23hist · %s ===" % dt.datetime.now().astimezone().isoformat(timespec="seconds"))
+    con = open_ro(db_path)
+
+    # bronze：sid → 轨迹（(时刻串, 三价) 升序）+名字+比分（自包含面）
+    traj: dict[str, list[tuple[str, tuple[float, float, float]]]] = {}
+    meta: dict[str, dict] = {}
+    by_day_name: dict[str, list[tuple]] = {}
+    with gzip.open(BRONZE, "rt") as fh:
+        for line in fh:
+            r = json.loads(line)
+            pay = r["payload"]
+            oh = pay.get("oddsHistory") or {}
+            hl = oh.get("hadList") or []
+            sid = str(r["sid"])
+            legs = []
+            for c in hl:
+                try:
+                    legs.append((f"{c['updateDate']} {c['updateTime']}",
+                                 (float(c["h"]), float(c["d"]), float(c["a"]))))
+                except (KeyError, ValueError, TypeError):
+                    continue
+            if not legs:
+                continue
+            legs.sort(key=lambda x: x[0])
+            traj[sid] = legs
+            m = {"home": (oh.get("homeTeamAllName") or "").replace(" ", ""),
+                 "away": (oh.get("awayTeamAllName") or "").replace(" ", ""),
+                 "score": pay.get("sectionsNo999"), "cancel": bool(pay.get("isCancel")),
+                 "day": legs[-1][0][:10]}
+            meta[sid] = m
+            by_day_name.setdefault(m["day"], []).append((sid, m))
+
+    def bj_deadline(iso: str) -> str:
+        d = dt.datetime.fromisoformat(iso) + dt.timedelta(hours=8)  # UTC→北京墙钟
+        return d.strftime("%Y-%m-%d %H:%M:%S")
+
+    rows = con.execute(
+        """select p.period_no, p.sales_deadline, m.source_match_id, m.home_team,
+                  m.away_team, m.kickoff_utc
+           from pool_matches m join pool_periods p on p.id = m.pool_period_id
+           where p.market_code = 'ttt14'
+           order by cast(p.period_no as integer), m.match_seq"""
+    ).fetchall()
+    con.close()
+
+    aud = {"rows": len(rows), "sid_direct": 0, "name_match": 0, "unresolved": 0,
+           "no_quote_before_deadline": 0, "no_score_or_cancel": 0,
+           "bad_odds": 0, "dup_dedup": 0, "sample": 0}
+    # 同场多期去重（prereg P1 冻结语义）：JC 每售卖期发新 match id——真场次
+    # 键=(NICK 规范主队, 客队, 开球日)，行按期升序 ⇒ 首见=最早所属期售止
+    seen: set[str] = set()
+
+    def match_key(home: str, away: str, kickoff: object) -> str:
+        return f"{NICK.get(home, home)}|{NICK.get(away, away)}|{str(kickoff)[:10]}"
+    sample: list[tuple[float, int, str]] = []  # (s_fav, hit, period_no) + 分年审计用
+    by_year: dict[str, list[tuple[float, int]]] = {}
+
+    def take(sid: str, deadline: str, period_no: str) -> None:
+        m = meta[sid]
+        sc = m["score"]
+        if m["cancel"] or not isinstance(sc, str) or ":" not in sc:
+            aud["no_score_or_cancel"] += 1
+            return
+        legs = traj[sid]
+        idx = bisect.bisect_right([k for k, _ in legs], deadline) - 1
+        if idx < 0:
+            aud["no_quote_before_deadline"] += 1
+            return
+        f = devig(*legs[idx][1])
+        if f is None or max(f) <= 1.0 / 3.0 + 1e-12 and min(f) <= 0.0:
+            aud["bad_odds"] += 1
+            return
+        fav = int(np.argmax(f))
+        hg, ag = (int(x) for x in sc.split(":"))
+        hit = 1 if fav == (0 if hg > ag else (1 if hg == ag else 2)) else 0
+        sample.append((float(max(f)), hit, period_no))
+        y = period_no[:2]
+        by_year.setdefault(y, []).append((float(max(f)), hit))
+
+    for period_no, deadline_iso, smi, home, away, kickoff in rows:
+        if deadline_iso is None:
+            continue
+        key = match_key(home, away, kickoff)
+        if key in seen:
+            aud["dup_dedup"] += 1
+            continue
+        deadline = bj_deadline(str(deadline_iso))
+        sid = str(smi) if smi else ""
+        if sid and sid in traj:
+            seen.add(key)
+            aud["sid_direct"] += 1
+            take(sid, deadline, str(period_no))
+            continue
+        h2, a2 = NICK.get(home, home), NICK.get(away, away)
+        d0 = str(kickoff)[:10]
+        cs = [s for dd in days(d0) for s, m in by_day_name.get(dd, [])
+              if sim_ok(h2, m["home"]) and sim_ok(a2, m["away"])]
+        if len(cs) == 1:
+            seen.add(key)
+            aud["name_match"] += 1
+            take(cs[0], deadline, str(period_no))
+        else:
+            aud["unresolved"] += 1
+    aud["sample"] = len(sample)
+
+    s_arr = np.array([x[0] for x in sample], dtype=float)
+    h_arr = np.array([x[1] for x in sample], dtype=float)
+    n = len(sample)
+    dev = float(np.mean(h_arr - s_arr)) if n else 0.0
+    se = float(np.sqrt(np.sum(s_arr * (1.0 - s_arr)))) if n else 0.0
+    z = float(np.sum(h_arr - s_arr)) / se if se > 0 else 0.0
+    p_val = float(2.0 * norm.sf(abs(z))) if se > 0 else 1.0
+    mde = 2.802 * se / n if n else 0.0
+    bands = [(0.40, 0.50), (0.50, 0.60), (0.60, 0.70), (0.70, 1.01)]
+    band_rows = []
+    for lo, hi in bands:
+        mask = (s_arr >= lo) & (s_arr < hi)
+        bn = int(mask.sum())
+        band_rows.append({
+            "band": f"[{lo:.2f},{hi:.2f})", "n": bn,
+            "mean_share": round(float(s_arr[mask].mean()), 4) if bn else None,
+            "hit_rate": round(float(h_arr[mask].mean()), 4) if bn else None,
+            "dev": round(float((h_arr[mask] - s_arr[mask]).mean()), 4) if bn else None,
+        })
+    # P4 敏感性随行：同期 14 场组内相关粗估（hit−s 残差的期内 ICC）→ 有效样本
+    per_period: dict[str, list[float]] = defaultdict(list)
+    for sf, hit, pno in sample:
+        per_period[pno].append(float(hit) - sf)
+    devs_p = [np.mean(v) for v in per_period.values() if len(v) >= 5]
+    grand = float(np.mean([d for d in devs_p]))
+    between = float(np.var([np.mean(v) for v in per_period.values() if len(v) >= 5], ddof=1))
+    within = float(np.mean([np.var(v, ddof=1) for v in per_period.values() if len(v) >= 5]))
+    icc = between / (between + within) if between + within > 0 else 0.0
+    mean_cluster = float(np.mean([len(v) for v in per_period.values()]))
+    n_eff = n / (1.0 + (mean_cluster - 1.0) * icc) if n else 0.0
+    z_eff = float(np.sum(h_arr - s_arr)) / (se * math.sqrt(max(1e-12, n / n_eff))) if n and se > 0 else 0.0
+
+    year_rows = [{"year": f"20{y}", "n": len(v),
+                  "dev": round(float(np.mean(np.array([a for a, _ in v]) * 0 + [b - a for a, b in v])), 4)}
+                 for y, v in sorted(by_year.items())]
+    out = {
+        "built_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "snapshot": db_path, "audit": aud,
+        "j1": {"n": n, "mean_share_fav": round(float(s_arr.mean()), 4) if n else None,
+               "hit_rate": round(float(h_arr.mean()), 4) if n else None,
+               "dev": round(dev, 4), "se": round(se / n, 4) if n else None,
+               "z": round(z, 4), "p_two_sided": round(p_val, 6),
+               "mde80": round(mde, 4), "alpha": 0.05,
+               "cross_196": bool(abs(z) > 1.96)},
+        "bands": band_rows, "by_year": year_rows,
+        "cluster_sensitivity": {"n_periods": len(per_period), "mean_cluster_size": round(mean_cluster, 2),
+                                 "icc_within_period": round(icc, 6), "n_eff": int(round(n_eff)),
+                                 "z_cluster_adjusted": round(z_eff, 4),
+                                 "grand_mean_dev": round(grand, 6)},
+        "e23_original_reference": {"n": 54, "dev_pp": 9.0, "z": 1.32},
+    }
+    print("解析审计：", json.dumps(aud, ensure_ascii=False))
+    j = out["j1"]
+    print("J1（历史面，售止主口径）：n=%(n)d  dev=%(dev)+.4f  z=%(z)+.3f  p=%(p_two_sided).4f  MDE80=%(mde80).4f  越|1.96|=%(cross_196)s" % j)
+    print("分带：", json.dumps(band_rows, ensure_ascii=False))
+    print("分年 dev：", json.dumps(year_rows, ensure_ascii=False))
+    print("期内相关诊断：", json.dumps(out["cluster_sensitivity"], ensure_ascii=False))
+    verdict = "支持（z>+1.96）" if z > 1.96 else ("反向（z<−1.96）" if z < -1.96 else "未过门（|z|≤1.96）")
+    print("判读：E-23 方向（热门命中超份额）在历史售止投影面上 %s" % verdict)
+    (HERE.parents[1] / "reports" / "02-e23-hist.json").write_text(
+        json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return 0
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="票 02 J3 回放（只读）")
     ap.add_argument("snapshot", nargs="?", default="/tmp/j3-pool-snapshot.db")
-    ap.add_argument("--stage", choices=("selftest", "run", "s5count"), default="run")
+    ap.add_argument("--stage", choices=("selftest", "run", "s5count", "e23hist"), default="run")
     args = ap.parse_args()
     if args.stage == "selftest":
         return selftest(args.snapshot)
@@ -1594,6 +1774,8 @@ def main() -> int:
         return 1
     if args.stage == "run":
         return run(args.snapshot)
+    if args.stage == "e23hist":
+        return e23hist(args.snapshot)
     return s5count(args.snapshot)
 
 

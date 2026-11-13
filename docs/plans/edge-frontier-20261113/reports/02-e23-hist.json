@@ -1,0 +1,122 @@
+{
+  "built_at": "2026-11-13T20:35:27+08:00",
+  "snapshot": "/tmp/j3-pool-snapshot.db",
+  "audit": {
+    "rows": 20888,
+    "sid_direct": 9847,
+    "name_match": 4776,
+    "unresolved": 6265,
+    "no_quote_before_deadline": 770,
+    "no_score_or_cancel": 68,
+    "bad_odds": 0,
+    "dup_dedup": 0,
+    "sample": 13785
+  },
+  "j1": {
+    "n": 13785,
+    "mean_share_fav": 0.5312,
+    "hit_rate": 0.5407,
+    "dev": 0.0094,
+    "se": 0.0041,
+    "z": 2.2908,
+    "p_two_sided": 0.021978,
+    "mde80": 0.0116,
+    "alpha": 0.05,
+    "cross_196": true
+  },
+  "bands": [
+    {
+      "band": "[0.40,0.50)",
+      "n": 4169,
+      "mean_share": 0.4477,
+      "hit_rate": 0.4529,
+      "dev": 0.0051
+    },
+    {
+      "band": "[0.50,0.60)",
+      "n": 3316,
+      "mean_share": 0.5499,
+      "hit_rate": 0.5576,
+      "dev": 0.0077
+    },
+    {
+      "band": "[0.60,0.70)",
+      "n": 2511,
+      "mean_share": 0.6473,
+      "hit_rate": 0.6483,
+      "dev": 0.001
+    },
+    {
+      "band": "[0.70,1.01)",
+      "n": 1570,
+      "mean_share": 0.7473,
+      "hit_rate": 0.7643,
+      "dev": 0.017
+    }
+  ],
+  "by_year": [
+    {
+      "year": "2017",
+      "n": 2034,
+      "dev": 0.0177
+    },
+    {
+      "year": "2018",
+      "n": 1829,
+      "dev": -0.002
+    },
+    {
+      "year": "2019",
+      "n": 643,
+      "dev": -0.0043
+    },
+    {
+      "year": "2020",
+      "n": 469,
+      "dev": 0.0186
+    },
+    {
+      "year": "2021",
+      "n": 1030,
+      "dev": 0.0387
+    },
+    {
+      "year": "2022",
+      "n": 1249,
+      "dev": -0.0059
+    },
+    {
+      "year": "2023",
+      "n": 1288,
+      "dev": 0.0275
+    },
+    {
+      "year": "2024",
+      "n": 1670,
+      "dev": -0.0034
+    },
+    {
+      "year": "2025",
+      "n": 1921,
+      "dev": 0.0169
+    },
+    {
+      "year": "2026",
+      "n": 1652,
+      "dev": -0.0016
+    }
+  ],
+  "cluster_sensitivity": {
+    "n_periods": 1477,
+    "mean_cluster_size": 9.33,
+    "icc_within_period": 0.101088,
+    "n_eff": 7482,
+    "z_cluster_adjusted": 1.6877,
+    "grand_mean_dev": 0.010776
+  },
+  "e23_original_reference": {
+    "n": 54,
+    "dev_pp": 9.0,
+    "z": 1.32
+  }
+}
