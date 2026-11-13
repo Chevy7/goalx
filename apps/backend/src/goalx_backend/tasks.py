@@ -23,7 +23,7 @@ from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import duckdb
 import httpx
@@ -48,6 +48,7 @@ from goalx_backend.data import (
     corpus_duckdb,
     formations,
     gold,
+    gold_reader,
     mapping,
     pedigree,
     quote_evidence,
@@ -92,6 +93,7 @@ from goalx_backend.evaluation import (
     accuracy,
     anchor_sentinel,
     edge_scan,
+    h8_drift,
     lessons,
     monthly_read,
     rag,
@@ -1695,6 +1697,29 @@ def anchor_sentinel_capture(
     }
 
 
+def _resolve_week_args(
+    iso_year: int | None, iso_week: int | None, now: datetime | None
+) -> tuple[int, int]:
+    """
+    周读任务共用的 ISO 周实参解析（anchor-sentinel/h8-drift 同规则）。
+
+    成对校验 + 缺省=最近完整周 + 未来周拒收（未来周行会钉死晨检面）。
+    """
+    if (iso_year is None) != (iso_week is None):
+        msg = "--iso-year 与 --iso-week 须成对给出（缺省=最近完整周）"
+        raise ValueError(msg)
+    latest_year, latest_week = anchor_sentinel.latest_complete_iso_week(now)
+    if iso_year is None or iso_week is None:
+        return latest_year, latest_week
+    if (iso_year, iso_week) > (latest_year, latest_week):
+        msg = (
+            f"拒绝未来 ISO 周 {iso_year}-W{iso_week:02d}"
+            f"（最近完整周={latest_year}-W{latest_week:02d}；未来周行会钉死晨检面）"
+        )
+        raise ValueError(msg)
+    return iso_year, iso_week
+
+
 def anchor_sentinel_weekly(
     *,
     iso_year: int | None = None,
@@ -1716,18 +1741,7 @@ def anchor_sentinel_weekly(
     resolved = settings if settings is not None else get_settings()
     if not resolved.db_path.exists():
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
-    if (iso_year is None) != (iso_week is None):
-        msg = "--iso-year 与 --iso-week 须成对给出（缺省=最近完整周）"
-        raise ValueError(msg)
-    latest_year, latest_week = anchor_sentinel.latest_complete_iso_week(now)
-    if iso_year is None or iso_week is None:
-        iso_year, iso_week = latest_year, latest_week
-    elif (iso_year, iso_week) > (latest_year, latest_week):
-        msg = (
-            f"拒绝未来 ISO 周 {iso_year}-W{iso_week:02d}"
-            f"（最近完整周={latest_year}-W{latest_week:02d}；未来周行会钉死晨检面）"
-        )
-        raise ValueError(msg)
+    iso_year, iso_week = _resolve_week_args(iso_year, iso_week, now)
     conn = connect(resolved.db_path)
     try:
         migrate(conn)
@@ -1762,6 +1776,65 @@ def anchor_sentinel_weekly(
     finally:
         conn.close()
     return {**report, "md_path": str(path)}
+
+
+def h8_drift_weekly(
+    *,
+    iso_year: int | None = None,
+    iso_week: int | None = None,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+    close_rows: h8_drift.CloseRows | None = None,
+) -> dict[str, object]:
+    """
+    H8 漂移监测周读（edge-frontier-20261113 票 01，prereg-h8）。
+
+    周一 09:10（anchor-sentinel 08:50 后）三读数位移计算+留痕。缺省=
+    最近完整 ISO 周（晚于它的周拒收——未来周行会钉死晨检面）；R2 收盘面
+    经 corpus duckdb 只读桥（gold_reader 单一读数口）；桥缺席/视图缺
+    （金丝雀读 close1x2_cons 列）=deferred 不落行——系统故障不冒充
+    「供给不足-黄」（anchor-sentinel F2 先例）。iso_year/iso_week/
+    settings/now/close_rows 注入口只服务测试接缝。红态=漂移事件触发
+    prereg-h8 §4 重扫协议（人裁执行，本任务无自动重扫接线）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    if not resolved.db_path.exists():
+        raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
+    iso_year, iso_week = _resolve_week_args(iso_year, iso_week, now)
+    conn = connect(resolved.db_path)
+    try:
+        migrate(conn)
+        # 桥连接活到 compute 结束（anchor-sentinel F1 先例：提前 close=
+        # 读面塌缩）；close_rows 注入时免桥（测试接缝）
+        duck_con = None
+        try:
+            if close_rows is None:
+                try:
+                    duck_con = corpus_duckdb.connect(resolved)
+                    gold_reader.assert_close_cons_face(duck_con)
+                except (duckdb.Error, OSError) as exc:
+                    note = f"corpus_close_face_unavailable: {exc}"
+                    logger.warning("h8-drift-weekly {}", note)
+                    return {
+                        "deferred": note,
+                        "iso_year": iso_year,
+                        "iso_week": iso_week,
+                    }
+                bridge = duck_con
+
+                def _bridge_rows() -> list[dict[str, Any]]:
+                    return gold_reader.fetch_market_face_rows(bridge)
+
+                close_rows = _bridge_rows
+            report = h8_drift.compute_h8_week(
+                conn, iso_year, iso_week, close_rows=close_rows
+            )
+        finally:
+            if duck_con is not None:
+                duck_con.close()
+    finally:
+        conn.close()
+    return report
 
 
 def frozen_reconcile() -> dict[str, object]:
