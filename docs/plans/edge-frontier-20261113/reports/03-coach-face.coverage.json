@@ -1,0 +1,442 @@
+{
+  "built_at": "2026-11-13T17:56:22+08:00",
+  "universe": {
+    "rows": 10054,
+    "by_league": {
+      "英冠": 5964,
+      "英超": 4090
+    }
+  },
+  "jc_anchor_pairing": {
+    "bronze_anchors_gb2": 7173,
+    "paired_sids": 6574,
+    "rounds": {
+      "ambiguous_or_noscore": 3848,
+      "score_day_unique": 3998,
+      "alias_score": 2603,
+      "paired_total": 6595
+    },
+    "anchor_pit_dropped": 21
+  },
+  "coach_face": {
+    "identity": {
+      "club_index_conflicts": 0,
+      "fixture_side_lookups": 20108,
+      "fixture_unresolved_keys": 3,
+      "tm_universe_clubs": 204,
+      "srct_gb_teams": 59,
+      "bridge_bridged": 42,
+      "bridge_gb_covered": 42,
+      "bridge_unmatched_total": 162,
+      "gb_teams_without_tm_club": 17
+    },
+    "tm_tenure_rows": 10950,
+    "tm_coaches": 4977,
+    "srct_tenure_rows": 652,
+    "srct_coaches": 109,
+    "coach_pit_dropped": 85439,
+    "newcoach_window_matches": 3,
+    "day_clock": "UTC 日（kickoff epoch ms → UTC date；英国当地日≈UTC 日）",
+    "announcement_date": "tm_coach_tenures.date_from（TM staff 页公告日；非 coach_change_events B 段首战日）"
+  },
+  "slices": {
+    "E0英超": {
+      "windows": {
+        "搜索": {
+          "n": 2280,
+          "anchored": 1599,
+          "coach_covered": 1874,
+          "anchored_coach": 1289,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 1874,
+              "zero_fallback": 406
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 1874,
+              "zero_fallback": 406
+            },
+            "prior_segments_diff": {
+              "derivable": 1874,
+              "zero_fallback": 406
+            },
+            "prior_days_diff": {
+              "derivable": 1874,
+              "zero_fallback": 406
+            },
+            "prior_clubs_diff": {
+              "derivable": 1874,
+              "zero_fallback": 406
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 316,
+              "zero_fallback": 1558,
+              "blank": 406
+            }
+          }
+        },
+        "验证": {
+          "n": 760,
+          "anchored": 565,
+          "coach_covered": 684,
+          "anchored_coach": 518,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 684,
+              "zero_fallback": 76
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 684,
+              "zero_fallback": 76
+            },
+            "prior_segments_diff": {
+              "derivable": 684,
+              "zero_fallback": 76
+            },
+            "prior_days_diff": {
+              "derivable": 684,
+              "zero_fallback": 76
+            },
+            "prior_clubs_diff": {
+              "derivable": 684,
+              "zero_fallback": 76
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 299,
+              "zero_fallback": 411,
+              "blank": 50
+            }
+          }
+        },
+        "确认": {
+          "n": 760,
+          "anchored": 662,
+          "coach_covered": 722,
+          "anchored_coach": 634,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 722,
+              "zero_fallback": 38
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 722,
+              "zero_fallback": 38
+            },
+            "prior_segments_diff": {
+              "derivable": 722,
+              "zero_fallback": 38
+            },
+            "prior_days_diff": {
+              "derivable": 722,
+              "zero_fallback": 38
+            },
+            "prior_clubs_diff": {
+              "derivable": 722,
+              "zero_fallback": 38
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 612,
+              "zero_fallback": 133,
+              "blank": 15
+            }
+          }
+        },
+        "热身2015-16": {
+          "n": 190,
+          "anchored": 154,
+          "coach_covered": 153,
+          "anchored_coach": 124,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 153,
+              "zero_fallback": 37
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 153,
+              "zero_fallback": 37
+            },
+            "prior_segments_diff": {
+              "derivable": 153,
+              "zero_fallback": 37
+            },
+            "prior_days_diff": {
+              "derivable": 153,
+              "zero_fallback": 37
+            },
+            "prior_clubs_diff": {
+              "derivable": 153,
+              "zero_fallback": 37
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 1,
+              "zero_fallback": 152,
+              "blank": 37
+            }
+          }
+        },
+        "未入窗2026-27": {
+          "n": 100,
+          "anchored": 68,
+          "coach_covered": 100,
+          "anchored_coach": 68,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 100,
+              "zero_fallback": 0
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 100,
+              "zero_fallback": 0
+            },
+            "prior_segments_diff": {
+              "derivable": 100,
+              "zero_fallback": 0
+            },
+            "prior_days_diff": {
+              "derivable": 100,
+              "zero_fallback": 0
+            },
+            "prior_clubs_diff": {
+              "derivable": 100,
+              "zero_fallback": 0
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 80,
+              "zero_fallback": 20,
+              "blank": 0
+            }
+          }
+        }
+      },
+      "entry_threshold_200": {
+        "搜索": {
+          "anchored": 1599,
+          "coach_covered": 1874,
+          "anchored_coach": 1289,
+          "met": true
+        },
+        "验证": {
+          "anchored": 565,
+          "coach_covered": 684,
+          "anchored_coach": 518,
+          "met": true
+        },
+        "确认": {
+          "anchored": 662,
+          "coach_covered": 722,
+          "anchored_coach": 634,
+          "met": true
+        }
+      }
+    },
+    "E1英冠": {
+      "windows": {
+        "搜索": {
+          "n": 3322,
+          "anchored": 2460,
+          "coach_covered": 1607,
+          "anchored_coach": 1232,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 1607,
+              "zero_fallback": 1715
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 1607,
+              "zero_fallback": 1715
+            },
+            "prior_segments_diff": {
+              "derivable": 1607,
+              "zero_fallback": 1715
+            },
+            "prior_days_diff": {
+              "derivable": 1607,
+              "zero_fallback": 1715
+            },
+            "prior_clubs_diff": {
+              "derivable": 1607,
+              "zero_fallback": 1715
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 505,
+              "zero_fallback": 1279,
+              "blank": 1538
+            }
+          }
+        },
+        "验证": {
+          "n": 1093,
+          "anchored": 433,
+          "coach_covered": 508,
+          "anchored_coach": 201,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 508,
+              "zero_fallback": 585
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 508,
+              "zero_fallback": 585
+            },
+            "prior_segments_diff": {
+              "derivable": 508,
+              "zero_fallback": 585
+            },
+            "prior_days_diff": {
+              "derivable": 508,
+              "zero_fallback": 585
+            },
+            "prior_clubs_diff": {
+              "derivable": 508,
+              "zero_fallback": 585
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 306,
+              "zero_fallback": 330,
+              "blank": 457
+            }
+          }
+        },
+        "确认": {
+          "n": 1104,
+          "anchored": 422,
+          "coach_covered": 648,
+          "anchored_coach": 275,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 648,
+              "zero_fallback": 456
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 648,
+              "zero_fallback": 456
+            },
+            "prior_segments_diff": {
+              "derivable": 648,
+              "zero_fallback": 456
+            },
+            "prior_days_diff": {
+              "derivable": 648,
+              "zero_fallback": 456
+            },
+            "prior_clubs_diff": {
+              "derivable": 648,
+              "zero_fallback": 456
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 851,
+              "zero_fallback": 136,
+              "blank": 117
+            }
+          }
+        },
+        "热身2015-16": {
+          "n": 265,
+          "anchored": 165,
+          "coach_covered": 146,
+          "anchored_coach": 92,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 146,
+              "zero_fallback": 119
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 146,
+              "zero_fallback": 119
+            },
+            "prior_segments_diff": {
+              "derivable": 146,
+              "zero_fallback": 119
+            },
+            "prior_days_diff": {
+              "derivable": 146,
+              "zero_fallback": 119
+            },
+            "prior_clubs_diff": {
+              "derivable": 146,
+              "zero_fallback": 119
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 1,
+              "zero_fallback": 145,
+              "blank": 119
+            }
+          }
+        },
+        "未入窗2026-27": {
+          "n": 180,
+          "anchored": 46,
+          "coach_covered": 151,
+          "anchored_coach": 39,
+          "features": {
+            "tenure_days_diff": {
+              "derivable": 151,
+              "zero_fallback": 29
+            },
+            "newcoach_le3m_diff": {
+              "derivable": 151,
+              "zero_fallback": 29
+            },
+            "prior_segments_diff": {
+              "derivable": 151,
+              "zero_fallback": 29
+            },
+            "prior_days_diff": {
+              "derivable": 151,
+              "zero_fallback": 29
+            },
+            "prior_clubs_diff": {
+              "derivable": 151,
+              "zero_fallback": 29
+            }
+          },
+          "srct_arm": {
+            "srct_career_wr_diff": {
+              "derivable": 137,
+              "zero_fallback": 39,
+              "blank": 4
+            }
+          }
+        }
+      },
+      "entry_threshold_200": {
+        "搜索": {
+          "anchored": 2460,
+          "coach_covered": 1607,
+          "anchored_coach": 1232,
+          "met": true
+        },
+        "验证": {
+          "anchored": 433,
+          "coach_covered": 508,
+          "anchored_coach": 201,
+          "met": true
+        },
+        "确认": {
+          "anchored": 422,
+          "coach_covered": 648,
+          "anchored_coach": 275,
+          "met": true
+        }
+      }
+    }
+  }
+}
