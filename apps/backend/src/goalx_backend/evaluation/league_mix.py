@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from goalx_backend.data import fixtures as fx_store
@@ -50,24 +50,27 @@ STATUS_DRIFT = "drift"
 SUPPLY_NOTE = "供给不足-黄（比赛周/夏窗供给间歇预期形态；勿虚警）宁缺毋假。"
 
 
-def week_window(iso_year: int, iso_week: int) -> dict[str, Any]:
+def mix_window(iso_year: int, iso_week: int) -> dict[str, Any]:
     """
     构成窗（纯）：读数周往回 ``WINDOW_WEEKS`` 个 ISO 周（北京墙钟半开）。
 
     from=（读数周−12）周周一 00:00，to=读数周次周一 00:00（半开）；
-    ``to`` 锚 fromisocalendar（跨年周钉死）。
+    ``to`` 锚 fromisocalendar（跨年周钉死）。界串=UTC（kickoff_utc 恒带
+    +00:00 偏移字典序可比——corr-F1；anchor_sentinel.week_fixtures 同式）。
+    改名自 ``week_window``：与 h8_drift.week_window 同名异构（本处 dict
+    界 vs 彼处 tuple 日期），同名易误用（轴1-P2）。
     """
     monday = date.fromisocalendar(iso_year, iso_week, 1)
     start_monday = monday - timedelta(weeks=WINDOW_WEEKS - 1)
     next_monday = monday + timedelta(weeks=1)
-    # 北京周一 00:00 两端（anchor_sentinel.week_fixtures 同式；CST 固定偏移
-    # 无 DST，astimezone(CST) 即得 +08:00 ISO 串）
+    # 北京周一 00:00 两端 → UTC 界串（CST 固定偏移无 DST；锚窗比较的是恒
+    # +00:00 的 kickoff_utc——产 +08:00 串会把两端各系统性后移 8 小时）
     start_utc = datetime(
         start_monday.year, start_monday.month, start_monday.day, tzinfo=fx_store.CST
-    ).astimezone(fx_store.CST)
+    ).astimezone(UTC)
     end_utc = datetime(
         next_monday.year, next_monday.month, next_monday.day, tzinfo=fx_store.CST
-    ).astimezone(fx_store.CST)
+    ).astimezone(UTC)
     return {
         "from": start_utc.isoformat(),
         "to": end_utc.isoformat(),
@@ -94,7 +97,7 @@ def compute_league_mix_week(
     （窗或基期 n<地板）=黄不判门。
     """
     window_key = f"{iso_year}-W{iso_week:02d}"
-    window = week_window(iso_year, iso_week)
+    window = mix_window(iso_year, iso_week)
     window_rows = fx_store.jc_fixtures_by_competition_window(
         conn,
         competitions=SCOPE_LEAGUES,
@@ -233,5 +236,5 @@ __all__ = [
     "land_week",
     "latest_league_mix_face",
     "latest_window_keys",
-    "week_window",
+    "mix_window",
 ]

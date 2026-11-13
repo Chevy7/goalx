@@ -53,7 +53,7 @@ from goalx_backend.data import (
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import zucai_official
+from goalx_backend.data.ingest import lottery_gov, zucai_official
 from goalx_backend.data.ingest.shell import browser_ssl_context
 from goalx_backend.data.ingest.srct_shift import GAP_HORIZON
 from goalx_backend.evaluation import (
@@ -661,8 +661,10 @@ def check_lottery_gov_beats(store: CorpusStore, *, now: datetime) -> CheckItem:
     项 28 lottery.gov.cn 公告爬拍缺档可见（edge-deep 票 13，U11）。
 
     E-36 信号②公告腿的可见面：未开拍=部署前合法态绿面如实标注（news_pit
-    先例）；已开拍后最新拍非 ok（TLS/WAF 前科归因留痕）或 >8 天无新拍
-    =黄。黄态勿虚警：规则类新公告由人读 diff 判读，本项只保「缺档可见」。
+    先例）；已开拍后最新拍非 ok（成因按停走词分立——corr-F4：cap 停走 ≠
+    出网失败；corr-F2：200+有 body 零解析=页面结构漂移/WAF 软封禁疑似）或
+    >8 天无新拍=黄。黄态勿虚警：规则类新公告由人读 diff 判读，本项只保
+    「缺档可见」。
     """
     beats = store.lottery_gov_beats(limit=1)
     if not beats:
@@ -673,11 +675,19 @@ def check_lottery_gov_beats(store: CorpusStore, *, now: datetime) -> CheckItem:
         )
     latest = beats[0]
     if str(latest["status"]) != "ok":
+        causes = {
+            # corr-F4：请求帽停走=形态漂移安全阀，非出网失败——不带 TLS/WAF 归因
+            lottery_gov.STATUS_CAPPED: "形态漂移安全阀触发，人查页面结构",
+            # corr-F2：200+有 body 零解析——解析面失明（晨检永绿旧病）
+            lottery_gov.STATUS_EMPTY_PARSE: "页面结构漂移/WAF 软封禁疑似，人查 raw",
+        }
+        cause = causes.get(
+            str(latest["status"]), "出网失败留痕——TLS/WAF 前科按指纹/头归因，人查"
+        )
         return CheckItem(
             "lottery_gov_beats",
             DEGRADED,
-            f"最新拍 {latest['beat_date']} 状态 {latest['status']}"
-            + "（出网失败留痕——TLS/WAF 前科按指纹/头归因，人查）",
+            f"最新拍 {latest['beat_date']} 状态 {latest['status']}（{cause}）",
         )
     age = _age_hours(str(latest["observed_at"]), now)
     if age is None or age > _U11_STALE_DAYS * 24:
@@ -701,7 +711,8 @@ def check_u11_readings(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
 
     E-36 信号②③周读的可见面（observations-only，永不红）：黄=未首跑/
     供给不足（间歇注记原文随 detail——勿虚警）/越门唤醒读数（人裁定夺）
-    /周键缺档或留痕 >8 天；绿=两读数齐备未越门。缺周补跑=goalx
+    /周键缺档或留痕 >8 天；绿=两读数齐备未越门。overround 分玩法态逐项
+    透出 detail（corr-F5——面级 ok 不掩玩法级供给黄）。缺周补跑=goalx
     lottery-ann（--iso-year/--iso-week 成对）。
     """
     faces: list[tuple[str, dict[str, Any] | None, list[str], str]] = [
@@ -735,6 +746,18 @@ def check_u11_readings(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
             worst = DEGRADED
             note = str(payload.get("note", "供给不足。"))
             parts.append(f"{label}注记：{note}")
+        # corr-F5：overround 面级 ok 不掩分玩法态——逐玩法摘要透出
+        # （h8 _h8_reading_summary 逐项透出先例；玩法级黄在 detail 可见）
+        if label == "overround":
+            plays = cast("dict[str, dict[str, Any]]", payload.get("plays") or {})
+            bits = [
+                f"{play} 供给不足"
+                if str(item.get("status")) == jc_overround.STATUS_INSUFFICIENT
+                else f"{play}={item.get('status')}"
+                for play, item in plays.items()
+            ]
+            if bits:
+                parts.append("分玩法：" + "，".join(bits))
         gap = h8_drift.week_gap_note(keys, command="goalx lottery-ann")
         if gap is not None:
             worst = DEGRADED

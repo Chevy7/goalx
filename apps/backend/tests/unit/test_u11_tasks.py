@@ -351,6 +351,44 @@ def test_check_lottery_gov_beats_lifecycle(tmp_path: Path) -> None:
     store.close()
 
 
+def test_check_lottery_gov_beats_cause_split(tmp_path: Path) -> None:
+    """项 28 成因分立（corr-F4/F2）：cap 停走=安全阀（非出网失败归因）；
+    empty_parse=页面结构漂移/WAF 软封禁疑似（人查 raw）。"""
+    from goalx_backend.data.ingest import lottery_gov
+    from goalx_backend.morning_check import check_lottery_gov_beats
+
+    store = CorpusStore(_settings(tmp_path).corpus_root)
+    store.ensure_tree()
+    # cap 拍（request_cap=1 只拍首页）→ 黄 + 安全阀成因、不带 TLS/WAF 字样
+    with _mock_client() as client:
+        lottery_gov.run_lottery_gov_beat(
+            store, client, now=NOW, request_cap=1, sleeper=lambda _: None
+        )
+    item = check_lottery_gov_beats(store, now=NOW)
+    assert item.status == "degraded"
+    assert "安全阀" in item.detail
+    assert "TLS" not in item.detail
+    assert "WAF" not in item.detail
+    # 次周 200+无详情锚页（WAF 挑战页形态）→ empty_parse 黄显
+    challenge = "<html><body>访问验证：请完成人机验证后继续。</body></html>"
+
+    def challenge_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=challenge.encode(), request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(challenge_handler)) as client:
+        lottery_gov.run_lottery_gov_beat(
+            store,
+            client,
+            now=datetime(2026, 11, 24, 1, 30, tzinfo=UTC),
+            sleeper=lambda _: None,
+        )
+    item = check_lottery_gov_beats(store, now=datetime(2026, 11, 24, 1, 35, tzinfo=UTC))
+    assert item.status == "degraded"
+    assert "empty_parse" in item.detail
+    assert "人查 raw" in item.detail
+    store.close()
+
+
 def test_check_u11_readings_states(db: sqlite3.Connection) -> None:
     from goalx_backend.morning_check import check_u11_readings
 
@@ -408,3 +446,28 @@ def test_check_u11_readings_states(db: sqlite3.Connection) -> None:
     stale = check_u11_readings(db, now=datetime(2026, 12, 5, 1, 5, tzinfo=UTC))
     assert stale.status == "degraded"
     assert ">8 天线" in stale.detail
+
+
+def test_check_u11_readings_exposes_overround_play_levels(
+    db: sqlite3.Connection,
+) -> None:
+    """项 29（corr-F5）：面级 ok 不掩分玩法供给黄——detail 透出分玩法摘要。"""
+    from goalx_backend.morning_check import check_u11_readings
+
+    now = datetime(2026, 11, 17, 1, 5, tzinfo=UTC)
+    league_mix.land_week(db, {"window_key": "2026-W46", "status": "ok"})
+    jc_overround.land_week(
+        db,
+        {
+            "window_key": "2026-W46",
+            "status": "ok",  # 面级 ok（玩法级黄被面级掩住——corr-F5 旧病）
+            "plays": {
+                "had": {"status": "ok", "n_win": 120, "n_prev": 120},
+                "crs": {"status": "insufficient", "n_win": 0, "n_prev": 0},
+            },
+        },
+    )
+    item = check_u11_readings(db, now=now)
+    assert item.status == "ok"  # 面级读数不升格（玩法级黄只在 detail 可见）
+    assert "had=ok" in item.detail
+    assert "crs 供给不足" in item.detail

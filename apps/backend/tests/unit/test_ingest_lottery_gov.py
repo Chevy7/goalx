@@ -7,6 +7,7 @@ HTTP 面走 httpx.MockTransport（真实 client.get 路径）；checkpoint 面
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -72,9 +73,11 @@ def make_store(tmp_path: Path) -> CorpusStore:
 
 
 def make_client(
-    pages: dict[str, str | Exception], *, counts: dict[str, int] | None = None
+    pages: dict[str, str | bytes | httpx.Response | Exception],
+    *,
+    counts: dict[str, int] | None = None,
 ) -> httpx.Client:
-    """MockTransport 客户端：按 URL 派发预置响应（失败注入=异常）。"""
+    """MockTransport 客户端：按 URL 派发预置响应（失败注入=异常；Response 原样）。"""
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -85,7 +88,10 @@ def make_client(
         canned = pages[url]
         if isinstance(canned, Exception):
             raise canned
-        return httpx.Response(200, content=canned.encode("utf-8"), request=request)
+        if isinstance(canned, httpx.Response):
+            return canned
+        content = canned.encode("utf-8") if isinstance(canned, str) else canned
+        return httpx.Response(200, content=content, request=request)
 
     return httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -384,14 +390,20 @@ def test_e14_verify_notes_carry_open_anchors() -> None:
 
 
 def test_thin_face_scope_pinned() -> None:
-    """最小薄面钉死：只拍两列表页、页间 2.4s、单拍帽 6。"""
+    """最小薄面钉死：只拍两列表页、页间 2.4s、单拍帽 6、状态词表/超时收口。"""
     assert [page_id for page_id, _url in lottery_gov.LIST_PAGES] == ["tzgg", "zctz"]
     assert all(
         url.endswith(("/index.html", "/")) for _pid, url in lottery_gov.LIST_PAGES
     )
     assert lottery_gov.REQUEST_GAP_SECONDS == 2.4
     assert lottery_gov.BEAT_REQUEST_CAP == 6
+    assert lottery_gov.REQUEST_TIMEOUT_SECONDS == 25.0  # tasks.py 出网客户端同值
     assert lottery_gov.PROVIDER == "lottery_gov"
+    # 拍行状态词表单处收口（corr-F2/F4：empty_parse/cap 分立）
+    assert lottery_gov.STATUS_OK == "ok"
+    assert lottery_gov.STATUS_HTTP_FAILURE == "http_failure"
+    assert lottery_gov.STATUS_CAPPED == "cap"
+    assert lottery_gov.STATUS_EMPTY_PARSE == "empty_parse"
 
 
 def test_checkpoint_tables_registered(tmp_path: Path) -> None:
@@ -402,12 +414,22 @@ def test_checkpoint_tables_registered(tmp_path: Path) -> None:
     assert {"lottery_gov_beats", "lottery_gov_entries"} <= set(registered)
 
 
+#: 200+无详情锚页（WAF 挑战页/改版页形态——非空 body、解析零条目）
+CHALLENGE_HTML = """<html><head><title>请开启 JavaScript</title></head>
+<body><div class="captcha">访问验证：请完成人机验证后继续。</div></body></html>"""
+
+
 @pytest.mark.parametrize(
-    ("index", "zctz", "seen"),
-    [(INDEX_HTML, ZCTZ_HTML, 3), ("", "", 0)],
+    ("index", "zctz", "seen", "status"),
+    [
+        (INDEX_HTML, ZCTZ_HTML, 3, lottery_gov.STATUS_OK),
+        # 空 body（合法空拍）与有 body 零解析分立（corr-F2）：前者仍 ok
+        ("", "", 0, lottery_gov.STATUS_OK),
+        (CHALLENGE_HTML, CHALLENGE_HTML, 0, lottery_gov.STATUS_EMPTY_PARSE),
+    ],
 )
 def test_entries_seen_counts_across_pages(
-    tmp_path: Path, index: str, zctz: str, seen: int
+    tmp_path: Path, index: str, zctz: str, seen: int, status: str
 ) -> None:
     """覆盖账：跨页条目计数（空页=零条目拍，beat 行仍落）。"""
     store = make_store(tmp_path)
@@ -420,5 +442,73 @@ def test_entries_seen_counts_across_pages(
             clock=fixed_clock("2026-11-17T01:30:00+00:00"),
         )
     assert stats.entries_seen == seen
+    assert stats.status == status
+    store.close()
+
+
+def test_challenge_page_beat_lands_empty_parse_row(tmp_path: Path) -> None:
+    """corr-F2 回归：200+无详情锚 HTML → 拍行 empty_parse（晨检黄显数源）。
+
+    旧病：拍行静默 ok——WAF 软封禁/页面改版期间晨检永绿（解析致盲）。
+    raw 字节快照照落（人查 raw 的证据面）。
+    """
+    store = make_store(tmp_path)
+    with make_client(_pages(CHALLENGE_HTML, CHALLENGE_HTML)) as client:
+        stats = lottery_gov.run_lottery_gov_beat(
+            store,
+            client,
+            now=DAY1,
+            sleeper=no_sleep,
+            clock=fixed_clock("2026-11-17T01:30:00+00:00"),
+        )
+    assert stats.status == lottery_gov.STATUS_EMPTY_PARSE
+    assert stats.entries_seen == 0
+    assert stats.new_entries == 0
+    beats = store.lottery_gov_beats()
+    assert beats[0]["status"] == "empty_parse"
+    assert (
+        store.raw_sha(lottery_gov.PROVIDER, lottery_gov.DATASET, "2026-11-17_tzgg")
+        is not None
+    )
+    store.close()
+
+
+def test_gbk_page_title_readable_via_header_charset(tmp_path: Path) -> None:
+    """corr-F6 回归：GBK 编码页（头带 charset=GBK）→ 标题可读非 mojibake。"""
+    gbk_title = "关于调整足球彩票部分奖期竞猜场次安排的通知"
+    gbk_html = (
+        '<html><body><ul><li class="clearfix"><p>'
+        '<a href="/xxgk/tzgg/zctz/20261103/10056437.html">'
+        f"{gbk_title}</a></p>"
+        '<span class="news-date fs-12">(2026-11-03)</span></li></ul></body></html>'
+    ).encode("gbk")
+    pages: dict[str, str | bytes | httpx.Response | Exception] = {
+        "https://www.lottery.gov.cn/xxgk/tzgg/index.html": httpx.Response(
+            200,
+            content=gbk_html,
+            headers={"Content-Type": "text/html; charset=GBK"},
+        ),
+        "https://www.lottery.gov.cn/xxgk/tzgg/zctz/": "",
+    }
+    store = make_store(tmp_path)
+    with make_client(pages) as client:
+        stats = lottery_gov.run_lottery_gov_beat(
+            store,
+            client,
+            now=DAY1,
+            sleeper=no_sleep,
+            clock=fixed_clock("2026-11-17T01:30:00+00:00"),
+        )
     assert stats.status == lottery_gov.STATUS_OK
+    assert stats.entries_seen == 1
+    entries_conn = sqlite3.connect(store.checkpoint_path)
+    try:
+        row = entries_conn.execute(
+            "SELECT title FROM lottery_gov_entries WHERE entry_key = ?",
+            ("/xxgk/tzgg/zctz/20261103/10056437.html",),
+        ).fetchone()
+    finally:
+        entries_conn.close()
+    assert row is not None
+    assert str(row[0]) == gbk_title  # 旧病：硬编码 UTF-8 decode → mojibake
     store.close()

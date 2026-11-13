@@ -1918,7 +1918,9 @@ def lottery_ann_weekly(
     try:
         if client is None:
             with httpx.Client(
-                verify=browser_ssl_context(), timeout=25.0, follow_redirects=True
+                verify=browser_ssl_context(),
+                timeout=lottery_gov.REQUEST_TIMEOUT_SECONDS,
+                follow_redirects=True,
             ) as own:
                 crawl = lottery_gov.run_lottery_gov_beat(store, own, now=now)
         else:

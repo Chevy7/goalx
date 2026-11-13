@@ -431,10 +431,15 @@ def clv_threshold_baseline(
 
 @dataclass(frozen=True)
 class RescanSignalFace:
-    """一个重扫唤醒信号面的读数（fired=唤醒告警；unwired=留缝不伪造绿）。"""
+    """
+    一个重扫唤醒信号面的读数（fired=唤醒告警；unwired=留缝不伪造绿）。
+
+    信号④另有 ``stale``（轻扫定拍 >1 季失约）——读面专用词，不进
+    rescan_signal_events 账（v55 CHECK 词表，落账侧映射 insufficient）。
+    """
 
     name: str
-    status: str  # "ok" | "fired" | "insufficient" | "unwired"
+    status: str  # "ok" | "fired" | "insufficient" | "unwired" | "stale"
     detail: str
 
 
@@ -499,13 +504,7 @@ def rescan_signals(
         odds,
         jc_rules,
         league,
-        RescanSignalFace(
-            name="quarterly_sweep",
-            status="ok",
-            detail="载体已建（quarterly-sweep deployment，季度定拍）；下次轻扫"
-            + f" {_next_quarter_start(resolved)}；记账面=rescan_signal_events"
-            + "（季度 period={YYYY}Q{q}，U11 票 13）",
-        ),
+        _quarterly_sweep_face(conn, resolved),
         # prereg B.3 计时面（票 04 接线）：L2+ 满 183 日且四信号零触发→
         # 建议再降一级；触发史账=rescan_signal_events（v55，月读写口）。
         RescanSignalFace(
@@ -573,6 +572,49 @@ def _jc_rules_face(conn: sqlite3.Connection) -> RescanSignalFace:
         + "公告面=lottery.gov.cn 列表页周拍（晨检项 lottery_gov_beats 可见）"
     )
     return RescanSignalFace(name="jc_rules", status=status, detail=detail)
+
+
+def _quarterly_sweep_face(conn: sqlite3.Connection, now: datetime) -> RescanSignalFace:
+    """
+    信号④面：轻扫执行载体的运行证据（corr-F3——零证据不伪造绿）。
+
+    状态由 ``rescan_signal_events`` 的季度 period（``{YYYY}Q{q}``）行派生：
+    无行=unwired（载体已建未首跑，对齐①②面）；有行但 >1 季龄=stale
+    （定拍失约黄，人查 deployment）；新鲜（≤1 季）=ok。月读落的
+    ``yyyy-mm`` period 行不算运行证据（只有季度定拍本身证明载体在跑）。
+    """
+    row = conn.execute(
+        """
+        SELECT period, evaluated_at FROM rescan_signal_events
+        WHERE signal = 'quarterly_sweep' AND period LIKE '%Q%'
+        ORDER BY period DESC LIMIT 1
+        """
+    ).fetchone()
+    next_due = _next_quarter_start(now)
+    if row is None:
+        return RescanSignalFace(
+            name="quarterly_sweep",
+            status="unwired",
+            detail="载体已建（quarterly-sweep deployment，季度定拍）未首跑"
+            + f"——下次轻扫 {next_due}；记账面=rescan_signal_events"
+            + "（季度 period={YYYY}Q{q}，U11 票 13）",
+        )
+    period = str(row["period"])
+    year, quarter = int(period[:4]), int(period[-1])
+    age = (now.year - year) * 4 + (((now.month - 1) // 3 + 1) - quarter)
+    if age > 1:
+        return RescanSignalFace(
+            name="quarterly_sweep",
+            status="stale",
+            detail=f"最近轻扫 {period}（{row['evaluated_at']}）距今 {age} 季"
+            + "（>1 季=定拍失约）——人查 quarterly-sweep deployment"
+            + f"；下次轻扫 {next_due}",
+        )
+    return RescanSignalFace(
+        name="quarterly_sweep",
+        status="ok",
+        detail=f"最近轻扫 {period}（{row['evaluated_at']}）；下次轻扫 {next_due}",
+    )
 
 
 # ---- B.3 探针全停计时（prereg 附录 B.3；票 04 缝回填） ----
@@ -706,11 +748,13 @@ def record_rescan_signals(
     conn: sqlite3.Connection, *, period: str, now: datetime | None = None
 ) -> list[RescanSignalFace]:
     """
-    四信号评估落账（v55；月读写口——晨检只读红线，信号史只能月读补）。
+    四信号评估落账（v55；月读+季度轻扫两写口——晨检只读红线）。
 
-    月读跑时点评估一次并落账：UNIQUE(signal, period) 吸收同月重跑（账面
-    =每月首读留痕，报告拍次递增不影响账）。B.3 timer 是读数不落账；返回
-    =四信号面 + 落账后重算的 B.3 timer 面（本月 fired 已计入触发史）。
+    月读跑时点评估一次并落账（period=yyyy-mm）；季度轻扫（quarterly-sweep
+    deployment，1/4/7/10 月 1 日）同口落账（period={YYYY}Q{q}，U11 票 13）。
+    UNIQUE(signal, period) 吸收同月/同季重跑（账面=每期首读留痕，报告拍次
+    递增不影响账）。B.3 timer 是读数不落账；返回=四信号面 + 落账后重算的
+    B.3 timer 面（本期 fired 已计入触发史）。
     """
     resolved = now or datetime.now(UTC)
     faces = rescan_signals(conn, now=resolved)
@@ -719,13 +763,16 @@ def record_rescan_signals(
         for face in faces:
             if face.name == "l3l4_timer":
                 continue
+            # v55 账面词表（CHECK）无 stale（信号④缺档读数，corr-F3）：账面
+            # 记 insufficient，detail 原文带「>1 季」注记；读面见真词
+            status = "insufficient" if face.status == "stale" else face.status
             conn.execute(
                 """
                 INSERT OR IGNORE INTO rescan_signal_events
                     (signal, period, status, detail, evaluated_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (face.name, period, face.status, face.detail, evaluated_at),
+                (face.name, period, status, face.detail, evaluated_at),
             )
     timer = l3l4_timer_reading(conn, now=resolved)
     signal_faces = [face for face in faces if face.name != "l3l4_timer"]

@@ -86,11 +86,50 @@ def test_frozen_constants() -> None:
 
 
 def test_window_bounds_13_iso_weeks_ending_reading_week() -> None:
-    """窗=读数周 W46 往回 13 个 ISO 周：[2026-08-17 周一, 2026-11-16 周一)（北京）。"""
-    window = league_mix.week_window(2026, 46)
-    assert window["from"] == "2026-08-17T00:00:00+08:00"
-    assert window["to"] == "2026-11-16T00:00:00+08:00"  # 半开（下周周一）
+    """窗=读数周 W46 往回 13 个 ISO 周：[2026-08-17 周一, 2026-11-16 周一)（北京）。
+
+    界串=UTC（corr-F1）：北京周一 00:00 = UTC 前日 16:00——与恒 +00:00 的
+    kickoff_utc 字典序可比。
+    """
+    window = league_mix.mix_window(2026, 46)
+    assert window["from"] == "2026-08-16T16:00:00+00:00"
+    assert window["to"] == "2026-11-15T16:00:00+00:00"  # 半开（下周周一 00:00 北京）
     assert window["weeks"] == 13
+
+
+def test_window_utc_bounds_keep_beijing_monday_early_kickoffs(
+    db: sqlite3.Connection, small_floor: None
+) -> None:
+    """corr-F1 周窗时区错档回归：北京周一凌晨场不被两端挤出/混入。
+
+    旧病：界串产 +08:00、kickoff_utc 恒 +00:00，字典序比较把窗两端各后移
+    8 小时——北京周一 02:00（from 端）被错档出窗、次周一 02:00（to 端）
+    反入窗。修后：前者入窗（桶进 W35）、后者不入。
+    """
+    for i in range(5):  # 基期地板（small_floor=5）
+        seed_jc_fixture(db, league="英超", kickoff_utc=_kickoff(f"05-1{i}"), index=i)
+    # from 端探针：北京 2026-08-17（W35 周一）02:00 = UTC 08-16T18:00
+    early_monday = (
+        datetime.fromisoformat("2026-08-17T02:00:00")
+        .replace(tzinfo=fx_store.CST)
+        .astimezone(UTC)
+        .isoformat()
+    )
+    seed_jc_fixture(db, league="英超", kickoff_utc=early_monday, index=40)
+    # to 端探针：北京 2026-11-16（次周一）02:00 = UTC 11-15T18:00（>to）
+    next_monday_early = (
+        datetime.fromisoformat("2026-11-16T02:00:00")
+        .replace(tzinfo=fx_store.CST)
+        .astimezone(UTC)
+        .isoformat()
+    )
+    seed_jc_fixture(db, league="英超", kickoff_utc=next_monday_early, index=41)
+    report = league_mix.compute_league_mix_week(db, 2026, 46)
+    assert report["coverage"]["n_window"] == 1  # 周一凌晨场入窗、次周一凌晨场不入
+    assert report["coverage"]["n_baseline"] == 5
+    buckets = report["weekly_buckets"]
+    assert set(buckets) <= {f"2026-W{w:02d}" for w in range(34, 47)}
+    assert "2026-W34" in buckets  # 周一凌晨场按北京墙钟归 W34 桶（W46−12 周）
 
 
 # ---- 周读 ----

@@ -51,9 +51,15 @@ LIST_PAGES: tuple[tuple[str, str], ...] = (
 REQUEST_GAP_SECONDS = 2.4
 #: 单拍请求帽（安全阀：薄面 2 页/拍；超帽=形态漂移，诚实停）
 BEAT_REQUEST_CAP = 6
-#: 拍行状态值域（lottery_gov_beats.status）
+#: 单请求超时秒（tasks.lottery_ann_weekly 出网客户端同值——双写收口，轴1-P2）
+REQUEST_TIMEOUT_SECONDS = 25.0
+#: 拍行状态值域（lottery_gov_beats.status；值收口单处定义）
 STATUS_OK = "ok"
 STATUS_HTTP_FAILURE = "http_failure"
+#: 请求帽停走（cap 停走 ≠ 出网失败——晨检成因文案分立，corr-F4）
+STATUS_CAPPED = "cap"
+#: fetched 页有 body 解析零条目（200+WAF 挑战页/改版页不再静默 ok，corr-F2）
+STATUS_EMPTY_PARSE = "empty_parse"
 
 #: E-14 open 项随车注记位（2026 停售新规官方原文补核——feed 实证 2026-06
 #: vs 媒体 2026-08 未裁决；锚 URL=census §d 考据）。爬拍面只做列表页
@@ -140,11 +146,11 @@ def stats_dict(stats: LotteryGovBeatStats) -> dict[str, object]:
     return dict(stats.__dict__)
 
 
-def _fetch_page(client: httpx.Client, url: str) -> bytes:
-    """拉一页字节（raise_for_status——HTTP 4xx/5xx 按失败诚实停）。"""
-    response = client.get(url, headers=html_headers(), timeout=25.0)
+def _fetch_page(client: httpx.Client, url: str) -> httpx.Response:
+    """拉一页（raise_for_status——HTTP 4xx/5xx 按失败诚实停）。"""
+    response = client.get(url, headers=html_headers(), timeout=REQUEST_TIMEOUT_SECONDS)
     response.raise_for_status()
-    return response.content
+    return response
 
 
 def run_lottery_gov_beat(
@@ -162,8 +168,10 @@ def run_lottery_gov_beat(
     幂等：同日已 ok 重跑零请求心跳（news_pit 先例——ok 行即该日记录）。
     页间 ``REQUEST_GAP_SECONDS`` 礼貌间距；首页失败即诚实停（第二页
     次拍自续——raw 键带拍日不覆写）。HTTP 失败按 TLS/WAF 前科归因如实
-    报告（status=http_failure），不重试硬闯。clock/sleeper 注入口只服务
-    测试接缝。
+    报告（status=http_failure），不重试硬闯。fetched 页有 body 解析零条目
+    （200+WAF 挑战页/改版页形态）=``empty_parse`` 拍行（corr-F2——零解析
+    静默 ok 会让晨检永绿）；空 body（合法空拍）仍 ok，两者分立。
+    clock/sleeper 注入口只服务测试接缝。
     """
     beat_date = (now or datetime.now(UTC)).date().isoformat()
     stats = LotteryGovBeatStats(beat_date=beat_date, observed_at=clock())
@@ -178,13 +186,14 @@ def run_lottery_gov_beat(
     cap = BEAT_REQUEST_CAP if request_cap is None else request_cap
     parsed_all: dict[str, dict[str, str]] = {}
     status = STATUS_OK
+    saw_body = False  # fetched 页 body 非空标记（空 body 与有 body 零解析分立）
     for index, (page_id, url) in enumerate(LIST_PAGES):
         if index and stats.requests >= cap:
-            stats.stopped = stats.stopped or "cap"
+            stats.stopped = stats.stopped or STATUS_CAPPED
             status = stats.stopped
             break
         try:
-            body = _fetch_page(client, url)
+            response = _fetch_page(client, url)
         except httpx.HTTPError as exc:
             logger.warning(
                 "lottery-gov 页 {} 拉取失败: {}: {}", page_id, type(exc).__name__, exc
@@ -195,12 +204,19 @@ def run_lottery_gov_beat(
             break
         stats.requests += 1
         stats.pages += 1
+        body = response.content
         store.ingest_raw(PROVIDER, DATASET, f"{beat_date}_{page_id}", body, ext=".html")
-        for entry in parse_list_entries(body.decode("utf-8", errors="replace")):
+        if body.strip():
+            saw_body = True
+        # 解码优先响应头 charset（httpx 已从头解析，GBK 页可读——corr-F6），
+        # 无头回落 UTF-8 replace（httpx default_encoding 同旧行为）
+        for entry in parse_list_entries(response.text):
             parsed_all.setdefault(entry["entry_key"], entry)
         if index < len(LIST_PAGES) - 1:
             sleeper(REQUEST_GAP_SECONDS)
     stats.entries_seen = len(parsed_all)
+    if status == STATUS_OK and saw_body and not parsed_all:
+        status = STATUS_EMPTY_PARSE
     new_entries = store.insert_lottery_gov_entries(
         parsed_all, first_seen_at=stats.observed_at
     )

@@ -32,7 +32,7 @@ from statistics import fmean, stdev
 from typing import Any, cast
 
 from goalx_backend.evaluation import edge_scan
-from goalx_backend.evaluation.h8_drift import load_bronze_jc_payloads, week_window
+from goalx_backend.evaluation.h8_drift import week_window
 
 #: 读数面身份（edge_observations 的 scanner 键；与 "h8" 分立）
 SCANNER = "jc-overround"
@@ -349,7 +349,6 @@ __all__ = [
     "land_week",
     "latest_overround_face",
     "latest_window_keys",
-    "load_bronze_jc_payloads",
     "overround_gate",
     "playtype_terminal",
     "terminal_overrounds",
