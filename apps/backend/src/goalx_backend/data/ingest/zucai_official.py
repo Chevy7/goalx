@@ -477,14 +477,16 @@ def _backfill_starts(
     if start is not None:
         return dict.fromkeys(games, start)
     value = fetch_current(client, settings, stats=stats)
+    # 起点 face 白名单（三轴 review F1）：仅 90/94 有自家当期面可当起点；
+    # 其余玩法（98）不得借 jqcMatch——94 面生产形态恒供 jqcMatch，旧三元
+    # 表达式会让 98 误拿 goals4 当期号当游标。白名单外 face 恒缺 → 起点
+    # 空 → 走下方缺起点跳过留痕分支。
+    start_faces = {GAME_SFC: "sfcMatch", GAME_JQC: "jqcMatch"}
     starts = {
         game: str(
-            (
-                cast(
-                    "dict[str, Any]",
-                    value.get("sfcMatch" if game == GAME_SFC else "jqcMatch") or {},
-                )
-            ).get("lotteryDrawNum")
+            (cast("dict[str, Any]", value.get(start_faces.get(game, "")) or {})).get(
+                "lotteryDrawNum"
+            )
             or ""
         )
         for game in games

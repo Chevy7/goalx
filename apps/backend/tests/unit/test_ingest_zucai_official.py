@@ -115,9 +115,12 @@ _DRAW_VALUE: dict[str, Any] = {
 
 
 def _mock_client(
-    *, jqc_on_sale: bool = False, draw_values: dict[str, dict[str, Any]] | None = None
+    *,
+    jqc_on_sale: bool = False,
+    draw_values: dict[str, dict[str, Any]] | None = None,
+    seen: list[httpx.Request] | None = None,
 ) -> httpx.Client:
-    """按端点分发的 MockTransport（当期 + 历史两族）。"""
+    """按端点分发的 MockTransport（当期 + 历史两族；seen 记录出网请求）。"""
     draws = draw_values or {
         "90|26130": _DRAW_VALUE,
         "90|26129": _DRAW_VALUE | {"lotteryDrawNum": "26129"},
@@ -144,6 +147,8 @@ def _mock_client(
         jqc_current = {"jqcMatch": jqc_face}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
         path = request.url.path
         if path.endswith("getFootBallMatchV1.qry"):
             param = str(request.url.params["param"])
@@ -544,6 +549,32 @@ def test_backfill_htft6_without_start_skips_honestly(db) -> None:
     assert stats.skipped_games == 1
     assert stats.pages == 2  # fetch_current 双面（90/94）；98 无当期请求
     assert stats.empty_periods == 1
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM pool_periods WHERE market_code = 'htft6'"
+        ).fetchone()[0]
+        == 0
+    )
+
+
+def test_backfill_htft6_start_guard_rejects_jqc_face_pollution(db) -> None:
+    """票 11 三轴 review F1 起点 face 污染：94 面恒供 jqcMatch 的生产形态
+    下（jqc_on_sale=True），98 无 start 不得拿 goals4 当期号当游标去倒查
+    98 序列——起点 face 显式白名单，白名单外（98）按缺起点跳过留痕。"""
+    seen: list[httpx.Request] = []
+    # 98|26233 供数：污染形态下会被误当游标倒查并落 htft6 期（红的第三断言）
+    draws = {"98|26233": _HTFT6_DRAW_VALUE | {"lotteryDrawNum": "26233"}}
+    stats = zucai_official.backfill_draws(
+        db,
+        Settings(),
+        _mock_client(jqc_on_sale=True, draw_values=draws, seen=seen),
+        periods=1,
+        games=(zucai_official.GAME_HTFT6,),
+        sleeper=0,
+    )
+    assert stats.skipped_games == 1  # 修复前：误拿 jqc 当期号 → 0
+    # 零 V2 draw 请求（修复前：误发 98|26233）
+    assert [r for r in seen if "DrawInfo" in str(r.url)] == []
     assert (
         db.execute(
             "SELECT COUNT(*) FROM pool_periods WHERE market_code = 'htft6'"
