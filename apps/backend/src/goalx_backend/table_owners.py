@@ -74,6 +74,10 @@ OWNERS: dict[str, set[str]] = {
         # （ingest/news_pit.py，同 checkpoint 库）
         "news_pit_state",
         "news_pit_beats",
+        # edge-deep 票 13（U11）：lottery.gov.cn 公告列表页周拍
+        # （ingest/lottery_gov.py，逐拍摘要 + 已知条目 diff 账，同 checkpoint 库）
+        "lottery_gov_beats",
+        "lottery_gov_entries",
         # 2026-09-30：bronze sid 索引 + 文件锚台账（解析层防重 O(1) 载体）
         "bronze_sids",
         "bronze_sid_backfill",

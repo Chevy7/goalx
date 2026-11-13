@@ -870,8 +870,8 @@ def test_morning_check_survives_poison_guardian_bronze(tmp_path: Path) -> None:
 
     items = _mc.run_morning_check(settings, now=NOW, serve_log=tmp_path / "serve.log")
     assert (
-        len(items) == 28
-    )  # 毒丸不废整检：28 项全产出（票 11 质量门项+票 01 H8 项+票 12 派生面项）
+        len(items) == 30
+    )  # 毒丸不废整检：30 项全产出（票 11 质量门项+票 01 H8 项+票 12 派生面项+票 13 U11 两项）
     rag_item = next(item for item in items if item.name == "rag_index_lag")
     assert rag_item.status == DEGRADED
     assert "残行 1" in rag_item.detail

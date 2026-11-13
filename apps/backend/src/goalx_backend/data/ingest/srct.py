@@ -52,6 +52,7 @@ from tenacity import (
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest.shell import DESKTOP_UA
+from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES
 from goalx_backend.db import utc_now_iso
 from goalx_backend.rate_limit import default_limiter, throttle
 
@@ -95,23 +96,9 @@ BRONZE_VERSIONS: dict[str, str] = {
 # 欧战两词为 2026-09-23 实测钉死的站点字面量（欧冠杯/欧罗巴杯——资格赛与
 # 正赛同名随行，正赛区分已落切片 14 silver fixture_universe 的 stage 列，
 # 按开球月窗口派生）；欧会杯（Conference）/欧联U19 等由精确匹配天然排除。
-CORPUS_SCOPE: tuple[str, ...] = (
-    "英超",
-    "西甲",
-    "德甲",
-    "意甲",
-    "法甲",
-    "英冠",
-    "荷甲",
-    "葡超",
-    "土超",
-    "比甲",
-    "苏超",
-    "瑞超",
-    "挪超",
-    "欧冠杯",
-    "欧罗巴杯",
-)
+# 定义唯一落点=data/leagues.py（U11 信号③ evaluation 侧同消费，edge-deep
+# 票 13 下沉）；此处再导出保持既有公共面不变。
+CORPUS_SCOPE: tuple[str, ...] = CORPUS_SCOPE_LEAGUES
 
 # 防封参数（research/20 §九 定案 4）：请求间隔 2.4s±0.8s 均匀抖动（间距）+
 # 滑动窗口硬顶 30/分钟（2026-09-28 提速令；jitter 均值 ≈24/min 在顶之下）

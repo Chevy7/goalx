@@ -26,6 +26,28 @@ LEAGUE_TO_FD: dict[str, str] = {
 }
 FD_TO_LEAGUE = {code: name for name, code in LEAGUE_TO_FD.items()}
 
+# CorpusScope 15 联赛名全集（ADR-0010 定案 1；定义唯一落点在此——
+# data.ingest（srct 日页匹配）与 evaluation（U11 信号③联赛构成读数，
+# edge-deep 票 13）两侧都要消费，importlinter 分层两侧可达的零依赖叶子；
+# srct.CORPUS_SCOPE 自本常量再导出保持既有公共面不变）。
+CORPUS_SCOPE_LEAGUES: tuple[str, ...] = (
+    "英超",
+    "西甲",
+    "德甲",
+    "意甲",
+    "法甲",
+    "英冠",
+    "荷甲",
+    "葡超",
+    "土超",
+    "比甲",
+    "苏超",
+    "瑞超",
+    "挪超",
+    "欧冠杯",
+    "欧罗巴杯",
+)
+
 # fd 联赛码 → Transfermarkt 联赛码（票 18 TM 采集范围，CorpusScope 重叠
 # 11 项；常量唯一落点在此——data 主链消费（coach_changes/pedigree）不得
 # 传递依赖 data.ingest，importlinter 分层契约）

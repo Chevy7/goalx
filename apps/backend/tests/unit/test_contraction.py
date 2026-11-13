@@ -645,10 +645,12 @@ def test_rescan_league_mix_fires_on_shift(db: sqlite3.Connection) -> None:
     faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
     assert faces["league_mix"].status == "fired"
     assert "英超" in faces["league_mix"].detail
-    # 未接线面如实报 unwired（不伪造绿）
+    # 载体已建未首跑=unwired（不伪造绿）；信号④面同律（corr-F3——零证据
+    # 不伪造绿：状态由 rescan_signal_events %Q 行派生，空库=unwired）
     assert faces["odds_psi"].status == "unwired"
     assert faces["jc_rules"].status == "unwired"
     assert faces["quarterly_sweep"].status == "unwired"
+    assert "载体已建" in faces["quarterly_sweep"].detail
 
 
 def test_rescan_league_mix_stable_and_insufficient(db: sqlite3.Connection) -> None:
@@ -678,17 +680,171 @@ def test_rescan_league_mix_stable_and_insufficient(db: sqlite3.Connection) -> No
 
 
 def test_rescan_quarterly_reports_next_due(db: sqlite3.Connection) -> None:
-    """信号④：下次季度边界进 detail（定拍 deployment 未建=unwired，不伪造）。"""
+    """信号④（corr-F3）：状态由 rescan_signal_events %Q 行派生——空库=unwired
+    不伪造绿；落一行 Q-period 后 ok；下次边界进 detail。"""
     from datetime import UTC, datetime
 
+    now = datetime(2026, 11, 10, tzinfo=UTC)
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["quarterly_sweep"].status == "unwired"  # 空库：零运行证据
+    assert "载体已建" in faces["quarterly_sweep"].detail
+    # 月读 period 行（yyyy-mm）不算运行证据——只有季度定拍本身证明载体在跑
+    db.execute(
+        """
+        INSERT INTO rescan_signal_events
+            (signal, period, status, detail, evaluated_at)
+        VALUES ('quarterly_sweep', '2026-11', 'ok', '月读随账', '2026-11-01')
+        """
+    )
+    db.commit()
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["quarterly_sweep"].status == "unwired"
+    # 落一行 Q-period（当季）→ ok + 下次轻扫边界
+    db.execute(
+        """
+        INSERT INTO rescan_signal_events
+            (signal, period, status, detail, evaluated_at)
+        VALUES ('quarterly_sweep', '2026Q4', 'ok', '轻扫执行', '2026-11-01')
+        """
+    )
+    db.commit()
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["quarterly_sweep"].status == "ok"
+    assert "2026Q4" in faces["quarterly_sweep"].detail
+    assert "2027-01-01" in faces["quarterly_sweep"].detail  # 下次季度首月首日
+
+
+def test_rescan_quarterly_stale_over_one_quarter(db: sqlite3.Connection) -> None:
+    """信号④缺档：有行但 >1 季龄=stale（定拍失约黄）；恰 1 季龄仍 ok。"""
+    from datetime import UTC, datetime
+
+    db.execute(
+        """
+        INSERT INTO rescan_signal_events
+            (signal, period, status, detail, evaluated_at)
+        VALUES ('quarterly_sweep', '2026Q2', 'ok', '轻扫执行', '2026-06-30')
+        """
+    )
+    db.commit()
+    now = datetime(2026, 11, 10, tzinfo=UTC)  # 2026Q4：距 2026Q2 已 2 季
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["quarterly_sweep"].status == "stale"
+    assert ">1 季" in faces["quarterly_sweep"].detail
+    # 恰 1 季龄（上季行）=新鲜容忍（季界刚过、当季拍未到点不误报）
+    db.execute(
+        """
+        INSERT INTO rescan_signal_events
+            (signal, period, status, detail, evaluated_at)
+        VALUES ('quarterly_sweep', '2026Q3', 'ok', '轻扫执行', '2026-09-30')
+        """
+    )
+    db.commit()
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["quarterly_sweep"].status == "ok"
+
+
+def test_record_rescan_signals_maps_stale_into_account_vocabulary(
+    db: sqlite3.Connection,
+) -> None:
+    """落账词表（v55 CHECK）无 stale：账面记 insufficient、detail 原文带「>1 季」。"""
+    from datetime import UTC, datetime
+
+    db.execute(
+        """
+        INSERT INTO rescan_signal_events
+            (signal, period, status, detail, evaluated_at)
+        VALUES ('quarterly_sweep', '2026Q2', 'ok', '轻扫执行', '2026-06-30')
+        """
+    )
+    db.commit()
     faces = {
         face.name: face
-        for face in contraction.rescan_signals(
-            db, now=datetime(2026, 11, 10, tzinfo=UTC)
+        for face in contraction.record_rescan_signals(
+            db, period="2026-11", now=datetime(2026, 11, 10, tzinfo=UTC)
         )
     }
-    assert faces["quarterly_sweep"].status == "unwired"
-    assert "2027-01-01" in faces["quarterly_sweep"].detail  # 下次季度首月首日
+    assert faces["quarterly_sweep"].status == "stale"  # 返回读面见真词
+    row = db.execute(
+        """
+        SELECT status, detail FROM rescan_signal_events
+        WHERE signal = 'quarterly_sweep' AND period = '2026-11'
+        """
+    ).fetchone()
+    assert str(row["status"]) == "insufficient"  # 账面词表映射
+    assert ">1 季" in str(row["detail"])
+
+
+def test_rescan_odds_psi_reads_h8_carrier(db: sqlite3.Connection) -> None:
+    """信号①接线（U11 票 13）：H8 周读载体——未首跑 unwired/触发 fired/常态 ok。"""
+    from datetime import UTC, datetime
+
+    from goalx_backend.evaluation import edge_scan, h8_drift
+
+    now = datetime(2026, 11, 10, tzinfo=UTC)
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["odds_psi"].status == "unwired"  # 载体已建未首跑（不伪造绿）
+    assert "h8-drift-weekly" in faces["odds_psi"].detail
+    edge_scan.record_observation(
+        db,
+        h8_drift.SCANNER,
+        "2026-W45",
+        {"triggered": False, "readings": {"r1_bucket_displacement": {"status": "ok"}}},
+    )
+    db.commit()
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["odds_psi"].status == "ok"
+    assert "2026-W45" in faces["odds_psi"].detail
+    edge_scan.record_observation(
+        db,
+        h8_drift.SCANNER,
+        "2026-W46",
+        {
+            "triggered": True,
+            "readings": {
+                "r1_bucket_displacement": {"status": "ok", "crossed_rw": []},
+                "r2_close_displacement": {"status": "ok", "crossed_bh": []},
+                "r3_flb_bandwidth": {"status": "drift", "crossed": True},
+            },
+        },
+    )
+    db.commit()
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["odds_psi"].status == "fired"
+    assert "重扫协议" in faces["odds_psi"].detail
+
+
+def test_rescan_jc_rules_reads_overround_carrier(db: sqlite3.Connection) -> None:
+    """信号②接线（U11 票 13）：jc-overround 周读载体——未首跑/越门 fired/常态 ok。"""
+    from datetime import UTC, datetime
+
+    from goalx_backend.evaluation import jc_overround
+
+    now = datetime(2026, 11, 10, tzinfo=UTC)
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["jc_rules"].status == "unwired"
+    assert "lottery-ann-weekly" in faces["jc_rules"].detail
+    jc_overround.land_week(
+        db,
+        {
+            "window_key": "2026-W45",
+            "status": jc_overround.STATUS_OK,
+            "plays": {"had": {"crossed": False}},
+        },
+    )
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["jc_rules"].status == "ok"
+    assert "2026-W45" in faces["jc_rules"].detail
+    jc_overround.land_week(
+        db,
+        {
+            "window_key": "2026-W46",
+            "status": jc_overround.STATUS_DRIFT,
+            "plays": {"had": {"crossed": True}, "ttg": {"crossed": False}},
+        },
+    )
+    faces = {face.name: face for face in contraction.rescan_signals(db, now=now)}
+    assert faces["jc_rules"].status == "fired"
+    assert "had" in faces["jc_rules"].detail
 
 
 # ---- 阈值历史基线核对报告缝（B.1：十年回放消费票喂窗读数，本票落纯函数缝）----

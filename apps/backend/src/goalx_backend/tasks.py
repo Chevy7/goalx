@@ -65,6 +65,7 @@ from goalx_backend.data.ingest import (
     clubelo,
     fdhist,
     guardian,
+    lottery_gov,
     news_pit,
     oddsapi,
     openfootball,
@@ -93,8 +94,11 @@ from goalx_backend.db import atomic, connect, migrate, utc_now_iso
 from goalx_backend.evaluation import (
     accuracy,
     anchor_sentinel,
+    contraction,
     edge_scan,
     h8_drift,
+    jc_overround,
+    league_mix,
     lessons,
     monthly_read,
     rag,
@@ -1861,6 +1865,112 @@ def h8_drift_weekly(
     finally:
         conn.close()
     return report
+
+
+def lottery_ann_weekly(
+    *,
+    iso_year: int | None = None,
+    iso_week: int | None = None,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+    client: httpx.Client | None = None,
+    payloads: list[dict[str, Any]] | None = None,
+) -> dict[str, object]:
+    """
+    U11 监测周拍（edge-deep 票 13，E-49）：信号②③读数 + 公告爬拍一拍。
+
+    周二 09:30（避开周一 09 点晨检拥挤带）。三件套：① jc-overround 分
+    玩法 overround 周读（bronze 十年面派生，缺省=最近完整 ISO 周；bronze
+    缺席/损坏=insufficient+成因注记不冒充供给黄）；② league-mix 联赛构成
+    周读（JC∩CorpusScope 13 周窗 vs corpus 基期，fixtures 只读）；③
+    lottery.gov.cn 两列表页字节快照+新条目 diff（薄面：不进详情页）。
+    读数落 edge_observations（observations-only 红线——永不写 findings）；
+    爬拍产物落语料树 raw+checkpoint（不进主库业务表）。
+    iso_year/iso_week/settings/now/client/payloads 注入口只服务测试接缝。
+    """
+    resolved = settings if settings is not None else get_settings()
+    if not resolved.db_path.exists():
+        raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
+    iso_year, iso_week = _resolve_week_args(iso_year, iso_week, now)
+    if payloads is None:
+        bronze = resolved.corpus_root.joinpath(*h8_drift.BRONZE_JC_REL)
+        try:
+            payloads = list(h8_drift.load_bronze_jc_payloads(str(bronze)).values())
+            bronze_error = False
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError, KeyError) as exc:
+            logger.warning("lottery-ann-weekly bronze JC 面不可读: {}", exc)
+            payloads = []
+            bronze_error = True
+    else:
+        bronze_error = False
+    conn = connect(resolved.db_path)
+    try:
+        migrate(conn)
+        overround = jc_overround.compute_overround_week(
+            payloads, iso_year, iso_week, bronze_error=bronze_error
+        )
+        jc_overround.land_week(conn, overround)
+        mix = league_mix.compute_league_mix_week(conn, iso_year, iso_week)
+        league_mix.land_week(conn, mix)
+    finally:
+        conn.close()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        if client is None:
+            with httpx.Client(
+                verify=browser_ssl_context(),
+                timeout=lottery_gov.REQUEST_TIMEOUT_SECONDS,
+                follow_redirects=True,
+            ) as own:
+                crawl = lottery_gov.run_lottery_gov_beat(store, own, now=now)
+        else:
+            crawl = lottery_gov.run_lottery_gov_beat(store, client, now=now)
+    finally:
+        store.close()
+    return {
+        "face": "lottery-ann-weekly",
+        "iso_year": iso_year,
+        "iso_week": iso_week,
+        "window_key": f"{iso_year}-W{iso_week:02d}",
+        "overround": {"status": overround["status"], "note": overround.get("note")},
+        "league_mix": {"status": mix["status"], "note": mix.get("note")},
+        "crawl": lottery_gov.stats_dict(crawl),
+    }
+
+
+def quarterly_light_sweep(
+    *, settings: Settings | None = None, now: datetime | None = None
+) -> dict[str, object]:
+    """
+    U11 信号④轻扫执行载体（edge-deep 票 13，E-49）。
+
+    季度定拍跑一次四信号读数并落 ``rescan_signal_events``：1/4/7/10 月
+    1 日 09:30（月读 09:35 前）。E-36 四信号脱离纸面的落点：
+    contraction.record_rescan_signals 记 signal①②③④ 到 v55 表（UNIQUE
+    (signal, period) 吸收同季重跑；period=北京墙钟 "{YYYY}Q{q}"）。信号
+    触发只告警不自动恢复（人裁执行重扫——红线：监测不作搜索手段）。
+    settings/now 注入口只服务测试接缝。
+    """
+    resolved = settings if settings is not None else get_settings()
+    if not resolved.db_path.exists():
+        raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
+    resolved_now = now or datetime.now(UTC)
+    beijing = resolved_now.astimezone(fx_store.CST)
+    period = f"{beijing.year}Q{(beijing.month - 1) // 3 + 1}"
+    conn = connect(resolved.db_path)
+    try:
+        migrate(conn)
+        faces = contraction.record_rescan_signals(conn, period=period, now=resolved_now)
+    finally:
+        conn.close()
+    return {
+        "face": "quarterly-sweep",
+        "period": period,
+        "signals": [
+            {"name": face.name, "status": face.status, "detail": face.detail}
+            for face in faces
+        ],
+    }
 
 
 def frozen_reconcile() -> dict[str, object]:

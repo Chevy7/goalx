@@ -454,6 +454,54 @@ _H8_DRIFT_WEEKLY = DatasetSpec(
     ),
 )
 
+_LOTTERY_ANN_WEEKLY = DatasetSpec(
+    name="lottery-ann-weekly",
+    cron="30 9 * * 2",
+    task=tasks.lottery_ann_weekly,
+    cli_command="lottery-ann",
+    cli_help=(
+        "U11监测周拍(edge-deep票13;信号②③读数+lottery.gov.cn公告爬拍,"
+        "缺省=最近完整ISO周,幂等)"
+    ),
+    flow_help=(
+        "U11 监测周拍（edge-deep-20261113 票 13，E-49，非 EV 面）：周二\n"
+        "09:30（避开周一 09 点晨检拥挤带）三件套——① jc-overround 分玩法\n"
+        "overround 周读（bronze 十年面末笔 Σ1/SP，滚动 90 日 vs 紧邻前 90 日\n"
+        "位移，E-36 信号②自动腿；2019-02-11/2020-11-01 断点为回溯校验锚，\n"
+        "2014-10 早于 bronze 面不可复检）；② league-mix 联赛构成周读\n"
+        "（JC∩CorpusScope 15 联赛，13 ISO 周窗 vs corpus 基期类别 PSI，\n"
+        "信号③）；③ lottery.gov.cn tzgg/zctz 列表页最小爬拍（字节快照落\n"
+        "语料树 raw+新条目 diff，薄面不进详情页；E-14 2026 停售新规原文\n"
+        "补核锚随车）。读数落 edge_observations 不落 findings（红线：监测\n"
+        "不作搜索手段，不产候选）；爬拍产物只进语料树。"
+    ),
+    cli_args=(
+        CliArg("--iso-year", help="目标 ISO 年(缺省=最近完整周)", type=int),
+        CliArg("--iso-week", help="目标 ISO 周(缺省=最近完整周)", type=int),
+    ),
+    checkpoint_tables=("lottery_gov_beats", "lottery_gov_entries"),
+)
+
+_QUARTERLY_SWEEP = DatasetSpec(
+    name="quarterly-sweep",
+    cron="30 9 1 1,4,7,10 *",
+    task=tasks.quarterly_light_sweep,
+    cli_help=(
+        "U11信号④轻扫载体(edge-deep票13;季度定拍跑四信号读数并记"
+        "rescan_signal_events,幂等)"
+    ),
+    flow_help=(
+        "U11 信号④轻扫执行载体（edge-deep-20261113 票 13，E-49）：\n"
+        "1/4/7/10 月 1 日 09:30（月读 09:35 前）跑一次四信号读数并\n"
+        "contraction.record_rescan_signals 记 signal①②③④ 到\n"
+        "rescan_signal_events（UNIQUE(signal,period) 吸收同季重跑，period=\n"
+        "{YYYY}Q{q} 北京墙钟）——E-36 四信号脱离纸面的落点（载体断裂\n"
+        "前科 L-25）。信号触发只告警不自动恢复（人裁执行重扫；红线：监测\n"
+        "不作搜索手段）。①=H8 周读载体②=jc-overround③=league_mix/类别\n"
+        "PSI，月读（monthly-read）同账月频互补。"
+    ),
+)
+
 _WEEKLY_AGENT = DatasetSpec(
     name="weekly-agent",
     cron="0 6 * * 1",
@@ -512,7 +560,8 @@ _SHADOW_RETRAIN = DatasetSpec(
     ),
 )
 
-#: 注册面（edge-frontier 票 01 加 h8-drift-weekly 成 23 条）：
+#: 注册面（edge-frontier 票 01 加 h8-drift-weekly 成 23 条；edge-deep
+#: 票 13 U11 加 lottery-ann-weekly + quarterly-sweep 成 25 条）：
 #: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
     _GUARDIAN,
@@ -535,6 +584,8 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _ANCHOR_SENTINEL_CAPTURE,
     _ANCHOR_SENTINEL_WEEKLY,
     _H8_DRIFT_WEEKLY,
+    _LOTTERY_ANN_WEEKLY,
+    _QUARTERLY_SWEEP,
     _WEEKLY_AGENT,
     _MONTHLY_READ,
     _SHADOW_RETRAIN,

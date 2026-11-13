@@ -692,12 +692,13 @@ def latest_window_keys(conn: sqlite3.Connection, *, limit: int = 2) -> list[str]
     return [str(row[0]) for row in rows]
 
 
-def week_gap_note(keys: list[str]) -> str | None:
+def week_gap_note(keys: list[str], *, command: str = "goalx h8-drift") -> str | None:
     """
     周键序列缺档探测（纯）：最新两键间跳档 ≥2 周 ⇒ 指名缺周（correctness F3）。
 
     单周 deferred/失败被次周成功静默吸收的可见性面——8 天新鲜线只盯
     「最新行年龄」，不校验序列连续性。键序=字典序降序（最新在前）。
+    command=缺周补跑提示命令（U11 读数面同款周键几何，键面复用）。
     """
     if len(keys) < _GAP_PROBE_KEYS:
         return None
@@ -717,6 +718,4 @@ def week_gap_note(keys: list[str]) -> str | None:
         cursor += timedelta(days=7)
     if not missing:
         return None
-    return (
-        f"周读缺档 {'、'.join(missing)}（deferred/失败周；按周键补跑 goalx h8-drift）"
-    )
+    return f"周读缺档 {'、'.join(missing)}（deferred/失败周；按周键补跑 {command}）"
