@@ -1,0 +1,393 @@
+==============================================================================
+票 02 · 池面真终局 J3 回放：官方注数 1,738 期对 E-39 人群设定族重判 + E-23 重判门读数面
+快照: /tmp/j3-pool-snapshot.db | duckdb: read_only | bronze: 只读 | 零写任何库
+==============================================================================
+
+[0) 覆盖账]
+  prize_tiers 对账：ttt14 1625 期 + goals4 113 期 = 1738 期（账面 1,738 口径）
+  份额面缺口：实测 public_shares 仅 4 期（源B死后零采集，E-27）；P0 投影面现值计数见 [S5) ]
+  剔除：奖级缺销量 0 | 名单≠14 场 143 | 场未全解/取消 1125
+  重建全解期 n=357（n_场=4998）；任9 面可用（奖池>0 且销量>0）n=357
+  [匹配器验证] sid 直连子样本 n=10221：名字匹配产出 9780（95.7%），与 sid 真值吻合 9780/9780（1.000）
+  分年：2017:55；2018:36；2019:12；2020:12；2021:17；2022:41；2023:22；2024:42；2025:73；2026:47
+  锚档：jc 177 | mf 0 | mixed 180
+
+[A0) E-39 复现核对·覆盖面]
+  复现[PASS] ttt14                              got 1625           exp 1625
+  复现[PASS] goals4                             got 113            exp 113
+  复现[PASS] drop_tier                          got 0              exp 0
+  复现[PASS] drop_list                          got 143            exp 143
+  复现[PASS] drop_unres                         got 1125           exp 1125
+  复现[PASS] n_sample                           got 357            exp 357
+  复现[PASS] n_rj_face                          got 357            exp 357
+  复现[PASS] anchor_jc                          got 177            exp 177
+  复现[PASS] anchor_mf                          got 0              exp 0
+  复现[PASS] anchor_mixed                       got 180            exp 180
+  复现[PASS] n_measured                         got 4              exp 4
+  复现[PASS] year_2017                          got 55             exp 55
+  复现[PASS] year_2018                          got 36             exp 36
+  复现[PASS] year_2019                          got 12             exp 12
+  复现[PASS] year_2020                          got 12             exp 12
+  复现[PASS] year_2021                          got 17             exp 17
+  复现[PASS] year_2022                          got 41             exp 41
+  复现[PASS] year_2023                          got 22             exp 22
+  复现[PASS] year_2024                          got 42             exp 42
+  复现[PASS] year_2025                          got 73             exp 73
+  复现[PASS] year_2026                          got 47             exp 47
+  [漂移注记] 匹配器普查行：E-39 n=10,217/产出 9,788 vs 本跑 n=10221/产出 9780（快照时点差：pool_matches 21,362→21,380 行+bronze 增行；357 面不变）
+  复现[PASS] val_zero_mismatch(吻合率)             got 1              exp 1
+  train n=173（ΣN=2777522097 注）test n=184（ΣN=2688211441 注）
+  复现[PASS] train_n                            got 173            exp 173
+  复现[PASS] train_sumN                         got 2.77752e+09    exp 2.77752e+09
+  复现[PASS] test_n                             got 184            exp 184
+  复现[PASS] test_sumN                          got 2.68821e+09    exp 2.68821e+09
+
+[1) 支付函数复算·357 重建面]（E-39 §1 复现；官方原文定版结构）
+  任9：n=357（W>0）；奖池复现误差中位 0.0097% p90 0.1517% 最大 1.4981%；≤1% 占比 0.992；复算触发封顶 0 期
+    实测每注派彩 d9：中位 ¥3917 p10 ¥295 p90 ¥52528（任9 面实付）
+  14场二级：n=356；0.192×sale 复现误差中位 0.0045% p90 0.0842%；≤1% 占比 0.997
+  14场一级[裸链 pool_after]：n=99；复现误差中位 0.0001% p90 0.0027% ≤1% 占比 0.980
+  14场一级[封顶溢出顶加链]：n=99；复现误差中位 0.0002% p90 1.8636% ≤1% 占比 0.889
+  14场一级[无滚存子样本]：n=21；复现误差中位 0.0001% 最大 0.0075% ≤1% 占比 1.000
+    实测封顶命中：41 期；W1=0：45 期
+
+[A1) E-39 复现核对·支付面（357）]
+  复现[PASS] rj_n                               got 357            exp 357
+  复现[PASS] rj_med%                            got 0.00969135     exp 0.0097
+  复现[PASS] rj_p90%                            got 0.15168        exp 0.1517
+  复现[PASS] rj_le1                             got 0.991597       exp 0.992
+  复现[PASS] rj_cap                             got 0              exp 0
+  复现[PASS] d9_med                             got 3917           exp 3917
+  复现[PASS] t2_n                               got 356            exp 356
+  复现[PASS] t2_med%                            got 0.00450236     exp 0.0045
+  复现[PASS] t2_le1                             got 0.997191       exp 0.997
+  复现[PASS] t1a_n                              got 99             exp 99
+  复现[PASS] t1a_med%                           got 8.81685e-05    exp 0.0001
+  复现[PASS] t1a_le1                            got 0.979798       exp 0.98
+  复现[PASS] t1b_n                              got 99             exp 99
+  复现[PASS] t1b_med%                           got 0.000240023    exp 0.0002
+  复现[PASS] t1b_le1                            got 0.888889       exp 0.889
+  复现[PASS] t1c_n                              got 21             exp 21
+  复现[PASS] t1c_max%                           got 0.00751324     exp 0.0075
+  复现[PASS] t1c_le1                            got 1              exp 1
+  复现[PASS] obs_cap                            got 41             exp 41
+  复现[PASS] w1_zero                            got 45             exp 45
+
+[2) 可构造上限侦察] max ∏(fair/share)（逐腿 argmax 精确最大；9/14 腿）——E-39 §3 复现
+  [T0 封顶感知无假设上界]（E[payout]≤P_hit×min(基金,500 万)，份额模型无关）
+    14腿：EV_ub 中位 +279.7 p90 +1020 最大 +2914 | >0 357 期（打平即关门判据）
+    任9 ：EV_ub 中位 +2.502e+04 p90 +6.142e+04 最大 +1.791e+05 | >0 357 期
+  [S0 镜面(q=fair)]
+    14腿：max∏ 中位 1 p90 1 最大 1（腿几何均值中位 1.000）| EV_ub=fund14×max∏−1 中位 -0.552 最大 +0.2219 | 过固定线(>1.5385) 0 期 | 过fund线(EV>0) 4 期
+    任9 ：max∏ 中位 1 p90 1 最大 1 | EV_ub=0.64×max∏−1 中位 -0.36 最大 -0.36 | 过固定线 0 期 | 过fund线(1/0.64) 0 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 +0.9566 p90 +1.523 | 热门装载选场中位 +0.6491——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+  [S1 投票外推(+6.7pp,+4.9pp)]
+    14腿：max∏ 中位 6.537 p90 11.47 最大 54.78（腿几何均值中位 1.144）| EV_ub=fund14×max∏−1 中位 +1.99 最大 +23.54 | 过固定线(>1.5385) 357 期 | 过fund线(EV>0) 357 期
+    任9 ：max∏ 中位 3.878 p90 6.7 最大 33.2 | EV_ub=0.64×max∏−1 中位 +1.482 最大 +20.25 | 过固定线 357 期 | 过fund线(1/0.64) 357 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 +3.75 p90 +5.006 | 热门装载选场中位 +2.942——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+  [S2a 可行域角点(0,-5.5pp)]
+    14腿：max∏ 中位 221.8 p90 1806 最大 4.934e+04（腿几何均值中位 1.471）| EV_ub=fund14×max∏−1 中位 +121.8 最大 +3.528e+04 | 过固定线(>1.5385) 357 期 | 过fund线(EV>0) 357 期
+    任9 ：max∏ 中位 85.32 p90 651.6 最大 1.545e+04 | EV_ub=0.64×max∏−1 中位 +53.61 最大 +9888 | 过固定线 357 期 | 过fund线(1/0.64) 357 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 -0.2002 p90 +0.06211 | 热门装载选场中位 -0.3129——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+  [S2b 可行域角点(8,-5.5pp)]
+    14腿：max∏ 中位 2.601e+07 p90 1.306e+09 最大 9.854e+10（腿几何均值中位 3.386）| EV_ub=fund14×max∏−1 中位 +1.196e+07 最大 +4.414e+10 | 过固定线(>1.5385) 357 期 | 过fund线(EV>0) 357 期
+    任9 ：max∏ 中位 1.523e+06 p90 5.16e+07 最大 1.279e+09 | EV_ub=0.64×max∏−1 中位 +9.745e+05 最大 +8.189e+08 | 过固定线 357 期 | 过fund线(1/0.64) 357 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 -0.1339 p90 +0.2381 | 热门装载选场中位 -0.2511——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+  [S2c 可行域角点(0,-8pp)]
+    14腿：max∏ 中位 7065 p90 1.677e+05 最大 6.843e+06（腿几何均值中位 1.883）| EV_ub=fund14×max∏−1 中位 +3576 最大 +4.893e+06 | 过固定线(>1.5385) 357 期 | 过fund线(EV>0) 357 期
+    任9 ：max∏ 中位 1494 p90 3.549e+04 最大 1.13e+06 | EV_ub=0.64×max∏−1 中位 +955.4 最大 +7.234e+05 | 过固定线 357 期 | 过fund线(1/0.64) 357 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 -0.4478 p90 -0.2409 | 热门装载选场中位 -0.5241——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+  [S2d 可行域角点(8,-8pp)]
+    14腿：max∏ 中位 1.308e+09 p90 9.486e+10 最大 2.791e+12（腿几何均值中位 4.479）| EV_ub=fund14×max∏−1 中位 +6.367e+08 最大 +1.25e+12 | 过固定线(>1.5385) 357 期 | 过fund线(EV>0) 357 期
+    任9 ：max∏ 中位 3.363e+07 p90 1.086e+09 最大 2.057e+10 | EV_ub=0.64×max∏−1 中位 +2.152e+07 最大 +1.317e+10 | 过固定线 357 期 | 过fund线(1/0.64) 357 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 -0.3703 p90 -0.0377 | 热门装载选场中位 -0.4491——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+  [S2mid 可行域中点(4,-6.75pp)]
+    14腿：max∏ 中位 4.476e+05 p90 1.445e+07 最大 9.396e+08（腿几何均值中位 2.533）| EV_ub=fund14×max∏−1 中位 +2.127e+05 最大 +4.21e+08 | 过固定线(>1.5385) 357 期 | 过fund线(EV>0) 357 期
+    任9 ：max∏ 中位 4.636e+04 p90 1.231e+06 最大 4.434e+07 | EV_ub=0.64×max∏−1 中位 +2.967e+04 最大 +2.838e+07 | 过固定线 357 期 | 过fund线(1/0.64) 357 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 -0.3145 p90 -0.04239 | 热门装载选场中位 -0.408——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+  [S3 复式混合(m=0.2 @S2mid)]
+    14腿：max∏ 中位 93.47 p90 129.7 最大 186.5（腿几何均值中位 1.383）| EV_ub=fund14×max∏−1 中位 +42.41 最大 +113.3 | 过固定线(>1.5385) 357 期 | 过fund线(EV>0) 357 期
+    任9 ：max∏ 中位 24.62 p90 29.84 最大 38.76 | EV_ub=0.64×max∏−1 中位 +14.76 最大 +23.81 | 过固定线 357 期 | 过fund线(1/0.64) 357 期
+    任9 精确结构 EV（max-P 票；选场分布两档假设）：均匀选场中位 +0.5527 p90 +1.315 | 热门装载选场中位 +0.3518——选场分布=未识别维，两档只括弧不判定（[4) 任9 面]检验均匀档）
+
+[A2) E-39 复现核对·T0+八设定上限门]
+  复现[PASS] t0_14_med                          got 279.66         exp 279.7
+  复现[PASS] t0_14_p90                          got 1020           exp 1020
+  复现[PASS] t0_14_max                          got 2914.07        exp 2914
+  复现[PASS] t0_14_pos                          got 357            exp 357
+  复现[PASS] t0_9_med                           got 25015.5        exp 25020
+  复现[PASS] t0_9_p90                           got 61422.5        exp 61420
+  复现[PASS] t0_9_max                           got 179120         exp 179100
+  复现[PASS] t0_9_pos                           got 357            exp 357
+  复现[PASS] S0·max∏14中位                        got 1              exp 1
+  复现[PASS] S0·gm腿中位                           got 1              exp 1
+  复现[PASS] S0·EV_ub14中位                       got -0.552         exp -0.552
+  复现[PASS] S0·max∏9中位                         got 1              exp 1
+  复现[PASS] S0·EV_ub9中位                        got -0.36          exp -0.36
+  复现[PASS] S0·ev9unif中位                       got 0.956628       exp 0.9566
+  复现[PASS] S0·ev9fav中位                        got 0.649054       exp 0.6491
+  复现[PASS] S1·max∏14中位                        got 6.5366         exp 6.537
+  复现[PASS] S1·gm腿中位                           got 1.14351        exp 1.144
+  复现[PASS] S1·EV_ub14中位                       got 1.99036        exp 1.99
+  复现[PASS] S1·max∏9中位                         got 3.87772        exp 3.878
+  复现[PASS] S1·EV_ub9中位                        got 1.48174        exp 1.482
+  复现[PASS] S1·ev9unif中位                       got 3.75006        exp 3.75
+  复现[PASS] S1·ev9fav中位                        got 2.94159        exp 2.942
+  复现[PASS] S2a·max∏14中位                       got 221.816        exp 221.8
+  复现[PASS] S2a·gm腿中位                          got 1.47086        exp 1.471
+  复现[PASS] S2a·EV_ub14中位                      got 121.811        exp 121.8
+  复现[PASS] S2a·max∏9中位                        got 85.3228        exp 85.32
+  复现[PASS] S2a·EV_ub9中位                       got 53.6066        exp 53.61
+  复现[PASS] S2a·ev9unif中位                      got -0.200199      exp -0.2002
+  复现[PASS] S2a·ev9fav中位                       got -0.312907      exp -0.3129
+  复现[PASS] S2b·max∏14中位                       got 2.60065e+07    exp 2.601e+07
+  复现[PASS] S2b·gm腿中位                          got 3.3857         exp 3.386
+  复现[PASS] S2b·EV_ub14中位                      got 1.19625e+07    exp 1.196e+07
+  复现[PASS] S2b·max∏9中位                        got 1.52263e+06    exp 1.523e+06
+  复现[PASS] S2b·EV_ub9中位                       got 974484         exp 974500
+  复现[PASS] S2b·ev9unif中位                      got -0.133853      exp -0.1339
+  复现[PASS] S2b·ev9fav中位                       got -0.251135      exp -0.2511
+  复现[PASS] S2c·max∏14中位                       got 7064.98        exp 7065
+  复现[PASS] S2c·gm腿中位                          got 1.88337        exp 1.883
+  复现[PASS] S2c·EV_ub14中位                      got 3576.25        exp 3576
+  复现[PASS] S2c·max∏9中位                        got 1494.37        exp 1494
+  复现[PASS] S2c·EV_ub9中位                       got 955.394        exp 955.4
+  复现[PASS] S2c·ev9unif中位                      got -0.447838      exp -0.4478
+  复现[PASS] S2c·ev9fav中位                       got -0.524073      exp -0.5241
+  复现[PASS] S2d·max∏14中位                       got 1.30794e+09    exp 1.308e+09
+  复现[PASS] S2d·gm腿中位                          got 4.47904        exp 4.479
+  复现[PASS] S2d·EV_ub14中位                      got 6.36691e+08    exp 6.367e+08
+  复现[PASS] S2d·max∏9中位                        got 3.36254e+07    exp 3.363e+07
+  复现[PASS] S2d·EV_ub9中位                       got 2.15203e+07    exp 2.152e+07
+  复现[PASS] S2d·ev9unif中位                      got -0.370335      exp -0.3703
+  复现[PASS] S2d·ev9fav中位                       got -0.449054      exp -0.4491
+  复现[PASS] S2mid·max∏14中位                     got 447641         exp 447600
+  复现[PASS] S2mid·gm腿中位                        got 2.53302        exp 2.533
+  复现[PASS] S2mid·EV_ub14中位                    got 212690         exp 212700
+  复现[PASS] S2mid·max∏9中位                      got 46363.2        exp 46360
+  复现[PASS] S2mid·EV_ub9中位                     got 29671.4        exp 29670
+  复现[PASS] S2mid·ev9unif中位                    got -0.314498      exp -0.3145
+  复现[PASS] S2mid·ev9fav中位                     got -0.407961      exp -0.408
+  复现[PASS] S3·max∏14中位                        got 93.4667        exp 93.47
+  复现[PASS] S3·gm腿中位                           got 1.38281        exp 1.383
+  复现[PASS] S3·EV_ub14中位                       got 42.4124        exp 42.41
+  复现[PASS] S3·max∏9中位                         got 24.6196        exp 24.62
+  复现[PASS] S3·EV_ub9中位                        got 14.7565        exp 14.76
+  复现[PASS] S3·ev9unif中位                       got 0.552667       exp 0.5527
+  复现[PASS] S3·ev9fav中位                        got 0.351825       exp 0.3518
+
+[3) 人群设定样本外解释力] train ≤2022 / test ≥2023；三观测面：14场 W1/W2、任9 W_rj（均匀选场假设检验面）、派彩 d1/d9——E-39 §4 复现
+  [M-fair train参照  ] 14场 R1=1.811(z=+6.71,φ₁=388) R2=1.774(z=+8.35,φ₂=4390) | 任9 Rrj均匀=3.271(z=+9.65) 热门装载=2.703(z=+9.73,φ₉=61614) | d1 MAE/bias=0.570/-0.053(n=156) d9 MAE/bias=0.776/+0.242(n=173)
+  复现[PASS] M-fair train参照·R1                  got 1.81083        exp 1.811
+  复现[PASS] M-fair train参照·z1                  got 6.7061         exp 6.71
+  复现[PASS] M-fair train参照·R2                  got 1.77354        exp 1.774
+  复现[PASS] M-fair train参照·z2                  got 8.35281        exp 8.35
+  复现[PASS] M-fair train参照·R9                  got 3.27102        exp 3.271
+  复现[PASS] M-fair train参照·z9                  got 9.64939        exp 9.65
+  复现[PASS] M-fair train参照·R9f                 got 2.70263        exp 2.703
+  复现[PASS] M-fair train参照·z9f                 got 9.72537        exp 9.73
+  复现[PASS] M-fair train参照·d1mae               got 0.569741       exp 0.57
+  复现[PASS] M-fair train参照·d1bias              got -0.0526558     exp -0.053
+  复现[PASS] M-fair train参照·d9mae               got 0.776265       exp 0.776
+  复现[PASS] M-fair train参照·d9bias              got 0.242234       exp 0.242
+  [M-fair test     ] 14场 R1=1.630(z=+2.36,φ₁=1097) R2=1.679(z=+3.86,φ₂=9329) | 任9 Rrj均匀=2.890(z=+8.26) 热门装载=2.474(z=+7.86,φ₉=41673) | d1 MAE/bias=0.555/-0.029(n=156) d9 MAE/bias=0.766/+0.216(n=184)
+  复现[PASS] M-fair test·R1                     got 1.63044        exp 1.63
+  复现[PASS] M-fair test·z1                     got 2.36452        exp 2.36
+  复现[PASS] M-fair test·R2                     got 1.67914        exp 1.679
+  复现[PASS] M-fair test·z2                     got 3.86047        exp 3.86
+  复现[PASS] M-fair test·R9                     got 2.89046        exp 2.89
+  复现[PASS] M-fair test·z9                     got 8.26326        exp 8.26
+  复现[PASS] M-fair test·R9f                    got 2.47369        exp 2.474
+  复现[PASS] M-fair test·z9f                    got 7.86028        exp 7.86
+  复现[PASS] M-fair test·d1mae                  got 0.554745       exp 0.555
+  复现[PASS] M-fair test·d1bias                 got -0.0292615     exp -0.029
+  复现[PASS] M-fair test·d9mae                  got 0.765931       exp 0.766
+  复现[PASS] M-fair test·d9bias                 got 0.215581       exp 0.216
+  [M-behav投票 test  ] 14场 R1=2.589(z=+6.07,φ₁=666) R2=2.526(z=+7.57,φ₂=8138) | 任9 Rrj均匀=3.832(z=+9.23) 热门装载=3.291(z=+9.11,φ₉=56573) | d1 MAE/bias=0.693/+0.118(n=156) d9 MAE/bias=0.900/+0.337(n=184)
+  复现[PASS] M-behav投票 test·R1                  got 2.58881        exp 2.589
+  复现[PASS] M-behav投票 test·z1                  got 6.06926        exp 6.07
+  复现[PASS] M-behav投票 test·R2                  got 2.52587        exp 2.526
+  复现[PASS] M-behav投票 test·z2                  got 7.57155        exp 7.57
+  复现[PASS] M-behav投票 test·R9                  got 3.83157        exp 3.832
+  复现[PASS] M-behav投票 test·z9                  got 9.22627        exp 9.23
+  复现[PASS] M-behav投票 test·R9f                 got 3.29125        exp 3.291
+  复现[PASS] M-behav投票 test·z9f                 got 9.10821        exp 9.11
+  复现[PASS] M-behav投票 test·d1mae               got 0.69349        exp 0.693
+  复现[PASS] M-behav投票 test·d1bias              got 0.118216       exp 0.118
+  复现[PASS] M-behav投票 test·d9mae               got 0.900443       exp 0.9
+  复现[PASS] M-behav投票 test·d9bias              got 0.337033       exp 0.337
+  train 拟合：L̂(14场)=1.811 | L̂(任9均匀)=3.271（M-fair 水平抬升=复式捆绑+选场集中代理）
+  [M-L(fair×L̂1) test] 14场 R1=0.900(z=-0.69,φ₁=589) R2=0.927(z=-0.78,φ₂=4748) | 任9 Rrj均匀=1.596(z=+5.45) 热门装载=1.366(z=+4.14,φ₉=17227) | d1 MAE/bias=0.819/-0.600(n=156) d9 MAE/bias=0.794/-0.378(n=184)
+  复现[PASS] M-L(fair×L̂1) test·R1              got 0.900382       exp 0.9
+  复现[PASS] M-L(fair×L̂1) test·z1              got -0.68627       exp -0.69
+  复现[PASS] M-L(fair×L̂1) test·R2              got 0.927278       exp 0.927
+  复现[PASS] M-L(fair×L̂1) test·z2              got -0.779737      exp -0.78
+  复现[PASS] M-L(fair×L̂1) test·R9              got 1.59621        exp 1.596
+  复现[PASS] M-L(fair×L̂1) test·z9              got 5.45434        exp 5.45
+  复现[PASS] M-L(fair×L̂1) test·R9f             got 1.36606        exp 1.366
+  复现[PASS] M-L(fair×L̂1) test·z9f             got 4.13608        exp 4.14
+  复现[PASS] M-L(fair×L̂1) test·d1mae           got 0.819178       exp 0.819
+  复现[PASS] M-L(fair×L̂1) test·d1bias          got -0.599535      exp -0.6
+  复现[PASS] M-L(fair×L̂1) test·d9mae           got 0.794009       exp 0.794
+  复现[PASS] M-L(fair×L̂1) test·d9bias          got -0.378204      exp -0.378
+  train 拟合：2D shift δ̂=(+0.000, -0.120)（quasi deviance 三面联合网格，±12pp）←边界解（族想要更极端，shift 族退化信号）
+  [J3 修订 R1 注记] 上行 δ̂ 的拟合判据=φ̂ 归一 quasi deviance——过离散下恒等于 3(n−1)=516 无分离力，δ̂=(0,−12pp) 实为网格扫描首格（非「族想要更极端」的拟合证据；raw deviance 诊断下方向巧合成立，见脚本头修订注记 R1 与报告 §5）
+  [M-shift2D test  ] 14场 R1=0.685(z=-3.18,φ₁=361) R2=0.696(z=-4.47,φ₂=3370) | 任9 Rrj均匀=1.428(z=+4.99) 热门装载=1.251(z=+3.63,φ₉=11860) | d1 MAE/bias=0.682/+0.101(n=156) d9 MAE/bias=0.582/+0.030(n=184)
+  复现[PASS] M-shift2D test·R1                  got 0.684688       exp 0.685
+  复现[PASS] M-shift2D test·z1                  got -3.18252       exp -3.18
+  复现[PASS] M-shift2D test·R2                  got 0.695662       exp 0.696
+  复现[PASS] M-shift2D test·z2                  got -4.47178       exp -4.47
+  复现[PASS] M-shift2D test·R9                  got 1.42777        exp 1.428
+  复现[PASS] M-shift2D test·z9                  got 4.98689        exp 4.99
+  复现[PASS] M-shift2D test·R9f                 got 1.25068        exp 1.251
+  复现[PASS] M-shift2D test·z9f                 got 3.63344        exp 3.63
+  复现[PASS] M-shift2D test·d1mae               got 0.682243       exp 0.682
+  复现[PASS] M-shift2D test·d1bias              got 0.100802       exp 0.101
+  复现[PASS] M-shift2D test·d9mae               got 0.582343       exp 0.582
+  复现[PASS] M-shift2D test·d9bias              got 0.0297434      exp 0.03
+  [M-shift2D+L test] 14场 R1=0.378(z=-8.85,φ₁=329) R2=0.384(z=-10.67,φ₂=4388) | 任9 Rrj均匀=0.788(z=-4.53) 热门装载=0.691(z=-7.15,φ₉=6373) | d1 MAE/bias=0.837/-0.375(n=156) d9 MAE/bias=0.735/-0.564(n=184)
+  复现[PASS] M-shift2D+L test·R1                got 0.378107       exp 0.378
+  复现[PASS] M-shift2D+L test·z1                got -8.84703       exp -8.85
+  复现[PASS] M-shift2D+L test·R2                got 0.384168       exp 0.384
+  复现[PASS] M-shift2D+L test·z2                got -10.6709       exp -10.67
+  复现[PASS] M-shift2D+L test·R9                got 0.788462       exp 0.788
+  复现[PASS] M-shift2D+L test·z9                got -4.527         exp -4.53
+  复现[PASS] M-shift2D+L test·R9f               got 0.690664       exp 0.691
+  复现[PASS] M-shift2D+L test·z9f               got -7.15388       exp -7.15
+  复现[PASS] M-shift2D+L test·d1mae             got 0.837064       exp 0.837
+  复现[PASS] M-shift2D+L test·d1bias            got -0.374729      exp -0.375
+  复现[PASS] M-shift2D+L test·d9mae             got 0.735231       exp 0.735
+  复现[PASS] M-shift2D+L test·d9bias            got -0.564042      exp -0.564
+  [S2mid test      ] 14场 R1=0.970(z=-0.32,φ₁=237) R2=0.990(z=-0.15,φ₂=2361) | 任9 Rrj均匀=1.876(z=+7.61) 热门装载=1.628(z=+6.92,φ₉=16278) | d1 MAE/bias=0.660/+0.040(n=156) d9 MAE/bias=0.623/+0.064(n=184)
+  复现[PASS] S2mid test·R1                      got 0.969729       exp 0.97
+  复现[PASS] S2mid test·z1                      got -0.316522      exp -0.32
+  复现[PASS] S2mid test·R2                      got 0.990053       exp 0.99
+  复现[PASS] S2mid test·z2                      got -0.146371      exp -0.15
+  复现[PASS] S2mid test·R9                      got 1.87633        exp 1.876
+  复现[PASS] S2mid test·z9                      got 7.60695        exp 7.61
+  复现[PASS] S2mid test·R9f                     got 1.62782        exp 1.628
+  复现[PASS] S2mid test·z9f                     got 6.91718        exp 6.92
+  复现[PASS] S2mid test·d1mae                   got 0.65971        exp 0.66
+  复现[PASS] S2mid test·d1bias                  got 0.0397582      exp 0.04
+  复现[PASS] S2mid test·d9mae                   got 0.623437       exp 0.623
+  复现[PASS] S2mid test·d9bias                  got 0.064143       exp 0.064
+  [S3-mix test     ] 14场 R1=1.774(z=+4.45,φ₁=428) R2=1.769(z=+6.13,φ₂=4507) | 任9 Rrj均匀=2.906(z=+8.89) 热门装载=2.615(z=+8.83,φ₉=36368) | d1 MAE/bias=0.667/+0.036(n=156) d9 MAE/bias=0.777/+0.211(n=184)
+  复现[PASS] S3-mix test·R1                     got 1.77381        exp 1.774
+  复现[PASS] S3-mix test·z1                     got 4.45259        exp 4.45
+  复现[PASS] S3-mix test·R2                     got 1.76895        exp 1.769
+  复现[PASS] S3-mix test·z2                     got 6.12694        exp 6.13
+  复现[PASS] S3-mix test·R9                     got 2.90588        exp 2.906
+  复现[PASS] S3-mix test·z9                     got 8.8939         exp 8.89
+  复现[PASS] S3-mix test·R9f                    got 2.61548        exp 2.615
+  复现[PASS] S3-mix test·z9f                    got 8.83013        exp 8.83
+  复现[PASS] S3-mix test·d1mae                  got 0.667269       exp 0.667
+  复现[PASS] S3-mix test·d1bias                 got 0.0362338      exp 0.036
+  复现[PASS] S3-mix test·d9mae                  got 0.777438       exp 0.777
+  复现[PASS] S3-mix test·d9bias                 got 0.211396       exp 0.211
+
+[A3) E-39 复现核对·§4 三面门与拟合参数]
+  复现[PASS] L_hat1                             got 1.81083        exp 1.811
+  复现[PASS] L_hat9                             got 3.27102        exp 3.271
+  复现[PASS] d_hat_d                            got 0              exp 0
+  复现[PASS] d_hat_f                            got -0.12          exp -0.12
+
+[4) 门读数敏感性汇总]（H-C1 读数是否跨设定翻转；L̂ 修正=EV_ub/L̂）——E-39 §5 复现
+  S0 镜面(q=fair)                14腿 EV_ub>0    4/357 | 任9 EV_ub>0    0/357 | 任9 精确(均匀选场)>0  357/357 | 14腿 EV_ub/L̂>0    4 | 任9 EV_ub/L̂>0    0
+  复现[PASS] S0·ev14pos                         got 4              exp 4
+  复现[PASS] S0·ev9pos                          got 0              exp 0
+  复现[PASS] S0·e9upos                          got 357            exp 357
+  S1 投票外推(+6.7pp,+4.9pp)       14腿 EV_ub>0  357/357 | 任9 EV_ub>0  357/357 | 任9 精确(均匀选场)>0  357/357 | 14腿 EV_ub/L̂>0  357 | 任9 EV_ub/L̂>0  357
+  复现[PASS] S1·ev14pos                         got 357            exp 357
+  复现[PASS] S1·ev9pos                          got 357            exp 357
+  复现[PASS] S1·e9upos                          got 357            exp 357
+  S2a 可行域角点(0,-5.5pp)          14腿 EV_ub>0  357/357 | 任9 EV_ub>0  357/357 | 任9 精确(均匀选场)>0   59/357 | 14腿 EV_ub/L̂>0  357 | 任9 EV_ub/L̂>0  357
+  复现[PASS] S2a·ev14pos                        got 357            exp 357
+  复现[PASS] S2a·ev9pos                         got 357            exp 357
+  复现[PASS] S2a·e9upos                         got 59             exp 59
+  S2b 可行域角点(8,-5.5pp)          14腿 EV_ub>0  357/357 | 任9 EV_ub>0  357/357 | 任9 精确(均匀选场)>0  105/357 | 14腿 EV_ub/L̂>0  357 | 任9 EV_ub/L̂>0  357
+  复现[PASS] S2b·ev14pos                        got 357            exp 357
+  复现[PASS] S2b·ev9pos                         got 357            exp 357
+  复现[PASS] S2b·e9upos                         got 105            exp 105
+  S2c 可行域角点(0,-8pp)            14腿 EV_ub>0  357/357 | 任9 EV_ub>0  357/357 | 任9 精确(均匀选场)>0    3/357 | 14腿 EV_ub/L̂>0  357 | 任9 EV_ub/L̂>0  357
+  复现[PASS] S2c·ev14pos                        got 357            exp 357
+  复现[PASS] S2c·ev9pos                         got 357            exp 357
+  复现[PASS] S2c·e9upos                         got 3              exp 3
+  S2d 可行域角点(8,-8pp)            14腿 EV_ub>0  357/357 | 任9 EV_ub>0  357/357 | 任9 精确(均匀选场)>0   29/357 | 14腿 EV_ub/L̂>0  357 | 任9 EV_ub/L̂>0  357
+  复现[PASS] S2d·ev14pos                        got 357            exp 357
+  复现[PASS] S2d·ev9pos                         got 357            exp 357
+  复现[PASS] S2d·e9upos                         got 29             exp 29
+  S2mid 可行域中点(4,-6.75pp)       14腿 EV_ub>0  357/357 | 任9 EV_ub>0  357/357 | 任9 精确(均匀选场)>0   28/357 | 14腿 EV_ub/L̂>0  357 | 任9 EV_ub/L̂>0  357
+  复现[PASS] S2mid·ev14pos                      got 357            exp 357
+  复现[PASS] S2mid·ev9pos                       got 357            exp 357
+  复现[PASS] S2mid·e9upos                       got 28             exp 28
+  S3 复式混合(m=0.2 @S2mid)        14腿 EV_ub>0  357/357 | 任9 EV_ub>0  357/357 | 任9 精确(均匀选场)>0  328/357 | 14腿 EV_ub/L̂>0  357 | 任9 EV_ub/L̂>0  357
+  复现[PASS] S3·ev14pos                         got 357            exp 357
+  复现[PASS] S3·ev9pos                          got 357            exp 357
+  复现[PASS] S3·e9upos                          got 328            exp 328
+
+>>> 臂 A 复现核对：全部 PASS（E-39 读数逐位复现）——纯执行验收成立，以下为 J3 新读数 <<<
+
+[5) 支付函数会计面·全量 1,625 期]（JSON-only：任9 0.64×rj_sale / 二级 0.192×sale 逐期复算 + 一级三口径链随行；不设名单/解析门）
+  会计面期数 n=1625（prize_tiers JSON 可解析且 sfc 销量>0；剔除 0）
+  任9：n=1623（W>0 且销量>0）；0.64×rj_sale 复现误差中位 0.0115% p90 0.2207% 最大 35.1142%；≤1% 占比 0.974；复算触发封顶 0 期
+  14场二级：n=1617；0.192×sale 复现误差中位 0.0046% p90 0.1159% 最大 9.0538%；≤1% 占比 0.985
+  14场一级[裸链 pool_after]：n=1412；复现误差中位 0.0001% p90 0.0033% 最大 57.5367%；≤1% 占比 0.995；最差 3 期：17133|57.54%；18081|47.95%；17172|33.15%
+  14场一级[封顶溢出顶加链]：n=1412；复现误差中位 0.0003% p90 0.0428% 最大 57.5367%；≤1% 占比 0.919；最差 3 期：17133|57.54%；18081|47.95%；19003|47.23%
+  14场一级[无滚存子样本]：n=239；复现误差中位 0.0001% p90 0.0054% 最大 57.5367%；≤1% 占比 0.987
+    实测封顶命中（全量）：158 期；W1=0（全量）：204 期
+
+[6) E-39 八设定三面门全族重跑·含 S2 角点 [ext]]（判据：注数三面 |z|≤1.96 全过；派彩面张力随 [3) ] 各行）
+  [S0 镜面(q=fair)             ] train R=(1.811,1.774,3.271) z=(+6.71,+8.35,+9.65) | test R=(1.630,1.679,2.890) z=(+2.36,+3.86,+8.26) → 拒
+  [S1 投票外推(+6.7pp,+4.9pp)    ] train R=(2.838,2.721,4.465) z=(+8.02,+9.24,+9.74) | test R=(2.589,2.526,3.832) z=(+6.07,+7.57,+9.23) → 拒
+  [S2a 可行域角点(0,-5.5pp)       ] train R=(1.108,1.047,2.198) z=(+1.79,+1.06,+8.70) | test R=(0.979,1.036,2.003) z=(-0.15,+0.38,+7.36) → 拒
+  [S2b 可行域角点(8,-5.5pp)       ] train R=(1.126,1.118,2.301) z=(+0.69,+1.09,+7.40) | test R=(1.173,1.160,2.067) z=(+1.27,+1.81,+7.96) → 拒
+  [S2c 可行域角点(0,-8pp)         ] train R=(0.919,0.848,1.880) z=(-1.35,-3.31,+7.70) | test R=(0.824,0.867,1.731) z=(-1.51,-1.70,+6.61) → 拒
+  [S2d 可行域角点(8,-8pp)         ] train R=(0.966,0.960,2.059) z=(-0.12,-0.28,+6.33) | test R=(1.091,1.050,1.880) z=(+0.42,+0.42,+7.21) → 拒
+  [S2mid 可行域中点(4,-6.75pp)    ] train R=(0.991,0.957,2.057) z=(-0.09,-0.66,+7.66) | test R=(0.970,0.990,1.876) z=(-0.32,-0.15,+7.61) → 拒
+  [S3 复式混合(m=0.2 @S2mid)     ] train R=(1.920,1.906,3.448) z=(+5.68,+7.38,+9.01) | test R=(1.774,1.769,2.906) z=(+4.45,+6.13,+8.89) → 拒
+
+[7) 臂 B·试探臂]（E-39 重开条件①授权；公共基底=S2mid；规格见脚本头【规格冻结节】）
+  [D1 复式双选混合] ρ 网格 {0.05,0.10,0.20}；ℓ*=q top-1 最小腿；train 三面 deviance 选 ρ̂
+    （修订 R1：φ̂ 归一判据在过离散下退化恒 3(n−1)=516.000——选择无分离力，存证保留；raw deviance 为诊断列；判词按全网格逐点）
+    train ρ=0.05：归一 dev=516.000（退化恒等）| raw dev=6688855.3
+    train ρ=0.10：归一 dev=516.000（退化恒等）| raw dev=6848516.3
+    train ρ=0.20：归一 dev=516.000（退化恒等）| raw dev=7243844.9
+    → 冻结判据 ρ̂=0.05（首格，无分离力）| raw 诊断最优 ρ=0.05；test 面判（全网格随行）：
+  [D1 ρ=0.05 ←ρ̂ ] 14场 R1=0.962 CI[0.779,1.144](z=-0.41,φ₁=227) R2=0.984 CI[0.853,1.114](z=-0.24,φ₂=2280) | 任9 R9=1.875 CI[1.652,2.099](z=+7.67,φ₉=15983) | d1 MAE/bias=0.661/+0.048(n=156) d9 MAE/bias=0.627/+0.067(n=184)
+    → 三面门（|z|≤1.96 三面全过）：拒
+  [D1 ρ=0.10     ] 14场 R1=0.954 CI[0.775,1.133](z=-0.50,φ₁=220) R2=0.978 CI[0.849,1.107](z=-0.34,φ₂=2226) | 任9 R9=1.874 CI[1.652,2.097](z=+7.71,φ₉=15783) | d1 MAE/bias=0.666/+0.058(n=156) d9 MAE/bias=0.632/+0.071(n=184)
+    → 三面门（|z|≤1.96 三面全过）：拒
+  [D1 ρ=0.20     ] 14场 R1=0.942 CI[0.767,1.116](z=-0.66,φ₁=211) R2=0.968 CI[0.842,1.095](z=-0.49,φ₂=2181) | 任9 R9=1.873 CI[1.652,2.094](z=+7.75,φ₉=15595) | d1 MAE/bias=0.682/+0.080(n=156) d9 MAE/bias=0.643/+0.081(n=184)
+    → 三面门（|z|≤1.96 三面全过）：拒
+    E9 抬升（test 合计，vs ρ=0）：ρ=0.05 → ×1.001
+    E9 抬升（test 合计，vs ρ=0）：ρ=0.10 → ×1.001
+    E9 抬升（test 合计，vs ρ=0）：ρ=0.20 → ×1.002
+    E1 抬升（test 合计）：ρ̂=0.05 → ×1.009（对照 14场 所需 L̂=1.811）
+  [D2 选场集中] κ 网格 {1,2,4}（κ=0=E-39 均匀档）；w=exp(κ·max_fair)；train 任9 面 deviance 选 κ̂
+    train κ=0.0：归一 dev=172.000（退化恒等）| raw dev=5793815.3
+    train κ=1.0：归一 dev=172.000（退化恒等）| raw dev=4225910.5
+    train κ=2.0：归一 dev=172.000（退化恒等）| raw dev=3062081.7
+    train κ=4.0：归一 dev=172.000（退化恒等）| raw dev=1621775.1
+    → 冻结判据 κ̂=1.0（首格，无分离力）| raw 诊断最优 κ=4.0；test 面判（全网格随行）：
+  [D2 κ=0.0      ] 14场 R1=0.970 CI[0.782,1.157](z=-0.32,φ₁=237) R2=0.990 CI[0.857,1.123](z=-0.15,φ₂=2361) | 任9 R9=1.876 CI[1.651,2.102](z=+7.61,φ₉=16278) | d1 MAE/bias=0.660/+0.040(n=156) d9 MAE/bias=0.623/+0.064(n=184)
+    → 三面门（|z|≤1.96 三面全过）：拒
+  [D2 κ=1.0 ←κ̂  ] 14场 R1=0.970 CI[0.782,1.157](z=-0.32,φ₁=237) R2=0.990 CI[0.857,1.123](z=-0.15,φ₂=2361) | 任9 R9=1.705 CI[1.512,1.897](z=+7.17,φ₉=13029) | d1 MAE/bias=0.660/+0.040(n=156) d9 MAE/bias=0.576/+0.024(n=184)
+    → 三面门（|z|≤1.96 三面全过）：拒
+  [D2 κ=2.0      ] 14场 R1=0.970 CI[0.782,1.157](z=-0.32,φ₁=237) R2=0.990 CI[0.857,1.123](z=-0.15,φ₂=2361) | 任9 R9=1.555 CI[1.390,1.721](z=+6.58,φ₉=10555) | d1 MAE/bias=0.660/+0.040(n=156) d9 MAE/bias=0.534/-0.008(n=184)
+    → 三面门（|z|≤1.96 三面全过）：拒
+  [D2 κ=4.0      ] 14场 R1=0.970 CI[0.782,1.157](z=-0.32,φ₁=237) R2=0.990 CI[0.857,1.123](z=-0.15,φ₂=2361) | 任9 R9=1.319 CI[1.192,1.447](z=+4.91,φ₉=7377) | d1 MAE/bias=0.660/+0.040(n=156) d9 MAE/bias=0.464/-0.044(n=184)
+    → 三面门（|z|≤1.96 三面全过）：拒
+
+[8) S5 份额面现值]（E-23 重判门读数面；P0 投影=PIT sporttery had 隐含；主口径=期 sales_deadline「真终局」/副口径=场 kickoff「临场」；旧静态钉数=242）
+  pool_matches 行（ttt14）：20888 | 映射成功行：280（distinct fixtures 280）
+  三腿非空 distinct fixtures：售止口径 233 | 临场口径 257（E-23 门 ≥400 比对主口径）
+    → E-23 重判门（≥400 场）：未到位（缺口 167 场，主口径）
+
+[9) 判词素材]
+  臂 A：E-39 全部钉值逐位复现（纯执行验收成立）；8 设定三面门：S0=拒；S1=拒；S2a=拒；S2b=拒；S2c=拒；S2d=拒；S2mid=拒；S3=拒
+  臂 B（判词按全网格逐点——修订 R1：冻结选择判据退化，单点 ρ̂/κ̂ 无分离力）：D1 全网格过门=False | D2 全网格过门=False
+  任一设定过三面门 ⇒ 构票回测票解锁（另开票再人裁）；全部被拒 ⇒ E-23 样本到位后真终局关门读数齐备待人裁
+  本票一切 EV/期望读数=标注人群设定下的模型读数，非策略收益推断；份额代理≠公众真实购票份额
+
+机器账已写：/Users/chevy/Desktop/code/goalx-wt-frontier-02/docs/plans/edge-frontier-20261113/reports/02-j3-machine-ledger.json
+[完] 判词与适用边界见 02-j3-replay.md。
