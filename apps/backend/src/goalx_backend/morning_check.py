@@ -1,5 +1,5 @@
 """
-09:05 晨检代码化：27 项只读红绿面。
+09:05 晨检代码化：28 项只读红绿面。
 
 （ingest-orchestration 票 01 起；票 08 加第 14 项；auto-paper 票 04 加第
 15 项；identity 票 02 加第 16 项；autoresearch 票 04 加第 17 项；
@@ -8,7 +8,8 @@ autoresearch 票 14 加第 18 项；autoresearch 票 19 加第 19 项；
 vision-build 票 05 加第 22 项教训库复审到期；vision-build 票 08 加
 23 项收缩双钟与第 24 项四信号重扫唤醒；vision-build 票 06 加第 25 项
 RAG 两索引落后条数；vision-build 票 11 加第 26 项质量门连续门挂告警；
-edge-frontier-20261113 票 01 加第 27 项 H8 漂移读数面。）
+edge-frontier-20261113 票 01 加第 27 项 H8 漂移读数面；edge-deep 票 12
+加第 28 项赛前积分榜派生面 quarantine 可见性。）
 
 goals4 断供 4 个月零痕迹的教训：日志全绿 ≠ 数据在进——护栏防错数据，
 晨检防缺数据。本模块只读不修（repair 各归其主）；网络面第 10 项漂移
@@ -45,6 +46,7 @@ from goalx_backend.data import (
     gold_reader,
     mapping,
     pool,
+    prematch_standings,
     price_ledger,
     quote_evidence,
     silver,
@@ -651,6 +653,52 @@ def check_h8_drift(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
     return CheckItem("h8_drift", worst, "; ".join(parts))
 
 
+def check_prematch_standings(conn: sqlite3.Connection) -> CheckItem:
+    """
+    项 28 赛前积分榜派生面 quarantine 可见性（edge-deep 票 12 / E-48 D 线）。
+
+    票 29 设计稿「fail→quarantine 桶晨检可见」的兑现：读 face_derive_state
+    该 face 最新 stats——cells_quarantined>0 → 黄（detail 列被隔离格名与
+    agreement/n_obs；被隔离格整格不入派生面，人读处置，不炸重建）；零
+    quarantine → 绿；无行/库早于 v63/stats 坏 JSON → 黄（未建面不绿冒充，
+    缺档黄态勿虚警——check_h8_drift 未首跑同款）。
+    """
+    try:
+        state = prematch_standings.derive_state(conn)
+    except sqlite3.Error:
+        return CheckItem(
+            "prematch_standings", DEGRADED, "派生现态表缺席（库早于 v63？）"
+        )
+    except ValueError:  # stats 坏 JSON：只降级本项不炸整检（晨检防自身崩）
+        return CheckItem("prematch_standings", DEGRADED, "派生现态 stats 坏 JSON")
+    if state is None:
+        return CheckItem(
+            "prematch_standings", DEGRADED, "赛前积分榜未建面（无派生现态行）"
+        )
+    quarantined = cast("list[dict[str, Any]]", state.get("quarantined") or [])
+    if quarantined:
+        names = [
+            f"{cell['league']} {cell['season']} {float(cell['agreement']):.3f}"
+            + f"(n={cell['n_obs']})"
+            for cell in quarantined[:_CRITICAL_NAME_CAP]
+        ]
+        return CheckItem(
+            "prematch_standings",
+            DEGRADED,
+            f"quarantine {len(quarantined)} 格（行不入表，stats 可查）："
+            + "；".join(names)
+            + ("…" if len(quarantined) > _CRITICAL_NAME_CAP else ""),
+        )
+    agreement = cast("float | None", state.get("cv_agreement_global"))
+    agreement_note = "n/a" if agreement is None else f"{agreement:.3f}"
+    return CheckItem(
+        "prematch_standings",
+        OK,
+        f"{state.get('cells_admitted')}/{state.get('cells')} 格准入 · "
+        + f"{state.get('rows')} 行 · CV 全局一致率 {agreement_note} · quarantine 0",
+    )
+
+
 def check_srct_season_rhythm(
     duck_con: duckdb.DuckDBPyConnection | None, *, now: datetime
 ) -> CheckItem:
@@ -958,7 +1006,7 @@ def run_morning_check(
     now: datetime | None = None,
     serve_log: Path | None = None,
 ) -> list[CheckItem]:
-    """跑全部 27 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
+    """跑全部 28 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
     resolved_now = now or datetime.now(UTC)
     log_path = serve_log or Path.cwd() / ".scratch" / "prefect-serve.log"
     items = [check_stack(), check_runtime_fingerprint(log_path)]
@@ -989,6 +1037,7 @@ def run_morning_check(
                 check_prematch_snapshots(store, now=resolved_now),
                 check_anchor_sentinel(conn, now=resolved_now),
                 check_h8_drift(conn, now=resolved_now),
+                check_prematch_standings(conn),
                 check_news_pit_beats(store, now=resolved_now),
                 check_lessons_review_due(now=resolved_now),
                 check_contraction_clocks(conn, now=resolved_now),
