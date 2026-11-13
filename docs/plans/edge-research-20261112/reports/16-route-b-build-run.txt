@@ -1,0 +1,117 @@
+[pair] 11 联赛 JC 行 26902 / universe 39573 → 配对 22890（{'jc_rows': 26902, 'eu_rows': 39573, 'paired_name': 16980, 'paired_bootstrap': 5910, 'unpaired_jc': 4012, 'alias_learned': 293}）
+[pair] §8.3 分母复算（JC had 首笔年月）：11 联赛 {'确认': 4248, '搜索': 16051, '验证': 3350}（prereg：搜索 16053/验证 3336/确认 4243）；英伦 {'确认': 1123, '搜索': 5003, '验证': 1037}（prereg：5014/1026/1123）
+[pair] 英伦配对面（事件抽取域）n=6599；embargo 界 ['2022-08-01T11:00:00+08:00', '2024-06-30T01:00:00+08:00']
+[jc] had 轨迹载入 6599 场（配对 6599；缺失 0）
+[odds] odds chunk 1/66: cum sids=0
+[odds] odds chunk 2/66: cum sids=0
+[odds] odds chunk 3/66: cum sids=0
+[odds] odds chunk 4/66: cum sids=0
+[odds] odds chunk 5/66: cum sids=0
+[odds] odds chunk 6/66: cum sids=0
+[odds] odds chunk 7/66: cum sids=26
+[odds] odds chunk 8/66: cum sids=126
+[odds] odds chunk 9/66: cum sids=226
+[odds] odds chunk 10/66: cum sids=326
+[odds] odds chunk 11/66: cum sids=426
+[odds] odds chunk 12/66: cum sids=526
+[odds] odds chunk 13/66: cum sids=626
+[odds] odds chunk 14/66: cum sids=726
+[odds] odds chunk 15/66: cum sids=826
+[odds] odds chunk 16/66: cum sids=926
+[odds] odds chunk 17/66: cum sids=1026
+[odds] odds chunk 18/66: cum sids=1126
+[odds] odds chunk 19/66: cum sids=1226
+[odds] odds chunk 20/66: cum sids=1326
+[odds] odds chunk 21/66: cum sids=1426
+[odds] odds chunk 22/66: cum sids=1526
+[odds] odds chunk 23/66: cum sids=1626
+[odds] odds chunk 24/66: cum sids=1726
+[odds] odds chunk 25/66: cum sids=1826
+[odds] odds chunk 26/66: cum sids=1926
+[odds] odds chunk 27/66: cum sids=2026
+[odds] odds chunk 28/66: cum sids=2126
+[odds] odds chunk 29/66: cum sids=2226
+[odds] odds chunk 30/66: cum sids=2326
+[odds] odds chunk 31/66: cum sids=2426
+[odds] odds chunk 32/66: cum sids=2526
+[odds] odds chunk 33/66: cum sids=2626
+[odds] odds chunk 34/66: cum sids=2726
+[odds] odds chunk 35/66: cum sids=2826
+[odds] odds chunk 36/66: cum sids=2926
+[odds] odds chunk 37/66: cum sids=3026
+[odds] odds chunk 38/66: cum sids=3126
+[odds] odds chunk 39/66: cum sids=3226
+[odds] odds chunk 40/66: cum sids=3326
+[odds] odds chunk 41/66: cum sids=3426
+[odds] odds chunk 42/66: cum sids=3526
+[odds] odds chunk 43/66: cum sids=3626
+[odds] odds chunk 44/66: cum sids=3726
+[odds] odds chunk 45/66: cum sids=3826
+[odds] odds chunk 46/66: cum sids=3926
+[odds] odds chunk 47/66: cum sids=4026
+[odds] odds chunk 48/66: cum sids=4126
+[odds] odds chunk 49/66: cum sids=4226
+[odds] odds chunk 50/66: cum sids=4326
+[odds] odds chunk 51/66: cum sids=4426
+[odds] odds chunk 52/66: cum sids=4526
+[odds] odds chunk 53/66: cum sids=4626
+[odds] odds chunk 54/66: cum sids=4726
+[odds] odds chunk 55/66: cum sids=4826
+[odds] odds chunk 56/66: cum sids=4926
+[odds] odds chunk 57/66: cum sids=5026
+[odds] odds chunk 58/66: cum sids=5126
+[odds] odds chunk 59/66: cum sids=5226
+[odds] odds chunk 60/66: cum sids=5326
+[odds] odds chunk 61/66: cum sids=5426
+[odds] odds chunk 62/66: cum sids=5526
+[odds] odds chunk 63/66: cum sids=5626
+[odds] odds chunk 64/66: cum sids=5726
+[odds] odds chunk 65/66: cum sids=5826
+[odds] odds chunk 66/66: cum sids=5925
+[face] 1000/6599 场装配完成
+[face] 1500/6599 场装配完成
+[face] 2000/6599 场装配完成
+[face] 2500/6599 场装配完成
+[face] 3000/6599 场装配完成
+[face] 3500/6599 场装配完成
+[face] 4000/6599 场装配完成
+[face] 4500/6599 场装配完成
+[face] 5000/6599 场装配完成
+[face] 5500/6599 场装配完成
+[face] 6000/6599 场装配完成
+[face] 6500/6599 场装配完成
+coverage JSON → /Users/chevy/Desktop/code/goalx-edge-wt/er16/docs/plans/edge-research-20261112/reports/16-route-b-coverage.json
+face cache → /tmp/route_b_cache/b_face_events.json.gz（fit_rows=814209）
+r_b 表 → /tmp/route_b_cache/b_rb_table.json（11132 行）
+装配耗时 535s
+== 配对审计 ==
+{"jc_rows_11lg": 26902, "universe_rows": 39573, "paired": 22890, "pair_rate_vs_jc": 0.8509, "rounds": {"jc_rows": 26902, "eu_rows": 39573, "paired_name": 16980, "paired_bootstrap": 5910, "unpaired_jc": 4012, "alias_learned": 293}, "jc_had_first_event_windows_11lg": {"确认": 4248, "搜索": 16051, "验证": 3350}, "jc_had_first_event_windows_english": {"确认": 1123, "搜索": 5003, "验证": 1037}, "english_paired": 6599, "jc_traj_missing": 0, "jc_close_mismatch_vs_bronze": 11, "jc_post_kickoff_rows": 49}
+== 逐切片×逐窗主设定覆盖 ==
+--- 英伦合并 ---
+搜索: 配对 4519（读面 4508/embargo 11） 密度 {'p10': 0.0, 'p50': 180.0, 'p90': 255.0} 门50/30/100=3845/3845/3834 J=37042 S=481880 主事件=3834{'J': 109, 'S': 3725} 主事件q在场=10{'J': 0, 'S': 10} 距开球h={'p10': 134.20166666666665, 'p50': 227.73333333333332, 'p90': 480.5250000000001} zJ非空(全/主)=37042/109 时延J on_sale/follow/cens=12491/12138/353 存活J exec=12491 med=317.4min 15min未跟率=0.9748
+验证: 配对 998（读面 966/embargo 32） 密度 {'p10': 156.7, 'p50': 240.0, 'p90': 282.0} 门50/30/100=998/998/998 J=10573 S=116565 主事件=966{'J': 34, 'S': 932} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 164.16666666666666, 'p50': 290.775, 'p90': 497.2166666666667} zJ非空(全/主)=10573/34 时延J on_sale/follow/cens=2945/2839/106 存活J exec=2945 med=165.75min 15min未跟率=0.9691
+确认: 配对 1082（读面 1082/embargo 0） 密度 {'p10': 126.0, 'p50': 160.0, 'p90': 172.0} 门50/30/100=1082/1082/1079 J=9926 S=151680 主事件=1082{'J': 21, 'S': 1061} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 126.955, 'p50': 267.58333333333337, 'p90': 502.0833333333333} zJ非空(全/主)=9926/21 时延J on_sale/follow/cens=2868/2805/63 存活J exec=2868 med=178.22min 15min未跟率=0.9639
+门槛判定：{'search_paired_reading_face': 4508, 'search_joint_main_events_extracted': 109, 'search_joint_main_events_with_q': 0, 'met_200': True, 'met_100_joint_extracted': True, 'met_100_joint_with_q': False, 'verdict': '规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）'}
+次读数前置门（搜索窗）：{'median_survive_min': 317.4, 'no_follow_15min_rate': 0.9748, 'met': True}
+--- E1英冠 ---
+搜索: 配对 2457（读面 2446/embargo 11） 密度 {'p10': 0.0, 'p50': 176.0, 'p90': 249.0} 门50/30/100=2124/2124/2116 J=17764 S=216150 主事件=2113{'J': 69, 'S': 2044} 主事件q在场=10{'J': 0, 'S': 10} 距开球h={'p10': 126.43, 'p50': 174.6, 'p90': 348.55} zJ非空(全/主)=17764/69 时延J on_sale/follow/cens=5555/5342/213 存活J exec=5555 med=292.02min 15min未跟率=0.9759
+验证: 配对 433（读面 417/embargo 16） 密度 {'p10': 161.20000000000002, 'p50': 250.0, 'p90': 279.8} 门50/30/100=433/433/433 J=3805 S=35526 主事件=417{'J': 27, 'S': 390} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 148.20999999999998, 'p50': 188.21666666666667, 'p90': 362.62} zJ非空(全/主)=3805/27 时延J on_sale/follow/cens=686/639/47 存活J exec=686 med=103.78min 15min未跟率=0.9721
+确认: 配对 422（读面 422/embargo 0） 密度 {'p10': 123.0, 'p50': 154.0, 'p90': 171.0} 门50/30/100=422/422/420 J=3097 S=41668 主事件=422{'J': 9, 'S': 413} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 100.31666666666666, 'p50': 163.25, 'p90': 303.9} zJ非空(全/主)=3097/9 时延J on_sale/follow/cens=800/771/29 存活J exec=800 med=119.28min 15min未跟率=0.9609
+门槛判定：{'search_paired_reading_face': 2446, 'search_joint_main_events_extracted': 69, 'search_joint_main_events_with_q': 0, 'met_200': True, 'met_100_joint_extracted': False, 'met_100_joint_with_q': False, 'verdict': '规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）'}
+次读数前置门（搜索窗）：{'median_survive_min': 292.02, 'no_follow_15min_rate': 0.9759, 'met': True}
+--- E0英超 ---
+搜索: 配对 1595（读面 1595/embargo 0） 密度 {'p10': 0.0, 'p50': 185.0, 'p90': 263.0} 门50/30/100=1360/1360/1358 J=15724 S=231773 主事件=1360{'J': 33, 'S': 1327} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 203.89, 'p50': 333.43333333333334, 'p90': 552.9633333333334} zJ非空(全/主)=15724/33 时延J on_sale/follow/cens=5387/5291/96 存活J exec=5387 med=287.48min 15min未跟率=0.9728
+验证: 配对 565（读面 549/embargo 16） 密度 {'p10': 154.0, 'p50': 178.0, 'p90': 283.6} 门50/30/100=565/565/565 J=6768 S=81039 主事件=549{'J': 7, 'S': 542} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 191.54333333333332, 'p50': 319.85, 'p90': 510.4766666666667} zJ非空(全/主)=6768/7 时延J on_sale/follow/cens=2259/2200/59 存活J exec=2259 med=206.43min 15min未跟率=0.9673
+确认: 配对 660（读面 660/embargo 0） 密度 {'p10': 128.9, 'p50': 162.0, 'p90': 173.0} 门50/30/100=660/660/659 J=6829 S=110012 主事件=660{'J': 12, 'S': 648} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 193.915, 'p50': 332.75, 'p90': 523.3333333333333} zJ非空(全/主)=6829/12 时延J on_sale/follow/cens=2068/2034/34 存活J exec=2068 med=228.27min 15min未跟率=0.9653
+门槛判定：{'search_paired_reading_face': 1595, 'search_joint_main_events_extracted': 33, 'search_joint_main_events_with_q': 0, 'met_200': True, 'met_100_joint_extracted': False, 'met_100_joint_with_q': False, 'verdict': '规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）'}
+次读数前置门（搜索窗）：{'median_survive_min': 287.48, 'no_follow_15min_rate': 0.9728, 'met': True}
+--- SC0苏超 ---
+搜索: 配对 467（读面 467/embargo 0） 密度 {'p10': 0.0, 'p50': 182.0, 'p90': 253.40000000000003} 门50/30/100=361/361/360 J=3554 S=33957 主事件=361{'J': 7, 'S': 354} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': 83.3, 'p50': 146.35, 'p90': 289.3666666666667} zJ非空(全/主)=3554/7 时延J on_sale/follow/cens=1549/1505/44 存活J exec=1549 med=600.83min 15min未跟率=0.9783
+验证: 配对 0（读面 0/embargo 0） 密度 {'p10': nan, 'p50': nan, 'p90': nan} 门50/30/100=0/0/0 J=0 S=0 主事件=0{'J': 0, 'S': 0} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': nan, 'p50': nan, 'p90': nan} zJ非空(全/主)=0/0 时延J on_sale/follow/cens=0/0/0 存活J exec=0 med=Nonemin 15min未跟率=None
+确认: 配对 0（读面 0/embargo 0） 密度 {'p10': nan, 'p50': nan, 'p90': nan} 门50/30/100=0/0/0 J=0 S=0 主事件=0{'J': 0, 'S': 0} 主事件q在场=0{'J': 0, 'S': 0} 距开球h={'p10': nan, 'p50': nan, 'p90': nan} zJ非空(全/主)=0/0 时延J on_sale/follow/cens=0/0/0 存活J exec=0 med=Nonemin 15min未跟率=None
+门槛判定：{'search_paired_reading_face': 467, 'search_joint_main_events_extracted': 7, 'search_joint_main_events_with_q': 0, 'met_200': True, 'met_100_joint_extracted': False, 'met_100_joint_with_q': False, 'verdict': '规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）'}
+次读数前置门（搜索窗）：{'median_survive_min': 600.83, 'no_follow_15min_rate': 0.9783, 'met': True}
+== 敏感性臂事件计数（读面） ==
+{"main": {"搜索": {"J": 37042, "S": 481880, "zJ_nonnull": 37042, "zS_nonnull": 481880}, "验证": {"J": 10573, "S": 116565, "zJ_nonnull": 10573, "zS_nonnull": 116565}, "确认": {"J": 9926, "S": 151680, "zJ_nonnull": 9926, "zS_nonnull": 151680}}, "bk30": {"搜索": {"J": 37042, "S": 481880, "zJ_nonnull": 37042, "zS_nonnull": 481880}, "验证": {"J": 10573, "S": 116565, "zJ_nonnull": 10573, "zS_nonnull": 116565}, "确认": {"J": 9926, "S": 151680, "zJ_nonnull": 9926, "zS_nonnull": 151680}}, "bk100": {"搜索": {"J": 36991, "S": 480541, "zJ_nonnull": 36991, "zS_nonnull": 480541}, "验证": {"J": 10573, "S": 116565, "zJ_nonnull": 10573, "zS_nonnull": 116565}, "确认": {"J": 9916, "S": 151429, "zJ_nonnull": 9916, "zS_nonnull": 151429}}, "thr2": {"搜索": {"J": 59147, "S": 700074, "zJ_nonnull": 59147, "zS_nonnull": 700074}, "验证": {"J": 17899, "S": 176577, "zJ_nonnull": 17899, "zS_nonnull": 176577}, "确认": {"J": 17064, "S": 229035, "zJ_nonnull": 17064, "zS_nonnull": 229035}}, "thr5": {"搜索": {"J": 15728, "S": 262837, "zJ_nonnull": 15728, "zS_nonnull": 262837}, "验证": {"J": 4188, "S": 59279, "zJ_nonnull": 4188, "zS_nonnull": 59279}, "确认": {"J": 3647, "S": 78468, "zJ_nonnull": 3647, "zS_nonnull": 78468}}, "wk5x5": {"搜索": {"J": 71112, "S": 492943, "zJ_nonnull": 71112, "zS_nonnull": 492943}, "验证": {"J": 22199, "S": 119918, "zJ_nonnull": 22199, "zS_nonnull": 119918}, "确认": {"J": 20796, "S": 156175, "zJ_nonnull": 20796, "zS_nonnull": 156175}}, "wk5x20": {"搜索": {"J": 15953, "S": 492943, "zJ_nonnull": 15953, "zS_nonnull": 492943}, "验证": {"J": 4233, "S": 119918, "zJ_nonnull": 4233, "zS_nonnull": 119918}, "确认": {"J": 3726, "S": 156175, "zJ_nonnull": 3726, "zS_nonnull": 156175}}, "wk30x5": {"搜索": {"J": 76014, "S": 434211, "zJ_nonnull": 76003, "zS_nonnull": 434211}, "验证": {"J": 22818, "S": 103127, "zJ_nonnull": 22818, "zS_nonnull": 103127}, "确认": {"J": 21204, "S": 135484, "zJ_nonnull": 21183, "zS_nonnull": 135484}}, "wk30x20": {"搜索": {"J": 19763, "S": 434211, "zJ_nonnull": 19763, "zS_nonnull": 434211}, "验证": {"J": 5658, "S": 103127, "zJ_nonnull": 5658, "zS_nonnull": 103127}, "确认": {"J": 5539, "S": 135484, "zJ_nonnull": 5538, "zS_nonnull": 135484}}}
+== 审计总量（主臂） ==
+{"main.n_onfile": 1127422, "main.bookset_gate_pass": 5925, "main.moves_qualifying": 5515976, "main.gate_moments_raw": 204461, "main.voided_dual_gate": 77115, "main.single_moments_raw": 1092368}

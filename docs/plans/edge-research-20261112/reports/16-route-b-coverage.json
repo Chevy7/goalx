@@ -1,0 +1,1107 @@
+{
+  "built_at": "2026-11-13T12:03:21+08:00",
+  "mode": "full",
+  "prereg": "docs/plans/edge-research-20261112/prereg-route-b.md（2026-11-13 冻结）",
+  "pairing": {
+    "jc_rows_11lg": 26902,
+    "universe_rows": 39573,
+    "paired": 22890,
+    "pair_rate_vs_jc": 0.8509,
+    "rounds": {
+      "jc_rows": 26902,
+      "eu_rows": 39573,
+      "paired_name": 16980,
+      "paired_bootstrap": 5910,
+      "unpaired_jc": 4012,
+      "alias_learned": 293
+    },
+    "jc_had_first_event_windows_11lg": {
+      "确认": 4248,
+      "搜索": 16051,
+      "验证": 3350
+    },
+    "jc_had_first_event_windows_english": {
+      "确认": 1123,
+      "搜索": 5003,
+      "验证": 1037
+    },
+    "english_paired": 6599,
+    "jc_traj_missing": 0,
+    "jc_close_mismatch_vs_bronze": 11,
+    "jc_post_kickoff_rows": 49
+  },
+  "bookset_gate_pass_counts": {
+    "main": 5925,
+    "bk30": 5925,
+    "bk100": 5911,
+    "thr2": 5925,
+    "thr5": 5925,
+    "wk5x5": 5925,
+    "wk5x20": 5925,
+    "wk30x5": 5925,
+    "wk30x20": 5925
+  },
+  "slices": {
+    "英伦合并": {
+      "windows": {
+        "搜索": {
+          "paired_matches": 4519,
+          "paired_matches_reading_face": 4508,
+          "embargoed_dropped": 11,
+          "bookset_density_onfile": {
+            "p10": 0.0,
+            "p50": 180.0,
+            "p90": 255.0
+          },
+          "gate_pass_50": 3845,
+          "gate_pass_30": 3845,
+          "gate_pass_100": 3834,
+          "joint_events": 37042,
+          "single_events": 481880,
+          "matches_with_joint_events": 3815,
+          "joint_event_match_coverage": 0.8463,
+          "main_events": 3834,
+          "main_event_types": {
+            "J": 109,
+            "S": 3725
+          },
+          "main_events_with_q": 10,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 10
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 134.20166666666665,
+            "p50": 227.73333333333332,
+            "p90": 480.5250000000001
+          },
+          "z_J_nonnull_all_events": 37042,
+          "z_S_nonnull_all_events": 481880,
+          "z_J_nonnull_main_events": 109,
+          "jc_delay_joint": {
+            "n": 37042,
+            "on_sale_at_t": 12491,
+            "followed": 12138,
+            "censored": 353,
+            "followed_clean": 6659
+          },
+          "jc_delay_single": {
+            "n": 481880,
+            "on_sale_at_t": 120837,
+            "followed": 111698
+          },
+          "survival_joint": {
+            "executable": 12491,
+            "not_executable": 24551,
+            "not_executable_reasons": {
+              "未开售": 20601,
+              "已停售": 3890,
+              "无JC轨迹": 60
+            },
+            "survive_min_median": 317.4,
+            "survive_ge_5min": 12035,
+            "no_follow_15min_rate": 0.9748
+          }
+        },
+        "验证": {
+          "paired_matches": 998,
+          "paired_matches_reading_face": 966,
+          "embargoed_dropped": 32,
+          "bookset_density_onfile": {
+            "p10": 156.7,
+            "p50": 240.0,
+            "p90": 282.0
+          },
+          "gate_pass_50": 998,
+          "gate_pass_30": 998,
+          "gate_pass_100": 998,
+          "joint_events": 10573,
+          "single_events": 116565,
+          "matches_with_joint_events": 964,
+          "joint_event_match_coverage": 0.9979,
+          "main_events": 966,
+          "main_event_types": {
+            "J": 34,
+            "S": 932
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 164.16666666666666,
+            "p50": 290.775,
+            "p90": 497.2166666666667
+          },
+          "z_J_nonnull_all_events": 10573,
+          "z_S_nonnull_all_events": 116565,
+          "z_J_nonnull_main_events": 34,
+          "jc_delay_joint": {
+            "n": 10573,
+            "on_sale_at_t": 2945,
+            "followed": 2839,
+            "censored": 106,
+            "followed_clean": 1900
+          },
+          "jc_delay_single": {
+            "n": 116565,
+            "on_sale_at_t": 24459,
+            "followed": 23313
+          },
+          "survival_joint": {
+            "executable": 2945,
+            "not_executable": 7628,
+            "not_executable_reasons": {
+              "未开售": 6321,
+              "已停售": 1299,
+              "无JC轨迹": 8
+            },
+            "survive_min_median": 165.75,
+            "survive_ge_5min": 2785,
+            "no_follow_15min_rate": 0.9691
+          }
+        },
+        "确认": {
+          "paired_matches": 1082,
+          "paired_matches_reading_face": 1082,
+          "embargoed_dropped": 0,
+          "bookset_density_onfile": {
+            "p10": 126.0,
+            "p50": 160.0,
+            "p90": 172.0
+          },
+          "gate_pass_50": 1082,
+          "gate_pass_30": 1082,
+          "gate_pass_100": 1079,
+          "joint_events": 9926,
+          "single_events": 151680,
+          "matches_with_joint_events": 1081,
+          "joint_event_match_coverage": 0.9991,
+          "main_events": 1082,
+          "main_event_types": {
+            "J": 21,
+            "S": 1061
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 126.955,
+            "p50": 267.58333333333337,
+            "p90": 502.0833333333333
+          },
+          "z_J_nonnull_all_events": 9926,
+          "z_S_nonnull_all_events": 151680,
+          "z_J_nonnull_main_events": 21,
+          "jc_delay_joint": {
+            "n": 9926,
+            "on_sale_at_t": 2868,
+            "followed": 2805,
+            "censored": 63,
+            "followed_clean": 2013
+          },
+          "jc_delay_single": {
+            "n": 151680,
+            "on_sale_at_t": 29354,
+            "followed": 28044
+          },
+          "survival_joint": {
+            "executable": 2868,
+            "not_executable": 7058,
+            "not_executable_reasons": {
+              "未开售": 5606,
+              "已停售": 1412,
+              "无JC轨迹": 40
+            },
+            "survive_min_median": 178.22,
+            "survive_ge_5min": 2693,
+            "no_follow_15min_rate": 0.9639
+          }
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 4508,
+        "search_joint_main_events_extracted": 109,
+        "search_joint_main_events_with_q": 0,
+        "met_200": true,
+        "met_100_joint_extracted": true,
+        "met_100_joint_with_q": false,
+        "verdict": "规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）"
+      },
+      "secondary_gate_check_search": {
+        "median_survive_min": 317.4,
+        "no_follow_15min_rate": 0.9748,
+        "met": true
+      }
+    },
+    "E1英冠": {
+      "windows": {
+        "搜索": {
+          "paired_matches": 2457,
+          "paired_matches_reading_face": 2446,
+          "embargoed_dropped": 11,
+          "bookset_density_onfile": {
+            "p10": 0.0,
+            "p50": 176.0,
+            "p90": 249.0
+          },
+          "gate_pass_50": 2124,
+          "gate_pass_30": 2124,
+          "gate_pass_100": 2116,
+          "joint_events": 17764,
+          "single_events": 216150,
+          "matches_with_joint_events": 2101,
+          "joint_event_match_coverage": 0.859,
+          "main_events": 2113,
+          "main_event_types": {
+            "J": 69,
+            "S": 2044
+          },
+          "main_events_with_q": 10,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 10
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 126.43,
+            "p50": 174.6,
+            "p90": 348.55
+          },
+          "z_J_nonnull_all_events": 17764,
+          "z_S_nonnull_all_events": 216150,
+          "z_J_nonnull_main_events": 69,
+          "jc_delay_joint": {
+            "n": 17764,
+            "on_sale_at_t": 5555,
+            "followed": 5342,
+            "censored": 213,
+            "followed_clean": 3145
+          },
+          "jc_delay_single": {
+            "n": 216150,
+            "on_sale_at_t": 51150,
+            "followed": 45896
+          },
+          "survival_joint": {
+            "executable": 5555,
+            "not_executable": 12209,
+            "not_executable_reasons": {
+              "未开售": 10108,
+              "已停售": 2082,
+              "无JC轨迹": 19
+            },
+            "survive_min_median": 292.02,
+            "survive_ge_5min": 5347,
+            "no_follow_15min_rate": 0.9759
+          }
+        },
+        "验证": {
+          "paired_matches": 433,
+          "paired_matches_reading_face": 417,
+          "embargoed_dropped": 16,
+          "bookset_density_onfile": {
+            "p10": 161.20000000000002,
+            "p50": 250.0,
+            "p90": 279.8
+          },
+          "gate_pass_50": 433,
+          "gate_pass_30": 433,
+          "gate_pass_100": 433,
+          "joint_events": 3805,
+          "single_events": 35526,
+          "matches_with_joint_events": 415,
+          "joint_event_match_coverage": 0.9952,
+          "main_events": 417,
+          "main_event_types": {
+            "J": 27,
+            "S": 390
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 148.20999999999998,
+            "p50": 188.21666666666667,
+            "p90": 362.62
+          },
+          "z_J_nonnull_all_events": 3805,
+          "z_S_nonnull_all_events": 35526,
+          "z_J_nonnull_main_events": 27,
+          "jc_delay_joint": {
+            "n": 3805,
+            "on_sale_at_t": 686,
+            "followed": 639,
+            "censored": 47,
+            "followed_clean": 658
+          },
+          "jc_delay_single": {
+            "n": 35526,
+            "on_sale_at_t": 4973,
+            "followed": 4553
+          },
+          "survival_joint": {
+            "executable": 686,
+            "not_executable": 3119,
+            "not_executable_reasons": {
+              "未开售": 2585,
+              "已停售": 526,
+              "无JC轨迹": 8
+            },
+            "survive_min_median": 103.78,
+            "survive_ge_5min": 633,
+            "no_follow_15min_rate": 0.9721
+          }
+        },
+        "确认": {
+          "paired_matches": 422,
+          "paired_matches_reading_face": 422,
+          "embargoed_dropped": 0,
+          "bookset_density_onfile": {
+            "p10": 123.0,
+            "p50": 154.0,
+            "p90": 171.0
+          },
+          "gate_pass_50": 422,
+          "gate_pass_30": 422,
+          "gate_pass_100": 420,
+          "joint_events": 3097,
+          "single_events": 41668,
+          "matches_with_joint_events": 422,
+          "joint_event_match_coverage": 1.0,
+          "main_events": 422,
+          "main_event_types": {
+            "J": 9,
+            "S": 413
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 100.31666666666666,
+            "p50": 163.25,
+            "p90": 303.9
+          },
+          "z_J_nonnull_all_events": 3097,
+          "z_S_nonnull_all_events": 41668,
+          "z_J_nonnull_main_events": 9,
+          "jc_delay_joint": {
+            "n": 3097,
+            "on_sale_at_t": 800,
+            "followed": 771,
+            "censored": 29,
+            "followed_clean": 675
+          },
+          "jc_delay_single": {
+            "n": 41668,
+            "on_sale_at_t": 7262,
+            "followed": 6668
+          },
+          "survival_joint": {
+            "executable": 800,
+            "not_executable": 2297,
+            "not_executable_reasons": {
+              "未开售": 1754,
+              "已停售": 531,
+              "无JC轨迹": 12
+            },
+            "survive_min_median": 119.28,
+            "survive_ge_5min": 743,
+            "no_follow_15min_rate": 0.9609
+          }
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 2446,
+        "search_joint_main_events_extracted": 69,
+        "search_joint_main_events_with_q": 0,
+        "met_200": true,
+        "met_100_joint_extracted": false,
+        "met_100_joint_with_q": false,
+        "verdict": "规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）"
+      },
+      "secondary_gate_check_search": {
+        "median_survive_min": 292.02,
+        "no_follow_15min_rate": 0.9759,
+        "met": true
+      }
+    },
+    "E0英超": {
+      "windows": {
+        "搜索": {
+          "paired_matches": 1595,
+          "paired_matches_reading_face": 1595,
+          "embargoed_dropped": 0,
+          "bookset_density_onfile": {
+            "p10": 0.0,
+            "p50": 185.0,
+            "p90": 263.0
+          },
+          "gate_pass_50": 1360,
+          "gate_pass_30": 1360,
+          "gate_pass_100": 1358,
+          "joint_events": 15724,
+          "single_events": 231773,
+          "matches_with_joint_events": 1357,
+          "joint_event_match_coverage": 0.8508,
+          "main_events": 1360,
+          "main_event_types": {
+            "J": 33,
+            "S": 1327
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 203.89,
+            "p50": 333.43333333333334,
+            "p90": 552.9633333333334
+          },
+          "z_J_nonnull_all_events": 15724,
+          "z_S_nonnull_all_events": 231773,
+          "z_J_nonnull_main_events": 33,
+          "jc_delay_joint": {
+            "n": 15724,
+            "on_sale_at_t": 5387,
+            "followed": 5291,
+            "censored": 96,
+            "followed_clean": 2935
+          },
+          "jc_delay_single": {
+            "n": 231773,
+            "on_sale_at_t": 57404,
+            "followed": 54422
+          },
+          "survival_joint": {
+            "executable": 5387,
+            "not_executable": 10337,
+            "not_executable_reasons": {
+              "未开售": 8813,
+              "已停售": 1489,
+              "无JC轨迹": 35
+            },
+            "survive_min_median": 287.48,
+            "survive_ge_5min": 5177,
+            "no_follow_15min_rate": 0.9728
+          }
+        },
+        "验证": {
+          "paired_matches": 565,
+          "paired_matches_reading_face": 549,
+          "embargoed_dropped": 16,
+          "bookset_density_onfile": {
+            "p10": 154.0,
+            "p50": 178.0,
+            "p90": 283.6
+          },
+          "gate_pass_50": 565,
+          "gate_pass_30": 565,
+          "gate_pass_100": 565,
+          "joint_events": 6768,
+          "single_events": 81039,
+          "matches_with_joint_events": 549,
+          "joint_event_match_coverage": 1.0,
+          "main_events": 549,
+          "main_event_types": {
+            "J": 7,
+            "S": 542
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 191.54333333333332,
+            "p50": 319.85,
+            "p90": 510.4766666666667
+          },
+          "z_J_nonnull_all_events": 6768,
+          "z_S_nonnull_all_events": 81039,
+          "z_J_nonnull_main_events": 7,
+          "jc_delay_joint": {
+            "n": 6768,
+            "on_sale_at_t": 2259,
+            "followed": 2200,
+            "censored": 59,
+            "followed_clean": 1242
+          },
+          "jc_delay_single": {
+            "n": 81039,
+            "on_sale_at_t": 19486,
+            "followed": 18760
+          },
+          "survival_joint": {
+            "executable": 2259,
+            "not_executable": 4509,
+            "not_executable_reasons": {
+              "未开售": 3736,
+              "已停售": 773
+            },
+            "survive_min_median": 206.43,
+            "survive_ge_5min": 2152,
+            "no_follow_15min_rate": 0.9673
+          }
+        },
+        "确认": {
+          "paired_matches": 660,
+          "paired_matches_reading_face": 660,
+          "embargoed_dropped": 0,
+          "bookset_density_onfile": {
+            "p10": 128.9,
+            "p50": 162.0,
+            "p90": 173.0
+          },
+          "gate_pass_50": 660,
+          "gate_pass_30": 660,
+          "gate_pass_100": 659,
+          "joint_events": 6829,
+          "single_events": 110012,
+          "matches_with_joint_events": 659,
+          "joint_event_match_coverage": 0.9985,
+          "main_events": 660,
+          "main_event_types": {
+            "J": 12,
+            "S": 648
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 193.915,
+            "p50": 332.75,
+            "p90": 523.3333333333333
+          },
+          "z_J_nonnull_all_events": 6829,
+          "z_S_nonnull_all_events": 110012,
+          "z_J_nonnull_main_events": 12,
+          "jc_delay_joint": {
+            "n": 6829,
+            "on_sale_at_t": 2068,
+            "followed": 2034,
+            "censored": 34,
+            "followed_clean": 1338
+          },
+          "jc_delay_single": {
+            "n": 110012,
+            "on_sale_at_t": 22092,
+            "followed": 21376
+          },
+          "survival_joint": {
+            "executable": 2068,
+            "not_executable": 4761,
+            "not_executable_reasons": {
+              "未开售": 3852,
+              "已停售": 881,
+              "无JC轨迹": 28
+            },
+            "survive_min_median": 228.27,
+            "survive_ge_5min": 1950,
+            "no_follow_15min_rate": 0.9653
+          }
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 1595,
+        "search_joint_main_events_extracted": 33,
+        "search_joint_main_events_with_q": 0,
+        "met_200": true,
+        "met_100_joint_extracted": false,
+        "met_100_joint_with_q": false,
+        "verdict": "规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）"
+      },
+      "secondary_gate_check_search": {
+        "median_survive_min": 287.48,
+        "no_follow_15min_rate": 0.9728,
+        "met": true
+      }
+    },
+    "SC0苏超": {
+      "windows": {
+        "搜索": {
+          "paired_matches": 467,
+          "paired_matches_reading_face": 467,
+          "embargoed_dropped": 0,
+          "bookset_density_onfile": {
+            "p10": 0.0,
+            "p50": 182.0,
+            "p90": 253.40000000000003
+          },
+          "gate_pass_50": 361,
+          "gate_pass_30": 361,
+          "gate_pass_100": 360,
+          "joint_events": 3554,
+          "single_events": 33957,
+          "matches_with_joint_events": 357,
+          "joint_event_match_coverage": 0.7645,
+          "main_events": 361,
+          "main_event_types": {
+            "J": 7,
+            "S": 354
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": 83.3,
+            "p50": 146.35,
+            "p90": 289.3666666666667
+          },
+          "z_J_nonnull_all_events": 3554,
+          "z_S_nonnull_all_events": 33957,
+          "z_J_nonnull_main_events": 7,
+          "jc_delay_joint": {
+            "n": 3554,
+            "on_sale_at_t": 1549,
+            "followed": 1505,
+            "censored": 44,
+            "followed_clean": 579
+          },
+          "jc_delay_single": {
+            "n": 33957,
+            "on_sale_at_t": 12283,
+            "followed": 11380
+          },
+          "survival_joint": {
+            "executable": 1549,
+            "not_executable": 2005,
+            "not_executable_reasons": {
+              "未开售": 1680,
+              "已停售": 319,
+              "无JC轨迹": 6
+            },
+            "survive_min_median": 600.83,
+            "survive_ge_5min": 1511,
+            "no_follow_15min_rate": 0.9783
+          }
+        },
+        "验证": {
+          "paired_matches": 0,
+          "paired_matches_reading_face": 0,
+          "embargoed_dropped": 0,
+          "bookset_density_onfile": {
+            "p10": NaN,
+            "p50": NaN,
+            "p90": NaN
+          },
+          "gate_pass_50": 0,
+          "gate_pass_30": 0,
+          "gate_pass_100": 0,
+          "joint_events": 0,
+          "single_events": 0,
+          "matches_with_joint_events": 0,
+          "joint_event_match_coverage": null,
+          "main_events": 0,
+          "main_event_types": {
+            "J": 0,
+            "S": 0
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": NaN,
+            "p50": NaN,
+            "p90": NaN
+          },
+          "z_J_nonnull_all_events": 0,
+          "z_S_nonnull_all_events": 0,
+          "z_J_nonnull_main_events": 0,
+          "jc_delay_joint": {
+            "n": 0,
+            "on_sale_at_t": 0,
+            "followed": 0,
+            "censored": 0,
+            "followed_clean": 0
+          },
+          "jc_delay_single": {
+            "n": 0,
+            "on_sale_at_t": 0,
+            "followed": 0
+          },
+          "survival_joint": {
+            "executable": 0,
+            "not_executable": 0,
+            "not_executable_reasons": {},
+            "survive_min_median": null,
+            "survive_ge_5min": 0,
+            "no_follow_15min_rate": null
+          }
+        },
+        "确认": {
+          "paired_matches": 0,
+          "paired_matches_reading_face": 0,
+          "embargoed_dropped": 0,
+          "bookset_density_onfile": {
+            "p10": NaN,
+            "p50": NaN,
+            "p90": NaN
+          },
+          "gate_pass_50": 0,
+          "gate_pass_30": 0,
+          "gate_pass_100": 0,
+          "joint_events": 0,
+          "single_events": 0,
+          "matches_with_joint_events": 0,
+          "joint_event_match_coverage": null,
+          "main_events": 0,
+          "main_event_types": {
+            "J": 0,
+            "S": 0
+          },
+          "main_events_with_q": 0,
+          "main_events_with_q_by_type": {
+            "J": 0,
+            "S": 0
+          },
+          "main_event_hours_before_kickoff": {
+            "p10": NaN,
+            "p50": NaN,
+            "p90": NaN
+          },
+          "z_J_nonnull_all_events": 0,
+          "z_S_nonnull_all_events": 0,
+          "z_J_nonnull_main_events": 0,
+          "jc_delay_joint": {
+            "n": 0,
+            "on_sale_at_t": 0,
+            "followed": 0,
+            "censored": 0,
+            "followed_clean": 0
+          },
+          "jc_delay_single": {
+            "n": 0,
+            "on_sale_at_t": 0,
+            "followed": 0
+          },
+          "survival_joint": {
+            "executable": 0,
+            "not_executable": 0,
+            "not_executable_reasons": {},
+            "survive_min_median": null,
+            "survive_ge_5min": 0,
+            "no_follow_15min_rate": null
+          }
+        }
+      },
+      "entry_threshold": {
+        "search_paired_reading_face": 467,
+        "search_joint_main_events_extracted": 7,
+        "search_joint_main_events_with_q": 0,
+        "met_200": true,
+        "met_100_joint_extracted": false,
+        "met_100_joint_with_q": false,
+        "verdict": "规格注册不判读（§6.6：门槛未达——主读数面以 with_q 有效面判，缺口如实入账）"
+      },
+      "secondary_gate_check_search": {
+        "median_survive_min": 600.83,
+        "no_follow_15min_rate": 0.9783,
+        "met": true
+      }
+    }
+  },
+  "audit_totals": {
+    "main.n_onfile": 1127422,
+    "main.bookset_gate_pass": 5925,
+    "main.moves_qualifying": 5515976,
+    "main.gate_moments_raw": 204461,
+    "main.voided_dual_gate": 77115,
+    "main.single_moments_raw": 1092368,
+    "bk30.n_onfile": 1127422,
+    "bk30.bookset_gate_pass": 5925,
+    "bk30.moves_qualifying": 5515976,
+    "bk30.gate_moments_raw": 204461,
+    "bk30.voided_dual_gate": 77115,
+    "bk30.single_moments_raw": 1092368,
+    "bk100.n_onfile": 1127422,
+    "bk100.bookset_gate_pass": 5911,
+    "bk100.moves_qualifying": 5509735,
+    "bk100.gate_moments_raw": 204263,
+    "bk100.voided_dual_gate": 77109,
+    "bk100.single_moments_raw": 1090212,
+    "thr2.n_onfile": 1127422,
+    "thr2.bookset_gate_pass": 5925,
+    "thr2.moves_qualifying": 10056119,
+    "thr2.gate_moments_raw": 440839,
+    "thr2.voided_dual_gate": 219589,
+    "thr2.single_moments_raw": 1717757,
+    "thr5.n_onfile": 1127422,
+    "thr5.bookset_gate_pass": 5925,
+    "thr5.moves_qualifying": 2169518,
+    "thr5.gate_moments_raw": 61123,
+    "thr5.voided_dual_gate": 15357,
+    "thr5.single_moments_raw": 539862,
+    "wk5x5.n_onfile": 1127422,
+    "wk5x5.bookset_gate_pass": 5925,
+    "wk5x5.moves_qualifying": 5515976,
+    "wk5x5.gate_moments_raw": 347843,
+    "wk5x5.voided_dual_gate": 135631,
+    "wk5x5.single_moments_raw": 1241748,
+    "wk5x20.n_onfile": 1127422,
+    "wk5x20.bookset_gate_pass": 5925,
+    "wk5x20.moves_qualifying": 5515976,
+    "wk5x20.gate_moments_raw": 52416,
+    "wk5x20.voided_dual_gate": 13360,
+    "wk5x20.single_moments_raw": 1241748,
+    "wk30x5.n_onfile": 1127422,
+    "wk30x5.bookset_gate_pass": 5925,
+    "wk30x5.moves_qualifying": 5515976,
+    "wk30x5.gate_moments_raw": 717091,
+    "wk30x5.voided_dual_gate": 432046,
+    "wk30x5.single_moments_raw": 818861,
+    "wk30x20.n_onfile": 1127422,
+    "wk30x20.bookset_gate_pass": 5925,
+    "wk30x20.moves_qualifying": 5515976,
+    "wk30x20.gate_moments_raw": 171879,
+    "wk30x20.voided_dual_gate": 70829,
+    "wk30x20.single_moments_raw": 818861
+  },
+  "rb_table_n": 11132,
+  "on_sale_forward_surface": {
+    "note": "on_sale 真值面=前向一致性校验，不作历史判据（§3.6/§8.8）",
+    "sale_statuses_rows": 56437,
+    "sale_statuses_had_rows": [
+      12925,
+      "2026-09-13T12:56:34+00:00",
+      "2026-11-13T02:00:02+00:00"
+    ]
+  },
+  "srct_coverage_by_season_english": {
+    "2016-17": {
+      "paired": 981,
+      "with_odds": 307
+    },
+    "2017-18": {
+      "paired": 1002,
+      "with_odds": 1002
+    },
+    "2018-19": {
+      "paired": 883,
+      "with_odds": 883
+    },
+    "2019-20": {
+      "paired": 601,
+      "with_odds": 601
+    },
+    "2020-21": {
+      "paired": 642,
+      "with_odds": 642
+    },
+    "2021-22": {
+      "paired": 410,
+      "with_odds": 410
+    },
+    "2022-23": {
+      "paired": 584,
+      "with_odds": 584
+    },
+    "2023-24": {
+      "paired": 414,
+      "with_odds": 414
+    },
+    "2024-25": {
+      "paired": 514,
+      "with_odds": 514
+    },
+    "2025-26": {
+      "paired": 568,
+      "with_odds": 568
+    }
+  },
+  "arm_event_counts": {
+    "main": {
+      "搜索": {
+        "J": 37042,
+        "S": 481880,
+        "zJ_nonnull": 37042,
+        "zS_nonnull": 481880
+      },
+      "验证": {
+        "J": 10573,
+        "S": 116565,
+        "zJ_nonnull": 10573,
+        "zS_nonnull": 116565
+      },
+      "确认": {
+        "J": 9926,
+        "S": 151680,
+        "zJ_nonnull": 9926,
+        "zS_nonnull": 151680
+      }
+    },
+    "bk30": {
+      "搜索": {
+        "J": 37042,
+        "S": 481880,
+        "zJ_nonnull": 37042,
+        "zS_nonnull": 481880
+      },
+      "验证": {
+        "J": 10573,
+        "S": 116565,
+        "zJ_nonnull": 10573,
+        "zS_nonnull": 116565
+      },
+      "确认": {
+        "J": 9926,
+        "S": 151680,
+        "zJ_nonnull": 9926,
+        "zS_nonnull": 151680
+      }
+    },
+    "bk100": {
+      "搜索": {
+        "J": 36991,
+        "S": 480541,
+        "zJ_nonnull": 36991,
+        "zS_nonnull": 480541
+      },
+      "验证": {
+        "J": 10573,
+        "S": 116565,
+        "zJ_nonnull": 10573,
+        "zS_nonnull": 116565
+      },
+      "确认": {
+        "J": 9916,
+        "S": 151429,
+        "zJ_nonnull": 9916,
+        "zS_nonnull": 151429
+      }
+    },
+    "thr2": {
+      "搜索": {
+        "J": 59147,
+        "S": 700074,
+        "zJ_nonnull": 59147,
+        "zS_nonnull": 700074
+      },
+      "验证": {
+        "J": 17899,
+        "S": 176577,
+        "zJ_nonnull": 17899,
+        "zS_nonnull": 176577
+      },
+      "确认": {
+        "J": 17064,
+        "S": 229035,
+        "zJ_nonnull": 17064,
+        "zS_nonnull": 229035
+      }
+    },
+    "thr5": {
+      "搜索": {
+        "J": 15728,
+        "S": 262837,
+        "zJ_nonnull": 15728,
+        "zS_nonnull": 262837
+      },
+      "验证": {
+        "J": 4188,
+        "S": 59279,
+        "zJ_nonnull": 4188,
+        "zS_nonnull": 59279
+      },
+      "确认": {
+        "J": 3647,
+        "S": 78468,
+        "zJ_nonnull": 3647,
+        "zS_nonnull": 78468
+      }
+    },
+    "wk5x5": {
+      "搜索": {
+        "J": 71112,
+        "S": 492943,
+        "zJ_nonnull": 71112,
+        "zS_nonnull": 492943
+      },
+      "验证": {
+        "J": 22199,
+        "S": 119918,
+        "zJ_nonnull": 22199,
+        "zS_nonnull": 119918
+      },
+      "确认": {
+        "J": 20796,
+        "S": 156175,
+        "zJ_nonnull": 20796,
+        "zS_nonnull": 156175
+      }
+    },
+    "wk5x20": {
+      "搜索": {
+        "J": 15953,
+        "S": 492943,
+        "zJ_nonnull": 15953,
+        "zS_nonnull": 492943
+      },
+      "验证": {
+        "J": 4233,
+        "S": 119918,
+        "zJ_nonnull": 4233,
+        "zS_nonnull": 119918
+      },
+      "确认": {
+        "J": 3726,
+        "S": 156175,
+        "zJ_nonnull": 3726,
+        "zS_nonnull": 156175
+      }
+    },
+    "wk30x5": {
+      "搜索": {
+        "J": 76014,
+        "S": 434211,
+        "zJ_nonnull": 76003,
+        "zS_nonnull": 434211
+      },
+      "验证": {
+        "J": 22818,
+        "S": 103127,
+        "zJ_nonnull": 22818,
+        "zS_nonnull": 103127
+      },
+      "确认": {
+        "J": 21204,
+        "S": 135484,
+        "zJ_nonnull": 21183,
+        "zS_nonnull": 135484
+      }
+    },
+    "wk30x20": {
+      "搜索": {
+        "J": 19763,
+        "S": 434211,
+        "zJ_nonnull": 19763,
+        "zS_nonnull": 434211
+      },
+      "验证": {
+        "J": 5658,
+        "S": 103127,
+        "zJ_nonnull": 5658,
+        "zS_nonnull": 103127
+      },
+      "确认": {
+        "J": 5539,
+        "S": 135484,
+        "zJ_nonnull": 5538,
+        "zS_nonnull": 135484
+      }
+    }
+  }
+}
