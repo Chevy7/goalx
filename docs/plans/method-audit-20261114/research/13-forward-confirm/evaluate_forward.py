@@ -10,13 +10,14 @@
 
 1. 前向评估（读冻结排除集 + 前向 run 库的新周 weekly_log）::
 
-   uv run python docs/plans/method-audit-20261114/research/13-forward-confirm/evaluate_forward.py FORWARD_DB [--as-of YYYY-MM-DD]
+   uv run python docs/plans/method-audit-20261114/research/13-forward-confirm/evaluate_forward.py FORWARD_DB [--as-of YYYY-MM-DD] [--force-off-schedule]
 
    未到期（前向面空 / n 不一致格 <28 且未越日历截止）⇒ 只出**方向盲向**
    描述性面（累计新周数、n_discordant 触发进度、两臂存活合计——修订 2：
    分臂边际可经恒等式 b=(n+alive_gbm−alive_dc)/2 逆推 b/c，故不披露），
    **不计算不打印** b/c 构成与 p 值，退出码 3；到期 ⇒ 终读（McNemar 精确
-   p + 构成 + 预冻结判决词），退出码 0。
+   p + 构成 + 预冻结判决词），退出码 0。月读日栅栏：n≥28 但 as-of 非月读日
+   ⇒ 拒发终读（退出码 3，提示 --force-off-schedule；用则输出记 DEVIATION）。
 
 2. 排除集冻结程序（prereg §2 逐字；幂等=同源重跑逐字节一致）::
 
@@ -32,8 +33,9 @@
    用 ma12 共同面最后 10 个 ISO 周作伪前向格走完整终读路径——伪格全部
    取自冻结排除集内的历史周（**不产生任何前向读数**），全程只打印不落账。
 
-退出码：0=终读完成 / 1=用法错误 / 2=fail-loud（排除集 sha 不符、label 无
-done run、weekly_log 缺席、冻结常量被篡改）/ 3=未到期（描述性面，禁判读）。
+退出码：0=终读完成 / 1=用法错误（缺参、库不存在、--as-of 非法日期）/
+2=fail-loud（排除集 sha 不符、label 无 done run 或最新行非 done〔僵尸甄别〕、
+weekly_log 缺席、冻结常量被篡改）/ 3=未到期或月读日栅栏拒发（描述性面，禁判读）。
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ from argparse import ArgumentParser
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from fractions import Fraction
 from pathlib import Path
 
 from scipy.stats import norm
@@ -97,15 +100,27 @@ DEFAULT_ARCHIVE_DB = (
 _RETRO_LIST_CAP = 20  # 回溯键披露打印上限（防刷屏；总数恒打印）
 
 
-# --- 精确二项/McNemar 机具（整数算术，无近似） ----------------------------
+# --- 精确二项/McNemar 机具（Fraction 精确有理算术） ------------------------
 
 
 def binom_sf(k: int, n: int, p: float) -> float:
-    """P(X ≥ k)，X~Bin(n, p)——math.comb 精确组合数求和（n ≤ 数百，无溢出）。"""
+    """P(X ≥ k)，X~Bin(n, p)——Fraction 精确有理算术（F4 措辞如实现）。
+
+    组合数 math.comb 为精确整数；p 与 1−p 按其 float 值的精确二进有理展开
+    参与运算，逐项乘加零中间舍入，全和只在末尾 float() 一次舍入——结果=
+    精确和的正确舍入 float。运算域 n ≤ 数百（组合数 ~10^88 与 2^n 幂均在
+    整数/有理精确域，无溢出；n≤300 为设计域）。
+    """
 
     if not 0 <= k <= n:
         raise ValueError(f"二项尾参数越界：k={k}, n={n}")
-    return sum(math.comb(n, i) * p**i * (1.0 - p) ** (n - i) for i in range(k, n + 1))
+    p_frac = Fraction(p)
+    q_frac = 1 - p_frac
+    total = sum(
+        Fraction(math.comb(n, i)) * p_frac**i * q_frac ** (n - i)
+        for i in range(k, n + 1)
+    )
+    return float(total)
 
 
 def exact_mcnemar_p(b: int, c: int) -> float:
@@ -201,8 +216,11 @@ def make_exclusion_payload(db_path: Path) -> dict[str, object]:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         label_dc, label_gbm = EXCLUSION_LABELS
-        run_ids = {label: find_run_by_label(conn, label) for label in EXCLUSION_LABELS}
-        faces = {label: weekly_log_face(conn, label) for label in EXCLUSION_LABELS}
+        faces: dict[str, dict[tuple[str, str], float]] = {}
+        run_ids: dict[str, int] = {}
+        for label in EXCLUSION_LABELS:
+            faces[label], arm = weekly_log_face(conn, label)
+            run_ids[label] = arm.run_id
     finally:
         conn.close()
     face_dc = faces[label_dc]
@@ -277,15 +295,26 @@ def parse_key(entry: str) -> tuple[str, str]:
     return comp, week
 
 
-# --- run 库读取（只读 URI；label 甄别僵尸行） ------------------------------
+# --- run 库读取（只读 URI；label 甄别僵尸行 + run 身份披露） -----------------
 
 
-def weekly_log_face(conn: sqlite3.Connection, label: str) -> dict[tuple[str, str], float]:
-    """指定 label 的 latest done run 的逐周 α 面（weekly_log 缺席 fail-loud）。"""
+@dataclass(frozen=True)
+class ArmRun:
+    """所读 run 的身份披露（票 13 F3：读数必须可追溯到具体 run 行）。"""
+
+    label: str
+    run_id: int
+    created_at: str
+
+
+def weekly_log_face(
+    conn: sqlite3.Connection, label: str
+) -> tuple[dict[tuple[str, str], float], ArmRun]:
+    """指定 label 的 latest done run 的逐周 α 面 + run 身份（weekly_log 缺席 fail-loud）。"""
 
     run_id = find_run_by_label(conn, label)
-    (summary,) = conn.execute(
-        "SELECT summary FROM backtest_runs WHERE id = ?", (run_id,)
+    (summary, created_at) = conn.execute(
+        "SELECT summary, created_at FROM backtest_runs WHERE id = ?", (run_id,)
     ).fetchone()
     block = json.loads(summary).get("fusion_alpha", {})
     weekly = block.get("weekly_log") if isinstance(block, dict) else None
@@ -293,13 +322,18 @@ def weekly_log_face(conn: sqlite3.Connection, label: str) -> dict[tuple[str, str
         raise ValueError(
             f"label={label!r} run={run_id} 无 fusion_alpha.weekly_log（fail-loud）"
         )
-    return {
+    face = {
         (str(row["competition"]), str(row["week"])): float(row["alpha"]) for row in weekly
     }
+    return face, ArmRun(label=label, run_id=run_id, created_at=str(created_at))
 
 
 def find_run_by_label(conn: sqlite3.Connection, label: str) -> int:
-    """按标签取最新 done run（僵尸 running 行勿用，票 12 甄别法）。"""
+    """按标签取最新 done run（僵尸甄别 fail-loud，票 12 甄别法 + 票 13 F3 收紧）。
+
+    最新行（max id）非 done（如 running 僵尸）⇒ fail-loud 拒读：静默落回旧
+    done run 会把部分写入的面当完备面读（排除集生成侧与本侧同一甄别法）。
+    """
 
     rows = conn.execute(
         "SELECT id, status FROM backtest_runs WHERE label = ? ORDER BY id", (label,)
@@ -307,7 +341,13 @@ def find_run_by_label(conn: sqlite3.Connection, label: str) -> int:
     done = [int(run_id) for run_id, status in rows if str(status) == "done"]
     if not done:
         raise ValueError(f"标签 {label!r} 无 done run（fail-loud；僵尸行勿用）")
-    return done[-1]
+    latest_id, latest_status = rows[-1]
+    if str(latest_status) != "done":
+        raise ValueError(
+            f"标签 {label!r} 最新 run {int(latest_id)} status={latest_status} 非 done"
+            "（fail-loud 僵尸甄别：静默读旧 done run 禁止——先等在跑 run 落定或清理）"
+        )
+    return int(latest_id)
 
 
 # --- 前向面构造与检查点 ----------------------------------------------------
@@ -399,15 +439,36 @@ def discordant_count(face: ForwardFace) -> int:
     )
 
 
-def due_status(n_discordant: int, as_of: date) -> tuple[bool, str]:
-    """检查点（prereg §5）：n 不一致格 ≥28 或满 26 个日历周（>2027-05-16），先到为准。"""
+def due_status(
+    n_discordant: int, as_of: date, *, force_off_schedule: bool = False
+) -> tuple[bool, str]:
+    """检查点（prereg §6）：触发 A 只在月读日发；触发 B=越 26 周日历截止。
+
+    月读日栅栏（F2）：n 不一致格 ≥28（量已到）但 as_of 非月读日 ⇒ 拒发终读
+    ——「先到为准」的时点半边：首个 n≥28 的**月读日**即终读日（prereg §6
+    检查时点=月读日）。--force-off-schedule 可离程终读，触发词记 DEVIATION
+    （偏差如实标注，prereg §9）；越 cap（触发 B 兜底）不受栅栏限制。
+    """
 
     if n_discordant >= N_TARGET_DISCORDANT:
-        return True, f"触发 A：n 不一致格 {n_discordant} ≥ 功效目标 {N_TARGET_DISCORDANT}"
+        if as_of in MONTHLY_READS or as_of > CALENDAR_CAP:
+            return True, f"触发 A：n 不一致格 {n_discordant} ≥ 功效目标 {N_TARGET_DISCORDANT}"
+        if force_off_schedule:
+            return True, (
+                f"触发 A（DEVIATION：{as_of} 非月读日，--force-off-schedule "
+                f"离程终读——偏差如实标注）：n 不一致格 {n_discordant}"
+                f" ≥ 功效目标 {N_TARGET_DISCORDANT}"
+            )
+        return False, (
+            f"月读日栅栏拒发终读：n 不一致格 {n_discordant} ≥ {N_TARGET_DISCORDANT}"
+            f" 但 {as_of} 非月读日（月读日：{'、'.join(str(d) for d in MONTHLY_READS)}"
+            f"）——首个 n≥28 的月读日即终读日（prereg-13 §6）；确需离程终读加 "
+            "--force-off-schedule（输出记 DEVIATION）"
+        )
     if as_of > CALENDAR_CAP:
         return True, f"触发 B：越 26 个日历周截止（{CALENDAR_CAP}，as-of {as_of}）"
     return False, (
-        f"n 不一致格 {n_discordant} < {N_TARGET_DISCORDANT} 且 {as_of} ≤ 截止 "
+        f"未到期：n 不一致格 {n_discordant} < {N_TARGET_DISCORDANT} 且 {as_of} ≤ 截止 "
         f"{CALENDAR_CAP}"
     )
 
@@ -449,7 +510,7 @@ def describe_accrual(face: ForwardFace, n_discordant: int, as_of: date, reason: 
         f"规划不一致率 {DISC_RATE_PLAN:.4f}/格）；两臂存活合计 {alive_pooled}"
         "（不分臂——方向盲向面，修订 2）"
     )
-    print(f"[status] 未到期——{reason}；描述性面，禁判读（prereg-13 §6 月读纪律+修订 2）")
+    print(f"[status] {reason}；描述性面，禁判读（prereg-13 §6 月读纪律+修订 2）")
 
 
 def run_terminal_read(face: ForwardFace, trigger: str) -> int:
@@ -509,7 +570,7 @@ def _print_league_descriptives(face: ForwardFace) -> None:
         )
 
 
-def run_forward(db_path: Path, as_of: date) -> int:
+def run_forward(db_path: Path, as_of: date, *, force_off_schedule: bool = False) -> int:
     """前向评估主流程：排除集校验 → 前向面 → 检查点 →（到期才）终读。"""
 
     check_frozen_constants()
@@ -520,10 +581,14 @@ def run_forward(db_path: Path, as_of: date) -> int:
     )
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        face_dc = weekly_log_face(conn, FORWARD_LABEL_DC)
-        face_gbm = weekly_log_face(conn, FORWARD_LABEL_GBM)
+        face_dc, arm_dc = weekly_log_face(conn, FORWARD_LABEL_DC)
+        face_gbm, arm_gbm = weekly_log_face(conn, FORWARD_LABEL_GBM)
     finally:
         conn.close()
+    print(
+        f"[arms] {arm_dc.label} ← run {arm_dc.run_id}（created {arm_dc.created_at}）；"
+        f"{arm_gbm.label} ← run {arm_gbm.run_id}（created {arm_gbm.created_at}）"
+    )
     face = build_forward_face(face_dc, face_gbm, exclusion)
     if not face.pairs:
         print_face_disclosure(face)  # 空面前向面也要披露回溯/单臂键（漂移守则）
@@ -535,7 +600,7 @@ def run_forward(db_path: Path, as_of: date) -> int:
         print(f"[status] 未到期——前向配对格 0{note}（诚实输出，不判读）")
         return 3
     n_disc = discordant_count(face)
-    due, reason = due_status(n_disc, as_of)
+    due, reason = due_status(n_disc, as_of, force_off_schedule=force_off_schedule)
     if not due:
         describe_accrual(face, n_disc, as_of, reason)
         return 3
@@ -570,10 +635,14 @@ def run_dry_run(src_db: Path) -> int:
     conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
     try:
         label_dc, label_gbm = EXCLUSION_LABELS
-        face_dc = weekly_log_face(conn, label_dc)
-        face_gbm = weekly_log_face(conn, label_gbm)
+        face_dc, arm_dc = weekly_log_face(conn, label_dc)
+        face_gbm, arm_gbm = weekly_log_face(conn, label_gbm)
     finally:
         conn.close()
+    print(
+        f"[arms] {arm_dc.label} ← run {arm_dc.run_id}（created {arm_dc.created_at}）；"
+        f"{arm_gbm.label} ← run {arm_gbm.run_id}（created {arm_gbm.created_at}）"
+    )
     common = face_dc.keys() & face_gbm.keys()
     tail_weeks = set(sorted({key[1] for key in common})[-TAIL_WEEKS_DRY_RUN:])
     pseudo_pairs = {
@@ -616,6 +685,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("forward_db", nargs="?", help="前向 run 库路径（前向评估模式）")
     parser.add_argument("--as-of", help="评估日（YYYY-MM-DD，缺省今天；检查点判读用）")
     parser.add_argument(
+        "--force-off-schedule",
+        action="store_true",
+        help="离程终读（非月读日 n≥28 时越过月读日栅栏；输出记 DEVIATION，偏差如实报告）",
+    )
+    parser.add_argument(
         "--make-exclusion-set",
         nargs=2,
         metavar=("SRC_DB", "OUT"),
@@ -651,8 +725,19 @@ def main(argv: list[str] | None = None) -> int:
     if not db_path.exists():
         print(f"[ERROR] 前向 run 库不存在：{db_path}", file=sys.stderr)
         return 1
-    as_of = date.fromisoformat(args.as_of) if args.as_of else date.today()
-    return _run_checked("前向评估", lambda: run_forward(db_path, as_of))
+    # F5：--as-of 解析进受检区（用法错误 [ERROR] 干净退出 1，不裸 traceback）
+    try:
+        as_of = date.fromisoformat(args.as_of) if args.as_of else date.today()
+    except ValueError as exc:
+        print(
+            f"[ERROR] --as-of 非法日期（YYYY-MM-DD）：{args.as_of!r}（{exc}）",
+            file=sys.stderr,
+        )
+        return 1
+    return _run_checked(
+        "前向评估",
+        lambda: run_forward(db_path, as_of, force_off_schedule=args.force_off_schedule),
+    )
 
 
 if __name__ == "__main__":

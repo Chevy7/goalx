@@ -5,16 +5,20 @@
 dry-run 不写账（历史尾周伪前向面，零前向读数）；另钉功效目标 28
 的精确枚举复算、前向面资格判据（排除集/回溯/单臂/窗外）、检查点
 两触发与未到期路径「只计数不分组」的机械 peeking 禁令。
-correctness 批修复订 2：月读面方向盲向三量——(b,c) 不可解测试钉住
-（两组不同 (b,c) 产出相同输出三元组）。
+correctness 批修（F1–F5）：月读面方向盲向三量（修订 2：(b,c) 不可解
+测试钉住）、月读日栅栏（--force-off-schedule 记 DEVIATION）、run 身份
+披露与最新行僵尸甄别、binom_sf Fraction 精确（n≤300 域）、--as-of
+非法输入干净退出。
 """
 
 import hashlib
 import importlib.util
 import json
+import math
 import sqlite3
 import sys
 from datetime import date
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -134,6 +138,28 @@ def test_fmt_p_never_prints_zero_zero_zero_zero(tool) -> None:
 def test_mcnemar_rejects_zero_discordance(tool) -> None:
     with pytest.raises(ValueError, match="不一致格数为零"):
         tool.exact_mcnemar_p(0, 0)
+
+
+def test_binom_sf_exact_rational_to_n300(tool) -> None:
+    # F4：Fraction 精确有理求和（零中间舍入，末了一次 float 舍入）——
+    # p=0.5 下与整数尾和/2^n 的正确舍入商逐位一致（n=300 设计域）
+    assert tool.binom_sf(300, 300, 0.5) == 2.0**-300
+    assert tool.binom_sf(299, 300, 0.5) == 301 * 2.0**-300
+    tail = sum(math.comb(300, i) for i in range(150, 301))
+    assert tool.binom_sf(150, 300, 0.5) == tail / 2**300
+    # 中间零舍入契约：任意 p（非 1/2 同理）= 逐项 Fraction 镜像的正确舍入
+    # （q=1−Fraction(p) 而非 Fraction(1−p)——保证 p+q 恰为 1，全尾恒 1.0）
+    mirror = float(
+        sum(
+            Fraction(math.comb(40, i))
+            * Fraction(0.7) ** i
+            * (1 - Fraction(0.7)) ** (40 - i)
+            for i in range(25, 41)
+        )
+    )
+    assert tool.binom_sf(25, 40, 0.7) == mirror
+    assert tool.binom_sf(0, 40, 0.7) == 1.0  # 全尾=1
+    assert tool.binom_sf(20, 80, 0.7) > tool.binom_sf(40, 80, 0.7) > 0.0  # 单调
 
 
 # --- 功效目标 28：精确枚举复算（教训 #34 数字入档） --------------------------
@@ -290,6 +316,20 @@ def test_due_status_triggers(tool) -> None:
     assert "触发 B" in reason_b
 
 
+def test_due_status_monthly_fence(tool) -> None:
+    # F2：n≥28 但 as-of 非月读日 ⇒ 栅栏拒发；--force-off-schedule 记 DEVIATION；
+    # 越 cap（触发 B 兜底）不受栅栏限制
+    fenced, reason = tool.due_status(28, date(2027, 2, 10))
+    assert not fenced
+    assert "月读日栅栏拒发终读" in reason
+    assert "2027-02-15" in reason  # 月读日清单可见（次一月读日）
+    forced, dev_reason = tool.due_status(28, date(2027, 2, 10), force_off_schedule=True)
+    assert forced
+    assert "DEVIATION" in dev_reason
+    due_cap, _ = tool.due_status(28, date(2027, 5, 18))
+    assert due_cap
+
+
 # --- 空态/不足 n：「未到期」诚实输出，不判读 ---------------------------------
 
 
@@ -410,6 +450,56 @@ def test_weekly_log_missing_fails_loud(tool, tmp_path, capsys) -> None:
     assert "weekly_log" in out
 
 
+def _hist_db(tool, tmp_path: Path, name: str = "fwd.db") -> Path:
+    """两臂只重走历史（空前向面）的合成库：run 1=DC done、run 2=GBM done。"""
+
+    hist = _league_keys(tool, "T1")[-2:]
+    return _make_db(
+        tmp_path / name,
+        {
+            "ma13-forward-dc-control": [(c, w, 0.0) for c, w in hist],
+            "ma13-forward-gbm-tuned": [(c, w, 0.06) for c, w in hist],
+        },
+    )
+
+
+def test_latest_run_not_done_fails_loud(tool, tmp_path, capsys) -> None:
+    # F3：run1 done + run3 running（同 label 最新行非 done）⇒ exit 2 拒读，
+    # 不静默落回旧 done run（与排除集生成侧僵尸甄别对称）
+    db = _hist_db(tool, tmp_path, "zombie-latest.db")
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT INTO backtest_runs VALUES (3,'ma13-forward-dc-control','{}',"
+        "'running','2026-12-01T00:00:00',NULL,NULL)"
+    )
+    conn.commit()
+    conn.close()
+    code, out = _run_cli(tool, [str(db), "--as-of", "2026-12-15"], capsys)
+    assert code == 2
+    assert "run 3" in out
+    assert "非 done" in out
+    assert "[verdict]" not in out
+
+
+def test_run_identity_disclosed(tool, tmp_path, capsys) -> None:
+    # F3：正常路径披露所读 run_id+created_at（读数可追溯到具体 run 行）
+    db = _hist_db(tool, tmp_path)
+    code, out = _run_cli(tool, [str(db), "--as-of", "2026-12-15"], capsys)
+    assert code == 3
+    assert "ma13-forward-dc-control ← run 1（created 2026-11-20T00:00:00）" in out
+    assert "ma13-forward-gbm-tuned ← run 2（created 2026-11-20T00:00:00）" in out
+
+
+def test_bad_as_of_clean_usage_error(tool, tmp_path, capsys) -> None:
+    # F5：--as-of 非法日期 ⇒ [ERROR] 干净退出 1，不裸 traceback
+    db = _hist_db(tool, tmp_path)
+    for bad in ("2027-2-10", "not-a-date"):
+        code, out = _run_cli(tool, [str(db), "--as-of", bad], capsys)
+        assert code == 1
+        assert "[ERROR]" in out
+        assert "--as-of" in out
+
+
 # --- 终读路径（合成面：触发 A/B + 判决词逐字） --------------------------------
 
 
@@ -438,6 +528,42 @@ def test_terminal_read_trigger_a_confirm(tool, tmp_path, capsys) -> None:
     assert "PASS" in out
     assert CONFIRM in out
     assert NOT_CONFIRM not in out
+
+
+def _mature_db(tmp_path: Path) -> Path:
+    """触发 A 量已到（40 前向格全 b 侧）的合成库。"""
+
+    cells = [(f"L{i % 3}", f"2027-W{i // 3 + 1:02d}", 0.0) for i in range(40)]
+    gbm_cells = [(comp, week, 0.06) for comp, week, _ in cells]
+    return _make_db(
+        tmp_path / "fwd.db",
+        {"ma13-forward-dc-control": cells, "ma13-forward-gbm-tuned": gbm_cells},
+    )
+
+
+def test_monthly_fence_blocks_offschedule_terminal_read(tool, tmp_path, capsys) -> None:
+    # F2：n=40 ≥28 但 as-of 2027-02-10（非月读日）⇒ 栅栏拒发终读：
+    # exit 3、提示 --force-off-schedule 与月读日清单，无终读无判决
+    db = _mature_db(tmp_path)
+    code, out = _run_cli(tool, [str(db), "--as-of", "2027-02-10"], capsys)
+    assert code == 3
+    assert "月读日栅栏拒发终读" in out
+    assert "--force-off-schedule" in out
+    assert "2027-02-15" in out
+    assert "b（GBM" not in out  # 方向盲向面，无终读构成
+    assert "[verdict]" not in out
+
+
+def test_force_off_schedule_reads_with_deviation_marker(tool, tmp_path, capsys) -> None:
+    # F2：--force-off-schedule 越栅栏终读，输出记 DEVIATION（偏差如实标注）
+    db = _mature_db(tmp_path)
+    code, out = _run_cli(
+        tool, [str(db), "--as-of", "2027-02-10", "--force-off-schedule"], capsys
+    )
+    assert code == 0
+    assert "DEVIATION" in out
+    assert "b（GBM 活 DC 不活）=40" in out
+    assert CONFIRM in out
 
 
 def test_terminal_read_trigger_b_underpowered(tool, tmp_path, capsys) -> None:
