@@ -1,0 +1,9 @@
+=== 票 05 教练轴跑数 · stage=selftest · 2026-11-14T15:38:02+08:00 ===
+数据面：corpus=/tmp/coach-run/corpus.duckdb face=/tmp/coach-run/goalx-ro.db bronze=/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz
+embargo=窗界两侧 14 日（中点式，英超+英冠域边界，头注 §2）；读数样本=锚∧双侧覆盖∧embargo 幸存（头注 §3）
+refit 网格=DEV_START 锚 28 日连续推进（头注 §6）；Shin 臂只报不判（头注 §7）
+selftest：E0英超 拟合面 n=2810（搜索 1599）——只跑开发窗 τ CV，不产读数
+  τ CV[①]：{0.05: 0.955155, 0.1: 0.955563, 0.2: 0.956081} → τ*=0.05
+  τ CV[②]：{0.05: 0.95539, 0.1: 0.956202, 0.2: 0.957317} → τ*=0.05
+  τ CV[③]：{0.05: 0.955836, 0.1: 0.957131, 0.2: 0.958907} → τ*=0.05
+selftest ok：教练面装配+E-40 拟合器 τ CV 机械运转；验证/确认窗未触碰（读数未产出）

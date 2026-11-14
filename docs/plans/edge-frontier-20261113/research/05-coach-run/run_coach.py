@@ -74,7 +74,7 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 _PLAN = HERE.parents[1]  # edge-frontier-20261113
-_E40_ROOT = _PLAN.parents[1] / "edge-research-20261112" / "research"
+_E40_ROOT = _PLAN.parents[0] / "edge-research-20261112" / "research"  # 兄弟板：_PLAN.parent=docs/plans
 sys.path.insert(0, str(_E40_ROOT / "10-feature-surface"))  # fit_route_a/build_face
 sys.path.insert(0, str(_E40_ROOT / "13-route-a-run"))  # run_route_a（纯函数复用）
 sys.path.insert(0, str(_PLAN / "research" / "03-coach-face"))  # build_coach_face
