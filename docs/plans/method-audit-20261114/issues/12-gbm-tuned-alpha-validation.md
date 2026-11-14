@@ -1,7 +1,7 @@
 # 12 调参 GBM α 存活验证票（票 08 方向二后续，L-30③）
 
 Type: research
-Status: open（启动时点待人裁；本票存在本身=票 08 预注册判决词的方向二条款执行）
+Status: resolved（2026-11-14 修订 1 人裁 A：修面重跑+确定性门 golden v2；判决=方向 A「真技能增益候选」，E-51 登记；合 main b0d7ace）
 
 ## Question
 
