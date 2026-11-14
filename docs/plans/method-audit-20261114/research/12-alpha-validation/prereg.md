@@ -9,3 +9,19 @@
   A ⇒ 「调参增益为真技能增益候选」：总账 §6 登记 supported candidate；开第三窗前向确认票（前向只确认不找机会，2026-10-10 裁定）；E-19 家族 C 维持 L-30 管辖不自动重开。
   B ⇒ 「Δ 为选择噪声/分区伪影」：票 08 线索归档（E-50 条目尾后 append-only 注记，原读数零改写）；模型线维持≈市场结论。
 预算：纯分析分钟级；任何单命令预计 >10 分钟须 nohup 脱离+PID 落盘（教训 2026-11-14）。
+
+---
+
+修订 1（2026-11-14 人裁 A，append-only——上文冻结原文零改写；修订 commit 先于重跑）
+
+1. 引擎前瞻修：fusion 逐周 alpha_log 落 run summary（字段按引擎内存结构定：
+   week/competition/era/α 等逐周行；与票 08 F2 的 weekly_log 同款模式，测试钉
+   形状与 α=0 周包含性）。引擎其余零改动、预测行为零改动。
+2. 重跑两臂（同数据面/同种子/同 CLI 形态，worktree 本地库，nohup+PID+对库
+   轮询纪律，预算含一次重跑余量 ≈3h）。
+3. 确定性门（golden v2，替代原复现门，fail-loud）：新 DC run 预测行与 run1、
+   新调参 run 预测行与 run3 逐位一致（model_fingerprint/had_probs/fair_probs
+   全同；同 commit 语义+行为保持重构下应成立；若不一致=停止上报，禁止放宽
+   解释）；alpha_log 全周面存活率复现 26.56%/13.70（1e-9）。
+4. 原两款主判据+描述性+判决词两向逐字零改动，在新 run 的 alpha_log 共同周
+   交集面上执行。
