@@ -11,6 +11,11 @@
 3. 门过后才计算：共同周交集面（空交集 fail-loud）上的两款主判据
    （现代窗一致性 ≥10.0pp / 周级成对符号翻转置换 p≤0.05）与描述性统计。
 
+修订 1（2026-11-14 人裁 A）：引擎前瞻修落 weekly_log 后重跑两臂——
+``--v2 [NEW_DB]`` 走确定性门（golden v2：新 run 预测行与 run1/run3 逐位
+一致 + alpha_log 全周面存活率复现金值），门过在新 run 的 weekly_log
+共同周交集面上执行原两款判据（逐字零改动）。
+
 已知数据事实（实现前核查，见报告 §2）：保存行 had_probs 是**融合后**三向
 （backtest.py `_record_week_predictions` 落 had_out=fuse(prefused, fair, α_w)），
 引擎融合史的模型侧（prefused）未持久化——α=0 周（had≡fair）在存储面彻底
@@ -240,14 +245,20 @@ def common_face(
     return common
 
 
-def window_membership(days: set[str]) -> str:
+def window_membership(days: set[str], week_key: str) -> str:
     """周的窗口归属：周内最早比赛日 ≥2019-03-01 ⇒ modern。
 
     恰界落现代窗（比赛日=2019-03-01 计入 modern）；跨界周（周内含边界前
-    比赛日）按最早比赛日归老窗。
+    比赛日）按最早比赛日归老窗。零行周（引擎记 α、两臂均无预测行——
+    weekly_log 面合法成员，如全周场次被跳过的国际比赛周）无面内比赛日，
+    回退 ISO 周一作该周最早可能比赛日（确定性、臂对称）。
     """
 
-    earliest = min(date.fromisoformat(d) for d in days)
+    if days:
+        earliest = min(date.fromisoformat(d) for d in days)
+    else:
+        year, week = week_key.split("-W")
+        earliest = date.fromisocalendar(int(year), int(week), 1)
     return "modern" if earliest >= MODERN_START else "old"
 
 
@@ -290,35 +301,21 @@ def _fmt_pp(value: float) -> str:
     return f"{value * 100:+.2f}pp"
 
 
-def run_analysis(conn: sqlite3.Connection) -> int:
-    """主流程：重算 → golden 门 →（门过才）判据与描述性。返回进程退出码。"""
+def criteria_core(
+    log_dc: list[dict[str, object]],
+    log_gbm: list[dict[str, object]],
+    rows_dc: list[PredRow],
+    rows_gbm: list[PredRow],
+) -> int:
+    """两款主判据+描述性+判决词（冻结口径，v1/v2 共用判据核）。返回退出码。"""
 
-    rows_by_run = {run: load_predictions(conn, run) for run in (DC_RUN, GBM_RUN)}
-    faces = {run: replay_alpha_face(rows) for run, rows in rows_by_run.items()}
-    failures: list[str] = []
-    for run in (DC_RUN, GBM_RUN):
-        ok, report_line = golden_gate(faces[run], GOLDEN_RATES[run])
-        print(f"[golden] run={run}: {'PASS' if ok else 'FAIL'} {report_line}")
-        if not ok:
-            failures.append(f"run={run}: {report_line}")
-    if failures:
-        print(
-            "\n[STOP] golden 复现门未过（prereg 冻结 fail-loud）：立即停止，"
-            "不计算判据统计量；核账诊断如下（详见报告 §2）。"
-        )
-        for run in (DC_RUN, GBM_RUN):
-            summary = engine_summary(conn, run)
-            print(f"run={run} 核账：")
-            print(forensic_reconciliation(rows_by_run[run], summary))
-        return 2
-
-    face = common_face(faces[DC_RUN], faces[GBM_RUN])
-    days = face_days(rows_by_run[DC_RUN] + rows_by_run[GBM_RUN])
+    face = common_face(log_dc, log_gbm)
+    days = face_days(rows_dc + rows_gbm)
     weeks = {
         key: {
             "alpha_dc": pair[0],
             "alpha_gbm": pair[1],
-            "window": window_membership(days.get(key, set())),
+            "window": window_membership(days.get(key) or set(), key[1]),
             "league": key[0],
         }
         for key, pair in face.items()
@@ -356,6 +353,33 @@ def run_analysis(conn: sqlite3.Connection) -> int:
     )
     _descriptives(weeks, old, delta_obs)
     return 0
+
+
+def run_analysis(conn: sqlite3.Connection) -> int:
+    """v1 主流程（保存面回放）：重算 → golden 门 →（门过才）判据。返回退出码。"""
+
+    rows_by_run = {run: load_predictions(conn, run) for run in (DC_RUN, GBM_RUN)}
+    faces = {run: replay_alpha_face(rows) for run, rows in rows_by_run.items()}
+    failures: list[str] = []
+    for run in (DC_RUN, GBM_RUN):
+        ok, report_line = golden_gate(faces[run], GOLDEN_RATES[run])
+        print(f"[golden] run={run}: {'PASS' if ok else 'FAIL'} {report_line}")
+        if not ok:
+            failures.append(f"run={run}: {report_line}")
+    if failures:
+        print(
+            "\n[STOP] golden 复现门未过（prereg 冻结 fail-loud）：立即停止，"
+            "不计算判据统计量；核账诊断如下（详见报告 §2）。"
+        )
+        for run in (DC_RUN, GBM_RUN):
+            summary = engine_summary(conn, run)
+            print(f"run={run} 核账：")
+            print(forensic_reconciliation(rows_by_run[run], summary))
+        return 2
+
+    return criteria_core(
+        faces[DC_RUN], faces[GBM_RUN], rows_by_run[DC_RUN], rows_by_run[GBM_RUN]
+    )
 
 
 def _descriptives(
@@ -402,22 +426,145 @@ def _descriptives(
         )
 
 
+def _fetch_prediction_identities(
+    conn: sqlite3.Connection, run_id: int
+) -> dict[str, tuple[str, str, str]]:
+    """预测行身份面：match_key → (model_fingerprint, had_probs, fair_probs)。"""
+
+    return {
+        str(key): (str(fp), str(had), str(fair))
+        for key, fp, had, fair in conn.execute(
+            "SELECT match_key, model_fingerprint, had_probs, fair_probs "
+            "FROM backtest_predictions WHERE run_id = ?",
+            (run_id,),
+        )
+    }
+
+
+def prediction_identity(
+    conn_new: sqlite3.Connection,
+    run_new: int,
+    conn_ref: sqlite3.Connection,
+    run_ref: int,
+) -> tuple[bool, str]:
+    """确定性门第一腿：新/旧 run 预测行逐位一致（键集+指纹+两概率面）。
+
+    修订 1 冻结词：model_fingerprint/had_probs/fair_probs 全同；不一致=
+    停止上报，禁止放宽解释（不做「仅共同键一致」类弱化）。
+    """
+
+    new = _fetch_prediction_identities(conn_new, run_new)
+    ref = _fetch_prediction_identities(conn_ref, run_ref)
+    only_new = set(new) - set(ref)
+    only_ref = set(ref) - set(new)
+    mismatched = sum(1 for k in set(new) & set(ref) if new[k] != ref[k])
+    ok = not only_new and not only_ref and mismatched == 0
+    return ok, (
+        f"new={len(new)} ref={len(ref)} 仅新键 {len(only_new)} 仅旧键 "
+        f"{len(only_ref)} 共同键不符 {mismatched}"
+    )
+
+
+def weekly_log_face(conn: sqlite3.Connection, run_id: int) -> list[dict[str, object]]:
+    """新 run summary 的逐周 α 轨迹（修订 1 前瞻修载体；缺席 fail-loud）。"""
+
+    (summary,) = conn.execute(
+        "SELECT summary FROM backtest_runs WHERE id = ?", (run_id,)
+    ).fetchone()
+    block = json.loads(summary).get("fusion_alpha", {})
+    weekly = block.get("weekly_log") if isinstance(block, dict) else None
+    if not isinstance(weekly, list) or not weekly:
+        raise ValueError(f"run={run_id} summary 无 fusion_alpha.weekly_log（fail-loud）")
+    return weekly
+
+
+def find_run_by_label(conn: sqlite3.Connection, label: str) -> int:
+    """按标签取最新 done run（研究库 run 甄别：僵尸 running 行勿用）。"""
+
+    rows = conn.execute(
+        "SELECT id, status FROM backtest_runs WHERE label = ? ORDER BY id", (label,)
+    ).fetchall()
+    done = [int(run_id) for run_id, status in rows if str(status) == "done"]
+    if not done:
+        raise ValueError(f"标签 {label!r} 无 done run（fail-loud；僵尸行勿用）")
+    return done[-1]
+
+
+def run_v2_analysis(conn_new: sqlite3.Connection, conn_ref: sqlite3.Connection) -> int:
+    """修订 1 主流程：确定性门（golden v2）→（门过才）判据核。返回退出码。"""
+
+    new_runs = {
+        DC_RUN: find_run_by_label(conn_new, "ma12-dc-era-control"),
+        GBM_RUN: find_run_by_label(conn_new, "ma12-gbm-tuned"),
+    }
+    failures: list[str] = []
+    for arm in (DC_RUN, GBM_RUN):
+        ok, detail = prediction_identity(
+            conn_new, new_runs[arm], conn_ref, arm
+        )
+        print(
+            f"[identity] arm={'DC' if arm == DC_RUN else 'GBM'} "
+            f"new_run={new_runs[arm]} vs ref run={arm}: "
+            f"{'PASS' if ok else 'FAIL'} {detail}"
+        )
+        if not ok:
+            failures.append(f"arm={arm}: {detail}")
+    faces: dict[int, list[dict[str, object]]] = {}
+    rows_by_run: dict[int, list[PredRow]] = {}
+    for arm in (DC_RUN, GBM_RUN):
+        rows_by_run[arm] = load_predictions(conn_new, new_runs[arm])
+        faces[arm] = weekly_log_face(conn_new, new_runs[arm])
+        ok, report_line = golden_gate(faces[arm], GOLDEN_RATES[arm])
+        print(f"[golden-v2] arm={arm}: {'PASS' if ok else 'FAIL'} {report_line}")
+        if not ok:
+            failures.append(f"arm={arm}: {report_line}")
+    if failures:
+        print(
+            "\n[STOP] 确定性门（golden v2）未过（prereg 修订 1 fail-loud）："
+            "立即停止，不计算判据统计量，保留现场数据上报协调者。"
+        )
+        return 2
+    return criteria_core(
+        faces[DC_RUN], faces[GBM_RUN], rows_by_run[DC_RUN], rows_by_run[GBM_RUN]
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    """CLI 入口（只读 DB；退出码 0=门过出全套读数，2=门败 fail-loud 停止）。"""
+    """CLI 入口（只读 DB；退出码 0=门过出全套读数，2=门败 fail-loud 停止）。
+
+    缺省=v1 保存面回放（历史记录路径）；``--v2 [NEW_DB]``=修订 1 重跑路径
+    （新库缺省 data/goalx-research-ma12.db，确定性门后走同款判据核）。
+    """
 
     args = list(sys.argv[1:] if argv is None else argv)
     db_arg = DEFAULT_DB
-    if args and args[0] == "--db":
-        if len(args) < 2:
+    new_db_arg = _REPO_ROOT / "data/goalx-research-ma12.db"
+    v2 = False
+    rest = list(args)
+    if rest and rest[0] == "--v2":
+        v2 = True
+        rest = rest[1:]
+        if rest and not rest[0].startswith("--"):
+            new_db_arg = Path(rest[0])
+            rest = rest[1:]
+    if rest and rest[0] == "--db":
+        if len(rest) < 2:
             print("[ERROR] --db 需要一个路径参数", file=sys.stderr)
             return 1
-        db_arg = Path(args[1])
-    if not db_arg.exists():
-        print(f"[ERROR] run 库不存在：{db_arg}", file=sys.stderr)
-        return 1
+        db_arg = Path(rest[1])
+    for path in (db_arg, new_db_arg) if v2 else (db_arg,):
+        if not path.exists():
+            print(f"[ERROR] run 库不存在：{path}", file=sys.stderr)
+            return 1
     conn = sqlite3.connect(f"file:{db_arg}?mode=ro", uri=True)
     try:
-        return run_analysis(conn)
+        if not v2:
+            return run_analysis(conn)
+        conn_new = sqlite3.connect(f"file:{new_db_arg}?mode=ro", uri=True)
+        try:
+            return run_v2_analysis(conn_new, conn)
+        finally:
+            conn_new.close()
     finally:
         conn.close()
 

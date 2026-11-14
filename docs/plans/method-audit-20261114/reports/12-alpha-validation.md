@@ -6,6 +6,9 @@
   （run1=DC 臂 done / run3=调参 GBM 臂 done / run2 僵尸未用；只读 URI 打开）。
 - 执行命令：`uv run python docs/plans/method-audit-20261114/research/12-alpha-validation/validate.py`
   （23 秒，预算「分钟级」兑现，未触发 nohup 门槛）。
+- **修订 1（2026-11-14 人裁 A）后续**：首跑 fail-loud 后修面+确定性重跑，
+  golden v2 四腿全过，两款判据皆过 ⇒ **方向 A**——终局读数见 §7
+  （§1–§6 为首跑历史记录，零改写）。
 
 ## 1. 结局一句话
 
@@ -103,4 +106,80 @@ test_alpha_validation.py）用合成面证明：**当保存行的 had 列就是�
 uv run python docs/plans/method-audit-20261114/research/12-alpha-validation/validate.py
 # 退出码 2＝golden 门 fail-loud（prereg 冻结语义）；0＝门过出全套判据读数
 uv run pytest apps/backend/tests/unit/test_alpha_validation.py -q
+```
+
+---
+
+## 7. 修订 1（2026-11-14 人裁 A）：修面+重跑——确定性门全过，方向 A
+
+- 修订链：prereg 冻结 `efd7379`（§1–§6 首跑记录，零改写）→ 引擎前瞻修
+  `6fc30a6`（fusion 逐周 alpha_log 落 summary weekly_log，含 α=0 周；预测
+  行为零改动）→ 修订 1 append `0e57225`（先于重跑）→ 重跑 → 本节读数。
+- 重跑纪律：worktree 本地库 `data/goalx-research-ma12.db`；nohup+PID 落盘
+  （`run-artifacts/ma12-dc.pid`=77510 / `ma12-gbm.pid`=78082）+对库轮询；
+  DC 8m53s、调参 86min，总算力 ≈1.6h ≤3h 预算（一次重跑余量未动用）。
+  数据面=与票 08 run 同一 gold 构建（built_at 2026-11-14T00:45:19、五源
+  input_digests 全同、引擎过滤行集 40,579 逐数同）。
+
+### 7.1 确定性门（golden v2，修订 1 冻结，fail-loud）——四腿全过
+
+```
+[identity] arm=DC new_run=1 vs ref run=1: PASS new=38119 ref=38119 仅新键 0 仅旧键 0 共同键不符 0
+[identity] arm=GBM new_run=2 vs ref run=3: PASS new=38316 ref=38316 仅新键 0 仅旧键 0 共同键不符 0
+[golden-v2] arm=1: PASS n_weeks=3906 survival=0.1370 (golden=0.1370, tol=1e-09)
+[golden-v2] arm=3: PASS n_weeks=3900 survival=0.2656 (golden=0.2656, tol=1e-09)
+```
+
+- 76,435 行预测（model_fingerprint/had_probs/fair_probs）与 run1/run3
+  **逐位一致**——同 commit 语义+行为保持重构下确定性成立，weekly_log
+  前瞻修对预测行为零扰动由此实证；run summary 头部计数（predictions/
+  bets/staked/profit/roi）两臂亦逐数复刻票 08。
+
+### 7.2 两款主判据（共同周交集面 3,898 周=modern 3,072 / old 826）
+
+```
+[criterion-1] 现代窗（≥2019-03-01）：GBM 0.3092 vs DC 0.1562，Δ=+15.30pp
+              （门 ≥10.0pp，恰等取过）⇒ PASS
+[criterion-2] 置换（seed=20261114, 10000 次）：Δ_obs(共同面)=+12.93pp，
+              p=0.0000（0/10000 次 Δ_perm≥Δ_obs）（门 ≤0.05）⇒ PASS
+[verdict] 方向 A：「调参增益为真技能增益候选」
+```
+
+判决词命中方向 A，**逐字引用**（prereg 冻结原文）：
+
+> A ⇒ 「调参增益为真技能增益候选」：总账 §6 登记 supported candidate；
+> 开第三窗前向确认票（前向只确认不找机会，2026-10-10 裁定）；E-19 家族
+> C 维持 L-30 管辖不自动重开。
+
+### 7.3 描述性（不进门，逐数）
+
+- league 级 Δ 同向 **10/11=90.9%**（B1 +15.22 / D1 +30.23 / E0 +10.16 /
+  E1 +2.57 / F1 +11.94 / I1 +25.58 / N1 +3.02 / P1 +21.29 / SC0 +8.42 /
+  **SP1 −19.18（唯一反向）** / T1 +33.52pp）；
+- 老窗（<2019-03-01，n=826）：GBM 10.41% vs DC 6.30%，**Δ=+4.12pp**——
+  增益集中于现代窗（+15.30pp），分区差为描述性线索不进门；
+- 门槛线构成（共同面）：GBM 存活 1,036 周=恰在 0.05 线 678（65.4%）/
+  线上 358；DC 存活 532 周=348 恰在线/184 线上；分位 GBM p05/p50/p95=
+  0.00/0.00/0.10、DC=0.00/0.00/0.05。
+
+### 7.4 注记与落账
+
+- **三诚实性注脚随行**（§4 原文仍效）：①判决裕度依赖 DC 同车实现值——
+  本轮 DC 重跑逐位复刻 run1（13.70% 原样）结构不变；②「小额权重更常
+  存活」成立（65.4% 恰在 0.05 线）、「大权重真 edge」未被本判据证实；
+  ③票 08 更正注后读数为引用基准。
+- 零行周注记：共同面 19 周两臂均无预测行（全周场次被跳过的国际比赛周
+  类，weekly_log 面合法成员），窗口归属回退 ISO 周一（确定性、臂对称；
+  其中 12 周落现代窗）——实现细节，非冻结门槛。
+- 落账：试验账 `ma12-alpha-validation` 一行；总账 **E-51**（supported
+  candidate）+§3 教训 #35；**票 13 占位已开**（worktree
+  `.scratch/method-audit-20261114/issues/13-third-window-forward-confirmation.md`
+  ——主仓 .scratch 待协调者收录）；E-19 条目与家族 C 管辖零改写。
+
+### 7.5 复现（修订 1 路径）
+
+```bash
+uv run python docs/plans/method-audit-20261114/research/12-alpha-validation/validate.py --v2
+# 退出码 0=确定性门+判据全过（本节读数）；2=任一腿 fail-loud 停止
+uv run pytest apps/backend/tests/unit/test_alpha_validation.py apps/backend/tests/unit/test_fusion.py -q
 ```
