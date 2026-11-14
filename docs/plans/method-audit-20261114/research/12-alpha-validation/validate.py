@@ -17,8 +17,9 @@
 丢失模型侧信息，且 22/19 个暖机周零预测行（引擎记 α、面上不可见）。故本
 DB 上 golden 门预期 fail-loud；脚本按 prereg 停止并输出核账诊断（不换设计）。
 
-用法：uv run python docs/plans/method-audit-20261114/research/12-alpha-validation/validate.py
-      [--db PATH]（默认 .scratch/method-audit-20261114/run-artifacts/goalx-research-ma08.db）
+用法：uv run python docs/plans/method-audit-20261114/research/12-alpha-validation/
+validate.py [--db PATH]（默认 .scratch/method-audit-20261114/run-artifacts/
+goalx-research-ma08.db）
 """
 
 from __future__ import annotations
@@ -51,11 +52,9 @@ FUSION_WINDOW = 1000
 FUSION_MIN_SAMPLES = 200
 
 _REPO_ROOT = Path(__file__).resolve().parents[5]
-DEFAULT_DB = _REPO_ROOT / ".scratch/method-audit-20261114/run-artifacts/goalx-research-ma08.db"
-
-
-class GoldenGateFailure(RuntimeError):
-    """golden 复现门未过——prereg 冻结的 fail-loud 停止条件。"""
+DEFAULT_DB = (
+    _REPO_ROOT / ".scratch/method-audit-20261114/run-artifacts/goalx-research-ma08.db"
+)
 
 
 @dataclass(frozen=True)
@@ -114,6 +113,15 @@ def _week_id(row: PredRow) -> str:
     return f"{row.competition}|{match_week_key(row.match_date)}"
 
 
+def _group_by_competition(rows: list[PredRow]) -> dict[str, list[PredRow]]:
+    """按联赛分桶（联赛作用域状态机的公共入口）。"""
+
+    by_competition: dict[str, list[PredRow]] = {}
+    for row in rows:
+        by_competition.setdefault(row.competition, []).append(row)
+    return by_competition
+
+
 def replay_alpha_face(rows: list[PredRow]) -> list[dict[str, object]]:
     """逐周 α 重算：联赛作用域 walk，走 fusion.py 既有 FusionState 路径。
 
@@ -121,19 +129,16 @@ def replay_alpha_face(rows: list[PredRow]) -> list[dict[str, object]]:
     fit_for_week（暖机=历史 ≥200 行；era 模式窗 1000、时代样本 ≥30 否则
     回落全局），α 非 None 才入账；随后本周行入史。模型侧=保存行 had_probs
     （保存面可得的最佳近似——引擎真模型侧 prefused 未持久化，见模块注）。
+    已知二阶近似：周 era 取自预测行（引擎取自周内全部 in_window 场，含
+    后被跳过场次——两种取法在时代边界的混杂周可能分叉，golden 门兜底）。
     """
 
     alpha_log: list[dict[str, object]] = []
-    by_competition: dict[str, list[PredRow]] = {}
-    for row in rows:
-        by_competition.setdefault(row.competition, []).append(row)
-    for competition in sorted(by_competition):
+    for competition, comp_rows in sorted(_group_by_competition(rows).items()):
         state = FusionState(
             mode=FUSION_MODE, window=FUSION_WINDOW, min_samples=FUSION_MIN_SAMPLES
         )
-        for week_rows in (
-            week for _, week in group_rows_by_week(by_competition[competition])
-        ):
+        for week_rows in (week for _, week in group_rows_by_week(comp_rows)):
             eras = {row.era for row in week_rows}
             week_era = next(iter(eras)) if len(eras) == 1 else "mixed"
             alpha = state.fit_for_week(week_era)
@@ -184,9 +189,7 @@ def forensic_reconciliation(
     周引擎记 α 但面上不可见。
     """
 
-    by_competition: dict[str, list[PredRow]] = {}
-    for row in rows:
-        by_competition.setdefault(row.competition, []).append(row)
+    by_competition = _group_by_competition(rows)
     history_counts: dict[str, int] = {comp: 0 for comp in by_competition}
     warm_diff = warm_same = cold_diff = cold_same = 0
     for competition in sorted(by_competition):
@@ -225,8 +228,12 @@ def common_face(
 ) -> dict[tuple[str, str], tuple[float, float]]:
     """两臂共同（联赛, 周）交集面：{(comp, week): (α_dc, α_gbm)}；空交集 fail-loud。"""
 
-    face_dc = {(str(e["competition"]), str(e["week"])): float(e["alpha"]) for e in log_dc}
-    face_gbm = {(str(e["competition"]), str(e["week"])): float(e["alpha"]) for e in log_gbm}
+    face_dc = {
+        (str(e["competition"]), str(e["week"])): float(e["alpha"]) for e in log_dc
+    }
+    face_gbm = {
+        (str(e["competition"]), str(e["week"])): float(e["alpha"]) for e in log_gbm
+    }
     common = {k: (face_dc[k], face_gbm[k]) for k in face_dc.keys() & face_gbm.keys()}
     if not common:
         raise ValueError("两臂共同周交集面为空（fail-loud）")
@@ -234,9 +241,14 @@ def common_face(
 
 
 def window_membership(days: set[str]) -> str:
-    """周的窗口归属：周内最早比赛日 ≥2019-03-01 ⇒ modern（恰界落现代窗）。"""
+    """周的窗口归属：周内最早比赛日 ≥2019-03-01 ⇒ modern。
 
-    return "modern" if min(date.fromisoformat(d) for d in days) >= MODERN_START else "old"
+    恰界落现代窗（比赛日=2019-03-01 计入 modern）；跨界周（周内含边界前
+    比赛日）按最早比赛日归老窗。
+    """
+
+    earliest = min(date.fromisoformat(d) for d in days)
+    return "modern" if earliest >= MODERN_START else "old"
 
 
 def face_days(rows: list[PredRow]) -> dict[tuple[str, str], set[str]]:
@@ -379,13 +391,14 @@ def _descriptives(
     )
     for label, key in (("DC", "alpha_dc"), ("GBM", "alpha_gbm")):
         alphas = np.array([float(w[key]) for w in weeks.values()])
-        at_line = int(((alphas == ALPHA_STEP)).sum())
+        at_line = int((alphas == ALPHA_STEP).sum())
         above = int((alphas > ALPHA_STEP).sum())
+        zeros = int((alphas == 0).sum())
         quantiles = np.percentile(alphas, [5, 50, 95])
         print(
             f"[descriptive] {label} 共同面 α：p05/p50/p95="
             f"{quantiles[0]:.2f}/{quantiles[1]:.2f}/{quantiles[2]:.2f}；"
-            f"存活构成=恰在 0.05 线 {at_line} 周 / 线上 {above} 周 / 零 {int((alphas == 0).sum())} 周"
+            f"存活构成=恰在 0.05 线 {at_line} 周 / 线上 {above} 周 / 零 {zeros} 周"
         )
 
 
@@ -395,6 +408,9 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     db_arg = DEFAULT_DB
     if args and args[0] == "--db":
+        if len(args) < 2:
+            print("[ERROR] --db 需要一个路径参数", file=sys.stderr)
+            return 1
         db_arg = Path(args[1])
     if not db_arg.exists():
         print(f"[ERROR] run 库不存在：{db_arg}", file=sys.stderr)
