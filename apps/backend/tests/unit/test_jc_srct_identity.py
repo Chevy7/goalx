@@ -24,7 +24,7 @@ from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES
 
 # ---------------------------------------------------------------------------
 # 脚手架：内存 duckdb 假语料 fixture_universe + tmp CorpusStore bronze
-# jc/sp_history + 内存研究库（迁移 v3）。
+# jc/sp_history + 内存研究库（迁移链全量，本票三表 v7）。
 # ---------------------------------------------------------------------------
 
 _DUCK_SCHEMA = """
@@ -132,10 +132,10 @@ def row(conn: sqlite3.Connection, match_id: str) -> sqlite3.Row:
 
 
 # ---------------------------------------------------------------------------
-# 表形状（研究库迁移 v3）
+# 表形状（本票三表；链长相对——主链 v7）
 
 
-def test_research_v3_creates_tables_idempotent() -> None:
+def test_research_migration_creates_tables_idempotent() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     db.migrate_research(conn)
