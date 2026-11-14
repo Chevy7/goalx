@@ -884,7 +884,7 @@ def _build_account(
     return BridgeAccount(tiers=tiers, leagues=per_league)
 
 
-# --- 落库（研究库 v3；链接/队列 derive 全量替换，runs append-only） ---
+# --- 落库（研究库 v4；链接/队列 derive 全量替换，runs append-only） ---
 
 
 def persist_bridge(

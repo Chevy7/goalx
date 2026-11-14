@@ -110,8 +110,12 @@ OWNERS: dict[str, set[str]] = {
         # edge-deep 票 12（E-48 H13 先行）：赛前积分榜派生面
         # （data/prematch_standings.rebuild 全量重建，票 29 设计稿，v63）
         "prematch_standings",
+        # feature-mining 票 05：书商×每场收盘对齐件（data/close_alignment.py，
+        # 研究库面——DDL 在 migrations RESEARCH_MIGRATIONS v2，infra 例外）
+        "book_close_alignment",
+        "book_close_state",
         # feature-mining 票 08：A1 dcaribou 冻结快照 bronze 八表 + run 台账
-        # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v2）
+        # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v3）
         "tm_snap_players",
         "tm_snap_player_valuations",
         "tm_snap_competitions",
