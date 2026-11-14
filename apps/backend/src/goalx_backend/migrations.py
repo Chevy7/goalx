@@ -3551,7 +3551,83 @@ def _apply_research_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_research_v3(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v3（feature-mining 票 06）：JC SP↔源T sid 历史身份对齐件三表。
+
+    ``jc_srct_identity`` = JC 官方 SP 历史场（match_id）× 源T fixture_universe
+    sid 的物化身份桥（④赔率序列族跨源拼接前置件）——一行一场，status=
+    linked/ambiguous/miss，miss 行带 cause 挂因（league_absent/
+    league_day_empty/name_unresolved；ambiguous 候选进 meta）；SQL 归 data 包
+    （``data/jc_srct_identity.py``，ADR-0008），此处只有 DDL（infra 例外同
+    v1/v2）。``jc_srct_name_variants`` = 对齐过程派生的跨源队名变体对
+    （JC teamId 锚定，jc 名≠源T 名才入档）。``jc_srct_identity_state`` =
+    增量水位单行账（输入指纹 + 逐跑 stats JSON）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_srct_identity (
+            jc_match_id TEXT PRIMARY KEY,
+            sid TEXT,
+            league_jc TEXT NOT NULL,
+            league_srct TEXT NOT NULL,
+            season TEXT NOT NULL,
+            home_jc TEXT NOT NULL,
+            away_jc TEXT NOT NULL,
+            home_srct TEXT,
+            away_srct TEXT,
+            last_change_date TEXT NOT NULL,
+            kickoff_date TEXT,
+            method TEXT,
+            tier TEXT,
+            status TEXT NOT NULL
+                CHECK (status IN ('linked', 'ambiguous', 'miss')),
+            cause TEXT,
+            score_check TEXT,
+            meta TEXT NOT NULL,
+            built_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_jc_srct_identity_scope
+            ON jc_srct_identity(season, status)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_jc_srct_identity_sid
+            ON jc_srct_identity(sid)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_srct_name_variants (
+            jc_team_id INTEGER NOT NULL,
+            jc_name TEXT NOT NULL,
+            srct_name TEXT NOT NULL,
+            via_methods TEXT NOT NULL,
+            built_at TEXT NOT NULL,
+            PRIMARY KEY (jc_team_id, jc_name, srct_name)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_srct_identity_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            input_fingerprint TEXT NOT NULL,
+            last_run_at TEXT NOT NULL,
+            last_build_at TEXT NOT NULL,
+            stats TEXT NOT NULL
+        )
+        """
+    )
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
+    (3, _apply_research_v3),
 )

@@ -75,6 +75,7 @@ from goalx_backend.data import (
     corpus_duckdb,
     corpus_gate,
     delay_survival,
+    jc_srct_identity,
     mapping,
     prematch_standings,
     reconcile,
@@ -975,6 +976,53 @@ def _cmd_book_close_align(args: argparse.Namespace) -> None:
             len(account["leagues"]),
             account["min_cell"],
             account["meets_threshold"],
+        )
+    finally:
+        duck_con.close()
+        rconn.close()
+
+
+def _cmd_jc_srct_identity(args: argparse.Namespace) -> None:
+    """
+    JC SP↔源T sid 历史身份对齐件物化（feature-mining 票 06：研究库面）。
+
+    直开 corpus.duckdb 只读（同 book-close-align：不走 ``corpus_duckdb.connect``
+    ——研究 worktree 无运行面库也要能跑）；输入指纹不变=零动作，
+    ``--account-only`` 跳物化只出按季对齐率账。报告 JSON 落 stdout。
+    """
+    settings = get_settings()
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    store = CorpusStore(settings.corpus_root)
+    rconn = connect_research(args.db)
+    try:
+        report: dict[str, object] = {}
+        if not args.account_only:
+            report = jc_srct_identity.materialize_jc_srct_identity(
+                rconn, store, duck_con, force=args.full
+            )
+        account = jc_srct_identity.alignment_account(rconn)
+        sys.stdout.write(
+            json.dumps(
+                {"materialize": report, "account": account},
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            )
+            + "\n"
+        )
+        logger.info(
+            "jc-srct-identity: mode={} total={} linked={} causes={}",
+            report.get("mode", "account-only"),
+            account["total"],
+            account["linked"],
+            account["causes"],
         )
     finally:
         duck_con.close()
@@ -2424,6 +2472,25 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="跳物化只出 top-8×14 联赛覆盖率账",
     )
+    jc_srct_parser = sub.add_parser(
+        "jc-srct-identity",
+        help="JC SP↔源T sid 历史身份对齐件(fm 票 06:研究库面,增量+对齐率账)",
+    )
+    jc_srct_parser.add_argument(
+        "--db",
+        default="",
+        help="研究库路径(缺省 settings.research_db_path;worktree 跑传本地路径)",
+    )
+    jc_srct_parser.add_argument(
+        "--full",
+        action="store_true",
+        help="全量重建(缺省输入指纹不变则零动作)",
+    )
+    jc_srct_parser.add_argument(
+        "--account-only",
+        action="store_true",
+        help="跳物化只出按季对齐率账",
+    )
     signal_parser = sub.add_parser(
         "signal-attribution-report",
         help="信号级归因(票 21:残差×收盘族特征分桶,观察性探索)",
@@ -3004,6 +3071,7 @@ def main(argv: list[str] | None = None) -> int:
         "decade-skill-report": lambda: _cmd_decade_skill(args),
         "clv-decade-report": lambda: _cmd_clv_decade(args),
         "book-close-align": lambda: _cmd_book_close_align(args),
+        "jc-srct-identity": lambda: _cmd_jc_srct_identity(args),
         "signal-attribution-report": lambda: _cmd_signal_attribution(args),
         "model-layers-report": lambda: _cmd_model_layers(args),
         "guardian-news-pilot": lambda: _cmd_guardian_news_pilot(args),

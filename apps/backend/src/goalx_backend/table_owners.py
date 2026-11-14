@@ -114,6 +114,12 @@ OWNERS: dict[str, set[str]] = {
         # 研究库面——DDL 在 migrations RESEARCH_MIGRATIONS v2，infra 例外）
         "book_close_alignment",
         "book_close_state",
+        # feature-mining 票 06：JC SP↔源T sid 历史身份对齐件
+        # （data/jc_srct_identity.py，研究库面——DDL 在 RESEARCH_MIGRATIONS
+        # v3，infra 例外同上）
+        "jc_srct_identity",
+        "jc_srct_name_variants",
+        "jc_srct_identity_state",
     },
     "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
     "evaluation": {
