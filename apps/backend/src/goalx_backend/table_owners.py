@@ -114,6 +114,11 @@ OWNERS: dict[str, set[str]] = {
         # 研究库面——DDL 在 migrations RESEARCH_MIGRATIONS v2，infra 例外）
         "book_close_alignment",
         "book_close_state",
+        # feature-mining 票 07：十年 as-of 四件套（研究库三表，
+        # data/decade_context.rebuild 全量重建，research v3）
+        "decade_match_context",
+        "decade_team_schedule",
+        "decade_derive_state",
     },
     "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
     "evaluation": {

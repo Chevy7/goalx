@@ -118,8 +118,9 @@ def face_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def test_research_v2_creates_tables_idempotent() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    assert db.migrate_research(conn) == 2
-    assert db.migrate_research(conn) == 2  # 幂等重跑
+    # 研究库链随票增长（票 07 十年四件套顺延 v3）；本表形状自 v2 不变
+    assert db.migrate_research(conn) == 3
+    assert db.migrate_research(conn) == 3  # 幂等重跑
     tables = {
         r["name"]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
