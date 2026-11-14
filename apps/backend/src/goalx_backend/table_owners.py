@@ -110,6 +110,24 @@ OWNERS: dict[str, set[str]] = {
         # edge-deep 票 12（E-48 H13 先行）：赛前积分榜派生面
         # （data/prematch_standings.rebuild 全量重建，票 29 设计稿，v63）
         "prematch_standings",
+        # feature-mining 票 08：A1 dcaribou 冻结快照 bronze 八表 + run 台账
+        # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v2）
+        "tm_snap_players",
+        "tm_snap_player_valuations",
+        "tm_snap_competitions",
+        "tm_snap_clubs",
+        "tm_snap_games",
+        "tm_snap_appearances",
+        "tm_snap_transfers",
+        "tm_snap_game_lineups",
+        "tm_snap_runs",
+        # feature-mining 票 08：身份桥 v1（data/tm_player_identity.py；
+        # 源T pid ↔ 快照 player_id 确定性链接 + 人工队列 + 账，研究库）
+        "tm_club_links",
+        "tm_club_bridge_queue",
+        "tm_player_links",
+        "tm_player_bridge_queue",
+        "tm_player_bridge_runs",
     },
     "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
     "evaluation": {

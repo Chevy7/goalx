@@ -53,6 +53,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from collections import Counter
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -81,6 +82,9 @@ from goalx_backend.data import (
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
+from goalx_backend.data import (
+    tm_player_identity as tpi,
+)
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import (
     archive538,
@@ -101,6 +105,7 @@ from goalx_backend.data.ingest import (
     srct_remat,
     srct_results,
     srct_silver,
+    tm_snapshot,
     uniform,
 )
 from goalx_backend.data.ingest import guardian_silver as gs
@@ -1902,6 +1907,70 @@ def _cmd_tm_coach_crosscheck(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_tm_snapshot_sync(args: argparse.Namespace) -> None:
+    """
+    A1 冻结快照 → 研究库 bronze（feature-mining 票 08）。
+
+    下载物走 --downloads-dir 独立目录（已存在且校验过的档零网络重下）。
+    """
+    settings = get_settings()
+    conn = connect_research(args.db or settings.research_db_path)
+    try:
+        summary = tm_snapshot.sync_snapshot(
+            conn,
+            downloads_dir=Path(args.downloads_dir),
+            base_url=args.base_url or tm_snapshot.DEFAULT_BASE_URL,
+        )
+    finally:
+        conn.close()
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_tm_player_bridge(args: argparse.Namespace) -> None:
+    """
+    身份桥 v1：源T pid×中文名锚 → 快照 player_id（票 08；语料只读）。
+
+    输出 = 桥接率账（按 tier/联赛）+ 链接样例（含锚核对样本）+ 队列摘要。
+    """
+    settings = get_settings()
+    conn = connect_research(args.db or settings.research_db_path)
+    try:
+        result, run_id = tpi.run_bridge(
+            conn, corpus_root=Path(args.corpus_root or settings.corpus_root)
+        )
+        samples = tpi.sample_links(conn, limit=args.samples)
+        report = {
+            "run_id": run_id,
+            "anchor_fixtures": result.anchor_fixtures,
+            "pid_dob_conflicts": result.pid_dob_conflicts,
+            "player_links": len(result.player_links),
+            "player_queue": len(result.player_queue),
+            "club_links": len(result.club_links),
+            "club_queue": len(result.club_queue),
+            "tiers": {
+                tier: {
+                    **asdict(stat),
+                    "pid_bridge_rate": (
+                        round(stat.pids_linked / stat.distinct_pids, 4)
+                        if stat.distinct_pids
+                        else None
+                    ),
+                }
+                for tier, stat in result.account.tiers.items()
+            },
+            "leagues": {
+                league: asdict(stat) for league, stat in result.account.leagues.items()
+            },
+            "queue_reasons": dict(
+                sorted(Counter(item.reason for item in result.player_queue).items())
+            ),
+            "sample_links": samples,
+        }
+    finally:
+        conn.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_srct_tenure_silver() -> None:
     """源T 任期/队籍 silver 两表重建（票 09；语料→v61 两表，幂等）。"""
     report = srct_tenure_silver_rebuild()
@@ -2465,6 +2534,32 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     tm_cross.add_argument(
         "--window-days", type=int, default=45, help="边界前后观察窗(默认 45 日)"
     )
+    tm_snap = sub.add_parser(
+        "tm-snapshot-sync",
+        help="A1冻结快照→研究库bronze(feature-mining票08;校验+落库,可重跑)",
+    )
+    tm_snap.add_argument(
+        "--downloads-dir",
+        required=True,
+        help="下载档独立目录(已存在且校验过的档零网络复用)",
+    )
+    tm_snap.add_argument(
+        "--db", default="", help="研究库路径(缺省 Settings.research_db_path)"
+    )
+    tm_snap.add_argument("--base-url", default="", help="R2 基 URL(缺省内置冻结基线桶)")
+    tm_bridge = sub.add_parser(
+        "tm-player-bridge",
+        help="身份桥v1:源Tpid×中文名锚→快照player_id(feature-mining票08)",
+    )
+    tm_bridge.add_argument(
+        "--corpus-root", default="", help="语料树根(缺省 Settings.corpus_root;只读)"
+    )
+    tm_bridge.add_argument(
+        "--db", default="", help="研究库路径(缺省 Settings.research_db_path)"
+    )
+    tm_bridge.add_argument(
+        "--samples", type=int, default=10, help="输出锚核对样例行数(默认 10)"
+    )
     sub.add_parser(
         "srct-tenure-silver",
         help="源T任期/队籍silver两表重建(mining-loop票09;语料→v61,幂等)",
@@ -2974,6 +3069,8 @@ def main(argv: list[str] | None = None) -> int:
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,
         "tm-coach-crosscheck": lambda: _cmd_tm_coach_crosscheck(args),
+        "tm-snapshot-sync": lambda: _cmd_tm_snapshot_sync(args),
+        "tm-player-bridge": lambda: _cmd_tm_player_bridge(args),
         "srct-tenure-silver": _cmd_srct_tenure_silver,
         "srct-tenure-reconcile": lambda: _cmd_srct_tenure_reconcile(args),
         "srct-tenure-replay": lambda: _cmd_srct_tenure_replay(args),

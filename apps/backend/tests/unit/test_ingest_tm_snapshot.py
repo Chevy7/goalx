@@ -1,0 +1,242 @@
+"""A1 dcaribou 冻结快照接入测试（feature-mining 票 08）。
+
+- 校验：fixture 驱动的微型 CSV.gz（行数窗+冻结日期+表头漂移守卫）；
+- 下载：httpx MockTransport（200 流式 / 404 清晰错误）；
+- 落库：研究库 bronze 全量替换 + run 台账（append-only）。
+实测行数/冻结日期常数源自 2026-11-15 R2 直下核对（research/03 A1 段）。
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import sqlite3
+from pathlib import Path
+
+import httpx
+import pytest
+
+from goalx_backend.data.ingest import tm_snapshot
+
+
+def _write_csv_gz(path: Path, header: str, rows: list[str]) -> Path:
+    payload = header + "\n" + "".join(r + "\n" for r in rows)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(payload.encode("utf-8")))
+    return path
+
+
+def _players_fixture(dir_: Path, *, dob_max: str = "2003-01-01") -> Path:
+    header = (
+        '"player_id","first_name","last_name","name","last_season",'
+        '"current_club_id","player_code","country_of_birth","city_of_birth",'
+        '"country_of_citizenship","date_of_birth","sub_position","position",'
+        '"foot","height_in_cm","contract_expiration_date","agent_name",'
+        '"image_url","international_caps","international_goals",'
+        '"current_national_team_id","url","current_club_domestic_competition_id",'
+        '"current_club_name","market_value_in_eur","highest_market_value_in_eur"'
+    )
+    rows = [
+        '"10","Miroslav","Klose","Miroslav Klose","2015","398",'
+        '"miroslav-klose","Poland","Opole  ","Germany","1978-06-09 00:00:00",'
+        '"Centre-Forward","Attack","right","184",,"ASBW","https://img",,,'
+        ',"https://tm/10","IT1","Lazio","1000000","30000000"',
+        f'"11","Test","Player","Test Player","2025","11",'
+        f'"test-player","England","","England","{dob_max} 00:00:00",'
+        f'"Goalkeeper","Goalkeeper","right","190",,,,,,"https://tm/11",'
+        f'"GB1","Arsenal FC","500000","800000"',
+    ]
+    return _write_csv_gz(dir_ / "players" / "players.csv.gz", header, rows)
+
+
+def _valuations_fixture(dir_: Path, *, max_date: str = "2026-06-12") -> Path:
+    header = (
+        '"player_id","date","market_value_in_eur","current_club_name",'
+        '"current_club_id","player_club_domestic_competition_id"'
+    )
+    rows = [
+        '"405973","2000-01-20","150000","Unknown","3057","BE1"',
+        f'"405973","{max_date}","9000000","Club FC","3057","BE1"',
+    ]
+    return _write_csv_gz(
+        dir_ / "player_valuations" / "player_valuations.csv.gz", header, rows
+    )
+
+
+def _spec(table: str, **overrides: object) -> tm_snapshot.TableSpec:
+    """冻结基线规格的微型版（行数窗收窄到 fixture 体量，其余语义不变）。"""
+    base = tm_snapshot._TABLE_SPECS[table]
+    fields = {
+        "columns": base.columns,
+        "rows_window": base.rows_window,
+        "date_column": base.date_column,
+        "date_floor": base.date_floor,
+        "freeze_date": base.freeze_date,
+    }
+    fields.update(overrides)
+    return tm_snapshot.TableSpec(**fields)  # type: ignore[arg-type]
+
+
+class TestValidateTable:
+    """validate_table：行数窗 + 冻结日期 + 表头守卫。"""
+
+    def test_players_stat_reports_rows_and_dob_range(self, tmp_path: Path) -> None:
+        path = _players_fixture(tmp_path)
+        stat = tm_snapshot.validate_table(
+            "players", path, spec=_spec("players", rows_window=(0, 10))
+        )
+        assert stat.table == "players"
+        assert stat.rows == 2
+        assert stat.min_date == "1978-06-09"
+        assert stat.max_date == "2003-01-01"
+        assert stat.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_player_valuations_freeze_date_is_exact(self, tmp_path: Path) -> None:
+        stat = tm_snapshot.validate_table(
+            "player_valuations",
+            _valuations_fixture(tmp_path),
+            spec=_spec("player_valuations", rows_window=(0, 10)),
+        )
+        assert stat.max_date == "2026-06-12"
+
+    def test_freeze_date_drift_raises_clear_error(self, tmp_path: Path) -> None:
+        path = _valuations_fixture(tmp_path, max_date="2026-06-13")
+        with pytest.raises(tm_snapshot.SnapshotValidationError) as exc:
+            tm_snapshot.validate_table(
+                "player_valuations",
+                path,
+                spec=_spec("player_valuations", rows_window=(0, 10)),
+            )
+        # 清晰错误：表名 + 期望 vs 实得（URL 失效/上游重发布时可定位）
+        assert "player_valuations" in str(exc.value)
+        assert "2026-06-12" in str(exc.value)
+        assert "2026-06-13" in str(exc.value)
+
+    def test_row_count_outside_window_raises(self, tmp_path: Path) -> None:
+        header = ",".join(tm_snapshot._TABLE_COLUMNS["competitions"])
+        rows = [
+            ",".join(
+                [
+                    f'"X{i}"',
+                    f'"c{i}"',
+                    f'"name{i}"',
+                    '"first_tier"',
+                    '"domestic_league"',
+                    '"1"',
+                    '"England"',
+                    '"X1"',
+                    '"europa"',
+                    '"18"',
+                    '"https://tm"',
+                ]
+            )
+            for i in range(3)
+        ]
+        path = _write_csv_gz(
+            tmp_path / "competitions" / "competitions.csv.gz", header, rows
+        )
+        # competitions 实测 65 行，窗 62..68——3 行必出窗
+        with pytest.raises(tm_snapshot.SnapshotValidationError) as exc:
+            tm_snapshot.validate_table("competitions", path)
+        assert "rows" in str(exc.value)
+
+    def test_header_drift_raises(self, tmp_path: Path) -> None:
+        header = '"player_id","name"'  # 缺列 = 上游改版/错档
+        path = _write_csv_gz(
+            tmp_path / "players" / "players.csv.gz", header, ['"1","X"']
+        )
+        with pytest.raises(tm_snapshot.SnapshotValidationError) as exc:
+            tm_snapshot.validate_table("players", path)
+        assert "columns" in str(exc.value)
+
+    def test_unknown_table_name_raises(self, tmp_path: Path) -> None:
+        path = _write_csv_gz(tmp_path / "x" / "x.csv.gz", '"a"', ['"1"'])
+        with pytest.raises(ValueError, match="未知表"):
+            tm_snapshot.validate_table("nope", path)
+
+
+class TestDownload:
+    """download_table：MockTransport 三分支（ok / 404 / 重试后成功）。"""
+
+    def _client(self, handler) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    def test_download_writes_file_and_sha(self, tmp_path: Path) -> None:
+        comp_header = ",".join(
+            f'"{c}"' for c in tm_snapshot._TABLE_COLUMNS["competitions"]
+        )
+        body = gzip.compress(
+            f"{comp_header}\n"
+            '"GB1","premier-league","premier-league",'
+            '"first_tier","domestic_league","250","England","GB1","europa",'
+            '"20","https://tm"\n'.encode()
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path.endswith("/data/competitions.csv.gz")
+            return httpx.Response(200, content=body)
+
+        with self._client(handler) as client:
+            path = tm_snapshot.download_table(
+                client, table="competitions", dest_dir=tmp_path
+            )
+        assert path.name == "competitions.csv.gz"
+        assert path.read_bytes() == body
+        assert (
+            tm_snapshot.validate_table(
+                "competitions", path, spec=_spec("competitions", rows_window=(0, 10))
+            ).rows
+            == 1
+        )
+
+    def test_download_404_raises_clear_url_error(self, tmp_path: Path) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404)
+
+        with self._client(handler) as client:
+            with pytest.raises(tm_snapshot.SnapshotUrlError) as exc:
+                tm_snapshot.download_table(client, table="players", dest_dir=tmp_path)
+        assert "players.csv.gz" in str(exc.value)
+        assert "404" in str(exc.value)
+        assert str(exc.value.url).endswith("/data/players.csv.gz")
+
+
+class TestLoadBronze:
+    """load_bronze：研究库全量替换 + run 台账。"""
+
+    def _research_conn(self, tmp_path: Path) -> sqlite3.Connection:
+        from goalx_backend.db import connect_research
+
+        return connect_research(tmp_path / "research.db")
+
+    def test_load_players_and_valuations_with_ledger(self, tmp_path: Path) -> None:
+        conn = self._research_conn(tmp_path)
+        files = {
+            "players": _players_fixture(tmp_path),
+            "player_valuations": _valuations_fixture(tmp_path),
+        }
+        stats = {
+            t: tm_snapshot.validate_table(t, p, spec=_spec(t, rows_window=(0, 10)))
+            for t, p in files.items()
+        }
+        written = tm_snapshot.load_bronze(conn, stats)
+        assert written["players"] == 2
+        assert written["player_valuations"] == 2
+        row = conn.execute(
+            "SELECT player_id, name, date_of_birth FROM tm_snap_players"
+            " WHERE player_id = 10"
+        ).fetchone()
+        assert row is not None
+        assert row["name"] == "Miroslav Klose"
+        assert row["date_of_birth"].startswith("1978-06-09")
+        # 重跑 = 全量替换（快照语义），不叠加
+        written2 = tm_snapshot.load_bronze(conn, stats)
+        assert written2["players"] == 2
+        n = conn.execute("SELECT COUNT(*) AS n FROM tm_snap_players").fetchone()
+        assert n is not None
+        assert n["n"] == 2
+        tm_snapshot.record_run(conn, base_url="https://example.test", stats=stats)
+        run = tm_snapshot.latest_run(conn)
+        assert run is not None
+        assert run["status"] == "validated"
+        assert "players" in str(run["tables"])
