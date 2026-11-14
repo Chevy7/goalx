@@ -1,7 +1,7 @@
 # 14 回测调参路径性能画像与根因票（用户裁定 2026-11-14：性能异常一律根因+解决）
 
 Type: research
-Status: open（**排序约束：票 12 修订 1 的 byte-match 重跑完成后才准动引擎**；画像阶段可先行）
+Status: resolved（合 main；correctness 三结论全立：91.8% 根因/负载归因=推断成立/b 案三路留人裁；F1 线程化变体回归选项空间）
 
 ## Question
 
