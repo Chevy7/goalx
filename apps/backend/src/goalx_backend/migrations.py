@@ -3652,8 +3652,323 @@ def _apply_research_v3(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_research_v4(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v4（feature-mining 票 08）：A1 dcaribou 冻结快照 bronze 八表 + run 台账。
+
+    （版本号说明：票 05 book_close 占 v2、票 07 decade 占 v3，本票顺延 v4/v5/v6。）
+
+    快照语义 = 全量替换（loader DELETE 后整装，非增量 upsert）；
+    冻结基准（2026-11-15 R2 直下核对）：player_valuations 656,301 行 max
+    2026-06-12 / games 88,958 行 max 2026-07-06 / appearances 1,894,350 行
+    max 2026-06-28 / game_lineups 3,179,016 行 max 2026-07-06。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_players (
+            player_id INTEGER PRIMARY KEY,
+            first_name TEXT,
+            last_name TEXT,
+            name TEXT NOT NULL,
+            last_season INTEGER,
+            current_club_id INTEGER,
+            player_code TEXT,
+            country_of_birth TEXT,
+            city_of_birth TEXT,
+            country_of_citizenship TEXT,
+            date_of_birth TEXT,
+            sub_position TEXT,
+            position TEXT,
+            foot TEXT,
+            height_in_cm INTEGER,
+            contract_expiration_date TEXT,
+            agent_name TEXT,
+            image_url TEXT,
+            international_caps INTEGER,
+            international_goals INTEGER,
+            current_national_team_id INTEGER,
+            url TEXT,
+            current_club_domestic_competition_id TEXT,
+            current_club_name TEXT,
+            market_value_in_eur INTEGER,
+            highest_market_value_in_eur INTEGER
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tm_snap_players_club"
+        + " ON tm_snap_players (current_club_id)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_player_valuations (
+            player_id INTEGER NOT NULL,
+            date TEXT NOT NULL,
+            market_value_in_eur INTEGER,
+            current_club_name TEXT,
+            current_club_id INTEGER,
+            player_club_domestic_competition_id TEXT,
+            PRIMARY KEY (player_id, date)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_competitions (
+            competition_id TEXT PRIMARY KEY,
+            competition_code TEXT,
+            name TEXT,
+            sub_type TEXT,
+            type TEXT,
+            country_id INTEGER,
+            country_name TEXT,
+            domestic_league_code TEXT,
+            confederation TEXT,
+            total_clubs INTEGER,
+            url TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_clubs (
+            club_id INTEGER PRIMARY KEY,
+            club_code TEXT,
+            name TEXT,
+            domestic_competition_id TEXT,
+            total_market_value REAL,
+            squad_size INTEGER,
+            average_age REAL,
+            foreigners_number INTEGER,
+            foreigners_percentage REAL,
+            national_team_players INTEGER,
+            stadium_name TEXT,
+            stadium_seats INTEGER,
+            net_transfer_record TEXT,
+            coach_name TEXT,
+            last_season INTEGER,
+            filename TEXT,
+            url TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_games (
+            game_id INTEGER PRIMARY KEY,
+            competition_id TEXT NOT NULL,
+            season TEXT,
+            round TEXT,
+            date TEXT,
+            home_club_id INTEGER,
+            away_club_id INTEGER,
+            home_club_goals INTEGER,
+            away_club_goals INTEGER,
+            home_club_position INTEGER,
+            away_club_position INTEGER,
+            home_club_manager_name TEXT,
+            away_club_manager_name TEXT,
+            stadium TEXT,
+            attendance INTEGER,
+            referee TEXT,
+            url TEXT,
+            home_club_formation TEXT,
+            away_club_formation TEXT,
+            home_club_name TEXT,
+            away_club_name TEXT,
+            aggregate TEXT,
+            competition_type TEXT
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tm_snap_games_lookup"
+        + " ON tm_snap_games (competition_id, date)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_appearances (
+            appearance_id TEXT PRIMARY KEY,
+            game_id INTEGER NOT NULL,
+            player_id INTEGER NOT NULL,
+            player_club_id INTEGER,
+            player_current_club_id INTEGER,
+            date TEXT,
+            player_name TEXT,
+            competition_id TEXT,
+            yellow_cards INTEGER,
+            red_cards INTEGER,
+            goals INTEGER,
+            assists INTEGER,
+            minutes_played INTEGER
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tm_snap_appearances_player"
+        + " ON tm_snap_appearances (player_id)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_transfers (
+            player_id INTEGER NOT NULL,
+            transfer_date TEXT NOT NULL,
+            transfer_season TEXT,
+            from_club_id INTEGER,
+            to_club_id INTEGER,
+            from_club_name TEXT,
+            to_club_name TEXT,
+            transfer_fee REAL,
+            market_value_in_eur REAL,
+            player_name TEXT,
+            PRIMARY KEY (player_id, transfer_date, from_club_id, to_club_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_game_lineups (
+            game_lineups_id TEXT PRIMARY KEY,
+            date TEXT,
+            game_id INTEGER NOT NULL,
+            player_id INTEGER NOT NULL,
+            club_id INTEGER,
+            player_name TEXT,
+            type TEXT,
+            position TEXT,
+            number INTEGER,
+            team_captain INTEGER
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tm_snap_game_lineups_game"
+        + " ON tm_snap_game_lineups (game_id, club_id, type)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_snap_runs (
+            id INTEGER PRIMARY KEY,
+            observed_at TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            status TEXT NOT NULL
+                CHECK (status IN ('validated', 'failed')),
+            tables TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    for operation in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER tm_snap_runs_no_{operation.lower()}
+                BEFORE {operation} ON tm_snap_runs
+                BEGIN SELECT RAISE(ABORT, 'tm_snap_runs is append-only'); END
+            """
+        )
+
+
+def _apply_research_v5(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v5（feature-mining 票 08）：身份桥 v1 四表 + 账 run 台账。
+
+    桥 = 源T pid ↔ 快照 player_id 确定性链接（club×号码×DOB 核验）；
+    链接/队列/club 链接全量替换重建（derive 语义），runs append-only。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_club_links (
+            league_cn TEXT NOT NULL,
+            club_cn TEXT NOT NULL,
+            club_tm_id INTEGER NOT NULL,
+            club_tm_name TEXT,
+            votes INTEGER NOT NULL,
+            method TEXT NOT NULL
+                CHECK (method IN ('scoreline_unique', 'club_votes', 'manual')),
+            PRIMARY KEY (league_cn, club_cn)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_club_bridge_queue (
+            league_cn TEXT NOT NULL,
+            club_cn TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            PRIMARY KEY (league_cn, club_cn, reason)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_player_links (
+            srct_pid TEXT PRIMARY KEY,
+            tm_player_id INTEGER NOT NULL,
+            games INTEGER NOT NULL,
+            dob_verified INTEGER NOT NULL,
+            evidence TEXT NOT NULL,
+            first_seen TEXT,
+            last_seen TEXT,
+            parse_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (tm_player_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_player_bridge_queue (
+            srct_pid TEXT NOT NULL,
+            reason TEXT NOT NULL
+                CHECK (reason IN (
+                    'game_unmatched', 'no_lineup', 'number_missing',
+                    'number_ambiguous', 'dob_conflict', 'pid_conflict')),
+            detail TEXT NOT NULL,
+            parse_version TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (srct_pid, reason)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tm_player_bridge_runs (
+            id INTEGER PRIMARY KEY,
+            observed_at TEXT NOT NULL,
+            parse_version TEXT NOT NULL,
+            anchor_fixtures INTEGER NOT NULL,
+            account TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    for operation in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER tm_player_bridge_runs_no_{operation.lower()}
+                BEFORE {operation} ON tm_player_bridge_runs
+                BEGIN SELECT RAISE(ABORT, 'tm_player_bridge_runs is append-only'); END
+            """
+        )
+
+
+def _apply_research_v6(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v6（feature-mining 票 08 correctness F8）：链接表补 tier 归属列。
+
+    first_league_cn 落库（桥建时 pid 首见联赛），消费侧 tier 归属不再依赖
+    迭代序重推。一次性 ALTER——由 _apply_chain 写锁内 check+apply+记账
+    原子保护（非幂等步，audit 批C #11 同机制）。
+    """
+    conn.execute("ALTER TABLE tm_player_links ADD COLUMN first_league_cn TEXT")
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
     (3, _apply_research_v3),
+    (4, _apply_research_v4),
+    (5, _apply_research_v5),
+    (6, _apply_research_v6),
 )

@@ -71,8 +71,11 @@ def migrate_research(conn: sqlite3.Connection) -> int:
     """
     研究库迁移（boundary-hardening 票 07②）：连接时即席执行。
 
-    链内只有幂等 CREATE IF NOT EXISTS——研究库无部署方迁移步骤，免一个
-    运维前置（运行面库迁移由部署方/CLI 执行的既有约定不变）。
+    链内幂等 CREATE IF NOT EXISTS 为主；v2 起含一次性 DDL（append-only
+    trigger、v4 的 ALTER 加列）——非幂等步由 _apply_chain 写锁内
+    check+apply+记账原子保护（audit 批C #11 机制，feature-mining 票 08
+    correctness F9 注记）。研究库无部署方迁移步骤，免一个运维前置
+    （运行面库迁移由部署方/CLI 执行的既有约定不变）。
     """
     return _apply_chain(conn, RESEARCH_MIGRATIONS)
 
