@@ -32,16 +32,31 @@ from itertools import pairwise
 from statistics import fmean, median, pstdev, quantiles
 from typing import cast
 
-from goalx_backend.betting.versioning import rolling_clv_window_rows
+from goalx_backend.betting.versioning import (
+    rolling_clv_window_rows,
+    settled_auto_clv_rows,
+)
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.evaluation import edge_scan, h8_drift, jc_overround
 
 # ---- prereg 常数（附录 D 节冻结值；调整=改代码=PR 人审） ----
 
-CLV_CLOCK_THRESHOLD = 0.03  # 3%（概率域）
+CLV_CLOCK_THRESHOLD = 0.03  # 3%（概率域）——点估计腿：窗 50 均值（票 09 后不变）
 CLV_CLOCK_MIN_N = 50  # 票 01 触发器 A 滚动窗同数＝活动窗注数（2026-11-11 人裁）
-CLV_CLOCK_SE_GATE = 2.0  # 单侧 2SE（票 01 同门）
+#: 票 09（method-audit-20261114，2026-11-14，E-36 修订）：显著性腿从固定样本
+#: 2.0SE 检验换 anytime-valid 置信序列（normal mixture 界，见
+#: ``clv_clock_cs_half_width``）。单侧 α 取与旧 2.0SE 门等效水平
+#: α=Φ(−2)=0.5·erfc(2/√2)≈0.02275（票面人裁决项未裁、spec 要求选型带
+#: 出处：Howard, Ramdas, McAuliffe & Sekhon (2021), "Time-uniform,
+#: nonparametric, nonasymptotic confidence sequences", Ann. Statist.
+#: 49(2):1055–1080——normal mixture 置信序列；ρ² 调谐参考 Waudby-Smith &
+#: Ramdas (2023) §betting CS 的「按预期样本量选 ρ」）。判定腿样本=累计流
+#: （``settled_auto_clv_rows``），窗 50 反复读数的 peeking 校正由此生效；
+#: ρ²=0.2=在预注册读数点 n*=50 处最小化半宽的闭式解（u=n·ρ²≈10 使
+#: (u+1)/u·ln((u+1)/α²) 最小）。
+CLV_CLOCK_ALPHA = 0.5 * math.erfc(2.0 / math.sqrt(2.0))  # =Φ(−2)≈0.02275
+CLV_CLOCK_CS_RHO2 = 0.2  # mixture 尺度 ρ²（调谐于 n*=50；大 n 仅 log 因子敏感）
 #: 探索钟止损窗=回路轮次（周拍活跃日计数；2026-11-11 人裁 mining-loop 票 03
 #: 裁决一 A/二③：原 365 日日历窗废止——验证介质=历史回放，钟量的是回路
 #: 产出率，剩余价值=LLM 费用止损；52 轮=原 12 月窗的周批等价）。
@@ -252,22 +267,63 @@ class CLVClockReading:
     se: float | None
     status: str  # "ok" | "insufficient"
     clock: str = "clv_main"
+    #: 累计流统计（票 09/E-36 修订）：显著性腿判定样本=全量已结算 auto 纸面
+    #: CLV（无窗上限）；窗面 n/mean/se（晨检消费形状）不变。回放/单流面
+    #: 缺累计时置 0/None（谓词回退窗口统计套同款 CS 界，见
+    #: ``clv_clock_fired_from_stats``）。
+    cum_n: int = 0
+    cum_mean: float | None = None
+    cum_se: float | None = None
 
     @property
     def fired(self) -> bool:
-        """触发建议 L1（严格不等恰界不触发；n 不足恒不触发）。"""
+        """触发建议 L1（严格不等，恰界不触发；n 不足恒不触发）。"""
         if self.status != "ok" or self.mean is None or self.se is None:
             return False
-        return clv_clock_fired_from_stats(self.n, self.mean, self.se)
+        return clv_clock_fired_from_stats(
+            self.n,
+            self.mean,
+            self.se,
+            cum_n=self.cum_n,
+            cum_mean=self.cum_mean,
+            cum_se=self.cum_se,
+        )
+
+
+def clv_clock_cs_half_width(n: int, se: float) -> float:
+    """
+    anytime-valid 置信序列半宽（票 09/E-36 修订选型，写死出处与常数）。
+
+    **选型**：Howard, Ramdas, McAuliffe & Sekhon (2021), "Time-uniform,
+    nonparametric, nonasymptotic confidence sequences", Ann. Statist.
+    49(2):1055–1080 的 normal mixture 置信序列——对均值的置信下界在
+    **一切时点同时**成立（P(μ 越界于任意 t)≤α），正是滚动 50 注反复读数
+    （逐月显式读+晨检逐日只读）需要的 peeking 校正；固定样本 z 检验在
+    重复读数下误差率复利（G-1：假阴性方向=真 edge 存在时过早收缩）。
+
+    **公式**（正态 mixture，子高斯尺度 σ=se·√n 代入）：
+
+        w(n) = se · sqrt( ((n·ρ²+1)/(n·ρ²)) · ln((n·ρ²+1)/α²) )
+
+    **常数**：α=CLV_CLOCK_ALPHA=Φ(−2)≈0.02275（与旧 2.0SE 单侧等效，
+    「换界后晨检语义不变、只换判定数学」）；ρ²=CLV_CLOCK_CS_RHO2=0.2
+    （预注册读数点 n*=50 处最小化半宽的闭式解 u=n·ρ²≈10；大 n 仅 log
+    因子敏感——累计流增长下宽度仍随 1/√n 收缩）。n=50 时 w=3.31069·se
+    （比旧 2.0·se 宽——anytime 一致性的代价）。
+    """
+    u = n * CLV_CLOCK_CS_RHO2
+    return se * math.sqrt((u + 1.0) / u * math.log((u + 1.0) / (CLV_CLOCK_ALPHA**2)))
 
 
 def clv_clock_fired(clvs: Sequence[float]) -> bool:
     """
-    主钟谓词：n≥50 ∧ mean<3% ∧ 非显著为正（严格不等，恰界不触发）。
+    主钟谓词（单流形）：n≥50 ∧ mean<3% ∧ 非显著为正（严格不等，恰界不触发）。
 
-    「非显著为正」= 无法在单侧 2SE 水平确认 CLV>0，即 ¬(mean>0 ∧
-    mean>2·SE)；恰 2SE 不显著（严格 > 才显著）。SE=pstdev/√n（票 01
-    触发器 A 同款算路）。
+    「非显著为正」= anytime-valid CS 下界 ≤0（票 09/E-36 修订，见
+    ``clv_clock_cs_half_width``），即 ¬(mean>0 ∧ mean>w(n))；恰 w 不显著
+    （严格 > 才显著）。单流形无累计读数（B.1 回放面/边界测试独立算路），
+    套本流统计的 CS 界——w(50)=3.31·se 比旧 2SE 宽，读数面语义不变。
+    SE=pstdev/√n（票 01 触发器 A 同款算路）。
     """
     if len(clvs) < CLV_CLOCK_MIN_N:
         return False
@@ -276,13 +332,32 @@ def clv_clock_fired(clvs: Sequence[float]) -> bool:
     return clv_clock_fired_from_stats(len(clvs), mean, se)
 
 
-def clv_clock_fired_from_stats(n: int, mean: float, se: float) -> bool:
-    """主钟谓词（统计量形：读数账回放与 B.1 边界测试的独立算路口）。"""
+def clv_clock_fired_from_stats(
+    n: int,
+    mean: float,
+    se: float,
+    *,
+    cum_n: int = 0,
+    cum_mean: float | None = None,
+    cum_se: float | None = None,
+) -> bool:
+    """
+    主钟谓词（统计量形：读数账回放与 B.1 边界测试的独立算路口）。
+
+    票 09/E-36 修订：点估计腿不变（窗 n≥50 ∧ 窗 mean<3%）；显著性腿=
+    **累计流** anytime-valid CS（cum_* 提供时——累计 n 随读数增长，真 edge
+    下下界稳定 >0，「滚动 50 注反复读数」的过早收缩风险由此消除）；无累计
+    读数（回放面/单流）回退窗口统计套同款 CS 界（保守可复算）。
+    """
     if n < CLV_CLOCK_MIN_N:
         return False
-    return mean < CLV_CLOCK_THRESHOLD and not (
-        mean > 0.0 and mean > CLV_CLOCK_SE_GATE * se
-    )
+    if mean >= CLV_CLOCK_THRESHOLD:
+        return False
+    if cum_n > 0 and cum_mean is not None and cum_se is not None:
+        j_mean, j_width = cum_mean, clv_clock_cs_half_width(cum_n, cum_se)
+    else:  # 无累计读数（回放面/单流）：回退窗口统计套同款 CS 界
+        j_mean, j_width = mean, clv_clock_cs_half_width(n, se)
+    return not (j_mean > 0.0 and j_mean > j_width)
 
 
 def clv_clock_reading(
@@ -297,12 +372,20 @@ def clv_clock_reading(
     （数据跨度，无注=读数时刻）；window_end=**读数时刻**（F3 裁定的
     读数账防重键口径——冻结窗下两次真实读各留一行，不可用末注
     settled_at，否则 INSERT OR IGNORE 吞行断流）。
+
+    票 09/E-36 修订：另载累计流统计（cum_*，``settled_auto_clv_rows`` 全量）
+    供显著性腿（anytime-valid CS）判定；窗面 n/mean/se（晨检消费形状）
+    不变——「换界后晨检语义不变、只换判定数学」。
     """
     resolved = now or datetime.now(UTC)
     rows = rolling_clv_window_rows(conn)
     clvs = [clv for _, clv in rows]
     window_start = rows[0][0] if rows else resolved.isoformat(timespec="seconds")
     window_end = resolved.isoformat(timespec="seconds")
+    cum_clvs = [clv for _, clv in settled_auto_clv_rows(conn)]
+    cum_n = len(cum_clvs)
+    cum_mean = fmean(cum_clvs) if cum_clvs else None
+    cum_se = pstdev(cum_clvs) / (cum_n**0.5) if cum_clvs else None
     if len(clvs) < CLV_CLOCK_MIN_N:
         return CLVClockReading(
             window_start=window_start,
@@ -311,6 +394,9 @@ def clv_clock_reading(
             mean=None,
             se=None,
             status="insufficient",
+            cum_n=cum_n,
+            cum_mean=cum_mean,
+            cum_se=cum_se,
         )
     return CLVClockReading(
         window_start=window_start,
@@ -319,6 +405,9 @@ def clv_clock_reading(
         mean=fmean(clvs),
         se=pstdev(clvs) / (len(clvs) ** 0.5),
         status="ok",
+        cum_n=cum_n,
+        cum_mean=cum_mean,
+        cum_se=cum_se,
     )
 
 
@@ -409,6 +498,9 @@ def clv_threshold_baseline(
     位置与「若按主钟口径逐窗判读会触发多少」——赢面系统的回放窗若大
     比例触发，即阈失真（校准结论=人裁，报告只出数）。n<50 的窗不进
     判读面（evaluated 如实分列，不冒充）。
+
+    票 09/E-36 修订注：回放窗无累计流读数，逐窗判读走单流回退口径
+    （窗统计套 CS 界，``clv_clock_fired_from_stats``）。
     """
     evaluated = [r for r in readings if r.n >= CLV_CLOCK_MIN_N]
     means = sorted(r.mean for r in evaluated)
@@ -1058,7 +1150,16 @@ def record_clock_readings(
                 clv.se,
                 int(clv.fired),
                 json.dumps(
-                    {"status": clv.status, "mean": clv.mean, "se": clv.se},
+                    {
+                        "status": clv.status,
+                        "mean": clv.mean,
+                        "se": clv.se,
+                        # 票 09/E-36 修订：累计流统计入 detail（判定腿样本可复原；
+                        # 表列不动，扩展走 detail JSON）
+                        "cum_n": clv.cum_n,
+                        "cum_mean": clv.cum_mean,
+                        "cum_se": clv.cum_se,
+                    },
                     ensure_ascii=False,
                 ),
                 utc_now_iso(),

@@ -23,6 +23,11 @@ from typing import Iterable, Sequence
 import duckdb
 import numpy as np
 
+from goalx_backend.evaluation.multiple_testing import (
+    Candidate,
+    bh_with_supply_filter,
+)
+
 BRONZE = "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz"
 DUCK = "/Users/chevy/goalx-data/duckdb/corpus.duckdb"
 NEWS_EVENTS = "/Users/chevy/goalx-data/silver/guardian/news_event/all/data.parquet"
@@ -686,6 +691,80 @@ def em1_round_missing_groups(rows: Sequence[dict]) -> list[tuple[str, str]]:
     return [g for g in EM1_ROUND_BH_GROUPS if g not in seen]
 
 
+# ------------------ BH 前预注册供给过滤（method-audit 票 09，E-32 修订 E） ------------------
+
+EM1_VALIDATION_SUPPLY_FLOOR = 200.0
+"""预注册供给门槛=§4 验证窗 n 地板（200 场；09-em1-protocol.md 修订 E）。
+
+修订 E 不引入新数值：地板自协议冻结起就在 §4 预注册（「地板不过=样本
+不足如实入账」）；修订只是把它从「p=1.0 占位入族撑分母」升级为「BH 前
+机械剔除留痕」（独立过滤合法：Bourgon, Gentleman & Huber 2010, PNAS
+107:9546——与 p 无关的过滤不破坏 FDR 控制）。过滤谓词只读验证窗 n_fx，
+与 p 无关（按 p 筛=违约维持，修订 C 红线；共享助手侧 p 改写探针
+fail-loud）。执行载体=goalx_backend.evaluation.multiple_testing。"""
+
+
+def _round_family_candidates(rows: Sequence[dict]) -> list[Candidate]:
+    """轮族候选装载（修订 E 形态）：(key, p, 供给=验证窗 n_fx)。
+
+    key 与 em1_round_family 一致（验证条目 entry_id）；p=验证窗单侧 p
+    （z 非有限→1.0，修订 C 占位语义不变）；供给=该候选验证窗覆盖场数，
+    验证窗无行者供给=0.0（断供=未达门槛，剔除留痕不撑分母）。
+    """
+    val: dict[str, dict] = {}
+    for r in rows:
+        if r.get("window") == "validation":
+            base, _sep, _w = r["entry_id"].rpartition("-")
+            val[base] = r
+    family: list[Candidate] = []
+    for r in rows:
+        if r.get("window") == "search" and r.get("stage") == "candidate":
+            base, _sep, _w = r["entry_id"].rpartition("-")
+            vrow = val.get(base)
+            z = _parse_z(vrow.get("z", "")) if vrow is not None else float("nan")
+            try:
+                supply = float(vrow.get("n_fx", "")) if vrow is not None else 0.0
+            except (TypeError, ValueError):
+                supply = 0.0
+            family.append(
+                Candidate(
+                    key=f"{base}-validation",
+                    p=one_sided_p(z) if math.isfinite(z) else 1.0,
+                    supply=supply,
+                )
+            )
+    return family
+
+
+def em1_round_bh_dual(
+    ledger_path: str | None = None,
+) -> tuple[object | None, list[tuple[str, str]]]:
+    """轮级 BH 双口径裁定面（修订 E；须在调用方落完搜索+验证账后调）。
+
+    完整轮：全族经共享助手 ``bh_with_supply_filter``——过滤口径（供给
+    达标者 BH，分母=m_filtered）为操作面；全分母口径（m_full，修订 C
+    保守口径）为敏感性对照；剔除候选逐行留痕（供给读数随行）。轮不完整
+    （missing_groups 非空）→ (None, missing) fail-closed 不裁。返回
+    (DualDenominatorBH | None, missing_groups)。
+    """
+    path = em1_round_ledger_path() if ledger_path is None else ledger_path
+    ledger_all = read_trial_ledger(path)
+    missing = em1_round_missing_groups(ledger_all)
+    if missing:
+        return None, missing
+    result = bh_with_supply_filter(
+        _round_family_candidates(ledger_all),
+        supply_ok=lambda c: c.supply >= EM1_VALIDATION_SUPPLY_FLOOR,
+    )
+    return result, missing
+
+
+def em1_round_bh_summary(ledger_path: str | None = None) -> dict | None:
+    """轮级 BH 双口径摘要（09/10 脚本报告面：分母双报+剔除留痕一行化）。"""
+    result, _missing = em1_round_bh_dual(ledger_path)
+    return None if result is None else result.as_report()
+
+
 def em1_round_adjudicate(
     ledger_path: str | None = None,
 ) -> tuple[set[str], list[tuple[str, float]], list[tuple[str, str]]]:
@@ -693,17 +772,19 @@ def em1_round_adjudicate(
 
     装载全轮族→完整性 fail-closed→一次 BH：missing_groups 非空时返回
     bh_pass=空集（不裁，候选留 bh_pending，调用方打印收口指引），否则
-    返回 bh_family(round_family)。ledger_path 缺省=当前轮台账文件
+    经 ``em1_round_bh_dual`` 裁定（修订 E：BH 前预注册供给过滤，操作面=
+    过滤分母口径；共享助手=goalx_backend.evaluation.multiple_testing），
+    bh_pass=过滤口径幸存者。ledger_path 缺省=当前轮台账文件
     （em1_round_ledger_path，轮=台账文件边界）。返回
     (bh_pass, round_family, missing_groups)。
     """
     path = em1_round_ledger_path() if ledger_path is None else ledger_path
     ledger_all = read_trial_ledger(path)
     round_family = em1_round_family(ledger_all)
-    missing = em1_round_missing_groups(ledger_all)
-    if missing:
+    result, missing = em1_round_bh_dual(path)
+    if result is None:
         return set(), round_family, missing
-    return bh_family(round_family), round_family, missing
+    return set(result.survivors), round_family, missing
 
 
 def em1_round_rejected_rows(rows: Sequence[dict], bh_pass: set[str]) -> list[dict]:

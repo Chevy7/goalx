@@ -20,12 +20,14 @@ import numpy as np
 
 from _lib import (
     COARSE_LABELS,
+    EM1_VALIDATION_SUPPLY_FLOOR,
     append_trial_ledger,
     coarse_idx,
     clustered_mean,
     devig,
     em1_pre_adjudication_rows,
     em1_format_z,
+    em1_round_bh_summary,
     em1_round_finalize,
     em1_round_ledger_path,
     ladder_coherent,
@@ -317,6 +319,17 @@ def main() -> None:
         print(
             f"[轮级 BH 未裁] 轮族不完整：缺 {missing_groups} 的 search 账——缺报缩族与先筛后校"
             "同罪（修订 C）；候选留 bh_pending，轮内其余脚本落账后重跑本脚本收口"
+        )
+    else:
+        # 修订 E（method-audit 票 09）：分母双报（全 m 与过滤 m）+剔除留痕——
+        # 断供/未达 §4 n 地板的候选在 BH 前机械剔除，占位不再 ×(m_full/m_filtered)
+        # 均匀膨胀调整后 p（E-48 形态 m=41→27、最小 adj 0.917→0.604）
+        dual = em1_round_bh_summary(LEDGER)
+        assert dual is not None
+        print(
+            f"[轮级 BH 双口径] 全分母 m={dual['m_full']} / 过滤分母 m={dual['m_filtered']}"
+            f"（供给门槛 n_fx≥{EM1_VALIDATION_SUPPLY_FLOOR:.0f} 机械剔除 {len(dual['removed'])} 条，修订 E）；"
+            f"存活：过滤口径 {len(dual['survivors'])} / 全分母口径 {len(dual['survivors_full'])}"
         )
 
     promoted = [(f, s) for (f, s), (_m, ok) in val_cache.items() if ok and f"09-A-{f}-{s}-validation" in bh_pass]

@@ -313,6 +313,20 @@ def test_digest_markdown_escapes_statement_cell(db: sqlite3.Connection) -> None:
     assert cells[-2].strip() == "含管符\\|与 换行的措辞"
 
 
+def test_digest_carries_s1_detection_floor_note(db: sqlite3.Connection) -> None:
+    """票 09：S1 报告明示探测下限——「本周无发现≠1–2pp 信号不存在」
+    防误读注记必须出现在 JSON notes 与 MD 两视图（数字出处 E-33/票 04）。"""
+    report = edge_scan.build_edge_digest(db, week_end=_BUSINESS_DATE)
+    mde_notes = [n for n in report["notes"] if "MDE₈₀≈9.3pp" in n]
+    assert len(mde_notes) == 1
+    assert "≠1–2pp 信号不存在" in mde_notes[0]  # 防误读句
+    md = edge_scan._render_markdown(report)
+    assert "S1 探测下限：MDE₈₀≈9.3pp@n≥100" in md
+    assert "≠1–2pp 信号不存在" in md
+    # 去∧后的门语义注记同步（旧「只收紧不放宽」措辞废止）
+    assert not any("只收紧不放宽" in n for n in report["notes"])
+
+
 # ---- 票 32：Romano-Wolf stepdown（S1 多重校正，21 段族；只收紧不放宽） ----
 
 
@@ -381,16 +395,40 @@ class TestRomanoWolfStepdown:
         assert rw["p10-20:d"]["crossed_rw"] is True
 
     def test_rw_never_loosens_and_p_rw_dominates_p_raw(self):
-        """结构不变量：crossed_rw ⊆ crossed；p_rw ≥ p_raw（max 统计量 ≥ 单统计量）。"""
+        """结构不变量（票 09 去∧后）：crossed_rw ⟺ p_rw≤α（观测可估段）；
+        p_rw ≥ p_raw（max 统计量 ≥ 单统计量）；缺组/退化段恒不越门。"""
         rows, triples, _ = _lone_borderline_world()
         segments = edge_scan.calibration_segments(rows)
         rw = edge_scan.romano_wolf_stepdown(triples, segments)
-        for key, seg in segments.items():
-            entry = rw[key]
+        for key, entry in rw.items():
             assert entry["p_raw"] >= 0.0
             assert entry["p_rw"] >= entry["p_raw"] - 1e-12
-            if not seg["crossed"]:
-                assert entry["crossed_rw"] is False  # 未过未校正门者 RW 不可能放开
+            seg = segments.get(key)
+            observed = seg is not None and seg["n"] > 0 and seg["se"] > 0
+            if observed:
+                # 去∧（method-audit 票 09）：RW 单独作门——未校正门不再放行/拦门
+                assert entry["crossed_rw"] == (entry["p_rw"] <= edge_scan.S1_RW_ALPHA)
+            else:
+                assert entry["crossed_rw"] is False  # 缺组/统计量不可估恒不越门
+
+    def test_deconj_strong_small_n_segment_crosses_rw_only(self):
+        """去∧方向钉死：n<100 强偏离段（z≈4.0）旧门拦截（n 地板），RW 单门
+        放行——票 04 T-2 的 FWER 功效回收面（0.7% 过保守让回名义 5%）。"""
+        n, n_d = 60, 20
+        # af=20/60=0.3333，dev=0.1833，se=sqrt(.15·.85/60)=0.04610 → z≈3.98
+        matches = (
+            [((0.15, 0.15, 0.70), 1)] * n_d
+            + [((0.15, 0.15, 0.70), 0)] * 12
+            + [((0.15, 0.15, 0.70), 2)] * (n - n_d - 12)
+        )
+        rows, triples = _rw_world(matches)
+        segments = edge_scan.calibration_segments(rows)
+        d_seg = segments["p10-20:d"]
+        assert d_seg["n"] == n  # n=60 < S1_MIN_N=100 → 未校正门（含 n 地板）不越
+        assert d_seg["crossed"] is False
+        rw = edge_scan.romano_wolf_stepdown(triples, segments)
+        assert rw["p10-20:d"]["p_rw"] <= edge_scan.S1_RW_ALPHA  # 强偏离 RW 仍显著
+        assert rw["p10-20:d"]["crossed_rw"] is True  # 去∧后 RW 单门放行（旧门死锁）
 
     def test_family_is_full_21_segments_absent_as_p_one(self):
         """族=注册全 21 段（E-32 修订 C 同精神）：缺组段以 p=1 入族不缺席。"""
@@ -432,6 +470,73 @@ class TestRomanoWolfStepdown:
         segments = edge_scan.calibration_segments(rows)
         rw = edge_scan.romano_wolf_stepdown(triples, segments)
         assert not any(e["crossed_rw"] for e in rw.values())
+
+
+@pytest.mark.slow
+def test_s1_deconj_calibrated_world_fwer(tmp_path: Path) -> None:
+    """
+    票 09 去∧的合成校准世界对照（教训 #34：门改动必须带校准数字，不许凭直觉）。
+
+    闭式/实测出处（票 04 报告 research/04 §三 T-2 + 票 32 附注，2026-11-10
+    真窗结构 300 世界实测）：「未校正门 ∧ RW」叠加 FWER=**0.7%** vs 目标
+    α=5%（≈7× 过保守）；去∧（RW 单独作门）把名义 α 让回 ≈5% 带。
+
+    本测试：固定概率结构（heterogeneous 三向——若干段 n≥100、若干段
+    n<100，同构真窗形态），N_WORLDS 个「市场恰校准」世界独立抽实现向，
+    全管线（calibration_segments + romano_wolf_stepdown）跑两门：
+
+    - RW 单门 any-crossed 率落 ≈5% 带（FWER 名义利用恢复）；
+    - 旧 ∧ 门 any-crossed 率显著低于之（复现 0.7% 量级的过保守对照）。
+    """
+    import random
+
+    n_matches = 200
+    n_worlds = 60
+    replicates = 800
+
+    # 固定结构（独立 RNG 流）：平局概率 0.18..0.32、胜负比 0.2..0.8 展开
+    # ——p20-30:d 等主段 n≥100、多数边段 n<100（真窗 520 场形态同构）
+    struct_rng = random.Random(20261114)
+    structure = []
+    for _ in range(n_matches):
+        pd = 0.18 + 0.14 * struct_rng.random()
+        w = 0.2 + 0.6 * struct_rng.random()
+        structure.append(((1 - pd) * w, pd, (1 - pd) * (1 - w)))
+    seg_n = edge_scan.calibration_segments(_rw_world([(t, 0) for t in structure])[0])
+    assert any(s["n"] >= edge_scan.S1_MIN_N for s in seg_n.values())  # 有 n≥100 段
+    assert any(s["n"] < edge_scan.S1_MIN_N for s in seg_n.values())  # 有 n<100 段
+
+    rw_crossed_worlds = 0
+    conj_crossed_worlds = 0
+    for k in range(n_worlds):
+        rng = random.Random(f"fwersim:{k}")
+        matches = []
+        for probs in structure:
+            u = rng.random()
+            outcome = 0 if u < probs[0] else (1 if u < probs[0] + probs[1] else 2)
+            matches.append((probs, outcome))
+        rows, triples = _rw_world(matches)
+        segments = edge_scan.calibration_segments(rows)
+        rw = edge_scan.romano_wolf_stepdown(
+            triples, segments, replicates=replicates, seed="rw-fwersim"
+        )
+        if any(e["crossed_rw"] for e in rw.values()):
+            rw_crossed_worlds += 1
+        # 旧 ∧ 门（对照复现，非现役）：未校正门 ∧ p_rw≤α
+        if any(
+            seg["crossed"] and rw[key]["crossed_rw"] for key, seg in segments.items()
+        ):
+            conj_crossed_worlds += 1
+
+    rw_fwer = rw_crossed_worlds / n_worlds
+    conj_fwer = conj_crossed_worlds / n_worlds
+    # RW 单门 FWER 落 ≈5% 带（票 04：目标 5%；MC B=800 离散化略保守）。
+    # 实测锚点（种子固定确定性）：RW 单门 4/60=6.7%（60 世界二项 se≈2.8%，
+    # 与名义 5% 一致）；旧 ∧ 门 0/60（票 32 真窗结构 300 世界实测 0.7% 同量级）
+    assert 0.02 <= rw_fwer <= 0.09, f"RW 单门 FWER={rw_fwer}"
+    # 旧 ∧ 门复现 0.7% 量级过保守（票 04/票 32 实测：叠加 ≪ 名义）
+    assert conj_fwer <= 0.05, f"旧 ∧ 门 FWER={conj_fwer}"
+    assert conj_fwer < rw_fwer, "去∧必须把过保守让回（conj < rw-solo）"
 
 
 def test_s1_rw_fields_in_payload_and_strong_landing(

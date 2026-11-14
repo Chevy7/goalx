@@ -13,7 +13,11 @@ correctness 审查 rdjson 五 finding 回归）：
    stage 二批落账，不被 entry_id 幂等吞；
 7. 落账 z=6dp（F4）：装载读回裁定与全精度同判（3dp 在刃缘会反向翻转）；
 8. BH 拒绝终态行（F5）：完整轮裁定后被拒候选追加 stage=bh_rejected，
-   台账终态可区分「轮未齐」与「裁毕被拒」。
+   台账终态可区分「轮未齐」与「裁毕被拒」；
+9. BH 前预注册供给过滤（method-audit 票 09，E-32 修订 E）：断供/未达
+   §4 验证窗 n 地板（200 场）的候选在 BH 前机械剔除留痕，分母双报
+   （全 m 与过滤 m）——过滤与 p 无关（按 p 筛=违约维持，共享助手探针
+   fail-loud）；裁定走 goalx_backend.evaluation.multiple_testing 共享助手。
 
 被测面=docs/plans/autoresearch-20261107/reports/_lib.py 的纯函数接缝
 （产品结算面不在本票范围，此处只钉研究脚本语义）。
@@ -205,7 +209,7 @@ _LEDGER_COLS = [
 ]
 
 
-def _ledger_row(entry_id: str, *, stage: str, z: str = "") -> dict:
+def _ledger_row(entry_id: str, *, stage: str, z: str = "", n_fx: str = "200") -> dict:
     """合成试验账行：ticket/facet 取 entry_id 前两段、window 取末段（与真实账同构）。"""
     ticket, facet, _ = entry_id.split("-", 2)
     window = entry_id.rpartition("-")[2]
@@ -220,7 +224,7 @@ def _ledger_row(entry_id: str, *, stage: str, z: str = "") -> dict:
                 "F1",
                 "s",
                 window,
-                "200",
+                n_fx,
                 "20",
                 "ev",
                 "0.0000",
@@ -616,3 +620,97 @@ class TestBhRejectedTerminalRows:
             "09-A-F3-英超×<20%-bh",
             "10-B-B4-慢-联赛带-bh",
         }
+
+
+# ------- 9. BH 前预注册供给过滤（method-audit 票 09 / E-32 修订 E） -------
+
+
+def _supply_filtered_round() -> list[dict]:
+    """完整轮台账（三组齐）：1 强候选（p≈0.0018）+ 18 供给达标弱候选
+    + 1 验证窗 n_fx=90（未达 §4 地板 200）候选——过滤分母 19 / 全分母 20。
+
+    p=0.0018 为票 04 前瞻闭式例（research/04 §三 T-1）：分母翻转形态
+    （m=27 adj≈0.049 存活 vs m=41 adj≈0.074 死）由共享助手黄金样例
+    test_multiple_testing.py 钉死；本组数据钉轮裁定接线行为。
+    """
+    z = f"{_z_for_p(0.0018):.6f}"
+    rows = [
+        _ledger_row("09-A-F3-强带-search", stage="candidate", z=z),
+        _ledger_row("09-A-F3-强带-validation", stage="bh_pending", z=z),
+    ]
+    for i in range(18):
+        rows.append(
+            _ledger_row(f"10-B-B1-弱带-{i:02d}-search", stage="candidate", z="0.000")
+        )
+        rows.append(
+            _ledger_row(
+                f"10-B-B1-弱带-{i:02d}-validation", stage="bh_pending", z="0.000"
+            )
+        )
+    # 断供候选：验证窗覆盖 90 场 < 200 地板 → BH 前机械剔除
+    rows.append(_ledger_row("10-C-C3-断供-search", stage="candidate", z="0.000"))
+    rows.append(
+        _ledger_row("10-C-C3-断供-validation", stage="bh_pending", z="0.000", n_fx="90")
+    )
+    return rows
+
+
+class TestSupplyFilteredRoundBh:
+    def test_insufficient_supply_leaves_denominator_and_flips_verdict(self, tmp_path):
+        # 行为变化=供给过滤生效（票 09 接线目的）：p=0.0018 信号在过滤分母
+        # （m=19，adj≈0.034≤0.05）下存活；全分母（m=20）此处不翻转——翻转
+        # 形态由共享助手黄金样例钉死（test_multiple_testing E-48/前瞻例）。
+        # 裁定口径=过滤分母（修订 E 操作面）。
+        path = _write_r2_ledger(tmp_path, _supply_filtered_round())
+        bh_pass, family, missing = lib.em1_round_adjudicate(path)
+        assert missing == []
+        assert len(family) == 20  # 轮级族装载不变（含占位，修订 C 口径保留）
+        assert bh_pass == {"09-A-F3-强带-validation"}
+
+    def test_supply_floor_edge_is_preregistered_protocol_floor(self):
+        # 门槛真源=协议 §4 验证窗 n 地板（200 场）——修订 E 不引入新数值，
+        # 只把已预注册的地板从「如实入账不判阴阳」升级为「BH 前机械剔除」
+        assert lib.EM1_VALIDATION_SUPPLY_FLOOR == 200.0
+
+    def test_candidate_without_validation_row_counts_as_supply_zero(self, tmp_path):
+        # 验证窗无行者（断供形态）：供给=0 → 剔除分母（p=1.0 占位不再撑分母）
+        rows = _supply_filtered_round()
+        rows = [r for r in rows if not r["entry_id"].startswith("10-C-C3-断供")]
+        rows.append(_ledger_row("10-C-C3-无验证-search", stage="candidate", z="0.000"))
+        path = _write_r2_ledger(tmp_path, rows)
+        summary = lib.em1_round_bh_summary(path)
+        assert summary is not None
+        assert summary["m_full"] == 20  # 轮族装载仍含无验证行者（20 条 search 候选）
+        assert summary["m_filtered"] == 19  # 无验证行者供给 0 → 剔除
+        removed_keys = [key for key, _supply, _note in summary["removed"]]
+        assert removed_keys == ["10-C-C3-无验证-validation"]
+
+    def test_bh_summary_dual_denominators_and_removal_audit(self, tmp_path):
+        # 双口径报告面（修订 E：审读者可见分母选择对存活的影响）+剔除留痕
+        path = _write_r2_ledger(tmp_path, _supply_filtered_round())
+        summary = lib.em1_round_bh_summary(path)
+        assert summary is not None
+        assert summary["m_full"] == 20
+        assert summary["m_filtered"] == 19
+        assert summary["survivors"] == ["09-A-F3-强带-validation"]
+        # 剔除留痕：断供候选的供给读数随行（可复原可审计）
+        assert summary["removed"] == [
+            ("10-C-C3-断供-validation", 90.0, summary["removed"][0][2])
+        ]
+
+    def test_incomplete_round_summary_is_none(self, tmp_path):
+        # 轮不完整 fail-closed 不裁（修订 C）——供给过滤不得绕过缺组防护
+        path = _write_r2_ledger(tmp_path, _two_script_ledger())  # 缺 10-C
+        assert lib.em1_round_bh_summary(path) is None
+        bh_pass, _family, missing = lib.em1_round_adjudicate(path)
+        assert missing == [("10", "C")]
+        assert bh_pass == set()
+
+    def test_shared_helper_red_line_propagates(self, tmp_path):
+        # 接缝钉死：_lib 的供给谓词与 p 无关——喂按 p 筛的谓词给共享助手
+        # 必须 fail-loud（红线测试在共享助手侧，此处钉接线不自行实现过滤）
+        from goalx_backend.evaluation import multiple_testing as mt
+
+        cands = [mt.Candidate("x", p=0.5, supply=90.0)]
+        with pytest.raises(ValueError, match=r"依赖 p 值"):
+            mt.bh_with_supply_filter(cands, supply_ok=lambda c: c.p < 1.0)

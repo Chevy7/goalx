@@ -16,8 +16,10 @@
 - **s1 市场校准**：滚动 90 日窗已结算场，JC had as-of 开球三向比例去水，
   按价格带×方向分桶累计实际频率 vs 均值概率，二项 SE 越门
   （n≥门 且 |dev|>2SE）落发现。票 32 起挂 Romano-Wolf stepdown
-  （21 段族 FWER α=0.05；落账口径=未校正门 ∧ RW 门，只收紧不放宽，
-  清「21 段×逐日」未校正债）。``run_s1_decade`` = 研究库
+  （21 段族 FWER α=0.05）；method-audit 票 09（2026-11-14）去∧——
+  落账门=RW stepdown 单独（原「未校正门 ∧ RW」叠加实测 FWER 0.7%
+  vs 目标 5%=7× 过保守，票 04 T-2；未校正读数保留在段 crossed 字段
+  供对照）。``run_s1_decade`` = 研究库
   backtest_predictions 十年回放（口径验证面；只落观测不落发现——十年
   手工版已裁决"长赔高估 3-4pp、扣 13% 抽水后无正 EV 桶"，research/60）。
 - **s2 模型校准/EV 实现**（票 02）：评分层报告面的台账化输出（不重算）。
@@ -310,12 +312,20 @@ def romano_wolf_stepdown(
     - stepdown：按 T 观测值降序 j_(1)..j_(m)，第 l 步零分布统计量
       Q_l^b = max_{k≥l} T_(k)^b（剩余族 max），p_rw(j_(l)) =
       max_{l'≤l} (1+#{Q_{l'}^b ≥ T_(l')})/(B+1)（单调化）。
-    - **只收紧不放宽**：crossed_rw = 注册未校正门（n≥100 且 |z|>2）∧
-      p_rw ≤ α——RW 通过但未过未校正门者不越门（门叠加不替换，红线）。
+    - **crossed_rw = p_rw ≤ α 单门**（method-audit 票 09 去∧，2026-11-14）：
+      RW 单独即控 FWER≤α——原「注册未校正门（n≥100 且 |z|>2）∧ RW」
+      叠加实测 FWER 0.7% vs 目标 5%=7× 过保守（票 04 T-2 闭式+票 32
+      合成校准世界 300 次实测），去∧把名义 α 让回。S1 落账门=本键；
+      未校正读数保留在段 ``crossed`` 字段供对照。统计量不可估的退化段
+      （n=0 或 se=0）不越门（fail-closed 只收紧）。
 
     固定种子（seed 串）→ 同输入逐位可复现（台账幂等/审计可复算的前提）。
     返回全 21 段 {p_raw, p_rw, crossed_rw}；观测段才有真读数，缺组段
     p_raw=p_rw=1.0、crossed_rw=False。
+
+    消费方注意（票 09）：``crossed_rw`` 语义=纯 RW 门；h8_drift 的 R1 门
+    维持「未校正门 ∧ p_rw≤α」叠加（H8 门不在去∧范围），由 h8_drift
+    自行合取 ``seg["crossed"] and seg["crossed_rw"]``。
     """
     stats = _rw_segment_stats(segments)
     t_obs = {
@@ -348,11 +358,10 @@ def romano_wolf_stepdown(
         result[key] = {
             "p_raw": round(p_raw, 6),
             "p_rw": round(running, 6),
-            # 只收紧红线：未过注册未校正门（或统计量不可估）者 RW 永不放行
-            "crossed_rw": bool(
-                eligible and observed is not None and observed.get("crossed")
-            )
-            and running <= alpha,
+            # 票 09（method-audit）去∧：RW stepdown 单独作门（p_rw≤α 即越门；
+            # 未校正 n/|z| 腿退出 S1 落账门——叠加实测 FWER 0.7% vs 目标 5%
+            # =7× 过保守，票 04 T-2）。统计量不可估（n=0/se=0）恒不越门。
+            "crossed_rw": bool(eligible and observed is not None) and running <= alpha,
         }
     return result
 
@@ -1395,8 +1404,13 @@ def _assemble_digest(
         },
         "notes": [
             "晋升=人裁开验证票（六步门），不自动建；dead 同理。",
-            "S1 越门自票 32 起=RW stepdown 校正口径（21 段族 FWER α=0.05；"
-            + "未校正读数保留在段 crossed 字段供对照；只收紧不放宽）。",
+            "S1 越门自票 32 起=RW stepdown 校正口径（21 段族 FWER α=0.05）；"
+            + "method-audit 票 09（2026-11-14）去∧——RW 单独作门（原「未校正门"
+            + " ∧ RW」叠加实测 FWER 0.7% vs 目标 5%=7× 过保守，票 04 T-2）；"
+            + "未校正读数保留在段 crossed 字段供对照。",
+            "S1 探测下限：MDE₈₀≈9.3pp@n≥100（E-33 审计注记）——本周无发现"
+            + "≠1–2pp 信号不存在（90 日窗 n 距 2pp@80% 功效所需 2,500–3,600"
+            + "/带差一个数量级，票 04；该量级结构读数由十年级面承担）。",
             "S2 面 A 置信箱（10×5 玩法）多重比较未校正注记仍在；负 dev=模型高估。",
             "S5 标注不另算 EV——池面 EV 结论已由 H7 裁决归档。",
             "S4 sharp 端点数据来源=corpus as-of（青铜重放，票 19）；纯观测"
@@ -1455,6 +1469,11 @@ def _render_markdown(report: dict[str, Any]) -> str:
     w(
         f"- S1 最新窗 {s1['latest_window']}：越门段 "
         + (", ".join(s1["segments_crossed"]) or "无")
+    )
+    # 票 09：探测下限明示——防「本周无发现」被误读为「1–2pp 信号不存在」
+    w(
+        "- S1 探测下限：MDE₈₀≈9.3pp@n≥100（E-33 审计注记）——本周无发现"
+        + "≠1–2pp 信号不存在（90 日窗 n 差一个数量级，票 04；十年级面另判）"
     )
     s2 = report["s2"]
     s2_ev: dict[str, Any] = s2["ev"] or {}

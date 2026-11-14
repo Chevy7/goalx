@@ -322,6 +322,28 @@ def rolling_clv_window_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]
     return [(str(row["settled_at"]), float(row["clv"])) for row in reversed(rows)]
 
 
+def settled_auto_clv_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]:
+    """
+    全量已结算 auto 纸面注的 (settled_at, clv)（升序）——CLV 主钟累计流读数面。
+
+    method-audit 票 09（2026-11-14，E-36 修订）：主钟显著性腿换 anytime-valid
+    置信序列（Howard et al. 2021 normal mixture），判定用累计样本（滚动 50
+    注反复读数的 peeking 校正）——本读口供累计统计，准入与
+    ``rolling_clv_window_rows`` 同源同门（mode=paper ∧ strategy_version 非空
+    ∧ 已结算 ∧ clv 非空），无窗上限。触发器 A 面（``rolling_clv_window``/
+    ``clv_window_fired``，E-30 CLV 门）零改动。
+    """
+    rows = conn.execute(
+        """
+        SELECT settled_at, clv FROM bets
+        WHERE mode = 'paper' AND strategy_version IS NOT NULL
+          AND settled_at IS NOT NULL AND clv IS NOT NULL
+        ORDER BY settled_at, id
+        """
+    ).fetchall()
+    return [(str(row["settled_at"]), float(row["clv"])) for row in rows]
+
+
 def settled_auto_bet_ids(
     conn: sqlite3.Connection, *, ts_from: str, ts_to: str
 ) -> list[int]:
