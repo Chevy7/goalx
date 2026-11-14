@@ -22,7 +22,9 @@ baseline 对照随本引擎走 gold 配对行）：
   列整族置空=无基准，门=gold 构建一处）——运行时再判只可能是空集上
   的 no-op，不二次判防两套口径；
 - 模拟竞彩价 = fair 赔率 × (1 − haircut)（默认 −10%，票 30 校准/票 17
-  十年重估可替换）；收盘价只作定价/结算基准，不进模型特征；
+  十年重估可替换）；收盘 fair 概率作定价/结算基准，也进 GBM 特征面
+  （fair_h/d/a——市场最强单一特征，gbm_model 票 02；票 11 注记订正旧文
+  「收盘价不进模型特征」）；DC 线只吃赛果行，不消费价格特征；
 - 模拟玩法 had+hhad+ttg（2026-10-10 解锁裁决，票 15 报告+用户点头）：
   had 维持原口径（fair×(1−haircut)）；hhad/ttg 市场侧 = market-λ 联合
   反推矩阵（``joint_lambdas``，票 16 转正）——单 1X2 反推
@@ -1392,6 +1394,11 @@ def _walk_competition(
     for week_key, week_rows in group_by_week(comp_rows):
         week_dates = [m.match_date for m in week_rows]
         first_day = min(week_dates)
+        # walk-forward cutoff 三份同构实现之一（票 11 注记，本处=周最早日−1）：
+        # 研究面 xg_compare._weekly_walk_forward=开球时刻严格<，生产
+        # dc_model.train_competition=as_of 当日（含）——三处口径差异是有意
+        # 为之（各面数据语义不同，method-audit spec Out of Scope 裁不收敛），
+        # 改动须三处同审。
         cutoff = (date.fromisoformat(first_day) - timedelta(days=1)).isoformat()
         while ptr < len(comp_rows) and comp_rows[ptr].match_date <= cutoff:
             row = comp_rows[ptr]

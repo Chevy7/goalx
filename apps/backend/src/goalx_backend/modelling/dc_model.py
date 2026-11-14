@@ -48,9 +48,15 @@ _MIN_TEAMS = 2
 
 
 def implementation_versions() -> dict[str, str]:
-    """实现与关键依赖版本（进工件身份；版本变化 ≠ 同一工件，票 34 验收 6）。"""
+    """
+    实现与关键依赖版本（进工件身份；版本变化 ≠ 同一工件，票 34 验收 6）。
+
+    票 11：scipy/lightgbm/numpy 并入——拟合数值的实际来源，跨依赖升级的
+    重放差异由工件身份解释。复载工件的 versions 冻结自 payload：键集
+    扩容只作用于新建工件，旧三键版本负载工件按冻结值寻址不受影响。
+    """
     versions = {"artifact_schema": str(ARTIFACT_SCHEMA_VERSION)}
-    for dist in ("goalx-backend", "penaltyblog"):
+    for dist in ("goalx-backend", "penaltyblog", "scipy", "lightgbm", "numpy"):
         try:
             versions[dist] = metadata.version(dist)
         except metadata.PackageNotFoundError:  # 环境未装分发包时如实标注
@@ -466,6 +472,12 @@ def train_competition(
     seed: int = 0,
 ) -> TrainingRun:
     """训练一个联赛并落盘（基准 + 可选 bootstrap）。"""
+    # walk-forward cutoff 三份同构实现之一（票 11 注记，本处=生产 as_of
+    # 当日（含）——训练池含 as_of 当日赛果）：引擎
+    # backtest._walk_competition=周最早日−1，研究面
+    # xg_compare._weekly_walk_forward=开球时刻严格<——三处口径差异是有意
+    # 为之（各面数据语义不同，method-audit spec Out of Scope 裁不收敛），
+    # 改动须三处同审。
     resolved_as_of = as_of or rs_store.latest_hist_date(conn, competition)
     rows = training_rows_for(conn, competition, as_of=str(resolved_as_of))
     base = fit_dc_model(rows, competition=competition, half_life_days=half_life_days)

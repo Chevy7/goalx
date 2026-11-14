@@ -29,6 +29,9 @@ PIT 类输入（轨迹收盘与 1h/24h 切片的 published_at）最大值，断�
 的防前视面：market_quote 初/终盘组=页面定义的盘前价（latest 组不进
 特征）；fdhist PSC 族=定义在收盘时点；xG/比分/半场技统=赛后观测
 （标签侧，列名自明，决策面禁用）。
+价格面无统一准入谓词（与新闻面单一真相源 ingest/news_pit.``pit_admitted``
+分面，票 11 互指注记）：本段逐行断言（各源纪元纪律）+ quote_evidence/
+srct_asof 的 as-of 读侧重放即价格面的 PIT 防线。
 
 **卫生接线（A4/A5 单一取数口，不散写第二份语义）**：行政判赛命中 →
 ``admin_excluded=true`` 且不消费该 hist 行任何特征；fdhist 全族 odds 列
