@@ -91,8 +91,11 @@ from goalx_backend.modelling.fusion import (
 )
 from goalx_backend.modelling.gbm_model import (
     GBMArtifact,
+    GBMTuningChoice,
     feature_row,
     fit_gbm_model,
+    gbm_tuning_summary,
+    tune_gbm_model,
 )
 from goalx_backend.modelling.lag_features import LagRow, build_lag_features
 from goalx_backend.modelling.residual_layer import (
@@ -176,6 +179,10 @@ class BacktestParams:
     # 下注过滤（model-v2 票 04）：off=缺省不变；buckets=错价桶特征门控
     # 候选资格（谓词全文入 run params）；random=同接受率随机门（安慰剂）
     bet_filter: str = "off"
+    # GBM 调参（method-audit 票 08）：off=缺省不调参（行为不变，G3 原判读
+    # 不可扰动）；grid=prereg 冻结 9 格小网格+窗内验证尾 early stopping
+    # （选择只用窗内数据，Kapoor L3；仅 model=gbm 合法——DC 对照臂不调参）
+    gbm_tuning: str = "off"
 
 
 @dataclass
@@ -192,6 +199,9 @@ class BacktestResult:
     alpha_log: list[dict[str, object]] = field(default_factory=list)
     # 判别层周级权重轨迹（票 03；off=空），入 run summary 供系数面
     residual_log: list[dict[str, object]] = field(default_factory=list)
+    # GBM 调参周级日志（票 08；off 调参=空），入 run summary 供逐 era
+    # 选中配置表（不同超参形态⇒不同 run 身份：params+本日志承载超参身份）
+    gbm_tuning_log: list[dict[str, object]] = field(default_factory=list)
 
     @property
     def roi(self) -> float:
@@ -1219,6 +1229,18 @@ def _place_week_bets(
 VALID_MARKETS = frozenset({"had", "hhad", "ttg"})
 VALID_MODELS = ("dc", "gbm")
 VALID_BET_FILTERS = ("off", "buckets", "random")
+# 票 08 调参档位：off=缺省不变；grid=prereg 冻结 9 格（gbm_model 常量即冻结值）
+VALID_GBM_TUNINGS = ("off", "grid")
+
+
+def _validate_gbm_tuning(params: BacktestParams) -> None:
+    """GBM 调参档 fail-loud（票 08：档位值+模型线匹配，开跑前拒绝）。"""
+    if params.gbm_tuning not in VALID_GBM_TUNINGS:
+        raise ValueError(
+            f"未知 GBM 调参档 {params.gbm_tuning!r}（合法: {list(VALID_GBM_TUNINGS)}）"
+        )
+    if params.gbm_tuning != "off" and params.model != "gbm":
+        raise ValueError("gbm_tuning 仅 model=gbm 可用（票 08：DC 对照臂同车不调参）")
 
 
 def _validate_layer_params(params: BacktestParams) -> None:
@@ -1235,6 +1257,7 @@ def _validate_layer_params(params: BacktestParams) -> None:
         )
     if params.model not in VALID_MODELS:
         raise ValueError(f"未知模型线 {params.model!r}（合法: {list(VALID_MODELS)}）")
+    _validate_gbm_tuning(params)
     if params.bet_filter not in VALID_BET_FILTERS:
         raise ValueError(
             f"未知下注过滤 {params.bet_filter!r}（合法: {list(VALID_BET_FILTERS)}）"
@@ -1311,17 +1334,56 @@ def _fit_week_model(
     pool: list[TrainingRow],
     gbm_pool: list[tuple[dict[str, float | None], str]],
     cutoff: str,
-) -> tuple[DCArtifact | None, GBMArtifact | None]:
-    """按模型线拟合本周工件（dc=DC；gbm=lightgbm）。"""
+    *,
+    week_key: str = "",
+    week_era: str = "unknown",
+) -> tuple[DCArtifact | None, GBMArtifact | None, dict[str, object] | None]:
+    """
+    按模型线拟合本周工件（dc=DC；gbm=lightgbm，票 08 可选窗内调参）。
+
+    调参轮第三返回值=逐周调参日志行（off 调参=None）：池不足门槛回退
+    历史固定形态（fallback=True，拟合行为与 off 逐字节同旧）；胜出配置
+    按 best_iteration 定轮数在全池复拟合（prereg §1.2）。
+    """
     try:
         if params.model == "gbm":
-            return None, fit_gbm_model(gbm_pool, train_window_end=cutoff)
+            if params.gbm_tuning != "grid":
+                return None, fit_gbm_model(gbm_pool, train_window_end=cutoff), None
+            entry: dict[str, object] = {
+                "week": week_key,
+                "competition": competition,
+                "era": week_era,
+                "n_pool": len(gbm_pool),
+                "fallback": False,
+            }
+            choice: GBMTuningChoice | None = tune_gbm_model(gbm_pool)
+            if choice is None:
+                entry["fallback"] = True
+                artifact = fit_gbm_model(gbm_pool, train_window_end=cutoff)
+                return None, artifact, entry
+            entry |= {
+                "learning_rate": choice.learning_rate,
+                "num_leaves": choice.num_leaves,
+                "min_data_in_leaf": choice.min_data_in_leaf,
+                "best_iteration": choice.best_iteration,
+                "val_logloss": round(choice.val_logloss, 6),
+            }
+            artifact = fit_gbm_model(
+                gbm_pool,
+                train_window_end=cutoff,
+                learning_rate=choice.learning_rate,
+                num_leaves=choice.num_leaves,
+                min_data_in_leaf=choice.min_data_in_leaf,
+                num_boost_round=choice.best_iteration,
+            )
+            return None, artifact, entry
         return (
             fit_dc_model(
                 pool,
                 competition=competition,
                 half_life_days=params.half_life_days,
             ),
+            None,
             None,
         )
     except ValueError as exc:
@@ -1346,6 +1408,15 @@ def _gbm_pool_advance(
             _ftr(row.fthg, row.ftag),
         )
     )
+
+
+def _record_tuning_entry(result: BacktestResult, entry: dict[str, object]) -> None:
+    """票 08：调参日志行入账——回退周计数留痕（非跳周，拟合照常）。"""
+    if entry.get("fallback"):
+        result.skipped["gbm_tuning_fallback_weeks"] = (
+            result.skipped.get("gbm_tuning_fallback_weeks", 0) + 1
+        )
+    result.gbm_tuning_log.append(entry)
 
 
 def _walk_competition(
@@ -1430,21 +1501,30 @@ def _walk_competition(
             )
             continue
         assert_no_lookahead(pool, week_dates)
+        # 本周冻结层（票 01 校准 + 票 02 融合；era 混杂周记 mixed）——
+        # era 先于拟合算（票 08：调参日志行需要周 era）
+        week_eras = {m.era for m in in_window}
+        week_era = next(iter(week_eras)) if len(week_eras) == 1 else "mixed"
         try:
-            artifact, gbm_artifact = _fit_week_model(
-                params, competition, pool, gbm_pool, cutoff
+            artifact, gbm_artifact, tuning_entry = _fit_week_model(
+                params,
+                competition,
+                pool,
+                gbm_pool,
+                cutoff,
+                week_key=week_key,
+                week_era=week_era,
             )
         except _WeekFitFailed:
             result.skipped["fit_failed_weeks"] = (
                 result.skipped.get("fit_failed_weeks", 0) + 1
             )
             continue
+        if tuning_entry is not None:
+            _record_tuning_entry(result, tuning_entry)
         results = {
             m.ref: ResultFacts(home_goals=m.fthg, away_goals=m.ftag) for m in in_window
         }
-        # 本周冻结层（票 01 校准 + 票 02 融合；era 混杂周记 mixed）
-        week_eras = {m.era for m in in_window}
-        week_era = next(iter(week_eras)) if len(week_eras) == 1 else "mixed"
         layer_state.prepare_week(
             params, week_era, result, competition=competition, week_key=week_key
         )
@@ -1590,6 +1670,11 @@ def run_backtest(
                     | (
                         {"residual": residual_weights_summary(result.residual_log)}
                         if result.residual_log
+                        else {}
+                    )
+                    | (
+                        {"gbm_tuning": gbm_tuning_summary(result.gbm_tuning_log)}
+                        if result.gbm_tuning_log
                         else {}
                     ),
                     ensure_ascii=False,
