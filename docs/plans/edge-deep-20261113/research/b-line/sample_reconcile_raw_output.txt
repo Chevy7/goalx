@@ -1,0 +1,13 @@
+06001: ✗ 有差｜total_sale=None；pool_after=0.0；matchList 行数=6≠0 ✗；奖级行数=1；奖级行逐字段一致=是
+07030: ✗ 有差｜total_sale=None；pool_after=0.0；matchList 行数=6≠0 ✗；奖级行数=1；奖级行逐字段一致=是
+13100: ✓ 全对｜total_sale=None；pool_after=46368.0；matchList 行数=6；奖级行数=1；奖级行逐字段一致=是
+16097: ✓ 全对｜total_sale=31332.0；pool_after=0.0；matchList 行数=6；奖级行数=1；奖级行逐字段一致=是
+20079: ✓ 全对｜total_sale=2091648.0；pool_after=2154338.56；matchList 行数=6；奖级行数=1；奖级行逐字段一致=是
+20080: ✓ 全对｜total_sale=4636470.0；pool_after=121679.36；matchList 行数=6；奖级行数=1；奖级行逐字段一致=是
+22133: ✓ 全对｜total_sale=1589116.0；pool_after=1017034.24；matchList 行数=6；奖级行数=2；奖级行逐字段一致=是
+25215: ✓ 全对｜total_sale=2707648.0；pool_after=0.0；matchList 行数=6；奖级行数=2；奖级行逐字段一致=是
+26226: ✓ 全对｜total_sale=783476.0；pool_after=0.0；matchList 行数=6；奖级行数=1；奖级行逐字段一致=是
+22152[洞]: value 键=[]；lotteryDrawNum=None；matchList 行数=0；prizeLevelList 行数=0
+20067[洞]: value 键=[]；lotteryDrawNum=None；matchList 行数=0；prizeLevelList 行数=0
+
+对账结果：7/9 期全字段一致（空号洞探查另计）

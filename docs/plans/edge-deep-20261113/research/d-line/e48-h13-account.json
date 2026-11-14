@@ -1,0 +1,554 @@
+{
+  "stage": "h13-甲案收档",
+  "anchors": {
+    "rows": {
+      "got": 22182,
+      "pin": 22182
+    },
+    "stats_rows": {
+      "got": 22182,
+      "pin": 22182
+    },
+    "cells": {
+      "got": 40,
+      "pin": 40
+    },
+    "admitted": {
+      "got": 39,
+      "pin": 39
+    },
+    "quarantine": {
+      "got": [
+        {
+          "league": "土超",
+          "season": "2024-25",
+          "agreement": 0.8489250435793143,
+          "n_obs": 12047
+        }
+      ],
+      "pin": [
+        {
+          "league": "土超",
+          "season": "2024-25",
+          "agreement": 0.8489250435793143,
+          "n_obs": 12047
+        }
+      ]
+    },
+    "cv_global": {
+      "got": 0.9762191612,
+      "pin": 0.9762191612
+    },
+    "rebuilt_at": {
+      "got": "2026-11-13T19:07:03+00:00",
+      "pin": "2026-11-13T19:07:03+00:00"
+    }
+  },
+  "fragmentation": [
+    {
+      "league": "土超",
+      "season": "2023-24",
+      "matches": 379,
+      "cluster_count": 40,
+      "cluster_overshoot": 7
+    },
+    {
+      "league": "土超",
+      "season": "2024-25",
+      "matches": 341,
+      "cluster_count": 39,
+      "cluster_overshoot": 9
+    },
+    {
+      "league": "土超",
+      "season": "2025-26",
+      "matches": 306,
+      "cluster_count": 37,
+      "cluster_overshoot": 10
+    },
+    {
+      "league": "土超",
+      "season": "2026-27",
+      "matches": 99,
+      "cluster_count": 11,
+      "cluster_overshoot": 0
+    },
+    {
+      "league": "德甲",
+      "season": "2023-24",
+      "matches": 306,
+      "cluster_count": 36,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "德甲",
+      "season": "2024-25",
+      "matches": 306,
+      "cluster_count": 34,
+      "cluster_overshoot": 0
+    },
+    {
+      "league": "德甲",
+      "season": "2025-26",
+      "matches": 306,
+      "cluster_count": 36,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "德甲",
+      "season": "2026-27",
+      "matches": 81,
+      "cluster_count": 9,
+      "cluster_overshoot": 0
+    },
+    {
+      "league": "意甲",
+      "season": "2023-24",
+      "matches": 380,
+      "cluster_count": 42,
+      "cluster_overshoot": 4
+    },
+    {
+      "league": "意甲",
+      "season": "2024-25",
+      "matches": 380,
+      "cluster_count": 41,
+      "cluster_overshoot": 3
+    },
+    {
+      "league": "意甲",
+      "season": "2025-26",
+      "matches": 380,
+      "cluster_count": 40,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "意甲",
+      "season": "2026-27",
+      "matches": 110,
+      "cluster_count": 11,
+      "cluster_overshoot": 0
+    },
+    {
+      "league": "法甲",
+      "season": "2023-24",
+      "matches": 306,
+      "cluster_count": 38,
+      "cluster_overshoot": 4
+    },
+    {
+      "league": "法甲",
+      "season": "2024-25",
+      "matches": 305,
+      "cluster_count": 36,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "法甲",
+      "season": "2025-26",
+      "matches": 305,
+      "cluster_count": 36,
+      "cluster_overshoot": 6
+    },
+    {
+      "league": "法甲",
+      "season": "2026-27",
+      "matches": 90,
+      "cluster_count": 10,
+      "cluster_overshoot": 0
+    },
+    {
+      "league": "苏超",
+      "season": "2023-24",
+      "matches": 204,
+      "cluster_count": 42,
+      "cluster_overshoot": 8
+    },
+    {
+      "league": "苏超",
+      "season": "2024-25",
+      "matches": 198,
+      "cluster_count": 38,
+      "cluster_overshoot": 8
+    },
+    {
+      "league": "苏超",
+      "season": "2025-26",
+      "matches": 198,
+      "cluster_count": 40,
+      "cluster_overshoot": 12
+    },
+    {
+      "league": "苏超",
+      "season": "2026-27",
+      "matches": 75,
+      "cluster_count": 15,
+      "cluster_overshoot": 3
+    },
+    {
+      "league": "英冠",
+      "season": "2023-24",
+      "matches": 552,
+      "cluster_count": 52,
+      "cluster_overshoot": 6
+    },
+    {
+      "league": "英冠",
+      "season": "2024-25",
+      "matches": 552,
+      "cluster_count": 51,
+      "cluster_overshoot": 5
+    },
+    {
+      "league": "英冠",
+      "season": "2025-26",
+      "matches": 552,
+      "cluster_count": 53,
+      "cluster_overshoot": 7
+    },
+    {
+      "league": "英冠",
+      "season": "2026-27",
+      "matches": 180,
+      "cluster_count": 17,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "英超",
+      "season": "2023-24",
+      "matches": 380,
+      "cluster_count": 45,
+      "cluster_overshoot": 7
+    },
+    {
+      "league": "英超",
+      "season": "2024-25",
+      "matches": 380,
+      "cluster_count": 42,
+      "cluster_overshoot": 4
+    },
+    {
+      "league": "英超",
+      "season": "2025-26",
+      "matches": 380,
+      "cluster_count": 40,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "英超",
+      "season": "2026-27",
+      "matches": 100,
+      "cluster_count": 10,
+      "cluster_overshoot": 0
+    },
+    {
+      "league": "荷甲",
+      "season": "2023-24",
+      "matches": 306,
+      "cluster_count": 37,
+      "cluster_overshoot": 3
+    },
+    {
+      "league": "荷甲",
+      "season": "2024-25",
+      "matches": 306,
+      "cluster_count": 41,
+      "cluster_overshoot": 12
+    },
+    {
+      "league": "荷甲",
+      "season": "2025-26",
+      "matches": 306,
+      "cluster_count": 38,
+      "cluster_overshoot": 6
+    },
+    {
+      "league": "荷甲",
+      "season": "2026-27",
+      "matches": 108,
+      "cluster_count": 14,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "葡超",
+      "season": "2023-24",
+      "matches": 306,
+      "cluster_count": 37,
+      "cluster_overshoot": 3
+    },
+    {
+      "league": "葡超",
+      "season": "2024-25",
+      "matches": 306,
+      "cluster_count": 37,
+      "cluster_overshoot": 13
+    },
+    {
+      "league": "葡超",
+      "season": "2025-26",
+      "matches": 306,
+      "cluster_count": 39,
+      "cluster_overshoot": 8
+    },
+    {
+      "league": "葡超",
+      "season": "2026-27",
+      "matches": 98,
+      "cluster_count": 13,
+      "cluster_overshoot": 2
+    },
+    {
+      "league": "西甲",
+      "season": "2023-24",
+      "matches": 380,
+      "cluster_count": 42,
+      "cluster_overshoot": 6
+    },
+    {
+      "league": "西甲",
+      "season": "2024-25",
+      "matches": 380,
+      "cluster_count": 44,
+      "cluster_overshoot": 8
+    },
+    {
+      "league": "西甲",
+      "season": "2025-26",
+      "matches": 380,
+      "cluster_count": 42,
+      "cluster_overshoot": 9
+    },
+    {
+      "league": "西甲",
+      "season": "2026-27",
+      "matches": 119,
+      "cluster_count": 15,
+      "cluster_overshoot": 3
+    }
+  ],
+  "fragmentation_note": "prereg §1.4 review 概要句（33 格碎裂/+2~+7）与存储 stats 的两种自然汇总均不精确相等（vs期望 34/40、完整季 +0..+13）；行数/格数/准入/quarantine/CV 硬锚全对齐，判=概要约数+定义歧义，无装配漂移证据，注记待人裁",
+  "table_reconciliation": {
+    "rederived_rows": 22182,
+    "table_rows": 22182,
+    "identical": true,
+    "note": "admitted 39 格全行 7 字段逐位比对（quarantine 格两口径均零行）"
+  },
+  "recount": {
+    "checks": {
+      "末两轮总场数": {
+        "got": 553,
+        "pin": 553
+      },
+      "末两轮一死一活（主判读面）": {
+        "got": 67,
+        "pin": 67
+      },
+      "末轮一死一活": {
+        "got": 17,
+        "pin": 17
+      },
+      "末三轮一死一活": {
+        "got": 156,
+        "pin": 156
+      },
+      "末四轮一死一活": {
+        "got": 275,
+        "pin": 275
+      },
+      "末两轮双死": {
+        "got": 474,
+        "pin": 474
+      },
+      "末两轮双活": {
+        "got": 12,
+        "pin": 12
+      },
+      "flag 提前夺冠/提前降级/欧战席位已定": {
+        "got": [
+          50,
+          81,
+          312
+        ],
+        "pin": [
+          50,
+          81,
+          312
+        ]
+      },
+      "滚动 2026-27 末两轮 场/一死一活": {
+        "got": [
+          183,
+          47
+        ],
+        "pin": [
+          183,
+          47
+        ]
+      },
+      "三季+滚动一死一活": {
+        "got": 114,
+        "pin": 114
+      }
+    },
+    "all_match": true
+  },
+  "descriptive": {
+    "face_n": 67,
+    "per_league": {
+      "土超": 1,
+      "德甲": 11,
+      "意甲": 10,
+      "法甲": 11,
+      "苏超": 2,
+      "英冠": 11,
+      "英超": 4,
+      "荷甲": 10,
+      "葡超": 7
+    },
+    "anchor_supply": {
+      "jc": 37,
+      "avgc": 59,
+      "both": 33,
+      "sc0_note": "一死一活苏超面 n=2，JC 在场 0（2022/23 起断供背景）"
+    },
+    "readings": {
+      "alive_win|pooled": {
+        "n": 33,
+        "mean": 0.21984430979634956,
+        "se": 0.4030787847202693,
+        "mde80": 1.1294267547861947
+      },
+      "alive_win|确认(2024-25+2025-26)": {
+        "n": 27,
+        "mean": 0.6716162954824495,
+        "se": 0.3816329142478389,
+        "mde80": 1.0693354257224446
+      },
+      "alive_win|验证(2023-24)": {
+        "n": 6,
+        "mean": -1.8131296257910992,
+        "se": 1.1404759338491908,
+        "mde80": 3.1956135666454326
+      },
+      "dead_win|pooled": {
+        "n": 33,
+        "mean": 0.6064336576052458,
+        "se": 0.43458181633444326,
+        "mde80": 1.21769824936911
+      },
+      "dead_win|确认(2024-25+2025-26)": {
+        "n": 27,
+        "mean": 0.1622238446007805,
+        "se": 0.3695570036507234,
+        "mde80": 1.035498724229327
+      },
+      "dead_win|验证(2023-24)": {
+        "n": 6,
+        "mean": 2.605377816125339,
+        "se": 1.5733341538913674,
+        "mde80": 4.4084822992036115
+      },
+      "draw|pooled": {
+        "n": 33,
+        "mean": -0.8262779674015942,
+        "se": 0.18666070617319863,
+        "mde80": 0.5230232986973026
+      },
+      "draw|确认(2024-25+2025-26)": {
+        "n": 27,
+        "mean": -0.8338401400832288,
+        "se": 0.17769565293490988,
+        "mde80": 0.4979032195236175
+      },
+      "draw|验证(2023-24)": {
+        "n": 6,
+        "mean": -0.7922481903342377,
+        "se": 0.6980620382344322,
+        "mde80": 1.9559698311328793
+      },
+      "focus_o4_8_dead_win": {
+        "n": 9,
+        "mean": 0.47915482973511814,
+        "se": 0.2676496330590418,
+        "mde80": 0.7499542718314353
+      }
+    },
+    "focus_rows": [
+      {
+        "sid": "2607234",
+        "league": "意甲",
+        "season": "2024-25",
+        "o_dead": 6.1,
+        "gap_pp": 1.1756610982774918
+      },
+      {
+        "sid": "2607240",
+        "league": "意甲",
+        "season": "2024-25",
+        "o_dead": 4.25,
+        "gap_pp": 1.5253506007875477
+      },
+      {
+        "sid": "2595183",
+        "league": "法甲",
+        "season": "2024-25",
+        "o_dead": 4.45,
+        "gap_pp": -0.027078472508101914
+      },
+      {
+        "sid": "2598441",
+        "league": "英冠",
+        "season": "2024-25",
+        "o_dead": 6.66,
+        "gap_pp": 1.3342525920333554
+      },
+      {
+        "sid": "2598453",
+        "league": "英冠",
+        "season": "2024-25",
+        "o_dead": 5.8,
+        "gap_pp": -0.029959612924171375
+      },
+      {
+        "sid": "2399395",
+        "league": "英超",
+        "season": "2023-24",
+        "o_dead": 5.9,
+        "gap_pp": 0.5788027672030016
+      },
+      {
+        "sid": "2592531",
+        "league": "荷甲",
+        "season": "2024-25",
+        "o_dead": 5.1,
+        "gap_pp": 0.10540250414260155
+      },
+      {
+        "sid": "2790992",
+        "league": "荷甲",
+        "season": "2025-26",
+        "o_dead": 4.75,
+        "gap_pp": -0.9892670397825376
+      },
+      {
+        "sid": "2611958",
+        "league": "葡超",
+        "season": "2024-25",
+        "o_dead": 4.95,
+        "gap_pp": 0.6392290303868758
+      }
+    ],
+    "epm1_sensitivity": {
+      "E-1": 74,
+      "base": 67,
+      "E+1": 83
+    },
+    "appendix_descriptive_only": {
+      "末三轮一死一活": 156,
+      "末四轮一死一活": 275,
+      "末两轮双死(无欲对峙)": 474,
+      "note": "附录描述对照，不进判读（prereg §1.4 甲案钉死）"
+    }
+  },
+  "verdict": "无法识别（功效不足，n=67，MDE₈₀ 随报）——预注册判决词原文（prereg §1.4 甲案：描述性交付，不进三窗判读机械、不入 BH 族）"
+}
