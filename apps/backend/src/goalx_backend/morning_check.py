@@ -643,7 +643,14 @@ def check_h8_drift(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
     if payload.get("triggered"):
         crossed = h8_drift.crossed_keys(payload)
         scope = f"（越门 {','.join(crossed)}）" if crossed else ""
-        parts.append(f"H8 漂移事件{scope}——触发重扫协议（人裁执行，prereg-h8 §4）")
+        note = h8_drift.rescan_annotation(conn, crossed, now=now)
+        if note is not None:
+            # prereg-h8 修订 2：同向已重扫 90 日冷却 ⇒ 注记态黄非红
+            # （门值零放松，findings 照落——只降告警语义防永久红训练无视）
+            worst = DEGRADED
+            parts.append(f"H8 漂移事件{scope}——{note}")
+        else:
+            parts.append(f"H8 漂移事件{scope}——触发重扫协议（人裁执行，prereg-h8 §4）")
     gap = h8_drift.week_gap_note(h8_drift.latest_window_keys(conn))
     if gap is not None:
         if worst != FAIL:

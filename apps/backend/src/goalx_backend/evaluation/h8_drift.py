@@ -37,7 +37,7 @@ import json
 import math
 import sqlite3
 from collections.abc import Callable, Iterable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 from goalx_backend import odds_math as om
@@ -677,6 +677,58 @@ def crossed_keys(report: dict[str, Any]) -> list[str]:
         prefix = "close1x2:" if name == READING_R2 else ""
         keys.extend(f"{prefix}{key}" for key in raw)
     return keys
+
+
+# 修订 2（2026-11-14 人裁批准）：同向已重扫的 90 日冷却注记。
+# 台账=执行重扫时人工落一行 edge_observations（§4.5 执行者=人），
+# payload={executed_at, window, segment_keys[, faces, verdicts]}；
+# 人裁撤销=追加同 window 键的 {"revoked": true} 行（append-only，REPLACE
+# 同键顶替原文档化于修订 2 生效记录）。
+RESCAN_LEDGER_SCANNER = "h8-rescan-ledger"
+RESCAN_NOTE_DAYS = 90
+_RESCAN_LEDGER_SQL = """
+SELECT payload FROM edge_observations WHERE scanner = ? ORDER BY created_at DESC
+"""
+
+
+def rescan_annotation(
+    conn: sqlite3.Connection, crossed: list[str], *, now: datetime
+) -> str | None:
+    """
+    越门键是否落在某次已执行重扫的冷却内（修订 2 注记态判据，纯读）。
+
+    规则=过去 90 日内存在一条重扫台账行（``revoked`` 行除外）且其
+    ``segment_keys`` 覆盖当前全部越门键（同向再触发）⇒ 返回注记文案；
+    新键/超期/撤销 ⇒ None（照常红）。门值零放松——注记只降晨检告警
+    语义，findings 照落、判门照算。
+    """
+    if not crossed:
+        return None
+    rows = conn.execute(_RESCAN_LEDGER_SQL, (RESCAN_LEDGER_SCANNER,)).fetchall()
+    for (payload_json,) in rows:
+        # 台账行由人手工落库（§4.5）——逐行零容错解析防一行坏数据炸整检
+        # （correctness F1：naive 时戳/缺键/坏 JSON 一律跳过，判读向红安全）
+        try:
+            row = json.loads(str(payload_json))
+            if row.get("revoked"):
+                continue
+            executed = datetime.fromisoformat(str(row["executed_at"]))
+            if executed.tzinfo is None:
+                executed = executed.replace(tzinfo=UTC)
+            keys = {str(k) for k in row["segment_keys"]}
+            in_cooldown = 0 <= (now - executed).days <= RESCAN_NOTE_DAYS
+            window = str(row["window"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if not in_cooldown:
+            continue
+        if set(crossed) <= keys:
+            return (
+                f"慢性趋势已处置-注记态（{window} 重扫 "
+                f"{executed.date().isoformat()}，{RESCAN_NOTE_DAYS} 日冷却内"
+                "同向不重复告警）"
+            )
+    return None
 
 
 def latest_window_keys(conn: sqlite3.Connection, *, limit: int = 2) -> list[str]:
