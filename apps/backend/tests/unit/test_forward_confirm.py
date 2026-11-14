@@ -5,6 +5,8 @@
 dry-run 不写账（历史尾周伪前向面，零前向读数）；另钉功效目标 28
 的精确枚举复算、前向面资格判据（排除集/回溯/单臂/窗外）、检查点
 两触发与未到期路径「只计数不分组」的机械 peeking 禁令。
+correctness 批修复订 2：月读面方向盲向三量——(b,c) 不可解测试钉住
+（两组不同 (b,c) 产出相同输出三元组）。
 """
 
 import hashlib
@@ -317,7 +319,8 @@ def test_empty_forward_face_reports_not_due(tool, tmp_path, capsys) -> None:
 
 def test_insufficient_n_hides_composition_and_p(tool, tmp_path, capsys) -> None:
     # 10 前向格、3 不一致（b=2/c=1，<28），未越 cap ⇒ 未到期：
-    # 边际（DC 1/10、GBM 2/10）与 n=3 可见，b/c 构成与 p 不可见
+    # 方向盲向三量（修订 2）可见——累计新周数 10、n 不一致格 3、两臂存活
+    # 合计 3；分臂边际（可逆推 b/c）、b/c 构成与 p 不可见
     dc = [("E0", "2026-W47", 0.0), ("E0", "2026-W48", 0.06), ("D1", "2026-W49", 0.0)]
     dc += [(f"L{i}", f"2027-W{i:02d}", 0.0) for i in range(1, 8)]  # 一致不活 7 格
     gbm = [("E0", "2026-W47", 0.06), ("E0", "2026-W48", 0.0), ("D1", "2026-W49", 0.06)]
@@ -331,11 +334,54 @@ def test_insufficient_n_hides_composition_and_p(tool, tmp_path, capsys) -> None:
     assert "未到期" in out
     assert "禁判读" in out
     assert "n 不一致格 3" in out
-    assert "DC 存活 1/10" in out
-    assert "GBM 存活 2/10" in out
+    assert "累计新周数（配对格）10" in out
+    assert "存活合计 3" in out
+    assert "DC 存活" not in out  # 分臂边际泄方向（修订 2 删）
+    assert "GBM 存活" not in out
     assert "b（GBM" not in out
     assert "[verdict]" not in out
     assert "p=" not in out
+
+
+def test_monthly_face_direction_blind_bc_unsolvable(tool, tmp_path, capsys) -> None:
+    """修订 2：三量输出下 (b,c) 不可解——两组不同 (b,c) 产出相同输出。
+
+    面 A（b=2,c=1）与面 B（b=1,c=2）方向相反，但累计新周数 10、n 不一致
+    格 3、存活合计 3 全同——[accrual] 行逐字节一致，效应方向对月读不可见。
+    （分臂边际可经恒等式 b=(n+alive_gbm−alive_dc)/2 逆推配对构成，故不披露。）
+    """
+    base = [(f"L{i}", f"2027-W{i:02d}", 0.0, 0.0) for i in range(1, 8)]  # 7 一致不活
+    face_a = [
+        *base,
+        ("E0", "2026-W47", 0.0, 0.06),  # b：GBM 活 DC 不活
+        ("E0", "2026-W48", 0.0, 0.06),  # b
+        ("D1", "2026-W49", 0.06, 0.0),  # c：DC 活 GBM 不活
+    ]
+    face_b = [
+        *base,
+        ("E0", "2026-W47", 0.0, 0.06),  # b
+        ("E0", "2026-W48", 0.06, 0.0),  # c
+        ("D1", "2026-W49", 0.06, 0.0),  # c
+    ]
+    accrual_lines = []
+    for name, cells in (("fwd-a.db", face_a), ("fwd-b.db", face_b)):
+        db = _make_db(
+            tmp_path / name,
+            {
+                "ma13-forward-dc-control": [(c, w, dc_a) for c, w, dc_a, _ in cells],
+                "ma13-forward-gbm-tuned": [(c, w, gbm_a) for c, w, _, gbm_a in cells],
+            },
+        )
+        code, out = _run_cli(tool, [str(db), "--as-of", "2027-01-15"], capsys)
+        assert code == 3
+        assert "[verdict]" not in out
+        assert "p=" not in out
+        assert "DC 存活" not in out
+        assert "GBM 存活" not in out
+        (accrual,) = (ln for ln in out.splitlines() if ln.startswith("[accrual]"))
+        accrual_lines.append(accrual)
+    assert accrual_lines[0] == accrual_lines[1]  # 不同 (b,c) 同输出=不可解
+    assert "存活合计 3" in accrual_lines[0]
 
 
 def test_forward_db_without_runs_fails_loud(tool, tmp_path, capsys) -> None:

@@ -12,10 +12,11 @@
 
    uv run python docs/plans/method-audit-20261114/research/13-forward-confirm/evaluate_forward.py FORWARD_DB [--as-of YYYY-MM-DD]
 
-   未到期（前向面空 / n 不一致格 <28 且未越日历截止）⇒ 只出描述性面
-   （配对格数、两臂存活边际、n_discordant 触发进度），**不计算不打印**
-   b/c 构成与 p 值，退出码 3；到期 ⇒ 终读（McNemar 精确 p + 构成 + 预冻结
-   判决词），退出码 0。
+   未到期（前向面空 / n 不一致格 <28 且未越日历截止）⇒ 只出**方向盲向**
+   描述性面（累计新周数、n_discordant 触发进度、两臂存活合计——修订 2：
+   分臂边际可经恒等式 b=(n+alive_gbm−alive_dc)/2 逆推 b/c，故不披露），
+   **不计算不打印** b/c 构成与 p 值，退出码 3；到期 ⇒ 终读（McNemar 精确
+   p + 构成 + 预冻结判决词），退出码 0。
 
 2. 排除集冻结程序（prereg §2 逐字；幂等=同源重跑逐字节一致）::
 
@@ -428,22 +429,27 @@ def print_face_disclosure(face: ForwardFace) -> None:
 
 
 def describe_accrual(face: ForwardFace, n_discordant: int, as_of: date, reason: str) -> None:
-    """未到期/月读描述性面（prereg §5：只落描述性，禁判读）。
+    """未到期/月读描述性面（prereg §6+修订 2：方向盲向，禁判读）。
 
-    刻意不展示 b/c 构成与 p——边际（各臂存活数）与 n_discordant 不可逆推
-    配对构成，触发进度可见而效应方向不可见（peeking 禁令的机械兑现）。
+    只披露三量：累计新周数（读窗配对格数）、n 不一致格、两臂存活合计。
+    **不分臂披露存活边际**——alive_gbm−alive_dc=b−c，配合 n 可经恒等式
+    b=(n+alive_gbm−alive_dc)/2 逆推 b/c（修订 2 缘由：原「不可逆推」命题
+    为假），三量面下 (b,c) 不可解，触发进度可见而效应方向不可见
+    （peeking 禁令的机械兑现）。
     """
 
     window = read_window(face)
-    alive_dc = sum(1 for k in window if is_survivor(face.pairs[k][0]))
-    alive_gbm = sum(1 for k in window if is_survivor(face.pairs[k][1]))
+    alive_pooled = sum(
+        1 for k in window for alpha in face.pairs[k] if is_survivor(alpha)
+    )
     print_face_disclosure(face)
     print(
-        f"[accrual] 截至 {as_of}：DC 存活 {alive_dc}/{len(window)}；"
-        f"GBM 存活 {alive_gbm}/{len(window)}；n 不一致格 {n_discordant}"
-        f"（目标 {N_TARGET_DISCORDANT}；规划不一致率 {DISC_RATE_PLAN:.4f}/格）"
+        f"[accrual] 截至 {as_of}：累计新周数（配对格）{len(window)}；"
+        f"n 不一致格 {n_discordant}（目标 {N_TARGET_DISCORDANT}；"
+        f"规划不一致率 {DISC_RATE_PLAN:.4f}/格）；两臂存活合计 {alive_pooled}"
+        "（不分臂——方向盲向面，修订 2）"
     )
-    print(f"[status] 未到期——{reason}；描述性面，禁判读（prereg-13 §5 月读纪律）")
+    print(f"[status] 未到期——{reason}；描述性面，禁判读（prereg-13 §6 月读纪律+修订 2）")
 
 
 def run_terminal_read(face: ForwardFace, trigger: str) -> int:
