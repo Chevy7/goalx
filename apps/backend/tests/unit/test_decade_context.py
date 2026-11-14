@@ -426,6 +426,7 @@ def test_belgian_playoff_scope_excluded() -> None:
         _u("b1", "比甲", "2024-25", "2025-03-01 20:00:00", "甲", "乙", 1, 0),
         _u("b2", "比甲", "2024-25", "2025-04-20 20:00:00", "甲", "乙", 1, 0),
         _u("b3", "比甲", "2024-25", "2025-07-27 20:00:00", "丙", "丁", 1, 0),
+        _u("b4", "比甲", "2025-26", "2025-08-09 20:00:00", "丙", "丁", 2, 1),
     ]
     rows, stats, _book3 = dc.build_match_context(universe)
     by_sid = {r["sid"]: r for r in rows}
@@ -434,10 +435,179 @@ def test_belgian_playoff_scope_excluded() -> None:
     assert by_sid["b2"]["scope_flag"] == "playoff_excluded"
     assert by_sid["b2"]["home_pts_pre"] is None
     assert by_sid["b2"]["away_title_gap"] is None
-    # 次季 7 月常规赛回归正常（b3 新 cell 全零）
-    assert by_sid["b3"]["scope_flag"] is None
-    assert by_sid["b3"]["home_pts_pre"] == 0
+    # F3：次季 7 月早开球误键旧 cell（b3 距 b2 98d>45d 且 7 月）——真实格=
+    # 2025-26（corpus 键不可达），榜 NULL 不冒充零表；同月紧随行同检
+    assert by_sid["b3"]["scope_flag"] == "season_boundary_keying"
+    assert by_sid["b3"]["home_pts_pre"] is None
+    assert stats["season_boundary_keyed_rows"] == 1
+    # 次季 8 月正常键新 cell（b4 全零开季）
+    assert by_sid["b4"]["scope_flag"] is None
+    assert by_sid["b4"]["home_pts_pre"] == 0
     assert stats["standings_scope_excluded"] == 1
+
+
+def test_norway_calendar_year_rekey() -> None:
+    """F1：挪超 corpus Aug→Jul 键劈裂日历年赛季——按 kickoff 年重键后
+    春季场不再折入上年秋季（罗森博格 2017-04-03 pts_pre=29 形态的根因）。"""
+    universe = [
+        # 真实 2016 赛季秋段（corpus 键 2016-17）
+        _u("n1", "挪超", "2016-17", "2016-09-18 18:00:00", "罗森博格", "甲", 2, 0),
+        _u("n2", "挪超", "2016-17", "2016-10-02 18:00:00", "罗森博格", "乙", 1, 1),
+        # 真实 2017 赛季春段（corpus 键仍是 2016-17——Aug→Jul 劈裂）
+        _u("n3", "挪超", "2016-17", "2017-04-03 18:00:00", "罗森博格", "丙", 1, 0),
+        # 真实 2017 赛季夏段（corpus 键 2017-18）
+        _u("n4", "挪超", "2017-18", "2017-07-02 18:00:00", "罗森博格", "丁", 0, 2),
+    ]
+    rows, stats, book = dc.build_match_context(universe)
+    by_sid = {r["sid"]: r for r in rows}
+    # 重键：n1/n2 → "2016"，n3/n4 → "2017"（各自成完整日历年格）
+    assert by_sid["n1"]["season"] == "2016"
+    assert by_sid["n2"]["season"] == "2016"
+    assert by_sid["n3"]["season"] == "2017"
+    assert by_sid["n4"]["season"] == "2017"
+    # 春季场（n3）赛前态=新格零表——上年秋季（4 分/2 场）不泄漏
+    assert by_sid["n3"]["home_pts_pre"] == 0
+    assert by_sid["n3"]["home_played_pre"] == 0
+    assert by_sid["n3"]["round_index"] == 1
+    # 夏段（n4）折入春段（3 分/1 场）
+    assert by_sid["n4"]["home_pts_pre"] == 3
+    assert by_sid["n4"]["home_played_pre"] == 1
+    assert ("挪超", "2016") in book
+    assert ("挪超", "2017") in book
+    assert stats["seasons_rekeyed_rows"] == 4
+
+
+def test_cup_in_progress_group_final_suspect() -> None:
+    """F2：进行中赛季杯组末场（9 月）≠决赛——月护栏回落 league_phase+
+    cup_final_suspect 入账；完结组（末场 5 月/6 月上旬）final 判读不变；
+    6 月下旬=下季 Q1 预赛幻影行（欧冠 2015-16..2022-23 真实键形）同护栏。"""
+    universe = [
+        # 完结组：末场 5 月 → final 合法
+        _u(
+            "k0",
+            "欧冠杯",
+            "2023-24",
+            "2023-09-19 03:00:00",
+            "甲",
+            "乙",
+            1,
+            0,
+            stage="main",
+        ),
+        _u(
+            "k1",
+            "欧冠杯",
+            "2023-24",
+            "2024-05-01 03:00:00",
+            "甲",
+            "乙",
+            1,
+            0,
+            stage="main",
+        ),
+        _u(
+            "k2",
+            "欧冠杯",
+            "2023-24",
+            "2024-06-01 03:00:00",
+            "丙",
+            "丁",
+            1,
+            0,
+            stage="main",
+        ),
+        # 进行中组：只有 9-10 月联赛阶段场——末场 10 月非决赛
+        _u(
+            "p1",
+            "欧冠杯",
+            "2026-27",
+            "2026-09-15 03:00:00",
+            "甲",
+            "乙",
+            1,
+            0,
+            stage="main",
+        ),
+        _u(
+            "p2",
+            "欧冠杯",
+            "2026-27",
+            "2026-10-01 03:00:00",
+            "丙",
+            "甲",
+            1,
+            0,
+            stage="main",
+        ),
+        # 幻影组：真决赛 6/1 后跟着下季 Q1 预赛 6/28（stage=main 误键本季）
+        _u(
+            "h0",
+            "欧冠杯",
+            "2018-19",
+            "2019-05-02 03:00:00",
+            "甲",
+            "乙",
+            1,
+            0,
+            stage="main",
+        ),
+        _u(
+            "h1",
+            "欧冠杯",
+            "2018-19",
+            "2019-06-01 03:00:00",
+            "丙",
+            "丁",
+            1,
+            0,
+            stage="main",
+        ),
+        _u(
+            "h2",
+            "欧冠杯",
+            "2018-19",
+            "2019-06-28 02:45:00",
+            "圣达哥林玛",
+            "艾拉斯克特",
+            1,
+            0,
+            stage="main",
+        ),
+    ]
+    rows, stats = dc.build_match_context(universe)[:2]
+    by_sid = {r["sid"]: r for r in rows}
+    assert by_sid["k2"]["cup_phase"] == "final"  # 6 月上旬末场=决赛窗内
+    assert by_sid["p2"]["cup_phase"] == "league_phase"  # 护栏：不冒充 final
+    assert by_sid["p1"]["cup_phase"] == "league_phase"
+    # 幻影组：末场 6/28（下季 Q1 预赛）在决赛窗外——不冒充 final，真决赛
+    # 6/1 行随月界规则=knockout（行级 final 语义只在末场成立）
+    assert by_sid["h2"]["cup_phase"] == "knockout"
+    assert by_sid["h1"]["cup_phase"] == "knockout"
+    assert stats["cup_final_suspect"] == 2  # 进行中组+幻影组入账
+
+
+def test_scottish_july_2021_boundary_keying() -> None:
+    """F3 苏超真实键形：2021-07-31 次季揭幕误键 2020-21 cell（距 5 月末轮
+    >45d）——scope_flag+榜 NULL+不入折（旧行为=折入整张旧季终榜）。"""
+    universe = [
+        _u("sc1", "苏超", "2020-21", "2021-02-06 15:00:00", "流浪者", "凯尔特人", 1, 0),
+        _u("sc2", "苏超", "2020-21", "2021-05-15 15:00:00", "凯尔特人", "流浪者", 0, 1),
+        # 次季揭幕（77d gap、7 月）——corpus Aug 界误键旧 cell
+        _u("sc3", "苏超", "2020-21", "2021-07-31 15:00:00", "哈茨", "流浪者", 1, 0),
+        # 同轮拆号行（8 月起 corpus 键自界新 cell——新格零表）
+        _u("sc4", "苏超", "2021-22", "2021-08-01 14:00:00", "圣米伦", "罗斯郡", 0, 0),
+    ]
+    rows, stats, _book = dc.build_match_context(universe)
+    by_sid = {r["sid"]: r for r in rows}
+    assert by_sid["sc1"]["scope_flag"] is None
+    assert by_sid["sc1"]["home_pts_pre"] == 0  # 旧季首行零表不受影响
+    assert by_sid["sc3"]["scope_flag"] == "season_boundary_keying"
+    assert by_sid["sc3"]["away_pts_pre"] is None  # 旧季终榜不冒充零表
+    # sc3 被旧 cell 折叠排除——sc2（5 月末轮）赛前态不含 sc3（时序本就先于）
+    # sc4 正常键入新 cell：零表开季
+    assert by_sid["sc4"]["scope_flag"] is None
+    assert by_sid["sc4"]["home_pts_pre"] == 0
+    assert stats["season_boundary_keyed_rows"] == 1
 
 
 # —— 密集度 / 未来赛程 ——
@@ -477,6 +647,10 @@ def test_schedule_density_and_future_golden() -> None:
     assert last["next_days_gap"] is None
     assert last["next_opponent"] is None
     assert sched[("s8", "home")]["next_days_gap"] == pytest.approx(336.0, abs=1e-6)
+    # F5：nextlg 跨季（甲 s8 后的联赛场=次季 s9）——对手丙在 2025-26 格
+    # as-of 态未出场（零表），码点序名次是幻影 → NULL 诚实缺
+    assert sched[("s8", "home")]["nextlg_opponent"] == "丙"
+    assert sched[("s8", "home")]["nextlg_opponent_rank_now"] is None
     # 赛季首战：days_since_prev=None（休赛间歇=无穷，消费方自判阈值）
     first = sched[("s1", "home")]
     assert first["days_since_prev"] is None
@@ -728,12 +902,20 @@ def test_rebuild_round_trip_idempotent_degraded(tmp_path: Path) -> None:
             conn.execute("SELECT COUNT(*) FROM decade_team_schedule").fetchone()[0]
             == 22
         )
-        # 派生现态（研究库版 face_derive_state 惯例）
+        # 派生现态（研究库版 face_derive_state 惯例）：三行数+digest 已入
+        # 持久化 stats（F8——prereg 钉 face 版本用的指纹）
         state = conn.execute(
             "SELECT stats FROM decade_derive_state WHERE face = ?", (dc.FACE_NAME,)
         ).fetchone()
         assert state is not None
-        # 幂等：重跑行集不变（fixed now → 字节级一致）
+        persisted = json.loads(str(state["stats"]))
+        assert persisted["context_rows"] == 11
+        assert persisted["schedule_rows"] == 22
+        assert persisted["rows"] == 33
+        assert isinstance(persisted["rows_digest"], str)
+        assert len(persisted["rows_digest"]) == 64
+        assert persisted["next_fixture_semantics"] == "end_state_schedule"
+        # 幂等：重跑行集不变（fixed now → 字节级一致，digest 同指纹）
         before = conn.execute(
             "SELECT * FROM decade_match_context ORDER BY sid"
         ).fetchall()
@@ -741,6 +923,7 @@ def test_rebuild_round_trip_idempotent_degraded(tmp_path: Path) -> None:
             conn, duck_con, now="2026-11-15T00:00:00+00:00"
         )
         assert again["context_rows"] == 11
+        assert again["rows_digest"] == persisted["rows_digest"]
         after = conn.execute(
             "SELECT * FROM decade_match_context ORDER BY sid"
         ).fetchall()

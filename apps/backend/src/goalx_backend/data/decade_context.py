@@ -4,47 +4,65 @@
 从 ``fixture_universe``（49,239 场，12 季×14 联赛，含两杯）重建四件套特征面：
 
 1. **赛前积分榜快照（PIT）**——联赛格逐场赛前态（12h 赛日窗，票 29 §C
-   定峰口径，与 ``prematch_standings`` 2023+ 段可比）：积分/主客拆分/
-   出场/进失球/排名/并列 + 争冠保级利害派生（title/bottom 差、倒序名次；
-   title_race/relegation_fight=冻结阈值常数的结构便利派生，原始列齐备，
-   消费方可自定阈值重派生——本面不建假设）。杯赛无榜语义（诚实 NULL）。
+   定峰口径，与 ``prematch_standings`` 2023+ 段可比；窗/聚类律/排名规则
+   三口径均**继承 v63**——分叉防线=黄金例+真库交叉对账双钉）：积分/主客
+   拆分/出场/进失球/排名/并列 + 争冠保级利害派生（title/bottom 差、倒序
+   名次；title_race/relegation_fight=冻结阈值常数的结构便利派生，原始列
+   齐备，消费方可自定阈值重派生——本面不建假设）。杯赛无榜语义（诚实
+   NULL）。**格键**：日历年真实赛季联赛（挪超）按 kickoff 年重键（F1，
+   v63 注释挂账方案——corpus Aug 界键把日历年赛季劈两半、春季场折入上年
+   秋季）；跨年赛历次季 7 月早开球误键旧 cell 行（苏超 2021-07-31、比甲
+   每年 7 月首，F3）scope_flag='season_boundary_keying' 榜 NULL 诚实缺；
+   比甲 4-6 月 playoff（积分减半重组）同置 scope_flag 排除。
 2. **轮次**——联赛=kickoff 聚类（复用 ``prematch_standings.cluster_matchdays``
    同律：96h 断轮+同轮队重复断轮）；输入=格内全部场次（赛程结构，
    settlement 无关——轮号不随补赛结算漂移）。轮号近似：补赛/拆号碎裂使
-   rounds_in_group 可超官方轮数（v63 cluster_overshoot 同源口径；行级
+   rounds_in_group 可超官方轮数（v63 cluster_overshoot 同源继承口径；行级
    round_index 已与 2023+ 基线全对齐，见交叉对账）。杯赛=库内可判定
    **最小口径**：stage（qualifier/main）+ 月界（main 9-1 月=league_phase、
-   2-8 月=knockout）+ 末场=final + 阶段内聚类轮号；细粒度淘汰轮次序
-   （R16/QF/SF、回合制）库内不可判定→residue 逐行标注（stats
-   ``cup_round_residue``）。
+   2-8 月=knockout）+ 末场=final（**仅当月 ∈ 5-8 月决赛窗**——进行中/
+   截断组末场非决赛，回落月界并计 ``cup_final_suspect``，F2）+ 阶段内聚类
+   轮号；细粒度淘汰轮次序（R16/QF/SF、回合制）库内不可判定→residue 逐行
+   标注（stats ``cup_round_residue``）。
 3. **过去密集度**——全赛事时间线 per 队：N 日窗场次（7/14/21 天，物理
    发生口径：开球即算，结果未知不除场——疲劳是物理的）+ 距上场间歇
    days_since_prev（跨赛季=休赛间歇，首战 NULL=无穷）。
 4. **未来赛程**——下一场（任何赛事）：间隔/赛事/阶段/主客/对手/对手当期
    强度（Elo 12h 窗 as-of）+ ``next_pairing_pit_safe``（联赛与杯小组赛程
    预排=1；淘汰赛对阵=前序结果条件=0——对手身份含前视，消费方自判）。
-   另给 nextlg_* 联赛限定下一场（预排赛程，PIT 安全）+ 对手当期联赛排名。
+   另给 nextlg_* 联赛限定下一场 + 对手当期联赛排名（对手该格 as-of 未出场
+   =零表名次幻影→NULL，F5）。**消费约束（F4）**：next_* 赛程=**语料终态**
+   （end-state schedule）而非决策时点快照——改期/延期的回溯并入使
+   「下一场」带时间维前视，pairing 旗不遮蔽此层；只作赛程语境特征，
+   不得当作决策时点已知的可执行信息（stats
+   ``next_fixture_semantics='end_state_schedule'`` 随账明示）。
 
-**PIT 铁律（无前视断言，gold ``_assert_no_lookahead`` 先例）**：信息类输入
-（积分榜/Elo/排名）只折 ``kickoff < 本场开球−12h`` 的已赛场次
-（``pit_max_info_kickoff`` 随行审计，构建期断言违例即 AssertionError）；
-密集度=开球前已开赛；未来=开球后既排场次。未结算场的赛前态=构建时点
-快照（无未来信息，语料扩后重跑自新——给定语料态幂等）。
+**PIT 纪律（三层防线，主体非断言）**：①信息类输入（积分榜/Elo/排名）只折
+``kickoff < 本场开球−12h`` 的已赛场次——**构造性保证**（两指针窗+as-of
+bisect），黄金例钉死同日并行泄漏通道；②``pit_max_info_kickoff`` 随行审计；
+③构建期断言=**tripwire**（gold ``_assert_no_lookahead`` 先例——构造正确时
+永不触发，证据链主体=交叉对账+黄金例，F6）。密集度=开球前已开赛；未来=
+开球后既排场次。未结算场的赛前态=构建时点快照（无未来信息，语料扩后
+重跑自新——给定语料态幂等）。
 
 **写入研究库**（非运行面）：``db.connect_research`` 指定路径 →
 ``decade_match_context``（逐场宽表）/``decade_team_schedule``（逐场×主客
-长表）+ ``decade_derive_state``（stats 审计）。DELETE+INSERT 一事务幂等；
-duck 桥缺席=degraded 零动作不清旧面（materialize 先例）；空语料零行。
+长表）+ ``decade_derive_state``（stats 审计：三行数+全行序 sha256
+``rows_digest``——prereg 钉 face 版本的指纹，F8）。DELETE+INSERT 一事务
+幂等；duck 桥缺席=degraded 零动作不清旧面（materialize 先例）；空语料
+零行。
 
 **验收三账**：与主库 ``prematch_standings`` 2023+ 段交叉对账
 （``crosscheck_prematch_standings``：偏差账+quarantine 归因）、幂等、
 覆盖率账（stats 全量）。Elo 侧=``elo_self`` pre+delta 折后重建
-（``modelling.elo`` 同律）+ 链一致性账（era 搬运痕计 mismatches）。
+（``modelling.elo`` 同律）+ 链一致性账（silver 写侧 round(x,2) 舍入容差
+内 mismatches，era 搬运痕可见）。
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import sqlite3
 from bisect import bisect_left
@@ -77,6 +95,22 @@ PLAYOFF_SCOPE_EXCLUDED_MONTHS: Mapping[str, frozenset[str]] = {
 }
 #: 杯赛 main 段小组/联赛阶段月（9-12+1 月；2-8 月=淘汰+决赛窗）
 CUP_LEAGUE_PHASE_MONTHS = frozenset((9, 10, 11, 12, 1))
+#: final 判读护栏（F2）：决赛窗=5 月/7-8 月，6 月仅上旬（≤10 日）。
+#: 真决赛实证 ≤6 月 2 日、下季 Q1 预赛幻影行 ≥6 月 25 日（23 天空带的
+#: 保守中点）；护栏外末场=组夏窗不完整（进行中/COVID 截断/幻影行）——
+#: phase 回落月界规则并计 cup_final_suspect，不冒充 final
+CUP_FINAL_JUNE = 6
+CUP_FINAL_JUNE_DAY = 10
+#: 决赛窗月（5=常例决赛月；7-8=COVID 段延夏决赛窗，语料补采后自洽）
+CUP_FINAL_MONTHS = frozenset((5, 7, 8))
+#: 日历年真实赛季的联赛（corpus Aug 界 season 键与其错位：Aug→Jul 键把
+#: 日历年赛季劈成两半、春季场折入上年秋季——correctness F1；按 kickoff
+#: 日历年重键=v63 prematch_standings 模块注释挂账的方案）
+CALENDAR_YEAR_LEAGUES = frozenset({"挪超"})
+#: 跨年赛历次季早开球落旧键检出（7 月 league 行且距 cell 内上一场 >45 天=
+#: 夏窗跨季——correctness F3：苏超 2021-07-31、比甲每年 7 月首（轮））
+SEASON_BOUNDARY_MONTH = 7
+SEASON_BOUNDARY_GAP_DAYS = 45.0
 
 CUP_PHASE_QUALIFIER = "qualifier"
 CUP_PHASE_LEAGUE = "league_phase"
@@ -251,6 +285,9 @@ class ContextStats:
     unsettled_rows: int = 0
     cells: int = 0
     cup_round_residue: int = 0
+    seasons_rekeyed_rows: int = 0  # F1：日历年联赛重键行数（挪超全量）
+    season_boundary_keyed_rows: int = 0  # F3：次季早开球误键旧行数
+    cup_final_suspect: int = 0  # F2：末场不在决赛窗的杯组数（进行中/截断）
 
     def as_dict(self) -> dict[str, int]:
         """覆盖率账（验收三账之一）。"""
@@ -264,6 +301,9 @@ class ContextStats:
             "unsettled_rows": self.unsettled_rows,
             "cells": self.cells,
             "cup_round_residue": self.cup_round_residue,
+            "seasons_rekeyed_rows": self.seasons_rekeyed_rows,
+            "season_boundary_keyed_rows": self.season_boundary_keyed_rows,
+            "cup_final_suspect": self.cup_final_suspect,
         }
 
 
@@ -343,15 +383,17 @@ def _naive_beijing(kickoff: dt.datetime) -> dt.datetime:
     return kickoff
 
 
-def load_universe(duck_con: DuckCon | None) -> list[UniverseMatch]:
+def load_universe(duck_con: DuckCon | None) -> tuple[list[UniverseMatch], int]:
     """
-    fixture_universe 全量（含未结算/杯赛；(league, season, kickoff, sid) 升序）。
+    fixture_universe 全量（含未结算/杯赛）→ (行, dropped_rows)。
 
-    duck 桥缺席返回 []（degraded 由 rebuild 处置）；视图缺席抛 duckdb.Error
-    （fail-loud：先跑 srct-silver 建 corpus.duckdb）。
+    排序 (league, season, kickoff, sid) 升序；kickoff 非 datetime 行丢弃并
+    计数（F7：形态漂移拒行不静默，账入 stats.universe_dropped_rows）。
+    duck 桥缺席返回 ([], 0)（degraded 由 rebuild 处置）；视图缺席抛
+    duckdb.Error（fail-loud：先跑 srct-silver 建 corpus.duckdb）。
     """
     if duck_con is None:
-        return []
+        return [], 0
     rows = duck_con.execute(
         """
         SELECT sid, league, season, kickoff, home, away,
@@ -361,8 +403,10 @@ def load_universe(duck_con: DuckCon | None) -> list[UniverseMatch]:
         """
     ).fetchall()
     out: list[UniverseMatch] = []
+    dropped = 0
     for sid, league, season, kickoff, home, away, hg, ag, stage in rows:
         if not isinstance(kickoff, dt.datetime):
+            dropped += 1
             continue
         out.append(
             UniverseMatch(
@@ -377,7 +421,7 @@ def load_universe(duck_con: DuckCon | None) -> list[UniverseMatch]:
                 stage=str(stage),
             )
         )
-    return out
+    return out, dropped
 
 
 def load_elo_points(duck_con: DuckCon | None) -> EloLoad:
@@ -502,15 +546,62 @@ def _scope_excluded(match: UniverseMatch) -> bool:
     return months is not None and match.kickoff.strftime("%m") in months
 
 
+def _cell_season(match: UniverseMatch) -> str:
+    """格 season 键——日历年联赛按 kickoff 年重键（F1），余按 corpus 键。"""
+    if match.league in CALENDAR_YEAR_LEAGUES:
+        return str(match.kickoff.year)
+    return match.season
+
+
+def _season_boundary_sids(ordered: Sequence[UniverseMatch]) -> set[str]:
+    """
+    跨年赛历次季早开球误键旧 cell 的行（F3）。
+
+    检出=7 月 league 行且距 cell 内上一场 >45 天（夏窗跨季），以及其后
+    同月紧随行（次季首轮跨周拆号）；日历年联赛 cell（重键后自洽）豁免——
+    其 7 月行是季中（世界杯年夏歇 ~50 天形态不误伤）。被检出行按
+    scope_flag='season_boundary_keying' 处置：榜/利害 NULL、不入折
+    （真实 cell=次季，corpus 键不可达——诚实缺不冒充零表）。
+    """
+    if ordered and ordered[0].league in CALENDAR_YEAR_LEAGUES:
+        return set()
+    flagged: set[str] = set()
+    prev_kickoff: dt.datetime | None = None
+    prev_flagged = False
+    for match in ordered:
+        gap_days = (
+            (match.kickoff - prev_kickoff).total_seconds() / 86400.0
+            if prev_kickoff is not None
+            else None
+        )
+        starts_run = (
+            match.kickoff.month == SEASON_BOUNDARY_MONTH
+            and gap_days is not None
+            and gap_days > SEASON_BOUNDARY_GAP_DAYS
+        )
+        if starts_run or (
+            prev_flagged and match.kickoff.month == SEASON_BOUNDARY_MONTH
+        ):
+            flagged.add(match.sid)
+            prev_flagged = True
+        else:
+            prev_flagged = False
+        prev_kickoff = match.kickoff
+    return flagged
+
+
 def _fold_cell(
     ordered: Sequence[UniverseMatch],
+    *,
+    skip_sids: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[list[Mapping[str, TeamState]], list[dt.datetime | None], CellBookEntry]:
     """
     联赛格逐场赛前态（12h 窗两指针）+ 折后序列（as-of 查询锚）。
 
-    输入需按 (kickoff, sid) 升序。折叠输入=已结算且非 scope 排除行；
-    states[i]/pits[i]=第 i 场赛前态与其信息输入最大 kickoff（无= None）。
-    fold_kickoffs/states_after=逐折后累计（CellBook 查询面，跨场 rank 用）。
+    输入需按 (kickoff, sid) 升序。折叠输入=已结算、非 scope 排除且非
+    skip_sids（赛历边界键行，F3）的行；states[i]/pits[i]=第 i 场赛前态与
+    其信息输入最大 kickoff（无= None）。fold_kickoffs/states_after=逐折后
+    累计（CellBook 查询面，跨场 rank 用）。
     """
     totals: dict[str, TeamState] = {}
     states: list[Mapping[str, TeamState]] = []
@@ -525,7 +616,7 @@ def _fold_cell(
         while pointer < len(ordered) and ordered[pointer].kickoff < cutoff:
             played = ordered[pointer]
             pointer += 1
-            if not played.settled or _scope_excluded(played):
+            if not played.settled or _scope_excluded(played) or played.sid in skip_sids:
                 continue
             home_pts, away_pts = _points(played.home_goals or 0, played.away_goals or 0)
             home = totals.setdefault(played.home, TeamState())
@@ -577,22 +668,32 @@ def _cluster_rounds(matches: Sequence[UniverseMatch]) -> list[int]:
     )
 
 
+def _in_final_window(kickoff: dt.datetime) -> bool:
+    """决赛窗判据（F2「组夏窗完整」的库内实现，见 CUP_FINAL_JUNE_DAY 注）。"""
+    return kickoff.month in CUP_FINAL_MONTHS or (
+        kickoff.month == CUP_FINAL_JUNE and kickoff.day <= CUP_FINAL_JUNE_DAY
+    )
+
+
 def _cup_phases(
     group: Sequence[UniverseMatch],
-) -> tuple[dict[str, str], int]:
+) -> tuple[dict[str, str], int, int]:
     """
-    杯赛 (league, season, stage) 组 → ({sid: cup_phase}, residue 行数)。
+    杯赛 (league, season, stage) 组 → ({sid: cup_phase}, residue 行数, suspect 组数)。
 
     最小口径：qualifier=stage 透传；main 9-1 月=league_phase、2-8 月=
-    knockout；main 段末场=final（赛程结构，决赛日期季前公布）。residue=
-    knockout/final 行数（淘汰轮次序/回合制库内不可判定，账面标注）。
+    knockout；main 段末场=final **仅当月 ∈ 5-8 月决赛窗**（F2 月护栏——
+    进行中赛季/COVID 截断组的末场非决赛，phase 回落月界规则、组计
+    cup_final_suspect 不冒充）。residue=knockout/final 行数（淘汰轮次序/
+    回合制库内不可判定，账面标注）。
     """
     if not group:
-        return {}, 0
+        return {}, 0, 0
     ordered = sorted(group, key=lambda m: (m.kickoff, m.sid))
     if ordered[0].stage == "qualifier":
-        return {m.sid: CUP_PHASE_QUALIFIER for m in ordered}, 0
-    last_sid = ordered[-1].sid
+        return {m.sid: CUP_PHASE_QUALIFIER for m in ordered}, 0, 0
+    last = ordered[-1]
+    final_eligible = _in_final_window(last.kickoff)
     phases: dict[str, str] = {}
     residue = 0
     for m in ordered:
@@ -601,41 +702,31 @@ def _cup_phases(
             if m.kickoff.month in CUP_LEAGUE_PHASE_MONTHS
             else CUP_PHASE_KNOCKOUT
         )
-        if m.sid == last_sid:
+        if m.sid == last.sid and final_eligible:
             phase = CUP_PHASE_FINAL
         phases[m.sid] = phase
         if phase in (CUP_PHASE_KNOCKOUT, CUP_PHASE_FINAL):
             residue += 1
-    return phases, residue
+    suspect = 0 if final_eligible else 1
+    return phases, residue, suspect
 
 
-def build_match_context(
-    universe: Sequence[UniverseMatch], *, rebuilt_at: str = ""
-) -> tuple[list[ContextRow], dict[str, int], CellBook]:
-    """
-    四件套之榜/轮：逐场宽表行 + 覆盖率账片段 + 联赛格 as-of 查询锚。
-
-    league 行：赛前态（12h 窗）+利害；杯行：phase/轮组、榜 NULL。
-    """
-    stats = ContextStats(universe_rows=len(universe))
-    book: CellBook = {}
-    raw_rows: list[dict[str, object]] = []
-    league_cells: dict[tuple[str, str], list[UniverseMatch]] = {}
-    cup_groups: dict[tuple[str, str, str], list[UniverseMatch]] = {}
-    for match in sorted(universe, key=lambda m: (m.league, m.season, m.kickoff, m.sid)):
-        if not match.settled:
-            stats.unsettled_rows += 1
-        if match.stage == "league":
-            league_cells.setdefault((match.league, match.season), []).append(match)
-        else:
-            cup_groups.setdefault((match.league, match.season, match.stage), []).append(
-                match
-            )
+def _league_cell_rows(
+    league_cells: Mapping[tuple[str, str], list[UniverseMatch]],
+    stats: ContextStats,
+    raw_rows: list[dict[str, object]],
+    book: CellBook,
+    *,
+    rebuilt_at: str,
+) -> None:
+    """联赛格逐行：轮次聚类+边界检出+赛前态折窗+利害派生入宽表行。"""
     stats.cells = len(league_cells)
     for (league, season), cell in sorted(league_cells.items()):
         ordered = sorted(cell, key=lambda m: (m.kickoff, m.sid))
         rounds = _cluster_rounds(ordered)
-        states, pits, entry = _fold_cell(ordered)
+        boundary = _season_boundary_sids(ordered)
+        stats.season_boundary_keyed_rows += len(boundary)
+        states, pits, entry = _fold_cell(ordered, skip_sids=boundary)
         book[(league, season)] = entry
         n_teams = len(entry.teams)
         for i, match in enumerate(ordered):
@@ -659,6 +750,20 @@ def build_match_context(
                         **base,
                         "n_teams": n_teams,
                         "scope_flag": "playoff_excluded",
+                        **_side_columns("home", _null_standings()),
+                        **_side_columns("away", _null_standings()),
+                        "pit_max_info_kickoff": None,
+                        "rebuilt_at": rebuilt_at,
+                    }
+                )
+                continue
+            if match.sid in boundary:
+                # F3：次季早开球误键旧 cell——真实格=次季（corpus 键不可达）
+                raw_rows.append(
+                    {
+                        **base,
+                        "n_teams": n_teams,
+                        "scope_flag": "season_boundary_keying",
                         **_side_columns("home", _null_standings()),
                         **_side_columns("away", _null_standings()),
                         "pit_max_info_kickoff": None,
@@ -692,12 +797,41 @@ def build_match_context(
                     "rebuilt_at": rebuilt_at,
                 }
             )
+
+
+def build_match_context(
+    universe: Sequence[UniverseMatch], *, rebuilt_at: str = ""
+) -> tuple[list[ContextRow], dict[str, int], CellBook]:
+    """
+    四件套之榜/轮：逐场宽表行 + 覆盖率账片段 + 联赛格 as-of 查询锚。
+
+    league 行：赛前态（12h 窗）+利害；杯行：phase/轮组、榜 NULL。
+    """
+    stats = ContextStats(universe_rows=len(universe))
+    book: CellBook = {}
+    raw_rows: list[dict[str, object]] = []
+    league_cells: dict[tuple[str, str], list[UniverseMatch]] = {}
+    cup_groups: dict[tuple[str, str, str], list[UniverseMatch]] = {}
+    for match in sorted(universe, key=lambda m: (m.league, m.season, m.kickoff, m.sid)):
+        if not match.settled:
+            stats.unsettled_rows += 1
+        if match.stage == "league":
+            cell_season = _cell_season(match)
+            if cell_season != match.season:
+                stats.seasons_rekeyed_rows += 1
+            league_cells.setdefault((match.league, cell_season), []).append(match)
+        else:
+            cup_groups.setdefault(
+                (match.league, _cell_season(match), match.stage), []
+            ).append(match)
+    _league_cell_rows(league_cells, stats, raw_rows, book, rebuilt_at=rebuilt_at)
     for (league, season, stage), group in sorted(cup_groups.items()):
         ordered = sorted(group, key=lambda m: (m.kickoff, m.sid))
         rounds = _cluster_rounds(ordered)
-        phases, residue = _cup_phases(ordered)
+        phases, residue, suspect = _cup_phases(ordered)
         stats.cup_rows += len(ordered)
         stats.cup_round_residue += residue
+        stats.cup_final_suspect += suspect
         stats.standings_null_cup += len(ordered)
         for i, match in enumerate(ordered):
             raw_rows.append(
@@ -837,7 +971,7 @@ def _schedule_row_for(
         "team": team,
         "kickoff": moment.isoformat(sep=" "),
         "league": match.league,
-        "season": match.season,
+        "season": _cell_season(match),  # F1：日历年联赛重键（与 context 面同语义）
         "stage": match.stage,
         **{f"matches_prev_{d}d": density[d] for d in DENSITY_WINDOWS_DAYS},
         "days_since_prev": days_since_prev,
@@ -948,7 +1082,7 @@ def build_team_schedule(
     # 杯 phase 图一次预计算（next_cup_phase/对阵可知性回填用）
     cup_phase_by_sid: dict[str, str] = {}
     for group in cup_groups.values():
-        phases, _residue = _cup_phases(group)
+        phases, _residue, _suspect = _cup_phases(group)
         cup_phase_by_sid.update(phases)
     ctx = ScheduleContext(
         by_team=by_team,
@@ -980,25 +1114,37 @@ def _nextlg_opponent_rank(
     info_cutoff: dt.datetime,
     cell_book: CellBook | None,
 ) -> int | None:
-    """联赛限定下一场对手的当期联赛排名（格 as-of 查询锚；无格/无队=None）。"""
+    """
+    联赛限定下一场对手的当期联赛排名（格 as-of 查询锚）。
+
+    F5：nextlg 跨季时（次季首轮）对手在**该格** as-of 态未出场
+    （played=0/缺态）——零表按码点序产出的「合法小整数」是名次幻影，
+    置 None 诚实缺；无格/无队同置 None。
+    """
     if cell_book is None:
         return None
-    entry = cell_book.get((next_lg.league, next_lg.season))
+    entry = cell_book.get((next_lg.league, _cell_season(next_lg)))
     if entry is None:
+        return None
+    opp_state = entry.state_asof(info_cutoff).get(lg_opp)
+    if opp_state is None or opp_state.played == 0:
         return None
     hit = entry.rank_asof(lg_opp, info_cutoff)
     return hit[0] if hit is not None else None
 
 
-# —— PIT 防线（构建期 fail-loud；gold _assert_no_lookahead 先例） ——
+# —— PIT tripwire（构建期绊线；主体=构造窗+交叉对账+黄金例） ——
 
 
 def pit_assert_info_rows(rows: Sequence[Mapping[str, object]]) -> None:
     """
-    信息类输入 PIT 断言：pit_max_info_kickoff 非空行须严格早于开球−12h。
+    信息类输入 PIT tripwire（F6 定位=绊线非防线主体）。
 
-    违例即 AssertionError（构建失败不落半面）；窗界等号=违规（折叠条件
-    kickoff < cutoff 严格，等号不折——比 gold「恰开球放行」更紧一档，
+    审计列非空行须严格早于开球−12h。
+
+    窗折叠/bisect 为构造性保证（正确时本断言永不触发）；证据链主体=
+    交叉对账+黄金例。违例即 AssertionError（构建失败不落半面）；窗界等号
+    =违规（折叠条件 kickoff < cutoff 严格——比 gold「恰开球放行」更紧一档，
     因本面折叠的是赛果信息而非快照价）。
     """
     bad: list[str] = []
@@ -1086,7 +1232,7 @@ def rebuild_decade_context(
             "degraded": "duck_con unavailable",
         }
     rebuilt_at = now or utc_now_iso()
-    universe = load_universe(duck_con)
+    universe, dropped_rows = load_universe(duck_con)
     elo = load_elo_points(duck_con)
     context_rows, ctx_stats, book = build_match_context(universe, rebuilt_at=rebuilt_at)
     schedule_rows, sched_stats = build_team_schedule(
@@ -1094,10 +1240,23 @@ def rebuild_decade_context(
     )
     pit_assert_info_rows(context_rows)
     pit_assert_info_rows(schedule_rows)
+    # F8：三行数+全行序 digest 入持久化 stats（prereg 钉 face 版本用的指纹——
+    # 重跑同 now 同语料须逐字节复现；digest=两表全行按落库序 repr 的 sha256）
+    digest = hashlib.sha256()
+    for row in context_rows:
+        digest.update(repr(tuple(row.values())).encode())
+    for row in schedule_rows:
+        digest.update(repr(tuple(row.values())).encode())
     stats: dict[str, object] = {
         "face_version": FACE_VERSION,
         **ctx_stats,
+        "context_rows": len(context_rows),
+        "schedule_rows": len(schedule_rows),
+        "rows": len(context_rows) + len(schedule_rows),
+        "rows_digest": digest.hexdigest(),
+        "universe_dropped_rows": dropped_rows,
         "schedule": sched_stats,
+        "next_fixture_semantics": "end_state_schedule",
         "elo_rows": sum(len(v) for v in elo.timeline.values()),
         "elo_teams": len(elo.timeline),
         "elo_chain_mismatches": elo.chain_mismatches,
@@ -1118,9 +1277,6 @@ def rebuild_decade_context(
             """,
             (FACE_NAME, rebuilt_at, json.dumps(stats, ensure_ascii=False)),
         )
-    stats["context_rows"] = len(context_rows)
-    stats["schedule_rows"] = len(schedule_rows)
-    stats["rows"] = len(context_rows) + len(schedule_rows)
     return stats
 
 
@@ -1242,6 +1398,20 @@ def crosscheck_prematch_standings(
         for key in mine_only_keys
         if (str(mine[key]["league"]), str(mine[key]["season"])) in quarantined_cells
     )
+    # F3 归因：baseline_only 中被我方 boundary-keying 检出者（基线继承同款
+    # 误键——其行值=旧季终榜，我方置 NULL 后自然落在对照外）
+    boundary_sids = {
+        str(row["sid"])
+        for row in conn.execute(
+            """
+            SELECT sid FROM decade_match_context
+            WHERE scope_flag = 'season_boundary_keying'
+            """
+        )
+    }
+    baseline_only_boundary = sum(
+        1 for key in baseline_only_keys if key[0] in boundary_sids
+    )
     return {
         "n_mine_eligible": len(mine),
         "n_baseline": len(baseline),
@@ -1249,6 +1419,7 @@ def crosscheck_prematch_standings(
         "mine_only": len(mine_only_keys),
         "mine_only_in_baseline_quarantine": mine_only_in_quarantine,
         "baseline_only": len(baseline_only_keys),
+        "baseline_only_boundary_keyed": baseline_only_boundary,
         "deviations": deviations,
         "deviation_samples": samples,
         "deviations_by_cell": [
