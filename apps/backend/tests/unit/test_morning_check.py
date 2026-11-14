@@ -16,6 +16,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
 from goalx_backend.data.corpus_store import GOLD_DATASET, GOLD_PROVIDER, CorpusStore
+from goalx_backend.evaluation import h8_drift
 from goalx_backend.models import MatchCodeInput, Tier
 from goalx_backend.morning_check import (
     DEGRADED,
@@ -1064,3 +1065,47 @@ def test_check_prematch_standings_quarantined_degrades(
     assert "2024-25" in item.detail
     assert "0.849" in item.detail
     assert "n=341" in item.detail
+
+
+def test_check_h8_drift_rescan_annotation_downgrades(db: sqlite3.Connection) -> None:
+    """修订 2：同向已重扫 90 日冷却 ⇒ 注记态黄非红；无台账 ⇒ 照常红。"""
+    payload = {
+        "triggered": True,
+        "readings": {
+            h8_drift.READING_R1: {"status": "drift", "crossed_rw": ["p20-30:d"]},
+            h8_drift.READING_R2: {"status": "ok"},
+            h8_drift.READING_R3: {"status": "drift", "crossed": True},
+        },
+    }
+    db.execute(
+        """
+        INSERT OR REPLACE INTO edge_observations
+            (scanner, window_key, payload, created_at)
+        VALUES ('h8', '2026-W45', ?, '2026-11-14T12:25:00+00:00')
+        """,
+        (json.dumps(payload),),
+    )
+    now = datetime(2026, 11, 15, 1, 5, tzinfo=UTC)
+    item = mc.check_h8_drift(db, now=now)
+    assert item.status == FAIL  # 无重扫台账 ⇒ 红照常
+    assert "触发重扫协议" in item.detail
+    db.execute(
+        """
+        INSERT OR REPLACE INTO edge_observations
+            (scanner, window_key, payload, created_at)
+        VALUES ('h8-rescan-ledger', '2026-W45', ?, '2026-11-14T13:30:00+00:00')
+        """,
+        (
+            json.dumps(
+                {
+                    "executed_at": "2026-11-14T13:30:00+00:00",
+                    "window": "2026-W45",
+                    "segment_keys": ["flb:p00-30", "p20-30:d"],
+                }
+            ),
+        ),
+    )
+    db.commit()
+    item = mc.check_h8_drift(db, now=now)
+    assert item.status == DEGRADED  # 注记态
+    assert "慢性趋势已处置" in item.detail

@@ -771,3 +771,132 @@ def test_weekly_task_bronze_missing_degrades_r1r3_not_r2(tmp_path: Path) -> None
     assert readings[h8_drift.READING_R2]["status"] == "insufficient"  # 空行=窗内覆盖 0
     assert report["jc_face_coverage"].get("bronze_error") == 1
     assert report["triggered"] is False
+
+
+def _seed_rescan_ledger(db: sqlite3.Connection, executed: str, keys: list[str]) -> None:
+    db.execute(
+        """
+        INSERT OR REPLACE INTO edge_observations
+            (scanner, window_key, payload, created_at)
+        VALUES (?, '2026-W45', ?, ?)
+        """,
+        (
+            h8_drift.RESCAN_LEDGER_SCANNER,
+            json.dumps(
+                {"executed_at": executed, "window": "2026-W45", "segment_keys": keys}
+            ),
+            executed,
+        ),
+    )
+    db.commit()
+
+
+def test_rescan_annotation_cools_same_direction(db: sqlite3.Connection) -> None:
+    """修订 2：越门键 ⊆ 90 日内重扫台账 ⇒ 注记态文案（晨检黄非红）。"""
+    _seed_rescan_ledger(db, "2026-11-14T13:30:00+00:00", ["flb:p00-30", "p20-30:d"])
+    note = h8_drift.rescan_annotation(
+        db, ["flb:p00-30"], now=datetime(2026, 12, 1, tzinfo=UTC)
+    )
+    assert note is not None
+    assert "慢性趋势已处置" in note
+
+
+def test_rescan_annotation_new_key_stays_red(db: sqlite3.Connection) -> None:
+    """新键不在台账覆盖内 ⇒ None（照常红——反向/新族不受注记庇护）。"""
+    _seed_rescan_ledger(db, "2026-11-14T13:30:00+00:00", ["flb:p00-30"])
+    assert (
+        h8_drift.rescan_annotation(
+            db, ["p20-30:d"], now=datetime(2026, 11, 20, tzinfo=UTC)
+        )
+        is None
+    )
+
+
+def test_rescan_annotation_expires_after_90_days(db: sqlite3.Connection) -> None:
+    """超 90 日冷却 ⇒ None（窗滑出趋势段，注记自然结束）。"""
+    _seed_rescan_ledger(db, "2026-11-14T13:30:00+00:00", ["flb:p00-30"])
+    assert (
+        h8_drift.rescan_annotation(
+            db, ["flb:p00-30"], now=datetime(2027, 3, 1, tzinfo=UTC)
+        )
+        is None
+    )
+
+
+def test_rescan_annotation_revoked_row_ignored(db: sqlite3.Connection) -> None:
+    """修订 2 撤销：人裁以同键 REPLACE 落 revoked 行 ⇒ 注记失效（照常红）。"""
+    _seed_rescan_ledger(db, "2026-11-14T13:30:00+00:00", ["flb:p00-30"])
+    db.execute(
+        """
+        INSERT OR REPLACE INTO edge_observations
+            (scanner, window_key, payload, created_at)
+        VALUES (?, '2026-W45', ?, '2026-11-15T00:00:00+00:00')
+        """,
+        (
+            h8_drift.RESCAN_LEDGER_SCANNER,
+            json.dumps({"revoked": True}),
+        ),
+    )
+    db.commit()
+    assert (
+        h8_drift.rescan_annotation(
+            db, ["flb:p00-30"], now=datetime(2026, 11, 20, tzinfo=UTC)
+        )
+        is None
+    )
+
+
+def test_rescan_annotation_future_timestamp_ignored(db: sqlite3.Connection) -> None:
+    """执行时点在未来（时钟错乱行）不计入冷却——窗口只向过去看。"""
+    _seed_rescan_ledger(db, "2026-12-01T00:00:00+00:00", ["flb:p00-30"])
+    assert (
+        h8_drift.rescan_annotation(
+            db, ["flb:p00-30"], now=datetime(2026, 11, 20, tzinfo=UTC)
+        )
+        is None
+    )
+
+
+def test_rescan_annotation_bad_ledger_rows_skipped(db: sqlite3.Connection) -> None:
+    """correctness F1：人写坏行（naive 时戳/缺键/坏 JSON）逐行跳过不炸。"""
+    for key, payload in (
+        (
+            "bad-naive",
+            json.dumps(
+                {
+                    "executed_at": "2026-11-14T13:30:00",
+                    "window": "W",
+                    "segment_keys": ["flb:p00-30"],
+                }
+            ),
+        ),
+        ("bad-missing", json.dumps({"executed_at": "2026-11-14T13:30:00+00:00"})),
+        ("bad-json", "{not json"),
+    ):
+        db.execute(
+            """
+            INSERT OR REPLACE INTO edge_observations
+                (scanner, window_key, payload, created_at)
+            VALUES (?, ?, ?, '2026-11-14T00:00:00+00:00')
+            """,
+            (h8_drift.RESCAN_LEDGER_SCANNER, key, payload),
+        )
+    db.commit()
+    # 坏行后跟一行好的（naive 时戳行归一后同样在冷却内）⇒ 注记照常生效
+    assert (
+        h8_drift.rescan_annotation(
+            db, ["flb:p00-30"], now=datetime(2026, 11, 20, tzinfo=UTC)
+        )
+        is not None
+    )
+    db.execute(
+        "DELETE FROM edge_observations WHERE scanner=? AND window_key='bad-naive'",
+        (h8_drift.RESCAN_LEDGER_SCANNER,),
+    )
+    db.commit()
+    assert (
+        h8_drift.rescan_annotation(
+            db, ["flb:p00-30"], now=datetime(2026, 11, 20, tzinfo=UTC)
+        )
+        is None
+    )
