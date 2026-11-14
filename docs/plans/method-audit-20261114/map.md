@@ -30,7 +30,7 @@
 
 ## 地图完成（2026-11-14）
 
-七决策票一日收口（六路 research 并行+汇票人裁）。执行票 08（GBM 补强，blocked by 11）/09（协议修订批）/10（E-37 读数面）/11（工件卫生）为毕业件，活件在 `.scratch/method-audit-20261114/issues/`；docs/plans/method-audit-20261114/ 为转正快照。E-50 判决=**站得住/站得住（带前瞻小修清单）**，总账已回填。
+七决策票一日收口（六路 research 并行+汇票人裁）。执行票 08（GBM 补强，blocked by 11）/09（协议修订批）/10（E-37 读数面）/11（工件卫生）为毕业件，活件在 `.scratch/method-audit-20261114/issues/`；docs/plans/method-audit-20261114/ 为转正快照。E-50 判决=**站得住/站得住（带前瞻小修清单）**，总账已回填。执行批伞 spec 已出版：`spec.md`（ready-for-agent，2026-11-14；缝确认=五现有缝+一新缝「多重检验共享助手」）。
 
 ## Out of scope
 
