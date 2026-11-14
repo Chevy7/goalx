@@ -211,6 +211,14 @@ def test_engine_fusion_global_warms_and_logs_alpha(gold_env):
             ).fetchone()["summary"]
         )
         assert summary["fusion_alpha"]["n_weeks"] == len(fused.alpha_log)
+        # 票 12 修订 1（人裁 A）：逐周 alpha_log 落 summary（weekly_log）——
+        # 完整轨迹与内存 alpha_log 逐行同（α=0 周包含性由下方 oracle 赔率
+        # 专测钉），形状钉 (week, competition, era, alpha)
+        weekly = summary["fusion_alpha"]["weekly_log"]
+        assert weekly == fused.alpha_log
+        assert len(weekly) == summary["fusion_alpha"]["n_weeks"]
+        for entry in weekly:
+            assert {"week", "competition", "era", "alpha"} <= set(entry)
         diff = face.execute(
             """
             SELECT COUNT(*) FROM backtest_predictions p
@@ -221,6 +229,59 @@ def test_engine_fusion_global_warms_and_logs_alpha(gold_env):
             (base.run_id, fused.run_id),
         ).fetchone()[0]
         assert diff > 0  # 热身后有融合差异
+
+
+def test_engine_fusion_weekly_log_keeps_zero_alpha_weeks(gold_env):
+    """票 12 修订 1（人裁 A）：weekly_log 的 α=0 周包含性。
+
+    票 12 首跑证实的存储缺口＝聚合面不落逐周行则 α 轨迹不可重算——
+    持久化面必须完整保留非存活（α=0）周。合成手法=oracle 赔率（收盘
+    按实际赛果给价 → fair 侧近完美预测，模型侧掺入必降 log-score）→
+    暖机周网格 argmax 确定性落在 α=0.0。
+    """
+    from goalx_backend.evaluation import backtest as bt
+
+    rows = []
+    for seed in (1, 2):
+        for row in _gold_rows(seed, 160):
+            hg, ag = int(row["home_goals"]), int(row["away_goals"])
+            if hg > ag:
+                row["close1x2_h"], row["close1x2_d"], row["close1x2_a"] = 1.2, 6.0, 8.0
+            elif hg == ag:
+                row["close1x2_h"], row["close1x2_d"], row["close1x2_a"] = 6.0, 1.25, 6.0
+            else:
+                row["close1x2_h"], row["close1x2_d"], row["close1x2_a"] = 8.0, 6.0, 1.2
+            rows.append(row)
+    with gold_env(rows) as (face, duck_con, store):
+        result = bt.run_backtest(
+            face,
+            duck_con,
+            store,
+            bt.BacktestParams(
+                competitions=("E0",),
+                start=_warm_start(rows),
+                min_train_matches=50,
+                fusion="global",
+                fusion_min_samples=30,
+            ),
+            label="f-oracle",
+        )
+        assert len(result.alpha_log) > 0
+        summary = json.loads(
+            face.execute(
+                "SELECT summary FROM backtest_runs WHERE id=?", (result.run_id,)
+            ).fetchone()["summary"]
+        )
+        weekly = summary["fusion_alpha"]["weekly_log"]
+        assert weekly == result.alpha_log
+        assert any(e["alpha"] == 0.0 for e in weekly)  # α=0 周包含性（钉）
+        # 聚合面与逐周面自洽：存活率/周数由 weekly_log 复算一致
+        assert summary["fusion_alpha"]["n_weeks"] == len(weekly)
+        surviving = sum(1 for e in weekly if e["alpha"] >= fu.ALPHA_STEP)
+        assert (
+            round(surviving / len(weekly), 4)
+            == summary["fusion_alpha"]["survival_rate"]
+        )
 
 
 def test_engine_fusion_invalid_fails_loud(gold_env):
