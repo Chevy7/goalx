@@ -1663,7 +1663,14 @@ def run_backtest(
                         "skipped": result.skipped,
                     }
                     | (
-                        {"fusion_alpha": alpha_survival(result.alpha_log)}
+                        # 票 12 修订 1（人裁 A）：逐周 α 轨迹随聚合块落
+                        # summary（weekly_log，含 α=0 周）——票 12 首跑证实
+                        # 聚合面不落逐周行则 α 轨迹在保存面上不可重算
+                        # （had_probs 为融合后三向，模型侧未持久化）
+                        {
+                            "fusion_alpha": alpha_survival(result.alpha_log)
+                            | {"weekly_log": result.alpha_log}
+                        }
                         if result.alpha_log
                         else {}
                     )
