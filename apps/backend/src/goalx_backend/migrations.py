@@ -3504,4 +3504,54 @@ def _apply_research_v1(conn: sqlite3.Connection) -> None:
     )
 
 
-RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = ((1, _apply_research_v1),)
+def _apply_research_v2(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v2（feature-mining 票 05）：书商×每场收盘对齐件两表。
+
+    ``book_close_alignment`` = per (sid, bookmaker_id) 盘前最后完整三元组
+    +落时点（published_at）——⑤书商分歧/⑥市场语言族共用的分析分母；
+    SQL 归 data 包（``data/close_alignment.py``，ADR-0008），此处只有 DDL
+    （infra 例外同 v1）。``book_close_state`` = 增量水位（单行账，
+    observed_at 水印 + 逐跑 stats JSON）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS book_close_alignment (
+            sid TEXT NOT NULL,
+            bookmaker_id TEXT NOT NULL,
+            league TEXT NOT NULL,
+            season TEXT NOT NULL,
+            kickoff_utc TEXT NOT NULL,
+            odds_home REAL NOT NULL,
+            odds_draw REAL NOT NULL,
+            odds_away REAL NOT NULL,
+            published_at TEXT NOT NULL,
+            observed_at TEXT,
+            built_at TEXT NOT NULL,
+            PRIMARY KEY (sid, bookmaker_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_book_close_scope
+            ON book_close_alignment(season, league, bookmaker_id)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS book_close_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            watermark_observed_at TEXT,
+            last_run_at TEXT NOT NULL,
+            last_full_run_at TEXT NOT NULL,
+            stats TEXT NOT NULL
+        )
+        """
+    )
+
+
+RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
+    (1, _apply_research_v1),
+    (2, _apply_research_v2),
+)
