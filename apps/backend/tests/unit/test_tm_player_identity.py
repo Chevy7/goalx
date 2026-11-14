@@ -7,6 +7,7 @@ fixture 驱动；确定性键 =（league→comp × 日期±1 × 定向比分）�
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -280,7 +281,7 @@ class TestMatchSideGolden:
             ),
             {"1": "1984-09-22", "2": "1991-07-06"},
         )
-        auto = dict(result.auto_links)
+        auto = {t[0]: t[1] for t in result.auto_links}
         assert auto["1"] == 501
         assert auto["2"] == 502
 
@@ -295,7 +296,7 @@ class TestMatchSideGolden:
             ),
             {"202128": "2002-08-18"},
         )
-        assert result.auto_links[0] == ("202128", 443715)
+        assert result.auto_links[0] == ("202128", 443715, True)  # F3：真比对过
         assert result.dob_conflicts == ()
 
     def test_dob_conflict_goes_to_queue_not_auto(self) -> None:
@@ -312,6 +313,17 @@ class TestMatchSideGolden:
         assert result.auto_links == ()
         assert len(result.dob_conflicts) == 1
         assert result.dob_conflicts[0].pid == "1"
+
+    def test_snap_dob_absent_links_but_unverified(self) -> None:
+        # F3：快照侧 DOB 缺席 → 号码唯一仍自动链接，但 dob_compared=False
+        # （dob_verified 不得虚报"验证过"）
+        result = self._side_result(
+            (bridge.AnchorPlayer(pid="202128", num="1", name_cn="B·韦布鲁根"),),
+            (bridge.SnapPlayer(player_id=443715, number=1, name="Bart", dob=None),),
+            {"202128": "2002-08-18"},
+        )
+        assert result.auto_links[0] == ("202128", 443715, False)
+        assert result.dob_conflicts == ()  # DOB 缺席不是冲突
 
     def test_duplicate_number_is_ambiguous_not_auto(self) -> None:
         # 同侧重复号码（源T 数据脏）→ 号码键失效 → 队列
@@ -521,6 +533,187 @@ class TestBuildBridge:
         assert tier2.fixtures_game_matched == 0
         assert tier2.pids_linked == 0
         assert tier2.pids_queued == 22
+
+
+class TestCorrectnessFixes:
+    """correctness 批修判例（F2 弱段/冲突留档；F3 语义在黄金组）。"""
+
+    def test_dob_conflict_history_survives_in_link_evidence(self) -> None:
+        # F2①③：pid 场 A DOB 冲突（票被否）、场 B/C 一致 → 终态链接，
+        # evidence 保留被丢弃的冲突场记录；且属弱段外的 DOB 验证链接
+        def fixture(
+            sid: str, day: str, snap_dob: str, game_id: int
+        ) -> tuple[bridge.AnchorFixture, bridge.SnapGame]:
+            home = bridge.AnchorSide(
+                club_cn="布莱顿",
+                players=(bridge.AnchorPlayer(pid="p1", num="1", name_cn="韦布尔"),),
+            )
+            away = bridge.AnchorSide(
+                club_cn="利物浦",
+                players=tuple(
+                    bridge.AnchorPlayer(pid=str(i), num=str(i), name_cn=f"利{i}")
+                    for i in range(1, 12)
+                ),
+            )
+            f = bridge.AnchorFixture(
+                sid=sid,
+                league_cn="英超",
+                day=day,
+                home_goals=3,
+                away_goals=2,
+                home=home,
+                away=away,
+                events=(),
+            )
+            g = _snap_game(
+                game_id,
+                date=day,
+                home_players=(
+                    bridge.SnapPlayer(
+                        player_id=777, number=1, name="B V", dob=snap_dob
+                    ),
+                ),
+                away_players=tuple(
+                    bridge.SnapPlayer(
+                        player_id=1000 + i, number=i, name=f"L {i}", dob=None
+                    )
+                    for i in range(1, 12)
+                ),
+            )
+            return f, g
+
+        fa, ga = fixture("s1", "2025-05-20", "1999-09-09", game_id=1)  # 冲突场
+        fb, gb = fixture("s2", "2025-04-20", "2002-08-18", game_id=2)  # 一致场×2
+        fc, gc = fixture("s3", "2025-03-20", "2002-08-18", game_id=3)
+        result = bridge.build_bridge([fa, fb, fc], [ga, gb, gc], {"p1": "2002-08-18"})
+        link = {link.pid: link for link in result.player_links}["p1"]
+        assert link.games == 2
+        assert link.dob_verified is True  # F3：真比对过（B/C）
+        evidence = json.loads(link.evidence)
+        assert evidence["dob_conflicts"][0]["tm_dob"] == "1999-09-09"
+
+    def test_weak_segment_accounted(self) -> None:
+        # F2②：games==1 且未 DOB 验证 → links_weak 计数（弱段出账）
+        home = bridge.AnchorSide(
+            club_cn="布莱顿",
+            players=(bridge.AnchorPlayer(pid="p1", num="1", name_cn="甲"),),
+        )
+        fixture = bridge.AnchorFixture(
+            sid="s1",
+            league_cn="英超",
+            day="2025-05-20",
+            home_goals=3,
+            away_goals=2,
+            home=home,
+            away=bridge.AnchorSide(club_cn="利物浦", players=()),
+            events=(),
+        )
+        snap = [
+            _snap_game(
+                1,
+                date="2025-05-20",
+                home_players=(
+                    bridge.SnapPlayer(player_id=1, number=1, name="A", dob=None),
+                ),
+            )
+        ]
+        result = bridge.build_bridge([fixture], snap, {}, {})
+        assert result.account.tiers["tier1"].links_weak == 1
+        assert result.account.tiers["tier1"].pids_linked == 1
+
+    def test_first_league_cn_persisted_on_link(self) -> None:
+        # F8：链接带首见联赛（tier 归属落库）
+        home = bridge.AnchorSide(
+            club_cn="布莱顿",
+            players=(bridge.AnchorPlayer(pid="p1", num="1", name_cn="甲"),),
+        )
+        fixture = bridge.AnchorFixture(
+            sid="s1",
+            league_cn="英超",
+            day="2025-05-20",
+            home_goals=3,
+            away_goals=2,
+            home=home,
+            away=bridge.AnchorSide(club_cn="利物浦", players=()),
+            events=(),
+        )
+        snap = [
+            _snap_game(
+                1,
+                date="2025-05-20",
+                home_players=(
+                    bridge.SnapPlayer(player_id=1, number=1, name="A", dob=None),
+                ),
+            )
+        ]
+        result = bridge.build_bridge([fixture], snap, {}, {})
+        assert result.player_links[0].first_league_cn == "英超"
+
+    def test_manual_seed_conflicting_auto_vote_fails_closed(self) -> None:
+        # F7：种子票与自动票冲突 → _unanimous 否决（fail-closed），
+        # 权重不参与判定——歧义场不因种子冒进落定
+        f_unique = _anchor_fixture(
+            sid="x",
+            day="2025-04-01",
+            home=bridge.AnchorSide(
+                club_cn="A队",
+                players=tuple(
+                    bridge.AnchorPlayer(pid=str(i), num=str(i), name_cn=f"a{i}")
+                    for i in range(1, 12)
+                ),
+            ),
+            away=bridge.AnchorSide(
+                club_cn="B队",
+                players=tuple(
+                    bridge.AnchorPlayer(pid=str(i + 20), num=str(i), name_cn=f"b{i}")
+                    for i in range(1, 12)
+                ),
+            ),
+        )
+        f_amb = _anchor_fixture(
+            sid="y",
+            home_goals=1,
+            away_goals=1,
+            home=bridge.AnchorSide(
+                club_cn="A队",
+                players=tuple(
+                    bridge.AnchorPlayer(pid=str(i + 40), num=str(i), name_cn=f"a{i}")
+                    for i in range(1, 12)
+                ),
+            ),
+            away=bridge.AnchorSide(
+                club_cn="C队",
+                players=tuple(
+                    bridge.AnchorPlayer(pid=str(i + 60), num=str(i), name_cn=f"c{i}")
+                    for i in range(1, 12)
+                ),
+            ),
+        )
+        games = [
+            _snap_game(1, date="2025-04-01", home_club=10, away_club=20),  # x 唯一 3:2
+            _snap_game(
+                2,
+                date="2025-05-20",
+                home_goals=1,
+                away_goals=1,
+                home_club=10,
+                away_club=30,
+            ),
+            _snap_game(
+                3,
+                date="2025-05-20",
+                home_goals=1,
+                away_goals=1,
+                home_club=99,
+                away_club=30,
+            ),
+        ]
+        # 自动票 A队→10（来自 x）；种子 A队→99 → 分裂 → y 的 pass2 被否决
+        matches = bridge.match_anchor_games(
+            [f_unique, f_amb], games, manual_club_links={("英超", "A队"): 99}
+        )
+        assert matches["x"].method == "scoreline_unique"
+        assert "y" not in matches
 
 
 class TestPersistBridge:

@@ -80,6 +80,7 @@ DOWNLOAD_TIMEOUT = 120.0
 _STREAM_CHUNK = 1 << 20  # 1 MiB
 _LOAD_BATCH = 10_000
 HTTP_OK = 200
+HTTP_SERVER_ERROR = 500
 
 
 class SnapshotUrlError(Exception):
@@ -96,6 +97,15 @@ class SnapshotUrlError(Exception):
 
 class SnapshotValidationError(Exception):
     """校验失败（行数窗/冻结日期/表头漂移；含表名与期望 vs 实得）。"""
+
+
+class _SnapshotTransientStatus(Exception):
+    """5xx 瞬态（走 tenacity 重试；耗尽后折算 SnapshotUrlError）。"""
+
+    def __init__(self, url: str, status_code: int) -> None:
+        self.url = url
+        self.status_code = status_code
+        super().__init__(f"HTTP {status_code} {url}")
 
 
 @dataclass(frozen=True)
@@ -313,6 +323,18 @@ _TABLE_SPECS: dict[str, TableSpec] = {
 
 SNAPSHOT_TABLES: tuple[str, ...] = tuple(sorted(_TABLE_SPECS))
 
+#: bronze 计数 SQL（F1 一致性闸；表名字面量）
+_BRONZE_COUNT_SQL: dict[str, str] = {
+    "appearances": "SELECT COUNT(*) AS n FROM tm_snap_appearances",
+    "clubs": "SELECT COUNT(*) AS n FROM tm_snap_clubs",
+    "competitions": "SELECT COUNT(*) AS n FROM tm_snap_competitions",
+    "game_lineups": "SELECT COUNT(*) AS n FROM tm_snap_game_lineups",
+    "games": "SELECT COUNT(*) AS n FROM tm_snap_games",
+    "player_valuations": "SELECT COUNT(*) AS n FROM tm_snap_player_valuations",
+    "players": "SELECT COUNT(*) AS n FROM tm_snap_players",
+    "transfers": "SELECT COUNT(*) AS n FROM tm_snap_transfers",
+}
+
 #: bronze 落库 SQL（研究库 v2；表名字面量——ADR-0008 静态归属审可见）
 _BRONZE_DELETE_SQL: dict[str, str] = {
     "appearances": "DELETE FROM tm_snap_appearances",
@@ -461,7 +483,7 @@ def _check_date_bounds(
 def _retrying(sleeper: Callable[[float], None]) -> Retrying:
     """传输类失败指数退避（tm_coach 同型，reraise）。"""
     return Retrying(
-        retry=retry_if_exception_type(httpx.TransportError),
+        retry=retry_if_exception_type((httpx.TransportError, _SnapshotTransientStatus)),
         stop=stop_after_attempt(MAX_RETRIES + 1),
         wait=wait_exponential(
             multiplier=BACKOFF_BASE_SECONDS, exp_base=2, max=BACKOFF_CAP_SECONDS
@@ -483,8 +505,9 @@ def download_table(
     流式下载一张表到独立子目录（先写临时名再原子更名）。
 
     sha256 由 validate_table 落库前统一计算入台账。
-    非 200 → SnapshotUrlError（404/403 不重试——URL 失效是确定态）；
-    传输类失败 → tenacity 指数退避后 reraise。
+    三分支：4xx → SnapshotUrlError 立即失败（URL 失效是确定态，不重试）；
+    5xx → tenacity 指数退避重试，耗尽后折算 SnapshotUrlError；
+    传输类失败 → 同退避后 reraise。
     """
     if table not in _TABLE_SPECS:
         msg = f"未知表 {table}；有效表: {', '.join(SNAPSHOT_TABLES)}"
@@ -503,12 +526,17 @@ def download_table(
             follow_redirects=True,
         ) as response:
             if response.status_code != HTTP_OK:
+                if response.status_code >= HTTP_SERVER_ERROR:
+                    raise _SnapshotTransientStatus(url, response.status_code)
                 raise SnapshotUrlError(url, response.status_code)
             with tmp.open("wb") as fh:
                 for chunk in response.iter_bytes(_STREAM_CHUNK):
                     fh.write(chunk)
 
-    _retrying(sleeper)(gated)
+    try:
+        _retrying(sleeper)(gated)
+    except _SnapshotTransientStatus as exc:
+        raise SnapshotUrlError(exc.url, exc.status_code) from exc
     tmp.replace(target)
     return target
 
@@ -601,6 +629,43 @@ def latest_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def require_validated_bronze(conn: sqlite3.Connection) -> None:
+    """
+    Bronze 面一致性闸（correctness F1）：桥建等消费前的 fail-loud 检查。
+
+    load_bronze 逐表 commit（断点续跑设计）——中断留下「新/旧混合面」且
+    不写台账行。本闸要求：最新台账为 validated、覆盖全部八表、逐表
+    written == bronze COUNT(*)。任一不满足即 RuntimeError 拒绝（先
+    ``tm-snapshot-sync`` 重建整面）。
+    """
+    run = latest_run(conn)
+    if run is None or run["status"] != "validated":
+        raise RuntimeError(
+            "tm_snap bronze 面未过闸：无 validated run 台账——先 tm-snapshot-sync"
+        )
+    payload: dict[str, dict[str, Any]] = dict(json.loads(run["tables"]))
+    problems: list[str] = []
+    for table in SNAPSHOT_TABLES:
+        entry = payload.get(table) or {}
+        written = entry.get("written")
+        if written is None:
+            problems.append(f"{table}: 台账缺行")
+            continue
+        row = conn.execute(_BRONZE_COUNT_SQL[table]).fetchone()
+        actual = int(row["n"]) if row is not None else -1
+        if actual != int(written):
+            problems.append(
+                f"{table}: 台账 written={written} != bronze 行数={actual}"
+                + "（部分落库的混合面）"
+            )
+    if problems:
+        raise RuntimeError(
+            "tm_snap bronze 面未过闸（混合面/缺表）："
+            + "; ".join(problems)
+            + "——重跑 tm-snapshot-sync 重建整面"
+        )
+
+
 def sync_snapshot(
     conn: sqlite3.Connection,
     *,
@@ -628,7 +693,8 @@ def sync_snapshot(
                 try:
                     stats[table] = validate_table(table, target)
                     continue
-                except SnapshotValidationError as exc:
+                except (SnapshotValidationError, OSError) as exc:
+                    # OSError 覆盖 gzip 损坏档（BadGzipFile）——不硬崩，重下
                     logger.warning(
                         "tm_snapshot {} 既有档校验失败，重下: {}", table, exc
                     )

@@ -42,6 +42,7 @@ from typing import Any
 import duckdb
 from loguru import logger
 
+from goalx_backend.data.ingest.tm_snapshot import require_validated_bronze
 from goalx_backend.data.leagues import LEAGUE_TO_FD, TM_LEAGUES
 from goalx_backend.db import utc_now_iso
 
@@ -297,7 +298,9 @@ def match_anchor_games(
     index = _games_index(games)
     club_votes: dict[tuple[str, str], Counter[int]] = defaultdict(Counter)
     for (league_cn, club_cn), club_id in (manual_club_links or {}).items():
-        club_votes[(league_cn, club_cn)][club_id] += 1_000_000  # 种子压倒自动票
+        # 种子=预置一票；与自动票冲突时全票检查仍否决种子（fail-closed，
+        # 权重不参与 _unanimous 判定）
+        club_votes[(league_cn, club_cn)][club_id] += 1
     pending: list[tuple[AnchorFixture, list[SnapGame]]] = []
     for fixture in fixtures:
         candidates = _scoreline_candidates(fixture, index)
@@ -378,9 +381,11 @@ class PidAmbiguous:
 
 @dataclass(frozen=True)
 class SideResult:
-    """一侧匹配结果：自动链接 / DOB 冲突 / 歧义。"""
+    """一侧匹配结果：自动链接（含 DOB 是否真比对过）/ DOB 冲突 / 歧义。"""
 
-    auto_links: tuple[tuple[str, int], ...]
+    #: (pid, tm_player_id, dob_compared)——dob_compared 仅在两侧 DOB 皆有
+    #: 且一致时 True（F3：dob_verified 只认真比对，DOB 缺席不算验证）
+    auto_links: tuple[tuple[str, int, bool], ...]
     dob_conflicts: tuple[DobConflict, ...]
     ambiguous: tuple[PidAmbiguous, ...]
 
@@ -411,7 +416,7 @@ def match_side(
             anchor_by_number[int(player.num)].append(player)
         else:
             numberless.append(player)
-    auto: list[tuple[str, int]] = []
+    auto: list[tuple[str, int, bool]] = []
     conflicts: list[DobConflict] = []
     ambiguous: list[PidAmbiguous] = []
     linked_snapshot_ids: set[int] = set()
@@ -442,7 +447,8 @@ def match_side(
                 )
             )
             continue
-        auto.append((anchor.pid, snap.player_id))
+        compared = bool(pid_dob and snap.dob)
+        auto.append((anchor.pid, snap.player_id, compared))
         linked_snapshot_ids.add(snap.player_id)
     # 无号 pid（源T num 缺失/非数字）→ number_missing
     for anchor in numberless:
@@ -481,7 +487,8 @@ class PlayerLink:
     dob_verified: bool
     first_seen: str
     last_seen: str
-    evidence: str  # JSON：样例名/号码/场
+    evidence: str  # JSON：{samples, dob_conflicts}——冲突场留档（F2①）
+    first_league_cn: str = ""  # tier 归属落库（F8，不再依赖迭代序重推）
 
 
 @dataclass(frozen=True)
@@ -525,6 +532,7 @@ class TierStat:
     pids_linked: int = 0
     pids_queued: int = 0
     pids_dob_known: int = 0
+    links_weak: int = 0  # 弱段：games==1 且未 DOB 验证（F2②，单场孤证）
 
 
 @dataclass(frozen=True)
@@ -574,6 +582,7 @@ class _VoteCollector:
         self.reasons: dict[str, tuple[str, dict[str, Any]]] = {}
         self.samples: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.first_league: dict[str, str] = {}
+        self.dob_compared: set[str] = set()
 
     def note(self, pid: str, reason: str, detail: dict[str, Any]) -> None:
         """记 pid 队列原因（高优先级覆盖低优先级）。"""
@@ -636,8 +645,10 @@ class _VoteCollector:
         pid_dobs: Mapping[str, str],
     ) -> None:
         result = match_side(side, snap_players, pid_dobs)
-        for pid, tm_id in result.auto_links:
+        for pid, tm_id, dob_compared in result.auto_links:
             self.votes[pid][tm_id] += 1
+            if dob_compared:
+                self.dob_compared.add(pid)
             self.samples[pid].append(
                 {"game_id": game.game_id, "day": fixture.day, "tm_player_id": tm_id}
             )
@@ -685,15 +696,27 @@ def _finalize_player_links(
             )
             continue
         samples = collector.samples[pid]
+        current_reason = collector.reasons.get(pid)
+        dob_conflicts: list[dict[str, Any]] = []
+        if current_reason is not None and current_reason[0] == "dob_conflict":
+            # F2①：链接终态丢弃的冲突场记录入 evidence（历史证据不再蒸发）
+            dob_conflicts = [current_reason[1]]
         links.append(
             PlayerLink(
                 pid=pid,
                 tm_player_id=tm_id,
                 games=votes[tm_id],
-                dob_verified=pid in pid_dobs,
+                dob_verified=pid in collector.dob_compared,
                 first_seen=min(s["day"] for s in samples),
                 last_seen=max(s["day"] for s in samples),
-                evidence=json.dumps(samples[:5], ensure_ascii=False),
+                evidence=json.dumps(
+                    {
+                        "samples": samples[:5],
+                        "dob_conflicts": dob_conflicts[:5],
+                    },
+                    ensure_ascii=False,
+                ),
+                first_league_cn=collector.first_league.get(pid, ""),
             )
         )
     linked = {link.pid for link in links}
@@ -830,6 +853,9 @@ def _build_account(
         )
     linked_pids = {link.pid for link in links}
     queued_pids = {item.pid for item in queue}
+    weak_pids = {
+        link.pid for link in links if link.games == 1 and not link.dob_verified
+    }
     for league_cn, stat in per_league.items():
         pids = [p for p, lg in pid_first_league.items() if lg == league_cn]
         per_league[league_cn] = TierStat(
@@ -839,6 +865,7 @@ def _build_account(
             pids_linked=sum(1 for p in pids if p in linked_pids),
             pids_queued=sum(1 for p in pids if p in queued_pids),
             pids_dob_known=sum(1 for p in pids if p in pid_dobs),
+            links_weak=sum(1 for p in pids if p in weak_pids),
         )
     tiers: dict[str, TierStat] = {}
     for league_cn, stat in per_league.items():
@@ -852,6 +879,7 @@ def _build_account(
             pids_linked=base.pids_linked + stat.pids_linked,
             pids_queued=base.pids_queued + stat.pids_queued,
             pids_dob_known=base.pids_dob_known + stat.pids_dob_known,
+            links_weak=base.links_weak + stat.links_weak,
         )
     return BridgeAccount(tiers=tiers, leagues=per_league)
 
@@ -872,8 +900,8 @@ def persist_bridge(
         """
         INSERT INTO tm_player_links
             (srct_pid, tm_player_id, games, dob_verified, evidence,
-             first_seen, last_seen, parse_version, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             first_seen, last_seen, first_league_cn, parse_version, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
@@ -884,6 +912,7 @@ def persist_bridge(
                 link.evidence,
                 link.first_seen,
                 link.last_seen,
+                link.first_league_cn,
                 parse_version,
                 now,
             )
@@ -1122,7 +1151,13 @@ def load_club_names(conn: sqlite3.Connection) -> dict[int, str]:
 def run_bridge(
     conn: sqlite3.Connection, *, corpus_root: Path, parse_version: str = PARSE_VERSION
 ) -> tuple[BridgeResult, int]:
-    """实跑编排：装载（语料只读）→ 桥 → 落库 → (result, run_id)。"""
+    """
+    实跑编排：bronze 一致性闸（F1）→ 装载（语料只读）→ 桥 → 落库。
+
+    闸拒绝混合面/未过台账的 bronze（逐表 commit 的中断残留），杜绝
+    脏面建桥。
+    """
+    require_validated_bronze(conn)
     fixtures = load_anchor_fixtures(corpus_root)
     logger.info("anchor fixtures: {}", len(fixtures))
     games = load_snap_games(conn)

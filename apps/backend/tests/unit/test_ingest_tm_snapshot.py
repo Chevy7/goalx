@@ -201,6 +201,160 @@ class TestDownload:
         assert str(exc.value.url).endswith("/data/players.csv.gz")
 
 
+def _mini_fixture(dir_: Path, table: str) -> Path:
+    """八表通用微型档（1 行；日期列按规格给冻结日/合法日）。"""
+    spec = tm_snapshot._TABLE_SPECS[table]
+    date_value = spec.freeze_date or "2020-01-01"
+    header = ",".join(f'"{c}"' for c in spec.columns)
+    row = ",".join(
+        f'"{date_value}"' if c == spec.date_column else '"1"' for c in spec.columns
+    )
+    return _write_csv_gz(dir_ / table / f"{table}.csv.gz", header, [row])
+
+
+class TestRequireValidatedBronze:
+    """F1：bronze 面一致性闸——混合面/缺台账 fail-loud。"""
+
+    def _conn(self, tmp_path: Path) -> sqlite3.Connection:
+        from goalx_backend.db import connect_research
+
+        return connect_research(tmp_path / "research.db")
+
+    def test_full_face_passes_gate(self, tmp_path: Path) -> None:
+        conn = self._conn(tmp_path)
+        stats = {
+            t: tm_snapshot.validate_table(
+                t, _mini_fixture(tmp_path, t), spec=_spec(t, rows_window=(0, 10))
+            )
+            for t in tm_snapshot.SNAPSHOT_TABLES
+        }
+        written = tm_snapshot.load_bronze(conn, stats)
+        tm_snapshot.record_run(conn, base_url="https://x", stats=stats, written=written)
+        tm_snapshot.require_validated_bronze(conn)  # 全八面一致 → 过闸
+
+    def test_partial_load_mixed_face_rejected(self, tmp_path: Path) -> None:
+        # 第 2 表注入 IntegrityError（club_id 重复 PK）→ 混合面无台账 → 拒
+        conn = self._conn(tmp_path)
+        good = tm_snapshot.validate_table(
+            "competitions",
+            _mini_fixture(tmp_path, "competitions"),
+            spec=_spec("competitions", rows_window=(0, 10)),
+        )
+        dup_header = ",".join(f'"{c}"' for c in tm_snapshot._TABLE_COLUMNS["clubs"])
+        dup_rows = [
+            ",".join('"1"' for _ in tm_snapshot._TABLE_COLUMNS["clubs"]),
+            ",".join('"1"' for _ in tm_snapshot._TABLE_COLUMNS["clubs"]),
+        ]
+        dup_clubs = _write_csv_gz(
+            tmp_path / "clubs" / "clubs.csv.gz", dup_header, dup_rows
+        )
+        bad = tm_snapshot.validate_table(
+            "clubs", dup_clubs, spec=_spec("clubs", rows_window=(0, 10))
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            tm_snapshot.load_bronze(conn, {"competitions": good, "clubs": bad})
+        with pytest.raises(RuntimeError, match="validated"):
+            tm_snapshot.require_validated_bronze(conn)
+
+    def test_count_drift_rejected(self, tmp_path: Path) -> None:
+        # 台账后 bronze 被削（模拟混合面残留）→ 行数不符 → 拒
+        conn = self._conn(tmp_path)
+        stats = {
+            t: tm_snapshot.validate_table(
+                t, _mini_fixture(tmp_path, t), spec=_spec(t, rows_window=(0, 10))
+            )
+            for t in tm_snapshot.SNAPSHOT_TABLES
+        }
+        written = tm_snapshot.load_bronze(conn, stats)
+        tm_snapshot.record_run(conn, base_url="https://x", stats=stats, written=written)
+        conn.execute(
+            "DELETE FROM tm_snap_competITIONS WHERE 1=1".replace(
+                "competITIONS", "competitions"
+            )
+        )
+        with pytest.raises(RuntimeError, match="混合面"):
+            tm_snapshot.require_validated_bronze(conn)
+
+
+class TestDownloadRobustness:
+    """F5/F6：损坏档重下 + 5xx 重试（4xx 立即失败）。"""
+
+    def test_corrupt_existing_file_triggers_redownload(self, tmp_path: Path) -> None:
+        # F5：既有档 gzip 损坏（BadGzipFile）→ 不硬崩，走重下
+        comp_header = ",".join(
+            f'"{c}"' for c in tm_snapshot._TABLE_COLUMNS["competitions"]
+        )
+        comp_rows = [
+            f'"X{i}","lg{i}","league{i}",'
+            f'"first_tier","domestic_league","250","England","X1","europa",'
+            f'"20","https://tm"'
+            for i in range(65)
+        ]
+        body = gzip.compress(
+            (f"{comp_header}\n" + "".join(r + "\n" for r in comp_rows)).encode()
+        )
+        target = tmp_path / "competitions" / "competitions.csv.gz"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"not-gzip-at-all")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=body)
+
+        from goalx_backend.db import connect_research
+
+        conn = connect_research(tmp_path / "research.db")
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            summary = tm_snapshot.sync_snapshot(
+                conn,
+                downloads_dir=tmp_path,
+                tables=("competitions",),
+                client=client,
+                sleeper=lambda _s: None,
+            )
+        assert summary["tables"]["competitions"] == 65  # 重下成功过窗
+
+    def test_5xx_retries_then_succeeds(self, tmp_path: Path) -> None:
+        # F6：500×2 → 200 成功（tenacity 重试）；sleeper 注入免真实等待
+        attempts: list[int] = []
+        comp_header = ",".join(
+            f'"{c}"' for c in tm_snapshot._TABLE_COLUMNS["competitions"]
+        )
+        body = gzip.compress(f"{comp_header}\n".encode())
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            attempts.append(1)
+            if len(attempts) <= 2:
+                return httpx.Response(500)
+            return httpx.Response(200, content=body)
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            path = tm_snapshot.download_table(
+                client,
+                table="competitions",
+                dest_dir=tmp_path,
+                sleeper=lambda _s: None,
+            )
+        assert path.exists()
+        assert len(attempts) == 3
+
+    def test_404_fails_immediately_without_retry(self, tmp_path: Path) -> None:
+        attempts: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            attempts.append(1)
+            return httpx.Response(404)
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(tm_snapshot.SnapshotUrlError):
+                tm_snapshot.download_table(
+                    client,
+                    table="competitions",
+                    dest_dir=tmp_path,
+                    sleeper=lambda _s: None,
+                )
+        assert len(attempts) == 1  # URL 失效是确定态，不重试
+
+
 class TestLoadBronze:
     """load_bronze：研究库全量替换 + run 台账。"""
 

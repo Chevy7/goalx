@@ -3803,8 +3803,20 @@ def _apply_research_v3(conn: sqlite3.Connection) -> None:
         )
 
 
+def _apply_research_v4(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v4（feature-mining 票 08 correctness F8）：链接表补 tier 归属列。
+
+    first_league_cn 落库（桥建时 pid 首见联赛），消费侧 tier 归属不再依赖
+    迭代序重推。一次性 ALTER——由 _apply_chain 写锁内 check+apply+记账
+    原子保护（非幂等步，audit 批C #11 同机制）。
+    """
+    conn.execute("ALTER TABLE tm_player_links ADD COLUMN first_league_cn TEXT")
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
     (3, _apply_research_v3),
+    (4, _apply_research_v4),
 )
