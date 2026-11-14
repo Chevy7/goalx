@@ -297,10 +297,11 @@ def _mean_best_iteration(tuned: list[dict[str, object]]) -> float | None:
     """调参周 ES best_iteration 均值（无调参周=None 不假装）。"""
     if not tuned:
         return None
-    iterations = [
-        int(entry["best_iteration"])
-        for entry in tuned  # type: ignore[arg-type]
-    ]
+    iterations: list[int] = []
+    for entry in tuned:
+        # 日志行由 _fit_week_model 写入（best_iteration=int），object 面
+        # 收窄与 alpha_survival 的 float(entry[...]) 同先例
+        iterations.append(int(entry["best_iteration"]))  # type: ignore[arg-type]
     return round(sum(iterations) / len(iterations), 1)
 
 
