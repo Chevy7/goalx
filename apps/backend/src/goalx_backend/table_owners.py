@@ -116,10 +116,33 @@ OWNERS: dict[str, set[str]] = {
         "book_close_state",
         # feature-mining 票 06：JC SP↔源T sid 历史身份对齐件
         # （data/jc_srct_identity.py，研究库面——DDL 在 RESEARCH_MIGRATIONS
-        # v3，infra 例外同上）
+        # v7，infra 例外同上）
         "jc_srct_identity",
         "jc_srct_name_variants",
         "jc_srct_identity_state",
+        # feature-mining 票 08：A1 dcaribou 冻结快照 bronze 八表 + run 台账
+        # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v4）
+        "tm_snap_players",
+        "tm_snap_player_valuations",
+        "tm_snap_competitions",
+        "tm_snap_clubs",
+        "tm_snap_games",
+        "tm_snap_appearances",
+        "tm_snap_transfers",
+        "tm_snap_game_lineups",
+        "tm_snap_runs",
+        # feature-mining 票 08：身份桥 v1（data/tm_player_identity.py；
+        # 源T pid ↔ 快照 player_id 确定性链接 + 人工队列 + 账，研究库）
+        "tm_club_links",
+        "tm_club_bridge_queue",
+        "tm_player_links",
+        "tm_player_bridge_queue",
+        "tm_player_bridge_runs",
+        # feature-mining 票 07：十年 as-of 四件套（研究库三表，
+        # data/decade_context.rebuild 全量重建，research v3）
+        "decade_match_context",
+        "decade_team_schedule",
+        "decade_derive_state",
     },
     "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
     "evaluation": {

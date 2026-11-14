@@ -53,6 +53,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from collections import Counter
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -74,6 +75,7 @@ from goalx_backend.data import (
     close_alignment,
     corpus_duckdb,
     corpus_gate,
+    decade_context,
     delay_survival,
     jc_srct_identity,
     mapping,
@@ -83,6 +85,9 @@ from goalx_backend.data import (
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
+from goalx_backend.data import (
+    tm_player_identity as tpi,
+)
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
@@ -104,6 +109,7 @@ from goalx_backend.data.ingest import (
     srct_remat,
     srct_results,
     srct_silver,
+    tm_snapshot,
     uniform,
 )
 from goalx_backend.data.ingest import guardian_silver as gs
@@ -2000,6 +2006,70 @@ def _cmd_tm_coach_crosscheck(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_tm_snapshot_sync(args: argparse.Namespace) -> None:
+    """
+    A1 冻结快照 → 研究库 bronze（feature-mining 票 08）。
+
+    下载物走 --downloads-dir 独立目录（已存在且校验过的档零网络重下）。
+    """
+    settings = get_settings()
+    conn = connect_research(args.db or settings.research_db_path)
+    try:
+        summary = tm_snapshot.sync_snapshot(
+            conn,
+            downloads_dir=Path(args.downloads_dir),
+            base_url=args.base_url or tm_snapshot.DEFAULT_BASE_URL,
+        )
+    finally:
+        conn.close()
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_tm_player_bridge(args: argparse.Namespace) -> None:
+    """
+    身份桥 v1：源T pid×中文名锚 → 快照 player_id（票 08；语料只读）。
+
+    输出 = 桥接率账（按 tier/联赛）+ 链接样例（含锚核对样本）+ 队列摘要。
+    """
+    settings = get_settings()
+    conn = connect_research(args.db or settings.research_db_path)
+    try:
+        result, run_id = tpi.run_bridge(
+            conn, corpus_root=Path(args.corpus_root or settings.corpus_root)
+        )
+        samples = tpi.sample_links(conn, limit=args.samples)
+        report = {
+            "run_id": run_id,
+            "anchor_fixtures": result.anchor_fixtures,
+            "pid_dob_conflicts": result.pid_dob_conflicts,
+            "player_links": len(result.player_links),
+            "player_queue": len(result.player_queue),
+            "club_links": len(result.club_links),
+            "club_queue": len(result.club_queue),
+            "tiers": {
+                tier: {
+                    **asdict(stat),
+                    "pid_bridge_rate": (
+                        round(stat.pids_linked / stat.distinct_pids, 4)
+                        if stat.distinct_pids
+                        else None
+                    ),
+                }
+                for tier, stat in result.account.tiers.items()
+            },
+            "leagues": {
+                league: asdict(stat) for league, stat in result.account.leagues.items()
+            },
+            "queue_reasons": dict(
+                sorted(Counter(item.reason for item in result.player_queue).items())
+            ),
+            "sample_links": samples,
+        }
+    finally:
+        conn.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_srct_tenure_silver() -> None:
     """源T 任期/队籍 silver 两表重建（票 09；语料→v61 两表，幂等）。"""
     report = srct_tenure_silver_rebuild()
@@ -2032,6 +2102,42 @@ def _cmd_prematch_standings(
             conn.close()
     finally:
         store.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_decade_context(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """
+    十年 as-of 四件套重建（feature-mining 票 07；幂等零请求，只写研究库）。
+
+    fixture_universe 全量（含杯赛/未结算）→ 榜快照（PIT 12h 窗）/轮次/
+    密集度/未来赛程 → 研究库 decade_* 三表（research v3）。--db 指定研究库
+    路径（缺省 settings.research_db_path，worktree 本地新建即隔离）；
+    --crosscheck 追加与主库 prematch_standings 2023+ 段偏差账（主库只读）。
+    settings 注入口只服务测试接缝（duck 桥走 settings.corpus_root）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    with corpus_duckdb.reader(resolved) as duck_con:
+        research = connect_research(args.db) if args.db else connect_research()
+        try:
+            report: dict[str, object] = decade_context.rebuild_decade_context(
+                research, duck_con
+            )
+            if args.crosscheck and "degraded" not in report:
+                main_conn = connect(
+                    args.main_db if args.main_db else resolved.db_path, readonly=True
+                )
+                try:
+                    report["crosscheck_prematch_standings"] = (
+                        decade_context.crosscheck_prematch_standings(
+                            research, main_conn
+                        )
+                    )
+                finally:
+                    main_conn.close()
+        finally:
+            research.close()
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -2599,6 +2705,32 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     tm_cross.add_argument(
         "--window-days", type=int, default=45, help="边界前后观察窗(默认 45 日)"
     )
+    tm_snap = sub.add_parser(
+        "tm-snapshot-sync",
+        help="A1冻结快照→研究库bronze(feature-mining票08;校验+落库,可重跑)",
+    )
+    tm_snap.add_argument(
+        "--downloads-dir",
+        required=True,
+        help="下载档独立目录(已存在且校验过的档零网络复用)",
+    )
+    tm_snap.add_argument(
+        "--db", default="", help="研究库路径(缺省 Settings.research_db_path)"
+    )
+    tm_snap.add_argument("--base-url", default="", help="R2 基 URL(缺省内置冻结基线桶)")
+    tm_bridge = sub.add_parser(
+        "tm-player-bridge",
+        help="身份桥v1:源Tpid×中文名锚→快照player_id(feature-mining票08)",
+    )
+    tm_bridge.add_argument(
+        "--corpus-root", default="", help="语料树根(缺省 Settings.corpus_root;只读)"
+    )
+    tm_bridge.add_argument(
+        "--db", default="", help="研究库路径(缺省 Settings.research_db_path)"
+    )
+    tm_bridge.add_argument(
+        "--samples", type=int, default=10, help="输出锚核对样例行数(默认 10)"
+    )
     sub.add_parser(
         "srct-tenure-silver",
         help="源T任期/队籍silver两表重建(mining-loop票09;语料→v61,幂等)",
@@ -2640,6 +2772,25 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     sub.add_parser(
         "prematch-standings",
         help="赛前积分榜派生面重建(edge-deep票12/E-48 H13;构造性PIT,幂等)",
+    )
+    decade_parser = sub.add_parser(
+        "decade-context",
+        help="十年as-of四件套重建(feature-mining票07;榜/轮/密集度/赛程,研究库,幂等)",
+    )
+    decade_parser.add_argument(
+        "--db",
+        default="",
+        help="研究库路径(缺省settings.research_db_path;worktree本地新建即隔离)",
+    )
+    decade_parser.add_argument(
+        "--crosscheck",
+        action="store_true",
+        help="追加与主库prematch_standings 2023+段交叉对账偏差账(主库只读)",
+    )
+    decade_parser.add_argument(
+        "--main-db",
+        default="",
+        help="对账主库路径(缺省settings.db_path;只读)",
     )
     sub.add_parser(
         "six-axes-derive",
@@ -3110,10 +3261,13 @@ def main(argv: list[str] | None = None) -> int:
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,
         "tm-coach-crosscheck": lambda: _cmd_tm_coach_crosscheck(args),
+        "tm-snapshot-sync": lambda: _cmd_tm_snapshot_sync(args),
+        "tm-player-bridge": lambda: _cmd_tm_player_bridge(args),
         "srct-tenure-silver": _cmd_srct_tenure_silver,
         "srct-tenure-reconcile": lambda: _cmd_srct_tenure_reconcile(args),
         "srct-tenure-replay": lambda: _cmd_srct_tenure_replay(args),
         "prematch-standings": lambda: _cmd_prematch_standings(args),
+        "decade-context": lambda: _cmd_decade_context(args),
         "six-axes-derive": _cmd_six_axes_derive,
         "six-axes-report": _cmd_six_axes_report,
         "archive-538": lambda: _cmd_archive_538(args),
