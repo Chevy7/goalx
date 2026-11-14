@@ -21,10 +21,10 @@ import pytest
 from goalx_backend import db
 from goalx_backend.data import decade_context as dc
 
-# —— 研究库迁移 v2：表形状 + 幂等 ——
+# —— 研究库迁移 v3（decade 三表）：表形状 + 幂等 ——
 
 
-def test_research_v2_creates_tables_idempotent(tmp_path: Path) -> None:
+def test_research_v3_decade_tables_idempotent(tmp_path: Path) -> None:
     conn = db.connect_research(tmp_path / "research.db")
     try:
         tables = {

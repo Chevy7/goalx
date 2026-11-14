@@ -3506,12 +3506,60 @@ def _apply_research_v1(conn: sqlite3.Connection) -> None:
 
 def _apply_research_v2(conn: sqlite3.Connection) -> None:
     """
-    研究库 v2（feature-mining 票 07）：十年 as-of 四件套三表。
+    研究库 v2（feature-mining 票 05）：书商×每场收盘对齐件两表。
+
+    ``book_close_alignment`` = per (sid, bookmaker_id) 盘前最后完整三元组
+    +落时点（published_at）——⑤书商分歧/⑥市场语言族共用的分析分母；
+    SQL 归 data 包（``data/close_alignment.py``，ADR-0008），此处只有 DDL
+    （infra 例外同 v1）。``book_close_state`` = 增量水位（单行账，
+    observed_at 水印 + 逐跑 stats JSON）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS book_close_alignment (
+            sid TEXT NOT NULL,
+            bookmaker_id TEXT NOT NULL,
+            league TEXT NOT NULL,
+            season TEXT NOT NULL,
+            kickoff_utc TEXT NOT NULL,
+            odds_home REAL NOT NULL,
+            odds_draw REAL NOT NULL,
+            odds_away REAL NOT NULL,
+            published_at TEXT NOT NULL,
+            observed_at TEXT,
+            built_at TEXT NOT NULL,
+            PRIMARY KEY (sid, bookmaker_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_book_close_scope
+            ON book_close_alignment(season, league, bookmaker_id)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS book_close_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            watermark_observed_at TEXT,
+            last_run_at TEXT NOT NULL,
+            last_full_run_at TEXT NOT NULL,
+            stats TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _apply_research_v3(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v3（feature-mining 票 07）：十年 as-of 四件套三表。
 
     decade_match_context=逐场宽表（榜/轮/利害；杯榜 NULL+phase 最小口径）；
     decade_team_schedule=逐场×主客长表（密集度/未来赛程/Elo as-of）；
     decade_derive_state=stats 审计（face_derive_state 研究库版惯例）。
-    DDL 归属 data/decade_context.py（ADR-0008），此处只落地形状。
+    DDL 归属 data/decade_context.py（ADR-0008），此处只落地形状
+    （v2=票 05 先合入，本票顺延 v3）。
     """
     conn.execute(
         """
@@ -3607,4 +3655,5 @@ def _apply_research_v2(conn: sqlite3.Connection) -> None:
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
+    (3, _apply_research_v3),
 )

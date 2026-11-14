@@ -71,6 +71,7 @@ from goalx_backend.betting import versioning
 from goalx_backend.betting.ledger_audit import audit_ledger
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
+    close_alignment,
     corpus_duckdb,
     corpus_gate,
     decade_context,
@@ -83,6 +84,7 @@ from goalx_backend.data import (
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
     archive538,
     caiguo,
@@ -930,6 +932,54 @@ def _cmd_clv_decade(args: argparse.Namespace) -> None:
         payload["n_unique_had_picks"],
         clvd.REPORT_BASENAME,
     )
+
+
+def _cmd_book_close_align(args: argparse.Namespace) -> None:
+    """
+    书商×每场收盘对齐件物化（feature-mining 票 05：研究库面，只建面）。
+
+    直开 corpus.duckdb 只读——不走 ``corpus_duckdb.connect``（那会 ATTACH
+    运行面 goalx.db，无运行面库的环境如研究 worktree 跑不了；本命令只
+    读语料不碰运行面）。默认增量（水位后零新事件≈零动作），``--full``
+    全量重建；``--coverage-only`` 跳物化只出覆盖率账。报告 JSON 落 stdout。
+    """
+    settings = get_settings()
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    rconn = connect_research(args.db)
+    try:
+        report: dict[str, object] = {}
+        if not args.coverage_only:
+            report = close_alignment.materialize_book_close(
+                rconn, duck_con, full=args.full
+            )
+        account = close_alignment.coverage_account(rconn, duck_con)
+        sys.stdout.write(
+            json.dumps(
+                {"materialize": report, "coverage": account},
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            )
+            + "\n"
+        )
+        logger.info(
+            "book-close-align: mode={} rows={} leagues={} min_cell={} meets={}",
+            report.get("mode", "coverage-only"),
+            report.get("rows", 0),
+            len(account["leagues"]),
+            account["min_cell"],
+            account["meets_threshold"],
+        )
+    finally:
+        duck_con.close()
+        rconn.close()
 
 
 def _cmd_news_signal(args: argparse.Namespace) -> None:
@@ -1945,7 +1995,7 @@ def _cmd_decade_context(
     十年 as-of 四件套重建（feature-mining 票 07；幂等零请求，只写研究库）。
 
     fixture_universe 全量（含杯赛/未结算）→ 榜快照（PIT 12h 窗）/轮次/
-    密集度/未来赛程 → 研究库 decade_* 三表（research v2）。--db 指定研究库
+    密集度/未来赛程 → 研究库 decade_* 三表（research v3）。--db 指定研究库
     路径（缺省 settings.research_db_path，worktree 本地新建即隔离）；
     --crosscheck 追加与主库 prematch_standings 2023+ 段偏差账（主库只读）。
     settings 注入口只服务测试接缝（duck 桥走 settings.corpus_root）。
@@ -2393,6 +2443,23 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         type=int,
         default=None,
         help="目标 run(缺省=最新 done run;十年报告建议显式指定)",
+    )
+    book_close_parser = sub.add_parser(
+        "book-close-align",
+        help="书商×每场收盘对齐件物化(fm 票 05:研究库面,增量+覆盖率账)",
+    )
+    book_close_parser.add_argument(
+        "--db",
+        default="",
+        help="研究库路径(缺省 settings.research_db_path;worktree 跑传本地路径)",
+    )
+    book_close_parser.add_argument(
+        "--full", action="store_true", help="全量重建(缺省按水位增量)"
+    )
+    book_close_parser.add_argument(
+        "--coverage-only",
+        action="store_true",
+        help="跳物化只出 top-8×14 联赛覆盖率账",
     )
     signal_parser = sub.add_parser(
         "signal-attribution-report",
@@ -2992,6 +3059,7 @@ def main(argv: list[str] | None = None) -> int:
         "guardrail-report": lambda: _cmd_guardrail_report(args),
         "decade-skill-report": lambda: _cmd_decade_skill(args),
         "clv-decade-report": lambda: _cmd_clv_decade(args),
+        "book-close-align": lambda: _cmd_book_close_align(args),
         "signal-attribution-report": lambda: _cmd_signal_attribution(args),
         "model-layers-report": lambda: _cmd_model_layers(args),
         "guardian-news-pilot": lambda: _cmd_guardian_news_pilot(args),
