@@ -329,12 +329,60 @@ def check_bets(conn: sqlite3.Connection) -> CheckItem:
     return CheckItem("bets", OK, detail)
 
 
+def _clv_reading_note(reading: account.ProbeClvReading) -> str:
+    """
+    项 15 读数段（method-audit 票 10）：探针 CLV 判读面的人读串。
+
+    措辞红线（探针量小期纪律）：只描述不判——retention 必带三不标注、
+    短赔 beat 天然高≠技能注记常驻；逐月滚动窗显示最近 4 个月（描述性
+    曲线语义，非门）。
+    """
+    if reading.anchored_n == 0:
+        return f"CLV 读数：未积攒锚定读数；{reading.trigger_note}"
+
+    def _pct(value: float | None) -> str:
+        return "n/a" if value is None else f"{value:.0%}"
+
+    face = reading.all_face
+    months = "，".join(
+        f"{m.month} ret={_pct(m.retention)}(n{m.n})"
+        for m in reading.monthly_retention[-4:]
+    )
+    bands = "，".join(
+        f"{b.label} n{b.n} beat{_pct(b.beat_rate)}" for b in reading.by_odds_band
+    )
+    lags = "，".join(
+        f"{lag.label} n{lag.n} beat{_pct(lag.beat_rate)}"
+        + (f" ret{_pct(lag.retention)}" if lag.retention is not None else "")
+        for lag in reading.by_kickoff_lag
+    )
+    rate = f"{face.beat_rate:.0%}"
+    head = f"CLV 读数 beat {face.beats}/{face.n}={rate}（sign p={face.sign_p:.3f}）"
+    retention = (
+        "retention="
+        + _pct(reading.retention_overall)
+        + "（个人比率·JC 语境自测·不外推）"
+    )
+    parts = [head, retention]
+    if months:
+        parts.append(f"月[{months}]")
+    if bands:
+        # 短赔措辞防线挂在赔率带段（D-3 本体；anchored>0 时恒有带）
+        parts.append(f"赔率带[{bands}]（短赔 beat 天然高≠技能）")
+    if lags:
+        parts.append(f"时距[{lags}]")
+    parts.append(reading.trigger_note)
+    return "；".join(parts)
+
+
 def check_paper_account(conn: sqlite3.Connection) -> CheckItem:
     """
     项 15 纸面账户观察（auto-paper 票 04；只报数不判红）。
 
     当日新注数/账户行数/最近落注锚——首锚落注前台账可能为空，
-    无行=「未开始」，不绿冒充。
+    无行=「未开始」，不绿冒充。method-audit 票 10 起：并报探针 CLV 读数
+    面（beat/retention/分带/时距/≥200 触发钩子——判读级，不动 E-30 门；
+    措辞只描述不判，定论权=历史回放）。
     """
     face = account.paper_account_face(conn)
     auto_note = "/".join(
@@ -356,7 +404,9 @@ def check_paper_account(conn: sqlite3.Connection) -> CheckItem:
         f"账户行 {auto_note}"
         + f"/人工 {manual_face.bets_n} 注，"
         + f"现值 ¥{face.bankroll_now:.2f}，今日新 {new_today} 注；"
-        + anchor_note,
+        + anchor_note
+        + "；"
+        + _clv_reading_note(account.probe_clv_reading(conn)),
     )
 
 

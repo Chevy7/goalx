@@ -300,6 +300,52 @@ def test_check_paper_account_observation(db: sqlite3.Connection) -> None:
     assert "auto-v1 0/人工 0 注" in item.detail
     assert "现值 ¥1000.00" in item.detail
     assert "未开始" in item.detail
+    # 票 10 起：CLV 读数段空态同样不冒充，触发线（vs 200）恒可见
+    assert "CLV 读数：未积攒锚定读数" in item.detail
+    assert "0/200" in item.detail
+
+
+def test_check_paper_account_clv_reading_segments(db: sqlite3.Connection) -> None:
+    """项 15 读数段（method-audit 票 10）：beat/retention/分层/触发钩子齐。
+
+    描述性面措辞红线：retention 必带三不标注、短赔 beat 天然高≠技能、
+    ≥200 触发提示行（与 σ_CLV 同批重跑 E-30）——只报数不判红。
+    """
+    competition = fx_store.upsert_competition(db, "英超", tier=Tier.TIER1)
+    home = fx_store.upsert_team(db, "主甲")
+    away = fx_store.upsert_team(db, "客甲")
+    fixture = fx_store.upsert_fixture(
+        db, competition, "2026-11-08T13:00:00+00:00", home, away
+    )
+    db.execute(
+        """
+        INSERT INTO bets (mode, market_kind, stake, placed_at, created_at, status,
+                          payout, profit, settled_at, strategy_version, edge_source,
+                          clv, snap_ev_model)
+        VALUES ('paper', 'fixed', 2.0, '2026-11-08T12:00:00+00:00',
+                '2026-11-08T12:00:00+00:00', 'won', 4.0, 2.0,
+                '2026-11-09T10:00:00+00:00', 'auto-v2', 'calibration_probe',
+                0.02, 0.04)
+        """
+    )
+    bet_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+    db.execute(
+        "INSERT INTO bet_legs (bet_id, fixture_id, market_code, selection_code,"
+        " locked_odds) VALUES (?, ?, 'had', 'h', 2.0)",
+        (bet_id, fixture),
+    )
+    db.commit()
+    item = mc.check_paper_account(db)
+    assert item.status == OK  # 观察项只报数不判红
+    assert "CLV 读数" in item.detail
+    assert "beat 1/1=100%" in item.detail
+    assert "retention=50%" in item.detail
+    assert "个人比率" in item.detail
+    assert "不外推" in item.detail
+    assert "≠技能" in item.detail
+    assert "0-2h" in item.detail
+    assert "2.00-3.00 n1 beat100%" in item.detail  # odds 2.0 落 [2.00,3.00)
+    assert "1/200" in item.detail
 
 
 def test_check_serve_log(tmp_path: Path) -> None:
