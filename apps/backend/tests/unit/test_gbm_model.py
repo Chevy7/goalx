@@ -454,6 +454,24 @@ def test_engine_gbm_tuning_grid_engaged(gold_env):
         assert tuning["config_counts"]
         assert tuning["per_era"]
         assert tuning["per_year"]
+        # correctness-review F2：逐周调参日志按 prereg §5 承诺落 summary
+        weekly = tuning["weekly_log"]
+        assert len(weekly) == tuning["n_weeks"]
+        tuned_rows = [e for e in weekly if not e["fallback"]]
+        assert tuned_rows  # 池 ≥门槛 的周=全字段行
+        for entry in tuned_rows:
+            assert {
+                "week",
+                "competition",
+                "era",
+                "n_pool",
+                "fallback",
+                "learning_rate",
+                "num_leaves",
+                "min_data_in_leaf",
+                "best_iteration",
+                "val_logloss",
+            } <= set(entry)
         # 无前视断言（先例 test_backtest.py:501）：调参/复拟合只用 cutoff 前池
         for row in face.execute(
             "SELECT match_date, train_window_end FROM backtest_predictions"
@@ -519,6 +537,13 @@ def test_engine_gbm_tuning_fallback_matches_default(gold_env):
         assert block["n_weeks"] > 0
         assert block["fallback_weeks"] == block["n_weeks"]
         assert block["tuned_weeks"] == 0
+        # correctness-review F2：回退周行也落 weekly_log（无配置键，诚实形态）
+        weekly = block["weekly_log"]
+        assert len(weekly) == block["n_weeks"]
+        for entry in weekly:
+            assert entry["fallback"] is True
+            assert {"week", "competition", "era", "n_pool"} <= set(entry)
+            assert "learning_rate" not in entry  # 回退行不带配置冒充
 
 
 def test_engine_gbm_tuning_identity_discriminates(gold_env):

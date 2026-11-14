@@ -1673,7 +1673,13 @@ def run_backtest(
                         else {}
                     )
                     | (
-                        {"gbm_tuning": gbm_tuning_summary(result.gbm_tuning_log)}
+                        # 票 08 correctness-review F2：逐周调参日志行按 prereg
+                        # §5 承诺落 summary（weekly_log）——与 alpha_log 不进
+                        # summary 的先例相反，票面承诺优先；聚合块照旧
+                        {
+                            "gbm_tuning": gbm_tuning_summary(result.gbm_tuning_log)
+                            | {"weekly_log": result.gbm_tuning_log}
+                        }
                         if result.gbm_tuning_log
                         else {}
                     ),
