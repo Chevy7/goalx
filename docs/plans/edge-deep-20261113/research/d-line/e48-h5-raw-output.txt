@@ -1,0 +1,36 @@
+=== E-48 H5 欧亚分歧连续变量族 · 结构读数跑数 · 2026-11-14T01:07:06+08:00 ===
+规格=frozen prereg-e48-route-d.md §1.1/§5.1/§7；同钟末笔窗=120 分钟；corpus 只读直开
+双市场窗内共识面：n=43734 场
+主流线分布：{"0.0": 5544, "quarter(±0.25/±0.75)": 17432, "0.5": 5425, "|L|>=1": 12802, "-0.5": 2531}
+逐场书数：1x2 mean=121.1 / ah mean=9.4
+恒等可辨识子集（主流线±0.5）：n=7956（+0.5 主胜 5425 / −0.5 客胜 2531）
+平手盘条件臂：n=5544
+
+[搜索 窗] n=4418
+  d 分布：mean=-0.824pp median=-0.848pp mean|d|=1.153pp sd=1.197pp
+  reading1_dummy_residual_ols：slope=-0.68505 SE=0.62781 t=-1.09 p=0.2753 MDE80(slope)=1.75912
+  reading2_logistic_offset：beta=-3.3474 SE=2.0718 z=-1.62 p=0.1062
+  长赔带 0.30-0.50：n=3012 mean_d=-1.028pp mean_resid=+0.651pp
+  长赔带 0.50-1.01：n=1406 mean_d=-0.387pp mean_resid=+1.585pp
+
+[验证 窗] n=1617
+  d 分布：mean=-0.912pp median=-0.890pp mean|d|=1.209pp sd=1.239pp
+  reading1_dummy_residual_ols：slope=+0.07567 SE=1.00127 t=+0.08 p=0.9398 MDE80(slope)=2.80554
+  reading2_logistic_offset：beta=-2.6214 SE=3.2361 z=-0.81 p=0.4179
+  长赔带 0.30-0.50：n=1133 mean_d=-1.156pp mean_resid=+0.107pp
+  长赔带 0.50-1.01：n=484 mean_d=-0.341pp mean_resid=+5.838pp
+
+[确认 窗] n=1652
+  d 分布：mean=-0.750pp median=-0.727pp mean|d|=1.034pp sd=1.079pp
+  reading1_dummy_residual_ols：slope=+0.21668 SE=1.13990 t=+0.19 p=0.8493 MDE80(slope)=3.19399
+  reading2_logistic_offset：beta=+0.4928 SE=3.7533 z=+0.13 p=0.8955
+  长赔带 0.30-0.50：n=1126 mean_d=-0.913pp mean_resid=-0.006pp
+  长赔带 0.50-1.01：n=526 mean_d=-0.403pp mean_resid=+0.180pp
+[era pre-2019-02-11] n=1620 mean_d=-0.846pp
+[era 2019-02-11..2020-11-01] n=1302 mean_d=-0.762pp
+[era post-2020-11-01] n=5034 mean_d=-0.843pp
+[条件臂·平手盘 搜索] n=3142 mean_d=+0.085pp
+[条件臂·平手盘 验证] n=1124 mean_d=+0.005pp
+[条件臂·平手盘 确认] n=1084 mean_d=+0.024pp
+
+[δ 重判注记] 逐带 mean|d| vs 逐票 breakeven 已落账（JSON），解锁与否由读数说话

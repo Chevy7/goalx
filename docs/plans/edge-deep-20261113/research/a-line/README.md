@@ -1,0 +1,1 @@
+> 板转正（2026-11-14）排除清单：`u1-rows.jsonl`（176M，611,046 行逐场逐格机器账）与 `e45_cache.pkl`（202M，中间缓存）存 .scratch 板原位（`.scratch/edge-deep-20261113/research/a-line/`）不进 repo，`__pycache__/` 构建产物不迁；其余 19 件（报告/append 草案/脚本/raw output/quantiles）全量迁入本目录。

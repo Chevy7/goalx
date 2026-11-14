@@ -1,0 +1,53 @@
+==============================================================================
+E-47 闸②双基线注数三面残差底 · 2026-11-14T00:59:51+08:00
+快照：/tmp/e47-c-line-snapshot.db（sqlite3 .backup 产物，ro）| duckdb read_only | bronze 只读
+==============================================================================
+
+[0) 装配钉值核对]（J3 PIN_COVER 摘录；漂移即装配 bug，读数冻结）
+  复现[PASS] n_sample     got 357              exp 357
+  复现[PASS] n_ttt14      got 1625             exp 1625
+  复现[PASS] n_goals4     got 113              exp 113
+  复现[PASS] drop_list    got 143              exp 143
+  复现[PASS] drop_unres   got 1125             exp 1125
+  复现[PASS] train_n      got 173              exp 173
+  复现[PASS] test_n       got 184              exp 184
+  复现[PASS] train_sumN   got 2.77752e+09      exp 2.77752e+09
+  复现[PASS] test_sumN    got 2.68821e+09      exp 2.68821e+09
+  prize_tiers 对账：ttt14 1625 + goals4 113 = 1738 期（1,738 口径；goals4 仅覆盖账列不单独判读——n=113<E-23 ≥400 地板）
+
+[1) 基线 A] κ∈{2,3,4,5,6,8}×α_d∈{.5,.6,.7,.8,.9}（A3 冻结网格）——train raw deviance 三面总和选点；全网格逐点 test z（判词不依赖单点）
+  train raw deviance 最小 5 点（κ, α_d, 总, test z1/z2/z9）：
+    κ=8.0 α_d=0.9 raw=   5235538.6 test z=(+3.27, +5.02, +7.00)
+    κ=6.0 α_d=0.9 raw=   6402059.0 test z=(+3.27, +5.02, +7.40)
+    κ=5.0 α_d=0.9 raw=   7225786.0 test z=(+3.27, +5.02, +7.62)
+    κ=4.0 α_d=0.9 raw=   8271733.2 test z=(+3.27, +5.02, +7.83)
+    κ=8.0 α_d=0.8 raw=   9003093.1 test z=(+4.06, +5.98, +7.84)
+  → 选择 (κ̂=8.0, α̂_d=0.9)；全网格 test z 范围：z1∈[+3.27,+5.61] z2∈[+5.02,+7.48] z9∈[+7.00,+8.71]
+  噪声底 z 全档（30 点逐面 |z|≤2）：{'W1': False, 'W2': False, 'W_rj': False}
+
+[2) 基线 B] 结构均衡面：fair 锚需求简约式（任9 两档随行）× E-39 支付复算器供给腿；本地自估 L̂=train 逐面需求水平
+  train 自估：L̂1=1.811 L̂2=1.774 | L̂9u=3.271 L̂9f=2.703（E-39 L̂ 同式逐面化）
+  test 对照 z：W1 -0.69 W2 -0.56 | W_rj 均匀 -2.08 热门装载 -1.49
+  派彩：d1 MAE/bias=0.819/-0.600(n=156) d9 MAE/bias=1.103/-0.970(n=184)
+
+[3) 分布级指标] CRPS（quasi-φ 参数 bootstrap，n_draw=20000/期/面）+ 尾部 pinball（d9 q90/q99、W_rj q99）——OOS test 面
+  [基线A W1] mean CRPS=80.3（median 11.1 max 2167.4；φ̂_train=635）
+  [基线A W2] mean CRPS=1502.2（median 361.7 max 24690.3；φ̂_train=7554）
+  [基线A W_rj] mean CRPS=6473.9（median 1888.6 max 86487.4；φ̂_train=22251）
+  [基线A 任9(D2 κ)      ] d9 pinball q90=360450.7 q99=43431.9 | W_rj q99=593.4（n=184）
+  [基线A 派彩] d1 MAE=0.587 d9 MAE=0.605
+  [基线B W1] mean CRPS=66.8（median 9.1 max 2141.3；φ̂_train=158）
+  [基线B W2] mean CRPS=1005.7（median 217.7 max 23995.4；φ̂_train=1471）
+  [基线B W_rj_u] mean CRPS=4269.5（median 2129.9 max 77832.8；φ̂_train=8639）
+  [基线B W_rj_f] mean CRPS=4025.6（median 1725.2 max 79632.0；φ̂_train=6872）
+  [基线B 任9均匀          ] d9 pinball q90=114361.8 q99=18531.3 | W_rj q99=652.0（n=184）
+  [基线B 任9热门装载        ] d9 pinball q90=113347.4 q99=17294.8 | W_rj q99=655.7（n=184）
+
+[4) 噪声底判定]（§3.3 冻结：z 全档 |z|≤2 且 d1/d9 log-MAE≤0.10）
+  基线 A：z 全档 False | d1/d9 MAE 0.587/0.605 ≤0.10=False → 达底=False
+  基线 B：z 全档 False | d1/d9 MAE 0.819/1.103 ≤0.10=False → 达底=False
+  较优者（OOS 三面 raw deviance 总和：A=6.859e+06 vs B=2.49e+06）→ 基线 B
+  → 未达噪声底：较优基线（B）三面 CRPS/尾部分位 OOS 读数冻结为残差底=后续本体（若有）增量门分母（增量门=CRPS 改进≥10% 且期层block bootstrap CI 下界>0，仅两闸都过+本体票另立再人裁后存在）
+
+[红线随行] κ 识别成功也只能做校准不能当信号；「平均注数拟合良好」不构成任何有效性主张；两闸都过才谈本体，本体票不在本 spec。
+机器账：/Users/chevy/Desktop/code/goalx/.scratch/edge-deep-20261113/research/c-line/e47-gate2-machine-ledger.json
