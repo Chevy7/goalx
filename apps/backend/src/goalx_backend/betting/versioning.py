@@ -322,6 +322,40 @@ def rolling_clv_window_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]
     return [(str(row["settled_at"]), float(row["clv"])) for row in reversed(rows)]
 
 
+def settled_live_clv_rows(
+    conn: sqlite3.Connection,
+) -> tuple[str | None, list[tuple[str, float]]]:
+    """
+    **现役引擎**已结算纸面注的 (settled_at, clv)（升序）——CLV 主钟累计流。
+
+    method-audit 票 09（2026-11-14，E-36 修订；correctness F3）：主钟显著性腿
+    （anytime-valid CS）的判定样本=**限定现役 strategy_version** 的累计流
+    （钟守护的是现役引擎——全量池化会让退役引擎史行〔如 auto-v1 负史〕
+    永久拖低累计均值=CS 下界永 ≤0=主钟假触发，G-1 假阴性从后门回归）。
+    现役版本查本注册表现役行（``live_version_id``→``version_label``）；
+    **无现役版本 → (None, [])**（调用方 fail-closed 走 insufficient 不触发；
+    生产库 bets.strategy_version 当前 0 行=污染休眠，趁窗口修）。点估计腿
+    （窗 50，``rolling_clv_window_rows``）不分版本不动（自愈性质）；触发器
+    A 面（E-30 CLV 门）零改动。此「判定腿=现役版本流」参数待人裁追认。
+    """
+    live_id = live_version_id(conn)
+    if live_id is None:
+        return None, []
+    label = version_label(conn, live_id)
+    if label is None:  # pragma: no cover - live 行必有其版本行
+        return None, []
+    rows = conn.execute(
+        """
+        SELECT settled_at, clv FROM bets
+        WHERE mode = 'paper' AND strategy_version = ?
+          AND settled_at IS NOT NULL AND clv IS NOT NULL
+        ORDER BY settled_at, id
+        """,
+        (label,),
+    ).fetchall()
+    return label, [(str(row["settled_at"]), float(row["clv"])) for row in rows]
+
+
 def settled_auto_bet_ids(
     conn: sqlite3.Connection, *, ts_from: str, ts_to: str
 ) -> list[int]:
