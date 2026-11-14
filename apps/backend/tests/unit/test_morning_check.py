@@ -943,13 +943,25 @@ def test_check_contraction_clocks_states(db: sqlite3.Connection) -> None:
     item = mc.check_contraction_clocks(db, now=now)
     assert item.status == OK
     assert "L0" in item.detail
+    # 现役引擎注册（票 09 F3：主钟判定腿累计流按现役版本限定，无 live 行
+    # 则 fail-closed insufficient 永不触发——此测试要触发就必须先有现役行）
+    from goalx_backend.betting import versioning
+
+    versioning.register_version(
+        db,
+        estimator_version="est-auto-v2",
+        calibration_version="cal-auto-v2",
+        params_version="par-auto-v2",
+        label="auto-v2",
+        initial_state=versioning.StrategyState.LIVE_PAPER,
+    )
     # 主钟触发（50 注全负 CLV）→ 黄（建议 L1 待人 CLI）
     for i in range(50):
         db.execute(
             """
             INSERT INTO bets (mode, market_kind, stake, created_at, status, payout,
                               profit, settled_at, strategy_version, clv)
-            VALUES ('paper', 'fixed', 2.0, ?, 'won', 0.0, 0.0, ?, 'auto-v1', -0.05)
+            VALUES ('paper', 'fixed', 2.0, ?, 'won', 0.0, 0.0, ?, 'auto-v2', -0.05)
             """,
             (f"2026-06-{i + 1:02d}T00:00:00+00:00",) * 2,
         )

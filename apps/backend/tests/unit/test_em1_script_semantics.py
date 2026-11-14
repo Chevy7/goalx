@@ -716,3 +716,32 @@ class TestSupplyFilteredRoundBh:
         cands = [mt.Candidate("x", p=0.5, supply=90.0)]
         with pytest.raises(ValueError, match=r"依赖 p 值"):
             mt.bh_with_supply_filter(cands, supply_ok=lambda c: c.p < 1.0)
+
+    def test_finalize_terminal_notes_distinguish_supply_cut_from_bh_reject(
+        self, tmp_path
+    ):
+        """correctness F2：供给剔除候选的终态行不得误标「轮级BH拒绝」——
+
+        断供候选（验证窗 n_fx=90<200，未入 BH 族）note=「供给门槛剔除」；
+        入族被拒弱候选 note=「轮级BH拒绝」——两种机制在台账可区分可审计。
+        """
+        path = _write_r2_ledger(tmp_path, _supply_filtered_round())
+        lib.em1_round_finalize(path)
+        rej = {
+            r["entry_id"]: r
+            for r in lib.read_trial_ledger(path)
+            if r["stage"] == "bh_rejected"
+        }
+        # 断供候选（supply=90<200）：供给剔除注记（未入 BH 族）
+        cut = rej["10-C-C3-断供-bh"]
+        assert "供给门槛剔除" in cut["note"]
+        assert "90<200" in cut["note"]
+        assert "轮级BH拒绝" not in cut["note"]
+        # 入族被拒弱候选（n_fx=200 达标、BH 不通过）：BH 拒绝注记
+        bh_rej = rej["10-B-B1-弱带-00-bh"]
+        assert "轮级BH拒绝" in bh_rej["note"]
+        assert "供给门槛剔除" not in bh_rej["note"]
+        # 两种注记并存且互斥可区分（同轮逐行可审计）
+        notes = {r["note"].split(";")[0] for r in rej.values()}
+        assert any(n.startswith("供给门槛剔除") for n in notes)
+        assert any(n.startswith("轮级BH拒绝") for n in notes)

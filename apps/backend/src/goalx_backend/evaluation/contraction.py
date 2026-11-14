@@ -34,7 +34,7 @@ from typing import cast
 
 from goalx_backend.betting.versioning import (
     rolling_clv_window_rows,
-    settled_auto_clv_rows,
+    settled_live_clv_rows,
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import atomic, utc_now_iso
@@ -52,7 +52,9 @@ CLV_CLOCK_MIN_N = 50  # 票 01 触发器 A 滚动窗同数＝活动窗注数（2
 #: nonparametric, nonasymptotic confidence sequences", Ann. Statist.
 #: 49(2):1055–1080——normal mixture 置信序列；ρ² 调谐参考 Waudby-Smith &
 #: Ramdas (2023) §betting CS 的「按预期样本量选 ρ」）。判定腿样本=累计流
-#: （``settled_auto_clv_rows``），窗 50 反复读数的 peeking 校正由此生效；
+#: （``settled_live_clv_rows``，**限定现役 strategy_version**——correctness
+#: F3：退役引擎史行不入流，防负史永久拖低 CS 下界=假触发后门），窗 50
+#: 反复读数的 peeking 校正由此生效；
 #: ρ²=0.2=在预注册读数点 n*=50 处最小化半宽的闭式解（u=n·ρ²≈10 使
 #: (u+1)/u·ln((u+1)/α²) 最小）。
 CLV_CLOCK_ALPHA = 0.5 * math.erfc(2.0 / math.sqrt(2.0))  # =Φ(−2)≈0.02275
@@ -267,13 +269,16 @@ class CLVClockReading:
     se: float | None
     status: str  # "ok" | "insufficient"
     clock: str = "clv_main"
-    #: 累计流统计（票 09/E-36 修订）：显著性腿判定样本=全量已结算 auto 纸面
-    #: CLV（无窗上限）；窗面 n/mean/se（晨检消费形状）不变。回放/单流面
-    #: 缺累计时置 0/None（谓词回退窗口统计套同款 CS 界，见
-    #: ``clv_clock_fired_from_stats``）。
+    #: 累计流统计（票 09/E-36 修订；correctness F3 限定现役引擎）：显著性腿
+    #: 判定样本=**现役 strategy_version** 的全量已结算纸面 CLV（无窗上限——
+    #: 退役引擎史行不入流，防负史永久拖低 CS 下界=假触发后门）；窗面
+    #: n/mean/se（晨检消费形状）不变。回放/单流面缺累计时置 0/None（谓词
+    #: 回退窗口统计套同款 CS 界，见 ``clv_clock_fired_from_stats``）。
     cum_n: int = 0
     cum_mean: float | None = None
     cum_se: float | None = None
+    #: 累计流所属现役版本 label（None=无现役版本，读数 fail-closed insufficient）
+    cum_strategy: str | None = None
 
     @property
     def fired(self) -> bool:
@@ -373,20 +378,24 @@ def clv_clock_reading(
     读数账防重键口径——冻结窗下两次真实读各留一行，不可用末注
     settled_at，否则 INSERT OR IGNORE 吞行断流）。
 
-    票 09/E-36 修订：另载累计流统计（cum_*，``settled_auto_clv_rows`` 全量）
-    供显著性腿（anytime-valid CS）判定；窗面 n/mean/se（晨检消费形状）
-    不变——「换界后晨检语义不变、只换判定数学」。
+    票 09/E-36 修订：另载累计流统计（cum_*）供显著性腿（anytime-valid CS）
+    判定；窗面 n/mean/se（晨检消费形状）不变——「换界后晨检语义不变、只换
+    判定数学」。correctness F3：累计流**限定现役 strategy_version**
+    （``settled_live_clv_rows``——退役引擎史行不入流）；**无现役版本=
+    fail-closed insufficient 不触发**（钟守护的是现役引擎，找不到守护对象
+    只报不判）。此参数待人裁追认。
     """
     resolved = now or datetime.now(UTC)
     rows = rolling_clv_window_rows(conn)
     clvs = [clv for _, clv in rows]
     window_start = rows[0][0] if rows else resolved.isoformat(timespec="seconds")
     window_end = resolved.isoformat(timespec="seconds")
-    cum_clvs = [clv for _, clv in settled_auto_clv_rows(conn)]
+    live_label, cum_rows = settled_live_clv_rows(conn)
+    cum_clvs = [clv for _, clv in cum_rows]
     cum_n = len(cum_clvs)
     cum_mean = fmean(cum_clvs) if cum_clvs else None
     cum_se = pstdev(cum_clvs) / (cum_n**0.5) if cum_clvs else None
-    if len(clvs) < CLV_CLOCK_MIN_N:
+    if len(clvs) < CLV_CLOCK_MIN_N or live_label is None:
         return CLVClockReading(
             window_start=window_start,
             window_end=window_end,
@@ -397,6 +406,7 @@ def clv_clock_reading(
             cum_n=cum_n,
             cum_mean=cum_mean,
             cum_se=cum_se,
+            cum_strategy=live_label,
         )
     return CLVClockReading(
         window_start=window_start,
@@ -408,6 +418,7 @@ def clv_clock_reading(
         cum_n=cum_n,
         cum_mean=cum_mean,
         cum_se=cum_se,
+        cum_strategy=live_label,
     )
 
 
@@ -1155,10 +1166,12 @@ def record_clock_readings(
                         "mean": clv.mean,
                         "se": clv.se,
                         # 票 09/E-36 修订：累计流统计入 detail（判定腿样本可复原；
-                        # 表列不动，扩展走 detail JSON）
+                        # F3：现役版本限定——label 随行可审计；表列不动，扩展走
+                        # detail JSON）
                         "cum_n": clv.cum_n,
                         "cum_mean": clv.cum_mean,
                         "cum_se": clv.cum_se,
+                        "cum_strategy": clv.cum_strategy,
                     },
                     ensure_ascii=False,
                 ),

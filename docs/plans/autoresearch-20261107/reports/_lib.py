@@ -789,13 +789,16 @@ def em1_round_adjudicate(
 
 
 def em1_round_rejected_rows(rows: Sequence[dict], bh_pass: set[str]) -> list[dict]:
-    """完整轮裁定后被拒候选的终态行（correctness 五修 F5）。
+    """完整轮裁定后被拒候选的终态行（correctness 五修 F5 + 票 09 F2）。
 
-    验证窗 stage=bh_pending（过晋升门待裁）而 BH 未通过的候选 → 追加
+    验证窗 stage=bh_pending（过晋升门待裁）而未晋升的候选 → 追加
     stage=bh_rejected 行：entry_id=验证条目的窗段换为 bh（新条目不违
     append-only，幂等重跑只落一次），行内容复制自该验证行（z/p 等检定量
-    随之可复原）。门死者（dead）与通过者不生成——被拒候选的台账终态不再
-    永留 bh_pending、裁定结果不再只存在于 stdout。
+    随之可复原）。**note 按拒绝机制分立（F2）**：供给剔除者（验证窗
+    n_fx<预注册地板——未入 BH 族）标「供给门槛剔除（supply=…<…，修订 E）」，
+    入族被拒者标「轮级BH拒绝(α=0.05)」——供给剔除不得误标为 BH 拒绝。
+    门死者（dead）与通过者不生成——被拒候选的台账终态不再永留
+    bh_pending、裁定结果不再只存在于 stdout。
     """
     out: list[dict] = []
     for r in rows:
@@ -806,9 +809,17 @@ def em1_round_rejected_rows(rows: Sequence[dict], bh_pass: set[str]) -> list[dic
         row = dict(r)
         base, _sep, _w = r["entry_id"].rpartition("-")
         note = r.get("note", "")
+        try:
+            supply = float(r.get("n_fx", ""))
+        except (TypeError, ValueError):
+            supply = 0.0
+        if supply < EM1_VALIDATION_SUPPLY_FLOOR:
+            verdict = f"供给门槛剔除(supply={supply:g}<{EM1_VALIDATION_SUPPLY_FLOOR:g}，修订 E)"
+        else:
+            verdict = "轮级BH拒绝(α=0.05)"
         row["entry_id"] = f"{base}-bh"
         row["stage"] = "bh_rejected"
-        row["note"] = f"轮级BH拒绝(α=0.05);{note}" if note else "轮级BH拒绝(α=0.05)"
+        row["note"] = f"{verdict};{note}" if note else verdict
         out.append(row)
     return out
 

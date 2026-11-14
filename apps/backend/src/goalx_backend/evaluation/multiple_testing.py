@@ -74,7 +74,12 @@ class DualDenominatorBH:
     removed: tuple[SupplyRemoval, ...]
     #: 过滤口径 adj ≤ α 的通过者（晋升门操作面）
     survivors: frozenset[str]
-    #: 全分母口径 adj ≤ α 的通过者（敏感性对照，⊆ 过滤口径通过者的上界参照）
+    #: 全分母口径 adj ≤ α 的通过者（敏感性对照）。**与过滤口径一般无包含
+    #: 关系**（correctness F1）：仅当被剔除候选的 p 排全体垫底（E-48 的
+    #: p=1.0 占位形态——BH adj 对族尺寸齐次、占位垫底不改保留者秩次）时
+    #: 逐候选 adj_full ≥ adj_filtered、全分母才是保守上界参照；被剔除者带
+    #: 小 p 时占顶部秩把保留候选秩下推，包含关系可反向（反例=本文件测试
+    #: test_full_denominator_subset_claim_is_conditional）。
     survivors_full: frozenset[str]
 
     def as_report(self) -> dict[str, Any]:
@@ -145,8 +150,12 @@ def bh_with_supply_filter(
     """
     预注册供给过滤 + BH 双口径（E-32 修订 E 共享助手主入口）。
 
-    - 全分母口径：全族 BH（含占位——E-32 修订 C 的保守口径，作敏感性
-      对照保留）；
+    - 全分母口径：全族 BH（含被剔除候选——E-32 修订 C 的族形状，作敏感
+      性对照保留）。**「保守口径/上界参照」是条件成立而非一般性质**
+      （correctness F1）：仅当被剔除候选的 p 排全体垫底（p=1.0 占位形态）
+      时逐候选 adj_full ≥ adj_filtered；被剔除者带小 p 时其占顶部秩把
+      保留候选秩下推，adj_full 可小于 adj_filtered、两口径通过集包含
+      关系可反向——这正是双报的审读价值所在；
     - 过滤口径：供给达标者 BH（分母=达标数 m_filtered）——操作面；
     - 剔除留痕：供给不达标者逐行 ``SupplyRemoval``（供给读数+注记）。
 

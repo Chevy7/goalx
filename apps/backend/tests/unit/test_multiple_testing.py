@@ -168,3 +168,34 @@ class TestForwardSurvivalRecovery:
         result = bh_with_supply_filter(cands, supply_ok=_supply_ok)
         assert result.survivors == frozenset({"strong"})
         assert result.survivors_full == frozenset({"strong"})  # 占位不封死真强信号
+
+
+class TestFullDenominatorSubsetClaimIsConditional:
+    def test_small_p_removed_candidate_reverses_subset_relation(self):
+        """correctness F1 回归：「survivors_full ⊆ survivors」一般不成立。
+
+        反例（审查者实证）：kept p=0.02 + kept p=0.9 + removed p=0.0001
+        （supply=90<200），α=0.035——被剔除候选带小 p 时占全分母顶部秩，
+        把保留候选秩下推（0.02 落秩 2：0.02·3/2=0.03≤α 通过）而过滤口径
+        下它是秩 1（0.02·2=0.04>α 死）：全分母通过集反而更大。全分母
+        「保守上界」仅在被剔除者 p 垫底（E-48 p=1.0 占位形态）时成立。
+        """
+        cands = [
+            Candidate("kept1", p=0.02, supply=250.0),
+            Candidate("kept2", p=0.9, supply=250.0),
+            Candidate("removed1", p=0.0001, supply=90.0),
+        ]
+        result = bh_with_supply_filter(cands, supply_ok=_supply_ok, alpha=0.035)
+        assert result.m_filtered == 2
+        assert result.m_full == 3
+        # 过滤口径（操作面）：kept1 adj=0.02×2=0.04>α → 无通过者
+        assert result.adj_p_filtered["kept1"] == pytest.approx(0.04)
+        assert result.survivors == frozenset()
+        # 全分母口径：removed1 占秩 1（adj=0.0003）、kept1 落秩 2（adj=0.03）
+        # → 双双通过——包含关系反向（survivors ⊊ survivors_full）
+        assert result.adj_p_full["removed1"] == pytest.approx(0.0003)
+        assert result.adj_p_full["kept1"] == pytest.approx(0.03)
+        assert result.survivors_full == frozenset({"kept1", "removed1"})
+        assert result.survivors < result.survivors_full  # 反向包含钉死
+        # 操作面不受影响：晋升门只读过滤口径（removed1 已剔除不可能晋升）
+        assert "removed1" not in result.adj_p_filtered

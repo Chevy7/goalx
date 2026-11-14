@@ -248,10 +248,25 @@ def _seed_bet(
     )
 
 
+def _register_live_engine(db: sqlite3.Connection, label: str = "auto-v2") -> None:
+    """注册一个 live-paper 现役引擎（F3：判定腿累计流按 label 限定）。"""
+    from goalx_backend.betting import versioning
+
+    versioning.register_version(
+        db,
+        estimator_version=f"est-{label}",
+        calibration_version=f"cal-{label}",
+        params_version=f"par-{label}",
+        label=label,
+        initial_state=versioning.StrategyState.LIVE_PAPER,
+    )
+
+
 def test_clv_clock_reading_window_and_face(db: sqlite3.Connection) -> None:
     """主钟读数面：活动窗=最近 50 注（日期无关）+ 探针注准入（触发器 A 同源）。"""
     from datetime import UTC, datetime
 
+    _register_live_engine(db, label="auto-v1")  # F3：现役版本注册（判定腿准入）
     now = datetime(2026, 11, 10, tzinfo=UTC)
     # 51 注负 CLV：最早 1 注被活动窗挤出（LIMIT 50 语义，与日期新旧无关）
     _seed_bet(db, clv=0.9, settled_at="2025-01-01T00:00:00+00:00")  # 最旧，出局
@@ -290,45 +305,78 @@ def test_clv_activity_window_covers_min_n() -> None:
     assert contraction.CLV_CLOCK_MIN_N <= versioning.TRIGGER_A_WINDOW
 
 
-def test_clv_clock_reading_cumulative_stream_defuses_fire(
+def test_clv_clock_cumulative_stream_scopes_to_live_engine(
     db: sqlite3.Connection,
 ) -> None:
-    """票 09/E-36 修订接线：读数携累计流统计（判定腿），晨检消费面
-    （均值/n/触发态）形状不变；窗口不显著但累计 CS 显著为正 → 不触发。"""
+    """correctness F3 回归：判定腿累计流**限定现役 strategy_version**。
+
+    混版本种子：v1 负史 600 注（−2%）+ v2 现役正窗 50 注（+2%）——全量
+    池化（旧形态）累计均值永 ≈−1.7% → CS 下界永 ≤0 → 主钟触发 L1
+    （G-1 假阴性从后门回归：钟守护的是现役引擎，不是退役引擎史）。
+    限定现役后：累计流=50 注 v2（mean=0.02、se≈0.001414 → w(50)≈0.0047
+    <0.02）→ CS 下界>0=显著为正 → **不触发**；窗 50 点估计腿不分版本
+    不动（自愈性质）。此「判定腿=现役版本流」参数待人裁追认。
+    """
     import json
     from datetime import UTC, datetime
 
+    _register_live_engine(db, label="auto-v2")
     now = datetime(2026, 11, 10, tzinfo=UTC)
-    # 600 注强正 CLV（历史）+ 最近 50 注平庸（窗均值 0.02<3% 阈）
+    # v1 退役引擎负史 600 注（2025）；v2 现役正窗 50 注（2026-06 最新）
     for i in range(600):
         _seed_bet(
             db,
-            clv=0.05,
+            clv=-0.02,
+            strategy="auto-v1",
             settled_at=(
                 f"2025-{(i // 50) % 12 + 1:02d}-{(i % 28) + 1:02d}T00:00:00+00:00"
             ),
         )
     for i in range(50):
-        _seed_bet(db, clv=0.02, settled_at=f"2026-06-{(i % 28) + 1:02d}T00:00:00+00:00")
+        _seed_bet(
+            db,
+            clv=0.03 if i < 25 else 0.01,
+            strategy="auto-v2",
+            settled_at=f"2026-06-{(i % 28) + 1:02d}T00:00:00+00:00",
+        )
     reading = contraction.clv_clock_reading(db, now=now)
     assert reading.status == "ok"
-    # 窗口面（晨检语义）不变：n/mean 仍是最近 50 注
+    # 窗口面（晨检语义）不变：n/mean 仍是最近 50 注（此处全为 v2）
     assert reading.n == 50
     assert reading.mean == pytest.approx(0.02)
-    # 累计流：n=650、mean=(600×0.05+50×0.02)/650≈0.0477、se≈0.000314
-    # → w(650)≈0.00111 ≪ 0.0477 → CS 下界>0=显著为正
-    assert reading.cum_n == 650
-    assert reading.cum_mean == pytest.approx(31.0 / 650.0)
-    assert reading.fired is False  # 真 edge 不被过早判死收缩（E-36 修订目的）
-    # 读数账 detail 携累计统计（审计可复原；表列不变，扩展走 detail JSON）
+    # 判定腿累计流=现役版本流：50 注 v2（v1 负史 600 注不入流）
+    assert reading.cum_strategy == "auto-v2"
+    assert reading.cum_n == 50
+    assert reading.cum_mean == pytest.approx(0.02)
+    assert reading.fired is False  # 池化旧形态下=触发（反方向钉死见注释）
+    # 读数账 detail 携累计统计+现役 label（审计可复原；表列不动走 detail）
     contraction.record_clock_readings(db, now=now)
     detail = json.loads(
         db.execute(
             "SELECT detail FROM contraction_clock_readings WHERE clock='clv_main'"
         ).fetchone()[0]
     )
-    assert detail["cum_n"] == 650
-    assert detail["cum_mean"] == pytest.approx(31.0 / 650.0)
+    assert detail["cum_n"] == 50
+    assert detail["cum_strategy"] == "auto-v2"
+
+
+def test_clv_clock_fail_closed_without_live_engine(db: sqlite3.Connection) -> None:
+    """correctness F3：无现役版本 → fail-closed insufficient 不触发（窗满也不判）。
+
+    钟守护的是现役引擎——注册表无 live 态行时守护对象不存在，只报不判
+    （生产库 bets.strategy_version 当前 0 行=污染休眠，此态即当前真态）。
+    """
+    from datetime import UTC, datetime
+
+    for i in range(50):
+        _seed_bet(
+            db, clv=-0.05, settled_at=f"2026-06-{(i % 28) + 1:02d}T00:00:00+00:00"
+        )
+    reading = contraction.clv_clock_reading(db, now=datetime(2026, 11, 10, tzinfo=UTC))
+    assert reading.n == 50  # 窗面如实返回（点估计腿数据在）
+    assert reading.cum_strategy is None
+    assert reading.status == "insufficient"  # 无现役版本=只报不判
+    assert reading.fired is False
 
 
 def test_clv_clock_reading_insufficient(db: sqlite3.Connection) -> None:

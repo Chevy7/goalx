@@ -319,6 +319,11 @@ def main() -> None:
             f"（供给门槛 n_fx≥{EM1_VALIDATION_SUPPLY_FLOOR:.0f} 机械剔除 {len(dual['removed'])} 条，修订 E）；"
             f"存活：过滤口径 {len(dual['survivors'])} / 全分母口径 {len(dual['survivors_full'])}"
         )
+        for key, supply, _note in dual["removed"]:  # 剔除留痕逐行（F2：可复原可审计）
+            print(
+                f"  [供给剔除] {key}（n_fx={supply:g}<{EM1_VALIDATION_SUPPLY_FLOOR:g}，"
+                "修订 E——BH 前机械剔除，未入 BH 族）"
+            )
     promoted = [k for k, (_m, ok) in val_cache.items() if ok and f"10-{k[0]}-{k[1]}-{k[2]}-validation" in bh_pass]
 
     conf_rows: list[dict] = []
