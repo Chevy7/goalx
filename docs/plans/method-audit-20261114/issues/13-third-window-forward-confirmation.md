@@ -1,8 +1,7 @@
 # 13 第三窗前向确认票（E-51 方向 A 兑现；L-30③ 收口）
 
 Type: research
-Status: open（2026-11-14 票 12 命中冻结判决词方向 A ⇒ 按词开票；占位件——
-本文件由票 12 执行者在 worktree .scratch 生成，主仓板收录时原样拷入）
+Status: resolved（机具+修订2 合 main a3a7f6c；前向读数走日历=首月读 2026-12-15/终读 n≥28 或 2027-05-16；correctness=排除集最强完备+peeking 盲向面修订 2）
 
 ## Question
 
