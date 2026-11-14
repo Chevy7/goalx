@@ -1,7 +1,7 @@
 # 10 E-37 探针读数面增强（审计 Q5：D-1/D-2/D-3/D-4）
 
 Type: task
-Status: open
+Status: resolved
 
 ## Question
 
