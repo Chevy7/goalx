@@ -648,3 +648,77 @@ def test_coverage_account_ambiguous_book_name_not_matched() -> None:
     assert account["meets_threshold"] is False  # 无命中书=insufficient 不冒充
     duck_con.close()
     rconn.close()
+
+
+def test_null_published_complete_row_never_wins_arg_max() -> None:
+    """F1 防御线：NULL published 完整三腿行不得胜出 arg_max。
+
+    无资格过滤时 arg_max 对 NULL 键 struct 取最大（2026-11-15 实测），
+    坏行胜出即 published_at=NULL → NOT NULL 违例炸库（响亮失败形态）；
+    资格子句将其排除——本测锁该行为：坏行被剔、前一笔完整价胜出，
+    仅剩坏行的书无行，整跑不炸。
+    """
+    duck_con = make_duck()
+    rconn = make_research()
+    seed_fixture(duck_con, "s1", kickoff_beijing="2024-08-17 15:00:00")
+    seed_event(
+        duck_con,
+        "s1",
+        "b_ok",
+        published_utc="2024-08-16 10:00:00+00",
+        h=2.2,
+        d=3.3,
+        a=3.4,
+        source_order=1,
+    )
+    con = duck_con
+    # 坏行直插（published_at NULL、三腿完整、行序更大）
+    con.execute(
+        "INSERT INTO odds_change_event VALUES"
+        " ('s1', 'b_ok', '1x2', NULL, '2024-08-17 06:00:00+00', 9, 9.9, 9.9, 9.9,"
+        " '2024-25')"
+    )
+    con.execute(
+        "INSERT INTO odds_change_event VALUES"
+        " ('s1', 'b_bad_only', '1x2', NULL, '2024-08-17 06:00:00+00', 9, 9.8, 9.8,"
+        " 9.8, '2024-25')"
+    )
+    report = ca.materialize_book_close(rconn, duck_con, now="2026-11-15T00:00:00+00:00")
+    assert report["rows"] == 1  # b_bad_only 无行；b_ok 回前一笔完整价
+    row = face_rows(rconn)[0]
+    assert row["bookmaker_id"] == "b_ok"
+    assert row["published_at"] == "2024-08-16T10:00:00.000+00:00"
+    assert row["odds_home"] == 2.2
+    duck_con.close()
+    rconn.close()
+
+
+def test_coverage_account_counts_invalid_odds_rows() -> None:
+    """F2：哨兵价行（odds ≤ 1.0）忠实入面，账单列计数不藏。"""
+    duck_con = make_duck()
+    rconn = make_research()
+    seed_fixture(duck_con, "e1", kickoff_beijing="2024-08-17 15:00:00")
+    seed_event(
+        duck_con,
+        "e1",
+        "b1",
+        published_utc="2024-08-17 06:00:00+00",
+        h=2.0,
+        d=3.4,
+        a=3.6,
+    )
+    seed_event(
+        duck_con,
+        "e1",
+        "b_sentinel",
+        published_utc="2024-08-17 06:00:00+00",
+        h=1.0,
+        d=0.5,
+        a=3.0,
+    )  # 哨兵价：完整三腿但 odds ≤ 1.0
+    ca.materialize_book_close(rconn, duck_con, now="2026-11-15T00:00:00+00:00")
+    account = ca.coverage_account(rconn, duck_con)
+    assert account["face"]["rows"] == 2
+    assert account["face"]["invalid_odds_rows"] == 1  # 消费红线读侧自滤
+    duck_con.close()
+    rconn.close()

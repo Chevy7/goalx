@@ -9,7 +9,10 @@ per (sid, bookmaker_id) 的 1x2 **盘前最后完整三元组 + 落时点**物�
 收盘定义（PIT 纪律，与既有先例同一语义）：
 
 - 资格线 = ``published_at ≤ kickoff``（源自报时点先于开球；含等于——
-  gold ``_trajectory_close``、clv 收盘锚、corpus_gate 门② 三先例同线）；
+  gold ``_trajectory_close`` 与 clv 收盘锚同线；**corpus_gate 门②锚相异
+  = 严格 ``<``**（``_anchor_last_pre_kickoff``，corpus_gate.py:589）——
+  恰等 kickoff 的组真树实测 20,941 个 (sid, 书) 对（0.25%），两语义的
+  分歧仅限该边界组）；
 - 「最后完整」= 资格行中 ``odds_home/draw/away`` 全非 NULL 的最后一笔
   （CONTEXT 词条「最后可见记录价」——残价解析行不顶掉前一笔完整价；
   三向不完整的书本场无行，quote_evidence 读侧同口径）；
@@ -26,6 +29,14 @@ per (sid, bookmaker_id) 的 1x2 **盘前最后完整三元组 + 落时点**物�
 - kickoff 由北京 naive 墙钟按 ``Asia/Shanghai`` 落 UTC（跨日边界正确）；
 - 书面 = 全部书商（分歧族分母需要跨书面），不截 top-8——top-8 只是
   验收账的切片。
+
+消费红线（面不改，读侧自守）：
+
+- 面不过滤价质：哨兵价行（odds ≤ 1.0，真树实测 64 行）忠实入面——
+  ⑤⑥ 读侧自加 ``odds > 1.0`` 过滤（``coverage_account`` 的
+  ``invalid_odds_rows`` 单列计数可查）；
+- 面不区分已赛/未赛；语料前向生长后未赛场次会入面——消费方须以
+  ``kickoff_utc`` 早于分析日自筛（需比分再 join fixture_universe 取）。
 
 增量纪律：``observed_at`` 水印（含等于的尾批重算）——水位后无新事件
 则零动作零写入；受影响 sid 全量重算（DELETE+INSERT，幂等）；silver
@@ -150,6 +161,9 @@ def _closing_stream(
     游标——调用方 fetchmany 流式消费。
     """
     sid_clause = "" if sids is None else "AND e.sid IN (SELECT unnest(?))"
+    # published_at IS NOT NULL 防御线：arg_max 对 NULL 键 struct 取最大
+    # （2026-11-15 实测），坏行胜出即 close_q.p=NULL → NOT NULL 违例炸库；
+    # 今日被 silver 跳行契约与比较子句双重挡住，显式排除零成本（correctness F1）
     sql = f"""
         WITH {_scoped_cte()}
         SELECT p.sid, p.bookmaker_id, s.league, s.season, s.kickoff_ms,
@@ -166,7 +180,8 @@ def _closing_stream(
                            t := epoch_ms(e.published_at), s := e.source_order
                        )
                    ) FILTER (
-                       WHERE e.odds_home IS NOT NULL AND e.odds_draw IS NOT NULL
+                       WHERE e.published_at IS NOT NULL
+                         AND e.odds_home IS NOT NULL AND e.odds_draw IS NOT NULL
                          AND e.odds_away IS NOT NULL
                          AND epoch_ms(e.published_at) <= scoped.kickoff_ms
                    ) AS close_q,
@@ -382,7 +397,9 @@ def coverage_account(
 
     分母 = 该联赛有任一 1x2 事件的 scope 场次数（02-inventory ②族对账
     口径）；分子 = 面内该书有收盘行的场次数。只报数不裁决——
-    ``meets_threshold`` 如实标全部格子是否 ≥ 线，缺口单列不藏。
+    ``meets_threshold`` 如实标全部格子是否 ≥ 线，缺口单列不藏；
+    ``face.invalid_odds_rows`` = 哨兵价行（odds ≤ 1.0）计数——面忠实
+    保留，⑤⑥ 读侧自加 ``odds > 1.0`` 过滤（消费红线）。
     """
     denom_rows = duck_con.execute(
         f"""
@@ -443,9 +460,21 @@ def coverage_account(
         FROM book_close_alignment
         """
     ).fetchone()
+    # 哨兵价行（odds ≤ 1.0）忠实入面不滤（F2）：单列计数供消费红线自守
+    invalid = rconn.execute(
+        """
+        SELECT COUNT(*) FROM book_close_alignment
+        WHERE odds_home <= 1.0 OR odds_draw <= 1.0 OR odds_away <= 1.0
+        """
+    ).fetchone()
     return {
         "threshold": threshold,
-        "face": {"rows": int(face[0]), "sids": int(face[1]), "books": int(face[2])},
+        "face": {
+            "rows": int(face[0]),
+            "sids": int(face[1]),
+            "books": int(face[2]),
+            "invalid_odds_rows": int(invalid[0]),
+        },
         "leagues": sorted(totals),
         "matches_with_events": totals,
         "books": books,
