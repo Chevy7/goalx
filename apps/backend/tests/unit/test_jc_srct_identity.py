@@ -1,0 +1,981 @@
+"""JC SP↔源T sid 历史身份对齐件测试（feature-mining 票 06）。
+
+四步确定性键（先例 source_match_links 两步法+变体组，ADR-0012——本票是
+JC 官方 SP 历史面与源T fixture_universe 的 sid 桥，覆盖十年全量）：
+① name_day（主客全名+最后变价北京日精确唯一）；② name_window（同键
+窗口 [last, last+7] 唯一）；③ derive（联赛+窗口+单侧全名精确唯一锚，
+变体侧过联赛词典门）；④ variant 回放（JC teamId 锚定的变体组再走①②键）。
+唯一命中才落链；多候选/零候选挂因队列不硬凑（禁自信合并）。比分对账
+（JC sectionsNo999 × universe goals）= report-only 审计，不做门。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import duckdb
+
+from goalx_backend import db
+from goalx_backend.data import jc_srct_identity as ib
+from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES
+
+# ---------------------------------------------------------------------------
+# 脚手架：内存 duckdb 假语料 fixture_universe + tmp CorpusStore bronze
+# jc/sp_history + 内存研究库（迁移链全量，本票三表 v7）。
+# ---------------------------------------------------------------------------
+
+_DUCK_SCHEMA = """
+CREATE TABLE fixture_universe (
+    sid VARCHAR, league VARCHAR, kickoff TIMESTAMP, home VARCHAR, away VARCHAR,
+    home_goals SMALLINT, away_goals SMALLINT, season VARCHAR
+);
+"""
+
+
+def make_duck() -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect(":memory:")
+    con.execute(_DUCK_SCHEMA)
+    return con
+
+
+def make_research() -> sqlite3.Connection:
+    return db.connect_research(":memory:")
+
+
+def seed_universe(
+    con: duckdb.DuckDBPyConnection,
+    sid: str,
+    *,
+    home: str,
+    away: str,
+    kickoff: str,
+    league: str = "英超",
+    season: str = "2020-21",
+    home_goals: int | None = 2,
+    away_goals: int | None = 1,
+) -> None:
+    con.execute(
+        "INSERT INTO fixture_universe VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [sid, league, kickoff, home, away, home_goals, away_goals, season],
+    )
+
+
+def _odds_rows(dates: list[str]) -> list[dict[str, str]]:
+    return [{"updateDate": d, "updateTime": "12:00:00"} for d in dates]
+
+
+def seed_jc(
+    store: CorpusStore,
+    match_id: str,
+    *,
+    home: str,
+    away: str,
+    league: str,
+    home_id: int,
+    away_id: int,
+    dates: list[str],
+    score: str = "2:1",
+    home_abbrev: str | None = None,
+    away_abbrev: str | None = None,
+    is_cancel: int = 0,
+) -> None:
+    """bronze jc/sp_history 一行（oddsHistory 身份字段+hadList 变价日）。"""
+    store.append_bronze(
+        "jc",
+        "sp_history",
+        [
+            {
+                "provider": "jc",
+                "dataset": "sp_history",
+                "sid": match_id,
+                "fetched_at": f"2026-11-15T00:00:0{len(match_id) % 10}+00:00",
+                "parser_version": "jc_sp_v1",
+                "raw_sha": "",
+                "payload": {
+                    "isCancel": is_cancel,
+                    "oddsHistory": {
+                        "matchId": int(match_id),
+                        "homeTeamAllName": home,
+                        "homeTeamAbbName": home_abbrev or home,
+                        "awayTeamAllName": away,
+                        "awayTeamAbbName": away_abbrev or away,
+                        "homeTeamId": home_id,
+                        "awayTeamId": away_id,
+                        "leagueAbbName": league,
+                        "leagueAllName": league,
+                        "leagueId": "1",
+                        "hadList": _odds_rows(dates),
+                    },
+                    "matchResultList": [],
+                    "sectionsNo999": score,
+                },
+            }
+        ],
+    )
+
+
+def rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM jc_srct_identity ORDER BY jc_match_id"
+    ).fetchall()
+
+
+def row(conn: sqlite3.Connection, match_id: str) -> sqlite3.Row:
+    got = conn.execute(
+        "SELECT * FROM jc_srct_identity WHERE jc_match_id = ?", (match_id,)
+    ).fetchone()
+    assert got is not None
+    return got
+
+
+# ---------------------------------------------------------------------------
+# 表形状（本票三表；链长相对——主链 v7）
+
+
+def test_research_migration_creates_tables_idempotent() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    db.migrate_research(conn)
+    db.migrate_research(conn)  # 幂等
+    names = {
+        r[0]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert {
+        "jc_srct_identity",
+        "jc_srct_name_variants",
+        "jc_srct_identity_state",
+    } <= names
+
+
+def test_league_scope_map_targets_inside_corpus_scope() -> None:
+    """JC 联赛受控词表的目标域 ⊆ CORPUS_SCOPE_LEAGUES（词表纪律）。"""
+    assert set(ib.JC_LEAGUE_TO_SCOPE.values()) <= set(CORPUS_SCOPE_LEAGUES)
+    # 真树实测的两个跨源词形（欧冠/欧罗巴 vs 欧冠杯/欧罗巴杯）在表内
+    assert ib.JC_LEAGUE_TO_SCOPE["欧冠"] == "欧冠杯"
+    assert ib.JC_LEAGUE_TO_SCOPE["欧罗巴"] == "欧罗巴杯"
+
+
+# ---------------------------------------------------------------------------
+# 基线链接：四步键 + 比分审计
+
+
+def test_name_day_links_exact_pair_same_day(tmp_path: Path) -> None:
+    """① 全名+同日精确：双侧 canonical 名与最后变价日都吻合一锤定音。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-13", "2020-08-15"],
+    )
+    rconn = make_research()
+    report = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-15T00:00:00+00:00"
+    )
+    assert report["mode"] == "build"
+    r = row(rconn, "1001")
+    assert r["status"] == "linked"
+    assert r["sid"] == "s1"
+    assert r["method"] == "name_day"
+    assert r["tier"] == "tier1"
+    assert r["kickoff_date"] == "2020-08-15"
+    assert r["home_srct"] == "甲"
+    assert r["away_srct"] == "乙"
+    assert r["score_check"] == "ok"
+    assert r["season"] == "2020-21"
+
+
+def test_name_window_links_shifted_kickoff(tmp_path: Path) -> None:
+    """② 窗口键：开球北京日=最后变价日+3，全名精确在窗内唯一。"""
+    duck = make_duck()
+    seed_universe(duck, "s2", home="丙", away="丁", kickoff="2020-08-18 03:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1002",
+        home="丙",
+        away="丁",
+        league="英超",
+        home_id=12,
+        away_id=13,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "1002")
+    assert r["status"] == "linked"
+    assert r["method"] == "name_window"
+    assert r["tier"] == "tier2"
+
+
+def test_out_of_scope_league_not_in_face(tmp_path: Path) -> None:
+    """JC 121 联赛面里 CorpusScope 外（日职/美职/巴甲）不进桥面。"""
+    duck = make_duck()
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1003",
+        home="甲",
+        away="乙",
+        league="日职",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    report = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-15T00:00:00+00:00"
+    )
+    assert rows(rconn) == []
+    assert report["jc_rows"]["in_scope"] == 0
+    assert report["jc_rows"]["out_of_scope"] == 1
+
+
+def test_degraded_without_duck_zero_action(tmp_path: Path) -> None:
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1004",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    report = ib.materialize_jc_srct_identity(
+        rconn, store, None, now="2026-11-15T00:00:00+00:00"
+    )
+    assert report["mode"] == "degraded"
+    assert rows(rconn) == []
+
+
+# ---------------------------------------------------------------------------
+# 黄金例三分支（先例沿用：同名异国 / 同城德比名近 / 赞助冠名变更）
+
+
+def test_golden_homonym_teams_two_leagues_same_day(tmp_path: Path) -> None:
+    """同名球队异国：同 (主,客) 名同日出现在两个 scope 联赛——联赛门
+    定向解析到 JC 所报联赛的那场，不歧义不串联赛。"""
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "sA",
+        home="阿森纳",
+        away="切尔西",
+        kickoff="2020-08-15 22:00:00",
+        league="英超",
+        season="2020-21",
+    )
+    seed_universe(
+        duck,
+        "sB",
+        home="阿森纳",
+        away="切尔西",
+        kickoff="2020-08-15 23:00:00",
+        league="西甲",
+        season="2020-21",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "2001",
+        home="阿森纳",
+        away="切尔西",
+        league="英超",
+        home_id=20,
+        away_id=21,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "2001")
+    assert r["status"] == "linked"
+    assert r["sid"] == "sA"
+    assert r["method"] == "name_day"
+
+
+def test_golden_league_label_drift_falls_to_global_unique(tmp_path: Path) -> None:
+    """源T 联赛标签漂移：JC 报英超、源T 把该场归到别处——联赛门 miss
+    后全域唯一兜底命中（league_free provenance），多候选才歧义。"""
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "sA",
+        home="阿森纳",
+        away="切尔西",
+        kickoff="2020-08-15 22:00:00",
+        league="西甲",
+        season="2020-21",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "2002",
+        home="阿森纳",
+        away="切尔西",
+        league="英超",
+        home_id=20,
+        away_id=21,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "2002")
+    assert r["status"] == "linked"
+    assert r["sid"] == "sA"
+    assert r["league_srct"] == "西甲"
+    assert json.loads(r["meta"])["league_free"] is True
+
+
+def test_golden_derby_dense_week_anchor_collision(tmp_path: Path) -> None:
+    """同城德比名近/密集赛周：JC 主客名各与窗内多场撞车——主锚集 size 2
+    拒、客锚唯一但主名在源T联赛词典（另一场真实主队）拒——不硬凑，挂
+    name_unresolved 队列带窗内候选。"""
+    duck = make_duck()
+    # 窗内三场：主锚「甲」撞两场（密集赛周），客锚「乙」唯一但候选场的
+    # 主队是源T词典里的另一支队（丙）——两侧锚互相拆台
+    seed_universe(
+        duck,
+        "m1",
+        home="甲",
+        away="X队",
+        kickoff="2020-08-15 22:00:00",
+        season="2020-21",
+    )
+    seed_universe(
+        duck,
+        "m2",
+        home="甲",
+        away="Y队",
+        kickoff="2020-08-17 22:00:00",
+        season="2020-21",
+    )
+    seed_universe(
+        duck,
+        "m3",
+        home="丙",
+        away="乙",
+        kickoff="2020-08-16 22:00:00",
+        season="2020-21",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "2003",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=30,
+        away_id=31,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "2003")
+    assert r["status"] == "miss"
+    assert r["cause"] == "name_unresolved"
+    meta = json.loads(r["meta"])
+    assert set(meta["context_candidates"]) == {"m1", "m2", "m3"}
+
+
+def test_golden_cross_season_anchors_exclusive(tmp_path: Path) -> None:
+    """derive 互斥锚子句（F7）：跨 6/7 月分界，主锚/客锚各自唯一但指向
+    不同赛季的两场候选——对侧锚集不空且不同场即互相拆台，双侧 derive
+    均拒，挂 name_unresolved 不硬凑。词典门双侧放行（乙/甲不在对方当季
+    词典），拒绝只能来自互斥锚子句——本例即该子句的直接单测。"""
+    duck = make_duck()
+    # 主锚「甲」唯一命中旧赛季收尾场；客锚「乙」唯一命中新赛季揭幕场
+    seed_universe(
+        duck,
+        "c1",
+        home="甲",
+        away="X队",
+        kickoff="2020-07-11 22:00:00",
+        season="2019-20",
+    )
+    seed_universe(
+        duck,
+        "c2",
+        home="Y队",
+        away="乙",
+        kickoff="2020-07-16 22:00:00",
+        season="2020-21",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "2004",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=32,
+        away_id=33,
+        dates=["2020-07-10"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "2004")
+    assert r["status"] == "miss"
+    assert r["cause"] == "name_unresolved"
+    assert set(json.loads(r["meta"])["context_candidates"]) == {"c1", "c2"}
+
+
+def test_golden_sponsor_rename_via_derive_and_replay(tmp_path: Path) -> None:
+    """赞助冠名变更：JC 名十年不变（老冠名）、源T 改名（新冠名）——
+    ③ 单侧锚 derive 链新场并收获变体对，④ 回放链掉窗内撞车的历史场。"""
+    duck = make_duck()
+    # 2020 场：源T 名已改「新冠名」；JC 仍叫「老冠名」，对手名两侧一致
+    seed_universe(
+        duck,
+        "r1",
+        home="新冠名",
+        away="对手",
+        kickoff="2020-08-15 22:00:00",
+        season="2020-21",
+    )
+    # 2016 历史场：源T (新冠名 vs 丙)，窗内另有 (丁 vs 丙) 使客锚失去唯一
+    seed_universe(
+        duck,
+        "r2",
+        home="新冠名",
+        away="丙",
+        kickoff="2016-09-20 21:00:00",
+        season="2016-17",
+    )
+    seed_universe(
+        duck,
+        "r3",
+        home="丁",
+        away="丙",
+        kickoff="2016-09-22 21:00:00",
+        season="2016-17",
+    )
+    store = CorpusStore(tmp_path)
+    # JC 2020 场：derive（客锚「对手」唯一）→ 链 r1 + 收获 (900, 老冠名→新冠名)
+    seed_jc(
+        store,
+        "3001",
+        home="老冠名",
+        away="对手",
+        league="英超",
+        home_id=900,
+        away_id=901,
+        dates=["2020-08-14", "2020-08-15"],
+        score="2:1",
+    )
+    # JC 2016 场：客锚「丙」窗内两场 → derive 拒；回放变体组命中 r2
+    seed_jc(
+        store,
+        "3002",
+        home="老冠名",
+        away="丙",
+        league="英超",
+        home_id=900,
+        away_id=902,
+        dates=["2016-09-19"],
+        score="1:0",
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r1 = row(rconn, "3001")
+    assert r1["status"] == "linked"
+    assert r1["sid"] == "r1"
+    assert r1["method"] == "derive_away_exact"
+    assert r1["tier"] == "tier3"
+    r2 = row(rconn, "3002")
+    assert r2["status"] == "linked"
+    assert r2["sid"] == "r2"
+    assert r2["method"] == "variant_window"
+    assert r2["tier"] == "tier4"
+    # 变体词典件：JC teamId 锚定的 (jc 名, 源T 名) 对入档可审计；
+    # 同名对（jc 名==源T 名）不进词典（只收真变体）
+    pairs = {
+        (r["jc_team_id"], r["jc_name"], r["srct_name"])
+        for r in rconn.execute("SELECT * FROM jc_srct_name_variants")
+    }
+    assert (900, "老冠名", "新冠名") in pairs
+    assert (901, "对手", "对手") not in pairs
+
+
+# ---------------------------------------------------------------------------
+# 失败模式：挂因队列（对不上不硬凑）
+
+
+def test_miss_league_absent_in_corpus(tmp_path: Path) -> None:
+    """瑞超型：受控词表内、源T 语料零行——结构性缺口单列挂因。"""
+    duck = make_duck()
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "4001",
+        home="甲",
+        away="乙",
+        league="瑞超",
+        home_id=40,
+        away_id=41,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "4001")
+    assert r["status"] == "miss"
+    assert r["cause"] == "league_absent"
+
+
+def test_miss_league_day_empty_in_corpus(tmp_path: Path) -> None:
+    """语料洞：联赛在、该周窗内零场（源T 未覆盖该比赛日）。"""
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "s9",
+        home="甲",
+        away="乙",
+        kickoff="2019-03-10 22:00:00",
+        season="2018-19",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "4002",
+        home="丙",
+        away="丁",
+        league="英超",
+        home_id=42,
+        away_id=43,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "4002")
+    assert r["status"] == "miss"
+    assert r["cause"] == "league_day_empty"
+
+
+def test_ambiguous_records_candidates(tmp_path: Path) -> None:
+    """同名对同日跨两联赛且 JC 所报联赛门 miss → 全域两候选 ambiguous。"""
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "x1",
+        home="国民队",
+        away="河床",
+        kickoff="2020-08-15 22:00:00",
+        league="英超",
+        season="2020-21",
+    )
+    seed_universe(
+        duck,
+        "x2",
+        home="国民队",
+        away="河床",
+        kickoff="2020-08-15 23:00:00",
+        league="西甲",
+        season="2020-21",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "4003",
+        home="国民队",
+        away="河床",
+        league="荷甲",
+        home_id=44,
+        away_id=45,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "4003")
+    assert r["status"] == "ambiguous"
+    assert r["cause"] == "ambiguous_candidates"
+    assert sorted(json.loads(r["meta"])["candidates"]) == ["x1", "x2"]
+
+
+def test_score_mismatch_report_only(tmp_path: Path) -> None:
+    """比分对账 report-only：JC 台账比分与源T 不一致（改判/未结算占位）
+    只标记计数，不撤链——键是门，比分是审计透镜。"""
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "s5",
+        home="甲",
+        away="乙",
+        kickoff="2020-08-15 22:00:00",
+        home_goals=3,
+        away_goals=0,
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "5001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=50,
+        away_id=51,
+        dates=["2020-08-15"],
+        score="0:0",
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "5001")
+    assert r["status"] == "linked"
+    assert r["score_check"] == "mismatch"
+    account = ib.alignment_account(rconn)
+    assert account["score_audit"]["mismatch"] == 1
+    assert account["score_audit"]["ok"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 幂等/增量/确定性
+
+
+def test_incremental_noop_on_unchanged_input(tmp_path: Path) -> None:
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    first = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-15T00:00:00+00:00"
+    )
+    assert first["mode"] == "build"
+    before = [
+        tuple(r)
+        for r in rconn.execute("SELECT * FROM jc_srct_identity ORDER BY jc_match_id")
+    ]
+    second = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-12-01T00:00:00+00:00"
+    )
+    assert second["mode"] == "noop"
+    after = [
+        tuple(r)
+        for r in rconn.execute("SELECT * FROM jc_srct_identity ORDER BY jc_match_id")
+    ]
+    assert before == after  # 零动作：built_at 不翻新
+
+
+def test_incremental_rebuild_on_new_bronze(tmp_path: Path) -> None:
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    seed_universe(duck, "s6", home="戊", away="己", kickoff="2020-08-20 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert row(rconn, "1001")["sid"] == "s1"
+    # 新场入 bronze → 水位翻新 → 全量重建（幂等：旧行不重复）
+    seed_jc(
+        store,
+        "1006",
+        home="戊",
+        away="己",
+        league="英超",
+        home_id=14,
+        away_id=15,
+        dates=["2020-08-20"],
+    )
+    third = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert third["mode"] == "build"
+    assert len(rows(rconn)) == 2
+    assert row(rconn, "1006")["sid"] == "s6"
+
+
+def test_incremental_rebuild_on_universe_value_backfill(tmp_path: Path) -> None:
+    """F1 增量指纹空洞：universe 就地值回填（行数/最大开球不动）由内容
+    摘要兜住——goals 改写触发重建，score_check 不陈旧。"""
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "s1",
+        home="甲",
+        away="乙",
+        kickoff="2020-08-15 22:00:00",
+        home_goals=3,
+        away_goals=0,
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+        score="0:0",
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert row(rconn, "1001")["score_check"] == "mismatch"
+    # 赛果回填（判负改比分场景）：行数与最大开球都不动 → 摘要变 → 重建
+    duck.execute("UPDATE fixture_universe SET home_goals = 0 WHERE sid = 's1'")
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "build"
+    assert row(rconn, "1001")["score_check"] == "ok"
+
+
+def test_bronze_missing_keeps_old_face(tmp_path: Path) -> None:
+    """F2：bronze 缺席/stat 瞬时失败（锚空串）+ 旧面非空 → degraded 零
+    动作不清面（空 face 重建清零旧面是红线）；首跑空面照常建。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert len(rows(rconn)) == 1
+    before = [
+        tuple(r)
+        for r in rconn.execute("SELECT * FROM jc_srct_identity ORDER BY jc_match_id")
+    ]
+    store.bronze_path("jc", "sp_history").unlink()
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "degraded"
+    assert "bronze" in str(rerun["degraded"])
+    after = [
+        tuple(r)
+        for r in rconn.execute("SELECT * FROM jc_srct_identity ORDER BY jc_match_id")
+    ]
+    assert before == after  # 旧面原样保留
+    # 首跑无 bronze（旧面空）= 诚实零行，不属 degraded
+    fresh = make_research()
+    first = ib.materialize_jc_srct_identity(
+        fresh, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert first["mode"] == "build"
+    assert rows(fresh) == []
+
+
+def test_determinism_byte_identical(tmp_path: Path) -> None:
+    """同输入重跑逐字节一致：两个独立研究库、钉死 now，全列 dump 相等。"""
+
+    def build(root: Path) -> list[tuple]:
+        duck = make_duck()
+        seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+        seed_universe(duck, "s2", home="丙", away="丁", kickoff="2020-08-18 22:00:00")
+        store = CorpusStore(root)
+        seed_jc(
+            store,
+            "1001",
+            home="甲",
+            away="乙",
+            league="英超",
+            home_id=10,
+            away_id=11,
+            dates=["2020-08-15"],
+        )
+        seed_jc(
+            store,
+            "1002",
+            home="丙",
+            away="丁",
+            league="英超",
+            home_id=12,
+            away_id=13,
+            dates=["2020-08-15"],
+            score="0:0",
+        )
+        rconn = make_research()
+        ib.materialize_jc_srct_identity(
+            rconn, store, duck, now="2026-11-15T00:00:00+00:00"
+        )
+        dump = [
+            tuple(r)
+            for r in rconn.execute(
+                "SELECT * FROM jc_srct_identity ORDER BY jc_match_id"
+            )
+        ]
+        dump += [
+            tuple(r)
+            for r in rconn.execute(
+                "SELECT * FROM jc_srct_name_variants"
+                " ORDER BY jc_team_id, jc_name, srct_name"
+            )
+        ]
+        return dump
+
+    assert build(tmp_path / "a") == build(tmp_path / "b")
+
+
+# ---------------------------------------------------------------------------
+# 对齐率账（按季覆盖率 + tier1 占比 + 挂因/多认领审计）
+
+
+def test_account_per_season_tiers_and_causes(tmp_path: Path) -> None:
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "a1",
+        home="甲",
+        away="乙",
+        kickoff="2020-08-15 22:00:00",
+        season="2020-21",
+    )
+    seed_universe(
+        duck,
+        "a2",
+        home="丙",
+        away="丁",
+        kickoff="2020-08-18 22:00:00",
+        season="2020-21",
+    )
+    seed_universe(
+        duck,
+        "a3",
+        home="戊",
+        away="己",
+        kickoff="2016-09-20 21:00:00",
+        season="2016-17",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )  # tier1
+    seed_jc(
+        store,
+        "1002",
+        home="丙",
+        away="丁",
+        league="英超",
+        home_id=12,
+        away_id=13,
+        dates=["2020-08-15"],
+    )  # tier2 窗口
+    seed_jc(
+        store,
+        "1003",
+        home="新军",
+        away="客军",
+        league="英超",
+        home_id=14,
+        away_id=15,
+        dates=["2016-09-19"],
+    )  # miss（双侧无锚）
+    seed_jc(
+        store,
+        "1004",
+        home="辛",
+        away="壬",
+        league="日职",
+        home_id=16,
+        away_id=17,
+        dates=["2020-08-15"],
+    )  # scope 外
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    account = ib.alignment_account(rconn)
+    assert account["face_version"] == ib.FACE_VERSION
+    assert account["total"] == 3
+    assert account["linked"] == 2
+    assert account["ambiguous"] == 0
+    assert account["miss"] == 1
+    assert account["aligned_rate"] == round(2 / 3, 4)
+    seasons = account["per_season"]
+    assert seasons["2020-21"]["total"] == 2
+    assert seasons["2020-21"]["linked"] == 2
+    assert seasons["2020-21"]["tier1_share"] == 0.5
+    assert seasons["2020-21"]["tiers"] == {
+        "tier1": 1,
+        "tier2": 1,
+        "tier3": 0,
+        "tier4": 0,
+    }
+    assert seasons["2016-17"]["total"] == 1
+    assert seasons["2016-17"]["linked"] == 0
+    assert account["causes"] == {"name_unresolved": 1}
+    assert account["per_league"]["英超"]["total"] == 3
+    assert account["sids_multi_claimed"] == 0
+
+
+def test_account_flags_multi_claimed_sid(tmp_path: Path) -> None:
+    """JC 重售/改期双挂同一源T 场：合法保留双链，账面计数可见。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    seed_jc(
+        store,
+        "1002",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    account = ib.alignment_account(rconn)
+    assert account["linked"] == 2
+    assert account["sids_multi_claimed"] == 1
+
+
+def test_account_empty_face_is_pending_not_pass(tmp_path: Path) -> None:
+    """面空 = 从未跑过（sync_pending 诚实计数，不伪装通过）。"""
+    rconn = make_research()
+    account = ib.alignment_account(rconn)
+    assert account["sync_pending"] is True
+    assert account["total"] == 0
