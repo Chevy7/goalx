@@ -41,6 +41,7 @@ from goalx_backend.models import (
     SnapshotInput,
     Tier,
 )
+from goalx_backend.morning_check import check_paper_account
 
 KICKOFF = "2026-11-08T15:00:00+00:00"
 
@@ -560,7 +561,8 @@ def test_probe_clv_reading_beat_rate_and_sign(
     """D-1：beat=clv>0 缩数；符号检验分母剔除恰零平局（教科书口径）。
 
     8 注：5 正 2 负 1 恰零 → beat_rate=5/8；sign n=7（平局剔除），
-    p=2·(C(7,0)+C(7,1)+C(7,2))/2⁷=58/128=0.453125（手算）。
+    p=2·(C(7,0)+C(7,1)+C(7,2))/2⁷=58/128=0.453125（手算）。F3：ties
+    上公开面，(beats,n,sign_p) 可复算。
     """
     for idx, clv in enumerate((0.02, 0.01, 0.03, 0.05, 0.01, -0.02, -0.01, 0.0)):
         _probe_bet(db, clv=clv, tag=f"甲{idx}")
@@ -569,10 +571,16 @@ def test_probe_clv_reading_beat_rate_and_sign(
     assert reading.anchored_n == 8
     assert reading.all_face.n == 8
     assert reading.all_face.beats == 5
+    assert reading.all_face.ties == 1
     assert reading.all_face.beat_rate == pytest.approx(0.625)
     assert reading.all_face.sign_p == pytest.approx(0.453125)
+    # F3 复算钉子：公开面 (beats, n, ties) 直推 sign 检验输入
+    assert reading.all_face.sign_p == sign_test_p(
+        reading.all_face.beats, reading.all_face.n - reading.all_face.ties
+    )
     assert [f.source for f in reading.sources] == ["calibration_probe"]
     assert reading.sources[0].beat_rate == pytest.approx(0.625)
+    assert reading.sources[0].ties == 1
 
 
 def test_probe_clv_reading_population_discipline(
@@ -711,26 +719,88 @@ def test_probe_clv_reading_trigger_line_vs_200(db: sqlite3.Connection) -> None:
     assert "201/200" in reached.trigger_note
 
 
-def test_probe_clv_reading_naive_kickoff_degrades_to_unknown(
+def test_probe_clv_reading_legacy_naive_kickoff_real_bucket(
     db: sqlite3.Connection,
 ) -> None:
-    """aware/naive 混串与坏开球串（历史脏行）→ 时距 unknown 桶，不炸读数面。"""
+    """F4：v1 legacy 北京墙钟 naive 开球串经 kickoff_to_utc 真转换入真桶。
+
+    naive「2026-11-08T20:00」=北京墙钟=12:00 UTC，拍点 12:00 UTC → 0min
+    → 0-2h 桶（旧 _parse_ts 单模读会当 UTC 解释→负时距→系统性 unknown）。
+    坏开球串仍诚实落 unknown。
+    """
     _probe_bet(
         db,
         clv=0.02,
-        kickoff="2026-11-08T15:00:00",  # 无时区（脏行形态）
+        kickoff="2026-11-08T20:00:00",  # v1 legacy 北京墙钟 naive
         placed="2026-11-08T12:00:00+00:00",
         tag="丑",
     )
     _probe_bet(
         db,
         clv=0.01,
-        kickoff="not-a-date",  # 坏串（_parse_ts ValueError 分支）
+        kickoff="not-a-date",  # 坏串 → unknown
         placed="2026-11-08T12:00:00+00:00",
         tag="寅",
     )
     reading = probe_clv_reading(db)
-    assert {face.label: face.n for face in reading.by_kickoff_lag} == {"unknown": 2}
+    assert {face.label: face.n for face in reading.by_kickoff_lag} == {
+        "0-2h": 1,
+        "unknown": 1,
+    }
+
+
+def test_probe_clv_reading_all_tie_clvs_sign_p_none(
+    db: sqlite3.Connection,
+) -> None:
+    """F1 回归：锚定注全恰零平局（sign_n=0）→ sign_p=None，晨检不炸。
+
+    晨检 30 项是整检面——读数段渲染不得对 None 抛 TypeError。
+    """
+    for idx in range(3):
+        _probe_bet(db, clv=0.0, tag=f"卯{idx}")
+    reading = probe_clv_reading(db)
+    assert reading.all_face.ties == 3
+    assert reading.all_face.sign_p is None
+    item = check_paper_account(db)
+    assert item.status == "ok"
+    assert "sign p=n/a" in item.detail
+    assert "beat 0/3=0%" in item.detail
+
+
+def test_probe_clv_reading_retention_denominator_visible(
+    db: sqlite3.Connection,
+) -> None:
+    """F2 回归：retention 分母（EV 双全行）在 face 与渲染恒可见。
+
+    3 注同桶、仅 2 注带 EV 快照：stratum n=3 而 retention 分母=2——
+    层面 retention_n 显式分母、全距 retention_n=2、晨检串带 (n2)/den2。
+    """
+    for clv, ev in ((0.02, 0.03), (0.01, 0.02), (-0.01, None)):
+        _probe_bet(db, clv=clv, ev=ev, tag="辰")
+    reading = probe_clv_reading(db)
+    assert reading.retention_n == 2
+    assert reading.retention_overall == pytest.approx(0.6)
+    lag = reading.by_kickoff_lag[0]
+    assert lag.n == 3
+    assert lag.retention_n == 2
+    assert lag.retention == pytest.approx(0.6)
+    assert reading.by_odds_band[0].retention_n is None  # 赔率带恒 None（D-3）
+    item = check_paper_account(db)
+    assert "retention=60%(n2)" in item.detail
+    assert "ret60%(den2)" in item.detail
+
+
+def test_probe_clv_reading_tiny_sign_p_renders_below_precision(
+    db: sqlite3.Connection,
+) -> None:
+    """F5：p 低于显示精度渲染 p<0.001，不出 p=0.000 的误导零。"""
+    for idx in range(12):  # 全 beat：p=2/2¹²≈0.000488<0.001
+        _probe_bet(db, clv=0.02, tag=f"巳{idx}")
+    reading = probe_clv_reading(db)
+    assert reading.all_face.sign_p is not None
+    assert reading.all_face.sign_p < 0.001
+    item = check_paper_account(db)
+    assert "sign p<0.001" in item.detail
 
 
 def test_probe_clv_reading_empty_db_honest(db: sqlite3.Connection) -> None:

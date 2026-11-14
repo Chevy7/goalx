@@ -339,7 +339,8 @@ def test_check_paper_account_clv_reading_segments(db: sqlite3.Connection) -> Non
     assert item.status == OK  # 观察项只报数不判红
     assert "CLV 读数" in item.detail
     assert "beat 1/1=100%" in item.detail
-    assert "retention=50%" in item.detail
+    assert "retention=50%(n1)" in item.detail  # F2：retention 分母恒可见
+    assert "28%→75%" in item.detail  # F6：三不标注引用 caveat 全文（含漂移区间）
     assert "个人比率" in item.detail
     assert "不外推" in item.detail
     assert "≠技能" in item.detail

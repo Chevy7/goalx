@@ -47,6 +47,7 @@ from goalx_backend.data.fixtures import (
     beijing_business_date,
     get_fixture,
     jingcai_business_dates,
+    kickoff_to_utc,
 )
 from goalx_backend.data.pool import pool_period_meta
 
@@ -570,14 +571,17 @@ class ClvBeatFace:
     D-1 一面（全仪器或一来源）的缩数 beat 读数（method-audit 票 10）。
 
     beat=票级 CLV>0（概率域，与 edge_source_faces 均值 z 同读数族）；
-    beat_rate=beats/n（n=clv 非空已结算行，含恰零平局）；sign_p=对 50/50
-    的两侧精确符号检验（平局剔除教科书口径）——对少数大 CLV 注不敏感，
-    26 注级小样本即可判读（Buchdahl 惯例）。描述性读数，非门。
+    beat_rate=beats/n（n=clv 非空已结算行，含恰零平局）；ties=恰零平局
+    数（sign 检验分母=n−ties，(beats,n,sign_p) 由公开面可复算）；
+    sign_p=对 50/50 的两侧精确符号检验（平局剔除教科书口径；全平局
+    n−ties=0 → None 渲染 n/a）——对少数大 CLV 注不敏感，26 注级小样本
+    即可判读（Buchdahl 惯例）。描述性读数，非门。
     """
 
     source: str
     n: int
     beats: int
+    ties: int
     beat_rate: float | None
     sign_p: float | None
 
@@ -605,8 +609,10 @@ class ClvStratumFace:
     D-3 一层（赔率带/时距桶）的描述性读数。
 
     无检验统计量——分层×检验=新增多重比较面，读数面不开（S2 先例：
-    只留观测不进发现门）。retention 仅时距层带（D-2 分层口径）；赔率带
-    恒 None（D-3 只报 CLV 面）。
+    只留观测不进发现门）。n=该层 CLV 读数行；retention 仅时距层带（D-2
+    分层口径），其分母（clv+EV 双全行）可能小于 n——retention_n 显式
+    暴露分母（correctness F2：分母不可见=巨大比率不可判读）；赔率带
+    retention 恒 None（D-3 只报 CLV 面）。
     """
 
     label: str
@@ -615,6 +621,7 @@ class ClvStratumFace:
     beat_rate: float | None
     mean_clv: float | None
     retention: float | None
+    retention_n: int | None = None
 
 
 @dataclass(frozen=True)
@@ -636,6 +643,8 @@ class ProbeClvReading:
     by_odds_band: list[ClvStratumFace]
     by_kickoff_lag: list[ClvStratumFace]
     retention_overall: float | None
+    #: retention 全距分母（clv+EV 双全行数；correctness F2 分母可见）
+    retention_n: int
     trigger_note: str
     retention_caveat: str = RETENTION_CAVEAT
     band_caveat: str = BAND_CAVEAT
@@ -657,13 +666,14 @@ def sign_test_p(beats: int, n: int) -> float | None:
 def _beat_face(source: str, clvs: list[float]) -> ClvBeatFace:
     """一面的 beat 缩数聚合（纯派生；clvs=该面全部非空票级 CLV）。"""
     beats = sum(1 for value in clvs if value > 0.0)
-    sign_n = sum(1 for value in clvs if value != 0.0)
+    ties = sum(1 for value in clvs if value == 0.0)
     return ClvBeatFace(
         source=source,
         n=len(clvs),
         beats=beats,
+        ties=ties,
         beat_rate=round(beats / len(clvs), 4) if clvs else None,
-        sign_p=sign_test_p(beats, sign_n),
+        sign_p=sign_test_p(beats, len(clvs) - ties),
     )
 
 
@@ -696,7 +706,12 @@ def _parse_ts(raw: str | None) -> datetime | None:
 
 
 def _retention(pairs: list[tuple[float, float]]) -> float | None:
-    """Σclv/Σev（比率估计）；空/Σev≤0=None——不造无意义比率。"""
+    """
+    Σclv/Σev（比率估计）；空/Σev≤0=None——不造无意义比率。
+
+    近零正分母（如单注 Σev=0.001）会给巨大比率——判读须看同面暴露的
+    retention 分母 n（渲染带 (n…)/den…），不设任意截断阈值。
+    """
     sum_ev = sum(ev for _, ev in pairs)
     if not pairs or sum_ev <= 0:
         return None
@@ -718,6 +733,7 @@ def _stratum(
         beat_rate=round(beats / len(clvs), 4) if clvs else None,
         mean_clv=round(sum(clvs) / len(clvs), 6) if clvs else None,
         retention=_retention(pairs) if pairs is not None else None,
+        retention_n=len(pairs) if pairs is not None else None,
     )
 
 
@@ -772,10 +788,14 @@ def probe_clv_reading(conn: sqlite3.Connection) -> ProbeClvReading:
     kickoffs: dict[int, datetime | None] = {}
 
     def _kickoff(fixture_id: int) -> datetime | None:
+        # 双模读口（correctness F4）：v2 行 aware 原样、v1 legacy 北京墙钟
+        # naive 真转换——单写 _parse_ts 会把 legacy 行系统性落 unknown 桶
         if fixture_id not in kickoffs:
             fixture = get_fixture(conn, fixture_id)
             kickoffs[fixture_id] = (
-                _parse_ts(str(fixture["kickoff_utc"])) if fixture is not None else None
+                kickoff_to_utc(str(fixture["kickoff_utc"]))
+                if fixture is not None
+                else None
             )
         return kickoffs[fixture_id]
 
@@ -843,6 +863,7 @@ def probe_clv_reading(conn: sqlite3.Connection) -> ProbeClvReading:
         by_odds_band=band_faces,
         by_kickoff_lag=lag_faces,
         retention_overall=_retention(overall_pairs),
+        retention_n=len(overall_pairs),
         trigger_note=(
             f"探针 {probe_n}/{SAMPLE_FLOOR}"
             "（≥200 触发：届时与 σ_CLV 同批重跑 E-30；本面只提示不执行）"
