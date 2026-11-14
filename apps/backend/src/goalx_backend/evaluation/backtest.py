@@ -1335,8 +1335,8 @@ def _fit_week_model(
     gbm_pool: list[tuple[dict[str, float | None], str]],
     cutoff: str,
     *,
-    week_key: str = "",
-    week_era: str = "unknown",
+    week_key: str,
+    week_era: str,
 ) -> tuple[DCArtifact | None, GBMArtifact | None, dict[str, object] | None]:
     """
     按模型线拟合本周工件（dc=DC；gbm=lightgbm，票 08 可选窗内调参）。
