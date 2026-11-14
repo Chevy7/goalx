@@ -369,7 +369,12 @@ def _r1_reading(
     )
     for key, seg in segments.items():
         seg.update(rw[key])
-    crossed = sorted(key for key, seg in segments.items() if seg["crossed_rw"])
+    # 票 09 注（method-audit，2026-11-14）：edge_scan.romano_wolf_stepdown 的
+    # crossed_rw 已改纯 RW 门（S1 去∧）；H8 R1 门维持「未校正门 ∧ p_rw≤α」
+    # 叠加不变（H8 门不在去∧范围）——此处显式合取保判定逐位同旧。
+    crossed = sorted(
+        key for key, seg in segments.items() if seg["crossed"] and seg["crossed_rw"]
+    )
     return {
         "status": STATUS_DRIFT if crossed else STATUS_OK,
         "coverage": coverage,

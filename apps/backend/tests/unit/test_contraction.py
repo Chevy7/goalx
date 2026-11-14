@@ -138,7 +138,19 @@ def test_drill_l0_l1_l0_e2e(db: sqlite3.Connection) -> None:
     assert ledger == ["L0", "L1", "L0"]
 
 
-# ---- CLV 主钟（B.1：活动窗=最近 50 注 / 3% 阈 / 2SE 单侧；2026-11-11 人裁）----
+# ---- CLV 主钟（B.1：活动窗=最近 50 注 / 3% 阈；显著性腿=anytime-valid CS，
+# ---- method-audit-20261114 票 09 / E-36 修订，2026-11-14）----
+
+
+def test_clv_clock_cs_half_width_closed_form() -> None:
+    """CS 半宽闭式（Howard et al. 2021 normal mixture 界，E-36 修订选型）：
+
+    α=Φ(−2)≈0.02275（与旧 2.0SE 单侧等效）、ρ²=0.2（调谐于读数点 n*=50）
+    → w(50)=se·sqrt(1.1·ln(11/α²))=3.31069·se——比旧 2.0SE 宽（anytime 代价）。
+    """
+    assert pytest.approx(0.0227501319, abs=1e-9) == contraction.CLV_CLOCK_ALPHA  # Φ(−2)
+    w50 = contraction.clv_clock_cs_half_width(50, 0.01)
+    assert w50 == pytest.approx(0.0331069, abs=2e-7)  # 3.31069×se（独立手算）
 
 
 def test_clv_clock_boundaries() -> None:
@@ -146,23 +158,81 @@ def test_clv_clock_boundaries() -> None:
     B.1 数值边界（严格不等，恰界不触发）。
 
     全等窗（se 恰 0.0）给精确浮点刀口：恰 3% 不触发；非退化窗用独立
-    手算（与实现不同算路）验证显著门。
+    手算（与实现不同算路）验证显著门——票 09 起显著门=CS 半宽 w(n)=
+    3.31069·se@n=50（单流回退口径，见 clv_clock_fired_from_stats docstring）。
     """
     # 恰 3%：均值恰阈不触发（严格 <，零方差刀口）
     assert not contraction.clv_clock_fired([0.03] * 50)
     # 2% 但零方差=无限显著为正 → 「不显著」不成立，不触发
     assert not contraction.clv_clock_fired([0.02] * 50)
-    # 2% 且不显著为正：25×(+0.0925)+25×(−0.0525) → 均值 0.02、pstdev 0.0725
-    # → se=0.0725/√50≈0.010253 → 2se≈0.0205>0.02 → 触发
+    # 2% 且不显著为正：25×(+0.0925)+25×(−0.0525) → 均值 0.02、se≈0.010253
+    # → w(50)≈0.03394>0.02 → 触发（旧 2SE 口径同判：0.0205>0.02）
     assert contraction.clv_clock_fired([0.0925] * 25 + [-0.0525] * 25)
-    # 2% 且显著为正：25×(+0.09)+25×(−0.05) → 均值 0.02、pstdev 0.07
-    # → se≈0.009899 → 2se≈0.0198<0.02 → 不触发
-    assert not contraction.clv_clock_fired([0.09] * 25 + [-0.05] * 25)
+    # 2% 且旧口径显著为正（2se≈0.0198<0.02）但 CS 口径不显著
+    # （w≈0.03277>0.02）→ **触发**——去 2SE 换 CS 界的期望值微调（anytime 代价）
+    assert contraction.clv_clock_fired([0.09] * 25 + [-0.05] * 25)
+    # 显著为正且均值<3%：25×(+0.045)+25×(+0.005) → 均值 0.025、pstdev 0.02
+    # → se≈0.0028284 → w(50)≈0.009364<0.025 → CS 下界>0 → 不触发
+    assert not contraction.clv_clock_fired([0.045] * 25 + [0.005] * 25)
     # 均值为负（方向门自动不显著为正）→ 触发
     assert contraction.clv_clock_fired([-0.01] * 50)
     # n<50 恒不评估（恰 49 注不足窗；恰 50 注可判）
     assert not contraction.clv_clock_fired([-0.05] * 49)
     assert contraction.clv_clock_fired([-0.05] * 50)
+
+
+def test_clv_clock_anytime_valid_null_peeking() -> None:
+    """(a) anytime-valid 的购买性质（模拟，种子固定确定性）：零假设下任意
+    路径反复窥视，CS 下界误越 0 的路径率 ≤α；同路径固定 2SE 门反复窥视
+    的误越率远高于之（peeking 复利——这正是换界要消的风险面）。"""
+    import random
+
+    rng = random.Random(20261115)
+    sigma, t_max, n_paths = 1.0, 400, 400
+    cs_violations = 0
+    fixed_violations = 0
+    for _ in range(n_paths):
+        total = 0.0
+        cs_over = fixed_over = False
+        for t in range(1, t_max + 1):
+            total += rng.gauss(0.0, sigma)
+            mean = total / t
+            se = sigma / t**0.5  # 已知 σ 精确口径（界公式的理论域）
+            if mean > contraction.clv_clock_cs_half_width(t, se):
+                cs_over = True
+            if mean > 2.0 * se:  # 旧固定样本门反复读
+                fixed_over = True
+        cs_violations += cs_over
+        fixed_violations += fixed_over
+    cs_rate = cs_violations / n_paths
+    fixed_rate = fixed_violations / n_paths
+    assert cs_rate <= contraction.CLV_CLOCK_ALPHA  # 时间一致覆盖
+    assert fixed_rate > 5 * contraction.CLV_CLOCK_ALPHA  # peeking 复利对照
+
+
+def test_clv_clock_cumulative_cs_defuses_premature_fire() -> None:
+    """E-36 修订核心语义（G-1 假阴性方向）：真 edge 存在时滚动 50 注反复读
+    数不再被过早判死收缩——点估计腿（窗均值<3%）不变，显著性腿换累计流
+    CS：累计 n 增长后下界稳定 >0，主钟不再触发。"""
+    # 窗口读数（无累计流=回退口径，B.1 回放面形态）：mean=0.02<3% 且
+    # w(50)=3.3102×0.0103≈0.0341>0.02 不显著 → 触发（旧风险形态如实保留）
+    assert contraction.clv_clock_fired_from_stats(50, 0.02, 0.0103)
+    # 同窗口 + 累计流（n=600、mean=0.02、se=0.00296）：w(600)≈3.5306×se
+    # ≈0.01045<0.02 → CS 下界>0=显著为正 → 不触发（过早收缩解除）
+    assert not contraction.clv_clock_fired_from_stats(
+        50, 0.02, 0.0103, cum_n=600, cum_mean=0.02, cum_se=0.00296
+    )
+    # 累计不足（cum_n=0/缺）→ 回退窗口统计套 CS 界（保守可复算，不静默变旧门）
+    assert contraction.clv_clock_fired_from_stats(
+        50, 0.02, 0.0103, cum_n=0, cum_mean=None, cum_se=None
+    )
+
+
+def test_clv_clock_strong_negative_drift_fires() -> None:
+    """(c) 强负漂移 sanity：累计与窗口双负 → 永不判显著为正 → 触发。"""
+    assert contraction.clv_clock_fired_from_stats(
+        50, -0.05, 0.01, cum_n=500, cum_mean=-0.05, cum_se=0.002
+    )
 
 
 def _seed_bet(
@@ -178,10 +248,25 @@ def _seed_bet(
     )
 
 
+def _register_live_engine(db: sqlite3.Connection, label: str = "auto-v2") -> None:
+    """注册一个 live-paper 现役引擎（F3：判定腿累计流按 label 限定）。"""
+    from goalx_backend.betting import versioning
+
+    versioning.register_version(
+        db,
+        estimator_version=f"est-{label}",
+        calibration_version=f"cal-{label}",
+        params_version=f"par-{label}",
+        label=label,
+        initial_state=versioning.StrategyState.LIVE_PAPER,
+    )
+
+
 def test_clv_clock_reading_window_and_face(db: sqlite3.Connection) -> None:
     """主钟读数面：活动窗=最近 50 注（日期无关）+ 探针注准入（触发器 A 同源）。"""
     from datetime import UTC, datetime
 
+    _register_live_engine(db, label="auto-v1")  # F3：现役版本注册（判定腿准入）
     now = datetime(2026, 11, 10, tzinfo=UTC)
     # 51 注负 CLV：最早 1 注被活动窗挤出（LIMIT 50 语义，与日期新旧无关）
     _seed_bet(db, clv=0.9, settled_at="2025-01-01T00:00:00+00:00")  # 最旧，出局
@@ -218,6 +303,80 @@ def test_clv_activity_window_covers_min_n() -> None:
     from goalx_backend.betting import versioning
 
     assert contraction.CLV_CLOCK_MIN_N <= versioning.TRIGGER_A_WINDOW
+
+
+def test_clv_clock_cumulative_stream_scopes_to_live_engine(
+    db: sqlite3.Connection,
+) -> None:
+    """correctness F3 回归：判定腿累计流**限定现役 strategy_version**。
+
+    混版本种子：v1 负史 600 注（−2%）+ v2 现役正窗 50 注（+2%）——全量
+    池化（旧形态）累计均值永 ≈−1.7% → CS 下界永 ≤0 → 主钟触发 L1
+    （G-1 假阴性从后门回归：钟守护的是现役引擎，不是退役引擎史）。
+    限定现役后：累计流=50 注 v2（mean=0.02、se≈0.001414 → w(50)≈0.0047
+    <0.02）→ CS 下界>0=显著为正 → **不触发**；窗 50 点估计腿不分版本
+    不动（自愈性质）。此「判定腿=现役版本流」参数待人裁追认。
+    """
+    import json
+    from datetime import UTC, datetime
+
+    _register_live_engine(db, label="auto-v2")
+    now = datetime(2026, 11, 10, tzinfo=UTC)
+    # v1 退役引擎负史 600 注（2025）；v2 现役正窗 50 注（2026-06 最新）
+    for i in range(600):
+        _seed_bet(
+            db,
+            clv=-0.02,
+            strategy="auto-v1",
+            settled_at=(
+                f"2025-{(i // 50) % 12 + 1:02d}-{(i % 28) + 1:02d}T00:00:00+00:00"
+            ),
+        )
+    for i in range(50):
+        _seed_bet(
+            db,
+            clv=0.03 if i < 25 else 0.01,
+            strategy="auto-v2",
+            settled_at=f"2026-06-{(i % 28) + 1:02d}T00:00:00+00:00",
+        )
+    reading = contraction.clv_clock_reading(db, now=now)
+    assert reading.status == "ok"
+    # 窗口面（晨检语义）不变：n/mean 仍是最近 50 注（此处全为 v2）
+    assert reading.n == 50
+    assert reading.mean == pytest.approx(0.02)
+    # 判定腿累计流=现役版本流：50 注 v2（v1 负史 600 注不入流）
+    assert reading.cum_strategy == "auto-v2"
+    assert reading.cum_n == 50
+    assert reading.cum_mean == pytest.approx(0.02)
+    assert reading.fired is False  # 池化旧形态下=触发（反方向钉死见注释）
+    # 读数账 detail 携累计统计+现役 label（审计可复原；表列不动走 detail）
+    contraction.record_clock_readings(db, now=now)
+    detail = json.loads(
+        db.execute(
+            "SELECT detail FROM contraction_clock_readings WHERE clock='clv_main'"
+        ).fetchone()[0]
+    )
+    assert detail["cum_n"] == 50
+    assert detail["cum_strategy"] == "auto-v2"
+
+
+def test_clv_clock_fail_closed_without_live_engine(db: sqlite3.Connection) -> None:
+    """correctness F3：无现役版本 → fail-closed insufficient 不触发（窗满也不判）。
+
+    钟守护的是现役引擎——注册表无 live 态行时守护对象不存在，只报不判
+    （生产库 bets.strategy_version 当前 0 行=污染休眠，此态即当前真态）。
+    """
+    from datetime import UTC, datetime
+
+    for i in range(50):
+        _seed_bet(
+            db, clv=-0.05, settled_at=f"2026-06-{(i % 28) + 1:02d}T00:00:00+00:00"
+        )
+    reading = contraction.clv_clock_reading(db, now=datetime(2026, 11, 10, tzinfo=UTC))
+    assert reading.n == 50  # 窗面如实返回（点估计腿数据在）
+    assert reading.cum_strategy is None
+    assert reading.status == "insufficient"  # 无现役版本=只报不判
+    assert reading.fired is False
 
 
 def test_clv_clock_reading_insufficient(db: sqlite3.Connection) -> None:

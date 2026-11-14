@@ -23,17 +23,32 @@ shortcut: haircut 面未接（评估侧按 source_era 校准，账户面接 hair
 随首个 haircut 消费票定口径）。
 shortcut: 彩池已实现 P&L 尚无写入方（combinations.hit 无 setter，settle
 保持待结算）——奖金导入落地时账户面须补 pool 已结算进 bankroll_now。
+
+method-audit 票 10（E-37 读数面增强，判读级）：probe_clv_reading 在
+edge_source_faces 均值 z 之外并出 beat rate 双统计量（D-1 符号检验）、
+EV retention 仪表（D-2 账面 EV÷实现 CLV，逐月+时距分层）、CLV 赔率带/
+时距分层（D-3）与探针 ≥200 触发钩子——晨检项 15 消费，周报/月读层可
+零重算复用；不动 E-30 门、不改 edge_source_faces 现有字段（API 契约
+零变化）。探针量小期纪律：全部读数只描述不判（E-37 定论权=历史回放）。
 """
 
 from __future__ import annotations
 
+import math
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from goalx_backend.betting.auto_strategy import AUTO_V1
 from goalx_backend.betting.probes import AUTO_V2
 from goalx_backend.betting.tax import tax_on_prize
-from goalx_backend.data.fixtures import beijing_business_date, jingcai_business_dates
+from goalx_backend.data.fixtures import (
+    beijing_business_date,
+    get_fixture,
+    jingcai_business_dates,
+    kickoff_to_utc,
+)
 from goalx_backend.data.pool import pool_period_meta
 
 INITIAL_BANKROLL = 1000.0  # prereg B：账户=初始 ¥1000+已结算 P&L
@@ -43,6 +58,33 @@ INITIAL_BANKROLL = 1000.0  # prereg B：账户=初始 ¥1000+已结算 P&L
 SAMPLE_FLOOR = 200
 MANUAL = "manual"
 CLV_ROLLING_WINDOW = 50  # CLV 滚动窗=回滚触发器 A 窗（vision 票 03 人裁）
+# ---- E-37 探针读数面增强（method-audit 票 10：判读级，不动 E-30 门） ----
+#: D-2/D-3 拍点-开球时距桶（分钟，[下界,上界)）。>24h 桶必设——Buchdahl
+#: 2026-10：>24h 提前注 EV 几乎全蒸发（低限额存活 28–30%），与 E-09 同向。
+KICKOFF_LAG_BUCKETS_MINUTES: tuple[tuple[float, float, str], ...] = (
+    (0.0, 120.0, "0-2h"),
+    (120.0, 1440.0, "2-24h"),
+    (1440.0, math.inf, "24h+"),
+)
+#: 时距不可算（拍点/开球缺或坏串、负值=PIT 破损）的诚实桶
+KICKOFF_LAG_UNKNOWN = "unknown"
+#: D-3 赔率带（上界, 标签），按联合赔率分桶（串关=腿赔率积；单关=腿赔率）
+ODDS_BAND_EDGES: tuple[tuple[float, str], ...] = (
+    (1.50, "1.00-1.50"),
+    (2.00, "1.50-2.00"),
+    (3.00, "2.00-3.00"),
+    (5.00, "3.00-5.00"),
+    (math.inf, "5.00+"),
+)
+#: D-2 三不标注（spec 用户故事 18）：业界比率随限额/时距漂移 28%→75%，
+#: 不当常数引用、不外推
+RETENTION_CAVEAT = (
+    "个人比率、JC 语境自测、不外推：业界 retention 随限额/拍点-开球时距"
+    "大幅漂移 28%→75%（Buchdahl 2026-10：低限额存活 28–30%、>24h 提前注"
+    "几乎全蒸发）——不当常数引用"
+)
+#: D-3 措辞防线（spec 用户故事 19）：短赔隐含概率高，beat rate 天然高
+BAND_CAVEAT = "短赔 beat rate 天然高≠技能（结构效应）；分带读数只描述不判"
 
 
 @dataclass(frozen=True)
@@ -521,6 +563,312 @@ def edge_source_faces(conn: sqlite3.Connection) -> list[EdgeSourceFace]:
             )
         )
     return faces
+
+
+@dataclass(frozen=True)
+class ClvBeatFace:
+    """
+    D-1 一面（全仪器或一来源）的缩数 beat 读数（method-audit 票 10）。
+
+    beat=票级 CLV>0（概率域，与 edge_source_faces 均值 z 同读数族）；
+    beat_rate=beats/n（n=clv 非空已结算行，含恰零平局）；ties=恰零平局
+    数（sign 检验分母=n−ties，(beats,n,sign_p) 由公开面可复算）；
+    sign_p=对 50/50 的两侧精确符号检验（平局剔除教科书口径；全平局
+    n−ties=0 → None 渲染 n/a）——对少数大 CLV 注不敏感，26 注级小样本
+    即可判读（Buchdahl 惯例）。描述性读数，非门。
+    """
+
+    source: str
+    n: int
+    beats: int
+    ties: int
+    beat_rate: float | None
+    sign_p: float | None
+
+
+@dataclass(frozen=True)
+class RetentionFace:
+    """
+    D-2 一月的 EV retention 仪表（全距读数=reading.retention_overall）。
+
+    retention=Σclv/Σev（比率估计，非逐注比率均值）；分母≤0=None（账面
+    EV 全非正时不造无意义比率）。n=clv 与 snap_ev_model 双全行——缺 EV
+    快照的行不入 retention 面（mean_ev/mean_clv 同分母）。
+    """
+
+    month: str
+    n: int
+    mean_ev: float | None
+    mean_clv: float | None
+    retention: float | None
+
+
+@dataclass(frozen=True)
+class ClvStratumFace:
+    """
+    D-3 一层（赔率带/时距桶）的描述性读数。
+
+    无检验统计量——分层×检验=新增多重比较面，读数面不开（S2 先例：
+    只留观测不进发现门）。n=该层 CLV 读数行；retention 仅时距层带（D-2
+    分层口径），其分母（clv+EV 双全行）可能小于 n——retention_n 显式
+    暴露分母（correctness F2：分母不可见=巨大比率不可判读）；赔率带
+    retention 恒 None（D-3 只报 CLV 面）。
+    """
+
+    label: str
+    n: int
+    beats: int
+    beat_rate: float | None
+    mean_clv: float | None
+    retention: float | None
+    retention_n: int | None = None
+
+
+@dataclass(frozen=True)
+class ProbeClvReading:
+    """
+    E-37 探针 CLV 读数面（method-audit 票 10：判读级增强，不动 E-30 门）。
+
+    人口=已结算 auto 纸面固定注（mode=paper ∧ strategy_version 非空 ∧
+    status!='open'，与 backfill_bet_clv/edge_source_faces 同族口径；彩池
+    探针无 CLV 仪器面不入）。探针量小期纪律：全部只描述不判（E-37 定论
+    权=历史回放），措辞红线见 RETENTION_CAVEAT/BAND_CAVEAT。
+    """
+
+    probe_n: int
+    anchored_n: int
+    all_face: ClvBeatFace
+    sources: list[ClvBeatFace]
+    monthly_retention: list[RetentionFace]
+    by_odds_band: list[ClvStratumFace]
+    by_kickoff_lag: list[ClvStratumFace]
+    retention_overall: float | None
+    #: retention 全距分母（clv+EV 双全行数；correctness F2 分母可见）
+    retention_n: int
+    trigger_note: str
+    retention_caveat: str = RETENTION_CAVEAT
+    band_caveat: str = BAND_CAVEAT
+
+
+def sign_test_p(beats: int, n: int) -> float | None:
+    """
+    对 50/50 的两侧精确二项符号检验（n=beats+misses，恰零平局先行剔除）。
+
+    p=2·P(X≤min(beats, n−beats))，X~Bin(n,½)，封顶 1.0；n=0 无读数=None。
+    精确法（math.comb 组合数直和）——26 注级小样本即有效，无正态近似。
+    """
+    if n <= 0:
+        return None
+    tail = sum(math.comb(n, k) for k in range(min(beats, n - beats) + 1))
+    return round(min(1.0, 2.0 * tail / 2.0**n), 6)
+
+
+def _beat_face(source: str, clvs: list[float]) -> ClvBeatFace:
+    """一面的 beat 缩数聚合（纯派生；clvs=该面全部非空票级 CLV）。"""
+    beats = sum(1 for value in clvs if value > 0.0)
+    ties = sum(1 for value in clvs if value == 0.0)
+    return ClvBeatFace(
+        source=source,
+        n=len(clvs),
+        beats=beats,
+        ties=ties,
+        beat_rate=round(beats / len(clvs), 4) if clvs else None,
+        sign_p=sign_test_p(beats, len(clvs) - ties),
+    )
+
+
+def _kickoff_lag_bucket(minutes: float | None) -> str:
+    """时距分钟→桶标签；None/负值（PIT 破损）→unknown 诚实桶。"""
+    if minutes is None or minutes < 0:
+        return KICKOFF_LAG_UNKNOWN
+    for low, high, label in KICKOFF_LAG_BUCKETS_MINUTES:
+        if low <= minutes < high:
+            return label
+    return KICKOFF_LAG_UNKNOWN
+
+
+def _odds_band(joint_odds: float) -> str:
+    """联合赔率→带标签（半开区间 [下界,上界)，沿 BUCKET_EDGES 分桶惯例）。"""
+    for upper, label in ODDS_BAND_EDGES:
+        if joint_odds < upper:
+            return label
+    return ODDS_BAND_EDGES[-1][1]
+
+
+def _parse_ts(raw: str | None) -> datetime | None:
+    """ISO 时刻解析；空/坏串 None（同 evaluation.clv._minutes_to_kickoff 口径）。"""
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+
+
+def _retention(pairs: list[tuple[float, float]]) -> float | None:
+    """
+    Σclv/Σev（比率估计）；空/Σev≤0=None——不造无意义比率。
+
+    近零正分母（如单注 Σev=0.001）会给巨大比率——判读须看同面暴露的
+    retention 分母 n（渲染带 (n…)/den…），不设任意截断阈值。
+    """
+    sum_ev = sum(ev for _, ev in pairs)
+    if not pairs or sum_ev <= 0:
+        return None
+    return round(sum(clv for clv, _ in pairs) / sum_ev, 4)
+
+
+def _stratum(
+    label: str,
+    clvs: list[float],
+    *,
+    pairs: list[tuple[float, float]] | None,
+) -> ClvStratumFace:
+    """一层（赔率带/时距桶）描述性聚合；pairs 非 None 才带 retention。"""
+    beats = sum(1 for value in clvs if value > 0.0)
+    return ClvStratumFace(
+        label=label,
+        n=len(clvs),
+        beats=beats,
+        beat_rate=round(beats / len(clvs), 4) if clvs else None,
+        mean_clv=round(sum(clvs) / len(clvs), 6) if clvs else None,
+        retention=_retention(pairs) if pairs is not None else None,
+        retention_n=len(pairs) if pairs is not None else None,
+    )
+
+
+def _lag_minutes(
+    bet_rows: list[sqlite3.Row],
+    placed: datetime | None,
+    kickoff_of: Callable[[int], datetime | None],
+) -> float | None:
+    """拍点-开球时距（分钟）：串关取最早腿开球（下注必先于全部开球）。"""
+    if placed is None:
+        return None
+    kickoffs = [
+        kickoff
+        for kickoff in (kickoff_of(int(leg["fixture_id"])) for leg in bet_rows)
+        if kickoff is not None
+    ]
+    if not kickoffs:
+        return None
+    try:
+        # aware/naive 混串（历史脏行）差运算抛 TypeError——降级 unknown
+        # 桶不炸晨检（同 evaluation.clv._minutes_to_kickoff 容错口径）
+        return (min(kickoffs) - placed).total_seconds() / 60.0
+    except TypeError:
+        return None
+
+
+def probe_clv_reading(conn: sqlite3.Connection) -> ProbeClvReading:
+    """
+    探针 CLV 读数聚合（只读派生；晨检项 15 消费面，供周报/月读复用零重算）。
+
+    D-1 beat 双统计量 + D-2 EV retention（逐月+时距分层）+ D-3 赔率带/
+    时距分层 + 探针 ≥200 触发钩子（与 σ_CLV 同批重跑 E-30 的提示行——
+    重跑本身不在读数面）。数据源=bets.clv（backfill_bet_clv 源T 收盘锚
+    回填）：clv_records 表只收 reconcile 的 purchased 人口，探针注
+    （purchased=0）不在其中——时距由拍点（placed_at 缺省回落 created_at）
+    与 fixtures.kickoff_utc 连接派生（先例=monthly_read 双锚节）。
+    """
+    rows = conn.execute(
+        """
+        SELECT b.id, b.edge_source AS source, b.clv, b.snap_ev_model,
+               b.placed_at, b.created_at,
+               l.fixture_id, l.locked_odds
+        FROM bets b JOIN bet_legs l ON l.bet_id = b.id
+        WHERE b.mode = 'paper' AND b.strategy_version IS NOT NULL
+          AND b.status != 'open'
+        ORDER BY b.settled_at, b.id, l.id
+        """
+    ).fetchall()
+    legs_by_bet: dict[int, list[sqlite3.Row]] = {}
+    for row in rows:
+        legs_by_bet.setdefault(int(row["id"]), []).append(row)
+    kickoffs: dict[int, datetime | None] = {}
+
+    def _kickoff(fixture_id: int) -> datetime | None:
+        # 双模读口（correctness F4）：v2 行 aware 原样、v1 legacy 北京墙钟
+        # naive 真转换——单写 _parse_ts 会把 legacy 行系统性落 unknown 桶
+        if fixture_id not in kickoffs:
+            fixture = get_fixture(conn, fixture_id)
+            kickoffs[fixture_id] = (
+                kickoff_to_utc(str(fixture["kickoff_utc"]))
+                if fixture is not None
+                else None
+            )
+        return kickoffs[fixture_id]
+
+    all_clvs: list[float] = []
+    clvs_by_source: dict[str, list[float]] = {}
+    band_clvs: dict[str, list[float]] = {}
+    lag_clvs: dict[str, list[float]] = {}
+    lag_pairs: dict[str, list[tuple[float, float]]] = {}  # 双全行（retention 分母）
+    monthly: dict[str, list[tuple[float, float]]] = {}
+    overall_pairs: list[tuple[float, float]] = []
+    for bet_rows in legs_by_bet.values():
+        head = bet_rows[0]
+        clv = head["clv"]
+        if clv is None:
+            continue  # 未锚定行不进任何 CLV 读数（人口数在 probe_n 里可见）
+        clv = float(clv)
+        all_clvs.append(clv)
+        if head["source"] is not None:
+            clvs_by_source.setdefault(str(head["source"]), []).append(clv)
+        band = _odds_band(math.prod(float(leg["locked_odds"]) for leg in bet_rows))
+        band_clvs.setdefault(band, []).append(clv)
+        stamp = str(head["placed_at"] or head["created_at"])
+        minutes = _lag_minutes(bet_rows, _parse_ts(stamp), _kickoff)
+        lag = _kickoff_lag_bucket(minutes)
+        lag_clvs.setdefault(lag, []).append(clv)
+        ev = head["snap_ev_model"]
+        if ev is not None:
+            pair = (clv, float(ev))
+            lag_pairs.setdefault(lag, []).append(pair)
+            monthly.setdefault(stamp[:7], []).append(pair)
+            overall_pairs.append(pair)
+
+    monthly_faces = [
+        RetentionFace(
+            month=month,
+            n=len(pairs),
+            mean_ev=round(sum(ev for _, ev in pairs) / len(pairs), 6),
+            mean_clv=round(sum(clv for clv, _ in pairs) / len(pairs), 6),
+            retention=_retention(pairs),
+        )
+        for month, pairs in sorted(monthly.items())
+    ]
+    lag_order = [item[2] for item in KICKOFF_LAG_BUCKETS_MINUTES] + [
+        KICKOFF_LAG_UNKNOWN
+    ]
+    lag_faces = [
+        _stratum(label, lag_clvs[label], pairs=lag_pairs.get(label))
+        for label in lag_order
+        if label in lag_clvs
+    ]
+    band_faces = [
+        _stratum(label, band_clvs[label], pairs=None)
+        for _, label in ODDS_BAND_EDGES
+        if label in band_clvs
+    ]
+    probe_n = len(legs_by_bet)
+    return ProbeClvReading(
+        probe_n=probe_n,
+        anchored_n=len(all_clvs),
+        all_face=_beat_face("all", all_clvs),
+        sources=[
+            _beat_face(source, clvs) for source, clvs in sorted(clvs_by_source.items())
+        ],
+        monthly_retention=monthly_faces,
+        by_odds_band=band_faces,
+        by_kickoff_lag=lag_faces,
+        retention_overall=_retention(overall_pairs),
+        retention_n=len(overall_pairs),
+        trigger_note=(
+            f"探针 {probe_n}/{SAMPLE_FLOOR}"
+            "（≥200 触发：届时与 σ_CLV 同批重跑 E-30；本面只提示不执行）"
+        ),
+    )
 
 
 def auto_v1_pulse(conn: sqlite3.Connection) -> tuple[int, sqlite3.Row | None]:

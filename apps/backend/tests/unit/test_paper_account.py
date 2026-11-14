@@ -17,7 +17,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from goalx_backend.betting import store as bt_store
-from goalx_backend.betting.account import paper_account_face
+from goalx_backend.betting.account import (
+    paper_account_face,
+    probe_clv_reading,
+    sign_test_p,
+)
 from goalx_backend.betting.bets import (
     BetDraft,
     create_bet_with_legs,
@@ -37,6 +41,7 @@ from goalx_backend.models import (
     SnapshotInput,
     Tier,
 )
+from goalx_backend.morning_check import check_paper_account
 
 KICKOFF = "2026-11-08T15:00:00+00:00"
 
@@ -476,3 +481,337 @@ def test_realized_roi_dual_columns(db: sqlite3.Connection) -> None:
     manual = next(f for f in face.strategies if f.strategy == "manual")
     assert manual.realized_roi == pytest.approx(0.3333)  # round 4dp（读面惯例）
     assert manual.realized_roi_per_match == pytest.approx(0.5)
+
+
+# ---- E-37 探针读数面增强（method-audit 票 10：D-1/D-2/D-3 + ≥200 触发钩子） ----
+
+
+def _kickoff_fixture(db: sqlite3.Connection, tag: str, kickoff: str) -> int:
+    """只带开球时刻的场次（读数面测试不依赖竞彩码/快照链）。"""
+    competition = fx_store.upsert_competition(db, "英超", tier=Tier.TIER1)
+    home = fx_store.upsert_team(db, f"主{tag}")
+    away = fx_store.upsert_team(db, f"客{tag}")
+    return fx_store.upsert_fixture(db, competition, kickoff, home, away)
+
+
+def _probe_bet(
+    db: sqlite3.Connection,
+    *,
+    clv: float | None,
+    ev: float | None = None,
+    odds: float = 2.0,
+    kickoff: str = "2026-11-08T15:00:00+00:00",
+    placed: str = "2026-11-08T12:00:00+00:00",
+    source: str | None = "calibration_probe",
+    strategy: str | None = "auto-v2",
+    status: str = "won",
+    mode: str = "paper",
+    tag: str = "甲",
+) -> int:
+    """直插一条带 CLV/EV 快照的探针形态注（聚合口径测试种子）。"""
+    fixture = _kickoff_fixture(db, tag, kickoff)
+    settled = status != "open"
+    db.execute(
+        """
+        INSERT INTO bets (mode, market_kind, stake, placed_at, created_at, status,
+                          payout, profit, settled_at, strategy_version, edge_source,
+                          clv, snap_ev_model)
+        VALUES (?, 'fixed', 2.0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            mode,
+            placed,
+            placed,
+            status,
+            4.0 if settled else None,
+            2.0 if settled else None,
+            "2026-11-09T10:00:00+00:00" if settled else None,
+            strategy,
+            source,
+            clv,
+            ev,
+        ),
+    )
+    bet_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+    db.execute(
+        "INSERT INTO bet_legs (bet_id, fixture_id, market_code, selection_code,"
+        " locked_odds) VALUES (?, ?, 'had', 'h', ?)",
+        (bet_id, fixture, odds),
+    )
+    db.commit()
+    return bet_id
+
+
+def test_sign_test_p_matches_exact_binomial() -> None:
+    """D-1 符号检验=对 50/50 的两侧精确二项（26 注级小样本即出读数）。
+
+    手算黄金例：beats=20/n=26 → 2·Σ_{k≤6}C(26,k)/2²⁶=2·313912/67108864
+    ≈0.009355；对称侧（beats=13/n=26）p 封顶 1.0；n=0 无读数=None。
+    """
+    assert sign_test_p(20, 26) == pytest.approx(0.009355)
+    assert sign_test_p(13, 26) == pytest.approx(1.0)
+    assert sign_test_p(0, 1) == pytest.approx(1.0)  # 单注任一侧都无证据
+    assert sign_test_p(8, 8) == pytest.approx(0.0078125, abs=1e-6)  # 2·C(8,0)/2⁸
+    assert sign_test_p(0, 0) is None
+
+
+def test_probe_clv_reading_beat_rate_and_sign(
+    db: sqlite3.Connection,
+) -> None:
+    """D-1：beat=clv>0 缩数；符号检验分母剔除恰零平局（教科书口径）。
+
+    8 注：5 正 2 负 1 恰零 → beat_rate=5/8；sign n=7（平局剔除），
+    p=2·(C(7,0)+C(7,1)+C(7,2))/2⁷=58/128=0.453125（手算）。F3：ties
+    上公开面，(beats,n,sign_p) 可复算。
+    """
+    for idx, clv in enumerate((0.02, 0.01, 0.03, 0.05, 0.01, -0.02, -0.01, 0.0)):
+        _probe_bet(db, clv=clv, tag=f"甲{idx}")
+    reading = probe_clv_reading(db)
+    assert reading.probe_n == 8
+    assert reading.anchored_n == 8
+    assert reading.all_face.n == 8
+    assert reading.all_face.beats == 5
+    assert reading.all_face.ties == 1
+    assert reading.all_face.beat_rate == pytest.approx(0.625)
+    assert reading.all_face.sign_p == pytest.approx(0.453125)
+    # F3 复算钉子：公开面 (beats, n, ties) 直推 sign 检验输入
+    assert reading.all_face.sign_p == sign_test_p(
+        reading.all_face.beats, reading.all_face.n - reading.all_face.ties
+    )
+    assert [f.source for f in reading.sources] == ["calibration_probe"]
+    assert reading.sources[0].beat_rate == pytest.approx(0.625)
+    assert reading.sources[0].ties == 1
+
+
+def test_probe_clv_reading_population_discipline(
+    db: sqlite3.Connection,
+) -> None:
+    """读数人口=已结算 auto 纸面固定注：人工/live/open/无腿池注不入面。
+
+    已结算但无锚行（backfill skipped_no_anchor 真实中间态）计 probe_n
+    （触发线分母）不入 anchored 读数。
+    """
+    _probe_bet(db, clv=0.02)  # 人口内基准行
+    _probe_bet(db, clv=None, tag="乙")  # 已结算无锚（skipped_no_anchor 形态）
+    _probe_bet(db, clv=0.01, strategy=None, source=None, tag="丙")  # 人工纸面
+    _probe_bet(db, clv=0.01, mode="live", tag="丁")  # live 注
+    _probe_bet(db, clv=None, status="open", tag="戊")  # 未结算
+    # 无腿池形态注（彩池探针不走 CLV 仪器面）
+    db.execute(
+        "INSERT INTO bets (mode, market_kind, stake, created_at, status,"
+        " settled_at, strategy_version) VALUES ('paper', 'pool', 2.0,"
+        " '2026-11-08T12:00:00+00:00', 'won', '2026-11-09T10:00:00+00:00',"
+        " 'auto-v2')"
+    )
+    db.commit()
+    reading = probe_clv_reading(db)
+    assert reading.probe_n == 2  # 基准 + 无锚行
+    assert reading.anchored_n == 1
+    assert reading.all_face.n == 1
+
+
+def test_probe_clv_reading_retention_monthly_and_lag_buckets(
+    db: sqlite3.Connection,
+) -> None:
+    """D-2：retention=Σclv/Σev 逐月滚动 + 拍点-开球时距分层（>24h 桶必设）。
+
+    数值例全手算：2026-11 三注 Σev=0.20/Σclv=0.02 → 0.10；
+    2026-12 两注 Σev=0.10/Σclv=0.07 → 0.70。时距桶按最早腿开球−拍点
+    （placed_at 缺省回落 created_at）：60min→0-2h、[120min,24h)→2-24h、
+    ≥24h→24h+，负值/不可解析→unknown。
+    """
+    rows = (
+        # (clv, ev, kickoff, placed) —— 时距：60min / 14h / 60h / 36h / 120min
+        (0.02, 0.04, "2026-11-08T13:00:00+00:00", "2026-11-08T12:00:00+00:00"),
+        (0.01, 0.06, "2026-11-09T02:00:00+00:00", "2026-11-08T12:00:00+00:00"),
+        (-0.01, 0.10, "2026-11-10T00:00:00+00:00", "2026-11-08T12:00:00+00:00"),
+        (0.04, 0.05, "2026-12-07T00:00:00+00:00", "2026-12-05T12:00:00+00:00"),
+        (0.03, 0.05, "2026-12-05T14:00:00+00:00", "2026-12-05T12:00:00+00:00"),
+    )
+    for idx, (clv, ev, kickoff, placed) in enumerate(rows):
+        _probe_bet(db, clv=clv, ev=ev, kickoff=kickoff, placed=placed, tag=f"戊{idx}")
+    reading = probe_clv_reading(db)
+    assert [(m.month, m.n, m.retention) for m in reading.monthly_retention] == [
+        ("2026-11", 3, pytest.approx(0.10)),
+        ("2026-12", 2, pytest.approx(0.70)),
+    ]
+    november = reading.monthly_retention[0]
+    assert november.mean_ev == pytest.approx(0.066667, abs=1e-6)
+    assert november.mean_clv == pytest.approx(0.006667, abs=1e-6)
+    lags = {face.label: face for face in reading.by_kickoff_lag}
+    assert set(lags) == {"0-2h", "2-24h", "24h+"}
+    assert lags["0-2h"].n == 1
+    assert lags["0-2h"].beat_rate == pytest.approx(1.0)
+    assert lags["0-2h"].retention == pytest.approx(0.50)
+    assert lags["2-24h"].n == 2
+    assert lags["2-24h"].retention == pytest.approx(0.04 / 0.11, abs=1e-4)
+    assert lags["24h+"].n == 2
+    assert lags["24h+"].beat_rate == pytest.approx(0.5)
+    assert lags["24h+"].retention == pytest.approx(0.20)
+    assert reading.retention_overall == pytest.approx(0.30)
+    assert "个人比率" in reading.retention_caveat
+    assert "不外推" in reading.retention_caveat
+
+
+def test_probe_clv_reading_retention_none_when_ev_not_positive(
+    db: sqlite3.Connection,
+) -> None:
+    """Σev≤0（账面 EV 全非正）时 retention=None——不造无意义比率。"""
+    _probe_bet(db, clv=0.01, ev=-0.02, tag="己")
+    reading = probe_clv_reading(db)
+    assert reading.retention_overall is None
+    assert reading.monthly_retention[0].retention is None
+
+
+def test_probe_clv_reading_odds_bands_and_parity_note(
+    db: sqlite3.Connection,
+) -> None:
+    """D-3：赔率带按联合赔率（串关=腿赔率积）分桶；带内 beat 天然高≠技能。
+
+    边界半开 [下界,上界)：1.50 落 1.50-2.00 带；2×2 串关联合 4.00 落
+    3.00-5.00 带。
+    """
+    for idx, odds in enumerate((1.30, 1.50, 2.50, 8.00)):
+        _probe_bet(db, clv=0.02, odds=odds, tag=f"庚{idx}")
+    # 2串1：联合赔率 2.0×2.0=4.00 → 3.00-5.00
+    fixture_a = _kickoff_fixture(db, "辛", "2026-11-08T15:00:00+00:00")
+    fixture_b = _kickoff_fixture(db, "壬", "2026-11-08T17:00:00+00:00")
+    db.execute(
+        """
+        INSERT INTO bets (mode, market_kind, stake, created_at, status, payout,
+                          profit, settled_at, strategy_version, edge_source, clv)
+        VALUES ('paper', 'fixed', 2.0, '2026-11-08T12:00:00+00:00', 'won', 8.0,
+                6.0, '2026-11-09T10:00:00+00:00', 'auto-v2',
+                'calibration_probe', 0.03)
+        """
+    )
+    parlay_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+    db.executemany(
+        "INSERT INTO bet_legs (bet_id, fixture_id, market_code, selection_code,"
+        " locked_odds) VALUES (?, ?, 'had', 'h', 2.0)",
+        [(parlay_id, fixture_a), (parlay_id, fixture_b)],
+    )
+    db.commit()
+    reading = probe_clv_reading(db)
+    bands = {face.label: face.n for face in reading.by_odds_band}
+    assert bands == {
+        "1.00-1.50": 1,
+        "1.50-2.00": 1,
+        "2.00-3.00": 1,
+        "3.00-5.00": 1,
+        "5.00+": 1,
+    }
+    assert "≠技能" in reading.band_caveat
+    # 串关拍点缺 placed_at → 回落 created_at；时距取最早腿开球（15:00）−
+    # 拍点 12:00=180min → 2-24h（与四条单关同桶，5 注全落）
+    assert {face.label: face.n for face in reading.by_kickoff_lag} == {"2-24h": 5}
+
+
+def test_probe_clv_reading_trigger_line_vs_200(db: sqlite3.Connection) -> None:
+    """≥200 触发钩子：读数面带计数 vs 200 提示行（重跑 E-30 与 σ_CLV 同批）。"""
+    _probe_bet(db, clv=0.02, tag="癸")
+    small = probe_clv_reading(db)
+    assert "1/200" in small.trigger_note
+    assert "E-30" in small.trigger_note
+    for idx in range(200):
+        _probe_bet(db, clv=0.01, tag=f"子{idx}")
+    reached = probe_clv_reading(db)
+    assert "201/200" in reached.trigger_note
+
+
+def test_probe_clv_reading_legacy_naive_kickoff_real_bucket(
+    db: sqlite3.Connection,
+) -> None:
+    """F4：v1 legacy 北京墙钟 naive 开球串经 kickoff_to_utc 真转换入真桶。
+
+    naive「2026-11-08T20:00」=北京墙钟=12:00 UTC，拍点 12:00 UTC → 0min
+    → 0-2h 桶（旧 _parse_ts 单模读会当 UTC 解释→负时距→系统性 unknown）。
+    坏开球串仍诚实落 unknown。
+    """
+    _probe_bet(
+        db,
+        clv=0.02,
+        kickoff="2026-11-08T20:00:00",  # v1 legacy 北京墙钟 naive
+        placed="2026-11-08T12:00:00+00:00",
+        tag="丑",
+    )
+    _probe_bet(
+        db,
+        clv=0.01,
+        kickoff="not-a-date",  # 坏串 → unknown
+        placed="2026-11-08T12:00:00+00:00",
+        tag="寅",
+    )
+    reading = probe_clv_reading(db)
+    assert {face.label: face.n for face in reading.by_kickoff_lag} == {
+        "0-2h": 1,
+        "unknown": 1,
+    }
+
+
+def test_probe_clv_reading_all_tie_clvs_sign_p_none(
+    db: sqlite3.Connection,
+) -> None:
+    """F1 回归：锚定注全恰零平局（sign_n=0）→ sign_p=None，晨检不炸。
+
+    晨检 30 项是整检面——读数段渲染不得对 None 抛 TypeError。
+    """
+    for idx in range(3):
+        _probe_bet(db, clv=0.0, tag=f"卯{idx}")
+    reading = probe_clv_reading(db)
+    assert reading.all_face.ties == 3
+    assert reading.all_face.sign_p is None
+    item = check_paper_account(db)
+    assert item.status == "ok"
+    assert "sign p=n/a" in item.detail
+    assert "beat 0/3=0%" in item.detail
+
+
+def test_probe_clv_reading_retention_denominator_visible(
+    db: sqlite3.Connection,
+) -> None:
+    """F2 回归：retention 分母（EV 双全行）在 face 与渲染恒可见。
+
+    3 注同桶、仅 2 注带 EV 快照：stratum n=3 而 retention 分母=2——
+    层面 retention_n 显式分母、全距 retention_n=2、晨检串带 (n2)/den2。
+    """
+    for clv, ev in ((0.02, 0.03), (0.01, 0.02), (-0.01, None)):
+        _probe_bet(db, clv=clv, ev=ev, tag="辰")
+    reading = probe_clv_reading(db)
+    assert reading.retention_n == 2
+    assert reading.retention_overall == pytest.approx(0.6)
+    lag = reading.by_kickoff_lag[0]
+    assert lag.n == 3
+    assert lag.retention_n == 2
+    assert lag.retention == pytest.approx(0.6)
+    assert reading.by_odds_band[0].retention_n is None  # 赔率带恒 None（D-3）
+    item = check_paper_account(db)
+    assert "retention=60%(n2)" in item.detail
+    assert "ret60%(den2)" in item.detail
+
+
+def test_probe_clv_reading_tiny_sign_p_renders_below_precision(
+    db: sqlite3.Connection,
+) -> None:
+    """F5：p 低于显示精度渲染 p<0.001，不出 p=0.000 的误导零。"""
+    for idx in range(12):  # 全 beat：p=2/2¹²≈0.000488<0.001
+        _probe_bet(db, clv=0.02, tag=f"巳{idx}")
+    reading = probe_clv_reading(db)
+    assert reading.all_face.sign_p is not None
+    assert reading.all_face.sign_p < 0.001
+    item = check_paper_account(db)
+    assert "sign p<0.001" in item.detail
+
+
+def test_probe_clv_reading_empty_db_honest(db: sqlite3.Connection) -> None:
+    """空库=未开始不冒充：零注读数全 None/空表，触发线仍可见。"""
+    reading = probe_clv_reading(db)
+    assert reading.probe_n == 0
+    assert reading.anchored_n == 0
+    assert reading.all_face.n == 0
+    assert reading.all_face.beat_rate is None
+    assert reading.all_face.sign_p is None
+    assert reading.monthly_retention == []
+    assert reading.by_odds_band == []
+    assert reading.by_kickoff_lag == []
+    assert "0/200" in reading.trigger_note
