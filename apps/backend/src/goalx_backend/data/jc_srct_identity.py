@@ -47,10 +47,13 @@ fixture_universe（49,239 场）的确定性身份桥——④赔率序列族跨
 - CorpusScope 外联赛（日职/美职/巴甲等，JC 面 121 联赛的大头）不进桥面，
   物化报告 ``out_of_scope`` 计数——源T 语料本就无这些联赛。
 
-增量纪律：输入指纹（bronze 行数+文件锚、universe 行数+最大开球）不变
-→ 零动作零写入（noop）；变了 → 全量确定性重建（DELETE+INSERT）——本面
-~3.3 万行、秒级重建，整面粒度换取重跑字节级一致（流序确定，jc_silver
-同则）。写入口径：整跑一事务（atomic），中途失败回滚旧面完整。
+增量纪律：输入指纹（bronze 文件锚、universe 行数+最大开球+廉价内容
+摘要）不变 → 零动作零写入（noop）；变了 → 全量确定性重建（DELETE+
+INSERT）——本面 ~3.3 万行、秒级重建，整面粒度换取重跑字节级一致
+（流序确定，jc_silver 同则）。摘要兜 universe 就地值回填、摘要外深度
+改写不在承诺内（``--full`` 兜底，票 05 同款边界）；bronze 缺席+旧面
+非空 = degraded 不清面（空 face 重建清零旧面是红线）。写入口径：整跑
+一事务（atomic），中途失败回滚旧面完整。
 
 消费红线：链接仅研究库面，不回写主库 ``source_match_links``（那是运行
 面前向链，ADR-0012 属主）；④⑦族读侧按 tier 自选信任度，score_check
@@ -630,11 +633,37 @@ def _face_row(
     )
 
 
+def _universe_digest(rows: list[UniverseMatch]) -> dict[str, int]:
+    """
+    Universe 廉价内容摘要（F1）：goals 和 + 队名长度和 + 开球日数值和。
+
+    行数+最大开球不动的**就地值回填**（赛果补齐/队名改写/开球日校正）
+    由此兜住——score_check 不再陈旧。摘要外的深度改写仍不在增量承诺内
+    （哈希碰撞性摘要非全量校验），``--full`` 全量重建兜底（票 05 同款
+    增量边界声明）。
+    """
+    goals = 0
+    name_chars = 0
+    kickoff_sum = 0
+    for row in rows:
+        for goals_value in (row.home_goals, row.away_goals):
+            if goals_value is not None:
+                goals += goals_value
+        name_chars += len(row.home) + len(row.away)
+        if row.kickoff_day is not None:
+            kickoff_sum += int(row.kickoff_day.replace("-", ""))
+    return {
+        "goals": goals,
+        "name_chars": name_chars,
+        "kickoff_sum": kickoff_sum,
+    }
+
+
 def _input_fingerprint(
-    store: CorpusStore, universe_rows: int, max_kickoff: str | None
+    store: CorpusStore, universe: list[UniverseMatch], max_kickoff: str | None
 ) -> str:
     """
-    增量水位输入指纹（bronze 文件锚+universe 行数/最大开球）。
+    增量水位输入指纹（bronze 文件锚+universe 行数/最大开球/内容摘要）。
 
     bronze 锚=size:mtime（append 任何批次必变，票 04 信封缓存同锚）；
     不数行——数行须全量解析（流式也要 3 秒），锚已足证「输入未变」。
@@ -643,8 +672,9 @@ def _input_fingerprint(
         {
             "face_version": FACE_VERSION,
             "bronze_anchor": store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET),
-            "universe_rows": universe_rows,
+            "universe_rows": len(universe),
             "universe_max_kickoff": max_kickoff,
+            "universe_digest": _universe_digest(universe),
         },
         sort_keys=True,
     )
@@ -732,6 +762,16 @@ def materialize_jc_srct_identity(
     输入指纹不变 → noop 零写入；变化（或 ``force``）→ 全量确定性重建
     （整跑一事务）。duck 桥缺席 = degraded 零动作不清旧面（票 05 同则）。
     返回报告 dict（CLI/测试消费）。
+
+    增量边界声明（F1/F2，票 05 同款）：
+
+    - universe 就地值回填（行数+最大开球不动）由指纹内的**廉价内容摘要**
+      （goals 和/队名长度和/开球日数值和）兜住；摘要外的深度改写不在
+      增量承诺内（摘要可碰撞、非全量校验），``force``/``--full`` 全量
+      重建兜底；
+    - bronze 文件缺席/stat 瞬时失败 → 锚空串：旧面非空时 degraded 零动作
+      **不清旧面**（空 face 全量重建会把 3.3 万行真面清零——F2 红线）；
+      首跑（旧面空）照常建空面（诚实零行）。
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
@@ -743,7 +783,20 @@ def materialize_jc_srct_identity(
         }
     universe = list(load_universe(duck_con))
     index = UniverseIndex.build(iter(universe))
-    fingerprint = _input_fingerprint(store, len(universe), _max_kickoff(duck_con))
+    anchor = store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET)
+    if (
+        not anchor
+        and rconn.execute(
+            "SELECT EXISTS (SELECT 1 FROM jc_srct_identity) AS has_rows"
+        ).fetchone()["has_rows"]
+    ):
+        return {
+            "face_version": FACE_VERSION,
+            "mode": "degraded",
+            "degraded": "bronze missing (anchor empty) with existing face",
+            "built_at": built_at,
+        }
+    fingerprint = _input_fingerprint(store, universe, _max_kickoff(duck_con))
     if not force:
         noop = _noop_report(rconn, fingerprint, built_at)
         if noop is not None:

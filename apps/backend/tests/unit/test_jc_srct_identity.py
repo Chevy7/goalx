@@ -390,6 +390,48 @@ def test_golden_derby_dense_week_anchor_collision(tmp_path: Path) -> None:
     assert set(meta["context_candidates"]) == {"m1", "m2", "m3"}
 
 
+def test_golden_cross_season_anchors_exclusive(tmp_path: Path) -> None:
+    """derive 互斥锚子句（F7）：跨 6/7 月分界，主锚/客锚各自唯一但指向
+    不同赛季的两场候选——对侧锚集不空且不同场即互相拆台，双侧 derive
+    均拒，挂 name_unresolved 不硬凑。词典门双侧放行（乙/甲不在对方当季
+    词典），拒绝只能来自互斥锚子句——本例即该子句的直接单测。"""
+    duck = make_duck()
+    # 主锚「甲」唯一命中旧赛季收尾场；客锚「乙」唯一命中新赛季揭幕场
+    seed_universe(
+        duck,
+        "c1",
+        home="甲",
+        away="X队",
+        kickoff="2020-07-11 22:00:00",
+        season="2019-20",
+    )
+    seed_universe(
+        duck,
+        "c2",
+        home="Y队",
+        away="乙",
+        kickoff="2020-07-16 22:00:00",
+        season="2020-21",
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "2004",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=32,
+        away_id=33,
+        dates=["2020-07-10"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    r = row(rconn, "2004")
+    assert r["status"] == "miss"
+    assert r["cause"] == "name_unresolved"
+    assert set(json.loads(r["meta"])["context_candidates"]) == {"c1", "c2"}
+
+
 def test_golden_sponsor_rename_via_derive_and_replay(tmp_path: Path) -> None:
     """赞助冠名变更：JC 名十年不变（老冠名）、源T 改名（新冠名）——
     ③ 单侧锚 derive 链新场并收获变体对，④ 回放链掉窗内撞车的历史场。"""
@@ -669,6 +711,86 @@ def test_incremental_rebuild_on_new_bronze(tmp_path: Path) -> None:
     assert third["mode"] == "build"
     assert len(rows(rconn)) == 2
     assert row(rconn, "1006")["sid"] == "s6"
+
+
+def test_incremental_rebuild_on_universe_value_backfill(tmp_path: Path) -> None:
+    """F1 增量指纹空洞：universe 就地值回填（行数/最大开球不动）由内容
+    摘要兜住——goals 改写触发重建，score_check 不陈旧。"""
+    duck = make_duck()
+    seed_universe(
+        duck,
+        "s1",
+        home="甲",
+        away="乙",
+        kickoff="2020-08-15 22:00:00",
+        home_goals=3,
+        away_goals=0,
+    )
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+        score="0:0",
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert row(rconn, "1001")["score_check"] == "mismatch"
+    # 赛果回填（判负改比分场景）：行数与最大开球都不动 → 摘要变 → 重建
+    duck.execute("UPDATE fixture_universe SET home_goals = 0 WHERE sid = 's1'")
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "build"
+    assert row(rconn, "1001")["score_check"] == "ok"
+
+
+def test_bronze_missing_keeps_old_face(tmp_path: Path) -> None:
+    """F2：bronze 缺席/stat 瞬时失败（锚空串）+ 旧面非空 → degraded 零
+    动作不清面（空 face 重建清零旧面是红线）；首跑空面照常建。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert len(rows(rconn)) == 1
+    before = [
+        tuple(r)
+        for r in rconn.execute("SELECT * FROM jc_srct_identity ORDER BY jc_match_id")
+    ]
+    store.bronze_path("jc", "sp_history").unlink()
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "degraded"
+    assert "bronze" in str(rerun["degraded"])
+    after = [
+        tuple(r)
+        for r in rconn.execute("SELECT * FROM jc_srct_identity ORDER BY jc_match_id")
+    ]
+    assert before == after  # 旧面原样保留
+    # 首跑无 bronze（旧面空）= 诚实零行，不属 degraded
+    fresh = make_research()
+    first = ib.materialize_jc_srct_identity(
+        fresh, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert first["mode"] == "build"
+    assert rows(fresh) == []
 
 
 def test_determinism_byte_identical(tmp_path: Path) -> None:
