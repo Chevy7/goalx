@@ -656,11 +656,13 @@ def _supply_filtered_round() -> list[dict]:
 
 
 class TestSupplyFilteredRoundBh:
-    def test_insufficient_supply_leaves_denominator_and_flips_verdict(self, tmp_path):
+    def test_insufficient_supply_leaves_denominator_and_adjudicates_filtered(
+        self, tmp_path
+    ):
         # 行为变化=供给过滤生效（票 09 接线目的）：p=0.0018 信号在过滤分母
-        # （m=19，adj≈0.034≤0.05）下存活；全分母（m=20）此处不翻转——翻转
-        # 形态由共享助手黄金样例钉死（test_multiple_testing E-48/前瞻例）。
-        # 裁定口径=过滤分母（修订 E 操作面）。
+        # （m=19，adj≈0.034≤0.05）下存活并裁定晋升；全分母（m=20）此处同
+        # 存活——分母翻转形态（m=27 存活 vs m=41 死）由共享助手黄金样例钉死
+        # （test_multiple_testing 前瞻例）。裁定口径=过滤分母（修订 E 操作面）。
         path = _write_r2_ledger(tmp_path, _supply_filtered_round())
         bh_pass, family, missing = lib.em1_round_adjudicate(path)
         assert missing == []

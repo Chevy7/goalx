@@ -25,6 +25,7 @@ import numpy as np
 
 from goalx_backend.evaluation.multiple_testing import (
     Candidate,
+    DualDenominatorBH,
     bh_with_supply_filter,
 )
 
@@ -738,7 +739,7 @@ def _round_family_candidates(rows: Sequence[dict]) -> list[Candidate]:
 
 def em1_round_bh_dual(
     ledger_path: str | None = None,
-) -> tuple[object | None, list[tuple[str, str]]]:
+) -> tuple[DualDenominatorBH | None, list[tuple[str, str]]]:
     """轮级 BH 双口径裁定面（修订 E；须在调用方落完搜索+验证账后调）。
 
     完整轮：全族经共享助手 ``bh_with_supply_filter``——过滤口径（供给
