@@ -775,6 +775,7 @@ def _cmd_backtest(args: argparse.Namespace) -> None:
             markets=tuple(args.markets),
             model=args.model,
             bet_filter=args.bet_filter,
+            gbm_tuning=args.gbm_tuning,
             calibration=args.calibration,
             calibration_min_samples=args.calibration_min_samples,
             calibration_window=args.calibration_window,
@@ -2247,6 +2248,15 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         choices=list(bt.VALID_MODELS),
         default="dc",
         help="模型线(票 02):dc=缺省 Dixon-Coles;gbm=lightgbm had-only",
+    )
+    backtest.add_argument(
+        "--gbm-tuning",
+        choices=list(bt.VALID_GBM_TUNINGS),
+        default="off",
+        help=(
+            "GBM 调参(method-audit 票 08):off=缺省不调参;"
+            "grid=prereg 冻结 9 格小网格+窗内验证 early stopping(仅 model=gbm)"
+        ),
     )
     backtest.add_argument(
         "--calibration",

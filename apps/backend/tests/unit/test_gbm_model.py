@@ -227,3 +227,389 @@ def test_engine_invalid_model_fails_loud(gold_env):
                 ),
                 label="bad",
             )
+
+
+# --- 票 08：调参通道（prereg 冻结协议的行为钉子） ---
+
+
+def test_tuning_grid_frozen_shape():
+    """网格=prereg §1.1 冻结值：9 格=lr3×nl3、mdl 全钉轴心值 20、含轴心点。"""
+    from goalx_backend.modelling.gbm_model import (
+        DEFAULT_MIN_DATA_IN_LEAF,
+        _tuning_grid,
+    )
+
+    grid = _tuning_grid()
+    assert len(grid) == 9
+    assert {g[0] for g in grid} == {0.01, 0.05, 0.2}
+    assert {g[1] for g in grid} == {7, 15, 31}
+    assert all(g[2] == DEFAULT_MIN_DATA_IN_LEAF for g in grid)
+    # 轴心（历史固定形态所在列）必须在格内
+    assert (0.05, 15, DEFAULT_MIN_DATA_IN_LEAF) in grid
+
+
+def test_tune_below_min_pool_returns_none():
+    """池 <500 → None（引擎回退历史固定形态，prereg §1.2 门槛）。"""
+    from goalx_backend.modelling.gbm_model import (
+        GBM_TUNING_MIN_POOL,
+        tune_gbm_model,
+    )
+
+    samples = [*_deep_samples(200, 50.0, "H"), *_deep_samples(200, -50.0, "A")]
+    assert len(samples) < GBM_TUNING_MIN_POOL
+    assert tune_gbm_model(samples) is None
+
+
+def test_tune_deterministic_replay():
+    """同池重放同选择（含 best_iteration/val_logloss——确定性纪律）。"""
+    from goalx_backend.modelling.gbm_model import tune_gbm_model
+
+    samples = [*_deep_samples(260, 50.0, "H"), *_deep_samples(260, -50.0, "A")]
+    assert tune_gbm_model(samples) == tune_gbm_model(samples)
+
+
+def test_select_best_tie_break_lexicographic():
+    """严格并列 tie-break：先圆 1e-12，再 (nl, mdl, lr) 字典序升。"""
+    from goalx_backend.modelling.gbm_model import GBMTuningChoice, _select_best
+
+    def choice(nl: int, mdl: int, lr: float, loss: float) -> GBMTuningChoice:
+        return GBMTuningChoice(lr, nl, mdl, 10, loss)
+
+    tied = [
+        choice(31, 20, 0.01, 1.0),
+        choice(7, 20, 0.2, 1.0),
+        choice(7, 100, 0.01, 1.0),
+        choice(15, 20, 0.05, 1.0),
+    ]
+    assert _select_best(tied) == choice(7, 20, 0.2, 1.0)
+    # 1e-13 差（圆整半径内）=并列；真差 1e-11 不并列
+    near = [choice(31, 20, 0.01, 1.0), choice(7, 20, 0.2, 1.0 + 1e-13)]
+    assert _select_best(near) == choice(7, 20, 0.2, 1.0 + 1e-13)
+    apart = [choice(31, 20, 0.01, 1.0 + 1e-11), choice(7, 20, 0.2, 1.0)]
+    assert _select_best(apart) == choice(7, 20, 0.2, 1.0)
+
+
+def test_tuning_val_tail_drives_selection_metric():
+    """验证尾真实进入 ES/选择度量：同训练子集、可学 vs 打乱验证尾分层。"""
+    import random as _random
+
+    from goalx_backend.modelling.gbm_model import tune_gbm_model
+
+    learnable = [
+        # H/A 交错池（验证尾双类齐备——打乱才真实破坏可学性）
+        (
+            _feature_row_with(80.0 if i % 2 == 0 else -80.0),
+            "H" if i % 2 == 0 else "A",
+        )
+        for i in range(520)
+    ]
+    shuffled = list(learnable)
+    tail_n = int(len(shuffled) * 0.2)
+    tail = shuffled[-tail_n:]
+    labels = [t[1] for t in tail]
+    _random.Random(20261114).shuffle(labels)
+    shuffled[-tail_n:] = [
+        (feat, lbl) for (feat, _old), lbl in zip(tail, labels, strict=True)
+    ]
+    a = tune_gbm_model(learnable)
+    b = tune_gbm_model(shuffled)
+    assert a is not None
+    assert b is not None
+    assert a.val_logloss < b.val_logloss  # 打乱验证尾抬升最优 val logloss
+
+
+def test_fit_explicit_legacy_kwargs_byte_identical():
+    """缺省路径逐字节同旧（票 08 红线）：显式旧常量 kwargs == 无 kwargs。"""
+    samples = [*_deep_samples(60, 100.0, "H"), *_deep_samples(60, -100.0, "A")]
+    default_fit = fit_gbm_model(samples, train_window_end="d")
+    legacy_fit = fit_gbm_model(
+        samples,
+        train_window_end="d",
+        learning_rate=0.05,
+        num_leaves=15,
+        min_data_in_leaf=20,
+        num_boost_round=100,
+    )
+    probe = _feature_row_with(30.0)
+    assert default_fit.predict(probe) == legacy_fit.predict(probe)
+    assert default_fit.data_fingerprint == legacy_fit.data_fingerprint
+
+
+def test_fit_tuned_kwargs_change_predictions():
+    """调参 kwargs 生效：不同超参⇒不同预测（超参身份由调用方入 run params）。"""
+    samples = [*_deep_samples(60, 100.0, "H"), *_deep_samples(60, -100.0, "A")]
+    base = fit_gbm_model(samples, train_window_end="d")
+    tuned = fit_gbm_model(
+        samples, train_window_end="d", learning_rate=0.2, num_leaves=31
+    )
+    probe = _feature_row_with(30.0)
+    assert base.predict(probe) != tuned.predict(probe)
+    assert base.data_fingerprint == tuned.data_fingerprint  # 指纹=数据身份不掺超参
+
+
+def test_gbm_tuning_summary_shape():
+    """summary 块：调参/回退分账 + per-era/per-year top 配置（确定性）。"""
+    from goalx_backend.modelling.gbm_model import gbm_tuning_summary
+
+    log = [
+        {
+            "week": "2023-W30",
+            "competition": "E0",
+            "era": "trajectory",
+            "n_pool": 600,
+            "fallback": False,
+            "learning_rate": 0.05,
+            "num_leaves": 7,
+            "min_data_in_leaf": 20,
+            "best_iteration": 42,
+            "val_logloss": 1.01,
+        },
+        {
+            "week": "2023-W31",
+            "competition": "E0",
+            "era": "trajectory",
+            "n_pool": 610,
+            "fallback": False,
+            "learning_rate": 0.2,
+            "num_leaves": 7,
+            "min_data_in_leaf": 20,
+            "best_iteration": 12,
+            "val_logloss": 1.02,
+        },
+        {
+            "week": "2023-W32",
+            "competition": "E0",
+            "era": "psc_proxy",
+            "n_pool": 400,
+            "fallback": True,
+        },
+    ]
+    summary = gbm_tuning_summary(log)
+    assert summary["n_weeks"] == 3
+    assert summary["tuned_weeks"] == 2
+    assert summary["fallback_weeks"] == 1
+    assert summary["config_counts"] == {"0.05/7/20": 1, "0.2/7/20": 1}
+    assert summary["mean_best_iteration"] == 27.0
+    assert summary["per_era"]["trajectory"] == {
+        "n": 2,
+        "top_config": "0.05/7/20",  # 并列 1-1 取字典序小
+    }
+    assert "psc_proxy" not in summary["per_era"]  # 回退周不冒充调参周
+    assert summary["per_year"]["2023"]["n"] == 2
+    assert gbm_tuning_summary([]) == {"n_weeks": 0}
+
+
+# --- 票 08：引擎调参接线 ---
+
+
+def _prediction_rows(face, run_id: int) -> list[tuple[object, ...]]:
+    """预测面逐字节读（run 身份列外全列，重放/回退一致性断言用）。"""
+    return [
+        tuple(row)
+        for row in face.execute(
+            """
+            SELECT match_key, match_date, had_probs, fair_probs, fair_source,
+                   model_fingerprint, train_window_end
+            FROM backtest_predictions WHERE run_id = ? ORDER BY match_key
+            """,
+            (run_id,),
+        ).fetchall()
+    ]
+
+
+@pytest.mark.slow
+def test_engine_gbm_tuning_grid_engaged(gold_env):
+    """调参轮全链（池 ≥500 周真实调参）：run params/summary 块/无前视断言。"""
+    import json
+
+    from goalx_backend.evaluation import backtest as bt
+
+    rows = _gold_rows(3, 640)
+    with gold_env(rows) as (face, duck_con, store):
+        start = _warm_start(rows, warmup=560)  # 首预测周池=560 ≥ 调参门槛
+        result = bt.run_backtest(
+            face,
+            duck_con,
+            store,
+            bt.BacktestParams(
+                competitions=("E0",),
+                start=start,
+                min_train_matches=50,
+                model="gbm",
+                gbm_tuning="grid",
+            ),
+            label="gbm-tuned",
+        )
+        assert result.predictions > 0
+        params = json.loads(
+            face.execute(
+                "SELECT params FROM backtest_runs WHERE id=?", (result.run_id,)
+            ).fetchone()["params"]
+        )
+        assert params["gbm_tuning"] == "grid"  # 不同超参形态⇒不同 run 身份
+        summary = bt.run_summary(face, result.run_id) or {}
+        tuning = summary["gbm_tuning"]
+        assert tuning["tuned_weeks"] > 0
+        assert tuning["fallback_weeks"] == 0
+        assert tuning["config_counts"]
+        assert tuning["per_era"]
+        assert tuning["per_year"]
+        # correctness-review F2：逐周调参日志按 prereg §5 承诺落 summary
+        weekly = tuning["weekly_log"]
+        assert len(weekly) == tuning["n_weeks"]
+        tuned_rows = [e for e in weekly if not e["fallback"]]
+        assert tuned_rows  # 池 ≥门槛 的周=全字段行
+        for entry in tuned_rows:
+            assert {
+                "week",
+                "competition",
+                "era",
+                "n_pool",
+                "fallback",
+                "learning_rate",
+                "num_leaves",
+                "min_data_in_leaf",
+                "best_iteration",
+                "val_logloss",
+            } <= set(entry)
+        # 无前视断言（先例 test_backtest.py:501）：调参/复拟合只用 cutoff 前池
+        for row in face.execute(
+            "SELECT match_date, train_window_end FROM backtest_predictions"
+            " WHERE run_id = ?",
+            (result.run_id,),
+        ).fetchall():
+            assert str(row["train_window_end"]) < str(row["match_date"])
+
+
+@pytest.mark.slow
+def test_engine_gbm_tuning_replay_deterministic(gold_env):
+    """同种子重放逐字节一致（先例 test_backtest.py:517）：预测+summary 同。"""
+    from goalx_backend.evaluation import backtest as bt
+
+    rows = _gold_rows(3, 640)
+    with gold_env(rows) as (face, duck_con, store):
+        start = _warm_start(rows, warmup=560)
+        params = bt.BacktestParams(
+            competitions=("E0",),
+            start=start,
+            min_train_matches=50,
+            model="gbm",
+            gbm_tuning="grid",
+        )
+        first = bt.run_backtest(face, duck_con, store, params, label="tune-a")
+        second = bt.run_backtest(face, duck_con, store, params, label="tune-b")
+        assert _prediction_rows(face, first.run_id) == _prediction_rows(
+            face, second.run_id
+        )
+        assert bt.run_summary(face, first.run_id) == bt.run_summary(face, second.run_id)
+
+
+def test_engine_gbm_tuning_fallback_matches_default(gold_env):
+    """池 <500 回退历史固定形态：预测与 off 调参 run 逐字节一致+计数留痕。"""
+    from goalx_backend.evaluation import backtest as bt
+
+    rows = [r for seed in (1, 2) for r in _gold_rows(seed, 160)]
+    with gold_env(rows) as (face, duck_con, store):
+        start = _warm_start(rows, warmup=110)
+        common = {
+            "competitions": ("E0",),
+            "start": start,
+            "min_train_matches": 50,
+            "model": "gbm",
+        }
+        base = bt.run_backtest(
+            face, duck_con, store, bt.BacktestParams(**common), label="gbm-off"
+        )
+        tuned = bt.run_backtest(
+            face,
+            duck_con,
+            store,
+            bt.BacktestParams(**common, gbm_tuning="grid"),
+            label="gbm-fallback",
+        )
+        # 全部周池 <500 ⇒ 回退形态=默认形态（不调参路径行为不变红线）
+        assert _prediction_rows(face, base.run_id) == _prediction_rows(
+            face, tuned.run_id
+        )
+        assert tuned.skipped.get("gbm_tuning_fallback_weeks", 0) > 0
+        summary = bt.run_summary(face, tuned.run_id) or {}
+        block = summary["gbm_tuning"]
+        assert block["n_weeks"] > 0
+        assert block["fallback_weeks"] == block["n_weeks"]
+        assert block["tuned_weeks"] == 0
+        # correctness-review F2：回退周行也落 weekly_log（无配置键，诚实形态）
+        weekly = block["weekly_log"]
+        assert len(weekly) == block["n_weeks"]
+        for entry in weekly:
+            assert entry["fallback"] is True
+            assert {"week", "competition", "era", "n_pool"} <= set(entry)
+            assert "learning_rate" not in entry  # 回退行不带配置冒充
+
+
+def test_engine_gbm_tuning_identity_discriminates(gold_env):
+    """不同超参形态⇒不同 run 身份（票 11 指纹+run params 判别）：
+    同数据 off vs grid 两 run 的 params JSON 不同——调参重跑溯源不被
+    旧指纹吞掉（数据指纹同、超参身份由 params+调参日志承载）。"""
+    import json
+
+    from goalx_backend.evaluation import backtest as bt
+
+    rows = [r for seed in (1, 2) for r in _gold_rows(seed, 160)]
+    with gold_env(rows) as (face, duck_con, store):
+        start = _warm_start(rows, warmup=110)
+        common = {
+            "competitions": ("E0",),
+            "start": start,
+            "min_train_matches": 50,
+            "model": "gbm",
+        }
+        ids = []
+        for label, tuning in (("id-off", "off"), ("id-grid", "grid")):
+            run = bt.run_backtest(
+                face,
+                duck_con,
+                store,
+                bt.BacktestParams(**common, gbm_tuning=tuning),
+                label=label,
+            )
+            ids.append(run.run_id)
+        payloads = [
+            face.execute(
+                "SELECT params FROM backtest_runs WHERE id=?", (rid,)
+            ).fetchone()["params"]
+            for rid in ids
+        ]
+        assert payloads[0] != payloads[1]
+        assert json.loads(payloads[0])["gbm_tuning"] == "off"
+        assert json.loads(payloads[1])["gbm_tuning"] == "grid"
+
+
+def test_engine_dc_model_with_tuning_fails_loud(gold_env):
+    """调参档只许 gbm：dc 臂+grid fail-loud（票 08 DC 对照臂同车不调参）。"""
+    from goalx_backend.evaluation import backtest as bt
+
+    with gold_env(_gold_rows(1, 40)) as (face, duck_con, store):
+        with pytest.raises(ValueError, match="仅 model=gbm"):
+            bt.run_backtest(
+                face,
+                duck_con,
+                store,
+                bt.BacktestParams(competitions=("E0",), model="dc", gbm_tuning="grid"),
+                label="bad-arm",
+            )
+
+
+def test_engine_invalid_tuning_fails_loud(gold_env):
+    from goalx_backend.evaluation import backtest as bt
+
+    with gold_env(_gold_rows(1, 40)) as (face, duck_con, store):
+        with pytest.raises(ValueError, match="未知 GBM 调参档"):
+            bt.run_backtest(
+                face,
+                duck_con,
+                store,
+                bt.BacktestParams(  # type: ignore[arg-type]
+                    competitions=("E0",), model="gbm", gbm_tuning="bogus"
+                ),
+                label="bad-tuning",
+            )
