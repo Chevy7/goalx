@@ -1,7 +1,7 @@
 # 09 协议修订批（E-32/E-28/E-36 修订，审计 Q3/Q4 落地）
 
 Type: task
-Status: open
+Status: resolved
 
 ## Question
 

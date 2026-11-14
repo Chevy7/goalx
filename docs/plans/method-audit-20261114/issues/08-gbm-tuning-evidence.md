@@ -1,7 +1,7 @@
 # 08 GBM 调参证据补强票（E-19 证据链）
 
 Type: task
-Status: open
+Status: resolved
 Blocked by: 11
 
 ## Question

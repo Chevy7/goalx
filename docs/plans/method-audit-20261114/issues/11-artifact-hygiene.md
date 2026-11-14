@@ -1,7 +1,7 @@
 # 11 工件身份卫生票（审计 Q6：代码卫生打包）
 
 Type: task
-Status: open
+Status: resolved
 
 ## Question
 
