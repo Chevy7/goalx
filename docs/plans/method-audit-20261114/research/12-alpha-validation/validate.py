@@ -301,6 +301,20 @@ def _fmt_pp(value: float) -> str:
     return f"{value * 100:+.2f}pp"
 
 
+def _fmt_p(p_value: float) -> str:
+    """置换 p 的报告表述（表述层统一，correctness 批修 F2）。
+
+    0/10,000 次越线时经验 p 的截断显示「0.0000」有歧义——统一表述为
+    p<0.0001 并附 add-one 上界（(0+1)/(10000+1)）。统计量与判据比较
+    （p_value ≤ 门）不受表述影响。
+    """
+
+    count = int(round(p_value * PERM_DRAWS))
+    if count == 0:
+        return "p<0.0001（0/10,000，add-one ≤1/10001）"
+    return f"p={p_value:.4f}（{count}/{PERM_DRAWS}）"
+
+
 def criteria_core(
     log_dc: list[dict[str, object]],
     log_gbm: list[dict[str, object]],
@@ -335,7 +349,12 @@ def criteria_core(
     delta_modern = surv_modern_gbm - surv_modern_dc
     p_value = permutation_p_value(deltas_all)
 
-    print(f"\n[face] 共同周 {len(weeks)}（modern {len(modern)} / old {len(old)}）")
+    zero_row = [key for key in face if not days.get(key)]
+    zero_modern = sum(1 for key in zero_row if weeks[key]["window"] == "modern")
+    print(
+        f"\n[face] 共同周 {len(weeks)}（modern {len(modern)} / old {len(old)}；"
+        f"零行周 {len(zero_row)} 其中现代窗 {zero_modern}）"
+    )
     print(
         f"[criterion-1] 现代窗（≥{MODERN_START}）：GBM {surv_modern_gbm:.4f} vs "
         f"DC {surv_modern_dc:.4f}，Δ={_fmt_pp(delta_modern)} "
@@ -344,7 +363,7 @@ def criteria_core(
     )
     print(
         f"[criterion-2] 置换（seed={PERM_SEED}, {PERM_DRAWS} 次）：Δ_obs(共同面)="
-        f"{_fmt_pp(delta_obs)}，p={p_value:.4f}（门 ≤{P_GATE}）⇒ "
+        f"{_fmt_pp(delta_obs)}，{_fmt_p(p_value)}（门 ≤{P_GATE}）⇒ "
         f"{'PASS' if p_value <= P_GATE else 'FAIL'}"
     )
     both = (delta_modern * 100 >= DELTA_GATE_PP) and (p_value <= P_GATE)

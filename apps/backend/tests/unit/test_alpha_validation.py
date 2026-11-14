@@ -82,6 +82,12 @@ def test_permutation_all_positive_gives_zero_p(validate) -> None:
     assert validate.permutation_p_value(deltas) == 0.0
 
 
+def test_fmt_p_expression_unified(validate) -> None:
+    # correctness 批修 F2：0/10,000 越线=p<0.0001 带 add-one 上界（非截断 0.0000）
+    assert validate._fmt_p(0.0) == "p<0.0001（0/10,000，add-one ≤1/10001）"
+    assert validate._fmt_p(7500 / 10000) == "p=0.7500（7500/10000）"
+
+
 # --- golden 复现门 ------------------------------------------------------------
 
 

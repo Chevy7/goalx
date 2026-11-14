@@ -138,12 +138,17 @@ uv run pytest apps/backend/tests/unit/test_alpha_validation.py -q
 ### 7.2 两款主判据（共同周交集面 3,898 周=modern 3,072 / old 826）
 
 ```
+[face] 共同周 3898（modern 3072 / old 826；零行周 19 其中现代窗 15）
 [criterion-1] 现代窗（≥2019-03-01）：GBM 0.3092 vs DC 0.1562，Δ=+15.30pp
               （门 ≥10.0pp，恰等取过）⇒ PASS
 [criterion-2] 置换（seed=20261114, 10000 次）：Δ_obs(共同面)=+12.93pp，
-              p=0.0000（0/10000 次 Δ_perm≥Δ_obs）（门 ≤0.05）⇒ PASS
+              p<0.0001（0/10,000，add-one ≤1/10001）（门 ≤0.05）⇒ PASS
 [verdict] 方向 A：「调参增益为真技能增益候选」
 ```
+
+（correctness 批修 F2，表述层：p 表述统一为 p<0.0001（0/10,000，
+add-one ≤1/10001）——0/10,000 次越线的经验 p 截断显示「0.0000」有歧义；
+统计量与判据比较零改动。）
 
 判决词命中方向 A，**逐字引用**（prereg 冻结原文）：
 
@@ -171,6 +176,10 @@ uv run pytest apps/backend/tests/unit/test_alpha_validation.py -q
 - 零行周注记：共同面 19 周两臂均无预测行（全周场次被跳过的国际比赛周
   类，weekly_log 面合法成员），窗口归属回退 ISO 周一（确定性、臂对称；
   其中 12 周落现代窗）——实现细节，非冻结门槛。
+  **更正注（correctness 批修 F1，append-only——原句不改）**：零行周现代窗
+  计数「12」有误，正确为 **15**（B1×10+SC0×5，独立复算一致；脚本 `[face]`
+  行现直引该计数）。敏感性：剔除该 15 周后现代面 n=3,057，GBM 30.85% vs
+  DC 15.70%，Δ=**+15.15pp**，仍 ≥10.0pp 过门——判据一结论不动。
 - 落账：试验账 `ma12-alpha-validation` 一行；总账 **E-51**（supported
   candidate）+§3 教训 #35；**票 13 占位已开**（worktree
   `.scratch/method-audit-20261114/issues/13-third-window-forward-confirmation.md`
