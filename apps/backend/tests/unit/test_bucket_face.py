@@ -200,6 +200,9 @@ def test_attach_gold_absent_row_stays_unflagged(
 
 
 _CORPUS_DUCK = Path.home() / "goalx-data" / "duckdb" / "corpus.duckdb"
+# 运行面真库（未跟踪本机数据，票 11 修 F1：skipif 须含其存在性——
+# 只查家目录路径漏了测试体实际打开的这份，worktree/CI 无库假红）
+_REPO_DB = Path(__file__).resolve().parents[4] / "data" / "goalx.db"
 
 
 # --- 临场态投影（票 03 增量 2）---
@@ -473,8 +476,9 @@ def test_real_gold_view_bucketing_smoke() -> None:
         and (
             Path.home() / "goalx-data" / "reports" / "signal-attribution.json"
         ).exists()
+        and _REPO_DB.exists()
     ),
-    reason="本机 run5 报告/语料桥缺席（CI 跳过）",
+    reason="本机 run5 报告/运行面库/语料桥缺席（CI 跳过）",
 )
 def test_live_faces_reproduce_report() -> None:
     """上线面契约验收（票 02 验收①）：run5 样本重放 → 4 drift 面 n 与
@@ -485,8 +489,7 @@ def test_live_faces_reproduce_report() -> None:
     from goalx_backend.data import gold_reader
     from goalx_backend.evaluation import signal_attribution as sa
 
-    repo_db = Path(__file__).resolve().parents[4] / "data" / "goalx.db"
-    db = sq.connect(f"file:{repo_db}?mode=ro", uri=True)
+    db = sq.connect(f"file:{_REPO_DB}?mode=ro", uri=True)
     db.row_factory = sq.Row
     pred_rows = db.execute(sa._PREDICTIONS_SQL, (5,)).fetchall()
     db.close()
