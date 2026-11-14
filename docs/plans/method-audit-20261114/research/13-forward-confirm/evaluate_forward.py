@@ -199,12 +199,13 @@ def make_exclusion_payload(db_path: Path) -> dict[str, object]:
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
+        label_dc, label_gbm = EXCLUSION_LABELS
         run_ids = {label: find_run_by_label(conn, label) for label in EXCLUSION_LABELS}
         faces = {label: weekly_log_face(conn, label) for label in EXCLUSION_LABELS}
     finally:
         conn.close()
-    face_dc = faces[EXCLUSION_LABELS[0]]
-    face_gbm = faces[EXCLUSION_LABELS[1]]
+    face_dc = faces[label_dc]
+    face_gbm = faces[label_gbm]
     union = face_dc.keys() | face_gbm.keys()
     return {
         "source_db": ".scratch/method-audit-20261114/run-artifacts/goalx-research-ma12.db",
@@ -519,6 +520,7 @@ def run_forward(db_path: Path, as_of: date) -> int:
         conn.close()
     face = build_forward_face(face_dc, face_gbm, exclusion)
     if not face.pairs:
+        print_face_disclosure(face)  # 空面前向面也要披露回溯/单臂键（漂移守则）
         note = (
             "——已越 26 周日历截止而前向面为空：数据面异常，上报协调者"
             if as_of > CALENDAR_CAP
@@ -561,8 +563,9 @@ def run_dry_run(src_db: Path) -> int:
     exclusion = load_exclusion(_EXCLUSION_FILE)
     conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
     try:
-        face_dc = weekly_log_face(conn, EXCLUSION_LABELS[0])
-        face_gbm = weekly_log_face(conn, EXCLUSION_LABELS[1])
+        label_dc, label_gbm = EXCLUSION_LABELS
+        face_dc = weekly_log_face(conn, label_dc)
+        face_gbm = weekly_log_face(conn, label_gbm)
     finally:
         conn.close()
     common = face_dc.keys() & face_gbm.keys()
