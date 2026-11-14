@@ -110,6 +110,11 @@ OWNERS: dict[str, set[str]] = {
         # edge-deep 票 12（E-48 H13 先行）：赛前积分榜派生面
         # （data/prematch_standings.rebuild 全量重建，票 29 设计稿，v63）
         "prematch_standings",
+        # feature-mining 票 07：十年 as-of 四件套（研究库三表，
+        # data/decade_context.rebuild 全量重建，research v2）
+        "decade_match_context",
+        "decade_team_schedule",
+        "decade_derive_state",
     },
     "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
     "evaluation": {

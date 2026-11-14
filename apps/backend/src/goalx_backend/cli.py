@@ -73,6 +73,7 @@ from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
     corpus_duckdb,
     corpus_gate,
+    decade_context,
     delay_survival,
     mapping,
     prematch_standings,
@@ -1937,6 +1938,42 @@ def _cmd_prematch_standings(
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_decade_context(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """
+    十年 as-of 四件套重建（feature-mining 票 07；幂等零请求，只写研究库）。
+
+    fixture_universe 全量（含杯赛/未结算）→ 榜快照（PIT 12h 窗）/轮次/
+    密集度/未来赛程 → 研究库 decade_* 三表（research v2）。--db 指定研究库
+    路径（缺省 settings.research_db_path，worktree 本地新建即隔离）；
+    --crosscheck 追加与主库 prematch_standings 2023+ 段偏差账（主库只读）。
+    settings 注入口只服务测试接缝（duck 桥走 settings.corpus_root）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    with corpus_duckdb.reader(resolved) as duck_con:
+        research = connect_research(args.db) if args.db else connect_research()
+        try:
+            report: dict[str, object] = decade_context.rebuild_decade_context(
+                research, duck_con
+            )
+            if args.crosscheck and "degraded" not in report:
+                main_conn = connect(
+                    args.main_db if args.main_db else resolved.db_path, readonly=True
+                )
+                try:
+                    report["crosscheck_prematch_standings"] = (
+                        decade_context.crosscheck_prematch_standings(
+                            research, main_conn
+                        )
+                    )
+                finally:
+                    main_conn.close()
+        finally:
+            research.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_srct_tenure_reconcile(args: argparse.Namespace) -> None:
     """两源对账报告（票 09；只读，ADR-0012 报告不硬配）。"""
     report = srct_tenure_two_source_report(db_path=args.db_path)
@@ -2507,6 +2544,25 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "prematch-standings",
         help="赛前积分榜派生面重建(edge-deep票12/E-48 H13;构造性PIT,幂等)",
     )
+    decade_parser = sub.add_parser(
+        "decade-context",
+        help="十年as-of四件套重建(feature-mining票07;榜/轮/密集度/赛程,研究库,幂等)",
+    )
+    decade_parser.add_argument(
+        "--db",
+        default="",
+        help="研究库路径(缺省settings.research_db_path;worktree本地新建即隔离)",
+    )
+    decade_parser.add_argument(
+        "--crosscheck",
+        action="store_true",
+        help="追加与主库prematch_standings 2023+段交叉对账偏差账(主库只读)",
+    )
+    decade_parser.add_argument(
+        "--main-db",
+        default="",
+        help="对账主库路径(缺省settings.db_path;只读)",
+    )
     sub.add_parser(
         "six-axes-derive",
         help="六轴②阵型族条件面+④底蕴硬层重建(vision-build票09;幂等)",
@@ -2978,6 +3034,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-tenure-reconcile": lambda: _cmd_srct_tenure_reconcile(args),
         "srct-tenure-replay": lambda: _cmd_srct_tenure_replay(args),
         "prematch-standings": lambda: _cmd_prematch_standings(args),
+        "decade-context": lambda: _cmd_decade_context(args),
         "six-axes-derive": _cmd_six_axes_derive,
         "six-axes-report": _cmd_six_axes_report,
         "archive-538": lambda: _cmd_archive_538(args),
