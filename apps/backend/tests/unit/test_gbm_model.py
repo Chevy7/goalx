@@ -59,6 +59,38 @@ def test_deterministic_replay():
     assert a.predict(probe) == pytest.approx(b.predict(probe), rel=1e-9)
 
 
+# --- 票 11：GBM 指纹内容寻址（旧 lgbm-{n} 公式同样本数必碰撞） ---
+
+
+def test_fingerprint_same_content_same_value():
+    """同训练样本内容 ⇒ 同数据指纹（数据身份面的重放确定性）。"""
+    samples = [*_deep_samples(40, 50.0, "H"), *_deep_samples(40, -50.0, "A")]
+    a = fit_gbm_model(samples, train_window_end="d1")
+    b = fit_gbm_model(samples, train_window_end="d1")
+    assert a.data_fingerprint == b.data_fingerprint
+
+
+def test_fingerprint_same_count_different_content_discriminated():
+    """票 11 核心判别：同 n 不同内容 ⇒ 不同指纹（旧公式必然碰撞的场景）。"""
+    left = [*_deep_samples(40, 50.0, "H"), *_deep_samples(40, -50.0, "A")]
+    right = [*_deep_samples(40, 80.0, "H"), *_deep_samples(40, -80.0, "A")]
+    assert len(left) == len(right)  # 旧 lgbm-{n} 公式在此恒碰撞
+    a = fit_gbm_model(left, train_window_end="d")
+    b = fit_gbm_model(right, train_window_end="d")
+    assert a.data_fingerprint != b.data_fingerprint
+
+
+def test_fingerprint_single_cell_change_discriminated():
+    """行级粒度：单行单特征值差异 ⇒ 不同指纹（内容寻址,非粗粒度桶）。"""
+    left = [*_deep_samples(40, 50.0, "H"), *_deep_samples(40, -50.0, "A")]
+    row, outcome = left[0]
+    tweaked = list(left)
+    tweaked[0] = ({**row, "elo_diff": (row["elo_diff"] or 0.0) + 1.0}, outcome)
+    assert fit_gbm_model(left, train_window_end="d").data_fingerprint != (
+        fit_gbm_model(tweaked, train_window_end="d").data_fingerprint
+    )
+
+
 def test_min_samples_fails_loud():
     with pytest.raises(ValueError, match="不足"):
         fit_gbm_model([_sample(1.0, "H")], train_window_end="d")

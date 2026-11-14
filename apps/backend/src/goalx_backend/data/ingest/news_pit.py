@@ -27,7 +27,9 @@ PIT 语义：观测纪元取**逐页拉取时刻**（行 fetched_at=该页拉取
 webPublicationDate）；同一文章多拍多行=多观测纪元（append-only，读侧
 按 sid 取最早 observed_at 为首次准入时刻）。晚到（发布早于观测）如实
 保留 published_at 原样——不倒填、不回灌早期拍。准入判据单一真相源=
-``pit_admitted``。非末页短计数（截断/漂移嫌疑）诚实停保留游标
+``pit_admitted``（票 11 分面注记：该真相源仅覆盖新闻面；价格面无统一
+准入谓词，走各源纪元纪律+as-of 读侧重放，见 data/gold.py PIT 段与
+quote_evidence/srct_asof）。非末页短计数（截断/漂移嫌疑）诚实停保留游标
 （独立复核 F3——照常翻页会让未达文章永久漏出后续窗）；400 深页帽按
 guardian 签名从响应体识别、如实记 ``paging_cap`` 停（独立复核 F2——
 实际不可达，运维重播种窗起后自续）。
