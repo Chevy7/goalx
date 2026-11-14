@@ -4,7 +4,7 @@ A1 dcaribou 冻结快照接入（feature-mining 票 08；族⑦身价轴基建�
 源 = transfermarkt-datasets 公开 R2 桶（CC0、免登录、无 WAF；已冻结：
 终版数据至 2026-07-06，README/discussions/383）。八表 CSV.gz 直下 →
 校验（行数窗 + 冻结日期精确核对 + 表头漂移守卫）→ 研究库 bronze 全量
-替换落库（``tm_snap_*``，RESEARCH_MIGRATIONS v3）+ run 台账（append-only）。
+替换落库（``tm_snap_*``，RESEARCH_MIGRATIONS v4）+ run 台账（append-only）。
 
 红线：只采快照，不碰 TM 直连（profile 页/现值面归后续票）。
 

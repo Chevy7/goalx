@@ -115,7 +115,7 @@ OWNERS: dict[str, set[str]] = {
         "book_close_alignment",
         "book_close_state",
         # feature-mining 票 08：A1 dcaribou 冻结快照 bronze 八表 + run 台账
-        # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v3）
+        # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v4）
         "tm_snap_players",
         "tm_snap_player_valuations",
         "tm_snap_competitions",
@@ -132,6 +132,11 @@ OWNERS: dict[str, set[str]] = {
         "tm_player_links",
         "tm_player_bridge_queue",
         "tm_player_bridge_runs",
+        # feature-mining 票 07：十年 as-of 四件套（研究库三表，
+        # data/decade_context.rebuild 全量重建，research v3）
+        "decade_match_context",
+        "decade_team_schedule",
+        "decade_derive_state",
     },
     "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
     "evaluation": {

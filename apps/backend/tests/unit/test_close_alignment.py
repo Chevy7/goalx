@@ -118,7 +118,8 @@ def face_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def test_research_v2_creates_tables_idempotent() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    # 链长随研究库迁移增长（票 05 v2 → 票 08 v3/v4/v5）；本测只钉 v2 建表
+    # 链长随研究库迁移增长（票 05 v2 / 票 07 v3 / 票 08 v4-v6）；本表
+    # 形状自 v2 不变——钉链长不钉裸号（跨票并行同链的合并语义）
     from goalx_backend import migrations as _migrations
 
     assert db.migrate_research(conn) == len(_migrations.RESEARCH_MIGRATIONS)

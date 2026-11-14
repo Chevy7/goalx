@@ -3553,9 +3553,110 @@ def _apply_research_v2(conn: sqlite3.Connection) -> None:
 
 def _apply_research_v3(conn: sqlite3.Connection) -> None:
     """
-    研究库 v3（feature-mining 票 08）：A1 dcaribou 冻结快照 bronze 八表 + run 台账。
+    研究库 v3（feature-mining 票 07）：十年 as-of 四件套三表。
 
-    （版本号说明：票 05 的 book_close 两表先占了 v2，本票各步顺延为 v3/v4/v5。）
+    decade_match_context=逐场宽表（榜/轮/利害；杯榜 NULL+phase 最小口径）；
+    decade_team_schedule=逐场×主客长表（密集度/未来赛程/Elo as-of）；
+    decade_derive_state=stats 审计（face_derive_state 研究库版惯例）。
+    DDL 归属 data/decade_context.py（ADR-0008），此处只落地形状
+    （v2=票 05 先合入，本票顺延 v3）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decade_match_context (
+            sid TEXT PRIMARY KEY,
+            league TEXT NOT NULL,
+            season TEXT NOT NULL,
+            kickoff TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            home_team TEXT NOT NULL,
+            away_team TEXT NOT NULL,
+            cup_phase TEXT,
+            round_index INTEGER,
+            rounds_in_group INTEGER,
+            n_teams INTEGER,
+            scope_flag TEXT,
+            home_pts_pre INTEGER, home_pts_home_pre INTEGER,
+            home_pts_away_pre INTEGER, home_played_pre INTEGER,
+            home_gf_pre INTEGER, home_ga_pre INTEGER,
+            home_rank_pre INTEGER, home_tie_flag INTEGER,
+            away_pts_pre INTEGER, away_pts_home_pre INTEGER,
+            away_pts_away_pre INTEGER, away_played_pre INTEGER,
+            away_gf_pre INTEGER, away_ga_pre INTEGER,
+            away_rank_pre INTEGER, away_tie_flag INTEGER,
+            home_title_gap INTEGER, home_bottom_gap INTEGER,
+            home_rank_from_bottom INTEGER,
+            home_title_race INTEGER, home_relegation_fight INTEGER,
+            away_title_gap INTEGER, away_bottom_gap INTEGER,
+            away_rank_from_bottom INTEGER,
+            away_title_race INTEGER, away_relegation_fight INTEGER,
+            pit_max_info_kickoff TEXT,
+            rebuilt_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decade_team_schedule (
+            sid TEXT NOT NULL,
+            side TEXT NOT NULL CHECK (side IN ('home', 'away')),
+            team TEXT NOT NULL,
+            kickoff TEXT NOT NULL,
+            league TEXT NOT NULL,
+            season TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            matches_prev_7d INTEGER NOT NULL,
+            matches_prev_14d INTEGER NOT NULL,
+            matches_prev_21d INTEGER NOT NULL,
+            days_since_prev REAL,
+            next_days_gap REAL,
+            next_league TEXT,
+            next_stage TEXT,
+            next_cup_phase TEXT,
+            next_side TEXT,
+            next_opponent TEXT,
+            next_opponent_elo_now REAL,
+            next_pairing_pit_safe INTEGER,
+            nextlg_days_gap REAL,
+            nextlg_opponent TEXT,
+            nextlg_side TEXT,
+            nextlg_opponent_rank_now INTEGER,
+            nextlg_opponent_elo_now REAL,
+            elo_now REAL,
+            pit_max_info_kickoff TEXT,
+            rebuilt_at TEXT NOT NULL,
+            PRIMARY KEY (sid, side)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decade_derive_state (
+            face TEXT PRIMARY KEY,
+            rebuilt_at TEXT NOT NULL,
+            stats TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_decade_sched_team
+            ON decade_team_schedule(team, kickoff)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_decade_ctx_cell
+            ON decade_match_context(league, season, kickoff)
+        """
+    )
+
+
+def _apply_research_v4(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v4（feature-mining 票 08）：A1 dcaribou 冻结快照 bronze 八表 + run 台账。
+
+    （版本号说明：票 05 book_close 占 v2、票 07 decade 占 v3，本票顺延 v4/v5/v6。）
 
     快照语义 = 全量替换（loader DELETE 后整装，非增量 upsert）；
     冻结基准（2026-11-15 R2 直下核对）：player_valuations 656,301 行 max
@@ -3767,9 +3868,9 @@ def _apply_research_v3(conn: sqlite3.Connection) -> None:
         )
 
 
-def _apply_research_v4(conn: sqlite3.Connection) -> None:
+def _apply_research_v5(conn: sqlite3.Connection) -> None:
     """
-    研究库 v4（feature-mining 票 08）：身份桥 v1 四表 + 账 run 台账。
+    研究库 v5（feature-mining 票 08）：身份桥 v1 四表 + 账 run 台账。
 
     桥 = 源T pid ↔ 快照 player_id 确定性链接（club×号码×DOB 核验）；
     链接/队列/club 链接全量替换重建（derive 语义），runs append-only。
@@ -3852,9 +3953,9 @@ def _apply_research_v4(conn: sqlite3.Connection) -> None:
         )
 
 
-def _apply_research_v5(conn: sqlite3.Connection) -> None:
+def _apply_research_v6(conn: sqlite3.Connection) -> None:
     """
-    研究库 v5（feature-mining 票 08 correctness F8）：链接表补 tier 归属列。
+    研究库 v6（feature-mining 票 08 correctness F8）：链接表补 tier 归属列。
 
     first_league_cn 落库（桥建时 pid 首见联赛），消费侧 tier 归属不再依赖
     迭代序重推。一次性 ALTER——由 _apply_chain 写锁内 check+apply+记账
@@ -3869,4 +3970,5 @@ RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (3, _apply_research_v3),
     (4, _apply_research_v4),
     (5, _apply_research_v5),
+    (6, _apply_research_v6),
 )
