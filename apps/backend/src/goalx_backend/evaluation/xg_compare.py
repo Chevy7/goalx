@@ -364,6 +364,11 @@ def _weekly_walk_forward(
     records: list[Record] = []
     season = target_matches[0].season
     for week_ordinal, week_matches in enumerate(_group_weeks(target_matches), start=1):
+        # walk-forward cutoff 三份同构实现之一（票 11 注记，本处=开球时刻
+        # 严格<）：引擎 backtest._walk_competition=周最早日−1，生产
+        # dc_model.train_competition=as_of 当日（含）——三处口径差异是有意
+        # 为之（各面数据语义不同，method-audit spec Out of Scope 裁不收敛），
+        # 改动须三处同审。
         cutoff = min(m.datetime_utc for m in week_matches)
         prior = [m for m in corpus if m.datetime_utc < cutoff]
         artifacts = _fit_variants(

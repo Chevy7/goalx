@@ -494,6 +494,54 @@ def test_shadow_version_refused_and_live_paper_places(db: sqlite3.Connection) ->
     assert live_stats["bets"] == 3
 
 
+def test_dependency_version_change_refuses_registered_live_triple(
+    db: sqlite3.Connection, monkeypatch
+) -> None:
+    """
+    票 11 判别：依赖版本面变化 ⇒ 引擎三元组漂移，原注册 live 值拒单留痕。
+
+    依赖版本入工件身份的部署后果：scipy/lightgbm/numpy 任一升级（或
+    键集变化）都使 estimator 串变化——精确等值闸（versioning.engine_gate
+    三元组 UNIQUE 全维匹配）对旧注册值 fail-closed 拒单，部署后须
+    version-register+promote 才放行。
+    """
+    from goalx_backend.modelling import dc_model
+
+    _make_v2_live(db)  # 注册当前环境三元组并升 live-paper
+    assert (
+        au.refuse_if_version_not_live(
+            db,
+            BUSINESS_DATE,
+            ANCHOR,
+            params=probes.AUTO_V2_PARAMS,
+            strategy=probes.AUTO_V2,
+        )
+        is None  # 环境未变：注册值精确匹配，放行
+    )
+
+    original = dc_model.implementation_versions
+    monkeypatch.setattr(
+        dc_model,
+        "implementation_versions",
+        lambda: {**original(), "scipy": "9.9.9"},
+    )
+    stats = au.refuse_if_version_not_live(
+        db,
+        BUSINESS_DATE,
+        ANCHOR,
+        params=probes.AUTO_V2_PARAMS,
+        strategy=probes.AUTO_V2,
+    )
+    assert stats is not None
+    assert stats["version_not_live"] == 1  # fail-closed 拒单留痕
+    note = db.execute(
+        "SELECT zero_note FROM auto_paper_runs"
+        " WHERE business_date=? AND anchor_label=?",
+        (BUSINESS_DATE, ANCHOR),
+    ).fetchone()["zero_note"]
+    assert note == "version_unregistered"  # 三元组已无人匹配（fail-closed F3）
+
+
 # ---- sizing 面（票 12 税感知帽，v2 守卫宿主）----
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 # lightgbm 存根不全
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -92,6 +93,27 @@ def feature_row(
     return row
 
 
+def _samples_fingerprint(samples: list[tuple[dict[str, float | None], str]]) -> str:
+    """
+    数据指纹：排序后的规范行序列化 sha256（dc_model._rows_fingerprint 同构）。
+
+    票 11——旧 ``lgbm-{n}`` 公式同样本数必碰撞，升级为行内容哈希。
+    规范行 = GBM_FEATURES 定序的特征单元 + 赛果字母。缺/None 单元 =
+    ``nan``（与训练矩阵的 NaN 语义一致）；浮点 repr 原样入串（最短往返
+    表示——精确内容寻址，不做量级舍入）；赛果小写归一（与 fit 标签
+    归一同语义）。行按串排序后连接（顺序无关，与 DC 侧排序规范一致）。
+    """
+    canonical_rows: list[str] = []
+    for features, outcome in samples:
+        cells = [
+            "nan" if (value := features.get(name)) is None else repr(float(value))
+            for name in GBM_FEATURES
+        ]
+        canonical_rows.append("|".join([*cells, outcome.lower()]))
+    canonical = "\n".join(sorted(canonical_rows))
+    return f"lgbm-{hashlib.sha256(canonical.encode()).hexdigest()}"
+
+
 def fit_gbm_model(
     samples: list[tuple[dict[str, float | None], str]],
     *,
@@ -139,5 +161,5 @@ def fit_gbm_model(
         booster=booster,
         feature_names=GBM_FEATURES,
         train_window_end=train_window_end,
-        data_fingerprint=f"lgbm-{len(samples)}",
+        data_fingerprint=_samples_fingerprint(samples),
     )

@@ -450,6 +450,70 @@ def test_resave_after_mutation_rejected(tmp_path) -> None:
         dcm.save_run(loaded, tmp_path)
 
 
+# --- 票 11：依赖版本入工件身份（scipy/lightgbm/numpy——拟合数值实际来源） ---
+
+
+def test_implementation_versions_cover_numeric_dependency_dists() -> None:
+    """票 11：数值栈三 dist 进版本清单（身份可解释跨依赖升级的重放差异）。"""
+    versions = dcm.implementation_versions()
+    for dist in ("scipy", "lightgbm", "numpy"):
+        assert versions.get(dist) not in (None, "unknown")
+
+
+def test_artifact_id_changes_when_dependency_version_changes(monkeypatch) -> None:
+    """票 11 判别：仅 scipy 版本变化 ⇒ 工件身份变化（其余维度全同）。"""
+    rows = synthetic_rows(n=120, seed=5)
+    run = dcm.TrainingRun(base=dcm.fit_dc_model(rows, competition="E0"), seed=42)
+    before = run.artifact_id()
+    real_version = dcm.metadata.version
+
+    class _FakeMetadata:
+        """仅 scipy 报不同版本,其余走真实环境（钉住版本键真的进身份）。"""
+
+        PackageNotFoundError = dcm.metadata.PackageNotFoundError
+
+        @staticmethod
+        def version(dist: str) -> str:
+            return "0.0.0-fake" if dist == "scipy" else real_version(dist)
+
+    monkeypatch.setattr(dcm, "metadata", _FakeMetadata)
+    assert dcm.implementation_versions()["scipy"] == "0.0.0-fake"
+    assert run.artifact_id() != before
+
+
+def test_legacy_three_key_versions_payload_still_addressable(tmp_path) -> None:
+    """票 11 兼容铁则：键集扩容前落盘的三键版本负载工件复载/重存不受影响。"""
+    rows = synthetic_rows(n=120, seed=5)
+    # 票 11 前的版本负载形态（真实旧工件 payload 的 versions 键集）
+    legacy_versions = {
+        "artifact_schema": "2",
+        "goalx-backend": "0.4.0",
+        "penaltyblog": "1.6.2",
+    }
+    run = dcm.TrainingRun(
+        base=dcm.fit_dc_model(rows, competition="E0"), seed=42, versions=legacy_versions
+    )
+    payload = run.to_payload()
+    assert payload["versions"] == legacy_versions  # 冻结形态原样落盘
+    original_id = run.artifact_id()
+
+    loaded = dcm.TrainingRun.from_payload(payload)  # 当前公式严校验通过
+    assert loaded.artifact_id() == original_id
+    assert loaded.versions == legacy_versions  # 复载不因环境键集扩容漂移
+
+    # 复载→重存→再复载：身份与版本负载保持（旧文件不被环境升级自坏）
+    path = dcm.save_run(loaded, tmp_path)
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert on_disk["versions"] == legacy_versions
+    again = dcm.TrainingRun.from_payload(on_disk)
+    assert again.artifact_id() == original_id
+
+    # 篡改旧形态工件身份仍被拒（复载严校验语义不变）
+    tampered = {**payload, "artifact_id": "0" * 64}
+    with pytest.raises(ValueError, match="工件身份与内容不一致"):
+        dcm.TrainingRun.from_payload(tampered)
+
+
 def test_list_runs_mixed_generation_fitted_at_order(tmp_path) -> None:
     """审计批C correctness F1：legacy naive 本地墙钟与新 UTC aware 的
     fitted_at 混代排序——裸字符串字典序会把 legacy 旧件排到新件之后，
