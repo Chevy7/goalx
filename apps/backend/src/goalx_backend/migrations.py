@@ -1448,6 +1448,30 @@ HIST_EXTENDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("red_away", "INTEGER"),
 )
 
+#: 每商亚盘开/收列（hhad-model 实施板 I-02，v60 DDL 同源；data/results
+#: upsert 同源消费防漂移）。**降级标注**：fd 站方自述 2025-07 起上游
+#: Pinnacle API 故障、当季（2526+）pinn_* 列已过期被剔出均值——sharp
+#: 锚消费以 2425 及以前为可信面，当季以 max/b365/bfe 兜底
+#: （docs/plans/hhad-model-20261115/spec.md §3 注意）。
+HIST_PERBOOK_AH_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("pinn_ah_home", "REAL"),  # PAHH（Pinnacle 亚盘开盘 主队水位）
+    ("pinn_ah_away", "REAL"),  # PAHA
+    ("pinn_ahc_home", "REAL"),  # PCAHH（Pinnacle 亚盘收盘——sharp 锚首选）
+    ("pinn_ahc_away", "REAL"),  # PCAHA
+    ("b365_ah_home", "REAL"),  # B365AHH
+    ("b365_ah_away", "REAL"),  # B365AHA
+    ("b365_ahc_home", "REAL"),  # B365CAHH
+    ("b365_ahc_away", "REAL"),  # B365CAHA
+    ("max_ah_home", "REAL"),  # MaxAHH
+    ("max_ah_away", "REAL"),  # MaxAHA
+    ("max_ahc_home", "REAL"),  # MaxCAHH
+    ("max_ahc_away", "REAL"),  # MaxCAHA
+    ("bfe_ah_home", "REAL"),  # BFEAHH（Betfair 交易所）
+    ("bfe_ah_away", "REAL"),  # BFEAHA
+    ("bfe_ahc_home", "REAL"),  # BFECAHH
+    ("bfe_ahc_away", "REAL"),  # BFECAHA
+)
+
 
 def _apply_v26(conn: sqlite3.Connection) -> None:
     """
@@ -3352,6 +3376,22 @@ def _apply_v63(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v64(conn: sqlite3.Connection) -> None:
+    """
+    v64（hhad-impl I-02）：hist_matches 每商亚盘开/收 16 列。
+
+    spec=docs/plans/hhad-model-20261115/spec.md §3 P0 #3——Pinnacle 收盘
+    （pinn_ahc_*）为 sharp supremacy 锚首选，B365/Max/BFE 顺带；覆盖
+    2019/20 起约 27.7k 场（老季缺列→NULL），追加列不改既有行、重导幂等
+    回填（v20 同型）。列清单单一事实源=HIST_PERBOOK_AH_COLUMNS
+    （data/results upsert 同源消费防漂移）；列存在守卫=重入幂等
+    （v31 W1 同款）。pinn_* 当季降级标注见常量注释。
+    """
+    for column, kind in HIST_PERBOOK_AH_COLUMNS:
+        if not _column_exists(conn, "hist_matches", column):
+            conn.execute(f"ALTER TABLE hist_matches ADD COLUMN {column} {kind}")
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3416,6 +3456,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (61, _apply_v61),
     (62, _apply_v62),
     (63, _apply_v63),
+    (64, _apply_v64),
 )
 
 

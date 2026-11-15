@@ -1047,6 +1047,22 @@ append-only 触发器：`pool_sync_runs_no_delete`、`pool_sync_runs_no_update`
 | `yellow_away` | INTEGER | — |
 | `red_home` | INTEGER | — |
 | `red_away` | INTEGER | — |
+| `pinn_ah_home` | REAL | — |
+| `pinn_ah_away` | REAL | — |
+| `pinn_ahc_home` | REAL | — |
+| `pinn_ahc_away` | REAL | — |
+| `b365_ah_home` | REAL | — |
+| `b365_ah_away` | REAL | — |
+| `b365_ahc_home` | REAL | — |
+| `b365_ahc_away` | REAL | — |
+| `max_ah_home` | REAL | — |
+| `max_ah_away` | REAL | — |
+| `max_ahc_home` | REAL | — |
+| `max_ahc_away` | REAL | — |
+| `bfe_ah_home` | REAL | — |
+| `bfe_ah_away` | REAL | — |
+| `bfe_ahc_home` | REAL | — |
+| `bfe_ahc_away` | REAL | — |
 
 唯一键 `UNIQUE(`competition`, `season`, `match_date`, `home_team`, `away_team`)`
 <!-- schema-doc:END:table:hist_matches -->

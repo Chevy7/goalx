@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any
 
 from goalx_backend.db import utc_now_iso
-from goalx_backend.migrations import HIST_EXTENDED_COLUMNS
+from goalx_backend.migrations import HIST_EXTENDED_COLUMNS, HIST_PERBOOK_AH_COLUMNS
 from goalx_backend.models import DrawResultInput
 
 
@@ -145,10 +145,10 @@ def draw_results_for_fixtures(
 
 def upsert_hist_matches(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> int:
     """
-    Upsert football-data.co.uk history rows (幂等重跑，票 21 验收；票 73 扩列)。
+    Upsert football-data.co.uk history rows（幂等重跑；票 21/73+I-02 扩列）.
 
     扩列清单单一事实源 = migrations.HIST_EXTENDED_COLUMNS（v20 DDL 同源，
-    防漂移）；老季/旧测试行缺键 → None。
+    防漂移）+ HIST_PERBOOK_AH_COLUMNS（v64 同源）；老季/旧测试行缺键 → None。
     """
     required = (
         "competition",
@@ -168,7 +168,12 @@ def upsert_hist_matches(conn: sqlite3.Connection, rows: list[dict[str, Any]]) ->
     )
     optional = ("psh_home", "psh_draw", "psh_away")  # v19 早期列（老文件可缺）
     conflict_keys = ("competition", "season", "match_date", "home_team", "away_team")
-    columns = required + optional + tuple(name for name, _ in HIST_EXTENDED_COLUMNS)
+    columns = (
+        required
+        + optional
+        + tuple(name for name, _ in HIST_EXTENDED_COLUMNS)
+        + tuple(name for name, _ in HIST_PERBOOK_AH_COLUMNS)
+    )
     marks = ", ".join("?" for _ in columns)
     updates = ", ".join(f"{c}=excluded.{c}" for c in columns if c not in conflict_keys)
     sql = (
