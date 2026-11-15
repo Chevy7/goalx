@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import math
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,7 @@ def _load(name: str):
 ec = _load("e55_common")
 fa = _load("face_assembly")
 gate = _load("01_gate")
+rep = _load("03_replay")
 
 
 # —— 冻结常数钉值（§8-②/§4；改动即冻结面漂移，必须过人裁） ——
@@ -331,3 +333,42 @@ def test_rps_reading_direction() -> None:
     flat = np.full((3, 3), 1 / 3)
     r = ec.rps_reading(ec.rps_vec(y, flat), ec.rps_vec(y, sharp))
     assert r["mean"] > 0  # 锐利概率 RPS 更低（d=flat−sharp 正）
+
+
+# —— 绊线回归（correctness F6：共面装配缺陷读数前 fail-loud） ——
+
+
+def _synthetic_row(i: int, z: dict[str, float | None]):
+    return fa.FaceRow(
+        sid=f"s{i}",
+        league="英超",
+        season="2017-18",
+        kickoff=datetime(2017, 8, 1) + timedelta(days=i),
+        stage="league",
+        outcome=i % 3,
+        q=(0.45, 0.28, 0.27),
+        q_shin=(0.46, 0.28, 0.26),
+        n_books=7,
+        z=z,
+    )
+
+
+def test_tripwire_missing_block_fails_loud() -> None:
+    """键缺失面（首跑废读形态：z 块未接线）→ RuntimeError，零读数外泄。"""
+    rows = [_synthetic_row(i, {}) for i in range(40)]
+    with pytest.raises(RuntimeError, match="零方差"):
+        rep.run_hypothesis("W1", rows, lambda _s: None)
+
+
+def test_tripwire_single_dead_feature_fails_loud() -> None:
+    """升强形态：单键漏接（仅一特征恒定）同抓——任一零方差即 fail。"""
+    rows = []
+    for i in range(40):
+        z: dict[str, float | None] = dict.fromkeys(rep.FEATS["W1"])
+        z["seg_early"] = float(i % 2 == 0)
+        z["seg_late"] = float(i % 2 == 1)
+        z["home_title_gap"] = float(i % 7)
+        z["home_rank_pre"] = 5.0  # 恒定键（漏接形态：单一特征不变动）
+        rows.append(_synthetic_row(i, z))
+    with pytest.raises(RuntimeError, match="home_rank_pre"):
+        rep.run_hypothesis("W1", rows, lambda _s: None)

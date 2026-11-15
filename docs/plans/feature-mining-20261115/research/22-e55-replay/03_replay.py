@@ -180,17 +180,22 @@ def run_hypothesis(
     dev = [r for r in face if r.season in DEV_SEASONS]
     if not dev:
         raise RuntimeError(f"{key} 开发窗空——装配面异常")
-    # 恒等式内检绊线（#31 形态）：特征块全零方差=装配缺陷（如块未接线），
-    # 读数产出前 fail-loud——首跑废读教训落码（E-40「先看 d 的量级」同源）
+    # 恒等式内检绊线（#31 形态；correctness F6 升强）：任一特征零方差
+    # =装配缺陷（块未接线/单键漏接均抓——首跑废读教训落码），读数产出
+    # 前 fail-loud。合法冻结块各特征在开发窗均应变动（实测三面全过）。
     probe = np.array(
         [
             [0.0 if (v := r.z.get(f)) is None else v for f in feats]
             for r in dev[:2000]
         ]
     )
-    if float(probe.std(axis=0).max()) <= 0.0:
+    dead = [
+        f for f, s in zip(feats, probe.std(axis=0), strict=True) if s <= 0.0
+    ]
+    if dead:
         raise RuntimeError(
-            f"H-{key} 特征块结构性≡（z 全零方差）——装配缺陷，读数前 fail-loud"
+            f"H-{key} 特征块结构性退化（零方差特征: {dead}）——装配缺陷，"
+            "读数前 fail-loud（候选教训 #36 绊线）"
         )
     if frozen is not None:
         std, best_tau = frozen

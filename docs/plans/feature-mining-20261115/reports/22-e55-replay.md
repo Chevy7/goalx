@@ -125,6 +125,9 @@ built=2026-11-15T02:37:29Z、`book_close_alignment_v1`。crosscheck 注记：CLI
 - **逐季 era 臂**（E-02「结构会漂」纪律，描述面）：正 Δ 季零星（W2
   2016-17 +0.0013 为最大，n=1,273 部分段；W3 2025-26 +0.00030）——方向
   不稳定、量级均低于功效带，无 era 存活形态。
+- **勘误（2026-11-15 correctness F4，append-only）**：上条 W2 2016-17
+  的 n=1,273 系判读面口径；era 臂读数行实为 **949**（=1,273−324 暖机段
+  剔除），+0.0013 为 949 行上的均值——结论不变。
 
 ## 8. 废读披露与复盘（append-only，E-51 修订 1 同型留痕）
 
@@ -144,6 +147,17 @@ built=2026-11-15T02:37:29Z、`book_close_alignment_v1`。crosscheck 注记：CLI
   清单与逐（假设×臂×季）聚合 CSV（`22-trajectories-manifest.json` /
   `22-trajectory-aggregates.csv`）；gz 原件留 worktree `.scratch`
   （确定性管线+语料冻结下逐字节可再生，实证=本节重跑一致性）。
+- **轨迹三件套偏差注记（2026-11-15 correctness F3，append-only）**：
+  prereg §6「逐场 z 块值+基线+log-loss 差」三件套中 **z 块值未随轨迹
+  落盘**（e55_judge_rows 携 q/p̂/LL/d 五件，z 缺席）——z 可由 decade 两表
+  ×`face_assembly.py` 确定性再生（faces digest 已钉、重跑逐位一致实证），
+  非不可回放缺口；**E-58 轨迹面应把 z 列随行落库**（候选教训 #36 绊线
+  同面落码，防同类装配缺陷在轨迹层不可见）。
+- **manifest 为权威指针（2026-11-15 correctness F5，append-only）**：
+  raw output（`22-raw-output-replay.txt`）尾行所引 `reports/
+  22-trajectories/` 目录已由持久化方案取代（轨迹=研究库 e55_judge_rows
+  +gz 原件移 `.scratch`），该路径失效——轨迹件权威指针=
+  `22-trajectories-manifest.json`（逐文件 sha256）与本节。
 - 复盘教训（候选 #36）：**共面多假设的装配必须绊线化**——两假设共享行
   集时特征块键域接线错误产出「合法退化读数」（p=0.99 而非崩溃），
   σ_d≈0 恒等式量级检查是唯一即时可见信号；应并入总账 §3 教训面。
@@ -158,6 +172,12 @@ built=2026-11-15T02:37:29Z、`book_close_alignment_v1`。crosscheck 注记：CLI
 球员参与/伤停状态面（⑦族后续）、⑤⑥⑦族跨族双报（本族单独报告期不
 跨族，§4 冻结面）。重开走 L-30 五类——预期落点①新信息面（球员参与/
 伤停落地，恰为⑦族状态面后续项）或③功效改善。
+- **H-W3 行级 pairing 门侧别注记（2026-11-15 correctness F2，
+  append-only，读数不动）**：行级门=`next_pairing_pit_safe`（home 侧旗）
+  ——away 侧 unsafe 而 home 侧 safe 的行留在主形态面 **637 行（读数面
+  624）**；对称剔（任一侧 unsafe 即出面）后 Δ=−0.000142/p=0.9582
+  **不翻向**（correctness 审查已量化；本票不重跑读数——读后动面=违约）。
+  该侧别不对称属边界项，随 E-58 二次解剖 prereg 处置。
 
 ---
 
