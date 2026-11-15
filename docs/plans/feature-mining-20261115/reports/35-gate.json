@@ -1,0 +1,49 @@
+{
+  "gate_run_at": "2026-11-15 13:32:53",
+  "research_db": "/Users/chevy/Desktop/code/goalx-wt-fm35/data/goalx-research.db",
+  "pool_face": "not_consumed（E-25 红线随行标注；E-62 池列不在复现门）",
+  "gate_a": {
+    "book_close_rows": 8470926,
+    "invalid_odds_rows": 64,
+    "equal_kickoff_pairs": 20941,
+    "bridge_linked": 29943,
+    "coverage_min_cell": {
+      "book": "Betfair",
+      "league": "比甲",
+      "coverage": 0.9874
+    }
+  },
+  "gate_b": {
+    "sharp_had": {
+      "top8_rows_read": 349622,
+      "sids_consensus": 43743,
+      "floor_or_invalid_miss": 5
+    },
+    "jc_had_rows_scanned": 119025,
+    "jc_had_close_matches": 28326,
+    "had_rows": 23768,
+    "had_drops": {
+      "sharp_missing": 4558
+    },
+    "had_obs": 71304,
+    "europa_map2_cells": {
+      "0": {
+        "n": 503,
+        "mean_tilt_pp": 1.6592375291744754,
+        "mean_abs_gap_pp": 2.8060136743802726,
+        "mean_vig_band_pp": 4.695099511964124,
+        "shade_dir": 1
+      },
+      "1": {
+        "n": 495,
+        "mean_tilt_pp": 1.4063725938461842,
+        "mean_abs_gap_pp": 2.742185832324742,
+        "mean_vig_band_pp": 2.4249877490654215,
+        "shade_dir": 1
+      }
+    },
+    "identity_result": "全过（Σπ≡1 双面）"
+  },
+  "face_path": "/Users/chevy/Desktop/code/goalx-wt-fm35/.scratch/fm35-out/faces/matches_had_e66.jsonl",
+  "built_at": "2026-11-15 13:33:50"
+}
