@@ -1,0 +1,767 @@
+{
+  "ticket": "24-e57-replay",
+  "read_at": "2026-11-15T10:58:26+08:00",
+  "analysis_date": "2026-11-15",
+  "prereg": "docs/plans/feature-mining-20261115/research/21-player-profile-prereg-draft.md#§8",
+  "stage": "read（单次历史回放，一读不回头）",
+  "face_pins": {
+    "watermark_observed_at": "2026-11-10T17:00:07.000+00:00",
+    "bridge_run": {
+      "anchor_fixtures": 22476,
+      "parse_version": "tm_player_bridge_v1",
+      "tiers": {
+        "tier3": {
+          "fixtures": 6609,
+          "fixtures_game_matched": 5630,
+          "distinct_pids": 5891,
+          "pids_linked": 4478,
+          "pids_queued": 1413,
+          "pids_dob_known": 1905,
+          "links_weak": 337
+        },
+        "tier1": {
+          "fixtures": 10420,
+          "fixtures_game_matched": 9901,
+          "distinct_pids": 5620,
+          "pids_linked": 4806,
+          "pids_queued": 814,
+          "pids_dob_known": 1713,
+          "links_weak": 305
+        },
+        "cups": {
+          "fixtures": 2267,
+          "fixtures_game_matched": 1557,
+          "distinct_pids": 4474,
+          "pids_linked": 2640,
+          "pids_queued": 1834,
+          "pids_dob_known": 1352,
+          "links_weak": 252
+        },
+        "tier2": {
+          "fixtures": 3180,
+          "fixtures_game_matched": 0,
+          "distinct_pids": 1781,
+          "pids_linked": 419,
+          "pids_queued": 1362,
+          "pids_dob_known": 605,
+          "links_weak": 24
+        }
+      }
+    }
+  },
+  "reproduction_gate": {
+    "snapshot_player_valuations": {
+      "ok": true,
+      "detail": "rows=656301（金值 656301）"
+    },
+    "snapshot_appearances": {
+      "ok": true,
+      "detail": "rows=1894350（金值 1894350）"
+    },
+    "snapshot_games": {
+      "ok": true,
+      "detail": "rows=88958（金值 88958）"
+    },
+    "snapshot_game_lineups": {
+      "ok": true,
+      "detail": "rows=3179016（金值 3179016）"
+    },
+    "bridge_links": {
+      "ok": true,
+      "detail": "links=12343（金值 12343）"
+    },
+    "bridge_queue": {
+      "ok": true,
+      "detail": "queue=5423（金值 5423）"
+    },
+    "bridge_weak": {
+      "ok": true,
+      "detail": "弱段=918（金值 918）"
+    },
+    "bridge_weak_by_tier": {
+      "ok": true,
+      "detail": "tier 分布 {'tier3': 337, 'tier1': 305, 'cups': 252, 'tier2': 24}（金值 {'tier1': 305, 'tier3': 337, 'cups': 252, 'tier2': 24}）"
+    },
+    "bridge_dob_verified": {
+      "ok": true,
+      "detail": "dv=1 4142（金值 4142）"
+    },
+    "links_unique_tm_player_id": {
+      "ok": true,
+      "detail": "distinct tm_player_id=12343 == links=12343（UNIQUE 防双注断言）"
+    },
+    "links_first_league_filled": {
+      "ok": true,
+      "detail": "first_league_cn 填充 12343/12343"
+    },
+    "xi_all_rowlevel": {
+      "ok": true,
+      "detail": "行级 ==11 计数=38765（金值 38765，本档逐位）"
+    },
+    "xi_corpus_dedup": {
+      "ok": true,
+      "detail": "sid 去重 ==11 排除 2627=18240（审计口径非 2627 段金值 18241±5〔=审计总 19044−审计 2627 段 803〕；2627 排除季现值 1480 场=append-only 增长已分解、当日总去重 19720）"
+    }
+  },
+  "identity_checks": {
+    "max_abs_pi_dev": 2.220446049250313e-16,
+    "rows": 11017
+  },
+  "coverage": {
+    "cells": [
+      {
+        "league": "土超",
+        "wing": "left",
+        "n_universe": 608,
+        "n_full_xi": 608,
+        "n_consensus": 608,
+        "n_face": 608,
+        "linked_players": 12793
+      },
+      {
+        "league": "土超",
+        "wing": "right",
+        "n_universe": 401,
+        "n_full_xi": 401,
+        "n_consensus": 401,
+        "n_face": 401,
+        "linked_players": 8608
+      },
+      {
+        "league": "德甲",
+        "wing": "left",
+        "n_universe": 610,
+        "n_full_xi": 610,
+        "n_consensus": 610,
+        "n_face": 610,
+        "linked_players": 13122
+      },
+      {
+        "league": "德甲",
+        "wing": "right",
+        "n_universe": 379,
+        "n_full_xi": 379,
+        "n_consensus": 379,
+        "n_face": 379,
+        "linked_players": 8257
+      },
+      {
+        "league": "意甲",
+        "wing": "left",
+        "n_universe": 759,
+        "n_full_xi": 759,
+        "n_consensus": 759,
+        "n_face": 759,
+        "linked_players": 16161
+      },
+      {
+        "league": "意甲",
+        "wing": "right",
+        "n_universe": 471,
+        "n_full_xi": 471,
+        "n_consensus": 471,
+        "n_face": 471,
+        "linked_players": 9937
+      },
+      {
+        "league": "挪超",
+        "wing": "left",
+        "n_universe": 106,
+        "n_full_xi": 106,
+        "n_consensus": 106,
+        "n_face": 106,
+        "linked_players": 763
+      },
+      {
+        "league": "挪超",
+        "wing": "right",
+        "n_universe": 354,
+        "n_full_xi": 354,
+        "n_consensus": 354,
+        "n_face": 354,
+        "linked_players": 7763
+      },
+      {
+        "league": "欧冠杯",
+        "wing": "left",
+        "n_universe": 253,
+        "n_full_xi": 253,
+        "n_consensus": 253,
+        "n_face": 253,
+        "linked_players": 5262
+      },
+      {
+        "league": "欧冠杯",
+        "wing": "right",
+        "n_universe": 350,
+        "n_full_xi": 350,
+        "n_consensus": 350,
+        "n_face": 329,
+        "linked_players": 5621
+      },
+      {
+        "league": "欧罗巴杯",
+        "wing": "left",
+        "n_universe": 410,
+        "n_full_xi": 410,
+        "n_consensus": 410,
+        "n_face": 410,
+        "linked_players": 8244
+      },
+      {
+        "league": "欧罗巴杯",
+        "wing": "right",
+        "n_universe": 314,
+        "n_full_xi": 314,
+        "n_consensus": 314,
+        "n_face": 310,
+        "linked_players": 5404
+      },
+      {
+        "league": "比甲",
+        "wing": "left",
+        "n_universe": 16,
+        "n_full_xi": 16,
+        "n_consensus": 16,
+        "n_face": 16,
+        "linked_players": 244
+      },
+      {
+        "league": "比甲",
+        "wing": "right",
+        "n_universe": 241,
+        "n_full_xi": 241,
+        "n_consensus": 241,
+        "n_face": 241,
+        "linked_players": 5280
+      },
+      {
+        "league": "法甲",
+        "wing": "left",
+        "n_universe": 748,
+        "n_full_xi": 748,
+        "n_consensus": 748,
+        "n_face": 748,
+        "linked_players": 15433
+      },
+      {
+        "league": "法甲",
+        "wing": "right",
+        "n_universe": 379,
+        "n_full_xi": 379,
+        "n_consensus": 379,
+        "n_face": 379,
+        "linked_players": 8148
+      },
+      {
+        "league": "苏超",
+        "wing": "right",
+        "n_universe": 216,
+        "n_full_xi": 216,
+        "n_consensus": 216,
+        "n_face": 216,
+        "linked_players": 4730
+      },
+      {
+        "league": "英超",
+        "wing": "left",
+        "n_universe": 757,
+        "n_full_xi": 757,
+        "n_consensus": 757,
+        "n_face": 757,
+        "linked_players": 16136
+      },
+      {
+        "league": "英超",
+        "wing": "right",
+        "n_universe": 472,
+        "n_full_xi": 472,
+        "n_consensus": 472,
+        "n_face": 472,
+        "linked_players": 10161
+      },
+      {
+        "league": "荷甲",
+        "wing": "left",
+        "n_universe": 606,
+        "n_full_xi": 606,
+        "n_consensus": 605,
+        "n_face": 605,
+        "linked_players": 12883
+      },
+      {
+        "league": "荷甲",
+        "wing": "right",
+        "n_universe": 381,
+        "n_full_xi": 381,
+        "n_consensus": 381,
+        "n_face": 381,
+        "linked_players": 8300
+      },
+      {
+        "league": "葡超",
+        "wing": "left",
+        "n_universe": 591,
+        "n_full_xi": 591,
+        "n_consensus": 591,
+        "n_face": 591,
+        "linked_players": 11200
+      },
+      {
+        "league": "葡超",
+        "wing": "right",
+        "n_universe": 381,
+        "n_full_xi": 381,
+        "n_consensus": 381,
+        "n_face": 381,
+        "linked_players": 7959
+      },
+      {
+        "league": "西甲",
+        "wing": "left",
+        "n_universe": 756,
+        "n_full_xi": 756,
+        "n_consensus": 756,
+        "n_face": 756,
+        "linked_players": 15547
+      },
+      {
+        "league": "西甲",
+        "wing": "right",
+        "n_universe": 484,
+        "n_full_xi": 484,
+        "n_consensus": 484,
+        "n_face": 484,
+        "linked_players": 10282
+      }
+    ],
+    "summary": {
+      "universe_rows": 16097,
+      "full_xi": 11043,
+      "full_xi_fail": 5054,
+      "consensus_ok": 11042,
+      "consensus_fail_books": 0,
+      "no_top8_rows": 1,
+      "no_link_rows": 25,
+      "face_rows": 11017,
+      "mv_avail_matches": 11014,
+      "ga90s_avail_matches": 9661,
+      "ga90w_avail_matches": 9537,
+      "player_slots": 242924,
+      "player_slots_linked": 228238,
+      "player_slots_valued": 224780,
+      "player_slots_rate_season": 166423,
+      "player_slots_rate_90d": 147603
+    },
+    "rates": {
+      "slot_link_rate": 0.9395448782335216,
+      "slot_valued_rate": 0.925309973489651,
+      "slot_rate_season_pass": 0.6850825772669642,
+      "slot_rate_90d_pass": 0.607609787423227,
+      "minutes_gate_elimination_season": 0.27083570658698375,
+      "minutes_gate_elimination_90d": 0.3532934918812818
+    },
+    "queue_reasons_excluded_from_face": {
+      "dob_conflict": 10,
+      "game_unmatched": 3916,
+      "no_lineup": 18,
+      "number_ambiguous": 27,
+      "number_missing": 808,
+      "pid_conflict": 644
+    }
+  },
+  "blocks": {
+    "H-P1": {
+      "hypothesis": "H-P1",
+      "features": [
+        "mv_home",
+        "mv_away",
+        "mv_diff"
+      ],
+      "tau_cv_merged_mean_logloss": {
+        "0.05": 0.9515891251428428,
+        "0.1": 0.9518471046946269,
+        "0.2": 0.9522567657372537
+      },
+      "tau_star": 0.05,
+      "primary": {
+        "n": 10785,
+        "mean": -0.00012596117133286623,
+        "sd": 0.01638977887123281,
+        "se": 0.0001578203562718384,
+        "ci95": [
+          -0.00043528906962566943,
+          0.000183366726959937
+        ],
+        "mde80": 0.0004422126382736912,
+        "t": -0.7981300657812724,
+        "p_t": 0.7875937047731741,
+        "dm": -0.8069921656125948,
+        "p_dm": 0.790164501590645,
+        "warmup_rows": 232,
+        "rps_baseline": 0.1918966845945613,
+        "rps_adjusted": 0.19191026827281057
+      }
+    },
+    "H-P2": {
+      "hypothesis": "H-P2",
+      "features": [
+        "ga90s_home",
+        "ga90s_away",
+        "ga90s_diff",
+        "ga90w_home",
+        "ga90w_away",
+        "ga90w_diff"
+      ],
+      "tau_cv_merged_mean_logloss": {
+        "0.05": 0.9515353913421362,
+        "0.1": 0.9517515495605754,
+        "0.2": 0.9521989049101366
+      },
+      "tau_star": 0.05,
+      "primary": {
+        "n": 10785,
+        "mean": -7.22273706261971e-05,
+        "sd": 0.034683389869433603,
+        "se": 0.00033397308096185175,
+        "ci95": [
+          -0.0007268146093114265,
+          0.0005823598680590324
+        ],
+        "mde80": 0.0009357925728551086,
+        "t": -0.21626704289513474,
+        "p_t": 0.5856081561672821,
+        "dm": -0.21674122470686857,
+        "p_dm": 0.5857949905533245,
+        "warmup_rows": 232,
+        "rps_baseline": 0.1918966845945613,
+        "rps_adjusted": 0.19194239294997062
+      }
+    }
+  },
+  "bh": {
+    "m_full": 2,
+    "alpha_one_sided": 0.05,
+    "pvals": {
+      "H-P1": 0.7875937047731741,
+      "H-P2": 0.5856081561672821
+    },
+    "adj": {
+      "H-P1": 0.7875937047731741,
+      "H-P2": 0.7875937047731741
+    }
+  },
+  "sensitivity_arms": {
+    "per_wing": {
+      "H-P1|left": {
+        "label": "left",
+        "n": 5987,
+        "mean": -0.0004691893822931421,
+        "sd": 0.01555050479261258,
+        "se": 0.00020097399350991576,
+        "ci95": [
+          -0.000863098409572577,
+          -7.528035501370718e-05
+        ],
+        "mde80": 0.000563129129814784,
+        "t": -2.3345775943393043,
+        "p_t": 0.9902008031503003,
+        "dm": -2.376523004959779,
+        "p_dm": 0.9912616642133303
+      },
+      "H-P1|right": {
+        "label": "right",
+        "n": 4798,
+        "mean": 0.0003023229676873862,
+        "sd": 0.017372431913251045,
+        "se": 0.0002508017118403615,
+        "ci95": [
+          -0.0001892483875197223,
+          0.0007938943228944947
+        ],
+        "mde80": 0.0007027463965766929,
+        "t": 1.205426252751491,
+        "p_t": 0.11404912469617257,
+        "dm": 1.2121524281239051,
+        "p_dm": 0.11272701887393355
+      },
+      "H-P2|left": {
+        "label": "left",
+        "n": 5987,
+        "mean": -6.239502293520141e-05,
+        "sd": 0.0391372629391075,
+        "se": 0.000505808147890908,
+        "ci95": [
+          -0.0010537789928013813,
+          0.0009289889469309783
+        ],
+        "mde80": 0.0014172744303903243,
+        "t": -0.12335709338683623,
+        "p_t": 0.5490857632610213,
+        "dm": -0.12310743410188549,
+        "p_dm": 0.5489889877495666
+      },
+      "H-P2|right": {
+        "label": "right",
+        "n": 4798,
+        "mean": -8.449628801385666e-05,
+        "sd": 0.02815858299872301,
+        "se": 0.00040651883710603756,
+        "ci95": [
+          -0.0008812732087416903,
+          0.0007122806327139769
+        ],
+        "mde80": 0.0011390657815711174,
+        "t": -0.20785331527408754,
+        "p_t": 0.582323837222726,
+        "dm": -0.21049501569560827,
+        "p_dm": 0.5833593292887489
+      }
+    },
+    "per_league_group": {
+      "H-P1|tier1": {
+        "label": "tier1",
+        "n": 5691,
+        "mean": -7.275264690215665e-05,
+        "sd": 0.011440302743823445,
+        "se": 0.00015165028279239334,
+        "ci95": [
+          -0.00036998720117524764,
+          0.0002244819073709343
+        ],
+        "mde80": 0.0004249240923842862,
+        "t": -0.4797396059046839,
+        "p_t": 0.6842844994991091,
+        "dm": -0.4796300409213528,
+        "p_dm": 0.6842547593206187
+      },
+      "H-P1|tier3": {
+        "label": "tier3",
+        "n": 3798,
+        "mean": 0.00029621954336187954,
+        "sd": 0.015684791710230527,
+        "se": 0.0002545079047166795,
+        "ci95": [
+          -0.00020261594988281228,
+          0.0007950550366065713
+        ],
+        "mde80": 0.000713131149016136,
+        "t": 1.1638913286077845,
+        "p_t": 0.12227059155032372,
+        "dm": 1.1919811477597055,
+        "p_dm": 0.11663431871363672
+      },
+      "H-P1|cups": {
+        "label": "cups",
+        "n": 1296,
+        "mean": -0.0015968346797787093,
+        "sd": 0.0306245554976185,
+        "se": 0.0008506820971560694,
+        "ci95": [
+          -0.0032641715902046054,
+          7.050223064718674e-05
+        ],
+        "mde80": 0.0023836112362313065,
+        "t": -1.8771227055525397,
+        "p_t": 0.9696370320869584,
+        "dm": -1.9481362779134805,
+        "p_dm": 0.9743006705033453
+      },
+      "H-P2|tier1": {
+        "label": "tier1",
+        "n": 5691,
+        "mean": -2.5015492899732318e-05,
+        "sd": 0.03659246151600096,
+        "se": 0.00048506208806120343,
+        "ci95": [
+          -0.000975737185499691,
+          0.0009257061997002264
+        ],
+        "mde80": 0.001359143970747492,
+        "t": -0.0515717338366299,
+        "p_t": 0.520564123615135,
+        "dm": -0.050913077119719284,
+        "p_dm": 0.5203026075047348
+      },
+      "H-P2|tier3": {
+        "label": "tier3",
+        "n": 3798,
+        "mean": 9.533625072438477e-05,
+        "sd": 0.03096218931969525,
+        "se": 0.0005024052645886856,
+        "ci95": [
+          -0.0008893780678694391,
+          0.0010800505693182086
+        ],
+        "mde80": 0.0014077395513774971,
+        "t": 0.1897596570816901,
+        "p_t": 0.4247538067805974,
+        "dm": 0.1867471938416263,
+        "p_dm": 0.4259294258058086
+      },
+      "H-P2|cups": {
+        "label": "cups",
+        "n": 1296,
+        "mean": -0.0007705988444154113,
+        "sd": 0.03636737466673153,
+        "se": 0.0010102048518536536,
+        "ci95": [
+          -0.0027506003540485723,
+          0.0012094026652177499
+        ],
+        "mde80": 0.0028305939948939374,
+        "t": -0.7628144361031504,
+        "p_t": 0.7771435021035411,
+        "dm": -0.7779872515050714,
+        "p_dm": 0.7817117355779728
+      }
+    },
+    "shin": {
+      "H-P1": {
+        "tau_star": 0.05,
+        "primary": {
+          "n": 10785,
+          "mean": -0.00027956662517207597,
+          "sd": 0.014653730701154893,
+          "se": 0.00014110361208271064,
+          "ci95": [
+            -0.0005561297048541888,
+            -3.0035454899631072e-06
+          ],
+          "mde80": 0.00039537232105575523,
+          "t": -1.9812860992403407,
+          "p_t": 0.9762077221255154,
+          "dm": -2.006511604903986,
+          "p_dm": 0.9775991540685515,
+          "warmup_rows": 232,
+          "rps_baseline": 0.19172214358234593,
+          "rps_adjusted": 0.19177789905612552
+        }
+      },
+      "H-P2": {
+        "tau_star": 0.05,
+        "primary": {
+          "n": 10785,
+          "mean": -0.0002382866241089203,
+          "sd": 0.03065453441482816,
+          "se": 0.00029517845119844574,
+          "ci95": [
+            -0.000816836388457874,
+            0.00034026314024003334
+          ],
+          "mde80": 0.000827090020258045,
+          "t": -0.8072629392201885,
+          "p_t": 0.7902335923504458,
+          "dm": -0.8103104736388126,
+          "p_dm": 0.7911191213762927,
+          "warmup_rows": 232,
+          "rps_baseline": 0.19172214358234593,
+          "rps_adjusted": 0.19179251120401766
+        }
+      }
+    }
+  },
+  "hp3_descriptive": {
+    "wings": {
+      "left": {
+        "n_matches": 6219,
+        "age_home_mean": 27.034057581895105,
+        "age_away_mean": 26.989991673393767,
+        "age_absdiff_mean": 1.611993542851285,
+        "age_matches_with_dob": 6194,
+        "position_mix": {
+          "Attack": 0.23461234801831676,
+          "Defender": 0.3766619295752408,
+          "Goalkeeper": 0.09253118585188694,
+          "Midfield": 0.2958076740881099,
+          "Missing": 0.0003868624664456024
+        }
+      },
+      "right": {
+        "n_matches": 4798,
+        "age_home_mean": 26.671156765118404,
+        "age_away_mean": 26.641251196838873,
+        "age_absdiff_mean": 1.6461478173401338,
+        "age_matches_with_dob": 4710,
+        "position_mix": {
+          "Attack": 0.23772495891618903,
+          "Defender": 0.3776003046214277,
+          "Goalkeeper": 0.09157681670608041,
+          "Midfield": 0.29309791975630284
+        }
+      }
+    },
+    "association": {
+      "H-P1": {
+        "age_diff_vs_delta_pearson": 0.007418606022097084,
+        "age_diff_ci95": [
+          -0.01155184219262434,
+          0.026383715860808746
+        ],
+        "age_mean_vs_delta_pearson": -0.0240878941188722,
+        "age_mean_ci95": [
+          -0.04303705228620332,
+          -0.005121411575256394
+        ],
+        "note": "横断面关联 CI 随报（§2 H-P3）；零晋升门零 p 判读、不进三窗"
+      },
+      "H-P2": {
+        "age_diff_vs_delta_pearson": 0.016987073274967884,
+        "age_diff_ci95": [
+          -0.0019823881134288465,
+          0.0359443137402158
+        ],
+        "age_mean_vs_delta_pearson": -0.006392867029943112,
+        "age_mean_ci95": [
+          -0.025358614527301353,
+          0.012577480794110033
+        ],
+        "note": "横断面关联 CI 随报（§2 H-P3）；零晋升门零 p 判读、不进三窗"
+      }
+    }
+  },
+  "power_fill": {
+    "sigma_d_nats": {
+      "H-P1": 0.01638977887123281,
+      "H-P2": 0.034683389869433603
+    },
+    "mde80_at_observed_n": {
+      "H-P1": 0.00044221263827369116,
+      "H-P2": 0.0009357925728551086
+    },
+    "mde80_formula": "(Φ⁻¹(1−0.05/2)+0.84)·σ_d/√n=2.802·σ_d/√n（m_full=2 Bonferroni）",
+    "reference": "E-05 Δlog-loss 参照=0.0087 nats（§3.2 判读口径）"
+  },
+  "verdicts": {
+    "survivors": [],
+    "family_verdict": "方向B（零 BH 存活）：已搜索空间内未发现——⑦第一波收档，重开走 L-30 五类",
+    "words": {
+      "H-P1": "无效（已搜索空间内未发现；n=10785 Δ=-0.000126 nats MDE₈₀=0.000442 < E-05 参照 0.0087——阴性是判据判的不是 n 判的）",
+      "H-P2": "无效（已搜索空间内未发现；n=10785 Δ=-0.000072 nats MDE₈₀=0.000936 < E-05 参照 0.0087——阴性是判据判的不是 n 判的）"
+    },
+    "boundary_list": "边界清单：免费面身价/产出×线性+收缩×两翼窗；状态面（伤病/国家队）、xG、细粒度打法本就未搜索；死区 2019-24 结构性断供；tier2 英冠结构性剔除（A2 补缺后重判）"
+  },
+  "frozen_constants": {
+    "wings": {
+      "left": [
+        "2017-18",
+        "2018-19"
+      ],
+      "right": [
+        "2024-25",
+        "2025-26"
+      ]
+    },
+    "tier2_excluded": "英冠",
+    "minutes_gate": 450.0,
+    "consensus_min_books": 5,
+    "minus12h": "D=(kickoff 北京−12h).date()；身价 date≤D、产出 date<D",
+    "tau_grid": [
+      0.05,
+      0.1,
+      0.2
+    ],
+    "refit_days": 28,
+    "n_floor": 200
+  }
+}
