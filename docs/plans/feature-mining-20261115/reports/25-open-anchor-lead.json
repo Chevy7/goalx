@@ -1,0 +1,20 @@
+{
+  "run_at": "2026-11-15T12:35:35+08:00",
+  "population": "top-8 × scope14 per (sid,book) 盘前首个完整三元组",
+  "n_pairs": 349622,
+  "lead_hours_quantiles": {
+    "p1": 32.88,
+    "p25": 137.88,
+    "p50": 170.08,
+    "p75": 307.52,
+    "p99": 1062.58
+  },
+  "share_lt_hours": {
+    "lt2h": 0.000177,
+    "lt6h": 0.000598
+  },
+  "quote_span_hours_quantiles": {
+    "p50": 168.27
+  },
+  "note": "lead=kickoff−首笔 published_at；span=末笔−首笔（同书盘前报价带）"
+}

@@ -1,0 +1,30 @@
+{
+  "purpose": "E-58 落账读数（reports/25-dissect.json，2026-11-15 11:45-12:04）执行件指纹——correctness F2（E-55 F5 同族二发根因修）随账钉值",
+  "note": "读数落地后 12:11 前后对 02_dissect/03_persist 做了两类防护性收口（轨迹默认目录指向 .scratch 最终位置、raw_out 只在 --read 写、03_persist 默认目录）——读数管线逻辑（装配/拟合/统计/落账值）零改动。as_executed = a11fcc1 提交版按上列精确逆编辑复原；e58_common/face_assembly/b_arm_face/01_gate 无读后编辑，as_executed=as_committed。此后读数件已按 F2 根因修重写（gz 直写最终位置+清单随读+executor_sha256 随 dissect.json 落盘），本件为落账读数的一次性出处钉值。",
+  "as_committed_a11fcc1": {
+    "e58_common.py": "2f8eeb7f456db1e6033a056ad3839b29e4049b58792ef8bb3b21868dc4b06d84",
+    "face_assembly.py": "838f8aa922a71bcfad06ae51d96c777f7c22e6cf345b0ef063a9a18584694aab",
+    "b_arm_face.py": "a2a0c8508454a1bd4250e3f72db7fd121add9742bdf7a4b7b2b73ddd4431f7c4",
+    "01_gate.py": "b7c4b51d2b4503146b9417cb3cba082a4a4b3748eea791c338fbbbe63707c29b",
+    "02_dissect.py": "f1ee09e1c2b4082443ee928a16d6aec66833900ec279d7e9b55423992f8aaa68",
+    "03_persist.py": "9792fca09f03d64140f5752043d047d37f819e729b5c9cb509d8ab7531c10814"
+  },
+  "as_executed_at_reading": {
+    "e58_common.py": "2f8eeb7f456db1e6033a056ad3839b29e4049b58792ef8bb3b21868dc4b06d84",
+    "face_assembly.py": "838f8aa922a71bcfad06ae51d96c777f7c22e6cf345b0ef063a9a18584694aab",
+    "b_arm_face.py": "a2a0c8508454a1bd4250e3f72db7fd121add9742bdf7a4b7b2b73ddd4431f7c4",
+    "01_gate.py": "b7c4b51d2b4503146b9417cb3cba082a4a4b3748eea791c338fbbbe63707c29b",
+    "02_dissect.py": "0577191badc108d5ba199914ede716980b3d0eefce352c4dc4fe8a522deb3661",
+    "03_persist.py": "f096b639394a57ead43a70fd7474727171f3b698be4d0a67b1b231d72ec3331c"
+  },
+  "post_reading_edits_inverted": {
+    "02_dissect.py": [
+      "--trajectory-dir 默认目录 reports→.scratch",
+      "raw_out 写位移入 --read 块"
+    ],
+    "03_persist.py": [
+      "--trajectory-dir 默认目录 reports→.scratch"
+    ]
+  },
+  "generated_at": "2026-11-15T04:36:23+00:00"
+}

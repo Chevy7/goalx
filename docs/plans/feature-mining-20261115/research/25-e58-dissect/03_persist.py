@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """E-58 判读单元轨迹持久化（教训 #35：判读单元行落研究库，聚合面只作便利）。
 
-逐场轨迹 gz 不入 git（库内数据文件先例）——持久化双层：①研究库
-``e58_judge_rows`` 表（判读可回放面）；②repo 内逐 sha256 清单+逐
-（假设×臂×季）聚合 CSV。gz 原件留 worktree .scratch（确定性管线+
-语料冻结下逐字节可再生）。
+职责拆分（F2 根因修）：gz 原件与 sha256 **清单**由读数件 ``02_dissect.py
+--read`` 直写最终位置（.scratch 轨迹目录+reports 清单——轨迹指针不再经
+「先写 reports 再搬 .scratch」的二段搬运）；本件只做两件事：
+
+1. **清单核验**（fail-loud）：逐 gz 复算 sha256 与清单不符即停（防读后
+   篡改/搬运事故静默通过）；
+2. **研究库装载**：``e58_judge_rows`` 表（判读可回放面）+ repo 内逐
+   （假设×臂×季）聚合 CSV（读数便利面）。
+
+gz 原件留 worktree .scratch（不入 git；确定性管线+语料冻结下逐字节可再生）。
 """
 
 from __future__ import annotations
@@ -53,6 +59,30 @@ _HYP_OF = {
 }
 
 
+def verify_manifest(traj_dir: Path) -> dict[str, str]:
+    """gz 逐件复算 sha256 对清单（02_dissect 直写）；不符=fail-loud。"""
+    manifest_path = REPORTS / "25-trajectories-manifest.json"
+    if not manifest_path.exists():
+        raise SystemExit(f"清单缺席（先 02_dissect.py --read）：{manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected: dict[str, str] = manifest.get("files", {})
+    files = sorted(traj_dir.glob("*.csv.gz"))
+    if not files:
+        raise SystemExit(f"轨迹目录空：{traj_dir}")
+    on_disk = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+    if on_disk != expected:
+        missing = sorted(set(expected) - set(on_disk))
+        extra = sorted(set(on_disk) - set(expected))
+        drifted = sorted(
+            k for k in set(expected) & set(on_disk) if expected[k] != on_disk[k]
+        )
+        raise SystemExit(
+            f"轨迹清单核验失败（missing={missing} extra={extra} drifted={drifted}）"
+            "——fail-loud"
+        )
+    return on_disk
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--research-db", default="data/goalx-research.db")
@@ -66,9 +96,8 @@ def main() -> None:
     args = parser.parse_args()
 
     tdir = Path(args.trajectory_dir)
+    on_disk = verify_manifest(tdir)
     files = sorted(tdir.glob("*.csv.gz"))
-    if not files:
-        raise SystemExit(f"轨迹目录空：{tdir}")
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     conn = sqlite3.connect(args.research_db)
     try:
@@ -105,33 +134,23 @@ def main() -> None:
     finally:
         conn.close()
 
-    # —— repo 提交面：sha256 清单 + （假设×臂×季）聚合 CSV ——
-    manifest = {
-        "note": "逐场判读轨迹 gz 原件不入 git（重跑逐字节可再生+研究库已持久化）",
-        "persisted_in_research_db": "e58_judge_rows",
-        "generated_at": now,
-        "files": {},
-    }
+    # —— repo 提交面：（假设×臂×季）聚合 CSV（清单已由读数件直写，不重写） ——
     agg: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     for path in files:
-        manifest["files"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
         stem = path.name.removesuffix(".csv.gz")
         hyp_key, arm = stem.rsplit("_", 1)
         with gzip.open(path, "rt", newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh):
                 agg[(_HYP_OF[hyp_key], arm, r["season"])].append(float(r["d"]))
-    (REPORTS / "25-trajectories-manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
     agg_path = REPORTS / "25-trajectory-aggregates.csv"
     with agg_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(["hyp", "arm", "season", "n", "mean_d", "sum_d"])
         for (hyp, arm, season), ds in sorted(agg.items()):
-            writer.writerow([hyp, arm, season, len(ds), f"{sum(ds)/len(ds):.8f}",
-                             f"{sum(ds):.6f}"])
-    print(f"清单+聚合落盘：{REPORTS/'25-trajectories-manifest.json'} / {agg_path}")
+            writer.writerow(
+                [hyp, arm, season, len(ds), f"{sum(ds)/len(ds):.8f}", f"{sum(ds):.6f}"]
+            )
+    print(f"清单核验过（{len(on_disk)} 件）；聚合落盘：{agg_path}")
 
 
 if __name__ == "__main__":

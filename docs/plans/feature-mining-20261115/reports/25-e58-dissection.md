@@ -46,14 +46,18 @@ watermark=2026-11-10T17:00:07Z、built=2026-11-15T03:18:52Z、
   42,262（no_consensus 5,496 同首读）→ 联赛行 **36,996**（scope 176 留痕、
   standings 0、轮次 0）；H-W3/B5 主形态 **34,216**（nextlg 缺 207/幻影名次
   1,854/pairing_unsafe 719 逐项同首读）。开盘锚 raw 供给 349,622
-  (sid,book) 对、哨兵开盘价 0 笔（top-8 全向 >1.0）。
+  (sid,book) 对、哨兵开盘价 0 笔（top-8 全向 >1.0）。开盘提前量分位
+  （F4 补账，`reports/25-open-anchor-lead.json`）：lead=kickoff−首笔
+  p1/p25/p50/p75/p99=32.9/137.9/**170.1**/307.5/1,062.6h、<2h 占比
+  0.018%、<6h 0.060%——首笔绝大多数远早于开球（「首笔=开盘」的时点
+  威胁度低，与 correctness 独立复算中位 170h 一致）。
 - **Elo 开发窗冻结统计量**：mean=1541.8334/sd=139.7695（n=37,146）——与
   首读逐位同（同面同窗的确定性互证）。
 - **H-B2 分钟疲劳供给链**：XI 面（行级 ==11 计数 38,765=E-57 金值口径）
   ∩ 联赛行 12,630 / 杯行 1,379 → 链接供给（≥1 链接员）主判面 **12,626**
-  （zero-link 29 场机械剔除；单侧零链接 351 行留痕）；杯注记臂 1,354。
-  分钟库：12,343 链接员×1,358,161 出场行前缀和索引。供给门槛 n≥200
-  八条全过（最小 B2=12,336）。
+  （zero-link 合计 29〔联赛 4/杯 25，F3 更正口径〕机械剔除；单侧零链接
+  351 行留痕）；杯注记臂 1,354。分钟库：12,343 链接员×1,358,161 出场行
+  前缀和索引。供给门槛 n≥200 八条全过（最小 B2=12,336）。
 
 ## 3. 仪器与操作化（备案——prereg-25 未显式钉死处，随 §3「未列项随推荐值」）
 
@@ -183,6 +187,20 @@ watermark=2026-11-10T17:00:07Z、built=2026-11-15T03:18:52Z、
   语料冻结下重跑同值（E-55 重跑一致性同型证据）。
 - 冒烟（11:30）先行：装配+11 块零方差绊线+Σq≡1 全过、零读数——本票
   无「合法退化读数」废读（教训 #36 绊线生效）。
+- **合并事故+恢复（correctness F1，2026-11-15 追记）**：12:15 的 main
+  合并（765c8be）冲突解决时误删了 **E-56（票 23）总账读数块 6 行**（含
+  全程序唯一 BH 存活阳性记录）——correctness 审查抓出（`git diff main
+  --numstat` 删除列非零）；同日自 main blob 逐字节恢复（恢复后断言删除
+  列 0，随 main 最新 tip 合并后复跑仍 0）。教训=多票并发落账期，总账
+  合并冲突的解决必须以「main 侧行零丢失」为机械断言而非肉眼对读。
+- **读后编辑披露（correctness F2，2026-11-15 追记）**：读数落地
+  （12:04）与首笔提交（12:15）之间对 02_dissect/03_persist 做了两类
+  防护性收口（轨迹 gz 默认目录改指 .scratch 最终位置并取消「先写
+  reports 再搬运」的二段路径、raw_out 只在 --read 写）——读数管线逻辑
+  零改动；执行件指纹（as_executed 复原重建 vs as_committed）随账钉值
+  `reports/25-script-fingerprint.json`，此后读数件按 F2 根因修重写
+  （gz 直写最终位置+sha256 清单随读产出+executor_sha256 随 dissect.json
+  落盘+03_persist 清单核验 fail-loud——E-55 F5 同族不再三发）。
 
 ## 11. 边界清单（「已搜索空间」的边界，§3/§4 纪律）
 
@@ -202,4 +220,6 @@ watermark=2026-11-10T17:00:07Z、built=2026-11-15T03:18:52Z、
 判读原始件=`reports/25-dissect.json`+`25-raw-output-dissect.txt`+
 `25-trajectory-aggregates.csv`+`25-trajectories-manifest.json`（全量轨迹
 579,064 行=研究库 `e58_judge_rows`+gz 原件 `.scratch/25-e58-dissect/
-trajectories/`）；门账=`25-gate.json`。*
+trajectories/`）；门账=`25-gate.json`；补账件（correctness 批修）=
+`25-open-anchor-lead.json`（开盘 lead 分位）+`25-script-fingerprint.json`
+（执行件指纹）。*

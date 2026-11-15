@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import hashlib
 import json
 import sys
 from datetime import datetime, timedelta
@@ -121,6 +122,24 @@ LABELS = {
 
 def _arm_q(row: FaceRow, arm: str) -> tuple[float, float, float]:
     return row.q if arm == "main" else row.q_shin
+
+
+def _executor_sha256() -> dict[str, str]:
+    """执行件指纹：读数管线四模块（本件+三本地依赖）运行时 sha256。
+
+    F2 根因修（correctness E-55 F5 同族二发）：读后编辑自此与读数产物
+    可鉴伪对照——指纹随 dissect.json 落盘，事后改脚本不改变已落账读数
+    的出处钉值。
+    """
+    return {
+        name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
+        for name in (
+            "e58_common.py",
+            "face_assembly.py",
+            "b_arm_face.py",
+            "02_dissect.py",
+        )
+    }
 
 
 def _design(
@@ -601,15 +620,18 @@ def main() -> None:
     trajectories_all["B2_cup_arm"] = res["_trajectories"]
     results["sensitivity"] = sens
 
-    # —— 落盘（--read 才写读数产物；轨迹 gz 随读） ——
+    # —— 落盘（--read 才写读数产物；轨迹 gz 直写最终位置+清单随读产出） ——
     if args.read:
         REPORTS.mkdir(parents=True, exist_ok=True)
+        # 执行件指纹随 dissect.json 落盘（F2 根因修：读后编辑自此可鉴伪）
+        results["executor_sha256"] = _executor_sha256()
         Path(args.out).write_text(
             json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         tdir = Path(args.trajectory_dir)
         tdir.mkdir(parents=True, exist_ok=True)
         n_rows = 0
+        manifest_files: dict[str, str] = {}
         for key, by_arm in trajectories_all.items():
             for arm, rows in by_arm.items():
                 path = tdir / f"{key.lower()}_{arm}.csv.gz"
@@ -617,10 +639,24 @@ def main() -> None:
                     writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
                     writer.writeheader()
                     writer.writerows(rows)
+                manifest_files[path.name] = hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
                 n_rows += len(rows)
+        manifest = {
+            "note": "逐场判读轨迹 gz 原件不入 git（重跑逐字节可再生+研究库已持久化）",
+            "persisted_in_research_db": "e58_judge_rows",
+            "generated_at": results["run_at"],
+            "files": dict(sorted(manifest_files.items())),
+        }
+        manifest_path = REPORTS / "25-trajectories-manifest.json"
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         say(
             f"逐场轨迹落盘：{tdir}（{n_rows} 行 gz CSV——判读单元持久化，教训 #35）"
         )
+        say(f"轨迹清单（sha256）：{manifest_path}")
         say(f"读数落账：{args.out}")
         Path(args.raw_out).write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
