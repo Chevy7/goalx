@@ -1,0 +1,792 @@
+{
+  "run_at": "2026-11-15T10:44:43+08:00",
+  "eval_window": "≤2025-26（2627 进行季排除；1516/1617 基线缺自然缺席）",
+  "assembly": {
+    "universe_rows": 49239,
+    "season_excluded_2627": 1481,
+    "unsettled_dropped": 0,
+    "no_consensus": 5496,
+    "context_missing": 0,
+    "kickoff_tz_mismatch": 0,
+    "league_rows_joined": 36996,
+    "scope_excluded": 176,
+    "standings_null": 0,
+    "rounds_missing": 0,
+    "cup_rows_joined": 5090,
+    "hw3_nextlg_missing": 207,
+    "hw3_phantom_rank": 1854,
+    "hw3_pairing_unsafe": 719,
+    "w3_main_rows": 34216,
+    "w3_next_arm_rows": 36782,
+    "w2_cup_arm_rows": 5090
+  },
+  "hw3_elo_frozen": {
+    "elo_dev_mean": 1541.8334283312945,
+    "elo_dev_sd": 139.76946923484917,
+    "elo_dev_n": 37146.0
+  },
+  "hypothesis_n": {
+    "W1": 36996,
+    "W2": 36996,
+    "W3": 34216
+  },
+  "supply_gate": {
+    "floor": 200,
+    "pass": {
+      "W1": true,
+      "W2": true,
+      "W3": true
+    }
+  },
+  "segment_by_league": [
+    {
+      "segment": "early",
+      "league": "土超",
+      "hyp": "W1/W2",
+      "n": 978,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "土超",
+      "hyp": "W3",
+      "n": 879,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "德甲",
+      "hyp": "W1/W2",
+      "n": 936,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "德甲",
+      "hyp": "W3",
+      "n": 866,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "意甲",
+      "hyp": "W1/W2",
+      "n": 1142,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "意甲",
+      "hyp": "W3",
+      "n": 1051,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "挪超",
+      "hyp": "W1/W2",
+      "n": 764,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "挪超",
+      "hyp": "W3",
+      "n": 687,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "比甲",
+      "hyp": "W1/W2",
+      "n": 758,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "比甲",
+      "hyp": "W3",
+      "n": 683,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "法甲",
+      "hyp": "W1/W2",
+      "n": 1059,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "法甲",
+      "hyp": "W3",
+      "n": 968,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "苏超",
+      "hyp": "W1/W2",
+      "n": 645,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "苏超",
+      "hyp": "W3",
+      "n": 579,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "英冠",
+      "hyp": "W1/W2",
+      "n": 1792,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "英冠",
+      "hyp": "W3",
+      "n": 1697,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "英超",
+      "hyp": "W1/W2",
+      "n": 1278,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "英超",
+      "hyp": "W3",
+      "n": 1200,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "荷甲",
+      "hyp": "W1/W2",
+      "n": 878,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "荷甲",
+      "hyp": "W3",
+      "n": 789,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "葡超",
+      "hyp": "W1/W2",
+      "n": 907,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "葡超",
+      "hyp": "W3",
+      "n": 806,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "西甲",
+      "hyp": "W1/W2",
+      "n": 1175,
+      "meets_200": true
+    },
+    {
+      "segment": "early",
+      "league": "西甲",
+      "hyp": "W3",
+      "n": 1088,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "土超",
+      "hyp": "W1/W2",
+      "n": 1172,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "土超",
+      "hyp": "W3",
+      "n": 1066,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "德甲",
+      "hyp": "W1/W2",
+      "n": 1052,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "德甲",
+      "hyp": "W3",
+      "n": 899,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "意甲",
+      "hyp": "W1/W2",
+      "n": 1260,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "意甲",
+      "hyp": "W3",
+      "n": 1101,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "挪超",
+      "hyp": "W1/W2",
+      "n": 774,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "挪超",
+      "hyp": "W3",
+      "n": 695,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "比甲",
+      "hyp": "W1/W2",
+      "n": 690,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "比甲",
+      "hyp": "W3",
+      "n": 640,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "法甲",
+      "hyp": "W1/W2",
+      "n": 1181,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "法甲",
+      "hyp": "W3",
+      "n": 1041,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "苏超",
+      "hyp": "W1/W2",
+      "n": 696,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "苏超",
+      "hyp": "W3",
+      "n": 623,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "英冠",
+      "hyp": "W1/W2",
+      "n": 1725,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "英冠",
+      "hyp": "W3",
+      "n": 1607,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "英超",
+      "hyp": "W1/W2",
+      "n": 1199,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "英超",
+      "hyp": "W3",
+      "n": 992,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "荷甲",
+      "hyp": "W1/W2",
+      "n": 1038,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "荷甲",
+      "hyp": "W3",
+      "n": 933,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "葡超",
+      "hyp": "W1/W2",
+      "n": 1110,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "葡超",
+      "hyp": "W3",
+      "n": 980,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "西甲",
+      "hyp": "W1/W2",
+      "n": 1332,
+      "meets_200": true
+    },
+    {
+      "segment": "late",
+      "league": "西甲",
+      "hyp": "W3",
+      "n": 1140,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "土超",
+      "hyp": "W1/W2",
+      "n": 1016,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "土超",
+      "hyp": "W3",
+      "n": 991,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "德甲",
+      "hyp": "W1/W2",
+      "n": 874,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "德甲",
+      "hyp": "W3",
+      "n": 848,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "意甲",
+      "hyp": "W1/W2",
+      "n": 1136,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "意甲",
+      "hyp": "W3",
+      "n": 1103,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "挪超",
+      "hyp": "W1/W2",
+      "n": 736,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "挪超",
+      "hyp": "W3",
+      "n": 697,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "比甲",
+      "hyp": "W1/W2",
+      "n": 757,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "比甲",
+      "hyp": "W3",
+      "n": 755,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "法甲",
+      "hyp": "W1/W2",
+      "n": 967,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "法甲",
+      "hyp": "W3",
+      "n": 943,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "苏超",
+      "hyp": "W1/W2",
+      "n": 581,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "苏超",
+      "hyp": "W3",
+      "n": 581,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "英冠",
+      "hyp": "W1/W2",
+      "n": 1589,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "英冠",
+      "hyp": "W3",
+      "n": 1589,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "英超",
+      "hyp": "W1/W2",
+      "n": 1066,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "英超",
+      "hyp": "W3",
+      "n": 1050,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "荷甲",
+      "hyp": "W1/W2",
+      "n": 843,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "荷甲",
+      "hyp": "W3",
+      "n": 825,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "葡超",
+      "hyp": "W1/W2",
+      "n": 835,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "葡超",
+      "hyp": "W3",
+      "n": 811,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "西甲",
+      "hyp": "W1/W2",
+      "n": 1055,
+      "meets_200": true
+    },
+    {
+      "segment": "mid",
+      "league": "西甲",
+      "hyp": "W3",
+      "n": 1013,
+      "meets_200": true
+    }
+  ],
+  "league_n": [
+    {
+      "league": "土超",
+      "hyp": "W1/W2",
+      "n": 3166
+    },
+    {
+      "league": "土超",
+      "hyp": "W3",
+      "n": 2936
+    },
+    {
+      "league": "德甲",
+      "hyp": "W1/W2",
+      "n": 2862
+    },
+    {
+      "league": "德甲",
+      "hyp": "W3",
+      "n": 2613
+    },
+    {
+      "league": "意甲",
+      "hyp": "W1/W2",
+      "n": 3538
+    },
+    {
+      "league": "意甲",
+      "hyp": "W3",
+      "n": 3255
+    },
+    {
+      "league": "挪超",
+      "hyp": "W1/W2",
+      "n": 2274
+    },
+    {
+      "league": "挪超",
+      "hyp": "W3",
+      "n": 2079
+    },
+    {
+      "league": "比甲",
+      "hyp": "W1/W2",
+      "n": 2205
+    },
+    {
+      "league": "比甲",
+      "hyp": "W3",
+      "n": 2078
+    },
+    {
+      "league": "法甲",
+      "hyp": "W1/W2",
+      "n": 3207
+    },
+    {
+      "league": "法甲",
+      "hyp": "W3",
+      "n": 2952
+    },
+    {
+      "league": "苏超",
+      "hyp": "W1/W2",
+      "n": 1922
+    },
+    {
+      "league": "苏超",
+      "hyp": "W3",
+      "n": 1783
+    },
+    {
+      "league": "英冠",
+      "hyp": "W1/W2",
+      "n": 5106
+    },
+    {
+      "league": "英冠",
+      "hyp": "W3",
+      "n": 4893
+    },
+    {
+      "league": "英超",
+      "hyp": "W1/W2",
+      "n": 3543
+    },
+    {
+      "league": "英超",
+      "hyp": "W3",
+      "n": 3242
+    },
+    {
+      "league": "荷甲",
+      "hyp": "W1/W2",
+      "n": 2759
+    },
+    {
+      "league": "荷甲",
+      "hyp": "W3",
+      "n": 2547
+    },
+    {
+      "league": "葡超",
+      "hyp": "W1/W2",
+      "n": 2852
+    },
+    {
+      "league": "葡超",
+      "hyp": "W3",
+      "n": 2597
+    },
+    {
+      "league": "西甲",
+      "hyp": "W1/W2",
+      "n": 3562
+    },
+    {
+      "league": "西甲",
+      "hyp": "W3",
+      "n": 3241
+    }
+  ],
+  "season_n": [
+    {
+      "season": "2016-17",
+      "hyp": "W1/W2",
+      "n": 1273
+    },
+    {
+      "season": "2016-17",
+      "hyp": "W3",
+      "n": 1119
+    },
+    {
+      "season": "2017-18",
+      "hyp": "W1/W2",
+      "n": 3989
+    },
+    {
+      "season": "2017-18",
+      "hyp": "W3",
+      "n": 3713
+    },
+    {
+      "season": "2018-19",
+      "hyp": "W1/W2",
+      "n": 3986
+    },
+    {
+      "season": "2018-19",
+      "hyp": "W3",
+      "n": 3690
+    },
+    {
+      "season": "2019-20",
+      "hyp": "W1/W2",
+      "n": 3723
+    },
+    {
+      "season": "2019-20",
+      "hyp": "W3",
+      "n": 3452
+    },
+    {
+      "season": "2020-21",
+      "hyp": "W1/W2",
+      "n": 4185
+    },
+    {
+      "season": "2020-21",
+      "hyp": "W3",
+      "n": 3895
+    },
+    {
+      "season": "2021-22",
+      "hyp": "W1/W2",
+      "n": 4099
+    },
+    {
+      "season": "2021-22",
+      "hyp": "W3",
+      "n": 3823
+    },
+    {
+      "season": "2022-23",
+      "hyp": "W1/W2",
+      "n": 3978
+    },
+    {
+      "season": "2022-23",
+      "hyp": "W3",
+      "n": 3680
+    },
+    {
+      "season": "2023-24",
+      "hyp": "W1/W2",
+      "n": 3963
+    },
+    {
+      "season": "2023-24",
+      "hyp": "W3",
+      "n": 3684
+    },
+    {
+      "season": "2024-25",
+      "hyp": "W1/W2",
+      "n": 3922
+    },
+    {
+      "season": "2024-25",
+      "hyp": "W3",
+      "n": 3604
+    },
+    {
+      "season": "2025-26",
+      "hyp": "W1/W2",
+      "n": 3878
+    },
+    {
+      "season": "2025-26",
+      "hyp": "W3",
+      "n": 3556
+    }
+  ],
+  "hw3_supply_grid": {
+    "n_rows": 34216,
+    "hold_home=1": 5459,
+    "hold_away=1": 5482,
+    "hold_any=1": 9892,
+    "hold_both=1": 1049,
+    "next_arm_n_rows": 36782,
+    "next_arm_hold_any=1": 10366
+  },
+  "nextlg_phantom_rate": {
+    "league_rows_joined": 36996,
+    "hw3_nextlg_missing": 207,
+    "hw3_phantom_rank": 1854,
+    "hw3_pairing_unsafe": 719,
+    "w3_main_rows": 34216
+  },
+  "baseline_consensus": {
+    "universe_in_window": 47758,
+    "with_consensus": 42262,
+    "no_consensus": 5496
+  }
+}
