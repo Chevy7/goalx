@@ -78,7 +78,7 @@ def load_single_flags(store: CorpusStore) -> dict[str, bool]:
         if isinstance(parsed, dict):
             sid = parsed.get("sid")
             if isinstance(sid, str):
-                latest[sid] = parsed
+                latest[sid] = parsed  # sid=JC matchId（bronze 键域）
     flags: dict[str, bool] = {}
     for match_id, row in latest.items():
         payload = row.get("payload")
@@ -98,7 +98,12 @@ def load_single_flags(store: CorpusStore) -> dict[str, bool]:
 
 
 def build_jc_hhad_gold(
-    store: CorpusStore, duck_con: DuckCon, bridge_path: Path
+    store: CorpusStore,
+    duck_con: DuckCon,
+    bridge_path: Path,
+    *,
+    provider: str = GOLD_PROVIDER,
+    dataset: str = GOLD_JC_HHAD_DATASET,
 ) -> dict[str, object]:
     """
     全量重算并物化 JC hhad gold 面（幂等；确定性排序 → 字节级一致）。
@@ -127,7 +132,7 @@ def build_jc_hhad_gold(
                 "jc_single": single,
             }
         )
-    root = store.gold_path(GOLD_PROVIDER, GOLD_JC_HHAD_DATASET)
+    root = store.gold_path(provider, dataset)
     write_partition(root / "all", rows, JC_HHAD_GOLD_SCHEMA)
     report: dict[str, object] = {
         "gold_version": GOLD_JC_HHAD_VERSION,

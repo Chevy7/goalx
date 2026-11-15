@@ -197,6 +197,12 @@ class BacktestParams:
     jc_features: str = "off"
     # 身份桥研究库路径（jc_features=on 必填；jc_srct_identity 只读接入）
     jc_bridge_db: str = ""
+    # hhad 并列臂注册（hhad-impl I-04；spec §2.5 三硬律之二/三）：off=缺省
+    # 逐字节不变；skellam/gbm_linecond=已注册但**接线未开**——过预冻结门
+    # （evaluation.hhad_replay 判读词 A）前任何非 off 值 fail-closed 拒绝，
+    # 接线票落地的只是此处闸门翻转+消费面挂接（run params 身份已随本参数
+    # 入档，回放 run 与引擎 run 的臂身份同键）
+    hhad_arm: str = "off"
 
 
 @dataclass
@@ -1263,6 +1269,8 @@ VALID_BET_FILTERS = ("off", "buckets", "random")
 VALID_GBM_TUNINGS = ("off", "grid")
 # 票 36 JC 特征档位：off=缺省特征面不变；on=GBM 面+JC_GBM_FEATURES
 VALID_JC_FEATURES = ("off", "on")
+# hhad 并列臂枚举（hhad-impl I-04 注册面；消费接线未开——见 BacktestParams.hhad_arm 注）
+VALID_HHAD_ARMS = ("off", "skellam", "gbm_linecond")
 
 
 def _validate_gbm_tuning(params: BacktestParams) -> None:
@@ -1290,6 +1298,21 @@ def _validate_jc_features(params: BacktestParams) -> None:
             raise ValueError("jc_features=on 须填 jc_bridge_db（jc_srct_identity 桥）")
 
 
+def _validate_hhad_arm(params: BacktestParams) -> None:
+    """Hhad 并列臂 fail-loud（hhad-impl I-04：枚举合法+接线闸门）。"""
+    if params.hhad_arm not in VALID_HHAD_ARMS:
+        raise ValueError(
+            f"未知 hhad 并列臂 {params.hhad_arm!r}（合法: {list(VALID_HHAD_ARMS)}）"
+        )
+    if params.hhad_arm != "off":
+        raise ValueError(
+            f"hhad_arm={params.hhad_arm!r} 接线未开：预冻结门"
+            + "（evaluation.hhad_replay，prereg=docs/plans/hhad-model-"
+            + "20261115/spec.md §4）判读词 A 落地前 fail-closed"
+            + "（spec §2.5 三硬律之二）"
+        )
+
+
 def _validate_layer_params(params: BacktestParams) -> None:
     """模型层参数 fail-loud（correctness F2：开跑前拒绝，不半路炸 run）。"""
     if params.calibration not in CALIBRATION_KINDS:
@@ -1306,6 +1329,7 @@ def _validate_layer_params(params: BacktestParams) -> None:
         raise ValueError(f"未知模型线 {params.model!r}（合法: {list(VALID_MODELS)}）")
     _validate_gbm_tuning(params)
     _validate_jc_features(params)
+    _validate_hhad_arm(params)
     if params.bet_filter not in VALID_BET_FILTERS:
         raise ValueError(
             f"未知下注过滤 {params.bet_filter!r}（合法: {list(VALID_BET_FILTERS)}）"

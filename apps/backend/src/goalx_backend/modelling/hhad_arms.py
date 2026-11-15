@@ -24,6 +24,7 @@ spec §2.8）。
 from __future__ import annotations
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -175,7 +176,7 @@ def skellam_three_way(
     聚合（整数线精确等号 → D 格，无 push）。
     """
     k = np.arange(0, _MARGIN_GRID)
-    fact = np.array([_fact(int(i)) for i in k])
+    fact = np.array([math.factorial(int(i)) for i in k], dtype=float)
     ph = np.exp(-lam_h[:, None]) * np.power(lam_h[:, None], k[None, :]) / fact
     pa = np.exp(-lam_a[:, None]) * np.power(lam_a[:, None], k[None, :]) / fact
     out = np.zeros((len(lam_h), 3))
@@ -189,13 +190,6 @@ def skellam_three_way(
         out[:, 1] += np.where(grp == 0, p, 0.0)
         out[:, 2] += np.where(grp < 0, p, 0.0)
     return out / out.sum(axis=1, keepdims=True)
-
-
-def _fact(n: int) -> float:
-    out = 1.0
-    for i in range(2, n + 1):
-        out *= i
-    return out
 
 
 @dataclass(frozen=True)

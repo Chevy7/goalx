@@ -104,3 +104,23 @@ def test_feature_row_jc_none_is_transparent() -> None:
     """jc=None（off 臂/缺场）行为不变：行内无 jc 键。"""
     base = feature_row({"elo_diff": 1.0}, {"h": 0.5, "d": 0.3, "a": 0.2}, {})
     assert not set(base) & set(JC_GBM_FEATURES)
+
+
+# ---- hhad 并列臂注册（hhad-impl I-04；spec §2.5 三硬律：off 缺省/门未过接线不开） ----
+
+
+def test_hhad_arm_invalid_rejected() -> None:
+    with _raises_jc("未知 hhad 并列臂"):
+        _validate_layer_params(BacktestParams(hhad_arm="magic"))
+
+
+def test_hhad_arm_gate_closed_before_frozen_gate() -> None:
+    """注册≠接线：门（hhad_replay 判读词 A）未落前非 off 一律 fail-closed。"""
+    for arm in ("skellam", "gbm_linecond"):
+        with pytest.raises(ValueError, match="接线未开"):
+            _validate_layer_params(BacktestParams(hhad_arm=arm))
+
+
+def test_hhad_arm_off_default_valid() -> None:
+    """缺省 off 合法（run 行为/指纹逐字节不变——票 08/36 同惯例）。"""
+    _validate_layer_params(BacktestParams())

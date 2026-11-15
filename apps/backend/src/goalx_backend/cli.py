@@ -89,7 +89,11 @@ from goalx_backend.data import results as rs_store
 from goalx_backend.data import (
     tm_player_identity as tpi,
 )
-from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.corpus_store import (
+    GOLD_JC_HHAD_DATASET,
+    GOLD_PROVIDER,
+    CorpusStore,
+)
 from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
     archive538,
@@ -1008,9 +1012,17 @@ def _cmd_jc_hhad_gold(args: argparse.Namespace) -> None:
     apply_resource_limits(duck_con, settings.corpus_root / "tmp")
     store = CorpusStore(settings.corpus_root)
     db_path = Path(args.db) if args.db else settings.research_db_path
+    # connect_research 打开即自动迁移（桥表 DDL 幂等落定——load_bridge_links
+    # 只读打开不会迁移；连接本身不被消费，副作用是全部目的）
     rconn = connect_research(str(db_path))
     try:
-        report = jc_hhad_gold.build_jc_hhad_gold(store, duck_con, db_path)
+        report = jc_hhad_gold.build_jc_hhad_gold(
+            store,
+            duck_con,
+            db_path,
+            provider=GOLD_PROVIDER,
+            dataset=GOLD_JC_HHAD_DATASET,
+        )
     finally:
         duck_con.close()
         rconn.close()

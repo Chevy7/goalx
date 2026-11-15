@@ -12,7 +12,11 @@ B=线条件三向 GBM 全局池（min-pool 门槛，06 冷启动反例 2017-08 �
 - **主指标（唯一）**：E-56 谱系条件定价增益——6 主格（线组 {−1,+1,
   |线|≥2} × era 两段）×两臂（C/B）=12 检验格，ΔLL=mean(log p_arm −
   log p_jc)（nats），单侧 t + DM(1) 共报，BH 校正（FDR）跨 12 格；
-  warm-up 28 日剔除（fm23 同款）；
+  warm-up 28 日剔除（fm23 同款）+ 读数窗终点 2026-09-30、2627 季排除
+  （§4.3 与 E-56 首读可比；τ=0.05/m=7 属 E-56 自管线参数，不进入本
+  谱系比较）；结算标签=gold 比分（桥准入已剔 mismatch 行，score_check
+  ok 行上 gold 比分≡JC 官方 sectionsNo999——§2.7-5 bronze 标签面在
+  桥准入下构造等价，17 场 unavailable 不在面内）；
 - 判读词 A/B/C 预写输出（§4.4）。
 
 **一读不回头**（§4.6）：本模块纯计算无面写入，report 由调用方单次落盘；
@@ -36,12 +40,13 @@ from scipy.stats import t as t_dist
 
 from goalx_backend.data.jc_hhad_gold import load_gold_match_rows, load_jc_replay_rows
 from goalx_backend.evaluation.backtest import match_week_key
-from goalx_backend.evaluation.metrics import diebold_mariano
+from goalx_backend.evaluation.metrics import diebold_mariano, rps
 from goalx_backend.evaluation.multiple_testing import bh_adjusted_p
 from goalx_backend.modelling.dc_model import DCArtifact, TrainingRow, fit_dc_model
 from goalx_backend.modelling.gbm_model import GBMArtifact, fit_gbm_model
 from goalx_backend.modelling.hhad_arms import (
     HHAD_GBM_FEATURES,
+    MF_PREMATCH_FEATURES,
     SkellamHhadArtifact,
     SkellamTrainRow,
     fit_skellam_hhad,
@@ -53,8 +58,12 @@ LINEAGE_ALPHA = 0.05  # 主指标单侧 t 阈（BH 校正后）
 WARMUP_DAYS = 28  # E-56 谱系读数窗 warm-up（fm23 同款）
 LINEAGE_LINE_GROUPS = ("line_-1", "line_+1", "line_|>=2")
 LINEAGE_ERAS = ("psc_proxy", "trajectory")
+LINEAGE_ARMS = ("B", "C")  # 主指标臂族（n_cells=线组×era×臂=12 固定）
+LINEAGE_END = "2026-09-30"  # §4.3 读数窗终点（JC 银面止点）
+LINEAGE_EXCLUDE_SEASONS = ("2026-27",)  # §4.3：2627 季排除（银面断供尾）
 GBM_MIN_POOL = 3000  # B 臂 min-pool（spec §2.8；低于此 B 臂缺席该周）
 MIN_DC_POOL = 100  # A 臂联赛冷启动门（引擎 min_train_matches 同值）
+DEEP_LINE_ABS = 3  # §2.7-2 深线档：|线|≥3 场 had 侧特征系统性缺失
 
 _SELECTS = ("h", "d", "a")
 
@@ -96,11 +105,7 @@ def load_hhad_replay_face(
     过滤=admin 剔除/比分齐/整数线；派生 supremacy/gap 四列（符号律见
     hhad_arms 模块注）。行序 sid 升序（确定性）。
     """
-    mf_cols = [
-        c
-        for c in HHAD_GBM_FEATURES
-        if not c.startswith(("jc_", "supremacy_", "gap_", "fd_supremacy", "fd_gap"))
-    ]
+    mf_cols = list(MF_PREMATCH_FEATURES)  # match_features 原生列（单源）
     raws = load_jc_replay_rows(duck_con, jc_gold_parquet, mf_cols)
     out: list[HhadReplayRow] = []
     for raw in raws:
@@ -164,15 +169,6 @@ def load_dc_universe(
             )
         )
     return pools
-
-
-def _rps(probs: tuple[float, float, float], y: int) -> float:
-    """有序三分类 RPS（metrics.rps 同式，回放面内联向量化前置件）。"""
-    o1 = 1.0 if y == 0 else 0.0
-    o2 = 1.0 if y <= 1 else 0.0
-    p1 = probs[0]
-    p2 = probs[0] + probs[1]
-    return ((p1 - o1) ** 2 + (p2 - o2) ** 2) / 2.0
 
 
 def _logscore(probs: tuple[float, float, float], y: int) -> float:
@@ -328,26 +324,34 @@ def _lineage_block(preds: list[dict[str, Any]]) -> dict[str, Any]:
     """主指标块：6 格 × 两臂 ΔLL vs JC 收盘（warm-up 外），BH 跨 12 格。"""
     face_start = min(p["kickoff"] for p in preds) if preds else None
 
-    def warm(p: dict[str, Any]) -> bool:
+    def past_warmup(p: dict[str, Any]) -> bool:
         # E-56 谱系 warm-up：面起 28 日外（fm23 同款）
         return face_start is not None and (
             _days_between(face_start, p["kickoff"]) >= WARMUP_DAYS
         )
 
+    in_window = [
+        p
+        for p in preds
+        if p["kickoff"] <= LINEAGE_END and p["season"] not in LINEAGE_EXCLUDE_SEASONS
+    ]
     cells: list[tuple[str, float]] = []
     lineage: dict[str, Any] = {}
-    for arm in ("B", "C"):
+    for arm in LINEAGE_ARMS:
         for lg in LINEAGE_LINE_GROUPS:
             for era in LINEAGE_ERAS:
                 rows = [
                     p
-                    for p in preds
+                    for p in in_window
                     if p[arm] is not None
                     and p["line_group"] == lg
                     and p["era"] == era
-                    and warm(p)
+                    and past_warmup(p)
                 ]
                 if not rows:
+                    # §4.5 族尺寸固定：空格垫 p=1.0 占位（multiple_testing
+                    # 模块注：垫底占位不改真实候选秩次）
+                    cells.append((f"{arm}|{lg}|{era}", 1.0))
                     continue
                 diff = np.array(
                     [
@@ -386,14 +390,19 @@ def _metrics(preds: list[dict[str, Any]], audit: dict[str, int]) -> dict[str, An
         a: [(p[a], p["y"]) for p in preds if p[a] is not None] for a in arms
     }
     report: dict[str, Any] = {
+        # §2.7-2 深线显式账目：|线|≥3 场 had 侧特征系统性缺失（B 臂 NaN
+        # 原生缺值、C 臂 supremacy 在则仍在）——账目可见不静默
+        "line_deep_rows": sum(1 for p in preds if abs(p["line"]) >= DEEP_LINE_ABS),
         "prereg": {
             "gate_alpha": GATE_ALPHA,
             "lineage_alpha": LINEAGE_ALPHA,
             "warmup_days": WARMUP_DAYS,
             "line_groups": LINEAGE_LINE_GROUPS,
             "eras": LINEAGE_ERAS,
+            "lineage_end": LINEAGE_END,
+            "lineage_exclude_seasons": LINEAGE_EXCLUDE_SEASONS,
             "gbm_min_pool": GBM_MIN_POOL,
-            "n_cells": len(LINEAGE_LINE_GROUPS) * len(LINEAGE_ERAS) * 2,
+            "n_cells": len(LINEAGE_LINE_GROUPS) * len(LINEAGE_ERAS) * len(LINEAGE_ARMS),
         },
         "coverage": audit | {"pred_rows": len(preds)},
     }
@@ -408,7 +417,7 @@ def _metrics(preds: list[dict[str, Any]], audit: dict[str, int]) -> dict[str, An
         if not pairs:
             gate[arm] = {"n_pair": 0, "verdict": "absent"}
             continue
-        diff = np.array([_rps(pa, y) - _rps(pb, y) for pa, pb, y in pairs])
+        diff = np.array([rps(pa, y) - rps(pb, y) for pa, pb, y in pairs])
         t, p_one = _one_sided_t(-diff)  # H1: arm 优于 A（RPS 差取负）
         mean_d = float(diff.mean())
         gate[arm] = {
@@ -423,14 +432,14 @@ def _metrics(preds: list[dict[str, Any]], audit: dict[str, int]) -> dict[str, An
     report["rps_overall"] = {
         arm: {
             "n": len(rows),
-            "rps": float(np.mean([_rps(pr, y) for pr, y in rows])) if rows else None,
+            "rps": float(np.mean([rps(pr, y) for pr, y in rows])) if rows else None,
         }
         for arm, rows in by_arm.items()
     }
     jc_rows = [(p["jc"], p["y"]) for p in preds]
     report["rps_overall"]["jc_close"] = {
         "n": len(jc_rows),
-        "rps": float(np.mean([_rps(pr, y) for pr, y in jc_rows])) if jc_rows else None,
+        "rps": float(np.mean([rps(pr, y) for pr, y in jc_rows])) if jc_rows else None,
     }
     # 主指标块（§4.1/§4.5：warm-up+12 格+BH）
     lineage_block = _lineage_block(preds)
@@ -449,7 +458,7 @@ def _metrics(preds: list[dict[str, Any]], audit: dict[str, int]) -> dict[str, An
                 **{
                     arm: float(
                         np.mean(
-                            [_rps(p[arm], p["y"]) for p in sub if p[arm] is not None]
+                            [rps(p[arm], p["y"]) for p in sub if p[arm] is not None]
                         )
                     )
                     for arm in arms
