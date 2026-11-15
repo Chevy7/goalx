@@ -1,7 +1,7 @@
 # 14 回测调参路径性能画像与根因票（用户裁定 2026-11-14：性能异常一律根因+解决）
 
 Type: research
-Status: resolved（合 main；correctness 三结论全立：91.8% 根因/负载归因=推断成立/b 案三路留人裁；F1 线程化变体回归选项空间）
+Status: resolved（合 main；correctness 三结论全立：91.8% 根因/负载归因=推断成立/b 案终裁=线程化实测死〔探针 14b：t4 慢 2.54×/t8 慢 5.92×，num_threads=1 即最优、_base_params 不动〕；跨周批处理 ~21min 留门=调参 run 频率上升时开结构票）
 
 ## Question
 
