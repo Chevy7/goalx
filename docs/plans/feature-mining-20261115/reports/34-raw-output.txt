@@ -1,0 +1,13 @@
+E-59 条件对比验证读数摘要（读数日 2026-11-15T00:00:00.000+00:00；单次回放一读不回头）
+复现门：{"face_rows_8.47M": {"ok": true, "detail": "rows=8470926（金值级 8470926±50000）"}, "invalid_odds_rows": {"ok": true, "detail": "invalid=64（金值 64）"}, "boundary_rows": {"ok": true, "detail": "boundary=20941（金值 20941）"}, "top8x14_min_cell": {"ok": true, "detail": "min_cell={'book': 'Betfair', 'league': '比甲', 'coverage': 0.9874}（线 ≥0.987）"}, "leagues_14": {"ok": true, "detail": "leagues=14"}, "books_unmatched_empty": {"ok": true, "detail": "unmatched=[]"}, "coverage_min_cell": {"book": "Betfair", "league": "比甲", "coverage": 0.9874}}
+面钉：{"watermark_observed_at": "2026-11-10T17:00:07.000+00:00", "last_full_run_at": "2026-11-15T05:14:52+00:00", "n_panel_rows": 325143, "n_residual_rows": 250217, "n_baseline_matches": 40677}
+主判｜d_H>0 面内 a_H>0 vs a_H≤0（净全局校准）：n=36706（组+ 33072/组≤0 3634，场 8453） γ=+0.05761 面级失校=+1.2553pp 组+率=0.49425 组≤0率=0.43864 Δ_raw=+0.2406pp Δ=+0.2522pp SE_cl=0.8940pp z_cl=+0.282 p_cl=0.3889｜行独立 z=+0.314 p=0.3768
+Shin 臂：n=36706 γ=+0.03368 Δ_raw=+0.0387pp Δ=+0.0473pp z_cl=+0.053 p_cl=0.4789
+分季 2022-23：n=17926 Δ=-0.4218pp z_cl=-0.332 p_cl=0.6299
+分季 2023-24：n=18780 Δ=+1.1008pp z_cl=+0.880 p_cl=0.1895
+确认窗（只报不判）：n=35311 Δ=+0.4023pp z_cl=+0.439 p_cl=0.3302
+μ̂ 分母账：{"per_season_valid_books_avg": {"2016-17": 288.226, "2017-18": 247.556, "2018-19": 188.034, "2019-20": 195.256, "2020-21": 179.623, "2021-22": 164.672, "2022-23": 266.897, "2023-24": 163.822, "2024-25": 149.32, "2025-26": 167.44, "2026-27": 286.777}, "per_season_matches": {"2016-17": 1585, "2017-18": 4637, "2018-19": 4740, "2019-20": 4205, "2020-21": 4851, "2021-22": 4538, "2022-23": 4400, "2023-24": 4387, "2024-25": 4491, "2025-26": 4434, "2026-27": 1481}, "distinct_bookmakers_in_face": 766, "note": "μ̂ 分母=全书面 LOO 共识；逐季有效书数均值=W5 组成漂移读侧账"}
+AH 复现臂｜恒等腿（+0.5 主腿，市场半独立）：n=5663（组+ 5368/组≤0 295，场 1235） γ=+0.04118 Δ_raw=-1.8811pp Δ=-1.8809pp z_cl=-0.602 p_cl=0.7265
+AH 装配账：{"n_fixtures": 40698, "n_sid_with_ah": 40688, "home_leg_book_rows": 54646, "away_leg_book_rows": 25341, "matches_home_leg_ok": 5758, "matches_away_leg_ok": 2661, "corr_leg_home": 0.9501664077161981, "corr_leg_away": 0.9171018472972106, "corr_pairs_home": 5758, "corr_pairs_away": 2661, "identity_selfcheck_failures": 0, "n_ah_books": 11}
+判决门：{"p_cl_main": 0.3889435702777452, "alpha": 0.05, "ah_delta": -0.018809214699760102, "ah_same_direction": false}
+判决：条件对比不显著（增量被全局失校+一阶楔解释）——E-59 降格为「一阶楔子复合体监测项」，验证收档（2627 前向监测保留）
