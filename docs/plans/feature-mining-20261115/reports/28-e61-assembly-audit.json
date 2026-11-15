@@ -1,0 +1,35 @@
+{
+ "model_rows": 38316,
+ "universe": 49239,
+ "1x2_div": {},
+ "ah": {
+  "sid_total": 49229,
+  "tgt_line_unstable": 215965,
+  "d6_line_unstable": 99591,
+  "f1_line_unstable": 18015,
+  "f3_missing": 13431,
+  "tgt_missing": 11066,
+  "f2_missing": 21130,
+  "f1_missing": 1497,
+  "invalid_6h": 8
+ },
+ "ou": {
+  "sid_total": 49229,
+  "f3_missing": 13433,
+  "tgt_line_unstable": 208563,
+  "tgt_missing": 10452,
+  "d6_line_unstable": 107190,
+  "f1_line_unstable": 19206,
+  "f2_missing": 15050,
+  "f1_missing": 696,
+  "invalid_6h": 6
+ },
+ "1x2": {
+  "sid_total": 43748,
+  "f2_missing": 26177,
+  "f3_missing": 7952,
+  "invalid_6h": 4
+ },
+ "identity_fail": false,
+ "pit_fail": false
+}

@@ -1,0 +1,71 @@
+{
+ "role": "读后增补：经济门 prereg 语义口径（无条件策略 EV）——步骤 3 条件口径有偏（错向损失不入账）；统计读数零重算",
+ "unconditional_ev": {
+  "f1:ah": {
+   "n": 13080,
+   "unconditional_ev_pp": -0.2318,
+   "gate_pp": 0.5,
+   "gate_pass_unconditional": false
+  },
+  "f3:ah": {
+   "n": 18720,
+   "unconditional_ev_pp": 0.3323,
+   "gate_pp": 0.5,
+   "gate_pass_unconditional": false
+  },
+  "f1:ou": {
+   "n": 11722,
+   "unconditional_ev_pp": -0.0787,
+   "gate_pp": 0.5,
+   "gate_pass_unconditional": false
+  },
+  "f3:ou": {
+   "n": 20015,
+   "unconditional_ev_pp": 0.5876,
+   "gate_pp": 0.5,
+   "gate_pass_unconditional": true
+  },
+  "f1:1x2": {
+   "n": 21357,
+   "unconditional_ev_pp": 0.2694,
+   "gate_pp": 0.5,
+   "gate_pass_unconditional": false
+  },
+  "f3:1x2": {
+   "n": 35771,
+   "unconditional_ev_pp": 4.0122,
+   "gate_pp": 0.5,
+   "gate_pass_unconditional": true
+  }
+ },
+ "f3_timing": {
+  "model_cutoff_lag_days_top": [
+   [
+    1.0,
+    11229
+   ],
+   [
+    7.0,
+    7704
+   ],
+   [
+    2.0,
+    6394
+   ],
+   [
+    6.0,
+    5916
+   ],
+   [
+    4.0,
+    3285
+   ]
+  ],
+  "t6h_to_kickoff_days": {
+   "median": 11.81,
+   "p10": 5.61,
+   "p90": 20.81
+  },
+  "conclusion": "模型信息截止（T−1..T−7，中位 T−1）晚于 t_6h（中位 T−10.2）——特征③在下注时点不可得，E-61 下注时点 PIT 条款对③不可执行"
+ }
+}
