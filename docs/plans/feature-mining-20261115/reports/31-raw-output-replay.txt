@@ -1,0 +1,18 @@
+bets assembled: 39 (assembler 与 02 覆盖账同一段代码)
+
+cells (n / EV / CI95):
+  15-60m  |1-2pp  n=  0 EV=— CI=[—, —] p=1.0000 adj=1.0000
+  15-60m  |2-5pp  n=  0 EV=— CI=[—, —] p=1.0000 adj=1.0000
+  15-60m  |5pp+   n=  0 EV=— CI=[—, —] p=1.0000 adj=1.0000
+  lag<15m |1-2pp  n= 35 EV=-63.4% CI=[-100.0%, -17.2%] p=0.9932 adj=1.0000
+  lag<15m |2-5pp  n=  4 EV=+119.2% CI=[-100.0%, +338.5%] p=0.1815 adj=1.0000
+  lag<15m |5pp+   n=  0 EV=— CI=[—, —] p=1.0000 adj=1.0000
+  lag>60m |1-2pp  n=  0 EV=— CI=[—, —] p=1.0000 adj=1.0000
+  lag>60m |2-5pp  n=  0 EV=— CI=[—, —] p=1.0000 adj=1.0000
+  lag>60m |5pp+   n=  0 EV=— CI=[—, —] p=1.0000 adj=1.0000
+
+overall: n=39 EV=-0.44641025641025633 hit=0.1282051282051282 line=0.18925610758633427
+convergence: {'n_bets': 39, 'jc_followed_any': 6, 'follow_rate': 0.15384615384615385, 'leg_shortened_toward_sharp': 6, 'shorten_rate_given_follow': 1.0, 'follow_delay_min_median': 7.933333333333334}
+
+VERDICT: 全阴——JC 迟钝不可剥削（抽水后），归档留门（重开=JC 调价机制变化）
+winners: []
