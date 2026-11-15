@@ -648,7 +648,10 @@ def build_ah_identity_face(
     home_n_sid: dict[str, int] = {}
     selfcheck_fail = 0
 
-    for sid, (league, season, hg, ag) in fixtures.items():
+    # F3（correctness）：行按 (sid,book) 排序后聚合——消 duckdb 并行行序在
+    # 浮点累加（LOO 和）上的 1 ULP 抖动，保「同库同码确定性重算」逐位成立
+    for sid in sorted(fixtures):
+        league, season, hg, ag = fixtures[sid]
         books = anchors.get(sid)
         if not books:
             continue
@@ -691,8 +694,9 @@ def build_ah_identity_face(
             sid_list.append(sid)
         m = sid_pos[sid]
         n = len(home_rows)
-        s_pi = sum(p for _, p in home_rows)
-        for book, p in home_rows:
+        home_rows_sorted = sorted(home_rows)  # F3：书序定序→和/行发射逐位确定
+        s_pi = sum(p for _, p in home_rows_sorted)
+        for book, p in home_rows_sorted:
             if book not in book_ids:
                 book_ids[book] = len(book_ids)
             rows_match.append(m)

@@ -279,8 +279,10 @@ def test_ah_pit_three_column_replication(contrast_mod) -> None:
     assert not ok[seasons < 2].any()  # 首两季只建基线（§1 铁律字面）
 
 
-# --- 读数金值 pin（2026-11-15 单次回放读数；确定性复跑防回归） ----------------
-# 来源 reports/34-e59-contrast.json（票 34 落盘件）；改脚本统计路径=红。
+# --- 读数金值 pin（钉落盘读数字面+判决逻辑，2026-11-15 单次回放） -------------
+# 字面=reports/34-e59-contrast.json（票 34 落盘件）的人工转录：断言是字面量
+# 对字面量——守转录漂移与判决词逻辑，**非脚本重跑回归门**；重跑对账须比
+# JSON（F2 备案：correctness 2026-11-15）。
 
 _GOLD_MAIN = {
     "n": 36706,
