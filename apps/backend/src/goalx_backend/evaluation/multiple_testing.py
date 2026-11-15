@@ -83,11 +83,19 @@ class DualDenominatorBH:
     survivors_full: frozenset[str]
 
     def as_report(self) -> dict[str, Any]:
-        """报告面（周报/轮裁定 stdout 消费的双口径摘要）。"""
+        """
+        报告面（周报/轮裁定 stdout 消费的双口径摘要）。
+
+        ``adj_p_filtered``/``adj_p_full`` 逐候选随报告面外发（票 18 W1：
+        「BH adj 全 1.0」式摘要会吞掉 step-up 单调化封顶形态——全族 adj 可
+        齐等于 max(p)·m/m（如 E-53 九格全 0.987），与 1.0 语义不同）。
+        """
         return {
             "alpha": self.alpha,
             "m_full": self.m_full,
             "m_filtered": self.m_filtered,
+            "adj_p_filtered": dict(sorted(self.adj_p_filtered.items())),
+            "adj_p_full": dict(sorted(self.adj_p_full.items())),
             "survivors": sorted(self.survivors),
             "survivors_full": sorted(self.survivors_full),
             "removed": [(row.key, row.supply, row.note) for row in self.removed],

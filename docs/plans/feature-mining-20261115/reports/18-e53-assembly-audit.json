@@ -1,0 +1,22 @@
+{
+  "universe_settled": 49239,
+  "ah": {
+    "anchor_missing_windows": 25031,
+    "non_half_line_excluded": 93297,
+    "guardrail_filtered": 1642
+  },
+  "ah_face_rows": 122656,
+  "ou": {
+    "anchor_missing_windows": 24835,
+    "non_half_line_excluded": 87113,
+    "guardrail_filtered": 1726
+  },
+  "ou_face_rows": 122852,
+  "1x2": {
+    "consensus_floor_unmet": 24691
+  },
+  "sum_pi_violations": 0,
+  "built_at": "2026-11-15 10:33:15",
+  "identity_failures": [],
+  "identity_result": "全过（Σπ≡1 / 净跨阶≡Δ中位线/0.25 双路对账 / 阶梯 / ΣΔπ≡0）"
+}
