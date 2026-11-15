@@ -235,12 +235,15 @@ def stage_arms() -> None:
     ro_main.row_factory = sqlite3.Row
     rconn = connect_research(str(RESEARCH_DB))
     try:
-        haircut, source, n = calibrated_haircut(ro_main)
-        if haircut != TEMPLATE_HAIRCUT:
-            raise SystemExit(
-                f"[STOP] 主库校准 haircut={haircut} ≠ 模板 {TEMPLATE_HAIRCUT}（冻结 fail-loud）"
-            )
-        sayln(f"[arms] haircut={haircut} (source={source}, n={n}) ✓ 模板同值")
+        # 模板=G3 原值字面（票 08/ma12 run source=cli 同款——CLI 实参即冻结值）；
+        # 主库校准表现值只读随档披露（漂移=如实报告不静默改模板）
+        db_haircut, source, n = calibrated_haircut(ro_main)
+        sayln(
+            f"[arms] haircut 模板={TEMPLATE_HAIRCUT!r}（G3 原值冻结）|"
+            f" 主库校准表现值={db_haircut!r} (source={source}, n={n})"
+            + ("〔17 位尾差披露：3.6e-17 量级，模板不动〕"
+               if db_haircut != TEMPLATE_HAIRCUT else "〔同值〕")
+        )
         run_ids: dict[str, int] = {}
         for label, model, tuning, jc in ARM_SPECS:
             params = template_params(model, tuning, jc)

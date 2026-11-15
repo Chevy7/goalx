@@ -63,6 +63,9 @@ OWNERS: dict[str, set[str]] = {
         "odds_change_event",
         "bookmaker",
         "srct_night_summaries",
+        # feature-mining 票 36：JC 银层事件视图（ingest/jc_silver.py 物化，
+        # data/jc_hhad_features.py 特征面只读消费）
+        "jc_sp_change_event",
         # autoresearch 票 18：detail 银层视图（data/coach_crosscheck 只读消费）
         "match_detail",
         # 票 78：自算 Elo 逐场赛前值（ingest/elo_silver.py 物化）
