@@ -104,3 +104,6 @@ apps/web/data/
 
 # ZCode 工具会话目录（本机产物，非仓库内容）
 .zcode/
+
+# E-57 回放逐场轨迹（#35 持久化件，9MB>pre-commit 大文件线；worktree 本地留存+脚本确定性可再生，fm 票 24）
+docs/plans/feature-mining-20261115/reports/24-e57-trajectory.jsonl

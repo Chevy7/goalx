@@ -1,0 +1,10656 @@
+{
+ "built_at": "2026-11-15 12:18:51",
+ "n_floor_cell_window": 30,
+ "n_floor_pool_cell": 30,
+ "min_windows_for_slope": 4,
+ "window_years": {
+  "0": [
+   2016,
+   2018
+  ],
+  "1": [
+   2017,
+   2019
+  ],
+  "2": [
+   2018,
+   2020
+  ],
+  "3": [
+   2019,
+   2021
+  ],
+  "4": [
+   2020,
+   2022
+  ],
+  "5": [
+   2021,
+   2023
+  ],
+  "6": [
+   2022,
+   2024
+  ],
+  "7": [
+   2023,
+   2025
+  ]
+ },
+ "coverage": {
+  "obs_counts": {
+   "had": {
+    "[1.0,1.5)": 7377,
+    "[1.5,2.0)": 8966,
+    "[2.0,2.5)": 7770,
+    "[2.5,3.5)": 21833,
+    "[3.5,5.0)": 15638,
+    "[5.0,8.0)": 7207,
+    "[8.0,∞)": 2513
+   },
+   "hhad": {
+    "[1.0,1.5)": 10,
+    "[1.5,2.0)": 3246,
+    "[2.0,2.5)": 6930,
+    "[2.5,3.5)": 10563,
+    "[3.5,5.0)": 4814,
+    "[5.0,8.0)": 9,
+    "[8.0,∞)": 0
+   },
+   "ttg": {
+    "[1.0,1.5)": 0,
+    "[1.5,2.0)": 0,
+    "[2.0,2.5)": 0,
+    "[2.5,3.5)": 2159,
+    "[3.5,5.0)": 3014,
+    "[5.0,8.0)": 0,
+    "[8.0,∞)": 0
+   }
+  },
+  "leagues": [
+   "德甲",
+   "意甲",
+   "挪超",
+   "欧冠杯",
+   "欧罗巴杯",
+   "比甲",
+   "法甲",
+   "苏超",
+   "英冠",
+   "英超",
+   "荷甲",
+   "葡超",
+   "西甲"
+  ],
+  "pool_obs_had": 19710
+ },
+ "map1_cells": [
+  {
+   "league": "德甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 580,
+   "windows": {
+    "0": {
+     "n": 146,
+     "mean_pp": 2.102
+    },
+    "1": {
+     "n": 85,
+     "mean_pp": 1.385
+    },
+    "2": {
+     "n": 47,
+     "mean_pp": 1.307
+    },
+    "3": {
+     "n": 48,
+     "mean_pp": 1.886
+    },
+    "4": {
+     "n": 55,
+     "mean_pp": 1.729
+    },
+    "5": {
+     "n": 58,
+     "mean_pp": 1.886
+    },
+    "6": {
+     "n": 77,
+     "mean_pp": 1.881
+    },
+    "7": {
+     "n": 64,
+     "mean_pp": 2.19
+    }
+   },
+   "valid_window_means": {
+    "0": 2.102,
+    "1": 1.385,
+    "2": 1.307,
+    "3": 1.886,
+    "4": 1.729,
+    "5": 1.886,
+    "6": 1.881,
+    "7": 2.19
+   },
+   "slope_pp_per_year": 0.0557,
+   "slope_windows": 8,
+   "first_valid_pp": 2.102,
+   "last_valid_pp": 2.19,
+   "delta_pp": 0.088,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 731,
+   "windows": {
+    "0": {
+     "n": 208,
+     "mean_pp": 2.053
+    },
+    "1": {
+     "n": 77,
+     "mean_pp": 1.772
+    },
+    "2": {
+     "n": 50,
+     "mean_pp": 1.668
+    },
+    "3": {
+     "n": 79,
+     "mean_pp": 2.103
+    },
+    "4": {
+     "n": 70,
+     "mean_pp": 2.217
+    },
+    "5": {
+     "n": 35,
+     "mean_pp": 2.204
+    },
+    "6": {
+     "n": 110,
+     "mean_pp": 1.696
+    },
+    "7": {
+     "n": 102,
+     "mean_pp": 2.142
+    }
+   },
+   "valid_window_means": {
+    "0": 2.053,
+    "1": 1.772,
+    "2": 1.668,
+    "3": 2.103,
+    "4": 2.217,
+    "5": 2.204,
+    "6": 1.696,
+    "7": 2.142
+   },
+   "slope_pp_per_year": 0.0234,
+   "slope_windows": 8,
+   "first_valid_pp": 2.053,
+   "last_valid_pp": 2.142,
+   "delta_pp": 0.09,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 625,
+   "windows": {
+    "0": {
+     "n": 209,
+     "mean_pp": 1.174
+    },
+    "1": {
+     "n": 60,
+     "mean_pp": 1.416
+    },
+    "2": {
+     "n": 51,
+     "mean_pp": 1.34
+    },
+    "3": {
+     "n": 46,
+     "mean_pp": 1.763
+    },
+    "4": {
+     "n": 50,
+     "mean_pp": 1.558
+    },
+    "5": {
+     "n": 38,
+     "mean_pp": 1.241
+    },
+    "6": {
+     "n": 64,
+     "mean_pp": 1.186
+    },
+    "7": {
+     "n": 107,
+     "mean_pp": 1.466
+    }
+   },
+   "valid_window_means": {
+    "0": 1.174,
+    "1": 1.416,
+    "2": 1.34,
+    "3": 1.763,
+    "4": 1.558,
+    "5": 1.241,
+    "6": 1.186,
+    "7": 1.466
+   },
+   "slope_pp_per_year": 0.0046,
+   "slope_windows": 8,
+   "first_valid_pp": 1.174,
+   "last_valid_pp": 1.466,
+   "delta_pp": 0.291,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 1497,
+   "windows": {
+    "0": {
+     "n": 507,
+     "mean_pp": 0.944
+    },
+    "1": {
+     "n": 134,
+     "mean_pp": 1.021
+    },
+    "2": {
+     "n": 117,
+     "mean_pp": 1.059
+    },
+    "3": {
+     "n": 146,
+     "mean_pp": 1.159
+    },
+    "4": {
+     "n": 145,
+     "mean_pp": 1.252
+    },
+    "5": {
+     "n": 65,
+     "mean_pp": 1.134
+    },
+    "6": {
+     "n": 166,
+     "mean_pp": 1.015
+    },
+    "7": {
+     "n": 217,
+     "mean_pp": 1.085
+    }
+   },
+   "valid_window_means": {
+    "0": 0.944,
+    "1": 1.021,
+    "2": 1.059,
+    "3": 1.159,
+    "4": 1.252,
+    "5": 1.134,
+    "6": 1.015,
+    "7": 1.085
+   },
+   "slope_pp_per_year": 0.0152,
+   "slope_windows": 8,
+   "first_valid_pp": 0.944,
+   "last_valid_pp": 1.085,
+   "delta_pp": 0.141,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1375,
+   "windows": {
+    "0": {
+     "n": 352,
+     "mean_pp": 1.229
+    },
+    "1": {
+     "n": 177,
+     "mean_pp": 1.01
+    },
+    "2": {
+     "n": 102,
+     "mean_pp": 0.959
+    },
+    "3": {
+     "n": 135,
+     "mean_pp": 1.236
+    },
+    "4": {
+     "n": 129,
+     "mean_pp": 1.254
+    },
+    "5": {
+     "n": 93,
+     "mean_pp": 1.22
+    },
+    "6": {
+     "n": 189,
+     "mean_pp": 1.059
+    },
+    "7": {
+     "n": 198,
+     "mean_pp": 1.279
+    }
+   },
+   "valid_window_means": {
+    "0": 1.229,
+    "1": 1.01,
+    "2": 0.959,
+    "3": 1.236,
+    "4": 1.254,
+    "5": 1.22,
+    "6": 1.059,
+    "7": 1.279
+   },
+   "slope_pp_per_year": 0.0166,
+   "slope_windows": 8,
+   "first_valid_pp": 1.229,
+   "last_valid_pp": 1.279,
+   "delta_pp": 0.05,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 591,
+   "windows": {
+    "0": {
+     "n": 147,
+     "mean_pp": 1.103
+    },
+    "1": {
+     "n": 76,
+     "mean_pp": 0.842
+    },
+    "2": {
+     "n": 45,
+     "mean_pp": 0.773
+    },
+    "3": {
+     "n": 45,
+     "mean_pp": 1.02
+    },
+    "4": {
+     "n": 62,
+     "mean_pp": 0.926
+    },
+    "5": {
+     "n": 62,
+     "mean_pp": 1.079
+    },
+    "6": {
+     "n": 86,
+     "mean_pp": 1.043
+    },
+    "7": {
+     "n": 68,
+     "mean_pp": 1.176
+    }
+   },
+   "valid_window_means": {
+    "0": 1.103,
+    "1": 0.842,
+    "2": 0.773,
+    "3": 1.02,
+    "4": 0.926,
+    "5": 1.079,
+    "6": 1.043,
+    "7": 1.176
+   },
+   "slope_pp_per_year": 0.0278,
+   "slope_windows": 8,
+   "first_valid_pp": 1.103,
+   "last_valid_pp": 1.176,
+   "delta_pp": 0.072,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 163,
+   "windows": {
+    "0": {
+     "n": 48,
+     "mean_pp": 0.916
+    },
+    "1": {
+     "n": 21,
+     "mean_pp": 0.822
+    },
+    "2": {
+     "n": 14,
+     "mean_pp": 0.673
+    },
+    "3": {
+     "n": 14,
+     "mean_pp": 0.734
+    },
+    "4": {
+     "n": 8,
+     "mean_pp": 0.88
+    },
+    "5": {
+     "n": 15,
+     "mean_pp": 0.738
+    },
+    "6": {
+     "n": 25,
+     "mean_pp": 0.858
+    },
+    "7": {
+     "n": 18,
+     "mean_pp": 0.966
+    }
+   },
+   "valid_window_means": {
+    "0": 0.916
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 886,
+   "windows": {
+    "0": {
+     "n": 268,
+     "mean_pp": 1.934
+    },
+    "1": {
+     "n": 98,
+     "mean_pp": 1.794
+    },
+    "2": {
+     "n": 102,
+     "mean_pp": 2.18
+    },
+    "3": {
+     "n": 63,
+     "mean_pp": 1.841
+    },
+    "4": {
+     "n": 76,
+     "mean_pp": 2.112
+    },
+    "5": {
+     "n": 80,
+     "mean_pp": 1.806
+    },
+    "6": {
+     "n": 105,
+     "mean_pp": 1.66
+    },
+    "7": {
+     "n": 94,
+     "mean_pp": 2.023
+    }
+   },
+   "valid_window_means": {
+    "0": 1.934,
+    "1": 1.794,
+    "2": 2.18,
+    "3": 1.841,
+    "4": 2.112,
+    "5": 1.806,
+    "6": 1.66,
+    "7": 2.023
+   },
+   "slope_pp_per_year": -0.0107,
+   "slope_windows": 8,
+   "first_valid_pp": 1.934,
+   "last_valid_pp": 2.023,
+   "delta_pp": 0.089,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 842,
+   "windows": {
+    "0": {
+     "n": 206,
+     "mean_pp": 1.931
+    },
+    "1": {
+     "n": 80,
+     "mean_pp": 1.678
+    },
+    "2": {
+     "n": 82,
+     "mean_pp": 1.985
+    },
+    "3": {
+     "n": 68,
+     "mean_pp": 2.437
+    },
+    "4": {
+     "n": 75,
+     "mean_pp": 2.724
+    },
+    "5": {
+     "n": 86,
+     "mean_pp": 2.112
+    },
+    "6": {
+     "n": 118,
+     "mean_pp": 2.087
+    },
+    "7": {
+     "n": 127,
+     "mean_pp": 2.255
+    }
+   },
+   "valid_window_means": {
+    "0": 1.931,
+    "1": 1.678,
+    "2": 1.985,
+    "3": 2.437,
+    "4": 2.724,
+    "5": 2.112,
+    "6": 2.087,
+    "7": 2.255
+   },
+   "slope_pp_per_year": 0.0593,
+   "slope_windows": 8,
+   "first_valid_pp": 1.931,
+   "last_valid_pp": 2.255,
+   "delta_pp": 0.324,
+   "no_narrowing": true
+  },
+  {
+   "league": "意甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 703,
+   "windows": {
+    "0": {
+     "n": 175,
+     "mean_pp": 1.215
+    },
+    "1": {
+     "n": 82,
+     "mean_pp": 1.332
+    },
+    "2": {
+     "n": 67,
+     "mean_pp": 1.771
+    },
+    "3": {
+     "n": 78,
+     "mean_pp": 1.394
+    },
+    "4": {
+     "n": 54,
+     "mean_pp": 1.903
+    },
+    "5": {
+     "n": 53,
+     "mean_pp": 1.749
+    },
+    "6": {
+     "n": 98,
+     "mean_pp": 1.494
+    },
+    "7": {
+     "n": 96,
+     "mean_pp": 1.619
+    }
+   },
+   "valid_window_means": {
+    "0": 1.215,
+    "1": 1.332,
+    "2": 1.771,
+    "3": 1.394,
+    "4": 1.903,
+    "5": 1.749,
+    "6": 1.494,
+    "7": 1.619
+   },
+   "slope_pp_per_year": 0.0486,
+   "slope_windows": 8,
+   "first_valid_pp": 1.215,
+   "last_valid_pp": 1.619,
+   "delta_pp": 0.404,
+   "no_narrowing": true
+  },
+  {
+   "league": "意甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 2072,
+   "windows": {
+    "0": {
+     "n": 495,
+     "mean_pp": 1.155
+    },
+    "1": {
+     "n": 225,
+     "mean_pp": 1.191
+    },
+    "2": {
+     "n": 168,
+     "mean_pp": 1.331
+    },
+    "3": {
+     "n": 189,
+     "mean_pp": 1.352
+    },
+    "4": {
+     "n": 165,
+     "mean_pp": 1.31
+    },
+    "5": {
+     "n": 191,
+     "mean_pp": 1.279
+    },
+    "6": {
+     "n": 315,
+     "mean_pp": 1.061
+    },
+    "7": {
+     "n": 324,
+     "mean_pp": 1.161
+    }
+   },
+   "valid_window_means": {
+    "0": 1.155,
+    "1": 1.191,
+    "2": 1.331,
+    "3": 1.352,
+    "4": 1.31,
+    "5": 1.279,
+    "6": 1.061,
+    "7": 1.161
+   },
+   "slope_pp_per_year": -0.0096,
+   "slope_windows": 8,
+   "first_valid_pp": 1.155,
+   "last_valid_pp": 1.161,
+   "delta_pp": 0.006,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1633,
+   "windows": {
+    "0": {
+     "n": 427,
+     "mean_pp": 1.262
+    },
+    "1": {
+     "n": 153,
+     "mean_pp": 1.171
+    },
+    "2": {
+     "n": 192,
+     "mean_pp": 1.199
+    },
+    "3": {
+     "n": 136,
+     "mean_pp": 1.58
+    },
+    "4": {
+     "n": 144,
+     "mean_pp": 1.451
+    },
+    "5": {
+     "n": 161,
+     "mean_pp": 1.218
+    },
+    "6": {
+     "n": 208,
+     "mean_pp": 1.277
+    },
+    "7": {
+     "n": 212,
+     "mean_pp": 1.416
+    }
+   },
+   "valid_window_means": {
+    "0": 1.262,
+    "1": 1.171,
+    "2": 1.199,
+    "3": 1.58,
+    "4": 1.451,
+    "5": 1.218,
+    "6": 1.277,
+    "7": 1.416
+   },
+   "slope_pp_per_year": 0.0183,
+   "slope_windows": 8,
+   "first_valid_pp": 1.262,
+   "last_valid_pp": 1.416,
+   "delta_pp": 0.154,
+   "no_narrowing": true
+  },
+  {
+   "league": "意甲",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 828,
+   "windows": {
+    "0": {
+     "n": 246,
+     "mean_pp": 1.001
+    },
+    "1": {
+     "n": 85,
+     "mean_pp": 1.031
+    },
+    "2": {
+     "n": 94,
+     "mean_pp": 1.408
+    },
+    "3": {
+     "n": 56,
+     "mean_pp": 0.943
+    },
+    "4": {
+     "n": 65,
+     "mean_pp": 1.07
+    },
+    "5": {
+     "n": 76,
+     "mean_pp": 1.069
+    },
+    "6": {
+     "n": 113,
+     "mean_pp": 1.048
+    },
+    "7": {
+     "n": 93,
+     "mean_pp": 1.156
+    }
+   },
+   "valid_window_means": {
+    "0": 1.001,
+    "1": 1.031,
+    "2": 1.408,
+    "3": 0.943,
+    "4": 1.07,
+    "5": 1.069,
+    "6": 1.048,
+    "7": 1.156
+   },
+   "slope_pp_per_year": 0.0034,
+   "slope_windows": 8,
+   "first_valid_pp": 1.001,
+   "last_valid_pp": 1.156,
+   "delta_pp": 0.155,
+   "no_narrowing": true
+  },
+  {
+   "league": "意甲",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 293,
+   "windows": {
+    "0": {
+     "n": 118,
+     "mean_pp": 0.797
+    },
+    "1": {
+     "n": 33,
+     "mean_pp": 0.815
+    },
+    "2": {
+     "n": 21,
+     "mean_pp": 0.884
+    },
+    "3": {
+     "n": 16,
+     "mean_pp": 0.584
+    },
+    "4": {
+     "n": 24,
+     "mean_pp": 0.933
+    },
+    "5": {
+     "n": 19,
+     "mean_pp": 0.803
+    },
+    "6": {
+     "n": 24,
+     "mean_pp": 0.678
+    },
+    "7": {
+     "n": 38,
+     "mean_pp": 0.854
+    }
+   },
+   "valid_window_means": {
+    "0": 0.797,
+    "1": 0.815,
+    "7": 0.854
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 454,
+   "windows": {
+    "0": {
+     "n": 108,
+     "mean_pp": 2.949
+    },
+    "1": {
+     "n": 59,
+     "mean_pp": 1.914
+    },
+    "2": {
+     "n": 50,
+     "mean_pp": 2.288
+    },
+    "3": {
+     "n": 41,
+     "mean_pp": 2.617
+    },
+    "4": {
+     "n": 52,
+     "mean_pp": 1.928
+    },
+    "5": {
+     "n": 49,
+     "mean_pp": 2.208
+    },
+    "6": {
+     "n": 40,
+     "mean_pp": 1.882
+    },
+    "7": {
+     "n": 55,
+     "mean_pp": 2.606
+    }
+   },
+   "valid_window_means": {
+    "0": 2.949,
+    "1": 1.914,
+    "2": 2.288,
+    "3": 2.617,
+    "4": 1.928,
+    "5": 2.208,
+    "6": 1.882,
+    "7": 2.606
+   },
+   "slope_pp_per_year": -0.0416,
+   "slope_windows": 8,
+   "first_valid_pp": 2.949,
+   "last_valid_pp": 2.606,
+   "delta_pp": -0.344,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 664,
+   "windows": {
+    "0": {
+     "n": 215,
+     "mean_pp": 2.229
+    },
+    "1": {
+     "n": 94,
+     "mean_pp": 2.037
+    },
+    "2": {
+     "n": 93,
+     "mean_pp": 2.251
+    },
+    "3": {
+     "n": 65,
+     "mean_pp": 2.612
+    },
+    "4": {
+     "n": 63,
+     "mean_pp": 3.058
+    },
+    "5": {
+     "n": 38,
+     "mean_pp": 2.617
+    },
+    "6": {
+     "n": 33,
+     "mean_pp": 1.736
+    },
+    "7": {
+     "n": 63,
+     "mean_pp": 2.341
+    }
+   },
+   "valid_window_means": {
+    "0": 2.229,
+    "1": 2.037,
+    "2": 2.251,
+    "3": 2.612,
+    "4": 3.058,
+    "5": 2.617,
+    "6": 1.736,
+    "7": 2.341
+   },
+   "slope_pp_per_year": 0.0098,
+   "slope_windows": 8,
+   "first_valid_pp": 2.229,
+   "last_valid_pp": 2.341,
+   "delta_pp": 0.112,
+   "no_narrowing": true
+  },
+  {
+   "league": "挪超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 587,
+   "windows": {
+    "0": {
+     "n": 178,
+     "mean_pp": 1.503
+    },
+    "1": {
+     "n": 97,
+     "mean_pp": 1.749
+    },
+    "2": {
+     "n": 85,
+     "mean_pp": 1.693
+    },
+    "3": {
+     "n": 56,
+     "mean_pp": 2.607
+    },
+    "4": {
+     "n": 40,
+     "mean_pp": 2.201
+    },
+    "5": {
+     "n": 37,
+     "mean_pp": 1.539
+    },
+    "6": {
+     "n": 45,
+     "mean_pp": 1.053
+    },
+    "7": {
+     "n": 49,
+     "mean_pp": 2.082
+    }
+   },
+   "valid_window_means": {
+    "0": 1.503,
+    "1": 1.749,
+    "2": 1.693,
+    "3": 2.607,
+    "4": 2.201,
+    "5": 1.539,
+    "6": 1.053,
+    "7": 2.082
+   },
+   "slope_pp_per_year": -0.0035,
+   "slope_windows": 8,
+   "first_valid_pp": 1.503,
+   "last_valid_pp": 2.082,
+   "delta_pp": 0.579,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 1362,
+   "windows": {
+    "0": {
+     "n": 444,
+     "mean_pp": 1.017
+    },
+    "1": {
+     "n": 240,
+     "mean_pp": 1.15
+    },
+    "2": {
+     "n": 198,
+     "mean_pp": 1.301
+    },
+    "3": {
+     "n": 120,
+     "mean_pp": 1.571
+    },
+    "4": {
+     "n": 100,
+     "mean_pp": 1.52
+    },
+    "5": {
+     "n": 81,
+     "mean_pp": 1.212
+    },
+    "6": {
+     "n": 77,
+     "mean_pp": 1.079
+    },
+    "7": {
+     "n": 102,
+     "mean_pp": 1.351
+    }
+   },
+   "valid_window_means": {
+    "0": 1.017,
+    "1": 1.15,
+    "2": 1.301,
+    "3": 1.571,
+    "4": 1.52,
+    "5": 1.212,
+    "6": 1.079,
+    "7": 1.351
+   },
+   "slope_pp_per_year": 0.0198,
+   "slope_windows": 8,
+   "first_valid_pp": 1.017,
+   "last_valid_pp": 1.351,
+   "delta_pp": 0.333,
+   "no_narrowing": true
+  },
+  {
+   "league": "挪超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1253,
+   "windows": {
+    "0": {
+     "n": 370,
+     "mean_pp": 1.45
+    },
+    "1": {
+     "n": 150,
+     "mean_pp": 1.171
+    },
+    "2": {
+     "n": 172,
+     "mean_pp": 1.259
+    },
+    "3": {
+     "n": 131,
+     "mean_pp": 1.448
+    },
+    "4": {
+     "n": 121,
+     "mean_pp": 1.319
+    },
+    "5": {
+     "n": 88,
+     "mean_pp": 1.362
+    },
+    "6": {
+     "n": 90,
+     "mean_pp": 1.03
+    },
+    "7": {
+     "n": 131,
+     "mean_pp": 1.182
+    }
+   },
+   "valid_window_means": {
+    "0": 1.45,
+    "1": 1.171,
+    "2": 1.259,
+    "3": 1.448,
+    "4": 1.319,
+    "5": 1.362,
+    "6": 1.03,
+    "7": 1.182
+   },
+   "slope_pp_per_year": -0.0287,
+   "slope_windows": 8,
+   "first_valid_pp": 1.45,
+   "last_valid_pp": 1.182,
+   "delta_pp": -0.268,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 453,
+   "windows": {
+    "0": {
+     "n": 100,
+     "mean_pp": 1.51
+    },
+    "1": {
+     "n": 49,
+     "mean_pp": 1.163
+    },
+    "2": {
+     "n": 47,
+     "mean_pp": 1.346
+    },
+    "3": {
+     "n": 43,
+     "mean_pp": 1.398
+    },
+    "4": {
+     "n": 54,
+     "mean_pp": 1.036
+    },
+    "5": {
+     "n": 54,
+     "mean_pp": 1.239
+    },
+    "6": {
+     "n": 41,
+     "mean_pp": 1.208
+    },
+    "7": {
+     "n": 65,
+     "mean_pp": 1.365
+    }
+   },
+   "valid_window_means": {
+    "0": 1.51,
+    "1": 1.163,
+    "2": 1.346,
+    "3": 1.398,
+    "4": 1.036,
+    "5": 1.239,
+    "6": 1.208,
+    "7": 1.365
+   },
+   "slope_pp_per_year": -0.0176,
+   "slope_windows": 8,
+   "first_valid_pp": 1.51,
+   "last_valid_pp": 1.365,
+   "delta_pp": -0.145,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 87,
+   "windows": {
+    "0": {
+     "n": 19,
+     "mean_pp": 1.448
+    },
+    "1": {
+     "n": 7,
+     "mean_pp": 1.002
+    },
+    "2": {
+     "n": 9,
+     "mean_pp": 0.739
+    },
+    "3": {
+     "n": 9,
+     "mean_pp": 0.764
+    },
+    "4": {
+     "n": 11,
+     "mean_pp": 0.628
+    },
+    "5": {
+     "n": 7,
+     "mean_pp": 1.003
+    },
+    "6": {
+     "n": 10,
+     "mean_pp": 1.054
+    },
+    "7": {
+     "n": 15,
+     "mean_pp": 1.417
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 466,
+   "windows": {
+    "0": {
+     "n": 144,
+     "mean_pp": 2.275
+    },
+    "1": {
+     "n": 53,
+     "mean_pp": 2.176
+    },
+    "2": {
+     "n": 36,
+     "mean_pp": 2.465
+    },
+    "3": {
+     "n": 24,
+     "mean_pp": 2.635
+    },
+    "4": {
+     "n": 52,
+     "mean_pp": 2.053
+    },
+    "5": {
+     "n": 48,
+     "mean_pp": 2.253
+    },
+    "6": {
+     "n": 43,
+     "mean_pp": 2.35
+    },
+    "7": {
+     "n": 66,
+     "mean_pp": 2.371
+    }
+   },
+   "valid_window_means": {
+    "0": 2.275,
+    "1": 2.176,
+    "2": 2.465,
+    "4": 2.053,
+    "5": 2.253,
+    "6": 2.35,
+    "7": 2.371
+   },
+   "slope_pp_per_year": 0.0082,
+   "slope_windows": 7,
+   "first_valid_pp": 2.275,
+   "last_valid_pp": 2.371,
+   "delta_pp": 0.096,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 410,
+   "windows": {
+    "0": {
+     "n": 96,
+     "mean_pp": 2.365
+    },
+    "1": {
+     "n": 52,
+     "mean_pp": 2.347
+    },
+    "2": {
+     "n": 36,
+     "mean_pp": 3.1
+    },
+    "3": {
+     "n": 29,
+     "mean_pp": 3.02
+    },
+    "4": {
+     "n": 47,
+     "mean_pp": 2.274
+    },
+    "5": {
+     "n": 44,
+     "mean_pp": 2.605
+    },
+    "6": {
+     "n": 39,
+     "mean_pp": 2.455
+    },
+    "7": {
+     "n": 67,
+     "mean_pp": 2.397
+    }
+   },
+   "valid_window_means": {
+    "0": 2.365,
+    "1": 2.347,
+    "2": 3.1,
+    "4": 2.274,
+    "5": 2.605,
+    "6": 2.455,
+    "7": 2.397
+   },
+   "slope_pp_per_year": -0.0113,
+   "slope_windows": 7,
+   "first_valid_pp": 2.365,
+   "last_valid_pp": 2.397,
+   "delta_pp": 0.033,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 305,
+   "windows": {
+    "0": {
+     "n": 80,
+     "mean_pp": 1.926
+    },
+    "1": {
+     "n": 41,
+     "mean_pp": 2.173
+    },
+    "2": {
+     "n": 20,
+     "mean_pp": 2.809
+    },
+    "3": {
+     "n": 33,
+     "mean_pp": 2.566
+    },
+    "4": {
+     "n": 20,
+     "mean_pp": 1.91
+    },
+    "5": {
+     "n": 23,
+     "mean_pp": 2.183
+    },
+    "6": {
+     "n": 35,
+     "mean_pp": 2.0
+    },
+    "7": {
+     "n": 53,
+     "mean_pp": 2.022
+    }
+   },
+   "valid_window_means": {
+    "0": 1.926,
+    "1": 2.173,
+    "3": 2.566,
+    "6": 2.0,
+    "7": 2.022
+   },
+   "slope_pp_per_year": -0.0084,
+   "slope_windows": 5,
+   "first_valid_pp": 1.926,
+   "last_valid_pp": 2.022,
+   "delta_pp": 0.096,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 818,
+   "windows": {
+    "0": {
+     "n": 218,
+     "mean_pp": 1.254
+    },
+    "1": {
+     "n": 108,
+     "mean_pp": 1.298
+    },
+    "2": {
+     "n": 65,
+     "mean_pp": 1.747
+    },
+    "3": {
+     "n": 75,
+     "mean_pp": 1.735
+    },
+    "4": {
+     "n": 87,
+     "mean_pp": 1.307
+    },
+    "5": {
+     "n": 71,
+     "mean_pp": 1.627
+    },
+    "6": {
+     "n": 74,
+     "mean_pp": 1.562
+    },
+    "7": {
+     "n": 120,
+     "mean_pp": 1.425
+    }
+   },
+   "valid_window_means": {
+    "0": 1.254,
+    "1": 1.298,
+    "2": 1.747,
+    "3": 1.735,
+    "4": 1.307,
+    "5": 1.627,
+    "6": 1.562,
+    "7": 1.425
+   },
+   "slope_pp_per_year": 0.0206,
+   "slope_windows": 8,
+   "first_valid_pp": 1.254,
+   "last_valid_pp": 1.425,
+   "delta_pp": 0.171,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 852,
+   "windows": {
+    "0": {
+     "n": 200,
+     "mean_pp": 1.369
+    },
+    "1": {
+     "n": 98,
+     "mean_pp": 1.412
+    },
+    "2": {
+     "n": 73,
+     "mean_pp": 1.481
+    },
+    "3": {
+     "n": 65,
+     "mean_pp": 1.414
+    },
+    "4": {
+     "n": 90,
+     "mean_pp": 1.233
+    },
+    "5": {
+     "n": 93,
+     "mean_pp": 1.213
+    },
+    "6": {
+     "n": 93,
+     "mean_pp": 1.366
+    },
+    "7": {
+     "n": 140,
+     "mean_pp": 1.376
+    }
+   },
+   "valid_window_means": {
+    "0": 1.369,
+    "1": 1.412,
+    "2": 1.481,
+    "3": 1.414,
+    "4": 1.233,
+    "5": 1.213,
+    "6": 1.366,
+    "7": 1.376
+   },
+   "slope_pp_per_year": -0.0138,
+   "slope_windows": 8,
+   "first_valid_pp": 1.369,
+   "last_valid_pp": 1.376,
+   "delta_pp": 0.008,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 430,
+   "windows": {
+    "0": {
+     "n": 131,
+     "mean_pp": 1.347
+    },
+    "1": {
+     "n": 46,
+     "mean_pp": 1.268
+    },
+    "2": {
+     "n": 29,
+     "mean_pp": 1.166
+    },
+    "3": {
+     "n": 20,
+     "mean_pp": 1.29
+    },
+    "4": {
+     "n": 45,
+     "mean_pp": 1.17
+    },
+    "5": {
+     "n": 46,
+     "mean_pp": 1.421
+    },
+    "6": {
+     "n": 42,
+     "mean_pp": 1.265
+    },
+    "7": {
+     "n": 71,
+     "mean_pp": 1.322
+    }
+   },
+   "valid_window_means": {
+    "0": 1.347,
+    "1": 1.268,
+    "4": 1.17,
+    "5": 1.421,
+    "6": 1.265,
+    "7": 1.322
+   },
+   "slope_pp_per_year": 0.0005,
+   "slope_windows": 6,
+   "first_valid_pp": 1.347,
+   "last_valid_pp": 1.322,
+   "delta_pp": -0.026,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 190,
+   "windows": {
+    "0": {
+     "n": 73,
+     "mean_pp": 0.878
+    },
+    "1": {
+     "n": 22,
+     "mean_pp": 0.86
+    },
+    "2": {
+     "n": 17,
+     "mean_pp": 1.467
+    },
+    "3": {
+     "n": 6,
+     "mean_pp": 1.383
+    },
+    "4": {
+     "n": 19,
+     "mean_pp": 1.026
+    },
+    "5": {
+     "n": 14,
+     "mean_pp": 0.786
+    },
+    "6": {
+     "n": 16,
+     "mean_pp": 1.205
+    },
+    "7": {
+     "n": 23,
+     "mean_pp": 1.204
+    }
+   },
+   "valid_window_means": {
+    "0": 0.878
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 472,
+   "windows": {
+    "0": {
+     "n": 195,
+     "mean_pp": 2.75
+    },
+    "1": {
+     "n": 71,
+     "mean_pp": 2.832
+    },
+    "2": {
+     "n": 51,
+     "mean_pp": 2.813
+    },
+    "3": {
+     "n": 23,
+     "mean_pp": 2.597
+    },
+    "4": {
+     "n": 17,
+     "mean_pp": 2.698
+    },
+    "5": {
+     "n": 25,
+     "mean_pp": 2.36
+    },
+    "6": {
+     "n": 33,
+     "mean_pp": 2.944
+    },
+    "7": {
+     "n": 57,
+     "mean_pp": 3.1
+    }
+   },
+   "valid_window_means": {
+    "0": 2.75,
+    "1": 2.832,
+    "2": 2.813,
+    "6": 2.944,
+    "7": 3.1
+   },
+   "slope_pp_per_year": 0.0417,
+   "slope_windows": 5,
+   "first_valid_pp": 2.75,
+   "last_valid_pp": 3.1,
+   "delta_pp": 0.35,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 459,
+   "windows": {
+    "0": {
+     "n": 164,
+     "mean_pp": 2.507
+    },
+    "1": {
+     "n": 74,
+     "mean_pp": 2.496
+    },
+    "2": {
+     "n": 36,
+     "mean_pp": 3.176
+    },
+    "3": {
+     "n": 30,
+     "mean_pp": 2.813
+    },
+    "4": {
+     "n": 22,
+     "mean_pp": 3.513
+    },
+    "5": {
+     "n": 35,
+     "mean_pp": 1.851
+    },
+    "6": {
+     "n": 44,
+     "mean_pp": 3.156
+    },
+    "7": {
+     "n": 54,
+     "mean_pp": 3.277
+    }
+   },
+   "valid_window_means": {
+    "0": 2.507,
+    "1": 2.496,
+    "2": 3.176,
+    "3": 2.813,
+    "5": 1.851,
+    "6": 3.156,
+    "7": 3.277
+   },
+   "slope_pp_per_year": 0.0558,
+   "slope_windows": 7,
+   "first_valid_pp": 2.507,
+   "last_valid_pp": 3.277,
+   "delta_pp": 0.77,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 347,
+   "windows": {
+    "0": {
+     "n": 128,
+     "mean_pp": 1.968
+    },
+    "1": {
+     "n": 64,
+     "mean_pp": 2.338
+    },
+    "2": {
+     "n": 32,
+     "mean_pp": 2.875
+    },
+    "3": {
+     "n": 16,
+     "mean_pp": 2.571
+    },
+    "4": {
+     "n": 19,
+     "mean_pp": 1.647
+    },
+    "5": {
+     "n": 16,
+     "mean_pp": 2.243
+    },
+    "6": {
+     "n": 33,
+     "mean_pp": 2.351
+    },
+    "7": {
+     "n": 39,
+     "mean_pp": 2.899
+    }
+   },
+   "valid_window_means": {
+    "0": 1.968,
+    "1": 2.338,
+    "2": 2.875,
+    "6": 2.351,
+    "7": 2.899
+   },
+   "slope_pp_per_year": 0.0698,
+   "slope_windows": 5,
+   "first_valid_pp": 1.968,
+   "last_valid_pp": 2.899,
+   "delta_pp": 0.931,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 980,
+   "windows": {
+    "0": {
+     "n": 376,
+     "mean_pp": 1.23
+    },
+    "1": {
+     "n": 177,
+     "mean_pp": 1.341
+    },
+    "2": {
+     "n": 88,
+     "mean_pp": 1.535
+    },
+    "3": {
+     "n": 52,
+     "mean_pp": 1.493
+    },
+    "4": {
+     "n": 50,
+     "mean_pp": 1.32
+    },
+    "5": {
+     "n": 60,
+     "mean_pp": 1.512
+    },
+    "6": {
+     "n": 81,
+     "mean_pp": 1.833
+    },
+    "7": {
+     "n": 96,
+     "mean_pp": 1.97
+    }
+   },
+   "valid_window_means": {
+    "0": 1.23,
+    "1": 1.341,
+    "2": 1.535,
+    "3": 1.493,
+    "4": 1.32,
+    "5": 1.512,
+    "6": 1.833,
+    "7": 1.97
+   },
+   "slope_pp_per_year": 0.088,
+   "slope_windows": 8,
+   "first_valid_pp": 1.23,
+   "last_valid_pp": 1.97,
+   "delta_pp": 0.74,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 882,
+   "windows": {
+    "0": {
+     "n": 308,
+     "mean_pp": 1.582
+    },
+    "1": {
+     "n": 133,
+     "mean_pp": 1.518
+    },
+    "2": {
+     "n": 81,
+     "mean_pp": 1.713
+    },
+    "3": {
+     "n": 54,
+     "mean_pp": 1.587
+    },
+    "4": {
+     "n": 38,
+     "mean_pp": 1.668
+    },
+    "5": {
+     "n": 57,
+     "mean_pp": 1.175
+    },
+    "6": {
+     "n": 89,
+     "mean_pp": 1.526
+    },
+    "7": {
+     "n": 122,
+     "mean_pp": 1.598
+    }
+   },
+   "valid_window_means": {
+    "0": 1.582,
+    "1": 1.518,
+    "2": 1.713,
+    "3": 1.587,
+    "4": 1.668,
+    "5": 1.175,
+    "6": 1.526,
+    "7": 1.598
+   },
+   "slope_pp_per_year": -0.0164,
+   "slope_windows": 8,
+   "first_valid_pp": 1.582,
+   "last_valid_pp": 1.598,
+   "delta_pp": 0.016,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 439,
+   "windows": {
+    "0": {
+     "n": 178,
+     "mean_pp": 1.446
+    },
+    "1": {
+     "n": 69,
+     "mean_pp": 1.72
+    },
+    "2": {
+     "n": 49,
+     "mean_pp": 1.629
+    },
+    "3": {
+     "n": 22,
+     "mean_pp": 1.429
+    },
+    "4": {
+     "n": 16,
+     "mean_pp": 1.392
+    },
+    "5": {
+     "n": 24,
+     "mean_pp": 1.548
+    },
+    "6": {
+     "n": 31,
+     "mean_pp": 1.616
+    },
+    "7": {
+     "n": 50,
+     "mean_pp": 1.992
+    }
+   },
+   "valid_window_means": {
+    "0": 1.446,
+    "1": 1.72,
+    "2": 1.629,
+    "6": 1.616,
+    "7": 1.992
+   },
+   "slope_pp_per_year": 0.0446,
+   "slope_windows": 5,
+   "first_valid_pp": 1.446,
+   "last_valid_pp": 1.992,
+   "delta_pp": 0.546,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 183,
+   "windows": {
+    "0": {
+     "n": 94,
+     "mean_pp": 1.139
+    },
+    "1": {
+     "n": 21,
+     "mean_pp": 1.027
+    },
+    "2": {
+     "n": 20,
+     "mean_pp": 1.246
+    },
+    "3": {
+     "n": 4,
+     "mean_pp": 0.51
+    },
+    "4": {
+     "n": 6,
+     "mean_pp": 1.723
+    },
+    "5": {
+     "n": 8,
+     "mean_pp": 0.969
+    },
+    "6": {
+     "n": 13,
+     "mean_pp": 1.66
+    },
+    "7": {
+     "n": 17,
+     "mean_pp": 1.501
+    }
+   },
+   "valid_window_means": {
+    "0": 1.139
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 146,
+   "windows": {
+    "0": {
+     "n": 119,
+     "mean_pp": 1.94
+    },
+    "1": {
+     "n": 8,
+     "mean_pp": 1.356
+    },
+    "2": {
+     "n": 19,
+     "mean_pp": 1.515
+    }
+   },
+   "valid_window_means": {
+    "0": 1.94
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 224,
+   "windows": {
+    "0": {
+     "n": 177,
+     "mean_pp": 2.017
+    },
+    "1": {
+     "n": 5,
+     "mean_pp": 1.959
+    },
+    "2": {
+     "n": 42,
+     "mean_pp": 1.977
+    }
+   },
+   "valid_window_means": {
+    "0": 2.017,
+    "2": 1.977
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 174,
+   "windows": {
+    "0": {
+     "n": 135,
+     "mean_pp": 1.438
+    },
+    "1": {
+     "n": 11,
+     "mean_pp": 2.018
+    },
+    "2": {
+     "n": 28,
+     "mean_pp": 1.758
+    }
+   },
+   "valid_window_means": {
+    "0": 1.438
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 459,
+   "windows": {
+    "0": {
+     "n": 357,
+     "mean_pp": 1.052
+    },
+    "1": {
+     "n": 17,
+     "mean_pp": 1.394
+    },
+    "2": {
+     "n": 85,
+     "mean_pp": 1.303
+    }
+   },
+   "valid_window_means": {
+    "0": 1.052,
+    "2": 1.303
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 372,
+   "windows": {
+    "0": {
+     "n": 301,
+     "mean_pp": 1.197
+    },
+    "1": {
+     "n": 12,
+     "mean_pp": 1.182
+    },
+    "2": {
+     "n": 59,
+     "mean_pp": 0.962
+    }
+   },
+   "valid_window_means": {
+    "0": 1.197,
+    "2": 0.962
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 139,
+   "windows": {
+    "0": {
+     "n": 114,
+     "mean_pp": 1.098
+    },
+    "1": {
+     "n": 8,
+     "mean_pp": 0.921
+    },
+    "2": {
+     "n": 17,
+     "mean_pp": 1.083
+    }
+   },
+   "valid_window_means": {
+    "0": 1.098
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 52,
+   "windows": {
+    "0": {
+     "n": 45,
+     "mean_pp": 0.995
+    },
+    "1": {
+     "n": 2,
+     "mean_pp": 0.406
+    },
+    "2": {
+     "n": 5,
+     "mean_pp": 0.666
+    }
+   },
+   "valid_window_means": {
+    "0": 0.995
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 543,
+   "windows": {
+    "0": {
+     "n": 169,
+     "mean_pp": 2.661
+    },
+    "1": {
+     "n": 68,
+     "mean_pp": 1.732
+    },
+    "2": {
+     "n": 28,
+     "mean_pp": 2.082
+    },
+    "3": {
+     "n": 52,
+     "mean_pp": 2.161
+    },
+    "4": {
+     "n": 55,
+     "mean_pp": 1.616
+    },
+    "5": {
+     "n": 49,
+     "mean_pp": 2.107
+    },
+    "6": {
+     "n": 52,
+     "mean_pp": 2.326
+    },
+    "7": {
+     "n": 70,
+     "mean_pp": 2.381
+    }
+   },
+   "valid_window_means": {
+    "0": 2.661,
+    "1": 1.732,
+    "3": 2.161,
+    "4": 1.616,
+    "5": 2.107,
+    "6": 2.326,
+    "7": 2.381
+   },
+   "slope_pp_per_year": 0.0046,
+   "slope_windows": 7,
+   "first_valid_pp": 2.661,
+   "last_valid_pp": 2.381,
+   "delta_pp": -0.28,
+   "no_narrowing": true
+  },
+  {
+   "league": "法甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 718,
+   "windows": {
+    "0": {
+     "n": 234,
+     "mean_pp": 2.153
+    },
+    "1": {
+     "n": 104,
+     "mean_pp": 1.774
+    },
+    "2": {
+     "n": 50,
+     "mean_pp": 2.006
+    },
+    "3": {
+     "n": 56,
+     "mean_pp": 1.919
+    },
+    "4": {
+     "n": 78,
+     "mean_pp": 2.467
+    },
+    "5": {
+     "n": 47,
+     "mean_pp": 2.069
+    },
+    "6": {
+     "n": 59,
+     "mean_pp": 2.102
+    },
+    "7": {
+     "n": 90,
+     "mean_pp": 2.678
+    }
+   },
+   "valid_window_means": {
+    "0": 2.153,
+    "1": 1.774,
+    "2": 2.006,
+    "3": 1.919,
+    "4": 2.467,
+    "5": 2.069,
+    "6": 2.102,
+    "7": 2.678
+   },
+   "slope_pp_per_year": 0.0721,
+   "slope_windows": 8,
+   "first_valid_pp": 2.153,
+   "last_valid_pp": 2.678,
+   "delta_pp": 0.526,
+   "no_narrowing": true
+  },
+  {
+   "league": "法甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 613,
+   "windows": {
+    "0": {
+     "n": 210,
+     "mean_pp": 1.598
+    },
+    "1": {
+     "n": 109,
+     "mean_pp": 1.789
+    },
+    "2": {
+     "n": 54,
+     "mean_pp": 1.387
+    },
+    "3": {
+     "n": 63,
+     "mean_pp": 1.509
+    },
+    "4": {
+     "n": 54,
+     "mean_pp": 1.758
+    },
+    "5": {
+     "n": 31,
+     "mean_pp": 1.168
+    },
+    "6": {
+     "n": 45,
+     "mean_pp": 1.502
+    },
+    "7": {
+     "n": 47,
+     "mean_pp": 1.647
+    }
+   },
+   "valid_window_means": {
+    "0": 1.598,
+    "1": 1.789,
+    "2": 1.387,
+    "3": 1.509,
+    "4": 1.758,
+    "5": 1.168,
+    "6": 1.502,
+    "7": 1.647
+   },
+   "slope_pp_per_year": -0.0177,
+   "slope_windows": 8,
+   "first_valid_pp": 1.598,
+   "last_valid_pp": 1.647,
+   "delta_pp": 0.05,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 1894,
+   "windows": {
+    "0": {
+     "n": 674,
+     "mean_pp": 0.984
+    },
+    "1": {
+     "n": 319,
+     "mean_pp": 1.019
+    },
+    "2": {
+     "n": 167,
+     "mean_pp": 0.96
+    },
+    "3": {
+     "n": 193,
+     "mean_pp": 1.119
+    },
+    "4": {
+     "n": 179,
+     "mean_pp": 1.206
+    },
+    "5": {
+     "n": 87,
+     "mean_pp": 1.185
+    },
+    "6": {
+     "n": 124,
+     "mean_pp": 1.2
+    },
+    "7": {
+     "n": 151,
+     "mean_pp": 1.223
+    }
+   },
+   "valid_window_means": {
+    "0": 0.984,
+    "1": 1.019,
+    "2": 0.96,
+    "3": 1.119,
+    "4": 1.206,
+    "5": 1.185,
+    "6": 1.2,
+    "7": 1.223
+   },
+   "slope_pp_per_year": 0.0398,
+   "slope_windows": 8,
+   "first_valid_pp": 0.984,
+   "last_valid_pp": 1.223,
+   "delta_pp": 0.239,
+   "no_narrowing": true
+  },
+  {
+   "league": "法甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1127,
+   "windows": {
+    "0": {
+     "n": 329,
+     "mean_pp": 1.478
+    },
+    "1": {
+     "n": 150,
+     "mean_pp": 1.107
+    },
+    "2": {
+     "n": 68,
+     "mean_pp": 1.307
+    },
+    "3": {
+     "n": 93,
+     "mean_pp": 1.219
+    },
+    "4": {
+     "n": 117,
+     "mean_pp": 1.331
+    },
+    "5": {
+     "n": 100,
+     "mean_pp": 1.328
+    },
+    "6": {
+     "n": 108,
+     "mean_pp": 1.255
+    },
+    "7": {
+     "n": 162,
+     "mean_pp": 1.411
+    }
+   },
+   "valid_window_means": {
+    "0": 1.478,
+    "1": 1.107,
+    "2": 1.307,
+    "3": 1.219,
+    "4": 1.331,
+    "5": 1.328,
+    "6": 1.255,
+    "7": 1.411
+   },
+   "slope_pp_per_year": 0.0054,
+   "slope_windows": 8,
+   "first_valid_pp": 1.478,
+   "last_valid_pp": 1.411,
+   "delta_pp": -0.067,
+   "no_narrowing": true
+  },
+  {
+   "league": "法甲",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 557,
+   "windows": {
+    "0": {
+     "n": 179,
+     "mean_pp": 1.387
+    },
+    "1": {
+     "n": 69,
+     "mean_pp": 1.104
+    },
+    "2": {
+     "n": 29,
+     "mean_pp": 1.198
+    },
+    "3": {
+     "n": 47,
+     "mean_pp": 1.36
+    },
+    "4": {
+     "n": 53,
+     "mean_pp": 1.143
+    },
+    "5": {
+     "n": 45,
+     "mean_pp": 0.979
+    },
+    "6": {
+     "n": 61,
+     "mean_pp": 1.197
+    },
+    "7": {
+     "n": 74,
+     "mean_pp": 1.302
+    }
+   },
+   "valid_window_means": {
+    "0": 1.387,
+    "1": 1.104,
+    "3": 1.36,
+    "4": 1.143,
+    "5": 0.979,
+    "6": 1.197,
+    "7": 1.302
+   },
+   "slope_pp_per_year": -0.0132,
+   "slope_windows": 7,
+   "first_valid_pp": 1.387,
+   "last_valid_pp": 1.302,
+   "delta_pp": -0.085,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 188,
+   "windows": {
+    "0": {
+     "n": 77,
+     "mean_pp": 1.277
+    },
+    "1": {
+     "n": 21,
+     "mean_pp": 0.921
+    },
+    "2": {
+     "n": 9,
+     "mean_pp": 0.557
+    },
+    "3": {
+     "n": 18,
+     "mean_pp": 0.979
+    },
+    "4": {
+     "n": 22,
+     "mean_pp": 0.763
+    },
+    "5": {
+     "n": 10,
+     "mean_pp": 1.114
+    },
+    "6": {
+     "n": 10,
+     "mean_pp": 1.274
+    },
+    "7": {
+     "n": 21,
+     "mean_pp": 1.27
+    }
+   },
+   "valid_window_means": {
+    "0": 1.277
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 136,
+   "windows": {
+    "0": {
+     "n": 132,
+     "mean_pp": 1.957
+    },
+    "1": {
+     "n": 4,
+     "mean_pp": 1.754
+    }
+   },
+   "valid_window_means": {
+    "0": 1.957
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 146,
+   "windows": {
+    "0": {
+     "n": 141,
+     "mean_pp": 1.698
+    },
+    "1": {
+     "n": 5,
+     "mean_pp": 0.485
+    }
+   },
+   "valid_window_means": {
+    "0": 1.698
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 137,
+   "windows": {
+    "0": {
+     "n": 131,
+     "mean_pp": 1.356
+    },
+    "1": {
+     "n": 6,
+     "mean_pp": 0.717
+    }
+   },
+   "valid_window_means": {
+    "0": 1.356
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 410,
+   "windows": {
+    "0": {
+     "n": 393,
+     "mean_pp": 0.88
+    },
+    "1": {
+     "n": 17,
+     "mean_pp": 0.618
+    }
+   },
+   "valid_window_means": {
+    "0": 0.88
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 229,
+   "windows": {
+    "0": {
+     "n": 222,
+     "mean_pp": 1.133
+    },
+    "1": {
+     "n": 7,
+     "mean_pp": 0.714
+    }
+   },
+   "valid_window_means": {
+    "0": 1.133
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 133,
+   "windows": {
+    "0": {
+     "n": 128,
+     "mean_pp": 1.091
+    },
+    "1": {
+     "n": 5,
+     "mean_pp": 0.884
+    }
+   },
+   "valid_window_means": {
+    "0": 1.091
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 63,
+   "windows": {
+    "0": {
+     "n": 62,
+     "mean_pp": 0.893
+    },
+    "1": {
+     "n": 1,
+     "mean_pp": 0.626
+    }
+   },
+   "valid_window_means": {
+    "0": 0.893
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英冠",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 455,
+   "windows": {
+    "0": {
+     "n": 142,
+     "mean_pp": 2.434
+    },
+    "1": {
+     "n": 79,
+     "mean_pp": 1.321
+    },
+    "2": {
+     "n": 41,
+     "mean_pp": 1.393
+    },
+    "3": {
+     "n": 47,
+     "mean_pp": 2.22
+    },
+    "4": {
+     "n": 39,
+     "mean_pp": 1.907
+    },
+    "5": {
+     "n": 50,
+     "mean_pp": 1.863
+    },
+    "6": {
+     "n": 29,
+     "mean_pp": 2.102
+    },
+    "7": {
+     "n": 28,
+     "mean_pp": 2.353
+    }
+   },
+   "valid_window_means": {
+    "0": 2.434,
+    "1": 1.321,
+    "2": 1.393,
+    "3": 2.22,
+    "4": 1.907,
+    "5": 1.863
+   },
+   "slope_pp_per_year": -0.0076,
+   "slope_windows": 6,
+   "first_valid_pp": 2.434,
+   "last_valid_pp": 1.863,
+   "delta_pp": -0.571,
+   "no_narrowing": false
+  },
+  {
+   "league": "英冠",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 1314,
+   "windows": {
+    "0": {
+     "n": 415,
+     "mean_pp": 1.714
+    },
+    "1": {
+     "n": 219,
+     "mean_pp": 1.49
+    },
+    "2": {
+     "n": 129,
+     "mean_pp": 1.805
+    },
+    "3": {
+     "n": 128,
+     "mean_pp": 2.466
+    },
+    "4": {
+     "n": 129,
+     "mean_pp": 2.127
+    },
+    "5": {
+     "n": 111,
+     "mean_pp": 2.229
+    },
+    "6": {
+     "n": 77,
+     "mean_pp": 1.757
+    },
+    "7": {
+     "n": 106,
+     "mean_pp": 2.43
+    }
+   },
+   "valid_window_means": {
+    "0": 1.714,
+    "1": 1.49,
+    "2": 1.805,
+    "3": 2.466,
+    "4": 2.127,
+    "5": 2.229,
+    "6": 1.757,
+    "7": 2.43
+   },
+   "slope_pp_per_year": 0.0867,
+   "slope_windows": 8,
+   "first_valid_pp": 1.714,
+   "last_valid_pp": 2.43,
+   "delta_pp": 0.716,
+   "no_narrowing": true
+  },
+  {
+   "league": "英冠",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 1343,
+   "windows": {
+    "0": {
+     "n": 441,
+     "mean_pp": 1.217
+    },
+    "1": {
+     "n": 251,
+     "mean_pp": 1.316
+    },
+    "2": {
+     "n": 196,
+     "mean_pp": 1.413
+    },
+    "3": {
+     "n": 133,
+     "mean_pp": 1.556
+    },
+    "4": {
+     "n": 104,
+     "mean_pp": 1.6
+    },
+    "5": {
+     "n": 63,
+     "mean_pp": 1.298
+    },
+    "6": {
+     "n": 61,
+     "mean_pp": 1.128
+    },
+    "7": {
+     "n": 94,
+     "mean_pp": 1.336
+    }
+   },
+   "valid_window_means": {
+    "0": 1.217,
+    "1": 1.316,
+    "2": 1.413,
+    "3": 1.556,
+    "4": 1.6,
+    "5": 1.298,
+    "6": 1.128,
+    "7": 1.336
+   },
+   "slope_pp_per_year": -0.0049,
+   "slope_windows": 8,
+   "first_valid_pp": 1.217,
+   "last_valid_pp": 1.336,
+   "delta_pp": 0.118,
+   "no_narrowing": false
+  },
+  {
+   "league": "英冠",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 3891,
+   "windows": {
+    "0": {
+     "n": 1221,
+     "mean_pp": 0.975
+    },
+    "1": {
+     "n": 650,
+     "mean_pp": 1.045
+    },
+    "2": {
+     "n": 527,
+     "mean_pp": 1.003
+    },
+    "3": {
+     "n": 441,
+     "mean_pp": 1.112
+    },
+    "4": {
+     "n": 333,
+     "mean_pp": 1.052
+    },
+    "5": {
+     "n": 243,
+     "mean_pp": 0.967
+    },
+    "6": {
+     "n": 181,
+     "mean_pp": 0.873
+    },
+    "7": {
+     "n": 295,
+     "mean_pp": 1.064
+    }
+   },
+   "valid_window_means": {
+    "0": 0.975,
+    "1": 1.045,
+    "2": 1.003,
+    "3": 1.112,
+    "4": 1.052,
+    "5": 0.967,
+    "6": 0.873,
+    "7": 1.064
+   },
+   "slope_pp_per_year": -0.0048,
+   "slope_windows": 8,
+   "first_valid_pp": 0.975,
+   "last_valid_pp": 1.064,
+   "delta_pp": 0.089,
+   "no_narrowing": false
+  },
+  {
+   "league": "英冠",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1641,
+   "windows": {
+    "0": {
+     "n": 533,
+     "mean_pp": 1.161
+    },
+    "1": {
+     "n": 258,
+     "mean_pp": 1.001
+    },
+    "2": {
+     "n": 150,
+     "mean_pp": 1.142
+    },
+    "3": {
+     "n": 139,
+     "mean_pp": 1.479
+    },
+    "4": {
+     "n": 157,
+     "mean_pp": 1.328
+    },
+    "5": {
+     "n": 155,
+     "mean_pp": 1.355
+    },
+    "6": {
+     "n": 118,
+     "mean_pp": 1.151
+    },
+    "7": {
+     "n": 131,
+     "mean_pp": 1.542
+    }
+   },
+   "valid_window_means": {
+    "0": 1.161,
+    "1": 1.001,
+    "2": 1.142,
+    "3": 1.479,
+    "4": 1.328,
+    "5": 1.355,
+    "6": 1.151,
+    "7": 1.542
+   },
+   "slope_pp_per_year": 0.0465,
+   "slope_windows": 8,
+   "first_valid_pp": 1.161,
+   "last_valid_pp": 1.542,
+   "delta_pp": 0.381,
+   "no_narrowing": true
+  },
+  {
+   "league": "英冠",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 476,
+   "windows": {
+    "0": {
+     "n": 157,
+     "mean_pp": 1.23
+    },
+    "1": {
+     "n": 68,
+     "mean_pp": 0.824
+    },
+    "2": {
+     "n": 42,
+     "mean_pp": 0.819
+    },
+    "3": {
+     "n": 49,
+     "mean_pp": 1.138
+    },
+    "4": {
+     "n": 41,
+     "mean_pp": 1.172
+    },
+    "5": {
+     "n": 52,
+     "mean_pp": 1.003
+    },
+    "6": {
+     "n": 31,
+     "mean_pp": 1.212
+    },
+    "7": {
+     "n": 36,
+     "mean_pp": 1.921
+    }
+   },
+   "valid_window_means": {
+    "0": 1.23,
+    "1": 0.824,
+    "2": 0.819,
+    "3": 1.138,
+    "4": 1.172,
+    "5": 1.003,
+    "6": 1.212,
+    "7": 1.921
+   },
+   "slope_pp_per_year": 0.0877,
+   "slope_windows": 8,
+   "first_valid_pp": 1.23,
+   "last_valid_pp": 1.921,
+   "delta_pp": 0.691,
+   "no_narrowing": true
+  },
+  {
+   "league": "英冠",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 78,
+   "windows": {
+    "0": {
+     "n": 31,
+     "mean_pp": 0.871
+    },
+    "1": {
+     "n": 8,
+     "mean_pp": 0.392
+    },
+    "2": {
+     "n": 7,
+     "mean_pp": 0.395
+    },
+    "3": {
+     "n": 5,
+     "mean_pp": 0.747
+    },
+    "4": {
+     "n": 7,
+     "mean_pp": 0.942
+    },
+    "5": {
+     "n": 4,
+     "mean_pp": 0.755
+    },
+    "6": {
+     "n": 10,
+     "mean_pp": 0.697
+    },
+    "7": {
+     "n": 6,
+     "mean_pp": 0.356
+    }
+   },
+   "valid_window_means": {
+    "0": 0.871
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英超",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 896,
+   "windows": {
+    "0": {
+     "n": 258,
+     "mean_pp": 1.794
+    },
+    "1": {
+     "n": 102,
+     "mean_pp": 1.261
+    },
+    "2": {
+     "n": 56,
+     "mean_pp": 1.724
+    },
+    "3": {
+     "n": 56,
+     "mean_pp": 2.243
+    },
+    "4": {
+     "n": 92,
+     "mean_pp": 1.825
+    },
+    "5": {
+     "n": 110,
+     "mean_pp": 1.437
+    },
+    "6": {
+     "n": 114,
+     "mean_pp": 1.547
+    },
+    "7": {
+     "n": 108,
+     "mean_pp": 1.914
+    }
+   },
+   "valid_window_means": {
+    "0": 1.794,
+    "1": 1.261,
+    "2": 1.724,
+    "3": 2.243,
+    "4": 1.825,
+    "5": 1.437,
+    "6": 1.547,
+    "7": 1.914
+   },
+   "slope_pp_per_year": 0.0118,
+   "slope_windows": 8,
+   "first_valid_pp": 1.794,
+   "last_valid_pp": 1.914,
+   "delta_pp": 0.12,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 939,
+   "windows": {
+    "0": {
+     "n": 202,
+     "mean_pp": 1.554
+    },
+    "1": {
+     "n": 89,
+     "mean_pp": 1.745
+    },
+    "2": {
+     "n": 76,
+     "mean_pp": 1.961
+    },
+    "3": {
+     "n": 79,
+     "mean_pp": 2.592
+    },
+    "4": {
+     "n": 107,
+     "mean_pp": 1.9
+    },
+    "5": {
+     "n": 122,
+     "mean_pp": 2.004
+    },
+    "6": {
+     "n": 127,
+     "mean_pp": 1.667
+    },
+    "7": {
+     "n": 137,
+     "mean_pp": 1.873
+    }
+   },
+   "valid_window_means": {
+    "0": 1.554,
+    "1": 1.745,
+    "2": 1.961,
+    "3": 2.592,
+    "4": 1.9,
+    "5": 2.004,
+    "6": 1.667,
+    "7": 1.873
+   },
+   "slope_pp_per_year": 0.0152,
+   "slope_windows": 8,
+   "first_valid_pp": 1.554,
+   "last_valid_pp": 1.873,
+   "delta_pp": 0.319,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 782,
+   "windows": {
+    "0": {
+     "n": 204,
+     "mean_pp": 1.073
+    },
+    "1": {
+     "n": 88,
+     "mean_pp": 1.105
+    },
+    "2": {
+     "n": 66,
+     "mean_pp": 1.499
+    },
+    "3": {
+     "n": 65,
+     "mean_pp": 1.721
+    },
+    "4": {
+     "n": 63,
+     "mean_pp": 1.461
+    },
+    "5": {
+     "n": 81,
+     "mean_pp": 1.403
+    },
+    "6": {
+     "n": 111,
+     "mean_pp": 1.368
+    },
+    "7": {
+     "n": 104,
+     "mean_pp": 1.59
+    }
+   },
+   "valid_window_means": {
+    "0": 1.073,
+    "1": 1.105,
+    "2": 1.499,
+    "3": 1.721,
+    "4": 1.461,
+    "5": 1.403,
+    "6": 1.368,
+    "7": 1.59
+   },
+   "slope_pp_per_year": 0.0523,
+   "slope_windows": 8,
+   "first_valid_pp": 1.073,
+   "last_valid_pp": 1.59,
+   "delta_pp": 0.517,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 2123,
+   "windows": {
+    "0": {
+     "n": 594,
+     "mean_pp": 0.867
+    },
+    "1": {
+     "n": 223,
+     "mean_pp": 1.083
+    },
+    "2": {
+     "n": 187,
+     "mean_pp": 0.96
+    },
+    "3": {
+     "n": 199,
+     "mean_pp": 1.241
+    },
+    "4": {
+     "n": 216,
+     "mean_pp": 0.955
+    },
+    "5": {
+     "n": 206,
+     "mean_pp": 1.022
+    },
+    "6": {
+     "n": 223,
+     "mean_pp": 1.069
+    },
+    "7": {
+     "n": 275,
+     "mean_pp": 1.025
+    }
+   },
+   "valid_window_means": {
+    "0": 0.867,
+    "1": 1.083,
+    "2": 0.96,
+    "3": 1.241,
+    "4": 0.955,
+    "5": 1.022,
+    "6": 1.069,
+    "7": 1.025
+   },
+   "slope_pp_per_year": 0.0112,
+   "slope_windows": 8,
+   "first_valid_pp": 0.867,
+   "last_valid_pp": 1.025,
+   "delta_pp": 0.158,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1724,
+   "windows": {
+    "0": {
+     "n": 355,
+     "mean_pp": 1.097
+    },
+    "1": {
+     "n": 156,
+     "mean_pp": 0.993
+    },
+    "2": {
+     "n": 133,
+     "mean_pp": 1.086
+    },
+    "3": {
+     "n": 127,
+     "mean_pp": 1.534
+    },
+    "4": {
+     "n": 171,
+     "mean_pp": 1.21
+    },
+    "5": {
+     "n": 244,
+     "mean_pp": 1.13
+    },
+    "6": {
+     "n": 276,
+     "mean_pp": 0.959
+    },
+    "7": {
+     "n": 262,
+     "mean_pp": 1.045
+    }
+   },
+   "valid_window_means": {
+    "0": 1.097,
+    "1": 0.993,
+    "2": 1.086,
+    "3": 1.534,
+    "4": 1.21,
+    "5": 1.13,
+    "6": 0.959,
+    "7": 1.045
+   },
+   "slope_pp_per_year": -0.0087,
+   "slope_windows": 8,
+   "first_valid_pp": 1.097,
+   "last_valid_pp": 1.045,
+   "delta_pp": -0.053,
+   "no_narrowing": false
+  },
+  {
+   "league": "英超",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 872,
+   "windows": {
+    "0": {
+     "n": 260,
+     "mean_pp": 0.946
+    },
+    "1": {
+     "n": 99,
+     "mean_pp": 0.808
+    },
+    "2": {
+     "n": 48,
+     "mean_pp": 1.108
+    },
+    "3": {
+     "n": 55,
+     "mean_pp": 1.182
+    },
+    "4": {
+     "n": 96,
+     "mean_pp": 1.158
+    },
+    "5": {
+     "n": 102,
+     "mean_pp": 0.798
+    },
+    "6": {
+     "n": 113,
+     "mean_pp": 0.884
+    },
+    "7": {
+     "n": 99,
+     "mean_pp": 1.072
+    }
+   },
+   "valid_window_means": {
+    "0": 0.946,
+    "1": 0.808,
+    "2": 1.108,
+    "3": 1.182,
+    "4": 1.158,
+    "5": 0.798,
+    "6": 0.884,
+    "7": 1.072
+   },
+   "slope_pp_per_year": 0.0037,
+   "slope_windows": 8,
+   "first_valid_pp": 0.946,
+   "last_valid_pp": 1.072,
+   "delta_pp": 0.126,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 332,
+   "windows": {
+    "0": {
+     "n": 128,
+     "mean_pp": 0.766
+    },
+    "1": {
+     "n": 47,
+     "mean_pp": 0.622
+    },
+    "2": {
+     "n": 19,
+     "mean_pp": 0.645
+    },
+    "3": {
+     "n": 10,
+     "mean_pp": 0.995
+    },
+    "4": {
+     "n": 29,
+     "mean_pp": 0.72
+    },
+    "5": {
+     "n": 35,
+     "mean_pp": 0.809
+    },
+    "6": {
+     "n": 32,
+     "mean_pp": 0.866
+    },
+    "7": {
+     "n": 32,
+     "mean_pp": 0.99
+    }
+   },
+   "valid_window_means": {
+    "0": 0.766,
+    "1": 0.622,
+    "5": 0.809,
+    "6": 0.866,
+    "7": 0.99
+   },
+   "slope_pp_per_year": 0.0358,
+   "slope_windows": 5,
+   "first_valid_pp": 0.766,
+   "last_valid_pp": 0.99,
+   "delta_pp": 0.224,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 561,
+   "windows": {
+    "0": {
+     "n": 188,
+     "mean_pp": 1.698
+    },
+    "1": {
+     "n": 89,
+     "mean_pp": 1.411
+    },
+    "2": {
+     "n": 44,
+     "mean_pp": 2.15
+    },
+    "3": {
+     "n": 41,
+     "mean_pp": 2.385
+    },
+    "4": {
+     "n": 49,
+     "mean_pp": 1.823
+    },
+    "5": {
+     "n": 47,
+     "mean_pp": 1.77
+    },
+    "6": {
+     "n": 37,
+     "mean_pp": 1.757
+    },
+    "7": {
+     "n": 66,
+     "mean_pp": 2.178
+    }
+   },
+   "valid_window_means": {
+    "0": 1.698,
+    "1": 1.411,
+    "2": 2.15,
+    "3": 2.385,
+    "4": 1.823,
+    "5": 1.77,
+    "6": 1.757,
+    "7": 2.178
+   },
+   "slope_pp_per_year": 0.0403,
+   "slope_windows": 8,
+   "first_valid_pp": 1.698,
+   "last_valid_pp": 2.178,
+   "delta_pp": 0.48,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 504,
+   "windows": {
+    "0": {
+     "n": 168,
+     "mean_pp": 1.707
+    },
+    "1": {
+     "n": 72,
+     "mean_pp": 1.649
+    },
+    "2": {
+     "n": 40,
+     "mean_pp": 1.989
+    },
+    "3": {
+     "n": 54,
+     "mean_pp": 2.868
+    },
+    "4": {
+     "n": 52,
+     "mean_pp": 2.84
+    },
+    "5": {
+     "n": 28,
+     "mean_pp": 2.754
+    },
+    "6": {
+     "n": 33,
+     "mean_pp": 1.627
+    },
+    "7": {
+     "n": 57,
+     "mean_pp": 2.234
+    }
+   },
+   "valid_window_means": {
+    "0": 1.707,
+    "1": 1.649,
+    "2": 1.989,
+    "3": 2.868,
+    "4": 2.84,
+    "6": 1.627,
+    "7": 2.234
+   },
+   "slope_pp_per_year": 0.0504,
+   "slope_windows": 7,
+   "first_valid_pp": 1.707,
+   "last_valid_pp": 2.234,
+   "delta_pp": 0.527,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 421,
+   "windows": {
+    "0": {
+     "n": 165,
+     "mean_pp": 1.304
+    },
+    "1": {
+     "n": 66,
+     "mean_pp": 1.709
+    },
+    "2": {
+     "n": 20,
+     "mean_pp": 1.818
+    },
+    "3": {
+     "n": 45,
+     "mean_pp": 1.596
+    },
+    "4": {
+     "n": 27,
+     "mean_pp": 1.598
+    },
+    "5": {
+     "n": 28,
+     "mean_pp": 1.586
+    },
+    "6": {
+     "n": 21,
+     "mean_pp": 1.483
+    },
+    "7": {
+     "n": 49,
+     "mean_pp": 1.53
+    }
+   },
+   "valid_window_means": {
+    "0": 1.304,
+    "1": 1.709,
+    "3": 1.596,
+    "7": 1.53
+   },
+   "slope_pp_per_year": 0.0113,
+   "slope_windows": 4,
+   "first_valid_pp": 1.304,
+   "last_valid_pp": 1.53,
+   "delta_pp": 0.226,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 975,
+   "windows": {
+    "0": {
+     "n": 352,
+     "mean_pp": 1.025
+    },
+    "1": {
+     "n": 140,
+     "mean_pp": 0.925
+    },
+    "2": {
+     "n": 60,
+     "mean_pp": 1.152
+    },
+    "3": {
+     "n": 113,
+     "mean_pp": 1.162
+    },
+    "4": {
+     "n": 88,
+     "mean_pp": 1.259
+    },
+    "5": {
+     "n": 63,
+     "mean_pp": 1.162
+    },
+    "6": {
+     "n": 60,
+     "mean_pp": 1.087
+    },
+    "7": {
+     "n": 99,
+     "mean_pp": 1.102
+    }
+   },
+   "valid_window_means": {
+    "0": 1.025,
+    "1": 0.925,
+    "2": 1.152,
+    "3": 1.162,
+    "4": 1.259,
+    "5": 1.162,
+    "6": 1.087,
+    "7": 1.102
+   },
+   "slope_pp_per_year": 0.0176,
+   "slope_windows": 8,
+   "first_valid_pp": 1.025,
+   "last_valid_pp": 1.102,
+   "delta_pp": 0.077,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1073,
+   "windows": {
+    "0": {
+     "n": 360,
+     "mean_pp": 1.088
+    },
+    "1": {
+     "n": 150,
+     "mean_pp": 0.849
+    },
+    "2": {
+     "n": 92,
+     "mean_pp": 1.172
+    },
+    "3": {
+     "n": 102,
+     "mean_pp": 1.569
+    },
+    "4": {
+     "n": 99,
+     "mean_pp": 1.278
+    },
+    "5": {
+     "n": 72,
+     "mean_pp": 1.303
+    },
+    "6": {
+     "n": 65,
+     "mean_pp": 0.884
+    },
+    "7": {
+     "n": 133,
+     "mean_pp": 1.287
+    }
+   },
+   "valid_window_means": {
+    "0": 1.088,
+    "1": 0.849,
+    "2": 1.172,
+    "3": 1.569,
+    "4": 1.278,
+    "5": 1.303,
+    "6": 0.884,
+    "7": 1.287
+   },
+   "slope_pp_per_year": 0.0199,
+   "slope_windows": 8,
+   "first_valid_pp": 1.088,
+   "last_valid_pp": 1.287,
+   "delta_pp": 0.2,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 539,
+   "windows": {
+    "0": {
+     "n": 182,
+     "mean_pp": 0.889
+    },
+    "1": {
+     "n": 85,
+     "mean_pp": 0.819
+    },
+    "2": {
+     "n": 37,
+     "mean_pp": 1.115
+    },
+    "3": {
+     "n": 41,
+     "mean_pp": 1.208
+    },
+    "4": {
+     "n": 49,
+     "mean_pp": 1.078
+    },
+    "5": {
+     "n": 41,
+     "mean_pp": 0.956
+    },
+    "6": {
+     "n": 40,
+     "mean_pp": 1.044
+    },
+    "7": {
+     "n": 64,
+     "mean_pp": 1.147
+    }
+   },
+   "valid_window_means": {
+    "0": 0.889,
+    "1": 0.819,
+    "2": 1.115,
+    "3": 1.208,
+    "4": 1.078,
+    "5": 0.956,
+    "6": 1.044,
+    "7": 1.147
+   },
+   "slope_pp_per_year": 0.0278,
+   "slope_windows": 8,
+   "first_valid_pp": 0.889,
+   "last_valid_pp": 1.147,
+   "delta_pp": 0.259,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 196,
+   "windows": {
+    "0": {
+     "n": 79,
+     "mean_pp": 0.825
+    },
+    "1": {
+     "n": 34,
+     "mean_pp": 0.934
+    },
+    "2": {
+     "n": 13,
+     "mean_pp": 1.612
+    },
+    "3": {
+     "n": 6,
+     "mean_pp": 0.543
+    },
+    "4": {
+     "n": 14,
+     "mean_pp": 0.907
+    },
+    "5": {
+     "n": 15,
+     "mean_pp": 0.561
+    },
+    "6": {
+     "n": 11,
+     "mean_pp": 0.915
+    },
+    "7": {
+     "n": 24,
+     "mean_pp": 1.335
+    }
+   },
+   "valid_window_means": {
+    "0": 0.825,
+    "1": 0.934
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "葡超",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 568,
+   "windows": {
+    "0": {
+     "n": 142,
+     "mean_pp": 2.42
+    },
+    "1": {
+     "n": 72,
+     "mean_pp": 1.797
+    },
+    "2": {
+     "n": 65,
+     "mean_pp": 1.939
+    },
+    "3": {
+     "n": 59,
+     "mean_pp": 2.49
+    },
+    "4": {
+     "n": 54,
+     "mean_pp": 2.387
+    },
+    "5": {
+     "n": 60,
+     "mean_pp": 2.126
+    },
+    "6": {
+     "n": 55,
+     "mean_pp": 2.102
+    },
+    "7": {
+     "n": 61,
+     "mean_pp": 2.449
+    }
+   },
+   "valid_window_means": {
+    "0": 2.42,
+    "1": 1.797,
+    "2": 1.939,
+    "3": 2.49,
+    "4": 2.387,
+    "5": 2.126,
+    "6": 2.102,
+    "7": 2.449
+   },
+   "slope_pp_per_year": 0.0261,
+   "slope_windows": 8,
+   "first_valid_pp": 2.42,
+   "last_valid_pp": 2.449,
+   "delta_pp": 0.03,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 486,
+   "windows": {
+    "0": {
+     "n": 137,
+     "mean_pp": 1.999
+    },
+    "1": {
+     "n": 83,
+     "mean_pp": 2.079
+    },
+    "2": {
+     "n": 47,
+     "mean_pp": 1.795
+    },
+    "3": {
+     "n": 38,
+     "mean_pp": 2.733
+    },
+    "4": {
+     "n": 47,
+     "mean_pp": 2.7
+    },
+    "5": {
+     "n": 39,
+     "mean_pp": 2.6
+    },
+    "6": {
+     "n": 39,
+     "mean_pp": 2.268
+    },
+    "7": {
+     "n": 56,
+     "mean_pp": 2.435
+    }
+   },
+   "valid_window_means": {
+    "0": 1.999,
+    "1": 2.079,
+    "2": 1.795,
+    "3": 2.733,
+    "4": 2.7,
+    "5": 2.6,
+    "6": 2.268,
+    "7": 2.435
+   },
+   "slope_pp_per_year": 0.0759,
+   "slope_windows": 8,
+   "first_valid_pp": 1.999,
+   "last_valid_pp": 2.435,
+   "delta_pp": 0.436,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 522,
+   "windows": {
+    "0": {
+     "n": 183,
+     "mean_pp": 1.345
+    },
+    "1": {
+     "n": 67,
+     "mean_pp": 1.419
+    },
+    "2": {
+     "n": 61,
+     "mean_pp": 1.69
+    },
+    "3": {
+     "n": 54,
+     "mean_pp": 2.369
+    },
+    "4": {
+     "n": 50,
+     "mean_pp": 1.978
+    },
+    "5": {
+     "n": 34,
+     "mean_pp": 1.64
+    },
+    "6": {
+     "n": 40,
+     "mean_pp": 1.645
+    },
+    "7": {
+     "n": 33,
+     "mean_pp": 2.05
+    }
+   },
+   "valid_window_means": {
+    "0": 1.345,
+    "1": 1.419,
+    "2": 1.69,
+    "3": 2.369,
+    "4": 1.978,
+    "5": 1.64,
+    "6": 1.645,
+    "7": 2.05
+   },
+   "slope_pp_per_year": 0.0658,
+   "slope_windows": 8,
+   "first_valid_pp": 1.345,
+   "last_valid_pp": 2.05,
+   "delta_pp": 0.704,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 1650,
+   "windows": {
+    "0": {
+     "n": 534,
+     "mean_pp": 0.915
+    },
+    "1": {
+     "n": 222,
+     "mean_pp": 0.91
+    },
+    "2": {
+     "n": 195,
+     "mean_pp": 1.139
+    },
+    "3": {
+     "n": 164,
+     "mean_pp": 1.438
+    },
+    "4": {
+     "n": 160,
+     "mean_pp": 1.412
+    },
+    "5": {
+     "n": 110,
+     "mean_pp": 1.18
+    },
+    "6": {
+     "n": 135,
+     "mean_pp": 1.078
+    },
+    "7": {
+     "n": 130,
+     "mean_pp": 1.14
+    }
+   },
+   "valid_window_means": {
+    "0": 0.915,
+    "1": 0.91,
+    "2": 1.139,
+    "3": 1.438,
+    "4": 1.412,
+    "5": 1.18,
+    "6": 1.078,
+    "7": 1.14
+   },
+   "slope_pp_per_year": 0.0299,
+   "slope_windows": 8,
+   "first_valid_pp": 0.915,
+   "last_valid_pp": 1.14,
+   "delta_pp": 0.225,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 831,
+   "windows": {
+    "0": {
+     "n": 223,
+     "mean_pp": 1.399
+    },
+    "1": {
+     "n": 125,
+     "mean_pp": 1.311
+    },
+    "2": {
+     "n": 93,
+     "mean_pp": 1.354
+    },
+    "3": {
+     "n": 86,
+     "mean_pp": 1.63
+    },
+    "4": {
+     "n": 76,
+     "mean_pp": 1.659
+    },
+    "5": {
+     "n": 67,
+     "mean_pp": 1.568
+    },
+    "6": {
+     "n": 66,
+     "mean_pp": 1.335
+    },
+    "7": {
+     "n": 95,
+     "mean_pp": 1.432
+    }
+   },
+   "valid_window_means": {
+    "0": 1.399,
+    "1": 1.311,
+    "2": 1.354,
+    "3": 1.63,
+    "4": 1.659,
+    "5": 1.568,
+    "6": 1.335,
+    "7": 1.432
+   },
+   "slope_pp_per_year": 0.0122,
+   "slope_windows": 8,
+   "first_valid_pp": 1.399,
+   "last_valid_pp": 1.432,
+   "delta_pp": 0.033,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 485,
+   "windows": {
+    "0": {
+     "n": 114,
+     "mean_pp": 1.339
+    },
+    "1": {
+     "n": 59,
+     "mean_pp": 1.082
+    },
+    "2": {
+     "n": 57,
+     "mean_pp": 1.439
+    },
+    "3": {
+     "n": 43,
+     "mean_pp": 1.449
+    },
+    "4": {
+     "n": 42,
+     "mean_pp": 1.388
+    },
+    "5": {
+     "n": 55,
+     "mean_pp": 1.378
+    },
+    "6": {
+     "n": 57,
+     "mean_pp": 1.245
+    },
+    "7": {
+     "n": 58,
+     "mean_pp": 1.516
+    }
+   },
+   "valid_window_means": {
+    "0": 1.339,
+    "1": 1.082,
+    "2": 1.439,
+    "3": 1.449,
+    "4": 1.388,
+    "5": 1.378,
+    "6": 1.245,
+    "7": 1.516
+   },
+   "slope_pp_per_year": 0.0216,
+   "slope_windows": 8,
+   "first_valid_pp": 1.339,
+   "last_valid_pp": 1.516,
+   "delta_pp": 0.177,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 297,
+   "windows": {
+    "0": {
+     "n": 89,
+     "mean_pp": 1.143
+    },
+    "1": {
+     "n": 35,
+     "mean_pp": 1.014
+    },
+    "2": {
+     "n": 28,
+     "mean_pp": 0.895
+    },
+    "3": {
+     "n": 24,
+     "mean_pp": 0.949
+    },
+    "4": {
+     "n": 33,
+     "mean_pp": 1.346
+    },
+    "5": {
+     "n": 34,
+     "mean_pp": 0.804
+    },
+    "6": {
+     "n": 25,
+     "mean_pp": 0.883
+    },
+    "7": {
+     "n": 29,
+     "mean_pp": 1.367
+    }
+   },
+   "valid_window_means": {
+    "0": 1.143,
+    "1": 1.014,
+    "4": 1.346,
+    "5": 0.804
+   },
+   "slope_pp_per_year": -0.0205,
+   "slope_windows": 4,
+   "first_valid_pp": 1.143,
+   "last_valid_pp": 0.804,
+   "delta_pp": -0.338,
+   "no_narrowing": false
+  },
+  {
+   "league": "西甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "had",
+   "total_n": 726,
+   "windows": {
+    "0": {
+     "n": 206,
+     "mean_pp": 2.362
+    },
+    "1": {
+     "n": 83,
+     "mean_pp": 1.659
+    },
+    "2": {
+     "n": 62,
+     "mean_pp": 2.198
+    },
+    "3": {
+     "n": 66,
+     "mean_pp": 2.751
+    },
+    "4": {
+     "n": 67,
+     "mean_pp": 2.364
+    },
+    "5": {
+     "n": 72,
+     "mean_pp": 1.83
+    },
+    "6": {
+     "n": 83,
+     "mean_pp": 1.901
+    },
+    "7": {
+     "n": 87,
+     "mean_pp": 2.361
+    }
+   },
+   "valid_window_means": {
+    "0": 2.362,
+    "1": 1.659,
+    "2": 2.198,
+    "3": 2.751,
+    "4": 2.364,
+    "5": 1.83,
+    "6": 1.901,
+    "7": 2.361
+   },
+   "slope_pp_per_year": -0.0034,
+   "slope_windows": 8,
+   "first_valid_pp": 2.362,
+   "last_valid_pp": 2.361,
+   "delta_pp": -0.001,
+   "no_narrowing": false
+  },
+  {
+   "league": "西甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "had",
+   "total_n": 889,
+   "windows": {
+    "0": {
+     "n": 226,
+     "mean_pp": 2.101
+    },
+    "1": {
+     "n": 97,
+     "mean_pp": 1.891
+    },
+    "2": {
+     "n": 70,
+     "mean_pp": 2.018
+    },
+    "3": {
+     "n": 77,
+     "mean_pp": 2.601
+    },
+    "4": {
+     "n": 82,
+     "mean_pp": 2.682
+    },
+    "5": {
+     "n": 69,
+     "mean_pp": 2.304
+    },
+    "6": {
+     "n": 141,
+     "mean_pp": 2.064
+    },
+    "7": {
+     "n": 127,
+     "mean_pp": 2.326
+    }
+   },
+   "valid_window_means": {
+    "0": 2.101,
+    "1": 1.891,
+    "2": 2.018,
+    "3": 2.601,
+    "4": 2.682,
+    "5": 2.304,
+    "6": 2.064,
+    "7": 2.326
+   },
+   "slope_pp_per_year": 0.0402,
+   "slope_windows": 8,
+   "first_valid_pp": 2.101,
+   "last_valid_pp": 2.326,
+   "delta_pp": 0.225,
+   "no_narrowing": true
+  },
+  {
+   "league": "西甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "had",
+   "total_n": 729,
+   "windows": {
+    "0": {
+     "n": 184,
+     "mean_pp": 1.586
+    },
+    "1": {
+     "n": 112,
+     "mean_pp": 1.513
+    },
+    "2": {
+     "n": 79,
+     "mean_pp": 1.628
+    },
+    "3": {
+     "n": 70,
+     "mean_pp": 1.819
+    },
+    "4": {
+     "n": 51,
+     "mean_pp": 2.211
+    },
+    "5": {
+     "n": 41,
+     "mean_pp": 1.486
+    },
+    "6": {
+     "n": 96,
+     "mean_pp": 1.632
+    },
+    "7": {
+     "n": 96,
+     "mean_pp": 1.691
+    }
+   },
+   "valid_window_means": {
+    "0": 1.586,
+    "1": 1.513,
+    "2": 1.628,
+    "3": 1.819,
+    "4": 2.211,
+    "5": 1.486,
+    "6": 1.632,
+    "7": 1.691
+   },
+   "slope_pp_per_year": 0.0154,
+   "slope_windows": 8,
+   "first_valid_pp": 1.586,
+   "last_valid_pp": 1.691,
+   "delta_pp": 0.105,
+   "no_narrowing": true
+  },
+  {
+   "league": "西甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "had",
+   "total_n": 2352,
+   "windows": {
+    "0": {
+     "n": 582,
+     "mean_pp": 1.079
+    },
+    "1": {
+     "n": 302,
+     "mean_pp": 1.123
+    },
+    "2": {
+     "n": 253,
+     "mean_pp": 1.101
+    },
+    "3": {
+     "n": 227,
+     "mean_pp": 1.308
+    },
+    "4": {
+     "n": 205,
+     "mean_pp": 1.322
+    },
+    "5": {
+     "n": 140,
+     "mean_pp": 1.165
+    },
+    "6": {
+     "n": 320,
+     "mean_pp": 1.165
+    },
+    "7": {
+     "n": 323,
+     "mean_pp": 1.119
+    }
+   },
+   "valid_window_means": {
+    "0": 1.079,
+    "1": 1.123,
+    "2": 1.101,
+    "3": 1.308,
+    "4": 1.322,
+    "5": 1.165,
+    "6": 1.165,
+    "7": 1.119
+   },
+   "slope_pp_per_year": 0.0083,
+   "slope_windows": 8,
+   "first_valid_pp": 1.079,
+   "last_valid_pp": 1.119,
+   "delta_pp": 0.04,
+   "no_narrowing": true
+  },
+  {
+   "league": "西甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "had",
+   "total_n": 1417,
+   "windows": {
+    "0": {
+     "n": 374,
+     "mean_pp": 1.345
+    },
+    "1": {
+     "n": 145,
+     "mean_pp": 1.072
+    },
+    "2": {
+     "n": 117,
+     "mean_pp": 1.345
+    },
+    "3": {
+     "n": 139,
+     "mean_pp": 1.573
+    },
+    "4": {
+     "n": 119,
+     "mean_pp": 1.548
+    },
+    "5": {
+     "n": 133,
+     "mean_pp": 1.261
+    },
+    "6": {
+     "n": 211,
+     "mean_pp": 1.315
+    },
+    "7": {
+     "n": 179,
+     "mean_pp": 1.418
+    }
+   },
+   "valid_window_means": {
+    "0": 1.345,
+    "1": 1.072,
+    "2": 1.345,
+    "3": 1.573,
+    "4": 1.548,
+    "5": 1.261,
+    "6": 1.315,
+    "7": 1.418
+   },
+   "slope_pp_per_year": 0.0173,
+   "slope_windows": 8,
+   "first_valid_pp": 1.345,
+   "last_valid_pp": 1.418,
+   "delta_pp": 0.073,
+   "no_narrowing": true
+  },
+  {
+   "league": "西甲",
+   "band_label": "[5.0,8.0)",
+   "playtype": "had",
+   "total_n": 766,
+   "windows": {
+    "0": {
+     "n": 212,
+     "mean_pp": 1.275
+    },
+    "1": {
+     "n": 91,
+     "mean_pp": 1.164
+    },
+    "2": {
+     "n": 56,
+     "mean_pp": 1.421
+    },
+    "3": {
+     "n": 62,
+     "mean_pp": 1.61
+    },
+    "4": {
+     "n": 69,
+     "mean_pp": 1.414
+    },
+    "5": {
+     "n": 70,
+     "mean_pp": 1.0
+    },
+    "6": {
+     "n": 97,
+     "mean_pp": 1.083
+    },
+    "7": {
+     "n": 109,
+     "mean_pp": 1.348
+    }
+   },
+   "valid_window_means": {
+    "0": 1.275,
+    "1": 1.164,
+    "2": 1.421,
+    "3": 1.61,
+    "4": 1.414,
+    "5": 1.0,
+    "6": 1.083,
+    "7": 1.348
+   },
+   "slope_pp_per_year": -0.0161,
+   "slope_windows": 8,
+   "first_valid_pp": 1.275,
+   "last_valid_pp": 1.348,
+   "delta_pp": 0.073,
+   "no_narrowing": false
+  },
+  {
+   "league": "西甲",
+   "band_label": "[8.0,∞)",
+   "playtype": "had",
+   "total_n": 240,
+   "windows": {
+    "0": {
+     "n": 76,
+     "mean_pp": 0.872
+    },
+    "1": {
+     "n": 16,
+     "mean_pp": 0.707
+    },
+    "2": {
+     "n": 29,
+     "mean_pp": 0.713
+    },
+    "3": {
+     "n": 13,
+     "mean_pp": 0.7
+    },
+    "4": {
+     "n": 19,
+     "mean_pp": 0.809
+    },
+    "5": {
+     "n": 21,
+     "mean_pp": 0.824
+    },
+    "6": {
+     "n": 27,
+     "mean_pp": 0.837
+    },
+    "7": {
+     "n": 39,
+     "mean_pp": 0.991
+    }
+   },
+   "valid_window_means": {
+    "0": 0.872,
+    "7": 0.991
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "德甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 296,
+   "windows": {
+    "0": {
+     "n": 107,
+     "mean_pp": 2.541
+    },
+    "1": {
+     "n": 37,
+     "mean_pp": 2.306
+    },
+    "2": {
+     "n": 28,
+     "mean_pp": 2.247
+    },
+    "3": {
+     "n": 26,
+     "mean_pp": 2.849
+    },
+    "4": {
+     "n": 24,
+     "mean_pp": 2.425
+    },
+    "5": {
+     "n": 18,
+     "mean_pp": 1.92
+    },
+    "6": {
+     "n": 30,
+     "mean_pp": 2.112
+    },
+    "7": {
+     "n": 26,
+     "mean_pp": 2.141
+    }
+   },
+   "valid_window_means": {
+    "0": 2.541,
+    "1": 2.306,
+    "6": 2.112
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "德甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 581,
+   "windows": {
+    "0": {
+     "n": 188,
+     "mean_pp": 4.738
+    },
+    "1": {
+     "n": 80,
+     "mean_pp": 5.092
+    },
+    "2": {
+     "n": 35,
+     "mean_pp": 4.104
+    },
+    "3": {
+     "n": 37,
+     "mean_pp": 4.48
+    },
+    "4": {
+     "n": 55,
+     "mean_pp": 5.163
+    },
+    "5": {
+     "n": 48,
+     "mean_pp": 4.541
+    },
+    "6": {
+     "n": 75,
+     "mean_pp": 5.633
+    },
+    "7": {
+     "n": 63,
+     "mean_pp": 4.862
+    }
+   },
+   "valid_window_means": {
+    "0": 4.738,
+    "1": 5.092,
+    "2": 4.104,
+    "3": 4.48,
+    "4": 5.163,
+    "5": 4.541,
+    "6": 5.633,
+    "7": 4.862
+   },
+   "slope_pp_per_year": 0.0663,
+   "slope_windows": 8,
+   "first_valid_pp": 4.738,
+   "last_valid_pp": 4.862,
+   "delta_pp": 0.124,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 677,
+   "windows": {
+    "0": {
+     "n": 283,
+     "mean_pp": 6.799
+    },
+    "1": {
+     "n": 68,
+     "mean_pp": 7.958
+    },
+    "2": {
+     "n": 45,
+     "mean_pp": 7.617
+    },
+    "3": {
+     "n": 45,
+     "mean_pp": 7.246
+    },
+    "4": {
+     "n": 56,
+     "mean_pp": 10.338
+    },
+    "5": {
+     "n": 32,
+     "mean_pp": 7.954
+    },
+    "6": {
+     "n": 83,
+     "mean_pp": 8.715
+    },
+    "7": {
+     "n": 65,
+     "mean_pp": 8.277
+    }
+   },
+   "valid_window_means": {
+    "0": 6.799,
+    "1": 7.958,
+    "2": 7.617,
+    "3": 7.246,
+    "4": 10.338,
+    "5": 7.954,
+    "6": 8.715,
+    "7": 8.277
+   },
+   "slope_pp_per_year": 0.2171,
+   "slope_windows": 8,
+   "first_valid_pp": 6.799,
+   "last_valid_pp": 8.277,
+   "delta_pp": 1.478,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 534,
+   "windows": {
+    "0": {
+     "n": 166,
+     "mean_pp": 9.589
+    },
+    "1": {
+     "n": 76,
+     "mean_pp": 9.717
+    },
+    "2": {
+     "n": 45,
+     "mean_pp": 8.145
+    },
+    "3": {
+     "n": 45,
+     "mean_pp": 9.58
+    },
+    "4": {
+     "n": 48,
+     "mean_pp": 11.778
+    },
+    "5": {
+     "n": 40,
+     "mean_pp": 8.81
+    },
+    "6": {
+     "n": 61,
+     "mean_pp": 10.47
+    },
+    "7": {
+     "n": 53,
+     "mean_pp": 11.332
+    }
+   },
+   "valid_window_means": {
+    "0": 9.589,
+    "1": 9.717,
+    "2": 8.145,
+    "3": 9.58,
+    "4": 11.778,
+    "5": 8.81,
+    "6": 10.47,
+    "7": 11.332
+   },
+   "slope_pp_per_year": 0.24,
+   "slope_windows": 8,
+   "first_valid_pp": 9.589,
+   "last_valid_pp": 11.332,
+   "delta_pp": 1.743,
+   "no_narrowing": true
+  },
+  {
+   "league": "意甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 7.178
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 287,
+   "windows": {
+    "0": {
+     "n": 113,
+     "mean_pp": 2.371
+    },
+    "1": {
+     "n": 23,
+     "mean_pp": 2.407
+    },
+    "2": {
+     "n": 32,
+     "mean_pp": 2.045
+    },
+    "3": {
+     "n": 18,
+     "mean_pp": 1.899
+    },
+    "4": {
+     "n": 26,
+     "mean_pp": 2.257
+    },
+    "5": {
+     "n": 27,
+     "mean_pp": 2.139
+    },
+    "6": {
+     "n": 21,
+     "mean_pp": 1.7
+    },
+    "7": {
+     "n": 27,
+     "mean_pp": 2.111
+    }
+   },
+   "valid_window_means": {
+    "0": 2.371,
+    "2": 2.045
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 683,
+   "windows": {
+    "0": {
+     "n": 295,
+     "mean_pp": 4.25
+    },
+    "1": {
+     "n": 64,
+     "mean_pp": 5.117
+    },
+    "2": {
+     "n": 76,
+     "mean_pp": 4.542
+    },
+    "3": {
+     "n": 56,
+     "mean_pp": 4.53
+    },
+    "4": {
+     "n": 43,
+     "mean_pp": 4.868
+    },
+    "5": {
+     "n": 46,
+     "mean_pp": 4.384
+    },
+    "6": {
+     "n": 51,
+     "mean_pp": 4.097
+    },
+    "7": {
+     "n": 52,
+     "mean_pp": 4.033
+    }
+   },
+   "valid_window_means": {
+    "0": 4.25,
+    "1": 5.117,
+    "2": 4.542,
+    "3": 4.53,
+    "4": 4.868,
+    "5": 4.384,
+    "6": 4.097,
+    "7": 4.033
+   },
+   "slope_pp_per_year": -0.0804,
+   "slope_windows": 8,
+   "first_valid_pp": 4.25,
+   "last_valid_pp": 4.033,
+   "delta_pp": -0.217,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 1027,
+   "windows": {
+    "0": {
+     "n": 405,
+     "mean_pp": 7.422
+    },
+    "1": {
+     "n": 81,
+     "mean_pp": 7.636
+    },
+    "2": {
+     "n": 78,
+     "mean_pp": 8.184
+    },
+    "3": {
+     "n": 70,
+     "mean_pp": 6.117
+    },
+    "4": {
+     "n": 72,
+     "mean_pp": 8.161
+    },
+    "5": {
+     "n": 95,
+     "mean_pp": 8.197
+    },
+    "6": {
+     "n": 103,
+     "mean_pp": 7.964
+    },
+    "7": {
+     "n": 123,
+     "mean_pp": 8.479
+    }
+   },
+   "valid_window_means": {
+    "0": 7.422,
+    "1": 7.636,
+    "2": 8.184,
+    "3": 6.117,
+    "4": 8.161,
+    "5": 8.197,
+    "6": 7.964,
+    "7": 8.479
+   },
+   "slope_pp_per_year": 0.1323,
+   "slope_windows": 8,
+   "first_valid_pp": 7.422,
+   "last_valid_pp": 8.479,
+   "delta_pp": 1.057,
+   "no_narrowing": true
+  },
+  {
+   "league": "意甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 416,
+   "windows": {
+    "0": {
+     "n": 190,
+     "mean_pp": 8.366
+    },
+    "1": {
+     "n": 27,
+     "mean_pp": 6.501
+    },
+    "2": {
+     "n": 63,
+     "mean_pp": 9.426
+    },
+    "3": {
+     "n": 33,
+     "mean_pp": 9.421
+    },
+    "4": {
+     "n": 36,
+     "mean_pp": 8.388
+    },
+    "5": {
+     "n": 21,
+     "mean_pp": 12.531
+    },
+    "6": {
+     "n": 20,
+     "mean_pp": 11.918
+    },
+    "7": {
+     "n": 26,
+     "mean_pp": 12.059
+    }
+   },
+   "valid_window_means": {
+    "0": 8.366,
+    "2": 9.426,
+    "3": 9.421,
+    "4": 8.388
+   },
+   "slope_pp_per_year": 0.0647,
+   "slope_windows": 4,
+   "first_valid_pp": 8.366,
+   "last_valid_pp": 8.388,
+   "delta_pp": 0.023,
+   "no_narrowing": true
+  },
+  {
+   "league": "意甲",
+   "band_label": "[5.0,8.0)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 7.592
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 5.079
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 205,
+   "windows": {
+    "0": {
+     "n": 65,
+     "mean_pp": 2.304
+    },
+    "1": {
+     "n": 33,
+     "mean_pp": 2.659
+    },
+    "2": {
+     "n": 23,
+     "mean_pp": 1.717
+    },
+    "3": {
+     "n": 20,
+     "mean_pp": 2.699
+    },
+    "4": {
+     "n": 21,
+     "mean_pp": 2.949
+    },
+    "5": {
+     "n": 14,
+     "mean_pp": 2.585
+    },
+    "6": {
+     "n": 10,
+     "mean_pp": 1.926
+    },
+    "7": {
+     "n": 19,
+     "mean_pp": 2.2
+    }
+   },
+   "valid_window_means": {
+    "0": 2.304,
+    "1": 2.659
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 463,
+   "windows": {
+    "0": {
+     "n": 170,
+     "mean_pp": 3.841
+    },
+    "1": {
+     "n": 51,
+     "mean_pp": 5.057
+    },
+    "2": {
+     "n": 59,
+     "mean_pp": 4.418
+    },
+    "3": {
+     "n": 28,
+     "mean_pp": 4.828
+    },
+    "4": {
+     "n": 44,
+     "mean_pp": 6.234
+    },
+    "5": {
+     "n": 33,
+     "mean_pp": 3.973
+    },
+    "6": {
+     "n": 25,
+     "mean_pp": 6.0
+    },
+    "7": {
+     "n": 53,
+     "mean_pp": 4.339
+    }
+   },
+   "valid_window_means": {
+    "0": 3.841,
+    "1": 5.057,
+    "2": 4.418,
+    "4": 6.234,
+    "5": 3.973,
+    "7": 4.339
+   },
+   "slope_pp_per_year": 0.024,
+   "slope_windows": 6,
+   "first_valid_pp": 3.841,
+   "last_valid_pp": 4.339,
+   "delta_pp": 0.498,
+   "no_narrowing": true
+  },
+  {
+   "league": "挪超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 664,
+   "windows": {
+    "0": {
+     "n": 263,
+     "mean_pp": 6.47
+    },
+    "1": {
+     "n": 106,
+     "mean_pp": 8.741
+    },
+    "2": {
+     "n": 57,
+     "mean_pp": 8.446
+    },
+    "3": {
+     "n": 50,
+     "mean_pp": 9.3
+    },
+    "4": {
+     "n": 44,
+     "mean_pp": 9.335
+    },
+    "5": {
+     "n": 47,
+     "mean_pp": 9.086
+    },
+    "6": {
+     "n": 34,
+     "mean_pp": 8.31
+    },
+    "7": {
+     "n": 63,
+     "mean_pp": 8.024
+    }
+   },
+   "valid_window_means": {
+    "0": 6.47,
+    "1": 8.741,
+    "2": 8.446,
+    "3": 9.3,
+    "4": 9.335,
+    "5": 9.086,
+    "6": 8.31,
+    "7": 8.024
+   },
+   "slope_pp_per_year": 0.1271,
+   "slope_windows": 8,
+   "first_valid_pp": 6.47,
+   "last_valid_pp": 8.024,
+   "delta_pp": 1.554,
+   "no_narrowing": true
+  },
+  {
+   "league": "挪超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 343,
+   "windows": {
+    "0": {
+     "n": 113,
+     "mean_pp": 6.943
+    },
+    "1": {
+     "n": 26,
+     "mean_pp": 10.151
+    },
+    "2": {
+     "n": 56,
+     "mean_pp": 8.914
+    },
+    "3": {
+     "n": 25,
+     "mean_pp": 12.325
+    },
+    "4": {
+     "n": 44,
+     "mean_pp": 10.813
+    },
+    "5": {
+     "n": 25,
+     "mean_pp": 10.968
+    },
+    "6": {
+     "n": 18,
+     "mean_pp": 9.138
+    },
+    "7": {
+     "n": 36,
+     "mean_pp": 10.502
+    }
+   },
+   "valid_window_means": {
+    "0": 6.943,
+    "2": 8.914,
+    "4": 10.813,
+    "7": 10.502
+   },
+   "slope_pp_per_year": 0.5154,
+   "slope_windows": 4,
+   "first_valid_pp": 6.943,
+   "last_valid_pp": 10.502,
+   "delta_pp": 3.559,
+   "no_narrowing": true
+  },
+  {
+   "league": "挪超",
+   "band_label": "[5.0,8.0)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "5": {
+     "n": 1,
+     "mean_pp": 3.176
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 2,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 7.742
+    },
+    "7": {
+     "n": 1,
+     "mean_pp": 6.303
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 188,
+   "windows": {
+    "0": {
+     "n": 57,
+     "mean_pp": 2.065
+    },
+    "1": {
+     "n": 20,
+     "mean_pp": 2.353
+    },
+    "2": {
+     "n": 14,
+     "mean_pp": 2.4
+    },
+    "3": {
+     "n": 10,
+     "mean_pp": 2.475
+    },
+    "4": {
+     "n": 20,
+     "mean_pp": 2.659
+    },
+    "5": {
+     "n": 20,
+     "mean_pp": 2.37
+    },
+    "6": {
+     "n": 19,
+     "mean_pp": 2.18
+    },
+    "7": {
+     "n": 28,
+     "mean_pp": 2.123
+    }
+   },
+   "valid_window_means": {
+    "0": 2.065
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 421,
+   "windows": {
+    "0": {
+     "n": 143,
+     "mean_pp": 4.497
+    },
+    "1": {
+     "n": 57,
+     "mean_pp": 5.649
+    },
+    "2": {
+     "n": 38,
+     "mean_pp": 5.375
+    },
+    "3": {
+     "n": 20,
+     "mean_pp": 4.998
+    },
+    "4": {
+     "n": 35,
+     "mean_pp": 5.431
+    },
+    "5": {
+     "n": 41,
+     "mean_pp": 5.373
+    },
+    "6": {
+     "n": 27,
+     "mean_pp": 5.265
+    },
+    "7": {
+     "n": 60,
+     "mean_pp": 5.967
+    }
+   },
+   "valid_window_means": {
+    "0": 4.497,
+    "1": 5.649,
+    "2": 5.375,
+    "4": 5.431,
+    "5": 5.373,
+    "7": 5.967
+   },
+   "slope_pp_per_year": 0.1291,
+   "slope_windows": 6,
+   "first_valid_pp": 4.497,
+   "last_valid_pp": 5.967,
+   "delta_pp": 1.47,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 569,
+   "windows": {
+    "0": {
+     "n": 208,
+     "mean_pp": 8.096
+    },
+    "1": {
+     "n": 62,
+     "mean_pp": 7.948
+    },
+    "2": {
+     "n": 33,
+     "mean_pp": 7.23
+    },
+    "3": {
+     "n": 33,
+     "mean_pp": 10.56
+    },
+    "4": {
+     "n": 47,
+     "mean_pp": 9.919
+    },
+    "5": {
+     "n": 59,
+     "mean_pp": 8.882
+    },
+    "6": {
+     "n": 45,
+     "mean_pp": 9.363
+    },
+    "7": {
+     "n": 82,
+     "mean_pp": 11.28
+    }
+   },
+   "valid_window_means": {
+    "0": 8.096,
+    "1": 7.948,
+    "2": 7.23,
+    "3": 10.56,
+    "4": 9.919,
+    "5": 8.882,
+    "6": 9.363,
+    "7": 11.28
+   },
+   "slope_pp_per_year": 0.401,
+   "slope_windows": 8,
+   "first_valid_pp": 8.096,
+   "last_valid_pp": 11.28,
+   "delta_pp": 3.184,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 322,
+   "windows": {
+    "0": {
+     "n": 97,
+     "mean_pp": 8.917
+    },
+    "1": {
+     "n": 35,
+     "mean_pp": 11.716
+    },
+    "2": {
+     "n": 32,
+     "mean_pp": 8.121
+    },
+    "3": {
+     "n": 18,
+     "mean_pp": 10.028
+    },
+    "4": {
+     "n": 33,
+     "mean_pp": 10.679
+    },
+    "5": {
+     "n": 27,
+     "mean_pp": 10.103
+    },
+    "6": {
+     "n": 26,
+     "mean_pp": 8.937
+    },
+    "7": {
+     "n": 54,
+     "mean_pp": 11.179
+    }
+   },
+   "valid_window_means": {
+    "0": 8.917,
+    "1": 11.716,
+    "2": 8.121,
+    "4": 10.679,
+    "7": 11.179
+   },
+   "slope_pp_per_year": 0.2343,
+   "slope_windows": 5,
+   "first_valid_pp": 8.917,
+   "last_valid_pp": 11.179,
+   "delta_pp": 2.263,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[5.0,8.0)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 7.89
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 182,
+   "windows": {
+    "0": {
+     "n": 75,
+     "mean_pp": 3.272
+    },
+    "1": {
+     "n": 33,
+     "mean_pp": 2.153
+    },
+    "2": {
+     "n": 12,
+     "mean_pp": 3.002
+    },
+    "3": {
+     "n": 9,
+     "mean_pp": 1.561
+    },
+    "4": {
+     "n": 10,
+     "mean_pp": 2.2
+    },
+    "5": {
+     "n": 13,
+     "mean_pp": 2.436
+    },
+    "6": {
+     "n": 19,
+     "mean_pp": 2.253
+    },
+    "7": {
+     "n": 11,
+     "mean_pp": 2.648
+    }
+   },
+   "valid_window_means": {
+    "0": 3.272,
+    "1": 2.153
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 437,
+   "windows": {
+    "0": {
+     "n": 216,
+     "mean_pp": 4.815
+    },
+    "1": {
+     "n": 56,
+     "mean_pp": 5.809
+    },
+    "2": {
+     "n": 44,
+     "mean_pp": 5.932
+    },
+    "3": {
+     "n": 29,
+     "mean_pp": 5.439
+    },
+    "4": {
+     "n": 11,
+     "mean_pp": 3.534
+    },
+    "5": {
+     "n": 23,
+     "mean_pp": 4.781
+    },
+    "6": {
+     "n": 26,
+     "mean_pp": 3.816
+    },
+    "7": {
+     "n": 32,
+     "mean_pp": 4.878
+    }
+   },
+   "valid_window_means": {
+    "0": 4.815,
+    "1": 5.809,
+    "2": 5.932,
+    "7": 4.878
+   },
+   "slope_pp_per_year": -0.0609,
+   "slope_windows": 4,
+   "first_valid_pp": 4.815,
+   "last_valid_pp": 4.878,
+   "delta_pp": 0.063,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 680,
+   "windows": {
+    "0": {
+     "n": 350,
+     "mean_pp": 8.087
+    },
+    "1": {
+     "n": 93,
+     "mean_pp": 9.063
+    },
+    "2": {
+     "n": 29,
+     "mean_pp": 9.794
+    },
+    "3": {
+     "n": 31,
+     "mean_pp": 9.492
+    },
+    "4": {
+     "n": 22,
+     "mean_pp": 8.525
+    },
+    "5": {
+     "n": 46,
+     "mean_pp": 9.709
+    },
+    "6": {
+     "n": 55,
+     "mean_pp": 11.509
+    },
+    "7": {
+     "n": 54,
+     "mean_pp": 12.188
+    }
+   },
+   "valid_window_means": {
+    "0": 8.087,
+    "1": 9.063,
+    "3": 9.492,
+    "5": 9.709,
+    "6": 11.509,
+    "7": 12.188
+   },
+   "slope_pp_per_year": 0.5156,
+   "slope_windows": 6,
+   "first_valid_pp": 8.087,
+   "last_valid_pp": 12.188,
+   "delta_pp": 4.102,
+   "no_narrowing": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 249,
+   "windows": {
+    "0": {
+     "n": 112,
+     "mean_pp": 11.589
+    },
+    "1": {
+     "n": 31,
+     "mean_pp": 11.072
+    },
+    "2": {
+     "n": 32,
+     "mean_pp": 10.4
+    },
+    "3": {
+     "n": 15,
+     "mean_pp": 11.004
+    },
+    "4": {
+     "n": 11,
+     "mean_pp": 9.533
+    },
+    "5": {
+     "n": 11,
+     "mean_pp": 11.104
+    },
+    "6": {
+     "n": 17,
+     "mean_pp": 10.024
+    },
+    "7": {
+     "n": 20,
+     "mean_pp": 11.049
+    }
+   },
+   "valid_window_means": {
+    "0": 11.589,
+    "1": 11.072,
+    "2": 10.4
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 6.765
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 69,
+   "windows": {
+    "0": {
+     "n": 58,
+     "mean_pp": 2.025
+    },
+    "2": {
+     "n": 11,
+     "mean_pp": 1.818
+    }
+   },
+   "valid_window_means": {
+    "0": 2.025
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 175,
+   "windows": {
+    "0": {
+     "n": 151,
+     "mean_pp": 4.149
+    },
+    "1": {
+     "n": 9,
+     "mean_pp": 4.696
+    },
+    "2": {
+     "n": 15,
+     "mean_pp": 4.628
+    }
+   },
+   "valid_window_means": {
+    "0": 4.149
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 243,
+   "windows": {
+    "0": {
+     "n": 215,
+     "mean_pp": 6.821
+    },
+    "1": {
+     "n": 7,
+     "mean_pp": 10.948
+    },
+    "2": {
+     "n": 21,
+     "mean_pp": 4.885
+    }
+   },
+   "valid_window_means": {
+    "0": 6.821
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 127,
+   "windows": {
+    "0": {
+     "n": 100,
+     "mean_pp": 8.351
+    },
+    "1": {
+     "n": 5,
+     "mean_pp": 7.422
+    },
+    "2": {
+     "n": 22,
+     "mean_pp": 8.782
+    }
+   },
+   "valid_window_means": {
+    "0": 8.351
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 6.239
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 246,
+   "windows": {
+    "0": {
+     "n": 117,
+     "mean_pp": 2.367
+    },
+    "1": {
+     "n": 33,
+     "mean_pp": 1.809
+    },
+    "2": {
+     "n": 18,
+     "mean_pp": 1.795
+    },
+    "3": {
+     "n": 13,
+     "mean_pp": 2.444
+    },
+    "4": {
+     "n": 12,
+     "mean_pp": 2.546
+    },
+    "5": {
+     "n": 15,
+     "mean_pp": 1.876
+    },
+    "6": {
+     "n": 8,
+     "mean_pp": 1.595
+    },
+    "7": {
+     "n": 30,
+     "mean_pp": 2.988
+    }
+   },
+   "valid_window_means": {
+    "0": 2.367,
+    "1": 1.809,
+    "7": 2.988
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 534,
+   "windows": {
+    "0": {
+     "n": 228,
+     "mean_pp": 4.301
+    },
+    "1": {
+     "n": 73,
+     "mean_pp": 4.715
+    },
+    "2": {
+     "n": 32,
+     "mean_pp": 3.945
+    },
+    "3": {
+     "n": 45,
+     "mean_pp": 4.885
+    },
+    "4": {
+     "n": 40,
+     "mean_pp": 3.813
+    },
+    "5": {
+     "n": 32,
+     "mean_pp": 5.173
+    },
+    "6": {
+     "n": 33,
+     "mean_pp": 5.772
+    },
+    "7": {
+     "n": 51,
+     "mean_pp": 5.549
+    }
+   },
+   "valid_window_means": {
+    "0": 4.301,
+    "1": 4.715,
+    "2": 3.945,
+    "3": 4.885,
+    "4": 3.813,
+    "5": 5.173,
+    "6": 5.772,
+    "7": 5.549
+   },
+   "slope_pp_per_year": 0.198,
+   "slope_windows": 8,
+   "first_valid_pp": 4.301,
+   "last_valid_pp": 5.549,
+   "delta_pp": 1.248,
+   "no_narrowing": true
+  },
+  {
+   "league": "法甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 894,
+   "windows": {
+    "0": {
+     "n": 445,
+     "mean_pp": 7.104
+    },
+    "1": {
+     "n": 126,
+     "mean_pp": 6.25
+    },
+    "2": {
+     "n": 50,
+     "mean_pp": 6.184
+    },
+    "3": {
+     "n": 64,
+     "mean_pp": 8.581
+    },
+    "4": {
+     "n": 47,
+     "mean_pp": 6.315
+    },
+    "5": {
+     "n": 39,
+     "mean_pp": 9.604
+    },
+    "6": {
+     "n": 45,
+     "mean_pp": 7.043
+    },
+    "7": {
+     "n": 78,
+     "mean_pp": 10.195
+    }
+   },
+   "valid_window_means": {
+    "0": 7.104,
+    "1": 6.25,
+    "2": 6.184,
+    "3": 8.581,
+    "4": 6.315,
+    "5": 9.604,
+    "6": 7.043,
+    "7": 10.195
+   },
+   "slope_pp_per_year": 0.4,
+   "slope_windows": 8,
+   "first_valid_pp": 7.104,
+   "last_valid_pp": 10.195,
+   "delta_pp": 3.091,
+   "no_narrowing": true
+  },
+  {
+   "league": "法甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 308,
+   "windows": {
+    "0": {
+     "n": 133,
+     "mean_pp": 9.936
+    },
+    "1": {
+     "n": 32,
+     "mean_pp": 10.187
+    },
+    "2": {
+     "n": 23,
+     "mean_pp": 8.381
+    },
+    "3": {
+     "n": 22,
+     "mean_pp": 10.48
+    },
+    "4": {
+     "n": 24,
+     "mean_pp": 9.691
+    },
+    "5": {
+     "n": 22,
+     "mean_pp": 9.485
+    },
+    "6": {
+     "n": 13,
+     "mean_pp": 11.959
+    },
+    "7": {
+     "n": 39,
+     "mean_pp": 10.854
+    }
+   },
+   "valid_window_means": {
+    "0": 9.936,
+    "1": 10.187,
+    "7": 10.854
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 60,
+   "windows": {
+    "0": {
+     "n": 60,
+     "mean_pp": 1.961
+    }
+   },
+   "valid_window_means": {
+    "0": 1.961
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 119,
+   "windows": {
+    "0": {
+     "n": 116,
+     "mean_pp": 3.986
+    },
+    "1": {
+     "n": 3,
+     "mean_pp": 6.751
+    }
+   },
+   "valid_window_means": {
+    "0": 3.986
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 202,
+   "windows": {
+    "0": {
+     "n": 200,
+     "mean_pp": 7.599
+    },
+    "1": {
+     "n": 2,
+     "mean_pp": 4.017
+    }
+   },
+   "valid_window_means": {
+    "0": 7.599
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 72,
+   "windows": {
+    "0": {
+     "n": 71,
+     "mean_pp": 8.591
+    },
+    "1": {
+     "n": 1,
+     "mean_pp": 18.281
+    }
+   },
+   "valid_window_means": {
+    "0": 8.591
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英冠",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 339,
+   "windows": {
+    "0": {
+     "n": 130,
+     "mean_pp": 2.174
+    },
+    "1": {
+     "n": 58,
+     "mean_pp": 2.27
+    },
+    "2": {
+     "n": 33,
+     "mean_pp": 1.833
+    },
+    "3": {
+     "n": 21,
+     "mean_pp": 2.511
+    },
+    "4": {
+     "n": 33,
+     "mean_pp": 2.36
+    },
+    "5": {
+     "n": 27,
+     "mean_pp": 2.07
+    },
+    "6": {
+     "n": 13,
+     "mean_pp": 1.948
+    },
+    "7": {
+     "n": 24,
+     "mean_pp": 2.021
+    }
+   },
+   "valid_window_means": {
+    "0": 2.174,
+    "1": 2.27,
+    "2": 1.833,
+    "4": 2.36
+   },
+   "slope_pp_per_year": 0.03,
+   "slope_windows": 4,
+   "first_valid_pp": 2.174,
+   "last_valid_pp": 2.36,
+   "delta_pp": 0.187,
+   "no_narrowing": true
+  },
+  {
+   "league": "英冠",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 624,
+   "windows": {
+    "0": {
+     "n": 291,
+     "mean_pp": 3.983
+    },
+    "1": {
+     "n": 90,
+     "mean_pp": 3.556
+    },
+    "2": {
+     "n": 37,
+     "mean_pp": 4.458
+    },
+    "3": {
+     "n": 48,
+     "mean_pp": 5.103
+    },
+    "4": {
+     "n": 45,
+     "mean_pp": 4.812
+    },
+    "5": {
+     "n": 42,
+     "mean_pp": 4.424
+    },
+    "6": {
+     "n": 27,
+     "mean_pp": 3.972
+    },
+    "7": {
+     "n": 44,
+     "mean_pp": 4.748
+    }
+   },
+   "valid_window_means": {
+    "0": 3.983,
+    "1": 3.556,
+    "2": 4.458,
+    "3": 5.103,
+    "4": 4.812,
+    "5": 4.424,
+    "7": 4.748
+   },
+   "slope_pp_per_year": 0.1346,
+   "slope_windows": 7,
+   "first_valid_pp": 3.983,
+   "last_valid_pp": 4.748,
+   "delta_pp": 0.765,
+   "no_narrowing": true
+  },
+  {
+   "league": "英冠",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 1360,
+   "windows": {
+    "0": {
+     "n": 607,
+     "mean_pp": 6.972
+    },
+    "1": {
+     "n": 167,
+     "mean_pp": 6.895
+    },
+    "2": {
+     "n": 89,
+     "mean_pp": 7.58
+    },
+    "3": {
+     "n": 98,
+     "mean_pp": 8.853
+    },
+    "4": {
+     "n": 131,
+     "mean_pp": 9.611
+    },
+    "5": {
+     "n": 110,
+     "mean_pp": 8.699
+    },
+    "6": {
+     "n": 57,
+     "mean_pp": 6.712
+    },
+    "7": {
+     "n": 101,
+     "mean_pp": 7.838
+    }
+   },
+   "valid_window_means": {
+    "0": 6.972,
+    "1": 6.895,
+    "2": 7.58,
+    "3": 8.853,
+    "4": 9.611,
+    "5": 8.699,
+    "6": 6.712,
+    "7": 7.838
+   },
+   "slope_pp_per_year": 0.1102,
+   "slope_windows": 8,
+   "first_valid_pp": 6.972,
+   "last_valid_pp": 7.838,
+   "delta_pp": 0.865,
+   "no_narrowing": true
+  },
+  {
+   "league": "英冠",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 245,
+   "windows": {
+    "0": {
+     "n": 103,
+     "mean_pp": 9.537
+    },
+    "1": {
+     "n": 42,
+     "mean_pp": 10.203
+    },
+    "2": {
+     "n": 27,
+     "mean_pp": 7.756
+    },
+    "3": {
+     "n": 7,
+     "mean_pp": 13.592
+    },
+    "4": {
+     "n": 19,
+     "mean_pp": 12.252
+    },
+    "5": {
+     "n": 16,
+     "mean_pp": 10.224
+    },
+    "6": {
+     "n": 14,
+     "mean_pp": 7.068
+    },
+    "7": {
+     "n": 17,
+     "mean_pp": 10.148
+    }
+   },
+   "valid_window_means": {
+    "0": 9.537,
+    "1": 10.203
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英超",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 13.723
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 358,
+   "windows": {
+    "0": {
+     "n": 126,
+     "mean_pp": 1.953
+    },
+    "1": {
+     "n": 42,
+     "mean_pp": 2.472
+    },
+    "2": {
+     "n": 35,
+     "mean_pp": 2.036
+    },
+    "3": {
+     "n": 26,
+     "mean_pp": 1.947
+    },
+    "4": {
+     "n": 25,
+     "mean_pp": 2.068
+    },
+    "5": {
+     "n": 34,
+     "mean_pp": 1.775
+    },
+    "6": {
+     "n": 40,
+     "mean_pp": 1.877
+    },
+    "7": {
+     "n": 30,
+     "mean_pp": 2.159
+    }
+   },
+   "valid_window_means": {
+    "0": 1.953,
+    "1": 2.472,
+    "2": 2.036,
+    "5": 1.775,
+    "6": 1.877,
+    "7": 2.159
+   },
+   "slope_pp_per_year": -0.0278,
+   "slope_windows": 6,
+   "first_valid_pp": 1.953,
+   "last_valid_pp": 2.159,
+   "delta_pp": 0.206,
+   "no_narrowing": false
+  },
+  {
+   "league": "英超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 807,
+   "windows": {
+    "0": {
+     "n": 295,
+     "mean_pp": 3.887
+    },
+    "1": {
+     "n": 69,
+     "mean_pp": 4.249
+    },
+    "2": {
+     "n": 41,
+     "mean_pp": 3.791
+    },
+    "3": {
+     "n": 62,
+     "mean_pp": 4.584
+    },
+    "4": {
+     "n": 65,
+     "mean_pp": 4.182
+    },
+    "5": {
+     "n": 92,
+     "mean_pp": 4.802
+    },
+    "6": {
+     "n": 112,
+     "mean_pp": 4.637
+    },
+    "7": {
+     "n": 71,
+     "mean_pp": 4.397
+    }
+   },
+   "valid_window_means": {
+    "0": 3.887,
+    "1": 4.249,
+    "2": 3.791,
+    "3": 4.584,
+    "4": 4.182,
+    "5": 4.802,
+    "6": 4.637,
+    "7": 4.397
+   },
+   "slope_pp_per_year": 0.0969,
+   "slope_windows": 8,
+   "first_valid_pp": 3.887,
+   "last_valid_pp": 4.397,
+   "delta_pp": 0.51,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 1137,
+   "windows": {
+    "0": {
+     "n": 451,
+     "mean_pp": 6.269
+    },
+    "1": {
+     "n": 94,
+     "mean_pp": 6.916
+    },
+    "2": {
+     "n": 85,
+     "mean_pp": 7.941
+    },
+    "3": {
+     "n": 80,
+     "mean_pp": 7.279
+    },
+    "4": {
+     "n": 98,
+     "mean_pp": 7.981
+    },
+    "5": {
+     "n": 109,
+     "mean_pp": 6.915
+    },
+    "6": {
+     "n": 116,
+     "mean_pp": 6.766
+    },
+    "7": {
+     "n": 104,
+     "mean_pp": 9.459
+    }
+   },
+   "valid_window_means": {
+    "0": 6.269,
+    "1": 6.916,
+    "2": 7.941,
+    "3": 7.279,
+    "4": 7.981,
+    "5": 6.915,
+    "6": 6.766,
+    "7": 9.459
+   },
+   "slope_pp_per_year": 0.2285,
+   "slope_windows": 8,
+   "first_valid_pp": 6.269,
+   "last_valid_pp": 9.459,
+   "delta_pp": 3.189,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 587,
+   "windows": {
+    "0": {
+     "n": 208,
+     "mean_pp": 8.994
+    },
+    "1": {
+     "n": 56,
+     "mean_pp": 7.844
+    },
+    "2": {
+     "n": 43,
+     "mean_pp": 8.482
+    },
+    "3": {
+     "n": 39,
+     "mean_pp": 9.674
+    },
+    "4": {
+     "n": 37,
+     "mean_pp": 8.642
+    },
+    "5": {
+     "n": 68,
+     "mean_pp": 8.404
+    },
+    "6": {
+     "n": 80,
+     "mean_pp": 9.309
+    },
+    "7": {
+     "n": 56,
+     "mean_pp": 9.838
+    }
+   },
+   "valid_window_means": {
+    "0": 8.994,
+    "1": 7.844,
+    "2": 8.482,
+    "3": 9.674,
+    "4": 8.642,
+    "5": 8.404,
+    "6": 9.309,
+    "7": 9.838
+   },
+   "slope_pp_per_year": 0.1425,
+   "slope_windows": 8,
+   "first_valid_pp": 8.994,
+   "last_valid_pp": 9.838,
+   "delta_pp": 0.844,
+   "no_narrowing": true
+  },
+  {
+   "league": "英超",
+   "band_label": "[5.0,8.0)",
+   "playtype": "hhad",
+   "total_n": 2,
+   "windows": {
+    "0": {
+     "n": 2,
+     "mean_pp": 20.34
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "1": {
+     "n": 1,
+     "mean_pp": 1.564
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 256,
+   "windows": {
+    "0": {
+     "n": 104,
+     "mean_pp": 2.061
+    },
+    "1": {
+     "n": 42,
+     "mean_pp": 2.407
+    },
+    "2": {
+     "n": 11,
+     "mean_pp": 4.464
+    },
+    "3": {
+     "n": 26,
+     "mean_pp": 2.372
+    },
+    "4": {
+     "n": 35,
+     "mean_pp": 2.625
+    },
+    "5": {
+     "n": 12,
+     "mean_pp": 2.066
+    },
+    "6": {
+     "n": 12,
+     "mean_pp": 1.364
+    },
+    "7": {
+     "n": 14,
+     "mean_pp": 3.864
+    }
+   },
+   "valid_window_means": {
+    "0": 2.061,
+    "1": 2.407,
+    "4": 2.625
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 528,
+   "windows": {
+    "0": {
+     "n": 234,
+     "mean_pp": 4.07
+    },
+    "1": {
+     "n": 76,
+     "mean_pp": 4.334
+    },
+    "2": {
+     "n": 42,
+     "mean_pp": 3.817
+    },
+    "3": {
+     "n": 47,
+     "mean_pp": 4.931
+    },
+    "4": {
+     "n": 36,
+     "mean_pp": 6.715
+    },
+    "5": {
+     "n": 38,
+     "mean_pp": 4.472
+    },
+    "6": {
+     "n": 19,
+     "mean_pp": 4.719
+    },
+    "7": {
+     "n": 36,
+     "mean_pp": 6.547
+    }
+   },
+   "valid_window_means": {
+    "0": 4.07,
+    "1": 4.334,
+    "2": 3.817,
+    "3": 4.931,
+    "4": 6.715,
+    "5": 4.472,
+    "7": 6.547
+   },
+   "slope_pp_per_year": 0.3491,
+   "slope_windows": 7,
+   "first_valid_pp": 4.07,
+   "last_valid_pp": 6.547,
+   "delta_pp": 2.477,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 509,
+   "windows": {
+    "0": {
+     "n": 221,
+     "mean_pp": 5.968
+    },
+    "1": {
+     "n": 59,
+     "mean_pp": 8.406
+    },
+    "2": {
+     "n": 26,
+     "mean_pp": 6.418
+    },
+    "3": {
+     "n": 44,
+     "mean_pp": 8.573
+    },
+    "4": {
+     "n": 57,
+     "mean_pp": 9.782
+    },
+    "5": {
+     "n": 31,
+     "mean_pp": 7.902
+    },
+    "6": {
+     "n": 34,
+     "mean_pp": 7.269
+    },
+    "7": {
+     "n": 37,
+     "mean_pp": 11.422
+    }
+   },
+   "valid_window_means": {
+    "0": 5.968,
+    "1": 8.406,
+    "3": 8.573,
+    "4": 9.782,
+    "5": 7.902,
+    "6": 7.269,
+    "7": 11.422
+   },
+   "slope_pp_per_year": 0.4055,
+   "slope_windows": 7,
+   "first_valid_pp": 5.968,
+   "last_valid_pp": 11.422,
+   "delta_pp": 5.453,
+   "no_narrowing": true
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 557,
+   "windows": {
+    "0": {
+     "n": 254,
+     "mean_pp": 8.164
+    },
+    "1": {
+     "n": 83,
+     "mean_pp": 10.205
+    },
+    "2": {
+     "n": 35,
+     "mean_pp": 8.609
+    },
+    "3": {
+     "n": 54,
+     "mean_pp": 10.178
+    },
+    "4": {
+     "n": 46,
+     "mean_pp": 12.23
+    },
+    "5": {
+     "n": 30,
+     "mean_pp": 9.195
+    },
+    "6": {
+     "n": 22,
+     "mean_pp": 8.766
+    },
+    "7": {
+     "n": 33,
+     "mean_pp": 12.674
+    }
+   },
+   "valid_window_means": {
+    "0": 8.164,
+    "1": 10.205,
+    "2": 8.609,
+    "3": 10.178,
+    "4": 12.23,
+    "5": 9.195,
+    "7": 12.674
+   },
+   "slope_pp_per_year": 0.5056,
+   "slope_windows": 7,
+   "first_valid_pp": 8.164,
+   "last_valid_pp": 12.674,
+   "delta_pp": 4.509,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 263,
+   "windows": {
+    "0": {
+     "n": 102,
+     "mean_pp": 2.017
+    },
+    "1": {
+     "n": 25,
+     "mean_pp": 2.307
+    },
+    "2": {
+     "n": 17,
+     "mean_pp": 2.612
+    },
+    "3": {
+     "n": 20,
+     "mean_pp": 2.156
+    },
+    "4": {
+     "n": 26,
+     "mean_pp": 2.524
+    },
+    "5": {
+     "n": 27,
+     "mean_pp": 2.138
+    },
+    "6": {
+     "n": 22,
+     "mean_pp": 2.275
+    },
+    "7": {
+     "n": 24,
+     "mean_pp": 1.838
+    }
+   },
+   "valid_window_means": {
+    "0": 2.017
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "葡超",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 448,
+   "windows": {
+    "0": {
+     "n": 162,
+     "mean_pp": 4.301
+    },
+    "1": {
+     "n": 45,
+     "mean_pp": 5.052
+    },
+    "2": {
+     "n": 47,
+     "mean_pp": 3.986
+    },
+    "3": {
+     "n": 34,
+     "mean_pp": 5.156
+    },
+    "4": {
+     "n": 30,
+     "mean_pp": 4.249
+    },
+    "5": {
+     "n": 47,
+     "mean_pp": 4.785
+    },
+    "6": {
+     "n": 40,
+     "mean_pp": 4.876
+    },
+    "7": {
+     "n": 43,
+     "mean_pp": 5.016
+    }
+   },
+   "valid_window_means": {
+    "0": 4.301,
+    "1": 5.052,
+    "2": 3.986,
+    "3": 5.156,
+    "4": 4.249,
+    "5": 4.785,
+    "6": 4.876,
+    "7": 5.016
+   },
+   "slope_pp_per_year": 0.0668,
+   "slope_windows": 8,
+   "first_valid_pp": 4.301,
+   "last_valid_pp": 5.016,
+   "delta_pp": 0.715,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 765,
+   "windows": {
+    "0": {
+     "n": 281,
+     "mean_pp": 7.015
+    },
+    "1": {
+     "n": 78,
+     "mean_pp": 8.872
+    },
+    "2": {
+     "n": 72,
+     "mean_pp": 5.767
+    },
+    "3": {
+     "n": 76,
+     "mean_pp": 8.225
+    },
+    "4": {
+     "n": 57,
+     "mean_pp": 8.468
+    },
+    "5": {
+     "n": 61,
+     "mean_pp": 8.225
+    },
+    "6": {
+     "n": 65,
+     "mean_pp": 8.708
+    },
+    "7": {
+     "n": 75,
+     "mean_pp": 8.562
+    }
+   },
+   "valid_window_means": {
+    "0": 7.015,
+    "1": 8.872,
+    "2": 5.767,
+    "3": 8.225,
+    "4": 8.468,
+    "5": 8.225,
+    "6": 8.708,
+    "7": 8.562
+   },
+   "slope_pp_per_year": 0.2099,
+   "slope_windows": 8,
+   "first_valid_pp": 7.015,
+   "last_valid_pp": 8.562,
+   "delta_pp": 1.547,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 329,
+   "windows": {
+    "0": {
+     "n": 123,
+     "mean_pp": 8.125
+    },
+    "1": {
+     "n": 26,
+     "mean_pp": 10.19
+    },
+    "2": {
+     "n": 20,
+     "mean_pp": 9.019
+    },
+    "3": {
+     "n": 17,
+     "mean_pp": 11.058
+    },
+    "4": {
+     "n": 31,
+     "mean_pp": 10.288
+    },
+    "5": {
+     "n": 45,
+     "mean_pp": 8.548
+    },
+    "6": {
+     "n": 32,
+     "mean_pp": 10.617
+    },
+    "7": {
+     "n": 35,
+     "mean_pp": 12.23
+    }
+   },
+   "valid_window_means": {
+    "0": 8.125,
+    "4": 10.288,
+    "5": 8.548,
+    "6": 10.617,
+    "7": 12.23
+   },
+   "slope_pp_per_year": 0.4811,
+   "slope_windows": 5,
+   "first_valid_pp": 8.125,
+   "last_valid_pp": 12.23,
+   "delta_pp": 4.105,
+   "no_narrowing": true
+  },
+  {
+   "league": "葡超",
+   "band_label": "[5.0,8.0)",
+   "playtype": "hhad",
+   "total_n": 1,
+   "windows": {
+    "0": {
+     "n": 1,
+     "mean_pp": 15.987
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "西甲",
+   "band_label": "[1.0,1.5)",
+   "playtype": "hhad",
+   "total_n": 2,
+   "windows": {
+    "0": {
+     "n": 2,
+     "mean_pp": 7.212
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "西甲",
+   "band_label": "[1.5,2.0)",
+   "playtype": "hhad",
+   "total_n": 319,
+   "windows": {
+    "0": {
+     "n": 114,
+     "mean_pp": 2.126
+    },
+    "1": {
+     "n": 40,
+     "mean_pp": 2.368
+    },
+    "2": {
+     "n": 29,
+     "mean_pp": 2.384
+    },
+    "3": {
+     "n": 31,
+     "mean_pp": 2.009
+    },
+    "4": {
+     "n": 22,
+     "mean_pp": 2.175
+    },
+    "5": {
+     "n": 16,
+     "mean_pp": 1.689
+    },
+    "6": {
+     "n": 29,
+     "mean_pp": 2.008
+    },
+    "7": {
+     "n": 38,
+     "mean_pp": 2.768
+    }
+   },
+   "valid_window_means": {
+    "0": 2.126,
+    "1": 2.368,
+    "3": 2.009,
+    "7": 2.768
+   },
+   "slope_pp_per_year": 0.0792,
+   "slope_windows": 4,
+   "first_valid_pp": 2.126,
+   "last_valid_pp": 2.768,
+   "delta_pp": 0.642,
+   "no_narrowing": true
+  },
+  {
+   "league": "西甲",
+   "band_label": "[2.0,2.5)",
+   "playtype": "hhad",
+   "total_n": 713,
+   "windows": {
+    "0": {
+     "n": 316,
+     "mean_pp": 4.334
+    },
+    "1": {
+     "n": 71,
+     "mean_pp": 4.751
+    },
+    "2": {
+     "n": 43,
+     "mean_pp": 4.954
+    },
+    "3": {
+     "n": 40,
+     "mean_pp": 5.688
+    },
+    "4": {
+     "n": 37,
+     "mean_pp": 5.038
+    },
+    "5": {
+     "n": 60,
+     "mean_pp": 5.058
+    },
+    "6": {
+     "n": 69,
+     "mean_pp": 4.881
+    },
+    "7": {
+     "n": 77,
+     "mean_pp": 5.252
+    }
+   },
+   "valid_window_means": {
+    "0": 4.334,
+    "1": 4.751,
+    "2": 4.954,
+    "3": 5.688,
+    "4": 5.038,
+    "5": 5.058,
+    "6": 4.881,
+    "7": 5.252
+   },
+   "slope_pp_per_year": 0.0802,
+   "slope_windows": 8,
+   "first_valid_pp": 4.334,
+   "last_valid_pp": 5.252,
+   "delta_pp": 0.917,
+   "no_narrowing": true
+  },
+  {
+   "league": "西甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "hhad",
+   "total_n": 1205,
+   "windows": {
+    "0": {
+     "n": 488,
+     "mean_pp": 7.364
+    },
+    "1": {
+     "n": 108,
+     "mean_pp": 8.555
+    },
+    "2": {
+     "n": 93,
+     "mean_pp": 8.743
+    },
+    "3": {
+     "n": 89,
+     "mean_pp": 8.68
+    },
+    "4": {
+     "n": 76,
+     "mean_pp": 8.637
+    },
+    "5": {
+     "n": 84,
+     "mean_pp": 9.325
+    },
+    "6": {
+     "n": 132,
+     "mean_pp": 10.698
+    },
+    "7": {
+     "n": 135,
+     "mean_pp": 10.041
+    }
+   },
+   "valid_window_means": {
+    "0": 7.364,
+    "1": 8.555,
+    "2": 8.743,
+    "3": 8.68,
+    "4": 8.637,
+    "5": 9.325,
+    "6": 10.698,
+    "7": 10.041
+   },
+   "slope_pp_per_year": 0.3709,
+   "slope_windows": 8,
+   "first_valid_pp": 7.364,
+   "last_valid_pp": 10.041,
+   "delta_pp": 2.677,
+   "no_narrowing": true
+  },
+  {
+   "league": "西甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "hhad",
+   "total_n": 437,
+   "windows": {
+    "0": {
+     "n": 184,
+     "mean_pp": 9.76
+    },
+    "1": {
+     "n": 48,
+     "mean_pp": 10.47
+    },
+    "2": {
+     "n": 30,
+     "mean_pp": 12.056
+    },
+    "3": {
+     "n": 35,
+     "mean_pp": 10.787
+    },
+    "4": {
+     "n": 24,
+     "mean_pp": 9.072
+    },
+    "5": {
+     "n": 26,
+     "mean_pp": 10.663
+    },
+    "6": {
+     "n": 34,
+     "mean_pp": 10.414
+    },
+    "7": {
+     "n": 56,
+     "mean_pp": 11.222
+    }
+   },
+   "valid_window_means": {
+    "0": 9.76,
+    "1": 10.47,
+    "2": 12.056,
+    "3": 10.787,
+    "6": 10.414,
+    "7": 11.222
+   },
+   "slope_pp_per_year": 0.079,
+   "slope_windows": 6,
+   "first_valid_pp": 9.76,
+   "last_valid_pp": 11.222,
+   "delta_pp": 1.462,
+   "no_narrowing": true
+  },
+  {
+   "league": "德甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 164,
+   "windows": {
+    "0": {
+     "n": 123,
+     "mean_pp": 5.63
+    },
+    "1": {
+     "n": 30,
+     "mean_pp": 6.248
+    },
+    "3": {
+     "n": 3,
+     "mean_pp": 8.798
+    },
+    "4": {
+     "n": 6,
+     "mean_pp": 10.353
+    },
+    "5": {
+     "n": 2,
+     "mean_pp": 0.928
+    }
+   },
+   "valid_window_means": {
+    "0": 5.63,
+    "1": 6.248
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "德甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 265,
+   "windows": {
+    "0": {
+     "n": 128,
+     "mean_pp": 5.824
+    },
+    "1": {
+     "n": 25,
+     "mean_pp": 5.893
+    },
+    "2": {
+     "n": 29,
+     "mean_pp": 6.712
+    },
+    "3": {
+     "n": 17,
+     "mean_pp": 8.069
+    },
+    "4": {
+     "n": 20,
+     "mean_pp": 8.972
+    },
+    "5": {
+     "n": 9,
+     "mean_pp": 11.414
+    },
+    "6": {
+     "n": 17,
+     "mean_pp": 10.435
+    },
+    "7": {
+     "n": 20,
+     "mean_pp": 10.021
+    }
+   },
+   "valid_window_means": {
+    "0": 5.824
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 284,
+   "windows": {
+    "0": {
+     "n": 166,
+     "mean_pp": 5.964
+    },
+    "1": {
+     "n": 48,
+     "mean_pp": 6.768
+    },
+    "2": {
+     "n": 34,
+     "mean_pp": 8.701
+    },
+    "3": {
+     "n": 8,
+     "mean_pp": 6.69
+    },
+    "4": {
+     "n": 21,
+     "mean_pp": 9.74
+    },
+    "5": {
+     "n": 4,
+     "mean_pp": 10.579
+    },
+    "6": {
+     "n": 1,
+     "mean_pp": 1.894
+    },
+    "7": {
+     "n": 2,
+     "mean_pp": 3.362
+    }
+   },
+   "valid_window_means": {
+    "0": 5.964,
+    "1": 6.768,
+    "2": 8.701
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "意甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 239,
+   "windows": {
+    "0": {
+     "n": 155,
+     "mean_pp": 6.723
+    },
+    "1": {
+     "n": 16,
+     "mean_pp": 9.192
+    },
+    "2": {
+     "n": 10,
+     "mean_pp": 5.895
+    },
+    "3": {
+     "n": 10,
+     "mean_pp": 9.17
+    },
+    "4": {
+     "n": 21,
+     "mean_pp": 12.867
+    },
+    "5": {
+     "n": 2,
+     "mean_pp": 13.536
+    },
+    "6": {
+     "n": 17,
+     "mean_pp": 8.692
+    },
+    "7": {
+     "n": 8,
+     "mean_pp": 10.716
+    }
+   },
+   "valid_window_means": {
+    "0": 6.723
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "挪超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 400,
+   "windows": {
+    "0": {
+     "n": 215,
+     "mean_pp": 5.466
+    },
+    "1": {
+     "n": 58,
+     "mean_pp": 6.721
+    },
+    "2": {
+     "n": 49,
+     "mean_pp": 10.099
+    },
+    "3": {
+     "n": 44,
+     "mean_pp": 9.516
+    },
+    "4": {
+     "n": 32,
+     "mean_pp": 9.62
+    },
+    "7": {
+     "n": 2,
+     "mean_pp": 18.673
+    }
+   },
+   "valid_window_means": {
+    "0": 5.466,
+    "1": 6.721,
+    "2": 10.099,
+    "3": 9.516,
+    "4": 9.62
+   },
+   "slope_pp_per_year": 1.1102,
+   "slope_windows": 5,
+   "first_valid_pp": 5.466,
+   "last_valid_pp": 9.62,
+   "delta_pp": 4.154,
+   "no_narrowing": true
+  },
+  {
+   "league": "挪超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 235,
+   "windows": {
+    "0": {
+     "n": 151,
+     "mean_pp": 6.758
+    },
+    "1": {
+     "n": 17,
+     "mean_pp": 5.759
+    },
+    "2": {
+     "n": 25,
+     "mean_pp": 8.732
+    },
+    "3": {
+     "n": 10,
+     "mean_pp": 8.595
+    },
+    "4": {
+     "n": 8,
+     "mean_pp": 7.69
+    },
+    "5": {
+     "n": 11,
+     "mean_pp": 11.16
+    },
+    "6": {
+     "n": 6,
+     "mean_pp": 8.856
+    },
+    "7": {
+     "n": 7,
+     "mean_pp": 10.948
+    }
+   },
+   "valid_window_means": {
+    "0": 6.758
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 23,
+   "windows": {
+    "0": {
+     "n": 10,
+     "mean_pp": 6.462
+    },
+    "1": {
+     "n": 3,
+     "mean_pp": 6.73
+    },
+    "2": {
+     "n": 2,
+     "mean_pp": 2.427
+    },
+    "4": {
+     "n": 2,
+     "mean_pp": 4.331
+    },
+    "5": {
+     "n": 1,
+     "mean_pp": 14.311
+    },
+    "7": {
+     "n": 5,
+     "mean_pp": 7.495
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧冠杯",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 151,
+   "windows": {
+    "0": {
+     "n": 102,
+     "mean_pp": 6.807
+    },
+    "1": {
+     "n": 15,
+     "mean_pp": 5.464
+    },
+    "2": {
+     "n": 10,
+     "mean_pp": 7.251
+    },
+    "3": {
+     "n": 8,
+     "mean_pp": 12.551
+    },
+    "5": {
+     "n": 2,
+     "mean_pp": 3.598
+    },
+    "6": {
+     "n": 7,
+     "mean_pp": 10.866
+    },
+    "7": {
+     "n": 7,
+     "mean_pp": 11.318
+    }
+   },
+   "valid_window_means": {
+    "0": 6.807
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 30,
+   "windows": {
+    "0": {
+     "n": 15,
+     "mean_pp": 10.858
+    },
+    "1": {
+     "n": 2,
+     "mean_pp": 10.919
+    },
+    "2": {
+     "n": 2,
+     "mean_pp": 15.045
+    },
+    "4": {
+     "n": 2,
+     "mean_pp": 8.863
+    },
+    "7": {
+     "n": 9,
+     "mean_pp": 11.002
+    }
+   },
+   "valid_window_means": {},
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 233,
+   "windows": {
+    "0": {
+     "n": 172,
+     "mean_pp": 6.76
+    },
+    "1": {
+     "n": 23,
+     "mean_pp": 7.428
+    },
+    "2": {
+     "n": 13,
+     "mean_pp": 10.244
+    },
+    "3": {
+     "n": 7,
+     "mean_pp": 8.319
+    },
+    "4": {
+     "n": 4,
+     "mean_pp": 9.913
+    },
+    "5": {
+     "n": 3,
+     "mean_pp": 10.428
+    },
+    "6": {
+     "n": 6,
+     "mean_pp": 5.729
+    },
+    "7": {
+     "n": 5,
+     "mean_pp": 12.887
+    }
+   },
+   "valid_window_means": {
+    "0": 6.76
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 71,
+   "windows": {
+    "0": {
+     "n": 70,
+     "mean_pp": 5.988
+    },
+    "1": {
+     "n": 1,
+     "mean_pp": 19.218
+    }
+   },
+   "valid_window_means": {
+    "0": 5.988
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "比甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 216,
+   "windows": {
+    "0": {
+     "n": 185,
+     "mean_pp": 5.759
+    },
+    "1": {
+     "n": 6,
+     "mean_pp": 4.904
+    },
+    "2": {
+     "n": 25,
+     "mean_pp": 7.918
+    }
+   },
+   "valid_window_means": {
+    "0": 5.759
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 128,
+   "windows": {
+    "0": {
+     "n": 74,
+     "mean_pp": 6.516
+    },
+    "1": {
+     "n": 24,
+     "mean_pp": 7.612
+    },
+    "2": {
+     "n": 1,
+     "mean_pp": 1.308
+    },
+    "3": {
+     "n": 7,
+     "mean_pp": 7.123
+    },
+    "4": {
+     "n": 10,
+     "mean_pp": 13.885
+    },
+    "5": {
+     "n": 5,
+     "mean_pp": 6.337
+    },
+    "7": {
+     "n": 7,
+     "mean_pp": 9.177
+    }
+   },
+   "valid_window_means": {
+    "0": 6.516
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "法甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 237,
+   "windows": {
+    "0": {
+     "n": 111,
+     "mean_pp": 6.614
+    },
+    "1": {
+     "n": 13,
+     "mean_pp": 6.561
+    },
+    "2": {
+     "n": 21,
+     "mean_pp": 8.412
+    },
+    "3": {
+     "n": 16,
+     "mean_pp": 9.305
+    },
+    "4": {
+     "n": 23,
+     "mean_pp": 8.637
+    },
+    "5": {
+     "n": 16,
+     "mean_pp": 8.211
+    },
+    "6": {
+     "n": 15,
+     "mean_pp": 11.818
+    },
+    "7": {
+     "n": 22,
+     "mean_pp": 10.135
+    }
+   },
+   "valid_window_means": {
+    "0": 6.614
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 42,
+   "windows": {
+    "0": {
+     "n": 41,
+     "mean_pp": 6.978
+    },
+    "1": {
+     "n": 1,
+     "mean_pp": 2.09
+    }
+   },
+   "valid_window_means": {
+    "0": 6.978
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "苏超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 128,
+   "windows": {
+    "0": {
+     "n": 127,
+     "mean_pp": 6.396
+    },
+    "1": {
+     "n": 1,
+     "mean_pp": 8.569
+    }
+   },
+   "valid_window_means": {
+    "0": 6.396
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英冠",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 311,
+   "windows": {
+    "0": {
+     "n": 186,
+     "mean_pp": 5.827
+    },
+    "1": {
+     "n": 83,
+     "mean_pp": 6.439
+    },
+    "2": {
+     "n": 21,
+     "mean_pp": 6.912
+    },
+    "3": {
+     "n": 10,
+     "mean_pp": 6.365
+    },
+    "4": {
+     "n": 6,
+     "mean_pp": 7.251
+    },
+    "5": {
+     "n": 1,
+     "mean_pp": 14.032
+    },
+    "7": {
+     "n": 4,
+     "mean_pp": 8.706
+    }
+   },
+   "valid_window_means": {
+    "0": 5.827,
+    "1": 6.439
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英冠",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 194,
+   "windows": {
+    "0": {
+     "n": 106,
+     "mean_pp": 5.406
+    },
+    "1": {
+     "n": 28,
+     "mean_pp": 5.842
+    },
+    "2": {
+     "n": 14,
+     "mean_pp": 7.939
+    },
+    "3": {
+     "n": 6,
+     "mean_pp": 9.112
+    },
+    "4": {
+     "n": 9,
+     "mean_pp": 8.724
+    },
+    "5": {
+     "n": 8,
+     "mean_pp": 11.059
+    },
+    "6": {
+     "n": 15,
+     "mean_pp": 8.891
+    },
+    "7": {
+     "n": 8,
+     "mean_pp": 8.782
+    }
+   },
+   "valid_window_means": {
+    "0": 5.406
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 164,
+   "windows": {
+    "0": {
+     "n": 112,
+     "mean_pp": 4.951
+    },
+    "1": {
+     "n": 28,
+     "mean_pp": 5.782
+    },
+    "2": {
+     "n": 1,
+     "mean_pp": 11.09
+    },
+    "3": {
+     "n": 6,
+     "mean_pp": 6.876
+    },
+    "4": {
+     "n": 10,
+     "mean_pp": 9.771
+    },
+    "5": {
+     "n": 2,
+     "mean_pp": 3.76
+    },
+    "6": {
+     "n": 1,
+     "mean_pp": 11.153
+    },
+    "7": {
+     "n": 4,
+     "mean_pp": 9.882
+    }
+   },
+   "valid_window_means": {
+    "0": 4.951
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "英超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 262,
+   "windows": {
+    "0": {
+     "n": 134,
+     "mean_pp": 6.687
+    },
+    "1": {
+     "n": 15,
+     "mean_pp": 9.587
+    },
+    "2": {
+     "n": 18,
+     "mean_pp": 6.81
+    },
+    "3": {
+     "n": 9,
+     "mean_pp": 7.188
+    },
+    "4": {
+     "n": 20,
+     "mean_pp": 9.107
+    },
+    "5": {
+     "n": 17,
+     "mean_pp": 8.734
+    },
+    "6": {
+     "n": 27,
+     "mean_pp": 7.026
+    },
+    "7": {
+     "n": 22,
+     "mean_pp": 8.33
+    }
+   },
+   "valid_window_means": {
+    "0": 6.687
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 260,
+   "windows": {
+    "0": {
+     "n": 164,
+     "mean_pp": 5.628
+    },
+    "1": {
+     "n": 26,
+     "mean_pp": 6.951
+    },
+    "2": {
+     "n": 22,
+     "mean_pp": 5.941
+    },
+    "3": {
+     "n": 29,
+     "mean_pp": 9.006
+    },
+    "4": {
+     "n": 10,
+     "mean_pp": 9.33
+    },
+    "5": {
+     "n": 3,
+     "mean_pp": 3.397
+    },
+    "7": {
+     "n": 6,
+     "mean_pp": 10.095
+    }
+   },
+   "valid_window_means": {
+    "0": 5.628
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "荷甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 370,
+   "windows": {
+    "0": {
+     "n": 256,
+     "mean_pp": 5.158
+    },
+    "1": {
+     "n": 30,
+     "mean_pp": 8.641
+    },
+    "2": {
+     "n": 10,
+     "mean_pp": 7.093
+    },
+    "3": {
+     "n": 10,
+     "mean_pp": 9.101
+    },
+    "4": {
+     "n": 22,
+     "mean_pp": 10.613
+    },
+    "5": {
+     "n": 12,
+     "mean_pp": 9.563
+    },
+    "6": {
+     "n": 12,
+     "mean_pp": 6.011
+    },
+    "7": {
+     "n": 18,
+     "mean_pp": 11.331
+    }
+   },
+   "valid_window_means": {
+    "0": 5.158,
+    "1": 8.641
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "葡超",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 53,
+   "windows": {
+    "0": {
+     "n": 39,
+     "mean_pp": 5.434
+    },
+    "1": {
+     "n": 6,
+     "mean_pp": 3.991
+    },
+    "2": {
+     "n": 2,
+     "mean_pp": 2.751
+    },
+    "4": {
+     "n": 1,
+     "mean_pp": 4.999
+    },
+    "5": {
+     "n": 2,
+     "mean_pp": 5.967
+    },
+    "7": {
+     "n": 3,
+     "mean_pp": 10.561
+    }
+   },
+   "valid_window_means": {
+    "0": 5.434
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "葡超",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 198,
+   "windows": {
+    "0": {
+     "n": 107,
+     "mean_pp": 5.717
+    },
+    "1": {
+     "n": 27,
+     "mean_pp": 7.176
+    },
+    "2": {
+     "n": 17,
+     "mean_pp": 8.051
+    },
+    "3": {
+     "n": 12,
+     "mean_pp": 9.543
+    },
+    "4": {
+     "n": 13,
+     "mean_pp": 7.577
+    },
+    "5": {
+     "n": 8,
+     "mean_pp": 7.483
+    },
+    "6": {
+     "n": 12,
+     "mean_pp": 9.12
+    },
+    "7": {
+     "n": 2,
+     "mean_pp": 16.677
+    }
+   },
+   "valid_window_means": {
+    "0": 5.717
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "西甲",
+   "band_label": "[2.5,3.5)",
+   "playtype": "ttg",
+   "total_n": 189,
+   "windows": {
+    "0": {
+     "n": 72,
+     "mean_pp": 7.001
+    },
+    "1": {
+     "n": 41,
+     "mean_pp": 6.15
+    },
+    "2": {
+     "n": 16,
+     "mean_pp": 5.969
+    },
+    "3": {
+     "n": 11,
+     "mean_pp": 7.037
+    },
+    "4": {
+     "n": 19,
+     "mean_pp": 9.513
+    },
+    "5": {
+     "n": 2,
+     "mean_pp": 10.7
+    },
+    "6": {
+     "n": 12,
+     "mean_pp": 7.961
+    },
+    "7": {
+     "n": 16,
+     "mean_pp": 9.503
+    }
+   },
+   "valid_window_means": {
+    "0": 7.001,
+    "1": 6.15
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  },
+  {
+   "league": "西甲",
+   "band_label": "[3.5,5.0)",
+   "playtype": "ttg",
+   "total_n": 245,
+   "windows": {
+    "0": {
+     "n": 175,
+     "mean_pp": 6.688
+    },
+    "1": {
+     "n": 17,
+     "mean_pp": 8.7
+    },
+    "2": {
+     "n": 11,
+     "mean_pp": 7.513
+    },
+    "3": {
+     "n": 3,
+     "mean_pp": 6.813
+    },
+    "4": {
+     "n": 10,
+     "mean_pp": 8.161
+    },
+    "5": {
+     "n": 7,
+     "mean_pp": 8.752
+    },
+    "6": {
+     "n": 15,
+     "mean_pp": 9.882
+    },
+    "7": {
+     "n": 7,
+     "mean_pp": 12.94
+    }
+   },
+   "valid_window_means": {
+    "0": 6.688
+   },
+   "slope_pp_per_year": null,
+   "slope_windows": null,
+   "first_valid_pp": null,
+   "last_valid_pp": null,
+   "delta_pp": null,
+   "no_narrowing": false
+  }
+ ],
+ "map1_overview_band_window": {
+  "had|5": {
+   "0": {
+    "n": 2148,
+    "mean_pp": 1.177782656113967
+   },
+   "1": {
+    "n": 809,
+    "mean_pp": 1.0494418156373682
+   },
+   "2": {
+    "n": 550,
+    "mean_pp": 1.2501199579514204
+   },
+   "3": {
+    "n": 483,
+    "mean_pp": 1.2679624000541396
+   },
+   "4": {
+    "n": 592,
+    "mean_pp": 1.1593367041303964
+   },
+   "5": {
+    "n": 627,
+    "mean_pp": 1.084708829720712
+   },
+   "6": {
+    "n": 712,
+    "mean_pp": 1.108475761813394
+   },
+   "7": {
+    "n": 787,
+    "mean_pp": 1.333516379658688
+   }
+  },
+  "had|4": {
+   "0": {
+    "n": 4354,
+    "mean_pp": 1.2820363833402273
+   },
+   "1": {
+    "n": 1714,
+    "mean_pp": 1.1194915331116597
+   },
+   "2": {
+    "n": 1332,
+    "mean_pp": 1.2342239434748408
+   },
+   "3": {
+    "n": 1207,
+    "mean_pp": 1.476294319492788
+   },
+   "4": {
+    "n": 1261,
+    "mean_pp": 1.3580894296823407
+   },
+   "5": {
+    "n": 1263,
+    "mean_pp": 1.2625331559336967
+   },
+   "6": {
+    "n": 1513,
+    "mean_pp": 1.1767791500648945
+   },
+   "7": {
+    "n": 1765,
+    "mean_pp": 1.3378072696056689
+   }
+  },
+  "had|0": {
+   "0": {
+    "n": 2217,
+    "mean_pp": 2.2121484392089843
+   },
+   "1": {
+    "n": 871,
+    "mean_pp": 1.7039139377179782
+   },
+   "2": {
+    "n": 601,
+    "mean_pp": 2.0432734656316165
+   },
+   "3": {
+    "n": 520,
+    "mean_pp": 2.3179651312494416
+   },
+   "4": {
+    "n": 608,
+    "mean_pp": 2.000319443917165
+   },
+   "5": {
+    "n": 648,
+    "mean_pp": 1.8923728383623266
+   },
+   "6": {
+    "n": 668,
+    "mean_pp": 1.930215774934332
+   },
+   "7": {
+    "n": 756,
+    "mean_pp": 2.3078153405533985
+   }
+  },
+  "had|1": {
+   "0": {
+    "n": 2589,
+    "mean_pp": 1.9710328221117464
+   },
+   "1": {
+    "n": 1051,
+    "mean_pp": 1.8285383955083703
+   },
+   "2": {
+    "n": 751,
+    "mean_pp": 2.066439543944348
+   },
+   "3": {
+    "n": 703,
+    "mean_pp": 2.504430802235218
+   },
+   "4": {
+    "n": 772,
+    "mean_pp": 2.4624042476654315
+   },
+   "5": {
+    "n": 654,
+    "mean_pp": 2.2388191995964
+   },
+   "6": {
+    "n": 820,
+    "mean_pp": 1.9864235686092904
+   },
+   "7": {
+    "n": 986,
+    "mean_pp": 2.3368110903553982
+   }
+  },
+  "had|3": {
+   "0": {
+    "n": 6747,
+    "mean_pp": 1.0087311588085486
+   },
+   "1": {
+    "n": 2774,
+    "mean_pp": 1.0846045644520317
+   },
+   "2": {
+    "n": 2110,
+    "mean_pp": 1.138721874598273
+   },
+   "3": {
+    "n": 1919,
+    "mean_pp": 1.2705857801326301
+   },
+   "4": {
+    "n": 1728,
+    "mean_pp": 1.2209048083442242
+   },
+   "5": {
+    "n": 1317,
+    "mean_pp": 1.167122082546084
+   },
+   "6": {
+    "n": 1756,
+    "mean_pp": 1.1267291460777746
+   },
+   "7": {
+    "n": 2132,
+    "mean_pp": 1.1767446757552207
+   }
+  },
+  "had|6": {
+   "0": {
+    "n": 939,
+    "mean_pp": 0.9514331533656838
+   },
+   "1": {
+    "n": 268,
+    "mean_pp": 0.8335653029146205
+   },
+   "2": {
+    "n": 191,
+    "mean_pp": 0.9137330350673425
+   },
+   "3": {
+    "n": 125,
+    "mean_pp": 0.8263205090189478
+   },
+   "4": {
+    "n": 192,
+    "mean_pp": 0.9526332663383842
+   },
+   "5": {
+    "n": 182,
+    "mean_pp": 0.8112012122660405
+   },
+   "6": {
+    "n": 203,
+    "mean_pp": 0.9422251619306469
+   },
+   "7": {
+    "n": 262,
+    "mean_pp": 1.1264555894613721
+   }
+  },
+  "had|2": {
+   "0": {
+    "n": 2423,
+    "mean_pp": 1.3816073966775178
+   },
+   "1": {
+    "n": 1054,
+    "mean_pp": 1.545317138358664
+   },
+   "2": {
+    "n": 759,
+    "mean_pp": 1.6431479296126754
+   },
+   "3": {
+    "n": 659,
+    "mean_pp": 1.82486067701334
+   },
+   "4": {
+    "n": 532,
+    "mean_pp": 1.778867503308105
+   },
+   "5": {
+    "n": 445,
+    "mean_pp": 1.518326351406997
+   },
+   "6": {
+    "n": 649,
+    "mean_pp": 1.4778965384373657
+   },
+   "7": {
+    "n": 767,
+    "mean_pp": 1.7050827401325783
+   }
+  },
+  "hhad|3": {
+   "0": {
+    "n": 4417,
+    "mean_pp": 7.071956037928286
+   },
+   "1": {
+    "n": 1051,
+    "mean_pp": 7.809217593549635
+   },
+   "2": {
+    "n": 678,
+    "mean_pp": 7.583681167657755
+   },
+   "3": {
+    "n": 680,
+    "mean_pp": 8.28820776962183
+   },
+   "4": {
+    "n": 707,
+    "mean_pp": 8.862363875300115
+   },
+   "5": {
+    "n": 713,
+    "mean_pp": 8.47987998087551
+   },
+   "6": {
+    "n": 769,
+    "mean_pp": 8.569620725671953
+   },
+   "7": {
+    "n": 917,
+    "mean_pp": 9.444191392093083
+   }
+  },
+  "hhad|4": {
+   "0": {
+    "n": 1854,
+    "mean_pp": 8.962930805283273
+   },
+   "1": {
+    "n": 488,
+    "mean_pp": 9.825712679857498
+   },
+   "2": {
+    "n": 428,
+    "mean_pp": 9.008712548007102
+   },
+   "3": {
+    "n": 310,
+    "mean_pp": 10.367196063466526
+   },
+   "4": {
+    "n": 353,
+    "mean_pp": 10.438244445610195
+   },
+   "5": {
+    "n": 331,
+    "mean_pp": 9.565593517041364
+   },
+   "6": {
+    "n": 337,
+    "mean_pp": 9.881442971142848
+   },
+   "7": {
+    "n": 425,
+    "mean_pp": 11.14902149810678
+   }
+  },
+  "hhad|1": {
+   "0": {
+    "n": 1228,
+    "mean_pp": 2.2441874341936914
+   },
+   "1": {
+    "n": 386,
+    "mean_pp": 2.319252745390598
+   },
+   "2": {
+    "n": 263,
+    "mean_pp": 2.221210033814741
+   },
+   "3": {
+    "n": 220,
+    "mean_pp": 2.2875128634678283
+   },
+   "4": {
+    "n": 254,
+    "mean_pp": 2.4388941095274186
+   },
+   "5": {
+    "n": 223,
+    "mean_pp": 2.069588370922906
+   },
+   "6": {
+    "n": 223,
+    "mean_pp": 1.9747009880831514
+   },
+   "7": {
+    "n": 271,
+    "mean_pp": 2.3962089183844815
+   }
+  },
+  "hhad|2": {
+   "0": {
+    "n": 2805,
+    "mean_pp": 4.2334376541396415
+   },
+   "1": {
+    "n": 744,
+    "mean_pp": 4.776876539325941
+   },
+   "2": {
+    "n": 509,
+    "mean_pp": 4.501922003259295
+   },
+   "3": {
+    "n": 446,
+    "mean_pp": 4.923489572262417
+   },
+   "4": {
+    "n": 441,
+    "mean_pp": 4.972783907738869
+   },
+   "5": {
+    "n": 502,
+    "mean_pp": 4.725909869166782
+   },
+   "6": {
+    "n": 504,
+    "mean_pp": 4.883584846880102
+   },
+   "7": {
+    "n": 582,
+    "mean_pp": 5.017099237251436
+   }
+  },
+  "hhad|0": {
+   "0": {
+    "n": 8,
+    "mean_pp": 7.643600688758305
+   },
+   "1": {
+    "n": 1,
+    "mean_pp": 1.5644268547993945
+   },
+   "7": {
+    "n": 1,
+    "mean_pp": 6.303487935823737
+   }
+  },
+  "hhad|5": {
+   "0": {
+    "n": 5,
+    "mean_pp": 14.429901819824128
+   },
+   "5": {
+    "n": 1,
+    "mean_pp": 3.176330109987377
+   }
+  },
+  "ttg|3": {
+   "0": {
+    "n": 1287,
+    "mean_pp": 5.866460449447976
+   },
+   "1": {
+    "n": 351,
+    "mean_pp": 6.556622578806624
+   },
+   "2": {
+    "n": 150,
+    "mean_pp": 8.099342523081212
+   },
+   "3": {
+    "n": 118,
+    "mean_pp": 8.406186521266326
+   },
+   "4": {
+    "n": 119,
+    "mean_pp": 9.747991648357871
+   },
+   "5": {
+    "n": 22,
+    "mean_pp": 7.056318364445148
+   },
+   "6": {
+    "n": 14,
+    "mean_pp": 7.75544047554024
+   },
+   "7": {
+    "n": 58,
+    "mean_pp": 9.714743011340552
+   }
+  },
+  "ttg|4": {
+   "0": {
+    "n": 1909,
+    "mean_pp": 6.206744597904138
+   },
+   "1": {
+    "n": 233,
+    "mean_pp": 7.195928658047603
+   },
+   "2": {
+    "n": 203,
+    "mean_pp": 7.765275832889457
+   },
+   "3": {
+    "n": 108,
+    "mean_pp": 8.959803289700293
+   },
+   "4": {
+    "n": 150,
+    "mean_pp": 9.491656927316656
+   },
+   "5": {
+    "n": 95,
+    "mean_pp": 9.423650512613566
+   },
+   "6": {
+    "n": 149,
+    "mean_pp": 8.851462357992405
+   },
+   "7": {
+    "n": 126,
+    "mean_pp": 10.403441653682043
+   }
+  }
+ },
+ "map2_cells": [
+  {
+   "league": "德甲",
+   "band": 0,
+   "n": 628,
+   "mean_tilt_pp": 1.4082790687209725,
+   "mean_abs_gap_pp": 1.8758812289492357,
+   "mean_vig_band_pp": 4.7261490056970565,
+   "shade_dir": 1,
+   "pool_n": 306,
+   "pool_bias_pp": 1.4834693840854953,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "德甲",
+   "band": 1,
+   "n": 809,
+   "mean_tilt_pp": 1.5425023364379558,
+   "mean_abs_gap_pp": 1.9847700181909764,
+   "mean_vig_band_pp": 2.386114025904088,
+   "shade_dir": 1,
+   "pool_n": 401,
+   "pool_bias_pp": 1.5648816121972675,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "德甲",
+   "band": 2,
+   "n": 688,
+   "mean_tilt_pp": 0.36363363470664595,
+   "mean_abs_gap_pp": 1.3674426550235144,
+   "mean_vig_band_pp": 0.83081350090835,
+   "shade_dir": 1,
+   "pool_n": 321,
+   "pool_bias_pp": 0.41379434272953586,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "德甲",
+   "band": 3,
+   "n": 1629,
+   "mean_tilt_pp": -0.2708803421466647,
+   "mean_abs_gap_pp": 1.041887516396979,
+   "mean_vig_band_pp": 0.6275610589558809,
+   "shade_dir": -1,
+   "pool_n": 755,
+   "pool_bias_pp": -0.2602740364895788,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "德甲",
+   "band": 4,
+   "n": 1535,
+   "mean_tilt_pp": -0.9200888577338979,
+   "mean_abs_gap_pp": 1.1594131186934862,
+   "mean_vig_band_pp": 1.5157851159574138,
+   "shade_dir": -1,
+   "pool_n": 769,
+   "pool_bias_pp": -0.9664988347531581,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "德甲",
+   "band": 5,
+   "n": 644,
+   "mean_tilt_pp": -0.7109606427853996,
+   "mean_abs_gap_pp": 1.0468551880782795,
+   "mean_vig_band_pp": 2.4898212920461393,
+   "shade_dir": -1,
+   "pool_n": 328,
+   "pool_bias_pp": -0.7548013515405148,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "德甲",
+   "band": 6,
+   "n": 175,
+   "mean_tilt_pp": -0.4057397604628649,
+   "mean_abs_gap_pp": 0.8633746938021621,
+   "mean_vig_band_pp": 3.274993724878624,
+   "shade_dir": -1,
+   "pool_n": 84,
+   "pool_bias_pp": -0.3210452054446068,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "意甲",
+   "band": 0,
+   "n": 968,
+   "mean_tilt_pp": 1.3478439928877908,
+   "mean_abs_gap_pp": 1.9318966428541433,
+   "mean_vig_band_pp": 4.642525299302672,
+   "shade_dir": 1,
+   "pool_n": 354,
+   "pool_bias_pp": 1.4961931397891315,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "意甲",
+   "band": 1,
+   "n": 920,
+   "mean_tilt_pp": 1.4753902878300387,
+   "mean_abs_gap_pp": 2.0969698452961123,
+   "mean_vig_band_pp": 2.4130006835652678,
+   "shade_dir": 1,
+   "pool_n": 367,
+   "pool_bias_pp": 1.7091000934130822,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "意甲",
+   "band": 2,
+   "n": 766,
+   "mean_tilt_pp": 0.3737401640782409,
+   "mean_abs_gap_pp": 1.481358729713105,
+   "mean_vig_band_pp": 0.8595703687788463,
+   "shade_dir": 1,
+   "pool_n": 286,
+   "pool_bias_pp": 0.420974152469524,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "意甲",
+   "band": 3,
+   "n": 2293,
+   "mean_tilt_pp": -0.31856978681434667,
+   "mean_abs_gap_pp": 1.2019736649365091,
+   "mean_vig_band_pp": 0.5806463442830407,
+   "shade_dir": -1,
+   "pool_n": 885,
+   "pool_bias_pp": -0.3439860223083011,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "意甲",
+   "band": 4,
+   "n": 1789,
+   "mean_tilt_pp": -0.8998991385611717,
+   "mean_abs_gap_pp": 1.2936567692844974,
+   "mean_vig_band_pp": 1.5521363159652644,
+   "shade_dir": -1,
+   "pool_n": 716,
+   "pool_bias_pp": -0.9915076645181884,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "意甲",
+   "band": 5,
+   "n": 902,
+   "mean_tilt_pp": -0.5382398085451707,
+   "mean_abs_gap_pp": 1.0815634346988967,
+   "mean_vig_band_pp": 2.496071511277616,
+   "shade_dir": -1,
+   "pool_n": 327,
+   "pool_bias_pp": -0.6595843770173146,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "意甲",
+   "band": 6,
+   "n": 330,
+   "mean_tilt_pp": -0.3711049340726323,
+   "mean_abs_gap_pp": 0.837424493980461,
+   "mean_vig_band_pp": 3.2616296503682047,
+   "shade_dir": -1,
+   "pool_n": 104,
+   "pool_bias_pp": -0.45441831299717733,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "挪超",
+   "band": 0,
+   "n": 495,
+   "mean_tilt_pp": 1.969746944673757,
+   "mean_abs_gap_pp": 2.407206734156717,
+   "mean_vig_band_pp": 4.562695984766013,
+   "shade_dir": 1,
+   "pool_n": 108,
+   "pool_bias_pp": 1.7982549565260564,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "挪超",
+   "band": 1,
+   "n": 703,
+   "mean_tilt_pp": 1.6437707657700416,
+   "mean_abs_gap_pp": 2.339974009679927,
+   "mean_vig_band_pp": 2.4078594277656586,
+   "shade_dir": 1,
+   "pool_n": 127,
+   "pool_bias_pp": 1.5501684199381907,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "挪超",
+   "band": 2,
+   "n": 609,
+   "mean_tilt_pp": 0.33274194841734817,
+   "mean_abs_gap_pp": 1.749667527710832,
+   "mean_vig_band_pp": 0.828682163537141,
+   "shade_dir": 1,
+   "pool_n": 109,
+   "pool_bias_pp": 0.4599973908778089,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "挪超",
+   "band": 3,
+   "n": 1406,
+   "mean_tilt_pp": -0.27655388006610765,
+   "mean_abs_gap_pp": 1.2202369291332722,
+   "mean_vig_band_pp": 0.6599004457045365,
+   "shade_dir": -1,
+   "pool_n": 257,
+   "pool_bias_pp": -0.31521180220197104,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "挪超",
+   "band": 4,
+   "n": 1348,
+   "mean_tilt_pp": -1.0395617502911187,
+   "mean_abs_gap_pp": 1.3203823614159207,
+   "mean_vig_band_pp": 1.5099378933395553,
+   "shade_dir": -1,
+   "pool_n": 250,
+   "pool_bias_pp": -0.9151569496075272,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "挪超",
+   "band": 5,
+   "n": 490,
+   "mean_tilt_pp": -0.9612958619761759,
+   "mean_abs_gap_pp": 1.313792333421822,
+   "mean_vig_band_pp": 2.4957455078776523,
+   "shade_dir": -1,
+   "pool_n": 118,
+   "pool_bias_pp": -0.9550410034743718,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "挪超",
+   "band": 6,
+   "n": 97,
+   "mean_tilt_pp": -0.7426439732197094,
+   "mean_abs_gap_pp": 1.1110175599258194,
+   "mean_vig_band_pp": 3.2261775525691183,
+   "shade_dir": -1,
+   "pool_n": 21,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧冠杯",
+   "band": 0,
+   "n": 507,
+   "mean_tilt_pp": 1.3263159526923716,
+   "mean_abs_gap_pp": 2.310462413903647,
+   "mean_vig_band_pp": 4.767980300276169,
+   "shade_dir": 1,
+   "pool_n": 252,
+   "pool_bias_pp": 1.115973048920055,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧冠杯",
+   "band": 1,
+   "n": 456,
+   "mean_tilt_pp": 1.5229407582278043,
+   "mean_abs_gap_pp": 2.4760121498830117,
+   "mean_vig_band_pp": 2.44188948665826,
+   "shade_dir": 1,
+   "pool_n": 248,
+   "pool_bias_pp": 1.6244784960355354,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧冠杯",
+   "band": 2,
+   "n": 333,
+   "mean_tilt_pp": 0.6019702056094913,
+   "mean_abs_gap_pp": 2.1198158405088714,
+   "mean_vig_band_pp": 0.8563231919359898,
+   "shade_dir": 1,
+   "pool_n": 165,
+   "pool_bias_pp": 0.5939539311774448,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧冠杯",
+   "band": 3,
+   "n": 874,
+   "mean_tilt_pp": -0.36968452148145214,
+   "mean_abs_gap_pp": 1.4460223371270404,
+   "mean_vig_band_pp": 0.6128261469137856,
+   "shade_dir": -1,
+   "pool_n": 419,
+   "pool_bias_pp": -0.436278456787586,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧冠杯",
+   "band": 4,
+   "n": 957,
+   "mean_tilt_pp": -0.8871566757650258,
+   "mean_abs_gap_pp": 1.3430730541249474,
+   "mean_vig_band_pp": 1.5453148724637147,
+   "shade_dir": -1,
+   "pool_n": 539,
+   "pool_bias_pp": -0.8236924502826518,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧冠杯",
+   "band": 5,
+   "n": 474,
+   "mean_tilt_pp": -0.6820179368337291,
+   "mean_abs_gap_pp": 1.3080745477408857,
+   "mean_vig_band_pp": 2.4785224821351557,
+   "shade_dir": -1,
+   "pool_n": 244,
+   "pool_bias_pp": -0.5908653059431883,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧冠杯",
+   "band": 6,
+   "n": 200,
+   "mean_tilt_pp": -0.35984769846882214,
+   "mean_abs_gap_pp": 1.019711958262862,
+   "mean_vig_band_pp": 3.2725432152325333,
+   "shade_dir": -1,
+   "pool_n": 83,
+   "pool_bias_pp": -0.13441247280070948,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band": 0,
+   "n": 503,
+   "mean_tilt_pp": 1.6592375291744754,
+   "mean_abs_gap_pp": 2.8060136743802726,
+   "mean_vig_band_pp": 4.695099511964124,
+   "shade_dir": 1,
+   "pool_n": 175,
+   "pool_bias_pp": 1.5806564198503605,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band": 1,
+   "n": 495,
+   "mean_tilt_pp": 1.4063725938461842,
+   "mean_abs_gap_pp": 2.742185832324742,
+   "mean_vig_band_pp": 2.4249877490654215,
+   "shade_dir": 1,
+   "pool_n": 175,
+   "pool_bias_pp": 1.2866549499233118,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": true
+  },
+  {
+   "league": "欧罗巴杯",
+   "band": 2,
+   "n": 381,
+   "mean_tilt_pp": 0.35286997663520614,
+   "mean_abs_gap_pp": 2.2750193796551152,
+   "mean_vig_band_pp": 0.8824076169214436,
+   "shade_dir": 1,
+   "pool_n": 137,
+   "pool_bias_pp": 0.451015962914159,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band": 3,
+   "n": 1064,
+   "mean_tilt_pp": -0.31726295167691043,
+   "mean_abs_gap_pp": 1.4510303664382882,
+   "mean_vig_band_pp": 0.6323574133642998,
+   "shade_dir": -1,
+   "pool_n": 360,
+   "pool_bias_pp": -0.3315286595927081,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band": 4,
+   "n": 954,
+   "mean_tilt_pp": -0.8282659824766105,
+   "mean_abs_gap_pp": 1.5582064421328683,
+   "mean_vig_band_pp": 1.51095143845183,
+   "shade_dir": -1,
+   "pool_n": 360,
+   "pool_bias_pp": -0.7046946026862334,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band": 5,
+   "n": 475,
+   "mean_tilt_pp": -0.8315372305957678,
+   "mean_abs_gap_pp": 1.5973595172181079,
+   "mean_vig_band_pp": 2.487467727821383,
+   "shade_dir": -1,
+   "pool_n": 169,
+   "pool_bias_pp": -0.8479202318953001,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "欧罗巴杯",
+   "band": 6,
+   "n": 190,
+   "mean_tilt_pp": -0.7498982096143584,
+   "mean_abs_gap_pp": 1.2003687467106143,
+   "mean_vig_band_pp": 3.2860018527675976,
+   "shade_dir": -1,
+   "pool_n": 52,
+   "pool_bias_pp": -0.9082650580559123,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "比甲",
+   "band": 0,
+   "n": 146,
+   "mean_tilt_pp": 1.2951295440693928,
+   "mean_abs_gap_pp": 1.8522982270170578,
+   "mean_vig_band_pp": 4.595916279299303,
+   "shade_dir": 1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "比甲",
+   "band": 1,
+   "n": 224,
+   "mean_tilt_pp": 1.2297694424934407,
+   "mean_abs_gap_pp": 2.008611177900242,
+   "mean_vig_band_pp": 2.391996892368653,
+   "shade_dir": 1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "比甲",
+   "band": 2,
+   "n": 174,
+   "mean_tilt_pp": 0.15641694593413677,
+   "mean_abs_gap_pp": 1.5262518035274597,
+   "mean_vig_band_pp": 0.8505267904159144,
+   "shade_dir": 1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": true,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "比甲",
+   "band": 3,
+   "n": 459,
+   "mean_tilt_pp": -0.18420286135399608,
+   "mean_abs_gap_pp": 1.1114413167957502,
+   "mean_vig_band_pp": 0.6814474702270332,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": true,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "比甲",
+   "band": 4,
+   "n": 372,
+   "mean_tilt_pp": -0.781023537196894,
+   "mean_abs_gap_pp": 1.159121171100972,
+   "mean_vig_band_pp": 1.4729946966000698,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "比甲",
+   "band": 5,
+   "n": 139,
+   "mean_tilt_pp": -0.5970238617156107,
+   "mean_abs_gap_pp": 1.0855662879474195,
+   "mean_vig_band_pp": 2.4252674203711573,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "比甲",
+   "band": 6,
+   "n": 52,
+   "mean_tilt_pp": -0.6480313686154476,
+   "mean_abs_gap_pp": 0.9411340767628809,
+   "mean_vig_band_pp": 3.2577115743954446,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "法甲",
+   "band": 0,
+   "n": 589,
+   "mean_tilt_pp": 1.7014646915851175,
+   "mean_abs_gap_pp": 2.281115084575644,
+   "mean_vig_band_pp": 4.699284605034346,
+   "shade_dir": 1,
+   "pool_n": 161,
+   "pool_bias_pp": 1.5638476626899895,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "法甲",
+   "band": 1,
+   "n": 766,
+   "mean_tilt_pp": 1.5083179667191107,
+   "mean_abs_gap_pp": 2.1623189036505064,
+   "mean_vig_band_pp": 2.368519104729248,
+   "shade_dir": 1,
+   "pool_n": 168,
+   "pool_bias_pp": 1.7399305583297584,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "法甲",
+   "band": 2,
+   "n": 632,
+   "mean_tilt_pp": 0.34586358022693314,
+   "mean_abs_gap_pp": 1.6015642709618976,
+   "mean_vig_band_pp": 0.8455200289219328,
+   "shade_dir": 1,
+   "pool_n": 110,
+   "pool_bias_pp": 0.19069820896355494,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "法甲",
+   "band": 3,
+   "n": 1975,
+   "mean_tilt_pp": -0.24710993557406288,
+   "mean_abs_gap_pp": 1.0811834475377111,
+   "mean_vig_band_pp": 0.5731379451009933,
+   "shade_dir": -1,
+   "pool_n": 349,
+   "pool_bias_pp": -0.2435922719753219,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "法甲",
+   "band": 4,
+   "n": 1216,
+   "mean_tilt_pp": -0.9957513128923923,
+   "mean_abs_gap_pp": 1.3353310460520138,
+   "mean_vig_band_pp": 1.534281162705989,
+   "shade_dir": -1,
+   "pool_n": 316,
+   "pool_bias_pp": -1.03224160752464,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "法甲",
+   "band": 5,
+   "n": 606,
+   "mean_tilt_pp": -0.8675614896614575,
+   "mean_abs_gap_pp": 1.2713180483668343,
+   "mean_vig_band_pp": 2.489293250186439,
+   "shade_dir": -1,
+   "pool_n": 159,
+   "pool_bias_pp": -0.806428699127723,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "法甲",
+   "band": 6,
+   "n": 201,
+   "mean_tilt_pp": -0.7537416247916955,
+   "mean_abs_gap_pp": 1.1234311757879252,
+   "mean_vig_band_pp": 3.276000634843231,
+   "shade_dir": -1,
+   "pool_n": 48,
+   "pool_bias_pp": -0.5341749254166045,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "苏超",
+   "band": 0,
+   "n": 136,
+   "mean_tilt_pp": 1.7765502973398724,
+   "mean_abs_gap_pp": 1.9508678148099121,
+   "mean_vig_band_pp": 4.731139371493477,
+   "shade_dir": 1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "苏超",
+   "band": 1,
+   "n": 146,
+   "mean_tilt_pp": 1.253418254900257,
+   "mean_abs_gap_pp": 1.6561876738546002,
+   "mean_vig_band_pp": 2.330428288817889,
+   "shade_dir": 1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "苏超",
+   "band": 2,
+   "n": 137,
+   "mean_tilt_pp": 0.14804639787588347,
+   "mean_abs_gap_pp": 1.3284597364734836,
+   "mean_vig_band_pp": 0.8655613506463201,
+   "shade_dir": 1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": true,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "苏超",
+   "band": 3,
+   "n": 410,
+   "mean_tilt_pp": -0.15454427948002367,
+   "mean_abs_gap_pp": 0.8689455596304124,
+   "mean_vig_band_pp": 0.5864642833772292,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": true,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "苏超",
+   "band": 4,
+   "n": 229,
+   "mean_tilt_pp": -0.9009053341138454,
+   "mean_abs_gap_pp": 1.1201713591878473,
+   "mean_vig_band_pp": 1.493349671797453,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "苏超",
+   "band": 5,
+   "n": 133,
+   "mean_tilt_pp": -0.9511457693930098,
+   "mean_abs_gap_pp": 1.0835515981743054,
+   "mean_vig_band_pp": 2.4338232496992362,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "苏超",
+   "band": 6,
+   "n": 63,
+   "mean_tilt_pp": -0.7733237894365964,
+   "mean_abs_gap_pp": 0.8889148372145587,
+   "mean_vig_band_pp": 3.2865165466983024,
+   "shade_dir": -1,
+   "pool_n": 0,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英冠",
+   "band": 0,
+   "n": 467,
+   "mean_tilt_pp": 1.750619904226392,
+   "mean_abs_gap_pp": 1.9802816856515753,
+   "mean_vig_band_pp": 4.30568285260565,
+   "shade_dir": 1,
+   "pool_n": 45,
+   "pool_bias_pp": 2.001103635096619,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "英冠",
+   "band": 1,
+   "n": 1372,
+   "mean_tilt_pp": 1.5194515793870884,
+   "mean_abs_gap_pp": 1.9099974043223997,
+   "mean_vig_band_pp": 2.332843920799171,
+   "shade_dir": 1,
+   "pool_n": 139,
+   "pool_bias_pp": 1.9633263250112682,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "英冠",
+   "band": 2,
+   "n": 1396,
+   "mean_tilt_pp": 0.4617006699759956,
+   "mean_abs_gap_pp": 1.355016568167932,
+   "mean_vig_band_pp": 0.8216762190297306,
+   "shade_dir": 1,
+   "pool_n": 105,
+   "pool_bias_pp": 0.5381939949597324,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英冠",
+   "band": 3,
+   "n": 4050,
+   "mean_tilt_pp": -0.37107847301698343,
+   "mean_abs_gap_pp": 1.0249461409719252,
+   "mean_vig_band_pp": 0.5972220879287586,
+   "shade_dir": -1,
+   "pool_n": 361,
+   "pool_bias_pp": -0.39583364424102996,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英冠",
+   "band": 4,
+   "n": 1721,
+   "mean_tilt_pp": -0.9271194987594148,
+   "mean_abs_gap_pp": 1.2338250258538077,
+   "mean_vig_band_pp": 1.4978679872776748,
+   "shade_dir": -1,
+   "pool_n": 174,
+   "pool_bias_pp": -1.20310881116839,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英冠",
+   "band": 5,
+   "n": 488,
+   "mean_tilt_pp": -0.8504320594053646,
+   "mean_abs_gap_pp": 1.13716507207553,
+   "mean_vig_band_pp": 2.4835454473366783,
+   "shade_dir": -1,
+   "pool_n": 57,
+   "pool_bias_pp": -1.2034459876189745,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英冠",
+   "band": 6,
+   "n": 79,
+   "mean_tilt_pp": -0.42164404311070286,
+   "mean_abs_gap_pp": 0.7079155837118083,
+   "mean_vig_band_pp": 3.1587213932066307,
+   "shade_dir": -1,
+   "pool_n": 7,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英超",
+   "band": 0,
+   "n": 958,
+   "mean_tilt_pp": 0.9963685099579389,
+   "mean_abs_gap_pp": 1.7212042422347653,
+   "mean_vig_band_pp": 4.704104677368537,
+   "shade_dir": 1,
+   "pool_n": 395,
+   "pool_bias_pp": 1.0544094542529747,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "英超",
+   "band": 1,
+   "n": 1023,
+   "mean_tilt_pp": 1.2101267505107094,
+   "mean_abs_gap_pp": 1.8420598171072533,
+   "mean_vig_band_pp": 2.4293271273606862,
+   "shade_dir": 1,
+   "pool_n": 484,
+   "pool_bias_pp": 1.2049589518504285,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "英超",
+   "band": 2,
+   "n": 843,
+   "mean_tilt_pp": 0.27602233353914907,
+   "mean_abs_gap_pp": 1.3472330092807732,
+   "mean_vig_band_pp": 0.8387289603503917,
+   "shade_dir": 1,
+   "pool_n": 365,
+   "pool_bias_pp": 0.3831022519617915,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英超",
+   "band": 3,
+   "n": 2288,
+   "mean_tilt_pp": -0.23728763401692266,
+   "mean_abs_gap_pp": 1.0044605258502308,
+   "mean_vig_band_pp": 0.616994714892666,
+   "shade_dir": -1,
+   "pool_n": 966,
+   "pool_bias_pp": -0.2888483210939053,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英超",
+   "band": 4,
+   "n": 1892,
+   "mean_tilt_pp": -0.7209154476805038,
+   "mean_abs_gap_pp": 1.0947124890790663,
+   "mean_vig_band_pp": 1.5323062762384403,
+   "shade_dir": -1,
+   "pool_n": 910,
+   "pool_bias_pp": -0.7098016373794577,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英超",
+   "band": 5,
+   "n": 938,
+   "mean_tilt_pp": -0.4446436313605618,
+   "mean_abs_gap_pp": 0.9805388034429755,
+   "mean_vig_band_pp": 2.471942468853385,
+   "shade_dir": -1,
+   "pool_n": 382,
+   "pool_bias_pp": -0.48825751686703867,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "英超",
+   "band": 6,
+   "n": 341,
+   "mean_tilt_pp": -0.29679080829099713,
+   "mean_abs_gap_pp": 0.7796652632887907,
+   "mean_vig_band_pp": 3.2938143887969926,
+   "shade_dir": -1,
+   "pool_n": 110,
+   "pool_bias_pp": -0.25511681323962326,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "荷甲",
+   "band": 0,
+   "n": 603,
+   "mean_tilt_pp": 1.4205400251104923,
+   "mean_abs_gap_pp": 1.839116809369037,
+   "mean_vig_band_pp": 4.835175495542418,
+   "shade_dir": 1,
+   "pool_n": 51,
+   "pool_bias_pp": 2.154485396471162,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "荷甲",
+   "band": 1,
+   "n": 547,
+   "mean_tilt_pp": 1.6067845146027306,
+   "mean_abs_gap_pp": 2.0731129808610693,
+   "mean_vig_band_pp": 2.394230672064044,
+   "shade_dir": 1,
+   "pool_n": 41,
+   "pool_bias_pp": 2.2880118246793395,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "荷甲",
+   "band": 2,
+   "n": 448,
+   "mean_tilt_pp": 0.5252766209963359,
+   "mean_abs_gap_pp": 1.5069591916549168,
+   "mean_vig_band_pp": 0.8693924553527611,
+   "shade_dir": 1,
+   "pool_n": 35,
+   "pool_bias_pp": 0.6011479378446184,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "荷甲",
+   "band": 3,
+   "n": 1023,
+   "mean_tilt_pp": -0.38638668267863635,
+   "mean_abs_gap_pp": 1.0928580376349935,
+   "mean_vig_band_pp": 0.6674306644731189,
+   "shade_dir": -1,
+   "pool_n": 87,
+   "pool_bias_pp": -0.5491514353219907,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "荷甲",
+   "band": 4,
+   "n": 1177,
+   "mean_tilt_pp": -0.9057839733279498,
+   "mean_abs_gap_pp": 1.1524520119262827,
+   "mean_vig_band_pp": 1.539596142645143,
+   "shade_dir": -1,
+   "pool_n": 95,
+   "pool_bias_pp": -1.1068823870077056,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "荷甲",
+   "band": 5,
+   "n": 582,
+   "mean_tilt_pp": -0.6732456034587486,
+   "mean_abs_gap_pp": 0.9976070900351439,
+   "mean_vig_band_pp": 2.523164527892604,
+   "shade_dir": -1,
+   "pool_n": 50,
+   "pool_bias_pp": -1.0126350020887491,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "荷甲",
+   "band": 6,
+   "n": 207,
+   "mean_tilt_pp": -0.568166360557721,
+   "mean_abs_gap_pp": 0.9517562685501187,
+   "mean_vig_band_pp": 3.290985808691118,
+   "shade_dir": -1,
+   "pool_n": 7,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "葡超",
+   "band": 0,
+   "n": 607,
+   "mean_tilt_pp": 1.7070959586399514,
+   "mean_abs_gap_pp": 2.2780594550614253,
+   "mean_vig_band_pp": 4.965489544271324,
+   "shade_dir": 1,
+   "pool_n": 40,
+   "pool_bias_pp": 2.3839205210342316,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "葡超",
+   "band": 1,
+   "n": 515,
+   "mean_tilt_pp": 1.5507351368619404,
+   "mean_abs_gap_pp": 2.2579970791326884,
+   "mean_vig_band_pp": 2.2860490654664964,
+   "shade_dir": 1,
+   "pool_n": 31,
+   "pool_bias_pp": 1.705438931366005,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "葡超",
+   "band": 2,
+   "n": 542,
+   "mean_tilt_pp": 0.31238186063436585,
+   "mean_abs_gap_pp": 1.6648575356628665,
+   "mean_vig_band_pp": 0.8877381550528137,
+   "shade_dir": 1,
+   "pool_n": 30,
+   "pool_bias_pp": 0.188881041567228,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "葡超",
+   "band": 3,
+   "n": 1718,
+   "mean_tilt_pp": -0.18301339645897513,
+   "mean_abs_gap_pp": 1.11133194372471,
+   "mean_vig_band_pp": 0.5316589235870616,
+   "shade_dir": -1,
+   "pool_n": 94,
+   "pool_bias_pp": -0.1250913121118286,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "葡超",
+   "band": 4,
+   "n": 885,
+   "mean_tilt_pp": -1.072824559117742,
+   "mean_abs_gap_pp": 1.4479862356630826,
+   "mean_vig_band_pp": 1.5931949920899153,
+   "shade_dir": -1,
+   "pool_n": 60,
+   "pool_bias_pp": -1.1931790407631047,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "葡超",
+   "band": 5,
+   "n": 522,
+   "mean_tilt_pp": -0.9383144253684224,
+   "mean_abs_gap_pp": 1.364110088142644,
+   "mean_vig_band_pp": 2.525804575017621,
+   "shade_dir": -1,
+   "pool_n": 35,
+   "pool_bias_pp": -1.1410854829015673,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "葡超",
+   "band": 6,
+   "n": 320,
+   "mean_tilt_pp": -0.7827497839504288,
+   "mean_abs_gap_pp": 1.092402389482538,
+   "mean_vig_band_pp": 3.3501030646977243,
+   "shade_dir": -1,
+   "pool_n": 22,
+   "pool_bias_pp": null,
+   "pub_dir": 0,
+   "same_dir": false,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "西甲",
+   "band": 0,
+   "n": 770,
+   "mean_tilt_pp": 1.5341610099512353,
+   "mean_abs_gap_pp": 2.226845268030993,
+   "mean_vig_band_pp": 4.636837353167879,
+   "shade_dir": 1,
+   "pool_n": 302,
+   "pool_bias_pp": 1.4623163387948162,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "西甲",
+   "band": 1,
+   "n": 990,
+   "mean_tilt_pp": 1.2623988291295203,
+   "mean_abs_gap_pp": 2.2099386345164045,
+   "mean_vig_band_pp": 2.383038109558326,
+   "shade_dir": 1,
+   "pool_n": 349,
+   "pool_bias_pp": 1.5931732224480264,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "西甲",
+   "band": 2,
+   "n": 821,
+   "mean_tilt_pp": 0.2782221110544977,
+   "mean_abs_gap_pp": 1.6748519639816153,
+   "mean_vig_band_pp": 0.8553716701246773,
+   "shade_dir": 1,
+   "pool_n": 282,
+   "pool_bias_pp": 0.4032588049960957,
+   "pub_dir": 1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": true,
+   "ref_2_50": false
+  },
+  {
+   "league": "西甲",
+   "band": 3,
+   "n": 2644,
+   "mean_tilt_pp": -0.1863872414746522,
+   "mean_abs_gap_pp": 1.166607670852241,
+   "mean_vig_band_pp": 0.5380873932965886,
+   "shade_dir": -1,
+   "pool_n": 910,
+   "pool_bias_pp": -0.24165597811065778,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": true,
+   "excess_shading": true,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "西甲",
+   "band": 4,
+   "n": 1563,
+   "mean_tilt_pp": -0.9024554101888175,
+   "mean_abs_gap_pp": 1.350058116356717,
+   "mean_vig_band_pp": 1.5421530917236748,
+   "shade_dir": -1,
+   "pool_n": 578,
+   "pool_bias_pp": -1.030339945077925,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "西甲",
+   "band": 5,
+   "n": 814,
+   "mean_tilt_pp": -0.8043930083397731,
+   "mean_abs_gap_pp": 1.2827215686309916,
+   "mean_vig_band_pp": 2.502680710685337,
+   "shade_dir": -1,
+   "pool_n": 324,
+   "pool_bias_pp": -0.7882718984474576,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  },
+  {
+   "league": "西甲",
+   "band": 6,
+   "n": 258,
+   "mean_tilt_pp": -0.392936396526128,
+   "mean_abs_gap_pp": 0.8661610292386054,
+   "mean_vig_band_pp": 3.243025881801642,
+   "shade_dir": -1,
+   "pool_n": 105,
+   "pool_bias_pp": -0.38583284311028676,
+   "pub_dir": -1,
+   "same_dir": true,
+   "beyond_vig": false,
+   "excess_shading": false,
+   "ref_1_41": false,
+   "ref_2_50": false
+  }
+ ],
+ "counts": {
+  "cells": 182,
+  "cells_with_slope": 102,
+  "no_narrowing_cells": 80,
+  "map2_cells": 91,
+  "excess_shading_cells": 25
+ }
+}
