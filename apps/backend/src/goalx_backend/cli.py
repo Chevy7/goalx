@@ -77,6 +77,7 @@ from goalx_backend.data import (
     corpus_gate,
     decade_context,
     delay_survival,
+    jc_hhad_gold,
     jc_srct_identity,
     mapping,
     prematch_standings,
@@ -135,6 +136,7 @@ from goalx_backend.evaluation import decade_skill as dsk
 from goalx_backend.evaluation import guardrail_report as gr
 from goalx_backend.evaluation import haircut as hc
 from goalx_backend.evaluation import haircut_decade as hcd
+from goalx_backend.evaluation import hhad_replay as hhr
 from goalx_backend.evaluation import metrics as ev
 from goalx_backend.evaluation import model_layers as mlp
 from goalx_backend.evaluation import multiline_bounds as mlb
@@ -986,6 +988,65 @@ def _cmd_book_close_align(args: argparse.Namespace) -> None:
     finally:
         duck_con.close()
         rconn.close()
+
+
+def _cmd_jc_hhad_gold(args: argparse.Namespace) -> None:
+    """
+    JC hhad gold 接线面物化（hhad-impl I-03）。
+
+    五收盘特征+距停售时长+singleList 旗 → gold/goalx/jc_hhad_close；
+    依赖 jc-srct-identity 桥面已在（本 CLI 先跑）。报告 JSON 落 stdout。
+    """
+    settings = get_settings()
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    store = CorpusStore(settings.corpus_root)
+    db_path = Path(args.db) if args.db else settings.research_db_path
+    rconn = connect_research(str(db_path))
+    try:
+        report = jc_hhad_gold.build_jc_hhad_gold(store, duck_con, db_path)
+    finally:
+        duck_con.close()
+        rconn.close()
+    sys.stdout.write(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
+
+
+def _cmd_hhad_replay(args: argparse.Namespace) -> None:
+    """
+    Hhad 并列臂回放（hhad-impl I-05；prereg=spec §4 冻结件）。
+
+    一读不回头：report 单次落盘（--out），重跑仅限复现门失败且全量重跑。
+    依赖 jc-hhad-gold 面已在（gold parquet）。
+    """
+    settings = get_settings()
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
+    store = CorpusStore(settings.corpus_root)
+    jc_gold = store.gold_path("goalx", "jc_hhad_close") / "all" / "data.parquet"
+    if not jc_gold.exists():
+        raise SystemExit(f"jc hhad gold 面缺席（先跑 jc-hhad-gold）: {jc_gold}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    try:
+        report = hhr.run_hhad_replay(duck_con, jc_gold)
+    finally:
+        duck_con.close()
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    logger.info("hhad-replay: report 落盘 {}", out)
 
 
 def _cmd_jc_srct_identity(args: argparse.Namespace) -> None:
@@ -2597,6 +2658,24 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="跳物化只出按季对齐率账",
     )
+    jc_gold_parser = sub.add_parser(
+        "jc-hhad-gold",
+        help="JC hhad gold 接线面物化(hhad-impl I-03:五特征+距停售时长+singleList 旗)",
+    )
+    jc_gold_parser.add_argument(
+        "--db",
+        default="",
+        help="桥研究库路径(缺省 settings.research_db_path;须先跑 jc-srct-identity)",
+    )
+    hhad_replay_parser = sub.add_parser(
+        "hhad-replay",
+        help="hhad 并列臂回放(hhad-impl I-05:prereg 冻结口径,一读不回头)",
+    )
+    hhad_replay_parser.add_argument(
+        "--out",
+        default=".scratch/hhad-impl-20261115/i05-hhad-replay.json",
+        help="report JSON 落盘路径(单次落盘,重跑仅限复现门失败)",
+    )
     signal_parser = sub.add_parser(
         "signal-attribution-report",
         help="信号级归因(票 21:残差×收盘族特征分桶,观察性探索)",
@@ -3223,6 +3302,8 @@ def main(argv: list[str] | None = None) -> int:
         "clv-decade-report": lambda: _cmd_clv_decade(args),
         "book-close-align": lambda: _cmd_book_close_align(args),
         "jc-srct-identity": lambda: _cmd_jc_srct_identity(args),
+        "jc-hhad-gold": lambda: _cmd_jc_hhad_gold(args),
+        "hhad-replay": lambda: _cmd_hhad_replay(args),
         "signal-attribution-report": lambda: _cmd_signal_attribution(args),
         "model-layers-report": lambda: _cmd_model_layers(args),
         "guardian-news-pilot": lambda: _cmd_guardian_news_pilot(args),

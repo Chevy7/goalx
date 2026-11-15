@@ -132,6 +132,25 @@ def parse_csv(
                 "ahc_line": _parse_float(rec.get("AHCh")),
                 "avgc_ah_home": _parse_float(rec.get("AvgCAHH")),
                 "avgc_ah_away": _parse_float(rec.get("AvgCAHA")),
+                # 每商亚盘开/收（hhad-impl I-02；2019/20 起列，老季→None）。
+                # pinn_* 降级：fd 站方自述 2025-07 起 Pinnacle 上游 API 故障，
+                # 2526+ 当季列过期（migrations.HIST_PERBOOK_AH_COLUMNS 注释同源）
+                "pinn_ah_home": _parse_float(rec.get("PAHH")),
+                "pinn_ah_away": _parse_float(rec.get("PAHA")),
+                "pinn_ahc_home": _parse_float(rec.get("PCAHH")),
+                "pinn_ahc_away": _parse_float(rec.get("PCAHA")),
+                "b365_ah_home": _parse_float(rec.get("B365AHH")),
+                "b365_ah_away": _parse_float(rec.get("B365AHA")),
+                "b365_ahc_home": _parse_float(rec.get("B365CAHH")),
+                "b365_ahc_away": _parse_float(rec.get("B365CAHA")),
+                "max_ah_home": _parse_float(rec.get("MaxAHH")),
+                "max_ah_away": _parse_float(rec.get("MaxAHA")),
+                "max_ahc_home": _parse_float(rec.get("MaxCAHH")),
+                "max_ahc_away": _parse_float(rec.get("MaxCAHA")),
+                "bfe_ah_home": _parse_float(rec.get("BFEAHH")),
+                "bfe_ah_away": _parse_float(rec.get("BFEAHA")),
+                "bfe_ahc_home": _parse_float(rec.get("BFECAHH")),
+                "bfe_ahc_away": _parse_float(rec.get("BFECAHA")),
                 # 半场/比赛统计（老季缺列 → None）
                 "hthg": _parse_int(rec.get("HTHG")),
                 "htag": _parse_int(rec.get("HTAG")),

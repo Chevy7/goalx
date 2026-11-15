@@ -397,6 +397,9 @@ _NIGHT_SUMMARY_COLUMNS = (
 # corpus_gate 引 corpus_duckdb，常量放 gold.py 会成环（2026-10-08）
 GOLD_PROVIDER = "goalx"
 GOLD_DATASET = "match_features"
+# hhad-impl I-03：JC hhad 收盘 gold 接线面（spec §3 P0 #2）——数据集身份
+# 唯一落点在此（match_features 同则，防环见上注）
+GOLD_JC_HHAD_DATASET = "jc_hhad_close"
 
 _TREE_SUBDIRS = ("raw", "bronze", "silver", "gold", "duckdb")
 

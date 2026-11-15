@@ -208,3 +208,80 @@ def test_reimport_backfills_extended_columns(db) -> None:
     assert row["avg_ou_over"] == 1.85
     assert row["ah_line"] == 0.5
     assert row["referee"] == "Michael Oliver"
+
+
+# --- hhad-impl I-02：每商亚盘开/收 16 列（v64） ---
+
+PERBOOK_HEADER = (
+    ",PAHH,PAHA,PCAHH,PCAHA,B365AHH,B365AHA,B365CAHH,B365CAHA"
+    ",MaxAHH,MaxAHA,MaxCAHH,MaxCAHA,BFEAHH,BFEAHA,BFECAHH,BFECAHA"
+)
+PERBOOK_ROW = (
+    ",2.06,1.86,2.02,1.90,2.04,1.88,2.00,1.92,2.10,1.82,2.08,1.84,2.12,1.80,2.14,1.78"
+)
+PERBOOK_CSV = (
+    CSV_TEXT.rstrip("\n")
+    + EXTENDED_HEADER
+    + PERBOOK_HEADER
+    + "\n"
+    + EXTENDED_ROW
+    + PERBOOK_ROW
+    + "\n"
+)
+
+
+def test_parse_csv_perbook_ah_columns() -> None:
+    rows, _ = fdhist.parse_csv(PERBOOK_CSV, "E0", "2425")
+    row = rows[0]
+    assert row["pinn_ah_home"] == 2.06
+    assert row["pinn_ahc_home"] == 2.02  # sharp 收盘锚
+    assert row["pinn_ahc_away"] == 1.90
+    assert row["b365_ahc_away"] == 1.92
+    assert row["max_ah_home"] == 2.10
+    assert row["bfe_ahc_away"] == 1.78
+
+
+def test_perbook_ah_columns_roundtrip_and_backfill(db) -> None:
+    """老列导入 → 每商列重导回填；幂等不翻倍（v64 回填路径）。"""
+    fdhist.import_history(
+        db,
+        Settings(),
+        None,
+        competitions=("E0",),
+        seasons=("2425",),
+        fetch=lambda url: EXTENDED_CSV,
+    )
+    fdhist.import_history(
+        db,
+        Settings(),
+        None,
+        competitions=("E0",),
+        seasons=("2425",),
+        fetch=lambda url: PERBOOK_CSV,
+    )
+    assert rs_store.hist_match_stats(db)["total"] == 1  # 单行 fixture，幂等不翻倍
+    row = db.execute(
+        "SELECT pinn_ahc_home, max_ahc_away, bfe_ah_home FROM hist_matches"
+        " WHERE home_team = 'Man United'"
+    ).fetchone()
+    assert row["pinn_ahc_home"] == 2.02
+    assert row["max_ahc_away"] == 1.84
+    assert row["bfe_ah_home"] == 2.12
+
+
+def test_perbook_ah_old_season_tolerates_missing(db) -> None:
+    """老季文件无每商列（2019/20 前）→ 全 None 入库不炸。"""
+    fdhist.import_history(
+        db,
+        Settings(),
+        None,
+        competitions=("E0",),
+        seasons=("1617",),
+        fetch=lambda url: CSV_TEXT + CSV_ROWS,
+    )
+    row = db.execute(
+        "SELECT pinn_ah_home, b365_ahc_away, bfe_ahc_home FROM hist_matches LIMIT 1"
+    ).fetchone()
+    assert row["pinn_ah_home"] is None
+    assert row["b365_ahc_away"] is None
+    assert row["bfe_ahc_home"] is None

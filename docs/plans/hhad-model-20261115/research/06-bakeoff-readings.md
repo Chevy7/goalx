@@ -19,8 +19,8 @@ jc_hhad_face parquet——桥表落地非前置的原因即此件已在）。
   越界 ValueError——引擎 L1051 同款跳过语义）。按季重估是对引擎周重估
   的粗化（bake-off 保真度口径，非回放验证）。
 - **臂 B（市场线增强）**：引擎 `fit_gbm_model` 原件（lr 0.05/leaves 15/
-  min_child 20/100 轮/deterministic/固定 seed），全联赛池，82 特征 =
-  match_features 赛前 PIT 安全列 71（**赛后观测列剔除**：xG 标签侧、
+  min_child 20/100 轮/deterministic/固定 seed），全联赛池，74 特征 =
+  match_features 赛前 PIT 安全列 65（**赛后观测列剔除**：xG 标签侧、
   fd 技统/半场——PIT 纪律）+ JC 五特征（cover/line/qh/qd/qa）+ 派生 4
   （supremacy=srct `ah_close_line_med`、gap=jc_line+同、fd 侧
   supremacy/gap）。目标=JC 线三向（线条件）。

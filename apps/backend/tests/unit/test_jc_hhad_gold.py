@@ -1,0 +1,184 @@
+"""hhad-impl I-03：JC hhad gold 接线面（五特征+距停售时长+singleList 旗）。"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pyarrow.parquet as pq
+
+from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.jc_hhad_features import build_jc_hhad_face_full
+from goalx_backend.data.jc_hhad_gold import (
+    GOLD_JC_HHAD_VERSION,
+    JC_HHAD_GOLD_SCHEMA,
+    build_jc_hhad_gold,
+    load_single_flags,
+)
+
+# fixtures 复刻自 test_jc_hhad_features（同款语义：桥库+duck 桥面；
+# 跨文件导入在该 pytest 配置下不可用）
+BEIJING = ZoneInfo("Asia/Shanghai")
+KICKOFF_MS = int(datetime(2023, 9, 1, 18, 0, tzinfo=BEIJING).timestamp() * 1000)
+
+
+def _bridge_db(tmp_path: Path) -> Path:
+    import sqlite3
+
+    db = tmp_path / "bridge.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        DROP TABLE IF EXISTS jc_srct_identity;
+        CREATE TABLE jc_srct_identity (
+            jc_match_id TEXT PRIMARY KEY, sid TEXT, tier TEXT, status TEXT,
+            score_check TEXT, meta TEXT)
+        """
+    )
+    rows = [
+        ("m1", "s1", "tier1", "linked", "ok", "{}"),
+        ("m2", "s2", "tier2", "linked", None, "{}"),
+        ("m3", "s1", "tier4", "linked", "ok", "{}"),  # 重复 sid 双挂
+    ]
+    conn.executemany("INSERT INTO jc_srct_identity VALUES (?,?,?,?,?,?)", rows)
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _duck_fixture(tmp_path: Path):
+    import duckdb
+
+    con = duckdb.connect()
+    con.execute(
+        """
+        CREATE TABLE fixture_universe (
+            sid VARCHAR, league VARCHAR, season VARCHAR, home VARCHAR,
+            away VARCHAR, kickoff TIMESTAMP)
+        """
+    )
+    ko = datetime(2023, 9, 1, 18, 0)  # 北京墙钟 naive
+    for sid in ("s1", "s2", "s9"):
+        con.execute(
+            "INSERT INTO fixture_universe VALUES (?, '英超', '2023-24', 'a', 'b', ?)",
+            [sid, ko],
+        )
+    con.execute(
+        """
+        CREATE TABLE jc_sp_change_event (
+            match_id VARCHAR, playtype VARCHAR, outcome VARCHAR, goal_line DOUBLE,
+            published_at TIMESTAMP WITH TIME ZONE, observed_at TIMESTAMP WITH TIME ZONE,
+            source_order INTEGER, odds_h DOUBLE, odds_d DOUBLE, odds_a DOUBLE,
+            sp DOUBLE, kickoff TIMESTAMP WITH TIME ZONE, league VARCHAR)
+        """
+    )
+    ticks = [
+        ("m1", KICKOFF_MS - 120 * 60_000, 0, 4.10, 3.40, 1.70),
+        ("m1", KICKOFF_MS - 30 * 60_000, 1, 4.05, 3.40, 1.70),
+        ("m2", KICKOFF_MS - 60 * 60_000, 0, 2.50, 3.10, 2.80),
+        ("m3", KICKOFF_MS - 10 * 60_000, 0, 3.20, 3.30, 2.20),  # s1 决胜胜出
+    ]
+    for mid, t_ms, order, oh, od, oa in ticks:
+        con.execute(
+            """
+            INSERT INTO jc_sp_change_event
+            VALUES (?, 'hhad', NULL, -1.0, ?, NULL, ?, ?, ?, ?, NULL, NULL, '英超')
+            """,
+            [mid, datetime.fromtimestamp(t_ms / 1000, tz=UTC), order, oh, od, oa],
+        )
+    return con
+
+
+def _bronze_row(mid: str, fetched: str, single: str | None) -> dict[str, object]:
+    """一行 bronze 信封：single=None → 无 singleList；否则 HHAD 池旗=single。"""
+    payload: dict[str, object] = {
+        "oddsHistory": {"leagueAbbName": "英超", "homeTeamAllName": "a"}
+    }
+    if single is not None:
+        payload["oddsHistory"]["singleList"] = [  # type: ignore[union-attr]
+            {"poolCode": "CRS", "single": "1"},
+            {"poolCode": "HHAD", "single": single},
+        ]
+    return {"sid": mid, "fetched_at": fetched, "payload": payload}
+
+
+def _store_with_bronze(tmp_path: Path) -> CorpusStore:
+    store = CorpusStore(tmp_path / "corpus")
+    store.append_bronze(
+        "jc",
+        "sp_history",
+        [
+            _bronze_row("m1", "2023-08-31T10:00:00+08:00", "1"),
+            _bronze_row("m2", "2023-08-31T10:00:00+08:00", "0"),
+            _bronze_row("m3", "2023-08-31T10:00:00+08:00", None),
+            # m1 后行胜出：旗翻 '0'（latest 语义）
+            _bronze_row("m1", "2023-08-31T12:00:00+08:00", "0"),
+            _bronze_row("m9", "2023-08-31T10:00:00+08:00", "1"),  # 桥外场
+        ],
+    )
+    return store
+
+
+def test_load_single_flags(tmp_path: Path):
+    """latest-per-matchId 后行胜出；无 singleList/HHAD='0'/非 HHAD 池 → False。"""
+    flags = load_single_flags(_store_with_bronze(tmp_path))
+    assert flags == {"m1": False, "m2": False, "m3": False, "m9": True}
+
+
+def test_build_jc_hhad_gold_rows_and_meta(tmp_path: Path):
+    """行集=五特征+时长+旗；digest/mid 挂旗正确；双跑字节级一致。"""
+    store = _store_with_bronze(tmp_path)
+    con = _duck_fixture(tmp_path)
+    try:
+        report = build_jc_hhad_gold(store, con, _bridge_db(tmp_path))
+    finally:
+        con.close()
+    assert report["gold_version"] == GOLD_JC_HHAD_VERSION
+    assert report["rows"] == 2  # s1/s2（duck fixture 面）
+    root = store.gold_path("goalx", "jc_hhad_close")
+    table = pq.read_table(root / "all" / "data.parquet")
+    assert table.schema.equals(JC_HHAD_GOLD_SCHEMA)
+    rows = table.to_pylist()
+    by_sid = {r["sid"]: r for r in rows}
+    assert set(by_sid) == {"s1", "s2"}
+    # s1 决胜 mid=m3（as_of 较晚）→ 无 singleList → False；s2 → m2 '0' → False
+    assert by_sid["s1"]["jc_single"] is False
+    assert by_sid["s2"]["jc_single"] is False
+    # 距停售时长：s1 末笔 −10min → 1/6h；s2 末笔 −60min → 1h
+    assert by_sid["s1"]["hours_to_stop"] == round(10 / 60, 3)
+    assert by_sid["s2"]["hours_to_stop"] == 1.0
+    # kickoff_ms=北京墙钟 ms（票 23 同式）
+    ko = int(datetime(2023, 9, 1, 18, 0, tzinfo=BEIJING).timestamp() * 1000)
+    assert by_sid["s1"]["kickoff_ms"] == ko
+    assert by_sid["s1"]["as_of_ms"] == KICKOFF_MS - 10 * 60_000
+    # 五特征随行（s2 末笔三价 2.50/3.10/2.80 简单归一）
+    assert by_sid["s2"]["jc_hhad_line"] == -1.0
+    assert (
+        abs(by_sid["s2"]["jc_hhad_qh"] - (1 / 2.5) / (1 / 2.5 + 1 / 3.1 + 1 / 2.8))
+        < 1e-12
+    )
+    meta = json.loads((root / "_meta.json").read_text())
+    assert meta["rows"] == 2
+    assert meta["face_digest"] == report["face_digest"]
+    # 确定性：双跑 parquet 字节一致（同输入）
+    first = (root / "all" / "data.parquet").read_bytes()
+    con = _duck_fixture(tmp_path)
+    try:
+        build_jc_hhad_gold(store, con, _bridge_db(tmp_path))
+    finally:
+        con.close()
+    assert (root / "all" / "data.parquet").read_bytes() == first
+
+
+def test_mid_of_sid_matches_face_resolution(tmp_path: Path):
+    """决胜 mid 维度与 face 同规则（重复 sid 取 as_of 较晚者）——旗不脱钩。"""
+    con = _duck_fixture(tmp_path)
+    try:
+        face, mid_of_sid, audit = build_jc_hhad_face_full(con, _bridge_db(tmp_path))
+    finally:
+        con.close()
+    assert mid_of_sid["s1"] == "m3"
+    assert audit["dup_sid_resolved"] == 1
+    assert face["s1"].as_of_ms == KICKOFF_MS - 10 * 60_000

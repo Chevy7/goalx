@@ -262,7 +262,21 @@ def build_jc_hhad_face(
 
     逐场机械 PIT 断言（as_of ≤ kickoff，违例炸构建）+ 末 sweep 复核；
     确定性：输入行序固定（SQL ORDER BY），同输入同面（digest 一致，
-    票 33 faces 双跑同款纪律）。
+    票 33 faces 双跑同款纪律）。mid 维度见 ``build_jc_hhad_face_full``
+    （hhad-impl I-03 gold 接线用）。
+    """
+    face, _, audit = build_jc_hhad_face_full(duck_con, bridge_path)
+    return face, audit
+
+
+def build_jc_hhad_face_full(
+    duck_con: DuckCon, bridge_path: Path
+) -> tuple[dict[str, JcHhadClose], dict[str, str], dict[str, int]]:
+    """
+    全量面超集：face + 逐 sid 的决胜 JC match_id（gold 接线挂 singleList 旗用）。
+
+    决胜 mid 与 face 同源同规则（重复 sid 取 as_of 较晚者，并列
+    ``jc_match_id`` 升序）——旗与特征不脱钩。
     """
     links, audit = load_bridge_links(bridge_path)
     kickoffs = load_kickoffs(duck_con)
@@ -294,6 +308,7 @@ def build_jc_hhad_face(
         audit["valid_ticks_total"] += n_valid
         by_sid.setdefault(sid, []).append((mid, close))
     face: dict[str, JcHhadClose] = {}
+    mid_of_sid: dict[str, str] = {}
     for sid, candidates in sorted(by_sid.items()):
         if len(candidates) > 1:
             audit["dup_sid_resolved"] += 1
@@ -309,9 +324,10 @@ def build_jc_hhad_face(
                 + f" > kickoff={kickoff_ms}"
             )
         face[sid] = close
+        mid_of_sid[sid] = mid
     audit["face_size"] = len(face)
     audit["face_pit_violations"] = 0  # 违例即炸，到这必为 0（占位入账）
-    return face, audit
+    return face, mid_of_sid, audit
 
 
 def face_digest(face: dict[str, JcHhadClose]) -> str:
