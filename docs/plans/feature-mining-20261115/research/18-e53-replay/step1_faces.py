@@ -282,6 +282,9 @@ def main() -> int:
         all_tracks.extend(tracks)
         all_rows.extend(faces)
         audit[f"{market}_face_rows"] = len(faces)
+    # I5：落盘前 sid 定序——面行字节级确定（不依赖锚查询输出序/dict 迭代序）
+    all_rows.sort(key=lambda r: (r["sid"], r["market"], r["window"]))
+    all_tracks.sort(key=lambda r: (r["sid"], r["market"]))
     with (OUT_DIR / "ahou_tracks.jsonl").open("w", encoding="utf-8") as fh:
         for r in all_tracks:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -289,6 +292,7 @@ def main() -> int:
         for r in all_rows:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
     x2_rows = build_x2(fixtures, audit, say)
+    x2_rows.sort(key=lambda r: (r["sid"], r["window"]))
     with (OUT_DIR / "x2_faces.jsonl").open("w", encoding="utf-8") as fh:
         for r in x2_rows:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")

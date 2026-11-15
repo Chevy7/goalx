@@ -221,6 +221,20 @@ def main() -> int:
             abs(float(np.std(np.array(sd), ddof=1)) - pw["sigma_d_nats"]) < 1e-5,
         )
 
+    print("== 8. BH step-up 封顶复测（W1：九 p 全格 adj 相等且 <0.99）==")
+    from goalx_backend.evaluation.multiple_testing import bh_adjusted_p
+
+    ps = {c: float(v["p_t"]) for c, v in readings.items()}
+    adj = bh_adjusted_p(list(ps.items()))
+    vals = list(adj.values())
+    check("九格 adj 齐相等（step-up 单调化封顶）", len(set(round(v, 12) for v in vals)) == 1)
+    check("全格 adj < 0.99（零存活但非 1.0 占位形态）", max(vals) < 0.99)
+    check(
+        "封顶值=max p（0.9874×9/9）",
+        abs(max(vals) - max(ps.values())) < 1e-12,
+        f"adj={max(vals):.6f} max_p={max(ps.values()):.6f}",
+    )
+
     print()
     if FAILURES:
         print(f"自测失败 {len(FAILURES)} 项：{FAILURES}——停止上报")

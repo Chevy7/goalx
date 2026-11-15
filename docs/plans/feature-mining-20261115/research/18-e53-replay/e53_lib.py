@@ -3,7 +3,8 @@
 
 规格=冻结预注册 ``research/09-market-language-prereg-draft.md``（§8 2026-11-15
 冻结裁决；唯一规格来源）。本库零新增规格自由度；预注册未显式钉死处以
-「实现层约定」逐一备案（run_route_a.py 头注先例）——共七条，随报告落账：
+「实现层约定」逐一备案（run_route_a.py 头注先例）——共八条+Shin 条款
+处置一条（correctness 批修 I4/I6 增补），随报告落账：
 
 1. **AH/OU 损失面定标（prereg §2 H-M1「隐含 1X2 或结算二值 log-loss，冻结
    前定标」在 §8 冻结裁决中未被逐项钉死）**：取**结算二值**——「隐含 1X2」
@@ -32,6 +33,16 @@
 7. **H-M1 1x2 臂特征**=(Δπ_h, Δπ_d) 标准化二元组（Δπ_a≡−Δπ_h−Δπ_d，
    ΣΔπ≡0 恒等式内检）——E-40 逐字形式（F 特征×(β_h,β_d) 约束参数化）；
    AH/OU 臂二值转置 logit(π)+θ·z（同 MAP 强收缩族）。
+8. **收盘锚**=开球前末笔（``published_at ≤ kickoff`` 含等于——close_alignment
+   资格线同语义；晚窗窗末锚即此锚）。
+9. **Shin 双读条款处置（prereg §1 去水协议）**：主锚=简单归一（§5-18 人裁
+   钉死）照用；「门余量<带位移参照值（Shin 1.41/power 2.12/OO-EPC 2.50pp）
+   时强制 Shin 双读」的触发比较对象=锚差/位移类判据的 pp 门（E-48 H5 语境）
+   ——本族判据为同法两端点差分构造（B 臂 Δπ、1x2 z：同一去水法在窗首/窗末
+   同式入场，水位边际一阶相消）与配对 log-loss 差（nats，非 pp 位移门），
+   无「门余量 pp」比较对象 ⇒ 条款不适用、不触发强制双读。触发面如实注记：
+   AH/OU 收盘每书水位 overround 中位 2.66pp（p25–p75 2.11–3.80）——按锚差
+   口径硬套则约四分之一面行落入 <2.12pp 参照带；该语境与判据不交。
 
 只读纪律：语料 duckdb 桥 read_only、temp 目录指向 worktree .scratch（家
 目录树零写入）；主库快照 cp 后 ro（本票只读物化件不存在依赖——票 05 面只有
@@ -55,7 +66,8 @@ from scipy.optimize import minimize, minimize_scalar
 # ---------------------------------------------------------------- 冻结常量
 
 CORPUS_DUCKDB = "/Users/chevy/goalx-data/duckdb/corpus.duckdb"
-#: 分析日（北京时间）——未赛场次自筛线（close_alignment 消费红线）
+#: 分析日截线（UTC 2026-11-15T00:00Z=北京 08:00）——未赛场次自筛
+#: （close_alignment 消费红线：kickoff_utc 早于分析日）
 ANALYSIS_DATE = datetime(2026, 11, 15, 0, 0, tzinfo=UTC)
 
 #: 窗界（相对 kickoff 的偏移，毫秒；prereg §1 候选 A 写死：
