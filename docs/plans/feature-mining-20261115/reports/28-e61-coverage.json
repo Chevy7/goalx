@@ -1,0 +1,242 @@
+{
+ "total_rows": 142188,
+ "ah": {
+  "face_rows": 49221,
+  "avail": {
+   "f1": 24265,
+   "f2": 28091,
+   "f3": 35790,
+   "tgt": 37811,
+   "model": 38308
+  },
+  "drift_mag_pp": {
+   "p25/p50/p75/p90/max": [
+    1.023,
+    2.193,
+    3.8592,
+    5.5709,
+    20.6054
+   ],
+   "mean": 2.6905,
+   "gt_0p5pp": 33473,
+   "gt_2pp": 20409
+  },
+  "d6_mag_pp": {
+   "median": 2.1924
+  },
+  "cells_supply": {
+   "f1": {
+    "n_direction": 18660,
+    "n_sign": 18660,
+    "n_magnitude": 18660
+   },
+   "f2": {
+    "n_direction": 21744,
+    "n_sign": 0,
+    "n_magnitude": 21744
+   },
+   "f3": {
+    "n_direction": 27728,
+    "n_sign": 27728,
+    "n_magnitude": 27728
+   }
+  },
+  "f1_n_dist": {
+   "median": 3.0,
+   "p25": 2.0,
+   "p75": 5.0
+  },
+  "f2_n_dist": {
+   "median": 3.0,
+   "p25": 0.0,
+   "p75": 5.0
+  },
+  "tgt_n_dist": {
+   "median": 3.0,
+   "p25": 1.0,
+   "p75": 7.0
+  },
+  "open_lead_hours": {
+   "median": 245.0,
+   "p10": 120.5,
+   "p90": 488.2
+  },
+  "t6h_to_kickoff_hours": {
+   "median": 239.0,
+   "p10": 114.5
+  }
+ },
+ "ou": {
+  "face_rows": 49223,
+  "avail": {
+   "f1": 20778,
+   "f2": 34173,
+   "f3": 35790,
+   "tgt": 38327,
+   "model": 38308
+  },
+  "drift_mag_pp": {
+   "p25/p50/p75/p90/max": [
+    0.8938,
+    1.931,
+    3.3479,
+    4.8692,
+    17.8057
+   ],
+   "mean": 2.3336,
+   "gt_0p5pp": 33341,
+   "gt_2pp": 18586
+  },
+  "d6_mag_pp": {
+   "median": 1.8095
+  },
+  "cells_supply": {
+   "f1": {
+    "n_direction": 16089,
+    "n_sign": 16089,
+    "n_magnitude": 16089
+   },
+   "f2": {
+    "n_direction": 26622,
+    "n_sign": 0,
+    "n_magnitude": 26622
+   },
+   "f3": {
+    "n_direction": 27936,
+    "n_sign": 27936,
+    "n_magnitude": 27936
+   }
+  },
+  "f1_n_dist": {
+   "median": 3.0,
+   "p25": 2.0,
+   "p75": 5.0
+  },
+  "f2_n_dist": {
+   "median": 3.0,
+   "p25": 0.0,
+   "p75": 5.0
+  },
+  "tgt_n_dist": {
+   "median": 3.0,
+   "p25": 1.0,
+   "p75": 7.0
+  },
+  "open_lead_hours": {
+   "median": 244.5,
+   "p10": 115.4,
+   "p90": 487.5
+  },
+  "t6h_to_kickoff_hours": {
+   "median": 238.5,
+   "p10": 109.4
+  }
+ },
+ "1x2": {
+  "face_rows": 43744,
+  "avail": {
+   "f1": 21365,
+   "f2": 17567,
+   "f3": 35792,
+   "tgt": 43721,
+   "model": 35792
+  },
+  "drift_mag_pp": {
+   "p25/p50/p75/p90/max": [
+    1.6892,
+    3.1504,
+    5.3245,
+    7.8809,
+    57.2375
+   ],
+   "mean": 3.8876,
+   "gt_0p5pp": 42226,
+   "gt_2pp": 30175
+  },
+  "d6_mag_pp": {
+   "median": 3.5026
+  },
+  "cells_supply": {
+   "f1": {
+    "n_direction": 21357,
+    "n_sign": 21357,
+    "n_magnitude": 21357
+   },
+   "f2": {
+    "n_direction": 17555,
+    "n_sign": 0,
+    "n_magnitude": 17555
+   },
+   "f3": {
+    "n_direction": 35771,
+    "n_sign": 35771,
+    "n_magnitude": 35771
+   }
+  },
+  "f1_n_dist": {
+   "median": 2.0,
+   "p25": 1.0,
+   "p75": 3.0
+  },
+  "f2_n_dist": {
+   "median": 0.0,
+   "p25": 0.0,
+   "p75": 3.0
+  },
+  "tgt_n_dist": {
+   "median": 8.0,
+   "p25": 8.0,
+   "p75": 8.0
+  },
+  "open_lead_hours": {
+   "median": 289.5,
+   "p10": 140.6,
+   "p90": 505.4
+  },
+  "t6h_to_kickoff_hours": {
+   "median": 283.5,
+   "p10": 134.6
+  }
+ },
+ "assembly_audit": {
+  "model_rows": 38316,
+  "universe": 49239,
+  "1x2_div": {},
+  "ah": {
+   "sid_total": 49229,
+   "tgt_line_unstable": 215965,
+   "d6_line_unstable": 99591,
+   "f1_line_unstable": 18015,
+   "f3_missing": 13431,
+   "tgt_missing": 11066,
+   "f2_missing": 21130,
+   "f1_missing": 1497,
+   "invalid_6h": 8
+  },
+  "ou": {
+   "sid_total": 49229,
+   "f3_missing": 13433,
+   "tgt_line_unstable": 208563,
+   "tgt_missing": 10452,
+   "d6_line_unstable": 107190,
+   "f1_line_unstable": 19206,
+   "f2_missing": 15050,
+   "f1_missing": 696,
+   "invalid_6h": 6
+  },
+  "1x2": {
+   "sid_total": 43748,
+   "f2_missing": 26177,
+   "f3_missing": 7952,
+   "invalid_6h": 4
+  },
+  "identity_fail": false,
+  "pit_fail": false
+ },
+ "universe_note": {
+  "universe_kickoff_only": 49239,
+  "ah_sids_with_panel_quotes": 49229,
+  "x2_sids_with_top8_quotes": 43748,
+  "model_gbm_rows": 38316
+ }
+}
