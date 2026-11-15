@@ -1,0 +1,87 @@
+E-52 历史回放读数摘要（读数日 2026-11-15T00:00:00.000+00:00；面板 main（简单归一主锚））
+复现门：{"face_rows_8.47M": {"ok": true, "detail": "rows=8470926（金值级 8470926±50000）"}, "invalid_odds_rows": {"ok": true, "detail": "invalid=64（金值 64）"}, "boundary_rows": {"ok": true, "detail": "boundary=20941（金值 20941）"}, "top8x14_min_cell": {"ok": true, "detail": "min_cell={'book': 'Betfair', 'league': '比甲', 'coverage': 0.9874}（线 ≥0.987）"}, "leagues_14": {"ok": true, "detail": "leagues=14"}, "books_unmatched_empty": {"ok": true, "detail": "unmatched=[]"}, "coverage_min_cell": {"book": "Betfair", "league": "比甲", "coverage": 0.9874}}
+恒等式内检：{"max_abs_sum_d": 1.5543122344752192e-15, "max_abs_prob_sum_dev": 1.5543122344752192e-15, "decomposition_invertible": true}
+供给（窗行数）：{"search": 183587, "validation": 70205, "confirmation": 71351}
+2627 监测：{"season": "2026-27", "valid_odds_rows": 366972, "distinct_sids": 1481, "note": "主判排除、零门零 p，转前向监测（§9-⑧）"}
+H-D1 发现候选 66（移除供给 0）
+  F1|Bet 365|土超|A：n_search=1717 ε̂=-0.1127pp t=-3.41 同号 5/5｜验证 n=691 z=-2.4277708723456146 p=0.007595968811270538 同号两季=True｜确认 n=647 z=-0.051444352891318504 confirmed=False
+  F1|Bet 365|德甲|D：n_search=1530 ε̂=-0.1306pp t=-4.78 同号 5/5｜验证 n=612 z=-6.30340723695045 p=1.455862543159126e-10 同号两季=True｜确认 n=612 z=-5.182216216114197 confirmed=True
+  F1|Bet 365|意甲|A：n_search=1900 ε̂=+0.1053pp t=+6.15 同号 5/5｜验证 n=757 z=3.2836279144009075 p=0.0005124006325910063 同号两季=True｜确认 n=760 z=1.5825608227649866 confirmed=False
+  F1|Bet 365|挪超|A：n_search=1194 ε̂=-0.1458pp t=-6.88 同号 5/5｜验证 n=481 z=-3.3171689893155993 p=0.00045467298452257624 同号两季=True｜确认 n=465 z=-2.051657359356074 confirmed=True
+  F1|Bet 365|法甲|H：n_search=1799 ε̂=+0.0721pp t=+4.77 同号 5/5｜验证 n=686 z=-0.6701306661360737 p=0.7486127512318614 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Bet 365|苏超|D：n_search=1067 ε̂=-0.1312pp t=-4.70 同号 5/5｜验证 n=396 z=-3.642142769134415 p=0.0001351890204177044 同号两季=True｜确认 n=396 z=2.157039180712545 confirmed=False
+  F1|Bet 365|英冠|H：n_search=2770 ε̂=+0.1163pp t=+4.06 同号 5/5｜验证 n=1093 z=7.435696665329431 p=5.200914210400335e-14 同号两季=True｜确认 n=1104 z=7.999986552286337 confirmed=True
+  F1|Bet 365|荷甲|D：n_search=1454 ε̂=+0.2018pp t=+9.29 同号 5/5｜验证 n=609 z=3.0557068007230477 p=0.0011226535152987055 同号两季=True｜确认 n=611 z=0.5205267990096333 confirmed=False
+  F1|Bet 365|葡超|A：n_search=1529 ε̂=-0.0919pp t=-5.62 同号 5/5｜验证 n=612 z=-1.2151401709702678 p=0.11215631729002357 同号两季=True｜确认 n=None z=None confirmed=None
+  F1|Bet 365|西甲|D：n_search=1900 ε̂=-0.1076pp t=-5.86 同号 5/5｜验证 n=760 z=-5.120164619233777 p=1.526345304899373e-07 同号两季=True｜确认 n=760 z=-4.1077583208679345 confirmed=True
+  F1|Pinnacle|土超|A：n_search=1714 ε̂=-0.1221pp t=-4.10 同号 5/5｜验证 n=691 z=-5.122155916448649 p=1.5103097837349703e-07 同号两季=True｜确认 n=647 z=-6.221745309209048 confirmed=True
+  F1|Pinnacle|德甲|H：n_search=1528 ε̂=-0.1071pp t=-4.93 同号 5/5｜验证 n=612 z=0.35511401243591895 p=0.6387479102483673 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Pinnacle|意甲|D：n_search=1899 ε̂=+0.1224pp t=+7.00 同号 5/5｜验证 n=757 z=6.5133408275861955 p=3.674874160914519e-11 同号两季=True｜确认 n=759 z=8.866625861573356 confirmed=True
+  F1|Pinnacle|挪超|H：n_search=1191 ε̂=+0.1069pp t=+4.88 同号 5/5｜验证 n=481 z=3.7300560987382 p=9.571857102786393e-05 同号两季=True｜确认 n=465 z=3.8349379568995094 confirmed=True
+  F1|Pinnacle|欧罗巴杯|D：n_search=1830 ε̂=-0.0293pp t=-3.17 同号 4/5｜验证 n=370 z=2.142356350988355 p=0.9839175912590921 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Pinnacle|比甲|H：n_search=1329 ε̂=+0.0625pp t=+3.47 同号 5/5｜验证 n=536 z=1.101711240382254 p=0.13529361433564174 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Pinnacle|法甲|A：n_search=1797 ε̂=-0.0543pp t=-4.11 同号 5/5｜验证 n=686 z=2.6274100321663965 p=0.9956981204979158 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Pinnacle|苏超|D：n_search=1066 ε̂=-0.1799pp t=-4.99 同号 5/5｜验证 n=396 z=0.0927714393588892 p=0.5369574293880328 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Pinnacle|英冠|D：n_search=2768 ε̂=+0.1109pp t=+3.79 同号 5/5｜验证 n=1093 z=-1.6180712198989682 p=0.9471763749839784 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Pinnacle|荷甲|D：n_search=1453 ε̂=-0.1412pp t=-4.06 同号 5/5｜验证 n=609 z=-5.247584645439026 p=7.705312549418859e-08 同号两季=True｜确认 n=611 z=-2.476895796355869 confirmed=True
+  F1|Pinnacle|西甲|D：n_search=1899 ε̂=+0.0972pp t=+4.92 同号 5/5｜验证 n=760 z=6.979461486269798 p=1.4815682259632721e-12 同号两季=True｜确认 n=760 z=6.250262657419098 confirmed=True
+  F1|William Hill|欧罗巴杯|A：n_search=1843 ε̂=+0.0516pp t=+3.43 同号 5/5｜验证 n=370 z=0.6290715098438204 p=0.2646511206743626 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|William Hill|法甲|D：n_search=1798 ε̂=-0.0722pp t=-4.09 同号 5/5｜验证 n=686 z=-1.322360052087376 p=0.0930241422847391 同号两季=True｜确认 n=None z=None confirmed=None
+  F1|Ladbrokes|土超|D：n_search=1711 ε̂=+0.1413pp t=+4.98 同号 5/5｜验证 n=690 z=10.869055253906426 p=8.093412894833258e-28 同号两季=True｜确认 n=647 z=-3.4400804916520795 confirmed=False
+  F1|Ladbrokes|德甲|H：n_search=1527 ε̂=+0.0989pp t=+6.07 同号 5/5｜验证 n=612 z=3.3067554910783152 p=0.0004719161820760454 同号两季=True｜确认 n=612 z=3.228824300348292 confirmed=True
+  F1|Ladbrokes|意甲|D：n_search=1899 ε̂=-0.2977pp t=-7.72 同号 5/5｜验证 n=757 z=-15.297803205278074 p=3.9540577536724184e-53 同号两季=True｜确认 n=760 z=0.8166005628601737 confirmed=False
+  F1|Ladbrokes|挪超|H：n_search=1191 ε̂=-0.2108pp t=-4.30 同号 5/5｜验证 n=481 z=-7.695961728769193 p=7.021692146959592e-15 同号两季=True｜确认 n=465 z=-11.720824835180162 confirmed=True
+  F1|Ladbrokes|欧罗巴杯|A：n_search=1834 ε̂=-0.1129pp t=-4.05 同号 5/5｜验证 n=368 z=-1.9714897096727382 p=0.024333944443652777 同号两季=True｜确认 n=549 z=-0.3819262030245166 confirmed=False
+  F1|Ladbrokes|比甲|D：n_search=1327 ε̂=+0.2232pp t=+4.67 同号 5/5｜验证 n=536 z=16.77511470072704 p=1.8557086048629625e-63 同号两季=True｜确认 n=472 z=-1.869498098265975 confirmed=False
+  F1|Ladbrokes|法甲|A：n_search=1798 ε̂=+0.1261pp t=+8.64 同号 5/5｜验证 n=686 z=2.7819345427849287 p=0.0027017968722831236 同号两季=True｜确认 n=610 z=-3.0944918000253105 confirmed=False
+  F1|Ladbrokes|苏超|D：n_search=1067 ε̂=+0.2676pp t=+3.86 同号 4/5｜验证 n=396 z=-1.8055626577154915 p=0.9645066599955741 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Ladbrokes|英冠|D：n_search=2770 ε̂=-0.2322pp t=-6.10 同号 5/5｜验证 n=1093 z=-10.307049422263864 p=3.2740430256870532e-25 同号两季=True｜确认 n=1104 z=-8.065940934433737 confirmed=True
+  F1|Ladbrokes|西甲|D：n_search=1900 ε̂=-0.1665pp t=-6.09 同号 5/5｜验证 n=760 z=-10.611719944223902 p=1.3143253028005445e-26 同号两季=True｜确认 n=760 z=-0.41085075663631504 confirmed=False
+  F1|Crown|土超|A：n_search=1718 ε̂=+0.3611pp t=+8.25 同号 5/5｜验证 n=691 z=8.885218555307878 p=3.189761550132786e-19 同号两季=True｜确认 n=647 z=6.481086663825943 confirmed=True
+  F1|Crown|德甲|H：n_search=1530 ε̂=+0.1690pp t=+7.23 同号 5/5｜验证 n=612 z=7.191148100276438 p=3.2124371584902814e-13 同号两季=True｜确认 n=612 z=10.122769988666054 confirmed=True
+  F1|Crown|意甲|H：n_search=1900 ε̂=+0.1268pp t=+6.86 同号 5/5｜验证 n=757 z=7.388614585943288 p=7.418326778376559e-14 同号两季=True｜确认 n=760 z=5.975953238350739 confirmed=True
+  F1|Crown|挪超|H：n_search=1194 ε̂=+0.2052pp t=+4.89 同号 5/5｜验证 n=481 z=6.127855631453697 p=4.453567408466717e-10 同号两季=True｜确认 n=465 z=5.6295336620152 confirmed=True
+  F1|Crown|欧罗巴杯|H：n_search=1842 ε̂=-0.2795pp t=-14.13 同号 5/5｜验证 n=370 z=-1.0039472644309282 p=0.15770201655275135 同号两季=True｜确认 n=None z=None confirmed=None
+  F1|Crown|英冠|A：n_search=2770 ε̂=+0.1844pp t=+5.30 同号 5/5｜验证 n=1093 z=10.635986214815853 p=1.0133653497685642e-26 同号两季=True｜确认 n=1104 z=9.91164022569738 confirmed=True
+  F1|Crown|英超|H：n_search=1900 ε̂=+0.0916pp t=+6.16 同号 5/5｜验证 n=760 z=6.870321542173038 p=3.202867650739152e-12 同号两季=True｜确认 n=760 z=7.4576662287394235 confirmed=True
+  F1|Crown|荷甲|H：n_search=1454 ε̂=+0.1806pp t=+6.80 同号 5/5｜验证 n=609 z=4.237127252450438 p=1.1319891827943149e-05 同号两季=True｜确认 n=611 z=4.487561880558654 confirmed=True
+  F1|Crown|葡超|H：n_search=1529 ε̂=-0.2943pp t=-11.32 同号 5/5｜验证 n=612 z=-7.1096185416859905 p=5.818205943894291e-13 同号两季=True｜确认 n=610 z=-5.643523611884897 confirmed=True
+  F1|Crown|西甲|A：n_search=1900 ε̂=-0.2690pp t=-11.99 同号 5/5｜验证 n=760 z=-10.768913737849001 p=2.413310077856709e-27 同号两季=True｜确认 n=760 z=-12.960386319327897 confirmed=True
+  F1|Interwetten|土超|H：n_search=1717 ε̂=+0.0902pp t=+3.15 同号 4/5｜验证 n=692 z=1.0374539230922886 p=0.14976217947271392 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Interwetten|德甲|D：n_search=1530 ε̂=+0.2952pp t=+3.41 同号 4/5｜验证 n=612 z=9.851328932513649 p=3.382178811118085e-23 同号两季=True｜确认 n=612 z=6.603630619578257 confirmed=True
+  F1|Interwetten|意甲|D：n_search=1899 ε̂=-0.1982pp t=-4.97 同号 5/5｜验证 n=758 z=-3.249740440903077 p=0.0005775519224643129 同号两季=True｜确认 n=760 z=-12.633082894816722 confirmed=True
+  F1|Interwetten|挪超|D：n_search=1193 ε̂=-0.2227pp t=-4.17 同号 5/5｜验证 n=481 z=-0.0811148795305189 p=0.46767529626378407 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Interwetten|苏超|A：n_search=1066 ε̂=-0.1820pp t=-3.23 同号 5/5｜验证 n=396 z=-2.9196015985392614 p=0.0017523956466189475 同号两季=True｜确认 n=394 z=-2.74397502674494 confirmed=True
+  F1|Interwetten|英冠|H：n_search=2770 ε̂=+0.1581pp t=+3.28 同号 4/5｜验证 n=1093 z=4.303045366822813 p=8.42331687651116e-06 同号两季=True｜确认 n=1104 z=-0.9539913228435377 confirmed=False
+  F1|1xBet|德甲|D：n_search=1530 ε̂=+0.0929pp t=+10.88 同号 5/5｜验证 n=612 z=-4.663576718848325 p=0.9999984461987229 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|1xBet|意甲|D：n_search=1900 ε̂=+0.1509pp t=+4.41 同号 5/5｜验证 n=758 z=3.740363836925356 p=9.187703526549682e-05 同号两季=True｜确认 n=760 z=-0.4386861024777259 confirmed=False
+  F1|1xBet|挪超|H：n_search=1194 ε̂=-0.1864pp t=-5.55 同号 5/5｜验证 n=481 z=-0.044172917360963335 p=0.48238328489491067 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|1xBet|欧冠杯|H：n_search=1016 ε̂=+0.1266pp t=+3.15 同号 4/5｜验证 n=419 z=-1.3720455516945396 p=0.9149753710984161 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|1xBet|欧罗巴杯|H：n_search=1830 ε̂=+0.1953pp t=+9.45 同号 5/5｜验证 n=369 z=-0.47798063952650716 p=0.6836680075733625 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|1xBet|比甲|D：n_search=1329 ε̂=-0.1192pp t=-10.64 同号 5/5｜验证 n=536 z=-4.810745133858784 p=7.518432923128832e-07 同号两季=True｜确认 n=472 z=-3.2496440320743147 confirmed=True
+  F1|1xBet|英超|D：n_search=1900 ε̂=+0.1043pp t=+4.10 同号 5/5｜验证 n=760 z=2.656992450578735 p=0.003942060427819496 同号两季=True｜确认 n=760 z=1.6573653467819345 confirmed=False
+  F1|Betfair|土超|D：n_search=1717 ε̂=+0.0648pp t=+3.49 同号 5/5｜验证 n=672 z=0.37363495798064095 p=0.3543379609373118 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Betfair|德甲|H：n_search=1528 ε̂=-0.0994pp t=-8.27 同号 5/5｜验证 n=612 z=-1.7879859401568619 p=0.03688913811070444 同号两季=True｜确认 n=None z=None confirmed=None
+  F1|Betfair|意甲|D：n_search=1897 ε̂=+0.1226pp t=+6.47 同号 5/5｜验证 n=757 z=10.605917688749937 p=1.3985222554790858e-26 同号两季=True｜确认 n=757 z=7.760669965851804 confirmed=True
+  F1|Betfair|欧罗巴杯|A：n_search=1838 ε̂=-0.1320pp t=-5.59 同号 5/5｜验证 n=369 z=-0.3569216850939786 p=0.36057521756172317 同号两季=False｜确认 n=None z=None confirmed=None
+  F1|Betfair|比甲|D：n_search=1329 ε̂=-0.1159pp t=-3.58 同号 5/5｜验证 n=521 z=-7.648986064841624 p=1.0128509428072392e-14 同号两季=True｜确认 n=457 z=2.3837040921449177 confirmed=False
+  F1|Betfair|法甲|D：n_search=1797 ε̂=+0.1195pp t=+3.70 同号 5/5｜验证 n=686 z=5.627186705252617 p=9.15862173086625e-09 同号两季=True｜确认 n=609 z=2.830518466910069 confirmed=True
+  F1|Betfair|苏超|A：n_search=1066 ε̂=+0.1588pp t=+3.60 同号 5/5｜验证 n=391 z=1.3798852640289816 p=0.08381098721959102 同号两季=True｜确认 n=None z=None confirmed=None
+  F1|Betfair|英冠|D：n_search=2769 ε̂=+0.2329pp t=+8.63 同号 5/5｜验证 n=1088 z=5.473926639520082 p=2.200856720218728e-08 同号两季=True｜确认 n=1103 z=2.458523133042079 confirmed=True
+  F1|Betfair|荷甲|D：n_search=1454 ε̂=-0.2196pp t=-7.50 同号 5/5｜验证 n=607 z=-5.050100254909781 p=2.2078912564217653e-07 同号两季=True｜确认 n=611 z=-1.163693246463515 confirmed=False
+  F1|Betfair|葡超|H：n_search=1529 ε̂=+0.1517pp t=+7.92 同号 5/5｜验证 n=612 z=2.0997871316977927 p=0.01787378536913516 同号两季=True｜确认 n=609 z=0.9157053038503171 confirmed=False
+H-D2（λ*=0.05）：n=70205（场 8785） Δ=+0.000106 SE_cl=0.000326 z=+0.326 p=0.3721 MDE80=0.000914｜plain t=0.6076188883624184 p=0.2717｜DM(1)=0.44291637994009386 p=0.3289
+H-D3 索引族（验证窗）：
+  F3|Bet 365|英冠：n=1093 mean=-0.000222 SE=0.001155 t=-0.193 p=0.4237 CI95=[-0.002486,+0.002041] MDE80=0.003236
+  F3|Bet 365|英超：n=760 mean=-0.001841 SE=0.001199 t=-1.536 p=0.06247 CI95=[-0.004191,+0.000508] MDE80=0.003359
+  F3|William Hill|英冠：n=1093 mean=+0.000456 SE=0.001062 t=+0.429 p=0.6661 CI95=[-0.001626,+0.002538] MDE80=0.002977
+  F3|William Hill|英超：n=760 mean=+0.000214 SE=0.001222 t=+0.175 p=0.5696 CI95=[-0.002181,+0.002610] MDE80=0.003425
+  F3|Ladbrokes|英冠：n=1093 mean=+0.000240 SE=0.001195 t=+0.201 p=0.5798 CI95=[-0.002101,+0.002582] MDE80=0.003347
+  F3|Ladbrokes|英超：n=760 mean=-0.000956 SE=0.001288 t=-0.743 p=0.229 CI95=[-0.003480,+0.001568] MDE80=0.003609
+轮级家族 BH：m_full=73 m_filtered=73 幸存（过滤口径）=['F1|1xBet|意甲|D', 'F1|1xBet|比甲|D', 'F1|1xBet|英超|D', 'F1|Bet 365|土超|A', 'F1|Bet 365|德甲|D', 'F1|Bet 365|意甲|A', 'F1|Bet 365|挪超|A', 'F1|Bet 365|苏超|D', 'F1|Bet 365|英冠|H', 'F1|Bet 365|荷甲|D', 'F1|Bet 365|西甲|D', 'F1|Betfair|意甲|D', 'F1|Betfair|比甲|D', 'F1|Betfair|法甲|D', 'F1|Betfair|英冠|D', 'F1|Betfair|荷甲|D', 'F1|Betfair|葡超|H', 'F1|Crown|土超|A', 'F1|Crown|德甲|H', 'F1|Crown|意甲|H', 'F1|Crown|挪超|H', 'F1|Crown|英冠|A', 'F1|Crown|英超|H', 'F1|Crown|荷甲|H', 'F1|Crown|葡超|H', 'F1|Crown|西甲|A', 'F1|Interwetten|德甲|D', 'F1|Interwetten|意甲|D', 'F1|Interwetten|苏超|A', 'F1|Interwetten|英冠|H', 'F1|Ladbrokes|土超|D', 'F1|Ladbrokes|德甲|H', 'F1|Ladbrokes|意甲|D', 'F1|Ladbrokes|挪超|H', 'F1|Ladbrokes|欧罗巴杯|A', 'F1|Ladbrokes|比甲|D', 'F1|Ladbrokes|法甲|A', 'F1|Ladbrokes|英冠|D', 'F1|Ladbrokes|西甲|D', 'F1|Pinnacle|土超|A', 'F1|Pinnacle|意甲|D', 'F1|Pinnacle|挪超|H', 'F1|Pinnacle|荷甲|D', 'F1|Pinnacle|西甲|D']｜全分母口径=['F1|1xBet|意甲|D', 'F1|1xBet|比甲|D', 'F1|1xBet|英超|D', 'F1|Bet 365|土超|A', 'F1|Bet 365|德甲|D', 'F1|Bet 365|意甲|A', 'F1|Bet 365|挪超|A', 'F1|Bet 365|苏超|D', 'F1|Bet 365|英冠|H', 'F1|Bet 365|荷甲|D', 'F1|Bet 365|西甲|D', 'F1|Betfair|意甲|D', 'F1|Betfair|比甲|D', 'F1|Betfair|法甲|D', 'F1|Betfair|英冠|D', 'F1|Betfair|荷甲|D', 'F1|Betfair|葡超|H', 'F1|Crown|土超|A', 'F1|Crown|德甲|H', 'F1|Crown|意甲|H', 'F1|Crown|挪超|H', 'F1|Crown|英冠|A', 'F1|Crown|英超|H', 'F1|Crown|荷甲|H', 'F1|Crown|葡超|H', 'F1|Crown|西甲|A', 'F1|Interwetten|德甲|D', 'F1|Interwetten|意甲|D', 'F1|Interwetten|苏超|A', 'F1|Interwetten|英冠|H', 'F1|Ladbrokes|土超|D', 'F1|Ladbrokes|德甲|H', 'F1|Ladbrokes|意甲|D', 'F1|Ladbrokes|挪超|H', 'F1|Ladbrokes|欧罗巴杯|A', 'F1|Ladbrokes|比甲|D', 'F1|Ladbrokes|法甲|A', 'F1|Ladbrokes|英冠|D', 'F1|Ladbrokes|西甲|D', 'F1|Pinnacle|土超|A', 'F1|Pinnacle|意甲|D', 'F1|Pinnacle|挪超|H', 'F1|Pinnacle|荷甲|D', 'F1|Pinnacle|西甲|D']
+判决：F1 方向A：书×联赛交互偏移为可复现结构候选（≥1 格三窗全过）
+      F2 无效（已搜索空间内未发现；MDE₈₀=0.00091 < E-05 参照 0.0087 nats）
+      F3 无效（已搜索空间内未发现；6 格 MDE₈₀ 全部 < E-05 参照 0.0087）
+Shin 臂（只报不判）：F1 候选 62/BH 幸存 40；F2 p=0.7272
+边界排除臂（只报不判）：F1 候选 68/BH 幸存 46；F2 p=0.372
+Pinnacle 自检（1=最小）：{"H": 7, "D": 5, "A": 7}
