@@ -237,3 +237,22 @@ def test_verdict_ci_lo_positive_but_adj_fails_is_not_winner() -> None:
     assert v["adj_p"]["[1.0,1.5)|主胜遮"] == pytest.approx(0.32)
     assert v["winners"] == []
     assert "非可剥削" in v["verdict"]
+
+
+# ------------------------------------- F1 批修：渲染产物引 02 号裁决须为真实方向
+
+
+def test_report_cites_ledger_rule_02_in_true_direction() -> None:
+    # correctness 批修 F1：曾把「几十注的切片禁止写成阴性结论」反向引成
+    # 「禁写阳性」——渲染产物不得再出现反向引用；引 02 号裁决处必须带
+    # 「阴性/无法识别」原方向（功效不足阴性=无法识别，总账 2026-11-12）
+    report_path = (
+        Path(__file__).resolve().parents[4]
+        / "docs/plans/feature-mining-20261115/reports/35-e66-europa.md"
+    )
+    report = report_path.read_text(encoding="utf-8")
+    assert "禁写阳性" not in report
+    lines_02 = [line for line in report.splitlines() if "02 号裁决" in line]
+    assert lines_02, "渲染产物应至少一处按真实方向引用 02 号裁决"
+    for line in lines_02:
+        assert "阴性" in line or "无法识别" in line, line

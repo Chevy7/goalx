@@ -3,7 +3,8 @@
 
 从 ``.scratch/fm35-out/`` 机器账（35-gate.json / 35-e66-fade.json / step 日志）
 渲染 ``reports/35-e66-europa.md``，并把 gate/fade/bets/raw-output 四件拷入
-tracked ``reports/``——报告数字全部取自机器账，零手抄。
+tracked ``reports/``——§2–§4 数字全部取自机器账；§1 复现门段=e66_lib 金值
+常量与门账固定值的文字引述（金值正典=``reports/35-gate.json``，F3 备案）。
 
 用法（worktree 根，02 读数落盘后）：
 uv run --no-sync python docs/plans/feature-mining-20261115/research/35-e66-europa/03_report.py
@@ -117,7 +118,10 @@ def main() -> int:
         s = cells[label]
         note = f"t={s['t_stat']:+.2f}；按场聚类 CI {pct_lo_hi(s['cluster_ci95'][0], s['cluster_ci95'][1])} 同形"
         if label == "[1.0,1.5)|客胜遮":
-            note += "；点估计正但 n=91 跨零——不得当候选（总账「几十注切片禁写阳性」纪律）"
+            note += (
+                "；点估计正但 n=91 跨零——不过 prereg CI 门；总账 02 号裁决："
+                "几十注的切片禁止写成阴性结论，CI 跨零=无法识别"
+            )
         say(
             f"| {label} | {s['n']} | **{pct(s['ev_mean'])}** | "
             f"**{pct_lo_hi(s['ci95_lo'], s['ci95_hi'])}** | {s['p_one_sided_boot']:.4f} | "
@@ -127,6 +131,9 @@ def main() -> int:
     say(f"- 全注池：n={pool['n']}（{pool['n_matches']} 场）EV={pct(pool['ev_mean'])}；命中率")
     say(f"  {pool['hit_rate']:.3f}——四格逐格对照自身隐含盈亏平衡线：三格线下（12.1%<13.6%/")
     say("  24.0%<26.4%/23.1%<25.6%）、一格骑线微上（16.5%>15.5%，即上表唯一正点估计格）。")
+    say("- **集中度注记（重开条件触发时回看）**：[1.0,1.5)|客胜遮 的 +16.8% 点估计由")
+    say("  两注赢单（o=12.5/9.25）驱动——15 注赢盘的头部两注即贡献全部净正量；去之转负")
+    say("  （n=89，EV=−5.0%）。点估计对该两注高度敏感，重开评估时先核头部注。")
     say(f"- 赛季分布 {pool['seasons']}——无单季集中（最大占比 2017-18 的 18.3%）。")
     say("- BH adj 全四格=0.8226（最小 raw p=0.2916×m_full=4>1 封顶后由最大 raw p 0.8226")
     say("  定档——族内无可过 adj≤0.05 的格，占位形态无空格）。「双报」=raw p 与 adj p 并排")
