@@ -48,6 +48,10 @@ def main() -> None:
     # —— 信号刻度四读数供给校准（备案 7 裁定的第一手账；n 面、盲于赛果） ——
     import numpy as np
 
+    # 确认延迟（F1）：下注面 t_bet−t_move 与 t_prev→t_bet 全程
+    lags_min = [b.lag_ms / 60_000 for b in result.bets]
+    spans_min = [(b.t_bet - b.t_prev) / 60_000 for b in result.bets]
+
     pool = np.array(result.signal_pool, dtype=np.float64)  # (p_new, o, p_devig)
     if pool.size:
         raw_gap = (pool[:, 0] - 1.0 / pool[:, 1]) * 100.0
@@ -95,6 +99,28 @@ def main() -> None:
             "matches_with_bets": len(bets_per_match),
             "matches_with_multi_bets": multi,
             "max_bets_per_match": max(bets_per_match.values()) if bets_per_match else 0,
+        },
+        # —— correctness 批修 F1：确认延迟分布（下注面口径；n 面、盲于赛果） ——
+        "confirm_delay_min": {
+            "n_bets": len(result.bets),
+            "t_bet_minus_t_move_p50_min": float(np.median(lags_min)) if lags_min else None,
+            "t_bet_minus_t_move_p90_min": float(np.percentile(lags_min, 90)) if lags_min else None,
+            "t_prev_to_t_bet_p50_min": float(np.median(spans_min)) if spans_min else None,
+            "note": "确认延迟=t_bet−t_move（下注面）；t_prev→t_bet 全程另列；"
+            "轨迹相邻间隔（1,627 移动事件面）见 coverage.traj_prev_gap_min",
+        },
+        # —— correctness 批修 F6：past_deadline 桶口径注记（不重跑） ——
+        "past_deadline_note": "同界结构性恒 0：抽取上界=移动窗上界=可售护栏线（开球−30min）"
+        "⇒ t_bet 恒 ≤deadline、past_deadline 护栏在当前抽取口径下不可达——口径注记非经验读数",
+        # —— correctness 批修 F5：sid 计数刻度钉值（±1 差异留档） ——
+        "sid_move_caliber": {
+            "sid_with_move_event_ge1pp": result.account["sid_with_move_event"],
+            "any_up_tick_ge0_05pp_prefix_account": 25233,
+            "reviewer_independent_recount": 25234,
+            "note": "sid_with_move_event=过 1pp 档口径（现行机器账=1,332）；"
+            "任一上行 tick（≥0.05pp、未过 1pp 档）=25,233（档界单位修正前的机器账字段值，"
+            "报告 §2 引用钉此口径）；审查独立复算 25,234——±1 sid 差异留档（并列/边界语义），"
+            "本票按机器账 25,233 钉死",
         },
     }
     P.json_dump(report, Path(args.out))

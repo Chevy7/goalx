@@ -255,5 +255,6 @@ def write_bets_parquet(bets: list[L.Bet], path: Path) -> None:
 
 def json_dump(obj: object, path: Path) -> None:
     path.write_text(
-        json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"
+        json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
     )

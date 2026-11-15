@@ -1,5 +1,5 @@
 {
-  "run_at": "2026-11-15T04:05:32+00:00",
+  "run_at": "2026-11-15T04:44:39+00:00",
   "timestamp_semantics": {
     "jc_published_at": "updateDate+updateTime 北京钟固定 UTC+8；秒级粒度（非零秒位 98.4%）",
     "sharp_published_at": "源T 分钟级粒度（10 万样本秒位非零=0）",
@@ -67,5 +67,19 @@
     "matches_with_bets": 31,
     "matches_with_multi_bets": 6,
     "max_bets_per_match": 4
+  },
+  "confirm_delay_min": {
+    "n_bets": 39,
+    "t_bet_minus_t_move_p50_min": 1.0,
+    "t_bet_minus_t_move_p90_min": 2.200000000000003,
+    "t_prev_to_t_bet_p50_min": 2.0,
+    "note": "确认延迟=t_bet−t_move（下注面）；t_prev→t_bet 全程另列；轨迹相邻间隔（1,627 移动事件面）见 coverage.traj_prev_gap_min"
+  },
+  "past_deadline_note": "同界结构性恒 0：抽取上界=移动窗上界=可售护栏线（开球−30min）⇒ t_bet 恒 ≤deadline、past_deadline 护栏在当前抽取口径下不可达——口径注记非经验读数",
+  "sid_move_caliber": {
+    "sid_with_move_event_ge1pp": 1332,
+    "any_up_tick_ge0_05pp_prefix_account": 25233,
+    "reviewer_independent_recount": 25234,
+    "note": "sid_with_move_event=过 1pp 档口径（现行机器账=1,332）；任一上行 tick（≥0.05pp、未过 1pp 档）=25,233（档界单位修正前的机器账字段值，报告 §2 引用钉此口径）；审查独立复算 25,234——±1 sid 差异留档（并列/边界语义），本票按机器账 25,233 钉死"
   }
 }
