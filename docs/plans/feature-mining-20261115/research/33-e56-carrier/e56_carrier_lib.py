@@ -33,9 +33,11 @@
    非二值归一对）、last_line 整数恒等、p_static∈(0,1)、(sid, jc_match_id)
    对键 1:1 联接恒等（sid 单键在两面对各有 1 例合法重复——一场源T 赛事
    对应两条 JC 赛事记录，票 23 面原样消费；静态列取自对键源行）、
-   corr(p_static, outcome)>0（静态特征锚 JC 线=结算线，方向反转=接线
-   bug）；corr(q_side, outcome) 不设门——基线锚源T 线（≠结算线）方向无
-   保证（票 23 原腿面实测 −0.053，真实属性），只报不判。
+   corr(p_static, outcome)>0 与 **corr(q_side, outcome)>0**（双门恢复，
+   F1② 更正 2026-11-15：首跑时 q_side 门在真面上炸（−0.055）曾被误判
+   「跨线锚真属性」而拆除——correctness 终审证实那正是 osq.devig2_hk
+   朝向反转（w/(1+w)=补集侧）的真阳性拦截；修复后 q_side 朝向复原、
+   双门皆为常规面效度绊线，反转必红钉进单测）。
 6. **裁决三分**：主判 p_dm≤0.05 ⇒ 序列形态归因成立（原候选维持）；
    p_dm>0.05 且 Δ_(i)≥半 ⇒ 载体=跨源收盘/线水平（序列块不毕业）；
    p_dm>0.05 且 Δ_(i)<半 ⇒ prereg 两向判决词均未触发（如实上报待裁）。
@@ -83,8 +85,16 @@ S3_CORE_COLS: tuple[str, ...] = (
     "outcome", "q_side",
 ) + Z1_BLOCK + Z2_ORIG
 
-#: 金值（票 23 tracked 制品：faces-audit digests + readings JSON s3_hhad 腿）
+#: 金值——双轨（F1 朝向修正 2026-11-15 前后）：
+#: v1=票 23 原读（devig2_hk 反转管线，已废止判读用、留档对勘）；
+#: v2=朝向修正后（本票修正重跑钉值）。s2_hhad 面 JC 侧不经 devig2_hk，
+#: digest 修正前后不变。
 GOLDEN_DIGESTS: dict[str, str] = {
+    "s1_ah": "19ddb6e9531e0564",
+    "s2_hhad": "e7883a5a525ef8bc",
+    "s3_hhad": "3396629675782164",
+}
+GOLDEN_DIGESTS_V1: dict[str, str] = {
     "s1_ah": "63933137aa252316",
     "s2_hhad": "e7883a5a525ef8bc",
     "s3_hhad": "465fa0e776143f9f",
@@ -94,18 +104,55 @@ GOLDEN_FACE_ROWS: dict[str, int] = {
     "s2_hhad": 26_237,
     "s3_hhad": 18_931,
 }
-GOLDEN_LEG: dict[str, float] = {
+
+
+def load_ticket23_leg() -> dict[str, float]:
+    """
+    票 23 tracked readings JSON 的 s3_hhad 腿读数——字面读入（F3：非手抄）。
+
+    读 docs/plans/feature-mining-20261115/reports/23-e56-replay-readings.json
+    （tracked 制品）legs.s3_hhad 的 n/n_face/warmup_n/primary 八数；缺失/
+    形状异常=RuntimeError（provenance 由构造保证）。
+    """
+    import json
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[2] / "reports" / "23-e56-replay-readings.json"
+    )
+    leg = json.loads(path.read_text(encoding="utf-8"))["cells"]["s3_pooled"]["legs"][
+        "s3_hhad"
+    ]
+    out: dict[str, float] = {
+        "n": float(leg["n"]),
+        "n_face": float(leg["n_face"]),
+        "warmup_n": float(leg["warmup_n"]),
+    }
+    out.update({k: float(v) for k, v in leg["primary"].items() if k != "note"})
+    required = ("n", "n_face", "warmup_n", "mean", "se", "t", "p_t", "dm", "p_dm")
+    missing = [k for k in required if k not in out]
+    if missing:
+        raise RuntimeError(f"票 23 tracked 腿读数缺字段：{missing}")
+    return out
+
+
+#: 票 23 tracked 腿读数（v1=反转管线读数；字面读入+单测断言，F3）
+GOLDEN_LEG: dict[str, float] = load_ticket23_leg()
+#: 朝向修正后的复制门金值（F1③：+0.002946→+0.0017166，t=+3.845 仍显著
+#: 存活不动；终审快估 +0.00169/t=3.81 同判——差异=终审走 CV、本票 prereg
+#: force τ=0.05。钉值源=修正管线确定性重算（/tmp 一次性驱动 2026-11-15，
+#: digest 门同面））
+GOLDEN_LEG_FIXED: dict[str, float] = {
     "n": 14_308,
-    "n_face": 14_421,
-    "warmup_n": 113,
-    "mean": 0.002946266594095685,
-    "se": 0.0005796723444756837,
-    "t": 5.08264129240217,
-    "p_t": 1.8845890237262353e-07,
-    "dm": 5.097787647727532,
-    "p_dm": 1.7182293649894074e-07,
+    "mean": 0.001716606836267437,
+    "se": 0.0004464366987713023,
+    "t": 3.845129311707435,
+    "p_t": 6.0505404282484854e-05,
+    "dm": 3.8613707705032883,
+    "p_dm": 5.637632274968496e-05,
 }
-GOLDEN_DELTA = GOLDEN_LEG["mean"]  # 「吃掉大部分」分母（+0.0029…）
+#: 「吃掉大部分」分母=修正后同管线复制臂 Δ（prereg「+0.0029」的修正读法）
+GOLDEN_DELTA: float | None = GOLDEN_LEG_FIXED["mean"]
 
 #: 判决词（prereg-30 逐字）
 VERDICT_SEQUENCE = (
@@ -185,13 +232,11 @@ def assert_carrier_gates(face_rows: list[dict[str, Any]]) -> dict[str, float]:
 
     恒等：p_static≡q_h/(q_h+q_a) 重构恒等（源对=s2_hhad 三向简单归一概率，
     q_h+q_a≤1——平局档概率为正时和严格小于 1，非二值归一对）、p_static∈(0,1)、
-    last_line 整数（构造层已检，此处全行复检）。相关性（corr>0 绊线）：
-    corr(p_static, outcome)>0——静态特征锚在 JC 线（=outcome 结算线），
-    方向反转为正预期即接线 bug（E-55 教训 #36 同族）；**corr(q_side,
-    outcome) 不设门**：基线锚在源T 中位线（≠JC 结算线），跨线方向无数学
-    保证——票 23 原腿面实测 −0.053（真实属性非接线 bug，正是本票拷问的
-    跨源结构），只报不判。返回门读数（报告披露）：相关系数+跨源水平差
-    均值/分位（描述）。
+    last_line 整数（构造层已检，此处全行复检）。相关性（corr>0 绊线，双门）：
+    corr(p_static, outcome)>0（静态特征锚 JC 线=结算线）与 corr(q_side,
+    outcome)>0（基线朝向面效度——F1② 更正：首跑 −0.055 曾被误判真属性
+    而拆门，实为 osq.devig2_hk 朝向反转的真阳性拦截，修复后恢复为常规门）。
+    返回门读数（报告披露）：相关系数+跨源水平差均值/分位（描述）。
     """
     n = len(face_rows)
     if n < 2:
@@ -215,12 +260,14 @@ def assert_carrier_gates(face_rows: list[dict[str, Any]]) -> dict[str, float]:
     if not (corr_static > 0.0 and np.isfinite(corr_static)):
         raise RuntimeError(f"相关性门：corr(p_static, outcome)={corr_static} 须 >0")
     corr_base = float(np.corrcoef(q_side, y)[0, 1])
+    if not (corr_base > 0.0 and np.isfinite(corr_base)):
+        raise RuntimeError(f"相关性门：corr(q_side, outcome)={corr_base} 须 >0")
     divergence = np.abs(p_static - q_side)
     return {
         "n": float(n),
         "corr_p_static_outcome": corr_static,
         "corr_q_side_outcome": corr_base,
-        "corr_q_side_outcome_gated": False,
+        "corr_q_side_outcome_gated": True,
         "corr_p_static_q_side": float(np.corrcoef(p_static, q_side)[0, 1]),
         "divergence_mean": float(divergence.mean()),
         "divergence_p50": float(np.percentile(divergence, 50)),
@@ -244,26 +291,30 @@ def assert_step1_alignment(runs: dict[str, dict[str, Any]]) -> None:
             raise RuntimeError(f"对齐门：{name} step1 LL 与 {ref_name} 不逐位相等")
 
 
-def replication_gate(primary: dict[str, Any], n: int) -> None:
+def replication_gate(
+    primary: dict[str, Any], n: int, golden: dict[str, float] | None = None
+) -> None:
     """
-    门④复制门：原序列块复制臂聚合读数逐位复现票 23 金值（备案 3）。
+    门④复制门：原序列块复制臂聚合读数逐位复现金值（备案 3；F1③ 修正后
+    目标=朝向修正管线的腿读数，即 GOLDEN_LEG_FIXED——回填前拒跑防误用）。
 
     统计量（mean/se/t/dm）容差 1e-12 相对（同机同码同序=解析确定性；
-    超差=管线漂移）。**尾 p 值（p_t/p_dm）容差 1e-9 绝对**：票 23 tracked
-    JSON 的腿格 (dm, p_dm) 对存在 ~7e-8 dm 当量的内部不一致（本机同
-    scipy 1.18.1 复算 1−Φ(dm_gold)=1.71822998e-07 ≠ 存值
-    1.71822936e-07——存值 p_dm 反解 dm=5.09778772 vs 存 dm=5.09778765；
-    成因未明，量级对 1.7e-07 的判决零影响，如实备案），绝对 1e-9 足以
-    钉「同一读数到报告精度」。
+    超差=管线漂移）。**尾 p 值（p_t/p_dm）容差 1e-9 绝对**：尾 p 的浮点
+    下溢/序列化在 1e-07 量级有 ~1e-13 绝对抖动（票 23 v1 制品实测：
+    tracked (dm, p_dm) 对与同 scipy 复算 1−Φ(dm) 差 6.2e-14 绝对——成因
+    未明备案，对判决零影响），绝对 1e-9 足以钉「同一读数到报告精度」。
     """
-    if int(n) != int(GOLDEN_LEG["n"]):
-        raise RuntimeError(f"门④复制门 n 不复现：obs={n} gold={GOLDEN_LEG['n']}")
+    gold_map = golden if golden is not None else GOLDEN_LEG_FIXED
+    if not gold_map:
+        raise RuntimeError("门④复制门：GOLDEN_LEG_FIXED 未回填（修正重跑先落账）")
+    if int(n) != int(gold_map["n"]):
+        raise RuntimeError(f"门④复制门 n 不复现：obs={n} gold={gold_map['n']}")
     obs = {
         "mean": primary["mean"], "se": primary["se"], "t": primary["t"],
         "dm": primary["dm"], "p_t": primary["p_t"], "p_dm": primary["p_dm"],
     }
     for key, val in obs.items():
-        gold = float(GOLDEN_LEG[key])
+        gold = float(gold_map[key])
         if key in ("p_t", "p_dm"):
             ok = val is not None and abs(float(val) - gold) <= 1e-9
         else:
@@ -273,7 +324,9 @@ def replication_gate(primary: dict[str, Any], n: int) -> None:
 
 
 def eat_fraction(arm_i_mean: float) -> float:
-    """Δ_(i) / 金值 Δ（「吃掉大部分」分数原值；报告披露）。"""
+    """Δ_(i) / 修正后复制臂 Δ（「吃掉大部分」分数原值；报告披露）。"""
+    if GOLDEN_DELTA is None:
+        raise RuntimeError("eat_fraction：GOLDEN_DELTA 未回填（修正重跑先落账）")
     return float(arm_i_mean) / GOLDEN_DELTA
 
 
@@ -282,8 +335,11 @@ def verdict(main_dm_p: float, arm_i_mean: float) -> dict[str, Any]:
     判决 fork（prereg-30 两向逐字 + 备案 6 三分）。
 
     主判=(iii) vs (i) 残差 DM 单侧 p；向二（序列形态）优先判（p≤0.05
-    即触发）；向一须残差不显著且 Δ_(i)≥EAT_MOST_FRAC×金值 Δ。
+    即触发）；向一须残差不显著且 Δ_(i)≥EAT_MOST_FRAC×修正后金值 Δ
+    （prereg「+0.0029」的修正管线读法——分母随 F1 朝向修正更新）。
     """
+    if GOLDEN_DELTA is None:
+        raise RuntimeError("verdict：GOLDEN_DELTA 未回填（修正重跑先落账）")
     frac = eat_fraction(arm_i_mean)
     ate_most = arm_i_mean >= EAT_MOST_FRAC * GOLDEN_DELTA
     if main_dm_p <= ALPHA:

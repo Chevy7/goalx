@@ -30,6 +30,14 @@ E-56 更正注 F1「毕业票 intake 第一门」的注册化执行）。纯函�
    BRIDGE_DB 直读）；$GOALX_RESEARCH_DB 可覆盖，门①金值为准。
 6. **F4 前缀键改制**：force τ 下两步 τ 由构造可证同 0.05，readings 以
    step1:/step2: 前缀键落账（不复用 23 脚本截断键字典）。
+7. **F1 朝向修正重跑（2026-11-15 correctness 终审）**：osq.devig2_hk 原
+   w/(1+w)=补集侧（输方侧）——s1_ah/s1_ou 面 q_side 整体反转，corr(q_side,
+   outcome)=−0.055 即其真阳性信号（首跑误判真属性拆门，终审更正）。修复
+   （1/(1+w)，E-53/E-62/E-63 同式）后：s1_ah/s3_hhad digest 换新钉值
+   （s2_hhad JC 侧不经该函数不变）、GOLDEN_LEG_FIXED=修正后复制臂读数
+   回填、corr 双门恢复、v1 读数 JSON 归档 33-e56-carrier-readings-v1
+   -superseded.json（一读不回头的修面重跑先例=E-58：最小修面=一处朝向
+   修正，确定性重跑落账，零规格自由度变更）。
 """
 
 from __future__ import annotations
@@ -181,7 +189,11 @@ def stage_faces(duck: duckdb.DuckDBPyConnection) -> None:
     }
     for name, (obs, gold, rows_n, gold_n) in checks.items():
         if obs != gold or rows_n != gold_n:
-            raise RuntimeError(f"门③面重建金值不复现：{name} digest={obs}≠{gold} rows={rows_n}≠{gold_n}")
+            raise RuntimeError(
+                f"门③面重建金值不复现：{name} obs_digest={obs} gold={gold} "
+                f"rows={rows_n}≠{gold_n}（F1 朝向修正后 digest 应换新钉值——"
+                f"lib.GOLDEN_DIGESTS 回填 obs 后重跑）"
+            )
         sayln(f"[gate③] {name} digest {obs} / {rows_n} 行 ✓")
     if push_jc != 5_586:
         raise RuntimeError(f"门③ JC 线 push 剔除数漂移：{push_jc}≠5,586")
@@ -360,6 +372,12 @@ def stage_replay() -> None:
     v = verdict(res.p_dm, runs["arm_i"]["reading"]["primary"]["mean"])
     results: dict[str, Any] = {
         **gates_obs,
+        "goldens": {
+            "leg_v1_ticket23": dict(ecl.GOLDEN_LEG),
+            "leg_v1_note": "票 23 tracked JSON 字面读入（F3；v1=devig2_hk 反转管线读数，已废止判读用）",
+            "leg_fixed": dict(ecl.GOLDEN_LEG_FIXED),
+            "digests_v1_prefix": dict(ecl.GOLDEN_DIGESTS_V1),
+        },
         "face": {
             "n_all_tiers": len(carrier), "n_main": len(rows),
             "tier_filter": "tier1/2/4", "jc_line_push_excluded": 5_586,

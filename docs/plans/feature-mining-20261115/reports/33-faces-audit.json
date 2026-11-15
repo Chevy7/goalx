@@ -1,10 +1,10 @@
 {
-  "built_at": "2026-11-15T13:26:27+08:00",
+  "built_at": "2026-11-15T14:21:31+08:00",
   "digests": {
-    "s1_ah": "63933137aa252316",
+    "s1_ah": "19ddb6e9531e0564",
     "s2_hhad": "e7883a5a525ef8bc",
-    "s3_hhad_core": "465fa0e776143f9f",
-    "s3_hhad_carrier": "d856b15cf441aad2"
+    "s3_hhad_core": "3396629675782164",
+    "s3_hhad_carrier": "d775017780f0bb6d"
   },
   "row_counts": {
     "s1_ah": 44562,

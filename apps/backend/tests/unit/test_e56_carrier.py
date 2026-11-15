@@ -55,23 +55,47 @@ def test_frozen_constants() -> None:
     assert L.ARM_III_Z2 == L.ARM_I_Z2 + L.Z2_ORIG  # 联合臂=静态+原块字面拼接
 
 
-def test_golden_pins_ticket23() -> None:
-    """票 23 tracked 制品金值钉死（digest/行数/腿主读数——复制门分母）。"""
+def test_golden_pins_ticket23_literal() -> None:
+    """F3：票 23 tracked JSON 字面读入断言（非手抄——值/loader 双向钉死）。"""
+    assert L.GOLDEN_LEG["n"] == 14_308
+    assert L.GOLDEN_LEG["n_face"] == 14_421
+    assert L.GOLDEN_LEG["warmup_n"] == 113
+    assert (
+        L.GOLDEN_LEG["mean"] == 0.002946266594095685
+    )  # v1（反转管线读数，已废止判读用）
+    assert L.GOLDEN_LEG["se"] == 0.0005796723444756837
+    assert L.GOLDEN_LEG["t"] == 5.08264129240217
+    assert L.GOLDEN_LEG["dm"] == 5.097787647727532
+    assert L.GOLDEN_LEG["p_dm"] == 1.7182299849594074e-07
+    # 独立重读 tracked JSON——loader 与文件本体互证（provenance 由构造保证）
+    assert L.load_ticket23_leg() == L.GOLDEN_LEG
+
+
+def test_golden_pins_digests_two_track() -> None:
+    """digest 双轨：v2=朝向修正后（现行门）；v1=修正前留档；s2_hhad 双轨同值。"""
     assert L.GOLDEN_DIGESTS == {
+        "s1_ah": "19ddb6e9531e0564",
+        "s2_hhad": "e7883a5a525ef8bc",
+        "s3_hhad": "3396629675782164",
+    }
+    assert L.GOLDEN_DIGESTS_V1 == {
         "s1_ah": "63933137aa252316",
         "s2_hhad": "e7883a5a525ef8bc",
         "s3_hhad": "465fa0e776143f9f",
     }
+    assert (
+        L.GOLDEN_DIGESTS["s2_hhad"] == L.GOLDEN_DIGESTS_V1["s2_hhad"]
+    )  # JC 侧不经 devig2_hk
     assert L.GOLDEN_FACE_ROWS == {"s1_ah": 44_562, "s2_hhad": 26_237, "s3_hhad": 18_931}
-    assert L.GOLDEN_LEG["n"] == 14_308
-    assert L.GOLDEN_LEG["n_face"] == 14_421
-    assert L.GOLDEN_LEG["warmup_n"] == 113
-    assert L.GOLDEN_LEG["mean"] == pytest.approx(0.002946266594095685)
-    assert L.GOLDEN_LEG["se"] == pytest.approx(0.0005796723444756837)
-    assert L.GOLDEN_LEG["t"] == pytest.approx(5.08264129240217)
-    assert L.GOLDEN_LEG["dm"] == pytest.approx(5.097787647727532)
-    assert L.GOLDEN_LEG["p_dm"] == pytest.approx(1.7182293649894074e-07)
-    assert L.GOLDEN_LEG["mean"] == L.GOLDEN_DELTA
+
+
+def test_golden_pins_leg_fixed() -> None:
+    """F1③ 修正后复制门金值（+0.002946→+0.0017166，t=+3.845 仍显著存活不动）。"""
+    assert L.GOLDEN_LEG_FIXED["n"] == 14_308
+    assert L.GOLDEN_LEG_FIXED["mean"] == 0.001716606836267437
+    assert L.GOLDEN_LEG_FIXED["t"] == 3.845129311707435
+    assert L.GOLDEN_LEG_FIXED["dm"] == 3.8613707705032883
+    assert L.GOLDEN_LEG_FIXED["mean"] == L.GOLDEN_DELTA
 
 
 # —— 静态列构造与恒等门 ——
@@ -220,15 +244,16 @@ def test_correlation_gate_trips_on_flipped_static() -> None:
         L.assert_carrier_gates(_gate_face_rows(flipped_static=True))
 
 
-def test_baseline_correlation_not_gated() -> None:
-    """corr(q_side,outcome) 不设门：基线锚源T 线（≠JC 结算线）方向无保证。
+def test_correlation_gate_trips_on_flipped_baseline() -> None:
+    """corr(q_side,outcome)>0 门（F1② 恢复）：翻转基线 fixture 必炸。
 
-    票 23 原腿面实测 −0.053（真实属性非接线 bug）——翻转基线方向的
-    fixture 只入描述读数，门不炸。
+    F1② 更正（2026-11-15）：首跑此门在真面上炸（−0.055）曾被误判
+    「跨线锚真属性」而拆除——correctness 终审证实那正是 osq.devig2_hk
+    朝向反转（w/(1+w)=补集侧）的真阳性拦截；修复后真面 +0.0550 过门，
+    本门恢复为常规面效度绊线（真阳性防线教训钉死）。
     """
-    report = L.assert_carrier_gates(_gate_face_rows(flipped_base=True))
-    assert report["corr_q_side_outcome"] < 0.0
-    assert report["corr_q_side_outcome_gated"] is False
+    with pytest.raises(RuntimeError, match=r"corr\(q_side, outcome\)"):
+        L.assert_carrier_gates(_gate_face_rows(flipped_base=True))
 
 
 def test_identity_gate_trips_on_non_integer_line() -> None:
@@ -279,26 +304,29 @@ def test_step1_alignment_gate() -> None:
 
 def test_replication_gate() -> None:
     good = {
-        "mean": L.GOLDEN_LEG["mean"],
-        "se": L.GOLDEN_LEG["se"],
-        "t": L.GOLDEN_LEG["t"],
-        "p_t": L.GOLDEN_LEG["p_t"],
-        "dm": L.GOLDEN_LEG["dm"],
-        "p_dm": L.GOLDEN_LEG["p_dm"],
+        "mean": L.GOLDEN_LEG_FIXED["mean"],
+        "se": L.GOLDEN_LEG_FIXED["se"],
+        "t": L.GOLDEN_LEG_FIXED["t"],
+        "p_t": L.GOLDEN_LEG_FIXED["p_t"],
+        "dm": L.GOLDEN_LEG_FIXED["dm"],
+        "p_dm": L.GOLDEN_LEG_FIXED["p_dm"],
     }
-    L.replication_gate(good, 14_308)  # 金值 → 过
-    # 尾 p 绝对容差 1e-9：票 23 JSON (dm,p_dm) 对内部不一致 ~7e-8 dm 当量
-    # （本机同 scipy 复算 1−Φ(dm_gold)=1.71822998e-07 vs 存值 1.71822936e-07）
-    within = dict(good, p_dm=L.GOLDEN_LEG["p_dm"] + 6.2e-14)
+    L.replication_gate(good, 14_308)  # 修正后金值 → 过
+    # 尾 p 绝对容差 1e-9（浮点尾数抖动带；统计量保 1e-12 相对）
+    within = dict(good, p_dm=L.GOLDEN_LEG_FIXED["p_dm"] + 6.2e-14)
     L.replication_gate(within, 14_308)
     beyond = dict(good, p_dm=1e-06)
     with pytest.raises(RuntimeError, match="p_dm 不复现"):
         L.replication_gate(beyond, 14_308)
-    bad = dict(good, mean=L.GOLDEN_LEG["mean"] * 1.01)
+    bad = dict(good, mean=L.GOLDEN_LEG_FIXED["mean"] * 1.01)
     with pytest.raises(RuntimeError, match="mean 不复现"):
         L.replication_gate(bad, 14_308)
     with pytest.raises(RuntimeError, match="n 不复现"):
         L.replication_gate(good, 14_000)
+    # 双轨分离：v1（反转管线读数）喂现行门必炸——修正前后金值不可混用
+    v1 = {k: L.GOLDEN_LEG[k] for k in ("mean", "se", "t", "p_t", "dm", "p_dm")}
+    with pytest.raises(RuntimeError, match="不复现"):
+        L.replication_gate(v1, 14_308)
 
 
 # —— 残差读数与判决 fork（prereg 两向逐字+三分） ——
