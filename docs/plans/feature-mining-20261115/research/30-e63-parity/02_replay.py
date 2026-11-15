@@ -103,6 +103,18 @@ def hx1(leg_rows: list[dict[str, Any]], book_rows: list[dict[str, Any]]) -> dict
             "mean_r_d_neg": float(lo.mean()) if len(lo) else None,
             "n_d_neg": int(len(lo)),
         },
+        "wedge_decomposition_f2": {
+            "mean_resid_overall_pp": float(r_resid.mean() * 100.0),
+            "centered_score_pp": float(
+                (np.array([float(sgn(x)) for x in d]) * (r_resid - r_resid.mean())).mean()
+                * 100.0
+            ),
+            "note": (
+                "符号得分=楔水平+方向性两成分（F2）：楔=两向/三向 devig 结构差"
+                "（E[r̄]≠0，随 sign(d) 偏正分布入得分）；中心化得分=扣楔后的"
+                "纯方向性（信息成分）——经济门判读以两成分并读，禁把楔读作信息"
+            ),
+        },
         "d_distribution": {
             "mean": float(d.mean()),
             "sd": float(d.std(ddof=1)),
@@ -114,7 +126,7 @@ def hx1(leg_rows: list[dict[str, Any]], book_rows: list[dict[str, Any]]) -> dict
             "note": "逐书行同场跨书相关——共报不判",
         },
         "economic_pp": float(v.mean() * 100.0),
-        "economic_note": "可捕获=符号得分均值（胜率位移 pp）；参照 >0.5pp",
+        "economic_note": "符号得分均值 pp；参照 >0.5pp——楔/信息分拆见 wedge_decomposition_f2",
     }
 
 
@@ -155,6 +167,21 @@ def hx2(leg_rows: list[dict[str, Any]]) -> dict[str, Any]:
         "economic_pp": float(closure.mean() * 100.0),
         "economic_note": "可捕获=缺口闭合均值（pp；哪边动=动侧交易的漂移）；参照 >0.5pp",
         "e06_note": "收盘价只做目标（特征=t24h 恒等缺口）",
+        "mechanical_component_f7": {
+            "wedge_mean_t24h": float(d_t.mean()),
+            "wedge_mean_close": float(d_c.mean()),
+            "wedge_contraction": float(d_t.mean() - d_c.mean()),
+            "mechanical_share_of_closure": float(
+                (d_t.mean() - d_c.mean()) / closure.mean()
+            )
+            if closure.mean() != 0
+            else None,
+            "note": (
+                "闭合读数含机械成分（F7）：楔自身水平 t24h→close 收缩（devig "
+                "结构差的系统性收敛）贡献大头（份额见上）——扣机械后的交易性"
+                "收敛远小于总闭合；方向可预测≠可捕捉"
+            ),
+        },
         "mean_reversion_caveat": "缺口闭合含噪声耗散（向真缺口回归）成分——方向可预测≠可捕捉全额",
     }
 
@@ -254,6 +281,14 @@ def hx4(jc_rows: list[dict[str, Any]]) -> dict[str, Any]:
         "sensitivity_drop_mismatch": sens,
         "economic_pp": float(np.abs(delta).mean() * 100.0),
         "economic_note": "可捕捉面=|δ| 均值（JC 欧亚转换 vs 世界转换偏离 pp）；参照 >0.5pp",
+        "structural_constant_ruling_f4": {
+            "delta_mean_pp": float(delta.mean() * 100.0),
+            "ruling": (
+                "correctness F4：δ 均值=JC/世界 margin 制度差的结构常数"
+                "（零信息分配模型全额复现 −0.32pp）——非跨市场信息，以结构"
+                "常数备案、不入候选；验证票若开须带分配模型对照"
+            ),
+        },
         "map_note": "格分布=联赛格描述（与 E-62 地图互补，描述不判）",
     }
 
@@ -381,6 +416,13 @@ def main() -> int:
         adj = bh.adj_p_filtered.get(k, 1.0)
         adj_full = bh.adj_p_full.get(k, 1.0)
         econ = float(hypos[k]["economic_pp"])
+        mechanical = bool(adj <= L.ALPHA and econ > econ_gate_pp)
+        note = None
+        if k == "H-X4" and mechanical:
+            # correctness F4 裁：机械双门虽过，δ=margin 制度差结构常数
+            # （零信息分配模型全额复现）——非信息，不入候选（备案改判）
+            mechanical = False
+            note = "F4 结构常数改判：分配模型全额复现，不入候选（correctness 裁）"
         verdict_rows[k] = {
             "adj_p_filtered": adj,
             "adj_p_full": adj_full,
@@ -388,7 +430,8 @@ def main() -> int:
             "n": supply_n[k],
             "economic_pp": econ,
             "economic_gate_pp": econ_gate_pp,
-            "passes": bool(adj <= L.ALPHA and econ > econ_gate_pp),
+            "passes": mechanical,
+            "note": note,
         }
     any_pass = any(v["passes"] for v in verdict_rows.values())
     verdict = {

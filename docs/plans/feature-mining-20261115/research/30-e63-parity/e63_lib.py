@@ -273,6 +273,33 @@ def median_plain(vals: list[float]) -> float | None:
     return statistics.median(vals) if vals else None
 
 
+def leg_prob(leg: str, med_home_cover: float) -> float:
+    """腿概率口径（correctness F1 修复钉）：devig_binary 返回**主队覆盖**
+    概率——主腿直读、客腿取补。恒等面两用：+0.5 主腿（=主胜）与 −0.5
+    客腿（=客胜）；X4 对照腿 −0.5 主腿（=主胜∪平）与 +0.5 客腿（=平∪
+    客胜）同式。漏取补=事件错配（客腿 corr≈−0.91 的来源），回归钉在
+    01 覆盖账逐腿 corr>0 门。
+    """
+    if leg not in ("home", "away"):
+        raise ValueError(f"leg ∈ home/away：{leg}")
+    return med_home_cover if leg == "home" else 1.0 - med_home_cover
+
+
+def pearson_corr(xs: list[float], ys: list[float]) -> float | None:
+    """Pearson 相关（F1 回归门的读数端；n<2 或零方差 → None）。"""
+    n = len(xs)
+    if n < 2 or len(ys) != n:
+        return None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    sxx = sum((x - mx) ** 2 for x in xs)
+    syy = sum((y - my) ** 2 for y in ys)
+    if sxx <= 0.0 or syy <= 0.0:
+        return None
+    return sxy / math.sqrt(sxx * syy)
+
+
 def stratified_z(vals: np.ndarray, strata: np.ndarray) -> dict[str, Any]:
     """分层均值 z（层=联赛；比例权重分层估计量，层间方差剔除；备案 §8）。
 
@@ -523,6 +550,12 @@ class AssemblyAccount:
     jc_settlement_no_result: int = 0
     close_line_matches: dict[str, int] = field(default_factory=dict)
     jc_bronze_counts: dict[str, int] = field(default_factory=dict)
+    # F1 回归门读数（逐腿事件同向：corr(π_AH 腿, π_1x2 腿)>0；客腿漏取补≈−0.91 必红）
+    corr_leg_home: float | None = None
+    corr_leg_away: float | None = None
+    # 季窗实况（F6：面实际季范围——1x2 面 1617 起部分覆盖、1718 起满季）
+    face_season_min: str | None = None
+    face_season_max: str | None = None
 
 
 def analysis_ms() -> int:
@@ -823,8 +856,10 @@ def assemble(
 ) -> tuple[list[LegRow], list[BookRow], list[JcRow], dict[str, Any]]:
     """装配三面（市场腿/逐书/JC）+ 装配账。
 
-    恒等式内检（fail-loud）：结算恒等（AH 半线腿 ⇔ 1x2 结果逐场对账——
-    构造红线）+ devig 归一。违例计数>0 时由调用侧（01_coverage）停上报。
+    恒等面核验两层（F5 口径）：srct 侧=线符号约定自检（同源同式，防
+    约定回归）；**独立源对账**=JC 侧 HHAD 开奖组合 vs srct 比分推导的
+    同结算事件（goalLine 语义实证）。逐腿事件同向门（corr>0）由
+    01_coverage 对 corr_leg_* fail-loud（F1 回归绊线）。违例>0=停上报。
     """
     con = connect_corpus(tmp_dir)
     try:
@@ -865,7 +900,9 @@ def assemble(
         if x2s is None:
             acc.no_x2_stream += 1
             continue
-        # 结算恒等断言（构造红线，逐场对账；半线腿必二值）
+        # 线符号约定自检（F5：srct 侧=正线主让约定的逐场自检——同源比分
+        # 同式互证，**非**独立对账；独立源对账=JC 侧 HHAD 开奖组合 vs
+        # srct 比分事件（下方 jc_settlement_*），作真正的恒等面核验）
         for line, legname, expect in (
             (0.5, "home", 1 if fix["hg"] > fix["ag"] else 0),
             (-0.5, "away", 1 if fix["ag"] > fix["hg"] else 0),
@@ -916,22 +953,23 @@ def assemble(
                 continue
             y = 1 if outcome_1x2(fix["hg"], fix["ag"]) == (0 if legname == "home" else 2) else 0
             pi_x2 = cons_close[0][x2_idx]
+            pi_leg = leg_prob(legname, med)  # F1：客腿取补（devig=主队覆盖概率）
             row = LegRow(
                 sid=sid, league=fix["league"], season=fix["season"], kms=fix["kms"],
                 line=line, leg=legname, y=y, outcome=outcome_1x2(fix["hg"], fix["ag"]),
                 q3=cons_close[0],
-                pi_ah_close=med, pi_x2_close=pi_x2,
+                pi_ah_close=pi_leg, pi_x2_close=pi_x2,
                 n_ah_close=n_ah, n_x2_close=cons_close[1],
             )
-            # X4 世界对照腿（同报价反侧双机会）：+0.5 面 → 客腿=1−med、并集
-            # π_D+π_A（服务 JC L=−1 负行）；−0.5 面 → 主腿=med 直读、并集
-            # π_H+π_D（服务 JC L=+1 主胜行）。jc_hhad_equiv 同映射（测试钉）。
+            # X4 世界对照腿（同报价反侧双机会，leg_prob 同口径）：+0.5 面 →
+            # 客腿（服务 JC L=−1 负行，并集 π_D+π_A）；−0.5 面 → 主腿（服务
+            # L=+1 主胜行，并集 π_H+π_D）。jc_hhad_equiv 同映射（测试钉）。
             if line == 0.5:
-                row.pi_dc = 1.0 - med
+                row.pi_dc = leg_prob("away", med)
                 row.pi_x2_dc = cons_close[0][1] + cons_close[0][2]
                 dc_by_sid[(sid, "away")] = (row.pi_dc, row.pi_x2_dc, n_ah)
             else:
-                row.pi_dc = med
+                row.pi_dc = leg_prob("home", med)
                 row.pi_x2_dc = cons_close[0][0] + cons_close[0][1]
                 dc_by_sid[(sid, "home")] = (row.pi_dc, row.pi_x2_dc, n_ah)
             row.n_dc = n_ah
@@ -949,8 +987,8 @@ def assemble(
                     pt = devig_binary(t["hw"] or 0.0, t["aw"] or 0.0)
                     if pc is None or pt is None:
                         continue
-                    panel_close.append(pc if legname == "home" else 1.0 - pc)
-                    panel_t24.append(pt if legname == "home" else 1.0 - pt)
+                    panel_close.append(leg_prob(legname, pc))
+                    panel_t24.append(leg_prob(legname, pt))
                 x2_panel_books = [
                     b
                     for b, t in x2s["t24h"].items()
@@ -973,14 +1011,14 @@ def assemble(
                         row.n_x2_t24 = len(x2_panel_books)
                         acc.leg_rows_t24 += 1
             leg_rows.append(row)
-            # 逐书行（同面同线；X1 共报/X3 风格面）
+            # 逐书行（同面同线；X1 共报/X3 风格面）——med_ah 同取补（F1）
             for book, p in pi_by_line.get(line, []):
-                pi_b = p if legname == "home" else 1.0 - p
+                pi_b = leg_prob(legname, p)
                 book_rows.append(
                     BookRow(
                         sid=sid, book=book, league=fix["league"], season=fix["season"],
                         kms=fix["kms"], line=line, leg=legname, y=y,
-                        pi_b=pi_b, med_ah=med, d_b=pi_b - pi_x2,
+                        pi_b=pi_b, med_ah=pi_leg, d_b=pi_b - pi_x2,
                     )
                 )
             acc.leg_rows += 1
@@ -1027,6 +1065,19 @@ def assemble(
         )
         if dc is not None:
             acc.jc_world_joined += 1
+
+    # F1 回归门读数 + 季窗实况（F6）
+    acc.corr_leg_home = pearson_corr(
+        [r.pi_ah_close for r in leg_rows if r.leg == "home"],
+        [r.pi_x2_close for r in leg_rows if r.leg == "home"],
+    )
+    acc.corr_leg_away = pearson_corr(
+        [r.pi_ah_close for r in leg_rows if r.leg == "away"],
+        [r.pi_x2_close for r in leg_rows if r.leg == "away"],
+    )
+    face_seasons = {r.season for r in leg_rows}
+    acc.face_season_min = min(face_seasons) if face_seasons else None
+    acc.face_season_max = max(face_seasons) if face_seasons else None
 
     account = acc.__dict__.copy()
     account["close_line_matches"] = line_match_counts

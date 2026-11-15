@@ -256,6 +256,11 @@ _GOLD_COVERAGE = {
     "jc_face.world_joined": 4923,
     "jc_face.settlement_check.disagree": 0,
     "universe.season_2627_excluded_monitor": 1481,
+    # F1 修复后逐腿事件同向钉（客腿漏取补时 corr_away≈−0.9138 必红）
+    "leg_event_alignment_gate_f1.corr_home": 0.9429919241802609,
+    "leg_event_alignment_gate_f1.corr_away": 0.9137796516132706,
+    "universe.face_season_min": "2016-17",
+    "universe.face_season_max": "2025-26",
 }
 
 
@@ -291,3 +296,74 @@ def test_tracked_face_gold_no_drift() -> None:
     }
     for (hypo, field), want in gold_replay.items():
         assert rep["hypotheses"][hypo][field] == want, f"回放面金值漂移：{hypo}.{field}"
+
+
+# —— correctness 批修（F1-F7）修正读数钉：改判「全阴归档」的依据面 ——
+
+
+def test_corrected_reading_gold_no_drift() -> None:
+    """F1 修复后五假设修正读数（correctness 审查对表值；漂移=需人裁）。"""
+    import json
+
+    rep = json.loads(
+        (
+            _REPO / "docs/plans/feature-mining-20261115/reports/30-e63-parity.json"
+        ).read_text(encoding="utf-8")
+    )
+    h1 = rep["hypotheses"]["H-X1"]
+    assert h1["primary"]["z"] == pytest.approx(1.0646, abs=1e-3)
+    assert h1["primary"]["p"] == pytest.approx(0.1435, abs=1e-4)
+    assert rep["verdict"]["per_hypothesis"]["H-X1"]["adj_p_filtered"] == pytest.approx(
+        0.2391, abs=1e-4
+    )
+    # F2：楔/信息分拆——中心化得分（纯方向性）≈ −0.06pp
+    assert h1["wedge_decomposition_f2"]["centered_score_pp"] == pytest.approx(
+        -0.0606, abs=1e-3
+    )
+    h3 = rep["hypotheses"]["H-X3"]
+    assert h3["primary"]["k"] == 7
+    assert h3["primary"]["n_books"] == 11
+    assert h3["primary"]["p"] == pytest.approx(0.2744, abs=1e-4)
+    assert h3["economic_pp"] == pytest.approx(0.404, abs=1e-3)
+    # F4：X4 机械双门数字不变但按结构常数改判（passes=False）
+    h4 = rep["verdict"]["per_hypothesis"]["H-X4"]
+    assert h4["adj_p_filtered"] < 1e-100
+    assert h4["passes"] is False
+    # F7：X2 机械成分（楔自身收缩 0.15pp≈闭合 74%）
+    mech = rep["hypotheses"]["H-X2"]["mechanical_component_f7"]
+    assert mech["wedge_contraction"] == pytest.approx(0.0015, abs=1e-4)
+    assert mech["mechanical_share_of_closure"] == pytest.approx(0.7375, abs=1e-3)
+    # 改判词=全阴归档
+    assert rep["verdict"]["direction"] == "archive"
+
+
+# —— F1 回归缝：腿概率口径与事件同向门 ——
+
+
+def test_leg_prob_convention() -> None:
+    """devig_binary=主队覆盖概率：主腿直读、客腿取补（F1 修复钉）。"""
+    assert L.leg_prob("home", 0.62) == 0.62
+    assert L.leg_prob("away", 0.62) == pytest.approx(0.38)
+    with pytest.raises(ValueError, match="leg"):
+        L.leg_prob("draw", 0.5)
+
+
+def test_leg_event_alignment_corr_gate_semantics() -> None:
+    """事件错配→逐腿 corr<0（01 fail-loud 门的语义面）。
+
+    客腿面 π_1x2=客胜概率随客强升；若 π_AH 误存主队双机会（F1 bug 形态），
+    两序列反向（corr<0）——正是 01 覆盖账 corr>0 门要拦的形态。
+    """
+    rng = np.random.default_rng(11)
+    away_strength = rng.uniform(0.2, 0.8, 500)  # 客胜真概率
+    pi_x2_away = away_strength + rng.normal(0, 0.02, 500)
+    pi_ah_home_dc = (1.0 - away_strength) + rng.normal(0, 0.02, 500)  # bug 形态
+    corr_bug = L.pearson_corr(list(pi_ah_home_dc), list(pi_x2_away))
+    assert corr_bug is not None
+    assert corr_bug < 0  # 错配必红
+    pi_ah_away = 1.0 - pi_ah_home_dc  # 修复=取补
+    corr_fixed = L.pearson_corr(list(pi_ah_away), list(pi_x2_away))
+    assert corr_fixed is not None
+    assert corr_fixed > 0
+    assert L.pearson_corr([1.0, 1.0, 1.0], [0.1, 0.5, 0.9]) is None  # 零方差
+    assert L.pearson_corr([0.1], [0.1]) is None  # n<2

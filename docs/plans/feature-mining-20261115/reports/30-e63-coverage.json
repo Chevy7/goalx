@@ -4,12 +4,19 @@
   "universe": {
     "settled_all_seasons": 49239,
     "season_2627_excluded_monitor": 1481,
-    "face_settled_1718_2526": 47758,
+    "face_settled": 47758,
+    "face_season_min": "2016-17",
+    "face_season_max": "2025-26",
     "no_ah_stream": 10,
     "no_1x2_stream": 5483,
     "no_1x2_consensus_lt5books": 4,
     "x2_consensus_ok": 42261,
     "x2_consensus_t24h_ok": 42171
+  },
+  "leg_event_alignment_gate_f1": {
+    "corr_home": 0.9429919241802609,
+    "corr_away": 0.9137796516132706,
+    "note": "逐腿 corr(π_AH, π_1x2)>0 fail-loud——客腿漏取补（F1）时≈−0.91 必红"
   },
   "close_line_matches_any_book": {
     "+0.25": 9930,
@@ -131,7 +138,7 @@
   "jc_face": {
     "bridge_linked_total": 29943,
     "bronze_counts": {
-      "bronze_records": 74048,
+      "bronze_records": 74050,
       "bridge_joined": 31113,
       "season_excluded_2627": 2031,
       "hhad_absent": 0,

@@ -9,8 +9,9 @@ faces.jsonl/book_rows.jsonl/jc_rows.jsonl/audit.json——02 回放唯一输入�
 - 恒等面（−0.5/+0.5 欧洲口径=srct ±0.5）场量与联赛/季分布；
 - 混合腿（±0.25/±0.75）线场量（描述——平局半结算非严格恒等，只描述）；
 - 供给门 200（§4）：五假设级 n 逐项（禁按 p 筛——p 在本步不存在）；
-- 构造红线核验：AH−0.5 主胜⇔1x2 主胜逐场对账（fail-loud）+ JC goalLine
-  语义实证（HHAD 开奖组合 vs 同结算事件，report-only 透镜）。
+- 构造核验（F1/F5）：逐腿事件同向门 corr(π_AH 腿, π_1x2 腿)>0 fail-loud
+  （客腿漏取补≈−0.91 必红）；srct 线符号约定自检 + JC goalLine 语义
+  **独立源**实证（HHAD 开奖组合 vs 同结算事件，report-only 透镜）。
 """
 
 from __future__ import annotations
@@ -34,12 +35,24 @@ REPORTS = REPO / "docs" / "plans" / "feature-mining-20261115" / "reports"
 def main() -> int:
     leg_rows, book_rows, jc_rows, audit = L.assemble(REPO / ".scratch" / "tmp")
 
-    # —— 构造红线（fail-loud）：结算恒等逐场对账违例=停 ——
+    # —— 构造核验（fail-loud）——
+    # F5：srct 侧=线符号约定自检（同源同式）；独立源对账=JC 侧（下方）。
     if audit["srct_identity_assert_failures"] > 0:
         raise SystemExit(
-            "结算恒等断言违例 "
-            f"{audit['srct_identity_assert_failures']} 次——构造红线破坏，停止上报"
+            "srct 线符号约定自检违例 "
+            f"{audit['srct_identity_assert_failures']} 次——约定回归，停止上报"
         )
+    # F1 回归门：逐腿事件同向（corr(π_AH 腿, π_1x2 腿)>0）——客腿漏取补时
+    # 事件错配 corr≈−0.91 必红（correctness 批修随车钉）
+    for leg, corr in (
+        ("home", audit["corr_leg_home"]),
+        ("away", audit["corr_leg_away"]),
+    ):
+        if corr is None or corr <= 0.0:
+            raise SystemExit(
+                f"逐腿事件同向门违例：{leg} 腿 corr(π_AH, π_1x2)={corr}"
+                "——恒等面事件错配（F1 形态），停止上报"
+            )
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     with (OUT_DIR / "leg_rows.jsonl").open("w", encoding="utf-8") as fh:
@@ -99,12 +112,19 @@ def main() -> int:
         "universe": {
             "settled_all_seasons": audit["universe_settled_all"],
             "season_2627_excluded_monitor": audit["season_excluded_2627"],
-            "face_settled_1718_2526": audit["face_settled"],
+            "face_settled": audit["face_settled"],
+            "face_season_min": audit["face_season_min"],
+            "face_season_max": audit["face_season_max"],
             "no_ah_stream": audit["no_ah_stream"],
             "no_1x2_stream": audit["no_x2_stream"],
             "no_1x2_consensus_lt5books": audit["no_x2_consensus"],
             "x2_consensus_ok": audit["x2_consensus_ok"],
             "x2_consensus_t24h_ok": audit["x2_consensus_t24_ok"],
+        },
+        "leg_event_alignment_gate_f1": {
+            "corr_home": audit["corr_leg_home"],
+            "corr_away": audit["corr_leg_away"],
+            "note": "逐腿 corr(π_AH, π_1x2)>0 fail-loud——客腿漏取补（F1）时≈−0.91 必红",
         },
         "close_line_matches_any_book": dict(
             sorted(audit["close_line_matches"].items(), key=lambda kv: -kv[1])
