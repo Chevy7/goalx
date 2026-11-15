@@ -1,0 +1,37 @@
+{
+  "built_at": "2026-11-15T13:26:27+08:00",
+  "digests": {
+    "s1_ah": "63933137aa252316",
+    "s2_hhad": "e7883a5a525ef8bc",
+    "s3_hhad_core": "465fa0e776143f9f",
+    "s3_hhad_carrier": "d856b15cf441aad2"
+  },
+  "row_counts": {
+    "s1_ah": 44562,
+    "s2_hhad": 26237,
+    "s3_hhad": 18931
+  },
+  "audits": {
+    "s1_ah": {
+      "universe": 47758,
+      "no_events": 0,
+      "baseline_lt5": 11,
+      "push": 3175,
+      "tv_identity_violations": 0,
+      "rows": 44562
+    },
+    "s2_hhad": {
+      "bridge_rows": 29131,
+      "no_events": 0,
+      "pit_empty": 2894,
+      "baseline_invalid": 0,
+      "invalid_event_rows": 8,
+      "rows": 26237
+    },
+    "s3_hhad": {
+      "rows": 18931,
+      "jc_line_push": 5586
+    }
+  },
+  "research_db": "/Users/chevy/Desktop/code/goalx-wt-fm23/data/goalx-research.db"
+}
