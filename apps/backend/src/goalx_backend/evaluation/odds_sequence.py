@@ -93,13 +93,19 @@ _PUSH_TOL = 1e-9
 
 def devig2_hk(home_water: float, away_water: float) -> tuple[float, float]:
     """
-    双端 HK 水位 → 简单归一隐含概率（p=w/(1+w) 后归一——水位非小数赔率）。
+    双端 HK 水位 → 简单归一隐含概率（p=1/(1+w)；E-53 devig_binary 同式）。
 
+    水位=每 1 单位桩净赢 ⇒ 十进赔率 1+w。
+    **朝向更正（2026-11-15，票 33 correctness F1）**：原实现 ``w/(1+w)``
+    为补集侧（输方侧）——低水位（热门）被赋低概率，E-56 面 q_side 整体
+    反转（corr(q_side, outcome)<0 由票 33 载体面真数据暴露）。修正后
+    金值随 test_devig2_hk_golden 更正，语料级朝向回归测试钉死
+    （test_ah_water_orientation.py——反转必红）。
     srct AH/OU 水位=HK 口径（真树样本 0.7–1.05；1/o 去水不适用）。
     非法值（≤0/非有限）由调用方过滤——本函数只做算术。
     """
-    ph = home_water / (1.0 + home_water)
-    pa = away_water / (1.0 + away_water)
+    ph = 1.0 / (1.0 + home_water)
+    pa = 1.0 / (1.0 + away_water)
     total = ph + pa
     return ph / total, pa / total
 
