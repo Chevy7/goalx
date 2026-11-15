@@ -379,7 +379,7 @@ class TestSeedIntegrity:
     def test_30_entries_ids_unique_status_review_policy(self) -> None:
         loaded = lesson_mod.load_lessons()
         assert [lesson.id for lesson in loaded] == [
-            f"L-{num:02d}" for num in range(1, 31)
+            f"L-{num:02d}" for num in range(1, 36)
         ]
         for lesson in loaded:
             assert lesson.status == "active", lesson.id
@@ -403,6 +403,9 @@ class TestSeedIntegrity:
                 date(2026, 11, 9),
                 date(2026, 11, 10),
                 date(2026, 11, 12),
+                date(
+                    2026, 11, 14
+                ),  # L-31..L-35（method-audit/edge-deep 2026-11-14 立）
             }
 
     def test_evidence_refs_resolve_against_real_ledger(self) -> None:
@@ -421,6 +424,8 @@ class TestSeedIntegrity:
             encoding="utf-8"
         )
         entries = _section3_entries(ledger_text)
-        assert set(entries) == set(range(1, 31))  # 账本 §3 实况=30 条（#30 票 07 立）
+        assert set(entries) == set(
+            range(1, 36)
+        )  # 账本 §3 实况=35 条（#35 E-51 立；31-35 收官债补迁移 2026-11-16）
         for num, text in entries.items():
             assert f"已迁移→docs/plans/lessons/L-{num:02d}.md" in text, num

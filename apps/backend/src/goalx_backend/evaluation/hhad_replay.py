@@ -27,13 +27,14 @@ import math
 from dataclasses import dataclass
 from datetime import date as _date
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import numpy as np
 from loguru import logger
 from scipy.stats import t as t_dist
 
+from goalx_backend.data.jc_hhad_gold import load_gold_match_rows, load_jc_replay_rows
 from goalx_backend.evaluation.backtest import match_week_key
 from goalx_backend.evaluation.metrics import diebold_mariano
 from goalx_backend.evaluation.multiple_testing import bh_adjusted_p
@@ -90,45 +91,25 @@ def load_hhad_replay_face(
     duck_con: duckdb.DuckDBPyConnection, jc_gold_parquet: Path
 ) -> tuple[list[HhadReplayRow], dict[str, int]]:
     """
-    回放面：match_features 视图 ∩ jc_hhad_close gold（sid 键）。
+    回放面：match_features ∩ jc_hhad_close gold（sid 键；SQL=``data.jc_hhad_gold``）。
 
     过滤=admin 剔除/比分齐/整数线；派生 supremacy/gap 四列（符号律见
     hhad_arms 模块注）。行序 sid 升序（确定性）。
     """
-    mf_cols = ", ".join(
-        [
-            "m." + c
-            for c in HHAD_GBM_FEATURES
-            if not c.startswith(("jc_", "supremacy_", "gap_", "fd_supremacy", "fd_gap"))
-        ]
-    )
-    # SQL 列名来自模块常量、路径=本地 gold parquet（非用户输入）
-    query = f"""
-        SELECT m.sid, m.league, CAST(m.kickoff AS DATE) kick, m.season, m.era,
-               m.home, m.away, m.home_goals, m.away_goals,
-               m.ah_close_line_med, m.ou_close_line_med, m.fd_ahc_line,
-               {mf_cols},
-               j.jc_hhad_line, j.jc_hhad_qh, j.jc_hhad_qd, j.jc_hhad_qa,
-               j.jc_hhad_cover
-        FROM match_features m
-        JOIN read_parquet('{jc_gold_parquet}') j USING (sid)
-        WHERE m.home_goals IS NOT NULL AND m.away_goals IS NOT NULL
-          AND COALESCE(m.admin_excluded, false) = false
-          AND j.jc_hhad_line = floor(j.jc_hhad_line)
-        ORDER BY m.sid
-    """  # noqa: S608
-    rows_raw = duck_con.execute(query).fetchall()
-    cols = [d[0] for d in duck_con.description]
+    mf_cols = [
+        c
+        for c in HHAD_GBM_FEATURES
+        if not c.startswith(("jc_", "supremacy_", "gap_", "fd_supremacy", "fd_gap"))
+    ]
+    raws = load_jc_replay_rows(duck_con, jc_gold_parquet, mf_cols)
     out: list[HhadReplayRow] = []
-    for raw in rows_raw:
-        r = dict(zip(cols, raw, strict=True))
+    for raw in raws:
+        r = cast("dict[str, Any]", raw)  # duckdb 行取值 Any（列名=常量键）
         jc_line = float(r["jc_hhad_line"])
         sup = r["ah_close_line_med"]
         fd_line = r["fd_ahc_line"]
         feats: dict[str, float | None] = {
-            name: (None if r.get(name) is None else float(r[name]))
-            for name in HHAD_GBM_FEATURES
-            if not name.startswith(("supremacy_", "gap_", "fd_supremacy", "fd_gap"))
+            name: None if r.get(name) is None else float(r[name]) for name in mf_cols
         }
         feats["jc_hhad_line"] = jc_line
         feats["jc_hhad_qh"] = float(r["jc_hhad_qh"])
@@ -169,25 +150,17 @@ def load_hhad_replay_face(
 def load_dc_universe(
     duck_con: duckdb.DuckDBPyConnection,
 ) -> dict[str, list[TrainingRow]]:
-    """A 臂训练面：全量 gold（不限 JC 面）按联赛（incumbent 同源）。"""
-    raw = duck_con.execute(
-        """
-        SELECT league, home, away, home_goals, away_goals, CAST(kickoff AS DATE)
-        FROM match_features
-        WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
-          AND COALESCE(admin_excluded, false) = false
-        ORDER BY sid
-        """
-    ).fetchall()
+    """A 臂训练面：全量 gold（不限 JC 面）按联赛（SQL=``data.jc_hhad_gold``）。"""
     pools: dict[str, list[TrainingRow]] = {}
-    for league, home, away, hg, ag, kick in raw:
-        pools.setdefault(str(league), []).append(
+    for raw in load_gold_match_rows(duck_con):
+        r = cast("dict[str, Any]", raw)
+        pools.setdefault(str(r["league"]), []).append(
             TrainingRow(
-                match_date=str(kick),
-                home_team=str(home),
-                away_team=str(away),
-                fthg=int(hg),
-                ftag=int(ag),
+                match_date=str(r["kick"]),
+                home_team=str(r["home"]),
+                away_team=str(r["away"]),
+                fthg=int(r["home_goals"]),
+                ftag=int(r["away_goals"]),
             )
         )
     return pools

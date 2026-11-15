@@ -21,8 +21,10 @@ from __future__ import annotations
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
+import duckdb
 import pyarrow as pa
 from loguru import logger
 
@@ -144,3 +146,58 @@ def build_jc_hhad_gold(
         n_single,
     )
     return report
+
+
+def load_jc_replay_rows(
+    duck_con: duckdb.DuckDBPyConnection,
+    jc_gold_parquet: Path,
+    mf_feature_cols: Sequence[str],
+) -> list[dict[str, object]]:
+    """
+    回放面原始行（match_features ∩ jc gold，sid 键；ADR-0008 SQL 归属）.
+
+    过滤=admin 剔除/比分齐/整数线；mf_feature_cols=调用方特征清单原样随行
+    （命名的 match_features 列）；行序 sid 升序（确定性）。evaluation 消费
+    本函数，不直查 match_features。
+    """
+    mf_cols = ", ".join("m." + c for c in mf_feature_cols)
+    # 列名来自调用方常量、路径=本地 gold parquet（非用户输入）
+    query = f"""
+        SELECT m.sid, m.league, CAST(m.kickoff AS DATE) kick, m.season, m.era,
+               m.home, m.away, m.home_goals, m.away_goals,
+               m.ah_close_line_med, m.ou_close_line_med, m.fd_ahc_line,
+               {mf_cols},
+               j.jc_hhad_line, j.jc_hhad_qh, j.jc_hhad_qd, j.jc_hhad_qa,
+               j.jc_hhad_cover
+        FROM match_features m
+        JOIN read_parquet('{jc_gold_parquet}') j USING (sid)
+        WHERE m.home_goals IS NOT NULL AND m.away_goals IS NOT NULL
+          AND COALESCE(m.admin_excluded, false) = false
+          AND j.jc_hhad_line = floor(j.jc_hhad_line)
+        ORDER BY m.sid
+    """  # noqa: S608
+    rows_raw = duck_con.execute(query).fetchall()
+    cols = [d[0] for d in duck_con.description]
+    return [dict(zip(cols, raw, strict=True)) for raw in rows_raw]
+
+
+def load_gold_match_rows(
+    duck_con: duckdb.DuckDBPyConnection,
+) -> list[dict[str, object]]:
+    """
+    全量 gold 比分行（league/home/away/比分/北京日；ADR-0008 SQL 归属）.
+
+    incumbent DC 训练面（不限 JC 面）。行序 sid 升序（确定性）。
+    """
+    rows = duck_con.execute(
+        """
+        SELECT league, home, away, home_goals, away_goals,
+               CAST(kickoff AS DATE) kick
+        FROM match_features
+        WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+          AND COALESCE(admin_excluded, false) = false
+        ORDER BY sid
+        """
+    ).fetchall()
+    cols = [d[0] for d in duck_con.description]
+    return [dict(zip(cols, raw, strict=True)) for raw in rows]
