@@ -1,0 +1,332 @@
+"""
+JC hhad 收盘定价特征面（feature-mining 票 36，E-67；prereg-33 冻结件）。
+
+票 33 载体判定改判候选（「JC 结算线收盘定价水平」=+0.0466 nats 条件
+增量，源特异经判别臂）的变现检验通道：三特征（prereg 字面）——
+
+- ① ``jc_hhad_cover`` = q_h/(q_h+q_a) 覆盖概率（票 33 同式：三向简单
+  归一后剔平局二值侧）；
+- ② ``jc_hhad_line`` = JC 让球线整数（末笔所在线，整数性为资格条件）；
+- ③ ``jc_hhad_qh/qd/qa`` = JC hhad 收盘三向概率（去水=简单归一，
+  E-27 主锚纪律，票 23 §5 JC 基线同式）。
+
+**PIT（prereg：PIT=各自盘前末笔，决策时点可得）**：特征源 = JC 银层
+``jc_sp_change_event``（playtype='hhad'）中 ``published_at ≤ kickoff``
+的末笔（(published_at, source_order) 序，票 23 同款决胜规则）；资格行
+= 整数盘口 + 三价全 >1.0（票 33 ``_hhad_face`` 同滤）。机械断言：产出
+行 ``as_of_ms ≤ kickoff_ms`` 违例即构建失败（gold ``_assert_no_lookahead``
+同款防线，测试钉死）——恰开球放行（源侧收盘快照惯例，资格线 ≤ kickoff）。
+
+**身份桥**：JC ``match_id`` → 源T ``sid`` 经研究库 ``jc_srct_identity``
+（票 06 面，只读接入）。准入 = 票 33 主判面同滤：``status='linked'`` 且
+``score_check`` 非 mismatch 且非 cancel 且 tier∈{tier1,tier2,tier4}
+（tier3=分歧敏感性臂不入，票 23 §4）。同一 sid 被 JC 多场认领（改期
+双挂，票 06 合法形态）时取盘前末笔 as_of 较晚者（真收盘状态），并列按
+``jc_match_id`` 升序——确定性规则，审计计数可见。
+
+消费面=回测引擎 GBM 特征面（``backtest.BacktestParams.jc_features='on'``
+，票 08 惯例：off=行为逐字节同旧；DC 对照臂不消费价格特征）。本模块
+零写入（内存面），jc_sp_change_event SQL 归属 data（ADR-0008 属主）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+from goalx_backend.odds_math import normalized_implied
+
+# 特征列名唯一落点（gbm_model.JC_GBM_FEATURES 同源引用；run params 记录）
+JC_HHAD_FEATURE_KEYS: tuple[str, ...] = (
+    "jc_hhad_cover",
+    "jc_hhad_line",
+    "jc_hhad_qh",
+    "jc_hhad_qd",
+    "jc_hhad_qa",
+)
+# 桥准入 tier（票 33 主判面同滤：tier3 分歧敏感性臂不入）
+BRIDGE_TIERS: tuple[str, ...] = ("tier1", "tier2", "tier4")
+
+DuckCon = duckdb.DuckDBPyConnection
+
+_TICK_BATCH_ROWS = 200_000
+
+
+@dataclass(frozen=True)
+class JcTick:
+    """银层 hhad 一笔事件（published_at 序中的原始行）。"""
+
+    t_ms: int
+    order: int
+    odds_h: float | None
+    odds_d: float | None
+    odds_a: float | None
+    goal_line: float | None
+
+
+@dataclass(frozen=True)
+class JcHhadClose:
+    """一场的 JC hhad 盘前末笔三特征（五标量列 + PIT 时戳）。"""
+
+    cover: float  # ① q_h/(q_h+q_a)（票 33 同式）
+    line: float  # ② 末笔整数让球线
+    qh: float  # ③ 三向去水（简单归一）
+    qd: float
+    qa: float
+    as_of_ms: int  # 末笔 published_at（断言 ≤ kickoff）
+
+    def feature_dict(self) -> dict[str, float | None]:
+        """五特征列平铺（GBM feature_row 直并；键=JC_HHAD_FEATURE_KEYS）。"""
+        return {
+            JC_HHAD_FEATURE_KEYS[0]: self.cover,
+            JC_HHAD_FEATURE_KEYS[1]: self.line,
+            JC_HHAD_FEATURE_KEYS[2]: self.qh,
+            JC_HHAD_FEATURE_KEYS[3]: self.qd,
+            JC_HHAD_FEATURE_KEYS[4]: self.qa,
+        }
+
+
+@dataclass(frozen=True)
+class _QualifyingTick:
+    """资格行收窄值（票 33 ``_hhad_face`` 同滤后的非空面）。"""
+
+    t_ms: int
+    order: int
+    odds_h: float
+    odds_d: float
+    odds_a: float
+    goal_line: float
+
+
+def _qualifying(tick: JcTick, kickoff_ms: int) -> _QualifyingTick | None:
+    """资格行（票 33 ``_hhad_face`` 同滤）：整数盘口+三价全 >1.0+盘前。"""
+    oh, od, oa = tick.odds_h, tick.odds_d, tick.odds_a
+    if oh is None or od is None or oa is None:
+        return None
+    if any(not math.isfinite(o) or o <= 1.0 for o in (oh, od, oa)):
+        return None
+    if tick.goal_line is None or not float(tick.goal_line).is_integer():
+        return None
+    if tick.t_ms > kickoff_ms:
+        return None
+    return _QualifyingTick(
+        t_ms=tick.t_ms,
+        order=tick.order,
+        odds_h=oh,
+        odds_d=od,
+        odds_a=oa,
+        goal_line=float(tick.goal_line),
+    )
+
+
+def hhad_close_from_events(
+    ticks: list[JcTick], kickoff_ms: int
+) -> tuple[JcHhadClose, int] | None:
+    """
+    一场 JC 事件袋 → 盘前末笔三特征。
+
+    返回 (特征, 资格行数)；零资格行 None。末笔 = 资格行按
+    (published_at, source_order) 升序末位（票 23 §5 末笔语义）。PIT 机械
+    断言：末笔 as_of ≤ kickoff，违例即 AssertionError（防线，测试钉死）。
+    """
+    valid = sorted(
+        (q for q in (_qualifying(t, kickoff_ms) for t in ticks) if q is not None),
+        key=lambda q: (q.t_ms, q.order),
+    )
+    if not valid:
+        return None
+    last = valid[-1]
+    if last.t_ms > kickoff_ms:
+        raise AssertionError(
+            f"JC hhad 特征 PIT 违例：as_of={last.t_ms} > kickoff={kickoff_ms}"
+        )
+    qh, qd, qa = normalized_implied((last.odds_h, last.odds_d, last.odds_a))
+    denom = qh + qa
+    return (
+        JcHhadClose(
+            cover=qh / denom,
+            line=last.goal_line,
+            qh=qh,
+            qd=qd,
+            qa=qa,
+            as_of_ms=last.t_ms,
+        ),
+        len(valid),
+    )
+
+
+def load_hhad_ticks(duck_con: DuckCon) -> dict[str, list[JcTick]]:
+    """银层 hhad 事件 → match_id 行袋（(published_at, source_order) 升序）。"""
+    out: dict[str, list[JcTick]] = {}
+    cur = duck_con.execute(
+        """
+        SELECT match_id, epoch_ms(published_at), source_order,
+               odds_h, odds_d, odds_a, goal_line
+        FROM jc_sp_change_event
+        WHERE playtype = 'hhad'
+        ORDER BY match_id, epoch_ms(published_at), source_order
+        """
+    )
+    while True:
+        batch = cur.fetchmany(_TICK_BATCH_ROWS)
+        if not batch:
+            break
+        for mid, t_ms, order, oh, od, oa, gl in batch:
+            if t_ms is None:
+                continue
+            out.setdefault(str(mid), []).append(
+                JcTick(int(t_ms), int(order), oh, od, oa, gl)
+            )
+    return out
+
+
+def load_kickoffs(duck_con: DuckCon) -> dict[str, int]:
+    """fixture_universe kickoff（北京墙钟 ms；票 23 load_fixtures 同式）。"""
+    rows = duck_con.execute(
+        """
+        SELECT sid, epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai')
+        FROM fixture_universe
+        WHERE kickoff IS NOT NULL
+        """
+    ).fetchall()
+    return {str(r[0]): int(r[1]) for r in rows}
+
+
+def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]]:
+    """
+    桥准入链接（只读研究库）：match_id → sid。
+
+    准入=票 33 主判面同滤（linked/非 mismatch/非 cancel/tier1·2·4）；
+    审计计数含各排除分支。
+    """
+    conn = sqlite3.connect(f"file:{bridge_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    audit = {
+        "bridge_linked": 0,
+        "bridge_mismatch": 0,
+        "bridge_cancel": 0,
+        "bridge_tier3_excluded": 0,
+        "bridge_included": 0,
+    }
+    links: dict[str, str] = {}
+    try:
+        rows = conn.execute(
+            """
+            SELECT jc_match_id, sid, tier, score_check, meta
+            FROM jc_srct_identity
+            WHERE status = 'linked'
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    for r in rows:
+        audit["bridge_linked"] += 1
+        if r["score_check"] == "mismatch":
+            audit["bridge_mismatch"] += 1
+            continue
+        meta = json.loads(str(r["meta"]) or "{}")
+        if int(meta.get("is_cancel", 0) or 0):
+            audit["bridge_cancel"] += 1
+            continue
+        tier = str(r["tier"])
+        if tier not in BRIDGE_TIERS:
+            audit["bridge_tier3_excluded"] += 1
+            continue
+        audit["bridge_included"] += 1
+        links[str(r["jc_match_id"])] = str(r["sid"])
+    return links, audit
+
+
+def _resolve_duplicate_sid(
+    candidates: list[tuple[str, JcHhadClose]],
+) -> tuple[str, JcHhadClose]:
+    """同 sid 多 JC 场（改期双挂）：取 as_of 较晚者，并列 jc_match_id 升序。"""
+    latest = max(close.as_of_ms for _, close in candidates)
+    return min(
+        (kv for kv in candidates if kv[1].as_of_ms == latest), key=lambda kv: kv[0]
+    )
+
+
+def build_jc_hhad_face(
+    duck_con: DuckCon, bridge_path: Path
+) -> tuple[dict[str, JcHhadClose], dict[str, int]]:
+    """
+    全量面：sid → 盘前末笔三特征 + 覆盖账。
+
+    逐场机械 PIT 断言（as_of ≤ kickoff，违例炸构建）+ 末 sweep 复核；
+    确定性：输入行序固定（SQL ORDER BY），同输入同面（digest 一致，
+    票 33 faces 双跑同款纪律）。
+    """
+    links, audit = load_bridge_links(bridge_path)
+    kickoffs = load_kickoffs(duck_con)
+    ticks_by_mid = load_hhad_ticks(duck_con)
+    audit |= {
+        "kickoffs": len(kickoffs),
+        "hhad_match_ids": len(ticks_by_mid),
+        "bridge_no_events": 0,
+        "no_valid_tick": 0,
+        "kickoff_absent": 0,
+        "dup_sid_resolved": 0,
+    }
+    by_sid: dict[str, list[tuple[str, JcHhadClose]]] = {}
+    for mid, sid in links.items():
+        raw = ticks_by_mid.get(mid)
+        if not raw:
+            audit["bridge_no_events"] += 1
+            continue
+        kickoff_ms = kickoffs.get(sid)
+        if kickoff_ms is None:
+            audit["kickoff_absent"] += 1
+            continue
+        built = hhad_close_from_events(raw, kickoff_ms)
+        if built is None:
+            audit["no_valid_tick"] += 1
+            continue
+        close, n_valid = built
+        audit.setdefault("valid_ticks_total", 0)
+        audit["valid_ticks_total"] += n_valid
+        by_sid.setdefault(sid, []).append((mid, close))
+    face: dict[str, JcHhadClose] = {}
+    for sid, candidates in sorted(by_sid.items()):
+        if len(candidates) > 1:
+            audit["dup_sid_resolved"] += 1
+        mid, close = (
+            candidates[0]
+            if len(candidates) == 1
+            else _resolve_duplicate_sid(candidates)
+        )
+        kickoff_ms = kickoffs[sid]
+        if close.as_of_ms > kickoff_ms:  # 末 sweep 复核（防线双保险）
+            raise AssertionError(
+                f"JC hhad 面 PIT 违例：sid={sid} as_of={close.as_of_ms}"
+                + f" > kickoff={kickoff_ms}"
+            )
+        face[sid] = close
+    audit["face_size"] = len(face)
+    audit["face_pit_violations"] = 0  # 违例即炸，到这必为 0（占位入账）
+    return face, audit
+
+
+def face_digest(face: dict[str, JcHhadClose]) -> str:
+    """面内容摘要（sid 排序 + 列规范 JSON；双跑确定性对勘用，票 33 同款）。"""
+    rows = [
+        {"sid": sid, **close.feature_dict(), "as_of_ms": close.as_of_ms}
+        for sid, close in sorted(face.items())
+    ]
+    canon = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(canon.encode()).hexdigest()[:16]
+
+
+def face_rows(face: dict[str, JcHhadClose]) -> list[dict[str, Any]]:
+    """面 → 行集（parquet 持久化用；定序=sid 升序）。"""
+    return [
+        {"sid": sid, **close.feature_dict(), "as_of_ms": close.as_of_ms}
+        for sid, close in sorted(face.items())
+    ]

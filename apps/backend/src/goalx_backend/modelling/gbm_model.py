@@ -26,12 +26,14 @@ from __future__ import annotations
 # lightgbm 存根不全
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
 import hashlib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import lightgbm as lgb
 import numpy as np
 
+from goalx_backend.data.jc_hhad_features import JC_HHAD_FEATURE_KEYS
 from goalx_backend.markets import SELECTIONS
 
 GBM_SEED = 20261015
@@ -75,6 +77,10 @@ GBM_FEATURES = (
     "ah_home_water",
     "ou_over_water",
 )
+# JC hhad 收盘定价特征（票 36，E-67：prereg-33 三特征五列）——仅
+# ``BacktestParams.jc_features='on'`` 时进特征面（off=特征集逐字节同旧，
+# 票 08 惯例）；名源=data.jc_hhad_features 单一真相源
+JC_GBM_FEATURES: tuple[str, ...] = JC_HHAD_FEATURE_KEYS
 
 
 @dataclass(frozen=True)
@@ -102,31 +108,44 @@ def feature_row(
     lag: dict[str, float | None],
     fair_probs: dict[str, float],
     bucket: dict[str, float | None],
+    jc: Mapping[str, float | None] | None = None,
 ) -> dict[str, float | None]:
-    """滞后面+公平概率+错价桶 → GBM 特征行（缺=NaN 由 predict 转）。"""
+    """
+    滞后面+公平概率+错价桶（+JC hhad 收盘三特征，票 36）→ GBM 特征行。
+
+    jc=None（缺省/off 臂）=行为不变；on 臂传入五列（缺场由 predict 按
+    名转 NaN——lightgbm 原生缺值处理）。额外键不被 GBM_FEATURES 读取，
+    off 臂透传无扰动（指纹/矩阵只按 feature_names 取数）。
+    """
     row: dict[str, float | None] = dict(lag)
     row["fair_h"] = fair_probs.get("h")
     row["fair_d"] = fair_probs.get("d")
     row["fair_a"] = fair_probs.get("a")
     row.update(bucket)
+    if jc is not None:
+        row.update(jc)
     return row
 
 
-def _samples_fingerprint(samples: list[tuple[dict[str, float | None], str]]) -> str:
+def _samples_fingerprint(
+    samples: list[tuple[dict[str, float | None], str]],
+    feature_names: Sequence[str] = GBM_FEATURES,
+) -> str:
     """
     数据指纹：排序后的规范行序列化 sha256（dc_model._rows_fingerprint 同构）。
 
     票 11——旧 ``lgbm-{n}`` 公式同样本数必碰撞，升级为行内容哈希。
-    规范行 = GBM_FEATURES 定序的特征单元 + 赛果字母。缺/None 单元 =
+    规范行 = 特征集定序的特征单元 + 赛果字母。缺/None 单元 =
     ``nan``（与训练矩阵的 NaN 语义一致）；浮点 repr 原样入串（最短往返
     表示——精确内容寻址，不做量级舍入）；赛果小写归一（与 fit 标签
     归一同语义）。行按串排序后连接（顺序无关，与 DC 侧排序规范一致）。
+    特征集入指纹（票 36：on/off 臂不同特征面 ⇒ 不同身份，L-19）。
     """
     canonical_rows: list[str] = []
     for features, outcome in samples:
         cells = [
             "nan" if (value := features.get(name)) is None else repr(float(value))
-            for name in GBM_FEATURES
+            for name in feature_names
         ]
         canonical_rows.append("|".join([*cells, outcome.lower()]))
     canonical = "\n".join(sorted(canonical_rows))
@@ -135,13 +154,14 @@ def _samples_fingerprint(samples: list[tuple[dict[str, float | None], str]]) -> 
 
 def _to_matrix(
     samples: list[tuple[dict[str, float | None], str]],
+    feature_names: Sequence[str] = GBM_FEATURES,
 ) -> tuple[np.ndarray, np.ndarray]:
     """样本 → (特征矩阵, 标签向量)——fit/调参共用（缺=NaN 原生入 lightgbm）。"""
     matrix = np.array(
         [
             [
                 np.nan if (value := sample[0].get(name)) is None else float(value)
-                for name in GBM_FEATURES
+                for name in feature_names
             ]
             for sample in samples
         ]
@@ -179,6 +199,7 @@ def fit_gbm_model(
     num_leaves: int = DEFAULT_NUM_LEAVES,
     min_data_in_leaf: int = DEFAULT_MIN_DATA_IN_LEAF,
     num_boost_round: int = DEFAULT_NUM_BOOST_ROUND,
+    feature_names: Sequence[str] = GBM_FEATURES,
 ) -> GBMArtifact:
     """
     联赛训练池样本 → lightgbm 多分类。
@@ -187,12 +208,14 @@ def fit_gbm_model(
     deterministic 参数 + 特征定序。样本 <MIN_TRAIN 时抛 ValueError
     （引擎层按 thin week 计数跳过）。超参 kwargs 缺省=历史固定形态
     （票 08：不调参路径逐字节同旧，G3 原判读不可扰动）；调参轮由
-    tune_gbm_model 选出配置后显式传入。
+    tune_gbm_model 选出配置后显式传入。feature_names 缺省=GBM_FEATURES
+    （票 36：on 臂=GBM_FEATURES+JC_GBM_FEATURES，off 臂缺省逐字节同旧）。
     """
     if len(samples) < MIN_GBM_SAMPLES:
         raise ValueError(f"GBM 训练样本不足（{len(samples)}<{MIN_GBM_SAMPLES}）")
-    matrix, labels = _to_matrix(samples)
-    dataset = lgb.Dataset(matrix, label=labels, feature_name=list(GBM_FEATURES))
+    names = tuple(feature_names)
+    matrix, labels = _to_matrix(samples, names)
+    dataset = lgb.Dataset(matrix, label=labels, feature_name=list(names))
     params = _base_params(learning_rate, num_leaves, min_data_in_leaf)
     booster = lgb.train(
         params,
@@ -202,9 +225,9 @@ def fit_gbm_model(
     )
     return GBMArtifact(
         booster=booster,
-        feature_names=GBM_FEATURES,
+        feature_names=names,
         train_window_end=train_window_end,
-        data_fingerprint=_samples_fingerprint(samples),
+        data_fingerprint=_samples_fingerprint(samples, names),
     )
 
 
@@ -249,6 +272,7 @@ def _select_best(candidates: list[GBMTuningChoice]) -> GBMTuningChoice:
 
 def tune_gbm_model(
     samples: list[tuple[dict[str, float | None], str]],
+    feature_names: Sequence[str] = GBM_FEATURES,
 ) -> GBMTuningChoice | None:
     """
     逐周小网格调参（票 08 prereg 冻结协议）。
@@ -258,12 +282,13 @@ def tune_gbm_model(
     轮，验证尾 multi_logloss 最小者胜（并列 tie-break 见 _select_best）。
     池 <``GBM_TUNING_MIN_POOL`` 返回 None（调用方回退历史固定形态）。
     只用传入样本（cutoff 前训练池）——无前视由构造保证：调参与 early
-    stopping 均不见 cutoff 后任何数据。
+    stopping 均不见 cutoff 后任何数据。feature_names 缺省=GBM_FEATURES
+    （票 36 on 臂=扩展特征面，调参与拟合同面）。
     """
     n = len(samples)
     if n < GBM_TUNING_MIN_POOL:
         return None
-    matrix, labels = _to_matrix(samples)
+    matrix, labels = _to_matrix(samples, tuple(feature_names))
     cut = n - max(MIN_GBM_SAMPLES, int(n * GBM_TUNING_VAL_FRACTION))
     train = lgb.Dataset(matrix[:cut], label=labels[:cut])
     val = lgb.Dataset(matrix[cut:], label=labels[cut:], reference=train)

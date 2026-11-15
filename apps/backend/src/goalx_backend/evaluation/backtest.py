@@ -65,6 +65,11 @@ from goalx_backend import odds_math as om
 from goalx_backend import run_fingerprint as rfp
 from goalx_backend.data import gold_reader
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.jc_hhad_features import (
+    JcHhadClose,
+    build_jc_hhad_face,
+    face_digest,
+)
 
 # 联赛映射/era 常量经零依赖叶子引（corpus_gate/gold 传递依赖 data.ingest，
 # 分层执法 evaluation 不可达——见 data/leagues.py 模块注释）
@@ -90,6 +95,8 @@ from goalx_backend.modelling.fusion import (
     fuse,
 )
 from goalx_backend.modelling.gbm_model import (
+    GBM_FEATURES,
+    JC_GBM_FEATURES,
     GBMArtifact,
     GBMTuningChoice,
     feature_row,
@@ -183,6 +190,13 @@ class BacktestParams:
     # 不可扰动）；grid=prereg 冻结 9 格小网格+窗内验证尾 early stopping
     # （选择只用窗内数据，Kapoor L3；仅 model=gbm 合法——DC 对照臂不调参）
     gbm_tuning: str = "off"
+    # JC hhad 收盘定价三特征（feature-mining 票 36，E-67）：off=缺省特征面
+    # 逐字节同旧；on=GBM 特征面追加 JC_GBM_FEATURES 五列（覆盖概率/让球线
+    # 整数/收盘三向去水，JC sp_history 盘前末笔派生——PIT 断言随车）。
+    # 仅 model=gbm 合法（DC 对照臂不消费价格特征——票 08 gbm_tuning 同惯例）
+    jc_features: str = "off"
+    # 身份桥研究库路径（jc_features=on 必填；jc_srct_identity 只读接入）
+    jc_bridge_db: str = ""
 
 
 @dataclass
@@ -230,6 +244,8 @@ class GoldMatch:
     ou_line: float | None = None  # OU 收盘中位线（market-λ 联合约束）
     ou_over_water: float | None = None
     ou_under_water: float | None = None
+    # JC hhad 收盘三特征（票 36：jc_features=on 时随面携带；GBM 消费）
+    jc: JcHhadClose | None = None
     # 错价桶特征（票 03 同源连续化；缺失=None；measure-05 起 7 维）
     features: FeatureTuple = field(default_factory=FeatureTuple)
 
@@ -487,14 +503,18 @@ class _Candidate:
 
 
 def fetch_decade_matches(
-    duck_con: duckdb.DuckDBPyConnection, params: BacktestParams
-) -> tuple[list[GoldMatch], list[LagRow], str | None, str, int]:
+    duck_con: duckdb.DuckDBPyConnection,
+    params: BacktestParams,
+    jc_face: dict[str, JcHhadClose] | None = None,
+) -> tuple[list[GoldMatch], list[LagRow], str | None, str, int, dict[str, int]]:
     """
     Gold 引擎行集 → GoldMatch 投影 + LagRow 集（票 02 滞后面）。
 
     视图缺席（未建桥/空语料）= 合法初生态，返回 (空集, None, "missing", 0)
     由 run params 如实标注，不冒充零过滤数据；重复 sid 已在取数侧去重
-    （计数返回入档，保持预测/下注/审计三面身份一致）。
+    （计数返回入档，保持预测/下注/审计三面身份一致）。jc_face（票 36：
+    jc_features=on 时调用方构建）随行挂 GoldMatch.jc——GBM 消费，DC 侧
+    不读；末位返回 JC 面覆盖账（face 缺席=空 dict）。
     """
     rows, version, view_status, duplicates = gold_reader.fetch_decade_rows(
         duck_con, params.competitions, end=params.end
@@ -589,9 +609,18 @@ def fetch_decade_matches(
                     ah_home_water=_f(ah_home_water),
                     ou_over_water=_f(ou_over_water),
                 ),
+                jc=None if jc_face is None else jc_face.get(str(sid)),
             )
         )
-    return matches, lag_rows, version, view_status, duplicates
+    jc_coverage = (
+        {
+            "gold_rows": len(matches),
+            "jc_features_hit": sum(1 for m in matches if m.jc is not None),
+        }
+        if jc_face is not None
+        else {}
+    )
+    return matches, lag_rows, version, view_status, duplicates, jc_coverage
 
 
 def _f(value: float | None) -> float | None:
@@ -1011,6 +1040,7 @@ def _model_probs(
             model.gbm.lag_face.get(match.sid, {}),
             fair_probs,
             match.features._asdict(),
+            jc=None if match.jc is None else match.jc.feature_dict(),
         )
         return None, model.gbm.artifact.predict(feats)
     if model.artifact is None:
@@ -1231,6 +1261,8 @@ VALID_MODELS = ("dc", "gbm")
 VALID_BET_FILTERS = ("off", "buckets", "random")
 # 票 08 调参档位：off=缺省不变；grid=prereg 冻结 9 格（gbm_model 常量即冻结值）
 VALID_GBM_TUNINGS = ("off", "grid")
+# 票 36 JC 特征档位：off=缺省特征面不变；on=GBM 面+JC_GBM_FEATURES
+VALID_JC_FEATURES = ("off", "on")
 
 
 def _validate_gbm_tuning(params: BacktestParams) -> None:
@@ -1241,6 +1273,21 @@ def _validate_gbm_tuning(params: BacktestParams) -> None:
         )
     if params.gbm_tuning != "off" and params.model != "gbm":
         raise ValueError("gbm_tuning 仅 model=gbm 可用（票 08：DC 对照臂同车不调参）")
+
+
+def _validate_jc_features(params: BacktestParams) -> None:
+    """JC 特征档 fail-loud（票 36：档位值+模型线匹配+桥路径必填）。"""
+    if params.jc_features not in VALID_JC_FEATURES:
+        raise ValueError(
+            f"未知 JC 特征档 {params.jc_features!r}（合法: {list(VALID_JC_FEATURES)}）"
+        )
+    if params.jc_features == "on":
+        if params.model != "gbm":
+            raise ValueError(
+                "jc_features=on 仅 model=gbm 可用（票 36：DC 对照臂不消费价格特征）"
+            )
+        if not params.jc_bridge_db:
+            raise ValueError("jc_features=on 须填 jc_bridge_db（jc_srct_identity 桥）")
 
 
 def _validate_layer_params(params: BacktestParams) -> None:
@@ -1258,6 +1305,7 @@ def _validate_layer_params(params: BacktestParams) -> None:
     if params.model not in VALID_MODELS:
         raise ValueError(f"未知模型线 {params.model!r}（合法: {list(VALID_MODELS)}）")
     _validate_gbm_tuning(params)
+    _validate_jc_features(params)
     if params.bet_filter not in VALID_BET_FILTERS:
         raise ValueError(
             f"未知下注过滤 {params.bet_filter!r}（合法: {list(VALID_BET_FILTERS)}）"
@@ -1343,12 +1391,25 @@ def _fit_week_model(
 
     调参轮第三返回值=逐周调参日志行（off 调参=None）：池不足门槛回退
     历史固定形态（fallback=True，拟合行为与 off 逐字节同旧）；胜出配置
-    按 best_iteration 定轮数在全池复拟合（prereg §1.2）。
+    按 best_iteration 定轮数在全池复拟合（prereg §1.2）。票 36：
+    jc_features=on 时 GBM 特征面=GBM_FEATURES+JC_GBM_FEATURES（off 缺省
+    同旧），调参与复拟合同面。
     """
+    feature_names: tuple[str, ...] = (
+        GBM_FEATURES + JC_GBM_FEATURES if params.jc_features == "on" else GBM_FEATURES
+    )
     try:
         if params.model == "gbm":
             if params.gbm_tuning != "grid":
-                return None, fit_gbm_model(gbm_pool, train_window_end=cutoff), None
+                return (
+                    None,
+                    fit_gbm_model(
+                        gbm_pool,
+                        train_window_end=cutoff,
+                        feature_names=feature_names,
+                    ),
+                    None,
+                )
             entry: dict[str, object] = {
                 "week": week_key,
                 "competition": competition,
@@ -1356,10 +1417,14 @@ def _fit_week_model(
                 "n_pool": len(gbm_pool),
                 "fallback": False,
             }
-            choice: GBMTuningChoice | None = tune_gbm_model(gbm_pool)
+            choice: GBMTuningChoice | None = tune_gbm_model(
+                gbm_pool, feature_names=feature_names
+            )
             if choice is None:
                 entry["fallback"] = True
-                artifact = fit_gbm_model(gbm_pool, train_window_end=cutoff)
+                artifact = fit_gbm_model(
+                    gbm_pool, train_window_end=cutoff, feature_names=feature_names
+                )
                 return None, artifact, entry
             entry |= {
                 "learning_rate": choice.learning_rate,
@@ -1375,6 +1440,7 @@ def _fit_week_model(
                 num_leaves=choice.num_leaves,
                 min_data_in_leaf=choice.min_data_in_leaf,
                 num_boost_round=choice.best_iteration,
+                feature_names=feature_names,
             )
             return None, artifact, entry
         return (
@@ -1404,7 +1470,12 @@ def _gbm_pool_advance(
         return
     gbm_pool.append(
         (
-            feature_row(lag_face.get(row.sid, {}), fair[0], row.features._asdict()),
+            feature_row(
+                lag_face.get(row.sid, {}),
+                fair[0],
+                row.features._asdict(),
+                jc=None if row.jc is None else row.jc.feature_dict(),
+            ),
             _ftr(row.fthg, row.ftag),
         )
     )
@@ -1579,8 +1650,16 @@ def run_backtest(
     写入不被占——研究库分文件后更是零竞争面）。
     """
     _validate_window(params)
-    matches, lag_rows, gold_version, view_status, duplicates = fetch_decade_matches(
-        duck_con, params
+    jc_face: dict[str, JcHhadClose] | None = None
+    jc_block: dict[str, Any] = {}
+    if params.jc_features == "on":
+        jc_face, jc_audit = build_jc_hhad_face(duck_con, Path(params.jc_bridge_db))
+        jc_block = {
+            "jc_gbm_features": list(JC_GBM_FEATURES),
+            "jc_hhad_face": jc_audit | {"digest": face_digest(jc_face)},
+        }
+    matches, lag_rows, gold_version, view_status, duplicates, jc_coverage = (
+        fetch_decade_matches(duck_con, params, jc_face=jc_face)
     )
     lag_rows.sort(key=lambda r: (r.kickoff, r.sid))  # 严格 lag 前提（升序）
     lag_face = build_lag_features(lag_rows)  # sid→滞后特征（票 02 旁路）
@@ -1609,6 +1688,9 @@ def run_backtest(
         "gold_built_at": meta.get("built_at"),
         "gold_maturity_today": meta.get("maturity_today"),
         "gold_input_digests": meta.get("input_digests"),
+        # 票 36：JC 特征面覆盖账（on 臂；off=空 dict 不入档）
+        **({"jc_hhad_coverage": jc_coverage} if jc_coverage else {}),
+        **jc_block,
         # 票 06：运行指纹（git/deps/db/corpus 四面），隔离复现可对工件倒推输入
         "run_fingerprint": rfp.build_run_fingerprint(
             conn=fingerprint_conn if fingerprint_conn is not None else conn,
