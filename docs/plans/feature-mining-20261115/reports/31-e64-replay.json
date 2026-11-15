@@ -1,0 +1,184 @@
+{
+  "run_at": "2026-11-15T04:19:52+00:00",
+  "prereg": "prereg-29 E-64（research/31-stale-hunter-prereg.md）",
+  "bootstrap": {
+    "B": 10000,
+    "seed": 20261115,
+    "ci": "percentile 95/90"
+  },
+  "cells": {
+    "15-60m|1-2pp": {
+      "n": 0,
+      "ev_mean": null,
+      "ci95_lo": null,
+      "ci95_hi": null,
+      "ci90_lo": null,
+      "p_one_sided_boot": 1.0,
+      "t_stat": null,
+      "hit_rate": null,
+      "breakeven_line_mean": null,
+      "note": "空格（供给 0）——BH 占位 p=1.0（E-48 占位形态）"
+    },
+    "15-60m|2-5pp": {
+      "n": 0,
+      "ev_mean": null,
+      "ci95_lo": null,
+      "ci95_hi": null,
+      "ci90_lo": null,
+      "p_one_sided_boot": 1.0,
+      "t_stat": null,
+      "hit_rate": null,
+      "breakeven_line_mean": null,
+      "note": "空格（供给 0）——BH 占位 p=1.0（E-48 占位形态）"
+    },
+    "15-60m|5pp+": {
+      "n": 0,
+      "ev_mean": null,
+      "ci95_lo": null,
+      "ci95_hi": null,
+      "ci90_lo": null,
+      "p_one_sided_boot": 1.0,
+      "t_stat": null,
+      "hit_rate": null,
+      "breakeven_line_mean": null,
+      "note": "空格（供给 0）——BH 占位 p=1.0（E-48 占位形态）"
+    },
+    "lag<15m|1-2pp": {
+      "n": 35,
+      "ev_mean": -0.6337142857142857,
+      "ci95_lo": -1.0,
+      "ci95_hi": -0.1717142857142857,
+      "ci90_lo": -0.9042857142857142,
+      "p_one_sided_boot": 0.9932006799320068,
+      "t_stat": -2.9422746537065443,
+      "hit_rate": 0.08571428571428572,
+      "breakeven_line_mean": 0.18707827221179107,
+      "cluster_ci95_lo": -1.0,
+      "cluster_ci95_hi": -0.06935539215686402,
+      "n_matches": 29,
+      "unidentifiable": false
+    },
+    "lag<15m|2-5pp": {
+      "n": 4,
+      "ev_mean": 1.1925,
+      "ci95_lo": -1.0,
+      "ci95_hi": 3.3850000000000002,
+      "ci90_lo": -1.0,
+      "p_one_sided_boot": 0.18148185181481852,
+      "t_stat": 0.9111136976508232,
+      "hit_rate": 0.5,
+      "breakeven_line_mean": 0.2083121671135869,
+      "cluster_ci95_lo": -1.0,
+      "cluster_ci95_hi": 3.385,
+      "n_matches": 4,
+      "unidentifiable": true
+    },
+    "lag<15m|5pp+": {
+      "n": 0,
+      "ev_mean": null,
+      "ci95_lo": null,
+      "ci95_hi": null,
+      "ci90_lo": null,
+      "p_one_sided_boot": 1.0,
+      "t_stat": null,
+      "hit_rate": null,
+      "breakeven_line_mean": null,
+      "note": "空格（供给 0）——BH 占位 p=1.0（E-48 占位形态）"
+    },
+    "lag>60m|1-2pp": {
+      "n": 0,
+      "ev_mean": null,
+      "ci95_lo": null,
+      "ci95_hi": null,
+      "ci90_lo": null,
+      "p_one_sided_boot": 1.0,
+      "t_stat": null,
+      "hit_rate": null,
+      "breakeven_line_mean": null,
+      "note": "空格（供给 0）——BH 占位 p=1.0（E-48 占位形态）"
+    },
+    "lag>60m|2-5pp": {
+      "n": 0,
+      "ev_mean": null,
+      "ci95_lo": null,
+      "ci95_hi": null,
+      "ci90_lo": null,
+      "p_one_sided_boot": 1.0,
+      "t_stat": null,
+      "hit_rate": null,
+      "breakeven_line_mean": null,
+      "note": "空格（供给 0）——BH 占位 p=1.0（E-48 占位形态）"
+    },
+    "lag>60m|5pp+": {
+      "n": 0,
+      "ev_mean": null,
+      "ci95_lo": null,
+      "ci95_hi": null,
+      "ci90_lo": null,
+      "p_one_sided_boot": 1.0,
+      "t_stat": null,
+      "hit_rate": null,
+      "breakeven_line_mean": null,
+      "note": "空格（供给 0）——BH 占位 p=1.0（E-48 占位形态）"
+    }
+  },
+  "overall": {
+    "n_bets": 39,
+    "n_matches": 31,
+    "ev_mean": -0.44641025641025633,
+    "hit_rate": 0.1282051282051282,
+    "breakeven_line_mean": 0.18925610758633427,
+    "seasons": {
+      "2017-18": 6,
+      "2018-19": 1,
+      "2020-21": 9,
+      "2021-22": 6,
+      "2022-23": 6,
+      "2023-24": 1,
+      "2024-25": 1,
+      "2025-26": 9
+    },
+    "leagues": {
+      "德甲": 1,
+      "挪超": 2,
+      "欧冠": 2,
+      "欧罗巴": 9,
+      "比甲": 1,
+      "法甲": 2,
+      "英冠": 5,
+      "英超": 1,
+      "荷甲": 4,
+      "葡超": 8,
+      "西甲": 4
+    },
+    "legs": {
+      "a": 22,
+      "d": 2,
+      "h": 15
+    }
+  },
+  "convergence": {
+    "n_bets": 39,
+    "jc_followed_any": 6,
+    "follow_rate": 0.15384615384615385,
+    "leg_shortened_toward_sharp": 6,
+    "shorten_rate_given_follow": 1.0,
+    "follow_delay_min_median": 7.933333333333334
+  },
+  "verdict": {
+    "verdict": "全阴——JC 迟钝不可剥削（抽水后），归档留门（重开=JC 调价机制变化）",
+    "winners": [],
+    "adj_p": {
+      "lag>60m|5pp+": 1.0,
+      "lag>60m|2-5pp": 1.0,
+      "lag>60m|1-2pp": 1.0,
+      "15-60m|5pp+": 1.0,
+      "15-60m|2-5pp": 1.0,
+      "15-60m|1-2pp": 1.0,
+      "lag<15m|5pp+": 1.0,
+      "lag<15m|1-2pp": 1.0,
+      "lag<15m|2-5pp": 1.0
+    }
+  },
+  "coverage_ref": "reports/31-coverage.json"
+}

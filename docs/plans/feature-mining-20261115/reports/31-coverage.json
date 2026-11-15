@@ -1,0 +1,71 @@
+{
+  "run_at": "2026-11-15T04:05:32+00:00",
+  "timestamp_semantics": {
+    "jc_published_at": "updateDate+updateTime 北京钟固定 UTC+8；秒级粒度（非零秒位 98.4%）",
+    "sharp_published_at": "源T 分钟级粒度（10 万样本秒位非零=0）",
+    "kickoff": "两侧同一北京墙钟（odds 面 tz-aware vs fixture_universe naive 逐行差=0）；一切比较用绝对时刻",
+    "same_minute_ties": "JC 秒位消解（JC 变价晚于同分 sharp 观测 ⇒ 该变价在下注时点之后，PIT 成立）"
+  },
+  "coverage": {
+    "linked_sid": 29942,
+    "linked_faces": 29943,
+    "sid_with_sharp_events": 25255,
+    "sid_with_traj_point_in_window": 25250,
+    "sid_with_move_event": 1332,
+    "faces_with_jc_had": 23768,
+    "move_events_up_by_bin": {
+      "1-2pp": 1539,
+      "2-5pp": 86,
+      "5pp+": 2
+    },
+    "move_events_up_total": 1627,
+    "funnel": {
+      "confirm_point_missing": 42,
+      "past_deadline": 0,
+      "jc_pre_missing": 0,
+      "jc_changed": 212,
+      "jc_odds_invalid": 0,
+      "signal_not_passed": 1295,
+      "bets": 39
+    },
+    "bets_by_cell": {
+      "lag<15m|1-2pp": 35,
+      "lag<15m|2-5pp": 4
+    },
+    "traj_prev_gap_min": {
+      "n": 1627,
+      "p50": 1.0,
+      "p90": 7.0,
+      "share_gt_360min": 0.0
+    }
+  },
+  "signal_readings": {
+    "A_pp_raw_implied_p_new_minus_q": {
+      "n_over_11.7": 0,
+      "max_pp": 7.197409770498053,
+      "verdict": "空转（十年供给 0）"
+    },
+    "B_pp_devig_p_new_minus_jcfair": {
+      "n_over_11.7": 0,
+      "max_pp": 10.493631117691994,
+      "verdict": "空转（十年供给 0）"
+    },
+    "C_return_ev_at_sharp_p_times_o_minus_1": {
+      "n_over_11.7": 39,
+      "max_pct": 43.85521325437487,
+      "verdict": "采用（备案 7：与主统计量同刻度/E-09 同式；阈值 0.117 照冻结）"
+    },
+    "D_pp_reverse_q_minus_p_new": {
+      "n_over_11.7": 25,
+      "max_pp": 19.243766914183468,
+      "verdict": "弃用（E-09 已杀死的逆向选择方向，非猎手语义）"
+    },
+    "pool_n": 1334
+  },
+  "bets_summary": {
+    "total_bets": 39,
+    "matches_with_bets": 31,
+    "matches_with_multi_bets": 6,
+    "max_bets_per_match": 4
+  }
+}
