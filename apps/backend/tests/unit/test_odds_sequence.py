@@ -42,10 +42,14 @@ def test_prereg_frozen_constants() -> None:
 
 
 def test_devig2_hk_golden() -> None:
-    """HK 水位 p=w/(1+w) 后归一：对称 0.5/0.5、(0.5,1.0)→0.4/0.6。"""
+    """HK 水位 p=1/(1+w) 后归一（F1 朝向更正 2026-11-15）：低水位=热门侧高概率。"""
     assert osq.devig2_hk(1.0, 1.0) == (0.5, 0.5)
     assert osq.devig2_hk(0.75, 0.75) == (0.5, 0.5)
-    assert osq.devig2_hk(0.5, 1.0) == pytest.approx((0.4, 0.6))
+    # (0.5,1.0)：主 1/1.5、客 1/2.0 → 归一 4/7、3/7（原 w/(1+w) 反转值 0.4/0.6 作废）
+    assert osq.devig2_hk(0.5, 1.0) == pytest.approx((4.0 / 7.0, 3.0 / 7.0))
+    # 朝向钉死：热门（低水位）侧概率>0.5——反转实现在此必红
+    assert osq.devig2_hk(0.7, 1.05)[0] > 0.5
+    assert osq.devig2_hk(1.05, 0.7)[0] < 0.5
 
 
 def test_devig3_golden() -> None:
