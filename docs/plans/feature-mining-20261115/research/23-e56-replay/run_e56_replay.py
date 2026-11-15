@@ -90,6 +90,7 @@ BOARD = REPO / ".scratch" / "feature-mining-20261115"
 REPORTS = BOARD / "reports"
 ARTIFACTS = REPORTS / "23-artifacts"
 READINGS_JSON = REPORTS / "23-e56-replay-readings.json"
+SHIN_ARM_JSON = REPORTS / "23-e56-replay-shin-arm.json"
 FACES_AUDIT = REPORTS / "23-faces-audit.json"
 COVERAGE_JSON = REPORTS / "23-coverage-account.json"
 BOOKCLOSE_LOG = REPORTS / "23-bookclose-rebuild.log"
@@ -395,8 +396,10 @@ def build_face_1x2(
             audit["no_events"] += 1
             return
         close_by_book: dict[str, tuple[float, float]] = {}
-        for t, book, ph, pa in events:  # 升序=末笔胜出
+        close_odds_by_book: dict[str, tuple[float, float, float]] = {}
+        for t, book, ph, pa, oh, od, oa in events:  # 升序=末笔胜出
             close_by_book[book] = (ph, pa)
+            close_odds_by_book[book] = (oh, od, oa)
         if len(close_by_book) < 5:
             audit["baseline_lt5"] += 1
             return
@@ -404,10 +407,10 @@ def build_face_1x2(
         ma = float(np.median([v[1] for v in close_by_book.values()]))
         md = max(1.0 - mh - ma, 1e-6)
         total = mh + md + ma
-        track_h = osq.build_median_track([(t, b, ph) for t, b, ph, _ in events])
-        track_a = osq.build_median_track([(t, b, pa) for t, b, _, pa in events])
+        track_h = osq.build_median_track([(t, b, ph) for t, b, ph, *_ in events])
+        track_a = osq.build_median_track([(t, b, pa) for t, b, _, pa, *_ in events])
         centroid, iqr = osq.density_features(
-            [(t - fx.kickoff_ms) / DAY_MS for t, _, _, _ in events]
+            [(t - fx.kickoff_ms) / DAY_MS for t, *_ in events]
         )
         row: dict[str, Any] = {
             "sid": sid, "league": fx.league, "season": fx.season,
@@ -416,6 +419,13 @@ def build_face_1x2(
             "q_h": mh / total, "q_d": md / total, "q_a": ma / total,
             "dens_centroid": centroid, "dens_iqr": iqr,
         }
+        # Shin 臂锚（§1 去水协议：逐书 Shin→跨书中位，与主锚同构只换去水）
+        shin_by_book = [osq.shin_probs(v) for v in close_odds_by_book.values()]
+        sh = float(np.median([v[0] for v in shin_by_book]))
+        sa = float(np.median([v[2] for v in shin_by_book]))
+        sd_ = max(1.0 - sh - sa, 1e-6)
+        stotal = sh + sd_ + sa
+        row.update(qs_h=sh / stotal, qs_d=sd_ / stotal, qs_a=sa / stotal)
         row.update(_morphology_features(track_h, fx.kickoff_ms, "h"))
         row.update(_morphology_features(track_a, fx.kickoff_ms, "a"))
         row.update(_anchor_columns(track_h, fx.kickoff_ms, "h"))
@@ -435,7 +445,7 @@ def build_face_1x2(
                 cur_sid = str(sid)
                 events = []
             ph, _pd, pa = osq.devig3(float(oh), float(od), float(oa))
-            events.append((int(t), str(book), ph, pa))
+            events.append((int(t), str(book), ph, pa, float(oh), float(od), float(oa)))
     if cur_sid is not None:
         flush(cur_sid)
     sayln(f"[face s1_1x2] {audit}（{time.time() - t0:.0f}s）")
@@ -542,6 +552,9 @@ def _had_face(
         return None
     first = osq.devig3(valid[0].odds_h, valid[0].odds_d, valid[0].odds_a)
     last = osq.devig3(valid[-1].odds_h, valid[-1].odds_d, valid[-1].odds_a)
+    last_shin = osq.shin_probs(
+        (float(valid[-1].odds_h), float(valid[-1].odds_d), float(valid[-1].odds_a))
+    )
     ts = [e.t for e in valid]
     gaps_h = [(b - a) / 3_600_000 for a, b in zip(ts, ts[1:], strict=False)]
     row: dict[str, Any] = {
@@ -549,6 +562,7 @@ def _had_face(
         "league": fx.league, "season": fx.season, "kickoff_ms": fx.kickoff_ms,
         "outcome": osq.outcome_1x2(fx.home_goals, fx.away_goals),
         "q_h": last[0], "q_d": last[1], "q_a": last[2],
+        "qs_h": last_shin[0], "qs_d": last_shin[1], "qs_a": last_shin[2],
         "n_changes": float(len(valid)),
         "dpi_h": last[0] - first[0], "dpi_d": last[1] - first[1],
         "dpi_a": last[2] - first[2],
@@ -581,12 +595,14 @@ def _hhad_face(
     )
     last = valid[-1]
     q = osq.devig3(last.odds_h, last.odds_d, last.odds_a)
+    qs = osq.shin_probs((float(last.odds_h), float(last.odds_d), float(last.odds_a)))
     line = float(last.goal_line)
     return {
         "sid": br.sid, "jc_match_id": br.jc_match_id, "tier": br.tier,
         "league": fx.league, "season": fx.season, "kickoff_ms": fx.kickoff_ms,
         "outcome": osq.outcome_hhad(fx.home_goals, fx.away_goals, line),
         "q_h": q[0], "q_d": q[1], "q_a": q[2],
+        "qs_h": qs[0], "qs_d": qs[1], "qs_a": qs[2],
         "last_line": line, "line_migrations": float(migrations),
         "dw_h": float(last.odds_h) - float(valid[0].odds_h),
         "dw_a": float(last.odds_a) - float(valid[0].odds_a),
@@ -614,6 +630,9 @@ def _ttg_face(
         return None
     inv = {b: 1.0 / o for b, o in last_by_band.items()}
     s = sum(inv.values())
+    bands_sorted = sorted(last_by_band)
+    shin8 = osq.shin_probs([last_by_band[b] for b in bands_sorted])
+    shin_by_band = dict(zip(bands_sorted, shin8, strict=True))
     snaps: dict[int, dict[int, float]] = {}
     for e in valid:
         snaps.setdefault(e.t, {})[int(str(e.outcome))] = float(e.sp)
@@ -632,6 +651,7 @@ def _ttg_face(
     }
     for band in range(TTG_BANDS):
         row[f"q_{band}"] = inv[band] / s if band in inv else None
+        row[f"qs_{band}"] = shin_by_band.get(band)
     if len(last_by_band) < TTG_BANDS:
         audit["partial_bands"] = audit.get("partial_bands", 0) + 1
     return row
@@ -685,6 +705,7 @@ def build_leg_faces(
             "league": s1["league"], "season": s1["season"], "kickoff_ms": s1["kickoff_ms"],
             "outcome": s1["outcome"],
             "q_h": s1["q_h"], "q_d": s1["q_d"], "q_a": s1["q_a"],
+            "qs_h": s1["qs_h"], "qs_d": s1["qs_d"], "qs_a": s1["qs_a"],
         }
         for f in BLOCK_1X2:
             row[f"z1_{f}"] = s1[f]
@@ -912,6 +933,7 @@ def run_steps(
     q_cols: tuple[str, ...],
     steps: list[tuple[str, ...]],
     binary: bool,
+    force_tau: float | None = None,
 ) -> dict[str, Any]:
     """
     单元格管线：逐步（累积特征块）τ CV（开发窗）+28 日网格 expanding 预测。
@@ -946,20 +968,24 @@ def run_steps(
             c for c in osq.monthly_cut_points(face_start, DEV_END_MS - STEP_MS)
             if c > face_start
         ]
-        means: dict[float, float] = {}
-        for tau in osq.TAU_GRID:
-            losses: list[float] = []
-            for c in cv_cuts:
-                hi = bisect_left(k, c)
-                hi2 = bisect_left(k, c + STEP_MS)
-                if hi == 0 or hi >= hi2:
-                    continue
-                p = _fit_predict(q[:hi], z[:hi], y[:hi], q[hi:hi2], z[hi:hi2], tau, binary)
-                losses.extend(_seg_ll(p, y[hi:hi2], binary, q[hi:hi2]).tolist())
-            if not losses:
-                raise RuntimeError("τ CV 无 eval 损失——装配面异常")
-            means[tau] = float(np.mean(losses))
-        best = min(means, key=lambda t: (means[t], t))  # 并列取更小 τ
+        if force_tau is not None:
+            best = float(force_tau)  # 臂口径：τ 沿用主口径冻结值（§1 去水协议臂）
+            means = {}
+        else:
+            means = {}
+            for tau in osq.TAU_GRID:
+                losses: list[float] = []
+                for c in cv_cuts:
+                    hi = bisect_left(k, c)
+                    hi2 = bisect_left(k, c + STEP_MS)
+                    if hi == 0 or hi >= hi2:
+                        continue
+                    p = _fit_predict(q[:hi], z[:hi], y[:hi], q[hi:hi2], z[hi:hi2], tau, binary)
+                    losses.extend(_seg_ll(p, y[hi:hi2], binary, q[hi:hi2]).tolist())
+                if not losses:
+                    raise RuntimeError("τ CV 无 eval 损失——装配面异常")
+                means[tau] = float(np.mean(losses))
+            best = min(means, key=lambda t: (means[t], t))  # 并列取更小 τ
         tau_key = "+".join(feats)[:40] or "base"
         taus[tau_key] = best
         tau_cv[tau_key] = means
@@ -1295,12 +1321,74 @@ def stage_replay() -> None:
     sayln(f"[replay] BH（过滤口径 m={len(filtered)}）存活：{results['bh']['survivors_filtered'] or '无'}")
 
 
+# --------------------------------------------------------------- Shin 臂（§1 去水协议）
+
+
+def stage_shin_arm() -> None:
+    """
+    Shin 敏感性臂（只报不判）：q 换 Shin 去水重出主读数。
+
+    特征不变、τ 沿用主口径冻结值（readings JSON 已落账）；二值水位格
+    （AH/OU/hhad 腿/ttg 腿）无臂——协议臂挂「赔率向量去水」面。主读数
+    JSON 不回写（一读不回头）。
+    """
+    readings = json.loads(READINGS_JSON.read_text(encoding="utf-8"))
+    faces = {
+        p.stem: read_parquet(p)
+        for p in sorted(ARTIFACTS.glob("s*.parquet"))
+        if not p.stem.startswith("readout")
+    }
+    specs = {
+        "s1_1x2": ("qs_h", "qs_d", "qs_a"),
+        "s2_had": ("qs_h", "qs_d", "qs_a"),
+        "s2_hhad": ("qs_h", "qs_d", "qs_a"),
+        "s2_ttg": tuple(f"qs_{i}" for i in range(TTG_BANDS)),
+        "s3_had": ("qs_h", "qs_d", "qs_a"),
+    }
+    out: dict[str, Any] = {
+        "built_at": now_iso(),
+        "note": "只报不判（§1 去水协议臂；E-40 §5.3 同构）；τ 沿用主口径冻结值；特征不变；主读数不回写",
+        "cells": {},
+    }
+    for name, q_cols in specs.items():
+        spec = _cell_specs()[name]
+        rows = _tier_filter(faces[name], include_tier3=False)
+        tau_ref = (
+            readings["cells"][name]["tau"]
+            if name != "s3_had"
+            else readings["cells"]["s3_pooled"]["legs"]["s3_had"]["tau"]
+        )
+        taus = sorted({float(v) for v in tau_ref.values()})
+        if len(taus) != 1:
+            raise RuntimeError(f"{name} 主口径 τ 非唯一：{taus}")
+        run = run_steps(
+            rows, q_cols, [tuple(x) for x in spec["steps"]], spec["binary"],
+            force_tau=taus[0],
+        )
+        prev, new = run["lls"][-2], run["lls"][-1]
+        mask = ~np.isnan(prev) & ~np.isnan(new)
+        r = osq.paired_reading(prev[mask], new[mask])
+        out["cells"][name] = {
+            "n": int(mask.sum()), "mean": r.mean, "se": r.se, "t": r.t_stat,
+            "p_t": r.p_t, "dm": r.dm, "p_dm": r.p_dm, "tau": taus[0],
+        }
+        sayln(
+            f"== Shin 臂 {name}: n={mask.sum()} Δ={r.mean:+.6f} p_t={r.p_t:.4g} =="
+        )
+    SHIN_ARM_JSON.write_text(
+        json.dumps(out, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+    )
+    sayln(f"[shin-arm] 落账 {SHIN_ARM_JSON}（只报不判）")
+
+
 # --------------------------------------------------------------- main
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=("faces", "coverage", "replay"), required=True)
+    parser.add_argument(
+        "--stage", choices=("faces", "coverage", "replay", "shin-arm"), required=True
+    )
     args = parser.parse_args()
     sayln(f"=== 票 23 E-56 回放 · stage={args.stage} · {now_iso()} ===")
     duck = duckdb.connect(str(CORPUS_DUCK), read_only=True)
@@ -1309,6 +1397,8 @@ def main() -> None:
             stage_faces(duck)
         elif args.stage == "coverage":
             stage_coverage(duck)
+        elif args.stage == "shin-arm":
+            stage_shin_arm()
         else:
             stage_replay()
     finally:

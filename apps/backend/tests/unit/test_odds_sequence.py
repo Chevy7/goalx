@@ -272,3 +272,16 @@ def test_monthly_cut_points() -> None:
     day = 86_400_000
     cuts = osq.monthly_cut_points(0, 60 * day)
     assert cuts == [0, 28 * day, 56 * day]
+
+
+def test_shin_probs_golden() -> None:
+    """K 向 Shin：无水分退化简单归一；有水分 Σπ=1 且压缩 favourite。"""
+    no_vig = osq.shin_probs((3.0, 3.0, 3.0))
+    assert no_vig == pytest.approx((1 / 3, 1 / 3, 1 / 3))
+    vig = osq.shin_probs((1.9, 3.6, 4.2))  # 真实水位（Σ1/o=1.042）
+    assert math.fsum(vig) == pytest.approx(1.0)
+    assert vig[0] > osq.devig3(1.9, 3.6, 4.2)[0]  # Shin 抬 favourite 压长赔
+    assert vig[2] < osq.devig3(1.9, 3.6, 4.2)[2]
+    vig8 = osq.shin_probs((8.5, 4.0, 3.15, 3.65, 5.8, 10.5, 19.0, 29.0))
+    assert math.fsum(vig8) == pytest.approx(1.0)
+    assert min(vig8) > 0.0

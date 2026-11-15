@@ -93,6 +93,13 @@ H-M5（缓行，未跑）无同构统计量消费（§0.1-3：末段方向二值
   线索=H-S1 AH 格 post 段 +0.000732 p=0.011 与开发窗外子窗
   +0.000724 p=0.0035（**不进门**——注册读数=全窗；留作 L-30 重开
   线索①③类注记）。
+- **Shin 臂**（§1 去水协议「简单归一主锚+Shin 臂」；只报不判，τ 沿用
+  主口径冻结值 0.05、特征不变）：五个赔率向量格全阴——s1_1x2
+  Δ=−0.000814 p=0.9995 / s2_had −0.000183 p=0.742 / s2_hhad −0.000154
+  p=0.804 / s2_ttg −0.000333 p=0.926 / s3_had 腿 −0.000427 p=0.914——
+  与主锚同构不存活（E-40「Shin/psc 臂同构全阴」同款结局）；二值水位
+  格（AH/OU/hhad 腿/ttg 腿）无臂（协议臂挂赔率向量去水面）。读数
+  `23-e56-replay-shin-arm.json`（主读数 JSON 不回写）。
 - 恶化方向两格（1x2 t=−2.32/OU t=−2.52）如实报告不作存活判据。
 
 ## 6 功效（只入功效不入判据；§7-3 放行件）
@@ -127,13 +134,15 @@ AH 面 post-2023 线索、非线性形式）。
   odds_sequence`（金值单测 `apps/backend/tests/unit/test_odds_sequence.py`
   18 项）。
 - 面与读数 parquet：`.scratch/feature-mining-20261115/reports/
-  23-artifacts/`（s*/readout_*；面 digest 两跑一致：s1_1x2
-  68d7bf09 / s1_ah 63933137 / s1_ou 79978ddb / s2_had 2cc6cf09 /
-  s2_hhad 242500de / s2_ttg 202576e4 / s3_had ae52d690 / s3_hhad
-  465fa0e7 / s3_ttg dd1caf47）。
-- 读数 JSON（判决唯一来源）：`23-e56-replay-readings.json`；覆盖账
-  `23-coverage-account.json`；面审计 `23-faces-audit.json`；跑数日志
-  `23-faces.log`/`23-replay.log`。
+  23-artifacts/`（s*/readout_*；面 digest：s1_1x2 11563542 / s1_ah
+  63933137 / s1_ou 79978ddb / s2_had 6639f929 / s2_hhad e7883a5a /
+  s2_ttg d758c860 / s3_had 1dead5bd / s3_hhad 465fa0e7 / s3_ttg
+  dd1caf47）。确定性双证：主判面两跑逐位一致；Shin 列补建后旧列
+  值逐位不变（九面 0 mismatch——主读数与补建前同面）。
+- 读数 JSON（判决唯一来源）：`23-e56-replay-readings.json`；Shin 臂
+  `23-e56-replay-shin-arm.json`；覆盖账 `23-coverage-account.json`；
+  面审计 `23-faces-audit.json`；跑数日志 `23-faces.log`/
+  `23-replay.log`/`23-shin-arm.log`。
 - 预算兑现：faces ~4 分钟/跑×3（确定性验证含一跑）、replay 8 分钟、
   book-close 重建 3 分钟——全在「分钟至小时级」预算内；零 peeking
   （读数前只有覆盖/供给计数落盘）。

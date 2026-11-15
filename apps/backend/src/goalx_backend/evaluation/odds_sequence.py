@@ -111,6 +111,41 @@ def devig3(h: float, d: float, a: float) -> tuple[float, float, float]:
     return ih / total, ida / total, ia / total
 
 
+def shin_probs(odds: Sequence[float]) -> tuple[float, ...]:
+    """
+    K 向 Shin 去水（敏感性臂锚——§1 去水协议「简单归一主锚+Shin 臂」）。
+
+    E-40 锚臂同式（edge-audit-20261109/run_route_a 三向）推广到 K 向：
+    p_i(z)=(sqrt(z²+4(1−z)·r_i²/S)−z)/(2(1−z))，r_i=1/o_i、S=Σr；二分 z
+    至 Σp=1。无水分（S≤1+1e-12）退化为简单归一。只报不判（臂不进门）。
+    """
+    raw = [1.0 / float(o) for o in odds]
+    total = math.fsum(raw)
+    if total <= 1.0 + 1e-12:
+        return tuple(r / total for r in raw)
+
+    def probs_at(z: float) -> list[float]:
+        return [
+            (math.sqrt(z * z + 4.0 * (1.0 - z) * r * r / total) - z) / (2.0 * (1.0 - z))
+            for r in raw
+        ]
+
+    lo, hi = 0.0, 0.9999
+    if math.fsum(probs_at(hi)) > 1.0:
+        z = hi
+    else:
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            if math.fsum(probs_at(mid)) > 1.0:
+                lo = mid
+            else:
+                hi = mid
+        z = (lo + hi) / 2
+    probs = probs_at(z)
+    s = math.fsum(probs)
+    return tuple(p / s for p in probs)
+
+
 def build_median_track(
     events: Sequence[tuple[int, str, float]],
 ) -> list[tuple[int, float]]:
