@@ -1,0 +1,61 @@
+{
+  "gate_run_at": "2026-11-15T11:27:10+08:00",
+  "crosscheck_source": ".scratch/25-e58-dissect/decade-context-rebuild.json",
+  "idempotence_source": ".scratch/25-e58-dissect/idempotence.json",
+  "decade_stats": {
+    "face_version": "decade_context_v1",
+    "universe_rows": 49239,
+    "context_rows": 49239,
+    "schedule_rows": 98478,
+    "rows_digest": "ca5dac70fd6cc570ef60b62d1dae1dc769cb94d2b74531f4f92faff117694b74",
+    "rebuilt_at": "2026-11-15T00:00:00+00:00",
+    "standings_scope_excluded": 82,
+    "season_boundary_keyed_rows": 102,
+    "cup_rows": 6044,
+    "league_rows": 43195,
+    "standings_null_cup": 6044,
+    "unsettled_rows": 0,
+    "next_fixture_semantics": "end_state_schedule"
+  },
+  "crosscheck": {
+    "n_baseline": 22182,
+    "n_compared": 22182,
+    "mine_only": 63840,
+    "baseline_only": 0,
+    "baseline_only_boundary_keyed": 0,
+    "deviations": {
+      "pts_total": 0,
+      "pts_home": 0,
+      "pts_away": 0,
+      "played": 0,
+      "matchday_index": 0,
+      "rank_total": 0,
+      "tie_flag": 0
+    },
+    "baseline_rebuilt_at": "2026-11-13T19:07:03+00:00"
+  },
+  "book_close_state": {
+    "watermark_observed_at": "2026-11-10T17:00:07.000+00:00",
+    "last_full_run_at": "2026-11-15T03:18:52+00:00",
+    "stats": {
+      "face_version": "book_close_alignment_v1",
+      "mode": "full",
+      "rows": 8470926,
+      "sids_recomputed": null
+    }
+  },
+  "coverage_min_cell": {
+    "book": "Betfair",
+    "league": "比甲",
+    "coverage": 0.9874
+  },
+  "face_rows": 8470926,
+  "invalid_odds_rows": 64,
+  "tm_snapshot_counts": {
+    "player_valuations": 656301,
+    "appearances": 1894350,
+    "games": 88958,
+    "game_lineups": 3179016
+  },
+  "bridge_links": 12343
+}

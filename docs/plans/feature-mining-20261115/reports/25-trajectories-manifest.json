@@ -1,0 +1,29 @@
+{
+  "note": "逐场判读轨迹 gz 原件不入 git（重跑逐字节可再生+研究库已持久化）",
+  "persisted_in_research_db": "e58_judge_rows",
+  "generated_at": "2026-11-15T12:04:27+08:00",
+  "files": {
+    "a_w1_main.csv.gz": "18b88a4cfb24b33bff100da96019801a4915641c915e5e861a439c8cf11817d3",
+    "a_w1_shin.csv.gz": "8f735a05df24697174e94de10d991f9655a0ebd40fd14f447fa76bf9615875c6",
+    "a_w2_main.csv.gz": "76bbbe880726184558101bba0dc4801ba09b388b70a5982b7ec4d89939bdc5d9",
+    "a_w2_shin.csv.gz": "c8ce43d0396176997d73814cf649703b859daba2bee6bc8b5044f54b3af3a7fd",
+    "a_w3_main.csv.gz": "4f78009e2ecdda5fa77b2aabbcb811651c2e0044e81d5978ede06c7ca0acf472",
+    "a_w3_shin.csv.gz": "fe843ce33ab8877d3d7d4b86372c18b3ac82e339b8f3f8ad6555b04b76bab029",
+    "b1_main.csv.gz": "f28f100500b4b82cdfedc2a889b52ad4b01bb1da44f2f1020b07717fa07fd2b8",
+    "b1_shin.csv.gz": "10aef4c350d300f51f1efb78cffc76689de0d78fb47200ac7fa09ca50fd42ffa",
+    "b2_cup_arm_main.csv.gz": "58c3cf24fe8a135dc7821c6d484d02d3b291916fc3fccc3563293c580b4ed9cc",
+    "b2_cup_arm_shin.csv.gz": "e5c02cadb6dd3cfaf61d5da8ee1a54f7fc78f600168b86205639c13bfc162579",
+    "b2_main.csv.gz": "b7217726267f5723f27c09ab3fadaf35c51476e9536c92999b9fcfcc6af76678",
+    "b2_min14_main.csv.gz": "cae0d54f91011bba631466fe91ef9b1f655220f28efe5d325f5b777c23376650",
+    "b2_min14_shin.csv.gz": "2b89ea4994331e37693af8483fc9066242ec51aa7a9bb80b7ed18791f40f0367",
+    "b2_min7_main.csv.gz": "e51fd02cdbf07050a907ceda5173a71fabc313e02611dd409dc40080a74d6f32",
+    "b2_min7_shin.csv.gz": "4801a85ed0fe5e96a6ef00e2d08434e8b8f372b352fbb5c29a2e50542409962f",
+    "b2_shin.csv.gz": "710e2f1537fd851ddfe2f9d92f04f1daeb5b605f87d5d31acc25e002074dcf62",
+    "b3_main.csv.gz": "c5b6ae71f5575429a061895ca3f343217a5da24115163f0daca02180481bf9f7",
+    "b3_shin.csv.gz": "bcc021124a93348ceb124ca718be0f006fc9b05c4add07e69a05d8e9bf749e4d",
+    "b4_main.csv.gz": "6a89383c59185893294c6944ad92fcd958661da126fb073c4946ee9b954f2b00",
+    "b4_shin.csv.gz": "23fea1699fb7115af5971e094f2c3c75f6eafd7eda9999047e0063a5faa4580c",
+    "b5_main.csv.gz": "230fa4e1c66e9c7975514dd0deebf1d2a2efaaeaf8126d288a827bebe082d53d",
+    "b5_shin.csv.gz": "d6694a05030781f8ccf2ee40a2bba072af3006597a4dc92d158aefce443923ed"
+  }
+}
