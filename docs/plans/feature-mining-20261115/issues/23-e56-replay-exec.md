@@ -12,3 +12,4 @@ Status: closed
 - 判决=方向 A「赔率序列形态含市场收盘未承载的预测信息，为可复现特征候选」；毕业去向=特征面建模集成票；不触发下注面。tier3 臂零分歧；τ* 全格 0.05。
 - Shin 臂（§1 去水协议补齐，只报不判、τ 冻结复用）：五赔率向量格全阴同构（`reports/23-e56-replay-shin-arm.json`）。
 - 报告 `reports/23-e56-replay.md`；读数 `reports/23-e56-replay-readings.json`；总账 E-56 已 append dated 结果块。
+- correctness 批修 F1-F6 落账（同日）：聚类稳健 adj≤0.0113 存活不动/era 表述更正/机制归因限定（三臂静态对照入毕业票 intake 第一门，候选读作载体待判）/tau_key 审计缺口注记——判决数字零改动。
