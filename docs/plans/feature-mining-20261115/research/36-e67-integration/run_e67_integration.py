@@ -39,8 +39,9 @@
    （face 双跑 digest 一致门；arms=新 run_id 追加）。
 7. **数据面**：主库 data/goalx.db 只读（haircut 校准值核对+指纹 db 面）；
    语料=~/goalx-data（corpus.duckdb 只读桥）；桥与 run 落 worktree 本地
-   研究库 data/goalx-research-fm36.db（桥由 jc-srct-identity 确定性重建，
-   票 33 桥金值 15 项逐位复现门随 face 阶段前置）。
+   研究库 data/goalx-research-fm36.db（桥由 jc-srct-identity **同工具确定性
+   重建**，票 33 桥金值门随 face 阶段前置——**15 项全门的计数子集 7 项**
+   〔率值/ambiguous/挂因三分支不在重建对账面〕，终审 F4 注记）。
 """
 
 from __future__ import annotations
@@ -95,7 +96,8 @@ ARM_SPECS = (
     ("fm36-gbm-jc", "gbm", "grid", "on"),
 )
 
-# 桥金值（票 33 §1.2 门①；确定性重建必须逐位复现）
+# 桥金值（票 33 §1.2 门①的计数子集 7/15 项——率值/ambiguous/挂因分支
+# 不在重建对账面，终审 F4 注记；同工具 jc-srct-identity 确定性重建逐位复现）
 BRIDGE_GOLDEN: dict[str, float] = {
     "total": 32_648, "linked": 29_943, "mismatch": 88,
     "tier1": 9_724, "tier2": 11_137, "tier3": 7_189, "tier4": 1_893,
