@@ -240,3 +240,54 @@ def test_monthly_folds_expanding() -> None:
     for f in folds:
         assert all(r["kms"] < f["cut_ms"] for r in f["train"])
         assert all(f["cut_ms"] <= r["kms"] < f["cut_ms"] + step for r in f["eval"])
+
+
+# —— 真库金值漂移绊线（tracked 报告面钉值；语料=分析日冻结只读） ——
+# 覆盖/回放 json 是 01/02 对冻结语料的单次读数落账——若重跑后这些数漂移，
+# 本测试红=面变化需人裁（一读不回头的守门形态，非普通回归）。
+
+_GOLD_COVERAGE = {
+    "identity_face.leg_rows_total": 8745,
+    "identity_face.home_leg_srctp05": 5992,
+    "identity_face.away_leg_srctm05": 2753,
+    "book_face.rows_total": 78584,
+    "h_x2_fixed_panel_rows": 5535,
+    "jc_face.abs1_rows": 26587,
+    "jc_face.world_joined": 4923,
+    "jc_face.settlement_check.disagree": 0,
+    "universe.season_2627_excluded_monitor": 1481,
+}
+
+
+def _fetch(dct: dict, dotted: str) -> object:
+    cur: object = dct
+    for part in dotted.split("."):
+        assert isinstance(cur, dict)
+        cur = cur[part]
+    return cur
+
+
+def test_tracked_face_gold_no_drift() -> None:
+    import json
+
+    cov = json.loads(
+        (
+            _REPO / "docs/plans/feature-mining-20261115/reports/30-e63-coverage.json"
+        ).read_text(encoding="utf-8")
+    )
+    rep = json.loads(
+        (
+            _REPO / "docs/plans/feature-mining-20261115/reports/30-e63-parity.json"
+        ).read_text(encoding="utf-8")
+    )
+    for key, want in _GOLD_COVERAGE.items():
+        assert _fetch(cov, key) == want, f"覆盖面金值漂移：{key}"
+    gold_replay = {
+        ("H-X1", "n"): 8745,
+        ("H-X2", "n"): 5535,
+        ("H-X3", "n_rows"): 78584,
+        ("H-X4", "n"): 4923,
+        ("H-X5", "n_read"): 5928,
+    }
+    for (hypo, field), want in gold_replay.items():
+        assert rep["hypotheses"][hypo][field] == want, f"回放面金值漂移：{hypo}.{field}"
