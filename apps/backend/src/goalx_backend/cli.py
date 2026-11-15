@@ -1043,7 +1043,9 @@ def _cmd_hhad_replay(args: argparse.Namespace) -> None:
     if not bridge.exists():
         raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
     store = CorpusStore(settings.corpus_root)
-    jc_gold = store.gold_path("goalx", "jc_hhad_close") / "all" / "data.parquet"
+    jc_gold = (
+        store.gold_path(GOLD_PROVIDER, GOLD_JC_HHAD_DATASET) / "all" / "data.parquet"
+    )
     if not jc_gold.exists():
         raise SystemExit(f"jc hhad gold 面缺席（先跑 jc-hhad-gold）: {jc_gold}")
     try:

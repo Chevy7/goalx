@@ -143,8 +143,9 @@ def _build_rows() -> list[tuple]:
 _ROWS = _build_rows()
 
 
-def _duck_face() -> duckdb.DuckDBPyConnection:
+def _duck_face(rows: list[tuple] | None = None) -> duckdb.DuckDBPyConnection:
     cols = list(dict.fromkeys(list(_MF_CORE) + list(MF_PREMATCH_FEATURES)))
+    table_rows = rows if rows is not None else _ROWS
     ddl = ", ".join(
         f"{c} VARCHAR"
         if c in ("sid", "league", "era", "home", "away", "season")
@@ -160,7 +161,7 @@ def _duck_face() -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
     con.execute(f"CREATE TABLE match_features ({ddl})")
     # 赛前特征列给定值（Elo 差量随 sup 单调——给 B/C 可学信号）
-    for sid, lg, ko, home, away, hg, ag, sup, ou, era in _ROWS:
+    for sid, lg, ko, home, away, hg, ag, sup, ou, era in table_rows:
         vals = dict.fromkeys(cols)
         vals.update(
             sid=sid,
@@ -186,10 +187,12 @@ def _duck_face() -> duckdb.DuckDBPyConnection:
     return con
 
 
-def _jc_gold_parquet(tmp_path: Path) -> Path:
+def _jc_gold_parquet(tmp_path: Path, table_rows: list[tuple] | None = None) -> Path:
     root = tmp_path / "gold" / "jc_hhad_close"
     rows = []
-    for sid, _, _, _, _, hg, ag, _, _, _ in _ROWS:
+    for sid, _, _, _, _, hg, ag, _, _, _ in (
+        table_rows if table_rows is not None else _ROWS
+    ):
         line = -1.0 if hg >= ag else 1.0
         margin = hg - ag + int(line)
         # JC 收盘锚：真结果侧轻微倾斜（E-56 谱系 ΔLL 可非零）
@@ -275,3 +278,53 @@ def test_replay_deterministic(tmp_path: Path, small_pools: None) -> None:
     finally:
         con.close()
     assert r1 == r2
+
+
+def test_warmup_anchored_to_face_start(tmp_path: Path, small_pools: None) -> None:
+    """correctness F1 回归：warm-up 锚=读数面起点（含被跳过的首周行）。
+
+    面起 08-01（种子周，无训练面被跳过）；首预测周 08-21（面起+20d，
+    warm-up 内）；次预测周 09-05（面起+35d ≥28 → **须入 lineage**——
+    锚在首个被预测行（08-21）时仅 +15d 会被误剔）。
+    """
+    tweaked = [r for r in _ROWS if r[0] not in ("w1", "w2", "w3", "w4")]
+    tweaked += [
+        ("x1", "英超", "2023-08-21 20:00", "曼联", "曼城", 1, 2, 0.5, 2.5, "psc_proxy"),
+        (
+            "x2",
+            "英冠",
+            "2023-08-21 21:00",
+            "利兹",
+            "桑德兰",
+            0,
+            1,
+            1.0,
+            2.5,
+            "psc_proxy",
+        ),
+        ("y1", "英超", "2023-09-05 20:00", "曼联", "曼城", 2, 1, 0.5, 2.5, "psc_proxy"),
+        (
+            "y2",
+            "英冠",
+            "2023-09-05 21:00",
+            "利兹",
+            "桑德兰",
+            1,
+            1,
+            1.0,
+            2.5,
+            "psc_proxy",
+        ),
+    ]
+    con = _duck_face(tweaked)
+    try:
+        report = hhad_replay.run_hhad_replay(con, _jc_gold_parquet(tmp_path, tweaked))
+    finally:
+        con.close()
+    # y 行（面起+35d）必须进 lineage（x 行 +20d 不进）
+    warm_n = sum(c["n"] for c in report["lineage_cells"].values())
+    warm_rows_per_arm = sum(
+        c["n"] for k, c in report["lineage_cells"].items() if k.startswith("C|")
+    )
+    assert warm_rows_per_arm == 6  # y1/y2+v1..v4；锚漂移到 08-21 时 y 被误剔=4
+    assert warm_n == 2 * warm_rows_per_arm

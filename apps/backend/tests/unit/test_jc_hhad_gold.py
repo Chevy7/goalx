@@ -8,6 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pyarrow.parquet as pq
+import pytest
 
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.jc_hhad_features import build_jc_hhad_face_full
@@ -182,3 +183,33 @@ def test_mid_of_sid_matches_face_resolution(tmp_path: Path):
     assert mid_of_sid["s1"] == "m3"
     assert audit["dup_sid_resolved"] == 1
     assert face["s1"].as_of_ms == KICKOFF_MS - 10 * 60_000
+
+
+def test_empty_face_refuses_overwrite(tmp_path: Path):
+    """correctness F2 回归：空桥面（0 链接）重建不得清既有好 gold 面。"""
+    store = _store_with_bronze(tmp_path)
+    con = _duck_fixture(tmp_path)
+    try:
+        build_jc_hhad_gold(store, con, _bridge_db(tmp_path))
+    finally:
+        con.close()
+    root = store.gold_path("goalx", "jc_hhad_close")
+    good_bytes = (root / "all" / "data.parquet").read_bytes()
+    # 空桥库：建表零行（load_bridge_links 空）
+    empty_db = tmp_path / "empty-bridge.db"
+    import sqlite3
+
+    conn = sqlite3.connect(empty_db)
+    conn.executescript(
+        "CREATE TABLE jc_srct_identity (jc_match_id TEXT PRIMARY KEY, sid TEXT,"
+        " tier TEXT, status TEXT, score_check TEXT, meta TEXT)"
+    )
+    conn.commit()
+    conn.close()
+    con = _duck_fixture(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="空面"):
+            build_jc_hhad_gold(store, con, empty_db)
+    finally:
+        con.close()
+    assert (root / "all" / "data.parquet").read_bytes() == good_bytes

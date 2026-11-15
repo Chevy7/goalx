@@ -312,7 +312,10 @@ def run_hhad_replay(
         preds.extend(
             _predict_row(r, week_key, dc_arts, sk_art, gbm_art) for r in week_rows
         )
-    return _metrics(preds, coverage | audit)
+    # warm-up 锚=全读数面起点（含首周跳过行——fm23 同口径；锚在首个被预测
+    # 行会使有效 warm-up 随首周缺口漂移延长，correctness F1）
+    face_start = min(r.kickoff for r in face) if face else None
+    return _metrics(preds, coverage | audit, face_start=face_start)
 
 
 def _y_index(r: HhadReplayRow) -> int:
@@ -320,9 +323,10 @@ def _y_index(r: HhadReplayRow) -> int:
     return 0 if margin > 0 else (1 if margin == 0 else 2)
 
 
-def _lineage_block(preds: list[dict[str, Any]]) -> dict[str, Any]:
+def _lineage_block(
+    preds: list[dict[str, Any]], face_start: str | None
+) -> dict[str, Any]:
     """主指标块：6 格 × 两臂 ΔLL vs JC 收盘（warm-up 外），BH 跨 12 格。"""
-    face_start = min(p["kickoff"] for p in preds) if preds else None
 
     def past_warmup(p: dict[str, Any]) -> bool:
         # E-56 谱系 warm-up：面起 28 日外（fm23 同款）
@@ -383,7 +387,9 @@ def _lineage_block(preds: list[dict[str, Any]]) -> dict[str, Any]:
     return {"lineage_cells": lineage, "lineage_any_significant": any_sig}
 
 
-def _metrics(preds: list[dict[str, Any]], audit: dict[str, int]) -> dict[str, Any]:
+def _metrics(
+    preds: list[dict[str, Any]], audit: dict[str, int], *, face_start: str | None
+) -> dict[str, Any]:
     """Prereg §4 指标：资格门 + 12 格主指标（BH）+ 分层 RPS + 判读词。"""
     arms = ("A", "B", "C")
     by_arm: dict[str, list[tuple[tuple[float, float, float], int]]] = {
@@ -442,7 +448,7 @@ def _metrics(preds: list[dict[str, Any]], audit: dict[str, int]) -> dict[str, An
         "rps": float(np.mean([rps(pr, y) for pr, y in jc_rows])) if jc_rows else None,
     }
     # 主指标块（§4.1/§4.5：warm-up+12 格+BH）
-    lineage_block = _lineage_block(preds)
+    lineage_block = _lineage_block(preds, face_start)
     report["lineage_cells"] = lineage_block["lineage_cells"]
     report["verdict"] = {
         "gate": {arm: g.get("superior") for arm, g in gate.items()},

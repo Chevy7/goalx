@@ -133,6 +133,14 @@ def build_jc_hhad_gold(
             }
         )
     root = store.gold_path(provider, dataset)
+    prior = root / "all" / "data.parquet"
+    if not rows and prior.exists():
+        # 空面重建清零旧好面是红线（jc_srct_identity degraded 同款）——
+        # 桥缺失/空库不得静默覆盖（correctness F2）
+        raise ValueError(
+            f"空面（0 行）拒绝覆盖既有 gold 面: {prior}"
+            + "——先查桥库路径（jc-srct-identity 是否跑对库）"
+        )
     write_partition(root / "all", rows, JC_HHAD_GOLD_SCHEMA)
     report: dict[str, object] = {
         "gold_version": GOLD_JC_HHAD_VERSION,
