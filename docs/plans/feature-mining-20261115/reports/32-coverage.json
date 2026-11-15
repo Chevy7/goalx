@@ -1,0 +1,21 @@
+{
+  "run_at": "2026-11-15T12:00:00+08:00",
+  "coverage": {
+    "bridge_linked": 29943,
+    "bridge_miss": 2705,
+    "silver_matches": 71521,
+    "not_linked_dropped": 41942,
+    "had_invalid_dropped": 1123,
+    "no_consensus_dropped": 4688,
+    "had_rows": 23768,
+    "hhad_rows": 24891,
+    "ttg_rows": 24891,
+    "rows_tier_tier1": 23682,
+    "rows_tier_tier4": 4742,
+    "rows_tier_tier2": 27558,
+    "rows_tier_tier3": 17568,
+    "rows_score_check_mismatch": 3
+  },
+  "rows_total": 73550,
+  "cells_total": 1003
+}

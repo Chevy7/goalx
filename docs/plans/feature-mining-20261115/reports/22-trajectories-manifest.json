@@ -1,0 +1,17 @@
+{
+  "note": "逐场判读轨迹 gz 原件不入 git（重跑逐字节可再生+研究库已持久化）",
+  "persisted_in_research_db": "e55_judge_rows",
+  "generated_at": "2026-11-15T10:55:06+08:00",
+  "files": {
+    "w1_main.csv.gz": "140e20428398ef5975e4d2338540d036089e318a406a925be07aa6c69b512f17",
+    "w1_shin.csv.gz": "f7190491b559a8f4ad80358ef3813be474df94ca0ad9dfc15c0a09028e25c85a",
+    "w2_cup_arm_main.csv.gz": "b65bbfcc1c766937ea0845f8454adc819e8c72db168785e7f57f72cc4bfb691b",
+    "w2_cup_arm_shin.csv.gz": "a00ce7d008e517a2f9b5fbbafb408963987cdf1461c5f4e3315f91ceb67ca291",
+    "w2_main.csv.gz": "3ae50ff0f9f74aad19764ccfc55a7697623ebe87822faf1394d6d1384c13f2ec",
+    "w2_shin.csv.gz": "852d2af4b048bd4bb1e42aee3c1f9cd190e155a5cc77911fe08bb55303a70972",
+    "w3_main.csv.gz": "35386896c4cd4d4046ec00afe2acf1895b72166ef64a80912b9c13893f005fb6",
+    "w3_next_arm_main.csv.gz": "4131672a5d199603c4a7d5745a3bc3ad13731916fa3b47001ad5b5cc6c49c2fd",
+    "w3_next_arm_shin.csv.gz": "1057da44c1901687fae730213f29c8e697a158284681bdec15dcb17047f8db20",
+    "w3_shin.csv.gz": "23fedbe25a8bd0e2189bec80fcb81ac09f6c08cea0220c607d653babcbc70d99"
+  }
+}
