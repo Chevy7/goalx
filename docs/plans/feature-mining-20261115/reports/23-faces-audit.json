@@ -1,0 +1,93 @@
+{
+  "built_at": "2026-11-15T11:41:24+08:00",
+  "digests": {
+    "s1_1x2": "11563542056b3d12",
+    "s1_ah": "63933137aa252316",
+    "s1_ou": "79978ddb4f630a42",
+    "s2_had": "6639f92991d7c58d",
+    "s2_hhad": "e7883a5a525ef8bc",
+    "s2_ttg": "d758c860c5aec2e1",
+    "s3_had": "1dead5bda1cb0c9f",
+    "s3_hhad": "465fa0e776143f9f",
+    "s3_ttg": "dd1caf479b4277a6"
+  },
+  "row_counts": {
+    "s1_1x2": 42262,
+    "s1_ah": 44562,
+    "s1_ou": 45356,
+    "s2_had": 25234,
+    "s2_hhad": 26237,
+    "s2_ttg": 29131,
+    "s3_had": 21420,
+    "s3_hhad": 18931,
+    "s3_ttg": 27642
+  },
+  "audits": {
+    "s1_1x2": {
+      "universe": 47758,
+      "no_events": 0,
+      "baseline_lt5": 5,
+      "rows": 42262
+    },
+    "s1_ah": {
+      "universe": 47758,
+      "no_events": 0,
+      "baseline_lt5": 11,
+      "push": 3175,
+      "tv_identity_violations": 0,
+      "rows": 44562
+    },
+    "s1_ou": {
+      "universe": 47758,
+      "no_events": 0,
+      "baseline_lt5": 10,
+      "push": 2382,
+      "tv_identity_violations": 0,
+      "rows": 45356
+    },
+    "s2_had": {
+      "bridge_rows": 29131,
+      "no_events": 1215,
+      "pit_empty": 2682,
+      "baseline_invalid": 0,
+      "invalid_event_rows": 11,
+      "rows": 25234
+    },
+    "s2_hhad": {
+      "bridge_rows": 29131,
+      "no_events": 0,
+      "pit_empty": 2894,
+      "baseline_invalid": 0,
+      "invalid_event_rows": 8,
+      "rows": 26237
+    },
+    "s2_ttg": {
+      "bridge_rows": 29131,
+      "no_events": 0,
+      "pit_empty": 0,
+      "baseline_invalid": 0,
+      "invalid_event_rows": 7,
+      "rows": 29131
+    },
+    "s3_had": {
+      "rows": 21420
+    },
+    "s3_hhad": {
+      "rows": 18931,
+      "jc_line_push": 5586
+    },
+    "s3_ttg": {
+      "rows": 27642
+    }
+  },
+  "top8_ids": {
+    "Bet 365": "srct:1x2:281",
+    "Pinnacle": "srct:1x2:177",
+    "William Hill": "srct:1x2:115",
+    "Ladbrokes": "srct:1x2:82",
+    "Crown": "srct:1x2:545",
+    "Interwetten": "srct:1x2:104",
+    "1xBet": "srct:1x2:1047",
+    "Betfair": "srct:1x2:2"
+  }
+}

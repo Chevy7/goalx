@@ -1,0 +1,117 @@
+{
+ "machine_built_at": "2026-11-15 12:18:51",
+ "coverage": {
+  "obs_counts": {
+   "had": {
+    "[1.0,1.5)": 7377,
+    "[1.5,2.0)": 8966,
+    "[2.0,2.5)": 7770,
+    "[2.5,3.5)": 21833,
+    "[3.5,5.0)": 15638,
+    "[5.0,8.0)": 7207,
+    "[8.0,∞)": 2513
+   },
+   "hhad": {
+    "[1.0,1.5)": 10,
+    "[1.5,2.0)": 3246,
+    "[2.0,2.5)": 6930,
+    "[2.5,3.5)": 10563,
+    "[3.5,5.0)": 4814,
+    "[5.0,8.0)": 9,
+    "[8.0,∞)": 0
+   },
+   "ttg": {
+    "[1.0,1.5)": 0,
+    "[1.5,2.0)": 0,
+    "[2.0,2.5)": 0,
+    "[2.5,3.5)": 2159,
+    "[3.5,5.0)": 3014,
+    "[5.0,8.0)": 0,
+    "[8.0,∞)": 0
+   }
+  },
+  "leagues": [
+   "德甲",
+   "意甲",
+   "挪超",
+   "欧冠杯",
+   "欧罗巴杯",
+   "比甲",
+   "法甲",
+   "苏超",
+   "英冠",
+   "英超",
+   "荷甲",
+   "葡超",
+   "西甲"
+  ],
+  "pool_obs_had": 19710
+ },
+ "assembly_audit": {
+  "universe_settled": 49239,
+  "bridge_linked": 29943,
+  "sharp_had": {
+   "top8_rows_read": 349622,
+   "sids_consensus": 43743,
+   "floor_or_invalid_miss": 5
+  },
+  "ah_close_book_rows": 1098036,
+  "ou_close_book_rows": 1046561,
+  "jc_rows_scanned": {
+   "had": 119025,
+   "hhad": 123932,
+   "ttg": 444646
+  },
+  "jc_close_matches": {
+   "had": 28326,
+   "hhad": 29579,
+   "ttg": 29579
+  },
+  "pool_ttt14_smi": 10459,
+  "bridge_tier_dist": {
+   "tier1": 9724,
+   "tier2": 11137,
+   "tier3": 7189,
+   "tier4": 1893
+  },
+  "had": {
+   "rows": 23768,
+   "drops": {
+    "sharp_missing": 4558
+   }
+  },
+  "hhad": {
+   "rows": 8524,
+   "drops": {
+    "ah_ladder_unidentified": 21055
+   },
+   "ladder_resid_pp": {
+    "p50": 0.0,
+    "p90": 1.218,
+    "max": 4.926
+   }
+  },
+  "ttg": {
+   "rows": 5171,
+   "drops": {
+    "sp_missing_or_invalid": 15702,
+    "ou_all_lines_missing": 8706
+   },
+   "bracket_identified": {
+    "0": 0,
+    "1": 0,
+    "2": 127,
+    "3": 4747,
+    "4": 289,
+    "5": 10,
+    "6": 0,
+    "7": 0
+   }
+  },
+  "ttg_full_chain_matches": 0,
+  "ttg_telescope_worst_dev": 0.0,
+  "ttg_panel_monotonicity_violations": 177,
+  "identity_result": "全过（Σπ≡1×双面 / ttg 全链望远镜粗护栏≤5pp / hhad 护栏非负 / OU 面板单调违反≤50%）",
+  "built_at": "2026-11-15 12:18:50"
+ }
+}
