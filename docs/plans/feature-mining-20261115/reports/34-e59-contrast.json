@@ -1,0 +1,354 @@
+{
+  "ticket": "34-e59-contrast",
+  "read_at": "2026-11-15T05:58:19+00:00",
+  "analysis_date": "2026-11-15T00:00:00.000+00:00",
+  "prereg": "docs/plans/feature-mining-20261115/research/34-e59-contrast-prereg.md",
+  "face_pins": {
+    "watermark_observed_at": "2026-11-10T17:00:07.000+00:00",
+    "last_full_run_at": "2026-11-15T05:14:52+00:00",
+    "n_panel_rows": 325143,
+    "n_residual_rows": 250217,
+    "n_baseline_matches": 40677,
+    "identity_checks": {
+      "max_abs_sum_d": 1.5543122344752192e-15,
+      "max_abs_prob_sum_dev": 1.5543122344752192e-15,
+      "max_abs_sum_a": 1.5334955527634975e-15
+    }
+  },
+  "reproduction_gate": {
+    "face_rows_8.47M": {
+      "ok": true,
+      "detail": "rows=8470926（金值级 8470926±50000）"
+    },
+    "invalid_odds_rows": {
+      "ok": true,
+      "detail": "invalid=64（金值 64）"
+    },
+    "boundary_rows": {
+      "ok": true,
+      "detail": "boundary=20941（金值 20941）"
+    },
+    "top8x14_min_cell": {
+      "ok": true,
+      "detail": "min_cell={'book': 'Betfair', 'league': '比甲', 'coverage': 0.9874}（线 ≥0.987）"
+    },
+    "leagues_14": {
+      "ok": true,
+      "detail": "leagues=14"
+    },
+    "books_unmatched_empty": {
+      "ok": true,
+      "detail": "unmatched=[]"
+    },
+    "coverage_min_cell": {
+      "book": "Betfair",
+      "league": "比甲",
+      "coverage": 0.9874
+    }
+  },
+  "main_contrast": {
+    "n": 36706,
+    "n_group_pos": 33072,
+    "n_group_nonpos": 3634,
+    "n_clusters": 8453,
+    "mean_pos": 0.00024966077133932804,
+    "mean_nonpos": -0.0022720916427777945,
+    "delta": 0.0025217524141171225,
+    "se_cl": 0.008940053835327016,
+    "z_cl": 0.2820735155030395,
+    "p_cl": 0.3889435702777452,
+    "se_row": 0.008031125444501476,
+    "z_row": 0.313997388229522,
+    "p_row": 0.3767615112084709,
+    "baseline_kind": "simple",
+    "gamma": 0.05760658711625747,
+    "n_rows": 36706,
+    "miscal_raw_pp": 1.2552540786536588,
+    "delta_raw_pp": 0.2405961341566891,
+    "group_share_pos": 0.900997112188743,
+    "mean_abs_aH_pos_pp": 1.14684630881454,
+    "mean_abs_aH_nonpos_pp": 0.16751116382645728,
+    "pooled_residual_after_calibration": -3.276092535281408e-15,
+    "label": "主锚（top-8 中位→简单归一）",
+    "o_pos": 16346.0,
+    "o_nonpos": 1594.0,
+    "rate_pos": 0.4942549588776004,
+    "rate_nonpos": 0.43863511282333517,
+    "delta_pp": 0.25217524141171227,
+    "thin_arm_note": null
+  },
+  "shin_arm": {
+    "n": 36706,
+    "n_group_pos": 33072,
+    "n_group_nonpos": 3634,
+    "n_clusters": 8453,
+    "mean_pos": 4.685902990530491e-05,
+    "mean_nonpos": -0.0004264506981447464,
+    "delta": 0.00047330972805005134,
+    "se_cl": 0.00893929863510518,
+    "z_cl": 0.05294707642849459,
+    "p_cl": 0.47888703770437185,
+    "se_row": 0.008026918040317752,
+    "z_row": 0.05896531217494716,
+    "p_row": 0.4764898684460046,
+    "baseline_kind": "shin",
+    "gamma": 0.03368031991515474,
+    "n_rows": 36706,
+    "miscal_raw_pp": 0.7263409068677509,
+    "delta_raw_pp": 0.038687834970793214,
+    "group_share_pos": 0.900997112188743,
+    "mean_abs_aH_pos_pp": 1.14684630881454,
+    "mean_abs_aH_nonpos_pp": 0.16751116382645728,
+    "pooled_residual_after_calibration": -8.114736414499918e-16,
+    "label": "Shin 规范基线臂",
+    "o_pos": 16346.0,
+    "o_nonpos": 1594.0,
+    "rate_pos": 0.4942549588776004,
+    "rate_nonpos": 0.43863511282333517,
+    "delta_pp": 0.04733097280500513,
+    "thin_arm_note": null
+  },
+  "era_robustness": {
+    "validation_split": {
+      "2022-23": {
+        "n": 17926,
+        "n_group_pos": 16024,
+        "n_group_nonpos": 1902,
+        "n_clusters": 4178,
+        "mean_pos": -0.0004475910974566251,
+        "mean_nonpos": 0.00377087263177928,
+        "delta": -0.004218463729235906,
+        "se_cl": 0.012723645958050742,
+        "z_cl": -0.3315451988481903,
+        "p_cl": 0.6298836470654015,
+        "se_row": 0.011253699252685342,
+        "z_row": -0.37485129418482566,
+        "p_row": 0.6461144681162281,
+        "baseline_kind": "simple",
+        "gamma": 0.09335102463219279,
+        "n_rows": 17926,
+        "miscal_raw_pp": 2.044267517823407,
+        "delta_raw_pp": -0.43338062570697844,
+        "group_share_pos": 0.8938971326564766,
+        "mean_abs_aH_pos_pp": 1.1076173900278372,
+        "mean_abs_aH_nonpos_pp": 0.17083704695231167,
+        "pooled_residual_after_calibration": -4.57813711816867e-17,
+        "label": "验证窗分季 2022-23",
+        "o_pos": 7983.0,
+        "o_nonpos": 861.0,
+        "rate_pos": 0.498190214677983,
+        "rate_nonpos": 0.4526813880126183,
+        "delta_pp": -0.42184637292359056,
+        "thin_arm_note": null
+      },
+      "2023-24": {
+        "n": 18780,
+        "n_group_pos": 17048,
+        "n_group_nonpos": 1732,
+        "n_clusters": 4275,
+        "mean_pos": 0.0010151865298544539,
+        "mean_nonpos": -0.00999243646706625,
+        "delta": 0.011007622996920704,
+        "se_cl": 0.012511031851043394,
+        "z_cl": 0.8798333445216744,
+        "p_cl": 0.18947479905156145,
+        "se_row": 0.011477540205416211,
+        "z_row": 0.9590576726297368,
+        "p_row": 0.16876484607283204,
+        "baseline_kind": "simple",
+        "gamma": 0.023151994032555415,
+        "n_rows": 18780,
+        "miscal_raw_pp": 0.5021201643535043,
+        "delta_raw_pp": 1.0945175293171299,
+        "group_share_pos": 0.9077742279020234,
+        "mean_abs_aH_pos_pp": 1.1837189152574141,
+        "mean_abs_aH_nonpos_pp": 0.16385883720672578,
+        "pooled_residual_after_calibration": -7.567015290309906e-19,
+        "label": "验证窗分季 2023-24",
+        "o_pos": 8363.0,
+        "o_nonpos": 733.0,
+        "rate_pos": 0.4905560769591741,
+        "rate_nonpos": 0.42321016166281755,
+        "delta_pp": 1.1007622996920703,
+        "thin_arm_note": null
+      }
+    },
+    "confirmation_report_only": {
+      "n": 35311,
+      "n_group_pos": 31679,
+      "n_group_nonpos": 3632,
+      "n_clusters": 8488,
+      "mean_pos": 0.00041375079638558844,
+      "mean_nonpos": -0.003608813733091584,
+      "delta": 0.004022564529477172,
+      "se_cl": 0.009153941147652599,
+      "z_cl": 0.43943526231962976,
+      "p_cl": 0.33017309027424213,
+      "se_row": 0.00804035191413611,
+      "z_row": 0.5002970731175234,
+      "p_row": 0.30843295735060255,
+      "baseline_kind": "simple",
+      "gamma": 0.020049460177895537,
+      "n_rows": 35311,
+      "miscal_raw_pp": 0.4339949447761356,
+      "delta_raw_pp": 0.38920566514667343,
+      "group_share_pos": 0.8971425334881482,
+      "mean_abs_aH_pos_pp": 1.0350972471483426,
+      "mean_abs_aH_nonpos_pp": 0.16271974593940766,
+      "pooled_residual_after_calibration": 3.126621457404332e-15,
+      "label": "确认窗（只报不判）",
+      "o_pos": 14884.0,
+      "o_nonpos": 1578.0,
+      "rate_pos": 0.4698380630701727,
+      "rate_nonpos": 0.43447136563876654,
+      "delta_pp": 0.4022564529477172,
+      "thin_arm_note": null
+    },
+    "mu_denominator_account": {
+      "per_season_valid_books_avg": {
+        "2016-17": 288.226,
+        "2017-18": 247.556,
+        "2018-19": 188.034,
+        "2019-20": 195.256,
+        "2020-21": 179.623,
+        "2021-22": 164.672,
+        "2022-23": 266.897,
+        "2023-24": 163.822,
+        "2024-25": 149.32,
+        "2025-26": 167.44,
+        "2026-27": 286.777
+      },
+      "per_season_matches": {
+        "2016-17": 1585,
+        "2017-18": 4637,
+        "2018-19": 4740,
+        "2019-20": 4205,
+        "2020-21": 4851,
+        "2021-22": 4538,
+        "2022-23": 4400,
+        "2023-24": 4387,
+        "2024-25": 4491,
+        "2025-26": 4434,
+        "2026-27": 1481
+      },
+      "distinct_bookmakers_in_face": 766,
+      "note": "μ̂ 分母=全书面 LOO 共识；逐季有效书数均值=W5 组成漂移读侧账"
+    },
+    "mu_hat_era_stats": {
+      "validation": {
+        "mean_abs_pp": 0.23714154229553516,
+        "share_positive": 0.6146285877074282
+      },
+      "confirmation": {
+        "mean_abs_pp": 0.22965040481991023,
+        "share_positive": 0.6360667685106025
+      },
+      "per_season": {
+        "2019-20": {
+          "n_rows": 33632,
+          "mean_abs_pp": 0.2590288480887843,
+          "share_positive": 0.6485192673644149
+        },
+        "2020-21": {
+          "n_rows": 38730,
+          "mean_abs_pp": 0.25456090889960814,
+          "share_positive": 0.6673379808933643
+        },
+        "2021-22": {
+          "n_rows": 36299,
+          "mean_abs_pp": 0.2426142890820652,
+          "share_positive": 0.6138461114631257
+        },
+        "2022-23": {
+          "n_rows": 35183,
+          "mean_abs_pp": 0.23903798015411162,
+          "share_positive": 0.6233976636443737
+        },
+        "2023-24": {
+          "n_rows": 35022,
+          "mean_abs_pp": 0.23523638630277938,
+          "share_positive": 0.6058191993604021
+        },
+        "2024-25": {
+          "n_rows": 35882,
+          "mean_abs_pp": 0.2336004153850132,
+          "share_positive": 0.6541441391226799
+        },
+        "2025-26": {
+          "n_rows": 35469,
+          "mean_abs_pp": 0.2256544004471615,
+          "share_positive": 0.6177789055231329
+        }
+      }
+    }
+  },
+  "ah_replication_arm": {
+    "n": 5663,
+    "n_group_pos": 5368,
+    "n_group_nonpos": 295,
+    "n_clusters": 1235,
+    "mean_pos": -0.000979819589692607,
+    "mean_nonpos": 0.017829395110067495,
+    "delta": -0.018809214699760102,
+    "se_cl": 0.031234002800990455,
+    "z_cl": -0.6022031444257809,
+    "p_cl": 0.7264805385705337,
+    "se_row": 0.029781606084415664,
+    "z_row": -0.6315715360160755,
+    "p_row": 0.7361665545147402,
+    "label": "AH_identity_leg（市场半独立复现臂）",
+    "gamma": 0.041176112696488,
+    "miscal_raw_pp": 1.0276817874965605,
+    "delta_raw_pp": -1.8811055334005296,
+    "group_share_pos": 0.9479074695391135,
+    "n_residual_rows_total": 39354,
+    "pooled_residual_after_calibration": 2.5094216343284485e-18,
+    "delta_pp": -1.8809214699760102
+  },
+  "ah_assembly_account": {
+    "n_fixtures": 40698,
+    "n_sid_with_ah": 40688,
+    "home_leg_book_rows": 54646,
+    "away_leg_book_rows": 25341,
+    "matches_home_leg_ok": 5758,
+    "matches_away_leg_ok": 2661,
+    "corr_leg_home": 0.9501664077161981,
+    "corr_leg_away": 0.9171018472972106,
+    "corr_pairs_home": 5758,
+    "corr_pairs_away": 2661,
+    "identity_selfcheck_failures": 0,
+    "n_ah_books": 11
+  },
+  "verdicts": {
+    "significant": false,
+    "verdict": "条件对比不显著（增量被全局失校+一阶楔解释）——E-59 降格为「一阶楔子复合体监测项」，验证收档（2627 前向监测保留）",
+    "gate": {
+      "p_cl_main": 0.3889435702777452,
+      "alpha": 0.05,
+      "ah_delta": -0.018809214699760102,
+      "ah_same_direction": false
+    },
+    "只测不押": "零 EV 候选、零下注面主张；向选择层迁移须另立 prereg（E-13 同构警告）",
+    "read_once_note": "单次历史回放一读不回头（prereg-31）；确认窗只报不判"
+  },
+  "frozen_gates": {
+    "window_validation": [
+      "2022-23",
+      "2023-24"
+    ],
+    "window_confirmation": [
+      "2024-25",
+      "2025-26"
+    ],
+    "alpha_one_sided": 0.05,
+    "pit_min_past_seasons": 2,
+    "consensus_min_books_1x2": 5,
+    "ah_market_min_books": 3,
+    "ah_identity_lines_srct": [
+      0.5,
+      -0.5
+    ],
+    "away_leg_complement": "π_A(−0.5)=1−devig_binary 中位（E-63 F1 钉死）",
+    "corr_gate": "逐腿 corr(π_AH 腿, π_1x2 对应向)>0 fail-loud（全恒等面）"
+  }
+}
