@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import duckdb
@@ -10,7 +11,7 @@ import pytest
 from goalx_backend.data.jc_hhad_gold import JC_HHAD_GOLD_SCHEMA
 from goalx_backend.data.silver import write_partition
 from goalx_backend.evaluation import hhad_replay
-from goalx_backend.modelling.hhad_arms import MF_PREMATCH_FEATURES
+from goalx_backend.modelling.hhad_arms import HHAD_GBM_FEATURES, MF_PREMATCH_FEATURES
 
 _MF_CORE = (
     "sid",
@@ -262,6 +263,12 @@ def test_replay_report_structure(tmp_path: Path, small_pools: None) -> None:
     assert all(isinstance(v, bool) for v in report["verdict"]["gate"].values())
     assert "rps_by_era" in report
     assert "rps_by_season" in report
+    # B 臂特征面身份钉入工件（correctness F1：受染/修复面工件外观同构）
+    assert (
+        report["prereg"]["gbm_features_sha256"]
+        == hashlib.sha256("|".join(HHAD_GBM_FEATURES).encode()).hexdigest()
+    )
+    assert report["prereg"]["gbm_features_n"] == len(HHAD_GBM_FEATURES)
 
 
 def test_replay_deterministic(tmp_path: Path, small_pools: None) -> None:

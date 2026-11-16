@@ -7,7 +7,8 @@ hhad 并列臂模型件（hhad-impl I-04；spec §2.1/§2.5，docs/plans/hhad-mo
   价格即收回 incumbent-市场全缺口（RPS 0.21337 ≈ JC 收盘 0.21334）。
 - **B 臂（fallback）= 线条件三向 GBM**：直接复用 ``gbm_model.fit_gbm_model``
   原件（特征名面=``HHAD_GBM_FEATURES`` 本模块单一真相源，目标=JC 线
-  三向字母），无独立工件。
+  三向字母），无独立工件。inplay 相位计数两列曾误入赛前名单
+  （06 bake-off/I-05 首读受染），edge-iterate 票 02 剔除。
 
 输出=per JC 整数线三向概率（h/d/a 小写键，``ScoreMatrix.hhad`` 同口径
 同消费面——D5）；**并列引擎层三硬律**：并列臂／过预冻结门才接线／缺省
@@ -29,9 +30,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-#: B 臂特征面（spec §2.3 L1；06 bake-off 同款 82 列）——match_features 赛前
-#: PIT 安全列（赛后观测列剔除：xG 标签侧/fd 技统/半场）+ JC 五特征 +
-#: 派生 4。单一真相源，回放/接线消费同名。
+#: B 臂特征面（spec §2.3 L1）——match_features 赛前 PIT 安全列（赛后
+#: 观测列剔除：xG 标签侧/fd 技统/半场）+ JC 五特征 + 派生 4。单一真相源，
+#: 回放/接线消费同名。ah/ou_n_inplay 已剔（edge-iterate 票 02，measure-05
+#: PIT 契约同源：赛中相位计数定义上开球后才可得，不进赛前特征集——
+#: gbm_model.GBM_FEATURES 同注）。
 MF_PREMATCH_FEATURES: tuple[str, ...] = (
     "elo_home_pre",
     "elo_away_pre",
@@ -94,10 +97,8 @@ MF_PREMATCH_FEATURES: tuple[str, ...] = (
     "ou_close_under_water_med",
     "ah_n_early",
     "ah_n_pre",
-    "ah_n_inplay",
     "ou_n_early",
     "ou_n_pre",
-    "ou_n_inplay",
 )
 #: 派生四特征（符号律：JC 线负=主让/srct 正=主让/fd 负=主让——R3 实证；
 #: gap=jc_line+srct 收盘线、fd_gap=jc_line−fd 收盘线，两者对齐同值）
