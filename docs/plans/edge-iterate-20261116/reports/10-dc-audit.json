@@ -1,0 +1,19 @@
+{
+  "built_at": "2026-11-17T04:27:46+08:00",
+  "audit": {
+    "weeks": 514,
+    "no_match_features": 0,
+    "league_thin": 125,
+    "team_absent": 255,
+    "predicted": 17872
+  },
+  "ma08_anchor": {
+    "run_id": 1,
+    "label": "ma08-dc-era-control",
+    "status": "done",
+    "rows": 38119,
+    "rows_expected": 38119,
+    "content_sha256_16": "5c8c195e3020d479",
+    "db": "/Users/chevy/Desktop/code/goalx/.scratch/method-audit-20261114/run-artifacts/goalx-research-ma08.db"
+  }
+}
