@@ -15,5 +15,7 @@
     "rows_expected": 38119,
     "content_sha256_16": "5c8c195e3020d479",
     "db": "/Users/chevy/Desktop/code/goalx/.scratch/method-audit-20261114/run-artifacts/goalx-research-ma08.db"
-  }
+  },
+  "dc_probs_digest": "a35f980e85c0b299",
+  "dc_probs_digest_note": "correctness F3 回填（公式=脚本 stage_dc 同式，源自冻结 parquet）"
 }

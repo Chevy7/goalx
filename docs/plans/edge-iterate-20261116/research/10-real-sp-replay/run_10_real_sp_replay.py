@@ -142,6 +142,8 @@ TIERS = ("tier1", "tier2", "tier4")  # E-56 读数面同滤
 SP_FACE_DIGEST_GOLDEN = "22b9cc29c71d10e0"  # jc_hhad_gold 同源（I-03/E-67 金值）
 MA08_RUN_LABEL = "ma08-dc-era-control"
 MA08_RUN_ROWS = 38_119  # prereg §0 字面
+#: ma08 run1 内容金值（首跑实测钉值——count+内容双门，correctness F5）
+MA08_CONTENT_SHA = "5c8c195e3020d479"
 _HAD_CELLS = ("h", "d", "a")
 #: 修订 1 草案门常数（头注；人裁前不得用于消费主读数）
 AMENDED_MAX_DRIFT = 0.015  # |DC − 市场锚臂| 容差（pp）
@@ -600,6 +602,7 @@ def stage_window() -> None:
     freeze = {
         "built_at": now_iso(),
         "stage": "window",
+        "script_sha256_16": sha16((HERE / "run_10_real_sp_replay.py").read_text()),
         "window_digest": ext_digest,
         "sp_face_digest": sp_audit["sp_digest"],
         "window_rule": (
@@ -655,8 +658,14 @@ def _ma08_anchor() -> dict[str, Any]:
 def stage_dc() -> None:
     """DC 周重估工件→窗行三向 p（I-05 A 臂同款周纪律；长跑）。"""
     out_path = ARTIFACTS / "dc_probs.parquet"
-    if out_path.exists():
-        sayln(f"[dc] {out_path.name} 已存在，幂等跳过")
+    # 幂等跳过=全部输出件在盘（parquet+双 audit）；audit 缺件=重拟合确定性
+    # 重写（partial-failure 不死锁——correctness F1）
+    if (
+        out_path.exists()
+        and (ARTIFACTS / "dc-audit.json").exists()
+        and (REPORTS / "10-dc-audit.json").exists()
+    ):
+        sayln(f"[dc] {out_path.name}+双 audit 已存在，幂等跳过")
         return
     window = read_parquet(ARTIFACTS / "window.parquet")
     duck = duckdb.connect(str(CORPUS_DUCK), read_only=True)
@@ -726,7 +735,18 @@ def stage_dc() -> None:
     anchor = _ma08_anchor()
     if anchor["rows"] != MA08_RUN_ROWS:
         raise RuntimeError(f"[STOP] ma08 身份锚行数漂移：{anchor['rows']} != {MA08_RUN_ROWS}")
+    if anchor["content_sha256_16"] != MA08_CONTENT_SHA:
+        raise RuntimeError(
+            f"[STOP] ma08 身份锚内容 sha 漂移：{anchor['content_sha256_16']}"
+            f" != {MA08_CONTENT_SHA}（冻结件被改写？）"
+        )
     write_parquet(preds, out_path)
+    dc_digest = sha16(
+        "\n".join(
+            f"{r['sid']}|{r['mid']}|{r['p_h']!r}|{r['p_d']!r}|{r['p_a']!r}"
+            for r in sorted(preds, key=lambda r: (r["sid"], r["mid"]))
+        )
+    )
     sayln(
         f"[dc] DC 三向 {len(preds)} 行 → {out_path.name}；ma08 锚"
         f" {anchor['content_sha256_16']}（{anchor['rows']} 行）"
@@ -735,7 +755,10 @@ def stage_dc() -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
             json.dumps(
-                {"built_at": now_iso(), "audit": audit, "ma08_anchor": anchor},
+                {
+                    "built_at": now_iso(), "audit": audit, "ma08_anchor": anchor,
+                    "dc_probs_digest": dc_digest,
+                },
                 ensure_ascii=False, indent=2, default=str,
             ),
             encoding="utf-8",
@@ -819,7 +842,7 @@ def _pair_leg(
 
     返回 (mid, cell, odds, q)；无候选 None。
     """
-    best: tuple[float, str, str, float] | None = None  # (q, mid, cell, odds)
+    best: tuple[float, str, int, float, str] | None = None  # (q, mid, 格序, odds, cell)
     for mid in day_index.get(day, ()):
         if mid == own_mid:
             continue
@@ -1007,6 +1030,42 @@ def stage_replay(dc_gate: str = "frozen") -> None:
     dc_rows = {
         (r["sid"], r["mid"]): r for r in read_parquet(ARTIFACTS / "dc_probs.parquet")
     }
+    # 消费前身份复核（correctness F3）：窗 digest 对冻结件逐位、dc digest
+    # 对 audit 钉值——工件被改写即拒跑
+    freeze_doc = json.loads(WINDOW_FREEZE.read_text(encoding="utf-8"))
+    obs_w = sha16(
+        json.dumps(
+            [
+                {
+                    "sid": r["sid"], "mid": r["mid"], "tier": r["tier"],
+                    "kickoff_ms": r["kickoff_ms"],
+                    "is_push_result": r["is_push_result"],
+                    "p_hat": r["p_hat"], "line": r["line"], "as_of_ms": r["as_of_ms"],
+                }
+                for r in sorted(window, key=lambda r: (r["sid"], r["mid"]))
+            ],
+            ensure_ascii=False, sort_keys=True,
+        )
+    )
+    if obs_w != freeze_doc["window_digest"]:
+        raise SystemExit(
+            f"[STOP] 窗工件 digest 漂移：{obs_w} != 冻结 {freeze_doc['window_digest']}"
+        )
+    dc_audit_doc = json.loads((REPORTS / "10-dc-audit.json").read_text(encoding="utf-8"))
+    obs_dc = sha16(
+        "\n".join(
+            f"{r['sid']}|{r['mid']}|{r['p_h']!r}|{r['p_d']!r}|{r['p_a']!r}"
+            for r in sorted(
+                dc_rows.values(), key=lambda r: (r["sid"], r["mid"])
+            )
+        )
+    )
+    if obs_dc != dc_audit_doc["dc_probs_digest"]:
+        raise SystemExit(
+            f"[STOP] dc 工件 digest 漂移：{obs_dc} != audit 钉值"
+            f" {dc_audit_doc['dc_probs_digest']}"
+        )
+    sayln("[replay] 工件身份复核：窗/dc digest 对冻结钉值 ✓")
     e56 = _load_e56()
     duck = duckdb.connect(str(CORPUS_DUCK), read_only=True)
     try:
@@ -1029,6 +1088,9 @@ def stage_replay(dc_gate: str = "frozen") -> None:
     mk_stakes: list[float] = []
     mk_profits: list[float] = []
     mk_weeks: list[str] = []
+    mkg_stakes: list[float] = []  # 市场锚·门版（DC 行交集——correctness F2）
+    mkg_profits: list[float] = []
+    mkg_weeks: list[str] = []
     emp_cells = [0, 0, 0]
     imp_sum = [0.0, 0.0, 0.0]
     for r in window:
@@ -1055,6 +1117,9 @@ def stage_replay(dc_gate: str = "frozen") -> None:
         dc = dc_rows.get((r["sid"], r["mid"]))
         if dc is None:
             continue
+        mkg_stakes.append(mk_stakes[-1])
+        mkg_profits.append(mk_profits[-1])
+        mkg_weeks.append(mk_weeks[-1])
         p = np.array([dc["p_h"], dc["p_d"], dc["p_a"]])
         sel = int(np.argmax(p * o))
         hit = _settle_main(
@@ -1070,6 +1135,9 @@ def stage_replay(dc_gate: str = "frozen") -> None:
     )
     mk_ci = _cluster_bootstrap(
         np.array(mk_weeks), np.array(mk_stakes), np.array(mk_profits), BOOT_SEED
+    )
+    mkg_ci = _cluster_bootstrap(
+        np.array(mkg_weeks), np.array(mkg_stakes), np.array(mkg_profits), BOOT_SEED
     )
     sayln(
         f"[replay] DC 对照（单注 {len(dc_stakes)} 注）周簇 ROI"
@@ -1087,8 +1155,10 @@ def stage_replay(dc_gate: str = "frozen") -> None:
     gate_event = {
         "built_at": now_iso(),
         "dc_gate_mode": dc_gate,
+        "script_sha256_16": sha16((HERE / "run_10_real_sp_replay.py").read_text()),
         "dc_week_cluster_ci": dc_ci,
         "market_anchor_week_cluster_ci": mk_ci,
+        "market_anchor_gate_week_cluster_ci": mkg_ci,
         "flat_parity_mean": flat_parity,
         # 停跑诊断的机器账（平格补贴分解；empirical vs implied 同窗同结算）
         "subsidy_account": {
@@ -1101,7 +1171,18 @@ def stage_replay(dc_gate: str = "frozen") -> None:
             ),
         },
     }
-    for target in (ARTIFACTS / "dc-gate-event.json", REPORTS / "10-dc-gate-event.json"):
+    # F4（append-only）：事件账按门模式落一次性文件（frozen 事件永不被
+    # amended 重跑覆盖）；ARTIFACTS 留同模式副本供运维直读
+    targets = (
+        ARTIFACTS / f"dc-gate-event-{dc_gate}.json",
+        REPORTS / f"10-dc-gate-event-{dc_gate}.json",
+    )
+    for target in targets:
+        if target.exists():
+            raise SystemExit(
+                f"事件账 append-only：{target} 已存在拒覆盖（重跑同模式=输入"
+                "非确定或重复执行，先核因）"
+            )
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
             json.dumps(gate_event, ensure_ascii=False, indent=2, default=str),
@@ -1113,11 +1194,11 @@ def stage_replay(dc_gate: str = "frozen") -> None:
                 f"[STOP] DC fail-loud：对照臂周簇 ROI {dc_ci['point']:.2%} 不在"
                 f" −11%~−13% 带内（CI [{dc_ci['ci_lo']:.2%}, {dc_ci['ci_hi']:.2%}]；"
                 f"市场锚臂 {mk_ci['point']:.2%}）——prereg §4 停跑；带外事件账="
-                f"{ARTIFACTS / 'dc-gate-event.json'}（修订 1 草案待人裁）"
+                f"{REPORTS / '10-dc-gate-event-frozen.json'}（修订 1 草案待人裁）"
             )
         sayln("[replay] DC fail-loud 门过（frozen 带）：对照臂落抽水线带内 ✓")
     else:  # amended（修订 1 草案；人裁生效后使用）
-        drift = abs(dc_ci["point"] - mk_ci["point"])
+        drift = abs(dc_ci["point"] - mkg_ci["point"])
         envelope = AMENDED_ENVELOPE
         ok_rel = drift <= AMENDED_MAX_DRIFT
         ok_env = (
@@ -1128,7 +1209,7 @@ def stage_replay(dc_gate: str = "frozen") -> None:
             raise SystemExit(
                 f"[STOP] DC fail-loud（amended）：|DC−市场|={drift:.2%}"
                 f"（≤1.5pp={'✓' if ok_rel else '✗'}）DC {dc_ci['point']:.2%} /"
-                f" 市场 {mk_ci['point']:.2%}（包络 (−13%,−6%)"
+                f" 市场（DC 行交集）{mkg_ci['point']:.2%}（包络 (−13%,−6%)"
                 f" {'✓' if ok_env else '✗'}）——判链 bug，停跑修链"
             )
         sayln(
@@ -1331,7 +1412,14 @@ def stage_report() -> None:
     freeze = json.loads(WINDOW_FREEZE.read_text(encoding="utf-8"))
     audit = json.loads(REBUILD_AUDIT.read_text(encoding="utf-8"))
     dc_audit_path = REPORTS / "10-dc-audit.json"
-    gate_event_path = REPORTS / "10-dc-gate-event.json"
+    gate_event_path = next(
+        (
+            REPORTS / name
+            for name in ("10-dc-gate-event-frozen.json", "10-dc-gate-event.json")
+            if (REPORTS / name).exists()
+        ),
+        REPORTS / "10-dc-gate-event-frozen.json",
+    )
     if not READINGS_JSON.exists():
         # 停跑事件账模式：DC fail-loud 带外停跑（prereg §4），主读数未消费。
         # 输入件缺席=fail-loud（不静默降级产 NaN 报告—— Standards 审 S2）
