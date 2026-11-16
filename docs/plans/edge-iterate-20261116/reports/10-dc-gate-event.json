@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-11-17T04:39:49+08:00",
+  "built_at": "2026-11-17T04:46:11+08:00",
   "dc_gate_mode": "frozen",
   "dc_week_cluster_ci": {
     "n_clusters": 504,
@@ -13,5 +13,20 @@
     "ci_lo": -0.11138753627338036,
     "ci_hi": -0.0852940142520367
   },
-  "flat_parity_mean": -0.11840429052702661
+  "flat_parity_mean": -0.11840429052702661,
+  "subsidy_account": {
+    "n_settled": 18679,
+    "empirical_freq_hda": [
+      0.362171,
+      0.22801,
+      0.409819
+    ],
+    "market_implied_mean_hda": [
+      0.357658,
+      0.24334,
+      0.399003
+    ],
+    "draw_subsidy_pp": 1.533,
+    "favorite_selection_gain_pp": 1.9993
+  }
 }

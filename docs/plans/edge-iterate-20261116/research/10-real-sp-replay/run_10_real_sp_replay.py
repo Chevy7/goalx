@@ -36,12 +36,12 @@
 - **C6 期级税**：期=(主腿销售日, parlay2)；同人同期同游戏合并、奖金>1 万
   全额 20%（E-22/税务墙口径）——2 元整注构造性不触发（账面如实报触发数），
   机制在链。
-- **C7 Bootstrap**：周簇（主腿 placed_week）percentile 95% CI B=10,000、
+- **C7 Bootstrap**：周簇（主腿**开球周**=结果同周聚类；决策时点同周占绝多数，跨越 ISO 周界的销售日按开球周归簇）percentile 95% CI B=10,000、
   seed=20261117（prereg 未钉实现；E-67 同款实现，先于 run 冻结）；注级
   CI 伴随双报。
 - **C8 注入**：δ∈{0,1,2,3%}×500 模拟/档；主腿真概率 p*=(1+δ)/o_sel（clip
   ≤1）、配腿按市场概率 q_pair 结算；选择=真实臂同一选择（模型 EV 驱动，
-  不随模拟变）；判读支路逐字计数（power=支(i)占比；δ=0 档=false-positive
+  不随模拟变——注入只改结算真概率，模型 EV 驱动的选择在真概率下不变）；判读支路逐字计数（power=支(i)占比；δ=0 档=false-positive
   率）。模拟 seed=BOOT_SEED+1000+sim 序（确定性）。
 - **C9 诊断 ΔLL**：窗内非平行实现结局 LL(模型 p̂) vs LL(jc_p_static)
   （E-56 自谱系读数的窗内版，配对单检，H1: 均值>0=模型更优）；6 格（线组
@@ -85,7 +85,6 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from scipy.stats import norm as _norm  # noqa: F401
 from scipy.stats import t as t_dist
 
 HERE = Path(__file__).resolve().parent
@@ -144,7 +143,10 @@ SP_FACE_DIGEST_GOLDEN = "22b9cc29c71d10e0"  # jc_hhad_gold 同源（I-03/E-67 �
 MA08_RUN_LABEL = "ma08-dc-era-control"
 MA08_RUN_ROWS = 38_119  # prereg §0 字面
 _HAD_CELLS = ("h", "d", "a")
-_ERA_SEASON = "2023-24"  # 线谱系 era 分段（hhad_replay LINEAGE_ERAS 同源）
+#: 修订 1 草案门常数（头注；人裁前不得用于消费主读数）
+AMENDED_MAX_DRIFT = 0.015  # |DC − 市场锚臂| 容差（pp）
+AMENDED_ENVELOPE = (-0.13, -0.06)  # 两臂绝对包络（含平格补贴 ≈+2pp）
+_ERA_SEASON = "2023-24"  # era 分段界（票 23 ERA_SEASON 同值；格名=hhad_replay LINEAGE_ERAS）
 
 
 def sayln(line: str = "") -> None:
@@ -729,19 +731,23 @@ def stage_dc() -> None:
         f"[dc] DC 三向 {len(preds)} 行 → {out_path.name}；ma08 锚"
         f" {anchor['content_sha256_16']}（{anchor['rows']} 行）"
     )
-    (ARTIFACTS / "dc-audit.json").write_text(
-        json.dumps(
-            {"built_at": now_iso(), "audit": audit, "ma08_anchor": anchor},
-            ensure_ascii=False, indent=2, default=str,
-        ),
-        encoding="utf-8",
-    )
+    for target in (ARTIFACTS / "dc-audit.json", REPORTS / "10-dc-audit.json"):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(
+                {"built_at": now_iso(), "audit": audit, "ma08_anchor": anchor},
+                ensure_ascii=False, indent=2, default=str,
+            ),
+            encoding="utf-8",
+        )
 
 
 # --------------------------------------------------------------- 回放链核心
 
 
 def _settle_main(goals_h: int, goals_a: int, line: float, cell: str) -> bool:
+    if not float(line).is_integer():
+        raise AssertionError(f"非整数线拒结算（prereg §1）：{line}")
     margin = goals_h - goals_a + int(line)
     if cell == "h":
         return margin > 0
@@ -829,12 +835,13 @@ def _pair_leg(
         for ci, cell in enumerate(_HAD_CELLS):
             qc = inv[ci] / s
             odds = (oh, od, oa)[ci]
-            cand = (qc, mid, cell, odds)
+            cand = (qc, mid, ci, odds, cell)
+            # 并列决胜=归一概率大者，再并列 (match_id, 格序 h<d<a) 字典序最小
             if best is None or (-cand[0], cand[1], cand[2]) < (-best[0], best[1], best[2]):
                 best = cand
     if best is None:
         return None
-    qc, mid, cell, odds = best
+    qc, mid, _ci, odds, cell = best
     return mid, cell, odds, qc
 
 
@@ -1012,7 +1019,8 @@ def stage_replay(dc_gate: str = "frozen") -> None:
     day_index = _build_pair_index(had, mid_side, kickoffs)
     audit: dict[str, int] = {
         "window": len(window), "no_pred_warmup": 0, "no_pair": 0,
-        "pair_missing_side": 0, "below_gate": 0, "tickets": 0,
+        "pair_missing_side": 0, "main_missing_side": 0, "below_gate": 0,
+        "tickets": 0,
     }
     # ---- DC 对照臂先行（fail-loud；C4 单注结构）+ 市场校准锚臂 ----
     dc_stakes: list[float] = []
@@ -1021,6 +1029,8 @@ def stage_replay(dc_gate: str = "frozen") -> None:
     mk_stakes: list[float] = []
     mk_profits: list[float] = []
     mk_weeks: list[str] = []
+    emp_cells = [0, 0, 0]
+    imp_sum = [0.0, 0.0, 0.0]
     for r in window:
         fx = fixtures.get(str(r["sid"]))
         if fx is None:
@@ -1028,10 +1038,17 @@ def stage_replay(dc_gate: str = "frozen") -> None:
         o = np.array([r["o_h"], r["o_d"], r["o_a"]])
         # 市场锚臂：p=q、max-q 格（同结算/SP 机器——链校准锚，随账）
         q = np.array([r["q_h"], r["q_d"], r["q_a"]])
+        for i in range(3):
+            imp_sum[i] += float(q[i])
         msel = int(np.argmax(q))
         mhit = _settle_main(
             fx.home_goals, fx.away_goals, float(r["line"]), _HAD_CELLS[msel]
         )
+        emp_cells[
+            0
+            if fx.home_goals - fx.away_goals + int(r["line"]) > 0
+            else (1 if fx.home_goals - fx.away_goals + int(r["line"]) == 0 else 2)
+        ] += 1
         mk_stakes.append(STAKE)
         mk_profits.append(STAKE * float(o[msel]) - STAKE if mhit else -STAKE)
         mk_weeks.append(match_week_key(bj_day_key(int(r["kickoff_ms"]))))
@@ -1060,25 +1077,36 @@ def stage_replay(dc_gate: str = "frozen") -> None:
         f"市场锚臂 {len(mk_stakes)} 注 {mk_ci['point']:.2%}"
         f" CI [{mk_ci['ci_lo']:.2%}, {mk_ci['ci_hi']:.2%}]"
     )
+    n_settled = sum(emp_cells)
+    flat_parity = float(
+        np.mean(
+            [1.0 / (1.0 / r["o_h"] + 1.0 / r["o_d"] + 1.0 / r["o_a"]) for r in window]
+        )
+        - 1.0
+    )
     gate_event = {
         "built_at": now_iso(),
         "dc_gate_mode": dc_gate,
         "dc_week_cluster_ci": dc_ci,
         "market_anchor_week_cluster_ci": mk_ci,
-        "flat_parity_mean": float(
-            np.mean(
-                [
-                    1.0 / (1.0 / r["o_h"] + 1.0 / r["o_d"] + 1.0 / r["o_a"])
-                    for r in window
-                ]
-            )
-            - 1.0
-        ),
+        "flat_parity_mean": flat_parity,
+        # 停跑诊断的机器账（平格补贴分解；empirical vs implied 同窗同结算）
+        "subsidy_account": {
+            "n_settled": n_settled,
+            "empirical_freq_hda": [round(e / n_settled, 6) for e in emp_cells],
+            "market_implied_mean_hda": [round(v / n_settled, 6) for v in imp_sum],
+            "draw_subsidy_pp": round((imp_sum[1] - emp_cells[1]) / n_settled * 100, 4),
+            "favorite_selection_gain_pp": round(
+                (mk_ci["point"] - flat_parity) * 100, 4
+            ),
+        },
     }
-    (ARTIFACTS / "dc-gate-event.json").write_text(
-        json.dumps(gate_event, ensure_ascii=False, indent=2, default=str),
-        encoding="utf-8",
-    )
+    for target in (ARTIFACTS / "dc-gate-event.json", REPORTS / "10-dc-gate-event.json"):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(gate_event, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
     if dc_gate == "frozen":
         if not (VIG_BAND[0] <= dc_ci["point"] <= VIG_BAND[1]):
             raise SystemExit(
@@ -1090,8 +1118,8 @@ def stage_replay(dc_gate: str = "frozen") -> None:
         sayln("[replay] DC fail-loud 门过（frozen 带）：对照臂落抽水线带内 ✓")
     else:  # amended（修订 1 草案；人裁生效后使用）
         drift = abs(dc_ci["point"] - mk_ci["point"])
-        envelope = (-0.13, -0.06)
-        ok_rel = drift <= 0.015
+        envelope = AMENDED_ENVELOPE
+        ok_rel = drift <= AMENDED_MAX_DRIFT
         ok_env = (
             envelope[0] <= dc_ci["point"] <= envelope[1]
             and envelope[0] <= mk_ci["point"] <= envelope[1]
@@ -1136,7 +1164,7 @@ def stage_replay(dc_gate: str = "frozen") -> None:
             continue
         fx = fixtures.get(str(r["sid"]))
         if fx is None:
-            audit["pair_missing_side"] += 1  # 主侧结算权威缺席（结构出局）
+            audit["main_missing_side"] += 1  # 主侧结算权威缺席（结构出局）
             continue
         main_hit = _settle_main(
             fx.home_goals, fx.away_goals, float(r["line"]), _HAD_CELLS[sel]
@@ -1302,17 +1330,23 @@ def stage_report() -> None:
     """10-real-sp-replay.md（读数报告；readings 缺席=停跑事件账模式）。"""
     freeze = json.loads(WINDOW_FREEZE.read_text(encoding="utf-8"))
     audit = json.loads(REBUILD_AUDIT.read_text(encoding="utf-8"))
-    gate_event_path = ARTIFACTS / "dc-gate-event.json"
-    gate_event = (
-        json.loads(gate_event_path.read_text(encoding="utf-8"))
-        if gate_event_path.exists()
-        else None
-    )
+    dc_audit_path = REPORTS / "10-dc-audit.json"
+    gate_event_path = REPORTS / "10-dc-gate-event.json"
     if not READINGS_JSON.exists():
-        # 停跑事件账模式：DC fail-loud 带外停跑（prereg §4），主读数未消费
-        ge = gate_event or {}
-        dc_ci = ge.get("dc_week_cluster_ci", {})
-        mk_ci = ge.get("market_anchor_week_cluster_ci", {})
+        # 停跑事件账模式：DC fail-loud 带外停跑（prereg §4），主读数未消费。
+        # 输入件缺席=fail-loud（不静默降级产 NaN 报告—— Standards 审 S2）
+        if not gate_event_path.exists() or not dc_audit_path.exists():
+            raise SystemExit(
+                f"[STOP] 停跑事件账输入件缺席：{gate_event_path} / {dc_audit_path}"
+                "——先跑 --stage replay（写门事件账）与 --stage dc"
+            )
+        ge = json.loads(gate_event_path.read_text(encoding="utf-8"))
+        da = json.loads(dc_audit_path.read_text(encoding="utf-8"))
+        dc_ci = ge["dc_week_cluster_ci"]
+        mk_ci = ge["market_anchor_week_cluster_ci"]
+        sub = ge["subsidy_account"]
+        anchor = da["ma08_anchor"]
+        dca = da["audit"]
         lines = [
             "# 10 真实 SP 历史支付回放——停跑事件账（DC fail-loud 带外）",
             "",
@@ -1327,38 +1361,51 @@ def stage_report() -> None:
             f"- window ✓：窗 {freeze['coverage']['window_rows']} 行 digest"
             f" {freeze['window_digest']}；SP 面 digest {freeze['sp_face_digest']}；"
             "身份门（扩面 LL 逐位==冻结臂）过；覆盖分域差先于 run 冻结",
-            "- dc ✓：DC 三向 17,872 行（3h20m）；ma08 锚 5c8c195e3020d479"
-            "（38,119 行钉）——见 10-artifacts/dc-audit.json",
+            f"- dc ✓：DC 三向 {dca['predicted']} 行（周 {dca['weeks']}；"
+            f"league_thin {dca['league_thin']}/team_absent {dca['team_absent']}"
+            f"/no_match_features {dca['no_match_features']}）；ma08 锚"
+            f" {anchor['content_sha256_16']}（{anchor['rows']} 行钉）——"
+            "10-dc-audit.json。**ma08 逐位复现的构造边界**：ma08=引擎 1X2"
+            " had_probs（ma08 run1 逐位复现件），本链 DC=同族 DC 工件在 JC 整数线"
+            "上的三向现算（结局空间不同，逐位复现构造性不可比）——锚证 DC 工件"
+            "族身份+冻结件在盘，非预测逐位等值（C3 备案）",
+            f"- 单关计数账（prereg §1）：窗内 jc_single"
+            f" {freeze['coverage']['window_jc_single']}/"
+            f"{freeze['coverage']['window_rows']} 行；hhad 十年单关参照 0.7%"
+            "（r3 实证，主臂机械配腿的结构动因）",
             "",
             "## 1 DC fail-loud 停跑事件（prereg §4 逐字执行）",
             "",
-            f"- DC 对照（单注，C4）周簇 ROI"
-            f" {dc_ci.get('point', float('nan')):.2%} CI"
-            f" [{dc_ci.get('ci_lo', float('nan')):.2%},"
-            f" {dc_ci.get('ci_hi', float('nan')):.2%}]"
-            f"（{dc_ci.get('n_clusters', '?')} 周簇）——不在 −11%~−13% 带 ⇒ 停跑",
-            f"- 市场锚臂（同链 p=q max-q 格）：{mk_ci.get('point', float('nan')):.2%}"
-            f" CI [{mk_ci.get('ci_lo', float('nan')):.2%},"
-            f" {mk_ci.get('ci_hi', float('nan')):.2%}]；平价（1/Σ(1/o) 均值）"
-            f" {ge.get('flat_parity_mean', float('nan')):.2%}",
+            f"- DC 对照（单注，C4）周簇 ROI {dc_ci['point']:.2%} CI"
+            f" [{dc_ci['ci_lo']:.2%}, {dc_ci['ci_hi']:.2%}]"
+            f"（{dc_ci['n_clusters']} 周簇）——不在 −11%~−13% 带 ⇒ 停跑",
+            f"- 市场锚臂（同链 p=q max-q 格）：{mk_ci['point']:.2%} CI"
+            f" [{mk_ci['ci_lo']:.2%}, {mk_ci['ci_hi']:.2%}]；平价（1/Σ(1/o) 均值）"
+            f" {ge['flat_parity_mean']:.2%}",
             "",
-            "## 2 停跑诊断（链无 bug；带前提缺陷）",
+            "## 2 停跑诊断（链无 bug；带前提缺陷）——机器账 10-dc-gate-event.json",
             "",
-            "- 同链市场臂 −9.84% ≈ DC −8.99%（差 +0.85pp，1.8 万注噪声内）⇒",
-            "  结算/SP 价/周簇机器共享且自洽，**链无 bug**。",
-            "- 根因=窗内 JC 收盘**平格系统性超定价**（实证 0.2280 < 隐含 0.2433）：",
-            "  热门选择抽「平格补贴」≈+2.0pp（平价 −11.84%〔booksum 1.134〕→",
-            "  热门选择 −9.84%）=E-56「JC 结算线收盘定价」信号的变现形态。",
-            "- prereg 带按平价抽水标定、忽略选择-补贴交互——**带前提缺陷，",
-            "  修订须人裁（append-only；E-67 修订 1 先例）**。",
+            f"- 同链市场锚臂 {mk_ci['point']:.2%} ≈ DC {dc_ci['point']:.2%}"
+            f"（差 {abs(dc_ci['point'] - mk_ci['point']) * 100:.2f}pp，"
+            f"{sub['n_settled']:,} 结算行噪声内）⇒ 结算/SP 价/周簇机器共享且自洽，"
+            "**链无 bug**",
+            f"- 根因=窗内 JC 收盘**平格系统性超定价**：实证"
+            f" {sub['empirical_freq_hda'][1]:.4f} < 隐含"
+            f" {sub['market_implied_mean_hda'][1]:.4f}（平格补贴"
+            f" {sub['draw_subsidy_pp']:.2f}pp）；热门选择收割"
+            f" {sub['favorite_selection_gain_pp']:.2f}pp"
+            f"（平价 {ge['flat_parity_mean']:.2%} → 热门选择"
+            f" {mk_ci['point']:.2%}）=E-56「JC 结算线收盘定价」信号的变现形态",
+            "- prereg 带按平价抽水标定、忽略选择-补贴交互——**带前提缺陷，"
+            "修订须人裁（append-only；E-67 修订 1 先例）**",
             "",
             "## 3 重开条件（留门）",
             "",
             "- 人裁采纳修订 1（脚本头注草案；`--dc-gate amended`）⇒ 一命令重跑：",
             "  `uv run python <script> --stage replay --dc-gate amended`",
-            "  （dc 工件幂等缓存，重跑分钟级；主读数仍待一读）。",
+            "  （dc 工件幂等缓存，重跑分钟级；主读数仍待一读）",
             "- 人裁不采纳 ⇒ 票 10 挂起，E-56 变现叙事按「带内不可判读」关闭留门",
-            "  （重开=下次预注册以补贴感知带重标）。",
+            "  （重开=下次预注册以补贴感知带重标）",
         ]
         REPORT_MD.write_text("\n".join(lines) + "\n", encoding="utf-8")
         sayln(f"[report] 停跑事件账 → {REPORT_MD}")
