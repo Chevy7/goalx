@@ -88,9 +88,11 @@ def test_predict_none_paths():
 
 
 def test_feature_list_shape():
-    """特征面单一真相源：74 列（65 赛前+5 JC+4 派生）、无重复（=06 bake-off）。"""
-    assert len(HHAD_GBM_FEATURES) == 74
-    assert len(set(HHAD_GBM_FEATURES)) == 74
+    """特征面单一真相源：72 列（63 赛前+5 JC+4 派生）、无重复、无 inplay（票 02）。"""
+    assert len(HHAD_GBM_FEATURES) == 72
+    assert len(set(HHAD_GBM_FEATURES)) == 72
+    # 赛中相位计数不得回流赛前名单——按不变量钉（任何 inplay 列名，非仅两字面名）
+    assert not any("inplay" in f for f in HHAD_GBM_FEATURES)
 
 
 def test_determinism_two_fits_same():

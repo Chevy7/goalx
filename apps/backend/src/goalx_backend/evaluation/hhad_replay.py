@@ -27,6 +27,7 @@ B=线条件三向 GBM 全局池（min-pool 门槛，06 冷启动反例 2017-08 �
 from __future__ import annotations
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+import hashlib
 import math
 from dataclasses import dataclass
 from datetime import date as _date
@@ -257,11 +258,12 @@ def _predict_row(
     )
     pb = None
     if gbm_art is not None:
+        # 按工件特征名逐位取数（防未来异面工件静默错位——correctness F3）
         row_mat = np.array(
             [
                 [
                     (np.nan if (v := r.features.get(k)) is None else float(v))
-                    for k in HHAD_GBM_FEATURES
+                    for k in gbm_art.feature_names
                 ]
             ]
         )
@@ -409,6 +411,11 @@ def _metrics(
             "lineage_exclude_seasons": LINEAGE_EXCLUDE_SEASONS,
             "gbm_min_pool": GBM_MIN_POOL,
             "n_cells": len(LINEAGE_LINE_GROUPS) * len(LINEAGE_ERAS) * len(LINEAGE_ARMS),
+            # B 臂特征面身份钉入工件（受染/修复面工件外观同构——correctness F1）
+            "gbm_features_sha256": hashlib.sha256(
+                "|".join(HHAD_GBM_FEATURES).encode()
+            ).hexdigest(),
+            "gbm_features_n": len(HHAD_GBM_FEATURES),
         },
         "coverage": audit | {"pred_rows": len(preds)},
     }
