@@ -374,12 +374,12 @@ def _section3_entries(ledger_text: str) -> dict[int, str]:
 
 
 class TestSeedIntegrity:
-    """教训库完整性：seed 29 条迁移（人裁=29 条全迁）+ L-30（票 07 重开纪律追加）。"""
+    """教训库完整性：seed 29 条迁移（人裁=29 条全迁）+ 后续按立据日逐批追加。"""
 
-    def test_30_entries_ids_unique_status_review_policy(self) -> None:
+    def test_entries_ids_unique_status_review_policy(self) -> None:
         loaded = lesson_mod.load_lessons()
         assert [lesson.id for lesson in loaded] == [
-            f"L-{num:02d}" for num in range(1, 36)
+            f"L-{num:02d}" for num in range(1, 38)
         ]
         for lesson in loaded:
             assert lesson.status == "active", lesson.id
@@ -406,6 +406,7 @@ class TestSeedIntegrity:
                 date(
                     2026, 11, 14
                 ),  # L-31..L-35（method-audit/edge-deep 2026-11-14 立）
+                date(2026, 11, 16),  # L-36/L-37（edge-iterate 票 01 勘误包立）
             }
 
     def test_evidence_refs_resolve_against_real_ledger(self) -> None:
@@ -424,8 +425,7 @@ class TestSeedIntegrity:
             encoding="utf-8"
         )
         entries = _section3_entries(ledger_text)
-        assert set(entries) == set(
-            range(1, 36)
-        )  # 账本 §3 实况=35 条（#35 E-51 立；31-35 收官债补迁移 2026-11-16）
+        # 账本 §3 实况=37 条（#36/#37 票 01 立；#31-35 收官债补迁移 2026-11-16）
+        assert set(entries) == set(range(1, 38))
         for num, text in entries.items():
             assert f"已迁移→docs/plans/lessons/L-{num:02d}.md" in text, num
