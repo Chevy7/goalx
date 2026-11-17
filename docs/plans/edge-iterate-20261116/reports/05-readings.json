@@ -1,0 +1,346 @@
+{
+  "ticket": "05-capacity-review",
+  "built_at": "2026-11-17T09:17:29+08:00",
+  "inputs": {
+    "readings_10": {
+      "path": "docs/plans/edge-iterate-20261116/reports/10-readings.json",
+      "sha256_16": "1cefc0d878c6563b"
+    },
+    "tickets_parquet": {
+      "path": ".scratch/edge-iterate-20261116/reports/10-artifacts/tickets.parquet",
+      "sha256_16": "7786ddc619a29b5b"
+    },
+    "tax_params": ">¥10000 全额 20%（同人同期同游戏合并）"
+  },
+  "capacity": {
+    "window_tickets": 3442,
+    "span_days": 3828,
+    "span_years": 10.48,
+    "n_annual": 328.4,
+    "tickets_per_week": 6.3,
+    "betting_days_per_year": 116.6,
+    "winners": 527,
+    "combined_odds": {
+      "min": 3.24,
+      "median": 6.1,
+      "max": 16.7
+    },
+    "face": {
+      "window": 18679,
+      "no_pred_warmup": 145,
+      "no_pair": 2001,
+      "pair_missing_side": 0,
+      "main_missing_side": 0,
+      "below_gate": 13091,
+      "tickets": 3442
+    },
+    "tickets_per_year": 328.4,
+    "day_main_slots_per_year": 328.4,
+    "day_pair_slots_per_year": 194.6,
+    "pair_slot_max_tickets_same_day": 13,
+    "same_match_multicell_tickets": 0
+  },
+  "jc_single_rows": 185,
+  "edge": {
+    "e_point": -0.07129099360836723,
+    "e_ci_lo": -0.153184020645369,
+    "e_ci_hi": 0.011076644173782794,
+    "e_structural_optimistic_injection3": -0.08921799418942476
+  },
+  "tiers": [
+    {
+      "stake": 2.0,
+      "annual_flow": 656.8,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.07129099360836723,
+      "gross_annual_point": -46.8,
+      "gross_annual_ci_hi": 7.3,
+      "c_cash": 0.08,
+      "net_annual_ci_hi_no_labor": 7.2
+    },
+    {
+      "stake": 10.0,
+      "annual_flow": 3284.2,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.07129099360836723,
+      "gross_annual_point": -234.1,
+      "gross_annual_ci_hi": 36.4,
+      "c_cash": 0.4,
+      "net_annual_ci_hi_no_labor": 36.0
+    },
+    {
+      "stake": 50.0,
+      "annual_flow": 16421.0,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.07129099360836723,
+      "gross_annual_point": -1170.7,
+      "gross_annual_ci_hi": 181.9,
+      "c_cash": 2.02,
+      "net_annual_ci_hi_no_labor": 179.9
+    },
+    {
+      "stake": 100.0,
+      "annual_flow": 32842.0,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.07129099360836723,
+      "gross_annual_point": -2341.3,
+      "gross_annual_ci_hi": 363.8,
+      "c_cash": 4.05,
+      "net_annual_ci_hi_no_labor": 359.7
+    }
+  ],
+  "envelope": {
+    "ci_hi": {
+      "e": 0.011076644173782794,
+      "scale_factor_k": 1.0887,
+      "taxfree_stake_cap": 236.7,
+      "pi_star_gross": 858.5,
+      "argmax_stake": 236.0,
+      "argmax_tax_triggered_periods": 0,
+      "curve": [
+        {
+          "stake": 2.0,
+          "annual_profit": 7.3,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 10.0,
+          "annual_profit": 36.4,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 50.0,
+          "annual_profit": 181.9,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 100.0,
+          "annual_profit": 363.8,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 150.0,
+          "annual_profit": 545.7,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 200.0,
+          "annual_profit": 727.6,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 237.0,
+          "annual_profit": 671.1,
+          "tax_triggered_periods": 1
+        },
+        {
+          "stake": 300.0,
+          "annual_profit": 635.0,
+          "tax_triggered_periods": 2
+        },
+        {
+          "stake": 500.0,
+          "annual_profit": -3060.3,
+          "tax_triggered_periods": 20
+        },
+        {
+          "stake": 1000.0,
+          "annual_profit": -28379.6,
+          "tax_triggered_periods": 105
+        },
+        {
+          "stake": 2000.0,
+          "annual_profit": -120925.8,
+          "tax_triggered_periods": 345
+        },
+        {
+          "stake": 3085.0,
+          "annual_profit": -193656.9,
+          "tax_triggered_periods": 372
+        },
+        {
+          "stake": 5498.0,
+          "annual_profit": -345129.8,
+          "tax_triggered_periods": 372
+        },
+        {
+          "stake": 6000.0,
+          "annual_profit": -376642.2,
+          "tax_triggered_periods": 372
+        }
+      ]
+    },
+    "point": {
+      "e": -0.07129099360836723,
+      "scale_factor_k": 1.0,
+      "taxfree_stake_cap": 257.7,
+      "pi_star_gross": -46.8,
+      "argmax_stake": 2.0,
+      "argmax_tax_triggered_periods": 0,
+      "curve": [
+        {
+          "stake": 2.0,
+          "annual_profit": -46.8,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 10.0,
+          "annual_profit": -234.1,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 50.0,
+          "annual_profit": -1170.7,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 100.0,
+          "annual_profit": -2341.3,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 150.0,
+          "annual_profit": -3512.0,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 200.0,
+          "annual_profit": -4682.7,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 258.0,
+          "annual_profit": -6231.7,
+          "tax_triggered_periods": 1
+        },
+        {
+          "stake": 300.0,
+          "annual_profit": -7443.2,
+          "tax_triggered_periods": 2
+        },
+        {
+          "stake": 500.0,
+          "annual_profit": -14911.3,
+          "tax_triggered_periods": 13
+        },
+        {
+          "stake": 1000.0,
+          "annual_profit": -50439.2,
+          "tax_triggered_periods": 92
+        },
+        {
+          "stake": 2000.0,
+          "annual_profit": -161325.2,
+          "tax_triggered_periods": 327
+        },
+        {
+          "stake": 3085.0,
+          "annual_profit": -260228.3,
+          "tax_triggered_periods": 371
+        },
+        {
+          "stake": 5498.0,
+          "annual_profit": -464111.6,
+          "tax_triggered_periods": 372
+        },
+        {
+          "stake": 6000.0,
+          "annual_profit": -506487.8,
+          "tax_triggered_periods": 372
+        }
+      ]
+    },
+    "e_breakeven_taxed": 0.25
+  },
+  "required_for_20k": {
+    "annual_flow_at_ci_hi": 1805601.0,
+    "stake_per_ticket_yuan": 5498.0,
+    "aftertax_annual_profit_at_that_scale": -345120.0,
+    "tax_triggered_periods": 372,
+    "paying_periods": 372,
+    "e_required_at_top_tier": 0.609
+  },
+  "labor_grid": [
+    {
+      "hours_yr": 16.4,
+      "v_yuan_hr": 25.0,
+      "cost": 410.0
+    },
+    {
+      "hours_yr": 16.4,
+      "v_yuan_hr": 100.0,
+      "cost": 1640.0
+    },
+    {
+      "hours_yr": 16.4,
+      "v_yuan_hr": 200.0,
+      "cost": 3280.0
+    },
+    {
+      "hours_yr": 52.0,
+      "v_yuan_hr": 25.0,
+      "cost": 1300.0
+    },
+    {
+      "hours_yr": 52.0,
+      "v_yuan_hr": 100.0,
+      "cost": 5200.0
+    },
+    {
+      "hours_yr": 52.0,
+      "v_yuan_hr": 200.0,
+      "cost": 10400.0
+    },
+    {
+      "hours_yr": 104.0,
+      "v_yuan_hr": 25.0,
+      "cost": 2600.0
+    },
+    {
+      "hours_yr": 104.0,
+      "v_yuan_hr": 100.0,
+      "cost": 10400.0
+    },
+    {
+      "hours_yr": 104.0,
+      "v_yuan_hr": 200.0,
+      "cost": 20800.0
+    }
+  ],
+  "breakeven_wage_top_tier": 6.9,
+  "tax_boundary": {
+    "exactly_10k": "合计恰 ¥10,000 不征（规则为 >¥10,000）",
+    "just_over_10k": {
+      "payout": 10001.0,
+      "tax": 2000.2,
+      "net": 8000.8,
+      "note": "越线 1 元 ⇒ 全额 20%，悬崖边际 = −¥2,000.2"
+    },
+    "two_legs_6000_each": {
+      "note": "同期两票各中 ≈¥6,000（单票在线下）⇒ 合并 ¥12,000>阈值，两票全额各 20%",
+      "net": 9600.0
+    },
+    "single_ticket_cross_stake": {
+      "winner_comb_min": 3.24,
+      "winner_comb_median": 5.81,
+      "winner_comb_max": 13.56,
+      "stake_to_pay_10k_yuan": [
+        737,
+        1720,
+        3085
+      ]
+    },
+    "observed_period_cross_stake": {
+      "note": "使观测最大派彩期越过 ¥10,000 的单票注额（免税包络上界）",
+      "yuan": 257.7
+    },
+    "ticket_limits": "单张彩票 ≤¥6,000（财综〔2020〕42 号）；倍数 2–50 ⇒ 单票注额上限 ¥100"
+  },
+  "verdict": {
+    "optimistic_bound_gross": 858.5,
+    "optimistic_bound_net_of_min_labor": 448.4,
+    "min_acceptable": 20000.0,
+    "criterion_met": true,
+    "verdict_words": "乐观上界（CI-hi 边、全域规模最优、未扣劳动）仍不足最低可接受年净利润 ⇒ 该消费分支收口（留门：重开=容量结构变化=E-69 重开条件①②③）"
+  }
+}
