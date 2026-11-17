@@ -6,6 +6,8 @@ E-22 撤回（按修正条目读）/ E-60 注 2 / E-67 判 C / 票 01 勘误（E
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from goalx_backend.evaluation import ledger_digest as ldg
@@ -35,6 +37,11 @@ FIXTURE_LEDGER = """# 总账
 - **判决**：全阴。
 - 2026-11-15 勘误（E-29 正名，票 10 审查发现）：裁定主=E-29。
 
+#### E-71 后缀长裸 bullet（2026-11-17）
+- **判决**：待验证。
+- 2026-11-16 票 02 审查发现口径误差，勘误落账：1517→1454。
+- aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 更正词在 40 字符窗外不触发。
+
 #### E-99 新条目未登记（2026-11-17）
 - **判决**：待验证。
 """
@@ -51,10 +58,23 @@ def test_parse_sections_collects_correction_markers() -> None:
     assert "E-62" not in sections or not sections["E-62"].correction_labels
     # 段内裸 bullet 引用段外 E-NN → 归属被引用条（foreign attribution）。
     assert any("E-29 正名" in label for label in sections["E-29"].correction_labels)
+    # 裸 bullet 更正词落在第 20+ 字符仍在 40 字符前缀窗内（correctness F1）；
+    # 正文深处引用他条勘误的普通句子不触发。
+    assert any("勘误落账" in label for label in sections["E-71"].correction_labels)
+    assert len(sections["E-71"].correction_labels) == 1
     # 普通审计注记不触发。
     assert not sections["E-01"].correction_labels
     # 家族标题与 E-99 均在 sections 里（E-99 无标签）。
     assert "E-99" in sections
+
+
+def test_parse_sections_title_foreign_id_demands_pointer() -> None:
+    # 标题形更正点名段外 E-NN（correctness F4）：两条都要求指针。
+    sections = ldg.parse_sections(
+        "#### E-71 E-70 勘误复检（2026-11-17）\n- **判决词修正**：改判。\n"
+    )
+    assert any("勘误复检" in label for label in sections["E-71"].correction_labels)
+    assert any("勘误复检" in label for label in sections["E-70"].correction_labels)
 
 
 def test_validate_gates() -> None:
@@ -142,7 +162,8 @@ def test_acceptance_e67_verdict_c(real_digest: str) -> None:
 def test_acceptance_e05_brier_scale_errata(real_digest: str) -> None:
     """票 01 勘误：E-05 单位口径=Brier，跨尺度句式作废指针随行。"""
     row = _row(real_digest, "E-05")
-    assert "Brier" in row.split("|")[3]
+    cells = re.split(r"(?<!\\)\|", row)  # 未转义管道分列（单元格可含 \|）
+    assert "Brier" in cells[3]
     assert "勘误注（2026-11-16" in row
     assert "非 log-loss" in row
     assert "supported" in row  # 判决词零改写
@@ -160,3 +181,20 @@ def test_all_ledger_entries_covered(real_digest: str) -> None:
     )
     assert ids == ledger_ids
     assert "E-01" in ids
+
+
+def test_committed_digest_is_fresh() -> None:
+    """已提交 digest 与当前总账×registry 的重渲染一致（时间戳行除外）。
+
+    总账/registry 演进后忘记重渲染 → 本测试红（correctness F3 收口：
+    生成件新鲜度由测试钉住，不新增 CI 面）。
+    """
+    root = repo_root()
+    text, problems = ldg.build_digest(root)
+    assert problems == []
+    committed = ldg.digest_path(root).read_text("utf-8")
+
+    def _strip_timestamp(s: str) -> str:
+        return re.sub(r"生成时间：[^\n]+", "", s)
+
+    assert _strip_timestamp(committed) == _strip_timestamp(text)

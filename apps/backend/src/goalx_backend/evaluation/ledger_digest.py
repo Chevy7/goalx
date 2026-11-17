@@ -32,15 +32,19 @@ from goalx_backend.evaluation.lessons import repo_root
 # 更正标记词（条目标签或追加条目标题内出现即触发指针门）。
 # 注意只扫条目标签/标题，不扫正文——正文里引用他条更正的句段不是本条更正。
 CORRECTION_MARK = re.compile(r"勘误|更正|撤回|修正|降级|正字")
+# 标题级专用：更严——标题里的「修正」须为追加条形（「E-22 修正（日期）」），
+# 防止判词正文形标题（如 E-40「表现修正无增量」）误触发指针门。
+TITLE_CORRECTION_MARK = re.compile(r"勘误|更正|撤回|降级|正字|修正（")
 # E 条目标题：#### E-22 … / ### E-60/E-61/E-62 …（须以 E-NN 起头）。
 _E_IDS = r"E-\d+"
 HEADING_RE = re.compile(
     "^(#{3,4})\\s+((?:" + _E_IDS + ")(?:/\\s?" + _E_IDS + ")*)\\s*(.*)$"
 )
-# 条目内 bullet：bold 标签（``- **审计更正…**：``）或前 20 字符带标记的裸 bullet
-# （``- 2026-11-15 勘误（E-29 正名…``）。
+# 条目内 bullet：bold 标签（``- **审计更正…**：``）或前 40 字符带标记的裸 bullet
+# （``- 2026-11-15 勘误（E-29 正名…``）。前缀窗=只认「标签形」bullet，正文深处
+# 引用他条更正的句段不触发；已知边界：更正词落在第 40 字符之外的裸 bullet 漏检。
 BOLD_LABEL_RE = re.compile(r"^- \*\*(.+?)\*\*")
-PLAIN_MARK_RE = re.compile(r"^- ([^*].{0,20})")
+PLAIN_MARK_RE = re.compile(r"^- (.{0,40})")
 ANY_E_ID_RE = re.compile(_E_IDS)
 
 
@@ -77,6 +81,19 @@ def _add_labels(
     )
 
 
+def _bullet_label(line: str) -> str | None:
+    """提取携带更正标记的 bullet 标签（bold 标签或裸 bullet 前缀窗）。"""
+    bold = BOLD_LABEL_RE.match(line)
+    if bold:
+        label: str | None = bold.group(1)
+    else:
+        plain = PLAIN_MARK_RE.match(line)
+        label = plain.group(1).rstrip("（(：: ") if plain else None
+    if label is None or not CORRECTION_MARK.search(label):
+        return None
+    return label
+
+
 def parse_sections(text: str) -> dict[str, Section]:
     """
     按 E 条目标题切分总账，收集每条的更正标记标签。
@@ -92,29 +109,25 @@ def parse_sections(text: str) -> dict[str, Section]:
         if heading:
             current_ids = tuple(re.findall(ANY_E_ID_RE, heading.group(2)))
             full_title = " ".join((heading.group(2) + " " + heading.group(3)).split())
-            for e_id in current_ids:
-                sec = sections.setdefault(
-                    e_id, Section(ids=current_ids, title=full_title)
+            if TITLE_CORRECTION_MARK.search(full_title):
+                # 标题形更正（追加「E-NN 修正」条）：归属本条全部 id；标题额外
+                # 点名的段外 E-NN（如「E-71 E-70 勘误复检」）同样要求指针。
+                owners = set(current_ids) | (
+                    set(re.findall(ANY_E_ID_RE, full_title)) - set(current_ids)
                 )
-                if CORRECTION_MARK.search(full_title):
-                    sections[e_id] = Section(
-                        ids=sec.ids,
-                        title=sec.title,
-                        correction_labels=(*sec.correction_labels, full_title),
+                for e_id in owners:
+                    _add_labels(sections, e_id, (full_title,))
+            else:
+                for e_id in current_ids:
+                    sections.setdefault(
+                        e_id, Section(ids=current_ids, title=full_title)
                     )
             continue
-        if re.match(r"^#{1,4}\s", line):
+        if re.match(r"^#+\s", line) or not current_ids:
             current_ids = ()
             continue
-        if not current_ids:
-            continue
-        bold = BOLD_LABEL_RE.match(line)
-        if bold:
-            label: str | None = bold.group(1)
-        else:
-            plain = PLAIN_MARK_RE.match(line)
-            label = plain.group(1).rstrip("（(：: ") if plain else None
-        if label is None or not CORRECTION_MARK.search(label):
+        label = _bullet_label(line)
+        if label is None:
             continue
         ref_ids = set(re.findall(ANY_E_ID_RE, label))
         owners = (ref_ids & set(current_ids)) or (ref_ids or set(current_ids))
