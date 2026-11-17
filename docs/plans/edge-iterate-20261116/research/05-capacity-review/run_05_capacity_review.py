@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -155,7 +156,8 @@ def main() -> int:
     # ---- 四档税后曲线（C4）：观测命中形态线性缩放 + 期级联合税
     tiers = []
     for s in TIERS:
-        _, n_trig, _ = aftertax_profit(t, pay2, n, s, years)
+        _, n_trig, after_sum = aftertax_profit(t, pay2, n, s, years)
+        roi_tier = (after_sum - n * s) / (n * s)  # 由税后派彩派生，非断言
         flow = n_annual * s
         c_cash = flow * DAYS_OCC / 365.0 * R_DISCOUNT
         tiers.append(
@@ -163,7 +165,7 @@ def main() -> int:
                 "stake": s,
                 "annual_flow": round(flow, 1),
                 "tax_triggered_periods": n_trig,
-                "aftertax_roi_point": e_point,  # 四档全在免税区=税后=税前
+                "aftertax_roi_point": round(roi_tier, 6),
                 "gross_annual_point": round(flow * e_point, 1),
                 "gross_annual_ci_hi": round(flow * e_hi, 1),
                 "c_cash": round(c_cash, 2),
@@ -174,7 +176,7 @@ def main() -> int:
     s_free = 2 * TAX_THRESHOLD / max_period_pay2  # 免税包络约束由最大派彩期决定
 
     # ---- C5 规模包络：k 一致化 + 全域 max_s Π(s)
-    def envelope(e: float) -> dict:
+    def envelope(e: float, marks: list[float]) -> dict:
         k = (1 + e) / (1 + e_point)
         scaled = pay2 * k
         best = (-float("inf"), 0.0, 0)
@@ -184,10 +186,8 @@ def main() -> int:
             if p > best[0]:
                 best = (p, s, trig)
             s += 2.0
-        marks = [2.0, 10.0, 50.0, 100.0, 150.0, 200.0, round(s_free / k, 0),
-                 300.0, 500.0, 1_000.0, 2_000.0, 3_085.0, 5_498.0, 6_000.0]
         curve = []
-        for m in dict.fromkeys(marks):  # 去重保序
+        for m in sorted(dict.fromkeys(marks)):  # 去重保序再按注额升序
             p, trig, _ = aftertax_profit(t, scaled, n, m, years)
             curve.append({"stake": m, "annual_profit": round(p, 1), "tax_triggered_periods": trig})
         return {
@@ -200,18 +200,31 @@ def main() -> int:
             "curve": curve,
         }
 
-    env_hi = envelope(e_hi)
-    env_point = envelope(e_point)
+    # ---- 2 万判据反推（CI-hi 边、忽略税）——先于包络：锚点从数据派生
+    flow_req = MIN_ACCEPTABLE / e_hi
+    s_req = flow_req / n_annual
+
+    def _even_ceil(x: float) -> float:
+        # 注额为 2 元整数倍；越线注额向上取整到 2 元网格（保证 ×comb>阈值）
+        return math.ceil(x / 2.0) * 2.0
+
+    s_cross_winner = _even_ceil(TAX_THRESHOLD / float(wins["comb"].max()))
+    marks = [2.0, 10.0, 50.0, 100.0, 150.0, 200.0, 300.0, 500.0, 1_000.0,
+             2_000.0, s_cross_winner, _even_ceil(s_req), 6_000.0]
+    env_hi = envelope(e_hi, marks)
+    env_point = envelope(e_point, marks)
 
     # 打平毛 edge（含税区斜率=0）：0.8(1+e)=1 ⇒ e=+25%
     e_breakeven_taxed = 1.0 / (1.0 - TAX_RATE) - 1.0
 
-    # ---- 2 万判据反推（CI-hi 边、忽略税）
-    flow_req = MIN_ACCEPTABLE / e_hi
-    s_req = flow_req / n_annual
     k_hi = (1 + e_hi) / (1 + e_point)
     p_req, trig_req, _ = aftertax_profit(t, pay2 * k_hi, n, s_req, years)
     e_required_top_tier = MIN_ACCEPTABLE / (n_annual * TIERS[-1])
+
+    # 期键语义鲁棒界：即便「同期」按最细粒度完全不合并（每票独立计税），
+    # 免税包络=最瘦中奖票越线注额 s_cross_winner ⇒ 上界=N·s_cross·e_hi
+    # （收口结论对期键语义不敏感的闭式核）
+    bound_nomerge = n_annual * s_cross_winner * e_hi
 
     # ---- C6 机会成本网格
     labor_grid = [
@@ -231,7 +244,7 @@ def main() -> int:
             "payout": 10_001.0,
             "tax": 2_000.2,
             "net": 8_000.8,
-            "note": "越线 1 元 ⇒ 全额 20%，悬崖边际 = −¥2,000.2",
+            "note": "越线 1 元 ⇒ 全额 20%，较恰万元净变化 −¥1,999.2",
         },
         "two_legs_6000_each": {
             "note": "同期两票各中 ≈¥6,000（单票在线下）⇒ 合并 ¥12,000>阈值，两票全额各 20%",
@@ -242,10 +255,11 @@ def main() -> int:
             "winner_comb_median": round(comb_med_win, 2),
             "winner_comb_max": round(float(wins["comb"].max()), 2),
             "stake_to_pay_10k_yuan": [
-                round(10_000.0 / float(wins["comb"].max())),
-                round(10_000.0 / comb_med_win),
-                round(10_000.0 / float(wins["comb"].min())),
+                _even_ceil(10_000.0 / float(wins["comb"].max())),
+                _even_ceil(10_000.0 / comb_med_win),
+                _even_ceil(10_000.0 / float(wins["comb"].min())),
             ],
+            "note": "向上取整到 2 元网格（保证 stake×comb>¥10,000）",
         },
         "observed_period_cross_stake": {
             "note": "使观测最大派彩期越过 ¥10,000 的单票注额（免税包络上界）",
@@ -307,7 +321,17 @@ def main() -> int:
             "e_structural_optimistic_injection3": inj3,
         },
         "tiers": tiers,
-        "envelope": {"ci_hi": env_hi, "point": env_point, "e_breakeven_taxed": e_breakeven_taxed},
+        "envelope": {
+            "ci_hi": env_hi,
+            "point": env_point,
+            "e_breakeven_taxed": e_breakeven_taxed,
+            "bound_if_no_period_merge": {
+                "note": "期键语义鲁棒界：即便「同期」完全不合并（每票独立计税），"
+                        "免税包络=最瘦中奖票越线注额 ⇒ 上界=N·s_cross·e_ci_hi",
+                "s_cross_winner": s_cross_winner,
+                "bound_yuan": round(bound_nomerge, 1),
+            },
+        },
         "required_for_20k": {
             "annual_flow_at_ci_hi": round(flow_req, 0),
             "stake_per_ticket_yuan": round(s_req, 0),
@@ -389,6 +413,10 @@ e_aftertax（票 10 主臂税后周簇）：点 {e['e_point']:.2%}，CI [{e['e_c
   ¥{env['argmax_stake']:.0f}，未扣 C_cash/H·v_time）
 - 含税区斜率 = N×(0.8(1+e)−1)：e<+{o['envelope']['e_breakeven_taxed']:.0%} 恒负
   （打平毛 edge=+25%，本仓数据独立重推=vision-02 同值）
+- 期键语义鲁棒界：即便「同期」按最细粒度完全不合并（每票独立计税），
+  上界=N·{o['envelope']['bound_if_no_period_merge']['s_cross_winner']:.0f}×e_ci_hi
+  =¥{o['envelope']['bound_if_no_period_merge']['bound_yuan']:,.0f}/年——仍
+  {MIN_ACCEPTABLE / o['envelope']['bound_if_no_period_merge']['bound_yuan']:.0f}× 低于判据线，收口对期键语义不敏感
 - **¥20,000 判据反推（CI-hi 边）**：需年流水 ¥{req['annual_flow_at_ci_hi']:,.0f}
   = 单票 ¥{req['stake_per_ticket_yuan']:,.0f}——在此规模 {req['tax_triggered_periods']}/{req['paying_periods']}
   个派彩期全部越线 ⇒ 税后年利润 **−¥{abs(req['aftertax_annual_profit_at_that_scale']):,.0f}**

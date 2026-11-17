@@ -1,6 +1,6 @@
 {
   "ticket": "05-capacity-review",
-  "built_at": "2026-11-17T09:22:46+08:00",
+  "built_at": "2026-11-17T09:34:20+08:00",
   "inputs": {
     "readings_10": {
       "path": "docs/plans/edge-iterate-20261116/reports/10-readings.json",
@@ -53,7 +53,7 @@
       "stake": 2.0,
       "annual_flow": 656.8,
       "tax_triggered_periods": 0,
-      "aftertax_roi_point": -0.07129099360836723,
+      "aftertax_roi_point": -0.071291,
       "gross_annual_point": -46.8,
       "gross_annual_ci_hi": 7.3,
       "c_cash": 0.08,
@@ -63,7 +63,7 @@
       "stake": 10.0,
       "annual_flow": 3284.2,
       "tax_triggered_periods": 0,
-      "aftertax_roi_point": -0.07129099360836723,
+      "aftertax_roi_point": -0.071291,
       "gross_annual_point": -234.1,
       "gross_annual_ci_hi": 36.4,
       "c_cash": 0.4,
@@ -73,7 +73,7 @@
       "stake": 50.0,
       "annual_flow": 16421.0,
       "tax_triggered_periods": 0,
-      "aftertax_roi_point": -0.07129099360836723,
+      "aftertax_roi_point": -0.071291,
       "gross_annual_point": -1170.7,
       "gross_annual_ci_hi": 181.9,
       "c_cash": 2.02,
@@ -83,7 +83,7 @@
       "stake": 100.0,
       "annual_flow": 32842.0,
       "tax_triggered_periods": 0,
-      "aftertax_roi_point": -0.07129099360836723,
+      "aftertax_roi_point": -0.071291,
       "gross_annual_point": -2341.3,
       "gross_annual_ci_hi": 363.8,
       "c_cash": 4.05,
@@ -130,11 +130,6 @@
           "tax_triggered_periods": 0
         },
         {
-          "stake": 237.0,
-          "annual_profit": 671.1,
-          "tax_triggered_periods": 1
-        },
-        {
           "stake": 300.0,
           "annual_profit": 635.0,
           "tax_triggered_periods": 2
@@ -145,6 +140,11 @@
           "tax_triggered_periods": 20
         },
         {
+          "stake": 738.0,
+          "annual_profit": -12795.7,
+          "tax_triggered_periods": 56
+        },
+        {
           "stake": 1000.0,
           "annual_profit": -28379.6,
           "tax_triggered_periods": 105
@@ -153,11 +153,6 @@
           "stake": 2000.0,
           "annual_profit": -120925.8,
           "tax_triggered_periods": 345
-        },
-        {
-          "stake": 3085.0,
-          "annual_profit": -193656.9,
-          "tax_triggered_periods": 372
         },
         {
           "stake": 5498.0,
@@ -210,11 +205,6 @@
           "tax_triggered_periods": 0
         },
         {
-          "stake": 258.0,
-          "annual_profit": -6231.7,
-          "tax_triggered_periods": 1
-        },
-        {
           "stake": 300.0,
           "annual_profit": -7443.2,
           "tax_triggered_periods": 2
@@ -225,6 +215,11 @@
           "tax_triggered_periods": 13
         },
         {
+          "stake": 738.0,
+          "annual_profit": -30053.3,
+          "tax_triggered_periods": 48
+        },
+        {
           "stake": 1000.0,
           "annual_profit": -50439.2,
           "tax_triggered_periods": 92
@@ -233,11 +228,6 @@
           "stake": 2000.0,
           "annual_profit": -161325.2,
           "tax_triggered_periods": 327
-        },
-        {
-          "stake": 3085.0,
-          "annual_profit": -260228.3,
-          "tax_triggered_periods": 371
         },
         {
           "stake": 5498.0,
@@ -251,7 +241,12 @@
         }
       ]
     },
-    "e_breakeven_taxed": 0.25
+    "e_breakeven_taxed": 0.25,
+    "bound_if_no_period_merge": {
+      "note": "期键语义鲁棒界：即便「同期」完全不合并（每票独立计税），免税包络=最瘦中奖票越线注额 ⇒ 上界=N·s_cross·e_ci_hi",
+      "s_cross_winner": 738.0,
+      "bound_yuan": 2684.7
+    }
   },
   "required_for_20k": {
     "annual_flow_at_ci_hi": 1805601.0,
@@ -316,7 +311,7 @@
       "payout": 10001.0,
       "tax": 2000.2,
       "net": 8000.8,
-      "note": "越线 1 元 ⇒ 全额 20%，悬崖边际 = −¥2,000.2"
+      "note": "越线 1 元 ⇒ 全额 20%，较恰万元净变化 −¥1,999.2"
     },
     "two_legs_6000_each": {
       "note": "同期两票各中 ≈¥6,000（单票在线下）⇒ 合并 ¥12,000>阈值，两票全额各 20%",
@@ -327,10 +322,11 @@
       "winner_comb_median": 5.81,
       "winner_comb_max": 13.56,
       "stake_to_pay_10k_yuan": [
-        737,
-        1720,
-        3085
-      ]
+        738.0,
+        1722.0,
+        3086.0
+      ],
+      "note": "向上取整到 2 元网格（保证 stake×comb>¥10,000）"
     },
     "observed_period_cross_stake": {
       "note": "使观测最大派彩期越过 ¥10,000 的单票注额（免税包络上界）",
