@@ -1,0 +1,6 @@
+{
+  "stage": "confirmation",
+  "consumed": false,
+  "reason": "gate FAIL（验证窗零存活——供给剔除后无读数）",
+  "sealed_windows": "确认窗保持密封（未产出任何确认窗读数）"
+}

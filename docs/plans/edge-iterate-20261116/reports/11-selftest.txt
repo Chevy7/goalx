@@ -1,0 +1,10 @@
+=== 票 11 轮换/状态转换跑数 · stage=selftest · 2026-11-17T13:39:04+08:00 ===
+数据面：corpus=/Users/chevy/goalx-data/duckdb/corpus.duckdb research=/tmp/rotation-face/goalx-research-ro.db main=/tmp/rotation-face/goalx-ro.db
+锚=桥 tier1/2/4∧PIT∧守卫（≤75min，守卫内嵌于锚）；读数样本=锚∧该步新增特征双侧覆盖∧embargo 幸存（头注 §3）
+embargo=窗界两侧 14 日（中点式，英超+英冠域边界，头注 §2）；Shin 臂只报不判（头注 §7）
+selftest：英伦合并 拟合面 n=1261（搜索 1034）——只跑①步开发窗 τ CV，不产读数
+  ① 搜索窗可派生 1033 场
+  τ CV[①]：{0.05: 0.979669, 0.1: 0.97975, 0.2: 0.980146} → τ*=0.05
+  ② 搜索窗可派生 0 场
+  τ CV[②] 跳过（开发窗供给 0——头注 §4 供给剔除路径）
+selftest ok：面装配+E-40 拟合器机械运转；验证/确认窗读数未产出（holdout 纪律）
