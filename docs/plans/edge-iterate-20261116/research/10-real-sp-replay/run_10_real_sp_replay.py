@@ -1171,30 +1171,26 @@ def stage_replay(dc_gate: str = "frozen") -> None:
             ),
         },
     }
-    # F4（append-only）：事件账按门模式落一次性文件（frozen 事件永不被
-    # amended 重跑覆盖）；ARTIFACTS 留同模式副本供运维直读
-    targets = (
-        ARTIFACTS / f"dc-gate-event-{dc_gate}.json",
-        REPORTS / f"10-dc-gate-event-{dc_gate}.json",
-    )
-    for target in targets:
-        if target.exists():
-            raise SystemExit(
-                f"事件账 append-only：{target} 已存在拒覆盖（重跑同模式=输入"
-                "非确定或重复执行，先核因）"
+    # 门事件件语义（F4 append-only + 重跑死锁消除）：fail=独立落盘
+    # （write-if-missing，frozen 事件永不被覆盖）；pass=不独立写，数字随
+    # readings.dc_control 携带（读数件才是唯一一读对象）
+    def _write_gate_event_once() -> Path:
+        target = REPORTS / f"10-dc-gate-event-{dc_gate}.json"
+        if not target.exists():
+            target.write_text(
+                json.dumps(gate_event, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8",
             )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(gate_event, ensure_ascii=False, indent=2, default=str),
-            encoding="utf-8",
-        )
+        return target
+
     if dc_gate == "frozen":
         if not (VIG_BAND[0] <= dc_ci["point"] <= VIG_BAND[1]):
+            event_path = _write_gate_event_once()
             raise SystemExit(
                 f"[STOP] DC fail-loud：对照臂周簇 ROI {dc_ci['point']:.2%} 不在"
                 f" −11%~−13% 带内（CI [{dc_ci['ci_lo']:.2%}, {dc_ci['ci_hi']:.2%}]；"
                 f"市场锚臂 {mk_ci['point']:.2%}）——prereg §4 停跑；带外事件账="
-                f"{REPORTS / '10-dc-gate-event-frozen.json'}（修订 1 草案待人裁）"
+                f"{event_path}（修订 1 见 prereg §8）"
             )
         sayln("[replay] DC fail-loud 门过（frozen 带）：对照臂落抽水线带内 ✓")
     else:  # amended（修订 1 草案；人裁生效后使用）
@@ -1206,11 +1202,13 @@ def stage_replay(dc_gate: str = "frozen") -> None:
             and envelope[0] <= mk_ci["point"] <= envelope[1]
         )
         if not (ok_rel and ok_env):
+            event_path = _write_gate_event_once()
             raise SystemExit(
                 f"[STOP] DC fail-loud（amended）：|DC−市场|={drift:.2%}"
                 f"（≤1.5pp={'✓' if ok_rel else '✗'}）DC {dc_ci['point']:.2%} /"
                 f" 市场（DC 行交集）{mkg_ci['point']:.2%}（包络 (−13%,−6%)"
-                f" {'✓' if ok_env else '✗'}）——判链 bug，停跑修链"
+                f" {'✓' if ok_env else '✗'}）——判链 bug，停跑修链；事件账="
+                f"{event_path}"
             )
         sayln(
             f"[replay] DC fail-loud 门过（amended）：|DC−市场|={drift:.2%} ≤1.5pp ✓"
@@ -1378,6 +1376,9 @@ def stage_replay(dc_gate: str = "frozen") -> None:
             "n_bets": len(dc_stakes),
             "week_cluster_ci": dc_ci,
             "market_anchor_week_cluster_ci": mk_ci,
+            "market_anchor_gate_week_cluster_ci": mkg_ci,
+            "flat_parity_mean": flat_parity,
+            "subsidy_account": gate_event["subsidy_account"],
             "fail_loud": (
                 "PASS（frozen −11%~−13% 带内）"
                 if dc_gate == "frozen"
