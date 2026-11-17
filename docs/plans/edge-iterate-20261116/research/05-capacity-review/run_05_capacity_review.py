@@ -29,7 +29,8 @@
 - **C3 税则参数**（vision-02 票面调研引官方原文，参数非定理）：同人同期
   同游戏合并、合计 >¥10,000 对全额征 20%（恰 ¥10,000 不征）；竞彩单张
   ≤¥6,000、倍数 2–50 ⇒ 单票注额上限 ¥100（四档 2/10/50/100=倍数 1/5/25/50
-  的单票梯）；期=（销售日, parlay2），与票 10 C6 同键。
+  的单票梯）。期键=票 10 C6 的（主腿销售日, parlay2）——本面单游戏，
+  等价于按销售日合并（parquet 无 parlay2 列，groupby sales_day）。
 - **C4 期级联合税算子**：注额线性缩放（同票集、每票 stake=s），期派彩
   merged_p(s)=Σ 票派彩×(s/2)；>¥10,000 ⇒ 期内中奖票全额 ×0.8。边界读数
   （恰万元/略超万元/两腿各 ¥6,000 合并 ¥12,000）按税则解析式单列，供过门
@@ -85,22 +86,6 @@ def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     h.update(path.read_bytes())
     return h.hexdigest()[:16]
-
-
-def apply_period_tax(
-    tickets: pd.DataFrame, payouts: pd.Series, stake: float
-) -> tuple[float, int]:
-    """C4 期级联合税：期派彩>阈值 ⇒ 期内中奖票全额×(1−税率)。
-
-    ``payouts`` 为 2 元口径票级派彩（与票 10 同列）；stake=s 时派彩线性
-    缩放 s/2。返回（税后总派彩, 触发期数）。
-    """
-    scale = stake / 2.0
-    merged = payouts.groupby(tickets["sales_day"]).sum() * scale
-    over = merged > TAX_THRESHOLD
-    # 全额征税作用于期内全部派彩，等价于期层面 ×(1−税率)
-    after = merged * pd.Series([1.0 - TAX_RATE if o else 1.0 for o in over], index=merged.index)
-    return float(after.sum()), int(over.sum())
 
 
 def aftertax_profit(
@@ -170,7 +155,7 @@ def main() -> int:
     # ---- 四档税后曲线（C4）：观测命中形态线性缩放 + 期级联合税
     tiers = []
     for s in TIERS:
-        after_sum, n_trig = apply_period_tax(t, pay2, s)
+        _, n_trig, _ = aftertax_profit(t, pay2, n, s, years)
         flow = n_annual * s
         c_cash = flow * DAYS_OCC / 365.0 * R_DISCOUNT
         tiers.append(
@@ -271,16 +256,14 @@ def main() -> int:
 
     # ---- 判据核对（票面：乐观上界 < ¥20,000 ⇒ 收口留门）
     optimistic_bound = env_hi["pi_star_gross"]  # 全域 max_s，未扣劳动
-    net_bound = optimistic_bound - (env_hi["pi_star_gross"] * DAYS_OCC / 365.0 * R_DISCOUNT) - labor_min
+    # C_cash 按 C6 口径=argmax 规模的年流水×占用×r（非利润额）
+    c_cash_at_argmax = n_annual * env_hi["argmax_stake"] * DAYS_OCC / 365.0 * R_DISCOUNT
+    net_bound = optimistic_bound - c_cash_at_argmax - labor_min
     criterion_met = net_bound < MIN_ACCEPTABLE
     verdict = {
         "optimistic_bound_gross": round(optimistic_bound, 1),
-        "optimistic_bound_net_of_min_labor": round(
-            optimistic_bound
-            - (optimistic_bound * DAYS_OCC / 365.0 * R_DISCOUNT)
-            - labor_min,
-            1,
-        ),
+        "c_cash_at_argmax": round(c_cash_at_argmax, 2),
+        "optimistic_bound_net_of_min_labor": round(net_bound, 1),
         "min_acceptable": MIN_ACCEPTABLE,
         "criterion_met": criterion_met,
         "verdict_words": (
@@ -312,7 +295,8 @@ def main() -> int:
                 "median": round(float(t["comb"].median()), 2),
                 "max": round(float(t["comb"].max()), 2),
             },
-            "face": r10["structural_out"],  # 可购机会数口径的谱系（18,679→3,442）
+            "max_period_payout_2yuan": round(max_period_pay2, 1),
+            "lineage": r10["structural_out"],  # 可购机会数口径的谱系（18,679→3,442）
             **slots,
         },
         "jc_single_rows": r10["window"]["window_jc_single"],
@@ -331,6 +315,7 @@ def main() -> int:
             "tax_triggered_periods": trig_req,
             "paying_periods": len(paying_periods),
             "e_required_at_top_tier": round(e_required_top_tier, 4),
+            "e_required_over_ci_hi_x": round(e_required_top_tier / e_hi, 1),
         },
         "labor_grid": labor_grid,
         "breakeven_wage_top_tier": round(breakeven_wage, 1),
@@ -375,9 +360,9 @@ def render_md(o: dict) -> str:
 - 窗 {cap['window_tickets']} 票 / {cap['span_days']} 天 = {cap['span_years']} 年 ⇒
   **N = {cap['n_annual']} 票/年**（{cap['tickets_per_week']} 票/周，
   {cap['betting_days_per_year']} 个下注日/年）；中奖 {cap['winners']} 票
-- 谱系（票 10）：窗 {cap['face']['window']} 行 → 有预测 {cap['face']['window'] - cap['face']['no_pred_warmup']} →
-  可构票 {cap['face']['window'] - cap['face']['no_pred_warmup'] - cap['face']['no_pair']} →
-  过门 {cap['face']['tickets']}；窗内单关旗行 {o['jc_single_rows']}（单关资格稀缺=配腿结构根源）
+- 谱系（票 10）：窗 {cap['lineage']['window']} 行 → 有预测 {cap['lineage']['window'] - cap['lineage']['no_pred_warmup']} →
+  可构票 {cap['lineage']['window'] - cap['lineage']['no_pred_warmup'] - cap['lineage']['no_pair']} →
+  过门 {cap['lineage']['tickets']}；窗内单关旗行 {o['jc_single_rows']}（单关资格稀缺=配腿结构根源）
 - **共同组合约束（票面不变量）**：容量按槽位去重——票 {cap['tickets_per_year']}/年、
   (日,主腿场) {cap['day_main_slots_per_year']}/年、(日,配腿场)
   {cap['day_pair_slots_per_year']}/年（同日最多 {cap['pair_slot_max_tickets_same_day']}
@@ -392,7 +377,8 @@ e_aftertax（票 10 主臂税后周簇）：点 {e['e_point']:.2%}，CI [{e['e_c
 |---|---|---|---|---|---|---|
 {tiers_rows}
 
-四档全在免税区（观测最大期派彩 ¥77.6×50=¥3,880 < ¥10,000；免税包络单票
+四档全在免税区（观测最大期派彩 ¥{cap['max_period_payout_2yuan']}×50
+=¥{cap['max_period_payout_2yuan']*50:,.0f} < ¥10,000；免税包络单票
 上界 ≈¥{bd['observed_period_cross_stake']['yuan']}）⇒ 税后=税前；**容量太小，
 税墙在本结构四档内根本够不着**——瓶颈不是税，是 N×e。
 
@@ -407,7 +393,7 @@ e_aftertax（票 10 主臂税后周簇）：点 {e['e_point']:.2%}，CI [{e['e_c
   = 单票 ¥{req['stake_per_ticket_yuan']:,.0f}——在此规模 {req['tax_triggered_periods']}/{req['paying_periods']}
   个派彩期全部越线 ⇒ 税后年利润 **−¥{abs(req['aftertax_annual_profit_at_that_scale']):,.0f}**
   （税墙恰好在「够得着 2 万」的规模上把符号翻负）；顶层档所需 e=
-  +{req['e_required_at_top_tier']:.1%}（观测 CI-hi 的 ~55 倍）
+  +{req['e_required_at_top_tier']:.1%}（观测 CI-hi 的 ~{req['e_required_over_ci_hi_x']:.0f} 倍）
 
 ## 4 工时成本（C6）
 
@@ -418,7 +404,8 @@ e_aftertax（票 10 主臂税后周簇）：点 {e['e_point']:.2%}，CI [{e['e_c
 
 ## 5 税墙边界读数（C4，供过门后执行验证引用，本轮不执行）
 
-- {bd['exactly_10k']}；略超：越线 ¥1 ⇒ 税 ¥2,000.2、净 ¥8,000.8（悬崖）
+- {bd['exactly_10k']}；略超：越线 ¥1 ⇒ 税 ¥{bd['just_over_10k']['tax']:,.1f}、
+  净 ¥{bd['just_over_10k']['net']:,.1f}（悬崖）
 - {bd['two_legs_6000_each']['note']}（净 ¥{bd['two_legs_6000_each']['net']:,.0f}）
 - 单票越线注额（中奖组合赔率 {bd['single_ticket_cross_stake']['winner_comb_min']}–
   {bd['single_ticket_cross_stake']['winner_comb_max']}）：

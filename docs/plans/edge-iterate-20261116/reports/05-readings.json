@@ -1,6 +1,6 @@
 {
   "ticket": "05-capacity-review",
-  "built_at": "2026-11-17T09:17:29+08:00",
+  "built_at": "2026-11-17T09:22:46+08:00",
   "inputs": {
     "readings_10": {
       "path": "docs/plans/edge-iterate-20261116/reports/10-readings.json",
@@ -25,7 +25,8 @@
       "median": 6.1,
       "max": 16.7
     },
-    "face": {
+    "max_period_payout_2yuan": 77.6,
+    "lineage": {
       "window": 18679,
       "no_pred_warmup": 145,
       "no_pair": 2001,
@@ -258,7 +259,8 @@
     "aftertax_annual_profit_at_that_scale": -345120.0,
     "tax_triggered_periods": 372,
     "paying_periods": 372,
-    "e_required_at_top_tier": 0.609
+    "e_required_at_top_tier": 0.609,
+    "e_required_over_ci_hi_x": 55.0
   },
   "labor_grid": [
     {
@@ -338,7 +340,8 @@
   },
   "verdict": {
     "optimistic_bound_gross": 858.5,
-    "optimistic_bound_net_of_min_labor": 448.4,
+    "c_cash_at_argmax": 9.56,
+    "optimistic_bound_net_of_min_labor": 438.9,
     "min_acceptable": 20000.0,
     "criterion_met": true,
     "verdict_words": "乐观上界（CI-hi 边、全域规模最优、未扣劳动）仍不足最低可接受年净利润 ⇒ 该消费分支收口（留门：重开=容量结构变化=E-69 重开条件①②③）"
