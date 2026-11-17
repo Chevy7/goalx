@@ -141,6 +141,9 @@ from goalx_backend.evaluation import guardrail_report as gr
 from goalx_backend.evaluation import haircut as hc
 from goalx_backend.evaluation import haircut_decade as hcd
 from goalx_backend.evaluation import hhad_replay as hhr
+from goalx_backend.evaluation import (
+    ledger_digest as ldg,
+)
 from goalx_backend.evaluation import metrics as ev
 from goalx_backend.evaluation import model_layers as mlp
 from goalx_backend.evaluation import multiline_bounds as mlb
@@ -583,6 +586,27 @@ def _cmd_ingest_hist() -> None:
         stats.skipped,
         stats.failed_files,
     )
+
+
+def _cmd_ledger_digest(args: argparse.Namespace) -> None:
+    """「当前有效裁决」digest 渲染（edge-iterate 票 03：陈旧门 fail-loud）。"""
+    text, problems = ldg.build_digest()
+    for problem in problems:
+        logger.error("ledger-digest: {}", problem)
+    if problems and not args.allow_stale:
+        raise SystemExit(
+            "ledger-digest: registry 陈旧/指针缺口（上列）——同步 "
+            + "docs/plans/edge-ledger-verdicts.json 后重跑，或 --allow-stale 仅看草稿"
+        )
+    if args.check:
+        if not problems:
+            logger.info("ledger-digest: 校验通过")
+        return
+    if problems:
+        sys.stdout.write(text + "\n")
+        return
+    ldg.digest_path().write_text(text, encoding="utf-8")
+    logger.info("ledger-digest: {} 条 → {}", text.count("\n| E-"), ldg.digest_path())
 
 
 def _cmd_audit_ledger() -> None:
@@ -2435,6 +2459,20 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     sub.add_parser("ingest-hist", help="导入五大三季历史底座")
     sub.add_parser("audit-ledger", help="只读核查旧账与更正历史")
+    ledger_digest_parser = sub.add_parser(
+        "ledger-digest",
+        help="「当前有效裁决」digest 渲染(edge-iterate 票 03:陈旧门 fail-loud)",
+    )
+    ledger_digest_parser.add_argument(
+        "--check",
+        action="store_true",
+        help="只跑陈旧/指针门校验,不写 digest",
+    )
+    ledger_digest_parser.add_argument(
+        "--allow-stale",
+        action="store_true",
+        help="陈旧时仍输出草稿到 stdout(不写盘),仅供检查",
+    )
     sub.add_parser("settle", help="手动结算批跑")
     sub.add_parser(
         "sync-draw-results",
@@ -3300,6 +3338,7 @@ def main(argv: list[str] | None = None) -> int:
         "sync-draw-results": _cmd_sync_draw_results,
         "official-reconcile": _cmd_official_reconcile,
         "audit-ledger": _cmd_audit_ledger,
+        "ledger-digest": lambda: _cmd_ledger_digest(args),
         "train-models": lambda: _cmd_train_models(args),
         "forecast": lambda: _cmd_forecast(args),
         "align-report": _cmd_align_report,
