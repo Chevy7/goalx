@@ -272,31 +272,36 @@ class PeriodFace:
         self.wr = self.w * self.cov / self.fw  # E9 的 D-权重 w̃r/f̃
 
     def kernels(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(K1, K2, K9) 各长 4——E 面线性于 λ（头注 §7；全积商安全路径）。"""
+        """(K1, K2, K9) 各长 4——E 面线性于 λ（头注 §7；全积路径）。
+
+        K2 用逐子集 leave-one-out 全积式（correctness 复查 F1 修正：T1 的
+        S_v−Σ_差分在 0.98 级重热门腿+冷二向实现时大量级差消没〔实测
+        κ≥12 E2 相对误差至 5e-1〕——h∈[0,1] 的 LOO 前后缀积无动态范围爆炸）。
+        """
         e_w = esp(self.w, 3)
         a = self.w * self.cov / self.fw
-        g = self.w / self.fw
         # K1[k] = e_k(w̃r)/e_k(w̃)（乘积和 DP，无消没）
         K1 = esp(a, 3) / e_w
-        # T1_k = Σ_j v_j·e_k(a^{(−j)}) = Σ_{|s|=k} ∏_s a · Σ_{j∉s} v_j
-        #（重排求和消排除法——直接积商，头注 §7 数值安全件）
-        v = 1.0 / self.fw
-        S_v = float(v.sum())
-        T1 = np.zeros(4)
-        T1[0] = S_v
+        # K2[k] = Σ_{|D|=k} ∏_D w̃·(e13(h(D)) − 14·e14(h(D))) / e_k(w̃)
+        K2 = np.zeros(4)
+        prod0 = float(np.prod(self.fw))
+        K2[0] = float(np.sum(prod0 / self.fw) - 14.0 * prod0)
         for k in (1, 2, 3):
             subs = _SUBS[k - 1]
-            prod_a = np.prod(a[subs], axis=1)
-            v_in = v[subs].sum(axis=1)
-            T1[k] = float(np.sum(prod_a * (S_v - v_in)))
-        # T2_k = k·e_k(g|cov=1) + 1{k≥1}·e_{k−1}(g|cov=1)·Σ_{j0:cov=0}g_{j0}
-        g1 = g[self.cov > 0]
-        e_g1 = esp(g1, 3)
-        g0_sum = float(g[self.cov == 0].sum())
-        T2 = np.array([
-            k * e_g1[k] + (g0_sum * e_g1[k - 1] if k >= 1 else 0.0) for k in range(4)
-        ])
-        K2 = self.F14 * (T1 + T2) / e_w
+            n = subs.shape[0]
+            h = np.broadcast_to(self.fw, (n, 14)).copy()
+            h[np.arange(n)[:, None], subs] = self.cov[subs]
+            pre = np.ones((n, 14))
+            suf = np.ones((n, 14))
+            for i in range(1, 14):
+                pre[:, i] = pre[:, i - 1] * h[:, i - 1]
+            for i in range(12, -1, -1):
+                suf[:, i] = suf[:, i + 1] * h[:, i + 1]
+            loo = pre * suf  # LOO_j = ∏_{l≠j} h_l（h=0 位=排除该位后的积）
+            e13 = loo.sum(axis=1)
+            e14 = np.prod(h, axis=1)
+            wD = np.prod(self.w[subs], axis=1)
+            K2[k] = float(np.sum(wD * (e13 - 14.0 * e14))) / e_w[k]
         # K9：（D,E）直接配对枚举（全积商；e_5(u|∖D) 用 u 向量安全排除——
         # u∈[0,1] 系数 ≤C(14,5) 无量级差）
         e_u_full = esp(self.u, 5)
@@ -321,7 +326,7 @@ class PeriodFace:
     def faces(self, lam: np.ndarray, n1: float, n9: float) -> tuple[float, float, float]:
         K1, K2, K9 = self.kernels()
         e1 = n1 * self.F14 * float(np.dot(lam, K1))
-        e2 = n1 * float(np.dot(lam, K2)) - 14.0 * e1
+        e2 = n1 * float(np.dot(lam, K2))  # −14·e14 已在 K2 逐 k 内含（LOO 式）
         e9 = n9 * float(np.dot(lam, K9))
         return e1, e2, e9
 
@@ -367,6 +372,7 @@ def _brute_force(legs, lam, beta, eps, kappa) -> tuple[float, float, float]:
 
 def selftest() -> None:
     rng = np.random.default_rng(7)
+    rng2 = np.random.default_rng(11)  # 角点腿组的独立流（可复现）
     f = rng.dirichlet([2, 2, 2], size=14)
     legs = [(f[i].tolist(), int(rng.integers(0, 3))) for i in range(14)]
     lam = np.array([0.72, 0.18, 0.08, 0.02])
@@ -386,7 +392,18 @@ def selftest() -> None:
     assert abs(E1 - b1s[0]) < 1e-12, f"锚一致性 E1 {E1} vs {b1s[0]}"
     assert abs(E2 - b2s[0]) < 1e-12, f"锚一致性 E2 {E2} vs {b2s[0]}"
     assert abs(E9 - b9us[0]) < 1e-12, f"锚一致性 E9 {E9} vs {b9us[0]}"
-    print("selftest: 3 组网格暴力对照+E-47 基线 B 基底锚一致性全过（E1/E2/E9 代数钉死）")
+    # 数值角点巡检（correctness F1 修正件）：0.98 级重热门腿+冷二向实现，
+    # 高 κ 下 fw~1e-16——T1 差分旧路径在此相对误差至 5e-1；LOO 全积路径钉死
+    f98 = [[0.98, 0.011, 0.009]] * 3 + [list(rng2.dirichlet([2, 2, 2])) for _ in range(11)]
+    legs98 = [(f98[i], 1 if i < 3 else int(rng2.integers(0, 3))) for i in range(14)]
+    for kap in (7.51, 12.435, 16.0):
+        b1, b2, b9 = _brute_force(legs98, lam, -1.0, 1.0, kap)
+        pf = PeriodFace(legs98, kap, -1.0, 1.0)
+        E1, E2, E9 = pf.faces(lam, 1.0, 1.0)
+        assert abs(E1 - b1) < 1e-9 * max(1.0, abs(b1)), f"角点 E1 {E1} vs {b1}（κ={kap}）"
+        assert abs(E2 - b2) < 1e-9 * max(1.0, abs(b2)), f"角点 E2 {E2} vs {b2}（κ={kap}）"
+        assert abs(E9 - b9) < 1e-9 * max(1.0, abs(b9)), f"角点 E9 {E9} vs {b9}（κ={kap}）"
+    print("selftest: 4 组网格暴力对照+3 组 0.98 角点+基线 B 锚一致性全过（E1/E2/E9 代数钉死）")
 
 
 # --------------------------------------------------------------- run
@@ -398,7 +415,7 @@ def fit_lambda(K_tr: dict, w_tr: dict, starts: list[np.ndarray]) -> tuple[np.nda
 
     def faces(lam: np.ndarray):
         e1 = K_tr["n1"] * K_tr["F14"] * (K_tr["K1"] @ lam)
-        e2 = K_tr["n1"] * (K_tr["K2"] @ lam) - 14.0 * e1
+        e2 = K_tr["n1"] * (K_tr["K2"] @ lam)  # K2（LOO 式）已内含 −14·e14
         e9 = K_tr["n9"] * (K_tr["K9"] @ lam)
         return e1, e2, e9
 
@@ -419,6 +436,8 @@ def fit_lambda(K_tr: dict, w_tr: dict, starts: list[np.ndarray]) -> tuple[np.nda
         f = obj(x)
         if f < best_f - 1e-12:
             best_x, best_f = x, f
+    if best_x is None:
+        raise RuntimeError("fit_lambda：全部起点失败（NaN/不可行）——fail-loud（correctness F3）")
     return best_x, best_f
 
 
@@ -495,7 +514,7 @@ def main_run() -> int:
     def faces_at(g, lam, idx, n1, n9):
         kr = kern[g]
         e1 = n1 * kr["F14"][idx] * (kr["K1"][idx] @ lam)
-        e2 = n1 * (kr["K2"][idx] @ lam) - 14.0 * e1
+        e2 = n1 * (kr["K2"][idx] @ lam)  # K2（LOO 式）已内含 −14·e14
         e9 = n9 * (kr["K9"][idx] @ lam)
         return e1, e2, e9
 
@@ -583,12 +602,17 @@ def main_run() -> int:
             "W_rj": max(quasi_phi(w9_tr, e9_tr_sel), 1.0)}
     new_faces = {"W1": e1s, "W2": e2s, "W_rj": e9s}
     gate_detail = {}
-    for fi, (face, den_key, w_te) in enumerate((
-            ("W1", "W1", w1_te), ("W2", "W2", w2_te), ("W_rj", "W_rj_u", w9_te))):
+    # 双分母注册（correctness F2 修正）：E-47 注册的 W_rj 增量门分母语义=
+    # 「对抗性分母取较小 CRPS 档」⇒ 主判=热门装载档（4025.6），均匀档随行
+    # ——单档判读（仅均匀档）会高估主面改进（实测 +14.7% vs 对抗档 +9.6%）。
+    gate_specs = (("W1", "W1", w1_te), ("W2", "W2", w2_te),
+                  ("W_rj_f", "W_rj_f", w9_te), ("W_rj_u", "W_rj_u", w9_te))
+    for fi, (face, den_key, w_te) in enumerate(gate_specs):
         rng = np.random.default_rng(SEED_BASE + fi)
         den_draws = predictive_draws(den_faces[den_key], phiB[den_key], rng)
         rng = np.random.default_rng(SEED_BASE + fi)
-        new_draws = predictive_draws(new_faces[face], phiN[face], rng)
+        new_face = "W_rj" if face.startswith("W_rj") else face
+        new_draws = predictive_draws(new_faces[new_face], phiN[new_face], rng)
         c_new = np.array([crps_sample(new_draws[i], w_te[i]) for i in range(len(w_te))])
         diff_c = den_crps[den_key] - c_new
         improve = float(diff_c.mean() / den_crps[den_key].mean())
@@ -602,13 +626,16 @@ def main_run() -> int:
             "improvement_share": improve,
             "boot_ci95": [float(lo), float(hi)],
             "boot_mean_pos_share": float((boots > 0).mean()),
+            "role": ("主判（对抗档=E-47 注册语义）" if face == "W_rj_f" else
+                     ("随行（均匀档）" if face == "W_rj_u" else "辅面")),
         }
-        say("  [%s] new CRPS=%.1f den=%.1f 改进=%.1f%% boot CI=[%+.1f,%+.1f] P(>0)=%.3f" %
-            (face, gate_detail[face]["crps_new"], gate_detail[face]["crps_den"],
-             100 * improve, lo, hi, gate_detail[face]["boot_mean_pos_share"]))
+        say("  [%s%s] new CRPS=%.1f den=%.1f 改进=%.1f%% boot CI=[%+.1f,%+.1f] P(>0)=%.3f" %
+            (face, "·主判" if face == "W_rj_f" else "", gate_detail[face]["crps_new"],
+             gate_detail[face]["crps_den"], 100 * improve, lo, hi,
+             gate_detail[face]["boot_mean_pos_share"]))
 
-    inc_main = (gate_detail["W_rj"]["improvement_share"] >= 0.10
-                and gate_detail["W_rj"]["boot_ci95"][0] > 0)
+    inc_main = (gate_detail["W_rj_f"]["improvement_share"] >= 0.10
+                and gate_detail["W_rj_f"]["boot_ci95"][0] > 0)
     inc_aux = any(gate_detail[f]["improvement_share"] >= 0.10 for f in ("W1", "W2"))
     inc_pass = inc_main and inc_aux
     say("  增量门：主面过=%s（≥10%%+CI下界>0）辅面过=%s（≥1 面 ≥10%%）⇒ %s" %
