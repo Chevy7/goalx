@@ -686,13 +686,208 @@ def main_run() -> int:
     return 0
 
 
+def main_run_separated() -> int:
+    """修订 1 执行：14场-任9 分离参数化（prereg §修订 1 冻结，2026-11-17 人裁）。
+
+    任9 面=显式结构族（选点=train 任9 raw dev；判读=W_rj z 门+增量门对抗档主判）；
+    14场 面=基线 B 承载（z 复用 E-47 在案读数，零新参数；族 14场 读数=伴随诊断列）。
+    """
+    lines: list[str] = []
+    say = lines.append
+    say("=" * 78)
+    say("票 13 修订 1 · 分离参数化执行 · %s" %
+        dt.datetime.now().astimezone().isoformat(timespec="seconds"))
+    say("=" * 78)
+    jc, by_day_jc, by_day_mf = j3.load_anchors()
+    con = j3.open_ro(SNAPSHOT)
+    sample, meta = j3.assemble(con, jc, by_day_jc, by_day_mf)
+    train = [p for p in sample if p["year"] <= 2022]
+    test = [p for p in sample if p["year"] >= 2023]
+    # 面级钉值硬门（与主跑同一装配——漂移即退出）
+    face_pins = {"n_sample": len(sample), "train_n": len(train), "test_n": len(test),
+                 "train_sumN": sum(p["sale"] / 2 for p in train),
+                 "test_sumN": sum(p["sale"] / 2 for p in test)}
+    if any(abs(float(face_pins[k]) - float(PIN_FACE[k])) > 0.6 for k in PIN_FACE):
+        say("*** 判读面漂移——退出（修订 1 与主跑同装配门）***")
+        print("\n".join(lines))
+        return 2
+    say("[0) 装配] 面级钉 5/5 全过（同主跑）")
+
+    grid = [(k, b, e) for k in KAPPA_GRID for b in BETA_GRID for e in EPS_GRID]
+    say("[1) 核子张量（任9 K9 为主；K1/K2 备诊断）] %d 点 × %d 期" % (len(grid), len(sample)))
+    kern = {g: {"K9": np.empty((len(sample), 4)), "K1": np.empty((len(sample), 4)),
+                "K2": np.empty((len(sample), 4)), "F14": np.empty(len(sample))}
+            for g in grid}
+    for i, p in enumerate(sample):
+        for g in grid:
+            pf = PeriodFace(p["legs"], g[0], g[1], g[2])
+            k1, k2, k9 = pf.kernels()
+            kern[g]["K9"][i] = k9
+            kern[g]["K1"][i] = k1
+            kern[g]["K2"][i] = k2
+            kern[g]["F14"][i] = pf.F14
+
+    idx_of = {id(p): i for i, p in enumerate(sample)}
+    tr_idx = np.array([idx_of[id(p)] for p in train])
+    te_idx = np.array([idx_of[id(p)] for p in test])
+    w9_tr = np.array([p["rj_w"] for p in train], float)
+    w9_te = np.array([p["rj_w"] for p in test], float)
+    n9_tr = np.array([p["rj_sale"] / 2.0 for p in train])
+    n9_te = np.array([p["rj_sale"] / 2.0 for p in test])
+    n1_te = np.array([p["sale"] / 2.0 for p in test])
+    w1_te = np.array([p["w1"] for p in test], float)
+    w2_te = np.array([p["w2"] for p in test], float)
+    starts = [np.array([0.25] * 4), np.array([0.97, 0.01, 0.01, 0.01]),
+              np.array([0.6, 0.37, 0.02, 0.01]), np.array([0.4, 0.3, 0.25, 0.05]),
+              np.array([0.85, 0.1, 0.04, 0.01])]
+
+    def e9_at(g, lam, idx, n9):
+        return n9 * (kern[g]["K9"][idx] @ lam)
+
+    say("[2) 选点：train 任9 面 raw deviance（修订 1 分离目标）+ 全网格 W_rj test z")
+    rows = []
+    for g in grid:
+        K9_tr = kern[g]["K9"][tr_idx]
+
+        def obj9(lam: np.ndarray) -> float:
+            return raw_dev(w9_tr, n9_tr * (K9_tr @ lam))
+
+        from scipy.optimize import minimize
+        best_x, best_f = None, math.inf
+        for x0 in starts:
+            res = minimize(obj9, x0, method="SLSQP", bounds=[(1e-6, 1.0)] * 4,
+                           constraints=[{"type": "eq", "fun": lambda x: x.sum() - 1.0}],
+                           options={"maxiter": 200, "ftol": 1e-12})
+            x = np.clip(res.x, 1e-9, None)
+            x = x / x.sum()
+            f = obj9(x)
+            if f < best_f - 1e-12:
+                best_x, best_f = x, f
+        if best_x is None:
+            raise RuntimeError("fit_lambda(任9)：全部起点失败——fail-loud")
+        e9_te = e9_at(g, best_x, te_idx, n9_te)
+        if not np.all(np.isfinite(e9_te)) or e9_te.sum() <= 0:
+            say("*** W_rj 非有限/非正：网格 %s λ̂=%s——读前崩溃 ***" % (g, best_x.tolist()))
+            print("\n".join(lines))
+            return 2
+        rows.append({"kappa": g[0], "beta": g[1], "eps": g[2], "lam": best_x.tolist(),
+                     "train_raw_dev_rj": best_f, "test_z9": z_face(w9_te, e9_te),
+                     "_e9_te": e9_te})
+    rows.sort(key=lambda r: r["train_raw_dev_rj"])
+    sel = rows[0]
+    say("  train 任9 raw dev 最小 5 点（κ,β,ε, dev, λ̂, test z9）：")
+    for r in rows[:5]:
+        say("    κ=%.2f β=%+.1f ε=%.1f dev=%12.1f λ=%s z9=%+.2f" %
+            (r["kappa"], r["beta"], r["eps"], r["train_raw_dev_rj"],
+             np.round(r["lam"], 3).tolist(), r["test_z9"]))
+    z9_arr = np.array([r["test_z9"] for r in rows])
+    say("  全网格 z9∈[%+.2f,%+.2f]；任9 z 全过点（|z9|≤2）：%d/%d；选点 z9过=%s" %
+        (z9_arr.min(), z9_arr.max(), int((np.abs(z9_arr) <= 2).sum()), len(rows),
+         abs(sel["test_z9"]) <= 2))
+    # 方向 B 判据：全授权网格任9 z 全拒（修订 1 §3）
+    all_rejected_rj = bool(np.all(np.abs(z9_arr) > 2))
+
+    # ── 增量门（选点，双分母，对抗档主判——同主跑协议/种子）────────────
+    say("[3) 增量门] 基线 B 复现+选点 CRPS（CRN）+block bootstrap")
+    b1_tr, b2_tr, b9u_tr, b9f_tr = predict_b_base(train)
+    b1_te, b2_te, b9u_te, b9f_te = predict_b_base(test)
+    w1_tr = np.array([p["w1"] for p in train], float)
+    w2_tr = np.array([p["w2"] for p in train], float)
+    L9u = float(w9_tr.sum() / b9u_tr.sum())
+    L9f = float(w9_tr.sum() / b9f_tr.sum())
+    phiB = {"W_rj_u": max(quasi_phi(w9_tr, b9u_tr * L9u), 1.0),
+            "W_rj_f": max(quasi_phi(w9_tr, b9f_tr * L9f), 1.0)}
+    den_faces = {"W_rj_u": b9u_te * L9u, "W_rj_f": b9f_te * L9f}
+    e9_tr_sel = n9_tr * (kern[(sel["kappa"], sel["beta"], sel["eps"])]["K9"][tr_idx]
+                         @ np.array(sel["lam"]))
+    phiN9 = max(quasi_phi(w9_tr, e9_tr_sel), 1.0)
+    e9_sel = sel["_e9_te"]
+    gate_detail = {}
+    for fi, face in enumerate(("W_rj_f", "W_rj_u")):
+        rng = np.random.default_rng(SEED_BASE + fi)
+        den_draws = predictive_draws(den_faces[face], phiB[face], rng)
+        rng = np.random.default_rng(SEED_BASE + fi)
+        new_draws = predictive_draws(e9_sel, phiN9, rng)
+        c_den = np.array([crps_sample(den_draws[i], w9_te[i]) for i in range(len(w9_te))])
+        c_new = np.array([crps_sample(new_draws[i], w9_te[i]) for i in range(len(w9_te))])
+        diff_c = c_den - c_new
+        improve = float(diff_c.mean() / c_den.mean())
+        rng = np.random.default_rng(SEED_BASE + 100 + fi)
+        idxs = rng.integers(0, len(diff_c), size=(B_BOOT, len(diff_c)))
+        boots = diff_c[idxs].mean(axis=1)
+        lo, hi = np.percentile(boots, [2.5, 97.5])
+        gate_detail[face] = {
+            "crps_new": float(c_new.mean()), "crps_den": float(c_den.mean()),
+            "improvement_share": improve, "boot_ci95": [float(lo), float(hi)],
+            "boot_mean_pos_share": float((boots > 0).mean()),
+            "role": "主判（对抗档）" if face == "W_rj_f" else "随行（均匀档）",
+        }
+        say("  [%s] new=%.1f den=%.1f 改进=%.1f%% CI=[%+.1f,%+.1f] P(>0)=%.3f" %
+            (face, c_new.mean(), c_den.mean(), 100 * improve, lo, hi,
+             gate_detail[face]["boot_mean_pos_share"]))
+    inc_main = (gate_detail["W_rj_f"]["improvement_share"] >= 0.10
+                and gate_detail["W_rj_f"]["boot_ci95"][0] > 0)
+    sel_z_pass = abs(sel["test_z9"]) <= 2
+
+    # 14场 伴随诊断列（族选点的 E1/E2 z——不进门；门由基线 B 承载 z=−0.69/−0.56 在案）
+    g_sel = (sel["kappa"], sel["beta"], sel["eps"])
+    lam_sel = np.array(sel["lam"])
+    e1_diag = n1_te * kern[g_sel]["F14"][te_idx] * (kern[g_sel]["K1"][te_idx] @ lam_sel)
+    e2_diag = n1_te * (kern[g_sel]["K2"][te_idx] @ lam_sel)
+    say("[4) 14场 伴随诊断（不进门；门=基线 B 在案 z=−0.69/−0.56）")
+    say("  族选点 14场 z：W1 %+.2f W2 %+.2f（诊断列）" %
+        (z_face(w1_te, e1_diag), z_face(w2_te, e2_diag)))
+
+    say("[5) 判读] 任9 z 门=%s | 增量门（对抗档主判）=%s | 全网格任9 z 全拒=%s" %
+        (sel_z_pass, inc_main, all_rejected_rj))
+    if sel_z_pass and inc_main:
+        verdict = ("方向 A（修订 1）：任9 z 门+增量门双过——构票回测票解锁"
+                   "（另开再人裁；「池面转正」表述仍禁〔E-22 修正口径〕）")
+    elif all_rejected_rj:
+        verdict = ("方向 B（修订 1）：全授权网格任9 z 全拒——族出清（已搜索空间内"
+                   "未发现〔含显式复式结构族分离形态〕；留门=份额实测面恢复/新介质）")
+    else:
+        verdict = ("无法识别（修订 1）：选点 z9 %s、增量门（对抗档）%s——选点-门"
+                   "冲突或功效边界，附数留痕；禁挑格" %
+                   ("过" if sel_z_pass else "不过", "过" if inc_main else "不过"))
+    say("  判读词：%s" % verdict)
+
+    ledger = {
+        "built_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "revision": "prereg 12 修订 1（分离参数化，2026-11-17 人裁）",
+        "assembly_face_pins": face_pins,
+        "selected": {k: v for k, v in sel.items() if k != "_e9_te"},
+        "grid_rows": [{k: v for k, v in r.items() if k != "_e9_te"} for r in rows],
+        "z9_all_grid_rejected": all_rejected_rj,
+        "increment_gate": gate_detail,
+        "increment_pass": bool(inc_main),
+        "selected_z9_pass": bool(sel_z_pass),
+        "diag_14": {"W1_z": z_face(w1_te, e1_diag), "W2_z": z_face(w2_te, e2_diag),
+                    "note": "伴随诊断不进门；14场 门=基线 B 承载（E-47 在案）"},
+        "baseline_B_rj": {"L9u": L9u, "L9f": L9f, "phi_train": phiB},
+        "verdict": verdict,
+        "redlines": "零策略收益推断；E-25 份额代理红线；κ 只做校准不当信号；"
+                    "E-22 修正口径（禁池面转正表述）",
+    }
+    REPORTS.mkdir(exist_ok=True)
+    (REPORTS / "13-revision1-ledger.json").write_text(
+        json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+    with (REPORTS / "13-raw-output.txt").open("a", encoding="utf-8") as fh:
+        fh.write("\n" + "\n".join(lines) + "\n")
+    print("\n".join(lines))
+    print("机器账：%s" % (REPORTS / "13-revision1-ledger.json"))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=("selftest", "run"), required=True)
+    parser.add_argument("--stage", choices=("selftest", "run", "run-separated"), required=True)
     args = parser.parse_args()
     if args.stage == "selftest":
         selftest()
         return 0
+    if args.stage == "run-separated":
+        return main_run_separated()
     return main_run()
 
 
