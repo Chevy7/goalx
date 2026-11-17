@@ -1,0 +1,32 @@
+{
+  "built_at": "2026-11-17T01:01:40+08:00",
+  "stage": "rebuild",
+  "script_sha256_16": "c1f15af14612d3ea",
+  "research_db": "/Users/chevy/Desktop/code/goalx/data/goalx-research.db",
+  "corpus_duck": "/Users/chevy/goalx-data/duckdb/corpus.duckdb",
+  "bridge_gate": {
+    "total": 32648,
+    "linked": 29943,
+    "ambiguous": 0,
+    "miss": 2705,
+    "mismatch": 88,
+    "aligned_rate": 0.9171,
+    "tier1_share": 0.3248,
+    "tier1": 9724,
+    "tier2": 11137,
+    "tier3": 7189,
+    "tier4": 1893,
+    "league_absent": 2053,
+    "league_day_empty": 314,
+    "name_unresolved": 338
+  },
+  "gate2_disclosure": "票 33 门② book_close_alignment(8,470,926) 不在对账面：常设库该表 0 行（票 05 面未物化），无下游面消费；替代=桥 15 金值+面四 digest+复制门+四臂读数全量对锚（E-67 F4 先例）",
+  "faces_digests": {
+    "s1_ah": "19ddb6e9531e0564",
+    "s2_hhad": "e7883a5a525ef8bc",
+    "s3_hhad_core": "3396629675782164",
+    "s3_hhad_carrier": "d775017780f0bb6d"
+  },
+  "arms_all_match_tracked": true,
+  "elapsed_s": 77.5
+}

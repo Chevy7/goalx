@@ -1,0 +1,39 @@
+{
+  "built_at": "2026-11-17T04:55:02+08:00",
+  "dc_gate_mode": "frozen",
+  "script_sha256_16": "6f3b081109101744",
+  "dc_week_cluster_ci": {
+    "n_clusters": 504,
+    "point": -0.0898981647269472,
+    "ci_lo": -0.10844214560734379,
+    "ci_hi": -0.07091183415528148
+  },
+  "market_anchor_week_cluster_ci": {
+    "n_clusters": 514,
+    "point": -0.09841158520263397,
+    "ci_lo": -0.11138753627338036,
+    "ci_hi": -0.0852940142520367
+  },
+  "market_anchor_gate_week_cluster_ci": {
+    "n_clusters": 504,
+    "point": -0.09816528648164727,
+    "ci_lo": -0.11145891065102652,
+    "ci_hi": -0.08444585090948044
+  },
+  "flat_parity_mean": -0.11840429052702661,
+  "subsidy_account": {
+    "n_settled": 18679,
+    "empirical_freq_hda": [
+      0.362171,
+      0.22801,
+      0.409819
+    ],
+    "market_implied_mean_hda": [
+      0.357658,
+      0.24334,
+      0.399003
+    ],
+    "draw_subsidy_pp": 1.533,
+    "favorite_selection_gain_pp": 1.9993
+  }
+}

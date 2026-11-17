@@ -1,0 +1,36 @@
+{
+  "built_at": "2026-11-17T01:07:43+08:00",
+  "stage": "window",
+  "window_digest": "34ef887d1551b775",
+  "sp_face_digest": "22b9cc29c71d10e0",
+  "window_rule": "扩面载体面（s1_ah∩s2_hhad 全结局面、tier1/2/4）∩ SP 面（jc_hhad_gold 同源停售末笔，(sid,mid) 对键）",
+  "coverage": {
+    "carrier_ext_rows": 18680,
+    "push_result_rows_kept": 4259,
+    "tier3_excluded_rows": 5837,
+    "no_sp_rows": 1,
+    "window_rows": 18679,
+    "window_push_result_rows": 4259,
+    "window_with_p_hat": 18534,
+    "window_warmup_no_pred": 145,
+    "window_jc_single": 185
+  },
+  "sp_audit": {
+    "bridge_linked": 29943,
+    "bridge_mismatch": 88,
+    "bridge_cancel": 0,
+    "bridge_tier3_excluded": 7172,
+    "bridge_included": 22683,
+    "kickoffs": 49239,
+    "hhad_match_ids": 71521,
+    "bridge_no_events": 240,
+    "no_valid_tick": 0,
+    "kickoff_absent": 0,
+    "dup_sid_resolved": 1,
+    "valid_ticks_total": 95479,
+    "face_size": 22442,
+    "face_pit_violations": 0,
+    "sp_digest": "22b9cc29c71d10e0"
+  },
+  "identity_gate": "扩面 step1/step2 LL 逐位==readout_arm_i 再制（已过）"
+}
