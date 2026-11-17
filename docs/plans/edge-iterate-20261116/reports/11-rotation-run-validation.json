@@ -1,0 +1,342 @@
+{
+  "stage": "validation",
+  "built_at": "2026-11-17T13:39:16+08:00",
+  "face_audit": {
+    "universe_rows": 10054,
+    "anchor": {
+      "bridge_tier124_linked_sids": 5916,
+      "bridge_or_anchor_missing": 4277,
+      "pit_dropped_last_ge_kickoff": 4,
+      "guard_dropped_gt_75min": 3322,
+      "guard_passed": 2451
+    },
+    "embargo_boundaries_ms": [
+      1659322800000.0,
+      1719680400000.0
+    ],
+    "slices": {
+      "英伦合并": {
+        "n_fit": 1261,
+        "per_window": {
+          "搜索": {
+            "fit": 1034,
+            "read_①": 1033,
+            "read_②": 0
+          },
+          "确认": {
+            "fit": 227,
+            "read_①": 226,
+            "read_②": 219
+          }
+        },
+        "embargo_dropped": 54,
+        "entry_threshold_200_post_embargo": {
+          "搜索": {
+            "fit": 1034,
+            "read_①": 1033,
+            "read_②": 0,
+            "met": {
+              "①": true,
+              "②": false
+            }
+          },
+          "验证": {
+            "fit": 0,
+            "read_①": 0,
+            "read_②": 0,
+            "met": {
+              "①": false,
+              "②": false
+            }
+          },
+          "确认": {
+            "fit": 227,
+            "read_①": 226,
+            "read_②": 219,
+            "met": {
+              "①": true,
+              "②": true
+            }
+          }
+        }
+      },
+      "E0英超": {
+        "n_fit": 668,
+        "per_window": {
+          "搜索": {
+            "fit": 514,
+            "read_①": 514,
+            "read_②": 0
+          },
+          "确认": {
+            "fit": 154,
+            "read_①": 154,
+            "read_②": 150
+          }
+        },
+        "embargo_dropped": 19,
+        "entry_threshold_200_post_embargo": {
+          "搜索": {
+            "fit": 514,
+            "read_①": 514,
+            "read_②": 0,
+            "met": {
+              "①": true,
+              "②": false
+            }
+          },
+          "验证": {
+            "fit": 0,
+            "read_①": 0,
+            "read_②": 0,
+            "met": {
+              "①": false,
+              "②": false
+            }
+          },
+          "确认": {
+            "fit": 154,
+            "read_①": 154,
+            "read_②": 150,
+            "met": {
+              "①": false,
+              "②": false
+            }
+          }
+        }
+      },
+      "E1英冠": {
+        "n_fit": 593,
+        "per_window": {
+          "搜索": {
+            "fit": 520,
+            "read_①": 519,
+            "read_②": 0
+          },
+          "确认": {
+            "fit": 73,
+            "read_①": 72,
+            "read_②": 69
+          }
+        },
+        "embargo_dropped": 35,
+        "entry_threshold_200_post_embargo": {
+          "搜索": {
+            "fit": 520,
+            "read_①": 519,
+            "read_②": 0,
+            "met": {
+              "①": true,
+              "②": false
+            }
+          },
+          "验证": {
+            "fit": 0,
+            "read_①": 0,
+            "read_②": 0,
+            "met": {
+              "①": false,
+              "②": false
+            }
+          },
+          "确认": {
+            "fit": 73,
+            "read_①": 72,
+            "read_②": 69,
+            "met": {
+              "①": false,
+              "②": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "slices": {
+    "英伦合并": {
+      "n_fit": 1261,
+      "n_by_window": {
+        "搜索": 1034,
+        "验证": 0,
+        "确认": 227
+      },
+      "tau": {
+        "①": 0.05,
+        "②": null
+      },
+      "tau_cv": {
+        "①": {
+          "0.05": 0.9796693224181006,
+          "0.1": 0.9797500371928434,
+          "0.2": 0.9801462060327543
+        },
+        "②": {}
+      },
+      "std_frozen": {
+        "①": {
+          "mean": {
+            "rotation_weighted_diff": -0.053087401465910664
+          },
+          "sd": {
+            "rotation_weighted_diff": 1.5151454134921292
+          }
+        },
+        "②": {}
+      },
+      "readings": {},
+      "secondary": {},
+      "power_note": {
+        "①": {
+          "confirmation_reading_n": 226,
+          "sigma_d_anchor": 0.02,
+          "mde80_if_confirmed_read": 0.003727725349752291,
+          "note": "log-loss 域功效注记（σ_d=E-40 同族实测锚）；确认窗实际未消费（gate 纪律）"
+        },
+        "②": {
+          "confirmation_reading_n": 219,
+          "sigma_d_anchor": 0.02,
+          "mde80_if_confirmed_read": 0.0037868322685507194,
+          "note": "log-loss 域功效注记（σ_d=E-40 同族实测锚）；确认窗实际未消费（gate 纪律）"
+        }
+      }
+    },
+    "E0英超": {
+      "n_fit": 668,
+      "n_by_window": {
+        "搜索": 514,
+        "验证": 0,
+        "确认": 154
+      },
+      "tau": {
+        "①": 0.2,
+        "②": null
+      },
+      "tau_cv": {
+        "①": {
+          "0.05": 0.9311997410344877,
+          "0.1": 0.9294315299912276,
+          "0.2": 0.9287793697713169
+        },
+        "②": {}
+      },
+      "std_frozen": {
+        "①": {
+          "mean": {
+            "rotation_weighted_diff": -0.09533073929961089
+          },
+          "sd": {
+            "rotation_weighted_diff": 1.5611233507613838
+          }
+        },
+        "②": {}
+      },
+      "readings": {},
+      "secondary": {},
+      "power_note": {
+        "①": {
+          "confirmation_reading_n": 154,
+          "sigma_d_anchor": 0.02,
+          "mde80_if_confirmed_read": 0.004515831890398231,
+          "note": "log-loss 域功效注记（σ_d=E-40 同族实测锚）；确认窗实际未消费（gate 纪律）"
+        },
+        "②": {
+          "confirmation_reading_n": 150,
+          "sigma_d_anchor": 0.02,
+          "mde80_if_confirmed_read": 0.004575646839518977,
+          "note": "log-loss 域功效注记（σ_d=E-40 同族实测锚）；确认窗实际未消费（gate 纪律）"
+        }
+      }
+    },
+    "E1英冠": {
+      "n_fit": 593,
+      "n_by_window": {
+        "搜索": 520,
+        "验证": 0,
+        "确认": 73
+      },
+      "tau": {
+        "①": 0.05,
+        "②": null
+      },
+      "tau_cv": {
+        "①": {
+          "0.05": 1.026595191490158,
+          "0.1": 1.0282529952809627,
+          "0.2": 1.0314820494799488
+        },
+        "②": {}
+      },
+      "std_frozen": {
+        "①": {
+          "mean": {
+            "rotation_weighted_diff": -0.011251032204789431
+          },
+          "sd": {
+            "rotation_weighted_diff": 1.4669935811901071
+          }
+        },
+        "②": {}
+      },
+      "readings": {},
+      "secondary": {},
+      "power_note": {
+        "①": {
+          "confirmation_reading_n": 72,
+          "sigma_d_anchor": 0.02,
+          "mde80_if_confirmed_read": 0.006604377336282355,
+          "note": "log-loss 域功效注记（σ_d=E-40 同族实测锚）；确认窗实际未消费（gate 纪律）"
+        },
+        "②": {
+          "confirmation_reading_n": 69,
+          "sigma_d_anchor": 0.02,
+          "mde80_if_confirmed_read": 0.006746423206926506,
+          "note": "log-loss 域功效注记（σ_d=E-40 同族实测锚）；确认窗实际未消费（gate 纪律）"
+        }
+      }
+    }
+  },
+  "threshold_drops": {
+    "英伦合并|验证|①": {
+      "reading_n": 0,
+      "dev_supply_zero": false,
+      "rule": "prereg §2/头注 §4：embargo 后逐窗联合供给 <200（含开发窗供给 0 的步）——读数按覆盖不足剔除留痕（不硬判、不消耗 BH 自由度）"
+    },
+    "英伦合并|验证|②": {
+      "reading_n": 0,
+      "dev_supply_zero": true,
+      "rule": "prereg §2/头注 §4：embargo 后逐窗联合供给 <200（含开发窗供给 0 的步）——读数按覆盖不足剔除留痕（不硬判、不消耗 BH 自由度）"
+    },
+    "E0英超|验证|①": {
+      "reading_n": 0,
+      "dev_supply_zero": false,
+      "rule": "prereg §2/头注 §4：embargo 后逐窗联合供给 <200（含开发窗供给 0 的步）——读数按覆盖不足剔除留痕（不硬判、不消耗 BH 自由度）"
+    },
+    "E0英超|验证|②": {
+      "reading_n": 0,
+      "dev_supply_zero": true,
+      "rule": "prereg §2/头注 §4：embargo 后逐窗联合供给 <200（含开发窗供给 0 的步）——读数按覆盖不足剔除留痕（不硬判、不消耗 BH 自由度）"
+    },
+    "E1英冠|验证|①": {
+      "reading_n": 0,
+      "dev_supply_zero": false,
+      "rule": "prereg §2/头注 §4：embargo 后逐窗联合供给 <200（含开发窗供给 0 的步）——读数按覆盖不足剔除留痕（不硬判、不消耗 BH 自由度）"
+    },
+    "E1英冠|验证|②": {
+      "reading_n": 0,
+      "dev_supply_zero": true,
+      "rule": "prereg §2/头注 §4：embargo 后逐窗联合供给 <200（含开发窗供给 0 的步）——读数按覆盖不足剔除留痕（不硬判、不消耗 BH 自由度）"
+    }
+  },
+  "bh": {
+    "family": "m₁=('①', '②')×['英伦合并', 'E0英超', 'E1英冠']=6 写死（prereg §2/头注 §8）；门槛/开发窗供给剔除 6 细胞移出族（不消耗 BH 自由度）→ 有效分母 m=0",
+    "pvals": {},
+    "adj": {},
+    "effective_m": 0,
+    "alpha_one_sided": 0.05
+  },
+  "gate": {
+    "pass": false,
+    "survivors": [],
+    "rule": "验证窗 BH 校正后单侧 p<0.05 存在存活（prereg §4 方向 A：存活→确认窗一次消费）"
+  }
+}
