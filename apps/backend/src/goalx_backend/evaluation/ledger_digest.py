@@ -126,6 +126,8 @@ def parse_sections(text: str) -> dict[str, Section]:
 _REQUIRED_FIELDS = frozenset(
     {"id", "title", "verdict", "unit", "corrections", "consumption"}
 )
+_STR_FIELDS = ("id", "title", "verdict", "unit", "consumption")
+_ID_RE = re.compile(r"E-\d+")
 
 
 def load_registry(path: Path) -> list[VerdictRow]:
@@ -142,25 +144,28 @@ def load_registry(path: Path) -> list[VerdictRow]:
         missing = _REQUIRED_FIELDS - set(values)
         if missing:
             raise ValueError(f"{path}: 第 {i} 行缺字段 {sorted(missing)}")
-        if not str(values["verdict"]).strip():
-            raise ValueError(f"{path}: 第 {i} 行（{values['id']}）verdict 为空")
-        if not isinstance(values["corrections"], list):
-            raise ValueError(
-                f"{path}: 第 {i} 行（{values['id']}）corrections 须为字符串列表"
-            )
-        corrections = cast("list[object]", values["corrections"])
-        if not all(isinstance(c, str) for c in corrections):
-            raise ValueError(
-                f"{path}: 第 {i} 行（{values['id']}）corrections 须为字符串列表"
-            )
+        bad_types = [k for k in _STR_FIELDS if not isinstance(values[k], str)]
+        if bad_types:
+            raise ValueError(f"{path}: 第 {i} 行字段须为字符串: {bad_types}")
+        row_id = cast("str", values["id"])
+        verdict = cast("str", values["verdict"])
+        if not verdict.strip():
+            raise ValueError(f"{path}: 第 {i} 行（{row_id}）verdict 为空")
+        if not _ID_RE.fullmatch(row_id):
+            raise ValueError(f"{path}: 第 {i} 行 id 须形如 E-NN，得到 {row_id!r}")
+        corrections = values["corrections"]
+        if not isinstance(corrections, list) or not all(
+            isinstance(c, str) for c in cast("list[object]", corrections)
+        ):
+            raise ValueError(f"{path}: 第 {i} 行（{row_id}）corrections 须为字符串列表")
         rows.append(
             VerdictRow(
-                id=str(values["id"]),
-                title=str(values["title"]),
-                verdict=str(values["verdict"]),
-                unit=str(values["unit"]),
-                corrections=tuple(str(c) for c in corrections),
-                consumption=str(values["consumption"]),
+                id=row_id,
+                title=cast("str", values["title"]),
+                verdict=verdict,
+                unit=cast("str", values["unit"]),
+                corrections=tuple(cast("list[str]", corrections)),
+                consumption=cast("str", values["consumption"]),
             )
         )
     return rows

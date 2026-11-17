@@ -149,12 +149,14 @@ def test_acceptance_e05_brier_scale_errata(real_digest: str) -> None:
 
 
 def test_all_ledger_entries_covered(real_digest: str) -> None:
-    """E-01..E-69 无缺口（registry 与总账条目一一对应，三门已在前置断言）。"""
+    """digest 行集与总账 E 条目一一对应（无缺口；三门已在前置断言）。"""
     ids = {
         line.split("|")[1].strip()
         for line in real_digest.splitlines()
         if line.startswith("| E-")
     }
-    assert len(ids) == 69
-    assert f"E-{69:02d}" in ids
+    ledger_ids = set(
+        ldg.parse_sections(ldg.ledger_path(repo_root()).read_text("utf-8"))
+    )
+    assert ids == ledger_ids
     assert "E-01" in ids
