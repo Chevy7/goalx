@@ -1,0 +1,30 @@
+{
+  "built_at": "2026-11-18T14:34:43+08:00",
+  "stage": "faces",
+  "script_sha256_16": "e802522826cc9a83",
+  "clock_rule": "t_stop=sale_stop_ms(kickoff)=min(开球−1h, 销售日 22:00 收市)；销售日=北京墙钟≥11:30 当日、否则前一日（凌晨场前夜日终）",
+  "face_rule": "s1'=AH 面源表重制（keep_push=True，as-of t_stop）；s2'=hhad 面（as-of t_stop，<2 合格变价剔）；腿面=tier1/2/4∩s1'∩s2'，走盘行（AH 或 JC）outcome=None 不入训练",
+  "audit": {
+    "s1_rows": 47734,
+    "s1_push_kept": 3254,
+    "s1_no_events": 0,
+    "s1_thin_lt5_books": 14,
+    "s1_tv_identity_violations": 0,
+    "s1_would_exist_at_kickoff": 3,
+    "s2_rows": 24499,
+    "s2_push_outcome": 6024,
+    "s2_no_events": 0,
+    "s2_lt2_ticks_at_stop": 4632,
+    "legs": 18760,
+    "tier_out": 5737,
+    "ah_push_legs": 642,
+    "jc_push_legs": 4620
+  },
+  "digests": {
+    "s1_ah_asof": "9c8b444a3bbb2b4d",
+    "s2_hhad_asof": "86997ba6cab8e197",
+    "carrier_asof": "a689c57e105392be"
+  },
+  "old_window_keys": 18679,
+  "elapsed_s": 168.3
+}
