@@ -1,0 +1,859 @@
+{
+  "ticket": "09-capacity-rework",
+  "built_at": "2026-11-18T18:17:51+08:00",
+  "script_sha256_16": "f11b3e5987efb839",
+  "inputs": {
+    "tickets_parquet": {
+      "path": ".scratch/edge-correct-20261118/reports/01-artifacts/tickets.parquet",
+      "sha256_16": "b2606cefa6c65a81"
+    },
+    "attribution_json": {
+      "path": "docs/plans/edge-correct-20261118/reports/02-attribution.json",
+      "sha256_16": "c15cdd189559702e"
+    },
+    "old_readings_05_for_erratum": {
+      "path": "docs/plans/edge-iterate-20261116/reports/05-readings.json",
+      "sha256_16": "3b66d5ef0117f403",
+      "status": "已随 E-69 修订 1 标失效（旧面派生）"
+    },
+    "tax_params": "同人同期同游戏合计、合计>¥10,000 全额 20%（2024 年第 12 号公告）；竞彩以票内最晚比赛编号日期判定期次",
+    "announcement_links": {
+      "tax_2024_no12": "https://fgk.chinatax.gov.cn/zcfgk/c102416/c5233840/content.html",
+      "caizong_2020_42": "https://www.sporttery.cn/bzzx/20210207/3611854.html?gid=2",
+      "caizong_2019_4": "https://www.sporttery.cn/bzzx/20210207/3474607.html?gid=2",
+      "had_game_rules": "https://www.shsportslottery.com/wfjz/2105876620.html"
+    }
+  },
+  "tax_group_alignment": {
+    "rule": "期键=票内最晚比赛编号日期=max(sale_day_of(主腿 kickoff), sale_day_of(配腿 kickoff))；同人=纸面面单一纳税人（tax.py 边界(2)）；同游戏=竞彩足球（2024 年第 12 号公告按彩种设期）",
+    "num_date_rule_gate": {
+      "rows": 668,
+      "mismatches": 0,
+      "kickoff_date_before_business_date_rows": 417,
+      "note": "live 期次编号（周六026 格式）business_date 对 sale_day_of(kickoff)（北京墙钟 ≥11:30 当日、否则前一日）零错配；凌晨跨日场按前夜日终归期。历史面为同规则外推"
+    },
+    "key_audit": {
+      "main_kickoff_missing": 0,
+      "pair_bridge_missing": 0,
+      "pair_kickoff_missing": 0,
+      "key_moved_vs_sales_day": 387,
+      "pair_later_than_main": 387,
+      "pair_exactly_one_day_later": 387,
+      "main_later_than_sales_day": 0
+    },
+    "periods_new_key": 1205,
+    "periods_old_sales_day_key": 1309,
+    "max_period_payout_2yuan": 59.06,
+    "zero_tax_structural_note": "2 元整注税=0 系结构性（最大期派彩 ¥59.06≪¥10,000），不得当作扩注税口径已验证的证据——扩注档税额由对齐键解析重算（本账 tiers/envelope）+固定 SP 模拟（scenarios）"
+  },
+  "capacity": {
+    "face": "票 02 归因面（A 完整候选面；可购性窗内全部未识别双报——本面为候选供给口径非证据可购口径）",
+    "window_tickets": 3561,
+    "span_days": 3768,
+    "span_years": 10.316,
+    "n_annual": 345.2,
+    "winners": 468,
+    "combined_odds_winners": {
+      "min": 3.2,
+      "median": 5.61,
+      "max": 12.12
+    },
+    "old_face_n_annual_for_reference": 328.4,
+    "tickets_per_year": 345.2,
+    "day_main_slots_per_year": 345.2,
+    "day_pair_slots_per_year": 179.3,
+    "pair_slot_max_tickets_same_day": 13,
+    "same_match_multicell_tickets": 0
+  },
+  "edge_inputs_from_02_attribution": {
+    "whole_ticket_point": -0.23591075540578488,
+    "week_cluster_ci": [
+      -0.3016010470960781,
+      -0.17018973542268337
+    ],
+    "main_leg_shadow_point": -0.15025554619488907,
+    "note": "2 元口径税=0（结构性）⇒ e_aftertax=e_gross；三账详 02-attribution.json"
+  },
+  "tiers_tax_aligned": [
+    {
+      "stake": 2.0,
+      "annual_flow": 690.4,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.235911,
+      "gross_annual_point": -162.9,
+      "c_cash": 0.09
+    },
+    {
+      "stake": 10.0,
+      "annual_flow": 3451.8,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.235911,
+      "gross_annual_point": -814.3,
+      "c_cash": 0.43
+    },
+    {
+      "stake": 50.0,
+      "annual_flow": 17259.2,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.235911,
+      "gross_annual_point": -4071.6,
+      "c_cash": 2.13
+    },
+    {
+      "stake": 100.0,
+      "annual_flow": 34518.5,
+      "tax_triggered_periods": 0,
+      "aftertax_roi_point": -0.235911,
+      "gross_annual_point": -8143.3,
+      "c_cash": 4.26
+    }
+  ],
+  "stress_scenario_renamed": {
+    "point": {
+      "identity": "人工压力情景（旧构造改名保留，非概率情景非置信界）",
+      "assumption": "票级派彩按 k=(1+e)/(1+e_point) 同比缩放使派彩形态 ROI=e——假设已赢票赔率随边同比上涨；固定 SP 下概率不确定性不改变赔率只改变赢面，故本构造只作人工压力情景引用",
+      "e": -0.23591075540578488,
+      "scale_factor_k": 1.0,
+      "pi_star_gross_annual": -162.9,
+      "argmax_stake": 2.0,
+      "argmax_tax_triggered_periods": 0,
+      "curve": [
+        {
+          "stake": 2.0,
+          "annual_profit": -162.9,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 10.0,
+          "annual_profit": -814.3,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 50.0,
+          "annual_profit": -4071.6,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 100.0,
+          "annual_profit": -8143.3,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 200.0,
+          "annual_profit": -16286.5,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 300.0,
+          "annual_profit": -24429.8,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 340.0,
+          "annual_profit": -27881.8,
+          "tax_triggered_periods": 1
+        },
+        {
+          "stake": 500.0,
+          "annual_profit": -41455.1,
+          "tax_triggered_periods": 3
+        },
+        {
+          "stake": 1000.0,
+          "annual_profit": -102265.0,
+          "tax_triggered_periods": 77
+        },
+        {
+          "stake": 2000.0,
+          "annual_profit": -260339.0,
+          "tax_triggered_periods": 289
+        },
+        {
+          "stake": 6000.0,
+          "annual_profit": -805098.6,
+          "tax_triggered_periods": 336
+        }
+      ]
+    },
+    "ci_hi": {
+      "identity": "人工压力情景（旧构造改名保留，非概率情景非置信界）",
+      "assumption": "票级派彩按 k=(1+e)/(1+e_point) 同比缩放使派彩形态 ROI=e——假设已赢票赔率随边同比上涨；固定 SP 下概率不确定性不改变赔率只改变赢面，故本构造只作人工压力情景引用",
+      "e": -0.17018973542268337,
+      "scale_factor_k": 1.086,
+      "pi_star_gross_annual": -117.5,
+      "argmax_stake": 2.0,
+      "argmax_tax_triggered_periods": 0,
+      "curve": [
+        {
+          "stake": 2.0,
+          "annual_profit": -117.5,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 10.0,
+          "annual_profit": -587.5,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 50.0,
+          "annual_profit": -2937.3,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 100.0,
+          "annual_profit": -5874.7,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 200.0,
+          "annual_profit": -11749.4,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 300.0,
+          "annual_profit": -17624.1,
+          "tax_triggered_periods": 0
+        },
+        {
+          "stake": 340.0,
+          "annual_profit": -20185.3,
+          "tax_triggered_periods": 1
+        },
+        {
+          "stake": 500.0,
+          "annual_profit": -31195.7,
+          "tax_triggered_periods": 8
+        },
+        {
+          "stake": 1000.0,
+          "annual_profit": -84628.1,
+          "tax_triggered_periods": 93
+        },
+        {
+          "stake": 2000.0,
+          "annual_profit": -227372.5,
+          "tax_triggered_periods": 309
+        },
+        {
+          "stake": 6000.0,
+          "annual_profit": -696206.4,
+          "tax_triggered_periods": 336
+        }
+      ]
+    },
+    "retraction": "旧读数 Π*=¥858/年（旧面 3,442 票+旧 e_ci_hi=+1.11%+旧sales_day 税组键）随 E-69 修订 1 面失效并随本票改名人工压力情景——三类用途撤回：不作为真实概率置信上界/所有注金策略最优值/全年利润天花板"
+  },
+  "fixed_sp_probability_scenarios": {
+    "formula": "E[净利]=E[G]−0.2E[G·1(G>1万)]−B",
+    "why_mean_roi_ci_insufficient": "0.2E[G·1(G>1万)] 是期内票联合分布的非线性泛函：它取决于同一税组内各票派彩的合并额越过 ¥1 万的概率——即尾部质量与期内集中度（哪些票同组、组合赔率多大、赢面相关性如何传播），而均值 ROI 及其 CI 只约束E[G]/B 一项。同均值 ROI 的两个策略（一票大倍数 vs 多票小倍数）税项可差任意倍；故第二项只能对声明的概率情景显式模拟估计，不能由 ROI 区间推出。",
+    "model_payout_rate_r_hat": 1.20094,
+    "simulation": "B=10000/场景，seed=20261118（各场景同种子=CRN 跨场景可比）；每场一均匀（主腿 sid/配腿 mid 各一袋，同场共享传播）；主腿赢面=p̂×m(e)（cap≤1），配腿 pair_q 与 SP 赔率不动（边住在主腿信号=票 02 注入语义）",
+    "scenarios": {
+      "realized_point": {
+        "label": "实盘点（整票 ROI 点估计边）",
+        "e_target": -0.23591075540578488,
+        "m_scale_main_prob": 0.6362,
+        "p_eff_capped_tickets": 0,
+        "E_G_per_unit_stake_check": 0.763738,
+        "grid": [
+          {
+            "stake": 2.0,
+            "E_G": 5439.3414432599975,
+            "E_tax_term": 0.0,
+            "B": 7122.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -163.1
+          },
+          {
+            "stake": 10.0,
+            "E_G": 27196.70721630001,
+            "E_tax_term": 0.0,
+            "B": 35610.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -815.5
+          },
+          {
+            "stake": 50.0,
+            "E_G": 135983.53608150003,
+            "E_tax_term": 0.0,
+            "B": 178050.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -4077.7
+          },
+          {
+            "stake": 100.0,
+            "E_G": 271967.07216300006,
+            "E_tax_term": 0.0,
+            "B": 356100.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -8155.4
+          },
+          {
+            "stake": 200.0,
+            "E_G": 543934.1443260001,
+            "E_tax_term": 45.141277200000005,
+            "B": 712200.0,
+            "tax_trigger_rate_periods": 1.7261410788381744e-05,
+            "E_net_annualized": -16315.2
+          },
+          {
+            "stake": 300.0,
+            "E_G": 815901.2164889993,
+            "E_tax_term": 2122.0588626000003,
+            "B": 1068300.0,
+            "tax_trigger_rate_periods": 0.0007744398340248963,
+            "E_net_annualized": -24671.9
+          },
+          {
+            "stake": 340.0,
+            "E_G": 924688.0453541991,
+            "E_tax_term": 4867.647769239999,
+            "B": 1210740.0,
+            "tax_trigger_rate_periods": 0.0017390871369294607,
+            "E_net_annualized": -28200.2
+          },
+          {
+            "stake": 500.0,
+            "E_G": 1359835.360815,
+            "E_tax_term": 31616.94738399998,
+            "B": 1780500.0,
+            "tax_trigger_rate_periods": 0.010416265560165974,
+            "E_net_annualized": -43841.8
+          },
+          {
+            "stake": 1000.0,
+            "E_G": 2719670.72163,
+            "E_tax_term": 250375.31153399995,
+            "B": 3561000.0,
+            "tax_trigger_rate_periods": 0.06853228215767634,
+            "E_net_annualized": -105824.1
+          },
+          {
+            "stake": 2000.0,
+            "E_G": 5439341.44326,
+            "E_tax_term": 1016760.8269279998,
+            "B": 7122000.0,
+            "tax_trigger_rate_periods": 0.22747244813278006,
+            "E_net_annualized": -261667.4
+          },
+          {
+            "stake": 6000.0,
+            "E_G": 16318024.329779988,
+            "E_tax_term": 3263604.8659559973,
+            "B": 21366000.0,
+            "tax_trigger_rate_periods": 0.26025759336099585,
+            "E_net_annualized": -805680.7
+          }
+        ],
+        "grid_max_net_annualized": {
+          "stake": 2.0,
+          "E_G": 5439.3414432599975,
+          "E_tax_term": 0.0,
+          "B": 7122.0,
+          "tax_trigger_rate_periods": 0.0,
+          "E_net_annualized": -163.1
+        },
+        "tax_term_top_period_at_s6000": {
+          "period": "2016-04-16",
+          "mean_tax_contribution_yuan": 21731.1,
+          "share_of_tax_term": 0.0067
+        }
+      },
+      "ci_hi": {
+        "label": "统计乐观界（周簇 CI 上界边）",
+        "e_target": -0.17018973542268337,
+        "m_scale_main_prob": 0.691,
+        "p_eff_capped_tickets": 0,
+        "E_G_per_unit_stake_check": 0.829563,
+        "grid": [
+          {
+            "stake": 2.0,
+            "E_G": 5908.145086499997,
+            "E_tax_term": 0.0,
+            "B": 7122.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -117.7
+          },
+          {
+            "stake": 10.0,
+            "E_G": 29540.725432500018,
+            "E_tax_term": 0.0,
+            "B": 35610.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -588.3
+          },
+          {
+            "stake": 50.0,
+            "E_G": 147703.62716250005,
+            "E_tax_term": 0.0,
+            "B": 178050.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -2941.6
+          },
+          {
+            "stake": 100.0,
+            "E_G": 295407.2543250001,
+            "E_tax_term": 0.0,
+            "B": 356100.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -5883.2
+          },
+          {
+            "stake": 200.0,
+            "E_G": 590814.5086500002,
+            "E_tax_term": 78.9499588,
+            "B": 712200.0,
+            "tax_trigger_rate_periods": 3.0290456431535274e-05,
+            "E_net_annualized": -11774.1
+          },
+          {
+            "stake": 300.0,
+            "E_G": 886221.7629749994,
+            "E_tax_term": 3079.5157338000004,
+            "B": 1068300.0,
+            "tax_trigger_rate_periods": 0.0011156016597510371,
+            "E_net_annualized": -17948.2
+          },
+          {
+            "stake": 340.0,
+            "E_G": 1004384.6647049992,
+            "E_tax_term": 6704.495525920001,
+            "B": 1210740.0,
+            "tax_trigger_rate_periods": 0.002374107883817427,
+            "E_net_annualized": -20652.9
+          },
+          {
+            "stake": 500.0,
+            "E_G": 1477036.2716250005,
+            "E_tax_term": 39301.526938999974,
+            "B": 1780500.0,
+            "tax_trigger_rate_periods": 0.012787800829875517,
+            "E_net_annualized": -33225.9
+          },
+          {
+            "stake": 1000.0,
+            "E_G": 2954072.543250001,
+            "E_tax_term": 284333.434734,
+            "B": 3561000.0,
+            "tax_trigger_rate_periods": 0.07639095435684647,
+            "E_net_annualized": -86394.1
+          },
+          {
+            "stake": 2000.0,
+            "E_G": 5908145.086500002,
+            "E_tax_term": 1109835.2824680002,
+            "B": 7122000.0,
+            "tax_trigger_rate_periods": 0.242866887966805,
+            "E_net_annualized": -225246.2
+          },
+          {
+            "stake": 6000.0,
+            "E_G": 17724435.259499986,
+            "E_tax_term": 3544887.0518999975,
+            "B": 21366000.0,
+            "tax_trigger_rate_periods": 0.2759392531120332,
+            "E_net_annualized": -696616.6
+          }
+        ],
+        "grid_max_net_annualized": {
+          "stake": 2.0,
+          "E_G": 5908.145086499997,
+          "E_tax_term": 0.0,
+          "B": 7122.0,
+          "tax_trigger_rate_periods": 0.0,
+          "E_net_annualized": -117.7
+        },
+        "tax_term_top_period_at_s6000": {
+          "period": "2016-04-16",
+          "mean_tax_contribution_yuan": 23552.2,
+          "share_of_tax_term": 0.0066
+        }
+      },
+      "zero": {
+        "label": "打平边（条件情景）",
+        "e_target": 0.0,
+        "m_scale_main_prob": 0.8327,
+        "p_eff_capped_tickets": 0,
+        "E_G_per_unit_stake_check": 0.999819,
+        "grid": [
+          {
+            "stake": 2.0,
+            "E_G": 7120.713668239996,
+            "E_tax_term": 0.0,
+            "B": 7122.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -0.1
+          },
+          {
+            "stake": 10.0,
+            "E_G": 35603.568341200036,
+            "E_tax_term": 0.0,
+            "B": 35610.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -0.6
+          },
+          {
+            "stake": 50.0,
+            "E_G": 178017.84170600012,
+            "E_tax_term": 0.0,
+            "B": 178050.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -3.1
+          },
+          {
+            "stake": 100.0,
+            "E_G": 356035.68341200025,
+            "E_tax_term": 0.0,
+            "B": 356100.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": -6.2
+          },
+          {
+            "stake": 200.0,
+            "E_G": 712071.3668240005,
+            "E_tax_term": 277.69613680000003,
+            "B": 712200.0,
+            "tax_trigger_rate_periods": 0.00010564315352697095,
+            "E_net_annualized": -39.4
+          },
+          {
+            "stake": 300.0,
+            "E_G": 1068107.0502359997,
+            "E_tax_term": 6808.033486200001,
+            "B": 1068300.0,
+            "tax_trigger_rate_periods": 0.0024178423236514523,
+            "E_net_annualized": -678.6
+          },
+          {
+            "stake": 340.0,
+            "E_G": 1210521.3236007995,
+            "E_tax_term": 13242.943583119999,
+            "B": 1210740.0,
+            "tax_trigger_rate_periods": 0.0045801659751037345,
+            "E_net_annualized": -1304.9
+          },
+          {
+            "stake": 500.0,
+            "E_G": 1780178.4170600018,
+            "E_tax_term": 62718.27452399999,
+            "B": 1780500.0,
+            "tax_trigger_rate_periods": 0.019782157676348548,
+            "E_net_annualized": -6110.8
+          },
+          {
+            "stake": 1000.0,
+            "E_G": 3560356.8341200035,
+            "E_tax_term": 376343.23907200026,
+            "B": 3561000.0,
+            "tax_trigger_rate_periods": 0.09665269709543568,
+            "E_net_annualized": -36543.1
+          },
+          {
+            "stake": 2000.0,
+            "E_G": 7120713.668240007,
+            "E_tax_term": 1351372.9493000007,
+            "B": 7122000.0,
+            "tax_trigger_rate_periods": 0.28036323651452283,
+            "E_net_annualized": -131119.6
+          },
+          {
+            "stake": 6000.0,
+            "E_G": 21362141.004719976,
+            "E_tax_term": 4272428.200943999,
+            "B": 21366000.0,
+            "tax_trigger_rate_periods": 0.3138183402489627,
+            "E_net_annualized": -414520.7
+          }
+        ],
+        "grid_max_net_annualized": {
+          "stake": 2.0,
+          "E_G": 7120.713668239996,
+          "E_tax_term": 0.0,
+          "B": 7122.0,
+          "tax_trigger_rate_periods": 0.0,
+          "E_net_annualized": -0.1
+        },
+        "tax_term_top_period_at_s6000": {
+          "period": "2016-04-16",
+          "mean_tax_contribution_yuan": 28258.1,
+          "share_of_tax_term": 0.0066
+        }
+      },
+      "p10": {
+        "label": "+10% 边（条件情景）",
+        "e_target": 0.1,
+        "m_scale_main_prob": 0.9159,
+        "p_eff_capped_tickets": 0,
+        "E_G_per_unit_stake_check": 1.099782,
+        "grid": [
+          {
+            "stake": 2.0,
+            "E_G": 7832.644852519996,
+            "E_tax_term": 0.0,
+            "B": 7122.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 68.9
+          },
+          {
+            "stake": 10.0,
+            "E_G": 39163.22426260004,
+            "E_tax_term": 0.0,
+            "B": 35610.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 344.4
+          },
+          {
+            "stake": 50.0,
+            "E_G": 195816.12131300013,
+            "E_tax_term": 0.0,
+            "B": 178050.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 1722.2
+          },
+          {
+            "stake": 100.0,
+            "E_G": 391632.24262600025,
+            "E_tax_term": 0.0,
+            "B": 356100.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 3444.3
+          },
+          {
+            "stake": 200.0,
+            "E_G": 783264.4852520005,
+            "E_tax_term": 536.8012552,
+            "B": 712200.0,
+            "tax_trigger_rate_periods": 0.00020331950207468883,
+            "E_net_annualized": 6836.6
+          },
+          {
+            "stake": 300.0,
+            "E_G": 1174896.7278780001,
+            "E_tax_term": 9953.8115562,
+            "B": 1068300.0,
+            "tax_trigger_rate_periods": 0.0034943568464730285,
+            "E_net_annualized": 9368.1
+          },
+          {
+            "stake": 340.0,
+            "E_G": 1331549.6249284,
+            "E_tax_term": 18402.11368043999,
+            "B": 1210740.0,
+            "tax_trigger_rate_periods": 0.006279668049792532,
+            "E_net_annualized": 9926.8
+          },
+          {
+            "stake": 500.0,
+            "E_G": 1958161.2131300021,
+            "E_tax_term": 78671.85156500003,
+            "B": 1780500.0,
+            "tax_trigger_rate_periods": 0.02437161825726141,
+            "E_net_annualized": 9595.5
+          },
+          {
+            "stake": 1000.0,
+            "E_G": 3916322.4262600043,
+            "E_tax_term": 432721.6637080003,
+            "B": 3561000.0,
+            "tax_trigger_rate_periods": 0.1083640663900415,
+            "E_net_annualized": -7502.7
+          },
+          {
+            "stake": 2000.0,
+            "E_G": 7832644.852520009,
+            "E_tax_term": 1493681.3626360008,
+            "B": 7122000.0,
+            "tax_trigger_rate_periods": 0.30090921161825723,
+            "E_net_annualized": -75903.4
+          },
+          {
+            "stake": 6000.0,
+            "E_G": 23497934.557559974,
+            "E_tax_term": 4699586.9115120005,
+            "B": 21366000.0,
+            "tax_trigger_rate_periods": 0.33436074688796685,
+            "E_net_annualized": -248894.6
+          }
+        ],
+        "grid_max_net_annualized": {
+          "stake": 340.0,
+          "E_G": 1331549.6249284,
+          "E_tax_term": 18402.11368043999,
+          "B": 1210740.0,
+          "tax_trigger_rate_periods": 0.006279668049792532,
+          "E_net_annualized": 9926.8
+        },
+        "tax_term_top_period_at_s6000": {
+          "period": "2016-04-16",
+          "mean_tax_contribution_yuan": 30975.9,
+          "share_of_tax_term": 0.0066
+        }
+      },
+      "taxed_breakeven": {
+        "label": "含税区打平毛边 +25%（条件情景）",
+        "e_target": 0.25,
+        "m_scale_main_prob": 1.0409,
+        "p_eff_capped_tickets": 0,
+        "E_G_per_unit_stake_check": 1.249984,
+        "grid": [
+          {
+            "stake": 2.0,
+            "E_G": 8902.383241179996,
+            "E_tax_term": 0.0,
+            "B": 7122.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 172.6
+          },
+          {
+            "stake": 10.0,
+            "E_G": 44511.916205900045,
+            "E_tax_term": 0.0,
+            "B": 35610.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 862.9
+          },
+          {
+            "stake": 50.0,
+            "E_G": 222559.5810295,
+            "E_tax_term": 0.0,
+            "B": 178050.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 4314.5
+          },
+          {
+            "stake": 100.0,
+            "E_G": 445119.162059,
+            "E_tax_term": 0.0,
+            "B": 356100.0,
+            "tax_trigger_rate_periods": 0.0,
+            "E_net_annualized": 8629.0
+          },
+          {
+            "stake": 200.0,
+            "E_G": 890238.324118,
+            "E_tax_term": 1219.3503968000005,
+            "B": 712200.0,
+            "tax_trigger_rate_periods": 0.00045709543568464735,
+            "E_net_annualized": 17139.9
+          },
+          {
+            "stake": 300.0,
+            "E_G": 1335357.4861769998,
+            "E_tax_term": 16124.919269999988,
+            "B": 1068300.0,
+            "tax_trigger_rate_periods": 0.0055583402489626545,
+            "E_net_annualized": 24324.1
+          },
+          {
+            "stake": 340.0,
+            "E_G": 1513405.1510006,
+            "E_tax_term": 28015.770228,
+            "B": 1210740.0,
+            "tax_trigger_rate_periods": 0.009366639004149378,
+            "E_net_annualized": 26623.1
+          },
+          {
+            "stake": 500.0,
+            "E_G": 2225595.8102950025,
+            "E_tax_term": 105300.51442900006,
+            "B": 1780500.0,
+            "tax_trigger_rate_periods": 0.03176713692946058,
+            "E_net_annualized": 32938.0
+          },
+          {
+            "stake": 1000.0,
+            "E_G": 4451191.620590005,
+            "E_tax_term": 519915.1931400002,
+            "B": 3561000.0,
+            "tax_trigger_rate_periods": 0.12560398340248963,
+            "E_net_annualized": 35892.6
+          },
+          {
+            "stake": 2000.0,
+            "E_G": 8902383.24118001,
+            "E_tax_term": 1707951.277204,
+            "B": 7122000.0,
+            "tax_trigger_rate_periods": 0.3300817427385892,
+            "E_net_annualized": 7021.2
+          },
+          {
+            "stake": 6000.0,
+            "E_G": 26707149.72353997,
+            "E_tax_term": 5341429.944707999,
+            "B": 21366000.0,
+            "tax_trigger_rate_periods": 0.363324398340249,
+            "E_net_annualized": -27.2
+          }
+        ],
+        "grid_max_net_annualized": {
+          "stake": 1000.0,
+          "E_G": 4451191.620590005,
+          "E_tax_term": 519915.1931400002,
+          "B": 3561000.0,
+          "tax_trigger_rate_periods": 0.12560398340248963,
+          "E_net_annualized": 35892.6
+        },
+        "tax_term_top_period_at_s6000": {
+          "period": "2016-04-16",
+          "mean_tax_contribution_yuan": 35212.6,
+          "share_of_tax_term": 0.0066
+        }
+      }
+    }
+  },
+  "labor_grid": [
+    {
+      "hours_yr": 16.4,
+      "v_yuan_hr": 25.0,
+      "cost": 410.0
+    },
+    {
+      "hours_yr": 16.4,
+      "v_yuan_hr": 100.0,
+      "cost": 1640.0
+    },
+    {
+      "hours_yr": 16.4,
+      "v_yuan_hr": 200.0,
+      "cost": 3280.0
+    },
+    {
+      "hours_yr": 52.0,
+      "v_yuan_hr": 25.0,
+      "cost": 1300.0
+    },
+    {
+      "hours_yr": 52.0,
+      "v_yuan_hr": 100.0,
+      "cost": 5200.0
+    },
+    {
+      "hours_yr": 52.0,
+      "v_yuan_hr": 200.0,
+      "cost": 10400.0
+    },
+    {
+      "hours_yr": 104.0,
+      "v_yuan_hr": 25.0,
+      "cost": 2600.0
+    },
+    {
+      "hours_yr": 104.0,
+      "v_yuan_hr": 100.0,
+      "cost": 10400.0
+    },
+    {
+      "hours_yr": 104.0,
+      "v_yuan_hr": 200.0,
+      "cost": 20800.0
+    }
+  ],
+  "verdict": {
+    "stress_scenario_pi_star_gross": -117.5,
+    "stress_net_of_min_labor": -527.6,
+    "fixed_sp_ci_hi_best_annual": -117.7,
+    "min_acceptable": 20000.0,
+    "criterion_met": true,
+    "verdict_words": "修复后供给面（3,561 票）上：实盘点 −23.59% 与统计乐观界（CI-hi −17.02%）均为深负——固定 SP 概率情景下任何注金档 E[净利] 恒负，人工压力情景（改名保留）全域 max_s 亦为负 ⇒ 最低可接受年净利润 ¥20,000 判据在两种构造下均不可达；该消费分支收口（留门：重开=容量结构变化=E-69 修订 1 重开条件①②③）。年利润上界不报（全构造为负，无正界可报）；若未来面变化后仍需报上界，待人裁口径与措辞（no-hard-closure：附适用条件，不外推为项目天花板）"
+  }
+}
