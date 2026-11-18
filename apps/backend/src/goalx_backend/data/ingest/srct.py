@@ -32,7 +32,8 @@ import json
 import random
 import re
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -673,6 +674,29 @@ _DETAIL_VENUE_RE = re.compile(r"场地：\s*(.+?)\s*天气：\s*(.+?)\s*温度�
 _DETAIL_REFEREE_RE = re.compile(r"主裁判[:：]\s*([^\s<]+)")
 _DETAIL_FORMATION_RE = re.compile(r"\d+(?:-\d+)+")
 _DETAIL_COACH_RE = re.compile(r"主教练[:：]\s*([^)<]+)")
+# —— 首发三形态（edge-correct 票 11 E-70 修复；票 07 考古定代）——
+# 现代（2024-25 尾起）：em.num 号+name div（下行 EM 规则，现行服务窗）。
+# 形态A（2020-24 主形态）：<i>号</i> 先于 name div（<i> 在 name div 外），
+# 替补仍 name div 内 <i>（两形态 i 位置互斥，规则序防串）。
+# 形态B（2020-22 five 容器页）：号码融合锚文本「N 名」，首发/替补块内
+# 形态同构——按 plays/backupPlay 节归属（替补容器两代变体 backupPlay /
+# backupPlay backupPlay2；E0/E1 2019-26 raw 普查：变体 6,524/6,524 页、
+# plain 0 页）。
+_DETAIL_STARTER_EM_RE = re.compile(r'<em class="num">\s*(\d+)\s*</em>')
+_DETAIL_STARTER_I_RE = re.compile(
+    r"<i>\s*(\d+)\s*</i>\s*<div class='name'><a[^>]*>([^<]+)</a>"
+)
+_DETAIL_NAME_ANCHOR_RE = re.compile(r"<div class='name'><a[^>]*>([^<]+)</a>")
+_DETAIL_BENCH_I_RE = re.compile(
+    r"<div class='name'><i>\s*(\d+)\s*</i><a[^>]*>([^<]+)</a>"
+)
+_DETAIL_NUM_NAME_RE = re.compile(r"\s*(\d+)\s+(.+)")  # 号码融合锚文本（B 形态）
+_DETAIL_PID_URL_RE = re.compile(r"player/\d+/(\d+)\.html")  # pid 缺 setImgUrl 时兜底
+# 主客容器标记（v3 同款宽容形态：home five 等后缀 class 变体页实测在库）
+_DETAIL_CONTAINER_RES = (
+    re.compile(r'class="home[^"]*"'),
+    re.compile(r'class="guest[^"]*"'),
+)
 
 
 def _clean_html(fragment: str) -> str:
@@ -697,19 +721,23 @@ def _detail_tech(text: str) -> list[dict[str, str]]:
 
 def _detail_lineup(text: str) -> dict[str, object]:
     """
-    阵容区：首发（em.num 号 + 球员名 + pid + 队长标）与替补（name>i 号）。
+    阵容区：首发三形态与替补两形态提取（形态定义见模块常量注记）。
 
-    主客归属=该条目之前最近一次 class="home"/"guest" 容器标记（骨架实测：
-    plays>home 首发块→guest 首发块→替补 home/guest 块顺序稳定）。pid 取
-    setImgUrl(pid) 的球员 id；队长标=紧邻条目前的 captain div。
+    主客归属=该条目之前最近一次 class="home…"/"guest…" 容器标记（骨架实测：
+    plays>home 首发块→guest 首发块→替补 home/guest 块顺序稳定；home five
+    等后缀变体页按 v3 同款前缀匹配）。pid 取 setImgUrl(pid) 的球员 id，
+    缺则 player URL 兜底（同 id，形态B 页实测唯一 pid 载体）；队长标=紧邻
+    条目前的 captain div。
     """
     start = text.find("首发阵容")
     seg = text[start:] if start >= 0 else ""
     markers = sorted(
         (m.start(), cls)
-        for cls in ("home", "guest")
-        for m in re.finditer(rf'class="{cls}"', seg)
+        for cls, pattern in zip(("home", "guest"), _DETAIL_CONTAINER_RES, strict=True)
+        for m in pattern.finditer(seg)
     )
+    backup_at = seg.find('class="backupPlay')  # 前缀：两代变体统一命中
+    hurt_at = seg.find('class="hurtPlay"')
     starters: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     bench: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     for m in re.finditer(r"<div class='play'[^>]*>(.*?)</span>", seg, re.S):
@@ -721,20 +749,39 @@ def _detail_lineup(text: str) -> dict[str, object]:
             "captain": 'class="captain"' in chunk,
         }
         pid = re.search(r"setImgUrl\((\d+)\)", chunk)
+        if pid is None:
+            pid = _DETAIL_PID_URL_RE.search(chunk)
         if pid is not None:
             entry["pid"] = pid.group(1)
-        num = re.search(r'<em class="num">\s*(\d+)\s*</em>', chunk)
+        num = _DETAIL_STARTER_EM_RE.search(chunk)
         if num is not None:
-            name = re.search(r"class='name'><a[^>]*>([^<]+)</a>", chunk)
+            name = _DETAIL_NAME_ANCHOR_RE.search(chunk)
             entry.update(num=num.group(1), name=name.group(1) if name else None)
             starters[side].append(entry)
             continue
-        bench_num = re.search(
-            r"<div class='name'><i>\s*(\d+)\s*</i><a[^>]*>([^<]+)</a>", chunk
-        )
+        form_a = _DETAIL_STARTER_I_RE.search(chunk)
+        if form_a is not None:
+            entry.update(num=form_a.group(1), name=form_a.group(2))
+            starters[side].append(entry)
+            continue
+        bench_num = _DETAIL_BENCH_I_RE.search(chunk)
         if bench_num is not None:
             entry.update(num=bench_num.group(1), name=bench_num.group(2))
             bench[side].append(entry)
+            continue
+        # 形态B：号码融合锚文本——backupPlay 节前=首发、节内=替补；伤停节
+        # （hurtPlay，display:none 伤病名单）对形态B不入账（em.num/name>i
+        # 两旧规则沿用历史行为不设节界——现代页 hurtPlay 缺席、2019-24 页
+        # 伤停块罕见空容器，实测 bench 计数未受染）
+        anchor = _DETAIL_NAME_ANCHOR_RE.search(chunk)
+        if anchor is None or (hurt_at >= 0 and m.start() >= hurt_at):
+            continue
+        num_name = _DETAIL_NUM_NAME_RE.fullmatch(anchor.group(1))
+        if num_name is None:
+            continue
+        entry.update(num=num_name.group(1), name=num_name.group(2).strip())
+        target = starters if backup_at < 0 or m.start() < backup_at else bench
+        target[side].append(entry)
     return {
         "home_starters": starters["home"],
         "away_starters": starters["guest"],
@@ -998,17 +1045,25 @@ def _detail_v3_entries(seg: str) -> dict[str, list[dict[str, object]]]:
 
 
 def _detail_v3_lineup(text: str) -> dict[str, object]:
-    """旧模板阵容：plays 容器（首发）+ backupPlay（替补），块缺=空。"""
+    """
+    旧模板阵容：plays 容器（首发）+ backupPlay（替补），块缺=空。
+
+    替补容器两代变体（票 11 E-70 修复B）：``class="backupPlay"``（2016-19）
+    与 ``class="backupPlay backupPlay2"``（2019-20 起；E0/E1 raw 普查变体
+    100%、plain 0 页）——段终结与替补定位按 ``class="backupPlay`` 前缀统一
+    命中；修复前字面量失配变体页致 plays 段吞入替补、首发出 18-20/侧被
+    11+11 滤拒。
+    """
     starters: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     bench: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     plays_at = text.find('class="plays"')
     if plays_at >= 0:
         starters = _detail_v3_entries(
             _seg_until(
-                text, plays_at, ('class="backupPlay"', 'class="hurtPlay"', 'id="icons"')
+                text, plays_at, ('class="backupPlay', 'class="hurtPlay"', 'id="icons"')
             )
         )
-    bench_at = text.find('class="backupPlay"')
+    bench_at = text.find('class="backupPlay')
     if bench_at >= 0:
         bench = _detail_v3_entries(
             _seg_until(text, bench_at, ('class="hurtPlay"', 'id="icons"'))
@@ -1552,6 +1607,230 @@ def _bronze_sids(store: CorpusStore, dataset: str) -> set[str]:
 def _page_sha(page: bytes) -> str:
     """Bronze 信封的 raw_sha（与 corpus_store 落盘同口径）。"""
     return hashlib.sha256(page).hexdigest()
+
+
+#: 全 XI 侧判据（E-70 回补账口径：11+11 入 XI 面，票 07 分层账 L4）
+_XI_SIDE_FULL = 11
+#: 回补账 parse_failed 样本上限（防账目膨胀；全额走分桶计数）
+_BACKFILL_EXAMPLES_MAX = 10
+#: 回补账分桶键（outcome 计数 + 追加数）
+_BACKFILL_TALLY_KEYS = (
+    "recovered_11_11",
+    "recovered_partial",
+    "still_empty",
+    "raw_missing",
+    "parse_error",
+    "appended",
+)
+#: 逐队覆盖行键（静默零覆盖可见纪律）
+_TEAM_ROW_KEYS = ("matches", "xi_recovered", "partial", "empty")
+#: apply 批量 append 批大小（correctness F5）：逐 sid 单行 append=每行一次
+#: open→write→close→checkpoint——2.16 万行即 2.16 万个截断 gzip member 崩溃
+#: 窗口（flock 只防交错不防截断；2026-10-03 四数据集尾部 BAD 先例）。批量
+#: 化把崩溃窗口数量级收敛；幂等语义不变（已 append 行 latest-wins starters
+#: 非空不再入选，重跑零重复、余量批补齐）。
+BACKFILL_APPEND_BATCH = 500
+
+
+def _backfill_target_sides(
+    old_row: dict[str, object],
+    sid_teams: Mapping[str, tuple[str, str]] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """
+    旧行 meta → ((主队名, lineup 键), (客队名, lineup 键))。
+
+    meta 缺位以 corpus sid→(home,away) 兜底归属（correctness F4——真库
+    dry-run 21,236 侧位旧行 meta 全 None=2020-22 形态B 死区主体，静默
+    「?」桶不可定位到队）；双缺计 "?"。
+    """
+    old_payload = cast("dict[str, object]", old_row.get("payload") or {})
+    old_meta = cast("dict[str, object]", old_payload.get("meta") or {})
+    fb_home, fb_away = (sid_teams or {}).get(str(old_row.get("sid") or ""), ("?", "?"))
+    return (
+        (str(old_meta.get("home") or fb_home or "?"), "home_starters"),
+        (str(old_meta.get("away") or fb_away or "?"), "away_starters"),
+    )
+
+
+def _corpus_fallback_sides(
+    old_row: dict[str, object], sid_teams: Mapping[str, tuple[str, str]] | None
+) -> int:
+    """Corpus 映射可兜底归属的 meta 缺位侧数（0-2；F4 兜底账可见性输入）。"""
+    if not sid_teams:
+        return 0
+    old_payload = cast("dict[str, object]", old_row.get("payload") or {})
+    old_meta = cast("dict[str, object]", old_payload.get("meta") or {})
+    fb_home, fb_away = sid_teams.get(str(old_row.get("sid") or ""), ("?", "?"))
+    return int(not old_meta.get("home") and fb_home != "?") + int(
+        not old_meta.get("away") and fb_away != "?"
+    )
+
+
+def _select_backfill_targets(
+    store: CorpusStore, version: str, wanted: set[str] | None
+) -> dict[str, dict[str, object]]:
+    """当前版本空 starters 行 → 目标集（每 sid 末次出现=append 序时间序）。"""
+    latest: dict[str, dict[str, object]] = {}
+    for line in store.iter_bronze_lines(SRCT_PROVIDER, DETAIL_DATASET):
+        row = cast("dict[str, object]", json.loads(line))
+        if row.get("parser_version") != version:
+            continue
+        sid = row.get("sid")
+        if sid is not None:
+            latest[str(sid)] = row
+    targets: dict[str, dict[str, object]] = {}
+    for sid, row in latest.items():
+        if wanted is not None and sid not in wanted:
+            continue
+        payload = cast("dict[str, object]", row.get("payload") or {})
+        lineup = cast("dict[str, object]", payload.get("lineup") or {})
+        hs = cast("list[object]", lineup.get("home_starters") or [])
+        as_ = cast("list[object]", lineup.get("away_starters") or [])
+        if not hs and not as_:
+            targets[sid] = row
+    return targets
+
+
+def _bump_team_row(team_row: Counter[str], side_starters: int) -> None:
+    """逐队覆盖行侧计数（≥11 回收 / 0<侧<11 部分 / 0 空）。"""
+    if side_starters >= _XI_SIDE_FULL:
+        team_row["xi_recovered"] += 1
+    elif side_starters > 0:
+        team_row["partial"] += 1
+    else:
+        team_row["empty"] += 1
+
+
+def _backfill_one(
+    store: CorpusStore,
+    sid: str,
+    old_row: dict[str, object],
+    sid_teams: Mapping[str, tuple[str, str]] | None = None,
+) -> dict[str, object]:
+    """
+    单目标处理：raw 重解析 → {outcome, page?, payload?, error?}。
+
+    outcome ∈ {recovered_11_11, recovered_partial, still_empty, raw_missing,
+    parse_error}——recovered* 携带 page/payload 供调用方追加。
+    """
+    sides = _backfill_target_sides(old_row, sid_teams)
+    if not store.has(SRCT_PROVIDER, DETAIL_DATASET, sid):
+        return {"outcome": "raw_missing"}
+    try:
+        page = store.read_raw(SRCT_PROVIDER, DETAIL_DATASET, sid, ext=".html")
+        payload = parse_detail_dispatch(page)
+    except (SrctContentError, OSError) as exc:
+        return {"outcome": "parse_error", "error": f"{sid}: {str(exc)[:80]}"}
+    lineup = cast("dict[str, object]", payload.get("lineup") or {})
+    counts = {
+        key: len(cast("list[object]", lineup.get(key) or [])) for _team, key in sides
+    }
+    if not any(counts[key] for _team, key in sides):
+        return {"outcome": "still_empty"}
+    both = all(n == _XI_SIDE_FULL for n in counts.values())
+    return {
+        "outcome": "recovered_11_11" if both else "recovered_partial",
+        "page": page,
+        "payload": payload,
+        "counts": counts,
+    }
+
+
+def _record_backfill_accounting(
+    sides: tuple[tuple[str, str], ...],
+    result: dict[str, object],
+    team_rows: dict[str, Counter[str]],
+    tally: Counter[str],
+    examples: list[str],
+) -> None:
+    """单目标对账入账：outcome 分桶+逐队覆盖行（matches/回收/部分/空）。"""
+    outcome = str(result["outcome"])
+    tally[outcome] += 1
+    if outcome == "parse_error" and len(examples) < _BACKFILL_EXAMPLES_MAX:
+        examples.append(str(result["error"]))
+    counts = cast(
+        "dict[str, int]", result.get("counts") or {key: 0 for _t, key in sides}
+    )
+    for team, key in sides:
+        row = team_rows.setdefault(team, Counter())
+        row["matches"] += 1
+        _bump_team_row(row, counts.get(key, 0))
+
+
+def backfill_detail_lineups(
+    store: CorpusStore,
+    *,
+    sids: Iterable[str] | None = None,
+    dry_run: bool = True,
+    fetched_at: str | None = None,
+    sid_teams: Mapping[str, tuple[str, str]] | None = None,
+) -> dict[str, object]:
+    """
+    E-70 死区回补：空 starters 行 raw 重解析追加修复行（票 11）。
+
+    edge-correct 票 11；append-only，消费面 latest-wins。
+    目标=当前解析器版本 bronze 行中 lineup 首发双侧全空者（死区签名——
+    票 07 分层账 L3=0 形态）；修复行 fetched_at=回补时刻 → prematch/
+    XI 面装载的 latest-wins 判定自然胜出，旧行保留（append-only 审计）。
+    raw 缺/重解析仍空/解析异常各单列不写行；幂等=修复行 starters 非空
+    不再入选。对账账目含**逐队覆盖行**（队名取旧行 payload.meta，缺位以
+    ``sid_teams``（corpus sid→(home,away)，correctness F4）兜底归属，双缺
+    计 "?" 行）——静默零覆盖可见（31 队别名 no_mapping 先例纪律）。
+    apply 修复行按 ``BACKFILL_APPEND_BATCH``/批批量追加（correctness F5
+    ——逐行 append=每行一个截断 gzip member 崩溃窗口；崩在批间=已落批行
+    latest-wins 非空不再入选，重跑零重复）。dry_run=True 只读对账零写入。
+    """
+    version = BRONZE_VERSIONS[DETAIL_DATASET]
+    now = fetched_at or utc_now_iso()
+    wanted = {str(s) for s in sids} if sids is not None else None
+    targets = _select_backfill_targets(store, version, wanted)
+
+    tally: Counter[str] = Counter()
+    examples: list[str] = []
+    team_rows: dict[str, Counter[str]] = {}
+    fallback_sides = 0
+
+    def _flush(pending: list[dict[str, object]]) -> None:
+        if not pending:
+            return
+        store.append_bronze(SRCT_PROVIDER, DETAIL_DATASET, pending)
+        tally["appended"] += len(pending)
+
+    pending: list[dict[str, object]] = []
+    for sid, old_row in sorted(targets.items()):
+        sides = _backfill_target_sides(old_row, sid_teams)
+        fallback_sides += _corpus_fallback_sides(old_row, sid_teams)
+        result = _backfill_one(store, sid, old_row, sid_teams)
+        _record_backfill_accounting(sides, result, team_rows, tally, examples)
+        outcome = str(result["outcome"])
+        if outcome not in ("recovered_11_11", "recovered_partial") or dry_run:
+            continue
+        pending.append(
+            _bronze_row(
+                sid,
+                DETAIL_DATASET,
+                _page_sha(cast("bytes", result["page"])),
+                now,
+                cast("dict[str, object]", result["payload"]),
+            )
+        )
+        if len(pending) >= BACKFILL_APPEND_BATCH:
+            _flush(pending)
+            pending = []
+    _flush(pending)
+    return {
+        "dry_run": dry_run,
+        "parser_version": version,
+        "fetched_at": now,
+        "targets": len(targets),
+        "team_name_corpus_fallback_sides": fallback_sides,
+        **{key: tally[key] for key in _BACKFILL_TALLY_KEYS},
+        "parse_failed_examples": examples,
+        "teams": [
+            {"team": name, **{key: row[key] for key in _TEAM_ROW_KEYS}}
+            for name, row in sorted(team_rows.items())
+        ],
+    }
 
 
 def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预算/统计）

@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import cast
 
+import duckdb
 import pyarrow as pa
 
 from goalx_backend.data import silver
@@ -271,6 +272,18 @@ def build_fixture_universe(store: CorpusStore) -> SilverFixtureReport:
         },
     )
     return report
+
+
+def sid_team_names(duck_con: duckdb.DuckDBPyConnection) -> dict[str, tuple[str, str]]:
+    """
+    Corpus duckdb fixture_universe → sid→(home, away)（表属主读口）。
+
+    ADR-0008 SQL 属主纪律（fixture_universe 属主=srct_silver）；E-70 回补
+    账 meta 缺位行的 corpus 兜底归属输入（srct.backfill_detail_lineups
+    ``sid_teams``，correctness F4）。
+    """
+    rows = duck_con.execute("SELECT sid, home, away FROM fixture_universe").fetchall()
+    return {str(sid): (str(home), str(away)) for sid, home, away in rows}
 
 
 def _fixture_root(store: CorpusStore) -> Path:

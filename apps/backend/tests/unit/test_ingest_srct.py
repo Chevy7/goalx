@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import random
+from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -1057,6 +1059,78 @@ def test_parse_detail_page_v3_correctness_regressions() -> None:
     )
 
 
+# —— E-70 死区解析回归（edge-correct 票 11；票 07 根因考古）——
+# fixture=raw 存档真实页裁剪（tests/fixtures/srct/match_detail/{sid}.html.gz，
+# 页头→icons 节尾，markup 未改一字），金值=票 07 普查数：死区 4,660 页 raw
+# 100% 在档且首发阵容节内带 pid 球员块 ≥22（11+11）；修复前实测（红基线）：
+# v1 on 2213910 = starters 0/0+bench 9/9（形态A 页 em.num 规则零命中）；
+# v1 on 2213664 = 0/0+0/0（形态B 号码融合锚，双规则全失配）；
+# v3 on 1720823 = 18/18+0/0（backupPlay2 变体吞替补=XI+7 并流）。
+_RAW_DETAIL_DIR = (
+    Path(__file__).resolve().parent.parent / "fixtures" / "srct" / "match_detail"
+)
+
+
+def _raw_detail(sid: str) -> bytes:
+    """raw 存档裁剪页 → 页字节（与采集管线同入参形态）。"""
+    return gzip.decompress((_RAW_DETAIL_DIR / f"{sid}.html.gz").read_bytes())
+
+
+def test_parse_detail_v1_form_a_lineup_2020_2024_era() -> None:
+    """修复A（票 07 Bug A 主形态）：2020-24 代首发 markup=号码在 <i>、name div
+    在后（非 em.num）——v1 首发规则加形态后 11+11 全带 pid，替补形态不破坏。"""
+    lineup = srct.parse_detail_page(_raw_detail("2213910"))["lineup"]
+    hs, as_ = lineup["home_starters"], lineup["away_starters"]
+    assert len(hs) == 11
+    assert len(as_) == 11
+    assert (hs[0]["num"], hs[0]["name"], hs[0]["pid"]) == ("1", "麦卡锡", "29104")
+    assert hs[1]["pid"] == "142112"  # 沃尔克皮特斯（票 07 复现页同名条目）
+    assert all(e["pid"] for e in hs + as_)
+    # 替补节（name div 内 <i>号</i>）原规则本就命中——不得破坏
+    assert len(lineup["home_bench"]) == 9
+    assert len(lineup["away_bench"]) == 9
+    assert (lineup["home_bench"][0]["num"], lineup["home_bench"][0]["pid"]) == (
+        "9",
+        "124534",
+    )
+
+
+def test_parse_detail_v1_form_b_fused_anchor_lineup() -> None:
+    """修复A（形态B）：号码融合锚文本（「1 法比安斯基」）+home five 容器——
+    首发与替补块内形态同构，按 plays/backupPlay 节归属；pid 取 player URL。"""
+    lineup = srct.parse_detail_page(_raw_detail("2213664"))["lineup"]
+    hs, as_ = lineup["home_starters"], lineup["away_starters"]
+    assert len(hs) == 11
+    assert len(as_) == 11
+    assert (hs[0]["num"], hs[0]["name"], hs[0]["pid"]) == ("1", "法比安斯基", "25037")
+    assert all(e["pid"] for e in hs + as_)
+    # 替补节同为融合锚（「5 库法尔」）——归替补不冒充首发
+    assert len(lineup["home_bench"]) == 9
+    assert len(lineup["away_bench"]) == 9
+    assert (lineup["home_bench"][0]["num"], lineup["home_bench"][0]["pid"]) == (
+        "5",
+        "116458",
+    )
+
+
+def test_parse_detail_v1_modern_em_num_era_non_regression() -> None:
+    """非回归门：现代 em.num 页（2025-26 真页 2789503，现行规则服务窗）在
+    形态A/B 规则加入后解析结果不变（11+11+9/9，队长/首发首条金值）。"""
+    lineup = srct.parse_detail_page(_raw_detail("2789503"))["lineup"]
+    assert len(lineup["home_starters"]) == 11
+    assert len(lineup["away_starters"]) == 11
+    assert (lineup["home_starters"][0]["num"], lineup["home_starters"][0]["pid"]) == (
+        "1",
+        "113213",
+    )
+    assert len(lineup["home_bench"]) == 9
+    assert len(lineup["away_bench"]) == 9
+    assert (lineup["home_bench"][0]["num"], lineup["home_bench"][0]["pid"]) == (
+        "7",
+        "186860",
+    )
+
+
 def test_parse_analysis_page_v3_correctness_regressions() -> None:
     """correctness-review 反例回归：表头行缺 </tr> 并块时首条赛程不丢。"""
     merged_header = (
@@ -1610,3 +1684,282 @@ def test_parse_odds_page_names_extracts_english_vars() -> None:
 def test_parse_odds_page_names_missing_vars_return_none() -> None:
     """缺 var 的页不猜名（None 对子，调用方计 miss 不落行）。"""
     assert srct.parse_odds_page_names(b'var game=Array("");') == (None, None)
+
+
+def test_parse_detail_v3_backup_play2_terminator() -> None:
+    """修复B（票 07 Bug B）：替补容器变体 class="backupPlay backupPlay2"（死区
+    E0/E1 全域 6,524 页 100% 为变体、plain 形态 0 页）——修复前 plays 段吞入
+    替补出 18/侧被 11+11 滤拒；修复后首发/替补分节（2019-20=替补 7 人年代）。"""
+    lineup = srct.parse_detail_page_v3(_raw_detail("1720823"))["lineup"]
+    hs, as_ = lineup["home_starters"], lineup["away_starters"]
+    assert len(hs) == 11  # 修复前 18/侧（XI+替补并流实锤）
+    assert len(as_) == 11
+    assert (hs[0]["num"], hs[0]["name"], hs[0]["pid"]) == ("1", "希顿", "1622")
+    assert (as_[0]["num"], as_[0]["pid"]) == ("13", "64744")
+    assert all(e["pid"] for e in hs + as_)
+    assert len(lineup["home_bench"]) == 7
+    assert len(lineup["away_bench"]) == 7
+    assert lineup["home_bench"][0]["pid"] == "140597"  # 39 戴维斯
+
+
+def test_parse_detail_dispatch_dead_zone_routes_recovered() -> None:
+    """分发入口非回归：死区页经 dispatch（非直连 v1/v3）即回补路径实态——
+    新模板页（现场分析先查）→v1 形态A/B；旧模板 2019-20 页→v3。"""
+    for sid in ("2213910", "2213664"):
+        lineup = srct.parse_detail_dispatch(_raw_detail(sid))["lineup"]
+        assert len(lineup["home_starters"]) == 11
+        assert len(lineup["away_starters"]) == 11
+    v3_lineup = srct.parse_detail_dispatch(_raw_detail("1720823"))["lineup"]
+    assert len(v3_lineup["home_starters"]) == 11
+    assert len(v3_lineup["home_bench"]) == 7
+
+
+# —— E-70 bronze 回补件（edge-correct 票 11；死区空 starters 行 raw 零网络回补）——
+
+
+def _seed_dead_zone_store(tmp_path: Path) -> CorpusStore:
+    """种子库：一真页 raw（2213910 形态A）+ 一条空 starters 旧行（死区实态）
+    + 一 raw 缺场空行。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    body = _raw_detail("2213910")
+    store.ingest_raw(
+        srct.SRCT_PROVIDER, srct.DETAIL_DATASET, "2213910", body, ext=".html"
+    )
+    payload = srct.parse_detail_page(body)
+    meta = cast("dict[str, object]", payload["meta"])
+    empty_lineup: dict[str, object] = {
+        "home_starters": [],
+        "away_starters": [],
+        "home_bench": [],
+        "away_bench": [],
+    }
+    old_rows = [
+        {
+            "provider": srct.SRCT_PROVIDER,
+            "dataset": srct.DETAIL_DATASET,
+            "sid": "2213910",
+            "fetched_at": "2026-11-01T00:00:00+00:00",
+            "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+            "raw_sha": "deadbeef",
+            "payload": {"meta": meta, "lineup": empty_lineup},
+        },
+        {
+            "provider": srct.SRCT_PROVIDER,
+            "dataset": srct.DETAIL_DATASET,
+            "sid": "9999999",  # raw 缺场（无归档页）且 meta 缺（"?" 桶）
+            "fetched_at": "2026-11-01T00:00:00+00:00",
+            "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+            "raw_sha": "deadbeef",
+            "payload": {"lineup": empty_lineup},
+        },
+    ]
+    store.append_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET, old_rows)
+    return store
+
+
+def test_backfill_detail_lineups_dry_run_no_write(tmp_path: Path) -> None:
+    """dry-run：只读对账不写行——账目 11+11 回收+raw 缺计数+逐队覆盖行。"""
+    store = _seed_dead_zone_store(tmp_path)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=True)
+        assert report["dry_run"] is True
+        assert report["targets"] == 2
+        assert report["recovered_11_11"] == 1
+        assert report["raw_missing"] == 1
+        assert report["appended"] == 0
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 2  # 未追加
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_apply_writes_and_account(tmp_path: Path) -> None:
+    """apply：追加修复行（消费面 latest-wins 生效）+逐队覆盖行含两侧队名
+    （静默零覆盖可见——31 队 no_mapping 先例纪律）。"""
+    store = _seed_dead_zone_store(tmp_path)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["dry_run"] is False
+        assert report["appended"] == 1
+        assert report["recovered_11_11"] == 1
+        # 追加行：11+11 全 pid，raw_sha 与 raw 件一致，fetched_at=回补时刻
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 3
+        new = next(
+            r
+            for r in rows
+            if r["sid"] == "2213910" and r["fetched_at"] != "2026-11-01T00:00:00+00:00"
+        )
+        lu = cast(
+            "dict[str, object]", cast("dict[str, object]", new["payload"])["lineup"]
+        )
+        hs = cast("list[dict[str, object]]", lu["home_starters"])
+        assert len(hs) == 11
+        assert hs[0]["pid"] == "29104"  # 麦卡锡（金值与解析回归门同源）
+        # 逐队覆盖行：主客两队各 1 场 1 回收；raw 缺场的队行计 empty=1
+        teams = {t["team"]: t for t in report["teams"]}
+        assert set(teams) == {"南安普敦", "利物浦", "?"}
+        assert teams["南安普敦"]["xi_recovered"] == 1
+        assert teams["利物浦"]["xi_recovered"] == 1
+        assert teams["?"]["matches"] == 2  # raw 缺场行两队均不可归属
+        assert teams["?"]["empty"] == 2
+        # 幂等：重跑只余 raw 缺场行（不可回收如实在账），修复行不再入选、零追加
+        again = srct.backfill_detail_lineups(store, dry_run=False)
+        assert again["targets"] == 1  # 9999999（raw 缺）
+        assert again["raw_missing"] == 1
+        assert again["appended"] == 0
+        assert store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET).__len__() == 3
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_skips_non_empty_and_filters(tmp_path: Path) -> None:
+    """非目标行（starters 非空）不入选；--sids 过滤与目标集取交（单场补跑）。"""
+    store = _seed_dead_zone_store(tmp_path)
+    try:
+        good = srct.parse_detail_page(_raw_detail("2789503"))
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.DETAIL_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.DETAIL_DATASET,
+                    "sid": "2789503",
+                    "fetched_at": "2026-11-01T00:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+                    "raw_sha": "deadbeef",
+                    "payload": good,
+                }
+            ],
+        )
+        report = srct.backfill_detail_lineups(store, dry_run=True, sids=["2213910"])
+        assert report["targets"] == 1  # 2789503 非目标不入；9999999 被过滤
+        assert report["recovered_11_11"] == 1
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_corpus_fallback_team_names(tmp_path: Path) -> None:
+    """correctness F4：真库 dry-run 21,236 侧位旧行 meta 全 None（2020-22
+    形态B 死区主体）——静默「?」桶不可定位到队。corpus sid→(home,away)
+    兜底归属后 meta=None 行的逐队行非「?」；兜底侧数入账可见。"""
+    store = _seed_dead_zone_store(tmp_path)  # 2213910 meta 齐 + 9999999 meta 缺
+    try:
+        report = srct.backfill_detail_lineups(
+            store, dry_run=True, sid_teams={"9999999": ("甲队", "乙队")}
+        )
+        teams = {t["team"]: t for t in report["teams"]}
+        assert "?" not in teams  # F4：meta 缺行经 corpus 映射兜底归属
+        assert teams["甲队"]["empty"] == 1  # raw 缺场不可回收如实在账
+        assert teams["乙队"]["empty"] == 1
+        assert report["team_name_corpus_fallback_sides"] == 2
+        assert report["dry_run"] is True
+        assert len(store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)) == 2
+    finally:
+        store.close()
+
+
+def _seed_backfill_targets(tmp_path: Path, sids: list[str]) -> CorpusStore:
+    """种子库：每 sid 一真页 raw + 一条空 starters 旧行（多目标回补 fixture；
+    旧行一律无 meta——队名走 corpus 兜底/「?」账路径）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    empty_lineup: dict[str, object] = {
+        "home_starters": [],
+        "away_starters": [],
+        "home_bench": [],
+        "away_bench": [],
+    }
+    for sid in sids:
+        store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.DETAIL_DATASET,
+            sid,
+            _raw_detail(sid),
+            ext=".html",
+        )
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.DETAIL_DATASET,
+        [
+            {
+                "provider": srct.SRCT_PROVIDER,
+                "dataset": srct.DETAIL_DATASET,
+                "sid": sid,
+                "fetched_at": "2026-11-01T00:00:00+00:00",
+                "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+                "raw_sha": "deadbeef",
+                "payload": {"lineup": empty_lineup},
+            }
+            for sid in sids
+        ],
+    )
+    return store
+
+
+_FOUR_RECOVERABLE = ["2213910", "2213664", "1720823", "2789503"]
+
+
+def test_backfill_detail_lineups_batches_appends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """correctness F5：逐 sid 单行 append=每行一次 open→write→close→
+    checkpoint——2.16 万行即 2.16 万个截断 gzip member 崩溃窗口（flock
+    只防交错不防截断；2026-10-03 尾部 BAD 先例）。批量化（此处 2/批钉批
+    行为）后 append 按批落盘；幂等语义不变（已 append 行重跑跳过）。"""
+    store = _seed_backfill_targets(tmp_path, list(_FOUR_RECOVERABLE))
+    monkeypatch.setattr(srct, "BACKFILL_APPEND_BATCH", 2)
+    orig_append = store.append_bronze
+    batch_sizes: list[int] = []
+
+    def _record(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+        batch_sizes.append(len(rows))
+        return orig_append(provider, dataset, rows)
+
+    monkeypatch.setattr(store, "append_bronze", _record)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["appended"] == 4
+        assert batch_sizes == [2, 2]  # 4 目标 2/批=2 批（旧=4 次单行 append）
+        assert len(store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)) == 8
+        again = srct.backfill_detail_lineups(store, dry_run=False)
+        assert again["targets"] == 0  # 幂等不变
+        assert again["appended"] == 0
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_crash_midway_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """correctness F5：第 N 批 append 抛错（截断 gzip member 崩溃窗形态）→
+    异常上抛不吞；重跑已落批行 latest-wins starters 非空不再入选——零
+    重复、余量批补齐。"""
+    store = _seed_backfill_targets(tmp_path, list(_FOUR_RECOVERABLE))
+    monkeypatch.setattr(srct, "BACKFILL_APPEND_BATCH", 2)
+    orig_append = store.append_bronze
+    calls = {"n": 0}
+
+    def _flaky(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("gzip member truncated (simulated crash window)")
+        return orig_append(provider, dataset, rows)
+
+    monkeypatch.setattr(store, "append_bronze", _flaky)
+    with pytest.raises(OSError, match="truncated"):
+        srct.backfill_detail_lineups(store, dry_run=False)
+    monkeypatch.setattr(store, "append_bronze", orig_append)
+    try:
+        # 首批 2 行已落盘；重跑只补未落 2 行，每 sid 至多 1 条修复行
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["targets"] == 2
+        assert report["appended"] == 2
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 8  # 4 旧行 + 4 修复行——零重复
+        per_sid = Counter(str(r["sid"]) for r in rows)
+        assert set(per_sid.values()) == {2}
+    finally:
+        store.close()

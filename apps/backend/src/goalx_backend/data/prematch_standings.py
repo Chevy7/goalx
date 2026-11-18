@@ -23,11 +23,19 @@ rank_total_pre/tie_flag + snapshot_observed_at（audit）。
   与真无快照混淆（correctness F1）。
 - 快照 observed_at 随行 snapshot_observed_at 列仅作 audit trail。
 
-**首版准入面**：联赛 stage=league、2023-24 起三完整季+滚动季、票 29 点名
-联赛集（英超/西甲/德甲/意甲/法甲/英冠/苏超/土超/荷甲/葡超——设计稿文面
-计数「9 联赛」系源报告对点名集合的计数笔误，按点名集执行；挪超按日历年
-重键、比甲聚合口径诊断各挂前置小项，首版不入）。杯赛小组面零数据（票 29
-§覆盖面）不建面。
+**首版准入面**：联赛 stage=league、票 29 点名联赛集（英超/西甲/德甲/意甲/
+法甲/英冠/苏超/土超/荷甲/葡超——设计稿文面计数「9 联赛」系源报告对点名
+集合的计数笔误，按点名集执行；挪超按日历年重键、比甲聚合口径诊断各挂
+前置小项，首版不入）。杯赛小组面零数据（票 29 §覆盖面）不建面。赛季下界
+=2016-17（edge-correct 票 11 E-70 扩窗勘正，correctness F2，2026-11-18：
+首版拟至 2015-16 的前提「corpus 赛果 2015-16 全量在库」经逐格普查证伪
+——10 准入联赛 2015-16 格全部 2016-01 起半季（英超 190/380、英冠
+265/552、意甲/西甲 211/380、苏超 108/228 等），系票 07 资产盘点把
+「455 场起」误读为全量；半季格 pts_pre=「1 月起零起点累计」非真实季内
+累计（~4,030 行无标记语义错误），故收至经逐格验证全量的 2016-17 起，
+并加逐格完整性守卫（季始窗 7-9 月 + 已完结季场次下界，见
+``cell_completeness_reason``）防 corpus 后续同类缺口。早季无
+match_analysis 快照格走 cv_uncovered 仍准入，构造性 PIT 语义不变）。
 
 **轮次号 matchday_index**：kickoff 聚类——隔 96h 或同轮队重复即断轮
   （补赛晚踢按实际开球落轮，轮号近似；末两轮判读主判读面=队相对口径
@@ -80,13 +88,50 @@ ADMITTED_LEAGUES: tuple[str, ...] = (
     "荷甲",
     "葡超",
 )
-SEASON_FROM = "2023-24"
+#: 赛季下界（票 11 E-70 扩窗勘正 correctness F2：「corpus 2015-16 全量在库」
+#: 前提证伪——10 准入联赛 2015-16 格全部 2016-01 起半季，收至逐格验证
+#: 全量的 2016-17；见模块 docstring「首版准入面」与逐格完整性守卫）
+SEASON_FROM = "2016-17"
 #: 逐格 cross-validation 一致率门（票 29 条 3）
 CV_AGREEMENT_MIN = 0.90
 #: 赛日窗（票 29 §C 定峰 12h：剔除开球前 12h 内已赛场次）
 MATCHDAY_WINDOW_HOURS = 12
 #: 轮次聚类断轮阈（小时）：周五晚→周一晚一轮 ~73h；周末→次周末 >120h
 ROUND_GAP_HOURS = 96
+#: 逐格完整性守卫·季始窗月域（correctness F2，票 11 E-70）：欧洲主流联赛
+#: 2016-17 起历季首球实测 8-9 月（covid 2020-21 最晚 9 月中）；窗留 7 月
+#: 裕量（早开联赛）。格首行 kickoff 月不在窗内=格头缺（corpus 2015-16
+#: 半季格实态：10 联赛全部 2016-01 起）⇒ 该格拒入+stats 单列。
+SEASON_START_MONTHS = (7, 8, 9)
+#: 逐格完整性守卫·完季判定界：季标签头年+1 年的此月 1 日=确定完季（末轮
+#: 5-6 月+补赛余量）。此前=在途季，场次判据豁免（尾部进行中非缺口）——
+#: 否则每次季中重建都会误拒当季格。
+SEASON_ENDED_MONTH = 7
+#: 逐格完整性守卫·各联赛历史最大赛制规模（场次数；corpus 2016-17 起历季
+#: 实测上限——意甲 2020-21 390=疫情补赛、英冠 2021-22 563=附加赛、
+#: 土超 2020-21 420=20 队缩编前末季、苏超 2020-21 231）。作场次下界的
+#: 联赛期望帽：纯自身 n×(n−1) 会被队名漂移灌水（corpus 土超/葡超单季
+#: 队名可达 22-25 个 → 双循环下界虚高误拒 305/321 场合法格，实测教训），
+#: 联赛帽防灌水、自身项护小联赛/测试 fixture（4 队 12 场完整双循环）。
+LEAGUE_EXPECTED_MATCHES: dict[str, int] = {
+    "英超": 380,
+    "西甲": 380,
+    "德甲": 306,
+    "意甲": 390,
+    "法甲": 380,
+    "英冠": 563,
+    "苏超": 231,
+    "土超": 420,
+    "荷甲": 306,
+    "葡超": 306,
+}
+#: 逐格完整性守卫·场次下界份额：已完结季格内场次 < share×min(自身双循环
+#: 下界, 联赛期望帽) ⇒ 拒入。阈依据（corpus 实测）：半季格占完整季
+#: 47-56%（英超 190/380、英冠 265/552、意甲/西甲 211/380）；covid 缩季
+#: 合法格 ≥73%（法甲 2019-20 279/380、荷甲 232/306）——2/3 居中分离
+#: 两类；苏超 split 赛制 228>132 天然不触；近全格（土超 2023-24 379、
+#: 英冠 2018-19 551）不误伤。
+CELL_MIN_MATCH_SHARE = 2 / 3
 
 DuckCon = duckdb.DuckDBPyConnection
 
@@ -453,6 +498,50 @@ def load_league_matches(duck_con: DuckCon | None) -> list[LeagueMatch]:
     return out
 
 
+def _now_beijing_naive(now: str) -> dt.datetime:
+    """rebuilt_at ISO → 北京 naive（与 kickoff 同墙钟口径；坏串 fail-loud）。"""
+    parsed = dt.datetime.fromisoformat(now)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.timezone(dt.timedelta(hours=8))).replace(tzinfo=None)
+
+
+def _season_ended(season: str, now: dt.datetime) -> bool:
+    """季标签 YYYY-YY → 是否确定完季（头年+1 年 SEASON_ENDED_MONTH 月 1 日界）。"""
+    head = season.split("-", 1)[0]
+    if not head.isdigit():
+        return True  # 非常规标签按完季处理（保守入场次守卫）
+    return dt.datetime(int(head) + 1, SEASON_ENDED_MONTH, 1) <= now
+
+
+def cell_completeness_reason(
+    matches: Sequence[LeagueMatch], *, now: dt.datetime | None
+) -> str | None:
+    """
+    逐格完整性守卫（correctness F2，票 11 E-70）——命中返回拒入理由，None=过。
+
+    两判据（任一命中该格拒入、行不入表、stats 单列）：①季始窗——格首行
+    kickoff 月 ∉ SEASON_START_MONTHS=格头缺（corpus 2015-16 半季格实态：
+    10 联赛全部 2016-01 起；半季格 pts_pre=「1 月起零起点累计」非真实
+    季内累计）；②场次下界——已完结季（在途季豁免，尾部进行中非缺口）
+    格内场次 < CELL_MIN_MATCH_SHARE×min(自身双循环下界, 联赛期望帽)。
+    now=None 只判①。
+    """
+    if not matches:
+        return None
+    first = min(m.kickoff for m in matches)
+    if first.month not in SEASON_START_MONTHS:
+        return f"season_head_gap:first_kickoff={first:%Y-%m-%d}"
+    if now is not None and _season_ended(matches[0].season, now):
+        teams = {team for m in matches for team in (m.home, m.away)}
+        own_rr = len(teams) * (len(teams) - 1)
+        expected = min(own_rr, LEAGUE_EXPECTED_MATCHES.get(matches[0].league, own_rr))
+        lower = CELL_MIN_MATCH_SHARE * expected
+        if len(matches) < lower:
+            return f"match_count_short:{len(matches)}<{lower:.0f}"
+    return None
+
+
 def _parse_fetched_at(raw: str, lineno: int) -> dt.datetime:
     """
     解析 bronze fetched_at → datetime（correctness F4：选行前先解析再比较）。
@@ -565,9 +654,11 @@ def rebuild_prematch_standings(
     全量重建 prematch_standings（幂等：DELETE+INSERT 一事务；空语料零行）。
 
     只读语料与 duck 桥、只写运行面表与 face_derive_state。duck 桥缺席
-    （degraded）零动作不清旧面；逐格一致率 <0.90 的格 quarantine（行不
-    入表，stats 可查）；快照拒行/队名漂移独立计数、n_obs 塌缩格单列
-    cv_degraded_parse（correctness F1）；每格碎裂度入 cells_cluster（F2）。
+    （degraded）零动作不清旧面；逐格完整性守卫命中的格拒入+stats 单列
+    （correctness F2：季始窗/完结季场次下界）；逐格一致率 <0.90 的格
+    quarantine（行不入表，stats 可查）；快照拒行/队名漂移独立计数、
+    n_obs 塌缩格单列 cv_degraded_parse（correctness F1）；每格碎裂度入
+    cells_cluster（F2）。
     """
     if duck_con is None:
         return {
@@ -576,6 +667,7 @@ def rebuild_prematch_standings(
             "degraded": "duck_con unavailable",
         }
     rebuilt_at = now or utc_now_iso()
+    now_dt = _now_beijing_naive(rebuilt_at)
     matches = load_league_matches(duck_con)
     snapshots = load_standings_snapshots(store)
     by_cell: dict[tuple[str, str], list[LeagueMatch]] = {}
@@ -585,6 +677,7 @@ def rebuild_prematch_standings(
     cells_admitted = 0
     cells_cv_uncovered = 0
     quarantined: list[dict[str, object]] = []
+    incomplete_rejected: list[dict[str, object]] = []
     degraded_parse_cells: list[dict[str, object]] = []
     cells_cluster: list[dict[str, object]] = []
     cv_hit = 0
@@ -592,6 +685,17 @@ def rebuild_prematch_standings(
     snap_rows_dropped = 0
     snap_teams_unmatched = 0
     for (league, season), cell_matches in sorted(by_cell.items()):
+        reason = cell_completeness_reason(cell_matches, now=now_dt)
+        if reason is not None:
+            incomplete_rejected.append(
+                {
+                    "league": league,
+                    "season": season,
+                    "matches": len(cell_matches),
+                    "reason": reason,
+                }
+            )
+            continue
         rows, cell_cv = reconstruct_cell_rows(
             cell_matches,
             league=league,
@@ -646,6 +750,8 @@ def rebuild_prematch_standings(
         "cells_cv_uncovered": cells_cv_uncovered,
         "cells_quarantined": len(quarantined),
         "quarantined": quarantined,
+        "cells_incomplete_rejected": len(incomplete_rejected),
+        "incomplete_rejected": incomplete_rejected,
         "snapshot_rows_dropped": snap_rows_dropped,
         "snapshot_teams_unmatched": snap_teams_unmatched,
         "cells_cv_degraded_parse": len(degraded_parse_cells),
