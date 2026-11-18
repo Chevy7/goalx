@@ -70,14 +70,20 @@
    欧战线→直接升级线=第2（E1 无欧战资格，结构类比线，此处声明）, 安全线
    =第21, 降级线=第22}。线分=as-of 联赛积分表第 r 顺位分——as-of 表由
    prematch_standings 重建（同季同联赛；当季首场前=0 分；构造性 PIT）。
-   **修复件 4a（防四线坍缩）**：dist_k=(自身赛前分−线分)/线分（线分>0；
-   线分 0 退化绝对差）——旧绝对差形态在主−客差下线分消去、四列恒等积分
-   差（票 07 §4② 原函数钉死四列全 10.0，单自由度），相对形保号（≥线
-   正）、零点=踩线、对线松紧敏感，「接近哪条线」状态在差形式下存活。
-   **修复件 4b（真 as-of）**：他队 as-of 分=该队 t 之后首行的 pts_pre（=
-   t 前全部已赛分）；季末无后续行=末行 pts_pre+末场战果分（corpus 赛果
-   查表）——旧「t 前最近行 pts_pre」缺最近一轮战果（一轮滞后，票 07
-   §4① 实证），已废。特征：dist_{title,europe,safety,relegation}（线分
+   **修复件 4a（防四线坍缩）+批修 F6（统一量纲）**：dist_k=(自身赛前分−
+   线分)/(线分+1)（C=1 防 0 分线除零——拉普拉斯式 +1，全线同一公式族
+   同一比率量纲；旧口径线分>0 走 (own−line)/线分、=0 裸绝对差混形）——
+   绝对差 own−line 在主−客差下线分消去、四列恒等积分差（票 07 §4②
+   原函数钉死四列全 10.0，单自由度），相对形保号（≥线正）、零点=踩线、
+   对线松紧敏感，「接近哪条线」状态在差形式下存活。
+   **修复件 4b（真 as-of）+批修 F3（排除窗锚 t）**：他队 as-of 分=该队
+   t 之后首行的 pts_pre（=t 前全部已赛分）；该队 t 前最近场 kickoff>
+   t−12h（同赛日早场/进行中场）⇒ 战果不可观测，退该场赛前分（与
+   prematch 表 12h 赛日窗同口径——旧窗锚下一行 kickoff：19:30 场进行
+   中 pts_asof(20:00) 已含其最终战果=前视+口径分裂）；季末无后续行且
+   末场 12h 窗外=末行 pts_pre+末场战果分（corpus 赛果查表）——旧「t
+   前最近行 pts_pre」缺最近一轮战果（一轮滞后，票 07 §4① 实证），已废。
+   特征：dist_{title,europe,safety,relegation}（线分
    相对形）；lines_crossed=自上一已赛场到本场跨线数 Σ|above_now−
    above_prev|（above=自身分≥线分，绝对分判跨线；当季首场=None→置零
    退回）；prog_x_nearest=played_pre/轮数（E0=38/E1=46）×最近线带符号
@@ -155,6 +161,17 @@ REGULARITY_WINDOW = 8
 #: 截断跨季（夏休 ≥90 天）与病态跨死区/转会断流；超出→prev/recent 置
 #: None 退回+覆盖账单列
 PREV_MAX_GAP_DAYS = 45
+#: ②线距平滑常数（correctness F6）：统一变换 (own−line)/(line+C)，C=1
+#: ——防 0 分线（早季/榜尾线）除零的拉普拉斯式 +1 伪计数；全线同一公式
+#: 族同一比率量纲（旧口径 0 分线退化裸绝对差与 >0 线 (own−line)/line
+#: 混形——lines{40,20,0,0} own=20 时 dist 含两个 20.0「分」列）
+LINE_DIST_C = 1
+#: ②as-of 排除窗（correctness F3）：窗锚在 t 而非下一行 kickoff——该队
+#: t 前最近一场 kickoff>t−12h（同赛日早场/进行中场）⇒ 其战果不可观测，
+#: 退用该场赛前分；12h=prematch_standings 赛日窗同口径
+#: （MATCHDAY_WINDOW_HOURS，票 29 §C 定峰）——消除面内自身侧（表
+#: pts_pre）与他队线分（旧下一行锚）的 12h 口径分裂
+ASOF_EXCLUDE_WINDOW_MS = 12 * 3_600_000
 #: ②线位（1-based 联赛表顺位；E1 欧战线→直接升级线=头注 §8 声明）
 LINE_RANKS: dict[str, dict[str, int]] = {
     "英超": {"title": 1, "europe": 5, "safety": 17, "relegation": 18},
@@ -351,17 +368,19 @@ def nearest_signed_dist(dist: dict[str, float]) -> float:
 
 def _line_dist(own_pts: int, line_pts: int) -> float:
     """
-    单侧线距离=线分相对形（票 11 修复件 4a，防四线坍缩）。
+    单侧线距离=统一变换 (own−line)/(line+LINE_DIST_C)（票 11 修复件 4a
+    防四线坍缩 + correctness F6 统一量纲）。
 
     绝对差 own−line 在主−客差下线分消去 ⇒ 四列 dist_*_diff 恒等积分差
-    （票 07 §4② 原函数钉死：四列全 10.0）。相对形 (own−line)/line 保号
-    （≥线为正）、零点=踩线、对线松紧敏感（同分差在 title 线与降级线的
-    相对量级不同）——「接近哪条线」状态在差形式下存活。线分 0（早季/
-    榜尾线）相对形未定义 ⇒ 退化绝对差（此时各线分常同 0，状态本无分化）。
+    （票 07 §4② 原函数钉死：四列全 10.0）。相对形保号（≥线为正）、
+    零点=踩线、对线松紧敏感（同分差在 title 线与降级线的相对量级不同）
+    ——「接近哪条线」状态在差形式下存活。分母 +C（C=1）：防 0 分线
+    （早季/榜尾线）除零，且全线同一公式族同一比率量纲——旧口径 0 分线
+    退化裸绝对差，lines{40,20,0,0} own=20 时 dist 含两个 20.0「分」列
+    与 >0 线比率形单位混和（correctness F6）；双 0 分线同值=同名线
+    （均为零分带）语义允许。
     """
-    if line_pts > 0:
-        return (own_pts - line_pts) / line_pts
-    return float(own_pts - line_pts)
+    return (own_pts - line_pts) / (line_pts + LINE_DIST_C)
 
 
 def state_features(
@@ -612,12 +631,18 @@ def load_standings(main: str | Path) -> dict[str, list[StandRow]]:
 
 class StandingsTable:
     """
-    as-of 联赛积分表（头注 §8 + 修复件 4b：真 as-of 下一行口径）。
+    as-of 联赛积分表（头注 §8 + 修复件 4b：真 as-of 下一行口径 +
+    correctness F3：排除窗锚 t）。
 
     pts_asof(team, t)=该队 t 之后首行的 pts_pre（=t 前全部已赛分；旧口径
     取 t 前最近行的 pts_pre，缺该队最近一场战果——一轮滞后，票 07 §4①
-    原函数实证）。t 晚于该队季内末行（对手已完赛收尾轮）⇒ 末行 pts_pre+
-    末场战果分（corpus 赛果，result_pts 查表；零新数据）。
+    原函数实证）。**排除窗锚 t（F3）**：该队 t 前最近一场 kickoff>t−12h
+    （同赛日早场/进行中场）⇒ 其战果在 t 时刻不可观测——退用该场赛前分
+    pre_list[j−1]（旧口径窗锚在下一行 kickoff：乙 19:30 场进行中时
+    pts_asof(20:00) 已含其最终战果=前视；且同日 <12h 早场与 prematch 表
+    12h 赛日窗口径分裂）。t 晚于该队季内末行且末场在 12h 窗外（对手已
+    完赛收尾轮、战果可观测）⇒ 末行 pts_pre+末场战果分（corpus 赛果，
+    result_pts 查表；零新数据）。
     """
 
     def __init__(
@@ -647,9 +672,15 @@ class StandingsTable:
             return 0
         ms_list, pre_list, after_list = state
         j = bisect_left(ms_list, t_ms)
+        # 排除窗锚 t（correctness F3）：t 前最近场 kickoff>t−12h ⇒ 该场
+        # 进行中/同赛日，战果 t 时刻不可观测（prematch 表 12h 赛日窗同
+        # 口径）——退用该场赛前分；旧口径直接取下一行 pts_pre（窗锚在
+        # 下一行 kickoff）把该场战果并入=前视+口径分裂
+        if j > 0 and ms_list[j - 1] > t_ms - ASOF_EXCLUDE_WINDOW_MS:
+            return pre_list[j - 1]
         if j < len(ms_list):
             return pre_list[j]  # t 之后首行赛前分=t 前全部已赛分（真 as-of）
-        return after_list[-1]  # 季末无后续行：末行赛前分+末场战果分
+        return after_list[-1]  # 季末且末场 12h 窗外：末行赛前分+末场战果分
 
     def own_row(self, sid: str, team: str) -> StandRow | None:
         return self.rows_by_sid_team.get((sid, team))
@@ -706,7 +737,11 @@ def side_face(
         return rot
     ranks_now = table.line_pts_asof(kickoff_ms)
     line_now = {k: ranks_now[r] for k, r in LINE_RANKS[league].items()}
-    ms_list, pts_list = table.by_team.get(team, ([], []))
+    # by_team=3 元组 (ms, pre, after)（修复件 4b）——correctness F1：本
+    # 消费点曾仍按 2 元解包，任一含 standings 的 rotation_row 调用即
+    # ValueError（build() 必崩）；after 列本点不消费（终端回补仅在
+    # pts_asof）
+    ms_list, pts_list, _after = table.by_team.get(team, ([], [], []))
     j = bisect_left(ms_list, kickoff_ms)
     if j > 0:  # 同季上一已赛场（该队场次流序=standings 行 kickoff 序）
         prev_t = ms_list[j - 1]
@@ -856,8 +891,10 @@ def coverage_account(
 
 
 def selftest() -> None:
-    """守卫窗/误分类/出场序列权/线分顺位/状态特征/as-of/prev 边界各钉一例
-    （E-70 修复件 4a/4b/4c/5 的旧行为已改回归门=第 5/6/7/2 组）。"""
+    """守卫窗/误分类/出场序列权/线分顺位/状态特征/as-of/prev 边界/集成
+    各钉一例（E-70 修复件 4a/4b/4c/5 的旧行为已改回归门=第 5/6/7/2 组；
+    correctness 批修 F6/F3/F1 回归门=第 5 组 0 线钉值/第 6 组窗锚 t/
+    第 8 组 rotation_row×StandingsTable 三元组解包）。"""
     kick = bj_ms("2025-03-01T22:00:00")
 
     # 1) 守卫窗与 PIT 违例：−76min 不合格；−75min 合格；开球后弃用；临场合格
@@ -901,10 +938,12 @@ def selftest() -> None:
     assert line_points_at(pts, 3) == 8
     assert line_points_at(pts, 6) == 0
 
-    # 5) 状态特征（修复件 4a：dist=线分相对形，四列不坍缩）：
+    # 5) 状态特征（修复件 4a：dist=线分相对形，四列不坍缩；correctness F6：
+    #    统一变换 (own−line)/(line+1)，C=1 防 0 分线除零——全线同一公式族
+    #    同一比率量纲，0 分线不再退化裸绝对差与 >0 线混形）：
     #    own=20 线{title:30,europe:20,safety:5,relegation:3} ⇒ dist
-    #    title=(20−30)/30=−1/3、europe=0/20=0（踩线）、safety=15/5=3.0、
-    #    relegation=17/3；上一场 own_prev=10 同线 ⇒ 跨 europe 线 1 条；
+    #    title=(20−30)/31=−10/31、europe=0/21=0（踩线）、safety=15/6=2.5、
+    #    relegation=17/4；上一场 own_prev=10 同线 ⇒ 跨 europe 线 1 条；
     #    played=19/38；nearest=|0|（europe 踩线）⇒ prog×0
     st = state_features(
         own_pts=20,
@@ -914,38 +953,57 @@ def selftest() -> None:
         prev_own_pts=10,
         line_pts_prev={"title": 30, "europe": 20, "safety": 5, "relegation": 3},
     )
-    assert abs(st["dist"]["title"] - (-10 / 30)) < 1e-12
+    assert abs(st["dist"]["title"] - (-10 / 31)) < 1e-12
     assert st["dist"]["europe"] == 0.0
-    assert abs(st["dist"]["safety"] - 15 / 5) < 1e-12
-    assert abs(st["dist"]["relegation"] - 17 / 3) < 1e-12
+    assert abs(st["dist"]["safety"] - 15 / 6) < 1e-12
+    assert abs(st["dist"]["relegation"] - 17 / 4) < 1e-12
     assert st["lines_crossed"] == 1.0
     assert st["prog_x_nearest"] == 0.0  # nearest=europe（|0| 最小，非并列）
     # 四线坍缩回归门（票 07 §4② 原函数钉死：绝对差形态下 P_H=40/P_A=30、
-    # 线分 50/35/15/5 ⇒ 四列 diff 全 10.0）：相对形下四列=10/线分，互异
+    # 线分 50/35/15/5 ⇒ 四列 diff 全 10.0）：统一变换下四列=10/(线分+1)，
+    # 互异
     line_pts = {"title": 50, "europe": 35, "safety": 15, "relegation": 5}
     st_h = state_features(40, line_pts, 19, 38, None, None)
     st_a = state_features(30, line_pts, 19, 38, None, None)
     diffs = [st_h["dist"][k] - st_a["dist"][k] for k in LINE_ORDER]
     assert len(set(diffs)) == len(LINE_ORDER)  # 修复前 set{10.0} 单值坍缩
-    assert abs(diffs[LINE_ORDER.index("title")] - 10 / 50) < 1e-12
-    assert abs(diffs[LINE_ORDER.index("relegation")] - 10 / 5) < 1e-12
-    # 并列取 title 先：|−1/3|（title）与 |+1/3|（europe）并列 ⇒ prog×(−1/3)
+    assert abs(diffs[LINE_ORDER.index("title")] - 10 / 51) < 1e-12
+    assert abs(diffs[LINE_ORDER.index("relegation")] - 10 / 6) < 1e-12
+    # 并列取 LINE_ORDER 先者：F6 统一变换后跨线异值并列代数不可构造
+    # （(e−t)(own+1)=0 ⇒ 同线），并列仅剩同名线（等线分）——europe=safety
+    # 同 5 分线 ⇒ dist 同 2/6 双并列且为最近（title |−23/31|、relegation
+    # 3 更远）⇒ 取先者 europe（并列值同、序不可由值观测，此处钉行为不钉序）
     st_tie = state_features(
-        own_pts=20,
-        line_pts_now={"title": 30, "europe": 15, "safety": 3, "relegation": 1},
+        own_pts=7,
+        line_pts_now={"title": 30, "europe": 5, "safety": 5, "relegation": 1},
         played_pre=19,
         total_rounds=38,
-        prev_own_pts=10,
-        line_pts_prev={"title": 30, "europe": 15, "safety": 3, "relegation": 1},
+        prev_own_pts=0,
+        line_pts_prev={"title": 30, "europe": 5, "safety": 5, "relegation": 1},
     )
-    assert abs(st_tie["prog_x_nearest"] - (19 / 38) * (-10 / 30)) < 1e-12
+    assert abs(st_tie["prog_x_nearest"] - (19 / 38) * (2 / 6)) < 1e-12
+    # correctness F6 回归：0 分线场景四列钉值（旧口径 lines{40,20,0,0}
+    # own=20 ⇒ dist 含两个 20.0 裸「分」与 >0 线比率形单位混和；新口径
+    # 统一 (own−line)/(line+1) ⇒ {−20/41, 0, 20/1, 20/1}——同公式族；双
+    # 0 分线同值=同名线（均为零分带）语义允许）
+    st_z = state_features(
+        20, {"title": 40, "europe": 20, "safety": 0, "relegation": 0}, 19, 38, None, None
+    )
+    assert abs(st_z["dist"]["title"] - (-20 / 41)) < 1e-12
+    assert st_z["dist"]["europe"] == 0.0
+    assert st_z["dist"]["safety"] == 20.0
+    assert st_z["dist"]["relegation"] == 20.0
     st0 = state_features(0, {"title": 0, "europe": 0, "safety": 0, "relegation": 0}, 0, 38, None, None)
     assert st0["lines_crossed"] is None
 
     # 6) 他队真 as-of（修复件 4b；旧 pts_asof=t 前最近行 pts_pre 缺最近一场
-    #    战果=一轮滞后）：甲 rows m1(pre 0)→m2(pre 3，m1 胜)；t∈(m1,m2) ⇒ 旧 0
-    #    新 3；t>m2（季末）⇒ 末行 pre+末场战果分（corpus 查表 1 分）=4；
-    #    自身场 t=own kickoff ⇒ 当行 pts_pre
+    #    战果=一轮滞后）+ correctness F3 排除窗锚 t（旧窗锚在下一行
+    #    kickoff——场进行中即并入其最终战果=前视，且同日 <12h 早场与
+    #    prematch 表 12h 赛日窗口径分裂）：甲 rows m1(pre 0)→m2(pre 3，
+    #    m1 胜)；t∈(m1,m2) ⇒ 旧 0 新 3；t=m2+30min（场进行中）⇒ 3（旧
+    #    口径取下一行=季末终端 4=前视）；t>m2+12h（战果入窗可观测）⇒ 末行
+    #    pre+末场战果分（corpus 查表 1 分）=4；自身场 t=own kickoff ⇒ 当行
+    #    pts_pre
     m1 = bj_ms("2024-11-02T23:00:00")
     m2 = bj_ms("2024-11-09T23:00:00")
     rows = [
@@ -955,10 +1013,26 @@ def selftest() -> None:
     table = StandingsTable(rows, result_pts={"m2": {"甲": 1}})
     mid = (m1 + m2) // 2
     assert table.pts_asof("甲", mid) == 3  # 旧口径返回 0（滞后实锤）
-    assert table.pts_asof("甲", m2 + 1) == 4  # 季末终端=3+1（战果查表）
+    assert table.pts_asof("甲", m2 + 30 * 60_000) == 3  # F3：进行中不含该场战果
+    assert table.pts_asof("甲", m2 + 13 * 3_600_000) == 4  # 12h 窗外=季末终端 3+1
     assert table.pts_asof("甲", m2) == 3  # 自身场=当行 pts_pre
     assert table.pts_asof("甲", m1) == 0  # 首场前=0
     assert table.pts_asof("无此队", mid) == 0
+    # F3 主场景（审查例：乙 19:30 场进行中 t=20:00——下一行在下周）：旧
+    # 口径返下一行 pre=6（含进行中场战果）；新口径该场 kickoff>t−12h ⇒ 退
+    # pre_list[j−1]=3；t 晚过 m2+12h ⇒ 6（与 prematch 表 12h 窗口径统一）
+    e1 = bj_ms("2024-11-02T23:00:00")
+    e2 = bj_ms("2024-11-09T19:30:00")
+    e3 = bj_ms("2024-11-16T23:00:00")
+    table_e = StandingsTable(
+        [
+            StandRow("e1", "英超", "2024-25", e1, "乙", 0, 0),
+            StandRow("e2", "英超", "2024-25", e2, "乙", 3, 1),
+            StandRow("e3", "英超", "2024-25", e3, "乙", 6, 2),
+        ]
+    )
+    assert table_e.pts_asof("乙", e2 + 30 * 60_000) == 3  # 旧口径 6=前视实锤
+    assert table_e.pts_asof("乙", e2 + 13 * 3_600_000) == 6
 
     # 7) prev-XI 边界（修复件 4c；票 07 §4③：无边界时最大间隔 3,381 天跨死区
     #    链 2015/16→2024/25）：跨季邻场截断（truncated≠真无）；同季 ≤45 天
@@ -996,7 +1070,91 @@ def selftest() -> None:
     link_stale = find_prev_link(only_stale, 1, "2024-25", kick, {"stale": far_xi})
     assert link_stale.prev is None and link_stale.truncated is True  # >45 天截断
 
-    print("selftest: 7 组断言全过（守卫窗/误分类/出场序列权/线分顺位/状态特征/as-of/prev 边界）")
+    # 8) rotation_row × StandingsTable 集成（correctness F1 回归：修复件 4b
+    #    by_team 三元组化 (ms, pre, after) 后 side_face 消费点仍按 2 元解包
+    #    ——任一含 standings 的 rotation_row 调用 ValueError，build() 在
+    #    HEAD 必崩）：20 队迷你英超表——R1 十场主队全胜（t01..t10=3 分、
+    #    t11..t20=0 分），R2 目标场 t01(3,主) vs t12(0,客)；② 特征双侧
+    #    非 None 且金值吻合（线分 as-of(d2)：rank1/5=3、rank17/18=0）
+    d1 = bj_ms("2024-08-17T22:00:00")
+    d2 = bj_ms("2024-08-24T22:00:00")
+    t20 = [f"t{i:02d}" for i in range(1, 21)]
+    fixtures8: list[dict[str, Any]] = []
+    srows8: list[StandRow] = []
+    rpt8: dict[str, dict[str, int]] = {}
+    xi8: dict[str, XiRow] = {}
+    for i in range(10):
+        home, away = t20[i], t20[i + 10]
+        sid = f"g{i}"
+        fixtures8.append(
+            {
+                "sid": sid,
+                "league": "英超",
+                "season": "2024-25",
+                "kickoff_ms": d1,
+                "home": home,
+                "away": away,
+                "outcome": 0,
+            }
+        )
+        srows8.append(StandRow(sid, "英超", "2024-25", d1, home, 0, 0))
+        srows8.append(StandRow(sid, "英超", "2024-25", d1, away, 0, 0))
+        rpt8[sid] = {home: 3, away: 0}  # 主队全胜（战果终端回补查表）
+        xi8[sid] = XiRow(
+            sid,
+            frozenset({f"{home}p{k}" for k in range(11)}),
+            frozenset({f"{away}p{k}" for k in range(11)}),
+            9,
+            9,
+            "4-3-3",
+            "4-4-2",
+        )
+    tgt = {
+        "sid": "tgt",
+        "league": "英超",
+        "season": "2024-25",
+        "kickoff_ms": d2,
+        "home": "t01",
+        "away": "t12",
+        "outcome": 0,
+    }
+    fixtures8.append(tgt)
+    srows8.append(StandRow("tgt", "英超", "2024-25", d2, "t01", 3, 1))
+    srows8.append(StandRow("tgt", "英超", "2024-25", d2, "t12", 0, 1))
+    rpt8["tgt"] = {"t01": 3, "t12": 0}
+    # t01 轮换 1 人（轮出者近 1 场全首发 ⇒ w=1/1=1）；t12 首发零变动
+    xi8["tgt"] = XiRow(
+        "tgt",
+        (xi8["g0"].home_pids - {"t01p0"}) | {"t01new"},
+        xi8["g1"].away_pids,
+        9,
+        9,
+        "4-3-3",
+        "4-4-2",
+    )
+    table8 = StandingsTable(srows8, result_pts=rpt8)
+    idx8 = build_team_index(fixtures8, xi8)
+    row8 = rotation_row(tgt, xi8, idx8, table8, set())
+    assert row8 is not None
+    assert all(row8.z[k] is not None for k in ALL_FEATURES)  # F1：不崩且②非 None
+    assert row8.z["rotation_weighted_diff"] == 1.0  # t01 轮 1 人 w=1 − t12 零轮换
+    # 线分 as-of(d2)：十队 3 分（胜者）/十队 0 分 ⇒ rank1=rank5=3、
+    # rank17=rank18=0；t01 own=3：dist_title=(3−3)/4=0；t12 own=0：
+    # (0−3)/4=−0.75 ⇒ title/europe diff=0.75；safety/relegation：
+    # (3−0)/1=3 − 0/1=0 ⇒ 3.0
+    assert abs(row8.z["dist_title_diff"] - 0.75) < 1e-12
+    assert abs(row8.z["dist_europe_diff"] - 0.75) < 1e-12
+    assert abs(row8.z["dist_safety_diff"] - 3.0) < 1e-12
+    assert abs(row8.z["dist_relegation_diff"] - 3.0) < 1e-12
+    # lines_crossed：t01 0→3 未跨线（above 全 True 同上轮）；t12 0→0 跨
+    # title/europe 下线 2 条（above_prev 全 True、above_now=F,F,T,T）⇒ −2
+    assert row8.z["lines_crossed_diff"] == -2.0
+    assert row8.z["prog_x_nearest_diff"] == 0.0  # 双侧 nearest 均 0（踩线/零分带）
+
+    print(
+        "selftest: 8 组断言全过（守卫窗/误分类/出场序列权/线分顺位/状态特征/"
+        "as-of/prev 边界/rotation_row×StandingsTable 集成）"
+    )
 
 
 # --------------------------------------------------------------- build

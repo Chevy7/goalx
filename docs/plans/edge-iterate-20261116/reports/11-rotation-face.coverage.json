@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-11-17T13:39:14+08:00",
+  "built_at": "2026-11-18T15:48:40+08:00",
   "universe": {
     "gb_rows": 10054,
     "by_league": {
@@ -23,34 +23,64 @@
     }
   },
   "guard_misclass_estimate": {
-    "assumption": "XI 公布提前量 s~U[45,105]min（E-15 公布窗 −75±30min）；P(XI 晚于末笔|末笔提前量 t)=0 若 t≤45，否则 (t−45)/60",
+    "assumption": "分时代公布带（票 07 §6 考据）：英超 2024/25 起 −75min、EFL 2025/26 起 −75min、此前 −60min，各叠加抖动 ±30min（−75 时代 s~U[45,105]、−60 时代 s~U[30,90]）；P(XI 晚于末笔|末笔提前量 t)=0 若 t≤band_low，否则 (t−band_low)/60",
     "guard_passed_n": 2451,
-    "mean_misclass_prob": 0.05062253501971984,
-    "at_risk_share_t_gt_45min": 0.273765809873521,
+    "mean_misclass_prob": 0.12834194659776055,
+    "by_era": {
+      "−60min 带": {
+        "n": 2093,
+        "mean_misclass_prob": 0.13278905876731975,
+        "at_risk_share_t_gt_band_low": 0.4725274725274725
+      },
+      "−75min 带": {
+        "n": 358,
+        "mean_misclass_prob": 0.10234248913718179,
+        "at_risk_share_t_gt_band_low": 0.4022346368715084
+      }
+    },
     "guard_minutes_quartiles": [
       14.8,
       28.783333333333335,
       46.46666666666667
     ],
-    "note": "E-15 前向真值探针积累后可回校（prereg §5；估计值非实测）"
+    "note": "E-15 前向真值探针积累后可回校（prereg §5；估计值非实测）；旧统一 U[45,105] 假设对 −60 时代早季系统性低估（旧读数 5.06%）"
   },
   "standings": {
     "keys": {
+      "英冠|2016-17": 1104,
+      "英冠|2017-18": 1104,
+      "英冠|2018-19": 1102,
+      "英冠|2019-20": 1104,
+      "英冠|2020-21": 1104,
+      "英冠|2021-22": 1126,
+      "英冠|2022-23": 1082,
       "英冠|2023-24": 1104,
       "英冠|2024-25": 1104,
       "英冠|2025-26": 1104,
       "英冠|2026-27": 360,
+      "英超|2016-17": 760,
+      "英超|2017-18": 760,
+      "英超|2018-19": 760,
+      "英超|2019-20": 760,
+      "英超|2020-21": 760,
+      "英超|2021-22": 760,
+      "英超|2022-23": 760,
       "英超|2023-24": 760,
       "英超|2024-25": 760,
       "英超|2025-26": 760,
       "英超|2026-27": 200
     },
-    "earliest_season": "2023-24"
+    "earliest_season": "2016-17"
   },
   "rotation_link": {
     "domain": "corpus 全域（英超/英冠/苏超/欧冠杯/欧罗巴杯等）∩XI 面；decade_team_schedule 研究库 0 行未重建——邻场索引由 corpus 直接派生（同源）",
     "domestic_cups": "英足总杯/英联赛杯不在 corpus=未搜索边界（prereg §5）",
     "regularity_window": 8,
+    "prev_boundary": {
+      "same_season": true,
+      "max_gap_days": 45,
+      "note": "修复件 4c（票 07 §4③）：无边界时确认窗 3.6% 侧 prev 跨季、最大 3,381 天跨死区——截断数单列 prev_boundary_truncated_sides"
+    },
     "name_fold": "「(中)」中立场标记剥除并流（srct_identity 同站折同款）",
     "name_variant_rows": 2
   },
@@ -76,51 +106,52 @@
           "n": 5602,
           "xi_ok": 2769,
           "anchored": 1034,
-          "rot_covered": 2764,
-          "state_covered": 0,
-          "four_fold": 0,
+          "rot_covered": 2702,
+          "state_covered": 2701,
+          "four_fold": 1003,
+          "prev_boundary_truncated_sides": 129,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 2764,
-              "zero_fallback": 5
+              "derivable": 2702,
+              "zero_fallback": 67
             },
             "dist_title_diff": {
-              "derivable": 0,
-              "zero_fallback": 2769
+              "derivable": 2769,
+              "zero_fallback": 0
             },
             "dist_europe_diff": {
-              "derivable": 0,
-              "zero_fallback": 2769
+              "derivable": 2769,
+              "zero_fallback": 0
             },
             "dist_safety_diff": {
-              "derivable": 0,
-              "zero_fallback": 2769
+              "derivable": 2769,
+              "zero_fallback": 0
             },
             "dist_relegation_diff": {
-              "derivable": 0,
-              "zero_fallback": 2769
+              "derivable": 2769,
+              "zero_fallback": 0
             },
             "lines_crossed_diff": {
-              "derivable": 0,
-              "zero_fallback": 2769
+              "derivable": 2701,
+              "zero_fallback": 68
             },
             "prog_x_nearest_diff": {
-              "derivable": 0,
-              "zero_fallback": 2769
+              "derivable": 2769,
+              "zero_fallback": 0
             }
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 2764,
-              "zero_fallback": 5
+              "derivable": 2702,
+              "zero_fallback": 67
             },
             "bench_depth_diff": {
-              "derivable": 2764,
-              "zero_fallback": 5
+              "derivable": 2702,
+              "zero_fallback": 67
             },
             "formation_change_diff": {
-              "derivable": 2764,
-              "zero_fallback": 5
+              "derivable": 2702,
+              "zero_fallback": 67
             }
           }
         },
@@ -131,6 +162,7 @@
           "rot_covered": 0,
           "state_covered": 0,
           "four_fold": 0,
+          "prev_boundary_truncated_sides": 0,
           "features": {},
           "descriptive": {}
         },
@@ -138,13 +170,14 @@
           "n": 1864,
           "xi_ok": 1120,
           "anchored": 227,
-          "rot_covered": 1113,
+          "rot_covered": 1075,
           "state_covered": 1098,
-          "four_fold": 218,
+          "four_fold": 217,
+          "prev_boundary_truncated_sides": 81,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 1113,
-              "zero_fallback": 7
+              "derivable": 1075,
+              "zero_fallback": 45
             },
             "dist_title_diff": {
               "derivable": 1120,
@@ -173,16 +206,16 @@
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 1113,
-              "zero_fallback": 7
+              "derivable": 1075,
+              "zero_fallback": 45
             },
             "bench_depth_diff": {
-              "derivable": 1113,
-              "zero_fallback": 7
+              "derivable": 1075,
+              "zero_fallback": 45
             },
             "formation_change_diff": {
-              "derivable": 1113,
-              "zero_fallback": 7
+              "derivable": 1075,
+              "zero_fallback": 45
             }
           }
         },
@@ -193,6 +226,7 @@
           "rot_covered": 433,
           "state_covered": 0,
           "four_fold": 0,
+          "prev_boundary_truncated_sides": 0,
           "features": {
             "rotation_weighted_diff": {
               "derivable": 433,
@@ -242,13 +276,14 @@
           "n": 280,
           "xi_ok": 280,
           "anchored": 57,
-          "rot_covered": 279,
+          "rot_covered": 258,
           "state_covered": 258,
           "four_fold": 49,
+          "prev_boundary_truncated_sides": 43,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 279,
-              "zero_fallback": 1
+              "derivable": 258,
+              "zero_fallback": 22
             },
             "dist_title_diff": {
               "derivable": 280,
@@ -277,31 +312,31 @@
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 279,
-              "zero_fallback": 1
+              "derivable": 258,
+              "zero_fallback": 22
             },
             "bench_depth_diff": {
-              "derivable": 279,
-              "zero_fallback": 1
+              "derivable": 258,
+              "zero_fallback": 22
             },
             "formation_change_diff": {
-              "derivable": 279,
-              "zero_fallback": 1
+              "derivable": 258,
+              "zero_fallback": 22
             }
           }
         }
       },
       "entry_threshold_200_four_fold": {
         "搜索": {
-          "four_fold": 0,
-          "met": false
+          "four_fold": 1003,
+          "met": true
         },
         "验证": {
           "four_fold": 0,
           "met": false
         },
         "确认": {
-          "four_fold": 218,
+          "four_fold": 217,
           "met": true
         }
       }
@@ -312,51 +347,52 @@
           "n": 2280,
           "xi_ok": 1129,
           "anchored": 514,
-          "rot_covered": 1129,
-          "state_covered": 0,
-          "four_fold": 0,
+          "rot_covered": 1098,
+          "state_covered": 1098,
+          "four_fold": 495,
+          "prev_boundary_truncated_sides": 62,
           "features": {
             "rotation_weighted_diff": {
+              "derivable": 1098,
+              "zero_fallback": 31
+            },
+            "dist_title_diff": {
               "derivable": 1129,
               "zero_fallback": 0
             },
-            "dist_title_diff": {
-              "derivable": 0,
-              "zero_fallback": 1129
-            },
             "dist_europe_diff": {
-              "derivable": 0,
-              "zero_fallback": 1129
+              "derivable": 1129,
+              "zero_fallback": 0
             },
             "dist_safety_diff": {
-              "derivable": 0,
-              "zero_fallback": 1129
+              "derivable": 1129,
+              "zero_fallback": 0
             },
             "dist_relegation_diff": {
-              "derivable": 0,
-              "zero_fallback": 1129
+              "derivable": 1129,
+              "zero_fallback": 0
             },
             "lines_crossed_diff": {
-              "derivable": 0,
-              "zero_fallback": 1129
+              "derivable": 1098,
+              "zero_fallback": 31
             },
             "prog_x_nearest_diff": {
-              "derivable": 0,
-              "zero_fallback": 1129
+              "derivable": 1129,
+              "zero_fallback": 0
             }
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 1129,
-              "zero_fallback": 0
+              "derivable": 1098,
+              "zero_fallback": 31
             },
             "bench_depth_diff": {
-              "derivable": 1129,
-              "zero_fallback": 0
+              "derivable": 1098,
+              "zero_fallback": 31
             },
             "formation_change_diff": {
-              "derivable": 1129,
-              "zero_fallback": 0
+              "derivable": 1098,
+              "zero_fallback": 31
             }
           }
         },
@@ -367,6 +403,7 @@
           "rot_covered": 0,
           "state_covered": 0,
           "four_fold": 0,
+          "prev_boundary_truncated_sides": 0,
           "features": {},
           "descriptive": {}
         },
@@ -374,13 +411,14 @@
           "n": 760,
           "xi_ok": 472,
           "anchored": 154,
-          "rot_covered": 471,
+          "rot_covered": 451,
           "state_covered": 462,
           "four_fold": 150,
+          "prev_boundary_truncated_sides": 39,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 471,
-              "zero_fallback": 1
+              "derivable": 451,
+              "zero_fallback": 21
             },
             "dist_title_diff": {
               "derivable": 472,
@@ -409,16 +447,16 @@
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 471,
-              "zero_fallback": 1
+              "derivable": 451,
+              "zero_fallback": 21
             },
             "bench_depth_diff": {
-              "derivable": 471,
-              "zero_fallback": 1
+              "derivable": 451,
+              "zero_fallback": 21
             },
             "formation_change_diff": {
-              "derivable": 471,
-              "zero_fallback": 1
+              "derivable": 451,
+              "zero_fallback": 21
             }
           }
         },
@@ -429,6 +467,7 @@
           "rot_covered": 180,
           "state_covered": 0,
           "four_fold": 0,
+          "prev_boundary_truncated_sides": 0,
           "features": {
             "rotation_weighted_diff": {
               "derivable": 180,
@@ -478,13 +517,14 @@
           "n": 100,
           "xi_ok": 100,
           "anchored": 51,
-          "rot_covered": 100,
+          "rot_covered": 90,
           "state_covered": 90,
           "four_fold": 46,
+          "prev_boundary_truncated_sides": 20,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 100,
-              "zero_fallback": 0
+              "derivable": 90,
+              "zero_fallback": 10
             },
             "dist_title_diff": {
               "derivable": 100,
@@ -513,24 +553,24 @@
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 100,
-              "zero_fallback": 0
+              "derivable": 90,
+              "zero_fallback": 10
             },
             "bench_depth_diff": {
-              "derivable": 100,
-              "zero_fallback": 0
+              "derivable": 90,
+              "zero_fallback": 10
             },
             "formation_change_diff": {
-              "derivable": 100,
-              "zero_fallback": 0
+              "derivable": 90,
+              "zero_fallback": 10
             }
           }
         }
       },
       "entry_threshold_200_four_fold": {
         "搜索": {
-          "four_fold": 0,
-          "met": false
+          "four_fold": 495,
+          "met": true
         },
         "验证": {
           "four_fold": 0,
@@ -548,51 +588,52 @@
           "n": 3322,
           "xi_ok": 1640,
           "anchored": 520,
-          "rot_covered": 1635,
-          "state_covered": 0,
-          "four_fold": 0,
+          "rot_covered": 1604,
+          "state_covered": 1603,
+          "four_fold": 508,
+          "prev_boundary_truncated_sides": 67,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 1635,
-              "zero_fallback": 5
+              "derivable": 1604,
+              "zero_fallback": 36
             },
             "dist_title_diff": {
-              "derivable": 0,
-              "zero_fallback": 1640
+              "derivable": 1640,
+              "zero_fallback": 0
             },
             "dist_europe_diff": {
-              "derivable": 0,
-              "zero_fallback": 1640
+              "derivable": 1640,
+              "zero_fallback": 0
             },
             "dist_safety_diff": {
-              "derivable": 0,
-              "zero_fallback": 1640
+              "derivable": 1640,
+              "zero_fallback": 0
             },
             "dist_relegation_diff": {
-              "derivable": 0,
-              "zero_fallback": 1640
+              "derivable": 1640,
+              "zero_fallback": 0
             },
             "lines_crossed_diff": {
-              "derivable": 0,
-              "zero_fallback": 1640
+              "derivable": 1603,
+              "zero_fallback": 37
             },
             "prog_x_nearest_diff": {
-              "derivable": 0,
-              "zero_fallback": 1640
+              "derivable": 1640,
+              "zero_fallback": 0
             }
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 1635,
-              "zero_fallback": 5
+              "derivable": 1604,
+              "zero_fallback": 36
             },
             "bench_depth_diff": {
-              "derivable": 1635,
-              "zero_fallback": 5
+              "derivable": 1604,
+              "zero_fallback": 36
             },
             "formation_change_diff": {
-              "derivable": 1635,
-              "zero_fallback": 5
+              "derivable": 1604,
+              "zero_fallback": 36
             }
           }
         },
@@ -603,6 +644,7 @@
           "rot_covered": 0,
           "state_covered": 0,
           "four_fold": 0,
+          "prev_boundary_truncated_sides": 0,
           "features": {},
           "descriptive": {}
         },
@@ -610,13 +652,14 @@
           "n": 1104,
           "xi_ok": 648,
           "anchored": 73,
-          "rot_covered": 642,
+          "rot_covered": 624,
           "state_covered": 636,
-          "four_fold": 68,
+          "four_fold": 67,
+          "prev_boundary_truncated_sides": 42,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 642,
-              "zero_fallback": 6
+              "derivable": 624,
+              "zero_fallback": 24
             },
             "dist_title_diff": {
               "derivable": 648,
@@ -645,16 +688,16 @@
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 642,
-              "zero_fallback": 6
+              "derivable": 624,
+              "zero_fallback": 24
             },
             "bench_depth_diff": {
-              "derivable": 642,
-              "zero_fallback": 6
+              "derivable": 624,
+              "zero_fallback": 24
             },
             "formation_change_diff": {
-              "derivable": 642,
-              "zero_fallback": 6
+              "derivable": 624,
+              "zero_fallback": 24
             }
           }
         },
@@ -665,6 +708,7 @@
           "rot_covered": 253,
           "state_covered": 0,
           "four_fold": 0,
+          "prev_boundary_truncated_sides": 0,
           "features": {
             "rotation_weighted_diff": {
               "derivable": 253,
@@ -714,13 +758,14 @@
           "n": 180,
           "xi_ok": 180,
           "anchored": 6,
-          "rot_covered": 179,
+          "rot_covered": 168,
           "state_covered": 168,
           "four_fold": 3,
+          "prev_boundary_truncated_sides": 23,
           "features": {
             "rotation_weighted_diff": {
-              "derivable": 179,
-              "zero_fallback": 1
+              "derivable": 168,
+              "zero_fallback": 12
             },
             "dist_title_diff": {
               "derivable": 180,
@@ -749,31 +794,31 @@
           },
           "descriptive": {
             "rotation_count_diff": {
-              "derivable": 179,
-              "zero_fallback": 1
+              "derivable": 168,
+              "zero_fallback": 12
             },
             "bench_depth_diff": {
-              "derivable": 179,
-              "zero_fallback": 1
+              "derivable": 168,
+              "zero_fallback": 12
             },
             "formation_change_diff": {
-              "derivable": 179,
-              "zero_fallback": 1
+              "derivable": 168,
+              "zero_fallback": 12
             }
           }
         }
       },
       "entry_threshold_200_four_fold": {
         "搜索": {
-          "four_fold": 0,
-          "met": false
+          "four_fold": 508,
+          "met": true
         },
         "验证": {
           "four_fold": 0,
           "met": false
         },
         "确认": {
-          "four_fold": 68,
+          "four_fold": 67,
           "met": false
         }
       }
