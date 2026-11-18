@@ -17,7 +17,9 @@
     "supplyfix_lp_infeasible_fallback": 0,
     "vig0_lp_infeasible_fallback": 7194,
     "lp_identity_check_diff": 0.0,
-    "lp_identity_checked": 792
+    "lp_identity_checked": 792,
+    "n_sid_multi_mid": 1,
+    "face_fixtures_with_stale": 14924
   },
   "inplay_8h_exposure": {
     "lines_with_post_kickoff_quote": 427930,
@@ -83,7 +85,9 @@
       },
       "s1_wbar_sensitivity": {
         "half": 0.8339,
-        "dbl": 0.7442
+        "dbl": 0.7442,
+        "n": 2681,
+        "base_s1_same_subset": 0.804
       },
       "supply": {
         "both_direct": 0.0575,
@@ -108,12 +112,18 @@
         "paired_n": 17492,
         "mean_w_fresh_paired": 0.6957,
         "mean_w_mixed": 0.4776,
-        "delta_w_fresh_minus_mixed": 0.2181
+        "delta_w_fresh_minus_mixed": 0.2181,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.7583,
+        "mean_w_mixed_stale_having": 0.4132,
+        "delta_w_fresh_minus_mixed_stale_having": 0.3452
       },
       "irrelevant_lines_margin_both_present": {
         "n": 3,
         "mean_abs_diff": 0.0
-      }
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
     },
     {
       "band": "123",
@@ -138,7 +148,9 @@
       },
       "s1_wbar_sensitivity": {
         "half": 0.8772,
-        "dbl": 0.7846
+        "dbl": 0.7846,
+        "n": 2681,
+        "base_s1_same_subset": 0.8463
       },
       "supply": {
         "both_direct": 0.0004,
@@ -163,12 +175,18 @@
         "paired_n": 17492,
         "mean_w_fresh_paired": 0.8036,
         "mean_w_mixed": 0.6744,
-        "delta_w_fresh_minus_mixed": 0.1292
+        "delta_w_fresh_minus_mixed": 0.1292,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.8354,
+        "mean_w_mixed_stale_having": 0.6309,
+        "delta_w_fresh_minus_mixed_stale_having": 0.2045
       },
       "irrelevant_lines_margin_both_present": {
         "n": 0,
         "mean_abs_diff": null
-      }
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
     },
     {
       "band": "0123",
@@ -191,7 +209,9 @@
       },
       "s1_wbar_sensitivity": {
         "half": 0.415,
-        "dbl": 0.3735
+        "dbl": 0.3735,
+        "n": 2681,
+        "base_s1_same_subset": 0.4012
       },
       "supply": {
         "both_direct": 0.5777,
@@ -210,12 +230,18 @@
         "paired_n": 17492,
         "mean_w_fresh_paired": 0.3381,
         "mean_w_mixed": 0.2232,
-        "delta_w_fresh_minus_mixed": 0.1149
+        "delta_w_fresh_minus_mixed": 0.1149,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.3666,
+        "mean_w_mixed_stale_having": 0.1848,
+        "delta_w_fresh_minus_mixed_stale_having": 0.1818
       },
       "irrelevant_lines_margin_both_present": {
         "n": 744,
         "mean_abs_diff": 0.000263
-      }
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
     },
     {
       "band": "2345",
@@ -240,7 +266,9 @@
       },
       "s1_wbar_sensitivity": {
         "half": 0.9123,
-        "dbl": 0.8134
+        "dbl": 0.8134,
+        "n": 2681,
+        "base_s1_same_subset": 0.8793
       },
       "supply": {
         "both_direct": 0.0,
@@ -265,12 +293,18 @@
         "paired_n": 17492,
         "mean_w_fresh_paired": 0.8438,
         "mean_w_mixed": 0.7214,
-        "delta_w_fresh_minus_mixed": 0.1224
+        "delta_w_fresh_minus_mixed": 0.1224,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.8861,
+        "mean_w_mixed_stale_having": 0.6924,
+        "delta_w_fresh_minus_mixed_stale_having": 0.1937
       },
       "irrelevant_lines_margin_both_present": {
         "n": 0,
         "mean_abs_diff": null
-      }
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
     },
     {
       "band": "45",
@@ -295,7 +329,9 @@
       },
       "s1_wbar_sensitivity": {
         "half": 0.4388,
-        "dbl": 0.3936
+        "dbl": 0.3936,
+        "n": 2681,
+        "base_s1_same_subset": 0.4238
       },
       "supply": {
         "both_direct": 0.0012,
@@ -320,12 +356,18 @@
         "paired_n": 17492,
         "mean_w_fresh_paired": 0.4847,
         "mean_w_mixed": 0.46,
-        "delta_w_fresh_minus_mixed": 0.0247
+        "delta_w_fresh_minus_mixed": 0.0247,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.4938,
+        "mean_w_mixed_stale_having": 0.4547,
+        "delta_w_fresh_minus_mixed_stale_having": 0.0391
       },
       "irrelevant_lines_margin_both_present": {
         "n": 0,
         "mean_abs_diff": null
-      }
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
     },
     {
       "band": "67p",
@@ -348,7 +390,9 @@
       },
       "s1_wbar_sensitivity": {
         "half": 0.491,
-        "dbl": 0.4407
+        "dbl": 0.4407,
+        "n": 2681,
+        "base_s1_same_subset": 0.4742
       },
       "supply": {
         "both_direct": 0.0021,
@@ -367,12 +411,18 @@
         "paired_n": 17492,
         "mean_w_fresh_paired": 0.4797,
         "mean_w_mixed": 0.4576,
-        "delta_w_fresh_minus_mixed": 0.0221
+        "delta_w_fresh_minus_mixed": 0.0221,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.4871,
+        "mean_w_mixed_stale_having": 0.4522,
+        "delta_w_fresh_minus_mixed_stale_having": 0.0349
       },
       "irrelevant_lines_margin_both_present": {
         "n": 12,
         "mean_abs_diff": 0.011307
-      }
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
     }
   ],
   "notes": [

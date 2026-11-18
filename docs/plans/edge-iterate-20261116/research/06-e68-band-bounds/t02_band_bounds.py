@@ -29,6 +29,14 @@ ROI 区间=[L_B/c_B−1, U_B/c_B−1]（c_B=Σ1/o_k，JC ttg 末笔同 T-01）�
 - 「同时」=逐线各自收盘末笔（同书收盘梯），非同一毫秒快照。
 - 界依赖外部锚与无套利假设，非真实概率的无条件保证（票面不变量）。
 - 连续注额口径：不恢复整数票/税（验证票的事）。
+
+2026-11-18 correctness 批修（票 08，仅呈现层披露增补，计算路径零改动）：
+- diag 加 pure_fixtures（纯路径 fixture 数）并 assert 恒等门计数==pure_fixtures×
+  带数——lp_identity_checked=16,086 系 fixture×带检查数（6 带），fixture=2,681，
+  原句「16,086 fixture」单位虚报。
+- diag 加 n_sid_multi_mid（同桥 sid 多 jc_match_id 双入面，行=JC 挂牌非严格
+  fixture；jc_match_id 80817/80932 例，冻结面固有不可修）。
+复跑对账：json 除新增 diag 两键外逐位一致（见批修 commit）。
 """
 
 from __future__ import annotations
@@ -37,7 +45,7 @@ import importlib.util
 import json
 import sqlite3
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import duckdb
@@ -271,6 +279,7 @@ def main() -> None:
 
     # ---- 3) 逐场 LP 带界 + 点估计 + c_B ----
     per_fix: list[dict] = []
+    pure_fixtures = 0  # F2：纯路径（无四分位）fixture 数——恒等门的真实 fixture 分母
     diag = {
         "ladder_sids": len(ladder_of),
         "stale_lines_dropped_6h": stale_lines,
@@ -398,6 +407,8 @@ def main() -> None:
                 "bands": bands_f,
             }
         )
+        if not has_quarter:
+            pure_fixtures += 1
 
     n = len(per_fix)
     if n == 0:
@@ -435,6 +446,17 @@ def main() -> None:
         (mid, snap) for mid, snap in ttg.items() if sid_of_mid.get(mid) in mf
     ]
     sellable = sum(1 for _m, s in face_mids if s["single"]) / max(1, len(face_mids))
+    # F2（2026-11-18 correctness）：恒等门计数单位=fixture×带检查（6 带），
+    # 纯路径 fixture 数单独入账并锁 6 倍关系——「16,086 fixture」系单位虚报。
+    diag["pure_fixtures"] = pure_fixtures
+    assert diag["lp_identity_checked"] == pure_fixtures * len(BAND_F), (
+        diag["lp_identity_checked"],
+        pure_fixtures,
+    )
+    # F3：面行=JC 挂牌非严格 fixture（同桥 sid 多 jc_match_id 双入面，如实计数）。
+    diag["n_sid_multi_mid"] = sum(
+        1 for c in Counter(r["sid"] for r in per_fix).values() if c >= 2
+    )
     diag["lp_identity_check_diff"] = round(diag["lp_identity_check_diff"], 12)
     report = {
         "rows": n,

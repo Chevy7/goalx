@@ -6,7 +6,9 @@
     "no_ladder": 0,
     "infeasible_ladder": 1390,
     "lp_identity_check_diff": 0.0,
-    "lp_identity_checked": 16086
+    "lp_identity_checked": 16086,
+    "pure_fixtures": 2681,
+    "n_sid_multi_mid": 1
   },
   "mean_ladder_lines": 1.98,
   "sellable_share": 0.9935,

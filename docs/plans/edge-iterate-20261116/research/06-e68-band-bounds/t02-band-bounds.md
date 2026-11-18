@@ -72,3 +72,19 @@ research/06-e68-band-bounds/t02_band_bounds.py` 从 repo 根可复跑），读�
 [L_B,U_B]/ROI 区间/裁决逐字不变（`t02-band-bounds.json` diff 为空）。**
 `t02-run.log`=原件冻结 run log 原样保存。宽度来源分解见同目录
 T-03（`t03-width-decomposition.md`）。
+
+## 勘误（2026-11-18，edge-correct-20261118 票 08 correctness 批修，append-only）
+
+- **恒等门单位勘误（F2）**：上文方法节「纯单点线（半+整）**16,086 fixture** 上
+  LP 界与 Frechet clamp 界逐位一致」的 **fixture 数系单位虚报**——16,086 =
+  fixture×带检查数（6 带），纯路径 fixture=**2,681 场**。正确读法：「纯单点线
+  2,681 场（×6 带检查=16,086 次）LP 界与 Frechet clamp 界逐位一致（max
+  diff=0.0）」。恒等门结论本身不变（逐位一致依旧成立），虚报的只是计数单位。
+  机器账 `diag` 已加 `pure_fixtures=2,681` 并随车 assert
+  `lp_identity_checked == pure_fixtures × 6`。
+- **面行口径标注（F3）**：面 21,363 **行=JC 挂牌非严格 fixture**——桥表存在
+  同一 sid 经多个 jc_match_id 双入面的情况（jc_match_id 80817/80932，1 例），
+  机器账 `diag` 已加 `n_sid_multi_mid=1`。冻结面固有（重建逻辑不动），全部
+  行均值读数按「行」口径解释即可，偏差量级 1/21,363 可忽略但如实入账。
+- 复跑对账（批修后）：`t02-band-bounds.json` 再生**除新增 diag 两键
+  （`pure_fixtures`/`n_sid_multi_mid`）外逐位一致**（`diff` 仅两行新增）。

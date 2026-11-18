@@ -45,6 +45,17 @@
   逐位一致（4dp）。
 - 可加性：逐 fixture S1+S2+residual==W_actual（1e-9）；非负性守卫。
 - 纯 fixture 抽样 LP==clamp 恒等门复验（diff 必须=0.0，T-02 同款）。
+
+2026-11-18 correctness 批修（票 08，仅呈现层披露增补，计算路径零改动）：
+- s3_timing 加 stale-having 子集口径（n_with_stale/n_no_stale_trivial_pairs/
+  三个 *_stale_having 均值）——stale 为空的 fixture 混龄==新鲜（配对差恒 0），
+  计入配对均值只会稀释；随车 assert：空 stale 配对差恒 0 + 两分母和==paired_n。
+- s1_wbar_sensitivity 加 n 与 base（同纯路径子集 S1(w̄) 基准）。
+- face_diag 加 n_sid_multi_mid（同桥 sid 多 jc_match_id 双入面，行=JC 挂牌
+  非严格 fixture）与 face_fixtures_with_stale（面级有陈线覆盖）。
+- irrelevant_lines 键语义加注（both_present 应读 all_endpoints_present，
+  {0..3}/{6,7+} 系单端点带）。
+复跑对账：json 除新增字段外逐位一致（见批修 commit）。
 """
 
 from __future__ import annotations
@@ -53,7 +64,7 @@ import importlib.util
 import json
 import sqlite3
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import duckdb
@@ -452,6 +463,12 @@ def main() -> None:
     assert n > 0, "空面"
     # 面对账 ①：行数与 T-02 复跑件一致
     assert n == t02_report["rows"], f"面对账失败 rows {n} != {t02_report['rows']}"
+    # F3（2026-11-18 correctness）：面行=JC 挂牌非严格 fixture——同桥 sid 可经
+    # 多个 jc_match_id 双入面（jc_match_id 80817/80932 例），冻结面固有不可修，
+    # 如实计数入账（读数按「行」不按严格去重 fixture 解释）。
+    diag["n_sid_multi_mid"] = sum(
+        1 for c in Counter(f["sid"] for f in per_fix).values() if c >= 2
+    )
 
     # w̄：端点级中位（≥30 样本）回退全局中位
     all_pt = [w for ws in pt_width_by_k.values() for w in ws]
@@ -467,6 +484,7 @@ def main() -> None:
     s3_paired: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     s1_sens: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     identity_sample = 0
+    face_with_stale = 0  # F1：面级有陈线 fixture 数（「82% 配对」的诚实分母基础）
 
     for fi, fix in enumerate(per_fix):
         lad: list[Desc] = fix["lad"]
@@ -475,6 +493,8 @@ def main() -> None:
         lo_c, hi_c = clamp_monotone(los, his)
         rows = rows_from_lad(lad) if has_quarter else None
         stale = ladder_stale.get(fix["sid"], [])
+        if stale:
+            face_with_stale += 1
 
         # 混龄梯（伪同时）：可行性 + 宽度（S3）
         mixed_lad = lad + stale
@@ -610,7 +630,11 @@ def main() -> None:
                 s1_sens[name]["half"] += max(0.0, w2 - width_clamp(hlos, hhis, a, b))
                 s1_sens[name]["dbl"] += max(0.0, w2 - width_clamp(dlos, dhis, a, b))
                 s1_sens[name]["n"] += 1
+                s1_sens[name]["base"] += s1  # F5：同子集 S1(w̄) 基准（half/dbl 的对照基线）
             # --- S3：混龄配对差 ---
+            # F1（2026-11-18 correctness）：stale 为空的 fixture 混龄梯==新鲜梯
+            # （wm≡w2、配对差恒 0），计入配对均值只会稀释——单独计数（不入
+            # stale-having 分母），另报有陈线子集均值；随车 assert 两分母和==paired_n。
             if mixed_ok:
                 if m_quarter:
                     res = lp_bounds(m_rows, a, b)
@@ -621,6 +645,14 @@ def main() -> None:
                     s3_paired[name]["w_fresh"] += w2
                     s3_paired[name]["w_mixed"] += wm
                     s3_paired[name]["n"] += 1
+                    if stale:
+                        s3_paired[name]["sw_fresh"] += w2
+                        s3_paired[name]["sw_mixed"] += wm
+                        s3_paired[name]["n_with_stale"] += 1
+                    else:
+                        # 稀释机制守卫：空 stale 配对差必须恒 0（混龄==新鲜）
+                        assert abs(wm - w2) <= EPS, (name, fix["sid"], w2, wm)
+                        s3_paired[name]["n_no_stale"] += 1
             # --- 端点供给账 ---
             key_both = all(direct[k] for k in eps_k)
             key_none = not any(direct[k] for k in eps_k)
@@ -643,6 +675,7 @@ def main() -> None:
                     irrelevant[name].append(abs(w2 - width_clamp(elos, ehis, a, b)))
 
     # 面对账 ②：逐带 L/U 均值与 T-02 复跑件一致（4dp）
+    diag["face_fixtures_with_stale"] = face_with_stale
     t02_bands = {r["band"]: r for r in t02_report["bands"]}
     band_out = []
     for name, a, b in BAND_F:
@@ -656,6 +689,9 @@ def main() -> None:
         )
         p = s3_paired[name]
         pn = int(p["n"])
+        pns = int(p["n_with_stale"])
+        pnn = int(p["n_no_stale"])
+        assert pn == pns + pnn, (name, pn, pns, pnn)  # F1：两分母恰分 paired_n
         sens = s1_sens[name]
         band_out.append(
             {
@@ -676,6 +712,11 @@ def main() -> None:
                 "s1_wbar_sensitivity": {
                     "half": round(sens["half"] / sens["n"], 4) if sens["n"] else None,
                     "dbl": round(sens["dbl"] / sens["n"], 4) if sens["n"] else None,
+                    # F5（2026-11-18 correctness）：补分母与基准，half/dbl 才可比
+                    "n": int(sens["n"]),
+                    "base_s1_same_subset": (
+                        round(sens["base"] / sens["n"], 4) if sens["n"] else None
+                    ),
                 },
                 "supply": {
                     "both_direct": round(supply[name]["both_direct"] / n, 4),
@@ -702,6 +743,19 @@ def main() -> None:
                     "delta_w_fresh_minus_mixed": (
                         round((p["w_fresh"] - p["w_mixed"]) / pn, 4) if pn else None
                     ),
+                    # F1（2026-11-18 correctness）：stale-having 子集口径——
+                    # paired 均值被空 stale 行（delta 恒 0）稀释，主读数看这里
+                    "n_with_stale": pns,
+                    "n_no_stale_trivial_pairs": pnn,
+                    "mean_w_fresh_stale_having": (
+                        round(p["sw_fresh"] / pns, 4) if pns else None
+                    ),
+                    "mean_w_mixed_stale_having": (
+                        round(p["sw_mixed"] / pns, 4) if pns else None
+                    ),
+                    "delta_w_fresh_minus_mixed_stale_having": (
+                        round((p["sw_fresh"] - p["sw_mixed"]) / pns, 4) if pns else None
+                    ),
                 },
                 "irrelevant_lines_margin_both_present": (
                     {
@@ -710,6 +764,12 @@ def main() -> None:
                         if irrelevant[name]
                         else None,
                     }
+                ),
+                "irrelevant_lines_key_semantics": (
+                    "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18"
+                    " correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点"
+                    "带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，"
+                    "非「双端点在场」）"
                 ),
             }
         )
@@ -768,6 +828,8 @@ def main() -> None:
             "supply both/one/none =", r["supply"]["both_direct"],
             r["supply"]["one_direct"], r["supply"]["none_direct"],
             "S3Δ=", r["s3_timing"]["delta_w_fresh_minus_mixed"],
+            "S3Δ*(stale-having n=" + str(r["s3_timing"]["n_with_stale"]) + ")=",
+            r["s3_timing"]["delta_w_fresh_minus_mixed_stale_having"],
         )
 
 
