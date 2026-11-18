@@ -770,7 +770,9 @@ def _detail_lineup(text: str) -> dict[str, object]:
             bench[side].append(entry)
             continue
         # 形态B：号码融合锚文本——backupPlay 节前=首发、节内=替补；伤停节
-        # （hurtPlay，display:none 伤病名单）非替补面不入账
+        # （hurtPlay，display:none 伤病名单）对形态B不入账（em.num/name>i
+        # 两旧规则沿用历史行为不设节界——现代页 hurtPlay 缺席、2019-24 页
+        # 伤停块罕见空容器，实测 bench 计数未受染）
         anchor = _DETAIL_NAME_ANCHOR_RE.search(chunk)
         if anchor is None or (hurt_at >= 0 and m.start() >= hurt_at):
             continue
