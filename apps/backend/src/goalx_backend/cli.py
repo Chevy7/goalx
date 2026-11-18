@@ -1532,16 +1532,23 @@ def _cmd_srct_backfill_lineup(
     E-70 死区首发回补（edge-correct 票 11；零网络）。
 
     空 starters 的 detail bronze 行从 raw 存档重解析（解析器已修 v1 A/B
-    形态 + v3 backupPlay2），追加修复行（append-only latest-wins）。缺省
-    dry-run 只读对账零写入；--apply 才写（生产写入属行为变更，走 PR+三轴
-    review）。账目含逐队覆盖行（静默零覆盖可见）随 stdout JSON 交主会话
-    落板。settings 注入口只服务测试接缝。
+    形态 + v3 backupPlay2），追加修复行（append-only latest-wins，按
+    BACKFILL_APPEND_BATCH/批批量落盘——correctness F5）。缺省 dry-run
+    只读对账零写入；--apply 才写（生产写入属行为变更，走 PR+三轴
+    review）。账目含逐队覆盖行（队名 meta 缺位以 corpus fixture_universe
+    sid→(home,away) 兜底归属——correctness F4；duck 桥缺席 degraded 时
+    兜底为空、账目 fallback_sides=0+「?」桶显形，不静默）随 stdout JSON
+    交主会话落板。settings 注入口只服务测试接缝。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
     try:
+        sid_teams: dict[str, tuple[str, str]] = {}
+        with corpus_duckdb.reader(resolved) as duck_con:
+            if duck_con is not None:
+                sid_teams = srct_silver.sid_team_names(duck_con)
         report = srct.backfill_detail_lineups(
-            store, sids=args.sids, dry_run=not args.apply
+            store, sids=args.sids, dry_run=not args.apply, sid_teams=sid_teams
         )
     finally:
         store.close()

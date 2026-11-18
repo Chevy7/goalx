@@ -10,6 +10,7 @@ from __future__ import annotations
 import gzip
 import json
 import random
+from collections import Counter
 from pathlib import Path
 from typing import Any, cast
 
@@ -1836,5 +1837,129 @@ def test_backfill_detail_lineups_skips_non_empty_and_filters(tmp_path: Path) -> 
         report = srct.backfill_detail_lineups(store, dry_run=True, sids=["2213910"])
         assert report["targets"] == 1  # 2789503 非目标不入；9999999 被过滤
         assert report["recovered_11_11"] == 1
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_corpus_fallback_team_names(tmp_path: Path) -> None:
+    """correctness F4：真库 dry-run 21,236 侧位旧行 meta 全 None（2020-22
+    形态B 死区主体）——静默「?」桶不可定位到队。corpus sid→(home,away)
+    兜底归属后 meta=None 行的逐队行非「?」；兜底侧数入账可见。"""
+    store = _seed_dead_zone_store(tmp_path)  # 2213910 meta 齐 + 9999999 meta 缺
+    try:
+        report = srct.backfill_detail_lineups(
+            store, dry_run=True, sid_teams={"9999999": ("甲队", "乙队")}
+        )
+        teams = {t["team"]: t for t in report["teams"]}
+        assert "?" not in teams  # F4：meta 缺行经 corpus 映射兜底归属
+        assert teams["甲队"]["empty"] == 1  # raw 缺场不可回收如实在账
+        assert teams["乙队"]["empty"] == 1
+        assert report["team_name_corpus_fallback_sides"] == 2
+        assert report["dry_run"] is True
+        assert len(store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)) == 2
+    finally:
+        store.close()
+
+
+def _seed_backfill_targets(tmp_path: Path, sids: list[str]) -> CorpusStore:
+    """种子库：每 sid 一真页 raw + 一条空 starters 旧行（多目标回补 fixture；
+    旧行一律无 meta——队名走 corpus 兜底/「?」账路径）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    empty_lineup: dict[str, object] = {
+        "home_starters": [],
+        "away_starters": [],
+        "home_bench": [],
+        "away_bench": [],
+    }
+    for sid in sids:
+        store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.DETAIL_DATASET,
+            sid,
+            _raw_detail(sid),
+            ext=".html",
+        )
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.DETAIL_DATASET,
+        [
+            {
+                "provider": srct.SRCT_PROVIDER,
+                "dataset": srct.DETAIL_DATASET,
+                "sid": sid,
+                "fetched_at": "2026-11-01T00:00:00+00:00",
+                "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+                "raw_sha": "deadbeef",
+                "payload": {"lineup": empty_lineup},
+            }
+            for sid in sids
+        ],
+    )
+    return store
+
+
+_FOUR_RECOVERABLE = ["2213910", "2213664", "1720823", "2789503"]
+
+
+def test_backfill_detail_lineups_batches_appends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """correctness F5：逐 sid 单行 append=每行一次 open→write→close→
+    checkpoint——2.16 万行即 2.16 万个截断 gzip member 崩溃窗口（flock
+    只防交错不防截断；2026-10-03 尾部 BAD 先例）。批量化（此处 2/批钉批
+    行为）后 append 按批落盘；幂等语义不变（已 append 行重跑跳过）。"""
+    store = _seed_backfill_targets(tmp_path, list(_FOUR_RECOVERABLE))
+    monkeypatch.setattr(srct, "BACKFILL_APPEND_BATCH", 2)
+    orig_append = store.append_bronze
+    batch_sizes: list[int] = []
+
+    def _record(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+        batch_sizes.append(len(rows))
+        return orig_append(provider, dataset, rows)
+
+    monkeypatch.setattr(store, "append_bronze", _record)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["appended"] == 4
+        assert batch_sizes == [2, 2]  # 4 目标 2/批=2 批（旧=4 次单行 append）
+        assert len(store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)) == 8
+        again = srct.backfill_detail_lineups(store, dry_run=False)
+        assert again["targets"] == 0  # 幂等不变
+        assert again["appended"] == 0
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_crash_midway_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """correctness F5：第 N 批 append 抛错（截断 gzip member 崩溃窗形态）→
+    异常上抛不吞；重跑已落批行 latest-wins starters 非空不再入选——零
+    重复、余量批补齐。"""
+    store = _seed_backfill_targets(tmp_path, list(_FOUR_RECOVERABLE))
+    monkeypatch.setattr(srct, "BACKFILL_APPEND_BATCH", 2)
+    orig_append = store.append_bronze
+    calls = {"n": 0}
+
+    def _flaky(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("gzip member truncated (simulated crash window)")
+        return orig_append(provider, dataset, rows)
+
+    monkeypatch.setattr(store, "append_bronze", _flaky)
+    with pytest.raises(OSError, match="truncated"):
+        srct.backfill_detail_lineups(store, dry_run=False)
+    monkeypatch.setattr(store, "append_bronze", orig_append)
+    try:
+        # 首批 2 行已落盘；重跑只补未落 2 行，每 sid 至多 1 条修复行
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["targets"] == 2
+        assert report["appended"] == 2
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 8  # 4 旧行 + 4 修复行——零重复
+        per_sid = Counter(str(r["sid"]) for r in rows)
+        assert set(per_sid.values()) == {2}
     finally:
         store.close()

@@ -33,7 +33,7 @@ import random
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -1624,15 +1624,45 @@ _BACKFILL_TALLY_KEYS = (
 )
 #: 逐队覆盖行键（静默零覆盖可见纪律）
 _TEAM_ROW_KEYS = ("matches", "xi_recovered", "partial", "empty")
+#: apply 批量 append 批大小（correctness F5）：逐 sid 单行 append=每行一次
+#: open→write→close→checkpoint——2.16 万行即 2.16 万个截断 gzip member 崩溃
+#: 窗口（flock 只防交错不防截断；2026-10-03 四数据集尾部 BAD 先例）。批量
+#: 化把崩溃窗口数量级收敛；幂等语义不变（已 append 行 latest-wins starters
+#: 非空不再入选，重跑零重复、余量批补齐）。
+BACKFILL_APPEND_BATCH = 500
 
 
-def _backfill_target_sides(old_row: dict[str, object]) -> tuple[tuple[str, str], ...]:
-    """旧行 meta → ((主队名, lineup 键), (客队名, lineup 键))；meta 缺计 "?"。"""
+def _backfill_target_sides(
+    old_row: dict[str, object],
+    sid_teams: Mapping[str, tuple[str, str]] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """
+    旧行 meta → ((主队名, lineup 键), (客队名, lineup 键))。
+
+    meta 缺位以 corpus sid→(home,away) 兜底归属（correctness F4——真库
+    dry-run 21,236 侧位旧行 meta 全 None=2020-22 形态B 死区主体，静默
+    「?」桶不可定位到队）；双缺计 "?"。
+    """
     old_payload = cast("dict[str, object]", old_row.get("payload") or {})
     old_meta = cast("dict[str, object]", old_payload.get("meta") or {})
+    fb_home, fb_away = (sid_teams or {}).get(str(old_row.get("sid") or ""), ("?", "?"))
     return (
-        (str(old_meta.get("home") or "?"), "home_starters"),
-        (str(old_meta.get("away") or "?"), "away_starters"),
+        (str(old_meta.get("home") or fb_home or "?"), "home_starters"),
+        (str(old_meta.get("away") or fb_away or "?"), "away_starters"),
+    )
+
+
+def _corpus_fallback_sides(
+    old_row: dict[str, object], sid_teams: Mapping[str, tuple[str, str]] | None
+) -> int:
+    """Corpus 映射可兜底归属的 meta 缺位侧数（0-2；F4 兜底账可见性输入）。"""
+    if not sid_teams:
+        return 0
+    old_payload = cast("dict[str, object]", old_row.get("payload") or {})
+    old_meta = cast("dict[str, object]", old_payload.get("meta") or {})
+    fb_home, fb_away = sid_teams.get(str(old_row.get("sid") or ""), ("?", "?"))
+    return int(not old_meta.get("home") and fb_home != "?") + int(
+        not old_meta.get("away") and fb_away != "?"
     )
 
 
@@ -1672,7 +1702,10 @@ def _bump_team_row(team_row: Counter[str], side_starters: int) -> None:
 
 
 def _backfill_one(
-    store: CorpusStore, sid: str, old_row: dict[str, object]
+    store: CorpusStore,
+    sid: str,
+    old_row: dict[str, object],
+    sid_teams: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, object]:
     """
     单目标处理：raw 重解析 → {outcome, page?, payload?, error?}。
@@ -1680,7 +1713,7 @@ def _backfill_one(
     outcome ∈ {recovered_11_11, recovered_partial, still_empty, raw_missing,
     parse_error}——recovered* 携带 page/payload 供调用方追加。
     """
-    sides = _backfill_target_sides(old_row)
+    sides = _backfill_target_sides(old_row, sid_teams)
     if not store.has(SRCT_PROVIDER, DETAIL_DATASET, sid):
         return {"outcome": "raw_missing"}
     try:
@@ -1703,12 +1736,34 @@ def _backfill_one(
     }
 
 
+def _record_backfill_accounting(
+    sides: tuple[tuple[str, str], ...],
+    result: dict[str, object],
+    team_rows: dict[str, Counter[str]],
+    tally: Counter[str],
+    examples: list[str],
+) -> None:
+    """单目标对账入账：outcome 分桶+逐队覆盖行（matches/回收/部分/空）。"""
+    outcome = str(result["outcome"])
+    tally[outcome] += 1
+    if outcome == "parse_error" and len(examples) < _BACKFILL_EXAMPLES_MAX:
+        examples.append(str(result["error"]))
+    counts = cast(
+        "dict[str, int]", result.get("counts") or {key: 0 for _t, key in sides}
+    )
+    for team, key in sides:
+        row = team_rows.setdefault(team, Counter())
+        row["matches"] += 1
+        _bump_team_row(row, counts.get(key, 0))
+
+
 def backfill_detail_lineups(
     store: CorpusStore,
     *,
     sids: Iterable[str] | None = None,
     dry_run: bool = True,
     fetched_at: str | None = None,
+    sid_teams: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, object]:
     """
     E-70 死区回补：空 starters 行 raw 重解析追加修复行（票 11）。
@@ -1718,9 +1773,12 @@ def backfill_detail_lineups(
     票 07 分层账 L3=0 形态）；修复行 fetched_at=回补时刻 → prematch/
     XI 面装载的 latest-wins 判定自然胜出，旧行保留（append-only 审计）。
     raw 缺/重解析仍空/解析异常各单列不写行；幂等=修复行 starters 非空
-    不再入目标集。对账账目含**逐队覆盖行**（队名取旧行 payload.meta；
-    meta 缺场计 "?" 行）——静默零覆盖可见（31 队别名 no_mapping 先例
-    纪律）。dry_run=True 只读对账零写入。
+    不再入选。对账账目含**逐队覆盖行**（队名取旧行 payload.meta，缺位以
+    ``sid_teams``（corpus sid→(home,away)，correctness F4）兜底归属，双缺
+    计 "?" 行）——静默零覆盖可见（31 队别名 no_mapping 先例纪律）。
+    apply 修复行按 ``BACKFILL_APPEND_BATCH``/批批量追加（correctness F5
+    ——逐行 append=每行一个截断 gzip member 崩溃窗口；崩在批间=已落批行
+    latest-wins 非空不再入选，重跑零重复）。dry_run=True 只读对账零写入。
     """
     version = BRONZE_VERSIONS[DETAIL_DATASET]
     now = fetched_at or utc_now_iso()
@@ -1730,47 +1788,42 @@ def backfill_detail_lineups(
     tally: Counter[str] = Counter()
     examples: list[str] = []
     team_rows: dict[str, Counter[str]] = {}
+    fallback_sides = 0
 
-    def _team_row(name: str) -> Counter[str]:
-        if name not in team_rows:
-            team_rows[name] = Counter()
-        return team_rows[name]
+    def _flush(pending: list[dict[str, object]]) -> None:
+        if not pending:
+            return
+        store.append_bronze(SRCT_PROVIDER, DETAIL_DATASET, pending)
+        tally["appended"] += len(pending)
 
+    pending: list[dict[str, object]] = []
     for sid, old_row in sorted(targets.items()):
-        sides = _backfill_target_sides(old_row)
-        for team, _key in sides:
-            _team_row(team)["matches"] += 1
-        result = _backfill_one(store, sid, old_row)
+        sides = _backfill_target_sides(old_row, sid_teams)
+        fallback_sides += _corpus_fallback_sides(old_row, sid_teams)
+        result = _backfill_one(store, sid, old_row, sid_teams)
+        _record_backfill_accounting(sides, result, team_rows, tally, examples)
         outcome = str(result["outcome"])
-        tally[outcome] += 1
-        if outcome == "parse_error" and len(examples) < _BACKFILL_EXAMPLES_MAX:
-            examples.append(str(result["error"]))
-        counts = cast(
-            "dict[str, int]", result.get("counts") or {key: 0 for _t, key in sides}
-        )
-        for team, key in sides:
-            _bump_team_row(_team_row(team), counts.get(key, 0))
         if outcome not in ("recovered_11_11", "recovered_partial") or dry_run:
             continue
-        store.append_bronze(
-            SRCT_PROVIDER,
-            DETAIL_DATASET,
-            [
-                _bronze_row(
-                    sid,
-                    DETAIL_DATASET,
-                    _page_sha(cast("bytes", result["page"])),
-                    now,
-                    cast("dict[str, object]", result["payload"]),
-                )
-            ],
+        pending.append(
+            _bronze_row(
+                sid,
+                DETAIL_DATASET,
+                _page_sha(cast("bytes", result["page"])),
+                now,
+                cast("dict[str, object]", result["payload"]),
+            )
         )
-        tally["appended"] += 1
+        if len(pending) >= BACKFILL_APPEND_BATCH:
+            _flush(pending)
+            pending = []
+    _flush(pending)
     return {
         "dry_run": dry_run,
         "parser_version": version,
         "fetched_at": now,
         "targets": len(targets),
+        "team_name_corpus_fallback_sides": fallback_sides,
         **{key: tally[key] for key in _BACKFILL_TALLY_KEYS},
         "parse_failed_examples": examples,
         "teams": [
