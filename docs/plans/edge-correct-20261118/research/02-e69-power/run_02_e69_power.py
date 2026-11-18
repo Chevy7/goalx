@@ -1086,6 +1086,19 @@ def stage_report() -> None:
     rr = json.loads(REREAD_JSON.read_text(encoding="utf-8"))
     pw = json.loads(POWER_JSON.read_text(encoding="utf-8"))
     at = json.loads(ATTR_JSON.read_text(encoding="utf-8"))
+    # 产码身份链断言（票 02 correctness 批修 F1①）：三 stage JSON 须出自同一版
+    # 脚本——中间改脚本（stage 间落盘不同 sha16）在渲染前 fail-loud 拒报。
+    stage_hashes = {
+        REREAD_JSON.name: str(rr["script_sha256_16"]),
+        POWER_JSON.name: str(pw["script_sha256_16"]),
+        ATTR_JSON.name: str(at["script_sha256_16"]),
+    }
+    if len(set(stage_hashes.values())) != 1:
+        raise SystemExit(
+            "[STOP] 产码身份链断裂：三 stage JSON 的 script_sha256_16 不一致（"
+            + " / ".join(f"{k}={v}" for k, v in stage_hashes.items())
+            + "）——中间改脚本须整链重跑后再渲染（F1 防复发断言）"
+        )
     sub = rr["subsidy_reread"]
 
     def _face_line(acct: dict[str, Any], name: str) -> str:

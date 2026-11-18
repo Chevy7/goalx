@@ -1,0 +1,80 @@
+{
+  "built_at": "2026-11-18T17:46:52+08:00",
+  "ticket": "edge-correct/02-e69-rerun-power correctness 批修诊断（1 warning+4 info）",
+  "script_sha256_16": "69066f97236f22aa",
+  "mode": "纯计算零模拟零结算改动零读数重跑（批修 F3 新账，不碰既有三账）",
+  "f1_provenance_chain": {
+    "reread_script_sha256_16": "51ed1b14adf45aec",
+    "power_script_sha256_16": "51ed1b14adf45aec",
+    "attribution_script_sha256_16": "79f48c2385a6ae18",
+    "committed_tree_sha256_16_at_241f107e": "79f48c2385a6ae18",
+    "note": "reread/power=51ed1b14…（中间版，未提交不可复原，存在于 power→attribute 两 stage 之间）；attribution=79f48c23…（=提交树）。审查者独立重推三件读数逐位复现背书；机器账不回改（一读不回头）。防复发=run_02_e69_power.py stage_report 渲染前三账 hash 一致性断言"
+  },
+  "f2_o_to_b_prime_decomposition": {
+    "S_O_pp": 1.533,
+    "S_B_prime_pp": 1.5475,
+    "net_shift_pp": 0.0146,
+    "price_horizon_effect_pp": -0.0102,
+    "rowset_effect_pp": 0.0247,
+    "o_only_rows_dropped": 1171,
+    "common_rows": 17508,
+    "common_settlement_flips": 0,
+    "decomposition_order": "先剔 O-only 行（旧价）再换价格视界（净效应序不变量 ±序）",
+    "verdict": "价格+行存效应（分解不物质）",
+    "asserts": {
+      "price_-0.010": true,
+      "rowset_+0.025": true,
+      "net_matches_ledgers": true,
+      "S_O_matches_reread": true,
+      "S_B_matches_reread": true
+    }
+  },
+  "f3_cross_role_overlap": {
+    "cross_role_overlap_matches": 147,
+    "tickets_pair_role_on_overlap": 437,
+    "tickets_main_role_on_overlap": 147,
+    "tickets_either_role": 523,
+    "distinct_sids": 3561,
+    "distinct_pair_mids": 1722,
+    "semantics": "147 场既作主腿（sid）又作配腿（pair mid）。§9 冻结语义=同角色内同场共享一均匀（跨票相关性修复），主/配两角色均匀流相互独立（不引入跨市场 copula）——run_02 实现忠实（02-power.json mechanism 随账）。「每场一赛果」绰号只覆盖同角色共享，不覆盖跨角色：同场两角色独立抽取（真实结算仍同场同官方比分，一致性只在模拟侧不成立）",
+    "asserts": {
+      "overlap_147": true,
+      "pair_role_437": true,
+      "main_role_147": true,
+      "sid_ticket_unique": true
+    }
+  },
+  "f4_mc_binomial_error": {
+    "sims": 500,
+    "branch_i_observed": 0.108,
+    "binomial_1sigma_pp": 1.39,
+    "ci95_pp": [
+      8.1,
+      13.5
+    ],
+    "asserts": {
+      "sigma_1.39": true,
+      "ci95_8.1_13.5": true
+    }
+  },
+  "f5_kickoff_drift_tail": {
+    "n_comparable": 3561,
+    "exclusions": {
+      "missing_tick": 0,
+      "line_changed": 0,
+      "comparable": 3561
+    },
+    "drift_mean": 0.006455,
+    "drift_p10": -0.0349,
+    "drift_p90": 0.0526,
+    "zero_drift_point_mass": 0.5507,
+    "note": "mean 在 02-attribution.json kickoff_horizon_account.price_drift_mean 在账未引；p10/p90/点质量为审查者复算+本诊断复算",
+    "asserts": {
+      "mean_matches_ledger": true,
+      "p10_-3.49": true,
+      "p90_+5.26": true,
+      "zero_mass_55pct": true,
+      "median_0_matches_ledger": true
+    }
+  }
+}
