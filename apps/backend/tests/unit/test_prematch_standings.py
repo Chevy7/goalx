@@ -403,7 +403,7 @@ def test_rebuild_round_trip_and_idempotent(
             ),
             # 非准入联赛/季前/杯赛/未结算：四类都不入
             _fixture_row("x1", "比甲", "2024-25", base, "甲", "乙", 1, 0),
-            _fixture_row("x2", "英超", "2022-23", base, "甲", "乙", 1, 0),
+            _fixture_row("x2", "英超", "2014-15", base, "甲", "乙", 1, 0),
             _fixture_row(
                 "x3",
                 "欧冠杯",
@@ -449,6 +449,54 @@ def test_rebuild_round_trip_and_idempotent(
     )
     assert again["rows"] == 4
     assert face_db.execute("SELECT COUNT(*) FROM prematch_standings").fetchone()[0] == 4
+    store.close()
+    duck_con.close()
+
+
+def test_rebuild_admits_2015_16_era_with_pit_window(
+    tmp_path: Path, face_db: sqlite3.Connection
+) -> None:
+    """票 11 E-70 扩窗：2023-24 起点只是首版准入范围非数据边界——corpus 赛果
+    2015-16 起全量在库即全量准入（2014-15 边界下仍不入）；旧季构造性 PIT
+    语义随行：同日早场（<12h 赛日窗）不入晚场赛前态、隔周场全累计。"""
+    duck_con = duckdb.connect(":memory:")
+    _seed_fixture_universe(
+        duck_con,
+        [
+            _fixture_row(
+                "o1", "英超", "2015-16", "2015-08-08 12:45:00", "甲", "乙", 2, 0
+            ),
+            _fixture_row(
+                "o2", "英超", "2015-16", "2015-08-08 19:00:00", "丙", "甲", 1, 1
+            ),
+            _fixture_row(
+                "o3", "英超", "2015-16", "2015-08-15 19:00:00", "甲", "丁", 0, 3
+            ),
+            _fixture_row(
+                "x1", "英超", "2014-15", "2014-08-09 15:00:00", "甲", "乙", 1, 0
+            ),
+        ],
+    )
+    store = CorpusStore(tmp_path / "corpus")
+    report = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2026-11-18T00:00:00+00:00"
+    )
+    assert report["season_from"] == "2015-16"
+    assert report["rows"] == 6  # 三场×两队；2014-15 边界下不入
+    assert report["cells_admitted"] == 1
+    # o2 与 o1 同日隔 6h15m < 12h 窗：甲赛前态不含 o1 战果（无快照→cv_uncovered
+    # 仍准入——构造性 PIT 主从，旧季快照缺席同语义）
+    o2 = face_db.execute(
+        "SELECT pts_total_pre, played_pre FROM prematch_standings"
+        " WHERE sid='o2' AND team_name='甲'"
+    ).fetchone()
+    assert (o2["pts_total_pre"], o2["played_pre"]) == (0, 0)
+    # o3 隔周：甲含 o1（主胜 3）+o2（客平 1）=4 分 2 场
+    o3 = face_db.execute(
+        "SELECT pts_total_pre, played_pre FROM prematch_standings"
+        " WHERE sid='o3' AND team_name='甲'"
+    ).fetchone()
+    assert (o3["pts_total_pre"], o3["played_pre"]) == (4, 2)
     store.close()
     duck_con.close()
 
