@@ -1,0 +1,155 @@
+{
+  "built_at": "2026-11-18T15:08:50+08:00",
+  "stage": "replay",
+  "ticket": "edge-correct/01-e69-candidate-clock-fix（五判据=回归门）",
+  "clock_rule": "t_stop=sale_stop_ms(kickoff)=min(开球−1h, 销售日 22:00 收市)；销售日=北京墙钟≥11:30 当日、否则前一日（凌晨场前夜日终）",
+  "seeds": {
+    "bootstrap": 20261118,
+    "B": 10000
+  },
+  "sale_evidence": {
+    "note": "产品 sale_statuses（2026-09-13 起）与窗（2016-01→2026-07）零交集——窗内全部 unidentified（双报：主读数=零入选合法结构读数，伴随面单列）",
+    "evidence_mids_total": 657,
+    "evidence_mids_in_window": 0
+  },
+  "digests": {
+    "s1_ah_asof": "9c8b444a3bbb2b4d",
+    "s2_hhad_asof": "86997ba6cab8e197",
+    "carrier_asof": "a689c57e105392be",
+    "p_hat_asof": "de8ef33fd6d3cbec"
+  },
+  "coverage": {
+    "s1_rows": 47734,
+    "s1_push_kept": 3254,
+    "s1_no_events": 0,
+    "s1_thin_lt5_books": 14,
+    "s1_tv_identity_violations": 0,
+    "s1_would_exist_at_kickoff": 3,
+    "s2_rows": 24499,
+    "s2_push_outcome": 6024,
+    "s2_no_events": 0,
+    "s2_lt2_ticks_at_stop": 4632,
+    "legs": 18760,
+    "tier_out": 5737,
+    "ah_push_legs": 642,
+    "jc_push_legs": 4620,
+    "p_hat_rows": 18760,
+    "old_window_keys": 18679,
+    "restored_in_A_not_B": 433
+  },
+  "structural_out": {
+    "face_rows": 18760,
+    "no_pred_warmup": 122,
+    "no_sp": 0,
+    "no_pair": 376,
+    "pair_missing_side": 0,
+    "below_gate": 14701,
+    "main_missing_side": 0,
+    "tickets": 3561
+  },
+  "dual_denominators": {
+    "A_full_candidate_face": {
+      "candidate_tickets": 3561,
+      "main_reading": {
+        "face": "A_full_candidate_face·主读数（证据可购面）",
+        "tickets": 0,
+        "note": "零入选=合法结构读数（prereg §4 语义；不降门硬凑）"
+      },
+      "companion_reading": {
+        "face": "A_full_candidate_face·伴随面（可购性未识别单列）",
+        "tickets": 3561,
+        "hits": 468,
+        "roi_point": -0.23591075540578488,
+        "week_cluster_ci": {
+          "n_clusters": 419,
+          "point": -0.2359107554057849,
+          "ci_lo": -0.3016010470960781,
+          "ci_hi": -0.17018973542268337
+        },
+        "bet_ci": {
+          "n_bets": 3561,
+          "point": -0.23591075540578488,
+          "ci_lo": -0.30301876509407466,
+          "ci_hi": -0.16718157188991864
+        },
+        "tax": {
+          "periods": 1309,
+          "tax_triggered_periods": 0,
+          "taxed_tickets": 0
+        }
+      },
+      "evidenced_stopped_dropped": 0
+    },
+    "B_old_filtered_face": {
+      "candidate_tickets": 3128,
+      "main_reading": {
+        "face": "B_old_filtered_face·主读数（证据可购面）",
+        "tickets": 0,
+        "note": "零入选=合法结构读数（prereg §4 语义；不降门硬凑）"
+      },
+      "companion_reading": {
+        "face": "B_old_filtered_face·伴随面（可购性未识别单列）",
+        "tickets": 3128,
+        "hits": 468,
+        "roi_point": -0.1301400895140665,
+        "week_cluster_ci": {
+          "n_clusters": 411,
+          "point": -0.13014008951406647,
+          "ci_lo": -0.20331852255433552,
+          "ci_hi": -0.05502391210395275
+        },
+        "bet_ci": {
+          "n_bets": 3128,
+          "point": -0.1301400895140665,
+          "ci_lo": -0.20394232656649616,
+          "ci_hi": -0.05567102301790283
+        },
+        "tax": {
+          "periods": 1201,
+          "tax_triggered_periods": 0,
+          "taxed_tickets": 0
+        }
+      },
+      "evidenced_stopped_dropped": 0
+    },
+    "restored_subset_reading": {
+      "face": "恢复行走盘子集（A−B：kickoff 走盘剔除行）",
+      "tickets": 433,
+      "hits": 0,
+      "roi_point": -1.0,
+      "week_cluster_ci": {
+        "n_clusters": 238,
+        "point": -1.0,
+        "ci_lo": -1.0,
+        "ci_hi": -1.0
+      },
+      "bet_ci": {
+        "n_bets": 433,
+        "point": -1.0,
+        "ci_lo": -1.0,
+        "ci_hi": -1.0
+      },
+      "tax": {
+        "periods": 367,
+        "tax_triggered_periods": 0,
+        "taxed_tickets": 0
+      }
+    }
+  },
+  "market_anchor_week_cluster_ci": {
+    "n_clusters": 515,
+    "point": -0.10871055437100215,
+    "ci_lo": -0.12190128389518516,
+    "ci_hi": -0.0954121986349694
+  },
+  "ev_descriptive": {
+    "n_cells_scored": 55914,
+    "ev_gt0_cells": 8970,
+    "ev_max": 1.9880543487161324,
+    "ev_p50": -0.11480700182438047
+  },
+  "old_reading_invalidated": {
+    "note": "旧读数（3,442 票税后周簇 ROI −7.13% CI [−15.32%,+1.11%]，reports/10-real-sp-replay.md）随本修复标失效：候选集结果依赖+决策时钟后视+特征视界=kickoff 三缺陷读数不可消费（总账 append-only 勘误）",
+    "source": "docs/plans/edge-iterate-20261116/reports/10-readings.json"
+  }
+}

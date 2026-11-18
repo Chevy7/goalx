@@ -1,0 +1,11 @@
+{
+  "built_at": "2026-11-18T15:08:46+08:00",
+  "stage": "pipeline",
+  "script_sha256_16": "1dddc045c75af3a5",
+  "pipeline": "run_steps_extended 逐字复用（冻结 28 日网格/τ=0.05/z1+z2(jc_p_static)/非平行训练流；网格锚=冻结面起点）——唯一差异=输入特征面为 as-of t_stop 截断面（身份门不适用：特征语义即修复对象）",
+  "rows": 18760,
+  "with_p_hat": 18638,
+  "warmup_no_pred": 122,
+  "digest": "de8ef33fd6d3cbec",
+  "elapsed_s": 1.2
+}

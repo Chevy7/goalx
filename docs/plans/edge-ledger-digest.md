@@ -2,10 +2,10 @@
 
 > 生成件（edge-iterate 票 03，裁 3 形态 A）：总账的「最新更正优先」出口——
 > 每 E 一行 = 最新有效判决 + 撤回/勘误指针 + 单位口径 + 消费面。
-> 源=总账 `docs/plans/edge-ledger.md`（sha256 前 12 位 cad41cfd5f20）
+> 源=总账 `docs/plans/edge-ledger.md`（sha256 前 12 位 958565766e84）
 > × 人工维护的 `docs/plans/edge-ledger-verdicts.json`；
 > 重渲染=`uv run python -m goalx_backend.cli ledger-digest`（总账演进后同步 registry 再渲染）。
-> 生成时间：2026-11-18 07:57 UTC。更正一律按指针所指修正条目读（E-22 先例）。
+> 生成时间：2026-11-18 08:17 UTC。更正一律按指针所指修正条目读（E-22 先例）。
 
 | E | 最新有效判决 | 单位口径 | 撤回/勘误指针 | 消费面 |
 |---|---|---|---|---|
