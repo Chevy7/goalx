@@ -673,6 +673,29 @@ _DETAIL_VENUE_RE = re.compile(r"场地：\s*(.+?)\s*天气：\s*(.+?)\s*温度�
 _DETAIL_REFEREE_RE = re.compile(r"主裁判[:：]\s*([^\s<]+)")
 _DETAIL_FORMATION_RE = re.compile(r"\d+(?:-\d+)+")
 _DETAIL_COACH_RE = re.compile(r"主教练[:：]\s*([^)<]+)")
+# —— 首发三形态（edge-correct 票 11 E-70 修复；票 07 考古定代）——
+# 现代（2024-25 尾起）：em.num 号+name div（下行 EM 规则，现行服务窗）。
+# 形态A（2020-24 主形态）：<i>号</i> 先于 name div（<i> 在 name div 外），
+# 替补仍 name div 内 <i>（两形态 i 位置互斥，规则序防串）。
+# 形态B（2020-22 five 容器页）：号码融合锚文本「N 名」，首发/替补块内
+# 形态同构——按 plays/backupPlay 节归属（替补容器两代变体 backupPlay /
+# backupPlay backupPlay2；E0/E1 2019-26 raw 普查：变体 6,524/6,524 页、
+# plain 0 页）。
+_DETAIL_STARTER_EM_RE = re.compile(r'<em class="num">\s*(\d+)\s*</em>')
+_DETAIL_STARTER_I_RE = re.compile(
+    r"<i>\s*(\d+)\s*</i>\s*<div class='name'><a[^>]*>([^<]+)</a>"
+)
+_DETAIL_NAME_ANCHOR_RE = re.compile(r"<div class='name'><a[^>]*>([^<]+)</a>")
+_DETAIL_BENCH_I_RE = re.compile(
+    r"<div class='name'><i>\s*(\d+)\s*</i><a[^>]*>([^<]+)</a>"
+)
+_DETAIL_NUM_NAME_RE = re.compile(r"\s*(\d+)\s+(.+)")  # 号码融合锚文本（B 形态）
+_DETAIL_PID_URL_RE = re.compile(r"player/\d+/(\d+)\.html")  # pid 缺 setImgUrl 时兜底
+# 主客容器标记（v3 同款宽容形态：home five 等后缀 class 变体页实测在库）
+_DETAIL_CONTAINER_RES = (
+    re.compile(r'class="home[^"]*"'),
+    re.compile(r'class="guest[^"]*"'),
+)
 
 
 def _clean_html(fragment: str) -> str:
@@ -697,19 +720,23 @@ def _detail_tech(text: str) -> list[dict[str, str]]:
 
 def _detail_lineup(text: str) -> dict[str, object]:
     """
-    阵容区：首发（em.num 号 + 球员名 + pid + 队长标）与替补（name>i 号）。
+    阵容区：首发三形态与替补两形态提取（形态定义见模块常量注记）。
 
-    主客归属=该条目之前最近一次 class="home"/"guest" 容器标记（骨架实测：
-    plays>home 首发块→guest 首发块→替补 home/guest 块顺序稳定）。pid 取
-    setImgUrl(pid) 的球员 id；队长标=紧邻条目前的 captain div。
+    主客归属=该条目之前最近一次 class="home…"/"guest…" 容器标记（骨架实测：
+    plays>home 首发块→guest 首发块→替补 home/guest 块顺序稳定；home five
+    等后缀变体页按 v3 同款前缀匹配）。pid 取 setImgUrl(pid) 的球员 id，
+    缺则 player URL 兜底（同 id，形态B 页实测唯一 pid 载体）；队长标=紧邻
+    条目前的 captain div。
     """
     start = text.find("首发阵容")
     seg = text[start:] if start >= 0 else ""
     markers = sorted(
         (m.start(), cls)
-        for cls in ("home", "guest")
-        for m in re.finditer(rf'class="{cls}"', seg)
+        for cls, pattern in zip(("home", "guest"), _DETAIL_CONTAINER_RES, strict=True)
+        for m in pattern.finditer(seg)
     )
+    backup_at = seg.find('class="backupPlay')  # 前缀：两代变体统一命中
+    hurt_at = seg.find('class="hurtPlay"')
     starters: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     bench: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     for m in re.finditer(r"<div class='play'[^>]*>(.*?)</span>", seg, re.S):
@@ -721,20 +748,37 @@ def _detail_lineup(text: str) -> dict[str, object]:
             "captain": 'class="captain"' in chunk,
         }
         pid = re.search(r"setImgUrl\((\d+)\)", chunk)
+        if pid is None:
+            pid = _DETAIL_PID_URL_RE.search(chunk)
         if pid is not None:
             entry["pid"] = pid.group(1)
-        num = re.search(r'<em class="num">\s*(\d+)\s*</em>', chunk)
+        num = _DETAIL_STARTER_EM_RE.search(chunk)
         if num is not None:
-            name = re.search(r"class='name'><a[^>]*>([^<]+)</a>", chunk)
+            name = _DETAIL_NAME_ANCHOR_RE.search(chunk)
             entry.update(num=num.group(1), name=name.group(1) if name else None)
             starters[side].append(entry)
             continue
-        bench_num = re.search(
-            r"<div class='name'><i>\s*(\d+)\s*</i><a[^>]*>([^<]+)</a>", chunk
-        )
+        form_a = _DETAIL_STARTER_I_RE.search(chunk)
+        if form_a is not None:
+            entry.update(num=form_a.group(1), name=form_a.group(2))
+            starters[side].append(entry)
+            continue
+        bench_num = _DETAIL_BENCH_I_RE.search(chunk)
         if bench_num is not None:
             entry.update(num=bench_num.group(1), name=bench_num.group(2))
             bench[side].append(entry)
+            continue
+        # 形态B：号码融合锚文本——backupPlay 节前=首发、节内=替补；伤停节
+        # （hurtPlay，display:none 伤病名单）非替补面不入账
+        anchor = _DETAIL_NAME_ANCHOR_RE.search(chunk)
+        if anchor is None or (hurt_at >= 0 and m.start() >= hurt_at):
+            continue
+        num_name = _DETAIL_NUM_NAME_RE.fullmatch(anchor.group(1))
+        if num_name is None:
+            continue
+        entry.update(num=num_name.group(1), name=num_name.group(2).strip())
+        target = starters if backup_at < 0 or m.start() < backup_at else bench
+        target[side].append(entry)
     return {
         "home_starters": starters["home"],
         "away_starters": starters["guest"],

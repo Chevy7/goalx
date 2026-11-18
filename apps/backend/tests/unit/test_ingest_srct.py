@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import random
 from pathlib import Path
@@ -1054,6 +1055,78 @@ def test_parse_detail_page_v3_correctness_regressions() -> None:
         "测试球场甲",
         None,
         None,
+    )
+
+
+# —— E-70 死区解析回归（edge-correct 票 11；票 07 根因考古）——
+# fixture=raw 存档真实页裁剪（tests/fixtures/srct/match_detail/{sid}.html.gz，
+# 页头→icons 节尾，markup 未改一字），金值=票 07 普查数：死区 4,660 页 raw
+# 100% 在档且首发阵容节内带 pid 球员块 ≥22（11+11）；修复前实测（红基线）：
+# v1 on 2213910 = starters 0/0+bench 9/9（形态A 页 em.num 规则零命中）；
+# v1 on 2213664 = 0/0+0/0（形态B 号码融合锚，双规则全失配）；
+# v3 on 1720823 = 18/18+0/0（backupPlay2 变体吞替补=XI+7 并流）。
+_RAW_DETAIL_DIR = (
+    Path(__file__).resolve().parent.parent / "fixtures" / "srct" / "match_detail"
+)
+
+
+def _raw_detail(sid: str) -> bytes:
+    """raw 存档裁剪页 → 页字节（与采集管线同入参形态）。"""
+    return gzip.decompress((_RAW_DETAIL_DIR / f"{sid}.html.gz").read_bytes())
+
+
+def test_parse_detail_v1_form_a_lineup_2020_2024_era() -> None:
+    """修复A（票 07 Bug A 主形态）：2020-24 代首发 markup=号码在 <i>、name div
+    在后（非 em.num）——v1 首发规则加形态后 11+11 全带 pid，替补形态不破坏。"""
+    lineup = srct.parse_detail_page(_raw_detail("2213910"))["lineup"]
+    hs, as_ = lineup["home_starters"], lineup["away_starters"]
+    assert len(hs) == 11
+    assert len(as_) == 11
+    assert (hs[0]["num"], hs[0]["name"], hs[0]["pid"]) == ("1", "麦卡锡", "29104")
+    assert hs[1]["pid"] == "142112"  # 沃尔克皮特斯（票 07 复现页同名条目）
+    assert all(e["pid"] for e in hs + as_)
+    # 替补节（name div 内 <i>号</i>）原规则本就命中——不得破坏
+    assert len(lineup["home_bench"]) == 9
+    assert len(lineup["away_bench"]) == 9
+    assert (lineup["home_bench"][0]["num"], lineup["home_bench"][0]["pid"]) == (
+        "9",
+        "124534",
+    )
+
+
+def test_parse_detail_v1_form_b_fused_anchor_lineup() -> None:
+    """修复A（形态B）：号码融合锚文本（「1 法比安斯基」）+home five 容器——
+    首发与替补块内形态同构，按 plays/backupPlay 节归属；pid 取 player URL。"""
+    lineup = srct.parse_detail_page(_raw_detail("2213664"))["lineup"]
+    hs, as_ = lineup["home_starters"], lineup["away_starters"]
+    assert len(hs) == 11
+    assert len(as_) == 11
+    assert (hs[0]["num"], hs[0]["name"], hs[0]["pid"]) == ("1", "法比安斯基", "25037")
+    assert all(e["pid"] for e in hs + as_)
+    # 替补节同为融合锚（「5 库法尔」）——归替补不冒充首发
+    assert len(lineup["home_bench"]) == 9
+    assert len(lineup["away_bench"]) == 9
+    assert (lineup["home_bench"][0]["num"], lineup["home_bench"][0]["pid"]) == (
+        "5",
+        "116458",
+    )
+
+
+def test_parse_detail_v1_modern_em_num_era_non_regression() -> None:
+    """非回归门：现代 em.num 页（2025-26 真页 2789503，现行规则服务窗）在
+    形态A/B 规则加入后解析结果不变（11+11+9/9，队长/首发首条金值）。"""
+    lineup = srct.parse_detail_page(_raw_detail("2789503"))["lineup"]
+    assert len(lineup["home_starters"]) == 11
+    assert len(lineup["away_starters"]) == 11
+    assert (lineup["home_starters"][0]["num"], lineup["home_starters"][0]["pid"]) == (
+        "1",
+        "113213",
+    )
+    assert len(lineup["home_bench"]) == 9
+    assert len(lineup["away_bench"]) == 9
+    assert (lineup["home_bench"][0]["num"], lineup["home_bench"][0]["pid"]) == (
+        "7",
+        "186860",
     )
 
 
