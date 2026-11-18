@@ -420,7 +420,7 @@ def test_rebuild_round_trip_and_idempotent(
     )
     store = CorpusStore(tmp_path / "corpus")
     report = ps.rebuild_prematch_standings(
-        face_db, store, duck_con, now="2026-11-13T00:00:00+00:00"
+        face_db, store, duck_con, now="2024-08-30T00:00:00+00:00"
     )
     # 两场准入 × 每场两队；无快照 → cv_uncovered 但仍入表（构造性 PIT 主从）
     assert report["rows"] == 4
@@ -433,7 +433,7 @@ def test_rebuild_round_trip_and_idempotent(
         """
     ).fetchall()
     assert [r["sid"] for r in rows] == ["s1", "s1", "s2", "s2"]
-    assert rows[0]["rebuilt_at"] == "2026-11-13T00:00:00+00:00"
+    assert rows[0]["rebuilt_at"] == "2024-08-30T00:00:00+00:00"
     # s2 赛前：甲 3 分
     s2 = {r["team_name"]: r["pts_total_pre"] for r in rows if r["sid"] == "s2"}
     assert s2 == {"丙": 0, "甲": 3}
@@ -445,7 +445,7 @@ def test_rebuild_round_trip_and_idempotent(
     assert state is not None
     # 重跑幂等
     again = ps.rebuild_prematch_standings(
-        face_db, store, duck_con, now="2026-11-13T01:00:00+00:00"
+        face_db, store, duck_con, now="2024-08-30T01:00:00+00:00"
     )
     assert again["rows"] == 4
     assert face_db.execute("SELECT COUNT(*) FROM prematch_standings").fetchone()[0] == 4
@@ -453,37 +453,41 @@ def test_rebuild_round_trip_and_idempotent(
     duck_con.close()
 
 
-def test_rebuild_admits_2015_16_era_with_pit_window(
+def test_rebuild_admits_2016_17_era_with_pit_window(
     tmp_path: Path, face_db: sqlite3.Connection
 ) -> None:
-    """票 11 E-70 扩窗：2023-24 起点只是首版准入范围非数据边界——corpus 赛果
-    2015-16 起全量在库即全量准入（2014-15 边界下仍不入）；旧季构造性 PIT
-    语义随行：同日早场（<12h 赛日窗）不入晚场赛前态、隔周场全累计。"""
+    """票 11 E-70 扩窗勘正（correctness F2）：SEASON_FROM=2016-17——「corpus
+    赛果 2015-16 全量在库」前提证伪（10 准入联赛 2015-16 格全部 2016-01
+    起半季，票 07 盘点把「455 场起」误读为全量）；2016-17 起逐格全量经
+    审查验证。旧季构造性 PIT 语义随行：同日早场（<12h 赛日窗）不入晚场
+    赛前态、隔周场全累计；2015-16 边界下不入。"""
     duck_con = duckdb.connect(":memory:")
     _seed_fixture_universe(
         duck_con,
         [
             _fixture_row(
-                "o1", "英超", "2015-16", "2015-08-08 12:45:00", "甲", "乙", 2, 0
+                "o1", "英超", "2016-17", "2016-08-08 12:45:00", "甲", "乙", 2, 0
             ),
             _fixture_row(
-                "o2", "英超", "2015-16", "2015-08-08 19:00:00", "丙", "甲", 1, 1
+                "o2", "英超", "2016-17", "2016-08-08 19:00:00", "丙", "甲", 1, 1
             ),
             _fixture_row(
-                "o3", "英超", "2015-16", "2015-08-15 19:00:00", "甲", "丁", 0, 3
+                "o3", "英超", "2016-17", "2016-08-15 19:00:00", "甲", "丁", 0, 3
             ),
             _fixture_row(
-                "x1", "英超", "2014-15", "2014-08-09 15:00:00", "甲", "乙", 1, 0
+                "x1", "英超", "2015-16", "2015-08-08 15:00:00", "甲", "乙", 1, 0
             ),
         ],
     )
     store = CorpusStore(tmp_path / "corpus")
+    # now=季内（在途季豁免场次判据；小 fixture 场次远低于双循环下界）
     report = ps.rebuild_prematch_standings(
-        face_db, store, duck_con, now="2026-11-18T00:00:00+00:00"
+        face_db, store, duck_con, now="2016-08-16T00:00:00+00:00"
     )
-    assert report["season_from"] == "2015-16"
-    assert report["rows"] == 6  # 三场×两队；2014-15 边界下不入
+    assert report["season_from"] == "2016-17"
+    assert report["rows"] == 6  # 三场×两队；2015-16 边界下不入
     assert report["cells_admitted"] == 1
+    assert report["cells_incomplete_rejected"] == 0
     # o2 与 o1 同日隔 6h15m < 12h 窗：甲赛前态不含 o1 战果（无快照→cv_uncovered
     # 仍准入——构造性 PIT 主从，旧季快照缺席同语义）
     o2 = face_db.execute(
@@ -497,6 +501,73 @@ def test_rebuild_admits_2015_16_era_with_pit_window(
         " WHERE sid='o3' AND team_name='甲'"
     ).fetchone()
     assert (o3["pts_total_pre"], o3["played_pre"]) == (4, 2)
+    store.close()
+    duck_con.close()
+
+
+def test_rebuild_completeness_guard_rejects_half_season_cell(
+    tmp_path: Path, face_db: sqlite3.Connection
+) -> None:
+    """edge-correct 票 11 correctness F2 回归：corpus 2015-16 格实为
+    2016-01 起半季（10 准入联赛全部如此——英超 190/380、英冠 265/552，
+    半季格 pts_pre=「1 月起零起点累计」非真实季内累计，~4,030 行无标记
+    语义错误）。逐格完整性守卫两判据：季始窗（首行 kickoff 月 ∉ 7-9 月
+    =格头缺）拒入；已完结季场次 <2/3×双循环下界拒入（在途季豁免——
+    尾部进行中非缺口）；命中行不入表+stats 单列可查。"""
+    duck_con = duckdb.connect(":memory:")
+    _seed_fixture_universe(
+        duck_con,
+        [
+            # 半季格形态：首行 kickoff 在 1 月（corpus 2015-16 格实态同构）
+            _fixture_row(
+                "h1", "英超", "2016-17", "2017-01-02 20:45:00", "甲", "乙", 2, 0
+            ),
+            # 完结季场次短缺：季始窗正常但 3 场 << 2/3×双循环（4 队下界 8）
+            _fixture_row(
+                "c1", "英冠", "2016-17", "2016-08-06 19:00:00", "丙", "丁", 1, 0
+            ),
+            _fixture_row(
+                "c2", "英冠", "2016-17", "2016-08-13 19:00:00", "戊", "丙", 0, 1
+            ),
+            _fixture_row(
+                "c3", "英冠", "2016-17", "2016-08-20 19:00:00", "丁", "戊", 1, 1
+            ),
+        ],
+    )
+    store = CorpusStore(tmp_path / "corpus")
+    report = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2026-11-18T00:00:00+00:00"
+    )
+    assert report["rows"] == 0
+    assert report["cells_incomplete_rejected"] == 2
+    reasons = {
+        (cell["league"], cell["season"]): cell["reason"]
+        for cell in report["incomplete_rejected"]
+    }
+    assert "season_head_gap" in reasons[("英超", "2016-17")]
+    assert "match_count_short" in reasons[("英冠", "2016-17")]
+    assert face_db.execute("SELECT COUNT(*) FROM prematch_standings").fetchone()[0] == 0
+    # 在途季豁免：同一短缺格 now=季内 ⇒ 场次判据不触发、正常准入
+    duck_con2 = duckdb.connect(":memory:")
+    _seed_fixture_universe(
+        duck_con2,
+        [
+            _fixture_row(
+                "c1", "英冠", "2016-17", "2016-08-06 19:00:00", "丙", "丁", 1, 0
+            ),
+            _fixture_row(
+                "c2", "英冠", "2016-17", "2016-08-13 19:00:00", "戊", "丙", 0, 1
+            ),
+        ],
+    )
+    try:
+        report2 = ps.rebuild_prematch_standings(
+            face_db, store, duck_con2, now="2016-08-14T00:00:00+00:00"
+        )
+        assert report2["cells_incomplete_rejected"] == 0
+        assert report2["rows"] == 4
+    finally:
+        duck_con2.close()
     store.close()
     duck_con.close()
 
@@ -530,7 +601,9 @@ def test_rebuild_resolves_team_id_via_club_seasons(
         ],
     )
     store = CorpusStore(tmp_path / "corpus")
-    report = ps.rebuild_prematch_standings(face_db, store, duck_con)
+    report = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2024-08-18T00:00:00+00:00"
+    )
     assert report["team_id_resolved"] == 2  # 英超两行
     assert report["team_id_missing"] == 2  # 土超无队籍面 → NULL 诚实缺
     rows = {
@@ -569,7 +642,9 @@ def test_rebuild_quarantines_disagreeing_cell(
             _bronze_row("s2", _snap_payload({"甲": 0}, {"乙": 0})),
         ],
     )
-    report = ps.rebuild_prematch_standings(face_db, store, duck_con)
+    report = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2024-08-30T00:00:00+00:00"
+    )
     assert report["cells_quarantined"] == 1
     assert report["rows"] == 0
     quarantined = report["quarantined"]
@@ -613,7 +688,9 @@ def test_rebuild_cv_degraded_parse_on_all_rows_dropped(
             ),
         ],
     )
-    report = ps.rebuild_prematch_standings(face_db, store, duck_con)
+    report = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2024-08-30T00:00:00+00:00"
+    )
     assert report["cells_admitted"] == 1
     assert report["cells_cv_uncovered"] == 0  # 有快照痕迹，不静默当真无快照
     assert report["cells_cv_degraded_parse"] == 1
@@ -650,7 +727,9 @@ def test_rebuild_snapshot_teams_unmatched_denominator_shrink(
         store,
         [_bronze_row("s2", _snap_payload({"甲甲": 3, "丙": 0}, {"乙": 0}))],
     )
-    report = ps.rebuild_prematch_standings(face_db, store, duck_con)
+    report = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2024-08-30T00:00:00+00:00"
+    )
     assert report["snapshot_teams_unmatched"] == 1  # 甲甲：不在任何 fixture 行
     assert report["snapshot_rows_dropped"] == 0
     # 分母缩水可见：n_obs=1（只剩乙客拆分可比；丙=真未出场不计），1.0 准入
@@ -691,7 +770,9 @@ def test_rebuild_degraded_duck_keeps_old_rows(
         ],
     )
     store = CorpusStore(tmp_path / "corpus")
-    ps.rebuild_prematch_standings(face_db, store, duck_con)
+    ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2024-08-18T00:00:00+00:00"
+    )
     assert face_db.execute("SELECT COUNT(*) FROM prematch_standings").fetchone()[0] == 2
     degraded = ps.rebuild_prematch_standings(face_db, store, None)
     assert degraded["rows"] == 0
@@ -790,44 +871,50 @@ def test_cli_prematch_standings_end_to_end(
     settings = Settings(corpus_root=tmp_path / "corpus", db_path=tmp_path / "goalx.db")
     store = CorpusStore(settings.corpus_root)
     root = store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
+    # 4 队完整双循环（12 场=每对主客两遇）：满足逐格完整性守卫场次下界
+    # （≥2/3×n(n−1)=8）——CLI 无 now 注入口，季完结后重跑亦不误拒
+    pairs = [
+        ("甲", "乙", 2, 0),
+        ("丙", "丁", 1, 1),
+        ("甲", "丙", 0, 3),
+        ("乙", "丁", 1, 1),
+        ("甲", "丁", 2, 2),
+        ("乙", "丙", 0, 1),
+    ]
+    matches = []
+    day = dt.datetime(2024, 8, 17, 15, 0)
+    for r, (h, a, hg, ag) in enumerate(pairs):
+        for leg, (hh, aa, gh, ga) in enumerate(((h, a, hg, ag), (a, h, ag, hg))):
+            kickoff = day + dt.timedelta(days=7 * r, hours=3 * leg)
+            matches.append(
+                {
+                    "sid": f"m{r}{leg}",
+                    "league": "英超",
+                    "kickoff": kickoff,
+                    "home": hh,
+                    "away": aa,
+                    "home_goals": gh,
+                    "away_goals": ga,
+                    "stage": "league",
+                    "day": kickoff.date().isoformat(),
+                }
+            )
     silver.write_partition(
         root / "season=2024-25" / "competition=英超",
-        [
-            {
-                "sid": "s1",
-                "league": "英超",
-                "kickoff": dt.datetime(2024, 8, 17, 15, 0),
-                "home": "甲",
-                "away": "乙",
-                "home_goals": 2,
-                "away_goals": 0,
-                "stage": "league",
-                "day": "2024-08-17",
-            },
-            {
-                "sid": "s2",
-                "league": "英超",
-                "kickoff": dt.datetime(2024, 8, 24, 15, 0),
-                "home": "丙",
-                "away": "甲",
-                "home_goals": 1,
-                "away_goals": 1,
-                "stage": "league",
-                "day": "2024-08-24",
-            },
-        ],
+        matches,
         srct_silver._FIXTURE_SCHEMA,
     )
     silver.write_dataset_meta(
         root,
-        {"silver_version": srct_silver.SILVER_VERSION, "built_at": "t", "rows": 2},
+        {"silver_version": srct_silver.SILVER_VERSION, "built_at": "t", "rows": 12},
     )
     corpus_duckdb.build_corpus_duckdb(store)
     store.close()
 
     cli._cmd_prematch_standings(args, settings=settings)
     payload = json.loads(capsys.readouterr().out)
-    assert payload["rows"] == 4
+    assert payload["rows"] == 24
+    assert payload["cells_incomplete_rejected"] == 0
 
     conn = sqlite3.connect(settings.db_path)
     conn.row_factory = sqlite3.Row
@@ -835,8 +922,10 @@ def test_cli_prematch_standings_end_to_end(
         rows = conn.execute(
             "SELECT sid, team_name, pts_total_pre FROM prematch_standings"
         ).fetchall()
-        assert len(rows) == 4
-        totals = {r["team_name"]: r["pts_total_pre"] for r in rows if r["sid"] == "s2"}
-        assert totals == {"丙": 0, "甲": 3}
+        assert len(rows) == 24
+        # m20=甲 0-3 丙（第 3 轮 leg0）：甲赛前=R0 两腿（m00 主胜+m01 客胜）
+        # =6 分；丙=R1 两腿两平=2 分
+        totals = {r["team_name"]: r["pts_total_pre"] for r in rows if r["sid"] == "m20"}
+        assert totals == {"甲": 6, "丙": 2}
     finally:
         conn.close()
