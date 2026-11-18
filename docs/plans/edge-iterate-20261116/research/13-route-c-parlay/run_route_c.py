@@ -68,6 +68,12 @@ append-only 不回改上文；原协议重读，判别面/增量门/选点零改
   未覆盖 2 注、注数守恒 2^k、三组网格+分离 λ 形态逐位一致）。
 - raw_dev 损失函数**不动**（换标准 Poisson deviance 另列修订，不与本
   修复混车）；E-39 三面门语义不动。
+- **线性声明澄清（correctness 批修 F5，append-only）**：t_scale 折算后
+  faces 对 λ 整体为**有理式**（分子 Σλ_k·核_k 与分母 Σλ_k·2^k 皆线性），
+  头注 §4「E 面线性于 λ」及核子张量段注释/输出文本「λ-线性核」按
+  「核_k 线性于 λ、faces=N·t_scale(λ)·线性组合」理解——核子张量预计算
+  与 SLSQP 内点优化的廉价性前提不受影响（t_scale 为标量函数，逐迭代
+  代价一次 dot）。
 
 用法（从工作树根）：
   uv run python docs/plans/edge-iterate-20261116/research/13-route-c-parlay/run_route_c.py --stage {selftest,run}
@@ -209,6 +215,17 @@ _POW2 = np.array([1.0, 2.0, 4.0, 8.0])
 def t_scale(lam: np.ndarray) -> float:
     """实体票数折算：T/N=1/Σλ_k·2^k（λ=实体票双选度分布）。"""
     return 1.0 / float(np.dot(np.asarray(lam, float), _POW2))
+
+
+def scaled_face(k_row, lam: np.ndarray, n):
+    """面值折算单点（correctness 批修 F1）：n·t_scale(λ)·(K@λ)。
+
+    修订 2 实体票口径的 T 折算原先散布 7 处手工同步（faces/fit_lambda.
+    faces/faces_at/e9_at/obj9/e9_tr_sel/E1E2 诊断），金值门只覆盖
+    PeriodFace.faces 一处——收敛为本 helper 供全部路径调用，折算语义
+    单点可审（E1 的 F14 因子由调用处乘，不入本式）。
+    """
+    return n * t_scale(lam) * (np.asarray(k_row) @ lam)
 # 装配钉值（gate2 PIN 逐字拷贝——板转正路径断，见头注）。面级钉=硬门
 # （判读面身份：n/train/test/双 sumN）；库级覆盖计数=信息审计（2026-11-17
 # 实测漂移：ttt14 1625→1627、goals4 113→128、drop_unres 1125→1127——
@@ -370,10 +387,9 @@ class PeriodFace:
         头注修订 2）：E*=N·t_scale·Σ_kλ_k·核_k。
         """
         K1, K2, K9 = self.kernels()
-        ts = t_scale(lam)
-        e1 = n1 * ts * self.F14 * float(np.dot(lam, K1))
-        e2 = n1 * ts * float(np.dot(lam, K2))
-        e9 = n9 * ts * float(np.dot(lam, K9))
+        e1 = self.F14 * scaled_face(K1, lam, n1)  # T 折算单点=scaled_face（F1）
+        e2 = scaled_face(K2, lam, n1)
+        e9 = scaled_face(K9, lam, n9)
         return e1, e2, e9
 
 
@@ -473,10 +489,9 @@ def fit_lambda(K_tr: dict, w_tr: dict, starts: list[np.ndarray]) -> tuple[np.nda
     from scipy.optimize import minimize
 
     def faces(lam: np.ndarray):
-        ts = t_scale(lam)  # 修订 2：实体票数 T=N·t_scale
-        e1 = K_tr["n1"] * ts * K_tr["F14"] * (K_tr["K1"] @ lam)
-        e2 = K_tr["n1"] * ts * (K_tr["K2"] @ lam)  # K2（LOO 式）已内含兄弟注
-        e9 = K_tr["n9"] * ts * (K_tr["K9"] @ lam)
+        e1 = K_tr["F14"] * scaled_face(K_tr["K1"], lam, K_tr["n1"])  # F1：T 折算单点
+        e2 = scaled_face(K_tr["K2"], lam, K_tr["n1"])  # K2（LOO 式）已内含兄弟注
+        e9 = scaled_face(K_tr["K9"], lam, K_tr["n9"])
         return e1, e2, e9
 
     def obj(lam: np.ndarray) -> float:
@@ -573,10 +588,9 @@ def main_run() -> int:
 
     def faces_at(g, lam, idx, n1, n9):
         kr = kern[g]
-        ts = t_scale(lam)  # 修订 2：实体票数 T=N·t_scale
-        e1 = n1 * ts * kr["F14"][idx] * (kr["K1"][idx] @ lam)
-        e2 = n1 * ts * (kr["K2"][idx] @ lam)  # K2（LOO 式）已内含兄弟注
-        e9 = n9 * ts * (kr["K9"][idx] @ lam)
+        e1 = kr["F14"][idx] * scaled_face(kr["K1"][idx], lam, n1)  # F1：T 折算单点
+        e2 = scaled_face(kr["K2"][idx], lam, n1)  # K2（LOO 式）已内含兄弟注
+        e9 = scaled_face(kr["K9"][idx], lam, n9)
         return e1, e2, e9
 
     say("[2) 全网格逐点：λ̂（SLSQP）+ train raw dev + test 三面 z（禁挑格）")
@@ -803,7 +817,7 @@ def main_run_separated() -> int:
               np.array([0.85, 0.1, 0.04, 0.01])]
 
     def e9_at(g, lam, idx, n9):
-        return n9 * t_scale(lam) * (kern[g]["K9"][idx] @ lam)  # 修订 2：T 折算
+        return scaled_face(kern[g]["K9"][idx], lam, n9)  # F1：T 折算单点
 
     say("[2) 选点：train 任9 面 raw deviance（修订 1 分离目标）+ 全网格 W_rj test z")
     rows = []
@@ -811,7 +825,7 @@ def main_run_separated() -> int:
         K9_tr = kern[g]["K9"][tr_idx]
 
         def obj9(lam: np.ndarray) -> float:
-            return raw_dev(w9_tr, n9_tr * t_scale(lam) * (K9_tr @ lam))  # 修订 2：T 折算
+            return raw_dev(w9_tr, scaled_face(K9_tr, lam, n9_tr))  # F1：T 折算单点
 
         from scipy.optimize import minimize
         best_x, best_f = None, math.inf
@@ -859,9 +873,9 @@ def main_run_separated() -> int:
     phiB = {"W_rj_u": max(quasi_phi(w9_tr, b9u_tr * L9u), 1.0),
             "W_rj_f": max(quasi_phi(w9_tr, b9f_tr * L9f), 1.0)}
     den_faces = {"W_rj_u": b9u_te * L9u, "W_rj_f": b9f_te * L9f}
-    e9_tr_sel = n9_tr * t_scale(np.array(sel["lam"])) * (
-        kern[(sel["kappa"], sel["beta"], sel["eps"])]["K9"][tr_idx] @ np.array(sel["lam"])
-    )  # 修订 2：T 折算
+    e9_tr_sel = scaled_face(
+        kern[(sel["kappa"], sel["beta"], sel["eps"])]["K9"][tr_idx],
+        np.array(sel["lam"]), n9_tr)  # F1：T 折算单点
     phiN9 = max(quasi_phi(w9_tr, e9_tr_sel), 1.0)
     e9_sel = sel["_e9_te"]
     gate_detail = {}
@@ -894,9 +908,9 @@ def main_run_separated() -> int:
     # 14场 伴随诊断列（族选点的 E1/E2 z——不进门；门由基线 B 承载 z=−0.69/−0.56 在案）
     g_sel = (sel["kappa"], sel["beta"], sel["eps"])
     lam_sel = np.array(sel["lam"])
-    ts_sel = t_scale(lam_sel)  # 修订 2：T 折算
-    e1_diag = n1_te * ts_sel * kern[g_sel]["F14"][te_idx] * (kern[g_sel]["K1"][te_idx] @ lam_sel)
-    e2_diag = n1_te * ts_sel * (kern[g_sel]["K2"][te_idx] @ lam_sel)
+    e1_diag = (kern[g_sel]["F14"][te_idx]
+               * scaled_face(kern[g_sel]["K1"][te_idx], lam_sel, n1_te))  # F1：T 折算单点
+    e2_diag = scaled_face(kern[g_sel]["K2"][te_idx], lam_sel, n1_te)
     say("[4) 14场 伴随诊断（不进门；门=基线 B 在案 z=−0.69/−0.56）")
     say("  族选点 14场 z：W1 %+.2f W2 %+.2f（诊断列）" %
         (z_face(w1_te, e1_diag), z_face(w2_te, e2_diag)))

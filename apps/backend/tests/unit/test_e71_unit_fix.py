@@ -6,6 +6,12 @@
 run_route_c.PeriodFace.faces 必须与金值逐位一致（rel 1e-9，脚本 selftest
 先例容差）——一致是路线 C 重跑前置条件（票 03 冻结判据）。
 
+容差语义注记（correctness 批修 F3）：「逐位一致」的实际断言=
+pytest.approx(rel=1e-9, abs=1e-12)——真值量级 ≲1e-12 的退化角点
+（14 腿 fair 积路径等）实为 abs 1e-12 **地板语义**（两实现各自的
+浮点求和序在最后几位可差 ≳1 ulp，地板吸收之），非字面逐位相等；
+非退化量级才是 rel 1e-9 主导。
+
 修复语义（E-71 修订 2，实体票口径）：
 
 1. 基本注数：λ_k=实体票上恰 k 个双选腿的分布；k 双选展开 2^k 基本注 ⇒
@@ -271,3 +277,71 @@ def test_faces_match_gold_settler_separated_lam() -> None:
     assert e1 == pytest.approx(g1, rel=1e-9, abs=1e-12)
     assert e2 == pytest.approx(g2, rel=1e-9, abs=1e-12)
     assert e9 == pytest.approx(g9, rel=1e-9, abs=1e-12)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("kappa", "beta", "eps"), _GRID)
+def test_per_k_kernels_match_gold(kappa: float, beta: float, eps: float) -> None:
+    """F2 跨 k 抵消盲区：逐 k 核 vs 结算器 per_kd 按 k 聚合。
+
+    既有门只断言 Σ_kλ_k·核_k 的面值和——逐 k 分歧可在跨 k 求和中
+    抵消（Σ_kλ_k·Δ_k=0 型错误不可见）。逐 k 钉死：解析 F14·K1[k] /
+    K2[k] / K9[k] == Σ_D p(D|k)·(w1/w2/w9)(D)（p(D|k)=∏_D w/e_k(w)；
+    n=1 下 faces 逐 k 贡献=λ_k/Σλ·2^k·左式，λ_k>0 时两侧公共因子
+    约去即本断言——与 test_faces_match_gold_settler 合起来面值和与
+    逐 k 分布双钉）。
+    """
+    gold = independent_settler(_LEGS, _LAM, beta, eps, kappa)
+    pf = run_route_c.PeriodFace(_LEGS, kappa, beta, eps)
+    k1, k2, k9 = pf.kernels()
+    hot = _F.max(axis=1)
+    w = np.power(hot, beta)
+    for k in range(4):
+        subs = list(itertools.combinations(range(N_LEG), k))
+        ew = math.fsum(math.prod(w[i] for i in d) for d in subs)
+        g1 = math.fsum(
+            math.prod(w[i] for i in d) / ew * gold["per_kd"][(k, d)]["w1"] for d in subs
+        )
+        g2 = math.fsum(
+            math.prod(w[i] for i in d) / ew * gold["per_kd"][(k, d)]["w2"] for d in subs
+        )
+        g9 = math.fsum(
+            math.prod(w[i] for i in d) / ew * gold["per_kd"][(k, d)]["w9"] for d in subs
+        )
+        assert pf.F14 * k1[k] == pytest.approx(g1, rel=1e-9, abs=1e-12), (
+            f"K1[{k}] κ={kappa}: {pf.F14 * k1[k]} vs {g1}"
+        )
+        assert k2[k] == pytest.approx(g2, rel=1e-9, abs=1e-12), (
+            f"K2[{k}] κ={kappa}: {k2[k]} vs {g2}"
+        )
+        assert k9[k] == pytest.approx(g9, rel=1e-9, abs=1e-12), (
+            f"K9[{k}] κ={kappa}: {k9[k]} vs {g9}"
+        )
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_zero_fair_uncovered_leg_divergence_pinned() -> None:
+    """F6 零 fair 未覆盖腿：解析核 0/0=NaN vs 结算器有限值——钉现状。
+
+    点质量腿 f=(1,0,0)、观测落真第三向（o=1∉top2）⇒ fw=0 且 cov=0 ⇒
+    解析 K1 的 a=w·cov/fw=0/0 → K1[k≥1] NaN、K2[0] 的 prod0/fw=0/0
+    → NaN（faces=(NaN, NaN, 有限)）；独立结算器逐票直积无除零 ⇒
+    faces/per_kd 全有限。run 路径 isfinite fail-loud 兜底
+    （main_run/main_run_separated 面值非有限即退出）——本门只钉
+    现状语义（NaN 不改为有限），不改运行行为；divide RuntimeWarning
+    为现状副产，marker 豁免之。
+    """
+    legs = _certain_legs(13, ([1.0, 0.0, 0.0], 1))
+    pf = run_route_c.PeriodFace(legs, 1.0, 0.5, 1.0)
+    k1, k2, _k9 = pf.kernels()
+    assert np.isnan(k1[1:]).all()  # 0/0 经 esp DP 传播（k1[0]=e_0=1 恒有限）
+    assert np.isnan(k2[0])  # prod0/fw 的 0/0（k≥1 子集式有限）
+    e1, e2, e9 = pf.faces(_LAM, 1.0, 1.0)
+    assert math.isnan(e1)  # F14=0 · inf/NaN 核
+    assert math.isnan(e2)
+    assert math.isfinite(e9)  # k9 走 good 掩码（u 全 0 ⇒ 空和=0）
+    gold = independent_settler(legs, _LAM, 0.5, 1.0, 1.0)
+    assert all(math.isfinite(x) for x in gold["faces"])  # 金值有限（分歧钉死）
+    assert all(
+        math.isfinite(v) for row in gold["per_kd"].values() for v in row.values()
+    )
