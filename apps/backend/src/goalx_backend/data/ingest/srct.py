@@ -1042,17 +1042,25 @@ def _detail_v3_entries(seg: str) -> dict[str, list[dict[str, object]]]:
 
 
 def _detail_v3_lineup(text: str) -> dict[str, object]:
-    """旧模板阵容：plays 容器（首发）+ backupPlay（替补），块缺=空。"""
+    """
+    旧模板阵容：plays 容器（首发）+ backupPlay（替补），块缺=空。
+
+    替补容器两代变体（票 11 E-70 修复B）：``class="backupPlay"``（2016-19）
+    与 ``class="backupPlay backupPlay2"``（2019-20 起；E0/E1 raw 普查变体
+    100%、plain 0 页）——段终结与替补定位按 ``class="backupPlay`` 前缀统一
+    命中；修复前字面量失配变体页致 plays 段吞入替补、首发出 18-20/侧被
+    11+11 滤拒。
+    """
     starters: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     bench: dict[str, list[dict[str, object]]] = {"home": [], "guest": []}
     plays_at = text.find('class="plays"')
     if plays_at >= 0:
         starters = _detail_v3_entries(
             _seg_until(
-                text, plays_at, ('class="backupPlay"', 'class="hurtPlay"', 'id="icons"')
+                text, plays_at, ('class="backupPlay', 'class="hurtPlay"', 'id="icons"')
             )
         )
-    bench_at = text.find('class="backupPlay"')
+    bench_at = text.find('class="backupPlay')
     if bench_at >= 0:
         bench = _detail_v3_entries(
             _seg_until(text, bench_at, ('class="hurtPlay"', 'id="icons"'))

@@ -1683,3 +1683,31 @@ def test_parse_odds_page_names_extracts_english_vars() -> None:
 def test_parse_odds_page_names_missing_vars_return_none() -> None:
     """缺 var 的页不猜名（None 对子，调用方计 miss 不落行）。"""
     assert srct.parse_odds_page_names(b'var game=Array("");') == (None, None)
+
+
+def test_parse_detail_v3_backup_play2_terminator() -> None:
+    """修复B（票 07 Bug B）：替补容器变体 class="backupPlay backupPlay2"（死区
+    E0/E1 全域 6,524 页 100% 为变体、plain 形态 0 页）——修复前 plays 段吞入
+    替补出 18/侧被 11+11 滤拒；修复后首发/替补分节（2019-20=替补 7 人年代）。"""
+    lineup = srct.parse_detail_page_v3(_raw_detail("1720823"))["lineup"]
+    hs, as_ = lineup["home_starters"], lineup["away_starters"]
+    assert len(hs) == 11  # 修复前 18/侧（XI+替补并流实锤）
+    assert len(as_) == 11
+    assert (hs[0]["num"], hs[0]["name"], hs[0]["pid"]) == ("1", "希顿", "1622")
+    assert (as_[0]["num"], as_[0]["pid"]) == ("13", "64744")
+    assert all(e["pid"] for e in hs + as_)
+    assert len(lineup["home_bench"]) == 7
+    assert len(lineup["away_bench"]) == 7
+    assert lineup["home_bench"][0]["pid"] == "140597"  # 39 戴维斯
+
+
+def test_parse_detail_dispatch_dead_zone_routes_recovered() -> None:
+    """分发入口非回归：死区页经 dispatch（非直连 v1/v3）即回补路径实态——
+    新模板页（现场分析先查）→v1 形态A/B；旧模板 2019-20 页→v3。"""
+    for sid in ("2213910", "2213664"):
+        lineup = srct.parse_detail_dispatch(_raw_detail(sid))["lineup"]
+        assert len(lineup["home_starters"]) == 11
+        assert len(lineup["away_starters"]) == 11
+    v3_lineup = srct.parse_detail_dispatch(_raw_detail("1720823"))["lineup"]
+    assert len(v3_lineup["home_starters"]) == 11
+    assert len(v3_lineup["home_bench"]) == 7
