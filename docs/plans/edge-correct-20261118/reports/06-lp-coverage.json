@@ -1,0 +1,138 @@
+{
+  "built_at": "2026-11-18T18:42:14+08:00",
+  "stage": "menu",
+  "ticket": "edge-correct/06-jc-menu 读数一（LP 覆盖）",
+  "script_sha256_16": "d4541f1a291f6530",
+  "bronze": {
+    "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
+    "sha256_16": "f1175c648a44160b",
+    "matches": 74150
+  },
+  "determinism": "LP/HiGHS 确定性求解，零采样零种子",
+  "design": {
+    "state_space": "FT 行 73（30 显式比分+41 尾部净胜球行+2 极端行）×半场 3（hafu 在场 219 行）——每合约支付逐行常值（可测性由构造+S1 断言）",
+    "contracts": "singleList 单关资格玩法 × ≤t 末笔全价有效行全部格",
+    "arms": {
+      "stop": "停售锚时钟 t_stop=sale_stop_ms(kickoff) 同刻快照（桥面子集）",
+      "close": "各玩法末笔行（E-45 close 锚，全场；跨玩法非同步注记）"
+    },
+    "lp": "c*=min 1ᵀx s.t. Ax≥1, x≥0（scipy/HiGHS）",
+    "menu_red_line": "只买独立单关票；同场不同玩法不能混过关（不涉过关）"
+  },
+  "single_open_rate": {
+    "had": {
+      "play_present": 71811,
+      "single_open": 6151,
+      "rate": 0.0857
+    },
+    "hhad": {
+      "play_present": 74150,
+      "single_open": 503,
+      "rate": 0.0068
+    },
+    "ttg": {
+      "play_present": 74150,
+      "single_open": 73422,
+      "rate": 0.9902
+    },
+    "crs": {
+      "play_present": 74147,
+      "single_open": 74147,
+      "rate": 1.0
+    },
+    "hafu": {
+      "play_present": 74024,
+      "single_open": 73297,
+      "rate": 0.9902
+    }
+  },
+  "audit": {
+    "row_ts_unsorted_events": 1,
+    "dual_cert_checks": {
+      "stop": 56,
+      "close": 153
+    }
+  },
+  "arms": {
+    "stop": {
+      "snapshots": 30623,
+      "exclusions": {
+        "no_kickoff": 43527
+      },
+      "snapshot_audit": {
+        "single_off_had": 26117,
+        "single_off_hhad": 30371,
+        "single_off_ttg": 227,
+        "single_off_hafu": 226
+      },
+      "c_star": {
+        "n": 30623,
+        "min": 1.1090497151459946,
+        "p1": 1.1261156123028504,
+        "p5": 1.1294534886084182,
+        "p50": 1.2539655075597576,
+        "p95": 1.3137907470832806,
+        "max": 1.4599213987460058
+      },
+      "below_1": 0,
+      "below_0_99": 0,
+      "below_0_95": 0,
+      "by_year_min": {
+        "2016": 1.120034,
+        "2017": 1.126739,
+        "2018": 1.126984,
+        "2019": 1.115344,
+        "2020": 1.10905,
+        "2021": 1.132054,
+        "2022": 1.135055,
+        "2023": 1.136089,
+        "2024": 1.120063,
+        "2025": 1.125153,
+        "2026": 1.126423
+      },
+      "candidates": [],
+      "candidates_total": 0
+    },
+    "close": {
+      "snapshots": 74150,
+      "exclusions": {},
+      "snapshot_audit": {
+        "single_off_had": 65660,
+        "single_off_hhad": 73647,
+        "single_off_ttg": 728,
+        "single_off_hafu": 727
+      },
+      "c_star": {
+        "n": 74150,
+        "min": 1.1101658573688034,
+        "p1": 1.12661790323487,
+        "p5": 1.1297356172262858,
+        "p50": 1.2881191612783094,
+        "p95": 1.313918524412597,
+        "max": 1.459947268248992
+      },
+      "below_1": 0,
+      "below_0_99": 0,
+      "below_0_95": 0,
+      "by_year_min": {
+        "2016": 1.119976,
+        "2017": 1.112434,
+        "2018": 1.12653,
+        "2019": 1.116052,
+        "2020": 1.118075,
+        "2021": 1.110166,
+        "2022": 1.135055,
+        "2023": 1.136089,
+        "2024": 1.126814,
+        "2025": 1.125063,
+        "2026": 1.12709
+      },
+      "candidates": [],
+      "candidates_total": 0
+    }
+  },
+  "integerization": {
+    "triggered": false,
+    "note": "无 c*<1 候选——执行摩擦复核分支未触发"
+  }
+}

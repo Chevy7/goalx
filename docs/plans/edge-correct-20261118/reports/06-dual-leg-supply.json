@@ -1,0 +1,268 @@
+{
+  "built_at": "2026-11-18T18:42:30+08:00",
+  "stage": "supply",
+  "ticket": "edge-correct/06-jc-menu 读数二（双优势腿供给）",
+  "script_sha256_16": "d4541f1a291f6530",
+  "inputs": {
+    "tickets_parquet": "A 完整候选面（票 01 冻结件，D1 身份门过）",
+    "s1_league_kickoff": "s1_ah_asof.parquet（league/kickoff/season）",
+    "window": "sales_day=停售锚时钟销售日（票 01 t_dec 的北京日）"
+  },
+  "determinism": "纯计数统计，零采样零种子",
+  "supply": {
+    "candidate_legs": 3561,
+    "leg_ev_ge3pct": 3561,
+    "leg_ev_stats": {
+      "n": 3561,
+      "min": 0.1559740383667747,
+      "p1": 0.16434403044442614,
+      "p5": 0.17614313585611607,
+      "p50": 0.2992479798065617,
+      "p95": 0.7563169714866316,
+      "max": 1.9880543487161324
+    },
+    "windows_total": 1309,
+    "windows_ge2": 687,
+    "legs_in_multi_windows": 2939,
+    "max_per_window": 22,
+    "median_per_window_nonzero": 2.0,
+    "total_pairs_C(n,2)": 8600,
+    "pairs": {
+      "total": 8600,
+      "same_league": 1534,
+      "epl_epl": 207,
+      "same_slate_ko_lt_2h": 4111,
+      "near_indep_proxy_diff_league_ko_ge_2h": 3946,
+      "shared_match_main_vs_pair": 375
+    },
+    "pair_share": {
+      "same_league": 0.1784,
+      "epl_epl": 0.0241,
+      "same_slate": 0.478,
+      "near_indep_proxy": 0.4588
+    }
+  },
+  "epl_supply": {
+    "epl_candidate_legs": 396,
+    "epl_candidate_windows": 266,
+    "epl_windows_ge2": 80,
+    "bridge_epl_menu_per_window": {
+      "n": 266,
+      "min": 1.0,
+      "p1": 1.0,
+      "p5": 1.0,
+      "p50": 4.0,
+      "p95": 8.0,
+      "max": 10.0
+    },
+    "candidate_over_menu_ratio": {
+      "n": 266,
+      "min": 0.111,
+      "p1": 0.111,
+      "p5": 0.125,
+      "p50": 0.333,
+      "p95": 1.0,
+      "max": 1.0
+    },
+    "bridge_jc_menu_per_window_median": 6.0,
+    "scope_note": "桥面（=候选所在面）口径：bronze∩桥 kickoff 的英超场数/销售日"
+  },
+  "by_season": {
+    "2015-16": {
+      "windows": 92,
+      "windows_ge2": 61,
+      "legs": 442
+    },
+    "2016-17": {
+      "windows": 205,
+      "windows_ge2": 154,
+      "legs": 1020
+    },
+    "2017-18": {
+      "windows": 185,
+      "windows_ge2": 135,
+      "legs": 658
+    },
+    "2018-19": {
+      "windows": 143,
+      "windows_ge2": 85,
+      "legs": 374
+    },
+    "2019-20": {
+      "windows": 97,
+      "windows_ge2": 41,
+      "legs": 156
+    },
+    "2020-21": {
+      "windows": 114,
+      "windows_ge2": 47,
+      "legs": 194
+    },
+    "2021-22": {
+      "windows": 98,
+      "windows_ge2": 35,
+      "legs": 160
+    },
+    "2022-23": {
+      "windows": 84,
+      "windows_ge2": 28,
+      "legs": 125
+    },
+    "2023-24": {
+      "windows": 61,
+      "windows_ge2": 17,
+      "legs": 84
+    },
+    "2024-25": {
+      "windows": 106,
+      "windows_ge2": 34,
+      "legs": 154
+    },
+    "2025-26": {
+      "windows": 124,
+      "windows_ge2": 50,
+      "legs": 194
+    }
+  },
+  "top_windows": [
+    {
+      "sales_day": "2016-09-24",
+      "n": 22,
+      "leagues": {
+        "德甲": 2,
+        "英超": 4,
+        "英冠": 3,
+        "苏超": 2,
+        "西甲": 3,
+        "葡超": 1,
+        "挪超": 1,
+        "意甲": 1,
+        "荷甲": 2,
+        "法甲": 2,
+        "比甲": 1
+      }
+    },
+    {
+      "sales_day": "2016-11-19",
+      "n": 21,
+      "leagues": {
+        "西甲": 3,
+        "英超": 5,
+        "德甲": 3,
+        "英冠": 4,
+        "苏超": 1,
+        "荷甲": 2,
+        "比甲": 1,
+        "法甲": 2
+      }
+    },
+    {
+      "sales_day": "2016-08-13",
+      "n": 19,
+      "leagues": {
+        "英超": 4,
+        "英冠": 5,
+        "苏超": 3,
+        "法甲": 4,
+        "比甲": 1,
+        "葡超": 1,
+        "荷甲": 1
+      }
+    },
+    {
+      "sales_day": "2016-04-02",
+      "n": 18,
+      "leagues": {
+        "英冠": 4,
+        "德甲": 1,
+        "挪超": 2,
+        "英超": 6,
+        "苏超": 1,
+        "西甲": 1,
+        "荷甲": 2,
+        "意甲": 1
+      }
+    },
+    {
+      "sales_day": "2016-04-09",
+      "n": 18,
+      "leagues": {
+        "英超": 4,
+        "德甲": 3,
+        "英冠": 3,
+        "法甲": 4,
+        "西甲": 1,
+        "葡超": 1,
+        "荷甲": 1,
+        "意甲": 1
+      }
+    },
+    {
+      "sales_day": "2016-04-30",
+      "n": 18,
+      "leagues": {
+        "法甲": 4,
+        "挪超": 1,
+        "英超": 4,
+        "英冠": 3,
+        "苏超": 1,
+        "葡超": 2,
+        "西甲": 2,
+        "意甲": 1
+      }
+    },
+    {
+      "sales_day": "2016-05-07",
+      "n": 18,
+      "leagues": {
+        "英冠": 3,
+        "英超": 2,
+        "德甲": 2,
+        "苏超": 4,
+        "意甲": 2,
+        "法甲": 5
+      }
+    },
+    {
+      "sales_day": "2016-09-17",
+      "n": 18,
+      "leagues": {
+        "德甲": 1,
+        "英超": 2,
+        "英冠": 6,
+        "西甲": 2,
+        "葡超": 1,
+        "法甲": 4,
+        "比甲": 1,
+        "意甲": 1
+      }
+    },
+    {
+      "sales_day": "2016-11-05",
+      "n": 18,
+      "leagues": {
+        "德甲": 3,
+        "英冠": 6,
+        "苏超": 2,
+        "荷甲": 1,
+        "西甲": 1,
+        "葡超": 1,
+        "比甲": 2,
+        "法甲": 2
+      }
+    },
+    {
+      "sales_day": "2016-04-16",
+      "n": 16,
+      "leagues": {
+        "英超": 5,
+        "德甲": 3,
+        "英冠": 3,
+        "西甲": 2,
+        "法甲": 2,
+        "意甲": 1
+      }
+    }
+  ],
+  "verdict_note": "供给非零（窗口级计数）；(1.03)²−1=+6.09% 为假设性框架——本票不假设其存在，只数供给；组合优化器不建（票面）"
+}
