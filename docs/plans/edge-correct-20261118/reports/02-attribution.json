@@ -1,0 +1,201 @@
+{
+  "built_at": "2026-11-18T16:55:46+08:00",
+  "stage": "attribute",
+  "ticket": "edge-correct/02-e69-rerun-power 读数三（审查方向二A）",
+  "prereg_appendix_commit": "ec5ba20d98a48a1b1762079eb1d10b0186801589",
+  "script_sha256_16": "79f48c2385a6ae18",
+  "seeds": {
+    "bootstrap": 20261118,
+    "B": 10000
+  },
+  "three_accounts": {
+    "main_leg_shadow": {
+      "face": "主腿影子账（单独结算；无单关资格仅归因不作可执行）",
+      "tickets": 3561,
+      "hits": 640,
+      "stake_total": 7122.0,
+      "profit_total": -1070.12,
+      "roi_point": -0.15025554619488907,
+      "week_cluster_ci": {
+        "n_clusters": 419,
+        "point": -0.1502555461948891,
+        "ci_lo": -0.2101926560015168,
+        "ci_hi": -0.08965717031820075
+      },
+      "bet_ci": {
+        "n_bets": 3561,
+        "point": -0.15025554619488907,
+        "ci_lo": -0.21171777590564447,
+        "ci_hi": -0.0873341757933165
+      }
+    },
+    "whole_ticket": {
+      "face": "整票账（实际可售结构结算）",
+      "tickets": 3561,
+      "hits": 468,
+      "stake_total": 7122.0,
+      "profit_total": -1680.1563999999998,
+      "roi_point": -0.23591075540578488,
+      "week_cluster_ci": {
+        "n_clusters": 419,
+        "point": -0.2359107554057849,
+        "ci_lo": -0.3016010470960781,
+        "ci_hi": -0.17018973542268337
+      },
+      "bet_ci": {
+        "n_bets": 3561,
+        "point": -0.23591075540578488,
+        "ci_lo": -0.30301876509407466,
+        "ci_hi": -0.16718157188991864
+      }
+    },
+    "pair_leg_shadow": {
+      "face": "配腿影子账（机械配腿单独结算）",
+      "tickets": 3561,
+      "hits": 2638,
+      "stake_total": 7122.0,
+      "profit_total": -655.76,
+      "roi_point": -0.0920752597584948,
+      "week_cluster_ci": {
+        "n_clusters": 419,
+        "point": -0.0920752597584948,
+        "ci_lo": -0.12490786933965743,
+        "ci_hi": -0.06032518409299921
+      },
+      "bet_ci": {
+        "n_bets": 3561,
+        "point": -0.0920752597584948,
+        "ci_lo": -0.11037917719741645,
+        "ci_hi": -0.07370661331086772
+      }
+    },
+    "structure_term": {
+      "face": "串联结构项（相关性+双重抽水结构；分解恒等式逐票闭合）",
+      "tickets": 3561,
+      "hits": 468,
+      "stake_total": 7122.0,
+      "profit_total": 45.723600000000005,
+      "roi_point": 0.00642005054759899,
+      "week_cluster_ci": {
+        "n_clusters": 419,
+        "point": 0.00642005054759899,
+        "ci_lo": -0.026069285232730784,
+        "ci_hi": 0.03937798931567969
+      },
+      "bet_ci": {
+        "n_bets": 3561,
+        "point": 0.00642005054759899,
+        "ci_lo": -0.02921349129458018,
+        "ci_hi": 0.04140442080876156
+      }
+    },
+    "identity_check": "PASS（整票利润=主腿影子+配腿影子+串联结构项，逐票 |Δ|<1e-9）"
+  },
+  "kickoff_horizon_account": {
+    "face": "主腿影子账·kickoff 视界末笔价（同线同格才可比）",
+    "tickets": 3561,
+    "exclusions": {
+      "missing_tick": 0,
+      "line_changed": 0,
+      "comparable": 3561
+    },
+    "roi_point": -0.14636899747262005,
+    "week_cluster_ci": {
+      "n_clusters": 419,
+      "point": -0.14636899747262005,
+      "ci_lo": -0.20641339758314192,
+      "ci_hi": -0.0860305338500154
+    },
+    "bet_ci": {
+      "n_bets": 3561,
+      "point": -0.14636899747262005,
+      "ci_lo": -0.2079786576804269,
+      "ci_hi": -0.08293098848638025
+    },
+    "price_drift_median": 0.0,
+    "price_drift_mean": 0.006455281343379977
+  },
+  "failure_layers": {
+    "L1_main_leg_no_edge": {
+      "main_shadow_roi": -0.15025554619488907,
+      "ci": {
+        "n_clusters": 419,
+        "point": -0.1502555461948891,
+        "ci_lo": -0.2101926560015168,
+        "ci_hi": -0.08965717031820075
+      },
+      "reading": "主腿影子账单独结算即深负 ⇒ 主腿无优势层成立"
+    },
+    "L2_edge_vs_pair_vig": {
+      "whole_minus_main_pp": -8.57,
+      "pair_shadow_roi": -0.0920752597584948,
+      "structure_term_roi": 0.00642005054759899,
+      "note": "整票−主腿影子=配腿+串联结构代价；配腿影子≈had 热门抽水读数、串联结构项=相关性+双抽水结构差"
+    },
+    "L3_info_disappears_at_sale_time": {
+      "kickoff_minus_stop_roi_pp": 0.39,
+      "kick_roi": -0.14636899747262005,
+      "ev_decay": {
+        "ev_ticket_stop_mean": 0.20094029131628852,
+        "ev_ticket_kickoff_mean_comparable": 0.20881617272594621,
+        "note": "同选择同模型概率，主腿价换 kickoff 视界末笔（可比子集）"
+      },
+      "price_drift_median": 0.0
+    },
+    "L4_tax_and_concentration": {
+      "weeks": 419,
+      "loss_weeks": 298,
+      "worst5_weeks": [
+        {
+          "week": "2016-W44",
+          "profit": -52.93,
+          "share_of_total_loss": 0.0315
+        },
+        {
+          "week": "2016-W11",
+          "profit": -50.21,
+          "share_of_total_loss": 0.0299
+        },
+        {
+          "week": "2017-W39",
+          "profit": -45.12,
+          "share_of_total_loss": 0.0269
+        },
+        {
+          "week": "2016-W18",
+          "profit": -44.55,
+          "share_of_total_loss": 0.0265
+        },
+        {
+          "week": "2016-W32",
+          "profit": -40.73,
+          "share_of_total_loss": 0.0242
+        }
+      ],
+      "worst5_share_of_total_loss": 0.139,
+      "restored_subset": {
+        "tickets": 433,
+        "loss_share_of_total": 0.5154,
+        "cell_mix": {
+          "a": 123,
+          "h": 310
+        }
+      },
+      "pair_legs": {
+        "distinct_pair_mids": 1722,
+        "max_tickets_on_one_pair": 15,
+        "top5_pair_ticket_share": 0.0197
+      },
+      "main_cell_mix": {
+        "h": 2539,
+        "a": 1022
+      },
+      "tax": {
+        "periods": 1309,
+        "tax_triggered_periods": 0,
+        "taxed_tickets": 0,
+        "note": "2 元整注构造性不触发（结构性非税失败）"
+      }
+    }
+  }
+}
