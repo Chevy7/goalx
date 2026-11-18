@@ -46,6 +46,29 @@
     ⇒ 假设族出清（E-22 修正口径维持，留门=份额实测新介质）；无法识别
     分立附数。
 
+【修订 2——E-71 支付单位与奖级守恒修复（2026-11-18，edge-correct 票 03，
+append-only 不回改上文；原协议重读，判别面/增量门/选点零改动）】
+
+- **基本注数（实体票口径）**：λ_k 按预注册定义为**实体票**上恰 k 个双选
+  腿的分布，k 个双选展开 2^k 基本注 ⇒ 实体票数 T=N/Σλ_k·2^k（N=sale/2）
+  而非旧实现的 N。核_k=每实体票期望中奖注数（一等奖全对组合每票至多
+  1 张——2^k 在票数折算不在核内乘），面值=T·Σ_kλ_k·核_k
+  =N·t_scale·Σ_kλ_k·核_k（t_scale=1/Σλ_k·2^k，faces()/fit 内部统一
+  折算）；守恒：T·Σλ_k2^k=N 基本注=销售额/2 元单价（金值门钉死）。
+- **二等奖兄弟注**：全覆盖复式票除一等奖外还有「某一个双选取错、其余
+  全对」的二等奖基本注（全覆盖 k=1→1/2→2/3→3 注）；双选腿观测落第三向
+  （未覆盖）时两选项皆错=各一张二等奖注（每未覆盖双选腿 2 注，J3 D1 的
+  k=1 先例语义 I·(…+1)+2(1−I) 推广）。核式修正：
+  K2[k] 的 e13(h)−14·e14(h) ⇒ e13(h)+Σ_{j∈D,cov_j=0}LOO_j−(14−k)·e14(h)
+  （k=0 格不变）。旧式把双选当覆盖指示量，漏掉兄弟基本注。
+- **金值一致门（冻结判据裁 1）**：独立结算器（枚举 3^14 全部基本票逐张
+  结算 成本/一等/二等/任九）为金值，与解析 faces 逐位一致是重跑前置
+  条件——pytest 常驻门=
+  apps/backend/tests/unit/test_e71_unit_fix.py（兄弟注钉值 k=1/2/3、
+  未覆盖 2 注、注数守恒 2^k、三组网格+分离 λ 形态逐位一致）。
+- raw_dev 损失函数**不动**（换标准 Poisson deviance 另列修订，不与本
+  修复混车）；E-39 三面门语义不动。
+
 用法（从工作树根）：
   uv run python docs/plans/edge-iterate-20261116/research/13-route-c-parlay/run_route_c.py --stage {selftest,run}
 """
@@ -177,6 +200,15 @@ EPS_GRID = (0.0, 0.5, 1.0, 2.0)
 SEED_BASE = 20261117
 N_DRAW = 20_000
 B_BOOT = 2_000
+# 修订 2（E-71）：k 个双选展开 2^k 基本注——实体票数 T=N/Σλ_k·2^k（N=sale/2）；
+# 核_k=**每实体票**期望中奖注数（一等奖全对组合每票至多 1 张、二等奖兄弟注
+# 已入核），面值=T·Σ_kλ_k·核_k=N·Σ_kλ_k·核_k/Σλ_k·2^k（头注修订 2）。
+_POW2 = np.array([1.0, 2.0, 4.0, 8.0])
+
+
+def t_scale(lam: np.ndarray) -> float:
+    """实体票数折算：T/N=1/Σλ_k·2^k（λ=实体票双选度分布）。"""
+    return 1.0 / float(np.dot(np.asarray(lam, float), _POW2))
 # 装配钉值（gate2 PIN 逐字拷贝——板转正路径断，见头注）。面级钉=硬门
 # （判读面身份：n/train/test/双 sumN）；库级覆盖计数=信息审计（2026-11-17
 # 实测漂移：ttt14 1625→1627、goals4 113→128、drop_unres 1125→1127——
@@ -282,7 +314,10 @@ class PeriodFace:
         a = self.w * self.cov / self.fw
         # K1[k] = e_k(w̃r)/e_k(w̃)（乘积和 DP，无消没）
         K1 = esp(a, 3) / e_w
-        # K2[k] = Σ_{|D|=k} ∏_D w̃·(e13(h(D)) − 14·e14(h(D))) / e_k(w̃)
+        # K2[k] = Σ_{|D|=k} ∏_D w̃·(e13(h) + Σ_{j∈D,cov_j=0}LOO_j − (14−k)·e14(h))
+        #        / e_k(w̃)（修订 2：二等奖兄弟注——全覆盖 k 张「某一双选取错
+        # 其余全对」注 + 未覆盖双选腿两选项皆错各 1 注；(14−k)=非双选腿的
+        # 一等→二等净扣。旧式 e13−14·e14 漏兄弟注）
         K2 = np.zeros(4)
         prod0 = float(np.prod(self.fw))
         K2[0] = float(np.sum(prod0 / self.fw) - 14.0 * prod0)
@@ -300,8 +335,12 @@ class PeriodFace:
             loo = pre * suf  # LOO_j = ∏_{l≠j} h_l（h=0 位=排除该位后的积）
             e13 = loo.sum(axis=1)
             e14 = np.prod(h, axis=1)
+            # 未覆盖双选腿（cov=0）：其两选项皆错——两组合张二等奖注，
+            # e13 已计 1·LOO_j，补第 2 张（全覆盖腿 h_j=1 不补：兄弟注由
+            # (14−k)·e14 的 k 张净扣差承载）
+            unc = ((1.0 - self.cov)[subs] * loo[np.arange(n)[:, None], subs]).sum(axis=1)
             wD = np.prod(self.w[subs], axis=1)
-            K2[k] = float(np.sum(wD * (e13 - 14.0 * e14))) / e_w[k]
+            K2[k] = float(np.sum(wD * (e13 + unc - (14.0 - k) * e14))) / e_w[k]
         # K9：（D,E）直接配对枚举（全积商；e_5(u|∖D) 用 u 向量安全排除——
         # u∈[0,1] 系数 ≤C(14,5) 无量级差）
         e_u_full = esp(self.u, 5)
@@ -324,10 +363,17 @@ class PeriodFace:
         return K1, K2, K9
 
     def faces(self, lam: np.ndarray, n1: float, n9: float) -> tuple[float, float, float]:
+        """E1/E2/E9 期望注数（修订 2 实体票口径）。
+
+        n1/n9=基本注总数 N（sale/2、rj_sale/2）；λ=实体票分布 ⇒ 实体票数
+        T=N/Σλ_k·2^k=t_scale·N；核=每实体票期望（兄弟注已在 K2 逐 k 内含，
+        头注修订 2）：E*=N·t_scale·Σ_kλ_k·核_k。
+        """
         K1, K2, K9 = self.kernels()
-        e1 = n1 * self.F14 * float(np.dot(lam, K1))
-        e2 = n1 * float(np.dot(lam, K2))  # −14·e14 已在 K2 逐 k 内含（LOO 式）
-        e9 = n9 * float(np.dot(lam, K9))
+        ts = t_scale(lam)
+        e1 = n1 * ts * self.F14 * float(np.dot(lam, K1))
+        e2 = n1 * ts * float(np.dot(lam, K2))
+        e9 = n9 * ts * float(np.dot(lam, K9))
         return e1, e2, e9
 
 
@@ -335,7 +381,14 @@ class PeriodFace:
 
 
 def _brute_force(legs, lam, beta, eps, kappa) -> tuple[float, float, float]:
-    """暴力枚举（头注 §1 生成序字面）：D⊆14（|D|≤3）× 弃腿 E⊆14∖D（|E|=5）。"""
+    """暴力枚举（头注 §1 生成序字面；修订 2 实体票口径）。
+
+    D⊆14（|D|≤3，落位∝∏w）× 弃腿 E⊆14∖D（|E|=5，∝∏u）；实体票展开
+    2^k 基本注=双选腿 top2 两向全组合（字面枚举每个组合）。返回**每实体票**
+    期望中奖注数（E1/E2/E9）；faces(lam,1,1)=本值/Σλ_k·2^k。
+    E2 逐组合计数：双选腿全对组合承担「恰一单选腿错」张数、恰一双选腿
+    错组合（兄弟注；未覆盖腿两选项各一张）各承担「单选全对」1 张。
+    """
     f = np.array([np.asarray(l[0], float) for l in legs])
     o = np.array([l[1] for l in legs], int)
     ft = np.power(f, kappa)
@@ -354,19 +407,22 @@ def _brute_force(legs, lam, beta, eps, kappa) -> tuple[float, float, float]:
             pD = lam[k] * float(np.prod([w[i] for i in D])) / ew
             if pD == 0.0:
                 continue
-            inD = np.array([i in D for i in range(14)])
-            h = np.where(inD, cov, fw)
-            e1 += pD * float(np.prod(h))
-            e2 += pD * float(
-                sum(float(np.prod(np.delete(h, j))) - float(np.prod(h)) for j in range(14))
-            )
-            rest = [i for i in range(14) if i not in D]
-            drops = list(itertools.combinations(rest, 5))
+            combos = list(itertools.product(*[tuple(int(x) for x in top2[i]) for i in D]))
+            miss_d = [sum(cl != o[l] for l, cl in zip(D, cb)) for cb in combos]
+            n_hit = float(sum(1 for m in miss_d if m == 0))   # 双选腿全对组合数
+            n_one = float(sum(1 for m in miss_d if m == 1))   # 恰一双选腿错组合数
+            others = [l for l in range(14) if l not in D]
+            alls = float(np.prod([fw[l] for l in others]))    # 单选腿全对概率
+            one_s = float(np.sum([(1.0 - fw[j]) * float(np.prod([fw[l] for l in others if l != j]))
+                                  for j in others]))          # 恰一单选腿错
+            e1 += pD * n_hit * alls
+            e2 += pD * (n_hit * one_s + n_one * alls)
+            drops = list(itertools.combinations(others, 5))
             zu = float(np.sum([np.prod([u[i] for i in E]) for E in drops]))
             for E in drops:
                 pE = float(np.prod([u[i] for i in E])) / zu
                 kept = [i for i in range(14) if i not in E]
-                e9 += pD * pE * float(np.prod([h[i] for i in kept]))
+                e9 += pD * pE * n_hit * float(np.prod([fw[l] for l in kept if l not in D]))
     return e1, e2, e9
 
 
@@ -376,15 +432,17 @@ def selftest() -> None:
     f = rng.dirichlet([2, 2, 2], size=14)
     legs = [(f[i].tolist(), int(rng.integers(0, 3))) for i in range(14)]
     lam = np.array([0.72, 0.18, 0.08, 0.02])
+    lam2 = float(np.dot(lam, _POW2))  # 修订 2：brute 为每实体票口径，faces=brute/T
     for kappa, beta, eps in ((1.0, 0.5, 1.0), (3.2, -1.0, 0.5), (8.0, 2.0, 2.0),
                              (7.511447285293652, -2.0, 0.0)):  # 数值角点（消没 bug 抓出点）
         b1, b2, b9 = _brute_force(legs, lam, beta, eps, kappa)
         pf = PeriodFace(legs, kappa, beta, eps)
         E1, E2, E9 = pf.faces(lam, 1.0, 1.0)
-        assert abs(E1 - b1) < 1e-9 * max(1.0, abs(b1)), f"E1 代数漂移 {E1} vs {b1}"
-        assert abs(E2 - b2) < 1e-9 * max(1.0, abs(b2)), f"E2 代数漂移 {E2} vs {b2}"
-        assert abs(E9 - b9) < 1e-9 * max(1.0, abs(b9)), f"E9 代数漂移 {E9} vs {b9}"
+        assert abs(E1 - b1 / lam2) < 1e-9 * max(1.0, abs(b1)), f"E1 代数漂移 {E1} vs {b1}"
+        assert abs(E2 - b2 / lam2) < 1e-9 * max(1.0, abs(b2)), f"E2 代数漂移 {E2} vs {b2}"
+        assert abs(E9 - b9 / lam2) < 1e-9 * max(1.0, abs(b9)), f"E9 代数漂移 {E9} vs {b9}"
     # 锚一致性：κ=1、λ=(1,0,0,0)、ε=0 ⇒ 逐位复现 predict_b_base 基底
+    # （Σλ2^k=1：单选票实体票=基本注，v=λ）
     lam0 = np.array([1.0, 0.0, 0.0, 0.0])
     pf = PeriodFace(legs, 1.0, 0.0, 0.0)
     E1, E2, E9 = pf.faces(lam0, 1.0, 1.0)
@@ -400,10 +458,11 @@ def selftest() -> None:
         b1, b2, b9 = _brute_force(legs98, lam, -1.0, 1.0, kap)
         pf = PeriodFace(legs98, kap, -1.0, 1.0)
         E1, E2, E9 = pf.faces(lam, 1.0, 1.0)
-        assert abs(E1 - b1) < 1e-9 * max(1.0, abs(b1)), f"角点 E1 {E1} vs {b1}（κ={kap}）"
-        assert abs(E2 - b2) < 1e-9 * max(1.0, abs(b2)), f"角点 E2 {E2} vs {b2}（κ={kap}）"
-        assert abs(E9 - b9) < 1e-9 * max(1.0, abs(b9)), f"角点 E9 {E9} vs {b9}（κ={kap}）"
-    print("selftest: 4 组网格暴力对照+3 组 0.98 角点+基线 B 锚一致性全过（E1/E2/E9 代数钉死）")
+        assert abs(E1 - b1 / lam2) < 1e-9 * max(1.0, abs(b1)), f"角点 E1 {E1} vs {b1}（κ={kap}）"
+        assert abs(E2 - b2 / lam2) < 1e-9 * max(1.0, abs(b2)), f"角点 E2 {E2} vs {b2}（κ={kap}）"
+        assert abs(E9 - b9 / lam2) < 1e-9 * max(1.0, abs(b9)), f"角点 E9 {E9} vs {b9}（κ={kap}）"
+    print("selftest: 4 组网格暴力对照+3 组 0.98 角点+基线 B 锚一致性全过"
+          "（E1/E2/E9 代数钉死；修订 2 实体票口径：faces=brute/Σλ_k·2^k）")
 
 
 # --------------------------------------------------------------- run
@@ -414,9 +473,10 @@ def fit_lambda(K_tr: dict, w_tr: dict, starts: list[np.ndarray]) -> tuple[np.nda
     from scipy.optimize import minimize
 
     def faces(lam: np.ndarray):
-        e1 = K_tr["n1"] * K_tr["F14"] * (K_tr["K1"] @ lam)
-        e2 = K_tr["n1"] * (K_tr["K2"] @ lam)  # K2（LOO 式）已内含 −14·e14
-        e9 = K_tr["n9"] * (K_tr["K9"] @ lam)
+        ts = t_scale(lam)  # 修订 2：实体票数 T=N·t_scale
+        e1 = K_tr["n1"] * ts * K_tr["F14"] * (K_tr["K1"] @ lam)
+        e2 = K_tr["n1"] * ts * (K_tr["K2"] @ lam)  # K2（LOO 式）已内含兄弟注
+        e9 = K_tr["n9"] * ts * (K_tr["K9"] @ lam)
         return e1, e2, e9
 
     def obj(lam: np.ndarray) -> float:
@@ -513,9 +573,10 @@ def main_run() -> int:
 
     def faces_at(g, lam, idx, n1, n9):
         kr = kern[g]
-        e1 = n1 * kr["F14"][idx] * (kr["K1"][idx] @ lam)
-        e2 = n1 * (kr["K2"][idx] @ lam)  # K2（LOO 式）已内含 −14·e14
-        e9 = n9 * (kr["K9"][idx] @ lam)
+        ts = t_scale(lam)  # 修订 2：实体票数 T=N·t_scale
+        e1 = n1 * ts * kr["F14"][idx] * (kr["K1"][idx] @ lam)
+        e2 = n1 * ts * (kr["K2"][idx] @ lam)  # K2（LOO 式）已内含兄弟注
+        e9 = n9 * ts * (kr["K9"][idx] @ lam)
         return e1, e2, e9
 
     say("[2) 全网格逐点：λ̂（SLSQP）+ train raw dev + test 三面 z（禁挑格）")
@@ -742,7 +803,7 @@ def main_run_separated() -> int:
               np.array([0.85, 0.1, 0.04, 0.01])]
 
     def e9_at(g, lam, idx, n9):
-        return n9 * (kern[g]["K9"][idx] @ lam)
+        return n9 * t_scale(lam) * (kern[g]["K9"][idx] @ lam)  # 修订 2：T 折算
 
     say("[2) 选点：train 任9 面 raw deviance（修订 1 分离目标）+ 全网格 W_rj test z")
     rows = []
@@ -750,7 +811,7 @@ def main_run_separated() -> int:
         K9_tr = kern[g]["K9"][tr_idx]
 
         def obj9(lam: np.ndarray) -> float:
-            return raw_dev(w9_tr, n9_tr * (K9_tr @ lam))
+            return raw_dev(w9_tr, n9_tr * t_scale(lam) * (K9_tr @ lam))  # 修订 2：T 折算
 
         from scipy.optimize import minimize
         best_x, best_f = None, math.inf
@@ -798,8 +859,9 @@ def main_run_separated() -> int:
     phiB = {"W_rj_u": max(quasi_phi(w9_tr, b9u_tr * L9u), 1.0),
             "W_rj_f": max(quasi_phi(w9_tr, b9f_tr * L9f), 1.0)}
     den_faces = {"W_rj_u": b9u_te * L9u, "W_rj_f": b9f_te * L9f}
-    e9_tr_sel = n9_tr * (kern[(sel["kappa"], sel["beta"], sel["eps"])]["K9"][tr_idx]
-                         @ np.array(sel["lam"]))
+    e9_tr_sel = n9_tr * t_scale(np.array(sel["lam"])) * (
+        kern[(sel["kappa"], sel["beta"], sel["eps"])]["K9"][tr_idx] @ np.array(sel["lam"])
+    )  # 修订 2：T 折算
     phiN9 = max(quasi_phi(w9_tr, e9_tr_sel), 1.0)
     e9_sel = sel["_e9_te"]
     gate_detail = {}
@@ -832,8 +894,9 @@ def main_run_separated() -> int:
     # 14场 伴随诊断列（族选点的 E1/E2 z——不进门；门由基线 B 承载 z=−0.69/−0.56 在案）
     g_sel = (sel["kappa"], sel["beta"], sel["eps"])
     lam_sel = np.array(sel["lam"])
-    e1_diag = n1_te * kern[g_sel]["F14"][te_idx] * (kern[g_sel]["K1"][te_idx] @ lam_sel)
-    e2_diag = n1_te * (kern[g_sel]["K2"][te_idx] @ lam_sel)
+    ts_sel = t_scale(lam_sel)  # 修订 2：T 折算
+    e1_diag = n1_te * ts_sel * kern[g_sel]["F14"][te_idx] * (kern[g_sel]["K1"][te_idx] @ lam_sel)
+    e2_diag = n1_te * ts_sel * (kern[g_sel]["K2"][te_idx] @ lam_sel)
     say("[4) 14场 伴随诊断（不进门；门=基线 B 在案 z=−0.69/−0.56）")
     say("  族选点 14场 z：W1 %+.2f W2 %+.2f（诊断列）" %
         (z_face(w1_te, e1_diag), z_face(w2_te, e2_diag)))
