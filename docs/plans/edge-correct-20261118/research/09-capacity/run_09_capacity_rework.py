@@ -71,6 +71,13 @@
   {2,10,50,100,200,300,340,500,1000,2000,6000}（四档=倍数 1/5/25/50
   合法单票注额；>¥100 为解析包络——超出单票合法上限的算术探索，标注
   非可执行档）。
+- **P4a 封顶细扫（correctness 批修 W1 后立）**：封顶引用值=粗网格 argmax
+  邻域细扫（步长 ``CAP_SWEEP_STEP=10`` ≤25）+黄金分割抛光的 sup——
+  ENVELOPE_MARKS 间隙（340→500→1000 即 160/500）粗网格 max 曾低估真峰
+  ~3.5%（+10% 真 ≈¥10,278/年@s=420 落账 ¥9,927@s=340；+25% 真
+  ≈¥37,153/年@s=775 落账 ¥35,893@s=1000——批修细扫勘误，旧数标网格粗值）；
+  回归断言：细扫网格 max 与黄金分割 sup 相对差 ≤1%，超差即拒跑（防粗
+  网格漏峰复发）。
 - **P5 人工压力情景（旧构造改名保留）**：票级派彩按 k=(1+e)/(1+e_point)
   同比缩放使派彩形态 ROI=e（e∈{point, CI-hi}），税组对齐后期级税，
   max_s Π(s) 全域搜索（2 元步进至 ¥6,000）——**构造声明**：该缩放
@@ -146,6 +153,11 @@ H_GRID = (16.4, 52.0, 104.0)
 V_GRID = (25.0, 100.0, 200.0)
 SIM_B = 10_000
 SIM_SEED = 20261118
+#: 封顶细扫步长（correctness 批修 W1：ENVELOPE_MARKS 间隙 160/500 漏峰
+#: ~3.5%——封顶引用前必细扫；约定 ≤25）
+CAP_SWEEP_STEP = 10.0
+#: 封顶回归断言容差：细扫网格 max 与黄金分割 sup 的相对差上限
+CAP_SUP_GRID_TOL = 0.01
 
 _SALE_DAY_OPEN = time(11, 30)  # replay_clock.SALE_DAY_OPEN 同源值
 
@@ -287,10 +299,48 @@ def selftest() -> None:
     )
     assert sale_day_of_ms(boundary_on) == date(2026, 11, 14)
     assert sale_day_of_ms(boundary_off) == date(2026, 11, 13)
-    # T2 票内最晚编号日期：主腿周六晚+配腿周日凌晨 ⇒ 周六；主腿周六凌晨+
-    # 配腿周日下午 ⇒ 周日（票期=两腿最晚编号日期）
-    assert max(date(2026, 11, 14), date(2026, 11, 14)) == date(2026, 11, 14)
-    assert max(date(2026, 11, 14), date(2026, 11, 15)) == date(2026, 11, 15)
+    # T2 票内最晚编号日期（correctness 批修 W2：钉生产路径 build_period_keys，
+    # 合成双票 fixture——2026-11-14=周六）：
+    # 票 1 主腿周六晚+配腿周日凌晨（两腿编号日期均=周六）⇒ 周六；
+    # 票 2 主腿周六凌晨（编号日期=周五）+配腿次日下午（编号日期=周六）⇒ 周六
+    # （对主腿编号日期为「次日」；与真实面 387 票迁移同形：恰晚一天）
+    sat_eve_ms = int(
+        datetime(2026, 11, 14, 20, 0, tzinfo=BEIJING).timestamp() * 1000
+    )
+    sun_dawn_ms = int(
+        datetime(2026, 11, 15, 2, 0, tzinfo=BEIJING).timestamp() * 1000
+    )
+    sat_dawn_ms = int(
+        datetime(2026, 11, 14, 2, 0, tzinfo=BEIJING).timestamp() * 1000
+    )
+    sat_aft_ms = int(
+        datetime(2026, 11, 14, 15, 0, tzinfo=BEIJING).timestamp() * 1000
+    )
+    synth_tickets = [
+        {"sid": "syn_main_eve", "pair_mid": "syn_pair_dawn",
+         "sales_day": "2026-11-14"},
+        {"sid": "syn_main_dawn", "pair_mid": "syn_pair_aft",
+         "sales_day": "2026-11-13"},
+    ]
+    synth_kickoffs = {
+        "syn_main_eve": sat_eve_ms, "syn_main_dawn": sat_dawn_ms,
+        "syn_pair_dawn_sid": sun_dawn_ms, "syn_pair_aft_sid": sat_aft_ms,
+    }
+    synth_mid_side = {
+        "syn_pair_dawn": "syn_pair_dawn_sid", "syn_pair_aft": "syn_pair_aft_sid",
+    }
+    synth_periods, synth_audit = build_period_keys(
+        synth_tickets, synth_kickoffs, synth_mid_side
+    )
+    assert synth_periods == ["2026-11-14", "2026-11-14"], (
+        "T2 期键=票内最晚编号日期（周六晚+周日凌晨⇒周六；凌晨+次日下午⇒次日）"
+    )
+    assert synth_audit["pair_later_than_main"] == 1, "T2 仅票 2 配腿编号日期更晚"
+    assert synth_audit["pair_exactly_one_day_later"] == 1, (
+        "T2 票 2 恰晚一天（真实面 387 票迁移同形）"
+    )
+    assert synth_audit["key_moved_vs_sales_day"] == 1, "T2 仅票 2 期键迁移"
+    assert synth_audit["main_later_than_sales_day"] == 0, "T2 主腿编号=销售日"
     # T3 计税组算子钉值（tax_on_prize 同式）：恰 1 万不征、越线全额 20%
     assert 0.20 == TAX_RATE
     for total, tax in ((10_000.0, 0.0), (10_000.01, 2_000.002), (12_000.0, 2_400.0)):
@@ -301,10 +351,25 @@ def selftest() -> None:
     g = payouts.sum()
     taxed_term = 0.2 * g * (1.0 if g > TAX_THRESHOLD else 0.0)
     assert abs((g - taxed_term) - 0.8 * g) < 1e-9, "T4 组级税后恒等式"
-    # T5 模拟缩放恒等式（向量形态）：G(s)=s×unit_g
-    unit = np.array([[1.0, 2.0], [3.0, 0.0]])
-    assert np.allclose(unit * 5.0 - unit.sum(axis=1, keepdims=True) * 0.0, unit * 5.0)
-    sayln("[selftest] T0-T5 全过：同源值/编号日期两形态/期键 max/组算子钉值/组级恒等式/缩放")
+    # T5 组税生产路径钉值（correctness 批修 W2：改调 group_aftertax）——
+    # [6000,6000] 同期合并 12,000 越线 ⇒ 税后 9,600；恰 1 万不征 ⇒ 10,000
+    after_over, trig_over = group_aftertax(
+        np.array([6_000.0, 6_000.0]), np.array([0, 0]), 1, 2.0
+    )
+    after_exact, trig_exact = group_aftertax(
+        np.array([10_000.0]), np.array([0]), 1, 2.0
+    )
+    assert abs(after_over - 9_600.0) < 1e-9 and trig_over == 1, (
+        "T5 越线组 [6000,6000] 税后=9,600（全额×0.8）"
+    )
+    assert abs(after_exact - 10_000.0) < 1e-9 and trig_exact == 0, (
+        "T5 恰 1 万组免税=10,000（>1 万才征）"
+    )
+    sayln(
+        "[selftest] T0-T5 全过：同源值/编号日期两形态/期键生产路径"
+        "（build_period_keys 合成双票）/组算子钉值/组级恒等式/组税生产路径"
+        "（group_aftertax 钉值）"
+    )
 
 
 # --------------------------------------------------------------- 税组对齐
@@ -433,6 +498,73 @@ def scenario_expectation(
         "E_net": e_g - e_tax - b,
         "tax_trigger_rate_periods": float((g > TAX_THRESHOLD).mean(axis=0).mean()),
         "E_net_annualized": None,  # 调用方按 years 填
+    }
+
+
+# --------------------------------------------------------------- 封顶细扫（P4a）
+
+
+def cap_curve(unit: np.ndarray, n: int, years: float):
+    """E[净利]/年 作为注额 s 的曲线求值器（与 scenario_expectation 同式）。
+
+    E_G(s)=s×(Σunit)/B 线性；税项=Σ_b 0.2·g·1(g>1万) 的期望——税墙使曲线
+    分段平滑、峰可能落在 ENVELOPE_MARKS 间隙（W1：340→500→1000 间隙 160/500
+    漏峰 ~3.5%），封顶引用前必须细扫。unit 稀疏（多数 (b,期) 为零）⇒ 非零
+    抽取一次、逐 s 求值 O(nnz)。
+    """
+
+    b_idx, _p_idx = np.nonzero(unit)
+    vals = unit[b_idx, _p_idx]
+    n_sims = float(unit.shape[0])
+    e_g_slope = float(vals.sum()) / n_sims
+
+    def f(s: float) -> float:
+        g = vals * s
+        e_tax = TAX_RATE * float(g[g > TAX_THRESHOLD].sum()) / n_sims
+        return (e_g_slope * s - e_tax - n * s) / years
+
+    return f
+
+
+def sweep_cap_sup(
+    unit: np.ndarray, marks: tuple[float, ...], n: int, years: float
+) -> dict[str, Any]:
+    """P4a 封顶细扫：粗网格 argmax 邻域步长 CAP_SWEEP_STEP 细扫+黄金分割抛光。
+
+    返回三层（粗网格/细扫/黄金分割 sup）+括弧区间；调用方断言细扫 max 与
+    黄金分割 sup 相对差 ≤CAP_SUP_GRID_TOL（防粗网格漏峰复发——W1 勘误后立）。
+    """
+    f = cap_curve(unit, n, years)
+    coarse = [(m, f(m)) for m in marks]
+    i = max(range(len(coarse)), key=lambda k: coarse[k][1])
+    lo = marks[i - 1] if i > 0 else marks[i]
+    hi = marks[i + 1] if i + 1 < len(marks) else marks[i]
+    fine_s = np.arange(lo, hi + CAP_SWEEP_STEP * 0.5, CAP_SWEEP_STEP)
+    fine_v = np.array([f(float(s)) for s in fine_s])
+    j = int(np.argmax(fine_v))
+    s_fine, v_fine = float(fine_s[j]), float(fine_v[j])
+    # 黄金分割抛光（细扫峰 ±一步为邻域括弧；曲线连续，宽度收敛 0.5 元）
+    a = max(lo, s_fine - CAP_SWEEP_STEP)
+    b = min(hi, s_fine + CAP_SWEEP_STEP)
+    gr = (math.sqrt(5.0) - 1.0) / 2.0
+    c, d = b - gr * (b - a), a + gr * (b - a)
+    while b - a > 0.5:
+        if f(c) >= f(d):
+            b, d = d, c
+            c = b - gr * (b - a)
+        else:
+            a, c = c, d
+            d = a + gr * (b - a)
+    s_gold, v_gold = (a + b) / 2.0, max(f(a), f(b))
+    return {
+        "coarse_argmax_stake": marks[i],
+        "coarse_max_net_annualized": round(coarse[i][1], 1),
+        "bracket": [float(lo), float(hi)],
+        "sweep_step": CAP_SWEEP_STEP,
+        "sweep_max_stake": s_fine,
+        "sweep_max_net_annualized": round(v_fine, 1),
+        "golden_stake": round(s_gold, 1),
+        "golden_sup_net_annualized": round(v_gold, 1),
     }
 
 
@@ -635,6 +767,17 @@ def main() -> int:
             r["E_net_annualized"] = round(r["E_net"] / years, 1)
             r.pop("E_net", None)
             rows.append(r)
+        # P4a 封顶细扫（correctness 批修 W1 后立）：封顶引用前细扫+黄金分割
+        # sup+收敛回归断言（细扫网格 max 与 sup 相对差 ≤1%，防漏峰复发）
+        cap_ref = sweep_cap_sup(sim["unit_period_payout"], ENVELOPE_MARKS, n, years)
+        cap_gap = (
+            cap_ref["golden_sup_net_annualized"]
+            - cap_ref["sweep_max_net_annualized"]
+        ) / max(abs(cap_ref["golden_sup_net_annualized"]), 1.0)
+        assert cap_gap <= CAP_SUP_GRID_TOL, (
+            f"P4a 封顶细扫收敛断言失败 {name}：细扫 max 与黄金分割 sup 相对差 "
+            f"{cap_gap:.2%}>{CAP_SUP_GRID_TOL:.0%}——步长过粗漏峰（W1 复发）"
+        )
         # 最大派奖期贡献（s=6000 档的税项分解）
         g6000 = sim["unit_period_payout"] * 6_000.0
         per_period_tax = 0.2 * np.where(g6000 > TAX_THRESHOLD, g6000, 0.0).mean(axis=0)
@@ -647,6 +790,7 @@ def main() -> int:
             "E_G_per_unit_stake_check": round(e_g_unit / n, 6),
             "grid": rows,
             "grid_max_net_annualized": max(rows, key=lambda r: r["E_net_annualized"]),
+            "cap_fine_sweep": cap_ref,
             "tax_term_top_period_at_s6000": {
                 "period": uniq_periods[top_idx],
                 "mean_tax_contribution_yuan": round(float(per_period_tax[top_idx]), 1),
@@ -658,7 +802,9 @@ def main() -> int:
         }
         sayln(
             f"[P4] 场景 {name}（m={m_scale:.4f}）：E_net/yr@s=100 "
-            f"{rows[3]['E_net_annualized']:+,.0f}"
+            f"{rows[3]['E_net_annualized']:+,.0f}；封顶细扫 sup@"
+            f"{cap_ref['golden_stake']:.0f}="
+            f"{cap_ref['golden_sup_net_annualized']:+,.0f}/年"
         )
 
     # ---- 为什么均值 ROI 区间定不了第二项（票面逐字要求写明）
@@ -911,12 +1057,17 @@ R̂={o['fixed_sp_probability_scenarios']['model_payout_rate_r_hat']}；
 
 - 打平边（e=0）：@s=100 E[净利]/年 = {sc['zero']['grid'][3]['E_net_annualized']:+,.0f} 元
   ——零边下唯一损失源=税项（纯税拖曳读数）
-- +10% 边：网格最优 @s={sc['p10']['grid_max_net_annualized']['stake']:.0f} 为
-  {sc['p10']['grid_max_net_annualized']['E_net_annualized']:+,.0f} 元/年，
+- +10% 边：封顶细扫（P4a：步长 10+黄金分割）最优 @s={sc['p10']['cap_fine_sweep']['sweep_max_stake']:.0f} 为
+  {sc['p10']['cap_fine_sweep']['sweep_max_net_annualized']:+,.0f} 元/年
+  （粗网格 @s={sc['p10']['cap_fine_sweep']['coarse_argmax_stake']:.0f} 仅
+  {sc['p10']['cap_fine_sweep']['coarse_max_net_annualized']:+,.0f}——ENVELOPE_MARKS
+  间隙 160/500 曾漏峰 ~3.5%，W1 勘误后细扫为引用值），
   s=1000 起转负（{sc['p10']['grid'][8]['E_net_annualized']:+,.0f}）——
-  **税墙把 +10% 边封顶在 ~¥1 万/年量级并在大注额翻负**
-- +25% 边（含税区打平毛边）：网格最优 @s={sc['taxed_breakeven']['grid_max_net_annualized']['stake']:.0f} 为
-  {sc['taxed_breakeven']['grid_max_net_annualized']['E_net_annualized']:+,.0f} 元/年，
+  **税墙把 +10% 边封顶在 ≈¥{sc['p10']['cap_fine_sweep']['sweep_max_net_annualized'] / 10_000:.2f} 万/年并在大注额翻负**
+- +25% 边（含税区打平毛边）：封顶细扫最优 @s={sc['taxed_breakeven']['cap_fine_sweep']['sweep_max_stake']:.0f} 为
+  {sc['taxed_breakeven']['cap_fine_sweep']['sweep_max_net_annualized']:+,.0f} 元/年
+  （粗网格 @s={sc['taxed_breakeven']['cap_fine_sweep']['coarse_argmax_stake']:.0f} 仅
+  {sc['taxed_breakeven']['cap_fine_sweep']['coarse_max_net_annualized']:+,.0f}），
   s=6000 归零（{sc['taxed_breakeven']['grid'][-1]['E_net_annualized']:+,.0f}）——
   含税区斜率 N×(0.8(1+e)−1) 在 e<+25% 恒负、e=+25% 贴零的图形再现
   （条件情景读数=「若真边为 e」的算术，不构成对边的任何断言）

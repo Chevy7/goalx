@@ -1,0 +1,127 @@
+{
+  "built_at": "2026-11-18T18:58:21+08:00",
+  "ticket": "edge-correct/09-capacity-rework correctness 批修诊断（2 warning+2 info）",
+  "script_sha256_16": "c8fdc238362abc9c",
+  "mode": "零重跑主读数（09-readings.json 不碰）：同 seed CRN 复现门+封顶细扫新计算档+跨角色敏感性两构造复算（新账 append-only）",
+  "face_gate": {
+    "n_tickets": 3561,
+    "periods_new_key": 1205,
+    "key_moved_vs_sales_day": 387,
+    "r_hat": 1.20094,
+    "asserts": {
+      "n_3561": true,
+      "periods_match_ledger": true,
+      "moved_match_ledger": true,
+      "r_hat_match_ledger": true
+    }
+  },
+  "w1_cap_fine_sweep": {
+    "scenarios": {
+      "p10": {
+        "e_target": 0.1,
+        "coarse_grid_max": {
+          "stake": 340.0,
+          "net_annualized": 9926.8
+        },
+        "sweep_step10": {
+          "stake": 420.0,
+          "net_annualized": 10278.2
+        },
+        "golden_sup": {
+          "stake": 416.7,
+          "net_annualized": 10283.0
+        },
+        "f_at_reviewer_stake": 10278.2,
+        "coarse_underestimate_pct": 3.59,
+        "sup_minus_sweep_gap_pct": 0.047,
+        "asserts": {
+          "crn_bit_reproduction": true,
+          "sweep_p10_lands_on_reviewer_stake": true,
+          "f_at_reviewer_stake_pinned": true,
+          "sup_grid_gap_within_1pct": true
+        }
+      },
+      "taxed_breakeven": {
+        "e_target": 0.25,
+        "coarse_grid_max": {
+          "stake": 1000.0,
+          "net_annualized": 35892.6
+        },
+        "sweep_step10": {
+          "stake": 770.0,
+          "net_annualized": 37102.5
+        },
+        "golden_sup": {
+          "stake": 775.8,
+          "net_annualized": 37157.2
+        },
+        "f_at_reviewer_stake": 37153.3,
+        "coarse_underestimate_pct": 3.52,
+        "sup_minus_sweep_gap_pct": 0.147,
+        "asserts": {
+          "crn_bit_reproduction": true,
+          "sweep_p10_lands_on_reviewer_stake": true,
+          "f_at_reviewer_stake_pinned": true,
+          "sup_grid_gap_within_1pct": true
+        }
+      }
+    },
+    "crn_reproduction_note": "simulate_fixed_sp 同 seed（20261118）同序重建，两场景全 ENVELOPE_MARKS 网格对 09-readings.json E_G/E_tax_term/E_net_annualized 逐位复现（worst|Δ|≤1e-6）——细扫为该复现面上的新计算档，非重跑",
+    "erratum": "+10% 边真封顶 ≈¥10,278/年@s=420（sup ¥10,283@416.7）——旧落账 ¥9,927@s=340=网格粗值，低估 +3.5%；+25% 毛边真封顶 ≈¥37,153/年@s=775（sup ≈¥37,157@775.8）——旧 ¥35,893@s=1000=网格粗值，低估 +3.5%。勘正引用值 ~¥1.03 万@s=420、~¥3.72 万@s=775；判读不变（条件情景=「若真边为 e」算术非断言；恒负收口主判零波及）"
+  },
+  "w2_selftest_pinning": {
+    "change": "run_09 selftest T2 改合成双票 fixture 调 build_period_keys（主腿周六晚+配腿周日凌晨⇒周六；主腿凌晨+配腿次日下午⇒次日——与真实面 387 票迁移同形：恰晚一天），T5 改调 group_aftertax（[6000,6000] 组税后 9,600、恰 1 万组 10,000）——旧 T2/T5 断言的是 Python 内建 max/向量缩放平凡式，未钉生产路径",
+    "verification": "--selftest exit 0（T0-T5 全过）"
+  },
+  "i3_criterion_met_semantics": {
+    "field": "verdict.criterion_met",
+    "actual_meaning": "收口判据达成（恒负收口结论成立）——非 ¥20,000 达标；¥20,000 判据=不可达正是收口的理由",
+    "disposition": "机器账不回改（一读不回头）：09-readings.json 原样；报告 §7 加注；下游消费一律读 verdict_words"
+  },
+  "i4_cross_role_sensitivity": {
+    "assumption": "02 §9 冻结「主/配两角色均匀流相互独立（不引入跨市场 copula）」——首次成为税项非线性泛函承重假设：税项 0.2E[G·1(G>1万)] 取决于期内票联合分布（哪些票同组、赢面相关性如何传播），跨角色相关结构由此进入读数（02 功效臂同构假设在税项上的新暴露面）",
+    "probe": {
+      "scenario": "p10",
+      "stake": 340.0,
+      "base_E_tax_term": 18402.1,
+      "base_E_net_window": 102407.5
+    },
+    "reviewer_numbers": {
+      "tax_rel_pct": 4.3,
+      "net_rel_pct": -1.3,
+      "note": "审查者敏感性数字（构造未钉）——落入本复算两构造的同向同量级邻域"
+    },
+    "variant_b_crn_overlap_share": {
+      "E_tax_term": 19121.6,
+      "E_net_window": 101434.8,
+      "tax_rel_pct": 3.91,
+      "net_rel_pct": -0.95,
+      "construction": "基跑均匀流逐位保留（CRN），仅 147 个跨角色重叠场的配腿均匀改取该场主腿袋均匀——纯跨角色共享效应",
+      "cap_sweep_sup_net_annualized": 10135.1
+    },
+    "variant_a_one_bag_share": {
+      "E_tax_term": 19124.5,
+      "E_net_window": 102017.1,
+      "tax_rel_pct": 3.93,
+      "net_rel_pct": -0.38,
+      "construction": "主/配并入同一 fixture 袋（每底层场一均匀跨角色共享）"
+    },
+    "mc_sigma_base": {
+      "tax_sigma": 60.7,
+      "net_sigma": 514.5
+    },
+    "cross_role_overlap_matches": 147,
+    "pair_bag_shared_positions": 147,
+    "base_cap_sweep_sup_net_annualized": 10283.0,
+    "verdict": "不物质、方向=高估封顶：共享跨角色传播 ⇒ 税项↑（两构造 +3.9%/+3.9%，与审查者 +4.3% 同向同量级，差 <1σ_MC）、E[净利]↓（−0.95%/−0.38%，审查者 −1.3% 落 1σ_MC 邻域）、封顶 sup↓——冻结独立性假设使封顶读数偏保守高估，对恒负收口判读为安全侧",
+    "asserts": {
+      "overlap_147": true,
+      "pair_shared_147": true,
+      "tax_up_both_variants": true,
+      "net_down_both_variants": true,
+      "immaterial_band": true,
+      "reviewer_tax_within_1p5sigma": true,
+      "cap_not_overstated_by_sharing": true
+    }
+  }
+}
