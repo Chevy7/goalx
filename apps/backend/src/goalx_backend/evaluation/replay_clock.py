@@ -19,7 +19,10 @@ E-69 候选集与决策时钟修复件（edge-correct 票 01，2026-11-18）。
   （旧「此后无更新 ⇒ 停售」臆断废止）。
 - **可购性未识别=双报（门 4）**：人裁 2026-11-18——无实际销售状态证据
   （``sale_statuses`` 观测族）的行标 ``unidentified``，不得默认停售/在售；
-  主读数剔除、伴随面单列（``split_by_purchasability``）。
+  主读数剔除、伴随面单列（``split_by_purchasability``）。证据按
+  (mid, market_code) 市场维取数（``market_purchasability_at``）：hhad 主腿
+  /had 配腿各取本玩法观测，跨玩法状态不串味；同 timestamp 判别态冲突 ⇒
+  unidentified（显式并列规则，非字典序决胜）。
 - **特征可得时间 ≤ t_dec 逐行证明（门 5）**：面行携带
   ``feature_time_ms``（消费事件时戳上界），决策行经
   ``partition_time_proven`` 逐行证明或标注排除。
@@ -62,8 +65,8 @@ _MIN_VALID_TICKS = 2
 
 #: 可购性状态（门 4）：实际销售状态证据驱动的三分
 type PurchasabilityState = str
-#: 证据观测行 (observed_ms, state)——state ∈ {on_sale, stopped, pre_sale,
-#: not_on_sale, unknown}（产品 sale_statuses 值域）
+#: 证据观测行 (observed_ms, state)——state ∈ {on_sale, stopped,
+#: not_on_sale, unknown}（产品 sale_statuses CHECK 值域）
 type SaleObservation = tuple[int, str]
 #: had 事件行 (t_ms, order, odds_h, odds_d, odds_a)——升序
 type HadTick = tuple[int, int, float, float, float]
@@ -89,7 +92,9 @@ def sale_stop_ms(kickoff_ms: int) -> int:
 
     = min(开球 − 临场提前量, 销售日 22:00 收市)。两形态（票 47 设计）：
     晚间场（同销售日开球）取开球−1h；跨收市/凌晨场取前夜 22:00 日终。
-    恒 ≤ 实际停售（构造性保守方向：绝不把决策时点放到停售之后）。
+    本锚 ≤ 名义收市与开球−1h（名义界）；实际逐场停售时点以销售状态证据
+    层判定（门 4 purchasability_at）——不声明与实际停售的恒不等关系
+    （个别场可先于名义锚停售）。
     """
     sale_day = sale_day_of(kickoff_ms)
     close_ms = int(
@@ -407,19 +412,43 @@ def purchasability_at(
     可购性分类（门 4）：实际销售状态证据驱动，不默认停售/在售。
 
     仅消费 ``observed_ms ≤ t_ms`` 的观测（未来观测不可见=前缀不变）；
-    无 ≤t_ms 观测 ⇒ ``unidentified``；末观测 ``on_sale`` ⇒
-    ``evidenced_on_sale``；末观测 ``stopped`` ⇒ ``evidenced_stopped``；
-    其余态（pre_sale/not_on_sale/unknown）无判别力 ⇒ ``unidentified``。
+    无 ≤t_ms 观测 ⇒ ``unidentified``。判读最晚时刻的观测群：判别态
+    （on_sale/stopped）唯一 ⇒ ``evidenced_on_sale`` / ``evidenced_stopped``；
+    **同 timestamp 判别态冲突**（on_sale 与 stopped 同刻并存）⇒
+    ``unidentified``（显式并列规则：证据不明不升级——prereg「可购性
+    证不出 ⇒ 记无法识别」；不按字典序决胜）；其余态
+    （not_on_sale/unknown）无判别力 ⇒ ``unidentified``。
     """
     seen = [o for o in observations if o[0] <= t_ms]
     if not seen:
         return "unidentified"
-    state = sorted(seen)[-1][1]
-    if state == "on_sale":
+    last_t = max(o[0] for o in seen)
+    discriminative = {o[1] for o in seen if o[0] == last_t} & {
+        "on_sale",
+        "stopped",
+    }
+    if discriminative == {"on_sale"}:
         return "evidenced_on_sale"
-    if state == "stopped":
+    if discriminative == {"stopped"}:
         return "evidenced_stopped"
     return "unidentified"
+
+
+def market_purchasability_at(
+    evidence: Mapping[tuple[str, str], Sequence[SaleObservation]],
+    mid: str,
+    market_code: str,
+    t_ms: int,
+) -> PurchasabilityState:
+    """
+    门 4 市场维取数：从 ``(mid, market_code)`` 键证据表取本玩法观测再分类。
+
+    销售状态按玩法独立：hhad 主腿/had 配腿各取本玩法行（F1 修复——
+    crs/ttg 等其它玩法状态不串味）；比赛级 market_code IS NULL 行不作
+    特定玩法证据；本玩法无观测 ⇒ ``unidentified``（不跨市场借证、
+    不升级）。
+    """
+    return purchasability_at(evidence.get((mid, market_code), ()), t_ms)
 
 
 def split_by_purchasability(

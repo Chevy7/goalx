@@ -6,22 +6,52 @@
 1. 赛果替换不变性：固定赛前数据仅换最终比分 → 候选 (sid, mid) 集合不变
    （keep_push 面）；修复前红对照=旧 push 剔除规则同比分替换下集合改变。
 2. 前缀不变性：追加未来价格记录 → 既往时刻决策不变；修复前红对照=旧
-   「此后无更新 ⇒ 停售」配腿规则在追加后翻转。
+   「此后无更新 ⇒ 停售」配腿规则在追加后翻转（红对照钉上游：importlib
+   载入 run_10 真实 ``_pair_leg``，test_e63 先例——不用手搓规则复述）。
 3. 决策时刻冻结：t_stop 纯函数于 kickoff（票 47 先例：锚=竞彩停售非
    开球）；一切消费时戳 ≤ t_dec。
 4. 可购性未识别=双报：无实际销售状态证据 → unidentified（不默认停售/
-   在售），主面剔除、伴随面单列；有证据 → evidenced 按证据分类。
+   在售），主面剔除、伴随面单列；有证据 → evidenced 按证据分类。证据按
+   (mid, market_code) 市场维取数（F1：hhad 主腿/had 配腿各取本玩法行，
+   跨玩法状态不串味）；同 timestamp 判别态冲突 ⇒ unidentified（显式
+   规则，不字典序决胜）。
 5. 特征可得时间 ≤ t_dec 逐行证明，或该行标注排除。
 """
 
 from __future__ import annotations
 
+import importlib.util
 import math
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
 
 from goalx_backend.evaluation import replay_clock as rc
 
 BEIJING = timezone(timedelta(hours=8))
+
+_REPO = Path(__file__).resolve().parents[4]
+_RUN10 = (
+    _REPO
+    / "docs"
+    / "plans"
+    / "edge-iterate-20261116"
+    / "research"
+    / "10-real-sp-replay"
+    / "run_10_real_sp_replay.py"
+)
+
+
+def _load_run10() -> Any:
+    """importlib 载入 run_10 冻结件（门 2 红对照钉上游；test_e63 先例）。"""
+    spec = importlib.util.spec_from_file_location("run10_gate2_red", _RUN10)
+    assert spec is not None
+    assert spec.loader is not None, f"run_10 冻结件缺失：{_RUN10}"
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 #: 合成毫秒时刻（北京墙钟）
@@ -198,30 +228,26 @@ def test_gate2_pair_decision_prefix_invariant() -> None:
 
 
 def test_gate2_red_old_stopped_inference_flips_on_append() -> None:
-    """修复前红对照：旧「此后无更新 ⇒ 已停售」规则在追加记录后翻转。"""
+    """修复前红对照（钉上游）：run_10 真实 ``_pair_leg`` 的「此后无更新 ⇒
+    已停售」臆断在追加一条未来变价后翻转——被废止语义的实证，非手搓复述。"""
+    run10 = _load_run10()
+    old_pair_leg = run10._pair_leg
     ko_main = bj_ms(2026, 3, 10, 19, 30)
     t_dec = rc.sale_stop_ms(ko_main)
     pool = {"p1": [(t_dec - 4 * 3_600_000, 1, 1.80, 3.40, 4.20)]}
-    stops = {"p1": rc.sale_stop_ms(bj_ms(2026, 3, 10, 21, 0))}
-
-    def old_rule(ticks: list[tuple[int, int, float, float, float]]) -> str | None:
-        # 旧语义（run_10 C5）：末笔时刻 < 决策时点 → 已停售不可购；否则在售
-        return "stopped" if ticks[-1][0] < t_dec else "on_sale"
-
-    assert old_rule(pool["p1"]) == "stopped"  # 旧行为：无更新被臆断为停售
-    appended = pool["p1"] + [(ko_main, 2, 1.50, 4.00, 6.00)]
-    assert old_rule(appended) == "on_sale"  # 追加一条未来记录 → 过去决策翻转
+    day_index = {"2026-03-10": ["p1"]}
+    # 旧行为（真实上游 C5）：末笔时刻 < t_dec ⇒ 臆断已停售 → 无配腿
+    assert old_pair_leg(day_index, pool, "2026-03-10", t_dec, own_mid="m0") is None
+    # 追加一条未来记录（晚于 t_dec）→ 过去决策翻转（后视=被废止语义）
+    appended = {"p1": pool["p1"] + [(ko_main, 2, 1.50, 4.00, 6.00)]}
+    flipped = old_pair_leg(day_index, appended, "2026-03-10", t_dec, own_mid="m0")
+    assert flipped is not None
+    assert flipped[0] == "p1"
     # 修复后：资格只看构造窗与 ≤t_dec 数据，追加不改变结果
-    fixed = rc.pair_leg(
-        {"2026-03-10": ["p1"]}, pool, stops, "2026-03-10", t_dec, own_mid="m0"
-    )
+    stops = {"p1": rc.sale_stop_ms(bj_ms(2026, 3, 10, 21, 0))}
+    fixed = rc.pair_leg(day_index, pool, stops, "2026-03-10", t_dec, own_mid="m0")
     fixed_appended = rc.pair_leg(
-        {"2026-03-10": ["p1"]},
-        {"p1": appended},
-        stops,
-        "2026-03-10",
-        t_dec,
-        own_mid="m0",
+        day_index, appended, stops, "2026-03-10", t_dec, own_mid="m0"
     )
     assert fixed is not None
     assert fixed == fixed_appended
@@ -255,6 +281,47 @@ def test_gate4_purchasability_unidentified_double_report() -> None:
     assert [r["id"] for r in main_face] == ["t1"]
     assert [r["id"] for r in companion_face] == ["t2", "t3"]
     assert [r["id"] for r in dropped] == ["t4"]
+
+
+def test_gate4_same_timestamp_conflict_is_unidentified() -> None:
+    """门 4（票 01 批修 F1）：同 timestamp 异态并列=证据不明 ⇒ unidentified。
+
+    红对照：修复前 ``sorted(seen)[-1]`` 对同刻 (on_sale, stopped) 按字典序
+    取 'stopped'——决胜规则是排序副作用非显式语义。修复后并列判别态冲突
+    ⇒ 不升级（prereg「可购性证不出 ⇒ 记无法识别」）；同刻 on_sale+无判别
+    力态（unknown）判别态唯一 ⇒ evidenced_on_sale。
+    """
+    t_dec = bj_ms(2026, 3, 10, 18, 30)
+    t1 = t_dec - 3_600_000
+    tie_conflict = [(t1, "on_sale"), (t1, "stopped")]
+    assert rc.purchasability_at(tie_conflict, t_dec) == "unidentified"
+    tie_nonconflict = [(t1, "on_sale"), (t1, "unknown")]
+    assert rc.purchasability_at(tie_nonconflict, t_dec) == "evidenced_on_sale"
+    tie_stopped_only = [(t1, "stopped"), (t1, "not_on_sale")]
+    assert rc.purchasability_at(tie_stopped_only, t_dec) == "evidenced_stopped"
+
+
+def test_gate4_market_dimension_no_cross_market_leakage() -> None:
+    """门 4（票 01 批修 F1）：证据按 (mid, market_code) 取——跨玩法不串味。
+
+    回归钉：hhad=on_sale@t1 + crs=stopped@t1 同场同刻，主腿（hhad）=
+    evidenced_on_sale（修复前 mid 单键装配吃进 crs 停售态 ⇒
+    evidenced_stopped）；had 配腿无本玩法观测 ⇒ unidentified（不跨市场
+    借证、不用比赛级 NULL 行升级）。
+    """
+    t_dec = bj_ms(2026, 3, 10, 18, 30)
+    t1 = t_dec - 3_600_000
+    evidence: dict[tuple[str, str], list[tuple[int, str]]] = {
+        ("m1", "hhad"): [(t1, "on_sale")],
+        ("m1", "crs"): [(t1, "stopped")],
+    }
+    got_hhad = rc.market_purchasability_at(evidence, "m1", "hhad", t_dec)
+    assert got_hhad == "evidenced_on_sale"
+    got_crs = rc.market_purchasability_at(evidence, "m1", "crs", t_dec)
+    assert got_crs == "evidenced_stopped"
+    got_had = rc.market_purchasability_at(evidence, "m1", "had", t_dec)
+    assert got_had == "unidentified"
+    assert rc.market_purchasability_at({}, "m1", "hhad", t_dec) == "unidentified"
 
 
 # ---------------------------------------------------------------- 门 5

@@ -27,17 +27,21 @@ run_10_real_sp_replay.py 的三层实现错误（该件与读数一读不回头�
   z1/q_side=≤t_stop 事件，配腿资格=构造窗+≤t_dec 末笔 had 三价。
 - **可购性臆断（门 4）**：旧配腿无更新 ⇒ 默认停售。修法=实际销售状态
   证据（产品 sale_statuses，2026-09-13 起）驱动三分 evidenced_on_sale/
-  evidenced_stopped/unidentified；窗（2016-01→2026-07）与证据面零交集
-  ⇒ 全部 unidentified ⇒ 主读数=零入选（合法结构读数）+ 伴随面单列
-  全部读数（prereg §6「可购性证不出 ⇒ 记无法识别，不升级」）。
+  evidenced_stopped/unidentified，证据按 (mid, market_code) 市场维取数
+  （hhad 主腿/had 配腿各取本玩法行，跨玩法状态不串味）；窗
+  （2016-01→2026-07）与证据面零交集 ⇒ 全部 unidentified ⇒ 主读数=零入选
+  （合法结构读数）+ 伴随面单列全部读数（prereg §6「可购性证不出 ⇒
+  记无法识别，不升级」）。
 - **特征可得时间（门 5）**：源T 部分报价/序列特征用到开赛前（AH 事件
   流贴着开球，p1-p95=0.00h）——旧读数特征视界=kickoff 而决策自称在
   「最后变价」。修法=特征按每行自身 t_stop 截断重算（AH/hhad 面构建层
   as_of 截断），逐行 feature_time_ms ≤ t_stop 机器断言。
 
 **双分母**（同一固定时钟管线、同一模型跑，只差候选面）：
-- A=完整候选面（走盘行恢复）；B=旧过滤面（旧窗 (sid,mid) 键集=A 的
-  子集）——A−B 读数差=走盘剔除对旧读数的污染幅度。
+- A=完整候选面（走盘行恢复）；B=旧过滤面（票键 ∈ 旧窗键集）。旧窗键集
+  并非 A 的子集（t_stop 截断旧键不入 A，计数=faces 审计
+  ``old_keys_missing_from_face``；键级 A−旧键集除走盘恢复行外还含同 sid
+  双 mid 边键）——A−B 读数差=走盘剔除对旧读数的污染幅度（键交集口径）。
 - DC 对照臂不随车：DC 周重估工件训练面=match_date<周 cutoff，对周首
   凌晨行 cutoff 可晚于其 t_stop（周日 22:00）——对照臂自带时钟缺陷，
   修复件不引入；市场锚臂（p=q、max-q 格、同结算/SP' 机器）承担链校准
@@ -72,7 +76,27 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parents[1]
-REPO = BOARD.parents[1]
+
+
+def _resolve_repo() -> Path:
+    """REPO 根解析（F2 修复）：GOALX_REPO env 覆盖优先，否则自 HERE 向上
+    walk 至含 pyproject.toml 的目录。
+
+    双布局兼容：.scratch/<board>/research/<nnn>/（工作记忆）与
+    docs/plans/<board>/research/<nnn>/（提交路径）都解析到仓库根——旧
+    ``BOARD.parents[1]`` 只在 .scratch 布局下成立（提交路径解析到
+    <repo>/docs）。
+    """
+    env_repo = os.environ.get("GOALX_REPO")
+    if env_repo:
+        return Path(env_repo).resolve()
+    for cand in HERE.parents:
+        if (cand / "pyproject.toml").is_file():
+            return cand
+    raise RuntimeError("GOALX_REPO 未设且自脚本位置向上未找到 pyproject.toml")
+
+
+REPO = _resolve_repo()
 #: 修复件在 worktree 分支直至合入：GOALX_BACKEND_SRC 可覆盖（缺省=ec01 worktree）
 BACKEND_SRC = Path(
     os.environ.get("GOALX_BACKEND_SRC")
@@ -219,8 +243,9 @@ def stage_faces() -> None:
 
     # ---- s1'（AH 面）：流式按 sid 分组，逐场 as-of t_stop 重制（keep-push）
     audit: dict[str, int] = {
-        "s1_rows": 0, "s1_push_kept": 0, "s1_no_events": 0, "s1_thin_lt5_books": 0,
-        "s1_tv_identity_violations": 0, "s1_would_exist_at_kickoff": 0,
+        "s1_rows": 0, "s1_push_kept": 0, "s1_no_usable_events_at_stop": 0,
+        "s1_thin_lt5_books": 0, "s1_tv_identity_violations": 0,
+        "s1_would_exist_at_kickoff": 0,
     }
     s1_rows: list[dict[str, Any]] = []
     events: list[tuple[int, str, float, float, float]] = []
@@ -232,8 +257,12 @@ def stage_faces() -> None:
         row = rc.ah_face_row(fx_dict(sid), events, as_of_ms=t_stop_by_sid[sid])
         kickoff_row = rc.ah_face_row(fx_dict(sid), events)  # 不截断（对照计数）
         if row is None:
-            if not events:
-                audit["s1_no_events"] += 1
+            # F7 修复：拆「t_stop 前无可用事件」与「有事件但收盘书 <5」
+            # （旧 s1_no_events 看原始流——raw 有事件而 ≤t_stop 无，会被
+            # 错记进 thin_lt5_books 桶）
+            usable_at_stop = [e for e in events if e[0] <= t_stop_by_sid[sid]]
+            if not usable_at_stop:
+                audit["s1_no_usable_events_at_stop"] += 1
             else:
                 audit["s1_thin_lt5_books"] += 1
             if kickoff_row is not None:
@@ -377,6 +406,11 @@ def stage_faces() -> None:
     write_parquet(s1_rows, ARTIFACTS / "s1_ah_asof.parquet")
     write_parquet(s2_rows, ARTIFACTS / "s2_hhad_asof.parquet")
     write_parquet(carrier, ARTIFACTS / "carrier_asof.parquet")
+    # F4：旧窗键集对 A 的真实关系落账（旧 docstring「旧窗键集⊆A」为假——
+    # t_stop 截断旧键不入 A；键级 A−旧键集含同 sid 双 mid 边键）
+    old_keys_set = {
+        (str(r["sid"]), str(r["mid"])) for r in read_parquet(OLD_WINDOW)
+    }
     doc = {
         "built_at": now_iso(),
         "stage": "faces",
@@ -401,9 +435,8 @@ def stage_faces() -> None:
                 ("sid", "jc_match_id", "outcome", "q_side", "jc_p_static", "t_stop_ms"),
             ),
         },
-        "old_window_keys": len(
-            {(str(r["sid"]), str(r["mid"])) for r in read_parquet(OLD_WINDOW)}
-        ),
+        "old_window_keys": len(old_keys_set),
+        "old_keys_missing_from_face": len(old_keys_set - keys_actual),
         "elapsed_s": round(time.time() - t0, 1),
     }
     REPORTS.mkdir(parents=True, exist_ok=True)
@@ -476,8 +509,13 @@ def stage_pipeline() -> None:
 # --------------------------------------------------------------- stage: replay
 
 
-def _load_sale_evidence() -> dict[str, list[tuple[int, str]]]:
-    """实际销售状态证据（产品库只读）：jc mid → [(observed_ms, state)]。"""
+def _load_sale_evidence() -> dict[tuple[str, str], list[tuple[int, str]]]:
+    """实际销售状态证据（产品库只读）：(jc mid, market_code) → [(observed_ms, state)]。
+
+    F1 修复=市场维：只收 market_code IS NOT NULL 的玩法级行（比赛级 NULL
+    行不作特定玩法证据）；hhad 主腿/had 配腿经 ``rc.market_purchasability_at``
+    各取本玩法观测——crs/ttg 等其它玩法状态不再串入 mid 单键。
+    """
     if not MAIN_DB.exists():
         return {}
     conn = sqlite3.connect(f"file:{MAIN_DB}?mode=ro", uri=True)
@@ -485,20 +523,22 @@ def _load_sale_evidence() -> dict[str, list[tuple[int, str]]]:
     try:
         rows = conn.execute(
             """
-            SELECT mc.source_match_id AS mid, ss.observed_at, ss.sale_state
+            SELECT mc.source_match_id AS mid, ss.market_code,
+                   ss.observed_at, ss.sale_state
             FROM sale_statuses ss
             JOIN match_codes mc ON mc.fixture_id = ss.fixture_id
             WHERE mc.kind = 'jingcai' AND mc.source_match_id IS NOT NULL
+              AND ss.market_code IS NOT NULL
             """
         ).fetchall()
     except sqlite3.OperationalError:
         return {}
     finally:
         conn.close()
-    out: dict[str, list[tuple[int, str]]] = {}
+    out: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for r in rows:
         ts = datetime.fromisoformat(str(r["observed_at"]))
-        out.setdefault(str(r["mid"]), []).append(
+        out.setdefault((str(r["mid"]), str(r["market_code"])), []).append(
             (int(ts.timestamp() * 1000), str(r["sale_state"]))
         )
     return out
@@ -726,10 +766,10 @@ def stage_replay() -> None:
         payout = (
             STAKE * float(o[sel]) * pair_odds if (main_hit and pair_hit) else 0.0
         )
-        purch_main = rc.purchasability_at(
-            evidence.get(str(ph["jc_match_id"]), []), t_dec
+        purch_main = rc.market_purchasability_at(
+            evidence, str(ph["jc_match_id"]), "hhad", t_dec
         )
-        purch_pair = rc.purchasability_at(evidence.get(pair_mid, []), t_dec)
+        purch_pair = rc.market_purchasability_at(evidence, pair_mid, "had", t_dec)
         if "evidenced_stopped" in (purch_main, purch_pair):
             ticket_purch = "evidenced_stopped"
         elif "unidentified" in (purch_main, purch_pair):
@@ -826,8 +866,13 @@ def stage_replay() -> None:
         "seeds": {"bootstrap": BOOT_SEED, "B": BOOT_B},
         "sale_evidence": {
             "note": SALE_EVIDENCE_NOTE,
-            "evidence_mids_total": len(evidence),
-            "evidence_mids_in_window": sum(
+            "evidence_mids_total": len({mid for mid, _ in evidence}),
+            # F3 修复：真交集口径（旧同名字段实计「有判别票数」——名实不符）
+            "evidence_mids_in_window": len(
+                {mid for mid, _ in evidence}
+                & {str(r["jc_match_id"]) for r in p_hat_face}
+            ),
+            "tickets_with_identified_purchasability": sum(
                 1 for t in tickets
                 if t["purchasability_main"] != "unidentified"
                 or t["purchasability_pair"] != "unidentified"
