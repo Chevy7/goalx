@@ -1,0 +1,434 @@
+{
+  "meta": {
+    "ticket": "edge-correct-20261118/08（E-68 T-03 区间宽度三来源分解）",
+    "t02_source": "t02-band-bounds.json",
+    "t02_rows": 21363,
+    "face_rows": 21363,
+    "seed": 20261118,
+    "fresh_window_ms": 21600000,
+    "method": "约束集嵌套手术：S1=供给补齐(面中位水钱宽合成括号)降幅；S2=双侧报价端点塌到有效区间中点(等 margin 去水)/pair 塌等式的降幅；residual=int 单侧不可分离+耦合松弛；S3=混龄配对差(伪同时上界,单独报)"
+  },
+  "face_diag": {
+    "ladder_sids": 49229,
+    "stale_lines_dropped_6h": 45955,
+    "no_ladder": 0,
+    "infeasible_ladder": 1390,
+    "mixed_infeasible": 65,
+    "supplyfix_lp_infeasible_fallback": 0,
+    "vig0_lp_infeasible_fallback": 7194,
+    "lp_identity_check_diff": 0.0,
+    "lp_identity_checked": 792,
+    "n_sid_multi_mid": 1,
+    "face_fixtures_with_stale": 14924
+  },
+  "inplay_8h_exposure": {
+    "lines_with_post_kickoff_quote": 427930,
+    "sids_exposed": 49176,
+    "face_sids_exposed": 21353
+  },
+  "vig_inventory": {
+    "pt_width_global_median": 0.0343,
+    "pt_width_per_k_median": {
+      "2": 0.0369,
+      "3": 0.0348,
+      "4": 0.0327,
+      "5": 0.0336,
+      "6": 0.0343,
+      "8": 0.0343
+    },
+    "pt_width_per_k_n": {
+      "2": 45,
+      "3": 11547,
+      "4": 1814,
+      "5": 82,
+      "6": 12,
+      "8": 1
+    },
+    "pair_width_median": 0.0337,
+    "pair_n": 20172,
+    "int_side_gap_median": 0.0337,
+    "int_n": 8640,
+    "market_anchor_example": {
+      "odds": [
+        1.9,
+        1.9
+      ],
+      "q": 0.5263,
+      "bracket": [
+        0.4737,
+        0.5263
+      ],
+      "note": "双侧 EV≤0 是市场锚假设：真实大球概率 0.60 与 1.90/1.90 无套利但违反双侧 EV≤0；接受该约束则概率被锚在 [0.4737,0.5263]"
+    }
+  },
+  "bands": [
+    {
+      "band": "23",
+      "endpoints_survival": [
+        2,
+        4
+      ],
+      "endpoint_pt_lines": {
+        "2": "1.5",
+        "4": "3.5"
+      },
+      "c_b": 0.5622,
+      "mean_width_actual": 0.71,
+      "width_over_c_b": 1.2628,
+      "s1_missing_endpoints": 0.5264,
+      "s2_vig_band": 0.0968,
+      "residual_onesided_or_coupling": 0.0867,
+      "shares": {
+        "s1": 0.7415,
+        "s2": 0.1364,
+        "resid": 0.1221
+      },
+      "s1_wbar_sensitivity": {
+        "half": 0.8339,
+        "dbl": 0.7442,
+        "n": 2681,
+        "base_s1_same_subset": 0.804
+      },
+      "supply": {
+        "both_direct": 0.0575,
+        "one_direct": 0.8708,
+        "none_direct": 0.0717,
+        "per_endpoint": {
+          "k2": {
+            "pt": 0.0021,
+            "partial_int_or_pair": 0.406,
+            "none_but_stale_rescue": 0.1165,
+            "none_no_supply_ever": 0.4754
+          },
+          "k4": {
+            "pt": 0.0849,
+            "partial_int_or_pair": 0.4928,
+            "none_but_stale_rescue": 0.1358,
+            "none_no_supply_ever": 0.2864
+          }
+        }
+      },
+      "s3_timing": {
+        "paired_n": 17492,
+        "mean_w_fresh_paired": 0.6957,
+        "mean_w_mixed": 0.4776,
+        "delta_w_fresh_minus_mixed": 0.2181,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.7583,
+        "mean_w_mixed_stale_having": 0.4132,
+        "delta_w_fresh_minus_mixed_stale_having": 0.3452
+      },
+      "irrelevant_lines_margin_both_present": {
+        "n": 3,
+        "mean_abs_diff": 0.0
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
+    },
+    {
+      "band": "123",
+      "endpoints_survival": [
+        1,
+        4
+      ],
+      "endpoint_pt_lines": {
+        "1": "0.5",
+        "4": "3.5"
+      },
+      "c_b": 0.7647,
+      "mean_width_actual": 0.8051,
+      "width_over_c_b": 1.0528,
+      "s1_missing_endpoints": 0.6696,
+      "s2_vig_band": 0.0818,
+      "residual_onesided_or_coupling": 0.0537,
+      "shares": {
+        "s1": 0.8317,
+        "s2": 0.1016,
+        "resid": 0.0667
+      },
+      "s1_wbar_sensitivity": {
+        "half": 0.8772,
+        "dbl": 0.7846,
+        "n": 2681,
+        "base_s1_same_subset": 0.8463
+      },
+      "supply": {
+        "both_direct": 0.0004,
+        "one_direct": 0.5776,
+        "none_direct": 0.4219,
+        "per_endpoint": {
+          "k1": {
+            "pt": 0.0,
+            "partial_int_or_pair": 0.0007,
+            "none_but_stale_rescue": 0.0009,
+            "none_no_supply_ever": 0.9983
+          },
+          "k4": {
+            "pt": 0.0849,
+            "partial_int_or_pair": 0.4928,
+            "none_but_stale_rescue": 0.1358,
+            "none_no_supply_ever": 0.2864
+          }
+        }
+      },
+      "s3_timing": {
+        "paired_n": 17492,
+        "mean_w_fresh_paired": 0.8036,
+        "mean_w_mixed": 0.6744,
+        "delta_w_fresh_minus_mixed": 0.1292,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.8354,
+        "mean_w_mixed_stale_having": 0.6309,
+        "delta_w_fresh_minus_mixed_stale_having": 0.2045
+      },
+      "irrelevant_lines_margin_both_present": {
+        "n": 0,
+        "mean_abs_diff": null
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
+    },
+    {
+      "band": "0123",
+      "endpoints_survival": [
+        4
+      ],
+      "endpoint_pt_lines": {
+        "4": "3.5"
+      },
+      "c_b": 0.8518,
+      "mean_width_actual": 0.3424,
+      "width_over_c_b": 0.402,
+      "s1_missing_endpoints": 0.241,
+      "s2_vig_band": 0.0498,
+      "residual_onesided_or_coupling": 0.0516,
+      "shares": {
+        "s1": 0.7038,
+        "s2": 0.1454,
+        "resid": 0.1508
+      },
+      "s1_wbar_sensitivity": {
+        "half": 0.415,
+        "dbl": 0.3735,
+        "n": 2681,
+        "base_s1_same_subset": 0.4012
+      },
+      "supply": {
+        "both_direct": 0.5777,
+        "one_direct": 0.0,
+        "none_direct": 0.4223,
+        "per_endpoint": {
+          "k4": {
+            "pt": 0.0849,
+            "partial_int_or_pair": 0.4928,
+            "none_but_stale_rescue": 0.1358,
+            "none_no_supply_ever": 0.2864
+          }
+        }
+      },
+      "s3_timing": {
+        "paired_n": 17492,
+        "mean_w_fresh_paired": 0.3381,
+        "mean_w_mixed": 0.2232,
+        "delta_w_fresh_minus_mixed": 0.1149,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.3666,
+        "mean_w_mixed_stale_having": 0.1848,
+        "delta_w_fresh_minus_mixed_stale_having": 0.1818
+      },
+      "irrelevant_lines_margin_both_present": {
+        "n": 744,
+        "mean_abs_diff": 0.000263
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
+    },
+    {
+      "band": "2345",
+      "endpoints_survival": [
+        2,
+        6
+      ],
+      "endpoint_pt_lines": {
+        "2": "1.5",
+        "6": "5.5"
+      },
+      "c_b": 0.8681,
+      "mean_width_actual": 0.8536,
+      "width_over_c_b": 0.9833,
+      "s1_missing_endpoints": 0.7337,
+      "s2_vig_band": 0.0821,
+      "residual_onesided_or_coupling": 0.0378,
+      "shares": {
+        "s1": 0.8594,
+        "s2": 0.0962,
+        "resid": 0.0443
+      },
+      "s1_wbar_sensitivity": {
+        "half": 0.9123,
+        "dbl": 0.8134,
+        "n": 2681,
+        "base_s1_same_subset": 0.8793
+      },
+      "supply": {
+        "both_direct": 0.0,
+        "one_direct": 0.4102,
+        "none_direct": 0.5898,
+        "per_endpoint": {
+          "k2": {
+            "pt": 0.0021,
+            "partial_int_or_pair": 0.406,
+            "none_but_stale_rescue": 0.1165,
+            "none_no_supply_ever": 0.4754
+          },
+          "k6": {
+            "pt": 0.0006,
+            "partial_int_or_pair": 0.0015,
+            "none_but_stale_rescue": 0.0003,
+            "none_no_supply_ever": 0.9977
+          }
+        }
+      },
+      "s3_timing": {
+        "paired_n": 17492,
+        "mean_w_fresh_paired": 0.8438,
+        "mean_w_mixed": 0.7214,
+        "delta_w_fresh_minus_mixed": 0.1224,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.8861,
+        "mean_w_mixed_stale_having": 0.6924,
+        "delta_w_fresh_minus_mixed_stale_having": 0.1937
+      },
+      "irrelevant_lines_margin_both_present": {
+        "n": 0,
+        "mean_abs_diff": null
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
+    },
+    {
+      "band": "45",
+      "endpoints_survival": [
+        4,
+        6
+      ],
+      "endpoint_pt_lines": {
+        "4": "3.5",
+        "6": "5.5"
+      },
+      "c_b": 0.3059,
+      "mean_width_actual": 0.4851,
+      "width_over_c_b": 1.5857,
+      "s1_missing_endpoints": 0.3698,
+      "s2_vig_band": 0.0623,
+      "residual_onesided_or_coupling": 0.053,
+      "shares": {
+        "s1": 0.7623,
+        "s2": 0.1285,
+        "resid": 0.1092
+      },
+      "s1_wbar_sensitivity": {
+        "half": 0.4388,
+        "dbl": 0.3936,
+        "n": 2681,
+        "base_s1_same_subset": 0.4238
+      },
+      "supply": {
+        "both_direct": 0.0012,
+        "one_direct": 0.5774,
+        "none_direct": 0.4214,
+        "per_endpoint": {
+          "k4": {
+            "pt": 0.0849,
+            "partial_int_or_pair": 0.4928,
+            "none_but_stale_rescue": 0.1358,
+            "none_no_supply_ever": 0.2864
+          },
+          "k6": {
+            "pt": 0.0006,
+            "partial_int_or_pair": 0.0015,
+            "none_but_stale_rescue": 0.0003,
+            "none_no_supply_ever": 0.9977
+          }
+        }
+      },
+      "s3_timing": {
+        "paired_n": 17492,
+        "mean_w_fresh_paired": 0.4847,
+        "mean_w_mixed": 0.46,
+        "delta_w_fresh_minus_mixed": 0.0247,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.4938,
+        "mean_w_mixed_stale_having": 0.4547,
+        "delta_w_fresh_minus_mixed_stale_having": 0.0391
+      },
+      "irrelevant_lines_margin_both_present": {
+        "n": 0,
+        "mean_abs_diff": null
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
+    },
+    {
+      "band": "67p",
+      "endpoints_survival": [
+        6
+      ],
+      "endpoint_pt_lines": {
+        "6": "5.5"
+      },
+      "c_b": 0.1136,
+      "mean_width_actual": 0.4781,
+      "width_over_c_b": 4.2087,
+      "s1_missing_endpoints": 0.4442,
+      "s2_vig_band": 0.0319,
+      "residual_onesided_or_coupling": 0.0019,
+      "shares": {
+        "s1": 0.9291,
+        "s2": 0.0668,
+        "resid": 0.0041
+      },
+      "s1_wbar_sensitivity": {
+        "half": 0.491,
+        "dbl": 0.4407,
+        "n": 2681,
+        "base_s1_same_subset": 0.4742
+      },
+      "supply": {
+        "both_direct": 0.0021,
+        "one_direct": 0.0,
+        "none_direct": 0.9979,
+        "per_endpoint": {
+          "k6": {
+            "pt": 0.0006,
+            "partial_int_or_pair": 0.0015,
+            "none_but_stale_rescue": 0.0003,
+            "none_no_supply_ever": 0.9977
+          }
+        }
+      },
+      "s3_timing": {
+        "paired_n": 17492,
+        "mean_w_fresh_paired": 0.4797,
+        "mean_w_mixed": 0.4576,
+        "delta_w_fresh_minus_mixed": 0.0221,
+        "n_with_stale": 11053,
+        "n_no_stale_trivial_pairs": 6439,
+        "mean_w_fresh_stale_having": 0.4871,
+        "mean_w_mixed_stale_having": 0.4522,
+        "delta_w_fresh_minus_mixed_stale_having": 0.0349
+      },
+      "irrelevant_lines_margin_both_present": {
+        "n": 12,
+        "mean_abs_diff": 0.011307
+      },
+      "irrelevant_lines_key_semantics": "both_present 应读 all_endpoints_present（F4 勘名，2026-11-18 correctness）：全部所需端点 direct 在场；{0..3}/{6,7+} 系单端点带（n=744 系 {0..3}、n=12 差 0.0113 系 {6,7+}，均为单端点口径，非「双端点在场」）"
+    }
+  ],
+  "notes": [
+    "三来源分解=约束集手术反事实，不建比分形状模型（票面红线）",
+    "S2 量化的是市场锚（双侧 EV≤0 括号）的握力，非「形状自由」（票面红线）",
+    "S3 混龄梯是伪同时约束，配对差读作「同时性纪律的代价上界」，非合法收紧",
+    "判读词：no-hard-closure；重开条件随 E-68 主条（同刻线梯供给变厚原口径复跑）"
+  ]
+}
