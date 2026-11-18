@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-11-18T14:35:00+08:00",
+  "built_at": "2026-11-18T15:08:50+08:00",
   "stage": "replay",
   "ticket": "edge-correct/01-e69-candidate-clock-fix（五判据=回归门）",
   "clock_rule": "t_stop=sale_stop_ms(kickoff)=min(开球−1h, 销售日 22:00 收市)；销售日=北京墙钟≥11:30 当日、否则前一日（凌晨场前夜日终）",
@@ -45,8 +45,7 @@
     "pair_missing_side": 0,
     "below_gate": 14701,
     "main_missing_side": 0,
-    "tickets": 3561,
-    "pair_unidentified": 0
+    "tickets": 3561
   },
   "dual_denominators": {
     "A_full_candidate_face": {

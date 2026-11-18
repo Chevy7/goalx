@@ -626,6 +626,38 @@ def stage_replay() -> None:
         duck.close()
     mid_side = run10._bridge_mid_side()
     evidence = _load_sale_evidence()
+    # 消费前身份复核（票 10 correctness F3 同款）：面/管线工件 digest 对
+    # 各 audit 钉值——工件被改写即拒跑
+    faces_doc0 = json.loads(FACES_AUDIT.read_text(encoding="utf-8"))
+    pipe_doc0 = json.loads(PIPELINE_AUDIT.read_text(encoding="utf-8"))
+    s1_rows0 = read_parquet(ARTIFACTS / "s1_ah_asof.parquet")
+    s2_rows0 = read_parquet(ARTIFACTS / "s2_hhad_asof.parquet")
+    carrier_rows0 = read_parquet(ARTIFACTS / "carrier_asof.parquet")
+    obs_digests = {
+        "s1_ah_asof": digest_rows(
+            s1_rows0, ("sid", "q_side", "close_line", "outcome")
+        ),
+        "s2_hhad_asof": digest_rows(
+            s2_rows0,
+            ("sid", "jc_match_id", "o_h", "o_d", "o_a", "last_line", "sp_time_ms"),
+        ),
+        "carrier_asof": digest_rows(
+            carrier_rows0,
+            ("sid", "jc_match_id", "outcome", "q_side", "jc_p_static", "t_stop_ms"),
+        ),
+        "p_hat_asof": digest_rows(
+            p_hat_face, ("sid", "jc_match_id", "p_hat", "t_stop_ms")
+        ),
+    }
+    for key, obs in obs_digests.items():
+        pinned = (
+            pipe_doc0["digest"] if key == "p_hat_asof" else faces_doc0["digests"][key]
+        )
+        if obs != pinned:
+            raise SystemExit(
+                f"[STOP] 工件 digest 漂移：{key} {obs} != 钉值 {pinned}"
+            )
+    sayln("[replay] 工件身份复核：s1'/s2'/carrier/p̂ digest 对 audit 钉值 ✓")
 
     # 配腿池：同北京开球日 + 构造停售锚（票 10 C5 行集规则保留：kickoffs 键域）
     stops: dict[str, int] = {}
@@ -640,7 +672,7 @@ def stage_replay() -> None:
     audit: dict[str, int] = {
         "face_rows": len(p_hat_face), "no_pred_warmup": 0, "no_sp": 0,
         "no_pair": 0, "pair_missing_side": 0, "below_gate": 0,
-        "main_missing_side": 0, "tickets": 0, "pair_unidentified": 0,
+        "main_missing_side": 0, "tickets": 0,
     }
     ev_dist: list[float] = []
     tickets: list[dict[str, Any]] = []
@@ -728,7 +760,8 @@ def stage_replay() -> None:
             }
         )
         audit["tickets"] += 1
-    write_parquet(tickets, ARTIFACTS / "tickets.parquet")
+    if tickets:  # 零入选=合法结构读数（prereg §4）——空面拒写是防线不是崩点
+        write_parquet(tickets, ARTIFACTS / "tickets.parquet")
 
     # 门 5 消费端防线：出票行逐行证明（修复管线应恒全过）
     clean_t, excluded_t = rc.partition_time_proven(tickets)
