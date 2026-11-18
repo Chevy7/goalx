@@ -1,0 +1,145 @@
+{
+  "built_at": "2026-11-18T16:49:25+08:00",
+  "stage": "subsidy",
+  "ticket": "edge-correct/02-e69-rerun-power 读数一",
+  "prereg_appendix_commit": "ec5ba20d98a48a1b1762079eb1d10b0186801589",
+  "script_sha256_16": "51ed1b14adf45aec",
+  "seeds": {
+    "bootstrap": 20261118,
+    "old_face_repro": 20261117,
+    "B": 10000
+  },
+  "consumed": {
+    "tickets_digest_note": "tickets.parquet 无 01 钉值 digest——身份门=结算/派彩恒等式断言+A/B/恢复行三读数对 01-readings 钉值逐位复现（D1）",
+    "s2_hhad_asof": "86997ba6cab8e197",
+    "p_hat_asof": "de8ef33fd6d3cbec",
+    "dual_denominators_consumed": {
+      "A_full_candidate_face": {
+        "n_clusters": 419,
+        "point": -0.2359107554057849,
+        "ci_lo": -0.3016010470960781,
+        "ci_hi": -0.17018973542268337
+      },
+      "B_old_filtered_face": {
+        "n_clusters": 411,
+        "point": -0.13014008951406647,
+        "ci_lo": -0.20331852255433552,
+        "ci_hi": -0.05502391210395275
+      }
+    },
+    "restored_subset_consumed": {
+      "n_clusters": 238,
+      "point": -1.0,
+      "ci_lo": -1.0,
+      "ci_hi": -1.0
+    }
+  },
+  "subsidy_reread": {
+    "O_old_window_reproduced": {
+      "rows": 18679,
+      "settled": 18679,
+      "missing_fixture": 0,
+      "empirical_freq_hda": [
+        0.362171,
+        0.22801,
+        0.409819
+      ],
+      "market_implied_mean_hda": [
+        0.357658,
+        0.24334,
+        0.399003
+      ],
+      "draw_subsidy_pp": 1.533,
+      "flat_parity_mean": -0.11840429052702672,
+      "market_anchor_week_cluster_ci": {
+        "n_clusters": 514,
+        "point": -0.09841158520263397,
+        "ci_lo": -0.11138753627338036,
+        "ci_hi": -0.0852940142520367
+      },
+      "favorite_selection_gain_pp": 1.9993
+    },
+    "A_prime_full_fixed_face": {
+      "rows": 18760,
+      "settled": 18760,
+      "missing_fixture": 0,
+      "empirical_freq_hda": [
+        0.353038,
+        0.246269,
+        0.400693
+      ],
+      "market_implied_mean_hda": [
+        0.359348,
+        0.243037,
+        0.397615
+      ],
+      "draw_subsidy_pp": -0.3231,
+      "flat_parity_mean": -0.11844102037844303,
+      "market_anchor_week_cluster_ci": {
+        "n_clusters": 515,
+        "point": -0.10871055437100215,
+        "ci_lo": -0.12190128389518516,
+        "ci_hi": -0.0954121986349694
+      },
+      "favorite_selection_gain_pp": 0.973
+    },
+    "B_prime_fixed_cap_old_keys": {
+      "rows": 17508,
+      "settled": 17508,
+      "missing_fixture": 0,
+      "empirical_freq_hda": [
+        0.363834,
+        0.22801,
+        0.408156
+      ],
+      "market_implied_mean_hda": [
+        0.359424,
+        0.243485,
+        0.397091
+      ],
+      "draw_subsidy_pp": 1.5475,
+      "flat_parity_mean": -0.11841791123980105,
+      "market_anchor_week_cluster_ci": {
+        "n_clusters": 514,
+        "point": -0.09615033127713046,
+        "ci_lo": -0.10968126936088231,
+        "ci_hi": -0.08223195933136782
+      },
+      "favorite_selection_gain_pp": 2.2268
+    },
+    "A_minus_B_restored_rows": {
+      "rows": 1252,
+      "settled": 1252,
+      "missing_fixture": 0,
+      "empirical_freq_hda": [
+        0.202077,
+        0.501597,
+        0.296326
+      ],
+      "market_implied_mean_hda": [
+        0.358285,
+        0.23677,
+        0.404945
+      ],
+      "draw_subsidy_pp": -26.4827,
+      "flat_parity_mean": -0.11876417916386181,
+      "market_anchor_week_cluster_ci": {
+        "n_clusters": 392,
+        "point": -0.28435303514376997,
+        "ci_lo": -0.3244608605143174,
+        "ci_hi": -0.24274129936557087
+      },
+      "favorite_selection_gain_pp": -16.5589
+    },
+    "rowset_draw_freq_shift_pp": 1.8259,
+    "audit_counterexample_pp": 1.79,
+    "favorite_gain": {
+      "O": 1.9993,
+      "A_prime": 0.973,
+      "B_prime": 2.2268
+    },
+    "verdict": "修复后补贴消失（|pp|≤0.5，量级在噪声内）",
+    "note": "「让球平补贴热门」重判：O 面（旧过滤面）补贴与热门增益对冻结件逐位复现；A'/B' 同一固定时钟管线只差候选面；价格视界效应（O→B'）与行集效应（B'→A'）分解随账；判读词=如实报方向，不外推 E-56 全部用途"
+  },
+  "old_reading_invalidated_note": "旧读数（3,442 票税后周簇 ROI −7.13% CI [−15.32%,+1.11%]，reports/10-real-sp-replay.md）随本修复标失效：候选集结果依赖+决策时钟后视+特征视界=kickoff 三缺陷读数不可消费（总账 append-only 勘误）"
+}
