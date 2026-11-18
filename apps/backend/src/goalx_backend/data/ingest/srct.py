@@ -32,7 +32,8 @@ import json
 import random
 import re
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -1604,6 +1605,177 @@ def _bronze_sids(store: CorpusStore, dataset: str) -> set[str]:
 def _page_sha(page: bytes) -> str:
     """Bronze 信封的 raw_sha（与 corpus_store 落盘同口径）。"""
     return hashlib.sha256(page).hexdigest()
+
+
+#: 全 XI 侧判据（E-70 回补账口径：11+11 入 XI 面，票 07 分层账 L4）
+_XI_SIDE_FULL = 11
+#: 回补账 parse_failed 样本上限（防账目膨胀；全额走分桶计数）
+_BACKFILL_EXAMPLES_MAX = 10
+#: 回补账分桶键（outcome 计数 + 追加数）
+_BACKFILL_TALLY_KEYS = (
+    "recovered_11_11",
+    "recovered_partial",
+    "still_empty",
+    "raw_missing",
+    "parse_error",
+    "appended",
+)
+#: 逐队覆盖行键（静默零覆盖可见纪律）
+_TEAM_ROW_KEYS = ("matches", "xi_recovered", "partial", "empty")
+
+
+def _backfill_target_sides(old_row: dict[str, object]) -> tuple[tuple[str, str], ...]:
+    """旧行 meta → ((主队名, lineup 键), (客队名, lineup 键))；meta 缺计 "?"。"""
+    old_payload = cast("dict[str, object]", old_row.get("payload") or {})
+    old_meta = cast("dict[str, object]", old_payload.get("meta") or {})
+    return (
+        (str(old_meta.get("home") or "?"), "home_starters"),
+        (str(old_meta.get("away") or "?"), "away_starters"),
+    )
+
+
+def _select_backfill_targets(
+    store: CorpusStore, version: str, wanted: set[str] | None
+) -> dict[str, dict[str, object]]:
+    """当前版本空 starters 行 → 目标集（每 sid 末次出现=append 序时间序）。"""
+    latest: dict[str, dict[str, object]] = {}
+    for line in store.iter_bronze_lines(SRCT_PROVIDER, DETAIL_DATASET):
+        row = cast("dict[str, object]", json.loads(line))
+        if row.get("parser_version") != version:
+            continue
+        sid = row.get("sid")
+        if sid is not None:
+            latest[str(sid)] = row
+    targets: dict[str, dict[str, object]] = {}
+    for sid, row in latest.items():
+        if wanted is not None and sid not in wanted:
+            continue
+        payload = cast("dict[str, object]", row.get("payload") or {})
+        lineup = cast("dict[str, object]", payload.get("lineup") or {})
+        hs = cast("list[object]", lineup.get("home_starters") or [])
+        as_ = cast("list[object]", lineup.get("away_starters") or [])
+        if not hs and not as_:
+            targets[sid] = row
+    return targets
+
+
+def _bump_team_row(team_row: Counter[str], side_starters: int) -> None:
+    """逐队覆盖行侧计数（≥11 回收 / 0<侧<11 部分 / 0 空）。"""
+    if side_starters >= _XI_SIDE_FULL:
+        team_row["xi_recovered"] += 1
+    elif side_starters > 0:
+        team_row["partial"] += 1
+    else:
+        team_row["empty"] += 1
+
+
+def _backfill_one(
+    store: CorpusStore, sid: str, old_row: dict[str, object]
+) -> dict[str, object]:
+    """
+    单目标处理：raw 重解析 → {outcome, page?, payload?, error?}。
+
+    outcome ∈ {recovered_11_11, recovered_partial, still_empty, raw_missing,
+    parse_error}——recovered* 携带 page/payload 供调用方追加。
+    """
+    sides = _backfill_target_sides(old_row)
+    if not store.has(SRCT_PROVIDER, DETAIL_DATASET, sid):
+        return {"outcome": "raw_missing"}
+    try:
+        page = store.read_raw(SRCT_PROVIDER, DETAIL_DATASET, sid, ext=".html")
+        payload = parse_detail_dispatch(page)
+    except (SrctContentError, OSError) as exc:
+        return {"outcome": "parse_error", "error": f"{sid}: {str(exc)[:80]}"}
+    lineup = cast("dict[str, object]", payload.get("lineup") or {})
+    counts = {
+        key: len(cast("list[object]", lineup.get(key) or [])) for _team, key in sides
+    }
+    if not any(counts[key] for _team, key in sides):
+        return {"outcome": "still_empty"}
+    both = all(n == _XI_SIDE_FULL for n in counts.values())
+    return {
+        "outcome": "recovered_11_11" if both else "recovered_partial",
+        "page": page,
+        "payload": payload,
+        "counts": counts,
+    }
+
+
+def backfill_detail_lineups(
+    store: CorpusStore,
+    *,
+    sids: Iterable[str] | None = None,
+    dry_run: bool = True,
+    fetched_at: str | None = None,
+) -> dict[str, object]:
+    """
+    E-70 死区回补：空 starters 行 raw 重解析追加修复行（票 11）。
+
+    edge-correct 票 11；append-only，消费面 latest-wins。
+    目标=当前解析器版本 bronze 行中 lineup 首发双侧全空者（死区签名——
+    票 07 分层账 L3=0 形态）；修复行 fetched_at=回补时刻 → prematch/
+    XI 面装载的 latest-wins 判定自然胜出，旧行保留（append-only 审计）。
+    raw 缺/重解析仍空/解析异常各单列不写行；幂等=修复行 starters 非空
+    不再入目标集。对账账目含**逐队覆盖行**（队名取旧行 payload.meta；
+    meta 缺场计 "?" 行）——静默零覆盖可见（31 队别名 no_mapping 先例
+    纪律）。dry_run=True 只读对账零写入。
+    """
+    version = BRONZE_VERSIONS[DETAIL_DATASET]
+    now = fetched_at or utc_now_iso()
+    wanted = {str(s) for s in sids} if sids is not None else None
+    targets = _select_backfill_targets(store, version, wanted)
+
+    tally: Counter[str] = Counter()
+    examples: list[str] = []
+    team_rows: dict[str, Counter[str]] = {}
+
+    def _team_row(name: str) -> Counter[str]:
+        if name not in team_rows:
+            team_rows[name] = Counter()
+        return team_rows[name]
+
+    for sid, old_row in sorted(targets.items()):
+        sides = _backfill_target_sides(old_row)
+        for team, _key in sides:
+            _team_row(team)["matches"] += 1
+        result = _backfill_one(store, sid, old_row)
+        outcome = str(result["outcome"])
+        tally[outcome] += 1
+        if outcome == "parse_error" and len(examples) < _BACKFILL_EXAMPLES_MAX:
+            examples.append(str(result["error"]))
+        counts = cast(
+            "dict[str, int]", result.get("counts") or {key: 0 for _t, key in sides}
+        )
+        for team, key in sides:
+            _bump_team_row(_team_row(team), counts.get(key, 0))
+        if outcome not in ("recovered_11_11", "recovered_partial") or dry_run:
+            continue
+        store.append_bronze(
+            SRCT_PROVIDER,
+            DETAIL_DATASET,
+            [
+                _bronze_row(
+                    sid,
+                    DETAIL_DATASET,
+                    _page_sha(cast("bytes", result["page"])),
+                    now,
+                    cast("dict[str, object]", result["payload"]),
+                )
+            ],
+        )
+        tally["appended"] += 1
+    return {
+        "dry_run": dry_run,
+        "parser_version": version,
+        "fetched_at": now,
+        "targets": len(targets),
+        **{key: tally[key] for key in _BACKFILL_TALLY_KEYS},
+        "parse_failed_examples": examples,
+        "teams": [
+            {"team": name, **{key: row[key] for key in _TEAM_ROW_KEYS}}
+            for name, row in sorted(team_rows.items())
+        ],
+    }
 
 
 def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预算/统计）

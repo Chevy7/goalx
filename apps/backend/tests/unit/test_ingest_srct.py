@@ -11,7 +11,7 @@ import gzip
 import json
 import random
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -1711,3 +1711,130 @@ def test_parse_detail_dispatch_dead_zone_routes_recovered() -> None:
     v3_lineup = srct.parse_detail_dispatch(_raw_detail("1720823"))["lineup"]
     assert len(v3_lineup["home_starters"]) == 11
     assert len(v3_lineup["home_bench"]) == 7
+
+
+# —— E-70 bronze 回补件（edge-correct 票 11；死区空 starters 行 raw 零网络回补）——
+
+
+def _seed_dead_zone_store(tmp_path: Path) -> CorpusStore:
+    """种子库：一真页 raw（2213910 形态A）+ 一条空 starters 旧行（死区实态）
+    + 一 raw 缺场空行。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    body = _raw_detail("2213910")
+    store.ingest_raw(
+        srct.SRCT_PROVIDER, srct.DETAIL_DATASET, "2213910", body, ext=".html"
+    )
+    payload = srct.parse_detail_page(body)
+    meta = cast("dict[str, object]", payload["meta"])
+    empty_lineup: dict[str, object] = {
+        "home_starters": [],
+        "away_starters": [],
+        "home_bench": [],
+        "away_bench": [],
+    }
+    old_rows = [
+        {
+            "provider": srct.SRCT_PROVIDER,
+            "dataset": srct.DETAIL_DATASET,
+            "sid": "2213910",
+            "fetched_at": "2026-11-01T00:00:00+00:00",
+            "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+            "raw_sha": "deadbeef",
+            "payload": {"meta": meta, "lineup": empty_lineup},
+        },
+        {
+            "provider": srct.SRCT_PROVIDER,
+            "dataset": srct.DETAIL_DATASET,
+            "sid": "9999999",  # raw 缺场（无归档页）且 meta 缺（"?" 桶）
+            "fetched_at": "2026-11-01T00:00:00+00:00",
+            "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+            "raw_sha": "deadbeef",
+            "payload": {"lineup": empty_lineup},
+        },
+    ]
+    store.append_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET, old_rows)
+    return store
+
+
+def test_backfill_detail_lineups_dry_run_no_write(tmp_path: Path) -> None:
+    """dry-run：只读对账不写行——账目 11+11 回收+raw 缺计数+逐队覆盖行。"""
+    store = _seed_dead_zone_store(tmp_path)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=True)
+        assert report["dry_run"] is True
+        assert report["targets"] == 2
+        assert report["recovered_11_11"] == 1
+        assert report["raw_missing"] == 1
+        assert report["appended"] == 0
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 2  # 未追加
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_apply_writes_and_account(tmp_path: Path) -> None:
+    """apply：追加修复行（消费面 latest-wins 生效）+逐队覆盖行含两侧队名
+    （静默零覆盖可见——31 队 no_mapping 先例纪律）。"""
+    store = _seed_dead_zone_store(tmp_path)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["dry_run"] is False
+        assert report["appended"] == 1
+        assert report["recovered_11_11"] == 1
+        # 追加行：11+11 全 pid，raw_sha 与 raw 件一致，fetched_at=回补时刻
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 3
+        new = next(
+            r
+            for r in rows
+            if r["sid"] == "2213910" and r["fetched_at"] != "2026-11-01T00:00:00+00:00"
+        )
+        lu = cast(
+            "dict[str, object]", cast("dict[str, object]", new["payload"])["lineup"]
+        )
+        hs = cast("list[dict[str, object]]", lu["home_starters"])
+        assert len(hs) == 11
+        assert hs[0]["pid"] == "29104"  # 麦卡锡（金值与解析回归门同源）
+        # 逐队覆盖行：主客两队各 1 场 1 回收；raw 缺场的队行计 empty=1
+        teams = {t["team"]: t for t in report["teams"]}
+        assert set(teams) == {"南安普敦", "利物浦", "?"}
+        assert teams["南安普敦"]["xi_recovered"] == 1
+        assert teams["利物浦"]["xi_recovered"] == 1
+        assert teams["?"]["matches"] == 2  # raw 缺场行两队均不可归属
+        assert teams["?"]["empty"] == 2
+        # 幂等：重跑只余 raw 缺场行（不可回收如实在账），修复行不再入选、零追加
+        again = srct.backfill_detail_lineups(store, dry_run=False)
+        assert again["targets"] == 1  # 9999999（raw 缺）
+        assert again["raw_missing"] == 1
+        assert again["appended"] == 0
+        assert store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET).__len__() == 3
+    finally:
+        store.close()
+
+
+def test_backfill_detail_lineups_skips_non_empty_and_filters(tmp_path: Path) -> None:
+    """非目标行（starters 非空）不入选；--sids 过滤与目标集取交（单场补跑）。"""
+    store = _seed_dead_zone_store(tmp_path)
+    try:
+        good = srct.parse_detail_page(_raw_detail("2789503"))
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.DETAIL_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.DETAIL_DATASET,
+                    "sid": "2789503",
+                    "fetched_at": "2026-11-01T00:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+                    "raw_sha": "deadbeef",
+                    "payload": good,
+                }
+            ],
+        )
+        report = srct.backfill_detail_lineups(store, dry_run=True, sids=["2213910"])
+        assert report["targets"] == 1  # 2789503 非目标不入；9999999 被过滤
+        assert report["recovered_11_11"] == 1
+    finally:
+        store.close()

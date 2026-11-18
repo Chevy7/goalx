@@ -28,6 +28,7 @@ task_conn 壳。日常定时采集走 Prefect deployments；本 CLI 覆盖初始
     uv run python -m goalx_backend.cli srct-silver
     uv run python -m goalx_backend.cli srct-odds
     uv run python -m goalx_backend.cli srct-gate
+    uv run python -m goalx_backend.cli srct-backfill-lineup [--apply] [--sids ID ...]
     uv run python -m goalx_backend.cli archive-538
     uv run python -m goalx_backend.cli gold-build
     uv run python -m goalx_backend.cli edge-scan [--scanner s1] [--face decade]
@@ -1520,6 +1521,31 @@ def _cmd_srct_market(
         "duckdb": str(duckdb_path),
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_srct_backfill_lineup(
+    args: argparse.Namespace,
+    *,
+    settings: Settings | None = None,
+) -> None:
+    """
+    E-70 死区首发回补（edge-correct 票 11；零网络）。
+
+    空 starters 的 detail bronze 行从 raw 存档重解析（解析器已修 v1 A/B
+    形态 + v3 backupPlay2），追加修复行（append-only latest-wins）。缺省
+    dry-run 只读对账零写入；--apply 才写（生产写入属行为变更，走 PR+三轴
+    review）。账目含逐队覆盖行（静默零覆盖可见）随 stdout JSON 交主会话
+    落板。settings 注入口只服务测试接缝。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        report = srct.backfill_detail_lineups(
+            store, sids=args.sids, dry_run=not args.apply
+        )
+    finally:
+        store.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
 def _cmd_srct_gate(
@@ -3047,6 +3073,22 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "srct-gate",
         help="Phase1 五门报告(票56切片17;三对账+转换完整性+管线健康,JSON/MD 两视图)",
     )
+    lineup_backfill = sub.add_parser(
+        "srct-backfill-lineup",
+        help="E-70死区空starters行raw零网络重解析回补(edge-correct票11;"
+        + "缺省dry-run只读对账,--apply写bronze,账目含逐队覆盖行)",
+    )
+    lineup_backfill.add_argument(
+        "--apply",
+        action="store_true",
+        help="执行写入(缺省dry-run零写入);生产写入走PR+三轴review纪律",
+    )
+    lineup_backfill.add_argument(
+        "--sids",
+        nargs="*",
+        default=None,
+        help="限定sid子集(缺省全目标集=空starters行;与目标集取交)",
+    )
     delay_audit = sub.add_parser(
         "delay-audit",
         help="延迟生存率Stage1到达率审计(票07;四层分母+主指标Wilson CI,预注册口径)",
@@ -3378,6 +3420,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-odds": lambda: _cmd_srct_odds(args),
         "srct-market": lambda: _cmd_srct_market(args),
         "srct-gate": lambda: _cmd_srct_gate(args),
+        "srct-backfill-lineup": lambda: _cmd_srct_backfill_lineup(args),
         "delay-audit": lambda: _cmd_delay_audit(args),
         "price-edge-audit": lambda: _cmd_price_edge_audit(args),
         "edge-scan": lambda: _cmd_edge_scan(args),
