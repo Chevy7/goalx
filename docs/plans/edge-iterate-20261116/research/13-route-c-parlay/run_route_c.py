@@ -231,8 +231,11 @@ def scaled_face(k_row, lam: np.ndarray, n):
 # 实测漂移：ttt14 1625→1627、goals4 113→128、drop_unres 1125→1127——
 # E-46 goals4 兜底回填等 11-14 后新入库行，全部落入 drop 阶段不进判读面，
 # 面级钉逐位不动=读数零漂移；此差异属库演进非装配 bug，转注记不改门）。
-PIN_FACE = {"n_sample": 357, "train_n": 173, "test_n": 184,
-            "train_sumN": 2777522097.0, "test_sumN": 2688211441.0}
+# 2026-11-20 人裁（全按推荐 A+留门B）：面演进重钉——2026-11-18 08:45Z corpus 重建
+# （gold_features_v2 分区覆写）使 26078 期新配入面（+1/184 期≪2% 容差，基线 B
+# 分母仍复现 E-47 冻结数）；差量账=reports/13-rev2-rerun-blocked.md。旧钉存史。
+PIN_FACE = {"n_sample": 358, "train_n": 173, "test_n": 185,
+            "train_sumN": 2777522097.0, "test_sumN": 2701328570.0}
 PIN_DB_INFO = {"n_ttt14": 1625, "n_goals4": 113, "drop_list": 143, "drop_unres": 1125}
 DEN_FROZEN = {"W1": 66.8, "W2": 1005.7, "W_rj_u": 4269.5, "W_rj_f": 4025.6}
 DEN_TOL = 0.02  # 基线 B 复现聚合对冻结分母容差（MC 噪声档，头注 §6）
