@@ -1,0 +1,260 @@
+{
+  "built_at": "2026-11-20T19:51:44+08:00",
+  "consumption": {
+    "prior_pool_P": {
+      "seasons": [
+        "2016-17",
+        "2017-18",
+        "2018-19",
+        "2024-25",
+        "2025-26",
+        "2026-27"
+      ],
+      "n_sids": 23797,
+      "digest": "58db4cb288b43dc35c711de0ee36afaaa1dd0fcdcbee77e7a8b31fe0b011dd2e",
+      "note": "全联赛 silver 宇宙（含安慰剂臂与完备性排除行）——旧读数消费面（§1）"
+    },
+    "new_data_N": {
+      "seasons": [
+        "2019-20",
+        "2020-21",
+        "2021-22",
+        "2022-23",
+        "2023-24"
+      ],
+      "domain": "E0/E1",
+      "n_sids": 3912,
+      "digest": "165e8b78c4f74961180dffe88160dc23fb5f49c609c36a221dab29b37b616c04",
+      "per_season": {
+        "2019-20": 200,
+        "2020-21": 928,
+        "2021-22": 931,
+        "2022-23": 921,
+        "2023-24": 932
+      }
+    },
+    "recovered_744": {
+      "definition": "corpus 2024-25 E0/E1 已赛 ∩ silver 无 XI ∩ bronze 现 XI",
+      "n_sids": 744,
+      "digest": "940ca4024ee63accf5804c0e08b263198eb1bbbcac943bbe8b91ea7d78b867e1",
+      "disposition": "保守入先验池 P（§9 冻结 1）"
+    },
+    "t2_audit": {
+      "modern_placebo_noxi_n": 3455,
+      "excluded_2425_no_1x2_n": 0,
+      "intersect_with_744": 744,
+      "rule": "prereg §8 T2：无论交集结果默认维持 P 池（审计只为留痕）"
+    }
+  },
+  "input_digests": {
+    "corpus": {
+      "path": "/Users/chevy/goalx-data/duckdb/corpus.duckdb",
+      "size_bytes": 274432,
+      "sha256": "c0ec176acc4a674cca5bc7b1d28de2e746c5e1d8e9e526e153948a99beb07fa8"
+    },
+    "bronze-srct": {
+      "path": "/Users/chevy/goalx-data/bronze/srct/match_detail.ndjson.gz",
+      "size_bytes": 111142433,
+      "sha256": "ff8ad6e4a6096dcee1b57cce5879974fc041fdcf2a506cceeff3becc9c683221"
+    },
+    "bronze-jc": {
+      "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
+      "size_bytes": 108881489,
+      "sha256": "b0834998fa1f26dc03770efbe9e1f6f9b36cfc47ee58f50dcf11fa8c0a4a24a8"
+    },
+    "research-snapshot": {
+      "path": "/tmp/rotation-face/goalx-research-ro.db",
+      "size_bytes": 329498624,
+      "sha256": "b3a2e4c0a19c0377cd311eae1b48605dad15646815af0c8e9d99165f1eb25e44"
+    },
+    "main-snapshot": {
+      "path": "/tmp/rotation-face/goalx-ro.db",
+      "size_bytes": 2184667136,
+      "sha256": "e39ee2046543794e5014e1ece795b9ac85772b321facdc90249b112121872af4"
+    }
+  },
+  "supply": {
+    "D|2019-20": {
+      "sides": 400,
+      "rot5_ok": 356,
+      "rot1_ok": 356,
+      "gk_ok": 144,
+      "gk_value1": 6,
+      "key_ok": 0,
+      "key_value1": 0,
+      "truncated_sides": 44,
+      "key_board_incredible": 329,
+      "mech_rows": 93,
+      "mech_d_r": 93,
+      "mech_late_night_d_r": 67,
+      "mech_evening_d_r": 26,
+      "jc_missing": 57,
+      "h1_face": 50,
+      "h1_face_d_r": 50,
+      "h2_face": 50,
+      "h2_face_d_r": 50
+    },
+    "D|2020-21": {
+      "sides": 1856,
+      "rot5_ok": 1812,
+      "rot1_ok": 1812,
+      "gk_ok": 968,
+      "gk_value1": 117,
+      "key_ok": 0,
+      "key_value1": 0,
+      "truncated_sides": 35,
+      "key_board_incredible": 1784,
+      "mech_rows": 364,
+      "mech_d_r": 364,
+      "mech_late_night_d_r": 272,
+      "mech_evening_d_r": 92,
+      "jc_missing": 383,
+      "h1_face": 180,
+      "h1_face_d_r": 180,
+      "h2_face": 180,
+      "h2_face_d_r": 180,
+      "pit_violation": 1
+    },
+    "D|2021-22": {
+      "sides": 1862,
+      "rot5_ok": 1796,
+      "rot1_ok": 1796,
+      "gk_ok": 895,
+      "gk_value1": 103,
+      "key_ok": 0,
+      "key_value1": 0,
+      "truncated_sides": 61,
+      "key_board_incredible": 1800,
+      "mech_rows": 215,
+      "mech_d_r": 215,
+      "mech_late_night_d_r": 143,
+      "mech_evening_d_r": 72,
+      "h1_face": 131,
+      "h1_face_d_r": 131,
+      "h2_face": 131,
+      "h2_face_d_r": 131,
+      "jc_missing": 585
+    },
+    "H|2022-23": {
+      "sides": 1842,
+      "rot5_ok": 1793,
+      "rot1_ok": 1793,
+      "gk_ok": 983,
+      "gk_value1": 102,
+      "key_ok": 0,
+      "key_value1": 0,
+      "truncated_sides": 47,
+      "key_board_incredible": 1783,
+      "jc_missing": 418,
+      "mech_rows": 307,
+      "mech_d_r": 307,
+      "mech_late_night_d_r": 208,
+      "mech_evening_d_r": 99,
+      "h1_face": 196,
+      "h1_face_d_r": 196,
+      "h2_face": 196,
+      "h2_face_d_r": 196
+    },
+    "H|2023-24": {
+      "sides": 1864,
+      "rot5_ok": 1820,
+      "rot1_ok": 1820,
+      "gk_ok": 790,
+      "gk_value1": 94,
+      "key_ok": 0,
+      "key_value1": 0,
+      "truncated_sides": 39,
+      "key_board_incredible": 1811,
+      "jc_missing": 609,
+      "h1_face": 150,
+      "h1_face_d_r": 150,
+      "h2_face": 150,
+      "h2_face_d_r": 150,
+      "mech_rows": 173,
+      "mech_d_r": 173,
+      "mech_late_night_d_r": 113,
+      "mech_evening_d_r": 60
+    }
+  },
+  "scorer_unmatched": 179,
+  "key_goalword_cover": {
+    "2019-20": {
+      "parsed_goalword": 0,
+      "corpus_goals": 2491,
+      "cover": 0.0
+    },
+    "2020-21": {
+      "parsed_goalword": 0,
+      "corpus_goals": 2298,
+      "cover": 0.0
+    },
+    "2021-22": {
+      "parsed_goalword": 15,
+      "corpus_goals": 2471,
+      "cover": 0.0061
+    },
+    "2022-23": {
+      "parsed_goalword": 106,
+      "corpus_goals": 2411,
+      "cover": 0.044
+    },
+    "2023-24": {
+      "parsed_goalword": 34,
+      "corpus_goals": 2726,
+      "cover": 0.0125
+    },
+    "2024-25": {
+      "parsed_goalword": 24,
+      "corpus_goals": 2468,
+      "cover": 0.0097
+    }
+  },
+  "entry_thresholds": {
+    "D": {
+      "n_face": 361,
+      "h1_face_d_r": 361,
+      "h1_met": true,
+      "h2_face": 361,
+      "h2_met": true
+    },
+    "H": {
+      "n_face": 346,
+      "h1_face_d_r": 346,
+      "h1_met": true,
+      "h2_face": 346,
+      "h2_met": true
+    }
+  },
+  "mechanism_contrast": {
+    "D": {
+      "face_purchasable_d_r_mean": 0.017804154593235703,
+      "face_purchasable_n": 361,
+      "mech_late_night_d_r_mean": 0.015638473188377,
+      "mech_late_night_n": 482,
+      "mech_evening_d_r_mean": -0.002020526605390745,
+      "mech_evening_n": 190,
+      "note": "守卫结构性剔除凌晨场（JC 前夜收市后无变价 ⇒ 末笔提前量>90min）——守卫外场（信息在、执行受限）保留作机制对照（§3 原口径），不进 H1/H2 主面"
+    },
+    "H": {
+      "face_purchasable_d_r_mean": 0.03261801820029158,
+      "face_purchasable_n": 346,
+      "mech_late_night_d_r_mean": 0.011130888558316418,
+      "mech_late_night_n": 321,
+      "mech_evening_d_r_mean": -0.0026485857169859443,
+      "mech_evening_n": 159,
+      "note": "守卫结构性剔除凌晨场（JC 前夜收市后无变价 ⇒ 末笔提前量>90min）——守卫外场（信息在、执行受限）保留作机制对照（§3 原口径），不进 H1/H2 主面"
+    }
+  },
+  "guard_minutes_quartiles": {
+    "D": [
+      13.566666666666666,
+      24.133333333333333,
+      44.583333333333336
+    ],
+    "H": [
+      19.96666666666667,
+      37.5,
+      51.166666666666664
+    ]
+  }
+}

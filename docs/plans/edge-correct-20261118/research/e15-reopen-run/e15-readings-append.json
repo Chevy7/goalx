@@ -1,0 +1,21 @@
+{
+  "appended_at": "2026-11-20T22:05:00+08:00",
+  "kind": "append-only 诊断件（correctness 批修 F2）——e15-readings.json 已落账零回改（两窗一读不回头），本件为对其已落账数值的确定性派生诊断，无新数据消费",
+  "h1_bh_m6_denominator_diagnostic": {
+    "question": "BH 自由度约定（有效 m=3 vs m₁=6 写死分母）是否改变 H1 判词",
+    "pvals_source": "e15-readings.json h1_bh.pvals（同批落账：ROT5双侧差 0.5723595318848432 / GK主侧 0.24641612780950906 / GK客侧 0.41844228725200017）",
+    "convention": "「缺席臂=已剔除」：缺席三臂（KEY 主/客、三层复合）不占秩、分母=显式 m=6（run_e15_reopen.bh_adjust correctness F2 修复后语义；selftest 6b 同款金值）",
+    "adj": {
+      "ROT5双侧差": 1.0,
+      "GK主侧": 1.0,
+      "GK客侧": 1.0
+    },
+    "hand_calc": "sorted p=[0.2464, 0.4184, 0.5724]；rank3 0.5724×6/3=1.145→封顶 1.0；rank2 0.4184×6/2=1.255→step-up min=1.0；rank1 0.2464×6/1=1.479→min=1.0——三臂 adj 全 1.0",
+    "survivors": [],
+    "conclusion": "m=6 分母下三臂 adj 全 1.0 零存活——与落账有效 m=3 读数（adj 全 0.5723595 零存活）同判：BH 自由度约定不改变 H1 判词（未识别），稳健性成立",
+    "note": "落账 run 的 eff_m=M1_FAMILY−len(dropped)=6−3=3=len(pvals)，未触发旧实现 m>len(p) 索引越界路径——修复为防未来组合错位的约定固化+具名报错，非对已读数字的更正"
+  },
+  "digest_convention_note": {
+    "note": "本件若需 digest 校验同 readings_digest 约定：sha256(去尾换行内容)——pre-commit eof-fixer 会给入库 JSON 补行尾换行（correctness F5 同款注记，机器账附录）"
+  }
+}

@@ -1,0 +1,230 @@
+{
+  "run": {
+    "ticket": "edge-correct-20261118 E-15 阵容线重开跑数（票 10 人裁 B+门控执行件）",
+    "prereg": "docs/plans/edge-correct-20261118/prereg/e15-reopen.md（§9 冻结 2026-11-20「全按推荐」，逐字执行零协议自由度）",
+    "worktree_branch": "edge-correct/e15-reopen-run（基于 main@e033693e）",
+    "stage_timeline": {
+      "coverage": "2026-11-20T19:51:44+08:00",
+      "dev_frozen": "2026-11-20T19:52:43+08:00",
+      "read": "2026-11-20T19:55:16+08:00"
+    },
+    "run1_void_note": "首跑 read（19:53:37）幅度臂含 EV≤0 不出票过滤=非 prereg 规则的实现偏差（方向臂无过滤、两臂不一致）；作废留痕 e15-readings-void-run1.json / e15-raw-output-void-run1.txt，统一删除过滤后重跑（E-70 A8 先例：机械修复不改语义，append-only 留痕）。run1 与 run2 的 H1/方向臂读数逐位一致（该过滤只影响 H2 幅度臂出票）。",
+    "readonly": "corpus read_only / bronze 只读 / 快照 ro；零写入"
+  },
+  "input_digests": {
+    "corpus": {
+      "path": "/Users/chevy/goalx-data/duckdb/corpus.duckdb",
+      "size_bytes": 274432,
+      "sha256": "c0ec176acc4a674cca5bc7b1d28de2e746c5e1d8e9e526e153948a99beb07fa8"
+    },
+    "bronze-srct": {
+      "path": "/Users/chevy/goalx-data/bronze/srct/match_detail.ndjson.gz",
+      "size_bytes": 111142433,
+      "sha256": "ff8ad6e4a6096dcee1b57cce5879974fc041fdcf2a506cceeff3becc9c683221"
+    },
+    "bronze-jc": {
+      "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
+      "size_bytes": 108881489,
+      "sha256": "b0834998fa1f26dc03770efbe9e1f6f9b36cfc47ee58f50dcf11fa8c0a4a24a8"
+    },
+    "research-snapshot": {
+      "path": "/tmp/rotation-face/goalx-research-ro.db",
+      "size_bytes": 329498624,
+      "sha256": "b3a2e4c0a19c0377cd311eae1b48605dad15646815af0c8e9d99165f1eb25e44"
+    },
+    "main-snapshot": {
+      "path": "/tmp/rotation-face/goalx-ro.db",
+      "size_bytes": 2184667136,
+      "sha256": "e39ee2046543794e5014e1ece795b9ac85772b321facdc90249b112121872af4"
+    }
+  },
+  "rowset_digests": {
+    "prior_pool_P": {
+      "seasons": [
+        "2016-17",
+        "2017-18",
+        "2018-19",
+        "2024-25",
+        "2025-26",
+        "2026-27"
+      ],
+      "n_sids": 23797,
+      "digest": "58db4cb288b43dc35c711de0ee36afaaa1dd0fcdcbee77e7a8b31fe0b011dd2e",
+      "note": "全联赛 silver 宇宙（含安慰剂臂与完备性排除行）——旧读数消费面（§1）"
+    },
+    "new_data_N": {
+      "seasons": [
+        "2019-20",
+        "2020-21",
+        "2021-22",
+        "2022-23",
+        "2023-24"
+      ],
+      "domain": "E0/E1",
+      "n_sids": 3912,
+      "digest": "165e8b78c4f74961180dffe88160dc23fb5f49c609c36a221dab29b37b616c04",
+      "per_season": {
+        "2019-20": 200,
+        "2020-21": 928,
+        "2021-22": 931,
+        "2022-23": 921,
+        "2023-24": 932
+      }
+    },
+    "recovered_744": {
+      "definition": "corpus 2024-25 E0/E1 已赛 ∩ silver 无 XI ∩ bronze 现 XI",
+      "n_sids": 744,
+      "digest": "940ca4024ee63accf5804c0e08b263198eb1bbbcac943bbe8b91ea7d78b867e1",
+      "disposition": "保守入先验池 P（§9 冻结 1）"
+    },
+    "t2_audit": {
+      "modern_placebo_noxi_n": 3455,
+      "excluded_2425_no_1x2_n": 0,
+      "intersect_with_744": 744,
+      "rule": "prereg §8 T2：无论交集结果默认维持 P 池（审计只为留痕）"
+    }
+  },
+  "seed_table": {
+    "rule": "H2 bootstrap seed=20261118+1000×臂 idx（prereg §4 seed=20261118 派生，逐臂记录）",
+    "arms": {
+      "Q33|幅度": 20261118,
+      "Q33|方向": 20262118,
+      "Q66|幅度": 20263118,
+      "Q66|方向": 20264118
+    },
+    "white_rc": 20261127
+  },
+  "artifacts": {
+    "coverage": "e15-coverage.json",
+    "dev_frozen": "e15-dev-frozen.json",
+    "readings": "e15-readings.json",
+    "raw_output": "e15-raw-output.txt",
+    "void_run1": [
+      "e15-readings-void-run1.json",
+      "e15-raw-output-void-run1.txt"
+    ],
+    "script": "run_e15_reopen.py"
+  },
+  "supply_summary": {
+    "D": {
+      "n_face": 361,
+      "h1_face_d_r": 361,
+      "h1_met": true,
+      "h2_face": 361,
+      "h2_met": true
+    },
+    "H": {
+      "n_face": 346,
+      "h1_face_d_r": 346,
+      "h1_met": true,
+      "h2_face": 346,
+      "h2_met": true
+    }
+  },
+  "readings_digest": "3cc59ac1c637e7428e4b2500d805efcc7aabff529716f88100ff06243c3fa0c8",
+  "companion_addendum": {
+    "rot1_companion": {
+      "n": 335,
+      "slope": -0.0001267709412353594,
+      "se": 0.0019307931967933011,
+      "t": -0.0656574414317924,
+      "p": 0.947689955308331,
+      "df": 333,
+      "slope_mde80": 0.005406220951021243
+    },
+    "slices_e0e1": {
+      "英超": {
+        "h1_face_d_r": 196,
+        "met_200": false,
+        "note": "§2：单切片 H 窗 <200=不达标如实记录不判读（11b 184/130 预示）"
+      },
+      "英冠": {
+        "h1_face_d_r": 150,
+        "met_200": false,
+        "note": "§2：单切片 H 窗 <200=不达标如实记录不判读（11b 184/130 预示）"
+      }
+    },
+    "h2_q_med_companion": {
+      "Q33|幅度": {
+        "mean": -0.07064877059571777,
+        "ci_lo": -0.07535540618499818,
+        "ci_hi": -0.06604144979776577,
+        "n": 263,
+        "n_blocks": 152,
+        "seed": 20261118,
+        "b": 10000
+      },
+      "Q33|方向": {
+        "mean": -0.07722582545407429,
+        "ci_lo": -0.08232624072763742,
+        "ci_hi": -0.07208539488174984,
+        "n": 263,
+        "n_blocks": 152,
+        "seed": 20262118,
+        "b": 10000
+      },
+      "Q66|幅度": {
+        "mean": -0.07006984947241737,
+        "ci_lo": -0.0755955758369901,
+        "ci_hi": -0.06463815953278158,
+        "n": 141,
+        "n_blocks": 107,
+        "seed": 20263118,
+        "b": 10000
+      },
+      "Q66|方向": {
+        "mean": -0.07634298104129263,
+        "ci_lo": -0.08258294602489016,
+        "ci_hi": -0.0701129358980881,
+        "n": 141,
+        "n_blocks": 107,
+        "seed": 20264118,
+        "b": 10000
+      }
+    },
+    "note": "注册伴随件补齐（两窗一读清单内实现遗漏）：对已读 H 窗数据的确定性补算——D_r/sid/价格面与 e15-readings.json 同批（输入 digest 一致），无新数据消费；全部只报不判",
+    "computed_at": "2026-11-20T20:05+08:00",
+    "source": "/tmp/e15_addendum.py（一次性补齐件；对已读数据的确定性派生）"
+  },
+  "appendix_20261120_correctness": {
+    "appended_at": "2026-11-20T22:05+08:00",
+    "trigger": "correctness review 批修（3 warning+6 info；判词层独立重放零翻案；两窗一读不回头——本附录 append-only，已落账读数 JSON（readings/coverage/dev）零回改）",
+    "F1_supply_lineage_erratum": {
+      "erratum": "报告 §1 行「2019-20 XI 供给 200=11b 重建面已披露现状」不实（报告内嵌 append-only 勘正注，旧数保留）。真实谱系：2019-20 corpus 已赛 932 场中 732 场的 bronze latest-wins 行为 pre-fix 垃圾行（实测 shapes (18,18,0,0)=721、(18,17,0,0)=6、(17,18,0,0)=3 及零星——starters 膨胀 ~18/侧、bench 全 0/0），不属 11b 回补 targets（11b 只扫空 lineup 行），raw 存档 100% 在档可零网络恢复；2019-20 XI 覆盖率 200/932=21.5%（兄妹季 99.6%/98.7%/100%/100%）",
+      "assertion": "assert_xi_lineage_coverage 入库（run_e15_reopen.py；coverage stage fail-loud：单季 <50% 且兄妹季全 ≥95% ⇒ SystemExit 拒跑要求谱系注记）+selftest 11 组用例。对已落账读数=断言代码入库+真实形态干跑证实「若当时在场会在 coverage stage 拦截」（2019-20 21.5% vs 兄妹季 ≥98.7%），不改已读数字",
+      "upstream_ticket": ".scratch/edge-correct-20261118/issues/14-partial-row-backfill.md（Label needs-triage；732 场零网络重扫+恢复后是否补读待人裁）"
+    },
+    "F2_bh_absent_arm_convention": {
+      "convention": "bh_adjust m>len(p) 旧实现 items[i] 索引越界；改按「缺席臂=已剔除」约定：缺席臂不占秩、族分母 m 显式保留（docstring 声明）；m<len(p)=参数错误具名 ValueError；selftest 6b 金值用例",
+      "exposure": "本跑 eff_m=M1_FAMILY−len(dropped)=6−3=3=len(pvals)，未触发越界路径——修复为约定固化（防未来组合错位），非对已读数字的更正",
+      "diagnostic": "e15-readings-append.json：对已落账 h1_bh.pvals 以 m=6 分母重算三臂 adj=全 1.0（手算 rank3 0.5724×6/3=1.145/rank2 0.4184×6/2=1.255/rank1 0.2464×6/1=1.479 全封顶 1.0）零存活——与落账 m=3（adj 全 0.5723595）同判，BH 自由度约定不改变判词"
+    },
+    "F3_companion_addendum_script_committed": {
+      "action": "伴随件补算源码 /tmp/e15_addendum.py（companion_addendum.source 所指一次性件）逐字节入库 research/e15-reopen-run/e15_addendum.py——补算件复算链闭合，不再依赖 /tmp 易失路径（commit 前 byte-identical 校验过）",
+      "sha256": "ead438a5a67bc5bc0e2e6ccf220410b870ea8fb19a54f560789efd674404239c",
+      "size_bytes": 3007
+    },
+    "F4_mde_gk_away_erratum": "报告 §4 MDE₈₀「GK 客 0.036」勘正为 0.0397（readings h1.GK客侧.slope_mde80=0.0397467；0.036 系 IPW 臂值 0.0359258 誊错）——报告内嵌 append-only 勘正注（旧数保留），readings 零回改，判词与门槛零影响",
+    "F5_readings_digest_convention": "readings_digest=sha256(去尾换行内容)：pre-commit end-of-file-fixer 会给入库 JSON 补行尾换行，故 digest 以 rstrip 单个尾换行后的字节计算（实测 as-is 6c2cc361… ≠ 账值 3cc59ac1… = rstrip 后）——复算校验先去尾换行",
+    "F6_goalword_decision_suffix": {
+      "fix": "GOAL_RE 捕获名以决策词后缀（取消|确认|复审|有效|无效）结尾 ⇒ 拒绝（「入球取消」「入球复审」等 VAR/裁判流程行非射手名；GOAL_DECISION_SUFFIXES+_rejects_decision_word）+selftest 3b 用例（实捕获例）",
+      "coverage_numerator_note": "已落账 key_goalword_cover 分子含此类决策行（不重算已读数，append 注记）：实测决策词行占解析命中 2021-22 8/15、2022-23 42/106、2023-24 10/34、2024-25 8/24（29-53%，覆盖率高估 ~1.4-2.1×）；剔除后 cover=2021-22 0.28%/2022-23 2.7%/2023-24 0.9%/2024-25 0.6%（原 0.6%/4.4%/1.3%/1.0%）——全部仍 ≪90% 榜可信门，KEY 供给未达判词方向不变"
+    },
+    "F7_t2_trivial_by_construction": "T2 审计交集=744 按构造平凡：744 定义含 silver_modern_noxi（其三条件之交），而 t2_union=silver_modern_noxi∪excluded_2425 ⊇ silver_modern_noxi ⇒ 744⊆t2_union 恒成立——该审计为构造自检非独立检验，留痕性质如实降格明示；prereg §8「无论结果默认维持 P 池」语义不受影响",
+    "F8_ipw_implementation_form": "IPW 臂实现形态备案：逐场 p_i=xi_misclass_prob(guard_min, league, season)（E-70 公式同源、guard 分钟分时代分段概率），w=1/(1−p_i)、√w 缩放加权 OLS+加权聚类三明治——prereg §3 措辞「以分时代误分类率（−60 带 13.28%/−75 带 10.23%）作污染带上下界的重加权臂」为带级值上下界描述，实现取逐场分时代概率（脚本头注 11 已备案），同族不同粒度=措辞偏差在此声明（只报不判臂，不影响判词）",
+    "F9_n_books_quantile_exit": {
+      "code": "run_e15_reopen.assemble_face audit 新增 n_books_quantiles（逐边界共识书数分位摘要）——coverage stage 出口入库（correctness F9）",
+      "already_run_note": "本跑 coverage JSON 落账于该出口入库前、不回改；逐 sid 原始件在 _cache/e15_cons_bounds_b8d77ecdf6ee6b5b_274432.json，以下为对其的确定性派生分位摘要（N=3,912 sid 全边界在档）",
+      "derived_quantiles": {
+        "10": {"n_sids": 3912, "min": 94, "q25": 159.0, "median": 178.0, "q75": 219.25, "max": 302},
+        "30": {"n_sids": 3912, "min": 94, "q25": 159.0, "median": 178.0, "q75": 219.25, "max": 302},
+        "60": {"n_sids": 3912, "min": 94, "q25": 159.0, "median": 178.0, "q75": 219.25, "max": 302},
+        "90": {"n_sids": 3912, "min": 94, "q25": 158.0, "median": 178.0, "q75": 219.25, "max": 302},
+        "130": {"n_sids": 3912, "min": 94, "q25": 158.0, "median": 178.0, "q75": 219.25, "max": 302},
+        "150": {"n_sids": 3912, "min": 94, "q25": 158.0, "median": 178.0, "q75": 219.25, "max": 302},
+        "210": {"n_sids": 3912, "min": 94, "q25": 158.0, "median": 178.0, "q75": 219.25, "max": 302},
+        "270": {"n_sids": 3912, "min": 91, "q25": 158.0, "median": 178.0, "q75": 219.25, "max": 302}
+      }
+    }
+  }
+}
