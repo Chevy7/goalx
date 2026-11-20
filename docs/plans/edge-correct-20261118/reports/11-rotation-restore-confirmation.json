@@ -1,0 +1,38 @@
+{
+  "stage": "confirmation",
+  "consumed": false,
+  "reason": "gate FAIL（验证窗 BH 零存活：实际读数细胞 ①|英伦合并 n=309、②|英伦合并 n=309；门槛剔除 4 细胞移出族不消耗 BH 自由度）——确认窗密封",
+  "sealed_windows": "确认窗保持密封（未产出任何确认窗读数）",
+  "input_digests_confirmation": {
+    "corpus": {
+      "path": "/Users/chevy/goalx-data/duckdb/corpus.duckdb",
+      "size_bytes": 274432,
+      "sha256": "c0ec176acc4a674cca5bc7b1d28de2e746c5e1d8e9e526e153948a99beb07fa8"
+    },
+    "bronze-jc": {
+      "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
+      "size_bytes": 108881489,
+      "sha256": "b0834998fa1f26dc03770efbe9e1f6f9b36cfc47ee58f50dcf11fa8c0a4a24a8"
+    },
+    "bronze-srct": {
+      "path": "/Users/chevy/goalx-data/bronze/srct/match_detail.ndjson.gz",
+      "size_bytes": 111142433,
+      "sha256": "ff8ad6e4a6096dcee1b57cce5879974fc041fdcf2a506cceeff3becc9c683221"
+    },
+    "research-snapshot": {
+      "path": "/tmp/rotation-face/goalx-research-ro.db",
+      "size_bytes": 329498624,
+      "sha256": "b3a2e4c0a19c0377cd311eae1b48605dad15646815af0c8e9d99165f1eb25e44"
+    },
+    "main-snapshot": {
+      "path": "/tmp/rotation-face/goalx-ro.db",
+      "size_bytes": 2184667136,
+      "sha256": "e39ee2046543794e5014e1ece795b9ac85772b321facdc90249b112121872af4"
+    },
+    "frozen-1117": {
+      "path": "/Users/chevy/Desktop/code/goalx/.scratch/worktrees/ece70/docs/plans/edge-iterate-20261116/reports/11-rotation-run-validation.json",
+      "size_bytes": 9537,
+      "sha256": "77f766291bbb4b59bdfda2d010f8c9f7a0796380152b9d5a992ae2b16eaf84dc"
+    }
+  }
+}

@@ -651,6 +651,20 @@ def main() -> None:
                     "——两段式血缘断裂，拒绝消费（重跑 validation 另开周期）"
                 )
         results = rr.stage_confirmation(slices, validation, say)
+        # A7 备案：原函数 FAIL 分支 reason 字符串写死「供给剔除后无读数」
+        # （11-17 实况）——本跑实况=读数存在而 BH 零存活，按实况改写（密封
+        # 事实本身不变：consumed=False、确认窗零读数）
+        if not results.get("consumed"):
+            cells = []
+            for key in sorted(validation["bh"]["pvals"]):
+                step, name = key.split("|")
+                n_read = validation["slices"][name]["readings"][f"{key}|main"]["primary"]["n"]
+                cells.append(f"{key} n={n_read}")
+            results["reason"] = (
+                "gate FAIL（验证窗 BH 零存活：实际读数细胞 "
+                + "、".join(cells)
+                + "；门槛剔除 4 细胞移出族不消耗 BH 自由度）——确认窗密封"
+            )
         results["input_digests_confirmation"] = digests
         RESULTS_CONF.write_text(
             json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
