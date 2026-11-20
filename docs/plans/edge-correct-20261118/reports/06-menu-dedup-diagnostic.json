@@ -1,0 +1,62 @@
+{
+  "built_at": "2026-11-20T18:15:45+08:00",
+  "stage": "menudedup",
+  "ticket": "edge-correct/06-jc-menu F4 批修（菜单 sid 去重诊断）",
+  "script_sha256_16": "1df043f043148edb",
+  "bronze": {
+    "sha256_16": "b8b6f5af7678d6be"
+  },
+  "determinism": "纯计数统计，零采样零种子",
+  "finding": {
+    "cause": "原账 epl_menu/jc_menu 按 bronze 响应行计数——重复响应行各自 +1（74,151 行 vs 72,151 唯一 sid），菜单规模（供给分母）被虚增",
+    "scope": "仅读数二「英超实际供给」的菜单分母与候选/菜单比；读数一多快照口径不受影响（快照数是覆盖面分子语义，菜单数是分母语义——两者口径注记随账）"
+  },
+  "counts": {
+    "epl_menu_lines": 3436,
+    "epl_menu_unique_sids": 3374,
+    "jc_menu_lines": 30623,
+    "jc_menu_unique_sids": 29855
+  },
+  "epl_supply_recomputed": {
+    "epl_candidate_legs": 396,
+    "epl_candidate_windows": 266,
+    "bridge_epl_menu_per_window_dedup": {
+      "n": 266,
+      "min": 1.0,
+      "p1": 1.0,
+      "p5": 1.0,
+      "p50": 4.0,
+      "p95": 8.0,
+      "max": 10.0
+    },
+    "bridge_epl_menu_per_window_lines": {
+      "n": 266,
+      "min": 1.0,
+      "p1": 1.0,
+      "p5": 1.0,
+      "p50": 4.0,
+      "p95": 8.0,
+      "max": 10.0
+    },
+    "candidate_over_menu_ratio_dedup": {
+      "n": 266,
+      "min": 0.111,
+      "p1": 0.111,
+      "p5": 0.125,
+      "p50": 0.333,
+      "p95": 1.0,
+      "max": 1.0
+    },
+    "candidate_over_menu_ratio_lines": {
+      "n": 266,
+      "min": 0.111,
+      "p1": 0.111,
+      "p5": 0.125,
+      "p50": 0.333,
+      "p95": 1.0,
+      "max": 1.0
+    },
+    "bridge_jc_menu_per_window_median_dedup": 6.0
+  },
+  "verdict_note": "判读方向零翻转：供给非零与「英超供给受菜单规模约束」维持；去重后菜单/窗与候选/菜单比数值随本账勘正引用"
+}
