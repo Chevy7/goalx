@@ -5,8 +5,17 @@
   "script_sha256_16": "d4541f1a291f6530",
   "bronze": {
     "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
-    "sha256_16": "f1175c648a44160b",
-    "matches": 74150
+    "sha256_16": "b8b6f5af7678d6be",
+    "matches": 74150,
+    "pin_history": [
+      {
+        "old": "f1175c648a44160b",
+        "new": "b8b6f5af7678d6be",
+        "at": "2026-11-20T18:12:02+08:00",
+        "reason": "活追加文件在 menu 落账后继续追加（旧值=改名重跑时点残留）；F3 批修 report 时点重算勘正重钉，旧值留档 append-only"
+      }
+    ],
+    "pin_note": "活追加文件：钉值随批修 report 时点勘正（漂移史见 pin_history）"
   },
   "determinism": "LP/HiGHS 确定性求解，零采样零种子",
   "design": {

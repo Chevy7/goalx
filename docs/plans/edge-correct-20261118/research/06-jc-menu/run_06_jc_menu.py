@@ -46,6 +46,25 @@ U1，本票**不得重复开「跨玩法一致性」**——本票问的是另�
 阶段：``selftest`` → ``menu``（读数一）→ ``supply``（读数二）→ ``report``。
 机器账=06-lp-coverage.json / 06-dual-leg-supply.json + 06-jc-menu.md
 （bronze sha/工件 digest 钉死、确定性复算）。
+
+correctness 批修（2026-11-18，F1-F5）追加阶段（原两臂读数一读不回头、
+LP/结算核心零改动）：
+
+- ``sweep``：逐时点全扫——correctness F1 坐实两锚采样（stop/close）漏掉
+  同刻瞬态候选，本 stage 对每场**全部** ≤t_stop 时点（桥面；非桥面无
+  停售钟则全时点）算 c*。两阶段执行：phantom 包络下界预筛（每玩法每格
+  取 ≤t_cap 全部有效行**最大**赔率构造幻影簿——支配性：任一实况时点 t
+  的合约集被幻影逐格支配且幻影可含该时点缺席之玩法/格（只降 c*）⇒
+  c*_phantom ≤ c*(t) ∀t ⇒ phantom ≥1 的场全时点无候选，预筛不漏），
+  仅 flag 场逐时点全扫。候选进票面复核链：2 元整数化/税（>1 万全额 20%）/
+  封顶（单注奖金 10 万+单票 6000 元）/资格（singleList 终态近似+可购性
+  未识别 E-69 口径）/陈旧线（逐玩法变价时刻考古）。机器账=06-lp-sweep.json。
+- ``menudedup``：F4——epl_menu/jc_menu 原账按 bronze 行计数（重复响应
+  行各自 +1），sid 去重后读数二相关比率重算，落 append-only 新诊断账
+  06-menu-dedup-diagnostic.json（不碰 06-dual-leg-supply.json）。
+- ``report`` 重渲染：E-72 数值行改两 JSON 机渲染（两臂 by_year_min 全体
+  最小）、bronze 钉值 report 时点重算断言+漂移 history（活追加文件）、
+  singleList 终态近似标注改双臂共同边界。
 """
 
 from __future__ import annotations
@@ -54,6 +73,7 @@ import argparse
 import gzip
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -95,6 +115,9 @@ REPORTS = REPO / "docs" / "plans" / "edge-correct-20261118" / "reports"
 LP_JSON = REPORTS / "06-lp-coverage.json"
 SUPPLY_JSON = REPORTS / "06-dual-leg-supply.json"
 REPORT_MD = REPORTS / "06-jc-menu.md"
+#: F1 批修（correctness 2026-11-18）新增 stage 的机器账（append-only 新件）
+SWEEP_JSON = REPORTS / "06-lp-sweep.json"
+DEDUP_JSON = REPORTS / "06-menu-dedup-diagnostic.json"
 
 BRONZE = Path.home() / "goalx-data" / "bronze" / "jc" / "sp_history.ndjson.gz"
 CORPUS_DUCK = Path.home() / "goalx-data" / "duckdb" / "corpus.duckdb"
@@ -871,6 +894,508 @@ def _integerize_candidates(arm: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------- stage: sweep（F1 批修）
+
+#: 逐时点全扫候选钉值（fail-loud 回归门）：扫描结果与钉值不符即停跑人查，
+#: 不静默落账（bronze 活追加后若现新瞬态候选，应停下重审而非自动过账）。
+#: 本钉值=2026-11-18 批修首跑实测（sid 123296 欧罗巴 2019-11-28 23:50 开球，
+#: 跨玩法非同步调价瞬态 08:40:12–08:44:40，两 LP 状态四个时点）。
+SWEEP_PIN: dict[str, Any] = {
+    "sids": ["123296"],
+    "points": [
+        {"sid": "123296", "t": "2019-11-27T08:40:12+08:00", "c_star": 0.9074},
+        {"sid": "123296", "t": "2019-11-27T08:43:44+08:00", "c_star": 0.9074},
+        {"sid": "123296", "t": "2019-11-27T08:44:17+08:00", "c_star": 0.9593},
+        {"sid": "123296", "t": "2019-11-27T08:44:40+08:00", "c_star": 0.9593},
+    ],
+}
+
+#: 单注奖金封顶（单关 10 万；sporttery help/60333，edge-audit-20261109 票 05
+#: 考据表 §官方）；单票购买金额 ≤6000 元（财综〔2020〕42 号，2020-11-01 起
+#: 施行——2019 时点候选适用更早限额，量级相同或更宽，本链按现行从严核）。
+CAP_SINGLE_BET_PRIZE = 100_000.0
+CAP_TICKET_STAKE = 6_000.0
+
+
+def _play_keys(play: str) -> tuple[str, ...]:
+    return _PLAY_KEYS[play] if play != "crs" else _CRS_KEYS
+
+
+def _price_key(row: dict, keys: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    """行的价格内容键（含 goalLine；与 updateDate/Time 及涨跌旗标无关）。"""
+    return tuple((k, str(row.get(k))) for k in (*keys, "goalLine"))
+
+
+def _phantom_contracts(
+    lists: dict[str, list[tuple[int, dict]]], singles: dict[str, int],
+    t_cap: int | None,
+) -> tuple[dict[str, dict[str, float]], float | None]:
+    """phantom 包络下界幻影簿：每玩法每格取 ≤t_cap 全部**有效行**的最大赔率。
+
+    hhad 按 goalLine 分组、组内取最大，再取包络 booksum 最小的线（任一实况
+    状态只可用单线行 ⇒ 幻影含全部线只降 c*）。支配性 ⇒ c*_phantom ≤ c*(t)
+    ∀t≤t_cap（见 stage_docstring 论证），phantom ≥1 即全时点无候选。
+    """
+    contracts: dict[str, dict[str, float]] = {}
+    hhad_line: float | None = None
+    hhad_best: tuple[float, float, dict[str, float]] | None = None
+    for play, rows in lists.items():
+        if not rows or singles.get(play) != 1:
+            continue
+        keys = _play_keys(play)
+        if play == "hhad":
+            by_line: dict[float, dict[str, float]] = {}
+            for ts, row in rows:
+                if t_cap is not None and ts > t_cap:
+                    continue
+                try:
+                    line = float(str(row.get("goalLine")))
+                except (TypeError, ValueError):
+                    continue
+                if not line.is_integer() or abs(line) > 20:
+                    continue
+                prices = valid_prices(row, keys)
+                if prices is None:
+                    continue
+                cur = by_line.setdefault(line, {k: 0.0 for k in keys})
+                for k, v in prices.items():
+                    cur[k] = max(cur[k], v)
+            for line, prices in by_line.items():
+                bs = sum(1.0 / v for v in prices.values())
+                if hhad_best is None or bs < hhad_best[0]:
+                    hhad_best = (bs, line, prices)
+        else:
+            best = {k: 0.0 for k in keys}
+            for ts, row in rows:
+                if t_cap is not None and ts > t_cap:
+                    continue
+                prices = valid_prices(row, keys)
+                if prices is None:
+                    continue
+                for k, v in prices.items():
+                    best[k] = max(best[k], v)
+            if min(best.values()) > 0.0:
+                contracts[play] = best
+    if hhad_best is not None:
+        contracts["hhad"] = hhad_best[2]
+        hhad_line = hhad_best[1]
+    return contracts, hhad_line
+
+
+def _stale_analysis(
+    lists: dict[str, list[tuple[int, dict]]], t_star: int,
+) -> dict[str, dict[str, Any] | None]:
+    """陈旧线考古：t* 时点逐玩法——末笔发布时刻/现价首发时刻/价格年龄/
+    前次变价时刻/是否仍挂开赛首挂线（未跟价）。"""
+    out: dict[str, dict[str, Any] | None] = {}
+    for play, rows in lists.items():
+        rows_le = [(ts, row) for ts, row in rows if ts <= t_star]
+        if not rows_le:
+            out[play] = None
+            continue
+        keys = _play_keys(play)
+        picked_ts, picked = rows_le[-1]
+        pk = _price_key(picked, keys)
+        i = len(rows_le) - 1
+        while i >= 0 and _price_key(rows_le[i][1], keys) == pk:
+            i -= 1
+        first_ts = rows_le[i + 1][0]
+        out[play] = {
+            "picked_ts": datetime.fromtimestamp(picked_ts / 1000, tz=BEIJING).isoformat(),
+            "price_first_ts": datetime.fromtimestamp(
+                first_ts / 1000, tz=BEIJING
+            ).isoformat(),
+            "age_s": t_star - first_ts,
+            "prev_change_ts": (
+                datetime.fromtimestamp(rows_le[i][0] / 1000, tz=BEIJING).isoformat()
+                if i >= 0 else None
+            ),
+            "on_opening_line": bool(first_ts == rows[0][0]),
+        }
+    return out
+
+
+def _tax_net(m: np.ndarray, stake: float) -> dict[str, float]:
+    """计税组（同场同期竞彩保守归集为一组）逐状态净利：≤1 万免、超限全额 20%。"""
+    tax = np.where(m > 10_000.0, 0.20 * m, 0.0)
+    net = m - tax
+    return {
+        "prize_min": float(m.min()), "prize_max": float(m.max()),
+        "taxed_states": int((tax > 0).sum()),
+        "net_min": float(net.min() - stake),
+    }
+
+
+def _review_chain(
+    cand: dict[str, Any],
+    lists: dict[str, list[tuple[int, dict]]],
+    singles: dict[str, int],
+) -> dict[str, Any]:
+    """票面复核链：2 元整数化/税/封顶/资格/陈旧线（F1b）。
+
+    - 整数化：s_j=2·ceil(α·x*_j/2)（逐腿只增不减 ⇒ 覆盖保持，ceil 单调
+      构造性护栏）；报 min_α 网格逐档总注/最小派彩/最小净利。
+    - 税：>1 万全额 20%（tax.py 口径）；连续解下 dutching 各状态派彩≈α，
+      α>1 万即全域计税 ⇒ 净利 0.8α−c*α<0（c*>0.8）——利润被税墙封在
+      α≤1 万档；网格外补算恰触税线的 α。
+    - 封顶：单注奖金 10 万/单票 ≤6000 元（现行规则从严核，见常量注记）。
+    - 资格：singleList=采集终态近似（双臂共同边界）+可购性未识别（E-69）。
+    - 陈旧线：逐玩法变价考古（_stale_analysis），判每个 c*<1 状态的支撑
+      是否依赖未跟价玩法（开赛首挂线）。
+    """
+    cols = []
+    for lab in cand["labels"]:
+        play, cell = lab.split("|", 1)
+        cols.append(_tpl(play, cell, cand["hhad_line"] if play == "hhad" else None))
+    n_rows = max(len(c) for c in cols)
+    A = np.stack([c if len(c) == n_rows else np.tile(c, 3) for c in cols], axis=1)
+    odds = np.asarray(cand["odds"], dtype=float)
+    M = A * odds[None, :]
+    x = np.where(np.asarray(cand["x_star"], dtype=float) < 1e-9, 0.0,
+                 np.asarray(cand["x_star"], dtype=float))
+    t_first_ms = cand["ts_ms"][0]
+
+    grid = [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0]
+    rows: list[dict[str, Any]] = []
+    for alpha in grid:
+        s = 2.0 * np.ceil(alpha * x / 2.0)
+        keep = s > 0
+        if not keep.any():
+            continue
+        m = M[:, keep] @ s[keep]
+        stake = float(s.sum())
+        assert float(m.min()) >= 1.0 - 1e-9, "整数化后覆盖破损（构造性护栏违例）"
+        rows.append({
+            "alpha": alpha, "n_bets": int(keep.sum()),
+            "stake_total": round(stake, 2),
+            "max_ticket_stake": round(float(s[keep].max()), 2),
+            **_tax_net(m, stake),
+        })
+    # 最大免税 α：二分求最大 α 使全部状态派彩 ≤1 万（s(α) 单调 ⇒ 派彩单调）
+    if rows:
+        def _row(alpha: float) -> dict[str, Any]:
+            s = 2.0 * np.ceil(alpha * x / 2.0)
+            keep = s > 0
+            m = M[:, keep] @ s[keep]
+            stake = float(s.sum())
+            assert float(m.min()) >= 1.0 - 1e-9
+            return {
+                "alpha": round(alpha, 1), "n_bets": int(keep.sum()),
+                "stake_total": round(stake, 2),
+                "max_ticket_stake": round(float(s[keep].max()), 2),
+                **_tax_net(m, stake),
+            }
+
+        lo, hi = 100.0, 20_000.0  # lo=全档免税（prize_max 远 <1 万），hi 必触税
+        for _ in range(60):
+            mid = (lo + hi) / 2.0
+            s = 2.0 * np.ceil(mid * x / 2.0)
+            keep = s > 0
+            if float((M[:, keep] @ s[keep]).max()) <= 10_000.0:
+                lo = mid
+            else:
+                hi = mid
+        edge = _row(lo)
+        edge["note"] = "最大免税 α（二分边界：任何更大档即有状态派彩>1 万触发全额 20% 计税）"
+        rows.append(edge)
+        rows.sort(key=lambda r: r["alpha"])
+    best = max(rows, key=lambda r: r["net_min"]) if rows else None
+    cap_ok = bool(
+        best is not None
+        and best["max_ticket_stake"] <= CAP_TICKET_STAKE
+        and best["prize_max"] <= CAP_SINGLE_BET_PRIZE
+    )
+    stale = _stale_analysis(lists, t_first_ms)
+    support_plays = sorted({
+        lab.split("|", 1)[0] for lab, xv
+        in zip(cand["labels"], cand["x_star"], strict=True) if xv > 1e-9
+    })
+    stale_support = [p for p in support_plays
+                     if stale.get(p) and stale[p].get("on_opening_line")]
+    return {
+        "sid": cand["sid"], "c_star": round(cand["c_star"], 6),
+        "t_first": cand["ts"][0],
+        "integerization": {
+            "grid": rows,
+            "best_net_min": best["net_min"] if best else None,
+            "best_alpha": best["alpha"] if best else None,
+            "verdict": (
+                "整数化后仍可覆盖且净利为正（最优档见 best_alpha）"
+                if best and best["net_min"] > 0 else
+                "整数化后无正净利档（整数化杀掉候选）"
+            ),
+        },
+        "tax": {
+            "rule": "中奖收入>1 万全额 20%（tax.py 2024-09-01 口径；同场同期"
+                    "竞彩保守归集单计税组）",
+            "continuous_ceiling": (
+                "连续解 dutching 各状态派彩≈α：α≤1 万免税净利 α(1−c*)；"
+                "α>1 万全额计税净利 α(0.8−c*)（c*>0.8 时<0）——可保证利润被"
+                f"税墙封在 α≤1 万档 ≈{(1 - cand['c_star']) * 10_000:.0f} 元量级"
+            ),
+            "verdict": (
+                "税墙封顶：c*>0.8 ⇒ α>1 万计税档净利 α(0.8−c*)<0——可保证利润"
+                "封在 α≤1 万档（约千元量级），不构成可扩注通道"
+                if cand["c_star"] > 0.8 else
+                "税墙不封（c*≤0.8：计税档仍正）——如实落判"
+            ),
+        },
+        "cap": {
+            "rules": {
+                "single_bet_prize": CAP_SINGLE_BET_PRIZE,
+                "ticket_stake_post_2020_11": CAP_TICKET_STAKE,
+                "note": "现行规则从严核；2019 时点适用更早限额（量级相同或更宽）",
+            },
+            "max_ticket_stake": best["max_ticket_stake"] if best else None,
+            "max_single_prize": best["prize_max"] if best else None,
+            "verdict": (
+                f"不结合（最优档单票最高注 {best['max_ticket_stake']:.0f} 元"
+                f"＜{CAP_TICKET_STAKE:.0f} 元单票上限、单注最高派彩 "
+                f"{best['prize_max']:.0f} 元＜单注 {CAP_SINGLE_BET_PRIZE:.0f} 元"
+                "封顶——但单票上限已用 "
+                f"{best['max_ticket_stake'] / CAP_TICKET_STAKE:.0%}，扩注须拆票）"
+                if cap_ok else "触线（档位需拆票/拆注）"
+            ),
+        },
+        "qualification": {
+            "singleList": singles,
+            "note": "singleList=采集终态近似（双臂共同边界，非 2019 时点观测）；"
+                    "bronze 无销售状态观测族 ⇒ 2019 瞬态时点可购性未识别"
+                    "（E-69 口径：unidentified，不默认在售/停售）",
+        },
+        "stale_line": {
+            "per_play": stale,
+            "support_plays": support_plays,
+            "support_on_opening_line": stale_support,
+            "verdict": (
+                "支撑含未跟价玩法（价格仍挂开赛首挂线）——跨玩法非同步调价"
+                "瞬态，陈旧侧供给廉价覆盖=真陈线假套利"
+                if stale_support else
+                "支撑各玩法均已跟价——非陈旧线结构（如实落判）"
+            ),
+        },
+    }
+
+
+def stage_sweep() -> None:
+    """F1 批修·逐时点全扫：每场全部 ≤t_stop（桥面）/全部（非桥面）时点算 c*。"""
+    if SWEEP_JSON.exists():
+        raise SystemExit(f"一读不回头：{SWEEP_JSON} 已存在，拒跑")
+    t0 = time.time()
+    kickoffs = load_kickoffs()
+    sayln(
+        f"[sweep] 桥面 kickoff 可解 {len(kickoffs)} 场；阶段 A=phantom 包络"
+        "预筛（每格 ≤t_cap 最大赔率幻影簿，c*_phantom≤c*(t) ∀t 支配性）"
+    )
+
+    n_lines = 0
+    n_solvable = 0
+    phant_min = math.inf
+    # 同 sid 重复响应行**各自**成扫（与 close 臂口径一致；预筛按行不按场，
+    # 每行 phantom 独立判定——同场另一行 phantom<1 而本行≥1 不互抵）
+    flagged: list[dict[str, Any]] = []
+    for line_no, (sid, oh, _mrl) in enumerate(iter_bronze()):
+        n_lines += 1
+        singles = parse_singles(oh)
+        if not any(v == 1 for v in singles.values()):
+            continue
+        lists = parse_lists(oh)
+        if not any(lists.values()):
+            continue
+        ko = kickoffs.get(sid)
+        t_cap = rc.sale_stop_ms(ko) if ko else None
+        contracts, hline = _phantom_contracts(lists, singles, t_cap)
+        if not contracts:
+            continue
+        A, _labels, odds = build_matrix(contracts, hline)
+        r = _lp_with_cert(A, odds, want_cert=False)
+        n_solvable += 1
+        c = r["c_star"]
+        phant_min = min(phant_min, c)
+        if c < C_STAR_GATE:
+            # 两遍流式：A 只存行号+元数据，B 重流 bronze 逐行重解析
+            # （持全量 lists 是 11-18 OOM 根因）
+            flagged.append({
+                "line_no": line_no, "sid": sid,
+                "t_cap": t_cap, "phantom_c": c,
+            })
+    sayln(
+        f"[sweep] A 阶段：{n_lines} 行（幻影可解 {n_solvable}），flag "
+        f"{len(flagged)} 场（全语料 phantom min={phant_min:.4f}，"
+        f"{time.time() - t0:.0f}s）"
+    )
+
+    # —— 阶段 B：flag 行逐时点全扫（时点=五玩法行时戳并集；同合约指纹去重 LP）
+    candidates: list[dict[str, Any]] = []
+    n_states = 0
+    n_ts = 0
+    n_cand_states = 0
+    flag_by_line = {f["line_no"]: f for f in flagged}
+    for line_no, (sid, oh, _mrl) in enumerate(iter_bronze()):
+        f = flag_by_line.get(line_no)
+        if f is None:
+            continue
+        singles = parse_singles(oh)
+        lists = parse_lists(oh)
+        t_cap = f["t_cap"]
+        ts_union = sorted({
+            ts for rows in lists.values() for ts, _ in rows
+            if t_cap is None or ts <= t_cap
+        })
+        n_ts += len(ts_union)
+        state_rec: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for t in ts_union:
+            contracts, hline, _aud = snapshot_contracts(lists, singles, t)
+            fp = (
+                tuple(sorted(
+                    (p, tuple(sorted(pr.items()))) for p, pr in contracts.items()
+                )), hline,
+            )
+            rec = state_rec.get(fp)
+            if rec is not None:
+                rec["ts_list"].append(t)
+                continue
+            rec = {"ts_list": [t]}
+            state_rec[fp] = rec
+            if not contracts:
+                continue
+            n_states += 1
+            bs = booksums_of(contracts)
+            A, labels, odds = build_matrix(contracts, hline)
+            r = _lp_with_cert(A, odds, want_cert=False)
+            c = r["c_star"]
+            assert c >= f["phantom_c"] - 1e-6, (sid, t, c, f["phantom_c"])
+            assert c <= min(bs.values()) + 1e-7, (sid, t, c, bs)
+            if c < 1.005:
+                r = _lp_with_cert(A, odds, want_cert=True)
+                assert abs(r["c_star"] - c) < 1e-9
+            if c < C_STAR_GATE:
+                solved = solve_cover_lp(A, odds)
+                assert solved["ok"] and abs(solved["c_star"] - c) < 1e-9
+                rec["cand"] = {
+                    "sid": sid, "c_star": c,
+                    "ts_list": rec["ts_list"],
+                    "contracts": {p: dict(v) for p, v in contracts.items()},
+                    "booksums": {p: round(v, 4) for p, v in bs.items()},
+                    "hhad_line": hline,
+                    "labels": ["|".join(l) for l in labels],
+                    "odds": [float(o) for o in odds],
+                    "x_star": [float(v) for v in solved["x"]],
+                    "cert": r.get("cert"),
+                    "_src": {"lists": lists, "singles": singles},  # 产线引用（复核链用；序列化前剥离）
+                }
+        for rec in state_rec.values():
+            if "cand" in rec:
+                n_cand_states += 1
+                candidates.append(rec["cand"])
+    sayln(
+        f"[sweep] B 阶段：{len(flagged)} 行 {n_ts} 时点、去重后 {n_states} 状态"
+        f" LP；候选状态 {n_cand_states} 个（{time.time() - t0:.0f}s）"
+    )
+
+    # —— 候选合并（同 sid 同状态跨行归并）+ 钉值断言
+    merged: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for cand in candidates:
+        key = (
+            cand["sid"], cand["c_star"], tuple(cand["labels"]),
+            tuple(cand["odds"]), cand["hhad_line"],
+        )
+        hit = merged.get(key)
+        if hit is None:
+            merged[key] = cand
+        else:
+            for t in cand["ts_list"]:
+                if t not in hit["ts_list"]:
+                    hit["ts_list"].append(t)
+    final = []
+    for cand in merged.values():
+        cand["ts_list"] = sorted(cand["ts_list"])
+        cand["ts"] = [
+            datetime.fromtimestamp(t / 1000, tz=BEIJING).isoformat()
+            for t in cand["ts_list"]
+        ]
+        cand["ts_ms"] = cand.pop("ts_list")
+        final.append(cand)
+    final.sort(key=lambda c: (c["sid"], c["ts_ms"][0]))
+
+    # 钉值断言：逐笔（sid+时点+c* 4dp；同状态多时点各自成笔）
+    got_by_ts = sorted(
+        ({"sid": c["sid"], "t": t, "c_star": round(c["c_star"], 4)}
+         for c in final for t in c["ts"]),
+        key=lambda p: (p["sid"], p["t"]),
+    )
+    want_by_ts = sorted(SWEEP_PIN["points"], key=lambda p: (p["sid"], p["t"]))
+    if got_by_ts != want_by_ts:
+        raise SystemExit(
+            f"[STOP] 逐时点全扫结果与钉值不符（fail-loud 停跑人查）：\n"
+            f"  钉值={SWEEP_PIN['points']}\n  实测={got_by_ts}"
+        )
+
+    # —— 复核链（票面：候选进 2 元整数化/税/封顶/资格/陈旧线复核）
+    reviews = []
+    for cand in final:
+        f = cand.pop("_src")
+        reviews.append(_review_chain(cand, f["lists"], f["singles"]))
+    sayln(
+        f"[sweep] 钉值断言过：候选={len(final)} 状态/{len(got_by_ts)} 笔==钉值；"
+        f"复核链完成（{time.time() - t0:.0f}s）"
+    )
+
+    out = {
+        "built_at": now_iso(),
+        "stage": "sweep",
+        "ticket": "edge-correct/06-jc-menu F1 批修（correctness 2026-11-18）",
+        "script_sha256_16": file_sha16(Path(__file__)),
+        "bronze": {
+            "path": str(BRONZE),
+            "sha256_16": sha16(_hash_file_bronze()),
+            "matches": n_lines,
+            "pin_note": "活追加文件：pin=本 stage 跑后时点值（与 menu 跑点值的"
+                        "漂移随 report 阶段 history 落账）",
+        },
+        "determinism": "LP/HiGHS 确定性求解+包络预筛（支配性论证见 design），"
+                       "零采样零种子",
+        "design": {
+            "scope": "每场全部 ≤t_stop 时点（桥面 kickoff 可解场）；非桥面无"
+                     "停售钟——全时点扫描（可行动性不可判，覆盖面口径）",
+            "phase_a": "phantom 包络下界预筛：每玩法每格取 ≤t_cap 全部有效行"
+                       "最大赔率（hhad 按线分组取包络 booksum 最小线）构造幻影簿；"
+                       "支配性：任一实况时点合约集被幻影逐格支配且幻影可含该时点"
+                       "缺席玩法/格（只降 c*）⇒ c*_phantom ≤ c*(t) ∀t ⇒ "
+                       "phantom≥1 的场全时点无候选（预筛不漏）",
+            "phase_b": "flag 场逐时点全扫：时点=五玩法行时戳并集；同一"
+                       "（合约集指纹，hhad 线）只解一次 LP（同指纹⇒同 LP⇒同 c*）",
+            "gate": f"c*<{C_STAR_GATE}（与读数一同门；1e-9 容差防浮点伪候选）",
+        },
+        "screen": {
+            "lines_total": n_lines,
+            "lines_solvable": n_solvable,
+            "flagged_lines": len(flagged),
+            "flagged_matches": len({f["sid"] for f in flagged}),
+            "phantom_min_all": round(phant_min, 6),
+            "flagged": [
+                {"sid": f["sid"], "phantom_c_star": round(f["phantom_c"], 6)}
+                for f in sorted(flagged, key=lambda f: (f["sid"], f["phantom_c"]))
+            ],
+        },
+        "sweep": {
+            "timestamps_scanned": n_ts,
+            "distinct_lp_states": n_states,
+            "candidate_states": len(final),
+            "candidate_points": len(got_by_ts),
+        },
+        "pin": SWEEP_PIN,
+        "pin_check": "实测==钉值（逐笔 sid+时点+c*4dp）✓",
+        "candidates": final,
+        "review_chain": reviews,
+    }
+    REPORTS.mkdir(parents=True, exist_ok=True)
+    SWEEP_JSON.write_text(
+        json.dumps(out, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+    )
+    sayln(f"[sweep] 落账 {SWEEP_JSON.name}（总 {time.time() - t0:.0f}s）")
+
+
 # --------------------------------------------------------------- stage: supply
 
 
@@ -1039,28 +1564,210 @@ def stage_supply() -> None:
     )
 
 
+# ------------------------------------------------- stage: menudedup（F4 批修）
+
+
+def stage_menudedup() -> None:
+    """F4：epl_menu/jc_menu 按 sid 去重，读数二相关比率重算（append-only 新账）。
+
+    原账（06-dual-leg-supply.json）菜单计数按 bronze 行计数——重复响应行
+    各自 +1（同口径注记「多快照只增强覆盖面」在读数一成立，但**菜单规模**
+    是供给分母，按场计而非按响应行计才不虚增分母）。本 stage 不碰原账，
+    落新诊断账供勘误引用。
+    """
+    if DEDUP_JSON.exists():
+        raise SystemExit(f"一读不回头：{DEDUP_JSON} 已存在，拒跑")
+    t0 = time.time()
+    EPL_NAME_BRONZE = "英格兰超级联赛"
+    kickoffs = load_kickoffs()
+    epl_line: Counter = Counter()
+    jc_line: Counter = Counter()
+    epl_sid_day: dict[str, str] = {}
+    jc_sid_day: dict[str, str] = {}
+    for sid, oh, _mrl in iter_bronze():
+        ko = kickoffs.get(sid)
+        if ko is None:
+            continue
+        day = rc.sale_day_of(ko).isoformat()
+        jc_line[day] += 1
+        jc_sid_day[sid] = day
+        if str(oh.get("leagueAllName") or "") == EPL_NAME_BRONZE:
+            epl_line[day] += 1
+            epl_sid_day[sid] = day
+    epl_dedup: Counter = Counter(epl_sid_day.values())
+    jc_dedup: Counter = Counter(jc_sid_day.values())
+    assert sum(epl_dedup.values()) > 0, "英超菜单面为零（装载缺陷 fail-loud）"
+
+    # —— 读数二相关比率重算（候选 vs 去重菜单；候选腿=sid 票级唯一，无重复问题）
+    tickets = read_parquet(ARTIFACTS / "tickets.parquet")
+    s1 = {str(r["sid"]): r for r in read_parquet(ARTIFACTS / "s1_ah_asof.parquet")}
+    cand_epl = [t for t in tickets if str(s1[str(t["sid"])]["league"]) == "英超"]
+    epl_by_day: Counter = Counter(str(t["sales_day"]) for t in cand_epl)
+    menu_vals_dedup = [epl_dedup[d] for d in sorted(epl_by_day)]
+    menu_vals_line = [epl_line[d] for d in sorted(epl_by_day)]
+    ratio_dedup = [
+        round(c / epl_dedup[d], 3) if epl_dedup.get(d) else None
+        for d, c in sorted(epl_by_day.items())
+    ]
+    ratio_line = [
+        round(c / epl_line[d], 3) if epl_line.get(d) else None
+        for d, c in sorted(epl_by_day.items())
+    ]
+
+    out = {
+        "built_at": now_iso(),
+        "stage": "menudedup",
+        "ticket": "edge-correct/06-jc-menu F4 批修（菜单 sid 去重诊断）",
+        "script_sha256_16": file_sha16(Path(__file__)),
+        "bronze": {"sha256_16": sha16(_hash_file_bronze())},
+        "determinism": "纯计数统计，零采样零种子",
+        "finding": {
+            "cause": "原账 epl_menu/jc_menu 按 bronze 响应行计数——重复响应行"
+                     "各自 +1（74,151 行 vs 72,151 唯一 sid），菜单规模（供给"
+                     "分母）被虚增",
+            "scope": "仅读数二「英超实际供给」的菜单分母与候选/菜单比；读数一"
+                     "多快照口径不受影响（快照数是覆盖面分子语义，菜单数是"
+                     "分母语义——两者口径注记随账）",
+        },
+        "counts": {
+            "epl_menu_lines": int(sum(epl_line.values())),
+            "epl_menu_unique_sids": len(epl_sid_day),
+            "jc_menu_lines": int(sum(jc_line.values())),
+            "jc_menu_unique_sids": len(jc_sid_day),
+        },
+        "epl_supply_recomputed": {
+            "epl_candidate_legs": len(cand_epl),
+            "epl_candidate_windows": len(epl_by_day),
+            "bridge_epl_menu_per_window_dedup": qstats(menu_vals_dedup),
+            "bridge_epl_menu_per_window_lines": qstats(menu_vals_line),
+            "candidate_over_menu_ratio_dedup": qstats(
+                [r for r in ratio_dedup if r is not None]
+            ),
+            "candidate_over_menu_ratio_lines": qstats(
+                [r for r in ratio_line if r is not None]
+            ),
+            "bridge_jc_menu_per_window_median_dedup": float(
+                np.median(list(jc_dedup.values())) if jc_dedup else 0.0
+            ),
+        },
+        "verdict_note": (
+            "判读方向零翻转：供给非零与「英超供给受菜单规模约束」维持；"
+            "去重后菜单/窗与候选/菜单比数值随本账勘正引用"
+        ),
+    }
+    DEDUP_JSON.write_text(
+        json.dumps(out, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+    )
+    sayln(
+        f"[menudedup] 英超菜单 行计 {sum(epl_line.values())} → 去重 "
+        f"{len(epl_sid_day)}；JC 菜单 {sum(jc_line.values())} → "
+        f"{len(jc_sid_day)}；比率重算落 {DEDUP_JSON.name}"
+        f"（{time.time() - t0:.0f}s）"
+    )
+
+
 # --------------------------------------------------------------- stage: report
 
 
 def stage_report() -> None:
     lp = json.loads(LP_JSON.read_text(encoding="utf-8"))
     sp = json.loads(SUPPLY_JSON.read_text(encoding="utf-8"))
-    # 产码身份链断言（票 02 先例）：两 JSON 须出自同一版脚本
+    sw = json.loads(SWEEP_JSON.read_text(encoding="utf-8"))
+    dd = json.loads(DEDUP_JSON.read_text(encoding="utf-8"))
+    # 产码身份链断言（票 02 先例）：两 JSON 须出自同一版脚本；
+    # sweep/menudedup=批修新增件，钉值须==本版脚本（report 时点防漂移）
     if lp["script_sha256_16"] != sp["script_sha256_16"]:
         raise SystemExit("[STOP] 产码身份链断裂：两 stage JSON 脚本 sha 不一致")
+    cur_sha = file_sha16(Path(__file__))
+    if sw["script_sha256_16"] != cur_sha or dd["script_sha256_16"] != cur_sha:
+        raise SystemExit("[STOP] 批修件产码身份链断裂：sweep/menudedup sha≠本版脚本")
+
+    # —— F3：bronze 钉值 report 时点重算断言（活追加文件漂移→勘正+history）
+    cur_bronze = sha16(_hash_file_bronze())
+    if lp["bronze"]["sha256_16"] != cur_bronze:
+        hist = lp["bronze"].setdefault("pin_history", [])
+        hist.append({
+            "old": lp["bronze"]["sha256_16"], "new": cur_bronze,
+            "at": now_iso(),
+            "reason": "活追加文件在 menu 落账后继续追加（旧值=改名重跑时点残留）；"
+                      "F3 批修 report 时点重算勘正重钉，旧值留档 append-only",
+        })
+        lp["bronze"]["sha256_16"] = cur_bronze
+        lp["bronze"]["pin_note"] = (
+            "活追加文件：钉值随批修 report 时点勘正（漂移史见 pin_history）"
+        )
+        LP_JSON.write_text(
+            json.dumps(lp, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+    assert sha16(_hash_file_bronze()) == lp["bronze"]["sha256_16"], (
+        "bronze 钉值勘正后复算仍漂（活追加过快，fail-loud 重跑 report）"
+    )
+
     sup = sp["supply"]
     arms = lp["arms"]
+    # —— F2：E-72 数值行改两 JSON 机渲染（两臂 by_year_min 全体最小）
+    all_year_min = min(
+        min(arms["stop"]["by_year_min"].values()),
+        min(arms["close"]["by_year_min"].values()),
+    )
+    all_min_arm_year = min(
+        itertools.chain(
+            (("stop", y, v) for y, v in arms["stop"]["by_year_min"].items()),
+            (("close", y, v) for y, v in arms["close"]["by_year_min"].items()),
+        ),
+        key=lambda t: t[2],
+    )
+    anchor_min = min(arms["stop"]["c_star"]["min"], arms["close"]["c_star"]["min"])
+
     cands = arms["stop"]["candidates_total"] + arms["close"]["candidates_total"]
     if cands == 0:
-        verdict1 = (
-            f"全部完整快照 c*≥1（stop {arms['stop']['snapshots']} + close "
-            f"{arms['close']['snapshots']} 快照，最小 c* "
-            f"{min(arms['stop']['c_star']['min'], arms['close']['c_star']['min']):.4f}"
-            "）——静态覆盖支按 no-hard-closure 关门（重开=菜单/赔率结构变化）"
-            "【关门措辞待人裁】"
+        verdict1_anchor = (
+            f"两锚采样（stop {arms['stop']['snapshots']} + close "
+            f"{arms['close']['snapshots']} 快照）全 c*≥1（锚点最小 c* "
+            f"{anchor_min:.4f}）"
         )
     else:
-        verdict1 = f"c*<1 快照 {cands} 个——数据候选（需逐条核验：资格/税/封顶/时点），非即时盈利证据"
+        verdict1_anchor = f"锚点 c*<1 快照 {cands} 个"
+
+    # —— F1c：判决按 sweep+复核链实况重写（钉值/复核结论均出自 06-lp-sweep.json）
+    sw_s = sw["sweep"]
+    n_pts = sw_s["candidate_points"]
+    rc_all = sw["review_chain"]
+
+    def _chain_phrase(r: dict[str, Any]) -> str:
+        intz = (
+            "整数化后仍可覆盖且净利为正" if (r["integerization"]["best_net_min"] or 0) > 0
+            else "整数化杀掉"
+        )
+        tax = "税墙封规模" if r["c_star"] > 0.8 else "税墙不封"
+        cap = "封顶不结合" if "不结合" in r["cap"]["verdict"] else "封顶触线"
+        stale = (
+            "陈旧线（支撑含未跟价玩法）" if r["stale_line"]["support_on_opening_line"]
+            else "非陈旧线"
+        )
+        return f"{intz}；{tax}；{cap}；资格=可购性未识别（E-69）；{stale}"
+
+    if n_pts == 0:
+        verdict1_sweep = "逐时点全扫零候选（含瞬态窗）——静态覆盖支按 no-hard-closure 关门"
+    else:
+        chain_kill = all(r["stale_line"]["support_on_opening_line"] for r in rc_all)
+        cand_desc = "；".join(
+            f"{c['sid']}（{c['ts'][0][5:16]}–{c['ts'][-1][5:16]}，{len(c['ts'])} 笔，"
+            f"c*={c['c_star']:.4f}）" for c in sw["candidates"]
+        )
+        verdict1_sweep = (
+            f"逐时点全扫（{sw_s['timestamps_scanned']} 时点/{sw_s['distinct_lp_states']}"
+            f" 去重状态）发现真实数据候选 {sw_s['candidate_states']} 状态/{n_pts} 笔"
+            f"（对偶证书最优）：{cand_desc}——唯一候选未过复核链（"
+            + "；".join(f"{r['sid']}：{_chain_phrase(r)}" for r in rc_all)
+            + "）——静态覆盖支关门恢复（关门措辞恢复、理由改为「唯一候选未过"
+            "复核链」），数据候选留档待人裁；两锚零候选读数维持有效（sweep="
+            "新增第三读数，原两臂一读不回头）"
+            if chain_kill else
+            f"逐时点全扫发现 {n_pts} 笔候选且复核链未杀（{_chain_phrase(rc_all[0])}"
+            "）——数据候选待人裁"
+        )
 
     def arm_line(name: str) -> str:
         a = arms[name]
@@ -1072,36 +1779,91 @@ def stage_report() -> None:
             f"（<0.99 {a['below_0_99']}）"
         )
 
+    def year_line(name: str) -> str:
+        return f"- 逐季最小 c*（{name} 臂，机渲染）：{arms[name]['by_year_min']}"
+
     ps = sup["pairs"]
+    dd_r = dd["epl_supply_recomputed"]
+    dd_c = dd["counts"]
     lines = [
         "# 06 JC 菜单剩余机会检查——LP 覆盖 + 双优势腿供给 读数报告",
         "",
         "- 票：edge-correct 票 06（廉价件；先验不高；预算≈1 工作日）",
-        f"- 执行：{lp['built_at']}；机器账=06-lp-coverage.json / 06-dual-leg-supply.json",
-        f"（bronze sha256/16={lp['bronze']['sha256_16']}，A 面冻结件 D1 身份门；"
+        f"- 执行：{lp['built_at']}（读数一/二）；correctness 批修（2026-11-18）"
+        f"追加 sweep/menudedup 于 {sw['built_at']}",
+        f"- 机器账=06-lp-coverage.json / 06-dual-leg-supply.json / "
+        f"06-lp-sweep.json / 06-menu-dedup-diagnostic.json",
+        f"（bronze sha256/16={lp['bronze']['sha256_16']}（F3 批修 report 时点"
+        "重算勘正，漂移史 pin_history 随账）；A 面冻结件 D1 身份门；"
         "LP/计数确定性零采样）",
         "- E-45 不重复声明：U2（归一概率一致性）/U1（dutching 复制配对）已做——"
         "本票只问全状态覆盖成本 c*（静态套利存在性）与双腿供给，不重开"
         "「跨玩法一致性」",
         "",
-        "## 1 读数一 · 静态覆盖 LP（c*）",
+        "## 1 读数一 · 静态覆盖 LP（c*）——两锚采样",
         "",
         "- 设计：" + lp["design"]["state_space"] + "；合约=" + lp["design"]["contracts"],
         "- 臂：stop=" + lp["design"]["arms"]["stop"] + "；close=" + lp["design"]["arms"]["close"],
         "- 菜单红线：只买独立单关票（同场不同玩法不能混过关——本读数不涉过关）",
         arm_line("stop"),
         arm_line("close"),
+        year_line("stop"),
+        year_line("close"),
+        f"- 两臂 by_year_min 全体最小=**{all_year_min:.5f}**"
+        f"（{all_min_arm_year[0]} 臂 {all_min_arm_year[1]} 季）——「逐季最小"
+        f"全部 ≥{all_year_min:.3f}」（F2 勘误：原判词「≥1.110」系只渲染 close "
+        "臂、漏 stop 臂 2020=1.10905）",
         f"- 单关开放率（play 在场为分母）："
         + "，".join(
             f"{p} {lp['single_open_rate'][p]['rate']:.1%}"
             for p in ("had", "hhad", "ttg", "crs", "hafu")
         ),
-        f"- 逐季最小 c*（close 臂）：{arms['close']['by_year_min']}",
         f"- 自检门：S1 划分完备（0..40 全比分→唯一行）✓；S2 闭式金值（单玩法"
         f" LP==booksum 每玩法抽样+玩具矩阵）✓；S3 对偶证书 "
         f"{lp['audit']['dual_cert_checks']} 次（y≥0/Aᵀy≤1/1ᵀy=c*）+结构界"
         f" c*≤min booksum 逐快照 ✓；S4 bronze/银层时区对账 ✓",
-        f"- 判决：**{verdict1}**",
+        f"- 两锚判决：**{verdict1_anchor}**",
+        "",
+        "## 1b 逐时点全扫 + 候选复核链（F1 批修，correctness 2026-11-18）",
+        "",
+        "- 缘起：correctness F1 坐实两锚采样漏掉同刻瞬态——本节对每场**全部**"
+        " ≤t_stop 时点（桥面；非桥面无停售钟全时点）算 c*",
+        f"- 两阶段执行：phantom 包络预筛（每玩法每格 ≤t_cap 全部有效行**最大**"
+        f"赔率幻影簿——支配性 c*_phantom≤c*(t) ∀t，phantom≥1 即全时点无候选，"
+        f"预筛不漏）：{sw['screen']['lines_total']} 行筛出 flag "
+        f"{sw['screen']['flagged_lines']} 行/{sw['screen']['flagged_matches']} 场"
+        f"（全语料 phantom min={sw['screen']['phantom_min_all']}）；flag 行逐时点"
+        f"全扫 {sw_s['timestamps_scanned']} 时点、去重后 "
+        f"{sw_s['distinct_lp_states']} 状态 LP",
+        f"- **扫描结果：{sw_s['candidate_states']} 状态/{n_pts} 笔 c*<1**"
+        "（钉值断言过：实测==06-lp-sweep.json pin）——"
+        + "；".join(
+            f"{c['sid']}（{c['ts'][0]}→{c['ts'][-1]} 共 {len(c['ts'])} 笔，"
+            f"c*={c['c_star']:.6f}，对偶证书 gap={c['cert']['gap']:.1e}）"
+            for c in sw["candidates"]
+        ),
+        "- 复核链（票面五项，逐项结论）：",
+    ]
+    for r in rc_all:
+        g = r["integerization"]["best_net_min"]
+        stale_arch = {
+            k: (v["picked_ts"][5:16], f"{v['age_s'] / 3600:.1f}h")
+            if v else None
+            for k, v in r["stale_line"]["per_play"].items()
+        }
+        lines += [
+            f"  - **{r['sid']} @ {r['t_first']}（c*={r['c_star']}）**："
+            f"①2 元整数化——{r['integerization']['verdict']}"
+            f"（最优档 α={r['integerization']['best_alpha']}：净利下界 "
+            f"{g:+.0f} 元）；②税——{r['tax']['verdict']}；③封顶——"
+            f"{r['cap']['verdict']}；④资格——{r['qualification']['note']}；"
+            f"⑤陈旧线——{r['stale_line']['verdict']}（支撑玩法 "
+            f"{r['stale_line']['support_plays']}，其中仍挂开赛首挂线未跟价："
+            f"{r['stale_line']['support_on_opening_line'] or '无'}；逐玩法考古"
+            f"（末笔发布, 价格年龄）={stale_arch}）",
+        ]
+    lines += [
+        f"- 判决（E-72 勘误后）：**{verdict1_sweep}**",
         "",
         "## 2 读数二 · 双优势腿供给（同一销售窗口，停售锚时钟）",
         "",
@@ -1122,28 +1884,40 @@ def stage_report() -> None:
         f"- 英超实际供给：英超候选 {sp['epl_supply']['epl_candidate_legs']} 条/"
         f"{sp['epl_supply']['epl_candidate_windows']} 窗（≥2 条窗口 "
         f"{sp['epl_supply']['epl_windows_ge2']}）；桥面英超菜单/窗 p50 "
-        f"{sp['epl_supply']['bridge_epl_menu_per_window']['p50']:.0f} 场"
+        f"{dd_r['bridge_epl_menu_per_window_dedup']['p50']:.0f} 场"
         f"（候选/菜单比 p50 "
-        f"{sp['epl_supply']['candidate_over_menu_ratio']['p50']:.2f}）",
+        f"{dd_r['candidate_over_menu_ratio_dedup']['p50']:.2f}）"
+        "（F4 勘正：sid 去重后——原账按 bronze 响应行计数，英超菜单 "
+        f"{dd_c['epl_menu_lines']} 行→{dd_c['epl_menu_unique_sids']} 场、"
+        f"JC 菜单 {dd_c['jc_menu_lines']} 行→{dd_c['jc_menu_unique_sids']} 场；"
+        f"行计口径原值 p50 {dd_r['bridge_epl_menu_per_window_lines']['p50']:.0f}/"
+        f"{dd_r['candidate_over_menu_ratio_lines']['p50']:.2f} 留对照，判读方向"
+        "零翻转）",
         f"- 判决：供给非零（窗口计数面）——(1.03)²−1=+6.09% 为假设性框架，"
         "本票不假设其存在，只数供给；**组合优化器不建**（票面边界）",
         "",
         "## 3 边界与待人裁项",
         "",
-        "- 人裁（票面）：若 c*≥1 全快照成立，静态覆盖支关门措辞按 no-hard-closure"
-        "（重开=菜单/赔率结构变化）——本报告判决行待人裁确认",
-        "- 措辞红线：c*<1 候选（若有）=「需逐条核验的数据候选」（资格/税/封顶/"
-        "时点人工复核），非即时盈利证据",
-        "- singleList=采集终态（close 近似，E-45 §9.5 先例）；close 臂跨玩法"
+        "- 人裁（票面+批修）：E-72 关门措辞按 §1b 复核链结论重写后人裁确认"
+        "（关门恢复、理由=唯一候选未过复核链；重开=菜单/赔率结构变化+"
+        "瞬态窗监测随 sweep stage 常态化）",
+        "- 措辞红线：c*<1 候选=「需逐条核验的数据候选」非即时盈利证据——"
+        "§1b 候选对偶证书最优（数据事实）但可购性未识别（E-69 口径），"
+        "复核链结论=对「可执行套利」的否定，非对「数据候选存在」的否定",
+        "- singleList=采集终态近似——**双臂共同边界**（F5 勘正：非 close 臂"
+        "专属；stop 臂同用终态 singleList，E-45 §9.5 先例）；close 臂跨玩法"
         "非同步（E-45 as-of 83.8% 证据）——两臂并列，任一臂候选均入候选账",
-        "- stop 臂覆盖=桥面子集（kickoff 可解面）；close 臂全场覆盖",
+        "- stop 臂覆盖=桥面子集（kickoff 可解面）；close 臂全场覆盖；sweep "
+        "非桥面场=全时点（无停售钟，可行动性不可判，覆盖面口径）",
         "- 复盘（装载缺陷首跑即抓）：英超菜单块首跑全零——bronze 联赛全名"
         "「英格兰超级联赛」≠corpus 简称「英超」，fail-loud 断言在任何读数"
         "消费前拦截，修名重跑（两 JSON 同 sha 重产保身份链；E-32 修订 A 纪律）",
-        f"- 口径注记：bronze 为活追加文件（两次跑间 +1 行，sha "
-        f"{lp['bronze']['sha256_16']} 钉本跑快照）；重复响应行不去重——每响应"
-        "在其采集视界各自成快照（74,150 快照>唯一 sid 数；E-45 单收盘去重"
-        "口径差异如实注记，多快照只增强覆盖面 breadth）",
+        f"- 口径注记：bronze 为活追加文件——本报告数值钉 report 时点现算值 "
+        f"{lp['bronze']['sha256_16']}（F3：漂移史 pin_history 随账；审查者复算"
+        "中间值 d7c712fac81089a3 与本批修 report 时点值不同=两次追加间隙的"
+        "时点差，如实留档）；重复响应行不去重——每响应在其采集视界各自成"
+        "快照（74,150 快照>唯一 sid 数；E-45 单收盘去重口径差异如实注记，"
+        "多快照只增强覆盖面 breadth；**菜单规模类分母按场计**=F4 勘正）",
         "- 结构注记：LP 最优混合覆盖较最优单玩法全簿（ttg booksum≈1.22）"
         "省约 9%，但距打平线仍 +11%——菜单结构内无静态套利面，c* 下界由"
         "had 单关开放场次锚定（had booksum≈1.12-1.13 量级）",
@@ -1155,6 +1929,8 @@ def stage_report() -> None:
         "uv run --no-sync python run_06_jc_menu.py --stage selftest",
         "uv run --no-sync python run_06_jc_menu.py --stage menu",
         "uv run --no-sync python run_06_jc_menu.py --stage supply",
+        "uv run --no-sync python run_06_jc_menu.py --stage sweep",
+        "uv run --no-sync python run_06_jc_menu.py --stage menudedup",
         "uv run --no-sync python run_06_jc_menu.py --stage report",
         "```",
         "",
@@ -1170,7 +1946,9 @@ def stage_report() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--stage", choices=("selftest", "menu", "supply", "report"), required=True
+        "--stage",
+        choices=("selftest", "menu", "supply", "sweep", "menudedup", "report"),
+        required=True,
     )
     args = parser.parse_args()
     sayln(f"=== 票 06 JC 菜单剩余机会检查 · stage={args.stage} · {now_iso()} ===")
@@ -1181,6 +1959,10 @@ def main() -> None:
         stage_menu()
     elif args.stage == "supply":
         stage_supply()
+    elif args.stage == "sweep":
+        stage_sweep()
+    elif args.stage == "menudedup":
+        stage_menudedup()
     else:
         stage_report()
 

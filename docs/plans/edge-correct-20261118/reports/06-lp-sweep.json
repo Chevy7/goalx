@@ -1,0 +1,1667 @@
+{
+  "built_at": "2026-11-20T18:18:18+08:00",
+  "stage": "sweep",
+  "ticket": "edge-correct/06-jc-menu F1 批修（correctness 2026-11-18）",
+  "script_sha256_16": "1df043f043148edb",
+  "bronze": {
+    "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
+    "sha256_16": "b8b6f5af7678d6be",
+    "matches": 74238,
+    "pin_note": "活追加文件：pin=本 stage 跑后时点值（与 menu 跑点值的漂移随 report 阶段 history 落账）"
+  },
+  "determinism": "LP/HiGHS 确定性求解+包络预筛（支配性论证见 design），零采样零种子",
+  "design": {
+    "scope": "每场全部 ≤t_stop 时点（桥面 kickoff 可解场）；非桥面无停售钟——全时点扫描（可行动性不可判，覆盖面口径）",
+    "phase_a": "phantom 包络下界预筛：每玩法每格取 ≤t_cap 全部有效行最大赔率（hhad 按线分组取包络 booksum 最小线）构造幻影簿；支配性：任一实况时点合约集被幻影逐格支配且幻影可含该时点缺席玩法/格（只降 c*）⇒ c*_phantom ≤ c*(t) ∀t ⇒ phantom≥1 的场全时点无候选（预筛不漏）",
+    "phase_b": "flag 场逐时点全扫：时点=五玩法行时戳并集；同一（合约集指纹，hhad 线）只解一次 LP（同指纹⇒同 LP⇒同 c*）",
+    "gate": "c*<0.999999999（与读数一同门；1e-9 容差防浮点伪候选）"
+  },
+  "screen": {
+    "lines_total": 74238,
+    "lines_solvable": 74238,
+    "flagged_lines": 79,
+    "flagged_matches": 79,
+    "phantom_min_all": 0.839567,
+    "flagged": [
+      {
+        "sid": "1001421",
+        "phantom_c_star": 0.994132
+      },
+      {
+        "sid": "1007807",
+        "phantom_c_star": 0.967391
+      },
+      {
+        "sid": "1007808",
+        "phantom_c_star": 0.995169
+      },
+      {
+        "sid": "1018780",
+        "phantom_c_star": 0.984509
+      },
+      {
+        "sid": "1019568",
+        "phantom_c_star": 0.987767
+      },
+      {
+        "sid": "1019874",
+        "phantom_c_star": 0.994977
+      },
+      {
+        "sid": "1020284",
+        "phantom_c_star": 0.931287
+      },
+      {
+        "sid": "1020300",
+        "phantom_c_star": 0.978434
+      },
+      {
+        "sid": "1021420",
+        "phantom_c_star": 0.993982
+      },
+      {
+        "sid": "1022067",
+        "phantom_c_star": 0.953555
+      },
+      {
+        "sid": "1022823",
+        "phantom_c_star": 0.991918
+      },
+      {
+        "sid": "1026272",
+        "phantom_c_star": 0.980646
+      },
+      {
+        "sid": "1026313",
+        "phantom_c_star": 0.881608
+      },
+      {
+        "sid": "1026357",
+        "phantom_c_star": 0.955391
+      },
+      {
+        "sid": "1026373",
+        "phantom_c_star": 0.94067
+      },
+      {
+        "sid": "1027019",
+        "phantom_c_star": 0.844663
+      },
+      {
+        "sid": "1027133",
+        "phantom_c_star": 0.972673
+      },
+      {
+        "sid": "1028028",
+        "phantom_c_star": 0.996212
+      },
+      {
+        "sid": "1028194",
+        "phantom_c_star": 0.932039
+      },
+      {
+        "sid": "1029945",
+        "phantom_c_star": 0.916445
+      },
+      {
+        "sid": "105706",
+        "phantom_c_star": 0.965348
+      },
+      {
+        "sid": "105804",
+        "phantom_c_star": 0.950314
+      },
+      {
+        "sid": "106463",
+        "phantom_c_star": 0.990321
+      },
+      {
+        "sid": "115356",
+        "phantom_c_star": 0.986015
+      },
+      {
+        "sid": "115366",
+        "phantom_c_star": 0.998878
+      },
+      {
+        "sid": "115369",
+        "phantom_c_star": 0.941029
+      },
+      {
+        "sid": "116053",
+        "phantom_c_star": 0.967521
+      },
+      {
+        "sid": "119145",
+        "phantom_c_star": 0.998141
+      },
+      {
+        "sid": "119537",
+        "phantom_c_star": 0.977083
+      },
+      {
+        "sid": "121292",
+        "phantom_c_star": 0.99658
+      },
+      {
+        "sid": "121944",
+        "phantom_c_star": 0.945741
+      },
+      {
+        "sid": "122935",
+        "phantom_c_star": 0.996349
+      },
+      {
+        "sid": "123296",
+        "phantom_c_star": 0.839567
+      },
+      {
+        "sid": "124268",
+        "phantom_c_star": 0.923203
+      },
+      {
+        "sid": "125647",
+        "phantom_c_star": 0.953913
+      },
+      {
+        "sid": "125932",
+        "phantom_c_star": 0.993426
+      },
+      {
+        "sid": "126059",
+        "phantom_c_star": 0.998896
+      },
+      {
+        "sid": "2030717",
+        "phantom_c_star": 0.971316
+      },
+      {
+        "sid": "2032078",
+        "phantom_c_star": 0.999939
+      },
+      {
+        "sid": "2032276",
+        "phantom_c_star": 0.979552
+      },
+      {
+        "sid": "2032304",
+        "phantom_c_star": 0.951234
+      },
+      {
+        "sid": "2032531",
+        "phantom_c_star": 0.854726
+      },
+      {
+        "sid": "2032532",
+        "phantom_c_star": 0.926696
+      },
+      {
+        "sid": "2032548",
+        "phantom_c_star": 0.979341
+      },
+      {
+        "sid": "2032556",
+        "phantom_c_star": 0.913493
+      },
+      {
+        "sid": "2032611",
+        "phantom_c_star": 0.978299
+      },
+      {
+        "sid": "2033744",
+        "phantom_c_star": 0.955799
+      },
+      {
+        "sid": "2034230",
+        "phantom_c_star": 0.970296
+      },
+      {
+        "sid": "2034249",
+        "phantom_c_star": 0.977996
+      },
+      {
+        "sid": "2035367",
+        "phantom_c_star": 0.989338
+      },
+      {
+        "sid": "2035899",
+        "phantom_c_star": 0.942326
+      },
+      {
+        "sid": "2035913",
+        "phantom_c_star": 0.964166
+      },
+      {
+        "sid": "2037239",
+        "phantom_c_star": 0.968583
+      },
+      {
+        "sid": "2037747",
+        "phantom_c_star": 0.996781
+      },
+      {
+        "sid": "2038056",
+        "phantom_c_star": 0.985951
+      },
+      {
+        "sid": "2038239",
+        "phantom_c_star": 0.966346
+      },
+      {
+        "sid": "2038307",
+        "phantom_c_star": 0.988373
+      },
+      {
+        "sid": "2038649",
+        "phantom_c_star": 0.961295
+      },
+      {
+        "sid": "2040291",
+        "phantom_c_star": 0.957918
+      },
+      {
+        "sid": "2040293",
+        "phantom_c_star": 0.943058
+      },
+      {
+        "sid": "2041242",
+        "phantom_c_star": 0.916586
+      },
+      {
+        "sid": "2041496",
+        "phantom_c_star": 0.910012
+      },
+      {
+        "sid": "2041835",
+        "phantom_c_star": 0.936109
+      },
+      {
+        "sid": "78563",
+        "phantom_c_star": 0.952568
+      },
+      {
+        "sid": "81274",
+        "phantom_c_star": 0.976203
+      },
+      {
+        "sid": "81286",
+        "phantom_c_star": 0.969617
+      },
+      {
+        "sid": "81288",
+        "phantom_c_star": 0.998536
+      },
+      {
+        "sid": "81289",
+        "phantom_c_star": 0.977633
+      },
+      {
+        "sid": "81291",
+        "phantom_c_star": 0.89685
+      },
+      {
+        "sid": "81294",
+        "phantom_c_star": 0.991508
+      },
+      {
+        "sid": "81297",
+        "phantom_c_star": 0.93632
+      },
+      {
+        "sid": "81763",
+        "phantom_c_star": 0.937974
+      },
+      {
+        "sid": "88095",
+        "phantom_c_star": 0.981802
+      },
+      {
+        "sid": "92022",
+        "phantom_c_star": 0.985734
+      },
+      {
+        "sid": "92046",
+        "phantom_c_star": 0.980578
+      },
+      {
+        "sid": "93517",
+        "phantom_c_star": 0.96718
+      },
+      {
+        "sid": "93902",
+        "phantom_c_star": 0.885004
+      },
+      {
+        "sid": "94762",
+        "phantom_c_star": 0.989516
+      },
+      {
+        "sid": "97695",
+        "phantom_c_star": 0.933178
+      }
+    ]
+  },
+  "sweep": {
+    "timestamps_scanned": 4136,
+    "distinct_lp_states": 2836,
+    "candidate_states": 3,
+    "candidate_points": 4
+  },
+  "pin": {
+    "sids": [
+      "123296"
+    ],
+    "points": [
+      {
+        "sid": "123296",
+        "t": "2019-11-27T08:40:12+08:00",
+        "c_star": 0.9074
+      },
+      {
+        "sid": "123296",
+        "t": "2019-11-27T08:43:44+08:00",
+        "c_star": 0.9074
+      },
+      {
+        "sid": "123296",
+        "t": "2019-11-27T08:44:17+08:00",
+        "c_star": 0.9593
+      },
+      {
+        "sid": "123296",
+        "t": "2019-11-27T08:44:40+08:00",
+        "c_star": 0.9593
+      }
+    ]
+  },
+  "pin_check": "实测==钉值（逐笔 sid+时点+c*4dp）✓",
+  "candidates": [
+    {
+      "sid": "123296",
+      "c_star": 0.9073998826280775,
+      "contracts": {
+        "had": {
+          "h": 2.75,
+          "d": 3.55,
+          "a": 2.1
+        },
+        "ttg": {
+          "s0": 16.0,
+          "s1": 6.0,
+          "s2": 3.95,
+          "s3": 3.8,
+          "s4": 4.8,
+          "s5": 7.0,
+          "s6": 11.5,
+          "s7": 15.0
+        },
+        "crs": {
+          "s-1sh": 200.0,
+          "s-1sd": 150.0,
+          "s-1sa": 18.0,
+          "s00s00": 16.0,
+          "s00s01": 7.25,
+          "s00s02": 7.0,
+          "s00s03": 8.75,
+          "s00s04": 15.0,
+          "s00s05": 28.0,
+          "s01s00": 17.0,
+          "s01s01": 8.5,
+          "s01s02": 7.25,
+          "s01s03": 10.0,
+          "s01s04": 17.0,
+          "s01s05": 35.0,
+          "s02s00": 40.0,
+          "s02s01": 18.0,
+          "s02s02": 15.0,
+          "s02s03": 20.0,
+          "s02s04": 35.0,
+          "s02s05": 70.0,
+          "s03s00": 100.0,
+          "s03s01": 60.0,
+          "s03s02": 40.0,
+          "s03s03": 60.0,
+          "s04s00": 400.0,
+          "s04s01": 200.0,
+          "s04s02": 200.0,
+          "s05s00": 900.0,
+          "s05s01": 600.0,
+          "s05s02": 600.0
+        },
+        "hafu": {
+          "hh": 11.0,
+          "hd": 17.0,
+          "ha": 21.0,
+          "dh": 16.0,
+          "dd": 7.25,
+          "da": 3.8,
+          "ah": 45.0,
+          "ad": 17.0,
+          "aa": 1.96
+        }
+      },
+      "booksums": {
+        "had": 1.1215,
+        "ttg": 1.2503,
+        "crs": 1.4543,
+        "hafu": 1.2522
+      },
+      "hhad_line": null,
+      "labels": [
+        "had|h",
+        "had|d",
+        "had|a",
+        "ttg|s0",
+        "ttg|s1",
+        "ttg|s2",
+        "ttg|s3",
+        "ttg|s4",
+        "ttg|s5",
+        "ttg|s6",
+        "ttg|s7",
+        "crs|s-1sh",
+        "crs|s-1sd",
+        "crs|s-1sa",
+        "crs|s00s00",
+        "crs|s00s01",
+        "crs|s00s02",
+        "crs|s00s03",
+        "crs|s00s04",
+        "crs|s00s05",
+        "crs|s01s00",
+        "crs|s01s01",
+        "crs|s01s02",
+        "crs|s01s03",
+        "crs|s01s04",
+        "crs|s01s05",
+        "crs|s02s00",
+        "crs|s02s01",
+        "crs|s02s02",
+        "crs|s02s03",
+        "crs|s02s04",
+        "crs|s02s05",
+        "crs|s03s00",
+        "crs|s03s01",
+        "crs|s03s02",
+        "crs|s03s03",
+        "crs|s04s00",
+        "crs|s04s01",
+        "crs|s04s02",
+        "crs|s05s00",
+        "crs|s05s01",
+        "crs|s05s02",
+        "hafu|hh",
+        "hafu|hd",
+        "hafu|ha",
+        "hafu|dh",
+        "hafu|dd",
+        "hafu|da",
+        "hafu|ah",
+        "hafu|ad",
+        "hafu|aa"
+      ],
+      "odds": [
+        2.75,
+        3.55,
+        2.1,
+        16.0,
+        6.0,
+        3.95,
+        3.8,
+        4.8,
+        7.0,
+        11.5,
+        15.0,
+        200.0,
+        150.0,
+        18.0,
+        16.0,
+        7.25,
+        7.0,
+        8.75,
+        15.0,
+        28.0,
+        17.0,
+        8.5,
+        7.25,
+        10.0,
+        17.0,
+        35.0,
+        40.0,
+        18.0,
+        15.0,
+        20.0,
+        35.0,
+        70.0,
+        100.0,
+        60.0,
+        40.0,
+        60.0,
+        400.0,
+        200.0,
+        200.0,
+        900.0,
+        600.0,
+        600.0,
+        11.0,
+        17.0,
+        21.0,
+        16.0,
+        7.25,
+        3.8,
+        45.0,
+        17.0,
+        1.96
+      ],
+      "x_star": [
+        0.0,
+        0.0,
+        0.47619047619047616,
+        -0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.09090909090909091,
+        0.058823529411764705,
+        -0.0,
+        0.0625,
+        0.13793103448275862,
+        0.0,
+        0.022222222222222223,
+        0.058823529411764705,
+        0.0
+      ],
+      "cert": {
+        "dual_feas_max": 0.0,
+        "gap": 1.1102230246251565e-16,
+        "y_sum": 0.9073998826280774
+      },
+      "ts": [
+        "2019-11-27T08:40:12+08:00",
+        "2019-11-27T08:43:44+08:00"
+      ],
+      "ts_ms": [
+        1574815212000,
+        1574815424000
+      ]
+    },
+    {
+      "sid": "123296",
+      "c_star": 0.9593277310924372,
+      "contracts": {
+        "had": {
+          "h": 2.75,
+          "d": 3.55,
+          "a": 2.1
+        },
+        "ttg": {
+          "s0": 16.0,
+          "s1": 6.0,
+          "s2": 3.95,
+          "s3": 3.8,
+          "s4": 4.8,
+          "s5": 7.0,
+          "s6": 11.5,
+          "s7": 15.0
+        },
+        "crs": {
+          "s-1sh": 200.0,
+          "s-1sd": 150.0,
+          "s-1sa": 18.0,
+          "s00s00": 16.0,
+          "s00s01": 7.25,
+          "s00s02": 7.0,
+          "s00s03": 8.75,
+          "s00s04": 15.0,
+          "s00s05": 28.0,
+          "s01s00": 17.0,
+          "s01s01": 8.5,
+          "s01s02": 7.25,
+          "s01s03": 10.0,
+          "s01s04": 17.0,
+          "s01s05": 35.0,
+          "s02s00": 40.0,
+          "s02s01": 18.0,
+          "s02s02": 15.0,
+          "s02s03": 20.0,
+          "s02s04": 35.0,
+          "s02s05": 70.0,
+          "s03s00": 100.0,
+          "s03s01": 60.0,
+          "s03s02": 40.0,
+          "s03s03": 60.0,
+          "s04s00": 400.0,
+          "s04s01": 200.0,
+          "s04s02": 200.0,
+          "s05s00": 900.0,
+          "s05s01": 600.0,
+          "s05s02": 600.0
+        },
+        "hafu": {
+          "hh": 4.55,
+          "hd": 13.5,
+          "ha": 25.0,
+          "dh": 7.0,
+          "dd": 5.75,
+          "da": 5.25,
+          "ah": 32.0,
+          "ad": 13.5,
+          "aa": 3.25
+        }
+      },
+      "booksums": {
+        "had": 1.1215,
+        "ttg": 1.2503,
+        "crs": 1.4543,
+        "hafu": 1.2541
+      },
+      "hhad_line": null,
+      "labels": [
+        "had|h",
+        "had|d",
+        "had|a",
+        "ttg|s0",
+        "ttg|s1",
+        "ttg|s2",
+        "ttg|s3",
+        "ttg|s4",
+        "ttg|s5",
+        "ttg|s6",
+        "ttg|s7",
+        "crs|s-1sh",
+        "crs|s-1sd",
+        "crs|s-1sa",
+        "crs|s00s00",
+        "crs|s00s01",
+        "crs|s00s02",
+        "crs|s00s03",
+        "crs|s00s04",
+        "crs|s00s05",
+        "crs|s01s00",
+        "crs|s01s01",
+        "crs|s01s02",
+        "crs|s01s03",
+        "crs|s01s04",
+        "crs|s01s05",
+        "crs|s02s00",
+        "crs|s02s01",
+        "crs|s02s02",
+        "crs|s02s03",
+        "crs|s02s04",
+        "crs|s02s05",
+        "crs|s03s00",
+        "crs|s03s01",
+        "crs|s03s02",
+        "crs|s03s03",
+        "crs|s04s00",
+        "crs|s04s01",
+        "crs|s04s02",
+        "crs|s05s00",
+        "crs|s05s01",
+        "crs|s05s02",
+        "hafu|hh",
+        "hafu|hd",
+        "hafu|ha",
+        "hafu|dh",
+        "hafu|dd",
+        "hafu|da",
+        "hafu|ah",
+        "hafu|ad",
+        "hafu|aa"
+      ],
+      "odds": [
+        2.75,
+        3.55,
+        2.1,
+        16.0,
+        6.0,
+        3.95,
+        3.8,
+        4.8,
+        7.0,
+        11.5,
+        15.0,
+        200.0,
+        150.0,
+        18.0,
+        16.0,
+        7.25,
+        7.0,
+        8.75,
+        15.0,
+        28.0,
+        17.0,
+        8.5,
+        7.25,
+        10.0,
+        17.0,
+        35.0,
+        40.0,
+        18.0,
+        15.0,
+        20.0,
+        35.0,
+        70.0,
+        100.0,
+        60.0,
+        40.0,
+        60.0,
+        400.0,
+        200.0,
+        200.0,
+        900.0,
+        600.0,
+        600.0,
+        4.55,
+        13.5,
+        25.0,
+        7.0,
+        5.75,
+        5.25,
+        32.0,
+        13.5,
+        3.25
+      ],
+      "x_star": [
+        0.0,
+        0.0,
+        0.47619047619047616,
+        0.0625,
+        0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.005,
+        0.006666666666666667,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.058823529411764705,
+        0.11764705882352941,
+        -0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.025,
+        0.05555555555555555,
+        0.06666666666666667,
+        0.0,
+        0.0,
+        0.0,
+        0.01,
+        0.016666666666666666,
+        0.025,
+        0.016666666666666666,
+        0.0025,
+        0.005,
+        0.005,
+        0.0011111111111111111,
+        0.0016666666666666668,
+        0.0016666666666666668,
+        0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        -0.0
+      ],
+      "cert": {
+        "dual_feas_max": 0.0,
+        "gap": 3.3306690738754696e-16,
+        "y_sum": 0.9593277310924369
+      },
+      "ts": [
+        "2019-11-27T08:44:17+08:00"
+      ],
+      "ts_ms": [
+        1574815457000
+      ]
+    },
+    {
+      "sid": "123296",
+      "c_star": 0.9593277310924371,
+      "contracts": {
+        "had": {
+          "h": 2.75,
+          "d": 3.55,
+          "a": 2.1
+        },
+        "ttg": {
+          "s0": 13.0,
+          "s1": 5.3,
+          "s2": 3.6,
+          "s3": 3.7,
+          "s4": 5.0,
+          "s5": 8.25,
+          "s6": 14.0,
+          "s7": 22.0
+        },
+        "crs": {
+          "s-1sh": 200.0,
+          "s-1sd": 150.0,
+          "s-1sa": 18.0,
+          "s00s00": 16.0,
+          "s00s01": 7.25,
+          "s00s02": 7.0,
+          "s00s03": 8.75,
+          "s00s04": 15.0,
+          "s00s05": 28.0,
+          "s01s00": 17.0,
+          "s01s01": 8.5,
+          "s01s02": 7.25,
+          "s01s03": 10.0,
+          "s01s04": 17.0,
+          "s01s05": 35.0,
+          "s02s00": 40.0,
+          "s02s01": 18.0,
+          "s02s02": 15.0,
+          "s02s03": 20.0,
+          "s02s04": 35.0,
+          "s02s05": 70.0,
+          "s03s00": 100.0,
+          "s03s01": 60.0,
+          "s03s02": 40.0,
+          "s03s03": 60.0,
+          "s04s00": 400.0,
+          "s04s01": 200.0,
+          "s04s02": 200.0,
+          "s05s00": 900.0,
+          "s05s01": 600.0,
+          "s05s02": 600.0
+        },
+        "hafu": {
+          "hh": 4.55,
+          "hd": 13.5,
+          "ha": 25.0,
+          "dh": 7.0,
+          "dd": 5.75,
+          "da": 5.25,
+          "ah": 32.0,
+          "ad": 13.5,
+          "aa": 3.25
+        }
+      },
+      "booksums": {
+        "had": 1.1215,
+        "ttg": 1.2517,
+        "crs": 1.4543,
+        "hafu": 1.2541
+      },
+      "hhad_line": null,
+      "labels": [
+        "had|h",
+        "had|d",
+        "had|a",
+        "ttg|s0",
+        "ttg|s1",
+        "ttg|s2",
+        "ttg|s3",
+        "ttg|s4",
+        "ttg|s5",
+        "ttg|s6",
+        "ttg|s7",
+        "crs|s-1sh",
+        "crs|s-1sd",
+        "crs|s-1sa",
+        "crs|s00s00",
+        "crs|s00s01",
+        "crs|s00s02",
+        "crs|s00s03",
+        "crs|s00s04",
+        "crs|s00s05",
+        "crs|s01s00",
+        "crs|s01s01",
+        "crs|s01s02",
+        "crs|s01s03",
+        "crs|s01s04",
+        "crs|s01s05",
+        "crs|s02s00",
+        "crs|s02s01",
+        "crs|s02s02",
+        "crs|s02s03",
+        "crs|s02s04",
+        "crs|s02s05",
+        "crs|s03s00",
+        "crs|s03s01",
+        "crs|s03s02",
+        "crs|s03s03",
+        "crs|s04s00",
+        "crs|s04s01",
+        "crs|s04s02",
+        "crs|s05s00",
+        "crs|s05s01",
+        "crs|s05s02",
+        "hafu|hh",
+        "hafu|hd",
+        "hafu|ha",
+        "hafu|dh",
+        "hafu|dd",
+        "hafu|da",
+        "hafu|ah",
+        "hafu|ad",
+        "hafu|aa"
+      ],
+      "odds": [
+        2.75,
+        3.55,
+        2.1,
+        13.0,
+        5.3,
+        3.6,
+        3.7,
+        5.0,
+        8.25,
+        14.0,
+        22.0,
+        200.0,
+        150.0,
+        18.0,
+        16.0,
+        7.25,
+        7.0,
+        8.75,
+        15.0,
+        28.0,
+        17.0,
+        8.5,
+        7.25,
+        10.0,
+        17.0,
+        35.0,
+        40.0,
+        18.0,
+        15.0,
+        20.0,
+        35.0,
+        70.0,
+        100.0,
+        60.0,
+        40.0,
+        60.0,
+        400.0,
+        200.0,
+        200.0,
+        900.0,
+        600.0,
+        600.0,
+        4.55,
+        13.5,
+        25.0,
+        7.0,
+        5.75,
+        5.25,
+        32.0,
+        13.5,
+        3.25
+      ],
+      "x_star": [
+        0.0,
+        0.0,
+        0.47619047619047616,
+        0.0,
+        0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        0.005,
+        0.006666666666666667,
+        0.0,
+        0.0625,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.058823529411764705,
+        0.11764705882352941,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.025,
+        0.05555555555555555,
+        0.06666666666666667,
+        0.0,
+        0.0,
+        0.0,
+        0.01,
+        0.016666666666666666,
+        0.025,
+        0.016666666666666666,
+        0.0025,
+        0.005,
+        0.005,
+        0.0011111111111111111,
+        0.0016666666666666668,
+        0.0016666666666666668,
+        0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0,
+        -0.0
+      ],
+      "cert": {
+        "dual_feas_max": 0.0,
+        "gap": 3.3306690738754696e-16,
+        "y_sum": 0.9593277310924367
+      },
+      "ts": [
+        "2019-11-27T08:44:40+08:00"
+      ],
+      "ts_ms": [
+        1574815480000
+      ]
+    }
+  ],
+  "review_chain": [
+    {
+      "sid": "123296",
+      "c_star": 0.9074,
+      "t_first": "2019-11-27T08:40:12+08:00",
+      "integerization": {
+        "grid": [
+          {
+            "alpha": 20.0,
+            "n_bets": 7,
+            "stake_total": 24.0,
+            "max_ticket_stake": 10.0,
+            "prize_min": 21.0,
+            "prize_max": 90.0,
+            "taxed_states": 0,
+            "net_min": -3.0
+          },
+          {
+            "alpha": 50.0,
+            "n_bets": 7,
+            "stake_total": 52.0,
+            "max_ticket_stake": 24.0,
+            "prize_min": 50.400000000000006,
+            "prize_max": 90.0,
+            "taxed_states": 0,
+            "net_min": -1.5999999999999943
+          },
+          {
+            "alpha": 100.0,
+            "n_bets": 7,
+            "stake_total": 96.0,
+            "max_ticket_stake": 48.0,
+            "prize_min": 100.80000000000001,
+            "prize_max": 180.0,
+            "taxed_states": 0,
+            "net_min": 4.800000000000011
+          },
+          {
+            "alpha": 200.0,
+            "n_bets": 7,
+            "stake_total": 188.0,
+            "max_ticket_stake": 96.0,
+            "prize_min": 201.60000000000002,
+            "prize_max": 270.0,
+            "taxed_states": 0,
+            "net_min": 13.600000000000023
+          },
+          {
+            "alpha": 500.0,
+            "n_bets": 7,
+            "stake_total": 460.0,
+            "max_ticket_stake": 240.0,
+            "prize_min": 504.0,
+            "prize_max": 540.0,
+            "taxed_states": 0,
+            "net_min": 44.0
+          },
+          {
+            "alpha": 1000.0,
+            "n_bets": 7,
+            "stake_total": 916.0,
+            "max_ticket_stake": 478.0,
+            "prize_min": 1000.5,
+            "prize_max": 1080.0,
+            "taxed_states": 0,
+            "net_min": 84.5
+          },
+          {
+            "alpha": 2000.0,
+            "n_bets": 7,
+            "stake_total": 1820.0,
+            "max_ticket_stake": 954.0,
+            "prize_min": 2001.0,
+            "prize_max": 2070.0,
+            "taxed_states": 0,
+            "net_min": 181.0
+          },
+          {
+            "alpha": 5000.0,
+            "n_bets": 7,
+            "stake_total": 4546.0,
+            "max_ticket_stake": 2382.0,
+            "prize_min": 5002.2,
+            "prize_max": 5040.0,
+            "taxed_states": 0,
+            "net_min": 456.1999999999998
+          },
+          {
+            "alpha": 9984.0,
+            "n_bets": 7,
+            "stake_total": 9064.0,
+            "max_ticket_stake": 4756.0,
+            "prize_min": 9984.0,
+            "prize_max": 9996.0,
+            "taxed_states": 0,
+            "net_min": 920.0,
+            "note": "最大免税 α（二分边界：任何更大档即有状态派彩>1 万触发全额 20% 计税）"
+          },
+          {
+            "alpha": 10000.0,
+            "n_bets": 7,
+            "stake_total": 9082.0,
+            "max_ticket_stake": 4762.0,
+            "prize_min": 10000.2,
+            "prize_max": 10080.0,
+            "taxed_states": 219,
+            "net_min": -1081.8399999999992
+          }
+        ],
+        "best_net_min": 920.0,
+        "best_alpha": 9984.0,
+        "verdict": "整数化后仍可覆盖且净利为正（最优档见 best_alpha）"
+      },
+      "tax": {
+        "rule": "中奖收入>1 万全额 20%（tax.py 2024-09-01 口径；同场同期竞彩保守归集单计税组）",
+        "continuous_ceiling": "连续解 dutching 各状态派彩≈α：α≤1 万免税净利 α(1−c*)；α>1 万全额计税净利 α(0.8−c*)（c*>0.8 时<0）——可保证利润被税墙封在 α≤1 万档 ≈926 元量级",
+        "verdict": "税墙封顶：c*>0.8 ⇒ α>1 万计税档净利 α(0.8−c*)<0——可保证利润封在 α≤1 万档（约千元量级），不构成可扩注通道"
+      },
+      "cap": {
+        "rules": {
+          "single_bet_prize": 100000.0,
+          "ticket_stake_post_2020_11": 6000.0,
+          "note": "现行规则从严核；2019 时点适用更早限额（量级相同或更宽）"
+        },
+        "max_ticket_stake": 4756.0,
+        "max_single_prize": 9996.0,
+        "verdict": "不结合（最优档单票最高注 4756 元＜6000 元单票上限、单注最高派彩 9996 元＜单注 100000 元封顶——但单票上限已用 79%，扩注须拆票）"
+      },
+      "qualification": {
+        "singleList": {
+          "had": 1,
+          "crs": 1,
+          "ttg": 1,
+          "hafu": 1,
+          "hhad": 0
+        },
+        "note": "singleList=采集终态近似（双臂共同边界，非 2019 时点观测）；bronze 无销售状态观测族 ⇒ 2019 瞬态时点可购性未识别（E-69 口径：unidentified，不默认在售/停售）"
+      },
+      "stale_line": {
+        "per_play": {
+          "had": {
+            "picked_ts": "2019-11-27T08:40:12+08:00",
+            "price_first_ts": "2019-11-27T08:40:12+08:00",
+            "age_s": 0,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          },
+          "hhad": {
+            "picked_ts": "2019-11-26T21:39:16+08:00",
+            "price_first_ts": "2019-11-26T21:39:16+08:00",
+            "age_s": 39656000,
+            "prev_change_ts": null,
+            "on_opening_line": true
+          },
+          "ttg": {
+            "picked_ts": "2019-11-26T21:39:16+08:00",
+            "price_first_ts": "2019-11-26T21:39:16+08:00",
+            "age_s": 39656000,
+            "prev_change_ts": null,
+            "on_opening_line": true
+          },
+          "crs": {
+            "picked_ts": "2019-11-26T21:39:16+08:00",
+            "price_first_ts": "2019-11-26T21:39:16+08:00",
+            "age_s": 39656000,
+            "prev_change_ts": null,
+            "on_opening_line": true
+          },
+          "hafu": {
+            "picked_ts": "2019-11-26T21:39:16+08:00",
+            "price_first_ts": "2019-11-26T21:39:16+08:00",
+            "age_s": 39656000,
+            "prev_change_ts": null,
+            "on_opening_line": true
+          }
+        },
+        "support_plays": [
+          "had",
+          "hafu"
+        ],
+        "support_on_opening_line": [
+          "hafu"
+        ],
+        "verdict": "支撑含未跟价玩法（价格仍挂开赛首挂线）——跨玩法非同步调价瞬态，陈旧侧供给廉价覆盖=真陈线假套利"
+      }
+    },
+    {
+      "sid": "123296",
+      "c_star": 0.959328,
+      "t_first": "2019-11-27T08:44:17+08:00",
+      "integerization": {
+        "grid": [
+          {
+            "alpha": 20.0,
+            "n_bets": 19,
+            "stake_total": 48.0,
+            "max_ticket_stake": 10.0,
+            "prize_min": 21.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -27.0
+          },
+          {
+            "alpha": 50.0,
+            "n_bets": 19,
+            "stake_total": 72.0,
+            "max_ticket_stake": 24.0,
+            "prize_min": 50.400000000000006,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -21.599999999999994
+          },
+          {
+            "alpha": 100.0,
+            "n_bets": 19,
+            "stake_total": 118.0,
+            "max_ticket_stake": 48.0,
+            "prize_min": 100.80000000000001,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -17.19999999999999
+          },
+          {
+            "alpha": 200.0,
+            "n_bets": 19,
+            "stake_total": 210.0,
+            "max_ticket_stake": 96.0,
+            "prize_min": 200.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -10.0
+          },
+          {
+            "alpha": 500.0,
+            "n_bets": 19,
+            "stake_total": 502.0,
+            "max_ticket_stake": 240.0,
+            "prize_min": 504.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": 2.0
+          },
+          {
+            "alpha": 1000.0,
+            "n_bets": 19,
+            "stake_total": 978.0,
+            "max_ticket_stake": 478.0,
+            "prize_min": 1000.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": 22.0
+          },
+          {
+            "alpha": 2000.0,
+            "n_bets": 19,
+            "stake_total": 1930.0,
+            "max_ticket_stake": 954.0,
+            "prize_min": 2000.0,
+            "prize_max": 3600.0,
+            "taxed_states": 0,
+            "net_min": 70.0
+          },
+          {
+            "alpha": 5000.0,
+            "n_bets": 19,
+            "stake_total": 4816.0,
+            "max_ticket_stake": 2382.0,
+            "prize_min": 5000.0,
+            "prize_max": 6000.0,
+            "taxed_states": 0,
+            "net_min": 184.0
+          },
+          {
+            "alpha": 9000.0,
+            "n_bets": 19,
+            "stake_total": 8648.0,
+            "max_ticket_stake": 4286.0,
+            "prize_min": 9000.0,
+            "prize_max": 9600.0,
+            "taxed_states": 0,
+            "net_min": 352.0,
+            "note": "最大免税 α（二分边界：任何更大档即有状态派彩>1 万触发全额 20% 计税）"
+          },
+          {
+            "alpha": 10000.0,
+            "n_bets": 19,
+            "stake_total": 9608.0,
+            "max_ticket_stake": 4762.0,
+            "prize_min": 10000.0,
+            "prize_max": 10800.0,
+            "taxed_states": 138,
+            "net_min": -1607.8399999999992
+          }
+        ],
+        "best_net_min": 352.0,
+        "best_alpha": 9000.0,
+        "verdict": "整数化后仍可覆盖且净利为正（最优档见 best_alpha）"
+      },
+      "tax": {
+        "rule": "中奖收入>1 万全额 20%（tax.py 2024-09-01 口径；同场同期竞彩保守归集单计税组）",
+        "continuous_ceiling": "连续解 dutching 各状态派彩≈α：α≤1 万免税净利 α(1−c*)；α>1 万全额计税净利 α(0.8−c*)（c*>0.8 时<0）——可保证利润被税墙封在 α≤1 万档 ≈407 元量级",
+        "verdict": "税墙封顶：c*>0.8 ⇒ α>1 万计税档净利 α(0.8−c*)<0——可保证利润封在 α≤1 万档（约千元量级），不构成可扩注通道"
+      },
+      "cap": {
+        "rules": {
+          "single_bet_prize": 100000.0,
+          "ticket_stake_post_2020_11": 6000.0,
+          "note": "现行规则从严核；2019 时点适用更早限额（量级相同或更宽）"
+        },
+        "max_ticket_stake": 4286.0,
+        "max_single_prize": 9600.0,
+        "verdict": "不结合（最优档单票最高注 4286 元＜6000 元单票上限、单注最高派彩 9600 元＜单注 100000 元封顶——但单票上限已用 71%，扩注须拆票）"
+      },
+      "qualification": {
+        "singleList": {
+          "had": 1,
+          "crs": 1,
+          "ttg": 1,
+          "hafu": 1,
+          "hhad": 0
+        },
+        "note": "singleList=采集终态近似（双臂共同边界，非 2019 时点观测）；bronze 无销售状态观测族 ⇒ 2019 瞬态时点可购性未识别（E-69 口径：unidentified，不默认在售/停售）"
+      },
+      "stale_line": {
+        "per_play": {
+          "had": {
+            "picked_ts": "2019-11-27T08:40:12+08:00",
+            "price_first_ts": "2019-11-27T08:40:12+08:00",
+            "age_s": 245000,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          },
+          "hhad": {
+            "picked_ts": "2019-11-27T08:43:44+08:00",
+            "price_first_ts": "2019-11-27T08:43:44+08:00",
+            "age_s": 33000,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          },
+          "ttg": {
+            "picked_ts": "2019-11-26T21:39:16+08:00",
+            "price_first_ts": "2019-11-26T21:39:16+08:00",
+            "age_s": 39901000,
+            "prev_change_ts": null,
+            "on_opening_line": true
+          },
+          "crs": {
+            "picked_ts": "2019-11-26T21:39:16+08:00",
+            "price_first_ts": "2019-11-26T21:39:16+08:00",
+            "age_s": 39901000,
+            "prev_change_ts": null,
+            "on_opening_line": true
+          },
+          "hafu": {
+            "picked_ts": "2019-11-27T08:44:17+08:00",
+            "price_first_ts": "2019-11-27T08:44:17+08:00",
+            "age_s": 0,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          }
+        },
+        "support_plays": [
+          "crs",
+          "had",
+          "ttg"
+        ],
+        "support_on_opening_line": [
+          "crs",
+          "ttg"
+        ],
+        "verdict": "支撑含未跟价玩法（价格仍挂开赛首挂线）——跨玩法非同步调价瞬态，陈旧侧供给廉价覆盖=真陈线假套利"
+      }
+    },
+    {
+      "sid": "123296",
+      "c_star": 0.959328,
+      "t_first": "2019-11-27T08:44:40+08:00",
+      "integerization": {
+        "grid": [
+          {
+            "alpha": 20.0,
+            "n_bets": 19,
+            "stake_total": 48.0,
+            "max_ticket_stake": 10.0,
+            "prize_min": 21.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -27.0
+          },
+          {
+            "alpha": 50.0,
+            "n_bets": 19,
+            "stake_total": 72.0,
+            "max_ticket_stake": 24.0,
+            "prize_min": 50.400000000000006,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -21.599999999999994
+          },
+          {
+            "alpha": 100.0,
+            "n_bets": 19,
+            "stake_total": 118.0,
+            "max_ticket_stake": 48.0,
+            "prize_min": 100.80000000000001,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -17.19999999999999
+          },
+          {
+            "alpha": 200.0,
+            "n_bets": 19,
+            "stake_total": 210.0,
+            "max_ticket_stake": 96.0,
+            "prize_min": 200.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": -10.0
+          },
+          {
+            "alpha": 500.0,
+            "n_bets": 19,
+            "stake_total": 502.0,
+            "max_ticket_stake": 240.0,
+            "prize_min": 504.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": 2.0
+          },
+          {
+            "alpha": 1000.0,
+            "n_bets": 19,
+            "stake_total": 978.0,
+            "max_ticket_stake": 478.0,
+            "prize_min": 1000.0,
+            "prize_max": 1800.0,
+            "taxed_states": 0,
+            "net_min": 22.0
+          },
+          {
+            "alpha": 2000.0,
+            "n_bets": 19,
+            "stake_total": 1930.0,
+            "max_ticket_stake": 954.0,
+            "prize_min": 2000.0,
+            "prize_max": 3600.0,
+            "taxed_states": 0,
+            "net_min": 70.0
+          },
+          {
+            "alpha": 5000.0,
+            "n_bets": 19,
+            "stake_total": 4816.0,
+            "max_ticket_stake": 2382.0,
+            "prize_min": 5000.0,
+            "prize_max": 6000.0,
+            "taxed_states": 0,
+            "net_min": 184.0
+          },
+          {
+            "alpha": 9000.0,
+            "n_bets": 19,
+            "stake_total": 8648.0,
+            "max_ticket_stake": 4286.0,
+            "prize_min": 9000.0,
+            "prize_max": 9600.0,
+            "taxed_states": 0,
+            "net_min": 352.0,
+            "note": "最大免税 α（二分边界：任何更大档即有状态派彩>1 万触发全额 20% 计税）"
+          },
+          {
+            "alpha": 10000.0,
+            "n_bets": 19,
+            "stake_total": 9608.0,
+            "max_ticket_stake": 4762.0,
+            "prize_min": 10000.0,
+            "prize_max": 10800.0,
+            "taxed_states": 138,
+            "net_min": -1607.8399999999992
+          }
+        ],
+        "best_net_min": 352.0,
+        "best_alpha": 9000.0,
+        "verdict": "整数化后仍可覆盖且净利为正（最优档见 best_alpha）"
+      },
+      "tax": {
+        "rule": "中奖收入>1 万全额 20%（tax.py 2024-09-01 口径；同场同期竞彩保守归集单计税组）",
+        "continuous_ceiling": "连续解 dutching 各状态派彩≈α：α≤1 万免税净利 α(1−c*)；α>1 万全额计税净利 α(0.8−c*)（c*>0.8 时<0）——可保证利润被税墙封在 α≤1 万档 ≈407 元量级",
+        "verdict": "税墙封顶：c*>0.8 ⇒ α>1 万计税档净利 α(0.8−c*)<0——可保证利润封在 α≤1 万档（约千元量级），不构成可扩注通道"
+      },
+      "cap": {
+        "rules": {
+          "single_bet_prize": 100000.0,
+          "ticket_stake_post_2020_11": 6000.0,
+          "note": "现行规则从严核；2019 时点适用更早限额（量级相同或更宽）"
+        },
+        "max_ticket_stake": 4286.0,
+        "max_single_prize": 9600.0,
+        "verdict": "不结合（最优档单票最高注 4286 元＜6000 元单票上限、单注最高派彩 9600 元＜单注 100000 元封顶——但单票上限已用 71%，扩注须拆票）"
+      },
+      "qualification": {
+        "singleList": {
+          "had": 1,
+          "crs": 1,
+          "ttg": 1,
+          "hafu": 1,
+          "hhad": 0
+        },
+        "note": "singleList=采集终态近似（双臂共同边界，非 2019 时点观测）；bronze 无销售状态观测族 ⇒ 2019 瞬态时点可购性未识别（E-69 口径：unidentified，不默认在售/停售）"
+      },
+      "stale_line": {
+        "per_play": {
+          "had": {
+            "picked_ts": "2019-11-27T08:40:12+08:00",
+            "price_first_ts": "2019-11-27T08:40:12+08:00",
+            "age_s": 268000,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          },
+          "hhad": {
+            "picked_ts": "2019-11-27T08:43:44+08:00",
+            "price_first_ts": "2019-11-27T08:43:44+08:00",
+            "age_s": 56000,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          },
+          "ttg": {
+            "picked_ts": "2019-11-27T08:44:40+08:00",
+            "price_first_ts": "2019-11-27T08:44:40+08:00",
+            "age_s": 0,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          },
+          "crs": {
+            "picked_ts": "2019-11-26T21:39:16+08:00",
+            "price_first_ts": "2019-11-26T21:39:16+08:00",
+            "age_s": 39924000,
+            "prev_change_ts": null,
+            "on_opening_line": true
+          },
+          "hafu": {
+            "picked_ts": "2019-11-27T08:44:17+08:00",
+            "price_first_ts": "2019-11-27T08:44:17+08:00",
+            "age_s": 23000,
+            "prev_change_ts": "2019-11-26T21:39:16+08:00",
+            "on_opening_line": false
+          }
+        },
+        "support_plays": [
+          "crs",
+          "had"
+        ],
+        "support_on_opening_line": [
+          "crs"
+        ],
+        "verdict": "支撑含未跟价玩法（价格仍挂开赛首挂线）——跨玩法非同步调价瞬态，陈旧侧供给廉价覆盖=真陈线假套利"
+      }
+    }
+  ]
+}
