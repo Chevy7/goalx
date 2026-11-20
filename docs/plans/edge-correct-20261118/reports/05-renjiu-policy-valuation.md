@@ -74,11 +74,18 @@ CI95 上界 ≤0 ⇒ 停止相应政策**（四臂全停，含 π₂ 最优臂 �
   不触发，主口径偏保守方向注记成立但量级可忽略）。
 - 销量加权伴随臂（只报不判）：π₂ −28.98%（未加权 −31.13%）——大销量期
   略不利幅度减小，方向不变。
+- **参照线披露（§4，只披露不设门）**：任九 fund 口径盈亏线 **1/0.64=1.5625**
+  （E-39）——三政策窗均单注奖金期望均远低于注金×1.5625；E-22 修正口径
+  禁引 1.5385 作整票封顶线（本报告全文未引）。
 - **税组归组**（tax.py 字面=同人+任九+票内最晚编号日期逐票归组，组内合计）：
   编号日期源=JC 编号（match_codes 同源）207 腿（2026-09-12+ 窗）+ kickoff
   北京日期（mf 名配 4,581 / kickoff_utc+1 兜底 2,296，全解期 14×500 腿）。
   无名单期（134，全在 W-full）期号归组兜底=单税组（差异账计数随机器账）。
   分组税相对单组合计的方向（分组合计税≤单组）已内联于主口径。
+  **税组对账件数值面**（§3b「期号归组 vs 编号日期归组差异账」）：π₂ W-mkt
+  178 期 K=10 下分组 vs 期号单组 Σ E[τ] 差=+0.00 元（占 0.0001%，逐期最大
+  0.0005 元，23 期微弱非零）——K=10 预算下多注跨组命中且过税阈的组合概率
+  天文小，归组口径数值影响可忽略；旧口径按注臂（V_old）同量级（≤0.003pp）。
 - **滚存递推登记账（§3e）**：rj pool_after>0 期=0（**R≡0 基线成立**）；翻转
   事件（W_t=0→W'>0 或 fund/W 跨 5M）=0（预期 0，十年未触发与票 04 普查/
   E-39 一致）；我方 +12.8 元/期入池通道已内联于 a 式。
@@ -122,9 +129,20 @@ CI95 上界 ≤0 ⇒ 停止相应政策**（四臂全停，含 π₂ 最优臂 �
 - 区间跨零分支未触发（无臂跨零）；CI95 下界>0 分支未触发。
 - 政策级读数不外推为游戏级结论；本票不构成任何可执行建议。
 
-## 7. 复现口径
+## 7. 输入面偏差披露与复现口径
 
-`uv run python research/05-renjiu-run/run_05_renjiu_valuation.py`（repo 根；
-stdout=05-raw-output.txt；机器账 05-machine-ledger.json；主 seed=20261118，
-逐臂派生 seed 随账）。跑数用时 28s。E-25 原脚本今日运行存证
-05-e25-rerun-today.txt。
+**§7 输入表偏差**：prereg §7 列「fixtures+draw_results（赛果/void）」——
+主库 fixtures/draw_results 实测仅覆盖 2026-09-12+（738/678 行，betting 线
+近期窗），**无法承载十年 Y_t**；Y_t 重建按 prereg 同节「E-39 匹配器复用」
+的实质数据面执行=bronze jc（sectionsNo999 彩果+isCancel）+ duckdb corpus
+match_features（home_goals/away_goals）——与 E-39「重建全解 357 期」完全
+同源同代码路径（prereg §0 引其为参考读数的同一面）。void 状态面同源
+（bronze isCancel）；主库 draw_results.void 仅 2026 秋季窗可见，全解窗
+void≡0 的判定由 E-39 字面（cancel 场即剔除）承载。其余输入表
+（pool_periods/pool_states.prize_tiers/pool_matches/bronze sp_history）
+按 §7 字面。
+
+**复现口径**：`uv run python research/05-renjiu-run/run_05_renjiu_valuation.py`
+（repo 根；stdout=05-raw-output.txt；机器账 05-machine-ledger.json；主
+seed=20261118，逐臂派生 seed 随账）。跑数用时 28s。E-25 原脚本今日运行
+存证 05-e25-rerun-today.txt。
