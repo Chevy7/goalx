@@ -1963,3 +1963,160 @@ def test_backfill_detail_lineups_crash_midway_idempotent(
         assert set(per_sid.values()) == {2}
     finally:
         store.close()
+
+
+# —— 票 14：2019-20 partial 行（pre-fix 垃圾形态）零网络重扫回补 ——
+
+
+def _prefix_garbage_row(sid: str) -> dict[str, object]:
+    """pre-fix 垃圾形态 bronze 旧行（1720823 实测 (18,18,0,0) 复现）：修后
+    解析结果的替补并回首发、bench 置空——v3 backupPlay2 前缀失配吞替补的
+    latest-wins 残留形态（票 14 谓词目标族，非 11b 空 lineup 行）。"""
+    payload = srct.parse_detail_dispatch(_raw_detail(sid))
+    lineup = cast("dict[str, object]", payload["lineup"])
+    hs = cast("list[object]", lineup["home_starters"])
+    as_ = cast("list[object]", lineup["away_starters"])
+    hb = cast("list[object]", lineup["home_bench"])
+    ab = cast("list[object]", lineup["away_bench"])
+    payload["lineup"] = {
+        "home_starters": [*hs, *hb],
+        "away_starters": [*as_, *ab],
+        "home_bench": [],
+        "away_bench": [],
+    }
+    return _synthetic_old_row(sid, cast("dict[str, object]", payload))
+
+
+def _synthetic_old_row(sid: str, payload: dict[str, object]) -> dict[str, object]:
+    """当前解析器版本形态的 bronze 旧行（fetched_at 统一旧于回补时刻）。"""
+    return {
+        "provider": srct.SRCT_PROVIDER,
+        "dataset": srct.DETAIL_DATASET,
+        "sid": sid,
+        "fetched_at": "2026-11-01T00:00:00+00:00",
+        "parser_version": srct.BRONZE_VERSIONS[srct.DETAIL_DATASET],
+        "raw_sha": "deadbeef",
+        "payload": payload,
+    }
+
+
+def _seed_partial_row_store(tmp_path: Path) -> CorpusStore:
+    """种子库：1720823 pre-fix 垃圾形态旧行+raw 在档（票 14 主目标族）
+    +2213910 正常 11/11 行（非目标）+sub-11 真缺员 partial 行（非目标——
+    谓词精确性）+空 lineup 行（11b 语义不回归，raw 缺）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    store.ingest_raw(
+        srct.SRCT_PROVIDER,
+        srct.DETAIL_DATASET,
+        "1720823",
+        _raw_detail("1720823"),
+        ext=".html",
+    )
+    good = srct.parse_detail_page(_raw_detail("2213910"))
+    player = {"pid": "1", "num": "1", "name": "合成"}
+    sub11_lineup: dict[str, object] = {
+        "home_starters": [dict(player) for _ in range(10)],
+        "away_starters": [dict(player) for _ in range(11)],
+        "home_bench": [dict(player) for _ in range(5)],
+        "away_bench": [dict(player) for _ in range(5)],
+    }
+    empty_lineup: dict[str, object] = {
+        "home_starters": [],
+        "away_starters": [],
+        "home_bench": [],
+        "away_bench": [],
+    }
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.DETAIL_DATASET,
+        [
+            _prefix_garbage_row("1720823"),
+            _synthetic_old_row("2213910", good),
+            _synthetic_old_row("8888888", {"lineup": sub11_lineup}),
+            _synthetic_old_row("9999999", {"lineup": empty_lineup}),
+        ],
+    )
+    return store
+
+
+def test_backfill_targets_include_prefix_garbage_partial_rows(tmp_path: Path) -> None:
+    """票 14 红测：latest-wins 任一侧 starters≥12 且 bench==0（pre-fix 垃圾
+    形态族）入选 targets；正常 11/11 行与 sub-11 真缺员 partial 行不入选
+    （判定式取更精确的垃圾形态签名，不吞非本族 partial）；空行仍入选。"""
+    store = _seed_partial_row_store(tmp_path)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=True)
+        assert report["targets"] == 2  # 1720823 垃圾行 + 9999999 空行
+        assert report["recovered_11_11"] == 1  # raw 重解析 11+11+7/7（回归门 fixture）
+        assert report["raw_missing"] == 1  # 空行 raw 缺如实单列
+        assert report["appended"] == 0
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 4  # 未写
+    finally:
+        store.close()
+
+
+def test_backfill_prefix_garbage_apply_latest_wins_and_idempotent(
+    tmp_path: Path,
+) -> None:
+    """apply：垃圾行 raw 重解析追加修复行——latest-wins (11,11,7,7) 胜出、
+    逐队行两侧 xi_recovered（队名取旧行 payload.meta）；幂等复跑该行不再
+    入选（targets 收敛至空行残留）。"""
+    store = _seed_partial_row_store(tmp_path)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["appended"] == 1
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 5
+        new = next(
+            r
+            for r in rows
+            if r["sid"] == "1720823" and r["fetched_at"] != "2026-11-01T00:00:00+00:00"
+        )
+        lineup = cast(
+            "dict[str, object]", cast("dict[str, object]", new["payload"])["lineup"]
+        )
+        shapes = tuple(
+            len(cast("list[object]", lineup[key]))
+            for key in ("home_starters", "away_starters", "home_bench", "away_bench")
+        )
+        assert shapes == (11, 11, 7, 7)  # 修复行形态（v3 2019-20=替补 7 人年代）
+        garbage_meta = _prefix_garbage_row("1720823")["payload"]
+        old_meta = cast("dict[str, object]", garbage_meta["meta"])
+        teams = {t["team"]: t for t in report["teams"]}
+        for side in ("home", "away"):
+            assert teams[str(old_meta[side])]["xi_recovered"] == 1
+        again = srct.backfill_detail_lineups(store, dry_run=True)
+        assert again["targets"] == 1  # 只余空行（raw 缺）——垃圾行修复后不重选
+        assert again["appended"] == 0
+    finally:
+        store.close()
+
+
+def test_backfill_prefix_garbage_still_garbage_no_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重解析仍垃圾（变体页未修复兜底）：不追加——防 latest-wins 永远垃圾
+    ⇒ 每次复跑重复追加破坏幂等；still_garbage 单列对账，复跑零追加零重复。"""
+    store = _seed_partial_row_store(tmp_path)
+    garbage_payload = cast(
+        "dict[str, object]", _prefix_garbage_row("1720823")["payload"]
+    )
+
+    def _still_garbage(page: bytes) -> dict[str, object]:
+        return garbage_payload
+
+    monkeypatch.setattr(srct, "parse_detail_dispatch", _still_garbage)
+    try:
+        report = srct.backfill_detail_lineups(store, dry_run=False)
+        assert report["still_garbage"] == 1
+        assert report["appended"] == 0
+        assert len(store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)) == 4
+        again = srct.backfill_detail_lineups(store, dry_run=False)
+        assert again["still_garbage"] == 1
+        assert again["appended"] == 0
+        rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DETAIL_DATASET)
+        assert len(rows) == 4  # 零重复
+    finally:
+        store.close()

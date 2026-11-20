@@ -1529,9 +1529,11 @@ def _cmd_srct_backfill_lineup(
     settings: Settings | None = None,
 ) -> None:
     """
-    E-70 死区首发回补（edge-correct 票 11；零网络）。
+    E-70 死区首发回补（edge-correct 票 11+14；零网络）。
 
-    空 starters 的 detail bronze 行从 raw 存档重解析（解析器已修 v1 A/B
+    空 starters 行（票 11）或 pre-fix 垃圾形态行（票 14 判定式=任一侧
+    starters≥12 且 bench==0，2019-20 E0/E1 732 场 v3 吞替补残留）的
+    detail bronze latest-wins 行从 raw 存档重解析（解析器已修 v1 A/B
     形态 + v3 backupPlay2），追加修复行（append-only latest-wins，按
     BACKFILL_APPEND_BATCH/批批量落盘——correctness F5）。缺省 dry-run
     只读对账零写入；--apply 才写（生产写入属行为变更，走 PR+三轴
