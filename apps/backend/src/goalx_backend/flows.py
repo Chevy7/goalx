@@ -9,6 +9,7 @@ Prefect server 调度（见 README「运行采集」）。单 cron 同构壳（�
 
 - 组合面（多 flow 编排）：daily-capture / weekly-refresh / daily-wrap
 - 双 cron 面：draw-results-sync（单 flow 双 deployment，schedules 手写）
+- 运维面：stack-watchdog（serve 栈守护薄壳，逻辑在 watchdog.py）
 - 组合面子件：jingcai-snapshot / fd-history-import / weekly-train /
   forecast-daily / settlement-sweep
 """
@@ -23,7 +24,7 @@ from typing import Any
 from loguru import logger
 from prefect import flow
 
-from goalx_backend import tasks
+from goalx_backend import tasks, watchdog
 from goalx_backend.betting import frozen as frozen_mod
 from goalx_backend.betting import probes
 from goalx_backend.betting.ledger_audit import audit_ledger
@@ -245,3 +246,17 @@ def daily_wrap_flow() -> dict[str, object]:
         # 票 17：夜拍面（含降级标记）进返回体——同 M3 先例，失败≠通过
         "news_pit": news_pit,
     }
+
+
+@flow(name="stack-watchdog", log_prints=True)
+def stack_watchdog_flow() -> dict[str, object]:
+    """
+    Serve 栈守护（edge-correct-20261118 票 15）：*/30 周期健康判定薄壳。
+
+    healthy=no-op / partial=零动作+告警（红线：部分存活不动）/ dead=
+    ``task serve-schedules`` 拉起+落账。判定与动作逻辑在 watchdog.py
+    （deployment 定拍与手动演练 ``goalx watchdog`` 同一入口）。
+    """
+    summary = watchdog.run_watchdog_cycle()
+    logger.info("stack watchdog: {}", summary)
+    return summary

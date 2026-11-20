@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from goalx_backend import morning_check as mc
+from goalx_backend import watchdog as wd
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
@@ -31,6 +32,7 @@ from goalx_backend.morning_check import (
     check_remat,
     check_serve_log,
     check_today_eu,
+    check_watchdog,
     check_wrap,
 )
 
@@ -878,15 +880,25 @@ def test_check_rag_index_lag_states(
     assert "不可读" in item.detail
 
 
-def test_morning_check_survives_poison_guardian_bronze(tmp_path: Path) -> None:
+def test_morning_check_survives_poison_guardian_bronze(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """correctness F2（vision-build 票 06）：bronze 毒丸行/截断 gzip 不炸整检
-    ——run_morning_check 仍产 28 项、项 25 降黄、残行/截断计数可见。"""
+    ——run_morning_check 仍产 31 项、项 25 降黄、残行/截断计数可见。"""
     import gzip as _gzip
 
     from goalx_backend import morning_check as _mc
     from goalx_backend.db import connect as _connect
     from goalx_backend.db import migrate as _migrate
 
+    # 项 31 栈探测注入确定性 healthy（真 pgrep 结果随机台漂移，不进断言面）
+    monkeypatch.setattr(
+        wd,
+        "probe_stack",
+        lambda: wd.StackHealth(
+            wd.HEALTHY, (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), (), ()
+        ),
+    )
     settings = Settings(db_path=tmp_path / "goalx.db", corpus_root=tmp_path / "corpus")
     conn = _connect(settings.db_path)
     _migrate(conn)
@@ -916,14 +928,68 @@ def test_morning_check_survives_poison_guardian_bronze(tmp_path: Path) -> None:
             fh.write(b'{"sid": "art-2", "parser_ver\n')
         raw_fh.write(b"\x00\x01garbage-not-gzip")
 
-    items = _mc.run_morning_check(settings, now=NOW, serve_log=tmp_path / "serve.log")
+    items = _mc.run_morning_check(
+        settings,
+        now=NOW,
+        serve_log=tmp_path / "serve.log",
+        watchdog_log=tmp_path / "watchdog.log",
+    )
     assert (
-        len(items) == 30
-    )  # 毒丸不废整检：30 项全产出（票 12 派生面项+票 13 U11 两项等）
+        len(items) == 31
+    )  # 毒丸不废整检：31 项全产出（票 12 派生面项+票 13 U11 两项+票 15 项 31）
     rag_item = next(item for item in items if item.name == "rag_index_lag")
     assert rag_item.status == DEGRADED
     assert "残行 1" in rag_item.detail
     assert "截断" in rag_item.detail
+
+
+def test_check_watchdog_states(tmp_path: Path) -> None:
+    """项 31（edge-correct 票 15）：栈态红黄绿 + 24h 拉起计数可见。
+
+    红=全死（丢拍窗口敞开）；黄=部分存活（零动作红线态）或 24h 内有拉起
+    （全死窗口发生过）；探测不可用=黄不炸整检；healthy 零拉起=绿。
+    """
+    healthy = wd.StackHealth(
+        wd.HEALTHY, (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), (), ()
+    )
+    partial = wd.StackHealth(
+        wd.PARTIAL, (wd.SCHEDULES,), (wd.PREFECT_SERVER, wd.API), ("schedules=…",)
+    )
+    dead = wd.StackHealth(wd.DEAD, (), (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), ())
+
+    # healthy + 无拉起账 = 绿（部署后常态）
+    item = check_watchdog(tmp_path / "watchdog.log", now=NOW, probe=lambda: healthy)
+    assert item.status == OK
+    assert "24h 拉起 0 次" in item.detail
+    assert "healthy" in item.detail
+
+    # healthy + 24h 内拉起过 = 黄（全死窗口发生过，丢拍面可见）
+    log = tmp_path / "watchdog.log"
+    log.write_text(
+        f"{(NOW - timedelta(hours=3)).isoformat(timespec='seconds')}"
+        " event=pullup reason=dead outcome=up pid=9 state_after=partial\n",
+        encoding="utf-8",
+    )
+    item = check_watchdog(log, now=NOW, probe=lambda: healthy)
+    assert item.status == DEGRADED
+    assert "24h 拉起 1 次" in item.detail
+
+    # partial = 黄（watchdog 零动作红线态，待人处置）
+    item = check_watchdog(log, now=NOW, probe=lambda: partial)
+    assert item.status == DEGRADED
+    assert "缺席 ['prefect_server', 'api']" in item.detail
+
+    # dead = 红（晨检时刻仍在死态）
+    item = check_watchdog(log, now=NOW, probe=lambda: dead)
+    assert item.status == FAIL
+
+    # 探测不可用 = 黄不炸整检
+    def boom() -> wd.StackHealth:
+        raise wd.ProbeError("pgrep rc=1")
+
+    item = check_watchdog(log, now=NOW, probe=boom)
+    assert item.status == DEGRADED
+    assert "进程探测不可用" in item.detail
 
 
 def test_check_lessons_review_due_states(tmp_path: Path) -> None:

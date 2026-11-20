@@ -1,5 +1,5 @@
 """
-09:05 晨检代码化：30 项只读红绿面。
+09:05 晨检代码化：31 项只读红绿面。
 
 （ingest-orchestration 票 01 起；票 08 加第 14 项；auto-paper 票 04 加第
 15 项；identity 票 02 加第 16 项；autoresearch 票 04 加第 17 项；
@@ -9,8 +9,9 @@ vision-build 票 05 加第 22 项教训库复审到期；vision-build 票 08 加
 23 项收缩双钟与第 24 项四信号重扫唤醒；vision-build 票 06 加第 25 项
 RAG 两索引落后条数；vision-build 票 11 加第 26 项质量门连续门挂告警；
 edge-frontier-20261113 票 01 加第 27 项 H8 漂移读数面；edge-deep 票 12
-加第 28 项赛前积分榜派生面 quarantine 可见性；edge-deep 票 13 加第
-29 项公告爬拍缺档与第 30 项 U11 读数面缺周可见。）
+加第 28 项赛前积分榜派生面 quarantine 可见性；edge-deep 票 13 加
+29 项公告爬拍缺档与第 30 项 U11 读数面缺周可见；edge-correct-20261118
+票 15 加第 31 项 watchdog 拉起账与栈态。）
 
 goals4 断供 4 个月零痕迹的教训：日志全绿 ≠ 数据在进——护栏防错数据，
 晨检防缺数据。本模块只读不修（repair 各归其主）；网络面第 10 项漂移
@@ -39,6 +40,7 @@ import duckdb
 import httpx
 
 from goalx_backend import db as db_mod
+from goalx_backend import watchdog
 from goalx_backend.betting import account, funnel, summary
 from goalx_backend.betting import store as bets_store
 from goalx_backend.config import Settings
@@ -218,6 +220,42 @@ def check_runtime_fingerprint(
             notes.append("调度 WORKTREE DIRTY")
         notes.append(lines[starts[-1]].split(" - ")[-1].strip()[:90])
     return CheckItem("runtime_fingerprint", worst, "; ".join(notes))
+
+
+def check_watchdog(
+    log_path: Path,
+    *,
+    now: datetime,
+    probe: Callable[[], watchdog.StackHealth] | None = None,
+) -> CheckItem:
+    """
+    项 31 watchdog 拉起账与栈态（edge-correct-20261118 票 15）。
+
+    近 24h 拉起次数（.scratch/watchdog.log 的 event=pullup 行）+ 当前栈
+    三态（pgrep 进程判定，与项 1 端口探测互补：项 1 看 4201/8000 端口，
+    本项看 goalx venv 实体进程，ditto 占 4200 不误计）。红=栈全死（晨检
+    时刻仍在死态，丢拍窗口敞开）；黄=部分存活（watchdog 零动作红线态，
+    待人处置）或 24h 内有拉起（全死窗口发生过，丢拍面可见）；进程探测
+    不可用=黄不炸整检。
+    """
+    fetch = probe if probe is not None else watchdog.probe_stack
+    try:
+        health = fetch()
+    except watchdog.ProbeError as exc:
+        return CheckItem("watchdog", DEGRADED, f"进程探测不可用：{exc}")
+    pullups = watchdog.count_recent_pullups(log_path, now=now)
+    if health.status == watchdog.DEAD:
+        status = FAIL
+    elif health.status == watchdog.PARTIAL or pullups > 0:
+        status = DEGRADED
+    else:
+        status = OK
+    return CheckItem(
+        "watchdog",
+        status,
+        f"24h 拉起 {pullups} 次 · 栈 {health.status}"
+        + f"（在役 {list(health.alive)} 缺席 {list(health.missing)}）",
+    )
 
 
 def check_night(store: CorpusStore, *, now: datetime) -> CheckItem:
@@ -1197,11 +1235,19 @@ def run_morning_check(
     *,
     now: datetime | None = None,
     serve_log: Path | None = None,
+    watchdog_log: Path | None = None,
 ) -> list[CheckItem]:
-    """跑全部 30 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
+    """跑全部 31 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
     resolved_now = now or datetime.now(UTC)
     log_path = serve_log or Path.cwd() / ".scratch" / "prefect-serve.log"
-    items = [check_stack(), check_runtime_fingerprint(log_path)]
+    resolved_watchdog_log = (
+        watchdog_log or Path.cwd() / ".scratch" / watchdog.WATCHDOG_LOG_NAME
+    )
+    items = [
+        check_stack(),
+        check_runtime_fingerprint(log_path),
+        check_watchdog(resolved_watchdog_log, now=resolved_now),
+    ]
     # 只读红线注记：CorpusStore 冷启动会幂等自建 checkpoint 表（mkdir+DDL），
     # 语料根缺失时晨检不因此炸——接受（表结构幂等，无数据写入）
     store = CorpusStore(settings.corpus_root)

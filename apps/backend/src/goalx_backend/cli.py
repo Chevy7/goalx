@@ -67,7 +67,7 @@ import duckdb
 import httpx
 from loguru import logger
 
-from goalx_backend import datasets, tasks
+from goalx_backend import datasets, tasks, watchdog
 from goalx_backend.betting import funnel as fn
 from goalx_backend.betting import versioning
 from goalx_backend.betting.ledger_audit import audit_ledger
@@ -1593,7 +1593,7 @@ def _cmd_srct_gate(
 
 
 def _cmd_morning_check() -> None:
-    """09:05 晨检代码化（ingest-orchestration 票 01/05）：21 项只读红绿面。"""
+    """09:05 晨检代码化（ingest-orchestration 票 01/05）：31 项只读红绿面。"""
     items = run_morning_check(get_settings())
     for item in items:
         sys.stdout.write(f"[{item.status}] {item.name}: {item.detail}\n")
@@ -1603,6 +1603,11 @@ def _cmd_morning_check() -> None:
     sys.stdout.write(f"共 {len(items)} 项：fail={fails} degraded={degraded} ok={ok}\n")
     if fails:
         raise SystemExit(1)
+
+
+def _cmd_watchdog(args: argparse.Namespace) -> None:
+    """Serve 栈守护手动/演练触发（票 15；定拍 */30 挂 serve 栈内）。"""
+    watchdog.main(probe_only=args.probe)
 
 
 def _cmd_news_pit_beat(args: argparse.Namespace) -> None:
@@ -3151,7 +3156,16 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     sub.add_parser(
         "morning-check",
-        help="09:05晨检代码化(ingest-orchestration票01/05;21项只读红绿面,任何fail退出1)",
+        help="09:05晨检代码化(ingest-orchestration票01/05;31项只读红绿面,任何fail退出1)",
+    )
+    watchdog_parser = sub.add_parser(
+        "watchdog",
+        help="serve栈守护手动/演练触发(票15;--probe只读报栈态;定拍*/30在栈内)",
+    )
+    watchdog_parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="只读：报栈三态与进程清单，不拉起",
     )
     news_pit_parser = sub.add_parser(
         "news-pit-beat",
@@ -3434,6 +3448,7 @@ def main(argv: list[str] | None = None) -> int:
         "price-edge-audit": lambda: _cmd_price_edge_audit(args),
         "edge-scan": lambda: _cmd_edge_scan(args),
         "morning-check": _cmd_morning_check,
+        "watchdog": lambda: _cmd_watchdog(args),
         "news-pit-beat": lambda: _cmd_news_pit_beat(args),
         "guardian-status": _cmd_guardian_status,
         "rag-embed": lambda: _cmd_rag_embed(args),
