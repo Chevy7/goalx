@@ -149,7 +149,8 @@ def load_frozen() -> dict[str, Any]:
             raise SystemExit(
                 f"冻结件 τ* 钉值失配：{name} ① τ={tau} ≠ 人裁引文 {tau_pin}——拒绝"
             )
-        std_keys = set(slice_entry["std_frozen"].get("①", {}))
+        std_1 = slice_entry["std_frozen"].get("①") or {}
+        std_keys = set(std_1.get("mean") or {})
         if std_keys != set(brf.FEATURES_1):
             raise SystemExit(
                 f"冻结件 std 键失配：{name} ① {sorted(std_keys)} ≠ {list(brf.FEATURES_1)}"
