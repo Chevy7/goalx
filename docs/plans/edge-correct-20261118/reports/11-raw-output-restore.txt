@@ -1,0 +1,59 @@
+=== E-70 原预注册实验恢复复跑 · stage=validation · 2026-11-20T18:59:13+08:00 ===
+数据面：corpus=/Users/chevy/goalx-data/duckdb/corpus.duckdb research=/tmp/rotation-face/goalx-research-ro.db main=/tmp/rotation-face/goalx-ro.db
+锚=桥 tier1/2/4∧PIT∧守卫（≤75min）；读数样本=锚∧该步新增特征双侧覆盖∧embargo 幸存；①τ/std=11-17 冻结件（A2）②=重建面首次 CV（A3）
+输入 digest（A6）：
+  corpus: size=274432 sha256=c0ec176acc4a674c…
+  bronze-jc: size=108881489 sha256=b0834998fa1f26dc…
+  bronze-srct: size=111142433 sha256=ff8ad6e4a6096dce…
+  research-snapshot: size=329498624 sha256=b3a2e4c0a19c0377…
+  main-snapshot: size=2184667136 sha256=e39ee2046543794e…
+  frozen-1117: size=9537 sha256=77f766291bbb4b59…
+--- 切片 英伦合并：拟合面 n=2040（搜索 1374 / 验证读数样本 312 / 确认 354）
+  τ[①] 冻结复用：τ*=0.05（11-17 冻结件；std mean={'rotation_weighted_diff': -0.053087401465910664} sd={'rotation_weighted_diff': 1.5151454134921292}）——不重跑 CV（人裁 A）
+  τ CV[②] 逐场合并 mean log-loss：{0.05: 0.989932, 0.1: 0.991881, 0.2: 0.994623} → τ*=0.05（首次选点）
+  主读数[main] ①|英伦合并: n=309 Δ=-0.000725 SE=0.001199 t=-0.604 p_t=0.7269 DM=-0.541 p_dm=0.7057 MDE80=0.003360
+  主读数[main] ②|英伦合并: n=309 Δ=-0.001387 SE=0.001568 t=-0.884 p_t=0.8114 DM=-0.890 p_dm=0.8133 MDE80=0.004395
+  功效注记 ①|英伦合并：确认窗读数样本 n=340 σ_d=0.02 ⇒ MDE₈₀≈0.003039（log-loss 域）
+  功效注记 ②|英伦合并：确认窗读数样本 n=340 σ_d=0.02 ⇒ MDE₈₀≈0.003039（log-loss 域）
+--- 切片 E0英超：拟合面 n=1058（搜索 637 / 验证读数样本 181 / 确认 240）
+  τ[①] 冻结复用：τ*=0.2（11-17 冻结件；std mean={'rotation_weighted_diff': -0.09533073929961089} sd={'rotation_weighted_diff': 1.5611233507613838}）——不重跑 CV（人裁 A）
+  τ CV[②] 逐场合并 mean log-loss：{0.05: 0.945565, 0.1: 0.947318, 0.2: 0.952165} → τ*=0.05（首次选点）
+  [门槛剔除] E0英超 验证窗 ① 读数样本 180<200——读数剔除留痕（非阴性）
+  [门槛剔除] E0英超 验证窗 ② 读数样本 180<200——读数剔除留痕（非阴性）
+  功效注记 ①|E0英超：确认窗读数样本 n=231 σ_d=0.02 ⇒ MDE₈₀≈0.003687（log-loss 域）
+  功效注记 ②|E0英超：确认窗读数样本 n=231 σ_d=0.02 ⇒ MDE₈₀≈0.003687（log-loss 域）
+--- 切片 E1英冠：拟合面 n=982（搜索 737 / 验证读数样本 131 / 确认 114）
+  τ[①] 冻结复用：τ*=0.05（11-17 冻结件；std mean={'rotation_weighted_diff': -0.011251032204789431} sd={'rotation_weighted_diff': 1.4669935811901071}）——不重跑 CV（人裁 A）
+  τ CV[②] 逐场合并 mean log-loss：{0.05: 1.026647, 0.1: 1.029802, 0.2: 1.035833} → τ*=0.05（首次选点）
+  [门槛剔除] E1英冠 验证窗 ① 读数样本 129<200——读数剔除留痕（非阴性）
+  [门槛剔除] E1英冠 验证窗 ② 读数样本 129<200——读数剔除留痕（非阴性）
+  功效注记 ①|E1英冠：确认窗读数样本 n=109 σ_d=0.02 ⇒ MDE₈₀≈0.005368（log-loss 域）
+  功效注记 ②|E1英冠：确认窗读数样本 n=109 σ_d=0.02 ⇒ MDE₈₀≈0.005368（log-loss 域）
+== BH（验证窗族，有效 m=2，α=0.05 单侧）==
+  ①|英伦合并: p=0.7269 → adj=0.8114
+  ②|英伦合并: p=0.8114 → adj=0.8114
+== GATE：FAIL（存活：无）==
+== 确认窗不消费（holdout 纪律：门条件未满足，确认窗保持密封）==
+验证窗读数已落账（读前落账：确认窗消费以此为前提）：11-rotation-restore-validation.json
+=== E-70 原预注册实验恢复复跑 · stage=confirmation · 2026-11-20T19:04:12+08:00 ===
+数据面：corpus=/Users/chevy/goalx-data/duckdb/corpus.duckdb research=/tmp/rotation-face/goalx-research-ro.db main=/tmp/rotation-face/goalx-ro.db
+锚=桥 tier1/2/4∧PIT∧守卫（≤75min）；读数样本=锚∧该步新增特征双侧覆盖∧embargo 幸存；①τ/std=11-17 冻结件（A2）②=重建面首次 CV（A3）
+输入 digest（A6）：
+  corpus: size=274432 sha256=c0ec176acc4a674c…
+  bronze-jc: size=108881489 sha256=b0834998fa1f26dc…
+  bronze-srct: size=111142433 sha256=ff8ad6e4a6096dce…
+  research-snapshot: size=329498624 sha256=b3a2e4c0a19c0377…
+  main-snapshot: size=2184667136 sha256=e39ee2046543794e…
+  frozen-1117: size=9537 sha256=77f766291bbb4b59…
+== --stage confirmation：GATE=FAIL——确认窗未消费（本行即落账）==
+=== E-70 原预注册实验恢复复跑 · stage=confirmation · 2026-11-20T19:08:37+08:00 ===
+数据面：corpus=/Users/chevy/goalx-data/duckdb/corpus.duckdb research=/tmp/rotation-face/goalx-research-ro.db main=/tmp/rotation-face/goalx-ro.db
+锚=桥 tier1/2/4∧PIT∧守卫（≤75min）；读数样本=锚∧该步新增特征双侧覆盖∧embargo 幸存；①τ/std=11-17 冻结件（A2）②=重建面首次 CV（A3）
+输入 digest（A6）：
+  corpus: size=274432 sha256=c0ec176acc4a674c…
+  bronze-jc: size=108881489 sha256=b0834998fa1f26dc…
+  bronze-srct: size=111142433 sha256=ff8ad6e4a6096dce…
+  research-snapshot: size=329498624 sha256=b3a2e4c0a19c0377…
+  main-snapshot: size=2184667136 sha256=e39ee2046543794e…
+  frozen-1117: size=9537 sha256=77f766291bbb4b59…
+== --stage confirmation：GATE=FAIL——确认窗未消费（本行即落账）==
