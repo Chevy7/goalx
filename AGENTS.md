@@ -49,6 +49,11 @@ below assumes `task`:
   `shadcn add` 后立即 `bun run lint:fix` 并肉眼 diff。
 - Commits: Conventional Commits, enforced by the commit-msg hook; `main` is
   protected by `no-commit-to-branch`.
+- Agent commit protocol: `git add` all intended files at once and confirm
+  `git status` shows no unrelated WIP before committing (partial staging +
+  hook autofix-restage can sweep unreviewed hunks into the commit); after
+  committing, verify the commit actually landed with `git log --oneline -1` —
+  hook aborts misread as success are a repeat incident here.
 - API changes flow contract-first: edit the FastAPI app → `task contract-export`
   → review the `contracts/openapi/v1.json` diff → `task contract-codegen` →
   commit both. Redocly `recommended-strict` lint gates the contract; the two
