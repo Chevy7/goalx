@@ -1,0 +1,96 @@
+{
+  "frozen_at": "2026-11-20T19:52:43+08:00",
+  "input_digests": {
+    "corpus": {
+      "path": "/Users/chevy/goalx-data/duckdb/corpus.duckdb",
+      "size_bytes": 274432,
+      "sha256": "c0ec176acc4a674cca5bc7b1d28de2e746c5e1d8e9e526e153948a99beb07fa8"
+    },
+    "bronze-srct": {
+      "path": "/Users/chevy/goalx-data/bronze/srct/match_detail.ndjson.gz",
+      "size_bytes": 111142433,
+      "sha256": "ff8ad6e4a6096dcee1b57cce5879974fc041fdcf2a506cceeff3becc9c683221"
+    },
+    "bronze-jc": {
+      "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
+      "size_bytes": 108881489,
+      "sha256": "b0834998fa1f26dc03770efbe9e1f6f9b36cfc47ee58f50dcf11fa8c0a4a24a8"
+    },
+    "research-snapshot": {
+      "path": "/tmp/rotation-face/goalx-research-ro.db",
+      "size_bytes": 329498624,
+      "sha256": "b3a2e4c0a19c0377cd311eae1b48605dad15646815af0c8e9d99165f1eb25e44"
+    },
+    "main-snapshot": {
+      "path": "/tmp/rotation-face/goalx-ro.db",
+      "size_bytes": 2184667136,
+      "sha256": "e39ee2046543794e5014e1ece795b9ac85772b321facdc90249b112121872af4"
+    }
+  },
+  "sigma_d_dev": 0.04932550163185227,
+  "n_dev_d_r": 361,
+  "d_r_mean": 0.017804154593235703,
+  "d_r_quartiles": [
+    -0.014946058445780064,
+    0.013509858508510164,
+    0.04518689545175619
+  ],
+  "h2_cutpoints": {
+    "q33": 1.0,
+    "q66": 2.0,
+    "n_dev_h2_rows": 334
+  },
+  "m2_manifest": {
+    "Q33|幅度": {
+      "threshold": 1.0,
+      "dev_rows": 276
+    },
+    "Q33|方向": {
+      "threshold": 1.0,
+      "dev_rows": 276
+    },
+    "Q66|幅度": {
+      "threshold": 2.0,
+      "dev_rows": 153
+    },
+    "Q66|方向": {
+      "threshold": 2.0,
+      "dev_rows": 153
+    }
+  },
+  "m2_dropped": {},
+  "mde80_note": "MDE₈₀=2.8·σ_d/√n（σ_d=0.049326 锚 D 窗实测；read 按 H 窗 n 落账）",
+  "exploratory_feature_dist": {
+    "rot5_home": {
+      "n": 335,
+      "mean": 2.4776119402985075,
+      "sd": 1.453451487392788,
+      "min": 0.0,
+      "max": 7.0
+    },
+    "rot5_away": {
+      "n": 334,
+      "mean": 2.7245508982035926,
+      "sd": 1.4711016919616007,
+      "min": 0.0,
+      "max": 8.0
+    },
+    "rot5_diff": {
+      "n": 334,
+      "mean": -0.23952095808383234,
+      "sd": 2.028948397978998,
+      "min": -6.0,
+      "max": 7.0
+    },
+    "gk_home": {
+      "n": 165,
+      "mean": 0.10909090909090909,
+      "sd": 0.31270226270332335,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "key_home": {
+      "n": 0
+    }
+  }
+}
