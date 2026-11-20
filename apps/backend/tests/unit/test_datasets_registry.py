@@ -11,7 +11,8 @@ edge-deep 票 13 加 lottery-ann-weekly+quarterly-sweep 成 25 条）
 （含判死面 eu-odds-closing/
 srcb-collect resume=False；票 04 monthly-read 开月定拍先例 cron 日-of-月位；
 票 07 shadow-retrain 日拍承载漂移即时+月度兜底双触发面）
-+ 手写 5 面（daily-capture、draw-results 双 cron、weekly、daily-wrap）；
++ 手写 5 面（daily-capture、draw-results 双 cron、weekly、daily-wrap；
+edge-correct-20261118 票 15 加手写守护面 stack-watchdog */30）；
 serve 清单金标 = 手写 wiring 时代末态（17 deployment，名与 cron 逐一相等）。
 
 2026-10-31 补强：票 09 的 daily-capture-window 加进了 build_deployments
@@ -175,6 +176,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "baseline-freeze",
         "auto-paper-day",
         "auto-paper-evening",
+        "stack-watchdog",
         *_RECORD_NAMES,
     )
     crons = {}
@@ -208,6 +210,8 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "baseline-freeze": "33 12,16,21 * * *",
         "auto-paper-day": "31 12,16 * * *",
         "auto-paper-evening": "1 21 * * *",
+        # 票 15：serve 栈守护 */30（healthy no-op / partial 告警 / dead 拉起）
+        "stack-watchdog": "*/30 * * * *",
         "pool-snapshot": "20 10,16,22 * * *",
         "intel-collect": "40 10,22 * * *",
         "scout-line": "50 10,22 * * *",
@@ -247,6 +251,7 @@ def test_resume_derivation() -> None:
         "baseline-freeze",
         "auto-paper-day",
         "auto-paper-evening",
+        "stack-watchdog",
         *_RECORD_NAMES,
     } - set(datasets.dead_names())
     assert set(datasets.resume_names()).isdisjoint(datasets.dead_names())

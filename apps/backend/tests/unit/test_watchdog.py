@@ -1,0 +1,576 @@
+"""serve 栈守护测试（edge-correct-20261118 票 15）：三态判定与动作分支。
+
+判定纯函数用注入的命令行清单测（不真起进程）——ditto 判别（venv 路径
+而非端口）、uv/task 包装进程不计入是两个核心漏判面。动作分支（healthy
+no-op / partial 零动作 / dead 拉起+落账 / 复核翻态 abort / 探测失败
+fail-closed）注入 probe/spawn stub；pgrep 枚举与拉起确认窗全 stub——
+测试绝不触真实 task 拉起（防多栈事故红线在测试层同样成立）。
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from goalx_backend import flows
+from goalx_backend import watchdog as wd
+
+NOW = datetime(2026, 11, 20, 1, 5, tzinfo=UTC)  # 北京 09:05
+
+MARKER = "/Users/chevy/Desktop/code/goalx/.venv"
+GOALX_SERVER_CMD = (
+    f"{MARKER}/bin/python3 {MARKER}/bin/prefect server start"
+    " --host 127.0.0.1 --port 4201"
+)
+GOALX_SCHEDULES_CMD = f"{MARKER}/bin/python3 -m goalx_backend.schedules"
+GOALX_API_CMD = (
+    f"{MARKER}/bin/python3 -m goalx_backend.server goalx_backend.main:app"
+    " --interface asgi --host 127.0.0.1 --port 8000"
+)
+# ditto 的 prefect server：同签名不同 venv 路径（4200 端口）——不得计入
+DITTO_SERVER_CMD = (
+    "/Users/chevy/Desktop/code/ditto/.venv/bin/python3"
+    " /Users/chevy/Desktop/code/ditto/.venv/bin/prefect server start"
+    " --host 127.0.0.1 --port 4200"
+)
+# 异己 goalx 栈（goalx worktree 自有 venv 的 serve 实体）：本栈三态判 dead，
+# 但拉起守卫必须拒绝（F2 多栈防线）
+FOREIGN_SCHEDULES_CMD = (
+    "/Users/chevy/Desktop/code/goalx.worktrees/local-x/.venv/bin/python3"
+    " -m goalx_backend.schedules"
+)
+# uv/task 包装进程：命令行含组件签名但无 venv 路径——不得计入
+WRAPPER_CMDS = (
+    "uv run --no-sync prefect server start --host 127.0.0.1 --port 4201",
+    "uv run --no-sync python -m goalx_backend.schedules",
+    "nohup task serve-schedules",
+)
+NOISE_CMDS = (
+    "/usr/libexec/logd",
+    "pgrep -fl .*",
+    "/Applications/Vim.app/Contents/MacOS/Vim /repo/schedules.py",
+)
+
+
+def _health(cmdlines: list[str]) -> wd.StackHealth:
+    """注入命令行清单的三态判定快捷口。"""
+    return wd.classify_stack(cmdlines, venv_marker=MARKER)
+
+
+def test_classify_healthy_with_ditto_and_wrappers_present() -> None:
+    """三进程全在=healthy；ditto server/包装进程同场不扰动判定。"""
+    health = _health(
+        [
+            GOALX_SERVER_CMD,
+            GOALX_SCHEDULES_CMD,
+            GOALX_API_CMD,
+            DITTO_SERVER_CMD,
+            *WRAPPER_CMDS,
+            *NOISE_CMDS,
+        ]
+    )
+    assert health.status == wd.HEALTHY
+    assert health.alive == (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API)
+    assert health.missing == ()
+    assert len(health.evidence) == 3
+    # 本栈全在役：无异己信号（ditto/包装进程不含 goalx 签名，foreign 空）
+    assert health.foreign == ()
+
+
+def test_classify_ditto_server_is_not_goalx_server() -> None:
+    """ditto 的 prefect server（4200）不冒充 goalx server——全缺=dead。"""
+    health = _health([DITTO_SERVER_CMD, *NOISE_CMDS])
+    assert health.status == wd.DEAD
+    assert wd.PREFECT_SERVER in health.missing
+    assert health.evidence == ()
+    # ditto 是异己 prefect 非 goalx：不触发异己 goalx 守卫
+    assert health.foreign == ()
+
+
+def test_classify_foreign_goalx_stack_detected() -> None:
+    """F2：异 venv 的 goalx 实体不进本栈三态（仍 dead）但进 foreign 清单。"""
+    health = _health([FOREIGN_SCHEDULES_CMD, DITTO_SERVER_CMD, *WRAPPER_CMDS])
+    assert health.status == wd.DEAD  # 本 venv 三组件全缺
+    assert len(health.foreign) == 1
+    assert "goalx_backend.schedules" in health.foreign[0]
+    # uv/task 包装进程（无 venv 路径）不算异己实体
+    assert not any("uv run" in item for item in health.foreign)
+
+
+@pytest.mark.parametrize(
+    ("cmdlines", "expected_missing"),
+    [
+        ([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD], (wd.API,)),
+        ([GOALX_SCHEDULES_CMD, GOALX_API_CMD], (wd.PREFECT_SERVER,)),
+        ([GOALX_SERVER_CMD, GOALX_API_CMD], (wd.SCHEDULES,)),
+    ],
+    ids=["api-dead", "server-dead", "schedules-dead"],
+)
+def test_classify_partial_variants(
+    cmdlines: list[str], expected_missing: tuple[str, ...]
+) -> None:
+    """任一在任一缺=partial，缺席名单准确（供 WARNING/人工处置）。"""
+    health = _health(cmdlines)
+    assert health.status == wd.PARTIAL
+    assert health.missing == expected_missing
+    assert set(expected_missing).isdisjoint(health.alive)
+
+
+def test_classify_wrapper_processes_do_not_count() -> None:
+    """仅 uv/task 包装进程（无 venv 路径）不算在役——判 dead。"""
+    assert _health(list(WRAPPER_CMDS)).status == wd.DEAD
+
+
+def test_classify_empty_marker_rejected() -> None:
+    """空 venv 标记拒绝（空串匹配一切命令行=判别失效，盲拉起风险）。"""
+    with pytest.raises(ValueError, match="venv_marker"):
+        wd.classify_stack([GOALX_API_CMD], venv_marker="")
+
+
+def test_list_process_cmdlines_parses_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pgrep "PID 命令行" 解析；非零退出/二进制缺席/超时一律 ProbeError。"""
+
+    def fake_run_ok(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        # macOS pgrep -fl 输出形如 "PID 命令行"（单空格分隔；无空格行=壳行跳过）
+        return subprocess.CompletedProcess(
+            args, 0, "123 /bin/launchd\n456 /venv/bin/python -m x\nbogus\n", ""
+        )
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run_ok)
+    assert wd.list_process_cmdlines() == ["/bin/launchd", "/venv/bin/python -m x"]
+
+    def fake_run_norc(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run_norc)
+    with pytest.raises(wd.ProbeError, match="rc=1"):
+        wd.list_process_cmdlines()
+
+    def fake_run_missing(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("pgrep")
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run_missing)
+    with pytest.raises(wd.ProbeError, match="pgrep 枚举失败"):
+        wd.list_process_cmdlines()
+
+    def fake_run_timeout(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd="pgrep", timeout=10)
+
+    monkeypatch.setattr(wd.subprocess, "run", fake_run_timeout)
+    with pytest.raises(wd.ProbeError, match="pgrep 枚举失败"):
+        wd.list_process_cmdlines()
+
+    # pgrep 不在 PATH：which 解析失败先挡（不触 subprocess；放末段防
+    # which→None 补丁污染前述分支）
+    monkeypatch.setattr(wd.shutil, "which", lambda _name: None)
+    with pytest.raises(wd.ProbeError, match="不在 PATH"):
+        wd.list_process_cmdlines()
+
+
+def _boom_spawn() -> wd.PullupResult:
+    raise AssertionError("此态不得拉起")
+
+
+def test_cycle_healthy_noop(tmp_path: Path) -> None:
+    """healthy=no-op：不拉起、不落账（debug 静默，常态零增长）。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD, GOALX_API_CMD])
+
+    out = wd.run_watchdog_cycle(
+        probe=probe, spawn=_boom_spawn, log_path=tmp_path / "watchdog.log", now=NOW
+    )
+    assert out["action"] == "noop"
+    assert out["state"] == wd.HEALTHY
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_partial_holds_zero_action(tmp_path: Path) -> None:
+    """partial=零动作+告警清单（红线：部分存活不动）；不落账。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([GOALX_SCHEDULES_CMD])
+
+    out = wd.run_watchdog_cycle(
+        probe=probe, spawn=_boom_spawn, log_path=tmp_path / "watchdog.log", now=NOW
+    )
+    assert out["action"] == "hold"
+    assert out["missing"] == [wd.PREFECT_SERVER, wd.API]
+    evidence = cast("list[str]", out["evidence"])
+    assert any(item.startswith("schedules=") for item in evidence)
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_dead_pulls_up_and_logs(tmp_path: Path) -> None:
+    """dead=锁内重探仍 dead 才拉起+落账（时间戳/原因/outcome/pid 齐全，
+    pid 标 pgid 语义——F4）。"""
+    spawned: list[str] = []
+
+    def probe() -> wd.StackHealth:
+        return _health([])
+
+    def spawn() -> wd.PullupResult:
+        spawned.append("called")
+        return wd.PullupResult("up", 4242, "partial")
+
+    out = wd.run_watchdog_cycle(
+        probe=probe,
+        spawn=spawn,
+        log_path=tmp_path / "watchdog.log",
+        lock_path=tmp_path / "watchdog.lock",
+        now=NOW,
+    )
+    assert spawned == ["called"]
+    assert out == {
+        "state": wd.DEAD,
+        "action": "pullup",
+        "outcome": "up",
+        "pid": 4242,
+        "state_after": "partial",
+    }
+    line = (tmp_path / "watchdog.log").read_text(encoding="utf-8")
+    assert line.startswith(NOW.isoformat(timespec="seconds"))
+    assert " event=pullup reason=dead outcome=up pid=4242(pgid)" in line
+
+
+def test_cycle_dead_spawn_crash_still_logs(tmp_path: Path) -> None:
+    """拉起面异常不炸周期且落账 spawn-error（动作账面优先于 flow 失败面）。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([])
+
+    def spawn() -> wd.PullupResult:
+        raise RuntimeError("task exploded")
+
+    out = wd.run_watchdog_cycle(
+        probe=probe,
+        spawn=spawn,
+        log_path=tmp_path / "watchdog.log",
+        lock_path=tmp_path / "watchdog.lock",
+        now=NOW,
+    )
+    assert out["action"] == "pullup"
+    assert out["outcome"] == "spawn-error:RuntimeError"
+    assert out["state_after"] == "unknown"
+    assert "outcome=spawn-error:RuntimeError" in (tmp_path / "watchdog.log").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_cycle_dead_recheck_flip_aborts(tmp_path: Path) -> None:
+    """dead 锁内重探见 serve 组件在役=abort（他方已拉起——防双栈闸）。"""
+    states: Iterator[wd.StackHealth] = iter(
+        [_health([]), _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD])]
+    )
+
+    def probe() -> wd.StackHealth:
+        return next(states)
+
+    out = wd.run_watchdog_cycle(
+        probe=probe,
+        spawn=_boom_spawn,
+        log_path=tmp_path / "watchdog.log",
+        lock_path=tmp_path / "watchdog.lock",
+        now=NOW,
+    )
+    assert out == {"state": wd.DEAD, "action": "abort", "recheck": wd.PARTIAL}
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_foreign_goalx_stack_blocks_spawn(tmp_path: Path) -> None:
+    """F2：异 venv goalx 实体在场+本 venv 全缺——拒绝拉起（hold+清单落账）。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([FOREIGN_SCHEDULES_CMD])
+
+    out = wd.run_watchdog_cycle(
+        probe=probe,
+        spawn=_boom_spawn,
+        log_path=tmp_path / "watchdog.log",
+        lock_path=tmp_path / "watchdog.lock",
+        now=NOW,
+    )
+    assert out["action"] == "hold"
+    assert out["state"] == wd.DEAD
+    foreign = cast("list[str]", out["foreign"])
+    assert len(foreign) == 1
+    assert "goalx_backend.schedules" in foreign[0]
+    line = (tmp_path / "watchdog.log").read_text(encoding="utf-8")
+    assert "event=foreign-hold" in line
+    assert "foreign_n=1" in line
+    # 拒绝不进拉起账（晨检计数只认 event=pullup）
+    assert wd.count_recent_pullups(tmp_path / "watchdog.log", now=NOW) == 0
+
+
+def test_cycle_pullup_mutex_serializes_double_spawn(tmp_path: Path) -> None:
+    """F1：并发双周期经 flock 串行化——spawn 恰一次；后到者锁内重探见
+    serve 组件在役即 abort 不动作。"""
+    a_in_spawn = threading.Event()
+    release_a = threading.Event()
+    serve_up = threading.Event()
+    spawn_calls: list[int] = []
+    counts: dict[str, int] = {"a": 0, "b": 0}
+    results: dict[str, dict[str, object]] = {}
+
+    def make_probe(tag: str) -> Callable[[], wd.StackHealth]:
+        def probe() -> wd.StackHealth:
+            counts[tag] += 1
+            if serve_up.is_set():
+                return _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD])
+            return _health([])
+
+        return probe
+
+    def spawn() -> wd.PullupResult:
+        spawn_calls.append(1)
+        a_in_spawn.set()
+        assert release_a.wait(timeout=10)  # A 持锁停在确认窗内
+        serve_up.set()
+        return wd.PullupResult("up", 5150, wd.PARTIAL)
+
+    def run_cycle(tag: str) -> None:
+        results[tag] = wd.run_watchdog_cycle(
+            probe=make_probe(tag),
+            spawn=spawn,
+            log_path=tmp_path / "watchdog.log",
+            lock_path=tmp_path / "watchdog.lock",
+            now=NOW,
+        )
+
+    thread_a = threading.Thread(target=run_cycle, args=("a",))
+    thread_a.start()
+    assert a_in_spawn.wait(timeout=10)  # A 已持锁、在 spawn 确认窗内
+    thread_b = threading.Thread(target=run_cycle, args=("b",))
+    thread_b.start()
+    # B 首探完成（counts.b>=1）即已抵锁口；无互斥则此刻 B 会径直再 spawn
+    deadline = time.monotonic() + 10
+    while counts["b"] < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)  # 让 B 真正阻塞在 flock
+    assert len(spawn_calls) == 1
+    release_a.set()
+    thread_a.join(timeout=10)
+    thread_b.join(timeout=10)
+    assert not thread_a.is_alive()
+    assert not thread_b.is_alive()
+    assert len(spawn_calls) == 1  # 后到者锁内重探不动作
+    assert results["a"]["action"] == "pullup"
+    assert results["b"] == {"state": wd.DEAD, "action": "abort", "recheck": wd.PARTIAL}
+    assert (tmp_path / "watchdog.log").read_text(encoding="utf-8").count(
+        "event=pullup"
+    ) == 1
+
+
+def test_cycle_probe_error_fails_closed(tmp_path: Path) -> None:
+    """探测失败=零动作（fail-closed：枚举不可用≠无进程，不得盲拉起）。"""
+
+    def probe() -> wd.StackHealth:
+        raise wd.ProbeError("pgrep rc=1")
+
+    out = wd.run_watchdog_cycle(
+        probe=probe, spawn=_boom_spawn, log_path=tmp_path / "watchdog.log", now=NOW
+    )
+    assert out["action"] == "none"
+    assert out["state"] == "probe-error"
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_count_recent_pullups_window(tmp_path: Path) -> None:
+    """24h 窗计数：窗内 event=pullup 计、过期不计、坏行/他事件跳过；缺席=0。"""
+    log = tmp_path / "watchdog.log"
+    log.write_text(
+        "\n".join(
+            [
+                f"{(NOW - timedelta(hours=30)).isoformat(timespec='seconds')}"
+                " event=pullup reason=dead outcome=up pid=1 state_after=partial",
+                f"{(NOW - timedelta(hours=2)).isoformat(timespec='seconds')}"
+                " event=pullup reason=dead outcome=timeout pid=2 state_after=dead",
+                "garbage-no-fields",
+                f"{(NOW - timedelta(hours=1)).isoformat(timespec='seconds')}"
+                " event=other reason=x",
+                "not-a-date event=pullup reason=dead outcome=up pid=3 state_after=x",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert wd.count_recent_pullups(log, now=NOW) == 1
+    assert wd.count_recent_pullups(tmp_path / "absent.log", now=NOW) == 0
+
+
+class _FakeProc:
+    """Popen stub：pid 固定；exit_rc=None 恒运行，否则 poll 即退出码。"""
+
+    def __init__(self, exit_rc: int | None = None) -> None:
+        self.pid = 5150
+        self.exit_rc = exit_rc
+
+    def poll(self) -> int | None:
+        return self.exit_rc
+
+
+def test_pull_up_stack_confirms_up(tmp_path: Path) -> None:
+    """拉起=task serve-schedules 后台 daemon（脱离会话+日志追加）；确认窗内
+    serve 两组件在役即 up。"""
+    captured: dict[str, Any] = {}
+
+    def fake_popen(*args: Any, **kwargs: Any) -> _FakeProc:
+        captured.update(kwargs)
+        return _FakeProc()
+
+    states: Iterator[wd.StackHealth] = iter(
+        [_health([]), _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD])]
+    )
+
+    def probe() -> wd.StackHealth:
+        return next(states)
+
+    result = wd.pull_up_stack(
+        repo_root=tmp_path,
+        probe=probe,
+        popen=fake_popen,
+        sleep=lambda _seconds: None,
+    )
+    # up 的 state_after=partial：serve 两组件在役即 up——API 是独立
+    # task server 不在 serve-schedules 拉起面（缺 API 由下周期 partial 告警）
+    assert result == wd.PullupResult("up", 5150, wd.PARTIAL)
+    # daemon 语义：仓库根 cwd + 脱离会话 + 输出追加 prefect-serve.log
+    assert captured["cwd"] == tmp_path
+    assert captured["start_new_session"] is True
+    assert Path(captured["stdout"].name).name == "prefect-serve.log"
+    assert Path(captured["stdout"].name).parent == tmp_path / ".scratch"
+
+
+def test_pull_up_stack_timeout_never_kills(tmp_path: Path) -> None:
+    """确认窗尽仍无 serve 组件=timeout——绝不 kill 包装进程（孤儿 Runner 先例）。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([GOALX_API_CMD])
+
+    result = wd.pull_up_stack(
+        repo_root=tmp_path,
+        probe=probe,
+        popen=lambda *args, **kwargs: _FakeProc(),
+        sleep=lambda _seconds: None,
+        confirm_seconds=0.4,
+        poll_seconds=0.2,
+    )
+    assert result.outcome == "timeout"
+    assert result.state_after == wd.PARTIAL
+
+
+def test_pull_up_stack_wrapper_exit_reported(tmp_path: Path) -> None:
+    """task 包装进程退出（起失败）=exit:<rc> 落账可见。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([])
+
+    result = wd.pull_up_stack(
+        repo_root=tmp_path,
+        probe=probe,
+        popen=lambda *args, **kwargs: _FakeProc(exit_rc=2),
+        sleep=lambda _seconds: None,
+    )
+    assert result == wd.PullupResult("exit:2", 5150, wd.DEAD)
+
+
+def test_pull_up_stack_spawn_error(tmp_path: Path) -> None:
+    """task 二进制缺席（OSError）=spawn-error 落账，不炸周期。"""
+
+    def boom(*args: Any, **kwargs: Any) -> _FakeProc:
+        raise OSError(2, "No such file or directory")
+
+    def probe() -> wd.StackHealth:
+        return _health([])
+
+    result = wd.pull_up_stack(
+        repo_root=tmp_path,
+        probe=probe,
+        popen=boom,
+        sleep=lambda _seconds: None,
+    )
+    assert result.outcome.startswith("spawn-error:")
+    assert "FileNotFoundError(2)" in result.outcome
+    assert result.pid is None
+    assert result.state_after == "unknown"
+
+
+def test_main_probe_and_cycle(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """手动入口：--probe 只读报态；缺省跑一周期（JSON 出参同源）。"""
+    monkeypatch.setattr(
+        wd,
+        "probe_stack",
+        lambda: _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD, GOALX_API_CMD]),
+    )
+    assert wd.main(probe_only=True) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == wd.HEALTHY
+    assert payload["missing"] == []
+
+    monkeypatch.setattr(
+        wd, "run_watchdog_cycle", lambda: {"state": wd.PARTIAL, "action": "hold"}
+    )
+    assert wd.main() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "state": wd.PARTIAL,
+        "action": "hold",
+    }
+
+
+def test_stack_watchdog_flow_is_thin_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """flow 薄壳：裸编排体（.fn）直通 run_watchdog_cycle 返回体。"""
+    monkeypatch.setattr(
+        wd, "run_watchdog_cycle", lambda: {"state": wd.HEALTHY, "action": "noop"}
+    )
+    assert flows.stack_watchdog_flow.fn() == {"state": wd.HEALTHY, "action": "noop"}
+
+
+def test_main_rc_semantics(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """F5：周期 probe-error/spawn-error 返 1；健康周期与 probe-only 返 0。"""
+    monkeypatch.setattr(
+        wd,
+        "run_watchdog_cycle",
+        lambda: {"state": "probe-error", "action": "none", "error": "pgrep rc=1"},
+    )
+    assert wd.main() == 1
+    capsys.readouterr()
+    monkeypatch.setattr(
+        wd,
+        "run_watchdog_cycle",
+        lambda: {
+            "state": wd.DEAD,
+            "action": "pullup",
+            "outcome": "spawn-error:FileNotFoundError(2)",
+            "pid": None,
+            "state_after": "unknown",
+        },
+    )
+    assert wd.main() == 1
+    capsys.readouterr()
+    monkeypatch.setattr(
+        wd, "run_watchdog_cycle", lambda: {"state": wd.HEALTHY, "action": "noop"}
+    )
+    assert wd.main() == 0
+    capsys.readouterr()
+    monkeypatch.setattr(
+        wd,
+        "probe_stack",
+        lambda: _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD, GOALX_API_CMD]),
+    )
+    assert wd.main(probe_only=True) == 0

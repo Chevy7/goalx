@@ -56,6 +56,11 @@ server 存活独立于 serve 进程，serve 重启不影响已排程的 run。
   读数（票 08 缝回填）；裁定动作全人 CLI，报告不写决策状态；首读
   2026-12-01 部署注册后自然到点
 - pool-snapshot 10:20/16:20/22:20（票 43）：彩池期次/对阵/人气分布三拍
+- stack-watchdog 每 30 分钟（票 15）：serve 栈守护——goalx 三进程（prefect
+  server/schedules/API）按 venv 路径判别三态（勿按端口，ditto 占 4200）；
+  healthy no-op / partial 零动作+告警（部分存活不动，防多栈/孤儿 Runner
+  事故）/ dead 自动 task serve-schedules 拉起并落账 .scratch/watchdog.log
+  （晨检第 31 项读 24h 拉起次数）
 
 ponytail: 本机进程随睡眠暂停，睡过的窗口如实记漏跑（协议允许，
 有分母）；要无人值守升级为 launchd/远端时换 deployment 即可，flow 不动。
@@ -82,6 +87,7 @@ from goalx_backend.flows import (
     daily_capture_flow,
     daily_wrap_flow,
     draw_results_sync_flow,
+    stack_watchdog_flow,
     weekly_refresh_flow,
 )
 from goalx_backend.run_fingerprint import process_face
@@ -89,11 +95,11 @@ from goalx_backend.run_fingerprint import process_face
 
 def build_deployments() -> dict[str, RunnerDeployment]:
     """
-    全量 deployment 装配：手写组合面 + 注册表推导面 = 30 面。
+    全量 deployment 装配：手写组合面 + 注册表推导面 = 31 面。
 
-    组合面手写（票 09 后 6 面 + auto-paper 票 01 冻结/落注面）+ 注册表
-    推导面（21 面，含 vision-build 票 03 weekly-agent/票 04 monthly-read/
-    票 07 shadow-retrain）。
+    组合面手写（票 09 后 6 面 + auto-paper 票 01 冻结/落注面 + 票 15
+    stack-watchdog 守护面）+ 注册表推导面（含 vision-build 票 03
+    weekly-agent/票 04 monthly-read/票 07 shadow-retrain）。
 
     纯构造不副作用（serve 在 main）；规格断言测试打此处锁 serve 清单。
     """
@@ -178,6 +184,16 @@ def build_deployments() -> dict[str, RunnerDeployment]:
             schedule=Schedule(cron="1 21 * * *", timezone="Asia/Shanghai"),
         ),
     )
+    # 票 15：serve 栈守护 */30——healthy no-op / partial 零动作+告警 /
+    # dead 自动拉起+落账（watchdog.py 三态判定，goalx/ditto 按 venv 路径
+    # 判别不按端口）；拉起账晨检第 31 项
+    stack_watchdog = cast(
+        RunnerDeployment,
+        stack_watchdog_flow.to_deployment(
+            name="protocol-v1",
+            schedule=Schedule(cron="*/30 * * * *", timezone="Asia/Shanghai"),
+        ),
+    )
     deployments: dict[str, RunnerDeployment] = {
         "daily-capture": daily,
         "daily-capture-window": daily_window,
@@ -188,6 +204,7 @@ def build_deployments() -> dict[str, RunnerDeployment]:
         "baseline-freeze": freeze,
         "auto-paper-day": auto_day,
         "auto-paper-evening": auto_evening,
+        "stack-watchdog": stack_watchdog,
     }
     # 注册表面（票 03 全量：单 cron 定拍数据集，含两判死面）
     deployments.update(datasets.build_deployments())
@@ -278,6 +295,7 @@ RESUME_DEPLOYMENTS = (
     "baseline-freeze",
     "auto-paper-day",
     "auto-paper-evening",
+    "stack-watchdog",
     *datasets.resume_names(),
 )
 DEAD_DEPLOYMENTS = datasets.dead_names()
