@@ -1231,7 +1231,7 @@ def assemble_face(
     played_per_season: Counter = Counter(
         v[0] for v in consumption["_dead"].values() if v[0] in N_SEASONS
     )
-    xi_per_season: Counter = Counter(dead[s][0] for s in n_set)
+    xi_per_season: Counter = Counter(consumption["_dead"][s][0] for s in n_set)
     xi_cover = {
         se: {
             "xi": int(xi_per_season.get(se, 0)),
