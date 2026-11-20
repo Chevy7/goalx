@@ -396,7 +396,7 @@ def main() -> None:
             n_not14 += 1
             r["wmkt_drop"] = "not-14"
             continue
-        outs, probs, tax_dates = [], [], []
+        outs, probs, tax_dates, td_srcs = [], [], [], []
         y_ok = sp_ok = True
         for smi, lg, h, a, d0 in ms:
             res = resolve(smi, lg, h, a, d0)
@@ -421,13 +421,13 @@ def main() -> None:
             #    200 场名配验证 193/200 +1、7/200 +0——近似不确定性随账披露〕）
             if smi and smi in code_date:
                 tax_dates.append(code_date[smi][0])
-                taxdate_src["jc-code"] += 1
+                td_srcs.append("jc-code")
             elif mko is not None:
                 tax_dates.append(mko.date().isoformat())
-                taxdate_src["kickoff-bj-mf"] += 1
+                td_srcs.append("kickoff-bj-mf")
             else:
                 tax_dates.append((dt.date.fromisoformat(d0) + dt.timedelta(days=1)).isoformat())
-                taxdate_src["kickoff-utc+1"] += 1
+                td_srcs.append("kickoff-utc+1")
             # —— π₂ SP 面：JC had 停售末笔（§1 截断钟=该场停售〔开赛时刻〕，
             #    北京钟 published_at 排序取末）+ 基本归一化
             if not sp_ok:
@@ -462,6 +462,7 @@ def main() -> None:
             continue
         r["Y_t"] = outs
         r["tax_dates"] = tax_dates
+        taxdate_src.update(td_srcs)   # 计数只入全解期（未全解期部分场不污染披露）
         if not sp_ok:
             n_sp_miss += 1
             r["wmkt_drop"] = "sp-missing"
@@ -545,8 +546,9 @@ def main() -> None:
     def build_groups(r: dict, v: list[float]) -> list[tuple[float, float]]:
         """税组结构 [(r_g, h_g)]（§3b 逐票归组）。
 
-        P(随机注税组=d)=P_d(9)/2002，P(命中∧组d)=P_d(9)·h 结构由受限 e₉：
-        P_d(9)=（e₉(≤d 场)−e₉(<d 场)）/2002；h_d=（e₉(≤d)−e₉(<d)）/C_d。
+        r_g=P(随机基本注税组=g)=C_g/2002（C_g=最晚日期恰为 g 的 9 子集计数）；
+        h_g=P(命中|税组=g)=E_g/C_g（E_g=e₉(≤d)−e₉(<d) 受限加权和）。
+        P(命中∧组g)=E_g/2002 ⇒ g_t=Σ r_g·h_g=e₉/2002（§2 恒等）。
         无名单期（编号日期缺）：期号归组兜底=单税组（差异账计数）。
         """
         if not r.get("tax_dates"):
@@ -560,7 +562,7 @@ def main() -> None:
             e_prev = elementary_k([v[i] for i in mask_prev], 9) if len(mask_prev) >= 9 else 0.0
             c_g = math.comb(len(mask), 9) - math.comb(len(mask_prev), 9)
             if c_g > 0:
-                groups.append(((e_all - e_prev) / C14_9, (e_all - e_prev) / c_g))
+                groups.append((c_g / C14_9, (e_all - e_prev) / c_g))
         return groups or [(1.0, elementary_k(v, 9) / C14_9)]
 
     def settle_trial(rng: np.random.Generator, r: dict, pol: str, k: int) -> float:
@@ -573,11 +575,16 @@ def main() -> None:
             sel = rng.choice(14, size=9, replace=False)
             hit = True
             for i in sel:
-                wts = policy_weights(r, int(i), pol)
-                pick = rng.choice(3, p=wts / wts.sum())
-                if pick != r["Y_t"][int(i)]:
-                    hit = False
-                    break
+                if pol == "pi1":
+                    if int(rng.integers(0, 3)) != r["Y_t"][int(i)]:
+                        hit = False
+                        break
+                else:
+                    wts = policy_weights(r, int(i), pol)
+                    pick = rng.choice(3, p=wts / wts.sum())
+                    if pick != r["Y_t"][int(i)]:
+                        hit = False
+                        break
             tickets.append((tuple(int(i) for i in sel), hit))
             w += int(hit)
         if w == 0:
@@ -658,13 +665,9 @@ def main() -> None:
         if rj_state.get("tiers"):
             if not (rj_sale and rj_sale > 0):
                 return None, None
-            lt = [t for t in rj_state["tiers"] if "任选9场" in str(t.get("level") or "")]
-            if lt:
-                first = lt[0]
-                prize, count = first.get("prize_amount"), first.get("stake_count")
-                if count and prize:
-                    return P_RJ9 * (prize / count) / STAKE, float(rj_sale)
-                return 0.0, float(rj_sale)
+            # E-25 live 分支逐字：「一」in level 行累计（今日 live 行 level=「任选9场」
+            # 无「一」⇒ ev=0）。主口径 live 期取 rj 块「任选9场」行（非 0）——§5 锚4
+            # 差异账逐项列期数，毛臂跟 E-25 字面（G1 门对象）。
             ev = sum(P_RJ9 * (t.get("prize_amount", 0) / t.get("stake_count"))
                      for t in rj_state["tiers"]
                      if t.get("stake_count") and t.get("prize_amount")
@@ -747,27 +750,66 @@ def main() -> None:
         print("  [G4-FAIL] e₉ 两径不一致")
         sys.exit(1)
     worst_g4 = 0.0
+    g4_debug = None
     for r in w_mkt[:80]:
         v = realized_v(r, "pi2")
         groups = build_groups(r, v)
         e1, _ = e_tau_grouped(groups, r["P_t"], r["W_t"], K_MAIN)
-        worst_g4 = max(worst_g4, abs(e1 - gf_e_tau(groups, r["P_t"], r["W_t"], K_MAIN))
-                       / max(abs(e1), 1e-9))
+        e2 = gf_e_tau(groups, r["P_t"], r["W_t"], K_MAIN)
+        rel = abs(e1 - e2) / max(abs(e1), 1e-9)
+        if rel > worst_g4:
+            worst_g4 = rel
+            g4_debug = (r["period_no"], e1, e2, rel, groups, r["P_t"], r["W_t"])
     print(f"  [G4b] 分组二项和 DP vs 注级生成函数独立展开（{min(80, len(w_mkt))} 期）："
           f"最大相对差 {worst_g4:.2e}")
     if worst_g4 > 1e-9:
-        print("  [G4-FAIL] 分组解析两径不一致")
+        print(f"  [G4-FAIL] 分组解析两径不一致。最差期明细：no={g4_debug[0]} "
+              f"e_dp={g4_debug[1]:.6e} e_gf={g4_debug[2]:.6e} rel={g4_debug[3]:.3e} "
+              f"P={g4_debug[5]} W={g4_debug[6]} groups={g4_debug[4]}")
         sys.exit(1)
     rng_g4c = np.random.default_rng(derive_seed("g4c-settle-mc"))
+    # c1：命中子集组分布 MC——π₂/π₃ 的 g_t~1e-8 级（期望命中/2,000 试验 <1e-3 次），
+    #     逐票 MC 不可行（稀疏事件如实记录）；改为从命中子集分布（∝∏v）直接抽子集，
+    #     检验「命中注的税组分布 q_g」环节（解析最易错处）。
+    subs = list(itertools.combinations(range(14), 9))
+    worst_q = 0.0
+    for r in w_mkt[:60]:
+        v = realized_v(r, "pi2")
+        w_sub = np.array([math.prod(v[i] for i in S) for S in subs])
+        p_sub = w_sub / w_sub.sum()
+        draw_idx = rng_g4c.choice(len(subs), size=100_000, p=p_sub)
+        dts = r["tax_dates"]
+        sub_gmax = np.array([max(dts[i] for i in S) for S in subs])
+        emp = Counter(sub_gmax[draw_idx].tolist())
+        groups = build_groups(r, v)
+        g_t = sum(rg * hg for rg, hg in groups)
+        # 与 build_groups 同过滤：只对照 c_g>0 的日期组（此前日期的 9 子集计数=0）
+        gi = 0
+        for dcur in sorted(set(dts)):
+            mask = [i for i in range(14) if dts[i] <= dcur]
+            mask_prev = [i for i in range(14) if dts[i] < dcur]
+            c_g = math.comb(len(mask), 9) - math.comb(len(mask_prev), 9)
+            if c_g <= 0:
+                continue
+            rg, hg = groups[gi]
+            gi += 1
+            q_ana = rg * hg / g_t
+            q_emp = emp.get(dcur, 0) / 100_000
+            se_q = math.sqrt(max(q_ana * (1 - q_ana), 1e-9) / 100_000)
+            worst_q = max(worst_q, abs(q_emp - q_ana) / max(se_q, 1e-6))
+    print(f"  [G4c1] 命中子集税组分布 MC（60 期×100,000 抽子集，p∝∏v）vs 解析 q_g："
+          f"max |Δq|/SE={worst_q:.2f}（门<4；π₂/π₃ 逐票 MC 因 g_t~1e-8 稀疏不可行，如实记录）")
+    if worst_q >= 4.0:
+        print("  [G4-FAIL] 命中子集组分布偏离解析")
+        sys.exit(1)
+    # c2：π₁（g_t=1/19683）逐票结算 MC——唯一 MC 可行的政策（期望命中 ~10/期）
     worst_z = 0.0
     for r in w_mkt[:12]:
-        for pol in ("pi1", "pi2", "pi3"):
-            vals = np.array([settle_trial(rng_g4c, r, pol, K_MAIN) for _ in range(2_000)])
-            v = realized_v(r, pol)
-            e_ana, _ = e_tau_grouped(build_groups(r, v), r["P_t"], r["W_t"], K_MAIN)
-            z = (vals.mean() - e_ana) / math.sqrt(max(vals.var(), 1e-12) / len(vals))
-            worst_z = max(worst_z, abs(z))
-    print(f"  [G4c] MC 逐票独立结算器（12 期×3 政策×2,000 试验）vs 解析 E[τ_net]："
+        vals = np.array([settle_trial(rng_g4c, r, "pi1", K_MAIN) for _ in range(20_000)])
+        e_ana, _ = e_tau_grouped(build_groups(r, [1 / 3] * 14), r["P_t"], r["W_t"], K_MAIN)
+        z = (vals.mean() - e_ana) / math.sqrt(max(vals.var(), 1e-12) / len(vals))
+        worst_z = max(worst_z, abs(z))
+    print(f"  [G4c2] π₁ MC 逐票独立结算器（12 期×20,000 试验）vs 解析 E[τ_net]："
           f"max|z|={worst_z:.2f}（门<4）")
     if worst_z >= 4.0:
         print("  [G4-FAIL] MC 结算器偏离解析")
@@ -858,7 +900,9 @@ def main() -> None:
             e_tau, _ = e_tau_grouped([(1.0, P_RJ9)], pool_hat, w_a, K_MAIN)
             extra.append({"period_no": pn, "year": r["year"], "S_t": r["S_t"],
                           "g_t": P_RJ9, "E_tau": e_tau, "E_G": e_tau, "assumed_W": w_a})
-        rows_uv = base_rows + extra
+        rows_uv = sorted(base_rows + extra, key=lambda o: int(o["period_no"]))
+        # 连续期块按期号序构造（缺陷期嵌入 2018 年位——不得 append 尾部，
+        # 否则 L=8 块切分的尾期截断会整块丢弃 U/L 增量行）
         v_uv = sum(o["E_tau"] for o in rows_uv) / (STAKE * K_MAIN * len(rows_uv)) - 1.0
         res[f"pi1|wfull+defect|K10|{tag}"] = {"V": v_uv, "rows": rows_uv}
         wdesc = "W=0 我方独中" if w_mode == "zero" else "W=报道注数（T3 待复核）"
@@ -888,6 +932,8 @@ def main() -> None:
     cis: dict[str, dict] = {}
     boot_keys = ("pi1|wfull|K10", "pi1|wmkt|K10", "pi2|wmkt|K10", "pi3|wmkt|K10",
                  "pi1|wfull+defect|K10|U", "pi1|wfull+defect|K10|L")
+    print("  （块=期号序非重叠 L=8；T mod L 尾期不入块——主臂 1626 期尾丢 2、"
+          "U/L 窗 1628 期尾丢 4，标准截断惯例随账披露）")
     for key in boot_keys:
         m = block_boot(res[key]["rows"], L_BOOT, B_BOOT, f"boot|{key}")
         lo, hi = np.percentile(m, [2.5, 97.5]) / (STAKE * K_MAIN) - 1.0
@@ -1026,7 +1072,9 @@ def main() -> None:
                        "over_periods": over[:20], "n": int(len(errs))},
                 "G3": {"n_sid": val_total, "name_yield": val_yield, "hit_rate": g3_rate},
                 "G4": {"e9_dp_vs_brute_relmax": worst_e9,
-                       "gf_vs_dp_relmax": worst_g4, "mc_max_abs_z": worst_z},
+                       "gf_vs_dp_relmax": worst_g4,
+                       "hit_subset_group_mc_max_z": worst_q,
+                       "pi1_settle_mc_max_abs_z": worst_z},
             },
             "coverage": {
                 "by_year_full": dict(sorted(yf.items())),
@@ -1060,7 +1108,9 @@ def main() -> None:
         "periods": period_lines,
     }
     ledger_path = RUN_DIR / "05-machine-ledger.json"
-    ledger_path.write_text(json.dumps(machine, ensure_ascii=False, indent=1), encoding="utf-8")
+    ledger_path.write_text(
+        json.dumps(machine, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+    )
     print(f"  机器账 {ledger_path.name}（run 级+期级 {len(period_lines)} 行）")
     print(f"\n[完] 用时 {(dt.datetime.now() - t0).total_seconds():.0f}s；判读与边界见 reports/05-renjiu-policy-valuation.md")
 
