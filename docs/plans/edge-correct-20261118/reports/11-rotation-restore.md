@@ -37,7 +37,11 @@ embargo 后 run 面读数样本（步级，门槛 ≥200 复核）：
 - **A1** StandingsTable 补 result_pts（11a 修复件 4b 季末终端语义；原运行器写在 11a
   前，不补则 ② 特征季末终端静默回退旧口径≠11b 重建面）。
 - **A2** ① τ/std=11-17 冻结件原样复用，不重跑 CV（人裁 A「不重新调参」；τ* 钉值断言
-  fail-loud）。冻结 std 系 11a 前旧特征语义开发窗统计——固定仿射变换由 θ 重拟合吸收。
+  fail-loud）。冻结 std 系 11a 前旧特征语义开发窗统计——固定仿射变换仅被 θ 重拟合
+  **近似**吸收（F3 批修措辞：残差=ridge 惩罚与特征尺度的交互+无截距拟合的均值位移，
+  量级界 ~|log(sd_new/sd_frozen)|；冻结 −0.0531±1.5151 vs 重建开发窗新鲜
+  −0.108±1.575——均值位移 0.055≈0.036 sd、sd 比 1.040⇒界 ~0.039，重合良好=
+  本次不实质，纯注记不重跑）。
 - **A3** ② 重建面开发窗**首次** τ CV（11-17 开发窗供给 0 不可选；重开条件②「②进读数族」
   达成后按原协议选点——先拟合后读数，非重新调参）。
 - **A4** 产物新路径，11-17 冻结件永不覆写。
@@ -110,3 +114,64 @@ corpus `c0ec176a…`、bronze-jc `b0834998…`（活追加文件跑内快照钉�
 `77f76629…`（全 64 位随 JSON 账）。复算=`uv run python docs/plans/edge-correct-
 20261118/research/11-e70-restore-run/run_rotation_restore.py --stage selftest|
 validation|confirmation`（worktree edge-correct/e70-restore-run）。
+
+## §append 批修附注（2026-11-20 correctness F1-F5；判词/读数/registry 零改动）
+
+批修源=correctness-review（同模型 fresh subagent 对抗性审查，读数全部独立复现、
+判词成立）：3 warning+2 info 一次批修，**主读数不重跑**（判词 p 距门极远，见下）。
+运行器改动清单见 `run_rotation_restore.py` 头注 A9；本节为批修的正式备案。
+
+### F1 [warning] 季键错标拖偏 embargo 边界——验证面缩水 43 行与波及面警示
+
+- **实况**：corpus 将 2022-23 英冠揭幕轮 11 场（sid 2222070-2222080，北京墙钟
+  2022-07-30/31 kickoff）错标 season='2021-22' ⇒ 搜索/验证窗界中点由 2022-06-26
+  拖至 2022-08-01 11:00，14 日 embargo 窗（07-18~08-15）吞 54 场 GB 行——逐窗账
+  （F1① 新增 face_audit 键）：搜索 11（=错标行自身）+验证 43+确认 0；切片分解
+  E0 0/19/0、E1 11/24/0。即 §1 表中英伦合并验证窗 309/309 系缩水面读数。
+- **判词稳健性（不重跑依据）**：批修验证以内存改标（不写生产库、不出任何读数）
+  反事实复算面计数：边界回 2022-06-26、embargo 零吞（43 行验证窗行+11 错标行
+  全部归位）；英伦合并验证窗读数样本 n ① 309→316、② 309→314，E0 180→184、
+  E1 129→132（①口径）——E0/E1 仍 <200 ⇒ 门槛剔除构成与 BH 族（有效 m=2）不变；
+  p_t=0.7269/0.8114 距 0.05 门极远，n +5~7 行不可能翻判，**两步阴性判词稳健**。
+- **波及面警示**：季键错标波及一切按季键切窗的读数（受染候选，非限本跑）。corpus
+  级自查（F1②，`face_audit.season_key_mislabel_scan` 落账）：本域（英超+英冠）
+  命中=11（上述英冠行，历史账不改读数）；全联赛另有命中=源口径常年约定（欧罗巴杯
+  691/欧冠杯 521/挪超 351/比甲 82/苏超 9——年年复现非孤例；意甲 2020 疫情延赛 90
+  系其 8 月初收枰轮行错标 '2020-21' 触发，7 月行标签本身正当），与英冠孤例错标
+  同类不同性质，均列受染候选警示面。
+- **守卫（F1①）**：face_audit 增逐窗 `embargo_dropped_{搜索/验证/确认}` 计数+
+  边界落点记录（iso/窗内场数/最近 fixture 距）；selftest 断言「embargo 边界时刻
+  须落 GB 域赛程空窗（夏休）内」——当前 corpus 即红（2022-08-01 边界 14 日窗内
+  54 场=fail-loud 实证，selftest 重跑即拒），corpus 修复后重跑方绿（届时 PIN_FACE
+  面钉将红：钉值系错标后面数，重钉须差量账另裁，先例 faf06d34）。
+
+### F2 [warning] corpus digest 只钉 VIEW DDL——永真盲修复
+
+corpus.duckdb=274KB 纯视图文件（11 VIEW 无表）：A6 文件 sha 只钉 DDL，gold
+parquet 覆写不改文件字节——旧主键对数据漂移永真不可触发。批修：corpus 通道
+digest 主键改**消费投影**规范序哈希（load_all_fixtures 全 49,231 行：
+sid|league|season|kickoff_ms|home|away|outcome，本批修复算 sha=`216c6ccc…`），
+文件 sha 降为 `sha256_ddl` 辅助键；selftest 增机制断言（/tmp 视图-over-parquet
+小 fixture：改 gold 战果⇒投影 sha 变、视图文件 sha 不变——投影敏感性与 DDL
+盲性双向实证）。§8 已落账产物的 corpus `c0ec176a…` 系 DDL sha（历史账不改）；
+新周期 validation/confirmation 两段以投影 sha 为血缘主键。
+
+### F3 [warning] A2 备案假命题措辞修正（纯注记，未重跑）
+
+「固定仿射变换由 θ 重拟合吸收」为假命题（ridge 惩罚与特征尺度交互、无截距拟合
+均值位移均不被吸收）——改为「**近似吸收**；残差=ridge 惩罚×特征尺度交互+无截距
+均值位移，量级界 ~|log(sd_new/sd_frozen)|」。重合度数字（在账）：冻结 ① std
+rotation −0.0531±1.5151（11-17 冻结件）vs 重建开发窗新鲜 −0.108±1.575（§3）
+——均值位移 0.055≈0.036 sd、sd 比 1.040⇒界 ~0.039，面内重合良好=本次不实质。
+已同步修正运行器头注 A2、validation 产物 frozen_source 备案模板与本报告 §2 A2。
+
+### F4/F5 [info] 面行 digest 血缘+fail-loud 守卫
+
+- **F4**：validation 产物补记规范序面行（sid,kickoff_ms,outcome,q,z；行序
+  (kickoff_ms,sid)、z 按 FEATURES_1+FEATURES_2 固定序）逐切片 sha256
+  （`face_rows_digest`；英伦合并 n=2,040 行，批修复算 sha=`2cd66435…`）；
+  confirmation 消费前逐切片重算断言（面行级 TOCTOU，n_fit 守卫之上）。代码路径
+  存在即可——本跑 gate FAIL/consumed=false 未触发；已落账产物无此键（新周期必备，
+  旧产物消费将被拒）。
+- **F5**：输入 digest 守卫改 fail-loud——prior `input_digests` 缺任一已知标签或
+  任一 `sha256*` 血缘键即 SystemExit（旧实现缺键静默跳过=守卫可被旧产物掏空）。

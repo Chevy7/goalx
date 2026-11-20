@@ -17,7 +17,11 @@
   CV，原样取 11-17 冻结件（edge-iterate reports/11-rotation-run-validation.json，
   committed；τ*=英伦合并 0.05/E0 0.20/E1 0.05 与总账引文钉值断言 fail-loud，
   文件 sha256 随账）。冻结 std 系 11a 前旧特征语义的开发窗统计——固定仿射
-  变换由 θ 重拟合吸收；复用=裁定原文「std 随账备重开复用」，备案不视为缺陷。
+  变换仅被 θ 重拟合**近似**吸收（F3 批修措辞：残差=ridge 惩罚与特征尺度的
+  交互+无截距拟合的均值位移，量级界 ~|log(sd_new/sd_frozen)|；本跑冻结
+  −0.0531±1.5151 vs 重建开发窗新鲜 −0.108±1.575——均值位移 0.055≈0.036 sd、
+  sd 比 1.040⇒界 ~0.039，面内重合良好=本次不实质）；复用=裁定原文
+  「std 随账备重开复用」，备案不视为缺陷。
 - **A3 ② 首次 τ CV**：②步 11-17 开发窗供给 0=τ 不可选（先例语义）；重建面
   供给恢复（E-70 重开条件②「②进读数族」）⇒ 按原协议执行**首次**选点
   （开发窗 28 日 expanding 月滚 CV+std 开发窗拟合冻结），非重新调参——
@@ -34,6 +38,10 @@
 - **A6 输入 digest 钉死**：五输入（corpus duckdb/bronze srct/bronze jc/
   研究库快照/主库快照）+冻结件 sha256 随账落盘；confirmation 消费前重算
   并断言与 validation 逐位一致（原 TOCTOU n_fit 面守卫之上的输入级血缘）。
+  F2 批修后 corpus 通道主键=**消费投影**规范序哈希（load_all_fixtures 行；
+  corpus.duckdb 系纯视图文件，文件 sha 只钉 VIEW DDL——gold parquet 覆写
+  不改文件字节=旧主键永真盲），文件 sha 降为 sha256_ddl 辅助键；消费前
+  守卫 fail-loud（prior 缺任一已知标签/键即 SystemExit，F5）。
 - **A7 stage_confirmation 零改动复用**：直接 import 调用
   run_rotation.stage_confirmation（冻结 std/τ 从本跑 validation 产物读，
   产物 schema 与 11-17 同构）。
@@ -42,6 +50,14 @@
   11-17 六细胞全部门槛剔除⇒读数循环零执行，该错从未触发（冻结件
   readings={} 与此自洽）；重建面恢复读数首次触达即暴露（首跑红）。机械
   修复不改语义（stage_confirmation 的 probs_by_step[step][arm] 本正确）。
+- **A9 批修 2026-11-20（correctness F1-F5；判词/读数/registry 零改动，
+  批修附注见报告 §append）**：F1 face_audit 增逐窗
+  embargo_dropped_{搜索/验证/确认} 计数+embargo 边界落点记录+边界空窗断言
+  （季键错标把窗界中点拖进有赛程区⇒fail-loud）+corpus 级季键自查
+  （7 月上一季标签行∧同联赛 8 月下一季 opener——本域实况=11：2022-23 英冠
+  揭幕轮 sid 2222070-2222080 错标 '2021-22'，历史账落 face_audit 不改读数）；
+  F2 见 A6；F3 见 A2；F4 validation 产物补记规范序面行（sid,kickoff_ms,
+  outcome,q,z）sha256+confirmation 消费前断言；F5 digest 守卫 fail-loud。
 
 无采样路径（L-BFGS 确定性拟合、BH/读数统计纯函数）——种子=N/A；可复算性由
 输入 digest+面钉+冻结件 digest 三重钉死承担。快照输入=/tmp/rotation-face/
@@ -64,6 +80,7 @@ HERE = Path(__file__).resolve().parent
 _PLAN_EDGE_ITERATE = HERE.parents[2] / "edge-iterate-20261116"
 sys.path.insert(0, str(_PLAN_EDGE_ITERATE / "research" / "11-rotation-run"))
 
+import duckdb  # noqa: E402
 import run_rotation as rr  # noqa: E402
 
 brf = rr.brf
@@ -125,10 +142,39 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _fixtures_projection_sha256(corpus: Path) -> tuple[str, int]:
+    """F2：corpus 消费投影哈希——load_all_fixtures 行（已按 kickoff,sid 规范序）。
+
+    corpus.duckdb=纯视图文件（274KB，11 个 VIEW 无表）：文件 sha 只钉 VIEW DDL，
+    gold parquet 覆写不改文件字节——投影哈希才是「改 gold 数据必改 digest」的主键。
+    """
+    rows = brf.load_all_fixtures(corpus)
+    h = hashlib.sha256()
+    for r in rows:
+        h.update(
+            (
+                f"{r['sid']}\x1f{r['league']}\x1f{r['season']}\x1f{r['kickoff_ms']}\x1f"
+                f"{r['home']}\x1f{r['away']}\x1f{r['outcome']}\n"
+            ).encode("utf-8")
+        )
+    return h.hexdigest(), len(rows)
+
+
 def input_digests(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for attr, label in INPUT_LABELS:
         p = Path(getattr(args, attr))
+        if label == "corpus":
+            proj_sha, n_rows = _fixtures_projection_sha256(p)
+            out[label] = {
+                "path": str(p),
+                "size_bytes": p.stat().st_size,
+                "sha256_ddl": sha256_file(p),
+                "sha256_projection": proj_sha,
+                "projection_rows": n_rows,
+                "note": "纯视图文件：sha256_ddl 只钉 VIEW DDL（辅助键）；主键=消费投影规范序哈希（F2 批修）",
+            }
+            continue
         out[label] = {
             "path": str(p),
             "size_bytes": p.stat().st_size,
@@ -140,6 +186,104 @@ def input_digests(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
         "sha256": sha256_file(FROZEN_1117),
     }
     return out
+
+
+def digest_projection_mechanism_selftest(say: Any) -> None:
+    """F2 机制断言（selftest）：改 gold 数据必改消费投影 digest；DDL sha 不随之变（盲性实证）。
+
+    /tmp 小 fixture 复刻生产形态：duckdb 文件只含一个指向 gold parquet 的
+    match_features VIEW——重写 parquet 数据后，duckdb 文件字节不变（DDL sha
+    等价旧主键永真）而投影哈希必变。
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="goalx-e70-f2-") as td:
+        root = Path(td)
+        gold = root / "gold.parquet"
+        db = root / "corpus.duckdb"
+
+        def write_gold(home_goals_row2: int) -> None:
+            con = duckdb.connect()
+            con.execute(
+                "COPY (SELECT * FROM (VALUES "
+                "('9900001','英冠','2021-22',TIMESTAMP '2022-05-07 22:00:00',"
+                "'甲','乙',2,1,false),"
+                "('9900002','英冠','2021-22',TIMESTAMP '2022-05-08 22:00:00',"
+                f"'丙','丁',{home_goals_row2},1,false))"
+                " AS t(sid,league,season,kickoff,home,away,home_goals,away_goals,"
+                "admin_excluded))"
+                f" TO '{gold}' (FORMAT PARQUET)"
+            )
+            con.close()
+
+        write_gold(0)
+        con = duckdb.connect(str(db))
+        con.execute(f"CREATE VIEW match_features AS SELECT * FROM read_parquet('{gold}')")
+        con.close()
+        ddl_sha_v1, proj_v1, n_v1 = sha256_file(db), *_fixtures_projection_sha256(db)
+        write_gold(2)  # 改 gold 数据（0:1 客胜→2:1 主胜=outcome 翻转），视图文件一字节不动
+        ddl_sha_v2, proj_v2, n_v2 = sha256_file(db), *_fixtures_projection_sha256(db)
+        if ddl_sha_v1 != ddl_sha_v2:
+            raise SystemExit(
+                "F2 机制断言红：fixture 视图文件 sha 随 gold 数据变化——盲性前提不成立，"
+                "机制断言设计有误，拒跑"
+            )
+        if proj_v1 == proj_v2 or n_v1 != n_v2 or n_v1 != 2:
+            raise SystemExit(
+                "F2 机制断言红：消费投影哈希未随 gold 数据变化——投影通道失效，拒跑"
+            )
+        say(
+            "  F2 机制断言过：改 gold 数据⇒投影 sha 变 "
+            f"（{proj_v1[:12]}…→{proj_v2[:12]}…，n={n_v1}），视图文件 sha 不变 "
+            f"（{ddl_sha_v1[:12]}…=DDL 盲性实证）"
+        )
+
+
+def season_key_mislabel_scan(corpus: Path) -> dict[str, Any]:
+    """F1②corpus 级季键自查（只读自查函数，不写生产表；命中落 face_audit 作历史账）。
+
+    规则：kickoff（北京墙钟）落 7 月 ∧ 行携带上一季标签 ∧ 同联赛同年 8 月存在
+    下一季标签行——跨年联赛上一季 5-6 月已收枰，7 月上一季标签行=下一季揭幕轮
+    错标候选（会把一切按季键切窗的读数边界拖进有赛程区）。本域（英超+英冠）
+    实况=11：2022-23 英冠揭幕轮 sid 2222070-2222080 错标 '2021-22'（correctness
+    F1）。全联赛另有命中=源口径常年约定（挪超/欧战资格赛/比甲/苏超等年年复现，
+    非孤例错标）——作波及面警示一并落账，不据以改任何读数。
+    """
+    con = duckdb.connect(str(corpus), read_only=True)
+    rows = con.execute(
+        "SELECT CAST(sid AS VARCHAR), league, season, kickoff FROM match_features "
+        "WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL "
+        "AND admin_excluded = false AND kickoff IS NOT NULL"
+    ).fetchall()
+    con.close()
+    parsed: list[tuple[str, str, str, int, int, int]] = []
+    for sid, lg, season, k in rows:
+        ms = brf.bj_ms(k)
+        dt = datetime.fromtimestamp(ms / 1000, tz=rr.BEIJING)
+        parsed.append((str(sid), str(lg), str(season), ms, dt.year, dt.month))
+    aug_next: set[tuple[str, str]] = set()
+    for _sid, lg, season, _ms, y, m in parsed:
+        if m == 8 and season == f"{y}-{(y + 1) % 100:02d}":
+            aug_next.add((lg, season))
+    by_league: dict[str, list[str]] = {}
+    for sid, lg, season, _ms, y, m in parsed:
+        if m != 7 or season != f"{y - 1}-{y % 100:02d}":
+            continue
+        if (lg, f"{y}-{(y + 1) % 100:02d}") in aug_next:
+            by_league.setdefault(lg, []).append(sid)
+    gb_hits = sorted(s for lg in brf.GB_LEAGUES for s in by_league.get(lg, []))
+    return {
+        "rule": "kickoff(北京墙钟) 落 7 月 ∧ 携带上一季标签 ∧ 同联赛同年 8 月存在下一季"
+        "标签行（F1②批修；跨年联赛上一季收枰后 7 月上一季标签行=下一季揭幕错标候选）",
+        "hits_gb_domain": len(gb_hits),
+        "gb_hit_sids": gb_hits,
+        "hits_all_leagues": {lg: len(sids) for lg, sids in sorted(by_league.items())},
+        "scanned_rows": len(parsed),
+        "note": "本域实况=11（2022-23 英冠揭幕轮 sid 2222070-2222080 错标 '2021-22'，"
+        "correctness F1 历史账，不据此改读数）；全联赛其余命中=源口径常年约定"
+        "（挪超/欧战资格赛/比甲/苏超年年复现，非孤例）——波及面警示：一切按季键"
+        "切窗的读数均系受染候选（报告 §append）",
+    }
 
 
 def load_frozen() -> dict[str, Any]:
@@ -208,6 +352,24 @@ def build_slices_restore(
     ]
     embargo_ms = rr.EMBARGO_DAYS * rr.DAY_MS
 
+    # F1①边界落点记录：边界时刻须落 GB 域赛程空窗（夏休）——空窗=14 日 embargo
+    # 窗内零 fixture（季键错标会把窗界中点拖进有赛程区，见 assert_embargo_boundaries_in_gap）
+    embargo_landing: list[dict[str, Any]] = []
+    for b in boundaries:
+        within = [f for f in gb if abs(f["kickoff_ms"] - b) < embargo_ms]
+        nearest_gap_days = min(abs(f["kickoff_ms"] - b) for f in gb) / rr.DAY_MS
+        embargo_landing.append(
+            {
+                "boundary_ms": b,
+                "iso_beijing": datetime.fromtimestamp(
+                    b / 1000, tz=rr.BEIJING
+                ).isoformat(timespec="seconds"),
+                "in_schedule_gap": not within,
+                "n_fixtures_within_embargo": len(within),
+                "nearest_fixture_gap_days": round(nearest_gap_days, 3),
+            }
+        )
+
     out: dict[str, list[rr.RotationRunRow]] = {}
     audit: dict[str, Any] = {
         "universe_rows": len(gb),
@@ -219,6 +381,8 @@ def build_slices_restore(
             "guard_passed": len(anchored),
         },
         "embargo_boundaries_ms": boundaries,
+        "embargo_boundary_landing": embargo_landing,
+        "season_key_mislabel_scan": season_key_mislabel_scan(corpus),
         "slices": {},
     }
     for name, leagues in rr.SLICES.items():
@@ -228,6 +392,7 @@ def build_slices_restore(
             w: dict.fromkeys(PIN_KEYS, 0) for w in ("搜索", "验证", "确认")
         }
         dropped_embargo = 0
+        dropped_embargo_by_win: dict[str, int] = dict.fromkeys(("搜索", "验证", "确认"), 0)
         for f in sorted(
             (x for x in gb if x["league"] in leagues), key=lambda x: x["kickoff_ms"]
         ):
@@ -251,6 +416,7 @@ def build_slices_restore(
                 pin["four_fold"] += int(is_anchored and rot_ok and state_ok)
             if any(abs(f["kickoff_ms"] - b) < embargo_ms for b in boundaries):
                 dropped_embargo += 1
+                dropped_embargo_by_win[win] += 1
                 continue
             if row is None:
                 continue  # XI 缺场（覆盖账已计，不冒充）
@@ -298,16 +464,59 @@ def build_slices_restore(
             "n_fit": len(slice_rows),
             "per_window": per_win,
             "embargo_dropped": dropped_embargo,
+            "embargo_dropped_搜索": dropped_embargo_by_win["搜索"],
+            "embargo_dropped_验证": dropped_embargo_by_win["验证"],
+            "embargo_dropped_确认": dropped_embargo_by_win["确认"],
             "pin_counts": pin_counts,
             "entry_threshold_200_post_embargo": threshold,
         }
         print(
             f"[face] {name}: 拟合面 n={len(slice_rows)} "
             f"{ {w: per_win.get(w, {}) for w in ('搜索', '验证', '确认')} } "
-            f"embargo 弃用 {dropped_embargo} 门槛复核 "
+            f"embargo 弃用 {dropped_embargo}（逐窗 {dropped_embargo_by_win}，F1①） 门槛复核 "
             + json.dumps(threshold, ensure_ascii=False)
         )
     return out, audit
+
+
+def assert_embargo_boundaries_in_gap(audit: dict[str, Any]) -> None:
+    """F1①边界空窗断言（selftest）：embargo 边界时刻须落在 GB 域赛程空窗（夏休）内。
+
+    季键错标会把窗界中点拖进有赛程区（E-70 实况：2022-23 英冠揭幕轮 11 场错标
+    '2021-22' ⇒ 搜索/验证边界 2022-06-26→2022-08-01，14 日 embargo 吞 43 场真
+    验证窗行）——边界落入有赛程区（14 日窗内存在 fixture）即 fail-loud。本域
+    当前 corpus 即红（历史账=face_audit.season_key_mislabel_scan；已落账读数
+    判词不因本断言追溯改写，corpus 修复后重跑方绿）。
+    """
+    bad = [e for e in audit.get("embargo_boundary_landing", []) if not e["in_schedule_gap"]]
+    if bad:
+        detail = "；".join(
+            f"边界 {e['iso_beijing']} 14 日窗内 {e['n_fixtures_within_embargo']} 场"
+            f"（最近 fixture 距 {e['nearest_fixture_gap_days']} 天）"
+            for e in bad
+        )
+        raise SystemExit(
+            "embargo 边界落入有赛程区（F1①批修断言）：\n  " + detail
+            + "\n季键错标候选——见 face_audit.season_key_mislabel_scan（7 月上一季"
+            "标签行自查）；本断言=拒跑信号：按季键切窗的面已受染，修复 corpus 后"
+            "重跑（PIN_FACE 面钉将红，重钉须差量账另裁）"
+        )
+
+
+def face_rows_sha256(rows: list[rr.RotationRunRow]) -> str:
+    """F4：规范序面行（sid,kickoff_ms,outcome,q,z）序列哈希。
+
+    行按 (kickoff_ms,sid) 排序；q=主口径三元组、z=七特征按 FEATURES_1+FEATURES_2
+    固定序（None 原样序列化）——validation 落账、confirmation 消费前重算比对
+    （TOCTOU 面行级血缘，n_fit 守卫之上的行内容级守卫）。
+    """
+    feats = (*brf.FEATURES_1, *brf.FEATURES_2)
+    h = hashlib.sha256()
+    for r in sorted(rows, key=lambda x: (x.kickoff_ms, x.sid)):
+        q = "\x1f".join(repr(v) for v in r.q)
+        z = "\x1f".join(repr(r.z[k]) for k in feats)
+        h.update(f"{r.sid}\x1f{r.kickoff_ms}\x1f{r.outcome}\x1f{q}\x1f{z}\n".encode("utf-8"))
+    return h.hexdigest()
 
 
 def assert_pin_face(audit: dict[str, Any]) -> None:
@@ -363,10 +572,17 @@ def stage_validation_restore(
             "path": str(FROZEN_1117),
             "tau_pin": FROZEN_TAU_PIN,
             "note": "①τ/std=11-17 冻结件原样复用（A2，不重新调参）；冻结 std 系 "
-            "11a 前旧特征语义开发窗统计，固定仿射变换由 θ 重拟合吸收（备案）",
+            "11a 前旧特征语义开发窗统计——固定仿射变换仅被 θ 重拟合近似吸收"
+            "（F3 批修：残差=ridge 惩罚×特征尺度交互+无截距均值位移，界 "
+            "~|log(sd_new/sd_frozen)|；冻结 −0.0531±1.5151 vs 重建新鲜 −0.108±"
+            "1.575 重合良好=本次不实质，纯注记不重跑）",
         },
         "slices": {},
         "threshold_drops": {},
+        "face_rows_digest": {
+            name: {"n_rows": len(rows), "sha256": face_rows_sha256(rows)}
+            for name, rows in slices.items()
+        },
     }
     dropped_cells: list[str] = []
     for name, rows in slices.items():
@@ -590,17 +806,30 @@ def main() -> None:
         "embargo 幸存；①τ/std=11-17 冻结件（A2）②=重建面首次 CV（A3）"
     )
     digests = input_digests(args)
-    say("输入 digest（A6）：")
+    say("输入 digest（A6；corpus 主键=消费投影哈希 sha256_projection，F2 批修）：")
     for label, d in digests.items():
-        say(f"  {label}: size={d['size_bytes']} sha256={d['sha256'][:16]}…")
+        sha = d.get("sha256") or d.get("sha256_projection")
+        say(f"  {label}: size={d['size_bytes']} sha256={sha[:16]}…")
     slices, audit = build_slices_restore(
         Path(args.corpus), args.research, args.main, args.bronze_jc, args.bronze_srct
     )
     REPORTS.mkdir(exist_ok=True)
     if args.stage == "selftest":
         say("selftest：面钉断言（A5）+冻结件钉值（已过 load_frozen）+②拟合机械冒烟")
+        say("F2 机制断言（corpus 消费投影 digest——/tmp 小 fixture，不触真库）：")
+        digest_projection_mechanism_selftest(say)
         assert_pin_face(audit)
         say("PIN_FACE 逐位过（三窗×三切片+universe+锚宇宙=11b 重建面读数）")
+        scan = audit["season_key_mislabel_scan"]
+        say(
+            f"F1② 季键自查：本域命中 {scan['hits_gb_domain']}"
+            f"（历史账=11：2022-23 英冠揭幕轮 sid 2222070-2222080 错标 '2021-22'，"
+            "不改读数）；全联赛命中 "
+            f"{scan['hits_all_leagues']}（源口径常年约定——按季键切窗读数的受染"
+            "候选波及面警示）"
+        )
+        assert_embargo_boundaries_in_gap(audit)
+        say("F1① 边界空窗断言过：embargo 边界落 GB 域赛程空窗（夏休）内")
         name = "英伦合并"
         dev = [r for r in slices[name] if r.window == "搜索"]
         for step in rr.STEP_ORDER:
@@ -641,14 +870,42 @@ def main() -> None:
         if not RESULTS_VAL.exists():
             raise SystemExit("缺 validation 产物——确认窗消费必须以先行落账为前提（holdout 纪律）")
         validation = json.loads(RESULTS_VAL.read_text(encoding="utf-8"))
-        # A6 输入级血缘：digest 漂移即拒绝消费（corpus/bronze 活库演进防线）
+        # A6 输入级血缘：digest 漂移即拒绝消费（corpus/bronze 活库演进防线）；
+        # F5 批修 fail-loud——prior 缺任一已知标签/血缘键即 SystemExit（不静默跳过）
         prior_digests = validation.get("input_digests", {})
         for label, d in digests.items():
-            want = prior_digests.get(label, {}).get("sha256")
-            if want is not None and want != d["sha256"]:
+            prior_entry = prior_digests.get(label)
+            if not isinstance(prior_entry, dict):
                 raise SystemExit(
-                    f"输入 digest 漂移：{label} validation={want[:16]}… 本刻={d['sha256'][:16]}…"
-                    "——两段式血缘断裂，拒绝消费（重跑 validation 另开周期）"
+                    f"prior input_digests 缺标签 {label}——血缘不可证（F5 fail-loud），拒绝消费"
+                )
+            for key in (k for k in d if k.startswith("sha256")):
+                want = prior_entry.get(key)
+                if want is None:
+                    raise SystemExit(
+                        f"prior input_digests[{label}] 缺血缘键 {key}——键不全"
+                        "（F5 fail-loud），拒绝消费"
+                    )
+                if want != d[key]:
+                    raise SystemExit(
+                        f"输入 digest 漂移：{label}.{key} validation={str(want)[:16]}…"
+                        f" 本刻={str(d[key])[:16]}…——两段式血缘断裂，拒绝消费"
+                        "（重跑 validation 另开周期）"
+                    )
+        # F4 面行级血缘：validation 落账的规范序面行 sha256 须与本刻重建面逐位一致
+        prior_face = validation.get("face_rows_digest")
+        if not isinstance(prior_face, dict):
+            raise SystemExit(
+                "validation 产物缺 face_rows_digest（F4 批修后新周期必备）——"
+                "面行血缘不可证，拒绝消费"
+            )
+        for name, rows in slices.items():
+            want = prior_face.get(name, {}).get("sha256")
+            got = face_rows_sha256(rows)
+            if want is None or want != got:
+                raise SystemExit(
+                    f"面行 digest 漂移：{name} validation={str(want)[:16] if want else '缺'}…"
+                    f" 本刻={got[:16]}…——面行级血缘断裂，拒绝消费（重跑 validation 另开周期）"
                 )
         results = rr.stage_confirmation(slices, validation, say)
         # A7 备案：原函数 FAIL 分支 reason 字符串写死「供给剔除后无读数」
