@@ -4,6 +4,8 @@
 # - 所有 Python 工具使用 local 模式，通过 uv run --no-sync 调用
 # - 确保 pre-commit、CI、开发环境使用完全相同的工具版本
 # - basedpyright 放在 CI 中运行（避免 pre-commit 隔离环境的依赖问题）
+# - 提交口只拦不修：ruff 不在提交时改文件（提交=被审 diff），修复走 task fmt；
+#   仅字节级卫生 fixer（trailing-whitespace/EOF）保留——无 check 模式且不涉代码语义
 #
 # 安装: task pre-commit-install
 
@@ -37,18 +39,18 @@ repos:
   # ==========================================================
   - repo: local
     hooks:
-      # Ruff Lint Fix（先修复）
-      - id: ruff-lint-fix
-        name: ruff lint (fix)
-        entry: uv run --no-sync ruff check --fix
+      # Ruff Lint（只拦不修——提交=被审 diff，代码修复统一走 task fmt 显式执行）
+      - id: ruff-check
+        name: ruff lint (check)
+        entry: uv run --no-sync ruff check --no-fix
         language: system
         types: [python]
         require_serial: false
 
-      # Ruff Format（再格式化）
-      - id: ruff-format
-        name: ruff format
-        entry: uv run --no-sync ruff format
+      # Ruff Format（只拦不修，同上）
+      - id: ruff-format-check
+        name: ruff format (check)
+        entry: uv run --no-sync ruff format --check
         language: system
         types: [python]
         require_serial: false
