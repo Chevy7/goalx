@@ -1057,13 +1057,18 @@ def test_meta_merge_torn_read_degrades_whole_round(
         def _torn(*_args: object, **_kwargs: object) -> tuple[object, object]:
             raise EOFError("Compressed file ended before the end-of-stream marker")
 
+        _merged_odds_meta = srct_remat.srct_silver.merged_odds_meta
         monkeypatch.setattr(srct_remat.srct_silver, "merged_odds_meta", _torn)
         report = srct_remat.run_remat(store)
         assert report.mode == "degraded"
         assert report.degraded == ["odds_meta: EOFError"]
         assert store.remat_state() is None  # 零状态写入（首跑也无）
 
-        monkeypatch.undo()
+        # 不用 monkeypatch.undo()：它连带拆掉 autouse fixture 钉的 headroom/滑窗，
+        # 第二轮首跑全量兜底在满载宿主机上会 deferred 假阳（pre-push 8 并发实录）
+        monkeypatch.setattr(
+            srct_remat.srct_silver, "merged_odds_meta", _merged_odds_meta
+        )
         report2 = srct_remat.run_remat(store)
         assert report2.mode == "full"  # 无状态行=首跑全量兜底（下轮自愈）
         assert not report2.degraded
