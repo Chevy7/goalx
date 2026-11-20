@@ -1671,7 +1671,7 @@ def _corpus_fallback_sides(
     )
 
 
-def _is_prefix_garbage_side(starters: list[object], bench: list[object]) -> bool:
+def _is_garbage_shape_side(starters: list[object], bench: list[object]) -> bool:
     """
     单侧 pre-fix 垃圾形态（票 14 判定式写死）：
 
@@ -1686,6 +1686,17 @@ def _is_prefix_garbage_side(starters: list[object], bench: list[object]) -> bool
     return len(starters) >= _BACKFILL_GARBAGE_STARTERS_MIN and not bench
 
 
+def _lineup_is_garbage_shape(lineup: Mapping[str, object]) -> bool:
+    """Lineup 任一侧命中 pre-fix 垃圾形态签名（选择与复检共用单源）。"""
+    return _is_garbage_shape_side(
+        cast("list[object]", lineup.get("home_starters") or []),
+        cast("list[object]", lineup.get("home_bench") or []),
+    ) or _is_garbage_shape_side(
+        cast("list[object]", lineup.get("away_starters") or []),
+        cast("list[object]", lineup.get("away_bench") or []),
+    )
+
+
 def _select_backfill_targets(
     store: CorpusStore, version: str, wanted: set[str] | None
 ) -> dict[str, dict[str, object]]:
@@ -1694,7 +1705,7 @@ def _select_backfill_targets(
 
     目标=latest-wins 行 lineup 命中任一回补签名：①双侧 starters 全空
     （11b 死区签名，票 07 分层账 L3=0 形态）；②任一侧 pre-fix 垃圾形态
-    （票 14 判定式见 :func:`_is_prefix_garbage_side`——starters≥12 且
+    （票 14 判定式见 :func:`_is_garbage_shape_side`——starters≥12 且
     bench==0 的 partial 行族，2019-20 E0/E1 732 场）。修复行 latest-wins
     11+11（或非垃圾形态）后两签名均不命中=幂等。
     """
@@ -1714,13 +1725,7 @@ def _select_backfill_targets(
         lineup = cast("dict[str, object]", payload.get("lineup") or {})
         hs = cast("list[object]", lineup.get("home_starters") or [])
         as_ = cast("list[object]", lineup.get("away_starters") or [])
-        hb = cast("list[object]", lineup.get("home_bench") or [])
-        ab = cast("list[object]", lineup.get("away_bench") or [])
-        if (
-            (not hs and not as_)
-            or _is_prefix_garbage_side(hs, hb)
-            or _is_prefix_garbage_side(as_, ab)
-        ):
+        if (not hs and not as_) or _lineup_is_garbage_shape(lineup):
             targets[sid] = row
     return targets
 
@@ -1763,13 +1768,7 @@ def _backfill_one(
     }
     if not any(counts[key] for _team, key in sides):
         return {"outcome": "still_empty"}
-    if _is_prefix_garbage_side(
-        cast("list[object]", lineup.get("home_starters") or []),
-        cast("list[object]", lineup.get("home_bench") or []),
-    ) or _is_prefix_garbage_side(
-        cast("list[object]", lineup.get("away_starters") or []),
-        cast("list[object]", lineup.get("away_bench") or []),
-    ):
+    if _lineup_is_garbage_shape(lineup):
         return {"outcome": "still_garbage"}
     both = all(n == _XI_SIDE_FULL for n in counts.values())
     return {
@@ -1815,7 +1814,7 @@ def backfill_detail_lineups(
     edge-correct 票 11/14；append-only，消费面 latest-wins。
     目标=当前解析器版本 bronze latest-wins 行 lineup 命中任一回补签名：
     ①首发双侧全空（票 11 死区签名——票 07 分层账 L3=0 形态）；②任一侧
-    pre-fix 垃圾形态（票 14 判定式见 :func:`_is_prefix_garbage_side`：
+    pre-fix 垃圾形态（票 14 判定式见 :func:`_is_garbage_shape_side`：
     starters≥12 且 bench==0——2019-20 E0/E1 732 场 v3 吞替补残留，raw
     100% 在档零网络可恢复）。修复行 fetched_at=回补时刻 → prematch/
     XI 面装载的 latest-wins 判定自然胜出，旧行保留（append-only 审计）。
