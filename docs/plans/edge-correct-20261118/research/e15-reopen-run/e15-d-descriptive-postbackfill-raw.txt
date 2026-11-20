@@ -1,0 +1,15 @@
+=== E-15 D 侧描述账刷新（票 14 回补后，人裁 C）· 2026-11-20T22:37:26+08:00 ===
+模式：纯描述不进门不判读；H 窗只做面数守卫（零估计量零检验零判读）
+输入：bronze-srct sha256=98c92c1c10dfcbf6…（回补后） size=113337108
+[旧态] XI 面=pre-backfill 快照（41290 sid）——assemble_face 原口径
+[consumption] P=23797 sid N=3912（{'2019-20': 200, '2020-21': 928, '2021-22': 931, '2022-23': 921, '2023-24': 932}） 744=744 T2 交集=744
+[scorers] 榜构造：unmatched/ambiguous=111
+[旧态] 复现过（逐位）：σ_d=0.049326 n=361 Q33=1.0 Q66=2.0（D 窗可购面 n=334）
+[新态] XI 面=现 bronze latest-wins（44023 sid）——assemble_face 原口径
+[consumption] P=23797 sid N=4642（{'2019-20': 930, '2020-21': 928, '2021-22': 931, '2022-23': 921, '2023-24': 932}） 744=744 T2 交集=744
+[scorers] 榜构造：unmatched/ambiguous=332
+[新态] 对账门过：D 面=530 H 面=346（零触碰守卫）N 2019-20=930
+[新态] σ_d=0.050299（n=530）；Q33=1.0 Q66=2.0（D 窗可购面 n=494）
+[新态] MDE₈₀ 均值域（σ_d 新锚×已落账 H 面 n=346）=0.007571（旧 0.007425）；臂级 2.8×SE（D 窗描述）=ROT5双侧差=0.003755 KEY主侧=n/A KEY客侧=n/A GK主侧=0.044270 GK客侧=0.029331 三层复合=n/A
+[行集] D 面增量 +169/-0（新增 digest 钉死）；dev_h2 新 n=494
+诊断件 → /Users/chevy/Desktop/code/goalx/docs/plans/edge-correct-20261118/research/e15-reopen-run/e15-d-descriptive-postbackfill.json

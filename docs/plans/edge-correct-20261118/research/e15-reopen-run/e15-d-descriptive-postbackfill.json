@@ -1,0 +1,279 @@
+{
+  "meta": {
+    "ticket": "edge-correct-20261118 票 14 尾项人裁 C——E-15 D 侧描述账刷新（回补后）",
+    "ruling": "人裁 C（2026-11-20）：只更新描述性注记（切点/σ_d/MDE₈₀），不碰 H 窗任何检验——H=346 已一读消费（prereg §5 两窗一读不回头），零重读零估计量零判读词；已落账 readings/coverage/dev 冻结件零回改；补读按人裁 C 关闭（留门=前向探针层 2/非英伦扩面/L-30 三条重开路径）",
+    "computed_at": "2026-11-20T22:37:38+08:00",
+    "script": "e15_d_descriptive_postbackfill.py（本件；两趟 assemble_face 全只读）",
+    "input_digests": {
+      "corpus": {
+        "path": "/Users/chevy/goalx-data/duckdb/corpus.duckdb",
+        "size_bytes": 274432,
+        "sha256": "c0ec176acc4a674cca5bc7b1d28de2e746c5e1d8e9e526e153948a99beb07fa8"
+      },
+      "bronze-srct": {
+        "path": "/Users/chevy/goalx-data/bronze/srct/match_detail.ndjson.gz",
+        "size_bytes": 113337108,
+        "sha256": "98c92c1c10dfcbf6efed4141a710bfc87a1e51eaaee0b3874743b29b66b1e247"
+      },
+      "bronze-jc": {
+        "path": "/Users/chevy/goalx-data/bronze/jc/sp_history.ndjson.gz",
+        "size_bytes": 108917317,
+        "sha256": "6978c58796a65754fb6405a4c19f5164ae284996c98cb2272aa11ce6739e6daa"
+      },
+      "research-snapshot": {
+        "path": "/tmp/rotation-face/goalx-research-ro.db",
+        "size_bytes": 329498624,
+        "sha256": "b3a2e4c0a19c0377cd311eae1b48605dad15646815af0c8e9d99165f1eb25e44"
+      },
+      "main-snapshot": {
+        "path": "/tmp/rotation-face/goalx-ro.db",
+        "size_bytes": 2184667136,
+        "sha256": "e39ee2046543794e5014e1ece795b9ac85772b321facdc90249b112121872af4"
+      }
+    },
+    "cache_note": "CACHE 重定向 .scratch/edge-correct-20261118/research/14-partial-backfill/_cache（票 14 复算暖缓存：xi_face 双态/cons_bounds 双 N 集/jc_had_series；pre-backfill XI 快照=xi_face_e15_111142433.json）",
+    "formula_sources": {
+      "sigma_d": "run_e15_reopen.py:1446-1452（dev_rows=guard_ok；d_r 非缺失；np.std ddof=1）",
+      "cutpoints": "run_e15_reopen.py:1453-1466（dev_h2 过滤+|ΔROT5|+np.quantile(absdiff,1/3|2/3)）",
+      "m2_manifest": "run_e15_reopen.py:1468-1478（阈值行计数 幅度/方向）",
+      "d_r_quartiles": "run_e15_reopen.py:1485",
+      "mde80_mean_domain": "run_e15_reopen.py:1596-1597（MDE80_K·σ_d/√n；本件 n=已落账读数 thresholds.h1_face_d_r=346，纯算术不触碰 H 数据）",
+      "mde80_arm_slope": "run_e15_reopen.py:903（slope_mde80=MDE80_K·se；ols_cluster 场聚类三明治 :865-904、校正因子 :892）——本件对 D 窗行同式描述",
+      "MDE80_K": "run_e15_reopen.py:184-185（=2.8，z_.975+z_.80）",
+      "rowset_digest": "run_e15_reopen.py:295-297（sorted sid 换行 join sha256）",
+      "reconciliation_gates": "对账门=D 530/H 346/N 2019-20=930（票 14 落账 14-e15-coverage-recheck.json 逐位）+旧态复现 vs e15-dev-frozen.json 逐位"
+    },
+    "h_zero_touch": {
+      "declaration": "H 窗零触碰：本件未对 rows['H'] 运行任何估计量/检验/判读；唯一 H 相关操作=面数守卫断言（=已落账 346）与 MDE 均值域的 n 取自已落账读数整数",
+      "h_face_guard": {
+        "asserted": 346,
+        "recorded": 346,
+        "equal": true
+      }
+    }
+  },
+  "old_recorded": {
+    "source": "e15-dev-frozen.json + e15-readings.json（原样誊抄，零回改）",
+    "sigma_d_dev": 0.04932550163185227,
+    "n_dev_d_r": 361,
+    "d_r_mean": 0.017804154593235703,
+    "d_r_quartiles": [
+      -0.014946058445780064,
+      0.013509858508510164,
+      0.04518689545175619
+    ],
+    "h2_cutpoints": {
+      "q33": 1.0,
+      "q66": 2.0,
+      "n_dev_h2_rows": 334
+    },
+    "m2_manifest": {
+      "Q33|幅度": {
+        "threshold": 1.0,
+        "dev_rows": 276
+      },
+      "Q33|方向": {
+        "threshold": 1.0,
+        "dev_rows": 276
+      },
+      "Q66|幅度": {
+        "threshold": 2.0,
+        "dev_rows": 153
+      },
+      "Q66|方向": {
+        "threshold": 2.0,
+        "dev_rows": 153
+      }
+    },
+    "mde80_mean_domain_h_anchored": 0.007424915108616026,
+    "mde80_arm_slope_h_anchored": {
+      "ROT5双侧差": 0.004496976753356532,
+      "KEY主侧": null,
+      "KEY客侧": null,
+      "GK主侧": 0.03229277442018427,
+      "GK客侧": 0.03974673322895262,
+      "三层复合": null
+    },
+    "note": "σ_d/切点/manifest=D 窗落账（dev 冻结）；MDE₈₀ 两式=H 窗读数锚（2.8×0.0493/√346 与 H 窗臂级 2.8×SE_H）——H 零重读故维持原值不改"
+  },
+  "old_state_recompute": {
+    "purpose": "回补前态复现（XI 面=pre-backfill 快照）——与 dev 冻结件逐位一致=本件公式保真的机器证明；臂级 D 窗旧值当时未落账，此处补算作对照基线",
+    "validation": "validate_against_dev_frozen 全过（sigma_d/n/mean/quartiles/cutpoints/manifest 逐位相等）；D 面 361/H 面 346 复现",
+    "sigma_d_dev": 0.04932550163185227,
+    "n_dev_d_r": 361,
+    "d_r_mean": 0.017804154593235703,
+    "d_r_quartiles": [
+      -0.014946058445780064,
+      0.013509858508510164,
+      0.04518689545175619
+    ],
+    "h2_cutpoints": {
+      "q33": 1.0,
+      "q66": 2.0,
+      "n_dev_h2_rows": 334
+    },
+    "m2_manifest": {
+      "Q33|幅度": {
+        "threshold": 1.0,
+        "dev_rows": 276
+      },
+      "Q33|方向": {
+        "threshold": 1.0,
+        "dev_rows": 276
+      },
+      "Q66|幅度": {
+        "threshold": 2.0,
+        "dev_rows": 153
+      },
+      "Q66|方向": {
+        "threshold": 2.0,
+        "dev_rows": 153
+      }
+    },
+    "arm_slope_d_window_descriptive": {
+      "ROT5双侧差": {
+        "n": 334,
+        "slope": 0.0011187679434967466,
+        "se": 0.0016176401150217983,
+        "slope_mde80": 0.004529392322061035
+      },
+      "KEY主侧": {
+        "n": 0,
+        "slope": null,
+        "se": null,
+        "slope_mde80": null
+      },
+      "KEY客侧": {
+        "n": 0,
+        "slope": null,
+        "se": null,
+        "slope_mde80": null
+      },
+      "GK主侧": {
+        "n": 165,
+        "slope": -0.0016575811863084042,
+        "se": 0.021239142596831954,
+        "slope_mde80": 0.05946959927112947
+      },
+      "GK客侧": {
+        "n": 172,
+        "slope": -0.021862952101364793,
+        "se": 0.012658740825055382,
+        "slope_mde80": 0.035444474310155065
+      },
+      "三层复合": {
+        "n": 0,
+        "slope": null,
+        "se": null,
+        "slope_mde80": null
+      }
+    }
+  },
+  "new_postbackfill": {
+    "supply_counts": {
+      "D_n_face": 530,
+      "D_h1_face_d_r": 530,
+      "H_n_face_unchanged": 346,
+      "N_per_season": {
+        "2019-20": 930,
+        "2020-21": 928,
+        "2021-22": 931,
+        "2022-23": 921,
+        "2023-24": 932
+      },
+      "note": "只计数不进门（供给门槛语义见票 14 落账）"
+    },
+    "sigma_d_dev": 0.05029853107340836,
+    "n_dev_d_r": 530,
+    "d_r_mean": 0.020148465779008095,
+    "d_r_quartiles": [
+      -0.013218100118553289,
+      0.01570939866622381,
+      0.046457886693270535
+    ],
+    "h2_cutpoints": {
+      "q33": 1.0,
+      "q66": 2.0,
+      "n_dev_h2_rows": 494
+    },
+    "m2_manifest": {
+      "Q33|幅度": {
+        "threshold": 1.0,
+        "dev_rows": 403
+      },
+      "Q33|方向": {
+        "threshold": 1.0,
+        "dev_rows": 403
+      },
+      "Q66|幅度": {
+        "threshold": 2.0,
+        "dev_rows": 234
+      },
+      "Q66|方向": {
+        "threshold": 2.0,
+        "dev_rows": 234
+      }
+    },
+    "mde80": {
+      "mean_domain_with_recorded_h_n": 0.007571384191802657,
+      "arm_slope_d_window_descriptive": {
+        "ROT5双侧差": {
+          "n": 494,
+          "slope": 0.0014279392757247232,
+          "se": 0.001341078065546246,
+          "slope_mde80": 0.0037550185835294888
+        },
+        "KEY主侧": {
+          "n": 2,
+          "slope": null,
+          "se": null,
+          "slope_mde80": null
+        },
+        "KEY客侧": {
+          "n": 2,
+          "slope": null,
+          "se": null,
+          "slope_mde80": null
+        },
+        "GK主侧": {
+          "n": 251,
+          "slope": -0.003645142252669954,
+          "se": 0.015810677735915078,
+          "slope_mde80": 0.04426989766056221
+        },
+        "GK客侧": {
+          "n": 248,
+          "slope": -0.022952878336256963,
+          "se": 0.010475226170507217,
+          "slope_mde80": 0.029330633277420203
+        },
+        "三层复合": {
+          "n": 0,
+          "slope": null,
+          "se": null,
+          "slope_mde80": null
+        }
+      },
+      "note": "均值域=2.8·σ_d(新锚)/√346（n 取已落账读数，H 数据零触碰）；臂级=D 窗行 2.8×SE 描述性同式（t/p 不落账防误读为检验）；H 锚臂级旧值（0.0045/0.032/0.0397）属 H 窗读数——零重读维持不改"
+    },
+    "rowset_digests": {
+      "d_h1_face_sids": {
+        "n": 530,
+        "digest": "54b18b4c05c02aba6f8bb6ee29cd75831100c95faf6dd08eeac6f797b69d4a29"
+      },
+      "d_dev_h2_sids": {
+        "n": 494,
+        "digest": "5366eac6ee7e77b37fdeb7afb6cd92a47fb3ff4784ac38a8f1ca49165b9f82ac"
+      },
+      "old_d_h1_face_sids": {
+        "n": 361,
+        "digest": "c777d7c3ce683efc4dc5349fe36286384044aa12583e85fd1d71adb98c95c7c8"
+      },
+      "delta_vs_old": {
+        "added": 169,
+        "dropped": 0,
+        "added_digest": "eddad0b628ca1440dc2d2d6fa34f250b49840c8d81e3471b5bb78004bffaeabb"
+      }
+    }
+  }
+}
