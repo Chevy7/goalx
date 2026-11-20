@@ -92,6 +92,17 @@ prereg §3 已钉死者不在此列）：
     run 级 digest=五输入（corpus/bronze srct/bronze jc/研究库快照/主库
     快照）sha256+P/N/744 行集 digest+seed 表；一切数字可由机器账+种子
     复算（E-60 先例）。
+15. **correctness 批修追加（2026-11-20；判词层零翻案、两窗一读不回头——
+    已落账读数 JSON 零回改，全部 append-only 备案）**：①BH 分母 m>len(p)
+    按「缺席臂=已剔除」约定——缺席臂不占秩、族分母 m 显式保留（m<len(p)
+    =参数错误具名 ValueError；F2，防潜在索引越界）；②goalword 捕获名以
+    决策词后缀（取消|确认|复审|有效|无效）结尾 ⇒ 拒绝（VAR/裁判流程行
+    非射手名——F6；已落账覆盖分子含此类行高估 ~1.4-2.1×，判词方向不变，
+    机器账附录注记）；③coverage 死区逐季 XI 覆盖率断言（单季 <50% 且
+    兄妹季 ≥95% ⇒ fail-loud 拒跑要求谱系注记——F1；2019-20 732 场
+    pre-fix partial 行〔starters=18/18、bench=0/0〕教训：本跑数当时无此
+    断言，若在场会在 coverage stage 拦截，报告 §10 备案）；④逐边界共识
+    书数 n_books 分位摘要入 coverage audit（F9）。
 
 数据面全只读（corpus read_only/bronze 只读/快照 ro）；快照输入
 =/tmp/rotation-face/{goalx-research-ro.db（2026-11-17 桥）,goalx-ro.db
@@ -175,6 +186,10 @@ MDE80_K = 2.8
 #: BH 族规模（prereg §3 写死）
 M1_FAMILY = 6
 ALPHA = 0.05
+#: 死区逐季 XI 覆盖率断言阈（correctness F1）：单季 <50% 且兄妹季全 ≥95%
+#: =谱系缺口形态（2019-20 732 场 pre-fix partial 行教训）⇒ fail-loud
+XI_COVER_FLOOR = 0.50
+XI_COVER_SIBLING_MIN = 0.95
 
 OUT_COVERAGE = HERE / "e15-coverage.json"
 OUT_DEV = HERE / "e15-dev-frozen.json"
@@ -572,15 +587,28 @@ def gk_value(cur: frozenset[str], links: list[AdjEntry], xi: dict[str, XiRow]) -
 
 
 GOAL_RE = re.compile(r"(?:入球|点球)\s*([^(:：]+?)(?=\s*(?:\(.*|$))")
+#: goalword 决策词后缀（correctness F6）：「入球取消」「入球复审」等 VAR/裁判
+#: 流程行的捕获名以这些词结尾（含整词=决策行）——非射手名，拒绝入覆盖分子
+#: 与射手榜（零误报优先；已落账覆盖分子含此类行高估 ~1.4-2.1×，判词不变）
+GOAL_DECISION_SUFFIXES = ("取消", "确认", "复审", "有效", "无效")
+
+
+def _rejects_decision_word(name: str) -> bool:
+    """捕获名以决策词结尾 ⇒ 判为 VAR/裁判流程行非射手名（correctness F6）。"""
+    return any(name.endswith(w) for w in GOAL_DECISION_SUFFIXES)
 
 
 def parse_goal_scorers(events: tuple[str, ...]) -> list[str]:
-    """goalword 格式进球射手名（「入球 X」「点球 X」；混合格式不认——头注 4）。"""
+    """goalword 格式进球射手名（「入球 X」「点球 X」；混合格式不认——头注 4；
+    决策词后缀行拒绝——头注 15②/correctness F6）。"""
     out: list[str] = []
     for e in events:
         m = GOAL_RE.search(e)
-        if m and m.group(1).strip():
-            out.append(m.group(1).strip())
+        if not m:
+            continue
+        name = m.group(1).strip()
+        if name and not _rejects_decision_word(name):
+            out.append(name)
     return out
 
 
@@ -877,12 +905,24 @@ def ols_cluster(
 
 
 def bh_adjust(pvals: dict[str, float], m: int | None = None) -> dict[str, float]:
-    """BH step-up（E-70 rra 同款实现，族分母显式）。"""
+    """BH step-up（E-70 rra 同款实现，族分母显式；correctness F2 约定）。
+
+    **缺席臂=已剔除约定**：m 为显式族分母，可大于在场 p 数（m>len(pvals)
+    合法——缺席臂不占秩、只在场 p 参与排序，分母仍按声明族规模 m 放大；
+    E-15 落账读数的 m₁=6 写死、臂级供给剔除 3 ⇒ 有效 m=3=len(pvals) 未触
+    发旧实现的索引越界路径，本修复为防未来组合错位）。m<len(pvals)=参数
+    错误，具名 ValueError。
+    """
     m = m or len(pvals)
+    if m < len(pvals):
+        raise ValueError(
+            f"bh_adjust: 族分母 m={m} < 在场 p 数 {len(pvals)}——参数错误"
+            "（m 应=写死族规模或省略；缺席臂=已剔除不占秩）"
+        )
     items = sorted(pvals.items(), key=lambda kv: kv[1])
     adj: dict[str, float] = {}
     running = 1.0
-    for i in range(m - 1, -1, -1):
+    for i in range(len(items) - 1, -1, -1):
         key, p = items[i]
         running = min(running, p * m / (i + 1), 1.0)
         adj[key] = running
@@ -1187,12 +1227,43 @@ def assemble_face(
             b["mech_d_r"] += int(d_r is not None)
             b["mech_late_night_d_r"] += int(not purch and d_r is not None)
             b["mech_evening_d_r"] += int(purch and d_r is not None)
+    # 死区逐季 XI 覆盖率底数（correctness F1 断言输入；coverage stage 消费）
+    played_per_season: Counter = Counter(
+        v[0] for v in consumption["_dead"].values() if v[0] in N_SEASONS
+    )
+    xi_per_season: Counter = Counter(dead[s][0] for s in n_set)
+    xi_cover = {
+        se: {
+            "xi": int(xi_per_season.get(se, 0)),
+            "played": int(played_per_season.get(se, 0)),
+        }
+        for se in N_SEASONS
+    }
+    # 逐边界共识书数分位摘要（correctness F9：n_books 分布出口；
+    # 逐 sid 原始件在 _cache/e15_cons_bounds_*.json——已落账读数不回改）
+    n_books_by_bound: dict[str, list[int]] = defaultdict(list)
+    for sid_bounds in cons.values():
+        for b_min, entry in sid_bounds.items():
+            n_books_by_bound[str(b_min)].append(int(entry["n_books"]))
+    n_books_quantiles = {
+        b: {
+            "n_sids": len(vals),
+            "min": int(np.min(vals)),
+            "q25": round(float(np.quantile(vals, 0.25)), 2),
+            "median": float(np.quantile(vals, 0.5)),
+            "q75": round(float(np.quantile(vals, 0.75)), 2),
+            "max": int(np.max(vals)),
+        }
+        for b, vals in sorted(n_books_by_bound.items(), key=lambda kv: int(kv[0]))
+    }
     audit: dict[str, Any] = {
         "built_at": datetime.now(tz=BEIJING).isoformat(timespec="seconds"),
         "consumption": {k: v for k, v in consumption.items() if not k.startswith("_")},
         "input_digests": digests,
         "supply": {k: dict(v) for k, v in sorted(supply.items())},
         "scorer_unmatched": scorer_counts["scorer_unmatched_or_ambiguous"],
+        "xi_cover_per_season": xi_cover,
+        "n_books_quantiles": n_books_quantiles,
     }
     return rows_by_window, audit
 
@@ -1203,6 +1274,45 @@ def assemble_face(
 def _safe_mean(vals: list[Any]) -> float | None:
     clean = [float(v) for v in vals if v is not None]
     return float(np.mean(clean)) if clean else None
+
+
+def assert_xi_lineage_coverage(
+    xi_per_season: dict[str, int], played_per_season: dict[str, int]
+) -> dict[str, float]:
+    """死区逐季 XI 覆盖率断言（correctness F1；fail-loud）。
+
+    单季覆盖率 <XI_COVER_FLOOR(50%) 而兄妹季全 ≥XI_COVER_SIBLING_MIN(95%)
+    =谱系缺口形态（非全季性源缺失）——典型=2019-20 的 732 场 pre-fix partial
+    垃圾行（latest-wins starters=18/18、bench=0/0，不属 11b 空 lineup 回补
+    targets、raw 100% 在档）：E-15 重开跑数（2026-11-20）当时无此断言
+    （2019-20 实测 21.5% vs 兄妹季 98.7-100%），入库后同输入复跑会在
+    coverage stage 被本断言拦截（报告 §10 备案「若当时在场会拦截」）。
+    拦截=SystemExit：要求先落谱系注记（上游回补票+是否补读人裁）再放行。
+    """
+    rates = {
+        se: xi_per_season.get(se, 0) / max(1, played_per_season.get(se, 0))
+        for se in played_per_season
+        if se in N_SEASONS
+    }
+    for se, rate in sorted(rates.items()):
+        siblings = [v for s, v in rates.items() if s != se]
+        if (
+            rate < XI_COVER_FLOOR
+            and siblings
+            and all(v >= XI_COVER_SIBLING_MIN for v in siblings)
+        ):
+            per_season_txt = "，".join(
+                f"{s}:{v:.1%}" for s, v in sorted(rates.items())
+            )
+            raise SystemExit(
+                f"XI 谱系缺口形态（correctness F1 fail-loud）：{se} XI 覆盖率 "
+                f"{rate:.1%}（{xi_per_season.get(se, 0)}/"
+                f"{played_per_season.get(se, 0)}）<50% 而兄妹季全 ≥95%"
+                f"（逐季：{per_season_txt}）——"
+                "先落谱系注记（上游回补票+是否补读人裁）方可继续，"
+                "不得静默放行单季供给缺口"
+            )
+    return rates
 
 
 def stage_coverage(args: argparse.Namespace, say: Any) -> dict[str, Any]:
@@ -1287,6 +1397,19 @@ def stage_coverage(args: argparse.Namespace, say: Any) -> dict[str, Any]:
         else None
         for w, rows_w in rows.items()
     }
+    # 死区逐季 XI 覆盖率断言（correctness F1：单季 <50% 且兄妹季 ≥95% ⇒
+    # fail-loud 要求谱系注记——2019-20 732 场 partial 行教训，头注 15③）
+    xi_cover = audit["xi_cover_per_season"]
+    cover_rates = assert_xi_lineage_coverage(
+        {se: d["xi"] for se, d in xi_cover.items()},
+        {se: d["played"] for se, d in xi_cover.items()},
+    )
+    for se in xi_cover:
+        xi_cover[se]["cover"] = round(cover_rates[se], 4)
+    say(
+        "== 死区逐季 XI 覆盖率（F1 断言过）== "
+        + " ".join(f"{se}:{cover_rates[se]:.1%}" for se in sorted(cover_rates))
+    )
     say("== 供给门槛 ==")
     for w, t in thresholds.items():
         say(
@@ -1728,6 +1851,10 @@ def selftest() -> None:
     # 3) KEY 解析+榜可信门+top3
     assert parse_goal_scorers(("39' 入球 克里斯 (助攻: 罗维)", "63' 点球 格兰特")) == ["克里斯", "格兰特"]
     assert parse_goal_scorers(("51' 埃文斯 (助攻:布拉迪)",)) == []
+    # 3b) 决策词后缀拒绝（correctness F6：VAR/裁判流程行非射手名——
+    #     「入球取消」等实捕获例；覆盖分子高估 ~1.4-2.1× 的来源）
+    assert parse_goal_scorers(("10' I.萨尔 入球取消", "63' 点球 格兰特")) == ["格兰特"]
+    assert parse_goal_scorers(("40' 费斯 入球复审", "52' 入球 判定有效")) == []
     board = ScorerBoard()
     board.add_match("2021-22", "甲", kick - 10 * 86_400_000, "s1", {"p1": 2, "p2": 1}, 3)
     board.add_match("2021-22", "甲", kick - 5 * 86_400_000, "s2", {"p1": 1}, 5)  # 覆盖 1/5
@@ -1767,6 +1894,27 @@ def selftest() -> None:
     # 6) BH（rra 同款金值）
     adj = bh_adjust({"a": 0.01, "b": 0.04, "c": 0.03}, m=3)
     assert abs(adj["a"] - 0.03) < 1e-12 and abs(adj["b"] - 0.04) < 1e-12 and abs(adj["c"] - 0.04) < 1e-12
+    # 6b) BH「缺席臂=已剔除」约定（correctness F2）：m>len(p) 合法（缺席臂
+    #     不占秩、分母=显式 m）——rank3 0.04×6/3=0.08、rank2 0.03×6/2=0.09
+    #     取 step-up min=0.08、rank1 0.01×6/1=0.06；m<len(p)=具名 ValueError
+    adj6 = bh_adjust({"a": 0.01, "b": 0.04, "c": 0.03}, m=6)
+    assert (
+        abs(adj6["a"] - 0.06) < 1e-12
+        and abs(adj6["b"] - 0.08) < 1e-12
+        and abs(adj6["c"] - 0.08) < 1e-12
+    ), adj6
+    # 落账读数复算形态：p={0.2464, 0.4184, 0.5724} m=6 ⇒ 全部封顶 1.0
+    adj_e15 = bh_adjust(
+        {"ROT5双侧差": 0.5723595318848432, "GK主侧": 0.24641612780950906,
+         "GK客侧": 0.41844228725200017},
+        m=6,
+    )
+    assert all(v == 1.0 for v in adj_e15.values()), adj_e15
+    try:
+        bh_adjust({"a": 0.01, "b": 0.02}, m=1)
+        raise AssertionError("bh_adjust m<len(p) 未具名报错")
+    except ValueError:
+        pass
 
     # 7) q 下界/EV/税/边界末笔
     n1 = _basic_norm((2.0, 3.0, 4.0))
@@ -1796,9 +1944,29 @@ def selftest() -> None:
     # 10) fold/norm
     assert fold_team_name("桑德兰(中)") == "桑德兰" and norm_name("若奥 卡罗尔") == "若奥卡罗尔"
 
+    # 11) 死区 XI 谱系覆盖断言（correctness F1：单季 <50% 且兄妹季 ≥95%
+    #     ⇒ fail-loud；2019-20 形态=200/932=21.5% vs 兄妹季 ≥98.7%）
+    rates_ok = assert_xi_lineage_coverage(
+        {"2019-20": 928, "2020-21": 921}, {"2019-20": 932, "2020-21": 932}
+    )
+    assert rates_ok["2019-20"] > 0.99
+    try:
+        assert_xi_lineage_coverage(
+            {"2019-20": 200, "2020-21": 928}, {"2019-20": 932, "2020-21": 932}
+        )
+        raise AssertionError("单季谱系缺口形态未被 fail-loud 拦截")
+    except SystemExit as exc:
+        assert "correctness F1 fail-loud" in str(exc)
+    # 全季同低=全季性源缺失形态（非单季谱系缺口）⇒ 不拦（如实走供给账）
+    rates_all = assert_xi_lineage_coverage(
+        {"2019-20": 100, "2020-21": 100}, {"2019-20": 932, "2020-21": 932}
+    )
+    assert rates_all["2019-20"] < 0.50
+
     print(
-        "selftest: 10 组断言全过（ROT 基线/链截断+PIT/GK 众数/KEY 解析与榜门/"
-        "D_r 金值/OLS 聚类 SE/BH/q 下界+税/边界末笔/bootstrap 复现/分时代带）"
+        "selftest: 11 组断言全过（ROT 基线/链截断+PIT/GK 众数/KEY 解析与榜门"
+        "+决策词拒绝/D_r 金值/OLS 聚类 SE/BH+缺席臂约定/q 下界+税/边界末笔/"
+        "bootstrap 复现/分时代带/XI 谱系覆盖断言）"
     )
 
 
