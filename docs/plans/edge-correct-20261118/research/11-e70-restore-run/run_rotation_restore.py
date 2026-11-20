@@ -37,6 +37,11 @@
 - **A7 stage_confirmation 零改动复用**：直接 import 调用
   run_rotation.stage_confirmation（冻结 std/τ 从本跑 validation 产物读，
   产物 schema 与 11-17 同构）。
+- **A8 原运行器读数路径潜伏索引错修复**：run_rotation.py 原文
+  `val_probs[s][arm]`——val_probs 键=arm（非步），正确为 `val_probs[arm]`；
+  11-17 六细胞全部门槛剔除⇒读数循环零执行，该错从未触发（冻结件
+  readings={} 与此自洽）；重建面恢复读数首次触达即暴露（首跑红）。机械
+  修复不改语义（stage_confirmation 的 probs_by_step[step][arm] 本正确）。
 
 无采样路径（L-BFGS 确定性拟合、BH/读数统计纯函数）——种子=N/A；可复算性由
 输入 digest+面钉+冻结件 digest 三重钉死承担。快照输入=/tmp/rotation-face/
@@ -472,11 +477,11 @@ def stage_validation_restore(
                 entry: dict[str, Any] = {
                     "primary": rra.paired_reading(
                         rra.logloss_vec(val, prev_probs[arm]),
-                        rra.logloss_vec(val, val_probs[s][arm]),
+                        rra.logloss_vec(val, val_probs[arm]),
                     ),
                     "rps": rra.rps_reading(
                         rra.rps_vec(val, prev_probs[arm]),
-                        rra.rps_vec(val, val_probs[s][arm]),
+                        rra.rps_vec(val, val_probs[arm]),
                     ),
                 }
                 readings[f"{s}|{name}|{arm}"] = entry
