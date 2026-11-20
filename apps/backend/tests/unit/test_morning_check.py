@@ -992,6 +992,40 @@ def test_check_watchdog_states(tmp_path: Path) -> None:
     assert "进程探测不可用" in item.detail
 
 
+def test_morning_check_watchdog_log_anchored_to_repo_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F3（correctness）：watchdog 账缺省锚定主仓库根（watchdog 模块同锚）
+    ——cwd 在任意目录跑晨检都读同一本账。"""
+    from goalx_backend.db import connect as _connect
+    from goalx_backend.db import migrate as _migrate
+
+    ledger = tmp_path / "watchdog.log"
+    ledger.write_text(
+        f"{_iso(2)} event=pullup reason=dead outcome=up pid=9(pgid)"
+        " state_after=partial\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(wd, "watchdog_log_path", lambda: ledger)
+    monkeypatch.setattr(
+        wd,
+        "probe_stack",
+        lambda: wd.StackHealth(
+            wd.HEALTHY, (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), (), ()
+        ),
+    )
+    # cwd 非仓库根：若账随 cwd 解析则读到空文件（计数 0）
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    settings = Settings(db_path=tmp_path / "goalx.db", corpus_root=tmp_path / "corpus")
+    conn = _connect(settings.db_path)
+    _migrate(conn)
+    conn.close()
+    items = mc.run_morning_check(settings, now=NOW)
+    item = next(entry for entry in items if entry.name == "watchdog")
+    assert "24h 拉起 1 次" in item.detail
+
+
 def test_check_lessons_review_due_states(tmp_path: Path) -> None:
     """项 22（vision-build 票 05）：到期黄不红、只报不改、缺席/破损黄不绿。"""
     from goalx_backend.morning_check import check_lessons_review_due

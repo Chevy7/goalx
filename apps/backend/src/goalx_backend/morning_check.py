@@ -1240,9 +1240,9 @@ def run_morning_check(
     """跑全部 31 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
     resolved_now = now or datetime.now(UTC)
     log_path = serve_log or Path.cwd() / ".scratch" / "prefect-serve.log"
-    resolved_watchdog_log = (
-        watchdog_log or Path.cwd() / ".scratch" / watchdog.WATCHDOG_LOG_NAME
-    )
+    # watchdog 账锚定主仓库根（watchdog 模块同锚）——晨检从任意 cwd 跑都读
+    # 同一本账（serve_log 是历史 cwd 锚，不动；F3 correctness 修正）
+    resolved_watchdog_log = watchdog_log or watchdog.watchdog_log_path()
     items = [
         check_stack(),
         check_runtime_fingerprint(log_path),

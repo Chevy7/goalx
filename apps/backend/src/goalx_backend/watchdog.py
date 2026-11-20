@@ -10,9 +10,13 @@ serve 栈守护（edge-correct-20261118 票 15）：防晚间死亡丢整晚拍�
 - partial：任一在、任一缺——**零动作**+WARNING（含存活进程清单）。红线
   （2026-09-22 多栈事故先例）：``task serve-schedules`` 不做存量判别，
   serve 存活时再拉起=双 Runner 抢活；部分存活只告警待人，绝不自动补；
-- dead：三进程全无——复核仍 dead 才 ``task serve-schedules`` 拉起
-  （PREFECT_HOME/PREFECT_API_URL 语义由 Taskfile 环境承载，此处不传），
-  拉起落账 ``.scratch/watchdog.log``（晨检第 31 项读 24h 拉起次数）。
+- dead：三进程全无——**flock 拉起互斥**（``.scratch/watchdog.lock``，
+  持锁跨 spawn+确认窗；锁内重探见 serve 组件在役即 abort——他方已拉起）
+  → **异己 goalx 栈守卫**（任一 venv 的 goalx 实体在场即 hold 拒绝，
+  防多栈）→ ``task serve-schedules`` 拉起（PREFECT_HOME/PREFECT_API_URL
+  语义由 Taskfile 环境承载，此处不传），拉起落账 ``.scratch/watchdog.log``
+  （晨检第 31 项读 24h 拉起次数；pid 字段 pgid 语义——start_new_session
+  下 task 包装进程即进程组长，收队姿势 ``kill -- -<pid>`` TERM 整组）。
 
 进程判别按命令行 **venv 路径**，不按端口（ditto 占 Prefect 默认 4200，
 goalx 专端口 4201 只是旁证）：goalx 三组件的实体进程命令行同时含 goalx
@@ -28,12 +32,15 @@ watchdog 自身跑在 serve 进程里，deployment 路径能观察到的常态�
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,12 +66,19 @@ _COMPONENT_SIGNATURES: tuple[tuple[str, str], ...] = (
 #: serve-schedules 承载的两组件（API 是独立 task server，不在拉起面）
 _SERVE_COMPONENTS = (PREFECT_SERVER, SCHEDULES)
 
+#: 异己 goalx 栈签名（任一 venv 的 goalx 实体在场即拒绝拉起——多栈防线：
+#: 其他 checkout/worktree 的 serve 若在跑，本栈拉起=双 Runner 抢活面）
+_FOREIGN_SIGNATURES = ("-m goalx_backend.schedules", "-m goalx_backend.server")
+_ANY_VENV_HINT = "/.venv/bin/"
+
 _EVIDENCE_MAX_CHARS = 160
 _PGREP_TIMEOUT_SECONDS = 10.0
 _CONFIRM_SECONDS = 90.0
 _POLL_SECONDS = 3.0
 
 WATCHDOG_LOG_NAME = "watchdog.log"
+_LOCK_NAME = "watchdog.lock"
+_FOREIGN_LEDGER_MAX_CHARS = 400
 
 
 class ProbeError(RuntimeError):
@@ -79,6 +93,9 @@ class StackHealth:
     alive: tuple[str, ...]
     missing: tuple[str, ...]
     evidence: tuple[str, ...]  # "组件=命中命令行(截断)"——WARNING/取证用
+    # 异己 goalx 栈（任一 venv 的 goalx 实体，非本 venv）命令行清单（截断）
+    # ——dead 拉起守卫用（F2 多栈防线）；缺省空（直构测试形态）
+    foreign: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,7 +127,9 @@ def classify_stack(cmdlines: Sequence[str], *, venv_marker: str) -> StackHealth:
 
     组件在役=存在命令行**同时**含 venv 标记与组件签名（ditto 的 prefect
     server、uv/task 包装进程不含 goalx venv 路径，不误计）。空标记拒绝
-    （空串匹配一切命令行，判别失效=可能盲拉起双栈）。
+    （空串匹配一切命令行，判别失效=可能盲拉起双栈）。附带异己 goalx 栈
+    清单（任一 venv 的 goalx 实体、非本 venv——ditto 无 goalx 签名不误计，
+    uv/task 包装进程无 venv 路径不计）。
     """
     if not venv_marker:
         raise ValueError("venv_marker 为空：空标记匹配一切命令行，判别失效")
@@ -133,11 +152,19 @@ def classify_stack(cmdlines: Sequence[str], *, venv_marker: str) -> StackHealth:
         status = DEAD
     else:
         status = PARTIAL
+    foreign = tuple(
+        cmd[:_EVIDENCE_MAX_CHARS]
+        for cmd in cmdlines
+        if _ANY_VENV_HINT in cmd
+        and venv_marker not in cmd
+        and any(signature in cmd for signature in _FOREIGN_SIGNATURES)
+    )
     return StackHealth(
         status=status,
         alive=tuple(alive),
         missing=tuple(missing),
         evidence=tuple(evidence),
+        foreign=foreign,
     )
 
 
@@ -189,6 +216,29 @@ def watchdog_log_path() -> Path:
     return default_repo_root() / ".scratch" / WATCHDOG_LOG_NAME
 
 
+def pullup_lock_path() -> Path:
+    """拉起互斥锁文件路径（主仓库 .scratch/watchdog.lock）。"""
+    return default_repo_root() / ".scratch" / _LOCK_NAME
+
+
+@contextmanager
+def _flock_exclusive(path: Path) -> Generator[None]:
+    """
+    独占 flock 锁（阻塞获取；进程退出自动释放）。
+
+    flock 按打开文件描述互斥——同进程两把 fd 亦互斥（并发周期能真串行化，
+    POSIX record lock 无此性质故取 flock）；Popen close_fds 默认不向拉起
+    子进程泄漏锁 fd，锁随本周期 with 块释放。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _serve_up(health: StackHealth) -> bool:
     """serve-schedules 承载的两组件（prefect server+schedules）是否在役。"""
     return all(component in health.alive for component in _SERVE_COMPONENTS)
@@ -208,9 +258,12 @@ def pull_up_stack(
 
     - 脱离会话（start_new_session）+ 输出追加 ``.scratch/prefect-serve.log``
       （文档化常驻姿势 ``nohup task serve-schedules >> … &`` 的等价物）；
+      start_new_session ⇒ task 包装进程即新会话/进程组长（pid==pgid），
+      收队姿势 ``kill -- -<pid>``（TERM 整组）——只 pkill 包装进程会留
+      孤儿 Runner 抢活（9-22 事故实录）；
     - 确认窗内轮询 serve 两组件在役即 "up"；task 包装进程退出即
       "exit:<rc>"（起失败）；窗尽仍未见即 "timeout"——超时**不 kill**：
-      杀包装进程留孤儿 Runner 抢活是 2026-09-22 事故实录，宁可留人查。
+      宁可留人查。
     """
     root = repo_root if repo_root is not None else default_repo_root()
     serve_log = root / ".scratch" / "prefect-serve.log"
@@ -231,7 +284,6 @@ def pull_up_stack(
                 pid=None,
                 state_after="unknown",
             )
-    health = probe()
     checks = max(1, int(confirm_seconds / poll_seconds))
     for _ in range(checks):
         health = probe()
@@ -241,25 +293,14 @@ def pull_up_stack(
         if rc is not None:
             return PullupResult(f"exit:{rc}", proc.pid, health.status)
         sleep(poll_seconds)
-    return PullupResult("timeout", proc.pid, health.status)
+    # timeout 的 state_after 取离窗尽最近一次探测（锁内重探语义同源）
+    return PullupResult("timeout", proc.pid, probe().status)
 
 
-def append_pullup_event(
-    path: Path,
-    *,
-    now: datetime,
-    reason: str,
-    outcome: str,
-    pid: int | None,
-    state_after: str,
-) -> None:
-    """拉起动作落账一行（append-only；晨检按 ts + event=pullup 计数）。"""
+def append_ledger_event(path: Path, *, now: datetime, event: str, detail: str) -> None:
+    """事件落账一行（append-only；晨检只计 event=pullup 行，他事件旁证）。"""
     stamp = now.astimezone(UTC).isoformat(timespec="seconds")
-    pid_note = pid if pid is not None else "n/a"
-    line = (
-        f"{stamp} event=pullup reason={reason} outcome={outcome}"
-        + f" pid={pid_note} state_after={state_after}\n"
-    )
+    line = f"{stamp} event={event} {detail}\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(line)
@@ -291,6 +332,7 @@ def run_watchdog_cycle(
     probe: Callable[[], StackHealth] = probe_stack,
     spawn: Callable[[], PullupResult] = pull_up_stack,
     log_path: Path | None = None,
+    lock_path: Path | None = None,
     now: datetime | None = None,
 ) -> dict[str, object]:
     """
@@ -298,11 +340,14 @@ def run_watchdog_cycle(
 
     - healthy：no-op（debug 一行——常态静默，serve 日志不涨）；
     - partial：零动作 + WARNING（存活清单供人工；红线：不自动补）；
-    - dead：复核仍 dead 才拉起（判定与拉起之间窗口内栈被人工拉起=防双栈
-      闸）+ 落账；复核翻态=abort 只告警；
+    - dead：flock 拉起互斥（持锁跨 spawn+确认窗，并发周期串行化）→
+      锁内重探（见 serve 组件在役即 abort——他方已拉起，防双栈）→
+      异己 goalx 栈（任一 venv 实体）在场即 hold 拒绝（多栈防线）→
+      拉起 + 落账；
     - 探测失败：零动作（fail-closed——枚举不可用不得盲拉起）。
     """
     resolved_now = now or datetime.now(UTC)
+    resolved_log = log_path if log_path is not None else watchdog_log_path()
     try:
         health = probe()
     except ProbeError as exc:
@@ -325,37 +370,81 @@ def run_watchdog_cycle(
             "missing": list(health.missing),
             "evidence": list(health.evidence),
         }
-    try:
-        recheck = probe()
-    except ProbeError as exc:
-        logger.error("watchdog dead 复核探测失败，零动作（fail-closed）：{}", exc)
-        return {"state": "probe-error", "action": "none", "error": str(exc)}
-    if recheck.status != DEAD:
-        logger.warning(
-            "watchdog: dead 复核翻态为 {} ——中止拉起（防双栈叠加）", recheck.status
-        )
-        return {"state": DEAD, "action": "abort", "recheck": recheck.status}
-    logger.warning("watchdog: 栈全死（三进程皆无）——task serve-schedules 拉起")
-    try:
-        result = spawn()
-    except Exception as exc:  # 拉起面任何异常都落账可见，不炸周期（flow 失败面弱于账）
-        logger.exception("watchdog 拉起异常")
-        result = PullupResult(
-            outcome=f"spawn-error:{type(exc).__name__}",
-            pid=None,
-            state_after="unknown",
-        )
-    try:
-        append_pullup_event(
-            log_path if log_path is not None else watchdog_log_path(),
-            now=resolved_now,
-            reason=DEAD,
-            outcome=result.outcome,
-            pid=result.pid,
-            state_after=result.state_after,
-        )
-    except OSError as exc:  # 拉起已成功，落账失败只告警不回滚不炸周期
-        logger.error("watchdog 拉起落账失败（动作已执行）：{}", exc)
+    return _locked_dead_action(
+        probe=probe,
+        spawn=spawn,
+        log=resolved_log,
+        lock=lock_path if lock_path is not None else pullup_lock_path(),
+        now=resolved_now,
+    )
+
+
+def _locked_dead_action(
+    *,
+    probe: Callable[[], StackHealth],
+    spawn: Callable[[], PullupResult],
+    log: Path,
+    lock: Path,
+    now: datetime,
+) -> dict[str, object]:
+    """死态处置：拉起互斥锁内「重探 → 异己守卫 → spawn+确认窗 → 落账」。"""
+    with _flock_exclusive(lock):
+        try:
+            recheck = probe()
+        except ProbeError as exc:
+            logger.error("watchdog dead 锁内重探失败，零动作（fail-closed）：{}", exc)
+            return {"state": "probe-error", "action": "none", "error": str(exc)}
+        if _serve_up(recheck):
+            logger.warning(
+                "watchdog: dead 锁内重探见 serve 组件在役（{}）——中止拉起"
+                + "（他方已拉起，防双栈）",
+                recheck.status,
+            )
+            return {"state": DEAD, "action": "abort", "recheck": recheck.status}
+        if recheck.foreign:
+            logger.warning(
+                "watchdog: 异己 goalx 栈在场（任一 venv 实体）——拒绝拉起"
+                + "（防多栈/孤儿 Runner），清单：{}",
+                list(recheck.foreign),
+            )
+            _append_ledger_safely(
+                log,
+                now=now,
+                event="foreign-hold",
+                detail=(
+                    f"reason=foreign-stack outcome=hold state_after={recheck.status}"
+                    + f" foreign_n={len(recheck.foreign)} foreign="
+                    + " ; ".join(recheck.foreign)[:_FOREIGN_LEDGER_MAX_CHARS]
+                ),
+            )
+            return {
+                "state": DEAD,
+                "action": "hold",
+                "foreign": list(recheck.foreign),
+            }
+        logger.warning("watchdog: 栈全死（三进程皆无）——task serve-schedules 拉起")
+        try:
+            result = spawn()
+        except (
+            Exception
+        ) as exc:  # 拉起面任何异常都落账可见，不炸周期（flow 失败面弱于账）
+            logger.exception("watchdog 拉起异常")
+            result = PullupResult(
+                outcome=f"spawn-error:{type(exc).__name__}",
+                pid=None,
+                state_after="unknown",
+            )
+    # pid 字段 pgid 语义：start_new_session ⇒ pid==pgid（收队 kill -- -<pid>）
+    pid_note = f"{result.pid}(pgid)" if result.pid is not None else "n/a"
+    _append_ledger_safely(
+        log,
+        now=now,
+        event="pullup",
+        detail=(
+            f"reason={DEAD} outcome={result.outcome}"
+            + f" pid={pid_note} state_after={result.state_after}"
+        ),
+    )
     return {
         "state": DEAD,
         "action": "pullup",
@@ -365,8 +454,23 @@ def run_watchdog_cycle(
     }
 
 
+def _append_ledger_safely(
+    path: Path, *, now: datetime, event: str, detail: str
+) -> None:
+    """落账（OSError 只告警不炸周期——拉起已执行/拒绝已定，账面不回滚）。"""
+    try:
+        append_ledger_event(path, now=now, event=event, detail=detail)
+    except OSError as exc:
+        logger.error("watchdog 落账失败（event={}，动作已定）：{}", event, exc)
+
+
 def main(probe_only: bool = False) -> int:
-    """手动/演练入口（``python -m goalx_backend.watchdog`` / ``goalx watchdog``）。"""
+    """
+    手动/演练入口（``python -m goalx_backend.watchdog`` / ``goalx watchdog``）。
+
+    rc：周期态 probe-error 或拉起 spawn-error 返 1（演练脚本/launchd 可判
+    失败）；其余 0；probe-only 成功恒 0。
+    """
     if probe_only:
         health = probe_stack()
         payload: dict[str, object] = {
@@ -374,11 +478,17 @@ def main(probe_only: bool = False) -> int:
             "alive": list(health.alive),
             "missing": list(health.missing),
             "evidence": list(health.evidence),
+            "foreign": list(health.foreign),
         }
+        rc = 0
     else:
         payload = run_watchdog_cycle()
+        failed = payload.get("state") == "probe-error" or str(
+            payload.get("outcome", "")
+        ).startswith("spawn-error")
+        rc = 1 if failed else 0
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    return 0
+    return rc
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
