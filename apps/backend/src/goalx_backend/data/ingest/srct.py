@@ -1611,6 +1611,10 @@ def _page_sha(page: bytes) -> str:
 
 #: 全 XI 侧判据（E-70 回补账口径：11+11 入 XI 面，票 07 分层账 L4）
 _XI_SIDE_FULL = 11
+#: pre-fix 垃圾形态判定阈（票 14）：v3 backupPlay2 变体吞替补的残留行
+#: 单侧首发膨胀（XI+替补并流 ≈16-20 人）下界——正常 XI 恒 11，sub-11 为
+#: 源侧真缺员形态（票 11 普查余 18 页十人vs十人实证），均 <12 不误吞
+_BACKFILL_GARBAGE_STARTERS_MIN = 12
 #: 回补账 parse_failed 样本上限（防账目膨胀；全额走分桶计数）
 _BACKFILL_EXAMPLES_MAX = 10
 #: 回补账分桶键（outcome 计数 + 追加数）
@@ -1618,6 +1622,7 @@ _BACKFILL_TALLY_KEYS = (
     "recovered_11_11",
     "recovered_partial",
     "still_empty",
+    "still_garbage",
     "raw_missing",
     "parse_error",
     "appended",
@@ -1666,10 +1671,44 @@ def _corpus_fallback_sides(
     )
 
 
+def _is_garbage_shape_side(starters: list[object], bench: list[object]) -> bool:
+    """
+    单侧 pre-fix 垃圾形态（票 14 判定式写死）：
+
+    ``len(starters) >= _BACKFILL_GARBAGE_STARTERS_MIN(12) and len(bench) == 0``
+
+    ——v3「backupPlay 前缀失配变体」把替补并入首发（starters 膨胀至
+    11+替补数 ≈16-20）同时 bench 吞尽为 0 的复合签名（2019-20 E0/E1
+    732 场 latest-wins 残留：(18,18,0,0)×721、(18,17,0,0)×6、(17,18,0,0)×3
+    及零星）。正常 11/11 行、双侧空行（11b 语义）、sub-11 真缺员行均不
+    命中；两条件须同时成立——首发膨胀而替补在册非本 bug 形态不误吞。
+    """
+    return len(starters) >= _BACKFILL_GARBAGE_STARTERS_MIN and not bench
+
+
+def _lineup_is_garbage_shape(lineup: Mapping[str, object]) -> bool:
+    """Lineup 任一侧命中 pre-fix 垃圾形态签名（选择与复检共用单源）。"""
+    return _is_garbage_shape_side(
+        cast("list[object]", lineup.get("home_starters") or []),
+        cast("list[object]", lineup.get("home_bench") or []),
+    ) or _is_garbage_shape_side(
+        cast("list[object]", lineup.get("away_starters") or []),
+        cast("list[object]", lineup.get("away_bench") or []),
+    )
+
+
 def _select_backfill_targets(
     store: CorpusStore, version: str, wanted: set[str] | None
 ) -> dict[str, dict[str, object]]:
-    """当前版本空 starters 行 → 目标集（每 sid 末次出现=append 序时间序）。"""
+    """
+    当前版本回补目标行 → 目标集（每 sid 末次出现=append 序时间序）。
+
+    目标=latest-wins 行 lineup 命中任一回补签名：①双侧 starters 全空
+    （11b 死区签名，票 07 分层账 L3=0 形态）；②任一侧 pre-fix 垃圾形态
+    （票 14 判定式见 :func:`_is_garbage_shape_side`——starters≥12 且
+    bench==0 的 partial 行族，2019-20 E0/E1 732 场）。修复行 latest-wins
+    11+11（或非垃圾形态）后两签名均不命中=幂等。
+    """
     latest: dict[str, dict[str, object]] = {}
     for line in store.iter_bronze_lines(SRCT_PROVIDER, DETAIL_DATASET):
         row = cast("dict[str, object]", json.loads(line))
@@ -1686,7 +1725,7 @@ def _select_backfill_targets(
         lineup = cast("dict[str, object]", payload.get("lineup") or {})
         hs = cast("list[object]", lineup.get("home_starters") or [])
         as_ = cast("list[object]", lineup.get("away_starters") or [])
-        if not hs and not as_:
+        if (not hs and not as_) or _lineup_is_garbage_shape(lineup):
             targets[sid] = row
     return targets
 
@@ -1710,8 +1749,10 @@ def _backfill_one(
     """
     单目标处理：raw 重解析 → {outcome, page?, payload?, error?}。
 
-    outcome ∈ {recovered_11_11, recovered_partial, still_empty, raw_missing,
-    parse_error}——recovered* 携带 page/payload 供调用方追加。
+    outcome ∈ {recovered_11_11, recovered_partial, still_empty, still_garbage,
+    raw_missing, parse_error}——recovered* 携带 page/payload 供调用方追加。
+    still_garbage（票 14）=重解析仍命中 pre-fix 垃圾形态签名：不追加——
+    否则 latest-wins 永远垃圾 ⇒ 每次复跑重复追加破坏幂等；如实单列对账。
     """
     sides = _backfill_target_sides(old_row, sid_teams)
     if not store.has(SRCT_PROVIDER, DETAIL_DATASET, sid):
@@ -1727,6 +1768,8 @@ def _backfill_one(
     }
     if not any(counts[key] for _team, key in sides):
         return {"outcome": "still_empty"}
+    if _lineup_is_garbage_shape(lineup):
+        return {"outcome": "still_garbage"}
     both = all(n == _XI_SIDE_FULL for n in counts.values())
     return {
         "outcome": "recovered_11_11" if both else "recovered_partial",
@@ -1766,19 +1809,24 @@ def backfill_detail_lineups(
     sid_teams: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, object]:
     """
-    E-70 死区回补：空 starters 行 raw 重解析追加修复行（票 11）。
+    E-70 死区回补：空 starters 行+pre-fix 垃圾形态行 raw 重解析追加修复行。
 
-    edge-correct 票 11；append-only，消费面 latest-wins。
-    目标=当前解析器版本 bronze 行中 lineup 首发双侧全空者（死区签名——
-    票 07 分层账 L3=0 形态）；修复行 fetched_at=回补时刻 → prematch/
+    edge-correct 票 11/14；append-only，消费面 latest-wins。
+    目标=当前解析器版本 bronze latest-wins 行 lineup 命中任一回补签名：
+    ①首发双侧全空（票 11 死区签名——票 07 分层账 L3=0 形态）；②任一侧
+    pre-fix 垃圾形态（票 14 判定式见 :func:`_is_garbage_shape_side`：
+    starters≥12 且 bench==0——2019-20 E0/E1 732 场 v3 吞替补残留，raw
+    100% 在档零网络可恢复）。修复行 fetched_at=回补时刻 → prematch/
     XI 面装载的 latest-wins 判定自然胜出，旧行保留（append-only 审计）。
-    raw 缺/重解析仍空/解析异常各单列不写行；幂等=修复行 starters 非空
-    不再入选。对账账目含**逐队覆盖行**（队名取旧行 payload.meta，缺位以
-    ``sid_teams``（corpus sid→(home,away)，correctness F4）兜底归属，双缺
-    计 "?" 行）——静默零覆盖可见（31 队别名 no_mapping 先例纪律）。
+    raw 缺/重解析仍空/重解析仍垃圾/解析异常各单列不写行；幂等=修复行
+    两签名均不命中不再入选。对账账目含**逐队覆盖行**（队名取旧行
+    payload.meta，缺位以 ``sid_teams``（corpus sid→(home,away)，
+    correctness F4）兜底归属，双缺计 "?" 行）——静默零覆盖可见（31 队
+    别名 no_mapping 先例纪律）。
     apply 修复行按 ``BACKFILL_APPEND_BATCH``/批批量追加（correctness F5
     ——逐行 append=每行一个截断 gzip member 崩溃窗口；崩在批间=已落批行
-    latest-wins 非空不再入选，重跑零重复）。dry_run=True 只读对账零写入。
+    latest-wins 签名不命中不再入选，重跑零重复）。dry_run=True 只读
+    对账零写入。
     """
     version = BRONZE_VERSIONS[DETAIL_DATASET]
     now = fetched_at or utc_now_iso()
