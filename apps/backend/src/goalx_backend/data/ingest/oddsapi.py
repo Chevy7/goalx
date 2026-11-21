@@ -25,6 +25,7 @@ import httpx
 
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import observations
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import utc_now_iso
@@ -297,6 +298,9 @@ def store_events(
         conn,
         [(event.event_id, event.home_team, event.away_team) for event in events],
     )
+    # 排除名单 (fixture, odds_api:book) 对零写入（批 3 与 propline 同闸：
+    # 不可用名单约束新采集）
+    excluded_sources = ix_store.excluded_fixture_sources(conn)
     joined_fixtures = conn.execute(
         "SELECT id, odds_api_event_id FROM fixtures WHERE odds_api_event_id IS NOT NULL"
     ).fetchall()
@@ -306,6 +310,8 @@ def store_events(
             continue
         captured = event.last_update_utc or event.observed_at
         for book, prices in event.books.items():
+            if (int(row["id"]), f"odds_api:{book}") in excluded_sources:
+                continue
             for selection, odds in prices.items():
                 snapshot_id = fx_store.insert_odds_snapshot(
                     conn,

@@ -731,6 +731,134 @@ def bind_verified(
     conn.commit()
 
 
+_SIDE_TO_SELECTION = {"home": "h", "away": "a", "draw": "d"}
+
+
+def _bound_event_books_by_side(event: dict[str, Any]) -> dict[str, dict[str, float]]:
+    """
+    绑定事件的逐书三向（回填专用）：outcome ``side`` 字段直读。
+
+    生产 ``_book_prices`` 按 outcome 名与事件主客名推导（票 35 纪律），
+    遇短名（"Monaco" vs "AS Monaco"）整书丢弃——哨兵只采到了名字全等
+    的事件。回填的事件身份已由批 1 双侧重验钉死（绑定事件），``side``
+    是源侧显式声明，直读不做名字推导；三向不全的书不入。
+    """
+    books: dict[str, dict[str, float]] = {}
+    for bookmaker in event.get("bookmakers", []):
+        prices: dict[str, float] = {}
+        for market in bookmaker.get("markets", []):
+            if market.get("key") != "h2h":
+                continue
+            for outcome in market.get("outcomes", []):
+                price = american_to_decimal(outcome.get("price"))
+                side = _SIDE_TO_SELECTION.get(str(outcome.get("side")))
+                if price is None or price <= 1 or side is None:
+                    continue
+                prices[side] = price
+        if len(prices) == len(_SIDE_TO_SELECTION):
+            books[str(bookmaker["key"])] = prices
+    return books
+
+
+def backfill_verified_binds(
+    conn: sqlite3.Connection,
+    *,
+    raw_root: Path,
+    apply: bool = True,
+) -> dict[str, Any]:
+    """
+    批 3 承接（srct-identity-repair）：显式验证绑定的归档事件回填入哨兵面。
+
+    逐绑定（``propline_verified_binds``）重读归档 raw（零网络）抽取绑定
+    事件的逐书价，经 ``store_events`` 落 odds_snapshots——v70 定点解除后
+    写口对该对重开，正确重绑（683467）的行拿新 id 天然在错价行级隔离集
+    之外，哨兵第二源腿自此可读到合格收盘。raw 缺席/解析失败如实计数
+    （failed），不硬凑；``apply=False`` 只读盘点。
+    """
+    binds = conn.execute(
+        """
+        SELECT b.fixture_id, b.event_id, b.sport_key, f.propline_event_id
+        FROM propline_verified_binds b
+        JOIN fixtures f ON f.id = b.fixture_id
+        ORDER BY b.fixture_id
+        """
+    ).fetchall()
+    # 归档观测清单一次取齐（逐绑定复用——回填零网络，只读 sqlite）
+    obs_rows = conn.execute(
+        """
+        SELECT id, raw_ref, observed_at, endpoint FROM quote_observations
+        WHERE source = 'propline' AND raw_ref IS NOT NULL ORDER BY id
+        """
+    ).fetchall()
+    report: dict[str, Any] = {"binds": [], "snapshots": 0, "duplicate_snapshots": 0}
+    for row in binds:
+        entry: dict[str, Any] = {
+            "fixture_id": int(row["fixture_id"]),
+            "event_id": str(row["event_id"]),
+            "binding_current": str(row["propline_event_id"] or "")
+            == str(row["event_id"]),
+            "observations_scanned": 0,
+            "observations_with_event": 0,
+            "raw_unreadable": 0,
+            "events": [],
+        }
+        events: list[ParsedEvent] = []
+        for obs in obs_rows:
+            entry["observations_scanned"] += 1
+            try:
+                body = observations.read_raw(raw_root, str(obs["raw_ref"]))
+                raw_events = json.loads(body)
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                entry["raw_unreadable"] += 1
+                continue
+            if not isinstance(raw_events, list):
+                continue
+            matched = [
+                e
+                for e in cast("list[dict[str, Any]]", raw_events)
+                if str(e.get("id")) == str(row["event_id"])
+            ]
+            if not matched:
+                continue
+            books = _bound_event_books_by_side(matched[0])
+            if not books:
+                continue
+            entry["observations_with_event"] += 1
+            events.append(
+                ParsedEvent(
+                    event_id=str(row["event_id"]),
+                    sport_key=str(row["sport_key"]),
+                    home_team=str(matched[0].get("home_team") or ""),
+                    away_team=str(matched[0].get("away_team") or ""),
+                    commence_utc=str(matched[0].get("commence_time") or ""),
+                    books=books,
+                    last_update_utc=_iso_to_seconds(matched[0].get("last_update")),
+                    observed_at=str(obs["observed_at"]),
+                    observation_id=int(obs["id"]),
+                )
+            )
+        entry["events"] = [
+            {"observed_at": e.observed_at, "books": sorted(e.books)} for e in events
+        ]
+        if apply and events and entry["binding_current"]:
+            # store_events 按 event_id 收敛同 id 事件——回填=同一事件的
+            # 多次历史观测，逐观测落库（每次一行三向）
+            meta = {
+                "backfill": "srct-identity-batch3",
+                "bind": f"{row['fixture_id']}:{row['event_id']}",
+            }
+            for event in events:
+                stored = store_events(conn, [event], meta=meta)
+                entry["snapshots"] = entry.get("snapshots", 0) + stored.snapshots
+                entry["duplicate_snapshots"] = (
+                    entry.get("duplicate_snapshots", 0) + stored.duplicate_snapshots
+                )
+                report["snapshots"] += stored.snapshots
+                report["duplicate_snapshots"] += stored.duplicate_snapshots
+        report["binds"].append(entry)
+    return report
+
+
 def join_fixtures(conn: sqlite3.Connection, events: list[ParsedEvent]) -> JoinReport:
     """
     联赛 + 开球时间窗冷启动 join（镜像 oddsapi.join_fixtures，落 propline 列）。

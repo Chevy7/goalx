@@ -305,11 +305,12 @@ def test_verified_binds_table_append_only(raw_root: Path) -> None:
         )
 
 
-def test_store_events_other_books_flow_pinnacle_still_blocked(
+def test_store_events_verified_binding_all_books_flow(
     raw_root: Path,
 ) -> None:
-    """显式绑定后：非 pinnacle 书价正常入库，(722, propline:pinnacle)
-    quote_source 排除仍压住哨兵书——批 0 止损口径不因重绑松开。"""
+    """批 3 承接：显式绑定后正确事件的全书价（含哨兵书 pinnacle）入库
+    ——v70 已把 (722, propline:pinnacle) 收窄为行级隔离（写口重开），
+    旧错价行的防护在读侧行级排除（见 test_identity_stoploss 承接测试）。"""
     from goalx_backend.data.ingest.oddsapi import ParsedEvent
     from goalx_backend.models import SnapshotPurpose
 
@@ -319,7 +320,6 @@ def test_store_events_other_books_flow_pinnacle_still_blocked(
         " VALUES ('had', ?, ?)",
         [("h", "胜"), ("d", "平"), ("a", "负")],
     )
-    # (722, propline:pinnacle) quote_source 排除已由 v65 种子带入
     conn.execute(
         "UPDATE fixtures SET propline_event_id = '683467',"
         " propline_sport_key = 'soccer_france_ligue_one' WHERE id = 722"
@@ -347,7 +347,7 @@ def test_store_events_other_books_flow_pinnacle_still_blocked(
             "SELECT DISTINCT source FROM odds_snapshots WHERE fixture_id = 722"
         )
     }
-    assert sources == {"propline:betfair_ex_uk"}
+    assert sources == {"propline:pinnacle", "propline:betfair_ex_uk"}
     assert stats.events == 1
 
 
@@ -393,3 +393,96 @@ def test_verify_rejects_non_english_event_via_empty_normalize(raw_root: Path) ->
     assert result["checks"]["home_match"] is False
     assert result["checks"]["away_match"] is False
     assert result["passed"] is False
+
+
+def test_backfill_verified_binds_replays_archive_into_sentinel(
+    raw_root: Path,
+) -> None:
+    """批 3 承接：归档 raw 零网络回填——验证绑定事件价入哨兵面。"""
+    from goalx_backend.data import quote_evidence
+
+    conn = _seed_run_db()
+    conn.executemany(
+        "INSERT OR IGNORE INTO selections (market_code, code, label)"
+        " VALUES ('had', ?, ?)",
+        [("h", "胜"), ("d", "平"), ("a", "负")],
+    )
+    conn.execute(
+        "UPDATE fixtures SET propline_event_id = '683467',"
+        " propline_sport_key = 'soccer_france_ligue_one' WHERE id = 722"
+    )
+    conn.execute(
+        "INSERT INTO propline_verified_binds (fixture_id, event_id, sport_key,"
+        " verified_at, evidence) VALUES (722, '683467',"
+        " 'soccer_france_ligue_one', 't', '{\"passed\": true}')"
+    )
+    # 归档观测两拍：raw 同时含错绑 683463 与正确 683467（生产形态）；
+    # 首拍只含 683463（应被跳过）
+    event_ok = {
+        "id": 683467,
+        "sport_key": "soccer_france_ligue_one",
+        "home_team": "AS Monaco",
+        "away_team": "AJ Auxerre",
+        "commence_time": "2026-11-21T19:45:00Z",
+        "last_update": "2026-11-21T06:00:00Z",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            # american 赔率（票 50 解析口径）：+95/+250/+280
+                            # → decimal 1.95/3.5/3.8；side=回填直读字段
+                            # （生产 payload 形状，名字短形不影响回填）
+                            {"name": "Monaco", "price": 95, "side": "home"},
+                            {"name": "Draw", "price": 250, "side": "draw"},
+                            {"name": "Auxerre", "price": 280, "side": "away"},
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    _seed_observation(
+        conn,
+        raw_root,
+        _raw_body(_event(683463, "Racing Club de Lens", "Toulouse FC")),
+        "2026-11-21T05:00:00+00:00",
+    )
+    # 同刻四场重放形态（spec 验收）：同一 raw 内另有三场同开球事件
+    # （含错绑 683463）——回填/写口只允许验证绑定事件挂价
+    four_event_raw = _raw_body(
+        _event(683463, "Racing Club de Lens", "Toulouse FC"),
+        _event(683468, "Lille", "Nice"),
+        _event(683469, "Lyon", "Rennes"),
+        event_ok,
+    )
+    _seed_observation(conn, raw_root, four_event_raw, "2026-11-21T06:00:00+00:00")
+    conn.commit()
+
+    dry = propline.backfill_verified_binds(conn, raw_root=raw_root, apply=False)
+    assert dry["snapshots"] == 0  # dry-run 零写入
+    assert dry["binds"][0]["observations_with_event"] == 1
+    assert dry["binds"][0]["observations_scanned"] == 2
+
+    report = propline.backfill_verified_binds(conn, raw_root=raw_root, apply=True)
+    assert report["snapshots"] == 3  # 三向一拍
+    # 同刻四场重放：其余三场（含错绑 683463）零挂价
+    only = conn.execute(
+        "SELECT COUNT(DISTINCT meta) FROM odds_snapshots WHERE fixture_id = 722"
+    ).fetchone()[0]
+    assert int(only) == 1
+    meta = conn.execute(
+        "SELECT DISTINCT meta FROM odds_snapshots WHERE fixture_id = 722"
+    ).fetchone()[0]
+    assert "srct-identity-batch3" in str(meta)
+    # 哨兵第二源腿自此可读（captured < kickoff），值来自回填行
+    triplet = quote_evidence.propline_pinnacle_closing_triplet(
+        conn, 722, "2026-11-21T19:45:00+00:00"
+    )
+    assert triplet == (1.95, 3.5, 3.8)
+    # 幂等：重放零新行（唯一键吸收）
+    again = propline.backfill_verified_binds(conn, raw_root=raw_root, apply=True)
+    assert again["snapshots"] == 0
+    assert again["duplicate_snapshots"] == 3

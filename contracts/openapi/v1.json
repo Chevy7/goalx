@@ -5358,6 +5358,21 @@
             "type": "integer",
             "title": "Eu Books",
             "default": 0
+          },
+          "eu_basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "srct",
+                  "legacy_odds_api"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eu Basis"
           }
         },
         "type": "object",

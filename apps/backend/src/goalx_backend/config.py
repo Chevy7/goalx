@@ -134,6 +134,10 @@ class Settings(BaseSettings):
     odds_api_monthly_credit_budget: float = 480.0
     # 冻结采集范围（票 37 运行协议）：逗号分隔 sport key；空=动态发现全部足球
     odds_api_sport_scope: str | None = None
+    # 轨二定向锚拉取闸（srct-identity-repair 批 3 主源职责）：默认关——
+    # 常态零 Odds API 外呼（corpus 链场证据直读源T），旧事件绑定的定向拉取
+    # 属显式备用口径，开启时以任务统计 anchor_pulls>0 留审计痕迹
+    track2_odds_api_pull: bool = False
 
     # --- PropLine 免费层（票 50 互备源）：按请求数/天计费，非 credit ---
     propline_base_url: str = "https://api.prop-line.com/v1"

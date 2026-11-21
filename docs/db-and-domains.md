@@ -336,6 +336,12 @@ erDiagram
     quote_observations {
         INTEGER id PK
     }
+    quote_snapshot_exclusions {
+        INTEGER id PK
+    }
+    quote_source_rescinds {
+        INTEGER id PK
+    }
     rag_embeddings {
         TEXT namespace PK
     }
@@ -990,6 +996,39 @@ append-only 触发器：`srcb_change_runs_no_delete`、`srcb_change_runs_no_upda
 
 唯一键 `UNIQUE(`market_code`, `period_no`)`
 <!-- schema-doc:END:table:pool_state_quarantine -->
+<!-- schema-doc:BEGIN:table:quote_snapshot_exclusions -->
+#### `quote_snapshot_exclusions`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `snapshot_id` | INTEGER | NOT NULL |
+| `fixture_id` | INTEGER | NOT NULL |
+| `source` | TEXT | NOT NULL |
+| `reason` | TEXT | NOT NULL |
+| `evidence_ref` | TEXT | NOT NULL，DEFAULT '' |
+| `created_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`snapshot_id`)`
+
+append-only 触发器：`quote_snapshot_exclusions_no_delete`、`quote_snapshot_exclusions_no_update`
+<!-- schema-doc:END:table:quote_snapshot_exclusions -->
+<!-- schema-doc:BEGIN:table:quote_source_rescinds -->
+#### `quote_source_rescinds`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `fixture_id` | INTEGER | NOT NULL |
+| `source` | TEXT | NOT NULL |
+| `reason` | TEXT | NOT NULL |
+| `evidence_ref` | TEXT | NOT NULL，DEFAULT '' |
+| `created_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`fixture_id`, `source`)`
+
+append-only 触发器：`quote_source_rescinds_no_delete`、`quote_source_rescinds_no_update`
+<!-- schema-doc:END:table:quote_source_rescinds -->
 <!-- schema-doc:BEGIN:table:public_shares -->
 #### `public_shares`
 

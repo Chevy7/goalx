@@ -1357,6 +1357,15 @@ def _capture_track2_fixture(
 _AnchorPull = Callable[..., "oddsapi.OddsIngestStats"]
 
 
+def _gate_track2_pulls(
+    settings: Settings, pulls: list[tuple[str, str]]
+) -> tuple[list[tuple[str, str]], int]:
+    """轨二定向拉取闸（批 3 主源职责）：默认关=零 Odds API 外呼。"""
+    if pulls and not settings.track2_odds_api_pull:
+        return [], len(pulls)
+    return pulls, 0
+
+
 def track2_snapshots(
     *,
     now: datetime | None = None,
@@ -1370,7 +1379,9 @@ def track2_snapshots(
     odds-read-switch 小账：原 odds_api 单一过滤 9-25 后结构性零候选）。
     窗口=拍点已过且在 6h 迟到视界内（kickoff ∈ [now+offset−6h, now+offset]）；
     锚书=拍点定向拉取（仅 odds_api 链场；corpus 链场证据直读源T 免拉取，
-    零候选零请求）；竞彩=拍点时点最新 as-of 读（调盘面，龄如实记）；停售
+    零候选零请求；批 3 起定向拉取受 settings.track2_odds_api_pull 闸——
+    默认关=常态零 Odds API 外呼，跳过数入 anchor_pulls_skipped_disabled）；
+    竞彩=拍点时点最新 as-of 读（调盘面，龄如实记）；停售
     边界 purchasable=拍点时点（target_instant）停售状态；迟到补拍
     late_flag。now/pull/decision_at 注入点供测试（缺省=当前时刻/真锚拉取/
     拉取后取当前时刻）——判定 as-of 用 decision_at（拉取后），任务时刻只管
@@ -1406,6 +1417,9 @@ def track2_snapshots(
                 for row in targets
                 if int(row["id"]) in fresh and row["odds_api_event_id"] is not None
             ]
+            # 批 3 主源职责：定向锚拉取=显式备用口径（默认关）——闸在
+            # _gate_track2_pulls（常态零 Odds API 外呼，跳过数如实入账）
+            pulls, pulls_skipped_disabled = _gate_track2_pulls(settings, pulls)
             if pulls:
                 anchor_pull(
                     conn, settings, client, anchor=f"track2_{label}", targets=pulls
@@ -1442,6 +1456,7 @@ def track2_snapshots(
                 "skipped_no_anchor": skipped_no_anchor,
                 "errors": errors,
                 "anchor_pulls": len(pulls),
+                "anchor_pulls_skipped_disabled": pulls_skipped_disabled,
             }
         out["purchasable_corrected"] = rederive_purchasable(conn)
     return out

@@ -365,16 +365,26 @@ def _seed_running_face(db_path: Path) -> None:
     conn = db.connect(db_path)
     db.migrate(conn)
     conn.executemany(_HIST_INSERT, _HIST_SEED)
-    # understat xG 主源行（英超=epl；era2 场 1-2）——与 srct xG 并存验主源优先
-    conn.execute(
+    # understat xG 主源行（批 3 名字身份轮）：五行真名 H1/A1 恰达学习票数
+    # （≥5）→ 双语映射学得、按名配对五场；u6 名字无映射（票数不足/异队）
+    # → 禁兜底诚实弃配（no_mapping 桶，xG 留空不硬凑）
+    conn.executemany(
         """
         INSERT INTO understat_matches
             (match_id, league, season, datetime_utc, home_team_id, home_team,
              away_team_id, away_team, goals_home, goals_away,
              xg_home, xg_away, first_seen_at, observed_at)
-        VALUES ('u1', 'epl', '2024', '2024-10-01T12:00:00', 'h1', 'H1',
-                'a1', 'A1', 1, 2, 0.75, 1.60, '2024-10-02', '2024-10-02')
-        """
+        VALUES (?, 'epl', ?, ?, 'h1', ?, 'a1', ?, ?, ?, ?, ?,
+                '2024-10-02', '2024-10-02')
+        """,
+        [
+            ("u1", "2024", "2024-10-01T12:00:00", "H1", "A1", 1, 2, 0.75, 1.60),
+            ("u2", "2021", "2021-10-02T12:00:00", "H1", "A1", 2, 1, 1.10, 0.90),
+            ("u3", "2021", "2021-10-02T12:00:00", "H1", "A1", 0, 3, 0.30, 2.20),
+            ("u4", "2021", "2021-10-02T12:00:00", "H1", "A1", 1, 1, 1.05, 1.15),
+            ("u5", "2024", "2024-10-02T12:00:00", "H1", "A1", 3, 0, 2.40, 0.20),
+            ("u6", "2024", "2024-10-01T12:00:00", "HX", "AX", 1, 2, 9.90, 9.90),
+        ],
     )
     # 行政判赛排除窗：era1b 场（比分是真的、比赛是假的）
     conn.execute(
@@ -497,8 +507,15 @@ def test_era_layering_and_report(built: Built) -> None:
     assert report.rows == 5
     assert report.fd_paired == 2  # era1 + era2（era1b 排除、era2b/era1c 无 hist 行）
     assert report.admin_flagged == 1
-    assert report.xg_understat == 1
-    assert report.xg_srct == 1  # era2b 走 srct 补位；era1 三场季门内留空
+    # understat 名字身份轮（批 3）：五行真名恰达学习票数全配对；u6 异队
+    # 名无映射禁兜底弃配；xg_srct=0（degraded 面另测 srct 补位分支）
+    assert report.xg_understat == 5
+    assert report.xg_srct == 0
+    assert report.understat_paired == 5
+    assert report.understat_no_mapping == 1
+    assert report.understat_no_candidate == 0
+    assert report.understat_ambiguous == 0
+    assert report.fd_fallback_refused == 0
     assert report.elo_rows == 1
     # 收盘族全时代物化（票 15）：era2 两场 + era1c 早季一场
     assert report.close1x2_rows == 3
@@ -513,7 +530,7 @@ def test_era_layering_and_report(built: Built) -> None:
     assert report.pit_rows == 5  # 双锚切片全时代（AH 锚轨迹 2016 起在档）
     assert report.face_inputs == {
         "hist_matches_rows": 3,
-        "understat_rows": 1,
+        "understat_rows": 6,
         "admin_exclusions": 4,
     }
 
@@ -555,18 +572,20 @@ def test_fdhist_pairing_maturity_and_admin(built: Built) -> None:
 
 
 def test_xg_source_discipline(built: Built) -> None:
-    """xG 一行一源：understat 主源优先（配对胜出），srct 补位。"""
+    """xG 一行一源：understat 主源（名字身份轮配对胜出）按名取值。"""
     _store, settings, _report = built
     rows = _gold_rows(settings)
     assert rows[ERA2_SID]["xg_source"] == "understat"
     assert rows[ERA2_SID]["xg_home"] == pytest.approx(0.75)
     assert rows[ERA2_SID]["xg_away"] == pytest.approx(1.60)
-    # era1（2021）在源T stats 季门（2024/25+）外：诚实留空不补
-    assert rows[ERA1_SID]["xg_source"] is None
-    assert rows[ERA1_SID]["xg_home"] is None
-    # era2b 无 understat 行 → srct 补位（一行一源）
-    assert rows[ERA2B_SID]["xg_source"] == "srct"
-    assert rows[ERA2B_SID]["xg_home"] == pytest.approx(0.71)
+    # 名字身份轮（批 3）：同日三场 2021 各按比分+双侧真名取对——u6 异队
+    # 名（同比分同日）禁兜底不串场；era1c 取 u4（1-1）非 u3（0-3）
+    assert rows[ERA1_SID]["xg_source"] == "understat"
+    assert rows[ERA1_SID]["xg_home"] == pytest.approx(1.10)
+    assert rows[ERA1X_SID]["xg_home"] == pytest.approx(0.30)
+    assert rows[ERA1C_SID]["xg_home"] == pytest.approx(1.05)
+    assert rows[ERA2B_SID]["xg_source"] == "understat"
+    assert rows[ERA2B_SID]["xg_home"] == pytest.approx(2.40)
     assert rows[ERA1_SID]["elo_home_pre"] is None  # elo 只种了 era2 行
     assert rows[ERA2_SID]["elo_home_pre"] == pytest.approx(1500.0)
 
@@ -720,7 +739,7 @@ def test_version_stamp_idempotent_and_digest(built: Built) -> None:
     assert meta["close1x2_coverage"] == first.close1x2_coverage
     assert meta["face_inputs"] == {
         "hist_matches_rows": 3,
-        "understat_rows": 1,
+        "understat_rows": 6,
         "admin_exclusions": 4,
     }
     assert set(meta["input_digests"]) == {
@@ -1040,6 +1059,12 @@ def test_srct_xg_unknown_partition_excluded(built: Built) -> None:
     import pyarrow.compute as pc
 
     store, settings, _report = built
+    # 本测观察 srct 近代源路径：撤掉 era1/era2b 的 understat 主源行，令两场
+    # 走 srct 补位（主源优先纪律下的分支覆盖）
+    face = db.connect(settings.db_path)
+    face.execute("DELETE FROM understat_matches WHERE match_id IN ('u2', 'u5')")
+    face.commit()
+    face.close()
     root = store.silver_path("srct", "xg_observation")
     for part in list(root.glob("season=*/competition=*/data.parquet")):
         table = pq.read_table(part)
@@ -1057,7 +1082,12 @@ def test_srct_xg_unknown_partition_excluded(built: Built) -> None:
     rows = _gold_rows(settings)
     assert rows[ERA1_SID]["xg_source"] is None  # _unknown 不进近代源
     assert rows[ERA2B_SID]["xg_source"] == "srct"  # 正常 2024/25 行不受影响
-    assert report.xg_srct == 1
+    # 撤两行使双语映射票数跌回 3（<5）→ 名字身份轮整体失配——票数门槛
+    # 有齿：全部诚实回退 srct/留空，不退回比分+日期兜底
+    assert rows[ERA2_SID]["xg_source"] == "srct"
+    assert report.xg_srct == 2
+    assert report.xg_understat == 0
+    assert report.understat_no_mapping == 4
 
 
 def test_degraded_rebuild_cleans_stale_snapshot(built: Built) -> None:
@@ -1106,3 +1136,33 @@ def test_gold_rebuild_lock_busy_defers(built: Built) -> None:
     assert str(payload["deferred"]).startswith("deferred_silver_build_lock_busy:")
     assert "424242" in str(payload["deferred"])
     assert "market" not in payload
+
+
+def test_gold_repair_diff_idempotent_and_ledger(built: Built) -> None:
+    """批 3 差分账：同面重建零漂移 + understat 溯源账（路径/弃配原因）。"""
+    from goalx_backend.data import gold_repair
+
+    store, settings, _report = built
+    face = db.connect(settings.db_path)
+    duck_con = corpus_duckdb.connect(settings)
+    try:
+        diff = gold_repair.gold_repair_diff(store, face, duck_con)
+    finally:
+        face.close()
+        duck_con.close()
+    assert diff["before"]["rows"] == diff["after"]["rows"] == 5
+    # before 即新面（fixture 已用新代码构建）→ 同策略重建逐字节一致，
+    # 差分管道自恰性证明（changed=0 且 digest 相等）
+    assert diff["changed_rows"] == 0
+    assert diff["before"]["digest"] == diff["after"]["digest"]
+    ledger = diff["understat_ledger"]
+    assert ledger["rows"] == 6
+    assert len(ledger["paired"]) == 5
+    assert ledger["paired"][ERA2_SID]["match_id"] == "u1"
+    assert ledger["paired"][ERA2_SID]["home_team"] == "H1"
+    assert len(ledger["dropped"]) == 1
+    assert ledger["dropped"][0]["match_id"] == "u6"
+    assert ledger["dropped"][0]["reason"] == "no_mapping"
+    assert diff["rolling"]["sids_changed"] == 0
+    # 审计钉死复核位在账（合成面缺行 → present 如实 False）
+    assert diff["audit_review_sids"]["1915276"]["before"]["present"] is False

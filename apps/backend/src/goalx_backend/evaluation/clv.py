@@ -73,8 +73,9 @@ BASIS_LEGACY = "legacy"  # close_basis IS NULL 的分层前历史行（不重算
 BASIS_MIXED = "mixed"  # 串关两腿基准不同（腿级见 clv_records.close_basis）
 
 CLOSE_BASIS_NOTE = (
-    "pinnacle 主锚 → betfair_ex 辅(back 价扣佣金, 默认 2%) → consensus fallback；"
-    "srct_pinnacle = 源T cid177 收盘接管(odds_api 判死后前向主通路, 票 75)；"
+    "srct_pinnacle = 源T cid177 收盘主锚(批 3 起语料链场优先, 双源异价取源T)；"
+    "pinnacle 主锚 → betfair_ex 辅(back 价扣佣金, 默认 2%) → consensus fallback"
+    "= 源T 缺席时的旧 Odds API 收盘三级(票 40)；"
     "legacy = 分层前共识口径行(历史不重算)；mixed = 串关跨基准"
 )
 
@@ -140,11 +141,11 @@ def _closing_prob(
     """
     该场 had 选择的收盘公允概率 + 基准来源标注（票 40 三级 + 票 75 第四级）。
 
-    返回 ``(prob, close_source, close_basis)``；三级为 Pinnacle 主锚（单独
-    Shin）→ Betfair 交易所辅锚（back 价扣佣金归一化，佣金率参数化默认 2%，
-    调研区间 2-5%）→ 多 book 完整三向共识 Shin fallback（分层前唯一口径）。
-    高 margin 书只进共识不做基准。三级空手且 duck_con 传入时走 srct:1x2:177
-    收盘接管（票 75；odds_api 判死后新注单的主通路）。
+    主源职责（srct-identity-repair 批 3）：``duck_con`` 传入时**源T cid177
+    收盘优先**（合格即取，双源不同价以源T为准——basis 标签
+    ``srct_1x2_closing`` 区分），缺席才回退旧 Odds API 收盘三级
+    （Pinnacle 主锚 → Betfair 交易所辅锚 → 多 book 共识 Shin）。历史行
+    已落库的 close_basis 不重算（旧快照/已锁票面/历史 CLV 保留）。
 
     有效快照 = 观测时间（observed_at，旧行按源解释为 captured_at）严格
     早于 kickoff 且在开球前 CLOSE_LOOKBACK_MINUTES 内——开赛后才查到的
@@ -154,6 +155,19 @@ def _closing_prob(
     if fixture is None:
         return None
     kickoff = str(fixture["kickoff_utc"])
+    if duck_con is not None:
+        info = fx_store.fixture_team_info(conn, fixture_id)  # 队名读取走 data 属主
+        if info is not None:
+            srct = srct_closing_prob(
+                duck_con,
+                str(info["home_name"]),
+                str(info["away_name"]),
+                kickoff,
+                selection,
+                sid=mapping.srct_sid_for_fixture(conn, fixture_id),  # 票 77 物化链优先
+            )
+            if srct is not None:
+                return srct
     books = quote_evidence.books_complete_asof(
         conn,
         fixture_id,
@@ -163,19 +177,7 @@ def _closing_prob(
         max_age_seconds=CLOSE_LOOKBACK_MINUTES * 60,
     )
     if not books:
-        if duck_con is None:
-            return None
-        info = fx_store.fixture_team_info(conn, fixture_id)  # 队名读取走 data 属主
-        if info is None:
-            return None
-        return srct_closing_prob(
-            duck_con,
-            str(info["home_name"]),
-            str(info["away_name"]),
-            kickoff,
-            selection,
-            sid=mapping.srct_sid_for_fixture(conn, fixture_id),  # 票 77 物化链优先
-        )
+        return None
     return _odds_api_close(books, selection, betfair_commission=betfair_commission)
 
 

@@ -1510,14 +1510,28 @@ def propline_pinnacle_closing_triplet(
     缺——覆盖轴显形不静默）。取每选项末笔；三向不全=None（快照三向才
     完整=既有裁决，采集侧保证同拍三向，读侧再守一道）。odds_snapshots
     属主查询（ADR-0008）。排除名单 (fixture, source) 对整体不可消费
-    （批 0 止损：错绑事件写入的快照不得进哨兵腿）。
+    （批 0 止损：错绑事件写入的快照不得进哨兵腿）；**批 3 起已定点解除
+    的对改走行级隔离**——错绑时代的快照行（v70 种子集）逐行排除，
+    正确重绑（683467）的归档回填行拿新 id 天然在隔离集外，可入哨兵腿。
     """
     if (fixture_id, PROPLINE_PINNACLE_SOURCE) in ix_store.excluded_fixture_sources(
         conn
     ):
         return None
+    rescoped = (
+        fixture_id,
+        PROPLINE_PINNACLE_SOURCE,
+    ) in ix_store.rescinded_fixture_sources(conn)
     rows = conn.execute(
         """
+        SELECT selection_code, odds FROM odds_snapshots
+        WHERE fixture_id = ? AND market_code = 'had'
+          AND source = ? AND captured_at < ?
+          AND id NOT IN (SELECT snapshot_id FROM quote_snapshot_exclusions)
+        ORDER BY captured_at
+        """
+        if rescoped
+        else """
         SELECT selection_code, odds FROM odds_snapshots
         WHERE fixture_id = ? AND market_code = 'had'
           AND source = ? AND captured_at < ?

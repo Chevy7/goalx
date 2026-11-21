@@ -79,12 +79,14 @@ from goalx_backend.data import (
     corpus_gate,
     decade_context,
     delay_survival,
+    gold_repair,
     identity_repair,
     jc_hhad_gold,
     jc_settlement,
     jc_srct_identity,
     mapping,
     prematch_standings,
+    quote_evidence,
     reconcile,
     srct_tenure_reconcile,
 )
@@ -157,6 +159,7 @@ from goalx_backend.evaluation import news_signal as nsw
 from goalx_backend.evaluation import pbo_feasibility as pbo
 from goalx_backend.evaluation import price_edge as pe
 from goalx_backend.evaluation import signal_attribution as sig
+from goalx_backend.evaluation import validation as validation_view
 from goalx_backend.evaluation.drift_replay import drift_replay_report
 from goalx_backend.evaluation.pool_replay import pool_replay_report
 from goalx_backend.evaluation.xg_compare import run_xg_comparison
@@ -1307,6 +1310,40 @@ def _cmd_propline_verify_bind(args: argparse.Namespace) -> None:
         conn.close()
 
 
+def _cmd_propline_backfill_verified(args: argparse.Namespace) -> None:
+    """
+    批 3：已验证绑定的归档事件回填入哨兵面（683467 承接）。
+
+    前置=propline_verified_binds 有行且 fixtures 当前绑定一致（bind_verified
+    产物）；v70 已把 (722, propline:pinnacle) 收窄为行级隔离（写口重开）。
+    零网络：逐观测重读归档 raw 抽取绑定事件价，``--apply`` 才落库；
+    回填后哨兵第二源腿（propline_pinnacle_closing_triplet）由错价隔离集
+    外的新行供数。
+    """
+    settings = get_settings()
+    conn = connect(settings.db_path)
+    try:
+        report = propline.backfill_verified_binds(
+            conn, raw_root=settings.observations_dir, apply=args.apply
+        )
+        # 承接验证（回填态）：哨兵第二源腿读数——错价行级隔离集外的行供数
+        if args.apply:
+            for bind in report["binds"]:
+                if not bind["binding_current"] or not bind["events"]:
+                    continue
+                fixture = fx_store.get_fixture(conn, bind["fixture_id"])
+                if fixture is None:
+                    continue
+                bind["sentinel_triplet_after"] = (
+                    quote_evidence.propline_pinnacle_closing_triplet(
+                        conn, bind["fixture_id"], str(fixture["kickoff_utc"])
+                    )
+                )
+    finally:
+        conn.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_jc_settlement_audit(args: argparse.Namespace) -> None:
     """
     批 2：JC 终态与官方结算四节证据（170/88/24/23，纯读）。
@@ -2384,6 +2421,68 @@ def _cmd_gold_build(
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_gold_repair_diff(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """
+    批 3 Gold 重接前后差分（srct-identity-repair 票 04）。
+
+    before=现行 gold parquet 快照 → 新配对面全量重建（生产同实现）→
+    after 快照 → 三面差分（逐 sid 特征列/滚动特征/回测输入）+ understat
+    配对溯源账。缺省证据落板 evidence 目录；结束后刷新 corpus.duckdb 桥
+    使消费面看到新数据。--out '-' 抑制写盘只打印摘要。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    face = connect(resolved.db_path)
+    research = connect_research(resolved.research_db_path)
+    try:
+        migrate(face)
+        # 依赖回测清单（历史版本保留不重算；差分=其输入面变化）——
+        # backtest_runs SQL 归 evaluation（ADR-0008）
+        runs = [
+            run.model_dump() for run in validation_view.list_backtest_runs(research)
+        ]
+        duck_con = corpus_duckdb.connect(resolved)
+        try:
+            report = gold_repair.gold_repair_diff(
+                store, face, duck_con, backtest_runs=runs
+            )
+        finally:
+            duck_con.close()
+    finally:
+        research.close()
+        face.close()
+    corpus_duckdb.build_corpus_duckdb(store)
+    summary = {
+        "gold_version": report["gold_version"],
+        "before": report["before"],
+        "after_build": report["after"]["build"],
+        "changed_rows": report["changed_rows"],
+        "changed_buckets": report["changed_buckets"],
+        "rolling": {
+            k: v for k, v in report["rolling"].items() if k != "changed_by_sid"
+        },
+        "backtest_runs": len(report["backtest_runs"]),
+        "understat_ledger": {
+            "rows": report["understat_ledger"]["rows"],
+            "paired": len(report["understat_ledger"]["paired"]),
+            "dropped": len(report["understat_ledger"]["dropped"]),
+        },
+    }
+    out = str(args.out)
+    if out != "-":
+        # 全量账落数据侧（corpus reports/，不受仓内 1MB 门）；仓内证据=
+        # 裁剪视图（样本 + 审计复核位 + xG 变化行）
+        full_out = store.root / "reports" / "gold-repair-batch3.json"
+        gold_repair.write_diff_evidence(report, full_out)
+        repo_out = Path(out) if out else gold_repair.default_evidence_path()
+        gold_repair.write_diff_evidence(gold_repair.trim_for_repo(report), repo_out)
+        summary["evidence_full_path"] = str(full_out)
+        summary["evidence_path"] = str(repo_out)
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_mapping_sync(args: argparse.Namespace) -> None:
     """跨源映射同步（票 77）：物化链 + kickoff 校准 + 别名补源。"""
     report = mapping_sync()
@@ -3086,6 +3185,15 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="验证通过后执行绑定(缺省 dry-run)",
     )
+    backfill_parser = sub.add_parser(
+        "propline-backfill-verified",
+        help="批3 已验证绑定归档回填入哨兵面(683467承接;--apply才落库)",
+    )
+    backfill_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="回填落库(缺省 dry-run 只盘点)",
+    )
     settlement_parser = sub.add_parser(
         "jc-settlement-audit",
         help="批2 JC终态与官方结算四节证据170/88/24/23(srct-identity-repair)",
@@ -3444,6 +3552,16 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "srct-silver",
         help="源T silver 重物化+DuckDB 只读桥(票56切片14/16;fixture+xg 幂等重建)",
     )
+    gold_diff = sub.add_parser(
+        "gold-repair-diff",
+        help="批3 Gold重接前后差分(逐sid/滚动/回测输入+understat溯源账,重建后刷桥)",
+    )
+    gold_diff.add_argument(
+        "--out",
+        type=str,
+        default="",
+        help="差分证据 JSON 路径（缺省=板 evidence 目录；'-' 只打印摘要）",
+    )
     sub.add_parser(
         "srct-odds",
         help="源T 赔率事件重物化(票56切片15;bookmaker 字典+odds_change_event 幂等重建)",
@@ -3793,6 +3911,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-day-catalog": lambda: _cmd_srct_day_catalog(args),
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
         "propline-verify-bind": lambda: _cmd_propline_verify_bind(args),
+        "propline-backfill-verified": lambda: _cmd_propline_backfill_verified(args),
         "jc-settlement-audit": lambda: _cmd_jc_settlement_audit(args),
         "zucai-goals4-heal": lambda: _cmd_zucai_goals4_heal(args),
         "srct-freeze-baseline": lambda: _cmd_srct_freeze_baseline(args),
@@ -3815,6 +3934,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-results": lambda: _cmd_srct_results(args),
         "elo-build": lambda: _cmd_elo_build(args),
         "gold-build": lambda: _cmd_gold_build(args),
+        "gold-repair-diff": lambda: _cmd_gold_repair_diff(args),
         "srct-silver": lambda: _cmd_srct_silver(args),
         "srct-odds": lambda: _cmd_srct_odds(args),
         "srct-market": lambda: _cmd_srct_market(args),

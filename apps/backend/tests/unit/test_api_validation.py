@@ -148,7 +148,7 @@ def test_validation_progress_real_state(seeded_client: TestClient) -> None:
     assert body["clv"]["denominator"]["unique_bets"] == 2
     # 基准分层（票 40）：直插行 close_basis=NULL → legacy 分列呈现
     assert body["clv"]["by_close_basis"]["legacy"]["bets"] == 2
-    assert body["clv"]["close_basis_note"].startswith("pinnacle 主锚")
+    assert body["clv"]["close_basis_note"].startswith("srct_pinnacle")
     assert body["latest_run"]["label"] == "m2-smoke"  # 仅展示,不供 skill
 
 

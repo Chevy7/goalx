@@ -47,15 +47,49 @@ def excluded_aliases(conn: sqlite3.Connection) -> set[tuple[int, str, str]]:
 
 
 def excluded_fixture_sources(conn: sqlite3.Connection) -> set[tuple[int, str]]:
-    """被排除的 (fixture_id, source) 报价消费对全集。"""
+    """
+    被排除的 (fixture_id, source) 报价消费对全集（批 3 起解除感知）。
+
+    ``quote_source_rescinds`` 在列的对 = 整对阻断已被定点解除，改走观测
+    级隔离（``excluded_quote_snapshots``）——写口重开（正确重绑的新行
+    可入），读口对被隔离观测逐行排除。identity_exclusions 原行 append-only
+    保留（阻断史与解除史并读）。
+    """
     return {
         (int(row["fixture_id"]), str(row["source"]))
         for row in conn.execute(
             """
             SELECT fixture_id, source FROM identity_exclusions
             WHERE kind = 'quote_source'
+              AND NOT EXISTS (
+                  SELECT 1 FROM quote_source_rescinds r
+                  WHERE r.fixture_id = identity_exclusions.fixture_id
+                    AND r.source = identity_exclusions.source
+              )
             """
         )
+    }
+
+
+def rescinded_fixture_sources(conn: sqlite3.Connection) -> set[tuple[int, str]]:
+    """已定点解除整对阻断的 (fixture_id, source)（v70 批 3）。"""
+    return {
+        (int(row["fixture_id"]), str(row["source"]))
+        for row in conn.execute("SELECT fixture_id, source FROM quote_source_rescinds")
+    }
+
+
+def excluded_quote_snapshots(conn: sqlite3.Connection) -> set[int]:
+    """
+    被行级隔离的 odds_snapshots.id 全集（v70 批 3）。
+
+    错绑事件写入的快照行逐行隔离——正确重绑（归档回填）的新行不受影响。
+    哨兵读口（quote_evidence.propline_pinnacle_closing_triplet）内联同款
+    子查询（单往返）；本函数是行级隔离读侧的规范 API，新读点从这里引。
+    """
+    return {
+        int(row["snapshot_id"])
+        for row in conn.execute("SELECT snapshot_id FROM quote_snapshot_exclusions")
     }
 
 

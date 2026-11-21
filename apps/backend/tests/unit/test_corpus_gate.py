@@ -23,7 +23,12 @@ from goalx_backend import db
 from goalx_backend.cli import _cmd_srct_gate
 from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb, corpus_gate
-from goalx_backend.data.corpus_gate import FixtureRow, HistRow, match_fixtures
+from goalx_backend.data.corpus_gate import (
+    FixtureRow,
+    HistRow,
+    PairingPolicy,
+    match_fixtures,
+)
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.duck_limits import DUCKDB_THREADS_CAP, apply_resource_limits
 from goalx_backend.data.ingest import srct, srct_odds, srct_silver
@@ -729,3 +734,66 @@ def test_duck_limits_threads_capped(tmp_path: Path) -> None:
         con.close()
     assert threads <= DUCKDB_THREADS_CAP
     assert temp_dir == (tmp_path / "tmp").as_posix()  # spill 目录＝树内 tmp
+
+
+def test_pairing_policy_fallback_conflict_refused() -> None:
+    """批 3 拒配闸：兜底命中但 fixture 侧已知名与 hist 侧冲突 → 拒配隔离。
+
+    审计 4 错场形态（QPR–Forest 取到 Bolton–Brentford 行）：hist 异队行
+    无自身映射走兜底，唯一比分+日期候选是别队 fixture——缺省策略照配
+    （历史行为），refuse_conflicting_fallback=True 改判拒配（错配前置
+    拦截，非缺口非歧义）。
+    """
+    fixtures = [
+        FixtureRow("f1", "英冠", "2024-01-01", 2, 1, home="甲", away="乙"),
+        FixtureRow("f2", "英冠", "2024-02-01", 2, 1, home="甲", away="乙"),
+        FixtureRow("f3", "英冠", "2024-03-01", 2, 1, home="甲", away="乙"),
+    ]
+    hists = [
+        # 两票学得 甲→AA / 乙→BB（f3 的正主 hist 行缺席）
+        HistRow("E1", "2024-01-01", "AA", "BB", 2, 1, None, None, None),
+        HistRow("E1", "2024-02-01", "AA", "BB", 2, 1, None, None, None),
+        # 异队行同比分同日（f3 唯一兜底候选）——审计错场同构
+        HistRow("E1", "2024-03-01", "CC", "DD", 2, 1, None, None, None),
+    ]
+    legacy = match_fixtures(fixtures, hists)  # 缺省策略=历史行为照配
+    assert len(legacy.pairs) == 3
+    assert legacy.fallback_refused == []
+    strict = match_fixtures(
+        fixtures, hists, policy=PairingPolicy(refuse_conflicting_fallback=True)
+    )
+    assert len(strict.pairs) == 2
+    assert len(strict.fallback_refused) == 1
+    assert strict.fallback_refused[0].home == "CC"
+    assert strict.fallback_refused[0].away == "DD"
+    assert strict.gaps == []  # 拒配≠缺口（语料不缺场，是行侧身份对不上）
+    assert strict.extra_fixtures
+    assert strict.extra_fixtures[0].sid == "f3"
+
+
+def test_pairing_policy_no_fallback_and_vote_min() -> None:
+    """批 3 understat 主源纪律：禁兜底（无映射行弃配不硬凑）+ 票数门槛。"""
+    fixtures = [
+        FixtureRow("f1", "英超", "2024-01-01", 1, 0, home="甲", away="乙"),
+        FixtureRow("f2", "英超", "2024-02-01", 1, 0, home="甲", away="乙"),
+    ]
+    hists = [
+        HistRow("英超", "2024-01-01", "H1", "A1", 1, 0, None, None, None),
+        HistRow("英超", "2024-02-01", "H1", "A1", 1, 0, None, None, None),
+        # 名字缺失行（旧 understat 形态）：唯一比分+日期候选是 f1——禁兜底
+        # 后不配（宁缺毋错），且 f1 已由名字轮配走
+        HistRow("英超", "2024-01-01", "", "", 1, 0, None, None, None),
+    ]
+    strict = match_fixtures(
+        fixtures, hists, policy=PairingPolicy(vote_min=2, allow_fallback=False)
+    )
+    assert len(strict.pairs) == 2  # 两行真名两票恰过线，名字轮配走
+    assert strict.matched_via_name == 2
+    assert len(strict.gaps) == 1  # 空名行禁兜底落缺口（非配走 f1）
+    assert strict.name_links == {("英超", "H1"): {"甲"}, ("英超", "A1"): {"乙"}}
+    # 票数门槛：vote_min=3 时映射学不成 → 名字轮无候选 → 禁兜底全弃
+    stricter = match_fixtures(
+        fixtures, hists, policy=PairingPolicy(vote_min=3, allow_fallback=False)
+    )
+    assert stricter.pairs == []
+    assert len(stricter.gaps) == 3

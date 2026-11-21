@@ -458,6 +458,25 @@ def test_track2_task_window_idempotent_late(tmp_path, monkeypatch) -> None:
     )
     assert result["24h"]["captured"] == 1
     assert result["12h"]["captured"] == 1
+    # 批 3 主源职责闸（默认关）：定向拉取跳过、零外呼，跳过数入账；
+    # 采集不受影响（corpus/已存锚照读）
+    assert pulls == []
+    assert result["24h"]["anchor_pulls"] == 0
+    assert result["24h"]["anchor_pulls_skipped_disabled"] == 1
+    assert result["12h"]["anchor_pulls_skipped_disabled"] == 1
+    # 显式开闸=备用口径：拉取恢复（痕迹在任务统计）——先清拍点行
+    # 重建 fresh 面（幂等闸不吞本断言的拉取）
+    conn.execute(
+        "DELETE FROM track2_snapshots WHERE fixture_id IN (?, ?)", (hit24, hit12)
+    )
+    conn.commit()
+    monkeypatch.setenv("GOALX_TRACK2_ODDS_API_PULL", "1")
+    pulls.clear()
+    tasks_mod.track2_snapshots(
+        now=_dt.fromisoformat(now),
+        pull=fake_pull,
+        decision_at=_dt.fromisoformat(now),
+    )
     assert set(pulls) == {"track2_24h", "track2_12h"}  # 只拉命中窗
     # 停售边界按拍点时点：未种状态 → 未知不冒充可购（F3 口径）
     row = conn.execute(
@@ -700,7 +719,9 @@ def test_track2_same_run_quote_not_filtered_by_task_clock(
         )
         return tasks_mod.oddsapi.OddsIngestStats()
 
+    # 本测四时钟语义经拉取腿落锚——开备用闸（批 3：定向拉取默认关）
     monkeypatch.setenv("GOALX_DB_PATH", str(db_path))
+    monkeypatch.setenv("GOALX_TRACK2_ODDS_API_PULL", "1")
     from datetime import datetime as _dt
 
     result = tasks_mod.track2_snapshots(
@@ -745,5 +766,6 @@ def test_track2_task_zero_candidates_zero_pulls(tmp_path, monkeypatch) -> None:
             "skipped_no_anchor": 0,
             "errors": 0,
             "anchor_pulls": 0,
+            "anchor_pulls_skipped_disabled": 0,
         }
     conn.close()

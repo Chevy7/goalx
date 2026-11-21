@@ -3629,6 +3629,153 @@ def _apply_v69(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v70(conn: sqlite3.Connection) -> None:
+    """
+    v70（srct-identity-repair 批 3）：哨兵行级隔离 + fixture 级阻断的定点解除。
+
+    批 0 把 (722, propline:pinnacle) 整对挡在哨兵读口与写口外（错绑事件
+    683463 写入的 45 观测/135 价）。批 1 双侧重验通过并显式绑定正确事件
+    683467 后，整对阻断会把正确重绑的新行一并挡死——本迁移把阻断收窄为
+    快照行级：
+
+    - ``quote_snapshot_exclusions``：错价行级隔离登记。种子=应用时刻
+      (722, 'propline:pinnacle') 名下全部既有快照行（v65 写口闸关闭后该
+      集合冻结——批 0 台账 135 价对平）。append-only 触发器与
+      identity_exclusions 同款。
+    - ``quote_source_rescinds``：fixture 级 quote_source 阻断的定点解除
+      登记（presence = 该对改走行级隔离；identity_exclusions 原行
+      append-only 保留不删——阻断史与解除史并读）。正确重绑（683467）
+      的归档回填行拿新 id，天然在隔离集之外。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quote_snapshot_exclusions (
+            id INTEGER PRIMARY KEY,
+            snapshot_id INTEGER NOT NULL,
+            fixture_id INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (snapshot_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quote_source_rescinds (
+            id INTEGER PRIMARY KEY,
+            fixture_id INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (fixture_id, source)
+        )
+        """
+    )
+    # 同表 append-only 触发器（identity_exclusions 同款纪律）
+    for table in ("quote_snapshot_exclusions", "quote_source_rescinds"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS {table}_no_update
+            BEFORE UPDATE ON {table} BEGIN SELECT RAISE(ABORT, 'append-only');
+            END
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS {table}_no_delete
+            BEFORE DELETE ON {table} BEGIN SELECT RAISE(ABORT, 'append-only');
+            END
+            """
+        )
+    # 种子：错绑时代快照行全量入隔离（幂等 INSERT OR IGNORE）；解除登记
+    # （created_at=库内 strftime('now')——db.utc_now_iso 不可反向 import）
+    snap_rows = conn.execute(
+        """
+        SELECT id FROM odds_snapshots
+        WHERE fixture_id = 722 AND source = 'propline:pinnacle'
+        """
+    ).fetchall()
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO quote_snapshot_exclusions
+            (snapshot_id, fixture_id, source, reason, evidence_ref, created_at)
+        VALUES (?, 722, 'propline:pinnacle', 'wrong_event_683463',
+                'batch-0-ledger', strftime('%Y-%m-%dT%H:%M:%S', 'now'))
+        """,
+        [(int(r[0]),) for r in snap_rows],
+    )
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO quote_source_rescinds
+            (fixture_id, source, reason, evidence_ref, created_at)
+        VALUES (722, 'propline:pinnacle', 'row_scoped_isolation_683467_verified',
+                'propline_verified_binds', strftime('%Y-%m-%dT%H:%M:%S', 'now'))
+        """
+    )
+
+
+def _apply_v71(conn: sqlite3.Connection) -> None:
+    """
+    v71（srct-identity-repair 批 3）：v70 表形修正（行级隔离键=快照行）。
+
+    生产库在批 3 开发中途应用过 v70 的首版形态（键=observation_id 的
+    ``quote_observation_exclusions``），随后代码把键修为快照行
+    （``quote_snapshot_exclusions``）——已应用迁移永不回改（V1 release
+    板 v38 教训），本迁移就地补齐：新表缺席则建（fresh 库 v70 已建则
+    CREATE IF NOT EXISTS 跳过）；首版表在列则把 45 观测种子映射成快照行
+    种子并移除首版表（同事实登记的改名收口，非数据删除）。join 须排除
+    回填行（meta 标记）——错绑观测与验证事件可能共享同一 observation
+    （同拍 raw 含全场事件），correctness F2：无排除项时中间态恢复库会把
+    正确回填行误扫进 append-only 隔离表（不可逆）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quote_snapshot_exclusions (
+            id INTEGER PRIMARY KEY,
+            snapshot_id INTEGER NOT NULL,
+            fixture_id INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE (snapshot_id)
+        )
+        """
+    )
+    for trigger in ("no_update", "no_delete"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS quote_snapshot_exclusions_{trigger}
+            BEFORE {trigger.split("_")[1].upper()} ON quote_snapshot_exclusions
+            BEGIN SELECT RAISE(ABORT, 'append-only'); END
+            """
+        )
+    first_shape = conn.execute(
+        """
+        SELECT 1 FROM sqlite_master
+        WHERE type='table' AND name='quote_observation_exclusions'
+        """
+    ).fetchone()
+    if first_shape is not None:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO quote_snapshot_exclusions
+                (snapshot_id, fixture_id, source, reason, evidence_ref, created_at)
+            SELECT s.id, o.fixture_id, o.source, o.reason, o.evidence_ref,
+                   strftime('%Y-%m-%dT%H:%M:%S', 'now')
+            FROM quote_observation_exclusions o
+            JOIN odds_snapshots s
+              ON s.observation_id = o.observation_id
+             AND s.fixture_id = o.fixture_id AND s.source = o.source
+             AND (s.meta IS NULL OR s.meta NOT LIKE '%srct-identity-batch3%')
+            """
+        )
+        conn.execute("DROP TABLE quote_observation_exclusions")
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3699,6 +3846,8 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (67, _apply_v67),
     (68, _apply_v68),
     (69, _apply_v69),
+    (70, _apply_v70),
+    (71, _apply_v71),
 )
 
 

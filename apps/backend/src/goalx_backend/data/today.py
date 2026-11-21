@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, timedelta
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -57,6 +58,10 @@ class HadQuoteStatus(BaseModel):
     eu_age_seconds: float | None = None
     pair_gap_seconds: float | None = None
     eu_books: int = 0
+    # 国际参考基准（批 3 主源职责）：srct=语料桥（corpus 唯一真值，空即空
+    # 不回退）；legacy_odds_api=无链历史快照；None=两源皆无。双源异价时
+    # 消费者据此知所示价在合格源T基准上
+    eu_basis: Literal["srct", "legacy_odds_api"] | None = None
 
 
 class StaleLineView(BaseModel):
@@ -144,6 +149,12 @@ def build_today_view(
             conn, fixture_id, duck_con=duck_con, sid=sid, rows=eu_rows
         )
         jc_odds = SelectionTriple(**{s: jc.get(s, (None,))[0] for s in SELECTIONS})
+        # EU 基准（批 3）：sid 链在场=语料桥（空即空不回退）；否则历史
+        # odds_api 快照有书才标 legacy；两源皆无 None
+        if sid is not None and duck_con is not None:
+            eu_basis = "srct"
+        else:
+            eu_basis = "legacy_odds_api" if books else None
         in_price_band = any(
             price is not None and PRICE_BAND[0] <= price <= PRICE_BAND[1]
             for price in (jc_odds.h, jc_odds.a)
@@ -192,6 +203,7 @@ def build_today_view(
             eu_age_seconds=verdict.eu_age_seconds,
             pair_gap_seconds=verdict.pair_gap_seconds,
             eu_books=verdict.eu_books,
+            eu_basis=eu_basis,
         )
         assembled = om.consensus_probs(books, SELECTIONS)
         if assembled is not None:

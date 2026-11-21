@@ -41,8 +41,10 @@ srct_asof 的 as-of 读侧重放即价格面的 PIT 防线。
 **xG 源纪律**：Understat（2014+，xg 总值）主源、源T stats
 （xg_observation，2024/25+）近代源；单场严禁混源——一行一源
 （``xg_source`` 标记，主源优先），配对缺席诚实留空不补（2023/24
-非五大缺口即留空）。understat 配对 = 联赛+日期±1+比分（名字空侧），
-歧义不硬配（match_fixtures 语义）。
+非五大缺口即留空）。understat 配对（批 3 起）= 双侧真名经学习映射
+（≥5 票）走名字身份轮 + **禁比分+日期兜底**——无双侧可信身份不入
+Gold（审计 427 错场根因即旧空名侧兜底）；fdhist 兜底保留但遇已知
+双方名冲突拒配（4 错场全走兜底）。
 
 pyarrow 无官方 stub（同 silver 先例）。
 """
@@ -63,8 +65,10 @@ from goalx_backend.data.corpus_gate import (
     ANCHOR_BOOK,
     FD_TO_LEAGUE,
     LEAGUE_TO_FD,
+    UNDERSTAT_VOTE_MIN,
     FixtureRow,
     HistRow,
+    PairingPolicy,
     match_fixtures,
 )
 from goalx_backend.data.corpus_store import (
@@ -92,7 +96,10 @@ from goalx_backend.odds_math import shin_implied
 # 数据集身份 GOLD_PROVIDER/GOLD_DATASET 唯一落点=corpus_store（防环，见其注释）
 # v2（票 15）：close1x2_cons_* 三列改桥接口径（逐书 Shin→跨书均值，≤ 开球
 # 资格线）且全时代物化——era2 行数值相对 v1（中位数 1/odds 归一）有语义变更
-GOLD_VERSION = "gold_features_v2"
+# v3（srct-identity-repair 批 3）：配对身份面语义变更——understat 主源补
+# 真名走名字身份轮（≥5 票双语映射、禁比分+日期兜底），fdhist 兜底遇已知
+# 双方名冲突拒配；错配行（审计 427+2/4+行政误排）随之修正或隔离
+GOLD_VERSION = "gold_features_v3"
 
 # ---- 时代分层常量（spec 实现决策：集中一处，下游只读 era 字段）----
 # 定义落零依赖叶子 data/leagues.py（票 13：evaluation 下层经叶子引，本模块
@@ -246,9 +253,15 @@ class GoldBuildReport:
     era_trajectory_rows: int = 0
     fd_paired: int = 0
     fd_immature: int = 0  # 配对行被成熟度门截走（odds 族整族置空）
+    fd_fallback_refused: int = 0  # 兜底命中但已知双方名冲突拒配（批 3）
     admin_flagged: int = 0
     xg_understat: int = 0
     xg_srct: int = 0
+    # understat 配对面（批 3 名字身份轮；全部 via_name，弃配三桶分列）
+    understat_paired: int = 0
+    understat_no_mapping: int = 0  # 队名未学得映射（票数不足）——诚实留空
+    understat_no_candidate: int = 0  # 已映射但无比分/日期±3 候选（含 2 待裁）
+    understat_ambiguous: int = 0
     elo_rows: int = 0
     close1x2_rows: int = 0
     # 逐季覆盖率（票 15 验收）：season → fixtures=共识在场场次 /
@@ -263,7 +276,7 @@ class GoldBuildReport:
     degraded: str | None = None
 
 
-def _fetch_fixtures(con: DuckCon) -> list[dict[str, Any]]:
+def fetch_fixtures(con: DuckCon) -> list[dict[str, Any]]:
     """fixture_universe 全量（含 hive 分区 season；era 与身份的底座）。"""
     rows = con.execute(
         """
@@ -715,30 +728,42 @@ def _fetch_fdhists(con: DuckCon) -> list[tuple[HistRow, dict[str, Any]]]:
     return out
 
 
-def _fetch_understat(con: DuckCon) -> list[tuple[HistRow, tuple[float, float]]]:
-    """Understat xG 主源行 → (名字空侧 HistRow, (xg_home, xg_away))。"""
+def fetch_understat(
+    con: DuckCon,
+) -> list[tuple[HistRow, tuple[float, float], dict[str, Any]]]:
+    """
+    Understat xG 主源行 → (HistRow 带双侧真名, (xg_home, xg_away), 溯源)。
+
+    批 3 起名字侧不空——名字身份轮据此学习双语映射并按名配对（审计
+    根因=旧「名字空侧+联赛/日期/比分唯一候选」把同联赛近邻日同比分的
+    不同球队放进 Gold，427 错配）。名字不可得的行保持空名（配对自然
+    落 no_mapping 桶，不硬配）。溯源=match_id/源主客 team_id（spec 批 3
+    验收：保留匹配路径与弃配原因的原料）。
+    """
     code_to_cn = {code: FD_TO_LEAGUE[fd] for fd, code in UNDERSTAT_LEAGUES.items()}
     codes = ",".join(f"'{code}'" for code in UNDERSTAT_LEAGUES.values())
     rows = con.execute(
         f"""
         SELECT league, strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
-               goals_home, goals_away, xg_home, xg_away
+               home_team, away_team, goals_home, goals_away, xg_home, xg_away,
+               match_id, home_team_id, away_team_id
         FROM goalx.understat_matches
         WHERE league IN ({codes}) AND CAST(season AS INTEGER) >= {UNDERSTAT_SEASON_MIN}
           AND xg_home IS NOT NULL AND xg_away IS NOT NULL
           AND goals_home IS NOT NULL AND goals_away IS NOT NULL
-        ORDER BY league, d, goals_home, goals_away
-        """  # noqa: S608 联盟码/赛季下界=模块常量
+        ORDER BY league, d, goals_home, goals_away, home_team, away_team,
+                 match_id
+        """  # noqa: S608 联盟码/赛季下界=模块常量；match_id UNIQUE=全序
     ).fetchall()
-    out: list[tuple[HistRow, tuple[float, float]]] = []
-    for league, day, gh, ga, xh, xa in rows:
+    out: list[tuple[HistRow, tuple[float, float], dict[str, Any]]] = []
+    for league, day, home, away, gh, ga, xh, xa, mid, hid, aid in rows:
         out.append(
             (
                 HistRow(
                     league_key=code_to_cn.get(str(league), str(league)),
                     match_date=str(day),
-                    home="",
-                    away="",
+                    home=str(home or ""),
+                    away=str(away or ""),
                     goals_home=int(gh),
                     goals_away=int(ga),
                     psc_home=None,
@@ -746,6 +771,13 @@ def _fetch_understat(con: DuckCon) -> list[tuple[HistRow, tuple[float, float]]]:
                     psc_away=None,
                 ),
                 (float(xh), float(xa)),
+                {
+                    "match_id": str(mid),
+                    "home_team": str(home or ""),
+                    "away_team": str(away or ""),
+                    "home_team_id": None if hid is None else str(hid),
+                    "away_team_id": None if aid is None else str(aid),
+                },
             )
         )
     return out
@@ -807,16 +839,21 @@ def _fd_pairing(
     fdhists: list[tuple[HistRow, dict[str, Any]]],
     exclusions: list[Any],
     maturity: date,
-) -> tuple[dict[str, dict[str, Any]], set[str], int, int]:
+) -> tuple[dict[str, dict[str, Any]], set[str], int, int, int]:
     """
     Fdhist 配对（v3 名字身份轮；输入定序=SQL ORDER BY，交错语义无忧）。
 
-    命中排除表 → 标记 fixture 且不消费该行任何特征（行政判赛：比分是
-    真的、盘面从未真正交易）。返回 (特征列 by sid, admin 标记 sid 集,
-    配对数, 未成熟数)。
+    批 3 起兜底配对遇已知双方名冲突拒配（审计 4 错场全走兜底；拒配行
+    连同其特征不入面，待人工/后续证据复核）。命中排除表 → 标记 fixture
+    且不消费该行任何特征（行政判赛：比分是真的、盘面从未真正交易）。
+    返回 (特征列 by sid, admin 标记 sid 集, 配对数, 未成熟数, 拒配数)。
     """
     ext_by_id = {id(h): ext for h, ext in fdhists}
-    matched = match_fixtures(fixture_rows, [h for h, _ in fdhists])
+    matched = match_fixtures(
+        fixture_rows,
+        [h for h, _ in fdhists],
+        policy=PairingPolicy(refuse_conflicting_fallback=True),
+    )
     fd_by_sid: dict[str, dict[str, Any]] = {}
     admin_sids: set[str] = set()
     immature = 0
@@ -829,19 +866,101 @@ def _fd_pairing(
         mature = psc_mature(hist.match_date, today=maturity)
         fd_by_sid[fixture.sid] = _fd_feature_row(ext_by_id[id(hist)], mature=mature)
         immature += 0 if mature else 1
-    return fd_by_sid, admin_sids, len(fd_by_sid), immature
+    return (
+        fd_by_sid,
+        admin_sids,
+        len(fd_by_sid),
+        immature,
+        len(matched.fallback_refused),
+    )
+
+
+# understat 主源配对策略（批 3）：双语映射 ≥5 票（错票难连攒）、禁兜底
+# ——「唯一可信双方身份或显式经审定映射方可入 Gold」（spec 批 3 验收）
+UNDERSTAT_PAIRING_POLICY = PairingPolicy(
+    vote_min=UNDERSTAT_VOTE_MIN, allow_fallback=False
+)
+
+
+def _names_mapped(hist: HistRow, links: dict[tuple[str, str], set[str]]) -> bool:
+    """Hist 行双侧名是否都已学得映射（弃配原因分列的判据，账/配对共用）。"""
+    league = FD_TO_LEAGUE.get(hist.league_key, hist.league_key)
+    return bool(hist.home and hist.away) and all(
+        (league, name) in links for name in (hist.home, hist.away)
+    )
 
 
 def _understat_pairing(
     fixture_rows: list[FixtureRow],
-    under_rows: list[tuple[HistRow, tuple[float, float]]],
-) -> dict[str, tuple[float, float]]:
-    """Understat 主源配对（名字空侧；歧义不硬配）→ sid → (xg_home, xg_away)。"""
+    under_rows: list[tuple[HistRow, tuple[float, float], dict[str, Any]]],
+) -> tuple[dict[str, tuple[float, float]], dict[str, int]]:
+    """
+    Understat 主源配对（名字身份轮，禁兜底；歧义不硬配）。
+
+    返回 (sid → (xg_home, xg_away), 弃配原因账)。未学得映射的队名（票数
+    不足/名字缺失）与已映射无候选（含审计 2 待裁：行政比分/主客顺序
+    与语料不一致）分列——两者都诚实留空，xg 回退源T 或 NULL 不硬凑。
+    逐行溯源（match_id/源 team_id/路径）见 ``understat_pairing_ledger``。
+    """
     if not under_rows:
-        return {}
-    under_by_id = {id(h): xg for h, xg in under_rows}
-    matched = match_fixtures(fixture_rows, [h for h, _ in under_rows])
-    return {fixture.sid: under_by_id[id(hist)] for fixture, hist in matched.pairs}
+        return {}, {}
+    under_by_id = {id(h): xg for h, xg, _ in under_rows}
+    matched = match_fixtures(
+        fixture_rows, [h for h, _, _ in under_rows], policy=UNDERSTAT_PAIRING_POLICY
+    )
+    counts = {
+        "understat_paired": len(matched.pairs),
+        "understat_ambiguous": len(matched.ambiguous),
+        "understat_no_mapping": 0,
+        "understat_no_candidate": 0,
+    }
+    for hist in matched.gaps:
+        # 歧义桶已映射（候选来自映射）不重分类；缺口行按双侧是否已学得
+        # 映射分列弃配原因
+        bucket = (
+            "understat_no_candidate"
+            if _names_mapped(hist, matched.name_links)
+            else "understat_no_mapping"
+        )
+        counts[bucket] += 1
+    return (
+        {fixture.sid: under_by_id[id(hist)] for fixture, hist in matched.pairs},
+        counts,
+    )
+
+
+def understat_pairing_ledger(
+    duck_con: DuckCon, fixture_rows: list[FixtureRow]
+) -> dict[str, Any]:
+    """
+    Understat 配对溯源账（批 3 验收「保留 match_id/匹配路径/弃配原因」）。
+
+    同输入同策略确定性重放构建面（``fetch_understat`` + 主源策略）——
+    逐行 match_id/源主客与 team_id/路径（via_name）/弃配原因
+    （no_mapping/no_candidate/ambiguous）+ 配对行 sid 映射。
+    """
+    under_rows = fetch_understat(duck_con)
+    if not under_rows:
+        return {"rows": 0, "paired": {}, "dropped": []}
+    provenance = {id(h): meta for h, _, meta in under_rows}
+    matched = match_fixtures(
+        fixture_rows, [h for h, _, _ in under_rows], policy=UNDERSTAT_PAIRING_POLICY
+    )
+    paired = {fixture.sid: provenance[id(hist)] for fixture, hist in matched.pairs}
+    links = matched.name_links
+    ambiguous_ids = {id(h) for h in matched.ambiguous}
+    dropped: list[dict[str, Any]] = []
+    for hist in [*matched.gaps, *matched.ambiguous]:
+        reason = (
+            "ambiguous"
+            if id(hist) in ambiguous_ids
+            else "no_candidate"
+            if _names_mapped(hist, links)
+            else "no_mapping"
+        )
+        dropped.append({**provenance[id(hist)], "reason": reason})
+    dropped.sort(key=lambda d: (d["reason"], str(d["match_id"])))
+    return {"rows": len(under_rows), "paired": paired, "dropped": dropped}
 
 
 @dataclass(frozen=True)
@@ -933,6 +1052,33 @@ def _tally(rows: list[dict[str, Any]], report: GoldBuildReport) -> None:
     report.pit_rows = sum(1 for r in rows if r.get("pit_max_ms") is not None)
 
 
+def _pairing_name(name: str) -> str:
+    """
+    配对名归一：去中立场标记「(中)」后缀。
+
+    审计 fdhist 错场复核同法——场地标记非球队身份（745 场带标）；只影响
+    配对键，gold 输出面主客列不变。
+    """
+    return name.removesuffix("(中)")
+
+
+def pairing_fixture_rows(fixtures: list[dict[str, Any]]) -> list[FixtureRow]:
+    """配对面 fixture 行（build 与批 3 差分账共用，单一转换口）。"""
+    return [
+        FixtureRow(
+            sid=f["sid"],
+            league=f["league"],
+            kickoff_day=str(f["kickoff"])[:10],
+            goals_home=int(f["home_goals"]),
+            goals_away=int(f["away_goals"]),
+            home=_pairing_name(f["home"]),
+            away=_pairing_name(f["away"]),
+            season=f["season"],
+        )
+        for f in fixtures
+    ]
+
+
 def build_match_features(
     store: CorpusStore,
     face: sqlite3.Connection,
@@ -953,7 +1099,7 @@ def build_match_features(
     )
     exclusions = admin_exclusions(face)
     try:
-        fixtures = _fetch_fixtures(duck_con)
+        fixtures = fetch_fixtures(duck_con)
     except (duckdb.CatalogException, duckdb.IOException) as exc:
         # 空语料（视图缺席或残留视图指向已清空的 silver）= 合法初生态，
         # 降级报告；其余输入视图缺席不降级——fail-loud（先跑齐 silver 命令）。
@@ -968,24 +1114,13 @@ def build_match_features(
         )
         return report
 
-    fixture_rows = [
-        FixtureRow(
-            sid=f["sid"],
-            league=f["league"],
-            kickoff_day=str(f["kickoff"])[:10],
-            goals_home=int(f["home_goals"]),
-            goals_away=int(f["away_goals"]),
-            home=f["home"],
-            away=f["away"],
-            season=f["season"],
-        )
-        for f in fixtures
-    ]
+    fixture_rows = pairing_fixture_rows(fixtures)
     fdhists = _fetch_fdhists(duck_con)
-    under_rows = _fetch_understat(duck_con)
-    fd_by_sid, admin_sids, paired, immature = _fd_pairing(
+    under_rows = fetch_understat(duck_con)
+    fd_by_sid, admin_sids, paired, immature, fd_refused = _fd_pairing(
         fixture_rows, fdhists, exclusions, maturity
     )
+    understat_by_sid, understat_counts = _understat_pairing(fixture_rows, under_rows)
     ah_family, ou_family = _market_family(duck_con)
     close1x2, close1x2_coverage = _trajectory_close(duck_con)
     report.close1x2_coverage = close1x2_coverage
@@ -993,7 +1128,7 @@ def build_match_features(
         fd_by_sid=fd_by_sid,
         admin_sids=admin_sids,
         elo=_elo_rows(duck_con),
-        understat_by_sid=_understat_pairing(fixture_rows, under_rows),
+        understat_by_sid=understat_by_sid,
         srct_xg=_srct_xg_rows(duck_con),
         close1x2=close1x2,
         slices=_anchor_slices(duck_con),
@@ -1004,7 +1139,12 @@ def build_match_features(
     rows = [_assemble_row(f, sources) for f in fixtures]
     report.fd_paired = paired
     report.fd_immature = immature
+    report.fd_fallback_refused = fd_refused
     report.admin_flagged = len(admin_sids)
+    report.understat_paired = understat_counts["understat_paired"]
+    report.understat_ambiguous = understat_counts["understat_ambiguous"]
+    report.understat_no_mapping = understat_counts["understat_no_mapping"]
+    report.understat_no_candidate = understat_counts["understat_no_candidate"]
     # 运行面输入无 digest 可钉（sqlite 表），行数入档审计——面变更致 gold
     # 漂移时可由本字段暴露（spec S6 可追溯）
     report.face_inputs = {

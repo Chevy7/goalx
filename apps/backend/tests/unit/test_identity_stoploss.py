@@ -118,6 +118,19 @@ def seed_wrong_snapshots(db, observations: int = 3, *, fid: int = 722) -> None:
                     obs,
                 ),
             )
+    # 批 3（v70）语义：(722, propline:pinnacle) 已解除整对阻断改行级隔离
+    # ——错价行入 quote_snapshot_exclusions（镜像生产 v70 种子）
+    if fid == 722:
+        db.execute(
+            """
+            INSERT OR IGNORE INTO quote_snapshot_exclusions
+                (snapshot_id, fixture_id, source, reason, evidence_ref, created_at)
+            SELECT id, 722, ?, 'wrong_event_683463', 'batch-0-ledger',
+                   '2026-11-21T00:00:00'
+            FROM odds_snapshots WHERE fixture_id = 722 AND source = ?
+            """,
+            (WRONG_SOURCE, WRONG_SOURCE),
+        )
     db.commit()
 
 
@@ -253,6 +266,8 @@ def test_english_alias_census_excludes_polluted(db) -> None:
 
 
 def test_sentinel_triplet_none_for_excluded_fixture(db) -> None:
+    """批 3 行级隔离：错价行全量隔离后哨兵读空（整对阻断已解除，防护
+    降一层不改效果——无合格行可读）。"""
     seed_fixture_722(db, event_id=None)
     seed_wrong_snapshots(db)
     assert (
@@ -261,6 +276,36 @@ def test_sentinel_triplet_none_for_excluded_fixture(db) -> None:
         )
         is None
     )
+
+
+def test_sentinel_row_scoped_backfill_flows_and_wrong_rows_isolated(db) -> None:
+    """批 3 承接：解除对上正确重绑（回填）行供数、错价行隔离——同场
+    双源新旧行并存时哨兵只读隔离集外行。"""
+    seed_fixture_722(db, event_id="683467")
+    seed_wrong_snapshots(db, observations=1)
+    # 回填形态：正确事件 683467 的行（新 id，拍在隔离行之后、开球前）
+    db.execute(
+        "INSERT INTO quote_observations (id, source, purpose, observed_at,"
+        " parse_version, raw_sha256, created_at)"
+        " VALUES (99, 'propline', 'live', '2026-11-20T05:00:00+00:00', 't',"
+        " '99', '2026-11-20T05:00:00+00:00')"
+    )
+    for sel, odds in (("h", 1.95), ("d", 3.50), ("a", 3.80)):
+        db.execute(
+            """
+            INSERT INTO odds_snapshots (
+                fixture_id, market_code, selection_code, source, odds,
+                captured_at, created_at, observed_at, observation_id, meta)
+            VALUES (722, 'had', ?, ?, ?, '2026-11-20T05:00:00+00:00',
+                    '2026-11-20T05:00:00+00:00', '2026-11-20T05:00:00+00:00',
+                    99, '{"backfill": "srct-identity-batch3"}')
+            """,
+            (sel, WRONG_SOURCE, odds),
+        )
+    db.commit()
+    assert quote_evidence.propline_pinnacle_closing_triplet(
+        db, 722, "2026-11-21T19:45:00+00:00"
+    ) == (1.95, 3.50, 3.80)
 
 
 def test_sentinel_triplet_still_works_when_not_excluded(db) -> None:
@@ -273,8 +318,23 @@ def test_sentinel_triplet_still_works_when_not_excluded(db) -> None:
 
 
 def test_store_events_write_guard(db) -> None:
-    seed_fixture_722(db)
+    """整对排除（未解除）的写口闸仍闭合——用另一对 (999, propline:pinnacle)
+    钉通用语义；(722, ·) 已被 v70 定点解除改行级隔离（承接测试另钉）。"""
+    seed_fixture_722(db, event_id=None, fid=999)
+    db.execute(
+        """
+        INSERT INTO identity_exclusions (
+            kind, fixture_id, source, reason, evidence_ref, created_at)
+        VALUES ('quote_source', 999, ?, 'test', '', 't')
+        """,
+        (WRONG_SOURCE,),
+    )
+    db.commit()
     events = propline.parse_events(SPORT_KEY, wrong_event_payload())
+    for event in events:
+        event.event_id = "999evt"
+    db.execute("UPDATE fixtures SET propline_event_id = '999evt' WHERE id = 999")
+    db.commit()
     stats = propline.store_events(db, events)
     assert stats.snapshots == 0
     n = db.execute(
@@ -374,6 +434,18 @@ def test_ledger_flags_rows_without_observation(db, monkeypatch) -> None:
         VALUES (722, 'had', 'h', 'propline:pinnacle', 2.08,
                 '2026-11-19T00:00:00+00:00', '2026-11-19T00:00:00+00:00',
                 '2026-11-19T00:00:00+00:00', NULL)
+        """
+    )
+    # 批 3：行级隔离账口径——该行同样入隔离登记（v70 种子镜像）
+    db.execute(
+        """
+        INSERT OR IGNORE INTO quote_snapshot_exclusions
+            (snapshot_id, fixture_id, source, reason, evidence_ref, created_at)
+        SELECT id, 722, 'propline:pinnacle', 'wrong_event_683463',
+               'batch-0-ledger', '2026-11-21T00:00:00'
+        FROM odds_snapshots
+        WHERE fixture_id = 722 AND source = 'propline:pinnacle'
+          AND observation_id IS NULL
         """
     )
     db.commit()

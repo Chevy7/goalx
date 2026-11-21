@@ -118,6 +118,13 @@ def test_today_view_splits_corpus_and_legacy_faces(built) -> None:
     # corpus 正例行的共识概率存在(非 legacy 行——S1 无任何 legacy 欧赔行)
     mainline = next(r for r in rows if r.match_code == by_scenario["mainline"]["code"])
     assert mainline.eu_prob is not None  # type: ignore[attr-defined]
+    # 批 3 基准标注：corpus 链行=srct；无链 legacy 行=legacy_odds_api；
+    # 无源行=None（双源异价时消费者据此知所示价基准）
+    basis_by_code = {r.match_code: r.had_quote.eu_basis for r in rows if r.had_quote}  # type: ignore[attr-defined]
+    assert basis_by_code[by_scenario["mainline"]["code"]] == "srct"
+    assert basis_by_code[by_scenario["rescheduled"]["code"]] == "srct"
+    assert basis_by_code[by_scenario["legacy_eu"]["code"]] == "legacy_odds_api"
+    assert basis_by_code[by_scenario["no_source"]["code"]] is None
 
 
 def test_isolated_db_guard(tmp_path: Path) -> None:

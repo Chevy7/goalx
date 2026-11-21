@@ -1,0 +1,6022 @@
+{
+ "after": {
+  "build": {
+   "admin_flagged": 7,
+   "fd_fallback_refused": 4,
+   "fd_paired": 38392,
+   "understat_ambiguous": 0,
+   "understat_no_candidate": 2522,
+   "understat_no_mapping": 188,
+   "understat_paired": 19310,
+   "xg_srct": 3650,
+   "xg_understat": 19310
+  },
+  "digest": "c9d1a1d2d80635dc",
+  "rows": 49239
+ },
+ "audit_review_sids": {
+  "1149437": {
+   "after": {
+    "admin_excluded": false,
+    "away": "塞尔塔",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "赫塔菲",
+    "kickoff": "2016-02-28 01:15:00",
+    "league": "西甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "1149437",
+    "xg_away": 1.60224,
+    "xg_home": 0.863924,
+    "xg_source": "understat"
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "塞尔塔",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "赫塔菲",
+    "kickoff": "2016-02-28 01:15:00",
+    "league": "西甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "1149437",
+    "xg_away": 1.84198,
+    "xg_home": 0.822359,
+    "xg_source": "understat"
+   },
+   "diff": {
+    "bucket": "xg_changed",
+    "columns": {
+     "xg_away": {
+      "after": 1.60224,
+      "before": 1.84198
+     },
+     "xg_home": {
+      "after": 0.863924,
+      "before": 0.822359
+     }
+    }
+   },
+   "note": "审计 xG 错场例：赫塔菲–塞尔塔曾配 Deportivo–Granada"
+  },
+  "1557954": {
+   "after": {
+    "admin_excluded": false,
+    "away": "诺丁汉森林",
+    "fd_hthg": 0,
+    "fd_shots_away": 7,
+    "fd_shots_home": 21,
+    "fd_sot_away": 4,
+    "fd_sot_home": 7,
+    "home": "女王公园巡游者",
+    "kickoff": "2019-04-27 22:00:00",
+    "league": "英冠",
+    "present": true,
+    "psc_home": 2.59,
+    "sid": "1557954",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "诺丁汉森林",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "女王公园巡游者",
+    "kickoff": "2019-04-27 22:00:00",
+    "league": "英冠",
+    "present": true,
+    "psc_home": 5.89,
+    "sid": "1557954",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "diff": {
+    "bucket": "fd_stats_changed",
+    "columns": {
+     "fd_corners_away": {
+      "after": 4,
+      "before": null
+     },
+     "fd_corners_home": {
+      "after": 8,
+      "before": null
+     },
+     "fd_fouls_away": {
+      "after": 15,
+      "before": null
+     },
+     "fd_fouls_home": {
+      "after": 11,
+      "before": null
+     },
+     "fd_htag": {
+      "after": 0,
+      "before": null
+     },
+     "fd_hthg": {
+      "after": 0,
+      "before": null
+     },
+     "fd_htr": {
+      "after": "D",
+      "before": null
+     },
+     "fd_red_away": {
+      "after": 0,
+      "before": null
+     },
+     "fd_red_home": {
+      "after": 0,
+      "before": null
+     },
+     "fd_referee": {
+      "after": "S Duncan",
+      "before": null
+     },
+     "fd_shots_away": {
+      "after": 7,
+      "before": null
+     },
+     "fd_shots_home": {
+      "after": 21,
+      "before": null
+     },
+     "fd_sot_away": {
+      "after": 4,
+      "before": null
+     },
+     "fd_sot_home": {
+      "after": 7,
+      "before": null
+     },
+     "fd_yellow_away": {
+      "after": 2,
+      "before": null
+     },
+     "fd_yellow_home": {
+      "after": 1,
+      "before": null
+     },
+     "psc_away": {
+      "after": 2.84,
+      "before": 1.56
+     },
+     "psc_draw": {
+      "after": 3.48,
+      "before": 4.59
+     },
+     "psc_home": {
+      "after": 2.59,
+      "before": 5.89
+     },
+     "psh_away": {
+      "after": 2.87,
+      "before": 1.71
+     },
+     "psh_draw": {
+      "after": 3.52,
+      "before": 4.09
+     },
+     "psh_home": {
+      "after": 2.55,
+      "before": 4.97
+     }
+    }
+   },
+   "note": "fdhist 错场：QPR–森林曾配 Bolton–Brentford"
+  },
+  "1585287": {
+   "after": {
+    "admin_excluded": false,
+    "away": "桑普多利亚",
+    "fd_hthg": 0,
+    "fd_shots_away": 6,
+    "fd_shots_home": 14,
+    "fd_sot_away": 2,
+    "fd_sot_home": 7,
+    "home": "国际米兰",
+    "kickoff": "2019-02-18 01:00:00",
+    "league": "意甲",
+    "present": true,
+    "psc_home": 1.58,
+    "sid": "1585287",
+    "xg_away": 0.963167,
+    "xg_home": 1.92524,
+    "xg_source": "understat"
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "桑普多利亚",
+    "fd_hthg": 0,
+    "fd_shots_away": 6,
+    "fd_shots_home": 14,
+    "fd_sot_away": 2,
+    "fd_sot_home": 7,
+    "home": "国际米兰",
+    "kickoff": "2019-02-18 01:00:00",
+    "league": "意甲",
+    "present": true,
+    "psc_home": 1.58,
+    "sid": "1585287",
+    "xg_away": 2.36382,
+    "xg_home": 1.75554,
+    "xg_source": "understat"
+   },
+   "diff": {
+    "bucket": "xg_changed",
+    "columns": {
+     "xg_away": {
+      "after": 0.963167,
+      "before": 2.36382
+     },
+     "xg_home": {
+      "after": 1.92524,
+      "before": 1.75554
+     }
+    }
+   },
+   "note": "审计 xG 错场例：国米–桑普曾配 Roma–Bologna"
+  },
+  "1915276": {
+   "after": {
+    "admin_excluded": false,
+    "away": "罗马",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "维罗纳",
+    "kickoff": "2020-09-20 02:45:00",
+    "league": "意甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "1915276",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "罗马",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "维罗纳",
+    "kickoff": "2020-09-20 02:45:00",
+    "league": "意甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "1915276",
+    "xg_away": 0.606523,
+    "xg_home": 2.14288,
+    "xg_source": "understat"
+   },
+   "diff": {
+    "bucket": "xg_dropped",
+    "columns": {
+     "xg_away": {
+      "after": null,
+      "before": 0.606523
+     },
+     "xg_home": {
+      "after": null,
+      "before": 2.14288
+     },
+     "xg_source": {
+      "after": null,
+      "before": "understat"
+     }
+    }
+   },
+   "note": "2 待裁之一：维罗纳–罗马（行政比分 vs 赛场结算比分）"
+  },
+  "2233015": {
+   "after": {
+    "admin_excluded": false,
+    "away": "尤姆尼耶士邦",
+    "fd_hthg": 0,
+    "fd_shots_away": 18,
+    "fd_shots_home": 5,
+    "fd_sot_away": 6,
+    "fd_sot_home": 4,
+    "home": "加斯安泰普(中)",
+    "kickoff": "2022-09-12 01:00:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": 1.82,
+    "sid": "2233015",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "尤姆尼耶士邦",
+    "fd_hthg": 0,
+    "fd_shots_away": 6,
+    "fd_shots_home": 13,
+    "fd_sot_away": 4,
+    "fd_sot_home": 5,
+    "home": "加斯安泰普(中)",
+    "kickoff": "2022-09-12 01:00:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": 1.95,
+    "sid": "2233015",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "diff": {
+    "bucket": "fd_stats_changed",
+    "columns": {
+     "avgc_away": {
+      "after": 4.39,
+      "before": 3.87
+     },
+     "avgc_draw": {
+      "after": 3.83,
+      "before": 3.54
+     },
+     "avgc_home": {
+      "after": 1.76,
+      "before": 1.93
+     },
+     "fd_ah_line": {
+      "after": -0.75,
+      "before": -0.5
+     },
+     "fd_ahc_line": {
+      "after": -0.75,
+      "before": -0.5
+     },
+     "fd_avg_ah_away": {
+      "after": 1.88,
+      "before": 2.05
+     },
+     "fd_avg_ah_home": {
+      "after": 1.96,
+      "before": 1.8
+     },
+     "fd_avg_ou_over": {
+      "after": 1.73,
+      "before": 1.82
+     },
+     "fd_avg_ou_under": {
+      "after": 2.1,
+      "before": 1.98
+     },
+     "fd_avgc_ah_away": {
+      "after": 1.87,
+      "before": 1.91
+     },
+     "fd_avgc_ah_home": {
+      "after": 1.97,
+      "before": 1.94
+     },
+     "fd_avgc_ou_over": {
+      "after": 1.7,
+      "before": 1.89
+     },
+     "fd_avgc_ou_under": {
+      "after": 2.12,
+      "before": 1.9
+     },
+     "fd_corners_away": {
+      "after": 3,
+      "before": 1
+     },
+     "fd_corners_home": {
+      "after": 2,
+      "before": 9
+     },
+     "fd_fouls_away": {
+      "after": 11,
+      "before": 10
+     },
+     "fd_fouls_home": {
+      "after": 14,
+      "before": 10
+     },
+     "fd_shots_away": {
+      "after": 18,
+      "before": 6
+     },
+     "fd_shots_home": {
+      "after": 5,
+      "before": 13
+     },
+     "fd_sot_away": {
+      "after": 6,
+      "before": 4
+     },
+     "fd_sot_home": {
+      "after": 4,
+      "before": 5
+     },
+     "fd_yellow_home": {
+      "after": 3,
+      "before": 2
+     },
+     "psc_away": {
+      "after": 4.4,
+      "before": 4.08
+     },
+     "psc_draw": {
+      "after": 3.95,
+      "before": 3.69
+     },
+     "psc_home": {
+      "after": 1.82,
+      "before": 1.95
+     },
+     "psh_away": {
+      "after": 4.48,
+      "before": 4.51
+     },
+     "psh_draw": {
+      "after": 3.97,
+      "before": 3.95
+     },
+     "psh_home": {
+      "after": 1.81,
+      "before": 1.8
+     }
+    }
+   },
+   "note": "fdhist 错场：加斯安泰普曾配 Sivasspor–Istanbulspor（与上行成对互换）"
+  },
+  "2233020": {
+   "after": {
+    "admin_excluded": false,
+    "away": "伊斯坦堡士邦",
+    "fd_hthg": 0,
+    "fd_shots_away": 6,
+    "fd_shots_home": 13,
+    "fd_sot_away": 4,
+    "fd_sot_home": 5,
+    "home": "锡瓦斯体育",
+    "kickoff": "2022-09-11 22:00:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": 1.95,
+    "sid": "2233020",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "伊斯坦堡士邦",
+    "fd_hthg": 0,
+    "fd_shots_away": 18,
+    "fd_shots_home": 5,
+    "fd_sot_away": 6,
+    "fd_sot_home": 4,
+    "home": "锡瓦斯体育",
+    "kickoff": "2022-09-11 22:00:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": 1.82,
+    "sid": "2233020",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "diff": {
+    "bucket": "fd_stats_changed",
+    "columns": {
+     "avgc_away": {
+      "after": 3.87,
+      "before": 4.39
+     },
+     "avgc_draw": {
+      "after": 3.54,
+      "before": 3.83
+     },
+     "avgc_home": {
+      "after": 1.93,
+      "before": 1.76
+     },
+     "fd_ah_line": {
+      "after": -0.5,
+      "before": -0.75
+     },
+     "fd_ahc_line": {
+      "after": -0.5,
+      "before": -0.75
+     },
+     "fd_avg_ah_away": {
+      "after": 2.05,
+      "before": 1.88
+     },
+     "fd_avg_ah_home": {
+      "after": 1.8,
+      "before": 1.96
+     },
+     "fd_avg_ou_over": {
+      "after": 1.82,
+      "before": 1.73
+     },
+     "fd_avg_ou_under": {
+      "after": 1.98,
+      "before": 2.1
+     },
+     "fd_avgc_ah_away": {
+      "after": 1.91,
+      "before": 1.87
+     },
+     "fd_avgc_ah_home": {
+      "after": 1.94,
+      "before": 1.97
+     },
+     "fd_avgc_ou_over": {
+      "after": 1.89,
+      "before": 1.7
+     },
+     "fd_avgc_ou_under": {
+      "after": 1.9,
+      "before": 2.12
+     },
+     "fd_corners_away": {
+      "after": 1,
+      "before": 3
+     },
+     "fd_corners_home": {
+      "after": 9,
+      "before": 2
+     },
+     "fd_fouls_away": {
+      "after": 10,
+      "before": 11
+     },
+     "fd_fouls_home": {
+      "after": 10,
+      "before": 14
+     },
+     "fd_shots_away": {
+      "after": 6,
+      "before": 18
+     },
+     "fd_shots_home": {
+      "after": 13,
+      "before": 5
+     },
+     "fd_sot_away": {
+      "after": 4,
+      "before": 6
+     },
+     "fd_sot_home": {
+      "after": 5,
+      "before": 4
+     },
+     "fd_yellow_home": {
+      "after": 2,
+      "before": 3
+     },
+     "psc_away": {
+      "after": 4.08,
+      "before": 4.4
+     },
+     "psc_draw": {
+      "after": 3.69,
+      "before": 3.95
+     },
+     "psc_home": {
+      "after": 1.95,
+      "before": 1.82
+     },
+     "psh_away": {
+      "after": 4.51,
+      "before": 4.48
+     },
+     "psh_draw": {
+      "after": 3.95,
+      "before": 3.97
+     },
+     "psh_home": {
+      "after": 1.8,
+      "before": 1.81
+     }
+    }
+   },
+   "note": "fdhist 错场：锡瓦斯曾配 Gaziantep–Umraniyespor"
+  },
+  "2233206": {
+   "after": {
+    "admin_excluded": true,
+    "away": "锡瓦斯体育",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "哈塔斯堡",
+    "kickoff": "2023-04-01 21:00:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": null,
+    "sid": "2233206",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "before": {
+    "admin_excluded": true,
+    "away": "锡瓦斯体育",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "哈塔斯堡",
+    "kickoff": "2023-04-01 21:00:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": null,
+    "sid": "2233206",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "diff": null,
+   "note": "行政误排复核：哈塔斯堡–锡瓦斯曾取 Gaziantep–Kasimpasa 判定"
+  },
+  "2233252": {
+   "after": {
+    "admin_excluded": false,
+    "away": "加斯安泰普",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "开塞利体育",
+    "kickoff": "2023-04-26 23:59:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": null,
+    "sid": "2233252",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "加斯安泰普",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "开塞利体育",
+    "kickoff": "2023-04-26 23:59:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": null,
+    "sid": "2233252",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "diff": null,
+   "note": "行政漏排复核：开塞利–加斯安泰普在退赛区间而未标记"
+  },
+  "2233293": {
+   "after": {
+    "admin_excluded": false,
+    "away": "费内巴切",
+    "fd_hthg": 1,
+    "fd_shots_away": 2,
+    "fd_shots_home": 13,
+    "fd_sot_away": 0,
+    "fd_sot_home": 6,
+    "home": "加拉塔萨雷",
+    "kickoff": "2023-06-04 23:59:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": 2.07,
+    "sid": "2233293",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "before": {
+    "admin_excluded": true,
+    "away": "费内巴切",
+    "fd_hthg": null,
+    "fd_shots_away": null,
+    "fd_shots_home": null,
+    "fd_sot_away": null,
+    "fd_sot_home": null,
+    "home": "加拉塔萨雷",
+    "kickoff": "2023-06-04 23:59:00",
+    "league": "土超",
+    "present": true,
+    "psc_home": null,
+    "sid": "2233293",
+    "xg_away": null,
+    "xg_home": null,
+    "xg_source": null
+   },
+   "diff": {
+    "bucket": "admin_flag_flip",
+    "columns": {
+     "admin_excluded": {
+      "after": false,
+      "before": true
+     },
+     "avgc_away": {
+      "after": 3.21,
+      "before": null
+     },
+     "avgc_draw": {
+      "after": 3.76,
+      "before": null
+     },
+     "avgc_home": {
+      "after": 2.04,
+      "before": null
+     },
+     "fd_ah_line": {
+      "after": -0.25,
+      "before": null
+     },
+     "fd_ahc_line": {
+      "after": -0.5,
+      "before": null
+     },
+     "fd_avg_ah_away": {
+      "after": 2.05,
+      "before": null
+     },
+     "fd_avg_ah_home": {
+      "after": 1.79,
+      "before": null
+     },
+     "fd_avg_ou_over": {
+      "after": 1.61,
+      "before": null
+     },
+     "fd_avg_ou_under": {
+      "after": 2.29,
+      "before": null
+     },
+     "fd_avgc_ah_away": {
+      "after": 1.8,
+      "before": null
+     },
+     "fd_avgc_ah_home": {
+      "after": 2.06,
+      "before": null
+     },
+     "fd_avgc_ou_over": {
+      "after": 1.5,
+      "before": null
+     },
+     "fd_avgc_ou_under": {
+      "after": 2.53,
+      "before": null
+     },
+     "fd_corners_away": {
+      "after": 3,
+      "before": null
+     },
+     "fd_corners_home": {
+      "after": 6,
+      "before": null
+     },
+     "fd_fouls_away": {
+      "after": 14,
+      "before": null
+     },
+     "fd_fouls_home": {
+      "after": 12,
+      "before": null
+     },
+     "fd_htag": {
+      "after": 0,
+      "before": null
+     },
+     "fd_hthg": {
+      "after": 1,
+      "before": null
+     },
+     "fd_htr": {
+      "after": "H",
+      "before": null
+     },
+     "fd_red_away": {
+      "after": 1,
+      "before": null
+     },
+     "fd_red_home": {
+      "after": 0,
+      "before": null
+     },
+     "fd_shots_away": {
+      "after": 2,
+      "before": null
+     },
+     "fd_shots_home": {
+      "after": 13,
+      "before": null
+     },
+     "fd_sot_away": {
+      "after": 0,
+      "before": null
+     },
+     "fd_sot_home": {
+      "after": 6,
+      "before": null
+     },
+     "fd_yellow_away": {
+      "after": 2,
+      "before": null
+     },
+     "fd_yellow_home": {
+      "after": 1,
+      "before": null
+     },
+     "psc_away": {
+      "after": 3.43,
+      "before": null
+     },
+     "psc_draw": {
+      "after": 3.94,
+      "before": null
+     },
+     "psc_home": {
+      "after": 2.07,
+      "before": null
+     },
+     "psh_away": {
+      "after": 3.58,
+      "before": null
+     },
+     "psh_draw": {
+      "after": 3.74,
+      "before": null
+     },
+     "psh_home": {
+      "after": 2.07,
+      "before": null
+     }
+    }
+   },
+   "note": "行政误排：加拉塔萨雷–费内巴切曾取 Antalyaspor–Hatayspor 判定"
+  },
+  "2596616": {
+   "after": {
+    "admin_excluded": false,
+    "away": "莱加内斯",
+    "fd_hthg": 0,
+    "fd_shots_away": 10,
+    "fd_shots_home": 16,
+    "fd_sot_away": 4,
+    "fd_sot_home": 5,
+    "home": "奥萨苏纳",
+    "kickoff": "2024-08-18 01:00:00",
+    "league": "西甲",
+    "present": true,
+    "psc_home": 1.88,
+    "sid": "2596616",
+    "xg_away": 1.33949,
+    "xg_home": 1.7631,
+    "xg_source": "understat"
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "莱加内斯",
+    "fd_hthg": 0,
+    "fd_shots_away": 10,
+    "fd_shots_home": 16,
+    "fd_sot_away": 4,
+    "fd_sot_home": 5,
+    "home": "奥萨苏纳",
+    "kickoff": "2024-08-18 01:00:00",
+    "league": "西甲",
+    "present": true,
+    "psc_home": 1.88,
+    "sid": "2596616",
+    "xg_away": 0.608052,
+    "xg_home": 1.30561,
+    "xg_source": "understat"
+   },
+   "diff": {
+    "bucket": "xg_changed",
+    "columns": {
+     "xg_away": {
+      "after": 1.33949,
+      "before": 0.608052
+     },
+     "xg_home": {
+      "after": 1.7631,
+      "before": 1.30561
+     }
+    }
+   },
+   "note": "审计 xG 错场例：奥萨苏纳–莱加内斯曾配 Mallorca–Real Madrid"
+  },
+  "2800322": {
+   "after": {
+    "admin_excluded": false,
+    "away": "梅斯",
+    "fd_hthg": 0,
+    "fd_shots_away": 16,
+    "fd_shots_home": 22,
+    "fd_sot_away": 4,
+    "fd_sot_home": 4,
+    "home": "尼斯",
+    "kickoff": "2026-05-18 03:00:00",
+    "league": "法甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "2800322",
+    "xg_away": 0.836784,
+    "xg_home": 1.216,
+    "xg_source": "understat"
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "梅斯",
+    "fd_hthg": 0,
+    "fd_shots_away": 2,
+    "fd_shots_home": 2,
+    "fd_sot_away": 1,
+    "fd_sot_home": 1,
+    "home": "尼斯",
+    "kickoff": "2026-05-18 03:00:00",
+    "league": "法甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "2800322",
+    "xg_away": 0.319014,
+    "xg_home": 0.0840142,
+    "xg_source": "understat"
+   },
+   "diff": {
+    "bucket": "xg_changed",
+    "columns": {
+     "avgc_away": {
+      "after": 9.47,
+      "before": 2.4
+     },
+     "avgc_draw": {
+      "after": 5.78,
+      "before": 3.41
+     },
+     "avgc_home": {
+      "after": 1.27,
+      "before": 2.75
+     },
+     "fd_ah_line": {
+      "after": -1.5,
+      "before": 0.0
+     },
+     "fd_ahc_line": {
+      "after": -1.5,
+      "before": 0.25
+     },
+     "fd_avg_ah_away": {
+      "after": 1.78,
+      "before": 1.88
+     },
+     "fd_avg_ah_home": {
+      "after": 1.95,
+      "before": 1.86
+     },
+     "fd_avg_ou_over": {
+      "after": 1.54,
+      "before": 1.72
+     },
+     "fd_avg_ou_under": {
+      "after": 2.36,
+      "before": 2.03
+     },
+     "fd_avgc_ah_away": {
+      "after": 2.02,
+      "before": 2.03
+     },
+     "fd_avgc_ah_home": {
+      "after": 1.72,
+      "before": 1.74
+     },
+     "fd_avgc_ou_over": {
+      "after": 1.46,
+      "before": 1.79
+     },
+     "fd_avgc_ou_under": {
+      "after": 2.6,
+      "before": 1.97
+     },
+     "fd_corners_away": {
+      "after": 4,
+      "before": 2
+     },
+     "fd_corners_home": {
+      "after": 10,
+      "before": 2
+     },
+     "fd_fouls_away": {
+      "after": 15,
+      "before": 5
+     },
+     "fd_fouls_home": {
+      "after": 11,
+      "before": 3
+     },
+     "fd_shots_away": {
+      "after": 16,
+      "before": 2
+     },
+     "fd_shots_home": {
+      "after": 22,
+      "before": 2
+     },
+     "fd_sot_away": {
+      "after": 4,
+      "before": 1
+     },
+     "fd_sot_home": {
+      "after": 4,
+      "before": 1
+     },
+     "fd_yellow_away": {
+      "after": 1,
+      "before": 0
+     },
+     "fd_yellow_home": {
+      "after": 2,
+      "before": 0
+     },
+     "xg_away": {
+      "after": 0.836784,
+      "before": 0.319014
+     },
+     "xg_home": {
+      "after": 1.216,
+      "before": 0.0840142
+     }
+    }
+   },
+   "note": "fdhist 错场：尼斯–梅斯曾配 Nantes–Toulouse（射门 2-2 应 22-16）"
+  },
+  "2995512": {
+   "after": {
+    "admin_excluded": false,
+    "away": "巴黎圣日耳曼",
+    "fd_hthg": 2,
+    "fd_shots_away": 19,
+    "fd_shots_home": 9,
+    "fd_sot_away": 5,
+    "fd_sot_home": 3,
+    "home": "雷恩",
+    "kickoff": "2026-08-24 02:45:00",
+    "league": "法甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "2995512",
+    "xg_away": 1.91,
+    "xg_home": 1.07,
+    "xg_source": "srct"
+   },
+   "before": {
+    "admin_excluded": false,
+    "away": "巴黎圣日耳曼",
+    "fd_hthg": 2,
+    "fd_shots_away": 19,
+    "fd_shots_home": 9,
+    "fd_sot_away": 5,
+    "fd_sot_home": 3,
+    "home": "雷恩",
+    "kickoff": "2026-08-24 02:45:00",
+    "league": "法甲",
+    "present": true,
+    "psc_home": null,
+    "sid": "2995512",
+    "xg_away": 1.94729,
+    "xg_home": 1.13234,
+    "xg_source": "understat"
+   },
+   "diff": {
+    "bucket": "xg_changed",
+    "columns": {
+     "xg_away": {
+      "after": 1.91,
+      "before": 1.94729
+     },
+     "xg_home": {
+      "after": 1.07,
+      "before": 1.13234
+     },
+     "xg_source": {
+      "after": "srct",
+      "before": "understat"
+     }
+    }
+   },
+   "note": "2 待裁之二：雷恩–巴黎（主客顺序需核）"
+  }
+ },
+ "backtest_runs": [
+  {
+   "created_at": "2026-10-20T07:13:10+00:00",
+   "finished_at": "2026-10-20T07:21:47+00:00",
+   "id": 23,
+   "label": "m05-resid-on",
+   "overall_metrics": {
+    "brier_market": 0.574779796883571,
+    "brier_model": 0.5777058266675397,
+    "dm_p": 3.5088154837554554e-16,
+    "dm_p_exploratory": true,
+    "dm_stat": 8.154412429280855,
+    "ece_a": 0.004574070072873519,
+    "ece_d": 0.005126854013423451,
+    "ece_h": 0.0056070705887799775,
+    "logloss_market": 0.9668787905167779,
+    "logloss_model": 0.9734656480740533,
+    "n": 37595,
+    "rps_market": 0.19532910016452115,
+    "rps_model": 0.19653591942790122,
+    "skill_rps": -0.006178389509620352
+   },
+   "status": "done",
+   "summary": {
+    "bets": 31518,
+    "fusion_alpha": {
+     "alpha_histogram": {
+      "0.0": 3383,
+      "0.05": 215,
+      "0.1": 58,
+      "0.15": 22,
+      "0.2": 34,
+      "0.25": 23,
+      "0.3": 47,
+      "0.35": 26,
+      "0.4": 11,
+      "0.45": 4,
+      "0.5": 4,
+      "0.55": 3,
+      "0.6": 3,
+      "0.65": 2,
+      "0.7": 4,
+      "0.75": 1,
+      "1.0": 2
+     },
+     "alpha_mean": 0.0193,
+     "alpha_quantiles": {
+      "p05": 0.0,
+      "p50": 0.0,
+      "p95": 0.1
+     },
+     "n_weeks": 3842,
+     "per_era": {
+      "psc_proxy": {
+       "alpha_mean": 0.029,
+       "n": 2523
+      },
+      "trajectory": {
+       "alpha_mean": 0.0006,
+       "n": 1318
+      }
+     },
+     "per_year": {
+      "2016": {
+       "alpha_mean": 0.0,
+       "n": 4
+      },
+      "2017": {
+       "alpha_mean": 0.0249,
+       "n": 348
+      },
+      "2018": {
+       "alpha_mean": 0.0125,
+       "n": 400
+      },
+      "2019": {
+       "alpha_mean": 0.0264,
+       "n": 404
+      },
+      "2020": {
+       "alpha_mean": 0.0696,
+       "n": 342
+      },
+      "2021": {
+       "alpha_mean": 0.0252,
+       "n": 422
+      },
+      "2022": {
+       "alpha_mean": 0.0257,
+       "n": 384
+      },
+      "2023": {
+       "alpha_mean": 0.0128,
+       "n": 431
+      },
+      "2024": {
+       "alpha_mean": 0.0,
+       "n": 415
+      },
+      "2025": {
+       "alpha_mean": 0.0,
+       "n": 420
+      },
+      "2026": {
+       "alpha_mean": 0.0,
+       "n": 272
+      }
+     },
+     "survival_rate": 0.1195
+    },
+    "predictions": 37595,
+    "profit": -129905.05,
+    "residual": {
+     "mean_abs_w": {
+      "ah_home_water": 0.01656,
+      "ah_line_drift": 0.01461,
+      "ah_phase_pre": 0.01423,
+      "late_move24_h": 0.00408,
+      "late_move_h": 0.00487,
+      "ou_line_drift": 0.01565,
+      "ou_over_water": 0.01621
+     },
+     "n_weeks": 3714
+    },
+    "roi": -0.155783,
+    "skipped": {
+     "calibration_cold_weeks": 260,
+     "fusion_cold_weeks": 260,
+     "no_fair_baseline": 269,
+     "no_market_side": 26630,
+     "pre_start_matches": 1892,
+     "residual_cold_weeks": 388,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 833882.16
+   }
+  },
+  {
+   "created_at": "2026-10-20T07:06:15+00:00",
+   "finished_at": "2026-10-20T07:13:05+00:00",
+   "id": 22,
+   "label": "m05-resid-off",
+   "overall_metrics": {
+    "brier_market": 0.574779796883571,
+    "brier_model": 0.5768593735295184,
+    "dm_p": 4.484958021040081e-13,
+    "dm_p_exploratory": true,
+    "dm_stat": 7.240057122779444,
+    "ece_a": 0.005516774702348717,
+    "ece_d": 0.004757036024599583,
+    "ece_h": 0.005484040629071025,
+    "logloss_market": 0.9668787905167779,
+    "logloss_model": 0.9720191052055667,
+    "n": 37595,
+    "rps_market": 0.19532910016452115,
+    "rps_model": 0.19626326271468444,
+    "skill_rps": -0.0047825057780763736
+   },
+   "status": "done",
+   "summary": {
+    "bets": 29448,
+    "fusion_alpha": {
+     "alpha_histogram": {
+      "0.0": 3383,
+      "0.05": 215,
+      "0.1": 58,
+      "0.15": 22,
+      "0.2": 34,
+      "0.25": 23,
+      "0.3": 47,
+      "0.35": 26,
+      "0.4": 11,
+      "0.45": 4,
+      "0.5": 4,
+      "0.55": 3,
+      "0.6": 3,
+      "0.65": 2,
+      "0.7": 4,
+      "0.75": 1,
+      "1.0": 2
+     },
+     "alpha_mean": 0.0193,
+     "alpha_quantiles": {
+      "p05": 0.0,
+      "p50": 0.0,
+      "p95": 0.1
+     },
+     "n_weeks": 3842,
+     "per_era": {
+      "psc_proxy": {
+       "alpha_mean": 0.029,
+       "n": 2523
+      },
+      "trajectory": {
+       "alpha_mean": 0.0006,
+       "n": 1318
+      }
+     },
+     "per_year": {
+      "2016": {
+       "alpha_mean": 0.0,
+       "n": 4
+      },
+      "2017": {
+       "alpha_mean": 0.0249,
+       "n": 348
+      },
+      "2018": {
+       "alpha_mean": 0.0125,
+       "n": 400
+      },
+      "2019": {
+       "alpha_mean": 0.0264,
+       "n": 404
+      },
+      "2020": {
+       "alpha_mean": 0.0696,
+       "n": 342
+      },
+      "2021": {
+       "alpha_mean": 0.0252,
+       "n": 422
+      },
+      "2022": {
+       "alpha_mean": 0.0257,
+       "n": 384
+      },
+      "2023": {
+       "alpha_mean": 0.0128,
+       "n": 431
+      },
+      "2024": {
+       "alpha_mean": 0.0,
+       "n": 415
+      },
+      "2025": {
+       "alpha_mean": 0.0,
+       "n": 420
+      },
+      "2026": {
+       "alpha_mean": 0.0,
+       "n": 272
+      }
+     },
+     "survival_rate": 0.1195
+    },
+    "predictions": 37595,
+    "profit": -123640.88,
+    "roi": -0.157626,
+    "skipped": {
+     "calibration_cold_weeks": 260,
+     "fusion_cold_weeks": 260,
+     "no_fair_baseline": 269,
+     "no_market_side": 26630,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 784392.93
+   }
+  },
+  {
+   "created_at": "2026-10-20T06:59:52+00:00",
+   "finished_at": "2026-10-20T07:06:11+00:00",
+   "id": 21,
+   "label": "m05-gbm-fuse",
+   "overall_metrics": {
+    "brier_market": 0.5750504554890123,
+    "brier_model": 0.5802322731174256,
+    "dm_p": 2.311613237718003e-22,
+    "dm_p_exploratory": true,
+    "dm_stat": 9.727067312230744,
+    "ece_a": 0.005416515488717464,
+    "ece_d": 0.008749061896224911,
+    "ece_h": 0.006113270344584963,
+    "logloss_market": 0.9672474020117718,
+    "logloss_model": 0.986704239337077,
+    "n": 37791,
+    "rps_market": 0.19541539246234668,
+    "rps_model": 0.1973310801452281,
+    "skill_rps": -0.009803156541266622
+   },
+   "status": "done",
+   "summary": {
+    "bets": 3506,
+    "fusion_alpha": {
+     "alpha_histogram": {
+      "0.0": 3304,
+      "0.05": 225,
+      "0.1": 98,
+      "0.15": 101,
+      "0.2": 18,
+      "0.25": 12,
+      "0.3": 6,
+      "0.35": 10,
+      "0.4": 6,
+      "0.45": 10,
+      "0.5": 10,
+      "0.55": 5,
+      "0.6": 2,
+      "0.65": 5,
+      "0.7": 3,
+      "0.75": 2,
+      "0.8": 2,
+      "0.85": 1,
+      "0.95": 1,
+      "1.0": 14
+     },
+     "alpha_mean": 0.023,
+     "alpha_quantiles": {
+      "p05": 0.0,
+      "p50": 0.0,
+      "p95": 0.15
+     },
+     "n_weeks": 3835,
+     "per_era": {
+      "psc_proxy": {
+       "alpha_mean": 0.0351,
+       "n": 2516
+      },
+      "trajectory": {
+       "alpha_mean": 0.0,
+       "n": 1318
+      }
+     },
+     "per_year": {
+      "2016": {
+       "alpha_mean": 0.0,
+       "n": 4
+      },
+      "2017": {
+       "alpha_mean": 0.0305,
+       "n": 341
+      },
+      "2018": {
+       "alpha_mean": 0.0246,
+       "n": 400
+      },
+      "2019": {
+       "alpha_mean": 0.0432,
+       "n": 404
+      },
+      "2020": {
+       "alpha_mean": 0.027,
+       "n": 342
+      },
+      "2021": {
+       "alpha_mean": 0.0709,
+       "n": 422
+      },
+      "2022": {
+       "alpha_mean": 0.0296,
+       "n": 384
+      },
+      "2023": {
+       "alpha_mean": 0.0,
+       "n": 431
+      },
+      "2024": {
+       "alpha_mean": 0.0,
+       "n": 415
+      },
+      "2025": {
+       "alpha_mean": 0.0,
+       "n": 420
+      },
+      "2026": {
+       "alpha_mean": 0.0,
+       "n": 272
+      }
+     },
+     "survival_rate": 0.1385
+    },
+    "predictions": 37791,
+    "profit": -16446.25,
+    "roi": -0.107484,
+    "skipped": {
+     "calibration_cold_weeks": 257,
+     "fit_failed_weeks": 10,
+     "fusion_cold_weeks": 257,
+     "gbm_no_matrix_skips": 37791,
+     "no_fair_baseline": 271,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3
+    },
+    "staked": 153011.4
+   }
+  },
+  {
+   "created_at": "2026-10-20T06:53:41+00:00",
+   "finished_at": "2026-10-20T06:59:47+00:00",
+   "id": 20,
+   "label": "m05-gbm-bare",
+   "overall_metrics": {
+    "brier_market": 0.5750504554890123,
+    "brier_model": 0.6137310415611767,
+    "dm_p": 1.3305943602968069e-174,
+    "dm_p_exploratory": true,
+    "dm_stat": 28.170865965997447,
+    "ece_a": 0.047908025080432536,
+    "ece_d": 0.07606972088028147,
+    "ece_h": 0.057285299064318264,
+    "logloss_market": 0.9672474020117718,
+    "logloss_model": 1.0456188681414915,
+    "n": 37791,
+    "rps_market": 0.19541539246234668,
+    "rps_model": 0.20864190052724696,
+    "skill_rps": -0.06768406469029209
+   },
+   "status": "done",
+   "summary": {
+    "bets": 37002,
+    "predictions": 37791,
+    "profit": -224664.34,
+    "roi": -0.132156,
+    "skipped": {
+     "fit_failed_weeks": 10,
+     "gbm_no_matrix_skips": 37791,
+     "no_fair_baseline": 271,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3
+    },
+    "staked": 1699999.54
+   }
+  },
+  {
+   "created_at": "2026-10-20T06:50:20+00:00",
+   "finished_at": "2026-10-20T06:50:20+00:00",
+   "id": 19,
+   "label": "m05-resid-on --calibration isotonic --fusion era --residual on --residual-min-samples 300 --residual-window 1000",
+   "overall_metrics": null,
+   "status": "failed",
+   "summary": null
+  },
+  {
+   "created_at": "2026-10-20T06:50:16+00:00",
+   "finished_at": "2026-10-20T06:50:16+00:00",
+   "id": 18,
+   "label": "m05-resid-off --calibration isotonic --fusion era",
+   "overall_metrics": null,
+   "status": "failed",
+   "summary": null
+  },
+  {
+   "created_at": "2026-10-20T06:50:12+00:00",
+   "finished_at": "2026-10-20T06:50:12+00:00",
+   "id": 17,
+   "label": "m05-gbm-fuse --model gbm --calibration isotonic --fusion era",
+   "overall_metrics": null,
+   "status": "failed",
+   "summary": null
+  },
+  {
+   "created_at": "2026-10-20T06:50:07+00:00",
+   "finished_at": "2026-10-20T06:50:07+00:00",
+   "id": 16,
+   "label": "m05-gbm-bare --model gbm",
+   "overall_metrics": null,
+   "status": "failed",
+   "summary": null
+  },
+  {
+   "created_at": "2026-10-15T14:22:11+00:00",
+   "finished_at": "2026-10-15T14:28:21+00:00",
+   "id": 15,
+   "label": "t04-filter-random",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5936655250977505,
+    "dm_p": 1.1342130985629215e-104,
+    "dm_p_exploratory": true,
+    "dm_stat": 21.727238448444083,
+    "ece_a": 0.010501172294047154,
+    "ece_d": 0.010935514889634216,
+    "ece_h": 0.017943514957976196,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.997840912521006,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.20404112334697214,
+    "skill_rps": -0.04036767989542667
+   },
+   "status": "done",
+   "summary": {
+    "bets": 4629,
+    "predictions": 33883,
+    "profit": -25084.5,
+    "roi": -0.172467,
+    "skipped": {
+     "bet_filter_rejected": 189360,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 145444.81
+   }
+  },
+  {
+   "created_at": "2026-10-15T13:55:42+00:00",
+   "finished_at": "2026-10-15T14:01:49+00:00",
+   "id": 14,
+   "label": "t04-filter-buckets",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5936655250977505,
+    "dm_p": 1.1342130985629215e-104,
+    "dm_p_exploratory": true,
+    "dm_stat": 21.727238448444083,
+    "ece_a": 0.010501172294047154,
+    "ece_d": 0.010935514889634216,
+    "ece_h": 0.017943514957976196,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.997840912521006,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.20404112334697214,
+    "skill_rps": -0.04036767989542667
+   },
+   "status": "done",
+   "summary": {
+    "bets": 4188,
+    "predictions": 33883,
+    "profit": -28445.21,
+    "roi": -0.214113,
+    "skipped": {
+     "bet_filter_rejected": 189145,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 132851.65
+   }
+  },
+  {
+   "created_at": "2026-10-15T13:32:53+00:00",
+   "finished_at": "2026-10-15T13:39:07+00:00",
+   "id": 13,
+   "label": "t02-gbm-fuse",
+   "overall_metrics": {
+    "brier_market": 0.5763537175474107,
+    "brier_model": 0.5823197007977133,
+    "dm_p": 1.795036785839963e-22,
+    "dm_p_exploratory": true,
+    "dm_stat": 9.752769193760193,
+    "ece_a": 0.006097626876178149,
+    "ece_d": 0.009456200573099564,
+    "ece_h": 0.008970607951146339,
+    "logloss_market": 0.9692061053017789,
+    "logloss_model": 0.9921757436279349,
+    "n": 34064,
+    "rps_market": 0.19622160306555655,
+    "rps_model": 0.1984231811040874,
+    "skill_rps": -0.01121985553137761
+   },
+   "status": "done",
+   "summary": {
+    "bets": 4506,
+    "fusion_alpha": {
+     "alpha_histogram": {
+      "0.0": 3024,
+      "0.05": 238,
+      "0.1": 219,
+      "0.15": 40,
+      "0.2": 14,
+      "0.25": 26,
+      "0.3": 43,
+      "0.35": 18,
+      "0.4": 21,
+      "0.45": 28,
+      "0.5": 21,
+      "0.55": 11,
+      "0.6": 18,
+      "0.65": 11,
+      "0.7": 14,
+      "0.75": 6,
+      "0.8": 5,
+      "0.85": 7,
+      "0.9": 4,
+      "0.95": 3,
+      "1.0": 64
+     },
+     "alpha_mean": 0.057,
+     "alpha_quantiles": {
+      "p05": 0.0,
+      "p50": 0.0,
+      "p95": 0.415
+     },
+     "n_weeks": 3835,
+     "per_era": {
+      "psc_proxy": {
+       "alpha_mean": 0.0665,
+       "n": 2516
+      },
+      "trajectory": {
+       "alpha_mean": 0.0389,
+       "n": 1318
+      }
+     },
+     "per_year": {
+      "2016": {
+       "alpha_mean": 0.0,
+       "n": 4
+      },
+      "2017": {
+       "alpha_mean": 0.028,
+       "n": 341
+      },
+      "2018": {
+       "alpha_mean": 0.0446,
+       "n": 400
+      },
+      "2019": {
+       "alpha_mean": 0.0886,
+       "n": 404
+      },
+      "2020": {
+       "alpha_mean": 0.0939,
+       "n": 342
+      },
+      "2021": {
+       "alpha_mean": 0.0979,
+       "n": 422
+      },
+      "2022": {
+       "alpha_mean": 0.0492,
+       "n": 384
+      },
+      "2023": {
+       "alpha_mean": 0.078,
+       "n": 431
+      },
+      "2024": {
+       "alpha_mean": 0.0524,
+       "n": 415
+      },
+      "2025": {
+       "alpha_mean": 0.0,
+       "n": 420
+      },
+      "2026": {
+       "alpha_mean": 0.0281,
+       "n": 272
+      }
+     },
+     "survival_rate": 0.2115
+    },
+    "predictions": 34064,
+    "profit": -25211.55,
+    "roi": -0.13368,
+    "skipped": {
+     "calibration_cold_weeks": 257,
+     "fit_failed_weeks": 10,
+     "fusion_cold_weeks": 257,
+     "gbm_no_matrix_skips": 34064,
+     "no_fair_baseline": 3998,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3
+    },
+    "staked": 188596.43
+   }
+  },
+  {
+   "created_at": "2026-10-15T13:26:50+00:00",
+   "finished_at": "2026-10-15T13:32:48+00:00",
+   "id": 12,
+   "label": "t02-gbm-full",
+   "overall_metrics": {
+    "brier_market": 0.5763537175474107,
+    "brier_model": 0.6151699660158331,
+    "dm_p": 5.7171028173834225e-142,
+    "dm_p_exploratory": true,
+    "dm_stat": 25.367806401878376,
+    "ece_a": 0.04861255716830079,
+    "ece_d": 0.0777934183436196,
+    "ece_h": 0.05653017147758434,
+    "logloss_market": 0.9692061053017789,
+    "logloss_model": 1.048976652165233,
+    "n": 34064,
+    "rps_market": 0.19622160306555655,
+    "rps_model": 0.20944455256348624,
+    "skill_rps": -0.06738783748246102
+   },
+   "status": "done",
+   "summary": {
+    "bets": 34677,
+    "predictions": 34064,
+    "profit": -177853.41,
+    "roi": -0.111248,
+    "skipped": {
+     "fit_failed_weeks": 10,
+     "gbm_no_matrix_skips": 34064,
+     "no_fair_baseline": 3998,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3
+    },
+    "staked": 1598706.73
+   }
+  },
+  {
+   "created_at": "2026-10-14T07:53:49+00:00",
+   "finished_at": "2026-10-14T08:01:24+00:00",
+   "id": 11,
+   "label": "t03-placebo",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5794319228431994,
+    "dm_p": 2.312901249267341e-18,
+    "dm_p_exploratory": true,
+    "dm_stat": 8.74088560457476,
+    "ece_a": 0.002707624950347663,
+    "ece_d": 0.006574915790904375,
+    "ece_h": 0.006665978565500409,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.9759414324627403,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.19753853755740824,
+    "skill_rps": -0.007212206232867224
+   },
+   "status": "done",
+   "summary": {
+    "bets": 29094,
+    "fusion_alpha": {
+     "alpha_histogram": {
+      "0.0": 3349,
+      "0.05": 215,
+      "0.1": 58,
+      "0.15": 22,
+      "0.2": 36,
+      "0.25": 57,
+      "0.3": 45,
+      "0.35": 26,
+      "0.4": 11,
+      "0.45": 4,
+      "0.5": 4,
+      "0.55": 3,
+      "0.6": 3,
+      "0.65": 2,
+      "0.7": 4,
+      "0.75": 1,
+      "1.0": 2
+     },
+     "alpha_mean": 0.0214,
+     "alpha_quantiles": {
+      "p05": 0.0,
+      "p50": 0.0,
+      "p95": 0.2
+     },
+     "n_weeks": 3842,
+     "per_era": {
+      "psc_proxy": {
+       "alpha_mean": 0.029,
+       "n": 2523
+      },
+      "trajectory": {
+       "alpha_mean": 0.0069,
+       "n": 1318
+      }
+     },
+     "per_year": {
+      "2016": {
+       "alpha_mean": 0.0,
+       "n": 4
+      },
+      "2017": {
+       "alpha_mean": 0.0249,
+       "n": 348
+      },
+      "2018": {
+       "alpha_mean": 0.0125,
+       "n": 400
+      },
+      "2019": {
+       "alpha_mean": 0.0264,
+       "n": 404
+      },
+      "2020": {
+       "alpha_mean": 0.0696,
+       "n": 342
+      },
+      "2021": {
+       "alpha_mean": 0.0252,
+       "n": 422
+      },
+      "2022": {
+       "alpha_mean": 0.0257,
+       "n": 384
+      },
+      "2023": {
+       "alpha_mean": 0.0212,
+       "n": 431
+      },
+      "2024": {
+       "alpha_mean": 0.0112,
+       "n": 415
+      },
+      "2025": {
+       "alpha_mean": 0.0,
+       "n": 420
+      },
+      "2026": {
+       "alpha_mean": 0.0,
+       "n": 272
+      }
+     },
+     "survival_rate": 0.1283
+    },
+    "predictions": 33883,
+    "profit": -127271.63,
+    "residual": {
+     "mean_abs_w": {
+      "ah_home_water": 0.01581,
+      "ah_line_drift": 0.01473,
+      "ah_phase_inplay": 0.01444,
+      "ah_phase_pre": 0.01442,
+      "late_move24_h": 0.00312,
+      "late_move_h": 0.00321,
+      "ou_line_drift": 0.01491,
+      "ou_over_water": 0.01496
+     },
+     "n_weeks": 3714
+    },
+    "roi": -0.164295,
+    "skipped": {
+     "calibration_cold_weeks": 260,
+     "fusion_cold_weeks": 260,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "residual_cold_weeks": 388,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 774652.43
+   }
+  },
+  {
+   "created_at": "2026-10-14T07:16:23+00:00",
+   "finished_at": "2026-10-14T07:23:59+00:00",
+   "id": 10,
+   "label": "t03-resid",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5792032847641532,
+    "dm_p": 7.619445764295842e-15,
+    "dm_p_exploratory": true,
+    "dm_stat": 7.773752646461085,
+    "ece_a": 0.002861422537290829,
+    "ece_d": 0.003334831226507444,
+    "ece_h": 0.0066267596043324,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.9758005937364086,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.19741113063015187,
+    "skill_rps": -0.006562582043693865
+   },
+   "status": "done",
+   "summary": {
+    "bets": 29754,
+    "fusion_alpha": {
+     "alpha_histogram": {
+      "0.0": 3349,
+      "0.05": 215,
+      "0.1": 58,
+      "0.15": 22,
+      "0.2": 36,
+      "0.25": 57,
+      "0.3": 45,
+      "0.35": 26,
+      "0.4": 11,
+      "0.45": 4,
+      "0.5": 4,
+      "0.55": 3,
+      "0.6": 3,
+      "0.65": 2,
+      "0.7": 4,
+      "0.75": 1,
+      "1.0": 2
+     },
+     "alpha_mean": 0.0214,
+     "alpha_quantiles": {
+      "p05": 0.0,
+      "p50": 0.0,
+      "p95": 0.2
+     },
+     "n_weeks": 3842,
+     "per_era": {
+      "psc_proxy": {
+       "alpha_mean": 0.029,
+       "n": 2523
+      },
+      "trajectory": {
+       "alpha_mean": 0.0069,
+       "n": 1318
+      }
+     },
+     "per_year": {
+      "2016": {
+       "alpha_mean": 0.0,
+       "n": 4
+      },
+      "2017": {
+       "alpha_mean": 0.0249,
+       "n": 348
+      },
+      "2018": {
+       "alpha_mean": 0.0125,
+       "n": 400
+      },
+      "2019": {
+       "alpha_mean": 0.0264,
+       "n": 404
+      },
+      "2020": {
+       "alpha_mean": 0.0696,
+       "n": 342
+      },
+      "2021": {
+       "alpha_mean": 0.0252,
+       "n": 422
+      },
+      "2022": {
+       "alpha_mean": 0.0257,
+       "n": 384
+      },
+      "2023": {
+       "alpha_mean": 0.0212,
+       "n": 431
+      },
+      "2024": {
+       "alpha_mean": 0.0112,
+       "n": 415
+      },
+      "2025": {
+       "alpha_mean": 0.0,
+       "n": 420
+      },
+      "2026": {
+       "alpha_mean": 0.0,
+       "n": 272
+      }
+     },
+     "survival_rate": 0.1283
+    },
+    "predictions": 33883,
+    "profit": -120447.96,
+    "residual": {
+     "mean_abs_w": {
+      "ah_home_water": 0.01625,
+      "ah_line_drift": 0.01464,
+      "ah_phase_inplay": 0.01545,
+      "ah_phase_pre": 0.01471,
+      "late_move24_h": 0.00321,
+      "late_move_h": 0.00404,
+      "ou_line_drift": 0.01582,
+      "ou_over_water": 0.0164
+     },
+     "n_weeks": 3714
+    },
+    "roi": -0.152036,
+    "skipped": {
+     "calibration_cold_weeks": 260,
+     "fusion_cold_weeks": 260,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "residual_cold_weeks": 388,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 792231.35
+   }
+  },
+  {
+   "created_at": "2026-10-14T05:32:24+00:00",
+   "finished_at": "2026-10-14T05:38:46+00:00",
+   "id": 9,
+   "label": "t02-fuse-era",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5786685728103709,
+    "dm_p": 2.7319899324849872e-15,
+    "dm_p_exploratory": true,
+    "dm_stat": 7.9025753896017426,
+    "ece_a": 0.0041926653643063055,
+    "ece_d": 0.00398658284495694,
+    "ece_h": 0.006317683999299934,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.9760433370014542,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.19729230353394372,
+    "skill_rps": -0.005956704814815028
+   },
+   "status": "done",
+   "summary": {
+    "bets": 27201,
+    "fusion_alpha": {
+     "alpha_mean": 0.0389,
+     "alpha_median": 0.0,
+     "n_weeks": 3842,
+     "per_era": {
+      "mixed": {
+       "alpha_mean": 0.0,
+       "n": 1
+      },
+      "psc_proxy": {
+       "alpha_mean": 0.0303,
+       "n": 2523
+      },
+      "trajectory": {
+       "alpha_mean": 0.0555,
+       "n": 1318
+      }
+     },
+     "survival_rate": 0.191
+    },
+    "predictions": 33883,
+    "profit": -119092.44,
+    "roi": -0.162588,
+    "skipped": {
+     "calibration_cold_weeks": 260,
+     "fusion_cold_weeks": 260,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 732479.77
+   }
+  },
+  {
+   "created_at": "2026-10-14T05:25:56+00:00",
+   "finished_at": "2026-10-14T05:32:20+00:00",
+   "id": 8,
+   "label": "t02-fuse-global",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5786193601724335,
+    "dm_p": 7.638933458902829e-15,
+    "dm_p_exploratory": true,
+    "dm_stat": 7.773429239564245,
+    "ece_a": 0.003936888125107972,
+    "ece_d": 0.0040007646992992404,
+    "ece_h": 0.006173544810280172,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.9760108843057408,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.19729103295942432,
+    "skill_rps": -0.005950226392018587
+   },
+   "status": "done",
+   "summary": {
+    "bets": 27216,
+    "fusion_alpha": {
+     "alpha_mean": 0.0362,
+     "alpha_median": 0.0,
+     "n_weeks": 3842,
+     "per_era": {
+      "mixed": {
+       "alpha_mean": 0.0,
+       "n": 1
+      },
+      "psc_proxy": {
+       "alpha_mean": 0.0303,
+       "n": 2523
+      },
+      "trajectory": {
+       "alpha_mean": 0.0474,
+       "n": 1318
+      }
+     },
+     "survival_rate": 0.1707
+    },
+    "predictions": 33883,
+    "profit": -117509.68,
+    "roi": -0.159838,
+    "skipped": {
+     "calibration_cold_weeks": 260,
+     "fusion_cold_weeks": 260,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 735178.47
+   }
+  },
+  {
+   "created_at": "2026-10-14T04:29:04+00:00",
+   "finished_at": "2026-10-14T04:35:21+00:00",
+   "id": 7,
+   "label": "t01-cal-iso-full",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5971684996222564,
+    "dm_p": 8.345257090432498e-123,
+    "dm_p_exploratory": true,
+    "dm_stat": 23.56730061433684,
+    "ece_a": 0.01202624699496253,
+    "ece_d": 0.014052178825770836,
+    "ece_h": 0.017257292460788432,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 1.0942455156808473,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.20536655707015855,
+    "skill_rps": -0.04712581955290007
+   },
+   "status": "done",
+   "summary": {
+    "bets": 51877,
+    "predictions": 33883,
+    "profit": -278940.71,
+    "roi": -0.155174,
+    "skipped": {
+     "calibration_cold_matches": 260,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 1797603.0
+   }
+  },
+  {
+   "created_at": "2026-10-14T04:22:42+00:00",
+   "finished_at": "2026-10-14T04:29:00+00:00",
+   "id": 6,
+   "label": "t01-cal-temp-full",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5939190918742755,
+    "dm_p": 1.440930710360579e-110,
+    "dm_p_exploratory": true,
+    "dm_stat": 22.342104344412295,
+    "ece_a": 0.00851635569876112,
+    "ece_d": 0.006680873479351229,
+    "ece_h": 0.014443750410915949,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.9975206286380776,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.2041561152326469,
+    "skill_rps": -0.040954002100205056
+   },
+   "status": "done",
+   "summary": {
+    "bets": 51810,
+    "predictions": 33883,
+    "profit": -287451.61,
+    "roi": -0.165849,
+    "skipped": {
+     "calibration_cold_matches": 260,
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 1733216.52
+   }
+  },
+  {
+   "created_at": "2026-10-13T21:50:07+00:00",
+   "finished_at": "2026-10-13T21:56:25+00:00",
+   "id": 5,
+   "label": "t19-decade-full",
+   "overall_metrics": {
+    "brier_market": 0.5760569966881238,
+    "brier_model": 0.5936655250977505,
+    "dm_p": 1.1342130985629215e-104,
+    "dm_p_exploratory": true,
+    "dm_stat": 21.727238448444083,
+    "ece_a": 0.010501172294047154,
+    "ece_d": 0.010935514889634216,
+    "ece_h": 0.017943514957976196,
+    "logloss_market": 0.9687978757102306,
+    "logloss_model": 0.997840912521006,
+    "n": 33883,
+    "rps_market": 0.19612405045827788,
+    "rps_model": 0.20404112334697214,
+    "skill_rps": -0.04036767989542667
+   },
+   "status": "done",
+   "summary": {
+    "bets": 49457,
+    "predictions": 33883,
+    "profit": -269769.06,
+    "roi": -0.164016,
+    "skipped": {
+     "no_fair_baseline": 3981,
+     "no_market_side": 24033,
+     "pre_start_matches": 1892,
+     "thin_train_weeks": 3,
+     "untrained_teams": 269
+    },
+    "staked": 1644776.27
+   }
+  },
+  {
+   "created_at": "2026-10-10T12:58:15+00:00",
+   "finished_at": "2026-10-10T12:58:16+00:00",
+   "id": 4,
+   "label": "t23-unlock-smoke",
+   "overall_metrics": {
+    "brier_market": 0.532237144264842,
+    "brier_model": 0.5902671907483604,
+    "dm_p": 0.0003487101806900921,
+    "dm_p_exploratory": true,
+    "dm_stat": 3.576136081482445,
+    "ece_a": 0.05893508670076685,
+    "ece_d": 0.03149265043193803,
+    "ece_h": 0.10286750486921988,
+    "logloss_market": 0.904134151549042,
+    "logloss_model": 1.0059550965167752,
+    "n": 183,
+    "rps_market": 0.17997133869842336,
+    "rps_model": 0.20765247099569725,
+    "skill_rps": -0.15380855917096303
+   },
+   "status": "done",
+   "summary": {
+    "bets": 355,
+    "predictions": 183,
+    "profit": -5000.33,
+    "roi": -0.362465,
+    "skipped": {
+     "no_market_side": 125,
+     "pre_start_matches": 190,
+     "untrained_teams": 4
+    },
+    "staked": 13795.36
+   }
+  },
+  {
+   "created_at": "2026-10-10T04:14:42+00:00",
+   "finished_at": "2026-10-10T04:14:42+00:00",
+   "id": 3,
+   "label": "t13-smoke-e0h1-fix",
+   "overall_metrics": {
+    "brier_market": 0.532237144264842,
+    "brier_model": 0.5902671907483604,
+    "dm_p": 0.0003487101806900921,
+    "dm_p_exploratory": true,
+    "dm_stat": 3.576136081482445,
+    "ece_a": 0.05893508670076685,
+    "ece_d": 0.03149265043193803,
+    "ece_h": 0.10286750486921988,
+    "logloss_market": 0.904134151549042,
+    "logloss_model": 1.0059550965167752,
+    "n": 183,
+    "rps_market": 0.17997133869842336,
+    "rps_model": 0.20765247099569725,
+    "skill_rps": -0.15380855917096303
+   },
+   "status": "done",
+   "summary": {
+    "bets": 189,
+    "predictions": 183,
+    "profit": -1152.15,
+    "roi": -0.137,
+    "skipped": {
+     "pre_start_matches": 190,
+     "untrained_teams": 4
+    },
+    "staked": 8409.88
+   }
+  },
+  {
+   "created_at": "2026-10-10T03:33:34+00:00",
+   "finished_at": "2026-10-10T03:33:35+00:00",
+   "id": 2,
+   "label": "t13-smoke-e0h1",
+   "overall_metrics": {
+    "brier_market": 0.532237144264842,
+    "brier_model": 0.5902671907483604,
+    "dm_p": 0.0003487101806900921,
+    "dm_p_exploratory": true,
+    "dm_stat": 3.576136081482445,
+    "ece_a": 0.05893508670076685,
+    "ece_d": 0.03149265043193803,
+    "ece_h": 0.10286750486921988,
+    "logloss_market": 0.904134151549042,
+    "logloss_model": 1.0059550965167752,
+    "n": 183,
+    "rps_market": 0.17997133869842336,
+    "rps_model": 0.20765247099569725,
+    "skill_rps": -0.15380855917096303
+   },
+   "status": "done",
+   "summary": {
+    "bets": 189,
+    "predictions": 183,
+    "profit": -1152.15,
+    "roi": -0.137,
+    "skipped": {
+     "untrained_teams": 4
+    },
+    "staked": 8409.88
+   }
+  },
+  {
+   "created_at": "2026-09-13T02:01:39+00:00",
+   "finished_at": "2026-09-13T02:01:54+00:00",
+   "id": 1,
+   "label": "m2-full-3season",
+   "overall_metrics": {
+    "brier_market": 0.5728386040308449,
+    "brier_model": 0.5887260221725432,
+    "dm_p": 1.2146889245296642e-18,
+    "dm_stat": 8.81334234187504,
+    "ece_a": 0.015178454947983854,
+    "ece_d": 0.015706754701360525,
+    "ece_h": 0.02094572261443224,
+    "logloss_market": 0.9634437200425255,
+    "logloss_model": 0.9883721890841188,
+    "n": 5238,
+    "rps_market": 0.192762937639212,
+    "rps_model": 0.19999347873664092,
+    "skill_rps": -0.037510017153619346
+   },
+   "status": "done",
+   "summary": {
+    "bets": 4154,
+    "predictions": 5238,
+    "profit": -40539.08,
+    "roi": -0.253335,
+    "skipped": {
+     "untrained_teams": 18
+    },
+    "staked": 160021.54
+   }
+  }
+ ],
+ "before": {
+  "digest": "(reconstructed)",
+  "file_sha256": "1aaa6cd856cc67e53574bc868e8447d0b6e19f9facf7a810a8c204768952ae9d",
+  "file_sha256_matches_audit_freeze": false,
+  "reconstructed": true,
+  "rows": 49239
+ },
+ "changed_buckets": {
+  "admin_flag_flip": 1,
+  "fd_stats_changed": 3,
+  "other_changed": 3,
+  "xg_changed": 4318,
+  "xg_dropped": 5
+ },
+ "changed_by_sid": {
+  "1130410": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.542907,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.74266,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130411": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.917526,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.72318,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130416": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.15339,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.93025,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130418": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.932294,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.50509,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130430": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.595472,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.53086,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130431": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.410757,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.42623,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130451": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.350909,
+     "before": 0.626239
+    },
+    "xg_home": {
+     "after": 2.45272,
+     "before": 2.48447
+    }
+   }
+  },
+  "1130453": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.580791,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.34566,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130455": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.107888,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.34619,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130461": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.472556,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.41057,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130462": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.149839,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.00475,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130468": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.970583,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.06493,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130470": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.1974,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.82912,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130478": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.19353,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.699012,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130481": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.21638,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.07488,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130482": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.814784,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.7645,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130484": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.07887,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.52387,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130487": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.5435,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.09522,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130488": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.270782,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.298318,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130490": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.887448,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.93375,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130491": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.29485,
+     "before": null
+    },
+    "xg_home": {
+     "after": 3.04626,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130496": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.22673,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.784319,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130497": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.16484,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.786278,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130499": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.60285,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.0615,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130507": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.31562,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.54587,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130520": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.799255,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.332789,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130523": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.20315,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.784339,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130528": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.4319,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.17598,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130529": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.65593,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.71369,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130532": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.49358,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.72512,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130533": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.670068,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.38701,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130534": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.755625,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.998692,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130537": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.868303,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.3239,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130540": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.675663,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.45029,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130546": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.3003,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.9071,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130551": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.62768,
+     "before": 1.99748
+    },
+    "xg_home": {
+     "after": 0.487715,
+     "before": 1.09006
+    }
+   }
+  },
+  "1130553": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.99748,
+     "before": 2.62768
+    },
+    "xg_home": {
+     "after": 1.09006,
+     "before": 0.487715
+    }
+   }
+  },
+  "1130569": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.05079,
+     "before": 0.578781
+    },
+    "xg_home": {
+     "after": 0.53407,
+     "before": 0.781508
+    }
+   }
+  },
+  "1130570": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.578781,
+     "before": 1.05079
+    },
+    "xg_home": {
+     "after": 0.781508,
+     "before": 0.53407
+    }
+   }
+  },
+  "1130591": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.04003,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.115604,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130592": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.419877,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.86869,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1130594": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.23491,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.86065,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132151": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.452751,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.85303,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132153": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.998653,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.866972,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132160": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.215194,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.760121,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132161": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.653273,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.46114,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132163": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.708649,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.21979,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132164": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.845241,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.520743,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132181": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.47085,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.5107,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132185": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.46292,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.23948,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132191": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.515582,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.88702,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132192": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.736535,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.26807,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132193": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.513408,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.60881,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132194": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.440985,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.825199,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132198": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.0436037,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.838579,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132200": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.11632,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.67631,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132204": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.638421,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.414402,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132206": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.793973,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.560312,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132221": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.10248,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.21292,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132226": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.984151,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.839334,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132232": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.31675,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.489643,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132235": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.45084,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.76354,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132240": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.16763,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.284604,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132241": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.182807,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.96034,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132242": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.57247,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.60371,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132243": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.100743,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.59793,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132244": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.238527,
+     "before": 1.16763
+    },
+    "xg_home": {
+     "after": 1.58349,
+     "before": 0.284604
+    }
+   }
+  },
+  "1132252": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.636957,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.4605,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132255": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.17099,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.06253,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132277": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.09637,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.381495,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132280": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.96722,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.475991,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132298": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.56202,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.915503,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132304": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.534691,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.866074,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132306": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.205873,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.795714,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132307": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.458586,
+     "before": 2.18848
+    },
+    "xg_home": {
+     "after": 1.7164,
+     "before": 0.43469
+    }
+   }
+  },
+  "1132309": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.18283,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.500598,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132312": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.40152,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.464125,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132313": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.18848,
+     "before": 0.458586
+    },
+    "xg_home": {
+     "after": 0.43469,
+     "before": 1.7164
+    }
+   }
+  },
+  "1132320": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.520643,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.28972,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132321": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.64589,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.14991,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132322": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.142776,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.04631,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132325": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.53551,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.32549,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132326": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.520259,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.0258,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132330": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.02993,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.93454,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132331": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.46352,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.28701,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132333": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.12896,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.21944,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1132335": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.836067,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.17136,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137258": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.81013,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.692,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137264": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.973203,
+     "before": null
+    },
+    "xg_home": {
+     "after": 2.79348,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137266": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.4668,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.697175,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137268": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.39948,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.689753,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137269": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 1.26224,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.35682,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137270": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.27556,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.94299,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137274": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.257362,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.88211,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137275": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.344918,
+     "before": 2.37831
+    },
+    "xg_home": {
+     "after": 2.98724,
+     "before": 1.82345
+    }
+   }
+  },
+  "1137280": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 2.37831,
+     "before": 0.344918
+    },
+    "xg_home": {
+     "after": 1.82345,
+     "before": 2.98724
+    }
+   }
+  },
+  "1137281": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.570155,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.973992,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137286": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.192443,
+     "before": null
+    },
+    "xg_home": {
+     "after": 0.351189,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137291": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.967552,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.38162,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  },
+  "1137294": {
+   "bucket": "xg_changed",
+   "columns": {
+    "xg_away": {
+     "after": 0.430468,
+     "before": null
+    },
+    "xg_home": {
+     "after": 1.27153,
+     "before": null
+    },
+    "xg_source": {
+     "after": "understat",
+     "before": null
+    }
+   }
+  }
+ },
+ "changed_by_sid_trimmed": {
+  "kept": 100,
+  "total": 4330
+ },
+ "changed_rows": 4330,
+ "decade_face": {
+  "entered": 1,
+  "left": 0,
+  "rows_after": 40580,
+  "rows_before": 40579
+ },
+ "generated_at": "2026-11-21T14:13:20+00:00",
+ "gold_version": "gold_features_v3",
+ "rolling": {
+  "changed_by_sid": {
+   "1130439": {
+    "xg_against_diff": {
+     "after": -0.23149066666666673,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": -0.21686833333333322,
+     "before": null
+    }
+   },
+   "1130440": {
+    "xg_against_diff": {
+     "after": -0.03380933333333358,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": 0.19934966666666665,
+     "before": null
+    }
+   },
+   "1130441": {
+    "xg_against_diff": {
+     "after": 0.21734566666666688,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": 0.793351,
+     "before": null
+    }
+   },
+   "1130443": {
+    "xg_against_diff": {
+     "after": -0.10149299999999983,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": -0.5622713333333335,
+     "before": null
+    }
+   },
+   "1130444": {
+    "xg_against_diff": {
+     "after": 0.06822933333333348,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": 0.44709366666666667,
+     "before": null
+    }
+   },
+   "1130446": {
+    "xg_against_diff": {
+     "after": -0.8288003333333333,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": -1.0609213333333332,
+     "before": null
+    }
+   },
+   "1130447": {
+    "xg_against_diff": {
+     "after": 0.007542333333333318,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": -0.4878163333333332,
+     "before": null
+    }
+   },
+   "1130448": {
+    "xg_against_diff": {
+     "after": 0.4258813333333331,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": 0.2465330000000001,
+     "before": null
+    }
+   },
+   "1130449": {
+    "xg_against_diff": {
+     "after": 0.4333467500000001,
+     "before": 0.2420694166666666
+    },
+    "xg_for_diff": {
+     "after": -0.7874182500000001,
+     "before": -0.4261495833333334
+    }
+   },
+   "1130450": {
+    "xg_against_diff": {
+     "after": -0.60202775,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": -0.023178000000000143,
+     "before": null
+    }
+   },
+   "1130451": {
+    "xg_against_diff": {
+     "after": -0.1542444999999999,
+     "before": 0.18776499999999996
+    },
+    "xg_for_diff": {
+     "after": 0.48957300000000004,
+     "before": 0.3777193333333332
+    }
+   },
+   "1130454": {
+    "xg_against_diff": {
+     "after": 0.5329437499999999,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": 0.23436175000000015,
+     "before": null
+    }
+   },
+   "1130456": {
+    "xg_against_diff": {
+     "after": 0.8246837500000002,
+     "before": null
+    },
+    "xg_for_diff": {
+     "after": -0.6075075,
+     "before": null
+    }
+   },
+   "1130459": {
+    "xg_against_diff": {
+     "after": 0.2842450000000001,
+     "before": 0.2988849
+    },
+    "xg_for_diff": {
+     "after": 0.015907799999999916,
+     "before": 0.09728265000000003
+    }
+   },
+   "1130460": {
+    "xg_against_diff": {
+     "after": -0.5618832,
+     "before": -0.8771696666666668
+    },
+    "xg_for_diff": {
+     "after": -0.41813219999999995,
+     "before": -0.2042773333333333
+    }
+   },
+   "1130461": {
+    "xg_against_diff": {
+     "after": 0.9951226,
+     "before": 1.078753833333333
+    },
+    "xg_for_diff": {
+     "after": 0.2702918000000001,
+     "before": 0.2439562500000001
+    }
+   },
+   "1130463": {
+    "xg_against_diff": {
+     "after": -0.0030785999999999314,
+     "before": -0.16097135000000007
+    },
+    "xg_for_diff": {
+     "after": 0.27458399999999994,
+     "before": 0.3292884999999999
+    }
+   },
+   "1130464": {
+    "xg_against_diff": {
+     "after": 0.4229183999999999,
+     "before": 0.45611205
+    },
+    "xg_for_diff": {
+     "after": 0.12833060000000018,
+     "before": 0.2836991
+    }
+   },
+   "1130465": {
+    "xg_against_diff": {
+     "after": -0.04133960000000014,
+     "before": -0.09994485000000009
+    },
+    "xg_for_diff": {
+     "after": -0.4883165999999999,
+     "before": -0.5865885
+    }
+   },
+   "1130466": {
+    "xg_against_diff": {
+     "after": 0.1700919999999999,
+     "before": 0.1630269499999999
+    },
+    "xg_for_diff": {
+     "after": -0.7410608,
+     "before": -0.7252419499999998
+    }
+   },
+   "1130467": {
+    "xg_against_diff": {
+     "after": 0.20336940000000014,
+     "before": 0.39369125000000005
+    },
+    "xg_for_diff": {
+     "after": -0.455333,
+     "before": -0.71931875
+    }
+   },
+   "1130468": {
+    "xg_against_diff": {
+     "after": -0.13488200000000017,
+     "before": -0.3132991666666667
+    },
+    "xg_for_diff": {
+     "after": -0.3684752000000002,
+     "before": -0.17264750000000006
+    }
+   },
+   "1130469": {
+    "xg_against_diff": {
+     "after": -0.4721538333333333,
+     "before": -0.34739300000000006
+    },
+    "xg_for_diff": {
+     "after": 0.5754828333333334,
+     "before": 0.3128466
+    }
+   },
+   "1130470": {
+    "xg_against_diff": {
+     "after": -0.13729499999999994,
+     "before": 0.08802749999999993
+    },
+    "xg_for_diff": {
+     "after": 0.7192908333333335,
+     "before": 0.6079891666666668
+    }
+   },
+   "1130471": {
+    "xg_against_diff": {
+     "after": 0.26389733333333343,
+     "before": 0.4207523666666666
+    },
+    "xg_for_diff": {
+     "after": 0.06375716666666653,
+     "before": -0.06942836666666685
+    }
+   },
+   "1130472": {
+    "xg_against_diff": {
+     "after": 0.4145701666666668,
+     "before": 0.0492712500000001
+    },
+    "xg_for_diff": {
+     "after": -0.5441023333333334,
+     "before": -0.5121007500000001
+    }
+   },
+   "1130473": {
+    "xg_against_diff": {
+     "after": 0.12390349999999994,
+     "before": -0.026290433333333363
+    },
+    "xg_for_diff": {
+     "after": -0.39657,
+     "before": -0.3290858333333334
+    }
+   },
+   "1130474": {
+    "xg_against_diff": {
+     "after": 0.014230833333333415,
+     "before": -0.09744280000000005
+    },
+    "xg_for_diff": {
+     "after": -0.1361161666666666,
+     "before": -0.2802574
+    }
+   },
+   "1130475": {
+    "xg_against_diff": {
+     "after": 0.4055791666666666,
+     "before": 0.30429473333333323
+    },
+    "xg_for_diff": {
+     "after": -0.42645583333333326,
+     "before": -0.37610849999999996
+    }
+   },
+   "1130476": {
+    "xg_against_diff": {
+     "after": -0.9430273333333333,
+     "before": -1.2443038333333334
+    },
+    "xg_for_diff": {
+     "after": 0.21840016666666684,
+     "before": 0.41667941666666675
+    }
+   },
+   "1130477": {
+    "xg_against_diff": {
+     "after": -0.10671633333333319,
+     "before": -0.32816559999999984
+    },
+    "xg_for_diff": {
+     "after": -0.7504810000000001,
+     "before": -0.8059966000000002
+    }
+   },
+   "1130478": {
+    "xg_against_diff": {
+     "after": 0.5744668333333331,
+     "before": 0.4264452666666667
+    },
+    "xg_for_diff": {
+     "after": -0.20873699999999995,
+     "before": -0.140023
+    }
+   },
+   "1130479": {
+    "xg_against_diff": {
+     "after": -0.008755571428571418,
+     "before": -0.2450945
+    },
+    "xg_for_diff": {
+     "after": -0.2641702857142857,
+     "before": 0.08863816666666668
+    }
+   },
+   "1130480": {
+    "xg_against_diff": {
+     "after": -0.7568501428571429,
+     "before": -0.6945362666666667
+    },
+    "xg_for_diff": {
+     "after": 0.770120857142857,
+     "before": 0.6006529999999999
+    }
+   },
+   "1130481": {
+    "xg_against_diff": {
+     "after": -0.17042942857142873,
+     "before": -0.5152910476190475
+    },
+    "xg_for_diff": {
+     "after": 0.11219385714285701,
+     "before": 0.1864097142857143
+    }
+   },
+   "1130482": {
+    "xg_against_diff": {
+     "after": -0.34644471428571433,
+     "before": -0.16073830000000022
+    },
+    "xg_for_diff": {
+     "after": 0.8678612857142857,
+     "before": 0.9939122666666664
+    }
+   },
+   "1130483": {
+    "xg_against_diff": {
+     "after": 0.22592471428571437,
+     "before": 0.4161029047619047
+    },
+    "xg_for_diff": {
+     "after": -0.6321965714285713,
+     "before": -0.6265542857142856
+    }
+   },
+   "1130484": {
+    "xg_against_diff": {
+     "after": 0.08761814285714298,
+     "before": 0.3317016285714285
+    },
+    "xg_for_diff": {
+     "after": 0.2945565714285714,
+     "before": 0.16864602857142863
+    }
+   },
+   "1130485": {
+    "xg_against_diff": {
+     "after": -0.2959499000000001,
+     "before": -0.4647224
+    },
+    "xg_for_diff": {
+     "after": -0.03663740000000004,
+     "before": -0.0907735999999999
+    }
+   },
+   "1130486": {
+    "xg_against_diff": {
+     "after": 0.31666442857142885,
+     "before": 0.47856849999999973
+    },
+    "xg_for_diff": {
+     "after": 0.2515465714285714,
+     "before": 0.20441966666666678
+    }
+   },
+   "1130487": {
+    "xg_against_diff": {
+     "after": 0.05886357142857146,
+     "before": 0.21630966666666662
+    },
+    "xg_for_diff": {
+     "after": -0.5132399999999999,
+     "before": -0.5622233333333333
+    }
+   },
+   "1130488": {
+    "xg_against_diff": {
+     "after": -0.3725425714285713,
+     "before": -0.6582114285714287
+    },
+    "xg_for_diff": {
+     "after": -0.4843107678571429,
+     "before": -0.2289033142857141
+    }
+   },
+   "1130489": {
+    "xg_against_diff": {
+     "after": -0.813901625,
+     "before": -0.9706055
+    },
+    "xg_for_diff": {
+     "after": 0.834203375,
+     "before": 0.7402993333333332
+    }
+   },
+   "1130490": {
+    "xg_against_diff": {
+     "after": -0.58644075,
+     "before": -0.44864514285714296
+    },
+    "xg_for_diff": {
+     "after": 0.11809700000000001,
+     "before": 0.15461228571428565
+    }
+   },
+   "1130491": {
+    "xg_against_diff": {
+     "after": -0.24570787500000013,
+     "before": 0.2185878333333331
+    },
+    "xg_for_diff": {
+     "after": 0.6438815,
+     "before": 0.7795186666666665
+    }
+   },
+   "1130492": {
+    "xg_against_diff": {
+     "after": 0.704228375,
+     "before": 0.5839015500000002
+    },
+    "xg_for_diff": {
+     "after": -0.7397653750000001,
+     "before": -0.7792621
+    }
+   },
+   "1130493": {
+    "xg_against_diff": {
+     "after": 0.06466742857142838,
+     "before": 0.03226895238095229
+    },
+    "xg_for_diff": {
+     "after": -0.04887142857142868,
+     "before": 0.08280638095238091
+    }
+   },
+   "1130494": {
+    "xg_against_diff": {
+     "after": 0.18361237500000005,
+     "before": 0.1742791785714286
+    },
+    "xg_for_diff": {
+     "after": 0.07203000000000004,
+     "before": -0.10213728571428571
+    }
+   },
+   "1130495": {
+    "xg_against_diff": {
+     "after": 0.23218035714285712,
+     "before": 0.14755569047619033
+    },
+    "xg_for_diff": {
+     "after": -1.2540696071428572,
+     "before": -1.1792855952380954
+    }
+   },
+   "1130496": {
+    "xg_against_diff": {
+     "after": 0.28618587500000003,
+     "before": 0.43843434285714267
+    },
+    "xg_for_diff": {
+     "after": -0.674669875,
+     "before": -0.6854075428571429
+    }
+   },
+   "1130497": {
+    "xg_against_diff": {
+     "after": -0.015675874999999895,
+     "before": 0.18417045238095242
+    },
+    "xg_for_diff": {
+     "after": 0.2934701249999999,
+     "before": 0.13302716666666647
+    }
+   },
+   "1130498": {
+    "xg_against_diff": {
+     "after": 0.5154374444444445,
+     "before": 0.897598125
+    },
+    "xg_for_diff": {
+     "after": -0.004293708333333424,
+     "before": 0.07376059999999995
+    }
+   },
+   "1130499": {
+    "xg_against_diff": {
+     "after": -0.4676931111111111,
+     "before": -0.5731883492063492
+    },
+    "xg_for_diff": {
+     "after": 0.7540781111111111,
+     "before": 0.6547851587301586
+    }
+   },
+   "1130500": {
+    "xg_against_diff": {
+     "after": 0.32925411111111136,
+     "before": 0.5580742619047618
+    },
+    "xg_for_diff": {
+     "after": 0.09116011111111111,
+     "before": 0.22355550000000013
+    }
+   },
+   "1130501": {
+    "xg_against_diff": {
+     "after": -0.07978206944444444,
+     "before": -0.3858359142857142
+    },
+    "xg_for_diff": {
+     "after": 0.6384394305555556,
+     "before": 0.6065462571428573
+    }
+   },
+   "1130502": {
+    "xg_against_diff": {
+     "after": 0.29685188888888914,
+     "before": -0.17857349999999972
+    },
+    "xg_for_diff": {
+     "after": -0.06828366666666663,
+     "before": -0.15886916666666662
+    }
+   },
+   "1130503": {
+    "xg_against_diff": {
+     "after": -0.023083222222222366,
+     "before": -0.2241847857142858
+    },
+    "xg_for_diff": {
+     "after": -0.8063453333333332,
+     "before": -0.7536766666666663
+    }
+   },
+   "1130504": {
+    "xg_against_diff": {
+     "after": -0.450850361111111,
+     "before": -0.351027
+    },
+    "xg_for_diff": {
+     "after": 0.7896317638888889,
+     "before": 0.743721375
+    }
+   },
+   "1130505": {
+    "xg_against_diff": {
+     "after": -0.2249076666666665,
+     "before": -0.10138814285714282
+    },
+    "xg_for_diff": {
+     "after": 0.08611322222222206,
+     "before": 0.14532699999999998
+    }
+   },
+   "1130506": {
+    "xg_against_diff": {
+     "after": 0.5158934166666667,
+     "before": 0.5728530000000001
+    },
+    "xg_for_diff": {
+     "after": -0.4160416527777777,
+     "before": -0.5602764285714285
+    }
+   },
+   "1130507": {
+    "xg_against_diff": {
+     "after": 0.015773333333333195,
+     "before": 0.037167028571428506
+    },
+    "xg_for_diff": {
+     "after": 0.07980555555555546,
+     "before": 0.04239862857142862
+    }
+   },
+   "1130508": {
+    "xg_against_diff": {
+     "after": -0.5699468000000001,
+     "before": -0.566587
+    },
+    "xg_for_diff": {
+     "after": 0.2521533,
+     "before": 0.017320194444444326
+    }
+   },
+   "1130509": {
+    "xg_against_diff": {
+     "after": -0.22850740000000003,
+     "before": -0.38555249999999996
+    },
+    "xg_for_diff": {
+     "after": -0.15259260000000008,
+     "before": 0.062260800000000005
+    }
+   },
+   "1130510": {
+    "xg_against_diff": {
+     "after": -0.5111998,
+     "before": -0.05920161428571413
+    },
+    "xg_for_diff": {
+     "after": 0.6908718699999998,
+     "before": 0.7800292285714285
+    }
+   },
+   "1130511": {
+    "xg_against_diff": {
+     "after": -0.19963079999999978,
+     "before": 0.17143281111111097
+    },
+    "xg_for_diff": {
+     "after": 0.47209239999999997,
+     "before": 0.43037125555555555
+    }
+   },
+   "1130512": {
+    "xg_against_diff": {
+     "after": -0.35017841000000005,
+     "before": -0.03790680999999996
+    },
+    "xg_for_diff": {
+     "after": 0.3499907999999998,
+     "before": 0.29146629999999996
+    }
+   },
+   "1130513": {
+    "xg_against_diff": {
+     "after": 0.25826590000000005,
+     "before": 0.3096679714285715
+    },
+    "xg_for_diff": {
+     "after": -0.2657223999999999,
+     "before": -0.17437691428571422
+    }
+   },
+   "1130514": {
+    "xg_against_diff": {
+     "after": -0.7716243700000003,
+     "before": -0.7846755700000001
+    },
+    "xg_for_diff": {
+     "after": 0.026069609999999965,
+     "before": -0.18787089000000012
+    }
+   },
+   "1130515": {
+    "xg_against_diff": {
+     "after": 0.8267955,
+     "before": 0.656782763888889
+    },
+    "xg_for_diff": {
+     "after": -1.4039334,
+     "before": -1.4240481388888888
+    }
+   },
+   "1130516": {
+    "xg_against_diff": {
+     "after": -0.5105312444444443,
+     "before": -0.7738456666666669
+    },
+    "xg_for_diff": {
+     "after": 0.6929173555555557,
+     "before": 0.7106919047619047
+    }
+   },
+   "1130517": {
+    "xg_against_diff": {
+     "after": 0.397946911111111,
+     "before": 0.24526682539682543
+    },
+    "xg_for_diff": {
+     "after": -0.5320798777777779,
+     "before": -0.5598714920634921
+    }
+   },
+   "1130518": {
+    "xg_against_diff": {
+     "after": -0.03597459999999997,
+     "before": -0.12175284444444445
+    },
+    "xg_for_diff": {
+     "after": 0.7853956,
+     "before": 0.8564988222222223
+    }
+   },
+   "1130519": {
+    "xg_against_diff": {
+     "after": -0.0847595000000001,
+     "before": -0.29226137500000005
+    },
+    "xg_for_diff": {
+     "after": 0.17787229999999987,
+     "before": 0.13623525000000003
+    }
+   },
+   "1130520": {
+    "xg_against_diff": {
+     "after": 0.0902712000000001,
+     "before": -0.2629163750000001
+    },
+    "xg_for_diff": {
+     "after": 0.32779610000000015,
+     "before": 0.16536675
+    }
+   },
+   "1130521": {
+    "xg_against_diff": {
+     "after": -0.3225508,
+     "before": -0.6663131111111111
+    },
+    "xg_for_diff": {
+     "after": 0.17738739999999997,
+     "before": 0.10362577777777782
+    }
+   },
+   "1130522": {
+    "xg_against_diff": {
+     "after": -0.28323659999999995,
+     "before": -0.22384561428571437
+    },
+    "xg_for_diff": {
+     "after": 0.2060154999999999,
+     "before": 0.2285730285714287
+    }
+   },
+   "1130523": {
+    "xg_against_diff": {
+     "after": 0.5838205999999999,
+     "before": 0.5325876249999999
+    },
+    "xg_for_diff": {
+     "after": -0.7546841999999999,
+     "before": -0.7224137500000001
+    }
+   },
+   "1130524": {
+    "xg_against_diff": {
+     "after": -0.2175969000000002,
+     "before": -0.015877577777777763
+    },
+    "xg_for_diff": {
+     "after": 0.4449978000000001,
+     "before": 0.46581053333333333
+    }
+   },
+   "1130525": {
+    "xg_against_diff": {
+     "after": 0.10061327777777773,
+     "before": 0.061950249999999984
+    },
+    "xg_for_diff": {
+     "after": 0.22573442222222218,
+     "before": 0.2515441250000001
+    }
+   },
+   "1130526": {
+    "xg_against_diff": {
+     "after": -0.05600038888888892,
+     "before": 0.09136316666666677
+    },
+    "xg_for_diff": {
+     "after": -0.29201963333333314,
+     "before": -0.5013655833333335
+    }
+   },
+   "1130527": {
+    "xg_against_diff": {
+     "after": 0.46982199999999996,
+     "before": 0.7032191428571428
+    },
+    "xg_for_diff": {
+     "after": 0.052099600000000024,
+     "before": -0.03726228571428569
+    }
+   },
+   "1130528": {
+    "xg_against_diff": {
+     "after": -0.10135380000000005,
+     "before": -0.20901297777777783
+    },
+    "xg_for_diff": {
+     "after": -0.03845080000000001,
+     "before": -0.012450766666666668
+    }
+   },
+   "1130529": {
+    "xg_against_diff": {
+     "after": -0.1964598999999998,
+     "before": -0.013318446428571162
+    },
+    "xg_for_diff": {
+     "after": 0.21880610000000011,
+     "before": 0.419235625
+    }
+   },
+   "1130530": {
+    "xg_against_diff": {
+     "after": -0.28912800000000005,
+     "before": 0.201778
+    },
+    "xg_for_diff": {
+     "after": 0.11038349999999997,
+     "before": 0.06396400000000002
+    }
+   },
+   "1130531": {
+    "xg_against_diff": {
+     "after": -0.11173860000000002,
+     "before": -0.012625777777777847
+    },
+    "xg_for_diff": {
+     "after": 0.5530016000000002,
+     "before": 0.5906474444444443
+    }
+   },
+   "1130532": {
+    "xg_against_diff": {
+     "after": 0.8080883999999998,
+     "before": 0.7338958000000001
+    },
+    "xg_for_diff": {
+     "after": -0.8836953000000001,
+     "before": -0.9706068000000001
+    }
+   },
+   "1130533": {
+    "xg_against_diff": {
+     "after": -0.1469548999999999,
+     "before": -0.041225892857142954
+    },
+    "xg_for_diff": {
+     "after": 0.6556094000000001,
+     "before": 0.5562179821428572
+    }
+   },
+   "1130534": {
+    "xg_against_diff": {
+     "after": -0.03146870000000024,
+     "before": -0.11730411111111105
+    },
+    "xg_for_diff": {
+     "after": -0.6701007999999999,
+     "before": -0.621706013888889
+    }
+   },
+   "1130535": {
+    "xg_against_diff": {
+     "after": 0.21034839999999988,
+     "before": 0.14818134444444464
+    },
+    "xg_for_diff": {
+     "after": -0.6151045000000002,
+     "before": -0.3962375555555555
+    }
+   },
+   "1130536": {
+    "xg_against_diff": {
+     "after": -0.1696886000000002,
+     "before": -0.5347313749999998
+    },
+    "xg_for_diff": {
+     "after": -0.2670284999999999,
+     "before": -0.2161732500000001
+    }
+   },
+   "1130537": {
+    "xg_against_diff": {
+     "after": 0.1864091,
+     "before": 0.24531690000000006
+    },
+    "xg_for_diff": {
+     "after": -0.34627279999999994,
+     "before": -0.5264042
+    }
+   },
+   "1130538": {
+    "xg_against_diff": {
+     "after": 0.7135442000000001,
+     "before": 0.4742588000000001
+    },
+    "xg_for_diff": {
+     "after": -0.3812329000000001,
+     "before": -0.2833623999999999
+    }
+   },
+   "1130539": {
+    "xg_against_diff": {
+     "after": -0.24827710000000014,
+     "before": -0.21354502222222238
+    },
+    "xg_for_diff": {
+     "after": 0.3760659000000002,
+     "before": 0.5048630666666667
+    }
+   },
+   "1130540": {
+    "xg_against_diff": {
+     "after": 0.4659403999999998,
+     "before": 0.46223709722222206
+    },
+    "xg_for_diff": {
+     "after": 0.17835669999999992,
+     "before": 0.07963393055555557
+    }
+   },
+   "1130541": {
+    "xg_against_diff": {
+     "after": -0.4528420999999999,
+     "before": -0.12304009999999999
+    },
+    "xg_for_diff": {
+     "after": 0.51468097,
+     "before": 0.6935149399999999
+    }
+   },
+   "1130542": {
+    "xg_against_diff": {
+     "after": -0.22237430000000014,
+     "before": -0.20147519999999997
+    },
+    "xg_for_diff": {
+     "after": 1.0443654999999998,
+     "before": 0.8765281250000001
+    }
+   },
+   "1130543": {
+    "xg_against_diff": {
+     "after": -0.004799800000000021,
+     "before": -0.0048754111111111165
+    },
+    "xg_for_diff": {
+     "after": -0.6380901999999999,
+     "before": -0.741612888888889
+    }
+   },
+   "1130544": {
+    "xg_against_diff": {
+     "after": -0.12183239999999995,
+     "before": -0.5248647460317459
+    },
+    "xg_for_diff": {
+     "after": 0.0017830999999999264,
+     "before": 0.07409903174603172
+    }
+   },
+   "1130545": {
+    "xg_against_diff": {
+     "after": 0.3554093999999999,
+     "before": 0.5848640285714286
+    },
+    "xg_for_diff": {
+     "after": -0.43342899999999984,
+     "before": -0.3961397999999998
+    }
+   },
+   "1130546": {
+    "xg_against_diff": {
+     "after": 0.48322620000000005,
+     "before": 0.6556008000000001
+    },
+    "xg_for_diff": {
+     "after": -0.6291016000000001,
+     "before": -0.6087573000000002
+    }
+   }
+  },
+  "changed_by_sid_trimmed": {
+   "kept": 100,
+   "total": 18763
+  },
+  "features_compared": 49239,
+  "sids_appeared": 0,
+  "sids_changed": 18763,
+  "sids_gone": 0
+ },
+ "understat_ledger": {
+  "dropped": [
+   {
+    "away_team": "Bournemouth",
+    "away_team_id": "73",
+    "home_team": "Liverpool",
+    "home_team_id": "87",
+    "match_id": "100",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Leganes",
+    "away_team_id": "159",
+    "home_team": "Eibar",
+    "home_team_id": "156",
+    "match_id": "10004",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Leganes",
+    "away_team_id": "159",
+    "home_team": "Real Betis",
+    "home_team_id": "153",
+    "match_id": "10017",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Newcastle United",
+    "away_team_id": "86",
+    "home_team": "Manchester United",
+    "home_team_id": "89",
+    "match_id": "101",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Stoke",
+    "away_team_id": "85",
+    "home_team": "Norwich",
+    "home_team_id": "79",
+    "match_id": "102",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hamburger SV",
+    "away_team_id": "118",
+    "home_team": "Bayern Munich",
+    "home_team_id": "117",
+    "match_id": "1021",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hoffenheim",
+    "away_team_id": "120",
+    "home_team": "Bayer Leverkusen",
+    "home_team_id": "119",
+    "match_id": "1022",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hertha Berlin",
+    "away_team_id": "122",
+    "home_team": "Augsburg",
+    "home_team_id": "121",
+    "match_id": "1023",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Schalke 04",
+    "away_team_id": "124",
+    "home_team": "Werder Bremen",
+    "home_team_id": "123",
+    "match_id": "1024",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Ingolstadt",
+    "away_team_id": "126",
+    "home_team": "Mainz 05",
+    "home_team_id": "125",
+    "match_id": "1025",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hannover 96",
+    "away_team_id": "128",
+    "home_team": "Darmstadt",
+    "home_team_id": "127",
+    "match_id": "1026",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia M.Gladbach",
+    "away_team_id": "130",
+    "home_team": "Borussia Dortmund",
+    "home_team_id": "129",
+    "match_id": "1027",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Eintracht Frankfurt",
+    "away_team_id": "132",
+    "home_team": "Wolfsburg",
+    "home_team_id": "131",
+    "match_id": "1028",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "FC Cologne",
+    "away_team_id": "134",
+    "home_team": "VfB Stuttgart",
+    "home_team_id": "133",
+    "match_id": "1029",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Swansea",
+    "away_team_id": "84",
+    "home_team": "Sunderland",
+    "home_team_id": "77",
+    "match_id": "103",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Werder Bremen",
+    "away_team_id": "123",
+    "home_team": "Hertha Berlin",
+    "home_team_id": "122",
+    "match_id": "1030",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayern Munich",
+    "away_team_id": "117",
+    "home_team": "Hoffenheim",
+    "home_team_id": "120",
+    "match_id": "1031",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Darmstadt",
+    "away_team_id": "127",
+    "home_team": "Schalke 04",
+    "home_team_id": "124",
+    "match_id": "1032",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Augsburg",
+    "away_team_id": "121",
+    "home_team": "Eintracht Frankfurt",
+    "home_team_id": "132",
+    "match_id": "1033",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Wolfsburg",
+    "away_team_id": "131",
+    "home_team": "FC Cologne",
+    "home_team_id": "134",
+    "match_id": "1034",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayer Leverkusen",
+    "away_team_id": "119",
+    "home_team": "Hannover 96",
+    "home_team_id": "128",
+    "match_id": "1035",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "VfB Stuttgart",
+    "away_team_id": "133",
+    "home_team": "Hamburger SV",
+    "home_team_id": "118",
+    "match_id": "1036",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia Dortmund",
+    "away_team_id": "129",
+    "home_team": "Ingolstadt",
+    "home_team_id": "126",
+    "match_id": "1037",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Mainz 05",
+    "away_team_id": "125",
+    "home_team": "Borussia M.Gladbach",
+    "home_team_id": "130",
+    "match_id": "1038",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Schalke 04",
+    "away_team_id": "124",
+    "home_team": "Wolfsburg",
+    "home_team_id": "131",
+    "match_id": "1039",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Aston Villa",
+    "away_team_id": "71",
+    "home_team": "Crystal Palace",
+    "home_team_id": "78",
+    "match_id": "104",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Eintracht Frankfurt",
+    "away_team_id": "132",
+    "home_team": "VfB Stuttgart",
+    "home_team_id": "133",
+    "match_id": "1040",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Ingolstadt",
+    "away_team_id": "126",
+    "home_team": "Augsburg",
+    "home_team_id": "121",
+    "match_id": "1041",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hamburger SV",
+    "away_team_id": "118",
+    "home_team": "FC Cologne",
+    "home_team_id": "134",
+    "match_id": "1042",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hannover 96",
+    "away_team_id": "128",
+    "home_team": "Mainz 05",
+    "home_team_id": "125",
+    "match_id": "1043",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hoffenheim",
+    "away_team_id": "120",
+    "home_team": "Darmstadt",
+    "home_team_id": "127",
+    "match_id": "1044",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayer Leverkusen",
+    "away_team_id": "119",
+    "home_team": "Bayern Munich",
+    "home_team_id": "117",
+    "match_id": "1045",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hertha Berlin",
+    "away_team_id": "122",
+    "home_team": "Borussia Dortmund",
+    "home_team_id": "129",
+    "match_id": "1046",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia M.Gladbach",
+    "away_team_id": "130",
+    "home_team": "Werder Bremen",
+    "home_team_id": "123",
+    "match_id": "1047",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hamburger SV",
+    "away_team_id": "118",
+    "home_team": "Borussia M.Gladbach",
+    "home_team_id": "130",
+    "match_id": "1048",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Augsburg",
+    "away_team_id": "121",
+    "home_team": "Bayern Munich",
+    "home_team_id": "117",
+    "match_id": "1049",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Tottenham",
+    "away_team_id": "82",
+    "home_team": "Leicester",
+    "home_team_id": "75",
+    "match_id": "105",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia Dortmund",
+    "away_team_id": "129",
+    "home_team": "Hannover 96",
+    "home_team_id": "128",
+    "match_id": "1050",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "VfB Stuttgart",
+    "away_team_id": "133",
+    "home_team": "Hertha Berlin",
+    "home_team_id": "122",
+    "match_id": "1051",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Wolfsburg",
+    "away_team_id": "131",
+    "home_team": "Ingolstadt",
+    "home_team_id": "126",
+    "match_id": "1052",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Darmstadt",
+    "away_team_id": "127",
+    "home_team": "Bayer Leverkusen",
+    "home_team_id": "119",
+    "match_id": "1053",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "FC Cologne",
+    "away_team_id": "134",
+    "home_team": "Eintracht Frankfurt",
+    "home_team_id": "132",
+    "match_id": "1054",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Werder Bremen",
+    "away_team_id": "123",
+    "home_team": "Hoffenheim",
+    "home_team_id": "120",
+    "match_id": "1055",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Mainz 05",
+    "away_team_id": "125",
+    "home_team": "Schalke 04",
+    "home_team_id": "124",
+    "match_id": "1056",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hoffenheim",
+    "away_team_id": "120",
+    "home_team": "Mainz 05",
+    "home_team_id": "125",
+    "match_id": "1057",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayern Munich",
+    "away_team_id": "117",
+    "home_team": "Darmstadt",
+    "home_team_id": "127",
+    "match_id": "1058",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hertha Berlin",
+    "away_team_id": "122",
+    "home_team": "Wolfsburg",
+    "home_team_id": "131",
+    "match_id": "1059",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bournemouth",
+    "away_team_id": "73",
+    "home_team": "West Ham",
+    "home_team_id": "81",
+    "match_id": "106",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Eintracht Frankfurt",
+    "away_team_id": "132",
+    "home_team": "Hamburger SV",
+    "home_team_id": "118",
+    "match_id": "1060",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Ingolstadt",
+    "away_team_id": "126",
+    "home_team": "Werder Bremen",
+    "home_team_id": "123",
+    "match_id": "1061",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia M.Gladbach",
+    "away_team_id": "130",
+    "home_team": "FC Cologne",
+    "home_team_id": "134",
+    "match_id": "1062",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Schalke 04",
+    "away_team_id": "124",
+    "home_team": "VfB Stuttgart",
+    "home_team_id": "133",
+    "match_id": "1063",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hannover 96",
+    "away_team_id": "128",
+    "home_team": "Augsburg",
+    "home_team_id": "121",
+    "match_id": "1064",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayer Leverkusen",
+    "away_team_id": "119",
+    "home_team": "Borussia Dortmund",
+    "home_team_id": "129",
+    "match_id": "1065",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Wolfsburg",
+    "away_team_id": "131",
+    "home_team": "Bayern Munich",
+    "home_team_id": "117",
+    "match_id": "1066",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "FC Cologne",
+    "away_team_id": "134",
+    "home_team": "Hertha Berlin",
+    "home_team_id": "122",
+    "match_id": "1067",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hamburger SV",
+    "away_team_id": "118",
+    "home_team": "Ingolstadt",
+    "home_team_id": "126",
+    "match_id": "1068",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Werder Bremen",
+    "away_team_id": "123",
+    "home_team": "Darmstadt",
+    "home_team_id": "127",
+    "match_id": "1069",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Chelsea",
+    "away_team_id": "80",
+    "home_team": "West Bromwich Albion",
+    "home_team_id": "76",
+    "match_id": "107",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia Dortmund",
+    "away_team_id": "129",
+    "home_team": "Hoffenheim",
+    "home_team_id": "120",
+    "match_id": "1070",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Eintracht Frankfurt",
+    "away_team_id": "132",
+    "home_team": "Schalke 04",
+    "home_team_id": "124",
+    "match_id": "1071",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Mainz 05",
+    "away_team_id": "125",
+    "home_team": "Bayer Leverkusen",
+    "home_team_id": "119",
+    "match_id": "1072",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Augsburg",
+    "away_team_id": "121",
+    "home_team": "Borussia M.Gladbach",
+    "home_team_id": "130",
+    "match_id": "1073",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "VfB Stuttgart",
+    "away_team_id": "133",
+    "home_team": "Hannover 96",
+    "home_team_id": "128",
+    "match_id": "1074",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Ingolstadt",
+    "away_team_id": "126",
+    "home_team": "FC Cologne",
+    "home_team_id": "134",
+    "match_id": "1075",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayern Munich",
+    "away_team_id": "117",
+    "home_team": "Mainz 05",
+    "home_team_id": "125",
+    "match_id": "1076",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia M.Gladbach",
+    "away_team_id": "130",
+    "home_team": "VfB Stuttgart",
+    "home_team_id": "133",
+    "match_id": "1077",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hoffenheim",
+    "away_team_id": "120",
+    "home_team": "Augsburg",
+    "home_team_id": "121",
+    "match_id": "1078",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayer Leverkusen",
+    "away_team_id": "119",
+    "home_team": "Werder Bremen",
+    "home_team_id": "123",
+    "match_id": "1079",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Manchester City",
+    "away_team_id": "88",
+    "home_team": "Everton",
+    "home_team_id": "72",
+    "match_id": "108",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hannover 96",
+    "away_team_id": "128",
+    "home_team": "Wolfsburg",
+    "home_team_id": "131",
+    "match_id": "1080",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Schalke 04",
+    "away_team_id": "124",
+    "home_team": "Hamburger SV",
+    "home_team_id": "118",
+    "match_id": "1081",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hertha Berlin",
+    "away_team_id": "122",
+    "home_team": "Eintracht Frankfurt",
+    "home_team_id": "132",
+    "match_id": "1082",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Darmstadt",
+    "away_team_id": "127",
+    "home_team": "Borussia Dortmund",
+    "home_team_id": "129",
+    "match_id": "1083",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Mainz 05",
+    "away_team_id": "125",
+    "home_team": "Darmstadt",
+    "home_team_id": "127",
+    "match_id": "1084",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Wolfsburg",
+    "away_team_id": "131",
+    "home_team": "Borussia M.Gladbach",
+    "home_team_id": "130",
+    "match_id": "1085",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Werder Bremen",
+    "away_team_id": "123",
+    "home_team": "Hannover 96",
+    "home_team_id": "128",
+    "match_id": "1086",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hamburger SV",
+    "away_team_id": "118",
+    "home_team": "Hertha Berlin",
+    "home_team_id": "122",
+    "match_id": "1087",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "VfB Stuttgart",
+    "away_team_id": "133",
+    "home_team": "Hoffenheim",
+    "home_team_id": "120",
+    "match_id": "1088",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Eintracht Frankfurt",
+    "away_team_id": "132",
+    "home_team": "Ingolstadt",
+    "home_team_id": "126",
+    "match_id": "1089",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Southampton",
+    "away_team_id": "74",
+    "home_team": "Watford",
+    "home_team_id": "90",
+    "match_id": "109",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "FC Cologne",
+    "away_team_id": "134",
+    "home_team": "Schalke 04",
+    "home_team_id": "124",
+    "match_id": "1090",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Augsburg",
+    "away_team_id": "121",
+    "home_team": "Bayer Leverkusen",
+    "home_team_id": "119",
+    "match_id": "1091",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia Dortmund",
+    "away_team_id": "129",
+    "home_team": "Bayern Munich",
+    "home_team_id": "117",
+    "match_id": "1092",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia Dortmund",
+    "away_team_id": "129",
+    "home_team": "Mainz 05",
+    "home_team_id": "125",
+    "match_id": "1093",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Darmstadt",
+    "away_team_id": "127",
+    "home_team": "Augsburg",
+    "home_team_id": "121",
+    "match_id": "1094",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayern Munich",
+    "away_team_id": "117",
+    "home_team": "Werder Bremen",
+    "home_team_id": "123",
+    "match_id": "1095",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hertha Berlin",
+    "away_team_id": "122",
+    "home_team": "Schalke 04",
+    "home_team_id": "124",
+    "match_id": "1096",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hoffenheim",
+    "away_team_id": "120",
+    "home_team": "Wolfsburg",
+    "home_team_id": "131",
+    "match_id": "1097",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Bayer Leverkusen",
+    "away_team_id": "119",
+    "home_team": "Hamburger SV",
+    "home_team_id": "118",
+    "match_id": "1098",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Borussia M.Gladbach",
+    "away_team_id": "130",
+    "home_team": "Eintracht Frankfurt",
+    "home_team_id": "132",
+    "match_id": "1099",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Liverpool",
+    "away_team_id": "87",
+    "home_team": "Arsenal",
+    "home_team_id": "83",
+    "match_id": "110",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hannover 96",
+    "away_team_id": "128",
+    "home_team": "FC Cologne",
+    "home_team_id": "134",
+    "match_id": "1100",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Ingolstadt",
+    "away_team_id": "126",
+    "home_team": "VfB Stuttgart",
+    "home_team_id": "133",
+    "match_id": "1101",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Hamburger SV",
+    "away_team_id": "118",
+    "home_team": "Hoffenheim",
+    "home_team_id": "120",
+    "match_id": "1102",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Werder Bremen",
+    "away_team_id": "123",
+    "home_team": "Mainz 05",
+    "home_team_id": "125",
+    "match_id": "1103",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Wolfsburg",
+    "away_team_id": "131",
+    "home_team": "Darmstadt",
+    "home_team_id": "127",
+    "match_id": "1104",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "Eintracht Frankfurt",
+    "away_team_id": "132",
+    "home_team": "Hannover 96",
+    "home_team_id": "128",
+    "match_id": "1105",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "VfB Stuttgart",
+    "away_team_id": "133",
+    "home_team": "Bayer Leverkusen",
+    "home_team_id": "119",
+    "match_id": "1106",
+    "reason": "no_candidate"
+   },
+   {
+    "away_team": "FC Cologne",
+    "away_team_id": "134",
+    "home_team": "Bayern Munich",
+    "home_team_id": "117",
+    "match_id": "1107",
+    "reason": "no_candidate"
+   }
+  ],
+  "dropped_total": 2710,
+  "paired": {
+   "1149437": {
+    "away_team": "Celta Vigo",
+    "away_team_id": "152",
+    "home_team": "Getafe",
+    "home_team_id": "142",
+    "match_id": "1651"
+   },
+   "1585287": {
+    "away_team": "Sampdoria",
+    "away_team_id": "102",
+    "home_team": "Inter",
+    "home_team_id": "106",
+    "match_id": "9811"
+   },
+   "2596616": {
+    "away_team": "Leganes",
+    "away_team_id": "159",
+    "home_team": "Osasuna",
+    "home_team_id": "157",
+    "match_id": "26986"
+   },
+   "2800322": {
+    "away_team": "Metz",
+    "away_team_id": "180",
+    "home_team": "Nice",
+    "home_team_id": "170",
+    "match_id": "29841"
+   }
+  },
+  "paired_total": 19310,
+  "rows": 22020
+ }
+}

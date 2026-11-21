@@ -592,7 +592,7 @@ def test_report_by_close_basis_parallel_presentation(db) -> None:
     db.commit()
 
     report = clv.clv_report(db).model_dump()
-    assert report["close_basis_note"].startswith("pinnacle 主锚")
+    assert report["close_basis_note"].startswith("srct_pinnacle")
     by_basis = report["by_close_basis"]
     assert set(by_basis) == {"pinnacle", "legacy"}
     assert by_basis["pinnacle"]["legs"] == 1
@@ -938,3 +938,37 @@ def test_reconcile_tolerates_bad_placed_at(db) -> None:
     assert row["minutes_to_kickoff"] is None
     # naive placed_at 与 aware kickoff 相减的 TypeError 同被吸收
     assert clv._minutes_to_kickoff("2026-09-12T18:50:00", KICKOFF) is None
+
+
+# --- 批 3（srct-identity-repair）：主源职责——源T收盘优先于旧 Odds API ---
+
+
+def test_srct_closing_preferred_over_legacy_odds_api(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """duck_con 在场且源T合格 → 源T basis 胜出（双源异价取源T）；源T 缺席
+    才回退旧 Odds API 收盘三级（主源职责，spec 批 3）。"""
+    fixture = seed_fixture(db)
+    seed_closing_books(db, fixture, {"pinnacle": (2.10, 3.40, 3.60)})
+
+    def _srct_triplet(_con, _home, _away, _kickoff, *, sid=None):
+        return (1.50, 4.80, 7.00)  # 与 odds_api:pinnacle 不同价的源T收盘
+
+    monkeypatch.setattr(quote_evidence, "srct_pinnacle_closing_triplet", _srct_triplet)
+    close = clv._closing_prob(db, fixture, "h", duck_con=object())
+    assert close is not None
+    prob, source, basis = close
+    assert (source, basis) == ("srct_1x2_closing", "srct_pinnacle")
+    expected = om.shin_implied((1.50, 4.80, 7.00))
+    assert prob == pytest.approx(expected[0], abs=1e-9)
+
+    def _none(_con, _home, _away, _kickoff, *, sid=None):
+        return None
+
+    monkeypatch.setattr(quote_evidence, "srct_pinnacle_closing_triplet", _none)
+    fallback = clv._closing_prob(db, fixture, "h", duck_con=object())
+    assert fallback is not None
+    assert fallback[2] == "pinnacle"  # 源T 缺席 → 旧三级照常兜底
+    assert fallback[0] == pytest.approx(
+        om.shin_implied((2.10, 3.40, 3.60))[0], abs=1e-9
+    )

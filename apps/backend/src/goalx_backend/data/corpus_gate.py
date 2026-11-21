@@ -104,6 +104,31 @@ _WINDOW_START = date(2016, 1, 1)
 # （±3 天——改期/日期基准差尾部，2026-10-07 实测 365 缺口中 339 落 ±3 内）
 _NAME_VOTE_MIN = 2
 _NAME_ROUND_DAYS = 3
+
+
+@dataclass(frozen=True)
+class PairingPolicy:
+    """
+    配对策略（srct-identity-repair 批 3）。
+
+    名字身份轮的票数门槛、比分+日期兜底开关与「已知双方冲突拒配」开关。
+
+    缺省=fdhist 历史行为（≥2 票、允许兜底、不拒冲突）——既有调用方
+    （判门①②③、guardian_silver）零行为变化。Gold 侧两个新消费：
+    - understat（xG 主源，批 3 修 427 错场）：空名侧补真名 + 高票数
+      （≥5：双语映射错票难以连攒）+ **禁兜底**——审计根因即「联赛+
+      日期+比分唯一候选」把同联赛近邻日同比分的不同球队放进 Gold；
+    - fdhist：兜底保留（历史匹配率 0.993 依赖）但已知双方冲突时拒配
+      （审计 4 错场全部走兜底；兜底总量级仅 ~30 对）。
+    """
+
+    vote_min: int = _NAME_VOTE_MIN
+    allow_fallback: bool = True
+    refuse_conflicting_fallback: bool = False
+
+
+# understat 双语映射学习票数下界（批 3；审计复核口径 ≥5 票）
+UNDERSTAT_VOTE_MIN = 5
 # CorpusScope 口径外（非采集失败，单列不计分母；扩不扩口径=用户裁决）：
 # 比甲 playoff（4-6 月）与苏超 split 后轮次（5 月）不在 15 项常规联赛面
 _SCOPE_EXCLUDED_MONTHS: dict[str, frozenset[str]] = {
@@ -166,8 +191,14 @@ class MatchResult:
     ambiguous: list[HistRow] = field(default_factory=list)  # 同键多候选，未自动配
     extra_fixtures: list[FixtureRow] = field(default_factory=list)  # 语料有 fdhist 无
     scope_excluded: list[HistRow] = field(default_factory=list)  # CorpusScope 口径外
+    # 兜底命中但已知双方名冲突被拒配（批 3 refuse_conflicting_fallback；
+    # 语义=隔离待核，非缺口非歧义——错配前置拦截桶）
+    fallback_refused: list[HistRow] = field(default_factory=list)
     name_links_learned: int = 0  # 学得的 fdhist 队名→语料队名映射数
     matched_via_name: int = 0  # 名字身份轮配走的对数
+    # 学习轮入选映射（批 3）：调用方据此把缺口分列为「未学得映射」与
+    # 「已映射无候选」两桶（understat 主源弃配原因账）
+    name_links: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
     @property
     def rate(self) -> float | None:
@@ -342,65 +373,129 @@ def _build_indexes(
     return by_key, by_name
 
 
+def _reverse_links(
+    links: dict[tuple[str, str], set[str]],
+) -> dict[tuple[str, str], set[str]]:
+    """链接反转：语料队名 → 映到它的 hist 侧队名集（冲突拒配校验用）。"""
+    rev: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for (league, hist_name), corpus_names in links.items():
+        for corpus_name in corpus_names:
+            rev[(league, corpus_name)].add(hist_name)
+    return rev
+
+
+def _fallback_conflicts(
+    hist: HistRow,
+    fixture: FixtureRow,
+    rev: dict[tuple[str, str], set[str]],
+) -> bool:
+    """
+    兜底配对的双侧已知名冲突（批 3）。
+
+    fixture 一侧已有已知映射集而 hist 侧名不在其中 → 冲突。未知侧（无
+    映射集）不判——只能证伪不能证实。
+    """
+    league = _cn_league(hist)
+    sides = ((hist.home, fixture.home), (hist.away, fixture.away))
+    for hist_name, fixture_name in sides:
+        if not hist_name or not fixture_name:
+            continue
+        known = rev.get((league, fixture_name))
+        if known and hist_name not in known:
+            return True
+    return False
+
+
 def _decide_round_one(
     hist: HistRow,
     links: dict[tuple[str, str], set[str]],
     by_name: dict[tuple[str, str, str, int, int], list[FixtureRow]],
     by_key: dict[tuple[str, int, int, str], list[FixtureRow]],
     used: set[str],
-) -> tuple[FixtureRow | None, bool, bool]:
+    *,
+    policy: PairingPolicy,
+    rev: dict[tuple[str, str], set[str]] | None = None,
+) -> tuple[FixtureRow | None, bool, bool, bool]:
     """
-    配对轮单条决断 → (配对 fixture, 是否名字轮所配, 是否歧义)。
+    配对轮单条决断 → (配对 fixture, 是否名字轮所配, 是否歧义, 是否拒配)。
 
-    名字+比分+±3 唯一=配（多候选=歧义不硬配）；无映射/无候选退回
-    比分+日期两步（交错）；fixture None + 歧义 False = 缺口。
+    名字+比分+±3 唯一=配（多候选=歧义不硬配）；无映射/无候选按策略退回
+    比分+日期两步（交错；allow_fallback=False 直接落缺口——understat
+    主源纪律：无双侧身份不入 Gold）；兜底命中但已知双方名冲突且
+    refuse_conflicting_fallback=True → 拒配隔离（批 3 前置拦截）。
+    fixture None + 歧义 False + 拒配 False = 缺口。
     """
     candidates = _name_round_candidates(hist, links, by_name, used)
     if candidates:
         if len(candidates) == 1:
             used.add(candidates[0].sid)
-            return candidates[0], True, False
-        return None, False, True
+            return candidates[0], True, False, False
+        return None, False, True, False
+    if not policy.allow_fallback:
+        return None, False, False, False
     fixture, ambiguous = _score_date_round(hist, by_key, used)
-    return fixture, False, ambiguous
+    if (
+        fixture is not None
+        and policy.refuse_conflicting_fallback
+        and rev is not None
+        and _fallback_conflicts(hist, fixture, rev)
+    ):
+        used.discard(fixture.sid)  # 拒配不占用（释放给后续行正常竞争）
+        return None, False, False, True
+    return fixture, False, ambiguous, False
 
 
-def match_fixtures(fixtures: list[FixtureRow], hists: list[HistRow]) -> MatchResult:
+def match_fixtures(
+    fixtures: list[FixtureRow],
+    hists: list[HistRow],
+    *,
+    policy: PairingPolicy | None = None,
+) -> MatchResult:
     """
     门① v3 匹配锚：名字身份轮优先，比分+日期两步兜底（宁缺毋错）。
 
     两轮结构：
     - **学习轮**：比分+日期两步（交错）先跑一遍，从高置信对收 fdhist→
-      语料队名映射票（≥2 票入选；同队站名变体并存——多映射集合）。
+      语料队名映射票（策略票数入选；同队站名变体并存——多映射集合）。
     - **配对轮**（逐条交错，2026-10-07 终裁——真树十年比两遍结构净多
       528 对/门③ 多 54 对；代价=乱序输入下漂移行可能先占邻日 fixture
       挤出歧义，correctness 反例已钉测试。真树输入按日期定序无此忧）：
       名字+比分+日期±3 优先（名字近唯一身份，±3 吸收改期/基准差尾部；
-      多候选=歧义不硬配）→ 无映射/无候选退回比分+日期两步。配过的
-      fixture 不重复使用；门③（understat，空名侧）自动跳过名字轮。
+      多候选=歧义不硬配）→ 无映射/无候选按策略退回比分+日期两步（批 3
+      ``PairingPolicy``：understat 主源禁兜底、fdhist 兜底遇已知双方
+      冲突拒配）。配过的 fixture 不重复使用；门③（understat 空名侧）
+      自动跳过名字轮。
 
     CorpusScope 口径外（比甲 playoff/苏超 split）先行单列，不参与配对
     与分母——粒度=月（比甲 4-6 月含常规赛四月尾巴，跨源无轮次字段，
     精化留用户裁决）。输入确定性（列表序即处理序），报告幂等。
     """
+    resolved = policy if policy is not None else PairingPolicy()
     result = MatchResult()
     active, result.scope_excluded = _partition_scope(hists)
     by_key, by_name = _build_indexes(fixtures)
     votes = _learn_name_votes(active, by_key)
     links: dict[tuple[str, str], set[str]] = {
-        key: {name for name, count in counter.items() if count >= _NAME_VOTE_MIN}
+        key: names
         for key, counter in votes.items()
+        # 空集不入映射（键存在值空会假扮「已学得」——批 3 弃配原因账依赖
+        # 键成员检查，既有 .get 消费对两种形态等价）
+        if (names := {n for n, c in counter.items() if c >= resolved.vote_min})
     }
     result.name_links_learned = sum(len(names) for names in links.values())
+    result.name_links = links
+    rev = _reverse_links(links) if resolved.refuse_conflicting_fallback else None
 
     used: set[str] = set()
     for hist in active:
-        fixture, via_name, ambiguous = _decide_round_one(
-            hist, links, by_name, by_key, used
+        fixture, via_name, ambiguous, refused = _decide_round_one(
+            hist, links, by_name, by_key, used, policy=resolved, rev=rev
         )
         if fixture is not None:
             result.pairs.append((fixture, hist))
             result.matched_via_name += via_name
+        elif refused:
+            result.fallback_refused.append(hist)
         elif ambiguous:
             result.ambiguous.append(hist)
         else:

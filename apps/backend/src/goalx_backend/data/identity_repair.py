@@ -60,17 +60,30 @@ def _sha256_file(path: Path) -> str:
 
 def _wrong_price_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
     """
-    排除 (fixture, source) 对下的错价逐项账。
+    错价逐项账（整对排除对 ∪ 已解除改行级隔离对，批 3 起）。
 
     逐观测（observation_id）列价格行数与首末时刻；观测按首次入库排序，
     超出审计冻结拍数的尾段标 ``after_audit_freeze``（修复部署前哨兵仍在
-    采——部署后写侧闸关闭，该段收敛为定值）。
+    采——部署后写侧闸关闭，该段收敛为定值）。已解除（rescind）的对账
+    ``quote_snapshot_exclusions`` 登记的错价行——回填入的正确重绑新行
+    天然在账外。
     """
-    excluded = sorted(ix_store.excluded_fixture_sources(conn))
+    rescinds = ix_store.rescinded_fixture_sources(conn)
+    pairs = sorted(ix_store.excluded_fixture_sources(conn) | rescinds)
     by_pair: dict[str, Any] = {}
-    for fixture_id, source in excluded:
+    for fixture_id, source in pairs:
+        rescoped = (fixture_id, source) in rescinds
         rows = conn.execute(
             """
+            SELECT s.id, s.observation_id, s.selection_code, s.odds,
+                   s.captured_at, s.observed_at
+            FROM odds_snapshots s
+            JOIN quote_snapshot_exclusions x ON x.snapshot_id = s.id
+            WHERE s.fixture_id = ? AND s.source = ?
+            ORDER BY s.observation_id, s.id
+            """
+            if rescoped
+            else """
             SELECT id, observation_id, selection_code, odds, captured_at,
                    observed_at
             FROM odds_snapshots
@@ -146,7 +159,10 @@ def _guard_checks(conn: sqlite3.Connection) -> dict[str, Any]:
             }
         )
     sentinel_checks: list[dict[str, object]] = []
-    for fixture_id, source in sorted(ix_store.excluded_fixture_sources(conn)):
+    rescinds = ix_store.rescinded_fixture_sources(conn)
+    for fixture_id, source in sorted(
+        ix_store.excluded_fixture_sources(conn) | rescinds
+    ):
         row = conn.execute(
             "SELECT kickoff_utc FROM fixtures WHERE id = ?",
             (fixture_id,),
@@ -156,17 +172,33 @@ def _guard_checks(conn: sqlite3.Connection) -> dict[str, Any]:
             triplet = quote_evidence.propline_pinnacle_closing_triplet(
                 conn, fixture_id, str(row["kickoff_utc"])
             )
+        excluded_rows = (
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM quote_snapshot_exclusions
+                WHERE fixture_id = ? AND source = ?
+                """,
+                (fixture_id, source),
+            ).fetchone()[0]
+            if (fixture_id, source) in rescinds
+            else None
+        )
         sentinel_checks.append(
             {
                 "fixture_id": fixture_id,
                 "source": source,
                 "closing_triplet_none": triplet is None,
+                # 批 3 起已解除对的哨兵读数=行级隔离后剩余行（正确重绑
+                # 回填行）供数；错价行计数并排留档
+                "row_scoped": (fixture_id, source) in rescinds,
+                "excluded_snapshot_rows": excluded_rows,
             }
         )
     return {
         "aliases": alias_checks,
         "sentinel_reads": sentinel_checks,
         "excluded_propline_pairs": sorted(ix_store.excluded_propline_bindings(conn)),
+        "rescinded_fixture_sources": sorted(rescinds),
     }
 
 

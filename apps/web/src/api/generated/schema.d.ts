@@ -2326,6 +2326,8 @@ export interface components {
              * @default 0
              */
             eu_books: number;
+            /** Eu Basis */
+            eu_basis?: ("srct" | "legacy_odds_api") | null;
         };
         /**
          * HadQuoteVerdictView

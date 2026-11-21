@@ -15,6 +15,13 @@ OWNERS: dict[str, set[str]] = {
         # srct-identity-repair 批 1：PropLine 显式验证绑定审计账
         # （data/ingest/propline.py；DDL 在 migrations v66）
         "propline_verified_binds",
+        # srct-identity-repair 批 3：哨兵行级隔离 + 整对阻断定点解除
+        # （data/identity_exclusions.py；DDL 在 migrations v70）
+        "quote_snapshot_exclusions",
+        "quote_source_rescinds",
+        # duckdb 表函数（非 sqlite 表）：语料 parquet 读归 data 域
+        # （gold_repair 差分读 gold parquet；corpus_duckdb 建视图同族）
+        "read_parquet",
         "odds_snapshots",
         "sale_statuses",
         # 票 08：新鲜度双口径影子测量（data/quote_evidence.py）
