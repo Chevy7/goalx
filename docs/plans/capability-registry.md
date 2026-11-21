@@ -29,7 +29,7 @@
 | 密集锚/轨二快照（track2_snapshots） | ✓ | — | ✓ | — | 票 47（PR#57）+ 轨二（PR#169 [2288297](https://github.com/cosmos-arc/goalx/commit/2288297)）；曾长期主库 0 行（odds_api 候选过滤结构性零触发，本表首条 ✗ 价值行）；2026-11-01 PR#193 候选解绑广义 joined 后首拍即出数——**5 行（3×12h+2×24h，corpus 锚 cid177，全可购）**，运行验收达成 |
 | **今日页欧赔共识 + had 判定 EV 面** | ✓ | — | **◐** | — | **2026-10-31 补行（用户使用投诉触发）**：自 9-25 换源裁决结构性断供——读侧死命名空间（`odds_api:%`）+ 当期零映射 + 当日物化缺通道（诊断记忆 `goalx-today-page-eu-feed-dead-20261031`）；10-31 晚 23 场在售 books=0/EV 全空实证。修复板 `.scratch/odds-read-switch/` 票 01-03 |
 | **陈盘信号（stale_line）** | ✓ | ✓ | **✗** | — | **同日补行：sharp 锚 `odds_api:pinnacle` 同死源**（票48 落地 9-21，源 9-25 摘除后主锚从未活过）；cid177 切换在修复板票 02。10-31 晚全部在售场 sharp_ref/drift=NULL 实证 |
-| **had 纸面下注闭环（join→quote→stake→bet）** | ✓ | — | **✗** | — | **同日补行：`bets` 表 0 行，闭环从未真实发生过**（闸门 fail-closed 全拒 + 输入断供双因）；修复板落地后首注即本行运行验收证据 |
+| **had 纸面下注闭环（join→quote→stake→bet）** | ✓ | — | **✓** | — | **首注 2026-11-20 21:01 北京（auto-v2 引擎，cal 探针 ttg 面，`bets` 2 注 open）**——补行以来第二条 ✗→✓（2026-11-21 晨检翻转；10-31 补行时 0 行的旧文案已被事实取代） |
 | 语料树（raw-first + checkpoint + silver/gold） | ✓ | ✓ | ✓ | — | PR#77 体系；12 个 raw 数据集、fixture_universe 48,952 行、_meta 新鲜（10-27T00:10Z） |
 | **五价时点记录 + 价格存活检查点（票 09）** | ✓ | — | — | — | PR#223（[091c3bc](https://github.com/cosmos-arc/goalx/commit/091c3bc)）v39 bet_price_timeline 四实时阶段钩子 + price-edge-audit CLI；预注册 docs/plans/report-audit-20261103/prereg-price-edge.md 判读规则冻结；运行验收=纸面决策流积累（11-13 首读） |
 | **新鲜度五时钟 + 300s 并行影子（票 08）** | ✓ | — | ◐ | — | PR#222（[95ca9ab 前](https://github.com/cosmos-arc/goalx)）v38 freshness_shadow 日拍挂采集流后拍点；规则红线零改动（stale_source 逐字节不动）；运行验收=读数归期（11-13 与票 09 共用）；**v1 票 07 发现仪器自 11-04 首拍即坏（v38 DDL 落库后被原地补列未升版本、主库缺列逐班降级，读数恒 0 被误读"未拍"）——v47 守卫 ALTER 修复（2026-11-09），首拍=修复栈首个采集窗** |
@@ -127,3 +127,6 @@
 - 2026-11-04：批三（report-audit-20261104 票 09-12）收官对账——新增幂等
   意图指纹/发布边界两行（运行验收=换新栈首读）；serve 栈行更新（19 面、
   晨检 14 项、readyz 真检查、恢复演练记录）；经济性列维持空（红线）。
+- 2026-11-21：纸面下注闭环行 ✗→✓——首注 2026-11-20 21:01 北京
+  （auto-v2:2026-11-20:21:00:cal:701:ttg，2 注 open，calibration_probe），
+  晨检项 9 自动捕获翻转（修复闭环第二条走通，前例 track2 2026-11-01）。
