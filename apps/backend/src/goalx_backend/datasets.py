@@ -104,7 +104,7 @@ class DatasetSpec:
     cli_renames: tuple[tuple[str, str], ...] = ()  # cli dest → task 形参名（缺省同名）
     checkpoint_tables: tuple[str, ...] = ()  # 语料 checkpoint 表名（规格核对面）
     cli: bool = True  # False = 不派生 cli（纯 schedule 面/手写 handler 保留）
-    resume: bool = True  # False = 判死面（不进恢复清单，serve 仍注册可显式 --only）
+    resume: bool = True  # False = 默认停用，可显式 --only 注册
 
     @property
     def command(self) -> str:
@@ -506,6 +506,7 @@ _WEEKLY_AGENT = DatasetSpec(
     name="weekly-agent",
     cron="0 6 * * 1",
     task=tasks.weekly_agent_batch,
+    resume=False,
     cli_help="周批agent循环(vision票03;读台账/注册表/教训库→LLM提案≤5条+对抗质疑;空转守卫)",
     flow_help=(
         "周批 agent 循环（vision-build 票 03）：周一 06:00（TM 周拍后/\n"
@@ -598,7 +599,7 @@ def resume_names() -> tuple[str, ...]:
 
 
 def dead_names() -> tuple[str, ...]:
-    """判死面例外表推导（serve 仍注册、恢复清单排除；显式 --only 可用）。"""
+    """默认停用的数据集，保留显式 --only 注册入口。"""
     return tuple(spec.name for spec in DATASETS if not spec.resume)
 
 
