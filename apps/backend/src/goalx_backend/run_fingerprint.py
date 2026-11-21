@@ -83,6 +83,11 @@ def _git_face(root: Path) -> dict[str, Any]:
     return {"sha": sha or None, "dirty": bool(status.strip())}
 
 
+def git_sha(root: Path) -> str:
+    """当前提交 SHA（冻结 manifest 等单取 sha 的公开读口；缺席=空串）。"""
+    return str(_git_face(root)["sha"])
+
+
 def _file_sha256(path: Path) -> str | None:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()

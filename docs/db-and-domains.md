@@ -46,6 +46,7 @@
 | `pool_sync_runs` | 彩池同步日志 | 期次/对阵/份额计数 | append |
 | `hist_matches` | fd.co.uk 历史底座 | 五大+N1+扩五联（票 46）含 PSC/AvgC 收盘价——DC 训练与回测分母；开球<6 个月收盘列视为暂定（A5 纪律，data/hygiene.psc_mature） | append+幂等 |
 | `admin_match_exclusions` | 行政判赛排除表（A4） | 联赛×队×日期窗——"比分真、比赛假"场次训练集与对账集统一剔除（data/hygiene 单一取数口）；种子=土超 2023 地震两队+2025 阿达纳弃赛 | append（续添只 INSERT） |
+| `identity_exclusions` | 身份不可用名单（srct-identity-repair 批 0） | 已证错误绑定/别名/报价源经排除关系退出读取资格（原料行保留）：propline_binding 禁 join 重绑、alias 退全部别名读口、quote_source 退报价消费；种子=fixture 722 错绑 683463（朗斯场）+两条污染别名（audit-official L91-93） | append（续添只 INSERT；解除走取代关系不回改） |
 | `cost_ledger` | 成本台账 | category+note 是口径维度（llm_call 的 note=model/surface/purpose） | append |
 | `srct_coach_tenures` | 源T 教练任期 silver（票 09） | coach_id=playerInfo id（钉①）；coach_key=英文名优先缺则 id（钉②）；coachCount 竞赛分行折总分行；表内容=语料确定性投影 | 幂等（DELETE+INSERT 全量重建） |
 | `srct_club_seasons` | 源T 逐季队籍枚举 silver（票 09） | matchResult arrTeam=当季全枚举，按构造完整（无 TM 现役名单快照缺口） | 幂等（DELETE+INSERT 全量重建） |
@@ -273,6 +274,9 @@ erDiagram
         INTEGER id PK
     }
     hypothesis_registry {
+        INTEGER id PK
+    }
+    identity_exclusions {
         INTEGER id PK
     }
     intel_observations {
@@ -1084,6 +1088,26 @@ append-only 触发器：`pool_sync_runs_no_delete`、`pool_sync_runs_no_update`
 
 append-only 触发器：`admin_match_exclusions_no_delete`、`admin_match_exclusions_no_update`
 <!-- schema-doc:END:table:admin_match_exclusions -->
+<!-- schema-doc:BEGIN:table:identity_exclusions -->
+#### `identity_exclusions`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `created_at` | TEXT | NOT NULL |
+| `kind` | TEXT | NOT NULL |
+| `fixture_id` | INTEGER | NOT NULL，DEFAULT 0 |
+| `event_id` | TEXT | NOT NULL，DEFAULT '' |
+| `team_id` | INTEGER | NOT NULL，DEFAULT 0 |
+| `alias` | TEXT | NOT NULL，DEFAULT '' |
+| `source` | TEXT | NOT NULL，DEFAULT '' |
+| `reason` | TEXT | NOT NULL |
+| `evidence_ref` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`kind`, `fixture_id`, `event_id`, `team_id`, `alias`, `source`)`
+
+append-only 触发器：`identity_exclusions_no_delete`、`identity_exclusions_no_update`
+<!-- schema-doc:END:table:identity_exclusions -->
 <!-- schema-doc:BEGIN:table:cost_ledger -->
 #### `cost_ledger`
 

@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import atomic
 
@@ -149,10 +150,14 @@ class NameIndex:
 
 
 def alias_index(conn: sqlite3.Connection) -> NameIndex:
-    """team_aliases 全量（含 manual）构建的解析索引。"""
+    """team_aliases 全量（含 manual）构建的解析索引；排除名单行不进索引。"""
     names: dict[str, int] = {}
     rows = conn.execute(
-        "SELECT team_id, alias FROM team_aliases ORDER BY id"
+        f"""
+        SELECT ta.team_id, ta.alias FROM team_aliases ta
+        WHERE {ix_store.ALIAS_FILTER_SQL}
+        ORDER BY ta.id
+        """,  # noqa: S608 过滤片段=identity_exclusions 模块常量，值全参数化
     ).fetchall()
     for row in rows:
         names.setdefault(str(row["alias"]), int(row["team_id"]))
@@ -266,18 +271,24 @@ def set_manual_alias(conn: sqlite3.Connection, team: str, alias: str) -> None:
 
 
 def odds_api_aliases_for_team(conn: sqlite3.Connection, team_id: int) -> set[str]:
-    """该 canonical 队已知的 Odds API 侧英文名集合（join 匹配用）。"""
+    """该 canonical 队已知的 Odds API 侧英文名集合（join 匹配用；排除名单行不进）。"""
     return {
         str(row["alias"])
         for row in conn.execute(
-            "SELECT alias FROM team_aliases WHERE team_id = ? AND source = 'odds_api'",
+            f"""
+            SELECT ta.alias FROM team_aliases ta
+            WHERE ta.team_id = ? AND ta.source = 'odds_api'
+              AND {ix_store.ALIAS_FILTER_SQL}
+            """,  # noqa: S608 过滤片段=模块常量，值全参数化
             (team_id,),
         )
     }
 
 
 def record_odds_api_alias(conn: sqlite3.Connection, team_id: int, alias: str) -> None:
-    """Join 命中时回填一条 Odds API 别名（幂等）。"""
+    """Join 命中时回填一条 Odds API 别名（幂等；排除名单行不再学回）。"""
+    if ix_store.alias_excluded(conn, team_id, alias, "odds_api"):
+        return
     conn.execute(
         """
         INSERT OR IGNORE INTO team_aliases (team_id, source, alias)
@@ -288,7 +299,9 @@ def record_odds_api_alias(conn: sqlite3.Connection, team_id: int, alias: str) ->
 
 
 def record_propline_alias(conn: sqlite3.Connection, team_id: int, alias: str) -> None:
-    """Join 命中时回填一条 PropLine 侧英文名（幂等；源标签区分 provenance，票 50）。"""
+    """Join 命中时回填一条 PropLine 侧英文名（幂等；排除名单行不再学回，批 0）。"""
+    if ix_store.alias_excluded(conn, team_id, alias, "propline"):
+        return
     conn.execute(
         """
         INSERT OR IGNORE INTO team_aliases (team_id, source, alias)
@@ -394,11 +407,12 @@ def english_alias_census(conn: sqlite3.Connection) -> dict[str, object]:
     aliased = {
         int(row["team_id"])
         for row in conn.execute(
-            """
-            SELECT DISTINCT team_id FROM team_aliases
-            WHERE source IN (?, ?, ?, ?)
-               OR (source = 'manual' AND alias GLOB '*[A-Za-z]*')
-            """,
+            f"""
+            SELECT DISTINCT ta.team_id FROM team_aliases ta
+            WHERE (ta.source IN (?, ?, ?, ?)
+                   OR (ta.source = 'manual' AND ta.alias GLOB '*[A-Za-z]*'))
+              AND {ix_store.ALIAS_FILTER_SQL}
+            """,  # noqa: S608 过滤片段=模块常量，值全参数化
             ("srct_en", "odds_api", "propline", "clubelo"),
         )
     }
@@ -444,10 +458,12 @@ def sync_clubelo_aliases(
     """
     names: dict[str, int] = {}
     rows = conn.execute(
-        """
-        SELECT team_id, alias FROM team_aliases
-        WHERE source IN ('srct_en', 'odds_api', 'propline', 'manual') ORDER BY id
-        """
+        f"""
+        SELECT ta.team_id, ta.alias FROM team_aliases ta
+        WHERE ta.source IN ('srct_en', 'odds_api', 'propline', 'manual')
+          AND {ix_store.ALIAS_FILTER_SQL}
+        ORDER BY ta.id
+        """  # noqa: S608 过滤片段=模块常量，值全参数化
     ).fetchall()
     for row in rows:
         names.setdefault(str(row["alias"]), int(row["team_id"]))
@@ -519,11 +535,12 @@ def sync_tm_club_aliases(
     """
     names: dict[str, int] = {}
     rows = conn.execute(
-        """
-        SELECT team_id, alias FROM team_aliases
-        WHERE source IN ('srct_en', 'odds_api', 'propline', 'clubelo', 'manual')
-        ORDER BY id
-        """
+        f"""
+        SELECT ta.team_id, ta.alias FROM team_aliases ta
+        WHERE ta.source IN ('srct_en', 'odds_api', 'propline', 'clubelo', 'manual')
+          AND {ix_store.ALIAS_FILTER_SQL}
+        ORDER BY ta.id
+        """  # noqa: S608 过滤片段=模块常量，值全参数化
     ).fetchall()
     for row in rows:
         names.setdefault(str(row["alias"]), int(row["team_id"]))
@@ -548,15 +565,39 @@ def sync_tm_club_aliases(
     return report
 
 
+def alias_row_count(
+    conn: sqlite3.Connection, team_id: int, alias: str, source: str
+) -> int:
+    """
+    该 (team, alias, source) 的原料行数（批 0 对账报告的「保留不删」验证口）。
+
+    排除名单只退消费不删原料——报告以本读口证明行仍在（证据完整）。
+    """
+    return int(
+        conn.execute(
+            """
+            SELECT COUNT(*) AS n FROM team_aliases
+            WHERE team_id = ? AND alias = ? AND source = ?
+            """,
+            (team_id, alias, source),
+        ).fetchone()["n"]
+    )
+
+
 def english_aliases_for_team(conn: sqlite3.Connection, team_id: int) -> set[str]:
-    """该队已知英文名（odds_api + propline 并集，join 交叉核对用，票 50）。"""
+    """
+    该队已知英文名（odds_api + propline 并集，join 交叉核对用，票 50）。
+
+    排除名单行不进（批 0 止损：错绑学出的污染别名不得引导后续 join）。
+    """
     return {
         str(row["alias"])
         for row in conn.execute(
-            """
-            SELECT alias FROM team_aliases
-            WHERE team_id = ? AND source IN ('odds_api', 'propline')
-            """,
+            f"""
+            SELECT ta.alias FROM team_aliases ta
+            WHERE ta.team_id = ? AND ta.source IN ('odds_api', 'propline')
+              AND {ix_store.ALIAS_FILTER_SQL}
+            """,  # noqa: S608 过滤片段=模块常量，值全参数化
             (team_id,),
         )
     }

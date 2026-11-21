@@ -1,0 +1,392 @@
+"""
+srct-identity-repair 批 0 对账与冻结（spec §二 批 0 完成证据）。
+
+- :func:`stoploss_report`：止损落地对账——排除名单、解绑状态、错价逐项
+  清单（含审计冻结口径之后的增量）、别名/哨兵/join 三读口守卫生效证明、
+  逐 ID 基线文件复核（分母复现）与研究桥面对账。
+- :func:`freeze_baseline`：冻结完整桥表三件 + 源 T 维表（fixture_universe
+  投影）到证据目录，manifest 记 SHA-256/行数/水位/代码版本——足以重跑
+  旧链（spec §Problem「实施第 0 批另外冻结完整桥表与源 T 维表」）。
+
+只读生产数据（除冻结写证据目录）；不改任何业务表。
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+from goalx_backend.data import identity_exclusions as ix_store
+from goalx_backend.data import quote_evidence
+from goalx_backend.db import table_exists, utc_now_iso
+from goalx_backend.modelling import team_align
+
+#: 审计冻结口径（audit-official L93「45 次观测、135 条 propline:pinnacle
+#: 价格」）；修复部署前哨兵仍在采，超出部分=新增增量，逐项列账。
+AUDIT_FREEZE_OBSERVATIONS = 45
+AUDIT_FREEZE_PRICES = 135
+
+#: 审计坐实的错价对（fixture 722 × propline:pinnacle）——冻结 manifest 的
+#: 水位查询直接钉此对（v65 未部署的运行库也能冻结，部署后复查同口径）。
+AUDIT_WRONG_PAIR = (722, "propline:pinnacle")
+
+#: 基线逐 ID 底稿的钉死指纹（spec §Problem 冻结表）。
+BASELINE_SHA256 = "31b7730e4caf28a6532d6afbba5d2ba38121b2181d15b8ccc9856ef4a8772583"
+BASELINE_ROWS = 72_196
+BASELINE_OLD_SILVER_IDS = 71_521
+BASELINE_LINKED_IN_SILVER = 29_579
+BASELINE_LINKED_TOTAL = 29_943
+BASELINE_NO_CONFLICT_LINKED = 29_855
+
+DuckCon = duckdb.DuckDBPyConnection
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _wrong_price_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
+    """
+    排除 (fixture, source) 对下的错价逐项账。
+
+    逐观测（observation_id）列价格行数与首末时刻；观测按首次入库排序，
+    超出审计冻结拍数的尾段标 ``after_audit_freeze``（修复部署前哨兵仍在
+    采——部署后写侧闸关闭，该段收敛为定值）。
+    """
+    excluded = sorted(ix_store.excluded_fixture_sources(conn))
+    by_pair: dict[str, Any] = {}
+    for fixture_id, source in excluded:
+        rows = conn.execute(
+            """
+            SELECT id, observation_id, selection_code, odds, captured_at,
+                   observed_at
+            FROM odds_snapshots
+            WHERE fixture_id = ? AND source = ?
+            ORDER BY observation_id, id
+            """,
+            (fixture_id, source),
+        ).fetchall()
+        observations: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            obs = observations.setdefault(
+                int(row["observation_id"] or 0),
+                {
+                    "observation_id": int(row["observation_id"] or 0),
+                    "observed_at": row["observed_at"],
+                    "prices": {},
+                    "snapshot_ids": [],
+                    "captured_max": row["captured_at"],
+                },
+            )
+            obs["prices"][str(row["selection_code"])] = float(row["odds"])
+            obs["snapshot_ids"].append(int(row["id"]))
+            obs["captured_max"] = max(obs["captured_max"], str(row["captured_at"]))
+        obs_list = sorted(observations.values(), key=lambda o: o["observation_id"])
+        for offset, obs in enumerate(obs_list):
+            obs["after_audit_freeze"] = offset >= AUDIT_FREEZE_OBSERVATIONS
+        by_pair[f"{fixture_id}:{source}"] = {
+            "price_rows": len(rows),
+            "observations": len(obs_list),
+            "after_audit_freeze_observations": sum(
+                1 for o in obs_list if o["after_audit_freeze"]
+            ),
+            "itemized": obs_list,
+        }
+    return by_pair
+
+
+def _guard_checks(conn: sqlite3.Connection) -> dict[str, Any]:
+    """三读口守卫生效证明（对污染别名/错价当场取数，断言不进消费面）。"""
+    alias_checks: list[dict[str, object]] = []
+    for team_id, alias, source in sorted(ix_store.excluded_aliases(conn)):
+        english = team_align.english_aliases_for_team(conn, team_id)
+        odds_api = team_align.odds_api_aliases_for_team(conn, team_id)
+        resolves = team_align.alias_index(conn).resolve(alias)
+        alias_checks.append(
+            {
+                "team_id": team_id,
+                "alias": alias,
+                "source": source,
+                "raw_rows_retained": team_align.alias_row_count(
+                    conn, team_id, alias, source
+                ),
+                "out_of_english_aliases": alias not in english
+                and alias not in odds_api,
+                "out_of_alias_index": resolves != team_id,
+            }
+        )
+    sentinel_checks: list[dict[str, object]] = []
+    for fixture_id, source in sorted(ix_store.excluded_fixture_sources(conn)):
+        row = conn.execute(
+            "SELECT kickoff_utc FROM fixtures WHERE id = ?",
+            (fixture_id,),
+        ).fetchone()
+        triplet = None
+        if row is not None:
+            triplet = quote_evidence.propline_pinnacle_closing_triplet(
+                conn, fixture_id, str(row["kickoff_utc"])
+            )
+        sentinel_checks.append(
+            {
+                "fixture_id": fixture_id,
+                "source": source,
+                "closing_triplet_none": triplet is None,
+            }
+        )
+    return {
+        "aliases": alias_checks,
+        "sentinel_reads": sentinel_checks,
+        "excluded_propline_pairs": sorted(ix_store.excluded_propline_bindings(conn)),
+    }
+
+
+def _baseline_recheck(baseline_path: Path) -> dict[str, Any]:
+    """
+    逐 ID 基线文件独立复核（分母复现的机器可验形态）。
+
+    行列依次为官方 ID、是否在旧 Silver、sid、旧桥状态、tier、比分核验、
+    未连原因（spec §Problem 冻结表）；复核口径：哈希钉死、行数=Bronze
+    分母、in_old_silver 合计=旧 Silver 分母、linked∩silver 与 linked 全量
+    −比分冲突=审计两口径。
+    """
+    digest = _sha256_file(baseline_path)
+    rows = [
+        json.loads(line)
+        for line in gzip.decompress(baseline_path.read_bytes()).decode().splitlines()
+    ]
+    linked = [row for row in rows if row[3] == "linked"]
+    return {
+        "path": str(baseline_path),
+        "sha256": digest,
+        "sha256_pinned_ok": digest == BASELINE_SHA256,
+        "checks": {
+            "bronze_ids": (len(rows), len(rows) == BASELINE_ROWS),
+            "old_silver_ids": (
+                sum(1 for row in rows if row[1]),
+                sum(1 for row in rows if row[1]) == BASELINE_OLD_SILVER_IDS,
+            ),
+            "linked_in_old_silver": (
+                sum(1 for row in linked if row[1]),
+                sum(1 for row in linked if row[1]) == BASELINE_LINKED_IN_SILVER,
+            ),
+            "linked_total": (len(linked), len(linked) == BASELINE_LINKED_TOTAL),
+            "no_conflict_linked": (
+                sum(1 for row in linked if row[5] != "mismatch"),
+                sum(1 for row in linked if row[5] != "mismatch")
+                == BASELINE_NO_CONFLICT_LINKED,
+            ),
+        },
+    }
+
+
+def _bridge_account(bridge_conn: sqlite3.Connection) -> dict[str, Any]:
+    """研究桥面现账（冻结基线 32,648/29,943 的对账面）。"""
+    total = bridge_conn.execute(
+        "SELECT COUNT(*) AS n FROM jc_srct_identity"
+    ).fetchone()["n"]
+    linked = bridge_conn.execute(
+        "SELECT COUNT(*) AS n FROM jc_srct_identity WHERE status = 'linked'"
+    ).fetchone()["n"]
+    state = bridge_conn.execute(
+        """
+        SELECT input_fingerprint, last_build_at, stats
+        FROM jc_srct_identity_state WHERE id = 1
+        """
+    ).fetchone()
+    return {
+        "rows": int(total),
+        "linked": int(linked),
+        "input_fingerprint": state["input_fingerprint"] if state else None,
+        "last_build_at": state["last_build_at"] if state else None,
+    }
+
+
+def stoploss_report(
+    conn: sqlite3.Connection,
+    *,
+    baseline_path: Path | None = None,
+    bridge_conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """
+    批 0 止损对账报告（CLI ``srct-stoploss-report`` 消费）。
+
+    只读；各分段自证：解绑状态（fixtures 列）、错价逐项账（含审计冻结后
+    增量）、守卫生效、基线分母复核、桥面对账。悬案（683467 双侧重验）
+    从排除行 reason 透出，不在此裁决。
+    """
+    exclusions = [
+        {
+            "kind": row["kind"],
+            "fixture_id": int(row["fixture_id"] or 0),
+            "event_id": row["event_id"],
+            "team_id": int(row["team_id"] or 0),
+            "alias": row["alias"],
+            "source": row["source"],
+            "reason": row["reason"],
+            "created_at": row["created_at"],
+        }
+        for row in conn.execute("SELECT * FROM identity_exclusions ORDER BY id")
+    ]
+    unbound: list[dict[str, object]] = []
+    for fixture_id, event_id in sorted(ix_store.excluded_propline_bindings(conn)):
+        row = conn.execute(
+            "SELECT propline_event_id FROM fixtures WHERE id = ?",
+            (fixture_id,),
+        ).fetchone()
+        unbound.append(
+            {
+                "fixture_id": fixture_id,
+                "excluded_event_id": event_id,
+                "current_propline_event_id": row["propline_event_id"] if row else None,
+                "cleared": row is None or row["propline_event_id"] is None,
+                "fixture_exists": row is not None,
+            }
+        )
+    report: dict[str, Any] = {
+        "generated_at": utc_now_iso(),
+        "exclusions": exclusions,
+        "unbind": unbound,
+        "audit_freeze": {
+            "observations": AUDIT_FREEZE_OBSERVATIONS,
+            "prices": AUDIT_FREEZE_PRICES,
+        },
+        "wrong_prices": _wrong_price_ledger(conn),
+        "guards": _guard_checks(conn),
+    }
+    if baseline_path is not None:
+        report["baseline_recheck"] = _baseline_recheck(baseline_path)
+    if bridge_conn is not None:
+        report["bridge_account"] = _bridge_account(bridge_conn)
+    return report
+
+
+def _dump_jsonl_gz(rows: list[dict[str, Any]], path: Path) -> dict[str, Any]:
+    """行集 → gzip jsonl + {sha256, rows}（manifest 工件口径）。"""
+    payload = "\n".join(json.dumps(r, ensure_ascii=False, default=str) for r in rows)
+    data = gzip.compress(payload.encode(), mtime=0)
+    path.write_bytes(data)
+    return {"sha256": hashlib.sha256(data).hexdigest(), "rows": len(rows)}
+
+
+def freeze_baseline(
+    bridge_conn: sqlite3.Connection,
+    duck_con: DuckCon,
+    out_dir: Path,
+    *,
+    run_conn: sqlite3.Connection | None = None,
+    code_version: str = "",
+) -> dict[str, Any]:
+    """
+    冻结起始基线到证据目录（CLI ``srct-freeze-baseline`` 消费）。
+
+    冻结件=完整桥表三件（jc_srct_identity / 变体 / state）+ 源 T 维表
+    （fixture_universe 桥投影，与桥构建同 SQL 口径）+ 逐 ID 基线底稿
+    （存在则随 manifest 钉指纹）+ 运行面水位（错价对当前计数）。manifest
+    为唯一索引；重跑覆盖同名工件（确定性 gzip，mtime=0）。
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict[str, Any] = {
+        "created_at": utc_now_iso(),
+        "code_version": code_version,
+    }
+
+    bridge_dir = out_dir / "bridge"
+    bridge_dir.mkdir(exist_ok=True)
+    manifest["bridge"] = {
+        "jc_srct_identity": _dump_jsonl_gz(
+            [
+                dict(row)
+                for row in bridge_conn.execute(
+                    """
+                    SELECT * FROM jc_srct_identity ORDER BY jc_match_id
+                    """
+                )
+            ],
+            bridge_dir / "jc_srct_identity.jsonl.gz",
+        ),
+        "jc_srct_name_variants": _dump_jsonl_gz(
+            [
+                dict(row)
+                for row in bridge_conn.execute(
+                    """
+                    SELECT * FROM jc_srct_name_variants
+                    ORDER BY jc_team_id, jc_name, srct_name
+                    """
+                )
+            ],
+            bridge_dir / "jc_srct_name_variants.jsonl.gz",
+        ),
+        "state": dict(
+            bridge_conn.execute(
+                """
+                SELECT input_fingerprint, last_run_at, last_build_at, stats
+                FROM jc_srct_identity_state WHERE id = 1
+                """
+            ).fetchone()
+            or {}
+        ),
+    }
+    manifest["bridge"]["account"] = _bridge_account(bridge_conn)
+
+    dim_dir = out_dir / "srct-dim"
+    dim_dir.mkdir(exist_ok=True)
+    result = duck_con.execute(
+        """
+        SELECT sid, league, kickoff, home, away, season, home_goals, away_goals
+        FROM fixture_universe ORDER BY sid
+        """
+    )
+    columns = [description[0] for description in result.description]
+    universe = [dict(zip(columns, row, strict=True)) for row in result.fetchall()]
+    manifest["srct_universe"] = _dump_jsonl_gz(
+        universe, dim_dir / "fixture_universe.jsonl.gz"
+    )
+
+    baseline_path = out_dir / "official-identity-baseline.jsonl.gz"
+    if baseline_path.exists():
+        manifest["official_identity_baseline"] = {
+            "sha256": _sha256_file(baseline_path),
+            "bytes": baseline_path.stat().st_size,
+        }
+
+    if run_conn is not None:
+        fixture_id, source = AUDIT_WRONG_PAIR
+        rows = run_conn.execute(
+            """
+            SELECT COUNT(*) AS price_rows,
+                   COUNT(DISTINCT observation_id) AS observations,
+                   MIN(captured_at) AS first_captured,
+                   MAX(captured_at) AS last_captured
+            FROM odds_snapshots WHERE fixture_id = ? AND source = ?
+            """,
+            (fixture_id, source),
+        ).fetchone()
+        manifest["run_watermarks"] = {
+            f"{fixture_id}:{source}": dict(rows),
+            # v65 部署前运行库无排除表；部署后同查询复查（增量收敛为 0）
+            "exclusions_table_present": table_exists(run_conn, "identity_exclusions"),
+        }
+
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
+    return manifest
+
+
+__all__ = [
+    "AUDIT_FREEZE_OBSERVATIONS",
+    "AUDIT_FREEZE_PRICES",
+    "freeze_baseline",
+    "stoploss_report",
+]

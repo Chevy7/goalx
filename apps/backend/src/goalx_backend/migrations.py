@@ -3392,6 +3392,119 @@ def _apply_v64(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE hist_matches ADD COLUMN {column} {kind}")
 
 
+#: srct-identity-repair 批 0 止损种子（audit-official L91-93 坐实的错绑）：
+#: 官方 2042923（fixture 722，摩纳哥 vs 欧塞尔）冷启动时间窗 join 挂上了
+#: PropLine 683463（朗斯 vs 图卢兹）。正确候选 683467 待双侧重验（批 1），
+#: 重验通过前不得自动重绑。
+_STOPLOSS_SEEDS: tuple[tuple[str, int, str, int, str, str, str, str], ...] = (
+    (
+        "propline_binding",
+        722,
+        "683463",
+        0,
+        "",
+        "",
+        "错绑:683463=朗斯场,本场为摩纳哥vs欧塞尔(JC 2042923);683467待双侧重验",
+        "docs/plans/strategy-data-atlas-20261121/audit-official.md",
+    ),
+    (
+        "quote_source",
+        722,
+        "",
+        0,
+        "",
+        "propline:pinnacle",
+        "683463 错绑下写入的快照整体不可消费;正确重绑后的新行须另行处置",
+        "docs/plans/strategy-data-atlas-20261121/audit-official.md",
+    ),
+    (
+        "alias",
+        0,
+        "",
+        129,
+        "Racing Club de Lens",
+        "propline",
+        "错绑学出的污染别名(129=摩纳哥)",
+        "docs/plans/strategy-data-atlas-20261121/audit-official.md",
+    ),
+    (
+        "alias",
+        0,
+        "",
+        402,
+        "Toulouse FC",
+        "propline",
+        "错绑学出的污染别名(402=欧塞尔)",
+        "docs/plans/strategy-data-atlas-20261121/audit-official.md",
+    ),
+)
+
+
+def _apply_v65(conn: sqlite3.Connection) -> None:
+    """
+    v65（srct-identity-repair 批 0）：身份不可用名单 identity_exclusions + 止损解绑。
+
+    spec=docs/plans/srct-identity-repair-20261121/spec.md §二 批 0——已证
+    错误绑定/别名经排除关系退出读取资格（行保留、append-only，v24
+    admin_match_exclusions 同型）。三类 kind：``propline_binding``
+    (fixture_id,event_id) 禁 join 重绑；``alias`` (team_id,alias,source)
+    退出全部别名读口；``quote_source`` (fixture_id,source) 退出报价消费。
+    读口守卫=modelling/team_align + data/quote_evidence + ingest/propline。
+
+    止损 UPDATE：解绑 fixture 722 的 683463（守卫双条件=生产行原状，其它
+    库 no-op；fixtures 非 append-only 表，改列即去除读取资格）。哨兵
+    采集面靠解绑+join 守卫双闸停止新增错价。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS identity_exclusions (
+            id INTEGER PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            kind TEXT NOT NULL
+                CHECK (kind IN ('propline_binding', 'alias', 'quote_source')),
+            fixture_id INTEGER NOT NULL DEFAULT 0,
+            event_id TEXT NOT NULL DEFAULT '',
+            team_id INTEGER NOT NULL DEFAULT 0,
+            alias TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL,
+            UNIQUE (kind, fixture_id, event_id, team_id, alias, source)
+        )
+        """
+    )
+    conn.executemany(
+        """
+        INSERT OR IGNORE INTO identity_exclusions
+            (kind, fixture_id, event_id, team_id, alias, source, reason,
+             evidence_ref, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+                strftime('%Y-%m-%dT%H:%M:%S', 'now'))
+        """,
+        _STOPLOSS_SEEDS,
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS identity_exclusions_no_update
+            BEFORE UPDATE ON identity_exclusions
+            BEGIN SELECT RAISE(ABORT, 'identity_exclusions is append-only'); END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS identity_exclusions_no_delete
+            BEFORE DELETE ON identity_exclusions
+            BEGIN SELECT RAISE(ABORT, 'identity_exclusions is append-only'); END
+        """
+    )
+    conn.execute(
+        """
+        UPDATE fixtures SET propline_event_id = NULL, propline_sport_key = NULL
+        WHERE id = 722 AND propline_event_id = '683463'
+        """
+    )
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3457,6 +3570,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (62, _apply_v62),
     (63, _apply_v63),
     (64, _apply_v64),
+    (65, _apply_v65),
 )
 
 

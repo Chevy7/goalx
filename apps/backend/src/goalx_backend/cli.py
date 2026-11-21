@@ -67,7 +67,7 @@ import duckdb
 import httpx
 from loguru import logger
 
-from goalx_backend import datasets, tasks, watchdog
+from goalx_backend import datasets, run_fingerprint, tasks, watchdog
 from goalx_backend.betting import funnel as fn
 from goalx_backend.betting import versioning
 from goalx_backend.betting.ledger_audit import audit_ledger
@@ -78,6 +78,7 @@ from goalx_backend.data import (
     corpus_gate,
     decade_context,
     delay_survival,
+    identity_repair,
     jc_hhad_gold,
     jc_srct_identity,
     mapping,
@@ -1133,6 +1134,60 @@ def _cmd_jc_srct_identity(args: argparse.Namespace) -> None:
     finally:
         duck_con.close()
         rconn.close()
+
+
+def _cmd_srct_stoploss_report(args: argparse.Namespace) -> None:
+    """
+    批 0 止损对账报告（srct-identity-repair）：只读，JSON 落 stdout。
+
+    分段=排除名单/解绑状态/错价逐项账（审计冻结后增量单列）/读口守卫
+    证明/逐 ID 基线复核/桥面对账。``--baseline`` 缺省指向板内冻结底稿。
+    """
+    settings = get_settings()
+    baseline = Path(args.baseline) if args.baseline else None
+    bridge_conn = connect_research(args.bridge_db) if args.bridge_db else None
+    conn = connect(settings.db_path)
+    try:
+        report = identity_repair.stoploss_report(
+            conn, baseline_path=baseline, bridge_conn=bridge_conn
+        )
+    finally:
+        conn.close()
+        if bridge_conn is not None:
+            bridge_conn.close()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_srct_freeze_baseline(args: argparse.Namespace) -> None:
+    """
+    批 0 冻结：完整桥表三件 + 源 T 维表 + manifest 落证据目录。
+
+    重跑覆盖同名工件（确定性 gzip）；代码版本取 git HEAD（失败=空串）。
+    """
+    settings = get_settings()
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    rconn = connect_research(args.bridge_db)
+    run_conn = connect(settings.db_path)
+    try:
+        manifest = identity_repair.freeze_baseline(
+            rconn,
+            duck_con,
+            Path(args.out),
+            run_conn=run_conn,
+            code_version=run_fingerprint.git_sha(Path(__file__).resolve().parents[3]),
+        )
+    finally:
+        run_conn.close()
+        rconn.close()
+        duck_con.close()
+    sys.stdout.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
 
 
 def _cmd_news_signal(args: argparse.Namespace) -> None:
@@ -2750,6 +2805,34 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="跳物化只出按季对齐率账",
     )
+    stoploss_parser = sub.add_parser(
+        "srct-stoploss-report",
+        help="批0止损对账:排除名单/解绑/错价逐项账/读口守卫/基线分母复核(srct-identity-repair)",
+    )
+    stoploss_parser.add_argument(
+        "--baseline",
+        default="",
+        help="逐ID基线底稿路径(缺省不复核分母)",
+    )
+    stoploss_parser.add_argument(
+        "--bridge-db",
+        default="",
+        help="桥研究库路径(缺省不对账桥面)",
+    )
+    freeze_parser = sub.add_parser(
+        "srct-freeze-baseline",
+        help="批0冻结:完整桥表+源T维表+manifest 落证据目录(srct-identity-repair)",
+    )
+    freeze_parser.add_argument(
+        "--out",
+        required=True,
+        help="证据输出目录(板内 evidence/)",
+    )
+    freeze_parser.add_argument(
+        "--bridge-db",
+        default="",
+        help="桥研究库路径(缺省 settings.research_db_path)",
+    )
     jc_gold_parser = sub.add_parser(
         "jc-hhad-gold",
         help="JC hhad gold 接线面物化(hhad-impl I-03:五特征+距停售时长+singleList 旗)",
@@ -3420,6 +3503,8 @@ def main(argv: list[str] | None = None) -> int:
         "clv-decade-report": lambda: _cmd_clv_decade(args),
         "book-close-align": lambda: _cmd_book_close_align(args),
         "jc-srct-identity": lambda: _cmd_jc_srct_identity(args),
+        "srct-stoploss-report": lambda: _cmd_srct_stoploss_report(args),
+        "srct-freeze-baseline": lambda: _cmd_srct_freeze_baseline(args),
         "jc-hhad-gold": lambda: _cmd_jc_hhad_gold(args),
         "hhad-replay": lambda: _cmd_hhad_replay(args),
         "signal-attribution-report": lambda: _cmd_signal_attribution(args),

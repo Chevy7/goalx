@@ -27,6 +27,7 @@ from loguru import logger
 
 from goalx_backend import odds_math as om
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
@@ -1508,8 +1509,13 @@ def propline_pinnacle_closing_triplet(
     srct published_at ≤ kickoff 末笔同构；免费层无历史端点，断采窗口永久
     缺——覆盖轴显形不静默）。取每选项末笔；三向不全=None（快照三向才
     完整=既有裁决，采集侧保证同拍三向，读侧再守一道）。odds_snapshots
-    属主查询（ADR-0008）。
+    属主查询（ADR-0008）。排除名单 (fixture, source) 对整体不可消费
+    （批 0 止损：错绑事件写入的快照不得进哨兵腿）。
     """
+    if (fixture_id, PROPLINE_PINNACLE_SOURCE) in ix_store.excluded_fixture_sources(
+        conn
+    ):
+        return None
     rows = conn.execute(
         """
         SELECT selection_code, odds FROM odds_snapshots

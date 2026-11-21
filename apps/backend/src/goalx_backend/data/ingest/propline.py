@@ -35,6 +35,7 @@ import httpx
 
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import observations
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.ingest.oddsapi import (
@@ -441,8 +442,14 @@ def store_events(
     purpose: SnapshotPurpose = SnapshotPurpose.LIVE_CAPTURE,
     meta: dict[str, str] | None = None,
 ) -> OddsIngestStats:
-    """PropLine 快照 append-only 入库（只写已 join 的 fixture；镜像票 35 语义）。"""
+    """
+    PropLine 快照 append-only 入库（只写已 join 的 fixture；镜像票 35 语义）。
+
+    排除名单 (fixture, propline:book) 对零写入（批 0 止损写侧闸——错绑
+    解绑后本无路径再写，防手工重绑等旁路回灌）。
+    """
     stats = OddsIngestStats(events=len(events))
+    excluded_sources = ix_store.excluded_fixture_sources(conn)
     by_event = {event.event_id: event for event in events}
     joined_fixtures = conn.execute(
         "SELECT id, propline_event_id FROM fixtures WHERE propline_event_id IS NOT NULL"
@@ -453,6 +460,8 @@ def store_events(
             continue
         captured = event.last_update_utc or event.observed_at
         for book, prices in event.books.items():
+            if (int(row["id"]), f"propline:{book}") in excluded_sources:
+                continue
             for selection, odds in prices.items():
                 snapshot_id = fx_store.insert_odds_snapshot(
                     conn,
@@ -488,9 +497,11 @@ def join_fixtures(conn: sqlite3.Connection, events: list[ParsedEvent]) -> JoinRe
     联赛 + 开球时间窗冷启动 join（镜像 oddsapi.join_fixtures，落 propline 列）。
 
     时间匹配仅是候选：已知主客队英文名时交叉核对，主客互换/冲突/歧义
-    一律拒绝，留待人工映射。
+    一律拒绝，留待人工映射。排除名单 (fixture, event) 对禁重绑（批 0
+    止损：错绑对解绑后时间窗冷启动会原样复发，须显式挡下）。
     """
     report = JoinReport()
+    excluded_pairs = ix_store.excluded_propline_bindings(conn)
     rows = conn.execute(
         """
         SELECT f.id, f.kickoff_utc, f.propline_event_id, f.home_team_id,
@@ -526,7 +537,12 @@ def join_fixtures(conn: sqlite3.Connection, events: list[ParsedEvent]) -> JoinRe
             ),
             key=lambda e: abs(_event_commence_utc(e) - kickoff),
         )
-        candidates = [event for event in in_window if event.event_id not in used_events]
+        candidates = [
+            event
+            for event in in_window
+            if event.event_id not in used_events
+            and (int(row["id"]), event.event_id) not in excluded_pairs
+        ]
         if not candidates:
             reason = "no_free_event_in_window" if in_window else "no_event_in_window"
             report.unmatched.append({"fixture_id": str(row["id"]), "reason": reason})
