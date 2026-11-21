@@ -71,6 +71,8 @@ Taskfile.yml     # go-task 任务入口（全部开发命令经 task）
 6. [docs/adr/](docs/adr/)——12 条不可逆技术决策及其理由；
 7. [AGENTS.md](AGENTS.md)——仓库工作约定（面向 AI agent，人读同样适用）。
 
+策略模型选数据时，从[策略研究数据目录](docs/plans/strategy-data-atlas-20261121/README.md)查赛事与赛季、九个官方玩法、逐字段覆盖和决策时点。
+
 历史与证据：全部收官票板（goalx-quant 主线、十年回测、M3 融合、两轮报告审计等）在
 [docs/plans/](docs/plans/) 按家族归档；V1 运行验收记录见
 [docs/plans/report-audit-20261104/run-acceptance.md](docs/plans/report-audit-20261104/run-acceptance.md)（只追加）；
