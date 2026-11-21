@@ -64,14 +64,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, cast
 
 import duckdb
 from loguru import logger
 
+from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import atomic, utc_now_iso
 
@@ -79,6 +80,9 @@ DuckCon = duckdb.DuckDBPyConnection
 
 #: 面版本戳（口径变更时递增，account 可查）
 FACE_VERSION = "jc_srct_identity_v1"
+
+#: v2 目录面版本戳（批 1：day_catalog universe + 全联赛 + strict 旗）
+FACE_VERSION_V2 = "jc_srct_catalog_v1"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -106,6 +110,65 @@ JC_LEAGUE_TO_SCOPE: dict[str, str] = {
     "欧冠": "欧冠杯",
     "欧罗巴": "欧罗巴杯",
 }
+
+#: v2（批 1）：JC 联赛名 → 源T 日页赛事标签改名词表。JC 121 联赛中 66 个
+#: 与目录标签直名相同（不在表内原样精确匹配）；下列 39 个经 JC 队名在候选
+#: 标签下的出现计数实证（批 1 报告附底稿）。多目标元组 = 源T 按洲际/半季
+#: 拆分而 JC 归一售卖（世预赛按洲、墨超按秋/春/附）。女足/次级标签绝不
+#: 前缀并入（spec story 3：瑞典女超/瑞典甲与瑞典超各归各）。
+JC_LEAGUE_TO_CATALOG: dict[str, tuple[str, ...]] = {
+    # —— 15 项 CorpusScope 内的两个跨源词形（v1 同款）——
+    "瑞超": ("瑞典超",),  # 审计根因：日页标签「瑞典超」，scope 清单字面「瑞超」
+    "欧冠": ("欧冠杯",),
+    "欧罗巴": ("欧罗巴杯",),
+    # —— 高量缺口联赛（队名重叠 ≥8 实证）——
+    "日职": ("日职联",),  # 审计三钉 2033323/24/25 ↔ 2701852/2701847/2701849
+    "日乙": ("日职乙",),
+    "美职": ("美职业",),
+    "巴甲": ("巴西甲",),
+    "韩职": ("韩K联",),
+    "墨超": ("墨西联秋", "墨西联春", "墨西联附"),
+    "沙职": ("沙特联",),
+    "圣保罗锦": ("巴圣锦标",),
+    # —— 杯赛词形差——
+    "英联赛杯": ("英联杯",),
+    "日联赛杯": ("日联杯",),
+    "日天皇杯": ("日皇杯",),
+    "意大利杯": ("意杯",),
+    "西国王杯": ("西杯",),
+    "葡联赛杯": ("葡联杯",),
+    "法联赛杯": ("法联杯",),
+    "苏联赛杯": ("苏联杯",),
+    "英锦标赛": ("英锦赛",),
+    "俱世界杯": ("世俱杯",),
+    "金杯赛": ("美金杯",),
+    "俱乐部杯": ("南球杯", "自由杯"),  # JC 归一售卖的洲际俱乐部杯两线
+    "俱乐部赛": ("球会友谊",),
+    # —— 国家队面（队名跨赛事重叠无判别力，映射=目录的洲际拆分标签并集；
+    #     联赛门只做候选收窄，身份键仍是双名+日）——
+    "世预赛": (
+        "亚洲预选",
+        "北美预选",
+        "南美预选",
+        "欧洲预选",
+        "非洲预选",
+        "大洋预选",
+        "沙世亚预",
+        "沙世欧预",
+        "沙世非预",
+    ),
+    "欧预赛": ("欧洲预选",),
+    "国际赛": ("国际友谊",),
+    "欧锦赛21": ("欧青U21", "欧青U21外"),
+    "亚洲杯23": ("亚青U23", "亚洲杯U23"),
+    "世界杯20": ("世青杯",),
+}
+
+
+def league_targets(league_jc: str) -> tuple[str, ...]:
+    """JC 联赛名 → 目录标签元组（不在改名词表=直名精确匹配单元素）。"""
+    return JC_LEAGUE_TO_CATALOG.get(league_jc, (league_jc,))
+
 
 #: 窗口键上界（天）：变价末日 → 开球日最大位移（真树实测位移>2 天的
 #: 改期场存在、>7 天零例；宽窗由「窗内唯一」门兜底歧义）
@@ -173,7 +236,7 @@ class JcMatch:
 
     match_id: str
     league_jc: str
-    league_srct: str  # JC_LEAGUE_TO_SCOPE 折后
+    league_targets: tuple[str, ...]  # 源T 侧联赛标签集（v1 单元素=scope 名）
     home: str
     away: str
     home_team_id: int
@@ -185,7 +248,15 @@ class JcMatch:
 
 
 class UniverseIndex:
-    """fixture_universe 全量内存索引（五万行级；确定性键解析）。"""
+    """
+    universe 内存索引（确定性键解析；v2 全目录=百万行级）。
+
+    两层结构（v2）：**全量层**（by_sid + by_pair_day）吃整个 day_catalog
+    ——league_free 兜底的唯一性判定若只见词表内联赛，友谊赛同名行会拆台
+    而不自知（同名跨联赛反例）；**词表层**（联赛键/词典）只装 JC 联赛
+    词表命中的行——derive 锚与挂因上下文本来就按联赛门走。v1 单流构建
+    两层同源（fixture_universe 本身即 scope 面）。
+    """
 
     def __init__(self) -> None:
         self.by_sid: dict[str, UniverseMatch] = {}
@@ -201,31 +272,50 @@ class UniverseIndex:
 
     @classmethod
     def build(cls, rows: Iterator[UniverseMatch]) -> UniverseIndex:
-        """Build the index; duplicate sids keep the first row（silver 唯一键）。"""
+        """单流构建（v1：全量层=词表层同源）。"""
         index = cls()
+        index.absorb_full(rows)
+        index.absorb_scoped(index.by_sid.values())
+        return index
+
+    @classmethod
+    def build_split(
+        cls,
+        full_rows: Iterator[UniverseMatch],
+        scoped_rows: Iterator[UniverseMatch],
+    ) -> UniverseIndex:
+        """v2 双流构建：full=全目录（pair 键+sid 面值），scoped=词表内联赛键。"""
+        index = cls()
+        index.absorb_full(full_rows)
+        index.absorb_scoped(scoped_rows)
+        return index
+
+    def absorb_full(self, rows: Iterator[UniverseMatch]) -> None:
+        """全量层：sid 面值 + (主,客,日) pair 键（重复 sid 首行胜出）。"""
         for row in rows:
-            index.by_sid.setdefault(row.sid, row)
-            index.leagues_present.add(row.league)
+            self.by_sid.setdefault(row.sid, row)
             if row.kickoff_day is None:
                 continue  # 开球缺行不参与键（历史浅层场）
-            index.by_pair_day.setdefault(
+            self.by_pair_day.setdefault(
                 (row.home, row.away, row.kickoff_day), []
             ).append(row.sid)
-            index.by_lg_day_home.setdefault(
+
+    def absorb_scoped(self, rows: Iterable[UniverseMatch]) -> None:
+        """词表层：联赛门键 + 当季名词典（derive/挂因专用）。"""
+        for row in rows:
+            self.leagues_present.add(row.league)
+            if row.kickoff_day is None:
+                continue
+            self.by_lg_day_home.setdefault(
                 (row.league, row.kickoff_day, row.home), []
             ).append(row.sid)
-            index.by_lg_day_away.setdefault(
+            self.by_lg_day_away.setdefault(
                 (row.league, row.kickoff_day, row.away), []
             ).append(row.sid)
-            index.by_lg_day.setdefault((row.league, row.kickoff_day), set()).add(
-                row.sid
-            )
-            names = index.league_season_names.setdefault(
-                (row.league, row.season), set()
-            )
+            self.by_lg_day.setdefault((row.league, row.kickoff_day), set()).add(row.sid)
+            names = self.league_season_names.setdefault((row.league, row.season), set())
             names.add(row.home)
             names.add(row.away)
-        return index
 
     def pair_hits(self, home: str, away: str, days: tuple[str, ...]) -> list[str]:
         """(主,客) 对在给定日集内的全部 sid（跨日聚合，调用方裁唯一性）。"""
@@ -335,6 +425,20 @@ def load_jc_face(store: CorpusStore) -> JcFaceLoad:
     ``gzip.decompress`` 全缓冲多 member 路径在 py3.13 下近平方慢
     （真树实测 >6 分钟 vs 流式 3 秒），流式且内存有界。
     """
+    return _load_jc_rows(store, scoped=True)
+
+
+def load_jc_catalog_face(store: CorpusStore) -> JcFaceLoad:
+    """
+    Bronze jc/sp_history → 全联赛身份投影行（v2：不做 scope 过滤）。
+
+    联赛标签经 ``league_targets`` 折（改名词表+直名原样）；JC 全部
+    售卖联赛进面（spec §一「轻量身份覆盖所有官方销售赛事」）。
+    """
+    return _load_jc_rows(store, scoped=False)
+
+
+def _load_jc_rows(store: CorpusStore, *, scoped: bool) -> JcFaceLoad:
     latest: dict[str, dict[str, object]] = {}
     for line in store.iter_bronze_lines(JC_PROVIDER, JC_SP_DATASET):
         parsed: object = json.loads(line)
@@ -353,10 +457,17 @@ def load_jc_face(store: CorpusStore) -> JcFaceLoad:
             skipped += 1
             continue
         league_jc = _get_str(odds, "leagueAbbName")
-        scope = JC_LEAGUE_TO_SCOPE.get(league_jc)
-        if scope is None:
-            out_of_scope += 1
-            continue
+        if scoped:
+            targets: tuple[str, ...] | None = (
+                (JC_LEAGUE_TO_SCOPE[league_jc],)
+                if league_jc in JC_LEAGUE_TO_SCOPE
+                else None
+            )
+            if targets is None:
+                out_of_scope += 1
+                continue
+        else:
+            targets = league_targets(league_jc)
         last = _last_change_date(odds)
         if last is None:
             skipped += 1
@@ -371,7 +482,7 @@ def load_jc_face(store: CorpusStore) -> JcFaceLoad:
             JcMatch(
                 match_id=match_id,
                 league_jc=league_jc,
-                league_srct=scope,
+                league_targets=targets,
                 home=_get_str(odds, "homeTeamAllName"),
                 away=_get_str(odds, "awayTeamAllName"),
                 home_team_id=home_id,
@@ -457,7 +568,7 @@ class _Resolver:
             if not hits:
                 continue
             scoped = [
-                sid for sid in hits if index.by_sid[sid].league == match.league_srct
+                sid for sid in hits if index.by_sid[sid].league in match.league_targets
             ]
             if len(scoped) == 1:
                 return LinkOutcome(STATUS_LINKED, sid=scoped[0], method=method)
@@ -481,19 +592,26 @@ class _Resolver:
 
         源T 词典取候选行自身赛季、JC 词典取 JC 场赛季——同季同名撞车
         （德比/双赛周）拦下，跨季名复用（改名收获的合法场景）放行；
-        对侧锚集须空或同场（互相拆台即弃）。
+        对侧锚集须空或同场（互相拆台即弃）。v2 多目标联赛：锚/词典按
+        目标标签并集聚合，源T 侧词典键改用候选行自身标签（并集门更宽
+        时的当季撞车照样拦）。
         """
         index = self._index
         days = _window_days(match.last_change)
-        home_hits, away_hits = index.anchor_hits(
-            match.league_srct, days, home=match.home, away=match.away
-        )
-        jc_lex = self._jc_lexicon.get((match.league_srct, match.season), set())
+        home_hits: list[str] = []
+        away_hits: list[str] = []
+        for league in match.league_targets:
+            hh, ah = index.anchor_hits(league, days, home=match.home, away=match.away)
+            home_hits.extend(hh)
+            away_hits.extend(ah)
+        jc_lex: set[str] = set()
+        for league in match.league_targets:
+            jc_lex |= self._jc_lexicon.get((league, match.season), set())
         if len(set(home_hits)) == 1:
             cand = home_hits[0]
             target = index.by_sid[cand]
             srct_lex = index.league_season_names.get(
-                (match.league_srct, target.season), set()
+                (target.league, target.season), set()
             )
             if (
                 target.away != match.away
@@ -506,7 +624,7 @@ class _Resolver:
             cand = away_hits[0]
             target = index.by_sid[cand]
             srct_lex = index.league_season_names.get(
-                (match.league_srct, target.season), set()
+                (target.league, target.season), set()
             )
             if (
                 target.home != match.home
@@ -602,10 +720,13 @@ def _face_row(
         score_check = None
         if status == STATUS_MISS:
             days = _window_days(match.last_change)
-            if match.league_srct not in index.leagues_present:
+            if not any(lg in index.leagues_present for lg in match.league_targets):
                 cause = CAUSE_LEAGUE_ABSENT
             else:
-                context = index.league_window_sids(match.league_srct, days)
+                context_set: set[str] = set()
+                for lg in match.league_targets:
+                    context_set.update(index.league_window_sids(lg, days))
+                context = sorted(context_set)
                 cause = CAUSE_LEAGUE_DAY_EMPTY if not context else CAUSE_NAME_UNRESOLVED
                 if context:
                     meta["context_candidates"] = context
@@ -615,7 +736,7 @@ def _face_row(
         match.match_id,
         outcome.sid,
         match.league_jc,
-        target.league if target is not None else match.league_srct,
+        target.league if target is not None else match.league_targets[0],
         match.season,
         match.home,
         match.away,
@@ -660,7 +781,11 @@ def _universe_digest(rows: list[UniverseMatch]) -> dict[str, int]:
 
 
 def _input_fingerprint(
-    store: CorpusStore, universe: list[UniverseMatch], max_kickoff: str | None
+    store: CorpusStore,
+    universe: list[UniverseMatch],
+    max_kickoff: str | None,
+    *,
+    face_version: str = FACE_VERSION,
 ) -> str:
     """
     增量水位输入指纹（bronze 文件锚+universe 行数/最大开球/内容摘要）。
@@ -670,7 +795,7 @@ def _input_fingerprint(
     """
     return json.dumps(
         {
-            "face_version": FACE_VERSION,
+            "face_version": face_version,
             "bronze_anchor": store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET),
             "universe_rows": len(universe),
             "universe_max_kickoff": max_kickoff,
@@ -680,59 +805,101 @@ def _input_fingerprint(
     )
 
 
-def _max_kickoff(duck_con: DuckCon) -> str | None:
-    row = duck_con.execute("SELECT max(kickoff) FROM fixture_universe").fetchone()
+# 表名字面量分发（sql_ownership 静态审计：表名不插值）
+_MAX_KICKOFF_SQL: dict[str, str] = {
+    "fixture_universe": "SELECT max(kickoff) FROM fixture_universe",
+    "day_catalog": "SELECT max(kickoff) FROM day_catalog",
+}
+
+
+def _max_kickoff(duck_con: DuckCon, table: str = "fixture_universe") -> str | None:
+    row = duck_con.execute(_MAX_KICKOFF_SQL[table]).fetchone()
     value = row[0] if row else None
     return value.date().isoformat() if value is not None else None
 
 
+_STATE_FETCH_SQL: dict[str, str] = {
+    "jc_srct_identity_state": (
+        "SELECT input_fingerprint, stats FROM jc_srct_identity_state WHERE id = 1"
+    ),
+    "jc_srct_catalog_state": (
+        "SELECT input_fingerprint, stats FROM jc_srct_catalog_state WHERE id = 1"
+    ),
+}
+_STATE_TOUCH_SQL: dict[str, str] = {
+    "jc_srct_identity_state": (
+        "UPDATE jc_srct_identity_state SET last_run_at = ? WHERE id = 1"
+    ),
+    "jc_srct_catalog_state": (
+        "UPDATE jc_srct_catalog_state SET last_run_at = ? WHERE id = 1"
+    ),
+}
+
+
 def _noop_report(
-    rconn: sqlite3.Connection, fingerprint: str, built_at: str
+    rconn: sqlite3.Connection,
+    fingerprint: str,
+    built_at: str,
+    *,
+    state_table: str = "jc_srct_identity_state",
 ) -> dict[str, Any] | None:
     """输入指纹未变 → 复读上次 stats（mode=noop）并只翻新 last_run_at。"""
-    state = rconn.execute(
-        "SELECT input_fingerprint FROM jc_srct_identity_state WHERE id = 1"
-    ).fetchone()
-    if state is None or str(state["input_fingerprint"]) != fingerprint:
+    fetch = _STATE_FETCH_SQL[state_table]
+    state = rconn.execute(fetch).fetchone()
+    if state is None or state["stats"] is None:
         return None
-    stats = json.loads(
-        str(
-            rconn.execute(
-                "SELECT stats FROM jc_srct_identity_state WHERE id = 1"
-            ).fetchone()["stats"]
-        )
-    )
+    stats = json.loads(str(state["stats"]))
+    if str(state["input_fingerprint"]) != fingerprint:
+        return None
     stats["mode"] = "noop"
-    rconn.execute(
-        """
-        UPDATE jc_srct_identity_state SET last_run_at = ?
-        WHERE id = 1
-        """,
-        (built_at,),
-    )
+    rconn.execute(_STATE_TOUCH_SQL[state_table], (built_at,))
     rconn.commit()
     return stats
 
 
-def _resolve_all(resolver: _Resolver, face: list[JcMatch]) -> dict[str, LinkOutcome]:
+def _resolve_all(
+    resolver: _Resolver,
+    face: list[JcMatch],
+    *,
+    harvest_methods: frozenset[str] | None = None,
+) -> dict[str, LinkOutcome]:
     """
     四步键全量解析（序无关）：①②名字键 → ③单侧锚 → 收获快照 → ④回放。
 
     ③的收获在④前冻结——回放链接不反哺变体组，单轮即定。
+    ``harvest_methods``（v2）限定哪些方法的链接可收获变体对：None=全部
+    （v1 行为）；v2 只收 tier1/2 双侧直链——tier3 推导收获的别名不得
+    反过来证明自身（spec story 7），tier4 因此在 v2 结构性退役（唯一
+    变体来源=推导自身=循环证据）。
     """
+    harvest = (
+        harvest_methods
+        if harvest_methods is not None
+        else frozenset(
+            {
+                METHOD_NAME_DAY,
+                METHOD_NAME_WINDOW,
+                METHOD_DERIVE_HOME,
+                METHOD_DERIVE_AWAY,
+            }
+        )
+    )
+
+    def _note(match: JcMatch, outcome: LinkOutcome) -> None:
+        if outcome.status == STATUS_LINKED and (outcome.method or "") in harvest:
+            resolver.note_link(match, outcome.sid or "", outcome.method or "")
+
     outcomes: dict[str, LinkOutcome] = {}
     for match in face:  # face 已按 match_id 排序（确定性）
         outcome = resolver.resolve(match)
-        if outcome.status == STATUS_LINKED:
-            resolver.note_link(match, outcome.sid or "", outcome.method or "")
+        _note(match, outcome)
         outcomes[match.match_id] = outcome
     for match in face:
         outcome = outcomes[match.match_id]
         if outcome.status != STATUS_MISS:
             continue
         derived = resolver.derive(match)
-        if derived.status == STATUS_LINKED:
-            resolver.note_link(match, derived.sid or "", derived.method or "")
+        _note(match, derived)
         outcomes[match.match_id] = derived if derived.status != STATUS_MISS else outcome
     snapshot = resolver.variants_snapshot()
     for match in face:
@@ -806,9 +973,10 @@ def materialize_jc_srct_identity(
     face = load.face
     jc_lexicon: dict[tuple[str, str], set[str]] = {}
     for match in face:
-        names = jc_lexicon.setdefault((match.league_srct, match.season), set())
-        names.add(match.home)
-        names.add(match.away)
+        for league in match.league_targets:
+            names = jc_lexicon.setdefault((league, match.season), set())
+            names.add(match.home)
+            names.add(match.away)
 
     resolver = _Resolver(index, jc_lexicon)
     outcomes = _resolve_all(resolver, face)
@@ -936,22 +1104,36 @@ def _finalize_bucket(bucket: dict[str, Any]) -> None:
         bucket["tier1_share"] = round(bucket["tiers"]["tier1"] / bucket["linked"], 4)
 
 
-def alignment_account(rconn: sqlite3.Connection) -> dict[str, Any]:
+_ACCOUNT_SQL: dict[str, str] = {
+    "jc_srct_identity": (
+        "SELECT season, league_jc, status, cause, tier, score_check, sid"
+        " FROM jc_srct_identity"
+    ),
+    "jc_srct_catalog": (
+        "SELECT season, league_jc, status, cause, tier, score_check, sid, strict"
+        " FROM jc_srct_catalog"
+    ),
+}
+
+
+def alignment_account(
+    rconn: sqlite3.Connection,
+    *,
+    table: str = "jc_srct_identity",
+    face_version: str = FACE_VERSION,
+) -> dict[str, Any]:
     """
     对齐率账（验收面）：按季覆盖率 + tier1 占比 + 挂因/比分/多认领审计。
 
-    只读研究库面；面空 = 从未跑过（``sync_pending`` 诚实计数，不伪装
-    通过）。只报数不裁决——缺口单列不藏。
+    只读研究库面（v1 桥或 v2 目录面，``table`` 切换）；面空 = 从未跑过
+    （``sync_pending`` 诚实计数，不伪装通过）。只报数不裁决——缺口单列
+    不藏。v2 面另加 strict 账（strict_linked / candidate_linked）。
     """
-    rows = rconn.execute(
-        """
-        SELECT season, league_jc, status, cause, tier, score_check, sid
-        FROM jc_srct_identity
-        """
-    ).fetchall()
+    strict_col = table == "jc_srct_catalog"
+    rows = rconn.execute(_ACCOUNT_SQL[table]).fetchall()
     total = len(rows)
     account: dict[str, Any] = {
-        "face_version": FACE_VERSION,
+        "face_version": face_version,
         **_empty_bucket(),
         "causes": {},
         "per_season": {},
@@ -960,6 +1142,9 @@ def alignment_account(rconn: sqlite3.Connection) -> dict[str, Any]:
         "sids_multi_claimed": 0,
         "sync_pending": total == 0,
     }
+    if strict_col:
+        account["strict_linked"] = 0
+        account["candidate_linked"] = 0
     if total == 0:
         return account
     season_agg: dict[str, dict[str, Any]] = {}
@@ -971,6 +1156,9 @@ def alignment_account(rconn: sqlite3.Connection) -> dict[str, Any]:
             row["league_jc"], {"total": 0, "linked": 0, "ambiguous": 0, "miss": 0}
         )
         _bump_row([account, bucket], lbucket, row, sid_claims, account["score_audit"])
+        if strict_col and row["status"] == STATUS_LINKED:
+            key = "strict_linked" if row["strict"] else "candidate_linked"
+            account[key] += 1
         cause = row["cause"]
         if cause:
             account["causes"][cause] = account["causes"].get(cause, 0) + 1
@@ -986,17 +1174,515 @@ def alignment_account(rconn: sqlite3.Connection) -> dict[str, Any]:
     return account
 
 
+# ---------------------------------------------------------------------------
+# v2 目录面（批 1，srct-identity-repair）：day_catalog universe + 全联赛
+#
+
+
+def load_catalog_universe(
+    duck_con: DuckCon, *, leagues: set[str]
+) -> tuple[list[UniverseMatch], list[UniverseMatch]]:
+    """
+    day_catalog 视图 → (全量行, 词表内行) 两层桥投影。
+
+    全量层=整个目录（league_free 唯一性判定的分母——友谊赛同名行必须
+    可见）；词表层=JC 联赛词表命中（derive 锚/词典/挂因上下文）。季轴
+    从开球派生（silver.season_of 8 月界，与 fixture_universe 银层同口
+    径）；开球缺行退业务日。比分缺行保留（score_check=unavailable）。
+    """
+    full: list[UniverseMatch] = []
+    cursor = duck_con.execute(
+        """
+        SELECT sid, league, kickoff, home, away, home_goals, away_goals, day
+        FROM day_catalog
+        """
+    )
+    while True:
+        batch = cursor.fetchmany(200_000)
+        if not batch:
+            break
+        for sid, league, kickoff, home, away, hg, ag, day in batch:
+            if kickoff is not None:
+                season = silver.season_of(kickoff)
+                kickoff_day = kickoff.date().isoformat()
+            else:
+                fallback = date.fromisoformat(str(day))
+                season = silver.season_of(
+                    datetime(fallback.year, fallback.month, fallback.day)
+                )
+                kickoff_day = None
+            full.append(
+                UniverseMatch(
+                    sid=str(sid),
+                    league=str(league),
+                    home=str(home),
+                    away=str(away),
+                    season=season,
+                    kickoff_day=kickoff_day,
+                    home_goals=None if hg is None else int(hg),
+                    away_goals=None if ag is None else int(ag),
+                )
+            )
+    scoped = [row for row in full if row.league in leagues]
+    return full, scoped
+
+
+def _strict_flag(tier: str | None, score_check: str | None) -> int:
+    """
+    严格消费资格判定。
+
+    tier1/2 双侧直链恒可；tier3/4 派生链须结算比分相符（独立佐证——
+    比分与队名证据正交）；miss/ambiguous 行不适用（置 NULL 由调用方处理）。
+    """
+    if tier in ("tier1", "tier2"):
+        return 1
+    return 1 if score_check == "ok" else 0
+
+
+def materialize_jc_srct_catalog(
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    duck_con: DuckCon | None,
+    *,
+    now: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """
+    物化 v2 目录身份面（研究库 ``jc_srct_catalog`` 三表；v1 桥不动）。
+
+    与 v1 的语义差（spec §一批 1）：
+
+    - universe = day_catalog（无 CorpusScope 过滤）+ JC 全部联赛
+      （改名词表 ``JC_LEAGUE_TO_CATALOG`` + 直名原样）；
+    - 变体收获只收 tier1/2 双侧直链——tier3 推导收获的别名不得反过来
+      证明自身（story 7），tier4 回放因此在 v2 结构性退役（唯一变体
+      来源=推导自身=循环证据）；词典件预期恒空、留表为审计面；
+    - ``strict`` 列：tier1/2 恒 1；tier3 须 score_check=ok（独立佐证）
+      才 1，否则 0=候选（历史状态保留、严格消费禁入）。
+
+    增量纪律同 v1（指纹 noop / degraded 不清面 / 整跑一事务）。
+    """
+    built_at = now or utc_now_iso()
+    if duck_con is None:
+        return {
+            "face_version": FACE_VERSION_V2,
+            "mode": "degraded",
+            "degraded": "duck_con unavailable",
+            "built_at": built_at,
+        }
+    load = load_jc_catalog_face(store)
+    face = load.face
+    target_leagues = {lg for match in face for lg in match.league_targets}
+    full_universe, scoped_universe = load_catalog_universe(
+        duck_con, leagues=target_leagues
+    )
+    index = UniverseIndex.build_split(iter(full_universe), iter(scoped_universe))
+    anchor = store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET)
+    if (
+        not anchor
+        and rconn.execute(
+            "SELECT EXISTS (SELECT 1 FROM jc_srct_catalog) AS has_rows"
+        ).fetchone()["has_rows"]
+    ):
+        return {
+            "face_version": FACE_VERSION_V2,
+            "mode": "degraded",
+            "degraded": "bronze missing (anchor empty) with existing face",
+            "built_at": built_at,
+        }
+    fingerprint = _input_fingerprint(
+        store,
+        full_universe,
+        _max_kickoff(duck_con, "day_catalog"),
+        face_version=FACE_VERSION_V2,
+    )
+    if not force:
+        noop = _noop_report(
+            rconn, fingerprint, built_at, state_table="jc_srct_catalog_state"
+        )
+        if noop is not None:
+            return noop
+
+    jc_lexicon: dict[tuple[str, str], set[str]] = {}
+    for match in face:
+        for league in match.league_targets:
+            names = jc_lexicon.setdefault((league, match.season), set())
+            names.add(match.home)
+            names.add(match.away)
+
+    resolver = _Resolver(index, jc_lexicon)
+    outcomes = _resolve_all(
+        resolver,
+        face,
+        harvest_methods=frozenset({METHOD_NAME_DAY, METHOD_NAME_WINDOW}),
+    )
+
+    payload: list[tuple[Any, ...]] = []
+    for match in face:
+        row = _face_row(match, index, outcomes[match.match_id], built_at)
+        # v1 行序 …cause, score_check, meta, built_at → strict 插在 score_check 后
+        strict: int | None = None
+        if row[13] == STATUS_LINKED:  # status 列位
+            strict = _strict_flag(row[12], row[15])  # tier, score_check 列位
+        payload.append((*row[:16], strict, *row[16:]))
+    variants = resolver.variants_rows()
+    with atomic(rconn):
+        rconn.execute("DELETE FROM jc_srct_catalog")
+        rconn.execute("DELETE FROM jc_srct_catalog_variants")
+        rconn.executemany(
+            """
+            INSERT INTO jc_srct_catalog (
+                jc_match_id, sid, league_jc, league_srct, season,
+                home_jc, away_jc, home_srct, away_srct,
+                last_change_date, kickoff_date, method, tier, status, cause,
+                score_check, strict, meta, built_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            payload,
+        )
+        rconn.executemany(
+            """
+            INSERT INTO jc_srct_catalog_variants (
+                jc_team_id, jc_name, srct_name, via_methods, built_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            [
+                (team_id, jc_name, srct_name, via, built_at)
+                for team_id, jc_name, srct_name, via in variants
+            ],
+        )
+        report = alignment_account(
+            rconn, table="jc_srct_catalog", face_version=FACE_VERSION_V2
+        )
+        report.update(
+            {
+                "face_version": FACE_VERSION_V2,
+                "mode": "build",
+                "jc_rows": {
+                    "bronze_matches": load.bronze_sids,
+                    "in_face": len(face),
+                    "out_of_scope": load.out_of_scope,
+                    "skipped": load.skipped,
+                },
+                "universe_rows": len(full_universe),
+                "universe_scoped_rows": len(scoped_universe),
+                "variants": len(variants),
+                "built_at": built_at,
+            }
+        )
+        stats_json = json.dumps(report, ensure_ascii=False)
+        rconn.execute(
+            """
+            INSERT INTO jc_srct_catalog_state (
+                id, input_fingerprint, last_run_at, last_build_at, stats)
+            VALUES (1, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                input_fingerprint = excluded.input_fingerprint,
+                last_run_at = excluded.last_run_at,
+                last_build_at = excluded.last_build_at,
+                stats = excluded.stats
+            """,
+            (fingerprint, built_at, built_at, stats_json),
+        )
+    logger.info(
+        "jc-srct-catalog 重建：{} 场（链 {} / strict {} / 挂 {}），universe {}",
+        len(face),
+        report["linked"],
+        report.get("strict_linked"),
+        report["miss"],
+        len(full_universe),
+    )
+    return report
+
+
+# ---------------------------------------------------------------------------
+# 对平报告（批 1）：v2 面 × 冻结基线逐 ID 对账
+
+
+#: 审计钉的日职三场（spec 验收面「可恢复的圈外身份」；sid 逐钉核对）
+JLEAGUE_PINS: dict[str, str] = {
+    "2033323": "2701852",
+    "2033324": "2701847",
+    "2033325": "2701849",
+}
+
+
+def catalog_face_sids(rconn: sqlite3.Connection) -> dict[str, str]:
+    """
+    v2 面 linked 读口（jc_match_id → sid）。
+
+    运行面一致性对账用（ADR-0008：表 SQL 归本模块，mapping 侧不得直查）。
+    """
+    return {
+        str(row["jc_match_id"]): str(row["sid"])
+        for row in rconn.execute(
+            """
+            SELECT jc_match_id, sid FROM jc_srct_catalog
+            WHERE status = 'linked' AND sid IS NOT NULL
+            """
+        )
+    }
+
+
+def catalog_detail_rows(
+    rconn: sqlite3.Connection,
+) -> Iterator[sqlite3.Row]:
+    """v2 面逐 ID 明细读口（对平报告 detail 导出用；列序=表列序）。"""
+    return rconn.execute(
+        """
+        SELECT jc_match_id, sid, league_jc, league_srct, season,
+               home_jc, away_jc, home_srct, away_srct, last_change_date,
+               kickoff_date, method, tier, status, cause, score_check, strict
+        FROM jc_srct_catalog ORDER BY jc_match_id
+        """
+    )
+
+
+_LINKED_CHECK_GROUPS = {
+    "mismatch": "linked_score_mismatch_88",
+    "unavailable": "linked_score_unavailable_17",
+}
+_MISS_CAUSE_GROUPS = {
+    CAUSE_LEAGUE_ABSENT: "league_absent_2053",
+    CAUSE_LEAGUE_DAY_EMPTY: "league_day_empty_314",
+    CAUSE_NAME_UNRESOLVED: "name_unresolved_338",
+}
+
+
+def _old_group(baseline: list[object], league_jc: str | None) -> str | None:
+    """基线行 → 旧组名（spec 七项圈内去向 + 圈外；None=不可归类）。"""
+    status = baseline[3]
+    if status == STATUS_LINKED:
+        return _LINKED_CHECK_GROUPS.get(str(baseline[5]), "linked_ok")
+    if status == STATUS_MISS:
+        return _MISS_CAUSE_GROUPS.get(str(baseline[6]), "miss_other")
+    if status is None:
+        if league_jc is None:
+            return None  # face 缺席（bronze 收缩防御路径），不进交叉账
+        return (  # 圈内 34 vs 旧圈外 39,514
+            "not_in_bridge_in_scope"
+            if league_jc in JC_LEAGUE_TO_SCOPE
+            else "out_of_v1_scope"
+        )
+    return "ambiguous_other"
+
+
+def _bump_sweden(
+    row: sqlite3.Row, sweden: dict[str, Any], sweden_sids: set[str]
+) -> None:
+    """瑞典超交集段：league_jc=瑞超 的逐 ID 去向。"""
+    sweden["jc_ids"] += 1
+    status = str(row["status"])
+    if status == STATUS_LINKED and row["sid"]:
+        sweden["linked"] += 1
+        sweden_sids.add(str(row["sid"]))
+        if row["tier"] in sweden["by_tier"]:
+            sweden["by_tier"][str(row["tier"])] += 1
+    elif row["cause"]:
+        cause = str(row["cause"])
+        sweden["remaining_causes"][cause] = sweden["remaining_causes"].get(cause, 0) + 1
+
+
+def _bump_aug(row: sqlite3.Row, aug: dict[str, int]) -> None:
+    """
+    2025-08 圈外复现窗段。
+
+    双名唯一（tier1/2）×比分 = 审计 65 口径；推导链（tier3+）审计窗内
+    不认，单列。
+    """
+    aug["total"] += 1
+    status = str(row["status"])
+    tier_value = str(row["tier"])
+    score = row["score_check"]
+    if status != STATUS_LINKED:
+        aug["not_linked"] += 1
+    elif tier_value in ("tier1", "tier2"):
+        key = f"both_name_unique_score_{score}" if score in ("ok", "mismatch") else None
+        if key is not None:
+            aug[key] += 1
+        else:
+            aug["both_name_unique_score_unavailable"] += 1
+    else:
+        aug["derived_not_in_audit_scope"] += 1
+
+
+def _bump_group(
+    row: sqlite3.Row, group: str, groups: dict[str, dict[str, Any]]
+) -> None:
+    """旧组 × 新去向交叉账段。"""
+    bucket = groups.setdefault(
+        group,
+        {
+            "count": 0,
+            "new_linked": 0,
+            "new_strict": 0,
+            "new_candidate": 0,
+            "new_miss": 0,
+            "new_ambiguous": 0,
+        },
+    )
+    bucket["count"] += 1
+    status = str(row["status"])
+    if status == STATUS_LINKED:
+        bucket["new_linked"] += 1
+        bucket["new_strict" if row["strict"] else "new_candidate"] += 1
+    elif status == STATUS_AMBIGUOUS:
+        bucket["new_ambiguous"] += 1
+    else:
+        bucket["new_miss"] += 1
+
+
+def _bump_diff(
+    match_id: str, row: sqlite3.Row, old: list[object], old_vs_new: dict[str, Any]
+) -> None:
+    """新旧对照段：撤回/sid 漂移/理由变化/新增确认。"""
+    status = str(row["status"])
+    old_status = old[3]
+    if old_status == STATUS_LINKED:
+        if status == STATUS_LINKED:
+            if str(row["sid"]) != str(old[2]):
+                old_vs_new["sid_changed"].append(
+                    {
+                        "jc_match_id": match_id,
+                        "old_sid": old[2],
+                        "new_sid": row["sid"],
+                        "old_tier": old[4],
+                        "new_tier": row["tier"],
+                    }
+                )
+            else:
+                old_vs_new["unchanged_linked"] += 1
+        else:
+            old_vs_new["withdrawn"].append(
+                {
+                    "jc_match_id": match_id,
+                    "old_sid": old[2],
+                    "new_status": status,
+                    "new_cause": row["cause"],
+                }
+            )
+    elif status == STATUS_LINKED:
+        old_vs_new["newly_confirmed"] += 1
+    elif old_status == STATUS_MISS and status == STATUS_MISS:
+        if str(old[6]) != str(row["cause"]):
+            old_vs_new["reason_changed"] += 1
+        else:
+            old_vs_new["unchanged_miss"] += 1
+
+
+def catalog_reconcile_report(
+    rconn: sqlite3.Connection,
+    *,
+    baseline_rows: list[list[object]],
+) -> dict[str, Any]:
+    """
+    批 1 对平报告：全部官方 ID 按原因对平 + 新旧对照（spec 验收面）。
+
+    ``baseline_rows`` = 冻结底稿 ``official-identity-baseline.jsonl.gz`` 的
+    逐行（位置列：官方ID、是否在旧Silver、sid、旧桥状态、tier、比分核验、
+    未连原因）。生产 bronze 继续增长时：新增 ID 单列（new_since_baseline），
+    消失 ID 单列（gone_from_face，防御账）不混入对照。
+    """
+    face = {
+        str(row["jc_match_id"]): row
+        for row in rconn.execute(
+            """
+            SELECT jc_match_id, sid, league_jc, last_change_date, status, cause,
+                   tier, score_check, strict
+            FROM jc_srct_catalog
+            """
+        )
+    }
+    baseline: dict[str, list[object]] = {str(row[0]): row for row in baseline_rows}
+    totals = {
+        "baseline_ids": len(baseline),
+        "face_ids": len(face),
+        "new_since_baseline": len(set(face) - set(baseline)),
+        "gone_from_face": len(set(baseline) - set(face)),
+    }
+    old_vs_new: dict[str, Any] = {
+        "newly_confirmed": 0,
+        "withdrawn": [],
+        "sid_changed": [],
+        "reason_changed": 0,
+        "unchanged_linked": 0,
+        "unchanged_miss": 0,
+    }
+    groups: dict[str, dict[str, Any]] = {}
+    sweden: dict[str, Any] = {
+        "jc_ids": 0,
+        "linked": 0,
+        "distinct_sids": 0,
+        "by_tier": dict.fromkeys(_TIER_ORDER, 0),
+        "remaining_causes": {},
+    }
+    sweden_sids: set[str] = set()
+    aug = {
+        "total": 0,
+        "both_name_unique_score_ok": 0,
+        "both_name_unique_score_mismatch": 0,
+        "both_name_unique_score_unavailable": 0,
+        "derived_not_in_audit_scope": 0,
+        "not_linked": 0,
+    }
+    for match_id, row in face.items():
+        league_jc = str(row["league_jc"])
+        if league_jc == "瑞超":
+            _bump_sweden(row, sweden, sweden_sids)
+        if (
+            league_jc not in JC_LEAGUE_TO_SCOPE
+            and str(row["last_change_date"])[:7] == "2025-08"
+        ):
+            _bump_aug(row, aug)
+        old = baseline.get(match_id)
+        if old is None:
+            continue
+        group = _old_group(old, league_jc)
+        if group is not None:
+            _bump_group(row, group, groups)
+        _bump_diff(match_id, row, old, old_vs_new)
+    sweden["distinct_sids"] = len(sweden_sids)
+    pins = {
+        match_id: {
+            "sid": sid,
+            "matches_expected": sid == expected_sid,
+            "expected_sid": expected_sid,
+        }
+        for match_id, expected_sid in JLEAGUE_PINS.items()
+        for row in [face.get(match_id)]
+        for sid in [str(row["sid"]) if row is not None and row["sid"] else None]
+    }
+    return {
+        "totals": totals,
+        "old_vs_new": old_vs_new,
+        "old_groups": groups,
+        "sweden": sweden,
+        "aug2025": aug,
+        "jleague_pins": pins,
+    }
+
+
 __all__ = [
     "FACE_VERSION",
+    "FACE_VERSION_V2",
+    "JC_LEAGUE_TO_CATALOG",
     "JC_LEAGUE_TO_SCOPE",
+    "JLEAGUE_PINS",
     "WINDOW_MAX_DRIFT_DAYS",
     "JcMatch",
     "LinkOutcome",
     "UniverseIndex",
     "UniverseMatch",
     "alignment_account",
+    "catalog_detail_rows",
+    "catalog_face_sids",
+    "catalog_reconcile_report",
+    "league_targets",
+    "load_catalog_universe",
+    "load_jc_catalog_face",
     "load_jc_face",
     "load_universe",
+    "materialize_jc_srct_catalog",
     "materialize_jc_srct_identity",
     "season_of",
 ]

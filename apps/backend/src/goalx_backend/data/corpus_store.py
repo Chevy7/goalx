@@ -468,6 +468,21 @@ class CorpusStore:
         """Raw 数据集目录（布局唯一落点；raw_path 与计数走此）。"""
         return self.root / "raw" / provider / dataset
 
+    def raw_keys(self, provider: str, dataset: str) -> list[str]:
+        """该数据集全部 raw 工件键（升序；批 1 全赛事目录枚举用）。"""
+        rows = (
+            self._checkpoint()
+            .execute(
+                """
+            SELECT key FROM raw_artifacts
+            WHERE provider=? AND dataset=? ORDER BY key
+            """,
+                (provider, dataset),
+            )
+            .fetchall()
+        )
+        return [str(row["key"]) for row in rows]
+
     def raw_path(self, provider: str, dataset: str, key: str, *, ext: str = "") -> Path:
         """Raw 工件约定路径（不保证已存在）。"""
         return self.raw_dir(provider, dataset) / f"{key}{ext}.gz"

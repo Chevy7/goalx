@@ -24,6 +24,7 @@ observed_at，此时报价只观察不进正式候选）。同公司完整三向
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import unicodedata
 from dataclasses import dataclass, field
@@ -106,6 +107,27 @@ def _normalize_name(name: str) -> str:
         .casefold()
     )
     return " ".join(t for t in folded.split() if t not in CLUB_TOKENS)
+
+
+def _as_dict(value: object) -> dict[str, object]:
+    """JSON 值窄化（非 dict 视为空——防御坏行，jc_srct_identity 同则）。"""
+    if isinstance(value, dict):
+        return cast("dict[str, object]", value)
+    return {}
+
+
+def _get_str(holder: dict[str, object], key: str) -> str:
+    """嵌套字段 → str（None/缺省 → 空串）。"""
+    value = holder.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _get_scalar(holder: dict[str, object], key: str) -> str:
+    """嵌套字段 → 标量串（str/int/float；事件 id 是 int——None/缺省空串）。"""
+    value = holder.get(key)
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return ""
 
 
 def _iso_to_seconds(value: object) -> str | None:
@@ -490,6 +512,209 @@ def store_events(
 def _event_commence_utc(event: ParsedEvent) -> datetime:
     """事件的 kickoff datetime（PropLine 返回 ISO UTC）。"""
     return datetime.fromisoformat(event.commence_utc)
+
+
+# ---------------------------------------------------------------------------
+# 批 1（srct-identity-repair）：双侧重验 + 显式绑定通道
+#
+
+
+@dataclass(frozen=True)
+class _RawEventEvidence:
+    """归档 raw 里一次事件观测的身份面（不依赖书价解析存活）。"""
+
+    home_team: str
+    away_team: str
+    commence_utc: str
+    sport_key: str
+    raw_sha256: str
+    observed_at: str
+
+
+def _archived_event_evidence(
+    conn: sqlite3.Connection, event_id: str, *, raw_root: Path
+) -> list[_RawEventEvidence]:
+    """
+    quote_observations(source='propline') 的归档 raw → 事件身份观测集。
+
+    逐观测读 raw 重解析（零网络）：身份验证不信任任何中间态，证据回到
+    原件字节。raw 文件缺席（observations_dir 不可写日的 None ref/清理）
+    如实跳过——证据面只有实读到的观测。
+    """
+    out: list[_RawEventEvidence] = []
+    rows = conn.execute(
+        """
+        SELECT raw_sha256, raw_ref, observed_at FROM quote_observations
+        WHERE source = 'propline' AND raw_ref IS NOT NULL ORDER BY id
+        """
+    ).fetchall()
+    for row in rows:
+        try:
+            body = observations.read_raw(raw_root, str(row["raw_ref"]))
+            events = json.loads(body)
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if not isinstance(events, list):
+            continue
+        for item in cast("list[object]", events):
+            event = _as_dict(item)
+            if not event or _get_scalar(event, "id") != event_id:
+                continue
+            out.append(
+                _RawEventEvidence(
+                    home_team=_get_str(event, "home_team"),
+                    away_team=_get_str(event, "away_team"),
+                    commence_utc=_get_str(event, "commence_time"),
+                    sport_key=_get_str(event, "sport_key"),
+                    raw_sha256=str(row["raw_sha256"]),
+                    observed_at=str(row["observed_at"]),
+                )
+            )
+    return out
+
+
+def verify_event_pair(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    event_id: str,
+    *,
+    raw_root: Path | None,
+) -> dict[str, Any]:
+    """
+    批 1 双侧重验：归档 raw 事件证据 × fixture 三关核对（只读，不绑定）。
+
+    三关=双侧队名同向（走 ``team_align.english_aliases_for_team``，批 0
+    污染别名排除天然生效）+ 开球时间窗（JOIN_WINDOW_MINUTES 同口径）。
+    多次观测的身份面必须稳定（home/away/commence 逐观测一致）——证据
+    自相矛盾即不过。返回证据 dict（``passed`` 为真才可走 ``bind_verified``）。
+    """
+    fixture = conn.execute(
+        """
+        SELECT kickoff_utc, home_team_id, away_team_id FROM fixtures
+        WHERE id = ?
+        """,
+        (fixture_id,),
+    ).fetchone()
+    checks: dict[str, bool] = {
+        "fixture_found": fixture is not None,
+        "event_found": False,
+        "evidence_stable": False,
+        "home_match": False,
+        "away_match": False,
+        "kickoff_within_window": False,
+    }
+    result: dict[str, Any] = {
+        "fixture_id": fixture_id,
+        "event_id": event_id,
+        "checks": checks,
+        "evidence_observations": 0,
+        "passed": False,
+        "event": None,
+    }
+    if fixture is None or raw_root is None:
+        return result
+    evidence = _archived_event_evidence(conn, event_id, raw_root=raw_root)
+    checks["event_found"] = bool(evidence)
+    result["evidence_observations"] = len(evidence)
+    if not evidence:
+        return result
+    latest = max(evidence, key=lambda e: e.observed_at)
+    checks["evidence_stable"] = (
+        all(
+            (
+                e.home_team,
+                e.away_team,
+                e.commence_utc,
+            )
+            == (latest.home_team, latest.away_team, latest.commence_utc)
+            for e in evidence
+        )
+        and bool(latest.home_team)
+        and bool(latest.away_team)
+    )
+    result["event"] = {
+        "home_team": latest.home_team,
+        "away_team": latest.away_team,
+        "commence_utc": latest.commence_utc,
+        "sport_key": latest.sport_key,
+        "raw_sha256": latest.raw_sha256,
+        "first_observed_at": min(e.observed_at for e in evidence),
+        "last_observed_at": latest.observed_at,
+    }
+    # 全源别名口（批 0 排除守卫生效）；中文名经 ascii 归一成空串/残串，
+    # 不可能等值事件英文名——等值命中即真英文证据
+    home_names = {
+        _normalize_name(n)
+        for n in team_align.aliases_for_team(conn, int(fixture["home_team_id"]))
+    }
+    away_names = {
+        _normalize_name(n)
+        for n in team_align.aliases_for_team(conn, int(fixture["away_team_id"]))
+    }
+    checks["home_match"] = _normalize_name(latest.home_team) in home_names
+    checks["away_match"] = _normalize_name(latest.away_team) in away_names
+    try:
+        commence = datetime.fromisoformat(latest.commence_utc.replace("Z", "+00:00"))
+        kickoff = datetime.fromisoformat(str(fixture["kickoff_utc"]))
+        delta = abs((commence - kickoff).total_seconds()) / 60.0
+        checks["kickoff_within_window"] = delta <= JOIN_WINDOW_MINUTES
+        result["kickoff_delta_minutes"] = round(delta, 3)
+    except ValueError:
+        checks["kickoff_within_window"] = False
+    result["passed"] = all(checks.values())
+    return result
+
+
+def bind_verified(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    event_id: str,
+    sport_key: str,
+    evidence: dict[str, Any],
+    *,
+    now: str | None = None,
+) -> None:
+    """
+    显式绑定（批 1 重验通过后的人裁级动作）：写 fixtures 两侧列 + 审计账。
+
+    前置=``verify_event_pair`` 的 ``passed`` 证据原样入账（不接受调用方
+    改写）；已绑不同事件拒绝静默改写；同对幂等。identity_exclusions 的
+    propline_binding 排除不动——自动 join 对该对仍禁（显式通道单点放行，
+    批 0 止损口径不松）。
+    """
+    if not evidence.get("passed"):
+        raise ValueError("双侧重验未通过，拒绝绑定（evidence.passed=False）")
+    current = conn.execute(
+        "SELECT propline_event_id FROM fixtures WHERE id = ?", (fixture_id,)
+    ).fetchone()
+    if current is None:
+        raise ValueError(f"fixture {fixture_id} 不存在")
+    bound = current["propline_event_id"]
+    if bound is not None and str(bound) != event_id:
+        raise ValueError(f"fixture {fixture_id} 已绑定事件 {bound}，拒绝改写")
+    verified_at = now or utc_now_iso()
+    conn.execute(
+        """
+        UPDATE fixtures SET propline_event_id = ?, propline_sport_key = ?
+        WHERE id = ?
+        """,
+        (event_id, sport_key, fixture_id),
+    )
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO propline_verified_binds (
+            fixture_id, event_id, sport_key, verified_at, evidence)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            fixture_id,
+            event_id,
+            sport_key,
+            verified_at,
+            json.dumps(evidence, ensure_ascii=False, sort_keys=True),
+        ),
+    )
+    conn.commit()
 
 
 def join_fixtures(conn: sqlite3.Connection, events: list[ParsedEvent]) -> JoinReport:

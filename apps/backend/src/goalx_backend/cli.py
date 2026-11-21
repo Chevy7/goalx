@@ -51,6 +51,7 @@ task_conn 壳。日常定时采集走 Prefect deployments；本 CLI 覆盖初始
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import sqlite3
 import sys
@@ -108,6 +109,7 @@ from goalx_backend.data.ingest import (
     jc_silver,
     news_pit,
     openfootball,
+    propline,
     sporttery,
     srct,
     srct_asof,
@@ -1189,6 +1191,118 @@ def _cmd_srct_freeze_baseline(args: argparse.Namespace) -> None:
         rconn.close()
         duck_con.close()
     sys.stdout.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_srct_day_catalog(args: argparse.Namespace) -> None:
+    """
+    批 1：全赛事日页目录 day_catalog 重物化 + duckdb 视图重建。
+
+    raw 日页无 CorpusScope 过滤的轻量比赛全集（1.7M sid/3,435 联赛标签；
+    瑞典超 2,623 完整恢复）。报告 JSON 落 stdout。
+    """
+    settings = get_settings()
+    store = CorpusStore(settings.corpus_root)
+    report = srct_silver.build_day_catalog(store)
+    corpus_duckdb.build_corpus_duckdb(store)
+    sys.stdout.write(json.dumps(asdict(report), ensure_ascii=False, indent=2) + "\n")
+    logger.info(
+        "srct-day-catalog: rows={} pages={} leagues_meta={} kick_anom={}",
+        report.rows,
+        report.day_pages,
+        len(report.seasons),
+        report.kickoff_anomaly,
+    )
+
+
+def _cmd_srct_identity_reconcile(args: argparse.Namespace) -> None:
+    """
+    批 1：v2 目录身份面物化 + 对平报告（全官方 ID 按原因对平）。
+
+    ``--baseline`` = 批 0 冻结的逐 ID 底稿（缺省跳过对照段）；``--out``
+    给则报告 JSON + 逐 ID 明细 jsonl.gz 落证据目录。运行面一致性段经
+    mapping 读口（本命令开运行库只读）。
+    """
+    settings = get_settings()
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先跑 srct-day-catalog）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    store = CorpusStore(settings.corpus_root)
+    rconn = connect_research(args.db)
+    baseline_rows: list[list[object]] = []
+    if args.baseline:
+        with gzip.open(args.baseline, "rt", encoding="utf-8") as handle:
+            baseline_rows = [list(json.loads(line)) for line in handle if line.strip()]
+    try:
+        build_report = jc_srct_identity.materialize_jc_srct_catalog(
+            rconn, store, duck_con, force=args.full
+        )
+        report = jc_srct_identity.catalog_reconcile_report(
+            rconn, baseline_rows=baseline_rows
+        )
+        report["build"] = build_report
+        run_conn = connect(settings.db_path)
+        try:
+            report["run_face_consistency"] = mapping.jc_identity_consistency(
+                run_conn, jc_srct_identity.catalog_face_sids(rconn)
+            )
+        finally:
+            run_conn.close()
+        payload = json.dumps(report, ensure_ascii=False, indent=2, default=str)
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload + "\n", encoding="utf-8")
+            detail = out_path.with_name(out_path.name + ".detail.jsonl.gz")
+            with gzip.open(detail, "wt", encoding="utf-8") as handle:
+                for row in jc_srct_identity.catalog_detail_rows(rconn):
+                    handle.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+        sys.stdout.write(payload + "\n")
+    finally:
+        duck_con.close()
+        rconn.close()
+
+
+def _cmd_propline_verify_bind(args: argparse.Namespace) -> None:
+    """
+    批 1：PropLine 事件双侧重验 + 显式绑定（dry-run 缺省，``--apply`` 落库）。
+
+    证据=归档 raw（data/observations/propline）事件身份 × fixture 全源
+    别名（批 0 排除生效）× 开球窗三关；不过即退出非零。绑定审计落
+    propline_verified_binds；identity_exclusions 不动（自动 join 仍禁）。
+    """
+    settings = get_settings()
+    conn = connect(settings.db_path)
+    try:
+        evidence = propline.verify_event_pair(
+            conn,
+            int(args.fixture),
+            str(args.event),
+            raw_root=settings.observations_dir,
+        )
+        sys.stdout.write(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
+        if not evidence["passed"]:
+            raise SystemExit("双侧重验未通过（见上方 checks），不绑定")
+        if args.apply:
+            event = evidence["event"]
+            propline.bind_verified(
+                conn,
+                int(args.fixture),
+                str(args.event),
+                str(event["sport_key"]) if event else "",
+                evidence,
+            )
+            logger.info(
+                "propline-verify-bind: fixture={} event={} 已显式绑定",
+                args.fixture,
+                args.event,
+            )
+    finally:
+        conn.close()
 
 
 def _cmd_news_signal(args: argparse.Namespace) -> None:
@@ -2834,6 +2948,45 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         default="",
         help="桥研究库路径(缺省 settings.research_db_path)",
     )
+    sub.add_parser(
+        "srct-day-catalog",
+        help="批1全赛事日页目录 day_catalog 重物化(srct-identity-repair:无scope过滤)",
+    )
+    reconcile_parser = sub.add_parser(
+        "srct-identity-reconcile",
+        help="批1 v2目录身份面物化+全官方ID对平报告(srct-identity-repair)",
+    )
+    reconcile_parser.add_argument(
+        "--baseline",
+        default="",
+        help="批0冻结逐ID底稿 jsonl.gz(缺省跳过新旧对照段)",
+    )
+    reconcile_parser.add_argument(
+        "--db",
+        default="",
+        help="研究库路径(缺省 settings.research_db_path)",
+    )
+    reconcile_parser.add_argument(
+        "--out",
+        default="",
+        help="报告 JSON 落盘路径(附 .detail.jsonl.gz 逐ID明细;缺省仅 stdout)",
+    )
+    reconcile_parser.add_argument(
+        "--full",
+        action="store_true",
+        help="绕过输入指纹强制全量重建",
+    )
+    verify_bind_parser = sub.add_parser(
+        "propline-verify-bind",
+        help="批1 PropLine事件双侧重验+显式绑定(srct-identity-repair;--apply才落库)",
+    )
+    verify_bind_parser.add_argument("--fixture", required=True, help="fixtures.id")
+    verify_bind_parser.add_argument("--event", required=True, help="PropLine event_id")
+    verify_bind_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="验证通过后执行绑定(缺省 dry-run)",
+    )
     jc_gold_parser = sub.add_parser(
         "jc-hhad-gold",
         help="JC hhad gold 接线面物化(hhad-impl I-03:五特征+距停售时长+singleList 旗)",
@@ -3505,6 +3658,9 @@ def main(argv: list[str] | None = None) -> int:
         "book-close-align": lambda: _cmd_book_close_align(args),
         "jc-srct-identity": lambda: _cmd_jc_srct_identity(args),
         "srct-stoploss-report": lambda: _cmd_srct_stoploss_report(args),
+        "srct-day-catalog": lambda: _cmd_srct_day_catalog(args),
+        "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
+        "propline-verify-bind": lambda: _cmd_propline_verify_bind(args),
         "srct-freeze-baseline": lambda: _cmd_srct_freeze_baseline(args),
         "jc-hhad-gold": lambda: _cmd_jc_hhad_gold(args),
         "hhad-replay": lambda: _cmd_hhad_replay(args),

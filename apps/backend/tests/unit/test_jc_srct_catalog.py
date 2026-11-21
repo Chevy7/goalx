@@ -1,0 +1,952 @@
+"""批 1（srct-identity-repair）：JC↔全赛事目录身份面 v2 测试。
+
+v2 与 v1 桥（test_jc_srct_identity）的本质差（spec §一）：
+
+- universe = day_catalog（raw 日页无 CorpusScope 过滤），联赛覆盖 JC 全部
+  121 联赛（v1 只 15 项 scope），JC 联赛名→目录标签经 ``JC_LEAGUE_TO_CATALOG``
+  改名词表（瑞超→瑞典超 实证根因；多目标=源T 按洲/半季拆分）；
+- 确认条件=双侧直接证据：tier1/2 直链 strict=1；tier3/4 派生链须独立佐证
+  （结算比分相符）才 strict=1，否则候选（历史状态保留、严格消费禁入）；
+- 变体收获只收双侧全名精确的直链（spec story 7：自动推导出的别名不能
+  反过来证明自身——v1 从 tier3 收获再喂 tier4 的循环路径切断）。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+from goalx_backend import db
+from goalx_backend.data import jc_srct_identity as ib
+from goalx_backend.data.corpus_store import CorpusStore
+
+# ---------------------------------------------------------------------------
+# 脚手架：内存 duckdb 假 day_catalog（单文件数据集无 season 列，v2 装载时
+# 从开球派生）+ tmp CorpusStore bronze jc/sp_history + 内存研究库（v8 三表）。
+
+
+def make_duck() -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect(":memory:")
+    con.execute(
+        """
+        CREATE TABLE day_catalog (
+            sid VARCHAR, league VARCHAR, kickoff TIMESTAMP, home VARCHAR,
+            away VARCHAR, home_goals SMALLINT, away_goals SMALLINT,
+            stage VARCHAR, day VARCHAR, first_day VARCHAR, appearances INTEGER
+        )
+        """
+    )
+    return con
+
+
+def seed_catalog(
+    con: duckdb.DuckDBPyConnection,
+    sid: str,
+    *,
+    home: str,
+    away: str,
+    kickoff: str,
+    league: str,
+    home_goals: int | None = 2,
+    away_goals: int | None = 1,
+    day: str | None = None,
+) -> None:
+    resolved_day = day or kickoff[:10]
+    con.execute(
+        "INSERT INTO day_catalog VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 1)",
+        [
+            sid,
+            league,
+            kickoff,
+            home,
+            away,
+            home_goals,
+            away_goals,
+            resolved_day,
+            resolved_day,
+        ],
+    )
+
+
+def seed_jc(
+    store: CorpusStore,
+    match_id: str,
+    *,
+    home: str,
+    away: str,
+    league: str,
+    home_id: int,
+    away_id: int,
+    dates: list[str],
+    score: str = "2:1",
+    is_cancel: int = 0,
+) -> None:
+    store.append_bronze(
+        "jc",
+        "sp_history",
+        [
+            {
+                "provider": "jc",
+                "dataset": "sp_history",
+                "sid": match_id,
+                "fetched_at": "2026-11-21T00:00:00+00:00",
+                "parser_version": "jc_sp_v1",
+                "raw_sha": "",
+                "payload": {
+                    "isCancel": is_cancel,
+                    "oddsHistory": {
+                        "matchId": int(match_id),
+                        "homeTeamAllName": home,
+                        "homeTeamAbbName": home,
+                        "awayTeamAllName": away,
+                        "awayTeamAbbName": away,
+                        "homeTeamId": home_id,
+                        "awayTeamId": away_id,
+                        "leagueAbbName": league,
+                        "leagueAllName": league,
+                        "leagueId": "1",
+                        "hadList": [
+                            {"updateDate": d, "updateTime": "12:00:00"} for d in dates
+                        ],
+                    },
+                    "matchResultList": [],
+                    "sectionsNo999": score,
+                },
+            }
+        ],
+    )
+
+
+def build(
+    store: CorpusStore, duck_con: duckdb.DuckDBPyConnection, **kwargs: Any
+) -> tuple[dict, sqlite3.Connection]:
+    rconn = db.connect_research(":memory:")
+    report = ib.materialize_jc_srct_catalog(rconn, store, duck_con, **kwargs)
+    return report, rconn
+
+
+def v2row(conn: sqlite3.Connection, match_id: str) -> sqlite3.Row:
+    got = conn.execute(
+        "SELECT * FROM jc_srct_catalog WHERE jc_match_id = ?", (match_id,)
+    ).fetchone()
+    assert got is not None
+    return got
+
+
+# ---------------------------------------------------------------------------
+# 迁移与词表
+
+
+def test_research_v8_tables_idempotent() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    db.migrate_research(conn)
+    db.migrate_research(conn)
+    names = {
+        r[0]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert {
+        "jc_srct_catalog",
+        "jc_srct_catalog_variants",
+        "jc_srct_catalog_state",
+    } <= names
+
+
+def test_league_catalog_overrides_evidence_backed() -> None:
+    """改名词表钉关键实证：瑞超→瑞典超（2623 根因）、日职→日职联（三钉）、
+    多目标（墨超=秋/春/附）；女足标签绝不进瑞超映射（story 3 反例）。"""
+    assert ib.JC_LEAGUE_TO_CATALOG["瑞超"] == ("瑞典超",)
+    assert ib.JC_LEAGUE_TO_CATALOG["日职"] == ("日职联",)
+    assert set(ib.JC_LEAGUE_TO_CATALOG["墨超"]) == {"墨西联秋", "墨西联春", "墨西联附"}
+    assert "瑞典女超" not in ib.JC_LEAGUE_TO_CATALOG["瑞超"]
+    for targets in ib.JC_LEAGUE_TO_CATALOG.values():
+        assert targets
+        assert all(t for t in targets)
+
+
+def test_league_targets_passthrough_and_override() -> None:
+    assert ib.league_targets("英超") == ("英超",)  # 直名原样
+    assert ib.league_targets("瑞超") == ("瑞典超",)
+
+
+# ---------------------------------------------------------------------------
+# v2 面基线：全联赛进入 + 瑞典超恢复 + 多目标门
+
+
+def test_v2_links_allsvenskan_after_rename(tmp_path: Path) -> None:
+    """批 1 核心修复：瑞超 JC 场经改名词表接上瑞典超目录行（v1 league_absent）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900001",
+        home="哈马比",
+        away="马尔默",
+        kickoff="2026-05-17 20:00:00",
+        league="瑞典超",
+        home_goals=4,
+        away_goals=1,
+    )
+    seed_jc(
+        store,
+        "800001",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+        score="4:1",
+    )
+
+    report, rconn = build(store, duck_con)
+    row = v2row(rconn, "800001")
+
+    assert row["status"] == "linked"
+    assert row["sid"] == "900001"
+    assert row["tier"] == "tier1"
+    assert row["strict"] == 1
+    assert row["league_srct"] == "瑞典超"
+    assert report["linked"] >= 1
+
+
+def test_v2_league_free_fallback_flagged_for_unmapped_label(tmp_path: Path) -> None:
+    """联赛门零命中但全域双名唯一 → league_free 兜底链 + meta 留痕待复核
+    （v1 同款逃生口：源T 联赛标签漂移不丢唯一命中；女超标签绝不因前缀
+    进瑞超映射——兜底认的是双名唯一，不是标签相近）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900002",
+        home="哈马比女足",
+        away="马尔默女足",
+        kickoff="2026-05-17 19:00:00",
+        league="瑞典女超",
+    )
+    seed_jc(
+        store,
+        "800002",
+        home="哈马比女足",
+        away="马尔默女足",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+        score="2:1",
+    )
+
+    _, rconn = build(store, duck_con)
+    row = v2row(rconn, "800002")
+    meta = json.loads(str(row["meta"]))
+
+    assert row["status"] == "linked"
+    assert row["sid"] == "900002"
+    assert meta.get("league_free") is True
+
+
+def test_v2_out_of_scope_league_enters_face(tmp_path: Path) -> None:
+    """日职 JC 场进 v2 面（v1 out_of_scope 不进桥）；多目标墨超同样落链。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "2701852",
+        home="清水鼓动",
+        away="鹿岛鹿角",
+        kickoff="2025-08-31 17:30:00",
+        league="日职联",
+        home_goals=1,
+        away_goals=1,
+    )
+    seed_catalog(
+        duck_con,
+        "900003",
+        home="蓝十字",
+        away="老虎大学",
+        kickoff="2025-08-20 09:00:00",
+        league="墨西联秋",
+    )
+    seed_jc(
+        store,
+        "2033323",
+        home="清水鼓动",
+        away="鹿岛鹿角",
+        league="日职",
+        home_id=11,
+        away_id=12,
+        dates=["2025-08-31"],
+        score="1:1",
+    )
+    seed_jc(
+        store,
+        "800003",
+        home="蓝十字",
+        away="老虎大学",
+        league="墨超",
+        home_id=13,
+        away_id=14,
+        dates=["2025-08-20"],
+        score="2:1",
+    )
+
+    report, rconn = build(store, duck_con)
+    jrow = v2row(rconn, "2033323")
+    mrow = v2row(rconn, "800003")
+
+    assert report["jc_rows"]["out_of_scope"] == 0  # v2 全联赛进面
+    assert jrow["sid"] == "2701852"  # 审计钉的日职三钉之一
+    assert mrow["sid"] == "900003"
+    assert jrow["strict"] == 1
+
+
+# ---------------------------------------------------------------------------
+# strict 旗：派生链须独立佐证
+
+
+def test_v2_tier3_strict_requires_score_agreement(tmp_path: Path) -> None:
+    """tier3 单侧推导：比分相符（独立佐证）→ strict=1；缺佐证 → strict=0
+    （历史状态保留、严格消费禁入——spec「严格使用资格要重验」）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900010",
+        home="埃尔夫斯堡",
+        away="哥德堡盖斯",
+        kickoff="2026-04-18 21:00:00",
+        league="瑞典超",
+        home_goals=2,
+        away_goals=0,
+    )
+    seed_jc(  # 比分相符 → 独立佐证在
+        store,
+        "800010",
+        home="埃尔夫斯堡",
+        away="尤尔加登",
+        league="瑞超",
+        home_id=21,
+        away_id=22,
+        dates=["2026-04-18"],
+        score="2:0",
+    )
+    seed_catalog(
+        duck_con,
+        "900011",
+        home="索尔纳",
+        away="米亚尔比",
+        kickoff="2026-04-19 21:00:00",
+        league="瑞典超",
+        home_goals=1,
+        away_goals=1,
+    )
+    seed_jc(  # JC 结算比分 0:0 ≠源T 1:1 → 无佐证（mismatch 同样不佐证）
+        store,
+        "800011",
+        home="索尔纳",
+        away="哈尔姆斯塔德",
+        league="瑞超",
+        home_id=23,
+        away_id=24,
+        dates=["2026-04-19"],
+        score="0:0",
+    )
+
+    _, rconn = build(store, duck_con)
+    r10 = v2row(rconn, "800010")
+    r11 = v2row(rconn, "800011")
+
+    assert r10["tier"] == "tier3"
+    assert r10["strict"] == 1
+    assert r11["tier"] == "tier3"
+    assert r11["strict"] == 0
+
+
+def test_v2_variant_harvest_only_from_direct_links(tmp_path: Path) -> None:
+    """story 7 循环自证切断：tier3 推导收获的变体对不得喂 tier4 回放——
+    同 teamId 的下一场靠该变体本可回放，v2 必须仍 miss。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    # 场 A：JC 客名「尤尔加登」≠源T「哥德堡盖斯」，主队锚推导 → tier3
+    seed_catalog(
+        duck_con,
+        "900020",
+        home="埃尔夫斯堡",
+        away="哥德堡盖斯",
+        kickoff="2026-04-18 21:00:00",
+        league="瑞典超",
+        home_goals=2,
+        away_goals=0,
+    )
+    seed_jc(
+        store,
+        "800020",
+        home="埃尔夫斯堡",
+        away="尤尔加登",
+        league="瑞超",
+        home_id=31,
+        away_id=32,
+        dates=["2026-04-18"],
+        score="2:0",
+    )
+    # 场 B：同 away_team_id=32（JC 名「尤尔加登」），窗口内唯一源T 候选
+    # 「哥德堡盖斯」——只有靠场 A 学到的变体对才能回放
+    seed_catalog(
+        duck_con,
+        "900021",
+        home="北雪平",
+        away="哥德堡盖斯",
+        kickoff="2026-05-02 21:00:00",
+        league="瑞典超",
+        home_goals=0,
+        away_goals=3,
+    )
+    # 诱饵：同窗同主队（北雪平双赛周）→ 单侧锚推导不唯一、tier3 也无法
+    # 链 B——变体回放是唯一可能路径，v1 能链（harvest 喂）、v2 必须仍 miss
+    seed_catalog(
+        duck_con,
+        "900022",
+        home="北雪平",
+        away="瓦尔贝里",
+        kickoff="2026-05-03 20:00:00",
+        league="瑞典超",
+    )
+    seed_jc(
+        store,
+        "800021",
+        home="北雪平",
+        away="尤尔加登",
+        league="瑞超",
+        home_id=33,
+        away_id=32,
+        dates=["2026-05-02"],
+        score="0:3",
+    )
+
+    report, rconn = build(store, duck_con)
+    rb = v2row(rconn, "800021")
+
+    assert v2row(rconn, "800020")["tier"] == "tier3"
+    assert rb["status"] == "miss"  # v1 会在 tier4 回放；v2 拒绝循环证据
+    assert report["variants"] == 0  # tier3 收获不入词典件
+
+
+def test_v2_direct_link_variants_empty_structural(tmp_path: Path) -> None:
+    """直链（tier1）双侧全名精确=名字全等，结构上无可收获变体——v2 词典件
+    只有未来放开新证据来源才可能非零，本测试钉住当前结构事实。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900030",
+        home="埃尔夫斯堡",
+        away="哥德堡盖斯",
+        kickoff="2026-04-18 21:00:00",
+        league="瑞典超",
+    )
+    seed_jc(
+        store,
+        "800030",
+        home="埃尔夫斯堡",
+        away="哥德堡盖斯",
+        league="瑞超",
+        home_id=41,
+        away_id=42,
+        dates=["2026-04-18"],
+        score="2:0",
+    )
+    report, rconn = build(store, duck_con)
+
+    assert report["variants"] == 0
+    assert v2row(rconn, "800030")["tier"] == "tier1"
+
+
+# ---------------------------------------------------------------------------
+# 增量与账
+
+
+def test_v2_noop_on_same_inputs(tmp_path: Path) -> None:
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900040",
+        home="哈马比",
+        away="马尔默",
+        kickoff="2026-05-17 20:00:00",
+        league="瑞典超",
+    )
+    seed_jc(
+        store,
+        "800040",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+    )
+    rconn = db.connect_research(":memory:")
+    first = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-11-21T00:00:00+00:00"
+    )
+    second = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-11-21T01:00:00+00:00"
+    )
+
+    assert first["mode"] == "build"
+    assert second["mode"] == "noop"
+    assert second["linked"] == first["linked"]
+
+
+def test_v2_kickoffless_catalog_row_counts_league_present(tmp_path: Path) -> None:
+    """目录开球缺行进 universe（sid/联赛仍在）：该联赛 miss 挂 league_day_empty
+    而非 league_absent（v1 fixture_universe 整行丢弃会误挂 absent）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900050",
+        home="浦和红钻",
+        away="大阪樱花",
+        kickoff="2025-09-14 18:00:00",
+        league="日职联",
+    )
+    duck_con.execute(
+        "UPDATE day_catalog SET kickoff = NULL, day = '2025-09-13' WHERE sid = '900050'"
+    )
+    seed_jc(
+        store,
+        "800050",
+        home="名古屋鲸八",
+        away="东京FC",
+        league="日职",
+        home_id=51,
+        away_id=52,
+        dates=["2025-09-14"],
+    )
+
+    _, rconn = build(store, duck_con)
+    row = v2row(rconn, "800050")
+
+    assert row["status"] == "miss"
+    assert row["cause"] == ib.CAUSE_LEAGUE_DAY_EMPTY
+
+
+# ---------------------------------------------------------------------------
+# 对平报告：基线 diff / 瑞典超交集 / 2025-08 窗 / 日职三钉 / 旧组交叉账
+
+
+def _seed_v2_face_row(
+    rconn: sqlite3.Connection,
+    match_id: str,
+    *,
+    sid: str | None,
+    league_jc: str,
+    last_change: str,
+    status: str,
+    cause: str | None = None,
+    tier: str | None = None,
+    score_check: str | None = None,
+    strict: int | None = None,
+    season: str = "2025-26",
+) -> None:
+    rconn.execute(
+        """
+        INSERT INTO jc_srct_catalog (
+            jc_match_id, sid, league_jc, league_srct, season, home_jc, away_jc,
+            home_srct, away_srct, last_change_date, kickoff_date, method, tier,
+            status, cause, score_check, strict, meta, built_at)
+        VALUES (?, ?, ?, ?, ?, '甲', '乙', '甲', '乙', ?, NULL, 'm',
+                ?, ?, ?, ?, ?, '{}', 't')
+        """,
+        (
+            match_id,
+            sid,
+            league_jc,
+            league_jc,
+            season,
+            last_change,
+            tier,
+            status,
+            cause,
+            score_check,
+            strict,
+        ),
+    )
+    rconn.commit()
+
+
+def _baseline(*row: object) -> list[object]:
+    return list(row)
+
+
+def test_reconcile_report_diff_categories() -> None:
+    rconn = db.connect_research(":memory:")
+    _seed_v2_face_row(
+        rconn,
+        "1",
+        sid="100",
+        league_jc="瑞超",
+        last_change="2026-05-01",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )
+    _seed_v2_face_row(
+        rconn,
+        "2",
+        sid="200",
+        league_jc="瑞超",
+        last_change="2026-05-02",
+        status="miss",
+        cause="league_day_empty",
+    )  # 撤回：基线 linked
+    _seed_v2_face_row(
+        rconn,
+        "3",
+        sid="300",
+        league_jc="瑞超",
+        last_change="2026-05-03",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )  # sid 漂移
+    _seed_v2_face_row(
+        rconn,
+        "4",
+        sid="400",
+        league_jc="瑞超",
+        last_change="2026-05-04",
+        status="miss",
+        cause="name_unresolved",
+    )  # 理由变化
+    _seed_v2_face_row(
+        rconn,
+        "5",
+        sid="500",
+        league_jc="日职",
+        last_change="2025-08-31",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )  # 新增
+    baseline = [
+        _baseline("1", True, "100", "linked", "tier1", "ok", None),
+        _baseline("2", True, "200", "linked", "tier1", "ok", None),
+        _baseline("3", True, "299", "linked", "tier1", "ok", None),
+        _baseline("4", True, None, "miss", None, None, "name_unresolved"),
+        _baseline(
+            "6", True, "600", "linked", "tier1", "ok", None
+        ),  # face 缺席（bronze 收缩防御）
+    ]
+
+    report = ib.catalog_reconcile_report(rconn, baseline_rows=baseline)
+
+    assert report["totals"] == {
+        "baseline_ids": 5,
+        "face_ids": 5,
+        "new_since_baseline": 1,
+        "gone_from_face": 1,
+    }
+    assert report["old_vs_new"]["newly_confirmed"] == 0
+    withdrawn = report["old_vs_new"]["withdrawn"]
+    assert [w["jc_match_id"] for w in withdrawn] == ["2"]
+    assert withdrawn[0]["old_sid"] == "200"
+    changed = report["old_vs_new"]["sid_changed"]
+    assert [c["jc_match_id"] for c in changed] == ["3"]
+    assert changed[0] == {
+        "jc_match_id": "3",
+        "old_sid": "299",
+        "new_sid": "300",
+        "old_tier": "tier1",
+        "new_tier": "tier1",
+    }
+    assert report["old_vs_new"]["reason_changed"] == 0  # 4 号 miss→miss 同因
+    assert report["old_vs_new"]["unchanged_linked"] == 1
+
+
+def test_reconcile_report_sweden_and_pins() -> None:
+    rconn = db.connect_research(":memory:")
+    _seed_v2_face_row(
+        rconn,
+        "2033323",
+        sid="2701852",
+        league_jc="日职",
+        last_change="2025-08-31",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )
+    _seed_v2_face_row(
+        rconn,
+        "2033324",
+        sid="2701847",
+        league_jc="日职",
+        last_change="2025-08-31",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )
+    _seed_v2_face_row(
+        rconn,
+        "2033325",
+        sid="9999999",
+        league_jc="日职",
+        last_change="2025-08-31",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )  # 第三钉 sid 不符→报告亮出
+    _seed_v2_face_row(
+        rconn,
+        "10",
+        sid="700",
+        league_jc="瑞超",
+        last_change="2026-05-05",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )
+    _seed_v2_face_row(
+        rconn,
+        "11",
+        sid="701",
+        league_jc="瑞超",
+        last_change="2026-05-06",
+        status="miss",
+        cause="league_day_empty",
+    )
+
+    report = ib.catalog_reconcile_report(rconn, baseline_rows=[])
+
+    sweden = report["sweden"]
+    assert sweden["jc_ids"] == 2
+    assert sweden["linked"] == 1
+    assert sweden["distinct_sids"] == 1
+    assert sweden["remaining_causes"] == {"league_day_empty": 1}
+    pins = report["jleague_pins"]
+    assert pins["2033323"]["matches_expected"] is True
+    assert pins["2033324"]["matches_expected"] is True
+    assert pins["2033325"]["matches_expected"] is False
+    assert pins["2033325"]["sid"] == "9999999"
+
+
+def test_reconcile_report_aug2025_window_reproduction() -> None:
+    """2025-08 圈外 124 复现口径：v1 scope 外联赛 + 变价月 2025-08；核心数
+    = 双名唯一（tier1/2）且比分相符。"""
+    rconn = db.connect_research(":memory:")
+    _seed_v2_face_row(
+        rconn,
+        "21",
+        sid="800",
+        league_jc="日职",
+        last_change="2025-08-02",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )  # 计入 65 口径
+    _seed_v2_face_row(
+        rconn,
+        "22",
+        sid="801",
+        league_jc="美职",
+        last_change="2025-08-03",
+        status="linked",
+        tier="tier1",
+        score_check="mismatch",
+        strict=1,
+    )  # 双名唯一但比分冲突
+    _seed_v2_face_row(
+        rconn,
+        "23",
+        sid="802",
+        league_jc="日乙",
+        last_change="2025-08-04",
+        status="linked",
+        tier="tier3",
+        score_check="ok",
+        strict=1,
+    )  # 推导≠审计 65 口径（单列）
+    _seed_v2_face_row(
+        rconn,
+        "24",
+        sid=None,
+        league_jc="巴甲",
+        last_change="2025-08-05",
+        status="miss",
+        cause="name_unresolved",
+    )  # 继续查证
+    _seed_v2_face_row(
+        rconn,
+        "25",
+        sid="804",
+        league_jc="英超",
+        last_change="2025-08-06",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )  # v1 圈内 → 不进窗口分母
+
+    report = ib.catalog_reconcile_report(rconn, baseline_rows=[])
+
+    aug = report["aug2025"]
+    assert aug["total"] == 4
+    assert aug["both_name_unique_score_ok"] == 1
+    assert aug["both_name_unique_score_mismatch"] == 1
+    assert aug["derived_not_in_audit_scope"] == 1
+    assert aug["not_linked"] == 1
+
+
+def test_reconcile_report_old_groups_crosstab() -> None:
+    rconn = db.connect_research(":memory:")
+    # 旧组样例各一：圈内未进桥 34 / league_absent 2053 / day_empty 314 /
+    # name_unresolved 338 / linked_mismatch 88 / linked_ok
+    _seed_v2_face_row(
+        rconn,
+        "31",
+        sid=None,
+        league_jc="英超",
+        last_change="2026-05-01",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )
+    _seed_v2_face_row(
+        rconn,
+        "32",
+        sid=None,
+        league_jc="瑞超",
+        last_change="2026-05-02",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )
+    _seed_v2_face_row(
+        rconn,
+        "33",
+        sid=None,
+        league_jc="英超",
+        last_change="2026-05-03",
+        status="miss",
+        cause="league_day_empty",
+    )
+    _seed_v2_face_row(
+        rconn,
+        "34",
+        sid=None,
+        league_jc="英超",
+        last_change="2026-05-04",
+        status="miss",
+        cause="name_unresolved",
+    )
+    _seed_v2_face_row(
+        rconn,
+        "35",
+        sid="810",
+        league_jc="英超",
+        last_change="2026-05-05",
+        status="linked",
+        tier="tier1",
+        score_check="mismatch",
+        strict=1,
+    )
+    _seed_v2_face_row(
+        rconn,
+        "36",
+        sid="811",
+        league_jc="英超",
+        last_change="2026-05-06",
+        status="linked",
+        tier="tier1",
+        score_check="ok",
+        strict=1,
+    )
+    baseline = [
+        _baseline("31", True, None, None, None, None, None),  # 无桥行+圈内
+        _baseline("32", True, None, "miss", None, None, "league_absent"),
+        _baseline("33", True, None, "miss", None, None, "league_day_empty"),
+        _baseline("34", True, None, "miss", None, None, "name_unresolved"),
+        _baseline("35", True, "810", "linked", "tier1", "mismatch", None),
+        _baseline("36", True, "811", "linked", "tier1", "ok", None),
+    ]
+
+    report = ib.catalog_reconcile_report(rconn, baseline_rows=baseline)
+
+    groups = report["old_groups"]
+    assert groups["not_in_bridge_in_scope"]["count"] == 1
+    assert groups["not_in_bridge_in_scope"]["new_linked"] == 1
+    assert groups["league_absent_2053"]["count"] == 1
+    assert groups["league_absent_2053"]["new_linked"] == 1
+    assert groups["league_day_empty_314"]["count"] == 1
+    assert groups["league_day_empty_314"]["new_miss"] == 1
+    assert groups["name_unresolved_338"]["count"] == 1
+    assert groups["linked_score_mismatch_88"]["count"] == 1
+    assert groups["linked_score_mismatch_88"]["new_linked"] == 1
+    assert groups["linked_ok"]["count"] == 1
+
+
+def test_run_face_consistency_via_mapping(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """运行面前向链 × v2 面共享样本一致性（spec「旧链与新规则」验收面）。
+    ADR-0008：match_codes/source_match_links SQL 归 mapping，v2 面经读口。"""
+    from goalx_backend.data import mapping
+
+    conn = db
+    conn.execute(
+        "INSERT INTO competitions (id, name, created_at) VALUES (1, '英超', 't')"
+    )
+    conn.execute(
+        "INSERT INTO teams (id, canonical_name, created_at)"
+        " VALUES (1, '甲', 't'), (2, '乙', 't')"
+    )
+    conn.execute(
+        "INSERT INTO fixtures (id, competition_id, kickoff_utc, home_team_id,"
+        " away_team_id) VALUES (1, 1, '2026-05-01T19:45:00+00:00', 1, 2),"
+        " (2, 1, '2026-05-02T19:45:00+00:00', 1, 2)"
+    )
+    conn.execute(
+        "INSERT INTO match_codes (fixture_id, kind, business_date, code,"
+        " source_match_id) VALUES (1, 'jingcai', '2026-05-01', '001', '91'),"
+        " (2, 'jingcai', '2026-05-02', '002', '92')"
+    )
+    conn.execute(
+        "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
+        " method, status, mapped_at) VALUES"
+        " (1, 'srct', '777', 'primary_key', 'linked', 't'),"
+        " (2, 'srct', '888', 'primary_key', 'linked', 't')"
+    )
+    conn.commit()
+
+    result = mapping.jc_identity_consistency(conn, {"91": "777", "92": "999"})
+
+    assert result["shared"] == 2
+    assert result["agree"] == 1
+    assert result["conflicts"] == [
+        {"jc_match_id": "92", "run_sid": "888", "catalog_sid": "999"}
+    ]

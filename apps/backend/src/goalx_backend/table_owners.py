@@ -12,6 +12,9 @@ OWNERS: dict[str, set[str]] = {
         "source_match_links",
         # srct-identity-repair 批 0：身份不可用名单（data/identity_exclusions.py）
         "identity_exclusions",
+        # srct-identity-repair 批 1：PropLine 显式验证绑定审计账
+        # （data/ingest/propline.py；DDL 在 migrations v66）
+        "propline_verified_binds",
         "odds_snapshots",
         "sale_statuses",
         # 票 08：新鲜度双口径影子测量（data/quote_evidence.py）
@@ -61,6 +64,8 @@ OWNERS: dict[str, set[str]] = {
         "srct_deep_backfill_days",
         # 票 55/56 切片 14/15：corpus.duckdb 银层四视图（data 包建视图并查询）
         "fixture_universe",
+        # srct-identity-repair 批 1：全赛事日页目录视图（同上）
+        "day_catalog",
         "xg_observation",
         "odds_change_event",
         "bookmaker",
@@ -125,6 +130,11 @@ OWNERS: dict[str, set[str]] = {
         "jc_srct_identity",
         "jc_srct_name_variants",
         "jc_srct_identity_state",
+        # srct-identity-repair 批 1：JC↔全赛事目录身份面 v2（同属主；
+        # DDL 在 RESEARCH_MIGRATIONS v8）
+        "jc_srct_catalog",
+        "jc_srct_catalog_variants",
+        "jc_srct_catalog_state",
         # feature-mining 票 08：A1 dcaribou 冻结快照 bronze 八表 + run 台账
         # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v4）
         "tm_snap_players",

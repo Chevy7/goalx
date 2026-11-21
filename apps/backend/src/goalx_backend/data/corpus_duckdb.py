@@ -45,6 +45,8 @@ RUNNING_FACE_ALIAS = "goalx"
 _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
     (srct_silver.FIXTURE_DATASET, srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET),
     (srct_silver.XG_DATASET, srct.SRCT_PROVIDER, srct_silver.XG_DATASET),
+    # 批 1：全赛事轻量目录（raw 日页无 CorpusScope 过滤；身份重建 universe）
+    (srct_silver.CATALOG_DATASET, srct.SRCT_PROVIDER, srct_silver.CATALOG_DATASET),
     ("archive_538", archive538.PROVIDER, archive538.DATASET),
     (srct_odds.ODDS_DATASET, srct.SRCT_PROVIDER, srct_odds.ODDS_DATASET),
     (

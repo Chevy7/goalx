@@ -3515,6 +3515,72 @@ def _apply_v65(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v66(conn: sqlite3.Connection) -> None:
+    """
+    v66（srct-identity-repair 批 1）：PropLine 显式验证绑定审计账。
+
+    ``propline_verified_binds`` = 批 1 重验通道（``ingest/propline.py
+    verify_event_pair/bind_verified``）的绑定审计行——fixture↔event 双侧
+    队名+开球窗三关全过的人裁级动作落账，evidence JSON 带归档 raw 证据
+    （观测数/首末观测时刻）。append-only（quote_observations 同型触发器）：
+    绑定修订只追加新行。SQL 属主=data/ingest/propline.py，此处只 DDL
+    （infra 例外同 v65）。注意：identity_exclusions 的
+    (722,'683467') propline_binding 排除**不因显式绑定移除**——自动
+    join 永久禁、显式通道单点放行（批 0 止损口径不松）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS propline_verified_binds (
+            id INTEGER PRIMARY KEY,
+            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),
+            event_id TEXT NOT NULL,
+            sport_key TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            evidence TEXT NOT NULL,
+            UNIQUE (fixture_id, event_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS propline_verified_binds_no_update
+                BEFORE UPDATE ON propline_verified_binds
+                BEGIN SELECT RAISE(ABORT, 'propline_verified_binds is append-only'); END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS propline_verified_binds_no_delete
+                BEFORE DELETE ON propline_verified_binds
+                BEGIN SELECT RAISE(ABORT, 'propline_verified_binds is append-only'); END
+        """
+    )
+
+
+def _apply_v67(conn: sqlite3.Connection) -> None:
+    """
+    v67（srct-identity-repair 批 1）：补种批 0 第五行排除（数据修复）。
+
+    批 0 评审修复曾把 (722,'683467') propline_binding 种子**追加进已应用
+    的 v65**——新鲜库全量迁移看得见、生产库 v65 早已跑过永不重跑，主库
+    因此缺行（「已应用迁移永不再编辑」教训 2026-11-06 的再实证）。本批
+    双侧重验通过并显式绑定 722→683467 后该对的正确姿态不变：自动 join
+    永禁该对（join 冷启动时间窗对同刻两场法甲无法分辨），显式通道单点
+    放行。故此处 INSERT OR IGNORE 补种（理由同步批 1 终态）。
+    """
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO identity_exclusions
+            (kind, fixture_id, event_id, team_id, alias, source, reason,
+             evidence_ref, created_at)
+        VALUES ('propline_binding', 722, '683467', 0, '', '',
+                '批1双侧重验通过并显式绑定;排除行保留=join自动绑永禁该对',
+                'docs/plans/srct-identity-repair-20261121/batch-1-report.md',
+                strftime('%Y-%m-%dT%H:%M:%S', 'now'))
+        """
+    )
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3581,6 +3647,8 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (63, _apply_v63),
     (64, _apply_v64),
     (65, _apply_v65),
+    (66, _apply_v66),
+    (67, _apply_v67),
 )
 
 
@@ -4204,6 +4272,81 @@ def _apply_research_v7(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_research_v8(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v8（srct-identity-repair 批 1）：JC↔全赛事目录身份面 v2 三表。
+
+    ``jc_srct_catalog`` = JC 官方 SP 历史场（match_id）× 源T day_catalog
+    （raw 日页无 CorpusScope 过滤的全赛事目录）sid 的物化身份面——v1 桥
+    （v7 三表）保持不动，批 5 才有版本地切换读口。列同 v1 另加 ``strict``
+    （1=tier1/2 双侧直链，或 tier3/4 派生链+结算比分相符的独立佐证；
+    0=候选——历史状态保留、严格消费禁入）。``jc_srct_catalog_variants``
+    与 ``jc_srct_catalog_state`` 同 v1 对应表语义（变体件只收双侧直链
+    收获，spec story 7 防循环自证）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_srct_catalog (
+            jc_match_id TEXT PRIMARY KEY,
+            sid TEXT,
+            league_jc TEXT NOT NULL,
+            league_srct TEXT NOT NULL,
+            season TEXT NOT NULL,
+            home_jc TEXT NOT NULL,
+            away_jc TEXT NOT NULL,
+            home_srct TEXT,
+            away_srct TEXT,
+            last_change_date TEXT NOT NULL,
+            kickoff_date TEXT,
+            method TEXT,
+            tier TEXT,
+            status TEXT NOT NULL
+                CHECK (status IN ('linked', 'ambiguous', 'miss')),
+            cause TEXT,
+            score_check TEXT,
+            strict INTEGER,
+            meta TEXT NOT NULL,
+            built_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_jc_srct_catalog_scope
+            ON jc_srct_catalog(season, status)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_jc_srct_catalog_sid
+            ON jc_srct_catalog(sid)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_srct_catalog_variants (
+            jc_team_id INTEGER NOT NULL,
+            jc_name TEXT NOT NULL,
+            srct_name TEXT NOT NULL,
+            via_methods TEXT NOT NULL,
+            built_at TEXT NOT NULL,
+            PRIMARY KEY (jc_team_id, jc_name, srct_name)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_srct_catalog_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            input_fingerprint TEXT NOT NULL,
+            last_run_at TEXT NOT NULL,
+            last_build_at TEXT NOT NULL,
+            stats TEXT NOT NULL
+        )
+        """
+    )
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
@@ -4212,4 +4355,5 @@ RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (5, _apply_research_v5),
     (6, _apply_research_v6),
     (7, _apply_research_v7),
+    (8, _apply_research_v8),
 )

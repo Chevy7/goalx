@@ -286,6 +286,148 @@ def sid_team_names(duck_con: duckdb.DuckDBPyConnection) -> dict[str, tuple[str, 
     return {str(sid): (str(home), str(away)) for sid, home, away in rows}
 
 
+# ---- day_catalog（批 1，srct-identity-repair）：全赛事轻量比赛目录 ----
+# 与 fixture_universe 的本质差 = 输入不经 filter_scope（raw 日页原件直读）：
+# 瑞典超 2,623 sid 消失根因是 CorpusScope 字面量「瑞超」≠日页标签「瑞典超」，
+# 目录层原样保留全部赛事标签（含女足/次级/杯赛，spec story 3 反例——
+# 前缀匹配会把瑞典女超/瑞典甲混进来，精确标签各归各）。身份面不许丢 sid：
+# 开球标签异常行保留（kickoff 置空计数留痕），fixture_universe 的整行跳过
+# 只属于银层完场面。
+
+CATALOG_DATASET = "day_catalog"
+CATALOG_SILVER_VERSION = "silver_day_catalog_v1"
+
+_CATALOG_SCHEMA = pa.schema(
+    [
+        pa.field("sid", pa.string()),
+        pa.field("league", pa.string()),  # 日页赛事标签原样（不做映射）
+        pa.field("kickoff", pa.timestamp("ms")),  # 站点墙钟（北京）naive；异常行 None
+        pa.field("home", pa.string()),
+        pa.field("away", pa.string()),
+        pa.field("home_goals", pa.int16()),
+        pa.field("away_goals", pa.int16()),
+        pa.field("stage", pa.string()),
+        pa.field("day", pa.string()),  # 最近承载该 sid 的业务日（原件定位）
+        pa.field("first_day", pa.string()),  # 首见业务日（改期前时刻留痕）
+        pa.field("appearances", pa.int32()),  # 承载页数（>1=重挂/改期线索）
+    ]
+)
+
+
+@dataclass
+class SilverCatalogReport:
+    """一次 day_catalog 重物化报告（批 1 对账口径）。"""
+
+    silver_version: str = CATALOG_SILVER_VERSION
+    rows: int = 0
+    day_pages: int = 0  # 消费的 raw 日页数（404 伪 200 页除外）
+    pages_content_404: int = 0
+    kickoff_anomaly: int = 0  # 开球标签两形态之外、身份保留的行
+    shape_skips: int = 0  # 完赛标记在而形状解析失败的行（parse_over_page 出参）
+    multi_appearance_sids: int = 0
+    seasons: dict[str, int] = field(default_factory=dict)
+    built_at: str = ""
+
+
+def catalog_rows(
+    store: CorpusStore,
+) -> tuple[list[dict[str, object]], SilverCatalogReport]:
+    """
+    Raw 日页全集 → 目录行（无 CorpusScope 过滤；零网络本地重解析）。
+
+    去重语义与 fixture_rows 同族但有身份面差异：sid 全站唯一，跨页再现
+    （改期重挂）取**最新页**行，首见日/出现次数列留痕——spec「保留原
+    时刻、修订时刻及其来源」。升序扫页、后页覆写=确定性。开球异常行
+    保留（kickoff/goals 置空）。404 伪 200 页跳页计数。
+    """
+    report = SilverCatalogReport(built_at=utc_now_iso())
+    latest: dict[str, dict[str, object]] = {}
+    first_day: dict[str, str] = {}
+    appearances: dict[str, int] = {}
+    for key in store.raw_keys(srct.SRCT_PROVIDER, srct.DAY_DATASET):
+        body = store.read_raw(srct.SRCT_PROVIDER, srct.DAY_DATASET, key, ext=".htm")
+        html = srct.decode_day_page(body)
+        if srct.is_content_404(html):
+            report.pages_content_404 += 1
+            continue
+        report.day_pages += 1
+        shape_skips: list[int] = []
+        for match in srct.parse_over_page(html, shape_skips=shape_skips):
+            sid = match.sid
+            kickoff = resolve_kickoff(date.fromisoformat(key), match.kickoff_label)
+            if kickoff is None:
+                report.kickoff_anomaly += 1
+            goals = _match_score(match.score)
+            appearances[sid] = appearances.get(sid, 0) + 1
+            first_day.setdefault(sid, key)
+            latest[sid] = {
+                "sid": sid,
+                "league": match.league,
+                "kickoff": kickoff,
+                "home": match.home,
+                "away": match.away,
+                "home_goals": None if goals is None else goals[0],
+                "away_goals": None if goals is None else goals[1],
+                "stage": _stage(match.league, kickoff) if kickoff is not None else None,
+                "day": key,
+                "first_day": first_day[sid],
+                "appearances": appearances[sid],
+            }
+        report.shape_skips += len(shape_skips)
+    rows = sorted(latest.values(), key=lambda r: (str(r["sid"]),))
+    for row in rows:
+        if int(str(row["appearances"])) > 1:
+            report.multi_appearance_sids += 1
+    report.rows = len(rows)
+    return rows, report
+
+
+def build_day_catalog(store: CorpusStore) -> SilverCatalogReport:
+    """
+    重物化 silver day_catalog（幂等字节级重建）。
+
+    单文件数据集（``write_dataset_file``）：1.7M 行身份全集不按联赛分区
+    ——3,435 个赛事标签×11 季会让 parquet 碎成万级小文件，而消费方（身份
+    桥）总是全量装载，分区裁剪零收益。季账（seasons）仍按开球季统计，
+    开球异常行退业务日归属（确定性；只影响季账，不进桥键）。
+    """
+    rows, report = catalog_rows(store)
+    rows.sort(
+        key=lambda r: (
+            cast("datetime", r["kickoff"])
+            if r["kickoff"] is not None
+            else datetime.min,
+            str(r["sid"]),
+        )
+    )
+    for row in rows:
+        kickoff = cast("datetime | None", row["kickoff"])
+        if kickoff is not None:
+            anchor = kickoff
+        else:
+            fallback = date.fromisoformat(str(row["day"]))
+            anchor = datetime(fallback.year, fallback.month, fallback.day)
+        season = silver.season_of(anchor)
+        report.seasons[season] = report.seasons.get(season, 0) + 1
+    root = store.silver_path(srct.SRCT_PROVIDER, CATALOG_DATASET)
+    silver.write_dataset_file(root, rows, _CATALOG_SCHEMA)
+    silver.write_dataset_meta(
+        root,
+        {
+            "silver_version": CATALOG_SILVER_VERSION,
+            "built_at": report.built_at,
+            "rows": report.rows,
+            "day_pages": report.day_pages,
+            "pages_content_404": report.pages_content_404,
+            "kickoff_anomaly": report.kickoff_anomaly,
+            "shape_skips": report.shape_skips,
+            "multi_appearance_sids": report.multi_appearance_sids,
+            "seasons": report.seasons,
+        },
+    )
+    return report
+
+
 def _fixture_root(store: CorpusStore) -> Path:
     return store.silver_path(srct.SRCT_PROVIDER, FIXTURE_DATASET)
 

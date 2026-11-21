@@ -889,6 +889,65 @@ def pending_srct_results(
     ).fetchall()
 
 
+def jc_identity_consistency(
+    conn: sqlite3.Connection, face_sids: dict[str, str]
+) -> dict[str, Any]:
+    """
+    运行面前向链 × v2 目录面共享样本一致性（srct-identity-repair 批 1）。
+
+    spec 验收面「旧链与新规则」：历史桥、运行 SourceMatchLink 和同一读口
+    对共享样本一致。链路 = match_codes(kind='jingcai') → fixture →
+    source_match_links(srct, linked) 的 sid，对照 ``face_sids``（v2 面读口
+    ``jc_srct_identity.catalog_face_sids`` 供入——ADR-0008 两侧表 SQL 各归
+    属主，本函数只碰自己拥有的两张表）。只报数不裁决，冲突逐例列出。
+    """
+    links = {
+        int(row["fixture_id"]): str(row["source_match_id"])
+        for row in conn.execute(
+            """
+            SELECT fixture_id, source_match_id FROM source_match_links
+            WHERE source = ? AND status = ?
+            """,
+            (SRCT_SOURCE, STATUS_LINKED),
+        )
+    }
+    shared = 0
+    agree = 0
+    run_only = 0
+    conflicts: list[dict[str, str]] = []
+    for row in conn.execute(
+        """
+        SELECT source_match_id AS jc_match_id, fixture_id FROM match_codes
+        WHERE kind = 'jingcai' AND source_match_id IS NOT NULL
+        """
+    ):
+        jc_match_id = str(row["jc_match_id"])
+        run_sid = links.get(int(row["fixture_id"]))
+        catalog_sid = face_sids.get(jc_match_id)
+        if run_sid is None:
+            continue  # fixture 未链 srct（前向链未及）不进共享样本
+        if catalog_sid is None:
+            run_only += 1
+            continue
+        shared += 1
+        if run_sid == catalog_sid:
+            agree += 1
+        else:
+            conflicts.append(
+                {
+                    "jc_match_id": jc_match_id,
+                    "run_sid": run_sid,
+                    "catalog_sid": catalog_sid,
+                }
+            )
+    return {
+        "shared": shared,
+        "agree": agree,
+        "conflicts": conflicts,
+        "run_linked_without_catalog": run_only,
+    }
+
+
 def srct_kickoff_overrides(
     conn: sqlite3.Connection, duck_con: DuckCon | None
 ) -> dict[str, int]:
