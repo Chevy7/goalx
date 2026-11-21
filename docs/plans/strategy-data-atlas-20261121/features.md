@@ -2,6 +2,8 @@
 
 2026-11-21 本机只读盘点。研究者选字段时，先确定目标场次、玩法和决策时点，再看相应字段在这个交集里的非空场数。下表是数据供给；模型效果、下注资格与成交需要各自的验证。原始赔率、逐场数据与球员名单保存在本地 CorpusStore。
 
+**质量复核**：Gold 中已定位到 427 场可用唯一正确对阵反证的 Understat xG 错配。另有四场 fdhist 技统错配。含滚动 xG、射门与半场等特征的策略应先核身份再使用。首发、伤停、Elo 和 HHAD 的实际时点与缺口见[特征加工审计](audit-features.md)。
+
 ## 一、比赛级 Gold 的 97 个字段
 
 分母固定为 `gold/goalx/match_features/all/data.parquet` 的 **49,239 个不同 sid**。本版 2026-11-21 08:46 北京时间构建，样本开球从 2016-01-01 23:00 至 2026-11-10 02:00，北京墙钟，实有 14 项赛事。非空以 Parquet 列统计计，零值也计入。同一行并列的字段按名字顺序给出计数；写“各”的数适用于每列。字段含义、筛选条件与符号取自构建器。[Gold 构建与模式](../../../apps/backend/src/goalx_backend/data/gold.py) · [fdhist 解析](../../../apps/backend/src/goalx_backend/data/ingest/fdhist.py) · [时代与质量说明](../../adr/0007-euro-close-proxy-backtest-baseline.md)
@@ -16,7 +18,7 @@
 | `version` | Gold 模式版本 gold_features_v2 | 49,239 | 复现和校验 |
 | `home_goals`、`away_goals` | 源 T 主、客全场进球 | 各 49,239 | 当场赛后标签；DC 等可用已结束的往场训练 |
 | `elo_home_pre`、`elo_away_pre` | elo_self 根据历史赛果重建的主客赛前 Elo | 各 48,561 | 实力模型、GBM 的 elo_diff，缺任一侧则差值缺失 |
-| `xg_home`、`xg_away`、`xg_source` | 当场主客 xG 以及取值源（Understat 15,575 场，源 T 4,274 场） | 各 19,849 | 赛后标签；滚动模型滞后使用，单场保持同源 |
+| `xg_home`、`xg_away`、`xg_source` | 当场主客 xG 以及取值源（Understat 15,575 场，源 T 4,274 场） | 各 19,849 | 赛后标签。Understat 至少 427 场有唯一对阵反证，核准身份后再滚动 |
 | `psc_home`、`psc_draw`、`psc_away` | fdhist 的 Pinnacle 收盘主胜、平、客胜十进制价 | 各 35,310 | 收盘代理基准；早决策禁用，2025-07 后有上游陈旧风险 |
 | `psh_home`、`psh_draw`、`psh_away` | fdhist 的 Pinnacle 早期主胜、平、客胜十进制价 | 各 35,201 | 早盘分析；CSV 缺逐笔发布和本地观察时间 |
 | `avgc_home`、`avgc_draw`、`avgc_away` | fdhist 跨书商平均收盘三价，非去水概率 | 各 26,012 | 收盘代理、概率基准；另记录去水方法 |
