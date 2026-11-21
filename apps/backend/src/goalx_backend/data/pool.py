@@ -197,7 +197,7 @@ def insert_public_shares(
     return len(params)
 
 
-def upsert_pool_state(
+def upsert_pool_state(  # noqa: PLR0913 — 存储口参数随列走（source/published_date 同型）
     conn: sqlite3.Connection,
     pool_period_id: int,
     *,
@@ -206,15 +206,19 @@ def upsert_pool_state(
     prize_tiers: dict[str, object] | None,
     published_at: str | None,
     source: str,
+    published_date: str | None = None,
 ) -> None:
     """
     写入/刷新一期资金状态（pool_states 为"最新状态"表，同值重放幂等）。
 
     用于 AI 代采（票 43 兜底层）：代理读官方公布销量/滚存 → 结构化 → 本入口，
     source 记 ``agent``；官方四源直接 GET 全不可得（见票 43 实证）。
+    ``published_date``（北京日历日）= 开奖时刻只有日精度时的诚实落点——
+    ``published_at`` 不造假时刻（srct-identity-repair 批 2，533 伪赛前
+    开奖时点根因）。
     """
     existing = conn.execute(
-        "SELECT sales_amount, rollover_in, prize_tiers, published_at"  # noqa: S608 常量拼接
+        "SELECT sales_amount, rollover_in, prize_tiers, published_at, published_date"  # noqa: S608 常量拼接
         + " FROM pool_states WHERE pool_period_id = ?",
         (pool_period_id,),
     ).fetchone()
@@ -223,10 +227,18 @@ def upsert_pool_state(
         conn.execute(
             """
             INSERT INTO pool_states
-            (pool_period_id, sales_amount, rollover_in, prize_tiers, published_at)
-            VALUES (?, ?, ?, ?, ?)
+            (pool_period_id, sales_amount, rollover_in, prize_tiers, published_at,
+             published_date)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (pool_period_id, sales_amount, rollover_in, tiers_json, published_at),
+            (
+                pool_period_id,
+                sales_amount,
+                rollover_in,
+                tiers_json,
+                published_at,
+                published_date,
+            ),
         )
         return
     # 同值幂等；新值覆盖（状态表语义：最新公布为准）
@@ -235,15 +247,24 @@ def upsert_pool_state(
         and existing["rollover_in"] == rollover_in
         and existing["prize_tiers"] == tiers_json
         and existing["published_at"] == published_at
+        and existing["published_date"] == published_date
     )
     if not same:
         conn.execute(
             """
             UPDATE pool_states
-            SET sales_amount = ?, rollover_in = ?, prize_tiers = ?, published_at = ?
+            SET sales_amount = ?, rollover_in = ?, prize_tiers = ?, published_at = ?,
+                published_date = ?
             WHERE pool_period_id = ?
             """,
-            (sales_amount, rollover_in, tiers_json, published_at, pool_period_id),
+            (
+                sales_amount,
+                rollover_in,
+                tiers_json,
+                published_at,
+                published_date,
+                pool_period_id,
+            ),
         )
 
 
@@ -441,17 +462,20 @@ def settled_state_rows(
     """
     clauses: list[str] = []
     params: list[str] = []
+    # 发布日 = date(published_at) 或日精度行的 published_date（批 2：
+    # 日期精度开奖时刻不再展开成假 00:00，NULL published_at 不丢行）
     if published_from is not None:
-        clauses.append("date(s.published_at) >= ?")
+        clauses.append("COALESCE(date(s.published_at), s.published_date) >= ?")
         params.append(published_from)
     if published_to is not None:
-        clauses.append("date(s.published_at) <= ?")
+        clauses.append("COALESCE(date(s.published_at), s.published_date) <= ?")
         params.append(published_to)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return conn.execute(
         f"""
         SELECT p.market_code, p.period_no, p.sales_deadline,
-               s.sales_amount, s.rollover_in, s.prize_tiers, s.published_at
+               s.sales_amount, s.rollover_in, s.prize_tiers, s.published_at,
+               s.published_date
         FROM pool_states s
         JOIN pool_periods p ON p.id = s.pool_period_id
         {where}
@@ -459,6 +483,82 @@ def settled_state_rows(
         """,  # noqa: S608 — where 子句为固定白名单片段，值全参数化
         params,
     ).fetchall()
+
+
+def quarantine_pool_state(
+    conn: sqlite3.Connection,
+    market_code: str,
+    period_no: str,
+    *,
+    reason: str,
+    detail: str = "",
+) -> None:
+    """
+    登记一期状态隔离（v69 表；srct-identity-repair 批 2）。
+
+    当前态登记：同期重复登记以最新 reason/detail 为准（created_at 保首登
+    时刻）；``resolved_at`` 由 :func:`resolve_pool_quarantine` 写解除。
+    """
+    conn.execute(
+        """
+        INSERT INTO pool_state_quarantine
+            (market_code, period_no, reason, detail, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(market_code, period_no) DO UPDATE SET
+            reason = excluded.reason,
+            detail = excluded.detail
+        """,
+        (market_code, period_no, reason, detail, utc_now_iso()),
+    )
+
+
+def resolve_pool_quarantine(
+    conn: sqlite3.Connection,
+    market_code: str,
+    period_no: str,
+    *,
+    detail: str = "",
+) -> None:
+    """解除一期隔离（取得原证治愈后调用；隔离史行保留）。"""
+    conn.execute(
+        """
+        UPDATE pool_state_quarantine
+        SET resolved_at = ?
+        WHERE market_code = ? AND period_no = ? AND resolved_at IS NULL
+        """,
+        (utc_now_iso(), market_code, period_no),
+    )
+    if detail:
+        conn.execute(
+            """
+            UPDATE pool_state_quarantine
+            SET detail = detail || ' | ' || ?
+            WHERE market_code = ? AND period_no = ?
+            """,
+            (detail, market_code, period_no),
+        )
+
+
+def pool_quarantine_rows(
+    conn: sqlite3.Connection, *, unresolved_only: bool = True
+) -> list[sqlite3.Row]:
+    """隔离登记清单（批 2 报告/验收查询用）。"""
+    where = "WHERE resolved_at IS NULL" if unresolved_only else ""
+    query = f"""
+        SELECT market_code, period_no, reason, detail, created_at, resolved_at
+        FROM pool_state_quarantine {where}
+        ORDER BY market_code, period_no
+        """  # noqa: S608 — where 为固定白名单两态片段，无外部输入
+    return conn.execute(query).fetchall()
+
+
+def market_period_nos(conn: sqlite3.Connection, market_code: str) -> list[str]:
+    """某市场全部期号（升序；zucai 错键治愈候选推导等属主外读取口）。"""
+    rows = conn.execute(
+        "SELECT period_no FROM pool_periods WHERE market_code = ? ORDER BY period_no",
+        (market_code,),
+    ).fetchall()
+    return [str(row["period_no"]) for row in rows]
 
 
 def pool_state_counts(conn: sqlite3.Connection) -> tuple[int, int]:

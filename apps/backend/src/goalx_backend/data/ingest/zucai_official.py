@@ -39,10 +39,12 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
@@ -74,6 +76,8 @@ GAME_MARKET = {
     GAME_JQC: MARKET_JQC,
     GAME_HTFT6: MARKET_HTFT6,
 }
+#: 市场码 → 期望游戏号（V2 响应身份校验用，反查 GAME_MARKET）
+MARKET_GAME = {market: game for game, market in GAME_MARKET.items()}
 # 历史回填请求间距=20/min 等效（spec 69 story 12：官方采集同 20/min 护栏）
 BACKFILL_SLEEP_SECONDS = 3.2
 
@@ -202,6 +206,28 @@ def _cst_naive_to_utc(text: object) -> str | None:
     return None
 
 
+def _cst_publish_date_or_utc(text: object) -> tuple[str | None, str | None]:
+    """
+    开奖时刻 → (published_at, published_date)（批 2 日精度诚实化）。
+
+    官方 ``lotteryDrawTime`` 全量只有 10 字符日期（htft6 3,629 期实测）——
+    按北京 00:00 展开 UTC 时刻会造出 533 个"早于销售截止"的伪赛前开奖
+    时点。日期精度 → ``(None, 北京日历日)``；真带时刻才给 published_at。
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None, None
+    stripped = text.strip()
+    try:
+        datetime.strptime(stripped, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        try:
+            datetime.strptime(stripped, "%Y-%m-%d")
+        except ValueError:
+            return None, None
+        return None, stripped  # 日精度：不造时刻，只留日历日
+    return _cst_naive_to_utc(stripped), None
+
+
 def _tier_rows(prize_list: object) -> list[dict[str, object]]:
     """奖级数组 → 归一行（level/stake_count/stake_amount/prize_amount）。"""
     rows: list[dict[str, object]] = []
@@ -274,6 +300,7 @@ class OfficialPeriod:
     period_no: str
     sales_deadline_utc: str | None = None
     published_at: str | None = None
+    published_date: str | None = None  # 开奖时刻只有日精度时的北京日历日
     matches: list[pool_store.PoolMatchInput] = field(default_factory=list)
     sales_amount: float | None = None
     rollover_in: float | None = None
@@ -354,11 +381,13 @@ def _period_from_game(
     market: str, game: dict[str, Any], *, rj: dict[str, Any] | None = None
 ) -> OfficialPeriod:
     """一玩法 game 对象（V1 当期/上期或 V2 历史形态）→ OfficialPeriod。"""
+    published_at, published_date = _cst_publish_date_or_utc(game.get("lotteryDrawTime"))
     period = OfficialPeriod(
         market=market,
         period_no=str(game.get("lotteryDrawNum") or ""),
         sales_deadline_utc=_cst_naive_to_utc(game.get("lotterySaleEndtime")),
-        published_at=_cst_naive_to_utc(game.get("lotteryDrawTime")),
+        published_at=published_at,
+        published_date=published_date,
         matches=parse_match_list(game.get("matchList")),
     )
     face = _tiers_face(market)
@@ -371,9 +400,23 @@ def _period_from_game(
 
 
 def parse_draw_info(market: str, value: dict[str, Any]) -> OfficialPeriod | None:
-    """V2 历史响应 → OfficialPeriod（空期/无对阵 None——jqc 大多数期无数据）。"""
+    """
+    V2 历史响应 → OfficialPeriod（空期/无对阵 None——jqc 大多数期无数据）。
+
+    身份校验（批 2）：响应 ``lotteryGameNum`` 必须等于该市场的期望游戏号
+    （goals4=94/htft6=98/ttt14=90）——审计实证 game=98 的响应可被静默解析
+    成 goals4（入口零校验）。不符抛 ValueError（确定性坏响应，不重试）。
+    """
     if not value.get("lotteryDrawNum") or not value.get("matchList"):
         return None
+    expected_game = MARKET_GAME.get(market)
+    got_game = str(value.get("lotteryGameNum") or "")
+    if expected_game is not None and got_game != expected_game:
+        msg = (
+            f"zucai V2 响应游戏号不符：market={market} 期望 game={expected_game}"
+            f" 实得 game={got_game or '(空)'} draw={value.get('lotteryDrawNum')}"
+        )
+        raise ValueError(msg)
     period = _period_from_game(market, value)
     # V2 的任9 面只有金额无奖级（totalSaleAmountRj 等）——并进 sfc 面留档
     if period.prize_tiers is not None:
@@ -395,6 +438,8 @@ class PoolSyncStats(pool_store.PoolSyncStats):
     # 回填缺账（票 03）：空期数（老期/无 jqc）与因起点期号缺失被跳过的玩法
     empty_periods: int = 0
     skipped_games: int = 0
+    # 批 2 身份闸拒绝数（响应游戏号与市场不符——错期/错玩法响应，不落库）
+    wrong_game_periods: int = 0
 
 
 def _ingest_period(
@@ -422,18 +467,32 @@ def _ingest_period(
             prize_tiers=period.prize_tiers,
             published_at=period.published_at,
             source=SOURCE,
+            published_date=period.published_date,
         )
     if period.period_no not in stats.period_nos:
         stats.period_nos.append(period.period_no)
 
 
 def _has_official_state(conn: sqlite3.Connection, market: str, period_no: str) -> bool:
-    """该期是否已有官方 prize_tiers（回填跳过判据；AI 代采无 tiers 不算）。"""
+    """
+    该期是否已有官方 prize_tiers（回填跳过判据；AI 代采无 tiers 不算）。
+
+    批 2 键校验：必须含**本市场 face 键**（goals4=jqc/htft6=bqc/ttt14=sfc）
+    且档内非空——旧判据只看 prize_tiers 非空，22 期 goals4 错键行（sfc 键，
+    初版导入器 ``d1d3acb7`` 硬写）被永久跳过、常规回填绕开不治。
+    """
     pool_period_id = pool_store.pool_period_id(conn, market, period_no)
     if pool_period_id is None:
         return False
     state = pool_store.pool_state_for_period(conn, pool_period_id)
-    return state is not None and state["prize_tiers"] is not None
+    if state is None or state["prize_tiers"] is None:
+        return False
+    try:
+        tiers = cast("dict[str, Any]", json.loads(state["prize_tiers"]))
+    except (TypeError, ValueError):
+        return False
+    face = cast("dict[str, Any]", tiers.get(_tiers_face(market)) or {})
+    return bool(face.get("tiers"))
 
 
 def sync_current(
@@ -538,7 +597,13 @@ def backfill_draws(
                 continue
             value = fetch_draw_info(client, settings, game, period_no)
             stats.pages += 1
-            period = parse_draw_info(market, value)
+            try:
+                period = parse_draw_info(market, value)
+            except ValueError as exc:
+                # 游戏号不符=确定性坏响应：计数留痕不炸整轮回填（其余期继续）
+                stats.wrong_game_periods += 1
+                logger.warning("zucai V2 游戏号不符跳期：{}", exc)
+                continue
             if period is None:
                 continue
             _ingest_period(conn, period, stats)
@@ -567,4 +632,141 @@ def stats_dict(stats: PoolSyncStats) -> dict[str, Any]:
         "empty_markets": stats.empty_markets,
         "empty_periods": stats.empty_periods,
         "skipped_games": stats.skipped_games,
+        "wrong_game_periods": stats.wrong_game_periods,
     }
+
+
+def goals4_wrong_key_periods(conn: sqlite3.Connection) -> list[str]:
+    """
+    goals4 有状态行但缺本市场 face 键（jqc）的期号（批 2 错键实测集）。
+
+    审计钉 22 期（26112…26133）：初版导入器 ``d1d3acb7`` 的 ``_game_state``
+    对所有玩法硬写 ``sfc`` 键，``638a62fa`` 修后旧行留存——`_has_official_state`
+    旧判据（奖级非空即跳过）让常规回填永久绕开。此处动态推导（不硬编码
+    期号）：治愈后再跑 = 空集。
+    """
+    out: list[str] = []
+    for period_no in pool_store.market_period_nos(conn, MARKET_JQC):
+        pool_period_id = pool_store.pool_period_id(conn, MARKET_JQC, period_no)
+        if pool_period_id is None:
+            continue
+        state = pool_store.pool_state_for_period(conn, pool_period_id)
+        if state is None or state["prize_tiers"] is None:
+            continue  # 无状态行不是错键问题（另账）
+        try:
+            tiers = cast("dict[str, Any]", json.loads(state["prize_tiers"]))
+        except (TypeError, ValueError):
+            continue
+        face = cast("dict[str, Any]", tiers.get("jqc") or {})
+        if not face.get("tiers"):
+            out.append(period_no)
+    return sorted(out)
+
+
+#: goals4（四场进球）每期对阵场数（spec 批 2 逐期核「期号与 4 场」）
+GOALS4_MATCH_COUNT = 4
+
+
+def _goals4_verify_problems(period: OfficialPeriod | None, period_no: str) -> list[str]:
+    """
+    goals4 逐期核验失败项（空列表=通过）：期号相符 / 4 场对阵 / jqc 奖级。
+
+    ``period=None``（V2 响应空——官方无该期数据）按「无法取得原证」计。
+    """
+    if period is None:
+        return ["no_original_available:game=94 V2 响应空（无该期数据）"]
+    problems: list[str] = []
+    if period.period_no != period_no:
+        problems.append(f"draw_num={period.period_no}")
+    if len(period.matches) != GOALS4_MATCH_COUNT:
+        problems.append(f"matches={len(period.matches)}")
+    if period.prize_tiers is None or not period.prize_tiers.get("jqc"):
+        problems.append("no_jqc_tiers")
+    return problems
+
+
+def heal_goals4_wrong_keys(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    client: httpx.Client,
+    *,
+    evidence_dir: Path | None = None,
+    apply: bool = False,
+    sleeper: float = BACKFILL_SLEEP_SECONDS,
+) -> dict[str, Any]:
+    """
+    批 2 治愈通道：goals4 错键 22 期逐期取 game=94 原证核验（spec 批 2）。
+
+    逐期核：响应游戏号=94（``parse_draw_info`` 身份闸）、期号相符、4 场
+    对阵、奖级非空。全过 → ``apply=True`` 时重落正确 jqc 状态（错键 sfc
+    数据被同值跳过/异值覆盖语义替换）并解除既有隔离；官方无数据或核验
+    失败 → 隔离登记（``pool_state_quarantine``，不硬凑）。原证 JSON 归档
+    ``evidence_dir``（缺省不落盘）。幂等可重跑：候选集动态推导。
+    """
+    wrong = goals4_wrong_key_periods(conn)
+    result: dict[str, Any] = {
+        "candidates": wrong,
+        "verified": [],
+        "healed": [],
+        "quarantined": {},
+        "failed": {},
+        "pages": 0,
+        "apply": apply,
+    }
+    for period_no in wrong:
+        try:
+            value = fetch_draw_info(client, settings, GAME_JQC, period_no)
+        except (httpx.HTTPError, RuntimeError) as exc:
+            # 网络态失败≠无原证：不隔离，留待重跑
+            result["failed"][period_no] = f"{type(exc).__name__}: {exc}"[:120]
+            continue
+        result["pages"] += 1
+        if evidence_dir is not None:
+            _archive_goals4_evidence(evidence_dir, period_no, value)
+        try:
+            period = parse_draw_info(MARKET_JQC, value)
+            problems = _goals4_verify_problems(period, period_no)
+        except ValueError as exc:
+            period, problems = None, [f"wrong_game_response:{exc}"]
+        if problems:
+            result["quarantined"][period_no] = "; ".join(problems)[:200]
+            if apply:
+                pool_store.quarantine_pool_state(
+                    conn,
+                    MARKET_JQC,
+                    period_no,
+                    reason="goals4_wrong_key_heal",
+                    detail=result["quarantined"][period_no],
+                )
+        else:
+            result["verified"].append(period_no)
+            if apply:
+                # 核验通过⇒period 非空（_goals4_verify_problems 对 None 恒报问题）
+                _ingest_period(conn, cast("OfficialPeriod", period), PoolSyncStats())
+                pool_store.resolve_pool_quarantine(
+                    conn,
+                    MARKET_JQC,
+                    period_no,
+                    detail="game=94原证核验通过(期号/4场/奖级)",
+                )
+                result["healed"].append(period_no)
+        if sleeper:
+            time.sleep(sleeper)
+    if apply:
+        conn.commit()
+    return result
+
+
+def _archive_goals4_evidence(
+    evidence_dir: Path, period_no: str, value: dict[str, Any]
+) -> None:
+    """原证 JSON 落盘（批 2 evidence：请求游戏号+期号+响应全文）。"""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    (evidence_dir / f"goals4-94-{period_no}.json").write_text(
+        json.dumps(
+            {"requested_game": GAME_JQC, "period_no": period_no, "value": value},
+            ensure_ascii=False,
+            indent=1,
+        ),
+        encoding="utf-8",
+    )

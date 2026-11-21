@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, cast
@@ -81,9 +81,10 @@ DuckCon = duckdb.DuckDBPyConnection
 #: 面版本戳（口径变更时递增，account 可查）
 FACE_VERSION = "jc_srct_identity_v1"
 
-#: v2 目录面版本戳（口径变更时递增）：v2=初版收获闸；v3=tier4 回放恢复
-#: + strict 统一佐证语义（league_free/tier3/tier4 均须比分佐证）
-FACE_VERSION_V2 = "jc_srct_catalog_v2"
+#: v2 目录面版本戳（值随口径变更递增）：v2=批 1（收获闸+tier4 回放恢复
+#: + strict 统一佐证语义）；v3=批 2 终态闸（数字比分须开奖组合佐证，
+#: 赛中截面判 unsettled）
+FACE_VERSION_V2 = "jc_srct_catalog_v3"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -246,6 +247,7 @@ class JcMatch:
     season: str
     score: str | None  # sectionsNo999（report-only 审计）
     is_cancel: int
+    settled: bool = False  # matchResultList 有开奖组合=终态佐证（批 2）
 
 
 class UniverseIndex:
@@ -439,6 +441,24 @@ def load_jc_catalog_face(store: CorpusStore) -> JcFaceLoad:
     return _load_jc_rows(store, scoped=False)
 
 
+def jc_result_published(payload: Mapping[str, object]) -> bool:
+    """
+    JC 末版响应是否带开奖组合（批 2 终态佐证谓词）。
+
+    ``matchResultList`` 任一玩法条目有 ``combination`` = 官方结算已发布；
+    空列表 = 未开奖——此时 ``sectionsNo999`` 的数字比分是**赛中动态截面**
+    （收口拍开球后 30 分钟抓取的响应形态），不得当终场。无效场次/取消的
+    终态走 sectionsNo999 状态串（无数字比分），不经本谓词。
+    """
+    results = payload.get("matchResultList")
+    if not isinstance(results, list):
+        return False
+    for entry in cast("list[dict[str, Any]]", results):
+        if entry.get("combination"):
+            return True
+    return False
+
+
 def _load_jc_rows(store: CorpusStore, *, scoped: bool) -> JcFaceLoad:
     latest: dict[str, dict[str, object]] = {}
     for line in store.iter_bronze_lines(JC_PROVIDER, JC_SP_DATASET):
@@ -492,6 +512,7 @@ def _load_jc_rows(store: CorpusStore, *, scoped: bool) -> JcFaceLoad:
                 season=season_of(last),
                 score=(_get_str(payload, "sectionsNo999").strip() or None),
                 is_cancel=cancel if isinstance(cancel, int) else 0,
+                settled=jc_result_published(payload),
             )
         )
     return JcFaceLoad(
@@ -684,9 +705,18 @@ class _Resolver:
 
 
 def _score_check(match: JcMatch, target: UniverseMatch) -> str:
-    """比分对账（report-only）：JC sectionsNo999 × 源T goals。"""
+    """
+    比分对账（report-only）：JC sectionsNo999 × 源T goals。
+
+    批 2 终态闸：数字比分**必须带开奖组合佐证**（``settled``）才判 ok/
+    mismatch——无佐证的数字比分是收口拍的赛中动态截面（170 例早收口冲突
+    根因），判 ``unsettled``（非冲突：终态未到，严格佐证闸天然不吃）。
+    无效场次/取消等状态串（无数字比分）仍 ``unavailable``。
+    """
     if not match.score or ":" not in match.score:
         return "unavailable"
+    if not match.settled:
+        return "unsettled"
     if target.home_goals is None or target.away_goals is None:
         return "unavailable"
     try:

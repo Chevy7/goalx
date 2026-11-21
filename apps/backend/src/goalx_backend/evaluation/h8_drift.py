@@ -41,6 +41,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 from goalx_backend import odds_math as om
+from goalx_backend.data.jc_srct_identity import jc_result_published
 from goalx_backend.evaluation import edge_scan
 
 #: 读数面身份（edge_observations/edge_findings 的 scanner 键）
@@ -121,7 +122,13 @@ def load_bronze_jc_payloads(path: str) -> dict[str, dict[str, Any]]:
 def _parse_jc_terminal(
     payload: dict[str, Any],
 ) -> tuple[str, tuple[float, float, float], int, int] | None:
-    """单场终值解析：末笔 SP 三价+官方比分；守门=有比分/可解析/min(odds)>1。"""
+    """
+    单场终值解析：末笔 SP 三价+官方比分；守门=有比分/可解析/min(odds)>1。
+
+    批 2 终态闸：数字比分须带开奖组合佐证（``jc_result_published``）——
+    无佐证的 sectionsNo999 是收口拍赛中动态截面（当终场用=标签污染，
+    srct-identity-repair 批 2 根因），守门拒收。
+    """
     history = cast("dict[str, Any]", payload.get("oddsHistory") or {})
     had = cast("list[dict[str, Any]]", history.get("hadList") or [])
     if not had:
@@ -130,6 +137,8 @@ def _parse_jc_terminal(
     day = str(close.get("updateDate") or "")
     score = payload.get("sectionsNo999")
     if not day or not isinstance(score, str) or ":" not in score:
+        return None
+    if not jc_result_published(payload):
         return None
     try:
         odds = (float(close["h"]), float(close["d"]), float(close["a"]))
@@ -161,13 +170,24 @@ def jc_face_from_payloads(
     win_rows: list[edge_scan.ObsRow] = []
     base_rows: list[edge_scan.ObsRow] = []
     win_probs: list[tuple[float, float, float]] = []
-    cov = {"n_bronze": 0, "n_had": 0, "n_scored": 0, "n_win": 0, "n_base": 0}
+    cov = {
+        "n_bronze": 0,
+        "n_had": 0,
+        "n_scored": 0,
+        "n_win": 0,
+        "n_base": 0,
+        "n_unsettled": 0,  # 批 2 终态闸拒收的赛中截面行（数字比分无开奖佐证）
+    }
     for payload in payloads:
         cov["n_bronze"] += 1
         history = cast("dict[str, Any]", payload.get("oddsHistory") or {})
         if not history.get("hadList"):
             continue
         cov["n_had"] += 1
+        score = payload.get("sectionsNo999")
+        if isinstance(score, str) and ":" in score and not jc_result_published(payload):
+            cov["n_unsettled"] += 1
+            continue
         parsed = _parse_jc_terminal(payload)
         if parsed is None:
             continue

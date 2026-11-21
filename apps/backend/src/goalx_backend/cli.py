@@ -81,6 +81,7 @@ from goalx_backend.data import (
     delay_survival,
     identity_repair,
     jc_hhad_gold,
+    jc_settlement,
     jc_srct_identity,
     mapping,
     prematch_standings,
@@ -120,6 +121,7 @@ from goalx_backend.data.ingest import (
     srct_silver,
     tm_snapshot,
     uniform,
+    zucai_official,
 )
 from goalx_backend.data.ingest import guardian_silver as gs
 from goalx_backend.data.ingest.shell import browser_ssl_context
@@ -1301,6 +1303,89 @@ def _cmd_propline_verify_bind(args: argparse.Namespace) -> None:
                 args.fixture,
                 args.event,
             )
+    finally:
+        conn.close()
+
+
+def _cmd_jc_settlement_audit(args: argparse.Namespace) -> None:
+    """
+    批 2：JC 终态与官方结算四节证据（170/88/24/23，纯读）。
+
+    ``--baseline``=批 0 冻结底稿（88 另表段依赖）；``--out`` 给则 JSON
+    落证据目录。验收判读（非零退出）：170 复现口径差、双挂 spec 钉
+    sid 1130588 非 void_resale、基线 88 缺失。
+    """
+    settings = get_settings()
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先跑 srct-day-catalog）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    store = CorpusStore(settings.corpus_root)
+    rconn = connect_research(args.db)
+    run_conn = connect(settings.db_path)
+    baseline_rows = (
+        jc_settlement.load_baseline_rows(args.baseline) if args.baseline else []
+    )
+    try:
+        report = jc_settlement.settlement_audit_report(
+            run_conn, rconn, store, duck_con, baseline_rows=baseline_rows
+        )
+        report["audit_version"] = "settlement_audit_batch2_v1"
+        payload = json.dumps(report, ensure_ascii=False, indent=2, default=str)
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload + "\n", encoding="utf-8")
+        sys.stdout.write(payload + "\n")
+        problems: list[str] = []
+        finalize = report["finalize_conflicts"]
+        finalize_n = [
+            finalize["conflicts"],
+            finalize["conflicts_missing_settlement"],
+            finalize["conflicts_within_120min"],
+        ]
+        if len(set(finalize_n)) != 1:
+            problems.append(f"170 复现口径失守：conflicts 三值不等 {finalize_n}")
+        pin = cast("dict[str, str]", report["dual_claims"].get("pin_check") or {})
+        if pin and pin.get("got") != pin.get("expect"):
+            problems.append(f"双挂 spec 钉失守：{pin}")
+        baseline_n = report["bridge_conflicts"]["baseline_conflicts"]
+        if baseline_rows and baseline_n != jc_settlement.BASELINE_CONFLICT_COUNT:
+            problems.append(f"基线 88 例缺失：{baseline_n}")
+        if problems:
+            raise SystemExit("settlement-audit 验收判读未过：\n" + "\n".join(problems))
+    finally:
+        duck_con.close()
+        rconn.close()
+        run_conn.close()
+
+
+def _cmd_zucai_goals4_heal(args: argparse.Namespace) -> None:
+    """
+    批 2：GOALS4 错键 22 期 game=94 原证核验 + 治愈/隔离（dry-run 缺省）。
+
+    ``--evidence-dir`` 原证 JSON 归档；``--apply`` 才落库（验证过的重落
+    jqc 键、失败的隔离登记）。网络态失败不隔离留重跑；候选集动态推导
+    （治愈后再跑=空集）。
+    """
+    settings = get_settings()
+    conn = connect(settings.db_path)
+    try:
+        with httpx.Client() as client:
+            result = zucai_official.heal_goals4_wrong_keys(
+                conn,
+                settings,
+                client,
+                evidence_dir=Path(args.evidence_dir) if args.evidence_dir else None,
+                apply=args.apply,
+            )
+        sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        if result["failed"]:
+            raise SystemExit("goals4-heal 存在网络态失败期（不隔离，重跑治愈）")
     finally:
         conn.close()
 
@@ -2987,6 +3072,39 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="验证通过后执行绑定(缺省 dry-run)",
     )
+    settlement_parser = sub.add_parser(
+        "jc-settlement-audit",
+        help="批2 JC终态与官方结算四节证据170/88/24/23(srct-identity-repair)",
+    )
+    settlement_parser.add_argument(
+        "--baseline",
+        default="",
+        help="批0冻结逐ID底稿 jsonl.gz(88另表段依赖;缺省跳过该段验收)",
+    )
+    settlement_parser.add_argument(
+        "--db",
+        default="",
+        help="研究库路径(缺省 settings.research_db_path)",
+    )
+    settlement_parser.add_argument(
+        "--out",
+        default="",
+        help="报告 JSON 落盘路径(缺省仅 stdout)",
+    )
+    goals4_parser = sub.add_parser(
+        "zucai-goals4-heal",
+        help="批2 GOALS4错键22期game=94原证核验+治愈/隔离(srct-identity-repair)",
+    )
+    goals4_parser.add_argument(
+        "--evidence-dir",
+        default="",
+        help="原证 JSON 归档目录(缺省不落盘)",
+    )
+    goals4_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="核验通过期重落 jqc 键+失败期隔离登记(缺省 dry-run)",
+    )
     jc_gold_parser = sub.add_parser(
         "jc-hhad-gold",
         help="JC hhad gold 接线面物化(hhad-impl I-03:五特征+距停售时长+singleList 旗)",
@@ -3661,6 +3779,8 @@ def main(argv: list[str] | None = None) -> int:
         "srct-day-catalog": lambda: _cmd_srct_day_catalog(args),
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
         "propline-verify-bind": lambda: _cmd_propline_verify_bind(args),
+        "jc-settlement-audit": lambda: _cmd_jc_settlement_audit(args),
+        "zucai-goals4-heal": lambda: _cmd_zucai_goals4_heal(args),
         "srct-freeze-baseline": lambda: _cmd_srct_freeze_baseline(args),
         "jc-hhad-gold": lambda: _cmd_jc_hhad_gold(args),
         "hhad-replay": lambda: _cmd_hhad_replay(args),

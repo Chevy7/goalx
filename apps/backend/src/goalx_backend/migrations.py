@@ -3581,6 +3581,54 @@ def _apply_v67(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_v68(conn: sqlite3.Connection) -> None:
+    """
+    v68（srct-identity-repair 批 2）：pool_states 开奖时刻日精度诚实化。
+
+    官方 ``lotteryDrawTime`` 只有日精度（htft6 3,629 期实测全为 10 字符
+    日期），旧导入器按北京 00:00 展开 UTC——533 期的伪 published_at 严格
+    早于销售截止，按字段过滤会让期后派彩混进赛前样本。本迁移：加
+    ``published_date``（北京日历日）列 + 一次性治愈存量 CST 零点行
+    （published_at 置 NULL、日期移入 published_date）。新增行走解析器
+    ``_cst_publish_date_or_utc``（日精度不再造时刻）。
+    """
+    conn.execute("ALTER TABLE pool_states ADD COLUMN published_date TEXT")
+    conn.execute(
+        """
+        UPDATE pool_states
+        SET published_date = strftime('%Y-%m-%d', published_at, '+8 hours'),
+            published_at = NULL
+        WHERE published_at LIKE '%T16:00:00%'
+        """
+    )
+
+
+def _apply_v69(conn: sqlite3.Connection) -> None:
+    """
+    v69（srct-identity-repair 批 2）：彩池状态隔离登记表。
+
+    ``pool_state_quarantine`` = 期级"官方数值待核/不可信"登记（spec 批 2
+    「无法取得原证则隔离」的机器可读落点；GOALS4 22 期错键行治愈通道
+    使用）。当前态登记（UNIQUE 市场期号）：reason/detail 描述隔离因，
+    ``resolved_at`` 留复核后解除的记录位（不直接关闭——取得原证治愈后
+    写解除，隔离史保留）。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS pool_state_quarantine (
+            id INTEGER PRIMARY KEY,
+            market_code TEXT NOT NULL,
+            period_no TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT,
+            UNIQUE (market_code, period_no)
+        )
+        """
+    )
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3649,6 +3697,8 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (65, _apply_v65),
     (66, _apply_v66),
     (67, _apply_v67),
+    (68, _apply_v68),
+    (69, _apply_v69),
 )
 
 

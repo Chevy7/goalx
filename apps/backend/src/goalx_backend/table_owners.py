@@ -31,6 +31,8 @@ OWNERS: dict[str, set[str]] = {
         # 票 43：彩池域表归 data/pool.py
         "pool_periods",
         "pool_states",
+        # srct-identity-repair 批 2：期级状态隔离登记（data/pool.py，v69）
+        "pool_state_quarantine",
         "public_shares",
         "pool_matches",
         "pool_sync_runs",

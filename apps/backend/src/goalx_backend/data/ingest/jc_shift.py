@@ -39,10 +39,19 @@ from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc, srct, srct_shift
 from goalx_backend.data.ingest.sporttery import fetch_calculator
+from goalx_backend.data.jc_srct_identity import jc_result_published
 
 # 收口判定缓冲：开球后 30 分钟再收（足球 90'+，SP 冻结于停售故任意时点
 # 等价，缓冲只避开赛中请求的无意义消耗）
 FINALIZE_GRACE = 30 * 60
+# 结算补拍窗（srct-identity-repair 批 2）：收口拍抓到的响应缺开奖组合
+# （matchResultList 空——sectionsNo999 是赛中动态截面），开奖发布后再拍
+# 终态版，bronze latest-per-sid 收敛到结算行（身份面/h8 面终态闸的供给侧
+# 配套）。窗口与次数有界：改期/长尾不无限烧请求（超龄未结算留审计面
+# unsettled，不硬凑）。
+SETTLE_MIN_AGE = 3 * 60 * 60
+SETTLE_MAX_AGE = 14 * 24 * 60 * 60
+SETTLE_MAX_TRIES = 10
 
 
 @dataclass
@@ -54,6 +63,7 @@ class JcShiftStats:
     daily_beats: int = 0
     close_beats: int = 0
     finalized: int = 0
+    settle_beats: int = 0  # 结算补拍（批 2）
     requests: int = 0
     raw_new: int = 0
     failed: dict[str, str] = field(default_factory=dict)
@@ -111,6 +121,24 @@ def daily_key(match_id: str, day: str, slot: str) -> str:
 def close_key(match_id: str) -> str:
     """JC 临场拍 raw 键。"""
     return f"{match_id}@close"
+
+
+def settle_key(match_id: str, day: str) -> str:
+    """JC 结算补拍 raw 键（一日一拍，批 2）。"""
+    return f"{match_id}@settle-{day}"
+
+
+def _raw_result_published(store: CorpusStore, key: str) -> bool | None:
+    """
+    读回 raw 工件并测开奖组合（本地零网络）。
+
+    None = 工件缺/读回失败（调用方按未到处理）；False = 未见组合。
+    """
+    try:
+        body = store.read_raw(jc.JC_PROVIDER, jc.SP_DATASET, key, ext=".json")
+        return jc_result_published(jc.parse_fixed_bonus(body))
+    except (OSError, ValueError, jc.JcContentError):
+        return None
 
 
 def _beat(
@@ -243,4 +271,36 @@ def run_jc_beats(  # noqa: C901, PLR0912, PLR0915 拍决策分支随四类拍累
             stats.finalized += 1
             store.upsert_jc_shift_match({**row, "finalized": 1})
             sleeper(3.2)
+    # 结算补拍（批 2）：收口行末版未见开奖组合 → 裸键先读（可能手工收口
+    # 时已结算），仍未到则按日补拍终态版，见组合即 settled 停拍
+    for match_id, row in known.items():
+        if not row.get("finalized") or row.get("settled"):
+            continue
+        tries_raw = row.get("settle_tries")
+        tries = tries_raw if isinstance(tries_raw, int) else 0
+        if tries >= SETTLE_MAX_TRIES:
+            continue
+        kickoff_raw = row.get("kickoff_utc")
+        if not kickoff_raw:
+            continue
+        kickoff = datetime.fromisoformat(str(kickoff_raw))
+        age = now.timestamp() - kickoff.timestamp()
+        if not SETTLE_MIN_AGE <= age <= SETTLE_MAX_AGE:
+            continue
+        if _raw_result_published(store, match_id) is True:
+            store.upsert_jc_shift_match({**row, "settled": 1})
+            continue
+        key = settle_key(match_id, beijing_now.date().isoformat())
+        if store.has(jc.JC_PROVIDER, jc.SP_DATASET, key):
+            continue  # 今日已试过（响应仍无组合——明日再试）
+        tries += 1
+        if _beat(store, settings, client, match_id, key, stats, budget):
+            stats.settle_beats += 1
+            settled = _raw_result_published(store, key) is True
+            store.upsert_jc_shift_match(
+                {**row, "settled": 1 if settled else 0, "settle_tries": tries}
+            )
+            sleeper(3.2)
+        else:
+            store.upsert_jc_shift_match({**row, "settle_tries": tries})
     return stats

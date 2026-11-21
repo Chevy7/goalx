@@ -147,8 +147,9 @@ def test_displacement_segments_join_and_gate() -> None:
 # ---- 库面 fixture：已结算竞彩场（test_edge_scan 同款种子形态） ----
 
 
-def _jc_payload(day: str, *, hg: int, ag: int) -> dict[str, Any]:
-    """bronze 形态 payload（SP 末笔+官方比分同一行）。"""
+def _jc_payload(day: str, *, hg: int, ag: int, settled: bool = True) -> dict[str, Any]:
+    """bronze 形态 payload（SP 末笔+官方比分同一行；批 2 起比分须带
+    开奖组合佐证才进面——settled=False 即收口拍赛中截面形态）。"""
     return {
         "oddsHistory": {
             "hadList": [
@@ -161,6 +162,9 @@ def _jc_payload(day: str, *, hg: int, ag: int) -> dict[str, Any]:
                 }
             ]
         },
+        "matchResultList": (
+            [{"poolCode": "HAD", "code": "H", "combination": "3"}] if settled else []
+        ),
         "sectionsNo999": f"{hg}:{ag}",
     }
 
@@ -707,7 +711,14 @@ def test_jc_face_from_payloads_splits_window_baseline_and_guards() -> None:
     win_rows, win_probs, base_rows, cov = h8_drift.jc_face_from_payloads(
         payloads, window_from=window_from, window_end=window_end
     )
-    assert cov == {"n_bronze": 5, "n_had": 5, "n_scored": 3, "n_win": 1, "n_base": 1}
+    assert cov == {
+        "n_bronze": 5,
+        "n_had": 5,
+        "n_scored": 3,
+        "n_win": 1,
+        "n_base": 1,
+        "n_unsettled": 0,
+    }
     assert len(win_rows) == 3
     assert len(base_rows) == 3
     assert len(win_probs) == 1

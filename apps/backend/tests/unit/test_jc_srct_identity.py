@@ -81,8 +81,13 @@ def seed_jc(
     home_abbrev: str | None = None,
     away_abbrev: str | None = None,
     is_cancel: int = 0,
+    settled: bool = True,
 ) -> None:
-    """bronze jc/sp_history 一行（oddsHistory 身份字段+hadList 变价日）。"""
+    """bronze jc/sp_history 一行（oddsHistory 身份字段+hadList 变价日）。
+
+    ``settled``=末版响应是否带开奖组合（批 2 终态闸：数字比分无组合
+    =赛中动态截面，score_check 判 unsettled 不判 ok/mismatch）。
+    """
     store.append_bronze(
         "jc",
         "sp_history",
@@ -109,7 +114,11 @@ def seed_jc(
                         "leagueId": "1",
                         "hadList": _odds_rows(dates),
                     },
-                    "matchResultList": [],
+                    "matchResultList": (
+                        [{"poolCode": "HAD", "code": "H", "combination": "3"}]
+                        if settled
+                        else []
+                    ),
                     "sectionsNo999": score,
                 },
             }

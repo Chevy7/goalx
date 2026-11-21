@@ -109,7 +109,9 @@ CREATE TABLE IF NOT EXISTS srct_season_probe_months (
 )
 """
 # 票 71 JC 当期拍：matchId 建档（kickoff 取自 calculator 发现响应；收口
-# 判据=开球已过而裸键 raw 缺——fixedBonus 存档永在，赛后任意时点可收）
+# 判据=开球已过而裸键 raw 缺——fixedBonus 存档永在，赛后任意时点可收）。
+# 批 2 结算补拍列：settled=末版响应已见开奖组合（终态到齐停补拍）；
+# settle_tries=补拍累计次数（有界重试，改期/长尾不无限烧请求）
 _JC_SHIFT_MATCHES_SQL = """
 CREATE TABLE IF NOT EXISTS jc_shift_matches (
     match_id TEXT PRIMARY KEY,
@@ -121,7 +123,9 @@ CREATE TABLE IF NOT EXISTS jc_shift_matches (
     last_seen_at TEXT,
     beats INTEGER NOT NULL DEFAULT 0,
     finalized INTEGER NOT NULL DEFAULT 0,
-    code TEXT
+    code TEXT,
+    settled INTEGER NOT NULL DEFAULT 0,
+    settle_tries INTEGER NOT NULL DEFAULT 0
 )
 """
 # 票 67 JC 回填日账（done 日不重枚举——十年一轮后真零请求心跳的前提）
@@ -179,6 +183,13 @@ _GUARDIAN_BOUNDARY_ALTER_SQL = (
 # 2026-11-01 追加列（票 05 发现面补缺）：JC 当期拍行带竞彩编号——bfdata
 # 编号直连的本地侧键（编号是 JC 侧身份，matchId 是 calculator 内部 id）
 _JC_CODE_ALTER_SQL = "ALTER TABLE jc_shift_matches ADD COLUMN code TEXT"
+# srct-identity-repair 批 2 追加列：结算补拍状态（老 checkpoint 库升级）
+_JC_SETTLED_ALTER_SQL = (
+    "ALTER TABLE jc_shift_matches ADD COLUMN settled INTEGER NOT NULL DEFAULT 0"
+)
+_JC_SETTLE_TRIES_ALTER_SQL = (
+    "ALTER TABLE jc_shift_matches ADD COLUMN settle_tries INTEGER NOT NULL DEFAULT 0"
+)
 
 
 def _ensure_boundary_column(conn: sqlite3.Connection) -> None:
@@ -193,6 +204,15 @@ def _ensure_jc_code_column(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(jc_shift_matches)")}
     if "code" not in cols:
         conn.execute(_JC_CODE_ALTER_SQL)
+
+
+def _ensure_jc_settle_columns(conn: sqlite3.Connection) -> None:
+    """幂等补齐 jc_shift_matches 结算补拍列（批 2；老 checkpoint 库升级）。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(jc_shift_matches)")}
+    if "settled" not in cols:
+        conn.execute(_JC_SETTLED_ALTER_SQL)
+    if "settle_tries" not in cols:
+        conn.execute(_JC_SETTLE_TRIES_ALTER_SQL)
 
 
 def _ensure_remat_token_column(conn: sqlite3.Connection) -> None:
@@ -368,6 +388,7 @@ def _create_checkpoint_tables(conn: sqlite3.Connection) -> None:
         conn.execute(ddl)
     _ensure_boundary_column(conn)
     _ensure_jc_code_column(conn)
+    _ensure_jc_settle_columns(conn)
     _ensure_remat_token_column(conn)
     conn.commit()
 
@@ -949,8 +970,14 @@ class CorpusStore:
             "last_seen_at",
             "finalized",
             "code",
+            "settled",
+            "settle_tries",
         )
-        values = tuple(row.get(c) for c in columns)
+        # 结算补拍两列缺省 0（旧调用点不传时不置 NULL——NOT NULL 列）
+        values = tuple(
+            (row.get(c) or 0) if c in ("settled", "settle_tries") else row.get(c)
+            for c in columns
+        )
         updates = ",".join(f"{c}=excluded.{c}" for c in columns if c != "match_id")
         self._checkpoint().execute(
             # 列名来自模块常量元组，非用户输入；first_seen_at 插入盖戳、更新保留

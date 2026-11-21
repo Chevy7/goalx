@@ -259,3 +259,151 @@ def test_run_shift_absorbs_jc_phase(tmp_path: Path) -> None:
     assert stats.jc_open_beats == 1
     assert stats.requests == 3  # BaSID 入口 + calculator 发现 + fixedBonus 开售拍
     assert store.has(jc.JC_PROVIDER, jc.SP_DATASET, "2041691@open")
+
+
+# —— 结算补拍（srct-identity-repair 批 2）——————————————————————
+
+
+def _settled_fixed_body() -> bytes:
+    """开奖后终态版响应：matchResultList 带组合（终态佐证谓词命中）。"""
+    return json.dumps(
+        {
+            "success": True,
+            "value": {
+                "isCancel": 0,
+                "matchResultList": [
+                    {"poolCode": "HAD", "code": "H", "combination": "3"}
+                ],
+                "sectionsNo999": "2:0",
+                "oddsHistory": {
+                    "matchId": 2041691,
+                    "homeTeamAbbName": "意大利",
+                    "awayTeamAbbName": "比利时",
+                    "leagueAbbName": "欧国联",
+                    "hadList": [_HAD_T2],
+                },
+            },
+        },
+        ensure_ascii=False,
+    ).encode()
+
+
+KICKOFF_UTC = datetime(2026, 9, 25, 18, 45, tzinfo=UTC)  # 京 09-26 02:45
+
+
+def test_settle_beat_lands_terminal_version_and_stops(tmp_path: Path) -> None:
+    """收口拍抓到赛中截面 → +3h 结算补拍终态版（见组合即 settled 停拍）。"""
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    unsettled = _client()  # 收口/首拍响应：无 matchResultList（赛中截面形态）
+    settled_client = _client(fixed_responses=[_settled_fixed_body()])
+    jc_shift.run_jc_beats(store, settings, unsettled, now=NOW, sleeper=lambda _s: None)
+    jc_shift.run_jc_beats(
+        store,
+        settings,
+        unsettled,
+        now=KICKOFF_UTC + timedelta(minutes=75),
+        sleeper=lambda _s: None,
+    )  # 收口（age 75min > 30min 缓冲；<3h 结算窗不补拍）
+    row = store.jc_shift_matches()["2041691"]
+    assert row["finalized"] == 1
+    assert row["settled"] == 0
+    settle_at = KICKOFF_UTC + timedelta(hours=4)  # 北京 09-26 → @settle-20260926
+    stats = jc_shift.run_jc_beats(
+        store, settings, settled_client, now=settle_at, sleeper=lambda _s: None
+    )
+    assert stats.settle_beats == 1
+    row = store.jc_shift_matches()["2041691"]
+    assert row["settled"] == 1
+    assert row["settle_tries"] == 1
+    assert store.has(jc.JC_PROVIDER, jc.SP_DATASET, "2041691@settle-2026-09-26")
+    # settled 后再跑：零补拍（只余发现请求）
+    stats2 = jc_shift.run_jc_beats(
+        store,
+        settings,
+        settled_client,
+        now=settle_at + timedelta(hours=1),
+        sleeper=lambda _s: None,
+    )
+    assert stats2.settle_beats == 0
+    assert stats2.requests == 1
+
+
+def test_settle_beat_once_per_day_and_bounded_tries(tmp_path: Path) -> None:
+    """一日一拍（同日重跑零请求）+ 次数有界（超限不再烧请求）。"""
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    unsettled = _client()
+    jc_shift.run_jc_beats(store, settings, unsettled, now=NOW, sleeper=lambda _s: None)
+    jc_shift.run_jc_beats(
+        store,
+        settings,
+        unsettled,
+        now=KICKOFF_UTC + timedelta(minutes=75),
+        sleeper=lambda _s: None,
+    )
+    day1 = KICKOFF_UTC + timedelta(hours=4)
+    stats = jc_shift.run_jc_beats(
+        store, settings, unsettled, now=day1, sleeper=lambda _s: None
+    )
+    assert stats.settle_beats == 1
+    # 同日再跑：@settle-{day} 已在 → 不重试（响应仍无组合，明日再试）
+    stats_same_day = jc_shift.run_jc_beats(
+        store,
+        settings,
+        unsettled,
+        now=day1 + timedelta(hours=1),
+        sleeper=lambda _s: None,
+    )
+    assert stats_same_day.settle_beats == 0
+    # 次数有界（monkeypatch 上限=1）：次日不再补拍
+    import goalx_backend.data.ingest.jc_shift as mod
+
+    original = mod.SETTLE_MAX_TRIES
+    mod.SETTLE_MAX_TRIES = 1
+    try:
+        day2 = KICKOFF_UTC + timedelta(days=1, hours=1)
+        stats_day2 = jc_shift.run_jc_beats(
+            store, settings, unsettled, now=day2, sleeper=lambda _s: None
+        )
+        assert stats_day2.settle_beats == 0
+    finally:
+        mod.SETTLE_MAX_TRIES = original
+    row = store.jc_shift_matches()["2041691"]
+    assert row["settled"] == 0
+    assert row["settle_tries"] == 1
+
+
+def test_settle_pass_marks_already_settled_bare_key_without_beat(
+    tmp_path: Path,
+) -> None:
+    """裸键已是结算版（手工收口/票 70 先采）→ 只读标记，零补拍请求。"""
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    body = _settled_fixed_body()
+    store.ingest_raw(jc.JC_PROVIDER, jc.SP_DATASET, "2041691", body, ext=".json")
+    store.upsert_jc_shift_match(
+        {
+            "match_id": "2041691",
+            "league": "欧国联",
+            "home": "意大利",
+            "away": "比利时",
+            "kickoff_utc": KICKOFF_UTC.isoformat(),
+            "beats": 0,
+            "finalized": 1,
+            "code": "周五008",
+        }
+    )
+    empty_calc = {"errorCode": 0, "value": {"matchInfoList": [], "totalCount": 0}}
+    stats = jc_shift.run_jc_beats(
+        store,
+        settings,
+        _client(calc=empty_calc),
+        now=KICKOFF_UTC + timedelta(hours=4),
+        sleeper=lambda _s: None,
+    )
+    assert stats.settle_beats == 0
+    assert stats.requests == 1  # 仅发现（在售面空）（在售面空）
+    row = store.jc_shift_matches()["2041691"]
+    assert row["settled"] == 1
+    assert row["settle_tries"] == 0

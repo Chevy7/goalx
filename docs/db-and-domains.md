@@ -307,6 +307,9 @@ erDiagram
     pool_picks {
         INTEGER id PK
     }
+    pool_state_quarantine {
+        INTEGER id PK
+    }
     pool_states {
         INTEGER pool_period_id PK
     }
@@ -970,7 +973,23 @@ append-only 触发器：`srcb_change_runs_no_delete`、`srcb_change_runs_no_upda
 | `rollover_in` | REAL | — |
 | `prize_tiers` | TEXT | — |
 | `published_at` | TEXT | — |
+| `published_date` | TEXT | — |
 <!-- schema-doc:END:table:pool_states -->
+<!-- schema-doc:BEGIN:table:pool_state_quarantine -->
+#### `pool_state_quarantine`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `market_code` | TEXT | NOT NULL |
+| `period_no` | TEXT | NOT NULL |
+| `reason` | TEXT | NOT NULL |
+| `detail` | TEXT | NOT NULL，DEFAULT '' |
+| `created_at` | TEXT | NOT NULL |
+| `resolved_at` | TEXT | — |
+
+唯一键 `UNIQUE(`market_code`, `period_no`)`
+<!-- schema-doc:END:table:pool_state_quarantine -->
 <!-- schema-doc:BEGIN:table:public_shares -->
 #### `public_shares`
 

@@ -1,0 +1,3087 @@
+{
+  "finalize_conflicts": {
+    "draw_results_total": 681,
+    "with_jc_id": 659,
+    "void_rows": 2,
+    "parseable": 654,
+    "conflicts": 108,
+    "conflicts_missing_settlement": 108,
+    "conflicts_within_120min": 108,
+    "dispositions": {
+      "in_play_snapshot": 108
+    },
+    "items": [
+      {
+        "jc_match_id": "2041706",
+        "fixture_id": 168,
+        "kickoff_utc": "2026-09-26T06:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041707",
+        "fixture_id": 169,
+        "kickoff_utc": "2026-09-26T08:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041708",
+        "fixture_id": 170,
+        "kickoff_utc": "2026-09-26T08:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041709",
+        "fixture_id": 171,
+        "kickoff_utc": "2026-09-26T08:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041710",
+        "fixture_id": 172,
+        "kickoff_utc": "2026-09-26T08:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "5:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041711",
+        "fixture_id": 173,
+        "kickoff_utc": "2026-09-26T08:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041712",
+        "fixture_id": 174,
+        "kickoff_utc": "2026-09-26T10:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041714",
+        "fixture_id": 176,
+        "kickoff_utc": "2026-09-26T14:30:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041725",
+        "fixture_id": 189,
+        "kickoff_utc": "2026-09-26T23:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "4:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 31.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041726",
+        "fixture_id": 190,
+        "kickoff_utc": "2026-09-27T00:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041727",
+        "fixture_id": 191,
+        "kickoff_utc": "2026-09-27T00:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041728",
+        "fixture_id": 192,
+        "kickoff_utc": "2026-09-27T01:30:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "3:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041729",
+        "fixture_id": 193,
+        "kickoff_utc": "2026-09-27T02:30:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "3:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041730",
+        "fixture_id": 194,
+        "kickoff_utc": "2026-09-27T02:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041732",
+        "fixture_id": 196,
+        "kickoff_utc": "2026-09-27T11:35:00+00:00",
+        "snapshot_score": "0:2",
+        "official_score": "0:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 55.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041733",
+        "fixture_id": 185,
+        "kickoff_utc": "2026-09-27T12:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041734",
+        "fixture_id": 197,
+        "kickoff_utc": "2026-09-27T16:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041735",
+        "fixture_id": 198,
+        "kickoff_utc": "2026-09-27T16:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041736",
+        "fixture_id": 199,
+        "kickoff_utc": "2026-09-27T16:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2041739",
+        "fixture_id": 195,
+        "kickoff_utc": "2026-09-27T23:00:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.7,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042012",
+        "fixture_id": 250,
+        "kickoff_utc": "2026-10-16T23:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.9,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042019",
+        "fixture_id": 251,
+        "kickoff_utc": "2026-10-17T06:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042021",
+        "fixture_id": 253,
+        "kickoff_utc": "2026-10-17T07:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042022",
+        "fixture_id": 254,
+        "kickoff_utc": "2026-10-17T08:40:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "2:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 50.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042023",
+        "fixture_id": 255,
+        "kickoff_utc": "2026-10-17T10:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "1:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.6,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042081",
+        "fixture_id": 256,
+        "kickoff_utc": "2026-10-17T10:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.6,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042024",
+        "fixture_id": 257,
+        "kickoff_utc": "2026-10-17T11:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 32.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042026",
+        "fixture_id": 258,
+        "kickoff_utc": "2026-10-17T12:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.6,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042028",
+        "fixture_id": 259,
+        "kickoff_utc": "2026-10-17T13:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042080",
+        "fixture_id": 292,
+        "kickoff_utc": "2026-10-19T23:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 90.9,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042107",
+        "fixture_id": 304,
+        "kickoff_utc": "2026-10-21T10:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042108",
+        "fixture_id": 305,
+        "kickoff_utc": "2026-10-21T10:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042118",
+        "fixture_id": 315,
+        "kickoff_utc": "2026-10-22T00:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042155",
+        "fixture_id": 329,
+        "kickoff_utc": "2026-10-23T09:00:00+00:00",
+        "snapshot_score": "2:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042213",
+        "fixture_id": 368,
+        "kickoff_utc": "2026-10-25T04:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.9,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042214",
+        "fixture_id": 378,
+        "kickoff_utc": "2026-10-25T05:00:00+00:00",
+        "snapshot_score": "1:1",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.8,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042215",
+        "fixture_id": 369,
+        "kickoff_utc": "2026-10-25T07:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "6:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.6,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042216",
+        "fixture_id": 370,
+        "kickoff_utc": "2026-10-25T07:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.6,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042217",
+        "fixture_id": 371,
+        "kickoff_utc": "2026-10-25T11:15:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 46.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042218",
+        "fixture_id": 372,
+        "kickoff_utc": "2026-10-25T11:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 31.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042219",
+        "fixture_id": 379,
+        "kickoff_utc": "2026-10-25T13:00:00+00:00",
+        "snapshot_score": "2:0",
+        "official_score": "4:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.6,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042220",
+        "fixture_id": 380,
+        "kickoff_utc": "2026-10-25T13:00:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.6,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042221",
+        "fixture_id": 381,
+        "kickoff_utc": "2026-10-25T13:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.7,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042222",
+        "fixture_id": 373,
+        "kickoff_utc": "2026-10-25T13:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042223",
+        "fixture_id": 382,
+        "kickoff_utc": "2026-10-25T13:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.7,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042224",
+        "fixture_id": 374,
+        "kickoff_utc": "2026-10-25T14:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042225",
+        "fixture_id": 383,
+        "kickoff_utc": "2026-10-25T14:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042226",
+        "fixture_id": 384,
+        "kickoff_utc": "2026-10-25T14:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042227",
+        "fixture_id": 375,
+        "kickoff_utc": "2026-10-25T14:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042228",
+        "fixture_id": 385,
+        "kickoff_utc": "2026-10-25T14:00:00+00:00",
+        "snapshot_score": "1:1",
+        "official_score": "4:4",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042229",
+        "fixture_id": 386,
+        "kickoff_utc": "2026-10-25T14:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042230",
+        "fixture_id": 387,
+        "kickoff_utc": "2026-10-25T14:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042241",
+        "fixture_id": 396,
+        "kickoff_utc": "2026-10-26T01:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042245",
+        "fixture_id": 400,
+        "kickoff_utc": "2026-10-26T23:00:00+00:00",
+        "snapshot_score": "2:1",
+        "official_score": "3:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 90.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042293",
+        "fixture_id": 401,
+        "kickoff_utc": "2026-10-27T12:15:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "2:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 45.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042301",
+        "fixture_id": 409,
+        "kickoff_utc": "2026-10-28T10:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042302",
+        "fixture_id": 410,
+        "kickoff_utc": "2026-10-28T10:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042303",
+        "fixture_id": 411,
+        "kickoff_utc": "2026-10-28T10:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "4:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042316",
+        "fixture_id": 424,
+        "kickoff_utc": "2026-10-28T22:30:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 91.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042317",
+        "fixture_id": 425,
+        "kickoff_utc": "2026-10-28T23:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 31.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042318",
+        "fixture_id": 427,
+        "kickoff_utc": "2026-10-29T16:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:4",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042323",
+        "fixture_id": 432,
+        "kickoff_utc": "2026-10-30T00:30:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042355",
+        "fixture_id": 433,
+        "kickoff_utc": "2026-10-30T09:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042366",
+        "fixture_id": 444,
+        "kickoff_utc": "2026-10-30T23:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 91.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042385",
+        "fixture_id": 445,
+        "kickoff_utc": "2026-10-31T05:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:4",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.8,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042386",
+        "fixture_id": 446,
+        "kickoff_utc": "2026-10-31T05:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.8,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042387",
+        "fixture_id": 447,
+        "kickoff_utc": "2026-10-31T07:00:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "4:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 61.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042388",
+        "fixture_id": 448,
+        "kickoff_utc": "2026-10-31T07:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 31.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042390",
+        "fixture_id": 450,
+        "kickoff_utc": "2026-10-31T12:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 32.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042391",
+        "fixture_id": 488,
+        "kickoff_utc": "2026-10-31T12:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 32.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042392",
+        "fixture_id": 451,
+        "kickoff_utc": "2026-10-31T13:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042393",
+        "fixture_id": 452,
+        "kickoff_utc": "2026-10-31T14:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.5,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042394",
+        "fixture_id": 453,
+        "kickoff_utc": "2026-10-31T14:30:00+00:00",
+        "snapshot_score": "1:2",
+        "official_score": "2:4",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042395",
+        "fixture_id": 454,
+        "kickoff_utc": "2026-10-31T14:30:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "0:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042396",
+        "fixture_id": 455,
+        "kickoff_utc": "2026-10-31T14:30:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "1:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042398",
+        "fixture_id": 457,
+        "kickoff_utc": "2026-10-31T14:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042399",
+        "fixture_id": 458,
+        "kickoff_utc": "2026-10-31T15:00:00+00:00",
+        "snapshot_score": "2:0",
+        "official_score": "3:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042400",
+        "fixture_id": 459,
+        "kickoff_utc": "2026-10-31T15:00:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042401",
+        "fixture_id": 460,
+        "kickoff_utc": "2026-10-31T15:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "2:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042402",
+        "fixture_id": 461,
+        "kickoff_utc": "2026-10-31T15:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042403",
+        "fixture_id": 489,
+        "kickoff_utc": "2026-10-31T15:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042404",
+        "fixture_id": 462,
+        "kickoff_utc": "2026-10-31T15:15:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 45.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042413",
+        "fixture_id": 471,
+        "kickoff_utc": "2026-11-01T05:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.7,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042414",
+        "fixture_id": 490,
+        "kickoff_utc": "2026-11-01T05:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.8,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042416",
+        "fixture_id": 472,
+        "kickoff_utc": "2026-11-01T07:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "0:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042417",
+        "fixture_id": 473,
+        "kickoff_utc": "2026-11-01T08:00:00+00:00",
+        "snapshot_score": "3:0",
+        "official_score": "4:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.4,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042418",
+        "fixture_id": 474,
+        "kickoff_utc": "2026-11-01T11:15:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 45.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042420",
+        "fixture_id": 476,
+        "kickoff_utc": "2026-11-01T13:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "3:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042421",
+        "fixture_id": 492,
+        "kickoff_utc": "2026-11-01T13:00:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "1:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.3,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042422",
+        "fixture_id": 477,
+        "kickoff_utc": "2026-11-01T13:30:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "0:9",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.8,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042423",
+        "fixture_id": 493,
+        "kickoff_utc": "2026-11-01T13:30:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "3:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.9,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042424",
+        "fixture_id": 494,
+        "kickoff_utc": "2026-11-01T14:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042425",
+        "fixture_id": 478,
+        "kickoff_utc": "2026-11-01T14:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042426",
+        "fixture_id": 479,
+        "kickoff_utc": "2026-11-01T14:30:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042427",
+        "fixture_id": 480,
+        "kickoff_utc": "2026-11-01T15:45:00+00:00",
+        "snapshot_score": "1:2",
+        "official_score": "2:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 45.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042438",
+        "fixture_id": 498,
+        "kickoff_utc": "2026-11-02T16:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "4:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042495",
+        "fixture_id": 515,
+        "kickoff_utc": "2026-11-03T07:45:00+00:00",
+        "snapshot_score": "0:2",
+        "official_score": "2:4",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 45.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042496",
+        "fixture_id": 516,
+        "kickoff_utc": "2026-11-03T10:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042497",
+        "fixture_id": 517,
+        "kickoff_utc": "2026-11-03T12:15:00+00:00",
+        "snapshot_score": "3:2",
+        "official_score": "7:4",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 45.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042506",
+        "fixture_id": 518,
+        "kickoff_utc": "2026-11-04T10:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "3:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042518",
+        "fixture_id": 531,
+        "kickoff_utc": "2026-11-05T10:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.1,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042529",
+        "fixture_id": 530,
+        "kickoff_utc": "2026-11-05T22:30:00+00:00",
+        "snapshot_score": "4:1",
+        "official_score": "6:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 90.7,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042555",
+        "fixture_id": 543,
+        "kickoff_utc": "2026-11-06T08:40:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "4:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 50.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042568",
+        "fixture_id": 556,
+        "kickoff_utc": "2026-11-06T23:00:00+00:00",
+        "snapshot_score": "0:2",
+        "official_score": "0:3",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 61.0,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042582",
+        "fixture_id": 557,
+        "kickoff_utc": "2026-11-07T05:00:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 31.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042583",
+        "fixture_id": 558,
+        "kickoff_utc": "2026-11-07T05:00:00+00:00",
+        "snapshot_score": "0:1",
+        "official_score": "1:2",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 31.2,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042584",
+        "fixture_id": 559,
+        "kickoff_utc": "2026-11-07T07:00:00+00:00",
+        "snapshot_score": "1:0",
+        "official_score": "2:1",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 60.8,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      },
+      {
+        "jc_match_id": "2042585",
+        "fixture_id": 560,
+        "kickoff_utc": "2026-11-07T07:30:00+00:00",
+        "snapshot_score": "0:0",
+        "official_score": "1:0",
+        "draw_source": "sporttery.cn",
+        "capture_delta_min": 30.9,
+        "settlement_published": false,
+        "disposition": "in_play_snapshot"
+      }
+    ]
+  },
+  "bridge_conflicts": {
+    "baseline_conflicts": 88,
+    "families": {
+      "in_play_mid_capture": 62,
+      "settled_agree": 24,
+      "settled_conflict_review": 0,
+      "admin_judgment": 2
+    },
+    "draw_result_cross_check": {
+      "linked": 61,
+      "srct_agree": 61
+    },
+    "items": [
+      {
+        "jc_match_id": "1000832",
+        "sid": "1915276",
+        "jc_score": "0:0",
+        "settlement_published": true,
+        "capture_delta_min": 3165764.4,
+        "new_score_check": "mismatch",
+        "family": "admin_judgment",
+        "admin_note": "维罗纳–罗马 2020-09-20：竞彩结算 0:0，意足协判罗马 0:3 负"
+      },
+      {
+        "jc_match_id": "2042024",
+        "sid": "3003912",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 32.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042025",
+        "sid": "3008276",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 32.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042026",
+        "sid": "3013725",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.6,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042027",
+        "sid": "2912914",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.7,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042028",
+        "sid": "2993823",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.4,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042030",
+        "sid": "3018835",
+        "jc_score": "2:0",
+        "settlement_published": false,
+        "capture_delta_min": 32.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042031",
+        "sid": "3018839",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 32.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042032",
+        "sid": "3018837",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 32.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042033",
+        "sid": "3018836",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 32.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042035",
+        "sid": "3003910",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042036",
+        "sid": "3003915",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042037",
+        "sid": "3003913",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042039",
+        "sid": "2995369",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 45.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042040",
+        "sid": "2993816",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042051",
+        "sid": "2996175",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 46.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042052",
+        "sid": "2993822",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 31.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042053",
+        "sid": "3013728",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042056",
+        "sid": "2912918",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.5,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042057",
+        "sid": "3003914",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.9,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042058",
+        "sid": "3003909",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 31.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042059",
+        "sid": "2993817",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.9,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042060",
+        "sid": "2995362",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 31.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042061",
+        "sid": "3018831",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 30.6,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042062",
+        "sid": "3013723",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 45.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042063",
+        "sid": "2996178",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 45.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042064",
+        "sid": "2995366",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 45.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042065",
+        "sid": "3003917",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042066",
+        "sid": "3018833",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 60.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042217",
+        "sid": "2996183",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 46.4,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042218",
+        "sid": "2993829",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 31.4,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042219",
+        "sid": "3013733",
+        "jc_score": "2:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.6,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042222",
+        "sid": "2996185",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.5,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042223",
+        "sid": "2912825",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.7,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042224",
+        "sid": "3003924",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042225",
+        "sid": "3003923",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042226",
+        "sid": "3003927",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042227",
+        "sid": "2993828",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042228",
+        "sid": "2993825",
+        "jc_score": "1:1",
+        "settlement_published": false,
+        "capture_delta_min": 30.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042229",
+        "sid": "2995376",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042230",
+        "sid": "3018844",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042390",
+        "sid": "3003932",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 32.5,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042391",
+        "sid": "3008298",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 32.5,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042392",
+        "sid": "3013748",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.4,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042393",
+        "sid": "2993847",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 30.5,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042394",
+        "sid": "3018850",
+        "jc_score": "1:2",
+        "settlement_published": false,
+        "capture_delta_min": 60.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042395",
+        "sid": "3018855",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 60.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042396",
+        "sid": "3018849",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042398",
+        "sid": "3018857",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.4,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042399",
+        "sid": "3003933",
+        "jc_score": "2:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042400",
+        "sid": "3003929",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042401",
+        "sid": "3003934",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 60.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042402",
+        "sid": "3003931",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042403",
+        "sid": "2912925",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.4,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042404",
+        "sid": "3013750",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 45.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042418",
+        "sid": "2996193",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 45.0,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042420",
+        "sid": "3013747",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.3,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042422",
+        "sid": "2996194",
+        "jc_score": "0:1",
+        "settlement_published": false,
+        "capture_delta_min": 30.8,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042423",
+        "sid": "2912924",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.9,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042424",
+        "sid": "2993849",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042425",
+        "sid": "2993851",
+        "jc_score": "0:0",
+        "settlement_published": false,
+        "capture_delta_min": 30.2,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042426",
+        "sid": "3018856",
+        "jc_score": "1:0",
+        "settlement_published": false,
+        "capture_delta_min": 60.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042427",
+        "sid": "2996196",
+        "jc_score": "1:2",
+        "settlement_published": false,
+        "capture_delta_min": 45.1,
+        "new_score_check": "unsettled",
+        "family": "in_play_mid_capture"
+      },
+      {
+        "jc_match_id": "2042587",
+        "sid": "3003945",
+        "jc_score": "1:0",
+        "settlement_published": true,
+        "capture_delta_min": 19950.2,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042588",
+        "sid": "3008324",
+        "jc_score": "1:2",
+        "settlement_published": true,
+        "capture_delta_min": 19951.9,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042589",
+        "sid": "3013756",
+        "jc_score": "1:2",
+        "settlement_published": true,
+        "capture_delta_min": 19920.3,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042591",
+        "sid": "2993856",
+        "jc_score": "1:0",
+        "settlement_published": true,
+        "capture_delta_min": 19860.4,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042592",
+        "sid": "3018865",
+        "jc_score": "5:2",
+        "settlement_published": true,
+        "capture_delta_min": 19830.5,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042593",
+        "sid": "3018864",
+        "jc_score": "2:2",
+        "settlement_published": true,
+        "capture_delta_min": 19830.5,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042594",
+        "sid": "3018858",
+        "jc_score": "2:1",
+        "settlement_published": true,
+        "capture_delta_min": 19830.5,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042595",
+        "sid": "3018863",
+        "jc_score": "1:2",
+        "settlement_published": true,
+        "capture_delta_min": 19830.6,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042596",
+        "sid": "3003939",
+        "jc_score": "1:0",
+        "settlement_published": true,
+        "capture_delta_min": 19800.7,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042597",
+        "sid": "3003943",
+        "jc_score": "1:1",
+        "settlement_published": true,
+        "capture_delta_min": 19800.7,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042598",
+        "sid": "3008329",
+        "jc_score": "2:1",
+        "settlement_published": true,
+        "capture_delta_min": 19801.9,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042601",
+        "sid": "2996198",
+        "jc_score": "2:2",
+        "settlement_published": true,
+        "capture_delta_min": 19770.8,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042617",
+        "sid": "2993861",
+        "jc_score": "1:1",
+        "settlement_published": true,
+        "capture_delta_min": 18571.4,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042618",
+        "sid": "3013754",
+        "jc_score": "0:2",
+        "settlement_published": true,
+        "capture_delta_min": 18481.5,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042620",
+        "sid": "2996203",
+        "jc_score": "2:2",
+        "settlement_published": true,
+        "capture_delta_min": 18451.5,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042621",
+        "sid": "2912936",
+        "jc_score": "0:2",
+        "settlement_published": true,
+        "capture_delta_min": 18452.3,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042622",
+        "sid": "3003948",
+        "jc_score": "1:0",
+        "settlement_published": true,
+        "capture_delta_min": 18422.4,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042623",
+        "sid": "3003944",
+        "jc_score": "1:2",
+        "settlement_published": true,
+        "capture_delta_min": 18422.4,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042624",
+        "sid": "3003941",
+        "jc_score": "1:3",
+        "settlement_published": true,
+        "capture_delta_min": 18422.5,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042625",
+        "sid": "2993860",
+        "jc_score": "0:1",
+        "settlement_published": true,
+        "capture_delta_min": 18422.5,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042626",
+        "sid": "2993858",
+        "jc_score": "1:2",
+        "settlement_published": true,
+        "capture_delta_min": 18422.6,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042627",
+        "sid": "3018859",
+        "jc_score": "1:2",
+        "settlement_published": true,
+        "capture_delta_min": 18392.6,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042628",
+        "sid": "3013758",
+        "jc_score": "1:0",
+        "settlement_published": true,
+        "capture_delta_min": 18347.7,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "2042630",
+        "sid": "2996205",
+        "jc_score": "4:3",
+        "settlement_published": true,
+        "capture_delta_min": 18316.6,
+        "new_score_check": "ok",
+        "family": "settled_agree"
+      },
+      {
+        "jc_match_id": "83809",
+        "sid": "1274350",
+        "jc_score": "2:1",
+        "settlement_published": true,
+        "capture_delta_min": 5304332.0,
+        "new_score_check": "mismatch",
+        "family": "admin_judgment",
+        "admin_note": "萨索洛–佩斯卡拉 2016-08-29：竞彩结算 2:1，意奥委会判 0:3"
+      }
+    ]
+  },
+  "settled_mismatches": {
+    "total": 24,
+    "families": {
+      "admin_judgment": 2,
+      "review": 22
+    },
+    "items": [
+      {
+        "jc_match_id": "1000832",
+        "sid": "1915276",
+        "league_jc": "意甲",
+        "match": "维罗纳 v 罗马",
+        "kickoff_date": "2020-09-20",
+        "jc_settled_score": "0:0",
+        "srct_final_score": "3:0",
+        "dual_claim_first_sale": false,
+        "family": "admin_judgment",
+        "admin_note": "维罗纳–罗马 2020-09-20：竞彩结算 0:0，意足协判罗马 0:3 负"
+      },
+      {
+        "jc_match_id": "1002939",
+        "sid": "1956256",
+        "league_jc": "美职",
+        "match": "堪萨斯城竞技 v 明尼苏达联",
+        "kickoff_date": "2020-12-08",
+        "jc_settled_score": "0:3",
+        "srct_final_score": "3:2",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "1006941",
+        "sid": "1904133",
+        "league_jc": "英足总杯",
+        "match": "切尔西 v 莱切斯特城",
+        "kickoff_date": "2021-05-19",
+        "jc_settled_score": "0:1",
+        "srct_final_score": "2:1",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "1008208",
+        "sid": "2069105",
+        "league_jc": "奥运女足",
+        "match": "日本女足 v 瑞典女足",
+        "kickoff_date": "2021-08-02",
+        "jc_settled_score": "1:3",
+        "srct_final_score": "0:1",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "101344",
+        "sid": "1412714",
+        "league_jc": "苏联赛杯",
+        "match": "马瑟韦尔 v 凯尔特人",
+        "kickoff_date": "2017-11-30",
+        "jc_settled_score": "0:2",
+        "srct_final_score": "1:1",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "1014456",
+        "sid": "2269940",
+        "league_jc": "欧协联",
+        "match": "比利亚雷亚尔 v 斯普利特海杜克",
+        "kickoff_date": "2022-08-19",
+        "jc_settled_score": "3:1",
+        "srct_final_score": "4:2",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "1026099",
+        "sid": "2604878",
+        "league_jc": "日天皇杯",
+        "match": "川崎前锋 v 大分三神",
+        "kickoff_date": "2024-07-10",
+        "jc_settled_score": "3:1",
+        "srct_final_score": "1:3",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "1027027",
+        "sid": "2661435",
+        "league_jc": "日天皇杯",
+        "match": "京都不死鸟 v 千叶市原",
+        "kickoff_date": "2024-09-18",
+        "jc_settled_score": "0:3",
+        "srct_final_score": "3:0",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "1027133",
+        "sid": "2661437",
+        "league_jc": "日天皇杯",
+        "match": "鹿岛鹿角 v 神户胜利船",
+        "kickoff_date": "2024-09-25",
+        "jc_settled_score": "3:0",
+        "srct_final_score": "0:3",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "110021",
+        "sid": "1593030",
+        "league_jc": "解放者杯",
+        "match": "阿根廷独立 v 桑托斯",
+        "kickoff_date": "2018-08-22",
+        "jc_settled_score": "0:0",
+        "srct_final_score": "3:0",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "114079",
+        "sid": "1584620",
+        "league_jc": "阿根廷杯",
+        "match": "河床 v 拉普拉塔体操",
+        "kickoff_date": "2018-12-03",
+        "jc_settled_score": "2:2",
+        "srct_final_score": "3:1",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "117411",
+        "sid": "1690290",
+        "league_jc": "中国杯",
+        "match": "乌兹别克斯坦 v 乌拉圭",
+        "kickoff_date": "2019-03-25",
+        "jc_settled_score": "0:3",
+        "srct_final_score": "0:4",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "119369",
+        "sid": "1676835",
+        "league_jc": "巴西杯",
+        "match": "桑托斯 v 米内罗竞技",
+        "kickoff_date": "2019-06-10",
+        "jc_settled_score": "1:2",
+        "srct_final_score": "3:1",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "125646",
+        "sid": "1883506",
+        "league_jc": "美职",
+        "match": "西雅图海湾人 v 温哥华白帽",
+        "kickoff_date": "2020-07-27",
+        "jc_settled_score": "3:0",
+        "srct_final_score": "0:0",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "75649",
+        "sid": "1205791",
+        "league_jc": "俱乐部赛",
+        "match": "奥地利维也纳 v 云达不来梅",
+        "kickoff_date": "2016-01-16",
+        "jc_settled_score": "2:2",
+        "srct_final_score": "4:2",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "77366",
+        "sid": "1130493",
+        "league_jc": "英联赛杯",
+        "match": "利物浦 v 曼彻斯特城",
+        "kickoff_date": "2016-03-03",
+        "jc_settled_score": "1:1",
+        "srct_final_score": "3:0",
+        "dual_claim_first_sale": true,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "82127",
+        "sid": "1278560",
+        "league_jc": "俱乐部赛",
+        "match": "梅斯 v 圣旺红星",
+        "kickoff_date": "2016-07-26",
+        "jc_settled_score": "0:1",
+        "srct_final_score": "2:1",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "83809",
+        "sid": "1274350",
+        "league_jc": "意甲",
+        "match": "萨索洛 v 佩斯卡拉",
+        "kickoff_date": "2016-08-29",
+        "jc_settled_score": "2:1",
+        "srct_final_score": "0:3",
+        "dual_claim_first_sale": false,
+        "family": "admin_judgment",
+        "admin_note": "萨索洛–佩斯卡拉 2016-08-29：竞彩结算 2:1，意奥委会判 0:3"
+      },
+      {
+        "jc_match_id": "83894",
+        "sid": "1197716",
+        "league_jc": "世预赛",
+        "match": "玻利维亚 v 秘鲁",
+        "kickoff_date": "2016-09-02",
+        "jc_settled_score": "2:0",
+        "srct_final_score": "0:3",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "84005",
+        "sid": "1197719",
+        "league_jc": "世预赛",
+        "match": "智利 v 玻利维亚",
+        "kickoff_date": "2016-09-07",
+        "jc_settled_score": "0:0",
+        "srct_final_score": "3:0",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "89589",
+        "sid": "1346657",
+        "league_jc": "俱乐部赛",
+        "match": "罗萨里奥中央 v 铁路工场",
+        "kickoff_date": "2017-01-28",
+        "jc_settled_score": "1:1",
+        "srct_final_score": "0:0",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "94511",
+        "sid": "1366330",
+        "league_jc": "解放者杯",
+        "match": "拉努斯 v 沙佩科恩斯",
+        "kickoff_date": "2017-05-18",
+        "jc_settled_score": "1:2",
+        "srct_final_score": "3:0",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "95825",
+        "sid": "1416477",
+        "league_jc": "俱乐部赛",
+        "match": "摩纳哥 v PSV埃因霍温",
+        "kickoff_date": "2017-07-20",
+        "jc_settled_score": "0:0",
+        "srct_final_score": "1:1",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      },
+      {
+        "jc_match_id": "98416",
+        "sid": "1425737",
+        "league_jc": "西国王杯",
+        "match": "科尔多瓦 v 特内里费",
+        "kickoff_date": "2017-09-18",
+        "jc_settled_score": "1:4",
+        "srct_final_score": "2:0",
+        "dual_claim_first_sale": false,
+        "family": "review"
+      }
+    ]
+  },
+  "dual_claims": {
+    "dual_claim_sids": 23,
+    "families": {
+      "settlement_differs_review": 5,
+      "void_resale": 14,
+      "duplicate_resale": 1,
+      "pairing_differs_review": 3
+    },
+    "pin_check": {
+      "sid": "1130588",
+      "expect": "void_resale",
+      "got": "void_resale"
+    },
+    "items": [
+      {
+        "sid": "1130493",
+        "verdict": "settlement_differs_review",
+        "catalog_first_day": "2016-03-02",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "77366",
+            "home": "利物浦",
+            "away": "曼彻斯特城",
+            "kickoff_date": "2016-03-03",
+            "tier": "tier2",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "1:1",
+            "settlement_published": true,
+            "sale_from": "2016-02-25",
+            "sale_to": "2016-02-29"
+          },
+          {
+            "jc_match_id": "77507",
+            "home": "利物浦",
+            "away": "曼彻斯特城",
+            "kickoff_date": "2016-03-03",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "3:0",
+            "settlement_published": true,
+            "sale_from": "2016-02-29",
+            "sale_to": "2016-03-02"
+          }
+        ]
+      },
+      {
+        "sid": "1130588",
+        "verdict": "void_resale",
+        "catalog_first_day": "2016-05-17",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "80817",
+            "home": "曼彻斯特联",
+            "away": "伯恩茅斯",
+            "kickoff_date": "2016-05-18",
+            "tier": "tier2",
+            "score_check": "unavailable",
+            "strict": 1,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2016-05-12",
+            "sale_to": "2016-05-15"
+          },
+          {
+            "jc_match_id": "80932",
+            "home": "曼彻斯特联",
+            "away": "伯恩茅斯",
+            "kickoff_date": "2016-05-18",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "3:1",
+            "settlement_published": true,
+            "sale_from": "2016-05-16",
+            "sale_to": "2016-05-17"
+          }
+        ]
+      },
+      {
+        "sid": "1134258",
+        "verdict": "void_resale",
+        "catalog_first_day": "2016-01-31",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "76199",
+            "home": "登博思",
+            "away": "鹿特丹斯巴达",
+            "kickoff_date": "2016-01-31",
+            "tier": "tier3",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2016-01-28",
+            "sale_to": "2016-01-29"
+          },
+          {
+            "jc_match_id": "76366",
+            "home": "登博思",
+            "away": "鹿特丹斯巴达",
+            "kickoff_date": "2016-01-31",
+            "tier": "tier3",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:2",
+            "settlement_published": true,
+            "sale_from": "2016-01-30",
+            "sale_to": "2016-01-31"
+          }
+        ]
+      },
+      {
+        "sid": "1206574",
+        "verdict": "void_resale",
+        "catalog_first_day": "2016-04-20",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "79737",
+            "home": "科洛科洛",
+            "away": "巴勒斯坦人",
+            "kickoff_date": "2016-04-21",
+            "tier": "tier4",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2016-04-15",
+            "sale_to": "2016-04-15"
+          },
+          {
+            "jc_match_id": "79868",
+            "home": "科洛科洛",
+            "away": "巴勒斯坦人",
+            "kickoff_date": "2016-04-21",
+            "tier": "tier4",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:3",
+            "settlement_published": true,
+            "sale_from": "2016-04-19",
+            "sale_to": "2016-04-19"
+          }
+        ]
+      },
+      {
+        "sid": "1206575",
+        "verdict": "void_resale",
+        "catalog_first_day": "2016-04-20",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "79719",
+            "home": "奥伊金斯",
+            "away": "基约塔",
+            "kickoff_date": "2016-04-21",
+            "tier": "tier4",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2016-04-15",
+            "sale_to": "2016-04-17"
+          },
+          {
+            "jc_match_id": "79869",
+            "home": "奥伊金斯",
+            "away": "基约塔",
+            "kickoff_date": "2016-04-21",
+            "tier": "tier4",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "4:3",
+            "settlement_published": true,
+            "sale_from": "2016-04-19",
+            "sale_to": "2016-04-19"
+          }
+        ]
+      },
+      {
+        "sid": "1395350",
+        "verdict": "duplicate_resale",
+        "catalog_first_day": "2018-03-01",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "104510",
+            "home": "阿森纳",
+            "away": "曼彻斯特城",
+            "kickoff_date": "2018-03-02",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "0:3",
+            "settlement_published": true,
+            "sale_from": "2018-02-22",
+            "sale_to": "2018-02-26"
+          },
+          {
+            "jc_match_id": "104609",
+            "home": "阿森纳",
+            "away": "曼彻斯特城",
+            "kickoff_date": "2018-03-02",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "0:3",
+            "settlement_published": true,
+            "sale_from": "2018-02-27",
+            "sale_to": "2018-03-01"
+          }
+        ]
+      },
+      {
+        "sid": "1401952",
+        "verdict": "void_resale",
+        "catalog_first_day": "2017-12-12",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "101855",
+            "home": "前进之鹰",
+            "away": "埃因霍温青年队",
+            "kickoff_date": "2017-12-13",
+            "tier": "tier2",
+            "score_check": "unavailable",
+            "strict": 1,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2017-12-07",
+            "sale_to": "2017-12-08"
+          },
+          {
+            "jc_match_id": "102049",
+            "home": "前进之鹰",
+            "away": "埃因霍温青年队",
+            "kickoff_date": "2017-12-13",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:1",
+            "settlement_published": true,
+            "sale_from": "2017-12-11",
+            "sale_to": "2017-12-12"
+          }
+        ]
+      },
+      {
+        "sid": "1402023",
+        "verdict": "void_resale",
+        "catalog_first_day": "2018-02-12",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "104032",
+            "home": "前进之鹰",
+            "away": "埃门",
+            "kickoff_date": "2018-02-13",
+            "tier": "tier3",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2018-02-08",
+            "sale_to": "2018-02-09"
+          },
+          {
+            "jc_match_id": "104220",
+            "home": "前进之鹰",
+            "away": "埃门",
+            "kickoff_date": "2018-02-13",
+            "tier": "tier3",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "0:1",
+            "settlement_published": true,
+            "sale_from": "2018-02-11",
+            "sale_to": "2018-02-12"
+          }
+        ]
+      },
+      {
+        "sid": "1402054",
+        "verdict": "void_resale",
+        "catalog_first_day": "2018-03-05",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "104667",
+            "home": "福图纳锡塔德",
+            "away": "马斯特里赫特",
+            "kickoff_date": "2018-03-06",
+            "tier": "tier2",
+            "score_check": "unavailable",
+            "strict": 1,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2018-03-01",
+            "sale_to": "2018-03-02"
+          },
+          {
+            "jc_match_id": "104896",
+            "home": "福图纳锡塔德",
+            "away": "马斯特里赫特",
+            "kickoff_date": "2018-03-06",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "3:0",
+            "settlement_published": true,
+            "sale_from": "2018-03-04",
+            "sale_to": "2018-03-05"
+          }
+        ]
+      },
+      {
+        "sid": "1402151",
+        "verdict": "void_resale",
+        "catalog_first_day": "2018-04-23",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "106975",
+            "home": "登博思",
+            "away": "埃门",
+            "kickoff_date": "2018-04-24",
+            "tier": "tier4",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2018-04-19",
+            "sale_to": "2018-04-20"
+          },
+          {
+            "jc_match_id": "107197",
+            "home": "登博思",
+            "away": "埃门",
+            "kickoff_date": "2018-04-24",
+            "tier": "tier4",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:2",
+            "settlement_published": true,
+            "sale_from": "2018-04-22",
+            "sale_to": "2018-04-23"
+          }
+        ]
+      },
+      {
+        "sid": "1412714",
+        "verdict": "settlement_differs_review",
+        "catalog_first_day": "2017-11-29",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "101344",
+            "home": "马瑟韦尔",
+            "away": "凯尔特人",
+            "kickoff_date": "2017-11-30",
+            "tier": "tier2",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "0:2",
+            "settlement_published": true,
+            "sale_from": "2017-11-23",
+            "sale_to": "2017-11-26"
+          },
+          {
+            "jc_match_id": "101482",
+            "home": "马瑟韦尔",
+            "away": "凯尔特人",
+            "kickoff_date": "2017-11-30",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:1",
+            "settlement_published": true,
+            "sale_from": "2017-11-27",
+            "sale_to": "2017-11-29"
+          }
+        ]
+      },
+      {
+        "sid": "1498324",
+        "verdict": "void_resale",
+        "catalog_first_day": "2018-02-28",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "104512",
+            "home": "尤文图斯",
+            "away": "亚特兰大",
+            "kickoff_date": "2018-03-01",
+            "tier": "tier2",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2018-02-22",
+            "sale_to": "2018-02-26"
+          },
+          {
+            "jc_match_id": "104584",
+            "home": "尤文图斯",
+            "away": "亚特兰大",
+            "kickoff_date": "2018-03-01",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:0",
+            "settlement_published": true,
+            "sale_from": "2018-02-26",
+            "sale_to": "2018-02-28"
+          }
+        ]
+      },
+      {
+        "sid": "1543973",
+        "verdict": "void_resale",
+        "catalog_first_day": "2018-05-18",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "108107",
+            "home": "阿雅克肖",
+            "away": "勒阿弗尔",
+            "kickoff_date": "2018-05-19",
+            "tier": "tier2",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2018-05-17",
+            "sale_to": "2018-05-18"
+          },
+          {
+            "jc_match_id": "108226",
+            "home": "阿雅克肖",
+            "away": "勒阿弗尔",
+            "kickoff_date": "2018-05-19",
+            "tier": "tier1",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:1",
+            "settlement_published": true,
+            "sale_from": "2018-05-19",
+            "sale_to": "2018-05-19"
+          }
+        ]
+      },
+      {
+        "sid": "1553471",
+        "verdict": "void_resale",
+        "catalog_first_day": "2019-01-28",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "116107",
+            "home": "多德勒支",
+            "away": "埃因霍温青年队",
+            "kickoff_date": "2019-01-29",
+            "tier": "tier2",
+            "score_check": "unavailable",
+            "strict": 1,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2019-01-24",
+            "sale_to": "2019-01-25"
+          },
+          {
+            "jc_match_id": "116277",
+            "home": "多德勒支",
+            "away": "埃因霍温青年队",
+            "kickoff_date": "2019-01-29",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:3",
+            "settlement_published": true,
+            "sale_from": "2019-01-27",
+            "sale_to": "2019-01-28"
+          }
+        ]
+      },
+      {
+        "sid": "1553472",
+        "verdict": "void_resale",
+        "catalog_first_day": "2019-01-28",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "116112",
+            "home": "坎布尔",
+            "away": "前进之鹰",
+            "kickoff_date": "2019-01-29",
+            "tier": "tier2",
+            "score_check": "unavailable",
+            "strict": 1,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2019-01-24",
+            "sale_to": "2019-01-25"
+          },
+          {
+            "jc_match_id": "116278",
+            "home": "坎布尔",
+            "away": "前进之鹰",
+            "kickoff_date": "2019-01-29",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "1:1",
+            "settlement_published": true,
+            "sale_from": "2019-01-27",
+            "sale_to": "2019-01-27"
+          }
+        ]
+      },
+      {
+        "sid": "1584620",
+        "verdict": "settlement_differs_review",
+        "catalog_first_day": "2018-12-02",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "114079",
+            "home": "河床",
+            "away": "拉普拉塔体操",
+            "kickoff_date": "2018-12-03",
+            "tier": "tier2",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "2:2",
+            "settlement_published": true,
+            "sale_from": "2018-11-26",
+            "sale_to": "2018-11-28"
+          },
+          {
+            "jc_match_id": "114351",
+            "home": "河床",
+            "away": "拉普拉塔体操",
+            "kickoff_date": "2018-12-03",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "3:1",
+            "settlement_published": true,
+            "sale_from": "2018-11-30",
+            "sale_to": "2018-12-02"
+          }
+        ]
+      },
+      {
+        "sid": "1625655",
+        "verdict": "void_resale",
+        "catalog_first_day": "2018-10-02",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "111463",
+            "home": "蒙特雷",
+            "away": "萨卡特佩克",
+            "kickoff_date": "2018-10-03",
+            "tier": "tier3",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2018-09-24",
+            "sale_to": "2018-09-27"
+          },
+          {
+            "jc_match_id": "111770",
+            "home": "蒙特雷",
+            "away": "萨卡特佩克",
+            "kickoff_date": "2018-10-03",
+            "tier": "tier3",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "4:2",
+            "settlement_published": true,
+            "sale_from": "2018-10-01",
+            "sale_to": "2018-10-03"
+          }
+        ]
+      },
+      {
+        "sid": "1662437",
+        "verdict": "void_resale",
+        "catalog_first_day": "2019-09-23",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "121574",
+            "home": "琉球FC",
+            "away": "山形山神",
+            "kickoff_date": "2019-09-23",
+            "tier": "tier3",
+            "score_check": "unavailable",
+            "strict": 0,
+            "jc_score": "无效场次",
+            "settlement_published": false,
+            "sale_from": "2019-09-19",
+            "sale_to": "2019-09-21"
+          },
+          {
+            "jc_match_id": "121704",
+            "home": "琉球FC",
+            "away": "山形山神",
+            "kickoff_date": "2019-09-23",
+            "tier": "tier3",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "3:3",
+            "settlement_published": true,
+            "sale_from": "2019-09-22",
+            "sale_to": "2019-09-23"
+          }
+        ]
+      },
+      {
+        "sid": "1676835",
+        "verdict": "settlement_differs_review",
+        "catalog_first_day": "2019-06-09",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "119369",
+            "home": "桑托斯",
+            "away": "米内罗竞技",
+            "kickoff_date": "2019-06-10",
+            "tier": "tier2",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "1:2",
+            "settlement_published": true,
+            "sale_from": "2019-06-04",
+            "sale_to": "2019-06-06"
+          },
+          {
+            "jc_match_id": "119422",
+            "home": "桑托斯",
+            "away": "米内罗竞技",
+            "kickoff_date": "2019-06-10",
+            "tier": "tier1",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "3:1",
+            "settlement_published": true,
+            "sale_from": "2019-06-07",
+            "sale_to": "2019-06-10"
+          }
+        ]
+      },
+      {
+        "sid": "1883506",
+        "verdict": "pairing_differs_review",
+        "catalog_first_day": "2020-07-27",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "125646",
+            "home": "西雅图海湾人",
+            "away": "温哥华白帽",
+            "kickoff_date": "2020-07-27",
+            "tier": "tier3",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "3:0",
+            "settlement_published": true,
+            "sale_from": "2020-07-19",
+            "sale_to": "2020-07-20"
+          },
+          {
+            "jc_match_id": "125803",
+            "home": "堪萨斯城竞技",
+            "away": "温哥华白帽",
+            "kickoff_date": "2020-07-27",
+            "tier": "tier3",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "0:0",
+            "settlement_published": true,
+            "sale_from": "2020-07-26",
+            "sale_to": "2020-07-27"
+          }
+        ]
+      },
+      {
+        "sid": "1904133",
+        "verdict": "settlement_differs_review",
+        "catalog_first_day": "2021-05-18",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "1006941",
+            "home": "切尔西",
+            "away": "莱切斯特城",
+            "kickoff_date": "2021-05-19",
+            "tier": "tier2",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "0:1",
+            "settlement_published": true,
+            "sale_from": "2021-05-14",
+            "sale_to": "2021-05-15"
+          },
+          {
+            "jc_match_id": "1007032",
+            "home": "切尔西",
+            "away": "莱切斯特城",
+            "kickoff_date": "2021-05-19",
+            "tier": "tier2",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "2:1",
+            "settlement_published": true,
+            "sale_from": "2021-05-17",
+            "sale_to": "2021-05-18"
+          }
+        ]
+      },
+      {
+        "sid": "1956256",
+        "verdict": "pairing_differs_review",
+        "catalog_first_day": "2020-12-08",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "1002939",
+            "home": "堪萨斯城竞技",
+            "away": "明尼苏达联",
+            "kickoff_date": "2020-12-08",
+            "tier": "tier3",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "0:3",
+            "settlement_published": true,
+            "sale_from": "2020-12-01",
+            "sale_to": "2020-12-03"
+          },
+          {
+            "jc_match_id": "1003120",
+            "home": "西雅图海湾人",
+            "away": "明尼苏达联",
+            "kickoff_date": "2020-12-08",
+            "tier": "tier3",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "3:2",
+            "settlement_published": true,
+            "sale_from": "2020-12-06",
+            "sale_to": "2020-12-07"
+          }
+        ]
+      },
+      {
+        "sid": "2069105",
+        "verdict": "pairing_differs_review",
+        "catalog_first_day": "2021-08-02",
+        "catalog_appearances": 1,
+        "sales": [
+          {
+            "jc_match_id": "1008208",
+            "home": "日本女足",
+            "away": "瑞典女足",
+            "kickoff_date": "2021-08-02",
+            "tier": "tier3",
+            "score_check": "mismatch",
+            "strict": 0,
+            "jc_score": "1:3",
+            "settlement_published": true,
+            "sale_from": "2021-07-30",
+            "sale_to": "2021-07-30"
+          },
+          {
+            "jc_match_id": "1008276",
+            "home": "澳大利亚女足",
+            "away": "瑞典女足",
+            "kickoff_date": "2021-08-02",
+            "tier": "tier3",
+            "score_check": "ok",
+            "strict": 1,
+            "jc_score": "0:1",
+            "settlement_published": true,
+            "sale_from": "2021-08-02",
+            "sale_to": "2021-08-02"
+          }
+        ]
+      }
+    ]
+  },
+  "audit_version": "settlement_audit_batch2_v1"
+}

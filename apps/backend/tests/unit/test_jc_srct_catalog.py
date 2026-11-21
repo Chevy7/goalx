@@ -84,6 +84,7 @@ def seed_jc(
     dates: list[str],
     score: str = "2:1",
     is_cancel: int = 0,
+    settled: bool = True,
 ) -> None:
     store.append_bronze(
         "jc",
@@ -113,7 +114,11 @@ def seed_jc(
                             {"updateDate": d, "updateTime": "12:00:00"} for d in dates
                         ],
                     },
-                    "matchResultList": [],
+                    "matchResultList": (
+                        [{"poolCode": "HAD", "code": "H", "combination": "3"}]
+                        if settled
+                        else []
+                    ),
                     "sectionsNo999": score,
                 },
             }

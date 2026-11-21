@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 
 from goalx_backend.config import Settings
 from goalx_backend.data import pool as pool_store
@@ -84,6 +85,7 @@ _CURRENT_VALUE: dict[str, Any] = {
 
 _DRAW_VALUE: dict[str, Any] = {
     "lotteryDrawNum": "26130",
+    "lotteryGameNum": "90",
     "lotteryGameName": "胜负游戏",
     "lotterySaleEndtime": "2026-09-19 21:00:00",
     "lotteryDrawTime": "2026-09-20",
@@ -211,11 +213,26 @@ def test_parse_draw_info_full_and_empty() -> None:
     period = zucai_official.parse_draw_info(zucai_official.MARKET_SFC, _DRAW_VALUE)
     assert period is not None
     assert period.period_no == "26130"
-    assert period.published_at is not None
+    # 批 2 日精度：lotteryDrawTime 只有日期 → 不造时刻，published_at 空
+    assert period.published_at is None
+    assert period.published_date == "2026-09-20"
     assert period.prize_tiers is not None
     # V2 任9 金额面（无奖级）并档
     assert period.prize_tiers["rj_amounts"]["total_sale"] == 20386268.0
     assert zucai_official.parse_draw_info(zucai_official.MARKET_SFC, {}) is None
+
+
+def test_parse_draw_info_rejects_wrong_game_response() -> None:
+    """批 2 身份闸：game=98 响应喂 goals4 必须炸（审计实证旧入口会静默吃）。"""
+    wrong = _HTFT6_DRAW_VALUE | {"lotteryDrawNum": "26112"}
+    with pytest.raises(ValueError, match="游戏号不符"):
+        zucai_official.parse_draw_info(zucai_official.MARKET_JQC, wrong)
+    # 真时刻（带时分秒）才落 published_at——日精度与时刻两态分列
+    with_time = _DRAW_VALUE | {"lotteryDrawTime": "2026-09-20 21:30:00"}
+    period = zucai_official.parse_draw_info(zucai_official.MARKET_SFC, with_time)
+    assert period is not None
+    assert period.published_at == "2026-09-20T13:30:00+00:00"
+    assert period.published_date is None
 
 
 # —— 入库闭环 ————————————————————————————————————————————————
@@ -260,7 +277,11 @@ def test_backfill_per_game_period_sequences(db) -> None:
     draws = {
         "90|26132": _DRAW_VALUE | {"lotteryDrawNum": "26132"},
         "94|26232": _DRAW_VALUE
-        | {"lotteryDrawNum": "26232", "lotteryGameName": "4场进球"},
+        | {
+            "lotteryDrawNum": "26232",
+            "lotteryGameNum": "94",
+            "lotteryGameName": "4场进球",
+        },
     }
     stats = zucai_official.backfill_draws(
         db,
@@ -428,6 +449,7 @@ def test_parse_match_list_missing_start_time_skipped() -> None:
 
 _HTFT6_DRAW_VALUE: dict[str, Any] = {
     "lotteryDrawNum": "07001",
+    "lotteryGameNum": "98",
     "lotteryGameName": "6场半全场",
     "lotterySaleEndtime": "2007-01-02 19:00:00",
     "lotteryDrawTime": "2007-01-02",
@@ -477,7 +499,9 @@ def test_parse_draw_info_htft6_single_tier_bqc_face() -> None:
     assert period is not None
     assert period.market == "htft6"
     assert period.period_no == "07001"
-    assert period.published_at is not None
+    # 批 2 日精度：开奖日期不再展开成假 00:00（533 伪赛前时点根因）
+    assert period.published_at is None
+    assert period.published_date == "2007-01-02"
     assert period.prize_tiers is not None
     bqc = period.prize_tiers["bqc"]
     # 单奖级 100% 按注均分：仅一等奖一行（「九」是每腿 hafu 选码空间非奖级）
