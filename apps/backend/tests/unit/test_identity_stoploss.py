@@ -344,6 +344,7 @@ def test_stoploss_report_reconciles_audit_freeze(db, monkeypatch) -> None:
     pair = report["wrong_prices"]["722:propline:pinnacle"]
     assert pair["price_rows"] == 9
     assert pair["observations"] == 3
+    assert pair["rows_without_observation"] == 0
     assert pair["after_audit_freeze_observations"] == 1
     recon = pair["audit_freeze_reconciliation"]
     assert recon["observations_at_freeze"] == 2
@@ -359,6 +360,80 @@ def test_stoploss_report_reconciles_audit_freeze(db, monkeypatch) -> None:
     assert guards["aliases"][0]["out_of_english_aliases"] is True
     assert guards["aliases"][0]["out_of_alias_index"] is True
     assert guards["sentinel_reads"][0]["closing_triplet_none"] is True
+
+
+def test_ledger_flags_rows_without_observation(db, monkeypatch) -> None:
+    """旧行无观测身份：单列计数不并入任何拍（并入会移位审计冻结边界）。"""
+    seed_fixture_722(db, event_id=None)
+    seed_wrong_snapshots(db, observations=2)
+    db.execute(
+        """
+        INSERT INTO odds_snapshots (
+            fixture_id, market_code, selection_code, source, odds,
+            captured_at, created_at, observed_at, observation_id)
+        VALUES (722, 'had', 'h', 'propline:pinnacle', 2.08,
+                '2026-11-19T00:00:00+00:00', '2026-11-19T00:00:00+00:00',
+                '2026-11-19T00:00:00+00:00', NULL)
+        """
+    )
+    db.commit()
+    monkeypatch.setattr(identity_repair, "AUDIT_FREEZE_OBSERVATIONS", 2)
+    monkeypatch.setattr(identity_repair, "AUDIT_FREEZE_PRICES", 6)
+    pair = identity_repair.stoploss_report(db)["wrong_prices"]["722:propline:pinnacle"]
+    assert pair["rows_without_observation"] == 1
+    assert pair["observations"] == 2  # NULL 行不占拍位
+    recon = pair["audit_freeze_reconciliation"]
+    assert recon["matches_audit_observations"] is True
+    assert recon["matches_audit_prices"] is True
+
+
+def test_git_sha_absent_git_yields_empty(monkeypatch) -> None:
+    from goalx_backend import run_fingerprint
+
+    monkeypatch.setattr(
+        run_fingerprint, "_git_face", lambda root: {"sha": None, "dirty": None}
+    )
+    assert run_fingerprint.git_sha() == ""
+
+
+def test_baseline_recheck_bad_format_reports_not_raises(
+    tmp_path, monkeypatch, db
+) -> None:
+    """格式漂移的文件只报 sha256_pinned_ok=false，不 traceback（F2）。"""
+    path = tmp_path / "baseline.jsonl.gz"
+    path.write_bytes(gzip.compress(b'{"not": "a list"}\n'))
+    monkeypatch.setattr(identity_repair, "BASELINE_SHA256", "0" * 64)
+    recheck = identity_repair.stoploss_report(db, baseline_path=path)[
+        "baseline_recheck"
+    ]
+    assert recheck["sha256_pinned_ok"] is False
+    assert recheck["parse_ok"] is False
+    assert "checks" not in recheck
+
+
+def test_freeze_rerun_removes_stale_manifest_first(db, tmp_path, monkeypatch) -> None:
+    """重跑先摘旧 manifest：中途失败留下「无 manifest」而非陈旧索引（F3）。"""
+    rconn = _research_with_bridge()
+    duck_con = duckdb.connect(":memory:")
+    duck_con.execute(
+        """
+        CREATE TABLE fixture_universe (
+            sid VARCHAR, league VARCHAR, kickoff TIMESTAMP, home VARCHAR,
+            away VARCHAR, season VARCHAR, home_goals SMALLINT, away_goals SMALLINT)
+        """
+    )
+    identity_repair.freeze_baseline(rconn, duck_con, tmp_path, run_conn=db)
+    assert (tmp_path / "manifest.json").exists()
+
+    def boom(*args: object, **kwargs: object) -> dict[str, object]:
+        raise RuntimeError("kill between artifact writes")
+
+    monkeypatch.setattr(identity_repair, "_dump_jsonl_gz", boom)
+    with pytest.raises(RuntimeError):
+        identity_repair.freeze_baseline(rconn, duck_con, tmp_path, run_conn=db)
+    assert not (tmp_path / "manifest.json").exists()  # 陈旧 manifest 不残留
+    rconn.close()
+    duck_con.close()
 
 
 def test_baseline_recheck_reproduces_denominators(tmp_path, monkeypatch, db) -> None:

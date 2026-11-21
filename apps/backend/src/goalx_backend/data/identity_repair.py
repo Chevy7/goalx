@@ -80,11 +80,17 @@ def _wrong_price_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
             (fixture_id, source),
         ).fetchall()
         observations: dict[int, dict[str, Any]] = {}
+        unattributed = 0
         for row in rows:
+            if row["observation_id"] is None:
+                # 旧行无观测身份：单列计数，不并入任何拍（并入会移位
+                # 审计冻结边界）——正确性 F4
+                unattributed += 1
+                continue
             obs = observations.setdefault(
-                int(row["observation_id"] or 0),
+                int(row["observation_id"]),
                 {
-                    "observation_id": int(row["observation_id"] or 0),
+                    "observation_id": int(row["observation_id"]),
                     "observed_at": row["observed_at"],
                     "prices": {},
                     "snapshot_ids": [],
@@ -100,6 +106,7 @@ def _wrong_price_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
         frozen_obs = [o for o in obs_list if not o["after_audit_freeze"]]
         by_pair[f"{fixture_id}:{source}"] = {
             "price_rows": len(rows),
+            "rows_without_observation": unattributed,
             "observations": len(obs_list),
             "audit_freeze_reconciliation": {
                 # 与审计钉死口径逐数对平（45/135）；差额=审计截点后增量
@@ -170,39 +177,53 @@ def _baseline_recheck(baseline_path: Path) -> dict[str, Any]:
     行列依次为官方 ID、是否在旧 Silver、sid、旧桥状态、tier、比分核验、
     未连原因（spec §Problem 冻结表）；复核口径：哈希钉死、行数=Bronze
     分母、in_old_silver 合计=旧 Silver 分母、linked∩silver 与 linked 全量
-    −比分冲突=审计两口径。
+    −比分冲突=审计两口径。哈希先行：不匹配/不可解析的文件只报
+    ``sha256_pinned_ok=false``，不 traceback（漂移信号必须可达）。
     """
     digest = _sha256_file(baseline_path)
-    rows = [
-        json.loads(line)
-        for line in gzip.decompress(baseline_path.read_bytes()).decode().splitlines()
-    ]
-    # 基线文件列位（冻结格式，spec §Problem；错位即文件版本漂移）
-    col_silver, col_status, col_score = 1, 3, 5
-    linked = [row for row in rows if row[col_status] == "linked"]
-    return {
+    report: dict[str, Any] = {
         "path": str(baseline_path),
         "sha256": digest,
         "sha256_pinned_ok": digest == BASELINE_SHA256,
-        "checks": {
-            "bronze_ids": (len(rows), len(rows) == BASELINE_ROWS),
-            "old_silver_ids": (
-                sum(1 for row in rows if row[col_silver]),
-                sum(1 for row in rows if row[col_silver]) == BASELINE_OLD_SILVER_IDS,
-            ),
-            "linked_in_old_silver": (
-                sum(1 for row in linked if row[col_silver]),
-                sum(1 for row in linked if row[col_silver])
-                == BASELINE_LINKED_IN_SILVER,
-            ),
-            "linked_total": (len(linked), len(linked) == BASELINE_LINKED_TOTAL),
-            "no_conflict_linked": (
-                sum(1 for row in linked if row[col_score] != "mismatch"),
-                sum(1 for row in linked if row[col_score] != "mismatch")
-                == BASELINE_NO_CONFLICT_LINKED,
-            ),
-        },
     }
+    try:
+        rows = [
+            json.loads(line)
+            for line in gzip.decompress(baseline_path.read_bytes())
+            .decode()
+            .splitlines()
+        ]
+        # 基线文件列位（冻结格式，spec §Problem；错位即文件版本漂移）
+        col_silver, col_status, col_score = 1, 3, 5
+        linked = [row for row in rows if row[col_status] == "linked"]
+    except (
+        ValueError,
+        TypeError,
+        LookupError,  # 列位越界/对象行（IndexError/KeyError 同族）
+        gzip.BadGzipFile,
+        UnicodeDecodeError,
+    ):
+        report["parse_ok"] = False
+        return report
+    report["parse_ok"] = True
+    report["checks"] = {
+        "bronze_ids": (len(rows), len(rows) == BASELINE_ROWS),
+        "old_silver_ids": (
+            sum(1 for row in rows if row[col_silver]),
+            sum(1 for row in rows if row[col_silver]) == BASELINE_OLD_SILVER_IDS,
+        ),
+        "linked_in_old_silver": (
+            sum(1 for row in linked if row[col_silver]),
+            sum(1 for row in linked if row[col_silver]) == BASELINE_LINKED_IN_SILVER,
+        ),
+        "linked_total": (len(linked), len(linked) == BASELINE_LINKED_TOTAL),
+        "no_conflict_linked": (
+            sum(1 for row in linked if row[col_score] != "mismatch"),
+            sum(1 for row in linked if row[col_score] != "mismatch")
+            == BASELINE_NO_CONFLICT_LINKED,
+        ),
+    }
+    return report
 
 
 def _bridge_account(bridge_conn: sqlite3.Connection) -> dict[str, Any]:
@@ -374,9 +395,12 @@ def freeze_baseline(
     （fixture_universe 桥投影，与桥构建同 SQL 口径）+ 逐 ID 基线底稿
     （存在则随 manifest 钉指纹）+ spec 输入钉（bronze 前缀/旧 Silver
     parquet 当场重哈希）+ 运行面水位（错价对当前计数）。manifest 为唯一
-    索引；重跑覆盖同名工件（确定性 gzip，mtime=0）。
+    索引；重跑覆盖同名工件（确定性 gzip，mtime=0）。重跑先摘旧 manifest
+    ——中途断电留下的是「无 manifest」（可察觉），不是描述已换字节的
+    陈旧 manifest（正确性 F3）。
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "manifest.json").unlink(missing_ok=True)
     manifest: dict[str, Any] = {
         "created_at": utc_now_iso(),
         "code_version": code_version,

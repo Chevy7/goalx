@@ -85,7 +85,8 @@ def _git_face(root: Path) -> dict[str, Any]:
 
 def git_sha(root: Path | None = None) -> str:
     """当前提交 SHA（冻结 manifest 等单取 sha 的公开读口；缺席=空串）。"""
-    return str(_git_face(root or _repo_root())["sha"])
+    sha = _git_face(root or _repo_root())["sha"]
+    return "" if sha is None else str(sha)
 
 
 def _file_sha256(path: Path) -> str | None:
