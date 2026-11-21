@@ -1343,16 +1343,27 @@ def _cmd_jc_settlement_audit(args: argparse.Namespace) -> None:
         sys.stdout.write(payload + "\n")
         problems: list[str] = []
         finalize = report["finalize_conflicts"]
-        finalize_n = [
-            finalize["conflicts"],
-            finalize["conflicts_missing_settlement"],
-            finalize["conflicts_within_120min"],
-        ]
-        if len(set(finalize_n)) != 1:
-            problems.append(f"170 复现口径失守：conflicts 三值不等 {finalize_n}")
+        # 闸语义（correctness F2）：缺佐证族自洽（缺组合==窗内==in_play 数）+
+        # 去向族白名单 + 分解完备（各族之和==总冲突）。已结算真冲突合法存在
+        # （settled_conflict_review），不与 170 复现口径互斥。
+        in_play_n = finalize["dispositions"].get("in_play_snapshot", 0)
+        if not (
+            in_play_n
+            == finalize["conflicts_missing_settlement"]
+            == finalize["conflicts_within_120min"]
+        ):
+            problems.append(
+                "170 复现口径失守：in_play={} missing={} within_120={}".format(
+                    in_play_n,
+                    finalize["conflicts_missing_settlement"],
+                    finalize["conflicts_within_120min"],
+                )
+            )
         unknown = set(finalize["dispositions"]) - jc_settlement.KNOWN_DISPOSITIONS
         if unknown:
             problems.append(f"170 段出现未知去向族：{sorted(unknown)}")
+        if sum(finalize["dispositions"].values()) != finalize["conflicts"]:
+            problems.append("170 段去向分解不完备（族和≠冲突数）")
         pin = cast("dict[str, str]", report["dual_claims"].get("pin_check") or {})
         if pin and pin.get("got") != pin.get("expect"):
             problems.append(f"双挂 spec 钉失守：{pin}")

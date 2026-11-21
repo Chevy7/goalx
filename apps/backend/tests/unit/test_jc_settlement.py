@@ -511,12 +511,12 @@ def _seed_run_side(
         " VALUES (1, '主', '2026-01-01T00:00:00+00:00'),"
         " (2, '客', '2026-01-01T00:00:00+00:00')"
     )
+    db.execute(
+        "INSERT OR IGNORE INTO competitions (name, tier, created_at)"
+        " VALUES ('英超', 'tier1', '2026-01-01T00:00:00+00:00')"
+    )
     comp = int(
-        db.execute(
-            "INSERT INTO competitions (name, tier, created_at)"
-            " VALUES ('英超', 'tier1', '2026-01-01T00:00:00+00:00')"
-            " RETURNING id"
-        ).fetchone()[0]
+        db.execute("SELECT id FROM competitions WHERE name = '英超'").fetchone()[0]
     )
     db.execute(
         "INSERT INTO fixtures (id, competition_id, kickoff_utc, home_team_id,"
@@ -565,6 +565,30 @@ def test_settlement_audit_four_sections_mini_e2e(
         fetched_at="2026-10-17T12:02:00+00:00",  # 开球后 62min（170 形态）
     )
     _seed_run_side(db, 501, "800200", "2026-10-17T11:30:00+00:00", 0, 2)
+    # 已结算仍分歧（correctness F2 闸语义钉）：合法族，不与 170 复现互斥
+    _seed_run_side(db, 502, "800202", "2026-10-18T20:00:00+00:00", 0, 2)
+    seed_catalog(
+        duck_con,
+        "900202",
+        home="阿森纳",
+        away="切尔西",
+        kickoff="2026-10-18 20:00:00",
+        league="英超",
+        home_goals=0,
+        away_goals=2,
+    )
+    seed_jc(
+        store,
+        "800202",
+        home="阿森纳",
+        away="切尔西",
+        league="英超",
+        dates=["2026-10-18"],
+        score="1:1",
+        settled=True,
+        home_id=5,
+        away_id=6,
+    )
     # ②88 形态：同一例进基线（linked×mismatch）
     baseline_rows: list[list[object]] = [
         ["800200", 1, "900200", "linked", "tier1", "mismatch", None]
@@ -634,10 +658,19 @@ def test_settlement_audit_four_sections_mini_e2e(
             db, rconn, store, duck_con, baseline_rows=baseline_rows
         )
         finalize = report["finalize_conflicts"]
-        assert finalize["with_jc_id"] == 1
-        assert finalize["conflicts"] == 1
+        assert finalize["with_jc_id"] == 2
+        assert finalize["conflicts"] == 2
         assert finalize["conflicts_missing_settlement"] == 1
-        assert finalize["dispositions"] == {"in_play_snapshot": 1}
+        assert finalize["dispositions"] == {
+            "in_play_snapshot": 1,
+            "settled_conflict_review": 1,
+        }
+        # 闸语义（F2）：缺佐证族三值自洽（与已结算真冲突数无关）
+        assert (
+            finalize["dispositions"]["in_play_snapshot"]
+            == finalize["conflicts_missing_settlement"]
+            == finalize["conflicts_within_120min"]
+        )
         item = finalize["items"][0]
         assert item["official_score"] == "0:2"
         assert item["snapshot_score"] == "0:0"
@@ -653,10 +686,13 @@ def test_settlement_audit_four_sections_mini_e2e(
         assert bridge["draw_result_cross_check"] == {"linked": 1, "srct_agree": 1}
         assert bridge["items"][0]["new_score_check"] == "unsettled"
         mismatches = report["settled_mismatches"]
-        assert mismatches["total"] == 1
-        assert mismatches["families"] == {"admin_judgment": 1}
-        assert mismatches["items"][0]["jc_settled_score"] == "2:1"
-        assert mismatches["items"][0]["srct_final_score"] == "0:3"
+        assert mismatches["total"] == 2
+        assert mismatches["families"] == {"admin_judgment": 1, "review": 1}
+        by_mid = {i["jc_match_id"]: i for i in mismatches["items"]}
+        assert by_mid["83809"]["jc_settled_score"] == "2:1"
+        assert by_mid["83809"]["srct_final_score"] == "0:3"
+        assert by_mid["800202"]["jc_settled_score"] == "1:1"
+        assert by_mid["800202"]["srct_final_score"] == "0:2"
         dual = report["dual_claims"]
         assert dual["dual_claim_sids"] == 1
         assert dual["families"] == {"void_resale": 1}

@@ -79,6 +79,12 @@
 - 结算补拍当日 143 拍读回 ext bug（代码在树上先跑了一轮）：raw+bronze 已落地（面已吃到），行级 settled 旗次日首拍自愈——无数据损失，记事故注记。
 - v1 桥（jc_srct_identity 三表）未重建（批 5 版本化切换前原样保留）；其 score_check 语义随共享 `_score_check` 已变，重建时自然对齐。
 
+## 评审记录
+
+- **三轴 review（2026-11-21）**：Standards 零硬伤（ADR-0008 属主/迁移纪律全过），判断项六处去重收口（错键推导与跳过判据共用 face 键助手、真冲突双查合一、基线位置常量、h8 赛中截面谓词单点、补拍趟闭包化、缺省列命名）；Spec 轴 S1（170 冻结常量并排留档+去向族白名单验收闸）、S2（退款/无效终态 terminal_status 单列）、C1（void 与缺 bronze 证据分列）已修。
+- **correctness 轴三项**：F1（error）v1 桥 gold 准入 `load_bridge_links` 只剔 mismatch——unsettled 重分类行会穿闸入 jc_hhad_close/hhad_replay 标签面，已改 `mismatch`+`unsettled` 双剔并钉回归；F2（warning）170 验收闸三值相等是定时炸弹（已结算真冲突合法存在会让 conflicts>missing 永久红），闸改族分解语义（缺佐证族三值自洽+白名单+分解完备），within_120 只数缺佐证行；F3（info）补拍日键 has()-then-fetch 与既有四类拍同构竞态（预算串行+次数帽兜底，≤1 次重复拍/日），记档不改。
+- 生产注记：批内代码进树后 serve 栈当期班即跑结算补拍（143 拍落地，62 例 170 族冲突当日消解）；首拍读回 ext 缺陷（已修）致行级 settled 旗延后一日自愈，raw/bronze 无损。
+
 ## 复算与证据
 
 | 件 | 定位 | SHA-256 |

@@ -139,6 +139,7 @@ def _bridge_db(tmp_path: Path) -> Path:
         ("m5", "s5", "tier2", "ok", '{"is_cancel": 1}'),  # 剔
         ("m6", "s6", "tier3", "ok", "{}"),  # tier3 敏感性臂不入
         ("m7", None, "tier1", "ok", "{}"),  # 未链（status miss，不入查询面）
+        ("m8", "s8", "tier1", "unsettled", "{}"),  # 批2终态闸：赛中截面剔
     ]
     conn.executemany(
         "INSERT INTO jc_srct_identity VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -163,7 +164,7 @@ def _bridge_db(tmp_path: Path) -> Path:
                 meta,
                 "2026-11-15",
             )
-            for mid, sid, tier, sc, meta in rows[:6]
+            for mid, sid, tier, sc, meta in [*rows[:6], rows[7]]  # m7 留缺=miss 面
         ],
     )
     conn.commit()
@@ -175,8 +176,9 @@ def test_bridge_admission_filters(tmp_path: Path):
     """准入=linked+非 mismatch+非 cancel+tier1/2/4；审计计数各分支。"""
     links, audit = load_bridge_links(_bridge_db(tmp_path))
     assert links == {"m1": "s1", "m2": "s2", "m3": "s1"}
-    assert audit["bridge_linked"] == 6
+    assert audit["bridge_linked"] == 7
     assert audit["bridge_mismatch"] == 1
+    assert audit["bridge_unsettled"] == 1  # correctness F1：赛中截面不入 gold
     assert audit["bridge_cancel"] == 1
     assert audit["bridge_tier3_excluded"] == 1
     assert audit["bridge_included"] == 3

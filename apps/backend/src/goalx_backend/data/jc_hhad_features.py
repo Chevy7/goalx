@@ -211,6 +211,7 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
     audit = {
         "bridge_linked": 0,
         "bridge_mismatch": 0,
+        "bridge_unsettled": 0,
         "bridge_cancel": 0,
         "bridge_tier3_excluded": 0,
         "bridge_included": 0,
@@ -230,6 +231,12 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
         audit["bridge_linked"] += 1
         if r["score_check"] == "mismatch":
             audit["bridge_mismatch"] += 1
+            continue
+        if r["score_check"] == "unsettled":
+            # 批 2 终态闸：赛中截面（数字比分无开奖组合）判 unsettled——
+            # 终态未到的行禁止入 gold/replay 标签面（correctness F1：
+            # 旧闸只剔 mismatch 会让重分类行穿闸）
+            audit["bridge_unsettled"] += 1
             continue
         meta = json.loads(str(r["meta"]) or "{}")
         if int(meta.get("is_cancel", 0) or 0):

@@ -200,8 +200,10 @@ def finalize_conflicts_section(
         missing = not ev["settled"]
         if missing:
             section["conflicts_missing_settlement"] += 1
-        if delta is not None and 0 <= delta <= IN_PLAY_CAPTURE_WINDOW_MIN:
-            section["conflicts_within_120min"] += 1
+            # within_120 只数缺佐证行（audit 口径=170/170 缺组合且 ≤120min；
+            # 已结算真冲突的抓取时距无此语义——correctness F2 闸语义配套）
+            if delta is not None and 0 <= delta <= IN_PLAY_CAPTURE_WINDOW_MIN:
+                section["conflicts_within_120min"] += 1
         if missing and delta is not None and 0 <= delta <= IN_PLAY_CAPTURE_WINDOW_MIN:
             disposition = "in_play_snapshot"
         elif missing:
