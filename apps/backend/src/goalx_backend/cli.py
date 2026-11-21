@@ -1350,6 +1350,9 @@ def _cmd_jc_settlement_audit(args: argparse.Namespace) -> None:
         ]
         if len(set(finalize_n)) != 1:
             problems.append(f"170 复现口径失守：conflicts 三值不等 {finalize_n}")
+        unknown = set(finalize["dispositions"]) - jc_settlement.KNOWN_DISPOSITIONS
+        if unknown:
+            problems.append(f"170 段出现未知去向族：{sorted(unknown)}")
         pin = cast("dict[str, str]", report["dual_claims"].get("pin_check") or {})
         if pin and pin.get("got") != pin.get("expect"):
             problems.append(f"双挂 spec 钉失守：{pin}")

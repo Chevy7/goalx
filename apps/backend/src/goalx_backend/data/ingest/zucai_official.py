@@ -485,14 +485,7 @@ def _has_official_state(conn: sqlite3.Connection, market: str, period_no: str) -
     if pool_period_id is None:
         return False
     state = pool_store.pool_state_for_period(conn, pool_period_id)
-    if state is None or state["prize_tiers"] is None:
-        return False
-    try:
-        tiers = cast("dict[str, Any]", json.loads(state["prize_tiers"]))
-    except (TypeError, ValueError):
-        return False
-    face = cast("dict[str, Any]", tiers.get(_tiers_face(market)) or {})
-    return bool(face.get("tiers"))
+    return state is not None and _state_face_tiers_ok(state, market)
 
 
 def sync_current(
@@ -636,6 +629,22 @@ def stats_dict(stats: PoolSyncStats) -> dict[str, Any]:
     }
 
 
+def _state_face_tiers_ok(state: sqlite3.Row, market: str) -> bool:
+    """
+    状态行的本市场 face 键奖级是否非空。
+
+    ``_has_official_state`` 与错键推导共用（调用方保证 state 非 None）。
+    """
+    if state["prize_tiers"] is None:
+        return False
+    try:
+        tiers = cast("dict[str, Any]", json.loads(state["prize_tiers"]))
+    except (TypeError, ValueError):
+        return False
+    face = cast("dict[str, Any]", tiers.get(_tiers_face(market)) or {})
+    return bool(face.get("tiers"))
+
+
 def goals4_wrong_key_periods(conn: sqlite3.Connection) -> list[str]:
     """
     goals4 有状态行但缺本市场 face 键（jqc）的期号（批 2 错键实测集）。
@@ -653,12 +662,7 @@ def goals4_wrong_key_periods(conn: sqlite3.Connection) -> list[str]:
         state = pool_store.pool_state_for_period(conn, pool_period_id)
         if state is None or state["prize_tiers"] is None:
             continue  # 无状态行不是错键问题（另账）
-        try:
-            tiers = cast("dict[str, Any]", json.loads(state["prize_tiers"]))
-        except (TypeError, ValueError):
-            continue
-        face = cast("dict[str, Any]", tiers.get("jqc") or {})
-        if not face.get("tiers"):
+        if not _state_face_tiers_ok(state, MARKET_JQC):
             out.append(period_no)
     return sorted(out)
 

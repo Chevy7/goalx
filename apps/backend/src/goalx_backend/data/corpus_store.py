@@ -973,10 +973,9 @@ class CorpusStore:
             "settled",
             "settle_tries",
         )
-        # 结算补拍两列缺省 0（旧调用点不传时不置 NULL——NOT NULL 列）
+        defaulted = ("settled", "settle_tries")  # 旧调用点缺省 0（NOT NULL 列）
         values = tuple(
-            (row.get(c) or 0) if c in ("settled", "settle_tries") else row.get(c)
-            for c in columns
+            (row.get(c) or 0) if c in defaulted else row.get(c) for c in columns
         )
         updates = ",".join(f"{c}=excluded.{c}" for c in columns if c != "match_id")
         self._checkpoint().execute(

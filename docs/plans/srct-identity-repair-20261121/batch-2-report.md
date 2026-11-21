@@ -9,7 +9,7 @@
 |---|---|---|
 | 终态闸（结算证据谓词） | `data/jc_srct_identity.py` `jc_result_published` + `_score_check` | 数字比分**必须带开奖组合佐证**（matchResultList 任一 combination）才判 ok/mismatch；无佐证=赛中动态截面判 **unsettled**。无效场次/取消状态串仍 unavailable（终态-退款族不经比分） |
 | h8/超抽面同门 | `evaluation/h8_drift.py` `_parse_jc_terminal` | 十年自包含面拒收赛中截面行，覆盖账新增 `n_unsettled`（h8 漂移周读与 jc_overround 同入口收敛） |
-| 结算补拍 | `data/ingest/jc_shift.py`（settle 拍）+ checkpoint 列 `settled`/`settle_tries` | 收口拍 30min 抓的是赛中截面——开球+3h 起按日补拍终态版（`{mid}@settle-{date}` 键，一日一拍、≤10 次、≤14 天窗），见组合即停；裸键已结算只读标记零请求 |
+| 结算补拍 | `data/ingest/jc_shift.py`（settle 趟）+ checkpoint 列 `settled`/`settle_tries` | 收口拍 30min 抓的是赛中截面——开球+3h 起按日补拍终态版（`{mid}@settle-{date}` 键，一日一拍、≤10 次成功拍、≤14 天窗），见组合即停；网络态失败不烧次数（三轴 Spec 修正）；裸键已结算只读标记零请求 |
 | 四节证据 | `data/jc_settlement.py` + CLI `jc-settlement-audit`；[evidence/settlement-batch2.json](evidence/settlement-batch2.json) | 170 复现 / 88 另表 / 24 真冲突 / 23 双挂（§一–§四） |
 | GOALS4 治愈 | `ingest/zucai_official.py`（游戏号身份闸+face 键跳过判据+治愈通道）+ CLI `zucai-goals4-heal`；原证 22 份 [evidence/goals4-v2/](evidence/goals4-v2/) | 逐期核 game=94/期号/4 场/奖级；`_has_official_state` 改按本市场 face 键（jqc）判——22 期错键不再被永久绕开 |
 | HTFT6 日精度 | migrations **v68**（`pool_states.published_date` 列 + 存量 CST 零点行治愈）+ 解析器 `_cst_publish_date_or_utc` | 开奖时刻只有日精度 → 不造时刻（published_at NULL + 北京日历日入 published_date） |
@@ -20,7 +20,7 @@
 
 **根因**（audit-controls）：收口拍在开球后 30 分钟抓响应（SP 冻结于停售故收口本身合法），但该响应的 `sectionsNo999` 是赛中动态比分、`matchResultList` 为空——把整个响应当终态即污染标签。
 
-**复现口径**（`jc-settlement-audit` finalize 段，运行库 DrawResult × JC 末版 bronze）：draw_results 681 → 有竞彩源 ID 659 → 非作废可解析 654 → 与正式标签不一致 **108 例（审计冻结晨读 170 例）**，108/108 缺开奖组合、108/108 开球后 ≤120 分钟抓取，去向全部 `in_play_snapshot`（赛中截面非终态——正式标签以 DrawResult/uniform 为准，身份侧以 unsettled 呈现）。逐场明细（快照比分/官方比分/抓取时距/结算佐证）在 evidence items。
+**复现口径**（`jc-settlement-audit` finalize 段，运行库 DrawResult × JC 末版 bronze）：审计冻结晨读 681→659→653→**170**；本批收口时现读 681→667（DrawResult 侧随运行库增长）→非作废可解析 662→与正式标签不一致 **108 例**（`audit_frozen_conflicts=170` 常量并排留档防漂移误读），108/108 缺开奖组合、108/108 开球后 ≤120 分钟抓取，去向全部 `in_play_snapshot`（赛中截面非终态——正式标签以 DrawResult/uniform 为准，身份侧以 unsettled 呈现）。作废 2 行与缺 bronze 证据 0 行分列（void/refund 终态不入冲突链）；退款/无效场次在证据行以 `terminal_status` 单列（spec「退款状态单列」）。逐场明细（快照比分/官方比分/抓取时距/结算佐证）在 evidence items。
 
 170→108 的差 62 例**不是口径漂移**：本批代码进树后 serve 栈的当期班已开始跑结算补拍——62 场在审计后数小时内补拍到终态版（末版转 settled 且比分与 DrawResult 一致），冲突自然消解。审计冻结数 170 在批 1 报告与本报告注记双留档。
 
@@ -88,4 +88,4 @@
 | GOALS4 game=94 原证（22 份） | [evidence/goals4-v2/](evidence/goals4-v2/) | 26112 例 `e0b984f03c82e22e…` |
 | 冻结基线 | evidence/official-identity-baseline.jsonl.gz（批 0） | `31b7730e…`（spec 钉值） |
 
-复算命令（repo 根）：`uv run --project apps/backend python -m goalx_backend.cli srct-identity-reconcile --baseline … --out …`；`… jc-settlement-audit --baseline … --out …`（判读非零退出：170 三值不等/钉例失守/基线 88 缺失）；`… zucai-goals4-heal --evidence-dir … [--apply]`。HTFT6 验收 SQL：`SELECT count(*) FROM pool_states s JOIN pool_periods p ON p.id=s.pool_period_id WHERE s.published_at IS NOT NULL AND s.published_at<=p.sales_deadline` = 0。
+复算命令（repo 根）：`uv run --project apps/backend python -m goalx_backend.cli srct-identity-reconcile --baseline … --out …`；`… jc-settlement-audit --baseline … --out …`（判读非零退出：170 三值不等/未知去向族/钉例失守/基线 88 缺失）；`… zucai-goals4-heal --evidence-dir … [--apply]`。HTFT6 验收 SQL：`SELECT count(*) FROM pool_states s JOIN pool_periods p ON p.id=s.pool_period_id WHERE s.published_at IS NOT NULL AND s.published_at<=p.sales_deadline` = 0。

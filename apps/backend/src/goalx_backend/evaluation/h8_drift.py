@@ -119,6 +119,12 @@ def load_bronze_jc_payloads(path: str) -> dict[str, dict[str, Any]]:
     return latest
 
 
+def _in_play_snapshot(payload: dict[str, Any]) -> bool:
+    """数字比分×无开奖组合 = 收口拍赛中截面（批 2 终态闸两处共用判据）。"""
+    score = payload.get("sectionsNo999")
+    return isinstance(score, str) and ":" in score and not jc_result_published(payload)
+
+
 def _parse_jc_terminal(
     payload: dict[str, Any],
 ) -> tuple[str, tuple[float, float, float], int, int] | None:
@@ -138,7 +144,7 @@ def _parse_jc_terminal(
     score = payload.get("sectionsNo999")
     if not day or not isinstance(score, str) or ":" not in score:
         return None
-    if not jc_result_published(payload):
+    if _in_play_snapshot(payload):
         return None
     try:
         odds = (float(close["h"]), float(close["d"]), float(close["a"]))
@@ -184,8 +190,7 @@ def jc_face_from_payloads(
         if not history.get("hadList"):
             continue
         cov["n_had"] += 1
-        score = payload.get("sectionsNo999")
-        if isinstance(score, str) and ":" in score and not jc_result_published(payload):
+        if _in_play_snapshot(payload):
             cov["n_unsettled"] += 1
             continue
         parsed = _parse_jc_terminal(payload)

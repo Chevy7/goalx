@@ -57,6 +57,16 @@ IN_PLAY_CAPTURE_WINDOW_MIN = 120
 #: 冻结基线 linked×mismatch 例数（spec/audit 钉值；另表核对段的分母）
 BASELINE_CONFLICT_COUNT = 88
 
+#: finalize 段合法去向族白名单（CLI 验收闸消费——未知族=判读失守）
+KNOWN_DISPOSITIONS = frozenset(
+    {"in_play_snapshot", "unsettled_snapshot_late_capture", "settled_conflict_review"}
+)
+
+#: audit-controls 冻结晨读的早收口冲突数（2026-11-21 北京上午切片）。
+#: 结算补拍上线后现读数只会更小（终态版落地即消解冲突）——两数并排
+#: 留档，防"复现漂移"误读（Spec 轴 S1）。
+AUDIT_FROZEN_CONFLICTS = 170
+
 DuckCon = duckdb.DuckDBPyConnection
 
 
@@ -100,8 +110,17 @@ def load_bronze_evidence(
             for entry in cast("list[dict[str, Any]]", odds.get(key) or [])
             if entry.get("updateDate")
         }
+        score = payload.get("sectionsNo999")
+        # 退款/无效终态串（无数字比分）单列——spec「退款状态单列」；
+        # None/空=无信息（不算终态）
+        terminal_status = (
+            score.strip() or None
+            if isinstance(score, str) and ":" not in score and score.strip()
+            else None
+        )
         out[sid] = {
-            "score": payload.get("sectionsNo999"),
+            "score": score,
+            "terminal_status": terminal_status,
             "settled": jc_result_published(payload),
             "is_cancel": bool(payload.get("isCancel")),
             "fetched_at": row.get("fetched_at"),
@@ -150,19 +169,24 @@ def finalize_conflicts_section(
             run_conn.execute("SELECT COUNT(*) FROM draw_results").fetchone()[0]
         ),
         "with_jc_id": len(rows),
-        "void_rows": 0,
+        "void_draw_rows": 0,
+        "no_bronze_evidence": 0,
         "parseable": 0,
         "conflicts": 0,
         "conflicts_missing_settlement": 0,
         "conflicts_within_120min": 0,
+        "audit_frozen_conflicts": AUDIT_FROZEN_CONFLICTS,
         "dispositions": {},
         "items": [],
     }
     for row in rows:
         mid = str(row["mid"])
         ev = evidence.get(mid)
-        if ev is None or row["void"]:
-            section["void_rows"] += 1
+        if ev is None:
+            section["no_bronze_evidence"] += 1
+            continue
+        if row["void"]:
+            section["void_draw_rows"] += 1
             continue
         jc_score = _parse_score(ev.get("score"))
         if jc_score is None:
@@ -246,6 +270,11 @@ def _catalog_goals(duck_con: DuckCon | None) -> dict[str, tuple[int, int]]:
     }
 
 
+#: 冻结基线行内位置（批 0 底稿钉死：官方ID、是否在旧Silver、sid、旧桥
+#: 状态、tier、比分核验、未连原因——与批 1 reconcile 同源同序）
+_BASE_STATUS, _BASE_SCORE_CHECK = 3, 5
+
+
 def bridge_conflicts_section(
     run_conn: sqlite3.Connection,
     rconn: sqlite3.Connection,
@@ -265,7 +294,7 @@ def bridge_conflicts_section(
     baseline_ids = [
         str(row[0])
         for row in baseline_rows
-        if row[3] == "linked" and row[5] == "mismatch"
+        if row[_BASE_STATUS] == "linked" and row[_BASE_SCORE_CHECK] == "mismatch"
     ]
     if not baseline_ids:
         return {
@@ -371,16 +400,6 @@ def settled_mismatches_section(
     含加时终场的口径差与双挂首售（错对阵/旧结算）——``review`` 待人工
     （批 5 裁决通道）。逐例带源T 终场与双挂标记。
     """
-    mismatch_ids = [
-        str(row[0])
-        for row in rconn.execute(
-            """
-            SELECT jc_match_id FROM jc_srct_catalog
-            WHERE status='linked' AND score_check='mismatch'
-            """
-        )
-    ]
-    evidence = load_bronze_evidence(store, mismatch_ids)
     face = {
         str(row[0]): row
         for row in rconn.execute(
@@ -391,6 +410,7 @@ def settled_mismatches_section(
             """
         )
     }
+    evidence = load_bronze_evidence(store, face)
     dual_claimed = {
         str(row[0])
         for row in rconn.execute(
@@ -405,7 +425,7 @@ def settled_mismatches_section(
     }
     goals = _catalog_goals(duck_con)
     section: dict[str, Any] = {"total": 0, "families": {}, "items": []}
-    for mid in sorted(mismatch_ids):
+    for mid in sorted(face):
         ev = evidence.get(mid)
         if ev is None or not ev["settled"]:
             continue  # 终态闸后 mismatch 定义上已 settled；防御行不入另表
@@ -525,6 +545,7 @@ def dual_claims_section(
                     "score_check": row["score_check"],
                     "strict": row["strict"],
                     "jc_score": ev.get("score"),
+                    "terminal_status": ev.get("terminal_status"),
                     "settlement_published": bool(ev.get("settled")),
                     "sale_from": ev.get("sale_from"),
                     "sale_to": ev.get("sale_to"),

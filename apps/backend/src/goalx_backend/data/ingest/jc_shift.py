@@ -271,36 +271,44 @@ def run_jc_beats(  # noqa: C901, PLR0912, PLR0915 拍决策分支随四类拍累
             stats.finalized += 1
             store.upsert_jc_shift_match({**row, "finalized": 1})
             sleeper(3.2)
-    # 结算补拍（批 2）：收口行末版未见开奖组合 → 裸键先读（可能手工收口
-    # 时已结算），仍未到则按日补拍终态版，见组合即 settled 停拍
-    for match_id, row in known.items():
-        if not row.get("finalized") or row.get("settled"):
-            continue
-        tries_raw = row.get("settle_tries")
-        tries = tries_raw if isinstance(tries_raw, int) else 0
-        if tries >= SETTLE_MAX_TRIES:
-            continue
-        kickoff_raw = row.get("kickoff_utc")
-        if not kickoff_raw:
-            continue
-        kickoff = datetime.fromisoformat(str(kickoff_raw))
-        age = now.timestamp() - kickoff.timestamp()
-        if not SETTLE_MIN_AGE <= age <= SETTLE_MAX_AGE:
-            continue
-        if _raw_result_published(store, match_id) is True:
-            store.upsert_jc_shift_match({**row, "settled": 1})
-            continue
-        key = settle_key(match_id, beijing_now.date().isoformat())
-        if store.has(jc.JC_PROVIDER, jc.SP_DATASET, key):
-            continue  # 今日已试过（响应仍无组合——明日再试）
-        tries += 1
-        if _beat(store, settings, client, match_id, key, stats, budget):
-            stats.settle_beats += 1
-            settled = _raw_result_published(store, key) is True
-            store.upsert_jc_shift_match(
-                {**row, "settled": 1 if settled else 0, "settle_tries": tries}
-            )
-            sleeper(3.2)
-        else:
-            store.upsert_jc_shift_match({**row, "settle_tries": tries})
+
+    def _settle_pass(now: datetime, beijing_now: datetime) -> None:
+        """
+        结算补拍（批 2）专用趟：见组合即 settled 停拍。
+
+        收口行末版未见开奖组合 → 裸键先读（可能手工收口时已结算），仍未
+        到则按日补拍终态版。只对成功拍计 tries（网络态失败未取得信息不
+        烧次数——当日键未落盘，下一拍自然重试）；闭包捕获拍上下文。
+        """
+        for row in known.values():
+            if not row.get("finalized") or row.get("settled"):
+                continue
+            tries_raw = row.get("settle_tries")
+            tries = tries_raw if isinstance(tries_raw, int) else 0
+            if tries >= SETTLE_MAX_TRIES:
+                continue
+            kickoff_raw = row.get("kickoff_utc")
+            if not kickoff_raw:
+                continue
+            kickoff = datetime.fromisoformat(str(kickoff_raw))
+            age = now.timestamp() - kickoff.timestamp()
+            if not SETTLE_MIN_AGE <= age <= SETTLE_MAX_AGE:
+                continue
+            match_id = str(row["match_id"])
+            if _raw_result_published(store, match_id) is True:
+                store.upsert_jc_shift_match({**row, "settled": 1})
+                continue
+            key = settle_key(match_id, beijing_now.date().isoformat())
+            if store.has(jc.JC_PROVIDER, jc.SP_DATASET, key):
+                continue  # 今日已试过（响应仍无组合——明日再试）
+            if _beat(store, settings, client, match_id, key, stats, budget):
+                tries += 1
+                stats.settle_beats += 1
+                settled = _raw_result_published(store, key) is True
+                store.upsert_jc_shift_match(
+                    {**row, "settled": 1 if settled else 0, "settle_tries": tries}
+                )
+                sleeper(3.2)
+
+    _settle_pass(now, beijing_now)
     return stats
