@@ -641,25 +641,39 @@ def verify_event_pair(
         "first_observed_at": min(e.observed_at for e in evidence),
         "last_observed_at": latest.observed_at,
     }
-    # 全源别名口（批 0 排除守卫生效）；中文名经 ascii 归一成空串/残串，
-    # 不可能等值事件英文名——等值命中即真英文证据
+    # 全源别名口（批 0 排除守卫生效）；归一后空串一律剔除——中文名与
+    # 非英文事件名归一都是空串，空串等空串会假命中（correctness F2）
     home_names = {
-        _normalize_name(n)
-        for n in team_align.aliases_for_team(conn, int(fixture["home_team_id"]))
+        name
+        for name in (
+            _normalize_name(n)
+            for n in team_align.aliases_for_team(conn, int(fixture["home_team_id"]))
+        )
+        if name
     }
     away_names = {
-        _normalize_name(n)
-        for n in team_align.aliases_for_team(conn, int(fixture["away_team_id"]))
+        name
+        for name in (
+            _normalize_name(n)
+            for n in team_align.aliases_for_team(conn, int(fixture["away_team_id"]))
+        )
+        if name
     }
-    checks["home_match"] = _normalize_name(latest.home_team) in home_names
-    checks["away_match"] = _normalize_name(latest.away_team) in away_names
+    # F2：中文名经 ascii 归一成空串——空串绝不参与等值（否则双侧空串假命中）
+    home_match_name = _normalize_name(latest.home_team)
+    away_match_name = _normalize_name(latest.away_team)
+    checks["home_match"] = bool(home_match_name) and home_match_name in home_names
+    checks["away_match"] = bool(away_match_name) and away_match_name in away_names
     try:
         commence = datetime.fromisoformat(latest.commence_utc.replace("Z", "+00:00"))
-        kickoff = datetime.fromisoformat(str(fixture["kickoff_utc"]))
+        # kickoff 双模读口：v2=UTC aware；v1 legacy=北京墙钟 naive（真转换）
+        kickoff = fx_store.kickoff_to_utc(str(fixture["kickoff_utc"]))
+        if kickoff is None:
+            raise ValueError(fixture["kickoff_utc"])
         delta = abs((commence - kickoff).total_seconds()) / 60.0
         checks["kickoff_within_window"] = delta <= JOIN_WINDOW_MINUTES
         result["kickoff_delta_minutes"] = round(delta, 3)
-    except ValueError:
+    except (ValueError, TypeError):
         checks["kickoff_within_window"] = False
     result["passed"] = all(checks.values())
     return result

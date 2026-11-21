@@ -782,7 +782,7 @@ def _universe_digest(rows: list[UniverseMatch]) -> dict[str, int]:
 
 
 def _input_fingerprint(
-    store: CorpusStore,
+    bronze_anchor: str,
     universe: list[UniverseMatch],
     max_kickoff: str | None,
     *,
@@ -793,11 +793,13 @@ def _input_fingerprint(
 
     bronze 锚=size:mtime（append 任何批次必变，票 04 信封缓存同锚）；
     不数行——数行须全量解析（流式也要 3 秒），锚已足证「输入未变」。
+    锚由调用方在读取 bronze **之前**取（TOCTOU：读后取会存下未消费的
+    追加→下一轮 noop 陈旧面；读前取最坏多一次重建，correctness F3）。
     """
     return json.dumps(
         {
             "face_version": face_version,
-            "bronze_anchor": store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET),
+            "bronze_anchor": bronze_anchor,
             "universe_rows": len(universe),
             "universe_max_kickoff": max_kickoff,
             "universe_digest": _universe_digest(universe),
@@ -953,7 +955,7 @@ def materialize_jc_srct_identity(
             "degraded": "bronze missing (anchor empty) with existing face",
             "built_at": built_at,
         }
-    fingerprint = _input_fingerprint(store, universe, _max_kickoff(duck_con))
+    fingerprint = _input_fingerprint(anchor, universe, _max_kickoff(duck_con))
     if not force:
         noop = _noop_report(rconn, fingerprint, built_at)
         if noop is not None:
@@ -1253,6 +1255,10 @@ def materialize_jc_srct_catalog(
             "degraded": "duck_con unavailable",
             "built_at": built_at,
         }
+    # 指纹 TOCTOU（correctness F3）：锚在 bronze 读取**之前**取——v1 同序。
+    # 读取途中若有追加，存档锚=旧值，下一轮锚不匹配→重建收敛（宁可多建
+    # 一次，不 noop 陈旧面）。
+    anchor = store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET)
     load = load_jc_catalog_face(store)
     face = load.face
     target_leagues = {lg for match in face for lg in match.league_targets}
@@ -1260,7 +1266,6 @@ def materialize_jc_srct_catalog(
         duck_con, leagues=target_leagues
     )
     index = UniverseIndex.build_split(iter(full_universe), iter(scoped_universe))
-    anchor = store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET)
     if (
         not anchor
         and rconn.execute(
@@ -1274,7 +1279,7 @@ def materialize_jc_srct_catalog(
             "built_at": built_at,
         }
     fingerprint = _input_fingerprint(
-        store,
+        anchor,
         full_universe,
         _max_kickoff(duck_con, "day_catalog"),
         face_version=FACE_VERSION_V2,

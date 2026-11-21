@@ -100,4 +100,5 @@
 
 ## 评审记录
 
-- 三轴 review（2026-11-21）：Standards 零硬伤（词表字面量/属主口/迁移纪律全过）；Spec 轴四项实质修正已落——①strict 统一佐证闸（league_free/tier3/tier4 一律须比分佐证，初版 league_free 裸 strict 与 tier4 全量退役均为误读 spec）；②瑞典超逐项交集清单入 evidence；③双挂/在售/运行侧条件的延后锚定到对应批次；④抽样核查以审计数字机器复现为留出样本佐证。correctness 轴另见提交历史。
+- 三轴 review（2026-11-21）：Standards 零硬伤（词表字面量/属主口/迁移纪律全过）；Spec 轴四项实质修正已落——①strict 统一佐证闸（league_free/tier3/tier4 一律须比分佐证，初版 league_free 裸 strict 与 tier4 全量退役均为误读 spec）；②瑞典超逐项交集清单入 evidence；③双挂/在售/运行侧条件的延后锚定到对应批次；④抽样核查以审计数字机器复现为留出样本佐证。
+- correctness 轴三项（评审代理均实际复现）已修+回归钉死——F1 legacy naive kickoff 使 commence−kickoff 抛 TypeError（改走 fx_store.kickoff_to_utc 双模口+TypeError 捕获）；F2 中文事件名与中文别名归一后空串等空串假命中双侧名关（归一空串双侧剔除）；F3 v2 指纹锚在 bronze 读取之后取的 TOCTOU（读取途中追加→下一轮 noop 陈旧面；锚改读前取，v1 同序）。

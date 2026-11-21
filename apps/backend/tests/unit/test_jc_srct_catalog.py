@@ -1020,3 +1020,55 @@ def test_run_face_consistency_via_mapping(
     assert result["conflicts"] == [
         {"jc_match_id": "92", "run_sid": "888", "catalog_sid": "999"}
     ]
+
+
+def test_v2_fingerprint_uses_pre_read_anchor(tmp_path: Path) -> None:
+    """correctness F3：指纹锚须在 bronze 读取**之前**取——读取途中追加时，
+    存档锚=旧值→下一轮锚不匹配→重建（宁可多建，不 noop 陈旧面）。"""
+    import sqlite3 as _sql
+
+    from goalx_backend.data.corpus_store import CorpusStore as Store
+
+    store = Store(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900060",
+        home="哈马比",
+        away="马尔默",
+        kickoff="2026-05-17 20:00:00",
+        league="瑞典超",
+    )
+    seed_jc(
+        store,
+        "800060",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+    )
+    calls: list[str] = []
+    original_read = store.iter_bronze_lines
+
+    def tracking_read(provider: str, dataset: str) -> object:
+        calls.append("read")
+        return original_read(provider, dataset)
+
+    original_anchor = store.bronze_anchor
+
+    def tracking_anchor(provider: str, dataset: str) -> str:
+        calls.append("anchor")
+        return original_anchor(provider, dataset)
+
+    store.iter_bronze_lines = tracking_read  # type: ignore[method-assign]
+    store.bronze_anchor = tracking_anchor  # type: ignore[method-assign]
+
+    rconn = db.connect_research(":memory:")
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+
+    # 锚的首现必须早于 bronze 读的首现（读后取会存未消费的追加→陈旧 noop）
+    assert calls.index("anchor") < calls.index("read")
+    del _sql

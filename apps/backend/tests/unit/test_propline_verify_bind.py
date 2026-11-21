@@ -349,3 +349,47 @@ def test_store_events_other_books_flow_pinnacle_still_blocked(
     }
     assert sources == {"propline:betfair_ex_uk"}
     assert stats.events == 1
+
+
+def test_verify_survives_legacy_naive_kickoff(raw_root: Path) -> None:
+    """correctness F1：v1 legacy 北京墙钟 naive kickoff_utc（无时区尾缀）不得
+    让 commence−kickoff 抛 TypeError——双模读口转换，判 False 不炸。"""
+    conn = _seed_run_db()
+    conn.execute(
+        "UPDATE fixtures SET kickoff_utc = '2026-11-22 03:45:00' WHERE id = 722"
+    )
+    conn.commit()
+    _seed_observation(
+        conn,
+        raw_root,
+        _raw_body(_event(683467, "AS Monaco", "AJ Auxerre")),
+        "2026-11-21T05:00:00+00:00",
+    )
+
+    result = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
+
+    # 北京墙钟 03:45 = UTC 19:45（前一日），窗口内 → True；关键是不抛
+    assert result["checks"]["kickoff_within_window"] is True
+
+
+def test_verify_rejects_non_english_event_via_empty_normalize(raw_root: Path) -> None:
+    """correctness F2：中文事件名与中文别名归一后都是空串——空串等空串
+    不得判双侧名命中（否则任意中文对阵都能通过名关）。"""
+    conn = _seed_run_db()
+    conn.execute(
+        "INSERT INTO team_aliases (team_id, source, alias)"
+        " VALUES (129, 'srct', '摩纳哥'), (402, 'srct', '欧塞尔')"
+    )
+    conn.commit()
+    _seed_observation(
+        conn,
+        raw_root,
+        _raw_body(_event(683467, "摩纳哥队", "欧塞尔队")),
+        "2026-11-21T05:00:00+00:00",
+    )
+
+    result = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
+
+    assert result["checks"]["home_match"] is False
+    assert result["checks"]["away_match"] is False
+    assert result["passed"] is False
