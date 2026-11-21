@@ -145,8 +145,7 @@ def test_registry_pinned_to_full_batch() -> None:
         "gold-rebuild",
         "anchor-sentinel-capture",
     }
-    # 判死面 resume=False，其余 True
-    assert datasets.dead_names() == ("srcb-collect", "eu-odds-closing")
+    assert datasets.dead_names() == ("srcb-collect", "eu-odds-closing", "weekly-agent")
 
 
 def test_u11_specs_cron_and_checkpoint_tables() -> None:
@@ -236,7 +235,7 @@ def test_derived_deployments_flow_names_match_records() -> None:
 
 
 def test_resume_derivation() -> None:
-    """RESUME = 组合面手写 6 + 注册表推导；判死面推导自注册表。
+    """恢复清单与默认停用清单都覆盖手写面和注册表面。
 
     覆盖不变量：build_deployments 每面恰归 RESUME ∪ DEAD——手写面加进
     装配漏进清单即红（2026-10-31 daily-capture-window 实证漏法）。
@@ -249,13 +248,15 @@ def test_resume_derivation() -> None:
         "weekly-refresh",
         "daily-wrap",
         "baseline-freeze",
-        "auto-paper-day",
-        "auto-paper-evening",
         "stack-watchdog",
         *_RECORD_NAMES,
     } - set(datasets.dead_names())
     assert set(datasets.resume_names()).isdisjoint(datasets.dead_names())
-    assert datasets.dead_names() == schedules.DEAD_DEPLOYMENTS
+    assert set(schedules.DEAD_DEPLOYMENTS) == {
+        "auto-paper-day",
+        "auto-paper-evening",
+        *datasets.dead_names(),
+    }
     assert set(schedules.DEAD_DEPLOYMENTS).isdisjoint(schedules.RESUME_DEPLOYMENTS)
     # CLI 缺省 = RESUME → 缺省服务面 = 全量 − 判死；任何面漏登记即红
     assert set(schedules.build_deployments()) == (
@@ -303,6 +304,27 @@ def test_arg_parser_default_pins_resume_list() -> None:
     assert parser.parse_args([]).only == ",".join(schedules.RESUME_DEPLOYMENTS)
     assert "daily-capture-window" in parser.parse_args([]).only.split(",")
     assert parser.parse_args(["--only", "all"]).only == "all"
+
+
+def test_forward_research_schedules_can_be_explicitly_restored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    served: list[tuple[str, str]] = []
+    monkeypatch.setattr(schedules, "log_startup_fingerprint", lambda: None)
+    monkeypatch.setattr(
+        schedules,
+        "serve",
+        lambda *deps: served.extend((d.flow_name, d.name) for d in deps),
+    )
+    args = schedules.build_arg_parser().parse_args(
+        ["--only", "auto-paper-day,auto-paper-evening,weekly-agent"]
+    )
+    schedules.main(only=args.only)
+    assert set(served) == {
+        ("auto-paper", "protocol-v1-day"),
+        ("auto-paper", "protocol-v1-evening"),
+        ("weekly-agent", "protocol-v1"),
+    }
 
 
 def test_cli_surface_parses_with_handwritten_defaults() -> None:

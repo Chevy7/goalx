@@ -47,7 +47,7 @@ server 存活独立于 serve 进程，serve 重启不影响已排程的 run。
   （autoresearch 票 17，§4.1#11）：当日卫报文章以拍纪元 observed_at 落
   news_article_pit 专表（每晚不开=永久缺口；拍失败降级不炸 wrap 主链，
   晨检第 21 项缺夜可见；零新增 cron）
-- weekly-agent 周一 06:00（vision-build 票 03）：周批 agent 心跳——读台账/
+- weekly-agent 默认停用，显式启用后周一 06:00（vision-build 票 03）读台账/
   注册表/教训库→LLM 提案（≤5 条+对抗质疑）落语料树，人审 CLI 注册；
   空转守卫无新料只报心跳（TM 周拍 03:20 后、周报/晨检前）
 - monthly-read 每月 1 日 09:35（vision-build 票 04）：月读报告生成器
@@ -279,9 +279,7 @@ def main(only: str | None = None) -> None:
     )
 
 
-# 2026-09-25 恢复清单（用户裁决"相关采集任务一起调整"）：除两个判死面
-# （eu-odds-closing 欧赔聚合 / srcb-collect 源B，国际赔率全走源T）外全量。
-# 票 03 后全量推导：组合面手写 + 注册表 resume/dead 两推导，不再手抄行。
+# 默认只服务在役面。2026-11-21 起周批提案与两档自动纸单须显式恢复。
 # 覆盖不变量在 test_datasets_registry.test_resume_derivation：装配面必须
 # 恰归 RESUME ∪ DEAD（2026-10-31 daily-capture-window 漏进清单实证漏法——
 # CLI 缺省即本清单，漏登记=面从未上线）。
@@ -293,12 +291,10 @@ RESUME_DEPLOYMENTS = (
     "weekly-refresh",
     "daily-wrap",
     "baseline-freeze",
-    "auto-paper-day",
-    "auto-paper-evening",
     "stack-watchdog",
     *datasets.resume_names(),
 )
-DEAD_DEPLOYMENTS = datasets.dead_names()
+DEAD_DEPLOYMENTS = ("auto-paper-day", "auto-paper-evening", *datasets.dead_names())
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -310,9 +306,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--only",
         default=",".join(RESUME_DEPLOYMENTS),
         help=(
-            "逗号分隔要服务的 deployment 键（缺省=2026-09-25 恢复清单"
-            " RESUME_DEPLOYMENTS；全量传 all；判死面 eu-odds-closing/"
-            "srcb-collect 不在恢复清单）"
+            "逗号分隔要服务的 deployment 键（全量传 all）。默认停用："
+            + ", ".join(DEAD_DEPLOYMENTS)
         ),
     )
     return parser
