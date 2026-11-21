@@ -24,6 +24,9 @@ import duckdb
 
 from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import quote_evidence
+from goalx_backend.data.ingest.jc import JC_PROVIDER
+from goalx_backend.data.ingest.jc_silver import SP_EVENT_DATASET
+from goalx_backend.data.jc_srct_identity import JC_SP_DATASET
 from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.modelling import team_align
 
@@ -94,9 +97,19 @@ def _wrong_price_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
         obs_list = sorted(observations.values(), key=lambda o: o["observation_id"])
         for offset, obs in enumerate(obs_list):
             obs["after_audit_freeze"] = offset >= AUDIT_FREEZE_OBSERVATIONS
+        frozen_obs = [o for o in obs_list if not o["after_audit_freeze"]]
         by_pair[f"{fixture_id}:{source}"] = {
             "price_rows": len(rows),
             "observations": len(obs_list),
+            "audit_freeze_reconciliation": {
+                # 与审计钉死口径逐数对平（45/135）；差额=审计截点后增量
+                "observations_at_freeze": len(frozen_obs),
+                "matches_audit_observations": len(frozen_obs)
+                == AUDIT_FREEZE_OBSERVATIONS,
+                "price_rows_at_freeze": sum(len(o["snapshot_ids"]) for o in frozen_obs),
+                "matches_audit_prices": sum(len(o["snapshot_ids"]) for o in frozen_obs)
+                == AUDIT_FREEZE_PRICES,
+            },
             "after_audit_freeze_observations": sum(
                 1 for o in obs_list if o["after_audit_freeze"]
             ),
@@ -108,10 +121,10 @@ def _wrong_price_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
 def _guard_checks(conn: sqlite3.Connection) -> dict[str, Any]:
     """三读口守卫生效证明（对污染别名/错价当场取数，断言不进消费面）。"""
     alias_checks: list[dict[str, object]] = []
+    index = team_align.alias_index(conn)  # 全量索引建一次，循环内只解析
     for team_id, alias, source in sorted(ix_store.excluded_aliases(conn)):
         english = team_align.english_aliases_for_team(conn, team_id)
         odds_api = team_align.odds_api_aliases_for_team(conn, team_id)
-        resolves = team_align.alias_index(conn).resolve(alias)
         alias_checks.append(
             {
                 "team_id": team_id,
@@ -122,7 +135,7 @@ def _guard_checks(conn: sqlite3.Connection) -> dict[str, Any]:
                 ),
                 "out_of_english_aliases": alias not in english
                 and alias not in odds_api,
-                "out_of_alias_index": resolves != team_id,
+                "out_of_alias_index": index.resolve(alias) != team_id,
             }
         )
     sentinel_checks: list[dict[str, object]] = []
@@ -164,7 +177,9 @@ def _baseline_recheck(baseline_path: Path) -> dict[str, Any]:
         json.loads(line)
         for line in gzip.decompress(baseline_path.read_bytes()).decode().splitlines()
     ]
-    linked = [row for row in rows if row[3] == "linked"]
+    # 基线文件列位（冻结格式，spec §Problem；错位即文件版本漂移）
+    col_silver, col_status, col_score = 1, 3, 5
+    linked = [row for row in rows if row[col_status] == "linked"]
     return {
         "path": str(baseline_path),
         "sha256": digest,
@@ -172,17 +187,18 @@ def _baseline_recheck(baseline_path: Path) -> dict[str, Any]:
         "checks": {
             "bronze_ids": (len(rows), len(rows) == BASELINE_ROWS),
             "old_silver_ids": (
-                sum(1 for row in rows if row[1]),
-                sum(1 for row in rows if row[1]) == BASELINE_OLD_SILVER_IDS,
+                sum(1 for row in rows if row[col_silver]),
+                sum(1 for row in rows if row[col_silver]) == BASELINE_OLD_SILVER_IDS,
             ),
             "linked_in_old_silver": (
-                sum(1 for row in linked if row[1]),
-                sum(1 for row in linked if row[1]) == BASELINE_LINKED_IN_SILVER,
+                sum(1 for row in linked if row[col_silver]),
+                sum(1 for row in linked if row[col_silver])
+                == BASELINE_LINKED_IN_SILVER,
             ),
             "linked_total": (len(linked), len(linked) == BASELINE_LINKED_TOTAL),
             "no_conflict_linked": (
-                sum(1 for row in linked if row[5] != "mismatch"),
-                sum(1 for row in linked if row[5] != "mismatch")
+                sum(1 for row in linked if row[col_score] != "mismatch"),
+                sum(1 for row in linked if row[col_score] != "mismatch")
                 == BASELINE_NO_CONFLICT_LINKED,
             ),
         },
@@ -278,6 +294,70 @@ def _dump_jsonl_gz(rows: list[dict[str, Any]], path: Path) -> dict[str, Any]:
     return {"sha256": hashlib.sha256(data).hexdigest(), "rows": len(rows)}
 
 
+#: spec §Problem 冻结输入表（钉死值）。bronze 两前缀 + 旧 Silver parquet
+#: 冻结时当场重哈希；日页/行情树项目指纹（隔离复建口径）只登记。
+_SPEC_INPUT_PINS: dict[str, dict[str, int | str]] = {
+    "bronze_prefix_1115": {
+        "bytes": 108_671_983,
+        "pinned": "9594b8490b907adbc615d7a0f0aaf16bc041eae655cd33f47513b44e2221c843",
+    },
+    "bronze_prefix_1121": {
+        "bytes": 108_925_560,
+        "pinned": "69784c4bf9ef9d008b319ca634889276601484ad9c2845e2114dfe583ed581af",
+    },
+    "old_silver_parquet": {
+        "pinned": "498922cefeaa2e9a1b52efc04367c012480c81d2437fe82e782117bf1a293595",
+    },
+    "srct_daypage_odds_project_fingerprint": {
+        "pinned": "b42da9af4bf7e3ff",
+    },
+}
+
+
+def _spec_input_pins(corpus_root: Path) -> dict[str, Any]:
+    """
+    Spec 冻结输入的可复算钉。
+
+    bronze 两前缀（按钉死字节数读前缀）+ 旧 Silver parquet 当场重哈希；
+    日页/行情树项目指纹只登记 spec 值不重算。
+    """
+    bronze = corpus_root / "bronze" / JC_PROVIDER / f"{JC_SP_DATASET}.ndjson.gz"
+    silver = corpus_root / "silver" / JC_PROVIDER / SP_EVENT_DATASET / "data.parquet"
+
+    def prefix_sha(path: Path, size: int) -> str | None:
+        digest = hashlib.sha256()
+        try:
+            with path.open("rb") as handle:
+                remaining = size
+                while remaining > 0:
+                    chunk = handle.read(min(1 << 20, remaining))
+                    if not chunk:
+                        return None  # 文件短于钉死窗口=非该版本
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+        except OSError:
+            return None
+        return digest.hexdigest()
+
+    bronze_1115_bytes = int(_SPEC_INPUT_PINS["bronze_prefix_1115"]["bytes"])
+    bronze_1121_bytes = int(_SPEC_INPUT_PINS["bronze_prefix_1121"]["bytes"])
+    observed = {
+        "bronze_prefix_1115": prefix_sha(bronze, bronze_1115_bytes),
+        "bronze_prefix_1121": prefix_sha(bronze, bronze_1121_bytes),
+        "old_silver_parquet": _sha256_file(silver) if silver.exists() else None,
+        "srct_daypage_odds_project_fingerprint": None,
+    }
+    pins = {
+        name: {**spec, "observed": observed[name]}
+        for name, spec in _SPEC_INPUT_PINS.items()
+    }
+    for pin in pins.values():
+        pin["matches"] = (
+            None if pin["observed"] is None else pin["observed"] == pin["pinned"]
+        )
+    return pins
+
+
 def freeze_baseline(
     bridge_conn: sqlite3.Connection,
     duck_con: DuckCon,
@@ -285,20 +365,24 @@ def freeze_baseline(
     *,
     run_conn: sqlite3.Connection | None = None,
     code_version: str = "",
+    corpus_root: Path | None = None,
 ) -> dict[str, Any]:
     """
     冻结起始基线到证据目录（CLI ``srct-freeze-baseline`` 消费）。
 
     冻结件=完整桥表三件（jc_srct_identity / 变体 / state）+ 源 T 维表
     （fixture_universe 桥投影，与桥构建同 SQL 口径）+ 逐 ID 基线底稿
-    （存在则随 manifest 钉指纹）+ 运行面水位（错价对当前计数）。manifest
-    为唯一索引；重跑覆盖同名工件（确定性 gzip，mtime=0）。
+    （存在则随 manifest 钉指纹）+ spec 输入钉（bronze 前缀/旧 Silver
+    parquet 当场重哈希）+ 运行面水位（错价对当前计数）。manifest 为唯一
+    索引；重跑覆盖同名工件（确定性 gzip，mtime=0）。
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {
         "created_at": utc_now_iso(),
         "code_version": code_version,
     }
+    if corpus_root is not None:
+        manifest["spec_input_pins"] = _spec_input_pins(corpus_root)
 
     bridge_dir = out_dir / "bridge"
     bridge_dir.mkdir(exist_ok=True)

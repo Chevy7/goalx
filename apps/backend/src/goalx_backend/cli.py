@@ -1141,7 +1141,7 @@ def _cmd_srct_stoploss_report(args: argparse.Namespace) -> None:
     批 0 止损对账报告（srct-identity-repair）：只读，JSON 落 stdout。
 
     分段=排除名单/解绑状态/错价逐项账（审计冻结后增量单列）/读口守卫
-    证明/逐 ID 基线复核/桥面对账。``--baseline`` 缺省指向板内冻结底稿。
+    证明/逐 ID 基线复核/桥面对账。``--baseline`` 不给则跳过分母复核。
     """
     settings = get_settings()
     baseline = Path(args.baseline) if args.baseline else None
@@ -1181,7 +1181,8 @@ def _cmd_srct_freeze_baseline(args: argparse.Namespace) -> None:
             duck_con,
             Path(args.out),
             run_conn=run_conn,
-            code_version=run_fingerprint.git_sha(Path(__file__).resolve().parents[3]),
+            code_version=run_fingerprint.git_sha(),
+            corpus_root=settings.corpus_root,
         )
     finally:
         run_conn.close()

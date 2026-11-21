@@ -1,0 +1,907 @@
+{
+  "generated_at": "2026-11-21T04:07:06+00:00",
+  "exclusions": [
+    {
+      "kind": "propline_binding",
+      "fixture_id": 722,
+      "event_id": "683463",
+      "team_id": 0,
+      "alias": "",
+      "source": "",
+      "reason": "错绑:683463=朗斯vs图卢兹,该场为摩纳哥vs欧塞尔(JC 周六022/2042923);正确候选 683467 待双侧重验后方可重绑",
+      "created_at": "2026-11-21T03:25:00"
+    },
+    {
+      "kind": "quote_source",
+      "fixture_id": 722,
+      "event_id": "",
+      "team_id": 0,
+      "alias": "",
+      "source": "propline:pinnacle",
+      "reason": "683463 错绑下写入的快照整体不可消费;正确重绑后的新行须另行处置",
+      "created_at": "2026-11-21T03:25:00"
+    },
+    {
+      "kind": "alias",
+      "fixture_id": 0,
+      "event_id": "",
+      "team_id": 129,
+      "alias": "Racing Club de Lens",
+      "source": "propline",
+      "reason": "错绑学出的污染别名(129=摩纳哥)",
+      "created_at": "2026-11-21T03:25:00"
+    },
+    {
+      "kind": "alias",
+      "fixture_id": 0,
+      "event_id": "",
+      "team_id": 402,
+      "alias": "Toulouse FC",
+      "source": "propline",
+      "reason": "错绑学出的污染别名(402=欧塞尔)",
+      "created_at": "2026-11-21T03:25:00"
+    }
+  ],
+  "unbind": [
+    {
+      "fixture_id": 722,
+      "excluded_event_id": "683463",
+      "current_propline_event_id": null,
+      "cleared": true,
+      "fixture_exists": true
+    }
+  ],
+  "audit_freeze": {
+    "observations": 45,
+    "prices": 135
+  },
+  "wrong_prices": {
+    "722:propline:pinnacle": {
+      "price_rows": 144,
+      "observations": 48,
+      "audit_freeze_reconciliation": {
+        "observations_at_freeze": 45,
+        "matches_audit_observations": true,
+        "price_rows_at_freeze": 135,
+        "matches_audit_prices": true
+      },
+      "after_audit_freeze_observations": 3,
+      "itemized": [
+        {
+          "observation_id": 1734,
+          "observed_at": "2026-11-20T03:30:00+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            110614,
+            110615,
+            110616
+          ],
+          "captured_max": "2026-11-20T03:28:47+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1740,
+          "observed_at": "2026-11-20T04:00:02+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            110659,
+            110660,
+            110661
+          ],
+          "captured_max": "2026-11-20T03:52:53+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1747,
+          "observed_at": "2026-11-20T04:30:00+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            110901,
+            110902,
+            110903
+          ],
+          "captured_max": "2026-11-20T04:17:42+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1753,
+          "observed_at": "2026-11-20T05:00:02+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            110946,
+            110947,
+            110948
+          ],
+          "captured_max": "2026-11-20T04:55:06+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1759,
+          "observed_at": "2026-11-20T05:30:00+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            110991,
+            110992,
+            110993
+          ],
+          "captured_max": "2026-11-20T05:21:08+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1769,
+          "observed_at": "2026-11-20T06:00:00+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            111158,
+            111159,
+            111160
+          ],
+          "captured_max": "2026-11-20T05:57:13+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1781,
+          "observed_at": "2026-11-20T06:29:59+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            111387,
+            111388,
+            111389
+          ],
+          "captured_max": "2026-11-20T06:21:08+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1793,
+          "observed_at": "2026-11-20T06:59:59+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            111577,
+            111578,
+            111579
+          ],
+          "captured_max": "2026-11-20T06:59:20+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1805,
+          "observed_at": "2026-11-20T07:30:00+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.09,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            111732,
+            111733,
+            111734
+          ],
+          "captured_max": "2026-11-20T07:25:22+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1817,
+          "observed_at": "2026-11-20T08:00:04+00:00",
+          "prices": {
+            "a": 3.85,
+            "d": 4.07,
+            "h": 1.8929
+          },
+          "snapshot_ids": [
+            111852,
+            111853,
+            111854
+          ],
+          "captured_max": "2026-11-20T07:59:11+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1830,
+          "observed_at": "2026-11-20T08:30:01+00:00",
+          "prices": {
+            "a": 3.82,
+            "d": 4.06,
+            "h": 1.9091
+          },
+          "snapshot_ids": [
+            112046,
+            112047,
+            112048
+          ],
+          "captured_max": "2026-11-20T08:26:50+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1842,
+          "observed_at": "2026-11-20T09:00:00+00:00",
+          "prices": {
+            "a": 3.82,
+            "d": 4.06,
+            "h": 1.9091
+          },
+          "snapshot_ids": [
+            112191,
+            112192,
+            112193
+          ],
+          "captured_max": "2026-11-20T08:57:21+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1854,
+          "observed_at": "2026-11-20T09:30:01+00:00",
+          "prices": {
+            "a": 3.82,
+            "d": 4.06,
+            "h": 1.9091
+          },
+          "snapshot_ids": [
+            112319,
+            112320,
+            112321
+          ],
+          "captured_max": "2026-11-20T09:25:50+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1865,
+          "observed_at": "2026-11-20T10:00:00+00:00",
+          "prices": {
+            "a": 3.82,
+            "d": 4.06,
+            "h": 1.9091
+          },
+          "snapshot_ids": [
+            112514,
+            112515,
+            112516
+          ],
+          "captured_max": "2026-11-20T09:58:45+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1871,
+          "observed_at": "2026-11-20T10:30:00+00:00",
+          "prices": {
+            "a": 3.81,
+            "d": 4.06,
+            "h": 1.9091
+          },
+          "snapshot_ids": [
+            112559,
+            112560,
+            112561
+          ],
+          "captured_max": "2026-11-20T10:28:31+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1879,
+          "observed_at": "2026-11-20T11:00:18+00:00",
+          "prices": {
+            "a": 3.81,
+            "d": 4.06,
+            "h": 1.9091
+          },
+          "snapshot_ids": [
+            112794,
+            112795,
+            112796
+          ],
+          "captured_max": "2026-11-20T10:59:18+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1891,
+          "observed_at": "2026-11-20T11:30:00+00:00",
+          "prices": {
+            "a": 3.79,
+            "d": 4.05,
+            "h": 1.9174
+          },
+          "snapshot_ids": [
+            112896,
+            112897,
+            112898
+          ],
+          "captured_max": "2026-11-20T11:23:59+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1903,
+          "observed_at": "2026-11-20T12:00:10+00:00",
+          "prices": {
+            "a": 3.79,
+            "d": 4.05,
+            "h": 1.9174
+          },
+          "snapshot_ids": [
+            112950,
+            112951,
+            112952
+          ],
+          "captured_max": "2026-11-20T11:57:27+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1915,
+          "observed_at": "2026-11-20T12:30:13+00:00",
+          "prices": {
+            "a": 3.79,
+            "d": 4.05,
+            "h": 1.9174
+          },
+          "snapshot_ids": [
+            113042,
+            113043,
+            113044
+          ],
+          "captured_max": "2026-11-20T12:26:18+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1927,
+          "observed_at": "2026-11-20T13:00:20+00:00",
+          "prices": {
+            "a": 3.76,
+            "d": 4.04,
+            "h": 1.9259
+          },
+          "snapshot_ids": [
+            113123,
+            113124,
+            113125
+          ],
+          "captured_max": "2026-11-20T12:57:43+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1938,
+          "observed_at": "2026-11-20T13:30:16+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.02,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113176,
+            113177,
+            113178
+          ],
+          "captured_max": "2026-11-20T13:26:42+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1951,
+          "observed_at": "2026-11-20T14:00:05+00:00",
+          "prices": {
+            "a": 3.65,
+            "d": 4.0,
+            "h": 1.9709
+          },
+          "snapshot_ids": [
+            113238,
+            113239,
+            113240
+          ],
+          "captured_max": "2026-11-20T13:58:33+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1963,
+          "observed_at": "2026-11-20T14:29:59+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.02,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113314,
+            113315,
+            113316
+          ],
+          "captured_max": "2026-11-20T14:25:32+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1973,
+          "observed_at": "2026-11-20T15:00:18+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.02,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113359,
+            113360,
+            113361
+          ],
+          "captured_max": "2026-11-20T14:56:27+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1985,
+          "observed_at": "2026-11-20T15:30:00+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.02,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113404,
+            113405,
+            113406
+          ],
+          "captured_max": "2026-11-20T15:26:01+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 1997,
+          "observed_at": "2026-11-20T16:00:04+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.02,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113449,
+            113450,
+            113451
+          ],
+          "captured_max": "2026-11-20T15:55:08+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2009,
+          "observed_at": "2026-11-20T16:30:16+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.02,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113494,
+            113495,
+            113496
+          ],
+          "captured_max": "2026-11-20T16:26:36+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2021,
+          "observed_at": "2026-11-20T16:59:59+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.06,
+            "h": 1.9434
+          },
+          "snapshot_ids": [
+            113539,
+            113540,
+            113541
+          ],
+          "captured_max": "2026-11-20T16:58:48+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2027,
+          "observed_at": "2026-11-20T17:29:59+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.06,
+            "h": 1.9434
+          },
+          "snapshot_ids": [
+            113584,
+            113585,
+            113586
+          ],
+          "captured_max": "2026-11-20T17:25:59+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2033,
+          "observed_at": "2026-11-20T18:00:00+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.01,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113629,
+            113630,
+            113631
+          ],
+          "captured_max": "2026-11-20T17:55:14+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2039,
+          "observed_at": "2026-11-20T18:30:01+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.01,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113674,
+            113675,
+            113676
+          ],
+          "captured_max": "2026-11-20T18:27:53+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2045,
+          "observed_at": "2026-11-20T19:00:00+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.01,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113719,
+            113720,
+            113721
+          ],
+          "captured_max": "2026-11-20T18:57:01+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2051,
+          "observed_at": "2026-11-20T19:30:00+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.01,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113764,
+            113765,
+            113766
+          ],
+          "captured_max": "2026-11-20T19:24:29+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2057,
+          "observed_at": "2026-11-20T20:00:04+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.01,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113803,
+            113804,
+            113805
+          ],
+          "captured_max": "2026-11-20T19:57:04+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2063,
+          "observed_at": "2026-11-20T20:29:59+00:00",
+          "prices": {
+            "a": 3.7,
+            "d": 4.01,
+            "h": 1.9524
+          },
+          "snapshot_ids": [
+            113842,
+            113843,
+            113844
+          ],
+          "captured_max": "2026-11-20T20:27:48+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2069,
+          "observed_at": "2026-11-20T20:59:59+00:00",
+          "prices": {
+            "a": 3.47,
+            "d": 3.92,
+            "h": 2.05
+          },
+          "snapshot_ids": [
+            113881,
+            113882,
+            113883
+          ],
+          "captured_max": "2026-11-20T20:59:10+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2075,
+          "observed_at": "2026-11-20T21:30:00+00:00",
+          "prices": {
+            "a": 3.36,
+            "d": 3.88,
+            "h": 2.1
+          },
+          "snapshot_ids": [
+            113920,
+            113921,
+            113922
+          ],
+          "captured_max": "2026-11-20T21:24:27+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2081,
+          "observed_at": "2026-11-20T22:00:01+00:00",
+          "prices": {
+            "a": 3.38,
+            "d": 3.89,
+            "h": 2.09
+          },
+          "snapshot_ids": [
+            113959,
+            113960,
+            113961
+          ],
+          "captured_max": "2026-11-20T21:49:57+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2087,
+          "observed_at": "2026-11-20T22:30:00+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            113998,
+            113999,
+            114000
+          ],
+          "captured_max": "2026-11-20T22:15:14+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2093,
+          "observed_at": "2026-11-20T22:59:59+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114037,
+            114038,
+            114039
+          ],
+          "captured_max": "2026-11-20T22:51:59+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2099,
+          "observed_at": "2026-11-20T23:30:00+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114076,
+            114077,
+            114078
+          ],
+          "captured_max": "2026-11-20T23:20:12+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2105,
+          "observed_at": "2026-11-21T00:00:02+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114115,
+            114116,
+            114117
+          ],
+          "captured_max": "2026-11-20T23:59:12+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2111,
+          "observed_at": "2026-11-21T00:30:00+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114154,
+            114155,
+            114156
+          ],
+          "captured_max": "2026-11-21T00:24:03+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2117,
+          "observed_at": "2026-11-21T01:00:03+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114193,
+            114194,
+            114195
+          ],
+          "captured_max": "2026-11-21T00:50:30+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2123,
+          "observed_at": "2026-11-21T01:31:46+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114232,
+            114233,
+            114234
+          ],
+          "captured_max": "2026-11-21T01:17:44+00:00",
+          "after_audit_freeze": false
+        },
+        {
+          "observation_id": 2130,
+          "observed_at": "2026-11-21T02:00:05+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114271,
+            114272,
+            114273
+          ],
+          "captured_max": "2026-11-21T01:45:18+00:00",
+          "after_audit_freeze": true
+        },
+        {
+          "observation_id": 2143,
+          "observed_at": "2026-11-21T02:30:15+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114346,
+            114347,
+            114348
+          ],
+          "captured_max": "2026-11-21T02:27:00+00:00",
+          "after_audit_freeze": true
+        },
+        {
+          "observation_id": 2153,
+          "observed_at": "2026-11-21T03:00:02+00:00",
+          "prices": {
+            "a": 3.4,
+            "d": 3.9,
+            "h": 2.08
+          },
+          "snapshot_ids": [
+            114517,
+            114518,
+            114519
+          ],
+          "captured_max": "2026-11-21T02:54:08+00:00",
+          "after_audit_freeze": true
+        }
+      ]
+    }
+  },
+  "guards": {
+    "aliases": [
+      {
+        "team_id": 129,
+        "alias": "Racing Club de Lens",
+        "source": "propline",
+        "raw_rows_retained": 1,
+        "out_of_english_aliases": true,
+        "out_of_alias_index": true
+      },
+      {
+        "team_id": 402,
+        "alias": "Toulouse FC",
+        "source": "propline",
+        "raw_rows_retained": 1,
+        "out_of_english_aliases": true,
+        "out_of_alias_index": true
+      }
+    ],
+    "sentinel_reads": [
+      {
+        "fixture_id": 722,
+        "source": "propline:pinnacle",
+        "closing_triplet_none": true
+      }
+    ],
+    "excluded_propline_pairs": [
+      [
+        722,
+        "683463"
+      ]
+    ]
+  },
+  "baseline_recheck": {
+    "path": ".scratch/srct-identity-repair-20261121/evidence/official-identity-baseline.jsonl.gz",
+    "sha256": "31b7730e4caf28a6532d6afbba5d2ba38121b2181d15b8ccc9856ef4a8772583",
+    "sha256_pinned_ok": true,
+    "checks": {
+      "bronze_ids": [
+        72196,
+        true
+      ],
+      "old_silver_ids": [
+        71521,
+        true
+      ],
+      "linked_in_old_silver": [
+        29579,
+        true
+      ],
+      "linked_total": [
+        29943,
+        true
+      ],
+      "no_conflict_linked": [
+        29855,
+        true
+      ]
+    }
+  },
+  "bridge_account": {
+    "rows": 32648,
+    "linked": 29943,
+    "input_fingerprint": "{\"bronze_anchor\": \"108671983:1794753006163123091\", \"face_version\": \"jc_srct_identity_v1\", \"universe_digest\": {\"goals\": 137284, \"kickoff_sum\": 995081846819, \"name_chars\": 396207}, \"universe_max_kickoff\": \"2026-11-10\", \"universe_rows\": 49239}",
+    "last_build_at": "2026-11-15T15:34:15+00:00"
+  }
+}

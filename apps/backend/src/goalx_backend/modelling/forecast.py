@@ -34,6 +34,7 @@ from typing import Any
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import utc_now_iso
+from goalx_backend.modelling import team_align
 from goalx_backend.modelling.dc_model import (
     DCArtifact,
     TrainingRun,
@@ -77,11 +78,8 @@ def content_hash(payload: dict[str, Any]) -> str:
 
 
 def _team_aliases(conn: sqlite3.Connection, team_id: int) -> list[str]:
-    rows = conn.execute(
-        "SELECT alias FROM team_aliases WHERE team_id = ? ORDER BY id",
-        (team_id,),
-    ).fetchall()
-    return [str(row["alias"]) for row in rows]
+    # team_aliases 读走属主守卫口（批 0：排除名单行不进名字解析）
+    return team_align.aliases_for_team(conn, team_id)
 
 
 def bootstrap_distribution(

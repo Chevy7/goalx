@@ -1,0 +1,67 @@
+{
+  "created_at": "2026-11-21T04:07:01+00:00",
+  "code_version": "c54d7f28b615c4684138a8f7469675027eb95593",
+  "spec_input_pins": {
+    "bronze_prefix_1115": {
+      "bytes": 108671983,
+      "pinned": "9594b8490b907adbc615d7a0f0aaf16bc041eae655cd33f47513b44e2221c843",
+      "observed": "9594b8490b907adbc615d7a0f0aaf16bc041eae655cd33f47513b44e2221c843",
+      "matches": true
+    },
+    "bronze_prefix_1121": {
+      "bytes": 108925560,
+      "pinned": "69784c4bf9ef9d008b319ca634889276601484ad9c2845e2114dfe583ed581af",
+      "observed": "69784c4bf9ef9d008b319ca634889276601484ad9c2845e2114dfe583ed581af",
+      "matches": true
+    },
+    "old_silver_parquet": {
+      "pinned": "498922cefeaa2e9a1b52efc04367c012480c81d2437fe82e782117bf1a293595",
+      "observed": "498922cefeaa2e9a1b52efc04367c012480c81d2437fe82e782117bf1a293595",
+      "matches": true
+    },
+    "srct_daypage_odds_project_fingerprint": {
+      "pinned": "b42da9af4bf7e3ff",
+      "observed": null,
+      "matches": null
+    }
+  },
+  "bridge": {
+    "jc_srct_identity": {
+      "sha256": "a7cdbd36e7454c10e4d62dc323a05f52e1ce78ccb811e818b390a41f70c778fd",
+      "rows": 32648
+    },
+    "jc_srct_name_variants": {
+      "sha256": "378c3834514fc234d13153290b79690825835ed7bd8edfe7fbd880b09b33b511",
+      "rows": 229
+    },
+    "state": {
+      "input_fingerprint": "{\"bronze_anchor\": \"108671983:1794753006163123091\", \"face_version\": \"jc_srct_identity_v1\", \"universe_digest\": {\"goals\": 137284, \"kickoff_sum\": 995081846819, \"name_chars\": 396207}, \"universe_max_kickoff\": \"2026-11-10\", \"universe_rows\": 49239}",
+      "last_run_at": "2026-11-15T15:34:15+00:00",
+      "last_build_at": "2026-11-15T15:34:15+00:00",
+      "stats": "{\"face_version\": \"jc_srct_identity_v1\", \"total\": 32648, \"linked\": 29943, \"ambiguous\": 0, \"miss\": 2705, \"tiers\": {\"tier1\": 9724, \"tier2\": 11137, \"tier3\": 7189, \"tier4\": 1893}, \"tier1_share\": 0.3248, \"aligned_rate\": 0.9171, \"causes\": {\"league_absent\": 2053, \"name_unresolved\": 338, \"league_day_empty\": 314}, \"per_season\": {\"2017-18\": {\"total\": 4447, \"linked\": 4076, \"ambiguous\": 0, \"miss\": 371, \"tiers\": {\"tier1\": 1556, \"tier2\": 1210, \"tier3\": 1069, \"tier4\": 241}, \"tier1_share\": 0.3817, \"aligned_rate\": 0.9166}, \"2020-21\": {\"total\": 3304, \"linked\": 2979, \"ambiguous\": 0, \"miss\": 325, \"tiers\": {\"tier1\": 732, \"tier2\": 1186, \"tier3\": 811, \"tier4\": 250}, \"tier1_share\": 0.2457, \"aligned_rate\": 0.9016}, \"2021-22\": {\"total\": 1898, \"linked\": 1718, \"ambiguous\": 0, \"miss\": 180, \"tiers\": {\"tier1\": 491, \"tier2\": 701, \"tier3\": 413, \"tier4\": 113}, \"tier1_share\": 0.2858, \"aligned_rate\": 0.9052}, \"2022-23\": {\"total\": 2240, \"linked\": 2046, \"ambiguous\": 0, \"miss\": 194, \"tiers\": {\"tier1\": 662, \"tier2\": 766, \"tier3\": 461, \"tier4\": 157}, \"tier1_share\": 0.3236, \"aligned_rate\": 0.9134}, \"2023-24\": {\"total\": 1983, \"linked\": 1833, \"ambiguous\": 0, \"miss\": 150, \"tiers\": {\"tier1\": 596, \"tier2\": 704, \"tier3\": 430, \"tier4\": 103}, \"tier1_share\": 0.3252, \"aligned_rate\": 0.9244}, \"2024-25\": {\"total\": 2513, \"linked\": 2333, \"ambiguous\": 0, \"miss\": 180, \"tiers\": {\"tier1\": 688, \"tier2\": 1088, \"tier3\": 455, \"tier4\": 102}, \"tier1_share\": 0.2949, \"aligned_rate\": 0.9284}, \"2018-19\": {\"total\": 3888, \"linked\": 3586, \"ambiguous\": 0, \"miss\": 302, \"tiers\": {\"tier1\": 1254, \"tier2\": 1117, \"tier3\": 977, \"tier4\": 238}, \"tier1_share\": 0.3497, \"aligned_rate\": 0.9223}, \"2019-20\": {\"total\": 2203, \"linked\": 2007, \"ambiguous\": 0, \"miss\": 196, \"tiers\": {\"tier1\": 560, \"tier2\": 746, \"tier3\": 557, \"tier4\": 144}, \"tier1_share\": 0.279, \"aligned_rate\": 0.911}, \"2025-26\": {\"total\": 2841, \"linked\": 2642, \"ambiguous\": 0, \"miss\": 199, \"tiers\": {\"tier1\": 796, \"tier2\": 1258, \"tier3\": 426, \"tier4\": 162}, \"tier1_share\": 0.3013, \"aligned_rate\": 0.93}, \"2026-27\": {\"total\": 960, \"linked\": 861, \"ambiguous\": 0, \"miss\": 99, \"tiers\": {\"tier1\": 242, \"tier2\": 437, \"tier3\": 151, \"tier4\": 31}, \"tier1_share\": 0.2811, \"aligned_rate\": 0.8969}, \"2015-16\": {\"total\": 1915, \"linked\": 1791, \"ambiguous\": 0, \"miss\": 124, \"tiers\": {\"tier1\": 568, \"tier2\": 674, \"tier3\": 450, \"tier4\": 99}, \"tier1_share\": 0.3171, \"aligned_rate\": 0.9352}, \"2016-17\": {\"total\": 4456, \"linked\": 4071, \"ambiguous\": 0, \"miss\": 385, \"tiers\": {\"tier1\": 1579, \"tier2\": 1250, \"tier3\": 989, \"tier4\": 253}, \"tier1_share\": 0.3879, \"aligned_rate\": 0.9136}}, \"per_league\": {\"德甲\": {\"ambiguous\": 0, \"linked\": 2535, \"miss\": 30, \"total\": 2565}, \"意甲\": {\"ambiguous\": 0, \"linked\": 3244, \"miss\": 24, \"total\": 3268}, \"挪超\": {\"ambiguous\": 0, \"linked\": 1999, \"miss\": 25, \"total\": 2024}, \"欧冠\": {\"ambiguous\": 0, \"linked\": 1604, \"miss\": 63, \"total\": 1667}, \"欧罗巴\": {\"ambiguous\": 0, \"linked\": 1759, \"miss\": 88, \"total\": 1847}, \"比甲\": {\"ambiguous\": 0, \"linked\": 739, \"miss\": 142, \"total\": 881}, \"法甲\": {\"ambiguous\": 0, \"linked\": 2539, \"miss\": 68, \"total\": 2607}, \"瑞超\": {\"ambiguous\": 0, \"linked\": 0, \"miss\": 2053, \"total\": 2053}, \"苏超\": {\"ambiguous\": 0, \"linked\": 684, \"miss\": 20, \"total\": 704}, \"英冠\": {\"ambiguous\": 0, \"linked\": 3850, \"miss\": 81, \"total\": 3931}, \"英超\": {\"ambiguous\": 0, \"linked\": 3395, \"miss\": 16, \"total\": 3411}, \"荷甲\": {\"ambiguous\": 0, \"linked\": 2095, \"miss\": 48, \"total\": 2143}, \"葡超\": {\"ambiguous\": 0, \"linked\": 2270, \"miss\": 22, \"total\": 2292}, \"西甲\": {\"ambiguous\": 0, \"linked\": 3230, \"miss\": 25, \"total\": 3255}}, \"score_audit\": {\"ok\": 29838, \"mismatch\": 88, \"unavailable\": 17}, \"sids_multi_claimed\": 1, \"sync_pending\": false, \"mode\": \"build\", \"jc_rows\": {\"bronze_matches\": 72125, \"in_scope\": 32648, \"out_of_scope\": 39477, \"skipped\": 0}, \"variants\": 229, \"built_at\": \"2026-11-15T15:34:15+00:00\"}"
+    },
+    "account": {
+      "rows": 32648,
+      "linked": 29943,
+      "input_fingerprint": "{\"bronze_anchor\": \"108671983:1794753006163123091\", \"face_version\": \"jc_srct_identity_v1\", \"universe_digest\": {\"goals\": 137284, \"kickoff_sum\": 995081846819, \"name_chars\": 396207}, \"universe_max_kickoff\": \"2026-11-10\", \"universe_rows\": 49239}",
+      "last_build_at": "2026-11-15T15:34:15+00:00"
+    }
+  },
+  "srct_universe": {
+    "sha256": "c09abd98dc17838b460eb6a7ec8cff7ecf1a89956a0dade7c2a4a398cad25764",
+    "rows": 49239
+  },
+  "official_identity_baseline": {
+    "sha256": "31b7730e4caf28a6532d6afbba5d2ba38121b2181d15b8ccc9856ef4a8772583",
+    "bytes": 301045
+  },
+  "run_watermarks": {
+    "722:propline:pinnacle": {
+      "price_rows": 144,
+      "observations": 48,
+      "first_captured": "2026-11-20T03:28:47+00:00",
+      "last_captured": "2026-11-21T02:54:08+00:00"
+    },
+    "exclusions_table_present": true
+  }
+}

@@ -3437,6 +3437,16 @@ _STOPLOSS_SEEDS: tuple[tuple[str, int, str, int, str, str, str, str], ...] = (
         "错绑学出的污染别名(402=欧塞尔)",
         "docs/plans/strategy-data-atlas-20261121/audit-official.md",
     ),
+    (
+        "propline_binding",
+        722,
+        "683467",
+        0,
+        "",
+        "",
+        "正确候选(AS Monaco-AJ Auxerre):冷启动join禁自动绑,批1双侧重验后显式绑定",
+        "docs/plans/strategy-data-atlas-20261121/audit-official.md",
+    ),
 )
 
 

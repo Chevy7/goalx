@@ -565,6 +565,22 @@ def sync_tm_club_aliases(
     return report
 
 
+def aliases_for_team(conn: sqlite3.Connection, team_id: int) -> list[str]:
+    """该队全部别名（id 序=落库序）；排除名单行不进（forecast 消费口）。"""
+    return [
+        str(row["alias"])
+        for row in conn.execute(
+            f"""
+            SELECT ta.alias FROM team_aliases ta
+            WHERE ta.team_id = ?
+              AND {ix_store.ALIAS_FILTER_SQL}
+            ORDER BY ta.id
+            """,  # noqa: S608 过滤片段=模块常量，值全参数化
+            (team_id,),
+        )
+    ]
+
+
 def alias_row_count(
     conn: sqlite3.Connection, team_id: int, alias: str, source: str
 ) -> int:

@@ -158,6 +158,7 @@ def test_migration_seeds_exclusions(db) -> None:
         for row in db.execute("SELECT * FROM identity_exclusions")
     }
     assert ("propline_binding", 722, WRONG_EVENT, 0, "") in rows
+    assert ("propline_binding", 722, "683467", 0, "") in rows  # 正确候选禁自动绑
     assert ("quote_source", 722, "", 0, "") in rows
     assert ("alias", 0, "", MONACO, "Racing Club de Lens") in rows
     assert ("alias", 0, "", AUXERRE, "Toulouse FC") in rows
@@ -292,6 +293,45 @@ def test_join_guard_blocks_rebind_of_excluded_pair(db) -> None:
     assert row["propline_event_id"] is None
 
 
+def test_join_guard_blocks_683467_pending_reverification(db) -> None:
+    """正确候选也禁冷启动自动绑——批 1 双侧重验通过前只走显式通道。"""
+    seed_fixture_722(db, event_id=None)
+    event = {
+        "id": "683467",
+        "sport_key": SPORT_KEY,
+        "commence_time": "2026-11-21T19:45:00Z",
+        "home_team": "AS Monaco",
+        "away_team": "AJ Auxerre",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "AS Monaco", "price": 108},
+                            {"name": "Draw", "price": 290},
+                            {"name": "AJ Auxerre", "price": 340},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    events = propline.parse_events(SPORT_KEY, [event])
+    assert len(events) == 1
+    report = propline.join_fixtures(db, events)
+    assert report.joined == 0
+    row = db.execute("SELECT propline_event_id FROM fixtures WHERE id = 722").fetchone()
+    assert row["propline_event_id"] is None
+
+
+def test_aliases_for_team_excludes_listed(db) -> None:
+    seed_polluted_aliases(db)
+    aliases = team_align.aliases_for_team(db, MONACO)
+    assert "Racing Club de Lens" not in aliases
+
+
 # ---- 对账报告 ----
 
 
@@ -299,11 +339,17 @@ def test_stoploss_report_reconciles_audit_freeze(db, monkeypatch) -> None:
     seed_fixture_722(db, event_id=None)
     seed_wrong_snapshots(db, observations=3)
     monkeypatch.setattr(identity_repair, "AUDIT_FREEZE_OBSERVATIONS", 2)
+    monkeypatch.setattr(identity_repair, "AUDIT_FREEZE_PRICES", 6)
     report = identity_repair.stoploss_report(db)
     pair = report["wrong_prices"]["722:propline:pinnacle"]
     assert pair["price_rows"] == 9
     assert pair["observations"] == 3
     assert pair["after_audit_freeze_observations"] == 1
+    recon = pair["audit_freeze_reconciliation"]
+    assert recon["observations_at_freeze"] == 2
+    assert recon["price_rows_at_freeze"] == 6
+    assert recon["matches_audit_observations"] is True
+    assert recon["matches_audit_prices"] is True
     assert pair["itemized"][-1]["after_audit_freeze"] is True
     assert pair["itemized"][0]["prices"] == pytest.approx(
         {"h": 2.08, "d": 3.9, "a": 3.4}
@@ -417,6 +463,7 @@ def test_freeze_baseline_writes_manifest_and_artifacts(db, tmp_path) -> None:
     assert manifest["srct_universe"]["rows"] == 1
     assert manifest["bridge"]["account"]["linked"] == 1
     assert manifest["run_watermarks"]["722:propline:pinnacle"]["price_rows"] == 0
+    assert "spec_input_pins" not in manifest  # 未给 corpus_root 则跳过钉
     assert (tmp_path / "manifest.json").exists()
     assert (tmp_path / "bridge" / "jc_srct_identity.jsonl.gz").exists()
     assert (tmp_path / "srct-dim" / "fixture_universe.jsonl.gz").exists()
@@ -429,3 +476,44 @@ def test_freeze_baseline_writes_manifest_and_artifacts(db, tmp_path) -> None:
     )
     rconn.close()
     duck_con.close()
+
+
+def test_spec_input_pins_rehash(tmp_path, monkeypatch) -> None:
+    """bronze 前缀与旧 Silver parquet 当场重哈希；缺文件=observed None。"""
+    bronze = tmp_path / "bronze" / "jc" / "sp_history.ndjson.gz"
+    bronze.parent.mkdir(parents=True)
+    blob = bytes(range(256)) * 512  # 128 KiB
+    bronze.write_bytes(blob)
+    silver = tmp_path / "silver" / "jc" / "jc_sp_change_event" / "data.parquet"
+    silver.parent.mkdir(parents=True)
+    silver.write_bytes(b"parquet-bytes")
+    monkeypatch.setattr(
+        identity_repair,
+        "_SPEC_INPUT_PINS",
+        {
+            "bronze_prefix_1115": {
+                "bytes": 100_000,
+                "pinned": hashlib.sha256(blob[:100_000]).hexdigest(),
+            },
+            "bronze_prefix_1121": {
+                "bytes": 108_925_560,  # 长于文件 → observed None
+                "pinned": "0" * 64,
+            },
+            "old_silver_parquet": {
+                "pinned": hashlib.sha256(b"parquet-bytes").hexdigest(),
+            },
+            "srct_daypage_odds_project_fingerprint": {
+                "pinned": "b42da9af4bf7e3ff",
+            },
+        },
+    )
+    pins = identity_repair._spec_input_pins(tmp_path)
+    assert pins["bronze_prefix_1115"]["matches"] is True
+    assert pins["bronze_prefix_1121"]["observed"] is None
+    assert pins["bronze_prefix_1121"]["matches"] is None
+    assert pins["old_silver_parquet"]["matches"] is True
+    assert pins["srct_daypage_odds_project_fingerprint"]["observed"] is None
+    # 缺文件（corpus root 不存在）→ 重哈希腿全 None 不误报
+    empty = identity_repair._spec_input_pins(tmp_path / "nope")
+    assert empty["bronze_prefix_1115"]["matches"] is None
+    assert empty["old_silver_parquet"]["matches"] is None
