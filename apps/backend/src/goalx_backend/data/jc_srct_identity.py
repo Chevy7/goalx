@@ -66,7 +66,7 @@ import json
 import sqlite3
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any, cast
 
 import duckdb
@@ -81,8 +81,9 @@ DuckCon = duckdb.DuckDBPyConnection
 #: 面版本戳（口径变更时递增，account 可查）
 FACE_VERSION = "jc_srct_identity_v1"
 
-#: v2 目录面版本戳（批 1：day_catalog universe + 全联赛 + strict 旗）
-FACE_VERSION_V2 = "jc_srct_catalog_v1"
+#: v2 目录面版本戳（口径变更时递增）：v2=初版收获闸；v3=tier4 回放恢复
+#: + strict 统一佐证语义（league_free/tier3/tier4 均须比分佐证）
+FACE_VERSION_V2 = "jc_srct_catalog_v2"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -857,49 +858,38 @@ def _noop_report(
     return stats
 
 
-def _resolve_all(
-    resolver: _Resolver,
-    face: list[JcMatch],
-    *,
-    harvest_methods: frozenset[str] | None = None,
-) -> dict[str, LinkOutcome]:
+def _jc_lexicon(face: list[JcMatch]) -> dict[tuple[str, str], set[str]]:
+    """(联赛, 赛季) → JC 当季名词典（derive 门；v1/v2 共用）。"""
+    lexicon: dict[tuple[str, str], set[str]] = {}
+    for match in face:
+        for league in match.league_targets:
+            names = lexicon.setdefault((league, match.season), set())
+            names.add(match.home)
+            names.add(match.away)
+    return lexicon
+
+
+def _resolve_all(resolver: _Resolver, face: list[JcMatch]) -> dict[str, LinkOutcome]:
     """
     四步键全量解析（序无关）：①②名字键 → ③单侧锚 → 收获快照 → ④回放。
 
-    ③的收获在④前冻结——回放链接不反哺变体组，单轮即定。
-    ``harvest_methods``（v2）限定哪些方法的链接可收获变体对：None=全部
-    （v1 行为）；v2 只收 tier1/2 双侧直链——tier3 推导收获的别名不得
-    反过来证明自身（spec story 7），tier4 因此在 v2 结构性退役（唯一
-    变体来源=推导自身=循环证据）。
+    ③的收获在④前冻结——回放链接不反哺变体组，单轮即定。收获含派生链
+    （tier3/4 一体）：循环自证的防线不在收获层而在 v2 的 strict 闸——
+    派生别名（含其回放）未经结算比分独立佐证永不进严格消费（story 7）。
     """
-    harvest = (
-        harvest_methods
-        if harvest_methods is not None
-        else frozenset(
-            {
-                METHOD_NAME_DAY,
-                METHOD_NAME_WINDOW,
-                METHOD_DERIVE_HOME,
-                METHOD_DERIVE_AWAY,
-            }
-        )
-    )
-
-    def _note(match: JcMatch, outcome: LinkOutcome) -> None:
-        if outcome.status == STATUS_LINKED and (outcome.method or "") in harvest:
-            resolver.note_link(match, outcome.sid or "", outcome.method or "")
-
     outcomes: dict[str, LinkOutcome] = {}
     for match in face:  # face 已按 match_id 排序（确定性）
         outcome = resolver.resolve(match)
-        _note(match, outcome)
+        if outcome.status == STATUS_LINKED:
+            resolver.note_link(match, outcome.sid or "", outcome.method or "")
         outcomes[match.match_id] = outcome
     for match in face:
         outcome = outcomes[match.match_id]
         if outcome.status != STATUS_MISS:
             continue
         derived = resolver.derive(match)
-        _note(match, derived)
+        if derived.status == STATUS_LINKED:
+            resolver.note_link(match, derived.sid or "", derived.method or "")
         outcomes[match.match_id] = derived if derived.status != STATUS_MISS else outcome
     snapshot = resolver.variants_snapshot()
     for match in face:
@@ -971,14 +961,7 @@ def materialize_jc_srct_identity(
 
     load = load_jc_face(store)
     face = load.face
-    jc_lexicon: dict[tuple[str, str], set[str]] = {}
-    for match in face:
-        for league in match.league_targets:
-            names = jc_lexicon.setdefault((league, match.season), set())
-            names.add(match.home)
-            names.add(match.away)
-
-    resolver = _Resolver(index, jc_lexicon)
+    resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
 
     payload = [
@@ -1206,10 +1189,7 @@ def load_catalog_universe(
                 season = silver.season_of(kickoff)
                 kickoff_day = kickoff.date().isoformat()
             else:
-                fallback = date.fromisoformat(str(day))
-                season = silver.season_of(
-                    datetime(fallback.year, fallback.month, fallback.day)
-                )
+                season = silver.season_of_kickoff_or_day(None, str(day))
                 kickoff_day = None
             full.append(
                 UniverseMatch(
@@ -1227,14 +1207,18 @@ def load_catalog_universe(
     return full, scoped
 
 
-def _strict_flag(tier: str | None, score_check: str | None) -> int:
+def _strict_flag(
+    tier: str | None, score_check: str | None, *, league_free: bool = False
+) -> int:
     """
-    严格消费资格判定。
+    严格消费资格判定（spec §一：跨赛事兜底与派生链须独立佐证）。
 
-    tier1/2 双侧直链恒可；tier3/4 派生链须结算比分相符（独立佐证——
-    比分与队名证据正交）；miss/ambiguous 行不适用（置 NULL 由调用方处理）。
+    联赛门内 tier1/2 双侧直链恒可（双侧名+日+联赛三腿直证）；league_free
+    兜底（跨赛事兜底——联赛腿缺席）与 tier3/4 派生链须结算比分相符
+    （独立佐证——比分与队名证据正交）。miss/ambiguous 不适用（调用方置
+    NULL）。
     """
-    if tier in ("tier1", "tier2"):
+    if tier in ("tier1", "tier2") and not league_free:
         return 1
     return 1 if score_check == "ok" else 0
 
@@ -1254,11 +1238,10 @@ def materialize_jc_srct_catalog(
 
     - universe = day_catalog（无 CorpusScope 过滤）+ JC 全部联赛
       （改名词表 ``JC_LEAGUE_TO_CATALOG`` + 直名原样）；
-    - 变体收获只收 tier1/2 双侧直链——tier3 推导收获的别名不得反过来
-      证明自身（story 7），tier4 回放因此在 v2 结构性退役（唯一变体
-      来源=推导自身=循环证据）；词典件预期恒空、留表为审计面；
-    - ``strict`` 列：tier1/2 恒 1；tier3 须 score_check=ok（独立佐证）
-      才 1，否则 0=候选（历史状态保留、严格消费禁入）。
+    - ``strict`` 列（story 7 防线所在层）：联赛门内 tier1/2 双侧直链
+      恒 1；league_free 兜底与 tier3/4 派生链（含派生别名回放——循环
+      自证的可能路径）须 score_check=ok（结算比分独立佐证）才 1，否则
+      0=候选（历史状态保留、严格消费禁入）。
 
     增量纪律同 v1（指纹 noop / degraded 不清面 / 整跑一事务）。
     """
@@ -1303,27 +1286,22 @@ def materialize_jc_srct_catalog(
         if noop is not None:
             return noop
 
-    jc_lexicon: dict[tuple[str, str], set[str]] = {}
-    for match in face:
-        for league in match.league_targets:
-            names = jc_lexicon.setdefault((league, match.season), set())
-            names.add(match.home)
-            names.add(match.away)
-
-    resolver = _Resolver(index, jc_lexicon)
-    outcomes = _resolve_all(
-        resolver,
-        face,
-        harvest_methods=frozenset({METHOD_NAME_DAY, METHOD_NAME_WINDOW}),
-    )
+    resolver = _Resolver(index, _jc_lexicon(face))
+    outcomes = _resolve_all(resolver, face)
 
     payload: list[tuple[Any, ...]] = []
     for match in face:
-        row = _face_row(match, index, outcomes[match.match_id], built_at)
-        # v1 行序 …cause, score_check, meta, built_at → strict 插在 score_check 后
+        outcome = outcomes[match.match_id]
+        row = _face_row(match, index, outcome, built_at)
+        # v1 行序（_face_row 18 列）：…tier(12), status(13), cause(14),
+        # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
         strict: int | None = None
-        if row[13] == STATUS_LINKED:  # status 列位
-            strict = _strict_flag(row[12], row[15])  # tier, score_check 列位
+        if outcome.status == STATUS_LINKED:
+            strict = _strict_flag(
+                row[12],  # tier
+                row[15],  # score_check
+                league_free=bool(outcome.meta_extra.get("league_free")),
+            )
         payload.append((*row[:16], strict, *row[16:]))
     variants = resolver.variants_rows()
     with atomic(rconn):
@@ -1470,17 +1448,29 @@ def _old_group(baseline: list[object], league_jc: str | None) -> str | None:
 def _bump_sweden(
     row: sqlite3.Row, sweden: dict[str, Any], sweden_sids: set[str]
 ) -> None:
-    """瑞典超交集段：league_jc=瑞超 的逐 ID 去向。"""
+    """瑞典超交集段：league_jc=瑞超 的逐 ID 去向 + 逐项清单（spec 证据面）。"""
     sweden["jc_ids"] += 1
     status = str(row["status"])
+    entry: dict[str, object] = {"jc_match_id": str(row["jc_match_id"])}
     if status == STATUS_LINKED and row["sid"]:
         sweden["linked"] += 1
         sweden_sids.add(str(row["sid"]))
         if row["tier"] in sweden["by_tier"]:
             sweden["by_tier"][str(row["tier"])] += 1
-    elif row["cause"]:
-        cause = str(row["cause"])
-        sweden["remaining_causes"][cause] = sweden["remaining_causes"].get(cause, 0) + 1
+        entry.update(
+            sid=str(row["sid"]),
+            tier=row["tier"],
+            score_check=row["score_check"],
+            strict=row["strict"],
+        )
+    else:
+        entry.update(sid=None, cause=row["cause"])
+        if row["cause"]:
+            cause = str(row["cause"])
+            sweden["remaining_causes"][cause] = (
+                sweden["remaining_causes"].get(cause, 0) + 1
+            )
+    sweden["pairs"].append(entry)
 
 
 def _bump_aug(row: sqlite3.Row, aug: dict[str, int]) -> None:
@@ -1615,6 +1605,7 @@ def catalog_reconcile_report(
         "distinct_sids": 0,
         "by_tier": dict.fromkeys(_TIER_ORDER, 0),
         "remaining_causes": {},
+        "pairs": [],  # 逐项交集清单（spec 批 1 证据面）
     }
     sweden_sids: set[str] = set()
     aug = {
@@ -1642,16 +1633,15 @@ def catalog_reconcile_report(
             _bump_group(row, group, groups)
         _bump_diff(match_id, row, old, old_vs_new)
     sweden["distinct_sids"] = len(sweden_sids)
-    pins = {
-        match_id: {
+    pins: dict[str, dict[str, object]] = {}
+    for match_id, expected_sid in JLEAGUE_PINS.items():
+        row = face.get(match_id)
+        sid = str(row["sid"]) if row is not None and row["sid"] else None
+        pins[match_id] = {
             "sid": sid,
             "matches_expected": sid == expected_sid,
             "expected_sid": expected_sid,
         }
-        for match_id, expected_sid in JLEAGUE_PINS.items()
-        for row in [face.get(match_id)]
-        for sid in [str(row["sid"]) if row is not None and row["sid"] else None]
-    }
     return {
         "totals": totals,
         "old_vs_new": old_vs_new,

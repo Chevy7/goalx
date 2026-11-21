@@ -250,6 +250,43 @@ def test_v2_league_free_fallback_flagged_for_unmapped_label(tmp_path: Path) -> N
     assert row["status"] == "linked"
     assert row["sid"] == "900002"
     assert meta.get("league_free") is True
+    assert row["strict"] == 1  # 比分 2:1 相符=跨赛事兜底的独立佐证
+
+
+def test_v2_league_free_without_corroboration_is_candidate(tmp_path: Path) -> None:
+    """league_free 兜底缺佐证（结算比分缺）→ strict=0 候选（spec：跨赛事
+    兜底须验直接或独立佐证）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900006",
+        home="哈马比女足",
+        away="马尔默女足",
+        kickoff="2026-05-17 19:00:00",
+        league="瑞典女超",
+        home_goals=2,
+        away_goals=1,
+    )
+    seed_jc(  # JC 结算比分 0:0（未结算占位）≠源T 2:1 → 无佐证
+        store,
+        "800006",
+        home="哈马比女足",
+        away="马尔默女足",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+        score="0:0",
+    )
+
+    _, rconn = build(store, duck_con)
+    row = v2row(rconn, "800006")
+
+    assert row["status"] == "linked"
+    assert json.loads(str(row["meta"])).get("league_free") is True
+    assert row["strict"] == 0
 
 
 def test_v2_out_of_scope_league_enters_face(tmp_path: Path) -> None:
@@ -371,9 +408,10 @@ def test_v2_tier3_strict_requires_score_agreement(tmp_path: Path) -> None:
     assert r11["strict"] == 0
 
 
-def test_v2_variant_harvest_only_from_direct_links(tmp_path: Path) -> None:
-    """story 7 循环自证切断：tier3 推导收获的变体对不得喂 tier4 回放——
-    同 teamId 的下一场靠该变体本可回放，v2 必须仍 miss。"""
+def test_v2_tier4_replay_strict_requires_corroboration(tmp_path: Path) -> None:
+    """story 7 防线=strict 闸而非收获闸：tier3 学的变体对可以喂 tier4 回放
+    （链接保留、历史状态不缩水），但循环证据未经结算比分独立佐证永不进
+    严格消费。场 B 比分相符→strict=1；场 C 比分缺→strict=0 候选。"""
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
@@ -399,8 +437,8 @@ def test_v2_variant_harvest_only_from_direct_links(tmp_path: Path) -> None:
         dates=["2026-04-18"],
         score="2:0",
     )
-    # 场 B：同 away_team_id=32（JC 名「尤尔加登」），窗口内唯一源T 候选
-    # 「哥德堡盖斯」——只有靠场 A 学到的变体对才能回放
+    # 场 B：同 away_team_id=32，同窗同主队诱饵逼死 tier3——变体回放是唯一
+    # 路径；比分 0:3 相符 → 独立佐证在
     seed_catalog(
         duck_con,
         "900021",
@@ -411,8 +449,6 @@ def test_v2_variant_harvest_only_from_direct_links(tmp_path: Path) -> None:
         home_goals=0,
         away_goals=3,
     )
-    # 诱饵：同窗同主队（北雪平双赛周）→ 单侧锚推导不唯一、tier3 也无法
-    # 链 B——变体回放是唯一可能路径，v1 能链（harvest 喂）、v2 必须仍 miss
     seed_catalog(
         duck_con,
         "900022",
@@ -432,13 +468,47 @@ def test_v2_variant_harvest_only_from_direct_links(tmp_path: Path) -> None:
         dates=["2026-05-02"],
         score="0:3",
     )
+    # 场 C：同构回放但 JC 结算比分与源T 不符 → 无佐证
+    seed_catalog(
+        duck_con,
+        "900023",
+        home="哈马比",
+        away="哥德堡盖斯",
+        kickoff="2026-05-09 21:00:00",
+        league="瑞典超",
+        home_goals=1,
+        away_goals=1,
+    )
+    seed_catalog(
+        duck_con,
+        "900024",
+        home="哈马比",
+        away="米亚尔比",
+        kickoff="2026-05-10 21:00:00",
+        league="瑞典超",
+    )
+    seed_jc(
+        store,
+        "800023",
+        home="哈马比",
+        away="尤尔加登",
+        league="瑞超",
+        home_id=34,
+        away_id=32,
+        dates=["2026-05-09"],
+        score="0:0",
+    )
 
     report, rconn = build(store, duck_con)
     rb = v2row(rconn, "800021")
+    rc = v2row(rconn, "800023")
 
     assert v2row(rconn, "800020")["tier"] == "tier3"
-    assert rb["status"] == "miss"  # v1 会在 tier4 回放；v2 拒绝循环证据
-    assert report["variants"] == 0  # tier3 收获不入词典件
+    assert rb["tier"] == "tier4"  # 变体回放链保留（v1 同构）
+    assert rb["strict"] == 1  # 比分相符=独立佐证
+    assert rc["tier"] == "tier4"
+    assert rc["strict"] == 0  # 无佐证=候选，严格消费禁入
+    assert report["variants"] >= 1  # tier3 收获的变体对入词典件（审计面）
 
 
 def test_v2_direct_link_variants_empty_structural(tmp_path: Path) -> None:

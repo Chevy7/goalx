@@ -401,13 +401,9 @@ def build_day_catalog(store: CorpusStore) -> SilverCatalogReport:
         )
     )
     for row in rows:
-        kickoff = cast("datetime | None", row["kickoff"])
-        if kickoff is not None:
-            anchor = kickoff
-        else:
-            fallback = date.fromisoformat(str(row["day"]))
-            anchor = datetime(fallback.year, fallback.month, fallback.day)
-        season = silver.season_of(anchor)
+        season = silver.season_of_kickoff_or_day(
+            cast("datetime | None", row["kickoff"]), str(row["day"])
+        )
         report.seasons[season] = report.seasons.get(season, 0) + 1
     root = store.silver_path(srct.SRCT_PROVIDER, CATALOG_DATASET)
     silver.write_dataset_file(root, rows, _CATALOG_SCHEMA)

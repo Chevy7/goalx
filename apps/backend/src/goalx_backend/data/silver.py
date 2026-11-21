@@ -21,7 +21,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -99,6 +99,14 @@ def season_of(kickoff: datetime) -> str:
     """开球 → 赛季键（8 月界切，目录名安全形 "2025-26"）。"""
     year = kickoff.year if kickoff.month >= SEASON_START_MONTH else kickoff.year - 1
     return f"{year}-{(year + 1) % 100:02d}"
+
+
+def season_of_kickoff_or_day(kickoff: datetime | None, day: str) -> str:
+    """开球缺行退业务日的季轴（srct_silver 目录构建与桥装载共用，防漂移）。"""
+    if kickoff is not None:
+        return season_of(kickoff)
+    fallback = date.fromisoformat(day)
+    return season_of(datetime(fallback.year, fallback.month, fallback.day))
 
 
 def to_float(value: object) -> float | None:
