@@ -1,0 +1,631 @@
+{
+  "generated_at": "2026-11-21T18:38:50+00:00",
+  "settlement_conflict_review": [
+    {
+      "subject": "1000832",
+      "sid": "1915276",
+      "home_jc": "维罗纳",
+      "away_jc": "罗马",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "1002939",
+      "sid": "1956256",
+      "home_jc": "堪萨斯城竞技",
+      "away_jc": "明尼苏达联",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "1006941",
+      "sid": "1904133",
+      "home_jc": "切尔西",
+      "away_jc": "莱切斯特城",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "1008208",
+      "sid": "2069105",
+      "home_jc": "日本女足",
+      "away_jc": "瑞典女足",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "101344",
+      "sid": "1412714",
+      "home_jc": "马瑟韦尔",
+      "away_jc": "凯尔特人",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "1014456",
+      "sid": "2269940",
+      "home_jc": "比利亚雷亚尔",
+      "away_jc": "斯普利特海杜克",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "1026099",
+      "sid": "2604878",
+      "home_jc": "川崎前锋",
+      "away_jc": "大分三神",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "1027027",
+      "sid": "2661435",
+      "home_jc": "京都不死鸟",
+      "away_jc": "千叶市原",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "1027133",
+      "sid": "2661437",
+      "home_jc": "鹿岛鹿角",
+      "away_jc": "神户胜利船",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "110021",
+      "sid": "1593030",
+      "home_jc": "阿根廷独立",
+      "away_jc": "桑托斯",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "114079",
+      "sid": "1584620",
+      "home_jc": "河床",
+      "away_jc": "拉普拉塔体操",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "117411",
+      "sid": "1690290",
+      "home_jc": "乌兹别克斯坦",
+      "away_jc": "乌拉圭",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "119369",
+      "sid": "1676835",
+      "home_jc": "桑托斯",
+      "away_jc": "米内罗竞技",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "125646",
+      "sid": "1883506",
+      "home_jc": "西雅图海湾人",
+      "away_jc": "温哥华白帽",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "75649",
+      "sid": "1205791",
+      "home_jc": "奥地利维也纳",
+      "away_jc": "云达不来梅",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "77366",
+      "sid": "1130493",
+      "home_jc": "利物浦",
+      "away_jc": "曼彻斯特城",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "82127",
+      "sid": "1278560",
+      "home_jc": "梅斯",
+      "away_jc": "圣旺红星",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "83809",
+      "sid": "1274350",
+      "home_jc": "萨索洛",
+      "away_jc": "佩斯卡拉",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "83894",
+      "sid": "1197716",
+      "home_jc": "玻利维亚",
+      "away_jc": "秘鲁",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "84005",
+      "sid": "1197719",
+      "home_jc": "智利",
+      "away_jc": "玻利维亚",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "89589",
+      "sid": "1346657",
+      "home_jc": "罗萨里奥中央",
+      "away_jc": "铁路工场",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "94511",
+      "sid": "1366330",
+      "home_jc": "拉努斯",
+      "away_jc": "沙佩科恩斯",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "95825",
+      "sid": "1416477",
+      "home_jc": "摩纳哥",
+      "away_jc": "PSV埃因霍温",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    },
+    {
+      "subject": "98416",
+      "sid": "1425737",
+      "home_jc": "科尔多瓦",
+      "away_jc": "特内里费",
+      "score_check": "mismatch",
+      "evidence": "evidence/settlement-batch2.json (settled_mismatches)"
+    }
+  ],
+  "dual_claim_review": [
+    {
+      "sid": "1130493",
+      "claims": [
+        {
+          "subject": "77366",
+          "home_jc": "利物浦",
+          "away_jc": "曼彻斯特城",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "77507",
+          "home_jc": "利物浦",
+          "away_jc": "曼彻斯特城",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1130588",
+      "claims": [
+        {
+          "subject": "80817",
+          "home_jc": "曼彻斯特联",
+          "away_jc": "伯恩茅斯",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "80932",
+          "home_jc": "曼彻斯特联",
+          "away_jc": "伯恩茅斯",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1134258",
+      "claims": [
+        {
+          "subject": "76199",
+          "home_jc": "登博思",
+          "away_jc": "鹿特丹斯巴达",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "76366",
+          "home_jc": "登博思",
+          "away_jc": "鹿特丹斯巴达",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1206574",
+      "claims": [
+        {
+          "subject": "79737",
+          "home_jc": "科洛科洛",
+          "away_jc": "巴勒斯坦人",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "79868",
+          "home_jc": "科洛科洛",
+          "away_jc": "巴勒斯坦人",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1206575",
+      "claims": [
+        {
+          "subject": "79719",
+          "home_jc": "奥伊金斯",
+          "away_jc": "基约塔",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "79869",
+          "home_jc": "奥伊金斯",
+          "away_jc": "基约塔",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1395350",
+      "claims": [
+        {
+          "subject": "104510",
+          "home_jc": "阿森纳",
+          "away_jc": "曼彻斯特城",
+          "score_check": "ok"
+        },
+        {
+          "subject": "104609",
+          "home_jc": "阿森纳",
+          "away_jc": "曼彻斯特城",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1401952",
+      "claims": [
+        {
+          "subject": "101855",
+          "home_jc": "前进之鹰",
+          "away_jc": "埃因霍温青年队",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "102049",
+          "home_jc": "前进之鹰",
+          "away_jc": "埃因霍温青年队",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1402023",
+      "claims": [
+        {
+          "subject": "104032",
+          "home_jc": "前进之鹰",
+          "away_jc": "埃门",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "104220",
+          "home_jc": "前进之鹰",
+          "away_jc": "埃门",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1402054",
+      "claims": [
+        {
+          "subject": "104667",
+          "home_jc": "福图纳锡塔德",
+          "away_jc": "马斯特里赫特",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "104896",
+          "home_jc": "福图纳锡塔德",
+          "away_jc": "马斯特里赫特",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1402151",
+      "claims": [
+        {
+          "subject": "106975",
+          "home_jc": "登博思",
+          "away_jc": "埃门",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "107197",
+          "home_jc": "登博思",
+          "away_jc": "埃门",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1412714",
+      "claims": [
+        {
+          "subject": "101344",
+          "home_jc": "马瑟韦尔",
+          "away_jc": "凯尔特人",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "101482",
+          "home_jc": "马瑟韦尔",
+          "away_jc": "凯尔特人",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1498324",
+      "claims": [
+        {
+          "subject": "104512",
+          "home_jc": "尤文图斯",
+          "away_jc": "亚特兰大",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "104584",
+          "home_jc": "尤文图斯",
+          "away_jc": "亚特兰大",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1543973",
+      "claims": [
+        {
+          "subject": "108107",
+          "home_jc": "阿雅克肖",
+          "away_jc": "勒阿弗尔",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "108226",
+          "home_jc": "阿雅克肖",
+          "away_jc": "勒阿弗尔",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1553471",
+      "claims": [
+        {
+          "subject": "116107",
+          "home_jc": "多德勒支",
+          "away_jc": "埃因霍温青年队",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "116277",
+          "home_jc": "多德勒支",
+          "away_jc": "埃因霍温青年队",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1553472",
+      "claims": [
+        {
+          "subject": "116112",
+          "home_jc": "坎布尔",
+          "away_jc": "前进之鹰",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "116278",
+          "home_jc": "坎布尔",
+          "away_jc": "前进之鹰",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1584620",
+      "claims": [
+        {
+          "subject": "114079",
+          "home_jc": "河床",
+          "away_jc": "拉普拉塔体操",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "114351",
+          "home_jc": "河床",
+          "away_jc": "拉普拉塔体操",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1625655",
+      "claims": [
+        {
+          "subject": "111463",
+          "home_jc": "蒙特雷",
+          "away_jc": "萨卡特佩克",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "111770",
+          "home_jc": "蒙特雷",
+          "away_jc": "萨卡特佩克",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1662437",
+      "claims": [
+        {
+          "subject": "121574",
+          "home_jc": "琉球FC",
+          "away_jc": "山形山神",
+          "score_check": "unavailable"
+        },
+        {
+          "subject": "121704",
+          "home_jc": "琉球FC",
+          "away_jc": "山形山神",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1676835",
+      "claims": [
+        {
+          "subject": "119369",
+          "home_jc": "桑托斯",
+          "away_jc": "米内罗竞技",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "119422",
+          "home_jc": "桑托斯",
+          "away_jc": "米内罗竞技",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1883506",
+      "claims": [
+        {
+          "subject": "125646",
+          "home_jc": "西雅图海湾人",
+          "away_jc": "温哥华白帽",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "125803",
+          "home_jc": "堪萨斯城竞技",
+          "away_jc": "温哥华白帽",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1904133",
+      "claims": [
+        {
+          "subject": "1006941",
+          "home_jc": "切尔西",
+          "away_jc": "莱切斯特城",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "1007032",
+          "home_jc": "切尔西",
+          "away_jc": "莱切斯特城",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "1956256",
+      "claims": [
+        {
+          "subject": "1002939",
+          "home_jc": "堪萨斯城竞技",
+          "away_jc": "明尼苏达联",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "1003120",
+          "home_jc": "西雅图海湾人",
+          "away_jc": "明尼苏达联",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    },
+    {
+      "sid": "2069105",
+      "claims": [
+        {
+          "subject": "1008208",
+          "home_jc": "日本女足",
+          "away_jc": "瑞典女足",
+          "score_check": "mismatch"
+        },
+        {
+          "subject": "1008276",
+          "home_jc": "澳大利亚女足",
+          "away_jc": "瑞典女足",
+          "score_check": "ok"
+        }
+      ],
+      "evidence": "evidence/settlement-batch2.json (dual_claims)"
+    }
+  ],
+  "gold_pending": [
+    {
+      "subject": "1915276",
+      "kind": "xg_pending",
+      "note": "维罗纳–罗马：行政比分 0:0 ≠ 赛场结算 3:0，xG 归属需人工核"
+    },
+    {
+      "subject": "2995512",
+      "kind": "xg_pending",
+      "note": "雷恩–巴黎：understat 主客顺序待核（批 3 已隔离为 srct 补位）"
+    },
+    {
+      "subject": "2233252",
+      "kind": "admin_flag",
+      "note": "开塞利–加斯安泰普漏排复核：fdhist 行日期偏移 4 天超名字窗"
+    }
+  ],
+  "channel": "jc_identity_adjudications（研究库 v9，append-only；CLI identity-adjudicate 落账，catalog_link 裁决随重建入面）"
+}

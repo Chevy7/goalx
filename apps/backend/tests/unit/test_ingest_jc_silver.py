@@ -40,8 +40,43 @@ def _ttg(sp: str, date: str = "2026-09-23", time: str = "09:17:34") -> dict:
     }
 
 
+def _crs(
+    override: dict[str, str] | None = None,
+    date: str = "2026-09-23",
+    time: str = "09:17:34",
+) -> dict:
+    """Crs 源行：31 档全 9.90 基线 + 覆写档。"""
+    return {
+        **dict.fromkeys(jc.CRS_KEYS, "9.90"),
+        **(override or {}),
+        "updateDate": date,
+        "updateTime": time,
+        "goalLine": "",
+    }
+
+
+def _hafu(
+    override: dict[str, str] | None = None,
+    date: str = "2026-09-23",
+    time: str = "09:17:34",
+) -> dict:
+    """Hafu 源行：9 档全 5.0 基线 + 覆写档。"""
+    return {
+        **dict.fromkeys(jc.HAFU_KEYS, "5.00"),
+        **(override or {}),
+        "updateDate": date,
+        "updateTime": time,
+        "goalLine": "",
+    }
+
+
 def _bronze_row(
-    match_id: str, had: list[dict], hhad: list[dict], ttg: list[dict]
+    match_id: str,
+    had: list[dict],
+    hhad: list[dict],
+    ttg: list[dict],
+    crs: list[dict] | None = None,
+    hafu: list[dict] | None = None,
 ) -> dict:
     value = {
         "oddsHistory": {
@@ -50,6 +85,8 @@ def _bronze_row(
             "hadList": had,
             "hhadList": hhad,
             "ttgList": ttg,
+            "crsList": crs or [],
+            "hafuList": hafu or [],
         }
     }
     return {
@@ -364,3 +401,91 @@ def test_kickoff_overrides_take_precedence(tmp_path: Path) -> None:
     )
     store.close()
     assert int(table.to_pylist()[0]["kickoff"].timestamp() * 1000) == override_ms
+
+
+def test_crs_long_format_accounting(tmp_path: Path) -> None:
+    """批 4：crs 31 档长格式——逐档轨迹/心跳/事件记账与 outcome 码（s 前键剥 s）。"""
+    store = _store_with(
+        tmp_path,
+        [
+            _bronze_row(
+                "100",
+                [],
+                [],
+                [],
+                crs=[
+                    _crs({"s00s00": "6.50"}, time="09:00:00"),
+                    _crs({"s00s00": "7.50"}, time="10:00:00"),
+                ],
+            )
+        ],
+    )
+    report, rows = _build(store)
+    store.close()
+    # 2 源行 × 31 档 = 62；31 轨迹首行保留 + s00s00 变价 1 事件，余 30 档心跳
+    assert report.source_rows == 62
+    assert report.events_crs == 32
+    assert report.heartbeat_dropped == 30
+    assert report.unexplained_gap == 0
+    outcomes = {r["outcome"] for r in rows}
+    assert "00s00" in outcomes  # s 前缀剥离（ttg 同款）
+    assert "-1sh" in outcomes
+    changed = _rows_of(rows, playtype="crs", outcome="00s00")
+    assert [r["sp"] for r in changed] == [6.5, 7.5]
+    assert {r["odds_h"] for r in rows} == {None}
+    assert {r["goal_line"] for r in rows} == {None}
+
+
+def test_hafu_long_format_accounting(tmp_path: Path) -> None:
+    """批 4：hafu 9 档长格式——键原样作 outcome 码（无 s 前缀）。"""
+    store = _store_with(
+        tmp_path,
+        [
+            _bronze_row(
+                "100",
+                [],
+                [],
+                [],
+                hafu=[
+                    _hafu({"hh": "3.10"}, time="09:00:00"),
+                    _hafu({"hh": "3.20"}, time="10:00:00"),
+                ],
+            )
+        ],
+    )
+    report, rows = _build(store)
+    store.close()
+    assert report.source_rows == 18  # 2 源行 × 9 档
+    assert report.events_hafu == 10  # 9 轨迹首行 + hh 变价
+    assert report.heartbeat_dropped == 8
+    assert report.unexplained_gap == 0
+    changed = _rows_of(rows, playtype="hafu", outcome="hh")
+    assert [r["sp"] for r in changed] == [3.1, 3.2]
+
+
+def test_sp_coverage_report_before_after(tmp_path: Path) -> None:
+    """批 4 对账口：恢复前 bronze_only>0（含审计基线引用锚）→ 重物化后归零。"""
+    store = _store_with(
+        tmp_path, [_bronze_row("100", [_had("2.0", "3.0", "3.5")], [], [])]
+    )
+    jc_silver.build_sp_change_events(store)
+    # 模拟「已采未物化」：build 后 bronze 新到 crs/hafu 场（不重建）
+    store.append_bronze(
+        jc.JC_PROVIDER,
+        jc.SP_DATASET,
+        [_bronze_row("101", [], [], [], crs=[_crs()], hafu=[_hafu()])],
+    )
+    before = jc_silver.sp_coverage_report(store)
+    store.close()
+    assert before["plays"]["had"]["bronze_only"] == 0
+    assert before["plays"]["crs"]["bronze_only"] == 1
+    assert before["plays"]["hafu"]["bronze_only"] == 1
+    assert before["plays"]["crs"]["bronze_only_sample"] == ["101"]
+    assert before["plays"]["crs"]["audit_baseline_bronze_only"] == 72_193
+    store = CorpusStore(Settings(corpus_root=tmp_path / "corpus").corpus_root)
+    jc_silver.build_sp_change_events(store)
+    after = jc_silver.sp_coverage_report(store)
+    store.close()
+    assert all(p["bronze_only"] == 0 for p in after["plays"].values())
+    assert all(p["silver_only"] == 0 for p in after["plays"].values())
+    assert after["plays"]["crs"]["silver_matches"] == 1

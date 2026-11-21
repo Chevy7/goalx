@@ -40,6 +40,19 @@ from goalx_backend.modelling.team_align import NameIndex
 
 SOURCE = "understat"
 PARSE_VERSION = "understat_v1"
+
+
+class UnderstatSourceOffline(ValueError):
+    """
+    源站离线/维护页（HTTP 200 HTML 非载荷）——外部缺档，非客户端故障。
+
+    批 4 活体诊断坐实：2026-11-02 起 getLeagueData 返回首页维护页
+    （"We will come back soon"，无 PHPSESSID）——17 连失败（run 30-46）
+    全部此形态。与网络/解析失败分立记账（source_offline），每日定拍
+    自愈重试，源站恢复即自动续采。
+    """
+
+
 _HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -234,6 +247,11 @@ def fetch_league(
     if response.status_code == _NOT_COVERED:
         return None
     response.raise_for_status()
+    content_type = response.headers.get("content-type", "")
+    body_head = response.text[:64].lstrip()
+    if "html" in content_type.lower() or body_head.startswith("<!DOCTYPE"):
+        message = f"understat {league}/{season} 返回 HTML 非载荷（源站维护/离线）"
+        raise UnderstatSourceOffline(f"{message}: content-type={content_type or '?'}")
     payload = response.json()
     if not isinstance(payload, dict):
         raise ValueError(f"understat {league}/{season} 载荷非对象: {type(payload)}")
@@ -421,6 +439,13 @@ def sync_understat(
             }
             try:
                 doc = fetch_league(client, settings, league, season)
+            except UnderstatSourceOffline as exc:
+                # 外部缺档分立记账（批 4）：200 HTML 维护页 ≠ 客户端失败
+                logger.warning(
+                    "understat source offline: {}/{} ({})", league, season, exc
+                )
+                doc = None
+                entry["status"] = "source_offline"
             except (httpx.HTTPError, ValueError) as exc:
                 # HTTPError=网络/非 2xx；ValueError=200 垃圾体（json 解码）
                 logger.warning(
@@ -438,9 +463,10 @@ def sync_understat(
                     source=SOURCE,
                     coverage_date=season,
                     match_count=0,
-                    coverage_status=(
-                        "fetch_failed" if entry["status"] == "failed" else "not_covered"
-                    ),
+                    coverage_status={
+                        "source_offline": "source_offline",
+                        "failed": "fetch_failed",
+                    }.get(entry["status"], "not_covered"),
                     observed_at=observed_at,
                     league_key=league,
                 )
@@ -521,7 +547,11 @@ def record_sync_run(conn: sqlite3.Connection, stats: UnderstatSyncStats) -> int:
             stats.results,
             stats.joined,
             stats.unmatched,
-            sum(1 for e in stats.leagues if e["status"] == "failed"),
+            # failed 列=采不下来的联赛数（含 source_offline——外部缺档也是
+            # 本次没采到；分立原因在 seasons JSON 逐联赛 status）
+            sum(
+                1 for e in stats.leagues if e["status"] in ("failed", "source_offline")
+            ),
             PARSE_VERSION,
             utc_now_iso(),
         ),

@@ -36,6 +36,7 @@ from typing import Any, cast
 
 import httpx
 
+from goalx_backend import markets as _mk
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest.shell import sporttery_json_headers
@@ -46,8 +47,15 @@ BRONZE_VERSION = "jc_sp_v1"
 JC_FIXED_BONUS_URL = (
     "https://webapi.sporttery.cn/gateway/uniform/football/getFixedBonusV1.qry"
 )
-# 消费链玩法（CRS/HAFU 留档不消费——采是免费的，用不用再裁）
-PLAYTYPES = ("had", "hhad", "ttg")
+# 消费链玩法（批 4 起五玩法全物化——CRS/HAFU 从留档转入 jc_sp_change_event）
+PLAYTYPES = ("had", "hhad", "ttg", "crs", "hafu")
+
+#: 五玩法档位键（源行形状）——单一事实源在 markets（全仓词汇层），此处再出口
+HAD_KEYS = _mk.HAD_KEYS
+TTG_KEYS = _mk.TTG_KEYS
+HAFU_KEYS = _mk.HAFU_KEYS
+CRS_KEYS = _mk.CRS_KEYS
+KEYS_BY_PLAY = _mk.KEYS_BY_PLAY
 
 
 class JcContentError(Exception):

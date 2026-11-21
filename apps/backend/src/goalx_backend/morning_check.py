@@ -1,5 +1,5 @@
 """
-09:05 晨检代码化：31 项只读红绿面。
+09:05 晨检代码化：32 项只读红绿面（批 5 加第 32 项观测面三道日门）。
 
 （ingest-orchestration 票 01 起；票 08 加第 14 项；auto-paper 票 04 加第
 15 项；identity 票 02 加第 16 项；autoresearch 票 04 加第 17 项；
@@ -28,6 +28,7 @@ dirty=黄）。CLI `goalx morning-check` 输出逐项
 
 from __future__ import annotations
 
+import json
 import socket
 import sqlite3
 from collections.abc import Callable
@@ -47,6 +48,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import (
     corpus_duckdb,
     gold_reader,
+    identity_repair,
     mapping,
     pool,
     prematch_standings,
@@ -1237,7 +1239,7 @@ def run_morning_check(
     serve_log: Path | None = None,
     watchdog_log: Path | None = None,
 ) -> list[CheckItem]:
-    """跑全部 31 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
+    """跑全部 32 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
     resolved_now = now or datetime.now(UTC)
     log_path = serve_log or Path.cwd() / ".scratch" / "prefect-serve.log"
     # watchdog 账锚定主仓库根（watchdog 模块同锚）——晨检从任意 cwd 跑都读
@@ -1298,6 +1300,7 @@ def run_morning_check(
                     ),
                 ),
                 check_quality_gate(conn),
+                check_identity_observe(store, now=resolved_now),
             )
         )
         with httpx.Client(verify=browser_ssl_context()) as client:
@@ -1310,3 +1313,30 @@ def run_morning_check(
         conn.close()
         store.close()
     return items
+
+
+def check_identity_observe(store: CorpusStore, *, now: datetime) -> CheckItem:
+    """
+    项 32 批 5 观测面（srct-identity-repair 结案门）：当日证据件三道日门。
+
+    证据件=identity-observe 08:50 写语料树 reports/batch5-observe/{业务日}.json；
+    缺席（未到点/deferred 让位）=黄；任一日门>0=红（新 ID 处置差额/不可信
+    链进严格消费者/常规 Odds API 外呼）。
+    """
+    business_date = fx_store.beijing_business_date(now)
+    path = identity_repair.batch5_observe_path(store.root, business_date)
+    if not path.exists():
+        return CheckItem("identity_observe", DEGRADED, f"证据件缺席: {business_date}")
+    try:
+        evidence = cast("dict[str, Any]", json.loads(path.read_text()))
+        gates = cast("dict[str, int]", evidence.get("gates", {}))
+    except (ValueError, OSError):
+        return CheckItem("identity_observe", FAIL, "证据件坏读（非 JSON/IO）")
+    # F6：负差额（bronze 缺席而面仍在）同样红——空≠无，丢失面非全绿
+    bad = {k: v for k, v in gates.items() if int(v) != 0}
+    detail = " ".join(f"{k}={v}" for k, v in gates.items()) or "gates 空"
+    return CheckItem(
+        "identity_observe",
+        FAIL if bad else OK,
+        detail + (f" 越门={sorted(bad)}" if bad else ""),
+    )

@@ -432,6 +432,40 @@ def test_sync_garbage_body_marks_failed_not_crash(db) -> None:
     assert coverage == {"epl": "covered", "la_liga": "fetch_failed"}
 
 
+def test_sync_source_offline_maintenance_page(db) -> None:
+    """批 4：200 维护页（doctype HTML）→ source_offline 分立记账。
+
+    活体诊断（2026-11-21）：源站 11-02 起全站维护页（"We will come back
+    soon"）——failed 列仍计（没采到），分立原因在 seasons JSON + coverage。
+    """
+    maintenance = (
+        "<!DOCTYPE html>\n<html><head><title>Understat.com</title></head>"
+        "<body>We will come back soon</body></html>"
+    )
+    with _client({"epl/2026": _doc(), "la_liga/2026": maintenance}) as client:
+        stats = us.sync_understat(
+            db,
+            _settings(),
+            client,
+            alias=alias_index(db),
+            leagues=("epl", "la_liga"),
+            seasons=("2026",),
+            now=NOW,
+        )
+    by_league = {e["league"]: e["status"] for e in stats.leagues}
+    assert by_league == {"epl": "ok", "la_liga": "source_offline"}
+    run = us.latest_sync_run(db)
+    assert run["failed"] == 1  # 外部缺档也算本次没采到（ledger 语义不变）
+    assert run["matches"] == 3
+    coverage = {
+        str(r["league_key"]): str(r["coverage_status"])
+        for r in db.execute(
+            "SELECT * FROM source_coverage WHERE source = 'understat'"
+        ).fetchall()
+    }
+    assert coverage == {"epl": "covered", "la_liga": "source_offline"}
+
+
 def test_join_ambiguous_day_poisons_window(db) -> None:
     """邻日唯一候选不能"救回"歧义日：±1 窗口含歧义键整体放弃（评审修正）。"""
     competition = upsert_competition(db, "英超")

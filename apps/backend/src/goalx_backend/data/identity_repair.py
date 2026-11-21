@@ -23,6 +23,7 @@ from typing import Any
 import duckdb
 
 from goalx_backend.data import identity_exclusions as ix_store
+from goalx_backend.data import jc_srct_identity as jsi
 from goalx_backend.data import quote_evidence
 from goalx_backend.data.ingest.jc import JC_PROVIDER
 from goalx_backend.data.ingest.jc_silver import SP_EVENT_DATASET
@@ -530,3 +531,118 @@ __all__ = [
     "freeze_baseline",
     "stoploss_report",
 ]
+
+
+# ---------------------------------------------------------------------------
+# 批 5 人工裁决通道：待裁队列出证（活面派生 + 金侧钉死位）
+
+
+def batch5_observe_path(store_root: Path, business_date: str) -> Path:
+    """批 5 观测面证据件路径（写口 tasks/读口晨检共用，单一出处）。"""
+    return store_root / "reports" / "batch5-observe" / f"{business_date}.json"
+
+
+#: 金侧待裁钉死位（批 3 移交批 5 人工通道；gold 域事实，此处只作出证）
+XG_PENDING_SUBJECTS: list[dict[str, str]] = [
+    {
+        "subject": "1915276",
+        "kind": "xg_pending",
+        "note": "维罗纳–罗马：行政比分 0:0 ≠ 赛场结算 3:0，xG 归属需人工核",
+    },
+    {
+        "subject": "2995512",
+        "kind": "xg_pending",
+        "note": "雷恩–巴黎：understat 主客顺序待核（批 3 已隔离为 srct 补位）",
+    },
+    {
+        "subject": "2233252",
+        "kind": "admin_flag",
+        "note": "开塞利–加斯安泰普漏排复核：fdhist 行日期偏移 4 天超名字窗",
+    },
+]
+
+
+def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
+    """
+    待人工裁决队列（批 5 结案材料组件；发布负责人=用户）。
+
+    活面派生族：结算真冲突（linked ∧ score_check=mismatch——批 2 移交
+    22 复核族+2 行政判罚）与双挂（多 JC ID 认领同 sid——23 例中 8 例
+    复核族）；金侧钉死位（xg_pending/admin_flag）静态出证。已裁 subject
+    （通道内有生效行）从队列摘除——decision 语义在裁决账本体。
+    """
+    active = jsi.load_active_adjudications(rconn)
+
+    def decided(subject: str, *kinds: str) -> bool:
+        """
+        同族或 catalog_link 生效裁决判定（队列摘除口径）。
+
+        批 5 correctness F2：裸 subject 跨 kind/跨 ID 命名空间摘除=数字
+        撞号静默丢复核项——摘除必须同族；catalog_link 裁定动的是链本身，
+        视为各族共解。
+        """
+        row = active.get(subject)
+        return row is not None and str(row["kind"]) in (*kinds, "catalog_link")
+
+    conflicts = [
+        {
+            "subject": str(r["jc_match_id"]),
+            "sid": r["sid"],
+            "home_jc": r["home_jc"],
+            "away_jc": r["away_jc"],
+            "score_check": r["score_check"],
+            "evidence": "evidence/settlement-batch2.json (settled_mismatches)",
+        }
+        for r in rconn.execute(
+            """
+            SELECT jc_match_id, sid, home_jc, away_jc, score_check
+            FROM jc_srct_catalog
+            WHERE status = 'linked' AND score_check = 'mismatch'
+            ORDER BY jc_match_id
+            """
+        )
+        if not decided(str(r["jc_match_id"]), "settlement_conflict")
+    ]
+    dual_rows = rconn.execute(
+        """
+        SELECT sid, jc_match_id, home_jc, away_jc, score_check
+        FROM jc_srct_catalog
+        WHERE status = 'linked' AND sid IS NOT NULL
+        ORDER BY sid, jc_match_id
+        """
+    ).fetchall()
+    by_sid: dict[str, list[dict[str, Any]]] = {}
+    for r in dual_rows:
+        by_sid.setdefault(str(r["sid"]), []).append(
+            {
+                "subject": str(r["jc_match_id"]),
+                "home_jc": r["home_jc"],
+                "away_jc": r["away_jc"],
+                "score_check": r["score_check"],
+            }
+        )
+    dual_claims = [
+        {
+            "sid": sid,
+            "claims": claims,
+            "evidence": "evidence/settlement-batch2.json (dual_claims)",
+        }
+        for sid, claims in sorted(by_sid.items())
+        if len(claims) > 1
+        and not any(decided(str(c["subject"]), "dual_claim") for c in claims)
+    ]
+    gold_pending = [
+        item
+        for item in XG_PENDING_SUBJECTS
+        if not decided(item["subject"], item["kind"])
+    ]
+    return {
+        "generated_at": utc_now_iso(),
+        "settlement_conflict_review": conflicts,
+        "dual_claim_review": dual_claims,
+        "gold_pending": gold_pending,
+        "channel": (
+            "jc_identity_adjudications（研究库 v9，append-only；"
+            "CLI identity-adjudicate 落账，catalog_link 裁决随重建入面）"
+        ),
+    }

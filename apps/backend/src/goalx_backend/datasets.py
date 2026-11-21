@@ -400,6 +400,35 @@ _GOLD_REBUILD = DatasetSpec(
     cli=False,  # 手动路径走既有 gold-build/srct-market 命令（分步可控）
 )
 
+_IDENTITY_RECONCILE = DatasetSpec(
+    name="identity-reconcile",
+    cron="15 8,13 * * *",
+    task=tasks.identity_reconcile_run,
+    cli_help="日页目录+身份面定拍(批4;在售发现进待核队列,指纹noop零写入)",
+    flow_help=(
+        "身份面定拍（srct-identity-repair 批 4 在售发现接线，spec story 6）：\n"
+        "day_catalog 重建 → 目录身份面物化 → 运行侧佐证核。新销售比赛当日\n"
+        "进待核队列（在售 league_day_empty → 完赛日页到达自然收编）；\n"
+        "08:15 收昨夜页（remat 08:10 后），13:15 收午间开售波。silver 构建\n"
+        "互斥共用 silver_build_lock，被占=deferred 让位（指纹面下次收敛）。"
+    ),
+    cli=False,  # 手动全量口径走既有 srct-day-catalog + srct-identity-reconcile
+)
+
+_IDENTITY_OBSERVE = DatasetSpec(
+    name="identity-observe",
+    cron="50 8 * * *",
+    task=tasks.identity_observe_run,
+    cli_help="批5观测面:三道日门+队列账证据件(gold 08:40后晨检09:05前)",
+    flow_help=(
+        "批 5 观测面（结案门）：每日证据件写语料树 reports/batch5-observe/。\n"
+        "三道日门：新 ID 处置差额=0、已知不可信链进严格消费者=0、常规\n"
+        "Odds API 外呼=0（轨二闸关时窗口内新 odds_api 观测>0 即未声明\n"
+        "备用调用）；另附待裁/歧义队列账与 understat 台账。7 连续完整\n"
+        "自然日全绿=期末隔离全量复算后结案（spec Testing 上线后观测）。"
+    ),
+)
+
 _ANCHOR_SENTINEL_CAPTURE = DatasetSpec(
     name="anchor-sentinel-capture",
     cron="*/30 * * * *",
@@ -562,7 +591,8 @@ _SHADOW_RETRAIN = DatasetSpec(
 )
 
 #: 注册面（edge-frontier 票 01 加 h8-drift-weekly 成 23 条；edge-deep
-#: 票 13 U11 加 lottery-ann-weekly + quarterly-sweep 成 25 条）：
+#: 票 13 U11 加 lottery-ann-weekly + quarterly-sweep 成 25 条；srct-identity
+#: 批 4/5 加 identity-reconcile + identity-observe 成 27 条）：
 #: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
     _GUARDIAN,
@@ -580,6 +610,8 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _SCOUT,
     _SRCT_SHIFT,
     _SRCT_REMAT,
+    _IDENTITY_RECONCILE,
+    _IDENTITY_OBSERVE,
     _SRCT_TENURE,
     _GOLD_REBUILD,
     _ANCHOR_SENTINEL_CAPTURE,

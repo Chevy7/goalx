@@ -33,55 +33,15 @@ from typing import Any, cast
 
 from goalx_backend.evaluation import edge_scan
 from goalx_backend.evaluation.h8_drift import week_window
+from goalx_backend.markets import KEYS_BY_PLAY
 
 #: 读数面身份（edge_observations 的 scanner 键；与 "h8" 分立）
 SCANNER = "jc-overround"
 
 #: 五玩法（票 16 全档键结构：had/hhad 三格、ttg 八格剔 sNf、crs 31 格、hafu 9 格）
 PLAYS: tuple[str, ...] = ("had", "hhad", "ttg", "crs", "hafu")
-_HAD_KEYS: tuple[str, ...] = ("h", "d", "a")
-_TTG_KEYS: tuple[str, ...] = tuple(f"s{i}" for i in range(8))
-_HAFU_KEYS: tuple[str, ...] = ("hh", "hd", "ha", "dh", "dd", "da", "ah", "ad", "aa")
-_CRS_KEYS: tuple[str, ...] = (
-    "s-1sh",
-    "s-1sd",
-    "s-1sa",
-    "s00s00",
-    "s00s01",
-    "s00s02",
-    "s00s03",
-    "s00s04",
-    "s00s05",
-    "s01s00",
-    "s01s01",
-    "s01s02",
-    "s01s03",
-    "s01s04",
-    "s01s05",
-    "s02s00",
-    "s02s01",
-    "s02s02",
-    "s02s03",
-    "s02s04",
-    "s02s05",
-    "s03s00",
-    "s03s01",
-    "s03s02",
-    "s03s03",
-    "s04s00",
-    "s04s01",
-    "s04s02",
-    "s05s00",
-    "s05s01",
-    "s05s02",
-)
-KEYS_BY_PLAY: dict[str, tuple[str, ...]] = {
-    "had": _HAD_KEYS,
-    "hhad": _HAD_KEYS,
-    "ttg": _TTG_KEYS,
-    "crs": _CRS_KEYS,
-    "hafu": _HAFU_KEYS,
-}
+#: 档位键单一事实源在 markets（全仓词汇层；批 4 五玩法物化同源）——
+#: 此处再出口仅为本模块既有调用名（KEYS_BY_PLAY[play]）稳定
 
 # ---- 冻结常量（读数判据先于读数冻结；清单外自由度=零） ----
 WINDOW_DAYS = 90  # 滚动窗宽（win 与 prev 两窗等宽紧邻）

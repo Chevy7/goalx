@@ -83,8 +83,9 @@ FACE_VERSION = "jc_srct_identity_v1"
 
 #: v2 目录面版本戳（值随口径变更递增）：v2=批 1（收获闸+tier4 回放恢复
 #: + strict 统一佐证语义）；v3=批 2 终态闸（数字比分须开奖组合佐证，
-#: 赛中截面判 unsettled）
-FACE_VERSION_V2 = "jc_srct_catalog_v3"
+#: 赛中截面判 unsettled）；v4=批 5（人工裁决通道消费 catalog_link 覆写
+#: + 读口版本化切换——v1 桥冻结退役）
+FACE_VERSION_V2 = "jc_srct_catalog_v4"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -817,6 +818,7 @@ def _input_fingerprint(
     max_kickoff: str | None,
     *,
     face_version: str = FACE_VERSION,
+    adjudication_anchor: str = "",
 ) -> str:
     """
     增量水位输入指纹（bronze 文件锚+universe 行数/最大开球/内容摘要）。
@@ -825,6 +827,8 @@ def _input_fingerprint(
     不数行——数行须全量解析（流式也要 3 秒），锚已足证「输入未变」。
     锚由调用方在读取 bronze **之前**取（TOCTOU：读后取会存下未消费的
     追加→下一轮 noop 陈旧面；读前取最坏多一次重建，correctness F3）。
+    批 5 起 adjudication_anchor（裁决通道活跃集锚）入指纹——裁定落账
+    即触发重建，无裁定时为空串不扰动。
     """
     return json.dumps(
         {
@@ -833,6 +837,7 @@ def _input_fingerprint(
             "universe_rows": len(universe),
             "universe_max_kickoff": max_kickoff,
             "universe_digest": _universe_digest(universe),
+            "adjudication_anchor": adjudication_anchor,
         },
         sort_keys=True,
     )
@@ -1255,6 +1260,162 @@ def _strict_flag(
     return 1 if score_check == "ok" else 0
 
 
+# ---------------------------------------------------------------------------
+# 人工裁决通道（批 5）：append-only 裁决账 → 目录面覆写消费
+
+
+#: 裁决词汇（v9 CHECK 同款；CLI choices 同源——SQL CHECK 字面量不可导入）
+ADJUDICATION_KINDS: tuple[str, ...] = (
+    "catalog_link",
+    "settlement_conflict",
+    "dual_claim",
+    "xg_pending",
+    "admin_flag",
+)
+ADJUDICATION_DECISIONS: tuple[str, ...] = ("confirm", "withdraw", "force_link", "defer")
+
+
+def record_adjudication(  # noqa: PLR0913
+    rconn: sqlite3.Connection,
+    *,
+    subject: str,
+    kind: str,
+    decision: str,
+    reason: str,
+    evidence_ref: str,
+    decided_by: str,
+    sid: str | None = None,
+    supersedes: int | None = None,
+    decided_at: str | None = None,
+) -> int:
+    """
+    落一条人工裁决（append-only；修订=新行 supersedes 旧行）。
+
+    kind=``catalog_link`` 的 withdraw/force_link 由目录物化消费（覆写
+    身份行，随指纹触发重建）；金侧待裁（xg_pending/admin_flag）与复核
+    族（settlement_conflict/dual_claim 的 confirm）只记账。spec §一
+    「允许对错误人工裁决追加可追溯的修订」——旧行永不改删。
+    """
+    if supersedes is not None:
+        # 批 5 correctness F3：修订链良构——被修订行须同 subject 同 kind
+        # （跨族/跨对象取代会无声摘除生效覆写且队列不复列）
+        target = rconn.execute(
+            "SELECT subject, kind FROM jc_identity_adjudications WHERE id = ?",
+            (supersedes,),
+        ).fetchone()
+        if target is None:
+            raise ValueError(f"supersedes 指向不存在的裁决行: {supersedes}")
+        if str(target["subject"]) != subject or str(target["kind"]) != kind:
+            target_desc = f"{target['subject']}/{target['kind']}"
+            raise ValueError(
+                f"修订链须同 subject 同 kind（目标 {target_desc} ≠ {subject}/{kind}）"
+            )
+    cur = rconn.execute(
+        """
+        INSERT INTO jc_identity_adjudications
+            (subject, kind, decision, sid, reason, evidence_ref, decided_by,
+             decided_at, supersedes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            subject,
+            kind,
+            decision,
+            sid,
+            reason,
+            evidence_ref,
+            decided_by,
+            decided_at or utc_now_iso(),
+            supersedes,
+        ),
+    )
+    rconn.commit()
+    if not cur.lastrowid:
+        raise RuntimeError("jc_identity_adjudications INSERT 未产生 rowid")
+    return int(cur.lastrowid)
+
+
+def load_active_adjudications(
+    rconn: sqlite3.Connection, *, kind: str | None = None
+) -> dict[str, sqlite3.Row]:
+    """
+    Subject → 生效裁决（最新非被取代行；kind 可筛）。
+
+    「被取代」=存在 supersedes 指向自身的后续行；同 subject 多行取
+    decided_at 最新（并列取 id 大者——确定性）。消费口（物化覆写）须
+    ``kind='catalog_link'``——后落的记账族（xg_pending/defer）不得遮蔽
+    在先的目录覆写；队列摘除口径用全 kind。
+    """
+    rows = rconn.execute(
+        """
+        SELECT a.* FROM jc_identity_adjudications a
+        WHERE (? IS NULL OR a.kind = ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM jc_identity_adjudications b
+            WHERE b.supersedes = a.id
+        )
+        ORDER BY a.decided_at, a.id
+        """,
+        (kind, kind),
+    ).fetchall()
+    active: dict[str, sqlite3.Row] = {}
+    for row in rows:
+        active[str(row["subject"])] = row  # 后行（序）胜出
+    return active
+
+
+def _adjudication_anchor(rconn: sqlite3.Connection) -> str:
+    """裁决通道活跃集锚（count/max-id/最后时刻——落账必变）。"""
+    row = rconn.execute(
+        """
+        SELECT count(*) AS n, coalesce(max(id), 0) AS max_id,
+               coalesce(max(decided_at), '') AS last_at
+        FROM jc_identity_adjudications
+        WHERE kind = 'catalog_link'
+        """
+    ).fetchone()
+    return f"{row['n']}:{row['max_id']}:{row['last_at']}"
+
+
+#: _face_row 行序的裁决消费位（18 列 v1 形状；strict 插 16 位后）
+_ROW_SID, _ROW_METHOD, _ROW_TIER, _ROW_STATUS, _ROW_CAUSE = 1, 11, 12, 13, 14
+_ROW_META = 16
+
+
+def _apply_adjudication(
+    row: tuple[Any, ...], strict: int | None, adj: sqlite3.Row
+) -> tuple[tuple[Any, ...], int | None]:
+    """
+    生效裁决覆写身份行（kind=catalog_link 才动行；其余 kind 只记账）。
+
+    withdraw → miss（cause=adjudication_withdrawn，sid 摘除）；force_link
+    → linked（method=manual_adjudicated / tier=manual / strict=1——人工
+    裁决恒可入严格消费，spec §一「尊重人工覆盖」）。meta 追加裁决溯源
+    （adjudication_id），原 meta 键保留。
+    """
+    if str(adj["kind"]) != "catalog_link":
+        return row, strict
+    decision = str(adj["decision"])
+    mutable = list(row)
+    meta = json.loads(str(mutable[_ROW_META]) or "{}")
+    meta["adjudication_id"] = int(adj["id"])
+    if decision == "withdraw":
+        mutable[_ROW_SID] = None
+        mutable[_ROW_STATUS] = STATUS_MISS
+        mutable[_ROW_CAUSE] = "adjudication_withdrawn"
+        mutable[_ROW_META] = json.dumps(meta, ensure_ascii=False)
+        return tuple(mutable), None
+    if decision == "force_link" and adj["sid"] is not None:
+        mutable[_ROW_SID] = str(adj["sid"])
+        mutable[_ROW_METHOD] = "manual_adjudicated"
+        mutable[_ROW_TIER] = "manual"
+        mutable[_ROW_STATUS] = STATUS_LINKED
+        mutable[_ROW_CAUSE] = None
+        mutable[_ROW_META] = json.dumps(meta, ensure_ascii=False)
+        return tuple(mutable), 1
+    return row, strict  # confirm/defer/无 sid 的 force_link：只记账不动行
+
+
 def materialize_jc_srct_catalog(
     rconn: sqlite3.Connection,
     store: CorpusStore,
@@ -1313,6 +1474,7 @@ def materialize_jc_srct_catalog(
         full_universe,
         _max_kickoff(duck_con, "day_catalog"),
         face_version=FACE_VERSION_V2,
+        adjudication_anchor=_adjudication_anchor(rconn),
     )
     if not force:
         noop = _noop_report(
@@ -1321,10 +1483,12 @@ def materialize_jc_srct_catalog(
         if noop is not None:
             return noop
 
+    overrides = load_active_adjudications(rconn, kind="catalog_link")
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
 
     payload: list[tuple[Any, ...]] = []
+    adjudicated = 0
     for match in face:
         outcome = outcomes[match.match_id]
         row = _face_row(match, index, outcome, built_at)
@@ -1337,6 +1501,12 @@ def materialize_jc_srct_catalog(
                 row[15],  # score_check
                 league_free=bool(outcome.meta_extra.get("league_free")),
             )
+        adj = overrides.get(match.match_id)
+        if adj is not None:
+            before = (row, strict)
+            row, strict = _apply_adjudication(row, strict, adj)
+            if (row, strict) != before:  # 只计实际改行的裁决（F7：无 sid 的
+                adjudicated += 1  # force_link 是记账 no-op，不算已裁）
         payload.append((*row[:16], strict, *row[16:]))
     variants = resolver.variants_rows()
     with atomic(rconn):
@@ -1380,6 +1550,7 @@ def materialize_jc_srct_catalog(
                 "universe_rows": len(full_universe),
                 "universe_scoped_rows": len(scoped_universe),
                 "variants": len(variants),
+                "adjudicated_rows": adjudicated,
                 "built_at": built_at,
             }
         )
@@ -1435,6 +1606,35 @@ def catalog_face_sids(rconn: sqlite3.Connection) -> dict[str, str]:
             """
         )
     }
+
+
+def catalog_disposal_counts(rconn: sqlite3.Connection) -> dict[str, int]:
+    """
+    面处置账（批 5 观测面日门分母）：面行数 + 构建账 skipped。
+
+    skipped=装载器合法跳过行（无 oddsHistory 等的空响应——有处置账、无
+    面行）；新 ID 处置差额 = bronze 场数 − face − skipped。
+    """
+    face = int(rconn.execute("SELECT count(*) FROM jc_srct_catalog").fetchone()[0])
+    skipped = 0
+    row = rconn.execute(
+        "SELECT stats FROM jc_srct_catalog_state WHERE id = 1"
+    ).fetchone()
+    if row is not None:
+        try:
+            stats = json.loads(str(row["stats"]) or "{}")
+            skipped = int(stats.get("jc_rows", {}).get("skipped", 0))
+        except ValueError:
+            skipped = 0
+    return {"face_mids": face, "skipped_mids": skipped}
+
+
+def adjudication_row(rconn: sqlite3.Connection, adj_id: int) -> dict[str, Any]:
+    """单条裁决账回读（CLI 落账回显；ADR-0008 SQL 归属）。"""
+    row = rconn.execute(
+        "SELECT * FROM jc_identity_adjudications WHERE id = ?", (adj_id,)
+    ).fetchone()
+    return dict(row) if row is not None else {}
 
 
 def catalog_detail_rows(

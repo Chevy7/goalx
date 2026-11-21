@@ -36,7 +36,7 @@
 | `draw_sync_runs` | 官方赛果同步日志 | uniform 源（票 44 切换；此前源D）；pending_manual 待人工清单 | append |
 | `uniform_result_observations` | 官方赛果**观测**（票 44） | UNIQUE(match_id,observed_at)；poolStatus 迁移多跑留痕；join 键=match_codes.source_match_id；终态观测落 draw_results | append-only |
 | `draw_reconciliation_runs` | 对账运行日志（票 44） | 参照源（源D/openfootball）vs 事实：一致/比分不一致/void 冲突/缺果 + 待人工清单 | append |
-| `source_coverage` | 覆盖现态维表（票 44，定则 4） | 空≠无：absent 断言仅当 covered；coverage_date 语义随源（uniform=matchDate、源D=业务日、openfootball=赛季键、understat=起始年） | upsert |
+| `source_coverage` | 覆盖现态维表（票 44，定则 4） | 空≠无：absent 断言仅当 covered；coverage_date 语义随源（uniform=matchDate、源D=业务日、openfootball=赛季键、understat=起始年）；批 4（v72）加第五态 `source_offline`=源站停机外部缺档（understat 维护页 2026-11-02 起）与 fetch_failed 分立 | upsert |
 | `understat_matches` | xG 特征现态（票 45） | 逐场 xG/xGA+npxG/npxGA；prior_*=本季开球日严格早于本场的累计（防前视红线，同日互不可见）；forecast{w,d,l} 仅已赛场次；fixture_id=±1 日+双队名唯一命中 | upsert by match_id |
 | `understat_sync_runs` | xG 同步日志 | 逐联赛×赛季计数；results_missing_npxg 金丝雀 | append |
 | `elo_ratings` | clubelo Elo 评级层（票 74） | 区间粒度：一行=一队一段同 Elo 的 [valid_from,valid_to]（点时查询与逐日快照等价）；日拍单请求全量快照+--backfill 逐队全历史；club=源侧英文名，中文映射走 team_aliases（消费侧） | upsert (club,valid_from) |
@@ -126,7 +126,7 @@ as-of 纯函数重放即决策存证；EVAssessment 口径在视图与 betting �
 | 2 | 三时间口径（event/published/observed，不伪造） | odds_snapshots.observed_at/source_updated_at；understat_matches 无 published 列（源不提供） |
 | 3 | 防前视红线 | understat_matches.prior_* 只累计开球日严格早于本场的完场；Forecast as-of 读取（票 41） |
 | 4 | 事实源层级 | draw_results 唯一事实源（官方 uniform 终态导入）；源D/openfootball 仅审计对账，不落事实 |
-| 5 | 空≠无（定则 4） | source_coverage 四态 covered/fetched_empty/fetch_failed/not_covered |
+| 5 | 空≠无（定则 4） | source_coverage 五态 covered/fetched_empty/fetch_failed/not_covered/source_offline（批 4 v72：源站停机≠客户端失败） |
 | 6 | 预测资格冻结 | ml 轨=真钱唯一口径（票 04）；前瞻评分=赛前最新 Forecast（票 34），模型迭代经 model_version 溯源 |
 
 <a id="t3"></a>

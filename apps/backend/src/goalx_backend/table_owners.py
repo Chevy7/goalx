@@ -144,6 +144,9 @@ OWNERS: dict[str, set[str]] = {
         "jc_srct_catalog",
         "jc_srct_catalog_variants",
         "jc_srct_catalog_state",
+        # srct-identity-repair 批 5：人工裁决通道（append-only；同属主，
+        # DDL 在 RESEARCH_MIGRATIONS v9；v1 桥 v7 三表冻结退役不再重建）
+        "jc_identity_adjudications",
         # feature-mining 票 08：A1 dcaribou 冻结快照 bronze 八表 + run 台账
         # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v4）
         "tm_snap_players",

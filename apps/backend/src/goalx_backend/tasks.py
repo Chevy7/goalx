@@ -50,6 +50,8 @@ from goalx_backend.data import (
     formations,
     gold,
     gold_reader,
+    identity_repair,
+    jc_srct_identity,
     mapping,
     pedigree,
     quote_evidence,
@@ -80,6 +82,7 @@ from goalx_backend.data.ingest import (
     srct_remat,
     srct_results,
     srct_shift,
+    srct_silver,
     srct_tenure,
     tm_coach,
     understat,
@@ -90,7 +93,7 @@ from goalx_backend.data.ingest.shell import browser_ssl_context, polite_client
 from goalx_backend.data.quote_evidence import (
     bind_quote_reads,
 )
-from goalx_backend.db import atomic, connect, migrate, utc_now_iso
+from goalx_backend.db import atomic, connect, connect_research, migrate, utc_now_iso
 from goalx_backend.evaluation import (
     accuracy,
     anchor_sentinel,
@@ -2050,3 +2053,186 @@ def m3_evaluation() -> dict[str, object]:
         "paired": report.paired_fused_vs_ml.pairs,
         "post_settle_enqueued": review.enqueued,
     }
+
+
+def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, object]:
+    """
+    批 4 在售发现接线（spec story 6）：day_catalog 重建 + 目录身份面物化。
+
+    新销售比赛当日进待核队列（在售未完赛 league_day_empty → 完赛日页
+    到达自然收编；materialize 指纹 noop=零写入）。随车运行侧佐证核
+    （``mapping.verify_link_evidence``——批 5 同车件）。silver 构建互斥
+    与 remat/gold 共用 ``silver_build_lock``，被占=deferred 让位（指纹
+    面下一次成功跑收敛）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        try:
+            with srct_remat.silver_build_lock(store):
+                catalog_report = srct_silver.build_day_catalog(store)
+                # correctness F5（gold 同款护栏）：API 只读连接短暂持锁会让
+                # 写开库 IOException——短重试后仍占则记账跳过（面物化照跑，
+                # 读旧视图=指纹锚旧输入，下一轮收敛），不丢整个定拍槽
+                duckdb_note = "view_refresh_skipped:duck-lock"
+                for attempt in range(3):
+                    try:
+                        duckdb_note = str(corpus_duckdb.build_corpus_duckdb(store))
+                        break
+                    except duckdb.Error as exc:
+                        logger.warning(
+                            "identity-reconcile 视图刷新锁占（第 {} 次）：{}",
+                            attempt + 1,
+                            exc,
+                        )
+                        time.sleep(10)
+        except srct_remat.RematLockBusy as exc:
+            return {"mode": "deferred", "detail": str(exc), "at": utc_now_iso()}
+        duck_con = corpus_duckdb.connect(resolved)
+        rconn = connect_research(resolved.research_db_path)
+        run_conn = connect(resolved.db_path)
+        try:
+            build_report = jc_srct_identity.materialize_jc_srct_catalog(
+                rconn, store, duck_con
+            )
+            evidence = mapping.verify_link_evidence(run_conn, duck_con)
+            consistency = mapping.jc_identity_consistency(
+                run_conn, jc_srct_identity.catalog_face_sids(rconn)
+            )
+        finally:
+            duck_con.close()
+            rconn.close()
+            run_conn.close()
+        return {
+            "mode": "build",
+            "day_catalog": {
+                "rows": catalog_report.rows,
+                "day_pages": catalog_report.day_pages,
+            },
+            "duckdb_views": duckdb_note,
+            "catalog": {
+                "mode": build_report.get("mode"),
+                "linked": build_report.get("linked"),
+                "miss": build_report.get("miss"),
+                "adjudicated_rows": build_report.get("adjudicated_rows"),
+            },
+            "link_evidence": evidence,
+            "run_face_consistency": {
+                "shared": consistency["shared"],
+                "conflicts": consistency["conflicts"],
+            },
+            "at": utc_now_iso(),
+        }
+    finally:
+        store.close()
+
+
+def identity_observe_run(
+    *, settings: Settings | None = None, now: datetime | None = None
+) -> dict[str, object]:
+    """
+    批 5 观测面（结案门）：每日证据件写语料树 ``reports/batch5-observe/``。
+
+    三道日门（spec Testing 上线后观测）：新 ID 处置差额=0（bronze JC 场
+    全员有目录处置行）、已知不可信链进严格消费者=0（单侧推导链未佐证
+    计数——strict 读口构造性拦截，本门证计数归零/具名）、常规 Odds API
+    外呼=0（窗口内新 odds_api 观测数；轨二闸关时>0 即未声明备用调用）。
+    另附队列账（待裁/歧义）与 understat 台账状态。
+    """
+    resolved = settings if settings is not None else get_settings()
+    resolved_now = now or datetime.now(UTC)
+    business_date = fx_store.beijing_business_date(resolved_now)
+    store = CorpusStore(resolved.corpus_root)
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        bronze_mids: set[str] = set()
+        for line in store.iter_bronze_lines(
+            jc_srct_identity.JC_PROVIDER, jc_srct_identity.JC_SP_DATASET
+        ):
+            parsed: object = json.loads(line)
+            if isinstance(parsed, dict):
+                safe = cast("dict[str, object]", parsed)
+                if isinstance(safe.get("sid"), str):
+                    bronze_mids.add(str(safe["sid"]))
+        rconn = connect_research(resolved.research_db_path)
+        try:
+            disposal = jc_srct_identity.catalog_disposal_counts(rconn)
+            face_mids = disposal["face_mids"]
+            skipped_mids = disposal["skipped_mids"]
+            queue = identity_repair.adjudication_queue(rconn)
+        finally:
+            rconn.close()
+        window_start = (resolved_now - timedelta(hours=24)).isoformat()
+        odds_api_obs = quote_evidence.observation_count_since(
+            conn, "odds_api", window_start
+        )
+        link_counts = mapping.single_side_link_counts(conn)
+        understat_row = understat.latest_sync_run(conn)
+        evidence: dict[str, object] = {
+            "generated_at": utc_now_iso(),
+            "business_date": business_date,
+            "gates": {
+                # C) 分母口径：bronze 全量 − 面行 − 构建账 skipped（无
+                # oddsHistory 的合法空行有处置账无面行——不算缺口）
+                "new_id_disposal_gap": len(bronze_mids) - face_mids - skipped_mids,
+                # B) 仅计已结算而佐证未达 ok 的单侧链（未结算=合法 pending）
+                "untrusted_into_strict_consumers": link_counts[
+                    "settled_unverified_kickoff_exact"
+                ],
+                "odds_api_outbound_window": odds_api_obs,
+            },
+            "queue": {
+                "settlement_conflict_review": len(queue["settlement_conflict_review"]),
+                "dual_claim_review": len(queue["dual_claim_review"]),
+                "gold_pending": len(queue["gold_pending"]),
+                "run_ambiguous_links": link_counts["ambiguous"],
+                "pending_kickoff_exact_links": link_counts["pending_kickoff_exact"],
+            },
+            "understat": {
+                "last_run_at": str(understat_row["observed_at"])
+                if understat_row
+                else None,
+                "last_run_failed": int(understat_row["failed"])
+                if understat_row
+                else None,
+            },
+            "face_counts": {
+                "bronze_mids": len(bronze_mids),
+                "face_mids": face_mids,
+                "skipped_mids": skipped_mids,
+            },
+        }
+    finally:
+        conn.close()
+        store.close()
+    out_path = identity_repair.batch5_observe_path(store.root, business_date)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    evidence["window"] = {
+        "consecutive_green_days_before_today": _green_streak_before(
+            store.root, business_date, exclude=out_path
+        )
+    }
+    out_path.write_text(
+        json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return evidence
+
+
+def _green_streak_before(store_root: Path, business_date: str, *, exclude: Path) -> int:
+    """连续绿窗计数（结案门可机读）：证据件按业务日回扫至首个非绿/缺口。"""
+    streak = 0
+    day = date.fromisoformat(business_date) - timedelta(days=1)
+    for _ in range(60):  # 上限=两月窗，防遍历失控
+        past = identity_repair.batch5_observe_path(store_root, day.isoformat())
+        if not past.exists():
+            break
+        try:
+            gates = json.loads(past.read_text()).get("gates", {})
+        except (ValueError, OSError):
+            break
+        if all(int(v) == 0 for v in gates.values()):
+            streak += 1
+            day -= timedelta(days=1)
+        else:
+            break
+    return streak

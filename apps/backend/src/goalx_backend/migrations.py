@@ -3776,6 +3776,55 @@ def _apply_v71(conn: sqlite3.Connection) -> None:
         conn.execute("DROP TABLE quote_observation_exclusions")
 
 
+def _apply_v72(conn: sqlite3.Connection) -> None:
+    """
+    v72（srct-identity-repair 批 4）：source_coverage 状态词表扩 ``source_offline``。
+
+    Understat 源站维护页（2026-11-02 起，批 4 活体诊断）是外部缺档而非
+    客户端失败——与 fetch_failed 分立记账。SQLite CHECK 不可 ALTER，表
+    重建搬迁（v14 原建面 DDL 不改，fresh 库 v14→v72 顺序执行到位）。
+    生产库现存面是 v14 前窄形（无 ``league_name`` 列，v14 CREATE IF NOT
+    EXISTS 跳过未补）——搬迁按现存列形适配（窄形 league_name 落 NULL）。
+    """
+    conn.execute("DROP TABLE IF EXISTS source_coverage_v72")  # 失败重试残表清场
+    conn.execute(
+        """
+        CREATE TABLE source_coverage_v72 (
+            id INTEGER PRIMARY KEY,
+            source TEXT NOT NULL,
+            coverage_date TEXT NOT NULL,
+            league_key TEXT NOT NULL DEFAULT '',
+            league_name TEXT,
+            match_count INTEGER NOT NULL DEFAULT 0,
+            coverage_status TEXT NOT NULL
+                CHECK (
+                    coverage_status IN
+                        ('covered', 'fetched_empty', 'fetch_failed', 'not_covered',
+                         'source_offline')
+                ),
+            observed_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (source, coverage_date, league_key)
+        )
+        """
+    )
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(source_coverage)")}
+    league_name = "league_name" if "league_name" in columns else "NULL AS league_name"
+    conn.execute(
+        f"""
+        INSERT INTO source_coverage_v72
+            (id, source, coverage_date, league_key, league_name, match_count,
+             coverage_status, observed_at, created_at, updated_at)
+        SELECT id, source, coverage_date, league_key, {league_name}, match_count,
+               coverage_status, observed_at, created_at, updated_at
+        FROM source_coverage
+        """  # noqa: S608 — 列名来自 PRAGMA 白名单适配（非用户输入）
+    )
+    conn.execute("DROP TABLE source_coverage")
+    conn.execute("ALTER TABLE source_coverage_v72 RENAME TO source_coverage")
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3848,6 +3897,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (69, _apply_v69),
     (70, _apply_v70),
     (71, _apply_v71),
+    (72, _apply_v72),
 )
 
 
@@ -4546,6 +4596,52 @@ def _apply_research_v8(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_research_v9(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v9（srct-identity-repair 批 5）：人工裁决通道 ``jc_identity_adjudications``。
+
+    append-only（修订=新行 ``supersedes`` 旧行，旧行保留——spec §一「允许
+    对错误人工裁决追加可追溯的修订」）。消费口=目录物化（kind='catalog_link'
+    的 withdraw/force_link 覆写身份行）；金侧待裁（xg_pending/admin_flag）
+    记账不自动消费——裁定后随对应面独立落法。SQL 归 data/jc_srct_identity。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_identity_adjudications (
+            id INTEGER PRIMARY KEY,
+            subject TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (
+                kind IN ('catalog_link', 'settlement_conflict', 'dual_claim',
+                         'xg_pending', 'admin_flag')
+            ),
+            decision TEXT NOT NULL CHECK (
+                decision IN ('confirm', 'withdraw', 'force_link', 'defer')
+            ),
+            sid TEXT,
+            reason TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL,
+            decided_by TEXT NOT NULL,
+            decided_at TEXT NOT NULL,
+            supersedes INTEGER REFERENCES jc_identity_adjudications(id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_adjudications_subject
+        ON jc_identity_adjudications(subject, decided_at)
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER jc_identity_adjudications_no_{trigger.lower()}
+            BEFORE {trigger} ON jc_identity_adjudications
+            BEGIN SELECT RAISE(ABORT, 'jc_identity_adjudications is append-only'); END
+            """
+        )
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
@@ -4555,4 +4651,5 @@ RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (6, _apply_research_v6),
     (7, _apply_research_v7),
     (8, _apply_research_v8),
+    (9, _apply_research_v9),
 )

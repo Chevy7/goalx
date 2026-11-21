@@ -32,18 +32,18 @@ def _bridge_db(tmp_path: Path) -> Path:
     conn = sqlite3.connect(db)
     conn.executescript(
         """
-        DROP TABLE IF EXISTS jc_srct_identity;
-        CREATE TABLE jc_srct_identity (
+        DROP TABLE IF EXISTS jc_srct_catalog;
+        CREATE TABLE jc_srct_catalog (
             jc_match_id TEXT PRIMARY KEY, sid TEXT, tier TEXT, status TEXT,
-            score_check TEXT, meta TEXT)
+            score_check TEXT, strict INTEGER, meta TEXT, method TEXT)
         """
     )
     rows = [
-        ("m1", "s1", "tier1", "linked", "ok", "{}"),
-        ("m2", "s2", "tier2", "linked", None, "{}"),
-        ("m3", "s1", "tier4", "linked", "ok", "{}"),  # 重复 sid 双挂
+        ("m1", "s1", "tier1", "linked", "ok", 1, "{}", "name_day"),
+        ("m2", "s2", "tier2", "linked", None, 1, "{}", "name_day"),
+        ("m3", "s1", "tier4", "linked", "ok", 1, "{}", "replay"),  # 重复 sid 双挂
     ]
-    conn.executemany("INSERT INTO jc_srct_identity VALUES (?,?,?,?,?,?)", rows)
+    conn.executemany("INSERT INTO jc_srct_catalog VALUES (?,?,?,?,?,?,?,?)", rows)
     conn.commit()
     conn.close()
     return db
@@ -201,8 +201,9 @@ def test_empty_face_refuses_overwrite(tmp_path: Path):
 
     conn = sqlite3.connect(empty_db)
     conn.executescript(
-        "CREATE TABLE jc_srct_identity (jc_match_id TEXT PRIMARY KEY, sid TEXT,"
-        " tier TEXT, status TEXT, score_check TEXT, meta TEXT)"
+        "CREATE TABLE jc_srct_catalog (jc_match_id TEXT PRIMARY KEY, sid TEXT,"
+        " tier TEXT, status TEXT, score_check TEXT, strict INTEGER, meta TEXT,"
+        " method TEXT)"
     )
     conn.commit()
     conn.close()

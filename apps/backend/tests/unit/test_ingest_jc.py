@@ -120,9 +120,9 @@ def test_parse_fixed_bonus_shapes() -> None:
     # ttg 八档长格式（s0~s7 + 封盘旗）
     assert all(f"s{i}" in oh["ttgList"][0] for i in range(8))
     assert all(f"s{i}f" in oh["ttgList"][0] for i in range(8))
-    # 留档玩法原样在（不建消费链=PLAYTYPES 不含）
+    # 批 4 起 CRS/HAFU 从留档转入消费链（jc_sp_change_event 五玩法物化）
     assert oh["crsList"]
-    assert jc.PLAYTYPES == ("had", "hhad", "ttg")
+    assert jc.PLAYTYPES == ("had", "hhad", "ttg", "crs", "hafu")
 
 
 def test_parse_fixed_bonus_empty_is_legal() -> None:
@@ -153,7 +153,7 @@ def test_collect_match_lands_raw_and_bronze(tmp_path: Path) -> None:
     store.close()
     assert stats.raw_new == 1
     assert stats.bronze_new == 1
-    assert stats.rows == {"had": 1, "hhad": 1, "ttg": 1}
+    assert stats.rows == {"had": 1, "hhad": 1, "ttg": 1, "crs": 1, "hafu": 0}
     # jc provider 物理隔离：树路径 raw/jc/sp_history/，与 srct 零共享
     assert (settings.corpus_root / "raw/jc/sp_history/2041656.json.gz").exists()
     rows = store.read_bronze(jc.JC_PROVIDER, jc.SP_DATASET)

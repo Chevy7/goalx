@@ -88,6 +88,7 @@ from goalx_backend.data import (
     prematch_standings,
     quote_evidence,
     reconcile,
+    restore_audit,
     srct_tenure_reconcile,
 )
 from goalx_backend.data import fixtures as fx_store
@@ -1100,9 +1101,11 @@ def _cmd_jc_srct_identity(args: argparse.Namespace) -> None:
     """
     JC SP↔源T sid 历史身份对齐件物化（feature-mining 票 06：研究库面）。
 
-    直开 corpus.duckdb 只读（同 book-close-align：不走 ``corpus_duckdb.connect``
-    ——研究 worktree 无运行面库也要能跑）；输入指纹不变=零动作，
-    ``--account-only`` 跳物化只出按季对齐率账。报告 JSON 落 stdout。
+    **批 5 起 v1 桥冻结退役**（读口已切 ``jc_srct_catalog``——批 5 报告）：
+    本命令保留为取证/复现工具，生产不再定拍重建；活性身份面走
+    ``srct-identity-reconcile``（目录 v4）。直开 corpus.duckdb 只读（同
+    book-close-align）；输入指纹不变=零动作，``--account-only`` 跳物化
+    只出按季对齐率账。报告 JSON 落 stdout。
     """
     settings = get_settings()
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
@@ -1163,6 +1166,76 @@ def _cmd_srct_stoploss_report(args: argparse.Namespace) -> None:
         if bridge_conn is not None:
             bridge_conn.close()
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_srct_restore_audit(args: argparse.Namespace) -> None:
+    """
+    批 4 恢复对账证据件：jc 五玩法/首发/Elo/Understat 四面只读复算。
+
+    恢复（jc-silver/srct-market/elo-build）前后各跑一次即前后差；``--out``
+    给则 JSON 落证据路径。
+    """
+    settings = get_settings()
+    report = restore_audit.build_restore_audit(settings)
+    payload = json.dumps(report, ensure_ascii=False, indent=2, default=str)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload + "\n", encoding="utf-8")
+    sys.stdout.write(payload + "\n")
+
+
+def _cmd_identity_adjudicate(args: argparse.Namespace) -> None:
+    """
+    批 5 人工裁决通道：``--queue`` 出待裁队列；落账须显式 ``--apply``。
+
+    subject/kind/decision/reason/evidence/decided_by 全量必填（append-only
+    账，修订=``--supersedes`` 旧行 id）；``catalog_link`` 裁决随下一次
+    身份面物化入面（指纹触发重建）。发布负责人=用户。
+    """
+    rconn = connect_research(args.db)
+    try:
+        if args.queue:
+            queue = identity_repair.adjudication_queue(rconn)
+            sys.stdout.write(
+                json.dumps(queue, ensure_ascii=False, indent=2, default=str) + "\n"
+            )
+            return
+        if not args.apply:
+            raise SystemExit("落账须显式 --apply（append-only；先 --queue 复核）")
+        missing = [
+            name
+            for name, value in (
+                ("--subject", args.subject),
+                ("--kind", args.kind),
+                ("--decision", args.decision),
+                ("--reason", args.reason),
+                ("--evidence", args.evidence),
+                ("--by", args.by),
+            )
+            if not value
+        ]
+        if missing:
+            raise SystemExit(f"缺必填参数: {missing}")
+        if args.decision == "force_link" and not args.sid:
+            raise SystemExit("force_link 须 --sid（无目标 sid=记账 no-op，拒绝落账）")
+        adj_id = jc_srct_identity.record_adjudication(
+            rconn,
+            subject=args.subject,
+            kind=args.kind,
+            decision=args.decision,
+            sid=args.sid or None,
+            reason=args.reason,
+            evidence_ref=args.evidence,
+            decided_by=args.by,
+            supersedes=args.supersedes or None,
+        )
+        row = jc_srct_identity.adjudication_row(rconn, adj_id)
+        sys.stdout.write(
+            json.dumps(row, ensure_ascii=False, indent=2, default=str) + "\n"
+        )
+    finally:
+        rconn.close()
 
 
 def _cmd_srct_freeze_baseline(args: argparse.Namespace) -> None:
@@ -3174,6 +3247,48 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="绕过输入指纹强制全量重建",
     )
+    restore_parser = sub.add_parser(
+        "srct-restore-audit",
+        help="批4恢复对账:五玩法/首发/Elo/Understat四面只读复算(srct-identity-repair)",
+    )
+    restore_parser.add_argument(
+        "--out", default="", help="证据 JSON 落盘路径(缺省仅 stdout)"
+    )
+    adjudicate_parser = sub.add_parser(
+        "identity-adjudicate",
+        help="批5人工裁决通道:--queue 待裁队列/落账须 --apply(append-only)",
+    )
+    adjudicate_parser.add_argument(
+        "--db", default="", help="研究库路径(缺省 settings.research_db_path)"
+    )
+    adjudicate_parser.add_argument(
+        "--queue", action="store_true", help="只出待裁队列(默认行为的显式位)"
+    )
+    adjudicate_parser.add_argument(
+        "--subject", default="", help="裁决对象键(jc_match_id 等)"
+    )
+    adjudicate_parser.add_argument(
+        "--kind",
+        default="",
+        choices=list(jc_srct_identity.ADJUDICATION_KINDS),
+        help="裁决族",
+    )
+    adjudicate_parser.add_argument(
+        "--decision",
+        default="",
+        choices=list(jc_srct_identity.ADJUDICATION_DECISIONS),
+        help="裁定",
+    )
+    adjudicate_parser.add_argument("--sid", default="", help="force_link 目标 sid")
+    adjudicate_parser.add_argument("--reason", default="", help="裁定理由(必填)")
+    adjudicate_parser.add_argument("--evidence", default="", help="证据引用(必填)")
+    adjudicate_parser.add_argument("--by", default="", help="裁决人(必填)")
+    adjudicate_parser.add_argument(
+        "--supersedes", type=int, default=None, help="修订旧行 id(append-only 修订链)"
+    )
+    adjudicate_parser.add_argument(
+        "--apply", action="store_true", help="显式落账(不带则拒绝写)"
+    )
     verify_bind_parser = sub.add_parser(
         "propline-verify-bind",
         help="批1 PropLine事件双侧重验+显式绑定(srct-identity-repair;--apply才落库)",
@@ -3910,6 +4025,8 @@ def main(argv: list[str] | None = None) -> int:
         "srct-stoploss-report": lambda: _cmd_srct_stoploss_report(args),
         "srct-day-catalog": lambda: _cmd_srct_day_catalog(args),
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
+        "srct-restore-audit": lambda: _cmd_srct_restore_audit(args),
+        "identity-adjudicate": lambda: _cmd_identity_adjudicate(args),
         "propline-verify-bind": lambda: _cmd_propline_verify_bind(args),
         "propline-backfill-verified": lambda: _cmd_propline_backfill_verified(args),
         "jc-settlement-audit": lambda: _cmd_jc_settlement_audit(args),

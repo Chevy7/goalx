@@ -42,7 +42,7 @@ from collections.abc import Collection, Iterable, Iterator
 from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 from loguru import logger
@@ -441,6 +441,31 @@ def _align_kickoff(
     return True
 
 
+def _carry_score_check(
+    conn: sqlite3.Connection, fixture_id: int, sid: str, meta: dict[str, Any]
+) -> None:
+    """
+    批 5 correctness F1：sync 重解同 sid 链保留结算佐证标注。
+
+    meta 整体覆写下已核 ok 会变回「从未核」，晚间定拍重解后 strict 读口
+    整夜返 None。佐证属 (fixture, sid) 链身份：sid 变更才随之作废。
+    """
+    prior = conn.execute(
+        """
+        SELECT source_match_id, meta FROM source_match_links
+        WHERE fixture_id = ? AND source = ?
+        """,
+        (fixture_id, SRCT_SOURCE),
+    ).fetchone()
+    if prior is None or str(prior["source_match_id"]) != str(sid):
+        return
+    if not prior["meta"]:
+        return
+    prior_meta = json.loads(str(prior["meta"]))
+    if isinstance(prior_meta, dict) and "score_check" in prior_meta:
+        meta["score_check"] = prior_meta["score_check"]
+
+
 def _record_linked(
     conn: sqlite3.Connection,
     index: SidIndex,
@@ -471,6 +496,7 @@ def _record_linked(
         meta["home_variant"] = resolution.home_variant
     if resolution.away_variant not in (None, away_name):
         meta["away_variant"] = resolution.away_variant
+    _carry_score_check(conn, fixture_id, sid, meta)
     universe = index.row_for(sid)
     if universe is not None:
         if align_kickoff:
@@ -738,6 +764,155 @@ def srct_sid_for_fixture(conn: sqlite3.Connection, fixture_id: int) -> str | Non
         (fixture_id, SRCT_SOURCE, STATUS_LINKED),
     ).fetchone()
     return str(row["source_match_id"]) if row else None
+
+
+def single_side_link_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """
+    单侧推导链账（批 5 观测面日门）。
+
+    ``settled_unverified_kickoff_exact``=已知不可信链进严格消费的门计数：
+    仅计**已结算**（draw_results 有正式比分）而佐证未达 ok 的单侧链——
+    未结算场合法缺佐证（pending，单列不计门），strict 读口构造性拦截、
+    本计数证面归零或具名。
+    """
+    settled_unverified = int(
+        conn.execute(
+            """
+            SELECT count(*) FROM source_match_links l
+            WHERE l.source = ? AND l.status = ? AND l.method = ?
+              AND (l.meta IS NULL
+                   OR json_extract(l.meta, '$.score_check') IS NULL
+                   OR json_extract(l.meta, '$.score_check') != 'ok')
+              AND EXISTS (
+                SELECT 1 FROM draw_results d
+                WHERE d.fixture_id = l.fixture_id AND d.void = 0
+              )
+            """,
+            (SRCT_SOURCE, STATUS_LINKED, METHOD_KICKOFF_EXACT),
+        ).fetchone()[0]
+    )
+    pending = int(
+        conn.execute(
+            """
+            SELECT count(*) FROM source_match_links l
+            WHERE l.source = ? AND l.status = ? AND l.method = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM draw_results d
+                WHERE d.fixture_id = l.fixture_id AND d.void = 0
+              )
+            """,
+            (SRCT_SOURCE, STATUS_LINKED, METHOD_KICKOFF_EXACT),
+        ).fetchone()[0]
+    )
+    ambiguous = int(
+        conn.execute(
+            """
+            SELECT count(*) FROM source_match_links
+            WHERE source = ? AND status = ?
+            """,
+            (SRCT_SOURCE, STATUS_AMBIGUOUS),
+        ).fetchone()[0]
+    )
+    return {
+        "settled_unverified_kickoff_exact": settled_unverified,
+        "pending_kickoff_exact": pending,
+        "ambiguous": ambiguous,
+    }
+
+
+def srct_sid_for_fixture_strict(
+    conn: sqlite3.Connection, fixture_id: int
+) -> str | None:
+    """
+    严格消费读口（批 5 佐证闸同车）。
+
+    双侧名直链（primary_key/manual）恒可；单侧推导链（kickoff_exact）须
+    结算比分佐证（``meta.score_check='ok'``，``verify_link_evidence`` 每日
+    重核——链面被 sync 覆写，佐证随重核幂等）。与研究侧目录 strict 闸同
+    语义（tier3/4 派生链须比分佐证）：CLV/今日页等研究消费走本口；运维
+    面（赛果物化等）走原口不收紧。
+    """
+    row = conn.execute(
+        """
+        SELECT source_match_id, method, meta FROM source_match_links
+        WHERE fixture_id = ? AND source = ? AND status = ?
+        """,
+        (fixture_id, SRCT_SOURCE, STATUS_LINKED),
+    ).fetchone()
+    if row is None:
+        return None
+    if str(row["method"]) == METHOD_KICKOFF_EXACT:
+        meta: object = json.loads(row["meta"]) if row["meta"] else {}
+        if not isinstance(meta, dict):
+            return None
+        safe = cast("dict[str, object]", meta)
+        if safe.get("score_check") != "ok":
+            return None
+    return str(row["source_match_id"])
+
+
+def verify_link_evidence(
+    conn: sqlite3.Connection, duck_con: DuckCon | None
+) -> dict[str, int]:
+    """
+    单侧推导链（kickoff_exact）结算比分佐证（批 5 佐证闸同车）。
+
+    JC 官方结算比分（draw_results，void=0）× fixture_universe 终场 →
+    ``meta.score_check`` ok/mismatch/unsettled（比分与队名证据正交——
+    研究侧 strict 闸同款佐证）。duck 桥缺席 → 全部 unsettled（空≠无）。
+    """
+    counts = {"links": 0, "ok": 0, "mismatch": 0, "unsettled": 0}
+    rows = conn.execute(
+        """
+        SELECT fixture_id, source_match_id, meta FROM source_match_links
+        WHERE source = ? AND status = ? AND method = ?
+        """,
+        (SRCT_SOURCE, STATUS_LINKED, METHOD_KICKOFF_EXACT),
+    ).fetchall()
+    counts["links"] = len(rows)
+    if not rows:
+        return counts
+    universe_goals: dict[str, tuple[int, int]] = {}
+    if duck_con is not None:
+        for sid, hg, ag in duck_con.execute(
+            """
+            SELECT sid, home_goals, away_goals FROM fixture_universe
+            WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+            """
+        ).fetchall():
+            universe_goals[str(sid)] = (int(hg), int(ag))
+    for row in rows:
+        fixture_id = int(row["fixture_id"])
+        meta: dict[str, Any] = {}
+        if row["meta"]:
+            loaded: object = json.loads(str(row["meta"]))
+            if isinstance(loaded, dict):
+                meta = cast("dict[str, Any]", loaded)
+        dr = conn.execute(
+            """
+            SELECT home_goals, away_goals FROM draw_results
+            WHERE fixture_id = ? AND void = 0
+            """,
+            (fixture_id,),
+        ).fetchone()
+        goals = universe_goals.get(str(row["source_match_id"]))
+        if dr is None or goals is None:
+            check = "unsettled"
+        elif (int(dr["home_goals"]), int(dr["away_goals"])) == goals:
+            check = "ok"
+        else:
+            check = "mismatch"
+        counts[check] += 1
+        meta["score_check"] = check
+        conn.execute(
+            """
+            UPDATE source_match_links SET meta = ?
+            WHERE fixture_id = ? AND source = ?
+            """,
+            (json.dumps(meta, ensure_ascii=False), fixture_id, SRCT_SOURCE),
+        )
+    conn.commit()
+    return counts
 
 
 @dataclass(frozen=True)

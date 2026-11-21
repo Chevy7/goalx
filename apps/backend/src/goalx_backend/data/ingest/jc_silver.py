@@ -1,5 +1,5 @@
 """
-jc silver 切片（票 72）：jc_sp_change_event 变化事件流。
+jc silver 切片（票 72；批 4 起五玩法全物化）：jc_sp_change_event 变化事件流。
 
 语义与书商层 odds_change_event **同构**（spec 69 story 16——消费端一套
 查询口径跨两层）：
@@ -8,17 +8,21 @@ jc silver 切片（票 72）：jc_sp_change_event 变化事件流。
   轨迹内 (published_at, source_order) 升序，值组与上一保留行全等丢弃——
   A→B→A 回摆保留、首条自然保留、末条同值心跳丢弃；
 - **值组**：had/hhad=三价（hhad 另含 goalLine——**盘口变=事件**，非仅
-  SP 变，story 19）；ttg=长格式 outcome 行（s0~s7 八档，值组=该档 SP，
-  story 20）；
+  SP 变，story 19）；ttg/crs/hafu=长格式 outcome 行（八档/31 档/9 档，
+  值组=该档 SP；批 4 接入比分+半全场，档位键单一事实源=``jc.KEYS_BY_PLAY``）；
 - **published_at**=updateDate+updateTime 北京钟面固定 UTC+8；**observed_at**
   =bronze fetched_at；source_order=源列表行序（同刻确定性并列规则）；
 - **门④记账**：源行 = 事件 + 心跳 + 坏时间行 + 未解释缺口（必须 0）。
 
 输入=bronze sp_history 当前版本 latest-per-matchId（拍/收口行同 sid 共存，
-后行胜出=收口全量轨迹）。写入=单 parquet 文件（量级：十年 ≈4 万场 ×
+后行胜出=收口全量轨迹）。写入=单 parquet 文件（量级：十年 ≈7 万场 ×
 几十事件，单文件有界）；确定性排序 → 幂等重建字节级一致（先例
 test_ingest_srct_market）。kickoff/league 冗余列来自 jc_shift 台账与
 bronze 身份字段（历史回填场 kickoff 可空）。
+
+批 4 覆盖对账口 ``sp_coverage_report``：五玩法 bronze 非空面 × silver
+物化面逐组差——审计口径（HAD 646/HHAD·TTG 675 缺新区间、CRS 72,193/
+HAFU 72,075 整市未物化）的机器复核面。
 """
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
@@ -26,12 +30,14 @@ bronze 身份字段（历史回填场 kickoff 可空）。
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import cast
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
@@ -39,15 +45,19 @@ from goalx_backend.data.ingest import jc
 from goalx_backend.db import utc_now_iso
 
 SP_EVENT_DATASET = "jc_sp_change_event"
-SILVER_VERSION = "silver_jc_sp_v1"
+SILVER_VERSION = "silver_jc_sp_v2"  # 批 4：CRS/HAFU 并入（事件流语义不变）
 _BEIJING = timezone(timedelta(hours=8))
-_TTG_OUTCOMES = tuple(f"s{i}" for i in range(8))
+_TTG_OUTCOMES = jc.TTG_KEYS
+_CRS_OUTCOMES = jc.CRS_KEYS
+_HAFU_OUTCOMES = jc.HAFU_KEYS
 
 _SCHEMA = pa.schema(
     [
         pa.field("match_id", pa.string()),
-        pa.field("playtype", pa.string()),  # had / hhad / ttg
-        pa.field("outcome", pa.string()),  # ttg 档位（0~7）；had/hhad 空
+        pa.field("playtype", pa.string()),  # had / hhad / ttg / crs / hafu
+        pa.field(
+            "outcome", pa.string()
+        ),  # 长格式档位（ttg 0~7；crs 比分码；hafu 双码）；had/hhad 空
         pa.field("goal_line", pa.float64()),  # hhad 盘口（受让为负，源值直读）
         pa.field("published_at", pa.timestamp("ms", tz="UTC")),  # 官方发布钟面
         pa.field("observed_at", pa.timestamp("ms", tz="UTC")),  # bronze fetched_at
@@ -55,7 +65,7 @@ _SCHEMA = pa.schema(
         pa.field("odds_h", pa.float64()),
         pa.field("odds_d", pa.float64()),
         pa.field("odds_a", pa.float64()),
-        pa.field("sp", pa.float64()),  # ttg 档位 SP（长格式）
+        pa.field("sp", pa.float64()),  # 长格式档位 SP（ttg/crs/hafu）
         pa.field("kickoff", pa.timestamp("ms", tz="UTC")),  # 冗余列（台账可缺）
         pa.field("league", pa.string()),
     ]
@@ -71,9 +81,11 @@ class SilverJcSpReport:
     events_had: int = 0
     events_hhad: int = 0
     events_ttg: int = 0
+    events_crs: int = 0  # 批 4 接入
+    events_hafu: int = 0  # 批 4 接入
     heartbeat_dropped: int = 0
     bad_time_rows: int = 0  # updateDate/Time 不可解（不落事件留痕）
-    source_rows: int = 0  # 记账分母（had+hhad 逐行；ttg 逐行×八档）
+    source_rows: int = 0  # 记账分母（had+hhad 逐行；ttg/crs/hafu 逐行×档数）
     unexplained_gap: int = 0  # 门④：必须为 0
     same_minute_conflicts: int = 0  # 同 published_at 多行组数（并列规则触发面）
     trajectories: int = 0  # 至少一条事件的 (场×玩法×档位) 轨迹数
@@ -153,8 +165,12 @@ def _emit_trajectory(
             report.events_hhad += 1
         elif playtype == "had":
             report.events_had += 1
-        else:
+        elif playtype == "ttg":
             report.events_ttg += 1
+        elif playtype == "crs":
+            report.events_crs += 1
+        else:
+            report.events_hafu += 1
     return [
         {
             "match_id": source["match_id"],
@@ -200,26 +216,37 @@ def _parse_had_like(
     return out
 
 
-def _parse_ttg(
+def _outcome_code(playtype: str, key: str) -> str:
+    """档位键 → outcome 码：s 前缀键剥 s（ttg s3→3、crs s00s01→00s01）。"""
+    if playtype in ("ttg", "crs"):
+        return key[1:]
+    return key  # hafu 双码原样（hh 等，无 s 前缀）
+
+
+def _parse_outcome_stream(
+    playtype: str,
     rows: list[dict[str, object]],
+    keys: tuple[str, ...],
     report: SilverJcSpReport,
 ) -> list[dict[str, object]]:
-    """Ttg 源行族 → (match_id, 档位) 八档独立轨迹 → 长格式事件行。"""
+    """长格式源行族（ttg/crs/hafu）→ (match_id, 档位) 独立轨迹 → 事件行。"""
 
     def value_of(stream: dict[str, object]) -> tuple[object, ...]:
         return (stream.get("sp"),)
 
     by_stream: dict[tuple[str, str], list[dict[str, object]]] = {}
     for source in rows:
-        for key in _TTG_OUTCOMES:
-            report.source_rows += 1  # 八档各记一行（长格式分母口径）
+        for key in keys:
+            report.source_rows += 1  # 逐档各记一行（长格式分母口径）
             stream = {**source, "sp": source.get(key)}
-            by_stream.setdefault((str(source["match_id"]), key[1:]), []).append(stream)
+            by_stream.setdefault(
+                (str(source["match_id"]), _outcome_code(playtype, key)), []
+            ).append(stream)
     out: list[dict[str, object]] = []
     for match_id, outcome in sorted(by_stream):
         out.extend(
             _emit_trajectory(
-                by_stream[(match_id, outcome)], "ttg", outcome, report, value_of
+                by_stream[(match_id, outcome)], playtype, outcome, report, value_of
             )
         )
     return out
@@ -249,23 +276,21 @@ def build_sp_change_events(
     重物化 silver jc_sp_change_event（幂等；bronze sp_history latest 行）。
 
     latest-per-matchId：拍/收口行同 sid 共存，文件后行胜出（收口全量
-    轨迹天然覆盖在售期拍）。had→hhad→ttg 流出序即文件终序。
+    轨迹天然覆盖在售期拍）。had→hhad→ttg→crs→hafu 流出序即文件终序。
     kickoff 冗余列优先用注入的源T canonical 覆写（票 77 映射层
     ``srct_kickoff_overrides``：matchId → epoch ms），jc 台账值兜底；
     不注入时口径与票 72 一致（台账可缺，历史回填场 kickoff 可空）。
     """
     report = SilverJcSpReport(built_at=utc_now_iso())
-    latest: dict[str, dict[str, object]] = {}
-    for row in store.read_bronze(jc.JC_PROVIDER, jc.SP_DATASET):
-        if row.get("parser_version") != jc.BRONZE_VERSION:
-            continue
-        latest[str(row["sid"])] = row  # append-only 后行胜出
+    latest = _latest_bronze(store)
     kickoffs = _kickoff_ms(store)
     if kickoff_overrides:
         kickoffs.update(kickoff_overrides)
     had_rows: list[dict[str, object]] = []
     hhad_rows: list[dict[str, object]] = []
     ttg_rows: list[dict[str, object]] = []
+    crs_rows: list[dict[str, object]] = []
+    hafu_rows: list[dict[str, object]] = []
     for match_id in sorted(latest):
         bronze = latest[match_id]
         report.matches += 1
@@ -298,23 +323,32 @@ def build_sp_change_events(
                         "goal_line": _to_float_any(raw.get("goalLine")),
                     }
                 )
-        for idx, raw in enumerate(
-            cast("list[dict[str, object]]", odds_history.get("ttgList") or [])
+        for playtype, shelf, keys in (
+            ("ttg", ttg_rows, _TTG_OUTCOMES),
+            ("crs", crs_rows, _CRS_OUTCOMES),
+            ("hafu", hafu_rows, _HAFU_OUTCOMES),
         ):
-            ttg_rows.append(
-                {
-                    **base,
-                    "source_order": idx,
-                    "published_ms": _published_ms(
-                        raw.get("updateDate"), raw.get("updateTime")
-                    ),
-                    **{key: _to_float(raw.get(key)) for key in _TTG_OUTCOMES},
-                }
-            )
+            for idx, raw in enumerate(
+                cast(
+                    "list[dict[str, object]]", odds_history.get(f"{playtype}List") or []
+                )
+            ):
+                shelf.append(
+                    {
+                        **base,
+                        "source_order": idx,
+                        "published_ms": _published_ms(
+                            raw.get("updateDate"), raw.get("updateTime")
+                        ),
+                        **{key: _to_float(raw.get(key)) for key in keys},
+                    }
+                )
     rows_out = [
         *_parse_had_like("had", had_rows, report),
         *_parse_had_like("hhad", hhad_rows, report),
-        *_parse_ttg(ttg_rows, report),
+        *_parse_outcome_stream("ttg", ttg_rows, _TTG_OUTCOMES, report),
+        *_parse_outcome_stream("crs", crs_rows, _CRS_OUTCOMES, report),
+        *_parse_outcome_stream("hafu", hafu_rows, _HAFU_OUTCOMES, report),
     ]
     rows_out.sort(key=_sort_key)
     report.trajectories = len(
@@ -324,6 +358,8 @@ def build_sp_change_events(
         report.events_had
         + report.events_hhad
         + report.events_ttg
+        + report.events_crs
+        + report.events_hafu
         + report.heartbeat_dropped
         + report.bad_time_rows
     )
@@ -340,6 +376,8 @@ def build_sp_change_events(
             "events_had": report.events_had,
             "events_hhad": report.events_hhad,
             "events_ttg": report.events_ttg,
+            "events_crs": report.events_crs,
+            "events_hafu": report.events_hafu,
             "heartbeat_dropped": report.heartbeat_dropped,
             "bad_time_rows": report.bad_time_rows,
             "unexplained_gap": report.unexplained_gap,
@@ -358,3 +396,74 @@ def _kickoff_ms(store: CorpusStore) -> dict[str, int]:
             if ms is not None:
                 out[str(match_id)] = ms
     return out
+
+
+#: 审计冻结基线（audit-official 2026-11-21：三市缺 09-30 后新区间 + 两市
+#: 整市未物化的 bronze-only 数）——引用锚，恢复后差集应归零
+AUDIT_SP_BASELINE: dict[str, int] = {
+    "had": 646,
+    "hhad": 675,
+    "ttg": 675,
+    "crs": 72_193,
+    "hafu": 72_075,
+}
+
+
+def _latest_bronze(store: CorpusStore) -> dict[str, dict[str, object]]:
+    """Bronze sp_history 当前版本 latest-per-matchId（build 同口径，后行胜出）。"""
+    latest: dict[str, dict[str, object]] = {}
+    for row in store.read_bronze(jc.JC_PROVIDER, jc.SP_DATASET):
+        if row.get("parser_version") != jc.BRONZE_VERSION:
+            continue
+        latest[str(row["sid"])] = row
+    return latest
+
+
+def sp_coverage_report(store: CorpusStore) -> dict[str, object]:
+    """
+    五玩法覆盖对账（批 4）：bronze latest 非空玩法面 × silver 物化面逐组差。
+
+    恢复后 bronze_only 应=0（=官方有价而 silver 无——残差须具名）；
+    silver_only>0 指示 silver 面较 bronze 回缩（不应发生，对账红旗）。
+    """
+    latest = _latest_bronze(store)
+    bronze_face: dict[str, set[str]] = {p: set() for p in jc.PLAYTYPES}
+    for match_id, bronze in latest.items():
+        payload = bronze.get("payload")
+        odds = payload.get("oddsHistory") if isinstance(payload, dict) else None
+        if not isinstance(odds, dict):
+            continue
+        for playtype in jc.PLAYTYPES:
+            if odds.get(f"{playtype}List"):
+                bronze_face[playtype].add(match_id)
+    silver_matches: dict[str, set[str]] = {p: set() for p in jc.PLAYTYPES}
+    root = store.silver_path(jc.JC_PROVIDER, SP_EVENT_DATASET)
+    parquet = root / "data.parquet"
+    if parquet.exists():
+        table = pq.read_table(parquet, columns=["match_id", "playtype"])
+        plays = table.column("playtype").to_pylist()
+        mids = table.column("match_id").to_pylist()
+        for playtype, mid in zip(plays, mids, strict=True):
+            silver_matches.setdefault(str(playtype), set()).add(str(mid))
+    meta = {}
+    meta_path = root / "_meta.json"
+    if meta_path.exists():
+        meta = cast("dict[str, object]", json.loads(meta_path.read_text()))
+    plays_out: dict[str, dict[str, object]] = {}
+    for playtype in jc.PLAYTYPES:
+        bronze_only = bronze_face[playtype] - silver_matches[playtype]
+        silver_only = silver_matches[playtype] - bronze_face[playtype]
+        plays_out[playtype] = {
+            "bronze_nonempty": len(bronze_face[playtype]),
+            "silver_matches": len(silver_matches[playtype]),
+            "bronze_only": len(bronze_only),
+            "silver_only": len(silver_only),
+            "bronze_only_sample": sorted(bronze_only)[:5],
+            "audit_baseline_bronze_only": AUDIT_SP_BASELINE[playtype],
+        }
+    return {
+        "matches": len(latest),
+        "plays": plays_out,
+        "silver_built_at": str(meta.get("built_at", "")),
+        "silver_version": str(meta.get("silver_version", "")),
+    }

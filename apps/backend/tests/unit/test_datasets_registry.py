@@ -48,6 +48,8 @@ _RECORD_NAMES = (
     "scout-line",
     "srct-shift",
     "srct-remat",
+    "identity-reconcile",
+    "identity-observe",
     "srct-tenure-sync",
     "gold-rebuild",
     "anchor-sentinel-capture",
@@ -61,8 +63,8 @@ _RECORD_NAMES = (
 )
 
 
-def test_registry_pinned_to_full_batch() -> None:
-    """全量 25 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
+def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测逐条断言天然长
+    """全量 27 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
     by_name = {spec.name: spec for spec in datasets.DATASETS}
     assert tuple(by_name) == _RECORD_NAMES
     # dispatch 与定拍命中同一 tasks 函数（一份实现，两个 adapter）
@@ -101,6 +103,10 @@ def test_registry_pinned_to_full_batch() -> None:
     assert by_name["scout-line"].cron == "50 10,22 * * *"
     assert by_name["srct-shift"].cron == "*/30 8-23,0 * * *"
     assert by_name["srct-remat"].cron == "10 8 * * *"
+    # 批 4/5：08:15（remat 后）收昨夜页+13:15 收午间开售波；观测面 08:50
+    # （gold 08:40 后、晨检 09:05 前）落当日证据件
+    assert by_name["identity-reconcile"].cron == "15 8,13 * * *"
+    assert by_name["identity-observe"].cron == "50 8 * * *"
     # 票 08：周一 08:05（srct-shift 08:00 拍尾后、remat 08:10 前，夜窗外）
     assert by_name["srct-tenure-sync"].cron == "5 8 * * 1"
     assert by_name["gold-rebuild"].cron == "40 8 * * *"
@@ -125,6 +131,7 @@ def test_registry_pinned_to_full_batch() -> None:
         "closing-snapshot",
         "srct-shift",
         "srct-remat",
+        "identity-observe",
         "srct-tenure-sync",
         "anchor-sentinel",
         "h8-drift",
@@ -137,6 +144,7 @@ def test_registry_pinned_to_full_batch() -> None:
     assert by_name["eu-odds-closing"].cli_command == "closing-snapshot"
     assert {name for name in _RECORD_NAMES if not by_name[name].cli} == {
         "official-reconcile",
+        "identity-reconcile",  # 批 4：手动全量走既有两段 CLI
         "odds-anchor-dense",
         "track2-snapshots",
         "srcb-collect",
@@ -202,6 +210,8 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "srct-night": "0 1 * * *",
         "srct-shift": "*/30 8-23,0 * * *",
         "srct-remat": "10 8 * * *",
+        "identity-reconcile": "15 8,13 * * *",
+        "identity-observe": "50 8 * * *",
         "srct-tenure-sync": "5 8 * * 1",
         "gold-rebuild": "40 8 * * *",
         "weekly-refresh": "10 6 * * 1",

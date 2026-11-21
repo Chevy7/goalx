@@ -201,10 +201,14 @@ def load_kickoffs(duck_con: DuckCon) -> dict[str, int]:
 
 def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]]:
     """
-    桥准入链接（只读研究库）：match_id → sid。
+    目录 v3 严格准入链接（批 5 版本化读口切换，只读研究库）：match_id → sid。
 
-    准入=票 33 主判面同滤（linked/非 mismatch/非 cancel/tier1·2·4）；
-    审计计数含各排除分支。
+    v1 桥（``jc_srct_identity``）冻结退役（last_build 2026-11-15 面保留
+    不再重建）；读口切 ``jc_srct_catalog``（全联赛身份面）。准入=目录
+    strict 闸 + 票 33 主判面同滤：linked ∧ 非 mismatch/unsettled（批 2
+    终态闸——赛中截面不入 gold/replay 标签面）∧ 非 cancel ∧ tier1·2·4
+    （tier3 单侧推导不入）∧ **strict=1**（tier4/league_free 派生链须
+    结算比分佐证，批 1 语义）；审计计数含各排除分支。
     """
     conn = sqlite3.connect(f"file:{bridge_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -214,14 +218,15 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
         "bridge_unsettled": 0,
         "bridge_cancel": 0,
         "bridge_tier3_excluded": 0,
+        "bridge_strict_excluded": 0,
         "bridge_included": 0,
     }
     links: dict[str, str] = {}
     try:
         rows = conn.execute(
             """
-            SELECT jc_match_id, sid, tier, score_check, meta
-            FROM jc_srct_identity
+            SELECT jc_match_id, sid, tier, score_check, strict, meta, method
+            FROM jc_srct_catalog
             WHERE status = 'linked'
             """
         ).fetchall()
@@ -229,22 +234,29 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
         conn.close()
     for r in rows:
         audit["bridge_linked"] += 1
-        if r["score_check"] == "mismatch":
-            audit["bridge_mismatch"] += 1
-            continue
-        if r["score_check"] == "unsettled":
-            # 批 2 终态闸：赛中截面（数字比分无开奖组合）判 unsettled——
-            # 终态未到的行禁止入 gold/replay 标签面（correctness F1：
-            # 旧闸只剔 mismatch 会让重分类行穿闸）
-            audit["bridge_unsettled"] += 1
-            continue
+        manual = str(r["method"]) == "manual_adjudicated"
         meta = json.loads(str(r["meta"]) or "{}")
         if int(meta.get("is_cancel", 0) or 0):
             audit["bridge_cancel"] += 1
             continue
+        if manual:
+            # 人工裁决恒可（spec §一「尊重人工覆盖」）：盖过 mismatch/
+            # unsettled/strict/岁组排除——裁定的就是这些分歧本身
+            audit["bridge_included"] += 1
+            links[str(r["jc_match_id"])] = str(r["sid"])
+            continue
+        if r["score_check"] == "mismatch":
+            audit["bridge_mismatch"] += 1
+            continue
+        if r["score_check"] == "unsettled":
+            audit["bridge_unsettled"] += 1
+            continue
         tier = str(r["tier"])
         if tier not in BRIDGE_TIERS:
             audit["bridge_tier3_excluded"] += 1
+            continue
+        if not int(r["strict"] or 0):
+            audit["bridge_strict_excluded"] += 1
             continue
         audit["bridge_included"] += 1
         links[str(r["jc_match_id"])] = str(r["sid"])

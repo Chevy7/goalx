@@ -71,3 +71,50 @@ LEG_SELECTIONS: dict[str, frozenset[str]] = {
     "pick9": POOL_HAD_CODES,
     "goals4": GOALS4_CODES,
 }
+
+# 竞彩五玩法 SP 源行档位键（getFixedBonusV1 oddsHistory 各玩法 List 的行键；
+# 全仓唯一出处——data/ingest/jc 采集、jc_silver 物化、evaluation/jc_overround
+# 末笔 Σ(1/SP) 同源引用；had/hhad 共用三格键）
+HAD_KEYS: tuple[str, ...] = ("h", "d", "a")
+TTG_KEYS: tuple[str, ...] = tuple(f"s{i}" for i in range(8))
+HAFU_KEYS: tuple[str, ...] = ("hh", "hd", "ha", "dh", "dd", "da", "ah", "ad", "aa")
+CRS_KEYS: tuple[str, ...] = (
+    "s-1sh",
+    "s-1sd",
+    "s-1sa",
+    "s00s00",
+    "s00s01",
+    "s00s02",
+    "s00s03",
+    "s00s04",
+    "s00s05",
+    "s01s00",
+    "s01s01",
+    "s01s02",
+    "s01s03",
+    "s01s04",
+    "s01s05",
+    "s02s00",
+    "s02s01",
+    "s02s02",
+    "s02s03",
+    "s02s04",
+    "s02s05",
+    "s03s00",
+    "s03s01",
+    "s03s02",
+    "s03s03",
+    "s04s00",
+    "s04s01",
+    "s04s02",
+    "s05s00",
+    "s05s01",
+    "s05s02",
+)
+KEYS_BY_PLAY: dict[str, tuple[str, ...]] = {
+    "had": HAD_KEYS,
+    "hhad": HAD_KEYS,
+    "ttg": TTG_KEYS,
+    "crs": CRS_KEYS,
+    "hafu": HAFU_KEYS,
+}

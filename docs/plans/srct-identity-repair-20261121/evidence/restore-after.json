@@ -1,0 +1,237 @@
+{
+  "generated_at": "2026-11-21T18:19:48+00:00",
+  "jc_sp": {
+    "matches": 72207,
+    "plays": {
+      "had": {
+        "bronze_nonempty": 69925,
+        "silver_matches": 69925,
+        "bronze_only": 0,
+        "silver_only": 0,
+        "bronze_only_sample": [],
+        "audit_baseline_bronze_only": 646
+      },
+      "hhad": {
+        "bronze_nonempty": 72207,
+        "silver_matches": 72207,
+        "bronze_only": 0,
+        "silver_only": 0,
+        "bronze_only_sample": [],
+        "audit_baseline_bronze_only": 675
+      },
+      "ttg": {
+        "bronze_nonempty": 72207,
+        "silver_matches": 72207,
+        "bronze_only": 0,
+        "silver_only": 0,
+        "bronze_only_sample": [],
+        "audit_baseline_bronze_only": 675
+      },
+      "crs": {
+        "bronze_nonempty": 72204,
+        "silver_matches": 72204,
+        "bronze_only": 0,
+        "silver_only": 0,
+        "bronze_only_sample": [],
+        "audit_baseline_bronze_only": 72193
+      },
+      "hafu": {
+        "bronze_nonempty": 72086,
+        "silver_matches": 72086,
+        "bronze_only": 0,
+        "silver_only": 0,
+        "bronze_only_sample": [],
+        "audit_baseline_bronze_only": 72075
+      }
+    },
+    "silver_built_at": "2026-11-21T16:41:09+00:00",
+    "silver_version": "silver_jc_sp_v2"
+  },
+  "lineup": {
+    "bronze_complete_xi": 44028,
+    "silver_complete_xi": 44024,
+    "silver_rows": 49240,
+    "diff_uncollected": 4,
+    "sample_uncollected": [
+      "2995406",
+      "3003620",
+      "3013763",
+      "3018869"
+    ],
+    "silver_built_at": "2026-11-21T17:00:54+00:00",
+    "audit_baseline": {
+      "bronze": 44023,
+      "silver": 19044,
+      "diff": 24979
+    }
+  },
+  "elo": {
+    "rows": 49239,
+    "built_at": "2026-11-21T18:09:30+00:00",
+    "warmup_rows": 0,
+    "universe_rows": 49239,
+    "universe_missing": 0,
+    "universe_missing_sample": [],
+    "both_initial_1500": 204,
+    "audit_baseline_missing": 678,
+    "audit_baseline_both_initial": 204
+  },
+  "understat": {
+    "runs_total": 47,
+    "last_success": {
+      "id": 29,
+      "observed_at": "2026-11-01T01:20:00+00:00"
+    },
+    "consecutive_failed": 18,
+    "failed_runs": [
+      {
+        "id": 30,
+        "observed_at": "2026-11-05T01:19:59+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 31,
+        "observed_at": "2026-11-06T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 32,
+        "observed_at": "2026-11-07T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 33,
+        "observed_at": "2026-11-08T01:19:59+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 34,
+        "observed_at": "2026-11-09T01:20:02+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 35,
+        "observed_at": "2026-11-10T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 36,
+        "observed_at": "2026-11-11T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 37,
+        "observed_at": "2026-11-12T01:19:59+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 38,
+        "observed_at": "2026-11-13T01:19:59+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 39,
+        "observed_at": "2026-11-14T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 40,
+        "observed_at": "2026-11-15T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 41,
+        "observed_at": "2026-11-16T01:19:59+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 42,
+        "observed_at": "2026-11-17T01:20:05+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 43,
+        "observed_at": "2026-11-18T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 44,
+        "observed_at": "2026-11-19T01:20:00+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 45,
+        "observed_at": "2026-11-20T01:19:59+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 46,
+        "observed_at": "2026-11-21T01:20:18+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "failed": 5
+        }
+      },
+      {
+        "id": 47,
+        "observed_at": "2026-11-21T18:19:29+00:00",
+        "failed": 5,
+        "league_statuses": {
+          "source_offline": 5
+        }
+      }
+    ],
+    "offline_note": "getLeagueData 全五联赛返回 HTTP 200 首页维护页（<!DOCTYPE html>，正文 'We will come back soon'，暖会话无 PHPSESSID）——源站侧停机，非客户端故障；每日定拍自愈重试，恢复即续采",
+    "rebuildable": false,
+    "recovery": "源站恢复后每日定拍自愈（understat-sync 09:20）",
+    "affected_matches_since_last_success": 77
+  }
+}

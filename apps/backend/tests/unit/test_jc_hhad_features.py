@@ -117,55 +117,42 @@ def test_nan_odds_rejected():
 
 
 def _bridge_db(tmp_path: Path) -> Path:
-    """桥 fixture 库（幂等：双跑 build 共用同库）。"""
+    """目录 v3 fixture 库（幂等：双跑 build 共用同库）。"""
     db = tmp_path / "bridge.db"
     conn = sqlite3.connect(db)
     conn.executescript(
         """
-        DROP TABLE IF EXISTS jc_srct_identity;
-        CREATE TABLE jc_srct_identity (
-            jc_match_id TEXT PRIMARY KEY, sid TEXT, league_jc TEXT,
-            league_srct TEXT, season TEXT, home_jc TEXT, away_jc TEXT,
-            home_srct TEXT, away_srct TEXT, last_change_date TEXT,
-            kickoff_date TEXT, method TEXT, tier TEXT, status TEXT,
-            cause TEXT, score_check TEXT, meta TEXT, built_at TEXT)
+        DROP TABLE IF EXISTS jc_srct_catalog;
+        CREATE TABLE jc_srct_catalog (
+            jc_match_id TEXT PRIMARY KEY, sid TEXT, tier TEXT, status TEXT,
+            score_check TEXT, strict INTEGER, meta TEXT, method TEXT)
         """
     )
     rows = [
-        ("m1", "s1", "tier1", "ok", "{}"),
-        ("m2", "s2", "tier2", None, "{}"),  # score_check NULL → 放行
-        ("m3", "s1", "tier4", "ok", "{}"),  # 与 m1 同 sid（重复双挂）
-        ("m4", "s4", "tier1", "mismatch", "{}"),  # 剔
-        ("m5", "s5", "tier2", "ok", '{"is_cancel": 1}'),  # 剔
-        ("m6", "s6", "tier3", "ok", "{}"),  # tier3 敏感性臂不入
-        ("m7", None, "tier1", "ok", "{}"),  # 未链（status miss，不入查询面）
-        ("m8", "s8", "tier1", "unsettled", "{}"),  # 批2终态闸：赛中截面剔
+        ("m1", "s1", "tier1", "linked", "ok", 1, "{}", "name_day"),
+        ("m2", "s2", "tier2", "linked", None, 1, "{}", "name_day"),
+        ("m3", "s1", "tier4", "linked", "ok", 1, "{}", "replay"),  # 重复 sid 双挂
+        ("m4", "s4", "tier1", "linked", "mismatch", 1, "{}", "name_day"),  # 剔
+        ("m5", "s5", "tier2", "linked", "ok", 1, '{"is_cancel": 1}', "name_day"),  # 剔
+        ("m6", "s6", "tier3", "linked", "ok", 1, "{}", "single_side"),  # tier3 不入
+        (
+            "m7",
+            None,
+            "tier1",
+            "linked",
+            "ok",
+            1,
+            "{}",
+            "name_day",
+        ),  # 未链（不入查询面）
+        ("m8", "s8", "tier1", "linked", "unsettled", 1, "{}", "name_day"),  # 终态闸剔
+        ("m9", "s9", "tier4", "linked", "ok", 0, "{}", "replay"),  # strict 闸剔
+        # 批 5 修：manual 盖过 mismatch/岁组/strict（裁定的就是分歧本身）
+        ("m10", "s10", "manual", "linked", "mismatch", 0, "{}", "manual_adjudicated"),
     ]
     conn.executemany(
-        "INSERT INTO jc_srct_identity VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [
-            (
-                mid,
-                sid,
-                "英超",
-                "英超",
-                "2023",
-                "a",
-                "b",
-                "a",
-                "b",
-                "2023-09-01",
-                None,
-                "name_day",
-                tier,
-                "linked",
-                None,
-                sc,
-                meta,
-                "2026-11-15",
-            )
-            for mid, sid, tier, sc, meta in [*rows[:6], rows[7]]  # m7 留缺=miss 面
-        ],
+        "INSERT INTO jc_srct_catalog VALUES (?,?,?,?,?,?,?,?)",
+        [r for r in rows if r[0] != "m7"],  # m7 留缺=miss 面
     )
     conn.commit()
     conn.close()
@@ -173,15 +160,16 @@ def _bridge_db(tmp_path: Path) -> Path:
 
 
 def test_bridge_admission_filters(tmp_path: Path):
-    """准入=linked+非 mismatch+非 cancel+tier1/2/4；审计计数各分支。"""
+    """准入=linked+非 mismatch/unsettled/cancel+tier1/2/4+strict+manual 恒可。"""
     links, audit = load_bridge_links(_bridge_db(tmp_path))
-    assert links == {"m1": "s1", "m2": "s2", "m3": "s1"}
-    assert audit["bridge_linked"] == 7
+    assert links == {"m1": "s1", "m2": "s2", "m3": "s1", "m10": "s10"}
+    assert audit["bridge_linked"] == 9
     assert audit["bridge_mismatch"] == 1
     assert audit["bridge_unsettled"] == 1  # correctness F1：赛中截面不入 gold
     assert audit["bridge_cancel"] == 1
     assert audit["bridge_tier3_excluded"] == 1
-    assert audit["bridge_included"] == 3
+    assert audit["bridge_strict_excluded"] == 1  # 批 5：tier4 无结算佐证不入
+    assert audit["bridge_included"] == 4  # 批 5：manual_adjudicated 恒可
     assert set(BRIDGE_TIERS) == {"tier1", "tier2", "tier4"}
 
 

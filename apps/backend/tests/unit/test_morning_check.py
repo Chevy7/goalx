@@ -884,7 +884,7 @@ def test_morning_check_survives_poison_guardian_bronze(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """correctness F2（vision-build 票 06）：bronze 毒丸行/截断 gzip 不炸整检
-    ——run_morning_check 仍产 31 项、项 25 降黄、残行/截断计数可见。"""
+    ——run_morning_check 仍产 32 项、项 25 降黄、残行/截断计数可见。"""
     import gzip as _gzip
 
     from goalx_backend import morning_check as _mc
@@ -934,9 +934,7 @@ def test_morning_check_survives_poison_guardian_bronze(
         serve_log=tmp_path / "serve.log",
         watchdog_log=tmp_path / "watchdog.log",
     )
-    assert (
-        len(items) == 31
-    )  # 毒丸不废整检：31 项全产出（票 12 派生面项+票 13 U11 两项+票 15 项 31）
+    assert len(items) == 32  # 毒丸不废整检：32 项全产出（+批 5 观测面项 32）
     rag_item = next(item for item in items if item.name == "rag_index_lag")
     assert rag_item.status == DEGRADED
     assert "残行 1" in rag_item.detail
@@ -1268,3 +1266,23 @@ def test_check_h8_drift_rescan_annotation_downgrades(db: sqlite3.Connection) -> 
     item = mc.check_h8_drift(db, now=now)
     assert item.status == DEGRADED  # 注记态
     assert "慢性趋势已处置" in item.detail
+
+
+def test_check_identity_observe_negative_gap_reds(tmp_path) -> None:
+    """批 5 correctness F6：bronze 缺席（负差额）=数据丢失灾难——不得读绿。"""
+    from goalx_backend.config import Settings
+    from goalx_backend.data.corpus_store import CorpusStore
+
+    settings = Settings(corpus_root=tmp_path / "corpus")
+    store = CorpusStore(settings.corpus_root)
+    path = mc.identity_repair.batch5_observe_path(
+        store.root, fx_store.beijing_business_date(datetime.now(UTC))
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"gates": {"new_id_disposal_gap": -72207, "x": 0, "y": 0}}),
+        encoding="utf-8",
+    )
+    item = mc.check_identity_observe(store, now=datetime.now(UTC))
+    assert item.status == mc.FAIL  # 空≠无：负差额=面失去输入，红不绿
+    store.close()

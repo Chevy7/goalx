@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import pytest
 
 from goalx_backend import db
 from goalx_backend.data import jc_srct_identity as ib
@@ -1077,3 +1078,234 @@ def test_v2_fingerprint_uses_pre_read_anchor(tmp_path: Path) -> None:
     # 锚的首现必须早于 bronze 读的首现（读后取会存未消费的追加→陈旧 noop）
     assert calls.index("anchor") < calls.index("read")
     del _sql
+
+
+# ---------------------------------------------------------------------------
+# 批 5：人工裁决通道（append-only 裁决账 → catalog_link 覆写消费）
+
+
+def _seed_one_match(tmp_path: Path) -> tuple[CorpusStore, duckdb.DuckDBPyConnection]:
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900001",
+        home="哈马比",
+        away="马尔默",
+        kickoff="2026-05-17 20:00:00",
+        league="瑞典超",
+    )
+    seed_jc(
+        store,
+        "800001",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+    )
+    return store, duck_con
+
+
+def test_adjudication_withdraw_and_force_link(tmp_path: Path) -> None:
+    """catalog_link 裁决：withdraw 撤链入 miss；force_link 人工钉 sid 恒 strict。"""
+    from goalx_backend.data.identity_repair import adjudication_queue
+
+    store, duck_con = _seed_one_match(tmp_path)
+    _report, rconn = build(store, duck_con)
+    assert v2row(rconn, "800001")["status"] == "linked"
+
+    # withdraw：linked 行撤为 miss（cause=adjudication_withdrawn，strict NULL）
+    adj_id = ib.record_adjudication(
+        rconn,
+        subject="800001",
+        kind="catalog_link",
+        decision="withdraw",
+        reason="人工复核：双挂首链经单侧推导挂错场",
+        evidence_ref="evidence/settlement-batch2.json dual_claims",
+        decided_by="chevy",
+        decided_at="2026-11-21T12:00:00+00:00",
+    )
+    report2 = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800001")
+    assert row["status"] == "miss"
+    assert row["sid"] is None
+    assert row["cause"] == "adjudication_withdrawn"
+    assert row["strict"] is None
+    assert json.loads(row["meta"])["adjudication_id"] == adj_id
+    assert report2["adjudicated_rows"] == 1
+
+    # 修订（supersedes）：改判 force_link 钉回另一 sid——旧行保留
+    adj2 = ib.record_adjudication(
+        rconn,
+        subject="800001",
+        kind="catalog_link",
+        decision="force_link",
+        sid="900002",
+        reason="改判：赛后日页到达证实对阵",
+        evidence_ref="day_catalog 2026-05-17",
+        decided_by="chevy",
+        supersedes=adj_id,
+        decided_at="2026-11-21T13:00:00+00:00",
+    )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800001")
+    assert row["status"] == "linked"
+    assert row["sid"] == "900002"
+    assert row["tier"] == "manual"
+    assert row["method"] == "manual_adjudicated"
+    assert row["strict"] == 1  # 人工裁决恒可入严格消费
+    assert json.loads(row["meta"])["adjudication_id"] == adj2
+    history = rconn.execute(
+        "SELECT count(*) FROM jc_identity_adjudications"
+    ).fetchone()[0]
+    assert history == 2  # append-only：修订行新落，旧行在
+    # 已裁 subject 摘出队列
+    queue = adjudication_queue(rconn)
+    assert all(c["subject"] != "800001" for c in queue["settlement_conflict_review"])
+
+
+def test_adjudication_append_only_trigger() -> None:
+    """裁决账 append-only：UPDATE/DELETE 触发器 ABORT（v65 同款纪律）。"""
+    rconn = db.connect_research(":memory:")
+    ib.record_adjudication(
+        rconn,
+        subject="x",
+        kind="settlement_conflict",
+        decision="confirm",
+        reason="行政判罚与竞彩结算各自为真",
+        evidence_ref="audit-corpus",
+        decided_by="chevy",
+    )
+    for sql in ("UPDATE jc_identity_adjudications SET reason='z' WHERE id=1",):
+        with pytest.raises(sqlite3.IntegrityError):
+            rconn.execute(sql)
+    rconn.close()
+
+
+def test_adjudication_queue_families(tmp_path: Path) -> None:
+    """待裁队列：真冲突族 + 双挂族 + 金侧钉死位（未裁全量出证）。"""
+    from goalx_backend.data.identity_repair import adjudication_queue
+
+    store, duck_con = _seed_one_match(tmp_path)
+    # 双挂：同 sid 两笔 JC 销售
+    seed_jc(
+        store,
+        "800002",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-18"],
+    )
+    build(store, duck_con)
+    rconn = db.connect_research(":memory:")
+    rconn.close()
+    store2 = store
+    _report, rconn2 = build(store2, duck_con)
+    queue = adjudication_queue(rconn2)
+    assert queue["gold_pending"][0]["subject"] == "1915276"
+    assert len(queue["gold_pending"]) == 3
+    rconn2.close()
+
+
+def test_queue_removal_same_family_only(tmp_path: Path) -> None:
+    """批 5 correctness F2：裸 subject 跨命名空间摘除=数字撞号丢复核项——
+    金侧 sid 裁定不得摘掉同号 JC 场的双挂复核族。"""
+    from goalx_backend.data.identity_repair import adjudication_queue
+
+    store, duck_con = _seed_one_match(tmp_path)
+    seed_jc(
+        store,
+        "2233252",  # 与金侧 admin_flag 钉死位同号（撞号反例），同对阵同日=双挂
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+    )
+    report, rconn = build(store, duck_con)
+    assert report["linked"] == 2  # 两笔销售都链上 900001（双挂成立）
+    # 金侧 admin_flag 裁定落账（subject=同号 sid）
+    ib.record_adjudication(
+        rconn,
+        subject="2233252",
+        kind="admin_flag",
+        decision="confirm",
+        reason="漏排复核裁定",
+        evidence_ref="batch-3-report",
+        decided_by="chevy",
+    )
+    queue = adjudication_queue(rconn)
+    # 金侧钉死位摘除；同号 JC 场的双挂族**不**被摘（跨命名空间）
+    assert all(g["subject"] != "2233252" for g in queue["gold_pending"])
+    assert any(
+        "2233252" in [c["subject"] for c in d["claims"]]
+        for d in queue["dual_claim_review"]
+    )
+
+
+def test_supersedes_must_match_subject_and_kind(tmp_path: Path) -> None:
+    """批 5 correctness F3：修订链须同 subject 同 kind（跨族取代拒绝）。"""
+    store, duck_con = _seed_one_match(tmp_path)
+    build(store, duck_con)
+    rconn = db.connect_research(":memory:")
+    adj_id = ib.record_adjudication(
+        rconn,
+        subject="800001",
+        kind="catalog_link",
+        decision="withdraw",
+        reason="x",
+        evidence_ref="y",
+        decided_by="chevy",
+    )
+    with pytest.raises(ValueError, match="同 subject 同 kind"):
+        ib.record_adjudication(
+            rconn,
+            subject="800001",
+            kind="settlement_conflict",  # 跨族
+            decision="confirm",
+            reason="x",
+            evidence_ref="y",
+            decided_by="chevy",
+            supersedes=adj_id,
+        )
+    with pytest.raises(ValueError, match="同 subject 同 kind"):
+        ib.record_adjudication(
+            rconn,
+            subject="999999",  # 跨对象
+            kind="catalog_link",
+            decision="force_link",
+            sid="900001",
+            reason="x",
+            evidence_ref="y",
+            decided_by="chevy",
+            supersedes=adj_id,
+        )
+    rconn.close()
+
+
+def test_force_link_without_sid_counts_noop(tmp_path: Path) -> None:
+    """批 5 correctness F7：无 sid 的 force_link=记账 no-op，不算已裁行。"""
+    store, duck_con = _seed_one_match(tmp_path)
+    build(store, duck_con)
+    rconn = db.connect_research(":memory:")
+    rconn.close()
+    _report, rconn2 = build(store, duck_con)
+    ib.record_adjudication(
+        rconn2,
+        subject="800001",
+        kind="catalog_link",
+        decision="force_link",
+        sid=None,  # 无目标 sid
+        reason="误录（CLI 已拒绝此组合）",
+        evidence_ref="audit",
+        decided_by="chevy",
+    )
+    report2 = ib.materialize_jc_srct_catalog(rconn2, store, duck_con)
+    assert report2["adjudicated_rows"] == 0  # 行未动=不算已裁
+    rconn2.close()

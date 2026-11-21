@@ -164,7 +164,8 @@ def _closing_prob(
                 str(info["away_name"]),
                 kickoff,
                 selection,
-                sid=mapping.srct_sid_for_fixture(conn, fixture_id),  # 票 77 物化链优先
+                # 批 5 严格读口：单侧推导链（kickoff_exact）须结算佐证才供锚
+                sid=mapping.srct_sid_for_fixture_strict(conn, fixture_id),
             )
             if srct is not None:
                 return srct

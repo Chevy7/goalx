@@ -39,11 +39,15 @@ from goalx_backend.data.jc_hhad_features import (
     face_digest,
     load_kickoffs,
 )
-from goalx_backend.data.jc_srct_identity import JC_PROVIDER, JC_SP_DATASET
+from goalx_backend.data.jc_srct_identity import (
+    FACE_VERSION_V2,
+    JC_PROVIDER,
+    JC_SP_DATASET,
+)
 from goalx_backend.data.silver import write_dataset_meta, write_partition
 from goalx_backend.db import utc_now_iso
 
-GOLD_JC_HHAD_VERSION = "jc_hhad_gold_v1"
+GOLD_JC_HHAD_VERSION = "jc_hhad_gold_v2"  # 批 5：读口切目录 v3 strict（v1 桥冻结退役）
 
 #: 面全列（schema 单一事实源；五特征名源=JC_HHAD_FEATURE_KEYS）
 JC_HHAD_GOLD_SCHEMA = pa.schema(
@@ -144,6 +148,7 @@ def build_jc_hhad_gold(
     write_partition(root / "all", rows, JC_HHAD_GOLD_SCHEMA)
     report: dict[str, object] = {
         "gold_version": GOLD_JC_HHAD_VERSION,
+        "bridge_face": FACE_VERSION_V2,  # 版本链：准入面=目录 v3 strict
         "built_at": built_at,
         "rows": len(rows),
         "face_digest": face_digest(face),

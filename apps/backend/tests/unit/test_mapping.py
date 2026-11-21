@@ -924,3 +924,162 @@ def test_joined_fixture_ids_event_id_only_counts_linked(db) -> None:
     )
     db.commit()
     assert mapping.joined_fixture_ids(db, [fixture]) == {fixture}
+
+
+# ---- 批 5 佐证闸同车：单侧推导链 strict 读口 + 结算佐证核 ----
+
+
+def _link(conn, fixture_id: int, sid: str, method: str, meta: dict[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO source_match_links"
+        " (fixture_id, source, source_match_id, method, status, meta, mapped_at)"
+        " VALUES (?, 'srct', ?, ?, 'linked', ?, '2026-11-21T00:00:00+00:00')"
+        " ON CONFLICT(fixture_id, source) DO UPDATE SET"
+        " source_match_id=excluded.source_match_id, method=excluded.method,"
+        " meta=excluded.meta",
+        (fixture_id, sid, method, json.dumps(meta)),
+    )
+    conn.commit()
+
+
+def test_strict_readport_and_verify_evidence(db) -> None:
+    """primary_key 恒可；kickoff_exact 无佐证=None，佐证 ok 才放行（批 5）。"""
+    fid_direct = seed_fixture(db)
+    fid_single = seed_fixture(db, home="单侧队", away="单侧对手")
+    _link(db, fid_direct, "s1", "primary_key", {})
+    _link(db, fid_single, "s2", "kickoff_exact", {"method": "kickoff_exact"})
+
+    # 未核：直链可读，单侧推导链 strict 读口拒绝
+    assert mapping.srct_sid_for_fixture(db, fid_single) == "s2"
+    assert mapping.srct_sid_for_fixture_strict(db, fid_direct) == "s1"
+    assert mapping.srct_sid_for_fixture_strict(db, fid_single) is None
+
+    # 佐证核：draw_results 结算 2:1 × universe 终场 2:1 → ok；缺 draw_results
+    # 的对照组 unsettled
+    db.execute(
+        "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source,"
+        " created_at) VALUES (?, 2, 1, 'jc', '2026-11-21T00:00:00+00:00')",
+        (fid_single,),
+    )
+    db.commit()
+    con = duckdb.connect(":memory:")
+    con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, home VARCHAR, away VARCHAR,"
+        " kickoff TIMESTAMP, home_goals INTEGER, away_goals INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('s2', 'a', 'b',"
+        " '2026-09-12 19:00:00', 2, 1)"
+    )
+    counts = mapping.verify_link_evidence(db, con)
+    con.close()
+    assert counts["links"] == 1
+    assert counts["ok"] == 1
+    assert mapping.srct_sid_for_fixture_strict(db, fid_single) == "s2"
+    meta = json.loads(
+        db.execute(
+            "SELECT meta FROM source_match_links WHERE fixture_id = ?", (fid_single,)
+        ).fetchone()[0]
+    )
+    assert meta["score_check"] == "ok"  # 原 meta 键保留（覆写只加佐证位）
+    assert meta["method"] == "kickoff_exact"
+
+
+def test_verify_evidence_mismatch_and_unsettle(db) -> None:
+    """结算 0:0 × universe 1:0 → mismatch 拒；duck 桥缺席全 unsettled。"""
+    fid = seed_fixture(db, home="错链队", away="错链对手")
+    _link(db, fid, "s9", "kickoff_exact", {})
+    db.execute(
+        "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source,"
+        " created_at) VALUES (?, 0, 0, 'jc', '2026-11-21T00:00:00+00:00')",
+        (fid,),
+    )
+    db.commit()
+    con = duckdb.connect(":memory:")
+    con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, home VARCHAR, away VARCHAR,"
+        " kickoff TIMESTAMP, home_goals INTEGER, away_goals INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('s9', 'a', 'b',"
+        " '2026-09-12 19:00:00', 1, 0)"
+    )
+    counts = mapping.verify_link_evidence(db, con)
+    assert counts["mismatch"] == 1
+    assert mapping.srct_sid_for_fixture_strict(db, fid) is None
+    # duck 缺席（空≠无）：比对面缺席 → unsettled，不判错
+    counts2 = mapping.verify_link_evidence(db, None)
+    assert counts2["unsettled"] == 1
+    meta = json.loads(
+        db.execute(
+            "SELECT meta FROM source_match_links WHERE fixture_id = ?", (fid,)
+        ).fetchone()[0]
+    )
+    assert meta["score_check"] == "unsettled"
+    con.close()
+
+
+def test_single_side_link_counts_settled_gate(db) -> None:
+    """批 5 修：日门只计已结算未佐证链；未结算=pending 单列（不红）。"""
+    fid_settled = seed_fixture(db, home="已结算队", away="对手一")
+    fid_pending = seed_fixture(db, home="未结算队", away="对手二")
+    _link(db, fid_settled, "s1", "kickoff_exact", {})
+    _link(db, fid_pending, "s2", "kickoff_exact", {})
+    db.execute(
+        "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source,"
+        " created_at) VALUES (?, 1, 0, 'jc', '2026-11-21T00:00:00+00:00')",
+        (fid_settled,),
+    )
+    db.commit()
+    counts = mapping.single_side_link_counts(db)
+    assert counts["settled_unverified_kickoff_exact"] == 1  # 已结算未佐证=门
+    assert counts["pending_kickoff_exact"] == 1  # 未结算=合法 pending
+    assert counts["ambiguous"] == 0
+
+
+def test_score_check_survives_resync_same_sid(db) -> None:
+    """批 5 correctness F1：sync 重解同 sid 链不抹佐证标注；换 sid 才作废。"""
+    fid = seed_fixture(db)
+    _link(db, fid, "s1", "kickoff_exact", {})
+    db.execute(
+        "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source,"
+        " created_at) VALUES (?, 2, 1, 'jc', '2026-11-21T00:00:00+00:00')",
+        (fid,),
+    )
+    db.commit()
+    con = duckdb.connect(":memory:")
+    con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, home VARCHAR, away VARCHAR,"
+        " kickoff TIMESTAMP, home_goals INTEGER, away_goals INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('s1', '主队英超', '客队英超',"
+        " '2026-09-13 03:00:00', 2, 1)"  # 北京墙钟（KICKOFF_UTC=09-12 19:00Z）
+    )
+    mapping.verify_link_evidence(db, con)
+    assert mapping.srct_sid_for_fixture_strict(db, fid) == "s1"
+    # 晚间定拍重解（同 sid）：佐证标注存活，strict 读口不整夜返 None
+    mapping.sync_fixture_links(db, con)
+    assert mapping.srct_sid_for_fixture_strict(db, fid) == "s1"
+    meta = json.loads(
+        db.execute(
+            "SELECT meta FROM source_match_links WHERE fixture_id = ?", (fid,)
+        ).fetchone()[0]
+    )
+    assert meta["score_check"] == "ok"
+    con.close()
+
+
+def test_strict_read_null_meta_returns_none_not_crash(db) -> None:
+    """批 5 correctness F4：SQL NULL meta（可空列）不炸读口/核验。"""
+    fid = seed_fixture(db, home="空注记队", away="对手")
+    db.execute(
+        "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
+        " method, status, meta, mapped_at) VALUES (?, 'srct', 's9',"
+        " 'kickoff_exact', 'linked', NULL, '2026-11-21T00:00:00+00:00')",
+        (fid,),
+    )
+    db.commit()
+    assert mapping.srct_sid_for_fixture_strict(db, fid) is None
+    counts = mapping.verify_link_evidence(db, None)
+    assert counts["links"] == 1  # 全链路不抛（NULL 当 {} 处理）

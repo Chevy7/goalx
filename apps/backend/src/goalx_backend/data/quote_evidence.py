@@ -1830,3 +1830,18 @@ def freshness_shadow_summary(
         "observed_stale": observed_stale,
         "divergent_rule_stale_observed_fresh": divergent,
     }
+
+
+def observation_count_since(
+    conn: sqlite3.Connection, source: str, since_iso: str
+) -> int:
+    """窗口内某源新观测数（批 5 观测面：常规 Odds API 外呼=0 日门）。"""
+    return int(
+        conn.execute(
+            """
+            SELECT count(*) FROM quote_observations
+            WHERE source = ? AND observed_at >= ?
+            """,
+            (source, since_iso),
+        ).fetchone()[0]
+    )
