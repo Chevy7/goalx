@@ -164,7 +164,9 @@ def test_v3_numeric_score_without_settlement_is_unsettled(
     rconn = gdb.connect_research(":memory:")
     try:
         report = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
-        assert report["face_version"] == "jc_srct_catalog_v4"  # 批 5：裁决通道消费起 v4
+        assert (
+            report["face_version"] == "jc_srct_catalog_v5"
+        )  # v5=换向面标记（批 5 裁决通道起 v4）
         row = rconn.execute(
             "SELECT score_check, strict FROM jc_srct_catalog WHERE jc_match_id='800100'"
         ).fetchone()

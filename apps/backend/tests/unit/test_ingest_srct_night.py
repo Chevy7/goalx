@@ -958,3 +958,69 @@ def test_deep_ledger_seeds_on_clean_probe(tmp_path: Path) -> None:
         assert store.srct_deep_days(srct_night._deep_endpoints_fp) == set(DATES)
     finally:
         store.close()
+
+
+# ---- 尾随重收窗（票 14 #7：有效前沿 D-2 → D-1）----
+
+
+def test_trailing_refresh_recovers_late_rows_and_skips_unarchived(
+    tmp_path: Path,
+) -> None:
+    """开窗季每夜重收近 2 日日页：D-1 未归档（伪 200）静默跳过、不记
+    not_found（未成熟日不许被永久踢出 pending）；D-2 已 done 后晚到场
+    随重收覆写进 raw 并补齐新场端点（老场端点零重抓）。"""
+    seen, routes = _transport_spy()
+    routes.clear()  # 小季窗路由不适用，按本测试自建
+    routes["day:20260923"] = httpx.Response(200, content=DAY_404_BYTES)  # 未归档
+    routes["day:20260922"] = httpx.Response(200, content=_day_page("91002"))
+    for key in ("odds", "ah", "ou", "dt", "ay", "stats"):
+        routes[f"{key}:91002"] = httpx.Response(200, content=ODDS_JS)
+    open_season = (srct_night.SeasonWindow("2026/27", "2026-09-22", None),)
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    try:
+        store.ensure_tree()
+        with _client(seen, routes) as client:  # 首抓：D-2(09-22) 页只有 91002
+            srct.collect_day(
+                store,
+                settings,
+                client,
+                date="2026-09-22",
+                sleeper=lambda _s: None,
+                jitter=None,
+            )
+        store.set_day_status("2026-09-22", "done")
+        seen.clear()
+        # 次夜：D-2 页长出晚到场 98002（凌晨收尾行滞后形态）
+        routes["day:20260922"] = httpx.Response(
+            200, content=_day_page("91002") + _day_page("98002")
+        )
+        routes["odds:98002"] = httpx.Response(200, content=ODDS_JS)
+        summary = srct_night.run_night(
+            store,
+            settings,
+            _client(seen, routes),
+            today=date(2026, 9, 24),
+            now_fn=lambda: NOW_IN_WINDOW,
+            sleeper=lambda _s: None,
+            seasons=open_season,
+            jc_phase=False,
+        )
+    finally:
+        store.close()
+    assert summary.stop_reason == "completed"
+    paths = [r.url.path for r in seen]
+    assert paths.count("/over/20260922.htm") == 1  # 重收绕 checkpoint 重抓日页
+    assert "/over/20260923.htm" in paths  # D-1 试探过（伪 200 后静默）
+    assert any(p.startswith("/odds/98002") for p in paths)  # 晚到场端点补齐
+    assert paths.count("/odds/91002.js") == 0  # 老场零重抓
+    store2 = CorpusStore(settings.corpus_root)
+    try:
+        assert "2026-09-23" not in store2.day_status_dates("not_found")  # 防永久踢出
+        assert "2026-09-22" in store2.day_status_dates("done")
+        rows = store2.read_bronze("srct", "day_page")
+        assert any(
+            str(r["sid"]) == "2026-09-22" and "98002" in json.dumps(r) for r in rows
+        )
+    finally:
+        store2.close()

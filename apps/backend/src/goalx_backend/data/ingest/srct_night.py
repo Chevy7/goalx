@@ -43,6 +43,7 @@ from datetime import time as dt_time
 from typing import cast
 
 import httpx
+from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 
 from goalx_backend.config import Settings
@@ -58,6 +59,12 @@ NIGHT_WINDOW: tuple[dt_time, dt_time] = (dt_time(1, 0), dt_time(8, 0))
 NIGHT_OPEN_GRACE = timedelta(minutes=5)
 # 当季采集上界回看天数：隔一日再采，Over 页完场行稳态
 CURRENT_SEASON_LAG_DAYS = 2
+# 尾随重收窗（票 14 #7）：每夜强制重抓近 N 日日页（绕 checkpoint）。
+# Over 段凌晨收尾场滞后——首抓标 done 后晚到行永不再进（checkpoint 跳过），
+# 隔夜重收把晚到行覆写进 raw，晨建 day_catalog 自愈；有效前沿 D-2→D-1。
+# 伪 200（D-1 页未归档）静默跳过，不记 not_found——未成熟日不许被永久
+# 踢出 pending。
+TRAILING_REFRESH_DAYS = 2
 # 摘要 failed 采样上限（全量进日志，行内截断防爆；tasks/flow 返回同口径）
 FAILED_SAMPLE_CAP = 20
 # 票 18 老季分层：起始年 ≤2019 的季窗默认浅深（两请求/场），探针可升
@@ -342,6 +349,68 @@ def _absorb(summary: SrctNightSummary, stats: srct.SrctCollectStats) -> None:
     summary.failed.update(stats.failed)
 
 
+def _refresh_trailing_days(  # noqa: PLR0913 接缝与 collect_day 同集（防封/预算）
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client,
+    today: date,
+    seasons: tuple[SeasonWindow, ...],
+    summary: SrctNightSummary,
+    *,
+    budget: srct.NightBudget,
+    limiter: MovingWindowRateLimiter,
+    jitter: tuple[float, float] | None,
+    sleeper: Callable[[float], None],
+    rng: random.Random | None,
+) -> bool:
+    """
+    尾随重收（票 14 #7）：近 ``TRAILING_REFRESH_DAYS`` 日日页强制重抓。
+
+    返回 False=预算/熔断耗尽（主循环应不再推进）。伪 200=页未归档
+    （D-1 未成熟），静默跳过不记状态——not_found 会把它永久踢出
+    pending。仅当季开窗（end=None）追新；历史季窗无「近几日」。
+    """
+    if not seasons or seasons[0].end is not None:
+        return True
+    lower = seasons[0].start
+    for offset in range(1, TRAILING_REFRESH_DAYS + 1):
+        day = (today - timedelta(days=offset)).isoformat()
+        if day < lower:
+            continue
+        try:
+            stats = srct.collect_day(
+                store,
+                settings,
+                client,
+                date=day,
+                jitter=jitter,
+                sleeper=sleeper,
+                rng=rng,
+                rate_limiter=limiter,
+                budget=budget,
+                depth=srct.DEPTH_FULL,
+                refresh_day_page=True,
+            )
+        except srct.SrctContentError:
+            logger.info("srct night 重收 {}: 页未归档，跳过（不记 not_found）", day)
+            continue
+        except httpx.HTTPError as exc:
+            summary.failed[f"{day}:refresh_day_page"] = str(exc)[:120]
+            continue
+        _absorb(summary, stats)
+        logger.info(
+            "srct night 重收 {}: requests={} raw_new={} failed={}",
+            day,
+            stats.requests,
+            stats.raw_new,
+            len(stats.failed),
+        )
+        if stats.stopped is not None:
+            summary.stop_reason = stats.stopped
+            return False
+    return True
+
+
 def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分支随护栏/分层累加
     store: CorpusStore,
     settings: Settings,
@@ -393,7 +462,21 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
         request_cap=request_cap, failure_streak_cap=failure_streak_cap
     )
     limiter = default_limiter()  # 跨日期共享滑窗（30/min 硬顶连续生效）
-    stopped = False
+    # 尾随重收在前（票 14 #7）：近 2 日日页强制重抓追晚到完场行——每夜
+    # ~2 请求+新场端点，预算占比可忽略；耗尽则主循环不再推进
+    stopped = not _refresh_trailing_days(
+        store,
+        settings,
+        client,
+        run_today,
+        scoped_seasons,
+        summary,
+        budget=budget,
+        limiter=limiter,
+        jitter=jitter,
+        sleeper=sleep_fn,
+        rng=rng,
+    )
     for season, day in tasks:
         # 逐日复判窗口：长夜（退避封顶 60s ×N）越 08:00 当场收手
         if window is not None and not _in_window(clock(), window):

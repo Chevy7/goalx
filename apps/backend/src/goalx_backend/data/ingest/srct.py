@@ -1890,13 +1890,18 @@ def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预�
     sleeper: Callable[[float], None],
     budget: NightBudget | None,
     stats: SrctCollectStats,
+    *,
+    refresh: bool = False,
 ) -> bytes | None:
     """
     日页字节：缓存命中本地读，否则闸门+重试+预算计费+落 raw。
 
+    ``refresh=True`` 绕过日页缓存强制出网（尾随重收窗——Over 段凌晨
+    收尾场滞后，晚到行随覆写进 raw，晨建 day_catalog 自愈；票 14 #7）。
+
     None = 夜班停机（预算触顶），stats.stopped 已记，进度已落库。
     """
-    if store.has(SRCT_PROVIDER, DAY_DATASET, date):
+    if store.has(SRCT_PROVIDER, DAY_DATASET, date) and not refresh:
         stats.day_page_cached = True
         body = store.read_raw(SRCT_PROVIDER, DAY_DATASET, date, ext=".htm")
         # 回补：raw 在而 bronze 缺（切片 14 前存量/中断窗口）——本地重解析
@@ -1964,6 +1969,7 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
     rate_limiter: MovingWindowRateLimiter | None = None,
     budget: NightBudget | None = None,
     depth: str = DEPTH_FULL,
+    refresh_day_page: bool = False,
 ) -> SrctCollectStats:
     """
     一日闭环：日页发现 sid → 每场按注册表端点集 → raw+bronze。
@@ -1977,6 +1983,10 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
 
     depth（票 18）：shallow 只打 日页+1x2 轨迹（老季浅深）；跳过端点不记
     checkpoint——升深重跑按缓存只补深端点，零重抓（端点集见 SPEC_ENDPOINTS）。
+
+    refresh_day_page（票 14 #7）：绕日页 checkpoint 强制重抓（尾随重收窗
+    专用——晚到完场行覆写进 raw；每场端点缓存语义不变，新出现场次正常
+    补端点）。
     """
     datetime.strptime(date, "%Y-%m-%d")  # 键格式确定性
     _require_endpoints(settings)
@@ -1984,7 +1994,15 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
     limiter = rate_limiter if rate_limiter is not None else default_limiter()
     stats = SrctCollectStats(date=date)
     body = _load_day_page(
-        store, settings, client, date, limiter, sleeper, budget, stats
+        store,
+        settings,
+        client,
+        date,
+        limiter,
+        sleeper,
+        budget,
+        stats,
+        refresh=refresh_day_page,
     )
     if body is None:
         return stats
