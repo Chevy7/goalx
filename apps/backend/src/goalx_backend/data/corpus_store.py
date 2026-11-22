@@ -43,6 +43,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
+import psutil
+
 from goalx_backend.db import utc_now_iso
 
 # checkpoint 表：本模块自持（语料树独立 SQLite，不进运行面 migrations）
@@ -288,6 +290,19 @@ CREATE TABLE IF NOT EXISTS srct_remat_lock (
     run_token TEXT
 )
 """
+# 锁接管审计（票 11，append-only）：锁行本体被覆写，接管凭据（谁/何时/
+# 旧值/原因）必须另有账面——无痕抢占不可审计
+_SRCT_REMAT_LOCK_TAKEOVERS_SQL = """
+CREATE TABLE IF NOT EXISTS srct_remat_lock_takeovers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    taken_at TEXT NOT NULL,
+    new_holder_pid INTEGER NOT NULL,
+    old_holder_pid INTEGER,
+    old_started_at TEXT,
+    old_run_token TEXT,
+    reason TEXT NOT NULL
+)
+"""
 # U11 票 13 lottery.gov.cn 公告列表页周拍（薄面）：逐拍摘要（news_pit_beats
 # 同形，缺周可见面；同日重试按 beat_date 累加计数、最新状态覆盖）+
 # 已知条目账（新条目 diff 的单一真相源；entry_key=公告详情 URL path）
@@ -363,6 +378,7 @@ _CHECKPOINT_TABLE_SQL = (
     _BRONZE_SID_BACKFILL_SQL,
     _SRCT_REMAT_STATE_SQL,
     _SRCT_REMAT_LOCK_SQL,
+    _SRCT_REMAT_LOCK_TAKEOVERS_SQL,
     _SRCT_LIVE_SID_PARTITIONS_SQL,
     _LOTTERY_GOV_BEATS_SQL,
     _LOTTERY_GOV_ENTRIES_SQL,
@@ -391,6 +407,33 @@ def _create_checkpoint_tables(conn: sqlite3.Connection) -> None:
     _ensure_jc_settle_columns(conn)
     _ensure_remat_token_column(conn)
     conn.commit()
+
+
+# 本仓进程判据（票 11）：仓根路径出现在 cwd/exe/cmdline 任一——主仓、
+# worktree（.scratch/worktrees/* 在仓根下）与仓 venv 解释器全覆盖。
+# corpus_store.py 六级上溯=仓根；文件挪位时 parents 深度须同步改。
+_REPO_ROOT = Path(__file__).resolve().parents[5]
+
+
+def _lock_holder_state(holder_pid: int) -> str:
+    """
+    持锁 pid 活性三态（票 11）：``dead_pid`` / ``foreign_pid`` / ``alive``。
+
+    死 pid=NoSuchProcess/Zombie（已终未收尸，不可能还在建 silver）；
+    foreign=pid 被无关进程复用（仓路径不沾）——两者都是持锁者必死，可
+    提前接管。探不到（权限等 psutil.Error）按活：误抢活锁不可接受，
+    宁可退回时龄判据（fail-safe 方向=旧行为）。
+    """
+    try:
+        proc = psutil.Process(holder_pid)
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return "dead_pid"
+        marks = " ".join((proc.cwd(), proc.exe(), " ".join(proc.cmdline())))
+    except psutil.NoSuchProcess:
+        return "dead_pid"
+    except psutil.Error:
+        return "alive"
+    return "alive" if str(_REPO_ROOT) in marks else "foreign_pid"
 
 
 _NIGHT_SUMMARY_COLUMNS = (
@@ -1208,14 +1251,19 @@ class CorpusStore:
         self, *, stale_after_seconds: float, run_token: str
     ) -> dict[str, object] | None:
         """
-        Remat 互斥锁：空闲/过期则持锁并返回 None，占用返回持锁行。
+        Remat 互斥锁：空闲/可夺取则持锁并返回 None，占用返回持锁行。
 
         原子性（boundary-hardening 票 02，P1-2）：检查+写入同在一条
         BEGIN IMMEDIATE 短事务内——SELECT 与 UPSERT 分离时两个连接可
-        同时读到无锁并双双获锁。过期判据=started_at 距今超
-        ``stale_after_seconds``（持锁进程已死假设；天花板须大于全量实测
-        时长）。run_token=本轮身份，release 匹配才删。fail-closed：锁表
-        读写异常向上抛——锁态未知不放行。
+        同时读到无锁并双双获锁。run_token=本轮身份，release 匹配才删。
+        fail-closed：锁表读写异常向上抛——锁态未知不放行。
+
+        夺取判据（票 11）：时龄超 ``stale_after_seconds``（天花板须大于
+        全量实测时长）之外，持锁 pid 已死或已非本仓进程（pid 复用）也
+        立即夺取——OOM SIGKILL 留驻的死锁行不再空等 6h。每次夺取（含
+        时龄路径）同事务写 srct_remat_lock_takeovers 审计行（谁/何时/
+        旧值/原因）。pid 活着且属本仓时仍按龄判：pid 被本仓其他进程复用
+        的情形交给时龄天花板兜底，不提前抢。
         """
         now = datetime.now(UTC)
         conn = self._checkpoint()
@@ -1228,11 +1276,35 @@ class CorpusStore:
                 FROM srct_remat_lock WHERE id = 1
                 """
             ).fetchone()
+            takeover_reason: str | None = None
             if row is not None and row["run_token"] != run_token:
                 started = datetime.fromisoformat(str(row["started_at"]))
-                if (now - started).total_seconds() <= stale_after_seconds:
-                    conn.rollback()
-                    return dict(row)
+                if (now - started).total_seconds() > stale_after_seconds:
+                    takeover_reason = "stale_age"
+                else:
+                    state = _lock_holder_state(int(row["holder_pid"]))
+                    if state == "alive":
+                        conn.rollback()
+                        return dict(row)
+                    takeover_reason = state  # dead_pid / foreign_pid 提前接管
+            if takeover_reason is not None:  # 同 token 重取/首次获锁无旧值可审
+                # reason 只在有旧行的分支置值——此处 row 必非 None
+                conn.execute(
+                    """
+                    INSERT INTO srct_remat_lock_takeovers
+                        (taken_at, new_holder_pid, old_holder_pid,
+                         old_started_at, old_run_token, reason)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        now.isoformat(timespec="seconds"),
+                        os.getpid(),
+                        int(cast("sqlite3.Row", row)["holder_pid"]),
+                        str(cast("sqlite3.Row", row)["started_at"]),
+                        cast("sqlite3.Row", row)["run_token"],
+                        takeover_reason,
+                    ),
+                )
             conn.execute(
                 """
                 INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)

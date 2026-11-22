@@ -943,6 +943,7 @@ def test_gold_rebuild_lock_precedes_headroom_probe(
 ) -> None:
     """票 07③ 序钉死：锁先于余量探测——锁被占且余量不足时，上报的是
     持锁人（lock_busy）而非 low_headroom。若探测被移回锁外，本测试红。"""
+    import os
     from datetime import UTC, datetime
 
     from goalx_backend import tasks as tasks_mod
@@ -955,8 +956,8 @@ def test_gold_rebuild_lock_precedes_headroom_probe(
     try:
         holder._checkpoint().execute(
             "INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)"
-            " VALUES (1, 424243, ?, 'remat-run')",
-            (datetime.now(UTC).isoformat(timespec="seconds"),),
+            " VALUES (1, ?, ?, 'remat-run')",
+            (os.getpid(), datetime.now(UTC).isoformat(timespec="seconds")),
         )
         holder._checkpoint().commit()
     finally:
@@ -973,7 +974,8 @@ def test_gold_rebuild_defers_on_silver_build_lock(
     撞锁（如 08:10 全量未收班）deferred 让位，零写入不并行重建。
 
     票 07③：锁先于余量探测——预算被占时直接让位（哪怕余量同时不足，
-    上报的也是持锁人，运维面可定位）。"""
+    上报的也是持锁人，运维面可定位）。持锁 pid 须真活（票 11 活性检查）。"""
+    import os
     from datetime import UTC, datetime
 
     from goalx_backend import tasks as tasks_mod
@@ -987,15 +989,15 @@ def test_gold_rebuild_defers_on_silver_build_lock(
     try:
         holder._checkpoint().execute(
             "INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)"
-            " VALUES (1, 424242, ?, 'remat-run')",
-            (datetime.now(UTC).isoformat(timespec="seconds"),),
+            " VALUES (1, ?, ?, 'remat-run')",
+            (os.getpid(), datetime.now(UTC).isoformat(timespec="seconds")),
         )
         holder._checkpoint().commit()
     finally:
         holder.close()
     payload = tasks_mod.gold_rebuild(settings=settings)
     assert str(payload["deferred"]).startswith("deferred_silver_build_lock_busy:")
-    assert "424242" in str(payload["deferred"])
+    assert str(os.getpid()) in str(payload["deferred"])
     assert "market" not in payload  # 让位而非并行重建
 
 
@@ -1116,7 +1118,9 @@ def test_degraded_rebuild_cleans_stale_snapshot(built: Built) -> None:
 
 def test_gold_rebuild_lock_busy_defers(built: Built) -> None:
     """correctness B（2026-11-06）：预占锁行 → gold_rebuild 整轮
-    deferred_silver_build_lock_busy，零段执行零写入（让位不并行）。"""
+    deferred_silver_build_lock_busy，零段执行零写入（让位不并行）。
+    持锁 pid 须真活（票 11 活性检查）。"""
+    import os
     from datetime import UTC, datetime
 
     from goalx_backend import tasks as tasks_mod
@@ -1127,14 +1131,14 @@ def test_gold_rebuild_lock_busy_defers(built: Built) -> None:
     lock_store = CorpusStore(settings.corpus_root)
     lock_store._checkpoint().execute(
         "INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)"
-        " VALUES (1, 424242, ?, 'peer-run')",
-        (datetime.now(UTC).isoformat(timespec="seconds"),),
+        " VALUES (1, ?, ?, 'peer-run')",
+        (os.getpid(), datetime.now(UTC).isoformat(timespec="seconds")),
     )
     lock_store._checkpoint().commit()
     lock_store.close()
     payload = tasks_mod.gold_rebuild(settings=settings)
     assert str(payload["deferred"]).startswith("deferred_silver_build_lock_busy:")
-    assert "424242" in str(payload["deferred"])
+    assert str(os.getpid()) in str(payload["deferred"])
     assert "market" not in payload
 
 

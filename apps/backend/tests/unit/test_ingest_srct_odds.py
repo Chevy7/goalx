@@ -796,22 +796,24 @@ def test_cli_srct_odds_busy_lock_exits_with_holder(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """票 02 人裁决（2026-11-02）：手工 CLI 撞锁=立即退出并报持锁信息，
-    不等待不并行构建——正式区零触碰。"""
+    不等待不并行构建——正式区零触碰。票 11 起持锁 pid 须真活（本测试
+    进程）：死 pid 行会被活性检查即时夺走而非报忙。"""
     import argparse
+    import os
     from datetime import UTC, datetime
 
     store, settings = _collect_bronze(tmp_path)
     odds_root = store.root / "silver" / "srct" / srct_odds.ODDS_DATASET
     store._checkpoint().execute(
         "INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)"
-        " VALUES (1, 999999, ?, 'peer-run')",
-        (datetime.now(UTC).isoformat(timespec="seconds"),),
+        " VALUES (1, ?, ?, 'peer-run')",
+        (os.getpid(), datetime.now(UTC).isoformat(timespec="seconds")),
     )
     store._checkpoint().commit()
     store.close()
     with pytest.raises(SystemExit) as excinfo:
         _cmd_srct_odds(argparse.Namespace(), settings=settings)
-    assert "999999" in str(excinfo.value)  # 持锁信息直达
+    assert str(os.getpid()) in str(excinfo.value)  # 持锁信息直达
     assert not odds_root.exists()  # 零构建
     assert capsys.readouterr().out == ""  # 无成功路径 payload
 

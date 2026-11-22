@@ -1883,6 +1883,18 @@ def _cmd_srct_market(
     store = CorpusStore(resolved.corpus_root)
     try:
         with srct_remat.silver_build_lock(store):
+            # 票 10 护栏：锁先于余量探测（票 07③ 同序）；不足即让位退出
+            # 不硬跑（OSError fail-open 同票 13 F1——探测自身不许成为新死因）
+            try:
+                headroom = srct_remat.headroom_bytes()
+            except OSError:
+                headroom = srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES
+            if headroom < srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES:
+                raise SystemExit(
+                    f"srct-market: 余量 {headroom / 1024**3:.1f}GiB < "
+                    f"{srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES // 1024**3}GiB，"
+                    "内存不足让位退出（票 10 护栏；稍后重试）"
+                ) from None
             market_report = srct_market.build_market_quotes(store)
             detail_report = srct_market.build_detail_faces(store)
             analysis_report = srct_market.build_analysis_faces(store)

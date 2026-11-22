@@ -105,6 +105,8 @@ OWNERS: dict[str, set[str]] = {
         "srct_remat_state",
         # odds-read-switch 票 03：remat 互斥锁 + live 锚定分区 sidecar
         "srct_remat_lock",
+        # srct-identity-repair 票 11：锁接管审计（append-only，同锁属主）
+        "srct_remat_lock_takeovers",
         "srct_live_sid_partitions",
         # backtest-decade A4：行政判赛排除表（data/hygiene.py 单一取数口）
         "admin_match_exclusions",

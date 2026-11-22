@@ -23,7 +23,7 @@ from goalx_backend.cli import _cmd_srct_market
 from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct, srct_market, srct_odds
+from goalx_backend.data.ingest import srct, srct_market, srct_odds, srct_remat
 
 
 @pytest.fixture(autouse=True)
@@ -519,8 +519,10 @@ def test_market_selection_last_fetch_version_and_orphan(tmp_path: Path) -> None:
 
 
 def test_cli_srct_market_payload(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # 票 10 护栏：CI/本机小盒余量不足不误退（gold_rebuild 测试同款注桩）
+    monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 8 * 1024**3)
     store = _build_corpus(tmp_path)
     store.close()
     _cmd_srct_market(argparse.Namespace(), settings=_settings(tmp_path))
@@ -532,11 +534,25 @@ def test_cli_srct_market_payload(
     assert Path(payload["duckdb"]).exists()
 
 
+def test_cli_srct_market_low_headroom_exits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """票 10 护栏：余量不足（<6GiB）让位退出——构建段零执行零输出。"""
+    monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 1 * 1024**3)
+    store = _build_corpus(tmp_path)
+    store.close()
+    with pytest.raises(SystemExit) as excinfo:
+        _cmd_srct_market(argparse.Namespace(), settings=_settings(tmp_path))
+    assert "余量" in str(excinfo.value)
+    assert capsys.readouterr().out == ""  # 无成功路径 payload=未进构建段
+
+
 def test_cli_srct_market_busy_lock_exits_with_holder(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """票 02 人裁决：手工 CLI 撞锁=立即退出报持锁信息（锁在构建之前，
-    空 corpus 即可钉住零构建早退路径）。"""
+    空 corpus 即可钉住零构建早退路径）。持锁 pid 须真活（票 11 活性检查）。"""
+    import os
     from datetime import UTC, datetime
 
     settings = _settings(tmp_path)
@@ -544,14 +560,14 @@ def test_cli_srct_market_busy_lock_exits_with_holder(
     store.ensure_tree()
     store._checkpoint().execute(
         "INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)"
-        " VALUES (1, 999999, ?, 'peer-run')",
-        (datetime.now(UTC).isoformat(timespec="seconds"),),
+        " VALUES (1, ?, ?, 'peer-run')",
+        (os.getpid(), datetime.now(UTC).isoformat(timespec="seconds")),
     )
     store._checkpoint().commit()
     store.close()
     with pytest.raises(SystemExit) as excinfo:
         _cmd_srct_market(argparse.Namespace(), settings=settings)
-    assert "999999" in str(excinfo.value)
+    assert str(os.getpid()) in str(excinfo.value)
     assert capsys.readouterr().out == ""  # 无成功路径 payload
 
 

@@ -13,7 +13,8 @@
   自带遮罩短名（"澳*"）入 name_zh_masked——cid=8 基准亚盘家自此有代称化
   身份；match_count 按 (sid, cid) 出现计。
 - 幂等：tmp 原子替换 + 陈旧分区清理（同 srct_odds 范式）；选版口径=
-  latest_bronze_rows（当前 parser_version、后行胜出）。
+  当前 parser_version、后行胜出（detail=latest_bronze_rows 全物化，analysis
+  GB 级语料走 iter_bronze_lines 流式摘要，票 10）。
 """
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
@@ -489,47 +490,52 @@ def build_detail_faces(store: CorpusStore) -> SilverFaceReport:
 
 
 def build_analysis_faces(store: CorpusStore) -> SilverFaceReport:
-    """重物化 silver match_analysis（幂等；analysis bronze 当前版本按场摘要）。"""
+    """
+    重物化 silver match_analysis（幂等；analysis bronze 当前版本按场摘要）。
+
+    票 10：流式遍——analysis bronze（GB 级 gzip）latest_bronze_rows 全物化
+    是批 4 OOM 根因；silver 行只取贴源数组形状（计数），逐行即弃载荷，
+    内存=每 sid 一条摘要行。选行口径不变：当前 parser_version、后行胜出。
+    """
     report = SilverFaceReport(ANALYSIS_SILVER_VERSION, built_at=utc_now_iso())
     meta = {str(r["sid"]): r for r in srct_silver.fixture_rows(store)[0]}
-    rows: list[dict[str, object]] = []
-    for sid, bronze in sorted(
-        silver.latest_bronze_rows(
-            store,
-            srct.SRCT_PROVIDER,
-            srct.ANALYSIS_DATASET,
-            srct.BRONZE_VERSIONS[srct.ANALYSIS_DATASET],
-        ).items()
-    ):
+    latest: dict[str, dict[str, object]] = {}
+    for line in store.iter_bronze_lines(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET):
+        bronze = cast("dict[str, object]", json.loads(line))
+        if bronze.get("parser_version") != srct.BRONZE_VERSIONS[srct.ANALYSIS_DATASET]:
+            continue
+        sid = bronze.get("sid")
+        if sid is None:
+            continue
         payload = bronze.get("payload")
         payload_dict = payload if isinstance(payload, dict) else {}
         arrays = cast("dict[str, list[object]]", payload_dict.get("arrays") or {})
         future = cast(
             "dict[str, list[list[str]]]", payload_dict.get("future_fixtures") or {}
         )
+        latest[str(sid)] = {
+            "sid": str(sid),
+            "observed_at": _fetched_ms(bronze),
+            "recent_home": len(arrays.get("h_data") or []),
+            "recent_away": len(arrays.get("a_data") or []),
+            "recent_home_split": len(arrays.get("h2_data") or []),
+            "recent_away_split": len(arrays.get("a2_data") or []),
+            "h2h": len(arrays.get("v_data") or []),
+            "odds_compare_asian": len(arrays.get("Vs_hOdds") or []),
+            "odds_compare_eu": len(arrays.get("Vs_eOdds") or []),
+            "standings_home": len(arrays.get("homeScoreStr") or []),
+            "standings_away": len(arrays.get("guestScoreStr") or []),
+            "future_home": len(future.get("home") or []),
+            "future_away": len(future.get("away") or []),
+            "next_home_gap_days": _next_gap_days(future.get("home") or []),
+            "next_away_gap_days": _next_gap_days(future.get("away") or []),
+        }
+    rows: list[dict[str, object]] = []
+    for sid, summary in sorted(latest.items()):
         kickoff_ms, _, _ = _kickoff_ms(meta, sid)
         if kickoff_ms is None:
             report.orphan_sids += 1
-        rows.append(
-            {
-                "sid": sid,
-                "kickoff": kickoff_ms,
-                "observed_at": _fetched_ms(bronze),
-                "recent_home": len(arrays.get("h_data") or []),
-                "recent_away": len(arrays.get("a_data") or []),
-                "recent_home_split": len(arrays.get("h2_data") or []),
-                "recent_away_split": len(arrays.get("a2_data") or []),
-                "h2h": len(arrays.get("v_data") or []),
-                "odds_compare_asian": len(arrays.get("Vs_hOdds") or []),
-                "odds_compare_eu": len(arrays.get("Vs_eOdds") or []),
-                "standings_home": len(arrays.get("homeScoreStr") or []),
-                "standings_away": len(arrays.get("guestScoreStr") or []),
-                "future_home": len(future.get("home") or []),
-                "future_away": len(future.get("away") or []),
-                "next_home_gap_days": _next_gap_days(future.get("home") or []),
-                "next_away_gap_days": _next_gap_days(future.get("away") or []),
-            }
-        )
+        rows.append({"kickoff": kickoff_ms, **summary})
     root = store.silver_path(srct.SRCT_PROVIDER, ANALYSIS_DATASET)
     silver.write_dataset_file(root, rows, _ANALYSIS_SCHEMA)
     report.rows = len(rows)

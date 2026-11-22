@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from goalx_backend.data import corpus_store
 from goalx_backend.data.corpus_store import CorpusStore
 
 # 两写者并发 append 同一 bronze 文件——2026-10-03 前无锁会 gzip member
@@ -321,20 +323,101 @@ def test_remat_lock_stale_takeover_late_release_harmless(tmp_path: Path) -> None
 
 
 def test_remat_lock_legacy_row_without_token_still_occupies(tmp_path: Path) -> None:
-    """老库锁行（run_token NULL，ALTER 补列前写入）仍按占用拒新轮。"""
+    """老库锁行（run_token NULL，ALTER 补列前写入）仍按占用拒新轮。
+
+    票 11 起 holder_pid 须真活（本测试进程）——死 pid 行会被提前接管。"""
     store = CorpusStore(tmp_path / "corpus")
     try:
         store._checkpoint().execute(
-            "INSERT INTO srct_remat_lock (id, holder_pid, started_at)"
-            " VALUES (1, 4242, ?)",
-            (datetime.now(UTC).isoformat(timespec="seconds"),),
+            "INSERT INTO srct_remat_lock (id, holder_pid, started_at) VALUES (1, ?, ?)",
+            (os.getpid(), datetime.now(UTC).isoformat(timespec="seconds")),
         )
         store._checkpoint().commit()
         holder = store.try_acquire_remat_lock(
             stale_after_seconds=3600.0, run_token="fresh"
         )
         assert holder is not None
-        assert holder["holder_pid"] == 4242
+        assert holder["holder_pid"] == os.getpid()
+    finally:
+        store.close()
+
+
+# ---- remat 锁 pid 活性夺取（srct-identity-repair 票 11） ----
+
+
+def _seed_lock_row(store: CorpusStore, holder_pid: int, run_token: str) -> None:
+    """植入持锁行（young，时龄未到——夺取只可能来自 pid 活性路径）。"""
+    store._checkpoint().execute(
+        "INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)"
+        " VALUES (1, ?, ?, ?)",
+        (holder_pid, datetime.now(UTC).isoformat(timespec="seconds"), run_token),
+    )
+    store._checkpoint().commit()
+
+
+def _takeover_rows(store: CorpusStore) -> list[dict[str, object]]:
+    rows = (
+        store._checkpoint()
+        .execute("SELECT * FROM srct_remat_lock_takeovers ORDER BY id")
+        .fetchall()
+    )
+    return [dict(row) for row in rows]
+
+
+def test_remat_lock_dead_pid_fast_takeover_audited(tmp_path: Path) -> None:
+    """票 11 验收①：时龄未到但持锁 pid 已死（OOM SIGKILL 实录）→ 即时
+    接管 + 审计行落账（谁/何时/旧值/原因），不再空等 6h。"""
+    child = subprocess.Popen([sys.executable, "-c", ""])  # 立即退出
+    child.wait()  # 回收后 pid 释放——探活必 NoSuchProcess（复用窗口忽略）
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        _seed_lock_row(store, child.pid, "dead-token")
+        got = store.try_acquire_remat_lock(stale_after_seconds=3600.0, run_token="new")
+        assert got is None  # 死 pid 即时接管
+        audits = _takeover_rows(store)
+        assert len(audits) == 1
+        assert audits[0]["reason"] == "dead_pid"
+        assert audits[0]["old_holder_pid"] == child.pid
+        assert audits[0]["old_run_token"] == "dead-token"
+        assert audits[0]["new_holder_pid"] == os.getpid()
+    finally:
+        store.close()
+
+
+def test_remat_lock_live_pid_not_stolen_no_audit(tmp_path: Path) -> None:
+    """票 11 验收②：时龄未到且持锁 pid 活（本测试进程=本仓进程）→ 不夺，
+    返回持锁行；无接管即无审计行（不留痕也不误抢）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        _seed_lock_row(store, os.getpid(), "live-token")
+        holder = store.try_acquire_remat_lock(
+            stale_after_seconds=3600.0, run_token="challenger"
+        )
+        assert holder is not None
+        assert holder["run_token"] == "live-token"
+        assert _takeover_rows(store) == []
+        row = (
+            store._checkpoint()
+            .execute("SELECT run_token FROM srct_remat_lock WHERE id = 1")
+            .fetchone()
+        )
+        assert row["run_token"] == "live-token"
+    finally:
+        store.close()
+
+
+def test_remat_lock_foreign_pid_takeover_audited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """票 11：pid 活但已非本仓进程（复用给无关程序）→ 提前接管，审计
+    reason=foreign_pid。真实复用无法确定性构造，探活函数打桩单测接线。"""
+    monkeypatch.setattr(corpus_store, "_lock_holder_state", lambda pid: "foreign_pid")
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        _seed_lock_row(store, 4242, "foreign-token")
+        got = store.try_acquire_remat_lock(stale_after_seconds=3600.0, run_token="new")
+        assert got is None
+        assert _takeover_rows(store)[0]["reason"] == "foreign_pid"
     finally:
         store.close()
 

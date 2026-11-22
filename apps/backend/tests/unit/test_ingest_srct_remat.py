@@ -755,7 +755,10 @@ def test_day_page_takes_over_live_anchor_partition(tmp_path: Path) -> None:
 
 def test_remat_lock_occupied_rejects_and_stale_takeover(tmp_path: Path) -> None:
     """F1 回归：互斥锁被占零动作早退；过期锁可夺。真并发双连接获锁
-    钉死在 test_corpus_store（票 02）——本测试只钉占用/过期夺取语义。"""
+    钉死在 test_corpus_store（票 02）——本测试只钉占用/过期夺取语义。
+    票 11 起持锁 pid 须真活（本测试进程）：死 pid 行会被活性检查即时夺走；
+    后半 pid 仍活但时龄超窗 → 按龄夺取。"""
+    import os
     from datetime import UTC, datetime, timedelta
 
     settings = _settings(tmp_path)
@@ -764,13 +767,12 @@ def test_remat_lock_occupied_rejects_and_stale_takeover(tmp_path: Path) -> None:
         routes = _routes_for("2025-10-01", "90001", "西甲")
         _collect(store, settings, routes, "2025-10-01")
         store._checkpoint().execute(
-            "INSERT INTO srct_remat_lock (id, holder_pid, started_at)"
-            " VALUES (1, 999999, ?)",
-            (datetime.now(UTC).isoformat(timespec="seconds"),),
+            "INSERT INTO srct_remat_lock (id, holder_pid, started_at) VALUES (1, ?, ?)",
+            (os.getpid(), datetime.now(UTC).isoformat(timespec="seconds")),
         )
         store._checkpoint().commit()
         report = srct_remat.run_remat(store)
-        assert report.busy.startswith("pid=999999")
+        assert report.busy.startswith(f"pid={os.getpid()}")
         assert report.mode == "skip"
         assert not _odds_root(store).exists()  # 零动作
         # 过期锁（>6h）→ 夺锁执行
