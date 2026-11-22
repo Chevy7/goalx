@@ -1109,6 +1109,110 @@ def _seed_one_match(tmp_path: Path) -> tuple[CorpusStore, duckdb.DuckDBPyConnect
     return store, duck_con
 
 
+def test_force_link_recomputes_target_columns(tmp_path: Path) -> None:
+    """票 09 重接回归：force_link 换 sid 后，目标侧列（league/home/away/
+    kickoff/score_check）须按**新 sid** 的 universe 行重算——只换 sid 的后置
+    覆写会把它们留在旧 sid 的值上（撤链重接 14 mid 全踩此坑，score_check
+    陈旧值污染真冲突账；向位换向的 4 例按新 sid 落 mismatch=真账）。"""
+    store, duck_con = _seed_one_match(tmp_path)
+    # 原链 900001（2:1）× JC 2:1 → score_check=ok；重接目标 900101（2:2）
+    # → 按 2:2 重算必变 mismatch（陈旧覆写则会留住 ok）
+    seed_catalog(
+        duck_con,
+        "900101",
+        home="北雪平",
+        away="佐加顿斯",
+        kickoff="2026-05-18 18:00:00",
+        league="瑞典超",
+        home_goals=2,
+        away_goals=2,
+    )
+    _report, rconn = build(store, duck_con)
+    before = v2row(rconn, "800001")
+    assert before["sid"] == "900001"
+    assert before["score_check"] == "ok"
+
+    adj_id = ib.record_adjudication(
+        rconn,
+        subject="800001",
+        kind="catalog_link",
+        decision="force_link",
+        sid="900101",
+        reason="重接真身：对阵+日期窗+结算比分唯一命中",
+        evidence_ref="day_catalog sid=900101",
+        decided_by="chevy",
+        decided_at="2026-11-22T01:23:00+00:00",
+    )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800001")
+    assert row["sid"] == "900101"
+    assert row["home_srct"] == "北雪平"
+    assert row["away_srct"] == "佐加顿斯"
+    assert row["kickoff_date"] == "2026-05-18"
+    assert row["score_check"] == "mismatch"  # 2:1 × 2:2 按新 sid 重算
+    assert row["tier"] == "manual"
+    assert row["strict"] == 1
+    assert json.loads(str(row["meta"]))["adjudication_id"] == adj_id
+
+
+def test_force_link_out_of_universe_strips_old_sid_facts(tmp_path: Path) -> None:
+    """correctness F-A：force_link 钉向 universe 外的 sid 时，行须整体按
+    「无该 sid 的 universe 行」呈现——目标侧列空、league_srct 落 JC 标签
+    兜底、meta 不残留被撤链路的解析旗（league_free）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    # league_free 链（源T 联赛标签与 JC 词表零映射）：league_free 旗 + 瑞典女超
+    seed_catalog(
+        duck_con,
+        "900002",
+        home="哈马比女足",
+        away="马尔默女足",
+        kickoff="2026-05-17 19:00:00",
+        league="瑞典女超",
+    )
+    seed_jc(
+        store,
+        "800002",
+        home="哈马比女足",
+        away="马尔默女足",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+        score="2:1",
+    )
+    _report, rconn = build(store, duck_con)
+    before = v2row(rconn, "800002")
+    assert before["sid"] == "900002"
+    assert before["league_srct"] == "瑞典女超"
+    assert json.loads(str(before["meta"]))["league_free"] is True
+
+    ib.record_adjudication(
+        rconn,
+        subject="800002",
+        kind="catalog_link",
+        decision="force_link",
+        sid="999999",  # universe 外（错裁/未入库 sid）
+        reason="钉链目标缺于 universe——行不得冒充解析目标的事实",
+        evidence_ref="correctness F-A",
+        decided_by="chevy",
+        decided_at="2026-11-22T02:00:00+00:00",
+    )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800002")
+    assert row["status"] == "linked"
+    assert row["sid"] == "999999"
+    assert row["league_srct"] == "瑞典超"  # JC 标签兜底，非旧 sid 的 瑞典女超
+    assert row["home_srct"] is None
+    assert row["away_srct"] is None
+    assert row["kickoff_date"] is None
+    assert row["score_check"] is None
+    assert row["tier"] == "manual"
+    assert row["strict"] == 1
+    assert "league_free" not in json.loads(str(row["meta"]))
+
+
 def test_adjudication_withdraw_and_force_link(tmp_path: Path) -> None:
     """catalog_link 裁决：withdraw 撤链入 miss；force_link 人工钉 sid 恒 strict。"""
     from goalx_backend.data.identity_repair import adjudication_queue
@@ -1134,6 +1238,13 @@ def test_adjudication_withdraw_and_force_link(tmp_path: Path) -> None:
     assert row["sid"] is None
     assert row["cause"] == "adjudication_withdrawn"
     assert row["strict"] is None
+    # correctness F-B：miss 行不得携带已撤链路的目标侧事实
+    assert row["home_srct"] is None
+    assert row["away_srct"] is None
+    assert row["kickoff_date"] is None
+    assert row["score_check"] is None
+    assert row["method"] is None
+    assert row["tier"] is None
     assert json.loads(row["meta"])["adjudication_id"] == adj_id
     assert report2["adjudicated_rows"] == 1
 
@@ -1157,6 +1268,11 @@ def test_adjudication_withdraw_and_force_link(tmp_path: Path) -> None:
     assert row["tier"] == "manual"
     assert row["method"] == "manual_adjudicated"
     assert row["strict"] == 1  # 人工裁决恒可入严格消费
+    # 900002 不在 universe：目标侧列不得冒充解析目标（900001）的事实
+    assert row["home_srct"] is None
+    assert row["away_srct"] is None
+    assert row["kickoff_date"] is None
+    assert row["score_check"] is None
     assert json.loads(row["meta"])["adjudication_id"] == adj2
     history = rconn.execute(
         "SELECT count(*) FROM jc_identity_adjudications"

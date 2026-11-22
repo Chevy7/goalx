@@ -1382,16 +1382,30 @@ _ROW_SID, _ROW_METHOD, _ROW_TIER, _ROW_STATUS, _ROW_CAUSE = 1, 11, 12, 13, 14
 _ROW_META = 16
 
 
+def _forced_outcome(adj: sqlite3.Row) -> LinkOutcome:
+    """force_link 先置生效的人工链 outcome（单一行形状事实源）。"""
+    return LinkOutcome(
+        STATUS_LINKED,
+        sid=str(adj["sid"]),
+        method="manual_adjudicated",
+        meta_extra={"adjudication_id": int(adj["id"])},
+    )
+
+
 def _apply_adjudication(
     row: tuple[Any, ...], strict: int | None, adj: sqlite3.Row
 ) -> tuple[tuple[Any, ...], int | None]:
     """
     生效裁决覆写身份行（kind=catalog_link 才动行；其余 kind 只记账）。
 
-    withdraw → miss（cause=adjudication_withdrawn，sid 摘除）；force_link
-    → linked（method=manual_adjudicated / tier=manual / strict=1——人工
-    裁决恒可入严格消费，spec §一「尊重人工覆盖」）。meta 追加裁决溯源
-    （adjudication_id），原 meta 键保留。
+    withdraw → miss（cause=adjudication_withdrawn）：sid 摘除且目标侧
+    事实（home/away/kickoff/score_check/method/tier）一并剥除——miss 行
+    不得携带已撤链路的比对结果（correctness F-B）。force_link → linked
+    （method=manual_adjudicated / tier=manual / strict=1——人工裁决恒可入
+    严格消费，spec §一「尊重人工覆盖」）；行本身已由物化循环的先置生效
+    （``_forced_outcome``）按裁决 sid 建出，此处只补 tier/strict 与记账。
+    meta 追加裁决溯源（adjudication_id），原 meta 键保留（withdraw 另剥
+    league_free——那是被撤链路的解析旗）。
     """
     if str(adj["kind"]) != "catalog_link":
         return row, strict
@@ -1401,11 +1415,16 @@ def _apply_adjudication(
     meta["adjudication_id"] = int(adj["id"])
     if decision == "withdraw":
         mutable[_ROW_SID] = None
+        # 行序：home_srct(7), away_srct(8), kickoff_date(10), method(11),
+        # tier(12), score_check(15)
+        for col in (7, 8, 10, 11, 12, 15):
+            mutable[col] = None
+        meta.pop("league_free", None)
         mutable[_ROW_STATUS] = STATUS_MISS
         mutable[_ROW_CAUSE] = "adjudication_withdrawn"
         mutable[_ROW_META] = json.dumps(meta, ensure_ascii=False)
         return tuple(mutable), None
-    if decision == "force_link" and adj["sid"] is not None:
+    if decision == "force_link" and adj["sid"]:
         mutable[_ROW_SID] = str(adj["sid"])
         mutable[_ROW_METHOD] = "manual_adjudicated"
         mutable[_ROW_TIER] = "manual"
@@ -1491,6 +1510,14 @@ def materialize_jc_srct_catalog(
     adjudicated = 0
     for match in face:
         outcome = outcomes[match.match_id]
+        adj = overrides.get(match.match_id)
+        # force_link 目标先于行构建生效（票 09 重接）：只换 sid 的后置覆写
+        # 会把 league/home/away/kickoff/score_check 留在旧 sid 的值上——
+        # 撤链重接 14 mid 全踩此坑（score_check 陈旧 mismatch 污染真冲突账）。
+        # sid 缺于 universe 时 _face_row 的 target=None 路径自然置空目标侧
+        # 列（league_srct 落 JC 标签兜底，schema NOT NULL）。
+        if adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]:
+            outcome = _forced_outcome(adj)
         row = _face_row(match, index, outcome, built_at)
         # v1 行序（_face_row 18 列）：…tier(12), status(13), cause(14),
         # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
@@ -1501,7 +1528,6 @@ def materialize_jc_srct_catalog(
                 row[15],  # score_check
                 league_free=bool(outcome.meta_extra.get("league_free")),
             )
-        adj = overrides.get(match.match_id)
         if adj is not None:
             before = (row, strict)
             row, strict = _apply_adjudication(row, strict, adj)
