@@ -273,6 +273,10 @@ class UniverseIndex:
         # 德比/双赛周的真危险；跨季名复用是改名收获的合法场景（源T 改名
         # 后 JC 旧名在别季存在不该拦），联赛级全季词典会过度拦截
         self.league_season_names: dict[tuple[str, str], set[str]] = {}
+        # 手动名变体（v10）：JC 名→源T 名集合——pair_hits 别名展开用；
+        # 空表零行为变化。来源=jc_srct_manual_variants（LLM 判读高置信
+        # 名对的持久供给，ADR-0013 别名属主写入）
+        self.aliases: dict[str, set[str]] = {}
 
     @classmethod
     def build(cls, rows: Iterator[UniverseMatch]) -> UniverseIndex:
@@ -322,9 +326,20 @@ class UniverseIndex:
             names.add(row.away)
 
     def pair_hits(self, home: str, away: str, days: tuple[str, ...]) -> list[str]:
-        """(主,客) 对在给定日集内的全部 sid（跨日聚合，调用方裁唯一性）。"""
+        """
+        (主,客) 对在给定日集内的全部 sid（跨日聚合，调用方裁唯一性）。
+
+        手动变体（v10）：JC 名先经别名展开（原名+sorted 别名），一名多
+        译时全积聚合——唯一性/歧义判定仍在调用方，确定性由 sorted 保序。
+        """
+        homes = (home, *sorted(self.aliases.get(home, ())))
+        aways = (away, *sorted(self.aliases.get(away, ())))
         return [
-            sid for day in days for sid in self.by_pair_day.get((home, away, day), [])
+            sid
+            for h in homes
+            for a in aways
+            for day in days
+            for sid in self.by_pair_day.get((h, a, day), [])
         ]
 
     def anchor_hits(
@@ -819,6 +834,7 @@ def _input_fingerprint(
     *,
     face_version: str = FACE_VERSION,
     adjudication_anchor: str = "",
+    manual_variants_anchor: str = "",
 ) -> str:
     """
     增量水位输入指纹（bronze 文件锚+universe 行数/最大开球/内容摘要）。
@@ -828,7 +844,8 @@ def _input_fingerprint(
     锚由调用方在读取 bronze **之前**取（TOCTOU：读后取会存下未消费的
     追加→下一轮 noop 陈旧面；读前取最坏多一次重建，correctness F3）。
     批 5 起 adjudication_anchor（裁决通道活跃集锚）入指纹——裁定落账
-    即触发重建，无裁定时为空串不扰动。
+    即触发重建，无裁定时为空串不扰动。v10 起 manual_variants_anchor
+    同理（变体落账即触发重建）。
     """
     return json.dumps(
         {
@@ -838,6 +855,7 @@ def _input_fingerprint(
             "universe_max_kickoff": max_kickoff,
             "universe_digest": _universe_digest(universe),
             "adjudication_anchor": adjudication_anchor,
+            "manual_variants_anchor": manual_variants_anchor,
         },
         sort_keys=True,
     )
@@ -1377,6 +1395,93 @@ def _adjudication_anchor(rconn: sqlite3.Connection) -> str:
     return f"{row['n']}:{row['max_id']}:{row['last_at']}"
 
 
+def load_manual_variants(rconn: sqlite3.Connection) -> dict[str, set[str]]:
+    """手动名变体（v10）：JC 名→源T 名集合（空表={}，零行为变化）。"""
+    rows = rconn.execute(
+        "SELECT jc_name, srct_name FROM jc_srct_manual_variants"
+    ).fetchall()
+    aliases: dict[str, set[str]] = {}
+    for row in rows:
+        aliases.setdefault(str(row["jc_name"]), set()).add(str(row["srct_name"]))
+    return aliases
+
+
+def record_manual_variant(
+    rconn: sqlite3.Connection,
+    *,
+    jc_name: str,
+    srct_name: str,
+    evidence_ref: str,
+    decided_by: str,
+    note: str | None = None,
+    decided_at: str | None = None,
+) -> int:
+    """
+    落一条手动名变体（append-only；同名对重复落账拒绝——修订走删链重议）。
+
+    消费口=目录物化的 pair_hits 别名展开（随 manual_variants_anchor 触发
+    重建）；同族未来场次自然自动链。evidence_ref 指向判读证据包（LLM 波
+    工件/人工考据）。
+    """
+    dup = rconn.execute(
+        "SELECT 1 FROM jc_srct_manual_variants WHERE jc_name = ? AND srct_name = ?",
+        (jc_name, srct_name),
+    ).fetchone()
+    if dup is not None:
+        raise ValueError(
+            f"变体对已存在（append-only 不重复落账）: {jc_name}={srct_name}"
+        )
+    cur = rconn.execute(
+        """
+        INSERT INTO jc_srct_manual_variants
+            (jc_name, srct_name, evidence_ref, decided_by, decided_at, note)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            jc_name,
+            srct_name,
+            evidence_ref,
+            decided_by,
+            decided_at or utc_now_iso(),
+            note,
+        ),
+    )
+    rconn.commit()
+    if not cur.lastrowid:
+        raise RuntimeError("jc_srct_manual_variants INSERT 未产生 rowid")
+    return int(cur.lastrowid)
+
+
+def manual_variant_row(rconn: sqlite3.Connection, variant_id: int) -> dict[str, Any]:
+    """单条变体回读（CLI 落账回显；ADR-0008 SQL 归属）。"""
+    row = rconn.execute(
+        "SELECT * FROM jc_srct_manual_variants WHERE id = ?", (variant_id,)
+    ).fetchone()
+    return dict(row) if row is not None else {}
+
+
+def manual_variant_rows(rconn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """全量变体行（CLI --list 回显；ADR-0008 SQL 归属）。"""
+    return [
+        dict(row)
+        for row in rconn.execute(
+            "SELECT * FROM jc_srct_manual_variants ORDER BY id"
+        ).fetchall()
+    ]
+
+
+def _manual_variants_anchor(rconn: sqlite3.Connection) -> str:
+    """手动变体表锚（count/max-id/最后时刻——落账必变，触发重建）。"""
+    row = rconn.execute(
+        """
+        SELECT count(*) AS n, coalesce(max(id), 0) AS max_id,
+               coalesce(max(decided_at), '') AS last_at
+        FROM jc_srct_manual_variants
+        """
+    ).fetchone()
+    return f"{row['n']}:{row['max_id']}:{row['last_at']}"
+
+
 #: _face_row 行序的裁决消费位（18 列 v1 形状；strict 插 16 位后）
 _ROW_SID, _ROW_METHOD, _ROW_TIER, _ROW_STATUS, _ROW_CAUSE = 1, 11, 12, 13, 14
 _ROW_META = 16
@@ -1476,6 +1581,7 @@ def materialize_jc_srct_catalog(
         duck_con, leagues=target_leagues
     )
     index = UniverseIndex.build_split(iter(full_universe), iter(scoped_universe))
+    index.aliases = load_manual_variants(rconn)  # v10 手动名变体注入
     if (
         not anchor
         and rconn.execute(
@@ -1494,6 +1600,7 @@ def materialize_jc_srct_catalog(
         _max_kickoff(duck_con, "day_catalog"),
         face_version=FACE_VERSION_V2,
         adjudication_anchor=_adjudication_anchor(rconn),
+        manual_variants_anchor=_manual_variants_anchor(rconn),
     )
     if not force:
         noop = _noop_report(

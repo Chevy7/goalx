@@ -1238,6 +1238,64 @@ def _cmd_identity_adjudicate(args: argparse.Namespace) -> None:
         rconn.close()
 
 
+def _cmd_identity_variant(args: argparse.Namespace) -> None:
+    """
+    手动名变体通道（v10）：JC 名→源T 名持久映射，落账随指纹触发目录重建。
+
+    ``--list`` 全表；落账须显式 ``--apply``（append-only；同名对重复拒绝）。
+    消费口=resolver pair_hits 别名展开——同族未来场次自然自动链。
+    """
+    rconn = connect_research(args.db)
+    try:
+        if args.list:
+            sys.stdout.write(
+                json.dumps(
+                    jc_srct_identity.manual_variant_rows(rconn),
+                    ensure_ascii=False,
+                    indent=2,
+                    default=str,
+                )
+                + "\n"
+            )
+            return
+        if not args.apply:
+            raise SystemExit("落账须显式 --apply（append-only；先 --list 复核）")
+        missing = [
+            name
+            for name, value in (
+                ("--jc", args.jc),
+                ("--srct", args.srct),
+                ("--evidence", args.evidence),
+                ("--by", args.by),
+            )
+            if not value
+        ]
+        if missing:
+            raise SystemExit(f"缺必填参数: {missing}")
+        try:
+            variant_id = jc_srct_identity.record_manual_variant(
+                rconn,
+                jc_name=args.jc,
+                srct_name=args.srct,
+                evidence_ref=args.evidence,
+                decided_by=args.by,
+                note=args.note or None,
+            )
+        except ValueError as exc:  # 同名对重复落账（append-only 纪律）
+            raise SystemExit(str(exc)) from exc
+        sys.stdout.write(
+            json.dumps(
+                jc_srct_identity.manual_variant_row(rconn, variant_id),
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            )
+            + "\n"
+        )
+    finally:
+        rconn.close()
+
+
 def _cmd_srct_freeze_baseline(args: argparse.Namespace) -> None:
     """
     批 0 冻结：完整桥表三件 + 源 T 维表 + manifest 落证据目录。
@@ -1886,15 +1944,13 @@ def _cmd_srct_market(
             # 票 10 护栏：锁先于余量探测（票 07③ 同序）；不足即让位退出
             # 不硬跑（headroom_gib OSError fail-open，票 13 F1 同语义）
             gib = srct_remat.headroom_gib()
-            if (
-                gib is not None
-                and gib < srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES / 1024**3
-            ):
-                raise SystemExit(
-                    f"srct-market: 余量 {gib:.1f}GiB < "
-                    f"{srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES // 1024**3}GiB，"
-                    "内存不足让位退出（票 10 护栏；稍后重试）"
-                ) from None
+            min_gib = srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES // 1024**3
+            if gib is not None and gib < min_gib:
+                msg = (
+                    f"srct-market: 余量 {gib:.1f}GiB < {min_gib}GiB，"
+                    + "内存不足让位退出（票 10 护栏；稍后重试）"
+                )
+                raise SystemExit(msg) from None
             market_report = srct_market.build_market_quotes(store)
             detail_report = srct_market.build_detail_faces(store)
             analysis_report = srct_market.build_analysis_faces(store)
@@ -3301,6 +3357,24 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     adjudicate_parser.add_argument(
         "--apply", action="store_true", help="显式落账(不带则拒绝写)"
     )
+    variant_parser = sub.add_parser(
+        "identity-variant",
+        help="手动名变体通道(v10):--list 全表/落账须 --apply(append-only)",
+    )
+    variant_parser.add_argument(
+        "--db", default="", help="研究库路径(缺省 settings.research_db_path)"
+    )
+    variant_parser.add_argument(
+        "--list", action="store_true", help="列出全部变体行(默认行为的显式位)"
+    )
+    variant_parser.add_argument("--jc", default="", help="JC 侧名(必填)")
+    variant_parser.add_argument("--srct", default="", help="源T 侧名(必填)")
+    variant_parser.add_argument("--evidence", default="", help="证据引用(必填)")
+    variant_parser.add_argument("--by", default="", help="裁决人(必填)")
+    variant_parser.add_argument("--note", default="", help="注记(可选)")
+    variant_parser.add_argument(
+        "--apply", action="store_true", help="显式落账(不带则拒绝写)"
+    )
     verify_bind_parser = sub.add_parser(
         "propline-verify-bind",
         help="批1 PropLine事件双侧重验+显式绑定(srct-identity-repair;--apply才落库)",
@@ -4039,6 +4113,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
         "srct-restore-audit": lambda: _cmd_srct_restore_audit(args),
         "identity-adjudicate": lambda: _cmd_identity_adjudicate(args),
+        "identity-variant": lambda: _cmd_identity_variant(args),
         "propline-verify-bind": lambda: _cmd_propline_verify_bind(args),
         "propline-backfill-verified": lambda: _cmd_propline_backfill_verified(args),
         "jc-settlement-audit": lambda: _cmd_jc_settlement_audit(args),

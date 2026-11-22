@@ -1425,3 +1425,147 @@ def test_force_link_without_sid_counts_noop(tmp_path: Path) -> None:
     report2 = ib.materialize_jc_srct_catalog(rconn2, store, duck_con)
     assert report2["adjudicated_rows"] == 0  # 行未动=不算已裁
     rconn2.close()
+
+
+# ---------------------------------------------------------------------------
+# v10 手动名变体（4,349 miss LLM 映射机制）
+
+
+def test_manual_variant_links_and_harvests(tmp_path: Path) -> None:
+    """v10 主路径：译名变体 miss（name_unresolved）→ 手动变体落账 → 重建
+    自动链（pass1 别名展开）+ 收获面含名对（同族未来场次自动链的供给）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900100",
+        home="尼美根",
+        away="泽沃勒",
+        kickoff="2026-01-08 20:00:00",
+        league="荷甲",
+        home_goals=3,
+        away_goals=1,
+    )
+    seed_jc(
+        store,
+        "800100",
+        home="奈梅亨",
+        away="兹沃勒",
+        league="荷甲",
+        home_id=11,
+        away_id=12,
+        dates=["2026-01-08"],
+        score="3:1",
+    )
+    _report1, rconn = build(store, duck_con)
+    row = v2row(rconn, "800100")
+    assert row["status"] == "miss"  # 变体前：确定性键不中
+    assert row["cause"] == "name_unresolved"
+
+    ib.record_manual_variant(
+        rconn,
+        jc_name="奈梅亨",
+        srct_name="尼美根",
+        evidence_ref="llm-map/pilot",
+        decided_by="llm-agent",
+    )
+    ib.record_manual_variant(
+        rconn,
+        jc_name="兹沃勒",
+        srct_name="泽沃勒",
+        evidence_ref="llm-map/pilot",
+        decided_by="llm-agent",
+    )
+    report2 = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    assert report2["mode"] == "build"  # 变体锚触发重建（非 noop）
+    row2 = v2row(rconn, "800100")
+    assert row2["status"] == "linked"
+    assert row2["sid"] == "900100"
+    assert row2["score_check"] == "ok"
+    assert row2["strict"] == 1  # 名对+比分佐证 → 严格消费
+    variants = {
+        (r["jc_name"], r["srct_name"])
+        for r in rconn.execute(
+            "SELECT jc_name, srct_name FROM jc_srct_catalog_variants"
+        )
+    }
+    assert ("奈梅亨", "尼美根") in variants  # 链接收获入变体面
+    rconn.close()
+
+
+def test_manual_variant_anchor_breaks_noop(tmp_path: Path) -> None:
+    """变体落账必变指纹：noop 面在下一轮物化时重建（不落账则仍 noop）。"""
+    store, duck_con = _seed_one_match(tmp_path)
+    _report, rconn = build(store, duck_con)
+    noop = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    assert noop["mode"] == "noop"
+    ib.record_manual_variant(
+        rconn,
+        jc_name="某队A",
+        srct_name="某队甲",
+        evidence_ref="t",
+        decided_by="t",
+    )
+    rebuilt = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    assert rebuilt["mode"] == "build"
+    rconn.close()
+
+
+def test_manual_variant_two_targets_ambiguous(tmp_path: Path) -> None:
+    """一名多译落两别名+同窗并存 → pair_hits 聚合两命中 → ambiguous（不硬凑）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    for sid, home in (("900200", "尼美根"), ("900201", "奈梅亨B队")):
+        seed_catalog(
+            duck_con,
+            sid,
+            home=home,
+            away="泽沃勒",
+            kickoff="2026-01-08 20:00:00",
+            league="荷甲",
+        )
+    seed_jc(
+        store,
+        "800200",
+        home="奈梅亨",
+        away="兹沃勒",
+        league="荷甲",
+        home_id=21,
+        away_id=22,
+        dates=["2026-01-08"],
+    )
+    rconn = db.connect_research(":memory:")
+    ib.record_manual_variant(
+        rconn, jc_name="奈梅亨", srct_name="尼美根", evidence_ref="t", decided_by="t"
+    )
+    ib.record_manual_variant(
+        rconn, jc_name="奈梅亨", srct_name="奈梅亨B队", evidence_ref="t", decided_by="t"
+    )
+    ib.record_manual_variant(
+        rconn, jc_name="兹沃勒", srct_name="泽沃勒", evidence_ref="t", decided_by="t"
+    )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800200")
+    assert row["status"] == "ambiguous"
+    assert row["cause"] == "ambiguous_candidates"
+    rconn.close()
+
+
+def test_manual_variants_append_only() -> None:
+    """v10 表 append-only 纪律（触发器同 v9）：UPDATE/DELETE 必炸。"""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    db.migrate_research(conn)
+    conn.execute(
+        "INSERT INTO jc_srct_manual_variants"
+        " (jc_name, srct_name, evidence_ref, decided_by, decided_at)"
+        " VALUES ('a', 'b', 't', 't', '2026-11-22T00:00:00+00:00')"
+    )
+    conn.commit()
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("UPDATE jc_srct_manual_variants SET jc_name = 'x'")
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("DELETE FROM jc_srct_manual_variants")
+    conn.close()

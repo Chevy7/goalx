@@ -149,6 +149,10 @@ OWNERS: dict[str, set[str]] = {
         # srct-identity-repair 批 5：人工裁决通道（append-only；同属主，
         # DDL 在 RESEARCH_MIGRATIONS v9；v1 桥 v7 三表冻结退役不再重建）
         "jc_identity_adjudications",
+        # 4,349 miss LLM 映射机制：手动名变体持久供给（append-only；同
+        # 属主，DDL 在 RESEARCH_MIGRATIONS v10；消费口=resolver pair_hits
+        # 别名展开，同族未来场次自然自动链）
+        "jc_srct_manual_variants",
         # feature-mining 票 08：A1 dcaribou 冻结快照 bronze 八表 + run 台账
         # （ingest/tm_snapshot.py 采集；研究库 RESEARCH_MIGRATIONS v4）
         "tm_snap_players",

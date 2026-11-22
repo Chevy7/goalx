@@ -4642,6 +4642,39 @@ def _apply_research_v9(conn: sqlite3.Connection) -> None:
         )
 
 
+def _apply_research_v10(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v10（4,349 miss LLM 映射机制）：手动名变体表 ``jc_srct_manual_variants``。
+
+    JC 名→源T 名持久映射供给（ADR-0013「别名由其属主写入」的具名通道）：
+    LLM 判读高置信名对经此表入 resolver ``pair_hits`` 别名展开——同族
+    未来场次自然自动链；单场一次性差异（换向/日期漂移）仍走 v9 裁决账
+    force_link。append-only（触发器纪律同 v9）。SQL 归 data/jc_srct_identity。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jc_srct_manual_variants (
+            id INTEGER PRIMARY KEY,
+            jc_name TEXT NOT NULL,
+            srct_name TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL,
+            decided_by TEXT NOT NULL,
+            decided_at TEXT NOT NULL,
+            note TEXT,
+            UNIQUE (jc_name, srct_name)
+        )
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER jc_srct_manual_variants_no_{trigger.lower()}
+            BEFORE {trigger} ON jc_srct_manual_variants
+            BEGIN SELECT RAISE (ABORT, 'jc_srct_manual_variants is append-only'); END
+            """
+        )
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
@@ -4652,4 +4685,5 @@ RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (7, _apply_research_v7),
     (8, _apply_research_v8),
     (9, _apply_research_v9),
+    (10, _apply_research_v10),
 )
