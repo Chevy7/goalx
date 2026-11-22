@@ -424,22 +424,19 @@ def _create_checkpoint_tables(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-# 本仓进程判据（票 11）：仓根标记（apps/backend/pyproject.toml）逐级上溯
-# 定位仓根——比 parents[N] 深度钉死抗文件挪位；本仓标记=仓根路径或仓目录
-# 名出现在 cwd/exe/cmdline 任一（主仓、.scratch/worktrees/* 在仓根下、仓
-# 外 goalx-* worktree 与仓 venv 全覆盖）。判宽方向 fail-safe：撞名无关
-# 进程只退回时龄判据（错等可接受），绝不误判本仓活锁为 foreign 抢占。
-_REPO_ROOT = next(
-    p for p in Path(__file__).resolve().parents if (p / "apps" / "backend").is_dir()
-)
-
-
-def _lock_holder_state(holder_pid: int) -> Literal["dead_pid", "foreign_pid", "alive"]:
+# 持锁者身份判据（票 11，correctness F1 定案）：写锁行的进程在写的时刻
+# 必已在运行——create_time 早于行内 started_at 即"它就是持锁者"（pid 在
+# 活进程间唯一，无需路径启发式）；晚于则持锁者已死、pid 被新进程复用。
+# +1s 容差盖 started_at 的 timespec="seconds" 截断；同秒复用落在 alive
+# 侧=退回时龄判据（错等可接受，误抢活锁不可接受）。
+def _lock_holder_state(
+    holder_pid: int, started_at: datetime
+) -> Literal["dead_pid", "foreign_pid", "alive"]:
     """
-    持锁 pid 活性三态（票 11）：``dead_pid`` / ``foreign_pid`` / ``alive``。
+    持锁 pid 三态（票 11）：``dead_pid`` / ``foreign_pid`` / ``alive``。
 
     死 pid=NoSuchProcess/Zombie（已终未收尸，不可能还在建 silver）；
-    foreign=pid 被无关进程复用（仓标记不沾）——两者都是持锁者必死，可
+    foreign=pid 存在但创建晚于锁行（复用证据）；两者都=持锁者必死，可
     提前接管。探不到（权限等 psutil.Error）按活：误抢活锁不可接受，
     宁可退回时龄判据（fail-safe 方向=旧行为）。
     """
@@ -447,13 +444,12 @@ def _lock_holder_state(holder_pid: int) -> Literal["dead_pid", "foreign_pid", "a
         proc = psutil.Process(holder_pid)
         if proc.status() == psutil.STATUS_ZOMBIE:
             return "dead_pid"
-        marks = " ".join((proc.cwd(), proc.exe(), " ".join(proc.cmdline())))
+        created = proc.create_time()
     except psutil.NoSuchProcess:
         return "dead_pid"
     except psutil.Error:
         return "alive"
-    repo_marks = (str(_REPO_ROOT), f"/{_REPO_ROOT.name}")
-    return "alive" if any(m in marks for m in repo_marks) else "foreign_pid"
+    return "alive" if created < started_at.timestamp() + 1.0 else "foreign_pid"
 
 
 _NIGHT_SUMMARY_COLUMNS = (
@@ -1279,11 +1275,11 @@ class CorpusStore:
         fail-closed：锁表读写异常向上抛——锁态未知不放行。
 
         夺取判据（票 11）：时龄超 ``stale_after_seconds``（天花板须大于
-        全量实测时长）之外，持锁 pid 已死或已非本仓进程（pid 复用）也
-        立即夺取——OOM SIGKILL 留驻的死锁行不再空等 6h。每次夺取（含
-        时龄路径）同事务写 srct_remat_lock_takeovers 审计行（谁/何时/
-        旧值/原因）。pid 活着且属本仓时仍按龄判：pid 被本仓其他进程复用
-        的情形交给时龄天花板兜底，不提前抢。
+        全量实测时长）之外，持锁 pid 已死或 pid 已被复用（create_time
+        晚于锁行）也立即夺取——OOM SIGKILL 留驻的死锁行不再空等 6h。
+        每次夺取（含时龄路径）同事务写 srct_remat_lock_takeovers 审计行
+        （谁/何时/旧值/原因）。pid 活着且先于锁行创建=持锁者本尊，仍按
+        龄判：同秒 pid 复用的残余模糊交给时龄天花板兜底，不提前抢。
         """
         now = datetime.now(UTC)
         conn = self._checkpoint()
@@ -1302,7 +1298,7 @@ class CorpusStore:
                 if (now - started).total_seconds() > stale_after_seconds:
                     takeover_reason = "stale_age"
                 else:
-                    state = _lock_holder_state(int(row["holder_pid"]))
+                    state = _lock_holder_state(int(row["holder_pid"]), started)
                     if state == "alive":
                         conn.rollback()
                         return dict(row)

@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from goalx_backend.data import corpus_store
 from goalx_backend.data.corpus_store import CorpusStore
 
 # 两写者并发 append 同一 bronze 文件——2026-10-03 前无锁会 gzip member
@@ -345,12 +344,22 @@ def test_remat_lock_legacy_row_without_token_still_occupies(tmp_path: Path) -> N
 # ---- remat 锁 pid 活性夺取（srct-identity-repair 票 11） ----
 
 
-def _seed_lock_row(store: CorpusStore, holder_pid: int, run_token: str) -> None:
-    """植入持锁行（young，时龄未到——夺取只可能来自 pid 活性路径）。"""
+def _seed_lock_row(
+    store: CorpusStore,
+    holder_pid: int,
+    run_token: str,
+    *,
+    started_at: datetime | None = None,
+) -> None:
+    """植入持锁行（默认 young——时龄未到，夺取只可能来自 pid 活性路径）。"""
     store._checkpoint().execute(
         "INSERT INTO srct_remat_lock (id, holder_pid, started_at, run_token)"
         " VALUES (1, ?, ?, ?)",
-        (holder_pid, datetime.now(UTC).isoformat(timespec="seconds"), run_token),
+        (
+            holder_pid,
+            (started_at or datetime.now(UTC)).isoformat(timespec="seconds"),
+            run_token,
+        ),
     )
     store._checkpoint().commit()
 
@@ -367,17 +376,25 @@ def _takeover_rows(store: CorpusStore) -> list[dict[str, object]]:
 def test_remat_lock_dead_pid_fast_takeover_audited(tmp_path: Path) -> None:
     """票 11 验收①：时龄未到但持锁 pid 已死（OOM SIGKILL 实录）→ 即时
     接管 + 审计行落账（谁/何时/旧值/原因），不再空等 6h。"""
-    child = subprocess.Popen([sys.executable, "-c", ""])  # 立即退出
-    child.wait()  # 回收后 pid 释放——探活必 NoSuchProcess（复用窗口忽略）
+    import psutil
+
+    dead_pid = None
+    for _ in range(3):  # wait 后极小概率被复用——重试到探活确死（corr F2）
+        child = subprocess.Popen([sys.executable, "-c", ""])  # 立即退出
+        child.wait()  # 回收后 pid 释放
+        if not psutil.pid_exists(child.pid):
+            dead_pid = child.pid
+            break
+    assert dead_pid is not None
     store = CorpusStore(tmp_path / "corpus")
     try:
-        _seed_lock_row(store, child.pid, "dead-token")
+        _seed_lock_row(store, dead_pid, "dead-token")
         got = store.try_acquire_remat_lock(stale_after_seconds=3600.0, run_token="new")
         assert got is None  # 死 pid 即时接管
         audits = _takeover_rows(store)
         assert len(audits) == 1
         assert audits[0]["reason"] == "dead_pid"
-        assert audits[0]["old_holder_pid"] == child.pid
+        assert audits[0]["old_holder_pid"] == dead_pid
         assert audits[0]["old_run_token"] == "dead-token"
         assert audits[0]["new_holder_pid"] == os.getpid()
         assert audits[0]["new_holder_run_token"] == "new"  # 谁=本轮可追（Spec 轴）
@@ -448,19 +465,34 @@ def test_remat_lock_live_pid_not_stolen_no_audit(tmp_path: Path) -> None:
         store.close()
 
 
-def test_remat_lock_foreign_pid_takeover_audited(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """票 11：pid 活但已非本仓进程（复用给无关程序）→ 提前接管，审计
-    reason=foreign_pid。真实复用无法确定性构造，探活函数打桩单测接线。"""
-    monkeypatch.setattr(corpus_store, "_lock_holder_state", lambda pid: "foreign_pid")
+def test_remat_lock_pid_reuse_foreign_takeover_audited(tmp_path: Path) -> None:
+    """票 11（correctness F1 定案）：pid 活但创建晚于锁行（复用证据：
+    持锁者写行时必已在运行）→ 提前接管，审计 reason=foreign_pid。真
+    实复用构造=锁行植 1h 前 + 现起新进程占 pid。"""
+    import psutil
+
+    child = subprocess.Popen(["/bin/sleep", "30"])  # 活过探活窗口
     store = CorpusStore(tmp_path / "corpus")
     try:
-        _seed_lock_row(store, 4242, "foreign-token")
-        got = store.try_acquire_remat_lock(stale_after_seconds=3600.0, run_token="new")
+        assert psutil.pid_exists(child.pid)
+        _seed_lock_row(
+            store,
+            child.pid,
+            "reused-token",
+            started_at=datetime.now(UTC) - timedelta(hours=1),
+        )
+        # 窗口放大到 30 天——时龄路径必不触发，只走复用证据路径
+        got = store.try_acquire_remat_lock(
+            stale_after_seconds=30 * 86400.0, run_token="new"
+        )
         assert got is None
-        assert _takeover_rows(store)[0]["reason"] == "foreign_pid"
+        audits = _takeover_rows(store)
+        assert len(audits) == 1
+        assert audits[0]["reason"] == "foreign_pid"
+        assert audits[0]["old_holder_pid"] == child.pid
     finally:
+        child.kill()
+        child.wait()
         store.close()
 
 
