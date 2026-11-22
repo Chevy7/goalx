@@ -62,6 +62,7 @@ mismatch 行慎用。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
@@ -142,12 +143,12 @@ JC_LEAGUE_TO_CATALOG: dict[str, tuple[str, ...]] = {
     # 取代 identity 缺省映射，漏写原名会把源侧平名行挤出联赛门
     # （批 1 自伤实录：智利甲/亚冠精英/解放者杯 143 行卡死，普查回收）。
     "解放者杯": ("解放者杯", "自由杯"),  # 平名 198 行 + 自由杯 n=188
-    "澳超": ("澳洲甲", "澳洲甲附"),  # 附=季后赛 n=6（源 32 行）
+    "澳超": ("澳超", "澳洲甲", "澳洲甲附"),  # 平名 191 链行（探测器 1122 补身份）
     "智利甲": ("智利甲", "智利甲春", "智利甲秋", "智利甲附"),  # 平名 2178 行
     "亚冠精英": ("亚冠精英", "亚冠杯"),  # 平名 305 行
     "国冠杯": ("国际冠军杯",),  # n=38
     "公开赛杯": ("美公开赛",),  # n=28
-    "欧协联": ("欧会杯",),  # n=24
+    "欧协联": ("欧协联", "欧会杯"),  # n=24+平名 6 链行（探测器 2026-11-22 补身份标签）
     "中北美冠": ("美冠杯",),  # n=20
     "荷乙": ("荷乙", "荷乙附"),  # n=19
     "苏足总杯": ("苏总杯",),  # n=19
@@ -155,7 +156,7 @@ JC_LEAGUE_TO_CATALOG: dict[str, tuple[str, ...]] = {
     "女欧洲杯": ("女欧国杯",),  # n=14
     "联合会杯": ("洲际杯",),  # n=12
     "荷甲": ("荷甲", "荷甲附"),  # n=9
-    "欧超杯": ("超霸杯",),  # n=9
+    "欧超杯": ("欧超杯", "超霸杯"),  # n=9+平名 2 链行（探测器 2026-11-22 补身份标签）
     "葡萄牙杯": ("葡杯",),  # n=8
     "东亚锦": ("东亚杯",),  # n=8
     "英甲": ("英甲", "英甲附"),  # n=5（附拆分同族收尾）
@@ -919,6 +920,13 @@ def _input_fingerprint(
             "universe_digest": _universe_digest(universe),
             "adjudication_anchor": adjudication_anchor,
             "manual_variants_anchor": manual_variants_anchor,
+            # 词表内容入指纹：显式改 JC_LEAGUE_TO_CATALOG 而忘 --full/版本
+            # 号时不再被 noop 遮蔽（静默不生效=词表批事故温床）
+            "league_vocab": hashlib.sha256(
+                json.dumps(
+                    JC_LEAGUE_TO_CATALOG, ensure_ascii=False, sort_keys=True
+                ).encode()
+            ).hexdigest(),
         },
         sort_keys=True,
     )

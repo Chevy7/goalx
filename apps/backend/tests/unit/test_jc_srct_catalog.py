@@ -180,6 +180,36 @@ def test_league_targets_passthrough_and_override() -> None:
     assert ib.league_targets("瑞超") == ("瑞典超",)
 
 
+def test_league_vocab_identity_label_guard() -> None:
+    """词表自伤探测器常驻（批 1 事故+2026-11-22 澳超/欧协联/欧超杯漏网）：
+    显式词条取代 identity 缺省映射（key 自身），key 是源真标签的词条缺
+    key 即把源侧平名行挤出联赛门。真标签集=生产面冻结快照（linked 且
+    league_jc==league_srct 行数>0 的键，2026-11-22 census）；**新词表批
+    落地前须重跑同标签 census 增补快照**（llm-map 词表差法）——快照外
+    的键不可判是本测试已知盲区。
+    """
+    known_source_labels = {
+        "亚冠精英",
+        "德乙",
+        "智利甲",
+        "欧协联",
+        "欧超杯",
+        "比甲",
+        "法乙",
+        "澳超",
+        "英甲",
+        "荷乙",
+        "荷甲",
+        "解放者杯",
+    }
+    for key, targets in ib.JC_LEAGUE_TO_CATALOG.items():
+        if key in known_source_labels:
+            assert key in targets, (
+                f"词表自伤：{key} 是源真标签但词条缺身份标签 {targets}"
+                "（显式条目会取代 identity 缺省映射）"
+            )
+
+
 # ---------------------------------------------------------------------------
 # v2 面基线：全联赛进入 + 瑞典超恢复 + 多目标门
 
