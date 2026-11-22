@@ -85,8 +85,9 @@ FACE_VERSION = "jc_srct_identity_v1"
 #: v2 目录面版本戳（值随口径变更递增）：v2=批 1（收获闸+tier4 回放恢复
 #: + strict 统一佐证语义）；v3=批 2 终态闸（数字比分须开奖组合佐证，
 #: 赛中截面判 unsettled）；v4=批 5（人工裁决通道消费 catalog_link 覆写
-#: + 读口版本化切换——v1 桥冻结退役）
-FACE_VERSION_V2 = "jc_srct_catalog_v4"
+#: + 读口版本化切换——v1 桥冻结退役）；v5=票 14 #2（比分换向自洽=
+#: ok+meta.orientation_swap，mismatch 只剩真分歧）
+FACE_VERSION_V2 = "jc_srct_catalog_v5"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -783,15 +784,32 @@ class _Resolver:
         return LinkOutcome(STATUS_MISS)
 
 
-def _score_check(match: JcMatch, target: UniverseMatch) -> str:
+def _score_check(match: JcMatch, target: UniverseMatch) -> tuple[str, bool]:
     """
-    比分对账（report-only）：JC sectionsNo999 × 源T goals。
+    比分对账（report-only），返回（判定, 换向旗）。
 
-    批 2 终态闸：数字比分**必须带开奖组合佐证**（``settled``）才判 ok/
-    mismatch——无佐证的数字比分是收口拍的赛中动态截面（170 例早收口冲突
-    根因），判 ``unsettled``（非冲突：终态未到，严格佐证闸天然不吃）。
-    无效场次/取消等状态串（无数字比分）仍 ``unavailable``。
+    JC sectionsNo999 × 源T goals。换向旗=源侧主客与 JC 颠倒（中立场
+    构造性地序差——「(中)」后缀/两源秩序不同；账面 mismatch 混真分歧
+    与此，票 14 #2 分立）。换向后比分自洽 → ok+旗（消费侧按
+    ``meta.orientation_swap`` 翻正）；双向均不合 → mismatch（真分歧，
+    人裁面）。批 2 终态闸：数字比分**必须带开奖组合佐证**
+    （``settled``）才判 ok/mismatch——无佐证的数字比分是收口拍的赛中
+    动态截面（170 例早收口冲突根因），判 ``unsettled``（非冲突：终态
+    未到，严格佐证闸天然不吃）。无效场次/取消等状态串（无数字比分）
+    仍 ``unavailable``。
     """
+    verdict = _score_check_verdict(match, target)
+    if verdict != "mismatch":
+        return verdict, False
+    if match.score is None:
+        return "mismatch", False
+    jc_home, jc_away = (int(part) for part in match.score.split(":")[:2])
+    swapped = (jc_home, jc_away) == (target.away_goals, target.home_goals)
+    return ("ok", True) if swapped else ("mismatch", False)
+
+
+def _score_check_verdict(match: JcMatch, target: UniverseMatch) -> str:
+    """单侧（同向）比分判定；换向复核在 :func:`_score_check` 收口。"""
     if not match.score or ":" not in match.score:
         return "unavailable"
     if not match.settled:
@@ -826,7 +844,11 @@ def _face_row(
         meta.pop("method", None)  # method 已有专列，meta 不重复
         if match.is_cancel:
             meta["is_cancel"] = match.is_cancel
-        score_check: str | None = _score_check(match, target)
+        score_check, swapped = _score_check(match, target)
+        if swapped or (
+            match.home == target.away and match.away == target.home
+        ):  # 名字互倒覆盖无比分行（票 14 #2 构造性换向面标记）
+            meta["orientation_swap"] = True
     else:
         score_check = None
         if status == STATUS_MISS:

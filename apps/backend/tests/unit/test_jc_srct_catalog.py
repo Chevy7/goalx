@@ -444,6 +444,65 @@ def test_v2_tier3_strict_requires_score_agreement(tmp_path: Path) -> None:
     assert r11["strict"] == 0
 
 
+def test_score_check_orientation_swap_marked(tmp_path: Path) -> None:
+    """票 14 #2：构造性换向（源侧主客与 JC 颠倒——中立场两源秩序差）比分
+    交换后自洽 → ok+meta.orientation_swap（消费侧按旗翻正，strict 佐证
+    成立）；双向均不合才是 mismatch 真分歧（不带旗）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900701",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-04-18 21:00:00",
+        league="英超",
+        home_goals=2,
+        away_goals=0,
+    )
+    seed_jc(  # JC 记 0:2 = 源 2:0 换向 → 自洽
+        store,
+        "800701",
+        home="甲队",
+        away="乙队",
+        league="英超",
+        home_id=71,
+        away_id=72,
+        dates=["2026-04-18"],
+        score="0:2",
+    )
+    seed_catalog(
+        duck_con,
+        "900702",
+        home="丙队",
+        away="丁队",
+        kickoff="2026-04-18 21:00:00",
+        league="英超",
+        home_goals=3,
+        away_goals=0,
+    )
+    seed_jc(  # JC 1:0 与源 3:0 双向均不合 → 真分歧
+        store,
+        "800702",
+        home="丙队",
+        away="丁队",
+        league="英超",
+        home_id=73,
+        away_id=74,
+        dates=["2026-04-18"],
+        score="1:0",
+    )
+    _report, rconn = build(store, duck_con)
+    swapped = v2row(rconn, "800701")
+    assert swapped["score_check"] == "ok"
+    assert json.loads(str(swapped["meta"]))["orientation_swap"] is True
+    diverged = v2row(rconn, "800702")
+    assert diverged["score_check"] == "mismatch"
+    assert "orientation_swap" not in json.loads(str(diverged["meta"]))
+    rconn.close()
+
+
 def test_v2_tier4_replay_strict_requires_corroboration(tmp_path: Path) -> None:
     """story 7 防线=strict 闸而非收获闸：tier3 学的变体对可以喂 tier4 回放
     （链接保留、历史状态不缩水），但循环证据未经结算比分独立佐证永不进
