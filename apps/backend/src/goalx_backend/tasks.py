@@ -2160,6 +2160,7 @@ def identity_observe_run(
             face_mids = disposal["face_mids"]
             skipped_mids = disposal["skipped_mids"]
             queue = identity_repair.adjudication_queue(rconn)
+            unaccounted_miss = jc_srct_identity.unaccounted_miss_rows(rconn)
         finally:
             rconn.close()
         window_start = (resolved_now - timedelta(hours=24)).isoformat()
@@ -2181,8 +2182,9 @@ def identity_observe_run(
                 ],
                 "odds_api_outbound_window": odds_api_obs,
                 # 票 15 预警门：未处置 miss/ambiguous（100% 处置纪律——
-                # 每个 miss 必须有具名根因账，新缺口即红）
-                "unaccounted_miss_rows": jc_srct_identity.unaccounted_miss_rows(rconn),
+                # 每个 miss 必须有具名根因账，新缺口即红；待源窗内
+                # [kickoff > 今日−LAG−1] 与 defer 待定账不计——勿虚警）
+                "unaccounted_miss_rows": unaccounted_miss,
             },
             "queue": {
                 "settlement_conflict_review": len(queue["settlement_conflict_review"]),

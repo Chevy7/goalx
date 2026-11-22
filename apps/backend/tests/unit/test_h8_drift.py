@@ -15,7 +15,7 @@ import json
 import math
 import re
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -238,13 +238,28 @@ def _jc_face(iso_year: int, iso_week: int) -> h8_drift.JcFace:
 def _compute(
     db: sqlite3.Connection, iso_year: int, iso_week: int, *, close_rows: Any
 ) -> dict[str, Any]:
-    return h8_drift.compute_h8_week(
+    report = h8_drift.compute_h8_week(
         db,
         iso_year,
         iso_week,
         close_rows=close_rows,
         jc_face=_jc_face(iso_year, iso_week),
     )
+    # 物理钟钉周键：record_observation 落真实墙钟，而晨检断言用固定假钟
+    # now——混钟会让 >8 天陈旧线随真实日期漂移（2026-11-22 起永久红）。
+    # 钉=窗末日+1 日 01:05（该周晨检时点），周键间严格单调。
+    _, window_end = h8_drift.week_window(iso_year, iso_week)
+    stamp = (
+        (datetime.fromisoformat(window_end) + timedelta(days=1))
+        .replace(hour=1, minute=5, tzinfo=UTC)
+        .isoformat()
+    )
+    db.execute(
+        "UPDATE edge_observations SET created_at=? WHERE scanner='h8' AND window_key=?",
+        (stamp, f"{iso_year}-W{iso_week:02d}"),
+    )
+    db.commit()
+    return report
 
 
 def _green_close_rows(n: int = 4) -> list[dict[str, Any]]:

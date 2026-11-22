@@ -321,7 +321,15 @@ def test_check_lottery_gov_beats_lifecycle(tmp_path: Path) -> None:
     assert item.status == "ok"
     assert "未开拍" in item.detail
     with _mock_client() as client:
-        lottery_gov.run_lottery_gov_beat(store, client, now=NOW, sleeper=lambda _: None)
+        lottery_gov.run_lottery_gov_beat(
+            store,
+            client,
+            now=NOW,
+            sleeper=lambda _: None,
+            # observed_at 钉注入钟：默认真实墙钟与固定假钟 now 混用会让
+            # >8 天缺周线随真实日期漂移（2026-11-22 起永久红）
+            clock=NOW.isoformat,
+        )
     item = check_lottery_gov_beats(store, now=NOW)
     assert item.status == "ok"
     assert "新 2" in item.detail
@@ -337,11 +345,13 @@ def test_check_lottery_gov_beats_lifecycle(tmp_path: Path) -> None:
         raise httpx.ConnectError("断连")
 
     with httpx.Client(transport=httpx.MockTransport(broken)) as client:
+        broken_at = datetime(2026, 12, 1, 1, 30, tzinfo=UTC)
         lottery_gov.run_lottery_gov_beat(
             store,
             client,
-            now=datetime(2026, 12, 1, 1, 30, tzinfo=UTC),
+            now=broken_at,
             sleeper=lambda _: None,
+            clock=broken_at.isoformat,  # observed_at 钉注入钟（同上）
         )
     failed = check_lottery_gov_beats(
         store, now=datetime(2026, 12, 1, 1, 35, tzinfo=UTC)
@@ -362,7 +372,12 @@ def test_check_lottery_gov_beats_cause_split(tmp_path: Path) -> None:
     # cap 拍（request_cap=1 只拍首页）→ 黄 + 安全阀成因、不带 TLS/WAF 字样
     with _mock_client() as client:
         lottery_gov.run_lottery_gov_beat(
-            store, client, now=NOW, request_cap=1, sleeper=lambda _: None
+            store,
+            client,
+            now=NOW,
+            request_cap=1,
+            sleeper=lambda _: None,
+            clock=NOW.isoformat,  # observed_at 钉注入钟（勿混真实墙钟）
         )
     item = check_lottery_gov_beats(store, now=NOW)
     assert item.status == "degraded"
@@ -376,11 +391,13 @@ def test_check_lottery_gov_beats_cause_split(tmp_path: Path) -> None:
         return httpx.Response(200, content=challenge.encode(), request=request)
 
     with httpx.Client(transport=httpx.MockTransport(challenge_handler)) as client:
+        challenge_at = datetime(2026, 11, 24, 1, 30, tzinfo=UTC)
         lottery_gov.run_lottery_gov_beat(
             store,
             client,
-            now=datetime(2026, 11, 24, 1, 30, tzinfo=UTC),
+            now=challenge_at,
             sleeper=lambda _: None,
+            clock=challenge_at.isoformat,  # observed_at 钉注入钟（同上）
         )
     item = check_lottery_gov_beats(store, now=datetime(2026, 11, 24, 1, 35, tzinfo=UTC))
     assert item.status == "degraded"

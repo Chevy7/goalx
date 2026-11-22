@@ -1707,3 +1707,69 @@ def test_unaccounted_miss_rows_gate(tmp_path: Path) -> None:
     )
     assert ib.unaccounted_miss_rows(rconn) == 0
     rconn.close()
+
+
+def test_unaccounted_miss_rows_pending_and_defer(tmp_path: Path) -> None:
+    """预警门两豁免：待源窗（anchor 晚于今日−PENDING_SOURCE_DAYS，日页
+    物理未到——在售/昨晨场勿虚警）；defer 待定账不算终处置（早误处置
+    撤回落点，过窗仍 miss 即重新计数入红）。"""
+    from datetime import UTC, datetime, timedelta
+
+    today = datetime.now(UTC).date().isoformat()
+    fresh = today  # 在售/今日场：日页不可能存在
+    stale = (
+        datetime.now(UTC).date() - timedelta(days=ib.PENDING_SOURCE_DAYS + 7)
+    ).isoformat()
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    # 两场同名未链：fresh（窗内）+ stale（过窗）
+    for i, (mid, day) in enumerate((("900601", fresh), ("900602", stale))):
+        seed_catalog(
+            duck_con,
+            mid,
+            home=f"无踪主{i}",
+            away=f"无踪客{i}",
+            kickoff=f"{day} 20:00:00",
+            league="荷甲",
+        )
+        seed_jc(
+            store,
+            f"8006{i + 1}",
+            home=f"异译主{i}",
+            away=f"异译客{i}",
+            league="荷甲",
+            home_id=60 + i,
+            away_id=70 + i,
+            dates=[day],
+        )
+    _report, rconn = build(store, duck_con)
+    assert ib.unaccounted_miss_rows(rconn) == 1  # 仅过窗行计数，窗内不计
+    # stale 行（80062）落 defer 待定账（撤回落点）：不算终处置 → 仍计数
+    ib.record_adjudication(
+        rconn,
+        subject="80062",
+        kind="catalog_link",
+        decision="defer",
+        reason="早误处置撤回：待源窗内不可定永久去向",
+        evidence_ref="t",
+        decided_by="t",
+    )
+    assert ib.unaccounted_miss_rows(rconn) == 1
+    # defer 被 confirm 取代（修订链）→ 终处置 → 归零
+    active = rconn.execute(
+        "SELECT id FROM jc_identity_adjudications WHERE subject='80062'"
+        " AND decision='defer'"
+    ).fetchone()
+    ib.record_adjudication(
+        rconn,
+        subject="80062",
+        kind="catalog_link",
+        decision="confirm",
+        reason="全量处置：源侧缺收",
+        evidence_ref="t",
+        decided_by="t",
+        supersedes=int(active["id"]),
+    )
+    assert ib.unaccounted_miss_rows(rconn) == 0
+    rconn.close()

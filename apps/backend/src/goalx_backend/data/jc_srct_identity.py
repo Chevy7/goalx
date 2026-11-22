@@ -92,6 +92,11 @@ FACE_VERSION_V2 = "jc_srct_catalog_v4"
 JC_PROVIDER = "jc"
 JC_SP_DATASET = "sp_history"
 
+#: 待源窗（日页滞后+1 日余量）：anchor 在窗内的 miss 是待收编非缺口。
+#: 值须随 ingest/srct_night.CURRENT_SEASON_LAG_DAYS（分层契约不 import）
+#: 同步：LAG 改动时此处一并调（test_unaccounted_miss_rows_gate 钉关系）。
+PENDING_SOURCE_DAYS = 3
+
 #: JC 联赛名（leagueAbbName）→ CorpusScope 源T联赛名受控词表。
 #: 真树全量分布实测（72,119 场 121 联赛）：scope 内 15 项目标全部直名，
 #: 仅欧冠/欧罗巴两个跨源词形差一字；词表目标域 ⊆ CORPUS_SCOPE_LEAGUES
@@ -1819,16 +1824,28 @@ def unaccounted_miss_rows(rconn: sqlite3.Connection) -> int:
     每个未链官方 ID 必须有具名去向（裁决账 catalog_link 行——none-confirm
     的根因、withdraw 的撤链、force_link 的终链）；此数 >0 = 出现了无根因
     账面的缺口 → observe 日门红+晨检告警。新 miss 自然从此门进来。
+
+    两类不计（勿虚警）：(a) 待源窗——anchor（kickoff 否则 last_change）晚
+    于今日 ``PENDING_SOURCE_DAYS`` 前的行，源侧日页（赛后归档制 + 采集
+    LAG）物理上还不可能到，是待收编非缺口；过窗仍 miss 即计入。(b) 生效
+    裁决=defer——待定账（早误处置的撤回落点），过窗仍 miss 重新计数入红。
     """
     return int(
         rconn.execute(
             """
             SELECT count(*) FROM jc_srct_catalog c
             WHERE c.status IN ('miss', 'ambiguous')
+              AND date(coalesce(c.kickoff_date, c.last_change_date))
+                  <= date('now', ?)
               AND NOT EXISTS (
                   SELECT 1 FROM jc_identity_adjudications a
-                  WHERE a.subject = c.jc_match_id AND a.kind = 'catalog_link')
-            """
+                  WHERE a.subject = c.jc_match_id AND a.kind = 'catalog_link'
+                    AND a.decision <> 'defer'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM jc_identity_adjudications b
+                        WHERE b.supersedes = a.id))
+            """,
+            (f"-{PENDING_SOURCE_DAYS} days",),
         ).fetchone()[0]
     )
 
