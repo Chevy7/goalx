@@ -1281,8 +1281,12 @@ def _cmd_identity_variant(args: argparse.Namespace) -> None:
                 decided_by=args.by,
                 note=args.note or None,
             )
-        except ValueError as exc:  # 同名对重复落账（append-only 纪律）
+        except ValueError as exc:  # 同名对重复/自配对（append-only 纪律）
             raise SystemExit(str(exc)) from exc
+        except sqlite3.IntegrityError as exc:  # 并发落同对输掉唯一约束（F5）
+            raise SystemExit(
+                f"变体对已存在（并发落账）: {args.jc}={args.srct}"
+            ) from exc
         sys.stdout.write(
             json.dumps(
                 jc_srct_identity.manual_variant_row(rconn, variant_id),

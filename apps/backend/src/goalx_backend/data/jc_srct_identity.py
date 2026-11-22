@@ -127,12 +127,32 @@ JC_LEAGUE_TO_CATALOG: dict[str, tuple[str, ...]] = {
     # —— 高量缺口联赛（队名重叠 ≥8 实证）——
     "日职": ("日职联",),  # 审计三钉 2033323/24/25 ↔ 2701852/2701847/2701849
     "日乙": ("日职乙",),
-    "美职": ("美职业",),
+    "美职": ("美职业", "美职业附"),
     "巴甲": ("巴西甲",),
     "韩职": ("韩K联",),
     "墨超": ("墨西联秋", "墨西联春", "墨西联附"),
     "沙职": ("沙特联",),
-    "圣保罗锦": ("巴圣锦标",),
+    "圣保罗锦": ("巴圣锦标", "巴圣锦标附"),
+    # v10 LLM 映射普查实证的同赛事双译名/半季拆分（ambiguous×候选联赛
+    # 计数=证据；智利甲半季拆分同墨超先例；「附」=季后赛标签族）
+    "解放者杯": ("自由杯",),  # n=188
+    "澳超": ("澳洲甲",),  # n=127
+    "智利甲": ("智利甲春", "智利甲秋"),  # n=106+98
+    "亚冠精英": ("亚冠杯",),  # n=95
+    "国冠杯": ("国际冠军杯",),  # n=38
+    "公开赛杯": ("美公开赛",),  # n=28
+    "欧协联": ("欧会杯",),  # n=24
+    "中北美冠": ("美冠杯",),  # n=20
+    "荷乙": ("荷乙", "荷乙附"),  # n=19
+    "苏足总杯": ("苏总杯",),  # n=19
+    "比甲": ("比甲", "比甲附"),  # n=14
+    "女欧洲杯": ("女欧国杯",),  # n=14
+    "联合会杯": ("洲际杯",),  # n=12
+    "荷甲": ("荷甲", "荷甲附"),  # n=9
+    "欧超杯": ("超霸杯",),  # n=9
+    "葡萄牙杯": ("葡杯",),  # n=8
+    "东亚锦": ("东亚杯",),  # n=8
+    "英甲": ("英甲", "英甲附"),  # n=5（附拆分同族收尾）
     # —— 杯赛词形差——
     "英联赛杯": ("英联杯",),
     "日联赛杯": ("日联杯",),
@@ -340,6 +360,12 @@ class UniverseIndex:
             for a in aways
             for day in days
             for sid in self.by_pair_day.get((h, a, day), [])
+        ]
+
+    def pair_hits_exact(self, home: str, away: str, days: tuple[str, ...]) -> list[str]:
+        """原名精确对命中（不展开别名）——alias 腿佐证判定用（F3/F4）。"""
+        return [
+            sid for day in days for sid in self.by_pair_day.get((home, away, day), [])
         ]
 
     def anchor_hits(
@@ -595,7 +621,14 @@ class _Resolver:
     # -- 四步键 ------------------------------------------------------------
 
     def resolve(self, match: JcMatch) -> LinkOutcome:
-        """①② 名字键（日优先、窗内位移；联赛门定向、全域唯一兜底）。"""
+        """
+        ①② 名字键（日优先、窗内位移；联赛门定向、全域唯一兜底）。
+
+        correctness F3/F4（v10 别名腿）：league_free 兜底只认**原名精确对**
+        命中——别名唯一命中但联赛门不佐证时同名跨俱乐部会过并（独立=竞技
+        族实测），落候选不落链；别名腿命中的链 meta 留 ``alias_matched``
+        旗，strict 门须结算比分佐证（story 7：别名不得自证入严格消费）。
+        """
         index = self._index
         day = (match.last_change,)
         for days, method in (
@@ -605,17 +638,28 @@ class _Resolver:
             hits = index.pair_hits(match.home, match.away, days)
             if not hits:
                 continue
+            exact_hits = set(index.pair_hits_exact(match.home, match.away, days))
             scoped = [
                 sid for sid in hits if index.by_sid[sid].league in match.league_targets
             ]
             if len(scoped) == 1:
-                return LinkOutcome(STATUS_LINKED, sid=scoped[0], method=method)
-            if len(hits) == 1:
+                extra = {} if scoped[0] in exact_hits else {"alias_matched": True}
                 return LinkOutcome(
-                    STATUS_LINKED,
-                    sid=hits[0],
-                    method=method,
-                    meta_extra={"league_free": True},
+                    STATUS_LINKED, sid=scoped[0], method=method, meta_extra=extra
+                )
+            if len(hits) == 1:
+                if hits[0] in exact_hits:
+                    return LinkOutcome(
+                        STATUS_LINKED,
+                        sid=hits[0],
+                        method=method,
+                        meta_extra={"league_free": True},
+                    )
+                # F3：别名腿唯一命中+联赛门空——同名异俱乐部的过并防线
+                return LinkOutcome(
+                    STATUS_AMBIGUOUS,
+                    candidates=(hits[0],),
+                    cause=CAUSE_AMBIGUOUS,
                 )
             return LinkOutcome(
                 STATUS_AMBIGUOUS,
@@ -755,7 +799,8 @@ def _face_row(
     """解析结果 → 表行（含挂因裁定的收尾分支）。"""
     target = index.by_sid.get(outcome.sid or "") if outcome.sid else None
     meta: dict[str, Any] = {"method": outcome.method} if outcome.method else {}
-    meta.update(outcome.meta_extra)
+    if outcome.meta_extra:  # None=无附加（v10 别名旗缺省不占 meta）
+        meta.update(outcome.meta_extra)
     status = outcome.status
     cause = outcome.cause
     if status == STATUS_LINKED and target is not None and outcome.method is not None:
@@ -1263,17 +1308,23 @@ def load_catalog_universe(
 
 
 def _strict_flag(
-    tier: str | None, score_check: str | None, *, league_free: bool = False
+    tier: str | None,
+    score_check: str | None,
+    *,
+    league_free: bool = False,
+    alias_matched: bool = False,
 ) -> int:
     """
     严格消费资格判定（spec §一：跨赛事兜底与派生链须独立佐证）。
 
     联赛门内 tier1/2 双侧直链恒可（双侧名+日+联赛三腿直证）；league_free
     兜底（跨赛事兜底——联赛腿缺席）与 tier3/4 派生链须结算比分相符
-    （独立佐证——比分与队名证据正交）。miss/ambiguous 不适用（调用方置
+    （独立佐证——比分与队名证据正交）。v10 correctness F4：**别名腿命中**
+    的 tier1/2 同须比分佐证——手动变体是外部映射不是双侧直证，未佐证
+    不得自证入严格消费（story 7）。miss/ambiguous 不适用（调用方置
     NULL）。
     """
-    if tier in ("tier1", "tier2") and not league_free:
+    if tier in ("tier1", "tier2") and not league_free and not alias_matched:
         return 1
     return 1 if score_check == "ok" else 0
 
@@ -1421,8 +1472,11 @@ def record_manual_variant(
 
     消费口=目录物化的 pair_hits 别名展开（随 manual_variants_anchor 触发
     重建）；同族未来场次自然自动链。evidence_ref 指向判读证据包（LLM 波
-    工件/人工考据）。
+    工件/人工考据）。自配对（jc==srct）拒绝：pair_hits 原名+别名全积会把
+    同一 sid 计双、唯一判定假歧义（correctness F2）。
     """
+    if jc_name == srct_name:
+        raise ValueError(f"自配对变体无意义且致命中双计: {jc_name}")
     dup = rconn.execute(
         "SELECT 1 FROM jc_srct_manual_variants WHERE jc_name = ? AND srct_name = ?",
         (jc_name, srct_name),
@@ -1581,7 +1635,10 @@ def materialize_jc_srct_catalog(
         duck_con, leagues=target_leagues
     )
     index = UniverseIndex.build_split(iter(full_universe), iter(scoped_universe))
-    index.aliases = load_manual_variants(rconn)  # v10 手动名变体注入
+    # v10 手动名变体注入。锚先于读取（correctness F1，同 bronze 锚纪律）：
+    # 读后取锚会把读取窗口后落账的变体认证为已消费→下轮 noop 陈旧面。
+    manual_variants_anchor = _manual_variants_anchor(rconn)
+    index.aliases = load_manual_variants(rconn)
     if (
         not anchor
         and rconn.execute(
@@ -1600,7 +1657,7 @@ def materialize_jc_srct_catalog(
         _max_kickoff(duck_con, "day_catalog"),
         face_version=FACE_VERSION_V2,
         adjudication_anchor=_adjudication_anchor(rconn),
-        manual_variants_anchor=_manual_variants_anchor(rconn),
+        manual_variants_anchor=manual_variants_anchor,
     )
     if not force:
         noop = _noop_report(
@@ -1633,7 +1690,8 @@ def materialize_jc_srct_catalog(
             strict = _strict_flag(
                 row[12],  # tier
                 row[15],  # score_check
-                league_free=bool(outcome.meta_extra.get("league_free")),
+                league_free=bool((outcome.meta_extra or {}).get("league_free")),
+                alias_matched=bool((outcome.meta_extra or {}).get("alias_matched")),
             )
         if adj is not None:
             before = (row, strict)

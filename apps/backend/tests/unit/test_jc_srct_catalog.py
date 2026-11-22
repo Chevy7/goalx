@@ -1569,3 +1569,102 @@ def test_manual_variants_append_only() -> None:
     with pytest.raises(sqlite3.DatabaseError):
         conn.execute("DELETE FROM jc_srct_manual_variants")
     conn.close()
+
+
+# ---------------------------------------------------------------------------
+# v10 correctness 修复（F2/F3/F4）
+
+
+def test_manual_variant_self_pair_rejected() -> None:
+    """F2：自配对（jc==srct）落账拒绝——原名+别名全积会把同一 sid 计双、
+    唯一判定假歧义降级既有精确链。"""
+    rconn = db.connect_research(":memory:")
+    with pytest.raises(ValueError, match="自配对"):
+        ib.record_manual_variant(
+            rconn,
+            jc_name="尼美根",
+            srct_name="尼美根",
+            evidence_ref="t",
+            decided_by="t",
+        )
+    rconn.close()
+
+
+def test_alias_single_hit_without_league_gate_stays_candidate(tmp_path: Path) -> None:
+    """F3：别名腿唯一命中但联赛门不佐证 → 不走 league_free 兜底（同名跨
+    俱乐部过并防线），落候选待联赛佐证/裁决。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900300",
+        home="尼美根",
+        away="泽沃勒",
+        kickoff="2026-01-08 20:00:00",
+        league="荷甲",
+    )
+    # JC 联赛词表不含荷甲目标（league gate 空）且客名原文可中——只主名走别名
+    seed_jc(
+        store,
+        "800300",
+        home="奈梅亨",
+        away="泽沃勒",
+        league="澳超",  # 联赛门定向不到荷甲行
+        home_id=31,
+        away_id=32,
+        dates=["2026-01-08"],
+    )
+    rconn = db.connect_research(":memory:")
+    ib.record_manual_variant(
+        rconn, jc_name="奈梅亨", srct_name="尼美根", evidence_ref="t", decided_by="t"
+    )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800300")
+    assert row["status"] == "ambiguous"  # 候选不落链（F3）
+    meta = json.loads(row["meta"])
+    assert "900300" in meta["candidates"]
+    rconn.close()
+
+
+def test_alias_link_strict_requires_score(tmp_path: Path) -> None:
+    """F4：别名腿 tier1 不得自证入严格消费——未结算（比分佐证缺）strict=0；
+    结算相符 strict=1（story 7 独立佐证）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900400",
+        home="尼美根",
+        away="兹沃勒",
+        kickoff="2026-01-08 20:00:00",
+        league="荷甲",
+        home_goals=2,
+        away_goals=0,
+    )
+    seed_jc(
+        store,
+        "800400",
+        home="奈梅亨",
+        away="兹沃勒",
+        league="荷甲",
+        home_id=41,
+        away_id=42,
+        dates=["2026-01-08"],
+        score="2:0",
+        settled=False,  # 未结算：无开奖佐证
+    )
+    rconn = db.connect_research(":memory:")
+    ib.record_manual_variant(
+        rconn, jc_name="奈梅亨", srct_name="尼美根", evidence_ref="t", decided_by="t"
+    )
+    ib.record_manual_variant(
+        rconn, jc_name="兹沃勒", srct_name="泽沃勒", evidence_ref="t", decided_by="t"
+    )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800400")
+    assert row["status"] == "linked"
+    assert row["score_check"] == "unsettled"
+    assert row["strict"] == 0  # F4：别名链未佐证不入严格消费
+    rconn.close()
