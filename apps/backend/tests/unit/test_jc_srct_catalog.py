@@ -1668,3 +1668,42 @@ def test_alias_link_strict_requires_score(tmp_path: Path) -> None:
     assert row["score_check"] == "unsettled"
     assert row["strict"] == 0  # F4：别名链未佐证不入严格消费
     rconn.close()
+
+
+def test_unaccounted_miss_rows_gate(tmp_path: Path) -> None:
+    """票 15 预警门：miss/ambiguous 行无 catalog_link 裁决账即计数>0
+    （100% 处置纪律）；全部具名后归零。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(  # 源T 名与 JC 名互为变体且无手动变体 → miss(name_unresolved)
+        duck_con,
+        "900501",
+        home="尼美根",
+        away="泽沃勒",
+        kickoff="2026-01-08 20:00:00",
+        league="荷甲",
+    )
+    seed_jc(
+        store,
+        "800501",
+        home="奈梅亨",
+        away="兹沃勒",
+        league="荷甲",
+        home_id=51,
+        away_id=52,
+        dates=["2026-01-08"],
+    )
+    _report, rconn = build(store, duck_con)
+    assert ib.unaccounted_miss_rows(rconn) == 1  # 无处置账
+    ib.record_adjudication(
+        rconn,
+        subject="800501",
+        kind="catalog_link",
+        decision="confirm",
+        reason="全量处置：源侧缺收",
+        evidence_ref="t",
+        decided_by="t",
+    )
+    assert ib.unaccounted_miss_rows(rconn) == 0
+    rconn.close()

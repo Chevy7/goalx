@@ -2180,6 +2180,9 @@ def identity_observe_run(
                     "settled_unverified_kickoff_exact"
                 ],
                 "odds_api_outbound_window": odds_api_obs,
+                # 票 15 预警门：未处置 miss/ambiguous（100% 处置纪律——
+                # 每个 miss 必须有具名根因账，新缺口即红）
+                "unaccounted_miss_rows": jc_srct_identity.unaccounted_miss_rows(rconn),
             },
             "queue": {
                 "settlement_conflict_review": len(queue["settlement_conflict_review"]),
