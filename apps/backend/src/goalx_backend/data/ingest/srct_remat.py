@@ -74,6 +74,19 @@ def headroom_bytes() -> int:
     return psutil.virtual_memory().available + psutil.swap_memory().free
 
 
+def headroom_gib() -> float | None:
+    """
+    余量护栏判定输入（票 10）：GiB 值；探测 OSError → None。
+
+    None=fail-open 按充足处理（票 13 correctness F1：探测自身不许成为
+    无人值守路径的新死因）——调用方 `g is not None and g < 下限` 才让位。
+    """
+    try:
+        return headroom_bytes() / 1024**3
+    except OSError:
+        return None
+
+
 # remat 消费面（水位快照/门控判据均限此集；shift_entry/夜班台账不是 silver 输入）
 REMAT_DATASETS: tuple[str, ...] = (
     srct.DAY_DATASET,

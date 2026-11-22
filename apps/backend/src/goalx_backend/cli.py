@@ -1884,14 +1884,14 @@ def _cmd_srct_market(
     try:
         with srct_remat.silver_build_lock(store):
             # 票 10 护栏：锁先于余量探测（票 07③ 同序）；不足即让位退出
-            # 不硬跑（OSError fail-open 同票 13 F1——探测自身不许成为新死因）
-            try:
-                headroom = srct_remat.headroom_bytes()
-            except OSError:
-                headroom = srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES
-            if headroom < srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES:
+            # 不硬跑（headroom_gib OSError fail-open，票 13 F1 同语义）
+            gib = srct_remat.headroom_gib()
+            if (
+                gib is not None
+                and gib < srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES / 1024**3
+            ):
                 raise SystemExit(
-                    f"srct-market: 余量 {headroom / 1024**3:.1f}GiB < "
+                    f"srct-market: 余量 {gib:.1f}GiB < "
                     f"{srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES // 1024**3}GiB，"
                     "内存不足让位退出（票 10 护栏；稍后重试）"
                 ) from None

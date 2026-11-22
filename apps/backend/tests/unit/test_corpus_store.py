@@ -380,6 +380,48 @@ def test_remat_lock_dead_pid_fast_takeover_audited(tmp_path: Path) -> None:
         assert audits[0]["old_holder_pid"] == child.pid
         assert audits[0]["old_run_token"] == "dead-token"
         assert audits[0]["new_holder_pid"] == os.getpid()
+        assert audits[0]["new_holder_run_token"] == "new"  # 谁=本轮可追（Spec 轴）
+    finally:
+        store.close()
+
+
+def test_takeovers_table_legacy_shape_upgraded(tmp_path: Path) -> None:
+    """首版 takeovers 表（无 new_holder_run_token 列，批内已建库形态）连接
+    即补列——接管审计可写全（迁移钉死，v38 原地补列同教训）。"""
+    root = tmp_path / "corpus"
+    seed = CorpusStore(root)
+    seed.ensure_tree()  # checkpoint.db 落盘（连接惰性建表）
+    seed.close()
+    import sqlite3
+
+    conn = sqlite3.connect(root / "checkpoint.db")
+    conn.execute(
+        "DROP TABLE srct_remat_lock_takeovers"  # 建出首版无列形态
+    )
+    conn.execute(
+        """
+        CREATE TABLE srct_remat_lock_takeovers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            taken_at TEXT NOT NULL,
+            new_holder_pid INTEGER NOT NULL,
+            old_holder_pid INTEGER,
+            old_started_at TEXT,
+            old_run_token TEXT,
+            reason TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+    store = CorpusStore(root)  # 连接即 _ensure_takeovers_token_column
+    try:
+        cols = {
+            row[1]
+            for row in store._checkpoint().execute(
+                "PRAGMA table_info(srct_remat_lock_takeovers)"
+            )
+        }
+        assert "new_holder_run_token" in cols
     finally:
         store.close()
 
