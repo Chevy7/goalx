@@ -139,15 +139,20 @@ def test_list_process_cmdlines_parses_and_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """pgrep "PID 命令行" 解析；非零退出/二进制缺席/超时一律 ProbeError。"""
+    argv_seen: list[str] = []
 
     def fake_run_ok(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        # macOS pgrep -fl 输出形如 "PID 命令行"（单空格分隔；无空格行=壳行跳过）
+        # macOS pgrep -a -fl 输出形如 "PID 命令行"（单空格分隔；无空格行=壳行跳过）
+        argv_seen.extend(str(part) for part in args[0])
         return subprocess.CompletedProcess(
             args, 0, "123 /bin/launchd\n456 /venv/bin/python -m x\nbogus\n", ""
         )
 
     monkeypatch.setattr(wd.subprocess, "run", fake_run_ok)
     assert wd.list_process_cmdlines() == ["/bin/launchd", "/venv/bin/python -m x"]
+    # -a 纳入祖先进程：macOS pgrep 默认排除自身与全部祖先——serve 内定拍的
+    # 祖先即调度进程，缺 -a 则永远判缺席（2026-11-23 实录 68 周期全误报）
+    assert argv_seen[1:] == ["-a", "-fl", ".*"]
 
     def fake_run_norc(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 1, "", "")
@@ -508,7 +513,8 @@ def test_pull_up_stack_spawn_error(tmp_path: Path) -> None:
 def test_main_probe_and_cycle(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """手动入口：--probe 只读报态；缺省跑一周期（JSON 出参同源）。"""
+    """手动入口：--probe 只读报态；缺省跑一周期（JSON 出参同源）。外部入口
+    （launchd 同款）必须开启「仅缺调度进程」自愈。"""
     monkeypatch.setattr(
         wd,
         "probe_stack",
@@ -519,24 +525,33 @@ def test_main_probe_and_cycle(
     assert payload["status"] == wd.HEALTHY
     assert payload["missing"] == []
 
+    seen: list[dict[str, Any]] = []
     monkeypatch.setattr(
-        wd, "run_watchdog_cycle", lambda: {"state": wd.PARTIAL, "action": "hold"}
+        wd,
+        "run_watchdog_cycle",
+        lambda **kwargs: seen.append(kwargs) or {"state": wd.PARTIAL, "action": "hold"},
     )
     assert wd.main() == 0
     assert json.loads(capsys.readouterr().out) == {
         "state": wd.PARTIAL,
         "action": "hold",
     }
+    assert seen == [{"schedules_selfheal": True}]
 
 
 def test_stack_watchdog_flow_is_thin_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """flow 薄壳：裸编排体（.fn）直通 run_watchdog_cycle 返回体。"""
+    """flow 薄壳：裸编排体（.fn）直通 run_watchdog_cycle 返回体；serve 内
+    路径不开自愈（宿主在时它才在跑，且内部视角不许有拉起权）。"""
+    seen: list[dict[str, Any]] = []
     monkeypatch.setattr(
-        wd, "run_watchdog_cycle", lambda: {"state": wd.HEALTHY, "action": "noop"}
+        wd,
+        "run_watchdog_cycle",
+        lambda **kwargs: seen.append(kwargs) or {"state": wd.HEALTHY, "action": "noop"},
     )
     assert flows.stack_watchdog_flow.fn() == {"state": wd.HEALTHY, "action": "noop"}
+    assert seen == [{}]
 
 
 def test_main_rc_semantics(
@@ -546,14 +561,18 @@ def test_main_rc_semantics(
     monkeypatch.setattr(
         wd,
         "run_watchdog_cycle",
-        lambda: {"state": "probe-error", "action": "none", "error": "pgrep rc=1"},
+        lambda **kwargs: {
+            "state": "probe-error",
+            "action": "none",
+            "error": "pgrep rc=1",
+        },
     )
     assert wd.main() == 1
     capsys.readouterr()
     monkeypatch.setattr(
         wd,
         "run_watchdog_cycle",
-        lambda: {
+        lambda **kwargs: {
             "state": wd.DEAD,
             "action": "pullup",
             "outcome": "spawn-error:FileNotFoundError(2)",
@@ -564,7 +583,9 @@ def test_main_rc_semantics(
     assert wd.main() == 1
     capsys.readouterr()
     monkeypatch.setattr(
-        wd, "run_watchdog_cycle", lambda: {"state": wd.HEALTHY, "action": "noop"}
+        wd,
+        "run_watchdog_cycle",
+        lambda **kwargs: {"state": wd.HEALTHY, "action": "noop"},
     )
     assert wd.main() == 0
     capsys.readouterr()
@@ -574,3 +595,143 @@ def test_main_rc_semantics(
         lambda: _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD, GOALX_API_CMD]),
     )
     assert wd.main(probe_only=True) == 0
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-23 仅缺调度进程自愈（外部入口专属；serve 内路径不开）
+
+
+def _schedules_dead() -> wd.StackHealth:
+    """prefect server + API 在役、仅调度进程缺席（2026-11-23 06:18 实录形态）。"""
+    return _health([GOALX_SERVER_CMD, GOALX_API_CMD])
+
+
+def _selfheal_cycle(
+    tmp_path: Path,
+    *,
+    probe: Callable[[], wd.StackHealth],
+    spawn: Callable[[], wd.PullupResult] = _boom_spawn,
+) -> dict[str, object]:
+    """开自愈的一周期快捷口（维护标记指向 tmp——测试绝不触真实标记路径）。"""
+    return wd.run_watchdog_cycle(
+        probe=probe,
+        spawn=spawn,
+        log_path=tmp_path / "watchdog.log",
+        lock_path=tmp_path / "watchdog.lock",
+        now=NOW,
+        schedules_selfheal=True,
+        hold_path=tmp_path / "watchdog.hold",
+    )
+
+
+def test_cycle_schedules_only_holds_without_selfheal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """serve 内路径（缺省不开自愈）：仅缺调度进程仍只告警，且不触标记路径。"""
+
+    def _boom_marker() -> Path:
+        raise AssertionError("未开自愈不得解析维护标记路径")
+
+    monkeypatch.setattr(wd, "hold_marker_path", _boom_marker)
+    out = wd.run_watchdog_cycle(
+        probe=_schedules_dead,
+        spawn=_boom_spawn,
+        log_path=tmp_path / "watchdog.log",
+        now=NOW,
+    )
+    assert out["action"] == "hold"
+    assert out["missing"] == [wd.SCHEDULES]
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_schedules_only_pulls_up_when_enabled(tmp_path: Path) -> None:
+    """外部入口开自愈：仅缺调度进程→走 dead 同款锁内拉起+落账，原因可辨。"""
+    spawned: list[int] = []
+
+    def spawn() -> wd.PullupResult:
+        spawned.append(1)
+        return wd.PullupResult("up", 5151, wd.HEALTHY)
+
+    out = _selfheal_cycle(tmp_path, probe=_schedules_dead, spawn=spawn)
+    assert spawned == [1]
+    assert out == {
+        "state": wd.PARTIAL,
+        "action": "pullup",
+        "outcome": "up",
+        "pid": 5151,
+        "state_after": wd.HEALTHY,
+    }
+    line = (tmp_path / "watchdog.log").read_text(encoding="utf-8")
+    assert "event=pullup reason=schedules-only outcome=up pid=5151(pgid)" in line
+    # 晨检第 31 项只认 event=pullup：自愈拉起同样计入
+    assert wd.count_recent_pullups(tmp_path / "watchdog.log", now=NOW) == 1
+
+
+def test_cycle_selfheal_is_narrow_to_schedules_only(tmp_path: Path) -> None:
+    """自愈只认「恰好缺调度进程」：调度+API 同缺仍只告警（不扩红线）。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([GOALX_SERVER_CMD])
+
+    out = _selfheal_cycle(tmp_path, probe=probe)
+    assert out["action"] == "hold"
+    assert out["missing"] == [wd.SCHEDULES, wd.API]
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_schedules_only_hold_marker_blocks(tmp_path: Path) -> None:
+    """维护标记在场=不自愈（崩溃与计划内停调度在进程面上不可区分——
+    计划内停调度的显式出口）；不落账。"""
+    (tmp_path / "watchdog.hold").touch()
+    out = _selfheal_cycle(tmp_path, probe=_schedules_dead)
+    assert out["action"] == "hold"
+    assert out["missing"] == [wd.SCHEDULES]
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_schedules_only_recheck_runner_alive_aborts(tmp_path: Path) -> None:
+    """锁内重探见调度进程在役（他方已拉起）=abort，绝不双 Runner。"""
+    states: Iterator[wd.StackHealth] = iter(
+        [
+            _schedules_dead(),
+            _health([GOALX_SERVER_CMD, GOALX_SCHEDULES_CMD, GOALX_API_CMD]),
+        ]
+    )
+    out = _selfheal_cycle(tmp_path, probe=lambda: next(states))
+    assert out == {"state": wd.PARTIAL, "action": "abort", "recheck": wd.HEALTHY}
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_schedules_only_foreign_stack_blocks(tmp_path: Path) -> None:
+    """多栈防线对自愈同样生效：异己 goalx 栈在场即拒绝拉起（hold+清单落账）。"""
+
+    def probe() -> wd.StackHealth:
+        return _health([GOALX_SERVER_CMD, GOALX_API_CMD, FOREIGN_SCHEDULES_CMD])
+
+    out = _selfheal_cycle(tmp_path, probe=probe)
+    assert out["action"] == "hold"
+    assert out["state"] == wd.PARTIAL
+    foreign = cast("list[str]", out["foreign"])
+    assert len(foreign) == 1
+    assert "event=foreign-hold" in (tmp_path / "watchdog.log").read_text(
+        encoding="utf-8"
+    )
+    assert wd.count_recent_pullups(tmp_path / "watchdog.log", now=NOW) == 0
+
+
+def test_cycle_dead_recheck_runner_only_alive_aborts(tmp_path: Path) -> None:
+    """dead 锁内重探收紧：只要本 venv 调度进程在役即中止——原判据要求
+    server+调度同时在役，调度在而 server 缺时会再拉一个 Runner。"""
+    states: Iterator[wd.StackHealth] = iter(
+        [_health([]), _health([GOALX_SCHEDULES_CMD])]
+    )
+
+    out = wd.run_watchdog_cycle(
+        probe=lambda: next(states),
+        spawn=_boom_spawn,
+        log_path=tmp_path / "watchdog.log",
+        lock_path=tmp_path / "watchdog.lock",
+        now=NOW,
+    )
+    assert out == {"state": wd.DEAD, "action": "abort", "recheck": wd.PARTIAL}
+    assert not (tmp_path / "watchdog.log").exists()

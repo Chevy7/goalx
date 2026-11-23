@@ -9,7 +9,14 @@ serve 栈守护（edge-correct-20261118 票 15）：防晚间死亡丢整晚拍�
 - healthy：三进程全在，no-op（debug 一行，常态静默）；
 - partial：任一在、任一缺——**零动作**+WARNING（含存活进程清单）。红线
   （2026-09-22 多栈事故先例）：``task serve-schedules`` 不做存量判别，
-  serve 存活时再拉起=双 Runner 抢活；部分存活只告警待人，绝不自动补；
+  serve 存活时再拉起=双 Runner 抢活；部分存活只告警待人，绝不自动补。
+  **唯一例外**（2026-11-23）：外部入口 ``main``（launchd）打开
+  ``schedules_selfheal``——**恰好只缺调度进程**（prefect server 与 API 在役）
+  时走 dead 同一套锁内拉起，落账 ``reason=schedules-only``。调度进程单独
+  死亡时原只能告警（实录：06:18 被外部信号停掉后断档 2h50m、漏 7 拍，
+  看门狗连报 5 次「部分存活」零动作）。serve 内定拍不开此开关。计划内
+  停调度（如改迁移的开发期）先建维护标记 ``.scratch/watchdog.hold``：
+  标记在场则例外不生效——崩溃与人为停机在进程面上无法区分；
 - dead：三进程全无——**flock 拉起互斥**（``.scratch/watchdog.lock``，
   持锁跨 spawn+确认窗；锁内重探见 serve 组件在役即 abort——他方已拉起）
   → **异己 goalx 栈守卫**（任一 venv 的 goalx 实体在场即 hold 拒绝，
@@ -23,10 +30,15 @@ goalx 专端口 4201 只是旁证）：goalx 三组件的实体进程命令行�
 venv 路径（本模块运行所在 ``sys.prefix``，如 ``/…/goalx/.venv``）与组件
 签名——ditto 的 prefect server / uv·task 包装进程（``uv run --no-sync
 python -m …``）不含该路径，天然排除，只认 venv 解释器起的实体进程。
+``pgrep`` 须带 ``-a``：macOS 默认排除自身与全部祖先进程，serve 内定拍的
+祖先正是调度进程——不带则内部视角恒判调度缺席（2026-11-23 实录 68 个
+周期全报 ``missing: ['schedules']``，同刻外部探测健康）。
 
 watchdog 自身跑在 serve 进程里，deployment 路径能观察到的常态是 healthy
-或 partial（server+schedules 缺席 API）；dead 分支服务外部触发
-（``goalx watchdog`` 演练、未来 launchd/远端）与判定口径漂移兜底。
+或 partial（server+schedules 缺席 API），且**不开** ``schedules_selfheal``：
+宿主就是调度进程，它不在时定拍也不在；内部视角不许有拉起权。dead 与
+「仅缺调度进程」两个拉起面都服务外部触发（launchd 每 30 分钟、
+``goalx watchdog`` 演练）。
 """
 
 from __future__ import annotations
@@ -79,6 +91,12 @@ _POLL_SECONDS = 3.0
 WATCHDOG_LOG_NAME = "watchdog.log"
 _LOCK_NAME = "watchdog.lock"
 _FOREIGN_LEDGER_MAX_CHARS = 400
+
+#: 仅缺调度进程的拉起原因（watchdog.log ``event=pullup reason=`` 取值，与 dead 同形）
+SCHEDULES_ONLY = "schedules-only"
+
+#: 维护标记文件名：在场=仅缺调度进程也不自愈（计划内停调度的显式出口）
+HOLD_NAME = "watchdog.hold"
 
 
 class ProbeError(RuntimeError):
@@ -170,7 +188,12 @@ def classify_stack(cmdlines: Sequence[str], *, venv_marker: str) -> StackHealth:
 
 def list_process_cmdlines() -> list[str]:
     """
-    Pgrep 全量进程命令行（``pgrep -fl '.*'``，"PID 命令行"逐行取命令行）。
+    Pgrep 全量进程命令行（``pgrep -a -fl '.*'``，"PID 命令行"逐行取命令行）。
+
+    ``-a`` 纳入祖先进程：macOS pgrep 默认排除自身与**全部祖先**——serve 进程
+    内的定拍跑在调度进程的子进程里，调度进程正是它 pgrep 的祖先，缺 ``-a``
+    则恒判 ``schedules`` 缺席（2026-11-23 实录：serve 内 68 个周期全报
+    ``missing: ['schedules']``，外部探测同刻健康）。
 
     非零退出/超时/pgrep 缺席一律 ProbeError——枚举不可用≠无进程，调用方
     fail-closed 零动作，不得把失败当空清单去拉起。
@@ -180,7 +203,7 @@ def list_process_cmdlines() -> list[str]:
         raise ProbeError("pgrep 不在 PATH（which 解析失败）")
     try:
         result = subprocess.run(  # noqa: S603 which 解析后的固定参数只读枚举
-            [pgrep, "-fl", ".*"],
+            [pgrep, "-a", "-fl", ".*"],
             capture_output=True,
             text=True,
             errors="replace",
@@ -219,6 +242,11 @@ def watchdog_log_path() -> Path:
 def pullup_lock_path() -> Path:
     """拉起互斥锁文件路径（主仓库 .scratch/watchdog.lock）。"""
     return default_repo_root() / ".scratch" / _LOCK_NAME
+
+
+def hold_marker_path() -> Path:
+    """维护标记路径（主仓库 .scratch/watchdog.hold；在场=仅缺调度进程也不拉起）。"""
+    return default_repo_root() / ".scratch" / HOLD_NAME
 
 
 @contextmanager
@@ -334,14 +362,22 @@ def run_watchdog_cycle(
     log_path: Path | None = None,
     lock_path: Path | None = None,
     now: datetime | None = None,
+    schedules_selfheal: bool = False,
+    hold_path: Path | None = None,
 ) -> dict[str, object]:
     """
     一个守护周期：探测 → 三态行动（deployment 定拍与手动触发共用入口）。
 
     - healthy：no-op（debug 一行——常态静默，serve 日志不涨）；
-    - partial：零动作 + WARNING（存活清单供人工；红线：不自动补）；
+    - partial：零动作 + WARNING（存活清单供人工；红线：不自动补）。
+      **唯一例外**：``schedules_selfheal=True`` 且恰好只缺调度进程（prefect
+      server 与 API 在役）——走 dead 同一套锁内拉起，落账
+      ``reason=schedules-only``。该开关**只由外部入口** ``main`` 打开：serve
+      内定拍的宿主就是调度进程，它不在时定拍也不在，且内部视角不许有拉起
+      权。维护标记在场（``hold_path``，缺省 ``hold_marker_path()``）则例外
+      不生效——崩溃与计划内停调度在进程面上无法区分；
     - dead：flock 拉起互斥（持锁跨 spawn+确认窗，并发周期串行化）→
-      锁内重探（见 serve 组件在役即 abort——他方已拉起，防双栈）→
+      锁内重探（见调度进程在役即 abort——他方已拉起，防双栈）→
       异己 goalx 栈（任一 venv 实体）在场即 hold 拒绝（多栈防线）→
       拉起 + 落账；
     - 探测失败：零动作（fail-closed——枚举不可用不得盲拉起）。
@@ -356,51 +392,98 @@ def run_watchdog_cycle(
     if health.status == HEALTHY:
         logger.debug("watchdog: 栈健康（{} 全在役）", "/".join(health.alive))
         return {"state": HEALTHY, "action": "noop", "alive": list(health.alive)}
+    lock = lock_path if lock_path is not None else pullup_lock_path()
     if health.status == PARTIAL:
-        logger.warning(
-            "watchdog: 栈部分存活——零动作（部分存活不动，防多栈/孤儿 Runner），"
-            + "缺席 {}；存活进程：{}",
-            list(health.missing),
-            list(health.evidence),
+        reason = _schedules_only_reason(
+            health, enabled=schedules_selfheal, hold=hold_path
         )
-        return {
-            "state": PARTIAL,
-            "action": "hold",
-            "alive": list(health.alive),
-            "missing": list(health.missing),
-            "evidence": list(health.evidence),
-        }
-    return _locked_dead_action(
+        if reason is None:
+            logger.warning(
+                "watchdog: 栈部分存活——零动作（部分存活不动，防多栈/孤儿 Runner），"
+                + "缺席 {}；存活进程：{}",
+                list(health.missing),
+                list(health.evidence),
+            )
+            return {
+                "state": PARTIAL,
+                "action": "hold",
+                "alive": list(health.alive),
+                "missing": list(health.missing),
+                "evidence": list(health.evidence),
+            }
+        return _locked_pullup_action(
+            probe=probe,
+            spawn=spawn,
+            log=resolved_log,
+            lock=lock,
+            now=resolved_now,
+            reason=reason,
+            state=PARTIAL,
+        )
+    return _locked_pullup_action(
         probe=probe,
         spawn=spawn,
         log=resolved_log,
-        lock=lock_path if lock_path is not None else pullup_lock_path(),
+        lock=lock,
         now=resolved_now,
+        reason=DEAD,
+        state=DEAD,
     )
 
 
-def _locked_dead_action(
+def _schedules_only_reason(
+    health: StackHealth, *, enabled: bool, hold: Path | None
+) -> str | None:
+    """
+    仅缺调度进程且自愈已开 → 拉起原因；其余一律 None（维持只告警）。
+
+    维护标记在场即 None（计划内停调度的显式出口，移除标记即恢复自愈）。
+    标记路径只在本分支解析——未开自愈/非本形态不触文件系统。
+    """
+    if not enabled or health.missing != (SCHEDULES,):
+        return None
+    resolved_hold = hold if hold is not None else hold_marker_path()
+    if resolved_hold.exists():
+        logger.warning(
+            "watchdog: 维护标记在场（{}）——调度进程缺席不拉起；移除标记即恢复自愈",
+            resolved_hold,
+        )
+        return None
+    return SCHEDULES_ONLY
+
+
+def _locked_pullup_action(
     *,
     probe: Callable[[], StackHealth],
     spawn: Callable[[], PullupResult],
     log: Path,
     lock: Path,
     now: datetime,
+    reason: str,
+    state: str,
 ) -> dict[str, object]:
-    """死态处置：拉起互斥锁内「重探 → 异己守卫 → spawn+确认窗 → 落账」。"""
+    """
+    拉起处置：互斥锁内「重探 → 异己守卫 → spawn+确认窗 → 落账」。
+
+    dead 与仅缺调度进程共用。``reason`` 进账（dead / schedules-only）；
+    ``state`` 为首探栈态，出参与日志如实——仅缺调度进程不是 dead。
+    """
     with _flock_exclusive(lock):
         try:
             recheck = probe()
         except ProbeError as exc:
-            logger.error("watchdog dead 锁内重探失败，零动作（fail-closed）：{}", exc)
+            logger.error("watchdog 锁内重探失败，零动作（fail-closed）：{}", exc)
             return {"state": "probe-error", "action": "none", "error": str(exc)}
-        if _serve_up(recheck):
+        if SCHEDULES in recheck.alive:
+            # 本 venv 调度进程在役=已有 Runner 领活，再拉即双 Runner——不问
+            # server 是否在役（2026-11-23 收紧：原判据要求 server+调度同在，
+            # 调度在而 server 缺时会再拉一个）
             logger.warning(
-                "watchdog: dead 锁内重探见 serve 组件在役（{}）——中止拉起"
+                "watchdog: 锁内重探见调度进程在役（{}）——中止拉起"
                 + "（他方已拉起，防双栈）",
                 recheck.status,
             )
-            return {"state": DEAD, "action": "abort", "recheck": recheck.status}
+            return {"state": state, "action": "abort", "recheck": recheck.status}
         if recheck.foreign:
             logger.warning(
                 "watchdog: 异己 goalx 栈在场（任一 venv 实体）——拒绝拉起"
@@ -418,11 +501,16 @@ def _locked_dead_action(
                 ),
             )
             return {
-                "state": DEAD,
+                "state": state,
                 "action": "hold",
                 "foreign": list(recheck.foreign),
             }
-        logger.warning("watchdog: 栈全死（三进程皆无）——task serve-schedules 拉起")
+        logger.warning(
+            "watchdog: {}——task serve-schedules 拉起",
+            "栈全死（三进程皆无）"
+            if reason == DEAD
+            else "仅调度进程缺席（prefect server/API 在役）",
+        )
         try:
             result = spawn()
         except (
@@ -441,12 +529,12 @@ def _locked_dead_action(
         now=now,
         event="pullup",
         detail=(
-            f"reason={DEAD} outcome={result.outcome}"
+            f"reason={reason} outcome={result.outcome}"
             + f" pid={pid_note} state_after={result.state_after}"
         ),
     )
     return {
-        "state": DEAD,
+        "state": state,
         "action": "pullup",
         "outcome": result.outcome,
         "pid": result.pid,
@@ -482,7 +570,9 @@ def main(probe_only: bool = False) -> int:
         }
         rc = 0
     else:
-        payload = run_watchdog_cycle()
+        # 外部入口（launchd 每 30 分钟/手动演练）：唯一打开「仅缺调度进程」
+        # 自愈的地方——serve 内定拍走 flows 的无参调用，保持只告警
+        payload = run_watchdog_cycle(schedules_selfheal=True)
         failed = payload.get("state") == "probe-error" or str(
             payload.get("outcome", "")
         ).startswith("spawn-error")
