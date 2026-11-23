@@ -211,6 +211,11 @@ _CLUBELO = DatasetSpec(
             action="store_true",
         ),
     ),
+    # 默认停排（2026-11-23）：api.clubelo.com 全网不可达（票 74 终局「API
+    # 服务端死亡」，Elo 唯一通路=票 78 elo_self），日拍自 11-11 起每天必败，
+    # 红面成噪音。留门：接口恢复可达后翻回 resume=True 并重启 serve；
+    # ``--only clubelo-sync`` 与 CLI 子命令仍可显式调用。
+    resume=False,
 )
 
 _TM_COACH = DatasetSpec(

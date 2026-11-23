@@ -20,6 +20,11 @@ serve 清单金标 = 手写 wiring 时代末态（17 deployment，名与 cron �
 （10-30 重启后 Prefect 注册 17 面实证）。test_resume_derivation 加
 覆盖不变量：build_deployments 的每一面必须恰归 RESUME ∪ DEAD——
 新增面漏登记清单时此处红，防同族再犯。
+
+2026-11-23 撤采：clubelo-sync 翻 resume=False 进判死清单——
+api.clubelo.com 全网不可达（票 74 终局「API 服务端死亡」，Elo 唯一
+通路=票 78 elo_self），日拍每天必败成噪音；``--only`` 显式入口保留，
+接口恢复可达即翻回。
 """
 
 from __future__ import annotations
@@ -153,7 +158,12 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "gold-rebuild",
         "anchor-sentinel-capture",
     }
-    assert datasets.dead_names() == ("srcb-collect", "eu-odds-closing", "weekly-agent")
+    assert datasets.dead_names() == (
+        "clubelo-sync",
+        "srcb-collect",
+        "eu-odds-closing",
+        "weekly-agent",
+    )
 
 
 def test_u11_specs_cron_and_checkpoint_tables() -> None:

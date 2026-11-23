@@ -30,7 +30,7 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 
 ## 2. 定时调度（19 个服务 deployment，Asia/Shanghai）
 
-全量装配 21 项，默认服务 19 项，其余 2 项已停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；serve 仍注册、恢复清单排除）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄。
+全量装配 27 项，默认服务 23 项，其余 4 项已停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；`weekly-agent`——2026-11-21 起须显式恢复；`clubelo-sync`——2026-11-23 停排，源 API 全网不可达、票 74 已判终局，Elo 唯一通路为票 78 `elo_self`；均保留 `--only` 显式注册入口）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄。
 
 组合任务（`schedules.py` 手写装配）：
 
@@ -52,7 +52,7 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 | srct-night | `0 1 * * *` | 源T 夜间批量回填推进（预算/熔断/断点续传，摘要落语料台账） | 语料请求预算 |
 | official-reconcile | `30 8 * * *` | 赛果日终审计（双参照源，不落事实；pending_manual 告警） | 0 |
 | understat-sync | `20 9 * * *` | Understat xG 特征（五大当前季） | 0 |
-| clubelo-sync | `10 9 * * *` | Clubelo Elo 每日快照（单请求全量） | 0 |
+| clubelo-sync | `10 9 * * *` | Clubelo Elo 每日快照（单请求全量）——**默认停排**（2026-11-23：`api.clubelo.com` 全网不可达，票 74 终局；接口恢复后翻回 `resume=True`） | 0 |
 | odds-anchor-dense | `*/5 * * * *` | 双锚临场采样（零候选零请求；开售轮询带除外） | 0 |
 | track2-snapshots | `*/10 * * * *` | track2 时点采样（开球前 24h/12h，零候选零请求） | 0 |
 | intel-collect | `40 10,22 * * *` | 情报采集（内部推导 + 伤停源） | 0 |
