@@ -648,3 +648,36 @@ def pending_result_count(conn: sqlite3.Connection, now: datetime | None = None) 
         (current,),
     ).fetchone()
     return int(row["n"]) if row is not None else 0
+
+
+def final_scores(conn: sqlite3.Connection) -> dict[int, tuple[int, int]]:
+    """
+    官方完场比分映射（match_id → 主客，票 16 身份面第二结算佐证源）。
+
+    行级门槛走 :class:`UniformObservation` 单源谓词（correctness F1）：
+    隔离行（winFlag 与比分不自洽等待人工）与 Refund/取消 void 行**不
+    入证**——终态数字比分不等于可信终态。同场重复观测应一致（官方
+    终态不可变）；比分冲突=数据异常，fail-closed 整场剔除——消费侧
+    维持无证（unsettled），不取任一侧。
+    """
+    rows = conn.execute(
+        "SELECT * FROM uniform_result_observations WHERE result_status = '2'"
+    ).fetchall()
+    seen: dict[int, tuple[int, int]] = {}
+    conflicts: set[int] = set()
+    for row in rows:
+        obs = UniformObservation.from_row(row)
+        # final 只钉 home 侧；任一侧缺失不静默补 0（缺一=无完场证）
+        if (
+            not obs.final
+            or obs.home_goals is None
+            or obs.away_goals is None
+            or obs.void
+            or obs.reject_reason is not None
+        ):
+            continue
+        mid, score = obs.match_id, (obs.home_goals, obs.away_goals)
+        if mid in seen and seen[mid] != score:
+            conflicts.add(mid)
+        seen[mid] = score
+    return {mid: score for mid, score in seen.items() if mid not in conflicts}

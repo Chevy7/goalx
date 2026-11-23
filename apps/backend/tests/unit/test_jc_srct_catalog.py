@@ -1862,3 +1862,217 @@ def test_unaccounted_miss_rows_pending_and_defer(tmp_path: Path) -> None:
     )
     assert ib.unaccounted_miss_rows(rconn) == 0
     rconn.close()
+
+
+def test_uniform_finals_settle_unsettled_rows(tmp_path: Path) -> None:
+    """票 16：JC 归档无开奖组合（归档早于发布）但官方彩果流已完场 →
+    uniform 比分替代归档截面对账 → ok+meta 落痕；换向路径同判。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900801",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-09-26 21:00:00",
+        league="英超",
+        home_goals=0,
+        away_goals=2,
+    )
+    seed_jc(  # 归档截面 0:0（赛中）无组合佐证；uniform 终场 0:2 → ok
+        store,
+        "800801",
+        home="甲队",
+        away="乙队",
+        league="英超",
+        home_id=81,
+        away_id=82,
+        dates=["2026-09-26"],
+        score="0:0",
+        settled=False,
+    )
+    seed_catalog(
+        duck_con,
+        "900802",
+        home="丙队",
+        away="丁队",
+        kickoff="2026-09-26 21:00:00",
+        league="英超",
+        home_goals=2,
+        away_goals=0,
+    )
+    seed_jc(  # 归档截面 1:0；uniform 记 0:2 = 源 2:0 换向 → ok+旗
+        store,
+        "800802",
+        home="丙队",
+        away="丁队",
+        league="英超",
+        home_id=83,
+        away_id=84,
+        dates=["2026-09-26"],
+        score="1:0",
+        settled=False,
+    )
+    seed_catalog(
+        duck_con,
+        "900803",
+        home="戊队",
+        away="己队",
+        kickoff="2026-09-26 21:00:00",
+        league="英超",
+        home_goals=1,
+        away_goals=1,
+    )
+    seed_jc(  # 无组合且 uniform 无证 → unsettled 维持
+        store,
+        "800803",
+        home="戊队",
+        away="己队",
+        league="英超",
+        home_id=85,
+        away_id=86,
+        dates=["2026-09-26"],
+        score="1:1",
+        settled=False,
+    )
+    seed_catalog(
+        duck_con,
+        "900804",
+        home="庚队",
+        away="辛队",
+        kickoff="2026-09-26 21:00:00",
+        league="英超",
+        home_goals=3,
+        away_goals=1,
+    )
+    seed_jc(  # payload 自带组合佐证（比分 3:1）→ JC 路径不受 uniform 影响
+        store,
+        "800804",
+        home="庚队",
+        away="辛队",
+        league="英超",
+        home_id=87,
+        away_id=88,
+        dates=["2026-09-26"],
+        score="3:1",
+        settled=True,
+    )
+
+    finals = {800801: (0, 2), 800802: (0, 2), 800804: (0, 0)}
+    report, rconn = build(store, duck_con, uniform_finals=finals)
+    r1, r2, r3, r4 = (
+        v2row(rconn, mid) for mid in ("800801", "800802", "800803", "800804")
+    )
+
+    assert r1["score_check"] == "ok"
+    assert json.loads(r1["meta"])["settle_evidence"] == "uniform"
+    assert r2["score_check"] == "ok"
+    assert json.loads(r2["meta"])["orientation_swap"] is True
+    assert r2["meta"].find("settle_evidence") > 0
+    assert r3["score_check"] == "unsettled"  # 双无证 → 挂起不变
+    assert "settle_evidence" not in json.loads(r3["meta"])
+    assert r4["score_check"] == "ok"  # JC 自证优先，uniform 同场分歧不扰动
+    assert "settle_evidence" not in json.loads(r4["meta"])
+    assert report["jc_rows"]["uniform_settled"] == 2
+    rconn.close()
+
+
+def test_uniform_finals_anchor_breaks_noop(tmp_path: Path) -> None:
+    """票 16 指纹纪律：完场证更新（map 变化）→ 非 noop 重建（词表批
+    同构——防证据演进被 noop 遮蔽成陈旧面）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900811",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-09-27 21:00:00",
+        league="英超",
+        home_goals=1,
+        away_goals=0,
+    )
+    seed_jc(
+        store,
+        "800811",
+        home="甲队",
+        away="乙队",
+        league="英超",
+        home_id=91,
+        away_id=92,
+        dates=["2026-09-27"],
+        score="1:0",
+        settled=False,
+    )
+
+    rconn = db.connect_research(":memory:")
+    try:
+        ib.materialize_jc_srct_catalog(rconn, store, duck_con)  # 无证基线
+        noop = ib.materialize_jc_srct_catalog(rconn, store, duck_con)  # 同输入
+        assert noop["mode"] == "noop"
+        # 官方完场证到达 → 指纹变 → 重建（非 noop），unsettled → ok
+        rebuilt = ib.materialize_jc_srct_catalog(
+            rconn, store, duck_con, uniform_finals={800811: (1, 0)}
+        )
+        assert rebuilt["mode"] == "build"
+        assert v2row(rconn, "800811")["score_check"] == "ok"
+    finally:
+        rconn.close()
+
+
+def test_uniform_override_ignores_non_ascii_sid(tmp_path: Path) -> None:
+    """correctness F2：'²' 可过 str.isdigit 但炸 int()——isascii 同闸
+    （weekly_agent 先例）。面构建不崩，该行不被 uniform settle。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900821",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-09-27 21:00:00",
+        league="英超",
+    )
+    store.append_bronze(
+        "jc",
+        "sp_history",
+        [
+            {
+                "provider": "jc",
+                "dataset": "sp_history",
+                "sid": "908²01",  # Unicode 上标数字——不进 int() 桥
+                "fetched_at": "2026-11-21T00:00:00+00:00",
+                "parser_version": "jc_sp_v1",
+                "raw_sha": "",
+                "payload": {
+                    "isCancel": 0,
+                    "oddsHistory": {
+                        "matchId": "908²01",
+                        "homeTeamAllName": "甲队",
+                        "homeTeamAbbName": "甲队",
+                        "awayTeamAllName": "乙队",
+                        "awayTeamAbbName": "乙队",
+                        "homeTeamId": 95,
+                        "awayTeamId": 96,
+                        "leagueAbbName": "英超",
+                        "leagueAllName": "英超",
+                        "leagueId": "1",
+                        "hadList": [
+                            {"updateDate": "2026-09-27", "updateTime": "12:00:00"}
+                        ],
+                    },
+                    "matchResultList": [],
+                    "sectionsNo999": "1:0",
+                },
+            }
+        ],
+    )
+
+    report, rconn = build(store, duck_con, uniform_finals={90801: (1, 0)})
+    row = v2row(rconn, "908²01")
+    assert row["score_check"] == "unsettled"  # 非 ASCII sid 不进 uniform 桥
+    assert report["jc_rows"]["uniform_settled"] == 0
+    rconn.close()

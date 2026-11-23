@@ -398,9 +398,12 @@ def settled_mismatches_section(
     """
     终态闸后的真冲突逐例（有开奖佐证且与源T 终场不一致）。
 
-    家族：``admin_judgment``（钉 2 例）；余下为杯赛 90 分钟结算 vs 源T
-    含加时终场的口径差与双挂首售（错对阵/旧结算）——``review`` 待人工
-    （批 5 裁决通道）。逐例带源T 终场与双挂标记。
+    家族：``admin_judgment``（钉 2 例）；``uniform_evidenced``（票 16：
+    佐证=uniform 官方完场而非 bronze 开奖组合——对账基准与归档截面分
+    列，单列不藏，correctness F3：裁决队列引用本工件作证据）；余下为
+    杯赛 90 分钟结算 vs 源T 含加时终场的口径差与双挂首售（错对阵/旧
+    结算）——``review`` 待人工（批 5 裁决通道）。逐例带源T 终场与双挂
+    标记。
     """
     face = {
         str(row[0]): row
@@ -429,12 +432,17 @@ def settled_mismatches_section(
     section: dict[str, Any] = {"total": 0, "families": {}, "items": []}
     for mid in sorted(face):
         ev = evidence.get(mid)
-        if ev is None or not ev["settled"]:
-            continue  # 终态闸后 mismatch 定义上已 settled；防御行不入另表
+        if ev is None:
+            continue  # bronze 缺证据行：防御跳过（mismatch 面行必有 bronze 末版）
         face_row = face[mid]
         sid = str(face_row[1])
         srct = goals.get(sid)
         family = "admin_judgment" if mid in ADMIN_JUDGMENT_NOTES else "review"
+        if not ev["settled"]:
+            # 终态闸后 mismatch 的佐证也可能是 uniform 官方完场（票 16：
+            # 面上 settled 依据 meta.settle_evidence）——单列不藏，静默丢
+            # 会让裁决队列的证据指针悬空（correctness F3）
+            family = "uniform_evidenced"
         section["families"][family] = section["families"].get(family, 0) + 1
         item: dict[str, Any] = {
             "jc_match_id": mid,
@@ -442,13 +450,18 @@ def settled_mismatches_section(
             "league_jc": face_row[2],
             "match": f"{face_row[3]} v {face_row[4]}",
             "kickoff_date": face_row[5],
-            "jc_settled_score": ev.get("score"),
+            # uniform 佐证行的 bronze 比分是归档截面（非终场）——不作
+            # settled 分数报，截面单列（票 16）
+            "jc_settled_score": ev.get("score") if ev["settled"] else None,
             "srct_final_score": f"{srct[0]}:{srct[1]}" if srct else None,
             "dual_claim_first_sale": mid in dual_claimed,
             "family": family,
         }
         if mid in ADMIN_JUDGMENT_NOTES:
             item["admin_note"] = ADMIN_JUDGMENT_NOTES[mid]
+        if family == "uniform_evidenced":
+            item["settle_evidence"] = "uniform"
+            item["jc_archive_score"] = ev.get("score")
         section["items"].append(item)
     section["total"] = len(section["items"])
     return section

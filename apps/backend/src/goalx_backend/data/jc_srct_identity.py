@@ -86,8 +86,10 @@ FACE_VERSION = "jc_srct_identity_v1"
 #: + strict 统一佐证语义）；v3=批 2 终态闸（数字比分须开奖组合佐证，
 #: 赛中截面判 unsettled）；v4=批 5（人工裁决通道消费 catalog_link 覆写
 #: + 读口版本化切换——v1 桥冻结退役）；v5=票 14 #2（比分换向自洽=
-#: ok+meta.orientation_swap，mismatch 只剩真分歧）
-FACE_VERSION_V2 = "jc_srct_catalog_v5"
+#: ok+meta.orientation_swap，mismatch 只剩真分歧）；v6=票 16（uniform
+#: 官方完场作第二结算佐证源——JC 归档早于开奖的 unsettled 用 uniform
+#: 比分替代归档截面对账）
+FACE_VERSION_V2 = "jc_srct_catalog_v6"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -289,6 +291,9 @@ class JcMatch:
     score: str | None  # sectionsNo999（report-only 审计）
     is_cancel: int
     settled: bool = False  # matchResultList 有开奖组合=终态佐证（批 2）
+    #: "uniform"=JC 归档无开奖组合、以 uniform 官方完场比分替代归档截面
+    #: 做对账基准（票 16）；None=JC payload 自证（含无证=unsettled）
+    settle_evidence: str | None = None
 
 
 class UniverseIndex:
@@ -493,14 +498,19 @@ def load_jc_face(store: CorpusStore) -> JcFaceLoad:
     return _load_jc_rows(store, scoped=True)
 
 
-def load_jc_catalog_face(store: CorpusStore) -> JcFaceLoad:
+def load_jc_catalog_face(
+    store: CorpusStore,
+    uniform_finals: Mapping[int, tuple[int, int]] | None = None,
+) -> JcFaceLoad:
     """
     Bronze jc/sp_history → 全联赛身份投影行（v2：不做 scope 过滤）。
 
     联赛标签经 ``league_targets`` 折（改名词表+直名原样）；JC 全部
     售卖联赛进面（spec §一「轻量身份覆盖所有官方销售赛事」）。
+    ``uniform_finals``：官方彩果流完场比分（match_id → 主客比分），
+    仅补 JC 归档无开奖组合的场（票 16 第二结算佐证源）。
     """
-    return _load_jc_rows(store, scoped=False)
+    return _load_jc_rows(store, scoped=False, uniform_finals=uniform_finals)
 
 
 def jc_result_published(payload: Mapping[str, object]) -> bool:
@@ -521,7 +531,39 @@ def jc_result_published(payload: Mapping[str, object]) -> bool:
     return False
 
 
-def _load_jc_rows(store: CorpusStore, *, scoped: bool) -> JcFaceLoad:
+def _uniform_settle_override(
+    match_id: str,
+    payload_score: str | None,
+    payload_settled: bool,
+    uniform_finals: Mapping[int, tuple[int, int]] | None,
+) -> tuple[str | None, bool, str | None]:
+    """
+    票 16：JC 归档无开奖组合时的官方完场证替代（比分/佐证/落痕）。
+
+    归档末版早于开奖发布（无组合佐证）但官方彩果流已完场——用 uniform
+    比分替代归档截面（截面对源侧终场会假 mismatch，170 早收口同构）；
+    payload 自证优先，uniform 同场分歧不扰动。
+    """
+    # isdigit Unicode 超集（'²' 可过）会炸 int()——isascii 同闸
+    # （evaluation/weekly_agent.py 同款先例，correctness F2）
+    if (
+        payload_settled
+        or uniform_finals is None
+        or not (match_id.isascii() and match_id.isdigit())
+    ):
+        return payload_score, payload_settled, None
+    final = uniform_finals.get(int(match_id))
+    if final is None:
+        return payload_score, payload_settled, None
+    return f"{final[0]}:{final[1]}", True, "uniform"
+
+
+def _load_jc_rows(
+    store: CorpusStore,
+    *,
+    scoped: bool,
+    uniform_finals: Mapping[int, tuple[int, int]] | None = None,
+) -> JcFaceLoad:
     latest: dict[str, dict[str, object]] = {}
     for line in store.iter_bronze_lines(JC_PROVIDER, JC_SP_DATASET):
         parsed: object = json.loads(line)
@@ -561,6 +603,12 @@ def _load_jc_rows(store: CorpusStore, *, scoped: bool) -> JcFaceLoad:
             skipped += 1
             continue
         cancel = payload.get("isCancel")
+        score, settled, settle_evidence = _uniform_settle_override(
+            match_id,
+            _get_str(payload, "sectionsNo999").strip() or None,
+            jc_result_published(payload),
+            uniform_finals,
+        )
         face.append(
             JcMatch(
                 match_id=match_id,
@@ -572,9 +620,10 @@ def _load_jc_rows(store: CorpusStore, *, scoped: bool) -> JcFaceLoad:
                 away_team_id=away_id,
                 last_change=last,
                 season=season_of(last),
-                score=(_get_str(payload, "sectionsNo999").strip() or None),
+                score=score,
                 is_cancel=cancel if isinstance(cancel, int) else 0,
-                settled=jc_result_published(payload),
+                settled=settled,
+                settle_evidence=settle_evidence,
             )
         )
     return JcFaceLoad(
@@ -827,6 +876,14 @@ def _score_check_verdict(match: JcMatch, target: UniverseMatch) -> str:
     )
 
 
+def _annotate_linked_meta(meta: dict[str, Any], match: JcMatch) -> None:
+    """Linked 行 meta 附加：票面取消旗 + 票 16 对账基准落痕。"""
+    if match.is_cancel:
+        meta["is_cancel"] = match.is_cancel
+    if match.settle_evidence:  # 票 16：对账基准=uniform 官方完场（非 JC 归档）
+        meta["settle_evidence"] = match.settle_evidence
+
+
 def _face_row(
     match: JcMatch,
     index: UniverseIndex,
@@ -842,8 +899,7 @@ def _face_row(
     cause = outcome.cause
     if status == STATUS_LINKED and target is not None and outcome.method is not None:
         meta.pop("method", None)  # method 已有专列，meta 不重复
-        if match.is_cancel:
-            meta["is_cancel"] = match.is_cancel
+        _annotate_linked_meta(meta, match)
         score_check, swapped = _score_check(match, target)
         if swapped or (
             match.home == target.away and match.away == target.home
@@ -921,6 +977,7 @@ def _input_fingerprint(
     face_version: str = FACE_VERSION,
     adjudication_anchor: str = "",
     manual_variants_anchor: str = "",
+    uniform_finals_anchor: str = "",
 ) -> str:
     """
     增量水位输入指纹（bronze 文件锚+universe 行数/最大开球/内容摘要）。
@@ -931,7 +988,8 @@ def _input_fingerprint(
     追加→下一轮 noop 陈旧面；读前取最坏多一次重建，correctness F3）。
     批 5 起 adjudication_anchor（裁决通道活跃集锚）入指纹——裁定落账
     即触发重建，无裁定时为空串不扰动。v10 起 manual_variants_anchor
-    同理（变体落账即触发重建）。
+    同理（变体落账即触发重建）。票 16 起 uniform_finals_anchor 同理
+    （官方完场证更新即触发重建；空串=v1 桥与无证路径不扰动）。
     """
     return json.dumps(
         {
@@ -942,6 +1000,7 @@ def _input_fingerprint(
             "universe_digest": _universe_digest(universe),
             "adjudication_anchor": adjudication_anchor,
             "manual_variants_anchor": manual_variants_anchor,
+            "uniform_finals_anchor": uniform_finals_anchor,
             # 词表内容入指纹：显式改 JC_LEAGUE_TO_CATALOG 而忘 --full/版本
             # 号时不再被 noop 遮蔽（静默不生效=词表批事故温床）
             "league_vocab": hashlib.sha256(
@@ -1642,11 +1701,23 @@ def _apply_adjudication(
     return row, strict  # confirm/defer/无 sid 的 force_link：只记账不动行
 
 
+def _uniform_finals_anchor(
+    uniform_finals: Mapping[int, tuple[int, int]] | None,
+) -> str:
+    """官方完场证内容锚（票 16 指纹成分；空 map=v1 桥路径空串不扰动）。"""
+    if not uniform_finals:
+        return ""
+    return hashlib.sha256(
+        json.dumps(sorted(uniform_finals.items())).encode()
+    ).hexdigest()
+
+
 def materialize_jc_srct_catalog(
     rconn: sqlite3.Connection,
     store: CorpusStore,
     duck_con: DuckCon | None,
     *,
+    uniform_finals: Mapping[int, tuple[int, int]] | None = None,
     now: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
@@ -1676,7 +1747,7 @@ def materialize_jc_srct_catalog(
     # 读取途中若有追加，存档锚=旧值，下一轮锚不匹配→重建收敛（宁可多建
     # 一次，不 noop 陈旧面）。
     anchor = store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET)
-    load = load_jc_catalog_face(store)
+    load = load_jc_catalog_face(store, uniform_finals)
     face = load.face
     target_leagues = {lg for match in face for lg in match.league_targets}
     full_universe, scoped_universe = load_catalog_universe(
@@ -1706,6 +1777,7 @@ def materialize_jc_srct_catalog(
         face_version=FACE_VERSION_V2,
         adjudication_anchor=_adjudication_anchor(rconn),
         manual_variants_anchor=manual_variants_anchor,
+        uniform_finals_anchor=_uniform_finals_anchor(uniform_finals),
     )
     if not force:
         noop = _noop_report(
@@ -1785,6 +1857,9 @@ def materialize_jc_srct_catalog(
                     "in_face": len(face),
                     "out_of_scope": load.out_of_scope,
                     "skipped": load.skipped,
+                    "uniform_settled": sum(
+                        1 for m in face if m.settle_evidence == "uniform"
+                    ),
                 },
                 "universe_rows": len(full_universe),
                 "universe_scoped_rows": len(scoped_universe),

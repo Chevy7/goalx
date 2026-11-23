@@ -1378,15 +1378,19 @@ def _cmd_srct_identity_reconcile(args: argparse.Namespace) -> None:
         with gzip.open(args.baseline, "rt", encoding="utf-8") as handle:
             baseline_rows = [list(json.loads(line)) for line in handle if line.strip()]
     try:
-        build_report = jc_srct_identity.materialize_jc_srct_catalog(
-            rconn, store, duck_con, force=args.full
-        )
-        report = jc_srct_identity.catalog_reconcile_report(
-            rconn, baseline_rows=baseline_rows
-        )
-        report["build"] = build_report
         run_conn = connect(settings.db_path)
         try:
+            build_report = jc_srct_identity.materialize_jc_srct_catalog(
+                rconn,
+                store,
+                duck_con,
+                force=args.full,
+                uniform_finals=uniform.final_scores(run_conn),
+            )
+            report = jc_srct_identity.catalog_reconcile_report(
+                rconn, baseline_rows=baseline_rows
+            )
+            report["build"] = build_report
             report["run_face_consistency"] = mapping.jc_identity_consistency(
                 run_conn, jc_srct_identity.catalog_face_sids(rconn)
             )

@@ -27,12 +27,14 @@ def test_identity_reconcile_view_refresh_guard(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         tasks, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
     )
-    # materialize/verify/consistency 桩：视图护栏是本测靶
+    # materialize/verify/consistency 桩：视图护栏是本测靶（uniform 完场证
+    # 同桩——票 16 面 evidence 输入，裸库无该表）
     monkeypatch.setattr(
         tasks.jc_srct_identity,
         "materialize_jc_srct_catalog",
         lambda *a, **k: {"mode": "noop", "linked": 0},
     )
+    monkeypatch.setattr(tasks.uniform, "final_scores", lambda conn: {})
     monkeypatch.setattr(
         tasks.mapping, "verify_link_evidence", lambda *a, **k: {"links": 0}
     )

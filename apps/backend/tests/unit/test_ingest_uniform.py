@@ -377,3 +377,54 @@ def test_values_match_half_side_null_treated_incomparable() -> None:
     }
     obs_nil = dataclasses.replace(obs(0, 0), home_goals=0, away_goals=0, full_raw="0:0")
     assert _values_match(stored_nil, obs_nil) is True
+
+
+def test_final_scores_fail_closed_on_quarantined_void_and_conflicts(db) -> None:
+    """票 16 correctness F1：settle 证据门槛=UniformObservation 单源谓词——
+    隔离行（winFlag 与比分不自洽）、Refund void 行不入证；同场比分冲突
+    整场剔除（官方终态不可变，冲突=数据异常不取任一侧）。"""
+
+    def obs(mid: int, h: int, a: int, *, win: str = "3", pool: str = "payoff"):
+        return uniform.UniformObservation(
+            match_id=mid,
+            match_num_str="六001",
+            match_date="2026-09-26",
+            league_id=None,
+            league_name="英超",
+            result_status="2",
+            pool_status=pool,
+            full_raw=f"{h}:{a}",
+            half_raw="",
+            home_goals=h,
+            away_goals=a,
+            half_home_goals=None,
+            half_away_goals=None,
+            win_flag=win,
+            odds_h="",
+            odds_d="",
+            odds_a="",
+            goal_line="",
+            betting_single=None,
+        )
+
+    uniform.store_observations(
+        db,
+        [
+            obs(800901, 2, 1),  # 干净完场 → 入证
+            obs(800902, 2, 1, win="D"),  # winFlag=D 与 2:1 不自洽 → 隔离不入证
+            obs(800903, 1, 0, pool="Refund"),  # '2'+Refund void → 不入证
+        ],
+        observed_at="2026-09-27T00:00:00+00:00",
+    )
+    uniform.store_observations(
+        db,
+        [obs(800904, 3, 1)],  # 同场首拍
+        observed_at="2026-09-27T01:00:00+00:00",
+    )
+    uniform.store_observations(
+        db,
+        [obs(800904, 1, 3)],  # 同场次拍比分冲突 → 整场剔除
+        observed_at="2026-09-27T02:00:00+00:00",
+    )
+
+    assert uniform.final_scores(db) == {800901: (2, 1)}

@@ -2093,7 +2093,10 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
         run_conn = connect(resolved.db_path)
         try:
             build_report = jc_srct_identity.materialize_jc_srct_catalog(
-                rconn, store, duck_con
+                rconn,
+                store,
+                duck_con,
+                uniform_finals=uniform.final_scores(run_conn),
             )
             evidence = mapping.verify_link_evidence(run_conn, duck_con)
             consistency = mapping.jc_identity_consistency(

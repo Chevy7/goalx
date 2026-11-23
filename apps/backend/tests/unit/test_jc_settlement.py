@@ -165,8 +165,8 @@ def test_v3_numeric_score_without_settlement_is_unsettled(
     try:
         report = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
         assert (
-            report["face_version"] == "jc_srct_catalog_v5"
-        )  # v5=换向面标记（批 5 裁决通道起 v4）
+            report["face_version"] == "jc_srct_catalog_v6"
+        )  # v6=uniform 第二结算佐证源（v5=换向面标记）
         row = rconn.execute(
             "SELECT score_check, strict FROM jc_srct_catalog WHERE jc_match_id='800100'"
         ).fetchone()
@@ -699,5 +699,53 @@ def test_settlement_audit_four_sections_mini_e2e(
         assert dual["dual_claim_sids"] == 1
         assert dual["families"] == {"void_resale": 1}
         assert dual["pin_check"] == {} or dual["pin_check"].get("sid") == "1130588"
+    finally:
+        rconn.close()
+
+
+def test_settled_mismatches_uniform_evidenced_not_dropped(tmp_path: Path) -> None:
+    """票 16 correctness F3：佐证=uniform（bronze 无开奖组合）的真冲突
+    单列 ``uniform_evidenced`` 家族——不静默丢（裁决队列引用本工件作
+    证据），归档截面与 settled 比分分列。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900831",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-09-26 21:00:00",
+        league="英超",
+        home_goals=1,
+        away_goals=1,
+    )
+    seed_jc(  # 归档无组合佐证，截面 0:0；uniform 终场 0:3 ≠ 源T 1:1 → mismatch
+        store,
+        "800831",
+        home="甲队",
+        away="乙队",
+        league="英超",
+        dates=["2026-09-26"],
+        score="0:0",
+        settled=False,
+    )
+    rconn = gdb.connect_research(":memory:")
+    try:
+        ib.materialize_jc_srct_catalog(
+            rconn, store, duck_con, uniform_finals={800831: (0, 3)}
+        )
+        row = rconn.execute(
+            "SELECT score_check FROM jc_srct_catalog WHERE jc_match_id='800831'"
+        ).fetchone()
+        assert row["score_check"] == "mismatch"
+
+        section = jc_settlement.settled_mismatches_section(rconn, store, duck_con)
+        assert section["families"].get("uniform_evidenced") == 1
+        item = next(i for i in section["items"] if i["jc_match_id"] == "800831")
+        assert item["settle_evidence"] == "uniform"
+        assert item["jc_settled_score"] is None  # bronze 截面不作 settled 分数
+        assert item["jc_archive_score"] == "0:0"
+        assert item["srct_final_score"] == "1:1"
     finally:
         rconn.close()
