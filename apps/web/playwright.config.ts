@@ -1,7 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// 端口可用 E2E_WEB_PORT 覆盖：默认 5173 与历史行为一致；主工作区 dev server
-// 常驻 5173 时（worktree 跑门禁的场景）换端口跑，避免 reuse 复用别人的代码。
+// 端口可用 E2E_WEB_PORT 覆盖：默认 5173 与历史行为一致。本机 dev server
+// 常驻 5173 时（主工作区或 worktree 跑门禁的场景）换端口跑。
+// 不复用现成服务（与 loop/corpus 两套配置对齐）：reuseExistingServer 只看
+// 端口有没有监听、不校验是谁——2026-11-23 实录 ditto 的 vite preview 占着
+// 5173，默认套件 33 条全跑在 Ditto 页面上。端口被占时 Playwright 直接报错。
 const webPort = Number(process.env["E2E_WEB_PORT"] ?? 5173);
 
 export default defineConfig({
@@ -21,7 +24,7 @@ export default defineConfig({
 	webServer: {
 		command: `bun run dev --host 127.0.0.1 --port ${webPort}`,
 		url: `http://127.0.0.1:${webPort}`,
-		reuseExistingServer: !process.env["CI"],
+		reuseExistingServer: false,
 		timeout: 120_000,
 	},
 });
