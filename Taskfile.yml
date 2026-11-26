@@ -222,12 +222,14 @@ tasks:
     cmds:
       # Prefect ≥3.7 临时 server 不跑 scheduler,serve 的 schedule 永不触发;
       # 必须连专用 server(task 内自动拉起,server 独立存活于本 serve 进程)
+      # 健康检查带 --max-time：server 进程在而不响应 HTTP 时 curl 不得永挂
+      # ——包装层卡死=看门狗逐周期再拉一个（2026-11-26 correctness F2）
       - |
-        if ! curl -sf http://127.0.0.1:4201/api/health >/dev/null 2>&1; then
+        if ! curl -sf --max-time 5 http://127.0.0.1:4201/api/health >/dev/null 2>&1; then
           nohup uv run --no-sync prefect server start --host 127.0.0.1 --port 4201 \
             >> .scratch/prefect-server.log 2>&1 &
           for _ in $(seq 1 60); do
-            curl -sf http://127.0.0.1:4201/api/health >/dev/null 2>&1 && break
+            curl -sf --max-time 5 http://127.0.0.1:4201/api/health >/dev/null 2>&1 && break
             sleep 1
           done
         fi

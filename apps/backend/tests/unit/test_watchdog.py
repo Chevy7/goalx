@@ -536,7 +536,7 @@ def test_main_probe_and_cycle(
         "state": wd.PARTIAL,
         "action": "hold",
     }
-    assert seen == [{"schedules_selfheal": True}]
+    assert seen == [{"external": True}]
 
 
 def test_stack_watchdog_flow_is_thin_adapter(
@@ -619,7 +619,7 @@ def _selfheal_cycle(
         log_path=tmp_path / "watchdog.log",
         lock_path=tmp_path / "watchdog.lock",
         now=NOW,
-        schedules_selfheal=True,
+        external=True,
         hold_path=tmp_path / "watchdog.hold",
     )
 
@@ -735,3 +735,175 @@ def test_cycle_dead_recheck_runner_only_alive_aborts(tmp_path: Path) -> None:
     )
     assert out == {"state": wd.DEAD, "action": "abort", "recheck": wd.PARTIAL}
     assert not (tmp_path / "watchdog.log").exists()
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-26 correctness 审查批修（F1–F5、F9）
+
+
+#: serve 拉起包装层的真实命令行（go-task 进程，恰两个词）
+LAUNCH_WRAPPER_CMD = "task serve-schedules"
+
+
+def test_classify_launch_wrapper_in_flight_flag() -> None:
+    """拉起包装层在途旗：命令行尾两词恰为 task serve-schedules 才算——命令
+    文本里提到它的 shell/编辑器不算（否则任何一次 grep 都会挡住拉起）。"""
+    inflight = _health([GOALX_SERVER_CMD, GOALX_API_CMD, LAUNCH_WRAPPER_CMD])
+    assert inflight.launching is True
+    noisy = f"/bin/zsh -c . snapshot; ps aux | grep {LAUNCH_WRAPPER_CMD}"
+    assert _health([GOALX_SERVER_CMD, GOALX_API_CMD, noisy]).launching is False
+
+
+def test_classify_signature_must_sit_on_venv_interpreter_prefix() -> None:
+    """F4：pgrep -a 会列出探测者自身与祖先 shell——命令文本里嵌着签名不算
+    在役（误判在役=掩盖真死亡）。只有 argv[0] 是本 venv 解释器、且签名在
+    -c 之前的参数里才算；前缀相邻的 venv（.venv-x）也不是本 venv。"""
+    prober = f'{MARKER}/bin/python3 -I -c import x; sig="{GOALX_SCHEDULES_CMD}"'
+    ancestor_shell = f"/bin/zsh -c . snap; {GOALX_SCHEDULES_CMD} --drill"
+    sibling_venv = (
+        "/Users/chevy/Desktop/code/goalx/.venv-x/bin/python3 -m goalx_backend.schedules"
+    )
+    health = _health(
+        [GOALX_SERVER_CMD, GOALX_API_CMD, prober, ancestor_shell, sibling_venv]
+    )
+    assert wd.SCHEDULES in health.missing  # 三者都不是在役的调度进程
+    assert health.status == wd.PARTIAL
+    assert not any(item.startswith("schedules=") for item in health.evidence)
+
+
+def test_cycle_schedules_only_inflight_wrapper_aborts(tmp_path: Path) -> None:
+    """F1：人手重启正处于 uv/task 包装层阶段（python 子进程还没露头，签名
+    不可见）——锁内重探必须看见包装层并中止，否则拉起第二个 Runner。"""
+    states: Iterator[wd.StackHealth] = iter(
+        [
+            _schedules_dead(),
+            _health(
+                [
+                    GOALX_SERVER_CMD,
+                    GOALX_API_CMD,
+                    LAUNCH_WRAPPER_CMD,
+                    "uv run --no-sync python -m goalx_backend.schedules",
+                ]
+            ),
+        ]
+    )
+    out = _selfheal_cycle(tmp_path, probe=lambda: next(states))
+    assert out == {"state": wd.PARTIAL, "action": "abort", "recheck": wd.PARTIAL}
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_no_respawn_while_pullup_inflight(tmp_path: Path) -> None:
+    """F2：上一次拉起的包装层还卡着（server 假死，健康检查未返回）——后续
+    周期不得再拉一个；逐周期再拉=包装层堆积，server 一恢复全部放行。"""
+    spawned: list[str] = []
+    wrapper_up = threading.Event()
+
+    def probe() -> wd.StackHealth:
+        lines = [GOALX_SERVER_CMD, GOALX_API_CMD]
+        if wrapper_up.is_set():
+            lines.append(LAUNCH_WRAPPER_CMD)
+        return _health(lines)
+
+    def spawn() -> wd.PullupResult:
+        spawned.append("called")
+        wrapper_up.set()
+        return wd.PullupResult("timeout", 7001, wd.PARTIAL)
+
+    first = _selfheal_cycle(tmp_path, probe=probe, spawn=spawn)
+    assert first["action"] == "pullup"
+    assert first["outcome"] == "timeout"
+    for _ in range(2):  # 之后每个周期：包装层仍在，不重复拉
+        later = _selfheal_cycle(tmp_path, probe=probe, spawn=spawn)
+        assert later == {"state": wd.PARTIAL, "action": "abort", "recheck": wd.PARTIAL}
+    assert spawned == ["called"]
+    assert wd.count_recent_pullups(tmp_path / "watchdog.log", now=NOW) == 1
+
+
+def test_cycle_hold_marker_created_after_first_probe(tmp_path: Path) -> None:
+    """F3：首探之后（等锁期间/重探之前）才建的维护标记——锁内复核要认，
+    不拉起、不落账。"""
+    hold = tmp_path / "watchdog.hold"
+    calls: list[int] = []
+
+    def probe() -> wd.StackHealth:
+        calls.append(1)
+        if len(calls) == 2:  # 锁内重探这一刻标记已存在
+            hold.touch()
+        return _schedules_dead()
+
+    out = _selfheal_cycle(tmp_path, probe=probe)
+    assert out == {"state": wd.PARTIAL, "action": "hold", "reason": wd.MAINTENANCE_HOLD}
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_hold_marker_blocks_dead_pullup_too(tmp_path: Path) -> None:
+    """F5：维护标记对外部入口的两条拉起面都生效——全死也不拉（计划内全停
+    栈不必再去卸 launchd）；不落账。"""
+    (tmp_path / "watchdog.hold").touch()
+    out = _selfheal_cycle(tmp_path, probe=lambda: _health([]))
+    assert out == {"state": wd.DEAD, "action": "hold", "reason": wd.MAINTENANCE_HOLD}
+    assert not (tmp_path / "watchdog.log").exists()
+
+
+def test_cycle_hold_marker_is_inert_for_internal_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """serve 内入口不看标记（也不触标记路径）：全死照旧拉起——该形态在
+    serve 内本不可达，此处钉住内部/外部语义不串。"""
+
+    def _boom_marker() -> Path:
+        raise AssertionError("内部入口不得解析维护标记路径")
+
+    def spawn() -> wd.PullupResult:
+        return wd.PullupResult("up", 7002, wd.HEALTHY)
+
+    monkeypatch.setattr(wd, "hold_marker_path", _boom_marker)
+    out = wd.run_watchdog_cycle(
+        probe=lambda: _health([]),
+        spawn=spawn,
+        log_path=tmp_path / "watchdog.log",
+        lock_path=tmp_path / "watchdog.lock",
+        now=NOW,
+    )
+    assert out == {
+        "state": wd.DEAD,
+        "action": "pullup",
+        "outcome": "up",
+        "pid": 7002,
+        "state_after": wd.HEALTHY,
+    }
+
+
+def test_pull_up_stack_confirm_probe_error_keeps_pid(tmp_path: Path) -> None:
+    """F9：Popen 已成功、确认窗内探测失败——包装层在跑，pid 如实留账；
+    记成 spawn-error+pid=n/a 会诱导照账处置的人再起一个。"""
+
+    def probe() -> wd.StackHealth:
+        raise wd.ProbeError("pgrep rc=3")
+
+    result = wd.pull_up_stack(
+        repo_root=tmp_path,
+        probe=probe,
+        popen=lambda *args, **kwargs: _FakeProc(),
+        sleep=lambda _seconds: None,
+    )
+    assert result == wd.PullupResult("confirm-error:ProbeError", 5150, "unknown")
+
+
+def test_main_rc_confirm_error_is_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """confirm-error 与 spawn-error 同判失败（rc=1）：拉起结果未知。"""
+    monkeypatch.setattr(
+        wd,
+        "run_watchdog_cycle",
+        lambda **kwargs: {
+            "state": wd.DEAD,
+            "action": "pullup",
+            "outcome": "confirm-error:ProbeError",
+            "pid": 5150,
+            "state_after": "unknown",
+        },
+    )
+    assert wd.main() == 1
+    capsys.readouterr()

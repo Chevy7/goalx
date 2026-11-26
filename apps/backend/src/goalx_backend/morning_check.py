@@ -229,6 +229,7 @@ def check_watchdog(
     *,
     now: datetime,
     probe: Callable[[], watchdog.StackHealth] | None = None,
+    hold_path: Path | None = None,
 ) -> CheckItem:
     """
     项 31 watchdog 拉起账与栈态（edge-correct-20261118 票 15）。
@@ -237,8 +238,9 @@ def check_watchdog(
     三态（pgrep 进程判定，与项 1 端口探测互补：项 1 看 4201/8000 端口，
     本项看 goalx venv 实体进程，ditto 占 4200 不误计）。红=栈全死（晨检
     时刻仍在死态，丢拍窗口敞开）；黄=部分存活（watchdog 零动作红线态，
-    待人处置）或 24h 内有拉起（全死窗口发生过，丢拍面可见）；进程探测
-    不可用=黄不炸整检。
+    待人处置）或 24h 内有拉起（全死窗口发生过，丢拍面可见）或维护标记
+    ``.scratch/watchdog.hold`` 在场（看门狗不拉起——残留的标记会让下一次
+    夜间单死复现「只告警不救」，必须可见）；进程探测不可用=黄不炸整检。
     """
     fetch = probe if probe is not None else watchdog.probe_stack
     try:
@@ -246,9 +248,11 @@ def check_watchdog(
     except watchdog.ProbeError as exc:
         return CheckItem("watchdog", DEGRADED, f"进程探测不可用：{exc}")
     pullups = watchdog.count_recent_pullups(log_path, now=now)
+    marker = hold_path if hold_path is not None else watchdog.hold_marker_path()
+    held = marker.exists()
     if health.status == watchdog.DEAD:
         status = FAIL
-    elif health.status == watchdog.PARTIAL or pullups > 0:
+    elif held or health.status == watchdog.PARTIAL or pullups > 0:
         status = DEGRADED
     else:
         status = OK
@@ -256,7 +260,8 @@ def check_watchdog(
         "watchdog",
         status,
         f"24h 拉起 {pullups} 次 · 栈 {health.status}"
-        + f"（在役 {list(health.alive)} 缺席 {list(health.missing)}）",
+        + f"（在役 {list(health.alive)} 缺席 {list(health.missing)}）"
+        + (" · 维护标记在场（看门狗不拉起；维护结束删除）" if held else ""),
     )
 
 

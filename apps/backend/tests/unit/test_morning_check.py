@@ -941,12 +941,14 @@ def test_morning_check_survives_poison_guardian_bronze(
     assert "截断" in rag_item.detail
 
 
-def test_check_watchdog_states(tmp_path: Path) -> None:
+def test_check_watchdog_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """项 31（edge-correct 票 15）：栈态红黄绿 + 24h 拉起计数可见。
 
     红=全死（丢拍窗口敞开）；黄=部分存活（零动作红线态）或 24h 内有拉起
-    （全死窗口发生过）；探测不可用=黄不炸整检；healthy 零拉起=绿。
+    （全死窗口发生过）或维护标记在场（残留的标记=自愈静默失效）；探测
+    不可用=黄不炸整检；healthy 零拉起=绿。标记路径钉到 tmp，不读真实标记。
     """
+    monkeypatch.setattr(wd, "hold_marker_path", lambda: tmp_path / "watchdog.hold")
     healthy = wd.StackHealth(
         wd.HEALTHY, (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), (), ()
     )
@@ -988,6 +990,15 @@ def test_check_watchdog_states(tmp_path: Path) -> None:
     item = check_watchdog(log, now=NOW, probe=boom)
     assert item.status == DEGRADED
     assert "进程探测不可用" in item.detail
+
+    # 维护标记在场 = 黄并点名（看门狗此时不拉起）；全死时仍红
+    (tmp_path / "watchdog.hold").touch()
+    absent = tmp_path / "absent.log"
+    item = check_watchdog(absent, now=NOW, probe=lambda: healthy)
+    assert item.status == DEGRADED
+    assert "维护标记在场" in item.detail
+    item = check_watchdog(absent, now=NOW, probe=lambda: dead)
+    assert item.status == FAIL
 
 
 def test_morning_check_watchdog_log_anchored_to_repo_root(
