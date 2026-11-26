@@ -1,11 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// 端口可用 E2E_WEB_PORT 覆盖：默认 5173 与历史行为一致。本机 dev server
-// 常驻 5173 时（主工作区或 worktree 跑门禁的场景）换端口跑。
-// 不复用现成服务（与 loop/corpus 两套配置对齐）：reuseExistingServer 只看
-// 端口有没有监听、不校验是谁——2026-11-23 实录 ditto 的 vite preview 占着
-// 5173，默认套件 33 条全跑在 Ditto 页面上。端口被占时 Playwright 直接报错。
-const webPort = Number(process.env["E2E_WEB_PORT"] ?? 5173);
+// 专用端口 5198（与 paper-loop 5199 / corpus-loop 5200 同段），可用 E2E_WEB_PORT
+// 覆盖。不复用现成服务（与另两套配置对齐）：reuseExistingServer 只看端口有没有
+// 监听、不校验是谁——2026-11-23 实录 ditto 的 vite preview 占着 5173，默认套件
+// 33 条全跑在 Ditto 页面上。端口被占时 Playwright 直接报错。不用 Vite 默认的
+// 5173：本机 dev server（task dev）或别的项目常驻该端口时，门禁照常可跑。
+const webPort = Number(process.env["E2E_WEB_PORT"] ?? 5198);
 
 export default defineConfig({
 	testDir: "./e2e",
