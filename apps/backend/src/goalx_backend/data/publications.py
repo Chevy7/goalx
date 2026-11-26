@@ -114,6 +114,51 @@ def _loads(raw: object) -> dict[str, Any]:
     return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else {}
 
 
+def odds_api_attempts(conn: sqlite3.Connection, start: str, end: str) -> dict[str, int]:
+    """
+    窗口内 Odds API 的 **HTTP 请求尝试数**与失败请求数。
+
+    尝试=credit 预留行（每次 /odds 请求前恰预留一行，失败同样先留后退，
+    所以只有失败请求而无报价的形态计入 attempts>0）；失败=退款行。
+    预留在请求之前落账：进程在预留与请求之间崩溃会多计一次（保守方向）。
+    """
+    attempts = int(
+        conn.execute(
+            """
+            SELECT count(*) FROM cost_ledger
+            WHERE category = 'odds_api_credit' AND units > 0
+              AND occurred_at >= ? AND occurred_at < ?
+            """,
+            (start, end),
+        ).fetchone()[0]
+    )
+    failed = int(
+        conn.execute(
+            """
+            SELECT count(*) FROM cost_ledger
+            WHERE category = 'odds_api_credit' AND units < 0
+              AND occurred_at >= ? AND occurred_at < ?
+            """,
+            (start, end),
+        ).fetchone()[0]
+    )
+    return {"http_attempts": attempts, "failed_requests": failed}
+
+
+def ran_in_window(
+    conn: sqlite3.Connection, dataset: str, start: str, end: str
+) -> str | None:
+    """该数据集在 [start, end) 内最近一次发布尝试时刻（无=None）。"""
+    row = conn.execute(
+        """
+        SELECT max(ran_at) FROM build_publications
+        WHERE dataset = ? AND ran_at >= ? AND ran_at < ?
+        """,
+        (dataset, start, end),
+    ).fetchone()
+    return str(row[0]) if row and row[0] else None
+
+
 def dataset_meta(store: CorpusStore, provider: str, dataset: str) -> dict[str, Any]:
     """silver/gold 数据集的 ``_meta.json``（缺席/坏体=空 dict，如实入档）。"""
     try:

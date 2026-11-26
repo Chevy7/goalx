@@ -134,6 +134,62 @@ def find_team_by_name(
     ).fetchone()
 
 
+def first_full_had_quote_at(
+    conn: sqlite3.Connection, fixture_id: int, as_of: str
+) -> str | None:
+    """
+    该场 HAD 三向完整、在售、不晚于 ``as_of`` 的最早本机观测时刻（无=None）。
+
+    续修批 3 生命周期证据的「同锚合格数据」步：在售状态 × 体彩 HAD 快照
+    三向（均 >1）× 本机观测时刻 ≤ 锚。按观测分组取整拍三向齐全，不让
+    跨拍拼出的「三向」冒充（SQL 归本包）。
+    """
+    row = conn.execute(
+        """
+        SELECT min(q.observed_at) AS quoted
+        FROM sale_statuses a
+        JOIN quote_observations q ON a.observation_id = q.id
+        JOIN odds_snapshots o
+          ON o.observation_id = q.id AND o.fixture_id = a.fixture_id
+         AND o.market_code = a.market_code AND o.source = 'sporttery'
+        WHERE a.fixture_id = ? AND a.market_code = 'had' AND a.sale_state = 'on_sale'
+          AND q.observed_at <= ? AND q.source = 'sporttery'
+        GROUP BY a.observation_id
+        HAVING count(DISTINCT CASE WHEN o.odds > 1 THEN o.selection_code END) = 3
+        ORDER BY quoted
+        LIMIT 1
+        """,
+        (fixture_id, as_of),
+    ).fetchone()
+    return str(row["quoted"]) if row and row["quoted"] else None
+
+
+def jingcai_fixture_ids(conn: sqlite3.Connection) -> set[int]:
+    """带竞彩码的全部场次 ID（逐场身份对账的 fixture 分母；SQL 归本包）。"""
+    return {
+        int(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT fixture_id FROM match_codes WHERE kind = 'jingcai'"
+        )
+    }
+
+
+def jingcai_match_ids_for_business_date(
+    conn: sqlite3.Connection, business_date: str
+) -> dict[int, str]:
+    """业务日竞彩场 → 官方 MatchCode（fixture_id → source_match_id）。"""
+    return {
+        int(row["fixture_id"]): str(row["source_match_id"])
+        for row in conn.execute(
+            """
+            SELECT fixture_id, source_match_id FROM match_codes
+            WHERE kind = 'jingcai' AND business_date = ? AND source_match_id IS NOT NULL
+            """,
+            (business_date,),
+        )
+    }
+
+
 def team_canonical_names(conn: sqlite3.Connection) -> dict[int, str]:
     """team_id → canonical 名全集（跨包只读口；teams 表 SQL 归本包）。"""
     return {

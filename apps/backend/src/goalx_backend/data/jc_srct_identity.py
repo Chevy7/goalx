@@ -2026,6 +2026,74 @@ def catalog_state(rconn: sqlite3.Connection) -> dict[str, Any]:
     return {
         "face_version": str(stats.get("face_version") or ""),
         "built_at": str(row["last_build_at"]),
+        "last_run_at": str(row["last_run_at"]),
+    }
+
+
+def catalog_rows(rconn: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
+    """身份面逐 ID 结果：官方 ID → (sid, 状态, strict, 比分核对)——期末对账用。"""
+    return {
+        str(row["jc_match_id"]): (
+            row["sid"],
+            row["status"],
+            row["strict"],
+            row["score_check"],
+        )
+        for row in rconn.execute(
+            """
+            SELECT jc_match_id, sid, status, strict, score_check FROM jc_srct_catalog
+            """
+        )
+    }
+
+
+def catalog_id_set(rconn: sqlite3.Connection) -> set[str]:
+    """身份面全部官方 ID 集（日账按集合核对处置，不用总数相减）。"""
+    return {
+        str(row[0]) for row in rconn.execute("SELECT jc_match_id FROM jc_srct_catalog")
+    }
+
+
+def bronze_id_sets(store: CorpusStore) -> dict[str, Any]:
+    """
+    JC SP bronze（latest-per-matchId）的身份对账集合（日账输入，流式读）。
+
+    ``ids``=全部官方 ID；``skipped``=无 oddsHistory 的合法空行（有处置账
+    无面行）；``by_play``=各玩法有清单的 ID 集（待同步核对的 bronze 侧）；
+    ``first_seen``=各 ID 最早入库时刻（本机首见，正常待同步保留它）。
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for line in store.iter_bronze_lines(JC_PROVIDER, JC_SP_DATASET):
+        parsed: object = json.loads(line)
+        if not isinstance(parsed, dict):
+            continue
+        row = cast("dict[str, Any]", parsed)
+        sid = _get_str(row, "sid")
+        if not sid:
+            continue
+        payload = _as_dict(row.get("payload"))
+        odds = _as_dict(payload.get("oddsHistory"))
+        fetched = _get_str(row, "fetched_at")
+        prior = latest.get(sid)
+        first_seen = min(
+            (t for t in (fetched, prior["first_seen"] if prior else "") if t),
+            default="",
+        )
+        latest[sid] = {
+            "first_seen": first_seen,
+            "has_odds": bool(odds),
+            "plays": tuple(play for play in _PLAYTYPE_LISTS if odds.get(play)),
+            "last_change": _last_change_date(odds) or "",
+        }
+    return {
+        "last_change": {sid: r["last_change"] for sid, r in latest.items()},
+        "ids": set(latest),
+        "skipped": {sid for sid, r in latest.items() if not r["has_odds"]},
+        "by_play": {
+            play: {sid for sid, r in latest.items() if f"{play}List" in r["plays"]}
+            for play in ("had", "hhad", "ttg", "crs", "hafu")
+        },
+        "first_seen": {sid: r["first_seen"] for sid, r in latest.items()},
     }
 
 

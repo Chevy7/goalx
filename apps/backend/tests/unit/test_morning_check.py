@@ -1281,21 +1281,61 @@ def test_check_h8_drift_rescan_annotation_downgrades(db: sqlite3.Connection) -> 
     assert "慢性趋势已处置" in item.detail
 
 
-def test_check_identity_observe_negative_gap_reds(tmp_path) -> None:
-    """批 5 correctness F6：bronze 缺席（负差额）=数据丢失灾难——不得读绿。"""
+def _write_ledger(store_root, day: str, payload: dict) -> None:
+    path = mc.identity_ledger.batch5_observe_path(store_root, day)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _green_ledger(day: str, **overrides) -> dict:
+    from goalx_backend.data import identity_ledger
+
+    gates = dict.fromkeys(identity_ledger.REQUIRED_GATES, 0)
+    return {
+        "schema_version": identity_ledger.LEDGER_VERSION,
+        "business_date": day,
+        "complete": True,
+        "errors": [],
+        "gates": gates,
+        **overrides,
+    }
+
+
+def test_check_identity_observe_reads_closed_day_not_old_format(tmp_path) -> None:
+    """续修批 3：项 32 读**已封账日**（北京昨日）；旧版/缺字段文件不计通过。"""
     from goalx_backend.config import Settings
+    from goalx_backend.data import identity_ledger
     from goalx_backend.data.corpus_store import CorpusStore
 
+    now = datetime(2026, 11, 26, 9, 5, tzinfo=UTC)  # 北京 11-26 17:05 → 封账日 11-25
     settings = Settings(corpus_root=tmp_path / "corpus")
     store = CorpusStore(settings.corpus_root)
-    path = mc.identity_repair.batch5_observe_path(
-        store.root, fx_store.beijing_business_date(datetime.now(UTC))
+    closed = identity_ledger.previous_day(now)
+    assert closed == "2026-11-25"
+    # 当日（未封账）文件即使全绿也不读
+    _write_ledger(store.root, "2026-11-26", _green_ledger("2026-11-26"))
+    item = mc.check_identity_observe(store, now=now)
+    assert item.status == mc.DEGRADED  # 封账日文件缺席=黄（未到点）
+    # 旧版形状（批 5：仅 gates、总数相减口径）落在封账日=不绿
+    _write_ledger(
+        store.root,
+        closed,
+        {"gates": {"new_id_disposal_gap": 0, "x": 0, "y": 0}},
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"gates": {"new_id_disposal_gap": -72207, "x": 0, "y": 0}}),
-        encoding="utf-8",
-    )
-    item = mc.check_identity_observe(store, now=datetime.now(UTC))
-    assert item.status == mc.FAIL  # 空≠无：负差额=面失去输入，红不绿
+    item = mc.check_identity_observe(store, now=now)
+    assert item.status == mc.FAIL
+    assert "schema_version" in item.detail
+    assert "缺日门" in item.detail
+    # 对版、完整、五门齐零=绿，并带结案窗读数
+    _write_ledger(store.root, closed, _green_ledger(closed))
+    item = mc.check_identity_observe(store, now=now)
+    assert item.status == mc.OK
+    assert "连续绿日=1/7" in item.detail
+    # 越门（含负差额：空≠无）=红
+    bad = _green_ledger(closed)
+    bad["gates"]["new_id_disposal_gap"] = -72207
+    _write_ledger(store.root, closed, bad)
+    item = mc.check_identity_observe(store, now=now)
+    assert item.status == mc.FAIL
+    assert "new_id_disposal_gap=-72207" in item.detail
     store.close()

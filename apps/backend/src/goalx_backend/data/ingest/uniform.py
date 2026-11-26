@@ -627,6 +627,19 @@ def _record_sync_run(
     return int(cur.lastrowid)
 
 
+def sync_runs_between(conn: sqlite3.Connection, start: str, end: str) -> int:
+    """[start, end) 内的赛果同步运行行数（日账关键定拍证据；SQL 归本包）。"""
+    return int(
+        conn.execute(
+            """
+            SELECT count(*) FROM draw_sync_runs
+            WHERE observed_at >= ? AND observed_at < ?
+            """,
+            (start, end),
+        ).fetchone()[0]
+    )
+
+
 def latest_sync_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
     """最近一次同步的元信息（无同步史返回 None）。"""
     return conn.execute(

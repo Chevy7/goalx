@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import cast
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -431,6 +432,22 @@ def _latest_bronze(store: CorpusStore) -> dict[str, dict[str, object]]:
             continue
         latest[str(row["sid"])] = row
     return latest
+
+
+def silver_play_ids(duck_con: duckdb.DuckDBPyConnection | None) -> dict[str, set[str]]:
+    """已发布 Silver 里各玩法的官方 ID 集（日账待同步核对的 silver 侧；属主读口）。"""
+    if duck_con is None:
+        return {}
+    try:
+        rows = duck_con.execute(
+            "SELECT DISTINCT playtype, match_id FROM jc_sp_change_event"
+        ).fetchall()
+    except duckdb.Error:
+        return {}
+    out: dict[str, set[str]] = {}
+    for playtype, match_id in rows:
+        out.setdefault(str(playtype), set()).add(str(match_id))
+    return out
 
 
 def sp_coverage_report(store: CorpusStore) -> dict[str, object]:

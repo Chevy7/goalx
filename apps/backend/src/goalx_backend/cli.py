@@ -2659,6 +2659,27 @@ def _cmd_identity_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_identity_closure() -> None:
+    """七日结案窗读数（续修批 3）：连续绿日/周末覆盖/生命周期/重起日。"""
+    report = tasks.identity_closure()
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_identity_recompute(args: argparse.Namespace) -> None:
+    """期末隔离全量复算（续修批 3）：快照上强制全量重建，逐 ID 对账。"""
+    report = tasks.identity_recompute_audit()
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    summary = {
+        "consistent": report["consistent"],
+        "catalog_different": report["catalog"]["different"],
+        "links_different": report["run_links_and_strategy_reads"]["different"],
+    }
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_mapping_audit(args: argparse.Namespace) -> None:
     """映射审计报告（票 77）：分桶未映射/歧义率 + 起步门。"""
     report = mapping_audit()
@@ -3694,6 +3715,15 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "--apply", action="store_true", help="先全量重解析+独立结算核验(写链面)"
     )
     idaudit.add_argument("--out", help="完整报告落盘路径(JSON)")
+    sub.add_parser(
+        "identity-closure",
+        help="七日结案窗读数(续修批 3):连续绿日/周末覆盖/生命周期/重起日",
+    )
+    irecompute = sub.add_parser(
+        "identity-recompute",
+        help="期末隔离全量复算(续修批 3):快照上强制全量重建+逐ID对账",
+    )
+    irecompute.add_argument("--out", help="完整报告落盘路径(JSON)")
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"
     )
@@ -4197,6 +4227,8 @@ def main(argv: list[str] | None = None) -> int:
         "mapping-sync": lambda: _cmd_mapping_sync(args),
         "mapping-audit": lambda: _cmd_mapping_audit(args),
         "identity-audit": lambda: _cmd_identity_audit(args),
+        "identity-closure": _cmd_identity_closure,
+        "identity-recompute": lambda: _cmd_identity_recompute(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,
         "tm-coach-crosscheck": lambda: _cmd_tm_coach_crosscheck(args),

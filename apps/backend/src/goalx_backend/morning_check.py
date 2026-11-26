@@ -28,7 +28,6 @@ dirty=黄）。CLI `goalx morning-check` 输出逐项
 
 from __future__ import annotations
 
-import json
 import socket
 import sqlite3
 from collections.abc import Callable
@@ -48,7 +47,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import (
     corpus_duckdb,
     gold_reader,
-    identity_repair,
+    identity_ledger,
     jc_srct_identity,
     mapping,
     pool,
@@ -1400,20 +1399,25 @@ def check_identity_observe(store: CorpusStore, *, now: datetime) -> CheckItem:
     缺席（未到点/deferred 让位）=黄；任一日门>0=红（新 ID 处置差额/不可信
     链进严格消费者/常规 Odds API 外呼）。
     """
-    business_date = fx_store.beijing_business_date(now)
-    path = identity_repair.batch5_observe_path(store.root, business_date)
-    if not path.exists():
-        return CheckItem("identity_observe", DEGRADED, f"证据件缺席: {business_date}")
-    try:
-        evidence = cast("dict[str, Any]", json.loads(path.read_text()))
-        gates = cast("dict[str, int]", evidence.get("gates", {}))
-    except (ValueError, OSError):
-        return CheckItem("identity_observe", FAIL, "证据件坏读（非 JSON/IO）")
-    # F6：负差额（bronze 缺席而面仍在）同样红——空≠无，丢失面非全绿
-    bad = {k: v for k, v in gates.items() if int(v) != 0}
-    detail = " ".join(f"{k}={v}" for k, v in gates.items()) or "gates 空"
+    # 续修批 3：读**已封账的自然日**（北京昨日）；绿判走 identity_ledger——
+    # 缺字段/证据缺失/关键定拍漏跑/旧版文件一律不计通过
+    closed_day = identity_ledger.previous_day(now)
+    evidence = identity_ledger.read_ledger(store.root, closed_day)
+    if evidence is None:
+        return CheckItem(
+            "identity_observe", DEGRADED, f"证据件缺席: {closed_day}（08:50 封账）"
+        )
+    problems = identity_ledger.ledger_problems(evidence)
+    gates = cast("dict[str, Any]", evidence.get("gates") or {})
+    detail = " ".join(f"{k}={v}" for k, v in gates.items())
+    # 连续绿日现算（不依赖证据件里存的窗读数）：封账日之前连续绿日 + 本日
+    streak = len(identity_ledger.green_streak_before(store.root, closed_day)) + (
+        0 if problems else 1
+    )
+    detail += f" 连续绿日={streak}/{identity_ledger.CLOSURE_DAYS}"
     return CheckItem(
         "identity_observe",
-        FAIL if bad else OK,
-        detail + (f" 越门={sorted(bad)}" if bad else ""),
+        FAIL if problems else OK,
+        (f"封账日={closed_day} 不绿: {'; '.join(problems)} | " if problems else "")
+        + detail,
     )
