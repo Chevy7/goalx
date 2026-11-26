@@ -77,7 +77,7 @@ Web（`apps/web/`）：TanStack Router 14 个叶路由——总览 `/`、场次 
 ## 运行形态
 
 - **开发**：`task server`（API）+ `task dev`（web，/api 代理）；数据落 `data/goalx.db`（gitignored）。
-- **连续运行（V1）**：`task serve-schedules` 专用 Prefect server + serve 两进程（单进程临时 server 不跑 scheduler），19 项 deployment（全量 21 − 2 项停用），cron 见 [RUNBOOK](RUNBOOK.md) §2；晨检十四项由本机侧自动化 09:05 定时执行（非 deployment）。节奏口径冻结于 [run-protocol-v1](plans/goalx-quant/run-protocol-v1.md) §3。**合入 main 后必须重启 serve 栈**（按 PID 直杀全栈再起新栈，重启后复核恰好一棵进程树）。
+- **连续运行（V1）**：`task serve-schedules` 专用 Prefect server + serve 两进程（单进程临时 server 不跑 scheduler），默认服务 31 项 deployment（全量 37 − 6 项停用），cron 见 [RUNBOOK](RUNBOOK.md) §2；晨检十四项由本机侧自动化 09:05 定时执行（非 deployment）。节奏口径冻结于 [run-protocol-v1](plans/goalx-quant/run-protocol-v1.md) §3。**合入 main 后必须重启 serve 栈**（按 PID 直杀全栈再起新栈，重启后复核恰好一棵进程树）。
 
 ## 决策索引
 

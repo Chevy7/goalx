@@ -30,13 +30,15 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 
 **看门狗在岗（launchd `com.goalx.watchdog`，每 30 分钟）**：栈全死、或**恰好只缺调度进程**（prefect server 与 API 在役）时自动 `task serve-schedules` 拉起并落账 `.scratch/watchdog.log`（晨检第 31 项读 24h 拉起次数）。
 
-- **计划内停栈先建维护标记**：`touch .scratch/watchdog.hold`。标记在看门狗不拉起（两种形态都管），晨检第 31 项亮黄提醒；做完 `rm` 掉——残留的标记会让下一次夜间单死复现 2026-11-23 的断档（调度进程单死 2h50m、漏 7 拍）。
+- **计划内停栈先建维护标记**：`touch .scratch/watchdog.hold`。标记在看门狗不拉起（两种形态都管），晨检第 31 项会点名提醒（栈还在役时亮黄；全停一直停到 09:05 晨检，该项本来就是红）；做完 `rm` 掉——残留的标记会让下一次夜间单死复现 2026-11-23 的断档（调度进程单死 2h50m、漏 7 拍）。
 - **临时换栈（杀旧 → 起新）不必建标记**：调度进程入口自带单实例闸（`.scratch/serve.lock`）。看门狗抢在空档里先拉起时，人手那一下会以「serve 已在役」退出，不会出两个 Runner——看到这条报错，确认在役的 serve 是你要的那一版即可。
 - **以非默认面启动的 serve**（`--only 子集` / `GOALX_SRCT_NIGHT_OFF`）若死亡，看门狗按默认面拉起（不回放原启动面）。跑这类面期间请建维护标记。
 
 ## 2. 定时调度（默认服务 31 个 deployment，Asia/Shanghai）
 
 全量装配 37 项（手写组合 10 + 注册表 27），默认服务 31 项，其余 6 项默认停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；`auto-paper-day` / `auto-paper-evening` / `weekly-agent`——2026-11-21 起须显式恢复；`clubelo-sync`——2026-11-23 停排，源 API 全网不可达、票 74 已判终局，Elo 唯一通路为票 78 `elo_self`；均保留 `--only` 显式注册入口）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄；停排面在 serve 重启后才从 Prefect 的注册清单里消失。
+
+**下两表只列早期上线的一面**（手写 6/10、注册表 13/27），不是完整清单，勿据此数总数；完整清单以代码为准：`uv run --no-sync python -c "from goalx_backend import schedules; print('\n'.join(sorted(schedules.build_deployments())))"`。
 
 组合任务（`schedules.py` 手写装配）：
 
