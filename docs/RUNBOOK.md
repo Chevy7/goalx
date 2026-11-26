@@ -10,7 +10,7 @@ goalx 是本机单机运行的足彩量化研究系统：FastAPI 后端（SQLite
 |---|---|---|---|
 | API server（granian） | 127.0.0.1:8000 | `nohup task server >> .scratch/server.log 2>&1 &` | `.scratch/server.log` |
 | Prefect server | 127.0.0.1:4201（API+UI；4201=goalx 专端口，ditto 占 4200） | 由 `task serve-schedules` 自动拉起 | `.scratch/prefect-server.log` |
-| 调度（serve 19 deployment） | — | `nohup task serve-schedules >> .scratch/prefect-serve.log 2>&1 &` | `.scratch/prefect-serve.log` |
+| 调度（serve，默认服务 31 个 deployment） | — | `nohup task serve-schedules >> .scratch/prefect-serve.log 2>&1 &` | `.scratch/prefect-serve.log` |
 | Web dev server（vite） | 5173 | `nohup task dev >> .scratch/web.log 2>&1 &` | `.scratch/web.log` |
 
 **为什么是 server + serve 两进程**：Prefect ≥3.7 的临时 server 不运行 scheduler，单进程 `flow.serve()` 的 schedule 永不触发（2026-09 上线初期连续两天 0 触发的根因）。`task serve-schedules` 先探活并按需启动专用 server（`PREFECT_API_URL=http://127.0.0.1:4201/api`），再启动 serve；server 存活独立于 serve，serve 重启不影响已排程 run。
@@ -28,9 +28,15 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 
 重启顺序：先启 Prefect server（serve-schedules 自带），再启 API server；两者无依赖也可并行。Mac 睡眠会暂停进程，漏跑窗口如实计入分母（协议允许）；长期无人值守时改 `caffeinate -s task serve-schedules` 或迁 launchd/远端，flow 与 deployment 不用动。
 
-## 2. 定时调度（19 个服务 deployment，Asia/Shanghai）
+**看门狗在岗（launchd `com.goalx.watchdog`，每 30 分钟）**：栈全死、或**恰好只缺调度进程**（prefect server 与 API 在役）时自动 `task serve-schedules` 拉起并落账 `.scratch/watchdog.log`（晨检第 31 项读 24h 拉起次数）。
 
-全量装配 27 项，默认服务 23 项，其余 4 项已停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；`weekly-agent`——2026-11-21 起须显式恢复；`clubelo-sync`——2026-11-23 停排，源 API 全网不可达、票 74 已判终局，Elo 唯一通路为票 78 `elo_self`；均保留 `--only` 显式注册入口）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄。
+- **计划内停栈先建维护标记**：`touch .scratch/watchdog.hold`。标记在看门狗不拉起（两种形态都管），晨检第 31 项亮黄提醒；做完 `rm` 掉——残留的标记会让下一次夜间单死复现 2026-11-23 的断档（调度进程单死 2h50m、漏 7 拍）。
+- **临时换栈（杀旧 → 起新）不必建标记**：调度进程入口自带单实例闸（`.scratch/serve.lock`）。看门狗抢在空档里先拉起时，人手那一下会以「serve 已在役」退出，不会出两个 Runner——看到这条报错，确认在役的 serve 是你要的那一版即可。
+- **以非默认面启动的 serve**（`--only 子集` / `GOALX_SRCT_NIGHT_OFF`）若死亡，看门狗按默认面拉起（不回放原启动面）。跑这类面期间请建维护标记。
+
+## 2. 定时调度（默认服务 31 个 deployment，Asia/Shanghai）
+
+全量装配 37 项（手写组合 10 + 注册表 27），默认服务 31 项，其余 6 项默认停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；`auto-paper-day` / `auto-paper-evening` / `weekly-agent`——2026-11-21 起须显式恢复；`clubelo-sync`——2026-11-23 停排，源 API 全网不可达、票 74 已判终局，Elo 唯一通路为票 78 `elo_self`；均保留 `--only` 显式注册入口）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄；停排面在 serve 重启后才从 Prefect 的注册清单里消失。
 
 组合任务（`schedules.py` 手写装配）：
 
@@ -69,7 +75,7 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 
 **统一从仓库根目录跑**（`db_path=data/goalx.db`、`observations_dir=data/observations` 都是相对 cwd 的路径，从子目录跑会静默空跑/建错库）；或直接用 Taskfile 包装的同名 task。完整命令清单由 `datasets.py` 注册表推导，`uv run --no-sync python -m goalx_backend.cli --help` 为准（本节只列常用）。
 
-**启动与迁移**（拉新代码后）：`task db-migrate`（schema 到迁移链末版，readyz 低/高都拒服务）→ 按既有重启方式换 serve 栈（**按 PID 直杀全栈再起新栈**——`pkill task` 包装进程会留孤儿 Runner 抢 Prefect 领活，曾致多栈并存）→ 重启后复核恰好一棵进程树（`pgrep -f goalx_backend.schedules` 全树列表）。
+**启动与迁移**（拉新代码后）：`task db-migrate`（schema 到迁移链末版，readyz 低/高都拒服务）→ 按既有重启方式换 serve 栈（**按 PID 直杀全栈再起新栈**——`pkill task` 包装进程会留孤儿 Runner 抢 Prefect 领活，曾致多栈并存；新栈若报「serve 已在役」是单实例闸拦下了重复启动，见 §1）→ 重启后复核恰好一棵进程树（`pgrep -f goalx_backend.schedules` 全树列表）。计划内停机超过几分钟的，先建维护标记（§1）。
 
 采集与同步（与 flow 同一实现，共享证据契约）：
 
