@@ -98,8 +98,9 @@ from goalx_backend.run_fingerprint import process_face
 
 def build_deployments() -> dict[str, RunnerDeployment]:
     """
-    全量 deployment 装配：手写组合面 + 注册表推导面 = 31 面。
+    全量 deployment 装配：手写组合面 + 注册表推导面 = 37 面（10 + 27）。
 
+    默认服务 31、停用 6 见 RESUME_DEPLOYMENTS / DEAD_DEPLOYMENTS。
     组合面手写（票 09 后 6 面 + auto-paper 票 01 冻结/落注面 + 票 15
     stack-watchdog 守护面）+ 注册表推导面（含 vision-build 票 03
     weekly-agent/票 04 monthly-read/票 07 shadow-retrain）。
@@ -271,8 +272,8 @@ def acquire_serve_lock(path: Path | None = None) -> bool:
     谁先到谁跑、后到的立即退出，不依赖包装层是否可见。锁随持锁进程死亡由
     OS 释放。
 
-    锁文件自身打不开（OSError）→ fail-open 放行并告警：闸是防双栈的保险，
-    不是可用性的前提。
+    锁文件打不开、或加锁本身报错（非「已被持有」的 OSError）→ fail-open
+    放行并告警：闸是防双栈的保险，不是可用性的前提。
     """
     resolved = path if path is not None else serve_lock_path()
     try:
@@ -286,6 +287,10 @@ def acquire_serve_lock(path: Path | None = None) -> bool:
     except BlockingIOError:
         os.close(fd)
         return False
+    except OSError as exc:  # EWOULDBLOCK 之外的加锁错误：不拦启动
+        os.close(fd)
+        logger.warning("serve 单实例锁加锁失败（{}）——放行", exc)
+        return True
     _SERVE_LOCK.fd = fd
     return True
 

@@ -64,3 +64,16 @@ def test_main_refuses_when_lock_held(monkeypatch: pytest.MonkeyPatch) -> None:
         schedules.main()
     assert served == []
     assert fingerprinted == []
+
+
+def test_flock_error_other_than_busy_fails_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """加锁本身报错（非「已被持有」的 OSError）→ 放行并告警，不拦启动。"""
+
+    def _broken_lock(_fd: int, _op: int) -> None:
+        raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr(schedules.fcntl, "flock", _broken_lock)
+    assert schedules.acquire_serve_lock(tmp_path / "serve.lock") is True
+    assert schedules._SERVE_LOCK.fd is None

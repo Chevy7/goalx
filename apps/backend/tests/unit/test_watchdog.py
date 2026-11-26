@@ -685,6 +685,7 @@ def test_cycle_schedules_only_hold_marker_blocks(tmp_path: Path) -> None:
     (tmp_path / "watchdog.hold").touch()
     out = _selfheal_cycle(tmp_path, probe=_schedules_dead)
     assert out["action"] == "hold"
+    assert out["reason"] == wd.MAINTENANCE_HOLD  # 与全死/锁内复核同形
     assert out["missing"] == [wd.SCHEDULES]
     assert not (tmp_path / "watchdog.log").exists()
 
@@ -907,3 +908,40 @@ def test_main_rc_confirm_error_is_failure(
     )
     assert wd.main() == 1
     capsys.readouterr()
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-26 复核小修
+
+
+def test_classify_tolerates_whitespace_in_venv_path() -> None:
+    """复核 R2：venv 路径含空格时真进程不得被判缺席（按前缀匹配，不按空白
+    切分——误判缺席=盲拉起，比误判在役危险）。"""
+    marker = "/Users/x/My Repo/.venv"
+    health = wd.classify_stack(
+        [f"{marker}/bin/python3 -m goalx_backend.schedules"], venv_marker=marker
+    )
+    assert wd.SCHEDULES in health.alive
+    # 解释器前缀之后的代码文本里嵌签名仍不算
+    prober = f'{marker}/bin/python3 -I -c import x; sig="-m goalx_backend.schedules"'
+    health = wd.classify_stack([prober], venv_marker=marker)
+    assert wd.SCHEDULES in health.missing
+
+
+def test_cycle_foreign_stack_diagnosed_before_launch_wrapper(tmp_path: Path) -> None:
+    """复核 R1：异己 goalx 栈与 serve-schedules 包装层同在——按真实原因
+    （异己栈）告警落账，不被含糊的「拉起在途」抢先。别的 checkout 的包装层
+    同样命中在途旗。"""
+
+    def probe() -> wd.StackHealth:
+        return _health(
+            [GOALX_SERVER_CMD, GOALX_API_CMD, FOREIGN_SCHEDULES_CMD, LAUNCH_WRAPPER_CMD]
+        )
+
+    out = _selfheal_cycle(tmp_path, probe=probe)
+    assert out["action"] == "hold"
+    assert len(cast("list[str]", out["foreign"])) == 1
+    assert "event=foreign-hold" in (tmp_path / "watchdog.log").read_text(
+        encoding="utf-8"
+    )
+    assert wd.count_recent_pullups(tmp_path / "watchdog.log", now=NOW) == 0

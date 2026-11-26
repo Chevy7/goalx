@@ -16,8 +16,9 @@ serve 栈守护（edge-correct-20261118 票 15）：防晚间死亡丢整晚拍�
   死亡时原只能告警（实录：06:18 被外部信号停掉后断档 2h50m、漏 7 拍，
   看门狗连报 5 次「部分存活」零动作）。serve 内定拍不走例外；
 - dead：三进程全无——**flock 拉起互斥**（``.scratch/watchdog.lock``，
-  持锁跨 spawn+确认窗；锁内重探见调度进程在役、或 serve 拉起包装层
-  ``task serve-schedules`` 在途即 abort——他方已拉起/正在起，不重复拉）
+  持锁跨 spawn+确认窗；锁内重探见调度进程在役、或见 serve-schedules
+  进程树（task 包装层在而其 python 不可见）即 abort——他方已拉起/正在
+  起，不重复拉）
   → **异己 goalx 栈守卫**（任一 venv 的 goalx 实体在场即 hold 拒绝，
   防多栈）→ ``task serve-schedules`` 拉起（PREFECT_HOME/PREFECT_API_URL
   语义由 Taskfile 环境承载，此处不传），拉起落账 ``.scratch/watchdog.log``
@@ -113,9 +114,12 @@ MAINTENANCE_HOLD = "maintenance-hold"
 #: 计划内停栈的显式出口——崩溃与人为停机在进程面上无法区分）
 HOLD_NAME = "watchdog.hold"
 
-#: serve 拉起包装层的命令行（go-task 进程，整行恰为这两个词——命令文本里
-#: 提到它的 shell/grep/编辑器不算）：在场=有人正在起或上一次拉起未收班，
-#: 不重复拉。漏认（如以绝对路径起 task）无害：双 Runner 由 serve 单实例闸兜底
+#: serve-schedules 启动树的 go-task 包装进程命令行（整行恰为这两个词——
+#: 命令文本里提到它的 shell/grep/编辑器不算）。它是调度进程树整个生命
+#: 周期都在的父进程：调度 python 在役时栈是 healthy，走不到拉起分支；
+#: 到了拉起分支还见到它=这棵树的 python 不可见（人手重启的头半秒/上次
+#: 拉起卡在 server 健康检查），再拉即重复起。漏认（绝对路径起 task）
+#: 无害：双 Runner 由 serve 单实例闸兜底
 _LAUNCH_CMD = ("task", "serve-schedules")
 
 
@@ -134,7 +138,7 @@ class StackHealth:
     # 异己 goalx 栈（任一 venv 的 goalx 实体，非本 venv）命令行清单（截断）
     # ——dead 拉起守卫用（F2 多栈防线）；缺省空（直构测试形态）
     foreign: tuple[str, ...] = ()
-    # serve 拉起包装层在途（命令行尾两词 == task serve-schedules）——锁内
+    # serve-schedules 启动树在途（命令行整行 == task serve-schedules）——锁内
     # 重探见到即中止，防看门狗与人手/上一次拉起重复起；缺省 False
     launching: bool = False
 
@@ -145,7 +149,7 @@ class PullupResult:
 
     outcome: str  # up / timeout / exit:<rc> / spawn-error:<因> / confirm-error:<因>
     pid: int | None
-    state_after: str  # 确认窗末次探测栈态（spawn-error 时 "unknown"）
+    state_after: str  # 确认窗末次探测栈态（spawn-error/confirm-error 时 "unknown"）
 
 
 class _ProcLike(Protocol):
@@ -164,20 +168,17 @@ def venv_marker() -> str:
 
 def _is_component(cmd: str, venv_marker: str, signature: str) -> bool:
     """
-    实体进程判别：argv[0] 是本 venv 解释器，且签名出现在 ``-c`` 之前的参数里。
+    实体进程判别：命令行以本 venv 解释器路径开头，且签名出现在 ``-c`` 之前。
 
     锚定解释器前缀——``pgrep -a`` 会列出探测者自身的命令行与祖先 shell，
     其命令文本里可能恰好嵌着签名：shell 以 shell 路径开头、``-c`` 之后是
-    代码文本，二者都不算在役（误判在役=掩盖真死亡）。
+    代码文本，二者都不算在役（误判在役=掩盖真死亡）。按前缀匹配而不按
+    空白切分：venv 路径含空格时切分会让真进程永远匹配不上（误判缺席=
+    盲拉起，比误判在役危险）。
     """
-    tokens = cmd.split()
-    if not tokens:
+    if not (cmd == venv_marker or cmd.startswith(venv_marker + "/")):
         return False
-    argv0 = tokens[0]
-    if not (argv0 == venv_marker or argv0.startswith(venv_marker + "/")):
-        return False
-    head = tokens[: tokens.index("-c")] if "-c" in tokens else tokens
-    return signature in " ".join(head)
+    return signature in cmd.split(" -c ", 1)[0]
 
 
 def classify_stack(cmdlines: Sequence[str], *, venv_marker: str) -> StackHealth:
@@ -189,7 +190,7 @@ def classify_stack(cmdlines: Sequence[str], *, venv_marker: str) -> StackHealth:
     祖先 shell 不误计）。空标记拒绝（空串匹配一切命令行，判别失效=可能盲
     拉起双栈）。附带异己 goalx 栈清单（任一 venv 的 goalx 实体、非本
     venv——ditto 无 goalx 签名不误计，uv/task 包装进程无 venv 路径不计）
-    与拉起包装层在途旗。
+    与 serve-schedules 启动树在途旗。
     """
     if not venv_marker:
         raise ValueError("venv_marker 为空：空标记匹配一切命令行，判别失效")
@@ -289,7 +290,11 @@ def pullup_lock_path() -> Path:
 
 
 def hold_marker_path() -> Path:
-    """维护标记路径（主仓库 .scratch/watchdog.hold；在场=仅缺调度进程也不拉起）。"""
+    """
+    维护标记路径（主仓库 .scratch/watchdog.hold）。
+
+    在场=外部入口两条拉起面都不拉起。
+    """
     return default_repo_root() / ".scratch" / HOLD_NAME
 
 
@@ -440,9 +445,9 @@ def run_watchdog_cycle(
       **唯一例外**（仅 ``external``）：恰好只缺调度进程（prefect server 与
       API 在役）——走 dead 同一套锁内拉起，落账 ``reason=schedules-only``；
     - dead：flock 拉起互斥（持锁跨 spawn+确认窗，并发周期串行化）→
-      锁内重探（见调度进程在役 / 拉起包装层在途即 abort——他方已拉起或在
-      起，防双栈）→ 异己 goalx 栈（任一 venv 实体）在场即 hold 拒绝（多栈
-      防线）→ 拉起 + 落账；
+      锁内重探（见调度进程在役 / serve-schedules 进程树在途即 abort——他方
+      已拉起或在起，防双栈）→ 异己 goalx 栈（任一 venv 实体）在场即 hold
+      拒绝（多栈防线）→ 拉起 + 落账；
     - 维护标记（仅 ``external``，``hold_path`` 缺省 ``hold_marker_path()``）：
       在场则两条拉起面都不动作——计划内停栈的显式出口，崩溃与人为停机在
       进程面上无法区分；
@@ -472,6 +477,7 @@ def run_watchdog_cycle(
         return {
             "state": PARTIAL,
             "action": "hold",
+            **({"reason": MAINTENANCE_HOLD} if held else {}),
             "alive": list(health.alive),
             "missing": list(health.missing),
             "evidence": list(health.evidence),
@@ -544,12 +550,14 @@ def _locked_pullup_action(
                 recheck.status,
             )
             return {"state": state, "action": "abort", "recheck": recheck.status}
-        if recheck.launching:
-            # 包装层在途、python 子进程还没露头（人手重启的头半秒）/或上一次
-            # 拉起卡在 server 健康检查：再拉即重复起（2026-11-26 F1/F2）
+        if recheck.launching and not recheck.foreign:
+            # 有一棵 serve-schedules 进程树（task 包装层在）而其 python 不可见
+            # ——人手重启的头半秒、或上一次拉起卡在 server 健康检查：再拉即
+            # 重复起（2026-11-26 F1/F2）。异己栈在场时不走这里，交给下面的
+            # 异己守卫按真实原因告警落账（别的 checkout 的包装层同样命中）
             logger.warning(
-                "watchdog: 锁内重探见 serve 拉起包装层在途——中止拉起"
-                + "（他方在起或上次拉起未收班，不重复拉）"
+                "watchdog: 锁内重探见 serve-schedules 进程树在途"
+                + "（包装层在、python 不可见）——中止拉起，不重复拉"
             )
             return {"state": state, "action": "abort", "recheck": recheck.status}
         if recheck.foreign:
@@ -624,8 +632,8 @@ def main(probe_only: bool = False) -> int:
     """
     手动/演练入口（``python -m goalx_backend.watchdog`` / ``goalx watchdog``）。
 
-    rc：周期态 probe-error 或拉起 spawn-error 返 1（演练脚本/launchd 可判
-    失败）；其余 0；probe-only 成功恒 0。
+    rc：周期态 probe-error、拉起 spawn-error / confirm-error 返 1（演练
+    脚本/launchd 可判失败）；其余 0；probe-only 成功恒 0。
     """
     if probe_only:
         health = probe_stack()
