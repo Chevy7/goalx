@@ -37,6 +37,15 @@ from goalx_backend import cli, datasets, schedules, tasks
 from goalx_backend.data import corpus_store
 from goalx_backend.data.ingest import srct, srct_shift
 
+
+@pytest.fixture(autouse=True)
+def _serve_lock_always_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """单实例闸在本文件的 main() 测试里恒放行：这里只验装配面，绝不触真实
+    .scratch/serve.lock（现役 serve 持锁时否则会 SystemExit）。闸本身见
+    test_serve_lock.py。"""
+    monkeypatch.setattr(schedules, "acquire_serve_lock", lambda: True)
+
+
 _RECORD_NAMES = (
     "guardian-sync",
     "pool-snapshot",

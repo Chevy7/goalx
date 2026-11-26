@@ -69,8 +69,11 @@ ponytail: 本机进程随睡眠暂停，睡过的窗口如实记漏跑（协议�
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
 from typing import cast
 
 from loguru import logger
@@ -241,6 +244,52 @@ def log_startup_fingerprint() -> None:
         logger.warning("WORKTREE DIRTY — 调度在未提交代码上运行(晨检亮黄,照跑不拒)")
 
 
+@dataclass
+class _ServeLockSlot:
+    """持锁 fd 槽：防被 GC 关闭；进程退出由 OS 释放，不留残锁。"""
+
+    fd: int | None = None
+
+
+#: serve 单实例锁文件名（主仓库 .scratch/serve.lock——每个 checkout 各一把）
+_SERVE_LOCK_NAME = "serve.lock"
+_SERVE_LOCK = _ServeLockSlot()
+
+
+def serve_lock_path() -> Path:
+    """Serve 单实例锁路径（主仓库 .scratch/serve.lock，随 checkout 走）。"""
+    return Path(__file__).resolve().parents[4] / ".scratch" / _SERVE_LOCK_NAME
+
+
+def acquire_serve_lock(path: Path | None = None) -> bool:
+    """
+    Serve 单实例闸：非阻塞独占 flock，拿到=True，已被持有=False。
+
+    同一 checkout 同时只许一个调度进程——双 Runner 抢活是红线（2026-09-22
+    三栈并存实录；2026-11-26 correctness 审查：看门狗拉起会撞上人手重启的
+    空档，`uv`/`task` 包装层阶段进程签名还不可见）。闸设在 python 进程自身：
+    谁先到谁跑、后到的立即退出，不依赖包装层是否可见。锁随持锁进程死亡由
+    OS 释放。
+
+    锁文件自身打不开（OSError）→ fail-open 放行并告警：闸是防双栈的保险，
+    不是可用性的前提。
+    """
+    resolved = path if path is not None else serve_lock_path()
+    try:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(resolved, os.O_CREAT | os.O_RDWR, 0o644)
+    except OSError as exc:
+        logger.warning("serve 单实例锁不可用（{}）——放行", exc)
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return False
+    _SERVE_LOCK.fd = fd
+    return True
+
+
 def main(only: str | None = None) -> None:
     """
     单进程服务协议 v1 的定时 deployment（随票累加）。
@@ -249,7 +298,15 @@ def main(only: str | None = None) -> None:
     先行恢复，竞彩/池侧复采另议后撤过滤恢复全量）；None=全量；空串/纯
     分隔符拒绝（fail-loud——静默全量会复活判死面，静默零面则空转常驻，
     2026-10-31 correctness F2/F3）。
+
+    入口先过单实例闸（:func:`acquire_serve_lock`）：已有调度进程在役即
+    SystemExit——人手重启撞上看门狗拉起、或误起第二个栈时，后到的退出。
     """
+    if not acquire_serve_lock():
+        raise SystemExit(
+            "goalx serve 已在役（.scratch/serve.lock 被持有）——拒绝起第二个 Runner；"
+            + "换栈先按 PID 清旧三层（task/uv/python）"
+        )
     log_startup_fingerprint()
     deployments = build_deployments()
     # 未知键校验取 gate 摘除前的全量键集：缺省 --only 含 srct-night，先摘
