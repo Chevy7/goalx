@@ -405,6 +405,21 @@ _GOLD_REBUILD = DatasetSpec(
     cli=False,  # 手动路径走既有 gold-build/srct-market 命令（分步可控）
 )
 
+_JC_SILVER_REBUILD = DatasetSpec(
+    name="jc-silver-rebuild",
+    cron="40 3 * * 2",
+    task=tasks.jc_silver_rebuild,
+    cli_help="五玩法silver周重建(续修批2d;新bronze进silver+发布账)",
+    flow_help=(
+        "五玩法 Silver 周定拍（srct-identity-followup 批 2d）：新 Bronze 进\n"
+        "jc_sp_change_event。全量重读 Bronze（十分钟级）在 spawn 子进程内跑，\n"
+        "与 remat/gold 共用 silver_build_lock 与内存护栏（锁内测余量）。发布账\n"
+        "带待同步 ID（最新 Bronze 里该玩法有清单却零事件的场）与实际输入的\n"
+        "Bronze 锚；让位/失败同样留账。周二 03:40（夜班采集窗内、无锚拍冲突）。"
+    ),
+    cli=False,  # 手动路径走既有 jc-silver 命令
+)
+
 _IDENTITY_RECONCILE = DatasetSpec(
     name="identity-reconcile",
     cron="15 8,13 * * *",
@@ -619,6 +634,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _IDENTITY_OBSERVE,
     _SRCT_TENURE,
     _GOLD_REBUILD,
+    _JC_SILVER_REBUILD,
     _ANCHOR_SENTINEL_CAPTURE,
     _ANCHOR_SENTINEL_WEEKLY,
     _H8_DRIFT_WEEKLY,

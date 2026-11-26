@@ -176,6 +176,9 @@ erDiagram
     blind_reviews {
         INTEGER id PK
     }
+    build_publications {
+        INTEGER id PK
+    }
     club_pedigree {
         INTEGER id PK
     }
@@ -578,6 +581,24 @@ erDiagram
 批 1）：`confirmed_at` 为确认生效时刻（NULL=候选），`evidence` 记确认依据
 （names / manual_alias / manual / settlement）。指向、状态或确认变化各记一粒
 事件，as-of 读口（`mapping.srct_identity`）据此复原决策时刻有效的身份。
+
+`build_publications`（v74）是策略产物的发布账：每次发布尝试一行，让位/失败如实
+留账，`inputs` 记实际输入版本、`backlog` 记该层积压——晨检与日报据此发布各层
+实际水位（`data/publications.py`）。
+
+<!-- schema-doc:BEGIN:table:build_publications -->
+#### `build_publications`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `dataset` | TEXT | NOT NULL |
+| `status` | TEXT | NOT NULL |
+| `ran_at` | TEXT | NOT NULL |
+| `note` | TEXT | NOT NULL，DEFAULT '' |
+| `inputs` | TEXT | — |
+| `backlog` | TEXT | — |
+<!-- schema-doc:END:table:build_publications -->
 
 <!-- schema-doc:BEGIN:table:source_match_link_events -->
 #### `source_match_link_events`

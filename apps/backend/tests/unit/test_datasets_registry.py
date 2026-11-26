@@ -66,6 +66,7 @@ _RECORD_NAMES = (
     "identity-observe",
     "srct-tenure-sync",
     "gold-rebuild",
+    "jc-silver-rebuild",
     "anchor-sentinel-capture",
     "anchor-sentinel-weekly",
     "h8-drift-weekly",
@@ -78,7 +79,7 @@ _RECORD_NAMES = (
 
 
 def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测逐条断言天然长
-    """全量 27 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
+    """全量 28 记录钉死：task 同一性（ADR-0005）、cron、cli 命令面。"""
     by_name = {spec.name: spec for spec in datasets.DATASETS}
     assert tuple(by_name) == _RECORD_NAMES
     # dispatch 与定拍命中同一 tasks 函数（一份实现，两个 adapter）
@@ -98,6 +99,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["srct-remat"].task is tasks.srct_remat_run
     assert by_name["srct-tenure-sync"].task is tasks.srct_tenure_sync
     assert by_name["gold-rebuild"].task is tasks.gold_rebuild
+    assert by_name["jc-silver-rebuild"].task is tasks.jc_silver_rebuild
     assert by_name["anchor-sentinel-capture"].task is tasks.anchor_sentinel_capture
     assert by_name["anchor-sentinel-weekly"].task is tasks.anchor_sentinel_weekly
     assert by_name["h8-drift-weekly"].task is tasks.h8_drift_weekly
@@ -124,6 +126,8 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     # 票 08：周一 08:05（srct-shift 08:00 拍尾后、remat 08:10 前，夜窗外）
     assert by_name["srct-tenure-sync"].cron == "5 8 * * 1"
     assert by_name["gold-rebuild"].cron == "40 8 * * *"
+    # 续修批 2d：周二 03:40（夜班采集窗内、无锚拍冲突）
+    assert by_name["jc-silver-rebuild"].cron == "40 3 * * 2"
     assert by_name["anchor-sentinel-capture"].cron == "*/30 * * * *"
     assert by_name["anchor-sentinel-weekly"].cron == "50 8 * * 1"
     # edge-frontier 票 01：周一 09:10（anchor-sentinel 08:50 后、晨检后）
@@ -159,6 +163,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert {name for name in _RECORD_NAMES if not by_name[name].cli} == {
         "official-reconcile",
         "identity-reconcile",  # 批 4：手动全量走既有两段 CLI
+        "jc-silver-rebuild",  # 续修批 2d：手动路径走既有 jc-silver 命令
         "odds-anchor-dense",
         "track2-snapshots",
         "srcb-collect",
@@ -233,6 +238,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "identity-observe": "50 8 * * *",
         "srct-tenure-sync": "5 8 * * 1",
         "gold-rebuild": "40 8 * * *",
+        "jc-silver-rebuild": "40 3 * * 2",
         "weekly-refresh": "10 6 * * 1",
         "daily-wrap": "30 23 * * *",
         "baseline-freeze": "33 12,16,21 * * *",

@@ -2015,6 +2015,20 @@ def catalog_face_sids(rconn: sqlite3.Connection) -> dict[str, str]:
     }
 
 
+def catalog_state(rconn: sqlite3.Connection) -> dict[str, Any]:
+    """研究库身份面状态（面版本/最近构建时刻）——供应链水位供入。"""
+    row = rconn.execute(
+        "SELECT last_build_at, stats FROM jc_srct_catalog_state WHERE id = 1"
+    ).fetchone()
+    if row is None:
+        return {}
+    stats = _as_dict(json.loads(str(row["stats"])) if row["stats"] else {})
+    return {
+        "face_version": str(stats.get("face_version") or ""),
+        "built_at": str(row["last_build_at"]),
+    }
+
+
 def catalog_identity(
     rconn: sqlite3.Connection, jc_match_id: str, *, as_of: str | None = None
 ) -> str | None:

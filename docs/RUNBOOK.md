@@ -10,7 +10,7 @@ goalx 是本机单机运行的足彩量化研究系统：FastAPI 后端（SQLite
 |---|---|---|---|
 | API server（granian） | 127.0.0.1:8000 | `nohup task server >> .scratch/server.log 2>&1 &` | `.scratch/server.log` |
 | Prefect server | 127.0.0.1:4201（API+UI；4201=goalx 专端口，ditto 占 4200） | 由 `task serve-schedules` 自动拉起 | `.scratch/prefect-server.log` |
-| 调度（serve，默认服务 31 个 deployment） | — | `nohup task serve-schedules >> .scratch/prefect-serve.log 2>&1 &` | `.scratch/prefect-serve.log` |
+| 调度（serve，默认服务 32 个 deployment） | — | `nohup task serve-schedules >> .scratch/prefect-serve.log 2>&1 &` | `.scratch/prefect-serve.log` |
 | Web dev server（vite） | 5173 | `nohup task dev >> .scratch/web.log 2>&1 &` | `.scratch/web.log` |
 
 **为什么是 server + serve 两进程**：Prefect ≥3.7 的临时 server 不运行 scheduler，单进程 `flow.serve()` 的 schedule 永不触发（2026-09 上线初期连续两天 0 触发的根因）。`task serve-schedules` 先探活并按需启动专用 server（`PREFECT_API_URL=http://127.0.0.1:4201/api`），再启动 serve；server 存活独立于 serve，serve 重启不影响已排程 run。
@@ -34,11 +34,11 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 - **临时换栈（杀旧 → 起新）不必建标记**：调度进程入口自带单实例闸（`.scratch/serve.lock`）。看门狗抢在空档里先拉起时，人手那一下会以「serve 已在役」退出，不会出两个 Runner——看到这条报错，确认在役的 serve 是你要的那一版即可。
 - **以非默认面启动的 serve**（`--only 子集` / `GOALX_SRCT_NIGHT_OFF`）若死亡，看门狗按默认面拉起（不回放原启动面）。跑这类面期间请建维护标记。
 
-## 2. 定时调度（默认服务 31 个 deployment，Asia/Shanghai）
+## 2. 定时调度（默认服务 32 个 deployment，Asia/Shanghai）
 
-全量装配 37 项（手写组合 10 + 注册表 27），默认服务 31 项，其余 6 项默认停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；`auto-paper-day` / `auto-paper-evening` / `weekly-agent`——2026-11-21 起须显式恢复；`clubelo-sync`——2026-11-23 停排，源 API 全网不可达、票 74 已判终局，Elo 唯一通路为票 78 `elo_self`；均保留 `--only` 显式注册入口）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄；停排面在 serve 重启后才从 Prefect 的注册清单里消失。
+全量装配 38 项（手写组合 10 + 注册表 28），默认服务 32 项，其余 6 项默认停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；`auto-paper-day` / `auto-paper-evening` / `weekly-agent`——2026-11-21 起须显式恢复；`clubelo-sync`——2026-11-23 停排，源 API 全网不可达、票 74 已判终局，Elo 唯一通路为票 78 `elo_self`；均保留 `--only` 显式注册入口）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄；停排面在 serve 重启后才从 Prefect 的注册清单里消失。
 
-**下两表只列早期上线的一面**（手写 6/10、注册表 13/27），不是完整清单，勿据此数总数；完整清单以代码为准：`uv run --no-sync python -c "from goalx_backend import schedules; print('\n'.join(sorted(schedules.build_deployments())))"`。
+**下两表只列早期上线的一面**（手写 6/10、注册表 13/28），不是完整清单，勿据此数总数；完整清单以代码为准：`uv run --no-sync python -c "from goalx_backend import schedules; print('\n'.join(sorted(schedules.build_deployments())))"`。
 
 组合任务（`schedules.py` 手写装配）：
 
@@ -68,6 +68,7 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 | srct-shift | `*/30 8-23,0 * * *` | 源T 当期采集四类快照（在售清单发现+开售/每日/临场，快照键幂等，夜间让位） | 语料请求预算 |
 | srct-remat | `10 8 * * *` | 源T silver 增量物化（rowid 水位+触及分区重写；护栏命中自动全量兜底） | 0 |
 | gold-rebuild | `40 8 * * *` | market_quote 保鲜 + gold 全量重算（赶在 09:05 晨检 gold 新鲜度检查之前）。market/gold 两重段各起 spawn 子进程 + duckdb 资源帽（BuildGuards，见 CONTEXT.md）；余量不足/子进程硬死/撞锁 → deferred 让位明日自愈（2026-11-06 内存收口，全链 38min→~6min） | 0 |
+| jc-silver-rebuild | `40 3 * * 2` | 五玩法 Silver 周重建（续修批 2d）：新 Bronze 进 `jc_sp_change_event`，spawn 子进程 + 同一把 silver_build_lock/内存护栏；发布账带待同步 ID 与 Bronze 锚，让位/失败留账（手动路径仍走 `jc-silver`）。HHAD Gold 随 `identity-reconcile` 每拍重建（同批桥版本） | 0 |
 
 全部 flow 幂等、append-only（快照重复即去重计数）。Prefect UI：http://127.0.0.1:4201 。频率调整只改 `schedules.py`（组合任务）或 `datasets.py`（注册表任务）的 cron。
 

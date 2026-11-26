@@ -3827,6 +3827,37 @@ def _apply_v72(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE source_coverage_v72 RENAME TO source_coverage")
 
 
+def _apply_v74(conn: sqlite3.Connection) -> None:
+    """
+    v74（srct-identity-followup 批 2d）：策略产物发布账 build_publications。
+
+    每次发布尝试一行（append-only）：dataset / status（built·deferred·
+    failed——让位与失败如实留账，旧好产物仍可读）/ ran_at / note / inputs
+    （实际输入版本）/ backlog（积压具名计数）。晨检与日报据此发布各层
+    实际水位，而不是拿「最新构建器能算出多少」冒充盘上事实。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS build_publications (
+            id INTEGER PRIMARY KEY,
+            dataset TEXT NOT NULL,
+            status TEXT NOT NULL
+                CHECK (status IN ('built', 'deferred', 'failed')),
+            ran_at TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            inputs TEXT,
+            backlog TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_build_publications_dataset
+        ON build_publications (dataset, ran_at)
+        """
+    )
+
+
 def _apply_v73(conn: sqlite3.Connection) -> None:
     """
     v73（srct-identity-followup 批 1）：链接确认留痕 + 存量链按已存证据复核。
@@ -4022,6 +4053,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (71, _apply_v71),
     (72, _apply_v72),
     (73, _apply_v73),
+    (74, _apply_v74),
 )
 
 

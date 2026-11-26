@@ -1,0 +1,299 @@
+"""
+策略产物发布账与供应链水位（srct-identity-followup 批 2d）。
+
+身份目录、五玩法 Silver、Gold 与 HHAD Gold 各有各的刷新节奏——「最新
+构建器能算出多少」与「盘上实际发布的是哪一版」是两回事（复审：HHAD Gold
+停在 11-22 的 v4 桥，现构建器已到 25,843 场；比赛特征 Gold 连续三日因内存
+护栏让位）。本模块把每次发布尝试的事实落 ``build_publications``（append-only）：
+
+- ``status``：built / deferred / failed——让位与失败**如实留账**，旧好产物
+  仍在盘上可读；
+- ``inputs``：实际用到的输入版本（身份面版本与构建戳、Silver 构建戳、
+  Bronze 锚等）；
+- ``backlog``：该层此刻的积压（具名计数），下一可运行时点由调度面决定。
+
+`supply_chain_report` 汇总各层水位：比赛特征 Gold 缺口、HHAD Gold 相对身份
+桥是否陈旧、五玩法 Silver 相对 Bronze 锚是否陈旧及待同步 ID、Elo 水位、
+xG 供给、Understat 最后成功日与失败类别、瑞典超身份覆盖 vs 深度覆盖。
+只读；SQL 归 data 包（ADR-0008）。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Mapping, Sequence
+from typing import Any, cast
+
+import duckdb
+
+from goalx_backend.data import gold_reader
+from goalx_backend.data.corpus_store import (
+    GOLD_JC_HHAD_DATASET,
+    GOLD_PROVIDER,
+    CorpusStore,
+)
+from goalx_backend.data.ingest.jc import JC_PROVIDER, SP_DATASET
+from goalx_backend.db import utc_now_iso
+
+STATUS_BUILT = "built"
+STATUS_DEFERRED = "deferred"
+STATUS_FAILED = "failed"
+
+#: 发布账里的数据集键（=各层产物的稳定名）
+GOLD_DATASET = "match_features"
+JC_SILVER_DATASET = "jc_sp_change_event"
+HHAD_GOLD_DATASET = GOLD_JC_HHAD_DATASET
+IDENTITY_DATASET = "jc_srct_catalog"
+
+#: Understat 供给的联赛（scope 名）；影响面=这些联赛自最后成功日后的完场
+UNDERSTAT_LEAGUES: tuple[str, ...] = ("英超", "西甲", "德甲", "意甲", "法甲")
+
+DuckCon = duckdb.DuckDBPyConnection
+
+
+def record_publication(
+    conn: sqlite3.Connection,
+    dataset: str,
+    *,
+    status: str,
+    note: str = "",
+    inputs: Mapping[str, object] | None = None,
+    backlog: Mapping[str, object] | None = None,
+    ran_at: str | None = None,
+) -> None:
+    """落一行发布账（append-only；每次发布尝试一行，让位/失败同样留痕）。"""
+    conn.execute(
+        """
+        INSERT INTO build_publications
+            (dataset, status, ran_at, note, inputs, backlog)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            dataset,
+            status,
+            ran_at or utc_now_iso(),
+            note,
+            json.dumps(dict(inputs or {}), ensure_ascii=False, sort_keys=True),
+            json.dumps(dict(backlog or {}), ensure_ascii=False, sort_keys=True),
+        ),
+    )
+    conn.commit()
+
+
+def latest_publications(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """各数据集最近一次发布尝试（解析后的行；无记录的数据集不出现）。"""
+    out: dict[str, dict[str, Any]] = {}
+    for row in conn.execute(
+        """
+        SELECT p.* FROM build_publications p
+        WHERE p.id = (
+            SELECT max(id) FROM build_publications WHERE dataset = p.dataset
+        )
+        ORDER BY p.dataset
+        """
+    ):
+        out[str(row["dataset"])] = {
+            "status": str(row["status"]),
+            "ran_at": str(row["ran_at"]),
+            "note": str(row["note"]),
+            "inputs": _loads(row["inputs"]),
+            "backlog": _loads(row["backlog"]),
+        }
+    return out
+
+
+def _loads(raw: object) -> dict[str, Any]:
+    """JSON 列 → dict（NULL/坏体/非对象体一律空 dict）。"""
+    if not raw:
+        return {}
+    try:
+        loaded: object = json.loads(str(raw))
+    except ValueError:
+        return {}
+    return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else {}
+
+
+def dataset_meta(store: CorpusStore, provider: str, dataset: str) -> dict[str, Any]:
+    """silver/gold 数据集的 ``_meta.json``（缺席/坏体=空 dict，如实入档）。"""
+    try:
+        meta: object = json.loads(
+            (store.silver_path(provider, dataset) / "_meta.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, ValueError):
+        return {}
+    return cast("dict[str, Any]", meta) if isinstance(meta, dict) else {}
+
+
+def _rows(
+    duck_con: DuckCon | None, sql: str, params: Sequence[object] = ()
+) -> list[tuple[Any, ...]]:
+    """只读查询；桥缺席/视图缺席降级空（空≠无，由调用方如实标注）。"""
+    if duck_con is None:
+        return []
+    try:
+        return [tuple(row) for row in duck_con.execute(sql, list(params)).fetchall()]
+    except duckdb.Error:
+        return []
+
+
+def gold_backlog(duck_con: DuckCon | None) -> dict[str, object]:
+    """深度完场（fixture_universe）尚未进 match_features 的场：计数/区间/样例。"""
+    rows = _rows(
+        duck_con,
+        """
+        SELECT count(*), min(u.kickoff), max(u.kickoff),
+               list(u.sid ORDER BY u.kickoff) FILTER (u.sid IS NOT NULL)
+        FROM fixture_universe u ANTI JOIN match_features g USING (sid)
+        """,
+    )
+    if not rows:
+        return {"degraded": duck_con is None}
+    count, first, last, sids = rows[0]
+    ordered = list(cast("list[str]", sids or []))
+    return {
+        "count": int(count),
+        "kickoff_min": str(first) if first is not None else None,
+        "kickoff_max": str(last) if last is not None else None,
+        "sample_sids": ordered[:20],
+        "missing_deep_sids": ordered,
+    }
+
+
+def _elo_watermark(duck_con: DuckCon | None) -> dict[str, object]:
+    rows = _rows(
+        duck_con,
+        """
+        SELECT count(*), count(elo_home_pre),
+               max(kickoff) FILTER (WHERE elo_home_pre IS NOT NULL)
+        FROM match_features
+        """,
+    )
+    if not rows:
+        return {"degraded": True}
+    total, with_elo, last = rows[0]
+    return {
+        "rows": int(total),
+        "rows_without_elo": int(total) - int(with_elo),
+        "last_kickoff_with_elo": str(last) if last is not None else None,
+    }
+
+
+def _xg_supply(duck_con: DuckCon | None) -> dict[str, int]:
+    return {
+        str(source): int(n)
+        for source, n in _rows(
+            duck_con,
+            " ".join(
+                (
+                    "SELECT COALESCE(xg_source, 'none'), count(*)",
+                    "FROM match_features GROUP BY 1",
+                )
+            ),
+        )
+    }
+
+
+def _league_coverage(duck_con: DuckCon | None) -> dict[str, object]:
+    """瑞典超：身份覆盖（day_catalog）与深度覆盖（fixture_universe）分别可查。"""
+    labels: tuple[str, ...] = ("瑞典超", "瑞超")
+    identity = _rows(
+        duck_con,
+        "SELECT count(DISTINCT sid) FROM day_catalog WHERE league IN (?, ?)",
+        labels,
+    )
+    deep = _rows(
+        duck_con,
+        "SELECT count(DISTINCT sid) FROM fixture_universe WHERE league IN (?, ?)",
+        labels,
+    )
+    if not identity or not deep:
+        return {"degraded": True}
+    return {"identity_sids": int(identity[0][0]), "deep_sids": int(deep[0][0])}
+
+
+def _understat(conn: sqlite3.Connection, duck_con: DuckCon | None) -> dict[str, object]:
+    """最后成功日、失败类别（source_coverage 最新态）与受影响完场数。"""
+    last = conn.execute(
+        """
+        SELECT max(observed_at) FROM understat_sync_runs
+        WHERE failed = 0 AND results > 0
+        """
+    ).fetchone()
+    last_ok = str(last[0]) if last and last[0] else None
+    statuses: dict[str, str] = {}
+    for row in conn.execute(
+        """
+        SELECT league_key, coverage_status, observed_at FROM source_coverage
+        WHERE source = 'understat' ORDER BY observed_at
+        """
+    ):
+        statuses[str(row["league_key"])] = str(row["coverage_status"])
+    affected = 0
+    if last_ok is not None:
+        sql = (
+            "SELECT count(*) FROM fixture_universe"
+            " WHERE league IN (?, ?, ?, ?, ?) AND kickoff > CAST(? AS TIMESTAMP)"
+        )
+        since = f"{last_ok[:10]} 00:00:00"
+        rows = _rows(duck_con, sql, (*UNDERSTAT_LEAGUES, since))
+        affected = int(rows[0][0]) if rows else 0
+    return {
+        "last_success_at": last_ok,
+        "failure_categories": statuses,
+        "affected_finalized_matches": affected,
+    }
+
+
+def supply_chain_report(
+    store: CorpusStore,
+    conn: sqlite3.Connection,
+    duck_con: DuckCon | None,
+    *,
+    bridge: Mapping[str, object] | None = None,
+) -> dict[str, Any]:
+    """各层发布事实与水位（只读）；``bridge``=研究库身份面状态（编排层供入）。"""
+    publications = latest_publications(conn)
+    gold = gold_reader.read_gold_meta(store)
+    silver = dataset_meta(store, JC_PROVIDER, "jc_sp_change_event")
+    hhad_path = store.gold_path(GOLD_PROVIDER, HHAD_GOLD_DATASET) / "_meta.json"
+    try:
+        loaded: object = json.loads(hhad_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        loaded = None
+    hhad: dict[str, Any] = (
+        cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else {}
+    )
+    bridge_state: dict[str, Any] = dict(bridge or {})
+    hhad_stale = (
+        bool(hhad)
+        and bool(bridge_state)
+        and (
+            str(hhad.get("bridge_face")) != str(bridge_state.get("face_version"))
+            or str(bridge_state.get("built_at") or "") > str(hhad.get("built_at") or "")
+        )
+    )
+    current_anchor = store.bronze_anchor(JC_PROVIDER, SP_DATASET)
+    silver_stale = (
+        bool(silver) and str(silver.get("bronze_anchor") or "") != current_anchor
+    )
+    return {
+        "generated_at": utc_now_iso(),
+        "degraded": duck_con is None,
+        "publications": publications,
+        "gold": {**gold, "backlog": gold_backlog(duck_con)},
+        "jc_silver": {
+            **silver,
+            "bronze_anchor_current": current_anchor,
+            "stale": silver_stale,
+            "pending_ids": silver.get("pending_ids"),
+        },
+        "hhad_gold": {**hhad, "stale_vs_bridge": hhad_stale},
+        "identity_bridge": bridge_state,
+        "elo": _elo_watermark(duck_con),
+        "xg_supply": _xg_supply(duck_con),
+        "sweden": _league_coverage(duck_con),
+        "understat": _understat(conn, duck_con),
+    }

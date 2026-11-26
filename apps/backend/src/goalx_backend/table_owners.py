@@ -12,6 +12,8 @@ OWNERS: dict[str, set[str]] = {
         "source_match_links",
         # srct-identity-followup 批 1：链接版本留痕（data/mapping.py；DDL v73）
         "source_match_link_events",
+        # srct-identity-followup 批 2d：策略产物发布账（data/publications.py；DDL v74）
+        "build_publications",
         # srct-identity-repair 批 0：身份不可用名单（data/identity_exclusions.py）
         "identity_exclusions",
         # srct-identity-repair 批 1：PropLine 显式验证绑定审计账

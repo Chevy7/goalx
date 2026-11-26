@@ -49,10 +49,12 @@ from goalx_backend.data import (
     corpus_duckdb,
     gold_reader,
     identity_repair,
+    jc_srct_identity,
     mapping,
     pool,
     prematch_standings,
     price_ledger,
+    publications,
     quote_evidence,
     silver,
     today,
@@ -1314,10 +1316,80 @@ def run_morning_check(
         # 被写方锁占降级 None → 黄）；放队尾——duck 连接不与 sqlite 项交叠。
         with corpus_duckdb.reader(settings) as duck_con:
             items.append(check_srct_season_rhythm(duck_con, now=resolved_now))
+            items.append(
+                check_supply_chain(
+                    conn,
+                    store,
+                    duck_con=duck_con,
+                    research_db_path=settings.research_db_path,
+                )
+            )
     finally:
         conn.close()
         store.close()
     return items
+
+
+def check_supply_chain(
+    conn: sqlite3.Connection,
+    store: CorpusStore,
+    *,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    research_db_path: Path,
+) -> CheckItem:
+    """
+    项 33 策略供应链水位（srct-identity-followup 批 2d）：各层发布账与积压。
+
+    读 ``build_publications`` 与各数据集 ``_meta``：比赛特征 Gold 最近一次
+    是建成还是让位（带原因与缺口计数）、HHAD Gold 是否陈旧于身份桥、
+    五玩法 Silver 是否陈旧于 Bronze 锚、Elo 缺行、Understat 最后成功日。
+    水位问题=黄（旧好产物仍可读，不是数据错误）；Gold 既无发布账也无
+    产物=红（没有任何可读版本）。
+    """
+    bridge: dict[str, object] = {}
+    if research_db_path.exists():
+        rconn = sqlite3.connect(
+            f"file:{research_db_path}?mode=ro", uri=True, check_same_thread=False
+        )
+        rconn.row_factory = sqlite3.Row
+        try:
+            bridge = jc_srct_identity.catalog_state(rconn)
+        finally:
+            rconn.close()
+    report = publications.supply_chain_report(store, conn, duck_con, bridge=bridge)
+    notes: list[str] = []
+    gold_pub = report["publications"].get(publications.GOLD_DATASET)
+    gold_rows = int(dict(report["gold"]).get("rows") or 0)
+    if gold_pub is None:
+        notes.append("match_features 无发布账")
+    elif gold_pub["status"] != publications.STATUS_BUILT:
+        backlog = dict(gold_pub["backlog"])
+        reason = gold_pub["note"] or "未记原因"
+        notes.append(
+            " ".join(
+                (
+                    f"match_features={gold_pub['status']}({reason})",
+                    f"缺口={backlog.get('count', '?')}",
+                )
+            )
+        )
+    if dict(report["jc_silver"]).get("stale"):
+        notes.append("jc_silver 陈旧于bronze")
+    if dict(report["hhad_gold"]).get("stale_vs_bridge"):
+        notes.append("hhad_gold 陈旧于身份桥")
+    elo_missing = int(dict(report["elo"]).get("rows_without_elo") or 0)
+    understat = dict(report["understat"])
+    status = DEGRADED if notes else OK
+    if gold_pub is None and gold_rows == 0:
+        status = FAIL
+    detail = " ".join(notes) or "各层水位一致"
+    return CheckItem(
+        "supply_chain",
+        status,
+        detail
+        + f" | elo缺行={elo_missing}"
+        + f" understat最后成功={understat.get('last_success_at') or '无'}",
+    )
 
 
 def check_identity_observe(store: CorpusStore, *, now: datetime) -> CheckItem:

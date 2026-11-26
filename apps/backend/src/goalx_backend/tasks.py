@@ -53,9 +53,11 @@ from goalx_backend.data import (
     gold_reader,
     identity_audit,
     identity_repair,
+    jc_hhad_gold,
     jc_srct_identity,
     mapping,
     pedigree,
+    publications,
     quote_evidence,
     reconcile,
     srct_tenure_reconcile,
@@ -69,6 +71,7 @@ from goalx_backend.data.ingest import (
     clubelo,
     fdhist,
     guardian,
+    jc_silver,
     lottery_gov,
     news_pit,
     oddsapi,
@@ -649,7 +652,164 @@ def _segment_in_child_or_defer[T](
         return None, {**payload, "deferred": note}
 
 
-def gold_rebuild(  # noqa: PLR0911 deferred 状态机：锁忙/三探/两段子进程硬死，线性分支即审计面
+def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
+    """
+    Gold 日频重算（misprice 票 03①）+ 发布账（续修批 2d）。
+
+    段体结果无论建成/让位/失败都落 ``build_publications``：让位记原因
+    （锁忙/余量不足）与此刻 Gold 缺口（深度完场未进 match_features 的场），
+    旧好产物仍在盘上可读；下一可运行时点=次日 08:40 定拍。
+    """
+    resolved = settings if settings is not None else get_settings()
+    result = _gold_rebuild_segments(settings=resolved)
+    note = str(result.get("deferred") or "")
+    built = "gold" in result and not note
+    _record_publication(
+        resolved,
+        publications.GOLD_DATASET,
+        status=publications.STATUS_BUILT
+        if built
+        else (publications.STATUS_DEFERRED if note else publications.STATUS_FAILED),
+        note=note,
+        inputs=_gold_inputs(result.get("gold")),
+        backlog=_duck_backlog(resolved),
+    )
+    return result
+
+
+def _gold_inputs(gold: object) -> dict[str, object]:
+    """段体报告 → 发布账输入水位（非 dict 形态如实为空）。"""
+    report = cast("dict[str, object]", gold) if isinstance(gold, dict) else {}
+    return {"gold_built_at": report.get("built_at"), "gold_rows": report.get("rows")}
+
+
+def _duck_backlog(resolved: Settings) -> dict[str, object]:
+    """Gold 缺口（只读 duck）；桥缺席降级如实标注。"""
+    try:
+        duck_con = corpus_duckdb.connect(resolved)
+    except (duckdb.Error, OSError):
+        return {"degraded": True}
+    try:
+        return publications.gold_backlog(duck_con)
+    finally:
+        duck_con.close()
+
+
+def _record_publication(
+    resolved: Settings,
+    dataset: str,
+    *,
+    status: str,
+    note: str = "",
+    inputs: dict[str, object] | None = None,
+    backlog: dict[str, object] | None = None,
+) -> None:
+    """发布账落行（运行面库；独立短连接，不复用段体连接）。"""
+    conn = connect(resolved.db_path)
+    try:
+        migrate(conn)
+        publications.record_publication(
+            conn, dataset, status=status, note=note, inputs=inputs, backlog=backlog
+        )
+    finally:
+        conn.close()
+
+
+def _jc_silver_worker(settings: Settings) -> jc_silver.SilverJcSpReport:
+    """段体（五玩法 Silver）：子进程内自建 store，退出即由 OS 全额回收。"""
+    store = CorpusStore(settings.corpus_root)
+    try:
+        face = connect(settings.db_path)
+        try:
+            migrate(face)
+            duck_con = corpus_duckdb.connect(settings)
+            try:
+                overrides = mapping.srct_kickoff_overrides(face, duck_con)
+            finally:
+                duck_con.close()
+            return jc_silver.build_sp_change_events(store, kickoff_overrides=overrides)
+        finally:
+            face.close()
+    finally:
+        store.close()
+
+
+def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
+    """
+    五玩法 Silver 周定拍（续修批 2d）：新 Bronze 进 ``jc_sp_change_event``。
+
+    与 remat/gold 共用 ``silver_build_lock`` 与内存护栏（锁内测余量）；全量
+    重读 Bronze 在 spawn 子进程内跑。发布账带 **待同步 ID**（最新 Bronze 里
+    该玩法有清单却零事件的场——区分缺数据与加工延迟）与实际输入的 Bronze
+    锚；让位/失败同样留账，下一可运行时点=下周二 03:40。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        try:
+            with srct_remat.silver_build_lock(store):
+                headroom = srct_remat.headroom_bytes()
+                if headroom < srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES:
+                    note = f"deferred_low_headroom: {headroom / 1024**3:.1f}GiB"
+                    logger.warning("jc-silver-rebuild {}", note)
+                    _record_publication(
+                        resolved,
+                        publications.JC_SILVER_DATASET,
+                        status=publications.STATUS_DEFERRED,
+                        note=note,
+                    )
+                    return {"deferred": note}
+                report, deferred = _segment_in_child_or_defer(
+                    _jc_silver_worker, resolved, "jc_silver", {}
+                )
+                if deferred is not None:
+                    _record_publication(
+                        resolved,
+                        publications.JC_SILVER_DATASET,
+                        status=publications.STATUS_DEFERRED,
+                        note=str(deferred.get("deferred") or ""),
+                    )
+                    return deferred
+                silver_report = cast("jc_silver.SilverJcSpReport", report)
+                for attempt in range(3):
+                    try:
+                        corpus_duckdb.build_corpus_duckdb(store)
+                        break
+                    except duckdb.Error as exc:
+                        logger.warning(
+                            "corpus.duckdb 视图刷新锁占（第 {} 次）：{}",
+                            attempt + 1,
+                            exc,
+                        )
+                        time.sleep(10)
+        except srct_remat.RematLockBusy as exc:
+            note = f"deferred_silver_build_lock_busy: {exc}"
+            logger.warning("jc-silver-rebuild {}", note)
+            _record_publication(
+                resolved,
+                publications.JC_SILVER_DATASET,
+                status=publications.STATUS_DEFERRED,
+                note=note,
+            )
+            return {"deferred": note}
+    finally:
+        store.close()
+    payload = asdict(silver_report)
+    pending = dict(silver_report.pending_ids)
+    _record_publication(
+        resolved,
+        publications.JC_SILVER_DATASET,
+        status=publications.STATUS_BUILT,
+        inputs={
+            "built_at": silver_report.built_at,
+            "bronze_anchor": store.bronze_anchor("jc", "sp_history"),
+        },
+        backlog={"pending_ids": pending},
+    )
+    return payload
+
+
+def _gold_rebuild_segments(  # noqa: PLR0911 deferred 状态机：锁忙/三探/两段子进程硬死，线性分支即审计面
     *, settings: Settings | None = None
 ) -> dict[str, object]:
     """
@@ -2186,6 +2346,7 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
         duck_con = corpus_duckdb.connect(resolved)
         rconn = connect_research(resolved.research_db_path)
         run_conn = connect(resolved.db_path)
+        migrate(run_conn)  # 发布账表（v74）在位才落账
         try:
             official_finals = uniform.final_scores(run_conn)
             build_report = jc_srct_identity.materialize_jc_srct_catalog(
@@ -2196,6 +2357,38 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
             )
             consistency = mapping.jc_identity_consistency(
                 run_conn, jc_srct_identity.catalog_face_sids(rconn)
+            )
+            # 续修批 2d：HHAD Gold 紧随同批身份面构建——保证用的是**这一版**
+            # 桥（复审：盘上 HHAD Gold 停在旧桥 v4）；身份面与 Gold 各落发布账
+            bridge_state = jc_srct_identity.catalog_state(rconn)
+            publications.record_publication(
+                run_conn,
+                publications.IDENTITY_DATASET,
+                status=publications.STATUS_BUILT,
+                note=str(build_report.get("mode") or ""),
+                inputs=bridge_state,
+                backlog={
+                    "linked": build_report.get("linked"),
+                    "miss": build_report.get("miss"),
+                },
+            )
+            hhad_report = _rebuild_hhad_gold(store, duck_con, resolved)
+            publications.record_publication(
+                run_conn,
+                publications.HHAD_GOLD_DATASET,
+                status=str(hhad_report["status"]),
+                note=str(hhad_report["note"] or ""),
+                inputs={
+                    **{
+                        k: v
+                        for k, v in hhad_report.items()
+                        if k not in ("status", "note")
+                    },
+                    "bridge_built_at": bridge_state.get("built_at"),
+                    "jc_silver_built_at": publications.dataset_meta(
+                        store, "jc", publications.JC_SILVER_DATASET
+                    ).get("built_at"),
+                },
             )
         finally:
             duck_con.close()
@@ -2208,6 +2401,7 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
                 "day_pages": catalog_report.day_pages,
             },
             "duckdb_views": duckdb_note,
+            "hhad_gold": hhad_report,
             "catalog": {
                 "mode": build_report.get("mode"),
                 "linked": build_report.get("linked"),
@@ -2223,6 +2417,29 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
         }
     finally:
         store.close()
+
+
+def _rebuild_hhad_gold(
+    store: CorpusStore, duck_con: duckdb.DuckDBPyConnection, resolved: Settings
+) -> dict[str, object]:
+    """HHAD Gold 重建（只读 Silver/桥/开球，写 gold parquet）；失败留账不炸定拍。"""
+    try:
+        report = jc_hhad_gold.build_jc_hhad_gold(
+            store, duck_con, resolved.research_db_path
+        )
+    except (ValueError, OSError, duckdb.Error) as exc:
+        logger.warning("jc-hhad-gold 重建失败: {}", exc)
+        return {"status": publications.STATUS_FAILED, "note": str(exc)[:200]}
+    audit = cast("dict[str, object]", report.get("audit"))
+    return {
+        "status": publications.STATUS_BUILT,
+        "note": "",
+        "built_at": report.get("built_at"),
+        "rows": report.get("rows"),
+        "bridge_face": report.get("bridge_face"),
+        "face_digest": report.get("face_digest"),
+        "orientation_flips": audit.get("orientation_flips"),
+    }
 
 
 def identity_observe_run(
