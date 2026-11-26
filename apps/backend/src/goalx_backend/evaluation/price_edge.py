@@ -100,7 +100,7 @@ def _ev_at(
     """
     if odds is None:
         return None
-    sid = mapping.srct_sid_for_fixture(conn, fixture_id)
+    sid = mapping.srct_sid_for_fixture_strict(conn, fixture_id)
     replayed = asof_resolver(sid, as_of) if asof_resolver is not None and sid else None
     probs = qe.eu_consensus_asof(
         conn,

@@ -134,6 +134,14 @@ def find_team_by_name(
     ).fetchone()
 
 
+def team_canonical_names(conn: sqlite3.Connection) -> dict[int, str]:
+    """team_id → canonical 名全集（跨包只读口；teams 表 SQL 归本包）。"""
+    return {
+        int(row["id"]): str(row["canonical_name"])
+        for row in conn.execute("SELECT id, canonical_name FROM teams")
+    }
+
+
 def upsert_team(conn: sqlite3.Connection, canonical_name: str) -> int:
     """Insert a team by canonical name (idempotent); return its id."""
     conn.execute(
@@ -1056,6 +1064,27 @@ def fixtures_with_teams(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         ORDER BY f.id
         """
     ).fetchall()
+
+
+def fixture_id_by_key(
+    conn: sqlite3.Connection, home: str, away: str, kickoff_utc: str
+) -> int | None:
+    """
+    运行面自然键（主客 canonical 名 + 开球）→ fixture_id（多解/零解=None）。
+
+    本库 fixtures 行定位，不做跨源匹配——收盘提供方注入缝（只携队名与
+    开球）取已确认链 sid 的适配口。
+    """
+    rows = conn.execute(
+        """
+        SELECT f.id FROM fixtures f
+        JOIN teams ht ON ht.id = f.home_team_id
+        JOIN teams ta ON ta.id = f.away_team_id
+        WHERE ht.canonical_name = ? AND ta.canonical_name = ? AND f.kickoff_utc = ?
+        """,
+        (home, away, kickoff_utc),
+    ).fetchall()
+    return int(rows[0][0]) if len(rows) == 1 else None
 
 
 def fixture_team_info(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | None:

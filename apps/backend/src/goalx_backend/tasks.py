@@ -40,6 +40,7 @@ from goalx_backend.betting.funnel import (
     record_funnel_day,
     record_track2_snapshot,
     rederive_purchasable,
+    track2_srct_fixture_ids,
 )
 from goalx_backend.betting.settle import run_settlement
 from goalx_backend.config import Settings, get_settings
@@ -50,6 +51,7 @@ from goalx_backend.data import (
     formations,
     gold,
     gold_reader,
+    identity_audit,
     identity_repair,
     jc_srct_identity,
     mapping,
@@ -130,6 +132,7 @@ from goalx_backend.modelling.team_align import (
     alias_index,
     clubelo_alias_for_team,
     english_alias_census,
+    nonself_srct_aliases,
     record_srct_aliases,
     record_srct_en_aliases,
     srct_en_team_ids,
@@ -137,7 +140,7 @@ from goalx_backend.modelling.team_align import (
     sync_tm_club_aliases,
 )
 from goalx_backend.modelling.team_align import (
-    srct_alias_sets as team_align_srct_sets,
+    trusted_alias_sets as team_align_trusted_sets,
 )
 
 
@@ -325,13 +328,19 @@ def auto_paper() -> dict[str, int]:
         except Exception:
             duck_con = None
             logger.warning("corpus duckdb 缺席：auto-v2 资格校验降级 legacy reads")
+        run_at = datetime.now(UTC)
         try:
             if duck_con is not None:
                 reads = bind_quote_reads(
-                    conn, duck_con, lambda fid: mapping.srct_sid_for_fixture(conn, fid)
+                    conn,
+                    duck_con,
+                    # 身份边界（批 1）：只认决策时刻已确认的身份（as-of）
+                    mapping.confirmed_sid_resolver(
+                        conn, as_of=run_at.isoformat(timespec="seconds")
+                    ),
                 )
             stats = probes.run_auto_v2(
-                conn, run_at=datetime.now(UTC), anchor_label=label, reads=reads
+                conn, run_at=run_at, anchor_label=label, reads=reads
             )
         finally:
             if duck_con is not None:
@@ -762,16 +771,22 @@ def draw_results_sync() -> dict[str, object]:
         links: mapping.MappingSyncStats | None = None
         if duck_con is not None:
             links = mapping.sync_fixture_links(
-                conn, duck_con, team_aliases=team_align_srct_sets(conn)
+                conn, duck_con, team_aliases=team_align_trusted_sets(conn)
             )
         srct_stats = srct_results.materialize_results(conn, duck_con)
         stats, rec = uniform.sync_uniform_results(conn, settings, client)
+        # 批 1：赛果落定即核——独立来源（体彩官方完场/非源T 正式赛果）佐证
+        # 候选；同 sid 派生的源T 赛果不作数（候选不自证）
+        evidence = mapping.verify_link_evidence(
+            conn, duck_con, official_finals=uniform.final_scores(conn)
+        )
         # 赛果落定后自动评分（auto-paper 票 02，prereg acc-v1）：幂等，
         # 同结果重跑被 UNIQUE 吸收；结果更正走 fingerprint 覆盖重评
         accuracy_stats = accuracy.score_settled_fixtures(conn)
     return {
         "links": links.as_dict() if links else None,
         "srct": srct_stats.as_dict(),
+        "link_evidence": evidence,
         "uniform": asdict(stats),
         "uniform_reconcile": reconcile.stats_dict(rec),
         "accuracy": asdict(accuracy_stats),
@@ -854,8 +869,10 @@ def mapping_sync() -> dict[str, object]:
         stats = mapping.sync_fixture_links(
             conn,
             duck_con,
-            team_aliases=team_align_srct_sets(conn),
+            team_aliases=team_align_trusted_sets(conn),
             live_rows=_live_mapping_rows(),
+            # 存量复核：历史链同样按当前可信别名与对阵重解析（批 1）
+            scan_all=True,
         )
         aliases = record_srct_aliases(conn, stats.srct_alias_pairs)
         en_pairs, en_raw_misses = _srct_en_alias_pairs(conn)
@@ -930,6 +947,59 @@ def _live_mapping_rows() -> list[mapping.UniverseRow] | None:
     finally:
         store.close()
     return list(mapping.live_universe_rows(rows.values()))
+
+
+def identity_inventory_audit(*, apply: bool = False) -> identity_audit.InventoryReport:
+    """
+    存量身份复核（srct-identity-followup 批 1）：按证据逐链判定 + 出证。
+
+    ``apply=True`` 先按当前可信别名**全量**重解析并做独立结算核验（写链面
+    与版本留痕——库存旧链接同样接受独立核验），再出报告；缺省只读。
+    报告附「影响读口」：判定为隔离候选/待核/拒绝的链上，严格消费者
+    （CLV 收盘/轨二快照/冻结决策）确曾取用源T 身份的场次。
+    """
+    with task_conn() as conn, corpus_anchor() as duck_con:
+        trusted = team_align_trusted_sets(conn)
+        applied: dict[str, object] | None = None
+        if apply and duck_con is not None:
+            applied = {
+                "sync": mapping.sync_fixture_links(
+                    conn,
+                    duck_con,
+                    team_aliases=trusted,
+                    live_rows=_live_mapping_rows(),
+                    scan_all=True,
+                ).as_dict(),
+                "evidence": mapping.verify_link_evidence(
+                    conn, duck_con, official_finals=uniform.final_scores(conn)
+                ),
+            }
+        report = identity_audit.review_links(
+            conn,
+            duck_con,
+            trusted_aliases=trusted,
+            official_finals=uniform.final_scores(conn),
+            alias_rows=nonself_srct_aliases(conn),
+        )
+        consumed = {
+            "clv_close": clv_mod.srct_close_fixture_ids(conn),
+            "frozen_decision": frozen_mod.frozen_srct_fixture_ids(conn),
+            "track2_snapshot": track2_srct_fixture_ids(conn),
+        }
+    report["applied"] = applied
+    report["affected_read_ports"] = [
+        identity_audit.AffectedReadPort(
+            fixture_id=link["fixture_id"],
+            verdict=link["verdict"],
+            read_ports=sorted(
+                name for name, fids in consumed.items() if link["fixture_id"] in fids
+            ),
+        )
+        for link in report["links"]
+        if link["verdict"] in ("disputed", "unverified", "candidate", "rejected")
+        and any(link["fixture_id"] in fids for fids in consumed.values())
+    ]
+    return report
 
 
 def mapping_audit() -> dict[str, object]:
@@ -1303,8 +1373,9 @@ def _capture_track2_fixture(
     duck_con: quote_evidence.DuckCon | None = None,
 ) -> str:
     """
-    单场拍点采集（票 05，逐场隔离单元）：'ok' | 'no_anchor'。
+    单场拍点采集（票 05，逐场隔离单元）：'ok' | 'no_anchor' | 'identity_<状态>'。
 
+    ``identity_<状态>``=候选/拒绝/歧义（批 1 身份边界：不落快照）。
     四时钟（measure-04）：任务时刻（窗口计算，不落行）/ 目标拍点
     target_instant / 实际决策时刻 decision（拉取完成后，判定 as-of 与
     captured_at 同源）/ 响应观测时刻（证据表 observed_at，PIT 上界=
@@ -1319,9 +1390,15 @@ def _capture_track2_fixture(
         datetime.fromisoformat(str(row["kickoff_utc"])) - offset
     ).isoformat(timespec="seconds")
     decision_iso = decision.isoformat(timespec="seconds")
+    # 身份边界（批 1）：决策时刻未确认的身份（候选/拒绝/歧义）具名返回——
+    # 不落快照、不取同主队另一场的价；确认晚到也不倒填前向记录。缺链
+    # （unlinked）不是拒绝：odds_api 历史锚场照走 legacy 行源
+    identity = mapping.srct_identity(conn, fid, as_of=decision_iso)
+    if identity.sid is None and identity.state != mapping.STATE_UNLINKED:
+        return f"identity_{identity.state}"
     # 票 07：班域构造 reader（sid 解析注入），单参调用
     reader = bind_quote_reads(
-        conn, duck_con, lambda f: mapping.srct_sid_for_fixture(conn, f)
+        conn, duck_con, mapping.confirmed_sid_resolver(conn, as_of=decision_iso)
     )
     verdict = reader.adjudicate_had_quote(fid, decision_iso)
     sharp = reader.sharp_probs_asof(fid, decision_iso)
@@ -1369,7 +1446,7 @@ def _gate_track2_pulls(
     return pulls, 0
 
 
-def track2_snapshots(
+def track2_snapshots(  # noqa: C901 身份具名跳过分支随四态累加（审计面，同 _sync_one_fixture 先例）
     *,
     now: datetime | None = None,
     pull: _AnchorPull | None = None,
@@ -1429,6 +1506,7 @@ def track2_snapshots(
                 )
             decision = decision_at or datetime.now(UTC)
             captured = skipped_no_anchor = errors = 0
+            identity_skipped: dict[str, int] = {}
             for row in targets:
                 fid = int(row["id"])
                 if int(row["id"]) not in fresh:
@@ -1453,10 +1531,14 @@ def track2_snapshots(
                     captured += 1
                 elif outcome == "no_anchor":
                     skipped_no_anchor += 1
+                elif outcome.startswith("identity_"):
+                    kind = outcome.removeprefix("identity_")
+                    identity_skipped[kind] = identity_skipped.get(kind, 0) + 1
             out[label] = {
                 "candidates": len(targets),
                 "captured": captured,
                 "skipped_no_anchor": skipped_no_anchor,
+                "identity_skipped": identity_skipped,
                 "errors": errors,
                 "anchor_pulls": len(pulls),
                 "anchor_pulls_skipped_disabled": pulls_skipped_disabled,
@@ -1468,11 +1550,12 @@ def track2_snapshots(
 def funnel_day() -> dict[str, object]:
     """机会漏斗日拍（票 04+06）：五级分母+轨一估值+冻结决策。"""
     # EU 行源（票 05）：漏斗判定的共识/锚读 corpus（日拍一次短连接）
+    moment = datetime.now(UTC).isoformat(timespec="seconds")
     with task_conn() as conn, corpus_duckdb.reader() as duck_con:
         report = record_funnel_day(
             conn,
             reads=bind_quote_reads(
-                conn, duck_con, lambda fid: mapping.srct_sid_for_fixture(conn, fid)
+                conn, duck_con, mapping.confirmed_sid_resolver(conn, as_of=moment)
             ),
         ).as_dict()
         bdate = str(report["business_date"])
@@ -1531,7 +1614,7 @@ def edge_scan_day(business_date: str | None = None) -> dict[str, object]:
                 conn,
                 business_date=business_date,
                 duck_con=duck_con,
-                resolve_sid=lambda fid: mapping.srct_sid_for_fixture(conn, fid),
+                resolve_sid=lambda fid: mapping.srct_sid_for_fixture_strict(conn, fid),
                 asof_resolver=(
                     partial(srct_asof.asof_rows, store, duck_con)
                     if store is not None and duck_con is not None
@@ -2006,21 +2089,33 @@ def frozen_reconcile() -> dict[str, object]:
                 "missing_close_total": frozen_mod.missing_close_total(conn),
                 "note": "corpus anchor 不可用，本拍跳过",
             }
-        provider = _srct_close_provider(anchor)
+        provider = _srct_close_provider(anchor, conn)
         stats = frozen_mod.reconcile_frozen_decisions(conn, provider)
     logger.info("frozen reconcile: {}", stats)
     return stats
 
 
 def _srct_close_provider(
-    duck_con: duckdb.DuckDBPyConnection,
+    duck_con: duckdb.DuckDBPyConnection, conn: sqlite3.Connection
 ) -> frozen_mod.CloseProvider:
-    """收盘概率提供方（clv.srct_closing_prob 同口径；注入缝供测试）。"""
+    """
+    收盘概率提供方（clv.srct_closing_prob 同口径；注入缝供测试）。
+
+    身份边界（批 1）：只认已确认链——纸面决策的源T 锚不得走桥内单侧
+    兜底；候选/拒绝/歧义场返回 None（缺收盘如实留待）。
+    """
 
     def provide(
         home: str, away: str, kickoff_utc: str, selection: str
     ) -> tuple[float, str, str] | None:
-        return clv_mod.srct_closing_prob(duck_con, home, away, kickoff_utc, selection)
+        return clv_mod.srct_closing_prob(
+            duck_con,
+            home,
+            away,
+            kickoff_utc,
+            selection,
+            sid=mapping.confirmed_sid_for_fixture_key(conn, home, away, kickoff_utc),
+        )
 
     return provide
 
@@ -2092,13 +2187,13 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
         rconn = connect_research(resolved.research_db_path)
         run_conn = connect(resolved.db_path)
         try:
+            official_finals = uniform.final_scores(run_conn)
             build_report = jc_srct_identity.materialize_jc_srct_catalog(
-                rconn,
-                store,
-                duck_con,
-                uniform_finals=uniform.final_scores(run_conn),
+                rconn, store, duck_con, uniform_finals=official_finals
             )
-            evidence = mapping.verify_link_evidence(run_conn, duck_con)
+            evidence = mapping.verify_link_evidence(
+                run_conn, duck_con, official_finals=official_finals
+            )
             consistency = mapping.jc_identity_consistency(
                 run_conn, jc_srct_identity.catalog_face_sids(rconn)
             )
@@ -2170,7 +2265,19 @@ def identity_observe_run(
         odds_api_obs = quote_evidence.observation_count_since(
             conn, "odds_api", window_start
         )
-        link_counts = mapping.single_side_link_counts(conn)
+        link_counts = mapping.link_state_counts(conn)
+        # B) 实际消费结果口径（批 1）：严格消费者（CLV 收盘/轨二快照/冻结
+        # 决策）确曾取用源T 身份、而该链现已非确认态的场次——逐场具名
+        consumed = (
+            clv_mod.srct_close_fixture_ids(conn)
+            | frozen_mod.frozen_srct_fixture_ids(conn)
+            | track2_srct_fixture_ids(conn)
+        )
+        untrusted_consumers = sorted(
+            (fid, mapping.srct_identity(conn, fid).state)
+            for fid in consumed
+            if mapping.srct_identity(conn, fid).state != mapping.STATE_CONFIRMED
+        )
         understat_row = understat.latest_sync_run(conn)
         evidence: dict[str, object] = {
             "generated_at": utc_now_iso(),
@@ -2179,10 +2286,8 @@ def identity_observe_run(
                 # C) 分母口径：bronze 全量 − 面行 − 构建账 skipped（无
                 # oddsHistory 的合法空行有处置账无面行——不算缺口）
                 "new_id_disposal_gap": len(bronze_mids) - face_mids - skipped_mids,
-                # B) 仅计已结算而佐证未达 ok 的单侧链（未结算=合法 pending）
-                "untrusted_into_strict_consumers": link_counts[
-                    "settled_unverified_kickoff_exact"
-                ],
+                # B) 实际消费结果口径：严格消费者取用过、现已非确认态的链
+                "untrusted_into_strict_consumers": len(untrusted_consumers),
                 "odds_api_outbound_window": odds_api_obs,
                 # 票 15 预警门：未处置 miss/ambiguous（100% 处置纪律——
                 # 每个 miss 必须有具名根因账，新缺口即红；待源窗内
@@ -2193,9 +2298,14 @@ def identity_observe_run(
                 "settlement_conflict_review": len(queue["settlement_conflict_review"]),
                 "dual_claim_review": len(queue["dual_claim_review"]),
                 "gold_pending": len(queue["gold_pending"]),
-                "run_ambiguous_links": link_counts["ambiguous"],
-                "pending_kickoff_exact_links": link_counts["pending_kickoff_exact"],
+                "run_ambiguous_links": link_counts[mapping.STATE_AMBIGUOUS],
+                "run_candidate_links": link_counts[mapping.STATE_CANDIDATE],
+                "run_rejected_links": link_counts[mapping.STATE_REJECTED],
             },
+            "untrusted_consumer_links": [
+                {"fixture_id": fid, "state": state}
+                for fid, state in untrusted_consumers
+            ],
             "understat": {
                 "last_run_at": str(understat_row["observed_at"])
                 if understat_row

@@ -549,9 +549,10 @@ def test_track2_srct_only_candidate_via_corpus(tmp_path, monkeypatch) -> None:
     )
     conn.execute(
         "INSERT INTO source_match_links"
-        " (fixture_id, source, source_match_id, method, status, meta, mapped_at)"
+        " (fixture_id, source, source_match_id, method, status, meta, mapped_at,"
+        "confirmed_at)"
         " VALUES (?, 'srct', '3001', 'primary_key', 'linked', '{}',"
-        " '2026-10-17T00:00:00+00:00')",
+        " '2026-10-17T00:00:00+00:00', '2026-10-17T00:00:00+00:00')",
         (fid,),
     )
     conn.commit()
@@ -767,5 +768,6 @@ def test_track2_task_zero_candidates_zero_pulls(tmp_path, monkeypatch) -> None:
             "errors": 0,
             "anchor_pulls": 0,
             "anchor_pulls_skipped_disabled": 0,
+            "identity_skipped": {},
         }
     conn.close()

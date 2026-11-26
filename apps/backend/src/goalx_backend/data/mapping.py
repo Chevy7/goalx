@@ -31,14 +31,30 @@
   由编排层（tasks）交给 ``team_align.record_srct_aliases`` 落库。
 - audit：源×联赛分桶的未映射/歧义率报告（起步门：tier1 未映射 <2%）。
 
-消费端只读本模块入口（``srct_sid_for_fixture`` 等），不自行重写匹配。
+身份读取边界（srct-identity-followup 批 1，v73）：
+
+- **确认四态**（``srct_identity``）：``confirmed`` / ``candidate`` /
+  ``rejected`` / ``ambiguous``（另有 ``unlinked``=无链行）。双侧名直链
+  （字面名或人工裁决别名）+ 同日 = ``primary_key`` 立即确认；``manual``
+  恒确认；单侧 ``kickoff_exact`` 只是**候选**——只供取证，须由独立来源
+  的结算佐证（官方完场按官方 ID 对齐，或非源T 的正式赛果）才事后确认，
+  独立佐证不符 = ``rejected``。
+- 候选**不自证**：不产出别名对、不校准开球、不供给正式赛果与价格；用
+  同一 sid 派生的源T 赛果不能佐证其自身身份。
+- **时点资格**：``confirmed_at``=确认生效时刻（重复同步保留，指向/确认
+  变化才起版本）；``source_match_link_events`` append-only 留痕，as-of
+  读口复原决策时刻有效的身份——晚到证据可作历史配对，前向资格取当时
+  证据。
+
+消费端只读本模块入口（``srct_identity`` / ``srct_sid_for_fixture_strict``），
+不自行重写匹配。
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -56,7 +72,15 @@ METHOD_KICKOFF_EXACT = "kickoff_exact"
 METHOD_MANUAL = "manual"
 STATUS_LINKED = "linked"
 STATUS_AMBIGUOUS = "ambiguous"
+STATUS_UNLINKED = "unlinked"  # 仅事件表用（当前面无行）
 ORIGIN_LIVE_SHIFT = "live_shift"
+
+# 身份四态（story 5：被拒绝、待核、歧义返回清楚原因）
+STATE_CONFIRMED = "confirmed"
+STATE_CANDIDATE = "candidate"
+STATE_REJECTED = "rejected"
+STATE_AMBIGUOUS = "ambiguous"
+STATE_UNLINKED = "unlinked"
 
 # kickoff canonical=源T 的自动校准上限：超过视为改期/错链，只标记不硬改
 KICKOFF_ALIGN_MAX_DRIFT_SECONDS = 12 * 3600
@@ -69,6 +93,58 @@ LIVE_KICKOFF_MAX_DRIFT_SECONDS = 600
 _BEIJING = timezone(timedelta(hours=8))
 
 DuckCon = duckdb.DuckDBPyConnection
+
+
+def _iso(value: str) -> str:
+    """ISO 串 → UTC 秒精度规范形（as-of 比较与事件表 ``recorded_at`` 同形）。"""
+    moment = datetime.fromisoformat(value)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def load_meta(raw: object) -> dict[str, Any]:
+    """链 meta JSON → dict（NULL/坏形/非 dict 一律空 dict，不炸读口）。"""
+    if not raw:
+        return {}
+    try:
+        loaded: object = json.loads(str(raw))
+    except ValueError:
+        return {}
+    return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else {}
+
+
+@dataclass(frozen=True)
+class SrctIdentity:
+    """共享身份读取边界的返回：``sid`` 仅 ``confirmed`` 时非 None。"""
+
+    state: str
+    sid: str | None = None
+    reason: str | None = None
+    confirmed_at: str | None = None
+
+
+def identity_of(row: sqlite3.Row | None, as_of: str | None) -> SrctIdentity:
+    """链行 → 身份四态（``as_of`` 给定时按确认生效时刻判时点资格）。"""
+    if row is None:
+        return SrctIdentity(STATE_UNLINKED, reason="no_link")
+    if str(row["status"]) == STATUS_AMBIGUOUS:
+        return SrctIdentity(STATE_AMBIGUOUS, reason="ambiguous_candidates")
+    confirmed_at = row["confirmed_at"]
+    if confirmed_at is not None and (as_of is None or str(confirmed_at) <= as_of):
+        return SrctIdentity(
+            STATE_CONFIRMED,
+            sid=str(row["source_match_id"]),
+            confirmed_at=str(confirmed_at),
+        )
+    if load_meta(row["meta"]).get("score_check") == "mismatch":
+        return SrctIdentity(STATE_REJECTED, reason="score_mismatch")
+    reason = (
+        "single_side"
+        if str(row["method"]) == METHOD_KICKOFF_EXACT
+        else "unverified_alias"
+    )
+    return SrctIdentity(STATE_CANDIDATE, reason=reason)
 
 
 def _beijing_naive(kickoff_utc: str) -> datetime:
@@ -247,14 +323,10 @@ def live_universe_rows(
 
 
 @dataclass(frozen=True)
-class UniverseResultRow:
+class UniverseResultRow(UniverseRow):
     """fixture_universe 赛果投影行（票 78 Elo/对账消费；比分可缺）。"""
 
-    sid: str
     league: str
-    home: str
-    away: str
-    kickoff_bj: datetime  # 北京墙钟 naive
     home_goals: int | None
     away_goals: int | None
 
@@ -335,6 +407,121 @@ def _manual_sid(conn: sqlite3.Connection, fixture_id: int) -> str | None:
     return str(row["source_match_id"])
 
 
+def _prior_link(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | None:
+    """该场 srct 链的当前行（无行=None）。"""
+    return conn.execute(
+        """
+        SELECT source_match_id, method, status, meta, confirmed_at, evidence
+        FROM source_match_links
+        WHERE fixture_id = ? AND source = ?
+        """,
+        (fixture_id, SRCT_SOURCE),
+    ).fetchone()
+
+
+def _write_link(  # noqa: PLR0913 链行六要素即审计面（同 _sync_one_fixture 先例）
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    *,
+    sid: str | None,
+    method: str | None,
+    status: str,
+    meta: dict[str, Any],
+    confirmed_at: str | None,
+    evidence: str | None,
+    now: str,
+    mapped_at: str | None = None,
+) -> None:
+    """
+    落链行 + 版本留痕。
+
+    指向/方法/状态/确认时刻任一变化才记一粒事件（``reason`` 记变化性质）；
+    重复同步只刷 ``mapped_at``——单纯重复同步保留已有确认时刻。
+    ``mapped_at`` 缺省取 ``now``；核验路径传原值（佐证核不是同步，不冒充
+    上次解析时刻）。
+    """
+    prior = _prior_link(conn, fixture_id)
+    if prior is None:
+        reason = "linked"
+    elif prior["source_match_id"] != sid:
+        reason = "relinked"
+    elif str(prior["status"]) != status or prior["method"] != method:
+        reason = status
+    elif prior["confirmed_at"] != confirmed_at:
+        reason = "confirmed" if confirmed_at is not None else "demoted_candidate"
+    else:
+        reason = ""
+    if reason:
+        conn.execute(
+            """
+            INSERT INTO source_match_link_events (
+                fixture_id, source, recorded_at, source_match_id, method, status,
+                confirmed_at, evidence, reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                fixture_id,
+                SRCT_SOURCE,
+                now,
+                sid,
+                method,
+                status,
+                confirmed_at,
+                evidence,
+                reason,
+            ),
+        )
+    conn.execute(
+        """
+        INSERT INTO source_match_links (
+            fixture_id, source, source_match_id, method, status, meta, mapped_at,
+            confirmed_at, evidence)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(fixture_id, source) DO UPDATE SET
+            source_match_id = excluded.source_match_id,
+            method = excluded.method,
+            status = excluded.status,
+            meta = excluded.meta,
+            mapped_at = excluded.mapped_at,
+            confirmed_at = excluded.confirmed_at,
+            evidence = excluded.evidence
+        """,
+        (
+            fixture_id,
+            SRCT_SOURCE,
+            sid,
+            method,
+            status,
+            json.dumps(meta, ensure_ascii=False),
+            mapped_at or now,
+            confirmed_at,
+            evidence,
+        ),
+    )
+
+
+def _remove_link(conn: sqlite3.Connection, fixture_id: int, now: str) -> None:
+    """撤除不再解析的非 manual 链（镜像真值）；撤除留一粒 ``unlinked`` 版本。"""
+    prior = _prior_link(conn, fixture_id)
+    if prior is not None and str(prior["method"]) != METHOD_MANUAL:
+        conn.execute(
+            """
+            INSERT INTO source_match_link_events (
+                fixture_id, source, recorded_at, source_match_id, method, status,
+                confirmed_at, evidence, reason)
+            VALUES (?, ?, ?, NULL, NULL, ?, NULL, NULL, 'withdrawn')
+            """,
+            (fixture_id, SRCT_SOURCE, now, STATUS_UNLINKED),
+        )
+    conn.execute(
+        """
+        DELETE FROM source_match_links
+        WHERE fixture_id = ? AND source = ? AND method IS NOT ?
+        """,
+        (fixture_id, SRCT_SOURCE, METHOD_MANUAL),
+    )
+
+
 def link_fixture_sid(
     conn: sqlite3.Connection,
     fixture_id: int,
@@ -342,64 +529,24 @@ def link_fixture_sid(
     *,
     method: str,
     meta: dict[str, Any] | None = None,
+    now: str | None = None,
 ) -> None:
     """
-    显式落一条 linked 映射（e2e 夹具/运维手工链；票 06）。
+    显式落一条已确认映射（e2e 夹具/运维手工链；票 06）。
 
-    与两步法匹配器同表同状态语义,绕过自动匹配直接指定——消费端
-    ``srct_sid_for_fixture`` 只认 status=linked。
+    与两步法匹配器同表同状态语义，绕过自动匹配直接指定——显式指定即
+    双侧证据，落 ``confirmed``；消费端 ``srct_identity`` 读出 sid。
     """
-    _upsert_link(
+    _write_link(
         conn,
         fixture_id,
-        source_match_id=sid,
+        sid=sid,
         method=method,
         status=STATUS_LINKED,
         meta=meta or {"note": method},
-    )
-
-
-def _upsert_link(
-    conn: sqlite3.Connection,
-    fixture_id: int,
-    *,
-    source_match_id: str | None,
-    method: str | None,
-    status: str,
-    meta: dict[str, Any],
-) -> None:
-    conn.execute(
-        """
-        INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(fixture_id, source) DO UPDATE SET
-            source_match_id = excluded.source_match_id,
-            method = excluded.method,
-            status = excluded.status,
-            meta = excluded.meta,
-            mapped_at = excluded.mapped_at
-        """,
-        (
-            fixture_id,
-            SRCT_SOURCE,
-            source_match_id,
-            method,
-            status,
-            json.dumps(meta, ensure_ascii=False),
-            utc_now_iso(),
-        ),
-    )
-
-
-def _clear_non_manual(conn: sqlite3.Connection, fixture_id: int) -> None:
-    """撤除不再解析的非 manual 链（镜像真值：silver 重建清理更名联赛等）。"""
-    conn.execute(
-        """
-        DELETE FROM source_match_links
-        WHERE fixture_id = ? AND source = ? AND method IS NOT ?
-        """,
-        (fixture_id, SRCT_SOURCE, METHOD_MANUAL),
+        confirmed_at=_iso(now) if now else utc_now_iso(),
+        evidence="manual" if method == METHOD_MANUAL else "names",
+        now=_iso(now) if now else utc_now_iso(),
     )
 
 
@@ -441,32 +588,77 @@ def _align_kickoff(
     return True
 
 
-def _carry_score_check(
-    conn: sqlite3.Connection, fixture_id: int, sid: str, meta: dict[str, Any]
+def _link_meta(
+    resolution: Resolution, home_name: str, away_name: str, origin: str | None
+) -> dict[str, Any]:
+    """链 meta：命中方法 + live 来源 + 变体命中路径（provenance）。"""
+    meta: dict[str, Any] = {"method": resolution.method}
+    if origin is not None:
+        meta["origin"] = origin
+    if resolution.home_variant not in (None, home_name):
+        meta["home_variant"] = resolution.home_variant
+    if resolution.away_variant not in (None, away_name):
+        meta["away_variant"] = resolution.away_variant
+    return meta
+
+
+def _confirmation(
+    prior: sqlite3.Row | None,
+    sid: str,
+    resolution: Resolution,
+    now: str,
+    *,
+    via_alias: bool,
+) -> tuple[str | None, str | None]:
+    """
+    确认时刻与依据（批 1 身份边界）。
+
+    ``primary_key``=双侧名（字面名或注入的可信别名）+ 同日直证，立即
+    确认；同 sid 重解保留既有确认时刻与依据（批 5 correctness F1：meta
+    整体覆写不抹已核结果；事后结算佐证的确认同样随链身份存活）。
+    ``kickoff_exact`` 单侧=候选（None），待独立结算佐证。
+    """
+    if prior is not None and prior["source_match_id"] == sid and prior["confirmed_at"]:
+        return str(prior["confirmed_at"]), prior["evidence"]
+    if resolution.method == METHOD_PRIMARY_KEY:
+        return now, "manual_alias" if via_alias else "names"
+    return None, None
+
+
+def _apply_confirmed(
+    conn: sqlite3.Connection,
+    universe: UniverseRow,
+    row: sqlite3.Row,
+    meta: dict[str, Any],
+    stats: MappingSyncStats,
+    *,
+    align_kickoff: bool,
 ) -> None:
     """
-    批 5 correctness F1：sync 重解同 sid 链保留结算佐证标注。
+    已确认链的副作用：kickoff 校准 + srct 别名对产出。
 
-    meta 整体覆写下已核 ok 会变回「从未核」，晚间定拍重解后 strict 读口
-    整夜返 None。佐证属 (fixture, sid) 链身份：sid 变更才随之作废。
+    候选一律不做（候选不得为同一链接产出可用来确认自己的证据——别名、
+    标准开球都不给）。``align_kickoff=False`` 用于 live 链（correctness
+    F2）：在售场 JC 回灌与源T 校准互写会致 kickoff 摆动不收敛——live
+    命中开球差已被 ±10min 硬门兜住，不校准；universe 次日锚定后按历史
+    口径正常校准一次。
     """
-    prior = conn.execute(
-        """
-        SELECT source_match_id, meta FROM source_match_links
-        WHERE fixture_id = ? AND source = ?
-        """,
-        (fixture_id, SRCT_SOURCE),
-    ).fetchone()
-    if prior is None or str(prior["source_match_id"]) != str(sid):
-        return
-    if not prior["meta"]:
-        return
-    prior_meta = json.loads(str(prior["meta"]))
-    if isinstance(prior_meta, dict) and "score_check" in prior_meta:
-        meta["score_check"] = prior_meta["score_check"]
+    if align_kickoff:
+        if _align_kickoff(
+            conn,
+            int(row["fixture_id"]),
+            universe.kickoff_bj,
+            str(row["kickoff_utc"]),
+            meta,
+        ):
+            stats.kickoff_aligned += 1
+        if "kickoff_conflict_seconds" in meta or "kickoff_conflict_unique" in meta:
+            stats.kickoff_conflicts += 1
+    stats.srct_alias_pairs.append((int(row["home_team_id"]), universe.home))
+    stats.srct_alias_pairs.append((int(row["away_team_id"]), universe.away))
 
 
-def _record_linked(
+def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计面，同 _write_link）
     conn: sqlite3.Connection,
     index: SidIndex,
     row: sqlite3.Row,
@@ -475,46 +667,39 @@ def _record_linked(
     *,
     origin: str | None = None,
     align_kickoff: bool = True,
+    now: str,
 ) -> None:
-    """
-    Linked 场落链：meta 变体路径 + kickoff 校准 + srct 别名对产出。
-
-    ``align_kickoff=False`` 用于 live 链（correctness F2）：在售场 JC 回灌
-    与源T 校准互写会致 kickoff 摆动不收敛——live 命中开球差已被 ±10min
-    硬门兜住，不校准；universe 次日锚定后按历史口径正常校准一次。
-    """
-    fixture_id = int(row["fixture_id"])
-    home_name = str(row["home_name"])
-    away_name = str(row["away_name"])
+    """Linked 场落链：确认判定 + 已确认链副作用 + 版本留痕。"""
     sid = resolution.sid
     if sid is None:  # 调用方约定仅 linked 分支进入；防御不可达
         return
-    meta: dict[str, Any] = {"method": resolution.method}
-    if origin is not None:
-        meta["origin"] = origin
-    if resolution.home_variant not in (None, home_name):
-        meta["home_variant"] = resolution.home_variant
-    if resolution.away_variant not in (None, away_name):
-        meta["away_variant"] = resolution.away_variant
-    _carry_score_check(conn, fixture_id, sid, meta)
-    universe = index.row_for(sid)
+    fixture_id = int(row["fixture_id"])
+    prior = _prior_link(conn, fixture_id)
+    meta = _link_meta(resolution, str(row["home_name"]), str(row["away_name"]), origin)
+    if prior is not None and prior["source_match_id"] == sid:
+        carried = load_meta(prior["meta"]).get("score_check")
+        if carried is not None:
+            meta["score_check"] = carried
+    confirmed_at, evidence = _confirmation(
+        prior,
+        sid,
+        resolution,
+        now,
+        via_alias="home_variant" in meta or "away_variant" in meta,
+    )
+    universe = index.row_for(sid) if confirmed_at is not None else None
     if universe is not None:
-        if align_kickoff:
-            if _align_kickoff(
-                conn, fixture_id, universe.kickoff_bj, str(row["kickoff_utc"]), meta
-            ):
-                stats.kickoff_aligned += 1
-            if "kickoff_conflict_seconds" in meta or "kickoff_conflict_unique" in meta:
-                stats.kickoff_conflicts += 1
-        stats.srct_alias_pairs.append((int(row["home_team_id"]), universe.home))
-        stats.srct_alias_pairs.append((int(row["away_team_id"]), universe.away))
-    _upsert_link(
+        _apply_confirmed(conn, universe, row, meta, stats, align_kickoff=align_kickoff)
+    _write_link(
         conn,
         fixture_id,
-        source_match_id=sid,
+        sid=sid,
         method=resolution.method,
         status=STATUS_LINKED,
         meta=meta,
+        confirmed_at=confirmed_at,
+        evidence=evidence,
+        now=now,
     )
 
 
@@ -524,18 +709,22 @@ def _record_ambiguous(
     candidates: tuple[str, ...],
     *,
     origin: str | None = None,
+    now: str,
 ) -> None:
     """歧义落 ambiguous 行（候选进 meta 人工队列；origin 可选溯源）。"""
     meta: dict[str, Any] = {"candidates": list(candidates)}
     if origin is not None:
         meta["origin"] = origin
-    _upsert_link(
+    _write_link(
         conn,
         fixture_id,
-        source_match_id=None,
+        sid=None,
         method=None,
         status=STATUS_AMBIGUOUS,
         meta=meta,
+        confirmed_at=None,
+        evidence=None,
+        now=now,
     )
 
 
@@ -546,6 +735,7 @@ def _sync_live_fallback(
     home_variants: tuple[str, ...],
     away_variants: tuple[str, ...],
     stats: MappingSyncStats,
+    now: str,
 ) -> None:
     """
     Live 兜底分支（odds-read-switch 票 01）：universe 零命中场走当期班两步法。
@@ -574,17 +764,20 @@ def _sync_live_fallback(
             stats,
             origin=ORIGIN_LIVE_SHIFT,
             align_kickoff=False,
+            now=now,
         )
     elif live.sid is not None:
         stats.live_kickoff_rejected += 1
         stats.unmapped += 1
-        _clear_non_manual(conn, fixture_id)
+        _remove_link(conn, fixture_id, now)
     elif live.candidates:
         stats.ambiguous += 1
-        _record_ambiguous(conn, fixture_id, live.candidates, origin=ORIGIN_LIVE_SHIFT)
+        _record_ambiguous(
+            conn, fixture_id, live.candidates, origin=ORIGIN_LIVE_SHIFT, now=now
+        )
     else:
         stats.unmapped += 1
-        _clear_non_manual(conn, fixture_id)
+        _remove_link(conn, fixture_id, now)
 
 
 def _sync_manual_link(
@@ -624,6 +817,7 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
     home_variants: tuple[str, ...],
     away_variants: tuple[str, ...],
     stats: MappingSyncStats,
+    now: str,
 ) -> None:
     """
     单场解析分发：manual 优先 → universe 两步法 → 范围门内 live 兜底。
@@ -640,10 +834,10 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
         _sync_manual_link(conn, index, row, manual_sid, stats)
     elif resolution.sid is not None:
         stats.linked += 1
-        _record_linked(conn, index, row, resolution, stats)
+        _record_linked(conn, index, row, resolution, stats, now=now)
     elif resolution.candidates:
         stats.ambiguous += 1
-        _record_ambiguous(conn, fixture_id, resolution.candidates)
+        _record_ambiguous(conn, fixture_id, resolution.candidates, now=now)
     elif row["business_date"] in live_window:
         if live_unknown:
             # checkpoint 未知（空≠无）：不做兜底也不撤现有 live 链（F1）
@@ -651,11 +845,11 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
                 stats.degraded = "live_rows unavailable"
         else:
             _sync_live_fallback(
-                conn, live_index, row, home_variants, away_variants, stats
+                conn, live_index, row, home_variants, away_variants, stats, now
             )
     else:
         stats.unmapped += 1
-        _clear_non_manual(conn, fixture_id)
+        _remove_link(conn, fixture_id, now)
 
 
 def sync_fixture_links(
@@ -665,15 +859,17 @@ def sync_fixture_links(
     team_aliases: MappingABC[int, set[str]] | None = None,
     live_rows: Iterable[UniverseRow] | None = (),
     live_business_dates: Collection[str] | None = None,
+    now: str | None = None,
+    scan_all: bool = False,
 ) -> MappingSyncStats:
     """
     全量同步 fixture ↔ 源T sid 链（幂等；语料桥缺席降级零动作）。
 
-    逐场变体组两步法解析（canonical 名 + ``team_aliases`` 注入的
-    srct/manual 别名——team_aliases 属 modelling，编排层经
-    ``team_align.srct_alias_sets`` 取数注入，ADR-0008 属主红线）→
-    linked 落链（``_record_linked``）+ ambiguous 落候选 + unmapped 撤
-    历史 non-manual 链。srct 别名对由编排层交属主落库。
+    逐场变体组两步法解析（canonical 名 + ``team_aliases`` 注入的**可信**
+    别名——人工裁决行；候选自产的自动别名不得回流确认，注入契约见
+    ``team_align.trusted_alias_sets``。team_aliases 属 modelling，编排层取数
+    注入，ADR-0008 属主红线）→ linked 落链（``_record_linked``）+ ambiguous
+    落候选 + unmapped 撤历史 non-manual 链。srct 别名对由编排层交属主落库。
 
     live 兜底（odds-read-switch 票 01）：universe 零命中时对当期班
     ``srct_shift_matches`` 投影（``live_rows``，编排层注入）再走同款
@@ -685,6 +881,10 @@ def sync_fixture_links(
     **不撤现有 live 链**（``stats.degraded`` 记因）；``[]``=已知空 →
     正常镜像真值撤链。universe 歧义不交 live 消歧（同 sid 空间，
     历史面多候选按票 77 口径进人工队列）。
+
+    ``scan_all``（批 1 存量复核）：True 时跳过扫描活窗门，历史链同样按
+    当前证据重解析——库存中的旧链接接受独立核验（别名可信度或对阵更正
+    后，候选降级/确认/撤除都有版本留痕）。``now`` 注入点供测试固定钟。
     """
     stats = MappingSyncStats()
     if duck_con is None:
@@ -696,6 +896,7 @@ def sync_fixture_links(
         logger.warning("mapping sync degraded, fixture_universe unavailable: {}", exc)
         stats.degraded = str(exc)
         return stats
+    now_iso = _iso(now) if now else utc_now_iso()
     today = date.fromisoformat(fx_store.beijing_business_date())
     if live_business_dates is None:
         live_business_dates = {
@@ -722,10 +923,14 @@ def sync_fixture_links(
     for row in fx_store.fixtures_with_teams(conn):
         fixture_id = int(row["fixture_id"])
         # 无码场（business_date NULL）以开球日作时间信号——新非 JC 场不饿死
-        in_window = str(row["business_date"] or "") in scan_window or (
-            row["business_date"] is None
-            and str(row["kickoff_utc"] or "")[:10]
-            >= (today - timedelta(days=3)).isoformat()
+        in_window = (
+            scan_all
+            or str(row["business_date"] or "") in scan_window
+            or (
+                row["business_date"] is None
+                and str(row["kickoff_utc"] or "")[:10]
+                >= (today - timedelta(days=3)).isoformat()
+            )
         )
         if not in_window and fixture_id not in manual_ids:
             stats.stale_skipped += 1
@@ -749,129 +954,214 @@ def sync_fixture_links(
             home_variants=home_variants,
             away_variants=away_variants,
             stats=stats,
+            now=now_iso,
         )
     conn.commit()
     return stats
 
 
-def srct_sid_for_fixture(conn: sqlite3.Connection, fixture_id: int) -> str | None:
-    """已链场次的源T sid（未链/歧义返回 None；消费端兜底查询期匹配）。"""
-    row = conn.execute(
+def srct_identity(
+    conn: sqlite3.Connection, fixture_id: int, *, as_of: str | None = None
+) -> SrctIdentity:
+    """
+    共享身份读取边界（批 1）：所有生产消费者经此读源T 身份。
+
+    缺省读当前链行；``as_of`` 给定时按版本留痕复原**该时刻有效**的身份
+    （确认生效时刻晚于 as_of 的=当时仍待核）——前向验收重现当时可用的
+    身份，历史研究用事后确认的同场。被拒绝/待核/歧义各带原因返回，
+    调用方不得回落自行匹配。
+    """
+    current = _prior_link(conn, fixture_id)
+    if as_of is None:
+        return identity_of(current, None)
+    moment = _iso(as_of)
+    changed_after = conn.execute(
         """
-        SELECT source_match_id FROM source_match_links
-        WHERE fixture_id = ? AND source = ? AND status = ?
+        SELECT 1 FROM source_match_link_events
+        WHERE fixture_id = ? AND source = ? AND recorded_at > ?
+        LIMIT 1
         """,
-        (fixture_id, SRCT_SOURCE, STATUS_LINKED),
+        (fixture_id, SRCT_SOURCE, moment),
     ).fetchone()
-    return str(row["source_match_id"]) if row else None
-
-
-def single_side_link_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """
-    单侧推导链账（批 5 观测面日门）。
-
-    ``settled_unverified_kickoff_exact``=已知不可信链进严格消费的门计数：
-    仅计**已结算**（draw_results 有正式比分）而佐证未达 ok 的单侧链——
-    未结算场合法缺佐证（pending，单列不计门），strict 读口构造性拦截、
-    本计数证面归零或具名。
-    """
-    settled_unverified = int(
-        conn.execute(
+    row: sqlite3.Row | None = current
+    if changed_after is not None:
+        # as_of 之后有过版本变化 → 复原 as_of 当时有效的版本（事件表不携
+        # meta：比分冲突标签只对当前面有意义，as-of 一律按候选）
+        row = conn.execute(
             """
-            SELECT count(*) FROM source_match_links l
-            WHERE l.source = ? AND l.status = ? AND l.method = ?
-              AND (l.meta IS NULL
-                   OR json_extract(l.meta, '$.score_check') IS NULL
-                   OR json_extract(l.meta, '$.score_check') != 'ok')
-              AND EXISTS (
-                SELECT 1 FROM draw_results d
-                WHERE d.fixture_id = l.fixture_id AND d.void = 0
-              )
+            SELECT source_match_id, method, status, NULL AS meta, confirmed_at, evidence
+            FROM source_match_link_events
+            WHERE fixture_id = ? AND source = ? AND recorded_at <= ?
+            ORDER BY recorded_at DESC, id DESC LIMIT 1
             """,
-            (SRCT_SOURCE, STATUS_LINKED, METHOD_KICKOFF_EXACT),
-        ).fetchone()[0]
-    )
-    pending = int(
-        conn.execute(
-            """
-            SELECT count(*) FROM source_match_links l
-            WHERE l.source = ? AND l.status = ? AND l.method = ?
-              AND NOT EXISTS (
-                SELECT 1 FROM draw_results d
-                WHERE d.fixture_id = l.fixture_id AND d.void = 0
-              )
-            """,
-            (SRCT_SOURCE, STATUS_LINKED, METHOD_KICKOFF_EXACT),
-        ).fetchone()[0]
-    )
-    ambiguous = int(
-        conn.execute(
-            """
-            SELECT count(*) FROM source_match_links
-            WHERE source = ? AND status = ?
-            """,
-            (SRCT_SOURCE, STATUS_AMBIGUOUS),
-        ).fetchone()[0]
-    )
-    return {
-        "settled_unverified_kickoff_exact": settled_unverified,
-        "pending_kickoff_exact": pending,
-        "ambiguous": ambiguous,
-    }
+            (fixture_id, SRCT_SOURCE, moment),
+        ).fetchone()
+    # as_of 之后无变更 → 当前行即当时版本（未经写入口的行同样成立）
+    return identity_of(row, moment)
 
 
 def srct_sid_for_fixture_strict(
+    conn: sqlite3.Connection, fixture_id: int, *, as_of: str | None = None
+) -> str | None:
+    """已确认 sid（候选/拒绝/歧义/缺链=None；``as_of`` 语义见 ``srct_identity``）。"""
+    return srct_identity(conn, fixture_id, as_of=as_of).sid
+
+
+def srct_sid_for_research(
     conn: sqlite3.Connection, fixture_id: int
+) -> tuple[str | None, bool]:
+    """
+    历史研究读口：``(sid, 可否走旧查询兼容兜底)``。
+
+    已确认→``(sid, False)``；完全无链行→``(None, True)``=明确标记的旧查询
+    兼容（桥内两步法，旧报表可复现）；待核/拒绝/歧义→``(None, False)``——
+    显式拒绝不得被查询期单侧推断覆盖（新严格消费不继承推断）。
+    """
+    identity = srct_identity(conn, fixture_id)
+    return identity.sid, identity.state == STATE_UNLINKED
+
+
+def confirmed_sid_resolver(
+    conn: sqlite3.Connection, *, as_of: str | None = None
+) -> Callable[[int], str | None]:
+    """
+    前向消费的 sid 解析器（``bind_quote_reads(resolve_sid=...)`` 注入口）。
+
+    域内构造一次 reader 时用它替代散落的 lambda：只认已确认身份，
+    ``as_of`` 钉决策时刻（缺省=当前最新确认）。
+    """
+    return lambda fixture_id: srct_sid_for_fixture_strict(conn, fixture_id, as_of=as_of)
+
+
+def confirmed_sid_for_fixture_key(
+    conn: sqlite3.Connection, home: str, away: str, kickoff_utc: str
 ) -> str | None:
     """
-    严格消费读口（批 5 佐证闸同车）。
+    运行面自然键（主客名 + 开球）→ 已确认 sid（收盘提供方注入缝适配口）。
 
-    双侧名直链（primary_key/manual）恒可；单侧推导链（kickoff_exact）须
-    结算比分佐证（``meta.score_check='ok'``，``verify_link_evidence`` 每日
-    重核——链面被 sync 覆写，佐证随重核幂等）。与研究侧目录 strict 闸同
-    语义（tier3/4 派生链须比分佐证）：CLV/今日页等研究消费走本口；运维
-    面（赛果物化等）走原口不收紧。
+    ``CloseProvider`` 只携队名与开球（注入缝协议不动）：经本库自然键定位
+    fixture 后走同一条身份边界；多解/零链/未确认一律 None，不兜底。
+    """
+    fixture_id = fx_store.fixture_id_by_key(conn, home, away, kickoff_utc)
+    return (
+        srct_sid_for_fixture_strict(conn, fixture_id)
+        if fixture_id is not None
+        else None
+    )
+
+
+def link_state_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """链面状态计数（观测面日门输入；fixture × 源 恒一行）。"""
+    counts: dict[str, int] = dict.fromkeys(
+        (STATE_CONFIRMED, STATE_CANDIDATE, STATE_REJECTED, STATE_AMBIGUOUS), 0
+    )
+    for row in conn.execute(
+        """
+        SELECT source_match_id, method, status, meta, confirmed_at, evidence
+        FROM source_match_links
+        WHERE source = ?
+        """,
+        (SRCT_SOURCE,),
+    ):
+        counts[identity_of(row, None).state] += 1
+    return counts
+
+
+def independent_result(
+    conn: sqlite3.Connection, fixture_id: int
+) -> tuple[int, int] | None:
+    """
+    与源T sid 无关的正式赛果（非 ``srct`` 来源的 DrawResult）。
+
+    候选不再写源T 赛果，但库存里可能留有旧宽松口径写入的 ``srct`` 行——
+    它由同一 sid 派生，不能佐证自身身份，一律不作数。
     """
     row = conn.execute(
         """
-        SELECT source_match_id, method, meta FROM source_match_links
-        WHERE fixture_id = ? AND source = ? AND status = ?
+        SELECT home_goals, away_goals FROM draw_results
+        WHERE fixture_id = ? AND void = 0 AND source != ?
         """,
-        (fixture_id, SRCT_SOURCE, STATUS_LINKED),
+        (fixture_id, SRCT_SOURCE),
     ).fetchone()
-    if row is None:
-        return None
-    if str(row["method"]) == METHOD_KICKOFF_EXACT:
-        meta: object = json.loads(row["meta"]) if row["meta"] else {}
-        if not isinstance(meta, dict):
-            return None
-        safe = cast("dict[str, object]", meta)
-        if safe.get("score_check") != "ok":
-            return None
-    return str(row["source_match_id"])
+    return (int(row["home_goals"]), int(row["away_goals"])) if row else None
+
+
+def official_finals_by_fixture(
+    conn: sqlite3.Connection,
+    official_finals: MappingABC[int, tuple[int, int]] | None,
+) -> dict[int, tuple[int, int]]:
+    """官方完场（官方 matchId → 比分）→ fixture_id 键（经官方 MatchCode 对齐）。"""
+    if not official_finals:
+        return {}
+    out: dict[int, tuple[int, int]] = {}
+    for row in conn.execute(
+        """
+        SELECT fixture_id, source_match_id FROM match_codes
+        WHERE kind = 'jingcai' AND source_match_id IS NOT NULL
+        """
+    ):
+        code = str(row["source_match_id"])
+        if code.isascii() and code.isdigit():
+            final = official_finals.get(int(code))
+            if final is not None:
+                out[int(row["fixture_id"])] = final
+    return out
+
+
+def settlement_check(
+    result: tuple[int, int] | None, goals: tuple[int, int] | None
+) -> str:
+    """独立赛果 × 目标 sid 终场：ok / mismatch / 任一侧缺席=unsettled。"""
+    if result is None or goals is None:
+        return "unsettled"
+    return "ok" if result == goals else "mismatch"
 
 
 def verify_link_evidence(
-    conn: sqlite3.Connection, duck_con: DuckCon | None
+    conn: sqlite3.Connection,
+    duck_con: DuckCon | None,
+    *,
+    official_finals: MappingABC[int, tuple[int, int]] | None = None,
+    now: str | None = None,
 ) -> dict[str, int]:
     """
-    单侧推导链（kickoff_exact）结算比分佐证（批 5 佐证闸同车）。
+    全链独立结算佐证核（批 1：佐证只认独立来源）。
 
-    JC 官方结算比分（draw_results，void=0）× fixture_universe 终场 →
-    ``meta.score_check`` ok/mismatch/unsettled（比分与队名证据正交——
-    研究侧 strict 闸同款佐证）。duck 桥缺席 → 全部 unsettled（空≠无）。
+    独立赛果 = 非 ``srct`` 的正式 DrawResult，缺席时取体彩官方完场
+    （``official_finals``：官方 matchId → 比分，编排层经
+    ``ingest.uniform.final_scores`` 供入——分层契约本模块不 import ingest；
+    按官方 MatchCode 对齐，与源T sid 无关）。× fixture_universe 终场 →
+
+    - 候选（``confirmed_at`` 为空）：相符 → 事后确认（``evidence=settlement``，
+      生效时刻=佐证到达后的本次核验）；不符 → ``rejected``；无比分 → 待核。
+    - 已确认链：只记 ``meta.score_check``（比分帮助定位冲突，不动确认——
+      双侧名直证不因行政改判作废，冲突进裁决队列）。
+
+    duck 桥缺席 → 全部 unsettled（空≠无）。
     """
-    counts = {"links": 0, "ok": 0, "mismatch": 0, "unsettled": 0}
     rows = conn.execute(
         """
-        SELECT fixture_id, source_match_id, meta FROM source_match_links
-        WHERE source = ? AND status = ? AND method = ?
+        SELECT fixture_id, source_match_id, method, status, meta, confirmed_at,
+               evidence, mapped_at
+        FROM source_match_links
+        WHERE source = ? AND status = ?
+        ORDER BY fixture_id
         """,
-        (SRCT_SOURCE, STATUS_LINKED, METHOD_KICKOFF_EXACT),
+        (SRCT_SOURCE, STATUS_LINKED),
     ).fetchall()
-    counts["links"] = len(rows)
+    counts: dict[str, int] = {
+        "links": len(rows),
+        "confirmed": 0,
+        "confirmed_by_settlement": 0,
+        "pending": 0,
+        "rejected": 0,
+        "ok": 0,
+        "mismatch": 0,
+        "unsettled": 0,
+    }
     if not rows:
         return counts
+    now_iso = _iso(now) if now else utc_now_iso()
     universe_goals: dict[str, tuple[int, int]] = {}
     if duck_con is not None:
         for sid, hg, ag in duck_con.execute(
@@ -881,35 +1171,35 @@ def verify_link_evidence(
             """
         ).fetchall():
             universe_goals[str(sid)] = (int(hg), int(ag))
+    official = official_finals_by_fixture(conn, official_finals)
     for row in rows:
         fixture_id = int(row["fixture_id"])
-        meta: dict[str, Any] = {}
-        if row["meta"]:
-            loaded: object = json.loads(str(row["meta"]))
-            if isinstance(loaded, dict):
-                meta = cast("dict[str, Any]", loaded)
-        dr = conn.execute(
-            """
-            SELECT home_goals, away_goals FROM draw_results
-            WHERE fixture_id = ? AND void = 0
-            """,
-            (fixture_id,),
-        ).fetchone()
-        goals = universe_goals.get(str(row["source_match_id"]))
-        if dr is None or goals is None:
-            check = "unsettled"
-        elif (int(dr["home_goals"]), int(dr["away_goals"])) == goals:
-            check = "ok"
-        else:
-            check = "mismatch"
+        check = settlement_check(
+            independent_result(conn, fixture_id) or official.get(fixture_id),
+            universe_goals.get(str(row["source_match_id"])),
+        )
         counts[check] += 1
+        meta = load_meta(row["meta"])
         meta["score_check"] = check
-        conn.execute(
-            """
-            UPDATE source_match_links SET meta = ?
-            WHERE fixture_id = ? AND source = ?
-            """,
-            (json.dumps(meta, ensure_ascii=False), fixture_id, SRCT_SOURCE),
+        confirmed_at, evidence = row["confirmed_at"], row["evidence"]
+        if confirmed_at is None and check == "ok":
+            confirmed_at, evidence = now_iso, "settlement"
+            counts["confirmed_by_settlement"] += 1
+        if confirmed_at is not None:
+            counts["confirmed"] += 1
+        else:
+            counts["rejected" if check == "mismatch" else "pending"] += 1
+        _write_link(
+            conn,
+            fixture_id,
+            sid=str(row["source_match_id"]),
+            method=str(row["method"]),
+            status=STATUS_LINKED,
+            meta=meta,
+            confirmed_at=confirmed_at,
+            evidence=evidence,
+            now=now_iso,
+            mapped_at=str(row["mapped_at"]),
         )
     conn.commit()
     return counts
@@ -933,6 +1223,8 @@ def linked_sid_teams(
 
     只读 own-table 查询，供编排层按 sid 读源T raw odds 页取英文名产
     (team_id, 英文名) 对子（对子落库归 team_align，ADR-0012 红线）。
+    **只读已确认链**（批 1）：候选的英文名不得回流模型域（understat/
+    FD join 依赖别名——错绑学出的别名比漏登记更危险）。
     ``skip_team_ids``=已持 srct_en 别名的队——队级幂等门，跳过后常态
     每拍近零读。不限活窗：历史链全量参与（首次回填面），队级跳过兜住
     成本。
@@ -943,7 +1235,7 @@ def linked_sid_teams(
         SELECT l.source_match_id sid, l.fixture_id, f.home_team_id, f.away_team_id
         FROM source_match_links l
         JOIN fixtures f ON f.id = l.fixture_id
-        WHERE l.source = ? AND l.status = ?
+        WHERE l.source = ? AND l.status = ? AND l.confirmed_at IS NOT NULL
         """,
         (SRCT_SOURCE, STATUS_LINKED),
     ).fetchall()
@@ -973,14 +1265,15 @@ def _chunked(ids: Collection[int]) -> Iterator[tuple[int, ...]]:
 def srct_sids_for_fixtures(
     conn: sqlite3.Connection, fixture_ids: Collection[int]
 ) -> dict[int, str]:
-    """批量版 srct_sid_for_fixture（分块单查；UNIQUE(fixture_id, source) 保证同义）。"""
+    """批量版已确认 sid 读口（分块单查；UNIQUE(fixture_id, source) 保证同义）。"""
     out: dict[int, str] = {}
     for chunk in _chunked(fixture_ids):
         placeholders = ", ".join("?" for _ in chunk)
         rows = conn.execute(
             f"""
             SELECT fixture_id, source_match_id FROM source_match_links
-            WHERE source = ? AND status = ? AND fixture_id IN ({placeholders})
+            WHERE source = ? AND status = ? AND confirmed_at IS NOT NULL
+              AND fixture_id IN ({placeholders})
             """,  # noqa: S608
             (SRCT_SOURCE, STATUS_LINKED, *chunk),
         ).fetchall()
@@ -994,8 +1287,9 @@ def joined_fixture_ids(
     """
     广义 joined 批量判定（has_srct_link 的批量版，票 01 单一出处语义）。
 
-    odds_api 历史链 ∪ srct 链。候选面消费（轨二拍点等）用本入口，勿内联
-    复写谓词——读源再切换时只改 mapping 一处。
+    odds_api 历史链 ∪ **已确认** srct 链（批 1：候选无可消费的国际价，
+    不算 joined）。候选面消费（轨二拍点等）用本入口，勿内联复写谓词——
+    读源再切换时只改 mapping 一处。
     """
     out = set(srct_sids_for_fixtures(conn, fixture_ids))
     for chunk in _chunked(fixture_ids):
@@ -1012,12 +1306,13 @@ def joined_fixture_ids(
 
 
 def has_srct_link(conn: sqlite3.Connection, fixture_id: int) -> bool:
-    """Joined 判定单一出处（odds-read-switch 票 01）：odds_api 历史行 ∪ srct 链。"""
+    """Joined 判定单一出处：odds_api 历史行 ∪ 已确认 srct 链（候选不算）。"""
     row = conn.execute(
         """
         SELECT f.odds_api_event_id,
                (SELECT 1 FROM source_match_links l
                 WHERE l.fixture_id = f.id AND l.source = ? AND l.status = ?
+                  AND l.confirmed_at IS NOT NULL
                LIMIT 1) AS linked
         FROM fixtures f WHERE f.id = ?
         """,
@@ -1038,7 +1333,8 @@ def pending_srct_results(
     待出赛果场次（已开赛、无开奖、近 N 天）× 源T 链状态（票 76 物化输入）。
 
     返回行带 fixture_id/kickoff_utc/主客 canonical 名/联赛与 sid
-    （unlinked 场 sid 为 NULL——CorpusScope 外差集，uniform 兜底通道的口径）。
+    （unlinked/候选场 sid 为 NULL——CorpusScope 外差集与待核链同走 uniform
+    官方兜底通道：批 1 起源T 赛果只从已确认链供给，候选不得写正式赛果）。
     窗口语义与 uniform.candidate_business_dates 同源（票 44 待出推导）。
     """
     floor = (datetime.fromisoformat(now_iso) - timedelta(days=lookback_days)).isoformat(
@@ -1057,6 +1353,7 @@ def pending_srct_results(
         LEFT JOIN draw_results d ON d.fixture_id = f.id
         LEFT JOIN source_match_links l
             ON l.fixture_id = f.id AND l.source = 'srct' AND l.status = 'linked'
+           AND l.confirmed_at IS NOT NULL
         WHERE f.kickoff_utc <= ? AND f.kickoff_utc >= ? AND d.id IS NULL
         ORDER BY f.kickoff_utc
         """,
@@ -1129,8 +1426,9 @@ def srct_kickoff_overrides(
     """
     Jc matchId → 源T canonical 开球 epoch ms（票 77：jc_silver 冗余列改走映射）。
 
-    链路 = match_codes(kind='jingcai') → fixture → link sid →
-    fixture_universe.kickoff（同包表，ADR-0008 归 data）。语料桥缺席/
+    链路 = match_codes(kind='jingcai') → fixture → **已确认** link sid →
+    fixture_universe.kickoff（同包表，ADR-0008 归 data；批 1：候选不供
+    标准开球）。语料桥缺席/
     视图异常返回空 dict（调用方回退 jc 台账值），不静默吞错误以外的路径。
     """
     if duck_con is None:
@@ -1140,7 +1438,7 @@ def srct_kickoff_overrides(
         for row in conn.execute(
             """
             SELECT fixture_id, source_match_id FROM source_match_links
-            WHERE source = ? AND status = ?
+            WHERE source = ? AND status = ? AND confirmed_at IS NOT NULL
             """,
             (SRCT_SOURCE, STATUS_LINKED),
         )
@@ -1280,12 +1578,24 @@ __all__ = [
     "MappingSyncStats",
     "Resolution",
     "SidIndex",
+    "SrctIdentity",
+    "UniverseResultRow",
     "UniverseRow",
     "audit_mapping",
+    "confirmed_sid_for_fixture_key",
+    "confirmed_sid_resolver",
     "has_srct_link",
+    "identity_of",
+    "independent_result",
+    "link_state_counts",
     "live_universe_rows",
+    "load_meta",
     "load_universe",
+    "official_finals_by_fixture",
+    "srct_identity",
     "srct_kickoff_overrides",
-    "srct_sid_for_fixture",
+    "srct_sid_for_fixture_strict",
+    "srct_sid_for_research",
     "sync_fixture_links",
+    "verify_link_evidence",
 ]

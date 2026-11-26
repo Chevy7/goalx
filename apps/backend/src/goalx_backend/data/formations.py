@@ -175,6 +175,7 @@ def _linked_sides(conn: sqlite3.Connection) -> dict[str, tuple[int, int]]:
             FROM source_match_links l
             JOIN fixtures f ON f.id = l.fixture_id
             WHERE l.source = 'srct' AND l.status = 'linked'
+              AND l.confirmed_at IS NOT NULL
             """
         ).fetchall()
     }

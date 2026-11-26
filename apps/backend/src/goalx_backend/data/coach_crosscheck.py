@@ -158,6 +158,7 @@ def srct_coach_agreement(
             JOIN goalx.fixtures f ON f.id = l.fixture_id
             JOIN match_detail d ON d.sid = l.source_match_id
             WHERE l.source = 'srct' AND l.status = 'linked'
+              AND l.confirmed_at IS NOT NULL
             """
         ).fetchall()
     report["corpus_available"] = True

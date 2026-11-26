@@ -160,8 +160,9 @@ def test_check_today_eu_buckets(db: sqlite3.Connection) -> None:
     assert check_today_eu(db, business_date=business_date).status == FAIL
     db.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id, method,"
-        " status, mapped_at) VALUES (?, 'srct', '123', 'primary_key', 'linked', ?)",
-        (fixture, _iso(1)),
+        " status, mapped_at, confirmed_at) VALUES (?, 'srct', '123', 'primary_key',"
+        "'linked', ?, ?)",
+        (fixture, _iso(1), _iso(1)),
     )
     db.commit()
     assert check_today_eu(db, business_date=business_date).status == OK
@@ -496,9 +497,10 @@ def test_check_jc_waiting_buckets(db: sqlite3.Connection) -> None:
     for fid in (far, critical):
         db.execute(
             "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
-            " method, status, mapped_at) VALUES (?, 'srct', '123', 'primary_key',"
-            " 'linked', ?)",
-            (fid, _iso(1)),
+            " method, status, mapped_at, confirmed_at) VALUES (?, 'srct', '123',"
+            "'primary_key',"
+            " 'linked', ?, ?)",
+            (fid, _iso(1), _iso(1)),
         )
     db.commit()
     item = check_jc_waiting(db, now=NOW, business_dates=(bd, bd_next))

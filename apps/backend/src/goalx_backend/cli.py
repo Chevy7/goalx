@@ -2168,7 +2168,7 @@ def _edge_scan_payload(
         ctx = edge_scan.ScanContext(
             business_date=business_date,
             duck_con=duck_con,
-            resolve_sid=lambda fid: mapping.srct_sid_for_fixture(conn, fid),
+            resolve_sid=lambda fid: mapping.srct_sid_for_fixture_strict(conn, fid),
             asof_resolver=(
                 partial(srct_asof.asof_rows, store, duck_con)
                 if store is not None and duck_con is not None
@@ -2261,8 +2261,16 @@ def _cmd_delay_audit(
         def provide(
             home: str, away: str, kickoff_utc: str, selection: str
         ) -> tuple[float, str, str] | None:
+            # 身份边界（批 1）：只认已确认链，不走桥内单侧兜底
             return clv_mod.srct_closing_prob(
-                duck_face, home, away, kickoff_utc, selection
+                duck_face,
+                home,
+                away,
+                kickoff_utc,
+                selection,
+                sid=mapping.confirmed_sid_for_fixture_key(
+                    conn, home, away, kickoff_utc
+                ),
             )
 
         close_provider = provide
@@ -2636,6 +2644,19 @@ def _cmd_mapping_sync(args: argparse.Namespace) -> None:
     """跨源映射同步（票 77）：物化链 + kickoff 校准 + 别名补源。"""
     report = mapping_sync()
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_identity_audit(args: argparse.Namespace) -> None:
+    """存量身份复核（续修批 1）：逐链判定 + 非自身 srct 别名出证 + 影响读口。"""
+    report = tasks.identity_inventory_audit(apply=args.apply)
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    summary = dict(report["summary"])
+    summary["degraded"] = int(report["degraded"])
+    summary["affected_read_ports"] = len(report["affected_read_ports"])
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
 def _cmd_mapping_audit(args: argparse.Namespace) -> None:
@@ -3665,6 +3686,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "mapping-audit",
         help="映射审计:分桶未映射/歧义率+起步门(票 77)",
     )
+    idaudit = sub.add_parser(
+        "identity-audit",
+        help="存量身份复核(续修批 1):逐链判定+srct 别名出证+影响读口",
+    )
+    idaudit.add_argument(
+        "--apply", action="store_true", help="先全量重解析+独立结算核验(写链面)"
+    )
+    idaudit.add_argument("--out", help="完整报告落盘路径(JSON)")
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"
     )
@@ -4167,6 +4196,7 @@ def main(argv: list[str] | None = None) -> int:
         "jc-audit": lambda: _cmd_jc_audit(args),
         "mapping-sync": lambda: _cmd_mapping_sync(args),
         "mapping-audit": lambda: _cmd_mapping_audit(args),
+        "identity-audit": lambda: _cmd_identity_audit(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,
         "tm-coach-crosscheck": lambda: _cmd_tm_coach_crosscheck(args),

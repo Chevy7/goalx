@@ -319,6 +319,9 @@ def record_srct_aliases(
 
     源T 中文名与竞彩 canonical 大体同语但存在命名变体——落别名行后，
     后续源T侧名字（阵容/情报/轨迹）可经统一索引解析到同一 team。
+    批 1 起映射层只为**已确认链**产出对子（候选不自证），故新增行恒为
+    自身名或人工别名的重述；库存里的非自身 ``srct`` 行来源不可证，**不
+    参与**场次匹配（见 ``trusted_alias_sets``），只供名字解析索引。
     """
     added = 0
     for team_id, alias in pairs:
@@ -335,11 +338,39 @@ def record_srct_aliases(
     return added
 
 
-def srct_alias_sets(conn: sqlite3.Connection) -> dict[int, set[str]]:
-    """team_id → 源侧已知别名集（srct/manual 行；票 77 变体组解析输入）。"""
+def nonself_srct_aliases(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
+    """
+    非自身 ``srct`` 别名清单：``(team_id, alias, canonical_name)``。
+
+    存量身份复核的出证输入（srct-identity-followup 批 1）——这些行历史上
+    可由单侧候选链产出，来源不可证。``team_aliases`` 归本包（ADR-0008）；
+    canonical 名经 data 属主读口取（不直查 teams）。
+    """
+    names = fx_store.team_canonical_names(conn)
+    return sorted(
+        (int(row["team_id"]), str(row["alias"]), names.get(int(row["team_id"]), ""))
+        for row in conn.execute(
+            """
+            SELECT team_id, alias FROM team_aliases
+            WHERE source = 'srct'
+            """
+        )
+        if names.get(int(row["team_id"])) != str(row["alias"])
+    )
+
+
+def trusted_alias_sets(conn: sqlite3.Connection) -> dict[int, set[str]]:
+    """
+    team_id → **可信**别名集（场次匹配变体组的唯一合法注入，批 1）。
+
+    只含人工裁决行（``source='manual'``）：确认一场身份的别名必须有独立
+    来源或人工裁决——自动派生的 ``srct`` 别名（历史上可由单侧候选链产出，
+    回头把同一链升成双侧）不再参与匹配。存量非自身 ``srct`` 别名经复核
+    （CLI ``identity-audit``）后以 ``set_manual_alias`` 晋升即可恢复参与。
+    """
     out: dict[int, set[str]] = {}
     for row in conn.execute(
-        "SELECT team_id, alias FROM team_aliases WHERE source IN ('srct', 'manual')"
+        "SELECT team_id, alias FROM team_aliases WHERE source = 'manual'"
     ):
         out.setdefault(int(row["team_id"]), set()).add(str(row["alias"]))
     return out

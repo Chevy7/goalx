@@ -964,7 +964,7 @@ def reconcile_report(
             FROM match_detail d
             JOIN goalx.source_match_links l
               ON l.source_match_id = d.sid AND l.source = 'srct'
-             AND l.status = 'linked'
+             AND l.status = 'linked' AND l.confirmed_at IS NOT NULL
             JOIN goalx.fixtures f ON f.id = l.fixture_id
             """
         ).fetchall()

@@ -369,6 +369,9 @@ erDiagram
     source_coverage {
         INTEGER id PK
     }
+    source_match_link_events {
+        INTEGER id PK
+    }
     source_match_links {
         INTEGER id PK
     }
@@ -476,6 +479,7 @@ erDiagram
     settlements }o--|| bet_slips : slip_id
     settlements }o--|| bets : bet_id
     shadow_retrain_events }o--|| strategy_versions : challenger_version_id
+    source_match_link_events }|--|| fixtures : fixture_id
     source_match_links }|--|| fixtures : fixture_id
     team_aliases }|--|| teams : team_id
     understat_matches }o--|| fixtures : fixture_id
@@ -564,9 +568,35 @@ erDiagram
 | `status` | TEXT | NOT NULL |
 | `meta` | TEXT | — |
 | `mapped_at` | TEXT | NOT NULL |
+| `confirmed_at` | TEXT | — |
+| `evidence` | TEXT | — |
 
 唯一键 `UNIQUE(`fixture_id`, `source`)`
 <!-- schema-doc:END:table:source_match_links -->
+
+`source_match_links` 之上另有 append-only 的版本留痕表（v73，srct-identity-followup
+批 1）：`confirmed_at` 为确认生效时刻（NULL=候选），`evidence` 记确认依据
+（names / manual_alias / manual / settlement）。指向、状态或确认变化各记一粒
+事件，as-of 读口（`mapping.srct_identity`）据此复原决策时刻有效的身份。
+
+<!-- schema-doc:BEGIN:table:source_match_link_events -->
+#### `source_match_link_events`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `source` | TEXT | NOT NULL |
+| `recorded_at` | TEXT | NOT NULL |
+| `source_match_id` | TEXT | — |
+| `method` | TEXT | — |
+| `status` | TEXT | NOT NULL |
+| `confirmed_at` | TEXT | — |
+| `evidence` | TEXT | — |
+| `reason` | TEXT | NOT NULL |
+
+append-only 触发器：`source_match_link_events_no_delete`、`source_match_link_events_no_update`
+<!-- schema-doc:END:table:source_match_link_events -->
 
 <!-- schema-doc:BEGIN:table:odds_snapshots -->
 #### `odds_snapshots`

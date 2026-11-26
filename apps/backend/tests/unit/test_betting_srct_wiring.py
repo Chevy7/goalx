@@ -23,7 +23,7 @@ def corpus_reads(
 ) -> quote_evidence.QuoteReads:
     """票 07 测试侧 reader 构造（与 api/tasks 域同形）。"""
     return quote_evidence.bind_quote_reads(
-        db, duck_con, lambda fid: mapping.srct_sid_for_fixture(db, fid)
+        db, duck_con, mapping.confirmed_sid_resolver(db)
     )
 
 
@@ -105,9 +105,10 @@ def seed_on_sale_fixture(
     if linked:
         db.execute(
             "INSERT INTO source_match_links"
-            " (fixture_id, source, source_match_id, method, status, meta, mapped_at)"
+            " (fixture_id, source, source_match_id, method, status, meta, mapped_at,"
+            "confirmed_at)"
             " VALUES (?, 'srct', '3001', 'primary_key', 'linked', '{}',"
-            " '2026-10-30T00:00:00+00:00')",
+            " '2026-10-30T00:00:00+00:00', '2026-10-30T00:00:00+00:00')",
             (fixture_id,),
         )
     return fixture_id

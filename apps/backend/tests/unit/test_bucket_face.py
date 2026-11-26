@@ -85,8 +85,9 @@ def _seed_linked_fixture(db: sqlite3.Connection, kickoff: str) -> int:
     )
     db.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id, method,"
-        " status, mapped_at) VALUES (?, 'srct', '1234567', 'primary_key', 'linked', ?)",
-        (fid, "2026-09-12T00:00:00+00:00"),
+        " status, mapped_at, confirmed_at) VALUES (?, 'srct', '1234567',"
+        "'primary_key', 'linked', ?, ?)",
+        (fid, "2026-09-12T00:00:00+00:00", "2026-09-12T00:00:00+00:00"),
     )
     db.commit()
     return fid

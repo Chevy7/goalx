@@ -307,8 +307,9 @@ def _seed_synthetic_world(tmp_path):  # type: ignore[no-untyped-def]
     )
     conn.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
-        " method, status, mapped_at) VALUES (1, 'srct', 'sid1', 'primary_key',"
-        " 'linked', '2026-11-12T00:00:00+00:00')"
+        " method, status, mapped_at, confirmed_at) VALUES (1, 'srct', 'sid1',"
+        "'primary_key',"
+        " 'linked', '2026-11-12T00:00:00+00:00', '2026-11-12T00:00:00+00:00')"
     )
     conn.commit()
     conn.close()

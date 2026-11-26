@@ -178,7 +178,7 @@ def test_sync_links_and_alias_pairs(db) -> None:
     assert row["source_match_id"] == "2790001"
     assert row["method"] == mapping.METHOD_PRIMARY_KEY
     assert row["status"] == mapping.STATUS_LINKED
-    assert mapping.srct_sid_for_fixture(db, fixture_id) == "2790001"
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) == "2790001"
 
 
 def test_sync_kickoff_aligned_to_universe(db) -> None:
@@ -223,7 +223,7 @@ def test_sync_ambiguous_records_candidates(db) -> None:
     )
     stats = mapping.sync_fixture_links(db, duck_con)
     assert stats.ambiguous == 1
-    assert mapping.srct_sid_for_fixture(db, fixture_id) is None
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) is None
     row = db.execute(
         "SELECT status, meta FROM source_match_links WHERE fixture_id = ?",
         (fixture_id,),
@@ -238,8 +238,10 @@ def test_sync_manual_link_preserved(db) -> None:
     db.execute(
         """
         INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-        VALUES (?, 'srct', '9999999', 'manual', 'linked', '{}', '2026-09-27T00:00:00Z')
+            (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                confirmed_at)
+        VALUES (?, 'srct', '9999999', 'manual', 'linked', '{}',
+            '2026-09-27T00:00:00Z', '2026-09-27T00:00:00Z')
         """,
         (fixture_id,),
     )
@@ -263,8 +265,10 @@ def test_sync_manual_link_still_aligns_kickoff(db) -> None:
     db.execute(
         """
         INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-        VALUES (?, 'srct', '2790001', 'manual', 'linked', '{}', '2026-09-27T00:00:00Z')
+            (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                confirmed_at)
+        VALUES (?, 'srct', '2790001', 'manual', 'linked', '{}',
+            '2026-09-27T00:00:00Z', '2026-09-27T00:00:00Z')
         """,
         (fixture_id,),
     )
@@ -290,11 +294,11 @@ def test_sync_unmapped_clears_stale_non_manual(db) -> None:
     fixture_id = seed_fixture(db, home="消失队")
     duck_con = seed_universe([("2790001", "消失队", "客队英超", "2026-09-13 03:00:00")])
     mapping.sync_fixture_links(db, duck_con)
-    assert mapping.srct_sid_for_fixture(db, fixture_id) == "2790001"
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) == "2790001"
     empty = seed_universe([])  # silver 重建后该场不在 universe
     stats = mapping.sync_fixture_links(db, empty)
     assert stats.unmapped == 1
-    assert mapping.srct_sid_for_fixture(db, fixture_id) is None
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) is None
 
 
 def test_sync_degraded_without_duck(db) -> None:
@@ -469,13 +473,15 @@ def test_clv_fast_path_via_link_sid(db) -> None:
     db.execute(
         """
         INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-        VALUES (?, 'srct', '2790099', 'manual', 'linked', '{}', '2026-09-27T00:00:00Z')
+            (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                confirmed_at)
+        VALUES (?, 'srct', '2790099', 'manual', 'linked', '{}',
+            '2026-09-27T00:00:00Z', '2026-09-27T00:00:00Z')
         """,
         (fixture_id,),
     )
     db.commit()
-    sid = mapping.srct_sid_for_fixture(db, fixture_id)
+    sid = mapping.srct_sid_for_fixture_strict(db, fixture_id)
     close = clv.srct_closing_prob(
         duck_con, "主队英超", "客队英超", KICKOFF_UTC, "h", sid=sid
     )
@@ -486,13 +492,17 @@ def test_clv_fast_path_via_link_sid(db) -> None:
     assert prob == pytest.approx(om.shin_implied((2.0, 3.5, 3.5))[0])
 
 
-def test_clv_fuzzy_fallback_unchanged_without_link(db) -> None:
-    """无链时兜底两步法语义不变（票 75 基线行为）。"""
+def test_clv_fallback_only_when_explicitly_allowed(db) -> None:
+    """桥内两步兜底=明确标记的历史研究兼容口径（allow_fallback），缺省不兜底。"""
     duck_con = _duck_with_event()
-    close = clv.srct_closing_prob(duck_con, "源T主队名", "源T客队名", KICKOFF_UTC, "h")
+    args = ("源T主队名", "源T客队名", KICKOFF_UTC, "h")
+    assert clv.srct_closing_prob(duck_con, *args) is None  # 前向/正式消费缺省关
+    close = clv.srct_closing_prob(duck_con, *args, allow_fallback=True)
     assert close is not None
     assert close[2] == "srct_pinnacle"
-    no_match = clv.srct_closing_prob(duck_con, "主队英超", "客队英超", KICKOFF_UTC, "h")
+    no_match = clv.srct_closing_prob(
+        duck_con, "主队英超", "客队英超", KICKOFF_UTC, "h", allow_fallback=True
+    )
     assert no_match is None
 
 
@@ -572,7 +582,7 @@ def test_sync_live_shift_kickoff_gate_rejects(db) -> None:
     )
     assert stats.linked == 0
     assert stats.live_kickoff_rejected == 1
-    assert mapping.srct_sid_for_fixture(db, fixture_id) is None
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) is None
 
 
 def test_sync_live_shift_ambiguous_candidates(db) -> None:
@@ -627,7 +637,7 @@ def test_sync_universe_precedes_live(db) -> None:
         db, duck_con, live_rows=live, live_business_dates={"2026-09-12", "2026-09-13"}
     )
     assert stats.live_linked == 0
-    assert mapping.srct_sid_for_fixture(db, fixture_id) == "2790001"
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) == "2790001"
 
 
 def test_sync_live_variant_via_aliases(db) -> None:
@@ -680,7 +690,7 @@ def test_sync_live_scope_gated_by_business_date(db) -> None:
     )
     assert stats.linked == 0
     assert stats.live_linked == 0
-    assert mapping.srct_sid_for_fixture(db, fixture_id) is None
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) is None
 
 
 def test_sync_live_checkpoint_unknown_keeps_links(db) -> None:
@@ -697,15 +707,15 @@ def test_sync_live_checkpoint_unknown_keeps_links(db) -> None:
     ]
     window = {"2026-09-12", "2026-09-13"}
     mapping.sync_fixture_links(db, duck_con, live_rows=live, live_business_dates=window)
-    assert mapping.srct_sid_for_fixture(db, fixture_id) == "3003932"
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) == "3003932"
     unknown = mapping.sync_fixture_links(
         db, duck_con, live_rows=None, live_business_dates=window
     )
-    assert mapping.srct_sid_for_fixture(db, fixture_id) == "3003932"
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) == "3003932"
     assert unknown.degraded == "live_rows unavailable"
     # 已知空 []：镜像真值撤链
     mapping.sync_fixture_links(db, duck_con, live_rows=[], live_business_dates=window)
-    assert mapping.srct_sid_for_fixture(db, fixture_id) is None
+    assert mapping.srct_sid_for_fixture_strict(db, fixture_id) is None
 
 
 def test_sync_live_link_does_not_align_kickoff(db) -> None:
@@ -740,9 +750,10 @@ def test_srct_sids_for_fixtures_matches_singular(db) -> None:
     db.execute(
         """
         INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
+            (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                confirmed_at)
         VALUES (?, 'srct', '3003932', 'primary_key', 'linked', '{}',
-                '2026-09-12T00:00:00Z')
+                '2026-09-12T00:00:00Z', '2026-09-12T00:00:00Z')
         """,
         (linked,),
     )
@@ -752,8 +763,8 @@ def test_srct_sids_for_fixtures_matches_singular(db) -> None:
     batch = mapping.srct_sids_for_fixtures(db, [linked, linked, unlinked])
     assert batch == {linked: "3003932"}
     assert (batch.get(linked), batch.get(unlinked)) == (
-        mapping.srct_sid_for_fixture(db, linked),
-        mapping.srct_sid_for_fixture(db, unlinked),
+        mapping.srct_sid_for_fixture_strict(db, linked),
+        mapping.srct_sid_for_fixture_strict(db, unlinked),
     )
 
 
@@ -770,9 +781,9 @@ def test_srct_sids_chunk_merge_above_chunk_size(db) -> None:
             """
             INSERT INTO source_match_links
                 (fixture_id, source, source_match_id, method, status, meta,
-                 mapped_at)
+                 mapped_at, confirmed_at)
             VALUES (?, 'srct', '3001', 'primary_key', 'linked', '{}',
-                    '2026-09-12T00:00:00Z')
+                    '2026-09-12T00:00:00Z', '2026-09-12T00:00:00Z')
             """,
             (fid,),
         )
@@ -800,15 +811,15 @@ def test_sync_scan_window_skips_stale_keeps_links(db) -> None:
     mapping.sync_fixture_links(
         db, duck_con, live_business_dates={"2026-09-12", "2026-09-13"}
     )
-    assert mapping.srct_sid_for_fixture(db, old_fid) == "2790001"
-    assert mapping.srct_sid_for_fixture(db, fresh_fid) == "2790002"
+    assert mapping.srct_sid_for_fixture_strict(db, old_fid) == "2790001"
+    assert mapping.srct_sid_for_fixture_strict(db, fresh_fid) == "2790002"
     # universe 重建后两场都不在：活窗内场撤链（真缺口照常镜像），
     # 活窗外历史场跳过且既有链冻结（stale_skipped 计数缺账）
     stats = mapping.sync_fixture_links(db, seed_universe([]))
     assert stats.stale_skipped == 1
     assert stats.fixtures == 1
-    assert mapping.srct_sid_for_fixture(db, old_fid) == "2790001"  # 冻结保留
-    assert mapping.srct_sid_for_fixture(db, fresh_fid) is None  # 活窗内撤链
+    assert mapping.srct_sid_for_fixture_strict(db, old_fid) == "2790001"  # 冻结保留
+    assert mapping.srct_sid_for_fixture_strict(db, fresh_fid) is None  # 活窗内撤链
     # manual 行不受活窗限制：老业务日 manual 链照常同步
     # 冻结链转 manual（人工认领这条旧链）
     db.execute(
@@ -932,25 +943,33 @@ def test_joined_fixture_ids_event_id_only_counts_linked(db) -> None:
 def _link(conn, fixture_id: int, sid: str, method: str, meta: dict[str, Any]) -> None:
     conn.execute(
         "INSERT INTO source_match_links"
-        " (fixture_id, source, source_match_id, method, status, meta, mapped_at)"
-        " VALUES (?, 'srct', ?, ?, 'linked', ?, '2026-11-21T00:00:00+00:00')"
+        " (fixture_id, source, source_match_id, method, status, meta, mapped_at,"
+        " confirmed_at)"
+        " VALUES (?, 'srct', ?, ?, 'linked', ?, '2026-11-21T00:00:00+00:00', ?)"
         " ON CONFLICT(fixture_id, source) DO UPDATE SET"
         " source_match_id=excluded.source_match_id, method=excluded.method,"
-        " meta=excluded.meta",
-        (fixture_id, sid, method, json.dumps(meta)),
+        " meta=excluded.meta, confirmed_at=excluded.confirmed_at",
+        (
+            fixture_id,
+            sid,
+            method,
+            json.dumps(meta),
+            # 双侧直链=已确认；单侧 kickoff_exact=候选（批 1 身份边界）
+            None if method == "kickoff_exact" else "2026-11-21T00:00:00+00:00",
+        ),
     )
     conn.commit()
 
 
 def test_strict_readport_and_verify_evidence(db) -> None:
-    """primary_key 恒可；kickoff_exact 无佐证=None，佐证 ok 才放行（批 5）。"""
+    """primary_key 恒可；kickoff_exact 候选=None，独立佐证 ok 才事后放行（批 1）。"""
     fid_direct = seed_fixture(db)
     fid_single = seed_fixture(db, home="单侧队", away="单侧对手")
     _link(db, fid_direct, "s1", "primary_key", {})
     _link(db, fid_single, "s2", "kickoff_exact", {"method": "kickoff_exact"})
 
-    # 未核：直链可读，单侧推导链 strict 读口拒绝
-    assert mapping.srct_sid_for_fixture(db, fid_single) == "s2"
+    # 未核：直链可读；单侧推导链=候选（strict 读口拒绝）
+    assert mapping.srct_identity(db, fid_single).state == "candidate"
     assert mapping.srct_sid_for_fixture_strict(db, fid_direct) == "s1"
     assert mapping.srct_sid_for_fixture_strict(db, fid_single) is None
 
@@ -973,8 +992,10 @@ def test_strict_readport_and_verify_evidence(db) -> None:
     )
     counts = mapping.verify_link_evidence(db, con)
     con.close()
-    assert counts["links"] == 1
-    assert counts["ok"] == 1
+    # 批 1：全链核验——直链 s1 无 universe 行=unsettled（确认不受影响）；
+    # 单侧链 s2 由独立赛果（source=jc）事后确认
+    assert (counts["links"], counts["ok"], counts["unsettled"]) == (2, 1, 1)
+    assert counts["confirmed_by_settlement"] == 1
     assert mapping.srct_sid_for_fixture_strict(db, fid_single) == "s2"
     meta = json.loads(
         db.execute(
@@ -1019,8 +1040,8 @@ def test_verify_evidence_mismatch_and_unsettle(db) -> None:
     con.close()
 
 
-def test_single_side_link_counts_settled_gate(db) -> None:
-    """批 5 修：日门只计已结算未佐证链；未结算=pending 单列（不红）。"""
+def test_link_state_counts_candidate_gate(db) -> None:
+    """链面四态计数：已确认/候选（未结算与已结算未佐证同属待核）。"""
     fid_settled = seed_fixture(db, home="已结算队", away="对手一")
     fid_pending = seed_fixture(db, home="未结算队", away="对手二")
     _link(db, fid_settled, "s1", "kickoff_exact", {})
@@ -1031,10 +1052,13 @@ def test_single_side_link_counts_settled_gate(db) -> None:
         (fid_settled,),
     )
     db.commit()
-    counts = mapping.single_side_link_counts(db)
-    assert counts["settled_unverified_kickoff_exact"] == 1  # 已结算未佐证=门
-    assert counts["pending_kickoff_exact"] == 1  # 未结算=合法 pending
-    assert counts["ambiguous"] == 0
+    counts = mapping.link_state_counts(db)
+    assert counts == {
+        "confirmed": 0,
+        "candidate": 2,  # 独立佐证到达前一律待核
+        "rejected": 0,
+        "ambiguous": 0,
+    }
 
 
 def test_score_check_survives_resync_same_sid(db) -> None:

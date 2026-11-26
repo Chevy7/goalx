@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -423,7 +424,12 @@ def _persist_new_bet(
     with corpus_duckdb.reader() as duck_con:
         # 票 07：请求域构造 reader（sid 解析注入）域内下传
         reads = bind_quote_reads(
-            db, duck_con, lambda fid: mapping.srct_sid_for_fixture(db, fid)
+            db,
+            duck_con,
+            # 身份边界（批 1）：只认请求时刻已确认的身份（as-of）
+            mapping.confirmed_sid_resolver(
+                db, as_of=datetime.now(UTC).isoformat(timespec="seconds")
+            ),
         )
         validate_selections(db, legs, reads=reads)
         if payload.mode is BetMode.LIVE:
@@ -689,7 +695,15 @@ def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
                 actuals=actuals,
                 allow_price_update=bool(payload.allow_price_update),
                 reads=bind_quote_reads(
-                    db, duck_con, lambda fid: mapping.srct_sid_for_fixture(db, fid)
+                    db,
+                    duck_con,
+                    mapping.confirmed_sid_resolver(
+                        db,
+                        # 身份边界（批 1）：按实际投注时刻判身份资格
+                        as_of=str(payload.placed_at)
+                        if payload.placed_at
+                        else datetime.now(UTC).isoformat(timespec="seconds"),
+                    ),
                 ),
             )
     except PriceMismatchError as exc:

@@ -169,8 +169,10 @@ def _seed_face(conn: sqlite3.Connection, sids: list[str]) -> None:
         conn.execute(
             """
             INSERT INTO source_match_links
-                (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-            VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}', '2026-01-01')
+                (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                    confirmed_at)
+            VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}', '2026-01-01',
+                '2026-01-01')
             """,
             (int(cur.lastrowid), sid),
         )
@@ -413,8 +415,10 @@ def test_derive_drop_paths_are_counted_not_guessed(tmp_path: Path) -> None:
         conn.execute(
             """
             INSERT INTO source_match_links
-                (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-            VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}', '2026-01-01')
+                (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                    confirmed_at)
+            VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}', '2026-01-01',
+                '2026-01-01')
             """,
             (int(cur.lastrowid), sid),
         )
@@ -563,8 +567,10 @@ def test_name_variant_resolves_via_alias_and_marker(tmp_path: Path) -> None:
     conn.execute(
         """
         INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-        VALUES (?, 'srct', 's1', 'primary_key', 'linked', '{}', '2026-01-01')
+            (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                confirmed_at)
+        VALUES (?, 'srct', 's1', 'primary_key', 'linked', '{}', '2026-01-01',
+            '2026-01-01')
         """,
         (int(cur.lastrowid),),
     )
@@ -1101,8 +1107,10 @@ def test_ghost_coach_double_id_single_facet_identity(tmp_path: Path) -> None:
     conn.execute(
         """
         INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-        VALUES (?, 'srct', 's1', 'primary_key', 'linked', '{}', '2026-01-01')
+            (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                confirmed_at)
+        VALUES (?, 'srct', 's1', 'primary_key', 'linked', '{}', '2026-01-01',
+            '2026-01-01')
         """,
         (int(cur.lastrowid),),
     )

@@ -253,7 +253,7 @@ def clv_dual_anchor(
             fixture_id,
             kickoff,
             duck_con=duck_con,
-            sid=mapping.srct_sid_for_fixture(conn, fixture_id),
+            sid=mapping.srct_sid_for_fixture_strict(conn, fixture_id),
         )
         selection = str(leg["selection_code"])
         if consensus is None or selection not in consensus:

@@ -81,7 +81,7 @@ def test_running_db_scenarios_and_adjudication(built) -> None:
                 s1,
                 moment,
                 duck_con=duck_con,
-                sid=mapping.srct_sid_for_fixture(conn, s1),
+                sid=mapping.srct_sid_for_fixture_strict(conn, s1),
             )
             assert verdict.status == "valid", verdict.reasons
             assert verdict.single_eligible is True

@@ -745,9 +745,9 @@ def _bridge_backed_db(tmp_path: Path, *, with_view: bool) -> tuple[Settings, obj
             )
             face.execute(
                 "INSERT INTO source_match_links (fixture_id, source,"
-                " source_match_id, method, status, mapped_at)"
-                " VALUES (?, 'srct', ?, 'primary_key', 'linked', ?)",
-                (fid, f"s{i}", kickoff),
+                " source_match_id, method, status, mapped_at, confirmed_at)"
+                " VALUES (?, 'srct', ?, 'primary_key', 'linked', ?, ?)",
+                (fid, f"s{i}", kickoff, kickoff),
             )
         face.commit()
     finally:

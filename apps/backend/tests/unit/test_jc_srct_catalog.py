@@ -1102,9 +1102,9 @@ def test_run_face_consistency_via_mapping(
     )
     conn.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
-        " method, status, mapped_at) VALUES"
-        " (1, 'srct', '777', 'primary_key', 'linked', 't'),"
-        " (2, 'srct', '888', 'primary_key', 'linked', 't')"
+        " method, status, mapped_at, confirmed_at) VALUES"
+        " (1, 'srct', '777', 'primary_key', 'linked', 't', 't'),"
+        " (2, 'srct', '888', 'primary_key', 'linked', 't', 't')"
     )
     conn.commit()
 

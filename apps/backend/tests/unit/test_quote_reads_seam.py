@@ -77,9 +77,10 @@ def _seed_fixture(db: sqlite3.Connection) -> int:
         )
     db.execute(
         "INSERT INTO source_match_links"
-        " (fixture_id, source, source_match_id, method, status, meta, mapped_at)"
+        " (fixture_id, source, source_match_id, method, status, meta, mapped_at,"
+        "confirmed_at)"
         " VALUES (?, 'srct', '3001', 'primary_key', 'linked', '{}',"
-        " '2026-10-30T00:00:00+00:00')",
+        " '2026-10-30T00:00:00+00:00', '2026-10-30T00:00:00+00:00')",
         (fixture_id,),
     )
     db.commit()
@@ -93,10 +94,10 @@ def test_reader_equivalence_with_five_param_protocol(
     （corpus 与 legacy 两域）——收口是纯移动，分派语义零变化。"""
     fixture_id = _seed_fixture(db)
     duck_con = _seed_corpus_duck()
-    sid = mapping.srct_sid_for_fixture(db, fixture_id)
+    sid = mapping.srct_sid_for_fixture_strict(db, fixture_id)
     assert sid == "3001"
     reader = quote_evidence.bind_quote_reads(
-        db, duck_con, lambda fid: mapping.srct_sid_for_fixture(db, fid)
+        db, duck_con, mapping.confirmed_sid_resolver(db)
     )
     verdict = reader.adjudicate_had_quote(fixture_id, AS_OF)
     direct = quote_evidence.adjudicate_had_quote(

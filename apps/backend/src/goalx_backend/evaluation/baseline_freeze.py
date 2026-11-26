@@ -190,7 +190,8 @@ def freeze_anchor_baselines(
     fixtures = fx_store.fixtures_for_business_date(conn, stats.business_date)
     stats.fixtures = len(fixtures)
     sid_by_fixture = {
-        int(f["id"]): mapping.srct_sid_for_fixture(conn, int(f["id"])) for f in fixtures
+        int(f["id"]): mapping.srct_sid_for_fixture_strict(conn, int(f["id"]))
+        for f in fixtures
     }
     prefetched = (
         quote_evidence.srct_snapshot_rows_bulk(

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any, cast
 
 from goalx_backend.markets import CRS_EXACT_SCORES
 
@@ -3825,6 +3827,127 @@ def _apply_v72(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE source_coverage_v72 RENAME TO source_coverage")
 
 
+def _apply_v73(conn: sqlite3.Connection) -> None:
+    """
+    v73（srct-identity-followup 批 1）：链接确认留痕 + 存量链按已存证据复核。
+
+    身份目录、确认后的盘口和决策时可见证据各有分母——``confirmed_at`` 记
+    链接**确认生效时刻**（NULL=候选，只供取证）；``evidence`` 记确认依据
+    （names/manual_alias/manual/settlement）。
+    ``source_match_link_events`` append-only 版本留痕：每次指向/状态/确认
+    变化记一行，as-of 读口据此复原决策时刻有效的身份（晚到证据可用于
+    历史配对，前向资格取当时证据）。
+
+    存量复核（方法名无法证明旧链从未走过候选自证路径）：manual 与双侧
+    直链（无变体，或变体全为人工裁决别名）保留确认，时刻取 ``mapped_at``
+    （可证的下界，保守）；其余（非人工别名变体命中的 primary_key、单侧
+    kickoff_exact——其 ``score_check`` 可能由自身派生的源T 赛果写出）降
+    候选，待独立来源结算佐证或重解析再确认。每行播一粒种子版本。
+    """
+    if not _column_exists(conn, "source_match_links", "confirmed_at"):
+        conn.execute("ALTER TABLE source_match_links ADD COLUMN confirmed_at TEXT")
+    if not _column_exists(conn, "source_match_links", "evidence"):
+        conn.execute("ALTER TABLE source_match_links ADD COLUMN evidence TEXT")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS source_match_link_events (
+            id INTEGER PRIMARY KEY,
+            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),
+            source TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            source_match_id TEXT,
+            method TEXT,
+            status TEXT NOT NULL,
+            confirmed_at TEXT,
+            evidence TEXT,
+            reason TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_source_match_link_events_fixture
+        ON source_match_link_events (fixture_id, source, recorded_at)
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS source_match_link_events_no_{trigger.lower()}
+            BEFORE {trigger} ON source_match_link_events
+            BEGIN SELECT RAISE (ABORT, 'source_match_link_events is append-only'); END
+            """
+        )
+    manual_aliases = {
+        (int(row[0]), str(row[1]))
+        for row in conn.execute(
+            "SELECT team_id, alias FROM team_aliases WHERE source = 'manual'"
+        )
+    }
+    rows = conn.execute(
+        """
+        SELECT l.fixture_id, l.source_match_id, l.method, l.status, l.meta,
+               l.mapped_at, f.home_team_id, f.away_team_id
+        FROM source_match_links l
+        JOIN fixtures f ON f.id = l.fixture_id
+        WHERE l.source = 'srct'
+        ORDER BY l.id
+        """
+    ).fetchall()
+    for (
+        fixture_id,
+        sid,
+        method,
+        status,
+        meta_json,
+        mapped_at,
+        home_team_id,
+        away_team_id,
+    ) in rows:
+        meta: dict[str, Any] = {}
+        if meta_json:
+            loaded: object = json.loads(str(meta_json))
+            if isinstance(loaded, dict):
+                meta = cast("dict[str, Any]", loaded)
+        confirmed_at: str | None = None
+        evidence: str | None = None
+        if status == "linked" and method == "manual":
+            confirmed_at, evidence = str(mapped_at), "manual"
+        elif status == "linked" and method == "primary_key":
+            variants = (
+                (meta.get("home_variant"), int(home_team_id)),
+                (meta.get("away_variant"), int(away_team_id)),
+            )
+            used = [(name, team) for name, team in variants if name]
+            if all((team, str(name)) in manual_aliases for name, team in used):
+                confirmed_at = str(mapped_at)
+                evidence = "manual_alias" if used else "names"
+        conn.execute(
+            """
+            UPDATE source_match_links
+            SET confirmed_at = ?, evidence = ? WHERE fixture_id = ? AND source = 'srct'
+            """,
+            (confirmed_at, evidence, fixture_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO source_match_link_events (
+                fixture_id, source, recorded_at, source_match_id, method, status,
+                confirmed_at, evidence, reason)
+            VALUES (?, 'srct', ?, ?, ?, ?, ?, ?, 'seed_v73')
+            """,
+            (
+                fixture_id,
+                mapped_at,
+                sid,
+                method,
+                status,
+                confirmed_at,
+                evidence,
+            ),
+        )
+
+
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_v1),
     (2, _apply_v2),
@@ -3898,6 +4021,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (70, _apply_v70),
     (71, _apply_v71),
     (72, _apply_v72),
+    (73, _apply_v73),
 )
 
 

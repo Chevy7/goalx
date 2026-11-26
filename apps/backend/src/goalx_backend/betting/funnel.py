@@ -409,6 +409,21 @@ def record_track2_snapshot(
     return proxy
 
 
+def track2_srct_fixture_ids(conn: sqlite3.Connection) -> set[int]:
+    """轨二快照里 sharp 锚取自源T 的场次（观测面「实际消费结果」口径）。"""
+    return {
+        int(row[0])
+        for row in conn.execute(
+            " ".join(
+                (
+                    "SELECT DISTINCT fixture_id FROM track2_snapshots",
+                    "WHERE anchor_ref LIKE 'srct%'",
+                )
+            )
+        )
+    }
+
+
 def has_track2_snapshot(
     conn: sqlite3.Connection, fixture_id: int, snap_type: str
 ) -> bool:

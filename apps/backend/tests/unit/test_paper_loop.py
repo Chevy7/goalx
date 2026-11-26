@@ -444,10 +444,11 @@ def test_build_today_view_joined_via_srct_link(db: sqlite3.Connection) -> None:
     db.execute(
         """
         INSERT INTO source_match_links
-            (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-        VALUES (?, 'srct', '3001234', 'primary_key', 'linked', '{}', ?)
+            (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                confirmed_at)
+        VALUES (?, 'srct', '3001234', 'primary_key', 'linked', '{}', ?, ?)
         """,
-        (second.fixture_id, utc_now_iso()),
+        (second.fixture_id, utc_now_iso(), utc_now_iso()),
     )
     db.commit()
     view = build_today_view(db, "2026-09-12")[1]

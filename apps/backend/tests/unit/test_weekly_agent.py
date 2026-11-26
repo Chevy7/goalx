@@ -21,8 +21,8 @@ from goalx_backend.evaluation import weekly_agent
 
 def test_migration_v54_idempotent(db: sqlite3.Connection) -> None:
     """v54 幂等：三表就位、花费/锚账 append-only、重跑零效果。"""
-    assert migrate(db) == 72
-    assert migrate(db) == 72  # 同版本重跑零效果
+    assert migrate(db) == 73
+    assert migrate(db) == 73  # 同版本重跑零效果
     for table in (
         "llm_proposal_costs",
         "weekly_agent_state",

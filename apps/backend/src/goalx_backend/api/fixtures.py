@@ -247,11 +247,15 @@ def get_had_quote_verdict(
         raise HTTPException(status_code=404, detail="fixture not found")
     with corpus_duckdb.reader() as duck_con:
         # 票 07：请求域构造 reader（sid 解析注入）
+        moment = as_of or datetime.now(UTC).isoformat(timespec="seconds")
         verdict = bind_quote_reads(
-            db, duck_con, lambda fid: mapping.srct_sid_for_fixture(db, fid)
+            db,
+            duck_con,
+            # 身份边界（批 1）：只认判定时刻已确认的身份（as-of）
+            mapping.confirmed_sid_resolver(db, as_of=moment),
         ).adjudicate_had_quote(
             fixture_id,
-            as_of or datetime.now(UTC).isoformat(timespec="seconds"),
+            moment,
             freshness_seconds=freshness_seconds,
             max_pair_gap_seconds=max_pair_gap_seconds,
         )
@@ -367,7 +371,7 @@ def get_fixture_research(
     moment = as_of or datetime.now(UTC).isoformat(timespec="seconds")
     jc = fx_store.latest_odds_by_selection(db, fixture_id, "had", "sporttery")
     jc_odds = SelectionTriple(**{s: jc.get(s, (None,))[0] for s in SELECTIONS})
-    sid = mapping.srct_sid_for_fixture(db, fixture_id)
+    sid = mapping.srct_sid_for_fixture_strict(db, fixture_id, as_of=moment)
     with corpus_duckdb.reader() as duck_con:
         quotes = quote_evidence.eu_book_quotes(
             db, fixture_id, duck_con=duck_con, sid=sid

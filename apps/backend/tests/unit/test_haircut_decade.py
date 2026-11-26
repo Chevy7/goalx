@@ -68,8 +68,9 @@ def _seed_face(face, fixtures: list[tuple[int, str, str, str, str, str]]) -> Non
         face.execute(
             """
             INSERT INTO source_match_links
-                (fixture_id, source, source_match_id, method, status, mapped_at)
-            VALUES (?, 'srct', ?, 'primary_key', 'linked', 't')
+                (fixture_id, source, source_match_id, method, status, mapped_at,
+                    confirmed_at)
+            VALUES (?, 'srct', ?, 'primary_key', 'linked', 't', 't')
             """,
             (fixture_id, sid),
         )

@@ -10,7 +10,7 @@ import pytest
 from goalx_backend import odds_math as om
 from goalx_backend.betting.bets import BetDraft, create_bet_with_legs
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import quote_evidence
+from goalx_backend.data import mapping, quote_evidence
 from goalx_backend.evaluation import clv
 from goalx_backend.models import BetMode, LegInput, SnapshotInput, Tier
 
@@ -701,6 +701,8 @@ def test_srct_anchor_primary_key_match(db) -> None:
         "INSERT INTO fixture_universe VALUES"
         " ('2790001', '英超', TIMESTAMP '2026-09-13 03:00:00', '主队英超', '客队英超')"
     )
+    # 批 1 身份边界：CLV 只认已确认链（无链不走桥内兜底）
+    mapping.link_fixture_sid(db, fixture, "2790001", method="primary_key")
     close = clv._closing_prob(db, fixture, "h", duck_con=duck_con)
     assert close is not None
     prob, source, basis = close
@@ -709,17 +711,26 @@ def test_srct_anchor_primary_key_match(db) -> None:
     assert 0.45 < prob < 0.55  # (2.0, 3.5, 3.5) 均衡三向
 
 
-def test_srct_anchor_kickoff_fallback_for_name_variant(db) -> None:
-    """客队命名变体（赫拉克勒斯/赫拉克莱斯型）→ kickoff 精确+主队兜底命中。"""
+def test_srct_anchor_single_side_never_feeds_clv(db) -> None:
+    """客队命名变体的单侧兜底（kickoff 精确+主队）不供 CLV；仅显式标记的
+    历史研究兼容口径（allow_fallback）可走。"""
     duck_con = seed_duck(away="客队英超变体")
     fixture = seed_fixture(db)
     # 主键不中（away 不同）；兜底 kickoff 精确（北京 09-13 03:00）+ home 命中
     duck_con.execute(
         "UPDATE fixture_universe SET kickoff = TIMESTAMP '2026-09-13 03:00:00'"
     )
-    close = clv._closing_prob(db, fixture, "h", duck_con=duck_con)
-    assert close is not None
-    assert close[2] == "srct_pinnacle"
+    assert clv._closing_prob(db, fixture, "h", duck_con=duck_con) is None
+    legacy = clv.srct_closing_prob(
+        duck_con,
+        "主队英超",
+        "客队英超变体",
+        "2026-09-12T19:00:00+00:00",
+        "h",
+        allow_fallback=True,
+    )
+    assert legacy is not None
+    assert legacy[2] == "srct_pinnacle"
 
 
 def test_srct_anchor_no_match_returns_none(db) -> None:
@@ -741,6 +752,7 @@ def test_srct_anchor_excludes_post_kickoff_event(db) -> None:
         "UPDATE fixture_universe SET kickoff = TIMESTAMP '2026-09-13 03:00:00'"
     )
     fixture = seed_fixture(db)
+    mapping.link_fixture_sid(db, fixture, "2790001", method="primary_key")
     close = clv._closing_prob(db, fixture, "h", duck_con=duck_con)
     assert close is not None
     assert 0.45 < close[0] < 0.55  # 取盘前 2.0 一笔，非场内 1.5
@@ -758,6 +770,7 @@ def test_srct_anchor_latest_pre_kickoff_wins(db) -> None:
         "UPDATE fixture_universe SET kickoff = TIMESTAMP '2026-09-13 03:00:00'"
     )
     fixture = seed_fixture(db)
+    mapping.link_fixture_sid(db, fixture, "2790001", method="primary_key")
     close = clv._closing_prob(db, fixture, "a", duck_con=duck_con)
     assert close is not None
     assert close[0] < 0.35  # 4.2 客胜 → 客胜概率显著低
@@ -770,6 +783,7 @@ def test_reconcile_uses_srct_anchor_when_odds_api_dead(db) -> None:
         "UPDATE fixture_universe SET kickoff = TIMESTAMP '2026-09-13 03:00:00'"
     )
     fixture = seed_fixture(db)
+    mapping.link_fixture_sid(db, fixture, "2790001", method="primary_key")
     bet = create_bet_with_legs(
         db,
         BetDraft(
@@ -951,7 +965,10 @@ def test_srct_closing_preferred_over_legacy_odds_api(
     fixture = seed_fixture(db)
     seed_closing_books(db, fixture, {"pinnacle": (2.10, 3.40, 3.60)})
 
-    def _srct_triplet(_con, _home, _away, _kickoff, *, sid=None):
+    mapping.link_fixture_sid(db, fixture, "2790001", method="primary_key")
+
+    def _srct_triplet(_con, _home, _away, _kickoff, *, sid=None, allow_fallback=False):
+        assert sid == "2790001"  # 已确认链 sid 直传（批 1 身份边界）
         return (1.50, 4.80, 7.00)  # 与 odds_api:pinnacle 不同价的源T收盘
 
     monkeypatch.setattr(quote_evidence, "srct_pinnacle_closing_triplet", _srct_triplet)
@@ -962,7 +979,7 @@ def test_srct_closing_preferred_over_legacy_odds_api(
     expected = om.shin_implied((1.50, 4.80, 7.00))
     assert prob == pytest.approx(expected[0], abs=1e-9)
 
-    def _none(_con, _home, _away, _kickoff, *, sid=None):
+    def _none(_con, _home, _away, _kickoff, *, sid=None, allow_fallback=False):
         return None
 
     monkeypatch.setattr(quote_evidence, "srct_pinnacle_closing_triplet", _none)

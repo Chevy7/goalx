@@ -268,7 +268,7 @@ def _closing_triplet_by_fixture(
     duck_con: duckdb.DuckDBPyConnection,
     fixture_id: int,
 ) -> tuple[float, float, float] | None:
-    """一场的源T Pinnacle 收盘三向（物化链 sid 优先，两步兜底在桥内）。"""
+    """一场的源T Pinnacle 收盘三向（只认已确认链；桥内不兜底，批 1）。"""
     fixture = fx_store.get_fixture(conn, fixture_id)
     info = fx_store.fixture_team_info(conn, fixture_id)
     if fixture is None or info is None:
@@ -278,7 +278,7 @@ def _closing_triplet_by_fixture(
         str(info["home_name"]),
         str(info["away_name"]),
         str(fixture["kickoff_utc"]),
-        sid=mapping.srct_sid_for_fixture(conn, fixture_id),
+        sid=mapping.srct_sid_for_fixture_strict(conn, fixture_id),
     )
 
 

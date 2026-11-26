@@ -10,6 +10,8 @@ OWNERS: dict[str, set[str]] = {
         "match_codes",
         # 票 77：跨源场次映射物化（data/mapping.py）
         "source_match_links",
+        # srct-identity-followup 批 1：链接版本留痕（data/mapping.py；DDL v73）
+        "source_match_link_events",
         # srct-identity-repair 批 0：身份不可用名单（data/identity_exclusions.py）
         "identity_exclusions",
         # srct-identity-repair 批 1：PropLine 显式验证绑定审计账

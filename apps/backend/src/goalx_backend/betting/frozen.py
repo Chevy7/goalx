@@ -356,6 +356,21 @@ def _result_settlement(sel: str, odds: float, result: sqlite3.Row) -> tuple[str,
     return ("won", odds - 1.0) if ftr == sel else ("lost", -1.0)
 
 
+def frozen_srct_fixture_ids(conn: sqlite3.Connection) -> set[int]:
+    """参考或收盘取自源T 的冻结决策场次（观测面「实际消费结果」口径）。"""
+    return {
+        int(row[0])
+        for row in conn.execute(
+            " ".join(
+                (
+                    "SELECT DISTINCT fixture_id FROM frozen_decisions",
+                    "WHERE anchor_ref LIKE 'srct%' OR close_ref LIKE 'srct%'",
+                )
+            )
+        )
+    }
+
+
 def reconcile_frozen_decisions(
     conn: sqlite3.Connection,
     close_provider: CloseProvider,

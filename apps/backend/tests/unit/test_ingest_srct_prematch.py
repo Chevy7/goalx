@@ -550,9 +550,10 @@ def test_jc_prematch_candidates_resolves_linked_in_window(
     )
     db.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
-        " method, status, mapped_at) VALUES (?, 'srct', '5001111', 'primary_key',"
-        " 'linked', ?)",
-        (linked, now.isoformat(timespec="seconds")),
+        " method, status, mapped_at, confirmed_at) VALUES (?, 'srct', '5001111',"
+        "'primary_key',"
+        " 'linked', ?, ?)",
+        (linked, now.isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
     )
     # 未链近场：排除（无 sid 可拍）
     unlinked = fx_store.upsert_fixture(
@@ -584,9 +585,10 @@ def test_jc_prematch_candidates_resolves_linked_in_window(
     )
     db.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
-        " method, status, mapped_at) VALUES (?, 'srct', '5002222', 'primary_key',"
-        " 'linked', ?)",
-        (far, now.isoformat(timespec="seconds")),
+        " method, status, mapped_at, confirmed_at) VALUES (?, 'srct', '5002222',"
+        "'primary_key',"
+        " 'linked', ?, ?)",
+        (far, now.isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
     )
     # 已开球场：排除（from=now）
     played = fx_store.upsert_fixture(
@@ -607,9 +609,10 @@ def test_jc_prematch_candidates_resolves_linked_in_window(
     )
     db.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
-        " method, status, mapped_at) VALUES (?, 'srct', '5003333', 'primary_key',"
-        " 'linked', ?)",
-        (played, now.isoformat(timespec="seconds")),
+        " method, status, mapped_at, confirmed_at) VALUES (?, 'srct', '5003333',"
+        "'primary_key',"
+        " 'linked', ?, ?)",
+        (played, now.isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
     )
     db.commit()
     got = srct_prematch.jc_prematch_candidates(db, now)

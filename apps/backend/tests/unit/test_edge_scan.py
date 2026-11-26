@@ -1241,9 +1241,9 @@ def test_cli_edge_scan_composes_asof_resolver(
             """
             INSERT INTO source_match_links
                 (fixture_id, source, source_match_id, method, status, meta,
-                 mapped_at)
+                 mapped_at, confirmed_at)
             SELECT id, 'srct', ?, 'primary_key', 'linked', '{}',
-                   '2026-11-09T00:00:00+00:00'
+                   '2026-11-09T00:00:00+00:00', '2026-11-09T00:00:00+00:00'
             FROM fixtures WHERE kickoff_utc = ?
             """,
             (_SID, _KICKOFF),

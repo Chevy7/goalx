@@ -576,7 +576,7 @@ def _eu_rows_asof(  # noqa: PLR0913 行源接缝集随 as-of/源切换口径累�
 
     ``duck_con``+``sid`` 双给 → corpus 桥（as-of 已过滤，**corpus 唯一
     真值，空即空不回退**——防历史评测口径混源）；sid 由调用方经
-    ``mapping.srct_sid_for_fixture`` 解析后传入（票 75 先例：本模块不
+    ``mapping.srct_sid_for_fixture_strict`` 解析后传入（票 75 先例：本模块不
     依赖 mapping，分层契约钉死）。缺任一 → legacy odds_snapshots（单测/
     演示/9-25 前历史行，行未过滤由调用方体过滤）。purpose 行（closing
     等 odds_api 专用语义）不走 corpus。
@@ -1326,7 +1326,8 @@ def bind_quote_reads(
 
     adapter 层各域构造一次（api=请求域 / tasks=班域 / cli=命令域），域内
     下传 reader；``resolve_sid`` 注入（形如
-    ``lambda fid: mapping.srct_sid_for_fixture(conn, fid)``——本模块不
+    ``lambda fid: mapping.srct_sid_for_fixture_strict(conn, fid)``——已确认
+    sid 才注入；本模块不
     依赖 mapping，分层契约钉死），缺省 None=不解析（恒 legacy 行源）。
     """
     return QuoteReads(conn, duck_con, resolve_sid)
@@ -1423,15 +1424,17 @@ def srct_pinnacle_closing_triplet(
     kickoff_utc: str,
     *,
     sid: str | None = None,
+    allow_fallback: bool = False,
 ) -> tuple[float, float, float] | None:
     """
     竞彩场次 → 源T 主锚盘前三向收盘（票 75 CLV 收盘锚接管的数据面）。
 
-    场次匹配优先走物化链（票 77 source_match_links，``sid`` 直传即跳过
-    匹配）；无链时兜底两步确定性键（禁自信合并，定则 1）：
-    ① home/away 中文队名 + 北京日期 == fixture_universe；
-    ② 兜底 kickoff 时刻精确（北京 naive）+ home 精确（解命名变体）；
-    两步不中返回 None（CorpusScope 外场结构性无锚，调用方诚实 skip）。
+    场次匹配走**已确认**物化链（``sid`` 直传）；``sid`` 缺席时缺省返回
+    None——桥内两步法兜底（① home/away 中文队名 + 北京日期；② kickoff
+    精确 + home 精确=**单侧**）只在 ``allow_fallback=True`` 时启用，该
+    口径仅限**明确标记的历史研究用途**（旧报表可复现）。前向/正式消费
+    不得开：严格读口的拒绝（待核/歧义）会被单侧推断悄悄覆盖成同主队
+    的另一场（srct-identity-followup 批 1 复审反例）。
     资格线 = published_at（源自报时点）≤ kickoff，取最新一笔。
     库/视图缺席（首夜 silver 落地前重建视图等）同样降级 None 并告警，
     不打断对账主流程（票 75 验收 5）。连接由调用方开合（编排层经
@@ -1441,7 +1444,13 @@ def srct_pinnacle_closing_triplet(
     单查秒级内——日频对账×个位数腿可接受；腿数上量后按 sid 分区物化。
     """
     return srct_pinnacle_asof_triplet(
-        con, home, away, kickoff_utc, as_of=kickoff_utc, sid=sid
+        con,
+        home,
+        away,
+        kickoff_utc,
+        as_of=kickoff_utc,
+        sid=sid,
+        allow_fallback=allow_fallback,
     )
 
 
@@ -1453,15 +1462,19 @@ def srct_pinnacle_asof_triplet(
     *,
     as_of: str,
     sid: str | None = None,
+    allow_fallback: bool = False,
 ) -> tuple[float, float, float] | None:
     """
     源T 主锚三向 as-of 报价（measure-07 账本参考面）：截止 as_of 的最新一笔。
 
     收盘=as_of 取 kickoff（srct_pinnacle_closing_triplet 同语义）；
-    as-of 语义保证事后计算无前视。异常降级 None（同收盘版惯例）。
+    as-of 语义保证事后计算无前视。``allow_fallback`` 语义见收盘版。
+    异常降级 None（同收盘版惯例）。
     """
     try:
-        return _srct_pinnacle_asof(con, home, away, kickoff_utc, as_of, sid)
+        return _srct_pinnacle_asof(
+            con, home, away, kickoff_utc, as_of, sid, allow_fallback
+        )
     except duckdb.Error as exc:
         logger.warning("srct as-of 锚查询降级: {}", exc)
         return None
@@ -1474,12 +1487,16 @@ def _srct_pinnacle_asof(
     kickoff_utc: str,
     as_of: str,
     sid: str | None,
+    allow_fallback: bool = False,
 ) -> tuple[float, float, float] | None:
-    """查询体：sid 解析（链直传/两步兜底）+ published_at ≤ as_of 最新一笔。"""
-    beijing = fx_store.beijing_naive(kickoff_utc)
+    """查询体：sid 直传（缺省不兜底）+ published_at ≤ as_of 最新一笔。"""
     cutoff = parse_ts(as_of)
     if sid is None:
-        sid = _resolve_sid_fallback(con, home, away, beijing)
+        if not allow_fallback:
+            return None
+        sid = _resolve_sid_fallback(
+            con, home, away, fx_store.beijing_naive(kickoff_utc)
+        )
     if sid is None:
         return None
     event = con.execute(

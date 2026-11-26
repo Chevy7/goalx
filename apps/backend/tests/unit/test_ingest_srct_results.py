@@ -52,8 +52,10 @@ def seed_pending_fixture(
         db.execute(
             """
             INSERT INTO source_match_links
-                (fixture_id, source, source_match_id, method, status, meta, mapped_at)
-            VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}', '2026-09-27T00:00:00Z')
+                (fixture_id, source, source_match_id, method, status, meta, mapped_at,
+                    confirmed_at)
+            VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}',
+                '2026-09-27T00:00:00Z', '2026-09-27T00:00:00Z')
             """,
             (fixture_id, sid),
         )

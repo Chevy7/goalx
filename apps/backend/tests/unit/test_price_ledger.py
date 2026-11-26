@@ -279,8 +279,9 @@ def test_backfill_via_srct_corpus_asof(db) -> None:
     # 物化链 sid（票 77）
     db.execute(
         "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
-        " method, status, mapped_at) VALUES (?, 'srct', 's-srct-1',"
-        " 'manual', 'linked', '2026-10-16T00:00:00+00:00')",
+        " method, status, mapped_at, confirmed_at) VALUES (?, 'srct', 's-srct-1',"
+        " 'manual', 'linked', '2026-10-16T00:00:00+00:00',"
+        "'2026-10-16T00:00:00+00:00')",
         (fixture,),
     )
     db.commit()

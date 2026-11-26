@@ -28,7 +28,7 @@ import duckdb
 from goalx_backend import run_fingerprint as rfp
 from goalx_backend.data import gold_reader, quote_evidence
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.mapping import srct_sid_for_fixture
+from goalx_backend.data.mapping import srct_sid_for_fixture_strict
 from goalx_backend.db import utc_now_iso
 from goalx_backend.evaluation.backtest import era_fair_probs
 from goalx_backend.evaluation.haircut import (
@@ -92,7 +92,7 @@ def collect_sp_pairs(
     seen_sids: set[str] = set()
     no_link = 0
     for fixture_id, row in by_fixture.items():
-        sid = srct_sid_for_fixture(conn, fixture_id)
+        sid = srct_sid_for_fixture_strict(conn, fixture_id)
         if sid is None:
             no_link += 1
             continue

@@ -63,9 +63,10 @@ def seed_linked_fixture(db: sqlite3.Connection, *, sid: str = "3001") -> int:
     fixture_id = fx_store.upsert_fixture(db, competition, KICKOFF_UTC, home, away)
     db.execute(
         "INSERT INTO source_match_links"
-        " (fixture_id, source, source_match_id, method, status, meta, mapped_at)"
+        " (fixture_id, source, source_match_id, method, status, meta, mapped_at,"
+        "confirmed_at)"
         " VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}',"
-        " '2026-10-31T00:00:00+00:00')",
+        " '2026-10-31T00:00:00+00:00', '2026-10-31T00:00:00+00:00')",
         (fixture_id, sid),
     )
     return fixture_id

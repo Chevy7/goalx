@@ -26,6 +26,7 @@ from loguru import logger
 
 from goalx_backend import odds_math as om
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import mapping
 from goalx_backend.data.quote_evidence import (
     sharp_probs_asof,
     srct_pinnacle_asof_triplet,
@@ -177,23 +178,17 @@ def _reference_asof(
     """参考锚 as-of：源T 主链（链 sid→语料 as-of→Shin）优先，主库降级。"""
     if duck_con is not None:
         fixture = fx_store.fixture_detail(conn, fixture_id)
-        link = conn.execute(
-            " ".join(
-                (
-                    "SELECT source_match_id FROM source_match_links",
-                    "WHERE fixture_id = ? AND source = 'srct' AND status = 'linked'",
-                )
-            ),
-            (fixture_id,),
-        ).fetchone()
         if fixture is not None:
+            # 身份边界（批 1）：只认观测时刻已确认的身份（as-of），不兜底
             triplet = srct_pinnacle_asof_triplet(
                 duck_con,
                 str(fixture["home_team"]),
                 str(fixture["away_team"]),
                 str(fixture["kickoff_utc"]),
                 as_of=observed_at,
-                sid=str(link["source_match_id"]) if link is not None else None,
+                sid=mapping.srct_sid_for_fixture_strict(
+                    conn, fixture_id, as_of=observed_at
+                ),
             )
             if triplet is not None:
                 values = om.shin_implied(triplet)

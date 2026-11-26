@@ -130,10 +130,8 @@ def build_today_view(
     # 批量预取（票 05）：窗口内全部已链 sid 的 as-of 逐书行一次取齐，
     # 共识/had 判定/陈盘 current 端复用——28 场×N 查收敛 1 批查。
     # 批 5 严格读口：eu_basis=srct 只对双侧直链或已佐证链标注
-    sid_by_fixture = {
-        int(f["id"]): mapping.srct_sid_for_fixture_strict(conn, int(f["id"]))
-        for f in fixtures
-    }
+    resolver = mapping.confirmed_sid_resolver(conn, as_of=moment)
+    sid_by_fixture = {int(f["id"]): resolver(int(f["id"])) for f in fixtures}
     prefetched = (
         quote_evidence.srct_snapshot_rows_bulk(
             duck_con, sorted({s for s in sid_by_fixture.values() if s}), moment

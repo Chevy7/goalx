@@ -87,7 +87,7 @@ def attach_review_faces(
         kickoff = fx_store.kickoff_to_utc(str(row.kickoff_utc))
         if kickoff is None or kickoff > now:
             continue
-        sid = mapping.srct_sid_for_fixture(conn, int(row.fixture_id))
+        sid = mapping.srct_sid_for_fixture_strict(conn, int(row.fixture_id))
         if sid is not None:
             past_sids[int(row.fixture_id)] = sid
     if not past_sids or duck_con is None:
@@ -162,7 +162,7 @@ def attach_live_faces(
         kickoff = fx_store.kickoff_to_utc(str(row.kickoff_utc))
         if kickoff is None or kickoff <= now:
             continue
-        sid = mapping.srct_sid_for_fixture(conn, int(row.fixture_id))
+        sid = mapping.srct_sid_for_fixture_strict(conn, int(row.fixture_id))
         if sid is not None:
             live[int(row.fixture_id)] = (sid, kickoff)
     if not live or duck_con is None:

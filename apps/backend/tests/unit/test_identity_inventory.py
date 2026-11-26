@@ -1,0 +1,353 @@
+"""存量身份复核与边界补测（srct-identity-followup 批 1）。
+
+迁移复核、人工别名、轨二具名跳过、官方完场佐证、库存报告。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import duckdb
+import pytest
+
+from goalx_backend import tasks as tasks_mod
+from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import identity_audit, mapping, quote_evidence
+from goalx_backend.data.ingest import uniform
+from goalx_backend.db import _apply_chain, connect
+from goalx_backend.migrations import MIGRATIONS
+from goalx_backend.modelling import team_align
+from goalx_backend.models import DrawResultInput, Tier
+
+KICKOFF_UTC = "2026-11-25T17:00:00+00:00"  # 北京 11-26 01:00
+BUSINESS_DATE = "2026-11-25"
+T0 = "2026-11-25T08:00:00+00:00"
+SCHEMA_V72 = 72
+_DECISION = datetime(2026, 11, 25, 16, 0, tzinfo=UTC)
+
+
+def duck_universe(rows: list[tuple[Any, ...]]) -> duckdb.DuckDBPyConnection:
+    """内存 fixture_universe（映射投影四列 + 终场比分；联赛列带缺省）。"""
+    con = duckdb.connect(":memory:")
+    con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, home VARCHAR, away VARCHAR,"
+        " kickoff TIMESTAMP, home_goals INTEGER, away_goals INTEGER,"
+        " league VARCHAR DEFAULT '英超')"
+    )
+    for row in rows:
+        con.execute(
+            "INSERT INTO fixture_universe (sid, home, away, kickoff, home_goals,"
+            " away_goals) VALUES (?, ?, ?, ?::TIMESTAMP, ?, ?)",
+            row,
+        )
+    return con
+
+
+def sync(db, con, *, aliases=None) -> mapping.MappingSyncStats:
+    return mapping.sync_fixture_links(
+        db, con, team_aliases=aliases, live_business_dates={BUSINESS_DATE}, now=T0
+    )
+
+
+def seed(db, home: str, away: str, code: str) -> int:
+    competition = fx_store.upsert_competition(db, "英超", tier=Tier.TIER1)
+    fid = fx_store.upsert_fixture(
+        db,
+        competition,
+        KICKOFF_UTC,
+        fx_store.upsert_team(db, home),
+        fx_store.upsert_team(db, away),
+    )
+    db.execute(
+        "INSERT INTO match_codes (fixture_id, kind, business_date, code,"
+        " source_match_id) VALUES (?, 'jingcai', ?, ?, ?)",
+        (fid, BUSINESS_DATE, code, code),
+    )
+    db.commit()
+    return fid
+
+
+def legacy_link(db, fid: int, sid: str, method: str, meta: dict[str, Any]) -> None:
+    """升级前形态的旧链行（未确认）——模拟库存。"""
+    db.execute(
+        "INSERT INTO source_match_links (fixture_id, source, source_match_id, method,"
+        " status, meta, mapped_at) VALUES (?, 'srct', ?, ?, 'linked', ?, ?)",
+        (fid, sid, method, json.dumps(meta), T0),
+    )
+    db.commit()
+
+
+def state(db, fid: int) -> tuple[str, str | None]:
+    identity = mapping.srct_identity(db, fid)
+    row = db.execute(
+        "SELECT evidence FROM source_match_links WHERE fixture_id = ?", (fid,)
+    ).fetchone()
+    return identity.state, (row["evidence"] if row else None)
+
+
+def test_migration_reviews_inventory_by_stored_evidence() -> None:
+    """v73 存量复核：人工/双侧直链保留确认；不可证别名与单侧链降候选并播版本。"""
+    conn = connect(":memory:")
+    _apply_chain(conn, MIGRATIONS[:SCHEMA_V72])
+    f_manual = seed(conn, "手工队", "对手一", "900001")
+    f_names = seed(conn, "直链队", "对手二", "900002")
+    f_srct_alias = seed(conn, "变体队", "对手三", "900003")
+    f_manual_alias = seed(conn, "人工变体队", "对手四", "900004")
+    f_single = seed(conn, "单侧队", "对手五", "900005")
+    team_align.set_manual_alias(conn, "对手四", "对手四B")
+    legacy_link(conn, f_manual, "m", "manual", {})
+    legacy_link(conn, f_names, "n", "primary_key", {"method": "primary_key"})
+    legacy_link(
+        conn,
+        f_srct_alias,
+        "a",
+        "primary_key",
+        {"method": "primary_key", "away_variant": "对手三B"},
+    )
+    legacy_link(
+        conn,
+        f_manual_alias,
+        "b",
+        "primary_key",
+        {"method": "primary_key", "away_variant": "对手四B"},
+    )
+    legacy_link(conn, f_single, "s", "kickoff_exact", {"method": "kickoff_exact"})
+
+    _apply_chain(conn, MIGRATIONS)
+
+    assert state(conn, f_manual) == ("confirmed", "manual")
+    assert state(conn, f_names) == ("confirmed", "names")  # 无变体=字面双侧直证
+    assert state(conn, f_manual_alias) == ("confirmed", "manual_alias")
+    # 自动别名命中的旧 primary_key 与单侧链：来源不可证 → 候选（不是确认）
+    assert state(conn, f_srct_alias) == ("candidate", None)
+    assert state(conn, f_single) == ("candidate", None)
+    events = conn.execute(
+        "SELECT reason, count(*) FROM source_match_link_events GROUP BY reason"
+    ).fetchall()
+    assert [tuple(e) for e in events] == [("seed_v73", 5)]  # 每行一粒种子版本
+    conn.close()
+
+
+def test_manual_alias_confirms_but_auto_alias_does_not(db) -> None:
+    """可信别名=人工裁决行；候选自产的 srct 别名不参与匹配，链留在候选。"""
+    con = duck_universe(
+        [
+            ("s1", "甲队", "乙队B", "2026-11-26 01:00:00", 1, 0),
+            ("s2", "丙队", "丁队B", "2026-11-26 01:00:00", 0, 1),
+        ]
+    )
+    f_manual = seed(db, "甲队", "乙队", "910001")
+    f_auto = seed(db, "丙队", "丁队", "910002")
+    team_align.set_manual_alias(db, "乙队", "乙队B")
+    away_auto = int(
+        db.execute(
+            "SELECT away_team_id FROM fixtures WHERE id = ?", (f_auto,)
+        ).fetchone()[0]
+    )
+    team_align.record_srct_aliases(db, [(away_auto, "丁队B")])  # 旧通道的自动别名
+    sync(db, con, aliases=team_align.trusted_alias_sets(db))
+    manual = mapping.srct_identity(db, f_manual)
+    assert (manual.state, manual.sid) == ("confirmed", "s1")
+    assert state(db, f_manual)[1] == "manual_alias"
+    auto = mapping.srct_identity(db, f_auto)
+    assert (auto.state, auto.reason) == ("candidate", "single_side")
+    con.close()
+
+
+def test_track2_capture_names_identity_refusal(db) -> None:
+    """轨二：候选不落快照、返回具名原因；真实对阵行到达并确认后才采集。"""
+    con = duck_universe([("wrong", "甲队", "丙队", "2026-11-26 01:00:00", 3, 1)])
+    # 轨二 sharp 读口（books_complete_asof）所需视图形状（同 test_betting_funnel）
+    con.execute(
+        "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
+        " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
+        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER)"
+    )
+    con.execute(
+        "CREATE TABLE bookmaker ("
+        "bookmaker_id VARCHAR, match_count BIGINT, name_en VARCHAR)"
+    )
+    for sid in ("wrong", "true"):
+        con.execute(
+            "INSERT INTO odds_change_event VALUES (?, ?, '1x2',"
+            " '2026-11-25 08:00:00+00', '2026-11-25 08:00:00+00', 2.0, 3.1, 4.2, 1)",
+            [sid, quote_evidence.SRCT_PINNACLE_BOOK],
+        )
+    con.execute(
+        "INSERT INTO bookmaker VALUES (?, 100, NULL)",
+        [quote_evidence.SRCT_PINNACLE_BOOK],
+    )
+    fid = seed(db, "甲队", "乙队", "920001")
+    sync(db, con)
+    row = db.execute("SELECT * FROM fixtures WHERE id = ?", (fid,)).fetchone()
+
+    def capture() -> str:
+        return tasks_mod._capture_track2_fixture(
+            db,
+            row,
+            offset=timedelta(hours=24),
+            snap_type="24h",
+            decision=_DECISION,
+            duck_con=con,
+        )
+
+    assert capture() == "identity_candidate"
+    assert db.execute("SELECT count(*) FROM track2_snapshots").fetchone()[0] == 0
+    # 独立双侧证据到达（真实日页行）→ 确认 → 同一锚时刻可采
+    con.execute(
+        "INSERT INTO fixture_universe (sid, home, away, kickoff, home_goals,"
+        " away_goals) VALUES ('true', '甲队', '乙队', '2026-11-26 01:00:00', 0, 0)"
+    )
+    sync(db, con)
+    assert capture() == "ok"
+    snapshot = db.execute("SELECT * FROM track2_snapshots").fetchone()
+    assert snapshot["p_sharp_h"] is not None
+    con.close()
+
+
+def test_official_final_by_match_code_corroborates_candidate(db) -> None:
+    """体彩官方完场按官方 ID 对齐=独立结算佐证（与源T sid 无关）。"""
+    con = duck_universe([("s1", "甲队", "乙队B", "2026-11-26 01:00:00", 2, 0)])
+    fid = seed(db, "甲队", "乙队", "930001")
+    sync(db, con)
+    obs = uniform.parse_uniform_match(
+        {
+            "matchId": 930001,
+            "matchNumStr": "周三001",
+            "matchDate": BUSINESS_DATE,
+            "leagueName": "英超",
+            "matchResultStatus": "2",
+            "poolStatus": "Normal",
+            "sectionsNo999": "2:0",
+            "winFlag": "H",
+        }
+    )
+    obs.fixture_id = fid
+    obs.business_date = BUSINESS_DATE
+    uniform.store_observations(db, [obs], "2026-11-26T02:00:00+00:00")
+    db.commit()
+    counts = mapping.verify_link_evidence(
+        db,
+        con,
+        official_finals=uniform.final_scores(db),
+        now="2026-11-26T06:00:00+00:00",
+    )
+    assert counts["confirmed_by_settlement"] == 1
+    assert mapping.srct_identity(db, fid).sid == "s1"
+    con.close()
+
+
+def test_inventory_audit_classifies_by_evidence(db) -> None:
+    """库存复核：独立双侧证明保留、别名依赖链按独立结算三分、别名逐条出证。"""
+    con = duck_universe(
+        [
+            ("n", "直链队", "对手二", "2026-11-26 01:00:00", 1, 0),
+            ("a", "变体队", "对手三B", "2026-11-26 01:00:00", 2, 1),
+            ("d", "争议队", "对手六B", "2026-11-26 01:00:00", 0, 3),
+            ("u", "待核队", "对手七B", "2026-11-26 01:00:00", None, None),
+        ]
+    )
+    f_names = seed(db, "直链队", "对手二", "940001")
+    f_ok = seed(db, "变体队", "对手三", "940002")
+    f_bad = seed(db, "争议队", "对手六", "940003")
+    f_none = seed(db, "待核队", "对手七", "940004")
+    for fid, alias in ((f_ok, "对手三B"), (f_bad, "对手六B"), (f_none, "对手七B")):
+        away_id = int(
+            db.execute(
+                "SELECT away_team_id FROM fixtures WHERE id = ?", (fid,)
+            ).fetchone()[0]
+        )
+        team_align.record_srct_aliases(db, [(away_id, alias)])
+    legacy_link(db, f_names, "n", "primary_key", {})
+    legacy_link(db, f_ok, "a", "primary_key", {"away_variant": "对手三B"})
+    legacy_link(db, f_bad, "d", "primary_key", {"away_variant": "对手六B"})
+    legacy_link(db, f_none, "u", "primary_key", {"away_variant": "对手七B"})
+    # 独立赛果（官方来源）：相符 / 不符 / 无
+    from goalx_backend.data.ingest.results import import_draw_results
+
+    import_draw_results(
+        db,
+        [
+            DrawResultInput(
+                fixture_id=f_ok, home_goals=2, away_goals=1, source="sporttery.cn"
+            ),
+            DrawResultInput(
+                fixture_id=f_bad, home_goals=1, away_goals=0, source="sporttery.cn"
+            ),
+        ],
+    )
+    db.commit()
+
+    report = identity_audit.review_links(
+        db, con, trusted_aliases={}, alias_rows=team_align.nonself_srct_aliases(db)
+    )
+    verdicts = {link["fixture_id"]: link["verdict"] for link in report["links"]}
+    assert verdicts == {
+        f_names: "confirmed",
+        f_ok: "corroborated",
+        f_bad: "disputed",
+        f_none: "unverified",
+    }
+    assert report["summary"]["confirmed"] == 1
+    assert report["summary"]["aliases_untrusted"] == 3
+    by_alias = {a["alias"]: a for a in report["aliases"]}
+    assert by_alias["对手三B"]["verdicts"] == {"corroborated": 1}
+    assert by_alias["对手六B"]["verdicts"] == {"disputed": 1}
+    assert by_alias["对手七B"]["verdicts"] == {"unverified": 1}
+    con.close()
+
+
+def test_tasks_inventory_audit_apply_reverifies_whole_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CLI 面：--apply 全量重解析+独立结算核验后出报告，并附影响读口。"""
+    con = duck_universe(
+        [
+            ("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1),
+            ("legacy", "旧队", "旧对手B", "2026-11-26 01:00:00", 2, 2),
+        ]
+    )
+
+    @contextlib.contextmanager
+    def fake_anchor():
+        yield con
+
+    monkeypatch.setattr(tasks_mod, "corpus_anchor", fake_anchor)
+    with tasks_mod.task_conn() as conn:
+        f_true = seed(conn, "真队", "真对手", "950001")
+        f_old = seed(conn, "旧队", "旧对手", "950002")
+        # 活窗外历史场（scan_all 才会重解析）+ 不可证别名命中的旧 primary_key
+        conn.execute(
+            "UPDATE match_codes SET business_date = '2026-10-01' WHERE fixture_id = ?",
+            (f_old,),
+        )
+        conn.execute(
+            "UPDATE fixtures SET kickoff_utc = '2026-10-02T17:00:00+00:00'"
+            " WHERE id = ?",
+            (f_old,),
+        )
+        con.execute(
+            "UPDATE fixture_universe SET kickoff = TIMESTAMP '2026-10-03 01:00:00'"
+            " WHERE sid = 'legacy'"
+        )
+        legacy_link(conn, f_old, "legacy", "primary_key", {"away_variant": "旧对手B"})
+        away_id = int(
+            conn.execute(
+                "SELECT away_team_id FROM fixtures WHERE id = ?", (f_old,)
+            ).fetchone()[0]
+        )
+        team_align.record_srct_aliases(conn, [(away_id, "旧对手B")])
+    report = tasks_mod.identity_inventory_audit()  # 只读：不写链面
+    assert report["applied"] is None
+    assert report["degraded"] is False
+    with tasks_mod.task_conn() as conn:
+        assert state(conn, f_true)[0] == "unlinked"  # 尚未同步
+    report = tasks_mod.identity_inventory_audit(apply=True)
+    assert report["applied"] is not None
+    verdicts = {link["fixture_id"]: link["verdict"] for link in report["links"]}
+    assert verdicts[f_true] == "confirmed"  # 活窗外同样被重解析确认
+    assert verdicts[f_old] == "unverified"  # 别名不可证且无比分=暂留待核
+    con.close()

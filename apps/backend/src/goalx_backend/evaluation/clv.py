@@ -112,17 +112,20 @@ def srct_closing_prob(
     selection: str,
     *,
     sid: str | None = None,
+    allow_fallback: bool = False,
 ) -> tuple[float, str, str] | None:
     """
     源T 主锚收盘概率（票 75 第四级，odds_api 判死后的前向主通路）。
 
     场次匹配与事件资格线（published_at ≤ kickoff）在 data 包语料桥
     `srct_pinnacle_closing_triplet`（ADR-0008：语料表查询归 data）；
-    本层只做 Shin 去水与基准标注。票 77 起优先传物化链 sid
-    （source_match_links），无链时语料桥内兜底两步法（语义不变）。
+    本层只做 Shin 去水与基准标注。sid 取已确认物化链
+    （``mapping.srct_sid_for_fixture_strict`` / 历史研究口径
+    ``srct_sid_for_research``）；桥内两步兜底只在 ``allow_fallback``
+    （明确标记的历史研究用途）时启用——严格读口的拒绝不得被单侧推断覆盖。
     """
     triplet = quote_evidence.srct_pinnacle_closing_triplet(
-        duck_con, home, away, kickoff_utc, sid=sid
+        duck_con, home, away, kickoff_utc, sid=sid, allow_fallback=allow_fallback
     )
     if triplet is None:
         return None
@@ -164,7 +167,7 @@ def _closing_prob(
                 str(info["away_name"]),
                 kickoff,
                 selection,
-                # 批 5 严格读口：单侧推导链（kickoff_exact）须结算佐证才供锚
+                # 身份边界（批 1）：只认已确认链；候选/拒绝/歧义不供锚、不兜底
                 sid=mapping.srct_sid_for_fixture_strict(conn, fixture_id),
             )
             if srct is not None:
@@ -180,6 +183,16 @@ def _closing_prob(
     if not books:
         return None
     return _odds_api_close(books, selection, betfair_commission=betfair_commission)
+
+
+def srct_close_fixture_ids(conn: sqlite3.Connection) -> set[int]:
+    """收盘基准取自源T 的 CLV 记录场次（观测面「实际消费结果」口径）。"""
+    return {
+        int(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT fixture_id FROM clv_records WHERE close_basis LIKE 'srct%'"
+        )
+    }
 
 
 def _odds_api_close(

@@ -144,7 +144,7 @@ def make_srct_reader(conn: sqlite3.Connection, duck_con: DuckCon) -> SrctReader:
             str(row["home_name"]),
             str(row["away_name"]),
             str(row["kickoff_utc"]),
-            sid=mapping.srct_sid_for_fixture(conn, int(row["id"])),
+            sid=mapping.srct_sid_for_fixture_strict(conn, int(row["id"])),
         )
 
     return read
