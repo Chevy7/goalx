@@ -88,8 +88,10 @@ FACE_VERSION = "jc_srct_identity_v1"
 #: + 读口版本化切换——v1 桥冻结退役）；v5=票 14 #2（比分换向自洽=
 #: ok+meta.orientation_swap，mismatch 只剩真分歧）；v6=票 16（uniform
 #: 官方完场作第二结算佐证源——JC 归档早于开奖的 unsettled 用 uniform
-#: 比分替代归档截面对账）
-FACE_VERSION_V2 = "jc_srct_catalog_v6"
+#: 比分替代归档截面对账）；v7=续修批 2（主客方向由球队身份判定——
+#: 同向身份×反向比分=分歧 ``score_reversed``、身份对不上方向
+#: ``orientation_unknown``，不再用比分反推换向）
+FACE_VERSION_V2 = "jc_srct_catalog_v7"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -273,6 +275,9 @@ class UniverseMatch:
     kickoff_day: str | None  # 北京 naive 墙钟日（ISO）；缺行不参与桥
     home_goals: int | None
     away_goals: int | None
+    #: 完整开球时刻（北京 naive ISO）——匹配只用日，但同日改时刻须触发
+    #: 重核，故入增量指纹（续修批 2）
+    kickoff_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -433,6 +438,7 @@ def load_universe(duck_con: DuckCon) -> Iterator[UniverseMatch]:
             away=str(away),
             season=str(season),
             kickoff_day=kickoff.date().isoformat() if kickoff is not None else None,
+            kickoff_at=kickoff.isoformat() if kickoff is not None else None,
             home_goals=None if hg is None else int(hg),
             away_goals=None if ag is None else int(ag),
         )
@@ -833,28 +839,58 @@ class _Resolver:
         return LinkOutcome(STATUS_MISS)
 
 
-def _score_check(match: JcMatch, target: UniverseMatch) -> tuple[str, bool]:
+ORIENTATION_SAME = "same"
+ORIENTATION_REVERSED = "reversed"
+ORIENTATION_UNKNOWN = "unknown"
+
+
+def orientation_of(
+    match: JcMatch, target: UniverseMatch, aliases: Mapping[str, set[str]]
+) -> str:
+    """
+    主客方向由**双方球队身份**判定（续修批 2；比分不参与定向）。
+
+    JC 主/客名（含其已知源T 名变体）落在源T 的哪一侧：**任一侧身份锚定
+    即可定向**（单侧锚推导链只锚主队或客队，另一侧名字对不上仍是同向——
+    同一支队不会同时是本场对手）；同向与互倒证据同时出现、或两侧都对不上
+    （人工强制链、名字无变体关系）= 无法判定。
+    """
+    home_ids = {match.home, *aliases.get(match.home, set())}
+    away_ids = {match.away, *aliases.get(match.away, set())}
+    same = target.home in home_ids or target.away in away_ids
+    reversed_ = target.away in home_ids or target.home in away_ids
+    if same == reversed_:
+        return ORIENTATION_UNKNOWN
+    return ORIENTATION_SAME if same else ORIENTATION_REVERSED
+
+
+def _score_check(
+    match: JcMatch, target: UniverseMatch, orientation: str
+) -> tuple[str, bool]:
     """
     比分对账（report-only），返回（判定, 换向旗）。
 
-    JC sectionsNo999 × 源T goals。换向旗=源侧主客与 JC 颠倒（中立场
-    构造性地序差——「(中)」后缀/两源秩序不同；账面 mismatch 混真分歧
-    与此，票 14 #2 分立）。换向后比分自洽 → ok+旗（消费侧按
-    ``meta.orientation_swap`` 翻正）；双向均不合 → mismatch（真分歧，
-    人裁面）。批 2 终态闸：数字比分**必须带开奖组合佐证**
-    （``settled``）才判 ok/mismatch——无佐证的数字比分是收口拍的赛中
-    动态截面（170 例早收口冲突根因），判 ``unsettled``（非冲突：终态
-    未到，严格佐证闸天然不吃）。无效场次/取消等状态串（无数字比分）
-    仍 ``unavailable``。
+    方向取 :func:`orientation_of`（球队身份）；比分只负责核对该方向下的
+    终场——**同向身份而比分反向=分歧**（源侧发布镜像/体彩镜像发布等，
+    ``meta.score_reversed`` 留痕供复核来源），不再用比分反推换向（续修
+    批 2 修正：复审 131 旗中 6 条属此）。身份互倒时按换向对账，自洽 →
+    ok+旗（消费侧按 ``meta.orientation_swap`` 翻正）。
+
+    批 2 终态闸：数字比分**必须带开奖组合佐证**（``settled``）才判
+    ok/mismatch——无佐证的数字比分是收口拍的赛中动态截面（170 例早收口
+    冲突根因），判 ``unsettled``（非冲突：终态未到，严格佐证闸天然不吃）。
+    无效场次/取消等状态串（无数字比分）仍 ``unavailable``。
     """
     verdict = _score_check_verdict(match, target)
-    if verdict != "mismatch":
+    if verdict in ("unavailable", "unsettled"):
         return verdict, False
-    if match.score is None:
+    if match.score is None or target.home_goals is None or target.away_goals is None:
         return "mismatch", False
     jc_home, jc_away = (int(part) for part in match.score.split(":")[:2])
-    swapped = (jc_home, jc_away) == (target.away_goals, target.home_goals)
-    return ("ok", True) if swapped else ("mismatch", False)
+    swapped_equal = (jc_home, jc_away) == (target.away_goals, target.home_goals)
+    if orientation == ORIENTATION_REVERSED:
+        return ("ok", True) if swapped_equal else ("mismatch", False)
+    return verdict, False
 
 
 def _score_check_verdict(match: JcMatch, target: UniverseMatch) -> str:
@@ -874,6 +910,26 @@ def _score_check_verdict(match: JcMatch, target: UniverseMatch) -> str:
         if (jc_home, jc_away) == (target.home_goals, target.away_goals)
         else "mismatch"
     )
+
+
+def _annotate_orientation(
+    meta: dict[str, Any],
+    match: JcMatch,
+    target: UniverseMatch,
+    orientation: str,
+    score_check: str,
+) -> None:
+    """方向标注（续修批 2）：换向旗 / 方向未知隔离旗 / 同向比分反向分歧旗。"""
+    if orientation == ORIENTATION_REVERSED:
+        meta["orientation_swap"] = True  # 球队身份互倒（无比分行同样成立）
+    elif orientation == ORIENTATION_UNKNOWN:
+        # 方向无法判定：从依赖方向的模型输入中隔离（消费侧读本旗）
+        meta["orientation_unknown"] = True
+    elif (
+        score_check == "mismatch"
+        and _score_check(match, target, ORIENTATION_REVERSED)[1]
+    ):
+        meta["score_reversed"] = True  # 同向身份 × 反向比分=分歧，复核来源
 
 
 def _annotate_linked_meta(meta: dict[str, Any], match: JcMatch) -> None:
@@ -900,11 +956,9 @@ def _face_row(
     if status == STATUS_LINKED and target is not None and outcome.method is not None:
         meta.pop("method", None)  # method 已有专列，meta 不重复
         _annotate_linked_meta(meta, match)
-        score_check, swapped = _score_check(match, target)
-        if swapped or (
-            match.home == target.away and match.away == target.home
-        ):  # 名字互倒覆盖无比分行（票 14 #2 构造性换向面标记）
-            meta["orientation_swap"] = True
+        orientation = orientation_of(match, target, index.aliases)
+        score_check, _ = _score_check(match, target, orientation)
+        _annotate_orientation(meta, match, target, orientation, score_check)
     else:
         score_check = None
         if status == STATUS_MISS:
@@ -943,30 +997,32 @@ def _face_row(
     )
 
 
-def _universe_digest(rows: list[UniverseMatch]) -> dict[str, int]:
+def _universe_digest(rows: list[UniverseMatch]) -> str:
     """
-    Universe 廉价内容摘要（F1）：goals 和 + 队名长度和 + 开球日数值和。
+    Universe **匹配字段内容哈希**（续修批 2）。
 
-    行数+最大开球不动的**就地值回填**（赛果补齐/队名改写/开球日校正）
-    由此兜住——score_check 不再陈旧。摘要外的深度改写仍不在增量承诺内
-    （哈希碰撞性摘要非全量校验），``--full`` 全量重建兜底（票 05 同款
-    增量边界声明）。
+    逐行取 sid / 联赛 / 主 / 客（含顺序）/ 完整开球时刻 / 终场比分 / 赛季，
+    按 sid 定序流式 sha256——等长改名、主客交换、同日改时刻、赛果换向
+    任一变化都改变指纹（旧「进球数和+队名长度和+开球日数值和」的廉价
+    摘要对这四类变更全盲，noop 会把变更静默遮蔽）。百万行级秒级完成。
     """
-    goals = 0
-    name_chars = 0
-    kickoff_sum = 0
-    for row in rows:
-        for goals_value in (row.home_goals, row.away_goals):
-            if goals_value is not None:
-                goals += goals_value
-        name_chars += len(row.home) + len(row.away)
-        if row.kickoff_day is not None:
-            kickoff_sum += int(row.kickoff_day.replace("-", ""))
-    return {
-        "goals": goals,
-        "name_chars": name_chars,
-        "kickoff_sum": kickoff_sum,
-    }
+    digest = hashlib.sha256()
+    for row in sorted(rows, key=lambda r: r.sid):
+        digest.update(
+            "|".join(
+                (
+                    row.sid,
+                    row.league,
+                    row.home,
+                    row.away,
+                    row.kickoff_at or "",
+                    str(row.home_goals),
+                    str(row.away_goals),
+                    row.season,
+                )
+            ).encode()
+        )
+    return digest.hexdigest()
 
 
 def _input_fingerprint(
@@ -980,7 +1036,7 @@ def _input_fingerprint(
     uniform_finals_anchor: str = "",
 ) -> str:
     """
-    增量水位输入指纹（bronze 文件锚+universe 行数/最大开球/内容摘要）。
+    增量水位输入指纹（bronze 文件锚+universe 行数/最大开球/匹配字段内容哈希）。
 
     bronze 锚=size:mtime（append 任何批次必变，票 04 信封缓存同锚）；
     不数行——数行须全量解析（流式也要 3 秒），锚已足证「输入未变」。
@@ -1406,6 +1462,7 @@ def load_catalog_universe(
                     away=str(away),
                     season=season,
                     kickoff_day=kickoff_day,
+                    kickoff_at=kickoff.isoformat() if kickoff is not None else None,
                     home_goals=None if hg is None else int(hg),
                     away_goals=None if ag is None else int(ag),
                 )
@@ -1701,6 +1758,25 @@ def _apply_adjudication(
     return row, strict  # confirm/defer/无 sid 的 force_link：只记账不动行
 
 
+def _link_confirmed_at(
+    previous: tuple[str | None, int | None, str | None] | None,
+    row: tuple[Any, ...],
+    strict: int | None,
+    built_at: str,
+) -> str | None:
+    """
+    链接确认生效时刻（续修批 2）。
+
+    linked ∧ strict=1 才有；指向与 strict 同上一版一致的链保留既有时刻
+    （单纯重建不重置），否则自本次构建起算。
+    """
+    if row[_ROW_STATUS] != STATUS_LINKED or strict != 1:
+        return None
+    if previous is not None and previous[0] == row[_ROW_SID] and previous[2]:
+        return previous[2]
+    return built_at
+
+
 def _uniform_finals_anchor(
     uniform_finals: Mapping[int, tuple[int, int]] | None,
 ) -> str:
@@ -1789,6 +1865,14 @@ def materialize_jc_srct_catalog(
     overrides = load_active_adjudications(rconn, kind="catalog_link")
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
+    # 续修批 2：上一版每个官方 ID 的 (sid, strict, 确认时刻)——指向与 strict
+    # 不变的链保留确认生效时刻，单纯重建不重置
+    prior_confirmed: dict[str, tuple[str | None, int | None, str | None]] = {
+        str(row["jc_match_id"]): (row["sid"], row["strict"], row["confirmed_at"])
+        for row in rconn.execute(
+            "SELECT jc_match_id, sid, strict, confirmed_at FROM jc_srct_catalog"
+        )
+    }
 
     payload: list[tuple[Any, ...]] = []
     adjudicated = 0
@@ -1818,7 +1902,16 @@ def materialize_jc_srct_catalog(
             row, strict = _apply_adjudication(row, strict, adj)
             if (row, strict) != before:  # 只计实际改行的裁决（F7：无 sid 的
                 adjudicated += 1  # force_link 是记账 no-op，不算已裁）
-        payload.append((*row[:16], strict, *row[16:]))
+        payload.append(
+            (
+                *row[:16],
+                strict,
+                *row[16:],
+                _link_confirmed_at(
+                    prior_confirmed.get(match.match_id), row, strict, built_at
+                ),
+            )
+        )
     variants = resolver.variants_rows()
     with atomic(rconn):
         rconn.execute("DELETE FROM jc_srct_catalog")
@@ -1829,8 +1922,8 @@ def materialize_jc_srct_catalog(
                 jc_match_id, sid, league_jc, league_srct, season,
                 home_jc, away_jc, home_srct, away_srct,
                 last_change_date, kickoff_date, method, tier, status, cause,
-                score_check, strict, meta, built_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                score_check, strict, meta, built_at, confirmed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             payload,
         )
@@ -1920,6 +2013,31 @@ def catalog_face_sids(rconn: sqlite3.Connection) -> dict[str, str]:
             """
         )
     }
+
+
+def catalog_identity(
+    rconn: sqlite3.Connection, jc_match_id: str, *, as_of: str | None = None
+) -> str | None:
+    """
+    研究面已确认 sid 读口（strict=1），``as_of`` 判时点资格。
+
+    锚前身份尚未确认的场在当时读口保持待核（返回 None）；事后同场查询
+    （缺省）可用晚到的确认。
+    """
+    row = rconn.execute(
+        " ".join(
+            (
+                "SELECT sid, confirmed_at FROM jc_srct_catalog",
+                "WHERE jc_match_id = ? AND status = 'linked' AND strict = 1",
+            )
+        ),
+        (jc_match_id,),
+    ).fetchone()
+    if row is None or not row["confirmed_at"]:
+        return None
+    if as_of is not None and str(row["confirmed_at"]) > as_of:
+        return None
+    return str(row["sid"]) if row["sid"] else None
 
 
 def unaccounted_miss_rows(rconn: sqlite3.Connection) -> int:

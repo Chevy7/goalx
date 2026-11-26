@@ -185,6 +185,71 @@ def test_mid_of_sid_matches_face_resolution(tmp_path: Path):
     assert face["s1"].as_of_ms == KICKOFF_MS - 10 * 60_000
 
 
+def test_swapped_orientation_normalizes_to_sid_direction(tmp_path: Path):
+    """续修批 2：真换向链入面时 H/A 与让球符号同翻归一到规范 sid 方向，
+    平保持平、PIT 时戳不变；方向无法判定的链不入面。"""
+    import sqlite3
+
+    db = tmp_path / "bridge-swapped.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        DROP TABLE IF EXISTS jc_srct_catalog;
+        CREATE TABLE jc_srct_catalog (
+            jc_match_id TEXT PRIMARY KEY, sid TEXT, tier TEXT, status TEXT,
+            score_check TEXT, strict INTEGER, meta TEXT, method TEXT)
+        """
+    )
+    rows = [
+        (
+            "m2",
+            "s2",
+            "tier2",
+            "linked",
+            "ok",
+            1,
+            '{"orientation_swap": true}',
+            "name_day",
+        ),
+        (
+            "m4",
+            "s9",
+            "manual",
+            "linked",
+            "ok",
+            1,
+            '{"orientation_unknown": true}',
+            "manual_adjudicated",
+        ),
+    ]
+    conn.executemany("INSERT INTO jc_srct_catalog VALUES (?,?,?,?,?,?,?,?)", rows)
+    conn.commit()
+    conn.close()
+    con = _duck_fixture(tmp_path)
+    try:
+        face, _, audit = build_jc_hhad_face_full(con, db)
+    finally:
+        con.close()
+    assert set(face) == {"s2"}  # s9（方向未知）不入面
+    assert (audit["orientation_flips"], audit["bridge_orientation_unknown"]) == (1, 1)
+    # 对照：同一场未打换向旗的桥（m2 原售向 2.50/3.10/2.80，让球 -1）
+    con = _duck_fixture(tmp_path)
+    try:
+        plain = build_jc_hhad_face_full(con, _bridge_db(tmp_path))[0]["s2"]
+    finally:
+        con.close()
+    flipped = face["s2"]
+    qh = (1 / 2.5) / (1 / 2.5 + 1 / 3.1 + 1 / 2.8)
+    qa = (1 / 2.8) / (1 / 2.5 + 1 / 3.1 + 1 / 2.8)
+    assert flipped.line == -plain.line  # 让球符号翻正
+    assert flipped.qh == pytest.approx(plain.qa)  # H/A 同翻
+    assert flipped.qa == pytest.approx(plain.qh)
+    assert flipped.qd == plain.qd  # 平保持平
+    assert flipped.cover == pytest.approx(qa / (qh + qa))
+    assert flipped.as_of_ms == plain.as_of_ms  # PIT 时戳不变
+    assert flipped.feature_dict()["jc_hhad_line"] == 1.0
+
+
 def test_empty_face_refuses_overwrite(tmp_path: Path):
     """correctness F2 回归：空桥面（0 链接）重建不得清既有好 gold 面。"""
     store = _store_with_bronze(tmp_path)

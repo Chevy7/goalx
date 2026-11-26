@@ -4799,6 +4799,18 @@ def _apply_research_v10(conn: sqlite3.Connection) -> None:
         )
 
 
+def _apply_research_v11(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v11（srct-identity-followup 批 2）：目录面补链接确认生效时刻。
+
+    ``jc_srct_catalog.confirmed_at``=该官方 ID 当前指向首次满足 strict 的
+    构建时刻（指向或 strict 变化即重置；单纯重建保留）——as-of 读口据此
+    复原决策时刻有效的身份（晚到证据可作历史配对，前向资格取当时证据）。
+    一次性 ALTER——由 _apply_chain 写锁内 check+apply+记账原子保护。
+    """
+    conn.execute("ALTER TABLE jc_srct_catalog ADD COLUMN confirmed_at TEXT")
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
@@ -4810,4 +4822,5 @@ RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (8, _apply_research_v8),
     (9, _apply_research_v9),
     (10, _apply_research_v10),
+    (11, _apply_research_v11),
 )

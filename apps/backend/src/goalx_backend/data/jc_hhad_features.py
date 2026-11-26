@@ -82,6 +82,23 @@ class JcHhadClose:
     qa: float
     as_of_ms: int  # 末笔 published_at（断言 ≤ kickoff）
 
+    def flipped(self) -> JcHhadClose:
+        """
+        归一到规范 sid 方向（续修批 2）。
+
+        JC 售向与源T 主客互倒时，H/A 概率与让球符号同时翻正，平局保持
+        平；PIT 时戳不变。
+        """
+        denom = self.qh + self.qa
+        return JcHhadClose(
+            cover=self.qa / denom,
+            line=-self.line,
+            qh=self.qa,
+            qd=self.qd,
+            qa=self.qh,
+            as_of_ms=self.as_of_ms,
+        )
+
     def feature_dict(self) -> dict[str, float | None]:
         """五特征列平铺（GBM feature_row 直并；键=JC_HHAD_FEATURE_KEYS）。"""
         return {
@@ -220,6 +237,7 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
         "bridge_tier3_excluded": 0,
         "bridge_strict_excluded": 0,
         "bridge_included": 0,
+        "bridge_orientation_unknown": 0,
     }
     links: dict[str, str] = {}
     try:
@@ -236,6 +254,10 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
         audit["bridge_linked"] += 1
         manual = str(r["method"]) == "manual_adjudicated"
         meta = json.loads(str(r["meta"]) or "{}")
+        if meta.get("orientation_unknown"):
+            # 主客方向无法由球队身份判定 → 从依赖方向的模型输入隔离
+            audit["bridge_orientation_unknown"] += 1
+            continue
         if int(meta.get("is_cancel", 0) or 0):
             audit["bridge_cancel"] += 1
             continue
@@ -261,6 +283,24 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
         audit["bridge_included"] += 1
         links[str(r["jc_match_id"])] = str(r["sid"])
     return links, audit
+
+
+def load_bridge_swapped(bridge_path: Path) -> set[str]:
+    """售向与规范 sid 主客互倒的 JC match_id 集（``meta.orientation_swap``）。"""
+    conn = sqlite3.connect(f"file:{bridge_path}?mode=ro", uri=True)
+    try:
+        return {
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT jc_match_id FROM jc_srct_catalog
+                WHERE status = 'linked'
+                  AND json_extract(meta, '$.orientation_swap') = 1
+                """
+            )
+        }
+    finally:
+        conn.close()
 
 
 def _resolve_duplicate_sid(
@@ -295,9 +335,11 @@ def build_jc_hhad_face_full(
     全量面超集：face + 逐 sid 的决胜 JC match_id（gold 接线挂 singleList 旗用）。
 
     决胜 mid 与 face 同源同规则（重复 sid 取 as_of 较晚者，并列
-    ``jc_match_id`` 升序）——旗与特征不脱钩。
+    ``jc_match_id`` 升序）——旗与特征不脱钩。主客方向归一在决胜前逐链
+    完成（``meta.orientation_swap`` 的链 H/A 与让球符号同翻）。
     """
     links, audit = load_bridge_links(bridge_path)
+    swapped = load_bridge_swapped(bridge_path)
     kickoffs = load_kickoffs(duck_con)
     ticks_by_mid = load_hhad_ticks(duck_con)
     audit |= {
@@ -307,6 +349,7 @@ def build_jc_hhad_face_full(
         "no_valid_tick": 0,
         "kickoff_absent": 0,
         "dup_sid_resolved": 0,
+        "orientation_flips": 0,
     }
     by_sid: dict[str, list[tuple[str, JcHhadClose]]] = {}
     for mid, sid in links.items():
@@ -323,6 +366,9 @@ def build_jc_hhad_face_full(
             audit["no_valid_tick"] += 1
             continue
         close, n_valid = built
+        if mid in swapped:  # 售向与规范 sid 互倒 → 归一到 sid 方向
+            close = close.flipped()
+            audit["orientation_flips"] += 1
         audit.setdefault("valid_ticks_total", 0)
         audit["valid_ticks_total"] += n_valid
         by_sid.setdefault(sid, []).append((mid, close))

@@ -444,10 +444,16 @@ def test_v2_tier3_strict_requires_score_agreement(tmp_path: Path) -> None:
     assert r11["strict"] == 0
 
 
-def test_score_check_orientation_swap_marked(tmp_path: Path) -> None:
-    """票 14 #2：构造性换向（源侧主客与 JC 颠倒——中立场两源秩序差）比分
-    交换后自洽 → ok+meta.orientation_swap（消费侧按旗翻正，strict 佐证
-    成立）；双向均不合才是 mismatch 真分歧（不带旗）。"""
+def test_score_check_orientation_decided_by_team_identity(tmp_path: Path) -> None:
+    """续修批 2：主客方向由球队身份判定，比分只核对该方向——
+
+    - 真换向（JC 售向与源T 互倒，人工强制链）换向比分自洽 → ok+旗；
+    - 同向身份 × 反向比分 = 分歧（mismatch+score_reversed，复核来源），
+      不再用比分反推换向；
+    - 双向均不合 → 真分歧（不带旗）；
+    - 身份对不上方向（强制链名字无变体关系）→ orientation_unknown，
+      从依赖方向的模型输入中隔离。
+    """
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
@@ -461,7 +467,7 @@ def test_score_check_orientation_swap_marked(tmp_path: Path) -> None:
         home_goals=2,
         away_goals=0,
     )
-    seed_jc(  # JC 记 0:2 = 源 2:0 换向 → 自洽
+    seed_jc(  # 同向售向，记 0:2（体彩镜像发布的源侧错误形态）
         store,
         "800701",
         home="甲队",
@@ -469,6 +475,17 @@ def test_score_check_orientation_swap_marked(tmp_path: Path) -> None:
         league="英超",
         home_id=71,
         away_id=72,
+        dates=["2026-04-18"],
+        score="0:2",
+    )
+    seed_jc(  # 售向互倒（乙队主）记 0:2 = 源 2:0 换向自洽——须人工强制才成链
+        store,
+        "800703",
+        home="乙队",
+        away="甲队",
+        league="英超",
+        home_id=72,
+        away_id=71,
         dates=["2026-04-18"],
         score="0:2",
     )
@@ -493,13 +510,45 @@ def test_score_check_orientation_swap_marked(tmp_path: Path) -> None:
         dates=["2026-04-18"],
         score="1:0",
     )
-    _report, rconn = build(store, duck_con)
-    swapped = v2row(rconn, "800701")
-    assert swapped["score_check"] == "ok"
-    assert json.loads(str(swapped["meta"]))["orientation_swap"] is True
-    diverged = v2row(rconn, "800702")
+    seed_jc(  # 名字与源T 对不上（无变体关系）：方向无法判定
+        store,
+        "800704",
+        home="戊队",
+        away="己队",
+        league="英超",
+        home_id=75,
+        away_id=76,
+        dates=["2026-04-18"],
+        score="1:3",
+    )
+    rconn = db.connect_research(":memory:")
+    for subject, sid in (("800703", "900701"), ("800704", "900702")):
+        ib.record_adjudication(
+            rconn,
+            subject=subject,
+            kind="catalog_link",
+            decision="force_link",
+            sid=sid,
+            reason="对阵+日期窗+结算比分唯一命中",
+            evidence_ref="day_catalog",
+            decided_by="chevy",
+            decided_at="2026-11-22T01:23:00+00:00",
+        )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+
+    diverged = v2row(rconn, "800701")  # 同向身份 × 反向比分
     assert diverged["score_check"] == "mismatch"
     assert "orientation_swap" not in json.loads(str(diverged["meta"]))
+    assert json.loads(str(diverged["meta"]))["score_reversed"] is True
+    swapped = v2row(rconn, "800703")  # 真换向
+    assert swapped["score_check"] == "ok"
+    assert json.loads(str(swapped["meta"]))["orientation_swap"] is True
+    true_conflict = v2row(rconn, "800702")
+    assert true_conflict["score_check"] == "mismatch"
+    assert "orientation_swap" not in json.loads(str(true_conflict["meta"]))
+    unknown = v2row(rconn, "800704")  # 换向比分自洽但身份对不上方向
+    assert unknown["score_check"] == "mismatch"
+    assert json.loads(str(unknown["meta"]))["orientation_unknown"] is True
     rconn.close()
 
 
@@ -1902,7 +1951,7 @@ def test_uniform_finals_settle_unsettled_rows(tmp_path: Path) -> None:
         home_goals=2,
         away_goals=0,
     )
-    seed_jc(  # 归档截面 1:0；uniform 记 0:2 = 源 2:0 换向 → ok+旗
+    seed_jc(  # 归档截面 1:0；uniform 记 0:2（同向身份 × 反向比分=分歧）
         store,
         "800802",
         home="丙队",
@@ -1967,8 +2016,8 @@ def test_uniform_finals_settle_unsettled_rows(tmp_path: Path) -> None:
 
     assert r1["score_check"] == "ok"
     assert json.loads(r1["meta"])["settle_evidence"] == "uniform"
-    assert r2["score_check"] == "ok"
-    assert json.loads(r2["meta"])["orientation_swap"] is True
+    assert r2["score_check"] == "mismatch"  # 同向身份 × 反向比分=分歧（批 2）
+    assert json.loads(r2["meta"])["score_reversed"] is True
     assert r2["meta"].find("settle_evidence") > 0
     assert r3["score_check"] == "unsettled"  # 双无证 → 挂起不变
     assert "settle_evidence" not in json.loads(r3["meta"])
@@ -2075,4 +2124,179 @@ def test_uniform_override_ignores_non_ascii_sid(tmp_path: Path) -> None:
     row = v2row(rconn, "908²01")
     assert row["score_check"] == "unsettled"  # 非 ASCII sid 不进 uniform 桥
     assert report["jc_rows"]["uniform_settled"] == 0
+    rconn.close()
+
+
+# ---------------------------------------------------------------------------
+# 续修批 2：增量指纹（匹配字段内容哈希）与链接确认生效时刻
+
+
+def _universe_row(
+    sid: str, *, home: str, away: str, kickoff_at: str, hg: int, ag: int
+) -> ib.UniverseMatch:
+    return ib.UniverseMatch(
+        sid=sid,
+        league="英超",
+        home=home,
+        away=away,
+        season="2026-27",
+        kickoff_day=kickoff_at[:10],
+        home_goals=hg,
+        away_goals=ag,
+        kickoff_at=kickoff_at,
+    )
+
+
+def test_fingerprint_covers_matching_fields() -> None:
+    """等长改名/同日改时刻/赛果换向/主客交换均改变指纹；同输入指纹不变。"""
+
+    def fp(rows: list[ib.UniverseMatch]) -> str:
+        return ib._input_fingerprint(
+            "anchor", rows, "2026-04-18", face_version=ib.FACE_VERSION_V2
+        )
+
+    base = [
+        _universe_row(
+            "s1", home="甲队", away="乙队", kickoff_at="2026-04-18T21:00:00", hg=2, ag=1
+        )
+    ]
+    assert fp(base) == fp(list(base))
+    variants = {
+        "equal_length_rename": [
+            _universe_row(
+                "s1",
+                home="甲队",
+                away="丙队",
+                kickoff_at="2026-04-18T21:00:00",
+                hg=2,
+                ag=1,
+            )
+        ],
+        "same_day_retime": [
+            _universe_row(
+                "s1",
+                home="甲队",
+                away="乙队",
+                kickoff_at="2026-04-18T23:00:00",
+                hg=2,
+                ag=1,
+            )
+        ],
+        "score_flip": [
+            _universe_row(
+                "s1",
+                home="甲队",
+                away="乙队",
+                kickoff_at="2026-04-18T21:00:00",
+                hg=1,
+                ag=2,
+            )
+        ],
+        "home_away_swap": [
+            _universe_row(
+                "s1",
+                home="乙队",
+                away="甲队",
+                kickoff_at="2026-04-18T21:00:00",
+                hg=2,
+                ag=1,
+            )
+        ],
+        "row_order_free": [
+            _universe_row(
+                "s2",
+                home="丙队",
+                away="丁队",
+                kickoff_at="2026-04-18T21:00:00",
+                hg=0,
+                ag=0,
+            ),
+            *base,
+        ],
+    }
+    assert fp(variants.pop("row_order_free")) != fp(base)  # 多一行=输入变了
+    for name, rows in variants.items():
+        assert fp(rows) != fp(base), name
+
+
+def test_incremental_recheck_and_confirmation_time(tmp_path: Path) -> None:
+    """同输入零动作；匹配字段变化触发重核；确认生效时刻跨重建保留、指向变化重置。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "901001",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-04-18 21:00:00",
+        league="英超",
+    )
+    seed_jc(
+        store,
+        "801001",
+        home="甲队",
+        away="乙队",
+        league="英超",
+        home_id=91,
+        away_id=92,
+        dates=["2026-04-18"],
+        score="2:1",
+    )
+    rconn = db.connect_research(":memory:")
+    first = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-05-01T00:00:00+00:00"
+    )
+    assert first["mode"] == "build"
+    assert v2row(rconn, "801001")["confirmed_at"] == "2026-05-01T00:00:00+00:00"
+    # 锚前（确认生效前）读口待核；生效后可用——晚到确认只进事后同场查询
+    assert (
+        ib.catalog_identity(rconn, "801001", as_of="2026-04-30T23:59:59+00:00") is None
+    )
+    assert (
+        ib.catalog_identity(rconn, "801001", as_of="2026-05-01T00:00:00+00:00")
+        == "901001"
+    )
+    # 同输入重复执行：零动作，确认时刻不动
+    again = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-05-02T00:00:00+00:00"
+    )
+    assert again["mode"] == "noop"
+    assert v2row(rconn, "801001")["confirmed_at"] == "2026-05-01T00:00:00+00:00"
+
+    def build_at(now: str) -> dict[str, Any]:
+        return ib.materialize_jc_srct_catalog(rconn, store, duck_con, now=now)
+
+    # 等长改名（乙队→丙队）：旧廉价摘要对此全盲；现指纹须触发重核——
+    # 双侧直链（name_day）降为单侧锚推导（derive_home_exact）
+    duck_con.execute("UPDATE day_catalog SET away = '丙队' WHERE sid = '901001'")
+    assert build_at("2026-05-03T00:00:00+00:00")["mode"] == "build"
+    row = v2row(rconn, "801001")
+    assert row["method"] == "derive_home_exact"
+    # 改回：指向与 strict 未变=同一确认版本（确认时刻保留）
+    duck_con.execute("UPDATE day_catalog SET away = '乙队' WHERE sid = '901001'")
+    assert build_at("2026-05-04T00:00:00+00:00")["mode"] == "build"
+    assert v2row(rconn, "801001")["confirmed_at"] == "2026-05-01T00:00:00+00:00"
+    # 同日改时刻：结论不变仍须重核；确认时刻保留
+    duck_con.execute(
+        "UPDATE day_catalog SET kickoff = "
+        "TIMESTAMP '2026-04-18 23:00:00' WHERE sid = '901001'"
+    )
+    assert build_at("2026-05-05T00:00:00+00:00")["mode"] == "build"
+    assert v2row(rconn, "801001")["confirmed_at"] == "2026-05-01T00:00:00+00:00"
+    # 赛果换向（2:1 → 1:2）：同向身份 × 反向比分=分歧
+    duck_con.execute(
+        "UPDATE day_catalog SET home_goals = 1, away_goals = 2 WHERE sid = '901001'"
+    )
+    assert build_at("2026-05-06T00:00:00+00:00")["mode"] == "build"
+    flipped = v2row(rconn, "801001")
+    assert (flipped["score_check"], flipped["strict"]) == ("mismatch", 1)
+    assert json.loads(flipped["meta"])["score_reversed"] is True
+    # 同输入全量（force）与增量业务结论一致
+    before = tuple(v2row(rconn, "801001"))
+    full = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-05-06T00:00:00+00:00", force=True
+    )
+    assert full["mode"] == "build"
+    assert tuple(v2row(rconn, "801001")) == before
     rconn.close()
