@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
@@ -29,6 +30,7 @@ import duckdb
 
 from goalx_backend.data import gold_reader
 from goalx_backend.data.corpus_store import (
+    GOLD_DATASET,
     GOLD_JC_HHAD_DATASET,
     GOLD_PROVIDER,
     CorpusStore,
@@ -36,18 +38,42 @@ from goalx_backend.data.corpus_store import (
 from goalx_backend.data.ingest.jc import JC_PROVIDER, SP_DATASET
 from goalx_backend.db import utc_now_iso
 
+#: 源T provider 名（=ingest/srct.SRCT_PROVIDER；本模块不 import ingest 取数层）
+SRCT_PROVIDER = "srct"
+
+#: 模块公开面（GOLD_DATASET 自 corpus_store 再导出：发布账数据集键单一出处）
+__all__ = [
+    "GOLD_DATASET",
+    "HHAD_GOLD_DATASET",
+    "IDENTITY_DATASET",
+    "JC_SILVER_DATASET",
+    "SRCT_REMAT_DATASET",
+    "STATUS_BUILT",
+    "STATUS_DEFERRED",
+    "STATUS_FAILED",
+    "dataset_meta",
+    "gold_backlog",
+    "latest_publications",
+    "odds_api_attempts",
+    "ran_in_window",
+    "record_publication",
+    "supply_chain_report",
+]
+
 STATUS_BUILT = "built"
 STATUS_DEFERRED = "deferred"
 STATUS_FAILED = "failed"
 
-#: 发布账里的数据集键（=各层产物的稳定名）
-GOLD_DATASET = "match_features"
+#: 发布账里的数据集键（=各层产物的稳定名；比赛特征 Gold 的数据集名单一
+#: 落点在 corpus_store，此处直接引用）
 JC_SILVER_DATASET = "jc_sp_change_event"
 HHAD_GOLD_DATASET = GOLD_JC_HHAD_DATASET
 IDENTITY_DATASET = "jc_srct_catalog"
+SRCT_REMAT_DATASET = "srct_silver_remat"
 
-#: Understat 供给的联赛（scope 名）；影响面=这些联赛自最后成功日后的完场
-UNDERSTAT_LEAGUES: tuple[str, ...] = ("英超", "西甲", "德甲", "意甲", "法甲")
+#: Understat 供给的联赛（scope 名）；影响面=这些联赛自最后成功日后的完场。
+#: 与 data/results.py 的同名常量含义不同，故带下划线区分
+_UNDERSTAT_SCOPE_LEAGUES: tuple[str, ...] = ("英超", "西甲", "德甲", "意甲", "法甲")
 
 DuckCon = duckdb.DuckDBPyConnection
 
@@ -114,13 +140,21 @@ def _loads(raw: object) -> dict[str, Any]:
     return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else {}
 
 
-def odds_api_attempts(conn: sqlite3.Connection, start: str, end: str) -> dict[str, int]:
+def odds_api_attempts(
+    conn: sqlite3.Connection, start: str, end: str, *, store: CorpusStore | None = None
+) -> dict[str, int]:
     """
-    窗口内 Odds API 的 **HTTP 请求尝试数**与失败请求数。
+    窗口内 Odds API 的四个对账口径。
 
-    尝试=credit 预留行（每次 /odds 请求前恰预留一行，失败同样先留后退，
-    所以只有失败请求而无报价的形态计入 attempts>0）；失败=退款行。
-    预留在请求之前落账：进程在预留与请求之间崩溃会多计一次（保守方向）。
+    - ``http_attempts``=**HTTP 请求尝试数**：credit 预留行（每次 /odds 请求
+      前恰预留一行，失败同样先留后退——只有失败请求而无报价的形态照样
+      >0）；预留在请求之前落账，进程在两者之间崩溃会多计一次（保守方向）；
+    - ``failed_requests``=退款行；
+    - ``raw_artifacts_in_window``=同窗落库的 Odds API raw 工件数——**独立
+      证据**：零请求日须两个口径同为 0 才算对平（有工件无预留=未声明外呼）；
+    - ``legacy_archive_reads``=以旧 Odds API 收盘档案为基准写入的 CLV 记录
+      （显式历史备用口径的本地读取，零 HTTP，与外呼分别对账）；
+    - ``outbound``=max(HTTP 尝试, raw 工件)——日门口径。
     """
     attempts = int(
         conn.execute(
@@ -142,7 +176,12 @@ def odds_api_attempts(conn: sqlite3.Connection, start: str, end: str) -> dict[st
             (start, end),
         ).fetchone()[0]
     )
-    return {"http_attempts": attempts, "failed_requests": failed}
+    out = {"http_attempts": attempts, "failed_requests": failed}
+    if store is not None:
+        raw = store.raw_artifact_count_between("odds_api", start, end)
+        out["raw_artifacts_in_window"] = raw
+        out["outbound"] = max(attempts, raw)
+    return out
 
 
 def ran_in_window(
@@ -175,13 +214,10 @@ def dataset_meta(store: CorpusStore, provider: str, dataset: str) -> dict[str, A
 def _rows(
     duck_con: DuckCon | None, sql: str, params: Sequence[object] = ()
 ) -> list[tuple[Any, ...]]:
-    """只读查询；桥缺席/视图缺席降级空（空≠无，由调用方如实标注）。"""
+    """只读查询；桥缺席=空（调用方据 ``degraded`` 如实标注），查询失败上抛。"""
     if duck_con is None:
         return []
-    try:
-        return [tuple(row) for row in duck_con.execute(sql, list(params)).fetchall()]
-    except duckdb.Error:
-        return []
+    return [tuple(row) for row in duck_con.execute(sql, list(params)).fetchall()]
 
 
 def gold_backlog(duck_con: DuckCon | None) -> dict[str, object]:
@@ -241,8 +277,16 @@ def _xg_supply(duck_con: DuckCon | None) -> dict[str, int]:
     }
 
 
-def _league_coverage(duck_con: DuckCon | None) -> dict[str, object]:
-    """瑞典超：身份覆盖（day_catalog）与深度覆盖（fixture_universe）分别可查。"""
+def _league_coverage(
+    store: CorpusStore, duck_con: DuckCon | None, deep_datasets: Sequence[str]
+) -> dict[str, object]:
+    """
+    瑞典超三层覆盖分别可查（续修规格：已有轻量赛程不充当深度覆盖）。
+
+    ``identity_sids``=目录里的场（轻量日页）；``finalized_sids``=已进
+    fixture_universe 的完场行（日页重解析恢复的即此层）；``deep_raw_sids``=
+    **深端点原件在位**的场——且逐数据集、逐月列出真正缺的原件。
+    """
     labels: tuple[str, ...] = ("瑞典超", "瑞超")
     identity = _rows(
         duck_con,
@@ -256,7 +300,37 @@ def _league_coverage(duck_con: DuckCon | None) -> dict[str, object]:
     )
     if not identity or not deep:
         return {"degraded": True}
-    return {"identity_sids": int(identity[0][0]), "deep_sids": int(deep[0][0])}
+    finalized = [
+        (str(row[0]), str(row[1])[:7])
+        for row in _rows(
+            duck_con,
+            "SELECT sid, kickoff FROM fixture_universe WHERE league IN (?, ?)",
+            labels,
+        )
+    ]
+    present = {
+        dataset: {sid for sid, _ in finalized if store.has(SRCT_PROVIDER, dataset, sid)}
+        for dataset in deep_datasets
+    }
+    months = Counter(month for _sid, month in finalized)
+    missing_by_month: dict[str, int] = {}
+    for sid, month in finalized:
+        if any(sid not in present[dataset] for dataset in deep_datasets):
+            missing_by_month[month] = missing_by_month.get(month, 0) + 1
+    return {
+        "identity_sids": int(identity[0][0]),
+        "finalized_sids": int(deep[0][0]),
+        # 深度覆盖=全部深端点原件在位
+        "deep_raw_sids": sum(
+            all(sid in present[dataset] for dataset in deep_datasets)
+            for sid, _ in finalized
+        ),
+        "missing_raw_by_dataset": {
+            dataset: len(finalized) - len(present[dataset]) for dataset in deep_datasets
+        },
+        "finalized_by_month": dict(sorted(months.items())),
+        "matches_missing_any_raw_by_month": dict(sorted(missing_by_month.items())),
+    }
 
 
 def _understat(conn: sqlite3.Connection, duck_con: DuckCon | None) -> dict[str, object]:
@@ -283,7 +357,7 @@ def _understat(conn: sqlite3.Connection, duck_con: DuckCon | None) -> dict[str, 
             " WHERE league IN (?, ?, ?, ?, ?) AND kickoff > CAST(? AS TIMESTAMP)"
         )
         since = f"{last_ok[:10]} 00:00:00"
-        rows = _rows(duck_con, sql, (*UNDERSTAT_LEAGUES, since))
+        rows = _rows(duck_con, sql, (*_UNDERSTAT_SCOPE_LEAGUES, since))
         affected = int(rows[0][0]) if rows else 0
     return {
         "last_success_at": last_ok,
@@ -298,8 +372,14 @@ def supply_chain_report(
     duck_con: DuckCon | None,
     *,
     bridge: Mapping[str, object] | None = None,
+    deep_datasets: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """各层发布事实与水位（只读）；``bridge``=研究库身份面状态（编排层供入）。"""
+    """
+    各层发布事实与水位（只读）。
+
+    ``bridge``=研究库身份面状态、``deep_datasets``=源T 深端点数据集名——均
+    由编排层供入（本模块不 import ingest 的取数函数）。
+    """
     publications = latest_publications(conn)
     gold = gold_reader.read_gold_meta(store)
     silver = dataset_meta(store, JC_PROVIDER, "jc_sp_change_event")
@@ -333,12 +413,12 @@ def supply_chain_report(
             **silver,
             "bronze_anchor_current": current_anchor,
             "stale": silver_stale,
-            "pending_ids": silver.get("pending_ids"),
+            "pending_match_counts": silver.get("pending_match_counts"),
         },
         "hhad_gold": {**hhad, "stale_vs_bridge": hhad_stale},
         "identity_bridge": bridge_state,
         "elo": _elo_watermark(duck_con),
         "xg_supply": _xg_supply(duck_con),
-        "sweden": _league_coverage(duck_con),
+        "sweden": _league_coverage(store, duck_con, deep_datasets),
         "understat": _understat(conn, duck_con),
     }

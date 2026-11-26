@@ -11,8 +11,9 @@
 - 独立结算佐证 = 非 ``srct`` 的正式赛果或体彩官方完场（按官方 MatchCode
   对齐）× 目标 sid 终场——比分帮助定位冲突，不单独证明身份；
 - 判定：``confirmed``（独立双侧证明，保留）/ ``corroborated``（别名依赖
-  但独立结算相符=事后确认）/ ``disputed``（别名依赖且独立结算不符=隔离
-  候选）/ ``unverified``（别名依赖且无比分=暂留待核）。
+  但独立结算相符——**仍只是候选**，比分可作人工晋升别名的证据）/
+  ``disputed``（别名依赖且独立结算不符=隔离候选）/ ``unverified``（别名
+  依赖且无比分=暂留待核）。
 
 只读不写：落盘复核走 ``sync_fixture_links(scan_all=True)`` +
 ``verify_link_evidence``（CLI ``identity-audit --apply``）。非自身
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping, Sequence
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping
@@ -41,9 +42,6 @@ VERDICTS = (
     "ambiguous",
     "manual",
 )
-
-#: 重解析只靠字面名/人工别名都到不了当前 sid 的情形（=旧链依赖不可证别名）
-_ALIAS_DEPENDENT = ("single_side", "unresolved", "other_sid", "ambiguous_candidates")
 
 
 class LinkReview(TypedDict):
@@ -92,6 +90,7 @@ class InventoryReport(TypedDict):
     degraded: bool
     applied: dict[str, object] | None
     affected_read_ports: list[AffectedReadPort]
+    binding_freeze: dict[str, Any]
 
 
 def _verdict(identity: mapping.SrctIdentity, recheck: str, score: str) -> str:
@@ -99,9 +98,10 @@ def _verdict(identity: mapping.SrctIdentity, recheck: str, score: str) -> str:
     链判定（证据优先于当前行状态）。
 
     字面双侧/人工别名双侧/人工链=独立双侧证明，直接 ``confirmed``（行若尚未
-    确认，``--apply`` 重解析会落确认）；其余看当前身份态与独立结算——已
-    确认（结算佐证或既有确认随链存活）=``corroborated``，独立结算不符=
-    ``disputed``，无比分=``unverified``。
+    确认，``--apply`` 重解析会落确认）。其余（旧链依赖来源不可证的别名）看
+    当前身份态与独立结算：既有确认随链存活=``corroborated``；候选且独立
+    结算相符=``corroborated``——**仍只是候选**（比分不确认身份），但可作
+    人工晋升别名的证据；不符=``disputed``（隔离）；无比分=``unverified``。
     """
     if recheck == "manual":
         return "manual"
@@ -233,6 +233,9 @@ def review_links(
     ]
     summary["links_total"] = len(links)
     summary["aliases_untrusted"] = sum(1 for a in aliases if not a["manual_present"])
+    frozen = conn.execute(
+        "SELECT tag, count(*) AS n FROM team_alias_freeze GROUP BY tag ORDER BY tag"
+    ).fetchall()
     return InventoryReport(
         links=links,
         aliases=aliases,
@@ -240,6 +243,12 @@ def review_links(
         degraded=duck_con is None,
         applied=None,
         affected_read_ports=[],
+        # 续修规格「冻结复审时的队名绑定和结果账」：迁移 v73 落的绑定快照
+        # （结果账=draw_results，本板任何路径都不改写它）
+        binding_freeze={
+            "tags": {str(row["tag"]): int(row["n"]) for row in frozen},
+            "results_ledger": "draw_results（未改写；修订走 ADR-0001 更正协议）",
+        },
     )
 
 
@@ -250,12 +259,13 @@ def _score_check(
     goals: Mapping[str, tuple[int | None, int | None]],
     official: Mapping[int, tuple[int, int]],
 ) -> str:
-    """独立结算 × 目标 sid 终场（ok/mismatch/none）。"""
+    """独立结算 × 目标 sid 终场（ok/mismatch/none；判定走 mapping 单一谓词）。"""
     result = mapping.independent_result(conn, fixture_id) or official.get(fixture_id)
     final = goals.get(sid)
-    if result is None or final is None or None in final:
+    if final is None or None in final:
         return "none"
-    return "ok" if final == result else "mismatch"
+    check = mapping.settlement_check(result, cast("tuple[int, int]", final))
+    return "none" if check == "unsettled" else check
 
 
 def _alias_review(

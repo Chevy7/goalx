@@ -993,10 +993,12 @@ def test_strict_readport_and_verify_evidence(db) -> None:
     counts = mapping.verify_link_evidence(db, con)
     con.close()
     # 批 1：全链核验——直链 s1 无 universe 行=unsettled（确认不受影响）；
-    # 单侧链 s2 由独立赛果（source=jc）事后确认
+    # 单侧链 s2 与独立赛果（source=jc）相符只记 score_check，**仍不确认**
+    # （比分只定位冲突，不确认身份）
     assert (counts["links"], counts["ok"], counts["unsettled"]) == (2, 1, 1)
-    assert counts["confirmed_by_settlement"] == 1
-    assert mapping.srct_sid_for_fixture_strict(db, fid_single) == "s2"
+    assert (counts["confirmed"], counts["pending"]) == (1, 1)
+    assert mapping.srct_sid_for_fixture_strict(db, fid_single) is None
+    assert mapping.srct_identity(db, fid_single).state == "candidate"
     meta = json.loads(
         db.execute(
             "SELECT meta FROM source_match_links WHERE fixture_id = ?", (fid_single,)
@@ -1062,7 +1064,7 @@ def test_link_state_counts_candidate_gate(db) -> None:
 
 
 def test_score_check_survives_resync_same_sid(db) -> None:
-    """批 5 correctness F1：sync 重解同 sid 链不抹佐证标注；换 sid 才作废。"""
+    """批 5 correctness F1：sync 重解同 sid 链不抹结算核对标注；换 sid 才作废。"""
     fid = seed_fixture(db)
     _link(db, fid, "s1", "kickoff_exact", {})
     db.execute(
@@ -1081,9 +1083,15 @@ def test_score_check_survives_resync_same_sid(db) -> None:
         " '2026-09-13 03:00:00', 2, 1)"  # 北京墙钟（KICKOFF_UTC=09-12 19:00Z）
     )
     mapping.verify_link_evidence(db, con)
-    assert mapping.srct_sid_for_fixture_strict(db, fid) == "s1"
-    # 晚间定拍重解（同 sid）：佐证标注存活，strict 读口不整夜返 None
+    assert mapping.srct_sid_for_fixture_strict(db, fid) is None  # 比分相符不确认
+    # 晚间定拍重解（同 sid）：核对标注存活（换 sid 才作废）。本例 universe
+    # 双侧字面名同向 → 重解成 primary_key，**由双方球队身份**确认（非比分）
     mapping.sync_fixture_links(db, con)
+    row = db.execute(
+        "SELECT method, evidence, meta FROM source_match_links WHERE fixture_id = ?",
+        (fid,),
+    ).fetchone()
+    assert (row["method"], row["evidence"]) == ("primary_key", "names")
     assert mapping.srct_sid_for_fixture_strict(db, fid) == "s1"
     meta = json.loads(
         db.execute(

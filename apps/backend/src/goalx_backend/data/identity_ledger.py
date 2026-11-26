@@ -19,9 +19,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from goalx_backend.data.identity_repair import batch5_observe_path
 
@@ -64,14 +65,16 @@ def next_cron_after(cron: str, now: datetime) -> str | None:
     """
     5 段 cron（Asia/Shanghai）在 ``now`` 之后的下一个触发时刻（UTC ISO）。
 
-    只支持本模块用到的形态：``分 时 * * 星期``（星期 0-7，cron 口径
-    0=周日；支持 ``*``）。其余形态返回 None（不猜）。逐分钟步进上限 8 天。
+    只支持本模块用到的形态：``分 时 * * 星期``（小时可为逗号列表；星期
+    0-7，cron 口径 0=周日；星期支持 ``*``）。其余形态返回 None（不猜）。
+    逐分钟步进上限 8 天。
     """
     parts = cron.split()
     if len(parts) != _CRON_FIELDS:
         return None
-    minute, hour, _dom, _mon, dow = parts
-    if not (minute.isdigit() and hour.isdigit()):
+    minute, hours, _dom, _mon, dow = parts
+    hour_values = hours.split(",")
+    if not (minute.isdigit() and all(value.isdigit() for value in hour_values)):
         return None
     allowed_days: tuple[int, ...]
     if dow == "*":
@@ -85,9 +88,10 @@ def next_cron_after(cron: str, now: datetime) -> str | None:
     )
     for _ in range(8 * _MINUTES_PER_DAY):
         cron_weekday = (moment.weekday() + 1) % _DAYS_PER_WEEK  # 周一=0 → cron 周一=1
-        if cron_weekday in allowed_days and (moment.hour, moment.minute) == (
-            int(hour),
-            int(minute),
+        if (
+            cron_weekday in allowed_days
+            and moment.minute == int(minute)
+            and (moment.hour in {int(value) for value in hour_values})
         ):
             return moment.astimezone(UTC).isoformat()
         moment += timedelta(minutes=1)
@@ -101,6 +105,28 @@ def read_ledger(store_root: Path, day: str) -> dict[str, Any] | None:
         loaded: object = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
+
+
+def recompute_report_path(store_root: Path, through_day: str) -> Path:
+    """期末隔离复算报告路径（``reports/batch5-observe/recompute-{截至日}.json``）。"""
+    return batch5_observe_path(store_root, f"recompute-{through_day}")
+
+
+def latest_recompute(store_root: Path) -> dict[str, Any] | None:
+    """最近一份期末复算报告（无=None；坏读=按「复算未对平」的保守口径返回标记）。"""
+    reports = sorted(
+        batch5_observe_path(store_root, "x").parent.glob("recompute-*.json")
+    )
+    if not reports:
+        return None
+    try:
+        loaded: object = json.loads(reports[-1].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {
+            "through_day": reports[-1].stem.removeprefix("recompute-"),
+            "consistent": False,
+        }
     return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
 
 
@@ -154,7 +180,9 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
     """
     green: list[str] = []
     restarts: list[dict[str, Any]] = []
-    lifecycles: list[dict[str, Any]] = []
+    # 一场新售会从首见日起连续多日续记，走完后在某一日的账上标记 complete——
+    # 按 jc_match_id 去重，取最先标记 complete 的那一天
+    lifecycles: dict[str, dict[str, Any]] = {}
     scanning = True
     cursor = datetime.fromisoformat(day) + timedelta(days=1)
     for _ in range(60):
@@ -170,19 +198,34 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
             continue
         if scanning:
             green.append(current)
-            lifecycles.extend(
-                {"day": current, **row} for row in _complete_lifecycles(evidence)
-            )
+            for row in _complete_lifecycles(evidence):
+                lifecycles.setdefault(
+                    str(row.get("jc_match_id")), {"day": current, **row}
+                )
     weekdays = {datetime.fromisoformat(d).weekday() for d in green}  # 周一=0
     weekend = SATURDAY in weekdays and SUNDAY in weekdays
+    # 期末隔离复算未对平=会传播的错误尚未隔离/修正：结案门不开（修正后
+    # 连续窗须重新起算，见 ``recompute`` 读数）
+    recompute = latest_recompute(store_root)
+    recompute_ok = recompute is None or bool(recompute.get("consistent"))
     return {
         "through_day": day,
         "green_days": green,
         "consecutive_green": len(green),
         "weekend_covered": weekend,
-        "lifecycles": lifecycles,
+        "lifecycles": list(lifecycles.values()),
         "restarts": restarts,
-        "closure_ready": len(green) >= CLOSURE_DAYS and weekend and bool(lifecycles),
+        "recompute": (
+            {
+                "through_day": recompute.get("through_day"),
+                "consistent": bool(recompute.get("consistent")),
+            }
+            if recompute is not None
+            else None
+        ),
+        "closure_ready": (
+            len(green) >= CLOSURE_DAYS and weekend and bool(lifecycles) and recompute_ok
+        ),
     }
 
 
@@ -197,3 +240,254 @@ def _complete_lifecycles(evidence: dict[str, Any] | None) -> list[dict[str, Any]
         for row in cast("list[object]", rows)
         if isinstance(row, dict)
     ]
+
+
+def cron_matches_weekday(cron: str, day: str) -> bool:
+    """Cron 的星期位是否覆盖 ``day``（``*`` 恒真；cron 口径 0=周日）。"""
+    dow = cron.split()[4]
+    if dow == "*":
+        return True
+    cron_weekday = (datetime.fromisoformat(day).weekday() + 1) % _DAYS_PER_WEEK
+    return dow.isdigit() and int(dow) % _DAYS_PER_WEEK == cron_weekday
+
+
+# ---------------------------------------------------------------------------
+# 关键定拍与日账装配（纯函数；取数由编排层经各属主读口完成）
+
+
+#: 日账必核的关键定拍：``(任务名, cron)``。cron 须与 serve 实际装配逐项相等
+#: （注册表 + 手写组合面——测试钉住，防两处漂移）。周定拍只在其 cron 的
+#: 星期几对应的封账日要求当日有证据。
+REQUIRED_RUNS: tuple[tuple[str, str], ...] = (
+    ("srct-night", "0 1 * * *"),
+    ("srct-remat", "10 8 * * *"),
+    ("identity-reconcile", "15 8,13 * * *"),
+    ("gold-rebuild", "40 8 * * *"),
+    ("draw-results-sync", "*/30 0-5,18-23 * * *"),
+    ("jc-silver-rebuild", "40 3 * * 2"),
+)
+
+
+class BronzeIdSets(TypedDict):
+    """JC SP bronze 的身份对账集合（``jc_srct_identity.bronze_id_sets`` 形状）。"""
+
+    ids: set[str]
+    skipped: set[str]
+    first_seen: dict[str, str]
+    last_change: dict[str, str]
+    by_play: dict[str, set[str]]
+
+
+class LedgerFacts(TypedDict, total=False):
+    """日账各步读出的事实；缺键=该步未读出（门计 1，不计通过）。"""
+
+    bronze: BronzeIdSets
+    face_ids: set[str]
+    silver: dict[str, set[str]]
+    lifecycle: list[dict[str, Any]]
+    runs: dict[str, Any]
+    unaccounted: int
+    queue: dict[str, list[Any]]
+    untrusted: list[tuple[int, str]]
+    odds_api: dict[str, int]
+    links: dict[str, int]
+    understat: dict[str, object]
+    supply_chain: dict[str, Any]
+
+
+def runs_of_day(
+    *,
+    evidence: Mapping[str, str | None],
+    day: str,
+    start: str,
+    end: str,
+) -> dict[str, Any]:
+    """
+    关键定拍的计划与实际证据：逐项列窗口内最近证据时刻；漏跑具名。
+
+    ``evidence``=各定拍的 append-only 证据时刻（发布账行/夜班摘要等；
+    ``None``=没有任何记录）。**不读会被下一拍覆盖的最新状态戳**——08:50
+    封账时它已是当天早上的那一拍，会把每天都误报成漏跑。
+    """
+    rows: list[dict[str, Any]] = []
+    for name, cron in REQUIRED_RUNS:
+        last = evidence.get(name)
+        ran = last is not None and start <= last < end
+        rows.append(
+            {
+                "task": name,
+                "planned_cron": cron,
+                "required": cron_matches_weekday(cron, day),
+                "last_evidence_at": last if ran else None,
+                "ran": ran,
+            }
+        )
+    return {
+        "runs": rows,
+        "missed": [
+            str(row["task"]) for row in rows if row["required"] and not row["ran"]
+        ],
+    }
+
+
+def ledger_ids(
+    bronze: BronzeIdSets,
+    face_ids: set[str],
+    day: str,
+    start: str,
+    end: str,
+) -> dict[str, Any]:
+    """官方 ID 按集合核对：漏掉/多出的成员逐个具名；当日新 ID 与晚到各自留痕。"""
+    new_ids = sorted(
+        (mid, seen) for mid, seen in bronze["first_seen"].items() if start <= seen < end
+    )
+    return {
+        "bronze": len(bronze["ids"]),
+        "face": len(face_ids),
+        "skipped": len(bronze["skipped"]),
+        "missing_in_face": sorted(bronze["ids"] - face_ids - bronze["skipped"]),
+        "extra_in_face": sorted(face_ids - bronze["ids"]),
+        "new_in_day": [
+            {"jc_match_id": mid, "first_seen_at": seen, "in_face": mid in face_ids}
+            for mid, seen in new_ids
+        ],
+        # 跨午夜迟到：按事件一侧的当地日（末次变价北京日）与归档事实（首见）复核
+        "late_arrivals": [
+            {"jc_match_id": mid, "first_seen_at": seen, "event_day": event}
+            for mid, seen in new_ids
+            if (event := bronze["last_change"].get(mid)) and event < day
+        ],
+    }
+
+
+def ledger_pending_sync(
+    bronze: BronzeIdSets,
+    silver: Mapping[str, set[str]],
+    *,
+    cron: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """正常待同步 ID（最新 Bronze 有玩法清单、Silver 零事件）：首见/原因/下一重试。"""
+    retry = next_cron_after(cron, now)
+    out: dict[str, Any] = {}
+    for play, bronze_play in bronze["by_play"].items():
+        waiting = sorted(bronze_play - silver.get(play, set()))
+        out[play] = {
+            "count": len(waiting),
+            "ids": waiting[:200],
+            "first_seen": {mid: bronze["first_seen"].get(mid) for mid in waiting[:200]},
+            "reason": "bronze 有该玩法清单但 silver 零事件（待五玩法 Silver 周重建）",
+            "next_retry_at": retry,
+        }
+    return out
+
+
+def ledger_gates(facts: LedgerFacts, ids: Mapping[str, Any] | None) -> dict[str, int]:
+    """五道日门：缺证据的步骤断为 1（不默认 0）。"""
+    untrusted = facts.get("untrusted")
+    odds_api = facts.get("odds_api")
+    runs = facts.get("runs")
+    return {
+        "new_id_disposal_gap": (
+            len(ids["missing_in_face"]) + len(ids["extra_in_face"])
+            if ids is not None and ids.get("bronze") is not None
+            else 1
+        ),
+        "untrusted_into_strict_consumers": len(untrusted)
+        if untrusted is not None
+        else 1,
+        # 零请求日须 HTTP 尝试与 raw 工件两口径同为 0（有工件无预留=未声明外呼）
+        "odds_api_http_attempts": (
+            odds_api.get("outbound", odds_api["http_attempts"])
+            if odds_api is not None
+            else 1
+        ),
+        "unaccounted_miss_rows": facts.get("unaccounted", 1),
+        "missed_required_runs": len(runs["missed"]) if runs is not None else 1,
+    }
+
+
+def ledger_evidence(
+    facts: LedgerFacts,
+    errors: list[str],
+    *,
+    day: str,
+    now: datetime,
+    store_root: Path,
+    pending_cron: str,
+) -> dict[str, Any]:
+    """把各步读出的事实装订成日账（各键即晨检/结案窗读取的契约）。"""
+    start, end = day_bounds_utc(day)
+    bronze = facts.get("bronze")
+    face_ids = facts.get("face_ids")
+    ids: dict[str, Any] | None = None
+    if bronze is not None and face_ids is not None:
+        ids = ledger_ids(bronze, face_ids, day, start, end)
+    else:
+        errors.append("ids: bronze/face 未读出，无法按集合核对")
+    pending_sync: dict[str, Any] = {}
+    silver = facts.get("silver")
+    if bronze is not None and silver is not None:
+        pending_sync = ledger_pending_sync(bronze, silver, cron=pending_cron, now=now)
+    lifecycle = facts.get("lifecycle") or []
+    queue = facts.get("queue") or {}
+    supply = facts.get("supply_chain") or {}
+    return {
+        "schema_version": LEDGER_VERSION,
+        "generated_at": now.isoformat(timespec="seconds"),
+        "business_date": day,
+        "window": {
+            "start_utc": start,
+            "end_utc": end,
+            "consecutive_green_days_before": green_streak_before(store_root, day),
+        },
+        "complete": not errors,
+        "errors": errors,
+        "releases": supply.get("publications"),
+        "runs": facts.get("runs"),
+        "ids": ids,
+        "pending_sync": pending_sync,
+        "odds_api": facts.get("odds_api"),
+        "links": facts.get("links"),
+        "untrusted_consumer_links": [
+            {"fixture_id": fid, "state": state}
+            for fid, state in facts.get("untrusted") or []
+        ],
+        "queue": {key: len(value) for key, value in queue.items()},
+        "lifecycle": {
+            "rows": lifecycle,
+            "complete": [row for row in lifecycle if row["complete"]],
+        },
+        "understat": facts.get("understat"),
+        "supply_chain": supply,
+        "gates": ledger_gates(facts, ids),
+    }
+
+
+def diff_ids(
+    produced: Mapping[Any, tuple[Any, ...]],
+    recomputed: Mapping[Any, tuple[Any, ...]],
+) -> dict[str, Any]:
+    """期末逐 ID 对账：两侧并集；缺一侧或结果不同都算差异，样本两侧并列。"""
+    keys = sorted(set(produced) | set(recomputed), key=str)
+    different = [key for key in keys if produced.get(key) != recomputed.get(key)]
+    return {
+        "ids": len(keys),
+        "equal": len(keys) - len(different),
+        "different": len(different),
+        "different_keys": [str(key) for key in different],  # 全量（隔离动作的输入）
+        "samples": [
+            {
+                "key": str(key),
+                "published": [
+                    None if value is None else str(value)
+                    for value in produced.get(key, ())
+                ],
+                "recomputed": [
+                    None if value is None else str(value)
+                    for value in recomputed.get(key, ())
+                ],
+            }
+            for key in different[:50]
+        ],
+    }

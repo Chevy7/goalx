@@ -51,7 +51,6 @@ _BEIJING = timezone(timedelta(hours=8))
 _TTG_OUTCOMES = jc.TTG_KEYS
 _CRS_OUTCOMES = jc.CRS_KEYS
 _HAFU_OUTCOMES = jc.HAFU_KEYS
-_PLAYTYPES = ("had", "hhad", "ttg", "crs", "hafu")
 
 _SCHEMA = pa.schema(
     [
@@ -92,9 +91,9 @@ class SilverJcSpReport:
     same_minute_conflicts: int = 0  # 同 published_at 多行组数（并列规则触发面）
     trajectories: int = 0  # 至少一条事件的 (场×玩法×档位) 轨迹数
     built_at: str = ""
-    #: 待同步 ID（续修批 2d）：最新 bronze 里该玩法有清单、却零事件落面的
-    #: 场数——区分「缺数据」与「加工延迟」
-    pending_ids: dict[str, int] = field(default_factory=dict)
+    #: 待同步场数（续修批 2d，逐玩法）：最新 bronze 里该玩法有清单、却零事件
+    #: 落面的场数——区分「缺数据」与「加工延迟」（具体 ID 清单见身份日账）
+    pending_match_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _published_ms(update_date: object, update_time: object) -> int | None:
@@ -296,7 +295,7 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
     ttg_rows: list[dict[str, object]] = []
     crs_rows: list[dict[str, object]] = []
     hafu_rows: list[dict[str, object]] = []
-    with_list: dict[str, set[str]] = {play: set() for play in _PLAYTYPES}
+    with_list: dict[str, set[str]] = {play: set() for play in jc.PLAYTYPES}
     for match_id in sorted(latest):
         bronze = latest[match_id]
         report.matches += 1
@@ -304,7 +303,7 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
         if not isinstance(payload, dict):
             continue
         odds_history = cast("dict[str, object]", payload.get("oddsHistory") or {})
-        for play in _PLAYTYPES:
+        for play in jc.PLAYTYPES:
             if odds_history.get(f"{play}List"):
                 with_list[play].add(match_id)
         base = {
@@ -373,9 +372,9 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
         + report.bad_time_rows
     )
     report.unexplained_gap = report.source_rows - accounted
-    for play in _PLAYTYPES:
+    for play in jc.PLAYTYPES:
         emitted = {str(r["match_id"]) for r in rows_out if r["playtype"] == play}
-        report.pending_ids[play] = len(with_list[play] - emitted)
+        report.pending_match_counts[play] = len(with_list[play] - emitted)
     root = store.silver_path(jc.JC_PROVIDER, SP_EVENT_DATASET)
     silver.write_dataset_file(root, rows_out, _SCHEMA)
     silver.write_dataset_meta(
@@ -393,7 +392,7 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
             "heartbeat_dropped": report.heartbeat_dropped,
             "bad_time_rows": report.bad_time_rows,
             "unexplained_gap": report.unexplained_gap,
-            "pending_ids": report.pending_ids,
+            "pending_match_counts": report.pending_match_counts,
             # 实际输入的 Bronze 锚（size:mtime）：供应链水位据此判 Silver 陈旧
             "bronze_anchor": store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET),
         },

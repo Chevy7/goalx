@@ -392,6 +392,9 @@ erDiagram
     strategy_versions {
         INTEGER id PK
     }
+    team_alias_freeze {
+        INTEGER id PK
+    }
     team_aliases {
         INTEGER id PK
     }
@@ -585,6 +588,24 @@ erDiagram
 `build_publications`（v74）是策略产物的发布账：每次发布尝试一行，让位/失败如实
 留账，`inputs` 记实际输入版本、`backlog` 记该层积压——晨检与日报据此发布各层
 实际水位（`data/publications.py`）。
+
+`team_alias_freeze`（v73）是复审时点队名绑定的 append-only 快照：存量复核只改「谁能
+参与匹配」，绑定行与其来源原样保留；`data/identity_audit.py` 只读出证。
+
+<!-- schema-doc:BEGIN:table:team_alias_freeze -->
+#### `team_alias_freeze`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `tag` | TEXT | NOT NULL |
+| `team_id` | INTEGER | NOT NULL |
+| `alias` | TEXT | NOT NULL |
+| `source` | TEXT | NOT NULL |
+| `frozen_at` | TEXT | NOT NULL |
+
+append-only 触发器：`team_alias_freeze_no_delete`、`team_alias_freeze_no_update`
+<!-- schema-doc:END:table:team_alias_freeze -->
 
 <!-- schema-doc:BEGIN:table:build_publications -->
 #### `build_publications`

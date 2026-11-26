@@ -49,6 +49,7 @@ def seed_fixture(
     home: str = "甲队",
     away: str = "乙队",
     official_id: str | None = "2040001",
+    code: str = "周三001",
 ) -> int:
     """复审反例同构场：固定业务日（活窗由测试显式声明）+ 官方 MatchCode。"""
     competition = fx_store.upsert_competition(db, "英超", tier=Tier.TIER1)
@@ -62,7 +63,7 @@ def seed_fixture(
     db.execute(
         "INSERT INTO match_codes (fixture_id, kind, business_date, code,"
         " source_match_id) VALUES (?, 'jingcai', ?, ?, ?)",
-        (fid, BUSINESS_DATE, "周三001", official_id),
+        (fid, BUSINESS_DATE, code, official_id),
     )
     db.commit()
     return fid
@@ -185,20 +186,24 @@ def test_independent_evidence_confirms_and_true_match_is_supplied(db) -> None:
     con.close()
 
 
-def test_settlement_corroboration_is_post_hoc_only(db) -> None:
-    """单侧候选被独立官方完场佐证：事后同场可读，佐证到达前的决策时刻仍待核。"""
+def test_score_match_never_confirms_a_single_side_candidate(db) -> None:
+    """续修规格「单侧、同刻或比分相同只产生候选」：独立终场比分恰好相符也不
+    确认（复审反例：同主队同开球的错场因官方 2:0 恰好相等被误确认）。"""
     fid = seed_fixture(db)
-    con = duck_universe([("s1", "甲队", "乙队B", "2026-11-26 01:00:00", 2, 0)])
+    con = duck_universe([("wrong", "甲队", "丙队", "2026-11-26 01:00:00", 2, 0)])
     sync(db, con, now=T0)
     assert mapping.srct_identity(db, fid).state == "candidate"
-    official_result(db, fid, 2, 0)
+    official_result(db, fid, 2, 0)  # 真场恰好也是 2:0
     counts = mapping.verify_link_evidence(db, con, now=T2)
-    assert counts["confirmed_by_settlement"] == 1
-    assert mapping.srct_identity(db, fid).sid == "s1"  # 事后同场查询可用
-    assert mapping.srct_identity(db, fid, as_of=T1).state == "candidate"  # 锚前待核
-    assert mapping.srct_identity(db, fid, as_of=T2).sid == "s1"
-    # 佐证不产别名：下一场同名变体仍是候选，不得借本轮自证
-    assert link_row(db, fid)["confirmed_at"] == T2
+    assert (counts["ok"], counts["confirmed"], counts["pending"]) == (1, 0, 1)
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.reason) == ("candidate", "single_side")
+    assert mapping.srct_identity(db, fid, as_of=T3).sid is None  # 任何时刻都读不到
+    assert link_row(db, fid)["confirmed_at"] is None
+    # 再同步一轮：仍是单侧候选，不产别名、不升双侧（复审的两轮反例）
+    stats = sync(db, con, now=T3)
+    assert stats.srct_alias_pairs == []
+    assert link_row(db, fid)["method"] == "kickoff_exact"
     con.close()
 
 
@@ -315,4 +320,86 @@ def test_research_readport_states(db, state: str, expected: tuple) -> None:
     identity = mapping.srct_identity(db, fid)
     assert identity.state == state
     assert mapping.srct_sid_for_research(db, fid) == expected
+    con.close()
+
+
+def test_evidence_label_follows_the_side_that_needed_an_alias(db) -> None:
+    """依据标注与变体尝试顺序无关：字面双侧可解=names（该队同时注入了人工别名
+    也不改）；任一侧须经人工别名才命中=manual_alias。"""
+    literal = seed_fixture(db)
+    via_alias = seed_fixture(
+        db, home="丙队", away="丁队", official_id="2040002", code="周三002"
+    )
+    teams = {
+        name: int(
+            db.execute(
+                "SELECT id FROM teams WHERE canonical_name = ?", (name,)
+            ).fetchone()[0]
+        )
+        for name in ("甲队", "乙队", "丙队", "丁队")
+    }
+    con = duck_universe(
+        [TRUE, ("s2", "丙队旧名", "丁队旧名", "2026-11-26 01:00:00", 0, 0)]
+    )
+    aliases = {
+        teams["甲队"]: {"甲队旧名"},  # 字面名可解的队也带着别名
+        teams["丙队"]: {"丙队旧名"},
+        teams["丁队"]: {"丁队旧名"},
+    }
+    sync(db, con, aliases=aliases, now=T0)
+    row = link_row(db, literal)
+    assert (row["method"], row["evidence"]) == ("primary_key", "names")
+    row = link_row(db, via_alias)
+    meta = json.loads(row["meta"])
+    assert (row["method"], row["evidence"]) == ("primary_key", "manual_alias")
+    assert (meta["home_variant"], meta["away_variant"]) == ("丙队旧名", "丁队旧名")
+    con.close()
+
+
+def test_manual_adjudication_is_never_overridden_by_machine(db) -> None:
+    """人工裁决链：自动同步不覆写不撤除（universe 对该场解析出单侧候选也不
+    盖）；独立结算不符只记 meta.score_check、不动确认——改判走人工。"""
+    fid = seed_fixture(db)
+    con = duck_universe(
+        [
+            WRONG,  # 同主队同开球的单侧候选
+            ("adj", "别队", "另队", "2026-11-26 01:00:00", 1, 1),  # 人工链目标 1:1
+        ]
+    )
+    mapping.link_fixture_sid(db, fid, "adj", method="manual", now=T0)
+    sync(db, con, now=T1)
+    row = link_row(db, fid)
+    assert (row["method"], row["source_match_id"], row["confirmed_at"]) == (
+        "manual",
+        "adj",
+        T0,
+    )
+    official_result(db, fid, 2, 0)  # 官方完场与目标终场不符
+    counts = mapping.verify_link_evidence(db, con, now=T2)
+    assert (counts["mismatch"], counts["confirmed"], counts["rejected"]) == (1, 1, 0)
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.sid) == ("confirmed", "adj")
+    assert json.loads(link_row(db, fid)["meta"])["score_check"] == "mismatch"
+    con.close()
+
+
+def test_isolation_revokes_confirmation_and_keeps_history(db) -> None:
+    """期末复算隔离：确认撤回为候选（严格读口即刻取不到）、留版本；as-of 复原
+    隔离前的已确认身份；同输入再同步按当前证据重新确认（时刻重新起算）。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)
+    assert mapping.isolate_links(
+        db, [fid, 999], reason="recompute mismatch", now=T2
+    ) == [fid]  # 无链行的跳过
+    assert mapping.isolate_links(db, [fid], reason="again", now=T2) == []  # 已是候选
+    current = mapping.srct_identity(db, fid)
+    assert (current.state, current.sid) == ("candidate", None)
+    assert mapping.srct_identity(db, fid, as_of=T1).sid == "true"  # 隔离前
+    assert [
+        (v["reason"], v["confirmed_at"]) for v in mapping.link_versions(db, fid)
+    ] == [("linked", T0), ("demoted_candidate", None)]
+    sync(db, con, now=T3)
+    again = mapping.srct_identity(db, fid)
+    assert (again.state, again.sid, again.confirmed_at) == ("confirmed", "true", T3)
     con.close()

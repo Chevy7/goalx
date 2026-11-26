@@ -2261,16 +2261,20 @@ def _cmd_delay_audit(
         def provide(
             home: str, away: str, kickoff_utc: str, selection: str
         ) -> tuple[float, str, str] | None:
-            # 身份边界（批 1）：只认已确认链，不走桥内单侧兜底
+            # 身份边界（批 1）：本命令=**明确标记的历史研究**（预注册审计的
+            # 首跑/复跑）——已确认链给 sid；只有完全无链行才走桥内旧两步
+            # 兜底（旧报表可复现）；候选/拒绝/歧义不取价、不兜底
+            sid, allow_fallback = mapping.research_sid_for_fixture_key(
+                conn, home, away, kickoff_utc
+            )
             return clv_mod.srct_closing_prob(
                 duck_face,
                 home,
                 away,
                 kickoff_utc,
                 selection,
-                sid=mapping.confirmed_sid_for_fixture_key(
-                    conn, home, away, kickoff_utc
-                ),
+                sid=sid,
+                allow_fallback=allow_fallback,
             )
 
         close_provider = provide
@@ -2667,17 +2671,28 @@ def _cmd_identity_closure() -> None:
 
 def _cmd_identity_recompute(args: argparse.Namespace) -> None:
     """期末隔离全量复算（续修批 3）：快照上强制全量重建，逐 ID 对账。"""
-    report = tasks.identity_recompute_audit()
+    report = tasks.identity_recompute_audit(isolate=args.isolate)
     if args.out:
         Path(args.out).write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
     summary = {
+        "through_day": report["through_day"],
         "consistent": report["consistent"],
         "catalog_different": report["catalog"]["different"],
         "links_different": report["run_links_and_strategy_reads"]["different"],
+        "isolated": report["isolated_fixture_ids"],
+        "closure_ready": report["closure"]["closure_ready"],
     }
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_identity_at(args: argparse.Namespace) -> None:
+    """时点身份查询（续修规格 story 6）：当时有效的链接与可见报价证据（只读）。"""
+    if args.fixture is None and args.jc is None:
+        raise SystemExit("须给 --fixture 或 --jc 之一")
+    report = tasks.identity_at(fixture_id=args.fixture, jc_match_id=args.jc, at=args.at)
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
 def _cmd_mapping_audit(args: argparse.Namespace) -> None:
@@ -3724,6 +3739,18 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="期末隔离全量复算(续修批 3):快照上强制全量重建+逐ID对账",
     )
     irecompute.add_argument("--out", help="完整报告落盘路径(JSON)")
+    idat = sub.add_parser(
+        "identity-at",
+        help="时点身份查询(续修批 3):按 SaleStop/决策时刻查当时有效链接与可见报价",
+    )
+    idat.add_argument("--fixture", type=int, help="运行面 fixture_id")
+    idat.add_argument("--jc", help="官方 MatchCode")
+    idat.add_argument("--at", help="决策时刻(ISO)；缺省=现在")
+    irecompute.add_argument(
+        "--isolate",
+        action="store_true",
+        help="未对平时把运行面上发布为已确认、复算不再确认的链降回候选(显式运维动作)",
+    )
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"
     )
@@ -4227,6 +4254,7 @@ def main(argv: list[str] | None = None) -> int:
         "mapping-sync": lambda: _cmd_mapping_sync(args),
         "mapping-audit": lambda: _cmd_mapping_audit(args),
         "identity-audit": lambda: _cmd_identity_audit(args),
+        "identity-at": lambda: _cmd_identity_at(args),
         "identity-closure": _cmd_identity_closure,
         "identity-recompute": lambda: _cmd_identity_recompute(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),

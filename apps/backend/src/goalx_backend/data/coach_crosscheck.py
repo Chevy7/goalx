@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from loguru import logger
 
 from goalx_backend.config import Settings, get_settings
-from goalx_backend.data import corpus_duckdb
+from goalx_backend.data import corpus_duckdb, mapping
 
 DEFAULT_WINDOW_DAYS = 45
 
@@ -148,18 +148,19 @@ def srct_coach_agreement(
         if con is None:
             return report
         raw_rows = con.execute(
-            """
-            SELECT CAST(d.kickoff AS DATE) AS day,
-                   f.home_team_id AS home_team_id,
-                   f.away_team_id AS away_team_id,
-                   d.home_coach AS home_coach,
-                   d.away_coach AS away_coach
-            FROM goalx.source_match_links l
-            JOIN goalx.fixtures f ON f.id = l.fixture_id
-            JOIN match_detail d ON d.sid = l.source_match_id
-            WHERE l.source = 'srct' AND l.status = 'linked'
-              AND l.confirmed_at IS NOT NULL
-            """
+            "\n".join(
+                (
+                    "SELECT CAST(d.kickoff AS DATE) AS day,",
+                    "       f.home_team_id AS home_team_id,",
+                    "       f.away_team_id AS away_team_id,",
+                    "       d.home_coach AS home_coach,",
+                    "       d.away_coach AS away_coach",
+                    "FROM goalx.source_match_links l",
+                    "JOIN goalx.fixtures f ON f.id = l.fixture_id",
+                    "JOIN match_detail d ON d.sid = l.source_match_id",
+                    "WHERE l.source = 'srct' AND " + mapping.CONFIRMED_LINK_SQL_ALIASED,
+                )
+            )
         ).fetchall()
     report["corpus_available"] = True
     report["srct_covered_matches"] = len(raw_rows)

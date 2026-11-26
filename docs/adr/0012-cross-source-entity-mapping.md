@@ -44,3 +44,22 @@ jc 台账 kickoff 与运行面 fixtures 不通约；clubelo 英文名映射挂�
 - 真树首跑（2026-09-27，195 场）：两轮 bootstrap 88→96 链、0 歧义、tier1 未映射
   11.9%→4.76%；余量=CorpusScope 外联赛（结构性）+一字变体（set-alias 人工补线）+
   语料窗口右缘（silver 重物化后自然补链）。
+
+## 2026-11-27 修订（srct-identity-followup 批 1）：确认四态与候选不自证
+
+复审在隔离库证实 §2 的两步键可被候选自证：单侧 `kickoff_exact` 链产出的别名
+在下一轮把同一链升为双侧 `primary_key`；用同一 sid 派生的源T 赛果又能给该链
+佐证。§2/§5 的兜底语义随之收窄：
+
+1. **链分四态**——`confirmed` / `candidate` / `rejected` / `ambiguous`
+   （`mapping.srct_identity`；运行库 v73 的 `confirmed_at`/`evidence` 两列 +
+   append-only `source_match_link_events` 版本留痕）。双侧名直链（字面名或
+   人工裁决别名）+ 同日立即确认；单侧 `kickoff_exact` 只是**候选**，仅能被
+   **独立来源**的结算佐证（非源T 的正式赛果、按官方 MatchCode 对齐的体彩
+   官方完场）事后确认——确认生效时刻晚于决策锚的，前向读口当时仍读作待核；
+   佐证不符即 `rejected`。
+2. **候选不自证**：候选不产出别名对、不校准开球、不供给正式赛果与价格；
+   变体组只注入人工裁决别名（`team_align.trusted_alias_sets`）。
+3. **§5 的查询期兜底改显式 opt-in**（`allow_fallback`），仅限明确标记的历史
+   研究用途；前向与正式消费一律走已确认读口，读口的拒绝不得被查询期的
+   单侧推断覆盖。

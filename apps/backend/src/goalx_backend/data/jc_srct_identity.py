@@ -2016,9 +2016,11 @@ def catalog_face_sids(rconn: sqlite3.Connection) -> dict[str, str]:
 
 
 def catalog_state(rconn: sqlite3.Connection) -> dict[str, Any]:
-    """研究库身份面状态（面版本/最近构建时刻）——供应链水位供入。"""
+    """研究库身份面状态（面版本/最近构建与运行时刻）——供应链水位供入。"""
     row = rconn.execute(
-        "SELECT last_build_at, stats FROM jc_srct_catalog_state WHERE id = 1"
+        """
+        SELECT last_build_at, last_run_at, stats FROM jc_srct_catalog_state WHERE id = 1
+        """
     ).fetchone()
     if row is None:
         return {}
@@ -2031,17 +2033,19 @@ def catalog_state(rconn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def catalog_rows(rconn: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
-    """身份面逐 ID 结果：官方 ID → (sid, 状态, strict, 比分核对)——期末对账用。"""
+    """身份面逐 ID 结果：官方 ID → (sid, 状态, strict, 比分核对, 确认生效时刻)。"""
     return {
         str(row["jc_match_id"]): (
             row["sid"],
             row["status"],
             row["strict"],
             row["score_check"],
+            row["confirmed_at"],
         )
         for row in rconn.execute(
             """
-            SELECT jc_match_id, sid, status, strict, score_check FROM jc_srct_catalog
+            SELECT jc_match_id, sid, status, strict, score_check, confirmed_at
+            FROM jc_srct_catalog
             """
         )
     }
@@ -2091,7 +2095,7 @@ def bronze_id_sets(store: CorpusStore) -> dict[str, Any]:
         "skipped": {sid for sid, r in latest.items() if not r["has_odds"]},
         "by_play": {
             play: {sid for sid, r in latest.items() if f"{play}List" in r["plays"]}
-            for play in ("had", "hhad", "ttg", "crs", "hafu")
+            for play in (name.removesuffix("List") for name in _PLAYTYPE_LISTS)
         },
         "first_seen": {sid: r["first_seen"] for sid, r in latest.items()},
     }

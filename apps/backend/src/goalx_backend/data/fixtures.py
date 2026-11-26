@@ -174,18 +174,15 @@ def jingcai_fixture_ids(conn: sqlite3.Connection) -> set[int]:
     }
 
 
-def jingcai_match_ids_for_business_date(
-    conn: sqlite3.Connection, business_date: str
-) -> dict[int, str]:
-    """业务日竞彩场 → 官方 MatchCode（fixture_id → source_match_id）。"""
+def jingcai_fixture_ids_by_match_id(conn: sqlite3.Connection) -> dict[str, int]:
+    """官方 MatchCode → fixture_id（带竞彩码的场次全集；SQL 归本包）。"""
     return {
-        int(row["fixture_id"]): str(row["source_match_id"])
+        str(row["source_match_id"]): int(row["fixture_id"])
         for row in conn.execute(
             """
             SELECT fixture_id, source_match_id FROM match_codes
-            WHERE kind = 'jingcai' AND business_date = ? AND source_match_id IS NOT NULL
-            """,
-            (business_date,),
+            WHERE kind = 'jingcai' AND source_match_id IS NOT NULL
+            """
         )
     }
 

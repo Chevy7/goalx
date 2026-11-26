@@ -2300,3 +2300,89 @@ def test_incremental_recheck_and_confirmation_time(tmp_path: Path) -> None:
     assert full["mode"] == "build"
     assert tuple(v2row(rconn, "801001")) == before
     rconn.close()
+
+
+def test_hhad_bridge_admission_reads_the_materialized_catalog(tmp_path: Path) -> None:
+    """续修批 2（研究路径端到端）：真实物化的身份面直接供 HHAD 桥读口——字面
+    双侧直链入面；单侧 tier3 链哪怕比分相符（strict=1）也不入（tier3 单侧推导
+    不进依赖方向的模型输入）；无佐证的派生链同样不入。"""
+    from goalx_backend.data.jc_hhad_features import load_bridge_links
+
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(  # tier1 字面双侧直链
+        duck_con,
+        "900001",
+        home="哈马比",
+        away="马尔默",
+        kickoff="2026-05-17 20:00:00",
+        league="瑞典超",
+        home_goals=4,
+        away_goals=1,
+    )
+    seed_jc(
+        store,
+        "800001",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+        score="4:1",
+    )
+    seed_catalog(  # tier3 单侧推导，比分相符
+        duck_con,
+        "900010",
+        home="埃尔夫斯堡",
+        away="哥德堡盖斯",
+        kickoff="2026-04-18 21:00:00",
+        league="瑞典超",
+        home_goals=2,
+        away_goals=0,
+    )
+    seed_jc(
+        store,
+        "800010",
+        home="埃尔夫斯堡",
+        away="尤尔加登",
+        league="瑞超",
+        home_id=21,
+        away_id=22,
+        dates=["2026-04-18"],
+        score="2:0",
+    )
+    seed_catalog(  # tier3 单侧推导，比分不符
+        duck_con,
+        "900011",
+        home="索尔纳",
+        away="米亚尔比",
+        kickoff="2026-04-19 21:00:00",
+        league="瑞典超",
+        home_goals=1,
+        away_goals=1,
+    )
+    seed_jc(
+        store,
+        "800011",
+        home="索尔纳",
+        away="哈尔姆斯塔德",
+        league="瑞超",
+        home_id=23,
+        away_id=24,
+        dates=["2026-04-19"],
+        score="0:0",
+    )
+    bridge = tmp_path / "research.db"
+    rconn = db.connect_research(bridge)
+    try:
+        ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    finally:
+        rconn.close()
+        duck_con.close()
+    links, audit = load_bridge_links(bridge)
+    assert links == {"800001": "900001"}
+    assert (audit["bridge_linked"], audit["bridge_included"]) == (3, 1)
+    # 800010：比分相符 strict=1，但 tier3 单侧推导不入；800011：比分不符
+    assert (audit["bridge_tier3_excluded"], audit["bridge_mismatch"]) == (1, 1)

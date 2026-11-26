@@ -3858,13 +3858,52 @@ def _apply_v74(conn: sqlite3.Connection) -> None:
     )
 
 
+def _freeze_team_aliases_v73(conn: sqlite3.Connection) -> None:
+    """
+    续修规格：冻结复审时点的队名绑定（append-only 快照，标签=复审日）。
+
+    存量复核改的是「谁能参与匹配」，绑定行本身与其来源/历史值原样保留
+    ——本快照让「正确/错误/证据不足」的判定能对照复审当时的绑定出证。
+    """
+    # 续修规格：冻结复审时点的队名绑定（append-only 快照，标签=复审日）——
+    # 存量复核改的是「谁能参与匹配」，绑定行本身与其来源/历史值原样保留
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS team_alias_freeze (
+            id INTEGER PRIMARY KEY,
+            tag TEXT NOT NULL,
+            team_id INTEGER NOT NULL,
+            alias TEXT NOT NULL,
+            source TEXT NOT NULL,
+            frozen_at TEXT NOT NULL
+        )
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS team_alias_freeze_no_{trigger.lower()}
+            BEFORE {trigger} ON team_alias_freeze
+            BEGIN SELECT RAISE (ABORT, 'team_alias_freeze is append-only'); END
+            """
+        )
+    conn.execute(
+        """
+        INSERT INTO team_alias_freeze (tag, team_id, alias, source, frozen_at)
+        SELECT 'identity-review-20261126', team_id, alias, source,
+               strftime('%Y-%m-%dT%H:%M:%S', 'now')
+        FROM team_aliases WHERE source IN ('srct', 'manual')
+        """
+    )
+
+
 def _apply_v73(conn: sqlite3.Connection) -> None:
     """
     v73（srct-identity-followup 批 1）：链接确认留痕 + 存量链按已存证据复核。
 
     身份目录、确认后的盘口和决策时可见证据各有分母——``confirmed_at`` 记
     链接**确认生效时刻**（NULL=候选，只供取证）；``evidence`` 记确认依据
-    （names/manual_alias/manual/settlement）。
+    （names/manual_alias/manual；比分不确认身份）。
     ``source_match_link_events`` append-only 版本留痕：每次指向/状态/确认
     变化记一行，as-of 读口据此复原决策时刻有效的身份（晚到证据可用于
     历史配对，前向资格取当时证据）。
@@ -3909,6 +3948,7 @@ def _apply_v73(conn: sqlite3.Connection) -> None:
             BEGIN SELECT RAISE (ABORT, 'source_match_link_events is append-only'); END
             """
         )
+    _freeze_team_aliases_v73(conn)
     manual_aliases = {
         (int(row[0]), str(row[1]))
         for row in conn.execute(

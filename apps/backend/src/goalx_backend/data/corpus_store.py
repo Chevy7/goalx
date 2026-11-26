@@ -1235,6 +1235,25 @@ class CorpusStore:
         )
         return None if row is None else dict(row)
 
+    def raw_artifact_count_between(self, provider: str, start: str, end: str) -> int:
+        """
+        [start, end) 内某 provider 新落库的 raw 工件数。
+
+        Odds API 外呼的独立对账口径（与 credit 预留行并读）。
+        """
+        row = (
+            self._checkpoint()
+            .execute(
+                """
+            SELECT count(*) FROM raw_artifacts
+            WHERE provider = ? AND fetched_at >= ? AND fetched_at < ?
+            """,
+                (provider, start, end),
+            )
+            .fetchone()
+        )
+        return int(row[0])
+
     def latest_raw_fetched_at(self) -> str | None:
         """语料树最新工件抓取时刻（晨检 36h 新鲜面；空树 None）。"""
         row = (

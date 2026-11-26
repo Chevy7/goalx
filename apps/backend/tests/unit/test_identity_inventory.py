@@ -208,8 +208,8 @@ def test_track2_capture_names_identity_refusal(db) -> None:
     con.close()
 
 
-def test_official_final_by_match_code_corroborates_candidate(db) -> None:
-    """体彩官方完场按官方 ID 对齐=独立结算佐证（与源T sid 无关）。"""
+def test_official_final_by_match_code_locates_no_conflict(db) -> None:
+    """体彩官方完场按官方 ID 对齐做独立结算核对（与源T sid 无关）。"""
     con = duck_universe([("s1", "甲队", "乙队B", "2026-11-26 01:00:00", 2, 0)])
     fid = seed(db, "甲队", "乙队", "930001")
     sync(db, con)
@@ -235,8 +235,16 @@ def test_official_final_by_match_code_corroborates_candidate(db) -> None:
         official_finals=uniform.final_scores(db),
         now="2026-11-26T06:00:00+00:00",
     )
-    assert counts["confirmed_by_settlement"] == 1
-    assert mapping.srct_identity(db, fid).sid == "s1"
+    # 比分只定位冲突：相符只记 score_check，单侧候选仍不确认
+    assert (counts["ok"], counts["confirmed"], counts["pending"]) == (1, 0, 1)
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.sid) == ("candidate", None)
+    meta = json.loads(
+        db.execute(
+            "SELECT meta FROM source_match_links WHERE fixture_id = ?", (fid,)
+        ).fetchone()[0]
+    )
+    assert meta["score_check"] == "ok"
     con.close()
 
 

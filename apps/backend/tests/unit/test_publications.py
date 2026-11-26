@@ -13,9 +13,11 @@ from goalx_backend import tasks
 from goalx_backend.config import Settings
 from goalx_backend.data import publications
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.ingest import srct
 from goalx_backend.db import connect, migrate
 
 BRIDGE = {"face_version": "jc_srct_catalog_v7", "built_at": "2026-11-26T05:15:35+00:00"}
+DEEP = srct.deep_endpoint_datasets()  # 深端点全集（升深判据同源）
 
 
 def _duck() -> duckdb.DuckDBPyConnection:
@@ -74,7 +76,7 @@ def _store_with_metas(tmp_path: Path) -> CorpusStore:
                 "built_at": "2026-11-21T16:41:09+00:00",
                 "matches": 72207,
                 "bronze_anchor": "110000000:1",
-                "pending_ids": {"had": 41, "hhad": 45},
+                "pending_match_counts": {"had": 41, "hhad": 45},
             }
         ),
         encoding="utf-8",
@@ -119,7 +121,9 @@ def test_supply_chain_report_names_watermarks(tmp_path) -> None:
     )
     con = _duck()
     try:
-        report = publications.supply_chain_report(store, conn, con, bridge=BRIDGE)
+        report = publications.supply_chain_report(
+            store, conn, con, bridge=BRIDGE, deep_datasets=DEEP
+        )
     finally:
         con.close()
         conn.close()
@@ -129,10 +133,20 @@ def test_supply_chain_report_names_watermarks(tmp_path) -> None:
     assert backlog["sample_sids"] == ["c"]
     assert dict(report["hhad_gold"])["stale_vs_bridge"] is True  # v4 桥 ≠ 当前 v7
     silver = dict(report["jc_silver"])
-    assert (silver["stale"], silver["pending_ids"]) == (True, {"had": 41, "hhad": 45})
+    assert (silver["stale"], silver["pending_match_counts"]) == (
+        True,
+        {"had": 41, "hhad": 45},
+    )
     assert dict(report["elo"])["rows_without_elo"] == 1
     assert dict(report["xg_supply"])["srct"] == 1
-    assert report["sweden"] == {"identity_sids": 2, "deep_sids": 1}
+    sweden = report["sweden"]
+    # 瑞典超三层分列：轻量日页 2 场 / 已进 fixture_universe 的完场 1 场 /
+    # 深端点原件齐备 0 场——日页行不充当深度覆盖，缺件逐数据集、逐月具名
+    assert (sweden["identity_sids"], sweden["finalized_sids"]) == (2, 1)
+    assert sweden["deep_raw_sids"] == 0
+    assert sweden["missing_raw_by_dataset"] == dict.fromkeys(DEEP, 1)
+    assert sweden["finalized_by_month"] == {"2026-11": 1}
+    assert sweden["matches_missing_any_raw_by_month"] == {"2026-11": 1}
     assert report["understat"]["last_success_at"] is None
     assert report["publications"][publications.GOLD_DATASET]["status"] == "deferred"
 
@@ -175,3 +189,44 @@ def test_check_supply_chain_statuses(
     if has_ledger:
         assert "match_features=deferred(deferred_low_headroom: 4.8GiB)" in item.detail
         assert "缺口=56" in item.detail
+
+
+def test_sweden_deep_coverage_requires_every_deep_artifact(tmp_path: Path) -> None:
+    """深度覆盖=全部深端点原件在位：缺任一端点仍算未覆盖并逐数据集具名；补齐才计。"""
+    store = _store_with_metas(tmp_path)
+    conn = connect(":memory:")
+    migrate(conn)
+    for dataset in DEEP[:-1]:  # 只采到前四个深端点
+        store.ingest_raw(publications.SRCT_PROVIDER, dataset, "b", b"raw")
+    con = _duck()
+    try:
+        sweden = publications.supply_chain_report(
+            store, conn, con, bridge=BRIDGE, deep_datasets=DEEP
+        )["sweden"]
+    finally:
+        con.close()
+        conn.close()
+        store.close()
+    assert (sweden["finalized_sids"], sweden["deep_raw_sids"]) == (1, 0)
+    missing = dict(sweden["missing_raw_by_dataset"])
+    assert missing.pop(DEEP[-1]) == 1  # 第五个端点缺件
+    assert set(missing.values()) == {0}
+    assert sweden["matches_missing_any_raw_by_month"] == {"2026-11": 1}
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        store.ingest_raw(publications.SRCT_PROVIDER, DEEP[-1], "b", b"raw")
+        conn = connect(":memory:")
+        migrate(conn)
+        con = _duck()
+        try:
+            covered = publications.supply_chain_report(
+                store, conn, con, bridge=BRIDGE, deep_datasets=DEEP
+            )["sweden"]
+        finally:
+            con.close()
+            conn.close()
+    finally:
+        store.close()
+    assert covered["deep_raw_sids"] == 1
+    assert covered["missing_raw_by_dataset"] == dict.fromkeys(DEEP, 0)
+    assert covered["matches_missing_any_raw_by_month"] == {}

@@ -98,7 +98,7 @@ from goalx_backend.run_fingerprint import process_face
 
 def build_deployments() -> dict[str, RunnerDeployment]:
     """
-    全量 deployment 装配：手写组合面 + 注册表推导面 = 37 面（10 + 27）。
+    全量 deployment 装配：手写组合面 + 注册表推导面 = 38 面（10 + 28）。
 
     默认服务 32、停用 6 见 RESUME_DEPLOYMENTS / DEAD_DEPLOYMENTS。
     组合面手写（票 09 后 6 面 + auto-paper 票 01 冻结/落注面 + 票 15

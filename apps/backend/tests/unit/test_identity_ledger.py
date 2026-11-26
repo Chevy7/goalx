@@ -3,21 +3,36 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+
+import duckdb
+import pytest
 
 from goalx_backend import schedules, tasks
+from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import identity_ledger, publications
+from goalx_backend.data import identity_ledger, jc_srct_identity, mapping, publications
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.ingest import jc
 from goalx_backend.data.ingest.results import import_draw_results
 from goalx_backend.db import connect, connect_research, migrate
-from goalx_backend.models import DrawResultInput, Tier
+from goalx_backend.models import (
+    DrawResultInput,
+    MatchCodeInput,
+    ObservationInput,
+    SaleStatusInput,
+    SnapshotInput,
+    Tier,
+)
 
 NOW = datetime(2026, 11, 26, 0, 50, tzinfo=UTC)  # 北京 11-26 08:50：出 11-25 的账
 DAY = "2026-11-25"  # 周三
 START, END = identity_ledger.day_bounds_utc(DAY)
+SILVER_CRON = "40 3 * * 2"
+IN_WINDOW = "2026-11-25T02:00:00+00:00"
 
 
 def _write_ledger(store_root: Path, day: str, payload: dict[str, Any]) -> None:
@@ -41,7 +56,7 @@ def _bronze(
     first_seen: dict[str, str],
     changes: dict[str, str],
     by_play: dict[str, set[str]],
-) -> dict[str, Any]:
+) -> identity_ledger.BronzeIdSets:
     return {
         "ids": set(first_seen),
         "skipped": set(),
@@ -51,14 +66,15 @@ def _bronze(
     }
 
 
-def _facts(**overrides: Any) -> dict[str, Any]:
-    return {
+def _facts(**overrides: Any) -> identity_ledger.LedgerFacts:
+    facts: identity_ledger.LedgerFacts = {
         "untrusted": [],
         "odds_api": {"http_attempts": 0, "failed_requests": 0},
         "unaccounted": 0,
         "runs": {"runs": [], "missed": []},
-        **overrides,
     }
+    cast("dict[str, Any]", facts).update(overrides)
+    return facts
 
 
 def test_closed_day_is_the_finished_beijing_day() -> None:
@@ -73,6 +89,21 @@ def test_closed_day_is_the_finished_beijing_day() -> None:
     assert identity_ledger.previous_day(late_night) == "2026-11-25"
 
 
+def test_next_cron_after_handles_hour_lists_and_weekdays() -> None:
+    """下一可运行时点：小时列表、周定拍（cron 周二）；不支持的形态返回 None。"""
+    thursday = NOW  # 北京周四 08:50
+    assert identity_ledger.next_cron_after("15 8,13 * * *", thursday) == (
+        "2026-11-26T05:15:00+00:00"  # 当天北京 13:15
+    )
+    assert identity_ledger.next_cron_after(SILVER_CRON, thursday) == (
+        "2026-11-30T19:40:00+00:00"  # 下周二 03:40 北京 = UTC 周一 19:40
+    )
+    assert identity_ledger.next_cron_after("*/30 0-5,18-23 * * *", thursday) is None
+    assert identity_ledger.cron_matches_weekday(SILVER_CRON, "2026-11-24")  # 周二
+    assert not identity_ledger.cron_matches_weekday(SILVER_CRON, DAY)
+    assert identity_ledger.cron_matches_weekday("0 1 * * *", DAY)
+
+
 def test_same_count_different_ids_is_a_gap() -> None:
     """反例①：面表总数与 Bronze 对平但成员不同——按集合核对必须显形。"""
     seen = "2026-11-01T00:00:00+00:00"
@@ -80,11 +111,11 @@ def test_same_count_different_ids_is_a_gap() -> None:
         dict.fromkeys("abcd", seen), dict.fromkeys("abcd", "2026-11-01"), {}
     )
     face = {"a", "b", "c", "ghost"}  # 同为 4 个：d 漏掉、ghost 多出
-    ids = tasks._ledger_ids(bronze, face, DAY, START, END)
+    ids = identity_ledger.ledger_ids(bronze, face, DAY, START, END)
     assert (ids["bronze"], ids["face"]) == (4, 4)  # 旧口径：4−4=0 判绿
     assert ids["missing_in_face"] == ["d"]
     assert ids["extra_in_face"] == ["ghost"]
-    assert tasks._ledger_gates(ids, _facts())["new_id_disposal_gap"] == 2
+    assert identity_ledger.ledger_gates(_facts(), ids)["new_id_disposal_gap"] == 2
 
 
 def test_failed_http_requests_without_quotes_count_as_attempts() -> None:
@@ -93,14 +124,54 @@ def test_failed_http_requests_without_quotes_count_as_attempts() -> None:
     migrate(conn)
     conn.execute(
         "INSERT INTO cost_ledger (occurred_at, category, units, amount_cny, note)"
-        " VALUES ('2026-11-25T02:00:00+00:00', 'odds_api_credit', 1, 0, 'sport=x'),"
-        " ('2026-11-25T02:00:05+00:00', 'odds_api_credit', -1, 0, 'refund: sport=x')"
+        " VALUES (?, 'odds_api_credit', 1, 0, 'sport=x'),"
+        " ('2026-11-25T02:00:05+00:00', 'odds_api_credit', -1, 0, 'refund: sport=x')",
+        (IN_WINDOW,),
     )
     conn.commit()
     assert conn.execute("SELECT count(*) FROM quote_observations").fetchone()[0] == 0
     odds = publications.odds_api_attempts(conn, START, END)
-    assert odds == {"http_attempts": 1, "failed_requests": 1}
+    assert (odds["http_attempts"], odds["failed_requests"]) == (1, 1)
+    gates = identity_ledger.ledger_gates(_facts(odds_api=odds), None)
+    assert gates["odds_api_http_attempts"] == 1
     conn.close()
+
+
+def test_raw_artifacts_without_reservation_are_undeclared_outbound(
+    tmp_path: Path,
+) -> None:
+    """反例②b：零 HTTP 预留但语料树有新 Odds API 工件=未声明外呼（两口径取大）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    conn = connect(":memory:")
+    migrate(conn)
+    for key in ("k1", "k2"):
+        store.ingest_raw("odds_api", "h2h", key, b"body")
+    checkpoint = sqlite3.connect(store.checkpoint_path)  # 落库时刻钉进封账窗
+    try:
+        checkpoint.execute("UPDATE raw_artifacts SET fetched_at = ?", (IN_WINDOW,))
+        checkpoint.commit()
+    finally:
+        checkpoint.close()
+    zero_http = publications.odds_api_attempts(conn, START, END, store=store)
+    assert zero_http == {
+        "http_attempts": 0,
+        "failed_requests": 0,
+        "raw_artifacts_in_window": 2,
+        "outbound": 2,
+    }
+    assert (
+        identity_ledger.ledger_gates(_facts(odds_api=zero_http), None)[
+            "odds_api_http_attempts"
+        ]
+        == 2
+    )
+    quiet = publications.odds_api_attempts(
+        conn, "2026-11-20T16:00:00+00:00", "2026-11-21T16:00:00+00:00", store=store
+    )
+    assert quiet["outbound"] == 0  # 两口径同为 0 才算零请求日
+    conn.close()
+    store.close()
 
 
 def test_missing_fields_and_missed_runs_cannot_pass() -> None:
@@ -121,47 +192,43 @@ def test_missing_fields_and_missed_runs_cannot_pass() -> None:
     assert any("日报不完整" in p for p in problems)
     assert any("bronze: OperationalError" in p for p in problems)
     assert identity_ledger.ledger_problems(None)  # 证据件缺席
-    bare = _facts()
-    del bare["runs"], bare["unaccounted"]  # 关键定拍与 miss 证据都没读出
-    computed = tasks._ledger_gates({"bronze": None}, bare)
-    assert computed["new_id_disposal_gap"] == 1
-    assert computed["unaccounted_miss_rows"] == 1
-    assert computed["missed_required_runs"] == 1
+    unread: identity_ledger.LedgerFacts = {}  # 各步都没读出
+    assert identity_ledger.ledger_gates(unread, None) == dict.fromkeys(
+        identity_ledger.REQUIRED_GATES, 1
+    )
 
 
-def test_runs_of_day_names_missed_beats(tmp_path: Path) -> None:
-    """反例⑤：无任何运行证据=关键定拍逐个具名；周定拍只在其星期几要求。"""
-    store = CorpusStore(tmp_path / "corpus")
-    store.ensure_tree()
-    conn = connect(":memory:")
-    migrate(conn)
-    rconn = connect_research(":memory:")
-    try:
-        runs = tasks._runs_of_day(store, conn, rconn, DAY, START, END)
-        assert runs["missed"] == [
-            "srct-night",
-            "srct-remat",
-            "identity-reconcile",
-            "gold-rebuild",
-            "draw-results-sync",
-        ]
-        assert all(row["ran"] is False for row in runs["runs"])
-        tuesday_start, tuesday_end = identity_ledger.day_bounds_utc("2026-11-24")
-        tuesday = tasks._runs_of_day(
-            store, conn, rconn, "2026-11-24", tuesday_start, tuesday_end
-        )
-        assert "jc-silver-rebuild" in tuesday["missed"]  # 周二必核
-    finally:
-        rconn.close()
-        conn.close()
-        store.close()
-    # 必核清单的 cron 与实际装配逐项相等（注册面 + 手写组合面，防两处漂移）
+def test_runs_of_day_names_missed_beats() -> None:
+    """反例⑤：无任何运行证据=关键定拍逐个具名；周定拍只在其星期几要求；
+    封账后的证据不算当日运行；必核清单与 serve 实际装配逐项相等。"""
+    runs = identity_ledger.runs_of_day(evidence={}, day=DAY, start=START, end=END)
+    assert runs["missed"] == [
+        "srct-night",
+        "srct-remat",
+        "identity-reconcile",
+        "gold-rebuild",
+        "draw-results-sync",
+    ]
+    assert all(row["ran"] is False for row in runs["runs"])
+    tuesday_start, tuesday_end = identity_ledger.day_bounds_utc("2026-11-24")
+    tuesday = identity_ledger.runs_of_day(
+        evidence={}, day="2026-11-24", start=tuesday_start, end=tuesday_end
+    )
+    assert "jc-silver-rebuild" in tuesday["missed"]  # 周二必核
+    # D+1 早上的那一拍（UTC 11-26 00:10 = 北京 08:10）不在 11-25 的窗口内
+    late = identity_ledger.runs_of_day(
+        evidence={"srct-remat": "2026-11-26T00:10:00+00:00"},
+        day=DAY,
+        start=START,
+        end=END,
+    )
+    assert "srct-remat" in late["missed"]
     deployed = {
         name: dep.schedules[0].schedule.cron
         for name, dep in schedules.build_deployments().items()
     }
-    assert dict(tasks._REQUIRED_RUNS) == {
-        name: deployed[name] for name, _cron in tasks._REQUIRED_RUNS
+    assert dict(identity_ledger.REQUIRED_RUNS) == {
+        name: deployed[name] for name, _cron in identity_ledger.REQUIRED_RUNS
     }
 
 
@@ -174,21 +241,20 @@ def test_zero_new_day_is_green_only_with_reads_and_late_arrival_named() -> None:
         {"a": "2026-11-01", "b": "2026-11-24"},  # b：事件在 11-24、归档在 11-25
         {"had": {"a", "b"}},
     )
-    ids = tasks._ledger_ids(bronze, {"a", "b"}, DAY, START, END)
+    ids = identity_ledger.ledger_ids(bronze, {"a", "b"}, DAY, START, END)
     assert ids["missing_in_face"] == []
     assert ids["extra_in_face"] == []
     assert [row["jc_match_id"] for row in ids["new_in_day"]] == ["b"]
     assert ids["late_arrivals"] == [
         {"jc_match_id": "b", "first_seen_at": fresh, "event_day": "2026-11-24"}
     ]
-    evidence = tasks._ledger_evidence(
+    evidence = identity_ledger.ledger_evidence(
         _facts(bronze=bronze, face_ids={"a", "b"}, silver={"had": {"a", "b"}}),
         [],
-        DAY,
-        START,
-        END,
-        NOW,
-        Path("/nonexistent"),
+        day=DAY,
+        now=NOW,
+        store_root=Path("/nonexistent"),
+        pending_cron=SILVER_CRON,
     )
     assert evidence["complete"] is True
     assert all(value == 0 for value in evidence["gates"].values())
@@ -199,34 +265,118 @@ def test_zero_new_day_is_green_only_with_reads_and_late_arrival_named() -> None:
         {"a": "2026-11-01", "b": "2026-11-24"},
         {"had": {"a", "b"}, "hhad": {"b"}},
     )
-    pending = tasks._ledger_pending_sync(with_gap, {"had": {"a", "b"}}, NOW)
+    pending = identity_ledger.ledger_pending_sync(
+        with_gap, {"had": {"a", "b"}}, cron=SILVER_CRON, now=NOW
+    )
     assert pending["hhad"]["ids"] == ["b"]
     assert pending["hhad"]["first_seen"] == {"b": fresh}
-    # 下周二 03:40 北京 = UTC 周一 19:40
     assert pending["hhad"]["next_retry_at"] == "2026-11-30T19:40:00+00:00"
 
 
-def test_lifecycle_requires_all_four_steps_before_anchor(tmp_path: Path) -> None:
-    """生命周期：缺锚前合格报价=未走完；各步时刻逐场留痕。"""
-    store = CorpusStore(tmp_path / "corpus")
-    store.ensure_tree()
-    conn = connect(":memory:")
-    migrate(conn)
+FOUND_AT = "2026-11-24T06:00:08+00:00"  # 开球前一天首见（提前开售）
+KICKOFF = "2026-11-25T10:00:00+00:00"  # 北京 18:00 → 停售锚 = 开球前 1h
+SALE_STOP = "2026-11-25T09:00:00+00:00"
+QUOTE_AT = "2026-11-24T08:00:00+00:00"
+CONFIRMED_AT = "2026-11-24T07:00:00+00:00"
+AFTER_STOP = "2026-11-25T09:30:00+00:00"
+
+
+def _seed_new_sale(
+    store: CorpusStore,
+    conn: sqlite3.Connection,
+    *,
+    jc_id: str,
+    confirmed_at: str = CONFIRMED_AT,
+    quote_at: str | None = QUOTE_AT,
+    found_at: str | None = FOUND_AT,
+) -> int:
+    """提前一天开售的竞彩场：当期班首见 + 官方 MatchCode + 身份链 + 同锚报价。
+
+    ``found_at=None``=不在当期班档案（无从归属首见）；``quote_at=None`=无报价。
+    """
     competition = fx_store.upsert_competition(conn, "英超", tier=Tier.TIER1)
     fid = fx_store.upsert_fixture(
         conn,
         competition,
-        "2026-11-25T19:45:00+00:00",
-        fx_store.upsert_team(conn, "主队"),
-        fx_store.upsert_team(conn, "客队"),
+        KICKOFF,
+        fx_store.upsert_team(conn, f"主队{jc_id}"),
+        fx_store.upsert_team(conn, f"客队{jc_id}"),
     )
-    conn.execute(
-        "INSERT INTO match_codes"
-        " (fixture_id, kind, business_date, code, source_match_id)"
-        " VALUES (?, 'jingcai', ?, '周三001', '2042996')",
-        (fid, DAY),
+    fx_store.upsert_match_code(
+        conn,
+        MatchCodeInput(
+            fixture_id=fid,
+            kind="jingcai",
+            business_date=DAY,
+            code=f"周三00{jc_id}",
+            source_match_id=jc_id,
+        ),
     )
+    if found_at is not None:
+        store.upsert_jc_shift_match(
+            {
+                "match_id": jc_id,
+                "league": "英超",
+                "home": f"主队{jc_id}",
+                "away": f"客队{jc_id}",
+                "kickoff_utc": KICKOFF,
+                "beats": 1,
+                "last_seen_at": found_at,
+                "finalized": 0,
+                "code": f"周三00{jc_id}",
+            }
+        )
+        checkpoint = sqlite3.connect(store.checkpoint_path)  # 首见=插入盖戳，改钉
+        try:
+            checkpoint.execute(
+                "UPDATE jc_shift_matches SET first_seen_at = ? WHERE match_id = ?",
+                (found_at, jc_id),
+            )
+            checkpoint.commit()
+        finally:
+            checkpoint.close()
+    mapping.link_fixture_sid(
+        conn, fid, f"sid-{jc_id}", method="primary_key", now=confirmed_at
+    )
+    if quote_at is not None:
+        observation = fx_store.record_quote_observation(
+            conn,
+            ObservationInput(
+                source="sporttery",
+                observed_at=quote_at,
+                parse_version="t",
+                raw_sha256="sha",
+            ),
+        )
+        fx_store.append_sale_status(
+            conn,
+            SaleStatusInput(
+                fixture_id=fid,
+                market_code="had",
+                sale_state="on_sale",
+                observed_at=quote_at,
+                observation_id=observation,
+            ),
+        )
+        for selection, odds in (("h", 2.1), ("d", 3.3), ("a", 3.5)):
+            fx_store.insert_odds_snapshot(
+                conn,
+                SnapshotInput(
+                    fixture_id=fid,
+                    market_code="had",
+                    selection_code=selection,
+                    source="sporttery",
+                    odds=odds,
+                    captured_at=quote_at,
+                    observed_at=quote_at,
+                    observation_id=observation,
+                ),
+            )
     conn.commit()
+    return fid
+
+
+def _finalize(conn: sqlite3.Connection, fid: int) -> None:
     import_draw_results(
         conn,
         [
@@ -236,16 +386,54 @@ def test_lifecycle_requires_all_four_steps_before_anchor(tmp_path: Path) -> None
         ],
     )
     conn.commit()
+
+
+def test_lifecycle_completes_only_with_all_four_steps_before_sale_stop(
+    tmp_path: Path,
+) -> None:
+    """生命周期正例：提前一天开售的场按首次发现归属、逐日续记；四步齐备 ∧
+    首见与身份确认都不晚于停售锚=complete。身份晚于锚 / 首见晚于锚 / 只有
+    锚后的价=续记但未走完；不在当期班档案=无从归属，不续记。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    conn = connect(":memory:")
+    migrate(conn)
     try:
-        rows = tasks._lifecycle_rows(conn, store, DAY, START, END)
+        complete = _seed_new_sale(store, conn, jc_id="1")
+        # 首见日的账：完场证据要到开球后才有 → 未走完
+        (early,) = tasks._lifecycle_rows(conn, store, "2026-11-24T16:00:00+00:00")
+        assert early["complete"] is False
+        assert early["steps"]["finalized_at"] is None
+        late_identity = _seed_new_sale(store, conn, jc_id="2", confirmed_at=AFTER_STOP)
+        late_found = _seed_new_sale(store, conn, jc_id="3", found_at=AFTER_STOP)
+        late_quote = _seed_new_sale(store, conn, jc_id="4", quote_at=AFTER_STOP)
+        _seed_new_sale(store, conn, jc_id="5", found_at=None)  # 不在当期班档案
+        for fid in (complete, late_identity, late_found, late_quote):
+            _finalize(conn, fid)
+        # 开球后的账（携带窗内续记）：四步齐备 ∧ 身份锚前确认
+        rows = {
+            row["jc_match_id"]: row for row in tasks._lifecycle_rows(conn, store, END)
+        }
+        assert sorted(rows) == ["1", "2", "3", "4"]  # 5 无从归属首见
+        row = rows["1"]
+        assert row["complete"] is True
+        assert row["sale_stop"] == SALE_STOP
+        steps = dict(row["steps"])
+        assert steps.pop("finalized_at") is not None
+        assert steps == {
+            "found_at": FOUND_AT,
+            "identity_confirmed_at": CONFIRMED_AT,
+            "pre_anchor_quote_at": QUOTE_AT,
+        }
+        assert [rows[key]["complete"] for key in ("2", "3", "4")] == [
+            False,
+            False,
+            False,
+        ]
+        assert rows["4"]["steps"]["pre_anchor_quote_at"] is None  # 锚后的价不算
     finally:
         conn.close()
         store.close()
-    (row,) = rows
-    assert row["steps"]["finalized_at"] is not None
-    assert row["steps"]["found_at"] is None  # 当期班无档=非当日新售
-    assert row["steps"]["pre_anchor_quote_at"] is None  # 无同锚合格报价
-    assert row["complete"] is False
 
 
 def test_closure_window_restarts_on_non_green_day(tmp_path: Path) -> None:
@@ -288,25 +476,44 @@ def test_closure_window_restarts_on_non_green_day(tmp_path: Path) -> None:
     assert short["closure_ready"] is False
 
 
+def test_closure_window_counts_a_match_once_after_it_completes(tmp_path: Path) -> None:
+    """携带窗去重：同一新售场连续多日续记，走完后只计一次（取最先标记的那天）。"""
+    root = tmp_path / "corpus"
+    row = {"jc_match_id": "2042996", "complete": True}
+    for day, complete in (("2026-11-24", [row]), ("2026-11-25", [row])):
+        _write_ledger(root, day, _green_ledger(day, lifecycle={"complete": complete}))
+    window = identity_ledger.closure_window(root, DAY)
+    assert [item["day"] for item in window["lifecycles"]] == ["2026-11-25"]
+    assert len(window["lifecycles"]) == 1
+
+
 def test_diff_ids_names_each_side() -> None:
-    """期末逐 ID 对账：两侧并集，缺一侧也算差异，样本两侧并列。"""
-    diff = tasks._diff_ids({"a": ("s1",), "b": ("s2",)}, {"a": ("s1",), "c": ("s9",)})
+    """期末逐 ID 对账：两侧并集，缺一侧也算差异，样本两侧并列，全量键在册。"""
+    diff = identity_ledger.diff_ids(
+        {"a": ("s1",), "b": ("s2",)}, {"a": ("s1",), "c": ("s9",)}
+    )
     assert (diff["ids"], diff["equal"], diff["different"]) == (3, 1, 2)
+    assert diff["different_keys"] == ["b", "c"]
     assert {sample["key"] for sample in diff["samples"]} == {"b", "c"}
     assert json.dumps(diff, ensure_ascii=False)  # 可落盘
 
 
-def test_observe_run_writes_closed_day_ledger(tmp_path: Path) -> None:
-    """端到端（隔离语料/库）：08:50 出昨日账；面里缺的 ID 逐个具名、晨检读红。"""
+def test_observe_run_writes_closed_day_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """端到端（隔离语料/库）：08:50 出昨日账；面里缺的 ID 逐个具名、晨检读红；
+    语料桥读同一套路径（不落默认库）。"""
     from goalx_backend import morning_check as mc
-    from goalx_backend.config import Settings
-    from goalx_backend.data.ingest import jc
 
-    settings = Settings(
-        corpus_root=tmp_path / "corpus",
-        db_path=tmp_path / "run.db",
-        research_db_path=tmp_path / "research.db",
-    )
+    settings = _settings(tmp_path)
+    readers: list[Settings | None] = []
+    real_reader = tasks.corpus_duckdb.reader
+
+    def spy_reader(passed: Settings | None = None) -> Any:
+        readers.append(passed)
+        return real_reader(passed)
+
+    monkeypatch.setattr(tasks.corpus_duckdb, "reader", spy_reader)
     store = CorpusStore(settings.corpus_root)
     store.ensure_tree()
     store.append_bronze(
@@ -339,12 +546,12 @@ def test_observe_run_writes_closed_day_ledger(tmp_path: Path) -> None:
     rconn = connect_research(settings.research_db_path)  # 空身份面（未物化）
     rconn.close()
     evidence = tasks.identity_observe_run(settings=settings, now=NOW)
-    store.close()
     assert evidence["business_date"] == DAY
     assert evidence["complete"] is False  # 语料桥缺席=缺证据，不计通过
     assert evidence["errors"] == [
         "silver: OSError: corpus.duckdb 缺席，silver 水位未知"
     ]
+    assert readers == [settings]  # 语料桥与运行库同一套路径
     assert evidence["ids"]["bronze"] == 2
     assert evidence["ids"]["skipped"] == 1
     assert evidence["ids"]["missing_in_face"] == ["2042996"]  # 面里没有它
@@ -364,9 +571,7 @@ def test_observe_run_writes_closed_day_ledger(tmp_path: Path) -> None:
     ]
     assert evidence["gates"]["new_id_disposal_gap"] == 1
     assert evidence["gates"]["missed_required_runs"] == 5
-    assert (
-        identity_ledger.read_ledger(settings.corpus_root, DAY) is not None
-    )  # 证据件落盘
+    assert identity_ledger.read_ledger(settings.corpus_root, DAY) is not None  # 落盘
     store = CorpusStore(settings.corpus_root)
     try:
         item = mc.check_identity_observe(store, now=NOW)
@@ -374,3 +579,217 @@ def test_observe_run_writes_closed_day_ledger(tmp_path: Path) -> None:
         store.close()
     assert item.status == mc.FAIL
     assert "new_id_disposal_gap=1" in item.detail
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        corpus_root=tmp_path / "corpus",
+        db_path=tmp_path / "run.db",
+        research_db_path=tmp_path / "research.db",
+    )
+
+
+JC_ID, SID = "801001", "901001"
+JC_KICKOFF_UTC = "2026-11-25T17:00:00+00:00"  # 北京 11-26 01:00
+JC_KICKOFF_DAY = "2026-11-26"
+
+
+JC_KICKOFF_NAIVE = f"{JC_KICKOFF_DAY} 01:00:00"  # 北京时间（universe 口径）
+
+
+def _catalog_duck() -> duckdb.DuckDBPyConnection:
+    """内存语料桥：day_catalog（研究面）+ fixture_universe（运行面）两张 universe。"""
+    con = duckdb.connect(":memory:")
+    con.execute(
+        "CREATE TABLE day_catalog (sid VARCHAR, league VARCHAR, kickoff TIMESTAMP,"
+        " home VARCHAR, away VARCHAR, home_goals SMALLINT, away_goals SMALLINT,"
+        " day VARCHAR)"
+    )
+    con.execute(
+        "INSERT INTO day_catalog VALUES (?, '英超', ?, '甲队', '乙队', 2, 1, ?)",
+        [SID, JC_KICKOFF_NAIVE, JC_KICKOFF_DAY],
+    )
+    con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, home VARCHAR, away VARCHAR,"
+        " kickoff TIMESTAMP, home_goals INTEGER, away_goals INTEGER)"
+    )
+    con.execute(
+        "INSERT INTO fixture_universe VALUES (?, '甲队', '乙队', ?, 2, 1)",
+        [SID, JC_KICKOFF_NAIVE],
+    )
+    return con
+
+
+def _jc_payload() -> dict[str, Any]:
+    """官方 SP Bronze 行：一场已结算的英超场（与目录行同日同对阵同比分）。"""
+    return {
+        "provider": jc.JC_PROVIDER,
+        "dataset": jc.SP_DATASET,
+        "sid": JC_ID,
+        "fetched_at": IN_WINDOW,
+        "parser_version": jc.BRONZE_VERSION,
+        "raw_sha": "",
+        "payload": {
+            "isCancel": 0,
+            "oddsHistory": {
+                "matchId": int(JC_ID),
+                "homeTeamAllName": "甲队",
+                "homeTeamAbbName": "甲队",
+                "awayTeamAllName": "乙队",
+                "awayTeamAbbName": "乙队",
+                "homeTeamId": 91,
+                "awayTeamId": 92,
+                "leagueAbbName": "英超",
+                "leagueAllName": "英超",
+                "leagueId": "1",
+                "hadList": [{"updateDate": JC_KICKOFF_DAY, "updateTime": "12:00:00"}],
+            },
+            "matchResultList": [{"poolCode": "HAD", "code": "H", "combination": "3"}],
+            "sectionsNo999": "2:1",
+        },
+    }
+
+
+def _publish(settings: Settings) -> int:
+    """生产形态：官方 Bronze + 已物化的研究身份面 + 已确认的运行面链。"""
+    store = CorpusStore(settings.corpus_root)
+    store.ensure_tree()
+    store.append_bronze(jc.JC_PROVIDER, jc.SP_DATASET, [_jc_payload()])
+    rconn = connect_research(settings.research_db_path)
+    conn = connect(settings.db_path)
+    migrate(conn)
+    duck = _catalog_duck()
+    try:
+        jc_srct_identity.materialize_jc_srct_catalog(
+            rconn, store, duck, now=NOW.isoformat(), force=True
+        )
+        competition = fx_store.upsert_competition(conn, "英超", tier=Tier.TIER1)
+        fid = fx_store.upsert_fixture(
+            conn,
+            competition,
+            JC_KICKOFF_UTC,
+            fx_store.upsert_team(conn, "甲队"),
+            fx_store.upsert_team(conn, "乙队"),
+        )
+        fx_store.upsert_match_code(
+            conn,
+            MatchCodeInput(
+                fixture_id=fid,
+                kind="jingcai",
+                business_date=DAY,
+                code="周三001",
+                source_match_id=JC_ID,
+            ),
+        )
+        conn.commit()
+        mapping.sync_fixture_links(
+            conn, duck, live_rows=[], scan_all=True, now=NOW.isoformat()
+        )
+    finally:
+        duck.close()
+        rconn.close()
+        conn.close()
+        store.close()
+    return fid
+
+
+def _published(settings: Settings, fid: int) -> mapping.SrctIdentity:
+    conn = connect(settings.db_path, readonly=True)
+    try:
+        return mapping.srct_identity(conn, fid)
+    finally:
+        conn.close()
+
+
+def link_row(settings: Settings, fid: int) -> dict[str, Any]:
+    conn = connect(settings.db_path, readonly=True)
+    try:
+        row = conn.execute(
+            "SELECT * FROM source_match_links WHERE fixture_id = ?", (fid,)
+        ).fetchone()
+        return dict(row) if row else {}
+    finally:
+        conn.close()
+
+
+def test_recompute_audit_blocks_closure_until_production_is_healed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """期末隔离复算端到端：库快照上同输入全量重建，与生产逐 ID 对账（研究面 +
+    运行面含确认时刻）。对平=结案门照常；生产被改坏的已确认链=不一致→门
+    不开；--isolate 把该链降回候选；下一拍全量同步修正后对平、门重开。"""
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    fid = _publish(settings)
+    published = _published(settings, fid)
+    assert (published.sid, published.state, published.confirmed_at) == (
+        SID,
+        "confirmed",
+        NOW.isoformat(),
+    )
+    for offset in range(7):  # 11-19(周四) … 11-25：7 绿日含周末 + 完整生命周期
+        day = f"2026-11-{19 + offset}"
+        _write_ledger(
+            settings.corpus_root,
+            day,
+            _green_ledger(
+                day, lifecycle={"complete": [{"jc_match_id": "9", "complete": True}]}
+            ),
+        )
+    clean = tasks.identity_recompute_audit(settings=settings, now=NOW)
+    assert (clean["consistent"], clean["isolated_fixture_ids"]) == (True, [])
+    assert (
+        clean["catalog"]["different"],
+        clean["run_links_and_strategy_reads"]["different"],
+    ) == (0, 0)
+    assert clean["closure"]["closure_ready"] is True
+    assert identity_ledger.latest_recompute(settings.corpus_root)["consistent"] is True
+
+    # 生产被改坏：已确认链指向另一场（库快照上的全量重建给出正确答案）
+    conn = connect(settings.db_path)
+    conn.execute(
+        "UPDATE source_match_links SET source_match_id = '9999999'"
+        " WHERE fixture_id = ?",
+        (fid,),
+    )
+    conn.commit()
+    conn.close()
+    drift = tasks.identity_recompute_audit(settings=settings, now=NOW)
+    assert drift["consistent"] is False
+    assert drift["isolated_fixture_ids"] == []  # 未显式要求隔离：只读
+    links = drift["run_links_and_strategy_reads"]
+    assert links["different_keys"] == [str(fid)]
+    (sample,) = links["samples"]
+    assert sample["published"] == ["9999999", "confirmed", NOW.isoformat()]
+    assert sample["recomputed"][:2] == [SID, "confirmed"]
+    assert drift["closure"]["closure_ready"] is False  # 会传播的错误未隔离
+    assert identity_ledger.closure_window(settings.corpus_root, DAY)["recompute"] == {
+        "through_day": DAY,
+        "consistent": False,
+    }
+
+    # 显式隔离：该链降回候选（行保留可追溯）→ 严格读口即刻取不到
+    isolated = tasks.identity_recompute_audit(settings=settings, now=NOW, isolate=True)
+    assert isolated["isolated_fixture_ids"] == [fid]
+    demoted = _published(settings, fid)
+    assert (demoted.state, demoted.sid, demoted.confirmed_at) == (
+        "candidate",
+        None,  # 候选不供 sid：严格读口取不到
+        None,
+    )
+    assert link_row(settings, fid)["source_match_id"] == "9999999"  # 行保留可追溯
+
+    # 下一拍全量同步按当前证据重解析 → 正确场次重新确认；再复算对平、门重开
+    conn = connect(settings.db_path)
+    duck = _catalog_duck()
+    try:
+        mapping.sync_fixture_links(
+            conn, duck, live_rows=[], scan_all=True, now="2026-11-26T05:00:00+00:00"
+        )
+    finally:
+        duck.close()
+        conn.close()
+    healed_link = _published(settings, fid)
+    assert (healed_link.sid, healed_link.state) == (SID, "confirmed")
+    healed = tasks.identity_recompute_audit(settings=settings, now=NOW)
+    assert (healed["consistent"], healed["closure"]["closure_ready"]) == (True, True)

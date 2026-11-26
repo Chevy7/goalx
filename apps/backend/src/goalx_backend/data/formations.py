@@ -38,6 +38,7 @@ from typing import cast
 
 import duckdb
 
+from goalx_backend.data import mapping
 from goalx_backend.data.coach_changes import Tenure, assign_manager_day
 from goalx_backend.data.leagues import LEAGUE_TO_FD
 from goalx_backend.data.srct_identity import (
@@ -169,14 +170,16 @@ def _linked_sides(conn: sqlite3.Connection) -> dict[str, tuple[int, int]]:
             int(row["away_team_id"]),
         )
         for row in conn.execute(
-            """
-            SELECT l.source_match_id AS source_match_id,
-                   f.home_team_id AS home_team_id, f.away_team_id AS away_team_id
-            FROM source_match_links l
-            JOIN fixtures f ON f.id = l.fixture_id
-            WHERE l.source = 'srct' AND l.status = 'linked'
-              AND l.confirmed_at IS NOT NULL
-            """
+            "\n".join(
+                (
+                    "SELECT l.source_match_id AS source_match_id,",
+                    "       f.home_team_id AS home_team_id,",
+                    "       f.away_team_id AS away_team_id",
+                    "FROM source_match_links l",
+                    "JOIN fixtures f ON f.id = l.fixture_id",
+                    "WHERE l.source = 'srct' AND " + mapping.CONFIRMED_LINK_SQL_ALIASED,
+                )
+            )
         ).fetchall()
     }
 

@@ -60,7 +60,7 @@ from goalx_backend.data import (
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import lottery_gov, zucai_official
+from goalx_backend.data.ingest import lottery_gov, srct, zucai_official
 from goalx_backend.data.ingest.shell import browser_ssl_context
 from goalx_backend.data.ingest.srct_shift import GAP_HORIZON
 from goalx_backend.evaluation import (
@@ -1355,7 +1355,21 @@ def check_supply_chain(
             bridge = jc_srct_identity.catalog_state(rconn)
         finally:
             rconn.close()
-    report = publications.supply_chain_report(store, conn, duck_con, bridge=bridge)
+    try:
+        report = publications.supply_chain_report(
+            store,
+            conn,
+            duck_con,
+            bridge=bridge,
+            deep_datasets=srct.deep_endpoint_datasets(),
+        )
+    except (duckdb.Error, sqlite3.Error, OSError) as exc:
+        # 空≠无：水位读失败不是「水位一致」——降黄并具名，不炸整检
+        return CheckItem(
+            "supply_chain",
+            DEGRADED,
+            f"供应链水位读失败: {type(exc).__name__}: {exc}"[:160],
+        )
     notes: list[str] = []
     gold_pub = report["publications"].get(publications.GOLD_DATASET)
     gold_rows = int(dict(report["gold"]).get("rows") or 0)
@@ -1393,11 +1407,12 @@ def check_supply_chain(
 
 def check_identity_observe(store: CorpusStore, *, now: datetime) -> CheckItem:
     """
-    项 32 批 5 观测面（srct-identity-repair 结案门）：当日证据件三道日门。
+    项 32 观测面（批 5 结案门；续修批 3 封账口径）：已封账自然日的五道日门。
 
-    证据件=identity-observe 08:50 写语料树 reports/batch5-observe/{业务日}.json；
-    缺席（未到点/deferred 让位）=黄；任一日门>0=红（新 ID 处置差额/不可信
-    链进严格消费者/常规 Odds API 外呼）。
+    证据件=identity-observe 08:50 写语料树 reports/batch5-observe/{封账日}.json
+    （封账日=北京昨日）；缺席=黄（未到点）；不绿=红——五道日门任一越门
+    （新 ID 处置差额/不可信链进严格消费者/Odds API HTTP 尝试/未处置 miss/
+    关键定拍漏跑），或缺字段、证据缺失、旧版文件。
     """
     # 续修批 3：读**已封账的自然日**（北京昨日）；绿判走 identity_ledger——
     # 缺字段/证据缺失/关键定拍漏跑/旧版文件一律不计通过

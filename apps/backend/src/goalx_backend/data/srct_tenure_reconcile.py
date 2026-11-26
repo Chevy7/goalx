@@ -44,8 +44,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import TYPE_CHECKING, TypedDict, cast
 
+from goalx_backend.data import mapping, srct_tenure_silver
 from goalx_backend.data import results as results_store
-from goalx_backend.data import srct_tenure_silver
 from goalx_backend.data.coach_changes import Tenure, assign_manager_day
 from goalx_backend.data.srct_identity import (
     HIST_COVERED_COMPETITIONS,
@@ -958,15 +958,17 @@ def reconcile_report(
     corpus_available = duck_con is not None
     if duck_con is not None:
         link_rows = duck_con.execute(
-            """
-            SELECT d.home AS home, d.away AS away,
-                   f.home_team_id AS hid, f.away_team_id AS aid
-            FROM match_detail d
-            JOIN goalx.source_match_links l
-              ON l.source_match_id = d.sid AND l.source = 'srct'
-             AND l.status = 'linked' AND l.confirmed_at IS NOT NULL
-            JOIN goalx.fixtures f ON f.id = l.fixture_id
-            """
+            "\n".join(
+                (
+                    "SELECT d.home AS home, d.away AS away,",
+                    "       f.home_team_id AS hid, f.away_team_id AS aid",
+                    "FROM match_detail d",
+                    "JOIN goalx.source_match_links l",
+                    "  ON l.source_match_id = d.sid AND l.source = 'srct'",
+                    " AND " + mapping.CONFIRMED_LINK_SQL_ALIASED,
+                    "JOIN goalx.fixtures f ON f.id = l.fixture_id",
+                )
+            )
         ).fetchall()
         structural, structural_collisions = structural_club_bridge(
             (

@@ -565,6 +565,10 @@ def srct_shift_run(
     return payload
 
 
+_SRCT_REMAT_CRON = "10 8 * * *"
+_GOLD_REBUILD_CRON = "40 8 * * *"
+
+
 def srct_remat_run(
     *, full: bool = False, settings: Settings | None = None
 ) -> dict[str, object]:
@@ -581,6 +585,27 @@ def srct_remat_run(
         report = srct_remat.run_remat(store, full=full)
     finally:
         store.close()
+    # 发布账（续修批 3）：每拍一行——日报据「当日有无此账」判定拍是否漏跑
+    status = (
+        publications.STATUS_FAILED
+        if report.mode == "degraded"
+        else (
+            publications.STATUS_DEFERRED
+            if report.mode == "deferred" or report.busy
+            else publications.STATUS_BUILT
+        )
+    )
+    _record_publication(
+        resolved,
+        publications.SRCT_REMAT_DATASET,
+        status=status,
+        note=report.busy or "; ".join(report.degraded)[:160],
+        inputs={
+            "mode": report.mode,
+            "built_at": report.built_at,
+            "next_run_at": _next_run(_SRCT_REMAT_CRON),
+        },
+    )
     return asdict(report)
 
 
@@ -674,7 +699,10 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
         if built
         else (publications.STATUS_DEFERRED if note else publications.STATUS_FAILED),
         note=note,
-        inputs=_gold_inputs(result.get("gold")),
+        inputs={
+            **_gold_inputs(result.get("gold")),
+            "next_run_at": _next_run(_GOLD_REBUILD_CRON),
+        },
         backlog=_duck_backlog(resolved),
     )
     return result
@@ -742,37 +770,38 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
     五玩法 Silver 周定拍（续修批 2d）：新 Bronze 进 ``jc_sp_change_event``。
 
     与 remat/gold 共用 ``silver_build_lock`` 与内存护栏（锁内测余量）；全量
-    重读 Bronze 在 spawn 子进程内跑。发布账带 **待同步 ID**（最新 Bronze 里
-    该玩法有清单却零事件的场——区分缺数据与加工延迟）与实际输入的 Bronze
-    锚；让位/失败同样留账，下一可运行时点=下周二 03:40。
+    重读 Bronze 在 spawn 子进程内跑。发布账带**逐玩法待同步场数**（最新
+    Bronze 里该玩法有清单却零事件——区分缺数据与加工延迟；具体 ID 清单见
+    身份日账）与实际输入的 Bronze 锚；让位/失败同样留账并记下一可运行时点
+    （下周二 03:40）。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
+
+    def deferred_row(note: str) -> dict[str, object]:
+        logger.warning("jc-silver-rebuild {}", note)
+        _record_publication(
+            resolved,
+            publications.JC_SILVER_DATASET,
+            status=publications.STATUS_DEFERRED,
+            note=note,
+            inputs={"next_run_at": _next_run(_JC_SILVER_CRON)},
+        )
+        return {"deferred": note}
+
     try:
         try:
             with srct_remat.silver_build_lock(store):
                 headroom = srct_remat.headroom_bytes()
                 if headroom < srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES:
-                    note = f"deferred_low_headroom: {headroom / 1024**3:.1f}GiB"
-                    logger.warning("jc-silver-rebuild {}", note)
-                    _record_publication(
-                        resolved,
-                        publications.JC_SILVER_DATASET,
-                        status=publications.STATUS_DEFERRED,
-                        note=note,
+                    return deferred_row(
+                        f"deferred_low_headroom: {headroom / 1024**3:.1f}GiB"
                     )
-                    return {"deferred": note}
                 report, deferred = _segment_in_child_or_defer(
                     _jc_silver_worker, resolved, "jc_silver", {}
                 )
                 if deferred is not None:
-                    _record_publication(
-                        resolved,
-                        publications.JC_SILVER_DATASET,
-                        status=publications.STATUS_DEFERRED,
-                        note=str(deferred.get("deferred") or ""),
-                    )
-                    return deferred
+                    return deferred_row(str(deferred.get("deferred") or ""))
                 silver_report = cast("jc_silver.SilverJcSpReport", report)
                 for attempt in range(3):
                     try:
@@ -786,19 +815,10 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
                         )
                         time.sleep(10)
         except srct_remat.RematLockBusy as exc:
-            note = f"deferred_silver_build_lock_busy: {exc}"
-            logger.warning("jc-silver-rebuild {}", note)
-            _record_publication(
-                resolved,
-                publications.JC_SILVER_DATASET,
-                status=publications.STATUS_DEFERRED,
-                note=note,
-            )
-            return {"deferred": note}
+            return deferred_row(f"deferred_silver_build_lock_busy: {exc}")
     finally:
         store.close()
     payload = asdict(silver_report)
-    pending = dict(silver_report.pending_ids)
     _record_publication(
         resolved,
         publications.JC_SILVER_DATASET,
@@ -806,8 +826,9 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
         inputs={
             "built_at": silver_report.built_at,
             "bronze_anchor": store.bronze_anchor("jc", "sp_history"),
+            "next_run_at": _next_run(_JC_SILVER_CRON),
         },
-        backlog={"pending_ids": pending},
+        backlog={"pending_match_counts": dict(silver_report.pending_match_counts)},
     )
     return payload
 
@@ -1034,8 +1055,9 @@ def mapping_sync() -> dict[str, object]:
             duck_con,
             team_aliases=team_align_trusted_sets(conn),
             live_rows=_live_mapping_rows(),
-            # 存量复核：历史链同样按当前可信别名与对阵重解析（批 1）
-            scan_all=True,
+            # 存量复核（批 1）：已有链行（含活窗外）每拍按当前可信别名与对阵
+            # 重解析；从未链过的历史场仍冻结
+            recheck_linked=True,
         )
         aliases = record_srct_aliases(conn, stats.srct_alias_pairs)
         en_pairs, en_raw_misses = _srct_en_alias_pairs(conn)
@@ -1094,14 +1116,16 @@ def _srct_en_alias_pairs(
     return pairs, misses
 
 
-def _live_mapping_rows() -> list[mapping.UniverseRow] | None:
+def _live_mapping_rows(
+    corpus_root: Path | None = None,
+) -> list[mapping.UniverseRow] | None:
     """
-    当期班 srct_shift_matches → 映射 live 行。
+    当期班 srct_shift_matches → 映射 live 行（``corpus_root`` 缺省=默认库）。
 
     checkpoint 读失败返回 None（=未知，空≠无：同步侧不撤现有 live 链）；
     正常返回投影行（含空表——已知空走镜像真值撤链）。
     """
-    store = CorpusStore(get_settings().corpus_root)
+    store = CorpusStore(corpus_root or get_settings().corpus_root)
     try:
         rows = store.shift_matches()
     except (sqlite3.Error, OSError) as exc:
@@ -2313,15 +2337,28 @@ def m3_evaluation() -> dict[str, object]:
     }
 
 
+_IDENTITY_RECONCILE_CRON = "15 8,13 * * *"
+
+
+def _next_run(cron: str) -> str | None:
+    """该定拍的下一个可运行时点（让位/失败时随发布账留痕）。"""
+    return identity_ledger.next_cron_after(cron, datetime.now(UTC))
+
+
 def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, object]:
     """
     批 4 在售发现接线（spec story 6）：day_catalog 重建 + 目录身份面物化。
 
     新销售比赛当日进待核队列（在售未完赛 league_day_empty → 完赛日页
-    到达自然收编；materialize 指纹 noop=零写入）。随车运行侧佐证核
-    （``mapping.verify_link_evidence``——批 5 同车件）。silver 构建互斥
-    与 remat/gold 共用 ``silver_build_lock``，被占=deferred 让位（指纹
-    面下一次成功跑收敛）。
+    到达自然收编；materialize 指纹 noop=零写入）。随车运行侧结算核对
+    （``mapping.verify_link_evidence``）与 HHAD Gold 重建（续修批 2d：紧随
+    同批身份面——保证用的是**这一版**桥）。silver 构建互斥与 remat/gold
+    共用 ``silver_build_lock``，被占=deferred 让位。
+
+    发布账（续修批 3）：建成/让位/身份面降级都各落一行——日报按
+    「当日有没有发布账行」判关键定拍是否漏跑，不再读会被下一拍覆盖的
+    最新状态戳（那会把每天都误报成漏跑）。身份面本拍没建成时 HHAD Gold
+    不拿旧桥重算（否则发布账会显示「用了这一版」）。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
@@ -2345,6 +2382,15 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
                         )
                         time.sleep(10)
         except srct_remat.RematLockBusy as exc:
+            note = f"deferred_silver_build_lock_busy: {exc}"
+            logger.warning("identity-reconcile {}", note)
+            _record_publication(
+                resolved,
+                publications.IDENTITY_DATASET,
+                status=publications.STATUS_DEFERRED,
+                note=note,
+                inputs={"next_run_at": _next_run(_IDENTITY_RECONCILE_CRON)},
+            )
             return {"mode": "deferred", "detail": str(exc), "at": utc_now_iso()}
         duck_con = corpus_duckdb.connect(resolved)
         rconn = connect_research(resolved.research_db_path)
@@ -2361,21 +2407,31 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
             consistency = mapping.jc_identity_consistency(
                 run_conn, jc_srct_identity.catalog_face_sids(rconn)
             )
-            # 续修批 2d：HHAD Gold 紧随同批身份面构建——保证用的是**这一版**
-            # 桥（复审：盘上 HHAD Gold 停在旧桥 v4）；身份面与 Gold 各落发布账
             bridge_state = jc_srct_identity.catalog_state(rconn)
+            degraded = str(build_report.get("degraded") or "")
             publications.record_publication(
                 run_conn,
                 publications.IDENTITY_DATASET,
-                status=publications.STATUS_BUILT,
-                note=str(build_report.get("mode") or ""),
-                inputs=bridge_state,
+                status=publications.STATUS_FAILED
+                if degraded
+                else publications.STATUS_BUILT,
+                note=degraded or str(build_report.get("mode") or ""),
+                inputs={
+                    **bridge_state,
+                    "next_run_at": _next_run(_IDENTITY_RECONCILE_CRON),
+                },
                 backlog={
                     "linked": build_report.get("linked"),
                     "miss": build_report.get("miss"),
                 },
             )
-            hhad_report = _rebuild_hhad_gold(store, duck_con, resolved)
+            if degraded:
+                hhad_report: dict[str, object] = {
+                    "status": publications.STATUS_DEFERRED,
+                    "note": f"catalog degraded: {degraded}",
+                }
+            else:
+                hhad_report = _rebuild_hhad_gold(store, duck_con, resolved)
             publications.record_publication(
                 run_conn,
                 publications.HHAD_GOLD_DATASET,
@@ -2445,19 +2501,11 @@ def _rebuild_hhad_gold(
     }
 
 
-#: 日账必核的关键定拍（cron 须与 datasets 注册表同步——测试钉住）。周定拍只在
-#: 其 cron 星期几对应的封账日要求当日有证据。
-_REQUIRED_RUNS: tuple[tuple[str, str], ...] = (
-    ("srct-night", "0 1 * * *"),
-    ("srct-remat", "10 8 * * *"),
-    ("identity-reconcile", "15 8,13 * * *"),
-    ("gold-rebuild", "40 8 * * *"),
-    ("draw-results-sync", "*/30 0-5,18-23 * * *"),
-    ("jc-silver-rebuild", "40 3 * * 2"),
-)
-
 #: 正常待同步的下一可运行时点（五玩法 Silver 周定拍）
 _JC_SILVER_CRON = "40 3 * * 2"
+#: 生命周期携带窗（天）：首见在此窗内、尚未走完四步的新售场逐日续记——
+#: 提前开售的场要到开球后才完场，不能只看首见当天的账
+_LIFECYCLE_CARRY_DAYS = 14
 _LEDGER_ERRORS = (sqlite3.Error, duckdb.Error, OSError, ValueError, KeyError)
 
 
@@ -2466,23 +2514,14 @@ def _unavailable(reason: str) -> Never:
     raise OSError(reason)
 
 
-def _research_readonly(path: Path) -> sqlite3.Connection:
-    """研究库只读连接（URI mode=ro；不迁移不写——观测面只读红线）。"""
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
 def _runs_of_day(
     store: CorpusStore,
     conn: sqlite3.Connection,
-    rconn: sqlite3.Connection,
     day: str,
     start: str,
     end: str,
 ) -> dict[str, Any]:
-    """关键定拍的计划与实际证据：逐项列窗口内最近证据时刻；漏跑具名。"""
-    remat = store.remat_state()
+    """关键定拍的计划与实际证据：只认 append-only 的发布账/摘要行（漏跑具名）。"""
     night = next(
         (
             row
@@ -2491,11 +2530,13 @@ def _runs_of_day(
         ),
         None,
     )
-    last_evidence: dict[str, str | None] = {
+    evidence: dict[str, str | None] = {
         "srct-night": str(night.get("started_at")) if night else None,
-        "srct-remat": str(remat.get("updated_at")) if remat else None,
-        "identity-reconcile": (
-            str(jc_srct_identity.catalog_state(rconn).get("last_run_at") or "") or None
+        "srct-remat": publications.ran_in_window(
+            conn, publications.SRCT_REMAT_DATASET, start, end
+        ),
+        "identity-reconcile": publications.ran_in_window(
+            conn, publications.IDENTITY_DATASET, start, end
         ),
         "gold-rebuild": publications.ran_in_window(
             conn, publications.GOLD_DATASET, start, end
@@ -2507,38 +2548,31 @@ def _runs_of_day(
             conn, publications.JC_SILVER_DATASET, start, end
         ),
     }
-    cron_weekday = (
-        datetime.fromisoformat(day).weekday() + 1
-    ) % 7  # 周一=0 → cron 周一=1
-    rows: list[dict[str, Any]] = []
-    for name, cron in _REQUIRED_RUNS:
-        dow = cron.split()[4]
-        last = last_evidence.get(name)
-        ran = last is not None and start <= last < end
-        rows.append(
-            {
-                "task": name,
-                "planned_cron": cron,
-                "required": dow in ("*", str(cron_weekday)),
-                "last_evidence_at": last if ran else None,
-                "ran": ran,
-            }
-        )
-    return {
-        "runs": rows,
-        "missed": [str(r["task"]) for r in rows if r["required"] and not r["ran"]],
-    }
+    return identity_ledger.runs_of_day(evidence=evidence, day=day, start=start, end=end)
 
 
 def _lifecycle_rows(
-    conn: sqlite3.Connection, store: CorpusStore, day: str, start: str, end: str
+    conn: sqlite3.Connection, store: CorpusStore, end: str
 ) -> list[dict[str, Any]]:
-    """封账日竞彩场的真实生命周期：发现→锚前确认→同锚合格数据→正式完场。"""
+    """
+    新售场的真实生命周期（按**首次发现**归属）：发现→锚前确认→同锚合格数据→正式完场。
+
+    覆盖首见在 ``[end − 携带窗, end)`` 的全部当期建档场（含往日首见、尚未
+    走完的）；``complete``=四步齐备 ∧ 首见与身份确认都不晚于停售锚。
+    """
     shift = store.jc_shift_matches()
+    by_jc = fx_store.jingcai_fixture_ids_by_match_id(conn)
+    floor = (
+        datetime.fromisoformat(end) - timedelta(days=_LIFECYCLE_CARRY_DAYS)
+    ).isoformat()
     rows: list[dict[str, Any]] = []
-    for fixture_id, jc_id in sorted(
-        fx_store.jingcai_match_ids_for_business_date(conn, day).items()
-    ):
+    for jc_id, shift_row in sorted(shift.items()):
+        found = shift_row.get("first_seen_at")
+        if not isinstance(found, str) or not floor <= found < end:
+            continue
+        fixture_id = by_jc.get(jc_id)
+        if fixture_id is None:
+            continue  # 当期已撤/未入运行面库
         fixture = fx_store.get_fixture(conn, fixture_id)
         if fixture is None:
             continue
@@ -2548,11 +2582,10 @@ def _lifecycle_rows(
         stop = datetime.fromtimestamp(
             sale_stop_ms(kickoff_ms) / 1000, tz=UTC
         ).isoformat(timespec="seconds")
-        found = shift.get(jc_id, {}).get("first_seen_at")
         identity = mapping.srct_identity(conn, fixture_id)
         result = rs.get_draw_result(conn, fixture_id)
         steps = {
-            "found_at": str(found) if found else None,
+            "found_at": found,
             "identity_confirmed_at": identity.confirmed_at,
             "pre_anchor_quote_at": fx_store.first_full_had_quote_at(
                 conn, fixture_id, stop
@@ -2568,10 +2601,10 @@ def _lifecycle_rows(
                 "sale_stop": stop,
                 "result_source": str(result["source"]) if result else None,
                 "steps": steps,
-                # 当日新售 ∧ 四步齐备 ∧ 双方身份锚前确认
+                # 四步齐备 ∧ 首见早于锚（新售）∧ 双方身份锚前确认
                 "complete": bool(
                     all(steps.values())
-                    and start <= str(steps["found_at"]) < end
+                    and found <= stop
                     and str(steps["identity_confirmed_at"]) <= stop
                 ),
             }
@@ -2594,63 +2627,6 @@ def _untrusted_consumer_links(conn: sqlite3.Connection) -> list[tuple[int, str]]
     )
 
 
-def _understat_summary(row: sqlite3.Row | None) -> dict[str, object]:
-    """Understat 最近一次同步（最后成功/失败态由 supply_chain 水位给出）。"""
-    return {
-        "last_run_at": str(row["observed_at"]) if row else None,
-        "last_run_failed": int(row["failed"]) if row else None,
-    }
-
-
-def _ledger_ids(
-    bronze: dict[str, Any], face_ids: set[str], day: str, start: str, end: str
-) -> dict[str, Any]:
-    """官方 ID 按集合核对：漏掉/多出的成员逐个具名；当日新 ID 与晚到各自留痕。"""
-    bronze_ids = cast("set[str]", bronze["ids"])
-    skipped = cast("set[str]", bronze["skipped"])
-    first_seen = cast("dict[str, str]", bronze["first_seen"])
-    last_change = cast("dict[str, str]", bronze["last_change"])
-    new_ids = sorted(
-        (mid, seen) for mid, seen in first_seen.items() if start <= seen < end
-    )
-    return {
-        "bronze": len(bronze_ids),
-        "face": len(face_ids),
-        "skipped": len(skipped),
-        "missing_in_face": sorted(bronze_ids - face_ids - skipped),
-        "extra_in_face": sorted(face_ids - bronze_ids),
-        "new_in_day": [
-            {"jc_match_id": mid, "first_seen_at": seen, "in_face": mid in face_ids}
-            for mid, seen in new_ids
-        ],
-        # 跨午夜迟到：按事件一侧的当地日（末次变价北京日）与归档事实（首见）复核
-        "late_arrivals": [
-            {"jc_match_id": mid, "first_seen_at": seen, "event_day": last_change[mid]}
-            for mid, seen in new_ids
-            if last_change.get(mid) and last_change[mid] < day
-        ],
-    }
-
-
-def _ledger_pending_sync(
-    bronze: dict[str, Any], silver: dict[str, set[str]], now: datetime
-) -> dict[str, Any]:
-    """正常待同步 ID（最新 Bronze 有玩法清单、Silver 零事件）：首见/原因/下一重试。"""
-    first_seen = cast("dict[str, str]", bronze["first_seen"])
-    retry = identity_ledger.next_cron_after(_JC_SILVER_CRON, now)
-    out: dict[str, Any] = {}
-    for play, bronze_play in cast("dict[str, set[str]]", bronze["by_play"]).items():
-        waiting = sorted(bronze_play - silver.get(play, set()))
-        out[play] = {
-            "count": len(waiting),
-            "ids": waiting[:200],
-            "first_seen": {mid: first_seen.get(mid) for mid in waiting[:200]},
-            "reason": "bronze 有该玩法清单但 silver 零事件（待五玩法 Silver 周重建）",
-            "next_retry_at": retry,
-        }
-    return out
-
-
 def identity_observe_run(
     *, settings: Settings | None = None, now: datetime | None = None
 ) -> dict[str, Any]:
@@ -2671,24 +2647,28 @@ def identity_observe_run(
     start, end = identity_ledger.day_bounds_utc(day)
     store = CorpusStore(resolved.corpus_root)
     conn = connect(resolved.db_path, readonly=True)
-    rconn = _research_readonly(resolved.research_db_path)
+    rconn = connect(resolved.research_db_path, readonly=True)
     errors: list[str] = []
-    facts: dict[str, Any] = {}
+    facts: identity_ledger.LedgerFacts = {}
+    raw_facts = cast("dict[str, Any]", facts)  # 逐步写入（键=LedgerFacts 契约）
 
     def step(name: str, fn: Callable[[], Any]) -> None:
         try:
-            facts[name] = fn()
+            raw_facts[name] = fn()
         except _LEDGER_ERRORS as exc:
             errors.append(f"{name}: {type(exc).__name__}: {exc}"[:200])
 
     try:
-        with corpus_duckdb.reader() as duck_con:
-            step("bronze", lambda: jc_srct_identity.bronze_id_sets(store))
-            step("face_ids", lambda: jc_srct_identity.catalog_id_set(rconn))
+        with corpus_duckdb.reader(resolved) as duck_con:  # 同一套路径，不落默认库
             step(
-                "lifecycle",
-                lambda: _lifecycle_rows(conn, store, day, start, end),
+                "bronze",
+                lambda: cast(
+                    "identity_ledger.BronzeIdSets",
+                    jc_srct_identity.bronze_id_sets(store),
+                ),
             )
+            step("face_ids", lambda: jc_srct_identity.catalog_id_set(rconn))
+            step("lifecycle", lambda: _lifecycle_rows(conn, store, end))
             # 空≠无：语料桥缺席时 silver 水位是「未知」不是「空」——记为缺证据
             step(
                 "silver",
@@ -2702,14 +2682,21 @@ def identity_observe_run(
             step(
                 "supply_chain",
                 lambda: publications.supply_chain_report(
-                    store, conn, duck_con, bridge=facts.get("bridge")
+                    store,
+                    conn,
+                    duck_con,
+                    bridge=raw_facts.get("bridge"),
+                    deep_datasets=srct.deep_endpoint_datasets(),
                 ),
             )
-            step("runs", lambda: _runs_of_day(store, conn, rconn, day, start, end))
+            step("runs", lambda: _runs_of_day(store, conn, day, start, end))
             step("unaccounted", lambda: jc_srct_identity.unaccounted_miss_rows(rconn))
             step("queue", lambda: identity_repair.adjudication_queue(rconn))
             step("untrusted", lambda: _untrusted_consumer_links(conn))
-            step("odds_api", lambda: publications.odds_api_attempts(conn, start, end))
+            step(
+                "odds_api",
+                lambda: publications.odds_api_attempts(conn, start, end, store=store),
+            )
             step("links", lambda: mapping.link_state_counts(conn))
             step(
                 "understat",
@@ -2720,8 +2707,13 @@ def identity_observe_run(
         conn.close()
         store.close()
 
-    evidence = _ledger_evidence(
-        facts, errors, day, start, end, resolved_now, store.root
+    evidence = identity_ledger.ledger_evidence(
+        facts,
+        errors,
+        day=day,
+        now=resolved_now,
+        store_root=store.root,
+        pending_cron=_JC_SILVER_CRON,
     )
     out_path = identity_repair.batch5_observe_path(store.root, day)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2733,97 +2725,11 @@ def identity_observe_run(
     return evidence
 
 
-def _typed[T](facts: dict[str, Any], key: str, default: T) -> T | None:
-    """取某步读出的事实：未跑/失败=None，调用方据此把门计 1（缺证据不计通过）。"""
-    value = facts.get(key)
-    return default if value is None else cast("T", value)
-
-
-def _ledger_gates(ids: dict[str, Any], facts: dict[str, Any]) -> dict[str, int]:
-    """五道日门：缺证据的步骤断为 1（不默认 0）。"""
-    untrusted = facts.get("untrusted")
-    odds_api = facts.get("odds_api")
-    runs = facts.get("runs")
+def _understat_summary(row: sqlite3.Row | None) -> dict[str, object]:
+    """Understat 最近一次同步（最后成功日/失败类别见 supply_chain 水位）。"""
     return {
-        "new_id_disposal_gap": (
-            len(ids["missing_in_face"]) + len(ids["extra_in_face"])
-            if ids.get("bronze") is not None
-            else 1
-        ),
-        "untrusted_into_strict_consumers": (
-            len(cast("list[Any]", untrusted)) if untrusted is not None else 1
-        ),
-        "odds_api_http_attempts": (
-            int(cast("dict[str, int]", odds_api)["http_attempts"])
-            if odds_api is not None
-            else 1
-        ),
-        "unaccounted_miss_rows": (
-            int(cast("int", facts["unaccounted"]))
-            if facts.get("unaccounted") is not None
-            else 1
-        ),
-        "missed_required_runs": (
-            len(cast("dict[str, Any]", runs)["missed"]) if runs is not None else 1
-        ),
-    }
-
-
-def _ledger_evidence(
-    facts: dict[str, Any],
-    errors: list[str],
-    day: str,
-    start: str,
-    end: str,
-    resolved_now: datetime,
-    store_root: Path,
-) -> dict[str, Any]:
-    """把各步读出的事实装订成日账。"""
-    bronze = _typed(facts, "bronze", cast("dict[str, Any]", {}))
-    face_ids = _typed(facts, "face_ids", cast("set[str]", set()))
-    ids: dict[str, Any] = {"bronze": None, "face": None}
-    if bronze and face_ids is not None:
-        ids = _ledger_ids(bronze, face_ids, day, start, end)
-    else:
-        errors.append("ids: bronze/face 未读出，无法按集合核对")
-    pending_sync: dict[str, Any] = {}
-    silver = _typed(facts, "silver", cast("dict[str, set[str]]", {}))
-    if bronze and silver is not None:
-        pending_sync = _ledger_pending_sync(bronze, silver, resolved_now)
-    lifecycle = cast("list[dict[str, Any]]", facts.get("lifecycle") or [])
-    queue = cast("dict[str, list[Any]]", facts.get("queue") or {})
-    supply = cast("dict[str, Any]", facts.get("supply_chain") or {})
-    untrusted = cast("list[tuple[int, str]]", facts.get("untrusted") or [])
-    return {
-        "schema_version": identity_ledger.LEDGER_VERSION,
-        "generated_at": resolved_now.isoformat(timespec="seconds"),
-        "business_date": day,
-        "window": {
-            "start_utc": start,
-            "end_utc": end,
-            "consecutive_green_days_before": identity_ledger.green_streak_before(
-                store_root, day
-            ),
-        },
-        "complete": not errors,
-        "errors": errors,
-        "releases": supply.get("publications"),
-        "runs": facts.get("runs"),
-        "ids": ids,
-        "pending_sync": pending_sync,
-        "odds_api": facts.get("odds_api"),
-        "links": facts.get("links"),
-        "untrusted_consumer_links": [
-            {"fixture_id": fid, "state": state} for fid, state in untrusted
-        ],
-        "queue": {key: len(value) for key, value in queue.items()},
-        "lifecycle": {
-            "rows": lifecycle,
-            "complete": [row for row in lifecycle if row["complete"]],
-        },
-        "understat": facts.get("understat"),
-        "supply_chain": supply,
-        "gates": _ledger_gates(ids, facts),
+        "last_run_at": str(row["observed_at"]) if row else None,
+        "last_run_failed": int(row["failed"]) if row else None,
     }
 
 
@@ -2849,110 +2755,267 @@ def _snapshot_db(source: Path, target: Path) -> None:
         src.close()
 
 
-def _link_rows(conn: sqlite3.Connection) -> dict[int, tuple[str | None, str]]:
-    """运行面逐场身份结果（fixture_id → (sid, 状态)——即策略读取的答案）。"""
+def _link_rows(
+    conn: sqlite3.Connection,
+) -> dict[int, tuple[str | None, str, str | None]]:
+    """运行面逐场身份结果：fixture_id → (sid, 状态, 确认生效时刻)——策略读取的答案。"""
     identities = {
         fixture_id: mapping.srct_identity(conn, fixture_id)
         for fixture_id in fx_store.jingcai_fixture_ids(conn)
     }
     return {
-        fixture_id: (identity.sid, identity.state)
+        fixture_id: (identity.sid, identity.state, identity.confirmed_at)
         for fixture_id, identity in identities.items()
     }
 
 
-def _diff_ids(
-    produced: dict[Any, tuple[Any, ...]], recomputed: dict[Any, tuple[Any, ...]]
-) -> dict[str, Any]:
-    """逐 ID 对账：两侧并集；缺一侧或结果不同都算差异，样本两侧并列。"""
-    keys = sorted(set(produced) | set(recomputed), key=str)
-    different = [key for key in keys if produced.get(key) != recomputed.get(key)]
-    return {
-        "ids": len(keys),
-        "equal": len(keys) - len(different),
-        "different": len(different),
-        "samples": [
-            {
-                "key": str(key),
-                "published": [
-                    None if v is None else str(v) for v in produced.get(key, ())
-                ],
-                "recomputed": [
-                    None if v is None else str(v) for v in recomputed.get(key, ())
-                ],
-            }
-            for key in different[:50]
-        ],
-    }
-
-
-def identity_recompute_audit(*, settings: Settings | None = None) -> dict[str, Any]:
-    """
-    期末隔离全量复算（续修批 3）：同输入水位，在隔离库全量重建并逐 ID 对账。
-
-    运行面库与研究库各取一致性快照到临时目录（生产库零写入），在快照上
-    以同一批输入（Bronze/day_catalog/uniform 完场证）**强制全量**重建研究
-    身份面、重跑运行面全量同步与独立结算核验，再与生产逐 ID 比对身份
-    结果、证据时间资格（确认态）与策略读取（严格读口答案）。语料树只读。
-    """
-    resolved = settings if settings is not None else get_settings()
-    store = CorpusStore(resolved.corpus_root)
-    try:
-        with tempfile.TemporaryDirectory(prefix="goalx-identity-recompute-") as tmp:
-            run_copy = Path(tmp) / "run.db"
-            research_copy = Path(tmp) / "research.db"
-            _snapshot_db(resolved.db_path, run_copy)
-            _snapshot_db(resolved.research_db_path, research_copy)
-            duck_con = corpus_duckdb.connect(resolved)
+def _recompute_in_snapshot(resolved: Settings, store: CorpusStore) -> dict[str, Any]:
+    """库快照上强制全量重建（生产库零写入，语料树只读）→ 复算结果。"""
+    with tempfile.TemporaryDirectory(prefix="goalx-identity-recompute-") as tmp:
+        run_copy = Path(tmp) / "run.db"
+        research_copy = Path(tmp) / "research.db"
+        _snapshot_db(resolved.db_path, run_copy)
+        _snapshot_db(resolved.research_db_path, research_copy)
+        duck_con = corpus_duckdb.connect(resolved)
+        try:
+            run_conn = connect(run_copy)
+            rconn = connect_research(research_copy)
             try:
-                run_conn = connect(run_copy)
-                rconn = connect_research(research_copy)
-                try:
-                    official = uniform.final_scores(run_conn)
-                    face_report = jc_srct_identity.materialize_jc_srct_catalog(
-                        rconn, store, duck_con, uniform_finals=official, force=True
-                    )
-                    sync_stats = mapping.sync_fixture_links(
-                        run_conn,
-                        duck_con,
-                        team_aliases=team_align_trusted_sets(run_conn),
-                        live_rows=_live_mapping_rows(),
-                        scan_all=True,
-                    )
-                    evidence = mapping.verify_link_evidence(
+                official = uniform.final_scores(run_conn)
+                face_report = jc_srct_identity.materialize_jc_srct_catalog(
+                    rconn, store, duck_con, uniform_finals=official, force=True
+                )
+                sync_stats = mapping.sync_fixture_links(
+                    run_conn,
+                    duck_con,
+                    team_aliases=team_align_trusted_sets(run_conn),
+                    live_rows=_live_mapping_rows(resolved.corpus_root),
+                    scan_all=True,
+                )
+                return {
+                    "face_report": face_report,
+                    "sync": sync_stats,
+                    "evidence": mapping.verify_link_evidence(
                         run_conn, duck_con, official_finals=official
-                    )
-                    recomputed_catalog = jc_srct_identity.catalog_rows(rconn)
-                    recomputed_links = _link_rows(run_conn)
-                finally:
-                    rconn.close()
-                    run_conn.close()
+                    ),
+                    "catalog": jc_srct_identity.catalog_rows(rconn),
+                    "links": _link_rows(run_conn),
+                }
             finally:
-                duck_con.close()
-    finally:
-        store.close()
-    published_catalog = published_links = None
-    rconn = _research_readonly(resolved.research_db_path)
+                rconn.close()
+                run_conn.close()
+        finally:
+            duck_con.close()
+
+
+def _published_identity(
+    resolved: Settings,
+) -> tuple[dict[Any, tuple[Any, ...]], dict[Any, tuple[Any, ...]]]:
+    """生产只读取已发布的身份结果（研究面逐 ID、运行面逐场）。"""
+    rconn = connect(resolved.research_db_path, readonly=True)
     conn = connect(resolved.db_path, readonly=True)
     try:
-        published_catalog = jc_srct_identity.catalog_rows(rconn)
-        published_links = _link_rows(conn)
+        return jc_srct_identity.catalog_rows(rconn), _link_rows(conn)
     finally:
         rconn.close()
         conn.close()
-    catalog = _diff_ids(published_catalog, recomputed_catalog)
-    links = _diff_ids(published_links, recomputed_links)
-    return {
-        "generated_at": utc_now_iso(),
+
+
+def _isolate_recompute_mismatch(
+    resolved: Settings,
+    published_links: dict[Any, tuple[Any, ...]],
+    recomputed_links: dict[Any, tuple[Any, ...]],
+    diff: dict[str, Any],
+    *,
+    through_day: str,
+    now: datetime,
+) -> list[int]:
+    """把「发布为已确认、复算不再确认或指向不同」的运行面链降回候选。"""
+    suspects = [
+        int(key)
+        for key in diff["different_keys"]
+        if int(key) in published_links
+        and published_links[int(key)][1] == mapping.STATE_CONFIRMED
+        and published_links[int(key)] != recomputed_links.get(int(key))
+    ]
+    if not suspects:
+        return []
+    writer = connect(resolved.db_path)
+    try:
+        migrate(writer)
+        return mapping.isolate_links(
+            writer,
+            suspects,
+            reason=f"recompute mismatch through {through_day}",
+            now=now.isoformat(timespec="seconds"),
+        )
+    finally:
+        writer.close()
+
+
+def identity_recompute_audit(
+    *,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+    isolate: bool = False,
+) -> dict[str, Any]:
+    """
+    期末隔离全量复算（续修批 3）：同输入水位，在隔离库全量重建并逐 ID 对账。
+
+    以同一批输入（Bronze/day_catalog/uniform 完场证）**强制全量**重建研究
+    身份面、重跑运行面全量同步与独立结算核对，再与生产逐 ID 比对身份
+    结果、确认资格与生效时刻（即策略读取的答案）。
+
+    报告落 ``reports/batch5-observe/recompute-{截至日}.json``；结案窗读
+    最近一份——未对平则结案门不开（修正后连续窗重新起算）。
+    ``isolate=True``（显式运维动作）：把运行面上「发布为已确认、复算不再
+    确认或指向不同」的链降回候选并留版本事件；研究面差异只在报告里具名。
+    """
+    resolved = settings if settings is not None else get_settings()
+    resolved_now = now or datetime.now(UTC)
+    through_day = identity_ledger.previous_day(resolved_now)
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        recomputed = _recompute_in_snapshot(resolved, store)
+        published_catalog, published_links = _published_identity(resolved)
+    finally:
+        store.close()
+    catalog = identity_ledger.diff_ids(published_catalog, recomputed["catalog"])
+    links = identity_ledger.diff_ids(published_links, recomputed["links"])
+    consistent = catalog["different"] == 0 and links["different"] == 0
+    face_report = cast("dict[str, Any]", recomputed["face_report"])
+    report: dict[str, Any] = {
+        "schema_version": identity_ledger.LEDGER_VERSION,
+        "generated_at": resolved_now.isoformat(timespec="seconds"),
+        "through_day": through_day,
         "face_version": face_report.get("face_version"),
         "catalog": catalog,
         "run_links_and_strategy_reads": links,
+        "isolated_fixture_ids": (
+            _isolate_recompute_mismatch(
+                resolved,
+                published_links,
+                recomputed["links"],
+                links,
+                through_day=through_day,
+                now=resolved_now,
+            )
+            if isolate and not consistent
+            else []
+        ),
         "recomputed": {
             "catalog_mode": face_report.get("mode"),
             "linked": face_report.get("linked"),
             "miss": face_report.get("miss"),
-            "sync": sync_stats.as_dict(),
-            "evidence": evidence,
+            "sync": cast("mapping.MappingSyncStats", recomputed["sync"]).as_dict(),
+            "evidence": recomputed["evidence"],
         },
-        "consistent": catalog["different"] == 0 and links["different"] == 0,
+        "consistent": consistent,
     }
+    out_path = identity_ledger.recompute_report_path(store.root, through_day)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    report["closure"] = identity_ledger.closure_window(store.root, through_day)
+    return report
+
+
+def identity_at(
+    *,
+    fixture_id: int | None = None,
+    jc_match_id: str | None = None,
+    at: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    时点身份查询（续修规格 story 6，只读）。
+
+    按 SaleStop 或任意决策时刻查当时有效的链接与该时点可见的报价证据。
+
+    两面并读：研究身份面（官方 MatchCode → sid，按确认生效时刻判 as-of）
+    与运行面（fixture → 链四态，as-of 按版本留痕复原）——锚前身份尚未
+    确认的场，as-of 读作待核、缺省读作事后确认，两者并列即「当时可得 vs
+    事后可知」。报价=该时点可见的体彩 HAD 快照与停售锚前首笔完整在售报价。
+    """
+    resolved = settings if settings is not None else get_settings()
+    moment = at or utc_now_iso()
+    conn = connect(resolved.db_path, readonly=True)
+    # 研究库尚未建过（从未物化身份面）= 研究面读作空，不炸查询
+    rconn = (
+        connect(resolved.research_db_path, readonly=True)
+        if resolved.research_db_path.exists()
+        else None
+    )
+    try:
+        by_jc = fx_store.jingcai_fixture_ids_by_match_id(conn)
+        if fixture_id is None and jc_match_id is not None:
+            fixture_id = by_jc.get(jc_match_id)
+        if jc_match_id is None and fixture_id is not None:
+            jc_match_id = next(
+                (code for code, fid in by_jc.items() if fid == fixture_id), None
+            )
+        current = (
+            mapping.srct_identity(conn, fixture_id) if fixture_id is not None else None
+        )
+        as_of = (
+            mapping.srct_identity(conn, fixture_id, as_of=moment)
+            if fixture_id is not None
+            else None
+        )
+        quotes: dict[str, Any] = {}
+        fixture = (
+            fx_store.get_fixture(conn, fixture_id) if fixture_id is not None else None
+        )
+        if fixture is not None and fixture_id is not None:
+            kickoff_ms = int(
+                datetime.fromisoformat(str(fixture["kickoff_utc"])).timestamp() * 1000
+            )
+            stop = datetime.fromtimestamp(
+                sale_stop_ms(kickoff_ms) / 1000, tz=UTC
+            ).isoformat(timespec="seconds")
+            quotes = {
+                "sale_stop": stop,
+                "had_visible_at": {
+                    sel: {"odds": value[0], "observed_at": value[1]}
+                    for sel, value in fx_store.latest_odds_by_selection_asof(
+                        conn, fixture_id, "had", "sporttery", moment
+                    ).items()
+                },
+                "first_full_on_sale_before_stop": (
+                    fx_store.first_full_had_quote_at(conn, fixture_id, stop)
+                    if moment >= stop
+                    else None  # 锚前查询：该证据尚未可知，不倒填
+                ),
+            }
+        return {
+            "at": moment,
+            "fixture_id": fixture_id,
+            "jc_match_id": jc_match_id,
+            "research_face": {
+                "current": _catalog_identity(rconn, jc_match_id),
+                "as_of": _catalog_identity(rconn, jc_match_id, moment),
+            },
+            "run_face": {
+                "current": asdict(current) if current is not None else None,
+                "as_of": asdict(as_of) if as_of is not None else None,
+                "versions": mapping.link_versions(conn, fixture_id)
+                if fixture_id is not None
+                else [],
+            },
+            "quotes": quotes,
+        }
+    finally:
+        if rconn is not None:
+            rconn.close()
+        conn.close()
+
+
+def _catalog_identity(
+    rconn: sqlite3.Connection | None, jc_match_id: str | None, as_of: str | None = None
+) -> str | None:
+    """研究面已确认 sid（库缺席/无官方 ID=None——空≠无，由调用方如实呈现）。"""
+    if rconn is None or jc_match_id is None:
+        return None
+    return jc_srct_identity.catalog_identity(rconn, jc_match_id, as_of=as_of)

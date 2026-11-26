@@ -195,6 +195,26 @@ def srct_close_fixture_ids(conn: sqlite3.Connection) -> set[int]:
     }
 
 
+def odds_api_basis_records_between(
+    conn: sqlite3.Connection, start: str, end: str
+) -> int:
+    """
+    [start, end) 内以旧 Odds API 收盘档案为基准写入的 CLV 记录数。
+
+    显式历史备用口径的本地档案读取（零 HTTP）——日账把它与 HTTP 请求
+    尝试数分别对账（SQL 归本包）。
+    """
+    return int(
+        conn.execute(
+            """
+            SELECT count(*) FROM clv_records
+            WHERE close_basis LIKE 'odds_api%' AND computed_at >= ? AND computed_at < ?
+            """,
+            (start, end),
+        ).fetchone()[0]
+    )
+
+
 def _odds_api_close(
     books: dict[str, dict[str, float]],
     selection: str,
