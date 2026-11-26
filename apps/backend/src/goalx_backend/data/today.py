@@ -240,7 +240,8 @@ def board_coverage(conn: sqlite3.Connection, business_date: str) -> tuple[int, i
     """
     今日板覆盖（晨检第 8 项）：(总场数, 已链场数)。
 
-    已链 = 有 srct 链（欧赔输入面与今日页 joined 同口径）。
+    已链 = 有**已确认**的 srct 链（与今日页 joined、欧赔输入面同口径；候选/
+    歧义行不算——它们不供价格也不供赛果）。
     """
     total = conn.execute(
         """
@@ -251,15 +252,18 @@ def board_coverage(conn: sqlite3.Connection, business_date: str) -> tuple[int, i
         (business_date,),
     ).fetchone()[0]
     joined = conn.execute(
-        """
-            SELECT COUNT(DISTINCT f.id) FROM fixtures f
-            JOIN match_codes mc ON mc.fixture_id = f.id
-              AND mc.kind = 'jingcai' AND mc.business_date = ?
-            WHERE EXISTS (
-                SELECT 1 FROM source_match_links l
-                WHERE l.fixture_id = f.id AND l.source = 'srct'
+        "\n".join(
+            (
+                "SELECT COUNT(DISTINCT f.id) FROM fixtures f",
+                "JOIN match_codes mc ON mc.fixture_id = f.id",
+                "  AND mc.kind = 'jingcai' AND mc.business_date = ?",
+                "WHERE EXISTS (",
+                "    SELECT 1 FROM source_match_links l",
+                "    WHERE l.fixture_id = f.id AND l.source = 'srct'",
+                f"      AND {mapping.CONFIRMED_LINK_SQL_ALIASED}",  # 属主常量
+                ")",
             )
-        """,
+        ),
         (business_date,),
     ).fetchone()[0]
     return int(total), int(joined)

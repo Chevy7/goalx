@@ -153,7 +153,9 @@ def odds_api_attempts(
     - ``raw_artifacts_in_window``=同窗落库的 Odds API raw 工件数——**独立
       证据**：零请求日须两个口径同为 0 才算对平（有工件无预留=未声明外呼）；
     - ``legacy_archive_reads``=以旧 Odds API 收盘档案为基准写入的 CLV 记录
-      （显式历史备用口径的本地读取，零 HTTP，与外呼分别对账）；
+      （显式历史备用口径的本地读取，零 HTTP，与外呼分别对账）——取数在
+      ``evaluation.clv.odds_api_basis_records_between``（表归 evaluation），
+      编排层并入本节、不进 ``outbound``；
     - ``outbound``=max(HTTP 尝试, raw 工件)——日门口径。
     """
     attempts = int(

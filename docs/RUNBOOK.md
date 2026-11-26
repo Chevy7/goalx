@@ -78,7 +78,7 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 
 **统一从仓库根目录跑**（`db_path=data/goalx.db`、`observations_dir=data/observations` 都是相对 cwd 的路径，从子目录跑会静默空跑/建错库）；或直接用 Taskfile 包装的同名 task。完整命令清单由 `datasets.py` 注册表推导，`uv run --no-sync python -m goalx_backend.cli --help` 为准（本节只列常用）。
 
-**启动与迁移**（拉新代码后）：`task db-migrate`（schema 到迁移链末版，readyz 低/高都拒服务）→ 按既有重启方式换 serve 栈（**按 PID 直杀全栈再起新栈**——`pkill task` 包装进程会留孤儿 Runner 抢 Prefect 领活，曾致多栈并存；新栈若报「serve 已在役」是单实例闸拦下了重复启动，见 §1）→ 重启后复核恰好一棵进程树（`pgrep -f goalx_backend.schedules` 全树列表）。计划内停机超过几分钟的，先建维护标记（§1）。
+**启动与迁移**（拉新代码后）：**建维护标记（§1，免得看门狗在空档里把旧栈拉起来）并按 PID 停掉旧调度栈** → `task db-migrate`（schema 到迁移链末版，readyz 低/高都拒服务）→ 按既有重启方式起新 serve 栈（自运行库 v73 起**先停后迁**：旧代码的链同步在已迁移的库上只换指向不动确认时刻、也不播版本事件——新代码会在下一拍识别这类行并按当前证据重新起算确认，但直接按此序就没有这个窗口；**按 PID 直杀全栈再起新栈**——`pkill task` 包装进程会留孤儿 Runner 抢 Prefect 领活，曾致多栈并存；新栈若报「serve 已在役」是单实例闸拦下了重复启动，见 §1）→ 重启后复核恰好一棵进程树（`pgrep -f goalx_backend.schedules` 全树列表）。计划内停机超过几分钟的，先建维护标记（§1）。
 
 采集与同步（与 flow 同一实现，共享证据契约）：
 
@@ -118,6 +118,19 @@ uv run --no-sync python -m goalx_backend.cli align-report      # hist 队名对�
 uv run --no-sync python -m goalx_backend.cli set-alias <canonical> <alias>
 uv run --no-sync python -m goalx_backend.cli seed-demo         # 演示种子（拒绝写主库）
 ```
+
+身份（续修板，2026-11）——只读命令在前，两个写动作须人裁：
+
+```bash
+uv run --no-sync python -m goalx_backend.cli identity-at --jc <官方MatchCode> [--at <ISO时刻>]  # 时点身份：as-of（当时可得）与当前（事后可知）并列 + 该时刻可见的体彩报价
+uv run --no-sync python -m goalx_backend.cli identity-closure                     # 七日结案窗：连续绿日/周末覆盖/完整生命周期/重起日
+uv run --no-sync python -m goalx_backend.cli identity-audit [--out 报告.json]      # 存量逐链判定 + 非自身 srct 别名出证
+uv run --no-sync python -m goalx_backend.cli identity-recompute [--out 报告.json]  # 库快照上强制全量重建，与生产逐 ID 对账（生产库零写入）
+```
+
+- 日账证据件 `<语料根>/reports/batch5-observe/<封账日>.json`：08:50 出北京**昨日**的账；五道日门任一非零或缺证据即不绿，晨检项 32 读它（项 33 读供应链水位）。
+- `identity-audit --apply`（**写**）：先按当前可信别名全量重解析 + 独立结算核验，再出报告。本板上线后跑一次——旧的自动 `srct` 别名不再参与匹配，别名依赖的链降为候选；按报告 `disputed` / `unverified` 清单人工裁决，核实无误的经 `set-alias` 晋升为 manual 别名。
+- `identity-recompute --isolate`（**写**，显式运维动作）：把「发布为已确认、复算不再确认或另指」的运行面链降回候选并留版本事件；研究面差异只在报告里具名。报告落同目录 `recompute-<截至日>.json`，**最近一份未对平则结案门不开**（修正后连续窗重新起算）；降回的链在下一拍全量同步时按当前证据重新解析。
 
 ## 4. 数据源（2026-11-06 现状）
 

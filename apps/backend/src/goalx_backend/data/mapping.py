@@ -67,7 +67,7 @@ import duckdb
 from loguru import logger
 
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import atomic, utc_now_iso
 
 SRCT_SOURCE = "srct"
 METHOD_PRIMARY_KEY = "primary_key"
@@ -117,6 +117,11 @@ def _resolve_now(now: str | None) -> str:
     return _iso(now) if now else utc_now_iso()
 
 
+def normalize_instant(value: str) -> str:
+    """ISO 时刻 → UTC 秒精度规范形（时点查询入口统一走这里：带时区偏移的串按字典序比会读错时点资格）。"""  # noqa: E501
+    return _iso(value)
+
+
 def load_meta(raw: object) -> dict[str, Any]:
     """链 meta JSON → dict（NULL/坏形/非 dict 一律空 dict，不炸读口）。"""
     if not raw:
@@ -139,9 +144,12 @@ class SrctIdentity:
 
 
 def identity_of(row: sqlite3.Row | None, as_of: str | None) -> SrctIdentity:
-    """链行 → 身份四态（``as_of`` 给定时按确认生效时刻判时点资格）。"""
+    """链行（或版本事件行）→ 身份四态（``as_of`` 给定时按确认生效时刻判时点资格）。"""
     if row is None:
         return SrctIdentity(STATE_UNLINKED, reason="no_link")
+    if str(row["status"]) == STATUS_UNLINKED:
+        # 版本留痕里的撤除版本：as-of 复原到撤除窗口内=当时无链（不是候选）
+        return SrctIdentity(STATE_UNLINKED, reason="withdrawn")
     if str(row["status"]) == STATUS_AMBIGUOUS:
         return SrctIdentity(STATE_AMBIGUOUS, reason="ambiguous_candidates")
     confirmed_at = row["confirmed_at"]
@@ -208,6 +216,8 @@ class SidIndex:
         self._by_names: dict[tuple[str, str, str], list[str]] = {}
         self._by_kickoff_home: dict[tuple[datetime, str], list[str]] = {}
         self._by_sid: dict[str, UniverseRow] = {}
+        # 本次同步的完整性判据：行与最新版本事件不一致的场次（确认不可沿用）
+        self.unversioned: frozenset[int] = frozenset()
 
     @classmethod
     def build(cls, rows: Iterable[UniverseRow]) -> SidIndex:
@@ -444,15 +454,13 @@ def _write_link(  # noqa: PLR0913 链行六要素即审计面（同 _sync_one_fi
     confirmed_at: str | None,
     evidence: str | None,
     now: str,
-    mapped_at: str | None = None,
 ) -> None:
     """
     落链行 + 版本留痕。
 
-    指向/方法/状态/确认时刻任一变化才记一粒事件（``reason`` 记变化性质）；
-    重复同步只刷 ``mapped_at``——单纯重复同步保留已有确认时刻。
-    ``mapped_at`` 缺省取 ``now``；核验路径传原值（佐证核不是同步，不冒充
-    上次解析时刻）。
+    指向/方法/状态/确认时刻/meta 任一变化才记一粒事件（``reason`` 记变化
+    性质）；行整体未变则**不写**——单纯重复同步保留已有确认时刻，每拍全量
+    重解析下写锁持有也不随链表规模增长。
     """
     prior = _prior_link(conn, fixture_id)
     if prior is None:
@@ -465,6 +473,13 @@ def _write_link(  # noqa: PLR0913 链行六要素即审计面（同 _sync_one_fi
         reason = "confirmed" if confirmed_at is not None else "demoted_candidate"
     else:
         reason = ""
+    if (
+        not reason
+        and prior is not None
+        and prior["evidence"] == evidence
+        and load_meta(prior["meta"]) == meta
+    ):
+        return
     if reason:
         conn.execute(
             """
@@ -507,11 +522,24 @@ def _write_link(  # noqa: PLR0913 链行六要素即审计面（同 _sync_one_fi
             method,
             status,
             json.dumps(meta, ensure_ascii=False),
-            mapped_at or now,
+            now,
             confirmed_at,
             evidence,
         ),
     )
+
+
+def _withdraw_unresolvable(conn: sqlite3.Connection, fixture_id: int, now: str) -> None:
+    """
+    不再解析得出的链：已确认的撤除（镜像真值）；未确认的候选/歧义行**保留**。
+
+    规格「证据不足暂留待核」——撤掉后存量复核读不到它（只剩撤除版本），
+    研究读口还会把它当成「完全无链」重新放开单侧查询兜底。
+    """
+    prior = _prior_link(conn, fixture_id)
+    if prior is not None and prior["confirmed_at"] is None:
+        return
+    _remove_link(conn, fixture_id, now)
 
 
 def _remove_link(conn: sqlite3.Connection, fixture_id: int, now: str) -> None:
@@ -616,6 +644,36 @@ def _link_meta(
     return meta
 
 
+def _unversioned_links(conn: sqlite3.Connection) -> set[int]:
+    """
+    行与其最新版本事件不一致的场次——未经版本化写入口改过。
+
+    确认时刻只有在「行就是写入口最后落下的那一版」时才成立；混部期间旧代码
+    的 upsert 只换指向不动 ``confirmed_at``、人工改库同理。这些行的确认按
+    当前证据重新起算（一次集合查询，不逐行）。没有事件的行不在此列：v73 起
+    每行都有种子版本，之后的新行只经写入口产生；混部期间旧代码插入的无事件
+    行不含确认时刻，无确认可沿用。
+    """
+    return {
+        int(row[0])
+        for row in conn.execute(
+            "\n".join(
+                (
+                    "SELECT l.fixture_id FROM source_match_links l",
+                    "JOIN source_match_link_events e ON e.id = (",
+                    "    SELECT max(x.id) FROM source_match_link_events x",
+                    "    WHERE x.fixture_id = l.fixture_id AND x.source = l.source)",
+                    "WHERE l.source = ? AND (",
+                    "    l.source_match_id IS NOT e.source_match_id",
+                    "    OR l.method IS NOT e.method OR l.status IS NOT e.status",
+                    "    OR l.confirmed_at IS NOT e.confirmed_at)",
+                )
+            ),
+            (SRCT_SOURCE,),
+        )
+    }
+
+
 def _confirmation(
     prior: sqlite3.Row | None,
     sid: str,
@@ -623,6 +681,7 @@ def _confirmation(
     now: str,
     *,
     via_alias: bool,
+    trusted_prior: bool = True,
 ) -> tuple[str | None, str | None]:
     """
     确认时刻与依据（批 1 身份边界）。
@@ -631,8 +690,15 @@ def _confirmation(
     确认；同 sid 重解保留既有确认时刻与依据（批 5 correctness F1：meta
     整体覆写不抹已核结果）。
     ``kickoff_exact`` 单侧=候选（None）——比分不确认身份，只定位冲突。
+    ``trusted_prior=False``（行与其最新版本事件不一致=未经版本化写入口改过，
+    如混部期间旧代码只换指向不动确认时刻）：存的确认不可信，不沿用。
     """
-    if prior is not None and prior["source_match_id"] == sid and prior["confirmed_at"]:
+    if (
+        trusted_prior
+        and prior is not None
+        and prior["source_match_id"] == sid
+        and prior["confirmed_at"]
+    ):
         return str(prior["confirmed_at"]), prior["evidence"]
     if resolution.method == METHOD_PRIMARY_KEY:
         return now, "manual_alias" if via_alias else "names"
@@ -688,9 +754,10 @@ def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计�
     if sid is None:  # 调用方约定仅 linked 分支进入；防御不可达
         return
     fixture_id = int(row["fixture_id"])
+    trusted = fixture_id not in index.unversioned
     prior = _prior_link(conn, fixture_id)
     meta = _link_meta(resolution, str(row["home_name"]), str(row["away_name"]), origin)
-    if prior is not None and prior["source_match_id"] == sid:
+    if trusted and prior is not None and prior["source_match_id"] == sid:
         carried = load_meta(prior["meta"]).get("score_check")
         if carried is not None:
             meta["score_check"] = carried
@@ -700,6 +767,7 @@ def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计�
         resolution,
         now,
         via_alias="home_variant" in meta or "away_variant" in meta,
+        trusted_prior=trusted,
     )
     universe = index.row_for(sid) if confirmed_at is not None else None
     if universe is not None:
@@ -755,7 +823,7 @@ def _sync_live_fallback(
     Live 兜底分支（odds-read-switch 票 01）：universe 零命中场走当期班两步法。
 
     命中另加开球 ±10min 硬门（① 名+日不含开球，越界=改期/错档不入链）；
-    歧义落候选；零命中撤历史 non-manual 链。
+    歧义落候选；零命中撤历史 non-manual 已确认链（候选保留待复核）。
     """
     fixture_id = int(row["fixture_id"])
     kickoff_utc = str(row["kickoff_utc"])
@@ -783,7 +851,7 @@ def _sync_live_fallback(
     elif live.sid is not None:
         stats.live_kickoff_rejected += 1
         stats.unmapped += 1
-        _remove_link(conn, fixture_id, now)
+        _withdraw_unresolvable(conn, fixture_id, now)
     elif live.candidates:
         stats.ambiguous += 1
         _record_ambiguous(
@@ -791,7 +859,7 @@ def _sync_live_fallback(
         )
     else:
         stats.unmapped += 1
-        _remove_link(conn, fixture_id, now)
+        _withdraw_unresolvable(conn, fixture_id, now)
 
 
 def _sync_manual_link(
@@ -863,7 +931,7 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
             )
     else:
         stats.unmapped += 1
-        _remove_link(conn, fixture_id, now)
+        _withdraw_unresolvable(conn, fixture_id, now)
 
 
 def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入（同 _record_linked 先例）
@@ -871,7 +939,7 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     duck_con: DuckCon | None,
     *,
     team_aliases: MappingABC[int, set[str]] | None = None,
-    live_rows: Iterable[UniverseRow] | None = (),
+    live_rows: Iterable[UniverseRow] | None = None,
     live_business_dates: Collection[str] | None = None,
     now: str | None = None,
     scan_all: bool = False,
@@ -884,7 +952,8 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     别名——人工裁决行；候选自产的自动别名不得回流确认，注入契约见
     ``team_align.trusted_alias_sets``。team_aliases 属 modelling，编排层取数
     注入，ADR-0008 属主红线）→ linked 落链（``_record_linked``）+ ambiguous
-    落候选 + unmapped 撤历史 non-manual 链。srct 别名对由编排层交属主落库。
+    落候选；不再解析得出的已确认链撤除，未确认的候选保留待复核。srct
+    别名对由编排层交属主落库。
 
     live 兜底（odds-read-switch 票 01）：universe 零命中时对当期班
     ``srct_shift_matches`` 投影（``live_rows``，编排层注入）再走同款
@@ -892,28 +961,48 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     范围门：仅竞彩业务日 ∈ ``live_business_dates``（缺省=北京当期
     ±1 天）的场次走 live 兜底——当期班档案是累积表，不设门则历史
     零命中场全量混入（票面「映射只做在售场」）。空≠无（correctness
-    F1）：``live_rows=None``=checkpoint 未知 → 窗口内场不做兜底也
-    **不撤现有 live 链**（``stats.degraded`` 记因）；``[]``=已知空 →
-    正常镜像真值撤链。universe 歧义不交 live 消歧（同 sid 空间，
-    历史面多候选按票 77 口径进人工队列）。
+    F1）：``live_rows=None``=checkpoint 未知（**缺省**——没读当期班的调用方
+    不得凭缺省宣称「已知空」）→ 窗口内场不做兜底也**不撤现有 live 链**
+    （``stats.degraded`` 记因）；``[]``=已知空 → 正常镜像真值撤链。universe
+    歧义不交 live 消歧（同 sid 空间，历史面多候选按票 77 口径进人工队列）。
 
     存量复核（批 1：库存中的旧链接同样接受独立核验——别名可信度或对阵
     更正后，候选降级/确认/撤除都有版本留痕）：``recheck_linked``（mapping_sync
-    每拍用）=**已有链行**的场含活窗外一并按当前证据重解析，从未有过链行的
-    历史场仍冻结不解析；``scan_all``（``identity-audit --apply`` 用）=连从未
-    链过的历史场也全量解析。``now`` 注入点供测试固定钟。
+    每拍用）=**已有链行或曾被撤除**的场含活窗外一并按当前证据重解析（撤除
+    后可自愈），从未有过链行的历史场仍冻结不解析；``scan_all``
+    （``identity-audit --apply`` 用）=连从未链过的历史场也全量解析。``now``
+    注入点供测试固定钟。
+
+    输入护栏（空≠无）：全表复核（``recheck_linked``/``scan_all``）时 universe
+    读得出但为空、而库里已有链——按降级零动作处理，不拿一次空读撤掉整表；
+    窗口扫描模式的爆炸半径只有 ±2 天，在售期「universe 空、live 行在场」
+    也是合法形态，不设此护栏。
     """
     stats = MappingSyncStats()
     if duck_con is None:
         stats.degraded = "duck_con unavailable"
         return stats
     try:
-        index = SidIndex.build(load_universe(duck_con))
+        universe = list(load_universe(duck_con))
+        index = SidIndex.build(universe)
     except duckdb.Error as exc:
         logger.warning("mapping sync degraded, fixture_universe unavailable: {}", exc)
         stats.degraded = str(exc)
         return stats
+    existing = int(
+        conn.execute(
+            "SELECT count(*) FROM source_match_links WHERE source = ?",
+            (SRCT_SOURCE,),
+        ).fetchone()[0]
+    )
+    if not universe and existing and (recheck_linked or scan_all):
+        # 全表复核模式下一次空读会撤掉整表；窗口扫描模式（±2 天）与在售期
+        # 「universe 空、live 行在场」的合法形态不在此列
+        stats.degraded = f"fixture_universe empty with {existing} existing links"
+        logger.warning("mapping sync degraded: {}", stats.degraded)
+        return stats
     now_iso = _resolve_now(now)
+    index.unversioned = frozenset(_unversioned_links(conn))
     today = date.fromisoformat(fx_store.beijing_business_date())
     if live_business_dates is None:
         live_business_dates = {
@@ -936,13 +1025,18 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     # 空≠无：None=checkpoint 未知（窗口内零动作不撤链）；[]/iterable=已知，正常兜底
     live_unknown = live_rows is None
     live_index = SidIndex.build(live_rows or ())
+    live_index.unversioned = index.unversioned
     aliases: MappingABC[int, set[str]] = team_aliases or {}
+    # 「曾有过链」取版本留痕而非当前行：撤除后的场仍在复核集里，输入恢复即自愈
     linked_ids: set[int] = (
         {
             int(row[0])
             for row in conn.execute(
-                "SELECT fixture_id FROM source_match_links WHERE source = ?",
-                (SRCT_SOURCE,),
+                """
+                SELECT DISTINCT fixture_id FROM source_match_link_events
+                WHERE source = ? AND status = ?
+                """,
+                (SRCT_SOURCE, STATUS_LINKED),
             )
         }
         if recheck_linked
@@ -1168,7 +1262,6 @@ def verify_link_evidence(
     duck_con: DuckCon | None,
     *,
     official_finals: MappingABC[int, tuple[int, int]] | None = None,
-    now: str | None = None,
 ) -> dict[str, int]:
     """
     全链独立结算核对（批 1：核对的赛果只认独立来源；**比分不确认身份**）。
@@ -1187,12 +1280,13 @@ def verify_link_evidence(
     - 已确认链：只记 ``meta.score_check``，不动确认——双侧直证不因行政
       改判作废，冲突进裁决队列。
 
-    duck 桥缺席 → 全部 unsettled（空≠无）。
+    只在 ``score_check`` 变化时写，且是**条件更新 meta 一列**（行须仍是读到的
+    快照）：整行回写会把并发重链的结果退回快照值，每拍全量重写也让写锁随
+    链表规模增长。duck 桥缺席 → 全部 unsettled（空≠无）。
     """
     rows = conn.execute(
         """
-        SELECT fixture_id, source_match_id, method, status, meta, confirmed_at,
-               evidence, mapped_at
+        SELECT fixture_id, source_match_id, method, status, meta, confirmed_at
         FROM source_match_links
         WHERE source = ? AND status = ?
         ORDER BY fixture_id
@@ -1210,7 +1304,6 @@ def verify_link_evidence(
     }
     if not rows:
         return counts
-    now_iso = _resolve_now(now)
     universe_goals: dict[str, tuple[int, int]] = {}
     if duck_con is not None:
         for sid, hg, ag in duck_con.execute(
@@ -1228,23 +1321,28 @@ def verify_link_evidence(
             universe_goals.get(str(row["source_match_id"])),
         )
         counts[check] += 1
-        meta = load_meta(row["meta"])
-        meta["score_check"] = check
         if row["confirmed_at"] is not None:
             counts["confirmed"] += 1
         else:
             counts["rejected" if check == "mismatch" else "pending"] += 1
-        _write_link(
-            conn,
-            fixture_id,
-            sid=str(row["source_match_id"]),
-            method=str(row["method"]),
-            status=STATUS_LINKED,
-            meta=meta,
-            confirmed_at=row["confirmed_at"],
-            evidence=row["evidence"],
-            now=now_iso,
-            mapped_at=str(row["mapped_at"]),
+        meta = load_meta(row["meta"])
+        if meta.get("score_check") == check:
+            continue
+        meta["score_check"] = check
+        conn.execute(
+            """
+            UPDATE source_match_links SET meta = ?
+            WHERE fixture_id = ? AND source = ? AND source_match_id IS ?
+              AND confirmed_at IS ? AND meta IS ?
+            """,
+            (
+                json.dumps(meta, ensure_ascii=False),
+                fixture_id,
+                SRCT_SOURCE,
+                row["source_match_id"],
+                row["confirmed_at"],
+                row["meta"],
+            ),
         )
     conn.commit()
     return counts
@@ -1573,6 +1671,7 @@ def isolate_links(
     *,
     reason: str,
     now: str | None = None,
+    expected: MappingABC[int, tuple[Any, ...]] | None = None,
 ) -> list[int]:
     """
     把指定场次的链降回候选（期末复算的显式隔离动作）。
@@ -1581,28 +1680,39 @@ def isolate_links(
     --isolate`` 显式调用：清确认时刻与依据、留 ``meta.isolated`` 原因、
     追加版本事件；行与其余字段保留可追溯。返回实际降级的 fixture_id
     （无链行/已是候选的跳过）。
+
+    ``expected``（期末复算供入）=隔离依据所在的已发布结果，fixture_id →
+    ``(sid, 状态, 确认时刻)``：当前行与之不同（快照之后已被重链/确认/降级）
+    的跳过——复算落后于生产时，不得拿旧快照去隔离已经更新的事实行。整段
+    在一个写事务内完成（判读与降级之间不容并发改写）。
     """
     now_iso = _resolve_now(now)
     demoted: list[int] = []
-    for fixture_id in sorted(set(fixture_ids)):
-        prior = _prior_link(conn, fixture_id)
-        if prior is None or prior["confirmed_at"] is None:
-            continue
-        meta = load_meta(prior["meta"])
-        meta["isolated"] = reason
-        _write_link(
-            conn,
-            fixture_id,
-            sid=str(prior["source_match_id"]),
-            method=str(prior["method"]),
-            status=str(prior["status"]),
-            meta=meta,
-            confirmed_at=None,
-            evidence=None,
-            now=now_iso,
-        )
-        demoted.append(fixture_id)
-    conn.commit()
+    with atomic(conn):
+        for fixture_id in sorted(set(fixture_ids)):
+            prior = _prior_link(conn, fixture_id)
+            if prior is None or prior["confirmed_at"] is None:
+                continue
+            if expected is not None and expected.get(fixture_id) != (
+                prior["source_match_id"],
+                identity_of(prior, None).state,
+                prior["confirmed_at"],
+            ):
+                continue
+            meta = load_meta(prior["meta"])
+            meta["isolated"] = reason
+            _write_link(
+                conn,
+                fixture_id,
+                sid=str(prior["source_match_id"]),
+                method=str(prior["method"]),
+                status=str(prior["status"]),
+                meta=meta,
+                confirmed_at=None,
+                evidence=None,
+                now=now_iso,
+            )
+            demoted.append(fixture_id)
     return demoted
 
 

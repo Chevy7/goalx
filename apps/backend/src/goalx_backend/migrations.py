@@ -3856,17 +3856,26 @@ def _apply_v74(conn: sqlite3.Connection) -> None:
         ON build_publications (dataset, ran_at)
         """
     )
+    for trigger in ("UPDATE", "DELETE"):
+        # 日账的「关键定拍是否跑过」以本表行为证据：可改可删就不是证据
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS build_publications_no_{trigger.lower()}
+            BEFORE {trigger} ON build_publications
+            BEGIN SELECT RAISE (ABORT, 'build_publications is append-only'); END
+            """
+        )
 
 
 def _freeze_team_aliases_v73(conn: sqlite3.Connection) -> None:
     """
-    续修规格：冻结复审时点的队名绑定（append-only 快照，标签=复审日）。
+    续修规格：冻结队名绑定（append-only 快照，标签=这轮复审）。
 
     存量复核改的是「谁能参与匹配」，绑定行本身与其来源/历史值原样保留
-    ——本快照让「正确/错误/证据不足」的判定能对照复审当时的绑定出证。
+    ——本快照让「正确/错误/证据不足」的判定能对照迁移上线时的绑定出证。
+    口径：内容=**本迁移执行时刻**的绑定（``frozen_at`` 留痕），不是复审
+    当日——复审之后旧代码仍在产出自动别名，以迁移时刻的快照为准。
     """
-    # 续修规格：冻结复审时点的队名绑定（append-only 快照，标签=复审日）——
-    # 存量复核改的是「谁能参与匹配」，绑定行本身与其来源/历史值原样保留
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS team_alias_freeze (

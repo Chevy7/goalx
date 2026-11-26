@@ -94,6 +94,9 @@ class SilverJcSpReport:
     #: 待同步场数（续修批 2d，逐玩法）：最新 bronze 里该玩法有清单、却零事件
     #: 落面的场数——区分「缺数据」与「加工延迟」（具体 ID 清单见身份日账）
     pending_match_counts: dict[str, int] = field(default_factory=dict)
+    #: 实际输入的 Bronze 锚（size:mtime）——**先于** Bronze 读取取：读后取锚会把
+    #: 读取途中追加的行算成「已消费」，Silver 缺尾而水位显示最新
+    bronze_anchor: str = ""
 
 
 def _published_ms(update_date: object, update_time: object) -> int | None:
@@ -285,7 +288,8 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
     ``srct_kickoff_overrides``：matchId → epoch ms），jc 台账值兜底；
     不注入时口径与票 72 一致（台账可缺，历史回填场 kickoff 可空）。
     """
-    report = SilverJcSpReport(built_at=utc_now_iso())
+    anchor = store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
+    report = SilverJcSpReport(built_at=utc_now_iso(), bronze_anchor=anchor)
     latest = _latest_bronze(store)
     kickoffs = _kickoff_ms(store)
     if kickoff_overrides:
@@ -393,8 +397,8 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
             "bad_time_rows": report.bad_time_rows,
             "unexplained_gap": report.unexplained_gap,
             "pending_match_counts": report.pending_match_counts,
-            # 实际输入的 Bronze 锚（size:mtime）：供应链水位据此判 Silver 陈旧
-            "bronze_anchor": store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET),
+            # 实际输入的 Bronze 锚（size:mtime，读前取）：供应链水位据此判 Silver 陈旧
+            "bronze_anchor": report.bronze_anchor,
         },
     )
     return report

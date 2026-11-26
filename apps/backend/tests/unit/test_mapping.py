@@ -295,8 +295,10 @@ def test_sync_unmapped_clears_stale_non_manual(db) -> None:
     duck_con = seed_universe([("2790001", "消失队", "客队英超", "2026-09-13 03:00:00")])
     mapping.sync_fixture_links(db, duck_con)
     assert mapping.srct_sid_for_fixture_strict(db, fixture_id) == "2790001"
-    empty = seed_universe([])  # silver 重建后该场不在 universe
-    stats = mapping.sync_fixture_links(db, empty)
+    # silver 重建后该场不在 universe；当期班也已知没有它（live_rows=[]）——
+    # 没读当期班的调用方不得凭缺省宣称「已知空」（缺省 None=不撤链）
+    empty = seed_universe([])
+    stats = mapping.sync_fixture_links(db, empty, live_rows=[])
     assert stats.unmapped == 1
     assert mapping.srct_sid_for_fixture_strict(db, fixture_id) is None
 
@@ -815,7 +817,7 @@ def test_sync_scan_window_skips_stale_keeps_links(db) -> None:
     assert mapping.srct_sid_for_fixture_strict(db, fresh_fid) == "2790002"
     # universe 重建后两场都不在：活窗内场撤链（真缺口照常镜像），
     # 活窗外历史场跳过且既有链冻结（stale_skipped 计数缺账）
-    stats = mapping.sync_fixture_links(db, seed_universe([]))
+    stats = mapping.sync_fixture_links(db, seed_universe([]), live_rows=[])
     assert stats.stale_skipped == 1
     assert stats.fixtures == 1
     assert mapping.srct_sid_for_fixture_strict(db, old_fid) == "2790001"  # 冻结保留
@@ -1115,3 +1117,75 @@ def test_strict_read_null_meta_returns_none_not_crash(db) -> None:
     assert mapping.srct_sid_for_fixture_strict(db, fid) is None
     counts = mapping.verify_link_evidence(db, None)
     assert counts["links"] == 1  # 全链路不抛（NULL 当 {} 处理）
+
+
+# --- 续修 correctness review：全表复核的输入护栏、自愈、候选保留 ---
+
+
+def test_recheck_on_empty_universe_is_degraded_not_mass_withdrawal(db) -> None:
+    """全表复核读得出但为空的 universe（库里已有链）=输入不可信，零动作降级——
+    不拿一次空读撤掉整表（爆炸半径曾是整表且不可自愈）。"""
+    seed_fixture(db)
+    mapping.sync_fixture_links(
+        db,
+        seed_universe([("2790001", "主队英超", "客队英超", "2026-09-13 03:00:00")]),
+        live_rows=[],
+    )
+    assert db.execute("SELECT count(*) FROM source_match_links").fetchone()[0] == 1
+    stats = mapping.sync_fixture_links(
+        db, seed_universe([]), live_rows=[], recheck_linked=True
+    )
+    assert stats.degraded is not None
+    assert stats.degraded.startswith("fixture_universe empty with 1 existing links")
+    assert (stats.fixtures, stats.unmapped) == (0, 0)
+    assert db.execute("SELECT count(*) FROM source_match_links").fetchone()[0] == 1
+
+
+def test_withdrawn_link_is_restored_when_the_universe_row_returns(db) -> None:
+    """撤除不是终点：复核集取版本留痕里的「曾有过链」，输入恢复后下一拍即自愈。"""
+    fixture_id = seed_fixture(db)
+    row = ("2790001", "主队英超", "客队英超", "2026-09-13 03:00:00")
+    other = ("2790009", "无关队", "另一队", "2026-09-13 03:00:00")
+    mapping.sync_fixture_links(db, seed_universe([row]), live_rows=[])
+    withdrawn = mapping.sync_fixture_links(
+        db, seed_universe([other]), live_rows=[], recheck_linked=True
+    )
+    assert (withdrawn.unmapped, mapping.srct_identity(db, fixture_id).state) == (
+        1,
+        "unlinked",
+    )
+    mapping.sync_fixture_links(
+        db, seed_universe([row, other]), live_rows=[], recheck_linked=True
+    )
+    identity = mapping.srct_identity(db, fixture_id)
+    assert (identity.state, identity.sid) == ("confirmed", "2790001")
+    assert [v["reason"] for v in mapping.link_versions(db, fixture_id)] == [
+        "linked",
+        "withdrawn",
+        "linked",
+    ]
+
+
+def test_unresolvable_candidate_is_kept_for_review(db) -> None:
+    """证据不足的候选不再解析时保留（规格「证据不足暂留待核」）；已确认的才撤。
+    撤掉后复核读不到它、研究读口还会把它当成「完全无链」放开旧查询兜底。"""
+    candidate = seed_fixture(db, home="候选队")
+    confirmed = seed_fixture(db, away="另一客队")
+    mapping.sync_fixture_links(
+        db,
+        seed_universe(
+            [
+                ("2790001", "候选队", "别的队", "2026-09-13 03:00:00"),
+                ("2790002", "主队英超", "另一客队", "2026-09-13 03:00:00"),
+            ]
+        ),
+        live_rows=[],
+    )
+    assert mapping.srct_identity(db, candidate).state == "candidate"
+    assert mapping.srct_identity(db, confirmed).state == "confirmed"
+    gone = seed_universe([("2790009", "无关队", "又一队", "2026-09-13 03:00:00")])
+    stats = mapping.sync_fixture_links(db, gone, live_rows=[], recheck_linked=True)
+    assert stats.unmapped == 2
+    assert mapping.srct_identity(db, confirmed).state == "unlinked"  # 镜像真值
+    assert mapping.srct_identity(db, candidate).state == "candidate"  # 留待复核
+    assert mapping.srct_sid_for_research(db, candidate) == (None, False)

@@ -195,6 +195,25 @@ def srct_close_fixture_ids(conn: sqlite3.Connection) -> set[int]:
     }
 
 
+def srct_close_consumptions(
+    conn: sqlite3.Connection, start: str, end: str
+) -> list[tuple[int, str]]:
+    """[start, end) 内以源T 为收盘基准的 CLV 记录：``(fixture_id, 最早计算时刻)``。"""
+    return [
+        (int(row[0]), str(row[1]))
+        for row in conn.execute(
+            " ".join(
+                (
+                    "SELECT fixture_id, min(computed_at) FROM clv_records",
+                    "WHERE close_basis LIKE 'srct%'",
+                    "  AND computed_at >= ? AND computed_at < ? GROUP BY fixture_id",
+                )
+            ),
+            (start, end),
+        )
+    ]
+
+
 def odds_api_basis_records_between(
     conn: sqlite3.Connection, start: str, end: str
 ) -> int:

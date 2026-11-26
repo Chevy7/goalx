@@ -361,6 +361,15 @@ def test_isolate_links_and_identity_at(tmp_path) -> None:
     )
     assert before["run_face"]["as_of"]["state"] == "unlinked"  # 确认生效前
     assert before["quotes"]["sale_stop"] is not None
+    # 带时区偏移的时刻与等价的 UTC 时刻读出一致（入口归一——按字典序比会读错时点资格）
+    offset = tasks.identity_at(
+        fixture_id=fid, at="2026-11-26T08:00:00+08:00", settings=settings
+    )
+    assert offset["at"] == "2026-11-26T00:00:00+00:00"
+    assert (offset["run_face"], offset["research_face"]) == (
+        before["run_face"],
+        before["research_face"],
+    )
     # 隔离：降回候选并留版本事件
     writer = connect(settings.db_path)
     migrate(writer)
@@ -419,3 +428,41 @@ def test_mapping_sync_rechecks_existing_links_only(tmp_path) -> None:
     assert mapping.srct_identity(conn, never).state == "unlinked"  # 从未链过=冻结
     con.close()
     conn.close()
+
+
+def test_identity_reconcile_exception_leaves_failed_rows(tmp_path, monkeypatch) -> None:
+    """定拍未预期异常：身份面记 failed、HHAD Gold 记让位（本拍没拿新桥重算），
+    异常原样上抛——失败不得记成「没跑」（日账靠发布账判定拍是否跑过）。"""
+    settings = _settings(tmp_path)
+    _stub_reconcile(monkeypatch, settings)
+    monkeypatch.setattr(tasks, "_next_run", lambda cron: f"next:{cron}")
+
+    def boom(*args: Any, **kwargs: Any) -> dict:
+        raise RuntimeError("catalog exploded")
+
+    monkeypatch.setattr(tasks.jc_srct_identity, "materialize_jc_srct_catalog", boom)
+    with pytest.raises(RuntimeError, match="catalog exploded"):
+        tasks.identity_reconcile_run(settings=settings)
+    ledger = _ledger(settings)
+    assert (
+        ledger["jc_srct_catalog", "failed"]["note"] == "RuntimeError: catalog exploded"
+    )
+    assert (
+        ledger["jc_hhad_close", "deferred"]["note"]
+        == "identity reconcile failed: RuntimeError: catalog exploded"
+    )
+
+
+def test_remat_exception_leaves_failed_row(tmp_path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(tasks, "_next_run", lambda cron: f"next:{cron}")
+
+    def boom(store: CorpusStore, *, full: bool) -> dict:
+        raise RuntimeError("remat exploded")
+
+    monkeypatch.setattr(tasks.srct_remat, "run_remat", boom)
+    with pytest.raises(RuntimeError, match="remat exploded"):
+        tasks.srct_remat_run(settings=settings)
+    assert _ledger(settings)["srct_silver_remat", "failed"]["note"] == (
+        "RuntimeError: remat exploded"
+    )

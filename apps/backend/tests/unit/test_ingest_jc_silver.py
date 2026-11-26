@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc, jc_silver
@@ -489,3 +491,41 @@ def test_sp_coverage_report_before_after(tmp_path: Path) -> None:
     assert all(p["bronze_only"] == 0 for p in after["plays"].values())
     assert all(p["silver_only"] == 0 for p in after["plays"].values())
     assert after["plays"]["crs"]["silver_matches"] == 1
+
+
+def test_bronze_anchor_is_taken_before_the_bronze_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """输入锚先于 Bronze 读取：读取途中追加的行不算「已消费」——否则 Silver 缺尾
+    而水位显示最新，陈旧判不出来。"""
+    store = _store_with(
+        tmp_path, [_bronze_row("100", [_had("2.0", "3.0", "3.5")], [], [])]
+    )
+    before = store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
+    real = jc_silver._latest_bronze  # 读前取锚的注入缝
+
+    def append_during_read(target: CorpusStore) -> dict:
+        latest = real(target)
+        target.append_bronze(
+            jc.JC_PROVIDER,
+            jc.SP_DATASET,
+            [_bronze_row("101", [_had("2.0", "3.0", "3.5")], [], [])],
+        )
+        return latest
+
+    monkeypatch.setattr(jc_silver, "_latest_bronze", append_during_read)
+    report, _rows = _build(store)
+    meta = json.loads(
+        (
+            store.root
+            / "silver"
+            / jc.JC_PROVIDER
+            / jc_silver.SP_EVENT_DATASET
+            / "_meta.json"
+        ).read_text()
+    )
+    after = store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
+    store.close()
+    assert (report.matches, report.bronze_anchor) == (1, before)
+    assert meta["bronze_anchor"] == before  # != 当前锚：Silver 相对 Bronze 陈旧可判
+    assert before != after

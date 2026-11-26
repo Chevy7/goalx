@@ -14,7 +14,7 @@ import duckdb
 import pytest
 
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import mapping, quote_evidence
+from goalx_backend.data import mapping, quote_evidence, today
 from goalx_backend.data.ingest import srct_results
 from goalx_backend.data.ingest.results import import_draw_results
 from goalx_backend.evaluation import clv
@@ -69,9 +69,17 @@ def seed_fixture(
     return fid
 
 
-def sync(db, con, *, aliases=None, now: str | None = None) -> mapping.MappingSyncStats:
+def sync(
+    db, con, *, aliases=None, now: str | None = None, live_rows=()
+) -> mapping.MappingSyncStats:
+    """固定活窗的同步（live_rows 缺省=当期班已知为空，与原测试口径一致）。"""
     return mapping.sync_fixture_links(
-        db, con, team_aliases=aliases, live_business_dates={BUSINESS_DATE}, now=now
+        db,
+        con,
+        team_aliases=aliases,
+        live_rows=live_rows,
+        live_business_dates={BUSINESS_DATE},
+        now=now,
     )
 
 
@@ -134,7 +142,7 @@ def test_candidate_result_and_prices_stay_out_of_formal_reads(db) -> None:
     stats = srct_results.materialize_results(db, con, now=datetime.fromisoformat(T2))
     assert stats.imported == 0
     assert link_row(db, fid)["confirmed_at"] is None
-    counts = mapping.verify_link_evidence(db, con, now=T2)
+    counts = mapping.verify_link_evidence(db, con)
     assert counts["pending"] == 1  # 无独立赛果=待核，不是 ok
     assert mapping.srct_identity(db, fid).state == "candidate"
     # 锚前决策时刻的读口：CLV、HAD 判定、sharp 全不返回该场价
@@ -152,7 +160,7 @@ def test_candidate_result_and_prices_stay_out_of_formal_reads(db) -> None:
     assert "srct" not in json.dumps(verdict, default=str)
     # 官方完场（按官方 ID 对齐的独立证据）与错场终场不符 → 拒绝
     official_result(db, fid, 0, 0)
-    counts = mapping.verify_link_evidence(db, con, now=T3)
+    counts = mapping.verify_link_evidence(db, con)
     assert counts["rejected"] == 1
     identity = mapping.srct_identity(db, fid)
     assert (identity.state, identity.reason) == ("rejected", "score_mismatch")
@@ -194,7 +202,7 @@ def test_score_match_never_confirms_a_single_side_candidate(db) -> None:
     sync(db, con, now=T0)
     assert mapping.srct_identity(db, fid).state == "candidate"
     official_result(db, fid, 2, 0)  # 真场恰好也是 2:0
-    counts = mapping.verify_link_evidence(db, con, now=T2)
+    counts = mapping.verify_link_evidence(db, con)
     assert (counts["ok"], counts["confirmed"], counts["pending"]) == (1, 0, 1)
     identity = mapping.srct_identity(db, fid)
     assert (identity.state, identity.reason) == ("candidate", "single_side")
@@ -310,7 +318,7 @@ def test_research_readport_states(db, state: str, expected: tuple) -> None:
     elif state == "rejected":
         sync(db, con, now=T0)
         official_result(db, fid, 0, 0)
-        mapping.verify_link_evidence(db, con, now=T2)
+        mapping.verify_link_evidence(db, con)
     elif state == "ambiguous":
         con.execute(
             "INSERT INTO fixture_universe VALUES ('wrong2', '甲队', '丁队',"
@@ -375,7 +383,7 @@ def test_manual_adjudication_is_never_overridden_by_machine(db) -> None:
         T0,
     )
     official_result(db, fid, 2, 0)  # 官方完场与目标终场不符
-    counts = mapping.verify_link_evidence(db, con, now=T2)
+    counts = mapping.verify_link_evidence(db, con)
     assert (counts["mismatch"], counts["confirmed"], counts["rejected"]) == (1, 1, 0)
     identity = mapping.srct_identity(db, fid)
     assert (identity.state, identity.sid) == ("confirmed", "adj")
@@ -402,4 +410,151 @@ def test_isolation_revokes_confirmation_and_keeps_history(db) -> None:
     sync(db, con, now=T3)
     again = mapping.srct_identity(db, fid)
     assert (again.state, again.sid, again.confirmed_at) == ("confirmed", "true", T3)
+    con.close()
+
+
+def test_live_link_does_not_churn_when_live_rows_are_unknown(db) -> None:
+    """没读当期班的调用方（live_rows 缺省=None）不得撤 live 链——否则每 30 分钟
+    撤一次、下一拍重链并把确认时刻刷到停售锚后，生命周期永不完成。"""
+    fid = seed_fixture(db)
+    con = duck_universe([])  # 在售场：universe 尚未锚定
+    live = [
+        mapping.UniverseRow(
+            sid="true",
+            home="甲队",
+            away="乙队",
+            kickoff_bj=datetime(2026, 11, 26, 1, 0),
+        )
+    ]
+    sync(db, con, live_rows=live, now=T0)
+    assert link_row(db, fid)["confirmed_at"] == T0
+    for moment in (T1, T2, T3):  # 赛果同步等「不知道当期班」的调用方
+        stats = sync(db, con, live_rows=None, now=moment)
+        assert stats.degraded == "live_rows unavailable"
+    # 缺省即未知：不传参的调用同样不撤
+    mapping.sync_fixture_links(db, con, live_business_dates={BUSINESS_DATE}, now=T3)
+    row = link_row(db, fid)
+    assert (row["source_match_id"], row["confirmed_at"]) == ("true", T0)
+    assert [v["reason"] for v in mapping.link_versions(db, fid)] == ["linked"]
+    # 当期班确实已不含该场（已知空）才撤
+    sync(db, con, live_rows=[], now=T3)
+    assert mapping.srct_identity(db, fid).state == "unlinked"
+    con.close()
+
+
+def test_resync_with_unchanged_evidence_writes_nothing(db) -> None:
+    """每拍全量重解析下行未变则不写：写锁持有不随链表规模增长，也不刷 mapped_at。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)
+    before = db.total_changes
+    official_result(db, fid, 0, 0)
+    mapping.verify_link_evidence(db, con)  # 比分核对落账（唯一一次写）
+    settled = db.total_changes
+    assert settled > before
+    sync(db, con, now=T1)
+    sync(db, con, now=T2)
+    mapping.verify_link_evidence(db, con)  # 核对未变：不重写
+    assert db.total_changes == settled
+    assert [v["reason"] for v in mapping.link_versions(db, fid)] == ["linked"]
+    con.close()
+
+
+def test_verify_does_not_overwrite_a_concurrent_relink(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """核验只条件更新比分核对：快照之后并发重链的结果不被快照值回滚，
+    旧 sid 的核对也不落到新行上。"""
+    fid = seed_fixture(db)
+    con = duck_universe(
+        [
+            ("wrong", "甲队", "丙队", "2026-11-26 01:00:00", 2, 0),
+            ("true", "甲队", "乙队", "2026-11-26 01:00:00", 1, 0),
+        ]
+    )
+    sync(db, con, now=T0)  # 单侧候选 → wrong
+    official_result(db, fid, 0, 0)  # 与 wrong 的 2:0 不符
+    real = mapping.independent_result
+    relinked: list[int] = []
+
+    def relink_midway(conn, fixture_id: int):
+        if not relinked:  # 快照已读、行未写：另一个写者把这场重链到正确场次
+            relinked.append(fixture_id)
+            mapping.link_fixture_sid(conn, fid, "true", method="primary_key", now=T2)
+        return real(conn, fixture_id)
+
+    monkeypatch.setattr(mapping, "independent_result", relink_midway)
+    mapping.verify_link_evidence(db, con)
+    row = link_row(db, fid)
+    assert (row["source_match_id"], row["confirmed_at"]) == ("true", T2)  # 重链存活
+    assert "score_check" not in json.loads(row["meta"])  # wrong 的核对没有写过来
+    con.close()
+
+
+def test_as_of_inside_a_withdrawn_window_reads_unlinked(db) -> None:
+    """撤除窗口内的 as-of 读作「当时无链」，不是候选。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)
+    con.execute("DELETE FROM fixture_universe")
+    sync(db, con, live_rows=[], now=T1)  # 已确认链撤除
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('true', '甲队', '乙队',"
+        " '2026-11-26 01:00:00', 0, 0)"
+    )
+    sync(db, con, now=T2)  # 重链
+    assert mapping.srct_identity(db, fid, as_of=T0).sid == "true"
+    withdrawn = mapping.srct_identity(db, fid, as_of=T1)
+    assert (withdrawn.state, withdrawn.reason) == ("unlinked", "withdrawn")
+    assert mapping.srct_identity(db, fid, as_of=T2).sid == "true"
+    con.close()
+
+
+def test_repoint_outside_the_write_port_drops_the_old_confirmation(db) -> None:
+    """行被版本化写入口之外改过（混部期间旧代码只换指向、人工改库）：存的确认
+    不可信——下一次同步按当前证据重新起算确认时刻，旧 sid 的比分核对也不沿用。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)
+    official_result(db, fid, 0, 0)
+    mapping.verify_link_evidence(db, con)  # true 的比分核对落账
+    assert json.loads(link_row(db, fid)["meta"])["score_check"] == "ok"
+    # 旧代码形态的 upsert：换指向、不动 confirmed_at、不播版本事件
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('true2', '甲队', '乙队',"
+        " '2026-11-26 01:00:00', 1, 1)"
+    )
+    con.execute("DELETE FROM fixture_universe WHERE sid = 'true'")
+    db.execute(
+        "UPDATE source_match_links SET source_match_id = 'true2', meta = '{}'"
+        " WHERE fixture_id = ? AND source = 'srct'",
+        (fid,),
+    )
+    db.commit()
+
+    sync(db, con, now=T1)
+
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.sid, identity.confirmed_at) == ("true2", T1)  # 不沿用 T0
+    assert "score_check" not in json.loads(link_row(db, fid)["meta"])
+    con.close()
+
+
+def test_board_coverage_counts_confirmed_links_only(db) -> None:
+    """今日板覆盖与今日页 joined 同口径：候选/歧义行不算已链。"""
+    candidate = seed_fixture(db)
+    confirmed = seed_fixture(
+        db, home="丙队", away="丁队", official_id="2040002", code="周三002"
+    )
+    con = duck_universe(
+        [
+            WRONG,  # candidate：同主队同开球的单侧候选
+            ("true", "丙队", "丁队", "2026-11-26 01:00:00", 0, 0),
+        ]
+    )
+    assert today.board_coverage(db, BUSINESS_DATE) == (2, 0)
+    sync(db, con, live_rows=[], now=T0)
+    assert mapping.srct_identity(db, candidate).state == "candidate"
+    assert mapping.srct_identity(db, confirmed).state == "confirmed"
+    assert today.board_coverage(db, BUSINESS_DATE) == (2, 1)
     con.close()

@@ -176,7 +176,8 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
     ``green_days``=以 ``day`` 为末端往前数的连续绿日；``restarts``=连续证据
     史内打断连续的非绿日及其原因（隔离/漏跑等负例触发即在此显形并重起）；
     回扫止于第一份缺席的证据件——此前没有观测史，不算重起。
-    ``closure_ready``=连续 ≥7 ∧ 覆盖完整周末 ∧ 窗内 ≥1 场完整真实生命周期。
+    ``closure_ready``=连续 ≥7 ∧ 覆盖完整周末 ∧ 窗内 ≥1 场完整真实生命周期
+    ∧ 期末隔离复算对平且截至日不早于 ``day``。
     """
     green: list[str] = []
     restarts: list[dict[str, Any]] = []
@@ -204,10 +205,15 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
                 )
     weekdays = {datetime.fromisoformat(d).weekday() for d in green}  # 周一=0
     weekend = SATURDAY in weekdays and SUNDAY in weekdays
-    # 期末隔离复算未对平=会传播的错误尚未隔离/修正：结案门不开（修正后
-    # 连续窗须重新起算，见 ``recompute`` 读数）
+    # 期末隔离复算是结案的前提（规格：期末同输入隔离全量复算对平）：没有报告、
+    # 报告截至日早于窗口末日（没覆盖这个窗）、或未对平（会传播的错误尚未
+    # 隔离/修正）都不开结案门
     recompute = latest_recompute(store_root)
-    recompute_ok = recompute is None or bool(recompute.get("consistent"))
+    recompute_ok = (
+        recompute is not None
+        and bool(recompute.get("consistent"))
+        and str(recompute.get("through_day") or "") >= day
+    )
     return {
         "through_day": day,
         "green_days": green,
@@ -337,15 +343,21 @@ def ledger_ids(
     start: str,
     end: str,
 ) -> dict[str, Any]:
-    """官方 ID 按集合核对：漏掉/多出的成员逐个具名；当日新 ID 与晚到各自留痕。"""
+    """
+    官方 ID 按集合核对：漏掉/多出的成员逐个具名；当日新 ID 与晚到各自留痕。
+
+    「已到水位」=封账窗结束**前**已入库的 ID：窗结束后才首见的属于次日的账，
+    不算当日处置差额（日账在次晨出，读到的 Bronze 已含次晨的新行）。
+    """
     new_ids = sorted(
         (mid, seen) for mid, seen in bronze["first_seen"].items() if start <= seen < end
     )
+    due = {mid for mid, seen in bronze["first_seen"].items() if seen < end}
     return {
         "bronze": len(bronze["ids"]),
         "face": len(face_ids),
         "skipped": len(bronze["skipped"]),
-        "missing_in_face": sorted(bronze["ids"] - face_ids - bronze["skipped"]),
+        "missing_in_face": sorted(due - face_ids - bronze["skipped"]),
         "extra_in_face": sorted(face_ids - bronze["ids"]),
         "new_in_day": [
             {"jc_match_id": mid, "first_seen_at": seen, "in_face": mid in face_ids}

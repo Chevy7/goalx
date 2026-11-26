@@ -1386,6 +1386,17 @@ def check_supply_chain(
                 )
             )
         )
+    for dataset, label in (
+        (publications.GOLD_DATASET, "match_features"),
+        (publications.JC_SILVER_DATASET, "jc_silver"),
+    ):
+        row = report["publications"].get(dataset)
+        if (
+            row is not None
+            and row["status"] == publications.STATUS_BUILT
+            and row["note"]
+        ):
+            notes.append(f"{label}=built({row['note']})")  # 建成但带让位/刷新失败备注
     if dict(report["jc_silver"]).get("stale"):
         notes.append("jc_silver 陈旧于bronze")
     if dict(report["hhad_gold"]).get("stale_vs_bridge"):

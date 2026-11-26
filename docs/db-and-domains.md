@@ -619,6 +619,8 @@ append-only 触发器：`team_alias_freeze_no_delete`、`team_alias_freeze_no_up
 | `note` | TEXT | NOT NULL，DEFAULT '' |
 | `inputs` | TEXT | — |
 | `backlog` | TEXT | — |
+
+append-only 触发器：`build_publications_no_delete`、`build_publications_no_update`
 <!-- schema-doc:END:table:build_publications -->
 
 <!-- schema-doc:BEGIN:table:source_match_link_events -->

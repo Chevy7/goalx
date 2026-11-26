@@ -277,3 +277,40 @@ def test_reparse_day_pages_recovers_scope_rows_from_raw(store: CorpusStore) -> N
         "601": "瑞超",  # 归一为 scope 名
         "602": "英超",
     }
+
+
+def test_reparse_one_truncated_archive_does_not_stop_the_night(
+    store: CorpusStore,
+) -> None:
+    """一页截断的归档（gzip EOFError）只计 failed：其余日页照常重解析，夜班不在
+    同一页上夜夜崩；坏页下一夜仍会重试。"""
+    for day, sid in (("2026-04-18", "602"), ("2026-04-19", "603")):
+        body = _page(_row(sid, "英超", "18日20:00", "阿森纳", 1, 0, "维拉"))
+        store.ingest_raw(srct.SRCT_PROVIDER, srct.DAY_DATASET, day, body, ext=".htm")
+        store.append_bronze(  # 升级前写下的旧口径行（无 scope_version）
+            srct.SRCT_PROVIDER,
+            srct.DAY_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.DAY_DATASET,
+                    "sid": day,
+                    "fetched_at": "2026-04-20T00:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.DAY_DATASET],
+                    "raw_sha": "",
+                    "payload": {"matches": []},
+                }
+            ],
+        )
+    raw = store.raw_path(srct.SRCT_PROVIDER, srct.DAY_DATASET, "2026-04-18", ext=".htm")
+    raw.write_bytes(raw.read_bytes()[:20])  # 截断的 gzip：读档即 EOFError
+
+    counts = srct.reparse_day_pages(store)
+
+    assert (counts["stale"], counts["failed"], counts["reparsed"]) == (2, 1, 1)
+    again = srct.reparse_day_pages(store)
+    assert (again["stale"], again["failed"], again["reparsed"]) == (
+        1,
+        1,
+        0,
+    )  # 坏页仍在重试

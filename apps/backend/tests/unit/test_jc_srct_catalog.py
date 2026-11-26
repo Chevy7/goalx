@@ -2386,3 +2386,163 @@ def test_hhad_bridge_admission_reads_the_materialized_catalog(tmp_path: Path) ->
     assert (audit["bridge_linked"], audit["bridge_included"]) == (3, 1)
     # 800010：比分相符 strict=1，但 tier3 单侧推导不入；800011：比分不符
     assert (audit["bridge_tier3_excluded"], audit["bridge_mismatch"]) == (1, 1)
+
+
+def test_replay_link_with_both_sides_variant_keeps_orientation(tmp_path: Path) -> None:
+    """续修批 2 修正（离线复算实测 1,656 行）：变体回放链两侧名字都是译名变体时，
+    定向须看匹配器回放时实际用的收获变体——主名组配主、客名组配客即同向，
+    不得判成「方向未知」隔离出 HHAD 面。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    # 两场单侧锚推导各收获一对变体（客名变体在 2024-25 季、主名变体在 2025-26 季——
+    # 分季是为了让各自的当季词典门成立）
+    seed_catalog(
+        duck_con,
+        "900031",
+        home="甲队",
+        away="乙队",
+        kickoff="2025-04-18 21:00:00",
+        league="瑞典超",
+        home_goals=2,
+        away_goals=1,
+    )
+    seed_jc(
+        store,
+        "800031",
+        home="甲队",
+        away="乙队A",
+        league="瑞超",
+        home_id=41,
+        away_id=42,
+        dates=["2025-04-18"],
+        score="2:1",
+    )
+    seed_catalog(
+        duck_con,
+        "900032",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-04-18 21:00:00",
+        league="瑞典超",
+        home_goals=1,
+        away_goals=0,
+    )
+    seed_jc(
+        store,
+        "800032",
+        home="甲队A",
+        away="乙队",
+        league="瑞超",
+        home_id=41,
+        away_id=42,
+        dates=["2026-04-18"],
+        score="1:0",
+    )
+    # 第三场两侧都是变体：名字键与单侧锚都不中，只能走变体回放
+    seed_catalog(
+        duck_con,
+        "900033",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-05-08 21:00:00",
+        league="瑞典超",
+        home_goals=0,
+        away_goals=1,
+    )
+    seed_jc(
+        store,
+        "800033",
+        home="甲队A",
+        away="乙队A",
+        league="瑞超",
+        home_id=41,
+        away_id=42,
+        dates=["2026-05-08"],
+        score="0:1",
+    )
+
+    bridge = tmp_path / "research.db"
+    rconn = db.connect_research(bridge)
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800033")
+    rconn.close()
+
+    assert (row["tier"], row["method"]) == ("tier4", "variant_day")
+    assert (row["score_check"], row["strict"]) == ("ok", 1)
+    meta = json.loads(str(row["meta"]))
+    assert "orientation_unknown" not in meta  # 主名组配主、客名组配客=同向
+    assert "orientation_swap" not in meta
+    # 消费侧：HHAD 桥读口放行这场（修复前它被当成方向未知隔离出面）
+    from goalx_backend.data.jc_hhad_features import load_bridge_links
+
+    links, audit = load_bridge_links(bridge)
+    assert links["800033"] == "900033"
+    assert audit["bridge_orientation_unknown"] == 0
+
+
+def _bronze_row(
+    match_id: str, team_ids: dict[str, object] | None, *, dates: list[str] | None
+) -> dict[str, object]:
+    """一条 Bronze 信封：team_ids=None → 无 oddsHistory；dates=None → 不带玩法行。"""
+    odds: dict[str, object] = {
+        "matchId": int(match_id),
+        "leagueAbbName": "英超",
+        "leagueAllName": "英超",
+        "leagueId": "1",
+        "homeTeamAllName": "丙队",
+        "awayTeamAllName": "丁队",
+    }
+    if team_ids is not None:
+        odds.update(team_ids)
+    if dates is not None:
+        odds["hadList"] = [{"updateDate": d, "updateTime": "12:00:00"} for d in dates]
+    payload: dict[str, object] = {"oddsHistory": odds} if team_ids is not None else {}
+    return {
+        "provider": "jc",
+        "dataset": "sp_history",
+        "sid": match_id,
+        "fetched_at": "2026-05-17T00:00:00+00:00",
+        "parser_version": "jc_sp_v1",
+        "raw_sha": "",
+        "payload": payload,
+    }
+
+
+def test_ledger_skip_rule_matches_the_face_builder(tmp_path: Path) -> None:
+    """日账的处置差额与面构建器用同一条跳过判据：无 oddsHistory / 有 oddsHistory
+    但无带日期的玩法行 / 无球队 ID 的 Bronze 行，面构建器跳过的，日账同样豁免
+    （否则这些 ID 永远落在「面里缺」，日门恒红）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    seed_jc(  # 合法：入面
+        store,
+        "800001",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+    )
+    seed_jc(
+        store,
+        "800002",
+        home="甲队",
+        away="乙队",
+        league="英超",
+        home_id=3,
+        away_id=4,
+        dates=[],
+    )
+    no_ids = _bronze_row(
+        "800003", {"homeTeamId": None, "awayTeamId": 6}, dates=["2026-05-17"]
+    )
+    empty = _bronze_row("800004", None, dates=None)
+    store.append_bronze("jc", "sp_history", [no_ids, empty])
+
+    bronze = ib.bronze_id_sets(store)
+    assert bronze["skipped"] == {"800002", "800003", "800004"}
+    load = ib.load_jc_catalog_face(store)
+    assert (load.bronze_sids, load.skipped) == (4, 3)
+    assert [match.match_id for match in load.face] == ["800001"]

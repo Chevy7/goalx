@@ -452,7 +452,7 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
     # 行，零网络；首夜扫全量其后零动作）。失败不炸夜班——下一夜重试
     try:
         srct.reparse_day_pages(store)
-    except (OSError, ValueError) as exc:
+    except Exception as exc:  # 重解析是夜班的前置增益段：任何读档异常都只让位
         logger.warning("srct day_page 重解析让位（下一夜重试）: {}", exc)
     depths = store.season_depths()
     probe_months = {

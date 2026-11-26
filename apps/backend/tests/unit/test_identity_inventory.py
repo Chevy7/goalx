@@ -233,7 +233,6 @@ def test_official_final_by_match_code_locates_no_conflict(db) -> None:
         db,
         con,
         official_finals=uniform.final_scores(db),
-        now="2026-11-26T06:00:00+00:00",
     )
     # 比分只定位冲突：相符只记 score_check，单侧候选仍不确认
     assert (counts["ok"], counts["confirmed"], counts["pending"]) == (1, 0, 1)
@@ -358,4 +357,32 @@ def test_tasks_inventory_audit_apply_reverifies_whole_inventory(
     verdicts = {link["fixture_id"]: link["verdict"] for link in report["links"]}
     assert verdicts[f_true] == "confirmed"  # 活窗外同样被重解析确认
     assert verdicts[f_old] == "unverified"  # 别名不可证且无比分=暂留待核
+    con.close()
+
+
+def test_demoted_inventory_link_survives_recheck_and_stays_reviewable(db) -> None:
+    """降级的别名依赖库存链不得在首个复核拍被撤——证据不足暂留待核：存量复核
+    读得到它并保留原 sid，研究读口也不把它当成「完全无链」重新放开单侧兜底。"""
+    fid = seed(db, "甲队", "乙队", "940001")
+    # 库存旧链：两侧都要经已不可信的别名才对得上 universe（新规则下无任何解析路径）
+    legacy_link(
+        db,
+        fid,
+        "s1",
+        "primary_key",
+        {"method": "primary_key", "home_variant": "甲队B", "away_variant": "乙队B"},
+    )
+    con = duck_universe([("s1", "甲队B", "乙队B", "2026-11-26 01:00:00", 1, 0)])
+    stats = mapping.sync_fixture_links(db, con, live_rows=[], recheck_linked=True)
+    assert stats.unmapped == 1
+    assert state(db, fid) == ("candidate", None)
+    row = db.execute(
+        "SELECT source_match_id FROM source_match_links WHERE fixture_id = ?", (fid,)
+    ).fetchone()
+    assert row["source_match_id"] == "s1"  # 行保留，原 sid 可追溯
+    assert mapping.srct_sid_for_research(db, fid) == (None, False)
+    report = identity_audit.review_links(db, con)
+    assert [
+        (link["fixture_id"], link["sid"], link["recheck"]) for link in report["links"]
+    ] == [(fid, "s1", "unresolved")]
     con.close()

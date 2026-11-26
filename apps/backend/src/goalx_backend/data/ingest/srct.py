@@ -1574,10 +1574,12 @@ def reparse_day_pages(store: CorpusStore) -> dict[str, int]:
         if not store.has(SRCT_PROVIDER, DAY_DATASET, key):
             counts["raw_missing"] += 1
             continue
-        page = store.read_raw(SRCT_PROVIDER, DAY_DATASET, key, ext=".htm")
         try:
+            # 读归档与解析一并隔离到单页：截断的 gzip 抛 EOFError、坏页抛各种
+            # 解析异常——一页坏档只计 failed，夜班不在同一页上夜夜崩
+            page = store.read_raw(SRCT_PROVIDER, DAY_DATASET, key, ext=".htm")
             fresh = _day_payload(page)
-        except SrctContentError as exc:
+        except Exception as exc:
             counts["failed"] += 1
             logger.warning("srct day_page {} 重解析失败: {}", key, exc)
             continue

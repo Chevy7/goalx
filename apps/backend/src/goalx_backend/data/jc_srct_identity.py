@@ -564,6 +564,23 @@ def _uniform_settle_override(
     return f"{final[0]}:{final[1]}", True, "uniform"
 
 
+def _face_eligible(odds: dict[str, Any]) -> tuple[str, int, int] | None:
+    """
+    面构建器的入面判据：可入面=(末次变价日, 主队 ID, 客队 ID)，否则 None（跳过）。
+
+    跳过=无 oddsHistory / 无带日期的玩法行 / 无球队 ID。日账的处置差额须用
+    **同一条判据**：面构建器跳过、日账不豁免的 ID 会永远落在「面里缺」里，
+    日门恒红。
+    """
+    if not odds or _last_change_date(odds) is None:
+        return None
+    home_id = odds.get("homeTeamId")
+    away_id = odds.get("awayTeamId")
+    if not isinstance(home_id, int) or not isinstance(away_id, int):
+        return None
+    return str(_last_change_date(odds)), home_id, away_id
+
+
 def _load_jc_rows(
     store: CorpusStore,
     *,
@@ -599,15 +616,11 @@ def _load_jc_rows(
                 continue
         else:
             targets = league_targets(league_jc)
-        last = _last_change_date(odds)
-        if last is None:
+        eligible = _face_eligible(odds)
+        if eligible is None:  # 无带日期的玩法行 / 无球队 ID
             skipped += 1
             continue
-        home_id = odds.get("homeTeamId")
-        away_id = odds.get("awayTeamId")
-        if not isinstance(home_id, int) or not isinstance(away_id, int):
-            skipped += 1
-            continue
+        last, home_id, away_id = eligible
         cancel = payload.get("isCancel")
         score, settled, settle_evidence = _uniform_settle_override(
             match_id,
@@ -864,6 +877,24 @@ def orientation_of(
     return ORIENTATION_SAME if same else ORIENTATION_REVERSED
 
 
+def _identity_aliases(
+    manual: Mapping[str, set[str]], harvest: Mapping[int, dict[str, set[str]]]
+) -> dict[str, set[str]]:
+    """
+    定向用的球队身份等价关系：JC 名 → 已知源T 名。
+
+    = 人工变体（``UniverseIndex.aliases``）∪ 本轮链接收获的变体对（按 JC
+    teamId 锚定、摊平到 JC 名）。匹配器回放阶段靠哪组名字把主配主、客配客，
+    定向就看同一组名字——只认字面名与人工变体会把两侧都是译名变体的回放链
+    误判成方向未知（离线复算实测 1,656 行、HHAD 面丢 372 行）。
+    """
+    out = {name: set(names) for name, names in manual.items()}
+    for by_name in harvest.values():
+        for jc_name, srct_names in by_name.items():
+            out.setdefault(jc_name, set()).update(srct_names)
+    return out
+
+
 def _score_check(
     match: JcMatch, target: UniverseMatch, orientation: str
 ) -> tuple[str, bool]:
@@ -945,8 +976,9 @@ def _face_row(
     index: UniverseIndex,
     outcome: LinkOutcome,
     built_at: str,
+    aliases: Mapping[str, set[str]] | None = None,
 ) -> tuple[Any, ...]:
-    """解析结果 → 表行（含挂因裁定的收尾分支）。"""
+    """解析结果 → 表行（含挂因裁定的收尾分支；``aliases`` 缺省=人工变体）。"""
     target = index.by_sid.get(outcome.sid or "") if outcome.sid else None
     meta: dict[str, Any] = {"method": outcome.method} if outcome.method else {}
     if outcome.meta_extra:  # None=无附加（v10 别名旗缺省不占 meta）
@@ -956,7 +988,9 @@ def _face_row(
     if status == STATUS_LINKED and target is not None and outcome.method is not None:
         meta.pop("method", None)  # method 已有专列，meta 不重复
         _annotate_linked_meta(meta, match)
-        orientation = orientation_of(match, target, index.aliases)
+        orientation = orientation_of(
+            match, target, index.aliases if aliases is None else aliases
+        )
         score_check, _ = _score_check(match, target, orientation)
         _annotate_orientation(meta, match, target, orientation, score_check)
     else:
@@ -1865,6 +1899,8 @@ def materialize_jc_srct_catalog(
     overrides = load_active_adjudications(rconn, kind="catalog_link")
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
+    # 定向用的身份等价关系取匹配器实际用到的全部（人工变体 ∪ 收获变体）
+    identity = _identity_aliases(index.aliases, resolver.variants_snapshot())
     # 续修批 2：上一版每个官方 ID 的 (sid, strict, 确认时刻)——指向与 strict
     # 不变的链保留确认生效时刻，单纯重建不重置
     prior_confirmed: dict[str, tuple[str | None, int | None, str | None]] = {
@@ -1886,7 +1922,7 @@ def materialize_jc_srct_catalog(
         # 列（league_srct 落 JC 标签兜底，schema NOT NULL）。
         if adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]:
             outcome = _forced_outcome(adj)
-        row = _face_row(match, index, outcome, built_at)
+        row = _face_row(match, index, outcome, built_at, aliases=identity)
         # v1 行序（_face_row 18 列）：…tier(12), status(13), cause(14),
         # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
         strict: int | None = None
@@ -2062,8 +2098,9 @@ def bronze_id_sets(store: CorpusStore) -> dict[str, Any]:
     """
     JC SP bronze（latest-per-matchId）的身份对账集合（日账输入，流式读）。
 
-    ``ids``=全部官方 ID；``skipped``=无 oddsHistory 的合法空行（有处置账
-    无面行）；``by_play``=各玩法有清单的 ID 集（待同步核对的 bronze 侧）；
+    ``ids``=全部官方 ID；``skipped``=面构建器合法跳过的行（无 oddsHistory /
+    无玩法日期 / 无球队 ID——有处置账无面行，判据同 ``_face_eligible``）；
+    ``by_play``=各玩法有清单的 ID 集（待同步核对的 bronze 侧）；
     ``first_seen``=各 ID 最早入库时刻（本机首见，正常待同步保留它）。
     """
     latest: dict[str, dict[str, Any]] = {}
@@ -2085,14 +2122,14 @@ def bronze_id_sets(store: CorpusStore) -> dict[str, Any]:
         )
         latest[sid] = {
             "first_seen": first_seen,
-            "has_odds": bool(odds),
+            "skip": _face_eligible(odds) is None,
             "plays": tuple(play for play in _PLAYTYPE_LISTS if odds.get(play)),
             "last_change": _last_change_date(odds) or "",
         }
     return {
         "last_change": {sid: r["last_change"] for sid, r in latest.items()},
         "ids": set(latest),
-        "skipped": {sid for sid, r in latest.items() if not r["has_odds"]},
+        "skipped": {sid for sid, r in latest.items() if r["skip"]},
         "by_play": {
             play: {sid for sid, r in latest.items() if f"{play}List" in r["plays"]}
             for play in (name.removesuffix("List") for name in _PLAYTYPE_LISTS)

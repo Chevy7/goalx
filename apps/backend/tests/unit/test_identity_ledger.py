@@ -12,6 +12,7 @@ import duckdb
 import pytest
 
 from goalx_backend import schedules, tasks
+from goalx_backend.betting.bets import BetDraft, create_bet_with_legs
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import identity_ledger, jc_srct_identity, mapping, publications
@@ -20,7 +21,10 @@ from goalx_backend.data.ingest import jc
 from goalx_backend.data.ingest.results import import_draw_results
 from goalx_backend.db import connect, connect_research, migrate
 from goalx_backend.models import (
+    PRICE_SOURCE_SYSTEM_PAPER,
+    BetMode,
     DrawResultInput,
+    LegInput,
     MatchCodeInput,
     ObservationInput,
     SaleStatusInput,
@@ -245,6 +249,15 @@ def test_zero_new_day_is_green_only_with_reads_and_late_arrival_named() -> None:
     assert ids["missing_in_face"] == []
     assert ids["extra_in_face"] == []
     assert [row["jc_match_id"] for row in ids["new_in_day"]] == ["b"]
+    # 封账窗结束后才首见的 ID 属于次日的账：不算当日「面里缺」
+    tomorrow = _bronze(
+        {**bronze["first_seen"], "c": END},
+        {**bronze["last_change"], "c": "2026-11-26"},
+        {"had": {"a", "b", "c"}},
+    )
+    next_day = identity_ledger.ledger_ids(tomorrow, {"a", "b"}, DAY, START, END)
+    assert next_day["missing_in_face"] == []
+    assert [row["jc_match_id"] for row in next_day["new_in_day"]] == ["b"]
     assert ids["late_arrivals"] == [
         {"jc_match_id": "b", "first_seen_at": fresh, "event_day": "2026-11-24"}
     ]
@@ -431,9 +444,50 @@ def test_lifecycle_completes_only_with_all_four_steps_before_sale_stop(
             False,
         ]
         assert rows["4"]["steps"]["pre_anchor_quote_at"] is None  # 锚后的价不算
+        # 停售锚之后链被撤又重链（当前确认时刻被重置到锚后）：锚前已确认的事实
+        # 由版本留痕复原——否则在售场的链一旦翻腾，生命周期就永远走不完
+        shrink = duckdb.connect(":memory:")
+        shrink.execute(
+            "CREATE TABLE fixture_universe (sid VARCHAR, home VARCHAR, away VARCHAR,"
+            " kickoff TIMESTAMP, home_goals INTEGER, away_goals INTEGER)"
+        )
+        shrink.execute(
+            "INSERT INTO fixture_universe VALUES"
+            " ('x', '无关队', '另一队', '2026-01-01 00:00:00', 0, 0)"
+        )
+        mapping.sync_fixture_links(
+            conn, shrink, live_rows=[], scan_all=True, now=AFTER_STOP
+        )
+        shrink.close()
+        assert mapping.srct_identity(conn, complete).state == "unlinked"
+        mapping.link_fixture_sid(
+            conn,
+            complete,
+            "sid-1",
+            method="primary_key",
+            now="2026-11-26T06:00:00+00:00",
+        )
+        current = mapping.srct_identity(conn, complete)
+        assert current.confirmed_at == "2026-11-26T06:00:00+00:00"  # 已在锚后
+        (churned,) = [
+            row
+            for row in tasks._lifecycle_rows(conn, store, END)
+            if row["jc_match_id"] == "1"
+        ]
+        assert churned["complete"] is True
+        assert churned["steps"]["identity_confirmed_at"] == CONFIRMED_AT
     finally:
         conn.close()
         store.close()
+
+
+def _write_recompute(root: Path, through_day: str, *, consistent: bool) -> None:
+    path = identity_ledger.recompute_report_path(root, through_day)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"through_day": through_day, "consistent": consistent}),
+        encoding="utf-8",
+    )
 
 
 def test_closure_window_restarts_on_non_green_day(tmp_path: Path) -> None:
@@ -446,6 +500,11 @@ def test_closure_window_restarts_on_non_green_day(tmp_path: Path) -> None:
         if day == "2026-11-23":
             payload["lifecycle"] = {"complete": [lifecycle_row]}
         _write_ledger(root, day, payload)
+    assert identity_ledger.closure_window(root, DAY)["closure_ready"] is False
+    # 没有期末复算=门不开；截至日早于窗口末日（没覆盖这个窗）同样不开
+    _write_recompute(root, "2026-11-24", consistent=True)
+    assert identity_ledger.closure_window(root, DAY)["closure_ready"] is False
+    _write_recompute(root, DAY, consistent=True)
     ready = identity_ledger.closure_window(root, DAY)
     assert ready["consecutive_green"] == 9
     assert ready["weekend_covered"] is True
@@ -527,7 +586,13 @@ def test_observe_run_writes_closed_day_ledger(
                 "fetched_at": "2026-11-25T06:00:08+00:00",  # 封账日内首见
                 "parser_version": jc.BRONZE_VERSION,
                 "raw_sha": "",
-                "payload": {"oddsHistory": {"hadList": [{"updateDate": "2026-11-24"}]}},
+                "payload": {  # 可入面的行：带球队 ID 与玩法日期
+                    "oddsHistory": {
+                        "homeTeamId": 71,
+                        "awayTeamId": 72,
+                        "hadList": [{"updateDate": "2026-11-24"}],
+                    }
+                },
             },
             {  # 无 oddsHistory 的合法空行：有处置账、无面行，不算缺口
                 "provider": jc.JC_PROVIDER,
@@ -542,6 +607,38 @@ def test_observe_run_writes_closed_day_ledger(
     )
     conn = connect(settings.db_path)
     migrate(conn)
+    fid = _seed_new_sale(store, conn, jc_id="9", found_at=None, quote_at=None)
+
+    def legacy_clv(computed_at: str) -> None:
+        """一条以旧 Odds API 收盘档案为基准的 CLV 记录（历史备用，零 HTTP）。"""
+        bet = create_bet_with_legs(
+            conn,
+            BetDraft(
+                mode=BetMode.PAPER,
+                stake=2.0,
+                legs=[
+                    LegInput(
+                        fixture_id=fid,
+                        market_code="had",
+                        selection_code="h",
+                        locked_odds=6.5,
+                    )
+                ],
+            ),
+            price_source=PRICE_SOURCE_SYSTEM_PAPER,
+        )
+        conn.execute(
+            "INSERT INTO clv_records (bet_id, fixture_id, market_code,"
+            " selection_code, taken_odds, close_prob, clv_prob, close_source,"
+            " minutes_to_kickoff, computed_at, close_basis)"
+            " VALUES (?, ?, 'had', 'h', 6.5, 0.15, 0.01,"
+            " 'odds_api_closing', 60, ?, 'odds_api:pinnacle')",
+            (bet, fid, computed_at),
+        )
+
+    legacy_clv(IN_WINDOW)
+    legacy_clv("2026-11-24T15:59:00+00:00")  # 窗外的一条不计
+    conn.commit()
     conn.close()
     rconn = connect_research(settings.research_db_path)  # 空身份面（未物化）
     rconn.close()
@@ -552,6 +649,8 @@ def test_observe_run_writes_closed_day_ledger(
         "silver: OSError: corpus.duckdb 缺席，silver 水位未知"
     ]
     assert readers == [settings]  # 语料桥与运行库同一套路径
+    assert evidence["odds_api"]["legacy_archive_reads"] == 1  # 历史备用单列对账
+    assert evidence["gates"]["odds_api_http_attempts"] == 0  # 零 HTTP=外呼门不红
     assert evidence["ids"]["bronze"] == 2
     assert evidence["ids"]["skipped"] == 1
     assert evidence["ids"]["missing_in_face"] == ["2042996"]  # 面里没有它
@@ -793,3 +892,148 @@ def test_recompute_audit_blocks_closure_until_production_is_healed(
     assert (healed_link.sid, healed_link.state) == (SID, "confirmed")
     healed = tasks.identity_recompute_audit(settings=settings, now=NOW)
     assert (healed["consistent"], healed["closure"]["closure_ready"]) == (True, True)
+
+
+def _clv_record(conn: sqlite3.Connection, fid: int, computed_at: str) -> None:
+    """一条以源T 为收盘基准的 CLV 记录（严格消费的留痕）。"""
+    bet = create_bet_with_legs(
+        conn,
+        BetDraft(
+            mode=BetMode.PAPER,
+            stake=2.0,
+            legs=[
+                LegInput(
+                    fixture_id=fid,
+                    market_code="had",
+                    selection_code="h",
+                    locked_odds=6.5,
+                )
+            ],
+        ),
+        price_source=PRICE_SOURCE_SYSTEM_PAPER,
+    )
+    conn.execute(
+        "INSERT INTO clv_records (bet_id, fixture_id, market_code, selection_code,"
+        " taken_odds, close_prob, clv_prob, close_source, minutes_to_kickoff,"
+        " computed_at, close_basis)"
+        " VALUES (?, ?, 'had', 'h', 6.5, 0.15, 0.01, 'srct_1x2_closing', 60, ?,"
+        " 'srct_1x2_closing')",
+        (bet, fid, computed_at),
+    )
+    conn.commit()
+
+
+def test_untrusted_gate_counts_reads_in_the_window_at_their_own_time(
+    tmp_path: Path,
+) -> None:
+    """日门只计封账窗口内写入的严格消费记录、且按写入时刻复原当时身份：
+    读完之后链才被撤/降级的不算（那是一笔不会归零的历史账，会让日门永远红）；
+    写入当时未确认的才算；窗口外的存量不算。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    conn = connect(":memory:")
+    migrate(conn)
+    trusted_at = "2026-11-24T17:00:00+00:00"  # 读取之前已确认
+    read_at = "2026-11-24T18:00:00+00:00"  # 窗内
+    try:
+        trusted = _seed_new_sale(
+            store,
+            conn,
+            jc_id="a",
+            found_at=None,
+            quote_at=None,
+            confirmed_at=trusted_at,
+        )
+        later_demoted = _seed_new_sale(
+            store,
+            conn,
+            jc_id="b",
+            found_at=None,
+            quote_at=None,
+            confirmed_at=trusted_at,
+        )
+        not_yet = _seed_new_sale(
+            store,
+            conn,
+            jc_id="c",
+            found_at=None,
+            quote_at=None,
+            confirmed_at="2026-11-25T10:00:00+00:00",
+        )
+        _clv_record(conn, trusted, read_at)
+        _clv_record(conn, later_demoted, read_at)
+        _clv_record(conn, not_yet, read_at)
+        _clv_record(conn, not_yet, "2026-11-23T18:00:00+00:00")  # 窗外的一条
+        mapping.isolate_links(  # 读完之后才降级
+            conn, [later_demoted], reason="later finding", now=END
+        )
+        assert tasks._untrusted_consumer_links(conn, START, END) == [
+            (not_yet, "unlinked")
+        ]
+    finally:
+        conn.close()
+        store.close()
+
+
+def test_isolate_skips_links_production_changed_after_the_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """隔离只动「当前行仍等于快照读到的已发布结果」的链：快照之后生产已被别的
+    定拍改过的不碰（复算落后于生产时，不得拿旧快照去隔离已更新的事实行）。"""
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    fid = _publish(settings)
+    conn = connect(settings.db_path)
+    conn.execute(
+        "UPDATE source_match_links SET source_match_id = '9999999'"
+        " WHERE fixture_id = ?",
+        (fid,),
+    )
+    conn.commit()
+    conn.close()
+    real = tasks._recompute_in_snapshot
+
+    def other_beat_lands_after_snapshot(
+        resolved: Settings, store: CorpusStore
+    ) -> dict[str, Any]:
+        snapshot = real(resolved, store)
+        writer = connect(resolved.db_path)  # 快照之后、隔离之前：别的定拍动了这条链
+        try:
+            mapping.isolate_links(
+                writer, [fid], reason="other beat", now="2026-11-26T02:00:00+00:00"
+            )
+        finally:
+            writer.close()
+        return snapshot
+
+    monkeypatch.setattr(
+        tasks, "_recompute_in_snapshot", other_beat_lands_after_snapshot
+    )
+    report = tasks.identity_recompute_audit(settings=settings, now=NOW, isolate=True)
+    assert report["consistent"] is False  # 按快照判，不读快照之后的生产
+    assert report["isolated_fixture_ids"] == []
+    row = link_row(settings, fid)
+    assert json.loads(row["meta"])["isolated"] == "other beat"  # 别的定拍的处置原样保留
+
+
+def test_closed_day_ledger_is_written_once(tmp_path: Path) -> None:
+    """封账日的账只出一次：事后重算读的是「现在」的 Bronze×面集合，不覆盖首份
+    完整的账（红翻绿或绿翻红）；不完整的（缺证据）才允许重出。"""
+    settings = _settings(tmp_path)
+    CorpusStore(settings.corpus_root).ensure_tree()
+    conn = connect(settings.db_path)
+    migrate(conn)
+    conn.close()
+    rconn = connect_research(settings.research_db_path)
+    rconn.close()
+    partial = _green_ledger(DAY, complete=False, marker="first-partial")
+    _write_ledger(settings.corpus_root, DAY, partial)
+    first = tasks.identity_observe_run(settings=settings, now=NOW)
+    assert first["complete"] is False  # 缺证据的重出（仍未完整）
+    assert "marker" not in first
+    kept = _green_ledger(DAY, marker="first-complete")
+    _write_ledger(settings.corpus_root, DAY, kept)
+    again = tasks.identity_observe_run(settings=settings, now=NOW)
+    assert again["marker"] == "first-complete"  # 首份完整的账原样返回
+    assert identity_ledger.read_ledger(settings.corpus_root, DAY) == kept
+    assert "closure" in again  # 结案窗读数照常现算
