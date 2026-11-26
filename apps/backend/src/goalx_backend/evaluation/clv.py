@@ -198,15 +198,19 @@ def srct_close_fixture_ids(conn: sqlite3.Connection) -> set[int]:
 def srct_close_consumptions(
     conn: sqlite3.Connection, start: str, end: str
 ) -> list[tuple[int, str]]:
-    """[start, end) 内以源T 为收盘基准的 CLV 记录：``(fixture_id, 最早计算时刻)``。"""
+    """
+    [start, end) 内以源T 为收盘基准的**每一条** CLV 记录：``(fixture_id, 计算时刻)``。
+
+    逐条返回、不按场取最早一条——同场后写的记录可能落在链已不可信之后。
+    """
     return [
         (int(row[0]), str(row[1]))
         for row in conn.execute(
             " ".join(
                 (
-                    "SELECT fixture_id, min(computed_at) FROM clv_records",
+                    "SELECT fixture_id, computed_at FROM clv_records",
                     "WHERE close_basis LIKE 'srct%'",
-                    "  AND computed_at >= ? AND computed_at < ? GROUP BY fixture_id",
+                    "  AND computed_at >= ? AND computed_at < ?",
                 )
             ),
             (start, end),

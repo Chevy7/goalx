@@ -32,6 +32,7 @@ import json
 import random
 import re
 import time
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -1575,11 +1576,12 @@ def reparse_day_pages(store: CorpusStore) -> dict[str, int]:
             counts["raw_missing"] += 1
             continue
         try:
-            # 读归档与解析一并隔离到单页：截断的 gzip 抛 EOFError、坏页抛各种
-            # 解析异常——一页坏档只计 failed，夜班不在同一页上夜夜崩
             page = store.read_raw(SRCT_PROVIDER, DAY_DATASET, key, ext=".htm")
             fresh = _day_payload(page)
-        except Exception as exc:
+        except (OSError, EOFError, ValueError, SrctContentError, zlib.error) as exc:
+            # 单页数据故障（截断的 gzip 抛 EOFError、坏页解析判失败）只计 failed，
+            # 下一夜重试；解析器回归之类的意外异常不在此列——照常上抛，别把
+            # 系统性故障摊成 N 条逐页 warning
             counts["failed"] += 1
             logger.warning("srct day_page {} 重解析失败: {}", key, exc)
             continue

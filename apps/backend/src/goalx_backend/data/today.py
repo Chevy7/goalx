@@ -240,8 +240,8 @@ def board_coverage(conn: sqlite3.Connection, business_date: str) -> tuple[int, i
     """
     今日板覆盖（晨检第 8 项）：(总场数, 已链场数)。
 
-    已链 = 有**已确认**的 srct 链（与今日页 joined、欧赔输入面同口径；候选/
-    歧义行不算——它们不供价格也不供赛果）。
+    已链 = 有**已确认**的 srct 链（欧赔输入面同口径；候选/歧义行不算——它们
+    不供价格也不供赛果）。今日页的 joined 旗另含 odds_api 历史行，可能多于此数。
     """
     total = conn.execute(
         """

@@ -964,22 +964,39 @@ def test_untrusted_gate_counts_reads_in_the_window_at_their_own_time(
         _clv_record(conn, later_demoted, read_at)
         _clv_record(conn, not_yet, read_at)
         _clv_record(conn, not_yet, "2026-11-23T18:00:00+00:00")  # 窗外的一条
+        read_again = _seed_new_sale(
+            store,
+            conn,
+            jc_id="e",
+            found_at=None,
+            quote_at=None,
+            confirmed_at=trusted_at,
+        )
+        _clv_record(conn, read_again, read_at)  # 可信时的一条
+        _clv_record(conn, read_again, "2026-11-24T20:00:00+00:00")  # 降级后的又一条
         mapping.isolate_links(  # 读完之后才降级
-            conn, [later_demoted], reason="later finding", now=END
+            conn,
+            [later_demoted],
+            reason="later finding",
+            now="2026-11-24T19:30:00+00:00",
+        )
+        mapping.isolate_links(
+            conn, [read_again], reason="x", now="2026-11-24T19:30:00+00:00"
         )
         assert tasks._untrusted_consumer_links(conn, START, END) == [
-            (not_yet, "unlinked")
+            (not_yet, "unlinked"),
+            (read_again, "candidate"),  # 同场后写的那条落在降级之后
         ]
     finally:
         conn.close()
         store.close()
 
 
-def test_isolate_skips_links_production_changed_after_the_snapshot(
+def test_isolate_skips_links_production_healed_after_the_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """隔离只动「当前行仍等于快照读到的已发布结果」的链：快照之后生产已被别的
-    定拍改过的不碰（复算落后于生产时，不得拿旧快照去隔离已更新的事实行）。"""
+    """隔离只动「当前行仍等于快照读到的已发布结果」的链：快照之后生产的下一拍
+    已按当前证据把这条链修好——复算落后于生产，不得拿旧快照去隔离正确的事实行。"""
     settings = _settings(tmp_path)
     monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
     fid = _publish(settings)
@@ -993,27 +1010,36 @@ def test_isolate_skips_links_production_changed_after_the_snapshot(
     conn.close()
     real = tasks._recompute_in_snapshot
 
-    def other_beat_lands_after_snapshot(
+    def production_heals_after_snapshot(
         resolved: Settings, store: CorpusStore
     ) -> dict[str, Any]:
         snapshot = real(resolved, store)
-        writer = connect(resolved.db_path)  # 快照之后、隔离之前：别的定拍动了这条链
+        writer = connect(resolved.db_path)  # 快照之后、隔离之前：生产的下一拍
         try:
-            mapping.isolate_links(
-                writer, [fid], reason="other beat", now="2026-11-26T02:00:00+00:00"
+            mapping.sync_fixture_links(
+                writer,
+                _catalog_duck(),
+                live_rows=[],
+                scan_all=True,
+                now="2026-11-26T02:00:00+00:00",
             )
         finally:
             writer.close()
         return snapshot
 
     monkeypatch.setattr(
-        tasks, "_recompute_in_snapshot", other_beat_lands_after_snapshot
+        tasks, "_recompute_in_snapshot", production_heals_after_snapshot
     )
     report = tasks.identity_recompute_audit(settings=settings, now=NOW, isolate=True)
     assert report["consistent"] is False  # 按快照判，不读快照之后的生产
     assert report["isolated_fixture_ids"] == []
-    row = link_row(settings, fid)
-    assert json.loads(row["meta"])["isolated"] == "other beat"  # 别的定拍的处置原样保留
+    healed = _published(settings, fid)
+    assert (healed.state, healed.sid, healed.confirmed_at) == (
+        "confirmed",
+        SID,
+        "2026-11-26T02:00:00+00:00",
+    )
+    assert "isolated" not in json.loads(link_row(settings, fid)["meta"])
 
 
 def test_closed_day_ledger_is_written_once(tmp_path: Path) -> None:
@@ -1037,3 +1063,61 @@ def test_closed_day_ledger_is_written_once(tmp_path: Path) -> None:
     assert again["marker"] == "first-complete"  # 首份完整的账原样返回
     assert identity_ledger.read_ledger(settings.corpus_root, DAY) == kept
     assert "closure" in again  # 结案窗读数照常现算
+
+
+@pytest.mark.parametrize("which", ["run_face", "catalog"])
+def test_degraded_recompute_is_not_consistent_and_cannot_open_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """复算里有任何一面没真算（降级=零动作）：逐 ID 对账等于自己跟自己比，
+    不得判「对平」、不得打开结案门、也不得拿它去隔离生产——报告与结案窗读数
+    都带具名的降级原因。"""
+    settings = _settings(tmp_path)
+    fid = _publish(settings)  # 发布时用的是正常的桥
+
+    def bridge() -> duckdb.DuckDBPyConnection:
+        con = _catalog_duck()
+        if which == "run_face":
+            con.execute("DELETE FROM fixture_universe")  # universe 读得出但为空
+        return con
+
+    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: bridge())
+    if which == "catalog":
+        monkeypatch.setattr(
+            tasks.jc_srct_identity,
+            "materialize_jc_srct_catalog",
+            lambda *a, **k: {"mode": "degraded", "degraded": "bronze missing"},
+        )
+    conn = connect(settings.db_path)  # 生产上这条链被改坏（仍带着确认）
+    conn.execute(
+        "UPDATE source_match_links SET source_match_id = '9999999'"
+        " WHERE fixture_id = ?",
+        (fid,),
+    )
+    conn.commit()
+    conn.close()
+    for offset in range(7):  # 7 绿日含周末 + 完整生命周期
+        day = f"2026-11-{19 + offset}"
+        _write_ledger(
+            settings.corpus_root,
+            day,
+            _green_ledger(
+                day, lifecycle={"complete": [{"jc_match_id": "9", "complete": True}]}
+            ),
+        )
+
+    report = tasks.identity_recompute_audit(settings=settings, now=NOW, isolate=True)
+
+    assert report["consistent"] is False
+    assert report["degraded"] == [
+        "run_face: fixture_universe empty with 1 universe-backed links"
+        if which == "run_face"
+        else "catalog: bronze missing"
+    ]
+    assert report["isolated_fixture_ids"] == []  # 没算完的复算不拿去隔离生产
+    assert report["closure"]["closure_ready"] is False
+    assert (
+        identity_ledger.closure_window(settings.corpus_root, DAY)["closure_ready"]
+        is False
+    )
+    assert identity_ledger.read_ledger(settings.corpus_root, DAY)["complete"] is True

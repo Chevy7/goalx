@@ -466,3 +466,24 @@ def test_remat_exception_leaves_failed_row(tmp_path, monkeypatch) -> None:
     assert _ledger(settings)["srct_silver_remat", "failed"]["note"] == (
         "RuntimeError: remat exploded"
     )
+
+
+def test_hhad_segment_failure_stays_under_hhad(tmp_path, monkeypatch) -> None:
+    """身份面本拍已发布留账后，HHAD 段出任何异常都只记在 HHAD 名下——
+    不得让外层把刚发布的身份面记成 failed。"""
+    settings = _settings(tmp_path)
+    _stub_reconcile(monkeypatch, settings)
+    monkeypatch.setattr(tasks, "_next_run", lambda cron: f"next:{cron}")
+
+    monkeypatch.setattr(
+        tasks.jc_hhad_gold,
+        "build_jc_hhad_gold",
+        lambda *a, **k: {"audit": "not-a-dict"},
+    )  # 形状不对的报告：HHAD 段整理报告时抛 AttributeError（不在原窄元组里）
+    result = tasks.identity_reconcile_run(settings=settings)
+    assert result["hhad_gold"]["status"] == "failed"
+    assert result["hhad_gold"]["note"].startswith("AttributeError:")
+    ledger = _ledger(settings)
+    assert ("jc_srct_catalog", "built") in ledger
+    assert ("jc_srct_catalog", "failed") not in ledger
+    assert ledger["jc_hhad_close", "failed"]["note"].startswith("AttributeError:")

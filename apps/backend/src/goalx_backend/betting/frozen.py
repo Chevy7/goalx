@@ -374,15 +374,15 @@ def frozen_srct_fixture_ids(conn: sqlite3.Connection) -> set[int]:
 def frozen_srct_consumptions(
     conn: sqlite3.Connection, start: str, end: str
 ) -> list[tuple[int, str]]:
-    """[start, end) 内以源T 为参考或收盘的冻结决策：``(fixture_id, 最早决策时刻)``。"""
+    """[start, end) 内以源T 为参考或收盘的冻结决策：逐条 ``(fixture_id, 决策时刻)``。"""
     return [
         (int(row[0]), str(row[1]))
         for row in conn.execute(
             " ".join(
                 (
-                    "SELECT fixture_id, min(as_of) FROM frozen_decisions",
+                    "SELECT fixture_id, as_of FROM frozen_decisions",
                     "WHERE anchor_ref LIKE 'srct%' OR close_ref LIKE 'srct%'",
-                    "  AND as_of >= ? AND as_of < ? GROUP BY fixture_id",
+                    "  AND as_of >= ? AND as_of < ?",
                 )
             ),
             (start, end),

@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import random
 import time
+import zlib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
@@ -450,10 +451,20 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
     summary.pending_before = len(tasks)
     # 归档日页重解析在前（续修批 2：瑞超标签差对齐后从现存 raw 恢复完场
     # 行，零网络；首夜扫全量其后零动作）。失败不炸夜班——下一夜重试
+    # 单页坏档由 reparse 自己计数；读档/解压层的系统性故障（如归档目录不可读）
+    # 记进夜班摘要让晨检看得见；解析器回归之类的意外异常照常上抛炸夜班
     try:
-        srct.reparse_day_pages(store)
-    except Exception as exc:  # 重解析是夜班的前置增益段：任何读档异常都只让位
+        counts = srct.reparse_day_pages(store)
+    except (OSError, EOFError, ValueError, zlib.error) as exc:
         logger.warning("srct day_page 重解析让位（下一夜重试）: {}", exc)
+        summary.parse_failed_count += 1
+        summary.failed["day_page_reparse"] = f"{type(exc).__name__}: {exc}"[:120]
+    else:
+        if counts["failed"]:
+            summary.parse_failed_count += counts["failed"]
+            summary.failed["day_page_reparse"] = (
+                f"{counts['failed']}/{counts['stale']} 页重解析失败（下一夜重试）"
+            )
     depths = store.season_depths()
     probe_months = {
         label: store.season_probe_months(label)

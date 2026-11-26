@@ -1024,3 +1024,28 @@ def test_trailing_refresh_recovers_late_rows_and_skips_unarchived(
         )
     finally:
         store2.close()
+
+
+def test_reparse_systemic_failure_is_recorded_not_swallowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """归档日页重解析的读档层系统性故障（如目录不可读）：记进夜班摘要让晨检
+    看得见，夜班照常推进；解析器回归之类的意外异常照常上抛炸夜班（响亮）。"""
+    seen, routes = _transport_spy()
+
+    def unreadable(store: object) -> dict[str, int]:
+        raise OSError("archive unreadable")
+
+    monkeypatch.setattr(srct_night.srct, "reparse_day_pages", unreadable)
+    summary = _run(tmp_path, seen, routes)
+    assert summary.stop_reason == "completed"
+    assert summary.failed["day_page_reparse"].startswith("OSError: archive unreadable")
+    assert summary.parse_failed_count >= 1
+    assert _store(tmp_path).night_summaries()[0]["failed_json"]  # 落进了摘要行
+
+    def regress(store: object) -> dict[str, int]:
+        raise RuntimeError("parser regression")
+
+    monkeypatch.setattr(srct_night.srct, "reparse_day_pages", regress)
+    with pytest.raises(RuntimeError, match="parser regression"):
+        _run(tmp_path, seen, routes)

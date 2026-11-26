@@ -297,8 +297,9 @@ def test_sync_unmapped_clears_stale_non_manual(db) -> None:
     assert mapping.srct_sid_for_fixture_strict(db, fixture_id) == "2790001"
     # silver 重建后该场不在 universe；当期班也已知没有它（live_rows=[]）——
     # 没读当期班的调用方不得凭缺省宣称「已知空」（缺省 None=不撤链）
-    empty = seed_universe([])
-    stats = mapping.sync_fixture_links(db, empty, live_rows=[])
+    # universe 整体读空不算数（输入不可信，不触发撤链）——留一行无关的
+    without_it = seed_universe([("2790009", "无关队", "另一队", "2026-09-13 03:00:00")])
+    stats = mapping.sync_fixture_links(db, without_it, live_rows=[])
     assert stats.unmapped == 1
     assert mapping.srct_sid_for_fixture_strict(db, fixture_id) is None
 
@@ -817,7 +818,11 @@ def test_sync_scan_window_skips_stale_keeps_links(db) -> None:
     assert mapping.srct_sid_for_fixture_strict(db, fresh_fid) == "2790002"
     # universe 重建后两场都不在：活窗内场撤链（真缺口照常镜像），
     # 活窗外历史场跳过且既有链冻结（stale_skipped 计数缺账）
-    stats = mapping.sync_fixture_links(db, seed_universe([]), live_rows=[])
+    stats = mapping.sync_fixture_links(
+        db,
+        seed_universe([("2790009", "无关队", "另一队", "2026-09-13 03:00:00")]),
+        live_rows=[],
+    )
     assert stats.stale_skipped == 1
     assert stats.fixtures == 1
     assert mapping.srct_sid_for_fixture_strict(db, old_fid) == "2790001"  # 冻结保留
@@ -1011,7 +1016,7 @@ def test_strict_readport_and_verify_evidence(db) -> None:
 
 
 def test_verify_evidence_mismatch_and_unsettle(db) -> None:
-    """结算 0:0 × universe 1:0 → mismatch 拒；duck 桥缺席全 unsettled。"""
+    """结算 0:0 × universe 1:0 → mismatch 拒；duck 桥缺席只报 unsettled、不写。"""
     fid = seed_fixture(db, home="错链队", away="错链对手")
     _link(db, fid, "s9", "kickoff_exact", {})
     db.execute(
@@ -1032,15 +1037,19 @@ def test_verify_evidence_mismatch_and_unsettle(db) -> None:
     counts = mapping.verify_link_evidence(db, con)
     assert counts["mismatch"] == 1
     assert mapping.srct_sid_for_fixture_strict(db, fid) is None
-    # duck 缺席（空≠无）：比对面缺席 → unsettled，不判错
+    # duck 缺席（空≠无）：比对面缺席 → 只报 unsettled 计数、不写——已存的核对
+    # 不被「未知」覆盖（否则被拒的候选在桥回来前会读成待核）
+    before = db.total_changes
     counts2 = mapping.verify_link_evidence(db, None)
     assert counts2["unsettled"] == 1
+    assert db.total_changes == before
     meta = json.loads(
         db.execute(
             "SELECT meta FROM source_match_links WHERE fixture_id = ?", (fid,)
         ).fetchone()[0]
     )
-    assert meta["score_check"] == "unsettled"
+    assert meta["score_check"] == "mismatch"
+    assert mapping.srct_identity(db, fid).state == "rejected"
     con.close()
 
 
@@ -1136,20 +1145,31 @@ def test_recheck_on_empty_universe_is_degraded_not_mass_withdrawal(db) -> None:
         db, seed_universe([]), live_rows=[], recheck_linked=True
     )
     assert stats.degraded is not None
-    assert stats.degraded.startswith("fixture_universe empty with 1 existing links")
+    assert stats.degraded.startswith(
+        "fixture_universe empty with 1 universe-backed links"
+    )
     assert (stats.fixtures, stats.unmapped) == (0, 0)
     assert db.execute("SELECT count(*) FROM source_match_links").fetchone()[0] == 1
 
 
 def test_withdrawn_link_is_restored_when_the_universe_row_returns(db) -> None:
-    """撤除不是终点：复核集取版本留痕里的「曾有过链」，输入恢复后下一拍即自愈。"""
-    fixture_id = seed_fixture(db)
+    """撤除不是终点：复核集取版本留痕里的「曾有过链」，输入恢复后下一拍即自愈。
+    场次放在扫描活窗之外——只有复核集能救它（窗口扫描本来就够不着）。"""
+    fixture_id = seed_fixture(db, business_date="2026-09-12")  # 活窗外（-2 天之外）
     row = ("2790001", "主队英超", "客队英超", "2026-09-13 03:00:00")
     other = ("2790009", "无关队", "另一队", "2026-09-13 03:00:00")
-    mapping.sync_fixture_links(db, seed_universe([row]), live_rows=[])
+    # 首拍带显式 live 窗（老业务日并入扫描窗）建链——模拟其在售期已链
+    mapping.sync_fixture_links(
+        db,
+        seed_universe([row]),
+        live_rows=[],
+        live_business_dates={"2026-09-12", "2026-09-13"},
+    )
+    assert mapping.srct_identity(db, fixture_id).state == "confirmed"
     withdrawn = mapping.sync_fixture_links(
         db, seed_universe([other]), live_rows=[], recheck_linked=True
     )
+    assert withdrawn.stale_skipped == 0  # 复核集覆盖到了它
     assert (withdrawn.unmapped, mapping.srct_identity(db, fixture_id).state) == (
         1,
         "unlinked",
@@ -1189,3 +1209,47 @@ def test_unresolvable_candidate_is_kept_for_review(db) -> None:
     assert mapping.srct_identity(db, confirmed).state == "unlinked"  # 镜像真值
     assert mapping.srct_identity(db, candidate).state == "candidate"  # 留待复核
     assert mapping.srct_sid_for_research(db, candidate) == (None, False)
+
+
+def test_empty_universe_with_live_rows_keeps_syncing_on_every_beat(db) -> None:
+    """在售期「universe 空、live 行在场」是合法形态，且每一拍都得照常同步：
+    首拍经当期班落链后，后续复核拍不得因为「universe 空 + 库里有链」被判成
+    输入不可信而永久零动作——当期班已知为空时该撤的照撤，新上的场照链。"""
+    first_fid = seed_fixture(db)
+    live = [
+        mapping.UniverseRow(
+            sid="3003932",
+            home="主队英超",
+            away="客队英超",
+            kickoff_bj=datetime(2026, 9, 13, 3, 0),
+        )
+    ]
+    duck_con = seed_universe([])
+    first = mapping.sync_fixture_links(db, duck_con, live_rows=live)
+    assert first.live_linked == 1
+    second = mapping.sync_fixture_links(
+        db, duck_con, live_rows=live, recheck_linked=True
+    )
+    assert (second.degraded, second.live_linked) == (None, 1)  # 第二拍不是零动作
+    # 当期班已知为空：live 链照撤（护栏只保护依赖 universe 的链）
+    mapping.sync_fixture_links(db, duck_con, live_rows=[], recheck_linked=True)
+    assert db.execute("SELECT count(*) FROM source_match_links").fetchone()[0] == 0
+    fresh_fid = seed_fixture(db, home="新上场", away="新客队")
+    third = mapping.sync_fixture_links(
+        db,
+        duck_con,
+        live_rows=[
+            *live,
+            mapping.UniverseRow(
+                sid="3003933",
+                home="新上场",
+                away="新客队",
+                kickoff_bj=datetime(2026, 9, 13, 3, 0),
+            ),
+        ],
+        recheck_linked=True,
+    )
+    assert (third.degraded, third.live_linked) == (None, 2)  # 新上的场照链
+    assert {
+        fid for (fid,) in db.execute("SELECT fixture_id FROM source_match_links")
+    } == {first_fid, fresh_fid}

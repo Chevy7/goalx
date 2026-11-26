@@ -249,7 +249,12 @@ def test_confirmation_time_survives_resync_and_versions_are_traceable(db) -> Non
         == "unlinked"
     )
     # 行撤除（日页不再解析）→ 留撤除版本，当前无链
-    con.execute("DELETE FROM fixture_universe")
+    # universe 里只剩别的场（整体读空=输入不可信，不会触发撤链）
+    con.execute("DELETE FROM fixture_universe WHERE sid = 'true2'")
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('x', '无关队', '另一队',"
+        " '2026-11-26 01:00:00', 0, 0)"
+    )
     sync(db, con, now=T3)
     assert mapping.srct_identity(db, fid).state == "unlinked"
     last = db.execute(
@@ -496,7 +501,11 @@ def test_as_of_inside_a_withdrawn_window_reads_unlinked(db) -> None:
     fid = seed_fixture(db)
     con = duck_universe([TRUE])
     sync(db, con, now=T0)
-    con.execute("DELETE FROM fixture_universe")
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('x', '无关队', '另一队',"
+        " '2026-11-26 01:00:00', 0, 0)"
+    )
+    con.execute("DELETE FROM fixture_universe WHERE sid = 'true'")
     sync(db, con, live_rows=[], now=T1)  # 已确认链撤除
     con.execute(
         "INSERT INTO fixture_universe VALUES ('true', '甲队', '乙队',"
@@ -557,4 +566,49 @@ def test_board_coverage_counts_confirmed_links_only(db) -> None:
     assert mapping.srct_identity(db, candidate).state == "candidate"
     assert mapping.srct_identity(db, confirmed).state == "confirmed"
     assert today.board_coverage(db, BUSINESS_DATE) == (2, 1)
+    con.close()
+
+
+def test_confirmation_is_stamped_at_its_own_write_time(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没注入时钟时每场取写入当时的墙钟：整趟若共用开拍时刻，写在 40 秒后的
+    确认会被 as-of 读成 40 秒前就已生效——在它之前写入的严格消费记录就漏判。"""
+    early = seed_fixture(db)
+    late = seed_fixture(
+        db, home="丙队", away="丁队", official_id="2040002", code="周三002"
+    )
+    con = duck_universe(
+        [
+            ("early", "甲队", "乙队", "2026-11-26 01:00:00", 0, 0),
+            ("late", "丙队", "丁队", "2026-11-26 01:00:00", 0, 0),
+        ]
+    )
+    ticks = iter(("2026-11-25T12:00:00+00:00", "2026-11-25T12:00:40+00:00"))
+    monkeypatch.setattr(mapping, "utc_now_iso", lambda: next(ticks))
+    mapping.sync_fixture_links(db, con, live_rows=[])
+    assert mapping.srct_identity(db, early).confirmed_at == "2026-11-25T12:00:00+00:00"
+    assert mapping.srct_identity(db, late).confirmed_at == "2026-11-25T12:00:40+00:00"
+    # 12:00:20 写入的一条消费记录：那一刻 late 还没有身份
+    assert mapping.srct_identity(db, late, as_of="2026-11-25T12:00:20+00:00").state == (
+        "unlinked"
+    )
+    con.close()
+
+
+def test_run_face_consistency_counts_confirmed_links_only(db) -> None:
+    """运行面 × 目录面一致性对账只拿已确认链当运行面的答案：候选/歧义行不进比对
+    （保留待复核的候选多了以后，否则会冒出成片的假冲突）。"""
+    fid = seed_fixture(db)
+    con = duck_universe([WRONG])
+    sync(db, con, live_rows=[], now=T0)
+    assert mapping.srct_identity(db, fid).state == "candidate"
+    report = mapping.jc_identity_consistency(db, {"2040001": "wrong"})
+    assert (report["shared"], report["conflicts"]) == (0, [])
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('true', '甲队', '乙队',"
+        " '2026-11-26 01:00:00', 0, 0)"
+    )
+    sync(db, con, now=T1)
+    assert mapping.jc_identity_consistency(db, {"2040001": "true"})["agree"] == 1
     con.close()

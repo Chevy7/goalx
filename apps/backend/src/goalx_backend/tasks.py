@@ -2503,22 +2503,8 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
                 }
             else:
                 hhad_report = _rebuild_hhad_gold(store, duck_con, resolved)
-            publications.record_publication(
-                run_conn,
-                publications.HHAD_GOLD_DATASET,
-                status=str(hhad_report["status"]),
-                note=str(hhad_report["note"] or ""),
-                inputs={
-                    **{
-                        k: v
-                        for k, v in hhad_report.items()
-                        if k not in ("status", "note")
-                    },
-                    "bridge_built_at": bridge_state.get("built_at"),
-                    "jc_silver_built_at": publications.dataset_meta(
-                        store, "jc", publications.JC_SILVER_DATASET
-                    ).get("built_at"),
-                },
+            hhad_report = _record_hhad_publication(
+                run_conn, store, bridge_state, hhad_report
             )
         finally:
             duck_con.close()
@@ -2549,27 +2535,78 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
         store.close()
 
 
+def _record_hhad_publication(
+    run_conn: sqlite3.Connection,
+    store: CorpusStore,
+    bridge_state: dict[str, Any],
+    hhad_report: dict[str, object],
+) -> dict[str, object]:
+    """
+    HHAD Gold 发布账（身份定拍内、身份面账之后）。
+
+    记账自身出任何异常都只落在 HHAD 名下：身份面本拍已发布留账，不得让外层
+    把刚发布的身份面记成 failed。返回最终生效的 HHAD 报告。
+    """
+    try:
+        publications.record_publication(
+            run_conn,
+            publications.HHAD_GOLD_DATASET,
+            status=str(hhad_report["status"]),
+            note=str(hhad_report["note"] or ""),
+            inputs={
+                **{k: v for k, v in hhad_report.items() if k not in ("status", "note")},
+                "bridge_built_at": bridge_state.get("built_at"),
+                "jc_silver_built_at": publications.dataset_meta(
+                    store, "jc", publications.JC_SILVER_DATASET
+                ).get("built_at"),
+            },
+        )
+        return hhad_report
+    except Exception as exc:
+        note = f"{type(exc).__name__}: {exc}"[:200]
+        logger.warning("identity-reconcile HHAD Gold 发布账失败: {}", note)
+        try:
+            publications.record_publication(
+                run_conn,
+                publications.HHAD_GOLD_DATASET,
+                status=publications.STATUS_FAILED,
+                note=note,
+                inputs={"next_run_at": _next_run(_IDENTITY_RECONCILE_CRON)},
+            )
+        except Exception:
+            logger.exception("HHAD Gold 失败账落账失败（身份面账不受影响）")
+        return {"status": publications.STATUS_FAILED, "note": note}
+
+
 def _rebuild_hhad_gold(
     store: CorpusStore, duck_con: duckdb.DuckDBPyConnection, resolved: Settings
 ) -> dict[str, object]:
-    """HHAD Gold 重建（只读 Silver/桥/开球，写 gold parquet）；失败留账不炸定拍。"""
+    """
+    HHAD Gold 重建（只读 Silver/桥/开球，写 gold parquet）；失败留账不炸定拍。
+
+    构建与随后的报告整理一并包住：这一段的任何异常都只算 HHAD 失败——身份面
+    在它之前已经发布留账，不能被外层改记成 failed。
+    """
     try:
         report = jc_hhad_gold.build_jc_hhad_gold(
             store, duck_con, resolved.research_db_path
         )
-    except (ValueError, OSError, duckdb.Error) as exc:
+        audit = cast("dict[str, object]", report.get("audit") or {})
+        return {
+            "status": publications.STATUS_BUILT,
+            "note": "",
+            "built_at": report.get("built_at"),
+            "rows": report.get("rows"),
+            "bridge_face": report.get("bridge_face"),
+            "face_digest": report.get("face_digest"),
+            "orientation_flips": audit.get("orientation_flips"),
+        }
+    except Exception as exc:
         logger.warning("jc-hhad-gold 重建失败: {}", exc)
-        return {"status": publications.STATUS_FAILED, "note": str(exc)[:200]}
-    audit = cast("dict[str, object]", report.get("audit"))
-    return {
-        "status": publications.STATUS_BUILT,
-        "note": "",
-        "built_at": report.get("built_at"),
-        "rows": report.get("rows"),
-        "bridge_face": report.get("bridge_face"),
-        "face_digest": report.get("face_digest"),
-        "orientation_flips": audit.get("orientation_flips"),
-    }
+        return {
+            "status": publications.STATUS_FAILED,
+            "note": f"{type(exc).__name__}: {exc}"[:200],
+        }
 
 
 #: 正常待同步的下一可运行时点（五玩法 Silver 周定拍）
@@ -2695,7 +2732,8 @@ def _untrusted_consumer_links(
     """
     封账窗口内严格消费者**写入当时**身份并非已确认的场次（实际消费结果口径）。
 
-    逐条按写入时刻复原当时的身份（版本留痕）。只计窗口内写入的消费记录：
+    逐条按写入时刻复原当时的身份（版本留痕）——同一场的每条记录各算各的，
+    不按场取最早一条（后写的记录可能落在链已不可信之后）。只计窗口内写入的记录：
     「曾取用过、而链现已非确认」是存量口径——一笔不会归零的历史账，会让
     日门永远红；存量出证走 ``identity-audit`` 的影响读口。
     """
@@ -2979,7 +3017,10 @@ def identity_recompute_audit(
     最近一份——未对平则结案门不开（修正后连续窗重新起算）。
     ``isolate=True``（显式运维动作）：把运行面上「发布为已确认、复算不再
     确认或指向不同」的链降回候选并留版本事件——只动当前行仍与快照一致的
-    链（快照后已被生产更新的不碰）；研究面差异只在报告里具名。
+    链（快照后已被生产更新的不碰）；研究面差异只在报告里具名。复算里有
+    任何一面降级（没真算）时既不判对平、也不隔离，``degraded`` 具名原因。
+    复算读的是**当下**的语料输入：输入在生产的上一拍之后又变了（输入漂移），
+    正确的生产链也会显示为差异——``--isolate`` 只在生产定拍刚跑完的静默窗内跑。
     """
     resolved = settings if settings is not None else get_settings()
     resolved_now = now or datetime.now(UTC)
@@ -2996,8 +3037,13 @@ def identity_recompute_audit(
         snapshot["published_catalog"], snapshot["catalog"]
     )
     links = identity_ledger.diff_ids(published_links, snapshot["links"])
-    consistent = catalog["different"] == 0 and links["different"] == 0
     face_report = cast("dict[str, Any]", snapshot["face_report"])
+    sync = cast("mapping.MappingSyncStats", snapshot["sync"])
+    # 两面都真跑了才谈对平：降级的那一面是零动作，逐 ID 对账等于自己比自己
+    degraded = identity_ledger.recompute_degraded(
+        face_report.get("mode"), face_report.get("degraded"), sync.degraded
+    )
+    consistent = not degraded and catalog["different"] == 0 and links["different"] == 0
     report: dict[str, Any] = {
         "schema_version": identity_ledger.LEDGER_VERSION,
         "generated_at": resolved_now.isoformat(timespec="seconds"),
@@ -3014,17 +3060,18 @@ def identity_recompute_audit(
                 through_day=through_day,
                 now=resolved_now,
             )
-            if isolate and not consistent
-            else []
+            if isolate and not consistent and not degraded
+            else []  # 复算自己都没算完，不拿它去隔离生产
         ),
         "recomputed": {
             "catalog_mode": face_report.get("mode"),
             "linked": face_report.get("linked"),
             "miss": face_report.get("miss"),
-            "sync": cast("mapping.MappingSyncStats", snapshot["sync"]).as_dict(),
+            "sync": sync.as_dict(),
             "evidence": snapshot["evidence"],
         },
         "consistent": consistent,
+        "degraded": degraded,
     }
     out_path = identity_ledger.recompute_report_path(store.root, through_day)
     out_path.parent.mkdir(parents=True, exist_ok=True)

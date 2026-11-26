@@ -2546,3 +2546,66 @@ def test_ledger_skip_rule_matches_the_face_builder(tmp_path: Path) -> None:
     load = ib.load_jc_catalog_face(store)
     assert (load.bronze_sids, load.skipped) == (4, 3)
     assert [match.match_id for match in load.face] == ["800001"]
+
+
+def test_orientation_variants_are_keyed_by_team_not_by_name(tmp_path: Path) -> None:
+    """收获变体按 (JC teamId, 名) 查，不按名摊平：别的联赛里恰好同名的俱乐部
+    收获到的变体对，不得漏进另一支队的身份、把本可定向的链判成方向未知。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    # 场 1（英超 2025-26）：JC 客名 R 字面锚定、主名是变体 → 单侧锚推导同向链，
+    # 收获 (51: N→P) 与 (52: R→R)
+    seed_catalog(
+        duck_con,
+        "900041",
+        home="P",
+        away="R",
+        kickoff="2026-04-18 21:00:00",
+        league="英超",
+        home_goals=1,
+        away_goals=0,
+    )
+    seed_jc(
+        store,
+        "800041",
+        home="N",
+        away="R",
+        league="英超",
+        home_id=51,
+        away_id=52,
+        dates=["2026-04-18"],
+        score="1:0",
+    )
+    # 场 2（德甲 2024-25）：另一支恰好也叫 R 的俱乐部（teamId 61）收获 R→P
+    seed_catalog(
+        duck_con,
+        "900042",
+        home="P",
+        away="Q",
+        kickoff="2025-04-18 21:00:00",
+        league="德甲",
+        home_goals=2,
+        away_goals=0,
+    )
+    seed_jc(
+        store,
+        "800042",
+        home="R",
+        away="Q",
+        league="德甲",
+        home_id=61,
+        away_id=62,
+        dates=["2025-04-18"],
+        score="2:0",
+    )
+
+    report, rconn = build(store, duck_con)
+
+    assert report["variants"] >= 2  # 两场的变体对都入了词典件
+    first = v2row(rconn, "800041")
+    assert (first["sid"], first["method"]) == ("900041", "derive_away_exact")
+    meta = json.loads(str(first["meta"]))
+    assert "orientation_unknown" not in meta  # 场 1 的身份只看 teamId 51/52 的变体
+    assert "orientation_swap" not in meta
+    rconn.close()

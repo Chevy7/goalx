@@ -2679,6 +2679,7 @@ def _cmd_identity_recompute(args: argparse.Namespace) -> None:
     summary = {
         "through_day": report["through_day"],
         "consistent": report["consistent"],
+        "degraded": report.get("degraded"),  # 非空=有面没真算，对平不可信
         "catalog_different": report["catalog"]["different"],
         "links_different": report["run_links_and_strategy_reads"]["different"],
         "isolated": report["isolated_fixture_ids"],
@@ -2691,6 +2692,13 @@ def _cmd_identity_at(args: argparse.Namespace) -> None:
     """时点身份查询（续修规格 story 6）：当时有效的链接与可见报价证据（只读）。"""
     if args.fixture is None and args.jc is None:
         raise SystemExit("须给 --fixture 或 --jc 之一")
+    if args.at is not None:
+        try:
+            mapping.normalize_instant(args.at)
+        except ValueError:
+            raise SystemExit(
+                f"--at 不是可解析的 ISO 时刻(未带时区的按 UTC 读): {args.at}"
+            ) from None
     report = tasks.identity_at(fixture_id=args.fixture, jc_match_id=args.jc, at=args.at)
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
@@ -3749,7 +3757,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     irecompute.add_argument(
         "--isolate",
         action="store_true",
-        help="未对平时把运行面上发布为已确认、复算不再确认的链降回候选(显式运维动作)",
+        help=" ".join(
+            (
+                "未对平时把运行面上发布为已确认、复算不再确认的链降回候选(显式运维动作);",
+                "复算读的是当下的语料输入,",
+                "只在生产 mapping_sync 定拍刚跑完、且没有重建在跑的静默窗内用",
+                "(输入在上一拍之后又变了,正确的链也会显示成差异)",
+            )
+        ),
     )
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"

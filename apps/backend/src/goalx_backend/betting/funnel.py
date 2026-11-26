@@ -427,15 +427,15 @@ def track2_srct_fixture_ids(conn: sqlite3.Connection) -> set[int]:
 def track2_srct_consumptions(
     conn: sqlite3.Connection, start: str, end: str
 ) -> list[tuple[int, str]]:
-    """[start, end) 内以源T 为 sharp 锚的轨二快照：``(fixture_id, 最早抓取时刻)``。"""
+    """[start, end) 内以源T 为 sharp 锚的轨二快照：逐条 ``(fixture_id, 抓取时刻)``。"""
     return [
         (int(row[0]), str(row[1]))
         for row in conn.execute(
             " ".join(
                 (
-                    "SELECT fixture_id, min(captured_at) FROM track2_snapshots",
+                    "SELECT fixture_id, captured_at FROM track2_snapshots",
                     "WHERE anchor_ref LIKE 'srct%'",
-                    "  AND captured_at >= ? AND captured_at < ? GROUP BY fixture_id",
+                    "  AND captured_at >= ? AND captured_at < ?",
                 )
             ),
             (start, end),

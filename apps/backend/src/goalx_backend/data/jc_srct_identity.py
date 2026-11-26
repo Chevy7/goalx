@@ -858,41 +858,38 @@ ORIENTATION_UNKNOWN = "unknown"
 
 
 def orientation_of(
-    match: JcMatch, target: UniverseMatch, aliases: Mapping[str, set[str]]
+    match: JcMatch,
+    target: UniverseMatch,
+    manual: Mapping[str, set[str]],
+    harvest: Mapping[int, dict[str, set[str]]] | None = None,
 ) -> str:
     """
     主客方向由**双方球队身份**判定（续修批 2；比分不参与定向）。
 
-    JC 主/客名（含其已知源T 名变体）落在源T 的哪一侧：**任一侧身份锚定
-    即可定向**（单侧锚推导链只锚主队或客队，另一侧名字对不上仍是同向——
-    同一支队不会同时是本场对手）；同向与互倒证据同时出现、或两侧都对不上
-    （人工强制链、名字无变体关系）= 无法判定。
+    一支 JC 球队的身份 = 字面名 ∪ 人工变体（按名）∪ 本轮链接收获的源T 名
+    变体（按 **JC teamId + 名**查——与 ``_Resolver.replay`` 配对用的是同一套
+    查找；不按名摊平，别的联赛里同名俱乐部的变体对不属于这支队）。JC
+    主/客身份落在源T 的哪一侧：**任一侧身份锚定即可定向**（单侧锚推导链
+    只锚主队或客队，另一侧名字对不上仍是同向——同一支队不会同时是本场
+    对手）；同向与互倒证据同时出现、或两侧都对不上（人工强制链、名字无
+    变体关系）= 无法判定。
     """
-    home_ids = {match.home, *aliases.get(match.home, set())}
-    away_ids = {match.away, *aliases.get(match.away, set())}
+    teams = harvest or {}
+    home_ids = {
+        match.home,
+        *manual.get(match.home, ()),
+        *teams.get(match.home_team_id, {}).get(match.home, ()),
+    }
+    away_ids = {
+        match.away,
+        *manual.get(match.away, ()),
+        *teams.get(match.away_team_id, {}).get(match.away, ()),
+    }
     same = target.home in home_ids or target.away in away_ids
     reversed_ = target.away in home_ids or target.home in away_ids
     if same == reversed_:
         return ORIENTATION_UNKNOWN
     return ORIENTATION_SAME if same else ORIENTATION_REVERSED
-
-
-def _identity_aliases(
-    manual: Mapping[str, set[str]], harvest: Mapping[int, dict[str, set[str]]]
-) -> dict[str, set[str]]:
-    """
-    定向用的球队身份等价关系：JC 名 → 已知源T 名。
-
-    = 人工变体（``UniverseIndex.aliases``）∪ 本轮链接收获的变体对（按 JC
-    teamId 锚定、摊平到 JC 名）。匹配器回放阶段靠哪组名字把主配主、客配客，
-    定向就看同一组名字——只认字面名与人工变体会把两侧都是译名变体的回放链
-    误判成方向未知（离线复算实测 1,656 行、HHAD 面丢 372 行）。
-    """
-    out = {name: set(names) for name, names in manual.items()}
-    for by_name in harvest.values():
-        for jc_name, srct_names in by_name.items():
-            out.setdefault(jc_name, set()).update(srct_names)
-    return out
 
 
 def _score_check(
@@ -976,9 +973,9 @@ def _face_row(
     index: UniverseIndex,
     outcome: LinkOutcome,
     built_at: str,
-    aliases: Mapping[str, set[str]] | None = None,
+    harvest: Mapping[int, dict[str, set[str]]] | None = None,
 ) -> tuple[Any, ...]:
-    """解析结果 → 表行（含挂因裁定的收尾分支；``aliases`` 缺省=人工变体）。"""
+    """解析结果 → 表行（含挂因裁定的收尾分支；``harvest``=本轮链接收获的变体对）。"""
     target = index.by_sid.get(outcome.sid or "") if outcome.sid else None
     meta: dict[str, Any] = {"method": outcome.method} if outcome.method else {}
     if outcome.meta_extra:  # None=无附加（v10 别名旗缺省不占 meta）
@@ -988,9 +985,7 @@ def _face_row(
     if status == STATUS_LINKED and target is not None and outcome.method is not None:
         meta.pop("method", None)  # method 已有专列，meta 不重复
         _annotate_linked_meta(meta, match)
-        orientation = orientation_of(
-            match, target, index.aliases if aliases is None else aliases
-        )
+        orientation = orientation_of(match, target, index.aliases, harvest)
         score_check, _ = _score_check(match, target, orientation)
         _annotate_orientation(meta, match, target, orientation, score_check)
     else:
@@ -1899,8 +1894,8 @@ def materialize_jc_srct_catalog(
     overrides = load_active_adjudications(rconn, kind="catalog_link")
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
-    # 定向用的身份等价关系取匹配器实际用到的全部（人工变体 ∪ 收获变体）
-    identity = _identity_aliases(index.aliases, resolver.variants_snapshot())
+    # 定向看匹配器实际用到的身份：人工变体 ∪ 本轮链接收获的变体对（按球队 ID 锚定）
+    harvest = resolver.variants_snapshot()
     # 续修批 2：上一版每个官方 ID 的 (sid, strict, 确认时刻)——指向与 strict
     # 不变的链保留确认生效时刻，单纯重建不重置
     prior_confirmed: dict[str, tuple[str | None, int | None, str | None]] = {
@@ -1922,7 +1917,7 @@ def materialize_jc_srct_catalog(
         # 列（league_srct 落 JC 标签兜底，schema NOT NULL）。
         if adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]:
             outcome = _forced_outcome(adj)
-        row = _face_row(match, index, outcome, built_at, aliases=identity)
+        row = _face_row(match, index, outcome, built_at, harvest=harvest)
         # v1 行序（_face_row 18 列）：…tier(12), status(13), cause(14),
         # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
         strict: int | None = None

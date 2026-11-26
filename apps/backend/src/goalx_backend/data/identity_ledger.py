@@ -207,11 +207,12 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
     weekend = SATURDAY in weekdays and SUNDAY in weekdays
     # 期末隔离复算是结案的前提（规格：期末同输入隔离全量复算对平）：没有报告、
     # 报告截至日早于窗口末日（没覆盖这个窗）、或未对平（会传播的错误尚未
-    # 隔离/修正）都不开结案门
+    # 隔离/修正）、或复算本身有面降级（没真算）都不开结案门
     recompute = latest_recompute(store_root)
     recompute_ok = (
         recompute is not None
         and bool(recompute.get("consistent"))
+        and not recompute.get("degraded")  # 降级的复算=有一面没真算
         and str(recompute.get("through_day") or "") >= day
     )
     return {
@@ -474,6 +475,23 @@ def ledger_evidence(
         "supply_chain": supply,
         "gates": ledger_gates(facts, ids),
     }
+
+
+def recompute_degraded(
+    face_mode: object, face_degraded: object, sync_degraded: object
+) -> list[str]:
+    """
+    期末复算哪些面没有真正重建（降级=那一面是零动作，逐 ID 对账等于自己跟自己比）。
+
+    返回降级原因清单；**空清单才允许判「对平」**——拿降级的复算去开门，
+    等于用一份没算过的报告证明没问题。
+    """
+    out: list[str] = []
+    if face_mode != "build":
+        out.append(f"catalog: {face_degraded or face_mode or 'not built'}")
+    if sync_degraded:
+        out.append(f"run_face: {sync_degraded}")
+    return out
 
 
 def diff_ids(

@@ -384,7 +384,13 @@ def load_universe_results(con: DuckCon) -> list[UniverseResultRow]:
 
 @dataclass
 class MappingSyncStats:
-    """一次映射同步的统计（degraded 非空 = 语料桥缺席，本次零动作）。"""
+    """
+    一次映射同步的统计。
+
+    ``degraded`` 非空=有输入不可信、**对应部分零动作**（其余照常）：语料桥
+    缺席（整次零动作）/ universe 读空而库里有依赖它的链（整次零动作）/
+    当期班未知（窗口内场不走 live 兜底、也不撤 live 链）。
+    """
 
     fixtures: int = 0
     linked: int = 0
@@ -899,14 +905,16 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
     home_variants: tuple[str, ...],
     away_variants: tuple[str, ...],
     stats: MappingSyncStats,
-    now: str,
+    now: str | None,
 ) -> None:
     """
     单场解析分发：manual 优先 → universe 两步法 → 范围门内 live 兜底。
 
     checkpoint 未知（空≠无）时窗口内场零动作不撤链；范围门外（历史
-    业务日/无竞彩码）当期班不兜底。
+    业务日/无竞彩码）当期班不兜底。时刻戳在处理到本场时取（没注入时钟即
+    写入当时的墙钟）——整趟共用开拍时刻，会让后写的确认被读成提前生效。
     """
+    stamp = _resolve_now(now)
     fixture_id = int(row["fixture_id"])
     resolution = index.resolve_variants(
         home_variants, away_variants, str(row["kickoff_utc"])
@@ -916,10 +924,10 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
         _sync_manual_link(conn, index, row, manual_sid, stats)
     elif resolution.sid is not None:
         stats.linked += 1
-        _record_linked(conn, index, row, resolution, stats, now=now)
+        _record_linked(conn, index, row, resolution, stats, now=stamp)
     elif resolution.candidates:
         stats.ambiguous += 1
-        _record_ambiguous(conn, fixture_id, resolution.candidates, now=now)
+        _record_ambiguous(conn, fixture_id, resolution.candidates, now=stamp)
     elif row["business_date"] in live_window:
         if live_unknown:
             # checkpoint 未知（空≠无）：不做兜底也不撤现有 live 链（F1）
@@ -927,11 +935,11 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
                 stats.degraded = "live_rows unavailable"
         else:
             _sync_live_fallback(
-                conn, live_index, row, home_variants, away_variants, stats, now
+                conn, live_index, row, home_variants, away_variants, stats, stamp
             )
     else:
         stats.unmapped += 1
-        _withdraw_unresolvable(conn, fixture_id, now)
+        _withdraw_unresolvable(conn, fixture_id, stamp)
 
 
 def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入（同 _record_linked 先例）
@@ -971,12 +979,13 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     每拍用）=**已有链行或曾被撤除**的场含活窗外一并按当前证据重解析（撤除
     后可自愈），从未有过链行的历史场仍冻结不解析；``scan_all``
     （``identity-audit --apply`` 用）=连从未链过的历史场也全量解析。``now``
-    注入点供测试固定钟。
+    注入点供测试固定钟；缺省时每场取**处理到它时**的墙钟，不是开拍时刻。
 
-    输入护栏（空≠无）：全表复核（``recheck_linked``/``scan_all``）时 universe
-    读得出但为空、而库里已有链——按降级零动作处理，不拿一次空读撤掉整表；
-    窗口扫描模式的爆炸半径只有 ±2 天，在售期「universe 空、live 行在场」
-    也是合法形态，不设此护栏。
+    输入护栏（空≠无）：库里有**依赖 universe 的链**（非 live 来源、非人工），
+    而 universe 读得出但为空——这次空读不可信，按降级零动作处理，不拿它撤链。
+    只看这个前提，与同步模式、live 行无关：在售期「universe 空、live 行在场」
+    是合法形态，那时库里只有 live 来源的链，不触发。部分为空的 universe 不在
+    此列——缺的那几行的已确认链会被撤，行回来后下一拍自愈。
     """
     stats = MappingSyncStats()
     if duck_con is None:
@@ -989,19 +998,24 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
         logger.warning("mapping sync degraded, fixture_universe unavailable: {}", exc)
         stats.degraded = str(exc)
         return stats
-    existing = int(
-        conn.execute(
-            "SELECT count(*) FROM source_match_links WHERE source = ?",
-            (SRCT_SOURCE,),
-        ).fetchone()[0]
-    )
-    if not universe and existing and (recheck_linked or scan_all):
-        # 全表复核模式下一次空读会撤掉整表；窗口扫描模式（±2 天）与在售期
-        # 「universe 空、live 行在场」的合法形态不在此列
-        stats.degraded = f"fixture_universe empty with {existing} existing links"
-        logger.warning("mapping sync degraded: {}", stats.degraded)
-        return stats
-    now_iso = _resolve_now(now)
+    if not universe:
+        universe_backed = sum(
+            1
+            for (meta,) in conn.execute(
+                """
+                SELECT meta FROM source_match_links
+                WHERE source = ? AND source_match_id IS NOT NULL AND method IS NOT ?
+                """,
+                (SRCT_SOURCE, METHOD_MANUAL),
+            )
+            if load_meta(meta).get("origin") != ORIGIN_LIVE_SHIFT
+        )
+        if universe_backed:
+            stats.degraded = (
+                f"fixture_universe empty with {universe_backed} universe-backed links"
+            )
+            logger.warning("mapping sync degraded: {}", stats.degraded)
+            return stats
     index.unversioned = frozenset(_unversioned_links(conn))
     today = date.fromisoformat(fx_store.beijing_business_date())
     if live_business_dates is None:
@@ -1077,7 +1091,7 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
             home_variants=home_variants,
             away_variants=away_variants,
             stats=stats,
-            now=now_iso,
+            now=now,
         )
     conn.commit()
     return stats
@@ -1282,7 +1296,7 @@ def verify_link_evidence(
 
     只在 ``score_check`` 变化时写，且是**条件更新 meta 一列**（行须仍是读到的
     快照）：整行回写会把并发重链的结果退回快照值，每拍全量重写也让写锁随
-    链表规模增长。duck 桥缺席 → 全部 unsettled（空≠无）。
+    链表规模增长。duck 桥缺席 → 只报全部 unsettled、**不写**（空≠无）。
     """
     rows = conn.execute(
         """
@@ -1304,15 +1318,22 @@ def verify_link_evidence(
     }
     if not rows:
         return counts
-    universe_goals: dict[str, tuple[int, int]] = {}
-    if duck_con is not None:
+    if duck_con is None:
+        # 桥缺席=终场未知（空≠无）：只报 unsettled 计数，不把「未知」写成
+        # 事实去覆盖已存的核对（被拒的候选会在桥回来前读成待核）
+        counts["unsettled"] = len(rows)
+        counts["confirmed"] = sum(1 for row in rows if row["confirmed_at"])
+        counts["pending"] = len(rows) - counts["confirmed"]
+        return counts
+    universe_goals: dict[str, tuple[int, int]] = {
+        str(sid): (int(hg), int(ag))
         for sid, hg, ag in duck_con.execute(
             """
             SELECT sid, home_goals, away_goals FROM fixture_universe
             WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
             """
-        ).fetchall():
-            universe_goals[str(sid)] = (int(hg), int(ag))
+        ).fetchall()
+    }
     official = official_finals_by_fixture(conn, official_finals)
     for row in rows:
         fixture_id = int(row["fixture_id"])
@@ -1519,18 +1540,21 @@ def jc_identity_consistency(
 
     spec 验收面「旧链与新规则」：历史桥、运行 SourceMatchLink 和同一读口
     对共享样本一致。链路 = match_codes(kind='jingcai') → fixture →
-    source_match_links(srct, linked) 的 sid，对照 ``face_sids``（v2 面读口
+    source_match_links(srct, **已确认**) 的 sid——候选/歧义行不是运行面的
+    答案，不进比对；对照 ``face_sids``（v2 面读口
     ``jc_srct_identity.catalog_face_sids`` 供入——ADR-0008 两侧表 SQL 各归
     属主，本函数只碰自己拥有的两张表）。只报数不裁决，冲突逐例列出。
     """
     links = {
         int(row["fixture_id"]): str(row["source_match_id"])
         for row in conn.execute(
-            """
-            SELECT fixture_id, source_match_id FROM source_match_links
-            WHERE source = ? AND status = ?
-            """,
-            (SRCT_SOURCE, STATUS_LINKED),
+            "\n".join(
+                (
+                    "SELECT fixture_id, source_match_id FROM source_match_links",
+                    f"WHERE source = ? AND {CONFIRMED_LINK_SQL}",
+                )
+            ),
+            (SRCT_SOURCE,),
         )
     }
     shared = 0
@@ -1821,6 +1845,7 @@ __all__ = [
     "live_universe_rows",
     "load_meta",
     "load_universe",
+    "normalize_instant",
     "official_finals_by_fixture",
     "research_sid_for_fixture_key",
     "srct_identity",

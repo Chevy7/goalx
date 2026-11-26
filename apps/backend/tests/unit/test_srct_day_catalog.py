@@ -314,3 +314,39 @@ def test_reparse_one_truncated_archive_does_not_stop_the_night(
         1,
         0,
     )  # 坏页仍在重试
+
+
+def test_reparse_unexpected_parser_error_is_not_swallowed(
+    store: CorpusStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """逐页隔离只兜数据故障（截断/坏页）；解析器回归之类的意外异常照常上抛——
+    否则系统性故障被摊成 N 条逐页 warning，没人看得见。"""
+
+    def regress(page: bytes) -> dict[str, object]:
+        raise RuntimeError("parser regression")
+
+    monkeypatch.setattr(srct, "_day_payload", regress)
+    store.ingest_raw(
+        srct.SRCT_PROVIDER,
+        srct.DAY_DATASET,
+        "2026-04-18",
+        _page(_row("701", "英超", "18日20:00", "A队", 1, 0, "B队")),
+        ext=".htm",
+    )
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.DAY_DATASET,
+        [
+            {
+                "provider": srct.SRCT_PROVIDER,
+                "dataset": srct.DAY_DATASET,
+                "sid": "2026-04-18",
+                "fetched_at": "2026-04-19T00:00:00+00:00",
+                "parser_version": srct.BRONZE_VERSIONS[srct.DAY_DATASET],
+                "raw_sha": "",
+                "payload": {"matches": []},
+            }
+        ],
+    )
+    with pytest.raises(RuntimeError, match="parser regression"):
+        srct.reparse_day_pages(store)
