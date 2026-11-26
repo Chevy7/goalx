@@ -48,6 +48,17 @@ CORPUS_SCOPE_LEAGUES: tuple[str, ...] = (
     "欧罗巴杯",
 )
 
+# CorpusScope 名 ↔ 源T 日页**原始赛事标签**（已确认的同赛事字面差；续修
+# 批 2）。日页解析按原始标签过滤后归一为 scope 名——fixture_universe.league
+# 恒为 scope 名（与 fdhist/竞彩侧规范名一致）；day_catalog 不经此过滤，
+# 保留原始标签。女足/次级标签（瑞典女超/瑞典甲）绝不并入。
+SCOPE_RAW_LABELS: dict[str, tuple[str, ...]] = {
+    "瑞超": ("瑞典超",),  # 审计根因：日页标签「瑞典超」，scope 清单字面「瑞超」
+}
+RAW_LABEL_TO_SCOPE: dict[str, str] = {
+    raw: name for name, raws in SCOPE_RAW_LABELS.items() for raw in raws
+}
+
 # fd 联赛码 → Transfermarkt 联赛码（票 18 TM 采集范围，CorpusScope 重叠
 # 11 项；常量唯一落点在此——data 主链消费（coach_changes/pedigree）不得
 # 传递依赖 data.ingest，importlinter 分层契约）

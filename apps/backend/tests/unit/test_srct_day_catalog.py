@@ -207,3 +207,73 @@ def test_catalog_resolves_kickoff_next_day_label(store: CorpusStore) -> None:
     rows, _ = srct_silver.catalog_rows(store)
 
     assert str(rows[0]["kickoff"]).startswith("2026-04-19 02:45")
+
+
+# ---------------------------------------------------------------------------
+# 续修批 2：作用域标签对齐 + 归档日页重解析回填
+
+
+def test_scope_label_aligns_confirmed_raw_label() -> None:
+    """瑞超↔「瑞典超」经已确认标签差入 scope 并归一为 scope 名；女足/次级不并入。"""
+    page = _page(
+        _row("501", "瑞典超", "18日21:00", "哈马比", 2, 0, "马尔默"),
+        _row("502", "瑞典女超", "18日21:00", "罗森加德", 1, 0, "赫根"),
+        _row("503", "瑞典甲", "18日21:00", "兰斯科罗纳", 1, 0, "厄勒布鲁"),
+        _row("504", "英超", "18日21:00", "阿森纳", 1, 0, "维拉"),
+    )
+    scoped = srct.filter_scope(srct.parse_over_page(decode_day_page(page)))
+    assert [(m.sid, m.league) for m in scoped] == [("501", "瑞超"), ("504", "英超")]
+    payload = srct._day_payload(page)
+    assert payload["scope_version"] == srct.DAY_SCOPE_VERSION
+
+
+def test_reparse_day_pages_recovers_scope_rows_from_raw(store: CorpusStore) -> None:
+    """旧口径 bronze 行（无 scope_version）→ 归档 raw 重解析回填；幂等；silver 收编。"""
+    day = "2026-04-18"
+    body = _page(
+        _row("601", "瑞典超", "18日20:00", "哈马比", 3, 1, "埃尔夫斯堡"),
+        _row("602", "英超", "18日20:00", "阿森纳", 1, 0, "维拉"),
+    )
+    store.ingest_raw(srct.SRCT_PROVIDER, srct.DAY_DATASET, day, body, ext=".htm")
+    # 升级前写下的旧口径行：瑞超行被字面量排除，只剩英超
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.DAY_DATASET,
+        [
+            {
+                "provider": srct.SRCT_PROVIDER,
+                "dataset": srct.DAY_DATASET,
+                "sid": day,
+                "fetched_at": "2026-04-19T00:00:00+00:00",
+                "parser_version": srct.BRONZE_VERSIONS[srct.DAY_DATASET],
+                "raw_sha": "",
+                "payload": {
+                    "matches": [
+                        {
+                            "sid": "602",
+                            "league": "英超",
+                            "kickoff_label": "18日20:00",
+                            "home": "阿森纳",
+                            "away": "维拉",
+                            "score": "1-0",
+                        }
+                    ]
+                },
+            }
+        ],
+    )
+    counts = srct.reparse_day_pages(store)
+    assert counts == {
+        "stale": 1,
+        "reparsed": 1,
+        "rows_recovered": 1,
+        "raw_missing": 0,
+        "failed": 0,
+    }
+    assert srct.reparse_day_pages(store)["stale"] == 0  # 幂等：次夜零动作
+    fixtures, day_pages, _skipped = srct_silver.fixture_rows(store)
+    assert day_pages == 1
+    assert {str(f["sid"]): str(f["league"]) for f in fixtures} == {
+        "601": "瑞超",  # 归一为 scope 名
+        "602": "英超",
+    }

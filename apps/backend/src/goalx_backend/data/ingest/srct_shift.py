@@ -515,7 +515,7 @@ def _upsert_match(
             "home": str(meta.get("home") or ""),
             "away": str(meta.get("away") or ""),
             "kickoff_utc": kickoff.isoformat() if kickoff else None,
-            "in_scope": int(league in srct.CORPUS_SCOPE),
+            "in_scope": int(srct.scope_label(str(league)) is not None),
             "beats": 1 if beat else 0,
             "last_beat_at": srct.utc_now_iso() if beat else None,
         }

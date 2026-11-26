@@ -448,6 +448,12 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
     run_today = today if today is not None else started.date()
     tasks = pending_dates(store, run_today, scoped_seasons)
     summary.pending_before = len(tasks)
+    # 归档日页重解析在前（续修批 2：瑞超标签差对齐后从现存 raw 恢复完场
+    # 行，零网络；首夜扫全量其后零动作）。失败不炸夜班——下一夜重试
+    try:
+        srct.reparse_day_pages(store)
+    except (OSError, ValueError) as exc:
+        logger.warning("srct day_page 重解析让位（下一夜重试）: {}", exc)
     depths = store.season_depths()
     probe_months = {
         label: store.season_probe_months(label)

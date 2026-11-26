@@ -34,7 +34,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from typing import cast
@@ -51,9 +51,10 @@ from tenacity import (
 )
 
 from goalx_backend.config import Settings
+from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest.shell import DESKTOP_UA
-from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES
+from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, RAW_LABEL_TO_SCOPE
 from goalx_backend.db import utc_now_iso
 from goalx_backend.rate_limit import default_limiter, throttle
 
@@ -347,11 +348,29 @@ def parse_over_page(
     return matches
 
 
+def scope_label(league: str, scope: tuple[str, ...] = CORPUS_SCOPE) -> str | None:
+    """
+    日页原始赛事标签 → CorpusScope 名；不在范围=None。
+
+    字面同名直接命中；已确认的标签差（瑞超↔「瑞典超」，续修批 2）经
+    ``RAW_LABEL_TO_SCOPE`` 归一——精确映射，不做前缀/模糊并入。
+    """
+    if league in scope:
+        return league
+    return RAW_LABEL_TO_SCOPE.get(league)
+
+
 def filter_scope(
     matches: list[DayMatch], scope: tuple[str, ...] = CORPUS_SCOPE
 ) -> list[DayMatch]:
-    """按 CorpusScope 联赛字面量精确匹配过滤。"""
-    return [m for m in matches if m.league in scope]
+    """按 CorpusScope 过滤（字面同名或已确认标签差）；联赛归一为 scope 名。"""
+    out: list[DayMatch] = []
+    for m in matches:
+        label = scope_label(m.league, scope)
+        if label is None:
+            continue
+        out.append(m if label == m.league else replace(m, league=label))
+    return out
 
 
 def is_content_404(text: str) -> bool:
@@ -1500,9 +1519,15 @@ def _attempt_fetch(
         return None, wire[0], str(exc)[:120]
 
 
+#: 日页作用域口径版本：2=标签差对齐（瑞超收编）。bronze 日页行携带该
+#: 版本；缺=旧口径行 → ``reparse_day_pages`` 从归档 raw 零网络重解析回填
+DAY_SCOPE_VERSION = 2
+
+
 def _day_payload(body: bytes) -> dict[str, object]:
     """日页 → bronze payload：CorpusScope 完赛场清单（fixture_universe 输入）。"""
     return {
+        "scope_version": DAY_SCOPE_VERSION,
         "matches": [
             {
                 "sid": m.sid,
@@ -1513,8 +1538,66 @@ def _day_payload(body: bytes) -> dict[str, object]:
                 "score": m.score,
             }
             for m in filter_scope(parse_over_page(decode_day_page(body)))
-        ]
+        ],
     }
+
+
+def reparse_day_pages(store: CorpusStore) -> dict[str, int]:
+    """
+    归档日页零网络重解析（续修批 2）：作用域口径修正后从现存 raw 恢复完场行。
+
+    逐日页取当前解析器版本最新 bronze 行；其 ``scope_version`` 旧于现行
+    （如瑞超「瑞典超」标签此前被字面量排除）→ 读归档 raw 重解析并追加一
+    行（append-only 后行胜出，silver fixture_universe 下次物化即收编）。
+    幂等：首夜扫完全量后其后每夜零动作；raw 缺席/解析失败只计数不抛
+    （下一夜重试）。只恢复日页已有的完场行——深端点（盘口/技统）原件
+    未采的场仍缺，不在本函数职责内。
+    """
+    latest = silver.latest_bronze_rows(
+        store, SRCT_PROVIDER, DAY_DATASET, BRONZE_VERSIONS[DAY_DATASET]
+    )
+    counts = {
+        "stale": 0,
+        "reparsed": 0,
+        "rows_recovered": 0,
+        "raw_missing": 0,
+        "failed": 0,
+    }
+    for key, row in sorted(latest.items()):
+        payload = row.get("payload")
+        holder: dict[str, object] | None = (
+            cast("dict[str, object]", payload) if isinstance(payload, dict) else None
+        )
+        if holder is not None and holder.get("scope_version") == DAY_SCOPE_VERSION:
+            continue
+        counts["stale"] += 1
+        if not store.has(SRCT_PROVIDER, DAY_DATASET, key):
+            counts["raw_missing"] += 1
+            continue
+        page = store.read_raw(SRCT_PROVIDER, DAY_DATASET, key, ext=".htm")
+        try:
+            fresh = _day_payload(page)
+        except SrctContentError as exc:
+            counts["failed"] += 1
+            logger.warning("srct day_page {} 重解析失败: {}", key, exc)
+            continue
+        prior_matches: list[dict[str, object]] = (
+            cast("list[dict[str, object]]", holder.get("matches", []))
+            if holder is not None
+            else []
+        )
+        counts["rows_recovered"] += max(
+            0, len(day_page_sids(fresh)) - len(prior_matches)
+        )
+        store.append_bronze(
+            SRCT_PROVIDER,
+            DAY_DATASET,
+            [_bronze_row(key, DAY_DATASET, _page_sha(page), utc_now_iso(), fresh)],
+        )
+        counts["reparsed"] += 1
+    if counts["stale"]:
+        logger.info("srct day_page 作用域重解析: {}", counts)
+    return counts
 
 
 def _note_evidence(
