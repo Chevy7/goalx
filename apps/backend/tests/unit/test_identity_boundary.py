@@ -586,7 +586,11 @@ def test_confirmation_is_stamped_at_its_own_write_time(
     )
     ticks = iter(("2026-11-25T12:00:00+00:00", "2026-11-25T12:00:40+00:00"))
     monkeypatch.setattr(mapping, "utc_now_iso", lambda: next(ticks))
-    mapping.sync_fixture_links(db, con, live_rows=[])
+    # 固定业务日并入扫描窗：夹具业务日是写死的，不固定则滑出真实当期 ±2 天后被
+    # stale_skipped，测试随墙钟翻转。时钟仍不注入——本例考的就是写入当时的墙钟
+    mapping.sync_fixture_links(
+        db, con, live_rows=[], live_business_dates={BUSINESS_DATE}
+    )
     assert mapping.srct_identity(db, early).confirmed_at == "2026-11-25T12:00:00+00:00"
     assert mapping.srct_identity(db, late).confirmed_at == "2026-11-25T12:00:40+00:00"
     # 12:00:20 写入的一条消费记录：那一刻 late 还没有身份

@@ -380,7 +380,11 @@ def test_demoted_inventory_link_survives_recheck_and_stays_reviewable(db) -> Non
         {"method": "primary_key", "home_variant": "甲队B", "away_variant": "乙队B"},
     )
     con = duck_universe([("s1", "甲队B", "乙队B", "2026-11-26 01:00:00", 1, 0)])
-    stats = mapping.sync_fixture_links(db, con, live_rows=[], recheck_linked=True)
+    # 固定业务日并入扫描窗：旧链是直写行（无版本留痕），复核集够不着它，只能
+    # 靠业务日进扫描窗——不固定则滑出真实当期 ±2 天后被 stale_skipped
+    stats = mapping.sync_fixture_links(
+        db, con, live_rows=[], live_business_dates={BUSINESS_DATE}, recheck_linked=True
+    )
     assert stats.unmapped == 1
     assert state(db, fid) == ("candidate", None)
     row = db.execute(
