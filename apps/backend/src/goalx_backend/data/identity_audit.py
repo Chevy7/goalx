@@ -8,15 +8,18 @@
 - 重解析只用字面名与**可信别名**（编排层注入的人工裁决行）：字面双侧
   同向=``names``；经人工别名双侧=``manual_alias``；仅单侧/无解/另指=
   旧链依赖来源不可证的自动别名；
-- 在售链（sid 尚未进已物化全集）：已物化全集零命中时按 ``sync_fixture_links``
-  同款兜底查编排层注入的当期班行（在售窗内 + 开球 ±10min 硬门），命中
-  路径同名——在售不等于别名依赖；
+- 在售链（sid 尚未进已物化全集）：已物化全集零命中时查编排层注入的
+  当期班行，判据与生产同步同一份（``mapping.default_live_window`` 定窗、
+  ``mapping.resolve_live`` 带开球硬门），命中路径同名——在售不等于别名依赖；
 - 独立结算佐证 = 非 ``srct`` 的正式赛果或体彩官方完场（按官方 MatchCode
   对齐）× 目标 sid 终场——比分帮助定位冲突，不单独证明身份；
 - 判定：``confirmed``（独立双侧证明，保留）/ ``corroborated``（别名依赖
   但独立结算相符——**仍只是候选**，比分可作人工晋升别名的证据）/
   ``disputed``（别名依赖且独立结算不符=隔离候选）/ ``unverified``（别名
-  依赖且无比分=暂留待核）。
+  依赖且无比分=暂留待核）/ ``live_unresolved``（在售窗内库里按字面名
+  确认、按当前输入复现不出：当期班查不到/另指/开球越界——不依赖别名，
+  是只读路径赶在生产同步下一拍之前的过渡读数：按当前输入，那一拍会
+  撤链或改指）。
 
 只读不写：落盘复核走 ``sync_fixture_links(scan_all=True)`` +
 ``verify_link_evidence``（CLI ``identity-audit --apply``）。非自身
@@ -28,7 +31,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, TypedDict, cast
 
 from goalx_backend.data import fixtures as fx_store
@@ -41,6 +44,7 @@ VERDICTS = (
     "corroborated",
     "disputed",
     "unverified",
+    "live_unresolved",
     "candidate",
     "rejected",
     "ambiguous",
@@ -97,7 +101,13 @@ class InventoryReport(TypedDict):
     binding_freeze: dict[str, Any]
 
 
-def _verdict(identity: mapping.SrctIdentity, recheck: str, score: str) -> str:
+def _verdict(
+    identity: mapping.SrctIdentity,
+    recheck: str,
+    score: str,
+    *,
+    live_unresolved: bool = False,
+) -> str:
     """
     链判定（证据优先于当前行状态）。
 
@@ -106,6 +116,8 @@ def _verdict(identity: mapping.SrctIdentity, recheck: str, score: str) -> str:
     当前身份态与独立结算：既有确认随链存活=``corroborated``；候选且独立
     结算相符=``corroborated``——**仍只是候选**（比分不确认身份），但可作
     人工晋升别名的证据；不符=``disputed``（隔离）；无比分=``unverified``。
+    ``live_unresolved``=在售窗内按字面名确认、按当前输入复现不出的链：它
+    不依赖别名，不混进「别名依赖」桶。
     """
     if recheck == "manual":
         return "manual"
@@ -116,16 +128,15 @@ def _verdict(identity: mapping.SrctIdentity, recheck: str, score: str) -> str:
     if identity.state == mapping.STATE_REJECTED:
         return "disputed"
     if identity.state == mapping.STATE_CONFIRMED:
-        return "corroborated"
+        return "live_unresolved" if live_unresolved else "corroborated"
     return {"ok": "corroborated", "mismatch": "disputed"}.get(score, "unverified")
 
 
-def _live_window() -> frozenset[str]:
-    """在售窗：业务日 ∈ 北京当期 ±1 天（同 ``sync_fixture_links`` 缺省）。"""
-    today = date.fromisoformat(fx_store.beijing_business_date())
-    return frozenset(
-        (today + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)
-    )
+def _is_live_unresolved(
+    row: sqlite3.Row, recheck: str, *, in_live_window: bool
+) -> bool:
+    """在售窗内、库里按字面名确认、按当前输入复现不出（``recheck=unresolved``）。"""
+    return in_live_window and row["evidence"] == "names" and recheck == "unresolved"
 
 
 def _recheck(
@@ -140,60 +151,32 @@ def _recheck(
     按字面名 → 可信别名 重解析，返回当前 sid 的可达路径。
 
     ``live``=当期班索引，仅当该场在在售窗内时传入（否则 None）：已物化全集
-    零命中才查它，与 ``mapping._sync_one_fixture`` 的分发同款。
+    零命中才查它，分发与 ``mapping._sync_one_fixture`` 同序。命中判据与证据
+    命名都取自 mapping（``resolve_live`` / ``link_evidence``），本模块不留抄本。
     """
     home, away = str(row["home_name"]), str(row["away_name"])
     kickoff = str(row["kickoff_utc"])
     literal = index.resolve_variants((home,), (away,), kickoff)
     if literal.sid == sid and literal.method == mapping.METHOD_PRIMARY_KEY:
         return "names"  # 字面双侧同日直证（kickoff_exact=单侧，不算）
-    home_variants = (home, *sorted(trusted.get(int(row["home_team_id"]), ())))
-    away_variants = (away, *sorted(trusted.get(int(row["away_team_id"]), ())))
+    home_variants, away_variants = mapping.name_variants(row, trusted)
     widened = index.resolve_variants(home_variants, away_variants, kickoff)
     if widened.sid == sid:
-        return (
-            "manual_alias"
-            if widened.method == mapping.METHOD_PRIMARY_KEY
-            else "single_side"
-        )
+        return mapping.link_evidence(widened, home, away) or "single_side"
     if literal.sid is not None:
         return "other_sid"
     if literal.candidates:
         return "ambiguous_candidates"
-    if live is None or widened.sid is not None or widened.candidates:
-        return "unresolved"
-    return _live_recheck(live, row, sid, home_variants, away_variants)
-
-
-def _live_recheck(
-    live: mapping.SidIndex,
-    row: sqlite3.Row,
-    sid: str,
-    home_variants: tuple[str, ...],
-    away_variants: tuple[str, ...],
-) -> str:
-    """
-    当期班重解析：判据与 ``mapping._sync_live_fallback`` 同款。
-
-    命中 + 开球 ±10min 硬门；越界/另指/无解一律 ``unresolved``——生产不会落的
-    链不算证明。
-    """
-    home, away = str(row["home_name"]), str(row["away_name"])
-    kickoff = str(row["kickoff_utc"])
-    hit = live.resolve_variants(home_variants, away_variants, kickoff)
-    shift_row = live.row_for(hit.sid) if hit.sid else None
-    if (
-        hit.sid != sid
-        or shift_row is None
-        or abs((shift_row.kickoff_bj - fx_store.beijing_naive(kickoff)).total_seconds())
-        > mapping.LIVE_KICKOFF_MAX_DRIFT_SECONDS
-    ):
-        return "unresolved"
-    if hit.method != mapping.METHOD_PRIMARY_KEY:
-        return "single_side"
-    # 同 ``mapping._link_meta``：命中用的不是字面名=经可信别名
-    used = (hit.home_variant, hit.away_variant)
-    return "manual_alias" if used != (home, away) else "names"
+    # 已物化全集零命中才查当期班（同 ``_sync_one_fixture`` 的分发）
+    universe_miss = widened.sid is None and not widened.candidates
+    if live is not None and universe_miss:
+        hit, within_gate = mapping.resolve_live(
+            live, home_variants, away_variants, kickoff
+        )
+        # 越界/另指/无解：生产不会落的链不算证明
+        if within_gate and hit.sid == sid:
+            return mapping.link_evidence(hit, home, away) or "single_side"
+    return "unresolved"
 
 
 def _uses_alias(
@@ -226,15 +209,14 @@ def review_links(
     ``alias_rows``=非自身 srct 别名 ``(team_id, alias, canonical_name)``
     （``team_align.nonself_srct_aliases``——别名表归 modelling，经编排层注入）。
     ``live_rows``=当期班 ``srct_shift_matches`` 投影，与 ``sync_fixture_links``
-    同一份（编排层注入）：在售链的 sid 尚未进已物化全集，重解析按同款兜底
-    查它。``None``=当期班未知（空≠无）：不兜底且报告降级——在售链那时的
-    ``unresolved`` 不是证据结论。
+    同一份（编排层注入）：在售链的 sid 尚未进已物化全集，重解析按生产同步
+    同一份判据（窗、开球硬门、证据名）查它。``None``=当期班未知（空≠无）：
+    不兜底且报告降级——在售链那时的 ``unresolved`` 不是证据结论。
     """
     trusted = trusted_aliases or {}
     fixtures = {int(r["fixture_id"]): r for r in fx_store.fixtures_with_teams(conn)}
     index: mapping.SidIndex | None = None
     live_index: mapping.SidIndex | None = None
-    live_window: frozenset[str] = frozenset()
     goals: dict[str, tuple[int | None, int | None]] = {}
     if duck_con is not None:
         rows = mapping.load_universe_results(duck_con)
@@ -242,7 +224,11 @@ def review_links(
         goals = {r.sid: (r.home_goals, r.away_goals) for r in rows}
     if live_rows is not None:
         live_index = mapping.SidIndex.build(live_rows)
-        live_window = _live_window()
+    # 在售窗与生产同步缺省同一函数；只看业务日与当期，与当期班读不读得到无关
+    # （读不到时报告降级）
+    live_window = mapping.default_live_window(
+        date.fromisoformat(fx_store.beijing_business_date())
+    )
     official = mapping.official_finals_by_fixture(conn, official_finals)
     links: list[LinkReview] = []
     for row in conn.execute(
@@ -257,6 +243,7 @@ def review_links(
         if fixture is None:
             continue
         sid = row["source_match_id"]
+        in_live_window = str(fixture["business_date"] or "") in live_window
         recheck = "manual"
         score = "none"
         if str(row["method"]) != mapping.METHOD_MANUAL and sid is not None and index:
@@ -266,11 +253,7 @@ def review_links(
                 str(sid),
                 trusted,
                 # 当期班档案是累积表：窗外的场不查它（生产同步从不对窗外的场兜底）
-                live=(
-                    live_index
-                    if str(fixture["business_date"] or "") in live_window
-                    else None
-                ),
+                live=live_index if in_live_window else None,
             )
             score = _score_check(
                 conn, int(row["fixture_id"]), str(sid), goals, official
@@ -290,7 +273,14 @@ def review_links(
                 confirmed_at=row["confirmed_at"],
                 recheck=recheck,
                 score_check=score,
-                verdict=_verdict(identity, recheck, score),
+                verdict=_verdict(
+                    identity,
+                    recheck,
+                    score,
+                    live_unresolved=_is_live_unresolved(
+                        row, recheck, in_live_window=in_live_window
+                    ),
+                ),
                 variants={
                     f"{side}_variant": meta[f"{side}_variant"]
                     for side in ("home", "away")

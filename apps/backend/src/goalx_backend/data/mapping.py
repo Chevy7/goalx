@@ -636,6 +636,21 @@ def _align_kickoff(
     return True
 
 
+def link_evidence(resolution: Resolution, home_name: str, away_name: str) -> str | None:
+    """
+    解析结果 → 确认依据（``source_match_links.evidence``）的唯一出处。
+
+    双侧字面名同日=``names``；经（可信）别名双侧=``manual_alias``；单侧
+    ``kickoff_exact`` 与无解=``None``——候选不确认，没有依据（比分不确认
+    身份）。生产落链（``_confirmation``）与身份审计的重解析路径同名同义。
+    """
+    if resolution.method != METHOD_PRIMARY_KEY:
+        return None
+    home_is_alias = resolution.home_variant not in (None, home_name)
+    away_is_alias = resolution.away_variant not in (None, away_name)
+    return "manual_alias" if home_is_alias or away_is_alias else "names"
+
+
 def _link_meta(
     resolution: Resolution, home_name: str, away_name: str, origin: str | None
 ) -> dict[str, Any]:
@@ -683,19 +698,18 @@ def _unversioned_links(conn: sqlite3.Connection) -> set[int]:
 def _confirmation(
     prior: sqlite3.Row | None,
     sid: str,
-    resolution: Resolution,
+    evidence: str | None,
     now: str,
     *,
-    via_alias: bool,
     trusted_prior: bool = True,
 ) -> tuple[str | None, str | None]:
     """
     确认时刻与依据（批 1 身份边界）。
 
-    ``primary_key``=双侧名（字面名或注入的可信别名）+ 同日直证，立即
-    确认；同 sid 重解保留既有确认时刻与依据（批 5 correctness F1：meta
-    整体覆写不抹已核结果）。
-    ``kickoff_exact`` 单侧=候选（None）——比分不确认身份，只定位冲突。
+    ``evidence``=本次解析的确认依据（``link_evidence``）：有依据=双侧名（字面名
+    或注入的可信别名）+ 同日直证，立即确认；``None``=``kickoff_exact`` 单侧
+    候选——比分不确认身份，只定位冲突。同 sid 重解保留既有确认时刻与依据
+    （批 5 correctness F1：meta 整体覆写不抹已核结果）。
     ``trusted_prior=False``（行与其最新版本事件不一致=未经版本化写入口改过，
     如混部期间旧代码只换指向不动确认时刻）：存的确认不可信，不沿用。
     """
@@ -706,8 +720,8 @@ def _confirmation(
         and prior["confirmed_at"]
     ):
         return str(prior["confirmed_at"]), prior["evidence"]
-    if resolution.method == METHOD_PRIMARY_KEY:
-        return now, "manual_alias" if via_alias else "names"
+    if evidence is not None:
+        return now, evidence
     return None, None
 
 
@@ -762,7 +776,8 @@ def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计�
     fixture_id = int(row["fixture_id"])
     trusted = fixture_id not in index.unversioned
     prior = _prior_link(conn, fixture_id)
-    meta = _link_meta(resolution, str(row["home_name"]), str(row["away_name"]), origin)
+    home_name, away_name = str(row["home_name"]), str(row["away_name"])
+    meta = _link_meta(resolution, home_name, away_name, origin)
     if trusted and prior is not None and prior["source_match_id"] == sid:
         carried = load_meta(prior["meta"]).get("score_check")
         if carried is not None:
@@ -770,9 +785,8 @@ def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计�
     confirmed_at, evidence = _confirmation(
         prior,
         sid,
-        resolution,
+        link_evidence(resolution, home_name, away_name),
         now,
-        via_alias="home_variant" in meta or "away_variant" in meta,
         trusted_prior=trusted,
     )
     universe = index.row_for(sid) if confirmed_at is not None else None
@@ -816,6 +830,63 @@ def _record_ambiguous(
     )
 
 
+# ---- 映射判据，生产同步与身份审计（``identity_audit.review_links``）共用的
+# 唯一出处：窗、变体组、带门的当期班解析只在下面改，证据名在
+# ``link_evidence``——调用方不要另抄一份「同款」。----
+
+
+def default_live_window(today: date) -> frozenset[str]:
+    """
+    缺省在售窗：竞彩业务日 ∈ 北京当期（``today``）±1 天。
+
+    ``sync_fixture_links`` 的 ``live_business_dates`` 缺省值；身份审计按同一
+    函数定窗。当期班档案是累积表——不设窗，窗外的旧链也会被它「证明」。
+    """
+    return frozenset(
+        (today + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)
+    )
+
+
+def name_variants(
+    row: sqlite3.Row, team_aliases: MappingABC[int, set[str]]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """场次的变体组 ``(主, 客)``：字面名 + 该队的可信别名（排序稳定）。"""
+    home_variants = (
+        str(row["home_name"]),
+        *sorted(team_aliases.get(int(row["home_team_id"]), ())),
+    )
+    away_variants = (
+        str(row["away_name"]),
+        *sorted(team_aliases.get(int(row["away_team_id"]), ())),
+    )
+    return home_variants, away_variants
+
+
+def resolve_live(
+    live_index: SidIndex,
+    home_variants: tuple[str, ...],
+    away_variants: tuple[str, ...],
+    kickoff_utc: str,
+) -> tuple[Resolution, bool]:
+    """
+    当期班解析 + 开球硬门（只读）：``(两步法结果, 是否过门)``。
+
+    ① 名+日不含开球，所以命中另查开球：与当期班行相差
+    ≤``LIVE_KICKOFF_MAX_DRIFT_SECONDS``（含界）才过门；越界=改期/错档，
+    调用方按「命中但不过门」处置，无命中时恒为不过门。
+    """
+    resolution = live_index.resolve_variants(home_variants, away_variants, kickoff_utc)
+    row = live_index.row_for(resolution.sid) if resolution.sid else None
+    fixture_bj = _beijing_naive(kickoff_utc)
+    within_gate = (
+        resolution.sid is not None
+        and row is not None
+        and abs((row.kickoff_bj - fixture_bj).total_seconds())
+        <= LIVE_KICKOFF_MAX_DRIFT_SECONDS
+    )
+    return resolution, within_gate
+
+
 def _sync_live_fallback(
     conn: sqlite3.Connection,
     live_index: SidIndex,
@@ -828,20 +899,14 @@ def _sync_live_fallback(
     """
     Live 兜底分支（odds-read-switch 票 01）：universe 零命中场走当期班两步法。
 
-    命中另加开球 ±10min 硬门（① 名+日不含开球，越界=改期/错档不入链）；
-    歧义落候选；零命中撤历史 non-manual 已确认链（候选保留待复核）。
+    命中另加开球硬门（``resolve_live``，与身份审计同一判据；越界=改期/错档
+    不入链）；歧义落候选；零命中撤历史 non-manual 已确认链（候选保留待复核）。
     """
     fixture_id = int(row["fixture_id"])
-    kickoff_utc = str(row["kickoff_utc"])
-    live = live_index.resolve_variants(home_variants, away_variants, kickoff_utc)
-    live_row = live_index.row_for(live.sid) if live.sid else None
-    fixture_bj = _beijing_naive(kickoff_utc)
-    if (
-        live.sid is not None
-        and live_row is not None
-        and abs((live_row.kickoff_bj - fixture_bj).total_seconds())
-        <= LIVE_KICKOFF_MAX_DRIFT_SECONDS
-    ):
+    live, within_gate = resolve_live(
+        live_index, home_variants, away_variants, str(row["kickoff_utc"])
+    )
+    if within_gate:
         stats.linked += 1
         stats.live_linked += 1
         _record_linked(
@@ -966,13 +1031,15 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     live 兜底（odds-read-switch 票 01）：universe 零命中时对当期班
     ``srct_shift_matches`` 投影（``live_rows``，编排层注入）再走同款
     两步法，命中另加开球 ±10min 硬门，``meta.origin="live_shift"``。
-    范围门：仅竞彩业务日 ∈ ``live_business_dates``（缺省=北京当期
-    ±1 天）的场次走 live 兜底——当期班档案是累积表，不设门则历史
-    零命中场全量混入（票面「映射只做在售场」）。空≠无（correctness
-    F1）：``live_rows=None``=checkpoint 未知（**缺省**——没读当期班的调用方
-    不得凭缺省宣称「已知空」）→ 窗口内场不做兜底也**不撤现有 live 链**
-    （``stats.degraded`` 记因）；``[]``=已知空 → 正常镜像真值撤链。universe
-    歧义不交 live 消歧（同 sid 空间，历史面多候选按票 77 口径进人工队列）。
+    范围门：仅竞彩业务日 ∈ ``live_business_dates``（缺省=
+    ``default_live_window``：北京当期 ±1 天）的场次走 live 兜底——当期班
+    档案是累积表，不设门则历史零命中场全量混入（票面「映射只做在售场」）。
+    空≠无（correctness F1）：``live_rows=None``=checkpoint 未知（**缺省**
+    ——没读当期班的调用方不得凭缺省宣称「已知空」）→ 窗口内场不做兜底也
+    **不撤现有 live 链**（``stats.degraded`` 记因）；``[]``=已知空 → 正常
+    镜像真值撤链。universe 歧义不交 live 消歧（同 sid 空间，历史面多候选
+    按票 77 口径进人工队列）。在售判据（窗、带门的解析）与身份审计共用，
+    见 ``default_live_window`` / ``resolve_live``。
 
     存量复核（批 1：库存中的旧链接同样接受独立核验——别名可信度或对阵
     更正后，候选降级/确认/撤除都有版本留痕）：``recheck_linked``（mapping_sync
@@ -1019,9 +1086,7 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     index.unversioned = frozenset(_unversioned_links(conn))
     today = date.fromisoformat(fx_store.beijing_business_date())
     if live_business_dates is None:
-        live_business_dates = {
-            (today + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)
-        }
+        live_business_dates = default_live_window(today)
     live_window = frozenset(live_business_dates)
     # 扫描活窗（留案票 01①）：±2 天（live 兜底窗 ±1 外再加一天余量——
     # universe 行滞后补齐的次日仍可自动链）∪ 调用方显式声明的 live 窗
@@ -1073,14 +1138,7 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
             stats.stale_skipped += 1
             continue
         stats.fixtures += 1
-        home_variants = (
-            str(row["home_name"]),
-            *sorted(aliases.get(int(row["home_team_id"]), ())),
-        )
-        away_variants = (
-            str(row["away_name"]),
-            *sorted(aliases.get(int(row["away_team_id"]), ())),
-        )
+        home_variants, away_variants = name_variants(row, aliases)
         _sync_one_fixture(
             conn,
             index,

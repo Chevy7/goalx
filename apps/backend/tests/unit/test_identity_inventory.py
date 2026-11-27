@@ -1,13 +1,14 @@
 """存量身份复核与边界补测（srct-identity-followup 批 1）。
 
-迁移复核、人工别名、轨二具名跳过、官方完场佐证、库存报告、在售链重解析。
+迁移复核、人工别名、轨二具名跳过、官方完场佐证、库存报告、在售链重解析
+（与生产同步同一份在售判据：缺省在售窗、开球硬门；未复现的在售链单列）。
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -565,4 +566,276 @@ def test_review_links_live_fallback_names_alias_and_single_side(
         f_alias: ("manual_alias", "confirmed"),
         f_single: ("single_side", "unverified"),
     }
+    con.close()
+
+
+_ON_SALE_KICKOFF = datetime(2026, 11, 26, 1, 0)  # 北京墙钟，与 KICKOFF_UTC 同刻
+
+
+def _shift_row(sid: str, kickoff_bj: datetime) -> mapping.UniverseRow:
+    """在售队/在售对手的当期班行（sid 与开球由用例给）。"""
+    return mapping.UniverseRow(
+        sid=sid, home="在售队", away="在售对手", kickoff_bj=kickoff_bj
+    )
+
+
+@pytest.mark.parametrize(
+    ("shift_rows", "sid_after_beat"),
+    [
+        pytest.param([], None, id="当期班查不到"),
+        pytest.param([_shift_row("live9", _ON_SALE_KICKOFF)], "live9", id="当期班另指"),
+        pytest.param(
+            [_shift_row("live1", _ON_SALE_KICKOFF + timedelta(minutes=20))],
+            None,
+            id="开球越界",
+        ),
+    ],
+)
+def test_review_links_unreproduced_live_literal_link_is_its_own_bucket(
+    db,
+    monkeypatch: pytest.MonkeyPatch,
+    shift_rows: list[mapping.UniverseRow],
+    sid_after_beat: str | None,
+) -> None:
+    """在售窗内、库里按字面名确认、但按当前当期班复现不出的链不是别名依赖：
+    单列 ``live_unresolved``（进 summary），不进 ``corroborated``。它只是只读
+    路径的过渡读数——同一批当期班行交给生产同步，下一拍就撤链或改指。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    con = duck_universe([])
+    fid = seed(db, "在售队", "在售对手", "960001")
+    assert (
+        sync(db, con, live_rows=[_shift_row("live1", _ON_SALE_KICKOFF)]).live_linked
+        == 1
+    )
+    assert state(db, fid) == ("confirmed", "names")  # 在售期落下的字面确认链
+
+    report = identity_audit.review_links(db, con, live_rows=shift_rows)
+    assert _paths(report) == {fid: ("unresolved", "live_unresolved")}
+    assert (
+        report["summary"]["corroborated"],
+        report["summary"]["live_unresolved"],
+    ) == (
+        0,
+        1,
+    )
+    assert report["degraded"] is False
+    # 当期班未知（空≠无）同样不进 corroborated，由 degraded=1 标明读数不作数
+    unknown = identity_audit.review_links(db, con)
+    assert (_paths(unknown)[fid], unknown["degraded"]) == (
+        ("unresolved", "live_unresolved"),
+        True,
+    )
+
+    # 过渡读数：生产同步拿同一批行跑一拍，库里随之撤链（查不到/越界）或改指（另指）
+    sync(db, con, live_rows=shift_rows)
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.sid) == (
+        ("unlinked", None) if sid_after_beat is None else ("confirmed", sid_after_beat)
+    )
+    after = identity_audit.review_links(db, con, live_rows=shift_rows)
+    assert _paths(after) == (
+        {} if sid_after_beat is None else {fid: ("names", "confirmed")}
+    )
+    assert after["summary"]["live_unresolved"] == 0
+    con.close()
+
+
+def test_review_links_alias_dependent_chains_stay_corroborated(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """别名依赖的链照旧 ``corroborated``（别把老行为改坏）：旧链经不可信自动别名
+    命中、以及经可信别名确认但当前复现不出——两者都依赖别名，不进在售链桶。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    con = duck_universe([("a", "变体队", "对手三B", "2026-11-26 03:00:00", 2, 1)])
+    f_auto = seed(db, "变体队", "对手三", "960002")
+    away_id = int(
+        db.execute(
+            "SELECT away_team_id FROM fixtures WHERE id = ?", (f_auto,)
+        ).fetchone()[0]
+    )
+    team_align.record_srct_aliases(db, [(away_id, "对手三B")])
+    legacy_link(db, f_auto, "a", "primary_key", {"away_variant": "对手三B"})
+    import_draw_results(
+        db,
+        [
+            DrawResultInput(
+                fixture_id=f_auto, home_goals=2, away_goals=1, source="sporttery.cn"
+            )
+        ],
+    )
+    db.commit()
+    # 经可信别名确认的在售链（证据 manual_alias）；当期班随后查不到
+    f_manual = seed(db, "别名队", "客队", "960003")
+    team_align.set_manual_alias(db, "客队", "客队B")
+    trusted = team_align.trusted_alias_sets(db)
+    live = [
+        mapping.UniverseRow(
+            sid="live2", home="别名队", away="客队B", kickoff_bj=_ON_SALE_KICKOFF
+        )
+    ]
+    assert sync(db, con, aliases=trusted, live_rows=live).live_linked == 1
+    assert state(db, f_manual) == ("confirmed", "manual_alias")
+
+    report = identity_audit.review_links(
+        db,
+        con,
+        trusted_aliases=trusted,
+        alias_rows=team_align.nonself_srct_aliases(db),
+        live_rows=[],
+    )
+    assert _paths(report) == {
+        f_auto: ("unresolved", "corroborated"),
+        f_manual: ("unresolved", "corroborated"),
+    }
+    assert (
+        report["summary"]["corroborated"],
+        report["summary"]["live_unresolved"],
+    ) == (
+        2,
+        0,
+    )
+    con.close()
+
+
+def _rechecks(report: identity_audit.InventoryReport) -> dict[int, str]:
+    """fixture_id → 重解析路径。"""
+    return {link["fixture_id"]: link["recheck"] for link in report["links"]}
+
+
+def _linked_on_sale_fixture(
+    db, con: duckdb.DuckDBPyConnection
+) -> tuple[int, mapping.UniverseRow]:
+    """在售场经当期班落一条字面确认链；返回 (fixture_id, 当期班行)。"""
+    fid = seed(db, "在售队", "在售对手", "960001")
+    on_sale = _shift_row("live1", _ON_SALE_KICKOFF)
+    assert sync(db, con, live_rows=[on_sale]).live_linked == 1
+    return fid, on_sale
+
+
+def test_review_links_agrees_with_sync_on_default_live_window(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """对照：同一批当期班行，审计的重解析结论 == 生产同步的解析结果。缺省在售窗
+    （当期 ±1 天）与开球硬门（±10min，含界）在两侧是同一份判据——逐日各一场钉
+    窗的边界（±1 天内重解析得出、±2 天不查当期班）；审计读数先于生产同步指出
+    窗外两场会被撤，那一拍跑完两侧仍逐场一致。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    con = duck_universe([])
+    kickoff_bj = datetime(2026, 11, 26, 1, 0)
+    today = date.fromisoformat(BUSINESS_DATE)
+    live: list[mapping.UniverseRow] = []
+    by_day: dict[int, int] = {}
+    for offset in (-2, -1, 0, 1, 2):
+        home = f"窗{offset}队"
+        fid = seed(db, home, "对手", f"96100{offset + 2}")
+        business_date = (today + timedelta(days=offset)).isoformat()
+        db.execute(
+            "UPDATE match_codes SET business_date = ? WHERE fixture_id = ?",
+            (business_date, fid),
+        )
+        live.append(
+            mapping.UniverseRow(
+                sid=f"L{offset}", home=home, away="对手", kickoff_bj=kickoff_bj
+            )
+        )
+        by_day[offset] = fid
+    gate: dict[str, int] = {}
+    for label, drift in (
+        ("界内", timedelta(minutes=10)),
+        ("界外", timedelta(minutes=10, seconds=1)),
+    ):
+        home = f"门{label}队"
+        fid = seed(db, home, "对手", f"96101{len(gate)}")
+        live.append(
+            mapping.UniverseRow(
+                sid=f"G{label}", home=home, away="对手", kickoff_bj=kickoff_bj + drift
+            )
+        )
+        gate[label] = fid
+    db.commit()
+
+    # 在售期：各场业务日都曾在窗内，窗内各场经当期班落链（开球越界那场不落）
+    every_day = {(today + timedelta(days=o)).isoformat() for o in (-2, -1, 0, 1, 2)}
+    first = mapping.sync_fixture_links(
+        db, con, live_rows=live, live_business_dates=every_day, now=T0
+    )
+    assert (first.live_linked, first.live_kickoff_rejected) == (6, 1)
+    assert mapping.srct_identity(db, gate["界外"]).state == "unlinked"
+
+    # 缺省在售窗：±1 天内的场查当期班（重解析得出），±2 天的不查（复现不出）
+    inside = {fid: "names" for o, fid in by_day.items() if abs(o) <= 1}
+    outside = {fid: "unresolved" for o, fid in by_day.items() if abs(o) == 2}
+    before = _rechecks(identity_audit.review_links(db, con, live_rows=live))
+    assert before == {**inside, **outside, gate["界内"]: "names"}
+
+    # 生产同步按同一缺省窗跑一拍：窗外两场撤链，其余照旧——与审计的预读一致
+    beat = mapping.sync_fixture_links(db, con, live_rows=live, recheck_linked=True)
+    assert (beat.live_linked, beat.live_kickoff_rejected) == (4, 1)
+    assert [mapping.srct_identity(db, by_day[o]).state for o in (-2, 2)] == [
+        "unlinked",
+        "unlinked",
+    ]
+    after = _rechecks(identity_audit.review_links(db, con, live_rows=live))
+    assert after == {**inside, gate["界内"]: "names"}
+    con.close()
+
+
+def test_live_gate_is_shared_by_sync_and_audit(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """开球硬门只此一份（``mapping.resolve_live``）：生产同步与身份审计都经它取
+    结论——在同一处把门收紧，同步不再落在售链、审计也不再判 names。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    con = duck_universe([])
+    fid, on_sale = _linked_on_sale_fixture(db, con)
+    assert _rechecks(identity_audit.review_links(db, con, live_rows=[on_sale])) == {
+        fid: "names"
+    }
+    resolve = mapping.resolve_live
+
+    def gate_shut(live_index, home_variants, away_variants, kickoff_utc):
+        resolution, _within_gate = resolve(
+            live_index, home_variants, away_variants, kickoff_utc
+        )
+        return resolution, False
+
+    monkeypatch.setattr(mapping, "resolve_live", gate_shut)
+    assert _rechecks(identity_audit.review_links(db, con, live_rows=[on_sale])) == {
+        fid: "unresolved"
+    }
+    beat = mapping.sync_fixture_links(
+        db, con, live_rows=[on_sale], recheck_linked=True, now=T0
+    )
+    assert (beat.live_linked, beat.live_kickoff_rejected) == (0, 1)
+    assert mapping.srct_identity(db, fid).state == "unlinked"
+    con.close()
+
+
+def test_default_live_window_is_shared_by_sync_and_audit(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """缺省在售窗只此一份（``mapping.default_live_window``）：在同一处把窗清空，
+    同步把在售场当窗外（不兜底、撤链），审计同样不查当期班。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    con = duck_universe([])
+    fid, on_sale = _linked_on_sale_fixture(db, con)
+    monkeypatch.setattr(mapping, "default_live_window", lambda today: frozenset())
+    assert _rechecks(identity_audit.review_links(db, con, live_rows=[on_sale])) == {
+        fid: "unresolved"
+    }
+    beat = mapping.sync_fixture_links(
+        db, con, live_rows=[on_sale], recheck_linked=True, now=T0
+    )
+    assert (beat.live_linked, beat.unmapped) == (0, 1)
+    assert mapping.srct_identity(db, fid).state == "unlinked"
     con.close()

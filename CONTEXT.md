@@ -151,6 +151,14 @@ _Avoid_: 缺数据（口语）、缺口（单独使用）
 运行面 Fixture 与源侧场次（源T sid 等）的物化映射行：命中方法（两步确定性键的哪一步 / 人工覆写）、身份状态与候选档案。多候选不硬配，进人工队列；kickoff 以源T 为 canonical，已确认场次自动对齐（超 12h 漂移只标记）。
 _Avoid_: 模糊匹配（指物化层）、join（口语）
 
+**在售窗**:
+映射层对当期班兜底设的范围门：竞彩业务日 ∈ 北京当期 ±1 天（`mapping.default_live_window`，生产同步与身份审计共用同一函数）。窗内的场在已物化全集零命中时才查当期班，窗外一律不查——当期班档案是累积表，不设门会把历史零命中场全量混入。与每拍重解析范围的「扫描活窗」（±2 天）不是一回事。
+_Avoid_: 活窗（特指 ±2 天的扫描活窗）、在售期（指销售状态的时间段）
+
+**在售链**:
+在售窗内、尚未被已物化全集（`fixture_universe`）锚定的场经当期班兜底落下的 SourceMatchLink（`meta.origin="live_shift"`）：同样走两步确定性键，命中另加开球 ±10 分钟硬门（越界=改期/错档不入链），不校准 kickoff；身份仍按「身份确认四态」判（双侧命中即确认，单侧只是候选）。它不是临时映射；universe 次日锚定后同一链按历史面重解析、origin 随之洗掉，不是异常。
+_Avoid_: 临时链/临时映射（它是正式 SourceMatchLink，只是证据取自当期班）、未链（在售 ≠ 未链）
+
 **身份确认四态**:
 一条 SourceMatchLink 相对于「能否写下游事实或支撑价格」的判定：**confirmed**（字面名双侧直链、人工别名双侧直链或人工链）、**candidate**（单侧候选，只供取证；独立结算比分相符仍只是候选——比分只定位冲突，不确认身份）、**rejected**（候选的独立结算比分不符；已确认链比分不符只记核对结果）、**ambiguous**（多候选）。不再解析得出的未确认候选保留待复核，已确认链才撤。另有无链行=unlinked。确认带生效时刻（`confirmed_at`），as-of 读口按决策时刻判时点资格；所有生产消费者经同一读口 `mapping.srct_identity` 取身份，拒绝不得回落自行匹配（ADR-0012 修订）。
 _Avoid_: 已链（不区分态的旧说法——linked 行里既有确认也有候选）、严格/宽松读口（宽松读口已删）
@@ -204,6 +212,10 @@ _Avoid_: 联赛白名单、大流动性清单（口语可用，实体一律 Corp
 **CorpusStore**:
 repo 外独立数据资产树（默认 ~/goalx-data/），承载 TrajectoryCorpus 的 raw 压缩件、bronze 解析层、silver canonical 层与研究查询库；与运行面仅经只读桥互通，采集故障与运行面互不波及。
 _Avoid_: 数据目录（泛指）、数据仓库（口语可用，实体一律 CorpusStore）
+
+**当期班**:
+源T 当期在售与当日完赛场次的盘前采集面（调度面 `srct-shift`，票 65）：按在售清单发现场次、逐场走开售/每日/临场拍；开售拍为每场 sid 建档（联赛/主客/开球），落 CorpusStore checkpoint 的 `srct_shift_matches`——**累积表**，完场后行不删。它是映射与在售赔率的兜底输入，不是赛果真值（完场收口仍走日页）；代码里的 `live_rows` / `live_shift` 指它的投影。
+_Avoid_: 在售清单（只是发现入口，不是档案）、实时数据（口语）
 
 **SilverKernel**:
 silver 层各 builder 的共同实现面（`data/silver.py`）：分区/整文件 parquet 原子写、幂等重建清理、事件流去重核 keep_value_changes（A→B→A 保留、同值心跳丢弃、不可解时间跳行——jc sp_change_event 与 srct odds_change_event 一份语义）、bronze 选取迭代与数值/赛季工具。磁盘布局唯一落点是 CorpusStore.silver_path()/raw_dir()。
