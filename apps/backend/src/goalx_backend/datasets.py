@@ -449,9 +449,10 @@ _IDENTITY_OBSERVE = DatasetSpec(
     ),
 )
 
+# :02/:32 错开 daily-capture 等整半点大拍：同秒起跑时对方持写锁，这一拍记账撞锁
 _ANCHOR_SENTINEL_CAPTURE = DatasetSpec(
     name="anchor-sentinel-capture",
-    cron="*/30 * * * *",
+    cron="2-59/30 * * * *",
     task=tasks.anchor_sentinel_capture,
     cli_help="断点哨兵采集(propline:pinnacle窄化,票34;零候选零请求空转)",
     flow_help=(

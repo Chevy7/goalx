@@ -128,7 +128,8 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["gold-rebuild"].cron == "40 8 * * *"
     # 续修批 2d：周二 03:40（夜班采集窗内、无锚拍冲突）
     assert by_name["jc-silver-rebuild"].cron == "40 3 * * 2"
-    assert by_name["anchor-sentinel-capture"].cron == "*/30 * * * *"
+    # 票 03：每小时 :02/:32——错开 daily-capture 等整半点大拍，不同秒起跑抢写锁
+    assert by_name["anchor-sentinel-capture"].cron == "2-59/30 * * * *"
     assert by_name["anchor-sentinel-weekly"].cron == "50 8 * * 1"
     # edge-frontier 票 01：周一 09:10（anchor-sentinel 08:50 后、晨检后）
     assert by_name["h8-drift-weekly"].cron == "10 9 * * 1"
@@ -249,7 +250,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "pool-snapshot": "20 10,16,22 * * *",
         "intel-collect": "40 10,22 * * *",
         "scout-line": "50 10,22 * * *",
-        "anchor-sentinel-capture": "*/30 * * * *",
+        "anchor-sentinel-capture": "2-59/30 * * * *",
         "anchor-sentinel-weekly": "50 8 * * 1",
         "h8-drift-weekly": "10 9 * * 1",
         "lottery-ann-weekly": "30 9 * * 2",

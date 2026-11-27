@@ -1,13 +1,19 @@
 """断点哨兵（票 34，设计稿=13-sentinel-design）：周级三轴对账合成反例单测。
 
 覆盖设计稿 §七 8 条合成反例（断点当周触发/正常周不触发）+ 采集面窄化
-（哨兵 sport 选择、pinnacle 服务端过滤、滚中行写侧防护）。srct 腿经
-注入 reader（生产=srct_pinnacle_closing_triplet 同一语义，只读）。
+（哨兵 sport 选择、pinnacle 服务端过滤、滚中行写侧防护）+ 写锁耐久
+（大拍持锁时这一拍等到释放再落库）。srct 腿经注入 reader（生产=
+srct_pinnacle_closing_triplet 同一语义，只读）。
 """
 
 from __future__ import annotations
 
+import functools
 import sqlite3
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -558,6 +564,76 @@ def test_capture_task_wires_sentinel_face(tmp_path: Path) -> None:
     assert payload["snapshots"] == 3
     assert payload["sports"] == ["soccer_epl"]
     assert "bookmakers=pinnacle" in requests[0]
+
+
+_HOLD_SECONDS = 1.0  # 「大拍」持写锁的时长；缺省等待按同比例缩短（见下）
+
+
+@contextmanager
+def _write_lock_held_elsewhere(path: Path, seconds: float) -> Iterator[None]:
+    """另一连接持运行面写锁（BEGIN IMMEDIATE），``seconds`` 秒后释放。"""
+    holder = connect(path)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(seconds, holder.rollback)
+    release.daemon = True
+    release.start()
+    try:
+        yield
+    finally:
+        release.cancel()
+        release.join()  # 定时线程与本线程不并发碰同一连接
+        holder.rollback()
+        holder.close()
+
+
+def test_capture_task_waits_out_a_held_write_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """大拍同秒起跑时别的进程持写锁：哨兵拍的落库等到锁释放再写，不抛
+    database is locked；等待以本面配置的上限为界（锁不释放则到点失败）。"""
+    from goalx_backend import tasks
+
+    settings = _isolated_settings(tmp_path)
+    face = connect(settings.db_path)
+    try:
+        migrate(face)
+        fid = seed_jc_fixture(face, kickoff_utc=kickoff_from_now(8), code="锁001")
+        face.execute(
+            "UPDATE fixtures SET propline_event_id = '300001' WHERE id = ?", (fid,)
+        )
+        face.execute(
+            "UPDATE competitions SET odds_api_sport_key = 'soccer_epl'"
+            " WHERE name = '英超'"
+        )
+        face.commit()
+    finally:
+        face.close()
+    # 按比例缩时：缺省等待 5 秒 vs 大拍持锁 >5 秒 → 0.2 秒 vs 1 秒（免得真等）
+    monkeypatch.setattr(
+        sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0.2)
+    )
+    client = _sentinel_capture_client([PINNACLE_ONLY_EVENT], captured_requests=[])
+
+    started = time.monotonic()
+    with _write_lock_held_elsewhere(settings.db_path, _HOLD_SECONDS):
+        payload = tasks.anchor_sentinel_capture(
+            settings=settings, client=client, now=_NOW
+        )
+    waited = time.monotonic() - started
+    assert payload["snapshots"] == 3  # 请求已发出的额度花了，数据也落了库
+    assert waited >= _HOLD_SECONDS * 0.9  # 确实等到了锁释放
+    assert waited < _HOLD_SECONDS + 5  # 释放即续写，不是干等到配置上限
+    assert tasks._SENTINEL_BUSY_TIMEOUT_MS >= 60_000  # 持锁约 60 秒仍能落库
+
+    # 上限是真的：等锁上限压到 0.2 秒而锁仍被持有 → 到点报 locked，不等释放
+    monkeypatch.setattr(tasks, "_SENTINEL_BUSY_TIMEOUT_MS", 200)
+    started = time.monotonic()
+    with (
+        _write_lock_held_elsewhere(settings.db_path, 3 * _HOLD_SECONDS),
+        pytest.raises(sqlite3.OperationalError, match="locked"),
+    ):
+        tasks.anchor_sentinel_capture(settings=settings, client=client, now=_NOW)
+    assert time.monotonic() - started < 2 * _HOLD_SECONDS
 
 
 def test_weekly_task_defers_without_corpus_anchor(tmp_path: Path) -> None:

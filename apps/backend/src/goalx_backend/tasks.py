@@ -1990,6 +1990,10 @@ def shadow_retrain_beat(*, settings: Settings | None = None) -> dict[str, object
         )
 
 
+# 这一拍的落库等写锁上限：大拍（daily-capture 等）持写锁可达数十秒，sqlite 缺省 5 秒不够
+_SENTINEL_BUSY_TIMEOUT_MS = 90_000
+
+
 def anchor_sentinel_capture(
     *,
     settings: Settings | None = None,
@@ -2002,7 +2006,9 @@ def anchor_sentinel_capture(
     仅 pinnacle（服务端 bookmakers 过滤，~50-200 请求/日，护栏 900 原样
     复用）仅活跃 sport（已链 36h ∪ JC FD 待链 7d，零请求选择）；滚中行
     写侧防护（commence 已过只入观察不入对账）。零候选零请求空转正常。
-    settings/client/now 注入口只服务测试接缝。
+    落库等写锁最长 ``_SENTINEL_BUSY_TIMEOUT_MS``：请求已发出的额度花了，
+    记账与快照不能因别的大拍持锁而丢。settings/client/now 注入口只服务
+    测试接缝。
     """
     resolved = settings if settings is not None else get_settings()
     if not resolved.db_path.exists():
@@ -2010,6 +2016,8 @@ def anchor_sentinel_capture(
     moment = now or datetime.now(UTC)
     with ExitStack() as stack:
         conn = stack.enter_context(connect(resolved.db_path))
+        # 只放宽这一拍的连接：别的写者照缺省快速失败，不跟着一起等
+        conn.execute(f"PRAGMA busy_timeout = {_SENTINEL_BUSY_TIMEOUT_MS}")
         migrate(conn)
         run_client = (
             client if client is not None else stack.enter_context(polite_client())

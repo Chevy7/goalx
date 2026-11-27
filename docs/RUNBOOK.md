@@ -63,6 +63,7 @@ pgrep -f goalx_backend.schedules                       # 调度进程
 | clubelo-sync | `10 9 * * *` | Clubelo Elo 每日快照（单请求全量）——**默认停排**（2026-11-23：`api.clubelo.com` 全网不可达，票 74 终局；接口恢复后翻回 `resume=True`） | 0 |
 | odds-anchor-dense | `*/5 * * * *` | 双锚临场采样（零候选零请求；开售轮询带除外） | 0 |
 | track2-snapshots | `*/10 * * * *` | track2 时点采样（开球前 24h/12h，零候选零请求） | 0 |
+| anchor-sentinel-capture | `2-59/30 * * * *` | 欧赔哨兵抓取（propline 仅 pinnacle，票 34）：每小时 :02/:32，错开 daily-capture 10:00/12:30/16:30/19:00 等整半点大拍——同秒起跑曾撞对方持有的写锁、报 `database is locked`（2026-11-22/27 共 7 拍）；这一拍的落库等写锁最长 90 秒 | PropLine 请求额度 |
 | intel-collect | `40 10,22 * * *` | 情报采集（内部推导 + 伤停源） | 0 |
 | scout-line | `50 10,22 * * *` | scout（GLM）读情报出三项 → forecasts(track=llm) | GLM 订阅额度 |
 | srct-shift | `*/30 8-23,0 * * *` | 源T 当期采集四类快照（在售清单发现+开售/每日/临场，快照键幂等，夜间让位） | 语料请求预算 |

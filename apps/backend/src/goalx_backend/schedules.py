@@ -19,6 +19,9 @@ server 存活独立于 serve 进程，serve 重启不影响已排程的 run。
 - odds-anchor-dense 每 5 分钟（票 47/04；feed-cutover 票 01 收窄）：停售
   加密探测（候选面=广义已链）+ 开售锚轮询，零候选零请求；odds_api 锚
   拉取双腿已拔（真值走源T as-of）
+- anchor-sentinel-capture 每小时 :02/:32（票 34）：欧赔哨兵抓取（propline
+  仅 pinnacle）——错开 daily-capture 等整半点大拍，不同秒起跑抢写锁
+  （2026-11-22/27 同秒起跑撞锁丢 7 拍）；这一拍的落库等写锁最长 90 秒
 - draw-results-sync 18:00-05:59 每 30 分钟 + 08:00 补扫（双 deployment）：
   官方 uniform 赛果同步（票 44 切换，票 42 时代为源D；无待出赛果时零成本
   跳过；频率如有调整只改 cron）
