@@ -974,8 +974,14 @@ def _face_row(
     outcome: LinkOutcome,
     built_at: str,
     harvest: Mapping[int, dict[str, set[str]]] | None = None,
+    orientation_adj: sqlite3.Row | None = None,
 ) -> tuple[Any, ...]:
-    """解析结果 → 表行（含挂因裁定的收尾分支；``harvest``=本轮链接收获的变体对）。"""
+    """
+    解析结果 → 表行（含挂因裁定的收尾分支）。
+
+    ``harvest``=本轮链接收获的变体对（定向用）；``orientation_adj``=该场
+    生效的方向裁决（kind=catalog_orientation）。
+    """
     target = index.by_sid.get(outcome.sid or "") if outcome.sid else None
     meta: dict[str, Any] = {"method": outcome.method} if outcome.method else {}
     if outcome.meta_extra:  # None=无附加（v10 别名旗缺省不占 meta）
@@ -986,6 +992,14 @@ def _face_row(
         meta.pop("method", None)  # method 已有专列，meta 不重复
         _annotate_linked_meta(meta, match)
         orientation = orientation_of(match, target, index.aliases, harvest)
+        if (
+            orientation_adj is not None
+            and str(orientation_adj["decision"]) == "confirm"
+        ):
+            # 人工方向裁决：确认该场竞彩盘口/赛果帧与源T 顺序相反——名字判
+            # 不出的换向（竞彩载荷的名字字段偶与帧反序）
+            orientation = ORIENTATION_REVERSED
+            meta["orientation_adjudicated"] = int(orientation_adj["id"])
         score_check, _ = _score_check(match, target, orientation)
         _annotate_orientation(meta, match, target, orientation, score_check)
     else:
@@ -1526,13 +1540,16 @@ def _strict_flag(
 # 人工裁决通道（批 5）：append-only 裁决账 → 目录面覆写消费
 
 
-#: 裁决词汇（v9 CHECK 同款；CLI choices 同源——SQL CHECK 字面量不可导入）
+#: 裁决词汇（研究库 v12 CHECK 同款；CLI choices 同源——SQL CHECK 字面量不可
+#: 导入，测试钉住两处相等）。``catalog_orientation``（v12）=方向裁决：
+#: confirm=人工确认该场竞彩盘口/赛果帧与源T 顺序相反，按换向归一。
 ADJUDICATION_KINDS: tuple[str, ...] = (
     "catalog_link",
     "settlement_conflict",
     "dual_claim",
     "xg_pending",
     "admin_flag",
+    "catalog_orientation",
 )
 ADJUDICATION_DECISIONS: tuple[str, ...] = ("confirm", "withdraw", "force_link", "defer")
 
@@ -1553,9 +1570,10 @@ def record_adjudication(  # noqa: PLR0913
     """
     落一条人工裁决（append-only；修订=新行 supersedes 旧行）。
 
-    kind=``catalog_link`` 的 withdraw/force_link 由目录物化消费（覆写
-    身份行，随指纹触发重建）；金侧待裁（xg_pending/admin_flag）与复核
-    族（settlement_conflict/dual_claim 的 confirm）只记账。spec §一
+    kind=``catalog_link`` 的 withdraw/force_link 与 ``catalog_orientation``
+    的 confirm 由目录物化消费（覆写身份行 / 判定主客方向，随指纹触发
+    重建）；金侧待裁（xg_pending/admin_flag）与复核族（settlement_conflict/
+    dual_claim 的 confirm）只记账。spec §一
     「允许对错误人工裁决追加可追溯的修订」——旧行永不改删。
     """
     if supersedes is not None:
@@ -1627,13 +1645,18 @@ def load_active_adjudications(
 
 
 def _adjudication_anchor(rconn: sqlite3.Connection) -> str:
-    """裁决通道活跃集锚（count/max-id/最后时刻——落账必变）。"""
+    """
+    裁决通道活跃集锚（count/max-id/最后时刻——落账必变）。
+
+    只计物化会消费的两族（catalog_link / catalog_orientation）；记账族落账
+    不触发重建。
+    """
     row = rconn.execute(
         """
         SELECT count(*) AS n, coalesce(max(id), 0) AS max_id,
                coalesce(max(decided_at), '') AS last_at
         FROM jc_identity_adjudications
-        WHERE kind = 'catalog_link'
+        WHERE kind IN ('catalog_link', 'catalog_orientation')
         """
     ).fetchone()
     return f"{row['n']}:{row['max_id']}:{row['last_at']}"
@@ -1892,6 +1915,7 @@ def materialize_jc_srct_catalog(
             return noop
 
     overrides = load_active_adjudications(rconn, kind="catalog_link")
+    swaps = load_active_adjudications(rconn, kind="catalog_orientation")
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
     # 定向看匹配器实际用到的身份：人工变体 ∪ 本轮链接收获的变体对（按球队 ID 锚定）
@@ -1917,7 +1941,18 @@ def materialize_jc_srct_catalog(
         # 列（league_srct 落 JC 标签兜底，schema NOT NULL）。
         if adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]:
             outcome = _forced_outcome(adj)
-        row = _face_row(match, index, outcome, built_at, harvest=harvest)
+        row = _face_row(
+            match,
+            index,
+            outcome,
+            built_at,
+            harvest=harvest,
+            orientation_adj=swaps.get(match.match_id),
+        )
+        adjudicated += int(
+            bool(row[_ROW_META])
+            and "orientation_adjudicated" in json.loads(str(row[_ROW_META]))
+        )  # 方向裁决生效=实际改行的裁决
         # v1 行序（_face_row 18 列）：…tier(12), status(13), cause(14),
         # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
         strict: int | None = None

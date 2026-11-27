@@ -4801,6 +4801,24 @@ def _apply_research_v8(conn: sqlite3.Connection) -> None:
     )
 
 
+def _adjudication_ledger_objects(conn: sqlite3.Connection) -> None:
+    """裁决账的索引与 append-only 触发器（v9 建表与 v12 重建表共用同一份 DDL）。"""
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_adjudications_subject
+        ON jc_identity_adjudications(subject, decided_at)
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER jc_identity_adjudications_no_{trigger.lower()}
+            BEFORE {trigger} ON jc_identity_adjudications
+            BEGIN SELECT RAISE(ABORT, 'jc_identity_adjudications is append-only'); END
+            """
+        )
+
+
 def _apply_research_v9(conn: sqlite3.Connection) -> None:
     """
     研究库 v9（srct-identity-repair 批 5）：人工裁决通道 ``jc_identity_adjudications``。
@@ -4831,20 +4849,7 @@ def _apply_research_v9(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    conn.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_adjudications_subject
-        ON jc_identity_adjudications(subject, decided_at)
-        """
-    )
-    for trigger in ("UPDATE", "DELETE"):
-        conn.execute(
-            f"""
-            CREATE TRIGGER jc_identity_adjudications_no_{trigger.lower()}
-            BEFORE {trigger} ON jc_identity_adjudications
-            BEGIN SELECT RAISE(ABORT, 'jc_identity_adjudications is append-only'); END
-            """
-        )
+    _adjudication_ledger_objects(conn)
 
 
 def _apply_research_v10(conn: sqlite3.Connection) -> None:
@@ -4892,6 +4897,62 @@ def _apply_research_v11(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE jc_srct_catalog ADD COLUMN confirmed_at TEXT")
 
 
+def _apply_research_v12(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v12：裁决账加「方向」族 ``catalog_orientation``（续修裁决 2）。
+
+    人工确认某场的竞彩盘口/赛果帧与源T 顺序相反——名字判不出的换向
+    （竞彩官方载荷的名字字段偶与赔率/赛果帧反序；比分镜像不能自动当换向，
+    行政改判会误判）。``kind`` 的 CHECK 是表定义的一部分，SQLite 只能重建
+    表来扩词表：新建（词表含新族）→ 原样搬行（id 与 ``supersedes`` 修订链
+    不变）→ 删旧 → 改名；索引与 append-only 触发器随之重建。外键开启、
+    事务内完成：新表的自引用先指向临时表名，改名时 SQLite 把它改写回正式名
+    （SQLite ≥3.26 行为；3.53 实测）。
+    """
+    current = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+        ("jc_identity_adjudications",),
+    ).fetchone()
+    if current is None or "catalog_orientation" in str(current[0]):
+        return  # 已是 v12 形态（或表缺席——非本迁移职责，交给建表迁移）
+    conn.execute(
+        """
+        CREATE TABLE jc_identity_adjudications_new (
+            id INTEGER PRIMARY KEY,
+            subject TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (
+                kind IN ('catalog_link', 'settlement_conflict', 'dual_claim',
+                         'xg_pending', 'admin_flag', 'catalog_orientation')
+            ),
+            decision TEXT NOT NULL CHECK (
+                decision IN ('confirm', 'withdraw', 'force_link', 'defer')
+            ),
+            sid TEXT,
+            reason TEXT NOT NULL,
+            evidence_ref TEXT NOT NULL,
+            decided_by TEXT NOT NULL,
+            decided_at TEXT NOT NULL,
+            supersedes INTEGER REFERENCES jc_identity_adjudications_new(id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO jc_identity_adjudications_new
+            (id, subject, kind, decision, sid, reason, evidence_ref, decided_by,
+             decided_at, supersedes)
+        SELECT id, subject, kind, decision, sid, reason, evidence_ref, decided_by,
+               decided_at, supersedes
+        FROM jc_identity_adjudications
+        """
+    )
+    conn.execute("DROP TABLE jc_identity_adjudications")
+    conn.execute(
+        "ALTER TABLE jc_identity_adjudications_new RENAME TO jc_identity_adjudications"
+    )
+    _adjudication_ledger_objects(conn)
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
@@ -4904,4 +4965,5 @@ RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (9, _apply_research_v9),
     (10, _apply_research_v10),
     (11, _apply_research_v11),
+    (12, _apply_research_v12),
 )

@@ -132,6 +132,13 @@ uv run --no-sync python -m goalx_backend.cli identity-recompute [--out 报告.js
 - `identity-audit --apply`（**写**）：先按当前可信别名全量重解析 + 独立结算核验，再出报告。本板上线后跑一次——旧的自动 `srct` 别名不再参与匹配，别名依赖的链降为候选；按报告 `disputed` / `unverified` 清单人工裁决，核实无误的经 `set-alias` 晋升为 manual 别名。
 - `identity-recompute --isolate`（**写**，显式运维动作）：把「发布为已确认、复算不再确认或另指」的运行面链降回候选并留版本事件；研究面差异只在报告里具名。复算里有任何一面没真算（降级：如 universe 读空、Bronze 缺席）时既不判对平也不隔离，报告与 CLI 摘要的 `degraded` 具名原因，结案门同样不开。**只在静默窗内跑 `--isolate`**：复算读的是**当下**的语料输入——输入在生产的上一拍（`mapping_sync` 每 30 分钟）之后又变了，正确的生产链也会显示成差异并被降回候选（下一拍才重新确认）。所以等 `mapping_sync` 那一拍跑完、且没有 silver/gold 重建在跑时再执行；报告未对平而 `degraded` 为空时，先看差异是不是输入漂移。
 报告落同目录 `recompute-<截至日>.json`，**最近一份未对平则结案门不开**（修正后连续窗重新起算）；降回的链在下一拍全量同步时按当前证据重新解析。
+- 方向裁决（研究库 v12，`identity-adjudicate`）：竞彩官方载荷里名字字段偶与赔率/赛果帧反序的场，名字判不出换向，只会显形为「名字同向 × 比分反向」的冲突（在 `identity-adjudicate --queue` 的结算冲突族里）。**先对外核实**再落账：
+  ```bash
+  uv run --no-sync python -m goalx_backend.cli identity-adjudicate --apply --subject <官方MatchCode> \
+    --kind catalog_orientation --decision confirm --reason "<核实依据>" --evidence "<出处>" --by <人>
+  ```
+  下一拍身份定拍随指纹重建并按换向归一；撤销=同 subject 同 kind 落 `withdraw` 并 `--supersedes <旧行 id>`。
+  **本板上线后已核实、待落的 5 条**：1024339、1026099、1027027、1027133、1026306（依据：`.scratch/srct-identity-followup-20261126/offline-recompute-20261127.md`「裁决取证」）。83544（2016 亚冠）是**行政改判**冲突，不落方向裁决；要把它从待裁队列摘掉可落 `--kind settlement_conflict --decision confirm`。
 
 ## 4. 数据源（2026-11-06 现状）
 
