@@ -1670,6 +1670,30 @@ def record_adjudication(  # noqa: PLR0913
     return int(cur.lastrowid)
 
 
+def _active_adjudication_rows(
+    rconn: sqlite3.Connection, kind: str | None
+) -> list[sqlite3.Row]:
+    """
+    未被取代的裁决行（kind 可筛），按 (decided_at, id) 升序。
+
+    生效裁决的查询单一出处：:func:`load_active_adjudications` 与
+    :func:`load_active_adjudications_by_kind` 都从这一份行流取数——同一定序
+    （后行胜出），不各写一份 SQL。
+    """
+    return rconn.execute(
+        """
+            SELECT a.* FROM jc_identity_adjudications a
+            WHERE (? IS NULL OR a.kind = ?)
+              AND NOT EXISTS (
+                SELECT 1 FROM jc_identity_adjudications b
+                WHERE b.supersedes = a.id
+              )
+            ORDER BY a.decided_at, a.id
+            """,
+        (kind, kind),
+    ).fetchall()
+
+
 def load_active_adjudications(
     rconn: sqlite3.Connection, *, kind: str | None = None
 ) -> dict[str, sqlite3.Row]:
@@ -1679,26 +1703,32 @@ def load_active_adjudications(
     「被取代」=存在 supersedes 指向自身的后续行；同 subject 多行取
     decided_at 最新（并列取 id 大者——确定性）。消费口须按族筛
     （``kind='catalog_link'`` 取链覆写、``kind='catalog_orientation'`` 取
-    方向裁决）——后落的记账族（xg_pending/defer）不得遮蔽在先的生效裁决；
-    裁决队列的结算冲突/双挂/金侧三族摘除口径用全 kind，方向候选族同样
-    按族筛（不按 kind 筛会让后落的记账族把已裁的候选放回队列）。
+    方向裁决）——后落的别族行（含记账族 xg_pending/defer）不得遮蔽在先的
+    生效裁决。不带 kind 的返回只是「该 subject 最新一条生效行」：同 subject
+    的别族行会互相遮蔽，不能当已裁判定用；裁决队列的摘除口径走
+    :func:`load_active_adjudications_by_kind`。
     """
-    rows = rconn.execute(
-        """
-        SELECT a.* FROM jc_identity_adjudications a
-        WHERE (? IS NULL OR a.kind = ?)
-          AND NOT EXISTS (
-            SELECT 1 FROM jc_identity_adjudications b
-            WHERE b.supersedes = a.id
-        )
-        ORDER BY a.decided_at, a.id
-        """,
-        (kind, kind),
-    ).fetchall()
     active: dict[str, sqlite3.Row] = {}
-    for row in rows:
+    for row in _active_adjudication_rows(rconn, kind):
         active[str(row["subject"])] = row  # 后行（序）胜出
     return active
+
+
+def load_active_adjudications_by_kind(
+    rconn: sqlite3.Connection,
+) -> dict[str, dict[str, sqlite3.Row]]:
+    """
+    族 → {subject: 生效裁决}（裁决队列的摘除口径：每个族只看本族的生效行）。
+
+    与 :func:`load_active_adjudications` 同一份查询、同一定序（decided_at
+    最新、并列取 id 大者），只是不把同 subject 的别族行并成一条：后落的
+    别族行（含记账族 xg_pending/defer）遮蔽不掉在先的生效裁决——否则已裁
+    项会重新回到队列，而物化（同样按族取）照常施加。
+    """
+    by_kind: dict[str, dict[str, sqlite3.Row]] = {}
+    for row in _active_adjudication_rows(rconn, None):
+        by_kind.setdefault(str(row["kind"]), {})[str(row["subject"])] = row
+    return by_kind
 
 
 def _adjudication_anchor(rconn: sqlite3.Connection) -> str:

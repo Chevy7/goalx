@@ -1543,6 +1543,54 @@ def test_supersedes_must_match_subject_and_kind(tmp_path: Path) -> None:
     rconn.close()
 
 
+def test_load_active_adjudications_by_kind_keeps_families_separate() -> None:
+    """按族取生效裁决：每个 (subject, kind) 各取 decided_at 最新、并列取 id 大
+    者的未被取代行；同 subject 的别族行不互相遮蔽——不带 kind 的
+    load_active_adjudications 只留该 subject 最新一条，不能当已裁判定用。"""
+    rconn = db.connect_research(":memory:")
+
+    def record(kind: str, decision: str, at: str, **extra: Any) -> int:
+        return ib.record_adjudication(
+            rconn,
+            subject="800001",
+            kind=kind,
+            decision=decision,
+            reason="x",
+            evidence_ref="y",
+            decided_by="chevy",
+            decided_at=at,
+            **extra,
+        )
+
+    record("settlement_conflict", "confirm", "2026-11-01T00:00:00+00:00")
+    tie = record(  # 与上一条 decided_at 并列：id 大者胜
+        "settlement_conflict", "defer", "2026-11-01T00:00:00+00:00"
+    )
+    stale = record("xg_pending", "confirm", "2026-11-02T00:00:00+00:00")
+    revised = record(
+        "xg_pending", "defer", "2026-11-03T00:00:00+00:00", supersedes=stale
+    )
+    latest = record("dual_claim", "defer", "2026-11-04T00:00:00+00:00")
+
+    by_kind = ib.load_active_adjudications_by_kind(rconn)
+    assert {
+        kind: {subject: int(row["id"]) for subject, row in subjects.items()}
+        for kind, subjects in by_kind.items()
+    } == {
+        "settlement_conflict": {"800001": tie},
+        "xg_pending": {"800001": revised},
+        "dual_claim": {"800001": latest},
+    }
+    # 不带 kind：只剩该 subject 最新一条（dual_claim），在先的别族裁决被并掉
+    assert [int(row["id"]) for row in ib.load_active_adjudications(rconn).values()] == [
+        latest
+    ]
+    # 逐 kind 取与按族映射逐项相同（同一份查询、同一定序）
+    for kind, subjects in by_kind.items():
+        assert dict(ib.load_active_adjudications(rconn, kind=kind)) == dict(subjects)
+    rconn.close()
+
+
 def test_force_link_without_sid_counts_noop(tmp_path: Path) -> None:
     """批 5 correctness F7：无 sid 的 force_link=记账 no-op，不算已裁行。"""
     store, duck_con = _seed_one_match(tmp_path)
@@ -3444,13 +3492,121 @@ def test_direction_candidate_removal_follows_ruling_family(
     rconn.close()
 
 
-def test_direction_removal_by_family_leaves_legacy_families_unchanged(
+def _queue_families_of(rconn: sqlite3.Connection, subject: str) -> set[str]:
+    """该 subject 此刻在队列的哪些族里出证（带名单序跑；名单序不改既有三族）。"""
+    from goalx_backend.data import identity_repair
+
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=_roster_orders())
+    present: set[str] = set()
+    if any(c["subject"] == subject for c in queue["settlement_conflict_review"]):
+        present.add("settlement_conflict_review")
+    if any(
+        c["subject"] == subject
+        for group in queue["dual_claim_review"]
+        for c in group["claims"]
+    ):
+        present.add("dual_claim_review")
+    if any(g["subject"] == subject for g in queue["gold_pending"]):
+        present.add("gold_pending")
+    if any(c["subject"] == subject for c in queue["direction_candidates"]):
+        present.add("direction_candidates")
+    return present
+
+
+#: 「已裁后被别族行遮蔽」用例：(队列里的族键, subject, 本族 kind, 之后落的别族 kind)。
+#: 每个族配两种后落的别族行（含记账族），后落行取 defer（记账形态）。
+_SHADOWED_DECIDED_CASES = [
+    ("settlement_conflict_review", "800072", "settlement_conflict", "xg_pending"),
+    (
+        "settlement_conflict_review",
+        "800072",
+        "settlement_conflict",
+        ib.KIND_CATALOG_ORIENTATION,
+    ),
+    ("dual_claim_review", "800082", "dual_claim", "xg_pending"),
+    ("dual_claim_review", "800082", "dual_claim", "settlement_conflict"),
+    ("gold_pending", "1915276", "xg_pending", "admin_flag"),
+    ("gold_pending", "1915276", "xg_pending", "dual_claim"),
+    (
+        "direction_candidates",
+        "800073",
+        ib.KIND_CATALOG_ORIENTATION,
+        "settlement_conflict",
+    ),
+    ("direction_candidates", "800073", ib.KIND_CATALOG_ORIENTATION, "xg_pending"),
+]
+
+
+@pytest.mark.parametrize(
+    ("family", "subject", "kind", "later_kind"), _SHADOWED_DECIDED_CASES
+)
+def test_decided_item_stays_removed_when_another_kind_lands_later(
+    tmp_path: Path, family: str, subject: str, kind: str, later_kind: str
+) -> None:
+    """四族统一的摘除口径：某族已有生效裁决之后，同 subject 再落一条别族的
+    行（含记账族），该族已裁项继续被摘除。修前：结算冲突/双挂/金侧三族沿用
+    「该 subject 最新一条生效行」的判法，别族后落即遮蔽，已裁项重新回到
+    队列（方向族上一轮已按族取）。"""
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    assert family in _queue_families_of(rconn, subject)  # 未裁：在队列里
+    _record_ruling(
+        rconn, subject, kind, "confirm", decided_at="2026-01-01T00:00:00+00:00"
+    )
+    assert family not in _queue_families_of(rconn, subject)  # 本族裁决：摘
+
+    _record_ruling(rconn, subject, later_kind, "defer")
+    assert family not in _queue_families_of(rconn, subject)  # 别族后落：继续摘
+    rconn.close()
+
+
+#: 既有三族在夹具里的代表项：(队列里的族键, subject, 本族 kind)
+_LEGACY_FAMILY_CASES = [
+    ("settlement_conflict_review", "800072", "settlement_conflict"),
+    ("dual_claim_review", "800082", "dual_claim"),  # 双挂组 900081 的一笔 claim
+    ("gold_pending", "1915276", "xg_pending"),
+]
+
+
+#: 矩阵用的单条裁决 (kind, decision)：各族取 defer（任一 decision 都算已裁；
+#: 方向 confirm 还要求对象已链，金侧 sid 不满足），链族取 force_link
+_LEGACY_MATRIX_RULINGS: list[tuple[str, str]] = [
+    (kind, "defer") for kind in ib.ADJUDICATION_KINDS if kind != ib.KIND_CATALOG_LINK
+]
+_LEGACY_MATRIX_RULINGS.append((ib.KIND_CATALOG_LINK, "force_link"))
+
+
+@pytest.mark.parametrize(("ruling_kind", "decision"), _LEGACY_MATRIX_RULINGS)
+@pytest.mark.parametrize(("family", "subject", "own_kind"), _LEGACY_FAMILY_CASES)
+def test_legacy_family_removal_follows_ruling_family(
+    tmp_path: Path,
+    family: str,
+    subject: str,
+    own_kind: str,
+    ruling_kind: str,
+    decision: str,
+) -> None:
+    """既有三族与方向族同款矩阵：摘除 ⟺ 该 subject 有本族生效行（任何
+    decision）或有生效的 catalog_link 行（链裁决是各族共解）；只有别族生效
+    时不摘。"""
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    _record_ruling(
+        rconn,
+        subject,
+        ruling_kind,
+        decision,
+        sid=subject if decision == "force_link" else None,
+    )
+    settled = ruling_kind in (own_kind, ib.KIND_CATALOG_LINK)
+    assert (family in _queue_families_of(rconn, subject)) is (not settled)
+    rconn.close()
+
+
+def test_families_decided_independently_and_roster_does_not_leak(
     tmp_path: Path,
 ) -> None:
-    """S1 (e)：既有族的摘除口径不动（仍是「该 subject 最新一条生效行属同族或
-    catalog_link」），方向族改按族取不得外溢——给了名单序，除冲突条目添的
-    pool_order 字段外，结算冲突/双挂/金侧三族与不给名单序时相同；方向裁决
-    不摘结算冲突族，结算冲突裁决也不摘方向候选。"""
+    """四族各看各族的生效行，给了名单序也不外溢：方向裁决不摘结算冲突族，
+    结算冲突裁决也不摘方向候选；给了名单序，除冲突条目添的 pool_order 字段
+    外，结算冲突/双挂/金侧三族与不给名单序时相同。"""
     from goalx_backend.data import identity_repair
 
     _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
@@ -3500,8 +3656,9 @@ def test_direction_removal_by_family_leaves_legacy_families_unchanged(
 def test_adjudication_queue_without_pool_orders_keeps_legacy_shape(
     tmp_path: Path,
 ) -> None:
-    """向后兼容：不给 pool_orders（缺省或显式 None）时输出与接入前逐字段一致——
-    仍是旧五个键，冲突条目不带 pool_order。"""
+    """向后兼容：不给 pool_orders（缺省或显式 None）时不评方向，输出形状与
+    接入前一致——仍是旧五个键，冲突条目不带 pool_order。已裁项不再被别族
+    行遮蔽后复现是四族统一口径带来的唯一行为变化，见遮蔽用例。"""
     from goalx_backend.data import identity_repair
 
     _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)

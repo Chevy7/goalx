@@ -690,23 +690,6 @@ def _direction_candidate(
     }
 
 
-def _direction_settled_subjects(rconn: sqlite3.Connection) -> set[str]:
-    """
-    已裁方向的 subject 集合（方向候选的摘除口径，与物化同口径按族取）。
-
-    该 subject 有**任何 decision** 的生效 ``catalog_orientation`` 行（含
-    withdraw/defer——人工看过即算已裁），或有生效的 ``catalog_link`` 行
-    （链本身已裁，各族共解）。不沿其余族的「该 subject 最新一条生效行」
-    判法：那个口径下，方向裁决之后同 subject 再落一条记账族的行就把它遮蔽，
-    已裁的候选重新冒出来，而物化（``load_active_adjudications`` 按族筛）
-    照常施加该裁决。
-    """
-    return (
-        jsi.load_active_adjudications(rconn, kind=jsi.KIND_CATALOG_ORIENTATION).keys()
-        | jsi.load_active_adjudications(rconn, kind=jsi.KIND_CATALOG_LINK).keys()
-    )
-
-
 # ---------------------------------------------------------------------------
 # 批 5 人工裁决通道：待裁队列出证（活面派生 + 金侧钉死位）
 
@@ -736,6 +719,23 @@ XG_PENDING_SUBJECTS: list[dict[str, str]] = [
 ]
 
 
+def _settled_subjects_by_kind(rconn: sqlite3.Connection) -> dict[str, set[str]]:
+    """
+    族 → 已裁 subject 集合（裁决队列四族统一的摘除口径）。
+
+    每个 subject 每族取最新一条未被取代的生效行（定序同
+    ``load_active_adjudications``：decided_at 最新、并列取 id 大者），任何
+    decision 都算已裁——decision 语义在裁决账本体。按族取，不看「该
+    subject 最新一条生效行」：后落的别族行（含记账族 xg_pending/defer）不得
+    遮蔽在先的生效裁决，否则已裁项会重新回到队列，而物化（同样按族取）
+    照常施加。
+    """
+    return {
+        kind: set(subjects)
+        for kind, subjects in jsi.load_active_adjudications_by_kind(rconn).items()
+    }
+
+
 def adjudication_queue(
     rconn: sqlite3.Connection, pool_orders: PoolOrders | None = None
 ) -> dict[str, Any]:
@@ -744,29 +744,31 @@ def adjudication_queue(
 
     活面派生族：结算真冲突（linked ∧ score_check=mismatch——批 2 移交
     22 复核族+2 行政判罚）与双挂（多 JC ID 认领同 sid——23 例中 8 例
-    复核族）；金侧钉死位（xg_pending/admin_flag）静态出证。已裁 subject
-    （通道内有生效行）从队列摘除——decision 语义在裁决账本体。
+    复核族）；金侧钉死位（xg_pending/admin_flag）静态出证。已裁 subject 从
+    队列摘除，四族同一口径、按族取（:func:`_settled_subjects_by_kind`）：
+    该 subject 有本族任一 decision 的生效行，或有生效的 catalog_link 行
+    （链裁决是各族共解）即摘；后落的别族行（含记账族）不遮蔽在先的生效
+    裁决。decision 语义在裁决账本体。
 
     ``pool_orders``（足彩官方名单序，:func:`pool_order_verdict` 的输入）给了
     才评方向：结算冲突族每条带 ``pool_order``，名单反序且未裁的已链场另成
-    ``direction_candidates`` 族——只读出证，不换向。方向候选的摘除**按族
-    取**（:func:`_direction_settled_subjects`，与物化同口径），不同于上面
-    三族的「该 subject 最新一条生效行」。不给时输出与名单序接入前逐字段
-    一致。
+    ``direction_candidates`` 族——只读出证，不换向，摘除口径同上。不给时
+    输出仍是旧五个键、不评方向；与名单序接入前的差别只有已裁项不再被
+    别族行遮蔽后复现这一处。
     """
-    active = jsi.load_active_adjudications(rconn)
+    settled = _settled_subjects_by_kind(rconn)
 
     def decided(subject: str, *kinds: str) -> bool:
         """
-        同族或 catalog_link 生效裁决判定（结算冲突/双挂/金侧三族的摘除口径）。
+        本族或 catalog_link 生效裁决判定（四族统一的队列摘除口径）。
 
         批 5 correctness F2：裸 subject 跨 kind/跨 ID 命名空间摘除=数字
         撞号静默丢复核项——摘除必须同族；catalog_link 裁定动的是链本身，
-        视为各族共解。方向候选族不用它：须随物化按族取，见
-        :func:`_direction_settled_subjects`。
+        视为各族共解。生效行按族取，别族后落的行不遮蔽。
         """
-        row = active.get(subject)
-        return row is not None and str(row["kind"]) in (*kinds, "catalog_link")
+        return any(
+            subject in settled.get(kind, ()) for kind in (*kinds, jsi.KIND_CATALOG_LINK)
+        )
 
     conflicts = [
         {
@@ -836,11 +838,9 @@ def adjudication_queue(
         ),
     }
     if pool_orders is not None:
-        # 摘除口径随物化按族取（见 _direction_settled_subjects），不沿用 decided
-        settled = _direction_settled_subjects(rconn)
         queue["direction_candidates"] = [
             _direction_candidate(row, listed_pairs)
             for row, listed_pairs in _roster_reversed_rows(rconn, pool_orders)
-            if str(row["jc_match_id"]) not in settled
+            if not decided(str(row["jc_match_id"]), jsi.KIND_CATALOG_ORIENTATION)
         ]
     return queue
