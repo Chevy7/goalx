@@ -1185,11 +1185,14 @@ def identity_inventory_audit(*, apply: bool = False) -> identity_audit.Inventory
 
     ``apply=True`` 先按当前可信别名**全量**重解析并做独立结算核验（写链面
     与版本留痕——库存旧链接同样接受独立核验），再出报告；缺省只读。
+    当期班行读一次交给同步与复核（在售链的 sid 尚未进已物化全集，复核得看
+    到生产同步用的同一份行才重解析得出来）。
     报告附「影响读口」：判定为隔离候选/待核/拒绝的链上，严格消费者
     （CLV 收盘/轨二快照/冻结决策）确曾取用源T 身份的场次。
     """
     with task_conn() as conn, corpus_anchor() as duck_con:
         trusted = team_align_trusted_sets(conn)
+        live_rows = _live_mapping_rows()
         applied: dict[str, object] | None = None
         if apply and duck_con is not None:
             applied = {
@@ -1197,7 +1200,7 @@ def identity_inventory_audit(*, apply: bool = False) -> identity_audit.Inventory
                     conn,
                     duck_con,
                     team_aliases=trusted,
-                    live_rows=_live_mapping_rows(),
+                    live_rows=live_rows,
                     scan_all=True,
                 ).as_dict(),
                 "evidence": mapping.verify_link_evidence(
@@ -1210,6 +1213,7 @@ def identity_inventory_audit(*, apply: bool = False) -> identity_audit.Inventory
             trusted_aliases=trusted,
             official_finals=uniform.final_scores(conn),
             alias_rows=nonself_srct_aliases(conn),
+            live_rows=live_rows,
         )
         consumed = {
             "clv_close": clv_mod.srct_close_fixture_ids(conn),

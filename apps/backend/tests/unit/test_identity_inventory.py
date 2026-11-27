@@ -1,6 +1,6 @@
 """存量身份复核与边界补测（srct-identity-followup 批 1）。
 
-迁移复核、人工别名、轨二具名跳过、官方完场佐证、库存报告。
+迁移复核、人工别名、轨二具名跳过、官方完场佐证、库存报告、在售链重解析。
 """
 
 from __future__ import annotations
@@ -8,7 +8,8 @@ from __future__ import annotations
 import contextlib
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import duckdb
 import pytest
@@ -16,7 +17,9 @@ import pytest
 from goalx_backend import tasks as tasks_mod
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import identity_audit, mapping, quote_evidence
+from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import uniform
+from goalx_backend.data.ingest.results import import_draw_results
 from goalx_backend.db import _apply_chain, connect
 from goalx_backend.migrations import MIGRATIONS
 from goalx_backend.modelling import team_align
@@ -46,9 +49,14 @@ def duck_universe(rows: list[tuple[Any, ...]]) -> duckdb.DuckDBPyConnection:
     return con
 
 
-def sync(db, con, *, aliases=None) -> mapping.MappingSyncStats:
+def sync(db, con, *, aliases=None, live_rows=None) -> mapping.MappingSyncStats:
     return mapping.sync_fixture_links(
-        db, con, team_aliases=aliases, live_business_dates={BUSINESS_DATE}, now=T0
+        db,
+        con,
+        team_aliases=aliases,
+        live_rows=live_rows,
+        live_business_dates={BUSINESS_DATE},
+        now=T0,
     )
 
 
@@ -273,8 +281,6 @@ def test_inventory_audit_classifies_by_evidence(db) -> None:
     legacy_link(db, f_bad, "d", "primary_key", {"away_variant": "对手六B"})
     legacy_link(db, f_none, "u", "primary_key", {"away_variant": "对手七B"})
     # 独立赛果（官方来源）：相符 / 不符 / 无
-    from goalx_backend.data.ingest.results import import_draw_results
-
     import_draw_results(
         db,
         [
@@ -385,4 +391,178 @@ def test_demoted_inventory_link_survives_recheck_and_stays_reviewable(db) -> Non
     assert [
         (link["fixture_id"], link["sid"], link["recheck"]) for link in report["links"]
     ] == [(fid, "s1", "unresolved")]
+    con.close()
+
+
+def _paths(report: identity_audit.InventoryReport) -> dict[int, tuple[str, str]]:
+    """fixture_id → (重解析路径, 判定)。"""
+    return {
+        link["fixture_id"]: (link["recheck"], link["verdict"])
+        for link in report["links"]
+    }
+
+
+def test_tasks_inventory_audit_rechecks_live_links_with_shift_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI 面：当期班行经编排层交给复核（与生产同步同一读口）——在售链按字面名
+    重解析成功=confirmed，不再混进「别名依赖」桶；只读与 --apply 同读，applied
+    块照旧。"""
+    monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(tmp_path / "corpus"))
+    # 固定业务日：在售窗（当期 ±1 天）不随墙钟漂
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        store.upsert_shift_match(
+            {
+                "sid": "live1",
+                "league": "英超",
+                "home": "在售队",
+                "away": "在售对手",
+                "kickoff_utc": KICKOFF_UTC,
+                "in_scope": True,
+                "beats": 1,
+                "last_beat_at": T0,
+            }
+        )
+    finally:
+        store.close()
+    # 在售场尚未进已物化全集；另一条是别名依赖的旧链（独立结算相符；开球与
+    # fixture 不同刻，单侧兜底也走不通）
+    con = duck_universe([("a", "变体队", "对手三B", "2026-11-26 03:00:00", 2, 1)])
+
+    @contextlib.contextmanager
+    def fake_anchor():
+        yield con
+
+    monkeypatch.setattr(tasks_mod, "corpus_anchor", fake_anchor)
+    with tasks_mod.task_conn() as conn:
+        f_live = seed(conn, "在售队", "在售对手", "960001")
+        f_alias = seed(conn, "变体队", "对手三", "960002")
+        away_id = int(
+            conn.execute(
+                "SELECT away_team_id FROM fixtures WHERE id = ?", (f_alias,)
+            ).fetchone()[0]
+        )
+        team_align.record_srct_aliases(conn, [(away_id, "对手三B")])
+        legacy_link(conn, f_alias, "a", "primary_key", {"away_variant": "对手三B"})
+        import_draw_results(
+            conn,
+            [
+                DrawResultInput(
+                    fixture_id=f_alias,
+                    home_goals=2,
+                    away_goals=1,
+                    source="sporttery.cn",
+                )
+            ],
+        )
+        conn.commit()
+
+    applied = tasks_mod.identity_inventory_audit(apply=True)
+    assert applied["applied"] is not None
+    assert set(applied["applied"]) == {"sync", "evidence"}  # applied 块照旧
+    sync_stats = cast("dict[str, object]", applied["applied"]["sync"])
+    assert sync_stats["live_linked"] == 1
+    paths = {f_live: ("names", "confirmed"), f_alias: ("unresolved", "corroborated")}
+    assert _paths(applied) == paths
+    assert (applied["summary"]["confirmed"], applied["summary"]["corroborated"]) == (
+        1,
+        1,
+    )
+
+    read_only = tasks_mod.identity_inventory_audit()
+    assert read_only["applied"] is None
+    assert read_only["degraded"] is False
+    assert _paths(read_only) == paths
+    con.close()
+
+
+def test_review_links_live_fallback_keeps_sync_gates(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """在售重解析与生产同步同一判据：开球越界（>10min）或业务日出了在售窗
+    （当期 ±1 天）的场不查当期班——当期班档案是累积表，不设门会把生产不会
+    落的链判成 confirmed。"""
+    con = duck_universe([])  # 在售场：已物化全集尚未锚定
+    fid = seed(db, "在售队", "在售对手", "960001")
+    on_sale = mapping.UniverseRow(
+        sid="live1",
+        home="在售队",
+        away="在售对手",
+        kickoff_bj=datetime(2026, 11, 26, 1, 0),
+    )
+    drifted = mapping.UniverseRow(
+        sid="live1",
+        home="在售队",
+        away="在售对手",
+        kickoff_bj=datetime(2026, 11, 26, 1, 20),
+    )
+    assert sync(db, con, live_rows=[on_sale]).live_linked == 1
+    assert state(db, fid) == ("confirmed", "names")
+
+    def recheck(today: str, live_rows: list[mapping.UniverseRow]) -> str:
+        monkeypatch.setattr(fx_store, "beijing_business_date", lambda now=None: today)
+        report = identity_audit.review_links(db, con, live_rows=live_rows)
+        return report["links"][0]["recheck"]
+
+    assert recheck(BUSINESS_DATE, [on_sale]) == "names"
+    assert recheck(BUSINESS_DATE, [drifted]) == "unresolved"
+    assert recheck("2026-11-23", [on_sale]) == "unresolved"
+    # 空≠无：当期班未知=在售链无从重解析，报告降级；已知空才是完整读数
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    unknown = identity_audit.review_links(db, con)
+    assert (unknown["degraded"], unknown["links"][0]["recheck"]) == (
+        True,
+        "unresolved",
+    )
+    known_empty = identity_audit.review_links(db, con, live_rows=[])
+    assert (known_empty["degraded"], known_empty["links"][0]["recheck"]) == (
+        False,
+        "unresolved",
+    )
+    con.close()
+
+
+def test_review_links_live_fallback_names_alias_and_single_side(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """在售重解析的路径与 universe 路径同名同义：经可信别名双侧=manual_alias
+    （独立双侧证明），单侧=single_side（候选，无比分=unverified）。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+    con = duck_universe([])
+    live = [
+        mapping.UniverseRow(
+            sid="live1",
+            home="别名队",
+            away="客队B",
+            kickoff_bj=datetime(2026, 11, 26, 1, 0),
+        ),
+        mapping.UniverseRow(
+            sid="live2",
+            home="单侧队",
+            away="客队C",
+            kickoff_bj=datetime(2026, 11, 26, 1, 0),
+        ),
+    ]
+    f_alias = seed(db, "别名队", "客队", "960001")
+    f_single = seed(db, "单侧队", "另一客", "960002")
+    team_align.set_manual_alias(db, "客队", "客队B")
+    trusted = team_align.trusted_alias_sets(db)
+    assert sync(db, con, aliases=trusted, live_rows=live).live_linked == 2
+
+    report = identity_audit.review_links(
+        db, con, trusted_aliases=trusted, live_rows=live
+    )
+    assert _paths(report) == {
+        f_alias: ("manual_alias", "confirmed"),
+        f_single: ("single_side", "unverified"),
+    }
     con.close()

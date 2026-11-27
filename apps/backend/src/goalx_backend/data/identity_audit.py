@@ -8,6 +8,9 @@
 - 重解析只用字面名与**可信别名**（编排层注入的人工裁决行）：字面双侧
   同向=``names``；经人工别名双侧=``manual_alias``；仅单侧/无解/另指=
   旧链依赖来源不可证的自动别名；
+- 在售链（sid 尚未进已物化全集）：已物化全集零命中时按 ``sync_fixture_links``
+  同款兜底查编排层注入的当期班行（在售窗内 + 开球 ±10min 硬门），命中
+  路径同名——在售不等于别名依赖；
 - 独立结算佐证 = 非 ``srct`` 的正式赛果或体彩官方完场（按官方 MatchCode
   对齐）× 目标 sid 终场——比分帮助定位冲突，不单独证明身份；
 - 判定：``confirmed``（独立双侧证明，保留）/ ``corroborated``（别名依赖
@@ -24,7 +27,8 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date, timedelta
 from typing import Any, TypedDict, cast
 
 from goalx_backend.data import fixtures as fx_store
@@ -116,23 +120,36 @@ def _verdict(identity: mapping.SrctIdentity, recheck: str, score: str) -> str:
     return {"ok": "corroborated", "mismatch": "disputed"}.get(score, "unverified")
 
 
+def _live_window() -> frozenset[str]:
+    """在售窗：业务日 ∈ 北京当期 ±1 天（同 ``sync_fixture_links`` 缺省）。"""
+    today = date.fromisoformat(fx_store.beijing_business_date())
+    return frozenset(
+        (today + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)
+    )
+
+
 def _recheck(
     index: mapping.SidIndex,
     row: sqlite3.Row,
     sid: str,
     trusted: Mapping[int, set[str]],
+    *,
+    live: mapping.SidIndex | None,
 ) -> str:
-    """按字面名 → 可信别名 重解析，返回当前 sid 的可达路径。"""
+    """
+    按字面名 → 可信别名 重解析，返回当前 sid 的可达路径。
+
+    ``live``=当期班索引，仅当该场在在售窗内时传入（否则 None）：已物化全集
+    零命中才查它，与 ``mapping._sync_one_fixture`` 的分发同款。
+    """
     home, away = str(row["home_name"]), str(row["away_name"])
     kickoff = str(row["kickoff_utc"])
     literal = index.resolve_variants((home,), (away,), kickoff)
     if literal.sid == sid and literal.method == mapping.METHOD_PRIMARY_KEY:
         return "names"  # 字面双侧同日直证（kickoff_exact=单侧，不算）
-    widened = index.resolve_variants(
-        (home, *sorted(trusted.get(int(row["home_team_id"]), ()))),
-        (away, *sorted(trusted.get(int(row["away_team_id"]), ()))),
-        kickoff,
-    )
+    home_variants = (home, *sorted(trusted.get(int(row["home_team_id"]), ())))
+    away_variants = (away, *sorted(trusted.get(int(row["away_team_id"]), ())))
+    widened = index.resolve_variants(home_variants, away_variants, kickoff)
     if widened.sid == sid:
         return (
             "manual_alias"
@@ -141,7 +158,42 @@ def _recheck(
         )
     if literal.sid is not None:
         return "other_sid"
-    return "ambiguous_candidates" if literal.candidates else "unresolved"
+    if literal.candidates:
+        return "ambiguous_candidates"
+    if live is None or widened.sid is not None or widened.candidates:
+        return "unresolved"
+    return _live_recheck(live, row, sid, home_variants, away_variants)
+
+
+def _live_recheck(
+    live: mapping.SidIndex,
+    row: sqlite3.Row,
+    sid: str,
+    home_variants: tuple[str, ...],
+    away_variants: tuple[str, ...],
+) -> str:
+    """
+    当期班重解析：判据与 ``mapping._sync_live_fallback`` 同款。
+
+    命中 + 开球 ±10min 硬门；越界/另指/无解一律 ``unresolved``——生产不会落的
+    链不算证明。
+    """
+    home, away = str(row["home_name"]), str(row["away_name"])
+    kickoff = str(row["kickoff_utc"])
+    hit = live.resolve_variants(home_variants, away_variants, kickoff)
+    shift_row = live.row_for(hit.sid) if hit.sid else None
+    if (
+        hit.sid != sid
+        or shift_row is None
+        or abs((shift_row.kickoff_bj - fx_store.beijing_naive(kickoff)).total_seconds())
+        > mapping.LIVE_KICKOFF_MAX_DRIFT_SECONDS
+    ):
+        return "unresolved"
+    if hit.method != mapping.METHOD_PRIMARY_KEY:
+        return "single_side"
+    # 同 ``mapping._link_meta``：命中用的不是字面名=经可信别名
+    used = (hit.home_variant, hit.away_variant)
+    return "manual_alias" if used != (home, away) else "names"
 
 
 def _uses_alias(
@@ -166,21 +218,31 @@ def review_links(
     trusted_aliases: Mapping[int, set[str]] | None = None,
     official_finals: Mapping[int, tuple[int, int]] | None = None,
     alias_rows: Sequence[tuple[int, str, str]] = (),
+    live_rows: Iterable[mapping.UniverseRow] | None = None,
 ) -> InventoryReport:
     """
     全链按证据复核（只读）：逐链判定 + 非自身 srct 别名出证 + 汇总。
 
     ``alias_rows``=非自身 srct 别名 ``(team_id, alias, canonical_name)``
     （``team_align.nonself_srct_aliases``——别名表归 modelling，经编排层注入）。
+    ``live_rows``=当期班 ``srct_shift_matches`` 投影，与 ``sync_fixture_links``
+    同一份（编排层注入）：在售链的 sid 尚未进已物化全集，重解析按同款兜底
+    查它。``None``=当期班未知（空≠无）：不兜底且报告降级——在售链那时的
+    ``unresolved`` 不是证据结论。
     """
     trusted = trusted_aliases or {}
     fixtures = {int(r["fixture_id"]): r for r in fx_store.fixtures_with_teams(conn)}
     index: mapping.SidIndex | None = None
+    live_index: mapping.SidIndex | None = None
+    live_window: frozenset[str] = frozenset()
     goals: dict[str, tuple[int | None, int | None]] = {}
     if duck_con is not None:
         rows = mapping.load_universe_results(duck_con)
         index = mapping.SidIndex.build(iter(rows))
         goals = {r.sid: (r.home_goals, r.away_goals) for r in rows}
+    if live_rows is not None:
+        live_index = mapping.SidIndex.build(live_rows)
+        live_window = _live_window()
     official = mapping.official_finals_by_fixture(conn, official_finals)
     links: list[LinkReview] = []
     for row in conn.execute(
@@ -198,7 +260,18 @@ def review_links(
         recheck = "manual"
         score = "none"
         if str(row["method"]) != mapping.METHOD_MANUAL and sid is not None and index:
-            recheck = _recheck(index, fixture, str(sid), trusted)
+            recheck = _recheck(
+                index,
+                fixture,
+                str(sid),
+                trusted,
+                # 当期班档案是累积表：窗外的场不查它（生产同步从不对窗外的场兜底）
+                live=(
+                    live_index
+                    if str(fixture["business_date"] or "") in live_window
+                    else None
+                ),
+            )
             score = _score_check(
                 conn, int(row["fixture_id"]), str(sid), goals, official
             )
@@ -240,7 +313,7 @@ def review_links(
         links=links,
         aliases=aliases,
         summary=summary,
-        degraded=duck_con is None,
+        degraded=duck_con is None or live_rows is None,
         applied=None,
         affected_read_ports=[],
         # 续修规格「冻结复审时的队名绑定和结果账」：迁移 v73 落的绑定快照
