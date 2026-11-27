@@ -1195,7 +1195,8 @@ def _cmd_identity_adjudicate(args: argparse.Namespace) -> None:
     发布负责人=用户。
 
     ``--queue`` 带足彩名单序证据（取自运行库，只读）：结算冲突族每条
-    ``pool_order``，名单反序且未裁的已链场进 ``direction_candidates``。
+    ``pool_order``，名单反序且未裁的已链场进 ``direction_candidates``；
+    方向裁决被物化拒施的已链行进只读族 ``orientation_conflicts``。
     """
     if args.queue:
         queue = tasks.identity_adjudication_queue(research_db=args.db)

@@ -3465,9 +3465,12 @@ def test_direction_candidate_stays_removed_after_orientation_withdraw(
         (ib.KIND_CATALOG_ORIENTATION, "confirm", True),
         (ib.KIND_CATALOG_ORIENTATION, "withdraw", True),
         (ib.KIND_CATALOG_ORIENTATION, "defer", True),
-        # (c) 只有 catalog_link 生效也摘（链本身已裁，各族共解）
+        # (c) 动链的 catalog_link 生效才摘（撤链/重接，名单序证据随之消失或重置）
         (ib.KIND_CATALOG_LINK, "force_link", True),
         (ib.KIND_CATALOG_LINK, "withdraw", True),
+        # (c') 只记账的 catalog_link：物化不动行，方向问题原样留着——不摘
+        (ib.KIND_CATALOG_LINK, "confirm", False),
+        (ib.KIND_CATALOG_LINK, "defer", False),
         # (d) 只有记账族生效：跨族不摘，候选仍在
         ("settlement_conflict", "confirm", False),
         ("dual_claim", "confirm", False),
@@ -3478,8 +3481,10 @@ def test_direction_candidate_stays_removed_after_orientation_withdraw(
 def test_direction_candidate_removal_follows_ruling_family(
     tmp_path: Path, kind: str, decision: str, removed: bool
 ) -> None:
-    """S1 (b)(c)(d)：摘除 ⟺ 该 subject 有生效的 catalog_orientation 行（任何
-    decision）或 catalog_link 行；只有记账族（结算冲突/双挂/金侧）生效时不动。"""
+    """S1 (b)(c)(c')(d)：摘除 ⟺ 该 subject 有生效的 catalog_orientation 行（任何
+    decision）或**动链**的 catalog_link 行（withdraw / force_link）；catalog_link
+    的 confirm / defer 只记账、不动行，不摘；只有记账族（结算冲突/双挂/金侧）
+    生效时不动。修前 catalog_link 不看 decision，一条 defer 就摘。"""
     _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
     _record_ruling(
         rconn,
@@ -3489,6 +3494,120 @@ def test_direction_candidate_removal_follows_ruling_family(
         sid="900073" if decision == "force_link" else None,
     )
     assert ("800073" in _direction_subjects(rconn)) is (not removed)
+    rconn.close()
+
+
+def test_direction_candidate_survives_bookkeeping_only_catalog_link_rulings(
+    tmp_path: Path,
+) -> None:
+    """方向候选的 catalog_link 摘除口径与物化对齐：confirm / defer 在物化里只
+    记账、不动行——落了它们，方向族仍没有任何生效裁决，候选不得从队列消失
+    （修前一条 defer 就把候选摘掉，而名单序指出的问题原样留着）。withdraw 动
+    链，才摘。"""
+    store, duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    assert _direction_subjects(rconn) == _ALL_DIRECTION_SUBJECTS
+
+    for subject, decision in (("800073", "defer"), ("800074", "confirm")):
+        _record_ruling(rconn, subject, ib.KIND_CATALOG_LINK, decision)
+    assert _direction_subjects(rconn) == _ALL_DIRECTION_SUBJECTS
+    # 物化同样只记账：两场仍是原样的已链行，没有被裁决改动的行
+    report = ib.materialize_jc_srct_catalog(rconn, store, duck_con, force=True)
+    assert report["adjudicated_rows"] == 0
+    assert [
+        (v2row(rconn, subject)["status"], v2row(rconn, subject)["sid"])
+        for subject in ("800073", "800074")
+    ] == [("linked", "900073"), ("linked", "900074")]
+    assert _direction_subjects(rconn) == _ALL_DIRECTION_SUBJECTS
+
+    _record_ruling(rconn, "800079", ib.KIND_CATALOG_LINK, "withdraw")
+    assert _direction_subjects(rconn) == ["800071", "800073", "800074", "800080"]
+    rconn.close()
+
+
+#: 证据矛盾型的名单序：800061 名字同序（竞彩 甲队–乙队 = 源T 甲队–乙队）× 非对称
+#: 比分相符（1:0）× 名单反序。对它落方向 confirm 会被物化拒施——名字与赛果
+#: 都否认换向
+_CONTRADICTED_ORDERS: dict[str, list[tuple[str, str]]] = {"800061": [("乙队", "甲队")]}
+
+
+def _refused_orientation_fixture(
+    tmp_path: Path,
+) -> tuple[CorpusStore, duckdb.DuckDBPyConnection, sqlite3.Connection, int]:
+    """名字同序 × 非对称比分相符的一场，落一条被物化拒施的方向裁决并重建。
+
+    返回 (store, duck_con, rconn, 被拒施的裁决行 id)；行上带
+    ``meta.orientation_conflict``。
+    """
+    store, duck_con, rconn, _bridge = _mirrored_fixture(
+        tmp_path, jc_score="1:0", home_goals=1, away_goals=0
+    )
+    ruling = _confirm_orientation(rconn)
+    report = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    assert report["adjudicated_rows"] == 0  # 物化拒施：行原样
+    meta = json.loads(str(v2row(rconn, "800061")["meta"]))
+    assert meta["orientation_conflict"] is True
+    return store, duck_con, rconn, ruling
+
+
+def test_orientation_conflicts_are_listed_as_a_read_only_family(
+    tmp_path: Path,
+) -> None:
+    """方向裁决被物化拒施的已链行进只读族 ``orientation_conflicts``。
+
+    修前对证据矛盾的行落 confirm：它因「已裁」从 ``direction_candidates``
+    摘除，而裁决没生效、行上只留着 ``meta.orientation_conflict``——队列里
+    再无读口（裁了就消失）。本族只读：不被任何裁决摘除，方向裁决撤回并
+    重建后旗消失才离开；只在给了名单序时出现（不给时输出仍是旧五个键）。"""
+    from goalx_backend.data import identity_repair
+    from goalx_backend.data.identity_repair import _ORIENTATION_CONFLICT_EVIDENCE
+
+    store, duck_con, rconn, ruling = _refused_orientation_fixture(tmp_path)
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=_CONTRADICTED_ORDERS)
+    assert queue["direction_candidates"] == []  # 方向族已裁：离开方向候选
+    assert queue["orientation_conflicts"] == [
+        {
+            "subject": "800061",
+            "sid": "900061",
+            "home_jc": "甲队",
+            "away_jc": "乙队",
+            "score_check": "ok",
+            "orientation_ruling_id": ruling,
+            "pool_order": "reversed",
+            "evidence": _ORIENTATION_CONFLICT_EVIDENCE,
+        }
+    ]
+    assert "orientation_conflicts" not in identity_repair.adjudication_queue(rconn)
+
+    # 只读：再落别族裁决不摘
+    _record_ruling(rconn, "800061", "settlement_conflict", "defer")
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=_CONTRADICTED_ORDERS)
+    assert [c["subject"] for c in queue["orientation_conflicts"]] == ["800061"]
+
+    # 方向裁决撤回并重建：旗消失，条目离开；方向族有生效行（withdraw），仍已裁
+    _record_ruling(
+        rconn, "800061", ib.KIND_CATALOG_ORIENTATION, "withdraw", supersedes=ruling
+    )
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=_CONTRADICTED_ORDERS)
+    assert (queue["orientation_conflicts"], queue["direction_candidates"]) == ([], [])
+    rconn.close()
+
+
+def test_orientation_conflict_leaves_when_the_link_is_withdrawn(
+    tmp_path: Path,
+) -> None:
+    """只读族的离开条件是行本身变了：链被撤（catalog_link withdraw）并重建后
+    不再是已链行，方向标记随链剥除，条目离开；方向候选也不因这条链裁决复现。"""
+    from goalx_backend.data import identity_repair
+
+    store, duck_con, rconn, _ruling = _refused_orientation_fixture(tmp_path)
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=_CONTRADICTED_ORDERS)
+    assert [c["subject"] for c in queue["orientation_conflicts"]] == ["800061"]
+
+    _record_ruling(rconn, "800061", ib.KIND_CATALOG_LINK, "withdraw")
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=_CONTRADICTED_ORDERS)
+    assert (queue["orientation_conflicts"], queue["direction_candidates"]) == ([], [])
     rconn.close()
 
 
@@ -3568,11 +3687,18 @@ _LEGACY_FAMILY_CASES = [
 
 
 #: 矩阵用的单条裁决 (kind, decision)：各族取 defer（任一 decision 都算已裁；
-#: 方向 confirm 还要求对象已链，金侧 sid 不满足），链族取 force_link
+#: 方向 confirm 还要求对象已链，金侧 sid 不满足），链族三个 decision 各取一条
+#: （force_link 带目标 sid；confirm / defer 只记账——对既有三族仍是对链本身的
+#: 裁定，照摘：方向候选的「只认动链」口径不外溢到这三族）
 _LEGACY_MATRIX_RULINGS: list[tuple[str, str]] = [
     (kind, "defer") for kind in ib.ADJUDICATION_KINDS if kind != ib.KIND_CATALOG_LINK
 ]
-_LEGACY_MATRIX_RULINGS.append((ib.KIND_CATALOG_LINK, "force_link"))
+_LEGACY_MATRIX_RULINGS += [
+    (ib.KIND_CATALOG_LINK, "force_link"),
+    (ib.KIND_CATALOG_LINK, "withdraw"),
+    (ib.KIND_CATALOG_LINK, "confirm"),
+    (ib.KIND_CATALOG_LINK, "defer"),
+]
 
 
 @pytest.mark.parametrize(("ruling_kind", "decision"), _LEGACY_MATRIX_RULINGS)
@@ -3633,7 +3759,11 @@ def test_families_decided_independently_and_roster_does_not_leak(
             "settlement_conflict_review": conflicts,
         }
 
-    assert set(with_roster) == set(legacy) | {"direction_candidates"}
+    # 给了名单序才出现的两个族：方向候选 + 方向裁决被拒施的只读族
+    assert set(with_roster) == set(legacy) | {
+        "direction_candidates",
+        "orientation_conflicts",
+    }
     assert _legacy_families(with_roster) == _legacy_families(legacy)
     assert [c["subject"] for c in legacy["settlement_conflict_review"]] == [
         "800071",

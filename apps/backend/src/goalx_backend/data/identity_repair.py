@@ -18,7 +18,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -561,6 +561,12 @@ _POOL_NAME_MIN_CHARS = 2
 #: 方向候选的证据出处（队列 evidence 字段）
 _DIRECTION_EVIDENCE = "运行库 pool_matches 足彩官方名单序（名单序=竞彩赔率/赛果帧序）"
 
+#: 方向裁决被物化拒施的出证（队列 orientation_conflicts 族 evidence 字段）
+_ORIENTATION_CONFLICT_EVIDENCE = (
+    "身份面 jc_srct_catalog.meta.orientation_conflict（方向裁决 confirm 被物化"
+    "拒施：名字同向且非对称比分相符——名字与赛果都否认换向，多为 subject 录错）"
+)
+
 
 def _pool_name_norm(name: str) -> str:
     """抹掉名字里的空白与标点（研究脚本 pool_census.py 的 norm；路径见本节头注）。"""
@@ -719,20 +725,75 @@ XG_PENDING_SUBJECTS: list[dict[str, str]] = [
 ]
 
 
-def _settled_subjects_by_kind(rconn: sqlite3.Connection) -> dict[str, set[str]]:
-    """
-    族 → 已裁 subject 集合（裁决队列四族统一的摘除口径）。
+#: 生效裁决按族的视图（``load_active_adjudications_by_kind`` 的返回形状）
+ActiveByKind = Mapping[str, Mapping[str, sqlite3.Row]]
 
-    每个 subject 每族取最新一条未被取代的生效行（定序同
-    ``load_active_adjudications``：decided_at 最新、并列取 id 大者），任何
-    decision 都算已裁——decision 语义在裁决账本体。按族取，不看「该
-    subject 最新一条生效行」：后落的别族行（含记账族 xg_pending/defer）不得
-    遮蔽在先的生效裁决，否则已裁项会重新回到队列，而物化（同样按族取）
-    照常施加。
+#: 对方向候选算了结的链裁决 decision：物化里只有这两个动链（withdraw 撤链、
+#: force_link 重接）；confirm / defer 只记账、不动行
+_LINK_DECISIONS_MOVING_CHAIN = frozenset({"withdraw", "force_link"})
+
+
+def _is_decided(active: ActiveByKind, subject: str, *kinds: str) -> bool:
     """
+    既有三族（结算冲突/双挂/金侧）的队列摘除判定。
+
+    该 subject 有本族任一 decision 的生效行，或有生效的 catalog_link 行（链
+    裁决是各族共解：对这三族，catalog_link confirm 的语义是对链本身的裁定）
+    即摘。生效行按族取，不看「该 subject 最新一条生效行」：后落的别族行（含
+    记账族 xg_pending/defer）不得遮蔽在先的生效裁决，否则已裁项会重新回到
+    队列，而物化（同样按族取）照常施加。decision 语义在裁决账本体。
+
+    批 5 correctness F2：裸 subject 跨 kind/跨 ID 命名空间摘除=数字撞号
+    静默丢复核项——摘除必须同族；catalog_link 裁定动的是链本身，视为各族
+    共解。
+    """
+    return any(
+        subject in active.get(kind, ()) for kind in (*kinds, jsi.KIND_CATALOG_LINK)
+    )
+
+
+def _direction_is_decided(active: ActiveByKind, subject: str) -> bool:
+    """
+    方向候选的队列摘除判定：方向族任一 decision 的生效行，或**动链**的链裁决。
+
+    catalog_link 的 confirm / defer 在物化里只记账、不动行：对既有三族它们是
+    对链本身的裁定，照摘；对方向候选，链没动、方向族也没有生效裁决，名单序
+    指出的问题原样留着——不算了结，候选留在队列。只有 withdraw / force_link
+    才摘：它们动的是链本身（撤链后不再是已链行；强制重接=人工认领了这条链）。
+    """
+    if subject in active.get(jsi.KIND_CATALOG_ORIENTATION, ()):
+        return True
+    link = active.get(jsi.KIND_CATALOG_LINK, {}).get(subject)
+    return link is not None and str(link["decision"]) in _LINK_DECISIONS_MOVING_CHAIN
+
+
+def _orientation_conflict_rows(rconn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """身份面里 ``meta.orientation_conflict`` 为真的已链行（物化拒施了方向裁决）。"""
+    return rconn.execute(
+        """
+        SELECT jc_match_id, sid, home_jc, away_jc, score_check
+        FROM jc_srct_catalog
+        WHERE status = 'linked' AND json_extract(meta, '$.orientation_conflict') = 1
+        ORDER BY jc_match_id
+        """
+    ).fetchall()
+
+
+def _orientation_conflict(
+    row: sqlite3.Row, active: ActiveByKind, pool_orders: PoolOrders
+) -> dict[str, Any]:
+    """只读族条目：被拒施的那场 + 当前生效的方向裁决行 id（撤回时 --supersedes 用）。"""
+    subject = str(row["jc_match_id"])
+    ruling = active.get(jsi.KIND_CATALOG_ORIENTATION, {}).get(subject)
     return {
-        kind: set(subjects)
-        for kind, subjects in jsi.load_active_adjudications_by_kind(rconn).items()
+        "subject": subject,
+        "sid": row["sid"],
+        "home_jc": row["home_jc"],
+        "away_jc": row["away_jc"],
+        "score_check": row["score_check"],
+        "orientation_ruling_id": int(ruling["id"]) if ruling is not None else None,
+        "pool_order": _pool_order_of(row, _listed_pairs_of(row, pool_orders)),
+        "evidence": _ORIENTATION_CONFLICT_EVIDENCE,
     }
 
 
@@ -745,30 +806,23 @@ def adjudication_queue(
     活面派生族：结算真冲突（linked ∧ score_check=mismatch——批 2 移交
     22 复核族+2 行政判罚）与双挂（多 JC ID 认领同 sid——23 例中 8 例
     复核族）；金侧钉死位（xg_pending/admin_flag）静态出证。已裁 subject 从
-    队列摘除，四族同一口径、按族取（:func:`_settled_subjects_by_kind`）：
-    该 subject 有本族任一 decision 的生效行，或有生效的 catalog_link 行
-    （链裁决是各族共解）即摘；后落的别族行（含记账族）不遮蔽在先的生效
-    裁决。decision 语义在裁决账本体。
+    队列摘除，按族取（:func:`_is_decided`）：该 subject 有本族任一 decision
+    的生效行，或有生效的 catalog_link 行（链裁决是各族共解）即摘；后落的
+    别族行（含记账族）不遮蔽在先的生效裁决。decision 语义在裁决账本体。
 
     ``pool_orders``（足彩官方名单序，:func:`pool_order_verdict` 的输入）给了
     才评方向：结算冲突族每条带 ``pool_order``，名单反序且未裁的已链场另成
-    ``direction_candidates`` 族——只读出证，不换向，摘除口径同上。不给时
-    输出仍是旧五个键、不评方向；与名单序接入前的差别只有已裁项不再被
-    别族行遮蔽后复现这一处。
+    ``direction_candidates`` 族——只读出证，不换向；它的摘除口径只认方向族
+    生效行与**动链**的链裁决（:func:`_direction_is_decided`），比既有三族
+    窄一档。不给时输出仍是旧五个键、不评方向；与名单序接入前的差别只有
+    已裁项不再被别族行遮蔽后复现这一处。
+
+    给了名单序另出只读族 ``orientation_conflicts``：身份面里
+    ``meta.orientation_conflict`` 为真的已链行——对它落的方向 confirm 被物化
+    拒施（名字同向且非对称比分相符），裁决没生效。不入摘除口径：行上旗在
+    就在（链撤了、或裁决撤回并重建后才离开），不「裁了就消失」。
     """
-    settled = _settled_subjects_by_kind(rconn)
-
-    def decided(subject: str, *kinds: str) -> bool:
-        """
-        本族或 catalog_link 生效裁决判定（四族统一的队列摘除口径）。
-
-        批 5 correctness F2：裸 subject 跨 kind/跨 ID 命名空间摘除=数字
-        撞号静默丢复核项——摘除必须同族；catalog_link 裁定动的是链本身，
-        视为各族共解。生效行按族取，别族后落的行不遮蔽。
-        """
-        return any(
-            subject in settled.get(kind, ()) for kind in (*kinds, jsi.KIND_CATALOG_LINK)
-        )
+    active = jsi.load_active_adjudications_by_kind(rconn)
 
     conflicts = [
         {
@@ -791,7 +845,7 @@ def adjudication_queue(
             ORDER BY jc_match_id
             """
         )
-        if not decided(str(r["jc_match_id"]), "settlement_conflict")
+        if not _is_decided(active, str(r["jc_match_id"]), "settlement_conflict")
     ]
     dual_rows = rconn.execute(
         """
@@ -819,12 +873,14 @@ def adjudication_queue(
         }
         for sid, claims in sorted(by_sid.items())
         if len(claims) > 1
-        and not any(decided(str(c["subject"]), "dual_claim") for c in claims)
+        and not any(
+            _is_decided(active, str(c["subject"]), "dual_claim") for c in claims
+        )
     ]
     gold_pending = [
         item
         for item in XG_PENDING_SUBJECTS
-        if not decided(item["subject"], item["kind"])
+        if not _is_decided(active, item["subject"], item["kind"])
     ]
     queue: dict[str, Any] = {
         "generated_at": utc_now_iso(),
@@ -841,6 +897,11 @@ def adjudication_queue(
         queue["direction_candidates"] = [
             _direction_candidate(row, listed_pairs)
             for row, listed_pairs in _roster_reversed_rows(rconn, pool_orders)
-            if not decided(str(row["jc_match_id"]), jsi.KIND_CATALOG_ORIENTATION)
+            if not _direction_is_decided(active, str(row["jc_match_id"]))
+        ]
+        # 只读族：不参与摘除口径，行上旗在就在
+        queue["orientation_conflicts"] = [
+            _orientation_conflict(row, active, pool_orders)
+            for row in _orientation_conflict_rows(rconn)
         ]
     return queue
