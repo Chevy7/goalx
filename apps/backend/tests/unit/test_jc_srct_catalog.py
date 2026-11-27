@@ -3121,8 +3121,9 @@ def test_pool_order_verdict_flags_the_known_frame_reversed_match() -> None:
 
 
 def test_pool_order_verdict_ports_the_research_matching_rules() -> None:
-    """匹配规则原样移植研究脚本 pool_census.py：norm 去空白/间隔号/连字符/点/
-    括号，缩写包含（「荷兰」⊂「荷兰U21」）；空名不判；跨期名单序翻转=ambiguous。"""
+    """匹配规则原样移植研究脚本：norm 去空白/间隔号/连字符/点/括号，缩写包含
+    （「荷兰」⊂「荷兰U21」）；空名不判；跨期名单序翻转=ambiguous。脚本在
+    docs/plans/srct-identity-followup-20261126/research/pool_census.py。"""
     from goalx_backend.data.identity_repair import pool_order_verdict
 
     assert (
@@ -3174,10 +3175,6 @@ def _roster_orders() -> dict[str, list[tuple[str, str]]]:
         for match_id, _sid, _names, _jc_score, _goals, listed in _ROSTER_CASES
         if listed is not None
     }
-
-
-# 方向候选的证据出处（队列 evidence 字段的取值）
-_DIRECTION_EVIDENCE = "运行库 pool_matches 足彩官方名单序（名单序=竞彩赔率/赛果帧序）"
 
 
 def _roster_fixture(
@@ -3237,6 +3234,7 @@ def test_adjudication_queue_carries_pool_order_and_direction_candidates(
     direction_candidates（含比分对称、靠名单序才显形的 800073）；已裁的按
     「同族或 catalog_link」口径摘除。"""
     from goalx_backend.data import identity_repair
+    from goalx_backend.data.identity_repair import _DIRECTION_EVIDENCE
 
     _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
     pool_orders = _roster_orders()
@@ -3318,6 +3316,187 @@ def test_adjudication_queue_carries_pool_order_and_direction_candidates(
     rconn.close()
 
 
+def _record_ruling(
+    rconn: sqlite3.Connection,
+    subject: str,
+    kind: str,
+    decision: str,
+    *,
+    sid: str | None = None,
+    supersedes: int | None = None,
+    decided_at: str | None = None,
+) -> int:
+    """落一条裁决（方向摘除口径用例的简写：族与 decision 全开）。"""
+    return ib.record_adjudication(
+        rconn,
+        subject=subject,
+        kind=kind,
+        decision=decision,
+        sid=sid,
+        reason="测试裁决",
+        evidence_ref="test",
+        decided_by="user",
+        supersedes=supersedes,
+        decided_at=decided_at,
+    )
+
+
+def _direction_subjects(rconn: sqlite3.Connection) -> list[str]:
+    """带名单序跑队列，取方向候选的 subject 列表。"""
+    from goalx_backend.data import identity_repair
+
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=_roster_orders())
+    return [c["subject"] for c in queue["direction_candidates"]]
+
+
+#: 夹具未裁时的全部方向候选（名单反序的已链场）
+_ALL_DIRECTION_SUBJECTS = ["800071", "800073", "800074", "800079", "800080"]
+
+#: 会摘掉方向候选的两族裁决：(族, decision, force_link 须带目标 sid)
+_DIRECTION_SETTLING_RULINGS = [
+    (ib.KIND_CATALOG_ORIENTATION, "confirm", False),
+    (ib.KIND_CATALOG_ORIENTATION, "defer", False),
+    (ib.KIND_CATALOG_LINK, "force_link", True),
+]
+
+
+@pytest.mark.parametrize("later_kind", ["settlement_conflict", "xg_pending"])
+@pytest.mark.parametrize(("kind", "decision", "with_sid"), _DIRECTION_SETTLING_RULINGS)
+def test_direction_candidate_stays_removed_when_another_kind_lands_later(
+    tmp_path: Path, kind: str, decision: str, with_sid: bool, later_kind: str
+) -> None:
+    """S1 (a)：方向候选的摘除口径与物化一致——按族取。方向/链裁决落账后同
+    subject 再落一条别族的行（结算冲突、金侧待裁），物化照常施加在先的裁决
+    （``load_active_adjudications`` 按族筛），队列不得让已裁的候选重新冒出来。
+    修前：沿用「该 subject 最新一条生效行」的判法，别族后落即遮蔽。"""
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    assert _direction_subjects(rconn) == _ALL_DIRECTION_SUBJECTS
+    _record_ruling(
+        rconn,
+        "800073",
+        kind,
+        decision,
+        sid="900073" if with_sid else None,
+        decided_at="2026-01-01T00:00:00+00:00",
+    )
+    assert "800073" not in _direction_subjects(rconn)
+
+    _record_ruling(rconn, "800073", later_kind, "confirm")
+    assert _direction_subjects(rconn) == ["800071", "800074", "800079", "800080"]
+    rconn.close()
+
+
+def test_direction_candidate_stays_removed_after_orientation_withdraw(
+    tmp_path: Path,
+) -> None:
+    """S1 (b)：方向 withdraw（修订 confirm——RUNBOOK 的撤销走法）→ 候选仍被
+    摘除：该族任一 decision 的生效行都算人工已裁；其后同 subject 再落别族行
+    也不复现。"""
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    adj = _record_ruling(
+        rconn,
+        "800074",
+        ib.KIND_CATALOG_ORIENTATION,
+        "confirm",
+        decided_at="2026-01-01T00:00:00+00:00",
+    )
+    _record_ruling(
+        rconn, "800074", ib.KIND_CATALOG_ORIENTATION, "withdraw", supersedes=adj
+    )
+    assert "800074" not in _direction_subjects(rconn)
+
+    _record_ruling(rconn, "800074", "settlement_conflict", "confirm")
+    assert "800074" not in _direction_subjects(rconn)
+    rconn.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "decision", "removed"),
+    [
+        # (b) 方向族任何 decision 的生效行都摘
+        (ib.KIND_CATALOG_ORIENTATION, "confirm", True),
+        (ib.KIND_CATALOG_ORIENTATION, "withdraw", True),
+        (ib.KIND_CATALOG_ORIENTATION, "defer", True),
+        # (c) 只有 catalog_link 生效也摘（链本身已裁，各族共解）
+        (ib.KIND_CATALOG_LINK, "force_link", True),
+        (ib.KIND_CATALOG_LINK, "withdraw", True),
+        # (d) 只有记账族生效：跨族不摘，候选仍在
+        ("settlement_conflict", "confirm", False),
+        ("dual_claim", "confirm", False),
+        ("xg_pending", "confirm", False),
+        ("admin_flag", "confirm", False),
+    ],
+)
+def test_direction_candidate_removal_follows_ruling_family(
+    tmp_path: Path, kind: str, decision: str, removed: bool
+) -> None:
+    """S1 (b)(c)(d)：摘除 ⟺ 该 subject 有生效的 catalog_orientation 行（任何
+    decision）或 catalog_link 行；只有记账族（结算冲突/双挂/金侧）生效时不动。"""
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    _record_ruling(
+        rconn,
+        "800073",
+        kind,
+        decision,
+        sid="900073" if decision == "force_link" else None,
+    )
+    assert ("800073" in _direction_subjects(rconn)) is (not removed)
+    rconn.close()
+
+
+def test_direction_removal_by_family_leaves_legacy_families_unchanged(
+    tmp_path: Path,
+) -> None:
+    """S1 (e)：既有族的摘除口径不动（仍是「该 subject 最新一条生效行属同族或
+    catalog_link」），方向族改按族取不得外溢——给了名单序，除冲突条目添的
+    pool_order 字段外，结算冲突/双挂/金侧三族与不给名单序时相同；方向裁决
+    不摘结算冲突族，结算冲突裁决也不摘方向候选。"""
+    from goalx_backend.data import identity_repair
+
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    # 800071（结算冲突 × 名单反序）：只落方向裁决 → 冲突族留着，方向候选摘
+    _record_ruling(rconn, "800071", ib.KIND_CATALOG_ORIENTATION, "confirm")
+    # 800080（同型）：只落结算冲突裁决 → 冲突族摘，方向候选留着
+    _record_ruling(rconn, "800080", "settlement_conflict", "confirm")
+    # 双挂：任一 claim 的同族裁决摘整组；金侧钉死位：同族裁决摘
+    _record_ruling(rconn, "800082", "dual_claim", "confirm")
+    _record_ruling(rconn, "1915276", "xg_pending", "confirm")
+    with_roster = identity_repair.adjudication_queue(
+        rconn, pool_orders=_roster_orders()
+    )
+    legacy = identity_repair.adjudication_queue(rconn)
+
+    def _legacy_families(queue: dict[str, Any]) -> dict[str, Any]:
+        """既有四键的规范化视图（名单序只给冲突条目添 pool_order 字段，剥掉再比）。"""
+        conflicts = [
+            {k: v for k, v in c.items() if k != "pool_order"}
+            for c in queue["settlement_conflict_review"]
+        ]
+        return {
+            **{k: queue[k] for k in ("dual_claim_review", "gold_pending", "channel")},
+            "settlement_conflict_review": conflicts,
+        }
+
+    assert set(with_roster) == set(legacy) | {"direction_candidates"}
+    assert _legacy_families(with_roster) == _legacy_families(legacy)
+    assert [c["subject"] for c in legacy["settlement_conflict_review"]] == [
+        "800071",
+        "800072",
+        "800075",
+        "800076",
+        "800078",
+    ]
+    assert legacy["dual_claim_review"] == []
+    assert [g["subject"] for g in legacy["gold_pending"]] == ["2995512", "2233252"]
+    assert [c["subject"] for c in with_roster["direction_candidates"]] == [
+        "800073",
+        "800074",
+        "800079",
+        "800080",
+    ]
+    rconn.close()
+
+
 def test_adjudication_queue_without_pool_orders_keeps_legacy_shape(
     tmp_path: Path,
 ) -> None:
@@ -3352,19 +3531,22 @@ def test_adjudication_queue_without_pool_orders_keeps_legacy_shape(
     rconn.close()
 
 
-def test_identity_adjudicate_queue_cli_carries_pool_order(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """CLI --queue：名单序经编排层取自运行库（只读）——输出带 pool_order 与
-    direction_candidates；运行库不被写。"""
-    from goalx_backend import cli
+#: 夹具的结算冲突族及其名单序 (subject, pool_order)
+_CONFLICT_POOL_ORDERS = [
+    ("800071", "reversed"),
+    ("800072", "same"),
+    ("800075", "absent"),
+    ("800076", "other"),
+    ("800078", "same"),
+    ("800080", "reversed"),
+]
+
+
+def _roster_run_db(root: Path) -> Path:
+    """把夹具名单落进一个运行库（官方采集器的行形状：infohubMatchId + 空欧赔）。"""
     from goalx_backend.data import pool as pool_store
 
-    _store, _duck_con, rconn, bridge = _roster_fixture(tmp_path)
-    rconn.close()
-    run_db = tmp_path / "goalx.db"
+    run_db = root / "goalx.db"
     conn = db.connect(run_db)
     db.migrate(conn)
     pid = pool_store.upsert_pool_period(
@@ -3391,6 +3573,21 @@ def test_identity_adjudicate_queue_cli_carries_pool_order(
     )
     conn.commit()
     conn.close()
+    return run_db
+
+
+def test_identity_adjudicate_queue_cli_carries_pool_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CLI --queue：名单序经编排层取自运行库（只读）——输出带 pool_order 与
+    direction_candidates；运行库不被写。"""
+    from goalx_backend import cli
+
+    _store, _duck_con, rconn, bridge = _roster_fixture(tmp_path)
+    rconn.close()
+    run_db = _roster_run_db(tmp_path)
     monkeypatch.setenv("GOALX_DB_PATH", str(run_db))
     monkeypatch.setenv("GOALX_RESEARCH_DB_PATH", str(bridge))
     fingerprint = (run_db.stat().st_size, run_db.stat().st_mtime_ns)
@@ -3400,19 +3597,39 @@ def test_identity_adjudicate_queue_cli_carries_pool_order(
     payload = json.loads(capsys.readouterr().out)
     assert [
         (c["subject"], c["pool_order"]) for c in payload["settlement_conflict_review"]
-    ] == [
-        ("800071", "reversed"),
-        ("800072", "same"),
-        ("800075", "absent"),
-        ("800076", "other"),
-        ("800078", "same"),
-        ("800080", "reversed"),
-    ]
-    assert [c["subject"] for c in payload["direction_candidates"]] == [
-        "800071",
-        "800073",
-        "800074",
-        "800079",
-        "800080",
-    ]
+    ] == _CONFLICT_POOL_ORDERS
+    assert [c["subject"] for c in payload["direction_candidates"]] == (
+        _ALL_DIRECTION_SUBJECTS
+    )
     assert (run_db.stat().st_size, run_db.stat().st_mtime_ns) == fingerprint
+
+
+def test_identity_adjudication_queue_settings_cover_both_databases(
+    tmp_path: Path,
+) -> None:
+    """编排层 ``settings`` 注入口不留半截：注入的 Settings 同时定运行库（名单
+    序）与研究库（队列本体），两库都不回落全局配置；显式 ``research_db``
+    仍优先于 Settings 里的研究库路径（CLI 的 ``--db`` 走这条）。"""
+    from goalx_backend import tasks
+    from goalx_backend.config import Settings
+
+    _store, _duck_con, rconn, bridge = _roster_fixture(tmp_path)
+    rconn.close()
+    run_db = _roster_run_db(tmp_path)
+    settings = Settings(db_path=run_db, research_db_path=bridge)
+
+    injected = tasks.identity_adjudication_queue(settings=settings)
+
+    assert [
+        (c["subject"], c["pool_order"]) for c in injected["settlement_conflict_review"]
+    ] == _CONFLICT_POOL_ORDERS
+    assert [c["subject"] for c in injected["direction_candidates"]] == (
+        _ALL_DIRECTION_SUBJECTS
+    )
+    overridden = tasks.identity_adjudication_queue(
+        research_db=str(bridge),
+        settings=Settings(db_path=run_db, research_db_path=tmp_path / "unused.db"),
+    )
+    del injected["generated_at"]
+    del overridden["generated_at"]
+    assert overridden == injected

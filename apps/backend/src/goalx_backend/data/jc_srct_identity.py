@@ -1680,7 +1680,8 @@ def load_active_adjudications(
     decided_at 最新（并列取 id 大者——确定性）。消费口须按族筛
     （``kind='catalog_link'`` 取链覆写、``kind='catalog_orientation'`` 取
     方向裁决）——后落的记账族（xg_pending/defer）不得遮蔽在先的生效裁决；
-    队列摘除口径用全 kind。
+    裁决队列的结算冲突/双挂/金侧三族摘除口径用全 kind，方向候选族同样
+    按族筛（不按 kind 筛会让后落的记账族把已裁的候选放回队列）。
     """
     rows = rconn.execute(
         """

@@ -18,7 +18,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -30,6 +30,7 @@ from goalx_backend.data import quote_evidence
 from goalx_backend.data.ingest.jc import JC_PROVIDER
 from goalx_backend.data.ingest.jc_silver import SP_EVENT_DATASET
 from goalx_backend.data.jc_srct_identity import JC_SP_DATASET
+from goalx_backend.data.pool import PoolListedPair, PoolOrders
 from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.modelling import team_align
 
@@ -536,36 +537,11 @@ __all__ = [
 
 
 # ---------------------------------------------------------------------------
-# 批 5 人工裁决通道：待裁队列出证（活面派生 + 金侧钉死位）
-
-
-def batch5_observe_path(store_root: Path, business_date: str) -> Path:
-    """批 5 观测面证据件路径（写口 tasks/读口晨检共用，单一出处）。"""
-    return store_root / "reports" / "batch5-observe" / f"{business_date}.json"
-
-
-#: 金侧待裁钉死位（批 3 移交批 5 人工通道；gold 域事实，此处只作出证）
-XG_PENDING_SUBJECTS: list[dict[str, str]] = [
-    {
-        "subject": "1915276",
-        "kind": "xg_pending",
-        "note": "维罗纳–罗马：行政比分 0:0 ≠ 赛场结算 3:0，xG 归属需人工核",
-    },
-    {
-        "subject": "2995512",
-        "kind": "xg_pending",
-        "note": "雷恩–巴黎：understat 主客顺序待核（批 3 已隔离为 srct 补位）",
-    },
-    {
-        "subject": "2233252",
-        "kind": "admin_flag",
-        "note": "开塞利–加斯安泰普漏排复核：fdhist 行日期偏移 4 天超名字窗",
-    },
-]
-
-
-# ---------------------------------------------------------------------------
 # 方向审计（票 01 路线 C 第一步）：足彩官方名单序 = 竞彩赔率/赛果帧序
+#
+# 研究件在 ``docs/plans/srct-identity-followup-20261126/research/``：报告
+# ``frame-reversed-census.md``、名单序普查脚本 ``pool_census.py``——本节的
+# 匹配规则原样移植自后者，不另立规则。
 
 #: 名单序判定的取值；``absent`` = 该 matchId 不在名单
 PoolOrder = Literal["same", "reversed", "ambiguous", "other", "absent"]
@@ -573,7 +549,10 @@ PoolOrder = Literal["same", "reversed", "ambiguous", "other", "absent"]
 #: 名单对竞彩名字的序（``absent`` 之外的四值）
 _PoolNameRel = Literal["same", "reversed", "ambiguous", "other"]
 
-#: 名字比对前抹掉的字符（研究脚本 pool_census.py 的 norm）
+#: 名单序反序——方向候选的筛选值（取数与出证共用，不各写各的字面量）
+_REVERSED: PoolOrder = "reversed"
+
+#: 名字比对前抹掉的字符（pool_census.py 的 norm）
 _POOL_NAME_NOISE = re.compile(r"[\s·\-\.()（）]")
 
 #: 缩写包含匹配的最短长度（单字子串会误命中他队）
@@ -584,7 +563,7 @@ _DIRECTION_EVIDENCE = "运行库 pool_matches 足彩官方名单序（名单序=
 
 
 def _pool_name_norm(name: str) -> str:
-    """抹掉名字里的空白与标点（研究脚本 pool_census.py 的 norm）。"""
+    """抹掉名字里的空白与标点（研究脚本 pool_census.py 的 norm；路径见本节头注）。"""
     return _POOL_NAME_NOISE.sub("", name or "")
 
 
@@ -617,24 +596,25 @@ def _pool_name_rel(a_pool: str, b_pool: str, a_jc: str, b_jc: str) -> _PoolNameR
 
 
 def pool_order_verdict(
-    home_jc: str, away_jc: str, pool_orders: Sequence[tuple[str, str]]
+    home_jc: str, away_jc: str, listed_pairs: Sequence[PoolListedPair]
 ) -> PoolOrder:
     """
     足彩官方名单序对竞彩 SP 载荷名字的序（只读证据，不换向）。
 
     同一竞彩 matchId 下名单序 = 赔率/赛果帧序（普查 11,128 同序 / 1 反序即
-    已知的 1026306）：``reversed`` 即「名字字段与帧相反」的候选——名字判不
-    出、对称比分也测不出的换向靠它显形。匹配规则移植研究脚本 pool_census.py
-    （``norm``/``name_rel``：抹空白/间隔号/连字符/点/括号后做缩写包含匹配），
-    不另立规则；``other`` = 名字比不上，``ambiguous`` = 两个方向都匹配上
-    （洛里昂/里昂型）。
+    已知的 1026306，见 ``frame-reversed-census.md``）：``reversed`` 即「名字
+    字段与帧相反」的候选——名字判不出、对称比分也测不出的换向靠它显形。
+    匹配规则移植自研究脚本
+    ``docs/plans/srct-identity-followup-20261126/research/pool_census.py`` 的
+    ``norm``/``name_rel``（抹空白/间隔号/连字符/点/括号后做缩写包含匹配）；
+    ``other`` = 名字比不上，``ambiguous`` = 两个方向都匹配上（洛里昂/里昂型）。
 
-    ``pool_orders`` = 该 matchId 在名单里出现过的主客对；空 = 不在名单
+    ``listed_pairs`` = 该 matchId 在名单里出现过的主客对；空 = 不在名单
     （``absent``）。跨期名单序不一致时各对判定不同，同样归 ``ambiguous``
     （研究里跨期零翻转；不任取其一）。
     """
     verdicts: set[_PoolNameRel] = {
-        _pool_name_rel(home, away, home_jc, away_jc) for home, away in pool_orders
+        _pool_name_rel(home, away, home_jc, away_jc) for home, away in listed_pairs
     }
     if not verdicts:
         return "absent"
@@ -648,36 +628,34 @@ def _mirrored_score(meta: object) -> bool:
     return bool(json.loads(str(meta or "{}")).get("score_reversed"))
 
 
-def _row_pool_orders(
-    row: sqlite3.Row, pool_orders: Mapping[str, Sequence[tuple[str, str]]]
-) -> Sequence[tuple[str, str]]:
+def _listed_pairs_of(
+    row: sqlite3.Row, pool_orders: PoolOrders
+) -> Sequence[PoolListedPair]:
     """该行（竞彩 matchId）在名单里出现过的主客对；不在名单为空。"""
     return pool_orders.get(str(row["jc_match_id"]), ())
 
 
-def _row_pool_order(
-    row: sqlite3.Row, pool_orders: Mapping[str, Sequence[tuple[str, str]]]
+def _pool_order_of(
+    row: sqlite3.Row, listed_pairs: Sequence[PoolListedPair]
 ) -> PoolOrder:
     """该行（竞彩名字）对其名单主客对的序。"""
     return pool_order_verdict(
-        str(row["home_jc"] or ""),
-        str(row["away_jc"] or ""),
-        _row_pool_orders(row, pool_orders),
+        str(row["home_jc"] or ""), str(row["away_jc"] or ""), listed_pairs
     )
 
 
 def _pool_order_field(
-    row: sqlite3.Row, pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None
+    row: sqlite3.Row, pool_orders: PoolOrders | None
 ) -> dict[str, Any]:
     """冲突条目的名单序字段；调用方没供名单序时不添键（输出保持旧形状）。"""
     if pool_orders is None:
         return {}
-    return {"pool_order": _row_pool_order(row, pool_orders)}
+    return {"pool_order": _pool_order_of(row, _listed_pairs_of(row, pool_orders))}
 
 
 def _roster_reversed_rows(
-    rconn: sqlite3.Connection, pool_orders: Mapping[str, Sequence[tuple[str, str]]]
-) -> Iterator[tuple[sqlite3.Row, Sequence[tuple[str, str]]]]:
+    rconn: sqlite3.Connection, pool_orders: PoolOrders
+) -> Iterator[tuple[sqlite3.Row, Sequence[PoolListedPair]]]:
     """已链行里名单序反序者 → (行, 名单主客对)；名单为空时不扫面。"""
     if not pool_orders:
         return
@@ -689,13 +667,13 @@ def _roster_reversed_rows(
         ORDER BY jc_match_id
         """
     ):
-        orders = _row_pool_orders(row, pool_orders)
-        if orders and _row_pool_order(row, pool_orders) == "reversed":
-            yield row, orders
+        listed_pairs = _listed_pairs_of(row, pool_orders)
+        if _pool_order_of(row, listed_pairs) == _REVERSED:
+            yield row, listed_pairs
 
 
 def _direction_candidate(
-    row: sqlite3.Row, orders: Sequence[tuple[str, str]]
+    row: sqlite3.Row, listed_pairs: Sequence[PoolListedPair]
 ) -> dict[str, Any]:
     """方向候选条目：名单序反序的已链场，带比分旁证与名单所列主客。"""
     return {
@@ -706,15 +684,60 @@ def _direction_candidate(
         "score_check": row["score_check"],
         # 比分只是旁证：镜像=帧反转型；相符=证据矛盾；对称或无比分=只有名单序
         "mirrored_score": _mirrored_score(row["meta"]),
-        "pool_order": "reversed",
-        "pool_listed": [list(order) for order in orders],
+        "pool_order": _REVERSED,
+        "pool_listed": [list(pair) for pair in listed_pairs],
         "evidence": _DIRECTION_EVIDENCE,
     }
 
 
+def _direction_settled_subjects(rconn: sqlite3.Connection) -> set[str]:
+    """
+    已裁方向的 subject 集合（方向候选的摘除口径，与物化同口径按族取）。
+
+    该 subject 有**任何 decision** 的生效 ``catalog_orientation`` 行（含
+    withdraw/defer——人工看过即算已裁），或有生效的 ``catalog_link`` 行
+    （链本身已裁，各族共解）。不沿其余族的「该 subject 最新一条生效行」
+    判法：那个口径下，方向裁决之后同 subject 再落一条记账族的行就把它遮蔽，
+    已裁的候选重新冒出来，而物化（``load_active_adjudications`` 按族筛）
+    照常施加该裁决。
+    """
+    return (
+        jsi.load_active_adjudications(rconn, kind=jsi.KIND_CATALOG_ORIENTATION).keys()
+        | jsi.load_active_adjudications(rconn, kind=jsi.KIND_CATALOG_LINK).keys()
+    )
+
+
+# ---------------------------------------------------------------------------
+# 批 5 人工裁决通道：待裁队列出证（活面派生 + 金侧钉死位）
+
+
+def batch5_observe_path(store_root: Path, business_date: str) -> Path:
+    """批 5 观测面证据件路径（写口 tasks/读口晨检共用，单一出处）。"""
+    return store_root / "reports" / "batch5-observe" / f"{business_date}.json"
+
+
+#: 金侧待裁钉死位（批 3 移交批 5 人工通道；gold 域事实，此处只作出证）
+XG_PENDING_SUBJECTS: list[dict[str, str]] = [
+    {
+        "subject": "1915276",
+        "kind": "xg_pending",
+        "note": "维罗纳–罗马：行政比分 0:0 ≠ 赛场结算 3:0，xG 归属需人工核",
+    },
+    {
+        "subject": "2995512",
+        "kind": "xg_pending",
+        "note": "雷恩–巴黎：understat 主客顺序待核（批 3 已隔离为 srct 补位）",
+    },
+    {
+        "subject": "2233252",
+        "kind": "admin_flag",
+        "note": "开塞利–加斯安泰普漏排复核：fdhist 行日期偏移 4 天超名字窗",
+    },
+]
+
+
 def adjudication_queue(
-    rconn: sqlite3.Connection,
-    pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    rconn: sqlite3.Connection, pool_orders: PoolOrders | None = None
 ) -> dict[str, Any]:
     """
     待人工裁决队列（批 5 结案材料组件；发布负责人=用户）。
@@ -726,18 +749,21 @@ def adjudication_queue(
 
     ``pool_orders``（足彩官方名单序，:func:`pool_order_verdict` 的输入）给了
     才评方向：结算冲突族每条带 ``pool_order``，名单反序且未裁的已链场另成
-    ``direction_candidates`` 族——只读出证，不换向。不给时输出与名单序接入
-    前逐字段一致。
+    ``direction_candidates`` 族——只读出证，不换向。方向候选的摘除**按族
+    取**（:func:`_direction_settled_subjects`，与物化同口径），不同于上面
+    三族的「该 subject 最新一条生效行」。不给时输出与名单序接入前逐字段
+    一致。
     """
     active = jsi.load_active_adjudications(rconn)
 
     def decided(subject: str, *kinds: str) -> bool:
         """
-        同族或 catalog_link 生效裁决判定（队列摘除口径）。
+        同族或 catalog_link 生效裁决判定（结算冲突/双挂/金侧三族的摘除口径）。
 
         批 5 correctness F2：裸 subject 跨 kind/跨 ID 命名空间摘除=数字
         撞号静默丢复核项——摘除必须同族；catalog_link 裁定动的是链本身，
-        视为各族共解。
+        视为各族共解。方向候选族不用它：须随物化按族取，见
+        :func:`_direction_settled_subjects`。
         """
         row = active.get(subject)
         return row is not None and str(row["kind"]) in (*kinds, "catalog_link")
@@ -810,10 +836,11 @@ def adjudication_queue(
         ),
     }
     if pool_orders is not None:
-        # 已裁的沿用摘除口径：同族（catalog_orientation）或 catalog_link
+        # 摘除口径随物化按族取（见 _direction_settled_subjects），不沿用 decided
+        settled = _direction_settled_subjects(rconn)
         queue["direction_candidates"] = [
-            _direction_candidate(r, orders)
-            for r, orders in _roster_reversed_rows(rconn, pool_orders)
-            if not decided(str(r["jc_match_id"]), jsi.KIND_CATALOG_ORIENTATION)
+            _direction_candidate(row, listed_pairs)
+            for row, listed_pairs in _roster_reversed_rows(rconn, pool_orders)
+            if str(row["jc_match_id"]) not in settled
         ]
     return queue

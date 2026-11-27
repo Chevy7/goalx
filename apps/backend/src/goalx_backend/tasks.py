@@ -2822,6 +2822,7 @@ def identity_observe_run(
             )
             step("runs", lambda: _runs_of_day(store, conn, day, start, end))
             step("unaccounted", lambda: jc_srct_identity.unaccounted_miss_rows(rconn))
+            # 有意不传 pool_orders：日账的门按族取数，方向候选进不进日账另议
             step("queue", lambda: identity_repair.adjudication_queue(rconn))
             step("untrusted", lambda: _untrusted_consumer_links(conn, start, end))
             step(
@@ -2885,7 +2886,8 @@ def identity_adjudication_queue(
 
     名单序（运行库 ``pool_matches`` 按竞彩 matchId 列主客）= 竞彩赔率/赛果
     帧序，是方向裁决的第一来源；队列本体在研究库。运行库走只读连接——
-    缺席或未迁移即报错，不静默降级成「无候选」。
+    缺席或未迁移即报错，不静默降级成「无候选」。``research_db`` 不给时
+    研究库同样取自 ``settings``（注入口覆盖两库，不留半截）。
     """
     resolved = settings if settings is not None else get_settings()
     conn = connect(resolved.db_path, readonly=True)
@@ -2893,7 +2895,7 @@ def identity_adjudication_queue(
         pool_orders = pool_store.pool_match_orders(conn)
     finally:
         conn.close()
-    rconn = connect_research(research_db)
+    rconn = connect_research(research_db or resolved.research_db_path)
     try:
         return identity_repair.adjudication_queue(rconn, pool_orders=pool_orders)
     finally:

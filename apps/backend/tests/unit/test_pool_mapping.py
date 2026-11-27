@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
@@ -135,8 +136,13 @@ def test_period_rows_bridge_night_match(db: sqlite3.Connection) -> None:
 
 
 def _pool_row(
-    seq: int, sid: str | None, home: str, away: str
+    seq: int,
+    sid: str | None,
+    home: str,
+    away: str,
+    odds: tuple[float | None, float | None, float | None] = (None, None, None),
 ) -> pool_store.PoolMatchInput:
+    """一期一场：缺省是官方采集器的行形状（infohubMatchId + 三向空欧赔）。"""
     return pool_store.PoolMatchInput(
         match_seq=seq,
         source_match_id=sid,
@@ -144,7 +150,7 @@ def _pool_row(
         kickoff_utc=_NIGHT_POOL_KICKOFF,
         home_team=home,
         away_team=away,
-        euro_odds=(None, None, None),
+        euro_odds=odds,
     )
 
 
@@ -184,3 +190,74 @@ def test_pool_match_orders_keeps_distinct_orders_sorted(db: sqlite3.Connection) 
         "900001": [("丁队", "丙队")],
         "900002": [("乙队", "甲队"), ("甲队", "乙队")],
     }
+
+
+# 澳客期次页实测样本里的首行：场次 mid 1331808、伯恩茅–利物浦、99 家平均欧指
+# （源B 时代 ingest/zucai 写进 pool_matches 的行形状——另一套 id 命名空间）
+_OKOOO_MID = "1331808"
+_OKOOO_ODDS = (3.05, 3.77, 2.14)
+
+
+def test_pool_match_orders_skips_okooo_era_rows(db: sqlite3.Connection) -> None:
+    """号段护栏：``source_match_id`` 历史上两段号共用一列——官方足彩的
+    infohubMatchId（与竞彩 matchId 同源）和源B 时代澳客期次页的场次 mid。
+    读口只出前者：澳客行（带欧赔）不进名单——它的 mid 是另一套命名空间，
+    数字撞上竞彩 matchId 就会凭空造出名单对。"""
+    _seed_period(
+        db,
+        [
+            _pool_row(1, "2041732", "中国", "新西兰"),  # 官方行
+            _pool_row(2, _OKOOO_MID, "伯恩茅", "利物浦", _OKOOO_ODDS),  # 澳客行
+        ],
+    )
+    assert pool_store.pool_match_orders(db) == {"2041732": [("中国", "新西兰")]}
+
+
+def test_pool_match_orders_guard_premise_splits_ingestors_on_euro_odds() -> None:
+    """钉住号段护栏的前提——「三向欧赔全空」恰好划开两个写入方：官方解析器
+    恒写空欧赔（官方无欧指）；澳客解析器带 mid 的行必带主/客欧赔（队名与
+    赔率同组正则命中才成行，缺赔率的整行跳过）。任一前提破了，护栏失效。"""
+    from goalx_backend.data.ingest import zucai, zucai_official
+
+    official = zucai_official.parse_match_list(
+        [
+            {
+                "matchNum": 1,
+                "matchName": "国际赛",
+                "masterTeamAllName": "中国",
+                "guestTeamAllName": "新西兰",
+                "infohubMatchId": 2041732,
+                "startTime": "2026-09-27",
+            }
+        ]
+    )
+    assert [(m.source_match_id, m.euro_odds) for m in official] == [
+        ("2041732", (None, None, None))
+    ]
+
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+    raw = (fixtures / "zucai_issue_26131.html.txt").read_bytes()
+    issue = zucai.parse_issue_page(
+        zucai.FetchedPage(
+            url="x", text=raw.decode("gb18030", errors="replace"), raw=raw
+        ),
+        "26131",
+    )
+    assert issue.matches
+    assert all(
+        m.source_match_id is not None and None not in (m.euro_odds[0], m.euro_odds[2])
+        for m in issue.matches
+    )
+    assert _OKOOO_MID in {m.source_match_id for m in issue.matches}
+    # 开赛时间、场次链接、队名齐全但缺赔率的行不成行：不存在「有 mid、无主/客
+    # 欧赔」的澳客行
+    no_odds = (
+        '<tr id="tr1">比赛时间: 2026-09-20 19:00:00'
+        + '<a href="/soccer/match/1339999/">x</a>'
+        + '<span class="homenameobj homename">甲队</span>'
+        + '<span class="awaynameobj awayname">乙队</span></tr>'
+    )
+    broken = zucai.parse_issue_page(
+        zucai.FetchedPage(url="x", text=no_odds, raw=b""), "26131"
+    )
+    assert broken.matches == []
