@@ -1160,15 +1160,23 @@ def _srct_en_alias_pairs(
 
 
 def _live_mapping_rows(
-    corpus_root: Path | None = None,
+    corpus_root: Path | None = None, *, allow_create: bool = True
 ) -> list[mapping.UniverseRow] | None:
     """
     当期班 srct_shift_matches → 映射 live 行（``corpus_root`` 缺省=默认库）。
 
     checkpoint 读失败返回 None（=未知，空≠无：同步侧不撤现有 live 链）；
     正常返回投影行（含空表——已知空走镜像真值撤链）。
+
+    ``allow_create=False``（只读调用方）：checkpoint 库文件不存在时不去建
+    ——底层 ``CorpusStore._checkpoint`` 会 mkdir 并建表，只读命令不该在语料树
+    里留下目录和库；直接当未知返回 None。
     """
-    store = CorpusStore(corpus_root or get_settings().corpus_root)
+    root = corpus_root or get_settings().corpus_root
+    if not allow_create and not CorpusStore(root).checkpoint_path.exists():
+        logger.warning("live mapping rows unavailable: checkpoint absent (read-only)")
+        return None
+    store = CorpusStore(root)
     try:
         rows = store.shift_matches()
     except (sqlite3.Error, OSError) as exc:
@@ -1186,13 +1194,15 @@ def identity_inventory_audit(*, apply: bool = False) -> identity_audit.Inventory
     ``apply=True`` 先按当前可信别名**全量**重解析并做独立结算核验（写链面
     与版本留痕——库存旧链接同样接受独立核验），再出报告；缺省只读。
     当期班行读一次交给同步与复核（在售链的 sid 尚未进已物化全集，复核得看
-    到生产同步用的同一份行才重解析得出来）。
+    到生产同步用的同一份行才重解析得出来）。只读路径不在语料树里建库：
+    checkpoint 库文件缺席时当期班按未知处理（报告 ``degraded``），不像
+    ``--apply`` 那样建出来。
     报告附「影响读口」：判定为隔离候选/待核/拒绝的链上，严格消费者
     （CLV 收盘/轨二快照/冻结决策）确曾取用源T 身份的场次。
     """
     with task_conn() as conn, corpus_anchor() as duck_con:
         trusted = team_align_trusted_sets(conn)
-        live_rows = _live_mapping_rows()
+        live_rows = _live_mapping_rows(allow_create=apply)
         applied: dict[str, object] | None = None
         if apply and duck_con is not None:
             applied = {

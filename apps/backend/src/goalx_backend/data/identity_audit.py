@@ -16,10 +16,10 @@
 - 判定：``confirmed``（独立双侧证明，保留）/ ``corroborated``（别名依赖
   但独立结算相符——**仍只是候选**，比分可作人工晋升别名的证据）/
   ``disputed``（别名依赖且独立结算不符=隔离候选）/ ``unverified``（别名
-  依赖且无比分=暂留待核）/ ``live_unresolved``（在售窗内库里按字面名
-  确认、按当前输入复现不出：当期班查不到/另指/开球越界——不依赖别名，
-  是只读路径赶在生产同步下一拍之前的过渡读数：按当前输入，那一拍会
-  撤链或改指）。
+  依赖且无比分=暂留待核）/ ``live_unresolved``（库里按字面名确认、按当前
+  输入复现不出：当期班查不到/另指/开球越界，或全集里出现了同名场——
+  不依赖别名，不以在售窗为条件；是只读路径赶在生产同步下一拍之前的
+  过渡读数：按当前输入，那一拍会撤链或改指）。
 
 只读不写：落盘复核走 ``sync_fixture_links(scan_all=True)`` +
 ``verify_link_evidence``（CLI ``identity-audit --apply``）。非自身
@@ -116,8 +116,8 @@ def _verdict(
     当前身份态与独立结算：既有确认随链存活=``corroborated``；候选且独立
     结算相符=``corroborated``——**仍只是候选**（比分不确认身份），但可作
     人工晋升别名的证据；不符=``disputed``（隔离）；无比分=``unverified``。
-    ``live_unresolved``=在售窗内按字面名确认、按当前输入复现不出的链：它
-    不依赖别名，不混进「别名依赖」桶。
+    ``live_unresolved``=库里按字面名确认、按当前输入复现不出的链（判据见
+    :func:`_is_live_unresolved`）：它不依赖别名，不混进「别名依赖」桶。
     """
     if recheck == "manual":
         return "manual"
@@ -132,11 +132,21 @@ def _verdict(
     return {"ok": "corroborated", "mismatch": "disputed"}.get(score, "unverified")
 
 
-def _is_live_unresolved(
-    row: sqlite3.Row, recheck: str, *, in_live_window: bool
-) -> bool:
-    """在售窗内、库里按字面名确认、按当前输入复现不出（``recheck=unresolved``）。"""
-    return in_live_window and row["evidence"] == "names" and recheck == "unresolved"
+#: 重解析仍能独立证明当前链的路径：字面双侧 / 人工别名双侧
+_PROVEN_PATHS = frozenset({"names", "manual_alias"})
+
+
+def _is_live_unresolved(row: sqlite3.Row, recheck: str) -> bool:
+    """
+    库里按字面名确认（``evidence=names``）、按当前输入复现不出的链。
+
+    复现不出=重解析路径不在 ``names`` / ``manual_alias`` 之列：``other_sid``
+    （全集另指）、``ambiguous_candidates``（同名多场）、``single_side``（只剩
+    单侧）、``unresolved``（无解——当期班查不到/开球越界，或业务日已出在售
+    窗不再兜底）。不以在售窗为条件：窗外的字面确认链同样不是别名依赖，落进
+    ``corroborated`` 会让那一桶混入与别名无关的链。
+    """
+    return row["evidence"] == "names" and recheck not in _PROVEN_PATHS
 
 
 def _recheck(
@@ -277,9 +287,7 @@ def review_links(
                     identity,
                     recheck,
                     score,
-                    live_unresolved=_is_live_unresolved(
-                        row, recheck, in_live_window=in_live_window
-                    ),
+                    live_unresolved=_is_live_unresolved(row, recheck),
                 ),
                 variants={
                     f"{side}_variant": meta[f"{side}_variant"]

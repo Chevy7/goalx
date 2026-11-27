@@ -29,6 +29,7 @@ from goalx_backend.models import DrawResultInput, Tier
 KICKOFF_UTC = "2026-11-25T17:00:00+00:00"  # 北京 11-26 01:00
 BUSINESS_DATE = "2026-11-25"
 T0 = "2026-11-25T08:00:00+00:00"
+T1 = "2026-11-25T12:00:00+00:00"  # 审计读数之后的生产同步下一拍
 SCHEMA_V72 = 72
 _DECISION = datetime(2026, 11, 25, 16, 0, tzinfo=UTC)
 
@@ -50,14 +51,16 @@ def duck_universe(rows: list[tuple[Any, ...]]) -> duckdb.DuckDBPyConnection:
     return con
 
 
-def sync(db, con, *, aliases=None, live_rows=None) -> mapping.MappingSyncStats:
+def sync(
+    db, con, *, aliases=None, live_rows=None, now: str = T0
+) -> mapping.MappingSyncStats:
     return mapping.sync_fixture_links(
         db,
         con,
         team_aliases=aliases,
         live_rows=live_rows,
         live_business_dates={BUSINESS_DATE},
-        now=T0,
+        now=now,
     )
 
 
@@ -315,9 +318,19 @@ def test_inventory_audit_classifies_by_evidence(db) -> None:
 
 
 def test_tasks_inventory_audit_apply_reverifies_whole_inventory(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CLI 面：--apply 全量重解析+独立结算核验后出报告，并附影响读口。"""
+    """CLI 面：--apply 全量重解析+独立结算核验后出报告，并附影响读口。
+
+    语料树自带（当期班空表）：只读路径不再替缺席的 checkpoint 建库——缺席
+    即当期班未知、报告降级，见 ``..._never_creates_the_corpus_tree``。"""
+    monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(tmp_path / "corpus"))
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        store.ensure_tree()
+    finally:
+        store.close()
     con = duck_universe(
         [
             ("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1),
@@ -483,6 +496,37 @@ def test_tasks_inventory_audit_rechecks_live_links_with_shift_rows(
     assert read_only["applied"] is None
     assert read_only["degraded"] is False
     assert _paths(read_only) == paths
+    con.close()
+
+
+def test_read_only_inventory_audit_never_creates_the_corpus_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只读审计不在语料树里建库：语料根缺席时，当期班读口走到底层会 ``mkdir``
+    并建出 ``checkpoint.db``——只读的 ``identity-audit`` 在语料树里留下目录和
+    库文件。修后只读路径见 checkpoint 库文件不存在就不建，当期班当未知、报告
+    降级；``--apply`` 照常（它本来就要写）。"""
+    missing = tmp_path / "no-corpus"
+    monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(missing))
+    con = duck_universe([("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1)])
+
+    @contextlib.contextmanager
+    def fake_anchor():
+        yield con
+
+    monkeypatch.setattr(tasks_mod, "corpus_anchor", fake_anchor)
+    with tasks_mod.task_conn() as conn:
+        fid = seed(conn, "真队", "真对手", "970001")
+
+    report = tasks_mod.identity_inventory_audit()
+    assert (report["applied"], report["degraded"]) == (None, True)
+    assert not missing.exists()
+
+    applied = tasks_mod.identity_inventory_audit(apply=True)
+    assert applied["applied"] is not None
+    assert (applied["degraded"], (missing / "checkpoint.db").exists()) == (False, True)
+    assert _paths(applied) == {fid: ("names", "confirmed")}
     con.close()
 
 
@@ -718,6 +762,93 @@ def _linked_on_sale_fixture(
     on_sale = _shift_row("live1", _ON_SALE_KICKOFF)
     assert sync(db, con, live_rows=[on_sale]).live_linked == 1
     return fid, on_sale
+
+
+def _universe_add(con: duckdb.DuckDBPyConnection, *rows: tuple[Any, ...]) -> None:
+    """已物化全集里加行（列同 ``duck_universe`` 的插入形态）。"""
+    for row in rows:
+        con.execute(
+            "INSERT INTO fixture_universe (sid, home, away, kickoff, home_goals,"
+            " away_goals) VALUES (?, ?, ?, ?::TIMESTAMP, ?, ?)",
+            row,
+        )
+
+
+def _fix_business_date(monkeypatch: pytest.MonkeyPatch, day: str) -> None:
+    """把当期业务日钉住（在售窗/扫描窗都不随墙钟漂）。"""
+    monkeypatch.setattr(fx_store, "beijing_business_date", lambda now=None: day)
+
+
+def test_literal_live_link_repointed_by_the_universe_is_live_unresolved(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """审查例①：在售字面链落定后，已物化全集出现同日同名的另一场——重解析
+    ``other_sid``。库里这条链的证据仍是字面名，不是别名依赖，不得落进
+    ``corroborated``。修前判据只认 ``unresolved``，这类链被兜底成
+    ``corroborated``。"""
+    _fix_business_date(monkeypatch, BUSINESS_DATE)
+    con = duck_universe([])
+    fid, on_sale = _linked_on_sale_fixture(db, con)
+    _universe_add(con, ("u1", "在售队", "在售对手", "2026-11-26 01:00:00", 1, 0))
+
+    report = identity_audit.review_links(db, con, live_rows=[on_sale])
+    assert _paths(report) == {fid: ("other_sid", "live_unresolved")}
+    assert report["summary"]["corroborated"] == 0
+    # 过渡读数：生产同步拿同一批输入跑一拍即改指，读数随之收敛
+    sync(db, con, live_rows=[on_sale], now=T1)
+    assert mapping.srct_identity(db, fid).sid == "u1"
+    after = identity_audit.review_links(db, con, live_rows=[on_sale])
+    assert (_paths(after), after["summary"]["live_unresolved"]) == (
+        {fid: ("names", "confirmed")},
+        0,
+    )
+    con.close()
+
+
+def test_literal_live_link_made_ambiguous_by_the_universe_is_live_unresolved(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """审查例②：全集出现两场同名不同开球——重解析 ``ambiguous_candidates``。
+    同例①，不是别名依赖，不进 ``corroborated``。"""
+    _fix_business_date(monkeypatch, BUSINESS_DATE)
+    con = duck_universe([])
+    fid, on_sale = _linked_on_sale_fixture(db, con)
+    _universe_add(
+        con,
+        ("u1", "在售队", "在售对手", "2026-11-26 02:00:00", 1, 0),
+        ("u2", "在售队", "在售对手", "2026-11-26 03:00:00", 0, 0),
+    )
+
+    report = identity_audit.review_links(db, con, live_rows=[on_sale])
+    assert _paths(report) == {fid: ("ambiguous_candidates", "live_unresolved")}
+    assert report["summary"]["corroborated"] == 0
+    # 过渡读数：生产同步拿同一批输入跑一拍即落歧义候选，读数随之离开本桶
+    sync(db, con, live_rows=[on_sale], now=T1)
+    assert mapping.srct_identity(db, fid).state == "ambiguous"
+    after = identity_audit.review_links(db, con, live_rows=[on_sale])
+    assert after["summary"]["live_unresolved"] == 0
+    con.close()
+
+
+def test_literal_live_link_outside_the_live_window_is_live_unresolved(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """审查例③：业务日滑到当期 +2 天——出了在售窗，审计不再查当期班，重解析
+    ``unresolved``。修前判据以在售窗为条件，这类链落进 ``corroborated``。"""
+    con = duck_universe([])
+    fid, on_sale = _linked_on_sale_fixture(db, con)
+    next_but_one = (date.fromisoformat(BUSINESS_DATE) + timedelta(days=2)).isoformat()
+    _fix_business_date(monkeypatch, next_but_one)
+
+    report = identity_audit.review_links(db, con, live_rows=[on_sale])
+    assert _paths(report) == {fid: ("unresolved", "live_unresolved")}
+    assert report["summary"]["corroborated"] == 0
+    # 过渡读数：生产同步按同一缺省窗跑一拍——窗外不兜底，已确认链撤除
+    mapping.sync_fixture_links(db, con, live_rows=[on_sale], now=T1)
+    assert mapping.srct_identity(db, fid).state == "unlinked"
+    after = identity_audit.review_links(db, con, live_rows=[on_sale])
+    assert (_paths(after), after["summary"]["live_unresolved"]) == ({}, 0)
+    con.close()
 
 
 def test_review_links_agrees_with_sync_on_default_live_window(
