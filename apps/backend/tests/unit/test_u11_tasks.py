@@ -8,7 +8,7 @@ bronze 缺席诚实降级；晨检项 28/29 三态（黄态勿虚警）。
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -459,8 +459,9 @@ def test_check_u11_readings_states(db: sqlite3.Connection) -> None:
     assert item.status == "degraded"
     assert "2026-W47" in item.detail
     assert "lottery-ann" in item.detail
-    # 陈旧：>8 天黄
-    stale = check_u11_readings(db, now=datetime(2026, 12, 5, 1, 5, tzinfo=UTC))
+    # 陈旧：>8 天黄。留痕时刻是真实墙钟写的——「现在」取相对真实钟的 9 天后，
+    # 不钉固定日历日（钉死会在真实时间追上留痕+8 天之后永远红）
+    stale = check_u11_readings(db, now=datetime.now(UTC) + timedelta(days=9))
     assert stale.status == "degraded"
     assert ">8 天线" in stale.detail
 
