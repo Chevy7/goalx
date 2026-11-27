@@ -119,26 +119,31 @@ uv run --no-sync python -m goalx_backend.cli set-alias <canonical> <alias>
 uv run --no-sync python -m goalx_backend.cli seed-demo         # 演示种子（拒绝写主库）
 ```
 
-身份（续修板，2026-11）——只读命令在前，两个写动作须人裁：
+身份（续修板，2026-11）——只读命令在前，三个写动作须人裁：
 
 ```bash
 uv run --no-sync python -m goalx_backend.cli identity-at --jc <官方MatchCode> [--at <ISO时刻>]  # 时点身份：as-of（当时可得）与当前（事后可知）并列 + 该时刻可见的体彩报价
 uv run --no-sync python -m goalx_backend.cli identity-closure                     # 七日结案窗：连续绿日/周末覆盖/完整生命周期/重起日
 uv run --no-sync python -m goalx_backend.cli identity-audit [--out 报告.json]      # 存量逐链判定 + 非自身 srct 别名出证
 uv run --no-sync python -m goalx_backend.cli identity-recompute [--out 报告.json]  # 库快照上强制全量重建，与生产逐 ID 对账（生产库零写入）
+uv run --no-sync python -m goalx_backend.cli identity-adjudicate --queue            # 研究面人工裁决：待裁队列（只读）
+# 方向裁决（写）：先对外核实再落账；撤销=同 subject 同 kind 落 withdraw 并 --supersedes <旧行 id>
+uv run --no-sync python -m goalx_backend.cli identity-adjudicate --apply --subject <官方MatchCode> \
+  --kind catalog_orientation --decision confirm --reason "<核实依据>" --evidence "<出处>" --by <人>
 ```
 
 - 日账证据件 `<语料根>/reports/batch5-observe/<封账日>.json`：08:50 出北京**昨日**的账；五道日门任一非零或缺证据即不绿，晨检项 32 读它（项 33 读供应链水位）。
 - `identity-audit --apply`（**写**）：先按当前可信别名全量重解析 + 独立结算核验，再出报告。本板上线后跑一次——旧的自动 `srct` 别名不再参与匹配，别名依赖的链降为候选；按报告 `disputed` / `unverified` 清单人工裁决，核实无误的经 `set-alias` 晋升为 manual 别名。
 - `identity-recompute --isolate`（**写**，显式运维动作）：把「发布为已确认、复算不再确认或另指」的运行面链降回候选并留版本事件；研究面差异只在报告里具名。复算里有任何一面没真算（降级：如 universe 读空、Bronze 缺席）时既不判对平也不隔离，报告与 CLI 摘要的 `degraded` 具名原因，结案门同样不开。**只在静默窗内跑 `--isolate`**：复算读的是**当下**的语料输入——输入在生产的上一拍（`mapping_sync` 每 30 分钟）之后又变了，正确的生产链也会显示成差异并被降回候选（下一拍才重新确认）。所以等 `mapping_sync` 那一拍跑完、且没有 silver/gold 重建在跑时再执行；报告未对平而 `degraded` 为空时，先看差异是不是输入漂移。
 报告落同目录 `recompute-<截至日>.json`，**最近一份未对平则结案门不开**（修正后连续窗重新起算）；降回的链在下一拍全量同步时按当前证据重新解析。
-- 方向裁决（研究库 v12，`identity-adjudicate`）：竞彩官方载荷里名字字段偶与赔率/赛果帧反序的场，名字判不出换向，只会显形为「名字同向 × 比分反向」的冲突（在 `identity-adjudicate --queue` 的结算冲突族里）。**先对外核实**再落账：
+- 方向裁决 `identity-adjudicate --apply --kind catalog_orientation`（**写**，研究库 v12）：竞彩官方载荷里名字字段偶与赔率/赛果帧反序的场，名字判不出换向，只显形为「名字同向 × 比分反向」的冲突——在 `--queue` 的结算冲突族里带 `mirrored_score` 旗。它也可能是**行政改判**（场上结果 vs 判罚结果），所以**先对外核实**再落账。对象须是身份面里已链的官方 ID；名字同向且同比分相符的行，裁决与行自身证据矛盾、不施加（留 `orientation_conflict`）。下一拍身份定拍随指纹重建并按换向归一。**本板上线后已核实、待落的 5 条**：1024339、1026099、1027027、1027133、1026306（依据：`docs/plans/srct-identity-followup-20261126/offline-recompute-20261127.md`「裁决取证」；这 5 场不进 HHAD Gold 面，落账的作用是恢复研究面标注、清掉待裁队列里的假冲突）。83544（2016 亚冠）是**行政改判**冲突，不落方向裁决。
+- **部署前只读核对**（研究库 v12 要重建裁决表 `jc_identity_adjudications`；任一不满足时 v12 在任何 DDL 之前具名报错并回滚，但之后每次打开研究库都会重试失败）：
+
   ```bash
-  uv run --no-sync python -m goalx_backend.cli identity-adjudicate --apply --subject <官方MatchCode> \
-    --kind catalog_orientation --decision confirm --reason "<核实依据>" --evidence "<出处>" --by <人>
+  sqlite3 "file:data/goalx-research.db?mode=ro" "PRAGMA foreign_key_check(jc_identity_adjudications); SELECT type, name FROM sqlite_master WHERE tbl_name='jc_identity_adjudications' AND type IN ('index','trigger'); SELECT name FROM sqlite_master WHERE type='view' AND sql LIKE '%jc_identity_adjudications%';"
   ```
-  下一拍身份定拍随指纹重建并按换向归一；撤销=同 subject 同 kind 落 `withdraw` 并 `--supersedes <旧行 id>`。
-  **本板上线后已核实、待落的 5 条**：1024339、1026099、1027027、1027133、1026306（依据：`.scratch/srct-identity-followup-20261126/offline-recompute-20261127.md`「裁决取证」）。83544（2016 亚冠）是**行政改判**冲突，不落方向裁决；要把它从待裁队列摘掉可落 `--kind settlement_conflict --decision confirm`。
+
+  期望：外键检查为空；对象恰为 `idx_adjudications_subject` 与 `jc_identity_adjudications_no_update` / `jc_identity_adjudications_no_delete`；视图为空。（2026-11-27 生产实测即此状态，账 1,422 行。）
 
 ## 4. 数据源（2026-11-06 现状）
 

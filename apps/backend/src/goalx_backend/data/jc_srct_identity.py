@@ -90,8 +90,10 @@ FACE_VERSION = "jc_srct_identity_v1"
 #: 官方完场作第二结算佐证源——JC 归档早于开奖的 unsettled 用 uniform
 #: 比分替代归档截面对账）；v7=续修批 2（主客方向由球队身份判定——
 #: 同向身份×反向比分=分歧 ``score_reversed``、身份对不上方向
-#: ``orientation_unknown``，不再用比分反推换向）
-FACE_VERSION_V2 = "jc_srct_catalog_v7"
+#: ``orientation_unknown``，不再用比分反推换向）；v8=续修裁决 2（人工方向裁决
+#: ``catalog_orientation`` 入面——名字判不出的换向经 confirm 按换向归一，
+#: 与行自身证据矛盾的不施加并标 ``orientation_conflict``）
+FACE_VERSION_V2 = "jc_srct_catalog_v8"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -968,19 +970,60 @@ def _annotate_linked_meta(meta: dict[str, Any], match: JcMatch) -> None:
         meta["settle_evidence"] = match.settle_evidence
 
 
+def _same_frame_score_agrees(match: JcMatch, target: UniverseMatch) -> bool:
+    """按同向对账比分相符、且比分非对称（对称比分在哪个方向都相符，不构成矛盾）。"""
+    check, _ = _score_check(match, target, ORIENTATION_SAME)
+    if check != "ok" or not match.score or ":" not in match.score:
+        return False
+    try:
+        jc_home, jc_away = (int(part) for part in match.score.split(":")[:2])
+    except ValueError:
+        return False
+    return jc_home != jc_away
+
+
+def _orient(
+    match: JcMatch,
+    target: UniverseMatch,
+    index: UniverseIndex,
+    harvest: Mapping[int, dict[str, set[str]]] | None,
+    ruling: sqlite3.Row | None,
+) -> tuple[str, dict[str, Any], bool]:
+    """
+    行的主客方向 → (方向, 方向相关的 meta, 人工方向裁决是否改了方向)。
+
+    缺省按球队身份判定（``orientation_of``）。生效的方向裁决（kind=
+    catalog_orientation 的 confirm）把方向判为反序——名字判不出的换向
+    （竞彩载荷的名字字段偶与赔率/赛果帧反序）。**不施加**于与行自身证据
+    矛盾的裁决：名字同向且同比分（非对称）相符——名字与赛果都否认换向，
+    多半是 subject 录错，留 ``meta.orientation_conflict`` 待复核。对称比分、
+    无可比比分、方向未知的行不构成矛盾，以裁决为准。
+    """
+    orientation = orientation_of(match, target, index.aliases, harvest)
+    if ruling is None or str(ruling["decision"]) != "confirm":
+        return orientation, {}, False
+    if orientation == ORIENTATION_SAME and _same_frame_score_agrees(match, target):
+        return orientation, {"orientation_conflict": True}, False
+    return (
+        ORIENTATION_REVERSED,
+        {"orientation_adjudicated": int(ruling["id"])},
+        orientation != ORIENTATION_REVERSED,  # 名字已判反序=裁决只是背书
+    )
+
+
 def _face_row(
     match: JcMatch,
     index: UniverseIndex,
     outcome: LinkOutcome,
     built_at: str,
     harvest: Mapping[int, dict[str, set[str]]] | None = None,
-    orientation_adj: sqlite3.Row | None = None,
+    ruling: sqlite3.Row | None = None,
 ) -> tuple[Any, ...]:
     """
     解析结果 → 表行（含挂因裁定的收尾分支）。
 
-    ``harvest``=本轮链接收获的变体对（定向用）；``orientation_adj``=该场
-    生效的方向裁决（kind=catalog_orientation）。
+    ``harvest``=本轮链接收获的变体对（定向用）；``ruling``=该场生效的方向裁决
+    （kind=catalog_orientation）。
     """
     target = index.by_sid.get(outcome.sid or "") if outcome.sid else None
     meta: dict[str, Any] = {"method": outcome.method} if outcome.method else {}
@@ -991,15 +1034,8 @@ def _face_row(
     if status == STATUS_LINKED and target is not None and outcome.method is not None:
         meta.pop("method", None)  # method 已有专列，meta 不重复
         _annotate_linked_meta(meta, match)
-        orientation = orientation_of(match, target, index.aliases, harvest)
-        if (
-            orientation_adj is not None
-            and str(orientation_adj["decision"]) == "confirm"
-        ):
-            # 人工方向裁决：确认该场竞彩盘口/赛果帧与源T 顺序相反——名字判
-            # 不出的换向（竞彩载荷的名字字段偶与帧反序）
-            orientation = ORIENTATION_REVERSED
-            meta["orientation_adjudicated"] = int(orientation_adj["id"])
+        orientation, ruling_meta, _ = _orient(match, target, index, harvest, ruling)
+        meta.update(ruling_meta)
         score_check, _ = _score_check(match, target, orientation)
         _annotate_orientation(meta, match, target, orientation, score_check)
     else:
@@ -1540,18 +1576,28 @@ def _strict_flag(
 # 人工裁决通道（批 5）：append-only 裁决账 → 目录面覆写消费
 
 
+KIND_CATALOG_LINK = "catalog_link"
+KIND_CATALOG_ORIENTATION = "catalog_orientation"
+
 #: 裁决词汇（研究库 v12 CHECK 同款；CLI choices 同源——SQL CHECK 字面量不可
-#: 导入，测试钉住两处相等）。``catalog_orientation``（v12）=方向裁决：
-#: confirm=人工确认该场竞彩盘口/赛果帧与源T 顺序相反，按换向归一。
+#: 导入，测试钉住 Python 词表逐项可写）
 ADJUDICATION_KINDS: tuple[str, ...] = (
-    "catalog_link",
+    KIND_CATALOG_LINK,
     "settlement_conflict",
     "dual_claim",
     "xg_pending",
     "admin_flag",
-    "catalog_orientation",
+    KIND_CATALOG_ORIENTATION,
 )
 ADJUDICATION_DECISIONS: tuple[str, ...] = ("confirm", "withdraw", "force_link", "defer")
+
+#: 物化会消费的裁决族（落账即触发重建；其余族只记账）：``catalog_link``=覆写
+#: 链本身（withdraw/force_link）；``catalog_orientation``=方向裁决（confirm=该场
+#: 竞彩盘口/赛果帧与源T 顺序相反——名字判不出的换向，按换向归一）
+MATERIALIZED_ADJUDICATION_KINDS: tuple[str, ...] = (
+    KIND_CATALOG_LINK,
+    KIND_CATALOG_ORIENTATION,
+)
 
 
 def record_adjudication(  # noqa: PLR0913
@@ -1590,6 +1636,15 @@ def record_adjudication(  # noqa: PLR0913
             raise ValueError(
                 f"修订链须同 subject 同 kind（目标 {target_desc} ≠ {subject}/{kind}）"
             )
+    if kind == KIND_CATALOG_ORIENTATION and decision == "confirm":
+        # subject 录错会把一条正确的行判成换向（对称比分/无比分时没有任何信号）：
+        # 对象须是身份面里已链的官方 ID
+        linked = rconn.execute(
+            "SELECT 1 FROM jc_srct_catalog WHERE jc_match_id = ? AND status = ?",
+            (subject, STATUS_LINKED),
+        ).fetchone()
+        if linked is None:
+            raise ValueError(f"方向裁决的对象须是身份面里已链的官方 ID: {subject}")
     cur = rconn.execute(
         """
         INSERT INTO jc_identity_adjudications
@@ -1622,9 +1677,10 @@ def load_active_adjudications(
     Subject → 生效裁决（最新非被取代行；kind 可筛）。
 
     「被取代」=存在 supersedes 指向自身的后续行；同 subject 多行取
-    decided_at 最新（并列取 id 大者——确定性）。消费口（物化覆写）须
-    ``kind='catalog_link'``——后落的记账族（xg_pending/defer）不得遮蔽
-    在先的目录覆写；队列摘除口径用全 kind。
+    decided_at 最新（并列取 id 大者——确定性）。消费口须按族筛
+    （``kind='catalog_link'`` 取链覆写、``kind='catalog_orientation'`` 取
+    方向裁决）——后落的记账族（xg_pending/defer）不得遮蔽在先的生效裁决；
+    队列摘除口径用全 kind。
     """
     rows = rconn.execute(
         """
@@ -1648,16 +1704,20 @@ def _adjudication_anchor(rconn: sqlite3.Connection) -> str:
     """
     裁决通道活跃集锚（count/max-id/最后时刻——落账必变）。
 
-    只计物化会消费的两族（catalog_link / catalog_orientation）；记账族落账
+    只计物化会消费的族（``MATERIALIZED_ADJUDICATION_KINDS``）；记账族落账
     不触发重建。
     """
     row = rconn.execute(
-        """
-        SELECT count(*) AS n, coalesce(max(id), 0) AS max_id,
-               coalesce(max(decided_at), '') AS last_at
-        FROM jc_identity_adjudications
-        WHERE kind IN ('catalog_link', 'catalog_orientation')
-        """
+        "".join(
+            (
+                "SELECT count(*) AS n, coalesce(max(id), 0) AS max_id,",
+                "       coalesce(max(decided_at), '') AS last_at",
+                " FROM jc_identity_adjudications WHERE kind IN (",
+                ",".join("?" for _ in MATERIALIZED_ADJUDICATION_KINDS),
+                ")",
+            )
+        ),
+        MATERIALIZED_ADJUDICATION_KINDS,
     ).fetchone()
     return f"{row['n']}:{row['max_id']}:{row['last_at']}"
 
@@ -1767,22 +1827,36 @@ def _forced_outcome(adj: sqlite3.Row) -> LinkOutcome:
     )
 
 
+#: 随链撤除一并剥除的方向标记（撤掉的链不得再带着方向/换向的结论）
+_ORIENTATION_META_KEYS = (
+    "league_free",
+    "orientation_swap",
+    "orientation_unknown",
+    "score_reversed",
+    "orientation_adjudicated",
+    "orientation_conflict",
+)
+
+
 def _apply_adjudication(
     row: tuple[Any, ...], strict: int | None, adj: sqlite3.Row
 ) -> tuple[tuple[Any, ...], int | None]:
     """
-    生效裁决覆写身份行（kind=catalog_link 才动行；其余 kind 只记账）。
+    生效裁决覆写身份行（只有 kind=catalog_link 在这里动行）。
+
+    方向裁决 catalog_orientation 在 ``_face_row`` 建行时已消费；其余 kind
+    只记账。
 
     withdraw → miss（cause=adjudication_withdrawn）：sid 摘除且目标侧
-    事实（home/away/kickoff/score_check/method/tier）一并剥除——miss 行
-    不得携带已撤链路的比对结果（correctness F-B）。force_link → linked
+    事实（home/away/kickoff/score_check/method/tier）与方向标记一并剥除
+    ——miss 行不得携带已撤链路的比对结果（correctness F-B）。force_link → linked
     （method=manual_adjudicated / tier=manual / strict=1——人工裁决恒可入
     严格消费，spec §一「尊重人工覆盖」）；行本身已由物化循环的先置生效
     （``_forced_outcome``）按裁决 sid 建出，此处只补 tier/strict 与记账。
     meta 追加裁决溯源（adjudication_id），原 meta 键保留（withdraw 另剥
-    league_free——那是被撤链路的解析旗）。
+    league_free 与方向标记——都是被撤链路的解析结果）。
     """
-    if str(adj["kind"]) != "catalog_link":
+    if str(adj["kind"]) != KIND_CATALOG_LINK:
         return row, strict
     decision = str(adj["decision"])
     mutable = list(row)
@@ -1794,7 +1868,8 @@ def _apply_adjudication(
         # tier(12), score_check(15)
         for col in (7, 8, 10, 11, 12, 15):
             mutable[col] = None
-        meta.pop("league_free", None)
+        for key in _ORIENTATION_META_KEYS:
+            meta.pop(key, None)
         mutable[_ROW_STATUS] = STATUS_MISS
         mutable[_ROW_CAUSE] = "adjudication_withdrawn"
         mutable[_ROW_META] = json.dumps(meta, ensure_ascii=False)
@@ -1838,6 +1913,51 @@ def _uniform_finals_anchor(
     return hashlib.sha256(
         json.dumps(sorted(uniform_finals.items())).encode()
     ).hexdigest()
+
+
+def _row_with_rulings(
+    match: JcMatch,
+    index: UniverseIndex,
+    outcome: LinkOutcome,
+    built_at: str,
+    harvest: Mapping[int, dict[str, set[str]]] | None,
+    *,
+    ruling: sqlite3.Row | None,
+    adj: sqlite3.Row | None,
+) -> tuple[tuple[Any, ...], int | None, bool]:
+    """
+    建行并施加两族生效裁决 → (行, strict, 是否有裁决实际改动了行)。
+
+    只计实际改行的裁决（批 5 correctness F7：无 sid 的 force_link 是记账
+    no-op；名字已判反序时方向裁决只是背书）——``adjudicated_rows`` 是行数。
+    """
+    touched = False
+    # force_link 目标先于行构建生效（票 09 重接）：只换 sid 的后置覆写
+    # 会把 league/home/away/kickoff/score_check 留在旧 sid 的值上——
+    # 撤链重接 14 mid 全踩此坑（score_check 陈旧 mismatch 污染真冲突账）。
+    # sid 缺于 universe 时 _face_row 的 target=None 路径自然置空目标侧
+    # 列（league_srct 落 JC 标签兜底，schema NOT NULL）。
+    if adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]:
+        outcome = _forced_outcome(adj)
+    row = _face_row(match, index, outcome, built_at, harvest=harvest, ruling=ruling)
+    target = index.by_sid.get(outcome.sid or "") if outcome.sid else None
+    if ruling is not None and target is not None:
+        touched = _orient(match, target, index, harvest, ruling)[2]
+    # v1 行序（_face_row 18 列）：…tier(12), status(13), cause(14),
+    # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
+    strict: int | None = None
+    if outcome.status == STATUS_LINKED:
+        strict = _strict_flag(
+            row[12],  # tier
+            row[15],  # score_check
+            league_free=bool((outcome.meta_extra or {}).get("league_free")),
+            alias_matched=bool((outcome.meta_extra or {}).get("alias_matched")),
+        )
+    if adj is not None:
+        before = (row, strict)
+        row, strict = _apply_adjudication(row, strict, adj)
+        touched = touched or (row, strict) != before
+    return row, strict, touched
 
 
 def materialize_jc_srct_catalog(
@@ -1914,8 +2034,8 @@ def materialize_jc_srct_catalog(
         if noop is not None:
             return noop
 
-    overrides = load_active_adjudications(rconn, kind="catalog_link")
-    swaps = load_active_adjudications(rconn, kind="catalog_orientation")
+    overrides = load_active_adjudications(rconn, kind=KIND_CATALOG_LINK)
+    rulings = load_active_adjudications(rconn, kind=KIND_CATALOG_ORIENTATION)
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
     # 定向看匹配器实际用到的身份：人工变体 ∪ 本轮链接收获的变体对（按球队 ID 锚定）
@@ -1930,44 +2050,19 @@ def materialize_jc_srct_catalog(
     }
 
     payload: list[tuple[Any, ...]] = []
-    adjudicated = 0
+    adjudicated_ids: set[str] = set()  # 被生效裁决实际改动的官方 ID
     for match in face:
-        outcome = outcomes[match.match_id]
-        adj = overrides.get(match.match_id)
-        # force_link 目标先于行构建生效（票 09 重接）：只换 sid 的后置覆写
-        # 会把 league/home/away/kickoff/score_check 留在旧 sid 的值上——
-        # 撤链重接 14 mid 全踩此坑（score_check 陈旧 mismatch 污染真冲突账）。
-        # sid 缺于 universe 时 _face_row 的 target=None 路径自然置空目标侧
-        # 列（league_srct 落 JC 标签兜底，schema NOT NULL）。
-        if adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]:
-            outcome = _forced_outcome(adj)
-        row = _face_row(
+        row, strict, touched = _row_with_rulings(
             match,
             index,
-            outcome,
+            outcomes[match.match_id],
             built_at,
-            harvest=harvest,
-            orientation_adj=swaps.get(match.match_id),
+            harvest,
+            ruling=rulings.get(match.match_id),
+            adj=overrides.get(match.match_id),
         )
-        adjudicated += int(
-            bool(row[_ROW_META])
-            and "orientation_adjudicated" in json.loads(str(row[_ROW_META]))
-        )  # 方向裁决生效=实际改行的裁决
-        # v1 行序（_face_row 18 列）：…tier(12), status(13), cause(14),
-        # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
-        strict: int | None = None
-        if outcome.status == STATUS_LINKED:
-            strict = _strict_flag(
-                row[12],  # tier
-                row[15],  # score_check
-                league_free=bool((outcome.meta_extra or {}).get("league_free")),
-                alias_matched=bool((outcome.meta_extra or {}).get("alias_matched")),
-            )
-        if adj is not None:
-            before = (row, strict)
-            row, strict = _apply_adjudication(row, strict, adj)
-            if (row, strict) != before:  # 只计实际改行的裁决（F7：无 sid 的
-                adjudicated += 1  # force_link 是记账 no-op，不算已裁）
+        if touched:
+            adjudicated_ids.add(match.match_id)
         payload.append(
             (
                 *row[:16],
@@ -2023,7 +2118,7 @@ def materialize_jc_srct_catalog(
                 "universe_rows": len(full_universe),
                 "universe_scoped_rows": len(scoped_universe),
                 "variants": len(variants),
-                "adjudicated_rows": adjudicated,
+                "adjudicated_rows": len(adjudicated_ids),
                 "built_at": built_at,
             }
         )

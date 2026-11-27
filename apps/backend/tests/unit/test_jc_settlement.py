@@ -165,7 +165,7 @@ def test_v3_numeric_score_without_settlement_is_unsettled(
     try:
         report = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
         assert (
-            report["face_version"] == "jc_srct_catalog_v7"
+            report["face_version"] == "jc_srct_catalog_v8"
         )  # v6=uniform 第二结算佐证源（v5=换向面标记）
         row = rconn.execute(
             "SELECT score_check, strict FROM jc_srct_catalog WHERE jc_match_id='800100'"

@@ -35,6 +35,7 @@ import hashlib
 import json
 import math
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -227,8 +228,56 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
     （tier3 单侧推导不入）∧ **strict=1**（tier4/league_free 派生链须
     结算比分佐证，批 1 语义）；审计计数含各排除分支。
     """
+    links, _swapped, audit = load_bridge_sets(bridge_path)
+    return links, audit
+
+
+def _read_bridge_rows(bridge_path: Path) -> tuple[list[sqlite3.Row], set[str]]:
+    """
+    同一连接、同一读事务内读目录的已链行与换向集。
+
+    分两个连接读，目录在两次读之间重建提交时，行会被纳入而不翻、或被翻而
+    刚失去标记——准入集与换向集必须出自同一份快照。
+    """
     conn = sqlite3.connect(f"file:{bridge_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN")
+        rows = conn.execute(
+            """
+            SELECT jc_match_id, sid, tier, score_check, strict, meta, method
+            FROM jc_srct_catalog
+            WHERE status = 'linked'
+            """
+        ).fetchall()
+        swapped = {
+            str(row[0])
+            for row in conn.execute(
+                """
+                SELECT jc_match_id FROM jc_srct_catalog
+                WHERE status = 'linked'
+                  AND json_extract(meta, '$.orientation_swap') = 1
+                """
+            )
+        }
+    finally:
+        conn.close()
+    return rows, swapped
+
+
+def load_bridge_sets(
+    bridge_path: Path,
+) -> tuple[dict[str, str], set[str], dict[str, int]]:
+    """目录准入链、换向集与审计计数（同一快照；HHAD 面构建用）。"""
+    rows, swapped = _read_bridge_rows(bridge_path)
+    links, audit = _admit_bridge_rows(rows)
+    return links, swapped, audit
+
+
+def _admit_bridge_rows(
+    rows: Sequence[sqlite3.Row],
+) -> tuple[dict[str, str], dict[str, int]]:
+    """准入判定：目录行 → (match_id → sid, 各排除分支的审计计数)。"""
     audit = {
         "bridge_linked": 0,
         "bridge_mismatch": 0,
@@ -240,16 +289,6 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
         "bridge_orientation_unknown": 0,
     }
     links: dict[str, str] = {}
-    try:
-        rows = conn.execute(
-            """
-            SELECT jc_match_id, sid, tier, score_check, strict, meta, method
-            FROM jc_srct_catalog
-            WHERE status = 'linked'
-            """
-        ).fetchall()
-    finally:
-        conn.close()
     for r in rows:
         audit["bridge_linked"] += 1
         manual = str(r["method"]) == "manual_adjudicated"
@@ -287,20 +326,7 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
 
 def load_bridge_swapped(bridge_path: Path) -> set[str]:
     """售向与规范 sid 主客互倒的 JC match_id 集（``meta.orientation_swap``）。"""
-    conn = sqlite3.connect(f"file:{bridge_path}?mode=ro", uri=True)
-    try:
-        return {
-            str(row[0])
-            for row in conn.execute(
-                """
-                SELECT jc_match_id FROM jc_srct_catalog
-                WHERE status = 'linked'
-                  AND json_extract(meta, '$.orientation_swap') = 1
-                """
-            )
-        }
-    finally:
-        conn.close()
+    return _read_bridge_rows(bridge_path)[1]
 
 
 def _resolve_duplicate_sid(
@@ -338,8 +364,7 @@ def build_jc_hhad_face_full(
     ``jc_match_id`` 升序）——旗与特征不脱钩。主客方向归一在决胜前逐链
     完成（``meta.orientation_swap`` 的链 H/A 与让球符号同翻）。
     """
-    links, audit = load_bridge_links(bridge_path)
-    swapped = load_bridge_swapped(bridge_path)
+    links, swapped, audit = load_bridge_sets(bridge_path)
     kickoffs = load_kickoffs(duck_con)
     ticks_by_mid = load_hhad_ticks(duck_con)
     audit |= {

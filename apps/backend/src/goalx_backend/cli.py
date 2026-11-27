@@ -1190,8 +1190,9 @@ def _cmd_identity_adjudicate(args: argparse.Namespace) -> None:
     批 5 人工裁决通道：``--queue`` 出待裁队列；落账须显式 ``--apply``。
 
     subject/kind/decision/reason/evidence/decided_by 全量必填（append-only
-    账，修订=``--supersedes`` 旧行 id）；``catalog_link`` 裁决随下一次
-    身份面物化入面（指纹触发重建）。发布负责人=用户。
+    账，修订=``--supersedes`` 旧行 id）；``catalog_link`` 与
+    ``catalog_orientation`` 裁决随下一次身份面物化入面（指纹触发重建）。
+    发布负责人=用户。
     """
     rconn = connect_research(args.db)
     try:
@@ -1219,17 +1220,20 @@ def _cmd_identity_adjudicate(args: argparse.Namespace) -> None:
             raise SystemExit(f"缺必填参数: {missing}")
         if args.decision == "force_link" and not args.sid:
             raise SystemExit("force_link 须 --sid（无目标 sid=记账 no-op，拒绝落账）")
-        adj_id = jc_srct_identity.record_adjudication(
-            rconn,
-            subject=args.subject,
-            kind=args.kind,
-            decision=args.decision,
-            sid=args.sid or None,
-            reason=args.reason,
-            evidence_ref=args.evidence,
-            decided_by=args.by,
-            supersedes=args.supersedes or None,
-        )
+        try:
+            adj_id = jc_srct_identity.record_adjudication(
+                rconn,
+                subject=args.subject,
+                kind=args.kind,
+                decision=args.decision,
+                sid=args.sid or None,
+                reason=args.reason,
+                evidence_ref=args.evidence,
+                decided_by=args.by,
+                supersedes=args.supersedes or None,
+            )
+        except ValueError as exc:  # 修订链/方向裁决对象的校验：用法错误而非栈
+            raise SystemExit(str(exc)) from None
         row = jc_srct_identity.adjudication_row(rconn, adj_id)
         sys.stdout.write(
             json.dumps(row, ensure_ascii=False, indent=2, default=str) + "\n"

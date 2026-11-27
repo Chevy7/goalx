@@ -2761,3 +2761,322 @@ def test_orientation_adjudication_confirms_a_swap_names_cannot_see(
     assert "orientation_swap" not in meta
     assert "orientation_adjudicated" not in meta
     rconn.close()
+
+
+def _ledger_v11_conn() -> sqlite3.Connection:
+    """v11 形态的研究库（v9 建的旧 CHECK），裁决账里带一条修订链。"""
+    conn = sqlite3.connect(":memory:")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.row_factory = sqlite3.Row
+    db._apply_chain(conn, db.RESEARCH_MIGRATIONS[:11])
+    conn.executemany(
+        "INSERT INTO jc_identity_adjudications (id, subject, kind, decision, sid,"
+        " reason, evidence_ref, decided_by, decided_at, supersedes)"
+        " VALUES (?, ?, ?, ?, NULL, 'r', 'e', 'me', ?, ?)",
+        [
+            (1, "900001", "catalog_link", "force_link", "2026-01-01", None),
+            (2, "900001", "catalog_link", "withdraw", "2026-01-02", 1),
+        ],
+    )
+    conn.commit()
+    return conn
+
+
+def _assert_ledger_untouched(conn: sqlite3.Connection) -> None:
+    assert (
+        conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 11
+    )
+    rows = conn.execute(
+        "SELECT id, subject, decision, supersedes FROM jc_identity_adjudications"
+        " ORDER BY id"
+    ).fetchall()
+    assert [tuple(r) for r in rows] == [
+        (1, "900001", "force_link", None),
+        (2, "900001", "withdraw", 1),
+    ]
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+        conn.execute("DELETE FROM jc_identity_adjudications WHERE id = 2")
+
+
+@pytest.mark.parametrize(
+    ("setup", "teardown", "named"),
+    [
+        (
+            "CREATE VIEW led_v AS SELECT id FROM jc_identity_adjudications",
+            "DROP VIEW led_v",
+            "led_v",
+        ),
+        (
+            "CREATE TRIGGER ledger_custom BEFORE UPDATE ON jc_identity_adjudications"
+            " BEGIN SELECT 1; END",
+            "DROP TRIGGER ledger_custom",
+            "ledger_custom",
+        ),
+    ],
+)
+def test_research_v12_refuses_to_rebuild_over_foreign_schema_state(
+    setup: str, teardown: str, named: str
+) -> None:
+    """v12 预检：有视图引用裁决账、或账上有本模块之外建的触发器/索引时，任何
+    DDL 之前具名报错——RENAME 会在旧表已删后撞上视图，库外对象会随旧表被
+    静默丢弃。原表、行、触发器原样；障碍移除后同一库可正常升级。"""
+    conn = _ledger_v11_conn()
+    conn.execute(setup)
+    with pytest.raises(RuntimeError, match=named):
+        db._apply_chain(conn, db.RESEARCH_MIGRATIONS)
+    _assert_ledger_untouched(conn)
+    conn.execute(teardown)
+    db._apply_chain(conn, db.RESEARCH_MIGRATIONS)
+    assert db.migrate_research(conn) == len(db.RESEARCH_MIGRATIONS)
+    assert [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT id, decision, supersedes FROM jc_identity_adjudications ORDER BY id"
+        )
+    ] == [(1, "force_link", None), (2, "withdraw", 1)]
+    conn.close()
+
+
+def test_research_v12_refuses_dangling_supersedes() -> None:
+    """外键关闭期间混入的悬空 supersedes：搬行会撞外键——预检先具名报错，原表原样。"""
+    conn = sqlite3.connect(":memory:")  # 外键默认关闭
+    conn.row_factory = sqlite3.Row
+    db._apply_chain(conn, db.RESEARCH_MIGRATIONS[:11])
+    conn.execute(
+        "INSERT INTO jc_identity_adjudications (id, subject, kind, decision,"
+        " reason, evidence_ref, decided_by, decided_at, supersedes)"
+        " VALUES (1, 's', 'xg_pending', 'defer', 'r', 'e', 'me', 't', 999)"
+    )
+    conn.commit()
+    with pytest.raises(RuntimeError, match="外键违例"):
+        db._apply_chain(conn, db.RESEARCH_MIGRATIONS)
+    assert (
+        conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 11
+    )
+    assert (
+        conn.execute("SELECT count(*) FROM jc_identity_adjudications").fetchone()[0]
+        == 1
+    )
+    conn.close()
+
+
+def test_ledger_supersedes_index_after_fresh_chain_and_upgrade() -> None:
+    """supersedes 是自引用外键的子键：建索引后 DROP 的隐式 DELETE 与生效裁决的
+    关联探测才走索引（否则外键开启下逐行全表扫描、持写锁）。"""
+    fresh = sqlite3.connect(":memory:")
+    fresh.row_factory = sqlite3.Row
+    db.migrate_research(fresh)
+    upgraded = _ledger_v11_conn()
+    db._apply_chain(upgraded, db.RESEARCH_MIGRATIONS)
+    for conn in (fresh, upgraded):
+        plan = " ".join(
+            str(row[3])
+            for row in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT 1 FROM jc_identity_adjudications"
+                " WHERE supersedes = ?",
+                (1,),
+            )
+        )
+        assert "idx_adjudications_supersedes" in plan
+    conn.close()
+    fresh.close()
+
+
+def _mirrored_fixture(
+    root: Path, *, jc_score: str, home_goals: int, away_goals: int
+) -> tuple[CorpusStore, duckdb.DuckDBPyConnection, sqlite3.Connection, Path]:
+    """名字同序的一场（竞彩 甲队–乙队 = 源T 甲队–乙队），比分由参数给。"""
+    store = CorpusStore(root / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900061",
+        home="甲队",
+        away="乙队",
+        kickoff="2026-05-17 20:00:00",
+        league="瑞典超",
+        home_goals=home_goals,
+        away_goals=away_goals,
+    )
+    seed_jc(
+        store,
+        "800061",
+        home="甲队",
+        away="乙队",
+        league="瑞超",
+        home_id=91,
+        away_id=92,
+        dates=["2026-05-17"],
+        score=jc_score,
+    )
+    bridge = root / "research.db"
+    rconn = db.connect_research(bridge)
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    return store, duck_con, rconn, bridge
+
+
+def _confirm_orientation(rconn: sqlite3.Connection, subject: str = "800061") -> int:
+    return ib.record_adjudication(
+        rconn,
+        subject=subject,
+        kind=ib.KIND_CATALOG_ORIENTATION,
+        decision="confirm",
+        reason="盘口/赛果帧与源T 顺序相反（已核实）",
+        evidence_ref="test",
+        decided_by="user",
+    )
+
+
+def test_orientation_ruling_is_not_applied_when_the_row_contradicts_it(
+    tmp_path: Path,
+) -> None:
+    """subject 录错时的护栏：名字同向且同比分（非对称）相符的行——名字与赛果
+    都否认换向——方向裁决不施加，留 orientation_conflict 待复核，行保持原样
+    （仍入 HHAD 桥、不翻）。对称比分在哪个方向都相符，不构成矛盾：以裁决为准。"""
+    from goalx_backend.data.jc_hhad_features import load_bridge_sets
+
+    store, duck_con, rconn, bridge = _mirrored_fixture(
+        tmp_path, jc_score="1:0", home_goals=1, away_goals=0
+    )
+    _confirm_orientation(rconn)
+    report = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800061")
+    meta = json.loads(str(row["meta"]))
+    assert report["adjudicated_rows"] == 0
+    assert (row["score_check"], row["strict"]) == ("ok", 1)
+    assert meta["orientation_conflict"] is True
+    assert "orientation_swap" not in meta
+    links, swapped, _audit = load_bridge_sets(bridge)
+    assert (links["800061"], "800061" in swapped) == ("900061", False)
+    rconn.close()
+
+    store, duck_con, rconn, _bridge = _mirrored_fixture(
+        tmp_path / "symmetric", jc_score="1:1", home_goals=1, away_goals=1
+    )
+    adj = _confirm_orientation(rconn)
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    row = v2row(rconn, "800061")
+    meta = json.loads(str(row["meta"]))
+    assert (row["score_check"], meta["orientation_swap"]) == ("ok", True)
+    assert meta["orientation_adjudicated"] == adj
+    rconn.close()
+
+
+def test_orientation_ruling_needs_a_linked_subject_and_counts_rows(
+    tmp_path: Path,
+) -> None:
+    """落账护栏：方向裁决的对象须是身份面里已链的官方 ID（录错的 subject 当场
+    拒绝）。adjudicated_rows 是被裁决改动的**行数**：同一行叠加链撤除只计一次；
+    名字本就反序的行，方向裁决只是背书、不另计；撤链的 miss 行不带方向标记。"""
+    from goalx_backend.data.jc_hhad_features import load_bridge_sets
+
+    store, duck_con, rconn, _bridge = _mirrored_fixture(
+        tmp_path, jc_score="0:1", home_goals=1, away_goals=0
+    )
+    with pytest.raises(ValueError, match="已链的官方 ID"):
+        _confirm_orientation(rconn, subject="000000")
+    _confirm_orientation(rconn)
+    ib.record_adjudication(
+        rconn,
+        subject="800061",
+        kind=ib.KIND_CATALOG_LINK,
+        decision="withdraw",
+        reason="撤链",
+        evidence_ref="test",
+        decided_by="user",
+    )
+    report = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    assert report["adjudicated_rows"] == 1
+    row = v2row(rconn, "800061")
+    assert (row["status"], row["sid"]) == ("miss", None)
+    stale = {"orientation_swap", "orientation_adjudicated"}
+    assert not stale & set(json.loads(str(row["meta"])))
+    rconn.close()
+
+    # 名字本就反序：按名字已判换向，方向裁决只是背书
+    names_reversed = tmp_path / "names-reversed"
+    store = CorpusStore(names_reversed / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    seed_catalog(
+        duck_con,
+        "900062",
+        home="乙队",
+        away="甲队",
+        kickoff="2026-05-17 20:00:00",
+        league="瑞典超",
+        home_goals=0,
+        away_goals=1,
+    )
+    seed_jc(
+        store,
+        "800062",
+        home="甲队",
+        away="乙队",
+        league="瑞超",
+        home_id=91,
+        away_id=92,
+        dates=["2026-05-17"],
+        score="1:0",
+    )
+    bridge = names_reversed / "research.db"
+    rconn = db.connect_research(bridge)
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    # 名字反序的行只能靠人工强制链入面（强制链本身计一次改行）
+    ib.record_adjudication(
+        rconn,
+        subject="800062",
+        kind=ib.KIND_CATALOG_LINK,
+        decision="force_link",
+        sid="900062",
+        reason="名字互倒的人工强制链",
+        evidence_ref="test",
+        decided_by="user",
+    )
+    without = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    adj = _confirm_orientation(rconn, subject="800062")
+    endorsed = ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    meta = json.loads(str(v2row(rconn, "800062")["meta"]))
+    assert (endorsed["adjudicated_rows"], without["adjudicated_rows"]) == (1, 1)
+    assert (meta["orientation_swap"], meta["orientation_adjudicated"]) == (True, adj)
+    assert "800062" in load_bridge_sets(bridge)[1]
+    rconn.close()
+
+
+def test_adjudication_queue_flags_mirrored_score_conflicts(tmp_path: Path) -> None:
+    """待裁队列：名字同向而比分恰好镜像的冲突带 mirrored_score 旗——复核者据此
+    分辨「可能是竞彩盘口/赛果帧反序」与普通结算冲突。"""
+    from goalx_backend.data import identity_repair
+
+    _store, duck_con, rconn, _bridge = _mirrored_fixture(
+        tmp_path, jc_score="0:1", home_goals=1, away_goals=0
+    )
+    seed_catalog(  # 普通结算冲突：比分不同但不是镜像
+        duck_con,
+        "900063",
+        home="丙队",
+        away="丁队",
+        kickoff="2026-05-18 20:00:00",
+        league="瑞典超",
+        home_goals=1,
+        away_goals=0,
+    )
+    seed_jc(
+        _store,
+        "800063",
+        home="丙队",
+        away="丁队",
+        league="瑞超",
+        home_id=93,
+        away_id=94,
+        dates=["2026-05-18"],
+        score="2:0",
+    )
+    ib.materialize_jc_srct_catalog(rconn, _store, duck_con)
+    queue = identity_repair.adjudication_queue(rconn)
+    assert [
+        (item["subject"], item["mirrored_score"])
+        for item in queue["settlement_conflict_review"]
+    ] == [("800061", True), ("800063", False)]
+    rconn.close()

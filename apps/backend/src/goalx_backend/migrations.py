@@ -4801,18 +4801,43 @@ def _apply_research_v8(conn: sqlite3.Connection) -> None:
     )
 
 
+#: 裁决账上由本模块建的全部对象——v12 重建表的预检据此识别库外所建的索引/
+#: 触发器（它们会随旧表被删且不被重建，宁可不动）
+_ADJUDICATION_LEDGER_TABLE = "jc_identity_adjudications"
+_ADJUDICATION_LEDGER_OBJECTS = frozenset(
+    {
+        "idx_adjudications_subject",
+        "idx_adjudications_supersedes",
+        "jc_identity_adjudications_no_update",
+        "jc_identity_adjudications_no_delete",
+    }
+)
+
+
 def _adjudication_ledger_objects(conn: sqlite3.Connection) -> None:
-    """裁决账的索引与 append-only 触发器（v9 建表与 v12 重建表共用同一份 DDL）。"""
+    """
+    裁决账的索引与 append-only 触发器（v9 建表与 v12 重建表共用同一份 DDL）。
+
+    ``supersedes`` 是自引用外键的子键：不建索引时，外键开启下 DROP TABLE
+    的隐式 DELETE 对它逐行全表扫描（实测 16k 行 4–8s，全程持写锁）；生效
+    裁决的关联探测（``b.supersedes = a.id``）同样是全表扫描。
+    """
     conn.execute(
         """
         CREATE INDEX IF NOT EXISTS idx_adjudications_subject
         ON jc_identity_adjudications(subject, decided_at)
         """
     )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_adjudications_supersedes
+        ON jc_identity_adjudications(supersedes)
+        """
+    )
     for trigger in ("UPDATE", "DELETE"):
         conn.execute(
             f"""
-            CREATE TRIGGER jc_identity_adjudications_no_{trigger.lower()}
+            CREATE TRIGGER IF NOT EXISTS jc_identity_adjudications_no_{trigger.lower()}
             BEFORE {trigger} ON jc_identity_adjudications
             BEGIN SELECT RAISE(ABORT, 'jc_identity_adjudications is append-only'); END
             """
@@ -4827,6 +4852,8 @@ def _apply_research_v9(conn: sqlite3.Connection) -> None:
     对错误人工裁决追加可追溯的修订」）。消费口=目录物化（kind='catalog_link'
     的 withdraw/force_link 覆写身份行）；金侧待裁（xg_pending/admin_flag）
     记账不自动消费——裁定后随对应面独立落法。SQL 归 data/jc_srct_identity。
+    kind 词表在 v12 扩了「方向」族 ``catalog_orientation``（物化消费：confirm
+    =该行按换向归一）——CHECK 是表定义的一部分，v12 重建表来扩。
     """
     conn.execute(
         """
@@ -4897,6 +4924,56 @@ def _apply_research_v11(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE jc_srct_catalog ADD COLUMN confirmed_at TEXT")
 
 
+def _assert_ledger_rebuildable(conn: sqlite3.Connection) -> None:
+    """
+    重建裁决表的前置核对（任何一项不满足即具名报错，整笔回滚、原表不动）。
+
+    迁移在事务内；但报错后每次打开研究库都会重试并再次失败，所以部署前先用
+    RUNBOOK 的只读核对过一遍。
+
+    - 外键违例（如外键关闭期间混入的悬空 ``supersedes``）会让搬行失败；
+    - 引用本表的视图会让 ``ALTER TABLE RENAME`` 在旧表已删之后失败；
+    - 本模块之外建的索引/触发器会随旧表被删且不被重建——宁可不动。
+
+    全库里与本题无关的坏视图不在预检之列：它们同样会让 RENAME 失败，由
+    事务回滚兜住，错误信息里带视图名。
+    """
+    table = _ADJUDICATION_LEDGER_TABLE
+    broken = conn.execute(f"PRAGMA foreign_key_check({table})").fetchall()
+    if broken:
+        raise RuntimeError(
+            " ".join(
+                (
+                    f"{table} 外键违例 {len(broken)} 行（首行 {tuple(broken[0])}）：",
+                    "先修复再升级",
+                )
+            )
+        )
+    objects = conn.execute(
+        """
+        SELECT type, name FROM sqlite_master
+        WHERE tbl_name = ? AND type IN ('index', 'trigger')
+        """,
+        (table,),
+    ).fetchall()
+    outsiders = sorted(
+        f"{kind} {name}"
+        for kind, name in objects
+        if str(name) not in _ADJUDICATION_LEDGER_OBJECTS
+    )
+    if outsiders:
+        raise RuntimeError(
+            f"{table} 上有本模块之外建的对象，重建会丢弃：{', '.join(outsiders)}"
+        )
+    views = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'view' AND sql LIKE ?",
+        (f"%{table}%",),
+    ).fetchall()
+    if views:
+        names = ", ".join(str(view[0]) for view in views)
+        raise RuntimeError(f"有视图引用 {table}，重建时 RENAME 会失败：{names}")
+
+
 def _apply_research_v12(conn: sqlite3.Connection) -> None:
     """
     研究库 v12：裁决账加「方向」族 ``catalog_orientation``（续修裁决 2）。
@@ -4911,10 +4988,19 @@ def _apply_research_v12(conn: sqlite3.Connection) -> None:
     """
     current = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-        ("jc_identity_adjudications",),
+        (_ADJUDICATION_LEDGER_TABLE,),
     ).fetchone()
     if current is None or "catalog_orientation" in str(current[0]):
         return  # 已是 v12 形态（或表缺席——非本迁移职责，交给建表迁移）
+    _assert_ledger_rebuildable(conn)
+    # 先给旧表的自引用子键建索引：外键开启时 DROP 的隐式 DELETE 否则是
+    # 逐行全表扫描（持研究库写锁）
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_adjudications_supersedes
+        ON jc_identity_adjudications(supersedes)
+        """
+    )
     conn.execute(
         """
         CREATE TABLE jc_identity_adjudications_new (

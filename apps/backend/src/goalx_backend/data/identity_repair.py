@@ -591,11 +591,16 @@ def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
             "home_jc": r["home_jc"],
             "away_jc": r["away_jc"],
             "score_check": r["score_check"],
+            # 名字同向而比分恰好镜像：可能是竞彩盘口/赛果帧反序（经人工方向
+            # 裁决归一），也可能是行政改判——先对外核实再裁
+            "mirrored_score": bool(
+                json.loads(str(r["meta"] or "{}")).get("score_reversed")
+            ),
             "evidence": "evidence/settlement-batch2.json (settled_mismatches)",
         }
         for r in rconn.execute(
             """
-            SELECT jc_match_id, sid, home_jc, away_jc, score_check
+            SELECT jc_match_id, sid, home_jc, away_jc, score_check, meta
             FROM jc_srct_catalog
             WHERE status = 'linked' AND score_check = 'mismatch'
             ORDER BY jc_match_id
@@ -642,7 +647,8 @@ def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
         "dual_claim_review": dual_claims,
         "gold_pending": gold_pending,
         "channel": (
-            "jc_identity_adjudications（研究库 v9，append-only；"
-            "CLI identity-adjudicate 落账，catalog_link 裁决随重建入面）"
+            "jc_identity_adjudications（研究库 v9 起 append-only；CLI "
+            "identity-adjudicate 落账——catalog_link 裁决随重建入面，"
+            "catalog_orientation 方向裁决随重建入面）"
         ),
     }

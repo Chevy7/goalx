@@ -63,7 +63,7 @@ def _seed_bridge(path: Path) -> None:
             "INSERT INTO jc_srct_catalog_state"
             " (id, input_fingerprint, last_run_at, last_build_at, stats)"
             " VALUES (1, 'fp', ?, ?, ?)",
-            (T_BUILD, T_BUILD, '{"face_version": "jc_srct_catalog_v7"}'),
+            (T_BUILD, T_BUILD, '{"face_version": "jc_srct_catalog_v8"}'),
         )
         rconn.commit()
     finally:
@@ -115,7 +115,7 @@ def _hhad_stub(**overrides: Any) -> dict[str, Any]:
     return {
         "built_at": T_BUILD,
         "rows": 0,
-        "bridge_face": "jc_srct_catalog_v7",
+        "bridge_face": "jc_srct_catalog_v8",
         "face_digest": "deadbeef",
         "audit": {"orientation_flips": 3},
         **overrides,
@@ -136,12 +136,12 @@ def test_identity_reconcile_records_bridge_and_hhad_gold(tmp_path, monkeypatch) 
     ledger = _ledger(settings)
     assert set(ledger) == {("jc_srct_catalog", "built"), ("jc_hhad_close", "built")}
     inputs = json.loads(ledger[("jc_hhad_close", "built")]["inputs"])
-    assert inputs["bridge_face"] == "jc_srct_catalog_v7"  # 用的是这一版桥
+    assert inputs["bridge_face"] == "jc_srct_catalog_v8"  # 用的是这一版桥
     assert inputs["orientation_flips"] == 3
     assert inputs["bridge_built_at"] == T_BUILD
     bridge_inputs = json.loads(ledger[("jc_srct_catalog", "built")]["inputs"])
     assert bridge_inputs == {
-        "face_version": "jc_srct_catalog_v7",
+        "face_version": "jc_srct_catalog_v8",
         "built_at": T_BUILD,
         "last_run_at": T_BUILD,
         "next_run_at": "next:15 8,13 * * *",  # 下一可运行时点随账留痕
@@ -316,11 +316,11 @@ def test_catalog_state_reads_run_and_build_timestamps(tmp_path) -> None:
             " (id, input_fingerprint, last_run_at, last_build_at, stats)"
             " VALUES (1, 'fp', '2026-11-26T13:15:35+00:00',"
             " '2026-11-26T05:15:35+00:00', ?)",
-            ('{"face_version": "jc_srct_catalog_v7"}',),
+            ('{"face_version": "jc_srct_catalog_v8"}',),
         )
         rconn.commit()
         assert tasks.jc_srct_identity.catalog_state(rconn) == {
-            "face_version": "jc_srct_catalog_v7",
+            "face_version": "jc_srct_catalog_v8",
             "built_at": "2026-11-26T05:15:35+00:00",
             "last_run_at": "2026-11-26T13:15:35+00:00",
         }

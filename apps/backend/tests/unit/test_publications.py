@@ -18,7 +18,7 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc_silver, srct
 from goalx_backend.db import connect, migrate
 
-BRIDGE = {"face_version": "jc_srct_catalog_v7", "built_at": "2026-11-26T05:15:35+00:00"}
+BRIDGE = {"face_version": "jc_srct_catalog_v8", "built_at": "2026-11-26T05:15:35+00:00"}
 DEEP = srct.deep_endpoint_datasets()  # 深端点全集（升深判据同源）
 
 
