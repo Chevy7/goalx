@@ -68,6 +68,7 @@ from goalx_backend.data import (
     today,
 )
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import pool as pool_store
 from goalx_backend.data import results as rs
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import (
@@ -2874,6 +2875,29 @@ def _understat_summary(row: sqlite3.Row | None) -> dict[str, object]:
         "last_run_at": str(row["observed_at"]) if row else None,
         "last_run_failed": int(row["failed"]) if row else None,
     }
+
+
+def identity_adjudication_queue(
+    *, research_db: str = "", settings: Settings | None = None
+) -> dict[str, Any]:
+    """
+    待裁队列（``identity-adjudicate --queue``）：足彩名单序取自运行库。
+
+    名单序（运行库 ``pool_matches`` 按竞彩 matchId 列主客）= 竞彩赔率/赛果
+    帧序，是方向裁决的第一来源；队列本体在研究库。运行库走只读连接——
+    缺席或未迁移即报错，不静默降级成「无候选」。
+    """
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        pool_orders = pool_store.pool_match_orders(conn)
+    finally:
+        conn.close()
+    rconn = connect_research(research_db)
+    try:
+        return identity_repair.adjudication_queue(rconn, pool_orders=pool_orders)
+    finally:
+        rconn.close()
 
 
 def identity_closure(*, now: datetime | None = None) -> dict[str, Any]:

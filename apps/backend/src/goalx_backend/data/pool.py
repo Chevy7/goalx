@@ -561,6 +561,30 @@ def market_period_nos(conn: sqlite3.Connection, market_code: str) -> list[str]:
     return [str(row["period_no"]) for row in rows]
 
 
+def pool_match_orders(conn: sqlite3.Connection) -> dict[str, list[tuple[str, str]]]:
+    """
+    足彩官方名单按竞彩 matchId 列的主客序（只读；身份裁决队列的方向证据）。
+
+    ``{source_match_id: [(home_team, away_team), ...]}``：同一场进多期/多玩法
+    只留互异的主客对并排序——跨期序不一致时都保留，不替调用方挑。名单序 =
+    竞彩赔率/赛果帧序，比的是 SP 载荷的名字字段；匹配在研究侧纯函数里做，
+    本函数只出名单。
+    """
+    orders: dict[str, list[tuple[str, str]]] = {}
+    for row in conn.execute(
+        """
+        SELECT DISTINCT source_match_id, home_team, away_team
+        FROM pool_matches
+        WHERE source_match_id IS NOT NULL
+        ORDER BY source_match_id, home_team, away_team
+        """
+    ):
+        orders.setdefault(str(row["source_match_id"]), []).append(
+            (str(row["home_team"]), str(row["away_team"]))
+        )
+    return orders
+
+
 def pool_state_counts(conn: sqlite3.Connection) -> tuple[int, int]:
     """（已发布结构期数, 其中滚存携带期数）——S5 周报存量摘要。"""
     row = conn.execute(

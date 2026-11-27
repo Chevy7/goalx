@@ -3080,3 +3080,339 @@ def test_adjudication_queue_flags_mirrored_score_conflicts(tmp_path: Path) -> No
         for item in queue["settlement_conflict_review"]
     ] == [("800061", True), ("800063", False)]
     rconn.close()
+
+
+# ---------------------------------------------------------------------------
+# 方向审计（票 01 路线 C 第一步）：足彩官方名单序 = 竞彩帧序，进裁决队列
+
+
+@pytest.mark.parametrize(
+    ("home_jc", "away_jc", "pool_orders", "expected"),
+    [
+        ("新西兰国奥", "法国国奥", [("新西兰国奥", "法国国奥")], "same"),
+        ("新西兰国奥", "法国国奥", [("法国国奥", "新西兰国奥")], "reversed"),
+        ("洛里昂", "里昂", [("洛里昂", "里昂")], "ambiguous"),
+        ("甲队", "乙队", [("丙队", "丁队")], "other"),
+        ("甲队", "乙队", [], "absent"),
+    ],
+)
+def test_pool_order_verdict_five_outcomes(
+    home_jc: str,
+    away_jc: str,
+    pool_orders: list[tuple[str, str]],
+    expected: str,
+) -> None:
+    """名单序判定五值：same / reversed / ambiguous（洛里昂–里昂型：两个方向都
+    匹配上）/ other（名字比不上）/ absent（该 matchId 不在名单）。"""
+    from goalx_backend.data.identity_repair import pool_order_verdict
+
+    assert pool_order_verdict(home_jc, away_jc, pool_orders) == expected
+
+
+def test_pool_order_verdict_flags_the_known_frame_reversed_match() -> None:
+    """真实样本 1026306（2024-07-31 奥运男足）：竞彩名字「新西兰国奥–法国国奥」，
+    足彩名单「法国国奥–新西兰国奥」（=帧序，法国 3:0 胜）→ reversed。"""
+    from goalx_backend.data.identity_repair import pool_order_verdict
+
+    assert (
+        pool_order_verdict("新西兰国奥", "法国国奥", [("法国国奥", "新西兰国奥")])
+        == "reversed"
+    )
+
+
+def test_pool_order_verdict_ports_the_research_matching_rules() -> None:
+    """匹配规则原样移植研究脚本 pool_census.py：norm 去空白/间隔号/连字符/点/
+    括号，缩写包含（「荷兰」⊂「荷兰U21」）；空名不判；跨期名单序翻转=ambiguous。"""
+    from goalx_backend.data.identity_repair import pool_order_verdict
+
+    assert (
+        pool_order_verdict("黎巴嫩", "澳大利亚", [("黎巴嫩(中)", "澳大利亚")]) == "same"
+    )
+    assert pool_order_verdict("荷兰U21", "法国U21", [("荷兰", "法国")]) == "same"
+    assert pool_order_verdict("荷兰U21", "法国U21", [("法国", "荷兰")]) == "reversed"
+    assert pool_order_verdict("", "乙队", [("甲队", "乙队")]) == "other"
+    assert (
+        pool_order_verdict("甲队", "乙队", [("乙队", "甲队"), ("甲队", "乙队")])
+        == "ambiguous"
+    )
+
+
+# (match_id, sid, 竞彩=源T 主客, 竞彩比分, 源T 比分, 名单所列主客；None=不在名单)
+_ROSTER_CASES: tuple[
+    tuple[str, str, tuple[str, str], str, tuple[int, int], tuple[str, str] | None],
+    ...,
+] = (
+    # 帧反转原型：名字同序 × 比分镜像 × 名单反序
+    (
+        "800071",
+        "900071",
+        ("新西兰国奥", "法国国奥"),
+        "0:3",
+        (3, 0),
+        ("法国国奥", "新西兰国奥"),
+    ),
+    # 行政改判型：名字同序 × 比分镜像，但名单同序（帧正向，不能翻）
+    ("800072", "900072", ("甲队", "乙队"), "0:1", (1, 0), ("甲队", "乙队")),
+    # 比分对称测不出、名单反序才显形的一类
+    ("800073", "900073", ("丙队", "丁队"), "1:1", (1, 1), ("丁队", "丙队")),
+    ("800074", "900074", ("戊队", "己队"), "1:1", (1, 1), ("己队", "戊队")),
+    ("800075", "900075", ("庚队", "辛队"), "0:3", (3, 0), None),
+    ("800076", "900076", ("壬队", "癸队"), "0:1", (1, 0), ("子队", "丑队")),
+    ("800077", "900077", ("洛里昂", "里昂"), "1:1", (1, 1), ("洛里昂", "里昂")),
+    ("800078", "900078", ("寅队", "卯队"), "2:0", (1, 0), ("寅队", "卯队")),
+    ("800079", "900079", ("辰队", "巳队"), "1:1", (1, 1), ("巳队", "辰队")),
+    ("800080", "900080", ("午队", "未队"), "0:3", (3, 0), ("未队", "午队")),
+    # 双挂两笔（下一行的 800082 同对阵同日）：比分相符，只进双挂族
+    ("800081", "900081", ("申队", "酉队"), "3:0", (3, 0), ("申队", "酉队")),
+)
+
+
+def _roster_orders() -> dict[str, list[tuple[str, str]]]:
+    """夹具的名单序（pool_match_orders 的形状）。"""
+    return {
+        match_id: [listed]
+        for match_id, _sid, _names, _jc_score, _goals, listed in _ROSTER_CASES
+        if listed is not None
+    }
+
+
+# 方向候选的证据出处（队列 evidence 字段的取值）
+_DIRECTION_EVIDENCE = "运行库 pool_matches 足彩官方名单序（名单序=竞彩赔率/赛果帧序）"
+
+
+def _roster_fixture(
+    root: Path,
+) -> tuple[CorpusStore, duckdb.DuckDBPyConnection, sqlite3.Connection, Path]:
+    """名单序夹具：名字同序的已链对阵各型齐备；研究库落盘（CLI 按路径开）。"""
+    store = CorpusStore(root / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    for index, (match_id, sid, names, jc_score, goals, _listed) in enumerate(
+        _ROSTER_CASES
+    ):
+        day = f"2026-05-{17 + index:02d}"
+        seed_catalog(
+            duck_con,
+            sid,
+            home=names[0],
+            away=names[1],
+            kickoff=f"{day} 20:00:00",
+            league="瑞典超",
+            home_goals=goals[0],
+            away_goals=goals[1],
+        )
+        seed_jc(
+            store,
+            match_id,
+            home=names[0],
+            away=names[1],
+            league="瑞超",
+            home_id=int(sid),
+            away_id=int(sid) + 500,
+            dates=[day],
+            score=jc_score,
+        )
+    # 双挂：同对阵同日的第二笔竞彩销售认领 900081
+    seed_jc(
+        store,
+        "800082",
+        home="申队",
+        away="酉队",
+        league="瑞超",
+        home_id=908,
+        away_id=918,
+        dates=["2026-05-27"],
+        score="3:0",
+    )
+    bridge = root / "research.db"
+    rconn = db.connect_research(bridge)
+    ib.materialize_jc_srct_catalog(rconn, store, duck_con)
+    return store, duck_con, rconn, bridge
+
+
+def test_adjudication_queue_carries_pool_order_and_direction_candidates(
+    tmp_path: Path,
+) -> None:
+    """名单序进队列：结算冲突族每条带 pool_order；reversed 的已链场进
+    direction_candidates（含比分对称、靠名单序才显形的 800073）；已裁的按
+    「同族或 catalog_link」口径摘除。"""
+    from goalx_backend.data import identity_repair
+
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    pool_orders = _roster_orders()
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=pool_orders)
+    assert [
+        (c["subject"], c["mirrored_score"], c["pool_order"])
+        for c in queue["settlement_conflict_review"]
+    ] == [
+        ("800071", True, "reversed"),
+        ("800072", True, "same"),
+        ("800075", True, "absent"),
+        ("800076", True, "other"),
+        ("800078", False, "same"),
+        ("800080", True, "reversed"),
+    ]
+    candidates = queue["direction_candidates"]
+    assert [
+        (c["subject"], c["sid"], c["score_check"], c["mirrored_score"])
+        for c in candidates
+    ] == [
+        ("800071", "900071", "mismatch", True),
+        ("800073", "900073", "ok", False),
+        ("800074", "900074", "ok", False),
+        ("800079", "900079", "ok", False),
+        ("800080", "900080", "mismatch", True),
+    ]
+    assert candidates[0] == {
+        "subject": "800071",
+        "sid": "900071",
+        "home_jc": "新西兰国奥",
+        "away_jc": "法国国奥",
+        "score_check": "mismatch",
+        "mirrored_score": True,
+        "pool_order": "reversed",
+        "pool_listed": [["法国国奥", "新西兰国奥"]],
+        "evidence": _DIRECTION_EVIDENCE,
+    }
+
+    _confirm_orientation(rconn, subject="800074")  # 方向裁决已生效 → 摘除
+    ib.record_adjudication(
+        rconn,
+        subject="800079",
+        kind=ib.KIND_CATALOG_LINK,
+        decision="force_link",
+        sid="900079",
+        reason="链本身已裁（各族共解）",
+        evidence_ref="test",
+        decided_by="user",
+    )
+    ib.record_adjudication(
+        rconn,
+        subject="800080",
+        kind="settlement_conflict",
+        decision="confirm",
+        reason="行政改判与竞彩结算各自为真",
+        evidence_ref="test",
+        decided_by="user",
+    )
+    queue = identity_repair.adjudication_queue(rconn, pool_orders=pool_orders)
+    assert [c["subject"] for c in queue["settlement_conflict_review"]] == [
+        "800071",
+        "800072",
+        "800075",
+        "800076",
+        "800078",
+    ]
+    # 结算冲突裁定只摘同族：方向候选仍在（跨族不摘）
+    assert [c["subject"] for c in queue["direction_candidates"]] == [
+        "800071",
+        "800073",
+        "800080",
+    ]
+    assert [d["sid"] for d in queue["dual_claim_review"]] == ["900081"]
+
+    # 给了名单但没有一场在名单里：每条 absent、无候选
+    empty = identity_repair.adjudication_queue(rconn, pool_orders={})
+    assert {c["pool_order"] for c in empty["settlement_conflict_review"]} == {"absent"}
+    assert empty["direction_candidates"] == []
+    rconn.close()
+
+
+def test_adjudication_queue_without_pool_orders_keeps_legacy_shape(
+    tmp_path: Path,
+) -> None:
+    """向后兼容：不给 pool_orders（缺省或显式 None）时输出与接入前逐字段一致——
+    仍是旧五个键，冲突条目不带 pool_order。"""
+    from goalx_backend.data import identity_repair
+
+    _store, _duck_con, rconn, _bridge = _roster_fixture(tmp_path)
+    implicit = identity_repair.adjudication_queue(rconn)
+    explicit = identity_repair.adjudication_queue(rconn, pool_orders=None)
+    assert list(implicit) == [
+        "generated_at",
+        "settlement_conflict_review",
+        "dual_claim_review",
+        "gold_pending",
+        "channel",
+    ]
+    assert implicit["settlement_conflict_review"]  # 夹具确有冲突族可比
+    for conflict in implicit["settlement_conflict_review"]:
+        assert list(conflict) == [
+            "subject",
+            "sid",
+            "home_jc",
+            "away_jc",
+            "score_check",
+            "mirrored_score",
+            "evidence",
+        ]
+    del implicit["generated_at"]
+    del explicit["generated_at"]
+    assert implicit == explicit
+    rconn.close()
+
+
+def test_identity_adjudicate_queue_cli_carries_pool_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CLI --queue：名单序经编排层取自运行库（只读）——输出带 pool_order 与
+    direction_candidates；运行库不被写。"""
+    from goalx_backend import cli
+    from goalx_backend.data import pool as pool_store
+
+    _store, _duck_con, rconn, bridge = _roster_fixture(tmp_path)
+    rconn.close()
+    run_db = tmp_path / "goalx.db"
+    conn = db.connect(run_db)
+    db.migrate(conn)
+    pid = pool_store.upsert_pool_period(
+        conn, "ttt14", "26156", "2026-11-02T14:00:00+00:00"
+    )
+    pool_store.replace_pool_matches(
+        conn,
+        pid,
+        [
+            pool_store.PoolMatchInput(
+                match_seq=seq,
+                source_match_id=match_id,
+                league="奥运男足",
+                kickoff_utc="2026-07-31T10:00:00+00:00",
+                home_team=listed[0],
+                away_team=listed[1],
+                euro_odds=(None, None, None),
+            )
+            for seq, (match_id, _sid, _n, _jc, _g, listed) in enumerate(
+                _ROSTER_CASES, start=1
+            )
+            if listed is not None
+        ],
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("GOALX_DB_PATH", str(run_db))
+    monkeypatch.setenv("GOALX_RESEARCH_DB_PATH", str(bridge))
+    fingerprint = (run_db.stat().st_size, run_db.stat().st_mtime_ns)
+
+    assert cli.main(["identity-adjudicate", "--queue", "--db", str(bridge)]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert [
+        (c["subject"], c["pool_order"]) for c in payload["settlement_conflict_review"]
+    ] == [
+        ("800071", "reversed"),
+        ("800072", "same"),
+        ("800075", "absent"),
+        ("800076", "other"),
+        ("800078", "same"),
+        ("800080", "reversed"),
+    ]
+    assert [c["subject"] for c in payload["direction_candidates"]] == [
+        "800071",
+        "800073",
+        "800074",
+        "800079",
+        "800080",
+    ]
+    assert (run_db.stat().st_size, run_db.stat().st_mtime_ns) == fingerprint

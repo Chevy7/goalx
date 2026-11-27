@@ -1185,7 +1185,9 @@ def _cmd_srct_restore_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(payload + "\n")
 
 
-def _cmd_identity_adjudicate(args: argparse.Namespace) -> None:
+def _cmd_identity_adjudicate(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
     """
     批 5 人工裁决通道：``--queue`` 出待裁队列；落账须显式 ``--apply``。
 
@@ -1193,15 +1195,21 @@ def _cmd_identity_adjudicate(args: argparse.Namespace) -> None:
     账，修订=``--supersedes`` 旧行 id）；``catalog_link`` 与
     ``catalog_orientation`` 裁决随下一次身份面物化入面（指纹触发重建）。
     发布负责人=用户。
+
+    ``--queue`` 带足彩名单序证据（取自运行库，只读）：结算冲突族每条
+    ``pool_order``，名单反序且未裁的已链场进 ``direction_candidates``。
+    settings 注入口只服务测试接缝。
     """
+    if args.queue:
+        queue = tasks.identity_adjudication_queue(
+            research_db=args.db, settings=settings
+        )
+        sys.stdout.write(
+            json.dumps(queue, ensure_ascii=False, indent=2, default=str) + "\n"
+        )
+        return
     rconn = connect_research(args.db)
     try:
-        if args.queue:
-            queue = identity_repair.adjudication_queue(rconn)
-            sys.stdout.write(
-                json.dumps(queue, ensure_ascii=False, indent=2, default=str) + "\n"
-            )
-            return
         if not args.apply:
             raise SystemExit("落账须显式 --apply（append-only；先 --queue 复核）")
         missing = [

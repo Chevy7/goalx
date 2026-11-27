@@ -16,9 +16,11 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import re
 import sqlite3
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 
@@ -562,7 +564,158 @@ XG_PENDING_SUBJECTS: list[dict[str, str]] = [
 ]
 
 
-def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# 方向审计（票 01 路线 C 第一步）：足彩官方名单序 = 竞彩赔率/赛果帧序
+
+#: 名单序判定的取值；``absent`` = 该 matchId 不在名单
+PoolOrder = Literal["same", "reversed", "ambiguous", "other", "absent"]
+
+#: 名单对竞彩名字的序（``absent`` 之外的四值）
+_PoolNameRel = Literal["same", "reversed", "ambiguous", "other"]
+
+#: 名字比对前抹掉的字符（研究脚本 pool_census.py 的 norm）
+_POOL_NAME_NOISE = re.compile(r"[\s·\-\.()（）]")
+
+#: 缩写包含匹配的最短长度（单字子串会误命中他队）
+_POOL_NAME_MIN_CHARS = 2
+
+#: 方向候选的证据出处（队列 evidence 字段）
+_DIRECTION_EVIDENCE = "运行库 pool_matches 足彩官方名单序（名单序=竞彩赔率/赛果帧序）"
+
+
+def _pool_name_norm(name: str) -> str:
+    """抹掉名字里的空白与标点（研究脚本 pool_census.py 的 norm）。"""
+    return _POOL_NAME_NOISE.sub("", name or "")
+
+
+def _pool_name_hit(x: str, y: str) -> bool:
+    """缩写包含匹配：相等，或任一侧（够长）是另一侧的子串。"""
+    return (
+        x == y
+        or (len(x) >= _POOL_NAME_MIN_CHARS and x in y)
+        or (len(y) >= _POOL_NAME_MIN_CHARS and y in x)
+    )
+
+
+def _pool_name_rel(a_pool: str, b_pool: str, a_jc: str, b_jc: str) -> _PoolNameRel:
+    """足彩名单 (a, b) 对竞彩 SP 载荷名字 (a, b) 的序。"""
+    ap, bp, aj, bj = (
+        _pool_name_norm(a_pool),
+        _pool_name_norm(b_pool),
+        _pool_name_norm(a_jc),
+        _pool_name_norm(b_jc),
+    )
+    if not (ap and bp and aj and bj):
+        return "other"
+    same = _pool_name_hit(ap, aj) and _pool_name_hit(bp, bj)
+    reversed_ = _pool_name_hit(ap, bj) and _pool_name_hit(bp, aj)
+    if same and reversed_:
+        return "ambiguous"
+    if same:
+        return "same"
+    return "reversed" if reversed_ else "other"
+
+
+def pool_order_verdict(
+    home_jc: str, away_jc: str, pool_orders: Sequence[tuple[str, str]]
+) -> PoolOrder:
+    """
+    足彩官方名单序对竞彩 SP 载荷名字的序（只读证据，不换向）。
+
+    同一竞彩 matchId 下名单序 = 赔率/赛果帧序（普查 11,128 同序 / 1 反序即
+    已知的 1026306）：``reversed`` 即「名字字段与帧相反」的候选——名字判不
+    出、对称比分也测不出的换向靠它显形。匹配规则移植研究脚本 pool_census.py
+    （``norm``/``name_rel``：抹空白/间隔号/连字符/点/括号后做缩写包含匹配），
+    不另立规则；``other`` = 名字比不上，``ambiguous`` = 两个方向都匹配上
+    （洛里昂/里昂型）。
+
+    ``pool_orders`` = 该 matchId 在名单里出现过的主客对；空 = 不在名单
+    （``absent``）。跨期名单序不一致时各对判定不同，同样归 ``ambiguous``
+    （研究里跨期零翻转；不任取其一）。
+    """
+    verdicts: set[_PoolNameRel] = {
+        _pool_name_rel(home, away, home_jc, away_jc) for home, away in pool_orders
+    }
+    if not verdicts:
+        return "absent"
+    if len(verdicts) > 1:
+        return "ambiguous"
+    return verdicts.pop()
+
+
+def _mirrored_score(meta: object) -> bool:
+    """名字同向而终场比分恰好镜像（meta.score_reversed）。"""
+    return bool(json.loads(str(meta or "{}")).get("score_reversed"))
+
+
+def _row_pool_orders(
+    row: sqlite3.Row, pool_orders: Mapping[str, Sequence[tuple[str, str]]]
+) -> Sequence[tuple[str, str]]:
+    """该行（竞彩 matchId）在名单里出现过的主客对；不在名单为空。"""
+    return pool_orders.get(str(row["jc_match_id"]), ())
+
+
+def _row_pool_order(
+    row: sqlite3.Row, pool_orders: Mapping[str, Sequence[tuple[str, str]]]
+) -> PoolOrder:
+    """该行（竞彩名字）对其名单主客对的序。"""
+    return pool_order_verdict(
+        str(row["home_jc"] or ""),
+        str(row["away_jc"] or ""),
+        _row_pool_orders(row, pool_orders),
+    )
+
+
+def _pool_order_field(
+    row: sqlite3.Row, pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None
+) -> dict[str, Any]:
+    """冲突条目的名单序字段；调用方没供名单序时不添键（输出保持旧形状）。"""
+    if pool_orders is None:
+        return {}
+    return {"pool_order": _row_pool_order(row, pool_orders)}
+
+
+def _roster_reversed_rows(
+    rconn: sqlite3.Connection, pool_orders: Mapping[str, Sequence[tuple[str, str]]]
+) -> Iterator[tuple[sqlite3.Row, Sequence[tuple[str, str]]]]:
+    """已链行里名单序反序者 → (行, 名单主客对)；名单为空时不扫面。"""
+    if not pool_orders:
+        return
+    for row in rconn.execute(
+        """
+        SELECT jc_match_id, sid, home_jc, away_jc, score_check, meta
+        FROM jc_srct_catalog
+        WHERE status = 'linked'
+        ORDER BY jc_match_id
+        """
+    ):
+        orders = _row_pool_orders(row, pool_orders)
+        if orders and _row_pool_order(row, pool_orders) == "reversed":
+            yield row, orders
+
+
+def _direction_candidate(
+    row: sqlite3.Row, orders: Sequence[tuple[str, str]]
+) -> dict[str, Any]:
+    """方向候选条目：名单序反序的已链场，带比分旁证与名单所列主客。"""
+    return {
+        "subject": str(row["jc_match_id"]),
+        "sid": row["sid"],
+        "home_jc": row["home_jc"],
+        "away_jc": row["away_jc"],
+        "score_check": row["score_check"],
+        # 比分只是旁证：镜像=帧反转型；相符=证据矛盾；对称或无比分=只有名单序
+        "mirrored_score": _mirrored_score(row["meta"]),
+        "pool_order": "reversed",
+        "pool_listed": [list(order) for order in orders],
+        "evidence": _DIRECTION_EVIDENCE,
+    }
+
+
+def adjudication_queue(
+    rconn: sqlite3.Connection,
+    pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+) -> dict[str, Any]:
     """
     待人工裁决队列（批 5 结案材料组件；发布负责人=用户）。
 
@@ -570,6 +723,11 @@ def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
     22 复核族+2 行政判罚）与双挂（多 JC ID 认领同 sid——23 例中 8 例
     复核族）；金侧钉死位（xg_pending/admin_flag）静态出证。已裁 subject
     （通道内有生效行）从队列摘除——decision 语义在裁决账本体。
+
+    ``pool_orders``（足彩官方名单序，:func:`pool_order_verdict` 的输入）给了
+    才评方向：结算冲突族每条带 ``pool_order``，名单反序且未裁的已链场另成
+    ``direction_candidates`` 族——只读出证，不换向。不给时输出与名单序接入
+    前逐字段一致。
     """
     active = jsi.load_active_adjudications(rconn)
 
@@ -593,10 +751,9 @@ def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
             "score_check": r["score_check"],
             # 名字同向而比分恰好镜像：可能是竞彩盘口/赛果帧反序（经人工方向
             # 裁决归一），也可能是行政改判——先对外核实再裁
-            "mirrored_score": bool(
-                json.loads(str(r["meta"] or "{}")).get("score_reversed")
-            ),
+            "mirrored_score": _mirrored_score(r["meta"]),
             "evidence": "evidence/settlement-batch2.json (settled_mismatches)",
+            **_pool_order_field(r, pool_orders),
         }
         for r in rconn.execute(
             """
@@ -641,7 +798,7 @@ def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
         for item in XG_PENDING_SUBJECTS
         if not decided(item["subject"], item["kind"])
     ]
-    return {
+    queue: dict[str, Any] = {
         "generated_at": utc_now_iso(),
         "settlement_conflict_review": conflicts,
         "dual_claim_review": dual_claims,
@@ -652,3 +809,11 @@ def adjudication_queue(rconn: sqlite3.Connection) -> dict[str, Any]:
             "catalog_orientation 方向裁决随重建入面）"
         ),
     }
+    if pool_orders is not None:
+        # 已裁的沿用摘除口径：同族（catalog_orientation）或 catalog_link
+        queue["direction_candidates"] = [
+            _direction_candidate(r, orders)
+            for r, orders in _roster_reversed_rows(rconn, pool_orders)
+            if not decided(str(r["jc_match_id"]), jsi.KIND_CATALOG_ORIENTATION)
+        ]
+    return queue

@@ -132,3 +132,55 @@ def test_period_rows_bridge_night_match(db: sqlite3.Connection) -> None:
     )
     pairs = pool_store.match_rows_with_fixture_ids(db, pid)
     assert pairs[0][1] == fid
+
+
+def _pool_row(
+    seq: int, sid: str | None, home: str, away: str
+) -> pool_store.PoolMatchInput:
+    return pool_store.PoolMatchInput(
+        match_seq=seq,
+        source_match_id=sid,
+        league="奥运男足",
+        kickoff_utc=_NIGHT_POOL_KICKOFF,
+        home_team=home,
+        away_team=away,
+        euro_odds=(None, None, None),
+    )
+
+
+def test_pool_match_orders_lists_each_match_once(db: sqlite3.Connection) -> None:
+    """名单序读口：同一竞彩 matchId 进多期只留一对；无 id 的行不进；空库为空。"""
+    assert pool_store.pool_match_orders(db) == {}
+    _seed_period(db, [_pool_row(1, "1026306", "法国国奥", "新西兰国奥")])
+    pid = pool_store.upsert_pool_period(
+        db, "ttt14", "26157", "2026-11-03T14:00:00+00:00"
+    )
+    pool_store.replace_pool_matches(
+        db,
+        pid,
+        [
+            _pool_row(1, "1026306", "法国国奥", "新西兰国奥"),  # 同场再进一期
+            _pool_row(2, None, "甲队", "乙队"),
+        ],
+    )
+    assert pool_store.pool_match_orders(db) == {"1026306": [("法国国奥", "新西兰国奥")]}
+
+
+def test_pool_match_orders_keeps_distinct_orders_sorted(db: sqlite3.Connection) -> None:
+    """跨期名单序不一致（生产 0 例）不吞不挑：两种序都留、按主客排序，键按 matchId。"""
+    pid = pool_store.upsert_pool_period(
+        db, "ttt14", "26158", "2026-11-04T14:00:00+00:00"
+    )
+    pool_store.replace_pool_matches(
+        db,
+        pid,
+        [
+            _pool_row(1, "900002", "乙队", "甲队"),
+            _pool_row(2, "900001", "丁队", "丙队"),
+            _pool_row(3, "900002", "甲队", "乙队"),
+        ],
+    )
+    assert pool_store.pool_match_orders(db) == {
+        "900001": [("丁队", "丙队")],
+        "900002": [("乙队", "甲队"), ("甲队", "乙队")],
+    }
