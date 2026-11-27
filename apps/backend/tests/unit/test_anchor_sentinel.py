@@ -8,7 +8,6 @@ srct_pinnacle_closing_triplet 同一语义，只读）。
 
 from __future__ import annotations
 
-import functools
 import sqlite3
 import threading
 import time
@@ -586,6 +585,20 @@ def _write_lock_held_elsewhere(path: Path, seconds: float) -> Iterator[None]:
         holder.close()
 
 
+_SHORT_WAIT_MS = 200  # 「缺省等待」按比例缩短后的等锁上限（见 _short_wait_connect）
+
+
+def _short_wait_connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
+    """``db.connect`` 的连接，只把缺省等锁等待压到 ``_SHORT_WAIT_MS``。
+
+    只给被测那一拍自己开的连接用（它经 ``tasks.connect`` 取连接）——不动
+    标准库 ``sqlite3.connect``，测试里的建库连接与持锁连接照常。
+    """
+    conn = connect(path, readonly=readonly)
+    conn.execute(f"PRAGMA busy_timeout = {_SHORT_WAIT_MS}")
+    return conn
+
+
 def test_capture_task_waits_out_a_held_write_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -609,9 +622,7 @@ def test_capture_task_waits_out_a_held_write_lock(
     finally:
         face.close()
     # 按比例缩时：缺省等待 5 秒 vs 大拍持锁 >5 秒 → 0.2 秒 vs 1 秒（免得真等）
-    monkeypatch.setattr(
-        sqlite3, "connect", functools.partial(sqlite3.connect, timeout=0.2)
-    )
+    monkeypatch.setattr(tasks, "connect", _short_wait_connect)
     client = _sentinel_capture_client([PINNACLE_ONLY_EVENT], captured_requests=[])
 
     started = time.monotonic()

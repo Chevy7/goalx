@@ -2016,7 +2016,10 @@ def anchor_sentinel_capture(
     moment = now or datetime.now(UTC)
     with ExitStack() as stack:
         conn = stack.enter_context(connect(resolved.db_path))
-        # 只放宽这一拍的连接：别的写者照缺省快速失败，不跟着一起等
+        # 只放宽这一拍的连接：别的写者照缺省快速失败，不跟着一起等。
+        # 前提：这一拍每段写都从事务外起步（或 BEGIN IMMEDIATE）——WAL 下
+        # 「先读后写」的事务升写遇他方持写锁立即 locked、不等 busy_timeout；
+        # 日后给这一拍包上读写事务，这条 PRAGMA 就失效
         conn.execute(f"PRAGMA busy_timeout = {_SENTINEL_BUSY_TIMEOUT_MS}")
         migrate(conn)
         run_client = (
