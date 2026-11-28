@@ -16,6 +16,7 @@ import sqlite3
 from pathlib import Path
 
 import duckdb
+import pytest
 
 from goalx_backend import db
 from goalx_backend.data import jc_srct_identity as ib
@@ -800,6 +801,111 @@ def test_bronze_missing_keeps_old_face(tmp_path: Path) -> None:
     )
     assert first["mode"] == "build"
     assert rows(fresh) == []
+
+
+def _db_dump(conn: sqlite3.Connection) -> str:
+    """整库 SQL 转储——零动作的逐字节凭据（任何表的任何一行动了都会变）。"""
+    return "\n".join(conn.iterdump())
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_universe_empty_keeps_old_face(tmp_path: Path, force: bool) -> None:
+    """票 09：fixture_universe 读得出但为空 + 旧面非空 → degraded 零动作不清
+    面（与 Bronze 护栏对称——空 universe 的全量重建会把真面整体刷成
+    league_absent 挂因）；``force`` 不越过护栏（期末复算走 force=True）。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert row(rconn, "1001")["sid"] == "s1"
+    before = _db_dump(rconn)
+    # 桥在、表在，全集却读成空（桥指向空库 / 银面刚被清）
+    duck.execute("DELETE FROM fixture_universe")
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00", force=force
+    )
+    assert rerun == {
+        "face_version": ib.FACE_VERSION,
+        "mode": "degraded",
+        "degraded": "universe empty with existing face",
+        "built_at": "2026-11-16T00:00:00+00:00",
+    }
+    assert _db_dump(rconn) == before  # 面原样保留，水位行也没动
+
+
+def test_universe_empty_first_run_still_builds(tmp_path: Path) -> None:
+    """对照：首跑（旧面空）遇全集读空照常建面、不降级（与 Bronze 护栏的首跑
+    语义一致）——面如实体现为逐场 league_absent 挂因。"""
+    duck = make_duck()  # 桥在，全集为空
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    report = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-15T00:00:00+00:00"
+    )
+    assert report["mode"] == "build"
+    assert "degraded" not in report
+    got = row(rconn, "1001")
+    assert (got["status"], got["cause"], got["sid"]) == (
+        "miss",
+        ib.CAUSE_LEAGUE_ABSENT,
+        None,
+    )
+
+
+def test_universe_without_hits_still_rebuilds(tmp_path: Path) -> None:
+    """对照：护栏只认「读空」——全集非空时（哪怕本场零命中）照常全量重建、
+    不降级，旧行按新输入如实改写。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert row(rconn, "1001")["sid"] == "s1"
+    # 全集换血：本场不在了，只剩一场无关比赛（非空）
+    duck.execute("DELETE FROM fixture_universe")
+    seed_universe(duck, "s9", home="丙", away="丁", kickoff="2020-09-01 22:00:00")
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "build"
+    assert "degraded" not in rerun
+    got = row(rconn, "1001")
+    assert (got["status"], got["sid"], got["cause"]) == (
+        "miss",
+        None,
+        ib.CAUSE_LEAGUE_DAY_EMPTY,
+    )
 
 
 def test_determinism_byte_identical(tmp_path: Path) -> None:

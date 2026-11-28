@@ -1270,7 +1270,10 @@ def materialize_jc_srct_identity(
       重建兜底；
     - bronze 文件缺席/stat 瞬时失败 → 锚空串：旧面非空时 degraded 零动作
       **不清旧面**（空 face 全量重建会把 3.3 万行真面清零——F2 红线）；
-      首跑（旧面空）照常建空面（诚实零行）。
+      首跑（旧面空）照常建空面（诚实零行）；
+    - 全集读空（``fixture_universe`` 读得出却一行都没有）而旧面非空：同理
+      degraded 零动作**不清旧面**（票 09，与上一条对称——空 universe 的全量
+      重建会把真面整体刷成 ``league_absent`` 挂因）；首跑照常建面。
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
@@ -1293,6 +1296,22 @@ def materialize_jc_srct_identity(
             "face_version": FACE_VERSION,
             "mode": "degraded",
             "degraded": "bronze missing (anchor empty) with existing face",
+            "built_at": built_at,
+        }
+    # 票 09：语料侧的对称护栏——全集读得出却一行都没有、旧面非空：这次空读
+    # 不可信（桥指向空库 / 银面刚被清），照常重建会把真面整体刷成
+    # league_absent 挂因。degraded 零动作、不清旧面；``force`` 不越过。只判
+    # 「读得出但为空」——读失败由桥缺席分支降级；首跑（旧面空）照常建面。
+    if (
+        not universe
+        and rconn.execute(
+            "SELECT EXISTS (SELECT 1 FROM jc_srct_identity) AS has_rows"
+        ).fetchone()["has_rows"]
+    ):
+        return {
+            "face_version": FACE_VERSION,
+            "mode": "degraded",
+            "degraded": "universe empty with existing face",
             "built_at": built_at,
         }
     fingerprint = _input_fingerprint(anchor, universe, _max_kickoff(duck_con))
@@ -2012,7 +2031,15 @@ def materialize_jc_srct_catalog(
       自证的可能路径）须 score_check=ok（结算比分独立佐证）才 1，否则
       0=候选（历史状态保留、严格消费禁入）。
 
-    增量纪律同 v1（指纹 noop / degraded 不清面 / 整跑一事务）。
+    增量纪律同 v1（指纹 noop / degraded 不清面 / 整跑一事务）。增量边界声明
+    也同 v1 两条——bronze 缺席、全集读空，旧面非空时都 degraded 零动作不清
+    旧面，首跑照常建面；这里的「全集读空」只看 ``full_universe``。
+    ``scoped_universe`` 不算读空：它是按**本轮 JC 面**的目标联赛从全集切出来
+    的派生子集，不是另一次读取，切出空集是语料的正当内容形态（JC 联赛在
+    目录里零行=逐场 ``league_absent``），不是读失败；且全量层独立承重——
+    ①②④ 的名字键建在全量层上，词表层为空时 league_free 链照样解析。若把
+    词表层为空也算读空，只有 league_free 链的面自首建起就被冻结（旧面非
+    空，每轮降级）。目录非空而 JC 联赛全缺，重建如实反映内容，不归此护栏。
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
@@ -2047,6 +2074,23 @@ def materialize_jc_srct_catalog(
             "face_version": FACE_VERSION_V2,
             "mode": "degraded",
             "degraded": "bronze missing (anchor empty) with existing face",
+            "built_at": built_at,
+        }
+    # 票 09：语料侧的对称护栏——全集读得出却一行都没有、旧面非空：这次空读
+    # 不可信（桥指向空库 / 目录数据集刚被清），照常重建会把真面整体刷成
+    # league_absent 挂因。degraded 零动作、不清旧面；``force`` 不越过。只判
+    # ``full_universe``——词表层为空不算读空（见 docstring）。上面的读取与
+    # 取锚次序不动，本护栏只做判断。
+    if (
+        not full_universe
+        and rconn.execute(
+            "SELECT EXISTS (SELECT 1 FROM jc_srct_catalog) AS has_rows"
+        ).fetchone()["has_rows"]
+    ):
+        return {
+            "face_version": FACE_VERSION_V2,
+            "mode": "degraded",
+            "degraded": "universe empty with existing face",
             "built_at": built_at,
         }
     fingerprint = _input_fingerprint(

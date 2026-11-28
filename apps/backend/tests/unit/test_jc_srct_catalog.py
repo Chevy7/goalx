@@ -725,6 +725,139 @@ def test_v2_noop_on_same_inputs(tmp_path: Path) -> None:
     assert second["linked"] == first["linked"]
 
 
+def _db_dump(conn: sqlite3.Connection) -> str:
+    """整库 SQL 转储——零动作的逐字节凭据（任何表的任何一行动了都会变）。"""
+    return "\n".join(conn.iterdump())
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_v2_universe_empty_keeps_old_face(tmp_path: Path, force: bool) -> None:
+    """票 09：day_catalog 读得出但为空 + 旧面非空 → degraded 零动作不清面
+    （与 Bronze 护栏对称——空 universe 的全量重建会把真面整体刷成
+    league_absent 挂因）；``force`` 不越过护栏（期末复算走 force=True）。"""
+    store, duck_con = _seed_one_match(tmp_path)
+    rconn = db.connect_research(":memory:")
+    ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-11-21T00:00:00+00:00"
+    )
+    assert v2row(rconn, "800001")["sid"] == "900001"
+    before = _db_dump(rconn)
+    # 桥在、视图在，日页目录却读成空（桥指向空库 / 目录数据集刚被清）
+    duck_con.execute("DELETE FROM day_catalog")
+    rerun = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-11-22T00:00:00+00:00", force=force
+    )
+    assert rerun == {
+        "face_version": ib.FACE_VERSION_V2,
+        "mode": "degraded",
+        "degraded": "universe empty with existing face",
+        "built_at": "2026-11-22T00:00:00+00:00",
+    }
+    assert _db_dump(rconn) == before  # 面原样保留，水位行也没动
+
+
+def test_v2_universe_empty_first_run_still_builds(tmp_path: Path) -> None:
+    """对照：首跑（旧面空）遇全集读空照常建面、不降级（与 Bronze 护栏的首跑
+    语义一致）——面如实体现为逐场 league_absent 挂因。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()  # 桥在，目录为空
+    seed_jc(
+        store,
+        "800070",
+        home="哈马比",
+        away="马尔默",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+    )
+    report, rconn = build(store, duck_con, now="2026-11-21T00:00:00+00:00")
+    assert report["mode"] == "build"
+    assert "degraded" not in report
+    row = v2row(rconn, "800070")
+    assert (row["status"], row["cause"], row["sid"]) == (
+        "miss",
+        ib.CAUSE_LEAGUE_ABSENT,
+        None,
+    )
+    assert (report["universe_rows"], report["universe_scoped_rows"]) == (0, 0)
+
+
+def test_v2_universe_without_hits_still_rebuilds(tmp_path: Path) -> None:
+    """对照：护栏只认「读空」——全集非空时（哪怕本场零命中）照常全量重建、
+    不降级，旧行按新输入如实改写。"""
+    store, duck_con = _seed_one_match(tmp_path)
+    rconn = db.connect_research(":memory:")
+    ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-11-21T00:00:00+00:00"
+    )
+    assert v2row(rconn, "800001")["sid"] == "900001"
+    # 目录换血：本场不在了，只剩一场无关比赛（非空）
+    duck_con.execute("DELETE FROM day_catalog")
+    seed_catalog(
+        duck_con,
+        "900099",
+        home="北雪平",
+        away="佐加顿斯",
+        kickoff="2026-06-18 18:00:00",
+        league="瑞典超",
+    )
+    rerun = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-11-22T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "build"
+    assert "degraded" not in rerun
+    row = v2row(rconn, "800001")
+    assert (row["status"], row["sid"], row["cause"]) == (
+        "miss",
+        None,
+        ib.CAUSE_LEAGUE_DAY_EMPTY,
+    )
+
+
+def test_v2_empty_scoped_universe_is_not_a_read_empty(tmp_path: Path) -> None:
+    """对照（票 09 判断）：词表层 ``scoped_universe`` 按目标联赛切出空集
+    **不算读空**——全集非空时 league_free 链照样走全量层解析，旧面非空也
+    照常重建、不降级。"""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = make_duck()
+    # 源T 标签「瑞典女超」不在 JC 瑞超的目标标签里 → 词表层为空
+    seed_catalog(
+        duck_con,
+        "900002",
+        home="哈马比女足",
+        away="马尔默女足",
+        kickoff="2026-05-17 19:00:00",
+        league="瑞典女超",
+    )
+    seed_jc(
+        store,
+        "800002",
+        home="哈马比女足",
+        away="马尔默女足",
+        league="瑞超",
+        home_id=1,
+        away_id=2,
+        dates=["2026-05-17"],
+        score="2:1",
+    )
+    report, rconn = build(store, duck_con, now="2026-11-21T00:00:00+00:00")
+    assert (report["universe_rows"], report["universe_scoped_rows"]) == (1, 0)
+    assert v2row(rconn, "800002")["status"] == "linked"
+    # 旧面非空 + 词表层仍空 → 全量重建照常（built_at 翻新=真重建，不是 noop）
+    rerun = ib.materialize_jc_srct_catalog(
+        rconn, store, duck_con, now="2026-11-22T00:00:00+00:00", force=True
+    )
+    assert rerun["mode"] == "build"
+    assert "degraded" not in rerun
+    row = v2row(rconn, "800002")
+    assert row["built_at"] == "2026-11-22T00:00:00+00:00"
+    assert row["status"] == "linked"
+    assert json.loads(str(row["meta"]))["league_free"] is True
+
+
 def test_v2_kickoffless_catalog_row_counts_league_present(tmp_path: Path) -> None:
     """目录开球缺行进 universe（sid/联赛仍在）：该联赛 miss 挂 league_day_empty
     而非 league_absent（v1 fixture_universe 整行丢弃会误挂 absent）。"""
