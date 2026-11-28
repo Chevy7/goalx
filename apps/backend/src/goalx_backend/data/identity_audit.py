@@ -21,9 +21,8 @@
   不依赖别名，不以在售窗为条件；是只读路径赶在生产同步下一拍之前的
   过渡读数：按当前输入，那一拍会撤链或改指）。
 
-不经重解析的行各有明确路径，不落缺省值：人工链 ``manual``；歧义行（``sid``
-为空）``no_sid``→``ambiguous``；语料桥缺席时没重解析的非人工链
-``not_rechecked``——只表示没复核，不是证据结论（报告 ``degraded``）。
+不经重解析的行各有明确路径、不落缺省值（人工链 / 歧义行 / 桥缺席），规则
+只见 :func:`_recheck_path`。
 
 只读不写：落盘复核走 ``sync_fixture_links(scan_all=True)`` +
 ``verify_link_evidence``（CLI ``identity-audit --apply``）。非自身
@@ -106,14 +105,46 @@ class InventoryReport(TypedDict):
     binding_freeze: dict[str, Any]
 
 
-#: 不经重解析的路径 → 判定。``manual`` 只对真正的人工链成立（路径只由
-#: ``method='manual'`` 落下，重解析得不出它）；``no_sid``=歧义行无 sid 可解析；
-#: ``not_rechecked``=语料桥缺席、没复核——不是证据结论，不进 ``unverified``
+#: 不经重解析的路径 → 判定（路径的含义与判定次序见 :func:`_recheck_path`）
 _UNRECHECKED_PATHS = {
     "manual": "manual",
     "no_sid": "ambiguous",
     "not_rechecked": "not_rechecked",
 }
+
+
+def _recheck_path(
+    row: sqlite3.Row,
+    fixture: sqlite3.Row,
+    index: mapping.SidIndex | None,
+    trusted: Mapping[int, set[str]],
+    *,
+    live: mapping.SidIndex | None,
+) -> str:
+    """
+    链行的 ``recheck``：不经重解析的三条路径之一，或 :func:`_recheck` 的结果。
+
+    三条不经重解析的路径按下面的次序判定，规则只在这里说一遍（判定取
+    :data:`_UNRECHECKED_PATHS`）：
+
+    - ``manual``：人工链（``method='manual'``）。路径只由它落下——重解析得不出
+      「人工」，所以 ``manual`` 判定不会落到别的行上；
+    - ``no_sid``：歧义行，``source_match_id`` 为空，无从重解析；
+    - ``not_rechecked``：语料桥缺席（``index`` 为 ``None``），没复核的非人工链
+      ——只表示没复核，不是证据结论，不进 ``unverified``。
+
+    前两条不依赖桥，所以排在桥缺席之前：桥缺席时人工链仍是 ``manual``、
+    歧义行仍是 ``ambiguous``。其余行按字面名 → 可信别名 重解析，``live``
+    的传法见 :func:`_recheck`。
+    """
+    if str(row["method"]) == mapping.METHOD_MANUAL:
+        return "manual"
+    sid = row["source_match_id"]
+    if sid is None:
+        return "no_sid"
+    if index is None:
+        return "not_rechecked"
+    return _recheck(index, fixture, str(sid), trusted, live=live)
 
 
 def _verdict(
@@ -238,8 +269,8 @@ def review_links(
     同一份（编排层注入）：在售链的 sid 尚未进已物化全集，重解析按生产同步
     同一份判据（窗、开球硬门、证据名）查它。``None``=当期班未知（空≠无）：
     不兜底且报告降级——在售链那时的 ``unresolved`` 不是证据结论。
-    ``duck_con`` 缺席（语料桥未建）同样降级：没重解析的非人工链记
-    ``not_rechecked``，不落 ``manual``。
+    ``duck_con`` 缺席（语料桥未建）同样降级（各行的路径见
+    :func:`_recheck_path`）。
     """
     trusted = trusted_aliases or {}
     fixtures = {int(r["fixture_id"]): r for r in fx_store.fixtures_with_teams(conn)}
@@ -272,25 +303,21 @@ def review_links(
             continue
         sid = row["source_match_id"]
         in_live_window = str(fixture["business_date"] or "") in live_window
-        score = "none"
-        if str(row["method"]) == mapping.METHOD_MANUAL:
-            recheck = "manual"
-        elif sid is None:
-            recheck = "no_sid"  # 歧义行：判定不依赖桥，先于桥缺席分支
-        elif index is None:
-            recheck = "not_rechecked"  # 语料桥缺席：没复核不是证据结论
-        else:
-            recheck = _recheck(
-                index,
-                fixture,
-                str(sid),
-                trusted,
-                # 当期班档案是累积表：窗外的场不查它（生产同步从不对窗外的场兜底）
-                live=live_index if in_live_window else None,
-            )
-            score = _score_check(
-                conn, int(row["fixture_id"]), str(sid), goals, official
-            )
+        recheck = _recheck_path(
+            row,
+            fixture,
+            index,
+            trusted,
+            # 当期班档案是累积表：窗外的场不查它（生产同步从不对窗外的场兜底）
+            live=live_index if in_live_window else None,
+        )
+        # 不经重解析的路径没有独立结算可核：判定与比分都只认真重解析过的行
+        # （``_recheck`` 的返回值不在 ``_UNRECHECKED_PATHS`` 里）
+        score = (
+            "none"
+            if recheck in _UNRECHECKED_PATHS
+            else _score_check(conn, int(row["fixture_id"]), str(sid), goals, official)
+        )
         identity = mapping.identity_of(row, None)
         meta = mapping.load_meta(row["meta"])
         links.append(
