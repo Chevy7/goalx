@@ -698,6 +698,18 @@ def _cli_shells(
     monkeypatch.setattr(cli, "corpus_anchor", anchor)
 
 
+def _degrade_overrides(env: _JcSilverEnv, shape: str) -> tuple[str, str]:
+    """把环境改成开球覆写降级的指定形态，返回 (降级原因, 桥形态)。
+
+    ``missing_file``=桥文件缺席；``reads_empty``=桥在、视图在而全集读成空。
+    """
+    if shape == "reads_empty":
+        env.write_universe([])
+        return "fixture_universe empty with 1 universe-backed links", "healthy"
+    corpus_duckdb.corpus_duckdb_path(env.store.root).unlink()
+    return mapping.BRIDGE_UNAVAILABLE, "missing_file"
+
+
 @pytest.mark.parametrize("shape", ["missing_file", "reads_empty"])
 def test_jc_silver_cli_refuses_to_build_on_degraded_overrides(
     tmp_path, monkeypatch, capsys, shape: str
@@ -715,14 +727,7 @@ def test_jc_silver_cli_refuses_to_build_on_degraded_overrides(
     assert healthy_payload["kickoff_overrides"] == 1
     assert "kickoff_overrides_degraded" not in healthy_payload
 
-    if shape == "reads_empty":
-        env.write_universe([])
-        reason = "fixture_universe empty with 1 universe-backed links"
-        bridge = "healthy"
-    else:
-        corpus_duckdb.corpus_duckdb_path(env.store.root).unlink()
-        reason = mapping.BRIDGE_UNAVAILABLE
-        bridge = "missing_file"
+    reason, bridge = _degrade_overrides(env, shape)
     _cli_shells(monkeypatch, env, bridge)
     with pytest.raises(SystemExit, match="jc-silver") as excinfo:
         cli._cmd_jc_silver(
@@ -743,3 +748,79 @@ def test_jc_silver_cli_refuses_to_build_on_degraded_overrides(
         reason,
     )
     assert env.artifacts() != good  # 越过=真按台账开球重建了（本场台账无开球）
+
+
+@pytest.mark.parametrize("shape", ["missing_file", "reads_empty"])
+def test_jc_silver_cli_override_build_marks_the_meta_degraded(
+    tmp_path, monkeypatch, capsys, shape: str
+) -> None:
+    """显式越过护栏建出来的银层在盘上自称降级（票 11 血缘）。
+
+    修前 ``--allow-degraded-kickoff`` 用空覆写表重建、覆盖上一份好银层（历史
+    回填场 kickoff 回落 NULL），降级原因只出现在 stdout 报告里——``_meta.json``
+    没有这个键、手工路径又不落发布账，这份降级银层与健康构建不可区分，直到下周二
+    定拍才自愈。修后 ``_meta.json`` 带 ``kickoff_overrides_degraded=<原因>``，其余
+    字段不动。对照：健康构建（不带旗标 / 带旗标而覆写健康）的 ``_meta`` 无此键，
+    与周定拍的健康产物逐字节相同——旗标本身不留痕，只有真降级才自称降级。
+    """
+    env = _JcSilverEnv(tmp_path, monkeypatch)
+    _cli_shells(monkeypatch, env, "healthy")
+    cli._cmd_jc_silver(
+        cli.build_parser().parse_args(["jc-silver"]), settings=env.settings
+    )
+    capsys.readouterr()
+    healthy = env.artifacts()
+    assert "kickoff_overrides_degraded" not in env.meta()
+    tasks.jc_silver_rebuild(settings=env.settings)  # 定拍健康路径：不经新入参
+    cli._cmd_jc_silver(  # 带旗标而覆写健康：照常构建，不留痕
+        cli.build_parser().parse_args(["jc-silver", "--allow-degraded-kickoff"]),
+        settings=env.settings,
+    )
+    capsys.readouterr()
+    assert env.artifacts() == healthy
+
+    reason, bridge = _degrade_overrides(env, shape)
+    _cli_shells(monkeypatch, env, bridge)
+    cli._cmd_jc_silver(
+        cli.build_parser().parse_args(["jc-silver", "--allow-degraded-kickoff"]),
+        settings=env.settings,
+    )
+    capsys.readouterr()
+
+    marked = env.artifacts()
+    assert marked["data.parquet"] != healthy["data.parquet"]  # 真按台账开球重建了
+    assert env.meta() == {
+        **json.loads(healthy["_meta.json"]),
+        "kickoff_overrides_degraded": reason,
+    }
+
+
+def test_supply_chain_report_carries_the_jc_silver_degradation_mark(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """供应链水位读口把 ``_meta`` 的降级标记原样带出（``jc_silver`` 节整份展开
+    ``_meta``）：健康 ``_meta`` 没有这个键，报告里也不多出空值键。"""
+    # 两次构建的 _meta 逐键比对：构建戳钉死，不让墙钟的秒边界翻进 built_at
+    monkeypatch.setattr(jc_silver, "utc_now_iso", lambda: "2026-12-01T03:40:00+00:00")
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    store.append_bronze(jc.JC_PROVIDER, jc.SP_DATASET, [_JC_SP_BRONZE])
+    conn = connect(":memory:")
+    migrate(conn)
+    try:
+        jc_silver.build_sp_change_events(store, kickoff_overrides={})
+        healthy = dict(publications.supply_chain_report(store, conn, None)["jc_silver"])
+        jc_silver.build_sp_change_events(
+            store,
+            kickoff_overrides={},
+            kickoff_overrides_degraded=mapping.BRIDGE_UNAVAILABLE,
+        )
+        degraded = dict(
+            publications.supply_chain_report(store, conn, None)["jc_silver"]
+        )
+    finally:
+        conn.close()
+        store.close()
+    assert "kickoff_overrides_degraded" not in healthy
+    assert degraded.pop("kickoff_overrides_degraded") == mapping.BRIDGE_UNAVAILABLE
+    assert degraded == healthy  # 读口只是带出这一键，别的不动

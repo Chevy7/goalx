@@ -374,6 +374,92 @@ def test_meta_written(tmp_path: Path) -> None:
     assert meta["unexplained_gap"] == 0
 
 
+#: 健康 ``_meta`` 的键集（含顺序——``write_dataset_meta`` 按插入序落盘）。下游按
+#: Bronze 锚等比对 ``_meta``、测试逐字节比产物：键集多一个（哪怕值为空）健康产物
+#: 的字节就变。降级标记 ``kickoff_overrides_degraded`` 不在其中，只在降级时追加末尾
+_HEALTHY_META_KEYS = (
+    "silver_version",
+    "bronze_version",
+    "built_at",
+    "matches",
+    "events_had",
+    "events_hhad",
+    "events_ttg",
+    "events_crs",
+    "events_hafu",
+    "heartbeat_dropped",
+    "bad_time_rows",
+    "unexplained_gap",
+    "pending_match_counts",
+    "bronze_anchor",
+)
+
+
+def _artifacts(store: CorpusStore) -> dict[str, bytes]:
+    """五玩法 Silver 的盘上产物（parquet + ``_meta``）逐字节。"""
+    root = store.root / "silver" / jc.JC_PROVIDER / jc_silver.SP_EVENT_DATASET
+    return {name: (root / name).read_bytes() for name in ("data.parquet", "_meta.json")}
+
+
+def _one_match_store(tmp_path: Path) -> CorpusStore:
+    return _store_with(
+        tmp_path, [_bronze_row("100", [_had("2.0", "3.0", "3.5")], [], [])]
+    )
+
+
+def test_healthy_build_meta_key_set_and_bytes_are_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """健康构建的 ``_meta`` 键集钉死（含顺序），且不带降级标记。
+
+    调用方不传 ``kickoff_overrides_degraded``（周定拍）与显式传 ``None``（手工
+    ``jc-silver`` 覆写健康时）落出同一份字节——下游按 Bronze 锚等比对 ``_meta``，
+    不许因为「多出一个值为空的键」让健康产物的字节变化。
+    """
+    monkeypatch.setattr(jc_silver, "utc_now_iso", lambda: "2026-12-01T03:40:00+00:00")
+    store = _one_match_store(tmp_path)
+    overrides = {"100": 1_800_000_000_000}  # 覆写健康：真有覆写
+    jc_silver.build_sp_change_events(store, kickoff_overrides=overrides)
+    implicit = _artifacts(store)
+    jc_silver.build_sp_change_events(
+        store, kickoff_overrides=overrides, kickoff_overrides_degraded=None
+    )
+    explicit = _artifacts(store)
+    store.close()
+    assert tuple(json.loads(implicit["_meta.json"])) == _HEALTHY_META_KEYS
+    assert "kickoff_overrides_degraded" not in json.loads(implicit["_meta.json"])
+    assert explicit == implicit
+
+
+@pytest.mark.parametrize("reason", ["duck_con unavailable", ""])
+def test_degraded_kickoff_build_marks_the_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """显式越过护栏的构建在 ``_meta`` 里自称降级（票 11 血缘）。
+
+    修前构建器没有这个入参：空覆写表重建出来的银层与健康构建在盘上不可区分
+    （降级原因只在调用方的 stdout 报告里）。修后 ``kickoff_overrides_degraded``
+    追加在健康键集末尾、值=原因；其余字段与数据文件不动。空串原因同样留键——
+    判据同护栏「非 None 即降级」，读的人看键在不在，不看值的真假。
+    """
+    monkeypatch.setattr(jc_silver, "utc_now_iso", lambda: "2026-12-01T03:40:00+00:00")
+    store = _one_match_store(tmp_path)
+    jc_silver.build_sp_change_events(store, kickoff_overrides={})
+    healthy = _artifacts(store)
+    jc_silver.build_sp_change_events(
+        store, kickoff_overrides={}, kickoff_overrides_degraded=reason
+    )
+    marked = _artifacts(store)
+    store.close()
+    meta = json.loads(marked["_meta.json"])
+    assert tuple(meta) == (*_HEALTHY_META_KEYS, "kickoff_overrides_degraded")
+    assert meta["kickoff_overrides_degraded"] == reason
+    assert {
+        key: value for key, value in meta.items() if key != "kickoff_overrides_degraded"
+    } == (json.loads(healthy["_meta.json"]))
+    assert marked["data.parquet"] == healthy["data.parquet"]  # 标记只进 _meta，不动数据
+
+
 def test_kickoff_overrides_take_precedence(tmp_path: Path) -> None:
     """票 77：注入的源T canonical kickoff 覆写优先，jc 台账值兜底。"""
     store = _store_with(

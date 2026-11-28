@@ -2513,7 +2513,8 @@ def _cmd_jc_silver(
     台账值）。覆写**降级**时（语料桥缺席 / 全集读不出、读空而库里有依赖它的链）
     不构建、银层不动、具名退出——与周定拍 ``jc-silver-rebuild`` 同一则：降级的
     输入不发布（票 11）。``--allow-degraded-kickoff`` 显式越过时才按台账开球
-    构建（历史回填场 kickoff 为 NULL），报告带 ``kickoff_overrides_degraded``。
+    构建（历史回填场 kickoff 为 NULL），报告带 ``kickoff_overrides_degraded``，
+    落盘的 ``_meta.json`` 同带这个键——手工路径不落发布账，产物自己留血缘。
     """
     resolved = settings if settings is not None else get_settings()
     with task_conn() as conn, corpus_anchor() as duck_con:
@@ -2526,7 +2527,10 @@ def _cmd_jc_silver(
     store = CorpusStore(resolved.corpus_root)
     try:
         report = jc_silver.build_sp_change_events(
-            store, kickoff_overrides=kickoffs.overrides
+            store,
+            kickoff_overrides=kickoffs.overrides,
+            # 走到这里 degraded 非 None ⟺ 带旗标越过：产物在 _meta 里自称降级
+            kickoff_overrides_degraded=kickoffs.degraded,
         )
         duckdb_path = corpus_duckdb.build_corpus_duckdb(store)
     finally:
@@ -4074,7 +4078,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     jc_silver_parser.add_argument(
         "--allow-degraded-kickoff",
         action="store_true",
-        help="开球覆写降级(语料桥缺席/全集读空)时仍按台账开球构建(缺省拒绝:降级的输入不发布)",
+        help=(
+            "开球覆写降级(语料桥缺席/全集读空)时仍按台账开球构建(缺省拒绝:降级的输入不发布;"
+            + "产物_meta.json带kickoff_overrides_degraded自称降级)"
+        ),
     )
     jc_collect = sub.add_parser(
         "jc-collect",

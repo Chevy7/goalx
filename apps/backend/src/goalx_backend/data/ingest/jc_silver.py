@@ -18,7 +18,9 @@ jc silver 切片（票 72；批 4 起五玩法全物化）：jc_sp_change_event 
 后行胜出=收口全量轨迹）。写入=单 parquet 文件（量级：十年 ≈7 万场 ×
 几十事件，单文件有界）；确定性排序 → 幂等重建字节级一致（先例
 test_ingest_srct_market）。kickoff/league 冗余列来自 jc_shift 台账与
-bronze 身份字段（历史回填场 kickoff 可空）。
+bronze 身份字段（历史回填场 kickoff 可空）。显式越过「降级的输入不发布」
+护栏建出来的银层在 ``_meta.json`` 里自称降级（键
+``kickoff_overrides_degraded`` 只在降级时出现——健康产物的 ``_meta`` 字节不变）。
 
 批 4 覆盖对账口 ``sp_coverage_report``：五玩法 bronze 非空面 × silver
 物化面逐组差——审计口径（HAD 646/HHAD·TTG 675 缺新区间、CRS 72,193/
@@ -278,6 +280,7 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
     store: CorpusStore,
     *,
     kickoff_overrides: Mapping[str, int] | None = None,
+    kickoff_overrides_degraded: str | None = None,
 ) -> SilverJcSpReport:
     """
     重物化 silver jc_sp_change_event（幂等；bronze sp_history latest 行）。
@@ -287,6 +290,13 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
     kickoff 冗余列优先用注入的源T canonical 覆写（票 77 映射层
     ``srct_kickoff_overrides``：matchId → epoch ms），jc 台账值兜底；
     不注入时口径与票 72 一致（台账可缺，历史回填场 kickoff 可空）。
+
+    ``kickoff_overrides_degraded`` 是这次覆写**降级**的原因（``None``=覆写
+    可信）：只有调用方显式越过「降级的输入不发布」护栏时才传，``_meta.json``
+    随之多一个键 ``kickoff_overrides_degraded`` 自称降级——空覆写表建出来的
+    银层与健康构建只在 kickoff 列上不同，盘上须留得出血缘。不传时 ``_meta``
+    的键集与票 72 起的完全相同（不落空值键：下游按 Bronze 锚等比对
+    ``_meta``，健康产物的字节不变）。
     """
     anchor = store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
     report = SilverJcSpReport(built_at=utc_now_iso(), bronze_anchor=anchor)
@@ -381,26 +391,29 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
         report.pending_match_counts[play] = len(with_list[play] - emitted)
     root = store.silver_path(jc.JC_PROVIDER, SP_EVENT_DATASET)
     silver.write_dataset_file(root, rows_out, _SCHEMA)
-    silver.write_dataset_meta(
-        root,
-        {
-            "silver_version": SILVER_VERSION,
-            "bronze_version": jc.BRONZE_VERSION,
-            "built_at": report.built_at,
-            "matches": report.matches,
-            "events_had": report.events_had,
-            "events_hhad": report.events_hhad,
-            "events_ttg": report.events_ttg,
-            "events_crs": report.events_crs,
-            "events_hafu": report.events_hafu,
-            "heartbeat_dropped": report.heartbeat_dropped,
-            "bad_time_rows": report.bad_time_rows,
-            "unexplained_gap": report.unexplained_gap,
-            "pending_match_counts": report.pending_match_counts,
-            # 实际输入的 Bronze 锚（size:mtime，读前取）：供应链水位据此判 Silver 陈旧
-            "bronze_anchor": report.bronze_anchor,
-        },
-    )
+    meta: dict[str, object] = {
+        "silver_version": SILVER_VERSION,
+        "bronze_version": jc.BRONZE_VERSION,
+        "built_at": report.built_at,
+        "matches": report.matches,
+        "events_had": report.events_had,
+        "events_hhad": report.events_hhad,
+        "events_ttg": report.events_ttg,
+        "events_crs": report.events_crs,
+        "events_hafu": report.events_hafu,
+        "heartbeat_dropped": report.heartbeat_dropped,
+        "bad_time_rows": report.bad_time_rows,
+        "unexplained_gap": report.unexplained_gap,
+        "pending_match_counts": report.pending_match_counts,
+        # 实际输入的 Bronze 锚（size:mtime，读前取）：供应链水位据此判 Silver 陈旧
+        "bronze_anchor": report.bronze_anchor,
+    }
+    if kickoff_overrides_degraded is not None:
+        # 血缘（票 11）：这份银层是显式越过「降级的输入不发布」建出来的。键只在
+        # 降级时出现、追加在末尾——健康产物的 _meta 键集与字节不变。判据同护栏
+        # 「非 None 即降级」（duckdb 异常的原文可以为空串），读的人看键在不在
+        meta["kickoff_overrides_degraded"] = kickoff_overrides_degraded
+    silver.write_dataset_meta(root, meta)
     return report
 
 
