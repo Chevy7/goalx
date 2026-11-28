@@ -908,6 +908,203 @@ def test_universe_without_hits_still_rebuilds(tmp_path: Path) -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# 票 10：Bronze 在位却读成空面（第三道对称护栏）
+
+
+#: Bronze 在位却读成空面的两种形态
+_EMPTY_FACE_SHAPES = ["zero_bytes", "scope_only"]
+
+
+def _zero_bronze(store: CorpusStore) -> None:
+    """Bronze 截成 0 字节（崩溃留下的空文件：锚是 "0:mtime" 这样的非空串）。"""
+    path = store.bronze_path("jc", "sp_history")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+
+
+def _make_bronze_read_empty(store: CorpusStore, empty_shape: str) -> None:
+    """把在位的 Bronze 弄成「读成空面」：``zero_bytes``=截成 0 字节（读出零行）；
+    ``scope_only``=截断后只剩 scope 外的行（Bronze 有行，v1 面仍为空）。"""
+    _zero_bronze(store)
+    if empty_shape == "scope_only":
+        seed_jc(
+            store,
+            "1009",
+            home="壬",
+            away="癸",
+            league="日职",
+            home_id=16,
+            away_id=17,
+            dates=["2020-08-15"],
+        )
+
+
+def _built_v1_face(
+    tmp_path: Path,
+) -> tuple[CorpusStore, duckdb.DuckDBPyConnection, sqlite3.Connection]:
+    """一场真链的旧面（1001 甲 vs 乙 ↔ s1）：票 10 护栏测试的共同起点。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    ib.materialize_jc_srct_identity(rconn, store, duck, now="2026-11-15T00:00:00+00:00")
+    assert row(rconn, "1001")["sid"] == "s1"
+    return store, duck, rconn
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("empty_shape", _EMPTY_FACE_SHAPES)
+def test_bronze_empty_face_keeps_old_face(
+    tmp_path: Path, force: bool, empty_shape: str
+) -> None:
+    """票 10：Bronze 文件在位却读成空面 + 旧面非空 → degraded 零动作不清面。
+
+    既有 Bronze 护栏只认锚空串（文件缺席）；0 字节文件的锚 "0:mtime" 是非空
+    串，护栏不触发，照常重建会把旧面清成零行、mode 仍是 build。``force`` 不
+    越过护栏。「面空」看**读出的面**：Bronze 有行但全在 scope 外同样算（这种
+    重建一样把旧面清成零行）。"""
+    store, duck, rconn = _built_v1_face(tmp_path)
+    before = _db_dump(rconn)
+    _make_bronze_read_empty(store, empty_shape)
+    assert store.bronze_anchor("jc", "sp_history")  # 锚非空串：既有 Bronze 护栏不触发
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00", force=force
+    )
+    assert rerun == {
+        "face_version": ib.FACE_VERSION,
+        "mode": "degraded",
+        "degraded": "jc face empty with existing face",
+        "built_at": "2026-11-16T00:00:00+00:00",
+    }
+    assert _db_dump(rconn) == before  # 面原样保留，水位行也没动
+
+
+@pytest.mark.parametrize("empty_shape", _EMPTY_FACE_SHAPES)
+def test_bronze_empty_face_first_run_still_builds(
+    tmp_path: Path, empty_shape: str
+) -> None:
+    """对照：首跑（旧面空）遇 Bronze 读成空面照常建空面、不降级（与另两道
+    护栏的首跑语义一致）——面如实为零行，报告按实计入 Bronze 行数。"""
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path)
+    store.ensure_tree()
+    _make_bronze_read_empty(store, empty_shape)
+    rconn = make_research()
+    report = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-15T00:00:00+00:00"
+    )
+    assert report["mode"] == "build"
+    assert "degraded" not in report
+    assert rows(rconn) == []
+    out_of_scope = 1 if empty_shape == "scope_only" else 0
+    assert report["jc_rows"] == {
+        "bronze_matches": out_of_scope,
+        "in_scope": 0,
+        "out_of_scope": out_of_scope,
+        "skipped": 0,
+    }
+
+
+def test_bronze_nonempty_face_still_rebuilds(tmp_path: Path) -> None:
+    """对照：护栏只认「面空」——Bronze 在位且读出的面非空时，旧面非空也照常
+    全量重建、不降级，旧行按新输入如实改写。"""
+    store, duck, rconn = _built_v1_face(tmp_path)
+    # Bronze 换血：旧场不在了，只剩一场新的（面非空）
+    seed_universe(duck, "s6", home="戊", away="己", kickoff="2020-08-20 22:00:00")
+    _zero_bronze(store)
+    seed_jc(
+        store,
+        "1006",
+        home="戊",
+        away="己",
+        league="英超",
+        home_id=14,
+        away_id=15,
+        dates=["2020-08-20"],
+    )
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "build"
+    assert "degraded" not in rerun
+    got = rows(rconn)
+    assert [r["jc_match_id"] for r in got] == ["1006"]  # 旧行如实让位
+    assert (got[0]["sid"], got[0]["built_at"]) == (
+        "s6",
+        "2026-11-16T00:00:00+00:00",  # 真重建，不是 noop
+    )
+
+
+def test_bronze_empty_face_recovers_when_bronze_returns(tmp_path: Path) -> None:
+    """护栏不冻结：空读被拦后库没动，Bronze 恢复可入面的行，下一拍照常重建
+    （不是 noop，也不是继续降级）。"""
+    store, duck, rconn = _built_v1_face(tmp_path)
+    before = _db_dump(rconn)
+    seed_universe(duck, "s6", home="戊", away="己", kickoff="2020-08-20 22:00:00")
+    _zero_bronze(store)
+    blocked = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert blocked["mode"] == "degraded"
+    assert _db_dump(rconn) == before
+    seed_jc(
+        store,
+        "1006",
+        home="戊",
+        away="己",
+        league="英超",
+        home_id=14,
+        away_id=15,
+        dates=["2020-08-20"],
+    )
+    recovered = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-17T00:00:00+00:00"
+    )
+    assert recovered["mode"] == "build"
+    assert "degraded" not in recovered
+    assert [(r["jc_match_id"], r["sid"], r["built_at"]) for r in rows(rconn)] == [
+        ("1006", "s6", "2026-11-17T00:00:00+00:00")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bronze_state", "reason"),
+    [
+        ("missing", "bronze missing (anchor empty) with existing face"),
+        ("zero_bytes", "universe empty with existing face"),
+    ],
+)
+def test_guard_reason_priority(tmp_path: Path, bronze_state: str, reason: str) -> None:
+    """三道护栏同时成立时只报最靠前的那条原因（与 docstring 一致）：Bronze 锚
+    → 全集 → JC 面内容。v1 的 JC 面在全集护栏**之后**才读（读取排在指纹 noop
+    之后，noop 路径不为护栏多读一遍 Bronze），所以锚在位时全集读空先报。"""
+    store, duck, rconn = _built_v1_face(tmp_path)
+    before = _db_dump(rconn)
+    if bronze_state == "missing":
+        store.bronze_path("jc", "sp_history").unlink()
+    else:
+        _zero_bronze(store)
+    duck.execute("DELETE FROM fixture_universe")  # 全集也读空
+    rerun = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00"
+    )
+    assert rerun["mode"] == "degraded"
+    assert rerun["degraded"] == reason
+    assert _db_dump(rconn) == before
+
+
 def test_determinism_byte_identical(tmp_path: Path) -> None:
     """同输入重跑逐字节一致：两个独立研究库、钉死 now，全列 dump 相等。"""
 

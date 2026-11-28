@@ -51,9 +51,9 @@ fixture_universe（49,239 场）的确定性身份桥——④赔率序列族跨
 摘要）不变 → 零动作零写入（noop）；变了 → 全量确定性重建（DELETE+
 INSERT）——本面 ~3.3 万行、秒级重建，整面粒度换取重跑字节级一致
 （流序确定，jc_silver 同则）。摘要兜 universe 就地值回填、摘要外深度
-改写不在承诺内（``--full`` 兜底，票 05 同款边界）；bronze 缺席+旧面
-非空 = degraded 不清面（空 face 重建清零旧面是红线）。写入口径：整跑
-一事务（atomic），中途失败回滚旧面完整。
+改写不在承诺内（``--full`` 兜底，票 05 同款边界）；bronze 缺席或读成
+空面+旧面非空 = degraded 不清面（空 face 重建清零旧面是红线）。写入口
+径：整跑一事务（atomic），中途失败回滚旧面完整。
 
 消费红线：链接仅研究库面，不回写主库 ``source_match_links``（那是运行
 面前向链，ADR-0012 属主）；④⑦族读侧按 tier 自选信任度，score_check
@@ -1273,7 +1273,21 @@ def materialize_jc_srct_identity(
       首跑（旧面空）照常建空面（诚实零行）；
     - 全集读空（``fixture_universe`` 读得出却一行都没有）而旧面非空：同理
       degraded 零动作**不清旧面**（票 09，与上一条对称——空 universe 的全量
-      重建会把真面整体刷成 ``league_absent`` 挂因）；首跑照常建面。
+      重建会把真面整体刷成 ``league_absent`` 挂因）；首跑照常建面；
+    - bronze 文件在位却读成空面而旧面非空（票 10，与上两条对称）：崩溃留下
+      的 0 字节文件锚是 ``"0:mtime"`` 这样的非空串，Bronze 护栏不触发，而
+      空 face 全量重建同样把真面清零——同理 degraded 零动作**不清旧面**；
+      首跑照常建空面。「面空」看**读出的面**（``load_jc_face`` 的 ``face``）：
+      Bronze 有行但全部不可入面、或全在 CorpusScope 外，同样算空面——这种
+      重建一样把旧面清成零行。
+
+    三道护栏的原因优先级：Bronze 锚 → 全集 → JC 面内容，同拍同时成立时只报
+    最靠前的一条。JC 面内容排在最后，因为它的读取在全集护栏**之后**：Bronze
+    排在指纹 noop 之后才读（noop 路径不读 Bronze，护栏不为它多读一遍），
+    护栏判在读取之后、写入之前——noop 返回即不读，走到读取处必然还没写过
+    库；noop 只翻新水位 ``last_run_at``、从不清面，存档指纹又含 Bronze 锚
+    （清空 / 截断必改 size），空面读不会被 noop 遮蔽。撕裂的 gzip 尾在读取
+    时抛 ``EOFError``（读失败，发生在事务之外，本就不写库），不归本护栏。
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
@@ -1322,6 +1336,24 @@ def materialize_jc_srct_identity(
 
     load = load_jc_face(store)
     face = load.face
+    # 票 10：Bronze 侧的内容护栏——文件在位（锚非空串）却读成空面（崩溃留下的
+    # 0 字节文件；或剩下的行全不可入面 / 全在 CorpusScope 外）、旧面非空：这次
+    # 空读不可信，照常重建会把旧面清成零行。degraded 零动作、不清旧面；``force``
+    # 不越过。判在读取**之后**、任何写入之前——上面唯一会写库的是 noop 的
+    # last_run_at 翻新，noop 返回了就不读 Bronze，走到这里必然没写过；首跑
+    # （旧面空）照常建空面。
+    if (
+        not face
+        and rconn.execute(
+            "SELECT EXISTS (SELECT 1 FROM jc_srct_identity) AS has_rows"
+        ).fetchone()["has_rows"]
+    ):
+        return {
+            "face_version": FACE_VERSION,
+            "mode": "degraded",
+            "degraded": "jc face empty with existing face",
+            "built_at": built_at,
+        }
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
 
@@ -2032,14 +2064,23 @@ def materialize_jc_srct_catalog(
       0=候选（历史状态保留、严格消费禁入）。
 
     增量纪律同 v1（指纹 noop / degraded 不清面 / 整跑一事务）。增量边界声明
-    也同 v1 两条——bronze 缺席、全集读空，旧面非空时都 degraded 零动作不清
-    旧面，首跑照常建面；这里的「全集读空」只看 ``full_universe``。
+    也同 v1 三条——bronze 缺席、bronze 在位却读成空面（票 10：崩溃留下的
+    0 字节文件锚是 ``"0:mtime"`` 这样的非空串，Bronze 护栏不触发；「面空」
+    看**读出的面** ``load_jc_catalog_face`` 的 ``face``——Bronze 有行但全部
+    不可入面同样算空面，这种重建一样把旧面清成零行）、全集读空，旧面非空
+    时都 degraded 零动作不清旧面，首跑照常建面；这里的「全集读空」只看
+    ``full_universe``。
     ``scoped_universe`` 不算读空：它是按**本轮 JC 面**的目标联赛从全集切出来
     的派生子集，不是另一次读取，切出空集是语料的正当内容形态（JC 联赛在
     目录里零行=逐场 ``league_absent``），不是读失败；且全量层独立承重——
     ①②④ 的名字键建在全量层上，词表层为空时 league_free 链照样解析。若把
     词表层为空也算读空，只有 league_free 链的面自首建起就被冻结（旧面非
     空，每轮降级）。目录非空而 JC 联赛全缺，重建如实反映内容，不归此护栏。
+
+    三道护栏的原因优先级：Bronze 锚 → JC 面内容 → 全集，同拍同时成立时只报
+    最靠前的一条。这里的 Bronze 与目录都先读完再判，三道护栏同处一处、按此
+    序排，返回之前没有任何写入。撕裂的 gzip 尾在读取时抛 ``EOFError``（读
+    失败，发生在事务之外，本就不写库），不归这些护栏。
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
@@ -2074,6 +2115,22 @@ def materialize_jc_srct_catalog(
             "face_version": FACE_VERSION_V2,
             "mode": "degraded",
             "degraded": "bronze missing (anchor empty) with existing face",
+            "built_at": built_at,
+        }
+    # 票 10：Bronze 侧的内容护栏——文件在位（锚非空串）却读成空面（崩溃留下
+    # 的 0 字节文件；或剩下的行全不可入面）、旧面非空：这次空读不可信，照常
+    # 重建会把旧面清成零行。degraded 零动作、不清旧面；``force`` 不越过。
+    # ``face`` 就是上面那次读取的结果，不另读；首跑（旧面空）照常建空面。
+    if (
+        not face
+        and rconn.execute(
+            "SELECT EXISTS (SELECT 1 FROM jc_srct_catalog) AS has_rows"
+        ).fetchone()["has_rows"]
+    ):
+        return {
+            "face_version": FACE_VERSION_V2,
+            "mode": "degraded",
+            "degraded": "jc face empty with existing face",
             "built_at": built_at,
         }
     # 票 09：语料侧的对称护栏——全集读得出却一行都没有、旧面非空：这次空读

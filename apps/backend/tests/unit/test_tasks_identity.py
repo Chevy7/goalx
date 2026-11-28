@@ -205,13 +205,15 @@ def test_identity_reconcile_lock_busy_records_deferred(tmp_path, monkeypatch) ->
     [
         "bronze missing (anchor empty)",
         "universe empty with existing face",  # 票 09：全集读空护栏，同一条路
+        "jc face empty with existing face",  # 票 10：Bronze 读成空面护栏，同一条路
     ],
 )
 def test_identity_reconcile_catalog_degraded_skips_hhad(
     tmp_path, monkeypatch, reason: str
 ) -> None:
     """续修批 3：身份面本拍没建成=failed 账；HHAD Gold 不拿旧桥重算（deferred）。
-    票 09：物化给出的降级原因（含全集读空）顺着这同一条路走、随账具名。"""
+    票 09/10：物化给出的降级原因（全集读空、Bronze 读成空面）顺着这同一条路
+    走、随账具名。"""
 
     def refuse(store, con, path):
         raise AssertionError("身份面降级时不得重建 HHAD Gold")
