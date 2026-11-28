@@ -85,6 +85,13 @@ def sync(
 
 WRONG = ("wrong", "甲队", "丙队", "2026-11-26 01:00:00", 3, 1)  # 同主队同开球错客队
 TRUE = ("true", "甲队", "乙队", "2026-11-26 01:00:00", 0, 0)
+#: 在售窗内当期班兜底用的当期行（live 链的来源；冻结行，各测试共用）
+_ON_SALE = mapping.UniverseRow(
+    sid="live1",
+    home="在售队",
+    away="在售对手",
+    kickoff_bj=datetime(2026, 11, 26, 1, 0),
+)
 
 
 def link_row(db, fid: int) -> dict[str, Any]:
@@ -688,33 +695,128 @@ def test_verify_on_a_non_empty_universe_still_writes_score_checks(
     con.close()
 
 
-def test_verify_on_an_empty_universe_nothing_depends_on_is_not_degraded(
+_UNCHANGED_ON_EMPTY_UNIVERSE: dict[str, object] = {
+    "links": 1,
+    "confirmed": 1,
+    "pending": 0,
+    "rejected": 0,
+    "ok": 0,
+    "mismatch": 0,
+    "unsettled": 1,
+}
+
+
+def _seed_live_link_with_stored_ok(
     db, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """对照：判据与同步同一份，不是「全集读空即降级」。在售期「全集空、库里
-    只有 live 来源的链」是合法形态——同步不降级，核验也照常：live 链的 sid
-    尚未进已物化全集，终场未知，照旧记 ``unsettled``（确认不受影响）。"""
+) -> tuple[int, duckdb.DuckDBPyConnection]:
+    """在售期形态：全集空、当期班兜底落一条 live 链；随后全集有了这场、官方完场
+    相符，核验在行上存下 ``score_check=ok``。返回 (场次, 桥)。"""
     _pin_business_date(monkeypatch)
     con = duck_universe([])
     fid = seed_fixture(
         db, home="在售队", away="在售对手", official_id="2040003", code="周三003"
     )
-    on_sale = mapping.UniverseRow(
-        sid="live1",
-        home="在售队",
-        away="在售对手",
-        kickoff_bj=datetime(2026, 11, 26, 1, 0),
-    )
-    assert sync(db, con, live_rows=[on_sale]).live_linked == 1
+    assert sync(db, con, live_rows=[_ON_SALE]).live_linked == 1
     official_result(db, fid, 0, 0)
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('live1', '在售队', '在售对手',"
+        " '2026-11-26 01:00:00', 0, 0)"
+    )
+    assert (mapping.verify_link_evidence(db, con)["ok"], _score_check(db, fid)) == (
+        1,
+        "ok",
+    )
+    return fid, con
+
+
+def _score_check(db, fid: int) -> object:
+    return json.loads(link_row(db, fid)["meta"])["score_check"]
+
+
+def test_verify_on_an_empty_universe_keeps_a_live_link_score_check(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库里只有 live 来源的链、行上已存 ``score_check=ok`` 时全集读空：核验只报数、
+    不写——不拿「未知」把已存的 ok 刷成 ``unsettled``。
+
+    ``empty_universe_degraded`` 的缺省口径排除 live 来源，那是给**同步**用的：在售期
+    「全集空、在售链在场」是合法形态，同步照常。核验守的是另一条规则「不拿未知
+    覆盖已存核对」——live 链的行上同样存着核对。修前核验复用缺省口径，护栏不
+    触发，照常覆写。同步的口径不变：同一份输入同步照常、不降级（文末对照）。"""
+    fid, con = _seed_live_link_with_stored_ok(db, monkeypatch)
+    checked = link_row(db, fid)
+    con.execute("DELETE FROM fixture_universe")  # 桥在、视图在，全集却读成空
+    changes = db.total_changes
 
     counts = mapping.verify_link_evidence(db, con)
 
-    assert counts["degraded"] is None
-    assert (counts["links"], counts["unsettled"], counts["confirmed"]) == (1, 1, 1)
-    assert json.loads(link_row(db, fid)["meta"])["score_check"] == "unsettled"
+    assert counts == {
+        **_UNCHANGED_ON_EMPTY_UNIVERSE,
+        "degraded": mapping.UNIVERSE_EMPTY_MANUAL_LIVE_ONLY,
+    }
+    assert db.total_changes == changes  # 零写入
+    assert link_row(db, fid) == checked
     assert mapping.srct_identity(db, fid).state == "confirmed"
+    # 同一份输入交给生产同步：缺省口径下 live 链不算依赖，照常、不降级
+    beat = sync(db, con, live_rows=[_ON_SALE])
+    assert (beat.degraded, beat.live_linked) == (None, 1)
     con.close()
+
+
+def test_verify_on_an_empty_universe_keeps_a_manual_link_score_check(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库里只有人工链、行上已存 ``score_check=ok`` 时全集读空：同上——人工链的行上
+    同样存着核对。修前护栏不触发，照常把 ok 覆写成 unsettled。同步的口径不变：
+    同一份输入同步照常、不降级（人工链原样）。"""
+    _pin_business_date(monkeypatch)
+    fid = seed_fixture(db)
+    mapping.link_fixture_sid(db, fid, "manual1", method=mapping.METHOD_MANUAL, now=T0)
+    official_result(db, fid, 1, 0)
+    con = duck_universe([("manual1", "甲队", "乙队", "2026-11-26 01:00:00", 1, 0)])
+    assert (mapping.verify_link_evidence(db, con)["ok"], _score_check(db, fid)) == (
+        1,
+        "ok",
+    )
+    checked = link_row(db, fid)
+    con.execute("DELETE FROM fixture_universe")  # 桥在、视图在，全集却读成空
+    changes = db.total_changes
+
+    counts = mapping.verify_link_evidence(db, con)
+
+    assert counts == {
+        **_UNCHANGED_ON_EMPTY_UNIVERSE,
+        "degraded": mapping.UNIVERSE_EMPTY_MANUAL_LIVE_ONLY,
+    }
+    assert db.total_changes == changes  # 零写入
+    assert link_row(db, fid) == checked
+    assert mapping.srct_identity(db, fid).sid == "manual1"
+    # 同一份输入交给生产同步：缺省口径下人工链不算依赖，照常、不降级
+    beat = sync(db, con, live_rows=[])
+    assert beat.degraded is None
+    assert mapping.srct_identity(db, fid).sid == "manual1"
+    con.close()
+
+
+def test_verify_with_no_links_on_an_empty_universe_writes_nothing(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """对照：库里没有已链行时全集读空——没有「已存核对」可覆盖，不降级也不写
+    （保持现状）。"""
+    _pin_business_date(monkeypatch)
+    seed_fixture(db)
+    changes = db.total_changes
+
+    counts = mapping.verify_link_evidence(db, duck_universe([]))
+
+    assert counts == {
+        **_UNCHANGED_ON_EMPTY_UNIVERSE,
+        "links": 0,
+        "confirmed": 0,
+        "unsettled": 0,
+        "degraded": None,
+    }
+    assert db.total_changes == changes
 
 
 class _UniverseVanishesAfterFirstRead:

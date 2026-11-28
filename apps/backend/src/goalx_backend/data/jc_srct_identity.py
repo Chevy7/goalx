@@ -52,8 +52,10 @@ fixture_universe（49,239 场）的确定性身份桥——④赔率序列族跨
 INSERT）——本面 ~3.3 万行、秒级重建，整面粒度换取重跑字节级一致
 （流序确定，jc_silver 同则）。摘要兜 universe 就地值回填、摘要外深度
 改写不在承诺内（``--full`` 兜底，票 05 同款边界）；bronze 缺席或读成
-空面+旧面非空 = degraded 不清面（空 face 重建清零旧面是红线）。写入口
-径：整跑一事务（atomic），中途失败回滚旧面完整。
+空面+旧面非空 = degraded 不清面（空 face 重建清零旧面是红线）。首跑（旧面
+空）照常建面，但这个豁免的资格在写事务内、拿到写锁之后才复查——事务外
+判「旧面为空」读到的只是已提交快照，并发物化刚建好的面不被空输入清掉。
+写入口径：整跑一事务（atomic），中途失败回滚旧面完整。
 
 消费红线：链接仅研究库面，不回写主库 ``source_match_links``（那是运行
 面前向链，ADR-0012 属主）；④⑦族读侧按 tier 自选信任度，score_check
@@ -1176,6 +1178,16 @@ _FACE_HAS_ROWS_SQL: dict[str, str] = {
 }
 
 
+def _first_reason(*guards: tuple[bool, str]) -> str | None:
+    """
+    按优先级取第一条成立的护栏原因；都不成立=None（输入健康）。
+
+    ``guards`` 逐对给出 ``(输入读空?, 原因)``：同拍几道护栏同时成立时只报最靠前
+    的一条。
+    """
+    return next((reason for empty, reason in guards if empty), None)
+
+
 def _face_has_rows(rconn: sqlite3.Connection, face_table: str) -> bool:
     """旧面是否已有行（读的是调用方连接此刻可见的快照）。"""
     return bool(rconn.execute(_FACE_HAS_ROWS_SQL[face_table]).fetchone()["has_rows"])
@@ -1189,6 +1201,26 @@ def _degraded(face_version: str, reason: str, built_at: str) -> dict[str, Any]:
         "degraded": reason,
         "built_at": built_at,
     }
+
+
+class _FirstRunOvertaken(Exception):
+    """写事务内的首跑资格复查不成立：``atomic`` 回滚，调用方按 degraded 返回。"""
+
+
+def _assert_first_run(
+    rconn: sqlite3.Connection, face_table: str, empty_input: str | None
+) -> None:
+    """
+    写事务内复查首跑资格（调用处已持写锁）。
+
+    ``empty_input`` 非空=本次有输入读空、靠「旧面为空」豁免了护栏（首跑照常建面）。
+    事务外的判空读的是**已提交快照**：并发的另一次物化可能刚在这中间建好非空面
+    （它提交之前这里读到的仍是空）——拿到写锁后旧面已非空，再建就是拿空输入清
+    真面（红线）。复查不成立即抛 :class:`_FirstRunOvertaken`，由 ``atomic`` 回滚
+    （此时尚未写任何东西）。输入健康（``None``）时不读——健康路径不多一次查询。
+    """
+    if empty_input is not None and _face_has_rows(rconn, face_table):
+        raise _FirstRunOvertaken(empty_input)
 
 
 _STATE_FETCH_SQL: dict[str, str] = {
@@ -1318,6 +1350,12 @@ def materialize_jc_srct_identity(
     库；noop 只翻新水位 ``last_run_at``、从不清面，存档指纹又含 Bronze 锚
     （清空 / 截断必改 size），空面读不会被 noop 遮蔽。撕裂的 gzip 尾在读取
     时抛 ``EOFError``（读失败，发生在事务之外，本就不写库），不归本护栏。
+
+    首跑的资格在写事务内复查：事务外判「旧面为空」读到的是**已提交快照**，并发
+    的另一次物化可能刚在这中间建好非空面（它提交之前这里读到的仍是空）——
+    拿到写锁后旧面已非空即回滚、按 degraded 返回（零动作，原因=首跑时记下的
+    那条读空），仍为空才按首跑建；否则等它提交后这一拍会把刚建好的真面清掉。
+    输入健康时不多这一次查询；noop 返回得更早，不受影响。
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
@@ -1325,14 +1363,16 @@ def materialize_jc_srct_identity(
     universe = list(load_universe(duck_con))
     index = UniverseIndex.build(iter(universe))
     anchor = store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET)
-    if not anchor and _face_has_rows(rconn, "jc_srct_identity"):
-        return _degraded(FACE_VERSION, DEGRADED_BRONZE_MISSING, built_at)
-    # 票 09：语料侧的对称护栏——全集读得出却一行都没有、旧面非空：这次空读
-    # 不可信（桥指向空库 / 银面刚被清），照常重建会把真面整体刷成
-    # league_absent 挂因。degraded 零动作、不清旧面；``force`` 不越过。只判
-    # 「读得出但为空」——读失败由桥缺席分支降级；首跑（旧面空）照常建面。
-    if not universe and _face_has_rows(rconn, "jc_srct_identity"):
-        return _degraded(FACE_VERSION, DEGRADED_UNIVERSE_EMPTY, built_at)
+    # 护栏（Bronze 锚空串——文件缺席/stat 瞬时失败；票 09 的全集读得出却一行
+    # 都没有——桥指向空库 / 银面刚被清）：输入读空 ∧ 旧面非空 ⇒ degraded 零
+    # 动作、不清旧面；``force`` 不越过。旧面为空=首跑，照常建面——记下读空的
+    # 输入 ``empty_input``（优先级序取第一条），首跑的资格到写事务里才复查
+    # （见 docstring「首跑的资格」与 ``_assert_first_run``）。
+    empty_input = _first_reason(
+        (not anchor, DEGRADED_BRONZE_MISSING), (not universe, DEGRADED_UNIVERSE_EMPTY)
+    )
+    if empty_input is not None and _face_has_rows(rconn, "jc_srct_identity"):
+        return _degraded(FACE_VERSION, empty_input, built_at)
     fingerprint = _input_fingerprint(anchor, universe, _max_kickoff(duck_con))
     if not force:
         noop = _noop_report(rconn, fingerprint, built_at)
@@ -1347,8 +1387,10 @@ def materialize_jc_srct_identity(
     # 不越过。判在读取**之后**、任何写入之前——上面唯一会写库的是 noop 的
     # last_run_at 翻新，noop 返回了就不读 Bronze，走到这里必然没写过；首跑
     # （旧面空）照常建空面。
-    if not face and _face_has_rows(rconn, "jc_srct_identity"):
-        return _degraded(FACE_VERSION, DEGRADED_JC_FACE_EMPTY, built_at)
+    if not face:
+        if _face_has_rows(rconn, "jc_srct_identity"):
+            return _degraded(FACE_VERSION, DEGRADED_JC_FACE_EMPTY, built_at)
+        empty_input = empty_input or DEGRADED_JC_FACE_EMPTY
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
 
@@ -1356,60 +1398,67 @@ def materialize_jc_srct_identity(
         _face_row(match, index, outcomes[match.match_id], built_at) for match in face
     ]
     variants = resolver.variants_rows()
-    with atomic(rconn):
-        rconn.execute("DELETE FROM jc_srct_identity")
-        rconn.execute("DELETE FROM jc_srct_name_variants")
-        rconn.executemany(
-            """
-            INSERT INTO jc_srct_identity (
-                jc_match_id, sid, league_jc, league_srct, season,
-                home_jc, away_jc, home_srct, away_srct,
-                last_change_date, kickoff_date, method, tier, status, cause,
-                score_check, meta, built_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            payload,
-        )
-        rconn.executemany(
-            """
-            INSERT INTO jc_srct_name_variants (
-                jc_team_id, jc_name, srct_name, via_methods, built_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            [
-                (team_id, jc_name, srct_name, via, built_at)
-                for team_id, jc_name, srct_name, via in variants
-            ],
-        )
-        report = alignment_account(rconn)
-        report.update(
-            {
-                "face_version": FACE_VERSION,
-                "mode": "build",
-                "jc_rows": {
-                    "bronze_matches": load.bronze_sids,
-                    "in_scope": len(face),
-                    "out_of_scope": load.out_of_scope,
-                    "skipped": load.skipped,
-                },
-                "variants": len(variants),
-                "built_at": built_at,
-            }
-        )
-        stats_json = json.dumps(report, ensure_ascii=False)
-        rconn.execute(
-            """
-            INSERT INTO jc_srct_identity_state (
-                id, input_fingerprint, last_run_at, last_build_at, stats)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                input_fingerprint = excluded.input_fingerprint,
-                last_run_at = excluded.last_run_at,
-                last_build_at = excluded.last_build_at,
-                stats = excluded.stats
-            """,
-            (fingerprint, built_at, built_at, stats_json),
-        )
+    try:
+        with atomic(rconn):
+            _assert_first_run(rconn, "jc_srct_identity", empty_input)
+            rconn.execute("DELETE FROM jc_srct_identity")
+            rconn.execute("DELETE FROM jc_srct_name_variants")
+            rconn.executemany(
+                """
+                INSERT INTO jc_srct_identity (
+                    jc_match_id, sid, league_jc, league_srct, season,
+                    home_jc, away_jc, home_srct, away_srct,
+                    last_change_date, kickoff_date, method, tier, status, cause,
+                    score_check, meta, built_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                payload,
+            )
+            rconn.executemany(
+                """
+                INSERT INTO jc_srct_name_variants (
+                    jc_team_id, jc_name, srct_name, via_methods, built_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [
+                    (team_id, jc_name, srct_name, via, built_at)
+                    for team_id, jc_name, srct_name, via in variants
+                ],
+            )
+            report = alignment_account(rconn)
+            report.update(
+                {
+                    "face_version": FACE_VERSION,
+                    "mode": "build",
+                    "jc_rows": {
+                        "bronze_matches": load.bronze_sids,
+                        "in_scope": len(face),
+                        "out_of_scope": load.out_of_scope,
+                        "skipped": load.skipped,
+                    },
+                    "variants": len(variants),
+                    "built_at": built_at,
+                }
+            )
+            stats_json = json.dumps(report, ensure_ascii=False)
+            rconn.execute(
+                """
+                INSERT INTO jc_srct_identity_state (
+                    id, input_fingerprint, last_run_at, last_build_at, stats)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    input_fingerprint = excluded.input_fingerprint,
+                    last_run_at = excluded.last_run_at,
+                    last_build_at = excluded.last_build_at,
+                    stats = excluded.stats
+                """,
+                (fingerprint, built_at, built_at, stats_json),
+            )
+    except _FirstRunOvertaken as exc:
+        # 拿到写锁时旧面已非空——并发的另一次物化刚建好了面：回滚（零动作），
+        # 不拿空输入清它，按首跑时记下的那条读空原因降级
+        logger.warning("jc-srct-identity 首跑让位：旧面已被并发物化建起（{}）", exc)
+        return _degraded(FACE_VERSION, str(exc), built_at)
     logger.info(
         "jc-srct-identity 重建：{} 场（链 {} / 歧义 {} / 挂 {}），tier1 占比 {}",
         len(face),
@@ -2076,6 +2125,12 @@ def materialize_jc_srct_catalog(
     最靠前的一条。这里的 Bronze 与目录都先读完再判，三道护栏同处一处、按此
     序排，返回之前没有任何写入。撕裂的 gzip 尾在读取时抛 ``EOFError``（读
     失败，发生在事务之外，本就不写库），不归这些护栏。
+
+    首跑的资格在写事务内复查：事务外判「旧面为空」读到的是**已提交快照**，并发
+    的另一次物化可能刚在这中间建好非空面（它提交之前这里读到的仍是空）——
+    拿到写锁后旧面已非空即回滚、按 degraded 返回（零动作，原因=首跑时记下的
+    那条读空），仍为空才按首跑建；否则等它提交后这一拍会把刚建好的真面清掉。
+    输入健康时不多这一次查询；noop 返回得更早，不受影响。
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
@@ -2095,21 +2150,19 @@ def materialize_jc_srct_catalog(
     # 读后取锚会把读取窗口后落账的变体认证为已消费→下轮 noop 陈旧面。
     manual_variants_anchor = _manual_variants_anchor(rconn)
     index.aliases = load_manual_variants(rconn)
-    if not anchor and _face_has_rows(rconn, "jc_srct_catalog"):
-        return _degraded(FACE_VERSION_V2, DEGRADED_BRONZE_MISSING, built_at)
-    # 票 10：Bronze 侧的内容护栏——文件在位（锚非空串）却读成空面（崩溃留下
-    # 的 0 字节文件；或剩下的行全不可入面）、旧面非空：这次空读不可信，照常
-    # 重建会把旧面清成零行。degraded 零动作、不清旧面；``force`` 不越过。
-    # ``face`` 就是上面那次读取的结果，不另读；首跑（旧面空）照常建空面。
-    if not face and _face_has_rows(rconn, "jc_srct_catalog"):
-        return _degraded(FACE_VERSION_V2, DEGRADED_JC_FACE_EMPTY, built_at)
-    # 票 09：语料侧的对称护栏——全集读得出却一行都没有、旧面非空：这次空读
-    # 不可信（桥指向空库 / 目录数据集刚被清），照常重建会把真面整体刷成
-    # league_absent 挂因。degraded 零动作、不清旧面；``force`` 不越过。只判
-    # ``full_universe``——词表层为空不算读空（见 docstring）。上面的读取与
-    # 取锚次序不动，本护栏只做判断。
-    if not full_universe and _face_has_rows(rconn, "jc_srct_catalog"):
-        return _degraded(FACE_VERSION_V2, DEGRADED_UNIVERSE_EMPTY, built_at)
+    # 三道护栏同处一处、按优先级排，同一形：输入读空 ∧ 旧面非空 ⇒ degraded 零
+    # 动作、不清旧面；``force`` 不越过（各道的含义、「只判读得出但为空」「词表
+    # 层为空不算读空」见 docstring）。``face`` / ``full_universe`` 就是上面那两次
+    # 读取的结果，这里只做判断，读取与取锚的次序不动。旧面为空=首跑，照常建面
+    # ——记下读空的输入 ``empty_input``，首跑的资格到写事务里才复查（见
+    # docstring「首跑的资格」与 ``_assert_first_run``）。
+    empty_input = _first_reason(
+        (not anchor, DEGRADED_BRONZE_MISSING),
+        (not face, DEGRADED_JC_FACE_EMPTY),
+        (not full_universe, DEGRADED_UNIVERSE_EMPTY),
+    )
+    if empty_input is not None and _face_has_rows(rconn, "jc_srct_catalog"):
+        return _degraded(FACE_VERSION_V2, empty_input, built_at)
     fingerprint = _input_fingerprint(
         anchor,
         full_universe,
@@ -2166,68 +2219,75 @@ def materialize_jc_srct_catalog(
             )
         )
     variants = resolver.variants_rows()
-    with atomic(rconn):
-        rconn.execute("DELETE FROM jc_srct_catalog")
-        rconn.execute("DELETE FROM jc_srct_catalog_variants")
-        rconn.executemany(
-            """
-            INSERT INTO jc_srct_catalog (
-                jc_match_id, sid, league_jc, league_srct, season,
-                home_jc, away_jc, home_srct, away_srct,
-                last_change_date, kickoff_date, method, tier, status, cause,
-                score_check, strict, meta, built_at, confirmed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            payload,
-        )
-        rconn.executemany(
-            """
-            INSERT INTO jc_srct_catalog_variants (
-                jc_team_id, jc_name, srct_name, via_methods, built_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            [
-                (team_id, jc_name, srct_name, via, built_at)
-                for team_id, jc_name, srct_name, via in variants
-            ],
-        )
-        report = alignment_account(
-            rconn, table="jc_srct_catalog", face_version=FACE_VERSION_V2
-        )
-        report.update(
-            {
-                "face_version": FACE_VERSION_V2,
-                "mode": "build",
-                "jc_rows": {
-                    "bronze_matches": load.bronze_sids,
-                    "in_face": len(face),
-                    "out_of_scope": load.out_of_scope,
-                    "skipped": load.skipped,
-                    "uniform_settled": sum(
-                        1 for m in face if m.settle_evidence == "uniform"
-                    ),
-                },
-                "universe_rows": len(full_universe),
-                "universe_scoped_rows": len(scoped_universe),
-                "variants": len(variants),
-                "adjudicated_rows": len(adjudicated_ids),
-                "built_at": built_at,
-            }
-        )
-        stats_json = json.dumps(report, ensure_ascii=False)
-        rconn.execute(
-            """
-            INSERT INTO jc_srct_catalog_state (
-                id, input_fingerprint, last_run_at, last_build_at, stats)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                input_fingerprint = excluded.input_fingerprint,
-                last_run_at = excluded.last_run_at,
-                last_build_at = excluded.last_build_at,
-                stats = excluded.stats
-            """,
-            (fingerprint, built_at, built_at, stats_json),
-        )
+    try:
+        with atomic(rconn):
+            _assert_first_run(rconn, "jc_srct_catalog", empty_input)
+            rconn.execute("DELETE FROM jc_srct_catalog")
+            rconn.execute("DELETE FROM jc_srct_catalog_variants")
+            rconn.executemany(
+                """
+                INSERT INTO jc_srct_catalog (
+                    jc_match_id, sid, league_jc, league_srct, season,
+                    home_jc, away_jc, home_srct, away_srct,
+                    last_change_date, kickoff_date, method, tier, status, cause,
+                    score_check, strict, meta, built_at, confirmed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                payload,
+            )
+            rconn.executemany(
+                """
+                INSERT INTO jc_srct_catalog_variants (
+                    jc_team_id, jc_name, srct_name, via_methods, built_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [
+                    (team_id, jc_name, srct_name, via, built_at)
+                    for team_id, jc_name, srct_name, via in variants
+                ],
+            )
+            report = alignment_account(
+                rconn, table="jc_srct_catalog", face_version=FACE_VERSION_V2
+            )
+            report.update(
+                {
+                    "face_version": FACE_VERSION_V2,
+                    "mode": "build",
+                    "jc_rows": {
+                        "bronze_matches": load.bronze_sids,
+                        "in_face": len(face),
+                        "out_of_scope": load.out_of_scope,
+                        "skipped": load.skipped,
+                        "uniform_settled": sum(
+                            1 for m in face if m.settle_evidence == "uniform"
+                        ),
+                    },
+                    "universe_rows": len(full_universe),
+                    "universe_scoped_rows": len(scoped_universe),
+                    "variants": len(variants),
+                    "adjudicated_rows": len(adjudicated_ids),
+                    "built_at": built_at,
+                }
+            )
+            stats_json = json.dumps(report, ensure_ascii=False)
+            rconn.execute(
+                """
+                INSERT INTO jc_srct_catalog_state (
+                    id, input_fingerprint, last_run_at, last_build_at, stats)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    input_fingerprint = excluded.input_fingerprint,
+                    last_run_at = excluded.last_run_at,
+                    last_build_at = excluded.last_build_at,
+                    stats = excluded.stats
+                """,
+                (fingerprint, built_at, built_at, stats_json),
+            )
+    except _FirstRunOvertaken as exc:
+        # 拿到写锁时旧面已非空——并发的另一次物化刚建好了面：回滚（零动作），
+        # 不拿空输入清它，按首跑时记下的那条读空原因降级
+        logger.warning("jc-srct-catalog 首跑让位：旧面已被并发物化建起（{}）", exc)
+        return _degraded(FACE_VERSION_V2, str(exc), built_at)
     logger.info(
         "jc-srct-catalog 重建：{} 场（链 {} / strict {} / 挂 {}），universe {}",
         len(face),

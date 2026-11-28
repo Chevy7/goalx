@@ -1044,11 +1044,11 @@ def empty_universe_degraded(
     - ``"universe_backed"``（缺省；同步、审计）：只认**靠全集解析出来的链**——
       srct、带 sid、非人工、非 live 来源。人工链与 live 链不算：在售期「universe
       空、live 行在场」是合法形态，那时库里只有 live 来源的链，同步照常不降级。
-    - ``"any_link"``（开球覆写）：**任何带 sid 的已链行**都算——它守的是「不拿
-      降级输入发布」而不是「不拿空读撤链」：人工链、live 链的已确认行同样靠全集
-      供开球，全集读空时这些覆写一样读成未知。两种口径下只要有 universe-backed
-      链，原因就相同；库里只有人工/live 链时另具名
-      （:data:`UNIVERSE_EMPTY_MANUAL_LIVE_ONLY`）。
+    - ``"any_link"``（赛果核验、开球覆写）：**任何带 sid 的已链行**都算——它们
+      守的不是「不拿空读撤链」，而是「不拿未知覆盖已存核对」「不拿降级输入
+      发布」：人工链、live 链的行上同样存着核对，已确认行同样靠全集供开球，全集
+      读空时这些一样读成未知。两种口径下只要有 universe-backed 链，原因就相同；
+      库里只有人工/live 链时另具名（:data:`UNIVERSE_EMPTY_MANUAL_LIVE_ONLY`）。
     """
     if universe:
         return None
@@ -1121,9 +1121,10 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     只看这个前提，与同步模式、live 行无关：在售期「universe 空、live 行在场」
     是合法形态，那时库里只有 live 来源的链，不触发。部分为空的 universe 不在
     此列——缺的那几行的已确认链会被撤，行回来后下一拍自愈。判据只有
-    :func:`empty_universe_degraded` 一份：赛果核验（``verify_link_evidence``）与
-    身份审计（``identity_audit.review_links``）共用——同一份输入同步是零动作，
-    核验就不覆写核对，审计就不逐行给出「下一拍会撤链」的读数。
+    :func:`empty_universe_degraded` 一份：身份审计（``identity_audit.review_links``）
+    与同步同一口径——同一份输入同步是零动作，审计就不逐行给出「下一拍会撤链」
+    的读数；赛果核验（``verify_link_evidence``）用它的 ``"any_link"`` 口径（比
+    这里宽：人工/live 链也算依赖）——同步整次零动作的输入，核验一定不覆写核对。
     """
     stats = MappingSyncStats()
     if duck_con is None:
@@ -1484,10 +1485,14 @@ def verify_link_evidence(
 
     终面未知时只报数、**不写**（空≠无；返回的 ``degraded`` 带原因），两种来由：
     语料桥缺席（:data:`BRIDGE_UNAVAILABLE`），或桥在而比赛全集读成空、库里有
-    依赖它的链——后一种与生产同步同一份判据（:func:`empty_universe_degraded`）：
-    同一份输入同步整次零动作，核验就不拿一次空读覆写已存的核对（否则已确认链
-    的核对被刷成 ``unsettled``、被拒候选洗回普通候选，直到全集回来后的下一次
-    核验才复原）。全集读空而库里没有依赖它的链（在售期只有 live 来源的链）照常核。
+    已链行（:func:`empty_universe_degraded` 的 ``"any_link"`` 口径）——核验守的
+    是「不拿未知覆盖已存核对」：人工链、live 来源的链的行上同样存着核对，所以
+    任何带 sid 的已链行都算依赖，比同步的口径（只认靠全集解析出来的链）宽。有
+    universe-backed 链时与同步同一句话——同步整次零动作，核验就不拿一次空读覆
+    写已存的核对（否则已确认链的核对被刷成 ``unsettled``、被拒候选洗回普通
+    候选，直到全集回来后的下一次核验才复原）；库里只有人工/live 链时同步照常
+    （在售期「全集空、在售链在场」是合法形态），核验仍不覆写。库里没有已链行
+    时没有可覆盖的核对，不降级也不写。
     """
     rows = conn.execute(
         """
@@ -1515,9 +1520,10 @@ def verify_link_evidence(
         # 事实去覆盖已存的核对（被拒的候选会在桥回来前读成待核）
         return _unchecked_counts(counts, rows, BRIDGE_UNAVAILABLE)
     universe, universe_goals = _universe_with_goals(duck_con)
-    reason = empty_universe_degraded(conn, universe)
+    # any_link 口径：库里任何带 sid 的已链行（含人工链、live 链）行上都存着核对
+    reason = empty_universe_degraded(conn, universe, dependents="any_link")
     if reason is not None:
-        # 全集读空而库里有依赖它的链=终面同样未知：与桥缺席同一类处理
+        # 全集读空而库里有已链行=终面同样未知：与桥缺席同一类处理
         logger.warning("link evidence degraded, nothing written: {}", reason)
         return _unchecked_counts(counts, rows, reason)
     official = official_finals_by_fixture(conn, official_finals)

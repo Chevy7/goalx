@@ -870,6 +870,132 @@ def test_universe_empty_first_run_still_builds(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("shape", "reason"),
+    [
+        ("universe_empty", ib.DEGRADED_UNIVERSE_EMPTY),
+        ("bronze_missing", ib.DEGRADED_BRONZE_MISSING),
+        ("jc_face_empty", ib.DEGRADED_JC_FACE_EMPTY),
+    ],
+)
+def test_first_run_rechecks_the_empty_old_face_under_the_write_lock(
+    tmp_path: Path, interleaved_materialize, zero_jc_bronze, shape: str, reason: str
+) -> None:
+    """三轴审查 C：「首跑（旧面空）照常建面」的豁免在并发物化下有竞态。
+
+    已提交的旧面为空时：A 读完健康输入、拿到写锁、写入非空面尚未提交；B 此刻判
+    「旧面是否为空」读到的是已提交快照（WAL 读不见 A 未提交的行）→ 走首跑分支，
+    而 B 的输入是空的；等 A 提交后 B 拿到写锁，DELETE 后重建——A 刚建好的真面被
+    清（全集读空时换成全 miss 行，另两种形态清成零行），B 还返回 mode: build。
+    修后「旧面为空」的复查挪进写事务：拿到写锁后旧面已非空即回滚、按 degraded
+    返回；仍为空才按首跑建。三道护栏的读空形态各验一遍。"""
+    t_a, t_b = "2026-11-15T00:00:00+00:00", "2026-11-15T00:30:00+00:00"
+    duck = make_duck()
+    seed_universe(duck, "s1", home="甲", away="乙", kickoff="2020-08-15 22:00:00")
+    store = CorpusStore(tmp_path / "a")  # A 的输入：主场 + 全集，都健康
+    store.ensure_tree()
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    duck_b, store_b = duck, store
+    if shape == "universe_empty":
+        duck_b = make_duck()  # 桥在、视图在，全集却读成空
+    elif shape == "bronze_missing":
+        store_b = CorpusStore(tmp_path / "b-no-bronze")  # Bronze 文件缺席
+    else:  # jc_face_empty：Bronze 在位却读成空面
+        store_b = CorpusStore(tmp_path / "b-empty-bronze")
+        store_b.ensure_tree()
+        zero_jc_bronze(store_b)
+    conn_a = db.connect_research(tmp_path / "research.db")
+    conn_b = db.connect_research(tmp_path / "research.db")
+    try:
+        conn_a.execute("BEGIN IMMEDIATE")  # A 先拿到写锁
+        built = ib.materialize_jc_srct_identity(conn_a, store, duck, now=t_a)
+        assert (built["mode"], row(conn_a, "1001")["sid"]) == ("build", "s1")
+        # 前提：非空面只在 A 的事务里——B 读到的仍是已提交的空面
+        assert (
+            conn_b.execute("SELECT count(*) FROM jc_srct_identity").fetchone()[0] == 0
+        )
+
+        report = interleaved_materialize(
+            ib.materialize_jc_srct_identity,
+            conn_a,
+            conn_b,
+            (store_b, duck_b),
+            {"now": t_b},
+        )
+
+        assert report == {
+            "face_version": ib.FACE_VERSION,
+            "mode": "degraded",
+            "degraded": reason,
+            "built_at": t_b,
+        }
+        # A 刚建好的真面原样在；B 零写入（回滚前连 DELETE 都没执行），水位行没动
+        assert [(r["jc_match_id"], r["sid"], r["status"]) for r in rows(conn_a)] == [
+            ("1001", "s1", "linked")
+        ]
+        assert conn_b.total_changes == 0
+        state = conn_a.execute(
+            "SELECT last_run_at, last_build_at FROM jc_srct_identity_state WHERE id = 1"
+        ).fetchone()
+        assert (state["last_run_at"], state["last_build_at"]) == (t_a, t_a)
+    finally:
+        conn_a.close()
+        conn_b.close()
+
+
+def test_healthy_rebuild_never_consults_the_old_face(
+    tmp_path: Path, face_has_rows_spy
+) -> None:
+    """对照：输入健康时护栏与首跑复查都不发生——「旧面是否为空」零次查询，更不
+    多出写入（v1 的 JC 面护栏在 noop 之后才读 Bronze 的纪律也不动）。"""
+    store, duck, rconn = _built_v1_face(tmp_path)
+    calls = face_has_rows_spy()
+
+    report = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-16T00:00:00+00:00", force=True
+    )
+
+    assert report["mode"] == "build"
+    assert calls == []
+
+
+def test_first_run_on_an_empty_input_consults_the_old_face_twice(
+    tmp_path: Path, face_has_rows_spy
+) -> None:
+    """对照：首跑（旧面空）遇全集读空——事务外判空一次、拿到写锁后复查一次，
+    旧面仍为空才照常建面。"""
+    duck = make_duck()  # 桥在，全集为空
+    store = CorpusStore(tmp_path)
+    seed_jc(
+        store,
+        "1001",
+        home="甲",
+        away="乙",
+        league="英超",
+        home_id=10,
+        away_id=11,
+        dates=["2020-08-15"],
+    )
+    rconn = make_research()
+    calls = face_has_rows_spy()
+
+    report = ib.materialize_jc_srct_identity(
+        rconn, store, duck, now="2026-11-15T00:00:00+00:00"
+    )
+
+    assert report["mode"] == "build"
+    assert calls == ["jc_srct_identity"] * 2
+
+
 def test_universe_without_hits_still_rebuilds(tmp_path: Path) -> None:
     """对照：护栏只认「读空」——全集非空时（哪怕本场零命中）照常全量重建、
     不降级，旧行按新输入如实改写。"""

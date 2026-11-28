@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import pytest
@@ -194,3 +194,81 @@ def zero_jc_bronze() -> Callable[[CorpusStore], None]:
         path.write_bytes(b"")
 
     return zero
+
+
+@pytest.fixture
+def face_has_rows_spy(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[str]]:
+    """``face_has_rows_spy()`` → 记录列表：此后每次「旧面是否为空」的查询都往里追加
+    所查的面表名（探针只旁路计数，判断仍走原函数）。"""
+
+    def install() -> list[str]:
+        from goalx_backend.data import jc_srct_identity
+
+        calls: list[str] = []
+        real = jc_srct_identity._face_has_rows
+
+        def spy(conn: sqlite3.Connection, face_table: str) -> bool:
+            calls.append(face_table)
+            return real(conn, face_table)
+
+        monkeypatch.setattr(jc_srct_identity, "_face_has_rows", spy)
+        return calls
+
+    return install
+
+
+@pytest.fixture
+def interleaved_materialize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., dict[str, Any]]:
+    """``interleaved_materialize(物化入口, 连接 A, 连接 B, *args_b, **kwargs_b)``
+    → B 的报告（B 抛出的异常原样上抛）。
+
+    复现「首跑豁免 × 并发物化」的交错（文件库两个连接，锁与快照都是真的）：
+    调用前 A 已在**未提交**的写事务里建好非空面（持写锁）；B 在线程里跑物化，
+    事务外判「旧面是否为空」读到的是已提交快照（空面），走到写事务门口
+    （``BEGIN IMMEDIATE`` 之前）时通知主线程；主线程此刻才提交 A，B 的写锁等待
+    到此结束、继续往后走。只在 ``jc_srct_identity.atomic`` 外包一层探针控制次序，
+    事务本身仍是生产的那一份。"""
+
+    def run(
+        materialize: Callable[..., dict[str, Any]],
+        conn_a: sqlite3.Connection,
+        conn_b: sqlite3.Connection,
+        args_b: tuple[Any, ...],
+        kwargs_b: dict[str, Any],
+    ) -> dict[str, Any]:
+        from contextlib import contextmanager
+        from threading import Event, Thread
+
+        from goalx_backend.data import jc_srct_identity
+
+        entered = Event()
+        real_atomic = jc_srct_identity.atomic
+
+        @contextmanager
+        def atomic_spy(conn: sqlite3.Connection) -> Iterator[None]:
+            if conn is conn_b:
+                entered.set()  # B 已过事务外的判空，正要拿写锁
+            with real_atomic(conn):
+                yield
+
+        with monkeypatch.context() as patch:
+            patch.setattr(jc_srct_identity, "atomic", atomic_spy)
+            outcome: dict[str, Any] = {}
+
+            def run_b() -> None:
+                try:
+                    outcome["report"] = materialize(conn_b, *args_b, **kwargs_b)
+                except BaseException as exc:
+                    outcome["error"] = exc
+
+            worker = Thread(target=run_b)
+            worker.start()
+            assert entered.wait(timeout=10), "B 没走到写事务门口"
+            conn_a.commit()  # A 的真面此刻才提交
+            worker.join(timeout=30)
+        assert "error" not in outcome, outcome.get("error")
+        return cast("dict[str, Any]", outcome["report"])
+
+    return run
