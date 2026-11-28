@@ -106,7 +106,7 @@ def materialize_results(
     rows = mapping.pending_srct_results(conn, now_iso)
     stats.pending = len(rows)
     if duck_con is None:
-        stats.degraded = "duck_con unavailable"
+        stats.degraded = mapping.BRIDGE_UNAVAILABLE
         return stats
     linked = [row for row in rows if row["sid"] is not None]
     stats.unmapped = stats.pending - len(linked)

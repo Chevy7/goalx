@@ -73,6 +73,7 @@ from typing import TypedDict, cast
 
 import duckdb
 
+from goalx_backend.data import mapping
 from goalx_backend.data.prematch_standings import LeagueMatch, cluster_matchdays
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.modelling import elo as elo_mod
@@ -434,7 +435,7 @@ def load_elo_points(duck_con: DuckCon | None) -> EloLoad:
     增强面缺席（degraded 标注，Elo 列诚实 NULL）。
     """
     if duck_con is None:
-        return EloLoad(degraded="duck_con unavailable")
+        return EloLoad(degraded=mapping.BRIDGE_UNAVAILABLE)
     try:
         rows = duck_con.execute(
             """
@@ -1229,7 +1230,7 @@ def rebuild_decade_context(
         return {
             "face_version": FACE_VERSION,
             "rows": 0,
-            "degraded": "duck_con unavailable",
+            "degraded": mapping.BRIDGE_UNAVAILABLE,
         }
     rebuilt_at = now or utc_now_iso()
     universe, dropped_rows = load_universe(duck_con)

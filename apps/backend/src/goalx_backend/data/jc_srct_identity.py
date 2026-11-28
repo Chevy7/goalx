@@ -73,7 +73,7 @@ from typing import Any, cast
 import duckdb
 from loguru import logger
 
-from goalx_backend.data import silver
+from goalx_backend.data import mapping, silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import atomic, utc_now_iso
 
@@ -235,6 +235,13 @@ CAUSE_AMBIGUOUS = "ambiguous_candidates"
 CAUSE_LEAGUE_ABSENT = "league_absent"
 CAUSE_LEAGUE_DAY_EMPTY = "league_day_empty"
 CAUSE_NAME_UNRESOLVED = "name_unresolved"
+
+#: 降级原因（报告 ``degraded`` 的取值）：调用方与测试引用常量，不抄字面量。
+#: 三道护栏都是「输入读空 ∧ 旧面非空」；桥缺席那一道与运行面同步、核验同一措辞
+#: （``mapping.BRIDGE_UNAVAILABLE``）。
+DEGRADED_BRONZE_MISSING = "bronze missing (anchor empty) with existing face"
+DEGRADED_JC_FACE_EMPTY = "jc face empty with existing face"
+DEGRADED_UNIVERSE_EMPTY = "universe empty with existing face"
 
 METHOD_NAME_DAY = "name_day"
 METHOD_NAME_WINDOW = "name_window"
@@ -1161,6 +1168,29 @@ def _max_kickoff(duck_con: DuckCon, table: str = "fixture_universe") -> str | No
     return value.date().isoformat() if value is not None else None
 
 
+#: 「旧面非空」判据（两套面的主表名 → SQL；表名字面量分发同上）——三道护栏
+#: 共用：输入读空 ∧ 旧面非空 ⇒ 降级不清面；旧面为空=首跑，照常建面。
+_FACE_HAS_ROWS_SQL: dict[str, str] = {
+    "jc_srct_identity": "SELECT EXISTS (SELECT 1 FROM jc_srct_identity) AS has_rows",
+    "jc_srct_catalog": "SELECT EXISTS (SELECT 1 FROM jc_srct_catalog) AS has_rows",
+}
+
+
+def _face_has_rows(rconn: sqlite3.Connection, face_table: str) -> bool:
+    """旧面是否已有行（读的是调用方连接此刻可见的快照）。"""
+    return bool(rconn.execute(_FACE_HAS_ROWS_SQL[face_table]).fetchone()["has_rows"])
+
+
+def _degraded(face_version: str, reason: str, built_at: str) -> dict[str, Any]:
+    """护栏命中：``mode: degraded``、零动作、不清旧面。"""
+    return {
+        "face_version": face_version,
+        "mode": "degraded",
+        "degraded": reason,
+        "built_at": built_at,
+    }
+
+
 _STATE_FETCH_SQL: dict[str, str] = {
     "jc_srct_identity_state": (
         "SELECT input_fingerprint, stats FROM jc_srct_identity_state WHERE id = 1"
@@ -1291,43 +1321,18 @@ def materialize_jc_srct_identity(
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
-        return {
-            "face_version": FACE_VERSION,
-            "mode": "degraded",
-            "degraded": "duck_con unavailable",
-            "built_at": built_at,
-        }
+        return _degraded(FACE_VERSION, mapping.BRIDGE_UNAVAILABLE, built_at)
     universe = list(load_universe(duck_con))
     index = UniverseIndex.build(iter(universe))
     anchor = store.bronze_anchor(JC_PROVIDER, JC_SP_DATASET)
-    if (
-        not anchor
-        and rconn.execute(
-            "SELECT EXISTS (SELECT 1 FROM jc_srct_identity) AS has_rows"
-        ).fetchone()["has_rows"]
-    ):
-        return {
-            "face_version": FACE_VERSION,
-            "mode": "degraded",
-            "degraded": "bronze missing (anchor empty) with existing face",
-            "built_at": built_at,
-        }
+    if not anchor and _face_has_rows(rconn, "jc_srct_identity"):
+        return _degraded(FACE_VERSION, DEGRADED_BRONZE_MISSING, built_at)
     # 票 09：语料侧的对称护栏——全集读得出却一行都没有、旧面非空：这次空读
     # 不可信（桥指向空库 / 银面刚被清），照常重建会把真面整体刷成
     # league_absent 挂因。degraded 零动作、不清旧面；``force`` 不越过。只判
     # 「读得出但为空」——读失败由桥缺席分支降级；首跑（旧面空）照常建面。
-    if (
-        not universe
-        and rconn.execute(
-            "SELECT EXISTS (SELECT 1 FROM jc_srct_identity) AS has_rows"
-        ).fetchone()["has_rows"]
-    ):
-        return {
-            "face_version": FACE_VERSION,
-            "mode": "degraded",
-            "degraded": "universe empty with existing face",
-            "built_at": built_at,
-        }
+    if not universe and _face_has_rows(rconn, "jc_srct_identity"):
+        return _degraded(FACE_VERSION, DEGRADED_UNIVERSE_EMPTY, built_at)
     fingerprint = _input_fingerprint(anchor, universe, _max_kickoff(duck_con))
     if not force:
         noop = _noop_report(rconn, fingerprint, built_at)
@@ -1342,18 +1347,8 @@ def materialize_jc_srct_identity(
     # 不越过。判在读取**之后**、任何写入之前——上面唯一会写库的是 noop 的
     # last_run_at 翻新，noop 返回了就不读 Bronze，走到这里必然没写过；首跑
     # （旧面空）照常建空面。
-    if (
-        not face
-        and rconn.execute(
-            "SELECT EXISTS (SELECT 1 FROM jc_srct_identity) AS has_rows"
-        ).fetchone()["has_rows"]
-    ):
-        return {
-            "face_version": FACE_VERSION,
-            "mode": "degraded",
-            "degraded": "jc face empty with existing face",
-            "built_at": built_at,
-        }
+    if not face and _face_has_rows(rconn, "jc_srct_identity"):
+        return _degraded(FACE_VERSION, DEGRADED_JC_FACE_EMPTY, built_at)
     resolver = _Resolver(index, _jc_lexicon(face))
     outcomes = _resolve_all(resolver, face)
 
@@ -2084,12 +2079,7 @@ def materialize_jc_srct_catalog(
     """
     built_at = now or utc_now_iso()
     if duck_con is None:
-        return {
-            "face_version": FACE_VERSION_V2,
-            "mode": "degraded",
-            "degraded": "duck_con unavailable",
-            "built_at": built_at,
-        }
+        return _degraded(FACE_VERSION_V2, mapping.BRIDGE_UNAVAILABLE, built_at)
     # 指纹 TOCTOU（correctness F3）：锚在 bronze 读取**之前**取——v1 同序。
     # 读取途中若有追加，存档锚=旧值，下一轮锚不匹配→重建收敛（宁可多建
     # 一次，不 noop 陈旧面）。
@@ -2105,51 +2095,21 @@ def materialize_jc_srct_catalog(
     # 读后取锚会把读取窗口后落账的变体认证为已消费→下轮 noop 陈旧面。
     manual_variants_anchor = _manual_variants_anchor(rconn)
     index.aliases = load_manual_variants(rconn)
-    if (
-        not anchor
-        and rconn.execute(
-            "SELECT EXISTS (SELECT 1 FROM jc_srct_catalog) AS has_rows"
-        ).fetchone()["has_rows"]
-    ):
-        return {
-            "face_version": FACE_VERSION_V2,
-            "mode": "degraded",
-            "degraded": "bronze missing (anchor empty) with existing face",
-            "built_at": built_at,
-        }
+    if not anchor and _face_has_rows(rconn, "jc_srct_catalog"):
+        return _degraded(FACE_VERSION_V2, DEGRADED_BRONZE_MISSING, built_at)
     # 票 10：Bronze 侧的内容护栏——文件在位（锚非空串）却读成空面（崩溃留下
     # 的 0 字节文件；或剩下的行全不可入面）、旧面非空：这次空读不可信，照常
     # 重建会把旧面清成零行。degraded 零动作、不清旧面；``force`` 不越过。
     # ``face`` 就是上面那次读取的结果，不另读；首跑（旧面空）照常建空面。
-    if (
-        not face
-        and rconn.execute(
-            "SELECT EXISTS (SELECT 1 FROM jc_srct_catalog) AS has_rows"
-        ).fetchone()["has_rows"]
-    ):
-        return {
-            "face_version": FACE_VERSION_V2,
-            "mode": "degraded",
-            "degraded": "jc face empty with existing face",
-            "built_at": built_at,
-        }
+    if not face and _face_has_rows(rconn, "jc_srct_catalog"):
+        return _degraded(FACE_VERSION_V2, DEGRADED_JC_FACE_EMPTY, built_at)
     # 票 09：语料侧的对称护栏——全集读得出却一行都没有、旧面非空：这次空读
     # 不可信（桥指向空库 / 目录数据集刚被清），照常重建会把真面整体刷成
     # league_absent 挂因。degraded 零动作、不清旧面；``force`` 不越过。只判
     # ``full_universe``——词表层为空不算读空（见 docstring）。上面的读取与
     # 取锚次序不动，本护栏只做判断。
-    if (
-        not full_universe
-        and rconn.execute(
-            "SELECT EXISTS (SELECT 1 FROM jc_srct_catalog) AS has_rows"
-        ).fetchone()["has_rows"]
-    ):
-        return {
-            "face_version": FACE_VERSION_V2,
-            "mode": "degraded",
-            "degraded": "universe empty with existing face",
-            "built_at": built_at,
-        }
+    if not full_universe and _face_has_rows(rconn, "jc_srct_catalog"):
+        return _degraded(FACE_VERSION_V2, DEGRADED_UNIVERSE_EMPTY, built_at)
     fingerprint = _input_fingerprint(
         anchor,
         full_universe,

@@ -67,6 +67,7 @@ from typing import TypedDict, cast
 
 import duckdb
 
+from goalx_backend.data import mapping
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_tenure
 from goalx_backend.data.srct_identity import SrctClubIndex, srct_club_index
@@ -664,7 +665,7 @@ def rebuild_prematch_standings(
         return {
             "standings_version": STANDINGS_VERSION,
             "rows": 0,
-            "degraded": "duck_con unavailable",
+            "degraded": mapping.BRIDGE_UNAVAILABLE,
         }
     rebuilt_at = now or utc_now_iso()
     now_dt = _now_beijing_naive(rebuilt_at)

@@ -169,3 +169,28 @@ def old_checkpoint() -> Callable[[Path, ...], Path]:
         return checkpoint
 
     return make
+
+
+# ---- 研究身份面护栏的断言助手（srct-identity-followup 票 09/10/11）----
+# test_jc_srct_identity 与 test_jc_srct_catalog 两个文件逐字节共用的两件；同上，
+# 只能以夹具形式落在这里（不请求它的测试不背任何东西）。
+
+
+@pytest.fixture
+def research_dump() -> Callable[[sqlite3.Connection], str]:
+    """``research_dump(连接)`` → 整库 SQL 转储——零动作的逐字节凭据（任何表的任何
+    一行动了都会变）。"""
+    return lambda conn: "\n".join(conn.iterdump())
+
+
+@pytest.fixture
+def zero_jc_bronze() -> Callable[[CorpusStore], None]:
+    """``zero_jc_bronze(语料树)``：把 JC sp_history 的 Bronze 截成 0 字节（崩溃留下
+    的空文件：锚是 "0:mtime" 这样的非空串，Bronze 锚护栏不触发）。"""
+
+    def zero(store: CorpusStore) -> None:
+        path = store.bronze_path("jc", "sp_history")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+
+    return zero

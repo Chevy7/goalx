@@ -725,13 +725,10 @@ def test_v2_noop_on_same_inputs(tmp_path: Path) -> None:
     assert second["linked"] == first["linked"]
 
 
-def _db_dump(conn: sqlite3.Connection) -> str:
-    """整库 SQL 转储——零动作的逐字节凭据（任何表的任何一行动了都会变）。"""
-    return "\n".join(conn.iterdump())
-
-
 @pytest.mark.parametrize("force", [False, True])
-def test_v2_universe_empty_keeps_old_face(tmp_path: Path, force: bool) -> None:
+def test_v2_universe_empty_keeps_old_face(
+    tmp_path: Path, research_dump, force: bool
+) -> None:
     """票 09：day_catalog 读得出但为空 + 旧面非空 → degraded 零动作不清面
     （与 Bronze 护栏对称——空 universe 的全量重建会把真面整体刷成
     league_absent 挂因）；``force`` 不越过护栏（期末复算走 force=True）。"""
@@ -741,7 +738,7 @@ def test_v2_universe_empty_keeps_old_face(tmp_path: Path, force: bool) -> None:
         rconn, store, duck_con, now="2026-11-21T00:00:00+00:00"
     )
     assert v2row(rconn, "800001")["sid"] == "900001"
-    before = _db_dump(rconn)
+    before = research_dump(rconn)
     # 桥在、视图在，日页目录却读成空（桥指向空库 / 目录数据集刚被清）
     duck_con.execute("DELETE FROM day_catalog")
     rerun = ib.materialize_jc_srct_catalog(
@@ -750,10 +747,10 @@ def test_v2_universe_empty_keeps_old_face(tmp_path: Path, force: bool) -> None:
     assert rerun == {
         "face_version": ib.FACE_VERSION_V2,
         "mode": "degraded",
-        "degraded": "universe empty with existing face",
+        "degraded": ib.DEGRADED_UNIVERSE_EMPTY,
         "built_at": "2026-11-22T00:00:00+00:00",
     }
-    assert _db_dump(rconn) == before  # 面原样保留，水位行也没动
+    assert research_dump(rconn) == before  # 面原样保留，水位行也没动
 
 
 def test_v2_universe_empty_first_run_still_builds(tmp_path: Path) -> None:
@@ -866,18 +863,13 @@ def test_v2_empty_scoped_universe_is_not_a_read_empty(tmp_path: Path) -> None:
 _EMPTY_FACE_SHAPES = ["zero_bytes", "all_skipped"]
 
 
-def _zero_bronze(store: CorpusStore) -> None:
-    """Bronze 截成 0 字节（崩溃留下的空文件：锚是 "0:mtime" 这样的非空串）。"""
-    path = store.bronze_path("jc", "sp_history")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"")
-
-
-def _make_bronze_read_empty(store: CorpusStore, empty_shape: str) -> None:
+def _make_bronze_read_empty(
+    zero_jc_bronze, store: CorpusStore, empty_shape: str
+) -> None:
     """把在位的 Bronze 弄成「读成空面」：``zero_bytes``=截成 0 字节（读出零行）；
     ``all_skipped``=截断后只剩不可入面的行（无 oddsHistory；Bronze 有行，v2 面
     仍为空）。"""
-    _zero_bronze(store)
+    zero_jc_bronze(store)
     if empty_shape == "all_skipped":
         store.append_bronze(
             "jc", "sp_history", [_bronze_row("800009", None, dates=None)]
@@ -900,7 +892,7 @@ def _built_v2_face(
 @pytest.mark.parametrize("force", [False, True])
 @pytest.mark.parametrize("empty_shape", _EMPTY_FACE_SHAPES)
 def test_v2_bronze_empty_face_keeps_old_face(
-    tmp_path: Path, force: bool, empty_shape: str
+    tmp_path: Path, research_dump, zero_jc_bronze, force: bool, empty_shape: str
 ) -> None:
     """票 10：Bronze 文件在位却读成空面 + 旧面非空 → degraded 零动作不清面。
 
@@ -909,8 +901,8 @@ def test_v2_bronze_empty_face_keeps_old_face(
     越过护栏。「面空」看**读出的面**：Bronze 有行但全不可入面同样算（这种
     重建一样把旧面清成零行）。"""
     store, duck_con, rconn = _built_v2_face(tmp_path)
-    before = _db_dump(rconn)
-    _make_bronze_read_empty(store, empty_shape)
+    before = research_dump(rconn)
+    _make_bronze_read_empty(zero_jc_bronze, store, empty_shape)
     assert store.bronze_anchor("jc", "sp_history")  # 锚非空串：既有 Bronze 护栏不触发
     rerun = ib.materialize_jc_srct_catalog(
         rconn, store, duck_con, now="2026-11-22T00:00:00+00:00", force=force
@@ -918,21 +910,21 @@ def test_v2_bronze_empty_face_keeps_old_face(
     assert rerun == {
         "face_version": ib.FACE_VERSION_V2,
         "mode": "degraded",
-        "degraded": "jc face empty with existing face",
+        "degraded": ib.DEGRADED_JC_FACE_EMPTY,
         "built_at": "2026-11-22T00:00:00+00:00",
     }
-    assert _db_dump(rconn) == before  # 面原样保留，水位行也没动
+    assert research_dump(rconn) == before  # 面原样保留，水位行也没动
 
 
 @pytest.mark.parametrize("empty_shape", _EMPTY_FACE_SHAPES)
 def test_v2_bronze_empty_face_first_run_still_builds(
-    tmp_path: Path, empty_shape: str
+    tmp_path: Path, zero_jc_bronze, empty_shape: str
 ) -> None:
     """对照：首跑（旧面空）遇 Bronze 读成空面照常建空面、不降级（与另两道
     护栏的首跑语义一致）——面如实为零行，报告按实计入 Bronze 行数。"""
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
-    _make_bronze_read_empty(store, empty_shape)
+    _make_bronze_read_empty(zero_jc_bronze, store, empty_shape)
     duck_con = make_duck()
     seed_catalog(
         duck_con,
@@ -956,7 +948,7 @@ def test_v2_bronze_empty_face_first_run_still_builds(
     }
 
 
-def test_v2_bronze_nonempty_face_still_rebuilds(tmp_path: Path) -> None:
+def test_v2_bronze_nonempty_face_still_rebuilds(tmp_path: Path, zero_jc_bronze) -> None:
     """对照：护栏只认「面空」——Bronze 在位且读出的面非空时，旧面非空也照常
     全量重建、不降级，旧行按新输入如实改写。"""
     store, duck_con, rconn = _built_v2_face(tmp_path)
@@ -969,7 +961,7 @@ def test_v2_bronze_nonempty_face_still_rebuilds(tmp_path: Path) -> None:
         kickoff="2026-06-18 18:00:00",
         league="瑞典超",
     )
-    _zero_bronze(store)
+    zero_jc_bronze(store)
     seed_jc(
         store,
         "800099",
@@ -993,11 +985,13 @@ def test_v2_bronze_nonempty_face_still_rebuilds(tmp_path: Path) -> None:
     )
 
 
-def test_v2_bronze_empty_face_recovers_when_bronze_returns(tmp_path: Path) -> None:
+def test_v2_bronze_empty_face_recovers_when_bronze_returns(
+    tmp_path: Path, research_dump, zero_jc_bronze
+) -> None:
     """护栏不冻结：空读被拦后库没动，Bronze 恢复可入面的行，下一拍照常重建
     （不是 noop，也不是继续降级）。"""
     store, duck_con, rconn = _built_v2_face(tmp_path)
-    before = _db_dump(rconn)
+    before = research_dump(rconn)
     seed_catalog(
         duck_con,
         "900099",
@@ -1006,12 +1000,12 @@ def test_v2_bronze_empty_face_recovers_when_bronze_returns(tmp_path: Path) -> No
         kickoff="2026-06-18 18:00:00",
         league="瑞典超",
     )
-    _zero_bronze(store)
+    zero_jc_bronze(store)
     blocked = ib.materialize_jc_srct_catalog(
         rconn, store, duck_con, now="2026-11-22T00:00:00+00:00"
     )
     assert blocked["mode"] == "degraded"
-    assert _db_dump(rconn) == before
+    assert research_dump(rconn) == before
     seed_jc(
         store,
         "800099",
@@ -1038,22 +1032,22 @@ def test_v2_bronze_empty_face_recovers_when_bronze_returns(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("bronze_state", "reason"),
     [
-        ("missing", "bronze missing (anchor empty) with existing face"),
-        ("zero_bytes", "jc face empty with existing face"),
+        ("missing", ib.DEGRADED_BRONZE_MISSING),
+        ("zero_bytes", ib.DEGRADED_JC_FACE_EMPTY),
     ],
 )
 def test_v2_guard_reason_priority(
-    tmp_path: Path, bronze_state: str, reason: str
+    tmp_path: Path, research_dump, zero_jc_bronze, bronze_state: str, reason: str
 ) -> None:
     """三道护栏同时成立时只报最靠前的那条原因（与 docstring 一致）：Bronze 锚
     → JC 面内容 → 全集——v2 的 Bronze 与目录都先读完再判，三道护栏同处一处、
     按此序排。"""
     store, duck_con, rconn = _built_v2_face(tmp_path)
-    before = _db_dump(rconn)
+    before = research_dump(rconn)
     if bronze_state == "missing":
         store.bronze_path("jc", "sp_history").unlink()
     else:
-        _zero_bronze(store)
+        zero_jc_bronze(store)
     duck_con.execute("DELETE FROM day_catalog")  # 目录也读空
     rerun = ib.materialize_jc_srct_catalog(
         rconn, store, duck_con, now="2026-11-22T00:00:00+00:00"
@@ -1064,7 +1058,7 @@ def test_v2_guard_reason_priority(
         "degraded": reason,
         "built_at": "2026-11-22T00:00:00+00:00",
     }
-    assert _db_dump(rconn) == before
+    assert research_dump(rconn) == before
 
 
 def test_v2_kickoffless_catalog_row_counts_league_present(tmp_path: Path) -> None:

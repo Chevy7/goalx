@@ -203,9 +203,11 @@ def test_identity_reconcile_lock_busy_records_deferred(tmp_path, monkeypatch) ->
 @pytest.mark.parametrize(
     "reason",
     [
-        "bronze missing (anchor empty)",
-        "universe empty with existing face",  # 票 09：全集读空护栏，同一条路
-        "jc face empty with existing face",  # 票 10：Bronze 读成空面护栏，同一条路
+        tasks.jc_srct_identity.DEGRADED_BRONZE_MISSING,
+        # 票 09：全集读空护栏，同一条路
+        tasks.jc_srct_identity.DEGRADED_UNIVERSE_EMPTY,
+        # 票 10：Bronze 读成空面护栏，同一条路
+        tasks.jc_srct_identity.DEGRADED_JC_FACE_EMPTY,
     ],
 )
 def test_identity_reconcile_catalog_degraded_skips_hhad(

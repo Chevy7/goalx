@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from goalx_backend import tasks
 from goalx_backend.config import Settings
+from goalx_backend.data import mapping
 from goalx_backend.data.fixtures import CST, beijing_business_date
 from goalx_backend.db import connect, migrate
 from goalx_backend.main import create_app
@@ -1885,7 +1886,7 @@ def test_draw_results_sync_chain_uniform_fallback(
     )
     stats = tasks.draw_results_sync()
     assert stats["links"] is None  # 语料桥缺席 → 映射段降级跳过
-    assert stats["srct"]["degraded"] == "duck_con unavailable"
+    assert stats["srct"]["degraded"] == mapping.BRIDGE_UNAVAILABLE
     assert stats["uniform"]["imported"] == 1
     with _make_client(db_path) as client:
         listing = client.get("/api/v1/draw-results").json()

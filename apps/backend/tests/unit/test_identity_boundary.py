@@ -643,7 +643,7 @@ def test_verify_on_an_empty_universe_reports_only_and_writes_nothing(
     )
     # 返回标明降级，原因与同步同一份（调用方据此区分桥缺席与全集读空）
     assert counts["degraded"] == beat.degraded
-    assert counts["degraded"] != "duck_con unavailable"
+    assert counts["degraded"] != mapping.BRIDGE_UNAVAILABLE
 
     # 全集回来后的下一次核验照常：核对未变、不重写，返回不降级
     changes = db.total_changes

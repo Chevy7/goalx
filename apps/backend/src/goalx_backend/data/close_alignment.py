@@ -54,6 +54,7 @@ from typing import Any
 import duckdb
 from loguru import logger
 
+from goalx_backend.data import mapping
 from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES
 from goalx_backend.db import atomic, utc_now_iso
 
@@ -249,7 +250,7 @@ def materialize_book_close(
             "sids_recomputed": 0,
             "watermark_observed_at": None,
             "built_at": now or utc_now_iso(),
-            "degraded": "duck_con unavailable",
+            "degraded": mapping.BRIDGE_UNAVAILABLE,
         }
     built_at = now or utc_now_iso()
     state = _load_state(rconn)

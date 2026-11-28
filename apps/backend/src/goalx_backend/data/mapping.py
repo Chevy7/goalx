@@ -1435,15 +1435,24 @@ def _universe_with_goals(
     return universe, goals
 
 
-def _unverified_counts(
+def _unchecked_counts(
     counts: EvidenceCounts, rows: Sequence[sqlite3.Row], reason: str
 ) -> EvidenceCounts:
-    """终面未知的只报数（桥缺席 / 全集读空同一类处理）：已链行全部计入 unsettled。"""
-    counts["degraded"] = reason
-    counts["unsettled"] = len(rows)
-    counts["confirmed"] = sum(1 for row in rows if row["confirmed_at"])
-    counts["pending"] = len(rows) - counts["confirmed"]
-    return counts
+    """
+    终面未知的只报数（桥缺席 / 全集读空同一类处理）：已链行全部计入 unsettled。
+
+    ``unsettled`` 在这里是「没核」的计数，不是核对结论——``ok`` / ``mismatch`` /
+    ``rejected`` 保持入参里的 0。返回新 dict，不改入参。（不叫 unverified：
+    那个词留给身份审计的别名依赖清单。）
+    """
+    confirmed = sum(1 for row in rows if row["confirmed_at"])
+    return {
+        **counts,
+        "degraded": reason,
+        "unsettled": len(rows),
+        "confirmed": confirmed,
+        "pending": len(rows) - confirmed,
+    }
 
 
 def verify_link_evidence(
@@ -1504,13 +1513,13 @@ def verify_link_evidence(
     if duck_con is None:
         # 桥缺席=终场未知（空≠无）：只报 unsettled 计数，不把「未知」写成
         # 事实去覆盖已存的核对（被拒的候选会在桥回来前读成待核）
-        return _unverified_counts(counts, rows, BRIDGE_UNAVAILABLE)
+        return _unchecked_counts(counts, rows, BRIDGE_UNAVAILABLE)
     universe, universe_goals = _universe_with_goals(duck_con)
     reason = empty_universe_degraded(conn, universe)
     if reason is not None:
         # 全集读空而库里有依赖它的链=终面同样未知：与桥缺席同一类处理
         logger.warning("link evidence degraded, nothing written: {}", reason)
-        return _unverified_counts(counts, rows, reason)
+        return _unchecked_counts(counts, rows, reason)
     official = official_finals_by_fixture(conn, official_finals)
     for row in rows:
         fixture_id = int(row["fixture_id"])
