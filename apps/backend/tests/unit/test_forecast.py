@@ -349,6 +349,46 @@ def test_generate_forecasts_write_failure_commits_nothing(
     assert _committed_forecasts(path) == []
 
 
+def test_generate_forecasts_rejects_connection_with_open_transaction(
+    file_db, tmp_path
+) -> None:
+    """入口守卫：连接带着未提交事务 → 抛错拒绝，不替调用方提交。
+
+    「计算期间不持写锁」靠入口无未提交事务成立：带着事务进来，整段计算
+    泡在调用方的写事务里（别的写入者全程 database is locked），末尾的
+    commit 还会把调用方的事务一并提交。守卫只拒绝——调用方的行原样留在
+    未提交态：别的连接看不见，rollback 即消失（= 从未落库）。
+    """
+    db, path = file_db
+    _seed_three_fixture_day(db, tmp_path)
+    first_fixture = db.execute("SELECT MIN(id) AS id FROM fixtures").fetchone()["id"]
+    # 调用方的未提交写入：一条 ml 前瞻（与三场生成同表，下面的对账一并覆盖）
+    fc.insert_forecast(
+        db,
+        fixture_id=first_fixture,
+        track="ml",
+        model_version="dc-caller",
+        content_hash="caller-uncommitted",
+        payload={"matrix": [[0.25, 0.25], [0.25, 0.25]]},
+    )
+    assert db.in_transaction
+
+    with pytest.raises(RuntimeError, match="未提交事务"):
+        fc.generate_forecasts(db, business_date="2026-09-19", models_dir=str(tmp_path))
+
+    def own_model_versions() -> list[str]:
+        rows = db.execute("SELECT model_version FROM forecasts ORDER BY id")
+        return [str(row["model_version"]) for row in rows]
+
+    # 零新增：这条连接上只有调用方那一行，三场一行没写
+    assert own_model_versions() == ["dc-caller"]
+    # 调用方的事务没被提交：仍开着，别的连接一行都看不见
+    assert db.in_transaction
+    assert _committed_forecasts(path) == []
+    db.rollback()  # 调用方自己收尾：行随回滚消失 = 守卫没有替它提交过
+    assert own_model_versions() == []
+
+
 def test_forecast_matrix_views_from_payload(db, tmp_path) -> None:
     # 视图态不落库：从 payload 即时推导各玩法视图
     teams = [

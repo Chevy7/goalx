@@ -369,7 +369,12 @@ def _seed_ml_rows(
     n: int,
     h_center: float,
 ) -> None:
-    """n 条 ml 前瞻行（h 概率围绕 h_center 扰动——确定性步进）。"""
+    """n 条 ml 前瞻行（h 概率围绕 h_center 扰动——确定性步进）。
+
+    收尾提交：不留事务——beat 里拿这条连接写库，generate_forecasts 的
+    入口守卫拒绝带未提交事务的连接（带着进来，前面的 atomic 还会退化成
+    嵌套 SAVEPOINT 而不提交）。
+    """
     for i in range(n):
         payload = _payload(h_bias=h_center + (i % 5) * 0.01)
         fc.insert_forecast(
@@ -381,6 +386,7 @@ def _seed_ml_rows(
             payload=payload,
             issued_at=issued,
         )
+    db.commit()
 
 
 def test_forecast_output_drift_fires_on_shift(db: sqlite3.Connection) -> None:

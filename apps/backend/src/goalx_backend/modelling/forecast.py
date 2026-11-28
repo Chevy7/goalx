@@ -507,8 +507,26 @@ def generate_forecasts(
     skip：不是模型失败，是双算范围）；strategy_version_id=版本标签。
 
     先算完再写：整轮只读只算完才集中落库、一次提交——计算期间不持写锁，
-    整轮要么全写要么全不写。
+    整轮要么全写要么全不写。调用方须知：
+
+    - 入口前提：连接上不得有未提交事务——本函数自己要在落库段开写事务
+      并一次提交，带着事务进来会被入口守卫拒绝（不替调用方提交）。
+    - 计算段没有快照：期间其它写入者可以提交，后面的场次读得到——别名
+      中途补齐，同轮后段的场次直接生成；同业务日中途新增的场次不在本轮
+      （场次集开跑时取定），由下一拍自愈。
+    - 整轮原子：落库段任何一场失败则不提交（异常照常抛出、不 commit），
+      回滚靠调用方关闭连接。
+
+    issued_at 取落库时刻（INSERT 时取当前 UTC）——比该场的计算时刻更
+    贴近这一行对读者真实可见的时刻。
     """
+    if conn.in_transaction:
+        raise RuntimeError(
+            "generate_forecasts 要求入口连接上没有未提交事务：本函数自己要在"
+            + "落库段开写事务并一次提交，带着事务进来会让整段计算泡在调用方的"
+            + "写事务里（其它写入者全程 database is locked），末尾的提交还会"
+            + "连带提交调用方的事务——请调用方先自行 commit 或 rollback"
+        )
     stats, pending = _compute_forecasts(
         conn,
         business_date=business_date,
@@ -614,7 +632,12 @@ def _write_forecasts(
     track: str,
     strategy_version_id: int | None,
 ) -> None:
-    """集中落库的一段（场次序同计算段）；一次提交由调用方负责。"""
+    """
+    集中落库的一段（场次序同计算段）；一次提交由调用方负责。
+
+    就地累加 ``stats``：落库一场计 generated（UNIQUE 吸收的计 duplicates），
+    带 xG blend 的再计 xg_blended。
+    """
     for item in pending:
         _record_forecast(
             conn,
