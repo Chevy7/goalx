@@ -1122,6 +1122,12 @@ def test_degraded_recompute_is_not_consistent_and_cannot_open_closure(
         is False
     )
     assert identity_ledger.read_ledger(settings.corpus_root, DAY)["complete"] is True
+    if which == "run_face":
+        # 随车的赛果核验与同步同一份判据：读空的全集上只报数（快照副本上也不拿
+        # 一次空读覆写核对），原因随报告带出
+        assert report["recomputed"]["evidence"]["degraded"] == (
+            "fixture_universe empty with 1 universe-backed links"
+        )
 
 
 LIVE_SID, JC_LIVE_ID = "901009", "801002"

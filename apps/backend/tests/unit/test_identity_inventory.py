@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import duckdb
+import httpx
 import pytest
 
 from goalx_backend import tasks as tasks_mod
@@ -1318,4 +1319,140 @@ def test_review_links_reads_an_empty_universe_nothing_depends_on(
     beat = mapping.sync_fixture_links(db, con, live_rows=[], recheck_linked=True)
     assert beat.degraded is None
     assert mapping.srct_identity(db, fid).state == "unlinked"
+    con.close()
+
+
+# --- 赛果核验的输入护栏（空≠无）：调用方拿到的结果与链面 ---
+
+
+def _all_links(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """链面全表逐行（调用前后逐字节比对用）。"""
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT * FROM source_match_links ORDER BY fixture_id, source"
+        )
+    ]
+
+
+def _no_requests(**_: Any) -> httpx.Client:
+    """赛果同步的 HTTP 口：本组测试不该发任何请求，发了就地失败。"""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"不应发请求: {request.url}")
+
+    return httpx.Client(transport=httpx.MockTransport(refuse))
+
+
+def test_draw_results_sync_on_an_empty_universe_reports_the_reason_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """生产每 30 分钟的赛果同步（``tasks.draw_results_sync``）：桥在而已物化
+    全集读成空、库里有依赖它的链——映射同步整次零动作（既有空库护栏），随车的
+    赛果核验同样只报数不写（票 08：修前它照常落账，已确认链的核对被刷成
+    unsettled）。两段结果带同一条降级原因，链面逐字节不变。"""
+    monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(tmp_path / "corpus"))
+    _fix_business_date(monkeypatch, BUSINESS_DATE)
+    con = duck_universe([("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1)])
+
+    @contextlib.contextmanager
+    def fake_anchor():
+        yield con
+
+    monkeypatch.setattr(tasks_mod, "corpus_anchor", fake_anchor)
+    monkeypatch.setattr(tasks_mod, "polite_client", _no_requests)
+    with tasks_mod.task_conn() as conn:
+        f_true = seed(conn, "真队", "真对手", "970001")
+        import_draw_results(
+            conn,
+            [
+                DrawResultInput(
+                    fixture_id=f_true,
+                    home_goals=1,
+                    away_goals=1,
+                    source="sporttery.cn",
+                )
+            ],
+        )
+        conn.commit()
+
+    tasks_mod.draw_results_sync()  # 健康那一拍：落链 + 核验照常落账
+    with tasks_mod.task_conn() as conn:
+        before = _all_links(conn)
+        assert state(conn, f_true) == ("confirmed", "names")
+    assert json.loads(before[0]["meta"])["score_check"] == "ok"
+
+    con.execute("DELETE FROM fixture_universe")  # 桥在，全集读成空
+    degraded = tasks_mod.draw_results_sync()
+
+    # 链面逐字节不变：这一拍同步零动作（既有护栏），核验没写（票 08）
+    with tasks_mod.task_conn() as conn:
+        assert _all_links(conn) == before
+        assert state(conn, f_true) == ("confirmed", "names")
+    reason = "fixture_universe empty with 1 universe-backed links"
+    links = cast("dict[str, Any]", degraded["links"])
+    evidence = cast("dict[str, Any]", degraded["link_evidence"])
+    assert (links["degraded"], evidence["degraded"]) == (reason, reason)
+    assert (evidence["links"], evidence["unsettled"], evidence["ok"]) == (1, 1, 0)
+    json.dumps(degraded, ensure_ascii=False)  # 定拍结果照常可序列化
+    con.close()
+
+
+def test_apply_audit_on_an_empty_universe_reports_the_reason_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``identity-audit --apply``：桥在而已物化全集读成空、库里有依赖它的链——
+    全量重解析整次零动作（既有空库护栏），随车的赛果核验同样只报数不写。
+    ``applied`` 里两段结果带同一条降级原因（都是普通字典：None 只是「未降级」
+    的取值），报告 ``degraded``，CLI 照常序列化；链面逐字节不变。"""
+    monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(tmp_path / "corpus"))
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        store.ensure_tree()
+    finally:
+        store.close()
+    con = duck_universe([("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1)])
+
+    @contextlib.contextmanager
+    def fake_anchor():
+        yield con
+
+    monkeypatch.setattr(tasks_mod, "corpus_anchor", fake_anchor)
+    with tasks_mod.task_conn() as conn:
+        f_true = seed(conn, "真队", "真对手", "980001")
+        import_draw_results(
+            conn,
+            [
+                DrawResultInput(
+                    fixture_id=f_true,
+                    home_goals=1,
+                    away_goals=1,
+                    source="sporttery.cn",
+                )
+            ],
+        )
+        conn.commit()
+
+    tasks_mod.identity_inventory_audit(apply=True)  # 健康那一次：落链 + 核验落账
+    with tasks_mod.task_conn() as conn:
+        before = _all_links(conn)
+        assert state(conn, f_true) == ("confirmed", "names")
+    assert json.loads(before[0]["meta"])["score_check"] == "ok"
+
+    con.execute("DELETE FROM fixture_universe")  # 桥在，全集读成空
+    report = tasks_mod.identity_inventory_audit(apply=True)
+
+    # 链面逐字节不变：这一次全量重解析零动作（既有护栏），核验没写（票 08）
+    with tasks_mod.task_conn() as conn:
+        assert _all_links(conn) == before
+    reason = "fixture_universe empty with 1 universe-backed links"
+    applied = cast("dict[str, Any]", report["applied"])
+    sync_stats = cast("dict[str, Any]", applied["sync"])
+    evidence = cast("dict[str, Any]", applied["evidence"])
+    assert (sync_stats["degraded"], evidence["degraded"]) == (reason, reason)
+    assert (evidence["links"], evidence["unsettled"], evidence["ok"]) == (1, 1, 0)
+    assert report["degraded"] is True
+    json.dumps(report, ensure_ascii=False)  # CLI 照常出报告
     con.close()

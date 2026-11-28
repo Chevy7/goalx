@@ -61,7 +61,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
-from typing import Any, cast
+from typing import Any, Literal, TypedDict, cast
 
 import duckdb
 from loguru import logger
@@ -77,6 +77,8 @@ STATUS_LINKED = "linked"
 STATUS_AMBIGUOUS = "ambiguous"
 STATUS_UNLINKED = "unlinked"  # 仅事件表用（当前面无行）
 ORIGIN_LIVE_SHIFT = "live_shift"
+#: 语料桥缺席的降级原因（同步与赛果核验同一措辞：调用方据此与「全集读空」区分）
+BRIDGE_UNAVAILABLE = "duck_con unavailable"
 
 # 身份四态（story 5：被拒绝、待核、歧义返回清楚原因）
 STATE_CONFIRMED = "confirmed"
@@ -294,6 +296,21 @@ class SidIndex:
         return self._by_sid.get(sid)
 
 
+def _universe_row(
+    sid: object, home: object, away: object, kickoff: object
+) -> UniverseRow | None:
+    """
+    fixture_universe 一行 → 映射投影行；开球缺行（NULL/不可解析）→ None。
+
+    投影只有这一份：``load_universe``（同步的解析索引）与赛果核验的空集护栏
+    都经它——「全集里算不算一行」两处同口径，护栏才判的是同步判的那份全集。
+    """
+    moment = _as_beijing_naive(kickoff)
+    if moment is None:
+        return None  # 开球缺行不参与映射（历史浅层场），audit 侧诚实计数
+    return UniverseRow(sid=str(sid), home=str(home), away=str(away), kickoff_bj=moment)
+
+
 def load_universe(con: DuckCon) -> Iterator[UniverseRow]:
     """
     fixture_universe → 映射投影行（视图缺席抛 duckdb.Error，调用方降级）。
@@ -305,12 +322,9 @@ def load_universe(con: DuckCon) -> Iterator[UniverseRow]:
         "SELECT sid, home, away, kickoff FROM fixture_universe"
     ).fetchall()
     for sid, home, away, kickoff in rows:
-        moment = _as_beijing_naive(kickoff)
-        if moment is None:
-            continue  # 开球缺行不参与映射（历史浅层场），audit 侧诚实计数
-        yield UniverseRow(
-            sid=str(sid), home=str(home), away=str(away), kickoff_bj=moment
-        )
+        row = _universe_row(sid, home, away, kickoff)
+        if row is not None:
+            yield row
 
 
 def _as_beijing_naive(value: object) -> datetime | None:
@@ -1011,14 +1025,14 @@ def empty_universe_degraded(
     conn: sqlite3.Connection, universe: Sequence[UniverseRow]
 ) -> str | None:
     """
-    比赛全集读空的护栏（空≠无）——生产同步与身份审计共用这一份判据。
+    比赛全集读空的护栏（空≠无）——生产同步、赛果核验与身份审计共用这一份判据。
 
     全集读得出却一行都没有，而库里有**依赖它的链**（srct、带 sid、非人工、
     非 live 来源）：这次空读不可信，返回降级原因（命中=整次零动作：同步不拿它
-    撤链，审计不逐行重解析）。其余返回 None——全集非空不涉及；全集为空而库里
-    没有依赖它的链是合法形态（在售期「universe 空、live 行在场」，那时库里只有
-    live 来源的链）。只判「读得出但为空」：读失败（桥缺席、视图缺席）由调用方按
-    自己的读口降级，不归这里。
+    撤链，核验不覆写核对，审计不逐行重解析）。其余返回 None——全集非空不涉及；
+    全集为空而库里没有依赖它的链是合法形态（在售期「universe 空、live 行在场」，
+    那时库里只有 live 来源的链）。只判「读得出但为空」：读失败（桥缺席、视图
+    缺席）由调用方按自己的读口降级，不归这里。
     """
     if universe:
         return None
@@ -1084,12 +1098,13 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     只看这个前提，与同步模式、live 行无关：在售期「universe 空、live 行在场」
     是合法形态，那时库里只有 live 来源的链，不触发。部分为空的 universe 不在
     此列——缺的那几行的已确认链会被撤，行回来后下一拍自愈。判据只有
-    :func:`empty_universe_degraded` 一份：身份审计（``identity_audit.review_links``）
-    复核时共用——同一份输入同步是零动作，审计就不逐行给出「下一拍会撤链」的读数。
+    :func:`empty_universe_degraded` 一份：赛果核验（``verify_link_evidence``）与
+    身份审计（``identity_audit.review_links``）共用——同一份输入同步是零动作，
+    核验就不覆写核对，审计就不逐行给出「下一拍会撤链」的读数。
     """
     stats = MappingSyncStats()
     if duck_con is None:
-        stats.degraded = "duck_con unavailable"
+        stats.degraded = BRIDGE_UNAVAILABLE
         return stats
     try:
         universe = list(load_universe(duck_con))
@@ -1342,11 +1357,70 @@ def official_finals_by_fixture(
 
 def settlement_check(
     result: tuple[int, int] | None, goals: tuple[int, int] | None
-) -> str:
+) -> Literal["ok", "mismatch", "unsettled"]:
     """独立赛果 × 目标 sid 终场：ok / mismatch / 任一侧缺席=unsettled。"""
     if result is None or goals is None:
         return "unsettled"
     return "ok" if result == goals else "mismatch"
+
+
+class EvidenceCounts(TypedDict):
+    """
+    ``verify_link_evidence`` 的返回：全链计数 + 降级原因。
+
+    ``degraded`` 非空=终面未知、**整次没写**（空≠无）：此时 ``ok`` /
+    ``mismatch`` / ``rejected`` 恒为 0，已链行全部计入 ``unsettled``——那是
+    「没核」的计数，不是核对结论。两种来由取值不同，调用方据此区分：语料桥
+    缺席（:data:`BRIDGE_UNAVAILABLE`）与比赛全集读空（:func:`empty_universe_degraded`
+    给出的原因）。``None``=核过并落账。
+    """
+
+    links: int
+    confirmed: int
+    pending: int
+    rejected: int
+    ok: int
+    mismatch: int
+    unsettled: int
+    degraded: str | None
+
+
+def _universe_with_goals(
+    con: DuckCon,
+) -> tuple[list[UniverseRow], dict[str, tuple[int, int]]]:
+    """
+    fixture_universe 读一次，出（映射投影行, sid → 终场）。
+
+    投影与 ``load_universe`` 同一份（空集护栏的判据输入）；终场任一侧缺比分
+    即无。护栏与比分必须出自同一次读：分两次读的话，两次之间全集可能变
+    （silver 重建窗口）——护栏放行的是头一份快照，写库依据的却是后一份。
+    终场不以开球为条件（开球缺行的比分此前照样参与核对，口径不变）。视图
+    缺席抛 ``duckdb.Error``，由调用方处置。
+    """
+    universe: list[UniverseRow] = []
+    goals: dict[str, tuple[int, int]] = {}
+    for sid, home, away, kickoff, home_goals, away_goals in con.execute(
+        """
+        SELECT sid, home, away, kickoff, home_goals, away_goals FROM fixture_universe
+        """
+    ).fetchall():
+        if home_goals is not None and away_goals is not None:
+            goals[str(sid)] = (int(home_goals), int(away_goals))
+        row = _universe_row(sid, home, away, kickoff)
+        if row is not None:
+            universe.append(row)
+    return universe, goals
+
+
+def _unverified_counts(
+    counts: EvidenceCounts, rows: Sequence[sqlite3.Row], reason: str
+) -> EvidenceCounts:
+    """终面未知的只报数（桥缺席 / 全集读空同一类处理）：已链行全部计入 unsettled。"""
+    counts["degraded"] = reason
+    counts["unsettled"] = len(rows)
+    counts["confirmed"] = sum(1 for row in rows if row["confirmed_at"])
+    counts["pending"] = len(rows) - counts["confirmed"]
+    return counts
 
 
 def verify_link_evidence(
@@ -1354,7 +1428,7 @@ def verify_link_evidence(
     duck_con: DuckCon | None,
     *,
     official_finals: MappingABC[int, tuple[int, int]] | None = None,
-) -> dict[str, int]:
+) -> EvidenceCounts:
     """
     全链独立结算核对（批 1：核对的赛果只认独立来源；**比分不确认身份**）。
 
@@ -1374,7 +1448,14 @@ def verify_link_evidence(
 
     只在 ``score_check`` 变化时写，且是**条件更新 meta 一列**（行须仍是读到的
     快照）：整行回写会把并发重链的结果退回快照值，每拍全量重写也让写锁随
-    链表规模增长。duck 桥缺席 → 只报全部 unsettled、**不写**（空≠无）。
+    链表规模增长。
+
+    终面未知时只报数、**不写**（空≠无；返回的 ``degraded`` 带原因），两种来由：
+    语料桥缺席（:data:`BRIDGE_UNAVAILABLE`），或桥在而比赛全集读成空、库里有
+    依赖它的链——后一种与生产同步同一份判据（:func:`empty_universe_degraded`）：
+    同一份输入同步整次零动作，核验就不拿一次空读覆写已存的核对（否则已确认链
+    的核对被刷成 ``unsettled``、被拒候选洗回普通候选，直到全集回来后的下一次
+    核验才复原）。全集读空而库里没有依赖它的链（在售期只有 live 来源的链）照常核。
     """
     rows = conn.execute(
         """
@@ -1385,7 +1466,7 @@ def verify_link_evidence(
         """,
         (SRCT_SOURCE, STATUS_LINKED),
     ).fetchall()
-    counts: dict[str, int] = {
+    counts: EvidenceCounts = {
         "links": len(rows),
         "confirmed": 0,
         "pending": 0,
@@ -1393,25 +1474,20 @@ def verify_link_evidence(
         "ok": 0,
         "mismatch": 0,
         "unsettled": 0,
+        "degraded": None,
     }
     if not rows:
         return counts
     if duck_con is None:
         # 桥缺席=终场未知（空≠无）：只报 unsettled 计数，不把「未知」写成
         # 事实去覆盖已存的核对（被拒的候选会在桥回来前读成待核）
-        counts["unsettled"] = len(rows)
-        counts["confirmed"] = sum(1 for row in rows if row["confirmed_at"])
-        counts["pending"] = len(rows) - counts["confirmed"]
-        return counts
-    universe_goals: dict[str, tuple[int, int]] = {
-        str(sid): (int(hg), int(ag))
-        for sid, hg, ag in duck_con.execute(
-            """
-            SELECT sid, home_goals, away_goals FROM fixture_universe
-            WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
-            """
-        ).fetchall()
-    }
+        return _unverified_counts(counts, rows, BRIDGE_UNAVAILABLE)
+    universe, universe_goals = _universe_with_goals(duck_con)
+    reason = empty_universe_degraded(conn, universe)
+    if reason is not None:
+        # 全集读空而库里有依赖它的链=终面同样未知：与桥缺席同一类处理
+        logger.warning("link evidence degraded, nothing written: {}", reason)
+        return _unverified_counts(counts, rows, reason)
     official = official_finals_by_fixture(conn, official_finals)
     for row in rows:
         fixture_id = int(row["fixture_id"])
@@ -1905,6 +1981,7 @@ def audit_mapping(conn: sqlite3.Connection) -> dict[str, Any]:
 
 __all__ = [
     "AuditBucket",
+    "EvidenceCounts",
     "MappingSyncStats",
     "Resolution",
     "SidIndex",

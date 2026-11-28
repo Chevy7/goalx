@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import pytest
@@ -546,6 +546,223 @@ def test_repoint_outside_the_write_port_drops_the_old_confirmation(db) -> None:
     identity = mapping.srct_identity(db, fid)
     assert (identity.sid, identity.confirmed_at) == ("true2", T1)  # 不沿用 T0
     assert "score_check" not in json.loads(link_row(db, fid)["meta"])
+    con.close()
+
+
+# --- 赛果核验的输入护栏（空≠无）：与生产同步同一份判据 ---
+
+
+def _pin_business_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把当期业务日钉在 BUSINESS_DATE（扫描窗/在售窗不随墙钟漂）。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: BUSINESS_DATE
+    )
+
+
+def _seed_confirmed_and_rejected(
+    db,
+) -> tuple[int, int, duckdb.DuckDBPyConnection]:
+    """健康的桥上落两条链、各带一条独立赛果：字面双侧的已确认链（相符）与
+    同主队同开球的单侧候选（不符）。返回 (确认链, 被拒候选, 桥)。"""
+    con = duck_universe(
+        [
+            ("true", "甲队", "乙队", "2026-11-26 01:00:00", 1, 0),
+            ("side", "单侧队", "别的队", "2026-11-26 01:00:00", 2, 1),
+        ]
+    )
+    f_names = seed_fixture(db)
+    f_side = seed_fixture(
+        db, home="单侧队", away="单侧对手", official_id="2040002", code="周三002"
+    )
+    sync(db, con, now=T0)
+    official_result(db, f_names, 1, 0)
+    official_result(db, f_side, 0, 0)
+    return f_names, f_side, con
+
+
+def _states(db, f_names: int, f_side: int) -> tuple[str, str | None]:
+    """(确认链的身份态, 候选链被拒的原因)。"""
+    return (
+        mapping.srct_identity(db, f_names).state,
+        mapping.srct_identity(db, f_side).reason,
+    )
+
+
+def test_verify_on_an_empty_universe_reports_only_and_writes_nothing(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """语料桥在、比赛全集却读成空，而库里有依赖它的链：核验只报数、不写库。
+
+    同一份输入交给生产同步是整次降级零动作（``sync_fixture_links`` 的空库
+    护栏，空≠无）；修前核验却照常落账——已确认链的 ``score_check`` 被覆写成
+    ``unsettled``，被拒候选洗回普通候选（``rejected(score_mismatch) →
+    candidate(single_side)``），核对结论与拒绝标记都要等全集回来后的下一次
+    核验才复原。修后核验与同步共用同一份判据（``empty_universe_degraded``）：
+    命中即按桥缺席同类处理。"""
+    _pin_business_date(monkeypatch)
+    f_names, f_side, con = _seed_confirmed_and_rejected(db)
+    healthy = mapping.verify_link_evidence(db, con)
+    assert (healthy["ok"], healthy["mismatch"]) == (1, 1)
+    assert _states(db, f_names, f_side) == ("confirmed", "score_mismatch")
+    checked = (link_row(db, f_names), link_row(db, f_side))
+    versions = (mapping.link_versions(db, f_names), mapping.link_versions(db, f_side))
+
+    # 同一份输入（桥在、全集读空）交给生产同步：整次降级、零动作
+    empty = duck_universe([])
+    beat = mapping.sync_fixture_links(
+        db,
+        empty,
+        live_rows=[],
+        live_business_dates={BUSINESS_DATE},
+        recheck_linked=True,
+    )
+    assert beat.degraded == "fixture_universe empty with 2 universe-backed links"
+
+    changes = db.total_changes
+    counts = mapping.verify_link_evidence(db, empty)
+
+    # 两行的核对与状态逐字节不变：行、版本留痕、写计数
+    assert (link_row(db, f_names), link_row(db, f_side)) == checked
+    assert (mapping.link_versions(db, f_names), mapping.link_versions(db, f_side)) == (
+        versions
+    )
+    assert db.total_changes == changes
+    assert _states(db, f_names, f_side) == ("confirmed", "score_mismatch")
+    # 只报数：全部计入 unsettled——那是「没核」的计数，不是核对结论
+    assert (counts["links"], counts["unsettled"], counts["confirmed"]) == (2, 2, 1)
+    assert (
+        counts["pending"],
+        counts["rejected"],
+        counts["ok"],
+        counts["mismatch"],
+    ) == (
+        1,
+        0,
+        0,
+        0,
+    )
+    # 返回标明降级，原因与同步同一份（调用方据此区分桥缺席与全集读空）
+    assert counts["degraded"] == beat.degraded
+    assert counts["degraded"] != "duck_con unavailable"
+
+    # 全集回来后的下一次核验照常：核对未变、不重写，返回不降级
+    changes = db.total_changes
+    restored = mapping.verify_link_evidence(db, con)
+    assert (db.total_changes, restored["degraded"]) == (changes, None)
+    assert (link_row(db, f_names), link_row(db, f_side)) == checked
+    empty.close()
+    con.close()
+
+
+def test_verify_on_a_non_empty_universe_still_writes_score_checks(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """对照：护栏只认「读空」。全集非空时核验行为不变——核对照常落账
+    （相符记 ``ok``、不符的被拒），重复核验不重写。"""
+    _pin_business_date(monkeypatch)
+    f_names, f_side, con = _seed_confirmed_and_rejected(db)
+
+    changes = db.total_changes
+    counts = mapping.verify_link_evidence(db, con)
+
+    assert db.total_changes > changes
+    assert (
+        counts["ok"],
+        counts["mismatch"],
+        counts["confirmed"],
+        counts["rejected"],
+    ) == (
+        1,
+        1,
+        1,
+        1,
+    )
+    assert _states(db, f_names, f_side) == ("confirmed", "score_mismatch")
+    assert (
+        json.loads(link_row(db, f_names)["meta"])["score_check"],
+        json.loads(link_row(db, f_side)["meta"])["score_check"],
+    ) == ("ok", "mismatch")
+    settled = db.total_changes
+    assert mapping.verify_link_evidence(db, con) == counts  # 核对未变：不重写
+    assert db.total_changes == settled
+    con.close()
+
+
+def test_verify_on_an_empty_universe_nothing_depends_on_is_not_degraded(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """对照：判据与同步同一份，不是「全集读空即降级」。在售期「全集空、库里
+    只有 live 来源的链」是合法形态——同步不降级，核验也照常：live 链的 sid
+    尚未进已物化全集，终场未知，照旧记 ``unsettled``（确认不受影响）。"""
+    _pin_business_date(monkeypatch)
+    con = duck_universe([])
+    fid = seed_fixture(
+        db, home="在售队", away="在售对手", official_id="2040003", code="周三003"
+    )
+    on_sale = mapping.UniverseRow(
+        sid="live1",
+        home="在售队",
+        away="在售对手",
+        kickoff_bj=datetime(2026, 11, 26, 1, 0),
+    )
+    assert sync(db, con, live_rows=[on_sale]).live_linked == 1
+    official_result(db, fid, 0, 0)
+
+    counts = mapping.verify_link_evidence(db, con)
+
+    assert counts["degraded"] is None
+    assert (counts["links"], counts["unsettled"], counts["confirmed"]) == (1, 1, 1)
+    assert json.loads(link_row(db, fid)["meta"])["score_check"] == "unsettled"
+    assert mapping.srct_identity(db, fid).state == "confirmed"
+    con.close()
+
+
+class _UniverseVanishesAfterFirstRead:
+    """对 ``fixture_universe`` 的第二次读起改从空库读——模拟两次读之间 silver
+    重建把全集清空。其余查询原样转给第一份连接。"""
+
+    def __init__(
+        self, full: duckdb.DuckDBPyConnection, empty: duckdb.DuckDBPyConnection
+    ) -> None:
+        self._full = full
+        self._empty = empty
+        self.universe_reads = 0
+
+    def execute(self, sql: str, params: Any = None) -> Any:
+        if "FROM fixture_universe" not in sql:
+            return (
+                self._full.execute(sql)
+                if params is None
+                else self._full.execute(sql, params)
+            )
+        self.universe_reads += 1
+        target = self._full if self.universe_reads == 1 else self._empty
+        return target.execute(sql) if params is None else target.execute(sql, params)
+
+
+def test_verify_judges_and_writes_on_a_single_read_of_the_universe(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """护栏与比分出自对 fixture_universe 的**同一次**读。先读一次判「全集读没
+    读空」、再读一次取终场的话，两次读之间全集可能变（silver 重建窗口）：
+    护栏放行的是头一份快照，写库依据的却是后一份——后一份读空，就又把核对
+    覆写成 ``unsettled``。"""
+    _pin_business_date(monkeypatch)
+    f_names, f_side, con = _seed_confirmed_and_rejected(db)
+    empty = duck_universe([])
+    probe = _UniverseVanishesAfterFirstRead(con, empty)
+
+    counts = mapping.verify_link_evidence(db, cast("duckdb.DuckDBPyConnection", probe))
+
+    # 写的是头一份（完整）快照的核对；第二次读从未发生
+    assert (probe.universe_reads, counts["degraded"]) == (1, None)
+    assert (counts["ok"], counts["mismatch"]) == (1, 1)
+    assert (
+        json.loads(link_row(db, f_names)["meta"])["score_check"],
+        json.loads(link_row(db, f_side)["meta"])["score_check"],
+    ) == ("ok", "mismatch")
+    assert _states(db, f_names, f_side) == ("confirmed", "score_mismatch")
+    empty.close()
     con.close()
 
 

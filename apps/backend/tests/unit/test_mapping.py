@@ -1043,6 +1043,8 @@ def test_verify_evidence_mismatch_and_unsettle(db) -> None:
     counts2 = mapping.verify_link_evidence(db, None)
     assert counts2["unsettled"] == 1
     assert db.total_changes == before
+    # 返回标明没写的原因是桥缺席（与「全集读空」可区分：见 test_identity_boundary）
+    assert counts2["degraded"] == mapping.BRIDGE_UNAVAILABLE
     meta = json.loads(
         db.execute(
             "SELECT meta FROM source_match_links WHERE fixture_id = ?", (fid,)
