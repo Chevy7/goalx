@@ -1168,17 +1168,21 @@ def _live_mapping_rows(
     checkpoint 读失败返回 None（=未知，空≠无：同步侧不撤现有 live 链）；
     正常返回投影行（含空表——已知空走镜像真值撤链）。
 
-    ``allow_create=False``（只读调用方）：checkpoint 库文件不存在时不去建
-    ——底层 ``CorpusStore._checkpoint`` 会 mkdir 并建表，只读命令不该在语料树
-    里留下目录和库；直接当未知返回 None。
+    ``allow_create=False``（只读调用方）：checkpoint 库文件或当期班表缺席都
+    不建——底层 ``CorpusStore._checkpoint`` 会 mkdir 并建表，只读命令不该在
+    语料树里留下目录、库文件或 DDL；直接当未知返回 None（探查不带 DDL）。
     """
     root = corpus_root or get_settings().corpus_root
-    if not allow_create and not CorpusStore(root).checkpoint_path.exists():
-        logger.warning("live mapping rows unavailable: checkpoint absent (read-only)")
-        return None
     store = CorpusStore(root)
     try:
-        rows = store.shift_matches()
+        rows = (
+            store.shift_matches() if allow_create else store.shift_matches_if_present()
+        )
+        if rows is None:
+            logger.warning(
+                "live mapping rows unavailable: checkpoint/table absent (read-only)"
+            )
+            return None
     except (sqlite3.Error, OSError) as exc:
         logger.warning("live mapping rows unavailable, degraded: {}", exc)
         return None
@@ -1194,9 +1198,9 @@ def identity_inventory_audit(*, apply: bool = False) -> identity_audit.Inventory
     ``apply=True`` 先按当前可信别名**全量**重解析并做独立结算核验（写链面
     与版本留痕——库存旧链接同样接受独立核验），再出报告；缺省只读。
     当期班行读一次交给同步与复核（在售链的 sid 尚未进已物化全集，复核得看
-    到生产同步用的同一份行才重解析得出来）。只读路径不在语料树里建库：
-    checkpoint 库文件缺席时当期班按未知处理（报告 ``degraded``），不像
-    ``--apply`` 那样建出来。
+    到生产同步用的同一份行才重解析得出来）。只读路径不在语料树里建库建表：
+    checkpoint 库文件或当期班表缺席时当期班按未知处理（报告 ``degraded``），
+    不像 ``--apply`` 那样建出来。
     报告附「影响读口」：判定为隔离候选/待核/拒绝的链上，严格消费者
     （CLV 收盘/轨二快照/冻结决策）确曾取用源T 身份的场次。
     """
@@ -2976,7 +2980,8 @@ def _recompute_in_snapshot(resolved: Settings, store: CorpusStore) -> dict[str, 
         research_copy = Path(tmp) / "research.db"
         _snapshot_db(resolved.db_path, run_copy)
         _snapshot_db(resolved.research_db_path, research_copy)
-        live_rows = _live_mapping_rows(resolved.corpus_root)
+        # 只读复算：checkpoint 库或当期班表缺席不建，当期班当未知（sync 记降级）
+        live_rows = _live_mapping_rows(resolved.corpus_root, allow_create=False)
         duck_con = corpus_duckdb.connect(resolved)
         try:
             run_conn = connect(run_copy)

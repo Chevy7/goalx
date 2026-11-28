@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import shutil
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +21,7 @@ from goalx_backend.data import identity_ledger, jc_srct_identity, mapping, publi
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc
 from goalx_backend.data.ingest.results import import_draw_results
-from goalx_backend.db import connect, connect_research, migrate
+from goalx_backend.db import connect, connect_research, migrate, table_exists
 from goalx_backend.models import (
     PRICE_SOURCE_SYSTEM_PAPER,
     BetMode,
@@ -1121,3 +1123,120 @@ def test_degraded_recompute_is_not_consistent_and_cannot_open_closure(
         is False
     )
     assert identity_ledger.read_ledger(settings.corpus_root, DAY)["complete"] is True
+
+
+LIVE_SID, JC_LIVE_ID = "901009", "801002"
+
+
+def _link_on_sale_fixture(settings: Settings) -> int:
+    """生产同步经当期班给在售场落一条字面确认链（调用方须先钉住业务日：
+    业务日 DAY 得落在缺省在售窗里）。"""
+    live_rows = list(
+        mapping.live_universe_rows(
+            [
+                {
+                    "sid": LIVE_SID,
+                    "league": "英超",
+                    "home": "在售队",
+                    "away": "在售对手",
+                    "kickoff_utc": JC_KICKOFF_UTC,
+                    "in_scope": True,
+                    "beats": 1,
+                    "last_beat_at": NOW.isoformat(),
+                }
+            ]
+        )
+    )
+    conn = connect(settings.db_path)
+    duck = _catalog_duck()
+    try:
+        competition = fx_store.upsert_competition(conn, "英超", tier=Tier.TIER1)
+        fid = fx_store.upsert_fixture(
+            conn,
+            competition,
+            JC_KICKOFF_UTC,
+            fx_store.upsert_team(conn, "在售队"),
+            fx_store.upsert_team(conn, "在售对手"),
+        )
+        fx_store.upsert_match_code(
+            conn,
+            MatchCodeInput(
+                fixture_id=fid,
+                kind="jingcai",
+                business_date=DAY,
+                code="周三002",
+                source_match_id=JC_LIVE_ID,
+            ),
+        )
+        conn.commit()
+        stats = mapping.sync_fixture_links(
+            conn, duck, live_rows=live_rows, scan_all=True, now=NOW.isoformat()
+        )
+    finally:
+        duck.close()
+        conn.close()
+    assert stats.live_linked == 1
+    return fid
+
+
+def _pin_business_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把当期业务日钉在 NOW 的北京日：在售窗不随墙钟漂，DAY 的场恒在窗内。"""
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: JC_KICKOFF_DAY
+    )
+
+
+def _shift_table_absent(checkpoint: Path) -> bool:
+    """当期班表仍缺席（库文件不在、或库在而表不在）；探查本身不建库。"""
+    if not checkpoint.exists():
+        return True
+    with contextlib.closing(sqlite3.connect(checkpoint)) as check:
+        return not table_exists(check, "srct_shift_matches")
+
+
+@pytest.mark.parametrize("shape", ["库文件缺席", "库在表缺"])
+def test_read_only_recompute_treats_absent_checkpoint_as_unknown_live_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """只读复算遇 checkpoint 库文件缺席 / 当期班表缺席：不在语料树里建库建表，
+    当期班当未知——报告降级，既不报假差异，也不拿它去隔离生产。修前复算根本
+    没走只读档：把库建出来、空表读成「已知空」，复算据此撤掉快照里的在售链，
+    把生产上正确的链报成差异（``--isolate`` 会把它降回候选），``degraded`` 却为空。"""
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    _pin_business_date(monkeypatch)
+    _publish(settings)
+    fid = _link_on_sale_fixture(settings)
+    assert _published(settings, fid).sid == LIVE_SID
+    checkpoint = settings.corpus_root / "checkpoint.db"
+    checkpoint.unlink()
+    if shape == "库在表缺":
+        with contextlib.closing(sqlite3.connect(checkpoint)):  # 旧库：零张表
+            pass
+
+    report = tasks.identity_recompute_audit(settings=settings, now=NOW, isolate=True)
+
+    assert report["degraded"] == ["run_face: live_rows unavailable"]
+    assert report["run_links_and_strategy_reads"]["different"] == 0
+    assert report["isolated_fixture_ids"] == []
+    assert _published(settings, fid).state == "confirmed"
+    assert _shift_table_absent(checkpoint)
+
+
+def test_read_only_recompute_leaves_an_absent_corpus_root_without_a_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """语料根整个缺席：复算同样不建 checkpoint——语料树里只多出它自己的报告
+    （``reports/`` 是复算的产物，落盘位置不在本票范围）。"""
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    _pin_business_date(monkeypatch)
+    _publish(settings)
+    _link_on_sale_fixture(settings)
+    shutil.rmtree(settings.corpus_root)
+
+    report = tasks.identity_recompute_audit(settings=settings, now=NOW)
+
+    assert "run_face: live_rows unavailable" in report["degraded"]
+    assert not (settings.corpus_root / "checkpoint.db").exists()
+    assert [p.name for p in settings.corpus_root.iterdir()] == ["reports"]

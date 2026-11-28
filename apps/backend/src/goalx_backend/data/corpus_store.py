@@ -45,7 +45,7 @@ from typing import Any, Literal, NamedTuple, cast
 
 import psutil
 
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 
 # checkpoint 表：本模块自持（语料树独立 SQLite，不进运行面 migrations）
 _RAW_ARTIFACTS_SQL = """
@@ -499,6 +499,12 @@ class RawArtifact(NamedTuple):
     key: str
     sha256: str
     fetched_at: str
+
+
+def _shift_rows(conn: sqlite3.Connection) -> dict[str, dict[str, object]]:
+    """``srct_shift_matches`` 全表 → sid 映射（常规读口与只读点查同一份行形状）。"""
+    rows = conn.execute("SELECT * FROM srct_shift_matches")
+    return {str(row["sid"]): dict(row) for row in rows}
 
 
 class CorpusStore:
@@ -1091,8 +1097,26 @@ class CorpusStore:
 
     def shift_matches(self) -> dict[str, dict[str, object]]:
         """当期班建档全表（sid → 行；拍决策的联赛/开球/scope 事实源）。"""
-        rows = self._checkpoint().execute("SELECT * FROM srct_shift_matches")
-        return {str(row["sid"]): dict(row) for row in rows}
+        return _shift_rows(self._checkpoint())
+
+    def shift_matches_if_present(self) -> dict[str, dict[str, object]] | None:
+        """
+        当期班全表的只读点查：库文件与表都在才返回，缺一返回 None（未知）。
+
+        返回同 ``shift_matches``；``None``=未知，空≠无。不经 ``_checkpoint``
+        ——它会 ``mkdir`` 并幂等建表，只读报表不得在语料树里留下目录、库文件
+        或 DDL。库文件在才开连接，开了也只读不建表。
+        """
+        if not self.checkpoint_path.is_file():
+            return None
+        conn = sqlite3.connect(self.checkpoint_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            if not table_exists(conn, "srct_shift_matches"):
+                return None
+            return _shift_rows(conn)
+        finally:
+            conn.close()
 
     def shift_match(self, sid: str) -> dict[str, object] | None:
         """当期班单场点读（新 sid 拍决策——全表重读随班线性涨，留案票 01④）。"""

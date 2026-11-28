@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from goalx_backend.data import corpus_store
 from goalx_backend.data.corpus_store import CorpusStore
 
 # 两写者并发 append 同一 bronze 文件——2026-10-03 前无锁会 gzip member
@@ -647,3 +649,71 @@ def test_shift_match_point_read(tmp_path) -> None:
         assert store.shift_matches()["91001"]["league"] == "英超"  # 全表口径不破
     finally:
         store.close()
+
+
+def _checkpoint_tables(checkpoint: Path) -> list[str]:
+    """checkpoint 库里的表名（排序；调用方须已确认库文件在——探查不建库）。"""
+    conn = sqlite3.connect(checkpoint)
+    try:
+        return [
+            name
+            for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+            )
+        ]
+    finally:
+        conn.close()
+
+
+def test_shift_matches_if_present_returns_none_and_builds_nothing(
+    tmp_path: Path,
+) -> None:
+    """只读点查（只读报表取当期班用）：库文件缺席、或库在而 ``srct_shift_matches``
+    缺席，都返回 None，且不建目录、不建库、不建表——常规 ``_checkpoint()`` 会
+    mkdir 并幂等建表，只读路径不得在语料树里留下这些写入痕迹。"""
+    root = tmp_path / "corpus"
+    checkpoint = root / "checkpoint.db"
+    reader = CorpusStore(root)
+    assert reader.shift_matches_if_present() is None
+    assert not root.exists()
+
+    root.mkdir()  # 语料树在、库文件不在
+    assert reader.shift_matches_if_present() is None
+    assert not checkpoint.exists()
+
+    conn = sqlite3.connect(checkpoint)  # 旧库：文件在、只带别的表
+    conn.execute("CREATE TABLE some_old_ledger (x)")
+    conn.commit()
+    conn.close()
+    assert reader.shift_matches_if_present() is None
+    assert _checkpoint_tables(checkpoint) == ["some_old_ledger"]
+
+
+def test_shift_matches_if_present_reads_the_full_table_without_ddl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库表都在：读出的全表与常规读口逐字段一致，且全程不执行建表。"""
+    seed = CorpusStore(tmp_path / "corpus")
+    try:
+        seed.upsert_shift_match(
+            {
+                "sid": "91001",
+                "league": "英超",
+                "home": "主",
+                "away": "客",
+                "kickoff_utc": "2026-11-06T19:00:00+00:00",
+                "in_scope": True,
+                "beats": 1,
+                "last_beat_at": "2026-11-05T10:00:00+00:00",
+            }
+        )
+        expected = seed.shift_matches()
+    finally:
+        seed.close()
+    monkeypatch.setattr(
+        corpus_store,
+        "_create_checkpoint_tables",
+        lambda _conn: pytest.fail("只读点查不得建表"),
+    )
+
+    assert CorpusStore(tmp_path / "corpus").shift_matches_if_present() == expected

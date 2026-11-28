@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -21,7 +22,7 @@ from goalx_backend.data import identity_audit, mapping, quote_evidence
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import uniform
 from goalx_backend.data.ingest.results import import_draw_results
-from goalx_backend.db import _apply_chain, connect
+from goalx_backend.db import _apply_chain, connect, table_exists
 from goalx_backend.migrations import MIGRATIONS
 from goalx_backend.modelling import team_align
 from goalx_backend.models import DrawResultInput, Tier
@@ -526,7 +527,40 @@ def test_read_only_inventory_audit_never_creates_the_corpus_tree(
     applied = tasks_mod.identity_inventory_audit(apply=True)
     assert applied["applied"] is not None
     assert (applied["degraded"], (missing / "checkpoint.db").exists()) == (False, True)
+    with contextlib.closing(sqlite3.connect(missing / "checkpoint.db")) as check:
+        assert table_exists(check, "srct_shift_matches")  # --apply 照常建库建表
     assert _paths(applied) == {fid: ("names", "confirmed")}
+    con.close()
+
+
+def test_read_only_inventory_audit_does_not_create_missing_checkpoint_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只读审计遇「库在、表缺」的旧 checkpoint：不得幂等建表，当期班当未知、报告
+    降级。修前只堵了「库不存在时建库」——库在表缺时仍走常规连接，建出全部表，
+    并把空表读成「已知空」（``degraded=False``）。"""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    checkpoint = corpus / "checkpoint.db"
+    with contextlib.closing(sqlite3.connect(checkpoint)):  # 旧库：文件在、零张表
+        pass
+    monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(corpus))
+    con = duck_universe([("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1)])
+
+    @contextlib.contextmanager
+    def fake_anchor():
+        yield con
+
+    monkeypatch.setattr(tasks_mod, "corpus_anchor", fake_anchor)
+    with tasks_mod.task_conn() as conn:
+        seed(conn, "真队", "真对手", "970002")
+
+    report = tasks_mod.identity_inventory_audit()
+
+    assert (report["applied"], report["degraded"]) == (None, True)
+    with contextlib.closing(sqlite3.connect(checkpoint)) as check:
+        assert check.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
     con.close()
 
 
