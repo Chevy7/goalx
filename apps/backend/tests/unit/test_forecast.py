@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
+from goalx_backend.db import connect, migrate
 from goalx_backend.modelling import dc_model as dcm
 from goalx_backend.modelling import forecast as fc
 from goalx_backend.models import MatchCodeInput, Tier
@@ -218,6 +223,130 @@ def test_generate_forecasts_skip_reasons(db, tmp_path) -> None:
     assert stats.generated == 0
     no_mapping_fixtures = {item["fixture"] for item in by_reason["no_mapping"]}
     assert no_mapping_fixtures == {"曼城 vs 热刺", "阿斯顿维拉 vs 纽卡斯尔"}
+
+
+# 训练域英超八队（下方三场在售都取自这里 → 三场都能生成）
+_EPL_TEAMS = [
+    "Man United",
+    "Liverpool",
+    "Arsenal",
+    "Chelsea",
+    "Everton",
+    "Fulham",
+    "Burnley",
+    "Brentford",
+]
+# (编号, 主队, 客队, 主队别名, 客队别名)：开球 19/20/21 点，递增=生成循环的场次序
+_SALE_TRIO = (
+    ("周六001", "曼联", "利物浦", "Manchester United", "Liverpool"),
+    ("周六002", "阿森纳", "切尔西", "Arsenal", "Chelsea"),
+    ("周六003", "埃弗顿", "富勒姆", "Everton", "Fulham"),
+)
+
+
+@pytest.fixture
+def file_db(tmp_path: Path) -> Iterator[tuple[sqlite3.Connection, Path]]:
+    """(连接, 库文件)：WAL 文件库——跨连接的写锁与提交可见性，内存库测不出。"""
+    path = tmp_path / "goalx.db"
+    conn = connect(path)
+    migrate(conn)
+    yield conn, path
+    conn.close()
+
+
+def _seed_three_fixture_day(db, tmp_path: Path) -> None:
+    """训练域八队 + 模型工件 + 同一业务日三场在售英超（三场都生成）。"""
+    seed_league_history(db, _EPL_TEAMS)
+    dcm.train_competition(db, "E0", models_dir=tmp_path, n_boot=8, seed=3)
+    for hour, (code, home, away, home_alias, away_alias) in enumerate(_SALE_TRIO):
+        seed_jingcai_fixture(
+            db,
+            home_cn=home,
+            away_cn=away,
+            aliases=((home, home_alias), (away, away_alias)),
+            kickoff=f"2026-09-19T{19 + hour}:00:00+00:00",
+            code=code,
+        )
+
+
+def _committed_forecasts(path: Path) -> list[sqlite3.Row]:
+    """另开连接读到的 forecasts 行（= 已提交的；未提交的行看不见）。"""
+    reader = connect(path, readonly=True)
+    try:
+        return reader.execute("SELECT * FROM forecasts ORDER BY id").fetchall()
+    finally:
+        reader.close()
+
+
+def test_generate_forecasts_holds_no_write_lock_while_computing(
+    file_db, tmp_path, monkeypatch
+) -> None:
+    """先算完再写：计算期间不持写锁。
+
+    边算边写时第一场的 INSERT 已隐式开写事务并持锁到整轮提交，期间还在
+    做慢计算（2026-11-28 事故：哨兵等锁 90 秒耗尽）——第二场算完时另一
+    连接 BEGIN IMMEDIATE（timeout=0）必须拿得到写锁。
+    """
+    db, path = file_db
+    _seed_three_fixture_day(db, tmp_path)
+    real_build = fc.build_forecast_payload
+    computed = 0
+
+    def _probe_write_lock_on_second(*args, **kwargs):
+        nonlocal computed
+        payload = real_build(*args, **kwargs)
+        computed += 1
+        if computed == 2:
+            other = sqlite3.connect(path, timeout=0)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("ROLLBACK")
+            finally:
+                other.close()
+        return payload
+
+    monkeypatch.setattr(fc, "build_forecast_payload", _probe_write_lock_on_second)
+
+    stats = fc.generate_forecasts(
+        db, business_date="2026-09-19", models_dir=str(tmp_path)
+    )
+
+    assert computed == 3
+    assert stats.generated == 3
+    assert len(_committed_forecasts(path)) == 3
+
+
+def test_generate_forecasts_write_failure_commits_nothing(
+    file_db, tmp_path, monkeypatch
+) -> None:
+    """落库段任一场抛异常 → 整轮不提交：forecasts 零新增。
+
+    异常照常抛出、不 commit（连接关闭才回滚）；另一连接在失败连接仍开着
+    时读到 0 行——钉住「集中落库」不退化成分段提交。
+    """
+    db, path = file_db
+    _seed_three_fixture_day(db, tmp_path)
+    real_record = fc._record_forecast
+    recorded = 0
+
+    def _fail_on_second(*args, **kwargs):
+        nonlocal recorded
+        recorded += 1
+        if recorded == 2:
+            raise RuntimeError("第二场落库炸")
+        return real_record(*args, **kwargs)
+
+    monkeypatch.setattr(fc, "_record_forecast", _fail_on_second)
+
+    with pytest.raises(RuntimeError, match="第二场落库炸"):
+        fc.generate_forecasts(db, business_date="2026-09-19", models_dir=str(tmp_path))
+
+    assert recorded == 2
+    # 失败连接自己看得见第一场的未提交行；别的连接看不见
+    assert db.execute("SELECT COUNT(*) AS c FROM forecasts").fetchone()["c"] == 1
+    assert _committed_forecasts(path) == []
+    db.close()  # task_conn 的 finally：未提交事务随关闭回滚
+    assert _committed_forecasts(path) == []
 
 
 def test_forecast_matrix_views_from_payload(db, tmp_path) -> None:

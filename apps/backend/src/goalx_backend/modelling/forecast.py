@@ -474,6 +474,16 @@ def latest_forecast_asof(
     ).fetchone()
 
 
+@dataclass(frozen=True)
+class _PendingForecast:
+    """算完待落库的一场（先算完再写：计算期间不开写事务）。"""
+
+    fixture_id: int
+    run: TrainingRun
+    xg_side: XGSide | None
+    payload: dict[str, Any]
+
+
 def generate_forecasts(
     conn: sqlite3.Connection,
     *,
@@ -495,6 +505,36 @@ def generate_forecasts(
     轨（model_version 加 shadow- 前缀，与 champion 同工件也分版本可数）；
     fixture_ids=目标场次集（champion 流量面——集外场次静默跳过，不记
     skip：不是模型失败，是双算范围）；strategy_version_id=版本标签。
+
+    先算完再写：整轮只读只算完才集中落库、一次提交——计算期间不持写锁，
+    整轮要么全写要么全不写。
+    """
+    stats, pending = _compute_forecasts(
+        conn,
+        business_date=business_date,
+        models_dir=models_dir,
+        fixture_ids=fixture_ids,
+    )
+    # 写锁内只做落库：INSERT 隐式开事务并持锁到 commit，慢计算必须全部在前
+    _write_forecasts(
+        conn, pending, stats, track=track, strategy_version_id=strategy_version_id
+    )
+    conn.commit()
+    return stats
+
+
+def _compute_forecasts(
+    conn: sqlite3.Connection,
+    *,
+    business_date: str,
+    models_dir: str,
+    fixture_ids: tuple[int, ...] | None,
+) -> tuple[ForecastStats, list[_PendingForecast]]:
+    """
+    只读只算的一段：逐场解析出待落库项（保持场次序）。
+
+    skip 清单与 xg_unresolved 计数记进 stats；本段不写库——读的只有场次、
+    别名、understat 与磁盘工件，不依赖前一场已落库。
     """
     stats = ForecastStats()
     run_cache: dict[str, TrainingRun | None] = {}
@@ -503,6 +543,7 @@ def generate_forecasts(
     scope: frozenset[int] | None = (
         frozenset(fixture_ids) if fixture_ids is not None else None
     )
+    pending: list[_PendingForecast] = []
 
     def skip(fixture: sqlite3.Row, reason: str, detail: str | None = None) -> None:
         entry: dict[str, str] = {
@@ -557,18 +598,34 @@ def generate_forecasts(
             away_model_team=away_model,
             xg_side=xg_side,
         )
+        pending.append(
+            _PendingForecast(
+                fixture_id=fixture_id, run=run, xg_side=xg_side, payload=payload
+            )
+        )
+    return stats, pending
+
+
+def _write_forecasts(
+    conn: sqlite3.Connection,
+    pending: list[_PendingForecast],
+    stats: ForecastStats,
+    *,
+    track: str,
+    strategy_version_id: int | None,
+) -> None:
+    """集中落库的一段（场次序同计算段）；一次提交由调用方负责。"""
+    for item in pending:
         _record_forecast(
             conn,
-            fixture_id,
-            run,
-            xg_side,
-            payload,
+            item.fixture_id,
+            item.run,
+            item.xg_side,
+            item.payload,
             stats,
             track=track,
             strategy_version_id=strategy_version_id,
         )
-    conn.commit()
-    return stats
 
 
 def _record_forecast(  # noqa: PLR0913 - 落库通道参数即列（insert_forecast 转发面）
