@@ -772,19 +772,47 @@ def _record_publication(
         conn.close()
 
 
-def _jc_silver_worker(settings: Settings) -> jc_silver.SilverJcSpReport:
-    """段体（五玩法 Silver）：子进程内自建 store，退出即由 OS 全额回收。"""
+def _jc_silver_kickoff_degraded(reason: str) -> dict[str, object]:
+    """
+    五玩法 Silver 段体的让位载荷：开球覆写降级（票 11），``reason`` 具名。
+
+    与段体硬死的让位载荷同形（``{"deferred": note}``，见
+    ``_segment_in_child_or_defer``）——父进程据此记发布账 ``deferred``。note 是
+    操作者读的那一句：前缀点名是开球覆写降级，后接 mapping 给出的原因（桥缺席 /
+    全集读不出 / 全集读空可区分）。
+    """
+    return {"deferred": f"kickoff overrides degraded: {reason}"[:200]}
+
+
+def _jc_silver_worker(
+    settings: Settings,
+) -> jc_silver.SilverJcSpReport | dict[str, object]:
+    """
+    段体（五玩法 Silver）：子进程内自建 store，退出即由 OS 全额回收。
+
+    开球覆写**降级**时不构建，返回让位载荷（:func:`_jc_silver_kickoff_degraded`）：
+    回落到台账开球等于拿降级的输入发布（历史回填场为 NULL）。判断留在子进程里
+    ——护栏与覆写出自对全集的同一次读，父进程不另读一遍。
+    """
     store = CorpusStore(settings.corpus_root)
     try:
         face = connect(settings.db_path)
         try:
             migrate(face)
-            duck_con = corpus_duckdb.connect(settings)
             try:
-                overrides = mapping.srct_kickoff_overrides(face, duck_con)
+                duck_con = corpus_duckdb.connect(settings)
+            except (duckdb.Error, OSError) as exc:
+                logger.warning("jc-silver-rebuild 语料桥缺席：{}", exc)
+                return _jc_silver_kickoff_degraded(mapping.BRIDGE_UNAVAILABLE)
+            try:
+                kickoffs = mapping.srct_kickoff_overrides(face, duck_con)
             finally:
                 duck_con.close()
-            return jc_silver.build_sp_change_events(store, kickoff_overrides=overrides)
+            if kickoffs.degraded is not None:
+                return _jc_silver_kickoff_degraded(kickoffs.degraded)
+            return jc_silver.build_sp_change_events(
+                store, kickoff_overrides=kickoffs.overrides
+            )
         finally:
             face.close()
     finally:
@@ -800,6 +828,11 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
     Bronze 里该玩法有清单却零事件——区分缺数据与加工延迟；具体 ID 清单见
     身份日账）与实际输入的 Bronze 锚；让位/失败同样留账并记下一可运行时点
     （下周二 03:40）。
+
+    让位（票 11）：开球覆写降级（语料桥缺席 / 全集读不出、读空而库里有依赖
+    它的链）时这一拍不发布——与 HHAD Gold 在目录降级时同一处置：发布账记
+    ``deferred``、note 具名，盘上的上一份好银层保持可读，输入恢复后的下一次
+    重建照常。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
@@ -836,6 +869,10 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
                         inputs={"next_run_at": _next_run(_JC_SILVER_CRON)},
                     )
                     raise
+                if deferred is None and isinstance(report, dict):
+                    # 段体输入降级（开球覆写读不出）：段体自己给出的让位载荷，
+                    # 与子进程硬死同一条通道——不发布
+                    deferred = report
                 if deferred is not None:
                     return deferred_row(str(deferred.get("deferred") or ""))
                 silver_report = cast("jc_silver.SilverJcSpReport", report)

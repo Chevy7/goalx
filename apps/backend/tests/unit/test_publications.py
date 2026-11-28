@@ -5,18 +5,23 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import duckdb
 import pytest
 
+from goalx_backend import cli, tasks
 from goalx_backend import morning_check as mc
-from goalx_backend import tasks
 from goalx_backend.config import Settings
-from goalx_backend.data import publications
+from goalx_backend.data import corpus_duckdb, mapping, publications, silver
+from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import jc_silver, srct
+from goalx_backend.data.ingest import jc, jc_silver, srct, srct_silver
 from goalx_backend.db import connect, migrate
+from goalx_backend.models import Tier
 
 BRIDGE = {"face_version": "jc_srct_catalog_v8", "built_at": "2026-11-26T05:15:35+00:00"}
 DEEP = srct.deep_endpoint_datasets()  # 深端点全集（升深判据同源）
@@ -375,3 +380,366 @@ def test_builder_exception_leaves_a_failed_row(
         "RuntimeError: child lost",
     )
     assert row["inputs"]["next_run_at"].startswith("next:")
+
+
+# ---------------------------------------------------------------------------
+# 票 11：开球覆写降级时让位不发布（周定拍 jc-silver-rebuild 与手工 jc-silver 两条路径）
+#
+# 真环境（文件运行面库 + 语料树 + corpus.duckdb），段体走**真实实现**——测试里把
+# 「spawn 子进程」换成进程内直调（同一份 _jc_silver_worker）：护栏、覆写、构建、
+# 发布账全是生产路径，只把构建锁、余量、时钟、下一可运行时点钉住。
+# ---------------------------------------------------------------------------
+
+_T_JC = "2026-12-01T03:40:00+00:00"
+_JC_MATCH_ID = "123456"
+_JC_SID = "2790001"
+_BJ = timezone(timedelta(hours=8))
+#: 源T 全集行的开球（北京 09-13 03:00）折 epoch ms——覆写落进银层 kickoff 列的值
+_KICKOFF_MS = int(datetime(2026, 9, 13, 3, tzinfo=_BJ).timestamp() * 1000)
+_UNIVERSE_ROW: dict[str, object] = {
+    "sid": _JC_SID,
+    "league": "英超",
+    "kickoff": datetime(2026, 9, 13, 3, 0),
+    "home": "主队英超",
+    "away": "客队英超",
+    "home_goals": None,
+    "away_goals": None,
+    "stage": "league",
+    "day": "2026-09-13",
+}
+_JC_SP_BRONZE: dict[str, object] = {
+    "provider": jc.JC_PROVIDER,
+    "dataset": jc.SP_DATASET,
+    "sid": _JC_MATCH_ID,
+    "fetched_at": "2026-09-26T01:00:00+00:00",
+    "parser_version": jc.BRONZE_VERSION,
+    "raw_sha": "x",
+    "payload": {
+        "oddsHistory": {
+            "matchId": int(_JC_MATCH_ID),
+            "leagueAbbName": "英超",
+            "hadList": [
+                {
+                    "h": h,
+                    "d": d,
+                    "a": a,
+                    "updateDate": "2026-09-12",
+                    "updateTime": clock,
+                }
+                for h, d, a, clock in (
+                    ("2.10", "3.20", "3.40", "09:17:34"),
+                    ("1.90", "3.30", "4.10", "10:17:34"),
+                )
+            ],
+            "hhadList": [],
+            "ttgList": [],
+            "crsList": [],
+            "hafuList": [],
+        }
+    },
+}
+
+
+class _JcSilverEnv:
+    """真环境脚手架：一场 JC MatchCode ↔ 已确认链 ↔ 源T 全集行。"""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.settings = Settings(
+            db_path=tmp_path / "run.db",
+            corpus_root=tmp_path / "corpus",
+            research_db_path=tmp_path / "research.db",
+        )
+        face = connect(self.settings.db_path)
+        try:
+            migrate(face)
+            competition = fx_store.upsert_competition(face, "英超", tier=Tier.TIER1)
+            fixture_id = fx_store.upsert_fixture(
+                face,
+                competition,
+                "2026-09-12T19:00:00+00:00",
+                fx_store.upsert_team(face, "主队英超"),
+                fx_store.upsert_team(face, "客队英超"),
+            )
+            face.execute(
+                "INSERT INTO match_codes"
+                " (fixture_id, kind, business_date, code, source_match_id)"
+                " VALUES (?, 'jingcai', '2026-09-12', '周六001', ?)",
+                (fixture_id, _JC_MATCH_ID),
+            )
+            mapping.link_fixture_sid(
+                face,
+                fixture_id,
+                _JC_SID,
+                method=mapping.METHOD_PRIMARY_KEY,
+                now=_T_JC,
+            )
+            face.commit()
+        finally:
+            face.close()
+        self.store = CorpusStore(self.settings.corpus_root)
+        self.store.ensure_tree()
+        self.store.append_bronze(jc.JC_PROVIDER, jc.SP_DATASET, [_JC_SP_BRONZE])
+        self.universe_part = (
+            self.store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
+            / "season=2026-27"
+            / "competition=英超"
+        )
+        self.write_universe([_UNIVERSE_ROW])
+        corpus_duckdb.build_corpus_duckdb(self.store)
+        monkeypatch.setattr(
+            tasks.srct_remat,
+            "silver_build_lock",
+            lambda _store: contextlib.nullcontext(),
+        )
+        monkeypatch.setattr(tasks.srct_remat, "headroom_bytes", lambda: 16 * 1024**3)
+        monkeypatch.setattr(tasks, "_next_run", lambda cron: f"next:{cron}")
+        # 子进程段体换成进程内直调（同一份实现）；构建戳钉死让产物可比字节
+        monkeypatch.setattr(
+            tasks,
+            "_segment_in_child_or_defer",
+            lambda func, settings, tag, payload: (func(settings), None),
+        )
+        monkeypatch.setattr(jc_silver, "utc_now_iso", lambda: _T_JC)
+
+    def write_universe(self, rows: list[dict[str, object]]) -> None:
+        """重写源T 全集分区（同 schema）：空行集=桥在、视图在而全集读成空。"""
+        silver.write_partition(self.universe_part, rows, srct_silver._FIXTURE_SCHEMA)
+
+    def drop_universe_view(self) -> None:
+        """全集分区整个没了再重建桥：视图随之弃掉（桥文件在、视图缺席）。"""
+        silver.delete_partition_dir(self.universe_part)
+        corpus_duckdb.build_corpus_duckdb(self.store)
+
+    def artifacts(self) -> dict[str, bytes]:
+        """五玩法 Silver 的盘上产物（parquet + _meta）逐字节。"""
+        root = self.store.silver_path(jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET)
+        return {
+            name: (root / name).read_bytes() for name in ("data.parquet", "_meta.json")
+        }
+
+    def reference_build(
+        self, overrides: dict[str, int]
+    ) -> tuple[bytes, dict[str, object]]:
+        """对照产物：同一份 Bronze + 这份覆写直接交给构建器（不经定拍）。返回
+        (parquet 字节, _meta 解析后的 dict)——对照库是另一棵语料树，``_meta`` 里的
+        Bronze 锚（文件 mtime）天然不同，不逐字节比。"""
+        reference = CorpusStore(self.settings.corpus_root.parent / "reference")
+        try:
+            reference.ensure_tree()
+            reference.append_bronze(jc.JC_PROVIDER, jc.SP_DATASET, [_JC_SP_BRONZE])
+            jc_silver.build_sp_change_events(reference, kickoff_overrides=overrides)
+            built = reference.silver_path(jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET)
+            return (
+                (built / "data.parquet").read_bytes(),
+                json.loads((built / "_meta.json").read_text(encoding="utf-8")),
+            )
+        finally:
+            reference.close()
+
+    def meta(self) -> dict[str, object]:
+        return json.loads(self.artifacts()["_meta.json"])
+
+    def ledger(self) -> list[tuple[str, str, str, str | None, str | None]]:
+        """发布账全部行（按落账序）：(数据集, 状态, note, inputs, backlog)。"""
+        conn = sqlite3.connect(self.settings.db_path)
+        try:
+            return [
+                (str(dataset), str(status), str(note), inputs, backlog)
+                for dataset, status, note, inputs, backlog in conn.execute(
+                    "SELECT dataset, status, note, inputs, backlog"
+                    " FROM build_publications ORDER BY id"
+                )
+            ]
+        finally:
+            conn.close()
+
+
+def _built_row(anchor: str) -> tuple[str, str, str, str, str]:
+    """覆写健康时定拍的发布账行（逐字段）。"""
+    return (
+        publications.JC_SILVER_DATASET,
+        publications.STATUS_BUILT,
+        "",
+        json.dumps(
+            {
+                "built_at": _T_JC,
+                "bronze_anchor": anchor,
+                "next_run_at": f"next:{tasks._JC_SILVER_CRON}",
+            },
+            sort_keys=True,
+        ),
+        json.dumps(
+            {"pending_match_counts": dict.fromkeys(jc.PLAYTYPES, 0)}, sort_keys=True
+        ),
+    )
+
+
+def _deferred_row(note: str) -> tuple[str, str, str, str, str]:
+    """让位一拍的发布账行（逐字段；积压恒是 JSON 串，没积压即 ``{}``）。"""
+    return (
+        publications.JC_SILVER_DATASET,
+        publications.STATUS_DEFERRED,
+        note,
+        json.dumps({"next_run_at": f"next:{tasks._JC_SILVER_CRON}"}, sort_keys=True),
+        "{}",
+    )
+
+
+def test_jc_silver_rebuild_with_healthy_overrides_publishes_as_before(
+    tmp_path, monkeypatch
+) -> None:
+    """对照（票 11）：覆写健康时定拍行为逐字节不变——银层 parquet 与 _meta 等同
+    「同一份 Bronze + 这份覆写」直接交给构建器的产物（kickoff 列=源T canonical
+    覆写，不是台账兜底的 NULL），发布账 built 行逐字段如旧。"""
+    import pyarrow.parquet as pq
+
+    env = _JcSilverEnv(tmp_path, monkeypatch)
+
+    payload = tasks.jc_silver_rebuild(settings=env.settings)
+
+    anchor = env.store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
+    assert payload["built_at"] == _T_JC
+    assert payload["pending_match_counts"] == dict.fromkeys(jc.PLAYTYPES, 0)
+    reference_parquet, reference_meta = env.reference_build({_JC_MATCH_ID: _KICKOFF_MS})
+    assert env.artifacts()["data.parquet"] == reference_parquet
+    assert env.meta() == {**reference_meta, "bronze_anchor": anchor}
+    assert env.ledger() == [_built_row(anchor)]
+    silver_file = env.store.silver_path(jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET)
+    kickoffs = pq.read_table(silver_file / "data.parquet").column("kickoff").to_pylist()
+    assert {int(moment.timestamp() * 1000) for moment in kickoffs} == {_KICKOFF_MS}
+
+
+def test_jc_silver_rebuild_defers_when_the_universe_reads_empty(
+    tmp_path, monkeypatch
+) -> None:
+    """票 11：桥在、视图在而全集读成空、库里有依赖它的已确认链——开球覆写读不出。
+    修前定拍照常构建（kickoff 列整体回落台账值，历史回填场为 NULL）并记 built；
+    修后这一拍让位不发布：发布账 deferred、note 具名，银层文件与 _meta 逐字节
+    不变；输入恢复后的下一次重建照常。"""
+    env = _JcSilverEnv(tmp_path, monkeypatch)
+    tasks.jc_silver_rebuild(settings=env.settings)  # 盘上的上一份好银层
+    good = env.artifacts()
+
+    env.write_universe([])
+    reason = "fixture_universe empty with 1 universe-backed links"
+    note = f"kickoff overrides degraded: {reason}"
+    assert tasks.jc_silver_rebuild(settings=env.settings) == {"deferred": note}
+
+    assert env.ledger()[-1] == _deferred_row(note)
+    assert env.artifacts() == good  # 银层文件与 _meta 不变
+    # 输入恢复 → 下一次重建照常（重新落一行 built；构建戳钉死，同输入同产物）
+    env.write_universe([_UNIVERSE_ROW])
+    tasks.jc_silver_rebuild(settings=env.settings)
+    anchor = env.store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
+    assert env.ledger()[-2:] == [_deferred_row(note), _built_row(anchor)]
+    assert env.artifacts() == good
+
+
+@pytest.mark.parametrize("shape", ["missing_file", "missing_view"])
+def test_jc_silver_rebuild_defers_when_the_bridge_is_unavailable(
+    tmp_path, monkeypatch, shape: str
+) -> None:
+    """票 11：语料桥缺席的两种形态——桥文件缺席（connect 抛错）/ 桥文件在而全集
+    视图缺席（读全集抛错）。修前前者被「构建器异常」记成 failed、后者照常构建记
+    built；修后都是让位：deferred、note 具名，银层不动、桥文件缺席时也不去重建桥。"""
+    env = _JcSilverEnv(tmp_path, monkeypatch)
+    tasks.jc_silver_rebuild(settings=env.settings)
+    good = env.artifacts()
+    if shape == "missing_file":
+        corpus_duckdb.corpus_duckdb_path(env.store.root).unlink()
+        note = f"kickoff overrides degraded: {mapping.BRIDGE_UNAVAILABLE}"
+    else:
+        env.drop_universe_view()
+        note = None  # 读失败的原文随 duckdb 版本走，只钉具名前缀与所指视图
+
+    result = tasks.jc_silver_rebuild(settings=env.settings)
+
+    got = str(result["deferred"])
+    if note is not None:
+        assert got == note
+    else:
+        assert got.startswith("kickoff overrides degraded: ")
+        assert "fixture_universe" in got
+    assert env.ledger()[-1][:3] == (
+        publications.JC_SILVER_DATASET,
+        publications.STATUS_DEFERRED,
+        got,
+    )
+    assert env.artifacts() == good
+    if shape == "missing_file":
+        assert not corpus_duckdb.corpus_duckdb_path(env.store.root).exists()
+
+
+def _cli_shells(
+    monkeypatch: pytest.MonkeyPatch, env: _JcSilverEnv, bridge: str
+) -> None:
+    """手工路径的两个壳改到测试环境：``task_conn`` → 环境的运行面库；
+    ``corpus_anchor`` → 指定的桥形态（``missing_file``=桥缺席 None，其余=真连接）。"""
+
+    @contextmanager
+    def conn_shell() -> Iterator[sqlite3.Connection]:
+        conn = connect(env.settings.db_path)
+        try:
+            migrate(conn)
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def anchor() -> Iterator[duckdb.DuckDBPyConnection | None]:
+        con = None if bridge == "missing_file" else corpus_duckdb.connect(env.settings)
+        try:
+            yield con
+        finally:
+            if con is not None:
+                con.close()
+
+    monkeypatch.setattr(cli, "task_conn", conn_shell)
+    monkeypatch.setattr(cli, "corpus_anchor", anchor)
+
+
+@pytest.mark.parametrize("shape", ["missing_file", "reads_empty"])
+def test_jc_silver_cli_refuses_to_build_on_degraded_overrides(
+    tmp_path, monkeypatch, capsys, shape: str
+) -> None:
+    """票 11 手工路径：开球覆写降级（桥缺席 / 全集读空）时不构建——银层不动、
+    零 stdout、具名退出；``--allow-degraded-kickoff`` 显式越过才按台账开球构建，
+    报告带 ``kickoff_overrides_degraded`` 具名原因。健康路径的报告不变。"""
+    env = _JcSilverEnv(tmp_path, monkeypatch)
+    _cli_shells(monkeypatch, env, "healthy")
+    cli._cmd_jc_silver(
+        cli.build_parser().parse_args(["jc-silver"]), settings=env.settings
+    )
+    healthy_payload = json.loads(capsys.readouterr().out)
+    good = env.artifacts()
+    assert healthy_payload["kickoff_overrides"] == 1
+    assert "kickoff_overrides_degraded" not in healthy_payload
+
+    if shape == "reads_empty":
+        env.write_universe([])
+        reason = "fixture_universe empty with 1 universe-backed links"
+        bridge = "healthy"
+    else:
+        corpus_duckdb.corpus_duckdb_path(env.store.root).unlink()
+        reason = mapping.BRIDGE_UNAVAILABLE
+        bridge = "missing_file"
+    _cli_shells(monkeypatch, env, bridge)
+    with pytest.raises(SystemExit, match="jc-silver") as excinfo:
+        cli._cmd_jc_silver(
+            cli.build_parser().parse_args(["jc-silver"]), settings=env.settings
+        )
+    assert capsys.readouterr().out == ""  # 不构建：没有成功路径的报告
+    assert env.artifacts() == good
+    # 显式越过：按台账开球构建
+    cli._cmd_jc_silver(
+        cli.build_parser().parse_args(["jc-silver", "--allow-degraded-kickoff"]),
+        settings=env.settings,
+    )
+    assert reason in str(excinfo.value)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["kickoff_overrides"], payload["kickoff_overrides_degraded"]) == (
+        0,
+        reason,
+    )
+    assert env.artifacts() != good  # 越过=真按台账开球重建了（本场台账无开球）

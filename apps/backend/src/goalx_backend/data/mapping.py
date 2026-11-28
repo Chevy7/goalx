@@ -79,6 +79,9 @@ STATUS_UNLINKED = "unlinked"  # 仅事件表用（当前面无行）
 ORIGIN_LIVE_SHIFT = "live_shift"
 #: 语料桥缺席的降级原因（同步与赛果核验同一措辞：调用方据此与「全集读空」区分）
 BRIDGE_UNAVAILABLE = "duck_con unavailable"
+#: 全集读空而库里只有人工链 / live 链的降级原因——只有 ``empty_universe_degraded``
+#: 的 ``dependents="any_link"`` 口径会给出（同步口径把这种形态当合法，见该函数）
+UNIVERSE_EMPTY_MANUAL_LIVE_ONLY = "fixture_universe empty with only manual/live links"
 
 # 身份四态（story 5：被拒绝、待核、歧义返回清楚原因）
 STATE_CONFIRMED = "confirmed"
@@ -1022,34 +1025,54 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
 
 
 def empty_universe_degraded(
-    conn: sqlite3.Connection, universe: Sequence[UniverseRow]
+    conn: sqlite3.Connection,
+    universe: Sequence[UniverseRow],
+    *,
+    dependents: Literal["universe_backed", "any_link"] = "universe_backed",
 ) -> str | None:
     """
-    比赛全集读空的护栏（空≠无）——生产同步、赛果核验与身份审计共用这一份判据。
+    比赛全集读空的护栏（空≠无）——同步、赛果核验、身份审计与开球覆写共用这一份判据。
 
-    全集读得出却一行都没有，而库里有**依赖它的链**（srct、带 sid、非人工、
-    非 live 来源）：这次空读不可信，返回降级原因（命中=整次零动作：同步不拿它
-    撤链，核验不覆写核对，审计不逐行重解析）。其余返回 None——全集非空不涉及；
-    全集为空而库里没有依赖它的链是合法形态（在售期「universe 空、live 行在场」，
-    那时库里只有 live 来源的链）。只判「读得出但为空」：读失败（桥缺席、视图
-    缺席）由调用方按自己的读口降级，不归这里。
+    全集读得出却一行都没有，而库里有**依赖它的链**：这次空读不可信，返回降级
+    原因（命中=整次零动作：同步不拿它撤链，核验不覆写核对，审计不逐行重解析，
+    开球覆写不发布）。其余返回 None——全集非空不涉及；全集为空而库里没有依赖它
+    的链是合法形态。只判「读得出但为空」：读失败（桥缺席、视图缺席）由调用方按
+    自己的读口降级，不归这里。
+
+    「依赖它的链」按 ``dependents`` 分两种口径，对应两条不同的规则：
+
+    - ``"universe_backed"``（缺省；同步、审计）：只认**靠全集解析出来的链**——
+      srct、带 sid、非人工、非 live 来源。人工链与 live 链不算：在售期「universe
+      空、live 行在场」是合法形态，那时库里只有 live 来源的链，同步照常不降级。
+    - ``"any_link"``（开球覆写）：**任何带 sid 的已链行**都算——它守的是「不拿
+      降级输入发布」而不是「不拿空读撤链」：人工链、live 链的已确认行同样靠全集
+      供开球，全集读空时这些覆写一样读成未知。两种口径下只要有 universe-backed
+      链，原因就相同；库里只有人工/live 链时另具名
+      （:data:`UNIVERSE_EMPTY_MANUAL_LIVE_ONLY`）。
     """
     if universe:
         return None
-    universe_backed = sum(
-        1
-        for (meta,) in conn.execute(
-            """
-            SELECT meta FROM source_match_links
-            WHERE source = ? AND source_match_id IS NOT NULL AND method IS NOT ?
-            """,
-            (SRCT_SOURCE, METHOD_MANUAL),
-        )
-        if load_meta(meta).get("origin") != ORIGIN_LIVE_SHIFT
-    )
-    if not universe_backed:
-        return None
-    return f"fixture_universe empty with {universe_backed} universe-backed links"
+    universe_backed = 0
+    others = 0
+    for method, meta in conn.execute(
+        """
+        SELECT method, meta FROM source_match_links
+        WHERE source = ? AND source_match_id IS NOT NULL
+        """,
+        (SRCT_SOURCE,),
+    ):
+        if (
+            method == METHOD_MANUAL
+            or load_meta(meta).get("origin") == ORIGIN_LIVE_SHIFT
+        ):
+            others += 1
+        else:
+            universe_backed += 1
+    if universe_backed:
+        return f"fixture_universe empty with {universe_backed} universe-backed links"
+    if others and dependents == "any_link":
+        return UNIVERSE_EMPTY_MANUAL_LIVE_ONLY
+    return None
 
 
 def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入（同 _record_linked 先例）
@@ -1748,19 +1771,40 @@ def jc_identity_consistency(
     }
 
 
+@dataclass(frozen=True)
+class KickoffOverrides:
+    """
+    ``srct_kickoff_overrides`` 的返回：覆写表 + 降级原因。
+
+    ``degraded`` 非空=这次读不出可信的覆写，``overrides`` 恒为空。调用方**不得**
+    把它当「没有覆写」去发布——竞彩银层的 kickoff 冗余列会整体回落台账值（历史
+    回填场为 NULL），要据原因让位。``None``=覆写可信，空表就是真的没有覆写。
+    """
+
+    overrides: dict[str, int]
+    degraded: str | None = None
+
+
 def srct_kickoff_overrides(
     conn: sqlite3.Connection, duck_con: DuckCon | None
-) -> dict[str, int]:
+) -> KickoffOverrides:
     """
     Jc matchId → 源T canonical 开球 epoch ms（票 77：jc_silver 冗余列改走映射）。
 
     链路 = match_codes(kind='jingcai') → fixture → **已确认** link sid →
     fixture_universe.kickoff（同包表，ADR-0008 归 data；批 1：候选不供
-    标准开球）。语料桥缺席/
-    视图异常返回空 dict（调用方回退 jc 台账值），不静默吞错误以外的路径。
+    标准开球）。
+
+    读不出可信的覆写时 ``degraded`` 带原因、覆写表为空（降级的输入不发布，
+    :class:`KickoffOverrides`），三种来由取值不同：语料桥缺席
+    （:data:`BRIDGE_UNAVAILABLE`）；全集视图读不出（``duckdb.Error`` 原文，与
+    ``sync_fixture_links`` 同一处置）；桥在、视图在而全集读成空、库里有带 sid 的
+    已链行（:func:`empty_universe_degraded` 的 ``"any_link"`` 口径——人工链、live
+    链的已确认行同样靠全集供开球）。库里没有已确认链时不读全集：没有依赖它的
+    内容，空表就是真的没有覆写。
     """
     if duck_con is None:
-        return {}
+        return KickoffOverrides({}, BRIDGE_UNAVAILABLE)
     links = {
         int(row["fixture_id"]): str(row["source_match_id"])
         for row in conn.execute(
@@ -1774,12 +1818,17 @@ def srct_kickoff_overrides(
         )
     }
     if not links:
-        return {}
+        return KickoffOverrides({})
     try:
-        index = SidIndex.build(load_universe(duck_con))
+        universe = list(load_universe(duck_con))
     except duckdb.Error as exc:
         logger.warning("kickoff overrides degraded, universe unavailable: {}", exc)
-        return {}
+        return KickoffOverrides({}, str(exc))
+    reason = empty_universe_degraded(conn, universe, dependents="any_link")
+    if reason is not None:
+        logger.warning("kickoff overrides degraded: {}", reason)
+        return KickoffOverrides({}, reason)
+    index = SidIndex.build(universe)
     overrides: dict[str, int] = {}
     for row in conn.execute(
         """
@@ -1795,7 +1844,7 @@ def srct_kickoff_overrides(
             continue
         moment = universe.kickoff_bj.replace(tzinfo=_BEIJING)
         overrides[str(row["jc_match_id"])] = int(moment.timestamp() * 1000)
-    return overrides
+    return KickoffOverrides(overrides)
 
 
 @dataclass
@@ -1980,8 +2029,10 @@ def audit_mapping(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 __all__ = [
+    "UNIVERSE_EMPTY_MANUAL_LIVE_ONLY",
     "AuditBucket",
     "EvidenceCounts",
+    "KickoffOverrides",
     "MappingSyncStats",
     "Resolution",
     "SidIndex",

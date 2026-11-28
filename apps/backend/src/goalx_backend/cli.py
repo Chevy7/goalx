@@ -2509,23 +2509,35 @@ def _cmd_jc_silver(
 
     变化事件流语义与书商层 odds_change_event 同构（心跳丢/A→B→A 保留/
     同刻并列规则）；报告含门④记账（unexplained_gap 须为 0）。
-    kickoff 冗余列优先注入源T canonical 覆写（票 77 映射链；旧桥缺席/
-    无链场次回退 jc 台账值）。
+    kickoff 冗余列优先注入源T canonical 覆写（票 77 映射链；无链场次回退 jc
+    台账值）。覆写**降级**时（语料桥缺席 / 全集读不出、读空而库里有依赖它的链）
+    不构建、银层不动、具名退出——与周定拍 ``jc-silver-rebuild`` 同一则：降级的
+    输入不发布（票 11）。``--allow-degraded-kickoff`` 显式越过时才按台账开球
+    构建（历史回填场 kickoff 为 NULL），报告带 ``kickoff_overrides_degraded``。
     """
     resolved = settings if settings is not None else get_settings()
     with task_conn() as conn, corpus_anchor() as duck_con:
-        overrides = mapping.srct_kickoff_overrides(conn, duck_con)
+        kickoffs = mapping.srct_kickoff_overrides(conn, duck_con)
+    if kickoffs.degraded is not None and not args.allow_degraded_kickoff:
+        raise SystemExit(
+            f"jc-silver 不构建：开球覆写降级（{kickoffs.degraded}），银层未动；"
+            + "修复语料桥/全集后重跑，或 --allow-degraded-kickoff 显式按台账开球构建"
+        )
     store = CorpusStore(resolved.corpus_root)
     try:
-        report = jc_silver.build_sp_change_events(store, kickoff_overrides=overrides)
+        report = jc_silver.build_sp_change_events(
+            store, kickoff_overrides=kickoffs.overrides
+        )
         duckdb_path = corpus_duckdb.build_corpus_duckdb(store)
     finally:
         store.close()
     payload = {
         **asdict(report),
         "duckdb": str(duckdb_path),
-        "kickoff_overrides": len(overrides),
+        "kickoff_overrides": len(kickoffs.overrides),
     }
+    if kickoffs.degraded is not None:
+        payload["kickoff_overrides_degraded"] = kickoffs.degraded
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -4055,9 +4067,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     jc_backfill_parser.add_argument(
         "--day-cap", type=int, default=None, help="单日 mid 上限(抽样冒烟)"
     )
-    sub.add_parser(
+    jc_silver_parser = sub.add_parser(
         "jc-silver",
         help="jc_sp_change_event silver 重物化(票72;与书商层事件流同构,幂等)",
+    )
+    jc_silver_parser.add_argument(
+        "--allow-degraded-kickoff",
+        action="store_true",
+        help="开球覆写降级(语料桥缺席/全集读空)时仍按台账开球构建(缺省拒绝:降级的输入不发布)",
     )
     jc_collect = sub.add_parser(
         "jc-collect",

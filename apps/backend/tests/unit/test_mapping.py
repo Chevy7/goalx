@@ -318,8 +318,8 @@ def test_sync_degraded_without_duck(db) -> None:
 # --- kickoff overrides（jc_silver 冗余列改走映射的供给侧） ---
 
 
-def test_srct_kickoff_overrides(db) -> None:
-    """match_codes(jc matchId) × 物化链 × universe → matchId→源T 开球 ms。"""
+def _seed_kickoff_override_link(db) -> duckdb.DuckDBPyConnection:
+    """开球覆写的最小依赖面：一场已确认链 × 竞彩官方 MatchCode；返回健康全集。"""
     fixture_id = seed_fixture(db)
     duck_con = seed_universe(
         [("2790001", "主队英超", "客队英超", "2026-09-13 03:00:00")]
@@ -336,10 +336,55 @@ def test_srct_kickoff_overrides(db) -> None:
         ),
     )
     db.commit()
-    overrides = mapping.srct_kickoff_overrides(db, duck_con)
-    expected_ms = int(datetime(2026, 9, 12, 19, 0, tzinfo=UTC).timestamp() * 1000)
-    assert overrides == {"123456": expected_ms}
-    assert mapping.srct_kickoff_overrides(db, None) == {}
+    return duck_con
+
+
+def test_srct_kickoff_overrides(db) -> None:
+    """match_codes(jc matchId) × 物化链 × universe → matchId→源T 开球 ms。"""
+    duck_con = _seed_kickoff_override_link(db)
+    got = mapping.srct_kickoff_overrides(db, duck_con)
+    expected_ms = int(datetime(2026, 9, 12, 19, tzinfo=UTC).timestamp() * 1000)
+    assert got.overrides == {"123456": expected_ms}
+    assert got.degraded is None  # 覆写可信：空表才是真的没有覆写
+
+
+def test_kickoff_overrides_degraded_without_duck(db) -> None:
+    """语料桥缺席=读不出可信的覆写：带原因返回、覆写表为空——调用方据此让位，
+    不把空表当成「没有覆写」回落台账开球去发布（票 11）。"""
+    _seed_kickoff_override_link(db)
+    assert mapping.srct_kickoff_overrides(db, None) == mapping.KickoffOverrides(
+        {}, mapping.BRIDGE_UNAVAILABLE
+    )
+
+
+def test_kickoff_overrides_degraded_when_universe_reads_empty(db) -> None:
+    """桥在、视图在而全集读成空，库里有带 sid 的已链行：覆写同样不可信。判据与
+    同步/核验同一份（``empty_universe_degraded``），不另抄。"""
+    _seed_kickoff_override_link(db)
+    got = mapping.srct_kickoff_overrides(db, seed_universe([]))
+    assert got.overrides == {}
+    assert got.degraded is not None
+    assert got.degraded == mapping.empty_universe_degraded(
+        db, [], dependents="any_link"
+    )
+
+
+def test_kickoff_overrides_degraded_when_universe_view_is_unreadable(db) -> None:
+    """全集视图读不出（桥文件在、视图缺席）：读失败同样带原因返回。"""
+    _seed_kickoff_override_link(db)
+    got = mapping.srct_kickoff_overrides(db, duckdb.connect(":memory:"))
+    assert got.overrides == {}
+    assert got.degraded is not None
+    assert "fixture_universe" in got.degraded
+
+
+def test_kickoff_overrides_without_confirmed_links_do_not_read_the_universe(db) -> None:
+    """对照：库里没有已确认链就没有依赖全集的内容——不读全集（视图缺席也不
+    降级），空表就是真的没有覆写。"""
+    seed_fixture(db)
+    assert mapping.srct_kickoff_overrides(db, duckdb.connect(":memory:")) == (
+        mapping.KickoffOverrides({})
+    )
 
 
 # --- audit ---
