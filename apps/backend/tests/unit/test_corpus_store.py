@@ -651,22 +651,29 @@ def test_shift_match_point_read(tmp_path) -> None:
         store.close()
 
 
-def _checkpoint_tables(checkpoint: Path) -> list[str]:
-    """checkpoint 库里的表名（排序；调用方须已确认库文件在——探查不建库）。"""
-    conn = sqlite3.connect(checkpoint)
+def _seed_shift_match(root: Path) -> dict[str, dict[str, object]]:
+    """经常规写口给当期班种一场（顺带建库建表），返回全表作期望值。"""
+    seed = CorpusStore(root)
     try:
-        return [
-            name
-            for (name,) in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            )
-        ]
+        seed.upsert_shift_match(
+            {
+                "sid": "91001",
+                "league": "英超",
+                "home": "主",
+                "away": "客",
+                "kickoff_utc": "2026-11-06T19:00:00+00:00",
+                "in_scope": True,
+                "beats": 1,
+                "last_beat_at": "2026-11-05T10:00:00+00:00",
+            }
+        )
+        return seed.shift_matches()
     finally:
-        conn.close()
+        seed.close()
 
 
 def test_shift_matches_if_present_returns_none_and_builds_nothing(
-    tmp_path: Path,
+    tmp_path: Path, checkpoint_tables, old_checkpoint
 ) -> None:
     """只读点查（只读报表取当期班用）：库文件缺席、或库在而 ``srct_shift_matches``
     缺席，都返回 None，且不建目录、不建库、不建表——常规 ``_checkpoint()`` 会
@@ -681,39 +688,83 @@ def test_shift_matches_if_present_returns_none_and_builds_nothing(
     assert reader.shift_matches_if_present() is None
     assert not checkpoint.exists()
 
-    conn = sqlite3.connect(checkpoint)  # 旧库：文件在、只带别的表
-    conn.execute("CREATE TABLE some_old_ledger (x)")
-    conn.commit()
-    conn.close()
+    old_checkpoint(checkpoint, "some_old_ledger")  # 旧库：文件在、只带别的表
     assert reader.shift_matches_if_present() is None
-    assert _checkpoint_tables(checkpoint) == ["some_old_ledger"]
+    assert checkpoint_tables(checkpoint) == ["some_old_ledger"]
 
 
-def test_shift_matches_if_present_reads_the_full_table_without_ddl(
+def test_shift_matches_if_present_does_not_revive_a_checkpoint_deleted_before_the_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """库表都在：读出的全表与常规读口逐字段一致，且全程不执行建表。"""
-    seed = CorpusStore(tmp_path / "corpus")
+    """审查复现的竞态：库文件在「预检之后、连接之前」被删。修前先 ``is_file()``
+    再 ``sqlite3.connect(path)``——缺省带 create，把刚被删的库建成空库留在语料
+    树里。修后只开不建（``mode=rw``）：打不开即未知，不留空库。"""
+    root = tmp_path / "corpus"
+    checkpoint = root / "checkpoint.db"
+    _seed_shift_match(root)
+    real_connect = sqlite3.connect
+
+    def connect_after_unlink(*args, **kwargs):
+        checkpoint.unlink()  # 预检之后、连接之前
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(corpus_store.sqlite3, "connect", connect_after_unlink)
+
+    assert CorpusStore(root).shift_matches_if_present() is None
+    assert not checkpoint.exists()
+
+
+def test_shift_matches_if_present_returns_none_when_the_file_cannot_be_opened(
+    tmp_path: Path,
+) -> None:
+    """库在却打不开（这里让 checkpoint 路径上是个目录）：当未知返回 None，不抛错、
+    不在别处建库——只读报表「读不到即未知」的降级对「打不开」同样成立。"""
+    root = tmp_path / "corpus"
+    root.mkdir()
+    checkpoint = root / "checkpoint.db"
+    checkpoint.mkdir()
+
+    assert CorpusStore(root).shift_matches_if_present() is None
+    assert [p.name for p in root.iterdir()] == ["checkpoint.db"]
+    assert checkpoint.is_dir()
+
+
+def test_shift_matches_if_present_reads_a_write_protected_checkpoint(
+    tmp_path: Path,
+) -> None:
+    """库文件不可写（0444）不算未知：只读点查不要求写权限——SQLite 对读写打开
+    失败的库退回只读打开，照样读得出全表。只有打不开（库文件不在、路径上不是
+    库文件）才返回 None。"""
+    root = tmp_path / "corpus"
+    expected = _seed_shift_match(root)
+    checkpoint = root / "checkpoint.db"
+    checkpoint.chmod(0o444)
     try:
-        seed.upsert_shift_match(
-            {
-                "sid": "91001",
-                "league": "英超",
-                "home": "主",
-                "away": "客",
-                "kickoff_utc": "2026-11-06T19:00:00+00:00",
-                "in_scope": True,
-                "beats": 1,
-                "last_beat_at": "2026-11-05T10:00:00+00:00",
-            }
-        )
-        expected = seed.shift_matches()
+        assert CorpusStore(root).shift_matches_if_present() == expected
     finally:
-        seed.close()
+        checkpoint.chmod(0o644)  # 交还 tmp_path 清理
+
+
+@pytest.mark.parametrize(
+    "root_name",
+    ["corpus", pytest.param("od d?ir#x%", id="带空格与 URI 保留字符")],
+)
+def test_shift_matches_if_present_reads_the_full_table_without_ddl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_name: str
+) -> None:
+    """库表都在：读出的全表与常规读口逐字段一致，且全程不执行建表。语料根带
+    空格或 URI 保留字符（``?`` ``#`` ``%``）时同样成立——库路径须编码进 URI，
+    裸拼会把这些字符当成查询串/片段，``mode=rw`` 被吃掉、缺省的建库旗就回来
+    了。"""
+    root = tmp_path / root_name
+    expected = _seed_shift_match(root)
     monkeypatch.setattr(
         corpus_store,
         "_create_checkpoint_tables",
         lambda _conn: pytest.fail("只读点查不得建表"),
     )
 
-    assert CorpusStore(tmp_path / "corpus").shift_matches_if_present() == expected
+    assert CorpusStore(root).shift_matches_if_present() == expected
+    # 只读点查没在别处留下任何文件（裸拼 URI 时 mode 被吃掉，缺省的建库旗会在
+    # 错的路径上建出一个空库）
+    assert sorted(p.name for p in tmp_path.iterdir()) == [root_name]

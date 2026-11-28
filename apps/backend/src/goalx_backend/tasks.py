@@ -1097,7 +1097,8 @@ def mapping_sync() -> dict[str, object]:
             conn,
             duck_con,
             team_aliases=team_align_trusted_sets(conn),
-            live_rows=_live_mapping_rows(),
+            # 生产同步要写：当期班库/表缺席照旧建出来、读成已知空（缺省不建）
+            live_rows=_live_mapping_rows(allow_create=True),
             # 存量复核（批 1）：已有链行（含活窗外）每拍按当前可信别名与对阵
             # 重解析；从未链过的历史场仍冻结
             recheck_linked=True,
@@ -1160,17 +1161,19 @@ def _srct_en_alias_pairs(
 
 
 def _live_mapping_rows(
-    corpus_root: Path | None = None, *, allow_create: bool = True
+    corpus_root: Path | None = None, *, allow_create: bool = False
 ) -> list[mapping.UniverseRow] | None:
     """
     当期班 srct_shift_matches → 映射 live 行（``corpus_root`` 缺省=默认库）。
 
-    checkpoint 读失败返回 None（=未知，空≠无：同步侧不撤现有 live 链）；
+    checkpoint 读不到返回 None（=未知，空≠无：同步侧不撤现有 live 链）；
     正常返回投影行（含空表——已知空走镜像真值撤链）。
 
-    ``allow_create=False``（只读调用方）：checkpoint 库文件或当期班表缺席都
-    不建——底层 ``CorpusStore._checkpoint`` 会 mkdir 并建表，只读命令不该在
-    语料树里留下目录、库文件或 DDL；直接当未知返回 None（探查不带 DDL）。
+    缺省**不建**（安全缺省）：只读调用方什么都不用传，checkpoint 库文件或
+    当期班表缺席都当场返回 None，不去建——底层 ``CorpusStore._checkpoint``
+    会 mkdir 并建表，只读命令不该在语料树里留下目录、库文件或 DDL（探查不带
+    DDL）。只有确实要写的调用方才显式传 ``allow_create=True``：生产同步
+    ``mapping_sync`` 与审计 ``--apply``。
     """
     root = corpus_root or get_settings().corpus_root
     store = CorpusStore(root)
@@ -2980,8 +2983,9 @@ def _recompute_in_snapshot(resolved: Settings, store: CorpusStore) -> dict[str, 
         research_copy = Path(tmp) / "research.db"
         _snapshot_db(resolved.db_path, run_copy)
         _snapshot_db(resolved.research_db_path, research_copy)
-        # 只读复算：checkpoint 库或当期班表缺席不建，当期班当未知（sync 记降级）
-        live_rows = _live_mapping_rows(resolved.corpus_root, allow_create=False)
+        # 只读复算：缺省不建——checkpoint 库或当期班表缺席即当期班未知（sync
+        # 记降级），语料树里不留任何东西
+        live_rows = _live_mapping_rows(resolved.corpus_root)
         duck_con = corpus_duckdb.connect(resolved)
         try:
             run_conn = connect(run_copy)

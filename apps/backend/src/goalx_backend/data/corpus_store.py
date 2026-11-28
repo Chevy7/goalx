@@ -1105,11 +1105,17 @@ class CorpusStore:
 
         返回同 ``shift_matches``；``None``=未知，空≠无。不经 ``_checkpoint``
         ——它会 ``mkdir`` 并幂等建表，只读报表不得在语料树里留下目录、库文件
-        或 DDL。库文件在才开连接，开了也只读不建表。
+        或 DDL。只开不建：``mode=rw`` 不带 create，库文件不在（或打不开）即
+        返回 None，不会把它建成空库——不做「先探在不在、再开」的预检，那两步
+        之间库被删时缺省的 connect 会把它建回来；开了也不建表。
         """
-        if not self.checkpoint_path.is_file():
+        # 路径经 as_uri 百分号编码：URI 里裸的 ? # % 会被当成查询串/片段/转义，
+        # mode 参数被吃掉时缺省的建库旗就回来了（会在错的路径上建出空库）
+        uri = f"{self.checkpoint_path.resolve().as_uri()}?mode=rw"
+        try:
+            conn = sqlite3.connect(uri, uri=True)
+        except sqlite3.OperationalError:
             return None
-        conn = sqlite3.connect(self.checkpoint_path)
         conn.row_factory = sqlite3.Row
         try:
             if not table_exists(conn, "srct_shift_matches"):

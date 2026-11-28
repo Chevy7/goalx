@@ -7,7 +7,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -119,5 +119,53 @@ def gold_env(tmp_path: Path):
         finally:
             duck_con.close()
             face.close()
+
+    return make
+
+
+# ---- checkpoint 探针与旧库（srct-identity-followup 票 06）----
+# 「只读报表不在语料树里建库建表」的断言面：探表本身只开不建，否则探查会把
+# 被测的「没建库」掩盖掉；旧库=升级前遗留、缺当期班表的 checkpoint.db。
+# importlib 模式下测试文件之间不能互相 import，跨文件共用的测试助手只能以
+# 夹具形式落在这里（惰性实例化：不请求它的测试不背任何东西）。
+
+
+@pytest.fixture
+def checkpoint_tables() -> Callable[[Path], list[str] | None]:
+    """工厂：``checkpoint_tables(库路径)`` → 库里的表名（排序）；库文件不在返回
+    ``None``。"""
+
+    def tables(checkpoint: Path) -> list[str] | None:
+        if not checkpoint.is_file():
+            return None
+        conn = sqlite3.connect(f"{checkpoint.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            return [
+                name
+                for (name,) in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+                )
+            ]
+        finally:
+            conn.close()
+
+    return tables
+
+
+@pytest.fixture
+def old_checkpoint() -> Callable[[Path, ...], Path]:
+    """工厂：``old_checkpoint(库路径, *别的表)`` → 在已存在的目录下造一个旧库
+    ``checkpoint.db``：文件在、只带点名的表（不点名=零张表），没有
+    ``srct_shift_matches``。"""
+
+    def make(checkpoint: Path, *tables: str) -> Path:
+        conn = sqlite3.connect(checkpoint)
+        try:
+            for table in tables:  # 表名=测试点名的字面量，非输入
+                conn.execute(f"CREATE TABLE {table} (x)")
+            conn.commit()
+        finally:
+            conn.close()
+        return checkpoint
 
     return make

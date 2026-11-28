@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -22,7 +21,7 @@ from goalx_backend.data import identity_audit, mapping, quote_evidence
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import uniform
 from goalx_backend.data.ingest.results import import_draw_results
-from goalx_backend.db import _apply_chain, connect, table_exists
+from goalx_backend.db import _apply_chain, connect
 from goalx_backend.migrations import MIGRATIONS
 from goalx_backend.modelling import team_align
 from goalx_backend.models import DrawResultInput, Tier
@@ -501,7 +500,7 @@ def test_tasks_inventory_audit_rechecks_live_links_with_shift_rows(
 
 
 def test_read_only_inventory_audit_never_creates_the_corpus_tree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoint_tables
 ) -> None:
     """只读审计不在语料树里建库：语料根缺席时，当期班读口走到底层会 ``mkdir``
     并建出 ``checkpoint.db``——只读的 ``identity-audit`` 在语料树里留下目录和
@@ -527,23 +526,22 @@ def test_read_only_inventory_audit_never_creates_the_corpus_tree(
     applied = tasks_mod.identity_inventory_audit(apply=True)
     assert applied["applied"] is not None
     assert (applied["degraded"], (missing / "checkpoint.db").exists()) == (False, True)
-    with contextlib.closing(sqlite3.connect(missing / "checkpoint.db")) as check:
-        assert table_exists(check, "srct_shift_matches")  # --apply 照常建库建表
+    built = checkpoint_tables(missing / "checkpoint.db")
+    assert built is not None  # --apply 照常建库
+    assert "srct_shift_matches" in built  # 也照常建表
     assert _paths(applied) == {fid: ("names", "confirmed")}
     con.close()
 
 
 def test_read_only_inventory_audit_does_not_create_missing_checkpoint_tables(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoint_tables, old_checkpoint
 ) -> None:
     """只读审计遇「库在、表缺」的旧 checkpoint：不得幂等建表，当期班当未知、报告
     降级。修前只堵了「库不存在时建库」——库在表缺时仍走常规连接，建出全部表，
     并把空表读成「已知空」（``degraded=False``）。"""
     corpus = tmp_path / "corpus"
     corpus.mkdir()
-    checkpoint = corpus / "checkpoint.db"
-    with contextlib.closing(sqlite3.connect(checkpoint)):  # 旧库：文件在、零张表
-        pass
+    checkpoint = old_checkpoint(corpus / "checkpoint.db")  # 旧库：文件在、零张表
     monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
     monkeypatch.setenv("GOALX_CORPUS_ROOT", str(corpus))
     con = duck_universe([("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1)])
@@ -559,8 +557,82 @@ def test_read_only_inventory_audit_does_not_create_missing_checkpoint_tables(
     report = tasks_mod.identity_inventory_audit()
 
     assert (report["applied"], report["degraded"]) == (None, True)
-    with contextlib.closing(sqlite3.connect(checkpoint)) as check:
-        assert check.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
+    assert checkpoint_tables(checkpoint) == []
+    con.close()
+
+
+def test_live_mapping_rows_defaults_to_not_creating_the_checkpoint(
+    tmp_path: Path, checkpoint_tables, old_checkpoint
+) -> None:
+    """``_live_mapping_rows`` 缺省不建库建表（安全缺省）：票 06 的毛病正是只读
+    调用方漏传 ``allow_create=False``——修前缺省 ``True``，只读报表只要漏传就在
+    语料树里建库建表。修后什么都不传即只读：库文件缺席、库在表缺都返回 None
+    （未知），语料树里不留任何东西；建库旗只能按关键字显式传。"""
+    missing = tmp_path / "no-corpus"
+    assert tasks_mod._live_mapping_rows(missing) is None
+    assert not missing.exists()
+
+    old = tmp_path / "old-corpus"
+    old.mkdir()
+    checkpoint = old_checkpoint(old / "checkpoint.db")  # 旧库：零张表
+    assert tasks_mod._live_mapping_rows(old) is None
+    assert checkpoint_tables(checkpoint) == []
+
+    with pytest.raises(TypeError):
+        tasks_mod._live_mapping_rows(missing, True)  # 旗只能按关键字传
+
+
+def test_mapping_sync_still_builds_the_missing_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoint_tables
+) -> None:
+    """生产同步是唯一要建的调用方：显式 ``allow_create=True``，缺省翻转后行为
+    不变——checkpoint 库文件缺席时照旧建库建表，当期班读成「已知空」（空表，不是
+    未知 ``None``）：同步不因当期班降级，在售窗内的场照常处置；建档后的当期班行
+    也照常参与在售兜底。"""
+    missing = tmp_path / "no-corpus"
+    checkpoint = missing / "checkpoint.db"
+    monkeypatch.setenv("GOALX_DB_PATH", str(tmp_path / "goalx.db"))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(missing))
+    # 钉住业务日：BUSINESS_DATE 的场恒在缺省在售窗内（窗=当期 ±1 天）
+    monkeypatch.setattr(
+        fx_store, "beijing_business_date", lambda now=None: "2026-11-26"
+    )
+    con = duck_universe([("true", "真队", "真对手", "2026-11-26 01:00:00", 1, 1)])
+
+    @contextlib.contextmanager
+    def fake_anchor():
+        yield con
+
+    monkeypatch.setattr(tasks_mod, "corpus_anchor", fake_anchor)
+    with tasks_mod.task_conn() as conn:
+        seed(conn, "在售队", "在售对手", "970003")  # 已物化全集里没有：只能靠当期班兜底
+
+    stats = tasks_mod.mapping_sync()
+
+    built = checkpoint_tables(checkpoint)
+    assert built is not None  # 照旧建库
+    assert "srct_shift_matches" in built  # 也照旧建表
+    # 已知空：窗口内的场走 live 兜底判未映射，不当「未知」降级
+    assert (stats["degraded"], stats["live_linked"], stats["unmapped"]) == (None, 0, 1)
+
+    store = CorpusStore(missing)  # 生产采集给在售场建档后的下一拍
+    try:
+        store.upsert_shift_match(
+            {
+                "sid": "970003",
+                "league": "英超",
+                "home": "在售队",
+                "away": "在售对手",
+                "kickoff_utc": KICKOFF_UTC,
+                "in_scope": True,
+                "beats": 1,
+                "last_beat_at": T0,
+            }
+        )
+    finally:
+        store.close()
+    again = tasks_mod.mapping_sync()
+    assert (again["degraded"], again["live_linked"], again["unmapped"]) == (None, 1, 0)
     con.close()
 
 

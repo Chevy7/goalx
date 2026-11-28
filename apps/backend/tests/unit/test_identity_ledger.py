@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import shutil
 import sqlite3
@@ -21,7 +20,7 @@ from goalx_backend.data import identity_ledger, jc_srct_identity, mapping, publi
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc
 from goalx_backend.data.ingest.results import import_draw_results
-from goalx_backend.db import connect, connect_research, migrate, table_exists
+from goalx_backend.db import connect, connect_research, migrate
 from goalx_backend.models import (
     PRICE_SOURCE_SYSTEM_PAPER,
     BetMode,
@@ -1186,17 +1185,16 @@ def _pin_business_date(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _shift_table_absent(checkpoint: Path) -> bool:
-    """当期班表仍缺席（库文件不在、或库在而表不在）；探查本身不建库。"""
-    if not checkpoint.exists():
-        return True
-    with contextlib.closing(sqlite3.connect(checkpoint)) as check:
-        return not table_exists(check, "srct_shift_matches")
-
-
-@pytest.mark.parametrize("shape", ["库文件缺席", "库在表缺"])
+@pytest.mark.parametrize(
+    "old_db",
+    [pytest.param(False, id="库文件缺席"), pytest.param(True, id="库在表缺")],
+)
 def test_read_only_recompute_treats_absent_checkpoint_as_unknown_live_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    checkpoint_tables,
+    old_checkpoint,
+    old_db: bool,
 ) -> None:
     """只读复算遇 checkpoint 库文件缺席 / 当期班表缺席：不在语料树里建库建表，
     当期班当未知——报告降级，既不报假差异，也不拿它去隔离生产。修前复算根本
@@ -1210,9 +1208,8 @@ def test_read_only_recompute_treats_absent_checkpoint_as_unknown_live_rows(
     assert _published(settings, fid).sid == LIVE_SID
     checkpoint = settings.corpus_root / "checkpoint.db"
     checkpoint.unlink()
-    if shape == "库在表缺":
-        with contextlib.closing(sqlite3.connect(checkpoint)):  # 旧库：零张表
-            pass
+    if old_db:
+        old_checkpoint(checkpoint)  # 旧库：文件在、零张表
 
     report = tasks.identity_recompute_audit(settings=settings, now=NOW, isolate=True)
 
@@ -1220,7 +1217,8 @@ def test_read_only_recompute_treats_absent_checkpoint_as_unknown_live_rows(
     assert report["run_links_and_strategy_reads"]["different"] == 0
     assert report["isolated_fixture_ids"] == []
     assert _published(settings, fid).state == "confirmed"
-    assert _shift_table_absent(checkpoint)
+    # 库文件仍缺席（None）或仍是零张表的旧库（[]）：复算没建库，也没建表
+    assert checkpoint_tables(checkpoint) == ([] if old_db else None)
 
 
 def test_read_only_recompute_leaves_an_absent_corpus_root_without_a_checkpoint(
