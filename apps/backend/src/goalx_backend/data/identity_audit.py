@@ -21,8 +21,8 @@
   不依赖别名，不以在售窗为条件；是只读路径赶在生产同步下一拍之前的
   过渡读数：按当前输入，那一拍会撤链或改指）。
 
-不经重解析的行各有明确路径、不落缺省值（人工链 / 歧义行 / 桥缺席），规则
-只见 :func:`_recheck_path`。
+不经重解析的行各有明确路径、不落缺省值（人工链 / 歧义行 / 没有可重解析的
+全集：桥缺席或全集读空），规则只见 :func:`_recheck_path`。
 
 只读不写：落盘复核走 ``sync_fixture_links(scan_all=True)`` +
 ``verify_link_evidence``（CLI ``identity-audit --apply``）。非自身
@@ -130,12 +130,15 @@ def _recheck_path(
     - ``manual``：人工链（``method='manual'``）。路径只由它落下——重解析得不出
       「人工」，所以 ``manual`` 判定不会落到别的行上；
     - ``no_sid``：歧义行，``source_match_id`` 为空，无从重解析；
-    - ``not_rechecked``：语料桥缺席（``index`` 为 ``None``），没复核的非人工链
-      ——只表示没复核，不是证据结论，不进 ``unverified``。
+    - ``not_rechecked``：没有可重解析的全集（``index`` 为 ``None``），没复核的
+      非人工链。两种来由：语料桥缺席；桥在而比赛全集读空、库里有依赖它的链
+      （与生产同步同一份判据 ``mapping.empty_universe_degraded``——那一拍按降级
+      零动作，这里同样不重解析）。只表示没复核，不是证据结论，不进
+      ``unverified``。
 
-    前两条不依赖桥，所以排在桥缺席之前：桥缺席时人工链仍是 ``manual``、
-    歧义行仍是 ``ambiguous``。其余行按字面名 → 可信别名 重解析，``live``
-    的传法见 :func:`_recheck`。
+    前两条不依赖全集，所以排在它之前：没有可重解析的全集时人工链仍是
+    ``manual``、歧义行仍是 ``ambiguous``。其余行按字面名 → 可信别名 重解析，
+    ``live`` 的传法见 :func:`_recheck`。
     """
     if str(row["method"]) == mapping.METHOD_MANUAL:
         return "manual"
@@ -270,17 +273,26 @@ def review_links(
     同一份判据（窗、开球硬门、证据名）查它。``None``=当期班未知（空≠无）：
     不兜底且报告降级——在售链那时的 ``unresolved`` 不是证据结论。
     ``duck_con`` 缺席（语料桥未建）同样降级（各行的路径见
-    :func:`_recheck_path`）。
+    :func:`_recheck_path`）；桥在而比赛全集读空、库里有依赖它的链时也是——
+    判据与生产同步同一份（``mapping.empty_universe_degraded``）：同一份输入
+    同步按降级零动作，这里就不逐行给出「下一拍会撤链 / 改指」的读数。
     """
     trusted = trusted_aliases or {}
     fixtures = {int(r["fixture_id"]): r for r in fx_store.fixtures_with_teams(conn)}
     index: mapping.SidIndex | None = None
     live_index: mapping.SidIndex | None = None
     goals: dict[str, tuple[int | None, int | None]] = {}
+    universe_untrusted = False
     if duck_con is not None:
         rows = mapping.load_universe_results(duck_con)
-        index = mapping.SidIndex.build(iter(rows))
-        goals = {r.sid: (r.home_goals, r.away_goals) for r in rows}
+        # 全集读空而库里有依赖它的链——与生产同步同一份判据
+        # （``mapping.empty_universe_degraded``）：那一拍按降级零动作，这里同样
+        # 不逐行重解析，``index`` 留 None、各行走 ``_recheck_path`` 里不经重解析的
+        # 路径（判定 ``not_rechecked``），报告 ``degraded``
+        universe_untrusted = mapping.empty_universe_degraded(conn, rows) is not None
+        if not universe_untrusted:
+            index = mapping.SidIndex.build(iter(rows))
+            goals = {r.sid: (r.home_goals, r.away_goals) for r in rows}
     if live_rows is not None:
         live_index = mapping.SidIndex.build(live_rows)
     # 在售窗与生产同步缺省同一函数；只看业务日与当期，与当期班读不读得到无关
@@ -361,7 +373,7 @@ def review_links(
         links=links,
         aliases=aliases,
         summary=summary,
-        degraded=duck_con is None or live_rows is None,
+        degraded=duck_con is None or live_rows is None or universe_untrusted,
         applied=None,
         affected_read_ports=[],
         # 续修规格「冻结复审时的队名绑定和结果账」：迁移 v73 落的绑定快照

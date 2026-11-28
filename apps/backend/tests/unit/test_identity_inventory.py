@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -582,6 +583,87 @@ def test_live_mapping_rows_defaults_to_not_creating_the_checkpoint(
         tasks_mod._live_mapping_rows(missing, True)  # 旗只能按关键字传
 
 
+def _tree(root: Path) -> list[tuple[Path, int]]:
+    """语料树下的文件清单（相对路径 + 字节数，排序）：只读点查前后逐项比对。"""
+    return [
+        (path.relative_to(root), path.stat().st_size)
+        for path in sorted(root.rglob("*"))
+    ]
+
+
+def _seed_live_shift_match(root: Path) -> None:
+    """经常规写口给当期班种一场（顺带建库建表）。"""
+    store = CorpusStore(root)
+    try:
+        store.upsert_shift_match(
+            {
+                "sid": "970004",
+                "league": "英超",
+                "home": "在售队",
+                "away": "在售对手",
+                "kickoff_utc": KICKOFF_UTC,
+                "in_scope": True,
+                "beats": 1,
+                "last_beat_at": T0,
+            }
+        )
+    finally:
+        store.close()
+
+
+def test_live_mapping_rows_treats_a_corrupt_checkpoint_as_unknown(
+    tmp_path: Path,
+) -> None:
+    """只读点查的「打不开即未知」要经得住库**损坏**：``checkpoint.db`` 是垃圾头
+    （不是 SQLite 库）——只读连接连得上，第一条查询才抛 ``sqlite3.DatabaseError``。
+    ``CorpusStore.shift_matches_if_present`` 自己只把「打不开」收成 None，这一类由
+    ``_live_mapping_rows`` 兜成未知（None，空≠无：报表降级，不当「已知空」去撤
+    链），且语料树原样：坏库不修、不截、不另建。"""
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    garbage = b"this is not a sqlite database header at all\n" * 128
+    (corpus / "checkpoint.db").write_bytes(garbage)
+    before = _tree(tmp_path)
+
+    assert tasks_mod._live_mapping_rows(corpus) is None
+
+    assert _tree(tmp_path) == before
+    assert (corpus / "checkpoint.db").read_bytes() == garbage
+
+
+def test_live_mapping_rows_treats_a_locked_checkpoint_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只读点查的「打不开即未知」同样要经得住库被**别的连接持锁**
+    （``BEGIN EXCLUSIVE``，如夜班建档正在写）：只读连接的查询等到超时抛
+    ``sqlite3.OperationalError``，``_live_mapping_rows`` 兜成未知（None），语料树
+    里不多出任何文件。被测连接的等锁上限压到几十毫秒——缺省 5 秒，测试不等它；
+    持锁连接先开，不受补丁影响。"""
+    corpus = tmp_path / "corpus"
+    _seed_live_shift_match(corpus)
+    before = _tree(tmp_path)
+    assert [row.sid for row in tasks_mod._live_mapping_rows(corpus) or ()] == [
+        "970004"
+    ]  # 库本身读得出：下面的 None 只会来自持锁
+
+    real_connect = sqlite3.connect
+
+    def connect_with_short_wait(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        kwargs.setdefault("timeout", 0.05)
+        return real_connect(*args, **kwargs)
+
+    holder = sqlite3.connect(corpus / "checkpoint.db")
+    try:
+        holder.execute("BEGIN EXCLUSIVE")
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", connect_with_short_wait)
+            assert tasks_mod._live_mapping_rows(corpus) is None
+            assert _tree(tmp_path) == before
+    finally:
+        holder.rollback()
+        holder.close()
+
+
 def test_mapping_sync_still_builds_the_missing_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoint_tables
 ) -> None:
@@ -1151,4 +1233,89 @@ def test_without_the_corpus_bridge_unrechecked_links_are_not_manual(db) -> None:
         summary["ambiguous"],
         summary["unverified"],
     ) == (1, 1, 1, 0)
+    con.close()
+
+
+def test_review_links_degrades_when_the_universe_is_empty_but_links_depend_on_it(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """语料桥在、比赛全集却读成空，而库里有依赖它的链：生产同步对同一份输入按
+    降级零动作（``mapping.sync_fixture_links`` 的空库护栏）——不撤链、不改指。
+    修前审计的 ``degraded`` 只看桥缺席与当期班未知，照样逐行「重解析」：字面
+    确认链落 ``live_unresolved``、人工别名确认链落 ``corroborated``，报告却
+    ``degraded=False``——读数暗示「下一拍会撤链」，那一拍却什么都不会做。修后
+    审计与同步用同一份判据（``mapping.empty_universe_degraded``）：报告降级，
+    本该重解析的行走不经重解析的路径。"""
+    _fix_business_date(monkeypatch, BUSINESS_DATE)
+    con = duck_universe(
+        [
+            ("n", "直链队", "对手二", "2026-11-26 01:00:00", 1, 0),
+            ("a", "变体队", "对手三B", "2026-11-26 02:00:00", 2, 1),
+        ]
+    )
+    f_names = seed(db, "直链队", "对手二", "962015")
+    f_alias = seed(db, "变体队", "对手三", "962016")
+    team_align.set_manual_alias(db, "对手三", "对手三B")
+    trusted = team_align.trusted_alias_sets(db)
+    assert sync(db, con, aliases=trusted).linked == 2
+    assert state(db, f_names) == ("confirmed", "names")
+    assert state(db, f_alias) == ("confirmed", "manual_alias")
+    healthy = identity_audit.review_links(
+        db, con, trusted_aliases=trusted, live_rows=[]
+    )
+    assert (healthy["degraded"], _paths(healthy)) == (
+        False,
+        {f_names: ("names", "confirmed"), f_alias: ("manual_alias", "confirmed")},
+    )
+
+    # 同一份输入（桥在、全集读空）交给生产同步：整次降级、零动作
+    empty = duck_universe([])
+    beat = mapping.sync_fixture_links(
+        db, empty, team_aliases=trusted, live_rows=[], recheck_linked=True
+    )
+    assert beat.degraded == "fixture_universe empty with 2 universe-backed links"
+    assert (beat.fixtures, beat.unmapped) == (0, 0)
+    assert (state(db, f_names), state(db, f_alias)) == (
+        ("confirmed", "names"),
+        ("confirmed", "manual_alias"),
+    )
+
+    report = identity_audit.review_links(
+        db, empty, trusted_aliases=trusted, live_rows=[]
+    )
+    assert report["degraded"] is True
+    assert _paths(report) == {
+        f_names: ("not_rechecked", "not_rechecked"),
+        f_alias: ("not_rechecked", "not_rechecked"),
+    }
+    summary = report["summary"]
+    assert (
+        summary["not_rechecked"],
+        summary["confirmed"],
+        summary["corroborated"],
+        summary["live_unresolved"],
+    ) == (2, 0, 0, 0)
+    empty.close()
+    con.close()
+
+
+def test_review_links_reads_an_empty_universe_nothing_depends_on(
+    db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """对照：判据是同一份，不是「全集读空即降级」。全集读空而库里没有依赖它的
+    链——在售期只有 live 来源的链，合法形态——生产同步不降级、拿已知空的当期班
+    照常撤链；审计同样不降级，``live_unresolved`` 的过渡读数如实：下一拍确实会撤。"""
+    _fix_business_date(monkeypatch, BUSINESS_DATE)
+    con = duck_universe([])
+    fid, _on_sale = _linked_on_sale_fixture(db, con)
+    assert state(db, fid) == ("confirmed", "names")
+
+    report = identity_audit.review_links(db, con, live_rows=[])
+    assert (report["degraded"], _paths(report)) == (
+        False,
+        {fid: ("unresolved", "live_unresolved")},
+    )
+    beat = mapping.sync_fixture_links(db, con, live_rows=[], recheck_linked=True)
+    assert beat.degraded is None
+    assert mapping.srct_identity(db, fid).state == "unlinked"
     con.close()

@@ -1108,6 +1108,14 @@ class CorpusStore:
         或 DDL。只开不建：``mode=rw`` 不带 create，库文件不在（或打不开）即
         返回 None，不会把它建成空库——不做「先探在不在、再开」的预检，那两步
         之间库被删时缺省的 connect 会把它建回来；开了也不建表。
+
+        只把「打不开」（``connect`` 抛错，如路径上是个目录）收成 None。连得上
+        却读不了——库**损坏**（垃圾头：第一条查询才抛 ``sqlite3.DatabaseError``）
+        或被别的连接持锁（``BEGIN EXCLUSIVE``：查询等到超时抛
+        ``sqlite3.OperationalError``）——照常抛 ``sqlite3.Error``，由调用方兜：
+        ``tasks._live_mapping_rows`` 把它收成同一个未知（None），并把异常原文
+        记进告警。不在这里吞——本模块不记日志，吞掉后「库坏了 / 被锁」与
+        「库不在」在告警里就分不出来了。
         """
         # 路径经 as_uri 百分号编码：URI 里裸的 ? # % 会被当成查询串/片段/转义，
         # mode 参数被吃掉时缺省的建库旗就回来了（会在错的路径上建出空库）

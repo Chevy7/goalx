@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -1007,6 +1007,37 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
         _withdraw_unresolvable(conn, fixture_id, stamp)
 
 
+def empty_universe_degraded(
+    conn: sqlite3.Connection, universe: Sequence[UniverseRow]
+) -> str | None:
+    """
+    比赛全集读空的护栏（空≠无）——生产同步与身份审计共用这一份判据。
+
+    全集读得出却一行都没有，而库里有**依赖它的链**（srct、带 sid、非人工、
+    非 live 来源）：这次空读不可信，返回降级原因（命中=整次零动作：同步不拿它
+    撤链，审计不逐行重解析）。其余返回 None——全集非空不涉及；全集为空而库里
+    没有依赖它的链是合法形态（在售期「universe 空、live 行在场」，那时库里只有
+    live 来源的链）。只判「读得出但为空」：读失败（桥缺席、视图缺席）由调用方按
+    自己的读口降级，不归这里。
+    """
+    if universe:
+        return None
+    universe_backed = sum(
+        1
+        for (meta,) in conn.execute(
+            """
+            SELECT meta FROM source_match_links
+            WHERE source = ? AND source_match_id IS NOT NULL AND method IS NOT ?
+            """,
+            (SRCT_SOURCE, METHOD_MANUAL),
+        )
+        if load_meta(meta).get("origin") != ORIGIN_LIVE_SHIFT
+    )
+    if not universe_backed:
+        return None
+    return f"fixture_universe empty with {universe_backed} universe-backed links"
+
+
 def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入（同 _record_linked 先例）
     conn: sqlite3.Connection,
     duck_con: DuckCon | None,
@@ -1052,7 +1083,9 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     而 universe 读得出但为空——这次空读不可信，按降级零动作处理，不拿它撤链。
     只看这个前提，与同步模式、live 行无关：在售期「universe 空、live 行在场」
     是合法形态，那时库里只有 live 来源的链，不触发。部分为空的 universe 不在
-    此列——缺的那几行的已确认链会被撤，行回来后下一拍自愈。
+    此列——缺的那几行的已确认链会被撤，行回来后下一拍自愈。判据只有
+    :func:`empty_universe_degraded` 一份：身份审计（``identity_audit.review_links``）
+    复核时共用——同一份输入同步是零动作，审计就不逐行给出「下一拍会撤链」的读数。
     """
     stats = MappingSyncStats()
     if duck_con is None:
@@ -1065,24 +1098,11 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
         logger.warning("mapping sync degraded, fixture_universe unavailable: {}", exc)
         stats.degraded = str(exc)
         return stats
-    if not universe:
-        universe_backed = sum(
-            1
-            for (meta,) in conn.execute(
-                """
-                SELECT meta FROM source_match_links
-                WHERE source = ? AND source_match_id IS NOT NULL AND method IS NOT ?
-                """,
-                (SRCT_SOURCE, METHOD_MANUAL),
-            )
-            if load_meta(meta).get("origin") != ORIGIN_LIVE_SHIFT
-        )
-        if universe_backed:
-            stats.degraded = (
-                f"fixture_universe empty with {universe_backed} universe-backed links"
-            )
-            logger.warning("mapping sync degraded: {}", stats.degraded)
-            return stats
+    reason = empty_universe_degraded(conn, universe)
+    if reason is not None:
+        stats.degraded = reason
+        logger.warning("mapping sync degraded: {}", stats.degraded)
+        return stats
     index.unversioned = frozenset(_unversioned_links(conn))
     today = date.fromisoformat(fx_store.beijing_business_date())
     if live_business_dates is None:

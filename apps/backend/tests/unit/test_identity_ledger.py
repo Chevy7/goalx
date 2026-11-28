@@ -1221,6 +1221,30 @@ def test_read_only_recompute_treats_absent_checkpoint_as_unknown_live_rows(
     assert checkpoint_tables(checkpoint) == ([] if old_db else None)
 
 
+def test_read_only_recompute_is_not_degraded_without_on_sale_zero_hit_fixtures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """上面那条降级的另一半：checkpoint 读不到不等于复算一定降级——只有快照里
+    真有**在售窗内、全集零命中**的场（解析要靠当期班兜底的那类）时才具名
+    ``run_face: live_rows unavailable``。快照里的场全集命中的，当期班读不读得到
+    与它无关：不降级、照常对账（链也不动）。"""
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    _pin_business_date(monkeypatch)
+    fid = _publish(settings)  # 快照里只有一场，且全集字面命中（业务日 DAY 在窗内）
+    (settings.corpus_root / "checkpoint.db").unlink()
+
+    report = tasks.identity_recompute_audit(settings=settings, now=NOW, isolate=True)
+
+    assert report["degraded"] == []
+    assert report["consistent"] is True
+    assert report["isolated_fixture_ids"] == []
+    assert _published(settings, fid) == mapping.SrctIdentity(
+        "confirmed", sid=SID, confirmed_at=NOW.isoformat()
+    )
+    assert not (settings.corpus_root / "checkpoint.db").exists()
+
+
 def test_read_only_recompute_leaves_an_absent_corpus_root_without_a_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
