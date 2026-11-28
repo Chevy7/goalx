@@ -21,6 +21,10 @@
   不依赖别名，不以在售窗为条件；是只读路径赶在生产同步下一拍之前的
   过渡读数：按当前输入，那一拍会撤链或改指）。
 
+不经重解析的行各有明确路径，不落缺省值：人工链 ``manual``；歧义行（``sid``
+为空）``no_sid``→``ambiguous``；语料桥缺席时没重解析的非人工链
+``not_rechecked``——只表示没复核，不是证据结论（报告 ``degraded``）。
+
 只读不写：落盘复核走 ``sync_fixture_links(scan_all=True)`` +
 ``verify_link_evidence``（CLI ``identity-audit --apply``）。非自身
 ``srct`` 别名逐条出证（使用它的链数与判定分布），供人工裁决后经
@@ -49,6 +53,7 @@ VERDICTS = (
     "rejected",
     "ambiguous",
     "manual",
+    "not_rechecked",
 )
 
 
@@ -101,6 +106,16 @@ class InventoryReport(TypedDict):
     binding_freeze: dict[str, Any]
 
 
+#: 不经重解析的路径 → 判定。``manual`` 只对真正的人工链成立（路径只由
+#: ``method='manual'`` 落下，重解析得不出它）；``no_sid``=歧义行无 sid 可解析；
+#: ``not_rechecked``=语料桥缺席、没复核——不是证据结论，不进 ``unverified``
+_UNRECHECKED_PATHS = {
+    "manual": "manual",
+    "no_sid": "ambiguous",
+    "not_rechecked": "not_rechecked",
+}
+
+
 def _verdict(
     identity: mapping.SrctIdentity,
     recheck: str,
@@ -118,9 +133,10 @@ def _verdict(
     人工晋升别名的证据；不符=``disputed``（隔离）；无比分=``unverified``。
     ``live_unresolved``=库里按字面名确认、按当前输入复现不出的链（判据见
     :func:`_is_live_unresolved`）：它不依赖别名，不混进「别名依赖」桶。
+    不经重解析的三条路径见 :data:`_UNRECHECKED_PATHS`，不走下面的证据分支。
     """
-    if recheck == "manual":
-        return "manual"
+    if recheck in _UNRECHECKED_PATHS:
+        return _UNRECHECKED_PATHS[recheck]
     if recheck in ("names", "manual_alias"):
         return "confirmed"
     if identity.state == mapping.STATE_AMBIGUOUS:
@@ -222,6 +238,8 @@ def review_links(
     同一份（编排层注入）：在售链的 sid 尚未进已物化全集，重解析按生产同步
     同一份判据（窗、开球硬门、证据名）查它。``None``=当期班未知（空≠无）：
     不兜底且报告降级——在售链那时的 ``unresolved`` 不是证据结论。
+    ``duck_con`` 缺席（语料桥未建）同样降级：没重解析的非人工链记
+    ``not_rechecked``，不落 ``manual``。
     """
     trusted = trusted_aliases or {}
     fixtures = {int(r["fixture_id"]): r for r in fx_store.fixtures_with_teams(conn)}
@@ -254,9 +272,14 @@ def review_links(
             continue
         sid = row["source_match_id"]
         in_live_window = str(fixture["business_date"] or "") in live_window
-        recheck = "manual"
         score = "none"
-        if str(row["method"]) != mapping.METHOD_MANUAL and sid is not None and index:
+        if str(row["method"]) == mapping.METHOD_MANUAL:
+            recheck = "manual"
+        elif sid is None:
+            recheck = "no_sid"  # 歧义行：判定不依赖桥，先于桥缺席分支
+        elif index is None:
+            recheck = "not_rechecked"  # 语料桥缺席：没复核不是证据结论
+        else:
             recheck = _recheck(
                 index,
                 fixture,

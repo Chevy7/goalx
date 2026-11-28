@@ -974,3 +974,75 @@ def test_default_live_window_is_shared_by_sync_and_audit(
     assert (beat.live_linked, beat.unmapped) == (0, 1)
     assert mapping.srct_identity(db, fid).state == "unlinked"
     con.close()
+
+
+def test_ambiguous_link_without_sid_is_not_counted_as_manual(db) -> None:
+    """歧义行（``status='ambiguous'``、``sid`` 为空）无从重解析：修前跳过重解析的行
+    落缺省的 ``recheck="manual"``，被记进「人工链」桶——``manual`` 虚高、
+    ``ambiguous`` 虚低。修后给明确的 ``no_sid``，判定归 ``ambiguous``。"""
+    con = duck_universe(
+        [
+            ("u1", "同名队", "同名对手", "2026-11-26 02:00:00", 1, 0),
+            ("u2", "同名队", "同名对手", "2026-11-26 03:00:00", 0, 0),
+        ]
+    )
+    fid = seed(db, "同名队", "同名对手", "962013")
+    assert sync(db, con).ambiguous == 1  # 全集同名两场 → 落歧义行
+    row = db.execute(
+        "SELECT source_match_id, status FROM source_match_links WHERE fixture_id = ?",
+        (fid,),
+    ).fetchone()
+    assert (row["source_match_id"], row["status"]) == (None, "ambiguous")
+
+    report = identity_audit.review_links(db, con, live_rows=[])
+    assert _paths(report) == {fid: ("no_sid", "ambiguous")}
+    assert (report["summary"]["ambiguous"], report["summary"]["manual"]) == (1, 0)
+    con.close()
+
+
+def test_manual_link_stays_in_the_manual_bucket(db) -> None:
+    """人工链（``method='manual'``）不经重解析，判定仍是 ``manual``（别改坏）。"""
+    con = duck_universe([])
+    fid = seed(db, "手工队", "对手四", "962014")
+    mapping.link_fixture_sid(db, fid, "m1", method="manual", now=T0)
+
+    report = identity_audit.review_links(db, con, live_rows=[])
+    assert _paths(report) == {fid: ("manual", "manual")}
+    assert report["summary"]["manual"] == 1
+    con.close()
+
+
+def test_without_the_corpus_bridge_unrechecked_links_are_not_manual(db) -> None:
+    """语料桥缺席（``duck_con=None``，报告降级）：所有行都没重解析。修前非人工链
+    落缺省的 ``recheck="manual"``、连同歧义行一起被记成人工链；修后单列
+    ``not_rechecked``——没复核不是证据结论，既不进 ``manual``，也不冒充
+    ``unverified``（那是待人工裁决的清单）。人工链与歧义链的判定不依赖桥，
+    各归各桶。"""
+    con = duck_universe(
+        [
+            ("n", "直链队", "对手二", "2026-11-26 01:00:00", 1, 0),
+            ("u1", "同名队", "同名对手", "2026-11-26 02:00:00", 1, 0),
+            ("u2", "同名队", "同名对手", "2026-11-26 03:00:00", 0, 0),
+        ]
+    )
+    f_names = seed(db, "直链队", "对手二", "962011")
+    f_ambiguous = seed(db, "同名队", "同名对手", "962013")
+    f_manual = seed(db, "手工队", "对手四", "962014")
+    assert sync(db, con).linked == 1  # 直链队落字面确认链；同名队落歧义行
+    mapping.link_fixture_sid(db, f_manual, "m1", method="manual", now=T0)
+
+    report = identity_audit.review_links(db, None, live_rows=[])
+    assert report["degraded"] is True
+    assert _paths(report) == {
+        f_names: ("not_rechecked", "not_rechecked"),
+        f_ambiguous: ("no_sid", "ambiguous"),
+        f_manual: ("manual", "manual"),
+    }
+    summary = report["summary"]
+    assert (
+        summary["not_rechecked"],
+        summary["manual"],
+        summary["ambiguous"],
+        summary["unverified"],
+    ) == (1, 1, 1, 0)
+    con.close()
