@@ -89,6 +89,12 @@ below assumes `task`:
   base=main**（`pr-base-guard` workflow 对 base≠main 红叉）：依赖前票时
   等前票合入后再开 PR，勿开叠层 base——叠层 PR 的 "Merged" 是合进那个
   分支而非 main（2026-09-20 票 15 曾因此漏进主线）。
+- Python's `sqlite3` default (legacy transaction control) opens a transaction at
+  the first INSERT and holds the write lock until `commit()` — every other
+  writer queues behind it. Do slow work (model inference, network) before the
+  first write or commit in segments; never compute inside an open write
+  transaction (2026-11-28 incident: `generate_forecasts` wrote each fixture
+  while still computing, starving all writers for minutes).
 
 ## Agent skills
 
