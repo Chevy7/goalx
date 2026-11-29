@@ -12,6 +12,7 @@ import sqlite3
 from typing import Any
 
 import duckdb
+import pytest
 
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping, quote_evidence
@@ -27,6 +28,7 @@ OTHER = "srct:1x2:8"
 EARLY = "2026-11-28 02:30:06+00"  # 锚前收到、锚前已发布进 Silver
 LATE = "2026-11-28 08:30:28+00"  # 锚前收到、锚后才发布进 Silver
 AFTER = "2026-11-28 08:40:00+00"  # 锚后才收到：任何口径都不进
+LATE_READ = "2026-11-29T08:33:22+00:00"  # 读数时刻比截止晚一天（晚跑/补跑）
 
 EARLY_ROW = (EARLY, 2.30, 3.40, 3.10)
 LATE_ROW = (LATE, 1.95, 3.90, 4.40)
@@ -103,11 +105,13 @@ def test_late_confirmed_link_is_not_frozen_into_an_earlier_anchor(
 
 
 def test_freeze_records_what_it_read_and_replays_exactly(
-    db: sqlite3.Connection,
+    db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """冻结时读到的输入落账：之后 Silver 换版，按记录重放仍得原值，源时钟重放
     得新值，原件信封逐封给出哪一封复现冻结值。"""
     fid = _seed(db)
+    # 定拍准点：读数时刻就在截止后 2 秒（晚读另有一例）
+    monkeypatch.setattr(bf, "utc_now_iso", lambda: "2026-11-28T08:33:22+00:00")
     con = _bridge([EARLY_ROW])
     bf.freeze_anchor_baselines(
         db,
@@ -148,6 +152,75 @@ def test_freeze_records_what_it_read_and_replays_exactly(
     assert replay["classification"] == bf.REPLAY_RECORDED
     assert replay["strict_replay"] == bf.STRICT_RECORDED
     assert [e["matches_frozen"] for e in replay["envelopes"]] == [True, False]
+    # 证据带着读数时源T 欧赔 Silver 的构建戳（组合根供入；读不到=不伪造）
+    assert evidence["silver_built_at"] is None
+
+    # 让位后晚跑：同一份记录如实留档，但读数时刻比截止晚得多——不冒充锚时可见
+    db.execute("UPDATE market_baseline_snapshots SET created_at = ?", (LATE_READ,))
+    db.commit()
+    late = bf.replay_eu_consensus(db, fid, CUTOFF, duck_con=con)
+    assert late is not None
+    assert (late["strict_replay"], late["classification"]) == (
+        bf.STRICT_RECORDED_LATE,
+        bf.REPLAY_RECORDED,
+    )
+
+    # 记录在而重算不上（或重算不出）=记录与冻结值对不上，不落进旧行分类
+    broken = json.loads(str(_eu_row(db, fid)["evidence"]))
+    broken["books"][PINNACLE][0] = 9.9
+    db.execute(
+        "UPDATE market_baseline_snapshots SET evidence = ?",
+        (json.dumps(broken),),
+    )
+    broken_replay = bf.replay_eu_consensus(db, fid, CUTOFF)
+    assert broken_replay is not None
+    assert broken_replay["classification"] == bf.REPLAY_RECORDED_MISMATCH
+    db.execute("UPDATE market_baseline_snapshots SET evidence = 'null'")
+    empty = bf.replay_eu_consensus(db, fid, CUTOFF)
+    assert empty is not None
+    # 没有可用的记录：按记录的重算不得静默回落别的行源
+    assert (empty["recorded"], empty["classification"]) == (
+        None,
+        bf.REPLAY_LEGACY_UNKNOWN,
+    )
+    con.close()
+
+
+def test_capture_clock_replay_when_silver_view_moved_past_the_anchor(
+    db: sqlite3.Connection,
+) -> None:
+    """Silver 是最新视图：再物化后观测时刻整体后移到锚后，按源时钟对锚读不出价
+    ——这不是「锚后发布」，原件按收到时钟（锚前最后一封）复现冻结值。"""
+    fid = _seed(db)
+    con = _bridge([EARLY_ROW])
+    bf.freeze_anchor_baselines(
+        db,
+        anchor_label="16:30",
+        cutoff_at=CUTOFF,
+        business_date=BUSINESS_DATE,
+        duck_con=con,
+        silver_built_at="2026-11-28T02:31:00+00:00",
+    )
+    assert json.loads(str(_eu_row(db, fid)["evidence"]))["silver_built_at"] == (
+        "2026-11-28T02:31:00+00:00"
+    )
+    rows = quote_evidence.srct_snapshot_rows_bulk(con, ["S"], CUTOFF)["S"]
+    db.execute("UPDATE market_baseline_snapshots SET evidence = NULL")  # v75 前的旧行
+    db.commit()
+    # 当前 Silver 只剩锚后收到的信封（观测时刻 > 锚）：源时钟读不出
+    con = _bridge([(AFTER, 1.10, 9.0, 20.0)])
+    audit = bf.replay_audit(
+        db,
+        business_date=BUSINESS_DATE,
+        anchor_label="16:30",
+        duck_con=con,
+        envelope_rows=lambda sid, as_of: [(EARLY[:19] + "+00:00", rows)],
+    )
+    (replay,) = audit["replays"]
+    assert (replay["source_clock"], replay["source_clock_readable"]) == (None, False)
+    assert replay["bronze_capture_match"] is True
+    assert replay["classification"] == bf.REPLAY_LEGACY_CAPTURE
+    assert audit["classification"] == {bf.REPLAY_LEGACY_CAPTURE: 1}
     con.close()
 
 

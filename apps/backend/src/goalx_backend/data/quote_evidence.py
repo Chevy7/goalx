@@ -441,7 +441,7 @@ def srct_snapshot_rows_bulk(
             obs_iso,
         )
     return {
-        sid: _pseudo_rows(_cap_srct_books(duck_con, by_book))
+        sid: rows_of_books(_cap_srct_books(duck_con, by_book))
         for sid, by_book in by_sid.items()
     }
 
@@ -450,13 +450,18 @@ def pseudo_rows_capped(
     duck_con: DuckCon, by_book: dict[str, tuple[float, float, float, str, str]]
 ) -> list[SnapshotRow]:
     """Corpus 逐书三向 → 书集截断 + 伪快照行（silver 读桥与 ingest.srct_asof 共用）。"""
-    return _pseudo_rows(_cap_srct_books(duck_con, by_book))
+    return rows_of_books(_cap_srct_books(duck_con, by_book))
 
 
-def _pseudo_rows(
+def rows_of_books(
     books: dict[str, tuple[float, float, float, str, str]],
 ) -> list[SnapshotRow]:
-    """逐书三向 → 伪快照行（单/批两桥共用，键序与排序规则一致）。"""
+    """
+    逐书三向 → 伪快照行（单/批两桥共用；``books_of_rows`` 的逆）。
+
+    也是 ``rows=`` 注入缝可用的形态：读口实际读到的行先存成紧凑证据形
+    （冻结基准的 ``evidence`` 列），重放时由此还原回同一批行。
+    """
     pseudo: list[SnapshotRow] = []
     for seq, (book, (h, d, a, source_time, observed_iso)) in enumerate(
         sorted(books.items())
@@ -476,18 +481,11 @@ def _pseudo_rows(
     return pseudo
 
 
-def rows_of_books(
-    books: dict[str, tuple[float, float, float, str, str]],
-) -> list[SnapshotRow]:
-    """逐书三向 → 伪快照行（``rows=`` 注入缝可用的形态；``books_of_rows`` 的逆）。"""
-    return _pseudo_rows(books)
-
-
 def books_of_rows(
     rows: Sequence[SnapshotRow],
 ) -> dict[str, tuple[float, float, float, str, str]]:
     """
-    伪快照行 → 逐书 ``[主, 平, 客, 源发布时刻, 本机收到时刻]``（``_pseudo_rows`` 逆）。
+    伪快照行 → 逐书 ``[主, 平, 客, 源发布时刻, 本机收到时刻]``（``rows_of_books`` 逆）。
 
     读口实际读到的行存成紧凑证据形（冻结基准的 ``evidence`` 列），重放时
     ``rows_of_books`` 还原回同一批行——同一锚重新得到同一价格。三向不全的书

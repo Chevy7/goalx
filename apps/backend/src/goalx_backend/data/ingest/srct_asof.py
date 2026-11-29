@@ -185,12 +185,32 @@ def asof_rows(
     visible = _visible_envelope(envelopes, cutoff, exclusive)
     if visible is None:
         return []
-    kickoff_ms = int(top[1].timestamp() * 1000) if top[1] is not None else None
+    kickoff_ms = _kickoff_ms(top[1])
     scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
     rows = srct_odds.kept_1x2_event_rows(visible, kickoff_ms, scratch)
     floor = cutoff - timedelta(seconds=max_age_seconds) if max_age_seconds else None
-    by_book = _books_from_event_rows(rows, floor)
-    return qe.pseudo_rows_capped(duck_con, by_book)
+    return qe.pseudo_rows_capped(duck_con, _books_from_event_rows(rows, floor))
+
+
+def _kickoff_ms(kickoff: object) -> int | None:
+    """Silver 探针的开球标量（None/不可解 → None）。"""
+    moment = cast("datetime | None", kickoff)
+    return int(moment.timestamp() * 1000) if moment is not None else None
+
+
+def _envelope_rows(
+    env: dict[str, object],
+    kickoff_ms: int | None,
+    duck_con: DuckCon,
+    scratch: srct_odds.SilverOddsReport,
+) -> list[qe.SnapshotRow]:
+    """Bronze 信封 → 伪快照行（kept 事件行 → 逐书 as-of 三向 → 书集截断）。"""
+    return qe.pseudo_rows_capped(
+        duck_con,
+        _books_from_event_rows(
+            srct_odds.kept_1x2_event_rows(env, kickoff_ms, scratch), None
+        ),
+    )
 
 
 def envelope_rows_lookup(
@@ -200,14 +220,20 @@ def envelope_rows_lookup(
     锚前收到的各 bronze 信封逐个重放的批查询函数。
 
     返回 ``(sid, as_of) → [(本机收到时刻, 该信封的伪快照行)]``：一次 bronze 扫描
-    建好这些 sid 的信封集（文件序=抓取序），调用方按
-    ``(sid, as_of)`` 反复查。与 ``asof_rows`` 同一转换（``kept_1x2_event_rows`` →
-    逐书 as-of 三向），只是不只取最后一封：冻结基准的重放审计逐封比对，分清
-    「锚后才发布进 Silver」（早一封精确复现冻结值）与「现存输入确实解释不了」。
-    没扫到信封的 sid 返回空表。
+    建好这些 sid 的信封（文件序=抓取序），调用方按 ``(sid, as_of)`` 反复查。
+    与 ``asof_rows`` 同一转换（:func:`_envelope_rows`），只是不只取最后一封：
+    冻结基准的重放审计逐封比对，分清「锚后才发布进 Silver」（早一封精确复现
+    冻结值）与「现存输入确实解释不了」。没扫到信封的 sid 返回空表。
+
+    shortcut: 扫描时就把每封信封换成伪快照行、只留行不留信封（整页载荷不攒
+    内存；逐书三向每封几十行），锚后才收到的信封也一并换了——全量审计
+    （数百 sid）换的是 CPU；要再省就先把各 sid 最晚的 as_of 传进来跳过换。
     """
-    probe = _silver_max_probe_batch(duck_con, sorted(set(sids)))
-    by_sid: dict[str, list[dict[str, object]]] = {}
+    wanted = sorted(set(sids))
+    probe = _silver_max_probe_batch(duck_con, wanted)
+    # (本机收到时刻, 其 ISO 形, 该信封的伪快照行)：时刻按 datetime 比，不按串比
+    by_sid: dict[str, list[tuple[datetime, str, list[qe.SnapshotRow]]]] = {}
+    scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
     for env in silver.iter_bronze_envelopes_for_sids(
         store,
         srct.SRCT_PROVIDER,
@@ -215,33 +241,27 @@ def envelope_rows_lookup(
         srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
         set(probe),
     ):
-        by_sid.setdefault(str(env["sid"]), []).append(env)
-    scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
+        sid = str(env["sid"])
+        try:
+            fetched = qe.parse_ts(str(env["fetched_at"]))
+        except ValueError:
+            continue
+        top = probe[sid]
+        by_sid.setdefault(sid, []).append(
+            (
+                fetched,
+                fetched.isoformat(timespec="seconds"),
+                _envelope_rows(env, _kickoff_ms(top[1]), duck_con, scratch),
+            )
+        )
 
     def lookup(sid: str, as_of: str) -> list[tuple[str, list[qe.SnapshotRow]]]:
         cutoff = qe.parse_ts(as_of)
-        top = probe.get(sid)
-        kickoff_ms = (
-            int(top[1].timestamp() * 1000)
-            if top is not None and top[1] is not None
-            else None
-        )
-        out: list[tuple[str, list[qe.SnapshotRow]]] = []
-        for env in by_sid.get(sid, ()):
-            try:
-                fetched = qe.parse_ts(str(env["fetched_at"]))
-            except ValueError:
-                continue
-            if fetched > cutoff:
-                continue
-            rows = srct_odds.kept_1x2_event_rows(env, kickoff_ms, scratch)
-            out.append(
-                (
-                    fetched.isoformat(timespec="seconds"),
-                    qe.pseudo_rows_capped(duck_con, _books_from_event_rows(rows, None)),
-                )
-            )
-        return out
+        return [
+            (fetched_iso, rows)
+            for fetched, fetched_iso, rows in by_sid.get(sid, ())
+            if fetched <= cutoff
+        ]
 
     return lookup
 
@@ -380,11 +400,9 @@ def batch_asof_rows(
             by_pair[(sid, as_of)] = []  # as_of 早于首抓：空真
             continue
         top = probe[sid]
-        kickoff_ms = int(top[1].timestamp() * 1000) if top[1] is not None else None
         scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
-        rows = srct_odds.kept_1x2_event_rows(env, kickoff_ms, scratch)
-        by_pair[(sid, as_of)] = qe.pseudo_rows_capped(
-            duck_con, _books_from_event_rows(rows, None)
+        by_pair[(sid, as_of)] = _envelope_rows(
+            env, _kickoff_ms(top[1]), duck_con, scratch
         )
     return [by_pair[pair] for pair in requests]
 
