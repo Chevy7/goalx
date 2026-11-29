@@ -4318,7 +4318,9 @@ def _cutover_backtest(
     }
     sink.details["backtest_rerun"] = detail
     if not in_window and not window.reference_rerun:
-        members = int(counts["predictions"] + counts["bets"] + (counts["folds"] or 0))
+        members = sum(
+            int(counts[name] or 0) for name in ("predictions", "bets", "folds")
+        )
         detail["note"] = (
             "观测窗外的生产回测：不重跑、不进判定（--reference-rerun 可做参考重跑）"
         )
