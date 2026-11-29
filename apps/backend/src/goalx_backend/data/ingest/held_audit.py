@@ -699,13 +699,19 @@ def classify_sid(
 
 
 def classify_held(
-    population: dict[str, tuple[str, str, datetime | None]], faces: CorpusFaces
+    population: dict[str, tuple[str, str, datetime | None]],
+    faces: CorpusFaces,
+    universe_keys: set[str],
 ) -> list[dict[str, object]]:
-    """母体逐 sid → 全部逐键分类行（sid 升序）。"""
+    """
+    母体逐 sid → 全部逐键分类行（sid 升序）。
+
+    ``universe_keys``=有完赛语料行的 sid（其余是轻量补集成员）。
+    """
     keys: list[dict[str, object]] = []
     for sid in sorted(population):
         competition, season, kickoff = population[sid]
-        ev = evidence_of(sid, kickoff, bool(season), faces)
+        ev = evidence_of(sid, kickoff, sid in universe_keys, faces)
         keys.extend(classify_sid(sid, competition, season, ev))
     return keys
 

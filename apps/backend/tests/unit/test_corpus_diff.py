@@ -292,7 +292,12 @@ def test_cli_layer_diff_writes_summary_and_detail(
         .splitlines()
     ]
     assert {row["sid"] for row in detail} == {"c", "g", "u", "x", "y"}
-    # 缺省 --out 落当前目录（测试里显式给路径）；gold/elo 层同一入口
+    # gold/elo 层同一入口
+    # --out 必填：缺省不往 CWD 落文件（主检出目录下跑也不留痕）
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(
+            ["srct-odds-silver-diff", "--before", "b", "--after", "a"]
+        )
     gold_out = tmp_path / "gold-diff.json"
     keyed = _write_keyed(
         tmp_path / "k",

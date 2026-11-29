@@ -1400,7 +1400,7 @@ def srct_held_classify(
     finally:
         duck.close()
     faces, population = held_audit.load_corpus_faces(store, universe)
-    keys = held_audit.classify_held(population, faces)
+    keys = held_audit.classify_held(population, faces, set(universe))
     missing = held_audit.missing_raw_rows(keys)
     report = held_audit.summarize_held(keys, len(population), faces)
     target = Path(out_dir)

@@ -2950,7 +2950,7 @@ def _cmd_srct_odds_silver_diff(args: argparse.Namespace) -> None:
         layer=args.layer,
         before=args.before,
         after=args.after,
-        out=args.out or f"corpus-diff-{args.layer}.json",
+        out=args.out,
         chunk_sids=args.chunk_sids,
     )
     slim = {**report, "outlier_sids": len(report.get("outlier_sids", []))}
@@ -4202,7 +4202,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     odiff.add_argument("--before", required=True, help="重算前的数据集目录")
     odiff.add_argument("--after", required=True, help="重算后的数据集目录")
     odiff.add_argument(
-        "--out", help="汇总落盘路径(JSON)；逐 sid/键明细另落同名 .detail.jsonl"
+        "--out",
+        required=True,
+        help="汇总落盘路径(JSON，建议绝对路径)；逐 sid/键明细另落同名 .detail.jsonl",
     )
     odiff.add_argument(
         "--chunk-sids",
