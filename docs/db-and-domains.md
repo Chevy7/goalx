@@ -790,6 +790,7 @@ append-only 触发器：`sale_statuses_no_delete`、`sale_statuses_no_update`
 | `source` | TEXT | NOT NULL |
 | `published_at` | TEXT | — |
 | `created_at` | TEXT | NOT NULL |
+| `first_seen_at` | TEXT | — |
 
 唯一键 `UNIQUE(`fixture_id`)`
 <!-- schema-doc:END:table:draw_results -->
@@ -1935,6 +1936,7 @@ append-only 触发器：`settlement_revisions_no_delete`、`settlement_revisions
 | `reconciled_at` | TEXT | — |
 | `anchor_ref` | TEXT | — |
 | `close_ref` | TEXT | — |
+| `close_reconciled_at` | TEXT | — |
 
 唯一键 `UNIQUE(`business_date`, `fixture_id`, `selection_code`)`
 <!-- schema-doc:END:table:frozen_decisions -->
@@ -2124,6 +2126,7 @@ live-real；demoted 可再升（唯一回梯口=重新注册走 L2 人审）、r
 | `observed_at` | TEXT | — |
 | `sale_state` | TEXT | — |
 | `created_at` | TEXT | NOT NULL |
+| `evidence` | TEXT | — |
 
 唯一键 `UNIQUE(`business_date`, `fixture_id`, `anchor_label`, `source`, `market`)`
 <!-- schema-doc:END:table:market_baseline_snapshots -->
