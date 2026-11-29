@@ -14,7 +14,9 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import multiprocessing
+import resource
 import sqlite3
+import sys
 import tempfile
 import time
 import zlib
@@ -32,7 +34,9 @@ import duckdb
 import httpx
 from loguru import logger
 
+from goalx_backend.betting import auto_strategy as au
 from goalx_backend.betting import frozen as frozen_mod
+from goalx_backend.betting import funnel as funnel_mod
 from goalx_backend.betting import probes
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.funnel import (
@@ -126,6 +130,7 @@ from goalx_backend.evaluation import (
     core15_coverage,
     edge_scan,
     h8_drift,
+    isolated_recompute,
     jc_overround,
     league_mix,
     lessons,
@@ -3573,13 +3578,13 @@ def identity_recompute_audit(
 # 期末同输入隔离复算（quant-data-repair 票 06；只读）
 # ---------------------------------------------------------------------------
 
-#: 没有可复用的隔离重建入口、本报告没真算的层——具名缺口，不伪造对平
-_CUTOVER_NOT_RECOMPUTED: tuple[str, ...] = (
-    "strategy_query: 策略查询未在隔离库重跑",
-    "training: 训练未在隔离库重跑",
-    "backtest: 回测未在隔离库重跑",
-    "feature_label_versions: 特征/标签版本未逐键对平",
-    "funnel_valuation: 漏斗估值（p_sharp/价值代理取自盘上报价）未从输入重算",
+#: 没接语料侧/研究库（``settings`` 缺席）时无从真算的层——具名缺口，不伪造对平
+_CUTOVER_NOT_BOUND: tuple[str, ...] = (
+    "backtest: 未接研究库，回测未在隔离库重跑",
+    "training: 未接工件目录，训练未在隔离库重跑",
+    "feature_label_versions: 未接研究库，折账未逐键对平",
+    "funnel_valuation: 未接语料侧，漏斗估值未从输入重算",
+    "strategy_query: 未接语料侧，策略查询未按决策时刻重跑",
 )
 _INPUT_RUN_SCHEMA = "run_db_schema"
 _INPUT_RULE_FROZEN = "rule:frozen_decisions"
@@ -3990,28 +3995,40 @@ def _cutover_identity_rebuild(
     return []
 
 
-def _cutover_corpus(
-    conn: sqlite3.Connection,
-    rows: Sequence[sqlite3.Row],
-    settings: Settings | None,
-    store: CorpusStore | None,
-    degraded: list[str],
-) -> tuple[duckdb.DuckDBPyConnection | None, baseline_freeze_mod.EnvelopeRows | None]:
+def _cutover_corpus_conn(
+    settings: Settings | None, degraded: list[str]
+) -> duckdb.DuckDBPyConnection | None:
     """
-    欧赔重放要用的语料桥与原件信封查找（``settings`` 不给=都不接，按读不出记）。
+    语料桥只读连接（整份审计共用）。
 
-    语料桥开不了、Silver 探针读失败都只降级具名（``degraded``），不让只读审计整跑
-    炸掉——按记录的重放不依赖它们。信封查找一次扫描只取这些行涉及的 sid。
+    不给 ``settings`` 或开不了=None；开不了降级具名。
     """
-    if settings is None or store is None:
-        return None, None
+    if settings is None:
+        return None
     try:
-        duck_con = corpus_duckdb.connect(settings)
+        return corpus_duckdb.connect(settings)
     except (duckdb.Error, OSError) as exc:
         degraded.append(
             f"corpus:{_SRCT_ODDS_SILVER}: 语料桥开不了（{type(exc).__name__}: {exc}）"
         )
-        return None, None
+        return None
+
+
+def _cutover_corpus(
+    conn: sqlite3.Connection,
+    rows: Sequence[sqlite3.Row],
+    store: CorpusStore | None,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    degraded: list[str],
+) -> baseline_freeze_mod.EnvelopeRows | None:
+    """
+    欧赔重放要用的原件信封查找（没接语料桥/语料树=None，按读不出记）。
+
+    Silver 探针读失败只降级具名（``degraded``），不让只读审计整跑炸掉——按记录
+    的重放不依赖它。信封查找一次扫描只取这些行涉及的 sid。
+    """
+    if duck_con is None or store is None:
+        return None
     sids = {
         sid
         for sid in (
@@ -4028,7 +4045,369 @@ def _cutover_corpus(
         store, duck_con, sids, on_error=read_errors.append
     )
     degraded.extend(f"corpus:{_SRCT_ODDS_SILVER}: {reason}" for reason in read_errors)
-    return duck_con, lookup
+    return lookup
+
+
+def _peak_rss_mb() -> float:
+    """本进程峰值常驻内存（MB）。``ru_maxrss`` 在 macOS 是字节、Linux 是 KB。"""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return (
+        round(peak / (1024 * 1024), 1)
+        if sys.platform == "darwin"
+        else round(peak / 1024, 1)
+    )
+
+
+@dataclass
+class _RecomputeSink:
+    """各隔离重跑层往里放的事实（成员两侧值、输入版本、具名缺口、怎么跑的）。"""
+
+    faces: dict[str, _LayerFaces] = field(default_factory=dict)
+    #: 重跑读到的此刻输入版本（与键记录的版本比漂移）
+    inputs: list[cutover_recompute.InputVersion] = field(default_factory=list)
+    key_inputs: dict[str, dict[str, str | None]] = field(default_factory=dict)
+    gaps: list[str] = field(default_factory=list)
+    details: dict[str, Any] = field(default_factory=dict)
+
+    def face(self, name: str) -> _LayerFaces:
+        """取/建一层。"""
+        return self.faces.setdefault(name, _LayerFaces())
+
+
+def _cutover_backtest(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    work_dir: Path | None,
+    sink: _RecomputeSink,
+) -> None:
+    """回测四层（run 溯源/折账/预测/下注）：研究库备份到临时目录，副本上同入口重跑。"""
+    research = settings.research_db_path
+    if not research.exists():
+        sink.gaps.extend(
+            (
+                f"backtest: 研究库缺席（{research}），没有生产回测可在隔离库重跑",
+                "feature_label_versions: 研究库缺席，没有折账可逐键对",
+            )
+        )
+        return
+    if duck_con is None:
+        sink.gaps.extend(
+            (
+                "backtest: 语料桥缺席，回测读不到 gold，未在隔离库重跑",
+                "feature_label_versions: 语料桥缺席，回测未重跑，没有折账可比",
+            )
+        )
+        return
+    with tempfile.TemporaryDirectory(prefix="cutover-backtest-", dir=work_dir) as tmp:
+        copy = Path(tmp) / "research.db"
+        try:
+            _snapshot_db(research, copy)
+            rerun = isolated_recompute.rerun_backtest(
+                copy,
+                duck_con=duck_con,
+                store=store,
+                fingerprint_conn=conn,
+                members_root=Path(tmp) / "members",
+            )
+        except sqlite3.Error as exc:
+            sink.gaps.extend(
+                (
+                    f"backtest: 研究库备份/重跑失败（{type(exc).__name__}: {exc}）",
+                    "feature_label_versions: 回测未重跑，没有折账可比",
+                )
+            )
+            return
+    if rerun is None:
+        sink.gaps.extend(
+            (
+                "backtest: 研究库里没有已完成的回测运行（status=done），无可复算",
+                "feature_label_versions: 没有已完成的生产回测，没有折账可逐键对",
+            )
+        )
+        return
+    run = rerun.run
+    sink.details["backtest_rerun"] = {
+        "run_id": run.run_id,
+        "label": run.label,
+        "production_created_at": run.created_at,
+        "production_finished_at": run.finished_at,
+        "production_research_schema": rerun.production_schema,
+        "rerun_run_id": rerun.rerun_run_id,
+        "scope": "full",
+        "seconds": round(rerun.seconds, 1),
+        "error": rerun.error,
+        "fold_ledger": rerun.fold_ledger,
+    }
+    sink.inputs.extend(
+        cutover_recompute.InputVersion(name, version) for name, version in rerun.inputs
+    )
+    sink.key_inputs.update(rerun.key_inputs)
+    for layer in isolated_recompute.MODEL_LAYERS:
+        face = sink.face(layer)
+        if layer == isolated_recompute.LAYER_FOLDS and rerun.fold_ledger is not None:
+            # 生产 run 没有折账行：留一个具名键，结案门逐层计数看得见这一层拦着
+            missing = cutover_recompute.key_of("folds", "run", run.run_id)
+            face.recorded[missing] = None
+            face.reasons[missing] = rerun.fold_ledger
+            continue
+        face.recorded.update(rerun.recorded.get(layer, {}))
+        face.recomputed.update(rerun.recomputed.get(layer, {}))
+        if rerun.error:
+            failure = f"隔离重跑失败：{rerun.error}"
+            face.reasons.update(dict.fromkeys(face.recorded, failure))
+
+
+def _cutover_training(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    work_dir: Path | None,
+    sink: _RecomputeSink,
+) -> None:
+    """训练层：按各联赛最新生产工件的截止与配置重训到临时目录（``conn`` 只读）。"""
+    models = settings.models_dir
+    if not models.is_dir():
+        sink.gaps.append(
+            f"training: 没有生产工件目录（{models}），无训练可在隔离库重跑"
+        )
+        return
+    with tempfile.TemporaryDirectory(prefix="cutover-models-", dir=work_dir) as tmp:
+        retrain = isolated_recompute.retrain_artifacts(conn, models, Path(tmp))
+    face = sink.face("training")
+    face.recorded.update(retrain.recorded)
+    face.recomputed.update(retrain.recomputed)
+    face.reasons.update(retrain.reasons)
+    sink.inputs.extend(
+        cutover_recompute.InputVersion(name, version)
+        for name, version in retrain.inputs
+    )
+    sink.key_inputs.update(retrain.key_inputs)
+    sink.details["training"] = {
+        "models_dir": str(models),
+        "competitions": sorted(retrain.recorded),
+        "retrained": list(retrain.retrained),
+        "seconds": round(retrain.seconds, 1),
+    }
+
+
+def _funnel_face_recorded(row: sqlite3.Row) -> dict[str, Any]:
+    """漏斗明细行的比对面（三向赔率/p_sharp/价值代理 + 级与流失原因 + 锚身份）。"""
+    return {
+        "jc_odds": {sel: row[f"jc_odds_{sel}"] for sel in SELECTIONS},
+        "p_sharp": {sel: row[f"p_sharp_{sel}"] for sel in SELECTIONS},
+        "value_proxy": {sel: row[f"value_proxy_{sel}"] for sel in SELECTIONS},
+        "level_reached": row["level_reached"],
+        "loss_reason": row["loss_reason"],
+        "anchor_ref": row["anchor_ref"],
+    }
+
+
+def _funnel_face_replayed(row: funnel_mod.FunnelFixtureRow) -> dict[str, Any]:
+    """重跑一行的比对面（与 :func:`_funnel_face_recorded` 同键同形）。"""
+    return {
+        "jc_odds": {sel: row.jc_odds.get(sel) for sel in SELECTIONS},
+        "p_sharp": {sel: row.p_sharp.get(sel) for sel in SELECTIONS},
+        "value_proxy": {sel: row.value_proxy.get(sel) for sel in SELECTIONS},
+        "level_reached": row.level_reached,
+        "loss_reason": row.loss_reason,
+        "anchor_ref": row.anchor_ref,
+    }
+
+
+def _cutover_funnel(
+    conn: sqlite3.Connection,
+    through_day: str,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    sink: _RecomputeSink,
+) -> None:
+    """
+    漏斗估值层 + 策略查询层的冻结卡部分：按各行的决策时刻重取赔率与 p_sharp。
+
+    同一决策时刻（``as_of``）的行共用一个 reader——sid 解析钉在该时刻，与
+    ``funnel_day`` 落账时同一构造。没接语料桥时 p_sharp 读不到，两层都只具名
+    缺口（不拿「读不到」当重算值去比）。
+    """
+    if duck_con is None:
+        sink.gaps.extend(
+            (
+                "funnel_valuation: 语料桥缺席，p_sharp/价值代理未按决策时刻重取",
+                "strategy_query: 语料桥缺席，冻结卡的估值输入未按决策时刻重取",
+            )
+        )
+        return
+    valuation = sink.face("funnel_valuation")
+    strategy = sink.face("strategy_query")
+    rows = funnel_mod.funnel_fixture_rows(conn, through_day=through_day)
+    cards = frozen_mod.frozen_decision_rows(conn, through_day=through_day)
+    started = time.perf_counter()
+    replayed: dict[tuple[str, int], funnel_mod.FunnelFixtureRow] = {}
+    readers: dict[str, quote_evidence.QuoteReads] = {}
+    for row in rows:
+        business_date, fixture_id, as_of = (
+            str(row["business_date"]),
+            int(row["fixture_id"]),
+            str(row["as_of"]),
+        )
+        key = cutover_recompute.key_of("funnel", business_date, fixture_id)
+        valuation.recorded[key] = _funnel_face_recorded(row)
+        reads = readers.get(as_of)
+        if reads is None:
+            reads = readers[as_of] = quote_evidence.bind_quote_reads(
+                conn, duck_con, mapping.confirmed_sid_resolver(conn, as_of=as_of)
+            )
+        again = funnel_mod.replay_fixture(conn, fixture_id, as_of, reads=reads)
+        replayed[(business_date, fixture_id)] = again
+        valuation.recomputed[key] = _funnel_face_replayed(again)
+    sink.details["funnel_valuation"] = {
+        "rows": len(rows),
+        "seconds": round(time.perf_counter() - started, 1),
+    }
+    for card in cards:
+        business_date, fixture_id, sel = (
+            str(card["business_date"]),
+            int(card["fixture_id"]),
+            str(card["selection_code"]),
+        )
+        key = cutover_recompute.key_of("frozen", business_date, fixture_id, sel)
+        strategy.recorded[key] = (
+            card["decision"],
+            card["reason_code"],
+            card["value_proxy"],
+            card["odds"],
+            card["p_sharp"],
+        )
+        again = replayed.get((business_date, fixture_id))
+        if again is None:
+            strategy.reasons[key] = (
+                "漏斗明细里没有这一场（重跑后流失/改期），估值输入无从按决策时刻重取"
+            )
+            continue
+        proxy = again.value_proxy.get(sel)
+        decision, reason = frozen_mod.decision_from_valuation(
+            again.loss_reason, again.level_reached, proxy
+        )
+        strategy.recomputed[key] = (
+            decision,
+            reason,
+            proxy,
+            again.jc_odds.get(sel),
+            again.p_sharp.get(sel),
+        )
+
+
+def _auto_legs(
+    conn: sqlite3.Connection,
+) -> dict[tuple[str, str], dict[str, dict[str, Any]]]:
+    """auto-v2 校准探针的成注腿：``(业务日, 锚)`` → ``{场|玩法: 腿}``。"""
+    out: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for bet in bt_store.list_bets(conn, mode=BetMode.PAPER):
+        # 请求键 ``auto-v2:{业务日}:{锚}:cal:{场}:{玩法}``——锚标签自带冒号，从 cal 段切
+        head, sep, _tail = str(bet["client_request_id"] or "").partition(":cal:")
+        engine, _first, day_and_anchor = head.partition(":")
+        business_date, colon, anchor = day_and_anchor.partition(":")
+        if not sep or engine != probes.AUTO_V2 or not colon or not anchor:
+            continue  # 不是 ``auto-v2:{业务日}:{锚}:cal:…`` 形：别的请求键不是探针腿
+        legs = out.setdefault((business_date, anchor), {})
+        for leg in cast("list[dict[str, Any]]", json.loads(str(bet["legs"] or "[]"))):
+            legs[f"{leg['fixture_id']}|{leg['market_code']}"] = {
+                "selection_code": leg["selection_code"],
+                "odds": leg["locked_odds"],
+                "goal_line": leg.get("goal_line"),
+            }
+    return out
+
+
+def _occurred(detail: Mapping[str, Any]) -> dict[str, int]:
+    """排除账里出现过的原因（``excluded_*`` 且 >0；两侧都只留出现过的键）。"""
+    out: dict[str, int] = {}
+    for name, value in detail.items():
+        if not name.startswith("excluded_") or not isinstance(value, int):
+            continue
+        if value:
+            out[name.removeprefix("excluded_")] = value
+    return out
+
+
+def _cutover_auto(
+    conn: sqlite3.Connection, through_day: str, sink: _RecomputeSink
+) -> None:
+    """策略查询层的 auto-v2 部分：按锚时点重跑候选面与选票（只读运行库，不落注）。"""
+    strategy = sink.face("strategy_query")
+    legs = _auto_legs(conn)
+    started = time.perf_counter()
+    rows = au.anchor_run_rows(conn, through_day=through_day)
+    for row in rows:
+        business_date, anchor, engine = (
+            str(row["business_date"]),
+            str(row["anchor_label"]),
+            str(row["strategy"]),
+        )
+        key = cutover_recompute.key_of("auto", business_date, anchor, engine)
+        detail = _object_of(row["detail_json"])
+        placed = legs.get((business_date, anchor), {})
+        strategy.recorded[key] = {
+            "candidates": int(row["candidates"]),
+            "excluded": _occurred(detail),
+            "legs": placed,
+        }
+        if engine != probes.AUTO_V2:
+            strategy.reasons[key] = (
+                f"已退役引擎（{engine}）的史行：查询实现已随引擎退役，不可重跑"
+            )
+            continue
+        if detail.get("version_not_live"):
+            strategy.reasons[key] = (
+                f"版本闸当时拒单（{row['zero_note']}）：未执行策略查询，"
+                + "闸状态无时点记录不可重放"
+            )
+            continue
+        replay = probes.replay_calibration_probe(
+            conn,
+            anchor_at=au.anchor_datetime(
+                anchor, datetime.fromisoformat(business_date).replace(tzinfo=au.BJ)
+            ),
+        )
+        picks = {
+            f"{pick.fixture_id}|{pick.market_code}": {
+                "selection_code": pick.selection_code,
+                "odds": pick.odds,
+                "goal_line": pick.goal_line,
+            }
+            for pick in replay.picks
+        }
+        strategy.recomputed[key] = {
+            "candidates": replay.candidates,
+            "excluded": _occurred(replay.excluded),
+            "legs": picks,
+        }
+        unplaced = sorted(set(picks) - set(placed))
+        if unplaced:
+            # 成注与否是运行时刻的落注闸（官方性同比对/建注闸）定的，闸因没入账
+            strategy.reasons[key] = (
+                f"落注闸在运行时刻判、闸因未入账：选票 {len(picks)} 注里"
+                + f" {len(unplaced)} 注没有成注记录（{unplaced[:5]}），不可重放"
+            )
+    sink.details["strategy_query"] = {
+        "anchor_runs": len(rows),
+        "seconds": round(time.perf_counter() - started, 1),
+    }
+
+
+def _isolated_recompute_layers(
+    conn: sqlite3.Connection,
+    through_day: str,
+    settings: Settings,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    work_dir: Path | None,
+    sink: _RecomputeSink,
+) -> None:
+    """接了语料侧才真算的五层：回测/折账、训练、漏斗估值、策略查询。"""
+    _cutover_backtest(conn, settings, store, duck_con, work_dir, sink)
+    _cutover_training(conn, settings, work_dir, sink)
+    _cutover_funnel(conn, through_day, duck_con, sink)
+    _cutover_auto(conn, through_day, sink)
 
 
 def cutover_recompute_audit(
@@ -4039,40 +4418,51 @@ def cutover_recompute_audit(
     settings: Settings | None = None,
     identity_rebuild: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    work_dir: Path | None = None,
 ) -> cutover_recompute.CutoverReport:
     """
     期末同输入隔离复算（只读；判据见 ``data/cutover_recompute``）。
 
     ``conn``=运行面库连接（生产走只读 + ``PRAGMA query_only``；测试传临时库）。
-    取截至 ``through_day``（北京时已结束）的决策成员——基准冻结行、冻结决策、已购
-    纸面注——逐键按各自的决策时刻重取身份、价格、可购状态与结算，与账上的值比；
-    同时钉住此刻各输入的版本，键记录的输入版本与之不同即漂移。
+    取截至 ``through_day``（北京时已结束）的决策成员逐键重算、与账上的值比，
+    同时钉住此刻各输入的版本：键记录的输入版本与之不同即漂移——漂移的键
+    一律无法复算并点名输入，重算值留在 ``drifted`` 里给人看两侧。
 
-    复用的既有重算入口：欧赔共识基准走 ``baseline_freeze.replay_audit``（按记录的
-    输入 / 源时钟 / 原件信封逐封重放）；已购纸面注结算走 ``settle.evaluate_bet``
-    （只投影不落账）；身份面的隔离全量重建走最近一份 ``identity-recompute`` 报告
-    （``identity_rebuild`` 不给则读语料树里最近的一份）。没有入口的层
-    （策略查询、训练/回测、特征/标签版本、漏斗估值）在 ``not_recomputed`` 具名，
-    所以生产上只要有这些缺口状态就是 ``unresolved``——成员是否对平看
-    ``members_matched``。``settings`` 给了才接语料侧（盘上 ``_meta`` 指纹、欧赔源
-    时钟与信封口径的重放、``identity-recompute`` 报告）；不给则这些按读不出记。
-    ``out_path`` 给了就把报告 JSON 落盘。
+    成员与各自的重算入口：
+
+    - 基准冻结行（身份/价格/可购状态）：按截止时刻重取；欧赔共识走
+      ``baseline_freeze.replay_audit``（按记录的输入/源时钟/原件信封逐封重放）；
+    - 冻结决策：拿账上输入重走冻结规则；已购纸面注：``settle.evaluate_bet``
+      只投影不落账的结算重投影（池票是另一套引擎，具名）；
+    - 回测四层（run 溯源/折账/预测/下注）：最近一次已完成的生产回测，研究库
+      备份到临时目录、在副本上走 ``evaluation.backtest.run_backtest`` 同一入口
+      整跑（生产侧没有折账行——早于研究库 v13 的 run——记具名缺口）；
+    - 训练：各联赛最新生产工件按原截止与配置重训到临时目录，逐值比；
+    - 漏斗估值：每行按决策时刻重取赔率与 p_sharp；策略查询：冻结卡由重取的
+      估值重走规则、auto-v2 按锚时点重跑候选面与选票（只读，不落注）。
+
+    身份面的隔离全量重建走最近一份 ``identity-recompute`` 报告（``identity_rebuild``
+    不给则读语料树里最近的一份）。``settings`` 给了才接研究库/语料侧——不给则
+    依赖它们的层在 ``not_recomputed`` 具名。隔离重跑的临时文件（研究库备份、
+    重训工件、成员清单 sidecar）落 ``work_dir`` 下的一次性子目录，用完即删
+    （缺省=系统临时目录）；生产库与语料树零写入。``out_path`` 给了就把报告
+    JSON 落盘。
     """
     resolved_now = now or datetime.now(UTC)
     _require_closed_day(through_day, resolved_now)
+    started = time.perf_counter()
     store = CorpusStore(settings.corpus_root) if settings is not None else None
+    sink = _RecomputeSink()
+    duck_con: duckdb.DuckDBPyConnection | None = None
     try:
         inputs = _cutover_inputs(conn, store)
         degraded: list[str] = []
+        duck_con = _cutover_corpus_conn(settings, degraded)
         rows = baseline_freeze_mod.frozen_rows(conn, through_day=through_day)
-        duck_con, envelope_rows = _cutover_corpus(conn, rows, settings, store, degraded)
-        try:
-            eu_audit = baseline_freeze_mod.replay_audit(
-                conn, duck_con=duck_con, envelope_rows=envelope_rows
-            )
-        finally:
-            if duck_con is not None:
-                duck_con.close()
+        envelope_rows = _cutover_corpus(conn, rows, store, duck_con, degraded)
+        eu_audit = baseline_freeze_mod.replay_audit(
+            conn, duck_con=duck_con, envelope_rows=envelope_rows
+        )
         degraded.extend(
             f"corpus:{_SRCT_ODDS_SILVER}: {reason}" for reason in eu_audit["degraded"]
         )
@@ -4087,12 +4477,41 @@ def cutover_recompute_audit(
         key_inputs.update(decision_inputs)
         if identity_rebuild is None and store is not None:
             identity_rebuild = identity_ledger.latest_recompute(store.root)
+        if settings is not None:
+            _isolated_recompute_layers(
+                conn,
+                through_day,
+                settings,
+                cast("CorpusStore", store),
+                duck_con,
+                work_dir,
+                sink,
+            )
         gaps = [
-            *_CUTOVER_NOT_RECOMPUTED,
+            *(_CUTOVER_NOT_BOUND if settings is None else ()),
             *_cutover_identity_rebuild(
                 identity_rebuild, through_day, identity, degraded
             ),
+            *sink.gaps,
         ]
+        inputs = sorted([*inputs, *sink.inputs], key=lambda item: item.name)
+        key_inputs.update(sink.key_inputs)
+        # 输入漂移的键：按当下输入重跑的不是同输入——逐键无法复算并点名漂移的
+        # 输入（层内已点名的更具体原因优先）
+        current = {item.name: item.version_key for item in inputs}
+        drift_reasons = cutover_recompute.reasons_from_drift(
+            cutover_recompute.drifted_inputs(key_inputs, current)
+        )
+        for name, face in sink.faces.items():
+            keys = face.recorded.keys() | face.recomputed.keys()
+            own = {key: reason for key, reason in drift_reasons.items() if key in keys}
+            for key, reason in own.items():
+                face.reasons.setdefault(key, reason)
+            if own and name in isolated_recompute.MODEL_LAYERS:
+                # 整次 run 读的是同一版输入：只在一侧出现的键同样不可比
+                same = next(iter(own.values()))
+                for key in keys:
+                    face.reasons.setdefault(key, same)
         report = cutover_recompute.build_report(
             through_day=through_day,
             generated_at=resolved_now.isoformat(timespec="seconds"),
@@ -4101,12 +4520,20 @@ def cutover_recompute_audit(
                 identity.layer("identity"),
                 price.layer("price"),
                 decision.layer("decision"),
+                *(face.layer(name) for name, face in sink.faces.items()),
             ],
             key_inputs=key_inputs,
             degraded_inputs=degraded,
             not_recomputed=gaps,
+            details={
+                **sink.details,
+                "elapsed_seconds": round(time.perf_counter() - started, 1),
+                "peak_rss_mb": _peak_rss_mb(),
+            },
         )
     finally:
+        if duck_con is not None:
+            duck_con.close()
         if store is not None:
             store.close()
     if out_path is not None:

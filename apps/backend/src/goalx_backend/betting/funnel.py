@@ -332,6 +332,41 @@ def funnel_day_row(conn: sqlite3.Connection, business_date: str) -> sqlite3.Row 
     ).fetchone()
 
 
+def funnel_fixture_rows(
+    conn: sqlite3.Connection, *, through_day: str
+) -> list[sqlite3.Row]:
+    """截至 ``through_day``（含）的漏斗明细行（期末隔离复算的成员取数口，只读）。"""
+    return conn.execute(
+        """
+        SELECT business_date, fixture_id, as_of, level_reached, loss_reason,
+               anchor_ref, jc_odds_h, jc_odds_d, jc_odds_a,
+               p_sharp_h, p_sharp_d, p_sharp_a,
+               value_proxy_h, value_proxy_d, value_proxy_a
+        FROM funnel_fixture_days
+        WHERE business_date <= ?
+        ORDER BY business_date, fixture_id
+        """,
+        (through_day,),
+    ).fetchall()
+
+
+def replay_fixture(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    as_of: str,
+    *,
+    reads: quote_evidence.QuoteReads,
+) -> FunnelFixtureRow:
+    """
+    以决策时刻 ``as_of`` 重跑一场的漏斗判定（只读；期末隔离复算用）。
+
+    走 ``record_funnel_day`` 落账时的同一条判定：赔率/可购状态/新鲜度按
+    ``as_of`` 重取、sharp 概率按 ``as_of`` 重读（``reads`` 的 sid 解析由调用方
+    钉同一时刻）。只返回内存行，不落库。
+    """
+    return _classify_fixture(conn, fixture_id, as_of, reads=reads)
+
+
 # ---- 票 05：轨二拍点（24h/12h 固定提前量）与双轨对照 ----
 
 TRACK2_OFFSETS: tuple[tuple[int, str], ...] = ((24, "24h"), (12, "12h"))

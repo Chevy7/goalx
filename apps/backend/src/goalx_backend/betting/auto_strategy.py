@@ -610,6 +610,20 @@ def record_anchor_run(
         )
 
 
+def anchor_run_rows(conn: sqlite3.Connection, *, through_day: str) -> list[sqlite3.Row]:
+    """截至 ``through_day``（含）的锚台账行（期末隔离复算的成员取数口，只读）。"""
+    return conn.execute(
+        """
+        SELECT business_date, anchor_label, strategy, ran_at, candidates, bets,
+               slips, zero_note, detail_json
+        FROM auto_paper_runs
+        WHERE business_date <= ?
+        ORDER BY business_date, anchor_label, strategy
+        """,
+        (through_day,),
+    ).fetchall()
+
+
 def zero_note_counts(
     conn: sqlite3.Connection, *, date_from: str, date_to: str
 ) -> dict[str, int]:

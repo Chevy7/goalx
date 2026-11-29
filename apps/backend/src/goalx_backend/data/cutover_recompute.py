@@ -17,9 +17,14 @@ betting/evaluation（分层），不写 SQL（ADR-0008）。
   已不是生产读到的那版，按当下输入的重算不再是「同输入」；
 - **降级**（``degraded_inputs``）：此刻读不到版本的输入；
 - **具名缺口**（``not_recomputed``）：没有可复用入口、本报告没真算的层；
-- **状态**：三层都没有「不符/无法复算」且无漂移无降级=成员与指纹对平
+- **状态**：各层都没有「不符/无法复算」且无漂移无降级=成员与指纹对平
   （``members_matched``）；再加无缺口才是 ``matched``，否则一律 ``unresolved``
-  ——任何一项拿不准都保持未结案，不伪造对平。
+  ——任何一项拿不准都保持未结案，不伪造对平；
+- **漂移下照跑留痕**：输入漂移的重算（回测/训练整跑一次）照常跑完——证明
+  入口可用、拿到两侧成员——但逐键一律记无法复算（原因点名漂移的输入），
+  不记成「不符」：盘上已不是生产读到的那版，差异说明的是输入不同而不是
+  生产算错。两侧都有值而不同的键另列 ``drifted``，与同输入下的 ``mismatches``
+  分开给人看。
 """
 
 from __future__ import annotations
@@ -31,8 +36,9 @@ from typing import Any
 
 from goalx_backend.data.publications import NEW_KEY, READS_KEY
 
-#: 报告结构版本（口径变更时递增）
-REPORT_VERSION = 1
+#: 报告结构版本（口径变更时递增；2=训练/回测/漏斗估值/策略查询各成一层、
+#: ``drifted`` 分列、``details`` 带耗时与重跑范围）
+REPORT_VERSION = 2
 #: 逐键三态
 MATCHED = "matched"  # 对平
 MISMATCH = "mismatch"  # 不符
@@ -45,6 +51,10 @@ STATUS_UNRESOLVED = "unresolved"
 NOT_RECOMPUTED = "not_recomputed"
 #: ``drifted_inputs`` 每项输入列出的键上限（``keys`` 恒为全量计数）
 DRIFT_SAMPLE = 50
+#: 层内 ``drifted.sample`` 列出的键上限（``keys``/``different`` 恒为全量计数）
+DIFF_SAMPLE = 100
+#: 输入漂移导致无法复算的逐键原因前缀
+DRIFT_PREFIX = "输入漂移"
 
 #: 发布账 ``inputs`` 里每次尝试都变的键——不是输入版本，不进指纹
 VOLATILE_INPUT_KEYS = frozenset({"next_run_at", "last_run_at", READS_KEY, NEW_KEY})
@@ -98,12 +108,19 @@ class LayerResult:
         return sum(1 for key in self.keys if key.verdict == UNRESOLVABLE)
 
     def to_dict(self) -> dict[str, Any]:
-        """落盘形：计数 + 每个不符键的两侧值 + 每个无法复算键的原因（对平的只计数）。"""
+        """
+        落盘形：计数 + 每个不符键的两侧值 + 每个无法复算键的原因（对平的只计数）。
+
+        无法复算但重算侧仍有值的键（输入漂移下照跑留痕）另列 ``drifted``：
+        全量键数、其中两侧不同的键数、不同的键两侧并列（样例有上限）。
+        """
         unresolvable = [key for key in self.keys if key.verdict == UNRESOLVABLE]
         by_reason: dict[str, int] = {}
         for key in unresolvable:
             reason = str(key.reason)
             by_reason[reason] = by_reason.get(reason, 0) + 1
+        kept = [key for key in unresolvable if key.recomputed is not None]
+        differing = [key for key in kept if key.recorded != key.recomputed]
         return {
             "matched": self.matched,
             "mismatched": self.mismatched,
@@ -119,10 +136,29 @@ class LayerResult:
                 if key.verdict == MISMATCH
             ],
             "unresolvable_by_reason": dict(sorted(by_reason.items())),
+            # 重算值不在这里逐键铺开（漂移时是全量成员）：两侧并列见 drifted.sample
             "unresolvable_keys": [
                 {"key": key.key, "reason": key.reason, "recorded": key.recorded}
                 for key in unresolvable
             ],
+            **(
+                {
+                    "drifted": {
+                        "keys": len(kept),
+                        "different": len(differing),
+                        "sample": [
+                            {
+                                "key": key.key,
+                                "recorded": key.recorded,
+                                "recomputed": key.recomputed,
+                            }
+                            for key in differing[:DIFF_SAMPLE]
+                        ],
+                    }
+                }
+                if kept
+                else {}
+            ),
         }
 
 
@@ -140,6 +176,9 @@ class CutoverReport:
     not_recomputed: list[str]
     status: str
     members_matched: bool
+    #: 各层怎么跑的（重跑的 run、耗时、范围、内存峰值……）：给人看的留痕，
+    #: 不参与判定
+    details: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """落盘形（JSON 可序列化；``drifted_inputs`` 每项带全量键数与样例）。"""
@@ -160,6 +199,7 @@ class CutoverReport:
             },
             "degraded_inputs": list(self.degraded_inputs),
             "not_recomputed": list(self.not_recomputed),
+            "details": self.details,
         }
 
 
@@ -180,8 +220,9 @@ def judge_layer(
     逐键对账：键取两侧并集。
 
     重算侧没有值的键=无法复算，原因取 ``reasons``（没给=``not_recomputed``）；
-    ``reasons`` 里点名的键即使重算侧有值也按无法复算（调用方已知这次重算不作数）；
-    两侧都有值才比对。``fingerprints``=成员键记录的输入引用（引用名 → {值: 键数}）。
+    ``reasons`` 里点名的键即使重算侧有值也按无法复算（调用方已知这次重算不作数
+    ——重算值仍留在键上供 ``drifted`` 留痕）；两侧都有值才比对。``fingerprints``
+    =成员键记录的输入引用（引用名 → {值: 键数}）。
     """
     why = reasons or {}
     keys: list[KeyResult] = []
@@ -189,7 +230,13 @@ def judge_layer(
         left = recorded.get(key)
         if key in why or key not in recomputed:
             keys.append(
-                KeyResult(key, UNRESOLVABLE, left, None, why.get(key, NOT_RECOMPUTED))
+                KeyResult(
+                    key,
+                    UNRESOLVABLE,
+                    left,
+                    recomputed.get(key),
+                    why.get(key, NOT_RECOMPUTED),
+                )
             )
             continue
         right = recomputed[key]
@@ -258,7 +305,68 @@ def drifted_inputs(
     return {name: sorted(keys) for name, keys in sorted(out.items())}
 
 
-def build_report(
+def drift_reason(drifted: Sequence[str]) -> str:
+    """一个键的漂移原因：点名它记录了不同版本的输入。"""
+    return (
+        f"{DRIFT_PREFIX}（{'、'.join(drifted)}）：盘上已不是生产读到的那版，"
+        + "按当下输入重跑的不是同输入，两侧差异不可比"
+    )
+
+
+def reasons_from_drift(
+    drifted: Mapping[str, Sequence[str]],
+) -> dict[str, str]:
+    """``{输入名: [键…]}``（:func:`drifted_inputs` 的产出）→ ``{键: 原因}``。"""
+    by_key: dict[str, list[str]] = {}
+    for name in sorted(drifted):
+        for key in drifted[name]:
+            by_key.setdefault(key, []).append(name)
+    return {key: drift_reason(names) for key, names in by_key.items()}
+
+
+def closure_blockers(report: Mapping[str, Any]) -> list[str]:
+    """
+    一份未结案报告的阻断项摘要（结案门列出用；报告取落盘形）。
+
+    逐层的不符/无法复算计数、漂移与降级的输入、没真算的层——结案门不转述
+    数字，只说清是哪几项拦着。
+    """
+    out: list[str] = []
+    layers = _mapping(report.get("layers"))
+    for name, layer in layers.items():
+        mismatched = _count(layer.get("mismatched"))
+        unresolvable = _count(layer.get("unresolvable"))
+        if mismatched or unresolvable:
+            out.append(f"{name}: 不符 {mismatched}、无法复算 {unresolvable}")
+    drifted = _mapping(report.get("drifted_inputs"))
+    out.extend(
+        f"漂移输入 {name}: {_count(item.get('keys'))} 键"
+        for name, item in drifted.items()
+    )
+    out.extend(f"降级输入: {reason}" for reason in _strings(report, "degraded_inputs"))
+    out.extend(f"未复算: {gap}" for gap in _strings(report, "not_recomputed"))
+    return out
+
+
+def _mapping(raw: object) -> dict[str, dict[str, Any]]:
+    """落盘形里的嵌套对象（缺席/坏形=空 dict，不炸结案门）。"""
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+
+
+def _count(raw: object) -> int:
+    """落盘形里的计数（坏形=0：结案门不因一份坏报告炸掉）。"""
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+
+def _strings(report: Mapping[str, Any], key: str) -> list[str]:
+    """落盘形里的字符串清单（缺席/坏形=空清单）。"""
+    raw = report.get(key)
+    return [str(item) for item in raw] if isinstance(raw, (list, tuple)) else []
+
+
+def build_report(  # noqa: PLR0913 装订入口面：成员/指纹/漂移/降级/缺口/细节各一
     *,
     through_day: str,
     generated_at: str,
@@ -267,6 +375,7 @@ def build_report(
     key_inputs: Mapping[str, Mapping[str, str | None]] | None = None,
     degraded_inputs: Iterable[str] = (),
     not_recomputed: Iterable[str] = (),
+    details: Mapping[str, Any] | None = None,
 ) -> CutoverReport:
     """
     装订报告：补齐漂移与降级，给出成员对平与否、状态。
@@ -316,4 +425,5 @@ def build_report(
         not_recomputed=gaps,
         status=STATUS_MATCHED if clean and not gaps else STATUS_UNRESOLVED,
         members_matched=clean,
+        details=dict(details or {}),
     )

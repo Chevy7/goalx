@@ -715,6 +715,29 @@ def frozen_decision_rows(
     ).fetchall()
 
 
+def decision_from_valuation(
+    loss_reason: str | None,
+    level_reached: int,
+    value_proxy: float | None,
+) -> tuple[str, str]:
+    """
+    由重取的估值算一张卡 ``(决策, 原因码)``。
+
+    与 :func:`record_frozen_decisions` 同一条规则：漏斗级流失/估值面空=``not``，
+    合格场价值代理 ``> 0`` 才 ``would_bet``。期末隔离复算用：赔率与 p_sharp
+    按决策时刻重取后再走规则，与账上的卡比（:func:`decision_from_inputs`
+    拿的是账上记的输入）。
+    """
+    reason = _fixture_reason(loss_reason, level_reached)
+    if reason:
+        return "not", reason
+    if value_proxy is None:
+        return "not", "no_edge"
+    if value_proxy > 0.0:
+        return "would_bet", "would_bet"
+    return "not", "below_threshold"
+
+
 def decision_from_inputs(
     reason_code: str,
     value_proxy: float | None,
