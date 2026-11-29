@@ -105,8 +105,9 @@ def _add_result(db, fixture: int, home: int = 2, away: int = 0) -> None:
     )
 
 
-def _link(db, fixture: int) -> None:
-    mapping.link_fixture_sid(db, fixture, SID, method="manual")
+def _link(db, fixture: int, confirmed_at: str = "2016-01-01T00:00:00+00:00") -> None:
+    # 身份按预报发布时刻判：链须在预报发布之前已确认（缺省取远早于夹具的时刻）
+    mapping.link_fixture_sid(db, fixture, SID, method="manual", now=confirmed_at)
 
 
 def _add_legacy_consensus(db, fixture: int, observed: str) -> None:
@@ -149,6 +150,30 @@ def test_corpus_only_fixture_scores_via_replay(tmp_path: Path, db) -> None:
         assert wired["coverage"]["no_market_baseline"] == 0
         (metrics,) = wired["groups"].values()
         assert metrics["n"] == 1
+    finally:
+        con.close()
+        store.close()
+
+
+def test_link_confirmed_after_the_forecast_is_not_used_for_replay(
+    tmp_path: Path, db
+) -> None:
+    """quant-data-repair 票 01（复审 Spec P1 同形）：链在预报发布之后才确认——
+    重放时当时不可用，不拿事后确认的身份给老预报取价。"""
+    store, con = _build_corpus(
+        tmp_path,
+        [_envelope(FETCHED_1), _envelope(FETCHED_2, book_a_rows=[_ROW_A, _ROW_A2])],
+    )
+    fixture = _seed_fixture(db)
+    _link(db, fixture, confirmed_at="2026-11-04T06:00:00+00:00")  # 晚于 05:45 的预报
+    _add_forecast(db, fixture, "2026-11-04T05:45:00+00:00")
+    _add_result(db, fixture)
+    try:
+        wired = fwd.forward_skill_report(
+            db, duck_con=con, asof_batch=srct_asof.batch_asof_resolver(store, con)
+        ).model_dump()
+        assert wired["coverage"]["scored"] == 0
+        assert wired["coverage"]["no_market_baseline"] == 1
     finally:
         con.close()
         store.close()
