@@ -615,3 +615,35 @@ def test_bronze_anchor_is_taken_before_the_bronze_read(
     assert (report.matches, report.bronze_anchor) == (1, before)
     assert meta["bronze_anchor"] == before  # != 当前锚：Silver 相对 Bronze 陈旧可判
     assert before != after
+
+
+def test_pending_sync_detail_lists_ids_with_reasons(tmp_path: Path) -> None:
+    """已采未进 Silver 的官方 ID 逐键清单：缺的玩法、源行数与坏时间行数、首见时刻。"""
+    store = _store_with(
+        tmp_path,
+        [
+            _bronze_row(
+                "100",
+                had=[
+                    _had("2.0", "3.0", "3.5", date="bad", time="09:00:00"),
+                    _had("2.1", "3.0", "3.4", date="bad", time="09:30:00"),
+                ],
+                hhad=[],
+                ttg=[_ttg("8.0")],
+            ),
+            _bronze_row("101", had=[_had("2.0", "3.0", "3.5")], hhad=[], ttg=[]),
+        ],
+    )
+    try:
+        jc_silver.build_sp_change_events(store)
+        detail = jc_silver.pending_sync_detail(store)
+    finally:
+        store.close()
+    assert detail == [
+        {
+            "match_id": "100",
+            "plays": {"had": {"rows": 2, "bad_time_rows": 2}},
+            "first_seen_at": "2026-09-26T01:00:00+00:00",
+            "kickoff_known": False,
+        }
+    ]

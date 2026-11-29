@@ -2503,6 +2503,10 @@ def _cmd_jc_audit(
         "ttg_density_by_year": {y: asdict(d) for y, d in density.by_year.items()},
     }
     try:
+        if getattr(args, "pending_sync", False):
+            # 票 04 对账：已采未进 Silver 的官方 ID 逐键清单（整装 Bronze，内存有界）
+            report["pending_sync"] = jc_silver.pending_sync_detail(store)
+            report["sp_coverage"] = jc_silver.sp_coverage_report(store)
         if args.probe_archive:
             with httpx.Client(verify=browser_ssl_context()) as client:
                 earliest = jc_audit.earliest_archive_year(client, resolved)
@@ -4344,6 +4348,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     jc_audit_parser.add_argument(
         "--probe-archive", action="store_true", help="二分探存档最早年限(~10 请求)"
+    )
+    jc_audit_parser.add_argument(
+        "--pending-sync", action="store_true", help="已采未进 Silver 的官方 ID 逐键清单"
     )
     jc_backfill_parser = sub.add_parser(
         "jc-backfill",

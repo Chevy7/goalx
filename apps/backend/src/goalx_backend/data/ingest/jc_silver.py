@@ -483,15 +483,8 @@ def sp_coverage_report(store: CorpusStore) -> dict[str, object]:
         for playtype in jc.PLAYTYPES:
             if odds.get(f"{playtype}List"):
                 bronze_face[playtype].add(match_id)
-    silver_matches: dict[str, set[str]] = {p: set() for p in jc.PLAYTYPES}
     root = store.silver_path(jc.JC_PROVIDER, SP_EVENT_DATASET)
-    parquet = root / "data.parquet"
-    if parquet.exists():
-        table = pq.read_table(parquet, columns=["match_id", "playtype"])
-        plays = table.column("playtype").to_pylist()
-        mids = table.column("match_id").to_pylist()
-        for playtype, mid in zip(plays, mids, strict=True):
-            silver_matches.setdefault(str(playtype), set()).add(str(mid))
+    silver_matches = _silver_match_sets(store)
     meta = {}
     meta_path = root / "_meta.json"
     if meta_path.exists():
@@ -514,3 +507,56 @@ def sp_coverage_report(store: CorpusStore) -> dict[str, object]:
         "silver_built_at": str(meta.get("built_at", "")),
         "silver_version": str(meta.get("silver_version", "")),
     }
+
+
+def _silver_match_sets(store: CorpusStore) -> dict[str, set[str]]:
+    """已发布 Silver 里各玩法的官方 ID 集（无 parquet=全空）。"""
+    sets: dict[str, set[str]] = {p: set() for p in jc.PLAYTYPES}
+    parquet = store.silver_path(jc.JC_PROVIDER, SP_EVENT_DATASET) / "data.parquet"
+    if parquet.exists():
+        table = pq.read_table(parquet, columns=["match_id", "playtype"])
+        for playtype, mid in zip(
+            table.column("playtype").to_pylist(),
+            table.column("match_id").to_pylist(),
+            strict=True,
+        ):
+            sets.setdefault(str(playtype), set()).add(str(mid))
+    return sets
+
+
+def pending_sync_detail(store: CorpusStore) -> list[dict[str, object]]:
+    """
+    已采（Bronze 有该玩法变价表）而未进 Silver 的官方 ID 逐键清单。
+
+    每条给：缺的玩法、各玩法源行数与其中时间不可解的行数（未发射的直接原因）、
+    Bronze 首见时刻、开球是否已知。下一次可跑时点由调用方按周定拍补。
+    """
+    latest = _latest_bronze(store)
+    silver_sets = _silver_match_sets(store)
+    out: list[dict[str, object]] = []
+    for match_id in sorted(latest):
+        payload = latest[match_id].get("payload")
+        odds = payload.get("oddsHistory") if isinstance(payload, dict) else None
+        if not isinstance(odds, dict):
+            continue
+        rows_by_play: dict[str, dict[str, int]] = {}
+        for playtype in jc.PLAYTYPES:
+            rows = cast("list[dict[str, object]]", odds.get(f"{playtype}List") or [])
+            if not rows or match_id in silver_sets[playtype]:
+                continue
+            bad_time = sum(
+                1
+                for raw in rows
+                if _published_ms(raw.get("updateDate"), raw.get("updateTime")) is None
+            )
+            rows_by_play[playtype] = {"rows": len(rows), "bad_time_rows": bad_time}
+        if rows_by_play:
+            out.append(
+                {
+                    "match_id": match_id,
+                    "plays": rows_by_play,
+                    "first_seen_at": latest[match_id].get("fetched_at"),
+                    "kickoff_known": match_id in _kickoff_ms(store),
+                }
+            )
+    return out
