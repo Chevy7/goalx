@@ -1170,3 +1170,33 @@ def test_gold_repair_diff_idempotent_and_ledger(built: Built) -> None:
     assert diff["rolling"]["sids_changed"] == 0
     # 审计钉死复核位在账（合成面缺行 → present 如实 False）
     assert diff["audit_review_sids"]["1915276"]["before"]["present"] is False
+
+
+def test_gold_rebuild_refreshes_stale_elo_once(
+    built: Built, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """用户故事 18：完赛语料扩了而自算 Elo 没跟 → 出特征前先重算并落发布账；
+    输入未变的下一轮不重算。"""
+    from goalx_backend import tasks as tasks_mod
+    from goalx_backend.data import publications
+    from goalx_backend.data.ingest import srct_remat
+    from goalx_backend.db import connect
+
+    store, settings, _report = built
+    store.close()
+    monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 16 * 1024**3)
+    first = tasks_mod.gold_rebuild(settings=settings)
+    assert first["elo_stale"] in {"elo_missing", "elo_universe_digest_unknown"}
+    assert "elo" in first
+    second = tasks_mod.gold_rebuild(settings=settings)
+    assert "elo" not in second  # 摘要已记且未变：不白算
+    conn = connect(settings.db_path, readonly=True)
+    try:
+        rows = conn.execute(
+            "SELECT inputs FROM build_publications WHERE dataset = ? ORDER BY id",
+            (publications.GOLD_DATASET,),
+        ).fetchall()
+    finally:
+        conn.close()
+    rebuilt = [json.loads(str(row[0])).get("elo_rebuilt") for row in rows]
+    assert rebuilt[-2:] == [True, False]

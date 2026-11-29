@@ -33,8 +33,14 @@ import pyarrow as pa
 from goalx_backend.data import mapping
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.ingest import srct, srct_silver
 from goalx_backend.data.leagues import FD_TO_LEAGUE as FD_LEAGUE_ZH
-from goalx_backend.data.silver import write_dataset_meta, write_partition
+from goalx_backend.data.silver import (
+    dataset_digest,
+    read_dataset_meta,
+    write_dataset_meta,
+    write_partition,
+)
 from goalx_backend.db import utc_now_iso
 from goalx_backend.modelling import elo
 
@@ -206,6 +212,34 @@ def _dataset_root(store: CorpusStore) -> Path:
     return store.silver_path(PROVIDER, DATASET)
 
 
+def _universe_digest(store: CorpusStore) -> str:
+    return dataset_digest(
+        store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
+    )
+
+
+def elo_stale_reason(store: CorpusStore) -> str | None:
+    """
+    自算 Elo 是否落后于它的输入（完赛语料）——落后/缺席/降级须先重建再出特征。
+
+    以构建时记下的完赛语料内容摘要比对（不是时刻：完赛语料天天重建但内容
+    不变时不该白算）。输入面缺席无从比较 → None（调用方另有降级）。
+    """
+    universe_root = store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
+    if not any(universe_root.glob("**/data.parquet")):
+        return None  # 完赛语料尚无实物：无从比较（空摘要不是「空」）
+    universe = _universe_digest(store)
+    meta = read_dataset_meta(_dataset_root(store))
+    if not meta:
+        return "elo_missing"
+    if meta.get("degraded"):
+        return f"elo_degraded:{meta['degraded']}"
+    recorded = str(meta.get("universe_digest") or "")
+    if not recorded:
+        return "elo_universe_digest_unknown"
+    return None if recorded == universe else f"elo_stale:{recorded}!={universe}"
+
+
 def build_elo_self(
     store: CorpusStore,
     conn: sqlite3.Connection,
@@ -290,6 +324,7 @@ def build_elo_self(
         {
             "silver_version": elo.ELO_VERSION,
             "built_at": report.built_at,
+            "universe_digest": _universe_digest(store),
             "rows": len(rows),
             "warmup_rows": report.warmup_rows,
             "bridge": report.bridge,
@@ -316,3 +351,18 @@ def _warmup_matches(rows: list[sqlite3.Row]) -> list[elo.EloMatch]:
         )
         for row in rows
     ]
+
+
+def elo_missing_by_competition(duck_con: DuckCon) -> dict[str, int]:
+    """完赛语料里有、elo_self 里没有的 sid 数（按赛事；自算 Elo 覆盖缺口普查）。"""
+    rows = duck_con.execute(
+        """
+        SELECT coalesce(elo.league, fu.league) AS league, count(*) AS missing
+        FROM fixture_universe fu
+        LEFT JOIN elo_self elo USING (sid)
+        WHERE elo.sid IS NULL
+        GROUP BY 1
+        ORDER BY 1
+        """
+    ).fetchall()
+    return {str(league): int(missing) for league, missing in rows}

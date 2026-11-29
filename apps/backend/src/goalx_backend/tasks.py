@@ -73,6 +73,7 @@ from goalx_backend.data import results as rs
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import (
     clubelo,
+    elo_silver,
     fdhist,
     guardian,
     jc_silver,
@@ -683,6 +684,47 @@ def _gold_rebuild_gold_worker(settings: Settings) -> gold.GoldBuildReport:
         store.close()
 
 
+def _gold_rebuild_elo_worker(settings: Settings) -> elo_silver.EloBuildReport:
+    """段体（elo）：自算 Elo 全量重算——输入（完赛语料）变了才由父进程调起。"""
+    store = CorpusStore(settings.corpus_root)
+    try:
+        face = connect(settings.db_path)
+        try:
+            duck_con = corpus_duckdb.connect(settings)
+            try:
+                return elo_silver.build_elo_self(store, face, duck_con)
+            finally:
+                duck_con.close()
+        finally:
+            face.close()
+    finally:
+        store.close()
+
+
+def _rebuild_stale_elo(
+    store: CorpusStore, settings: Settings, payload: dict[str, object]
+) -> tuple[str | None, elo_silver.EloBuildReport | None, dict[str, object] | None]:
+    """
+    Elo 保鲜段：(落后原因, 重算报告, 让位报告)。
+
+    输入摘要未变=不跑（None, None, None）；变了在子进程重算，硬死 → 让位报告
+    （明日自愈）；一般异常上抛=整轮失败，不拿旧 Elo 出新特征。
+    """
+    stale = elo_silver.elo_stale_reason(store)
+    if stale is None:
+        return None, None, None
+    logger.info("gold-rebuild elo stale ({}), rebuilding", stale)
+    built, deferred = _segment_in_child_or_defer(
+        _gold_rebuild_elo_worker,
+        settings,
+        "elo",
+        {**payload, "elo_stale": stale},
+    )
+    if deferred is not None:
+        return stale, None, deferred
+    return stale, cast("elo_silver.EloBuildReport", built), None
+
+
 def _run_segment_in_child[T](func: Callable[[Settings], T], settings: Settings) -> T:
     """
     段级进程隔离（gold-rebuild 内存收口票 04，票 03 裁决 P2）。
@@ -755,11 +797,26 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
         note=note,
         inputs={
             **_gold_inputs(result.get("gold")),
+            **_gold_elo_inputs(result),
             "next_run_at": _next_run(_GOLD_REBUILD_CRON),
         },
         backlog=_duck_backlog(resolved),
     )
     return result
+
+
+def _gold_elo_inputs(result: dict[str, object]) -> dict[str, object]:
+    """发布账输入水位：自算 Elo 本轮是否重算及原因/版本（未重算=输入未变）。"""
+    report = result.get("elo")
+    if report is None:
+        return {"elo_rebuilt": False}
+    built = cast("dict[str, object]", report)
+    return {
+        "elo_rebuilt": True,
+        "elo_stale": result.get("elo_stale"),
+        "elo_built_at": built.get("built_at"),
+        "elo_rows": built.get("written"),
+    }
 
 
 def _gold_inputs(gold: object) -> dict[str, object]:
@@ -941,7 +998,7 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
     return payload
 
 
-def _gold_rebuild_segments(  # noqa: PLR0911 deferred 状态机：锁忙/三探/两段子进程硬死，线性分支即审计面
+def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/三探/Elo 保鲜/两段子进程硬死，线性分支即审计面
     *, settings: Settings | None = None
 ) -> dict[str, object]:
     """
@@ -971,6 +1028,8 @@ def _gold_rebuild_segments(  # noqa: PLR0911 deferred 状态机：锁忙/三探/
     if not resolved.db_path.exists():
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
     store = CorpusStore(resolved.corpus_root)
+    stale: str | None = None
+    elo_report: elo_silver.EloBuildReport | None = None
     try:
         with srct_remat.silver_build_lock(store):
             headroom = srct_remat.headroom_bytes()
@@ -996,11 +1055,19 @@ def _gold_rebuild_segments(  # noqa: PLR0911 deferred 状态机：锁忙/三探/
                 )
                 logger.warning("gold-rebuild {}", note)
                 return {"deferred": note, "market": asdict(market_report)}
+            # 自算 Elo 保鲜（quant-data-repair 票 04 / 用户故事 18）：elo_self 不是
+            # 任何定拍的产物，完赛语料扩了它不会自己跟——旧特征因此被用到新比赛
+            # 切片（11-28 复审 2,782 场缺 Elo）。输入摘要变了才重算。
+            stale, elo_report, deferred = _rebuild_stale_elo(
+                store, resolved, {"market": asdict(market_report)}
+            )
+            if deferred is not None:
+                return deferred
             report, deferred = _segment_in_child_or_defer(
                 _gold_rebuild_gold_worker,
                 resolved,
                 "gold",
-                {"market": asdict(market_report)},
+                {"market": asdict(market_report), "elo_stale": stale},
             )
             if deferred is not None:
                 return deferred
@@ -1038,9 +1105,11 @@ def _gold_rebuild_segments(  # noqa: PLR0911 deferred 状态机：锁忙/三探/
         return {"deferred": note}
     finally:
         store.close()
+    elo_payload = {"elo": asdict(elo_report), "elo_stale": stale} if elo_report else {}
     return {
         "market": asdict(market_report),
         "gold": {**asdict(report), "duckdb": duckdb_note},
+        **elo_payload,
     }
 
 

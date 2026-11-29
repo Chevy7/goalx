@@ -241,3 +241,42 @@ def test_build_degraded_on_empty_universe(db, tmp_path) -> None:
     meta = (store.root / "silver" / "elo" / "elo_self" / "_meta.json").read_text()
     assert "degraded" in meta
     store.close()
+
+
+def test_elo_stale_reason_tracks_universe_digest(tmp_path) -> None:
+    """自算 Elo 保鲜：缺席→待建；记下的完赛语料摘要与现行一致=新鲜；语料变了=落后。"""
+    import pyarrow as pa
+
+    from goalx_backend.data.ingest import srct, srct_silver
+    from goalx_backend.data.silver import dataset_digest, write_dataset_meta
+
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        universe_root = store.silver_path(
+            srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET
+        )
+        part = universe_root / "season=2025-26" / "competition=英超"
+        part.mkdir(parents=True)
+        elo_root = store.silver_path(elo_silver.PROVIDER, elo_silver.DATASET)
+        assert elo_silver.elo_stale_reason(store) is None  # 输入面缺席：无从比较
+        pq.write_table(pa.table({"sid": ["1"]}), part / "data.parquet")
+        assert elo_silver.elo_stale_reason(store) == "elo_missing"
+        write_dataset_meta(elo_root, {"built_at": "t"})
+        assert elo_silver.elo_stale_reason(store) == "elo_universe_digest_unknown"
+        write_dataset_meta(
+            elo_root,
+            {"built_at": "t", "universe_digest": dataset_digest(universe_root)},
+        )
+        assert elo_silver.elo_stale_reason(store) is None
+        pq.write_table(pa.table({"sid": ["1", "2"]}), part / "data.parquet")
+        stale = elo_silver.elo_stale_reason(store)
+        assert stale is not None
+        assert stale.startswith("elo_stale:")
+        write_dataset_meta(
+            elo_root, {"built_at": "t", "degraded": "fixture_universe empty"}
+        )
+        assert (
+            elo_silver.elo_stale_reason(store) == "elo_degraded:fixture_universe empty"
+        )
+    finally:
+        store.close()
