@@ -66,6 +66,7 @@ from goalx_backend.data import (
     mapping,
     pedigree,
     prematch_standings,
+    price_ledger,
     publications,
     quote_evidence,
     read_manifest,
@@ -138,6 +139,7 @@ from goalx_backend.evaluation import (
     ticket_funnel,
     weekly_agent,
 )
+from goalx_backend.evaluation import backtest as bt_mod
 from goalx_backend.evaluation import baseline_freeze as baseline_freeze_mod
 from goalx_backend.evaluation import clv as clv_mod
 from goalx_backend.evaluation import (
@@ -161,7 +163,11 @@ from goalx_backend.llm.scout import scout_stats_dict, scout_sweep
 from goalx_backend.llm.sina_intel import collect_sina_injury_intel, sina_stats_dict
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS, train_competition
-from goalx_backend.modelling.forecast import generate_forecasts, record_coverage
+from goalx_backend.modelling.forecast import (
+    forecasts_for_fixture_between,
+    generate_forecasts,
+    record_coverage,
+)
 from goalx_backend.modelling.team_align import (
     alias_index,
     clubelo_alias_for_team,
@@ -169,6 +175,7 @@ from goalx_backend.modelling.team_align import (
     nonself_srct_aliases,
     record_srct_aliases,
     record_srct_en_aliases,
+    srct_alias_rows_for_teams,
     srct_en_team_ids,
     sync_clubelo_aliases,
     sync_tm_club_aliases,
@@ -4354,6 +4361,332 @@ def baseline_replay_audit(
             f"隔离远期行 {isolated.get('rows')}，读失败 {len(report['degraded'])}"
         )
     return baseline_freeze_mod.merge_replay_audit(batches)
+
+
+#: 处置建议（``identity_impact`` 每条事实的 ``disposition``）
+DISPOSITION_FOLLOW = "沿用更正"  # 既有机制会按新链重算/重放：不改旧行
+DISPOSITION_EXCLUDE = "排除"  # 旧行留指纹不改；从评测/严格样本里排除
+DISPOSITION_MANUAL = "人裁"  # 没有自动更正路径：人工逐条裁
+
+
+def _fact(
+    port: str,
+    key: str,
+    produced_at: str | None,
+    identity_version: str,
+    disposition: str,
+    **detail: object,
+) -> dict[str, Any]:
+    """一条可能引用了旧链的事实：(读口, 行键, 产生时刻, 所记身份版本, 处置建议)。"""
+    return {
+        "port": port,
+        "key": key,
+        "produced_at": produced_at,
+        "identity_version": identity_version,
+        "disposition": disposition,
+        **detail,
+    }
+
+
+#: 每个消费读口一条取数函数：(运行库连接, 研究库连接, 语料树, 终点) → 事实清单。
+#: ``research``/``store`` 只有训练折读口用（折账在研究库、成员清单在语料树）
+ImpactReader = Callable[
+    [sqlite3.Connection, sqlite3.Connection, CorpusStore, mapping.LinkVersionEnd],
+    list[dict[str, Any]],
+]
+
+
+def _impact_aliases(conn: sqlite3.Connection, *_unused: object) -> list[dict[str, Any]]:
+    """别名行：该场两队的 ``source='srct'`` 别名（映射链产出；表无时间列，取全量）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    fixture = fx_store.get_fixture(conn, end.fixture_id)
+    if fixture is None:
+        return []
+    return [
+        _fact(
+            "team_aliases",
+            f"team_aliases.id={row['id']}",
+            None,
+            "none",
+            DISPOSITION_MANUAL,
+            team_id=int(row["team_id"]),
+            alias=str(row["alias"]),
+        )
+        for row in srct_alias_rows_for_teams(
+            conn, [int(fixture["home_team_id"]), int(fixture["away_team_id"])]
+        )
+    ]
+
+
+def _impact_price_ledger(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """报价归属：窗内观测到的价差账行（参考价经身份读口取源T 收盘）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "price_deviation_ledger",
+            f"price_deviation_ledger.id={row['id']}",
+            str(row["observed_at"]),
+            "none",
+            DISPOSITION_MANUAL,
+            selection_code=str(row["selection_code"]),
+            reference_bound=row["p_sharp_h"] is not None,
+            backfilled=row["reference_backfilled_at"],
+        )
+        for row in price_ledger.rows_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_draw_result(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """DrawResult：窗内按源T 落的正式赛果（源T 赛果不冲正，仍在库=要人裁）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    row = rs.get_draw_result(conn, end.fixture_id)
+    if row is None or str(row["source"]) != "srct":
+        return []
+    produced = str(row["first_seen_at"] or row["created_at"])
+    if not (end.confirmed_at <= produced < end.ended_at):
+        return []
+    return [
+        _fact(
+            "draw_results",
+            f"draw_results.fixture_id={end.fixture_id}",
+            produced,
+            "none",
+            DISPOSITION_MANUAL,
+            score=f"{row['home_goals']}-{row['away_goals']}",
+            void=bool(row["void"]),
+        )
+    ]
+
+
+def _impact_baselines(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """冻结基准：证据列记了旧 sid 的欧赔共识冻结行（重放审计按记录解释）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "market_baseline_snapshots",
+            f"{row['business_date']}/{row['anchor_label']}/fixture={end.fixture_id}",
+            str(row["cutoff_at"]),
+            "recorded",  # 证据列记了当时的 sid 与确认时刻
+            DISPOSITION_FOLLOW,
+            sid=end.old_sid,
+        )
+        for row in baseline_freeze_mod.snapshots_for_sids(conn, {end.old_sid})
+        if int(row["fixture_id"]) == end.fixture_id
+        and end.confirmed_at <= str(row["cutoff_at"]) < end.ended_at
+    ]
+
+
+def _impact_forecasts(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """预测：窗内发布的 Forecast（旧预测保留指纹；评测样本里排除）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "forecasts",
+            f"forecasts.id={row['id']}",
+            str(row["issued_at"]),
+            "none",
+            DISPOSITION_EXCLUDE,
+            track=str(row["track"]),
+            model_version=str(row["model_version"]),
+        )
+        for row in forecasts_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_frozen(conn: sqlite3.Connection, *_unused: object) -> list[dict[str, Any]]:
+    """冻结决策：窗内冻结的决策行（收盘对账/结算按新赛果重算，账不改）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "frozen_decisions",
+            f"{row['business_date']}/fixture={end.fixture_id}/{row['selection_code']}",
+            str(row["as_of"]),
+            "none",
+            DISPOSITION_FOLLOW,
+            decision=str(row["decision"]),
+        )
+        for row in frozen_mod.frozen_decisions_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_bets(conn: sqlite3.Connection, *_unused: object) -> list[dict[str, Any]]:
+    """结算/票据：窗内建的、含该场为腿的票据及其结算（按旧链的赛果结算过）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "bets",
+            f"bet={row['bet_id']}/leg={row['leg_id']}",
+            str(row["created_at"]),
+            "none",
+            DISPOSITION_MANUAL,
+            mode=str(row["mode"]),
+            bet_status=str(row["bet_status"]),
+            settlement_status=(
+                str(row["settlement_status"])
+                if row["settlement_status"] is not None
+                else None
+            ),
+        )
+        for row in bt_store.bets_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_folds(
+    _conn: sqlite3.Connection,
+    research: sqlite3.Connection,
+    store: CorpusStore,
+    end: mapping.LinkVersionEnd,
+) -> list[dict[str, Any]]:
+    """训练/回测产物：成员含旧 sid 这一场的训练折（折不改写；严格回放样本里排除）。"""
+    return [
+        _fact(
+            "backtest_folds",
+            f"run={row['run_id']}/{row['competition']}/{row['week_key']}",
+            str(row["created_at"]),
+            "recorded",  # 成员清单逐场带 sid
+            DISPOSITION_EXCLUDE,
+            cutoff=row["cutoff"],
+            members_sha256=row["members_sha256"],
+        )
+        for row in bt_mod.folds_with_member(research, store, end.old_sid)
+    ]
+
+
+#: 消费读口清单（读口名=事实的 ``port``，也是 degraded 里的具名前缀）
+_IMPACT_READERS: tuple[tuple[str, ImpactReader], ...] = (
+    ("team_aliases", _impact_aliases),
+    ("price_deviation_ledger", _impact_price_ledger),
+    ("draw_results", _impact_draw_result),
+    ("market_baseline_snapshots", _impact_baselines),
+    ("forecasts", _impact_forecasts),
+    ("frozen_decisions", _impact_frozen),
+    ("bets", _impact_bets),
+    ("backtest_folds", _impact_folds),
+)
+
+
+def _impact_facts(
+    conn: sqlite3.Connection,
+    research: sqlite3.Connection,
+    store: CorpusStore,
+    end: mapping.LinkVersionEnd,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """
+    一条链版本终点名下、旧版本有效窗 ``[confirmed_at, ended_at)`` 内的下游事实。
+
+    逐个消费读口列，只定位不更正。单个读口读失败具名进 degraded（表缺席/
+    库缺/清单旁车坏了），不拖垮整份清单。
+    """
+    facts: list[dict[str, Any]] = []
+    degraded: list[str] = []
+    for port, read in _IMPACT_READERS:
+        try:
+            facts.extend(read(conn, research, store, end))
+        except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
+            degraded.append(f"{port}: {type(exc).__name__}: {exc}"[:200])
+    facts.sort(key=lambda f: (f["produced_at"] or "", f["port"], f["key"]))
+    return facts, degraded
+
+
+def identity_impact(
+    *,
+    sid: str | None = None,
+    fixture_id: int | None = None,
+    official_id: str | None = None,
+    recorded_from: str | None = None,
+    recorded_to: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    错链已传播的逐条定位（quant-data-repair 票 02；只读，只列不改）。
+
+    对每条被撤回/降级/改指的链版本，在旧版本有效窗 ``[确认时刻, 终点时刻)``
+    内逐个消费读口列出可能引用了旧链的事实——别名行、报价归属、冻结基准、
+    预测、冻结决策、DrawResult、票据/结算、成员含该场的训练折。每条给
+    (读口, 行键, 产生时刻, 所记身份版本, 处置建议)；更正走既有机制
+    （源T 赛果重取、收盘对账、重放审计）或人工裁决，本命令不动任何行。
+
+    定位：``sid``（旧版本指向它的全部终点）/ ``fixture_id`` / ``official_id``
+    （体彩官方 MatchCode → 竞彩场次）；``--from/--to`` 缩到终点事件记录时刻的
+    窗。都不给=全部链版本终点。运行库与研究库都以只读连接打开（研究库不走
+    自动迁移的连接入口），折成员经语料树的清单旁车核对。
+    """
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    conn.execute("PRAGMA query_only=ON")
+    research = connect(resolved.research_db_path, readonly=True)
+    research.execute("PRAGMA query_only=ON")
+    store = CorpusStore(resolved.corpus_root)
+    degraded: list[str] = []
+    try:
+        if official_id is not None:
+            found = fx_store.find_fixture_by_source_match(conn, "jingcai", official_id)
+            if found is None:
+                raise ValueError(f"官方 ID {official_id} 没有对应的竞彩场次")
+            fixture_id = int(found["id"])
+        ends = mapping.link_version_ends(
+            conn,
+            fixture_id=fixture_id,
+            source_match_id=sid,
+            recorded_from=recorded_from,
+            recorded_to=recorded_to,
+        )
+        impacts: list[dict[str, Any]] = []
+        for end in ends:
+            facts, failures = _impact_facts(conn, research, store, end)
+            degraded.extend(f"fixture={end.fixture_id}: {note}" for note in failures)
+            impacts.append(
+                {
+                    "fixture_id": end.fixture_id,
+                    "old_sid": end.old_sid,
+                    "confirmed_at": end.confirmed_at,
+                    "ended_at": end.ended_at,
+                    "kind": end.kind,
+                    "reason": end.reason,
+                    "new_sid": end.new_sid,
+                    "event_id": end.event_id,
+                    "counts": dict(Counter(f["port"] for f in facts)),
+                    "facts": facts,
+                }
+            )
+        ports = Counter(f["port"] for item in impacts for f in item["facts"])
+        return {
+            "generated_at": utc_now_iso(),
+            "sid": sid,
+            "fixture_id": fixture_id,
+            "official_id": official_id,
+            "recorded_from": recorded_from,
+            "recorded_to": recorded_to,
+            "chains": len(impacts),
+            "by_kind": dict(Counter(item["kind"] for item in impacts)),
+            "facts": sum(ports.values()),
+            "by_port": dict(ports),
+            "by_disposition": dict(
+                Counter(f["disposition"] for item in impacts for f in item["facts"])
+            ),
+            "degraded": degraded,
+            "impacts": impacts,
+        }
+    finally:
+        store.close()
+        research.close()
+        conn.close()
 
 
 def core15_coverage_audit(

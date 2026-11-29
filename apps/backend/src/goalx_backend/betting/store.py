@@ -536,6 +536,32 @@ VALUES (?, ?, ?, ?, ?, ?, ?)
     return _insert_id(cur)
 
 
+def bets_for_fixture_between(
+    conn: sqlite3.Connection, fixture_id: int, start: str, end: str
+) -> list[sqlite3.Row]:
+    """
+    含这一场为腿、在 ``[start, end)`` 内建单的票据及其结算（只读）。
+
+    错链定位用（quant-data-repair 票 02）：票据按腿挂场次，结算读的是该场
+    的正式赛果——旧链有效期间建的票据可能按错链的赛果结算。一腿一行。
+    """
+    return conn.execute(
+        """
+        SELECT l.id AS leg_id, l.market_code, l.selection_code,
+               b.id AS bet_id, b.mode, b.status AS bet_status, b.created_at,
+               b.settled_at, b.stake, b.profit,
+               s.id AS settlement_id, s.status AS settlement_status,
+               s.computed_at, s.profit AS settlement_profit
+        FROM bet_legs l
+        JOIN bets b ON b.id = l.bet_id
+        LEFT JOIN settlements s ON s.bet_id = b.id
+        WHERE l.fixture_id = ? AND b.created_at >= ? AND b.created_at < ?
+        ORDER BY b.created_at, b.id, l.id
+        """,
+        (fixture_id, start, end),
+    ).fetchall()
+
+
 def list_bets(
     conn: sqlite3.Connection,
     *,

@@ -698,6 +698,27 @@ def frozen_summary(conn: sqlite3.Connection, business_date: str) -> dict[str, An
 _NOT_REASONS = ("ineligible", "stale_quote", "no_edge")
 
 
+def frozen_decisions_for_fixture_between(
+    conn: sqlite3.Connection, fixture_id: int, start: str, end: str
+) -> list[sqlite3.Row]:
+    """
+    一场在 ``[start, end)`` 内冻结的决策行（as_of 落窗；write-once 账）。
+
+    错链定位用（quant-data-repair 票 02）：决策的参考价与可售证据按当时的
+    身份读口取，旧链有效期间冻结的行可能引用了它。只读。
+    """
+    return conn.execute(
+        """
+        SELECT id, business_date, selection_code, decision, reason_code,
+               rule_version, as_of
+        FROM frozen_decisions
+        WHERE fixture_id = ? AND as_of >= ? AND as_of < ?
+        ORDER BY as_of, id
+        """,
+        (fixture_id, start, end),
+    ).fetchall()
+
+
 def frozen_decision_rows(
     conn: sqlite3.Connection, *, through_day: str
 ) -> list[sqlite3.Row]:

@@ -2488,6 +2488,49 @@ def read_fold_members(
     return members
 
 
+def folds_with_member(
+    research: sqlite3.Connection, store: CorpusStore, sid: str
+) -> list[dict[str, Any]]:
+    """
+    成员里含这一场的训练折（研究库 ``backtest_folds`` × 成员清单 sidecar；只读）。
+
+    错链定位用（quant-data-repair 票 02）：折成员按源T sid 记，链撤了折不会
+    自己走——这些折的拟合用过该场，是否受错链影响由人按链的性质裁。成员清单
+    内容寻址，同一份 sidecar 跨 run 共用，按路径缓存只读一次；清单缺席或
+    损坏的折抛上来（证据坏了就报，不静默略过）。
+    """
+    folds = research.execute(
+        """
+        SELECT run_id, competition, week_key, status, cutoff, n_train,
+               members_sha256, members_ref, created_at
+        FROM backtest_folds
+        ORDER BY run_id, competition, week_key
+        """
+    ).fetchall()
+    hits: list[dict[str, Any]] = []
+    seen: dict[str, bool] = {}
+    for row in folds:
+        ref = str(row["members_ref"])
+        if ref not in seen:
+            seen[ref] = any(
+                member["sid"] == sid for member in read_fold_members(store, row)
+            )
+        if seen[ref]:
+            hits.append(
+                {
+                    "run_id": int(row["run_id"]),
+                    "competition": str(row["competition"]),
+                    "week_key": str(row["week_key"]),
+                    "status": str(row["status"]),
+                    "cutoff": str(row["cutoff"]),
+                    "n_train": int(row["n_train"]),
+                    "members_sha256": str(row["members_sha256"]),
+                    "created_at": str(row["created_at"]),
+                }
+            )
+    return hits
+
+
 def read_fold_labels(
     store: CorpusStore, fold: Mapping[str, Any]
 ) -> list[dict[str, Any]] | None:

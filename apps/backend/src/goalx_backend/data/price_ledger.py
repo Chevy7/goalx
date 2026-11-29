@@ -207,6 +207,28 @@ def latest_observed_at(conn: sqlite3.Connection) -> str | None:
     return str(row[0]) if row and row[0] else None
 
 
+def rows_for_fixture_between(
+    conn: sqlite3.Connection, fixture_id: int, start: str, end: str
+) -> list[sqlite3.Row]:
+    """
+    一场在 ``[start, end)`` 内观测到的价差账行（只读；错链定位用）。
+
+    账行的参考价（``p_sharp_*``）经身份读口取源T 收盘——旧链有效期间观测
+    到的行可能把别场的价绑到了这一场。参考价可能事后回填（当时身份未必是
+    观测时那一版），是否绑上参考价随行带出，由人裁。
+    """
+    return conn.execute(
+        """
+        SELECT id, market_code, selection_code, observed_at, anchor_ref,
+               p_sharp_h, reference_backfilled_at
+        FROM price_deviation_ledger
+        WHERE fixture_id = ? AND observed_at >= ? AND observed_at < ?
+        ORDER BY observed_at, id
+        """,
+        (fixture_id, start, end),
+    ).fetchall()
+
+
 def ledger_summary(conn: sqlite3.Connection) -> dict[str, Any]:
     """账本面汇总（日终报告/判活用）。"""
     row = conn.execute(
