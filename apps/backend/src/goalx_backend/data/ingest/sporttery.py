@@ -45,15 +45,13 @@ import httpx
 
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import mapping, observations, price_ledger
+from goalx_backend.data import jc_calculator, mapping, observations, price_ledger
 from goalx_backend.data.ingest.shell import SPORTTERY_CALC_UA
-from goalx_backend.data.jc_calculator import (  # noqa: F401 采集用例沿用这些名字（重导出）
+from goalx_backend.data.jc_calculator import (
     CST,
     LEAGUE_MAP,
     PARSE_VERSION,
     POOL_CODES,
-    SELL_STATUS_MAP,
-    MarketQuote,
     ParsedMatch,
     parse_matches,
 )
@@ -102,6 +100,11 @@ class ReprocessStats:
     matches: int = 0
     snapshots: int = 0
     duplicate_snapshots: int = 0
+
+
+# 采集用例沿用的解析名字（重导出；本模块自身不再直接用到这两个）
+SELL_STATUS_MAP = jc_calculator.SELL_STATUS_MAP
+MarketQuote = jc_calculator.MarketQuote
 
 
 def fetch_calculator(settings: Settings, client: httpx.Client) -> FetchedCalculator:
