@@ -408,6 +408,9 @@ def menu_at_anchor(
     ``no_jingcai_match_code``）或锚时/之前没有任何含该场的抓取（原因
     ``no_listing_at_or_before_anchor``）。每份原文先校 sha256，不符/缺失/
     不可解析的抓取跳过并计入 ``skipped``——跳过的抓取不构成任何证据。
+
+    回扫只看锚前最近的 ``_CHAIN_SCAN_LIMIT`` 份抓取（5 分钟拍距 ≈ 7 天，
+    远超一个销售窗）：挂单比这还早的按「锚前无挂单」处理。
     """
     codes = fx_store.jingcai_codes_for_fixture(conn, fixture_id)
     match_ids = tuple(
@@ -539,10 +542,11 @@ def silver_match_index(duck_con: DuckCon) -> dict[str, SilverMatch]:
         """
     ).fetchall():
         key = str(match_id)
-        kickoffs[key] = None if kickoff is None else int(kickoff)
+        if kickoff is not None:  # 同场各玩法行的冗余列应同值；缺的开球不覆盖已知值
+            kickoffs[key] = int(kickoff)
         plays.setdefault(key, set()).add(str(playtype))
     return {
-        mid: SilverMatch(kickoff_ms=kickoffs[mid], playtypes=frozenset(plays[mid]))
+        mid: SilverMatch(kickoff_ms=kickoffs.get(mid), playtypes=frozenset(plays[mid]))
         for mid in plays
     }
 
