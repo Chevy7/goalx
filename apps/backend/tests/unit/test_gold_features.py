@@ -1175,8 +1175,10 @@ def test_gold_repair_diff_idempotent_and_ledger(built: Built) -> None:
 def test_gold_rebuild_refreshes_stale_elo_once(
     built: Built, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """用户故事 18：完赛语料扩了而自算 Elo 没跟 → 出特征前先重算并落发布账；
-    输入未变的下一轮不重算。"""
+    """用户故事 18：完赛语料扩了而自算 Elo 没跟 → 出特征前先重算并落发布账。
+
+    输入未变的下一轮不重算。
+    """
     from goalx_backend import tasks as tasks_mod
     from goalx_backend.data import publications
     from goalx_backend.data.ingest import srct_remat
@@ -1200,3 +1202,42 @@ def test_gold_rebuild_refreshes_stale_elo_once(
         conn.close()
     rebuilt = [json.loads(str(row[0])).get("elo_rebuilt") for row in rows]
     assert rebuilt[-2:] == [True, False]
+
+
+def test_gold_rebuild_records_elo_when_later_segment_defers(
+    built: Built, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """correctness I3：Elo 已重算而 gold 段硬死让位，发布账仍记重算。"""
+    from concurrent.futures.process import BrokenProcessPool
+
+    from goalx_backend import tasks as tasks_mod
+    from goalx_backend.data import publications
+    from goalx_backend.data.ingest import srct_remat
+    from goalx_backend.db import connect
+
+    store, settings, _report = built
+    store.close()
+    monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 16 * 1024**3)
+    real_run = tasks_mod._run_segment_in_child
+
+    def boom(func: object, settings: object) -> object:
+        if func is tasks_mod._gold_rebuild_gold_worker:
+            raise BrokenProcessPool("child lost")
+        return real_run(func, settings)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(tasks_mod, "_run_segment_in_child", boom)
+    payload = tasks_mod.gold_rebuild(settings=settings)
+    assert str(payload["deferred"]).startswith("deferred_segment_child_lost_gold:")
+    assert "elo" in payload
+    conn = connect(settings.db_path, readonly=True)
+    try:
+        row = conn.execute(
+            "SELECT inputs FROM build_publications WHERE dataset=?"
+            " ORDER BY id DESC LIMIT 1",
+            (publications.GOLD_DATASET,),
+        ).fetchone()
+    finally:
+        conn.close()
+    inputs = json.loads(str(row[0]))
+    assert inputs["elo_rebuilt"] is True
+    assert inputs["elo_built_at"]

@@ -1163,6 +1163,18 @@ class CorpusStore:
         )
         return [dict(row) for row in rows]
 
+    def set_shift_scope(self, sid: str, in_scope: int) -> None:
+        """
+        只改一行的范围旗（范围重评专用）。
+
+        不走整行 upsert：重评从快照读行，若期间另一拍已推进该行的 beats/
+        last_beat_at，整行写回会把那次推进盖掉（correctness I5）。
+        """
+        self._checkpoint().execute(
+            "UPDATE srct_shift_matches SET in_scope=? WHERE sid=?", (in_scope, sid)
+        )
+        self._checkpoint().commit()
+
     def record_night_summary(self, row: Mapping[str, object]) -> None:
         """落一夜摘要行（键 = _NIGHT_SUMMARY_COLUMNS；晨检口径）。"""
         columns = ",".join(_NIGHT_SUMMARY_COLUMNS)

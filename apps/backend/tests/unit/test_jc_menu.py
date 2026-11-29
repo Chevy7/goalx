@@ -12,7 +12,7 @@ import pytest
 
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import jc_menu
+from goalx_backend.data import jc_menu, observations
 from goalx_backend.data.ingest import sporttery
 from goalx_backend.markets import CRS_KEYS, HAFU_KEYS
 from goalx_backend.models import ObservationInput, ObservationPurpose, SaleStatusInput
@@ -777,3 +777,38 @@ def test_cli_menu_baseline_and_recollect_dry_run(
         ]
     )
     assert funnel_args.from_day == "2026-01-01"
+
+
+def test_listing_not_on_sale_beats_older_market_status(db, tmp_path: Path) -> None:
+    """correctness V3：玩法级 on_sale 行在 T0；T0+5min 的挂单原文显示已撤售。
+
+    状态行没跟上（只落了原文与观测行）——锚时菜单必须报 not_on_sale。
+    """
+    import json
+
+    _capture(db, tmp_path, _payload(_match("101", _markets())), T0)
+    withdrawn = _payload(_match("101", _markets(), sell_status=2))
+    body = json.dumps(withdrawn).encode()
+    digest, ref = observations.save_raw(tmp_path, "sporttery", body)
+    fx_store.record_quote_observation(
+        db,
+        ObservationInput(
+            source="sporttery",
+            purpose=ObservationPurpose.LIVE,
+            observed_at=(T0 + MIN).isoformat(),
+            endpoint=jc_menu.CALC_ENDPOINT,
+            parse_version="sporttery_calculator_v5",
+            raw_sha256=digest,
+            raw_ref=ref,
+            summary="matches=1",
+        ),
+    )
+    db.commit()
+    menu = jc_menu.menu_at_anchor(
+        db, tmp_path, _fixture_id(db, "101"), _ms(T0 + 2 * MIN)
+    )
+    assert menu is not None
+    for code in ("had", "hhad", "ttg"):
+        block = menu.market(code)
+        assert block is not None
+        assert block.sale_state == "not_on_sale"

@@ -671,12 +671,18 @@ def test_orientation_folds_neutral_marker_and_alias() -> None:
 # 兜底的开球纪元门
 
 
-def _seed_league_free(tmp_path: Path, drift: int, *, league: str = "挪威杯") -> Any:
+def _seed_league_free(
+    tmp_path: Path,
+    drift: int,
+    *,
+    league: str = "挪威杯",
+    last_change: date = date(2017, 4, 10),
+) -> Any:
     """JC 瑞超一场，源T 把它登记在词表外赛事，开球在末次变价 drift 天后。"""
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
-    kickoff = (date(2017, 4, 10) + timedelta(days=drift)).isoformat()
+    kickoff = (last_change + timedelta(days=drift)).isoformat()
     seed_catalog(
         duck_con,
         "920001",
@@ -693,10 +699,25 @@ def _seed_league_free(tmp_path: Path, drift: int, *, league: str = "挪威杯") 
         league="瑞超",
         home_id=1,
         away_id=2,
-        dates=["2017-04-10"],
+        dates=[last_change.isoformat()],
         score="2:1",
     )
     return duck_con, store, kickoff
+
+
+def test_league_free_gate_blocks_cross_season_candidate(tmp_path: Path) -> None:
+    """开球纪元门含赛季（8 月界）：末次变价 7-31（16/17 季）、开球 8-1（17/18 季）
+    ——漂移只 1 天也对不上，不落链。"""
+    duck_con, store, _kickoff = _seed_league_free(
+        tmp_path, 1, last_change=date(2017, 7, 31)
+    )
+    _report, rconn = build(store, duck_con)
+    row = v2row(rconn, "910001")
+    assert (row["status"], row["sid"], row["cause"]) == (
+        "ambiguous",
+        None,
+        ib.CAUSE_LEAGUE_FREE_EPOCH_CONFLICT,
+    )
 
 
 @pytest.mark.parametrize(

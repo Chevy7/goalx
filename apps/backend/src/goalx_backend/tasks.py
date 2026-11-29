@@ -1066,11 +1066,15 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
             )
             if deferred is not None:
                 return deferred
+            # Elo 段已重算即进账：后续任一段让位时发布账也要记到（correctness I3）
+            elo_block: dict[str, object] = (
+                {"elo": asdict(elo_report), "elo_stale": stale} if elo_report else {}
+            )
             report, deferred = _segment_in_child_or_defer(
                 _gold_rebuild_gold_worker,
                 resolved,
                 "gold",
-                {"market": asdict(market_report), "elo_stale": stale},
+                {"market": asdict(market_report), **elo_block},
             )
             if deferred is not None:
                 return deferred
@@ -1091,6 +1095,7 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
                     "deferred": note,
                     "market": asdict(market_report),
                     "gold": asdict(report),
+                    **elo_block,
                 }
             duckdb_note = "view_refresh_skipped:duck-lock"
             for attempt in range(3):
@@ -1108,11 +1113,10 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
         return {"deferred": note}
     finally:
         store.close()
-    elo_payload = {"elo": asdict(elo_report), "elo_stale": stale} if elo_report else {}
     return {
         "market": asdict(market_report),
         "gold": {**asdict(report), "duckdb": duckdb_note},
-        **elo_payload,
+        **elo_block,
     }
 
 

@@ -403,9 +403,11 @@ def _single_of(row: sqlite3.Row | None) -> bool | None:
 
 def _sale_evidence(
     conn: sqlite3.Connection, fixture_id: int, market_code: str, as_of: str
-) -> tuple[str | None, bool | None, int | None]:
+) -> tuple[str | None, bool | None, int | None, int | None]:
     """
-    销售证据三元组：(销售态, 单关旗, 显式停售行时刻 ms)；无行时全 None。
+    销售证据四元组：(销售态, 单关旗, 显式停售行时刻 ms, 玩法级行时刻 ms)。
+
+    末项只在有玩法级行时给——调用方据此判断它比锚时挂单自身新还是旧。
 
     市场级行优先；比赛级 stopped 行（探针「消失即停售」）不被较旧的玩法行
     盖住——共享读 ``latest_sale_status_asof`` 会盖，这里单独取。
@@ -417,12 +419,15 @@ def _sale_evidence(
         for row in (market_row, match_row)
         if row is not None and str(row["sale_state"]) == "stopped"
     ]
+    market_ms = (
+        iso_to_ms(str(market_row["observed_at"])) if market_row is not None else None
+    )
     if stopped:
-        return "stopped", _single_of(market_row), max(stopped)
+        return "stopped", _single_of(market_row), max(stopped), market_ms
     source = market_row if market_row is not None else match_row
     if source is None:
-        return None, None, None
-    return str(source["sale_state"]), _single_of(market_row), None
+        return None, None, None, market_ms
+    return str(source["sale_state"]), _single_of(market_row), None, market_ms
 
 
 def _market_menu(
@@ -434,11 +439,20 @@ def _market_menu(
     listing_state: str,
 ) -> MarketMenu:
     gone_at = replay.gone.get(code)
-    state, single, stopped_at = _sale_evidence(
+    state, single, stopped_at, market_ms = _sale_evidence(
         conn, fixture_id, code, fx_store.ms_to_iso(replay.anchor_ms)
     )
     if gone_at is not None and gone_at <= replay.anchor_ms:
         state = "stopped"  # 锚前已从在售列表消失
+    elif (
+        listing_state == "not_on_sale"
+        and state == "on_sale"
+        and market_ms is not None
+        and market_ms < replay.listing_ms
+    ):
+        # 锚时挂单自身显示未在售：比它旧的玩法级 on_sale 行盖不住（correctness V3，
+        # 状态写入滞后于原文存档时的失效开放）
+        state = "not_on_sale"
     return MarketMenu(
         market_code=code,
         prices=dict(chain.prices),

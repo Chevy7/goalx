@@ -601,8 +601,8 @@ def reclassify_scope(store: CorpusStore, stats: ShiftStats) -> ScopeReclass:
     ``_advance_sid`` 的非 scope 早退处，完场后不再出现在当期班页，逐拍路径
     救不回。每拍扫 ``in_scope=0`` 行：league 现可解析 → 先补 ``{sid}@open``
     bronze（走 ``_repair_open_bronze`` 同一路径——raw 台账行在且 bronze 缺
-    才追加，fetched_at=原抓取时刻），再把行改 ``in_scope=1``（first_seen_at/
-    beats/last_beat_at 等既有列原样保留）。
+    才追加，fetched_at=原抓取时刻），再只把该行的 ``in_scope`` 改成 1
+    （定点 UPDATE：不整行写回，免得盖掉并发拍对 beats/last_beat_at 的推进）。
 
     次序=先补 bronze 后改行：两步间崩溃的行仍是 ``in_scope=0``，下拍重评
     自愈（bronze 已在只改行）；读档故障（deferred）同理留到下拍。范围资格
@@ -624,7 +624,7 @@ def reclassify_scope(store: CorpusStore, stats: ShiftStats) -> ScopeReclass:
             bronze_backfilled += 1
         elif not store.has(srct.SRCT_PROVIDER, srct.ODDS_DATASET, open_key(sid)):
             raw_missing += 1
-        store.upsert_shift_match({**row, "in_scope": 1})
+        store.set_shift_scope(sid, 1)
         reclassified += 1
     if reclassified:
         logger.info(

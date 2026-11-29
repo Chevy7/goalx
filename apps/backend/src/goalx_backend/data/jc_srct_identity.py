@@ -556,6 +556,23 @@ def _drift_days(match: JcMatch, target: UniverseMatch) -> int | None:
     ).days
 
 
+def _epoch_conflict(match: JcMatch, target: UniverseMatch) -> bool:
+    """
+    兜底候选的开球纪元与竞彩末次变价对不上。
+
+    两条判据：停售→开球漂移超 ``LEAGUE_FREE_MAX_DRIFT_DAYS`` 天；或跨赛季
+    （竞彩末次变价所在季 ≠ 源T 开球所在季——赛季中段的改期不会这样，只有
+    恰好压在季界上的错场才会）。
+    """
+    drift = _drift_days(match, target)
+    if drift is not None and drift > LEAGUE_FREE_MAX_DRIFT_DAYS:
+        return True
+    # 赛季按同一把尺子量两边：源T 行的季轴是 silver.season_of 的 8 月界
+    # （本模块 season_of 是 7 月界的目录码，不能混用）
+    jc_season = silver.season_of_kickoff_or_day(None, match.last_change)
+    return jc_season != target.season
+
+
 def _as_dict(value: object) -> dict[str, object]:
     """Bronze 嵌套值窄化（非 dict 视为空——防御坏行，jc ingest 同则）。"""
     if isinstance(value, dict):
@@ -900,9 +917,8 @@ class _Resolver:
             return probe
         if len(hits) == 1:
             if hits[0] in exact_hits:
-                drift = _drift_days(match, self._index.by_sid[hits[0]])
-                if drift is not None and drift > LEAGUE_FREE_MAX_DRIFT_DAYS:
-                    # 开球纪元门：跨赛事兜底只认正常停售→开球关系的候选
+                if _epoch_conflict(match, self._index.by_sid[hits[0]]):
+                    # 开球纪元门：跨赛事兜底只认同季、正常停售→开球关系的候选
                     return LinkOutcome(
                         STATUS_AMBIGUOUS,
                         candidates=(hits[0],),
