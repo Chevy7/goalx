@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,12 +13,19 @@ import pytest
 
 from goalx_backend.data.jc_hhad_features import (
     BRIDGE_TIERS,
+    DROP_NOT_LATEST,
+    DROP_WEAK_CLAIM,
+    DUP_SID_DROPPED_LIMIT,
     JC_HHAD_FEATURE_KEYS,
+    JcHhadClose,
     JcTick,
+    _resolve_duplicate_sid,
     build_jc_hhad_face,
+    build_jc_hhad_face_full,
     face_digest,
     hhad_close_from_events,
     load_bridge_links,
+    load_kickoffs,
 )
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -262,3 +270,199 @@ def test_face_digest_discriminates_content(tmp_path: Path):
     c = tweaked[sid]
     tweaked[sid] = type(c)(**{**c.__dict__, "cover": c.cover + 0.01})
     assert face_digest(face) != face_digest(tweaked)
+
+
+# ---- 开球回退轻量赛程（v3）与重复 sid 弱认领先剔 ----
+
+
+def test_load_kickoffs_falls_back_to_day_catalog() -> None:
+    """fixture_universe 优先；取不到开球的 sid（不在深度赛程、或深度行开球
+    为空）回退轻量赛程 day_catalog——同一北京墙钟口径。不传 fallback_sids
+    时只读 fixture_universe（旧行为）。"""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE fixture_universe (sid VARCHAR, kickoff TIMESTAMP)")
+    con.execute(
+        "INSERT INTO fixture_universe VALUES"
+        " ('s1', '2023-09-01 18:00:00'), ('s9', NULL)"
+    )
+    con.execute("CREATE TABLE day_catalog (sid VARCHAR, kickoff TIMESTAMP)")
+    con.execute(
+        "INSERT INTO day_catalog VALUES"
+        " ('s1', '2030-01-01 00:00:00'), ('s9', '2023-09-01 18:00:00'),"
+        " ('1496259', '2018-02-26 00:30:00')"
+    )
+
+    assert set(load_kickoffs(con)) == {"s1"}  # 不给回退名单：旧行为
+    got = load_kickoffs(con, fallback_sids=["s1", "s9", "1496259", "zzz"])
+    assert got["s1"] == KICKOFF_MS  # fixture_universe 优先，不被 day_catalog 覆盖
+    assert got["s9"] == KICKOFF_MS  # 深度行开球为空 → 回退
+    assert got["1496259"] == int(
+        datetime(2018, 2, 26, 0, 30, tzinfo=BEIJING).timestamp() * 1000
+    )
+    assert "zzz" not in got
+
+
+def test_load_kickoffs_without_day_catalog_does_not_fall_back(tmp_path: Path) -> None:
+    """轻量赛程视图缺席（未建/夹具）：不回退、不炸。"""
+    con = _duck_fixture(tmp_path)
+    try:
+        got = load_kickoffs(con, fallback_sids=["s1", "s-not-listed"])
+    finally:
+        con.close()
+    assert got == {"s1": KICKOFF_MS, "s2": KICKOFF_MS, "s9": KICKOFF_MS}
+
+
+def _claims_db(path: Path, rows: list[tuple[str, str, str, str, object]]) -> Path:
+    """目录最小桥库：jc_match_id, sid, tier, score_check, meta。"""
+    db = sqlite3.connect(path)
+    db.executescript(
+        """
+        DROP TABLE IF EXISTS jc_srct_catalog;
+        CREATE TABLE jc_srct_catalog (
+            jc_match_id TEXT PRIMARY KEY, sid TEXT, tier TEXT, status TEXT,
+            score_check TEXT, strict INTEGER, meta TEXT, method TEXT)
+        """
+    )
+    db.executemany(
+        "INSERT INTO jc_srct_catalog VALUES (?,?,?,?,?,?,?,?)",
+        [
+            (mid, sid, tier, "linked", score, 1, json.dumps(meta), "name_day")
+            for mid, sid, tier, score, meta in rows
+        ],
+    )
+    db.commit()
+    db.close()
+    return path
+
+
+def _close(as_of_ms: int, line: float = -1.0) -> JcHhadClose:
+    return JcHhadClose(
+        cover=0.3, line=line, qh=0.3, qd=0.25, qa=0.45, as_of_ms=as_of_ms
+    )
+
+
+def test_resolve_duplicate_sid_drops_weak_claims_before_comparing_as_of() -> None:
+    """决胜规则：有强认领时弱认领（league_free / 非 strict）不参与 as_of 比较；
+    全是弱认领照旧取 as_of 较晚者、并列 jc_match_id 升序；被丢弃的 (mid, 原因)
+    按 mid 升序返回。"""
+    weak = frozenset({"m-weak"})
+    winner, close, dropped = _resolve_duplicate_sid(
+        [("m-weak", _close(-1)), ("m-strong", _close(-60))], weak
+    )
+    assert (winner, close.as_of_ms) == ("m-strong", -60)  # 弱认领虽更晚仍被剔
+    assert dropped == [("m-weak", DROP_WEAK_CLAIM)]
+
+    # 全弱：按 as_of
+    winner, close, dropped = _resolve_duplicate_sid(
+        [("a", _close(-60)), ("b", _close(-10))], frozenset({"a", "b"})
+    )
+    assert (winner, close.as_of_ms, dropped) == ("b", -10, [("a", DROP_NOT_LATEST)])
+
+    # 并列：jc_match_id 升序
+    winner, _, dropped = _resolve_duplicate_sid(
+        [("b", _close(-10)), ("a", _close(-10))]
+    )
+    assert (winner, dropped) == ("a", [("b", DROP_NOT_LATEST)])
+
+
+def test_duplicate_sid_drops_weak_claim_and_records_it(tmp_path: Path) -> None:
+    """同 sid 多认领：league_free 认领（as_of 更晚）让位给联赛门内强认领，
+    被丢弃的 (sid, jc_match_id, 原因) 记进审计；两条都强时仍是 as_of 较晚者。"""
+    con = _duck_fixture(tmp_path)
+    try:
+        con.execute(
+            "INSERT INTO jc_sp_change_event VALUES"
+            " ('m6', 'hhad', NULL, -1.0, ?, NULL, 0, 3.00, 3.30, 2.30,"
+            " NULL, NULL, '英超')",
+            [datetime.fromtimestamp((KICKOFF_MS - 5 * 60_000) / 1000, tz=UTC)],
+        )
+        # s1 两笔认领：m3（tier4 强认领，as_of −10min）vs m6（league_free，as_of −5min）
+        weak_first = _claims_db(
+            tmp_path / "weak.db",
+            [
+                ("m3", "s1", "tier4", "ok", {}),
+                ("m6", "s1", "tier2", "ok", {"league_free": True}),
+            ],
+        )
+        face, mid_of_sid, audit = build_jc_hhad_face_full(con, weak_first)
+        assert mid_of_sid["s1"] == "m3"
+        assert face["s1"].as_of_ms == KICKOFF_MS - 10 * 60_000
+        assert audit["dup_sid_resolved"] == 1
+        assert audit["dup_sid_dropped_total"] == 1
+        assert audit["dup_sid_dropped"] == [
+            {"sid": "s1", "jc_match_id": "m6", "reason": DROP_WEAK_CLAIM}
+        ]
+
+        both_strong = _claims_db(
+            tmp_path / "strong.db",
+            [
+                ("m1", "s1", "tier1", "ok", {}),
+                ("m3", "s1", "tier4", "ok", {}),
+                ("m6", "s1", "tier2", "ok", {}),
+            ],
+        )
+        face, mid_of_sid, audit = build_jc_hhad_face_full(con, both_strong)
+        assert mid_of_sid["s1"] == "m6"  # as_of 较晚者胜出
+        assert face["s1"].as_of_ms == KICKOFF_MS - 5 * 60_000
+        assert audit["dup_sid_dropped"] == [
+            {"sid": "s1", "jc_match_id": "m1", "reason": DROP_NOT_LATEST},
+            {"sid": "s1", "jc_match_id": "m3", "reason": DROP_NOT_LATEST},
+        ]
+        assert audit["dup_sid_dropped_total"] == 2
+    finally:
+        con.close()
+
+
+def test_duplicate_sid_dropped_audit_is_bounded(tmp_path: Path) -> None:
+    """被丢弃认领的留名有界（最多 DUP_SID_DROPPED_LIMIT 条），总数不截断。"""
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE TABLE fixture_universe (sid VARCHAR, kickoff TIMESTAMP)")
+        con.execute(
+            """
+            CREATE TABLE jc_sp_change_event (
+                match_id VARCHAR, playtype VARCHAR, outcome VARCHAR, goal_line DOUBLE,
+                published_at TIMESTAMP WITH TIME ZONE,
+                observed_at TIMESTAMP WITH TIME ZONE,
+                source_order INTEGER, odds_h DOUBLE, odds_d DOUBLE, odds_a DOUBLE,
+                sp DOUBLE, kickoff TIMESTAMP WITH TIME ZONE, league VARCHAR)
+            """
+        )
+        n = DUP_SID_DROPPED_LIMIT + 11
+        rows: list[tuple[str, str, str, str, object]] = []
+        for i in range(n):
+            sid, strong, weak = f"s{i:03d}", f"m{i:03d}", f"w{i:03d}"
+            con.execute(
+                "INSERT INTO fixture_universe VALUES (?, ?)",
+                [sid, datetime(2023, 9, 1, 18, 0)],
+            )
+            for mid, offset_min in ((strong, -30), (weak, -5)):
+                con.execute(
+                    "INSERT INTO jc_sp_change_event VALUES"
+                    " (?, 'hhad', NULL, -1.0, ?, NULL, 0, 2.50, 3.10, 2.80,"
+                    " NULL, NULL, '英超')",
+                    [
+                        mid,
+                        datetime.fromtimestamp(
+                            (KICKOFF_MS + offset_min * 60_000) / 1000, tz=UTC
+                        ),
+                    ],
+                )
+            rows.append((strong, sid, "tier1", "ok", {}))
+            rows.append((weak, sid, "tier2", "ok", {"league_free": True}))
+        bridge = _claims_db(tmp_path / "bounded.db", rows)
+        face, mid_of_sid, audit = build_jc_hhad_face_full(con, bridge)
+        assert len(face) == n
+        assert all(mid_of_sid[sid].startswith("m") for sid in face)  # 强认领全胜
+        assert audit["dup_sid_dropped_total"] == n
+        assert len(audit["dup_sid_dropped"]) == DUP_SID_DROPPED_LIMIT
+        assert {entry["reason"] for entry in audit["dup_sid_dropped"]} == {
+            DROP_WEAK_CLAIM
+        }
+        assert audit["dup_sid_dropped"][0] == {
+            "sid": "s000",
+            "jc_match_id": "w000",
+            "reason": DROP_WEAK_CLAIM,
+        }
+    finally:
+        con.close()

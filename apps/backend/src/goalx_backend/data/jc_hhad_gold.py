@@ -47,7 +47,9 @@ from goalx_backend.data.jc_srct_identity import (
 from goalx_backend.data.silver import write_dataset_meta, write_partition
 from goalx_backend.db import utc_now_iso
 
-GOLD_JC_HHAD_VERSION = "jc_hhad_gold_v2"  # 批 5：读口切目录 v3 strict（v1 桥冻结退役）
+#: v3=开球回退轻量赛程（只在 day_catalog 的场可入 gold）+ 重复 sid 决胜先剔
+#: 弱认领并逐条留名；v2=批 5 读口切目录 strict（v1 桥冻结退役）
+GOLD_JC_HHAD_VERSION = "jc_hhad_gold_v3"
 
 #: 面全列（schema 单一事实源；五特征名源=JC_HHAD_FEATURE_KEYS）
 JC_HHAD_GOLD_SCHEMA = pa.schema(
@@ -112,12 +114,13 @@ def build_jc_hhad_gold(
     """
     全量重算并物化 JC hhad gold 面（幂等；确定性排序 → 字节级一致）。
 
-    输入=桥面（tier1/2/4）+ fixture kickoff + bronze singleList；报告含
-    face_digest/覆盖账（gold _meta 与 CLI stdout 同源）。
+    输入=桥面（tier1/2/4）+ kickoff（fixture_universe，缺席回退轻量赛程
+    day_catalog）+ bronze singleList；报告含 face_digest/覆盖账（gold _meta
+    与 CLI stdout 同源）。
     """
     built_at = utc_now_iso()
     face, mid_of_sid, audit = build_jc_hhad_face_full(duck_con, bridge_path)
-    kickoffs = load_kickoffs(duck_con)
+    kickoffs = load_kickoffs(duck_con, fallback_sids=face)
     flags = load_single_flags(store)
     rows: list[dict[str, object]] = []
     n_single = 0
@@ -148,7 +151,7 @@ def build_jc_hhad_gold(
     write_partition(root / "all", rows, JC_HHAD_GOLD_SCHEMA)
     report: dict[str, object] = {
         "gold_version": GOLD_JC_HHAD_VERSION,
-        "bridge_face": FACE_VERSION_V2,  # 版本链：准入面=目录 v3 strict
+        "bridge_face": FACE_VERSION_V2,  # 版本链：准入面=目录面的当前版本（strict 闸）
         "built_at": built_at,
         "rows": len(rows),
         "face_digest": face_digest(face),

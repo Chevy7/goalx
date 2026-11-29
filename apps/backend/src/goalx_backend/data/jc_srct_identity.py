@@ -25,6 +25,15 @@ fixture_universe（49,239 场）的确定性身份桥——④赔率序列族跨
   赫塔费/赫塔菲、巴黎圣日尔曼/巴黎圣日耳曼的跨源异形），回放再走①②键。
   收获快照在回放前冻结（回放链接不反哺），单轮即定、序无关。
 
+v9 两道跨赛事防线（spec 票 02）：①**中立场反向探针**——前向名字键落空时按
+(客, 主, 日) 查（杯赛决赛中立场「主队(中)」等源T 登记成主客互倒的场），
+须联赛门佐证且唯一、位移 ≤ ``REVERSED_PROBE_MAX_DRIFT_DAYS`` 才落链
+（``meta.reversed_neutral``，不收获别名，strict 须换向比分相符）；②**兜底的
+开球纪元门**——league_free 兜底的唯一候选开球日距末次变价 >
+``LEAGUE_FREE_MAX_DRIFT_DAYS`` 天即不落链，挂 ``league_free_epoch_conflict``
+（ambiguous，候选 sid 入 meta，进裁决队列）。已证错链形态：杯赛官方 ID 挂到
+同对阵同比分的联赛场。
+
 比分对账 = report-only 审计（非准入键）：JC ``sectionsNo999`` 终场比分 ×
 源T goals 逐链标记 ``score_check``——JC 台账有未结算占位（0:0 簇）与改判
 差异（判负改比分），不能作门；账面 per-tier mismatch 率是错链透镜。
@@ -77,6 +86,11 @@ from loguru import logger
 
 from goalx_backend.data import mapping, silver
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.leagues import RAW_LABEL_TO_SCOPE
+
+# 站内中文名规范化（剥「(中)」场地标记 + 受控别名）的属主是 srct_identity；
+# 本模块只读复用，不另立一份（两处口径分叉=身份判定的隐性裂缝）
+from goalx_backend.data.srct_identity import ZH_NAME_MARKER_SUFFIX, canonical_zh_name
 from goalx_backend.db import atomic, utc_now_iso
 
 DuckCon = duckdb.DuckDBPyConnection
@@ -94,8 +108,11 @@ FACE_VERSION = "jc_srct_identity_v1"
 #: 同向身份×反向比分=分歧 ``score_reversed``、身份对不上方向
 #: ``orientation_unknown``，不再用比分反推换向）；v8=续修裁决 2（人工方向裁决
 #: ``catalog_orientation`` 入面——名字判不出的换向经 confirm 按换向归一，
-#: 与行自身证据矛盾的不施加并标 ``orientation_conflict``）
-FACE_VERSION_V2 = "jc_srct_catalog_v8"
+#: 与行自身证据矛盾的不施加并标 ``orientation_conflict``）；v9=中立场反向
+#: 探针（主客互倒+联赛门佐证的链 ``meta.reversed_neutral``）+ league_free
+#: 兜底的开球纪元门（候选开球日距末次变价 > ``LEAGUE_FREE_MAX_DRIFT_DAYS``
+#: 天不落链，挂 ``league_free_epoch_conflict``）
+FACE_VERSION_V2 = "jc_srct_catalog_v9"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -237,6 +254,24 @@ CAUSE_AMBIGUOUS = "ambiguous_candidates"
 CAUSE_LEAGUE_ABSENT = "league_absent"
 CAUSE_LEAGUE_DAY_EMPTY = "league_day_empty"
 CAUSE_NAME_UNRESOLVED = "name_unresolved"
+#: league_free 兜底被开球纪元门拦下（status=ambiguous，候选在 meta.candidates）
+CAUSE_LEAGUE_FREE_EPOCH_CONFLICT = "league_free_epoch_conflict"
+
+#: league_free 兜底的开球纪元门（天）：候选开球日 − 末次变价日超过它就不落链。
+#: 依据=真树 2026-11-29 只读普查：499 条兜底链里 495 条 drift∈{0,1}（0 天 156、
+#: 1 天 339——北京凌晨开球的场停售在前一晚），另 4 条 drift∈{2,3,4} 待核；
+#: 已证错链 104510（英联赛杯场挂到 4 天后的英超场，两场同比分 0:3）落在界外。
+#: 跨赛事兜底缺联赛腿，正常的「停售日→开球日」关系是它仅剩的时间佐证
+LEAGUE_FREE_MAX_DRIFT_DAYS = 1
+
+#: 反向探针认的最大位移（天）：与兜底同一口径——探针缺的是「同向」这条腿，
+#: 只信正常停售→开球纪元内的互倒行。窗拍里更远的互倒行（两回合制淘汰赛的
+#: 次回合：同对阵、主客互换、一周内）在首回合缺页时会被误当本场，此界把它
+#: 挡在探针外（落到原有 miss/兜底分支）
+REVERSED_PROBE_MAX_DRIFT_DAYS = LEAGUE_FREE_MAX_DRIFT_DAYS
+
+#: meta 键：反向探针落的链（JC 主客与源T 互倒 + 联赛门佐证）
+META_REVERSED_NEUTRAL = "reversed_neutral"
 
 #: 降级原因（报告 ``degraded`` 的取值）：调用方与测试引用常量，不抄字面量。
 #: 三道护栏都是「输入读空 ∧ 旧面非空」；桥缺席那一道与运行面同步、核验同一措辞
@@ -338,6 +373,10 @@ class UniverseIndex:
         # 空表零行为变化。来源=jc_srct_manual_variants（LLM 判读高置信
         # 名对的持久供给，ADR-0013 别名属主写入）
         self.aliases: dict[str, set[str]] = {}
+        # 中立场行的去标记键 (plain_home, plain_away, day) → sid（v9）：名字带
+        # 「(中)」的行另登记一把。**只供反向探针读**（pair_hits_reversed）——
+        # 前向 pair_hits / pair_hits_exact 不看这里，既有前向查找语义不变
+        self.by_neutral_pair_day: dict[tuple[str, str, str], list[str]] = {}
 
     @classmethod
     def build(cls, rows: Iterator[UniverseMatch]) -> UniverseIndex:
@@ -360,7 +399,11 @@ class UniverseIndex:
         return index
 
     def absorb_full(self, rows: Iterator[UniverseMatch]) -> None:
-        """全量层：sid 面值 + (主,客,日) pair 键（重复 sid 首行胜出）。"""
+        """
+        全量层：sid 面值 + (主,客,日) pair 键（重复 sid 首行胜出）。
+
+        v9：主或客名带「(中)」的行另登记去标记键（原键保留）。
+        """
         for row in rows:
             self.by_sid.setdefault(row.sid, row)
             if row.kickoff_day is None:
@@ -368,6 +411,17 @@ class UniverseIndex:
             self.by_pair_day.setdefault(
                 (row.home, row.away, row.kickoff_day), []
             ).append(row.sid)
+            if row.home.endswith(ZH_NAME_MARKER_SUFFIX) or row.away.endswith(
+                ZH_NAME_MARKER_SUFFIX
+            ):
+                self.by_neutral_pair_day.setdefault(
+                    (
+                        canonical_zh_name(row.home),
+                        canonical_zh_name(row.away),
+                        row.kickoff_day,
+                    ),
+                    [],
+                ).append(row.sid)
 
     def absorb_scoped(self, rows: Iterable[UniverseMatch]) -> None:
         """词表层：联赛门键 + 当季名词典（derive/挂因专用）。"""
@@ -408,6 +462,35 @@ class UniverseIndex:
         return [
             sid for day in days for sid in self.by_pair_day.get((home, away, day), [])
         ]
+
+    def pair_hits_reversed(
+        self, home: str, away: str, days: tuple[str, ...]
+    ) -> list[str]:
+        """
+        (主,客) 对**互倒**后在日集内的全部 sid：查 (客, 主, 日)（v9）。
+
+        命中两处：登记成主客互倒的普通行（原键即 (客,主,日)）与中立场行
+        （「主队(中)」）的去标记键。别名展开与 :meth:`pair_hits` 同构
+        （客名组配主位、主名组配客位），sid 去重保序。**只读不裁决**——
+        联赛门与唯一性由调用方（反向探针）把关。
+        """
+        homes = (away, *sorted(self.aliases.get(away, ())))
+        aways = (home, *sorted(self.aliases.get(home, ())))
+        seen: set[str] = set()
+        out: list[str] = []
+        for h in homes:
+            for a in aways:
+                for day in days:
+                    key = (h, a, day)
+                    for bucket in (
+                        self.by_pair_day.get(key, ()),
+                        self.by_neutral_pair_day.get(key, ()),
+                    ):
+                        for sid in bucket:
+                            if sid not in seen:
+                                seen.add(sid)
+                                out.append(sid)
+        return out
 
     def anchor_hits(
         self, league: str, days: tuple[str, ...], *, home: str, away: str
@@ -462,6 +545,15 @@ def _window_days(last_change: str) -> tuple[str, ...]:
         (start + timedelta(days=offset)).isoformat()
         for offset in range(WINDOW_MAX_DRIFT_DAYS + 1)
     )
+
+
+def _drift_days(match: JcMatch, target: UniverseMatch) -> int | None:
+    """开球日 − 末次变价日（天；源T 行无开球日=None——进不了名字键，防御）。"""
+    if target.kickoff_day is None:
+        return None
+    return (
+        date.fromisoformat(target.kickoff_day) - date.fromisoformat(match.last_change)
+    ).days
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -672,6 +764,8 @@ class LinkOutcome:
     cause: str | None = None
     context: tuple[str, ...] = ()
     meta_extra: dict[str, Any] = field(default_factory=dict)
+    #: 链由反向探针落下（主客互倒）——不进别名收获，strict 须结算比分佐证
+    reversed: bool = False
 
 
 class _Resolver:
@@ -727,6 +821,10 @@ class _Resolver:
         命中——别名唯一命中但联赛门不佐证时同名跨俱乐部会过并（独立=竞技
         族实测），落候选不落链；别名腿命中的链 meta 留 ``alias_matched``
         旗，strict 门须结算比分佐证（story 7：别名不得自证入严格消费）。
+
+        v9：前向不恰为联赛门内唯一（含零命中）时先过**反向探针**
+        （:meth:`_probe_reversed`），探针无唯一命中才走兜底/歧义分支；
+        兜底另过开球纪元门（``LEAGUE_FREE_MAX_DRIFT_DAYS``）。
         """
         index = self._index
         day = (match.last_change,)
@@ -736,6 +834,10 @@ class _Resolver:
         ):
             hits = index.pair_hits(match.home, match.away, days)
             if not hits:
+                # 前向零命中也过探针：中立场行的前向名字键落空是常态
+                probe = self._probe_reversed(match, days, method)
+                if probe is not None:
+                    return probe
                 continue
             exact_hits = set(index.pair_hits_exact(match.home, match.away, days))
             scoped = [
@@ -746,26 +848,83 @@ class _Resolver:
                 return LinkOutcome(
                     STATUS_LINKED, sid=scoped[0], method=method, meta_extra=extra
                 )
-            if len(hits) == 1:
-                if hits[0] in exact_hits:
+            return self._unscoped(match, days, method, hits, exact_hits)
+        return LinkOutcome(STATUS_MISS)
+
+    def _probe_reversed(
+        self, match: JcMatch, days: tuple[str, ...], method: str
+    ) -> LinkOutcome | None:
+        """
+        中立场反向探针（v9）：JC (主,客) 互倒后同日集/窗内查源T 行。
+
+        同一对队同一比赛日只有一场比赛——源T 把它登记成主客互倒（杯赛决赛
+        中立场「主队(中)」等）时前向名字键落空。落链须**联赛门佐证且唯一**，
+        且位移在正常停售→开球纪元内（``REVERSED_PROBE_MAX_DRIFT_DAYS``）；
+        没有唯一命中返回 None，由调用方走原有分支（兜底不得产生反向链）。
+        method 按拍取名（name_day / name_window）。
+        """
+        index = self._index
+        scoped: list[str] = []
+        for sid in index.pair_hits_reversed(match.home, match.away, days):
+            target = index.by_sid[sid]
+            drift = _drift_days(match, target)
+            if (
+                target.league not in match.league_targets
+                or drift is None
+                or drift > REVERSED_PROBE_MAX_DRIFT_DAYS
+            ):
+                continue
+            if sid not in scoped:
+                scoped.append(sid)
+        if len(scoped) != 1:
+            return None
+        return LinkOutcome(
+            STATUS_LINKED,
+            sid=scoped[0],
+            method=method,
+            meta_extra={META_REVERSED_NEUTRAL: True},
+            reversed=True,
+        )
+
+    def _unscoped(
+        self,
+        match: JcMatch,
+        days: tuple[str, ...],
+        method: str,
+        hits: list[str],
+        exact_hits: set[str],
+    ) -> LinkOutcome:
+        """前向有命中但联赛门内不唯一：反向探针 → league_free 兜底 → 歧义。"""
+        probe = self._probe_reversed(match, days, method)
+        if probe is not None:
+            return probe
+        if len(hits) == 1:
+            if hits[0] in exact_hits:
+                drift = _drift_days(match, self._index.by_sid[hits[0]])
+                if drift is not None and drift > LEAGUE_FREE_MAX_DRIFT_DAYS:
+                    # 开球纪元门：跨赛事兜底只认正常停售→开球关系的候选
                     return LinkOutcome(
-                        STATUS_LINKED,
-                        sid=hits[0],
-                        method=method,
-                        meta_extra={"league_free": True},
+                        STATUS_AMBIGUOUS,
+                        candidates=(hits[0],),
+                        cause=CAUSE_LEAGUE_FREE_EPOCH_CONFLICT,
                     )
-                # F3：别名腿唯一命中+联赛门空——同名异俱乐部的过并防线
                 return LinkOutcome(
-                    STATUS_AMBIGUOUS,
-                    candidates=(hits[0],),
-                    cause=CAUSE_AMBIGUOUS,
+                    STATUS_LINKED,
+                    sid=hits[0],
+                    method=method,
+                    meta_extra={"league_free": True},
                 )
+            # F3：别名腿唯一命中+联赛门空——同名异俱乐部的过并防线
             return LinkOutcome(
                 STATUS_AMBIGUOUS,
-                candidates=tuple(sorted(set(hits))),
+                candidates=(hits[0],),
                 cause=CAUSE_AMBIGUOUS,
             )
-        return LinkOutcome(STATUS_MISS)
+        return LinkOutcome(
+            STATUS_AMBIGUOUS,
+            candidates=tuple(sorted(set(hits))),
+            cause=CAUSE_AMBIGUOUS,
+        )
 
     def derive(self, match: JcMatch) -> LinkOutcome:
         """
@@ -884,20 +1043,26 @@ def orientation_of(
     只锚主队或客队，另一侧名字对不上仍是同向——同一支队不会同时是本场
     对手）；同向与互倒证据同时出现、或两侧都对不上（人工强制链、名字无
     变体关系）= 无法判定。
+
+    比较前双侧名字都过站内规范化（``canonical_zh_name``：剥「(中)」场地
+    标记 + 受控别名）——中立场行「主队(中)」的标记不是球队身份，带着它比
+    会把同一家俱乐部判成对不上。
     """
     teams = harvest or {}
     home_ids = {
-        match.home,
+        canonical_zh_name(match.home),
         *manual.get(match.home, ()),
         *teams.get(match.home_team_id, {}).get(match.home, ()),
     }
     away_ids = {
-        match.away,
+        canonical_zh_name(match.away),
         *manual.get(match.away, ()),
         *teams.get(match.away_team_id, {}).get(match.away, ()),
     }
-    same = target.home in home_ids or target.away in away_ids
-    reversed_ = target.away in home_ids or target.home in away_ids
+    target_home = canonical_zh_name(target.home)
+    target_away = canonical_zh_name(target.away)
+    same = target_home in home_ids or target_away in away_ids
+    reversed_ = target_away in home_ids or target_home in away_ids
     if same == reversed_:
         return ORIENTATION_UNKNOWN
     return ORIENTATION_SAME if same else ORIENTATION_REVERSED
@@ -1020,6 +1185,26 @@ def _orient(
     )
 
 
+def _epoch_candidate_notes(
+    index: UniverseIndex, match: JcMatch, sids: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """开球纪元门拦下的候选证据行（sid / 源T 联赛 / 开球日 / 位移天数）。"""
+    notes: list[dict[str, Any]] = []
+    for sid in sids:
+        target = index.by_sid.get(sid)
+        if target is None:
+            continue
+        notes.append(
+            {
+                "sid": sid,
+                "league_srct": target.league,
+                "kickoff_date": target.kickoff_day,
+                "drift_days": _drift_days(match, target),
+            }
+        )
+    return notes
+
+
 def _face_row(
     match: JcMatch,
     index: UniverseIndex,
@@ -1063,6 +1248,12 @@ def _face_row(
                     meta["context_candidates"] = context
         elif status == STATUS_AMBIGUOUS:
             meta["candidates"] = list(outcome.candidates)
+            if cause == CAUSE_LEAGUE_FREE_EPOCH_CONFLICT:
+                # 候选行不带 sid/开球列（候选不得产生标准开球）——证据入 meta，
+                # 裁决队列据此直接出证，不必回查 universe
+                meta["epoch_conflict"] = _epoch_candidate_notes(
+                    index, match, outcome.candidates
+                )
     return (
         match.match_id,
         outcome.sid,
@@ -1280,11 +1471,15 @@ def _resolve_all(resolver: _Resolver, face: list[JcMatch]) -> dict[str, LinkOutc
     ③的收获在④前冻结——回放链接不反哺变体组，单轮即定。收获含派生链
     （tier3/4 一体）：循环自证的防线不在收获层而在 v2 的 strict 闸——
     派生别名（含其回放）未经结算比分独立佐证永不进严格消费（story 7）。
+
+    反向探针链**不收获别名**（v9）：链上 JC 名对位的是源T 的客位，按
+    (teamId, 名) 摊平收获会把对手记成这支队的名变体——一条中立场链毒化
+    整个回放面。
     """
     outcomes: dict[str, LinkOutcome] = {}
     for match in face:  # face 已按 match_id 排序（确定性）
         outcome = resolver.resolve(match)
-        if outcome.status == STATUS_LINKED:
+        if outcome.status == STATUS_LINKED and not outcome.reversed:
             resolver.note_link(match, outcome.sid or "", outcome.method or "")
         outcomes[match.match_id] = outcome
     for match in face:
@@ -1651,6 +1846,7 @@ def _strict_flag(
     *,
     league_free: bool = False,
     alias_matched: bool = False,
+    reversed_neutral: bool = False,
 ) -> int:
     """
     严格消费资格判定（spec §一：跨赛事兜底与派生链须独立佐证）。
@@ -1659,10 +1855,16 @@ def _strict_flag(
     兜底（跨赛事兜底——联赛腿缺席）与 tier3/4 派生链须结算比分相符
     （独立佐证——比分与队名证据正交）。v10 correctness F4：**别名腿命中**
     的 tier1/2 同须比分佐证——手动变体是外部映射不是双侧直证，未佐证
-    不得自证入严格消费（story 7）。miss/ambiguous 不适用（调用方置
-    NULL）。
+    不得自证入严格消费（story 7）。v9：**反向探针链**同须比分佐证——名字
+    对位的是互倒方向，主客归属只有换向对账能证。miss/ambiguous 不适用
+    （调用方置 NULL）。
     """
-    if tier in ("tier1", "tier2") and not league_free and not alias_matched:
+    if (
+        tier in ("tier1", "tier2")
+        and not league_free
+        and not alias_matched
+        and not reversed_neutral
+    ):
         return 1
     return 1 if score_check == "ok" else 0
 
@@ -1956,6 +2158,7 @@ def _forced_outcome(adj: sqlite3.Row) -> LinkOutcome:
 #: 随链撤除一并剥除的方向标记（撤掉的链不得再带着方向/换向的结论）
 _ORIENTATION_META_KEYS = (
     "league_free",
+    META_REVERSED_NEUTRAL,
     "orientation_swap",
     "orientation_unknown",
     "score_reversed",
@@ -2073,11 +2276,13 @@ def _row_with_rulings(
     # score_check(15), meta(16), built_at(17) → strict 插在 score_check 后
     strict: int | None = None
     if outcome.status == STATUS_LINKED:
+        extra = outcome.meta_extra or {}
         strict = _strict_flag(
             row[12],  # tier
             row[15],  # score_check
-            league_free=bool((outcome.meta_extra or {}).get("league_free")),
-            alias_matched=bool((outcome.meta_extra or {}).get("alias_matched")),
+            league_free=bool(extra.get("league_free")),
+            alias_matched=bool(extra.get("alias_matched")),
+            reversed_neutral=outcome.reversed,
         )
     if adj is not None:
         before = (row, strict)
@@ -2752,12 +2957,178 @@ def catalog_reconcile_report(
     }
 
 
+# ---------------------------------------------------------------------------
+# 跨赛事兜底普查（v9，spec 票 02）：高风险官方 ID 的只读读口
+#
+
+#: 普查 verdict（每行一个）
+CENSUS_SAME_COMPETITION_LABEL = "same_competition_label"
+CENSUS_STAGE_OR_FAMILY = "stage_or_family"
+CENSUS_EPOCH_CONFLICT = "epoch_conflict"
+CENSUS_REVERSED_NEUTRAL = "reversed_neutral"
+CENSUS_VERDICTS: tuple[str, ...] = (
+    CENSUS_SAME_COMPETITION_LABEL,
+    CENSUS_STAGE_OR_FAMILY,
+    CENSUS_EPOCH_CONFLICT,
+    CENSUS_REVERSED_NEUTRAL,
+)
+
+#: 普查 risks（可叠加）
+CENSUS_RISK_DUAL_CLAIM = "dual_claim"
+CENSUS_RISK_SCORE_CONFLICT = "score_conflict"
+CENSUS_RISKS: tuple[str, ...] = (CENSUS_RISK_DUAL_CLAIM, CENSUS_RISK_SCORE_CONFLICT)
+
+_CENSUS_LINKED_SQL = """
+SELECT jc_match_id, sid, league_jc, league_srct, season, method, tier, status,
+       strict, score_check, last_change_date, kickoff_date, meta
+FROM jc_srct_catalog
+WHERE status = 'linked' AND sid IS NOT NULL
+ORDER BY jc_match_id
+"""
+
+
+def same_competition_label(league_jc: str, league_srct: str) -> bool:
+    """
+    源T 联赛标签是否就是 JC 联赛的目标标签。
+
+    先看 ``league_targets``，再看 ``leagues.SCOPE_RAW_LABELS`` 的同义归一
+    （日页原始标签 ↔ scope 名，如 瑞典超 ↔ 瑞超）——归一后同名算同赛事。
+    """
+    targets = league_targets(league_jc)
+    if league_srct in targets:
+        return True
+    folded = {RAW_LABEL_TO_SCOPE.get(label, label) for label in (*targets, league_jc)}
+    return RAW_LABEL_TO_SCOPE.get(league_srct, league_srct) in folded
+
+
+def _census_verdict(
+    *,
+    league_free: bool,
+    reversed_neutral: bool,
+    drift_days: int | None,
+    league_jc: str,
+    league_srct: str,
+) -> str:
+    """
+    普查行的 verdict。
+
+    归类序：反向探针链 → 纪元冲突（仅 league_free 行：联赛门内的窗内位移
+    合法，``WINDOW_MAX_DRIFT_DAYS`` 本就到 7 天）→ 同赛事标签 → 阶段/同族
+    （词表外但位移正常，待阶段证据）。
+    """
+    if reversed_neutral:
+        return CENSUS_REVERSED_NEUTRAL
+    if (
+        league_free
+        and drift_days is not None
+        and drift_days > LEAGUE_FREE_MAX_DRIFT_DAYS
+    ):
+        return CENSUS_EPOCH_CONFLICT
+    if same_competition_label(league_jc, league_srct):
+        return CENSUS_SAME_COMPETITION_LABEL
+    return CENSUS_STAGE_OR_FAMILY
+
+
+def league_free_census(rconn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """
+    高风险官方 ID 普查（只读；每个官方 ID 一行，按 jc_match_id 定序）。
+
+    来源的并集：``meta.league_free`` 已链（跨赛事兜底）/ ``meta.reversed_neutral``
+    已链（v9 反向探针——新机制，全量可复核）/ 同一 sid 被多个官方 ID 认领 /
+    ``strict=1`` 且 ``score_check='mismatch'``。行带位移天数（开球日 −
+    末次变价日）、方向旗、叠加的 risks 与一个 verdict（:func:`_census_verdict`）。
+    开球纪元门拦下的行是 ambiguous、不带 sid，不在本读口——它们在裁决队列
+    ``league_free_epoch_review`` 族出证。
+    """
+    linked = rconn.execute(_CENSUS_LINKED_SQL).fetchall()
+    claims: dict[str, int] = {}
+    for row in linked:
+        sid = str(row["sid"])
+        claims[sid] = claims.get(sid, 0) + 1
+    census: list[dict[str, Any]] = []
+    for row in linked:
+        meta = _as_dict(json.loads(str(row["meta"]) or "{}"))
+        league_free = bool(meta.get("league_free"))
+        reversed_neutral = bool(meta.get(META_REVERSED_NEUTRAL))
+        dual_claim = claims[str(row["sid"])] > 1
+        score_conflict = row["strict"] == 1 and row["score_check"] == "mismatch"
+        if not (league_free or reversed_neutral or dual_claim or score_conflict):
+            continue
+        drift_days: int | None = None
+        if row["kickoff_date"] and row["last_change_date"]:
+            drift_days = (
+                date.fromisoformat(str(row["kickoff_date"]))
+                - date.fromisoformat(str(row["last_change_date"]))
+            ).days
+        league_jc, league_srct = str(row["league_jc"]), str(row["league_srct"])
+        census.append(
+            {
+                "jc_match_id": str(row["jc_match_id"]),
+                "sid": str(row["sid"]),
+                "league_jc": league_jc,
+                "league_srct": league_srct,
+                "season": row["season"],
+                "method": row["method"],
+                "tier": row["tier"],
+                "status": row["status"],
+                "strict": row["strict"],
+                "score_check": row["score_check"],
+                "last_change_date": row["last_change_date"],
+                "kickoff_date": row["kickoff_date"],
+                "drift_days": drift_days,
+                "orientation": {
+                    "swap": bool(meta.get("orientation_swap")),
+                    "unknown": bool(meta.get("orientation_unknown")),
+                },
+                "risks": tuple(
+                    tag
+                    for tag, flagged in (
+                        (CENSUS_RISK_DUAL_CLAIM, dual_claim),
+                        (CENSUS_RISK_SCORE_CONFLICT, score_conflict),
+                    )
+                    if flagged
+                ),
+                "verdict": _census_verdict(
+                    league_free=league_free,
+                    reversed_neutral=reversed_neutral,
+                    drift_days=drift_days,
+                    league_jc=league_jc,
+                    league_srct=league_srct,
+                ),
+            }
+        )
+    return census
+
+
+def league_free_census_summary(census: list[dict[str, Any]]) -> dict[str, Any]:
+    """普查计数：行数 + 按 verdict + 按 risks（带多个 risks 的行各计一次）。"""
+    by_verdict: dict[str, int] = dict.fromkeys(CENSUS_VERDICTS, 0)
+    by_risks: dict[str, int] = dict.fromkeys(CENSUS_RISKS, 0)
+    for row in census:
+        by_verdict[str(row["verdict"])] += 1
+        for tag in row["risks"]:
+            by_risks[str(tag)] += 1
+    return {"rows": len(census), "by_verdict": by_verdict, "by_risks": by_risks}
+
+
 __all__ = [
+    "CAUSE_LEAGUE_FREE_EPOCH_CONFLICT",
+    "CENSUS_EPOCH_CONFLICT",
+    "CENSUS_REVERSED_NEUTRAL",
+    "CENSUS_RISKS",
+    "CENSUS_RISK_DUAL_CLAIM",
+    "CENSUS_RISK_SCORE_CONFLICT",
+    "CENSUS_SAME_COMPETITION_LABEL",
+    "CENSUS_STAGE_OR_FAMILY",
+    "CENSUS_VERDICTS",
     "FACE_VERSION",
     "FACE_VERSION_V2",
     "JC_LEAGUE_TO_CATALOG",
     "JC_LEAGUE_TO_SCOPE",
     "JLEAGUE_PINS",
+    "LEAGUE_FREE_MAX_DRIFT_DAYS",
+    "META_REVERSED_NEUTRAL",
+    "REVERSED_PROBE_MAX_DRIFT_DAYS",
     "WINDOW_MAX_DRIFT_DAYS",
     "JcMatch",
     "LinkOutcome",
@@ -2767,6 +3138,8 @@ __all__ = [
     "catalog_detail_rows",
     "catalog_face_sids",
     "catalog_reconcile_report",
+    "league_free_census",
+    "league_free_census_summary",
     "league_targets",
     "load_catalog_universe",
     "load_jc_catalog_face",
@@ -2774,5 +3147,6 @@ __all__ = [
     "load_universe",
     "materialize_jc_srct_catalog",
     "materialize_jc_srct_identity",
+    "same_competition_label",
     "season_of",
 ]

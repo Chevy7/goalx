@@ -478,7 +478,8 @@ def test_score_check_orientation_decided_by_team_identity(tmp_path: Path) -> Non
         dates=["2026-04-18"],
         score="0:2",
     )
-    seed_jc(  # 售向互倒（乙队主）记 0:2 = 源 2:0 换向自洽——须人工强制才成链
+    seed_jc(  # 售向互倒（乙队主）记 0:2 = 源 2:0 换向自洽——v9 起反向探针自动成链
+        # （下方另叠人工强制链，行形态走人工口径，终态同为 ok+旗）
         store,
         "800703",
         home="乙队",
@@ -3538,7 +3539,8 @@ def test_orientation_ruling_needs_a_linked_subject_and_counts_rows(
     bridge = names_reversed / "research.db"
     rconn = db.connect_research(bridge)
     ib.materialize_jc_srct_catalog(rconn, store, duck_con)
-    # 名字反序的行只能靠人工强制链入面（强制链本身计一次改行）
+    # v9 起名字反序的行由反向探针自动链入（meta.reversed_neutral）；这里再叠一条
+    # 人工强制链——强制链把 method/tier 改写成人工口径，本身计一次改行
     ib.record_adjudication(
         rconn,
         subject="800062",
@@ -4254,7 +4256,8 @@ def test_adjudication_queue_without_pool_orders_keeps_legacy_shape(
     tmp_path: Path,
 ) -> None:
     """向后兼容：不给 pool_orders（缺省或显式 None）时不评方向，输出形状与
-    接入前一致——仍是旧五个键，冲突条目不带 pool_order。已裁项不再被别族
+    接入前一致——旧五键之外只多恒在的 league_free_epoch_review（v9 开球纪元门
+    的待裁族，本夹具无此行故为空），冲突条目不带 pool_order。已裁项不再被别族
     行遮蔽后复现是四族统一口径带来的唯一行为变化，见遮蔽用例。"""
     from goalx_backend.data import identity_repair
 
@@ -4266,8 +4269,10 @@ def test_adjudication_queue_without_pool_orders_keeps_legacy_shape(
         "settlement_conflict_review",
         "dual_claim_review",
         "gold_pending",
+        "league_free_epoch_review",
         "channel",
     ]
+    assert implicit["league_free_epoch_review"] == []
     assert implicit["settlement_conflict_review"]  # 夹具确有冲突族可比
     for conflict in implicit["settlement_conflict_review"]:
         assert list(conflict) == [
