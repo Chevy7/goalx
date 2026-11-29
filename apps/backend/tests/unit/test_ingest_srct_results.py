@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import duckdb
@@ -19,16 +20,18 @@ KICKOFF_PAST = "2026-09-26T19:00:00+00:00"  # 北京 09-27 03:00（已开赛）
 def seed_universe(
     rows: list[tuple[str, int | None, int | None]],
 ) -> duckdb.DuckDBPyConnection:
-    """内存 duckdb 假 fixture_universe（物化只需 sid+比分）。"""
+    """内存 duckdb 假 fixture_universe（sid+比分+映射投影用的主客/开球三列）。"""
     con = duckdb.connect(":memory:")
     con.execute(
         "CREATE TABLE fixture_universe"
-        " (sid VARCHAR, home_goals SMALLINT, away_goals SMALLINT)"
+        " (sid VARCHAR, home_goals SMALLINT, away_goals SMALLINT,"
+        " home VARCHAR, away VARCHAR, kickoff TIMESTAMP)"
     )
     for sid, home_goals, away_goals in rows:
         con.execute(
-            "INSERT INTO fixture_universe VALUES (?, ?, ?)",
-            [sid, home_goals, away_goals],
+            "INSERT INTO fixture_universe VALUES (?, ?, ?, '主队英超', '客队英超',"
+            " ?::TIMESTAMP)",
+            [sid, home_goals, away_goals, "2026-09-27 03:00:00"],
         )
     return con
 
@@ -54,10 +57,25 @@ def seed_pending_fixture(
             INSERT INTO source_match_links
                 (fixture_id, source, source_match_id, method, status, meta, mapped_at,
                     confirmed_at)
-            VALUES (?, 'srct', ?, 'primary_key', 'linked', '{}',
+            VALUES (?, 'srct', ?, 'primary_key', 'linked', ?,
                 '2026-09-27T00:00:00Z', '2026-09-27T00:00:00Z')
             """,
-            (fixture_id, sid),
+            (
+                fixture_id,
+                sid,
+                json.dumps(
+                    {
+                        "method": "primary_key",
+                        "confirmed_facts": [
+                            "主队英超",
+                            "客队英超",
+                            "2026-09-27T03:00:00",
+                            home,
+                            away,
+                        ],
+                    }
+                ),
+            ),
         )
         db.commit()
     return fixture_id

@@ -102,6 +102,12 @@ KICKOFF_ALIGN_MAX_DRIFT_SECONDS = 12 * 3600
 #: 链 meta 里的开球冲突标记（校准超限 / 撞自然键唯一约束）——带其一=不可确认
 _KICKOFF_CONFLICT_KEYS = ("kickoff_conflict_seconds", "kickoff_conflict_unique")
 
+
+def has_kickoff_conflict(meta: MappingABC[str, Any]) -> bool:
+    """链 meta 是否带开球冲突标记（校准超限 / 撞自然键唯一约束之一）。"""
+    return any(key in meta for key in _KICKOFF_CONFLICT_KEYS)
+
+
 # live（当期班）命中硬门：① 名+日不含开球，须另行开球校验；越界=改期/错档
 # 不入链（odds-read-switch 票 01 不变量；universe 链不受此门，两步法② 本就
 # 开球精确，① 历史面同名同日按票 77 口径信任）
@@ -170,7 +176,7 @@ def identity_of(row: sqlite3.Row | None, as_of: str | None) -> SrctIdentity:
     meta = load_meta(row["meta"])
     if meta.get("score_check") == "mismatch":
         return SrctIdentity(STATE_REJECTED, reason="score_mismatch")
-    if any(key in meta for key in _KICKOFF_CONFLICT_KEYS):
+    if has_kickoff_conflict(meta):
         reason = "kickoff_conflict"
     elif str(row["method"]) == METHOD_KICKOFF_EXACT:
         reason = "single_side"
@@ -814,7 +820,7 @@ def _align_confirmed_kickoff(
         conn, int(row["fixture_id"]), universe.kickoff_bj, str(row["kickoff_utc"]), meta
     ):
         stats.kickoff_aligned += 1
-    if "kickoff_conflict_seconds" in meta or "kickoff_conflict_unique" in meta:
+    if has_kickoff_conflict(meta):
         stats.kickoff_conflicts += 1
         return False
     return True
@@ -1035,7 +1041,7 @@ def _sync_manual_link(
         conn, int(row["fixture_id"]), universe.kickoff_bj, str(row["kickoff_utc"]), meta
     ):
         stats.kickoff_aligned += 1
-    if "kickoff_conflict_seconds" in meta or "kickoff_conflict_unique" in meta:
+    if has_kickoff_conflict(meta):
         stats.kickoff_conflicts += 1
 
 
@@ -1747,6 +1753,35 @@ def has_srct_link(conn: sqlite3.Connection, fixture_id: int) -> bool:
     )
 
 
+def source_identity_rows(
+    con: DuckCon, sids: Collection[str]
+) -> dict[str, tuple[str, str, str] | None]:
+    """
+    ``sid`` → 此刻的源侧身份事实 ``(主, 客, 开球)``（行缺席/开球缺=None）。
+
+    形状与 :func:`identity_facts` 的前三项一致，供写入口在两次同步**之间**核对：
+    链确认所依据的源侧对阵已变而同步还没跑，读到的数据同样属于旧身份。
+    视图缺席抛 ``duckdb.Error``，由调用方处置。
+    """
+    out: dict[str, tuple[str, str, str] | None] = {}
+    ordered = sorted(set(sids))
+    for start in range(0, len(ordered), _ID_CHUNK):
+        chunk = ordered[start : start + _ID_CHUNK]
+        placeholders = ", ".join("?" for _ in chunk)
+        for sid, home, away, kickoff in con.execute(
+            f"""
+            SELECT sid, home, away, kickoff FROM fixture_universe
+            WHERE sid IN ({placeholders})
+            """,  # noqa: S608
+            chunk,
+        ).fetchall():
+            row = _universe_row(sid, home, away, kickoff)
+            out[str(sid)] = (
+                (row.home, row.away, row.kickoff_bj.isoformat()) if row else None
+            )
+    return out
+
+
 def identity_versions(
     conn: sqlite3.Connection, fixture_ids: Collection[int]
 ) -> dict[int, tuple[str | None, str | None]]:
@@ -1784,10 +1819,11 @@ def pending_srct_results(
     """
     待出赛果场次（已开赛、无开奖、近 N 天）× 源T 链状态（票 76 物化输入）。
 
-    返回行带 fixture_id/kickoff_utc/主客 canonical 名/联赛与 sid、确认时刻
-    （unlinked/候选场 sid 为 NULL——CorpusScope 外差集与待核链同走 uniform
-    官方兜底通道：批 1 起源T 赛果只从已确认链供给，候选不得写正式赛果；
-    确认时刻是读到的身份版本，落事实前须原样核对——``identity_versions``）。
+    返回行带 fixture_id/kickoff_utc/主客 canonical 名/联赛与 sid、确认时刻、链
+    meta（unlinked/候选场 sid 为 NULL——CorpusScope 外差集与待核链同走 uniform
+    官方兜底通道：批 1 起源T 赛果只从已确认链供给，候选不得写正式赛果；确认
+    时刻是读到的身份版本，落事实前须原样核对——``identity_versions``；meta 里的
+    ``confirmed_facts`` 用来核对源侧事实——``source_identity_rows``）。
     窗口语义与 uniform.candidate_business_dates 同源（票 44 待出推导）。
     """
     floor = (datetime.fromisoformat(now_iso) - timedelta(days=lookback_days)).isoformat(
@@ -1800,7 +1836,8 @@ def pending_srct_results(
                 "       th.canonical_name AS home_name,",
                 "       ta.canonical_name AS away_name,",
                 "       c.name AS competition_name, c.tier AS competition_tier,",
-                "       l.source_match_id AS sid, l.confirmed_at AS confirmed_at",
+                "       l.source_match_id AS sid, l.confirmed_at AS confirmed_at,",
+                "       l.meta AS link_meta, l.method AS link_method",
                 "FROM fixtures f",
                 "JOIN teams th ON th.id = f.home_team_id",
                 "JOIN teams ta ON ta.id = f.away_team_id",
@@ -2150,6 +2187,7 @@ __all__ = [
     "audit_mapping",
     "confirmed_sid_for_fixture_key",
     "confirmed_sid_resolver",
+    "has_kickoff_conflict",
     "has_srct_link",
     "identity_facts",
     "identity_of",
@@ -2164,6 +2202,7 @@ __all__ = [
     "normalize_instant",
     "official_finals_by_fixture",
     "research_sid_for_fixture_key",
+    "source_identity_rows",
     "srct_identity",
     "srct_kickoff_overrides",
     "srct_sid_for_fixture_strict",

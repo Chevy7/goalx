@@ -533,14 +533,11 @@ def replay_audit(
         by_cutoff.setdefault(str(row["cutoff_at"]), []).append(row)
     fetched: dict[int, list[quote_evidence.SnapshotRow]] = {}
     for cutoff_at, group in by_cutoff.items():
+        group_sids = sorted(
+            {sid for sid in (sid_of[id(row)] for row in group) if sid is not None}
+        )
         batch = (
-            quote_evidence.srct_snapshot_rows_bulk(
-                duck_con,
-                sorted(
-                    {sid_of[id(row)] for row in group if sid_of[id(row)] is not None}
-                ),
-                cutoff_at,
-            )
+            quote_evidence.srct_snapshot_rows_bulk(duck_con, group_sids, cutoff_at)
             if duck_con is not None
             else {}
         )

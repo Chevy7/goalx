@@ -1087,3 +1087,61 @@ def test_result_import_drops_stale_score_when_link_changes_underneath(db) -> Non
     assert stats.imported == 1
     assert tuple(stored) == (0, 2, "srct")
     con.close()
+
+
+def test_result_import_skips_a_link_whose_source_pairing_changed(db) -> None:
+    """两次同步之间源侧对阵已改而链还没重核：读到的比分属于旧身份——本轮不落
+    （计 identity_changed），同步把链降回待核后同样不落。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)
+    con.execute("UPDATE fixture_universe SET away = '丙队' WHERE sid = 'true'")
+    stats = srct_results.materialize_results(db, con, now=datetime.fromisoformat(T2))
+    assert (stats.imported, stats.identity_changed) == (0, 1)
+    assert (
+        db.execute(
+            "SELECT count(*) FROM draw_results WHERE fixture_id = ?", (fid,)
+        ).fetchone()[0]
+        == 0
+    )
+    sync(db, con, now=T1)  # 同步重核：降回待核，待出面里不再有它
+    stats = srct_results.materialize_results(db, con, now=datetime.fromisoformat(T2))
+    assert (stats.imported, stats.identity_changed, stats.linked) == (0, 0, 0)
+    con.close()
+
+
+def test_result_import_gives_up_after_repeated_relinks(db) -> None:
+    """读后并发改链一轮一换：至多重取三轮，仍变就留给下一拍，不落任何比分。"""
+    fid = seed_fixture(db)
+    mapping.link_fixture_sid(db, fid, "S0", method="manual", now=T0)
+    db.commit()
+    con = duckdb.connect(":memory:")
+    con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, home_goals SMALLINT,"
+        " away_goals SMALLINT)"
+    )
+    con.execute(
+        "INSERT INTO fixture_universe VALUES ('S0', 1, 0), ('S1', 1, 0),"
+        " ('S2', 1, 0), ('S3', 1, 0)"
+    )
+    real = srct_results._universe_goals_by_sid
+    calls = {"n": 0}
+
+    def relink_every_read(duck_con, sids):
+        calls["n"] += 1
+        mapping.link_fixture_sid(db, fid, f"S{calls['n']}", method="manual", now=T1)
+        db.commit()
+        return real(duck_con, sids)
+
+    with patch.object(srct_results, "_universe_goals_by_sid", relink_every_read):
+        stats = srct_results.materialize_results(
+            db, con, now=datetime.fromisoformat(T2)
+        )
+    assert (stats.imported, calls["n"]) == (0, srct_results._RELINK_RETRIES)
+    assert (
+        db.execute(
+            "SELECT count(*) FROM draw_results WHERE fixture_id = ?", (fid,)
+        ).fetchone()[0]
+        == 0
+    )
+    con.close()

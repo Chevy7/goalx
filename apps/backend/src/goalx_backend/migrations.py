@@ -3851,7 +3851,9 @@ def _apply_v75(conn: sqlite3.Connection) -> None:
                 previous = json.loads(str(row["previous"]))
             except ValueError:
                 continue
-            created = previous.get("created_at") if isinstance(previous, dict) else None
+            created: object = None
+            if isinstance(previous, dict):
+                created = cast("dict[str, object]", previous).get("created_at")
             if isinstance(created, str):
                 first_seen.setdefault(int(row["fixture_id"]), created)
         conn.executemany(
@@ -3859,8 +3861,12 @@ def _apply_v75(conn: sqlite3.Connection) -> None:
             [(seen, fid) for fid, seen in first_seen.items()],
         )
         conn.execute(
-            "UPDATE draw_results SET first_seen_at = created_at"
-            " WHERE first_seen_at IS NULL"
+            " ".join(
+                (
+                    "UPDATE draw_results SET first_seen_at = created_at",
+                    "WHERE first_seen_at IS NULL",
+                )
+            )
         )
     for table, column in (
         ("frozen_decisions", "close_reconciled_at"),
