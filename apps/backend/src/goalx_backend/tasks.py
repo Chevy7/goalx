@@ -53,6 +53,8 @@ from goalx_backend.data import (
     coach_crosscheck,
     corpus_duckdb,
     cutover_recompute,
+    duck_limits,
+    far_rows,
     formations,
     gold,
     gold_reader,
@@ -4210,22 +4212,19 @@ def identity_at(
         conn.close()
 
 
-def baseline_replay_audit(
-    *,
-    business_date: str | None = None,
-    anchor_label: str | None = None,
-    settings: Settings | None = None,
+def _replay_audit_batch(
+    resolved: Settings, *, business_date: str | None, anchor_label: str | None
 ) -> dict[str, Any]:
     """
-    冻结基准逐条重放（quant-data-repair 票 01，只读）。
+    一批（一个业务日，或缩域参数下的全部）的逐条重放：自开自合一套只读连接。
 
-    每条欧赔共识冻结在同一锚的几个输入版本下各算一遍（实际读到的那版 / 当前
-    语料按源时钟 / 原件信封逐封），分类汇总见 ``baseline_freeze.replay_audit``。
-    原件信封按本次涉及的 sid **一次扫描**取齐（``srct_asof.envelope_rows_lookup``）。
-    ``business_date`` / ``anchor_label`` 缩到某个锚；都不给=全部。
+    运行库只读连接钉 ``PRAGMA query_only``，语料桥压到审计档的资源帽（线程 2 /
+    内存 1GB——批内只批查当日的 sid，用不满建库档的帽）；批毕全部关闭，内存
+    不随批数累积。原件信封按本批 sid 一次扫描取齐。远期行隔离（Silver 批查 +
+    原件换算两路）由外层账本合计：汇总体、逐 sid 全量、逐条重放各一份。
     """
-    resolved = settings if settings is not None else get_settings()
     conn = connect(resolved.db_path, readonly=True)
+    conn.execute("PRAGMA query_only=ON")
     store = CorpusStore(resolved.corpus_root)
     try:
         targets = baseline_freeze_mod.snapshot_rows(
@@ -4243,24 +4242,86 @@ def baseline_replay_audit(
         }
         duck_con = corpus_duckdb.connect(resolved)
         try:
+            duck_limits.apply_audit_limits(duck_con)
             # 语料读失败具名（空≠无）：原件扫描那一路的原因并入报告的 degraded
             read_errors: list[str] = []
-            report = baseline_freeze_mod.replay_audit(
-                conn,
-                duck_con=duck_con,
-                business_date=business_date,
-                anchor_label=anchor_label,
-                envelope_rows=srct_asof.envelope_rows_lookup(
-                    store, duck_con, sids, on_error=read_errors.append
-                ),
-            )
+            with far_rows.isolation_ledger() as isolation:
+                report = baseline_freeze_mod.replay_audit(
+                    conn,
+                    duck_con=duck_con,
+                    business_date=business_date,
+                    anchor_label=anchor_label,
+                    envelope_rows=srct_asof.envelope_rows_lookup(
+                        store, duck_con, sids, on_error=read_errors.append
+                    ),
+                )
             report["degraded"] = [*read_errors, *report["degraded"]]
+            report["isolated_far"] = isolation.report()
+            report["isolated_far_by_sid"] = dict(isolation.by_sid)
+            for replay in report["replays"]:
+                sid = replay["sid"]
+                replay["isolated_far"] = (
+                    isolation.by_sid.get(str(sid), 0) if sid is not None else 0
+                )
             return report
         finally:
             duck_con.close()
     finally:
         store.close()
         conn.close()
+
+
+def baseline_replay_audit(
+    *,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+    settings: Settings | None = None,
+    by_day: bool = False,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """
+    冻结基准逐条重放（quant-data-repair 票 01，只读）。
+
+    每条欧赔共识冻结在同一锚的几个输入版本下各算一遍（实际读到的那版 / 当前
+    语料按源时钟 / 原件信封逐封），分类汇总见 ``baseline_freeze.replay_audit``。
+    原件信封按本次涉及的 sid **一次扫描**取齐（``srct_asof.envelope_rows_lookup``）。
+    ``business_date`` / ``anchor_label`` 缩到某个锚；都不给=全部。
+
+    ``by_day=True``：按业务日分批跑完全部冻结行（批清单=
+    ``baseline_freeze.snapshot_days``）。一次跑全部要把所有 sid 的信封换算结果
+    攒在内存里；分批后每批只持有当日的场、连接批毕即释放，汇总见
+    ``baseline_freeze.merge_replay_audit``。``progress`` 逐批收进度文字（缺省进
+    日志）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    if not by_day:
+        return _replay_audit_batch(
+            resolved, business_date=business_date, anchor_label=anchor_label
+        )
+    tell = progress or (
+        lambda message: logger.info("baseline-replay-audit {}", message)
+    )
+    conn = connect(resolved.db_path, readonly=True)
+    conn.execute("PRAGMA query_only=ON")
+    try:
+        days = baseline_freeze_mod.snapshot_days(
+            conn, business_date=business_date, anchor_label=anchor_label
+        )
+    finally:
+        conn.close()
+    batches: list[tuple[str, dict[str, Any]]] = []
+    for index, day in enumerate(days, start=1):
+        tell(f"[{index}/{len(days)}] 业务日 {day}：开始")
+        report = _replay_audit_batch(
+            resolved, business_date=day, anchor_label=anchor_label
+        )
+        batches.append((day, report))
+        isolated = cast("dict[str, object]", report["isolated_far"])
+        tell(
+            f"[{index}/{len(days)}] 业务日 {day}：重放 {report['total']} 条，"
+            f"隔离远期行 {isolated.get('rows')}，读失败 {len(report['degraded'])}"
+        )
+    return baseline_freeze_mod.merge_replay_audit(batches)
 
 
 def core15_coverage_audit(

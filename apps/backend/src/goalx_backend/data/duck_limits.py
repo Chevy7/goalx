@@ -19,11 +19,21 @@ import duckdb
 DUCKDB_MEMORY_LIMIT = "3GB"
 # 并行线程帽（票 03：量级 min(4, ncpu)，实现自选）
 DUCKDB_THREADS_CAP = 4
+# 审计读档（quant-data-repair 票 01：冻结基准全量重放审计按日分批跑）——只批查
+# 当日少数 sid，建库档的帽用不满；压低是为了和同机常驻的生产栈错峰
+AUDIT_MEMORY_LIMIT = "1GB"
+AUDIT_THREADS = 2
 
 
 def duckdb_threads() -> int:
     """Threads 设置值（物理核更少时随核数，单核环境至少 1）。"""
     return max(1, min(DUCKDB_THREADS_CAP, os.cpu_count() or 1))
+
+
+def apply_audit_limits(con: duckdb.DuckDBPyConnection) -> None:
+    """把一条已应用资源帽的只读连接压到审计档（建库/消费帽之下的更紧一档）。"""
+    con.execute(f"SET memory_limit='{AUDIT_MEMORY_LIMIT}'")
+    con.execute(f"SET threads={min(AUDIT_THREADS, os.cpu_count() or 1)}")
 
 
 def apply_resource_limits(con: duckdb.DuckDBPyConnection, spill_dir: Path) -> None:

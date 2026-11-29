@@ -2893,9 +2893,25 @@ def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
 
 
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
-    """冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。"""
+    """
+    冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。
+
+    ``--by-day`` 按业务日分批跑完全部冻结行（全量重放审计），进度逐批写
+    stderr——stdout 只有报告 JSON。``--db`` 显式指运行库（给绝对路径；缺省
+    settings）。完整报告落盘含逐批汇总档与逐条重放。
+    """
+    resolved = get_settings()
+    if args.db:
+        resolved = resolved.model_copy(update={"db_path": Path(args.db)})
     report = baseline_replay_audit(
-        business_date=args.business_date, anchor_label=args.anchor_label
+        business_date=args.business_date,
+        anchor_label=args.anchor_label,
+        settings=resolved,
+        by_day=args.by_day,
+        progress=lambda message: (
+            sys.stderr.write(f"{message}\n"),
+            sys.stderr.flush(),
+        ),
     )
     if args.out:
         Path(args.out).write_text(
@@ -2905,17 +2921,25 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
         key: report[key]
         for key in (
             "total",
+            "explained",
+            "unexplained",
+            "recorded_mismatch",
             "degraded",
             "strict_replay",
             "classification",
             "identity_state",
+            "isolated_far",
         )
+        if key in report
     }
+    if "batches" in report:
+        summary["batches"] = report["batches"]
     if not args.quiet:
         summary["replays"] = [
             {
                 key: replay[key]
                 for key in (
+                    "business_date",
                     "fixture_id",
                     "anchor_label",
                     "cutoff_at",
@@ -2926,7 +2950,9 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
                     "recorded_match",
                     "source_clock_match",
                     "bronze_capture_match",
+                    "isolated_far",
                 )
+                if key in replay
             }
             for replay in report["replays"]
         ]
@@ -4068,6 +4094,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     breplay.add_argument("--business-date", help="只看这个业务日(如 2026-11-28)")
     breplay.add_argument("--anchor-label", help="只看这个锚(12:30/16:30/21:00)")
+    breplay.add_argument(
+        "--by-day",
+        action="store_true",
+        help="按业务日分批跑完缩域内的全部冻结行(控内存;进度逐批写 stderr)",
+    )
+    breplay.add_argument(
+        "--db", default="", help="运行库路径(给绝对路径;缺省 Settings.db_path)"
+    )
     breplay.add_argument("--out", help="完整报告落盘路径(JSON)")
     breplay.add_argument("--quiet", action="store_true", help="只出汇总,不逐条列")
     core15 = sub.add_parser(

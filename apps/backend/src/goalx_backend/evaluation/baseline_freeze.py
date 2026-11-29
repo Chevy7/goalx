@@ -41,7 +41,7 @@ import json
 import math
 import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -649,6 +649,115 @@ def replay_audit(
         "classification": dict(Counter(r["classification"] for r in replays)),
         "strict_replay": dict(Counter(r["strict_replay"] for r in replays)),
         "identity_state": dict(Counter(r["identity_state"] for r in replays)),
+        "isolated_far": isolation.report(),
+        # 逐 sid 全量（未截断）：按日分批汇总时跨批求并集用
+        "isolated_far_by_sid": dict(isolation.by_sid),
+        "replays": replays,
+    }
+
+
+def snapshot_days(
+    conn: sqlite3.Connection,
+    *,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+) -> list[str]:
+    """
+    有欧赔共识冻结行的业务日（升序；缩域参数同 :func:`snapshot_rows`）。
+
+    全量重放审计的批次清单：一次跑完全部冻结行要把所有 sid 的原件信封换算结果
+    攒在内存里，按业务日分批后每批只持有当日的场。
+    """
+    sql = (
+        "SELECT DISTINCT business_date FROM market_baseline_snapshots"
+        " WHERE source = 'eu_consensus' AND market = 'had'"
+    )
+    params: list[str] = []
+    for clause, value in (
+        (" AND business_date = ?", business_date),
+        (" AND anchor_label = ?", anchor_label),
+    ):
+        if value is not None:
+            sql += clause
+            params.append(value)
+    sql += " ORDER BY business_date"
+    return [str(row[0]) for row in conn.execute(sql, params)]
+
+
+#: 「可解释」的重放分类：按记录重算成立，或旧行的差能由源时钟 / 收到时钟 /
+#: 发布时差解释。不在集里的两类分列——记录在而重算不上（重放或冻结有 bug）、
+#: 现存输入解释不了。
+EXPLAINED_CLASSIFICATIONS = frozenset(
+    {REPLAY_RECORDED, REPLAY_LEGACY_MATCH, REPLAY_LEGACY_CAPTURE, REPLAY_LEGACY_LAG}
+)
+
+
+def _batch_summary(day: str, report: Mapping[str, Any]) -> dict[str, Any]:
+    """一批的汇总档：计数 + 分类 + 读失败（不含逐条重放——那些平铺进总表）。"""
+    classification = Counter(report["classification"])
+    return {
+        "business_date": day,
+        "total": int(report["total"]),
+        "explained": sum(
+            count
+            for key, count in classification.items()
+            if key in EXPLAINED_CLASSIFICATIONS
+        ),
+        "classification": dict(classification),
+        "strict_replay": dict(report["strict_replay"]),
+        "identity_state": dict(report["identity_state"]),
+        "isolated_far": report["isolated_far"],
+        "degraded": list(report["degraded"]),
+    }
+
+
+def merge_replay_audit(
+    batches: Sequence[tuple[str, Mapping[str, Any]]],
+) -> dict[str, Any]:
+    """
+    按日分批的逐条重放汇总（每批=一次 :func:`replay_audit` 的报告，带业务日名）。
+
+    计数相加、重放逐条带上业务日平铺进总表、读失败按批具名（``<业务日>: <原因>``，
+    哪一批不作数一目了然）、隔离行跨批按 sid 求并。与单批报告同形（``total`` /
+    ``degraded`` / ``classification`` / ``strict_replay`` / ``identity_state`` /
+    ``isolated_far`` / ``replays``），另多 ``explained`` / ``unexplained`` /
+    ``recorded_mismatch`` / ``batches``。
+    """
+    classification: Counter[str] = Counter()
+    strict: Counter[str] = Counter()
+    identity: Counter[str] = Counter()
+    isolated: dict[str, int] = {}
+    degraded: list[str] = []
+    replays: list[dict[str, Any]] = []
+    summaries: list[dict[str, Any]] = []
+    for day, report in batches:
+        classification.update(report["classification"])
+        strict.update(report["strict_replay"])
+        identity.update(report["identity_state"])
+        isolated.update(report["isolated_far_by_sid"])
+        degraded.extend(f"{day}: {reason}" for reason in report["degraded"])
+        replays.extend({"business_date": day, **replay} for replay in report["replays"])
+        summaries.append(_batch_summary(day, report))
+    explained = sum(
+        count
+        for key, count in classification.items()
+        if key in EXPLAINED_CLASSIFICATIONS
+    )
+    return {
+        "total": len(replays),
+        "explained": explained,
+        "unexplained": classification.get(REPLAY_LEGACY_UNKNOWN, 0),
+        "recorded_mismatch": classification.get(REPLAY_RECORDED_MISMATCH, 0),
+        "degraded": degraded,
+        "classification": dict(classification),
+        "strict_replay": dict(strict),
+        "identity_state": dict(identity),
+        "isolated_far": {
+            "rows": sum(isolated.values()),
+            "sids_total": len(isolated),
+            "sids": sorted(isolated)[: far_rows.MAX_REPORT_SIDS],
+        },
+        "batches": summaries,
         "replays": replays,
     }
 

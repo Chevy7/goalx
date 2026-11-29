@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from typing import Any
 
 import duckdb
@@ -354,3 +355,149 @@ def test_replay_never_falls_back_to_legacy_odds_api_rows(
         None,
         None,
     )
+
+
+# ---- 按日分批（quant-data-repair 票 01 第三批：全量冻结行的重放审计） ----
+
+
+def _seed_day(db: sqlite3.Connection, name: str, day: str, kickoff: str) -> int:
+    """另一业务日的一场（已确认链到桥里唯一的 sid ``S``）。"""
+    competition = fx_store.upsert_competition(db, "英超", tier=Tier.TIER1)
+    fid = fx_store.upsert_fixture(
+        db,
+        competition,
+        kickoff,
+        fx_store.upsert_team(db, f"主队{name}"),
+        fx_store.upsert_team(db, f"客队{name}"),
+    )
+    fx_store.upsert_match_code(
+        db,
+        MatchCodeInput(
+            fixture_id=fid, kind="jingcai", business_date=day, code=f"周六{name}"
+        ),
+    )
+    mapping.link_fixture_sid(db, fid, "S", method="manual", now=T_CONFIRMED)
+    db.commit()
+    return fid
+
+
+def _batch_report(
+    classification: dict[str, int],
+    *,
+    isolated_by_sid: dict[str, int] | None = None,
+    degraded: list[str] | None = None,
+    replays: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """一批 ``replay_audit`` 报告的最小形状（汇总函数只读这几个键）。"""
+    return {
+        "total": sum(classification.values()),
+        "degraded": degraded or [],
+        "classification": classification,
+        "strict_replay": {},
+        "identity_state": {},
+        "isolated_far": {"rows": 0, "sids_total": 0, "sids": []},
+        "isolated_far_by_sid": isolated_by_sid or {},
+        "replays": replays or [],
+    }
+
+
+def test_snapshot_days_lists_business_days_with_frozen_rows(
+    db: sqlite3.Connection,
+) -> None:
+    """批次清单=有欧赔共识冻结行的业务日（升序）；缩域参数同 snapshot_rows。"""
+    con = _bridge([EARLY_ROW])
+    for sid, day, kickoff in (
+        ("S2", "2026-11-29", "2026-11-29T20:00:00+00:00"),
+        ("S", BUSINESS_DATE, KICKOFF),
+    ):
+        fid = _seed_day(db, sid, day, kickoff)
+        bf.freeze_anchor_baselines(
+            db,
+            anchor_label="16:30",
+            cutoff_at=CUTOFF if sid == "S" else "2026-11-29T08:33:20+00:00",
+            business_date=day,
+            duck_con=con,
+        )
+        assert _eu_row(db, fid) is not None
+    assert bf.snapshot_days(db) == ["2026-11-28", "2026-11-29"]
+    assert bf.snapshot_days(db, anchor_label="12:30") == []
+    assert bf.snapshot_days(db, business_date="2026-11-29") == ["2026-11-29"]
+    con.close()
+
+
+def test_merge_replay_audit_sums_batches_and_tags_replays(
+    db: sqlite3.Connection,
+) -> None:
+    """按日分批的汇总：各批计数相加、重放逐条带业务日、读失败按批具名、隔离行并集。"""
+    con = _bridge([EARLY_ROW])
+    fid_28 = _seed_day(db, "早", BUSINESS_DATE, KICKOFF)
+    fid_29 = _seed_day(db, "晚", "2026-11-29", "2026-11-29T20:00:00+00:00")
+    for fid, day, cutoff in (
+        (fid_28, BUSINESS_DATE, CUTOFF),
+        (fid_29, "2026-11-29", "2026-11-29T08:33:20+00:00"),
+    ):
+        bf.freeze_anchor_baselines(
+            db, anchor_label="16:30", cutoff_at=cutoff, business_date=day, duck_con=con
+        )
+        assert _eu_row(db, fid) is not None
+    first = bf.replay_audit(db, business_date=BUSINESS_DATE, duck_con=con)
+
+    # 第二批语料读失败：分类按「没有值」算，原因带批次名
+    class BrokenBridge:
+        def execute(self, *_args: object, **_kwargs: object) -> None:
+            raise duckdb.Error("lock held by another process")
+
+    second = bf.replay_audit(db, business_date="2026-11-29", duck_con=BrokenBridge())
+    second["isolated_far_by_sid"] = {"S": 1, "T": 3}  # 人为并入原件信封换算的隔离
+    merged = bf.merge_replay_audit([(BUSINESS_DATE, first), ("2026-11-29", second)])
+    assert merged["total"] == 2
+    # 两批都按记录重算成立（第二批语料读失败不影响「按记录」这一路）
+    assert merged["explained"] == 2
+    assert (merged["unexplained"], merged["recorded_mismatch"]) == (0, 0)
+    assert merged["classification"] == {bf.REPLAY_RECORDED: 2}
+    assert merged["strict_replay"] == dict(
+        Counter(first["strict_replay"]) + Counter(second["strict_replay"])
+    )
+    assert sum(merged["strict_replay"].values()) == 2
+    assert merged["degraded"] == [
+        "2026-11-29: srct eu bulk rows: lock held by another process"
+    ]
+    assert merged["isolated_far"] == {"rows": 4, "sids_total": 2, "sids": ["S", "T"]}
+    assert [batch["business_date"] for batch in merged["batches"]] == [
+        BUSINESS_DATE,
+        "2026-11-29",
+    ]
+    assert [batch["total"] for batch in merged["batches"]] == [1, 1]
+    assert merged["batches"][1]["degraded"] == [
+        "srct eu bulk rows: lock held by another process"
+    ]
+    assert [(r["business_date"], r["fixture_id"]) for r in merged["replays"]] == [
+        (BUSINESS_DATE, fid_28),
+        ("2026-11-29", fid_29),
+    ]
+    con.close()
+
+
+def test_merge_replay_audit_counts_unexplained_and_mismatch_separately() -> None:
+    """可解释之外的两类分列：记录在而重算不上（重放或冻结有 bug）、现存输入解释不了。"""
+    replay = {
+        "fixture_id": 1,
+        "sid": "S",
+        "classification": bf.REPLAY_RECORDED,
+        "strict_replay": bf.STRICT_RECORDED,
+        "identity_state": "confirmed",
+    }
+    report = _batch_report(
+        {
+            bf.REPLAY_RECORDED: 2,
+            bf.REPLAY_RECORDED_MISMATCH: 1,
+            bf.REPLAY_LEGACY_UNKNOWN: 3,
+        },
+        replays=[replay] * 6,
+    )
+    merged = bf.merge_replay_audit([("2026-11-28", report)])
+    assert (merged["total"], merged["explained"]) == (6, 2)
+    assert (merged["recorded_mismatch"], merged["unexplained"]) == (1, 3)
+    empty = bf.merge_replay_audit([])
+    assert empty["total"] == 0
+    assert empty["isolated_far"] == {"rows": 0, "sids_total": 0, "sids": []}
