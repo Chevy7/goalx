@@ -4473,7 +4473,9 @@ def cutover_recompute_audit(
     依赖它们的层在 ``not_recomputed`` 具名。隔离重跑的临时文件（研究库备份、
     重训工件、成员清单 sidecar）落 ``work_dir`` 下的一次性子目录，用完即删
     （缺省=系统临时目录）；生产库与语料树零写入。``out_path`` 给了就把报告
-    JSON 落盘。
+    JSON 落盘。语料桥连接整份审计共用一条——回测重跑那几分钟也一直持有
+    （DuckDB 单写锁：持有期内写语料树的定拍开不了库），所以这份审计要避开
+    08:10 物化、08:40 gold 重建这类写方定拍跑。
     """
     resolved_now = now or datetime.now(UTC)
     _require_closed_day(through_day, resolved_now)

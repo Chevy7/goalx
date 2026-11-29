@@ -2974,6 +2974,10 @@ def _cmd_cutover_recompute(
     时才是 matched；没真算的层在 ``not_recomputed`` 具名，成员是否对平另看
     ``members_matched``。报告不带 ``--out`` 时落语料树
     ``reports/batch5-observe/cutover-{截至日}.json``——结案门读的就是这一份。
+
+    回测重跑期间整段时间持有语料桥（corpus.duckdb）的只读锁：DuckDB 单写锁，
+    持有期内写方开不了库——避开会写语料树的定拍（08:10 物化、08:40 gold 重建
+    等）再跑，否则那一拍会因锁让位/失败。
     settings/now 注入口只服务测试接缝。
     """
     resolved = settings if settings is not None else get_settings()
@@ -4175,7 +4179,8 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help=" ".join(
             (
                 "期末同输入隔离复算(quant-data-repair 票 06;只读):",
-                "固定输入指纹,逐键对平身份/价格/决策/回测/训练/漏斗估值成员",
+                "固定输入指纹,逐键对平身份/价格/决策/回测/训练/漏斗估值成员;",
+                "回测重跑期间持有语料桥只读锁(约十余分钟),避开写语料树的定拍",
             )
         ),
     )
