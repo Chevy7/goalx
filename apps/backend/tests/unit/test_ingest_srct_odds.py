@@ -14,7 +14,7 @@ import json
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import duckdb
@@ -1105,46 +1105,322 @@ def test_bookmaker_name_latest_trajectory_wins(tmp_path: Path) -> None:
     assert sharp["match_count"] == 2  # 每 sid 只计选中轨迹（90002 未重抓）
 
 
-# ---- 票 08：旧代 7 字段行年份推断 ----
+# ---- 票 08：旧代 7 字段行年份推断；quant-data-repair 票 01/04：源页自述定年 ----
 
 
-def test_parse_detail_row_old_format_year_inference():
-    """旧 7 字段行（无年份尾缀）：开球锚年份推断，PIT 安全（≤开球）。"""
-    from datetime import datetime
-
-    from goalx_backend.data.ingest import srct_odds
-
-    ko = srct_odds.beijing_ms(datetime(2024, 1, 3, 23, 0))
-    # 常规：12-28（开球前 6 天）→ 推 2023
-    rec = srct_odds._parse_detail_row(
-        "9.2|5.4|1.36|12-28 22:00|0.98|0.96|0.97", 0, kickoff_ms=ko
+def _stated_game(cid: str, stated: str) -> str:
+    """24 字段 game 行（实测布局）：第 21 列=本书末次变价时刻（UTC，带年份）。"""
+    return (
+        f"{cid}|700{cid}|TestBook|1.30|5.50|8.50|71|17|12|93|1.30|5.50|8.50|"
+        f"72|17|11|94|0.93|0.97|0.84|{stated}|测试*|1|0"
     )
-    assert rec.published_ms == srct_odds.beijing_ms(datetime(2023, 12, 28, 22, 0))
-    # 1-2（开球前 1 天）→ 推 2024
-    rec2 = srct_odds._parse_detail_row(
-        "9.0|5.2|1.37|01-02 20:00|0.96|0.92|0.98", 1, kickoff_ms=ko
+
+
+def _track(cid: str, rows: list[str]) -> str:
+    """源页序=新→旧的一条书商轨迹。"""
+    return f"700{cid}^" + ";".join(rows) + ";"
+
+
+def _kept(game: list[str], detail: list[str], kickoff_ms: int | None):
+    """一场 1x2 信封走共享转换 → [(主胜价, published_ms, 凯利主)], 报告。"""
+    report = srct_odds.SilverOddsReport()
+    rows = srct_odds.kept_1x2_event_rows(
+        {
+            "sid": "1878156",
+            "fetched_at": "2026-10-02T19:26:49+00:00",
+            "payload": {"game": game, "game_detail": detail},
+        },
+        kickoff_ms,
+        report,
     )
-    assert rec2.published_ms == srct_odds.beijing_ms(datetime(2024, 1, 2, 20, 0))
-    # 无 kickoff（孤儿场）→ 不可解 None（不落事件，bad_time 记账）
-    rec3 = srct_odds._parse_detail_row("9.0|5.2|1.37|01-02 20:00|0.96|0.92|0.97", 2)
-    assert rec3.published_ms is None
-    # 8 字段当代行不受影响（显式年份优先）
-    rec4 = srct_odds._parse_detail_row(
-        "1.65|4|5.5|08-17 02:57|0.97|0.90|1.04|2024", 3, kickoff_ms=ko
+    return (
+        [
+            (float(r["odds_home"]), int(r["published_at"]), r["kelly_home"])
+            for r in rows
+        ],
+        report,
     )
-    assert rec4.published_ms == srct_odds.beijing_ms(datetime(2024, 8, 17, 2, 57))
 
 
-def test_parse_detail_row_old_format_future_only_unresolvable():
-    """候选年全晚于开球（数据伪行）→ None：宁可丢不落开球后时刻。"""
-    from datetime import datetime
-
-    from goalx_backend.data.ingest import srct_odds
-
-    ko = srct_odds.beijing_ms(datetime(2024, 1, 3, 23, 0))
-    # 12-31 23:59 对开球 2024-01-03：2024 年候选晚于开球 → 回落 2023
-    # 可解；构造真不可解需非法日期（ValueError → None）
-    rec = srct_odds._parse_detail_row(
-        "9|5|1.3|02-30 10:00|0.9|0.9|0.9", 0, kickoff_ms=ko
+def _beijing(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, ZoneInfo("Asia/Shanghai")).strftime(
+        "%Y-%m-%d %H:%M"
     )
-    assert rec.published_ms is None
+
+
+# 真实苏超 1878156 形态：2021-02-18 02:00 开球，七列行 02:00 起是赛后价
+_INPLAY_ROWS = [
+    "1.14|6.87|40.7|02-18 03:23|0.86|1.26|2.37",  # 最新（赛后）
+    "1.49|4.32|6.85|02-18 02:01|1.13|0.79|0.40",  # 赛后 1 分钟
+    "1.49|4.3|6.87|02-18 02:00|1.13|0.79|0.40",  # 开球时刻
+    "1.46|4.1|6.6|02-18 01:45|1.11|0.75|0.38",  # 赛前
+    "1.48|4.6|7.4|02-13 18:44|1.12|0.85|0.43",  # 赛前 5 天
+]
+_INPLAY_EXPECTED = [
+    (1.48, "2021-02-13 18:44"),
+    (1.46, "2021-02-18 01:45"),
+    (1.49, "2021-02-18 02:00"),
+    (1.49, "2021-02-18 02:01"),
+    (1.14, "2021-02-18 03:23"),
+]
+
+
+def test_same_day_post_kickoff_rows_keep_their_year() -> None:
+    """赛后同日变价不再被回推一年：02-18 02:01 仍是 2021（旧规则写成 2020）。"""
+    ko = srct_odds.beijing_ms(datetime(2021, 2, 18, 2, 0))
+    rows, report = _kept(
+        [_stated_game("177", "2021,02-1,17,19,23,00")],  # UTC 19:23 = 北京 02-18 03:23
+        [_track("177", _INPLAY_ROWS)],
+        ko,
+    )
+    assert [(odds, _beijing(ms)) for odds, ms, _ in rows] == _INPLAY_EXPECTED
+    assert report.bad_time_rows == 0
+    after_kickoff = [ms for _, ms, _ in rows if ms > ko]
+    assert (
+        len(after_kickoff) == 2
+    )  # 赛后行带真实的开球后时刻（读侧 published<=kickoff 自然排除）
+    assert all(_beijing(ms).startswith("2021") for ms in after_kickoff)
+
+
+def test_same_day_post_kickoff_rows_fall_back_to_kickoff_anchor() -> None:
+    """自述列缺席/不可解时回退开球锚：赛后同日价同样不再回推一年。"""
+    ko = srct_odds.beijing_ms(datetime(2021, 2, 18, 2, 0))
+    for stated in ("", "not-a-time"):
+        rows, report = _kept(
+            [_stated_game("177", stated)], [_track("177", _INPLAY_ROWS)], ko
+        )
+        assert [(odds, _beijing(ms)) for odds, ms, _ in rows] == _INPLAY_EXPECTED
+        assert report.bad_time_rows == 0
+
+
+def test_yearless_track_without_any_anchor_is_isolated() -> None:
+    """无自述、无开球：不推年，整条轨迹记坏时间、零事件、记账平。"""
+    rows, report = _kept([_stated_game("177", "")], [_track("177", _INPLAY_ROWS)], None)
+    assert rows == []
+    assert report.bad_time_rows == 5
+    assert report.unexplained_gap == 0
+
+
+def test_yearless_track_dates_from_stated_year_without_kickoff() -> None:
+    """自述带显式年份即足以定年：真实跨年正例 12-31 → 次日 01-01。"""
+    rows, report = _kept(
+        [_stated_game("5", "2025,12-1,31,16,10,00")],  # UTC 16:10 = 北京 01-01 00:10
+        [
+            _track(
+                "5",
+                [
+                    "1.9|3.4|4.2|01-01 00:10|0.9|0.9|0.95",
+                    "2.0|3.3|4.0|12-31 23:50|0.9|0.9|0.95",
+                ],
+            )
+        ],
+        None,
+    )
+    assert [(odds, _beijing(ms)) for odds, ms, _ in rows] == [
+        (2.0, "2025-12-31 23:50"),
+        (1.9, "2026-01-01 00:10"),
+    ]
+    assert report.bad_time_rows == 0
+
+
+def test_stated_year_wins_over_kickoff_year() -> None:
+    """开球元数据错年时以源页自述为准（自述是同场独立纪元）。"""
+    ko = srct_odds.beijing_ms(datetime(2022, 3, 10, 18, 0))  # 错标 2022
+    rows, _ = _kept(
+        [
+            _stated_game("4", "2020,03-1,10,10,00,00")
+        ],  # UTC 10:10 = 北京 2020-03-10 18:10
+        [
+            _track(
+                "4",
+                [
+                    "1.9|3.4|4.2|03-10 18:00|0.9|0.9|0.9",
+                    "2.0|3.3|4.0|03-01 12:00|0.9|0.9|0.9",
+                ],
+            )
+        ],
+        ko,
+    )
+    assert [(odds, _beijing(ms)) for odds, ms, _ in rows] == [
+        (2.0, "2020-03-01 12:00"),
+        (1.9, "2020-03-10 18:00"),
+    ]
+
+
+def test_chain_break_is_isolated_not_guessed() -> None:
+    """相邻两笔相隔超 180 天（链断）：定不出年份的行隔离，记账仍平。"""
+    ko = srct_odds.beijing_ms(datetime(2024, 5, 1, 18, 0))
+    rows, report = _kept(
+        [_stated_game("9", "2024,05-1,01,09,30,00")],  # UTC 09:30 = 北京 05-01 17:30
+        [
+            _track(
+                "9",
+                [
+                    "1.8|3.5|4.5|05-01 17:30|0.9|0.9|0.9",
+                    "1.85|3.4|4.6|05-01 09:00|0.9|0.9|0.9",
+                    "2.1|3.2|3.6|08-15 10:00|0.9|0.9|0.9",  # 比上一笔早 260 天 → 链断
+                    "2.2|3.1|3.5|08-10 09:00|0.9|0.9|0.9",  # 从最近已定行回链同样对不上
+                ],
+            )
+        ],
+        ko,
+    )
+    assert [(odds, _beijing(ms)) for odds, ms, _ in rows] == [
+        (1.85, "2024-05-01 09:00"),
+        (1.8, "2024-05-01 17:30"),
+    ]
+    assert report.bad_time_rows == 2
+    assert report.unexplained_gap == 0
+
+
+def test_explicit_year_row_anchors_older_yearless_rows() -> None:
+    """混排轨迹：八列行（显式年份）是定点，比它旧的无年份行沿它回链。"""
+    rows, report = _kept(
+        [_stated_game("3", "")],
+        [
+            _track(
+                "3",
+                [
+                    "1.7|3.9|5.0|03-01 20:00|0.9|0.9|0.9|2024",
+                    "1.72|3.8|5.1|02-28 19:00|0.9|0.9|0.9",
+                ],
+            )
+        ],
+        None,
+    )
+    assert [(odds, _beijing(ms)) for odds, ms, _ in rows] == [
+        (1.72, "2024-02-28 19:00"),
+        (1.7, "2024-03-01 20:00"),
+    ]
+    assert report.bad_time_rows == 0
+
+
+def test_legacy_four_column_rows_emit_with_empty_kelly() -> None:
+    """2016–2017 四列行（H|D|A|时间）：发射事件、凯利留空、年份按自述定。"""
+    ko = srct_odds.beijing_ms(datetime(2016, 1, 2, 23, 0))
+    rows, report = _kept(
+        [_stated_game("826", "2016,01-1,01,01,30,00")],  # UTC 01:30 = 北京 01-01 09:30
+        [
+            _track(
+                "826",
+                [
+                    "1.91|3.6|4|01-01 09:30",
+                    "2|3.3|4|12-31 03:06",
+                    "1.7|3.4|5|12-30 17:16",
+                    "1.9|3.5|4.1|12-29 10:00|0.9|0.9|0.95",  # 同轨混入一行七列
+                ],
+            )
+        ],
+        ko,
+    )
+    assert [(odds, _beijing(ms), kelly) for odds, ms, kelly in rows] == [
+        (1.9, "2015-12-29 10:00", 0.9),
+        (1.7, "2015-12-30 17:16", None),
+        (2.0, "2015-12-31 03:06", None),
+        (1.91, "2016-01-01 09:30", None),
+    ]
+    assert report.legacy_rows_1x2 == 3
+    assert report.legacy_undated_rows == 0
+    assert report.bad_time_rows == 0
+    assert report.unexplained_gap == 0
+
+
+def test_legacy_four_column_undated_rows_counted() -> None:
+    """四列行定不出年份：计入 legacy_undated（bad_time 子集），不落事件。"""
+    rows, report = _kept(
+        [_stated_game("826", "")],
+        [_track("826", ["1.91|3.6|4|01-01 09:30", "1.9|3.5|4.1|02-30 10:00"])],
+        None,
+    )
+    assert rows == []
+    assert report.legacy_rows_1x2 == 2
+    assert report.legacy_undated_rows == 2
+    assert report.bad_time_rows == 2
+
+
+def test_invalid_calendar_day_stays_undated() -> None:
+    """非法日期（02-30）：任何锚都定不出 → None（宁可丢不造时间）。"""
+    rows, report = _kept(
+        [_stated_game("177", "2024,01-1,02,12,00,00")],
+        [_track("177", ["9|5|1.3|02-30 10:00|0.9|0.9|0.9"])],
+        None,
+    )
+    assert rows == []
+    assert report.bad_time_rows == 1
+
+
+def test_build_emits_legacy_page_end_to_end(tmp_path: Path) -> None:
+    """全链：四列原件走真实 builder → Silver 行（凯利 NULL）+ 记账平 + 版本 v4。"""
+    store, _ = _collect_bronze(tmp_path)
+    try:
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.ODDS_DATASET,
+                    "sid": "90012",
+                    "fetched_at": "2026-10-06T18:10:35+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+                    "raw_sha": "a" * 64,
+                    "payload": {
+                        "game": [_stated_game("826", "2016,01-1,01,01,30,00")],
+                        "game_detail": [
+                            _track(
+                                "826", ["1.91|3.6|4|01-01 09:30", "2|3.3|4|12-31 03:06"]
+                            )
+                        ],
+                    },
+                }
+            ],
+        )
+        meta = {
+            "90001": {
+                "sid": "90001",
+                "kickoff": datetime(2025, 10, 1, 20, 0),
+                "league": "英超",
+            },
+            "90002": {
+                "sid": "90002",
+                "kickoff": datetime(2025, 10, 2, 20, 0),
+                "league": "英超",
+            },
+            "90011": {
+                "sid": "90011",
+                "kickoff": datetime(2026, 1, 2, 20, 0),
+                "league": "英超",
+            },
+            "90012": {
+                "sid": "90012",
+                "kickoff": datetime(2016, 1, 2, 23, 0),
+                "league": "英超",
+            },
+        }
+        report = srct_odds.build_odds_change_events(
+            store, meta=cast("dict[str, dict[str, object]]", meta)
+        )
+    finally:
+        store.close()
+    assert report.legacy_rows_1x2 == 2
+    assert report.unexplained_gap == 0
+    meta_json = json.loads(
+        (
+            store.root / "silver" / "srct" / srct_odds.ODDS_DATASET / "_meta.json"
+        ).read_text()
+    )
+    assert meta_json["silver_version"] == "silver_odds_v4"
+    rows = [r for r in _odds_rows(store) if r["sid"] == "90012"]
+    assert [(r["odds_home"], r["kelly_home"]) for r in rows] == [
+        (2.0, None),
+        (1.91, None),
+    ]
+    part = (
+        store.root
+        / "silver"
+        / "srct"
+        / srct_odds.ODDS_DATASET
+        / "season=2015-16"
+        / "competition=英超"
+    )
+    assert (part / "data.parquet").exists()

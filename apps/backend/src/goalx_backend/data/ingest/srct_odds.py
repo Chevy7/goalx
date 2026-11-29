@@ -20,8 +20,12 @@
 - **时间口径**：published_at=源页分钟级标注按北京钟面固定 UTC+8 归一
   （不等同书商实际发布时间）；observed_at=bronze fetched_at。亚盘行无
   年份——候选年 ∈ {锚年-1, 锚年, 锚年+1} 取与 fixture 开球最近者
-  （孤儿场无锚不推年，整场记坏时间行留痕）。历史回填仅供回顾性研究，
-  不充作 PIT。
+  （孤儿场无锚不推年，整场记坏时间行留痕）。1x2 无年份行（旧七列、
+  2016–2017 四列）按源页自述定年（v4，quant-data-repair 票 01/04）：
+  game 行第 21 列给出本书末次变价时刻（UTC，带年份），最新一行以它为锚，
+  其后沿源页序（新→旧）逐行回链（相邻 ≤180 天，候选唯一）；定不出年份
+  的行隔离（不落事件），开球后同日变价不再被回推一年。历史回填仅供
+  回顾性研究，不充作 PIT。
 - **线值归一**：中文盘口→float，主队视角（主让为正、受让为负）；水位
   贴源不换算；未识别串计 bad_line_values 不丢行，line_raw 永久保留。
 - **门④记账**（转换完整性，不判书商价值）：所选最新 bronze 轨迹行 100%
@@ -49,7 +53,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from itertools import batched, pairwise
 from pathlib import Path
 from typing import Protocol, TextIO, cast
@@ -65,7 +69,8 @@ from goalx_backend.db import utc_now_iso
 BOOKMAKER_DATASET = "bookmaker"
 ODDS_DATASET = "odds_change_event"
 BOOKMAKER_SILVER_VERSION = "silver_bookmaker_v1"
-ODDS_SILVER_VERSION = "silver_odds_v3"  # v3=1x2 旧代 7 字段行年份推断（票 08）
+ODDS_SILVER_VERSION = "silver_odds_v4"  # v4=1x2 无年份行按源页自述定年+旧四列行
+# v3=1x2 旧代 7 字段行年份推断（票 08）
 # v2=+亚盘/大小球矩阵变价事件（多庄页 v2）
 SPACE_1X2 = "1x2"
 SPACE_AH = "ah"
@@ -90,10 +95,21 @@ STREAM_CHUNK_SIDS = 500
 _BEIJING = timezone(timedelta(hours=8))  # 中国无夏令时，固定偏移归一
 _DETAIL_FIELDS = 8  # H|D|A|MM-DD HH:MM|凯利×3|YYYY（当代行，实测 516,027 行零异形）
 _DETAIL_FIELDS_OLD = 7  # 旧代行无年份尾缀（票 08 探针：全库 75.8% 行）
+_DETAIL_FIELDS_LEGACY = 4  # 2016–2017 行：H|D|A|MM-DD HH:MM（无凯利、无年份）
+_GAME_STATED_IDX = 20  # game 行本书末次变价时刻（UTC，带显式年份；24/27 字段同位）
 _GAME_NAME_EN_IDX = 2
 _GAME_NAME_ZH_IDX = 21  # 27 字段布局的中文遮罩短名（可缺席）
 _GAME_INITIAL_END = 6  # game 行初盘 HDA 占列 3-5
 _TIME_RE = re.compile(r"(\d{1,2})-(\d{1,2}) (\d{2}):(\d{2})")
+# 源页 game 行第 21 列形如 2021,02-1,17,18,00,00 = UTC 2021-02-17 18:00:00
+# （"1" 为源站常量位）
+_STATED_RE = re.compile(r"(\d{4}),(\d{1,2})-(\d),(\d{1,2}),(\d{2}),(\d{2}),(\d{2})")
+# 无年份行回链：相邻两笔变价可证连续的最大间隔。须 <365/2，保证年候选唯一。
+_CHAIN_MAX_GAP_MS = 180 * 86_400_000
+# 自述时刻锚：最新一行不得晚于自述 +1 天（源页可在末次变价后数分钟至数小时生成）
+_STATED_TOLERANCE_MS = 86_400_000
+# 开球锚（自述缺席时的回退）：赛后价窗，最新一行不得晚于开球 +6 小时
+_INPLAY_WINDOW_MS = 6 * 3_600_000
 
 # 中文盘口 → float（主队视角：主让为正、受让为负）。基底词与其相邻
 # 组合（X/Y=中点）程序化生成，杜绝手写映射表笔误；未识别串不丢行只计数。
@@ -142,13 +158,20 @@ class _TimedRow(Protocol):
 
 @dataclass
 class _DetailRec:
-    """1x2 detail 行解析记录（H|D|A|MM-DD HH:MM|凯利×3|YYYY）。"""
+    """
+    1x2 detail 行解析记录。
+
+    当代 8 字段行自带年份（published_ms 即刻可解）；旧代 7 字段行与 2016–2017
+    的 4 字段行只有 MM-DD HH:MM（wall），年份待整条轨迹定年（_date_yearless_rows）。
+    """
 
     published_ms: int | None
     source_order: int  # 源页序（同分钟确定性并列规则）
     prices: list[float | None]
     kellys: list[float | None]
     bad_price: bool
+    wall: tuple[int, int, int, int] | None = None  # 无年份行的北京钟面（月日时分）
+    legacy: bool = False  # 4 字段行（凯利留空）
 
 
 @dataclass
@@ -252,6 +275,8 @@ class SilverOddsReport:
     source_rows_ah: int = 0
     source_rows_ou: int = 0
     bad_time_rows: int = 0  # 时间不可解（无事件可落，跳行留痕）
+    legacy_rows_1x2: int = 0  # 2016–2017 四字段源行数（凯利留空）
+    legacy_undated_rows: int = 0  # 其中定不出年份而隔离的行数（bad_time 的子集）
     unmapped_gameid_rows: int = 0  # gameDetail 的 gameid 不在 game 数组（无法归书）
     unexplained_gap: int = 0  # 门④：必须为 0
     bad_prices: int = 0  # 价/水解析失败（值落 None，行保留）
@@ -306,55 +331,152 @@ def _nearest_year_ms(
     return best_ms
 
 
-def _pre_kickoff_year_ms(
-    month: int, day: int, hour: int, minute: int, kickoff_ms: int
+def _wall_ms(wall: tuple[int, int, int, int], year: int) -> int | None:
+    """无年份钟面 × 年份 → epoch 毫秒（非法日期 None）。"""
+    try:
+        return beijing_ms(datetime(year, *wall))
+    except ValueError:
+        return None
+
+
+def stated_last_change_ms(game_fields: list[str]) -> int | None:
+    """
+    源页 game 行第 21 列（本书末次变价，UTC，带显式年份）→ 北京钟面 epoch 毫秒。
+
+    这是源页对该书轨迹最新一行的自述时刻，是无年份行定年的独立纪元
+    （2026-11-29 实测：旧四列页 114/114、七列页 564/599 的最新一行与它
+    相差 ≤15 分钟）。缺席/不可解 None。
+    """
+    if len(game_fields) <= _GAME_STATED_IDX:
+        return None
+    found = _STATED_RE.fullmatch(game_fields[_GAME_STATED_IDX].strip())
+    if found is None:
+        return None
+    try:
+        return (
+            beijing_ms(
+                datetime(
+                    *(int(found.group(i)) for i in (1, 2, 4, 5, 6, 7)),
+                    tzinfo=UTC,
+                )
+            )
+            + 8 * 3_600_000
+        )
+    except ValueError:
+        return None
+
+
+def _anchor_year_ms(
+    wall: tuple[int, int, int, int], stated_ms: int | None, kickoff_ms: int | None
 ) -> int | None:
     """
-    旧代行（无年份）时刻 → 开球年 ±1 中 ≤ 开球的最近候选（票 08）。
+    轨迹里第一笔待定年的无年份行（其后各行沿它回链）的年份。
 
-    1x2 行入轨迹收盘面（PIT 硬口径）：只取不晚于开球的候选，宁可 None
-    （bad_time 记账）不落开球后时刻。探针实证：99.8% 可解。
+    优先源页自述：自述年 ±1 的候选里取「不晚于自述 +1 天」中离自述最近者。
+    自述缺席或对不上时回退开球锚：开球年 ±1 的候选里取「不晚于开球 +6 小时」
+    中离开球最近者——同日赛后价落回当年，不再像旧规则那样为满足「≤开球」
+    被回推一年（1878156 缺陷）。两锚皆无 → None（不落事件）。
     """
-    ko_wall = datetime.fromtimestamp(kickoff_ms / 1000, tz=_BEIJING).replace(
-        tzinfo=None
-    )
-    best: int | None = None
-    for year in (ko_wall.year + 1, ko_wall.year, ko_wall.year - 1):
-        try:
-            candidate = beijing_ms(datetime(year, month, day, hour, minute))
-        except ValueError:
-            continue
-        if candidate <= kickoff_ms and (best is None or candidate > best):
-            best = candidate
-    return best
+    if stated_ms is not None:
+        ceiling = stated_ms + _STATED_TOLERANCE_MS
+        year = datetime.fromtimestamp(stated_ms / 1000, tz=_BEIJING).year
+        candidates = [
+            ms
+            for ms in (_wall_ms(wall, y) for y in (year - 1, year, year + 1))
+            if ms is not None and ms <= ceiling
+        ]
+        if candidates:
+            return min(candidates, key=lambda ms: abs(ms - stated_ms))
+    if kickoff_ms is not None:
+        ceiling = kickoff_ms + _INPLAY_WINDOW_MS
+        year = datetime.fromtimestamp(kickoff_ms / 1000, tz=_BEIJING).year
+        candidates = [
+            ms
+            for ms in (_wall_ms(wall, y) for y in (year - 1, year, year + 1))
+            if ms is not None and ms <= ceiling
+        ]
+        if candidates:
+            return min(candidates, key=lambda ms: abs(ms - kickoff_ms))
+    return None
 
 
-def _parse_detail_row(
-    raw: str, source_order: int, kickoff_ms: int | None = None
-) -> _DetailRec:
+def _chain_year_ms(wall: tuple[int, int, int, int], newer_ms: int) -> int | None:
+    """
+    沿源页序（新→旧）回链定年。
+
+    newer 年 ±1 候选里取 ≤newer 且不早于 newer−180 天者。窗宽 <365 天保证
+    候选唯一——相邻两笔变价确在 180 天内相继发生时，定年即唯一且正确；
+    对不上（链断）→ None。
+    """
+    year = datetime.fromtimestamp(newer_ms / 1000, tz=_BEIJING).year
+    candidates = [
+        ms
+        for ms in (_wall_ms(wall, y) for y in (year - 1, year, year + 1))
+        if ms is not None and newer_ms - _CHAIN_MAX_GAP_MS <= ms <= newer_ms
+    ]
+    return max(candidates) if candidates else None
+
+
+def _date_yearless_rows(
+    rows: list[_DetailRec], stated_ms: int | None, kickoff_ms: int | None
+) -> None:
+    """
+    一条 (sid×书商) 轨迹里的无年份行就地定年（须在去重排序前、按源页序调用）。
+
+    自带年份的行是定点；无年份行先由 _anchor_year_ms 锚定最新一笔，其后
+    沿源页序逐行 _chain_year_ms 回链。定不出年份的行保持 None（去重核记
+    bad_time、不落事件）——宁隔离不猜。年份未定不推进链参照，后续更旧的行
+    仍从最近一笔已定年的行回链。
+    """
+    newer_ms: int | None = None
+    for rec in rows:
+        if rec.wall is not None and rec.published_ms is None:
+            anchored = (
+                _chain_year_ms(rec.wall, newer_ms)
+                if newer_ms is not None
+                else _anchor_year_ms(rec.wall, stated_ms, kickoff_ms)
+            )
+            rec.published_ms = anchored
+        if rec.published_ms is not None:
+            newer_ms = rec.published_ms
+
+
+def _parse_detail_row(raw: str, source_order: int) -> _DetailRec:
+    """
+    一行 1x2 detail 文本 → 记录。行宽决定形态：
+
+    - 8：当代行，年份尾缀显式 → published_ms 即刻可解；
+    - 7：旧代行，无年份 → wall 待整条轨迹定年；
+    - 4：2016–2017 行，无凯利无年份 → kellys 三个 None、wall 待定年。
+    其余行宽不认（时间 None → 去重核记 bad_time）。
+    """
     fields = raw.split("|")
     published: int | None = None
-    if len(fields) == _DETAIL_FIELDS:
-        found = _TIME_RE.fullmatch(fields[3].strip())
-        year = fields[7].strip()
-        if found is not None and year.isdigit():
-            month, day, hour, minute = (int(g) for g in found.groups())
-            try:
-                published = beijing_ms(datetime(int(year), month, day, hour, minute))
-            except ValueError:
-                published = None
-    elif len(fields) == _DETAIL_FIELDS_OLD and kickoff_ms is not None:
+    wall: tuple[int, int, int, int] | None = None
+    legacy = len(fields) == _DETAIL_FIELDS_LEGACY
+    if len(fields) in (_DETAIL_FIELDS, _DETAIL_FIELDS_OLD, _DETAIL_FIELDS_LEGACY):
         found = _TIME_RE.fullmatch(fields[3].strip())
         if found is not None:
-            month, day, hour, minute = (int(g) for g in found.groups())
-            published = _pre_kickoff_year_ms(month, day, hour, minute, kickoff_ms)
+            wall = (
+                int(found.group(1)),
+                int(found.group(2)),
+                int(found.group(3)),
+                int(found.group(4)),
+            )
+            if len(fields) == _DETAIL_FIELDS and fields[7].strip().isdigit():
+                published = _wall_ms(wall, int(fields[7].strip()))
+    kellys: list[float | None] = [silver.to_float(v) for v in fields[4:7]]
+    if legacy:
+        kellys = [None, None, None]
     prices = [silver.to_float(v) for v in fields[0:3]]
     return _DetailRec(
         published_ms=published,
         source_order=source_order,
         prices=prices,
-        kellys=[silver.to_float(v) for v in fields[4:7]],
+        kellys=kellys,
         bad_price=any(p is None for p in prices),
+        wall=wall,
+        legacy=legacy,
     )
 
 
@@ -726,14 +848,16 @@ def _parse_1x2_trajectory(
     kickoff_ms: int | None,
     report: SilverOddsReport,
 ) -> tuple[dict[str, list[_DetailRec]], dict[str, tuple[float, float, float] | None]]:
-    """game/game_detail 两段 → (cid→轨迹行, cid→初始三向)。"""
+    """game/game_detail 两段 → (cid→轨迹行, cid→初始三向)；无年份行在此定年。"""
     game_map: dict[str, str] = {}
     initials: dict[str, tuple[float, float, float] | None] = {}
+    stated: dict[str, int | None] = {}
     for game in cast("list[object]", payload_dict.get("game", [])):
         fields = str(game).split("|")
         if len(fields) > 1 and fields[0].strip():
             game_map.setdefault(fields[1], fields[0].strip())
             initials.setdefault(fields[0].strip(), _initial_triple(fields))
+            stated.setdefault(fields[0].strip(), stated_last_change_ms(fields))
     books: dict[str, list[_DetailRec]] = {}
     for entry in cast("list[object]", payload_dict.get("game_detail", [])):
         gameid, sep, body = str(entry).partition("^")
@@ -745,10 +869,13 @@ def _parse_1x2_trajectory(
             continue
         shelf = books.setdefault(cid, [])
         base = len(shelf)  # 先取基准：extend 内 len 是惰性求值会随消费增长
-        shelf.extend(
-            _parse_detail_row(raw, base + i, kickoff_ms)
-            for i, raw in enumerate(raw_rows)
-        )
+        shelf.extend(_parse_detail_row(raw, base + i) for i, raw in enumerate(raw_rows))
+        _date_yearless_rows(shelf, stated.get(cid), kickoff_ms)
+        for rec in shelf[base:]:
+            if rec.legacy:
+                report.legacy_rows_1x2 += 1
+                if rec.published_ms is None:
+                    report.legacy_undated_rows += 1
     return books, initials
 
 
