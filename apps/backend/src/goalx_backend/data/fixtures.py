@@ -712,6 +712,28 @@ def latest_sale_status_asof(
     ).fetchone()
 
 
+def latest_market_status_asof(
+    conn: sqlite3.Connection, fixture_id: int, market_code: str, as_of: str
+) -> sqlite3.Row | None:
+    """
+    as_of 前最近一条**玩法级**销售状态行，且必须有观测行作证据身份。
+
+    与 ``latest_sale_status_asof`` 的区别：不回落到比赛级行——复审的
+    「名义停售前有玩法状态」按玩法级行单独计（quant-data-repair 票 03）；
+    ``observation_id`` 为空的行（手工追加、无原文可回）不算证据。
+    """
+    return conn.execute(
+        """
+            SELECT * FROM sale_statuses
+            WHERE fixture_id = ? AND market_code = ? AND observed_at <= ?
+              AND observation_id IN (SELECT id FROM quote_observations)
+            ORDER BY observed_at DESC, id DESC
+            LIMIT 1
+        """,
+        (fixture_id, market_code, as_of),
+    ).fetchone()
+
+
 def latest_match_sale_state_asof(
     conn: sqlite3.Connection, fixture_id: int, as_of: str
 ) -> sqlite3.Row | None:

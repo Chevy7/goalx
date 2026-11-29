@@ -271,11 +271,21 @@ class _Replay:
     #: 该场挂过的全部官方编号（最晚销售日在前）——改期重挂/双挂时不止一个
     match_ids: tuple[str, ...]
     anchor_ms: int
+    #: 测量时点（None=不设）：晚于它的抓取与销售状态行不是证据
+    as_of_ms: int | None = None
     skipped: dict[str, int] = field(default_factory=dict)
     listing: jc_calculator.ParsedMatch | None = None
     #: 锚时挂单所用的官方编号
     listing_id: str = ""
     listing_ms: int = 0
+
+    @property
+    def seen_until_ms(self) -> int:
+        """证据截止时刻 = min(锚, 测量时点)。"""
+        if self.as_of_ms is None:
+            return self.anchor_ms
+        return min(self.anchor_ms, self.as_of_ms)
+
     #: 锚前晚于挂单、不含该场的抓取（挂单找到前遇到的都属此类）
     absent_newer: list[int] = field(default_factory=list)
     chains: dict[str, _Chain] = field(default_factory=dict)
@@ -311,7 +321,7 @@ class _Replay:
         """
         rows = fx_store.observations_asof(
             conn,
-            self.anchor_ms,
+            self.seen_until_ms,
             source="sporttery",
             endpoint=CALC_ENDPOINT,
             limit=_CHAIN_SCAN_LIMIT,
@@ -423,9 +433,15 @@ class _Replay:
         )
 
     def walk_forward(self, conn: sqlite3.Connection, raw_root: Path) -> None:
-        """停售证据：晚于挂单的首份不含该场/该玩法块的抓取。"""
+        """
+        停售证据：晚于挂单的首份不含该场/该玩法块的抓取。
+
+        设了测量时点且不晚于锚时，锚后没有任何可见的抓取——不前向扫。
+        """
         if self.absent_newer:
             self.gone = dict.fromkeys(self.chains, min(self.absent_newer))
+            return
+        if self.as_of_ms is not None and self.as_of_ms <= self.anchor_ms:
             return
         rows = fx_store.observations_after(
             conn,
@@ -435,6 +451,8 @@ class _Replay:
             limit=_GONE_SCAN_LIMIT,
         )
         for capture in self.captures(raw_root, rows):
+            if self.as_of_ms is not None and capture.observed_ms > self.as_of_ms:
+                break  # 测量时点之后的抓取不是证据
             found = self._listed(capture)
             listed: set[str] = (
                 {q.market_code for q in capture.matches[found].markets}
@@ -493,7 +511,7 @@ def _market_menu(
 ) -> MarketMenu:
     gone_at = replay.gone.get(code)
     state, single, stopped_at, market_ms = _sale_evidence(
-        conn, fixture_id, code, fx_store.ms_to_iso(replay.anchor_ms)
+        conn, fixture_id, code, fx_store.ms_to_iso(replay.seen_until_ms)
     )
     if gone_at is not None and gone_at <= replay.anchor_ms:
         state = "stopped"  # 锚前已从在售列表消失
@@ -546,10 +564,20 @@ def _market_menu(
 
 
 def menu_at_anchor(
-    conn: sqlite3.Connection, raw_root: Path, fixture_id: int, anchor_ms: int
+    conn: sqlite3.Connection,
+    raw_root: Path,
+    fixture_id: int,
+    anchor_ms: int,
+    *,
+    as_of_ms: int | None = None,
 ) -> AnchorMenu | None:
     """
     前向同锚菜单：回放原文抓取，重建 ``anchor_ms`` 时点该场的在售挂单。
+
+    ``as_of_ms`` 是**测量时点**（缺省不设）：晚于它的抓取与销售状态行一概不是
+    证据——同一份归档在别的时刻测量会得到不同的菜单（锚还没到、销售仍在
+    进行时尤其如此）。名义锚 ``anchor_ms`` 不变，变的是截至测量时点能看到什么。
+    复审冻结基线靠它复现（quant-data-repair 票 03 第三批 C3）。
 
     返回 None 的两种情形：场次无竞彩码（官方 matchId 缺，原因
     ``no_jingcai_match_code``）或锚时/之前没有任何含该场的抓取（原因
@@ -567,7 +595,7 @@ def menu_at_anchor(
     )
     if not match_ids:
         return None
-    replay = _Replay(match_ids=match_ids, anchor_ms=anchor_ms)
+    replay = _Replay(match_ids=match_ids, anchor_ms=anchor_ms, as_of_ms=as_of_ms)
     listing = replay.walk_back(conn, raw_root)
     if listing is None:
         return None

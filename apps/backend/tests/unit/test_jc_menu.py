@@ -720,6 +720,7 @@ def test_menu_baseline_counts_same_beat_complete_menus(db, tmp_path: Path) -> No
         "market_status_seen": 1,
         "grid_complete_statused": 1,
         "within_window_statused": 1,
+        "within_window_review": 1,
     }
     assert wide["by_market"]["crs"]["grid_complete"] == 1
     tight = mb.menu_baseline(db, tmp_path)  # 缺省 15 分钟窗
@@ -747,11 +748,28 @@ def test_cli_menu_baseline_and_recollect_dry_run(
         face.close()
     out = tmp_path / "baseline.json"
     cli._cmd_jc_menu_baseline(
-        argparse.Namespace(window_minutes=15, fixture_id=None, out=str(out)),
+        argparse.Namespace(
+            window_minutes=15, fixture_id=None, out=str(out), as_of=None
+        ),
         settings=settings,
     )
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["by_market"]["had"]["grid_complete"] == 1
+    assert report["as_of_ms"] is None
+    # --as-of 钉测量时点：早于抓取 → 锚前无挂单
+    frozen = tmp_path / "baseline-frozen.json"
+    cli._cmd_jc_menu_baseline(
+        argparse.Namespace(
+            window_minutes=15,
+            fixture_id=None,
+            out=str(frozen),
+            as_of="2026-10-17T17:00:00+08:00",  # 09:00Z，早于 10:00Z 那拍
+        ),
+        settings=settings,
+    )
+    frozen_report = json.loads(frozen.read_text(encoding="utf-8"))
+    assert frozen_report["as_of_ms"] == _ms(T0) - 3_600_000
+    assert frozen_report["detail"][0]["no_listing"] is True
     sids_file = tmp_path / "sids.txt"
     sids_file.write_text("1131009\n# 注释\n1131047\n", encoding="utf-8")
     cli._cmd_srct_odds_recollect(
@@ -1117,3 +1135,90 @@ def test_single_switch_takes_the_newer_evidence(db, tmp_path: Path) -> None:
     assert had is not None
     assert had.single_eligible is True  # 原文 poolList（更新）
     assert had.parlay_eligible is True
+
+
+# ---- 测量时点截止（quant-data-repair 票 03 第三批 C3）：复现复审快照 ----
+
+# 下列用例的开球 2026-10-17 22:00 北京=14:00Z，名义停售锚=13:00Z
+
+
+def test_menu_as_of_cuts_off_later_evidence(db, tmp_path: Path) -> None:
+    """``as_of_ms``：晚于测量时点的抓取不是证据（挂单、停售、销售状态都截止）。"""
+    early = datetime(2026, 10, 17, 10, 0, tzinfo=UTC)
+    late = datetime(2026, 10, 17, 12, 59, 59, tzinfo=UTC)
+    gone = datetime(2026, 10, 17, 12, 30, 0, tzinfo=UTC)
+    _capture(db, tmp_path, _payload(_match("101", _markets(update="18:00:00"))), early)
+    other = _payload(_match("202", _markets()))
+    _capture(db, tmp_path, other, gone)  # 该场从在售列表消失
+    _capture(db, tmp_path, _payload(_match("101", _markets(update="21:00:00"))), late)
+    fid = _fixture_id(db, "101")
+    anchor = _ms(datetime(2026, 10, 17, 13, 0, tzinfo=UTC))
+    now = jc_menu.menu_at_anchor(db, tmp_path, fid, anchor)
+    assert now is not None
+    had_now = now.market("had")
+    assert had_now is not None
+    assert had_now.sale_state == "on_sale"  # 消失后又重挂：锚时挂单是 12:59:59 那拍
+    assert had_now.last_seen_at == _ms(late)
+    assert had_now.published_at == jc_menu.iso_to_ms("2026-10-17T13:00:00+00:00")
+    # 测量时点 12:00Z：之后的抓取与状态行都不算——仍是在售的早一拍
+    snapshot = jc_menu.menu_at_anchor(db, tmp_path, fid, anchor, as_of_ms=_ms(gone) - 1)
+    assert snapshot is not None
+    assert snapshot.anchor_ms == anchor  # 名义锚不变
+    had_then = snapshot.market("had")
+    assert had_then is not None
+    assert had_then.sale_state == "on_sale"
+    assert had_then.last_seen_at == _ms(early)
+    assert had_then.published_at == jc_menu.iso_to_ms("2026-10-17T10:00:00+00:00")
+    # 测量时点落在消失之后、重挂之前：锚前消失即停售
+    between = jc_menu.menu_at_anchor(db, tmp_path, fid, anchor, as_of_ms=_ms(gone))
+    assert between is not None
+    had_between = between.market("had")
+    assert had_between is not None
+    assert had_between.sale_state == "stopped"
+
+
+def test_menu_baseline_as_of_and_review_window(db, tmp_path: Path) -> None:
+    """基线：``as_of_ms`` 冻结测量时点；窗口列按复审定义（最后一条玩法级状态行）。"""
+    from goalx_backend.evaluation import menu_baseline as mb
+
+    stamps = (
+        (datetime(2026, 10, 17, 10, 0, tzinfo=UTC), "18:00:00"),
+        (datetime(2026, 10, 17, 12, 59, 59, tzinfo=UTC), "21:00:00"),
+    )
+    for at, update in stamps:
+        _capture(db, tmp_path, _payload(_match("101", _markets(update=update))), at)
+    current = mb.menu_baseline(db, tmp_path)
+    had = current["by_market"]["had"]
+    assert had["grid_complete_statused"] == 1
+    assert had["within_window"] == 1  # 挂单时刻（12:59:59Z）在锚前 15 分钟内
+    assert had["within_window_review"] == 1  # 最后一条玩法级状态行同拍
+    assert had["single_flagged"] == 0
+    assert current["detail"][0]["status_at_ms"]["had"] == _ms(stamps[1][0])
+    assert current["detail"][0]["within_window_review"] == [
+        "had",
+        "hhad",
+        "ttg",
+        "crs",
+        "hafu",
+    ]
+    # 测量时点 12:00Z：只见 10:00Z 那拍——母体不变（仍在售、网格完整），窗口内=0
+    frozen = mb.menu_baseline(
+        db, tmp_path, as_of_ms=_ms(datetime(2026, 10, 17, 12, 0, tzinfo=UTC))
+    )
+    had_then = frozen["by_market"]["had"]
+    assert had_then["grid_complete_statused"] == 1
+    assert had_then["within_window"] == 0
+    assert had_then["within_window_review"] == 0
+    assert frozen["as_of_ms"] == _ms(datetime(2026, 10, 17, 12, 0, tzinfo=UTC))
+    assert frozen["detail"][0]["status_at_ms"]["had"] == _ms(stamps[0][0])
+
+
+def test_menu_baseline_single_flag_follows_status_row(db, tmp_path: Path) -> None:
+    """单关旗按复审定义取结构化玩法级状态行：没有行的场（原文有开关）不计。"""
+    from goalx_backend.evaluation import menu_baseline as mb
+
+    _capture(db, tmp_path, _switched_payload("101"), T0)  # 10:00Z，早于锚 13:00Z
+    report = mb.menu_baseline(db, tmp_path)
+    # had 行 single=0；ttg/crs/hafu 行 single=1；hhad 行 single=0
+    flags = {m: report["by_market"][m]["single_flagged"] for m in mb.MARKETS}
+    assert flags == {"had": 0, "hhad": 0, "ttg": 1, "crs": 1, "hafu": 1}

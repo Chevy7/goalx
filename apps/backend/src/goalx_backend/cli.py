@@ -2744,8 +2744,14 @@ def _cmd_jc_menu(args: argparse.Namespace, *, settings: Settings | None = None) 
 def _cmd_jc_menu_baseline(
     args: argparse.Namespace, *, settings: Settings | None = None
 ) -> None:
-    """同拍完整菜单基线（票 03；只读）：逐场在名义停售锚回放原文。"""
+    """
+    同拍完整菜单基线（票 03；只读）：逐场在名义停售锚回放原文。
+
+    ``--as-of`` 钉测量时点（ISO，北京时间写 +08:00）：复现复审快照用——复审
+    跑的时候有些场还没停售，不带它重跑窗口列会偏大。
+    """
     resolved = settings if settings is not None else get_settings()
+    as_of_ms = None if args.as_of is None else jc_menu.iso_to_ms(args.as_of)
     conn = connect(resolved.db_path, readonly=True)
     try:
         report = menu_baseline.menu_baseline(
@@ -2753,13 +2759,20 @@ def _cmd_jc_menu_baseline(
             resolved.observations_dir,
             window_ms=args.window_minutes * 60_000,
             fixture_ids=set(args.fixture_id) if args.fixture_id else None,
+            as_of_ms=as_of_ms,
         )
     finally:
         conn.close()
     _write_json(report, args.out)
     summary = {
         key: report[key]
-        for key in ("window_ms", "fixtures", "excluded_no_kickoff", "by_market")
+        for key in (
+            "window_ms",
+            "as_of_ms",
+            "fixtures",
+            "excluded_no_kickoff",
+            "by_market",
+        )
     }
     summary["skipped_captures"] = sum(
         sum(d["skipped"].values()) for d in report["detail"]
@@ -4110,6 +4123,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="锚前窗口(分钟)",
     )
     jbase.add_argument("--fixture-id", type=int, action="append", help="只看这些场次")
+    jbase.add_argument(
+        "--as-of",
+        help="测量时点(ISO;北京时间写 +08:00):晚于它的抓取不算证据",
+    )
     jbase.add_argument("--out", help="完整报告含逐场明细落盘路径(JSON)")
     tfunnel = sub.add_parser("ticket-funnel", help="整票逐级减量与税后报告(只读)")
     tfunnel.add_argument("--from-day", required=True, help="窗口起(北京日 YYYY-MM-DD)")
