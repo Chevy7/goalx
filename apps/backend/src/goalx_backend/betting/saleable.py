@@ -1,0 +1,449 @@
+"""
+整票同锚准入与结算（规格「二串一可售菜单」）。
+
+规格见 docs/plans/historical-profit-20261121/spec.md。可售必须由**当时
+价格与规则**证明：一张票的各腿都由同一个锚的菜单
+（:class:`goalx_backend.data.jc_menu.AnchorMenu`）判定，任一腿不成立
+即整票不成立。资格三态：
+
+- ``saleable``：各腿与票级检查全过；
+- ``known_unsaleable``：至少一项**已知**不成立（撤售/停售、错线、网格不
+  完整、价龄超政策阈值、非单关、同场两腿、明确不许过关）——无论是否
+  另有未知项（确定的事先说）；
+- ``unknown``：没有已知不成立，但有未知项（缺菜单/缺玩法、销售态未知、
+  缺源时钟、**缺过关许可**、各腿菜单来自不同锚）。
+
+过关许可在数据面不存在（只在文档）：多腿票没有许可证据就永远是
+``unknown``，不得判 ``saleable``；单腿单关票不需要过关许可。原因串是
+模块常量（稳定可枚举）。政策是纯数据，不是配置系统。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Literal
+
+from goalx_backend import settlement
+from goalx_backend.betting import tax
+from goalx_backend.data.jc_menu import AnchorMenu, MarketMenu
+from goalx_backend.data.quote_evidence import DEFAULT_FRESHNESS_SECONDS
+
+type Eligibility = Literal["saleable", "known_unsaleable", "unknown"]
+
+SALEABLE: Eligibility = "saleable"
+KNOWN_UNSALEABLE: Eligibility = "known_unsaleable"
+UNKNOWN: Eligibility = "unknown"
+
+# ---- 腿级/票级问题码（稳定可枚举；词表沿用 market_eligibility_problem）----
+MENU_MISSING = "menu_missing"
+MARKET_MISSING = "market_missing"
+SELECTION_MISSING = "selection_missing"
+GOAL_LINE_MISMATCH = "goal_line_mismatch"
+GRID_INCOMPLETE = "grid_incomplete"
+SALE_STATUS_UNKNOWN = "sale_status_unknown"
+SALE_STOPPED = "sale_stopped"
+SALE_NOT_ON_SALE = "sale_not_on_sale"
+SALE_STATUS_UNKNOWN_VALUE = "sale_status_unknown_value"
+SINGLE_UNKNOWN = "single_unknown"
+SINGLE_INELIGIBLE = "single_ineligible"
+SOURCE_TIME_UNKNOWN = "source_time_unknown"
+STALE_SOURCE = "stale_source"
+PARLAY_PERMISSION_UNKNOWN = "parlay_permission_unknown"
+PARLAY_NOT_ALLOWED = "parlay_not_allowed"
+SAME_FIXTURE_LEGS = "same_fixture_legs"
+ANCHOR_MISMATCH = "anchor_mismatch"
+
+#: 已知不可售的问题码；**不在此集合的一律按未知处理**（fail-closed：
+#: 新增问题码若忘记归类，只会让票更难判 saleable，不会放行）。
+KNOWN_UNSALEABLE_PROBLEMS = frozenset(
+    {
+        SELECTION_MISSING,
+        GOAL_LINE_MISMATCH,
+        GRID_INCOMPLETE,
+        SALE_STOPPED,
+        SALE_NOT_ON_SALE,
+        SINGLE_INELIGIBLE,
+        STALE_SOURCE,
+        PARLAY_NOT_ALLOWED,
+        SAME_FIXTURE_LEGS,
+    }
+)
+
+# ---- 政策（纯数据）----
+
+#: 对照窗：规格的「价龄 ≤15 分钟」一栏
+CONTRAST_WINDOW_SECONDS = 900.0
+
+
+@dataclass(frozen=True)
+class SalePolicy:
+    """准入政策：版本串 + 源时钟价龄上限（秒）。"""
+
+    version: str
+    max_source_age_seconds: float
+
+
+#: 缺省政策：价龄阈值沿用现行 HAD 深链口径（quote_evidence.DEFAULT_FRESHNESS_SECONDS）
+DEFAULT_POLICY = SalePolicy(
+    version="jc-saleable-v1", max_source_age_seconds=DEFAULT_FRESHNESS_SECONDS
+)
+#: 15 分钟窗对照政策（同一菜单两套政策并排出对照矩阵）
+FIFTEEN_MIN_POLICY = SalePolicy(
+    version="jc-saleable-15m", max_source_age_seconds=CONTRAST_WINDOW_SECONDS
+)
+
+#: 竞彩固定赔率（单关/串关）在计税归集里的游戏键（单源 tax.JC_GAME）
+FIXED_GAME = tax.JC_GAME
+#: settlement.settle_fixed_bet 规则集的版本标签：90 分钟赛果、单腿无效退单、
+#: 串关无效腿赔率按 1、全无效整单退款、禁止同场串关
+SETTLEMENT_RULE_VERSION = "jc-fixed-settle-v1"
+
+_MS_PER_SECOND = 1000.0
+
+
+@dataclass(frozen=True)
+class LegRequest:
+    """
+    一腿的意图：场次、玩法、选项与（可选）要求的盘线。
+
+    ``fixture_id`` 是调用方口径的整型场次键（前向=运行库 fixture_id；
+    历史回放=调用方自定的稳定句柄），只用来在 ``menus`` 里取菜单和判同场。
+    """
+
+    fixture_id: int
+    market_code: str
+    selection_code: str
+    goal_line: float | None = None
+
+
+@dataclass(frozen=True)
+class LegQuote:
+    """该腿在锚时的价格/盘线/来源时刻（取自锚时菜单）。"""
+
+    odds: float
+    goal_line: float | None
+    #: 源时钟末次变价时刻（ms）
+    published_at: int | None
+    #: 本机最近一次看到该报价的时刻（ms）
+    last_seen_at: int | None
+    source: str
+
+
+@dataclass(frozen=True)
+class LegVerdict:
+    """一腿的准入判定。"""
+
+    leg: LegRequest
+    admitted: bool
+    problems: tuple[str, ...]
+    quote: LegQuote | None
+    #: 15 分钟对照窗是否通过（价龄可算时；玩法缺席=None）
+    within_contrast_window: bool | None
+
+
+@dataclass(frozen=True)
+class LegEvidence:
+    """一腿的证据摘要（同锚可复核：来源、时刻、确认链、原文哈希）。"""
+
+    market_code: str
+    source: str
+    last_seen_at: int | None
+    published_at: int | None
+    confirmations: int
+    content_hashes: tuple[str, ...]
+    locally_visible: bool
+
+
+@dataclass(frozen=True)
+class TicketVerdict:
+    """一张票的同锚准入判定。"""
+
+    eligibility: Eligibility
+    legs: tuple[LegVerdict, ...]
+    #: 票级问题 + 各腿问题（去重、字典序；全量明细在各腿）
+    problems: tuple[str, ...]
+    policy_version: str
+    anchor_ms: int
+    evidence: tuple[LegEvidence, ...]
+
+
+@dataclass(frozen=True)
+class TicketSettlement:
+    """一张票的结算（复用 settlement.settle_fixed_bet，毛额口径）+ 规则版本。"""
+
+    business_date: date
+    status: str
+    stake: float
+    #: 奖金（含本金）；仅 won 非零
+    payout: float
+    #: 退款；仅 void 非零（= 本金）
+    refund: float
+    #: 已结算净盈亏 = payout − stake；void/open 为 0
+    profit: float
+    rule_version: str
+    tax_rule_version: str
+    #: 该期次早于计税规则生效日：按现行规则重放属反事实
+    tax_counterfactual: bool
+    notes: tuple[str, ...]
+
+    def taxed_bet(self) -> tax.TaxedBet:
+        """计税投影（喂 tax.after_tax_totals 做 (game, period) 组归集）。"""
+        return tax.TaxedBet(
+            game=FIXED_GAME,
+            period=self.business_date.isoformat(),
+            status=self.status,
+            stake=self.stake,
+            prize=self.payout,
+            period_date=self.business_date,
+        )
+
+
+def _quote_problems(menu: AnchorMenu, market: MarketMenu, leg: LegRequest) -> list[str]:
+    """价格面问题：缺该选项、盘线不符、网格不完整。"""
+    problems: list[str] = []
+    if leg.selection_code not in market.prices:
+        problems.append(SELECTION_MISSING)
+    if leg.goal_line is not None and leg.goal_line != market.goal_line:
+        problems.append(GOAL_LINE_MISMATCH)
+    if not menu.grid_complete(leg.market_code):
+        problems.append(GRID_INCOMPLETE)
+    return problems
+
+
+def _sale_problems(state: str | None) -> tuple[str, ...]:
+    """销售态问题（词表同 market_eligibility_problem）。"""
+    if state == "on_sale":
+        return ()
+    if state is None:
+        return (SALE_STATUS_UNKNOWN,)
+    if state == "stopped":
+        return (SALE_STOPPED,)
+    if state == "not_on_sale":
+        return (SALE_NOT_ON_SALE,)
+    return (SALE_STATUS_UNKNOWN_VALUE,)
+
+
+def _single_problems(market: MarketMenu, requires_single: bool) -> tuple[str, ...]:
+    """单关票才看单关资格；未知即拒（票 35 验收 4 同纪律）。"""
+    if not requires_single or market.single_eligible is True:
+        return ()
+    if market.single_eligible is None:
+        return (SINGLE_UNKNOWN,)
+    return (SINGLE_INELIGIBLE,)
+
+
+def _age_problems(
+    market: MarketMenu, anchor_ms: int, policy: SalePolicy
+) -> tuple[str, ...]:
+    """价龄（按源时钟）：缺源时钟=未知；超政策阈值=已知不可售。"""
+    if market.published_at is None:
+        return (SOURCE_TIME_UNKNOWN,)
+    if anchor_ms - market.published_at > policy.max_source_age_seconds * _MS_PER_SECOND:
+        return (STALE_SOURCE,)
+    return ()
+
+
+def leg_problem(
+    menu: AnchorMenu | None,
+    leg: LegRequest,
+    anchor_ms: int,
+    policy: SalePolicy,
+    *,
+    requires_single: bool = False,
+) -> tuple[str, ...]:
+    """
+    一腿相对锚时菜单的问题码（全过=空元组；稳定顺序）。
+
+    ``market_eligibility_problem`` 的检查推广到五玩法并补上价格检查：
+    缺菜单、缺玩法、缺该选项、盘线不符、网格不完整、不在售/已停售/
+    状态未知、单关票的 ``single_eligible`` 不为 True、价龄（按源时钟）
+    超政策阈值。串关腿（``requires_single=False``）不看单关资格；过关
+    许可是票级检查（:func:`admit_ticket`）。
+    """
+    if menu is None:
+        return (MENU_MISSING,)
+    market = menu.market(leg.market_code)
+    if market is None:
+        return (MARKET_MISSING,)
+    return tuple(
+        code
+        for group in (
+            _quote_problems(menu, market, leg),
+            _sale_problems(market.sale_state),
+            _single_problems(market, requires_single),
+            _age_problems(market, anchor_ms, policy),
+        )
+        for code in group
+    )
+
+
+def leg_verdict(
+    menu: AnchorMenu | None,
+    leg: LegRequest,
+    anchor_ms: int,
+    policy: SalePolicy,
+    *,
+    requires_single: bool = False,
+) -> LegVerdict:
+    """一腿的判定（问题码 + 该腿价格/盘线/来源时刻 + 对照窗旗标）。"""
+    problems = leg_problem(
+        menu, leg, anchor_ms, policy, requires_single=requires_single
+    )
+    market = menu.market(leg.market_code) if menu is not None else None
+    quote: LegQuote | None = None
+    if market is not None and leg.selection_code in market.prices:
+        quote = LegQuote(
+            odds=market.prices[leg.selection_code],
+            goal_line=market.goal_line,
+            published_at=market.published_at,
+            last_seen_at=market.last_seen_at,
+            source=menu.source if menu is not None else "",
+        )
+    within: bool | None = None
+    if market is not None and market.published_at is not None:
+        within = (
+            anchor_ms - market.published_at <= CONTRAST_WINDOW_SECONDS * _MS_PER_SECOND
+        )
+    return LegVerdict(
+        leg=leg,
+        admitted=not problems,
+        problems=problems,
+        quote=quote,
+        within_contrast_window=within,
+    )
+
+
+def _ticket_problems(
+    legs: Sequence[LegRequest],
+    menus: Sequence[AnchorMenu | None],
+    anchor_ms: int,
+) -> list[str]:
+    """票级问题：同场两腿、菜单不是本锚的、多腿票的过关许可证据。"""
+    out: list[str] = []
+    if len({leg.fixture_id for leg in legs}) != len(legs):
+        out.append(SAME_FIXTURE_LEGS)
+    if any(menu is not None and menu.anchor_ms != anchor_ms for menu in menus):
+        out.append(ANCHOR_MISMATCH)
+    if len(legs) > 1:
+        out.extend(
+            code
+            for leg, menu in zip(legs, menus, strict=True)
+            for code in _parlay_problems(leg, menu)
+        )
+    return out
+
+
+def _parlay_problems(leg: LegRequest, menu: AnchorMenu | None) -> tuple[str, ...]:
+    """该腿的过关许可证据（缺菜单/缺玩法已由腿级问题具名，这里不重复）。"""
+    market = menu.market(leg.market_code) if menu is not None else None
+    if market is None:
+        return ()
+    if market.parlay_eligible is None:
+        return (PARLAY_PERMISSION_UNKNOWN,)
+    if not market.parlay_eligible:
+        return (PARLAY_NOT_ALLOWED,)
+    return ()
+
+
+def _evidence(leg: LegRequest, menu: AnchorMenu | None) -> LegEvidence:
+    market = menu.market(leg.market_code) if menu is not None else None
+    if market is None or menu is None:
+        return LegEvidence(
+            market_code=leg.market_code,
+            source=menu.source if menu is not None else "",
+            last_seen_at=None,
+            published_at=None,
+            confirmations=0,
+            content_hashes=(),
+            locally_visible=False,
+        )
+    return LegEvidence(
+        market_code=leg.market_code,
+        source=menu.source,
+        last_seen_at=market.last_seen_at,
+        published_at=market.published_at,
+        confirmations=market.confirmations,
+        content_hashes=market.content_hashes,
+        locally_visible=market.locally_visible,
+    )
+
+
+def admit_ticket(
+    anchor_ms: int,
+    legs: Sequence[LegRequest],
+    menus: Mapping[int, AnchorMenu | None],
+    policy: SalePolicy = DEFAULT_POLICY,
+) -> TicketVerdict:
+    """
+    整票同锚准入：各腿必须都由同一个锚（``anchor_ms``）的菜单判。
+
+    ``menus`` 按腿的场次键取菜单（缺键=无菜单）；菜单的锚必须就是
+    ``anchor_ms``，否则 ``anchor_mismatch``（未知）。资格优先级：
+    已知不可售 > 未知 > 可售。多腿票没有过关许可证据即 ``unknown``，
+    永不 ``saleable``；单腿单关票不看过关许可、只看单关资格。
+    """
+    if not legs:
+        raise ValueError("整票至少一腿")
+    picked = [menus.get(leg.fixture_id) for leg in legs]
+    parlay = len(legs) > 1
+    verdicts = tuple(
+        leg_verdict(menu, leg, anchor_ms, policy, requires_single=not parlay)
+        for leg, menu in zip(legs, picked, strict=True)
+    )
+    problems = tuple(
+        sorted(
+            set(_ticket_problems(legs, picked, anchor_ms))
+            | {code for verdict in verdicts for code in verdict.problems}
+        )
+    )
+    return TicketVerdict(
+        eligibility=_eligibility_of(problems),
+        legs=verdicts,
+        problems=problems,
+        policy_version=policy.version,
+        anchor_ms=anchor_ms,
+        evidence=tuple(
+            _evidence(leg, menu) for leg, menu in zip(legs, picked, strict=True)
+        ),
+    )
+
+
+def _eligibility_of(problems: Sequence[str]) -> Eligibility:
+    """已知不可售 > 未知 > 可售（确定的事先说）。"""
+    if any(code in KNOWN_UNSALEABLE_PROBLEMS for code in problems):
+        return KNOWN_UNSALEABLE
+    if problems:
+        return UNKNOWN
+    return SALEABLE
+
+
+def settle_ticket(
+    stake: float,
+    legs: Sequence[settlement.LegSpec],
+    results: Mapping[int, settlement.ResultFacts],
+    business_date: date,
+) -> TicketSettlement:
+    """
+    结算一张已锁价的票（复用 settlement.settle_fixed_bet，毛额、无税）。
+
+    ``legs`` 带实际锁价，``results`` 按场次键给赛果；任一腿没有赛果即
+    ``open``。税不在这里算——计税按 (game, period) 组归集，见
+    :meth:`TicketSettlement.taxed_bet` 与 ``tax.after_tax_totals``；
+    ``business_date``（竞彩期次）只用来取该期的计税规则版本。
+    """
+    outcome = settlement.settle_fixed_bet(stake, list(legs), results)
+    rule = tax.tax_rule_for(business_date)
+    return TicketSettlement(
+        business_date=business_date,
+        status=outcome.status,
+        stake=outcome.stake,
+        payout=outcome.payout if outcome.status == "won" else 0.0,
+        refund=outcome.payout if outcome.status == "void" else 0.0,
+        profit=outcome.profit,
+        rule_version=SETTLEMENT_RULE_VERSION,
+        tax_rule_version=rule.version,
+        tax_counterfactual=rule.counterfactual,
+        notes=tuple(outcome.notes),
+    )
