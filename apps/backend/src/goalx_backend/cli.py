@@ -2781,7 +2781,12 @@ def _cmd_jc_menu_baseline(
 
 
 def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
-    """整票逐级减量与税后报告（票 03；只读）。窗口按北京日，止日含。"""
+    """
+    整票逐级减量与税后报告（票 03；只读）。窗口按北京日，止日含。
+
+    缺省把归档原文的前向销售证据叠到历史菜单上；``--no-status-overlay`` 走
+    纯源时钟口径（状态与过关许可全是未知）。
+    """
     bj = ZoneInfo("Asia/Shanghai")
     from_ms = int(
         datetime.fromisoformat(args.from_day).replace(tzinfo=bj).timestamp() * 1000
@@ -2793,8 +2798,42 @@ def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
         to_ms=to_ms,
         business_date_from=args.from_day,
         business_date_to=args.to_day,
+        status_overlay=not args.no_status_overlay,
     )
     _write_json(report, args.out)
+
+
+def _cmd_jc_sale_timeline(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """销售状态时间线（票 03；只读）：逐份回放原文，按观测时刻给状态段与证据引用。"""
+    resolved = settings if settings is not None else get_settings()
+    until_ms = None if args.until is None else jc_menu.iso_to_ms(args.until)
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        timeline = jc_menu.sale_timeline(
+            conn,
+            resolved.observations_dir,
+            args.fixture_id,
+            args.market,
+            until_ms=until_ms,
+        )
+    finally:
+        conn.close()
+    _write_json(asdict(timeline), args.out)
+
+
+def _cmd_jc_raw_coverage(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """归档原文覆盖面（票 03；只读）：抓取数、时间范围、能叠出状态的场次数。"""
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        summary = jc_menu.raw_coverage_summary(conn, resolved.observations_dir)
+    finally:
+        conn.close()
+    _write_json(summary, args.out)
 
 
 def _cmd_srct_odds_recollect(
@@ -4132,6 +4171,22 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     tfunnel.add_argument("--from-day", required=True, help="窗口起(北京日 YYYY-MM-DD)")
     tfunnel.add_argument("--to-day", required=True, help="窗口止(北京日,含)")
     tfunnel.add_argument("--out", required=True, help="报告落盘路径(JSON)")
+    tfunnel.add_argument(
+        "--no-status-overlay",
+        action="store_true",
+        help="不叠前向原文的销售证据(纯源时钟口径)",
+    )
+    jtimeline = sub.add_parser(
+        "jc-sale-timeline", help="销售状态时间线(只读):--fixture-id 配 --market"
+    )
+    jtimeline.add_argument("--fixture-id", type=int, required=True, help="运行面场次")
+    jtimeline.add_argument(
+        "--market", required=True, help="玩法(had/hhad/ttg/crs/hafu)"
+    )
+    jtimeline.add_argument("--until", help="测量时点(ISO;之后的抓取不算)")
+    jtimeline.add_argument("--out", help="时间线落盘路径(JSON)")
+    jcov = sub.add_parser("jc-raw-coverage", help="归档原文覆盖面(只读)")
+    jcov.add_argument("--out", help="摘要落盘路径(JSON)")
     orecollect = sub.add_parser(
         "srct-odds-recollect", help="源T 1X2 欧赔定向核取(留痕)"
     )
@@ -4706,6 +4761,8 @@ def main(argv: list[str] | None = None) -> int:
         "jc-menu": lambda: _cmd_jc_menu(args),
         "jc-menu-baseline": lambda: _cmd_jc_menu_baseline(args),
         "ticket-funnel": lambda: _cmd_ticket_funnel(args),
+        "jc-sale-timeline": lambda: _cmd_jc_sale_timeline(args),
+        "jc-raw-coverage": lambda: _cmd_jc_raw_coverage(args),
         "srct-odds-recollect": lambda: _cmd_srct_odds_recollect(args),
         "identity-recompute": lambda: _cmd_identity_recompute(args),
         "cutover-recompute": lambda: _cmd_cutover_recompute(args),

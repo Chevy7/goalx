@@ -21,6 +21,12 @@
 ≥40 分钟后的所有两腿组合 → 两腿同锚（决策拍）都有价 → 整票同锚准入
 （``betting.saleable.admit_ticket``；过关许可没有证据即 unknown）→
 以 ``settle_ticket`` + 税规则按销售日归组重放的税后净额。
+
+销售状态与过关许可（quant-data-repair 票 03 第三批 C2）：Silver 没有这些证据。
+``status_of`` 给定时（官方 ID, 锚 → 前向原文菜单），历史菜单在原文覆盖范围内
+经 :func:`goalx_backend.data.jc_menu.overlay_forward_status` 叠上销售态、单关/
+过关开关与过关公式；覆盖不到的 ID 保持未知。``status_evidence`` 按玩法计
+名义锚上叠到了多少。不给 ``status_of`` 即纯源时钟口径（全部未知）。
 """
 
 from __future__ import annotations
@@ -74,6 +80,8 @@ FUNNEL_POLICY = saleable.SalePolicy(
 )
 
 AnchorOf = Callable[[int], int]
+#: 前向原文证据解析器：官方 match_id + 锚 → 同锚前向菜单（覆盖不到=None）
+StatusResolver = Callable[[str, int], AnchorMenu | None]
 
 
 def decision_beat_ms(sale_day: date) -> int:
@@ -128,6 +136,8 @@ class TicketFunnelReport:
     #: 有行但进不了 L1 的官方 ID 数（无开球 / 名义锚在窗外）
     excluded: dict[str, int]
     tickets: TicketLayer
+    #: 名义锚上叠到前向销售证据的覆盖面（玩法 → 计数）；没给解析器恒为 0
+    status_evidence: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """纯数据序列化（嵌套 dataclass 一并展开）。"""
@@ -181,6 +191,47 @@ def _fresh(menu: AnchorMenu | None, playtype: str, anchor_ms: int) -> bool:
     return anchor_ms - market.published_at <= CONTRAST_WINDOW_MS
 
 
+def _overlay_status(
+    menus: Mapping[str, AnchorMenu | None],
+    anchors: Mapping[str, int],
+    status_of: StatusResolver | None,
+) -> dict[str, AnchorMenu | None]:
+    """逐 ID 把前向原文的销售证据叠到历史菜单上（不给解析器=原样）。"""
+    if status_of is None:
+        return dict(menus)
+    return {
+        match_id: (
+            jc_menu.overlay_forward_status(menu, status_of(match_id, anchors[match_id]))
+            if menu is not None
+            else None
+        )
+        for match_id, menu in menus.items()
+    }
+
+
+def _status_evidence(
+    menus: Mapping[str, AnchorMenu | None], priced: Mapping[str, set[str]]
+) -> dict[str, dict[str, int]]:
+    """名义锚上各玩法的销售证据覆盖：有价的菜单里，状态/在售/过关已知/可过关各多少。"""
+    out: dict[str, dict[str, int]] = {}
+    for playtype, ids in priced.items():
+        blocks = [menus[match_id].market(playtype) for match_id in ids]
+        out[playtype] = {
+            "menus": len(blocks),
+            "sale_state_known": sum(
+                b is not None and b.sale_state is not None for b in blocks
+            ),
+            "on_sale": sum(b is not None and b.sale_state == "on_sale" for b in blocks),
+            "parlay_known": sum(
+                b is not None and b.parlay_eligible is not None for b in blocks
+            ),
+            "parlay_allowed": sum(
+                b is not None and b.parlay_eligible is True for b in blocks
+            ),
+        }
+    return out
+
+
 def _layer(
     name: str,
     parent: FunnelLayer | None,
@@ -206,6 +257,19 @@ def _layer(
     )
 
 
+def _priced_sets(
+    index: Mapping[str, jc_menu.SilverMatch],
+    anchors: Mapping[str, int],
+    menus: Mapping[str, AnchorMenu | None],
+) -> dict[str, set[str]]:
+    """L3：各玩法在名义锚前有价的官方销售 ID（HAD 有行）集。"""
+    sold = [mid for mid in sorted(anchors) if TICKET_MARKET in index[mid].playtypes]
+    return {
+        playtype: {mid for mid in sold if _priced(menus.get(mid), playtype) is not None}
+        for playtype in MARKET_CODES
+    }
+
+
 def _funnel_layers(
     index: Mapping[str, jc_menu.SilverMatch],
     anchors: Mapping[str, int],
@@ -217,10 +281,7 @@ def _funnel_layers(
         p: {mid for mid in l1 if p in index[mid].playtypes} for p in MARKET_CODES
     }
     sold = {p: {mid for mid in l2 if p in index[mid].playtypes} for p in MARKET_CODES}
-    priced = {
-        p: {mid for mid in l2 if _priced(menus.get(mid), p) is not None}
-        for p in MARKET_CODES
-    }
+    priced = _priced_sets(index, anchors, menus)
     visible = {
         p: {mid for mid in priced[p] if _visible(menus[mid], p)} for p in MARKET_CODES
     }
@@ -360,6 +421,8 @@ def _ticket_layer(
     results: Mapping[str, ResultFacts],
     stake: float,
     policy: saleable.SalePolicy,
+    *,
+    status_of: StatusResolver | None = None,
 ) -> TicketLayer:
     """组票层：逐销售日枚举两腿组合，整票同锚准入后按资格分列结算。"""
     handle = {mid: i for i, mid in enumerate(sorted(anchors))}
@@ -368,8 +431,10 @@ def _ticket_layer(
     run = _TicketRun()
     for day, mids in sorted(candidates.items()):
         beat = decision_beat_ms(day)
-        beat_menus = jc_menu.silver_menus_at_anchors(
-            duck_con, dict.fromkeys(mids, beat)
+        beat_menus = _overlay_status(
+            jc_menu.silver_menus_at_anchors(duck_con, dict.fromkeys(mids, beat)),
+            dict.fromkeys(mids, beat),
+            status_of,
         )
         priced = [
             mid
@@ -440,6 +505,7 @@ def build_ticket_funnel(  # noqa: PLR0913 注入口即审计面（各层输入�
     stake: float = TICKET_STAKE,
     policy: saleable.SalePolicy = FUNNEL_POLICY,
     kickoffs: Mapping[str, int] | None = None,
+    status_of: StatusResolver | None = None,
 ) -> TicketFunnelReport:
     """
     历史 Silver 的逐级减量 + 组票层税后净额（纯读；同输入重跑逐值相同）。
@@ -456,6 +522,9 @@ def build_ticket_funnel(  # noqa: PLR0913 注入口即审计面（各层输入�
     - ``kickoffs``：Silver 行缺开球的官方 ID 的开球补位（如经研究目录
       strict 链接到完赛语料取得）；Silver 自带开球的 ID 不覆盖。不给则
       这些 ID 留在 ``excluded`` 的 ``kickoff_unknown``。
+    - ``status_of``：前向原文证据解析器（官方 ID, 锚 → 前向菜单）。历史菜单
+      在原文覆盖范围内叠上销售状态与过关许可；不给=纯源时钟口径，资格里
+      凡涉状态与过关许可的都是未知。
     """
     index = jc_menu.silver_match_index(duck_con)
     if kickoffs:
@@ -468,13 +537,19 @@ def build_ticket_funnel(  # noqa: PLR0913 注入口即审计面（各层输入�
             for mid, info in index.items()
         }
     anchors, excluded = _window(index, anchor_of, from_ms, to_ms)
-    menus = jc_menu.silver_menus_at_anchors(duck_con, anchors)
+    menus = _overlay_status(
+        jc_menu.silver_menus_at_anchors(duck_con, anchors), anchors, status_of
+    )
+    evidence = _status_evidence(menus, _priced_sets(index, anchors, menus))
     return TicketFunnelReport(
         from_ms=from_ms,
         to_ms=to_ms,
         layers=tuple(_funnel_layers(index, anchors, menus)),
         excluded=excluded,
-        tickets=_ticket_layer(duck_con, index, anchors, results or {}, stake, policy),
+        tickets=_ticket_layer(
+            duck_con, index, anchors, results or {}, stake, policy, status_of=status_of
+        ),
+        status_evidence=evidence,
     )
 
 

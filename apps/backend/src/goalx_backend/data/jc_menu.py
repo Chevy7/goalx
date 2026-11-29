@@ -21,7 +21,8 @@
 开关变了的更旧抓取只截断开关链，价未变的确认照算；坏证据（哈希不符/原文缺失/
 不可解析）两条链一起截断，不无声越过；锚前从在售列表消失即停售——停售的玩法
 不可能过关，``parlay_eligible`` 记 False 而不是未知。历史 Silver 菜单没有这些
-证据（恒 None）。
+证据（恒 None）；原文覆盖范围内的历史锚可由 :func:`overlay_forward_status` 叠加
+前向证据，覆盖不到的保持未知。
 表 SQL 归属（ADR-0008）：quote_observations/match_codes/sale_statuses 经
 data/fixtures 读口；jc_sp_change_event 归本包。
 """
@@ -31,10 +32,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import zlib
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import duckdb
 
@@ -72,6 +75,12 @@ GRID_SELECTIONS: dict[str, frozenset[str]] = {
     "crs": frozenset(CRS_SELECTIONS),
     "hafu": frozenset(HAFU_SELECTIONS),
 }
+
+#: 已解析抓取的进程内缓存条数。一场的回放要逐份读几百拍原文（不常变价的玩法
+#: 链一直开着），同一锚上的相邻场次走的是同一段抓取——缓存后全量回放从
+#: 每场约 1 秒降到只按不同原文付费。键=(原文根, 观测行 id, sha)，坏证据路径不入缓存。
+_CAPTURE_CACHE_SIZE = 512
+_capture_cache: OrderedDict[tuple[str, int, str], _Capture] = OrderedDict()
 
 _CHAIN_SCAN_LIMIT = 2_000  # 向旧回扫上限（5 分钟拍距 ≈ 7 天，远超一个销售窗）
 _GONE_SCAN_LIMIT = 500  # 向新找停售证据的上限（≈ 41 小时 @5 分钟拍距）
@@ -235,7 +244,28 @@ def _signature(quote: jc_calculator.MarketQuote) -> _Signature:
 
 
 def _load_capture(raw_root: Path, row: sqlite3.Row) -> _Capture | str:
-    """读一份抓取原文并解析；返回跳过原因串时该抓取不构成任何证据。"""
+    """
+    读一份抓取原文并解析；返回跳过原因串时该抓取不构成任何证据。
+
+    解析结果按 (原文根, observation_id, sha256) 进程内缓存——缓存值只由这三者
+    决定（sha 逐份校验过），坏证据路径不入缓存。
+    """
+    key = (str(raw_root), int(row["id"]), str(row["raw_sha256"]))
+    cached = _capture_cache.get(key)
+    if cached is not None:
+        _capture_cache.move_to_end(key)
+        return cached
+    loaded = _parse_capture(raw_root, row)
+    if isinstance(loaded, str):
+        return loaded
+    _capture_cache[key] = loaded
+    while len(_capture_cache) > _CAPTURE_CACHE_SIZE:
+        _capture_cache.popitem(last=False)
+    return loaded
+
+
+def _parse_capture(raw_root: Path, row: sqlite3.Row) -> _Capture | str:
+    """校验并解析一份抓取原文（不碰缓存）。"""
     ref = str(row["raw_ref"]) if row["raw_ref"] is not None else None
     if ref is None:
         return SKIP_RAW_MISSING
@@ -857,3 +887,317 @@ def menu_at_anchor_silver(
 ) -> AnchorMenu | None:
     """历史同锚菜单：``jc_sp_change_event`` 源时钟锚前最新变价（无行=None）。"""
     return silver_menus_at_anchors(duck_con, {match_id: anchor_ms}).get(match_id)
+
+
+# ---- 销售状态时间线（quant-data-repair 票 03 第三批 C2）----
+# 历史销售状态只存在于归档原文里：jc_sp_change_event 只有价格，结构化的
+# sale_statuses 行是入库时对同一份原文的解析结果。这里直接按原文回放，每个
+# 状态都带 (observation_id, 观测时刻, sha256) 可回查。时间端点只能是本机观测
+# 时刻——玩法级状态没有源时钟（poolList.updateDate/updateTime 归档全空）。
+
+
+#: 在售（原文 sellStatus=1）
+STATE_ON_SALE = "on_sale"
+#: 列出但当前未开售（sellStatus=2：开售前 / 每日收市后）
+STATE_NOT_ON_SALE = "not_on_sale"
+#: 从在售列表消失——计算器端点只列在售与待售场，消失即停售
+STATE_STOPPED = "stopped"
+#: 场在列表里但没有该玩法的价块（该场不提供此玩法）
+STATE_NOT_OFFERED = "not_offered"
+
+#: 「停售」段保留的逐次观测条数：消失之后每一份抓取都是停售证据，留头几条即可
+_ABSENT_KEEP = 3
+
+
+@dataclass(frozen=True)
+class SaleObservation:
+    """一次抓取里看到的玩法级销售状态（原文即证据）。"""
+
+    state: str
+    observed_at: int
+    observation_id: int
+    raw_sha256: str
+    #: 该抓取里本场挂在哪个官方编号下（停售=消失时为空串）
+    match_id: str
+    parlay_eligible: bool | None
+    single_eligible: bool | None
+    pool_status: str | None
+    #: 玩法价块的源自报时刻（价钟，仅供参考）；玩法级状态没有源时钟
+    price_updated_at: int | None
+
+
+@dataclass(frozen=True)
+class SaleSegment:
+    """
+    状态相同的连续观测并成的一段。
+
+    段界=下一次看到不同状态（或坏证据空隙）的抓取时刻 ``next_seen_at``：状态
+    变化发生在 ``(last_seen_at, next_seen_at]`` 之内。None=直到测量末尾仍是该状态。
+    """
+
+    state: str
+    first_seen_at: int
+    last_seen_at: int
+    next_seen_at: int | None
+    #: 逐次观测（停售段只留头几条，总数见 ``observation_count``）
+    observations: tuple[SaleObservation, ...]
+    observation_count: int
+    parlay_eligible: bool | None
+    single_eligible: bool | None
+
+
+@dataclass(frozen=True)
+class SaleTimeline:
+    """一场一个玩法的销售状态时间线（按原文观测时刻排序）。"""
+
+    fixture_id: int
+    market_code: str
+    match_id: str
+    segments: tuple[SaleSegment, ...]
+    #: 跳过的抓取计数（SKIP_* → 条数）
+    skipped: dict[str, int]
+    #: 坏证据空隙的时刻（见过该场之后）：那段状态未知，段在此断开
+    gaps: tuple[int, ...]
+
+
+def _observation(
+    state: str,
+    capture: _Capture,
+    *,
+    match_id: str,
+    parsed: jc_calculator.ParsedMatch | None,
+    market_code: str,
+) -> SaleObservation:
+    """把一次抓取里的状态折成一条观测（停售/未开售的玩法不可能过关）。"""
+    switches = None if parsed is None else parsed.pool_switches.get(market_code)
+    quote = (
+        None
+        if parsed is None
+        else next((q for q in parsed.markets if q.market_code == market_code), None)
+    )
+    parlay = None if switches is None else switches.all_up
+    if state in (STATE_STOPPED, STATE_NOT_ON_SALE):
+        parlay = False
+    return SaleObservation(
+        state=state,
+        observed_at=capture.observed_ms,
+        observation_id=capture.observation_id,
+        raw_sha256=capture.sha,
+        match_id=match_id,
+        parlay_eligible=parlay,
+        single_eligible=None if switches is None else switches.single,
+        pool_status=None if switches is None else switches.status,
+        price_updated_at=(None if quote is None else iso_to_ms(quote.captured_at)),
+    )
+
+
+def _gap_between(last_seen_at: int, seen_at: int, gaps: Sequence[int]) -> bool:
+    """两次观测之间是否隔着坏证据空隙。"""
+    return any(last_seen_at < gap <= seen_at for gap in gaps)
+
+
+def _segments_of(
+    observations: Sequence[SaleObservation], gaps: Sequence[int]
+) -> list[SaleSegment]:
+    """
+    逐次观测并段：状态变了或中间隔着坏证据空隙就另起一段。
+
+    段的 ``next_seen_at``：止于两段之间最早的空隙（那段状态未知），没有空隙
+    就是下一段的首见时刻。
+    """
+    out: list[SaleSegment] = []
+    for seen in observations:
+        if (
+            out
+            and out[-1].state == seen.state
+            and not _gap_between(out[-1].last_seen_at, seen.observed_at, gaps)
+        ):
+            segment = out[-1]
+            kept = list(segment.observations)
+            if segment.state == STATE_STOPPED and len(kept) >= _ABSENT_KEEP:
+                kept[-1] = seen  # 停售段：留头几条 + 最新一条
+            else:
+                kept.append(seen)
+            out[-1] = replace(
+                segment,
+                last_seen_at=seen.observed_at,
+                observations=tuple(kept),
+                observation_count=segment.observation_count + 1,
+            )
+            continue
+        if out:
+            between = [
+                gap for gap in gaps if out[-1].last_seen_at < gap <= seen.observed_at
+            ]
+            out[-1] = replace(
+                out[-1], next_seen_at=min(between, default=seen.observed_at)
+            )
+        out.append(
+            SaleSegment(
+                state=seen.state,
+                first_seen_at=seen.observed_at,
+                last_seen_at=seen.observed_at,
+                next_seen_at=None,
+                observations=(seen,),
+                observation_count=1,
+                parlay_eligible=seen.parlay_eligible,
+                single_eligible=seen.single_eligible,
+            )
+        )
+    return out
+
+
+def sale_timeline(
+    conn: sqlite3.Connection,
+    raw_root: Path,
+    fixture_id: int,
+    market_code: str,
+    *,
+    until_ms: int | None = None,
+) -> SaleTimeline:
+    """
+    一场一个玩法的销售状态时间线（纯读；逐份回放计算器原文）。
+
+    每份抓取给出一条观测：场在该抓取里且带该玩法价块 → 原文 ``sellStatus``
+    （在售/未开售）与 ``poolList`` 开关；场在列表但没有该玩法 → ``not_offered``；
+    见过之后从列表消失 → ``stopped``。还没见过该场的抓取不构成观测。
+    坏证据（哈希不符/原文缺失/不可解析）在见过该场之后记为空隙——那段状态
+    未知，段在此断开。``until_ms`` 是测量时点：晚于它的抓取不算。
+    """
+    codes = fx_store.jingcai_codes_for_fixture(conn, fixture_id)
+    match_ids = tuple(
+        str(code["source_match_id"])
+        for code in codes
+        if code["source_match_id"] is not None
+    )
+    skipped: dict[str, int] = {}
+    gaps: list[int] = []
+    observations: list[SaleObservation] = []
+    match_id = ""
+    listed = False
+    rows = fx_store.observations_after(
+        conn, 0, source="sporttery", endpoint=CALC_ENDPOINT
+    )
+    for row in rows:
+        observed_ms = iso_to_ms(str(row["observed_at"]))
+        if until_ms is not None and observed_ms > until_ms:
+            break
+        loaded = _load_capture(raw_root, row)
+        if isinstance(loaded, str):
+            skipped[loaded] = skipped.get(loaded, 0) + 1
+            if listed:
+                gaps.append(observed_ms)
+            continue
+        found = next((mid for mid in match_ids if mid in loaded.matches), None)
+        if found is None:
+            if not listed:
+                continue
+            observations.append(
+                _observation(
+                    STATE_STOPPED,
+                    capture=loaded,
+                    match_id="",
+                    parsed=None,
+                    market_code=market_code,
+                )
+            )
+            continue
+        listed = True
+        match_id = found
+        parsed = loaded.matches[found]
+        has_market = any(q.market_code == market_code for q in parsed.markets)
+        observations.append(
+            _observation(
+                parsed.sale_state if has_market else STATE_NOT_OFFERED,
+                capture=loaded,
+                match_id=found,
+                parsed=parsed if has_market else None,
+                market_code=market_code,
+            )
+        )
+    return SaleTimeline(
+        fixture_id=fixture_id,
+        market_code=market_code,
+        match_id=match_id,
+        segments=tuple(_segments_of(observations, gaps)),
+        skipped=skipped,
+        gaps=tuple(gaps),
+    )
+
+
+def raw_coverage_summary(conn: sqlite3.Connection, raw_root: Path) -> dict[str, Any]:
+    """
+    归档原文的覆盖面：抓取数、去重原文数、首末观测时刻、涉及的比赛场次数。
+
+    涉及场次=原文里出现过的官方编号能经 match_codes 对上的运行面场次（这些场
+    的历史锚才有前向状态证据可叠）。
+    """
+    captures = 0
+    shas: set[str] = set()
+    first: int | None = None
+    last: int | None = None
+    match_ids: set[str] = set()
+    rows = fx_store.observations_after(
+        conn, 0, source="sporttery", endpoint=CALC_ENDPOINT
+    )
+    for row in rows:
+        captures += 1
+        shas.add(str(row["raw_sha256"]))
+        observed_ms = iso_to_ms(str(row["observed_at"]))
+        first = observed_ms if first is None else min(first, observed_ms)
+        last = observed_ms if last is None else max(last, observed_ms)
+        loaded = _load_capture(raw_root, row)
+        if not isinstance(loaded, str):
+            match_ids.update(loaded.matches)
+    by_match_id = fx_store.jingcai_fixture_ids_by_match_id(conn)
+    fixtures = {by_match_id[mid] for mid in match_ids if mid in by_match_id}
+    return {
+        "captures": captures,
+        "distinct_payloads": len(shas),
+        "first_observed_at": first,
+        "last_observed_at": last,
+        "fixtures_with_raw": len(fixtures),
+    }
+
+
+def overlay_forward_status(
+    silver: AnchorMenu, forward: AnchorMenu | None
+) -> AnchorMenu:
+    """
+    把前向原文的销售证据叠到历史 Silver 菜单上（价格与价钟不动）。
+
+    两个菜单必须是同一个锚、同一场（官方编号一致）。逐玩法带入销售态、单关/
+    过关开关、过关许可确认链、玩法状态、停售证据时刻与过关公式；只在 Silver
+    有的玩法上叠——前向有而 Silver 没有的玩法不带价格进来。``forward`` 为 None
+    （原文覆盖不到这个锚）或两菜单没有共同玩法时原样返回，那些未知保持未知。
+    """
+    if forward is None:
+        return silver
+    if forward.anchor_ms != silver.anchor_ms:
+        raise ValueError("叠加的前向菜单必须与历史菜单是同一个锚")
+    if forward.match_id != silver.match_id:
+        raise ValueError("叠加的前向菜单必须与历史菜单是同一场")
+    status_fields = (
+        "sale_state",
+        "single_eligible",
+        "parlay_eligible",
+        "pool_status",
+        "parlay_confirmations",
+        "parlay_confirmed_from",
+        "parlay_confirmation_refs",
+        "gone_seen_at",
+        "stopped_seen_at",
+    )
+    markets = dict(silver.markets)
+    overlaid = False
+    for code, source in forward.markets.items():
+        target = silver.markets.get(code)
+        if target is None:
+            continue
+        markets[code] = replace(
+            target, **{name: getattr(source, name) for name in status_fields}
+        )
+        overlaid = True
+    if not overlaid:
+        return silver
+    return replace(silver, markets=markets, parlay_formulas=forward.parlay_formulas)

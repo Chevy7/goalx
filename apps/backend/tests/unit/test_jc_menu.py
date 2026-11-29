@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1222,3 +1223,301 @@ def test_menu_baseline_single_flag_follows_status_row(db, tmp_path: Path) -> Non
     # had 行 single=0；ttg/crs/hafu 行 single=1；hhad 行 single=0
     flags = {m: report["by_market"][m]["single_flagged"] for m in mb.MARKETS}
     assert flags == {"had": 0, "hhad": 0, "ttg": 1, "crs": 1, "hafu": 1}
+
+
+# ---- 销售状态时间线（quant-data-repair 票 03 第三批 C2）----
+
+
+def test_sale_timeline_segments_with_refs(db, tmp_path: Path) -> None:
+    """时间线：状态相同的连续观测并段，逐次带 (observation_id, 时刻, sha256)。"""
+    on = _switched_payload("101", update="18:00:00")
+    on_later = _switched_payload("101", update="18:00:00")
+    off = _switched_payload("101", all_up=0, sell_status=2, update="18:00:00")
+    back = _switched_payload("101", update="19:00:00")
+    other = _payload(_match("202", _markets()))
+    ids = [
+        _capture(db, tmp_path, on, T0),
+        _capture(db, tmp_path, on_later, T0 + MIN),
+        _capture(db, tmp_path, off, T0 + 2 * MIN),
+        _capture(db, tmp_path, back, T0 + 3 * MIN),
+        _capture(db, tmp_path, other, T0 + 4 * MIN),
+        _capture(db, tmp_path, other, T0 + 5 * MIN),
+    ]
+    fid = _fixture_id(db, "101")
+    timeline = jc_menu.sale_timeline(db, tmp_path, fid, "had")
+    assert timeline.fixture_id == fid
+    assert timeline.market_code == "had"
+    assert timeline.match_id == "101"
+    assert timeline.gaps == ()
+    assert timeline.skipped == {}
+    assert [segment.state for segment in timeline.segments] == [
+        "on_sale",
+        "not_on_sale",
+        "on_sale",
+        "stopped",
+    ]
+    first, paused, resumed, stopped = timeline.segments
+    # 首段：两次在售观测并成一段，段止于下一次看到不同状态的时刻
+    assert (first.first_seen_at, first.last_seen_at, first.next_seen_at) == (
+        _ms(T0),
+        _ms(T0 + MIN),
+        _ms(T0 + 2 * MIN),
+    )
+    assert [o.observation_id for o in first.observations] == ids[:2]
+    seen = first.observations[0]
+    assert seen.observed_at == _ms(T0)
+    assert len(seen.raw_sha256) == 64
+    assert seen.parlay_eligible is True
+    assert seen.single_eligible is False  # had 未指定单关
+    assert seen.pool_status == "Selling"
+    assert seen.price_updated_at == jc_menu.iso_to_ms("2026-10-17T10:00:00+00:00")
+    # 列出未开售：过关与单关开关全关（归档实测）
+    assert paused.observations[0].parlay_eligible is False
+    assert paused.observations[0].single_eligible is False
+    assert (paused.first_seen_at, paused.next_seen_at) == (
+        _ms(T0 + 2 * MIN),
+        _ms(T0 + 3 * MIN),
+    )
+    assert resumed.state == "on_sale"  # 恢复
+    # 末段：从在售列表消失=停售；之后一直是该状态，next=None
+    assert stopped.observations[0].observation_id == ids[4]
+    assert stopped.parlay_eligible is False
+    assert (stopped.first_seen_at, stopped.last_seen_at, stopped.next_seen_at) == (
+        _ms(T0 + 4 * MIN),
+        _ms(T0 + 5 * MIN),
+        None,
+    )
+
+
+def test_sale_timeline_gap_not_offered_and_until(db, tmp_path: Path) -> None:
+    """坏证据是空隙（段在此断开）；场在列表但无该玩法价块=not_offered；until 截止。"""
+    stamps = ("18:00:00", "19:00:00", "20:00:00")
+    ids = [
+        _capture(
+            db,
+            tmp_path,
+            _switched_payload("101", update=update),
+            T0 + index * MIN,
+        )
+        for index, update in enumerate(stamps)
+    ]
+    sha = db.execute(
+        "SELECT raw_sha256 FROM quote_observations WHERE id = ?", (ids[1],)
+    ).fetchone()[0]
+    (tmp_path / "sporttery" / f"{sha}.json.gz").write_bytes(
+        gzip.compress(b'{"errorCode":"0","value":{}}')
+    )
+    # 第 4 拍：场在列表但 hhad 价块与 poolList 条目都没有
+    no_hhad = _switched_payload("101", update="21:00:00")
+    sub = no_hhad["value"]["matchInfoList"][0]["subMatchList"][0]  # type: ignore[index]
+    del sub["hhad"]  # type: ignore[typeddict-item]
+    sub["poolList"] = [  # type: ignore[typeddict-item]
+        p
+        for p in sub["poolList"]
+        if p["poolCode"] != "HHAD"  # type: ignore[index]
+    ]
+    later = _capture(db, tmp_path, no_hhad, T0 + 3 * MIN)
+    _capture(db, tmp_path, _switched_payload("101", update="22:00:00"), T0 + 4 * MIN)
+    fid = _fixture_id(db, "101")
+    hhad = jc_menu.sale_timeline(db, tmp_path, fid, "hhad")
+    assert hhad.skipped == {"hash_mismatch": 1}
+    assert hhad.gaps == (_ms(T0 + MIN),)
+    # 空隙前一段止于空隙；空隙后的观测另起一段（那段状态未知，不并段）
+    assert [(s.state, len(s.observations)) for s in hhad.segments] == [
+        ("on_sale", 1),
+        ("on_sale", 1),
+        ("not_offered", 1),
+        ("on_sale", 1),
+    ]
+    assert hhad.segments[0].next_seen_at == _ms(T0 + MIN)
+    assert hhad.segments[2].observations[0].observation_id == later
+    assert hhad.segments[2].parlay_eligible is None
+    # 测量时点截止：之后的抓取不算
+    until = jc_menu.sale_timeline(db, tmp_path, fid, "hhad", until_ms=_ms(T0 + 2 * MIN))
+    assert [s.state for s in until.segments] == ["on_sale", "on_sale"]
+
+
+def test_overlay_forward_status_onto_silver_menu() -> None:
+    """历史 Silver 菜单叠加前向原文的销售证据：状态/开关/引用带过来，价格不动。"""
+    grid = jc_menu.GRID_SELECTIONS
+    silver = jc_menu.AnchorMenu(
+        source=jc_menu.SOURCE_SILVER,
+        anchor_ms=1_000,
+        match_id="M1",
+        fixture_id=None,
+        kickoff_ms=None,
+        business_date=None,
+        markets={
+            "had": jc_menu.MarketMenu(
+                market_code="had",
+                prices=dict.fromkeys(grid["had"], 2.0),
+                goal_line=None,
+                sale_state=None,
+                single_eligible=None,
+                parlay_eligible=None,
+                last_seen_at=900,
+                published_at=800,
+                confirmations=0,
+                confirmed_from=None,
+                content_hashes=(),
+                gone_seen_at=None,
+                stopped_seen_at=None,
+                locally_visible=False,
+            )
+        },
+    )
+    ref = (5, 700, "ab" * 32)
+    forward = jc_menu.AnchorMenu(
+        source=jc_menu.SOURCE_FORWARD,
+        anchor_ms=1_000,
+        match_id="M1",
+        fixture_id=7,
+        kickoff_ms=None,
+        business_date=None,
+        markets={
+            "had": jc_menu.MarketMenu(
+                market_code="had",
+                prices={"h": 1.9, "d": 3.1, "a": 4.2},
+                goal_line=None,
+                sale_state="on_sale",
+                single_eligible=False,
+                parlay_eligible=True,
+                last_seen_at=700,
+                published_at=600,
+                confirmations=3,
+                confirmed_from=500,
+                content_hashes=("ab" * 32,),
+                gone_seen_at=None,
+                stopped_seen_at=None,
+                locally_visible=True,
+                pool_status="Selling",
+                parlay_confirmations=2,
+                parlay_confirmation_refs=(ref,),
+            ),
+            # 只在前向有的玩法：不带价格进 Silver 菜单
+            "ttg": jc_menu.MarketMenu(
+                market_code="ttg",
+                prices=dict.fromkeys(grid["ttg"], 8.0),
+                goal_line=None,
+                sale_state="on_sale",
+                single_eligible=True,
+                parlay_eligible=True,
+                last_seen_at=700,
+                published_at=600,
+                confirmations=1,
+                confirmed_from=700,
+                content_hashes=(),
+                gone_seen_at=None,
+                stopped_seen_at=None,
+                locally_visible=True,
+            ),
+        },
+        parlay_formulas={"had": frozenset({"2x1", "8x1"})},
+    )
+    merged = jc_menu.overlay_forward_status(silver, forward)
+    assert merged.source == jc_menu.SOURCE_SILVER  # 仍是历史菜单（价格按源时钟）
+    assert set(merged.markets) == {"had"}
+    had = merged.markets["had"]
+    assert had.prices == dict.fromkeys(grid["had"], 2.0)  # 价格不动
+    assert had.published_at == 800
+    assert had.locally_visible is False
+    assert had.sale_state == "on_sale"
+    assert had.parlay_eligible is True
+    assert had.single_eligible is False
+    assert had.pool_status == "Selling"
+    assert had.parlay_confirmations == 2
+    assert had.parlay_confirmation_refs == (ref,)
+    assert merged.parlay_formulas == {"had": frozenset({"2x1", "8x1"})}
+    # 没有前向证据（原文覆盖不到）：原样返回
+    assert jc_menu.overlay_forward_status(silver, None) is silver
+    # 不是同一个锚的证据不叠
+    with pytest.raises(ValueError, match="同一个锚"):
+        jc_menu.overlay_forward_status(silver, replace(forward, anchor_ms=2_000))
+
+
+def test_raw_coverage_summary(db, tmp_path: Path) -> None:
+    """原文覆盖面：抓取数、去重原文数、首末观测时刻、涉及的场次数。"""
+    raw_root = tmp_path / "raw"
+    assert jc_menu.raw_coverage_summary(db, raw_root) == {
+        "captures": 0,
+        "distinct_payloads": 0,
+        "first_observed_at": None,
+        "last_observed_at": None,
+        "fixtures_with_raw": 0,
+    }
+    _capture(db, tmp_path, _payload(_match("101", _markets())), T0)
+    _capture(
+        db, tmp_path, _payload(_match("101", _markets())), T0 + MIN
+    )  # 字节级同一份
+    _capture(db, tmp_path, _payload(_match("202", _markets())), T0 + 2 * MIN)
+    summary = jc_menu.raw_coverage_summary(db, tmp_path)
+    assert summary["captures"] == 3
+    assert summary["distinct_payloads"] == 2
+    assert summary["first_observed_at"] == _ms(T0)
+    assert summary["last_observed_at"] == _ms(T0 + 2 * MIN)
+    assert summary["fixtures_with_raw"] == 2
+
+
+def test_cli_sale_timeline_and_raw_coverage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """jc-sale-timeline / jc-raw-coverage 落盘或回显；ticket-funnel 有不叠加的开关。"""
+    import argparse
+    import json
+
+    from goalx_backend import cli
+    from goalx_backend.db import connect, migrate
+
+    face = connect(tmp_path / "face.db")
+    migrate(face)
+    settings = Settings(db_path=tmp_path / "face.db", observations_dir=tmp_path)
+    try:
+        _capture(face, tmp_path, _switched_payload("101"), T0)
+        fixture = _fixture_id(face, "101")
+    finally:
+        face.close()
+    out = tmp_path / "timeline.json"
+    cli._cmd_jc_sale_timeline(
+        argparse.Namespace(fixture_id=fixture, market="had", until=None, out=str(out)),
+        settings=settings,
+    )
+    timeline = json.loads(out.read_text(encoding="utf-8"))
+    assert [segment["state"] for segment in timeline["segments"]] == ["on_sale"]
+    seen = timeline["segments"][0]["observations"][0]
+    assert seen["parlay_eligible"] is True
+    assert len(seen["raw_sha256"]) == 64
+    capsys.readouterr()  # 丢掉落盘回显
+    cli._cmd_jc_raw_coverage(argparse.Namespace(out=None), settings=settings)
+    coverage = json.loads(capsys.readouterr().out)
+    assert coverage["captures"] == 1
+    assert coverage["fixtures_with_raw"] == 1
+    parser = cli.build_parser()
+    args = parser.parse_args(
+        [
+            "jc-sale-timeline",
+            "--fixture-id",
+            "3",
+            "--market",
+            "hhad",
+            "--until",
+            "2026-11-28T17:01:01+08:00",
+        ]
+    )
+    assert (args.fixture_id, args.market, args.until) == (
+        3,
+        "hhad",
+        "2026-11-28T17:01:01+08:00",
+    )
+    plain = parser.parse_args(
+        [
+            "ticket-funnel",
+            "--from-day",
+            "2026-11-01",
+            "--to-day",
+            "2026-11-02",
+            "--out",
+            "x",
+        ]
+    )
+    assert plain.no_status_overlay is False
+    parser.parse_args(["jc-raw-coverage"])

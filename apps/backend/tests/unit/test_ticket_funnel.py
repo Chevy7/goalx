@@ -12,6 +12,7 @@ import duckdb
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting import tax
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import jc_menu
 from goalx_backend.evaluation import replay_clock
 from goalx_backend.evaluation import ticket_funnel as tf
 from goalx_backend.markets import CRS_KEYS, HAFU_KEYS
@@ -261,10 +262,16 @@ def _build(
     con: duckdb.DuckDBPyConnection,
     results: dict[str, ResultFacts] | None = None,
     stake: float = tf.TICKET_STAKE,
+    status_of: tf.StatusResolver | None = None,
 ) -> tf.TicketFunnelReport:
     """周六窗口（北京 18:00–23:00）上的漏斗。"""
     return tf.build_ticket_funnel(
-        con, from_ms=SAT_18, to_ms=SAT_23, results=results, stake=stake
+        con,
+        from_ms=SAT_18,
+        to_ms=SAT_23,
+        results=results,
+        stake=stake,
+        status_of=status_of,
     )
 
 
@@ -721,3 +728,111 @@ def test_funnel_kickoff_fallback_admits_ids_without_silver_kickoff() -> None:
         con.close()
     assert with_fallback.excluded == {}
     assert _layer(with_fallback, "l1_corpus").all_markets == 1
+
+
+def _forward_status(
+    match_id: str, anchor_ms: int, *, parlay: bool = True, state: str = "on_sale"
+) -> jc_menu.AnchorMenu:
+    """前向原文证据形状的菜单（价格随意——叠加只取状态与开关）。"""
+    ref = (9, anchor_ms - 60_000, "ab" * 32)
+    return jc_menu.AnchorMenu(
+        source="forward",
+        anchor_ms=anchor_ms,
+        match_id=match_id,
+        fixture_id=None,
+        kickoff_ms=None,
+        business_date=None,
+        markets={
+            "had": jc_menu.MarketMenu(
+                market_code="had",
+                prices={"h": 1.9, "d": 3.1, "a": 4.2},
+                goal_line=None,
+                sale_state=state,
+                single_eligible=False,
+                parlay_eligible=parlay,
+                last_seen_at=anchor_ms - 60_000,
+                published_at=anchor_ms - 120_000,
+                confirmations=1,
+                confirmed_from=anchor_ms - 60_000,
+                content_hashes=("ab" * 32,),
+                gone_seen_at=None,
+                stopped_seen_at=None,
+                locally_visible=True,
+                pool_status="Selling",
+                parlay_confirmations=2,
+                parlay_confirmation_refs=(ref,),
+            )
+        },
+        parlay_formulas={"had": frozenset({"2x1", "8x1", "Single"})},
+    )
+
+
+def test_funnel_overlays_forward_status_via_resolver() -> None:
+    """给了前向原文证据解析器：历史菜单叠上销售态与过关许可，unknown 变 saleable。
+
+    quant-data-repair 票 03 第三批 C2：历史口径（源时钟）菜单在原文覆盖范围内
+    带出状态；覆盖不到的 ID 保持未知（具名原因不变）。
+    """
+    con = _silver_db()
+    _seed_one_sale_day(con)
+
+    def status_of(match_id: str, anchor_ms: int) -> jc_menu.AnchorMenu | None:
+        return _forward_status(match_id, anchor_ms) if match_id in ("A", "B") else None
+
+    report = _build(con, status_of=status_of)
+    tickets = report.tickets
+    # A×B 两腿都有在售与过关许可证据、公式齐备 → 可售；其余对仍有一腿缺证据
+    assert tickets.pairs_by_eligibility == {
+        "known_unsaleable": 3,
+        "saleable": 1,
+        "unknown": 2,
+    }
+    assert tickets.faces["saleable"].bets_n == 9
+    # 除 A×B 外的 5 对各有一腿（C 或 I）没有前向证据——三项未知都具名
+    assert tickets.problem_counts["parlay_permission_unknown"] == 5
+    assert tickets.problem_counts["sale_status_unknown"] == 5
+    assert tickets.problem_counts["parlay_formula_unknown"] == 5
+    # 名义锚上的状态证据覆盖面（按玩法）：只有 had 叠得上
+    assert report.status_evidence["had"] == {
+        "menus": 5,
+        "sale_state_known": 2,
+        "on_sale": 2,
+        "parlay_known": 2,
+        "parlay_allowed": 2,
+    }
+    assert report.status_evidence["hhad"]["sale_state_known"] == 0
+    # 解析器看到的是各 ID 自己的锚（名义锚与决策拍各一次）
+    con.close()
+
+
+def test_funnel_without_resolver_keeps_status_unknown() -> None:
+    """不给解析器（原文不可得）：状态与许可照旧未知，覆盖面计 0。"""
+    con = _silver_db()
+    _seed_one_sale_day(con)
+    report = _build(con)
+    assert report.tickets.pairs_by_eligibility.get("saleable", 0) == 0
+    assert report.status_evidence["had"] == {
+        "menus": 5,
+        "sale_state_known": 0,
+        "on_sale": 0,
+        "parlay_known": 0,
+        "parlay_allowed": 0,
+    }
+    con.close()
+
+
+def test_funnel_overlay_marks_stopped_leg_known_unsaleable() -> None:
+    """前向证据说该腿在锚时已停售 → 整票已知不可售（不是未知）。"""
+    con = _silver_db()
+    _seed_one_sale_day(con)
+
+    def status_of(match_id: str, anchor_ms: int) -> jc_menu.AnchorMenu | None:
+        if match_id == "A":
+            return _forward_status(match_id, anchor_ms, parlay=False, state="stopped")
+        return _forward_status(match_id, anchor_ms) if match_id == "B" else None
+
+    report = _build(con, status_of=status_of)
+    assert report.tickets.pairs_by_eligibility.get("saleable", 0) == 0
+    # A×B、A×C、A×I 三对里 A 腿停售
+    assert report.tickets.problem_counts["sale_stopped"] == 3
+    con.close()

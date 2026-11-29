@@ -60,6 +60,7 @@ from goalx_backend.data import (
     identity_ledger,
     identity_repair,
     jc_hhad_gold,
+    jc_menu,
     jc_srct_identity,
     mapping,
     pedigree,
@@ -4382,12 +4383,18 @@ def ticket_funnel_report(
     business_date_from: str,
     business_date_to: str,
     settings: Settings | None = None,
+    status_overlay: bool = True,
 ) -> dict[str, Any]:
     """
     整票逐级减量与税后报告（quant-data-repair 票 03，只读）。
 
     赛果经研究目录的 strict 链接到完赛语料取（官方 ID → sid → 比分）；链不到
     或无比分的票不结算（如实留 open）。纸面与真实票的税后净额分母分开。
+
+    ``status_overlay``：历史 Silver 菜单在归档原文覆盖范围内叠上前向销售证据
+    （销售态、过关/单关开关、过关公式）——官方编号经 match_codes 对到运行面
+    场次后逐锚回放原文；对不上或原文覆盖不到的 ID 保持未知。关掉即纯源时钟
+    口径。报告带原文覆盖面（时间范围与场次数）与叠加耗时。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
@@ -4416,6 +4423,18 @@ def ticket_funnel_report(
         kickoff_by_sid = coverage_reads.fixture_kickoff_ms_by_sid(
             duck_con, sorted(set(linked.values()))
         )
+        by_match_id = fx_store.jingcai_fixture_ids_by_match_id(conn)
+
+        def status_of(match_id: str, anchor_ms: int) -> jc_menu.AnchorMenu | None:
+            """前向原文证据：该官方编号的运行面场次在同一锚上的回放菜单。"""
+            fixture_id = by_match_id.get(match_id)
+            if fixture_id is None:
+                return None
+            return jc_menu.menu_at_anchor(
+                conn, resolved.observations_dir, fixture_id, anchor_ms
+            )
+
+        started = time.perf_counter()
         funnel = ticket_funnel.build_ticket_funnel(
             duck_con,
             from_ms=from_ms,
@@ -4426,7 +4445,9 @@ def ticket_funnel_report(
                 for match_id, sid in linked.items()
                 if sid in kickoff_by_sid
             },
+            status_of=status_of if status_overlay else None,
         )
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
         tax = ticket_funnel.after_tax_report(
             conn,
             business_date_from=business_date_from,
@@ -4438,6 +4459,13 @@ def ticket_funnel_report(
             "results_source": "jc_official_finals",
             "results_settled": sum(1 for r in results.values() if not r.void),
             "results_void": sum(1 for r in results.values() if r.void),
+            "status_overlay": status_overlay,
+            "funnel_seconds": round(elapsed_ms / 1000, 1),
+            "raw_coverage": (
+                jc_menu.raw_coverage_summary(conn, resolved.observations_dir)
+                if status_overlay
+                else None
+            ),
         }
     finally:
         duck_con.close()
