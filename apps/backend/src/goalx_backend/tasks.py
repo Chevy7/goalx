@@ -3648,16 +3648,24 @@ def ticket_funnel_report(
     conn = connect(resolved.db_path, readonly=True)
     duck_con = corpus_duckdb.connect(resolved)
     try:
+        # 结算只认竞彩官方终态（整票税后报告规格）：已开奖的数字比分给比分，无效/
+        # 取消给 void，未开奖（含赛中截面）不给——这些票留 open，不拿源T 比分顶替
+        finals = jc_srct_identity.official_finals(store)
+        results: dict[str, ResultFacts] = {}
+        for match_id, final in finals.items():
+            if final.void:
+                results[match_id] = ResultFacts(
+                    home_goals=0, away_goals=0, void=True, void_reason=final.status
+                )
+            elif (
+                final.settled
+                and final.home_goals is not None
+                and final.away_goals is not None
+            ):
+                results[match_id] = ResultFacts(
+                    home_goals=final.home_goals, away_goals=final.away_goals
+                )
         linked = jc_srct_identity.catalog_strict_links(rconn)
-        scores = coverage_reads.final_scores_by_sid(
-            duck_con, sorted(set(linked.values()))
-        )
-        results = {
-            match_id: ResultFacts(home_goals=home, away_goals=away)
-            for match_id, sid in linked.items()
-            if sid in scores
-            for home, away in (scores[sid],)
-        }
         kickoff_by_sid = coverage_reads.fixture_kickoff_ms_by_sid(
             duck_con, sorted(set(linked.values()))
         )
@@ -3680,7 +3688,9 @@ def ticket_funnel_report(
         return {
             "funnel": funnel.to_dict(),
             "after_tax": tax.to_dict(),
-            "results_available": len(results),
+            "results_source": "jc_official_finals",
+            "results_settled": sum(1 for r in results.values() if not r.void),
+            "results_void": sum(1 for r in results.values() if r.void),
         }
     finally:
         duck_con.close()

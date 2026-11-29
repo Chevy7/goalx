@@ -668,6 +668,52 @@ def test_orientation_folds_neutral_marker_and_alias() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 竞彩官方终态读口
+
+
+def test_official_finals_only_trust_published_results(tmp_path: Path) -> None:
+    """官方终态：已开奖的数字比分给比分；未开奖的数字比分是赛中截面。
+
+    赛中截面不给比分也不算无效；无效/取消给 void；同场多行后行胜出。
+    """
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+
+    def row(match_id: str, **payload: object) -> dict[str, object]:
+        return {
+            "provider": ib.JC_PROVIDER,
+            "dataset": ib.JC_SP_DATASET,
+            "sid": match_id,
+            "fetched_at": "2026-11-01T00:00:00+00:00",
+            "parser_version": "jc_v1",
+            "raw_sha": "x",
+            "payload": payload,
+        }
+
+    settled = [{"combination": "3"}]
+    store.append_bronze(
+        ib.JC_PROVIDER,
+        ib.JC_SP_DATASET,
+        [
+            row("1", sectionsNo999="2:1", matchResultList=settled),
+            row("2", sectionsNo999="0:0", matchResultList=[]),
+            row("3", sectionsNo999="无效场次", matchResultList=[]),
+            row("4", sectionsNo999="1:0", isCancel=1, matchResultList=settled),
+            row("5", sectionsNo999="0:0", matchResultList=[]),
+            row("5", sectionsNo999="3:2", matchResultList=settled),
+        ],
+    )
+    finals = ib.official_finals(store)
+    assert finals["1"] == ib.OfficialFinal("1", 2, 1, False, True, "2:1")
+    # 未开奖的数字比分=赛中截面：不是无效场，只是没有可结算的终场比分
+    assert finals["2"] == ib.OfficialFinal("2", None, None, False, False, "0:0")
+    assert finals["3"] == ib.OfficialFinal("3", None, None, True, False, "无效场次")
+    assert finals["4"] == ib.OfficialFinal("4", 1, 0, True, True, "1:0")
+    assert finals["5"] == ib.OfficialFinal("5", 3, 2, False, True, "3:2")
+    store.close()
+
+
+# ---------------------------------------------------------------------------
 # 兜底的开球纪元门
 
 

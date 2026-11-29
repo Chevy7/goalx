@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -54,6 +55,11 @@ PARLAY_PERMISSION_UNKNOWN = "parlay_permission_unknown"
 PARLAY_NOT_ALLOWED = "parlay_not_allowed"
 SAME_FIXTURE_LEGS = "same_fixture_legs"
 ANCHOR_MISMATCH = "anchor_mismatch"
+#: 锚时该报价在本机尚不可见（历史回填数据对老锚的常态）：缺省政策下=已知不可售
+#: （本机没收到过的价不可能被用），政策可声明只按源时钟研究（此时只留原因）
+QUOTE_NOT_VISIBLE_AT_ANCHOR = "quote_not_visible_at_anchor"
+#: 政策不设价龄阈值（研究口径）：价龄没有当新鲜度证据用，原因留痕
+PRICE_AGE_UNBOUNDED = "price_age_unbounded"
 
 #: 已知不可售的问题码；**不在此集合的一律按未知处理**（fail-closed：
 #: 新增问题码若忘记归类，只会让票更难判 saleable，不会放行）。
@@ -71,6 +77,10 @@ KNOWN_UNSALEABLE_PROBLEMS = frozenset(
     }
 )
 
+#: 只留原因、不单独定资格的问题码：资格由政策与别的问题码决定（缺时间证据
+#: 「保留原因」而非一律判未知——研究口径下全史数据都对老锚不可见）
+CAVEAT_PROBLEMS = frozenset({QUOTE_NOT_VISIBLE_AT_ANCHOR, PRICE_AGE_UNBOUNDED})
+
 # ---- 政策（纯数据）----
 
 #: 对照窗：规格的「价龄 ≤15 分钟」一栏
@@ -79,10 +89,16 @@ CONTRAST_WINDOW_SECONDS = 900.0
 
 @dataclass(frozen=True)
 class SalePolicy:
-    """准入政策：版本串 + 源时钟价龄上限（秒）。"""
+    """
+    准入政策：版本串 + 源时钟价龄上限（秒）+ 是否要求报价在锚时本机可见。
+
+    ``require_local_visibility`` 缺省 True（实际可售口径）；只按源时钟的研究
+    口径置 False——此时「锚时本机不可见」只留原因，不判不可售。
+    """
 
     version: str
     max_source_age_seconds: float
+    require_local_visibility: bool = True
 
 
 #: 缺省政策：价龄阈值沿用现行 HAD 深链口径（quote_evidence.DEFAULT_FRESHNESS_SECONDS）
@@ -274,9 +290,20 @@ def leg_problem(
             _sale_problems(market.sale_state),
             _single_problems(market, requires_single),
             _age_problems(market, anchor_ms, policy),
+            _evidence_problems(market, policy),
         )
         for code in group
     )
+
+
+def _evidence_problems(market: MarketMenu, policy: SalePolicy) -> tuple[str, ...]:
+    """时间证据类问题：锚时本机不可见 / 政策不设价龄阈值（都保留原因）。"""
+    out: list[str] = []
+    if not market.locally_visible:
+        out.append(QUOTE_NOT_VISIBLE_AT_ANCHOR)
+    if policy.max_source_age_seconds == math.inf:
+        out.append(PRICE_AGE_UNBOUNDED)
+    return tuple(out)
 
 
 def leg_verdict(
@@ -399,7 +426,7 @@ def admit_ticket(
         )
     )
     return TicketVerdict(
-        eligibility=_eligibility_of(problems),
+        eligibility=_eligibility_of(problems, policy),
         legs=verdicts,
         problems=problems,
         policy_version=policy.version,
@@ -410,11 +437,18 @@ def admit_ticket(
     )
 
 
-def _eligibility_of(problems: Sequence[str]) -> Eligibility:
-    """已知不可售 > 未知 > 可售（确定的事先说）。"""
-    if any(code in KNOWN_UNSALEABLE_PROBLEMS for code in problems):
+def _eligibility_of(problems: Sequence[str], policy: SalePolicy) -> Eligibility:
+    """
+    已知不可售 > 未知 > 可售（确定的事先说）。
+
+    「锚时本机不可见」是否算已知不可售由政策定；提示性原因码不单独定资格。
+    """
+    unsaleable = set(KNOWN_UNSALEABLE_PROBLEMS)
+    if policy.require_local_visibility:
+        unsaleable.add(QUOTE_NOT_VISIBLE_AT_ANCHOR)
+    if any(code in unsaleable for code in problems):
         return KNOWN_UNSALEABLE
-    if problems:
+    if any(code not in unsaleable and code not in CAVEAT_PROBLEMS for code in problems):
         return UNKNOWN
     return SALEABLE
 

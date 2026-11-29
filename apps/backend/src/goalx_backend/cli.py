@@ -78,6 +78,7 @@ from goalx_backend.data import (
     close_alignment,
     corpus_duckdb,
     corpus_gate,
+    coverage_reads,
     decade_context,
     delay_survival,
     gold_repair,
@@ -4028,7 +4029,12 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "srct-odds-time-audit",
         help="源T 欧赔时点审计(只读):距开球异常远的变价事件与下游暴露面",
     )
-    otime.add_argument("--min-days", type=int, default=300, help="距开球天数阈值")
+    otime.add_argument(
+        "--min-days",
+        type=int,
+        default=coverage_reads.DEFAULT_MIN_DAYS,
+        help="距开球天数阈值",
+    )
     otime.add_argument("--replay", action="store_true", help="再按当前转换重放这些 sid")
     otime.add_argument("--out", help="完整报告落盘路径(JSON)")
     jmenu = sub.add_parser(
@@ -4044,7 +4050,12 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     jbase = sub.add_parser(
         "jc-menu-baseline", help="同拍完整菜单基线(只读):名义停售锚回放"
     )
-    jbase.add_argument("--window-minutes", type=int, default=15, help="锚前窗口(分钟)")
+    jbase.add_argument(
+        "--window-minutes",
+        type=int,
+        default=menu_baseline.DEFAULT_WINDOW_MS // 60_000,
+        help="锚前窗口(分钟)",
+    )
     jbase.add_argument("--fixture-id", type=int, action="append", help="只看这些场次")
     jbase.add_argument("--out", help="完整报告含逐场明细落盘路径(JSON)")
     tfunnel = sub.add_parser("ticket-funnel", help="整票逐级减量与税后报告(只读)")

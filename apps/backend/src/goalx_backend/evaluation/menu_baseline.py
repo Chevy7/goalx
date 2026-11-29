@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import jc_menu
 from goalx_backend.data.jc_menu import AnchorMenu, menu_at_anchor
 from goalx_backend.evaluation.replay_clock import sale_stop_ms
 
@@ -25,11 +26,12 @@ DEFAULT_WINDOW_MS = 15 * 60_000
 
 
 def _iso_to_ms(value: str) -> int | None:
+    """运行库开球串 → epoch 毫秒（经 data 层同一把转换；无时区的串不接受）。"""
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return int(parsed.timestamp() * 1000) if parsed.tzinfo is not None else None
+    return jc_menu.iso_to_ms(value) if parsed.tzinfo is not None else None
 
 
 def _zero() -> dict[str, int]:

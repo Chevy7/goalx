@@ -206,10 +206,12 @@ def _assert_versions(fold: dict[str, Any]) -> None:
     assert inputs["gold"]["gold_version"] == gold_mod.GOLD_VERSION
     assert inputs["gold"]["built_at"] == "2026-10-08T00:00:00"
     assert inputs["gold_input_digests"] == {"srct/fixture_universe": "deadbeef"}
-    assert inputs["silver_meta"] == {"srct/fixture_universe": None}  # 夹具无 silver 层
+    assert inputs["silver_meta_on_disk"] == {
+        "srct/fixture_universe": None
+    }  # 夹具无 silver 层
     assert inputs["feature_version"] == fold["feature_version"]
     assert inputs["implementation"]["lightgbm"]
-    assert inputs["build_publications"] is None  # 未读的键如实 null
+    assert "build_publications" not in inputs  # 没读的输入不挂空键
 
 
 def test_every_decision_week_has_one_fold_row_with_full_fields(gold_env) -> None:

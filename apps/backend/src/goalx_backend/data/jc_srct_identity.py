@@ -2600,6 +2600,50 @@ class CatalogEvidence:
     strict: int | None
 
 
+@dataclass(frozen=True)
+class OfficialFinal:
+    """竞彩官方档案里一场的终态（整票结算只认它；源T 比分不顶替）。"""
+
+    match_id: str
+    home_goals: int | None
+    away_goals: int | None
+    void: bool
+    settled: bool
+    status: str | None  # sectionsNo999 原串（非数字比分时=官方状态词）
+
+
+def official_finals(store: CorpusStore) -> dict[str, OfficialFinal]:
+    """
+    Bronze 竞彩档案逐场的官方终态（latest-per-matchId 后行胜出）。
+
+    流式读，每场只留四个字段。
+
+    ``settled``=官方开奖已发布（``matchResultList`` 有 combination）；未开奖时的
+    数字比分是赛中动态截面，不给比分（home/away=None）——整票结算留 open，
+    不拿截面当终场。无效/取消场 ``void=True``。
+    """
+    latest: dict[str, OfficialFinal] = {}
+    for line in store.iter_bronze_lines(JC_PROVIDER, JC_SP_DATASET):
+        row = _as_dict(json.loads(line))
+        payload = _as_dict(row.get("payload"))
+        status = _get_str(payload, "sectionsNo999").strip() or None
+        home = away = None
+        if status is not None and ":" in status:
+            left, _, right = status.partition(":")
+            if left.strip().isdigit() and right.strip().isdigit():
+                home, away = int(left), int(right)
+        cancel = payload.get("isCancel")
+        latest[str(row["sid"])] = OfficialFinal(
+            match_id=str(row["sid"]),
+            home_goals=home if jc_result_published(payload) else None,
+            away_goals=away if jc_result_published(payload) else None,
+            void=home is None or (isinstance(cancel, int) and cancel != 0),
+            settled=jc_result_published(payload),
+            status=status,
+        )
+    return latest
+
+
 def catalog_evidence(rconn: sqlite3.Connection) -> dict[str, CatalogEvidence]:
     """v2 面逐官方 ID 的判定用字段（覆盖审计/漏斗用；SQL 归本模块）。"""
     out: dict[str, CatalogEvidence] = {}

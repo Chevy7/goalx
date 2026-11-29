@@ -1646,6 +1646,8 @@ def _fold_provenance(
     """
     digests = meta.get("input_digests")
     gold_digests = dict(digests) if isinstance(digests, dict) else None
+    # 盘上 Silver 的现行版本戳——是 run 开走时盘上的状态，不一定就是 gold 构建时
+    # 读的那一版（两者分列：gold 读过的记在 gold_input_digests）
     silver_meta: dict[str, dict[str, object] | None] = {}
     for key in sorted(gold_digests or {}):
         provider, _, dataset = str(key).partition("/")
@@ -1674,10 +1676,9 @@ def _fold_provenance(
         "schema": FOLD_INPUT_VERSIONS_SCHEMA,
         "gold": gold,
         "gold_input_digests": gold_digests,
-        "silver_meta": silver_meta,
+        "silver_meta_on_disk": silver_meta,
         "feature_version": feature,
         "implementation": versions,
-        "build_publications": None,
     }
     return _FoldProvenance(
         root=store.root,

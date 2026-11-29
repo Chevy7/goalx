@@ -533,6 +533,7 @@ def pending_sync_detail(store: CorpusStore) -> list[dict[str, object]]:
     """
     latest = _latest_bronze(store)
     silver_sets = _silver_match_sets(store)
+    kickoffs = _kickoff_ms(store)  # 循环不变量：只读一次
     out: list[dict[str, object]] = []
     for match_id in sorted(latest):
         payload = latest[match_id].get("payload")
@@ -556,7 +557,7 @@ def pending_sync_detail(store: CorpusStore) -> list[dict[str, object]]:
                     "match_id": match_id,
                     "plays": rows_by_play,
                     "first_seen_at": latest[match_id].get("fetched_at"),
-                    "kickoff_known": match_id in _kickoff_ms(store),
+                    "kickoff_known": match_id in kickoffs,
                 }
             )
     return out

@@ -290,10 +290,10 @@ def test_funnel_counts_each_layer_and_drops() -> None:
         "l5_age_le_15m",
     ]
     l1, l2, l3, l3b, l4, l5 = report.layers
-    assert l1.by_playtype == {"had": 6, "hhad": 3, "ttg": 4, "crs": 3, "hafu": 3}
-    assert l1.all_playtypes == 3
+    assert l1.by_market == {"had": 6, "hhad": 3, "ttg": 4, "crs": 3, "hafu": 3}
+    assert l1.all_markets == 3
     assert l1.drop_from_parent == {}
-    assert l2.by_playtype == {
+    assert l2.by_market == {
         "had": 6,
         "hhad": 3,
         "ttg": 3,
@@ -308,7 +308,7 @@ def test_funnel_counts_each_layer_and_drops() -> None:
         "hafu": 0,
         "all": 0,
     }
-    assert l3.by_playtype == {
+    assert l3.by_market == {
         "had": 5,
         "hhad": 3,
         "ttg": 3,
@@ -323,7 +323,7 @@ def test_funnel_counts_each_layer_and_drops() -> None:
         "hafu": 0,
         "all": 0,
     }
-    assert l3b.by_playtype == {
+    assert l3b.by_market == {
         "had": 2,
         "hhad": 1,
         "ttg": 1,
@@ -338,7 +338,7 @@ def test_funnel_counts_each_layer_and_drops() -> None:
         "hafu": 2,
         "all": 2,
     }
-    assert l4.by_playtype == {
+    assert l4.by_market == {
         "had": 4,
         "hhad": 3,
         "ttg": 3,
@@ -353,7 +353,7 @@ def test_funnel_counts_each_layer_and_drops() -> None:
         "hafu": 0,
         "all": 0,
     }
-    assert l5.by_playtype == {
+    assert l5.by_market == {
         "had": 2,
         "hhad": 2,
         "ttg": 3,
@@ -385,8 +385,8 @@ def test_funnel_window_narrowing_and_determinism() -> None:
     assert json.dumps(first.to_dict()) == json.dumps(second.to_dict())
     # 窗口收窄到北京周六 19:00–22:00（UTC 11:00–14:00）：只剩 A、B、E、I
     narrow = tf.build_ticket_funnel(con, from_ms=at(SAT, 11), to_ms=at(SAT, 14))
-    assert _layer(narrow, "l1_corpus").all_playtypes == 2  # A、B
-    assert _layer(narrow, "l2_had_sold").by_playtype["had"] == 3  # A、B、I
+    assert _layer(narrow, "l1_corpus").all_markets == 2  # A、B
+    assert _layer(narrow, "l2_had_sold").by_market["had"] == 3  # A、B、I
     assert narrow.excluded == {"anchor_outside_window": 4, "kickoff_unknown": 1}
     con.close()
 
@@ -398,8 +398,8 @@ def test_funnel_empty_input_is_all_zero() -> None:
     assert report.excluded == {}
     assert len(report.layers) == 6
     for layer in report.layers:
-        assert layer.by_playtype == dict.fromkeys(tf.PLAYTYPES, 0)
-        assert layer.all_playtypes == 0
+        assert layer.by_market == dict.fromkeys(tf.MARKET_CODES, 0)
+        assert layer.all_markets == 0
     tickets = report.tickets
     assert (tickets.sale_days_n, tickets.candidate_matches_n, tickets.pairs_n) == (
         0,
@@ -443,6 +443,8 @@ def test_funnel_ticket_layer_counts_and_problems() -> None:
     assert tickets.problem_counts == {
         "grid_incomplete": 3,
         "parlay_permission_unknown": 6,  # 过关许可无数据源
+        "price_age_unbounded": 6,  # 研究口径不设价龄阈值——原因留痕
+        "quote_not_visible_at_anchor": 5,  # 回填数据对老锚本机不可见——原因留痕
         "sale_status_unknown": 6,  # Silver 没有销售状态证据——两条独立的未知
         "selection_missing": 3,
     }
@@ -717,4 +719,4 @@ def test_funnel_kickoff_fallback_admits_ids_without_silver_kickoff() -> None:
     finally:
         con.close()
     assert with_fallback.excluded == {}
-    assert _layer(with_fallback, "l1_corpus").all_playtypes == 1
+    assert _layer(with_fallback, "l1_corpus").all_markets == 1

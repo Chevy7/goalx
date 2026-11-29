@@ -44,7 +44,7 @@ from goalx_backend.markets import SELECTIONS
 from goalx_backend.settlement import LegSpec, ResultFacts
 
 #: 五玩法（漏斗按玩法分列的列序）
-PLAYTYPES: tuple[str, ...] = ("had", "hhad", "ttg", "crs", "hafu")
+MARKET_CODES: tuple[str, ...] = ("had", "hhad", "ttg", "crs", "hafu")
 #: 漏斗主腿玩法（规格：普通胜平负二串一）
 TICKET_MARKET = "had"
 
@@ -67,7 +67,9 @@ TICKET_STAKE = 2.0
 #: 组票层的准入政策：历史回放按源时钟全史已知，价龄不是新鲜度证据——
 #: 不设价龄阈值（L5 单列价龄分布供对照）；其余检查同 saleable。
 FUNNEL_POLICY = saleable.SalePolicy(
-    version="jc-funnel-beat-v1", max_source_age_seconds=math.inf
+    version="jc-funnel-beat-v1",
+    max_source_age_seconds=math.inf,
+    require_local_visibility=False,  # 源时钟研究口径：不可见只留原因
 )
 
 AnchorOf = Callable[[int], int]
@@ -85,8 +87,8 @@ class FunnelLayer:
 
     name: str
     parent: str | None
-    by_playtype: dict[str, int]
-    all_playtypes: int
+    by_market: dict[str, int]
+    all_markets: int
     #: 相对上一层的减少量（按玩法 + ``all``）；首层为空
     drop_from_parent: dict[str, int] = field(default_factory=dict)
 
@@ -184,21 +186,21 @@ def _layer(
     sets: Mapping[str, set[str]],
 ) -> FunnelLayer:
     """一层：按玩法计数 + 五玩法同时成立数 + 相对上一层的差量。"""
-    both = set(sets[PLAYTYPES[0]])
-    for playtype in PLAYTYPES[1:]:
+    both = set(sets[MARKET_CODES[0]])
+    for playtype in MARKET_CODES[1:]:
         both &= sets[playtype]
     drop: dict[str, int] = {}
     if parent is not None:
         drop = {
-            playtype: parent.by_playtype[playtype] - len(ids)
+            playtype: parent.by_market[playtype] - len(ids)
             for playtype, ids in sets.items()
         }
-        drop["all"] = parent.all_playtypes - len(both)
+        drop["all"] = parent.all_markets - len(both)
     return FunnelLayer(
         name=name,
         parent=parent.name if parent is not None else None,
-        by_playtype={playtype: len(ids) for playtype, ids in sets.items()},
-        all_playtypes=len(both),
+        by_market={playtype: len(ids) for playtype, ids in sets.items()},
+        all_markets=len(both),
         drop_from_parent=drop,
     )
 
@@ -210,21 +212,23 @@ def _funnel_layers(
 ) -> list[FunnelLayer]:
     l1 = sorted(anchors)
     l2 = [mid for mid in l1 if TICKET_MARKET in index[mid].playtypes]
-    with_rows = {p: {mid for mid in l1 if p in index[mid].playtypes} for p in PLAYTYPES}
-    sold = {p: {mid for mid in l2 if p in index[mid].playtypes} for p in PLAYTYPES}
+    with_rows = {
+        p: {mid for mid in l1 if p in index[mid].playtypes} for p in MARKET_CODES
+    }
+    sold = {p: {mid for mid in l2 if p in index[mid].playtypes} for p in MARKET_CODES}
     priced = {
         p: {mid for mid in l2 if _priced(menus.get(mid), p) is not None}
-        for p in PLAYTYPES
+        for p in MARKET_CODES
     }
     visible = {
-        p: {mid for mid in priced[p] if _visible(menus[mid], p)} for p in PLAYTYPES
+        p: {mid for mid in priced[p] if _visible(menus[mid], p)} for p in MARKET_CODES
     }
     grid = {
-        p: {mid for mid in priced[p] if _complete(menus[mid], p)} for p in PLAYTYPES
+        p: {mid for mid in priced[p] if _complete(menus[mid], p)} for p in MARKET_CODES
     }
     fresh = {
         p: {mid for mid in grid[p] if _fresh(menus[mid], p, anchors[mid])}
-        for p in PLAYTYPES
+        for p in MARKET_CODES
     }
     l1_layer = _layer(L1_CORPUS, None, with_rows)
     l2_layer = _layer(L2_HAD_SOLD, l1_layer, sold)
