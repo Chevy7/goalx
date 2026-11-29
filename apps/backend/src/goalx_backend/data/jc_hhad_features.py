@@ -21,8 +21,10 @@ JC hhad 收盘定价特征面（feature-mining 票 36，E-67；prereg-33 冻结�
 （票 06 面，只读接入）。准入 = 票 33 主判面同滤：``status='linked'`` 且
 ``score_check`` 非 mismatch 且非 cancel 且 tier∈{tier1,tier2,tier4}
 （tier3=分歧敏感性臂不入，票 23 §4）。同一 sid 被 JC 多场认领（改期
-双挂，票 06 合法形态）时取盘前末笔 as_of 较晚者（真收盘状态），并列按
-``jc_match_id`` 升序——确定性规则，审计计数可见。
+双挂，票 06 合法形态）时先剔弱认领（league_free / 非 strict，仍有强认领
+时），再取盘前末笔 as_of 较晚者（真收盘状态），并列按 ``jc_match_id`` 升序
+——确定性规则，审计计数可见，被丢弃的认领逐条留名。开球取 fixture_universe，
+缺席的 sid（只在轻量赛程 day_catalog 的场）回退其 kickoff。
 
 消费面=回测引擎 GBM 特征面（``backtest.BacktestParams.jc_features='on'``
 ，票 08 惯例：off=行为逐字节同旧；DC 对照臂不消费价格特征）。本模块
@@ -35,7 +37,7 @@ import hashlib
 import json
 import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,9 @@ JC_HHAD_FEATURE_KEYS: tuple[str, ...] = (
 )
 # 桥准入 tier（票 33 主判面同滤：tier3 分歧敏感性臂不入）
 BRIDGE_TIERS: tuple[str, ...] = ("tier1", "tier2", "tier4")
+
+#: 重复 sid 决胜被丢弃认领的留名上限（审计列表有界；总数另计）
+DUP_SID_DROPPED_LIMIT = 50
 
 DuckCon = duckdb.DuckDBPyConnection
 
@@ -205,21 +210,48 @@ def load_hhad_ticks(duck_con: DuckCon) -> dict[str, list[JcTick]]:
     return out
 
 
-def load_kickoffs(duck_con: DuckCon) -> dict[str, int]:
-    """fixture_universe kickoff（北京墙钟 ms；票 23 load_fixtures 同式）。"""
-    rows = duck_con.execute(
-        """
-        SELECT sid, epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai')
-        FROM fixture_universe
-        WHERE kickoff IS NOT NULL
-        """
-    ).fetchall()
-    return {str(r[0]): int(r[1]) for r in rows}
+_FIXTURE_KICKOFF_SQL = """
+SELECT sid, epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai')
+FROM fixture_universe
+WHERE kickoff IS NOT NULL
+"""
+#: 轻量赛程回退（同站点墙钟口径）：只为传入的 sid 取，不整表进内存
+_CATALOG_KICKOFF_SQL = """
+SELECT sid, epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai')
+FROM day_catalog
+WHERE kickoff IS NOT NULL AND sid IN (SELECT unnest(?))
+"""
+
+
+def load_kickoffs(
+    duck_con: DuckCon, *, fallback_sids: Iterable[str] = ()
+) -> dict[str, int]:
+    """
+    开球北京墙钟 ms（sid → ms）：fixture_universe 优先（票 23 同式）。
+
+    ``fallback_sids`` 里在深度赛程取不到开球的 sid 回退轻量赛程
+    ``day_catalog`` 的 kickoff（同一连接、同一墙钟口径）——杯赛决赛中立场
+    等只在轻量赛程的场由此能进面；PIT 断言（as_of ≤ kickoff）对回退场
+    同样生效。轻量赛程视图缺席（未建/夹具）时不回退。
+    """
+    kickoffs = {
+        str(r[0]): int(r[1]) for r in duck_con.execute(_FIXTURE_KICKOFF_SQL).fetchall()
+    }
+    missing = sorted(set(fallback_sids) - kickoffs.keys())
+    if not missing:
+        return kickoffs
+    try:
+        extra = duck_con.execute(_CATALOG_KICKOFF_SQL, [missing]).fetchall()
+    except duckdb.CatalogException:
+        return kickoffs
+    for sid, t_ms in extra:
+        kickoffs.setdefault(str(sid), int(t_ms))
+    return kickoffs
 
 
 def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]]:
     """
-    目录 v3 严格准入链接（批 5 版本化读口切换，只读研究库）：match_id → sid。
+    目录严格准入链接（批 5 版本化读口切换，只读研究库）：match_id → sid。
 
     v1 桥（``jc_srct_identity``）冻结退役（last_build 2026-11-15 面保留
     不再重建）；读口切 ``jc_srct_catalog``（全联赛身份面）。准入=目录
@@ -228,7 +260,7 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
     （tier3 单侧推导不入）∧ **strict=1**（tier4/league_free 派生链须
     结算比分佐证，批 1 语义）；审计计数含各排除分支。
     """
-    links, _swapped, audit = load_bridge_sets(bridge_path)
+    links, _swapped, _weak, audit = load_bridge_claims(bridge_path)
     return links, audit
 
 
@@ -268,17 +300,36 @@ def _read_bridge_rows(bridge_path: Path) -> tuple[list[sqlite3.Row], set[str]]:
 def load_bridge_sets(
     bridge_path: Path,
 ) -> tuple[dict[str, str], set[str], dict[str, int]]:
-    """目录准入链、换向集与审计计数（同一快照；HHAD 面构建用）。"""
-    rows, swapped = _read_bridge_rows(bridge_path)
-    links, audit = _admit_bridge_rows(rows)
+    """目录准入链、换向集与审计计数（同一快照；不带弱认领集的旧形状）。"""
+    links, swapped, _weak, audit = load_bridge_claims(bridge_path)
     return links, swapped, audit
+
+
+def load_bridge_claims(
+    bridge_path: Path,
+) -> tuple[dict[str, str], set[str], frozenset[str], dict[str, int]]:
+    """
+    目录准入链、换向集、弱认领集与审计计数（同一快照；HHAD 面构建用）。
+
+    弱认领=准入链里 ``meta.league_free``（跨赛事兜底）或 strict=0（只可能是
+    人工裁决链）的官方 ID——重复 sid 决胜时先于 as_of 比较被剔。
+    """
+    rows, swapped = _read_bridge_rows(bridge_path)
+    links, weak, audit = _admit_bridge_rows(rows)
+    return links, swapped, weak, audit
+
+
+def _note_weak(weak: set[str], mid: str, r: sqlite3.Row, meta: dict[str, Any]) -> None:
+    """弱认领登记：league_free 或 strict=0（同 sid 决胜时先于 as_of 被剔）。"""
+    if meta.get("league_free") or not int(r["strict"] or 0):
+        weak.add(mid)
 
 
 def _admit_bridge_rows(
     rows: Sequence[sqlite3.Row],
-) -> tuple[dict[str, str], dict[str, int]]:
-    """准入判定：目录行 → (match_id → sid, 各排除分支的审计计数)。"""
-    audit = {
+) -> tuple[dict[str, str], frozenset[str], dict[str, int]]:
+    """准入判定：目录行 → (准入链, 弱认领集, 各排除分支的审计计数)。"""
+    audit: dict[str, int] = {
         "bridge_linked": 0,
         "bridge_mismatch": 0,
         "bridge_unsettled": 0,
@@ -289,6 +340,7 @@ def _admit_bridge_rows(
         "bridge_orientation_unknown": 0,
     }
     links: dict[str, str] = {}
+    weak: set[str] = set()
     for r in rows:
         audit["bridge_linked"] += 1
         manual = str(r["method"]) == "manual_adjudicated"
@@ -304,7 +356,9 @@ def _admit_bridge_rows(
             # 人工裁决恒可（spec §一「尊重人工覆盖」）：盖过 mismatch/
             # unsettled/strict/岁组排除——裁定的就是这些分歧本身
             audit["bridge_included"] += 1
-            links[str(r["jc_match_id"])] = str(r["sid"])
+            mid = str(r["jc_match_id"])
+            links[mid] = str(r["sid"])
+            _note_weak(weak, mid, r, meta)
             continue
         if r["score_check"] == "mismatch":
             audit["bridge_mismatch"] += 1
@@ -320,8 +374,10 @@ def _admit_bridge_rows(
             audit["bridge_strict_excluded"] += 1
             continue
         audit["bridge_included"] += 1
-        links[str(r["jc_match_id"])] = str(r["sid"])
-    return links, audit
+        mid = str(r["jc_match_id"])
+        links[mid] = str(r["sid"])
+        _note_weak(weak, mid, r, meta)
+    return links, frozenset(weak), audit
 
 
 def load_bridge_swapped(bridge_path: Path) -> set[str]:
@@ -329,19 +385,53 @@ def load_bridge_swapped(bridge_path: Path) -> set[str]:
     return _read_bridge_rows(bridge_path)[1]
 
 
+#: 重复 sid 决胜的丢弃原因（审计 ``dup_sid_dropped`` 条目的 reason）
+DROP_WEAK_CLAIM = "weak_claim"
+DROP_NOT_LATEST = "not_latest"
+
+
 def _resolve_duplicate_sid(
     candidates: list[tuple[str, JcHhadClose]],
-) -> tuple[str, JcHhadClose]:
-    """同 sid 多 JC 场（改期双挂）：取 as_of 较晚者，并列 jc_match_id 升序。"""
-    latest = max(close.as_of_ms for _, close in candidates)
-    return min(
-        (kv for kv in candidates if kv[1].as_of_ms == latest), key=lambda kv: kv[0]
+    weak: frozenset[str] = frozenset(),
+) -> tuple[str, JcHhadClose, list[tuple[str, str]]]:
+    """
+    同 sid 多 JC 场决胜：取 as_of 较晚者，并列 jc_match_id 升序。
+
+    先剔弱认领（``weak``：league_free / 非 strict）——仍有强认领时弱认领
+    不参与比较（它们与强认领抢同一 sid，多半是跨赛事兜底挂错了场，如
+    杯赛 ID 挂到同比分的联赛场）；全是弱认领时照旧比 as_of。返回
+    (胜出 mid, 特征, 被丢弃的 (mid, 原因) 列表——按 mid 升序)。
+    """
+    strong = [kv for kv in candidates if kv[0] not in weak]
+    prefer_strong = bool(strong)
+    pool = strong if prefer_strong else candidates
+    latest = max(close.as_of_ms for _, close in pool)
+    winner_mid = min(kv[0] for kv in pool if kv[1].as_of_ms == latest)
+    dropped = sorted(
+        (
+            mid,
+            DROP_WEAK_CLAIM if prefer_strong and mid in weak else DROP_NOT_LATEST,
+        )
+        for mid, _ in candidates
+        if mid != winner_mid
     )
+    close_by_mid = dict(candidates)
+    return winner_mid, close_by_mid[winner_mid], dropped
+
+
+def _record_dropped(
+    sid: str, dropped_here: list[tuple[str, str]], dropped: list[dict[str, str]]
+) -> int:
+    """被丢弃认领留名（列表有界，先到先留；总数不截断）；返回本 sid 的丢弃数。"""
+    for mid, reason in dropped_here:
+        if len(dropped) < DUP_SID_DROPPED_LIMIT:
+            dropped.append({"sid": sid, "jc_match_id": mid, "reason": reason})
+    return len(dropped_here)
 
 
 def build_jc_hhad_face(
     duck_con: DuckCon, bridge_path: Path
-) -> tuple[dict[str, JcHhadClose], dict[str, int]]:
+) -> tuple[dict[str, JcHhadClose], dict[str, Any]]:
     """
     全量面：sid → 盘前末笔三特征 + 覆盖账。
 
@@ -356,17 +446,20 @@ def build_jc_hhad_face(
 
 def build_jc_hhad_face_full(
     duck_con: DuckCon, bridge_path: Path
-) -> tuple[dict[str, JcHhadClose], dict[str, str], dict[str, int]]:
+) -> tuple[dict[str, JcHhadClose], dict[str, str], dict[str, Any]]:
     """
     全量面超集：face + 逐 sid 的决胜 JC match_id（gold 接线挂 singleList 旗用）。
 
-    决胜 mid 与 face 同源同规则（重复 sid 取 as_of 较晚者，并列
-    ``jc_match_id`` 升序）——旗与特征不脱钩。主客方向归一在决胜前逐链
-    完成（``meta.orientation_swap`` 的链 H/A 与让球符号同翻）。
+    决胜 mid 与 face 同源同规则（重复 sid 先剔弱认领，再取 as_of 较晚者，
+    并列 ``jc_match_id`` 升序）——旗与特征不脱钩。主客方向归一在决胜前
+    逐链完成（``meta.orientation_swap`` 的链 H/A 与让球符号同翻）。审计另带
+    ``dup_sid_dropped_total`` 与有界的 ``dup_sid_dropped``（被丢弃的
+    (sid, jc_match_id, 原因)，最多 ``DUP_SID_DROPPED_LIMIT`` 条）。
     """
-    links, swapped, audit = load_bridge_sets(bridge_path)
-    kickoffs = load_kickoffs(duck_con)
+    links, swapped, weak, counts = load_bridge_claims(bridge_path)
+    kickoffs = load_kickoffs(duck_con, fallback_sids=links.values())
     ticks_by_mid = load_hhad_ticks(duck_con)
+    audit: dict[str, Any] = dict(counts)
     audit |= {
         "kickoffs": len(kickoffs),
         "hhad_match_ids": len(ticks_by_mid),
@@ -399,14 +492,15 @@ def build_jc_hhad_face_full(
         by_sid.setdefault(sid, []).append((mid, close))
     face: dict[str, JcHhadClose] = {}
     mid_of_sid: dict[str, str] = {}
+    dropped_total = 0
+    dropped: list[dict[str, str]] = []
     for sid, candidates in sorted(by_sid.items()):
-        if len(candidates) > 1:
+        dropped_here: list[tuple[str, str]] = []
+        if len(candidates) == 1:
+            mid, close = candidates[0]
+        else:
             audit["dup_sid_resolved"] += 1
-        mid, close = (
-            candidates[0]
-            if len(candidates) == 1
-            else _resolve_duplicate_sid(candidates)
-        )
+            mid, close, dropped_here = _resolve_duplicate_sid(candidates, weak)
         kickoff_ms = kickoffs[sid]
         if close.as_of_ms > kickoff_ms:  # 末 sweep 复核（防线双保险）
             raise AssertionError(
@@ -415,6 +509,9 @@ def build_jc_hhad_face_full(
             )
         face[sid] = close
         mid_of_sid[sid] = mid
+        dropped_total += _record_dropped(sid, dropped_here, dropped)
+    audit["dup_sid_dropped_total"] = dropped_total
+    audit["dup_sid_dropped"] = dropped
     audit["face_size"] = len(face)
     audit["face_pit_violations"] = 0  # 违例即炸，到这必为 0（占位入账）
     return face, mid_of_sid, audit

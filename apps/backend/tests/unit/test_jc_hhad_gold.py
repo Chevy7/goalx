@@ -279,3 +279,93 @@ def test_empty_face_refuses_overwrite(tmp_path: Path):
     finally:
         con.close()
     assert (root / "all" / "data.parquet").read_bytes() == good_bytes
+
+
+def test_day_catalog_only_sid_enters_gold(tmp_path: Path) -> None:
+    """v3：开球回退轻量赛程——只在 day_catalog 的场（杯赛决赛中立场）进 gold，
+    kickoff_ms / 距停售时长按回退开球算；盘后笔照旧被资格线挡掉（PIT 对回退场
+    同样生效）。"""
+    import sqlite3
+    from datetime import timedelta
+
+    import duckdb
+
+    bridge = tmp_path / "bridge-final.db"
+    conn = sqlite3.connect(bridge)
+    conn.executescript(
+        """
+        DROP TABLE IF EXISTS jc_srct_catalog;
+        CREATE TABLE jc_srct_catalog (
+            jc_match_id TEXT PRIMARY KEY, sid TEXT, tier TEXT, status TEXT,
+            score_check TEXT, strict INTEGER, meta TEXT, method TEXT)
+        """
+    )
+    conn.executemany(
+        "INSERT INTO jc_srct_catalog VALUES (?,?,?,?,?,?,?,?)",
+        [
+            ("m1", "1496259", "tier1", "linked", "ok", 1, "{}", "name_day"),
+            ("m2", "9000001", "tier1", "linked", "ok", 1, "{}", "name_day"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    final_kickoff = datetime(2018, 2, 26, 0, 30, tzinfo=BEIJING)
+    con = duckdb.connect()
+    try:
+        con.execute(
+            "CREATE TABLE fixture_universe (sid VARCHAR, league VARCHAR,"
+            " season VARCHAR, home VARCHAR, away VARCHAR, kickoff TIMESTAMP)"
+        )
+        con.execute(
+            "CREATE TABLE day_catalog (sid VARCHAR, league VARCHAR, kickoff TIMESTAMP)"
+        )
+        con.execute(
+            "INSERT INTO day_catalog VALUES"
+            " ('1496259', '英联杯', TIMESTAMP '2018-02-26 00:30:00'),"
+            " ('9000001', '英联杯', TIMESTAMP '2018-02-26 00:30:00')"
+        )
+        con.execute(
+            """
+            CREATE TABLE jc_sp_change_event (
+                match_id VARCHAR, playtype VARCHAR, outcome VARCHAR, goal_line DOUBLE,
+                published_at TIMESTAMP WITH TIME ZONE,
+                observed_at TIMESTAMP WITH TIME ZONE,
+                source_order INTEGER, odds_h DOUBLE, odds_d DOUBLE, odds_a DOUBLE,
+                sp DOUBLE, kickoff TIMESTAMP WITH TIME ZONE, league VARCHAR)
+            """
+        )
+        for mid, stamp in (
+            ("m1", final_kickoff - timedelta(minutes=10)),  # 决赛盘前末笔
+            ("m2", final_kickoff + timedelta(minutes=30)),  # 盘后笔：资格线挡掉
+        ):
+            con.execute(
+                "INSERT INTO jc_sp_change_event VALUES"
+                " (?, 'hhad', NULL, -1.0, ?, NULL, 0, 4.05, 3.40, 1.70,"
+                " NULL, NULL, '英联杯')",
+                [mid, stamp],
+            )
+        store = CorpusStore(tmp_path / "corpus")
+        store.append_bronze(
+            "jc", "sp_history", [_bronze_row("m1", "2023-08-31T10:00:00+08:00", "1")]
+        )
+        report = build_jc_hhad_gold(store, con, bridge)
+    finally:
+        con.close()
+    assert report["gold_version"] == "jc_hhad_gold_v3"
+    assert (report["audit"]["kickoff_absent"], report["audit"]["no_valid_tick"]) == (
+        0,
+        1,
+    )
+    table = pq.read_table(
+        store.gold_path("goalx", "jc_hhad_close") / "all" / "data.parquet"
+    )
+    rows = table.to_pylist()
+    assert [r["sid"] for r in rows] == ["1496259"]
+    kickoff_ms = int(final_kickoff.timestamp() * 1000)
+    assert (rows[0]["kickoff_ms"], rows[0]["as_of_ms"]) == (
+        kickoff_ms,
+        kickoff_ms - 10 * 60_000,
+    )
+    assert rows[0]["hours_to_stop"] == round(10 / 60, 3)
+    assert rows[0]["jc_single"] is True  # mid_of_sid 取回退场的官方 ID 挂旗
