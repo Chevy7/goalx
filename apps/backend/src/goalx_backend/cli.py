@@ -187,6 +187,8 @@ from goalx_backend.tasks import (
     odds_time_audit,
     six_axes_derive,
     six_axes_report,
+    srct_endpoint_census,
+    srct_held_classify,
     srct_tenure_coach_replay,
     srct_tenure_silver_rebuild,
     srct_tenure_two_source_report,
@@ -2939,6 +2941,29 @@ def _cmd_draw_results_publish_time(
     )
 
 
+def _cmd_srct_held_classify(args: argparse.Namespace) -> None:
+    """已持有项逐键分类（票 04；只读）：汇总/逐键/缺原件三份清单落 --out-dir。"""
+    report = srct_held_classify(out_dir=args.out_dir)
+    slim = {
+        key: value
+        for key, value in report.items()
+        if key not in {"by_competition", "time_criteria"}
+    }
+    sys.stdout.write(json.dumps(slim, ensure_ascii=False, indent=2, default=str) + "\n")
+
+
+def _cmd_srct_endpoint_census(args: argparse.Namespace) -> None:
+    """单项赛事端点盘点（票 05；只读）：逐 sid 三态落 jsonl，汇总落 --out。"""
+    report = srct_endpoint_census(
+        competition=args.competition,
+        out=args.out,
+        expected_missing=args.expected_missing,
+    )
+    sys.stdout.write(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
+
+
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
     """冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。"""
     report = baseline_replay_audit(
@@ -4130,6 +4155,26 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="DrawResult 源发布时刻证据提取(票 05;只读试跑):各来源可取数与精度分布",
     )
     dpt.add_argument("--out", help="完整报告含逐键拟回填值落盘路径(JSON)")
+    held = sub.add_parser(
+        "srct-held-classify",
+        help="已持有项逐键分类(票 04;只读):转正/未解析/有冲突/只适合赛后/缺原件",
+    )
+    held.add_argument(
+        "--out-dir", required=True, help="汇总 json、逐键 jsonl、缺原件 jsonl 落此目录"
+    )
+    census = sub.add_parser(
+        "srct-endpoint-census",
+        help="单项赛事端点盘点(票 05;只读):亚盘/大小/技统/xG 的声明→原件→bronze→银层",
+    )
+    census.add_argument("--competition", required=True, help="赛事规范名(如 瑞超)")
+    census.add_argument(
+        "--out", required=True, help="汇总 json 落盘路径(逐 sid 另落同名 jsonl)"
+    )
+    census.add_argument(
+        "--expected-missing",
+        type=int,
+        help="规格冻结的每端点缺项数(给了才做对账，如瑞超 2631)",
+    )
     dpt.add_argument(
         "--apply",
         action="store_true",
@@ -4753,6 +4798,8 @@ def main(argv: list[str] | None = None) -> int:
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
         "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
         "draw-results-publish-time": lambda: _cmd_draw_results_publish_time(args),
+        "srct-held-classify": lambda: _cmd_srct_held_classify(args),
+        "srct-endpoint-census": lambda: _cmd_srct_endpoint_census(args),
         "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
         "jc-menu": lambda: _cmd_jc_menu(args),
         "jc-menu-baseline": lambda: _cmd_jc_menu_baseline(args),

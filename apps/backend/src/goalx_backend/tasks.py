@@ -82,6 +82,7 @@ from goalx_backend.data.ingest import (
     elo_silver,
     fdhist,
     guardian,
+    held_audit,
     jc,
     jc_silver,
     lottery_gov,
@@ -1368,6 +1369,111 @@ def _backfill_row(
         str(proposed["precision"]),
         json.dumps(proposed["evidence"], ensure_ascii=False, sort_keys=True),
     )
+
+
+def _write_jsonl(path: Path, rows: Sequence[dict[str, object]]) -> None:
+    """逐键清单落盘（一行一 JSON；确定序由调用方保证）。"""
+    with path.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def srct_held_classify(
+    *, out_dir: str | Path, settings: Settings | None = None
+) -> dict[str, Any]:
+    """
+    已持有项逐键分类（quant-data-repair 票 04；只读、零外呼）。
+
+    15 项母体（完赛语料 ∪ 轻量赛程补集）上，源T 分析页/详情页/盘口/xG/赛程目录按
+    (sid, 数据集, 键) 分入转正/未解析/有冲突/只适合赛后/缺原件（判据见
+    data/ingest/held_audit.TIME_CRITERIA）。``out_dir`` 落三份：汇总 json、逐键
+    jsonl、真正缺原件 jsonl（交票 05 补采）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    duck = held_audit.open_duck(store.root)
+    try:
+        universe = held_audit.load_universe(
+            duck, held_audit.silver_glob(store, srct_silver.FIXTURE_DATASET)
+        )
+    finally:
+        duck.close()
+    faces, population = held_audit.load_corpus_faces(store, universe)
+    keys = held_audit.classify_held(population, faces)
+    missing = held_audit.missing_raw_rows(keys)
+    report = held_audit.summarize_held(keys, len(population), faces)
+    target = Path(out_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    files = {
+        "summary": str(target / "held-classification.json"),
+        "keys": str(target / "held-classification.jsonl"),
+        "missing_raw": str(target / "held-missing.jsonl"),
+    }
+    (target / "held-classification.json").write_text(
+        json.dumps(
+            {
+                **report,
+                "snapshot_at": utc_now_iso(),
+                "universe": len(universe),
+                "light_only": len(population) - len(universe),
+                "missing_raw_rows": len(missing),
+                "files": files,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _write_jsonl(Path(files["keys"]), keys)
+    _write_jsonl(Path(files["missing_raw"]), missing)
+    return {**report, "missing_raw_rows": len(missing), "files": files}
+
+
+def srct_endpoint_census(
+    *,
+    competition: str,
+    out: str | Path,
+    expected_missing: int | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    单项赛事端点盘点（quant-data-repair 票 05；只读、零外呼）。
+
+    该赛事完赛语料逐 sid 盘 亚盘/大小/赛后技统/xG 的 日页声明 → 原件 → bronze →
+    银层；逐 sid 三态落 ``out`` 同名 jsonl，汇总（含与 ``expected_missing`` 的对账）
+    落 ``out``。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    duck = held_audit.open_duck(store.root)
+    try:
+        universe = held_audit.load_universe(
+            duck, held_audit.silver_glob(store, srct_silver.FIXTURE_DATASET)
+        )
+    finally:
+        duck.close()
+    members = {
+        sid: member for sid, member in universe.items() if member[0] == competition
+    }
+    faces, _population = held_audit.load_corpus_faces(store, universe)
+    lines = held_audit.day_page_lines(store, set(members))
+    states = held_audit.endpoint_states(members, lines, faces)
+    report = held_audit.summarize_endpoints(states, competition, expected_missing)
+    target = Path(out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    states_path = target.with_suffix(".jsonl")
+    _write_jsonl(states_path, states)
+    report = {
+        **report,
+        "snapshot_at": utc_now_iso(),
+        "bronze_index_fresh": dict(sorted(faces.bronze_fresh.items())),
+        "files": {"summary": str(target), "states": str(states_path)},
+    }
+    target.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return report
 
 
 def official_results_reconcile() -> dict[str, object]:

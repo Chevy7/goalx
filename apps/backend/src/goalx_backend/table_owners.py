@@ -79,6 +79,9 @@ OWNERS: dict[str, set[str]] = {
         "srct_deep_backfill_days",
         # 票 55/56 切片 14/15：corpus.duckdb 银层四视图（data 包建视图并查询）
         "fixture_universe",
+        # quant-data-repair 票 04：源T 盘口与分析页银层视图（已持有项盘点只读）
+        "market_quote",
+        "match_analysis",
         # srct-identity-repair 批 1：全赛事日页目录视图（同上）
         "day_catalog",
         "xg_observation",

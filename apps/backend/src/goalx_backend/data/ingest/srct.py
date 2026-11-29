@@ -310,6 +310,63 @@ class SrctCollectStats:
     stopped: str | None = None  # 夜班停机原因（budget/circuit；None=干净跑完）
 
 
+_TD_RE = re.compile(r"<td([^>]*)>(.*?)</td>", re.S)
+_HDP_VAL_RE = re.compile(r"id='hdp_\d+' val='([^']*)'")
+#: 行尾最少格数：亚让、进球数、「析」（盘口列按此定位，见 parse_day_page_lines）
+_LINE_MIN_CELLS = 3
+
+
+@dataclass(frozen=True)
+class DayLine:
+    """日页一行的盘口列（亚让/进球数=该页当时展示的盘口线；完场页即收盘线）。"""
+
+    sid: str
+    hdp: str  # 亚让：新页取 hdp_N 的 val，旧页取格内文字；空串=该页无盘口线
+    ou: str  # 进球数（同上）
+    status: str
+    score: str | None
+
+
+def parse_day_page_lines(html: str) -> list[DayLine]:
+    """
+    Over 日页 → 逐行的亚让/进球数列（带状态与比分）。
+
+    两代页面同位：都在「析」格前的两格。新页（约 2021 起）带
+    ``id='hdp_N' val=…'``，取 val（规范数值）；旧页只有盘口名文字，取文字。
+    行形不合（「析」格不在末位）的行不出——宁可少报，不把别格错当盘口线
+    （2026-11-30 实测 2016-04-02 页 1,011 行里 1 行不合）。
+    """
+    lines: list[DayLine] = []
+    rows = {row.sid: row for row in parse_schedule_rows(html)}
+    for chunk in re.split(r"<tr", html):
+        found = _SID_RE.search(chunk)
+        if found is None:
+            continue
+        cells = _TD_RE.findall(chunk)
+        if len(cells) < _LINE_MIN_CELLS or "析" not in re.sub(
+            r"<[^>]+>", "", cells[-1][1]
+        ):
+            continue
+        row = rows.get(found.group(1))
+        if row is None:
+            continue
+        val = _HDP_VAL_RE.search(cells[-3][0])
+        lines.append(
+            DayLine(
+                sid=row.sid,
+                hdp=(
+                    val.group(1)
+                    if val
+                    else re.sub(r"<[^>]+>", "", cells[-3][1]).strip()
+                ),
+                ou=re.sub(r"<[^>]+>", "", cells[-2][1]).strip(),
+                status=row.status,
+                score=row.score,
+            )
+        )
+    return lines
+
+
 def parse_over_page(
     html: str, *, shape_skips: list[int] | None = None
 ) -> list[DayMatch]:
