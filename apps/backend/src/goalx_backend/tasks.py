@@ -4485,11 +4485,52 @@ def core15_coverage_audit(
             "sids": len(elo_missing),
             "by_competition": dict(sorted(elo_by_competition.items())),
         }
+        out["standings_watermark"] = standings_watermark_view(duck_con, inputs.finished)
         return out
     finally:
         duck_con.close()
         store.close()
         rconn.close()
+
+
+def standings_watermark_view(
+    duck_con: duckdb.DuckDBPyConnection, finished: dict[str, coverage_reads.Member]
+) -> dict[str, Any]:
+    """
+    逐联赛积分榜水位（票 04；只读）：应有/现有/仍缺及逐原因。
+
+    应有=完赛语料里 15 项、联赛阶段、已结算的场；现有与原因取运行面派生现态
+    （prematch_standings 行与 face_derive_state 的逐格拒入记录）。运行面桥缺席
+    （未 ATTACH goalx）如实降级，只报应有数。
+    """
+    expected = [
+        (sid, member.league, member.season)
+        for sid, member in sorted(finished.items())
+        if member.stage == "league"
+    ]
+    try:
+        have = coverage_reads.standings_sids(duck_con)
+        state = coverage_reads.standings_state(duck_con)
+    except duckdb.Error as exc:
+        return {"degraded": str(exc)[:160], "total": {"expected": len(expected)}}
+    return {
+        **prematch_standings.standings_watermark(expected, have, state),
+        "rebuilt_at": (state or {}).get("rebuilt_at"),
+    }
+
+
+def standings_watermark_report(*, settings: Settings | None = None) -> dict[str, Any]:
+    """逐联赛积分榜水位单出一份（票 04；只读）：重算前后各跑一次即得补齐与新缺。"""
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    duck_con = corpus_duckdb.connect(resolved)
+    try:
+        finished = coverage_reads.load_finished(duck_con)
+        report = standings_watermark_view(duck_con, finished)
+    finally:
+        duck_con.close()
+        store.close()
+    return {"snapshot_at": utc_now_iso(), **report}
 
 
 def odds_time_audit(

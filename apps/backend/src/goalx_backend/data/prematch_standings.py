@@ -61,7 +61,8 @@ import datetime as dt
 import json
 import re
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypedDict, cast
 
@@ -70,6 +71,7 @@ import duckdb
 from goalx_backend.data import mapping
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_silver, srct_tenure
+from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES
 from goalx_backend.data.silver import dataset_digest
 from goalx_backend.data.srct_identity import SrctClubIndex, srct_club_index
 from goalx_backend.db import atomic, utc_now_iso
@@ -672,6 +674,10 @@ def rebuild_prematch_standings(
     now_dt = _now_beijing_naive(rebuilt_at)
     matches = load_league_matches(duck_con)
     snapshots = load_standings_snapshots(store)
+    # 逐联赛水位要在清旧面之前取「重算前」一侧（票 04）
+    expected = load_expected_matches(duck_con)
+    previous_state = derive_state(conn)
+    before_sids = table_sids(conn)
     by_cell: dict[tuple[str, str], list[LeagueMatch]] = {}
     for match in matches:
         by_cell.setdefault((match.league, match.season), []).append(match)
@@ -769,6 +775,14 @@ def rebuild_prematch_standings(
         "rebuilt_at": rebuilt_at,
         "universe_digest": universe_digest(store),
     }
+    stats["watermark"] = {
+        "before": standings_watermark(expected, before_sids, previous_state),
+        "after": standings_watermark(
+            expected,
+            (str(row["sid"]) for row in all_rows),
+            {"incomplete_rejected": incomplete_rejected, "quarantined": quarantined},
+        ),
+    }
     with atomic(conn):
         conn.execute("DELETE FROM prematch_standings")
         conn.executemany(
@@ -833,3 +847,121 @@ def derive_state(conn: sqlite3.Connection) -> dict[str, object] | None:
         return None
     parsed: dict[str, object] = json.loads(str(row["stats"]))
     return parsed
+
+
+# —— 逐联赛积分榜水位（quant-data-repair 票 04：核对完场与 10 联赛积分榜水位） ——
+
+#: 仍缺的原因（顺序即报告展示序）
+REASON_NOT_ADMITTED = "league_not_admitted"  # 联赛不在首版准入面
+REASON_BEFORE_FLOOR = "season_before_floor"  # 赛季早于 SEASON_FROM（半季格）
+REASON_INCOMPLETE = "cell_incomplete"  # 逐格完整性守卫拒入
+REASON_QUARANTINED = "cell_quarantined_cv"  # 与分析页快照一致率不足
+REASON_UNEXPLAINED = "unexplained"  # 格已准入却无行：不该出现，单列待查
+WATERMARK_REASONS: tuple[str, ...] = (
+    REASON_NOT_ADMITTED,
+    REASON_BEFORE_FLOOR,
+    REASON_INCOMPLETE,
+    REASON_QUARANTINED,
+    REASON_UNEXPLAINED,
+)
+
+
+def load_expected_matches(duck_con: DuckCon) -> list[tuple[str, str, str]]:
+    """应有积分榜的比赛：15 项赛事、联赛阶段、已结算 → (sid, 联赛, 赛季)。"""
+    placeholders = ", ".join("?" for _ in CORPUS_SCOPE_LEAGUES)
+    rows = duck_con.execute(
+        f"""
+        SELECT sid, league, season FROM fixture_universe
+        WHERE stage = 'league'
+          AND home_goals IS NOT NULL AND away_goals IS NOT NULL
+          AND league IN ({placeholders})
+        ORDER BY league, season, sid
+        """,  # noqa: S608
+        CORPUS_SCOPE_LEAGUES,
+    ).fetchall()
+    return [(str(sid), str(league), str(season)) for sid, league, season in rows]
+
+
+def table_sids(conn: sqlite3.Connection) -> set[str]:
+    """此刻 prematch_standings 里有行的 sid 集。"""
+    return {
+        str(row[0])
+        for row in conn.execute("SELECT DISTINCT sid FROM prematch_standings")
+    }
+
+
+def _cell_verdicts(state: Mapping[str, object] | None) -> dict[tuple[str, str], str]:
+    """那次派生逐格的拒入原因 → (联赛, 赛季) → 原因码（完整性守卫细分随 detail）。"""
+    out: dict[tuple[str, str], str] = {}
+    for key, verdict in (
+        ("incomplete_rejected", REASON_INCOMPLETE),
+        ("quarantined", REASON_QUARANTINED),
+    ):
+        cells = cast("list[Mapping[str, object]] | None", (state or {}).get(key))
+        for cell in cells or []:
+            out[(str(cell["league"]), str(cell["season"]))] = verdict
+    return out
+
+
+def missing_reason(
+    league: str, season: str, verdicts: Mapping[tuple[str, str], str]
+) -> str:
+    """一场应有没有的比赛缺积分榜的原因码。"""
+    if league not in ADMITTED_LEAGUES:
+        return REASON_NOT_ADMITTED
+    if season < SEASON_FROM:
+        return REASON_BEFORE_FLOOR
+    return verdicts.get((league, season), REASON_UNEXPLAINED)
+
+
+def standings_watermark(
+    expected: Sequence[tuple[str, str, str]],
+    have: Iterable[str],
+    state: Mapping[str, object] | None,
+) -> dict[str, object]:
+    """
+    逐联赛积分榜水位（纯计算）：每联赛 应有 / 现有 / 仍缺 与逐原因计数。
+
+    ``expected``=:func:`load_expected_matches`；``have``=那一刻表里的 sid；
+    ``state``=对应那次派生的 stats（逐格拒入原因；None=无从归属，仍缺只计数）。
+    同一份函数盘「重算前」「重算后」两侧，差即本轮补齐/新缺。
+    """
+    have_set = set(have)
+    verdicts = _cell_verdicts(state)
+    per: dict[str, dict[str, object]] = {}
+    for sid, league, season in expected:
+        cell = per.setdefault(
+            league, {"expected": 0, "have": 0, "missing": 0, "reasons": Counter[str]()}
+        )
+        cell["expected"] = int(cast("int", cell["expected"])) + 1
+        if sid in have_set:
+            cell["have"] = int(cast("int", cell["have"])) + 1
+            continue
+        cell["missing"] = int(cast("int", cell["missing"])) + 1
+        cast("Counter[str]", cell["reasons"])[
+            missing_reason(league, season, verdicts)
+        ] += 1
+    by_league: dict[str, dict[str, object]] = {}
+    total: Counter[str] = Counter[str]()
+    for league in sorted(per):
+        cell = per[league]
+        reasons = cast("Counter[str]", cell.pop("reasons"))
+        by_league[league] = {
+            **cell,
+            "reasons": {
+                name: reasons[name] for name in WATERMARK_REASONS if reasons[name]
+            },
+        }
+        for name in ("expected", "have", "missing"):
+            total[name] += int(cast("int", cell[name]))
+    return {
+        "total": dict(total),
+        "by_league": by_league,
+        "reason_labels": {
+            REASON_NOT_ADMITTED: "联赛不在首版准入面（10 联赛）",
+            REASON_BEFORE_FLOOR: "赛季早于准入下界 2016-17（半季格）",
+            REASON_INCOMPLETE: "逐格完整性守卫拒入（季始窗/完结季场次下界）",
+            REASON_QUARANTINED: "与分析页快照一致率不足 0.90，隔离",
+            REASON_UNEXPLAINED: "格已准入却无行（不该出现，待查）",
+        },
+    }

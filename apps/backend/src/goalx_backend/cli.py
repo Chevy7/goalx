@@ -192,6 +192,7 @@ from goalx_backend.tasks import (
     srct_tenure_coach_replay,
     srct_tenure_silver_rebuild,
     srct_tenure_two_source_report,
+    standings_watermark_report,
     task_conn,
     ticket_funnel_report,
     tm_coach_crosscheck,
@@ -2941,6 +2942,17 @@ def _cmd_draw_results_publish_time(
     )
 
 
+def _cmd_standings_watermark(args: argparse.Namespace) -> None:
+    """逐联赛积分榜水位（票 04；只读）：应有/现有/仍缺及原因，重算前后各跑一次。"""
+    report = standings_watermark_report()
+    if args.out:
+        _write_json(report, args.out)
+        report = {**report, "written": args.out}
+    sys.stdout.write(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
+
+
 def _cmd_srct_held_classify(args: argparse.Namespace) -> None:
     """已持有项逐键分类（票 04；只读）：汇总/逐键/缺原件三份清单落 --out-dir。"""
     report = srct_held_classify(out_dir=args.out_dir)
@@ -4162,6 +4174,11 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     held.add_argument(
         "--out-dir", required=True, help="汇总 json、逐键 jsonl、缺原件 jsonl 落此目录"
     )
+    swm = sub.add_parser(
+        "standings-watermark",
+        help="逐联赛积分榜水位(票 04;只读):应有/现有/仍缺及原因",
+    )
+    swm.add_argument("--out", help="报告落盘路径(JSON)")
     census = sub.add_parser(
         "srct-endpoint-census",
         help="单项赛事端点盘点(票 05;只读):亚盘/大小/技统/xG 的声明→原件→bronze→银层",
@@ -4799,6 +4816,7 @@ def main(argv: list[str] | None = None) -> int:
         "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
         "draw-results-publish-time": lambda: _cmd_draw_results_publish_time(args),
         "srct-held-classify": lambda: _cmd_srct_held_classify(args),
+        "standings-watermark": lambda: _cmd_standings_watermark(args),
         "srct-endpoint-census": lambda: _cmd_srct_endpoint_census(args),
         "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
         "jc-menu": lambda: _cmd_jc_menu(args),
