@@ -21,6 +21,11 @@
   不依赖别名，不以在售窗为条件；是只读路径赶在生产同步下一拍之前的
   过渡读数：按当前输入，那一拍会撤链或改指）。
 
+赛事门（quant-data-repair 票 02）：重解析路径另看两侧赛事标签
+（``mapping.competition_verdict``）——两个不同赛事的同名同日对是
+``competition_conflict``（候选），与生产同步同一判据；每行带 ``competition``
+判定（归一后同一赛事=same / 冲突=conflict / 标签缺失或不可比=unknown）。
+
 不经重解析的行各有明确路径、不落缺省值（人工链 / 歧义行 / 没有可重解析的
 全集：桥缺席或全集读空），规则只见 :func:`_recheck_path`。
 
@@ -72,6 +77,9 @@ class LinkReview(TypedDict):
     score_check: str
     verdict: str
     variants: dict[str, Any]
+    #: 两侧赛事标签的判定（``same`` / ``conflict`` / ``unknown``，判据见
+    #: ``mapping.competition_verdict``；没有可重解析的全集或无 sid=``unknown``）
+    competition: str
 
 
 class AliasReview(TypedDict):
@@ -120,6 +128,7 @@ def _recheck_path(
     trusted: Mapping[int, set[str]],
     *,
     live: mapping.SidIndex | None,
+    competition: str,
 ) -> str:
     """
     链行的 ``recheck``：不经重解析的三条路径之一，或 :func:`_recheck` 的结果。
@@ -147,7 +156,9 @@ def _recheck_path(
         return "no_sid"
     if index is None:
         return "not_rechecked"
-    return _recheck(index, fixture, str(sid), trusted, live=live)
+    return _recheck(
+        index, fixture, str(sid), trusted, live=live, competition=competition
+    )
 
 
 def _verdict(
@@ -171,7 +182,7 @@ def _verdict(
     """
     if recheck in _UNRECHECKED_PATHS:
         return _UNRECHECKED_PATHS[recheck]
-    # 双侧同名而开球纪元对不上=待核（须独立改期证据），不算证明
+    # 双侧同名而开球纪元/赛事对不上=待核（须独立证据），不算证明
     if recheck in _DIRECT_VERDICTS:
         return _DIRECT_VERDICTS[recheck]
     if identity.state == mapping.STATE_AMBIGUOUS:
@@ -188,6 +199,7 @@ _DIRECT_VERDICTS = {
     "names": "confirmed",
     "manual_alias": "confirmed",
     "kickoff_conflict": "candidate",
+    "competition_conflict": "candidate",
 }
 #: 重解析仍能独立证明当前链的路径：字面双侧 / 人工别名双侧
 _PROVEN_PATHS = frozenset(
@@ -208,26 +220,42 @@ def _is_live_unresolved(row: sqlite3.Row, recheck: str) -> bool:
     return row["evidence"] == "names" and recheck not in _PROVEN_PATHS
 
 
+def _competition_of(
+    index: mapping.SidIndex | None, sid: object, competition: str
+) -> str:
+    """两侧赛事标签的判定（``mapping.competition_verdict``）；行不在索引=未知。"""
+    if index is None or sid is None:
+        return "unknown"
+    universe = index.row_for(str(sid))
+    if universe is None:
+        return "unknown"
+    return mapping.competition_verdict(competition, universe.league)
+
+
 def _proven_or_conflict(
     index: mapping.SidIndex,
     hit: mapping.Resolution,
     home: str,
     away: str,
     fixture_kickoff_utc: str,
+    competition: str,
 ) -> str:
     """
-    命中当前 sid 的重解析路径；开球纪元对不上则是 ``kickoff_conflict``。
+    命中当前 sid 的重解析路径；开球纪元或赛事对不上则是冲突路径。
 
     路径取字面双侧同日直证 / 人工别名双侧 / 单侧之一。与生产落链同一判据
-    （``mapping.kickoff_conflicts``）：同名同日而开球差出自动校准上限=跨赛事
-    错配的形态，没有独立改期证据不算证明——否则审计报 ``confirmed`` 而同步
-    落的是候选。
+    （``mapping.kickoff_conflicts`` / ``mapping.competition_verdict``）：同名
+    同日而开球差出自动校准上限、或两侧归一后是两个不同赛事，都是跨赛事错配
+    的形态，没有独立证据不算证明——否则审计报 ``confirmed`` 而同步落的是
+    候选。判定次序同 ``mapping.identity_of``：开球纪元先于赛事。
     """
     universe = index.row_for(hit.sid) if hit.sid is not None else None
-    if universe is not None and mapping.kickoff_conflicts(
-        universe, fixture_kickoff_utc
-    ):
+    if universe is None:
+        return mapping.link_evidence(hit, home, away) or "single_side"
+    if mapping.kickoff_conflicts(universe, fixture_kickoff_utc):
         return "kickoff_conflict"
+    if mapping.competition_verdict(competition, universe.league) == "conflict":
+        return "competition_conflict"
     return mapping.link_evidence(hit, home, away) or "single_side"
 
 
@@ -238,6 +266,7 @@ def _recheck(
     trusted: Mapping[int, set[str]],
     *,
     live: mapping.SidIndex | None,
+    competition: str,
 ) -> str:
     """
     按字面名 → 可信别名 重解析，返回当前 sid 的可达路径。
@@ -250,11 +279,11 @@ def _recheck(
     kickoff = str(row["kickoff_utc"])
     literal = index.resolve_variants((home,), (away,), kickoff)
     if literal.sid == sid and literal.method == mapping.METHOD_PRIMARY_KEY:
-        return _proven_or_conflict(index, literal, home, away, kickoff)
+        return _proven_or_conflict(index, literal, home, away, kickoff, competition)
     home_variants, away_variants = mapping.name_variants(row, trusted)
     widened = index.resolve_variants(home_variants, away_variants, kickoff)
     if widened.sid == sid:
-        return _proven_or_conflict(index, widened, home, away, kickoff)
+        return _proven_or_conflict(index, widened, home, away, kickoff, competition)
     if literal.sid is not None:
         return "other_sid"
     if literal.candidates:
@@ -265,8 +294,12 @@ def _recheck(
         hit, within_gate = mapping.resolve_live(
             live, home_variants, away_variants, kickoff
         )
-        # 越界/另指/无解：生产不会落的链不算证明
-        if within_gate and hit.sid == sid:
+        # 越界/另指/无解：生产不会落的链不算证明（赛事对不上同理，与同步同判据）
+        if (
+            within_gate
+            and hit.sid == sid
+            and (_competition_of(live, sid, competition) != "conflict")
+        ):
             return mapping.link_evidence(hit, home, away) or "single_side"
     return "unresolved"
 
@@ -354,6 +387,7 @@ def review_links(
             trusted,
             # 当期班档案是累积表：窗外的场不查它（生产同步从不对窗外的场兜底）
             live=live_index if in_live_window else None,
+            competition=str(fixture["competition_name"]),
         )
         # 不经重解析的路径没有独立结算可核：判定与比分都只认真重解析过的行
         # （``_recheck`` 的返回值不在 ``_UNRECHECKED_PATHS`` 里）
@@ -388,6 +422,9 @@ def review_links(
                     for side in ("home", "away")
                     if meta.get(f"{side}_variant")
                 },
+                competition=_competition_verdict(
+                    row, index, live_index, in_live_window, fixture
+                ),
             )
         )
     summary: dict[str, int] = dict.fromkeys(VERDICTS, 0)
@@ -415,6 +452,21 @@ def review_links(
             "results_ledger": "draw_results（未改写；修订走 ADR-0001 更正协议）",
         },
     )
+
+
+def _competition_verdict(
+    row: sqlite3.Row,
+    index: mapping.SidIndex | None,
+    live_index: mapping.SidIndex | None,
+    in_live_window: bool,
+    fixture: sqlite3.Row,
+) -> str:
+    """链行两侧赛事标签的判定：先看已物化全集里的目标行，没有再看当期班。"""
+    competition = str(fixture["competition_name"])
+    primary = _competition_of(index, row["source_match_id"], competition)
+    if primary != "unknown" or not in_live_window:
+        return primary
+    return _competition_of(live_index, row["source_match_id"], competition)
 
 
 def _score_check(
