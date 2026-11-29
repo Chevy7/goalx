@@ -145,8 +145,8 @@ def _distinct(left: str, right: str, column: str) -> str:
 
 _FINGERPRINT_SQL = f"""
 SELECT sid, count(*) AS n,
-       sum(CAST(hash({", ".join(_FINGERPRINT_COLUMNS)}) AS HUGEINT)) AS h_sum,
-       bit_xor(hash({", ".join(_FINGERPRINT_COLUMNS)}) ) AS h_xor,
+       sum(CAST(h AS HUGEINT)) AS h_sum,
+       bit_xor(h) AS h_xor,
        count(*) FILTER (
            WHERE kickoff IS NOT NULL AND published_at IS NOT NULL
              AND date_diff('millisecond', published_at, kickoff)
@@ -154,7 +154,11 @@ SELECT sid, count(*) AS n,
        ) AS far_rows,
        any_value(competition) AS competition,
        any_value(season) AS season
-FROM read_parquet(?, hive_partitioning = true)
+FROM (
+    SELECT sid, competition, season, kickoff, published_at,
+           hash({", ".join(_FINGERPRINT_COLUMNS)}) AS h
+    FROM read_parquet(?, hive_partitioning = true)
+)
 GROUP BY sid
 """  # noqa: S608 列清单是模块常量，无输入拼接
 
@@ -228,10 +232,16 @@ GROUP BY 1, 2
 """  # noqa: S608 列清单与去向码是模块常量，无输入拼接
 
 
+def season_glob(root: str | Path, season: str | None) -> str:
+    """数据集某一赛季分区的 Parquet glob（赛季未知/缺席=整个数据集）。"""
+    base = Path(root).resolve().as_posix()
+    return base + (f"/season={season}/**/*.parquet" if season else "/**/*.parquet")
+
+
 def odds_row_diff(
     con: duckdb.DuckDBPyConnection, before: str, after: str, sids: list[str]
 ) -> dict[str, dict[str, int]]:
-    """这些 sid（两侧都有的变了味的场）行级全外连接 → sid → 各去向行数。"""
+    """这些 sid 行级全外连接 → sid → 各去向行数（两侧各扫一次给定的 glob）。"""
     out: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for sid, kind, n in con.execute(
         _ROW_DIFF_SQL, [before, sids, after, sids]
@@ -257,12 +267,27 @@ def diff_odds(
     sides = classify_sids(
         odds_fingerprints(con, old_glob), odds_fingerprints(con, new_glob)
     )
-    changed = [sid for sid, (kind, _o, _n) in sides.items() if kind == SID_CHANGED]
+    # 变了的场按（旧赛季分区, 新赛季分区）归组、组内再按 sid 分块：每块只扫所在的
+    # 赛季分区而不是整个数据集（sid 不是分区键，按 sid 过滤无法跳过别的赛季）
+    groups: dict[tuple[str | None, str | None], list[str]] = defaultdict(list)
+    for sid, (kind, old, new) in sides.items():
+        if kind == SID_CHANGED:
+            old_season = cast("Fingerprint", old).season or None
+            new_season = cast("Fingerprint", new).season or None
+            groups[(old_season, new_season)].append(sid)
     detailed: dict[str, dict[str, int]] = {}
-    for start in range(0, len(changed), chunk_sids):
-        detailed.update(
-            odds_row_diff(con, old_glob, new_glob, changed[start : start + chunk_sids])
-        )
+    for (old_season, new_season), sids in sorted(
+        groups.items(), key=lambda item: (str(item[0][0]), str(item[0][1]))
+    ):
+        for start in range(0, len(sids), chunk_sids):
+            detailed.update(
+                odds_row_diff(
+                    con,
+                    season_glob(before, old_season),
+                    season_glob(after, new_season),
+                    sids[start : start + chunk_sids],
+                )
+            )
     rows: list[dict[str, object]] = []
     for sid, (verdict, old, new) in sides.items():
         counts = detailed.get(sid, {})
