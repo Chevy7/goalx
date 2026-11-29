@@ -694,3 +694,27 @@ def test_after_tax_report_counterfactual_and_undated(db) -> None:
     assert by_id[undated].taxed_bet().period_date is None
     assert by_id[dated].period == "2024-08-31"
     assert by_id[dated].period_date == date(2024, 8, 31)
+
+
+def test_funnel_kickoff_fallback_admits_ids_without_silver_kickoff() -> None:
+    """Silver 行缺开球的官方 ID：给出开球补位即入窗（经身份链接到完赛语料的口径）。"""
+    con = _silver_db()
+    try:
+        kickoff = at(SAT, 14)  # 北京 22:00 开球
+        _seed(
+            con,
+            "9001",
+            None,
+            ALL,
+            published_ms=kickoff - 3_600_000,
+            observed_ms=kickoff,
+        )
+        without = tf.build_ticket_funnel(con, from_ms=SAT_18, to_ms=SAT_23)
+        assert without.excluded == {"kickoff_unknown": 1}
+        with_fallback = tf.build_ticket_funnel(
+            con, from_ms=SAT_18, to_ms=SAT_23, kickoffs={"9001": kickoff}
+        )
+    finally:
+        con.close()
+    assert with_fallback.excluded == {}
+    assert _layer(with_fallback, "l1_corpus").all_playtypes == 1

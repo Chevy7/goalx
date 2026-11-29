@@ -3648,8 +3648,19 @@ def ticket_funnel_report(
             if sid in scores
             for home, away in (scores[sid],)
         }
+        kickoff_by_sid = coverage_reads.kickoff_ms_by_sids(
+            duck_con, sorted(set(linked.values()))
+        )
         funnel = ticket_funnel.build_ticket_funnel(
-            duck_con, from_ms=from_ms, to_ms=to_ms, results=results
+            duck_con,
+            from_ms=from_ms,
+            to_ms=to_ms,
+            results=results,
+            kickoffs={
+                match_id: kickoff_by_sid[sid]
+                for match_id, sid in linked.items()
+                if sid in kickoff_by_sid
+            },
         )
         tax = ticket_funnel.after_tax_report(
             conn,

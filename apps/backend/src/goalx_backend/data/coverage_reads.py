@@ -262,3 +262,21 @@ def final_scores_by_sid(
             duck_con.execute(sql, [sids]).fetchall(),
         )
     }
+
+
+def kickoff_ms_by_sids(
+    duck_con: duckdb.DuckDBPyConnection, sids: list[str]
+) -> dict[str, int]:
+    """这些 sid 的开球（北京墙钟 → epoch 毫秒）；无开球的不入。"""
+    sql = (
+        "SELECT sid, kickoff FROM fixture_universe"
+        " WHERE sid IN (SELECT unnest(?)) AND kickoff IS NOT NULL"
+    )
+    out: dict[str, int] = {}
+    for sid, kickoff in cast(
+        "list[tuple[str, datetime]]", duck_con.execute(sql, [sids]).fetchall()
+    ):
+        moment = _beijing(kickoff)
+        if moment is not None:
+            out[sid] = int(moment.timestamp() * 1000)
+    return out

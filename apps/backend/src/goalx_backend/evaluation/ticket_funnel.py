@@ -29,7 +29,7 @@ import math
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time
 from itertools import combinations
 from typing import Any
@@ -425,7 +425,7 @@ def _window(
     return anchors, dict(sorted(excluded.items()))
 
 
-def build_ticket_funnel(
+def build_ticket_funnel(  # noqa: PLR0913 注入口即审计面（各层输入分列）
     duck_con: DuckCon,
     *,
     anchor_of: AnchorOf = replay_clock.sale_stop_ms,
@@ -434,6 +434,7 @@ def build_ticket_funnel(
     results: Mapping[str, ResultFacts] | None = None,
     stake: float = TICKET_STAKE,
     policy: saleable.SalePolicy = FUNNEL_POLICY,
+    kickoffs: Mapping[str, int] | None = None,
 ) -> TicketFunnelReport:
     """
     历史 Silver 的逐级减量 + 组票层税后净额（纯读；同输入重跑逐值相同）。
@@ -447,8 +448,20 @@ def build_ticket_funnel(
       （在 JC bronze ``sectionsNo999``），由调用方装载后传入。
     - 税：同一销售日（竞彩期次）的全部票并成一个计税组，按该期的
       计税规则计；2024-09-01 前的销售日记 ``counterfactual_groups_n``。
+    - ``kickoffs``：Silver 行缺开球的官方 ID 的开球补位（如经研究目录
+      strict 链接到完赛语料取得）；Silver 自带开球的 ID 不覆盖。不给则
+      这些 ID 留在 ``excluded`` 的 ``kickoff_unknown``。
     """
     index = jc_menu.silver_match_index(duck_con)
+    if kickoffs:
+        index = {
+            mid: (
+                replace(info, kickoff_ms=kickoffs[mid])
+                if info.kickoff_ms is None and mid in kickoffs
+                else info
+            )
+            for mid, info in index.items()
+        }
     anchors, excluded = _window(index, anchor_of, from_ms, to_ms)
     menus = jc_menu.silver_menus_at_anchors(duck_con, anchors)
     return TicketFunnelReport(
