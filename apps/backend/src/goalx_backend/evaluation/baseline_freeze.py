@@ -398,9 +398,14 @@ def replay_eu_consensus(
     *,
     duck_con: quote_evidence.DuckCon | None = None,
     envelope_rows: EnvelopeRows | None = None,
+    source_rows: list[quote_evidence.SnapshotRow] | None = None,
 ) -> dict[str, Any] | None:
     """
     重放一条欧赔共识冻结（``as_of`` 前最近锚）：同一锚在几个输入版本下的值。
+
+    ``source_rows``=当前语料里该场 ≤ 锚的报价行，调用方已批量取好时传入（同一
+    截止时刻的行一次批查——逐行单查是对全表的一次扫描）；不给且给了 ``duck_con``
+    才在此单查。
 
     - ``recorded``：按冻结时实际读到的输入（``evidence`` 列）重算——实际可见
       重放。``strict_replay`` 只认它；旧行没有记录=``unknown``，不回填猜测。
@@ -434,8 +439,7 @@ def replay_eu_consensus(
     recorded = _consensus(
         conn, fixture_id, cutoff_at, evidence.get("sid") or sid, recorded_rows
     )
-    source_rows: list[quote_evidence.SnapshotRow] | None = None
-    if duck_con is not None and sid is not None:
+    if source_rows is None and duck_con is not None and sid is not None:
         source_rows = quote_evidence.srct_snapshot_rows_bulk(
             duck_con, [sid], cutoff_at
         ).get(sid)
@@ -514,9 +518,36 @@ def replay_audit(
 
     ``business_date`` / ``anchor_label`` 缩到某个锚（如复审的 11-28 16:30 档）；
     都不给=全部。每条重放以冻结行自己的 ``cutoff_at`` 为 as_of（取到的就是
-    那一行），逐条对上 ``replay_eu_consensus``。
+    那一行），逐条对上 ``replay_eu_consensus``。当前语料的报价行按截止时刻
+    分组、每组一次批查（sid 无索引，逐行单查=逐行全表扫）。
     """
     rows = snapshot_rows(conn, business_date=business_date, anchor_label=anchor_label)
+    sid_of = {
+        id(row): mapping.srct_identity(
+            conn, int(row["fixture_id"]), as_of=str(row["cutoff_at"])
+        ).sid
+        for row in rows
+    }
+    by_cutoff: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_cutoff.setdefault(str(row["cutoff_at"]), []).append(row)
+    fetched: dict[int, list[quote_evidence.SnapshotRow]] = {}
+    for cutoff_at, group in by_cutoff.items():
+        batch = (
+            quote_evidence.srct_snapshot_rows_bulk(
+                duck_con,
+                sorted(
+                    {sid_of[id(row)] for row in group if sid_of[id(row)] is not None}
+                ),
+                cutoff_at,
+            )
+            if duck_con is not None
+            else {}
+        )
+        for row in group:
+            sid = sid_of[id(row)]
+            # 空表=当前语料里该场 ≤ 锚没有报价（与「没取过」的 None 区分开）
+            fetched[id(row)] = batch.get(sid) or [] if sid is not None else []
     replays = [
         replay
         for replay in (
@@ -526,6 +557,7 @@ def replay_audit(
                 str(row["cutoff_at"]),
                 duck_con=duck_con,
                 envelope_rows=envelope_rows,
+                source_rows=fetched[id(row)],
             )
             for row in rows
         )
