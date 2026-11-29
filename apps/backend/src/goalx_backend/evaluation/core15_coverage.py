@@ -8,11 +8,13 @@
   原本不可见；瑞超 1211376 腰斩 0–0 后行政判 0–3 即实例）。
 - **源T 赛前欧赔**：同场同书商一场完整的胜平负三价（有限且 >1），源时钟早于
   实际开球；另报名义停售锚前的源时钟/本机可见两种口径。
-- **官方销售 ID 同场确认**：体彩 Bronze 身份面 × 研究目录，逐 ID 给去向。
+- **官方销售 ID 同场确认**：研究目录逐 ID 给去向（官方 ID 投影取自目录，
+  不整装 Bronze 身份面）。
 
 口径沿用 11-28 根因审计（``.scratch/quant-data-repair-20261128/research/
 core15-gap-census.py``）：复审冻结数字 52,021 / 43,900 / 32,766 / 25,555 /
-306 / 153 应能由本模块在同一输入上重现。本模块不写任何库。
+306 / 153 应能由本模块在同一输入上重现。语料读取在
+:mod:`goalx_backend.data.coverage_reads`；本模块不读任何库。
 """
 
 from __future__ import annotations
@@ -21,18 +23,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo
 
-import duckdb
-
-from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct
+from goalx_backend.data.coverage_reads import Member, PriceClock
 from goalx_backend.data.ingest.srct import ScheduleRow, scope_label
 from goalx_backend.data.jc_srct_identity import JC_LEAGUE_TO_SCOPE
 from goalx_backend.evaluation.replay_clock import sale_stop_ms
-
-# pyright: reportUnknownMemberType=false, reportUnknownArgumentType=false
-# （duckdb 无 stub，同 srct_odds/srct_silver 先例）
 
 #: 官方 ID 逐键去向（顺序即判定优先级）
 REASON_IDENTITY_PENDING = "identity_pending"
@@ -58,39 +53,6 @@ _CATALOG_LAST_CHANGE = 9
 _CATALOG_CAUSE = 14
 _CATALOG_SCORE_CHECK = 15
 _CATALOG_STRICT = 16
-
-_BJ = ZoneInfo("Asia/Shanghai")
-
-
-def _beijing(ts: datetime | None) -> datetime | None:
-    """DuckDB 取回的时刻 → 北京带时区（完赛语料的开球是北京 naive 墙钟）。"""
-    if ts is None:
-        return None
-    return ts.replace(tzinfo=_BJ) if ts.tzinfo is None else ts.astimezone(_BJ)
-
-
-@dataclass(frozen=True)
-class Member:
-    """赛程母体里的一场（深度或轻量）。"""
-
-    league: str
-    season: str
-    kickoff: datetime | None
-    day: str
-    stage: str | None
-
-
-@dataclass(frozen=True)
-class PriceClock:
-    """
-    一场 1X2 的最早完整三价。
-
-    ``first_published``=源时钟；``first_visible``=本机可见（max(published,
-    observed)）——Silver 只保留最新观测时，后者对老锚读不出是常态。
-    """
-
-    first_published: datetime | None
-    first_visible: datetime | None
 
 
 @dataclass(frozen=True)
@@ -163,109 +125,6 @@ class Core15Coverage:
         if include_gaps:
             out["gaps"] = self.gaps
         return out
-
-
-def _rows(
-    duck_con: duckdb.DuckDBPyConnection, sql: str, params: list[object] | None = None
-) -> list[tuple[Any, ...]]:
-    """DuckDB 查询 → 元组行（无 stub 的 fetchall 收窄）。"""
-    cur = duck_con.execute(sql, params) if params is not None else duck_con.execute(sql)
-    return cur.fetchall()
-
-
-def load_finished(duck_con: duckdb.DuckDBPyConnection) -> dict[str, Member]:
-    """深度完赛语料 → sid → 成员（开球为北京 naive 墙钟）。"""
-    return {
-        str(sid): Member(
-            league=str(league),
-            season=str(season),
-            kickoff=_beijing(kickoff),
-            day=str(day),
-            stage=stage,
-        )
-        for sid, league, season, kickoff, day, stage in _rows(
-            duck_con,
-            "SELECT sid, league, season, kickoff, day, stage FROM fixture_universe",
-        )
-    }
-
-
-def load_light_sids(
-    duck_con: duckdb.DuckDBPyConnection, sids: list[str]
-) -> dict[str, Member]:
-    """轻量赛程里指定 sid 的行（阶段归属核对；只取目录认领的 sid，免整表入内存）。"""
-    return {
-        str(sid): Member(
-            league=str(league),
-            season="",
-            kickoff=_beijing(kickoff),
-            day=str(day),
-            stage=stage,
-        )
-        for sid, league, kickoff, day, stage in _rows(
-            duck_con,
-            """
-            SELECT sid, league, kickoff, day, stage FROM day_catalog
-            WHERE sid IN (SELECT unnest(?))
-            """,
-            [sids],
-        )
-    }
-
-
-def load_price_clock(duck_con: duckdb.DuckDBPyConnection) -> dict[str, PriceClock]:
-    """每场 1X2 的最早完整三价（两口径时刻）。"""
-    return {
-        str(sid): PriceClock(
-            first_published=_beijing(published), first_visible=_beijing(visible)
-        )
-        for sid, published, visible in _rows(
-            duck_con,
-            """
-            SELECT sid, min(published_at),
-                   min(greatest(published_at, observed_at))
-                   FILTER (WHERE observed_at IS NOT NULL)
-            FROM odds_change_event
-            WHERE market = '1x2' AND published_at IS NOT NULL
-              AND odds_home > 1 AND odds_draw > 1 AND odds_away > 1
-              AND isfinite(odds_home) AND isfinite(odds_draw) AND isfinite(odds_away)
-            GROUP BY sid
-            """,
-        )
-    }
-
-
-def count_schedule_only_sids(
-    duck_con: duckdb.DuckDBPyConnection, scope_labels: list[str]
-) -> tuple[int, int]:
-    """（范围内只在轻量赛程的 sid 数，只在深度完赛的 sid 数）。"""
-    row = _rows(
-        duck_con,
-        """
-        WITH scoped AS (
-            SELECT DISTINCT sid FROM day_catalog
-            WHERE league IN (SELECT unnest(?))
-        )
-        SELECT
-            (SELECT count(*) FROM scoped
-                WHERE sid NOT IN (SELECT sid FROM fixture_universe)),
-            (SELECT count(*) FROM fixture_universe
-                WHERE sid NOT IN (SELECT sid FROM scoped))
-        """,
-        [scope_labels],
-    )[0]
-    return int(row[0]), int(row[1])
-
-
-def scan_archived_schedule(store: CorpusStore) -> list[tuple[str, ScheduleRow]]:
-    """归档日页全量重解析 → (日页键, 带状态的赛程行)。零网络，逐页读放。"""
-    out: list[tuple[str, ScheduleRow]] = []
-    for key in store.raw_keys(srct.SRCT_PROVIDER, srct.DAY_DATASET):
-        html = srct.decode_day_page(
-            store.read_raw(srct.SRCT_PROVIDER, srct.DAY_DATASET, key, ext=".htm")
-        )
-        out.extend((key, row) for row in srct.parse_schedule_rows(html))
-    return out
 
 
 def _priced_before(

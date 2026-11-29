@@ -9,6 +9,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from goalx_backend.data import coverage_reads as cr
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_odds
 from goalx_backend.evaluation import baseline_freeze
@@ -54,7 +55,7 @@ def test_silver_outliers_groups_far_rows_per_sid_and_market(duck_con) -> None:
             ("9003", "1x2", "英超", kickoff - timedelta(days=400), None),  # 无开球不计
         ],
     )
-    rows = ota.silver_outliers(duck_con, min_days=300)
+    rows = cr.silver_outliers(duck_con, min_days=300)
     assert [(r.sid, r.market, r.far_rows) for r in rows] == [
         ("1878156", "1x2", 2),
         ("9001", "ah", 1),
@@ -64,7 +65,7 @@ def test_silver_outliers_groups_far_rows_per_sid_and_market(duck_con) -> None:
 
 
 def test_silver_outliers_empty_table_is_empty(duck_con) -> None:
-    assert ota.silver_outliers(duck_con) == []
+    assert cr.silver_outliers(duck_con) == []
     report = ota.OddsTimeAudit(
         snapshot_at="t", min_days=300, silver_version="v", silver_built_at="b"
     )

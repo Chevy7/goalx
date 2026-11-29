@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from goalx_backend.data import coverage_reads as cr
 from goalx_backend.data.ingest.srct import ScheduleRow
 from goalx_backend.evaluation import core15_coverage as cc
 
@@ -34,13 +35,13 @@ def _catalog(
 
 def _inputs() -> cc.CoverageInputs:
     finished = {
-        "A": cc.Member("英超", "2025-26", _KICK, "2025-10-01", "league"),
-        "B": cc.Member("瑞超", "2025", _KICK, "2025-10-01", "league"),
-        "C": cc.Member("瑞典超", "2025", _KICK, "2025-10-01", "league"),
+        "A": cr.Member("英超", "2025-26", _KICK, "2025-10-01", "league"),
+        "B": cr.Member("瑞超", "2025", _KICK, "2025-10-01", "league"),
+        "C": cr.Member("瑞典超", "2025", _KICK, "2025-10-01", "league"),
     }
     prices = {
-        "A": cc.PriceClock(datetime(2025, 9, 25, 12, 0), datetime(2026, 10, 2, 0, 0)),
-        "C": cc.PriceClock(datetime(2025, 9, 28, 12, 0), datetime(2025, 9, 28, 12, 5)),
+        "A": cr.PriceClock(datetime(2025, 9, 25, 12, 0), datetime(2026, 10, 2, 0, 0)),
+        "C": cr.PriceClock(datetime(2025, 9, 28, 12, 0), datetime(2025, 9, 28, 12, 5)),
     }
     cat = {
         "jc1": _catalog("A", "英超", "英超", 1),

@@ -50,6 +50,7 @@ from goalx_backend.data import (
     coach_changes,
     coach_crosscheck,
     corpus_duckdb,
+    coverage_reads,
     formations,
     gold,
     gold_reader,
@@ -3529,17 +3530,15 @@ def core15_coverage_audit(
             for row in jc_srct_identity.catalog_detail_rows(rconn)
         }
         inputs = core15_coverage.CoverageInputs(
-            finished=core15_coverage.load_finished(duck_con),
-            light=core15_coverage.load_light_sids(
+            finished=coverage_reads.load_finished(duck_con),
+            light=coverage_reads.load_light_sids(
                 duck_con,
                 sorted({str(row[1]) for row in catalog.values() if row[1] is not None}),
             ),
-            prices=core15_coverage.load_price_clock(duck_con),
+            prices=coverage_reads.load_price_clock(duck_con),
             catalog=catalog,
             jc_face=core15_coverage.official_ids_from_catalog(catalog),
-            schedule=(
-                [] if skip_raw else core15_coverage.scan_archived_schedule(store)
-            ),
+            schedule=([] if skip_raw else coverage_reads.scan_archived_schedule(store)),
             catalog_built_at=str(
                 jc_srct_identity.catalog_state(rconn).get("built_at", "")
             ),
@@ -3549,7 +3548,7 @@ def core15_coverage_audit(
         (
             report.light_only_sids,
             report.depth_only_sids,
-        ) = core15_coverage.count_schedule_only_sids(duck_con, scope_labels)
+        ) = coverage_reads.count_schedule_only_sids(duck_con, scope_labels)
         out = report.to_dict(include_gaps=True)
         out["raw_scanned"] = not skip_raw
         return out
@@ -3561,7 +3560,7 @@ def core15_coverage_audit(
 
 def odds_time_audit(
     *,
-    min_days: int = ota_mod.DEFAULT_MIN_DAYS,
+    min_days: int = coverage_reads.DEFAULT_MIN_DAYS,
     replay: bool = False,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
@@ -3580,10 +3579,10 @@ def odds_time_audit(
         odds_meta = publications.dataset_meta(
             store, srct.SRCT_PROVIDER, srct_odds.ODDS_DATASET
         )
-        gmeta = ota_mod.gold_meta(store)
-        outliers = ota_mod.silver_outliers(duck_con, min_days=min_days)
+        gmeta = coverage_reads.gold_meta(store)
+        outliers = coverage_reads.silver_outliers(duck_con, min_days=min_days)
         sids = {row.sid for row in outliers}
-        kickoffs = ota_mod.kickoff_ms_by_sid(duck_con, sids)
+        kickoffs = coverage_reads.kickoff_ms_by_sid(duck_con, sids)
         digests = cast("dict[str, Any]", gmeta.get("input_digests", {}))
         report = ota_mod.OddsTimeAudit(
             snapshot_at=utc_now_iso(),
@@ -3596,7 +3595,7 @@ def odds_time_audit(
                     dict(row)
                     for row in baseline_freeze_mod.snapshots_for_sids(conn, sids)
                 ],
-                "gold_rows": ota_mod.gold_rows_for_sids(duck_con, sids),
+                "gold_rows": coverage_reads.gold_rows_for_sids(duck_con, sids),
                 "gold_built_at": gmeta.get("built_at"),
                 "gold_odds_input_digest": digests.get(
                     f"{srct.SRCT_PROVIDER}/{srct_odds.ODDS_DATASET}"
