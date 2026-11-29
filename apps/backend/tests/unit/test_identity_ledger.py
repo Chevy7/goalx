@@ -15,6 +15,7 @@ import pytest
 from goalx_backend import schedules, tasks
 from goalx_backend.betting.bets import BetDraft, create_bet_with_legs
 from goalx_backend.config import Settings
+from goalx_backend.data import cutover_recompute as cr
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import identity_ledger, jc_srct_identity, mapping, publications
 from goalx_backend.data.corpus_store import CorpusStore
@@ -630,8 +631,27 @@ def _write_recompute(root: Path, through_day: str, *, consistent: bool) -> None:
     )
 
 
+def _write_cutover(root: Path, day: str, **overrides: Any) -> None:
+    """语料树里一份这一天的期末同输入复算报告（缺省对平）。"""
+    payload: dict[str, Any] = {
+        "schema_version": cr.REPORT_VERSION,
+        "through_day": day,
+        "status": cr.STATUS_MATCHED,
+        "members_matched": True,
+        "layers": {},
+        "drifted_inputs": {},
+        "degraded_inputs": [],
+        "not_recomputed": [],
+    }
+    payload.update(overrides)
+    path = identity_ledger.cutover_report_path(root, day)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
 def test_closure_window_restarts_on_non_green_day(tmp_path: Path) -> None:
-    """七日窗：连续 7 绿日覆盖完整周末且有完整生命周期才 ready；非绿日重起。"""
+    """七日窗：连续 7 绿日覆盖完整周末且有完整生命周期才 ready；非绿日重起。
+    结案还要第三条前提——窗口末日的期末同输入复算对平。"""
     root = tmp_path / "corpus"
     lifecycle_row = {"fixture_id": 1, "jc_match_id": "9", "complete": True}
     for offset in range(9):  # 11-17(周二) … 11-25(周三)，含 11-21/22 周末
@@ -645,7 +665,13 @@ def test_closure_window_restarts_on_non_green_day(tmp_path: Path) -> None:
     _write_recompute(root, "2026-11-24", consistent=True)
     assert identity_ledger.closure_window(root, DAY)["closure_ready"] is False
     _write_recompute(root, DAY, consistent=True)
+    # 身份面复算对平还不够：没有期末同输入复算报告=待复算，门不开
+    waiting = identity_ledger.closure_window(root, DAY)
+    assert waiting["closure_ready"] is False
+    assert waiting["cutover_recompute"]["status"] == identity_ledger.RECOMPUTE_PENDING
+    _write_cutover(root, DAY)
     ready = identity_ledger.closure_window(root, DAY)
+    assert ready["cutover_recompute"]["status"] == cr.STATUS_MATCHED
     assert ready["consecutive_green"] == 9
     assert ready["weekend_covered"] is True
     assert ready["closure_ready"] is True
@@ -673,6 +699,95 @@ def test_closure_window_restarts_on_non_green_day(tmp_path: Path) -> None:
     assert short["lifecycles"] == []
     assert short["restarts"] == []
     assert short["closure_ready"] is False
+
+
+def test_closure_gate_reads_the_cutover_report_of_the_last_day(tmp_path: Path) -> None:
+    """第三条前提：期末同输入复算读窗口**末日**那一份。没有报告=待复算（不算
+    关门失败：绿日与重起读数不受影响）；别的日子的报告不覆盖这个窗；未结案=
+    不结案、阻断项逐层列出；对平才满足、门开。"""
+    root = tmp_path / "corpus"
+    lifecycle_row = {"fixture_id": 1, "jc_match_id": "9", "complete": True}
+    for offset in range(7):  # 11-19(周四) … 11-25(周三)：7 绿日含周末
+        day = f"2026-11-{19 + offset}"
+        payload = _green_ledger(day)
+        if day == DAY:
+            payload["lifecycle"] = {"complete": [lifecycle_row]}
+        _write_ledger(root, day, payload)
+    _write_recompute(root, DAY, consistent=True)
+    pending = identity_ledger.closure_window(root, DAY)
+    assert (pending["consecutive_green"], pending["restarts"]) == (7, [])
+    assert pending["cutover_recompute"] == {
+        "through_day": DAY,
+        "status": identity_ledger.RECOMPUTE_PENDING,
+        "blockers": [],
+        "reason": f"没有 {DAY} 的期末同输入复算报告（cutover-{DAY}.json）",
+    }
+    assert pending["closure_ready"] is False
+    _write_cutover(root, "2026-11-24")  # 别的日子的报告不算
+    assert identity_ledger.closure_window(root, DAY)["closure_ready"] is False
+    _write_cutover(
+        root,
+        DAY,
+        status=cr.STATUS_UNRESOLVED,
+        members_matched=False,
+        layers={
+            "backtest_predictions": {"matched": 0, "mismatched": 0, "unresolvable": 5},
+            "training": {"matched": 6, "mismatched": 0, "unresolvable": 0},
+        },
+        drifted_inputs={"backtest:gold": {"keys": 6, "sample": []}},
+        not_recomputed=["funnel_valuation: 语料桥缺席"],
+    )
+    blocked = identity_ledger.closure_window(root, DAY)
+    assert blocked["closure_ready"] is False
+    assert blocked["cutover_recompute"] == {
+        "through_day": DAY,
+        "status": cr.STATUS_UNRESOLVED,
+        "report_generated_at": None,
+        "blockers": [
+            "backtest_predictions: 不符 0、无法复算 5",
+            "漂移输入 backtest:gold: 6 键",
+            "未复算: funnel_valuation: 语料桥缺席",
+        ],
+        "reason": None,
+    }
+    _write_cutover(root, DAY)
+    ready = identity_ledger.closure_window(root, DAY)
+    assert ready["closure_ready"] is True
+    assert ready["cutover_recompute"]["status"] == cr.STATUS_MATCHED
+
+
+def test_cutover_gate_fails_closed_on_unreadable_or_foreign_reports(
+    tmp_path: Path,
+) -> None:
+    """坏读=待复算并具名（不是关门失败）；截至日不对/状态不识=不结案。"""
+    path = identity_ledger.cutover_report_path(tmp_path, DAY)
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json", encoding="utf-8")
+    report, why = identity_ledger.read_cutover_report(tmp_path, DAY)
+    assert report is None
+    assert "读不出" in why
+    gate = identity_ledger.cutover_gate(report, day=DAY, unreadable=why)
+    assert (gate["status"], gate["blockers"]) == (identity_ledger.RECOMPUTE_PENDING, [])
+    assert "JSONDecodeError" in gate["reason"]
+    foreign = identity_ledger.cutover_gate(
+        {"through_day": "2026-11-24", "status": cr.STATUS_MATCHED}, day=DAY
+    )
+    assert (foreign["status"], foreign["blockers"]) == (
+        cr.STATUS_UNRESOLVED,
+        ["报告截至 2026-11-24，不是 " + DAY],
+    )
+    odd = identity_ledger.cutover_gate({"through_day": DAY, "status": "ok"}, day=DAY)
+    assert (odd["status"], odd["blockers"]) == (
+        cr.STATUS_UNRESOLVED,
+        ["报告状态不识：'ok'"],
+    )
+    path.write_text("[1, 2]", encoding="utf-8")
+    assert identity_ledger.read_cutover_report(tmp_path, DAY) == (
+        None,
+        "期末同输入复算报告不是 JSON 对象",
+    )
+    missing = identity_ledger.read_cutover_report(tmp_path / "elsewhere", DAY)
+    assert missing == (None, f"没有 {DAY} 的期末同输入复算报告（cutover-{DAY}.json）")
 
 
 def test_closure_window_counts_a_match_once_after_it_completes(tmp_path: Path) -> None:
@@ -975,6 +1090,7 @@ def test_recompute_audit_blocks_closure_until_production_is_healed(
                 day, lifecycle={"complete": [{"jc_match_id": "9", "complete": True}]}
             ),
         )
+    _write_cutover(settings.corpus_root, DAY)  # 第三条前提：期末同输入复算对平
     clean = tasks.identity_recompute_audit(settings=settings, now=NOW)
     assert (clean["consistent"], clean["isolated_fixture_ids"]) == (True, [])
     assert (
@@ -982,6 +1098,7 @@ def test_recompute_audit_blocks_closure_until_production_is_healed(
         clean["run_links_and_strategy_reads"]["different"],
     ) == (0, 0)
     assert clean["closure"]["closure_ready"] is True
+    assert clean["closure"]["cutover_recompute"]["status"] == cr.STATUS_MATCHED
     assert identity_ledger.latest_recompute(settings.corpus_root)["consistent"] is True
 
     # 生产被改坏：已确认链指向另一场（库快照上的全量重建给出正确答案）

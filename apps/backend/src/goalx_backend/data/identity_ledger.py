@@ -17,6 +17,13 @@
 13:15 是两拍），各列计划时刻、实际时刻、结果类别与读/新增计数——成功零新增
 须有读有证，读数未知的建成只记 ``built`` 并标 ``reads_unknown``。
 
+结案三条前提（quant-data-repair 票 06）：连续有效日账、完整真实样例、期末同输入
+复算——缺一不可。期末复算有两份报告，各管一面：身份面的隔离全量重建
+（``recompute-{日}.json``，``consistent`` 才算）与全成员的同输入复算
+（``cutover-{日}.json``，:mod:`goalx_backend.data.cutover_recompute`，窗口**末日**
+那一份 ``status=matched`` 才算）。后者没有报告=待复算（``pending_recompute``：
+不算关门失败也不算结案），未结案=不结案并列阻断项。
+
 证据件路径沿用 ``identity_repair.batch5_observe_path``（读写同一出处）。
 """
 
@@ -28,6 +35,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
+from goalx_backend.data import cutover_recompute
 from goalx_backend.data.identity_repair import batch5_observe_path
 from goalx_backend.data.publications import STATUS_BUILT, STATUS_FAILED
 
@@ -70,6 +78,10 @@ REQUIRED_GATES = (
 
 #: 结案窗：连续完整自然日数（须覆盖一个完整周末）
 CLOSURE_DAYS = 7
+#: 期末同输入复算这一条结案前提的状态（``closure.cutover_recompute.status``）：
+#: 报告对平沿用 ``cutover_recompute.STATUS_MATCHED``、未结案沿用
+#: ``STATUS_UNRESOLVED``；没有报告=待复算——不算关门失败也不算结案
+RECOMPUTE_PENDING = "pending_recompute"
 #: ``datetime.weekday()`` 口径的周六/周日（周一=0）
 SATURDAY, SUNDAY = 5, 6
 _CRON_FIELDS = 5
@@ -160,6 +172,70 @@ def latest_recompute(store_root: Path) -> dict[str, Any] | None:
     return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
 
 
+def cutover_report_path(store_root: Path, through_day: str) -> Path:
+    """期末同输入复算报告路径（``reports/batch5-observe/cutover-{截至日}.json``；结案门按窗口末日读这一份）。"""
+    return batch5_observe_path(store_root, f"cutover-{through_day}")
+
+
+def read_cutover_report(
+    store_root: Path, day: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """读 ``day`` 的期末同输入复算报告 ``(报告, 读不出的原因)``；读出时原因为 None。"""
+    path = cutover_report_path(store_root, day)
+    if not path.is_file():
+        return None, f"没有 {day} 的期末同输入复算报告（{path.name}）"
+    try:
+        loaded: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"期末同输入复算报告读不出（{type(exc).__name__}: {exc}）"
+    if not isinstance(loaded, dict):
+        return None, "期末同输入复算报告不是 JSON 对象"
+    return cast("dict[str, Any]", loaded), None
+
+
+def cutover_gate(
+    report: Mapping[str, Any] | None,
+    *,
+    day: str,
+    unreadable: str | None = None,
+) -> dict[str, Any]:
+    """
+    期末同输入复算这一条结案前提的读数（纯函数）。
+
+    - 没有报告/读不出=``pending_recompute``：待复算，不算关门失败也不算结案；
+    - 报告 ``status=matched`` 且截至日就是这一天=``matched``：这一条满足；
+    - 其余（未结案、状态不识、截至日不对）=``unresolved``：不结案，``blockers``
+      列出拦着的层与计数。
+    """
+    if report is None:
+        return {
+            "through_day": day,
+            "status": RECOMPUTE_PENDING,
+            "blockers": [],
+            "reason": unreadable or f"没有 {day} 的期末同输入复算报告",
+        }
+    status = report.get("status")
+    through = str(report.get("through_day") or "")
+    blockers: list[str] = []
+    if through != day:
+        blockers.append(f"报告截至 {through or '未知'}，不是 {day}")
+    if status == cutover_recompute.STATUS_UNRESOLVED:
+        blockers.extend(cutover_recompute.closure_blockers(report))
+        if not blockers:
+            blockers.append("报告未结案（status=unresolved）而未列阻断项")
+    elif status != cutover_recompute.STATUS_MATCHED:
+        blockers.append(f"报告状态不识：{status!r}")
+    return {
+        "through_day": day,
+        "status": cutover_recompute.STATUS_UNRESOLVED
+        if blockers
+        else cutover_recompute.STATUS_MATCHED,
+        "report_generated_at": report.get("generated_at"),
+        "blockers": blockers,
+        "reason": None,
+    }
+
+
 def ledger_problems(evidence: dict[str, Any] | None) -> list[str]:
     """日账不绿的原因（空=绿）：结构版本、完整性、必需日门、越门值逐项具名。"""
     if evidence is None:
@@ -207,7 +283,9 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
     史内打断连续的非绿日及其原因（隔离/漏跑等负例触发即在此显形并重起）；
     回扫止于第一份缺席的证据件——此前没有观测史，不算重起。
     ``closure_ready``=连续 ≥7 ∧ 覆盖完整周末 ∧ 窗内 ≥1 场完整真实生命周期
-    ∧ 期末隔离复算对平且截至日不早于 ``day``。
+    ∧ 身份面期末隔离复算对平且截至日不早于 ``day`` ∧ ``day`` 的期末同输入
+    复算报告 ``status=matched``（``cutover_recompute``：没有报告=待复算，
+    未结案=列阻断项）。
     """
     green: list[str] = []
     restarts: list[dict[str, Any]] = []
@@ -245,6 +323,9 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
         and not recompute.get("degraded")  # 降级的复算=有一面没真算
         and str(recompute.get("through_day") or "") >= day
     )
+    # 期末同输入复算（第三条前提）读窗口末日那一份：晚于/早于这一天的报告都不算
+    cutover_report, unreadable = read_cutover_report(store_root, day)
+    cutover = cutover_gate(cutover_report, day=day, unreadable=unreadable)
     return {
         "through_day": day,
         "green_days": green,
@@ -260,8 +341,13 @@ def closure_window(store_root: Path, day: str) -> dict[str, Any]:
             if recompute is not None
             else None
         ),
+        "cutover_recompute": cutover,
         "closure_ready": (
-            len(green) >= CLOSURE_DAYS and weekend and bool(lifecycles) and recompute_ok
+            len(green) >= CLOSURE_DAYS
+            and weekend
+            and bool(lifecycles)
+            and recompute_ok
+            and cutover["status"] == cutover_recompute.STATUS_MATCHED
         ),
     }
 
