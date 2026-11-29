@@ -108,6 +108,7 @@ from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
     archive538,
     caiguo,
+    corpus_diff,
     elo_silver,
     fdhist,
     jc,
@@ -180,6 +181,7 @@ from goalx_backend.tasks import (
     clubelo_elo_for_team,
     core15_coverage_audit,
     corpus_anchor,
+    corpus_layer_diff,
     draw_results_publish_time_audit,
     jc_silver_next_run_at,
     mapping_audit,
@@ -2942,6 +2944,19 @@ def _cmd_draw_results_publish_time(
     )
 
 
+def _cmd_srct_odds_silver_diff(args: argparse.Namespace) -> None:
+    """两层语料前后差分（票 04；只读）：汇总回显并落 --out，逐键明细另落 jsonl。"""
+    report = corpus_layer_diff(
+        layer=args.layer,
+        before=args.before,
+        after=args.after,
+        out=args.out or f"corpus-diff-{args.layer}.json",
+        chunk_sids=args.chunk_sids,
+    )
+    slim = {**report, "outlier_sids": len(report.get("outlier_sids", []))}
+    sys.stdout.write(json.dumps(slim, ensure_ascii=False, indent=2, default=str) + "\n")
+
+
 def _cmd_standings_watermark(args: argparse.Namespace) -> None:
     """逐联赛积分榜水位（票 04；只读）：应有/现有/仍缺及原因，重算前后各跑一次。"""
     report = standings_watermark_report()
@@ -4179,6 +4194,22 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="逐联赛积分榜水位(票 04;只读):应有/现有/仍缺及原因",
     )
     swm.add_argument("--out", help="报告落盘路径(JSON)")
+    odiff = sub.add_parser(
+        "srct-odds-silver-diff",
+        help="两层语料前后差分(票 04;只读):--layer odds|gold|elo",
+    )
+    odiff.add_argument("--layer", default="odds", choices=list(corpus_diff.LAYERS))
+    odiff.add_argument("--before", required=True, help="重算前的数据集目录")
+    odiff.add_argument("--after", required=True, help="重算后的数据集目录")
+    odiff.add_argument(
+        "--out", help="汇总落盘路径(JSON)；逐 sid/键明细另落同名 .detail.jsonl"
+    )
+    odiff.add_argument(
+        "--chunk-sids",
+        type=int,
+        default=corpus_diff.DEFAULT_CHUNK_SIDS,
+        help="行级差分每块的 sid 数(odds 层)",
+    )
     census = sub.add_parser(
         "srct-endpoint-census",
         help="单项赛事端点盘点(票 05;只读):亚盘/大小/技统/xG 的声明→原件→bronze→银层",
@@ -4817,6 +4848,7 @@ def main(argv: list[str] | None = None) -> int:
         "draw-results-publish-time": lambda: _cmd_draw_results_publish_time(args),
         "srct-held-classify": lambda: _cmd_srct_held_classify(args),
         "standings-watermark": lambda: _cmd_standings_watermark(args),
+        "srct-odds-silver-diff": lambda: _cmd_srct_odds_silver_diff(args),
         "srct-endpoint-census": lambda: _cmd_srct_endpoint_census(args),
         "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
         "jc-menu": lambda: _cmd_jc_menu(args),

@@ -77,6 +77,7 @@ from goalx_backend.data import results as rs
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import (
     clubelo,
+    corpus_diff,
     coverage_reads,
     draw_publish,
     elo_silver,
@@ -1474,6 +1475,52 @@ def srct_endpoint_census(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return report
+
+
+def _diff_temp_dir(after: Path) -> Path:
+    """差分 spill 目录：数据集所属语料树的 tmp（找不到树形则退回系统临时目录）。"""
+    for parent in Path(after).resolve().parents:
+        if parent.name in {"silver", "gold"}:
+            return parent.parent / "tmp"
+    return Path(tempfile.gettempdir())
+
+
+def corpus_layer_diff(
+    *,
+    layer: str,
+    before: str | Path,
+    after: str | Path,
+    out: str | Path,
+    chunk_sids: int = corpus_diff.DEFAULT_CHUNK_SIDS,
+) -> dict[str, Any]:
+    """
+    两层语料前后差分（quant-data-repair 票 04；只读、零外呼）。
+
+    ``--layer odds``：Silver 欧赔逐 sid 指纹预筛 + 变了的场行级全外连接（重定年/
+    价格水位/观测/归属/新增/删除分计，远期行前后对照）；``gold``/``elo``：逐场
+    入样变动与逐列变动。汇总落 ``out``，逐 sid/键明细落同名 ``.detail.jsonl``。
+    """
+    target = Path(out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    summary, detail = corpus_diff.diff_layer(
+        layer,
+        before,
+        after,
+        temp_dir=_diff_temp_dir(Path(after)),
+        chunk_sids=chunk_sids,
+    )
+    detail_path = target.with_suffix(".detail.jsonl")
+    _write_jsonl(detail_path, detail)
+    summary = {
+        **summary,
+        "snapshot_at": utc_now_iso(),
+        "files": {"summary": str(target), "detail": str(detail_path)},
+    }
+    target.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    return summary
 
 
 def official_results_reconcile() -> dict[str, object]:
