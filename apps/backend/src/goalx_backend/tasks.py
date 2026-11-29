@@ -4236,6 +4236,12 @@ def _collect_backtest_faces(
         face.times.update(
             dict.fromkeys(face.recorded.keys() | face.recomputed.keys(), moment)
         )
+    if not in_window:
+        # 窗外参考重跑：两侧差异样例留在 details 里给人看（不进判定）
+        sink.details["backtest_reference"] = {
+            layer: face.layer(layer).to_dict().get("drifted", {})
+            for layer, face in faces.items()
+        }
 
 
 def _cutover_backtest(

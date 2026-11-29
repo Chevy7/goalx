@@ -1264,3 +1264,9 @@ def test_an_out_of_window_backtest_is_counted_not_rerun(
             members["predictions"], matched=members["predictions"]
         )
     }
+    # 参考重跑的两侧差异样例留在 details（同输入下没有差异）
+    assert reference.details["backtest_reference"]["backtest_predictions"] == {
+        "keys": members["predictions"],
+        "different": 0,
+        "sample": [],
+    }
