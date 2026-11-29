@@ -45,13 +45,15 @@ baseline 对照随本引擎走 gold 配对行）：
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import logging
 import math
+import os
 import sqlite3
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, fields
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -63,7 +65,7 @@ from scipy.optimize import minimize
 
 from goalx_backend import odds_math as om
 from goalx_backend import run_fingerprint as rfp
-from goalx_backend.data import gold_reader
+from goalx_backend.data import gold_reader, silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.jc_hhad_features import (
     JcHhadClose,
@@ -85,6 +87,7 @@ from goalx_backend.modelling.calibration import (
 from goalx_backend.modelling.dc_model import (
     DCArtifact,
     TrainingRow,
+    TrainingRun,
     fit_dc_model,
     implementation_versions,
 )
@@ -1485,13 +1488,18 @@ def _gbm_pool_advance(
     lag_face: dict[str, dict[str, float | None]] | None,
     row: GoldMatch,
     gbm_pool: list[tuple[dict[str, float | None], str]],
-) -> None:
-    """GBM 训练史与 DC 池同步推进（票 02：cutoff 前场次入 gbm_pool）。"""
+) -> bool:
+    """
+    GBM 训练史与 DC 池同步推进（票 02：cutoff 前场次入 gbm_pool）。
+
+    返回该行是否进了 gbm_pool（有公平基准才算样本）——调用方据此记折成员
+    （GBM 线的折成员=实际进样本的行，而非 walk 训练池全体）。
+    """
     if params.model != "gbm" or lag_face is None:
-        return
+        return False
     fair = fair_probs_from_gold(row, fair_source=params.fair_source)
     if fair is None:
-        return
+        return False
     gbm_pool.append(
         (
             feature_row(
@@ -1503,6 +1511,328 @@ def _gbm_pool_advance(
             _ftr(row.fthg, row.ftag),
         )
     )
+    return True
+
+
+def _advance_training(
+    params: BacktestParams,
+    lag_face: dict[str, dict[str, float | None]] | None,
+    row: GoldMatch,
+    pool: list[TrainingRow],
+    gbm_pool: list[tuple[dict[str, float | None], str]],
+    members: list[GoldMatch],
+) -> None:
+    """
+    一场入训练池：DC 行、GBM 样本与折成员同一游标推进。
+
+    折成员=模型线实际拟合所用的行——DC 线=训练池全体；GBM 线=其中有
+    公平基准、进了 gbm_pool 的行（``_gbm_pool_advance`` 的样本准入）。
+    """
+    pool.append(
+        TrainingRow(
+            match_date=row.match_date,
+            home_team=row.home,
+            away_team=row.away,
+            fthg=row.fthg,
+            ftag=row.ftag,
+        )
+    )
+    if params.model != "gbm" or _gbm_pool_advance(params, lag_face, row, gbm_pool):
+        members.append(row)
+
+
+# ---- 训练折留痕（qdr2 票 01：折可独立回读） ----
+# 此前每折只余预测行上的 model_fingerprint/train_window_end（成员只有哈希、
+# thin_train/fit_failed 的周一行都没有），折不可独立回读。现每个决策周一折
+# 落 backtest_folds（研究库 v13，append-only）：训练截止、成员清单、成员数、
+# 模型身份、特征/标签/输入版本、拒绝理由。
+
+#: 成员清单 sidecar 子目录（语料树 reports/ 下——anchor_sentinel/quality_gate
+#: 同一约定：报告产物落 ``store.root / "reports" / ...``）
+FOLD_MEMBERS_SUBDIR = "backtest-folds/members"
+#: 成员清单形状版本（sidecar 首行 ``{"schema": N}``；结构变了换号）
+FOLD_MEMBERS_SCHEMA = 1
+#: ``input_versions`` JSON 的形状版本（结构变了换号）
+FOLD_INPUT_VERSIONS_SCHEMA = 1
+#: 拟合标签的赛果真来源：gold match_features 的 home/away_goals 逐行取自
+#: silver fixture_universe（data/gold.py fetch_fixtures→_assemble_row），
+#: gold _meta.input_digests 以本键钉其内容摘要
+LABEL_SOURCE_DATASET = "srct/fixture_universe"
+#: 成员清单单元的列序（sidecar 每行=按此序的 JSON 数组）
+_MEMBER_KEYS = ("match_date", "home", "away", "fthg", "ftag", "sid")
+#: sidecar gzip 级别：成员行实测 6 级与缺省 9 级压缩比相同（约 5.6x）、快三倍
+_MEMBERS_GZIP_LEVEL = 6
+#: 调参周进 GBM 模型身份的超参键（gbm_tuning_log 行的子集）
+_GBM_IDENTITY_KEYS = (
+    "learning_rate",
+    "num_leaves",
+    "min_data_in_leaf",
+    "best_iteration",
+)
+
+
+def _canonical_json(value: object) -> str:
+    """规范化 JSON（定键序+紧凑分隔符）：同内容必同串，供摘要与列内 JSON。"""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def feature_version(params: BacktestParams, versions: Mapping[str, str]) -> str:
+    """
+    特征定义版本（折级显式特征版本）：模型线消费的特征定义+实现版本的摘要。
+
+    只钉**定义**不钉数据——追加数据不变；特征列集/公平链/实现或依赖版本
+    变了必变。DC 线只吃赛果行（身份+比分=TrainingRow 列）；GBM 线=
+    GBM_FEATURES（jc_features=on 追加 JC_GBM_FEATURES）+ 按 fair_source
+    正典链派生的公平概率。特征代码本身的重构由 run params 的
+    run_fingerprint.git 解释（implementation_versions 只到包版本）。
+    """
+    spec: dict[str, object] = {"model": params.model}
+    if params.model == "gbm":
+        spec["features"] = list(
+            GBM_FEATURES + JC_GBM_FEATURES
+            if params.jc_features == "on"
+            else GBM_FEATURES
+        )
+        spec["fair_source"] = params.fair_source
+    else:
+        spec["features"] = [f.name for f in fields(TrainingRow)]
+    spec["versions"] = dict(versions)
+    return hashlib.sha256(_canonical_json(spec).encode()).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class _FoldProvenance:
+    """Run 级折溯源（见 ``_fold_provenance``）：各折共用的版本戳与 sidecar 根。"""
+
+    root: Path  # 语料树根（members_ref 的相对基准）
+    versions: dict[str, str]
+    feature_version: str
+    label_version: str  # 规范化 JSON
+    input_versions: str  # 规范化 JSON
+
+
+@dataclass(frozen=True)
+class _Fold:
+    """一个决策折的身份与成员（训练截止时刻的快照）。"""
+
+    run_id: int
+    competition: str
+    week_key: str
+    cutoff: str  # 训练截止日（周最早比赛日−1）
+    members: tuple[GoldMatch, ...]  # 模型线实际拟合所用的行
+
+
+def _fold_provenance(
+    store: CorpusStore,
+    params: BacktestParams,
+    gold_version: str | None,
+    meta: Mapping[str, Any],
+) -> _FoldProvenance:
+    """
+    Run 级折溯源（开跑时读一次，各折共用）：本次运行实际读到的各输入版本。
+
+    ``input_versions``=gold _meta（版本/构建戳/行数/成熟度基准日）+ gold 构建时
+    钉的各输入 silver 内容摘要 + 运行时盘上各输入 silver 的 _meta（版本戳/
+    构建戳——可能晚于 gold 构建所读的那一版，二者分列不混）+ 特征定义版本 +
+    实现版本。运行库发布账（build_publications）如实置 null：evaluation 层
+    在 importlinter 分层下不可达 data.publications（传递依赖 data.ingest），
+    本 run 未读，不编造。拿不到的键一律 null（空语料/视图缺席/缺 _meta）。
+
+    ``label_version``=拟合标签所依据的赛果版本——只能证明到**数据集级**：
+    回测读的是 gold 快照里的比分行，逐场赛果没有版本戳可钉；gold _meta 的
+    srct/fixture_universe 内容摘要是「这一版赛果数据」的标识（赛果更正后
+    silver 重建→gold 重建→摘要必变）。折内成员级的标签身份另由
+    members_sha256 承载（成员清单逐行带应用当时的比分）。
+    """
+    digests = meta.get("input_digests")
+    gold_digests = dict(digests) if isinstance(digests, dict) else None
+    silver_meta: dict[str, dict[str, object] | None] = {}
+    for key in sorted(gold_digests or {}):
+        provider, _, dataset = str(key).partition("/")
+        current = silver.read_dataset_meta(store.silver_path(provider, dataset))
+        silver_meta[str(key)] = current or None
+    versions = implementation_versions()
+    feature = feature_version(params, versions)
+    gold_version = gold_version or (
+        str(meta["gold_version"]) if meta.get("gold_version") is not None else None
+    )
+    # 与 run params 的 gold_version/gold_built_at 同口径（行集版本优先，退 _meta）
+    gold = {
+        "gold_version": gold_version,
+        "built_at": meta.get("built_at"),
+        "maturity_today": meta.get("maturity_today"),
+        "rows": meta.get("rows"),
+    }
+    label = {
+        "level": "dataset",
+        "source": LABEL_SOURCE_DATASET,
+        "digest": (gold_digests or {}).get(LABEL_SOURCE_DATASET),
+        "gold_version": gold_version,
+        "gold_built_at": meta.get("built_at"),
+    }
+    input_versions = {
+        "schema": FOLD_INPUT_VERSIONS_SCHEMA,
+        "gold": gold,
+        "gold_input_digests": gold_digests,
+        "silver_meta": silver_meta,
+        "feature_version": feature,
+        "implementation": versions,
+        "build_publications": None,
+    }
+    return _FoldProvenance(
+        root=store.root,
+        versions=versions,
+        feature_version=feature,
+        label_version=_canonical_json(label),
+        input_versions=_canonical_json(input_versions),
+    )
+
+
+def _members_payload(rows: Sequence[GoldMatch]) -> bytes:
+    """
+    折成员清单规范化字节（sidecar 原文=其 gzip；``members_sha256``=本字节 sha256）。
+
+    JSONL：首行形状版本头，其后一行一成员，按 (match_date, home, away, sid)
+    定序；单元=按 ``_MEMBER_KEYS`` 列序的 JSON 数组（比分=应用当时的标签）。
+    """
+    ordered = sorted(rows, key=lambda m: (m.match_date, m.home, m.away, m.sid))
+    lines = [_canonical_json({"schema": FOLD_MEMBERS_SCHEMA})]
+    lines += [
+        json.dumps(
+            [m.match_date, m.home, m.away, m.fthg, m.ftag, m.sid],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        for m in ordered
+    ]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _write_members_sidecar(root: Path, payload: bytes, digest: str) -> str:
+    """
+    成员清单落盘（内容寻址），返回相对 ``root`` 的路径（入 ``members_ref``）。
+
+    文件名=成员清单字节 sha256：同成员集必同文件，跨 run 的同锚折共用一份
+    （追加数据后重跑，较早折零增量）。已有同摘要文件即跳过（字节必同）。
+    先落盘后插行：本函数正常返回时文件已在最终路径（tmp+rename 原子写，
+    rename 前文件内容刷盘；目录项不额外 fsync——折行到逐联赛 checkpoint
+    才提交，真丢了目录项读口报 FileNotFoundError 而非静默），任何写盘
+    失败在此上抛——该折不留行。gzip 头 mtime=0：同内容同字节，sidecar
+    自身可逐字节比对。
+    """
+    rel = Path("reports") / FOLD_MEMBERS_SUBDIR / digest[:2] / f"{digest}.jsonl.gz"
+    path = root / rel
+    if path.exists():
+        return rel.as_posix()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("wb") as fh:
+            fh.write(gzip.compress(payload, compresslevel=_MEMBERS_GZIP_LEVEL, mtime=0))
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return rel.as_posix()
+
+
+def _record_fold(
+    conn: sqlite3.Connection,
+    prov: _FoldProvenance,
+    fold: _Fold,
+    *,
+    status: str,
+    reason: str | None = None,
+    data_fingerprint: str | None = None,
+    model_fingerprint: str | None = None,
+) -> None:
+    """
+    一个决策折落一行（fit / thin_train / fit_failed 都落；未拟合折带 reason）。
+
+    先写 sidecar 再插行（``_write_members_sidecar`` 失败即上抛，不留无
+    sidecar 的行）。write-once：UNIQUE(run_id, competition, week_key) 撞键
+    不动既有行——同 run 重走同内容幂等；成员不同=改写历史，fail-loud。
+    ``train_window_start/end``=成员实际比赛日上下界（非 cutoff）。
+    """
+    members = fold.members
+    payload = _members_payload(members)
+    digest = hashlib.sha256(payload).hexdigest()
+    members_ref = _write_members_sidecar(prov.root, payload, digest)
+    cur = conn.execute(
+        """
+        INSERT INTO backtest_folds
+            (run_id, competition, week_key, status, cutoff, train_window_start,
+             train_window_end, n_train, data_fingerprint, model_fingerprint,
+             feature_version, label_version, input_versions, members_sha256,
+             members_ref, reason, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (run_id, competition, week_key) DO NOTHING
+        """,
+        (
+            fold.run_id,
+            fold.competition,
+            fold.week_key,
+            status,
+            fold.cutoff,
+            min((m.match_date for m in members), default=None),
+            max((m.match_date for m in members), default=None),
+            len(members),
+            data_fingerprint,
+            model_fingerprint,
+            prov.feature_version,
+            prov.label_version,
+            prov.input_versions,
+            digest,
+            members_ref,
+            reason,
+            utc_now_iso(),
+        ),
+    )
+    if cur.rowcount == 0:
+        existing = conn.execute(
+            """
+            SELECT members_sha256 FROM backtest_folds
+            WHERE run_id = ? AND competition = ? AND week_key = ?
+            """,
+            (fold.run_id, fold.competition, fold.week_key),
+        ).fetchone()
+        if existing is None or str(existing[0]) != digest:
+            where = f"run={fold.run_id} {fold.competition} {fold.week_key}"
+            raise RuntimeError(
+                f"backtest_folds 折已存在且成员不同（write-once 拒绝改写）：{where}"
+            )
+
+
+def _fold_model_fingerprint(
+    artifact: DCArtifact | None,
+    gbm: _GbmWeek | None,
+    tuning_entry: Mapping[str, object] | None,
+    versions: Mapping[str, str],
+) -> str | None:
+    """
+    折的模型身份：训练数据指纹+模型配置+实现版本。
+
+    与 ``data_fingerprint`` 分列——同数据不同配置是不同模型。DC 复用生产
+    工件身份公式（``TrainingRun.artifact_id``：数据指纹+半衰期+bootstrap
+    数+seed+实现版本；回测折无 bootstrap → n_bootstrap=0/seed=0，与同数据
+    无 bootstrap 的生产工件同身份）。GBM 侧工件无身份公式，按同构定义：
+    数据指纹（含特征集）+本周生效超参（调参周=胜出配置；固定形态=代码
+    常量，不入）+实现版本。
+    """
+    if gbm is not None:
+        spec: dict[str, object] = {
+            "model": "gbm",
+            "data_fingerprint": gbm.artifact.data_fingerprint,
+            "versions": dict(versions),
+        }
+        if tuning_entry is not None and not tuning_entry.get("fallback"):
+            spec["tuning"] = {key: tuning_entry.get(key) for key in _GBM_IDENTITY_KEYS}
+        return hashlib.sha256(_canonical_json(spec).encode()).hexdigest()
+    if artifact is None:
+        return None
+    return TrainingRun(base=artifact, versions=dict(versions)).artifact_id()
 
 
 def _record_tuning_entry(result: BacktestResult, entry: dict[str, object]) -> None:
@@ -1514,7 +1844,7 @@ def _record_tuning_entry(result: BacktestResult, entry: dict[str, object]) -> No
     result.gbm_tuning_log.append(entry)
 
 
-def _walk_competition(
+def _walk_competition(  # noqa: PLR0913 walk 入口面：联赛行集+参数+结果+滞后面+折溯源各一
     conn: sqlite3.Connection,
     run_id: int,
     competition: str,
@@ -1522,10 +1852,18 @@ def _walk_competition(
     params: BacktestParams,
     result: BacktestResult,
     lag_face: dict[str, dict[str, float | None]] | None = None,
+    *,
+    fold_prov: _FoldProvenance,
 ) -> None:
-    """单联赛 walk-forward：训练池推进 + 周重估 + 预测/下注。"""
+    """
+    单联赛 walk-forward：训练池推进 + 周重估 + 预测/下注 + 每折落账。
+
+    每个决策周（含 thin_train / fit_failed）落一行 backtest_folds（折成员
+    见 ``_advance_training``）。窗口前的周不产生决策，不落折。
+    """
     pool: list[TrainingRow] = []
     gbm_pool: list[tuple[dict[str, float | None], str]] = []  # GBM 特征-赛果史
+    members: list[GoldMatch] = []  # 折成员（截止时刻的快照）
     ptr = 0
     # 校准/融合状态按联赛作用域（票 01/02：联赛逐个走全十年，跨联赛
     # 共享状态会用 A 联赛晚年校准 B 联赛早年=时序泄漏）；历史=本联赛
@@ -1567,17 +1905,7 @@ def _walk_competition(
         # 改动须三处同审。
         cutoff = (date.fromisoformat(first_day) - timedelta(days=1)).isoformat()
         while ptr < len(comp_rows) and comp_rows[ptr].match_date <= cutoff:
-            row = comp_rows[ptr]
-            pool.append(
-                TrainingRow(
-                    match_date=row.match_date,
-                    home_team=row.home,
-                    away_team=row.away,
-                    fthg=row.fthg,
-                    ftag=row.ftag,
-                )
-            )
-            _gbm_pool_advance(params, lag_face, row, gbm_pool)
+            _advance_training(params, lag_face, comp_rows[ptr], pool, gbm_pool, members)
             ptr += 1
         # 窗口门逐场施加（correctness F4）：整周跳过会丢跨 start 周内的
         # 窗口内场次；cutoff 仍按整周最早日算（窗口前行也不在训练池——
@@ -1590,9 +1918,21 @@ def _walk_competition(
             )
         if not in_window:
             continue
+        # 截止时刻的折成员快照（元组=与后续推进隔离）
+        fold = _Fold(run_id, competition, week_key, cutoff, tuple(members))
         if len(pool) < params.min_train_matches:
             result.skipped["thin_train_weeks"] = (
                 result.skipped.get("thin_train_weeks", 0) + 1
+            )
+            _record_fold(
+                conn,
+                fold_prov,
+                fold,
+                status="thin_train",
+                reason=(
+                    f"训练池 {len(pool)} 行 < min_train_matches"
+                    f" {params.min_train_matches}"
+                ),
             )
             continue
         assert_no_lookahead(pool, week_dates)
@@ -1610,10 +1950,11 @@ def _walk_competition(
                 week_key=week_key,
                 week_era=week_era,
             )
-        except _WeekFitFailed:
+        except _WeekFitFailed as exc:
             result.skipped["fit_failed_weeks"] = (
                 result.skipped.get("fit_failed_weeks", 0) + 1
             )
+            _record_fold(conn, fold_prov, fold, status="fit_failed", reason=str(exc))
             continue
         if tuning_entry is not None:
             _record_tuning_entry(result, tuning_entry)
@@ -1628,11 +1969,23 @@ def _walk_competition(
             if gbm_artifact is not None
             else None
         )
+        model = _ModelSide(artifact=artifact, gbm=gbm_week)
+        # 拟合折先于预测行落账（数据指纹与预测行 model_fingerprint 同值，可 join）
+        _record_fold(
+            conn,
+            fold_prov,
+            fold,
+            status="fit",
+            data_fingerprint=_provenance(model)[0],
+            model_fingerprint=_fold_model_fingerprint(
+                artifact, gbm_week, tuning_entry, fold_prov.versions
+            ),
+        )
         candidates_by_match = _record_week_predictions(
             conn,
             run_id,
             in_window,
-            _ModelSide(artifact=artifact, gbm=gbm_week),
+            model,
             params,
             result,
             layer_state,
@@ -1737,6 +2090,8 @@ def run_backtest(
         by_comp: dict[str, list[GoldMatch]] = {}
         for match in matches:
             by_comp.setdefault(match.competition, []).append(match)
+        # 折溯源在行走前读定（行集与 _meta 已读毕）：各折共用同一份版本戳
+        fold_prov = _fold_provenance(store, params, gold_version, meta)
         for competition, comp_rows in by_comp.items():
             _walk_competition(
                 conn,
@@ -1746,6 +2101,7 @@ def run_backtest(
                 params,
                 result,
                 lag_face=lag_face,
+                fold_prov=fold_prov,
             )
             # 逐联赛 checkpoint 提交（票 07②）：单联赛一短事务
             conn.commit()
@@ -1906,3 +2262,86 @@ def run_summary(conn: sqlite3.Connection, run_id: int) -> dict[str, Any] | None:
         return None
     summary: object = json.loads(row["summary"])
     return dict(summary)  # type: ignore[arg-type]
+
+
+#: ``fold_rows`` 每行的键序（JSON 列 label_version/input_versions 已解析为 dict）
+_FOLD_ROW_KEYS = (
+    "run_id",
+    "competition",
+    "week_key",
+    "status",
+    "cutoff",
+    "train_window_start",
+    "train_window_end",
+    "n_train",
+    "data_fingerprint",
+    "model_fingerprint",
+    "feature_version",
+    "label_version",
+    "input_versions",
+    "members_sha256",
+    "members_ref",
+    "reason",
+    "created_at",
+)
+
+
+def fold_rows(conn: sqlite3.Connection, run_id: int) -> list[dict[str, Any]]:
+    """
+    一次 run 的训练折账（按赛事/周定序；JSON 列已解析）。
+
+    每行=一个决策周的一折（``run_summary`` 旁边的既有报告读口）：状态
+    （fit / thin_train / fit_failed）、训练截止 ``cutoff``、成员数 ``n_train``、
+    成员摘要与 sidecar 路径、特征/标签/输入版本；未拟合折带 ``reason``。
+    成员清单经 ``read_fold_members`` 复原；fit 折的 ``data_fingerprint`` 与
+    该周预测行的 ``model_fingerprint`` 同值（按赛事+周 join）。
+    """
+    rows: list[dict[str, Any]] = []
+    for row in conn.execute(
+        """
+        SELECT run_id, competition, week_key, status, cutoff, train_window_start,
+               train_window_end, n_train, data_fingerprint, model_fingerprint,
+               feature_version, label_version, input_versions, members_sha256,
+               members_ref, reason, created_at
+        FROM backtest_folds WHERE run_id = ? ORDER BY competition, week_key
+        """,
+        (run_id,),
+    ):
+        item = {key: row[key] for key in _FOLD_ROW_KEYS}
+        item["label_version"] = json.loads(str(row["label_version"]))
+        item["input_versions"] = json.loads(str(row["input_versions"]))
+        rows.append(item)
+    return rows
+
+
+def read_fold_members(
+    store: CorpusStore, fold: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """
+    按 ``members_ref`` 复原一折的成员清单（``fold_rows`` 的一行）。
+
+    读 sidecar（相对语料树根）、校验解压字节的 sha256=``members_sha256``、
+    按形状版本头解释；文件缺席抛 FileNotFoundError，摘要不符/形状版本不识
+    抛 RuntimeError——证据坏了就报，不静默返回残缺清单。返回行按
+    (match_date, home, away, sid) 定序，键=match_date/home/away/fthg/ftag/sid
+    （比分=该折拟合当时应用的标签）。
+    """
+    path = store.root / str(fold["members_ref"])
+    raw = gzip.decompress(path.read_bytes())
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != str(fold["members_sha256"]):
+        raise RuntimeError(
+            f"成员清单摘要不符：记 {fold['members_sha256']} 算 {digest}（{path}）"
+        )
+    lines = raw.decode("utf-8").splitlines()
+    header: object = json.loads(lines[0]) if lines else None
+    schema = header.get("schema") if isinstance(header, dict) else None
+    if schema != FOLD_MEMBERS_SCHEMA:
+        raise RuntimeError(f"成员清单形状版本不识：{schema!r}（{path}）")
+    members: list[dict[str, Any]] = []
+    for line in lines[1:]:
+        cells = json.loads(line)
+        if not isinstance(cells, list) or len(cells) != len(_MEMBER_KEYS):
+            raise RuntimeError(f"成员清单行形状非法：{line!r}（{path}）")
+        members.append(dict(zip(_MEMBER_KEYS, cells, strict=True)))
+    return members

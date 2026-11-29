@@ -12,6 +12,7 @@ builder 既有 fixture 测试继续钉）。
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import cast
 
 from goalx_backend.data import silver
@@ -123,3 +124,18 @@ def test_corpus_store_layout_anchors(tmp_path: object) -> None:
     assert store.raw_path("srct", "day_page", "20260928") == (
         root / "raw" / "srct" / "day_page" / "20260928.gz"
     )
+
+
+def test_read_dataset_meta_round_trip_and_honest_empty(tmp_path: object) -> None:
+    """read_dataset_meta 与写口成对；缺席/坏体/非对象体=空 dict（不伪造）。"""
+    root = Path(cast("str", tmp_path)) / "fixture_universe"
+    assert silver.read_dataset_meta(root) == {}  # 缺席
+    silver.write_dataset_meta(root, {"silver_version": "v3", "built_at": "2026-11-01"})
+    assert silver.read_dataset_meta(root) == {
+        "silver_version": "v3",
+        "built_at": "2026-11-01",
+    }
+    (root / "_meta.json").write_text("{not json", encoding="utf-8")
+    assert silver.read_dataset_meta(root) == {}  # 坏体
+    (root / "_meta.json").write_text("[1, 2]", encoding="utf-8")
+    assert silver.read_dataset_meta(root) == {}  # 非对象体
