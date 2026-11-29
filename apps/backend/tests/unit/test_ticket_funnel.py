@@ -836,3 +836,209 @@ def test_funnel_overlay_marks_stopped_leg_known_unsaleable() -> None:
     # A×B、A×C、A×I 三对里 A 腿停售
     assert report.tickets.problem_counts["sale_stopped"] == 3
     con.close()
+
+
+# ---- 全历史逐级减量与复审对账（quant-data-repair 票 03 第三批 C5）----
+
+
+def _seed_all_history(con: duckdb.DuckDBPyConnection) -> None:
+    """两个销售日年份：2026-10-17（_seed_one_sale_day）与 2023-05-06（X、Y）。
+
+    另加一个非严格身份的 J（2026 销售日，五玩法全格）。
+    """
+    _seed_one_sale_day(con)
+    for name, kickoff in (("X", at(MAY, 12)), ("Y", at(MAY, 14))):
+        _seed(
+            con,
+            name,
+            kickoff,
+            ALL,
+            published_ms=at(MAY, 9),
+            observed_ms=at(MAY, 10),
+        )
+    _seed(
+        con,
+        "J",
+        at(SAT, 13),
+        ALL,
+        published_ms=at(SAT, 9),
+        observed_ms=at(SAT, 10),
+    )
+    # K：五玩法全格，但 Silver 行没有开球——我方进不了名义锚各层
+    _seed(
+        con,
+        "K",
+        None,
+        ALL,
+        published_ms=at(MAY, 9),
+        observed_ms=at(MAY, 10),
+    )
+
+
+def _review_stops() -> dict[str, int]:
+    """复审规则母体：严格身份且有开球的官方 ID → 名义停售锚（J 不是严格身份）。"""
+    stops: dict[str, int] = {}
+    for name, kickoff in (
+        ("A", at(SAT, 12)),
+        ("B", at(SAT, 14, 30)),
+        ("C", at(SAT, 17)),
+        ("D", at(SAT, 11, 20)),
+        ("H", at(SUN, 12)),
+        ("I", at(SAT, 13)),
+        ("X", at(MAY, 12)),
+        ("Y", at(MAY, 14)),
+        ("K", at(MAY, 16)),  # 复审口径有开球（我方没有）
+    ):
+        stops[name] = tf.replay_clock.sale_stop_ms(kickoff)
+    return stops
+
+
+def test_all_history_funnel_layers_reconciliation_and_ledger() -> None:
+    """全历史：按销售日年份分批逐层减量；与复审规则集对账并给逐 ID 台账。"""
+    con = _silver_db()
+    _seed_all_history(con)
+    report = tf.all_history_funnel(
+        con, review_stops=_review_stops(), strict_ids=set(_review_stops())
+    )
+    assert report.batches == ("2023", "2026")
+    assert report.excluded == {"kickoff_unknown": 2}  # G、K
+    names = [layer.name for layer in report.layers]
+    assert names == [
+        "corpus",
+        "official_sold",
+        "priced_at_nominal_stop",
+        "grid_complete",
+        "status_known",
+        "parlay_known",
+    ]
+    corpus, sold, priced, grid, status, parlay = report.layers
+    assert corpus.by_market == {"had": 12, "hhad": 7, "ttg": 8, "crs": 7, "hafu": 7}
+    assert corpus.all_markets == 7  # A B C J K X Y（K 无开球，后面各层出局）
+    # 官方销售=有 HAD 行（E 只有 ttg，出局；无开球的 G 仍算进前两层）
+    assert sold.by_market == {"had": 12, "hhad": 7, "ttg": 7, "crs": 7, "hafu": 7}
+    assert sold.drop_from_parent == {
+        "had": 0,
+        "hhad": 0,
+        "ttg": 1,
+        "crs": 0,
+        "hafu": 0,
+        "all": 0,
+    }
+    # 名义锚前有价：F 的 HAD 晚于锚
+    assert priced.by_market == {"had": 9, "hhad": 6, "ttg": 6, "crs": 6, "hafu": 6}
+    # 网格完整：I 缺一角
+    assert grid.by_market == {"had": 8, "hhad": 6, "ttg": 6, "crs": 6, "hafu": 6}
+    assert grid.all_markets == 6
+    # 没给前向证据解析器：状态与过关许可全是未知（具名未知，不猜）
+    assert status.by_market == dict.fromkeys(ALL, 0)
+    assert parlay.all_markets == 0
+    assert status.drop_from_parent["had"] == 8
+    # 对账：复审规则集不含非严格身份的 J
+    review = report.review
+    # 复审规则集 6（A B C X Y K）；我方五格 6（多 J、少 K——K 无开球进不了锚前各层）
+    assert (review.review_population_n, review.review_five_surface_n) == (9, 6)
+    assert (review.ours_five_surface_n, review.both_n) == (6, 5)
+    assert (review.only_ours, review.only_review) == (("J",), ("K",))
+    assert review.reasons == {"kickoff_unknown": 1, "not_strict_identity": 1}
+    # 逐 ID 台账：每层成员资格一目了然
+    ledger = {row["match_id"]: row for row in report.ledger_lines()}
+    assert set(ledger) == set("ABCDEFGHIJKXY")
+    assert ledger["J"]["five_surface"] is True
+    assert ledger["J"]["in_review_set"] is False
+    assert ledger["I"]["grid_complete"] == {"had": False}
+    assert ledger["G"]["anchor_ms"] is None
+    assert ledger["K"]["diff_reason"] == "kickoff_unknown"
+    assert ledger["K"]["in_review_set"] is True
+    assert ledger["K"]["review_anchor_ms"] == _review_stops()["K"]
+    assert ledger["A"]["status_known"] == {}
+    # 组票层（全历史、无前向证据）：含 I 的 4 对已知不可售，其余 7 对未知
+    # （三个销售日：2026-10-17、2026-10-18 只有 H 一场、2023-05-06）
+    assert report.tickets.sale_days_n == 3
+    assert report.tickets.pairs_by_eligibility == {"known_unsaleable": 4, "unknown": 7}
+    con.close()
+
+
+def test_all_history_funnel_with_forward_status() -> None:
+    """给了前向证据解析器：覆盖到的 ID 状态/过关已知，同锚整票出现可售。"""
+    con = _silver_db()
+    _seed_all_history(con)
+    covered = {"A", "B", "J", "X", "Y"}
+
+    def status_of(match_id: str, anchor_ms: int) -> jc_menu.AnchorMenu | None:
+        return _forward_status(match_id, anchor_ms) if match_id in covered else None
+
+    stops = _review_stops()
+    report = tf.all_history_funnel(
+        con, review_stops=stops, strict_ids=set(stops), status_of=status_of
+    )
+    _corpus, _sold, _priced, _grid, status, parlay = report.layers
+    assert status.by_market == {"had": 5, "hhad": 0, "ttg": 0, "crs": 0, "hafu": 0}
+    assert parlay.by_market == {"had": 5, "hhad": 0, "ttg": 0, "crs": 0, "hafu": 0}
+    assert report.status_evidence["had"] == {
+        "menus": 9,
+        "sale_state_known": 5,
+        "on_sale": 5,
+        "parlay_known": 5,
+        "parlay_allowed": 5,
+    }
+    # 可售对：A×B、A×J、B×J（2026 销售日）+ X×Y（2023 销售日）；
+    # C 没有前向证据，与它组成的三对仍未知
+    assert report.tickets.pairs_by_eligibility["saleable"] == 4
+    assert report.tickets.pairs_by_eligibility["unknown"] == 3
+    assert report.tickets.faces["saleable"].bets_n == 36
+    ledger = {row["match_id"]: row for row in report.ledger_lines()}
+    assert ledger["A"]["status_known"] == {"had": True}
+    assert ledger["A"]["parlay_known"] == {"had": True}
+    assert sorted(ledger["A"]["saleable_with"]) == ["B", "J"]
+    con.close()
+
+
+def test_all_history_funnel_empty() -> None:
+    """空表：各层 0、无批次、台账为空。"""
+    con = _silver_db()
+    report = tf.all_history_funnel(con)
+    assert report.batches == ()
+    assert [layer.all_markets for layer in report.layers] == [0] * 6
+    assert report.review.review_five_surface_n == 0
+    assert list(report.ledger_lines()) == []
+    assert report.tickets.pairs_n == 0
+    con.close()
+
+
+def test_day_catalog_kickoff_read_port() -> None:
+    """复审母体开球读口：日页目录的北京墙钟开球 → epoch 毫秒；无开球/无行不入。"""
+    from goalx_backend.data.ingest import coverage_reads
+
+    con = duckdb.connect()
+    con.execute("CREATE TABLE day_catalog (sid VARCHAR, kickoff TIMESTAMP)")
+    con.execute(
+        "INSERT INTO day_catalog VALUES ('s1', TIMESTAMP '2026-10-17 22:00:00'),"
+        " ('s2', NULL)"
+    )
+    kickoffs = coverage_reads.day_catalog_kickoff_ms_by_sid(con, ["s1", "s2", "s3"])
+    assert list(kickoffs) == ["s1"]
+    assert kickoffs["s1"] == at(SAT, 14)  # 北京 22:00 = UTC 14:00
+    assert coverage_reads.day_catalog_kickoff_ms_by_sid(con, []) == {}
+    con.close()
+
+
+def test_cli_all_history_flag() -> None:
+    """ticket-funnel --all-history：窗口参数可省；非全历史仍要窗口。"""
+    from goalx_backend import cli
+
+    parser = cli.build_parser()
+    args = parser.parse_args(["ticket-funnel", "--all-history", "--out", "x.json"])
+    assert args.all_history is True
+    assert (args.from_day, args.to_day) == (None, None)
+    window = parser.parse_args(
+        [
+            "ticket-funnel",
+            "--from-day",
+            "2026-11-01",
+            "--to-day",
+            "2026-11-30",
+            "--out",
+            "x",
+        ]
+    )
+    assert window.all_history is False

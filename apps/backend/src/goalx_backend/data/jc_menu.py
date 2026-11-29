@@ -30,6 +30,7 @@ data/fixtures 读口；jc_sp_change_event 归本包。
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import zlib
 from collections import OrderedDict
@@ -845,11 +846,17 @@ def _silver_market(
     )
 
 
-def _menu_from_silver(
+def silver_menu_from_events(
     match_id: str,
     events: Sequence[SilverEvent],
     anchor_ms: int,
 ) -> AnchorMenu | None:
+    """
+    由该官方 ID 的全部变价行直接构造锚 ``anchor_ms`` 上的历史菜单（无行=None）。
+
+    批量审计在同一批事件上取多个锚（名义停售锚、决策拍）的菜单时用它，免得
+    每个锚回查一遍 Silver。
+    """
     selected = _select_latest(events, anchor_ms)
     if not selected:
         return None
@@ -877,7 +884,7 @@ def silver_menus_at_anchors(
     """批量：官方 ID → 各自锚上的历史菜单（锚前无行/无该 ID 的键映到 None）。"""
     events = silver_events(duck_con, list(anchors))
     return {
-        match_id: _menu_from_silver(match_id, events.get(match_id, ()), anchor_ms)
+        match_id: silver_menu_from_events(match_id, events.get(match_id, ()), anchor_ms)
         for match_id, anchor_ms in sorted(anchors.items())
     }
 
@@ -887,6 +894,69 @@ def menu_at_anchor_silver(
 ) -> AnchorMenu | None:
     """历史同锚菜单：``jc_sp_change_event`` 源时钟锚前最新变价（无行=None）。"""
     return silver_menus_at_anchors(duck_con, {match_id: anchor_ms}).get(match_id)
+
+
+#: 复审「同官方 ID 五市全格」规则里各玩法须有的有效选项数（had/hhad 一行带三价）
+_REVIEW_GRID_SIZES: dict[str, int] = {
+    "had": 1,
+    "hhad": 1,
+    "ttg": 8,
+    "crs": 31,
+    "hafu": 9,
+}
+
+
+def _price_ok(value: float | None) -> bool:
+    """复审规则里的有效价：有限且 >1（NULL/NaN/≤1 都不算）。"""
+    return value is not None and math.isfinite(value) and value > _MIN_VALID_ODDS
+
+
+def _review_row_good(event: SilverEvent) -> bool:
+    """复审规则里「这一行有效」：三向全有效（hhad 另须整数盘线）或 SP 有效。"""
+    if event.playtype in ("had", "hhad"):
+        if not (
+            _price_ok(event.odds_h)
+            and _price_ok(event.odds_d)
+            and _price_ok(event.odds_a)
+        ):
+            return False
+        if event.playtype == "had":
+            return True
+        line = event.goal_line
+        return line is not None and math.isfinite(line) and math.trunc(line) == line
+    return _price_ok(event.sp)
+
+
+def review_grids(events: Sequence[SilverEvent], stop_ms: int) -> frozenset[str]:
+    """
+    复审规则下该官方 ID 在名义停售锚 ``stop_ms`` 上全格的玩法集。
+
+    规则原样取自 identity-review-20261128/coverage-jc-history.py（复审「同官方
+    ID 五市全格 69,559」的那条 SQL）：每个 (玩法, 选项) 取 ``published_at <= stop``
+    里 (published_at, source_order) 最大的一行，**该行**有效才算这个选项有效；
+    各玩法有效选项数齐全才是该玩法全格。与 :func:`_select_latest` 的「各选项取
+    最新一行、价 >1 才进」同义，但判据逐字保留——对账出现差量时只能是母体
+    （身份/开球）不同，不会是规则本身。
+    """
+    latest: dict[tuple[str, str | None], tuple[tuple[int, int], bool]] = {}
+    for event in events:
+        if event.published_ms is None or event.published_ms > stop_ms:
+            continue
+        key = (event.playtype, event.outcome)
+        rank = (event.published_ms, event.source_order)
+        current = latest.get(key)
+        if current is not None and current[0] >= rank:
+            continue
+        latest[key] = (rank, _review_row_good(event))
+    good_n: dict[str, int] = {}
+    for (playtype, _outcome), (_rank, good) in latest.items():
+        if good:
+            good_n[playtype] = good_n.get(playtype, 0) + 1
+    return frozenset(
+        playtype
+        for playtype, count in good_n.items()
+        if count == _REVIEW_GRID_SIZES.get(playtype)
+    )
 
 
 # ---- 销售状态时间线（quant-data-repair 票 03 第三批 C2）----

@@ -176,6 +176,7 @@ from goalx_backend.modelling.fusion import FUSION_MODES
 from goalx_backend.modelling.residual_layer import RESIDUAL_MODES
 from goalx_backend.morning_check import run_morning_check
 from goalx_backend.tasks import (
+    all_history_funnel_report,
     baseline_replay_audit,
     clubelo_elo_for_team,
     core15_coverage_audit,
@@ -2787,6 +2788,15 @@ def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
     缺省把归档原文的前向销售证据叠到历史菜单上；``--no-status-overlay`` 走
     纯源时钟口径（状态与过关许可全是未知）。
     """
+    overlay = not args.no_status_overlay
+    if args.all_history:
+        # 全历史：逐 ID 台账落在报告旁边的 <报告名>.ids.jsonl
+        report = all_history_funnel_report(
+            ledger_path=f"{args.out.rsplit('.', 1)[0]}.ids.jsonl",
+            status_overlay=overlay,
+        )
+        _write_json(report, args.out)
+        return
     bj = ZoneInfo("Asia/Shanghai")
     from_ms = int(
         datetime.fromisoformat(args.from_day).replace(tzinfo=bj).timestamp() * 1000
@@ -2798,7 +2808,7 @@ def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
         to_ms=to_ms,
         business_date_from=args.from_day,
         business_date_to=args.to_day,
-        status_overlay=not args.no_status_overlay,
+        status_overlay=overlay,
     )
     _write_json(report, args.out)
 
@@ -4168,8 +4178,13 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     jbase.add_argument("--out", help="完整报告含逐场明细落盘路径(JSON)")
     tfunnel = sub.add_parser("ticket-funnel", help="整票逐级减量与税后报告(只读)")
-    tfunnel.add_argument("--from-day", required=True, help="窗口起(北京日 YYYY-MM-DD)")
-    tfunnel.add_argument("--to-day", required=True, help="窗口止(北京日,含)")
+    tfunnel.add_argument(
+        "--all-history",
+        action="store_true",
+        help="全历史逐级减量与复审 69,559 对账(分批;此时不填窗口)",
+    )
+    tfunnel.add_argument("--from-day", help="窗口起(北京日 YYYY-MM-DD)")
+    tfunnel.add_argument("--to-day", help="窗口止(北京日,含)")
     tfunnel.add_argument("--out", required=True, help="报告落盘路径(JSON)")
     tfunnel.add_argument(
         "--no-status-overlay",

@@ -1521,3 +1521,89 @@ def test_cli_sale_timeline_and_raw_coverage(
     )
     assert plain.no_status_overlay is False
     parser.parse_args(["jc-raw-coverage"])
+
+
+# ---- 复审「同官方 ID 五市全格」规则（quant-data-repair 票 03 第三批 C5）----
+
+#: 复审原 SQL（identity-review-20261128/coverage-jc-history.py，逐字；只差表名）
+_REVIEW_SQL = """
+WITH tick AS (
+  select sp.match_id, any_value(s.sid) sid, playtype, outcome,
+    arg_max_null(
+      case when playtype in ('had','hhad') then
+        odds_h>1 and odds_d>1 and odds_a>1 and isfinite(odds_h) and
+        isfinite(odds_d) and isfinite(odds_a) and
+        (playtype='had' or (isfinite(goal_line) and trunc(goal_line)=goal_line))
+      else sp>1 and isfinite(sp) end,
+      struct_pack(t:=published_at,o:=source_order)
+    ) AS good
+  from jc_sp_change_event sp join stops s using(match_id)
+  where epoch_ms(published_at) <= s.stop
+  group by sp.match_id,playtype,outcome
+)
+select match_id, any_value(sid) sid, playtype, count(*) n,
+  count(*) filter(where good is true) AS usable
+from tick group by 1,3
+having usable = case playtype when 'had' then 1 when 'hhad' then 1
+  when 'ttg' then 8 when 'crs' then 31 when 'hafu' then 9 end
+"""
+
+
+def _seed_full_grids(con: duckdb.DuckDBPyConnection, match_id: str, pub: int) -> None:
+    """给一场落五玩法全格（had/hhad 一行；ttg 8、crs 31、hafu 9 个选项）。"""
+    _insert(con, match_id, "had", pub, order=0, triple=(1.9, 3.3, 4.0))
+    _insert(con, match_id, "hhad", pub, goal_line=-1.0, order=0, triple=(2.9, 3.2, 2.0))
+    for n in range(8):
+        _insert(con, match_id, "ttg", pub, outcome=str(n), order=0, sp=8.0)
+    for i in range(31):
+        _insert(
+            con, match_id, "crs", pub, outcome=f"0{i % 7}s0{i % 5}", order=0, sp=20.0
+        )
+    for i, code in enumerate(HAFU_KEYS):
+        _insert(con, match_id, "hafu", pub, outcome=code, order=i, sp=9.0)
+
+
+def test_review_grids_matches_the_review_sql() -> None:
+    """纯函数判定与复审原 SQL 逐玩法等价（含各种无效行形态）。"""
+    import math
+
+    import pyarrow as pa
+
+    con = _silver_db()
+    stop = KICKOFF_MS - HOUR
+    pub = stop - 600_000
+    # M1：五玩法全格（hhad 盘线整数）
+    _seed_full_grids(con, "M1", pub)
+    # M2：had 最新一行缺一价（更早一行齐全也不算）；hhad 最新一行盘线非整数；
+    #     ttg 的 "7" 最新一行 SP 无效；crs/hafu 齐全
+    _seed_full_grids(con, "M2", pub - 60_000)
+    _insert(con, "M2", "had", pub, order=1, triple=(2.1, None, 4.1))
+    _insert(con, "M2", "hhad", pub, goal_line=0.5, order=1, triple=(2.9, 3.2, 2.0))
+    _insert(con, "M2", "ttg", pub, outcome="7", order=1, sp=0.5)
+    # M3：唯一一行的价发布在停售锚之后 → 锚前没有行
+    _insert(con, "M3", "had", stop + 1, order=0, triple=(2.0, 3.0, 4.0))
+    con.register(
+        "stops",
+        pa.table(
+            {
+                "match_id": ["M1", "M2", "M3"],
+                "sid": ["s1", "s2", "s3"],
+                "stop": [stop] * 3,
+            }
+        ),
+    )
+    sql_sets: dict[str, set[str]] = {}
+    for row in con.execute(_REVIEW_SQL).fetchall():
+        sql_sets.setdefault(str(row[0]), set()).add(str(row[2]))
+    events = jc_menu.silver_events(con, ["M1", "M2", "M3"])
+    for match_id in ("M1", "M2", "M3"):
+        assert jc_menu.review_grids(events[match_id], stop) == sql_sets.get(
+            match_id, set()
+        ), match_id
+    assert sql_sets["M1"] == {"had", "hhad", "ttg", "crs", "hafu"}
+    assert sql_sets["M2"] == {"crs", "hafu"}
+    assert "M3" not in sql_sets
+    assert not jc_menu._price_ok(math.nan)
+    assert jc_menu._price_ok(1.01)
+    con.unregister("stops")
+    con.close()
