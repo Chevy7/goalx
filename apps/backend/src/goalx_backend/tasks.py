@@ -68,6 +68,7 @@ from goalx_backend.data import (
     prematch_standings,
     publications,
     quote_evidence,
+    read_manifest,
     reconcile,
     srct_tenure_reconcile,
     srct_tenure_silver,
@@ -903,7 +904,12 @@ def _gold_counts(
 def _gold_inputs(gold: object) -> dict[str, object]:
     """段体报告 → 发布账输入水位（非 dict 形态如实为空）。"""
     report = cast("dict[str, object]", gold) if isinstance(gold, dict) else {}
-    return {"gold_built_at": report.get("built_at"), "gold_rows": report.get("rows")}
+    return {
+        "gold_built_at": report.get("built_at"),
+        "gold_rows": report.get("rows"),
+        # 实际读入清单摘要（五个 Silver 数据集逐文件 + 运行面三表行集）
+        "gold_read_manifest": report.get("read_manifest"),
+    }
 
 
 def _duck_backlog(resolved: Settings) -> dict[str, object]:
@@ -1057,6 +1063,9 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
                     report, deferred = _segment_in_child_or_defer(
                         _jc_silver_worker, resolved, "jc_silver", {}
                     )
+                except read_manifest.InputDrift as exc:
+                    # 构建期间上游更新（读前清单与读后复核对不上）：让位不发布
+                    return deferred_row(str(exc)[:200])
                 except Exception as exc:  # 构建器异常也留账：失败不得记成「没跑」
                     _record_publication(
                         resolved,
@@ -1103,6 +1112,8 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
         inputs={
             "built_at": silver_report.built_at,
             "bronze_anchor": silver_report.bronze_anchor,
+            # 实际读入清单摘要（读了哪个 Bronze 前缀、目录面哪一版）
+            "read_manifest": silver_report.read_manifest,
             "next_run_at": _next_run(_JC_SILVER_CRON),
         },
         backlog={"pending_match_counts": dict(silver_report.pending_match_counts)},
@@ -1216,12 +1227,23 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
                 return deferred
             # 派生段已重算即进账：后续任一段让位时发布账也要记到（correctness I3）
             elo_block: dict[str, object] = {**derivations, **(rebuilt or {})}
-            report, deferred = _segment_in_child_or_defer(
-                _gold_rebuild_gold_worker,
-                resolved,
-                "gold",
-                {"market": asdict(market_report), **elo_block},
-            )
+            try:
+                report, deferred = _segment_in_child_or_defer(
+                    _gold_rebuild_gold_worker,
+                    resolved,
+                    "gold",
+                    {"market": asdict(market_report), **elo_block},
+                )
+            except read_manifest.InputDrift as exc:
+                # 构建期间上游更新（读前清单与读后复核对不上）：让位不发布，
+                # 盘上一份好 Gold 保持可读；已经重算的派生段照常进账
+                note = str(exc)[:200]
+                logger.warning("gold-rebuild {}", note)
+                return {
+                    "deferred": note,
+                    "market": asdict(market_report),
+                    **elo_block,
+                }
             if deferred is not None:
                 return deferred
             report = cast("gold.GoldBuildReport", report)  # 同上
@@ -3012,6 +3034,16 @@ def _rebuild_hhad_gold(
             "jc_bronze_anchor": store.bronze_anchor(
                 jc_srct_identity.JC_PROVIDER, jc_srct_identity.JC_SP_DATASET
             ),
+            # 实际读入清单摘要（三路 Silver 逐文件、Bronze 前缀、身份面行集）
+            "read_manifest": report.get("read_manifest"),
+        }
+    except read_manifest.InputDrift as exc:
+        # 构建期间上游更新：读前清单与读后复核对不上——让位不发布
+        logger.warning("jc-hhad-gold 让位：构建期间输入更新：{}", exc)
+        return {
+            "status": publications.STATUS_DEFERRED,
+            "note": str(exc)[:200],
+            "jc_silver_built_at": silver_meta.get("built_at"),
         }
     except Exception as exc:
         logger.warning("jc-hhad-gold 重建失败: {}", exc)

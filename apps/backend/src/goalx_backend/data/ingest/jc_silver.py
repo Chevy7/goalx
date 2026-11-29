@@ -42,7 +42,7 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from goalx_backend.data import silver
+from goalx_backend.data import read_manifest, silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc
 from goalx_backend.db import utc_now_iso
@@ -99,6 +99,21 @@ class SilverJcSpReport:
     #: 实际输入的 Bronze 锚（size:mtime）——**先于** Bronze 读取取：读后取锚会把
     #: 读取途中追加的行算成「已消费」，Silver 缺尾而水位显示最新
     bronze_anchor: str = ""
+    #: 实际读入清单摘要（quant-data-repair 票 01：读了哪个 Bronze 前缀、目录面
+    #: 哪一版；整份清单在产物目录 ``_read_manifest.json``）
+    read_manifest: dict[str, object] = field(default_factory=dict)
+
+
+#: 实际读入清单的标签与数据集键（``_meta`` / 发布账 ``read_manifest`` 里同名）
+MANIFEST_LABEL = "silver:jc_sp_change_event"
+MANIFEST_BRONZE = "bronze:jc/sp_history"
+MANIFEST_CATALOG = "checkpoint:jc_shift_matches"
+MANIFEST_OVERRIDES = "overrides:srct_kickoff"
+
+
+def _table_entry(name: str, digest: tuple[int, str]) -> read_manifest.TableEntry:
+    """表类输入的清单条目（(行数, 逻辑摘要) → 条目）。"""
+    return read_manifest.TableEntry(name=name, rows=digest[0], sha256=digest[1])
 
 
 def _published_ms(update_date: object, update_time: object) -> int | None:
@@ -295,13 +310,39 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
     可信）：只有调用方显式越过「降级的输入不发布」护栏时才传，``_meta.json``
     随之多一个键 ``kickoff_overrides_degraded`` 自称降级——空覆写表建出来的
     银层与健康构建只在 kickoff 列上不同，盘上须留得出血缘。不传时 ``_meta``
-    的键集与票 72 起的完全相同（不落空值键：下游按 Bronze 锚等比对
-    ``_meta``，健康产物的字节不变）。
+    不落这个键（下游按 Bronze 锚等比对 ``_meta``，不让「多出一个值为空的键」
+    改变健康产物的字节）。
+
+    实际读入清单（quant-data-repair 票 01）：读**之前**量定 Bronze 此刻的字节数
+    为本次读入的前缀（追加不删，读口按它封顶），目录面（台账开球、注入的覆写）
+    各记一份逻辑摘要；构建完、写盘之前复核——Bronze 前缀被改写或台账面在构建
+    期间变了=输入前后不一致，抛 :class:`read_manifest.InputDrift` 让位、不写盘
+    （盘上一份好银层保持可读）。清单摘要进 ``_meta``/报告，整份落
+    ``_read_manifest.json``。
     """
     anchor = store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
     report = SilverJcSpReport(built_at=utc_now_iso(), bronze_anchor=anchor)
-    latest = _latest_bronze(store)
+    # 变量名避开循环里的 ``bronze``（逐场信封）：读前条目要留到写盘前复核
+    prefix = read_manifest.bronze_entry(
+        store.bronze_path(jc.JC_PROVIDER, jc.SP_DATASET), dataset=MANIFEST_BRONZE
+    )
     kickoffs = _kickoff_ms(store)
+    inputs = read_manifest.capture(
+        MANIFEST_LABEL,
+        [] if prefix is None else [prefix],
+        tables=[
+            _table_entry(
+                MANIFEST_CATALOG, read_manifest.mapping_digest(kickoffs.items())
+            ),
+            _table_entry(
+                MANIFEST_OVERRIDES,
+                read_manifest.mapping_digest((kickoff_overrides or {}).items()),
+            ),
+        ],
+        absent=[] if prefix is not None else [MANIFEST_BRONZE],
+        taken_at=report.built_at,
+    )
+    latest = _latest_bronze(store, limit_bytes=None if prefix is None else prefix.size)
     if kickoff_overrides:
         kickoffs.update(kickoff_overrides)
     had_rows: list[dict[str, object]] = []
@@ -390,6 +431,14 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
         emitted = {str(r["match_id"]) for r in rows_out if r["playtype"] == play}
         report.pending_match_counts[play] = len(with_list[play] - emitted)
     root = store.silver_path(jc.JC_PROVIDER, SP_EVENT_DATASET)
+    # 读后复核在写盘之前：变了就不发布，盘上一份好银层保持可读
+    read_manifest.check_drift(
+        MANIFEST_LABEL,
+        {
+            MANIFEST_BRONZE: lambda: _bronze_drift(store, prefix),
+            MANIFEST_CATALOG: lambda: _catalog_drift(store, inputs),
+        },
+    )
     silver.write_dataset_file(root, rows_out, _SCHEMA)
     meta: dict[str, object] = {
         "silver_version": SILVER_VERSION,
@@ -408,13 +457,60 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
         # 实际输入的 Bronze 锚（size:mtime，读前取）：供应链水位据此判 Silver 陈旧
         "bronze_anchor": report.bronze_anchor,
     }
+    # 读入清单摘要是健康键集的末键（票 01）：记这份银层读了哪个 Bronze 前缀、
+    # 目录面哪一版——降级那份的覆写表与健康的不同，在这里看得出来
+    report.read_manifest = inputs.summary()
+    meta["read_manifest"] = report.read_manifest
     if kickoff_overrides_degraded is not None:
         # 血缘（票 11）：这份银层是显式越过「降级的输入不发布」建出来的。键只在
         # 降级时出现、追加在末尾——健康产物的 _meta 键集与字节不变。判据同护栏
         # 「非 None 即降级」（duckdb 异常的原文可以为空串），读的人看键在不在
         meta["kickoff_overrides_degraded"] = kickoff_overrides_degraded
     silver.write_dataset_meta(root, meta)
+    read_manifest.write_manifest(root, inputs)
     return report
+
+
+def _bronze_drift(
+    store: CorpusStore, prefix: read_manifest.FileEntry | None
+) -> list[str]:
+    """读后复核 Bronze 前缀：读前有文件而今前缀被改写/变短才算变（追加不算）。"""
+    if prefix is None:
+        return []
+    path = store.bronze_path(jc.JC_PROVIDER, jc.SP_DATASET)
+    if read_manifest.prefix_unchanged(path, prefix):
+        return []
+    return [f"{MANIFEST_BRONZE}: prefix rewritten during build"]
+
+
+def _catalog_drift(store: CorpusStore, inputs: read_manifest.ReadManifest) -> list[str]:
+    """读后复核目录面：台账开球重读一份逻辑摘要，与读前不同=构建期间被改。"""
+    before = {entry.name: entry for entry in inputs.tables}
+    recorded = before.get(MANIFEST_CATALOG)
+    if recorded is None:
+        return []
+    rows, digest = read_manifest.mapping_digest(_kickoff_ms(store).items())
+    if (rows, digest) == (recorded.rows, recorded.sha256):
+        return []
+    return [f"{MANIFEST_CATALOG}: changed during build (rows {recorded.rows}->{rows})"]
+
+
+def _latest_bronze(
+    store: CorpusStore, *, limit_bytes: int | None = None
+) -> dict[str, dict[str, object]]:
+    """
+    Bronze sp_history 当前版本 latest-per-matchId（build 同口径，后行胜出）。
+
+    ``limit_bytes``=读前量定的前缀字节数（``CorpusStore.read_bronze``）。
+    """
+    latest: dict[str, dict[str, object]] = {}
+    for row in store.read_bronze(
+        jc.JC_PROVIDER, jc.SP_DATASET, limit_bytes=limit_bytes
+    ):
+        if row.get("parser_version") != jc.BRONZE_VERSION:
+            continue
+        latest[str(row["sid"])] = row
+    return latest
 
 
 def _kickoff_ms(store: CorpusStore) -> dict[str, int]:
@@ -438,16 +534,6 @@ AUDIT_SP_BASELINE: dict[str, int] = {
     "crs": 72_193,
     "hafu": 72_075,
 }
-
-
-def _latest_bronze(store: CorpusStore) -> dict[str, dict[str, object]]:
-    """Bronze sp_history 当前版本 latest-per-matchId（build 同口径，后行胜出）。"""
-    latest: dict[str, dict[str, object]] = {}
-    for row in store.read_bronze(jc.JC_PROVIDER, jc.SP_DATASET):
-        if row.get("parser_version") != jc.BRONZE_VERSION:
-            continue
-        latest[str(row["sid"])] = row
-    return latest
 
 
 def silver_play_ids(duck_con: duckdb.DuckDBPyConnection | None) -> dict[str, set[str]]:
