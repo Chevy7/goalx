@@ -40,28 +40,58 @@ def _zero() -> dict[str, int]:
         "grid_complete": 0,
         "within_window": 0,
         "single_flagged": 0,
+        # 复审口径（更严）：另要求锚前有该玩法的销售状态观测
+        "market_status_seen": 0,
+        "grid_complete_statused": 0,
+        "within_window_statused": 0,
     }
 
 
 def _count_market(
-    menu: AnchorMenu, market: str, anchor_ms: int, window_ms: int, cell: dict[str, int]
+    menu: AnchorMenu,
+    market: str,
+    anchor_ms: int,
+    window_ms: int,
+    cell: dict[str, int],
+    *,
+    status_seen: bool,
 ) -> bool:
-    """一个玩法在锚时的逐级计数；返回是否同拍完整。"""
+    """
+    一个玩法在锚时的逐级计数。
+
+    宽口径只看挂单本身；复审口径另要求锚前有该玩法的销售状态观测。
+    返回是否同拍完整。
+    """
     block = menu.market(market)
     if block is None:
         return False
     cell["menu_at_anchor"] += 1
+    cell["market_status_seen"] += status_seen
     if block.sale_state != "on_sale":
         return False
     cell["on_sale"] += 1
     if not menu.grid_complete(market):
         return False
     cell["grid_complete"] += 1
-    if block.last_seen_at is not None and block.last_seen_at >= anchor_ms - window_ms:
-        cell["within_window"] += 1
+    cell["grid_complete_statused"] += status_seen
+    within = (
+        block.last_seen_at is not None and block.last_seen_at >= anchor_ms - window_ms
+    )
+    cell["within_window"] += within
+    cell["within_window_statused"] += within and status_seen
     if block.single_eligible:
         cell["single_flagged"] += 1
     return True
+
+
+def _market_status_seen(
+    conn: sqlite3.Connection, fixture_id: int, market: str, anchor_ms: int
+) -> bool:
+    """锚前是否有该玩法自身的销售状态观测（玩法级行；比赛级行不算）。"""
+    row = fx_store.latest_sale_status_asof(
+        conn, fixture_id, market, fx_store.ms_to_iso(anchor_ms)
+    )
+    return row is not None and str(row["market_code"] or "") == market
 
 
 def menu_baseline(
@@ -100,7 +130,14 @@ def menu_baseline(
             market
             for market in MARKETS
             if menu is not None
-            and _count_market(menu, market, anchor, window_ms, by_market[market])
+            and _count_market(
+                menu,
+                market,
+                anchor,
+                window_ms,
+                by_market[market],
+                status_seen=_market_status_seen(conn, fixture_id, market, anchor),
+            )
         ]
         detail.append(
             {

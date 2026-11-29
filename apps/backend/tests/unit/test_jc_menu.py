@@ -707,6 +707,10 @@ def test_menu_baseline_counts_same_beat_complete_menus(db, tmp_path: Path) -> No
         "grid_complete": 1,
         "within_window": 1,
         "single_flagged": 0,
+        # 抓取同时落了 HAD 玩法级在售状态行 → 严口径与宽口径同值
+        "market_status_seen": 1,
+        "grid_complete_statused": 1,
+        "within_window_statused": 1,
     }
     assert wide["by_market"]["crs"]["grid_complete"] == 1
     tight = mb.menu_baseline(db, tmp_path)  # 缺省 15 分钟窗
