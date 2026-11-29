@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
 from typing import Any
@@ -185,6 +185,25 @@ def jingcai_fixture_ids_by_match_id(conn: sqlite3.Connection) -> dict[str, int]:
             """
         )
     }
+
+
+def jingcai_codes_for_fixture(
+    conn: sqlite3.Connection, fixture_id: int
+) -> list[sqlite3.Row]:
+    """
+    场次的全部竞彩编号行（官方 matchId/业务日/单关旗），最晚业务日在前。
+
+    改期重挂/双挂的场次会有多条——同锚菜单回放拿全部 ``source_match_id``
+    去原文抓取里定位该场（锚时挂在哪个编号下由抓取说话）。
+    """
+    return conn.execute(
+        """
+            SELECT * FROM match_codes
+            WHERE kind = 'jingcai' AND fixture_id = ?
+            ORDER BY business_date DESC, id DESC
+        """,
+        (fixture_id,),
+    ).fetchall()
 
 
 def team_canonical_names(conn: sqlite3.Connection) -> dict[int, str]:
@@ -440,6 +459,59 @@ def latest_observation_time(conn: sqlite3.Connection) -> str | None:
     return None if row is None or row["m"] is None else str(row["m"])
 
 
+def ms_to_iso(ms: int) -> str:
+    """毫秒时间戳 → UTC 秒精度 ISO 串（与 ``observed_at`` 现役写入格式同构）。"""
+    return datetime.fromtimestamp(ms // 1000, tz=UTC).isoformat(timespec="seconds")
+
+
+def observations_asof(
+    conn: sqlite3.Connection,
+    as_of_ms: int,
+    *,
+    source: str,
+    endpoint: str,
+    limit: int | None = None,
+) -> Iterator[sqlite3.Row]:
+    """
+    ``observed_at`` 不晚于 as_of 的观测行，从新到旧（同锚菜单回放读口）。
+
+    截断到秒精度 ISO 串比较（全库 UTC 归一秒精度，同
+    ``latest_sale_status_asof`` 纪律）；``limit`` 为空即不设上限，调用方
+    逐条消费可提前停。
+    """
+    sql = """
+        SELECT * FROM quote_observations
+        WHERE source = ? AND endpoint = ? AND observed_at <= ?
+        ORDER BY observed_at DESC, id DESC
+    """
+    params: list[Any] = [source, endpoint, ms_to_iso(as_of_ms)]
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    yield from conn.execute(sql, params)
+
+
+def observations_after(
+    conn: sqlite3.Connection,
+    after_ms: int,
+    *,
+    source: str,
+    endpoint: str,
+    limit: int | None = None,
+) -> Iterator[sqlite3.Row]:
+    """``observed_at`` 晚于 after 的观测行，从旧到新（停售证据前向扫描）。"""
+    sql = """
+        SELECT * FROM quote_observations
+        WHERE source = ? AND endpoint = ? AND observed_at > ?
+        ORDER BY observed_at ASC, id ASC
+    """
+    params: list[Any] = [source, endpoint, ms_to_iso(after_ms)]
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    yield from conn.execute(sql, params)
+
+
 def record_had_confirmation(
     conn: sqlite3.Connection, fixture_id: int, observed_at: str, observation_id: int
 ) -> None:
@@ -622,6 +694,28 @@ def latest_sale_status_asof(
             LIMIT 1
         """,
         (fixture_id, as_of, market_code, market_code),
+    ).fetchone()
+
+
+def latest_match_sale_state_asof(
+    conn: sqlite3.Connection, fixture_id: int, as_of: str
+) -> sqlite3.Row | None:
+    """
+    as_of 前最近一条**比赛级**销售状态行（market_code IS NULL）。
+
+    采集逐拍落的比赛级行与探针的「消失即停售」行同属这一族。
+    ``latest_sale_status_asof`` 让市场级行优先，晚于玩法行的比赛级停售
+    行不被读为停售；同锚菜单回放需单独看这一族，免得显式停售证据被
+    较旧的玩法行盖住。
+    """
+    return conn.execute(
+        """
+            SELECT * FROM sale_statuses
+            WHERE fixture_id = ? AND market_code IS NULL AND observed_at <= ?
+            ORDER BY observed_at DESC, id DESC
+            LIMIT 1
+        """,
+        (fixture_id, as_of),
     ).fetchone()
 
 
