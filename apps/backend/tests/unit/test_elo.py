@@ -243,7 +243,7 @@ def test_build_degraded_on_empty_universe(db, tmp_path) -> None:
     store.close()
 
 
-def test_elo_stale_reason_tracks_universe_digest(tmp_path) -> None:
+def test_elo_stale_reason_tracks_universe_digest(tmp_path, db) -> None:
     """自算 Elo 保鲜：缺席→待建；记下的完赛语料摘要与现行一致=新鲜；语料变了=落后。"""
     import pyarrow as pa
 
@@ -278,5 +278,18 @@ def test_elo_stale_reason_tracks_universe_digest(tmp_path) -> None:
         assert (
             elo_silver.elo_stale_reason(store) == "elo_degraded:fixture_universe empty"
         )
+        # 热身输入（联赛历史赛果表）也进保鲜：给了运行库连接才比
+        fresh = {
+            "built_at": "t",
+            "universe_digest": dataset_digest(universe_root),
+            "warmup_fingerprint": rs_store.hist_fingerprint(db),
+        }
+        write_dataset_meta(elo_root, fresh)
+        assert elo_silver.elo_stale_reason(store, db) is None
+        write_dataset_meta(elo_root, {**fresh, "warmup_fingerprint": "5:2020-01-01"})
+        stale = elo_silver.elo_stale_reason(store, db)
+        assert stale is not None
+        assert stale.startswith("elo_warmup_stale:5:2020-01-01")
+        assert elo_silver.elo_stale_reason(store) is None  # 不给连接=只比完赛语料
     finally:
         store.close()

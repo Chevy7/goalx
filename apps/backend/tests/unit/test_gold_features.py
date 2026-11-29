@@ -1188,7 +1188,7 @@ def test_gold_rebuild_refreshes_stale_elo_once(
     store.close()
     monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 16 * 1024**3)
     first = tasks_mod.gold_rebuild(settings=settings)
-    assert first["elo_stale"] in {"elo_missing", "elo_universe_digest_unknown"}
+    assert first["stale"]["elo"] in {"elo_missing", "elo_universe_digest_unknown"}
     assert "elo" in first
     second = tasks_mod.gold_rebuild(settings=settings)
     assert "elo" not in second  # 摘要已记且未变：不白算

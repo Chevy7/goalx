@@ -61,6 +61,7 @@ from goalx_backend.data import (
     jc_srct_identity,
     mapping,
     pedigree,
+    prematch_standings,
     publications,
     quote_evidence,
     reconcile,
@@ -687,15 +688,25 @@ def _gold_rebuild_gold_worker(settings: Settings) -> gold.GoldBuildReport:
         store.close()
 
 
-def _gold_rebuild_elo_worker(settings: Settings) -> elo_silver.EloBuildReport:
-    """段体（elo）：自算 Elo 全量重算——输入（完赛语料）变了才由父进程调起。"""
+def _gold_rebuild_derivations_worker(settings: Settings) -> dict[str, object]:
+    """段体（派生）：自算 Elo 与赛前积分榜——各自输入（完赛语料/热身赛果）变了才重算。"""
     store = CorpusStore(settings.corpus_root)
     try:
         face = connect(settings.db_path)
         try:
+            migrate(face)
             duck_con = corpus_duckdb.connect(settings)
             try:
-                return elo_silver.build_elo_self(store, face, duck_con)
+                out: dict[str, object] = {}
+                if elo_silver.elo_stale_reason(store, face) is not None:
+                    out["elo"] = asdict(
+                        elo_silver.build_elo_self(store, face, duck_con)
+                    )
+                if prematch_standings.standings_stale_reason(store, face) is not None:
+                    out["standings"] = prematch_standings.rebuild_prematch_standings(
+                        face, store, duck_con
+                    )
+                return out
             finally:
                 duck_con.close()
         finally:
@@ -704,28 +715,35 @@ def _gold_rebuild_elo_worker(settings: Settings) -> elo_silver.EloBuildReport:
         store.close()
 
 
-def _rebuild_stale_elo(
+def _rebuild_stale_derivations(
     store: CorpusStore, settings: Settings, payload: dict[str, object]
-) -> tuple[str | None, elo_silver.EloBuildReport | None, dict[str, object] | None]:
+) -> tuple[dict[str, object], dict[str, object] | None, dict[str, object] | None]:
     """
-    Elo 保鲜段：(落后原因, 重算报告, 让位报告)。
+    派生保鲜段：(落后原因, 重算报告, 让位报告)。
 
-    输入摘要未变=不跑（None, None, None）；变了在子进程重算，硬死 → 让位报告
-    （明日自愈）；一般异常上抛=整轮失败，不拿旧 Elo 出新特征。
+    两路输入都没变=不跑；有落后即在子进程重算，硬死 → 让位报告（明日自愈）；
+    一般异常上抛=整轮失败，不拿旧派生面出新特征。
     """
-    stale = elo_silver.elo_stale_reason(store)
-    if stale is None:
-        return None, None, None
-    logger.info("gold-rebuild elo stale ({}), rebuilding", stale)
+    face = connect(settings.db_path, readonly=True)
+    try:
+        stale: dict[str, object] = {
+            "elo": elo_silver.elo_stale_reason(store, face),
+            "standings": prematch_standings.standings_stale_reason(store, face),
+        }
+    finally:
+        face.close()
+    if not any(stale.values()):
+        return {}, None, None
+    logger.info("gold-rebuild derivations stale ({}), rebuilding", stale)
     built, deferred = _segment_in_child_or_defer(
-        _gold_rebuild_elo_worker,
+        _gold_rebuild_derivations_worker,
         settings,
-        "elo",
-        {**payload, "elo_stale": stale},
+        "derivations",
+        {**payload, "stale": stale},
     )
     if deferred is not None:
-        return stale, None, deferred
-    return stale, cast("elo_silver.EloBuildReport", built), None
+        return {"stale": stale}, None, deferred
+    return {"stale": stale}, cast("dict[str, object]", built), None
 
 
 def _run_segment_in_child[T](func: Callable[[Settings], T], settings: Settings) -> T:
@@ -811,12 +829,13 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
 def _gold_elo_inputs(result: dict[str, object]) -> dict[str, object]:
     """发布账输入水位：自算 Elo 本轮是否重算及原因/版本（未重算=输入未变）。"""
     report = result.get("elo")
+    stale = cast("dict[str, object]", result.get("stale") or {})
     if report is None:
-        return {"elo_rebuilt": False}
+        return {"elo_rebuilt": False, "elo_stale": stale.get("elo")}
     built = cast("dict[str, object]", report)
     return {
         "elo_rebuilt": True,
-        "elo_stale": result.get("elo_stale"),
+        "elo_stale": stale.get("elo"),
         "elo_built_at": built.get("built_at"),
         "elo_rows": built.get("written"),
     }
@@ -1031,8 +1050,7 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
     if not resolved.db_path.exists():
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
     store = CorpusStore(resolved.corpus_root)
-    stale: str | None = None
-    elo_report: elo_silver.EloBuildReport | None = None
+    derivations: dict[str, object] = {}
     try:
         with srct_remat.silver_build_lock(store):
             headroom = srct_remat.headroom_bytes()
@@ -1061,15 +1079,13 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
             # 自算 Elo 保鲜（quant-data-repair 票 04 / 用户故事 18）：elo_self 不是
             # 任何定拍的产物，完赛语料扩了它不会自己跟——旧特征因此被用到新比赛
             # 切片（11-28 复审 2,782 场缺 Elo）。输入摘要变了才重算。
-            stale, elo_report, deferred = _rebuild_stale_elo(
+            derivations, rebuilt, deferred = _rebuild_stale_derivations(
                 store, resolved, {"market": asdict(market_report)}
             )
             if deferred is not None:
                 return deferred
-            # Elo 段已重算即进账：后续任一段让位时发布账也要记到（correctness I3）
-            elo_block: dict[str, object] = (
-                {"elo": asdict(elo_report), "elo_stale": stale} if elo_report else {}
-            )
+            # 派生段已重算即进账：后续任一段让位时发布账也要记到（correctness I3）
+            elo_block: dict[str, object] = {**derivations, **(rebuilt or {})}
             report, deferred = _segment_in_child_or_defer(
                 _gold_rebuild_gold_worker,
                 resolved,
@@ -2835,6 +2851,13 @@ def _rebuild_hhad_gold(
 
 #: 正常待同步的下一可运行时点（五玩法 Silver 周定拍）
 _JC_SILVER_CRON = "40 3 * * 2"
+
+
+def jc_silver_next_run_at() -> str | None:
+    """竞彩 Silver 周定拍的下一可运行时点（已采待同步清单的「下一次可跑时间」）。"""
+    return _next_run(_JC_SILVER_CRON)
+
+
 #: 有发布账的关键定拍 → 发布账数据集键（名字须在 identity_ledger.REQUIRED_RUNS 里）
 _PUBLICATION_RUNS: tuple[tuple[str, str], ...] = (
     ("srct-remat", publications.SRCT_REMAT_DATASET),

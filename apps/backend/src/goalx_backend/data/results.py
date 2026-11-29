@@ -225,6 +225,17 @@ def hist_rows_through(
     ).fetchall()
 
 
+def hist_fingerprint(conn: sqlite3.Connection) -> str:
+    """
+    联赛历史赛果表的输入指纹（"行数:最晚比赛日"）。
+
+    表只增（fdhist 回填），这一对足以发现追加；自算 Elo 的保鲜判据用它——
+    热身行变了而完赛语料没变时也得重算。
+    """
+    row = conn.execute("SELECT count(*), max(match_date) FROM hist_matches").fetchone()
+    return f"{row[0]}:{row[1] or ''}"
+
+
 def hist_result_rows(
     conn: sqlite3.Connection, *, as_of: str | None = None
 ) -> list[sqlite3.Row]:

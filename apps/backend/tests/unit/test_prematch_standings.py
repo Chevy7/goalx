@@ -13,6 +13,8 @@ import sqlite3
 from pathlib import Path
 
 import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from goalx_backend import db
@@ -741,6 +743,47 @@ def test_rebuild_snapshot_teams_unmatched_denominator_shrink(
     assert report["rows"] == 4
     store.close()
     duck_con.close()
+
+
+def test_standings_stale_reason_tracks_universe_digest(
+    tmp_path: Path, face_db: sqlite3.Connection
+) -> None:
+    """赛前积分榜保鲜：输入面无实物无从比较；有实物而从未派生=missing。
+
+    派生后记下完赛语料摘要，语料变了=stale（与自算 Elo 同口径）。
+    """
+    duck_con = duckdb.connect(":memory:")
+    _seed_fixture_universe(
+        duck_con,
+        [
+            _fixture_row(
+                "s1", "英超", "2024-25", "2024-08-17 15:00:00", "甲", "乙", 2, 0
+            ),
+            _fixture_row(
+                "s2", "英超", "2024-25", "2024-08-24 15:00:00", "丙", "甲", 1, 1
+            ),
+        ],
+    )
+    store = CorpusStore(tmp_path / "corpus")
+    part = (
+        store.silver_path("srct", "fixture_universe")
+        / "season=2024-25"
+        / "competition=英超"
+    )
+    part.mkdir(parents=True)
+    try:
+        assert ps.standings_stale_reason(store, face_db) is None
+        pq.write_table(pa.table({"sid": ["s1"]}), part / "data.parquet")
+        assert ps.standings_stale_reason(store, face_db) == "standings_missing"
+        ps.rebuild_prematch_standings(face_db, store, duck_con)
+        assert ps.standings_stale_reason(store, face_db) is None
+        pq.write_table(pa.table({"sid": ["s1", "s2"]}), part / "data.parquet")
+        reason = ps.standings_stale_reason(store, face_db)
+        assert reason is not None
+        assert reason.startswith("standings_stale:")
+    finally:
+        store.close()
+        duck_con.close()
 
 
 def test_rebuild_empty_corpus_no_crash(

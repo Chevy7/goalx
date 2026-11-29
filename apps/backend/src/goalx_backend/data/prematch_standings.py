@@ -69,7 +69,8 @@ import duckdb
 
 from goalx_backend.data import mapping
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct, srct_tenure
+from goalx_backend.data.ingest import srct, srct_silver, srct_tenure
+from goalx_backend.data.silver import dataset_digest
 from goalx_backend.data.srct_identity import SrctClubIndex, srct_club_index
 from goalx_backend.db import atomic, utc_now_iso
 
@@ -766,6 +767,7 @@ def rebuild_prematch_standings(
         "admitted_leagues": list(ADMITTED_LEAGUES),
         "season_from": SEASON_FROM,
         "rebuilt_at": rebuilt_at,
+        "universe_digest": universe_digest(store),
     }
     with atomic(conn):
         conn.execute("DELETE FROM prematch_standings")
@@ -794,6 +796,32 @@ def rebuild_prematch_standings(
             (FACE_NAME, rebuilt_at, json.dumps(stats, ensure_ascii=False)),
         )
     return stats
+
+
+def universe_digest(store: CorpusStore) -> str:
+    """积分榜输入（完赛语料）的内容摘要——与 gold._INPUT_DATASETS 同一把尺子。"""
+    return dataset_digest(
+        store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
+    )
+
+
+def standings_stale_reason(store: CorpusStore, conn: sqlite3.Connection) -> str | None:
+    """
+    赛前积分榜是否落后于它的输入（完赛语料）——落后/缺席须先重建再发布。
+
+    口径同自算 Elo：按构建时记下的完赛语料摘要比对；输入面缺席 → None。
+    """
+    universe_root = store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
+    if not any(universe_root.glob("**/data.parquet")):
+        return None
+    state = derive_state(conn)
+    if state is None:
+        return "standings_missing"
+    recorded = str(state.get("universe_digest") or "")
+    if not recorded:
+        return "standings_universe_digest_unknown"
+    current = universe_digest(store)
+    return None if recorded == current else f"standings_stale:{recorded}!={current}"
 
 
 def derive_state(conn: sqlite3.Connection) -> dict[str, object] | None:

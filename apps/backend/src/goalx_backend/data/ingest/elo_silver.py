@@ -218,26 +218,43 @@ def _universe_digest(store: CorpusStore) -> str:
     )
 
 
-def elo_stale_reason(store: CorpusStore) -> str | None:
-    """
-    自算 Elo 是否落后于它的输入（完赛语料）——落后/缺席/降级须先重建再出特征。
-
-    以构建时记下的完赛语料内容摘要比对（不是时刻：完赛语料天天重建但内容
-    不变时不该白算）。输入面缺席无从比较 → None（调用方另有降级）。
-    """
+def _universe_stale_reason(store: CorpusStore) -> tuple[str | None, dict[str, object]]:
+    """完赛语料这一路的保鲜判定：(落后原因或 None, 现行 elo _meta)。"""
     universe_root = store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
     if not any(universe_root.glob("**/data.parquet")):
-        return None  # 完赛语料尚无实物：无从比较（空摘要不是「空」）
-    universe = _universe_digest(store)
+        return None, {}  # 完赛语料尚无实物：无从比较（空摘要不是「空」）
     meta = read_dataset_meta(_dataset_root(store))
     if not meta:
-        return "elo_missing"
+        return "elo_missing", meta
     if meta.get("degraded"):
-        return f"elo_degraded:{meta['degraded']}"
+        return f"elo_degraded:{meta['degraded']}", meta
     recorded = str(meta.get("universe_digest") or "")
     if not recorded:
-        return "elo_universe_digest_unknown"
-    return None if recorded == universe else f"elo_stale:{recorded}!={universe}"
+        return "elo_universe_digest_unknown", meta
+    universe = _universe_digest(store)
+    return (None if recorded == universe else f"elo_stale:{recorded}!={universe}"), meta
+
+
+def elo_stale_reason(
+    store: CorpusStore, conn: sqlite3.Connection | None = None
+) -> str | None:
+    """
+    自算 Elo 是否落后于它的输入——落后/缺席/降级须先重建再出特征。
+
+    两路输入：完赛语料（内容摘要比对——不是时刻：完赛语料天天重建但内容不变时
+    不该白算）与热身用的联赛历史赛果（给了 ``conn`` 才比：表只增，按
+    ``rs_store.hist_fingerprint`` 比对）。输入面缺席无从比较 → None（调用方另有降级）。
+    """
+    reason, meta = _universe_stale_reason(store)
+    if reason is not None or conn is None:
+        return reason
+    warmup = str(meta.get("warmup_fingerprint") or "")
+    current = rs_store.hist_fingerprint(conn)
+    return (
+        None
+        if warmup == current
+        else f"elo_warmup_stale:{warmup or 'unknown'}!={current}"
+    )
 
 
 def build_elo_self(
@@ -325,6 +342,7 @@ def build_elo_self(
             "silver_version": elo.ELO_VERSION,
             "built_at": report.built_at,
             "universe_digest": _universe_digest(store),
+            "warmup_fingerprint": rs_store.hist_fingerprint(conn),
             "rows": len(rows),
             "warmup_rows": report.warmup_rows,
             "bridge": report.bridge,

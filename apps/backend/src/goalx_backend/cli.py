@@ -180,6 +180,7 @@ from goalx_backend.tasks import (
     clubelo_elo_for_team,
     core15_coverage_audit,
     corpus_anchor,
+    jc_silver_next_run_at,
     mapping_audit,
     mapping_sync,
     odds_time_audit,
@@ -2508,6 +2509,7 @@ def _cmd_jc_audit(
             # 票 04 对账：已采未进 Silver 的官方 ID 逐键清单（整装 Bronze，内存有界）
             report["pending_sync"] = jc_silver.pending_sync_detail(store)
             report["sp_coverage"] = jc_silver.sp_coverage_report(store)
+            report["pending_sync_next_run_at"] = jc_silver_next_run_at()
         if args.probe_archive:
             with httpx.Client(verify=browser_ssl_context()) as client:
                 earliest = jc_audit.earliest_archive_year(client, resolved)
@@ -2790,6 +2792,7 @@ def _cmd_srct_odds_recollect(
 ) -> None:
     """源T 1X2 欧赔定向核取（票 05）：空页/仅摘要原件的重取，留痕不覆盖。"""
     resolved = settings if settings is not None else get_settings()
+    budget = srct.NightBudget(request_cap=args.request_cap)
     sids = [
         line.strip()
         for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
@@ -2806,11 +2809,16 @@ def _cmd_srct_odds_recollect(
         if client is None:
             with httpx.Client(verify=browser_ssl_context()) as owned:
                 report = srct.recollect_odds(
-                    store, resolved, owned, sids, reason=args.reason
+                    store,
+                    resolved,
+                    owned,
+                    sids,
+                    reason=args.reason,
+                    budget=budget,
                 )
         else:
             report = srct.recollect_odds(
-                store, resolved, client, sids, reason=args.reason
+                store, resolved, client, sids, reason=args.reason, budget=budget
             )
     finally:
         store.close()
@@ -4069,6 +4077,12 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     orecollect.add_argument("--reason", required=True, help="核取原因(入账)")
     orecollect.add_argument(
         "--apply", action="store_true", help="不带=只列清单不发请求"
+    )
+    orecollect.add_argument(
+        "--request-cap",
+        type=int,
+        default=srct.NIGHT_REQUEST_CAP,
+        help="本次请求上限(超出即让位；缺省同夜班)",
     )
     orecollect.add_argument("--out", help="报告落盘路径(JSON)")
     irecompute = sub.add_parser(
