@@ -237,10 +237,15 @@ def test_drift_reasons_name_the_inputs_and_keep_the_recompute_apart() -> None:
         "different": 1,
         "sample": [{"key": "k1", "recorded": 1, "recomputed": 9}],
     }
-    assert payload["unresolvable_keys"] == [
-        {"key": "k1", "reason": reasons["k1"], "recorded": 1},
-        {"key": "k2", "reason": reasons["k2"], "recorded": 2},
+    # 留了重算值的键不逐键铺开（归 drifted），重算侧没有值的才逐键列
+    assert payload["unresolvable_keys"] == []
+    absent = cr.judge_layer(
+        "price", {"k1": 1, "k2": 2}, {"k1": 9}, reasons=reasons
+    ).to_dict()
+    assert absent["unresolvable_keys"] == [
+        {"key": "k2", "reason": reasons["k2"], "recorded": 2}
     ]
+    assert absent["drifted"]["keys"] == 1
     assert "drifted" not in cr.judge_layer("price", {"k": 1}, {}).to_dict()
     # drifted.sample 有上限、计数恒为全量
     many = cr.judge_layer(

@@ -52,7 +52,7 @@ NOT_RECOMPUTED = "not_recomputed"
 #: ``drifted_inputs`` 每项输入列出的键上限（``keys`` 恒为全量计数）
 DRIFT_SAMPLE = 50
 #: 层内 ``drifted.sample`` 列出的键上限（``keys``/``different`` 恒为全量计数）
-DIFF_SAMPLE = 100
+DIFF_SAMPLE = 200
 #: 输入漂移导致无法复算的逐键原因前缀
 DRIFT_PREFIX = "输入漂移"
 
@@ -136,10 +136,13 @@ class LayerResult:
                 if key.verdict == MISMATCH
             ],
             "unresolvable_by_reason": dict(sorted(by_reason.items())),
-            # 重算值不在这里逐键铺开（漂移时是全量成员）：两侧并列见 drifted.sample
+            # 漂移下照跑留痕的键不在这里逐键铺开（漂移时是全量成员）——归 drifted
+            # 汇总，两侧并列见其 sample；其余无法复算的键逐键列（重算侧有没有值都列）
             "unresolvable_keys": [
                 {"key": key.key, "reason": key.reason, "recorded": key.recorded}
                 for key in unresolvable
+                if key.recomputed is None
+                or not str(key.reason).startswith(DRIFT_PREFIX)
             ],
             **(
                 {
