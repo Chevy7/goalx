@@ -2120,3 +2120,44 @@ def test_backfill_prefix_garbage_still_garbage_no_append(
         assert len(rows) == 4  # 零重复
     finally:
         store.close()
+
+
+def test_cached_raw_bronze_repair_uses_ledger_fetch_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """夜班补写路径（_handle_cached）：raw 在缓存、bronze 缺 → 补写行
+    fetched_at=台账原抓取时刻（不盖补写夜时钟）；新抓行仍取抓取当拍时钟。"""
+    from goalx_backend.data import corpus_store
+
+    seen_at = "2025-10-19T01:00:00+00:00"  # 台账冻结钟（与补写夜可分辨）
+    with monkeypatch.context() as seeded:
+        seeded.setattr(corpus_store, "utc_now_iso", lambda: seen_at)
+        stats, store = _collect(tmp_path, *_transport_spy(), jitter=None)
+    assert stats.bronze_repaired == 0
+    fresh = store.read_bronze("srct", "odds_1x2d")
+    assert len(fresh) == 4
+    assert all(r["fetched_at"] != seen_at for r in fresh)  # 新抓=当拍真实时钟
+    store.bronze_path("srct", "odds_1x2d").unlink()  # 模拟 bronze 丢失
+    store.close()
+
+    def no_network(_: httpx.Request) -> httpx.Response:
+        raise AssertionError("回补不应重抓")
+
+    store2 = CorpusStore(_settings(tmp_path).corpus_root)
+    repaired = srct.collect_day(
+        store2,
+        _settings(tmp_path),
+        httpx.Client(transport=httpx.MockTransport(no_network)),
+        date=DATE,
+        sleeper=lambda _s: None,
+        jitter=None,
+    )
+    assert repaired.requests == 0
+    assert repaired.bronze_repaired == 4
+    rows = store2.read_bronze("srct", "odds_1x2d")
+    assert {r["fetched_at"] for r in rows} == {seen_at}
+    for row in rows:  # 逐行=各自 raw 工件的原抓取时刻
+        assert row["fetched_at"] == store2.raw_fetched_at(
+            "srct", "odds_1x2d", str(row["sid"])
+        )
+    store2.close()

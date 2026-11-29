@@ -1676,7 +1676,11 @@ def _handle_cached(
             )
         return
     page = store.read_raw(SRCT_PROVIDER, dataset, key, ext=ext)
-    if _bronze_append(store, dataset, parse, key, page, utc_now_iso(), stats):
+    # 补写行的 fetched_at=raw 台账原抓取时刻（observed_at 语义：页是当时看到
+    # 的；盖补写时刻会把观测时间错档到补写夜）。raw 在缓存=台账行必在，
+    # 缺席才回退当前时刻
+    fetched_at = store.raw_fetched_at(SRCT_PROVIDER, dataset, key) or utc_now_iso()
+    if _bronze_append(store, dataset, parse, key, page, fetched_at, stats):
         stats.bronze_repaired += 1
 
 

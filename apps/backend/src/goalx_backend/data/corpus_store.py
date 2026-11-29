@@ -740,6 +740,21 @@ class CorpusStore:
         )
         return None if row is None else str(row["sha256"])
 
+    def raw_fetched_at(self, provider: str, dataset: str, key: str) -> str | None:
+        """Checkpoint 中该工件的原抓取时刻（无记录 None；补写 bronze 的时刻源）。"""
+        row = (
+            self._checkpoint()
+            .execute(
+                """
+            SELECT fetched_at FROM raw_artifacts
+            WHERE provider=? AND dataset=? AND key=?
+            """,
+                (provider, dataset, key),
+            )
+            .fetchone()
+        )
+        return None if row is None else str(row["fetched_at"])
+
     def verify_raw(
         self, provider: str, dataset: str, key: str, *, ext: str = ""
     ) -> bool:
@@ -1140,6 +1155,13 @@ class CorpusStore:
             .fetchone()
         )
         return dict(row) if row is not None else None
+
+    def shift_matches_out_of_scope(self) -> list[dict[str, object]]:
+        """当期班建档中判为非 CorpusScope 的行（in_scope=0；范围重评扫描入口）。"""
+        rows = self._checkpoint().execute(
+            "SELECT * FROM srct_shift_matches WHERE in_scope=0"
+        )
+        return [dict(row) for row in rows]
 
     def record_night_summary(self, row: Mapping[str, object]) -> None:
         """落一夜摘要行（键 = _NIGHT_SUMMARY_COLUMNS；晨检口径）。"""
