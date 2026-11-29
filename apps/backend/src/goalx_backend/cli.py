@@ -180,6 +180,7 @@ from goalx_backend.tasks import (
     clubelo_elo_for_team,
     core15_coverage_audit,
     corpus_anchor,
+    draw_results_publish_time_audit,
     jc_silver_next_run_at,
     mapping_audit,
     mapping_sync,
@@ -2911,6 +2912,33 @@ def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_draw_results_publish_time(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """DrawResult 源发布时刻证据提取（票 05；只读试跑）：回显汇总，逐键落盘。"""
+    report = draw_results_publish_time_audit(settings=settings)
+    rows = cast("list[dict[str, object]]", report.pop("rows"))
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(
+                {**report, "rows": rows}, ensure_ascii=False, indent=2, default=str
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    sys.stdout.write(
+        json.dumps(
+            {**report, "row_count": len(rows)},
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+        + "\n"
+    )
+
+
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
     """冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。"""
     report = baseline_replay_audit(
@@ -4097,6 +4125,11 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     core15.add_argument(
         "--skip-raw", action="store_true", help="不重解析归档日页(不扫非完赛成员)"
     )
+    dpt = sub.add_parser(
+        "draw-results-publish-time",
+        help="DrawResult 源发布时刻证据提取(票 05;只读试跑):各来源可取数与精度分布",
+    )
+    dpt.add_argument("--out", help="完整报告含逐键拟回填值落盘路径(JSON)")
     otime = sub.add_parser(
         "srct-odds-time-audit",
         help="源T 欧赔时点审计(只读):距开球异常远的变价事件与下游暴露面",
@@ -4714,6 +4747,7 @@ def main(argv: list[str] | None = None) -> int:
         "identity-closure": _cmd_identity_closure,
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
         "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
+        "draw-results-publish-time": lambda: _cmd_draw_results_publish_time(args),
         "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
         "jc-menu": lambda: _cmd_jc_menu(args),
         "jc-menu-baseline": lambda: _cmd_jc_menu_baseline(args),

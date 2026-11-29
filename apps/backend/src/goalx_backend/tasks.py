@@ -78,6 +78,7 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import (
     clubelo,
     coverage_reads,
+    draw_publish,
     elo_silver,
     fdhist,
     guardian,
@@ -1302,6 +1303,36 @@ def draw_results_sync() -> dict[str, object]:
         "uniform": asdict(stats),
         "uniform_reconcile": reconcile.stats_dict(rec),
         "accuracy": asdict(accuracy_stats),
+    }
+
+
+def draw_results_publish_time_audit(
+    *, settings: Settings | None = None
+) -> dict[str, Any]:
+    """
+    DrawResult 源发布时刻只读试跑（quant-data-repair 票 05；零外呼、零写入）。
+
+    逐条按官方 MatchCode 对齐证据并提取（见 data/ingest/draw_publish.py）：各来源
+    能取到源发布时刻的条数与精度分布入汇总，逐键「库内现值 / 拟回填值」随报告
+    落盘——回填（``--apply``）前的证据，也是回填时复核的同一份输入。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        items = draw_publish.audit_publish_times(
+            conn, store, draw_publish.load_draw_results(conn)
+        )
+        report = draw_publish.summarize_publish_times(items)
+        report["schema_version"] = current_version(conn)
+    finally:
+        conn.close()
+        store.close()
+    return {
+        "snapshot_at": utc_now_iso(),
+        "apply": False,
+        **report,
+        "rows": items,
     }
 
 
