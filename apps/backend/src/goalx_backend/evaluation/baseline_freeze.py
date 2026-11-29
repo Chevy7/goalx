@@ -550,6 +550,20 @@ def snapshot_rows(
     return conn.execute(sql + " ORDER BY cutoff_at, fixture_id", params).fetchall()
 
 
+def snapshots_for_sids(conn: sqlite3.Connection, sids: set[str]) -> list[sqlite3.Row]:
+    """证据里引用了这些源T sid 的冻结行（时点审计的下游暴露面；空集=空）。"""
+    if not sids:
+        return []
+    sql = (
+        "SELECT business_date, anchor_label, fixture_id, cutoff_at"
+        " FROM market_baseline_snapshots"
+        " WHERE source = 'eu_consensus' AND market = 'had'"
+        " AND json_extract(evidence, '$.sid') IN (SELECT value FROM json_each(?))"
+        " ORDER BY cutoff_at, fixture_id"
+    )
+    return conn.execute(sql, (json.dumps(sorted(sids)),)).fetchall()
+
+
 def replay_audit(
     conn: sqlite3.Connection,
     *,

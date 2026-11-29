@@ -87,6 +87,7 @@ from goalx_backend.data.ingest import (
     srct_asof,
     srct_market,
     srct_night,
+    srct_odds,
     srct_prematch,
     srct_remat,
     srct_results,
@@ -121,6 +122,9 @@ from goalx_backend.evaluation import (
 )
 from goalx_backend.evaluation import baseline_freeze as baseline_freeze_mod
 from goalx_backend.evaluation import clv as clv_mod
+from goalx_backend.evaluation import (
+    odds_time_audit as ota_mod,
+)
 from goalx_backend.evaluation.baseline_freeze import (
     anchor_label_at,
     effective_cutoff,
@@ -3484,6 +3488,60 @@ def core15_coverage_audit(
         duck_con.close()
         store.close()
         rconn.close()
+
+
+def odds_time_audit(
+    *,
+    min_days: int = ota_mod.DEFAULT_MIN_DAYS,
+    replay: bool = False,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    源T 欧赔时点审计（quant-data-repair 票 01/04，只读）。
+
+    Silver 里距开球超过 ``min_days`` 天的事件逐 sid 列出，点名下游暴露面（冻结
+    基准行、Gold 特征行与各自数据集版本）。``replay`` 再把这些 sid 的现行 bronze
+    信封按当前转换重算一遍（一次 bronze 全文件扫），对照修复前后的远期行数。
+    """
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    store = CorpusStore(resolved.corpus_root)
+    duck_con = corpus_duckdb.connect(resolved)
+    try:
+        odds_meta = publications.dataset_meta(
+            store, srct.SRCT_PROVIDER, srct_odds.ODDS_DATASET
+        )
+        gmeta = ota_mod.gold_meta(store)
+        outliers = ota_mod.silver_outliers(duck_con, min_days=min_days)
+        sids = {row.sid for row in outliers}
+        kickoffs = ota_mod.kickoff_ms_by_sid(duck_con, sids)
+        digests = cast("dict[str, Any]", gmeta.get("input_digests", {}))
+        report = ota_mod.OddsTimeAudit(
+            snapshot_at=utc_now_iso(),
+            min_days=min_days,
+            silver_version=str(odds_meta.get("silver_version", "")),
+            silver_built_at=str(odds_meta.get("built_at", "")),
+            outliers=outliers,
+            downstream={
+                "baseline_rows": [
+                    dict(row)
+                    for row in baseline_freeze_mod.snapshots_for_sids(conn, sids)
+                ],
+                "gold_rows": ota_mod.gold_rows_for_sids(duck_con, sids),
+                "gold_built_at": gmeta.get("built_at"),
+                "gold_odds_input_digest": digests.get(
+                    f"{srct.SRCT_PROVIDER}/{srct_odds.ODDS_DATASET}"
+                ),
+                "not_affected": ["jc_sp_change_event", "jc_hhad_close"],
+            },
+        )
+        if replay and sids:
+            report.replay = ota_mod.replay_outlier(store, sids, kickoffs)
+        return report.to_dict()
+    finally:
+        duck_con.close()
+        store.close()
+        conn.close()
 
 
 def _catalog_identity(

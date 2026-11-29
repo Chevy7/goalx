@@ -178,6 +178,7 @@ from goalx_backend.tasks import (
     corpus_anchor,
     mapping_audit,
     mapping_sync,
+    odds_time_audit,
     six_axes_derive,
     six_axes_report,
     srct_tenure_coach_replay,
@@ -2692,6 +2693,48 @@ def _cmd_identity_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_srct_odds_time_audit(args: argparse.Namespace) -> None:
+    """源T 欧赔时点审计（quant-data-repair 票 01/04；只读）：远期事件与下游暴露。"""
+    report = odds_time_audit(min_days=args.min_days, replay=args.replay)
+    replay = report.pop("replay", {})
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(
+                {**report, "replay": replay}, ensure_ascii=False, indent=2, default=str
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    summary = {
+        key: report[key]
+        for key in (
+            "snapshot_at",
+            "min_days",
+            "silver_version",
+            "silver_built_at",
+            "outlier_sids",
+            "outlier_rows",
+        )
+    }
+    summary["by_market"] = dict(
+        sorted(Counter(row["market"] for row in report["outliers"]).items())
+    )
+    summary["downstream"] = {
+        key: (len(value) if key == "baseline_rows" else value)
+        for key, value in report["downstream"].items()
+    }
+    if replay:
+        summary["replay"] = {
+            "sids": len(replay),
+            "far_rows_after": sum(c["far_rows"] for c in replay.values()),
+            "post_kickoff_rows_after": sum(
+                c["post_kickoff_rows"] for c in replay.values()
+            ),
+            "undated_rows_after": sum(c["undated_rows"] for c in replay.values()),
+        }
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
     """15 项赛事硬验收审计（quant-data-repair；只读）：三个分母与逐键去向。"""
     report = core15_coverage_audit(skip_raw=args.skip_raw)
@@ -3841,6 +3884,13 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     core15.add_argument(
         "--skip-raw", action="store_true", help="不重解析归档日页(不扫非完赛成员)"
     )
+    otime = sub.add_parser(
+        "srct-odds-time-audit",
+        help="源T 欧赔时点审计(只读):距开球异常远的变价事件与下游暴露面",
+    )
+    otime.add_argument("--min-days", type=int, default=300, help="距开球天数阈值")
+    otime.add_argument("--replay", action="store_true", help="再按当前转换重放这些 sid")
+    otime.add_argument("--out", help="完整报告落盘路径(JSON)")
     irecompute = sub.add_parser(
         "identity-recompute",
         help="期末隔离全量复算(续修批 3):快照上强制全量重建+逐ID对账",
@@ -4380,6 +4430,7 @@ def main(argv: list[str] | None = None) -> int:
         "identity-closure": _cmd_identity_closure,
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
         "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
+        "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
         "identity-recompute": lambda: _cmd_identity_recompute(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,
