@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from pathlib import Path
 from typing import Literal, cast
 
 import httpx
@@ -2253,13 +2254,47 @@ RecollectOutcome = Literal[
     "content_error",  # 伪 200/坏体（缺 game 数组）
     "http_error",  # 重试耗尽（raw 未落）
     "yielded",  # 预算触顶/连败熔断让位（请求未发）
-    "skipped",  # 当日核取键已在（不覆写）
+    "resumed",  # 崩溃窗续写：raw 已落而 bronze 缺 → 零请求补写（原抓取时刻）
+    "skipped",  # 当日键已在：bronze 已含该键，或空页/坏体按设计只留 raw
 ]
+
+#: skipped 的两种来由（RecollectResult.detail；空串=本次有动作）
+_DETAIL_RAW_ONLY_NO_CONTENT = "raw_only_no_content"
+_DETAIL_BRONZE_REPAIRED = "bronze_repaired_from_raw"
 
 
 def recheck_key(sid: str, day: str) -> str:
     """定向核取 raw 键：``{sid}@recheck-<YYYYMMDD>``（day=北京当日）。"""
     return f"{sid}@recheck-{day}"
+
+
+def recollect_sids_from_census(path: Path, classes: set[str]) -> list[str]:
+    """
+    原件普查产物 → 核取清单（票 05：空页/仅摘要的定向核取母体）。
+
+    普查行形状同 ``core15-raw-audit.jsonl``（``{"sid", "league", "state",
+    "raw_key"}``）：按 ``state`` 分类名取 sid，去重后按数值序——确定、可重跑。
+    要的分类在普查里零命中即抛 ValueError 并列出实有分类与条数：拼错的分类名
+    不让清单静默变空（空清单跑完全是零请求，看着像「已核取」）。
+    """
+    available: Counter[str] = Counter()
+    picked: set[str] = set()
+    with path.open(encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            row = cast("dict[str, object]", json.loads(line))
+            state = str(row.get("state") or "")
+            available[state] += 1
+            if state in classes and row.get("sid") is not None:
+                picked.add(str(row["sid"]))
+    missing = sorted(classes - set(available))
+    if missing:
+        raise ValueError(
+            f"普查 {path.name} 无这些分类: {missing}；"
+            f"实有: {dict(sorted(available.items()))}"
+        )
+    return sorted(picked, key=lambda sid: (len(sid), sid))
 
 
 @dataclass(frozen=True)
@@ -2283,6 +2318,15 @@ class RecollectReport:
     requests: int = 0
     stopped: str | None = None  # 预算/熔断让位原因；None=清单跑完
     results: list[RecollectResult] = field(default_factory=list)
+
+
+def _content_outcome(payload: dict[str, object]) -> RecollectOutcome | None:
+    """有内容页的落盘类别（ok/summary_only）；空页 None（只留 raw，不写 bronze）。"""
+    games = cast("list[object]", payload.get("game") or [])
+    details = cast("list[object]", payload.get("game_detail") or [])
+    if not games and not details:
+        return None
+    return "ok" if details else "summary_only"
 
 
 def _recollect_page(
@@ -2316,11 +2360,10 @@ def _recollect_page(
             bytes=len(page),
             detail=str(exc)[:120],
         )
-    games = cast("list[object]", payload.get("game") or [])
-    details = cast("list[object]", payload.get("game_detail") or [])
+    content = _content_outcome(payload)
     outcome: RecollectOutcome = "empty"
-    if games or details:
-        outcome = "ok" if details else "summary_only"
+    if content is not None:
+        outcome = content
         store.append_bronze(
             SRCT_PROVIDER,
             ODDS_DATASET,
@@ -2331,8 +2374,84 @@ def _recollect_page(
         key=key,
         outcome=outcome,
         bytes=len(page),
-        game_detail_rows=len(details),
+        game_detail_rows=len(cast("list[object]", payload.get("game_detail") or [])),
     )
+
+
+def _bronze_raw_shas(store: CorpusStore, sids: set[str]) -> set[str]:
+    """这些 sid 的现行 bronze 信封指向的 raw_sha 集（一次流式扫，内存=命中信封）。"""
+    return {
+        str(env["raw_sha"])
+        for env in silver.iter_bronze_envelopes_for_sids(
+            store, SRCT_PROVIDER, ODDS_DATASET, BRONZE_VERSIONS[ODDS_DATASET], sids
+        )
+    }
+
+
+def _recollect_held(
+    store: CorpusStore,
+    spec: _EndpointSpec,
+    held: dict[int, tuple[str, str, bytes]],
+) -> dict[int, RecollectResult]:
+    """
+    当日键 raw 已在的 sid → 结果（零请求）。``held``：清单下标 → (sid, 键, 页字节)。
+
+    跳过与否看 **bronze 是否已含该键**，不看 raw 在不在：raw 落盘与 bronze
+    追加之间崩溃留下的页，这里重解析后续写，行 fetched_at 取台账原抓取时刻
+    （不盖补写时钟）。归属按 raw_sha 判——同 sid 的缺陷原件行（另一个
+    raw_sha）不算核取键已落。空页/坏体按设计只留 raw，照旧 skipped。
+    """
+    out: dict[int, RecollectResult] = {}
+    content: dict[int, dict[str, object]] = {}
+    for index, (sid, key, page) in held.items():
+        try:
+            payload = spec.parse(page)
+        except SrctContentError:
+            outcome: RecollectOutcome | None = None
+        else:
+            outcome = _content_outcome(payload)
+            if outcome is not None:
+                content[index] = payload
+        if outcome is None:
+            out[index] = RecollectResult(
+                sid=sid, key=key, outcome="skipped", detail=_DETAIL_RAW_ONLY_NO_CONTENT
+            )
+    wanted = {held[index][0] for index in content}
+    in_bronze = _bronze_raw_shas(store, wanted) if wanted else set()
+    written: set[str] = set()  # 同 sid 在清单里重复出现：只续写一次
+    for index in sorted(content):
+        sid, key, page = held[index]
+        payload = content[index]
+        sha = _page_sha(page)
+        if sha in in_bronze or sha in written:
+            out[index] = RecollectResult(sid=sid, key=key, outcome="skipped")
+            continue
+        written.add(sha)
+        store.append_bronze(
+            SRCT_PROVIDER,
+            ODDS_DATASET,
+            [
+                _bronze_row(
+                    sid,
+                    ODDS_DATASET,
+                    sha,
+                    store.raw_fetched_at(SRCT_PROVIDER, ODDS_DATASET, key)
+                    or utc_now_iso(),
+                    payload,
+                )
+            ],
+        )
+        out[index] = RecollectResult(
+            sid=sid,
+            key=key,
+            outcome="resumed",
+            bytes=len(page),
+            game_detail_rows=len(
+                cast("list[object]", payload.get("game_detail") or [])
+            ),
+            detail=_DETAIL_BRONZE_REPAIRED,
+        )
+    return out
 
 
 def recollect_odds(  # noqa: PLR0913 接缝与 collect_day 同集（防封/预算/测试）
@@ -2352,14 +2471,18 @@ def recollect_odds(  # noqa: PLR0913 接缝与 collect_day 同集（防封/预�
     定向核取（spec 票 05）：对给定 sid 重新请求 1X2 欧赔页。
 
     **不覆盖**既有 ``{sid}``/``{sid}@open`` 键——以新键
-    ``{sid}@recheck-<YYYYMMDD>``（北京当日）落 raw，同日重跑键在场即跳过。
-    bronze 行 sid 仍为裸 sid（拍键惯例）：silver latest-per-sid 后行胜出，
-    核取到的完整轨迹自然接管缺陷原件（下次 remat 生效；增量按 raw 键剥
-    后缀归 sid）。空页/坏体只留 raw 不写 bronze（见 ``_recollect_page``）。
+    ``{sid}@recheck-<YYYYMMDD>``（北京当日）落 raw。bronze 行 sid 仍为裸 sid
+    （拍键惯例）：silver latest-per-sid 后行胜出，核取到的完整轨迹自然接管
+    缺陷原件（下次 remat 生效；增量按 raw 键剥后缀归 sid）。空页/坏体只留
+    raw 不写 bronze（见 ``_recollect_page``）。
+
+    同日重跑可重入：跳过与否看 bronze 是否已含当日键（见 ``_recollect_held``）
+    ——raw 已落而 bronze 未写（崩溃窗）的页零请求续写，不等到次日换键。
 
     逐 sid 结果：ok（解析出 gameDetail 行）/ summary_only（仅初盘摘要行）/
     empty（空页）/ content_error（伪 200 坏体）/ http_error（重试耗尽）/
-    yielded（预算触顶或连败熔断让位，请求未发）/ skipped（当日键已在）。
+    yielded（预算触顶或连败熔断让位，请求未发）/ resumed（崩溃窗续写）/
+    skipped（当日键已在且无需动作）。
 
     防封与夜班同口径（闸门滑窗 + 抖动 + 指数退避重试）。budget 缺省不设
     （有界清单）；注入后与夜班同一护栏语义——预算触顶/连败熔断即停，其后
@@ -2386,10 +2509,15 @@ def recollect_odds(  # noqa: PLR0913 接缝与 collect_day 同集（防封/预�
             for s in sids[start:]
         )
 
+    held: dict[int, tuple[str, str, bytes]] = {}  # 清单下标 → (sid, 当日键, 页字节)
     for index, sid in enumerate(sids):
         key = recheck_key(sid, day)
         if store.has(SRCT_PROVIDER, ODDS_DATASET, key):
-            results.append(RecollectResult(sid=sid, key=key, outcome="skipped"))
+            held[index] = (
+                sid,
+                key,
+                store.read_raw(SRCT_PROVIDER, ODDS_DATASET, key, ext=spec.ext),
+            )
             continue
         try:
             page, wire, error = _attempt_fetch(spec, sid, limiter, sleep_fn, budget)
@@ -2409,6 +2537,9 @@ def recollect_odds(  # noqa: PLR0913 接缝与 collect_day 同集（防封/预�
         except NightStop as stop:  # 熔断：本场结果已记，其后让位
             _yield(index + 1, stop.reason)
             break
+    if held:
+        for index, result in _recollect_held(store, spec, held).items():
+            results.insert(index, result)
     tally = Counter(r.outcome for r in results)
     logger.info(
         "srct 核取（{}）：{} sid，请求 {}，{}{}",

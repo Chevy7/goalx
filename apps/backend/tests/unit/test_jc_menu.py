@@ -751,6 +751,8 @@ def test_cli_menu_baseline_and_recollect_dry_run(
     cli._cmd_srct_odds_recollect(
         argparse.Namespace(
             sids_file=str(sids_file),
+            from_census=None,
+            classes=None,
             reason="空页复核",
             apply=False,
             request_cap=10,

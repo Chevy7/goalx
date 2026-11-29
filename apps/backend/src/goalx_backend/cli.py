@@ -2784,6 +2784,28 @@ def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
     _write_json(report, args.out)
 
 
+def _recollect_sids(args: argparse.Namespace) -> tuple[list[str], dict[str, object]]:
+    """核取清单来源二选一：``--sids-file`` 逐行 / ``--from-census`` 按分类名筛。"""
+    if bool(args.sids_file) == bool(args.from_census):
+        raise SystemExit(
+            "srct-odds-recollect：--sids-file 与 --from-census 必须且只能给一个"
+        )
+    if args.sids_file:
+        sids = [
+            line.strip()
+            for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        return sids, {}
+    classes = {name.strip() for name in (args.classes or "").split(",") if name.strip()}
+    if not classes:
+        raise SystemExit("srct-odds-recollect：--from-census 须配 --classes 分类名")
+    return srct.recollect_sids_from_census(Path(args.from_census), classes), {
+        "census": args.from_census,
+        "classes": sorted(classes),
+    }
+
+
 def _cmd_srct_odds_recollect(
     args: argparse.Namespace,
     *,
@@ -2793,14 +2815,11 @@ def _cmd_srct_odds_recollect(
     """源T 1X2 欧赔定向核取（票 05）：空页/仅摘要原件的重取，留痕不覆盖。"""
     resolved = settings if settings is not None else get_settings()
     budget = srct.NightBudget(request_cap=args.request_cap)
-    sids = [
-        line.strip()
-        for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.startswith("#")
-    ]
+    sids, origin = _recollect_sids(args)
     if not args.apply:
         text = json.dumps(
-            {"sids": sids, "apply": False, "reason": args.reason}, ensure_ascii=False
+            {"sids": sids, "apply": False, "reason": args.reason, **origin},
+            ensure_ascii=False,
         )
         sys.stdout.write(text + "\n")
         return
@@ -4118,7 +4137,17 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     orecollect = sub.add_parser(
         "srct-odds-recollect", help="源T 1X2 欧赔定向核取(留痕)"
     )
-    orecollect.add_argument("--sids-file", required=True, help="每行一个 sid")
+    orecollect.add_argument(
+        "--sids-file", help="每行一个 sid（与 --from-census 二选一）"
+    )
+    orecollect.add_argument(
+        "--from-census",
+        help="原件普查产物(JSONL：sid/state 逐行)替代 --sids-file",
+    )
+    orecollect.add_argument(
+        "--classes",
+        help="--from-census 的分类名(逗号分隔，如 empty_page,summary_only)",
+    )
     orecollect.add_argument("--reason", required=True, help="核取原因(入账)")
     orecollect.add_argument(
         "--apply", action="store_true", help="不带=只列清单不发请求"

@@ -2446,6 +2446,254 @@ def test_recollect_odds_unconfigured_odds_endpoint_raises(tmp_path: Path) -> Non
     store.close()
 
 
+def test_recollect_sids_from_census_filters_states_deterministic(
+    tmp_path: Path,
+) -> None:
+    """普查产物按分类名取 sid：去重、数值序（确定可重跑）；拼错的分类名零命中即抛
+    并列出实有分类。"""
+    census = tmp_path / "core15-raw-audit.jsonl"
+    rows = [
+        {
+            "sid": "1131047",
+            "league": "荷甲",
+            "state": "empty_page",
+            "raw_key": "1131047",
+        },
+        {
+            "sid": "1131009",
+            "league": "荷甲",
+            "state": "empty_page",
+            "raw_key": "1131009",
+        },
+        {
+            "sid": "2419571",
+            "league": "意甲",
+            "state": "summary_only",
+            "raw_key": "2419571",
+        },
+        {
+            "sid": "1155429",
+            "league": "土超",
+            "state": "legacy_four_cols_pre_nominal_stop",
+            "raw_key": "1155429",
+        },
+        {
+            "sid": "1131047",
+            "league": "荷甲",
+            "state": "empty_page",
+            "raw_key": "1131047",
+        },
+    ]
+    census.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    assert srct.recollect_sids_from_census(census, {"empty_page"}) == [
+        "1131009",
+        "1131047",
+    ]
+    assert srct.recollect_sids_from_census(census, {"empty_page", "summary_only"}) == [
+        "1131009",
+        "1131047",
+        "2419571",
+    ]
+    with pytest.raises(ValueError, match="实有") as caught:
+        srct.recollect_sids_from_census(census, {"empty_page", "no_registered_raw"})
+    assert "'summary_only': 1" in str(caught.value)
+
+
+def test_cli_recollect_from_census_dry_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CLI ``--from-census --classes`` 只读试跑回显清单与来源；清单来源二选一。"""
+    import argparse
+
+    from goalx_backend import cli
+
+    census = tmp_path / "census.jsonl"
+    census.write_text(
+        '{"sid": "1131009", "state": "empty_page"}\n'
+        '{"sid": "2419571", "state": "summary_only"}\n'
+        '{"sid": "1155429", "state": "legacy_four_cols_pre_nominal_stop"}\n',
+        encoding="utf-8",
+    )
+    settings = _settings(tmp_path)
+    cli._cmd_srct_odds_recollect(
+        argparse.Namespace(
+            sids_file=None,
+            from_census=str(census),
+            classes="summary_only, empty_page",
+            reason="空页/仅摘要核取",
+            apply=False,
+            request_cap=10,
+            out=None,
+        ),
+        settings=settings,
+    )
+    listing = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert listing == {
+        "sids": ["1131009", "2419571"],
+        "apply": False,
+        "reason": "空页/仅摘要核取",
+        "census": str(census),
+        "classes": ["empty_page", "summary_only"],
+    }
+    with pytest.raises(SystemExit, match="只能给一个"):
+        cli._cmd_srct_odds_recollect(
+            argparse.Namespace(
+                sids_file=None,
+                from_census=None,
+                classes="empty_page",
+                reason="x",
+                apply=False,
+                request_cap=10,
+                out=None,
+            ),
+            settings=settings,
+        )
+    parser = cli.build_parser()
+    parsed = parser.parse_args(
+        [
+            "srct-odds-recollect",
+            "--from-census",
+            str(census),
+            "--classes",
+            "empty_page",
+            "--reason",
+            "r",
+        ]
+    )
+    assert (parsed.sids_file, parsed.from_census, parsed.classes) == (
+        None,
+        str(census),
+        "empty_page",
+    )
+
+
+class _FrozenDatetime(datetime):
+    """钉死核取键日期（崩溃窗测试要先于被测调用落 raw，键日期须确定）。"""
+
+    fixed = datetime(2026, 11, 30, 12, 0, tzinfo=srct._RECHECK_TZ)
+
+    @classmethod
+    def now(cls, tz: datetime.tzinfo | None = None, /) -> datetime:  # type: ignore[override]
+        return cls.fixed if tz is not None else cls.fixed.replace(tzinfo=None)
+
+
+def _ingest_recheck_raw_only(
+    store: CorpusStore, key: str, body: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模拟崩在 raw 落盘之后、bronze 追加之前（台账时刻=冻结钟）。"""
+    from goalx_backend.data import corpus_store
+
+    with monkeypatch.context() as seeded:
+        seeded.setattr(corpus_store, "utc_now_iso", lambda: CRASH_FETCHED_AT)
+        store.ingest_raw("srct", "odds_1x2d", key, body, ext=".js")
+
+
+CRASH_FETCHED_AT = "2026-10-06T17:35:12+00:00"
+
+
+def test_recollect_odds_resumes_bronze_after_crash_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """崩溃窗（raw 已落、bronze 未写）同日重跑可重入：零请求续写 bronze，
+    fetched_at=台账原抓取时刻；再跑该键已含于 bronze → skipped 零追加。"""
+    monkeypatch.setattr(srct, "datetime", _FrozenDatetime)
+    sid = "920001"
+    seen, routes = _transport_spy()
+    routes[f"odds:{sid}"] = httpx.Response(200, content=SAMPLE_ODDS_JS.encode("utf-8"))
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    key = srct.recheck_key(sid, _FrozenDatetime.fixed.strftime("%Y%m%d"))
+    _ingest_recheck_raw_only(store, key, SAMPLE_ODDS_JS.encode("utf-8"), monkeypatch)
+    store.close()
+
+    report, store = _recollect(tmp_path, seen, routes, [sid], reason="崩溃窗续写")
+    assert report.requests == 0
+    assert seen == []
+    assert report.results == [
+        srct.RecollectResult(
+            sid=sid,
+            key=key,
+            outcome="resumed",
+            bytes=len(SAMPLE_ODDS_JS.encode("utf-8")),
+            game_detail_rows=1,
+            detail="bronze_repaired_from_raw",
+        )
+    ]
+    rows = store.read_bronze("srct", "odds_1x2d")
+    assert len(rows) == 1
+    assert rows[0]["fetched_at"] == CRASH_FETCHED_AT  # 原抓取时刻，不盖补写时钟
+    assert rows[0]["raw_sha"] == store.raw_sha("srct", "odds_1x2d", key)
+    assert rows[0]["payload"]["game_detail"]  # type: ignore[index]
+    # 再跑：键已含于 bronze → skipped（零请求、零追加）
+    again, _store = _recollect(tmp_path, seen, routes, [sid], reason="崩溃窗续写")
+    assert [r.outcome for r in again.results] == ["skipped"]
+    assert again.requests == 0
+    assert seen == []
+    assert len(store.read_bronze("srct", "odds_1x2d")) == 1
+    store.close()
+
+
+def test_recollect_odds_raw_only_empty_page_stays_without_bronze(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """raw 在的空页（按设计只留 raw）同日重跑仍是 skipped：零请求、不扫出 bronze 行。"""
+    monkeypatch.setattr(srct, "datetime", _FrozenDatetime)
+    sid = "920002"
+    seen, routes = _transport_spy()
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    key = srct.recheck_key(sid, _FrozenDatetime.fixed.strftime("%Y%m%d"))
+    _ingest_recheck_raw_only(store, key, ODDS_EMPTY_JS, monkeypatch)
+    store.close()
+    report, store = _recollect(tmp_path, seen, routes, [sid], reason="空页复核")
+    assert [r.outcome for r in report.results] == ["skipped"]
+    assert report.results[0].detail == "raw_only_no_content"
+    assert report.requests == 0
+    assert seen == []
+    assert store.read_bronze("srct", "odds_1x2d") == []
+    store.close()
+
+
+def test_recollect_odds_resume_keyed_by_raw_sha_not_sid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """bronze 归属按 raw_sha 判：同 sid 已有缺陷原件行（空页，另一个 raw_sha）
+    不算核取键已落——核取页仍续写；清单里重复 sid 只写一行。"""
+    monkeypatch.setattr(srct, "datetime", _FrozenDatetime)
+    sid = "920003"
+    seen, routes = _transport_spy()
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    store.ingest_raw("srct", "odds_1x2d", sid, ODDS_EMPTY_JS, ext=".js")
+    store.append_bronze(
+        "srct",
+        "odds_1x2d",
+        [
+            _bronze_row_of(
+                store,
+                sid,
+                srct.parse_odds_page(ODDS_EMPTY_JS),
+                "2026-10-06T17:00:00+00:00",
+            )
+        ],
+    )
+    key = srct.recheck_key(sid, _FrozenDatetime.fixed.strftime("%Y%m%d"))
+    _ingest_recheck_raw_only(store, key, SAMPLE_ODDS_JS.encode("utf-8"), monkeypatch)
+    store.close()
+    report, store = _recollect(tmp_path, seen, routes, [sid, sid], reason="崩溃窗续写")
+    assert [r.outcome for r in report.results] == ["resumed", "skipped"]
+    assert report.requests == 0
+    rows = store.read_bronze("srct", "odds_1x2d")
+    assert [r["raw_sha"] for r in rows] == [
+        store.raw_sha("srct", "odds_1x2d", sid),
+        store.raw_sha("srct", "odds_1x2d", key),
+    ]
+    store.close()
+
+
 def test_cached_raw_bronze_repair_uses_ledger_fetch_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
