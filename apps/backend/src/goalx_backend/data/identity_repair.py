@@ -567,6 +567,13 @@ _ORIENTATION_CONFLICT_EVIDENCE = (
     "拒施：名字同向且非对称比分相符——名字与赛果都否认换向，多为 subject 录错）"
 )
 
+#: 开球纪元门待裁的出证（队列 league_free_epoch_review 族 evidence 字段）
+_LEAGUE_FREE_EPOCH_EVIDENCE = (
+    "身份面 jc_srct_catalog.meta.epoch_conflict（league_free 兜底被开球纪元门"
+    f"拦下：唯一候选的开球日距末次变价超过 {jsi.LEAGUE_FREE_MAX_DRIFT_DAYS} 天，"
+    "不在正常的停售→开球关系内——跨赛事链接待逐项核）"
+)
+
 
 def _pool_name_norm(name: str) -> str:
     """抹掉名字里的空白与标点（研究脚本 pool_census.py 的 norm；路径见本节头注）。"""
@@ -797,6 +804,39 @@ def _orientation_conflict(
     }
 
 
+def _league_free_epoch_rows(rconn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """开球纪元门拦下的行（ambiguous ∧ cause=league_free_epoch_conflict）。"""
+    return rconn.execute(
+        """
+        SELECT jc_match_id, league_jc, last_change_date, meta
+        FROM jc_srct_catalog
+        WHERE status = ? AND cause = ?
+        ORDER BY jc_match_id
+        """,
+        (jsi.STATUS_AMBIGUOUS, jsi.CAUSE_LEAGUE_FREE_EPOCH_CONFLICT),
+    ).fetchall()
+
+
+def _league_free_epoch_item(row: sqlite3.Row) -> dict[str, Any]:
+    """
+    开球纪元门条目：被拦的官方 ID 与候选的源T 联赛/开球日/位移。
+
+    证据取自物化写进的 ``meta.epoch_conflict``（队列不必回查 universe）；
+    老面没有该键时退回裸候选 sid。
+    """
+    meta: dict[str, Any] = json.loads(str(row["meta"]) or "{}")
+    candidates: list[dict[str, Any]] = meta.get("epoch_conflict") or [
+        {"sid": sid} for sid in meta.get("candidates", ())
+    ]
+    return {
+        "subject": str(row["jc_match_id"]),
+        "league_jc": row["league_jc"],
+        "last_change_date": row["last_change_date"],
+        "candidates": candidates,
+        "evidence": _LEAGUE_FREE_EPOCH_EVIDENCE,
+    }
+
+
 def adjudication_queue(
     rconn: sqlite3.Connection, pool_orders: PoolOrders | None = None
 ) -> dict[str, Any]:
@@ -814,13 +854,20 @@ def adjudication_queue(
     才评方向：结算冲突族每条带 ``pool_order``，名单反序且未裁的已链场另成
     ``direction_candidates`` 族——只读出证，不换向；它的摘除口径只认方向族
     生效行与**动链**的链裁决（:func:`_direction_is_decided`），比既有三族
-    窄一档。不给时输出仍是旧五个键、不评方向；与名单序接入前的差别只有
-    已裁项不再被别族行遮蔽后复现这一处。
+    窄一档。不给时输出仍是旧五键加 ``league_free_epoch_review``、不评方向；
+    与名单序接入前的差别只有已裁项不再被别族行遮蔽后复现这一处。
 
     给了名单序另出只读族 ``orientation_conflicts``：身份面里
     ``meta.orientation_conflict`` 为真的已链行——对它落的方向 confirm 被物化
     拒施（名字同向且非对称比分相符），裁决没生效。不入摘除口径：行上旗在
     就在（链撤了、或裁决撤回并重建后才离开），不「裁了就消失」。
+
+    ``league_free_epoch_review``（恒在，与名单序无关）：开球纪元门拦下的
+    行——league_free 兜底的唯一候选开球日距末次变价超过
+    ``LEAGUE_FREE_MAX_DRIFT_DAYS`` 天，物化不落链（ambiguous +
+    ``league_free_epoch_conflict``）。只读列出候选的源T 联赛/开球日/位移，
+    供人工裁决（确认同场=``catalog_link`` force_link 到该 sid，否则
+    confirm/defer 记账）；摘除口径同既有三族（链裁决是各族共解）。
     """
     active = jsi.load_active_adjudications_by_kind(rconn)
 
@@ -882,11 +929,17 @@ def adjudication_queue(
         for item in XG_PENDING_SUBJECTS
         if not _is_decided(active, item["subject"], item["kind"])
     ]
+    league_free_epoch = [
+        _league_free_epoch_item(row)
+        for row in _league_free_epoch_rows(rconn)
+        if not _is_decided(active, str(row["jc_match_id"]))
+    ]
     queue: dict[str, Any] = {
         "generated_at": utc_now_iso(),
         "settlement_conflict_review": conflicts,
         "dual_claim_review": dual_claims,
         "gold_pending": gold_pending,
+        "league_free_epoch_review": league_free_epoch,
         "channel": (
             "jc_identity_adjudications（研究库 v9 起 append-only；CLI "
             "identity-adjudicate 落账——catalog_link 裁决随重建入面，"

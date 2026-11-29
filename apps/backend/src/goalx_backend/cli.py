@@ -1369,7 +1369,10 @@ def _cmd_srct_identity_reconcile(args: argparse.Namespace) -> None:
 
     ``--baseline`` = 批 0 冻结的逐 ID 底稿（缺省跳过对照段）；``--out``
     给则报告 JSON + 逐 ID 明细 jsonl.gz 落证据目录。运行面一致性段经
-    mapping 读口（本命令开运行库只读）。
+    mapping 读口（本命令开运行库只读）。``--league-free-census`` 给则另出
+    高风险官方 ID 普查（跨赛事兜底 / 反向探针链 / 重复 sid / strict 比分
+    冲突的并集）：逐 ID JSONL 落该路径，按 verdict 与 risks 的计数并入报告
+    ``league_free_census`` 键；不给则行为与接入前完全一致。
     """
     settings = get_settings()
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
@@ -1405,6 +1408,17 @@ def _cmd_srct_identity_reconcile(args: argparse.Namespace) -> None:
             )
         finally:
             run_conn.close()
+        if args.league_free_census:
+            census = jc_srct_identity.league_free_census(rconn)
+            report["league_free_census"] = jc_srct_identity.league_free_census_summary(
+                census
+            )
+            census_path = Path(args.league_free_census)
+            census_path.parent.mkdir(parents=True, exist_ok=True)
+            census_path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in census),
+                encoding="utf-8",
+            )
         payload = json.dumps(report, ensure_ascii=False, indent=2, default=str)
         if args.out:
             out_path = Path(args.out)
@@ -3456,6 +3470,11 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "--full",
         action="store_true",
         help="绕过输入指纹强制全量重建",
+    )
+    reconcile_parser.add_argument(
+        "--league-free-census",
+        default="",
+        help="高风险官方ID普查JSONL落盘路径(一行一ID;计数入报告;缺省不出)",
     )
     restore_parser = sub.add_parser(
         "srct-restore-audit",

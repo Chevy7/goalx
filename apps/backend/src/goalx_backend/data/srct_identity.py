@@ -90,8 +90,13 @@ def srct_season_year(srct_season: str) -> int:
     return int(srct_season.split("-", maxsplit=1)[0])
 
 
-def _canonical_zh_name(name: str) -> str:
-    """同站中文名规范化：剥站内 (中) 标记 → 受控别名。"""
+def canonical_zh_name(name: str) -> str:
+    """
+    同站中文名规范化：剥站内 (中) 标记 → 受控别名。
+
+    唯一属主：别的模块要比对源T 中文名时复用它（``jc_srct_identity`` 的
+    主客方向判定与中立场索引键），不各写一份。
+    """
     if name.endswith(ZH_NAME_MARKER_SUFFIX):
         name = name[: -len(ZH_NAME_MARKER_SUFFIX)]
     return CN_NAME_ALIASES.get(name, name)
@@ -119,7 +124,7 @@ class SrctClubIndex:
         tombstoned: set[tuple[str, str]] = set()
         conflicts = 0
         for season, name, team_id, name_en in rows:
-            key = (season, _canonical_zh_name(name))
+            key = (season, canonical_zh_name(name))
             if key in tombstoned:
                 continue
             existing = raw.get(key)
@@ -133,7 +138,7 @@ class SrctClubIndex:
 
     def resolve(self, season: str, name: str) -> tuple[int, str] | None:
         """(源T 季码, corpus 中文名) → (team_id, 英文名)；缺席=None。"""
-        return self._by_key.get((season, _canonical_zh_name(name)))
+        return self._by_key.get((season, canonical_zh_name(name)))
 
 
 def srct_club_index(conn: sqlite3.Connection) -> SrctClubIndex:
