@@ -690,3 +690,51 @@ def frozen_summary(conn: sqlite3.Connection, business_date: str) -> dict[str, An
             "与决策侧 prospective 观测语义分开出账"
         ),
     }
+
+
+#: 不看价值代理即判 ``not`` 的原因码：漏斗级流失（ineligible/stale_quote）与
+#: 估值面空（no_edge）——:func:`record_frozen_decisions` 落账、
+#: :func:`decision_from_inputs` 重算，两处同一条规则
+_NOT_REASONS = ("ineligible", "stale_quote", "no_edge")
+
+
+def frozen_decision_rows(
+    conn: sqlite3.Connection, *, through_day: str
+) -> list[sqlite3.Row]:
+    """截至 ``through_day``（含）的冻结决策行（期末隔离复算的成员取数口，只读）。"""
+    return conn.execute(
+        " ".join(
+            (
+                "SELECT business_date, fixture_id, selection_code, decision,",
+                "reason_code, rule_version, as_of, odds, p_sharp, value_proxy,",
+                "anchor_ref FROM frozen_decisions WHERE business_date <= ?",
+                "ORDER BY business_date, fixture_id, selection_code",
+            )
+        ),
+        (through_day,),
+    ).fetchall()
+
+
+def decision_from_inputs(
+    reason_code: str,
+    value_proxy: float | None,
+    odds: float | None,
+    p_sharp: float | None,
+) -> tuple[str, str, float | None] | None:
+    """
+    按冻结规则从一张卡账上记的输入重算 ``(决策, 原因码, 价值代理)``；输入不足=None。
+
+    与 :func:`record_frozen_decisions` 同一条规则：漏斗级流失/估值面空=``not``
+    （不看价值代理）；合格场价值代理 ``O_JC × p_sharp − 1`` >0 才 ``would_bet``。
+    期末隔离复算只读用——拿账上的输入重走规则、与账上的决策比，不写库。
+    """
+    if reason_code in _NOT_REASONS:
+        return "not", reason_code, value_proxy
+    if reason_code in ("would_bet", "below_threshold"):
+        if odds is None or p_sharp is None:
+            return None
+        proxy = round(float(odds) * float(p_sharp) - 1.0, 4)
+        if proxy > 0.0:
+            return "would_bet", "would_bet", proxy
+        return "not", "below_threshold", proxy
+    return None

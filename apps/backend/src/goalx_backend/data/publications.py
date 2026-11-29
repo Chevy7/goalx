@@ -24,7 +24,7 @@ import json
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 import duckdb
 
@@ -51,9 +51,12 @@ __all__ = [
     "STATUS_BUILT",
     "STATUS_DEFERRED",
     "STATUS_FAILED",
+    "attempt_details_in_window",
     "attempts_in_window",
     "dataset_meta",
     "gold_backlog",
+    "io_count",
+    "io_counts",
     "latest_publications",
     "odds_api_attempts",
     "ran_in_window",
@@ -64,6 +67,12 @@ __all__ = [
 STATUS_BUILT = "built"
 STATUS_DEFERRED = "deferred"
 STATUS_FAILED = "failed"
+
+#: 发布账 ``inputs`` 里的读/新增计数键（quant-data-repair 票 06）：``reads``=这次
+#: 读了多少输入、``new``=产生了多少新增。写口约定见 :func:`io_counts`；日账逐拍
+#: 据此区分「成功零新增（有读有证）」与「建成但读数未知」。
+READS_KEY = "reads"
+NEW_KEY = "new"
 
 #: 发布账里的数据集键（=各层产物的稳定名；比赛特征 Gold 的数据集名单一
 #: 落点在 corpus_store，此处直接引用）
@@ -106,6 +115,29 @@ def record_publication(
         ),
     )
     conn.commit()
+
+
+def io_count(value: object) -> int | None:
+    """
+    读/新增计数的规范形：非负整数；其余（None/负数/布尔/非整数）一律 ``None``。
+
+    ``None``=这一拍没有这个数（没读、读不到、不适用），**不写 0**——0 只留给
+    「确实读到/新增了零个」。计数落账出不了错：坏值降级成未知，不抛、不改写成 0。
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def io_counts(reads: object, new: object) -> dict[str, int | None]:
+    """
+    发布账 ``inputs`` 的读/新增计数对（``{reads, new}``，坏值=``None``）。
+
+    经 ``tasks._record_publication`` 落的行都带这一对键（没读=NULL）：读者不必
+    区分「键缺席」与「值为空」。约定前的旧行没有键——按未知读（:func:`io_count`
+    对 ``None`` 同样给 ``None``）。
+    """
+    return {READS_KEY: io_count(reads), NEW_KEY: io_count(new)}
 
 
 def latest_publications(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
@@ -201,21 +233,53 @@ def ran_in_window(
     return str(row[0]) if row and row[0] else None
 
 
+class PublicationAttempt(TypedDict):
+    """一次发布尝试（日账逐拍判定的读入形状）：``reads``/``new`` 缺键或坏值=None。"""
+
+    ran_at: str
+    status: str
+    reads: int | None
+    new: int | None
+
+
 def attempts_in_window(
     conn: sqlite3.Connection, dataset: str, start: str, end: str
 ) -> list[tuple[str, str]]:
     """[start, end) 内该数据集的逐次发布尝试 ``(时刻, status)``（时间升序）。"""
     return [
-        (str(row[0]), str(row[1]))
-        for row in conn.execute(
-            """
-            SELECT ran_at, status FROM build_publications
-            WHERE dataset = ? AND ran_at >= ? AND ran_at < ?
-            ORDER BY ran_at, id
-            """,
-            (dataset, start, end),
-        )
+        (row["ran_at"], row["status"])
+        for row in attempt_details_in_window(conn, dataset, start, end)
     ]
+
+
+def attempt_details_in_window(
+    conn: sqlite3.Connection, dataset: str, start: str, end: str
+) -> list[PublicationAttempt]:
+    """
+    [start, end) 内该数据集的逐次发布尝试及其读/新增计数（时间升序）。
+
+    计数取自该行 ``inputs`` 的 :data:`READS_KEY`/:data:`NEW_KEY`；约定前的旧行
+    没有这两键=``None``（未知，不读成 0）。
+    """
+    out: list[PublicationAttempt] = []
+    for row in conn.execute(
+        """
+        SELECT ran_at, status, inputs FROM build_publications
+        WHERE dataset = ? AND ran_at >= ? AND ran_at < ?
+        ORDER BY ran_at, id
+        """,
+        (dataset, start, end),
+    ):
+        inputs = _loads(row["inputs"])
+        out.append(
+            {
+                "ran_at": str(row["ran_at"]),
+                "status": str(row["status"]),
+                READS_KEY: io_count(inputs.get(READS_KEY)),
+                NEW_KEY: io_count(inputs.get(NEW_KEY)),
+            }
+        )
+    return out
 
 
 def dataset_meta(store: CorpusStore, provider: str, dataset: str) -> dict[str, Any]:

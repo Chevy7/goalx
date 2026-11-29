@@ -151,6 +151,9 @@ def test_identity_reconcile_records_bridge_and_hhad_gold(tmp_path, monkeypatch) 
         "built_at": T_BUILD,
         "last_run_at": T_BUILD,
         "next_run_at": "next:15 8,13 * * *",  # 下一可运行时点随账留痕
+        # 读/新增计数随账（票 06）：noop=零写入；桩报告不带 jc_rows，读数如实未知
+        "reads": None,
+        "new": 0,
     }
 
 
@@ -619,3 +622,132 @@ def test_hhad_gold_defers_when_the_silver_has_no_meta(tmp_path, monkeypatch) -> 
     assert report["hhad_gold"]["status"] == "deferred"
     row = _ledger(settings)[("jc_hhad_close", "deferred")]
     assert row["note"] == "jc silver meta missing: no built_at"
+
+
+def test_materialize_catalog_counts_reads_and_changed_face_rows(
+    tmp_path, monkeypatch
+) -> None:
+    """身份面一拍的读/新增计数（票 06）：``build``=相对本拍之前的面，新增或变更的行数；
+    ``noop``=零写入，读数取物化报告的 Bronze 官方 ID 数；降级=都未知。"""
+    settings = _settings(tmp_path)
+    _seed_bridge(settings.research_db_path)
+    faces = iter(
+        [
+            {
+                "a": ("s1", "linked", 1, "ok", "t1"),
+                "b": ("s2", "linked", 1, "ok", "t2"),
+                "gone": ("s9", "linked", 1, "ok", "t9"),
+            },
+            {
+                "a": ("s1", "linked", 1, "ok", "t1"),  # 没变：不计
+                "b": ("s3", "linked", 1, "ok", "t2"),  # 改链
+                "c": ("s4", "linked", 1, "ok", "t3"),  # 新增
+            },
+            # 之后 noop / 降级 / 读数未知三例各读一次「本拍之前的面」
+            {},
+            {},
+            {},
+        ]
+    )
+    monkeypatch.setattr(
+        tasks.jc_srct_identity, "catalog_rows", lambda rconn: next(faces)
+    )
+    rconn = db.connect_research(settings.research_db_path)
+    dummy = object()
+    try:
+        monkeypatch.setattr(
+            tasks.jc_srct_identity,
+            "materialize_jc_srct_catalog",
+            lambda *a, **k: {"mode": "build", "jc_rows": {"bronze_matches": 74_000}},
+        )
+        report, reads, new = tasks._materialize_catalog(rconn, dummy, dummy, {})
+        assert report["mode"] == "build"
+        assert (reads, new) == (74_000, 3)  # b 改链、c 新增、gone 不再在面
+
+        monkeypatch.setattr(
+            tasks.jc_srct_identity,
+            "materialize_jc_srct_catalog",
+            lambda *a, **k: {"mode": "noop", "jc_rows": {"bronze_matches": 74_000}},
+        )
+        assert tasks._materialize_catalog(rconn, dummy, dummy, {})[1:] == (74_000, 0)
+
+        monkeypatch.setattr(
+            tasks.jc_srct_identity,
+            "materialize_jc_srct_catalog",
+            lambda *a, **k: {"mode": "degraded", "degraded": "bronze missing"},
+        )
+        assert tasks._materialize_catalog(rconn, dummy, dummy, {})[1:] == (None, None)
+
+        # 报告里读不出 Bronze 场数：读数未知，不拿 0 顶
+        monkeypatch.setattr(
+            tasks.jc_srct_identity,
+            "materialize_jc_srct_catalog",
+            lambda *a, **k: {"mode": "noop"},
+        )
+        assert tasks._materialize_catalog(rconn, dummy, dummy, {})[1:] == (None, 0)
+    finally:
+        rconn.close()
+
+
+def test_runs_of_day_reads_counts_from_publication_rows(tmp_path) -> None:
+    """日账逐拍计数取自发布账行；约定前的旧行（没有计数键）按未知读，不读成 0。"""
+    day = "2026-11-25"  # 周三（封账日）
+    start, end = identity_ledger.day_bounds_utc(day)
+    settings = _settings(tmp_path)
+    conn = connect(settings.db_path)
+    migrate(conn)
+    store = CorpusStore(settings.corpus_root)
+    try:
+        publications.record_publication(
+            conn,
+            publications.SRCT_REMAT_DATASET,
+            status="built",
+            ran_at="2026-11-25T00:11:00+00:00",
+            inputs={"reads": 12, "new": 0},
+        )
+        publications.record_publication(  # 约定前的旧行：没有计数键
+            conn,
+            publications.GOLD_DATASET,
+            status="built",
+            ran_at="2026-11-25T00:45:00+00:00",
+            inputs={"gold_rows": 49359},
+        )
+        for ran_at, new in (
+            ("2026-11-25T00:18:00+00:00", 3),
+            ("2026-11-25T05:18:00+00:00", 0),
+        ):
+            publications.record_publication(
+                conn,
+                publications.IDENTITY_DATASET,
+                status="built",
+                ran_at=ran_at,
+                inputs={"reads": 74_000, "new": new},
+            )
+        runs = tasks._runs_of_day(store, conn, day, start, end)
+    finally:
+        conn.close()
+        store.close()
+    rows = {row["task"]: row for row in runs["runs"]}
+    remat = rows["srct-remat"]
+    assert (remat["category"], remat["reads"], remat["new"]) == (
+        "success_zero_new",
+        12,
+        0,
+    )
+    gold = rows["gold-rebuild"]
+    assert (gold["outcome"], gold["category"], gold["reads_unknown"]) == (
+        "success",
+        "built",
+        True,
+    )
+    reconcile = rows["identity-reconcile"]
+    assert (reconcile["category"], reconcile["reads"], reconcile["new"]) == (
+        "built_with_new",
+        148_000,
+        3,
+    )
+    assert [(t["category"], t["reads"], t["new"]) for t in reconcile["ticks"]] == [
+        ("built_with_new", 74_000, 3),
+        ("success_zero_new", 74_000, 0),
+    ]
+    assert runs["missed"] == ["srct-night", "draw-results-sync"]

@@ -18,10 +18,11 @@ import sqlite3
 import tempfile
 import time
 import zlib
-from collections.abc import Callable, Generator
+from collections import Counter
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -33,6 +34,7 @@ from loguru import logger
 
 from goalx_backend.betting import frozen as frozen_mod
 from goalx_backend.betting import probes
+from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.funnel import (
     TRACK2_OFFSETS,
     Track2Capture,
@@ -44,13 +46,14 @@ from goalx_backend.betting.funnel import (
     track2_srct_consumptions,
     track2_srct_fixture_ids,
 )
-from goalx_backend.betting.settle import run_settlement
+from goalx_backend.betting.settle import evaluate_bet, run_settlement
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
     coach_changes,
     coach_crosscheck,
     corpus_duckdb,
     coverage_reads,
+    cutover_recompute,
     formations,
     gold,
     gold_reader,
@@ -78,6 +81,7 @@ from goalx_backend.data.ingest import (
     elo_silver,
     fdhist,
     guardian,
+    jc,
     jc_silver,
     lottery_gov,
     news_pit,
@@ -107,7 +111,14 @@ from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, RAW_LABEL_TO_SCOPE
 from goalx_backend.data.quote_evidence import (
     bind_quote_reads,
 )
-from goalx_backend.db import atomic, connect, connect_research, migrate, utc_now_iso
+from goalx_backend.db import (
+    atomic,
+    connect,
+    connect_research,
+    current_version,
+    migrate,
+    utc_now_iso,
+)
 from goalx_backend.evaluation import (
     accuracy,
     anchor_sentinel,
@@ -145,6 +156,7 @@ from goalx_backend.llm.okooo_formation import collect_injury_intel, injury_stats
 from goalx_backend.llm.review import enqueue_post_settle
 from goalx_backend.llm.scout import scout_stats_dict, scout_sweep
 from goalx_backend.llm.sina_intel import collect_sina_injury_intel, sina_stats_dict
+from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS, train_competition
 from goalx_backend.modelling.forecast import generate_forecasts, record_coverage
 from goalx_backend.modelling.team_align import (
@@ -161,6 +173,7 @@ from goalx_backend.modelling.team_align import (
 from goalx_backend.modelling.team_align import (
     trusted_alias_sets as team_align_trusted_sets,
 )
+from goalx_backend.models import BetMode
 from goalx_backend.settlement import ResultFacts
 
 
@@ -639,6 +652,7 @@ def srct_remat_run(
             else publications.STATUS_BUILT
         )
     )
+    reads, new = _remat_counts(report)
     _record_publication(
         resolved,
         publications.SRCT_REMAT_DATASET,
@@ -649,6 +663,8 @@ def srct_remat_run(
             "built_at": report.built_at,
             "next_run_at": _next_run(_SRCT_REMAT_CRON),
         },
+        reads=reads,
+        new=new,
     )
     return asdict(report)
 
@@ -792,6 +808,8 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
     """
     resolved = settings if settings is not None else get_settings()
     try:
+        # 构建前盘上 Gold 的行数：新增计数的基线（构建会改写它，须在读段体之前取）
+        prior = _prior_gold_rows(resolved)
         result = _gold_rebuild_segments(settings=resolved)
     except Exception as exc:  # 构建器异常也留账：失败不得记成「没跑」
         _record_publication(
@@ -809,6 +827,7 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
         note = duck_note
     # 产物已重建即发布成功；段后让位（只是视图刷新被跳过）进 note，不改记让位
     built = "gold" in result
+    reads, new = _gold_counts(gold, prior)
     _record_publication(
         resolved,
         publications.GOLD_DATASET,
@@ -822,6 +841,8 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
             "next_run_at": _next_run(_GOLD_REBUILD_CRON),
         },
         backlog=_duck_backlog(resolved),
+        reads=reads,
+        new=new,
     )
     return result
 
@@ -839,6 +860,42 @@ def _gold_elo_inputs(result: dict[str, object]) -> dict[str, object]:
         "elo_built_at": built.get("built_at"),
         "elo_rows": built.get("written"),
     }
+
+
+def _prior_gold_rows(resolved: Settings) -> tuple[bool, int | None]:
+    """
+    构建前盘上 Gold 的 ``(是否有 _meta 文件, 行数)``。
+
+    文件在而行数读不出（坏体/降级态的 ``_meta`` 没有 rows）=行数 ``None``——
+    与「盘上原本没有」分开，后者才谈得上「写出的行全是新增」。
+    """
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        path = store.gold_path(gold_reader.GOLD_PROVIDER, publications.GOLD_DATASET)
+        return path.joinpath("_meta.json").exists(), (
+            publications.io_count(gold_reader.read_gold_meta(store).get("rows"))
+        )
+    finally:
+        store.close()
+
+
+def _gold_counts(
+    gold: object, prior: tuple[bool, int | None]
+) -> tuple[int | None, int | None]:
+    """
+    Gold 一拍的读/新增计数：``(读入的全集行数, 相对构建前盘上行数的新增)``。
+
+    ``reads``取产出行数——构建器一场一行，``fixture_universe`` 读入多少行就写出
+    多少行（``gold.build_match_features`` 现行实现）。``new``=行数相对构建前盘上
+    那版的增量；盘上原本没有 ``_meta``（首次构建）即写出的行全是新增；盘上行数
+    读不出、或行数不增反减（输入回缩）记未知。
+    """
+    rows = publications.io_count(_gold_inputs(gold).get("gold_rows"))
+    if rows is None:
+        return None, None
+    existed, prior_rows = prior
+    new = rows if not existed else (None if prior_rows is None else rows - prior_rows)
+    return rows, new if new is not None and new >= 0 else None
 
 
 def _gold_inputs(gold: object) -> dict[str, object]:
@@ -859,7 +916,7 @@ def _duck_backlog(resolved: Settings) -> dict[str, object]:
         duck_con.close()
 
 
-def _record_publication(
+def _record_publication(  # noqa: PLR0913 读/新增计数是一对具名关键字，不并成元组
     resolved: Settings,
     dataset: str,
     *,
@@ -867,16 +924,45 @@ def _record_publication(
     note: str = "",
     inputs: dict[str, object] | None = None,
     backlog: dict[str, object] | None = None,
+    reads: int | None = None,
+    new: int | None = None,
 ) -> None:
-    """发布账落行（运行面库；独立短连接，不复用段体连接）。"""
+    """
+    发布账落行（运行面库；独立短连接，不复用段体连接）。
+
+    ``reads``/``new``=这一拍读了多少输入、产生了多少新增（非负整数；没读、
+    读不到或不适用一律不传——账上落 ``null``，日账据此标 ``reads_unknown``，
+    不拿 0 冒充「读到了零个」）。坏值降级成未知、不抛：计数出不了错把一次
+    已建成的发布变成任务失败。
+    """
     conn = connect(resolved.db_path)
     try:
         migrate(conn)
         publications.record_publication(
-            conn, dataset, status=status, note=note, inputs=inputs, backlog=backlog
+            conn,
+            dataset,
+            status=status,
+            note=note,
+            inputs={**publications.io_counts(reads, new), **(inputs or {})},
+            backlog=backlog,
         )
     finally:
         conn.close()
+
+
+def _remat_counts(report: srct_remat.RematReport) -> tuple[int | None, int | None]:
+    """
+    源T silver 增量物化一拍的读/新增计数：``(自水位起读到的新工件数, 新增行数)``。
+
+    ``reads``=各数据集自上次水位起的新工件数之和——增量物化这一拍真正取用的
+    输入（``skip``=零新工件，如实记 0；``busy``=没读，记未知；全量兜底同口径，
+    不计全量重读）。``new``：``skip``=零写入即 0；其余模式（增量/全量）报告里
+    只有重写行的总数、没有相对上一版的增量——如实记未知，不由总数反推。
+    """
+    if report.busy:
+        return None, None
+    reads = sum(report.new_raw.values())
+    return reads, 0 if report.mode == "skip" else None
 
 
 def _jc_silver_kickoff_degraded(reason: str) -> dict[str, object]:
@@ -964,6 +1050,8 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
                         f"deferred_low_headroom: {headroom / 1024**3:.1f}GiB"
                     )
                 try:
+                    # 构建前盘上银层的事件行数：新增计数的基线（锁内读——构建会改写它）
+                    prior = _jc_silver_prior(store)
                     report, deferred = _segment_in_child_or_defer(
                         _jc_silver_worker, resolved, "jc_silver", {}
                     )
@@ -1016,11 +1104,51 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
             "next_run_at": _next_run(_JC_SILVER_CRON),
         },
         backlog={"pending_match_counts": dict(silver_report.pending_match_counts)},
+        reads=silver_report.matches,
+        new=_jc_silver_new(silver_report, prior),
     )
     return payload
 
 
-def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/三探/Elo 保鲜/两段子进程硬死，线性分支即审计面
+def _jc_silver_events(meta: Mapping[str, object]) -> int | None:
+    """五玩法 Silver ``_meta`` 的总事件行数（各玩法事件数齐才加总；缺任一=None）。"""
+    total = 0
+    for play in jc.PLAYTYPES:
+        count = publications.io_count(meta.get(f"events_{play}"))
+        if count is None:
+            return None
+        total += count
+    return total
+
+
+def _jc_silver_prior(store: CorpusStore) -> tuple[bool, int | None]:
+    """构建前盘上五玩法 Silver 的 ``(是否有 _meta 文件, 事件行数)``。"""
+    root = store.silver_path(jc.JC_PROVIDER, publications.JC_SILVER_DATASET)
+    return root.joinpath("_meta.json").exists(), _jc_silver_events(
+        publications.dataset_meta(store, jc.JC_PROVIDER, publications.JC_SILVER_DATASET)
+    )
+
+
+def _jc_silver_new(
+    report: jc_silver.SilverJcSpReport, prior: tuple[bool, int | None]
+) -> int | None:
+    """
+    五玩法 Silver 一拍的新增：事件行数相对构建前盘上那版的增量。
+
+    盘上原本没有 ``_meta``（首次构建）即写出的行全是新增；盘上行数读不出、或
+    不增反减（latest 行被更短的收口行顶替）记未知——不取绝对值冒充新增。
+    """
+    total = sum(getattr(report, f"events_{play}") for play in jc.PLAYTYPES)
+    existed, prior_events = prior
+    new = (
+        total
+        if not existed
+        else (None if prior_events is None else total - prior_events)
+    )
+    return new if new is not None and new >= 0 else None
+
+
+def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/三探/派生保鲜/两段子进程硬死，线性分支即审计面
     *, settings: Settings | None = None
 ) -> dict[str, object]:
     """
@@ -2662,8 +2790,8 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
         migrate(run_conn)  # 发布账表（v74）在位才落账
         try:
             official_finals = uniform.final_scores(run_conn)
-            build_report = jc_srct_identity.materialize_jc_srct_catalog(
-                rconn, store, duck_con, uniform_finals=official_finals
+            build_report, reads, new = _materialize_catalog(
+                rconn, store, duck_con, official_finals
             )
             evidence = mapping.verify_link_evidence(
                 run_conn, duck_con, official_finals=official_finals
@@ -2682,6 +2810,7 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
                 note=degraded or str(build_report.get("mode") or ""),
                 inputs={
                     **bridge_state,
+                    **publications.io_counts(reads, new),
                     "next_run_at": _next_run(_IDENTITY_RECONCILE_CRON),
                 },
                 backlog={
@@ -2742,6 +2871,47 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
         }
     finally:
         store.close()
+
+
+def _materialize_catalog(
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection,
+    official_finals: Mapping[int, tuple[int, int]],
+) -> tuple[dict[str, Any], int | None, int | None]:
+    """
+    物化目录身份面，并给出这一拍的读/新增计数 ``(报告, reads, new)``。
+
+    ``reads``=本拍从 Bronze 读到的官方 ID 数：物化报告 ``jc_rows.bronze_matches``
+    （latest-per-matchId 去重后的场数）。``noop`` 报告复读的是上次构建的 stats：
+    能 noop 是因为输入指纹相等——Bronze 锚（size:mtime）相同即同一份字节，本拍
+    读到的官方 ID 数与上次构建相同，所以取它；不另读一遍 Bronze 取数（那会混进
+    指纹判定之后才追加的行）。``new``：``noop``=零写入即 0；``build``=相对本拍
+    之前的面（构建整面重写，须在物化之前读），新增或 ``(sid, 状态, strict, 比分
+    核对, 确认时刻)`` 变了的行数。降级或报告里读不出=未知。
+    """
+    prior_face = jc_srct_identity.catalog_rows(rconn)
+    build_report = jc_srct_identity.materialize_jc_srct_catalog(
+        rconn, store, duck_con, uniform_finals=official_finals
+    )
+    mode = build_report.get("mode")
+    if mode not in ("noop", "build"):
+        return build_report, None, None
+    rows = build_report.get("jc_rows")
+    reads = (
+        publications.io_count(cast("Mapping[str, object]", rows).get("bronze_matches"))
+        if isinstance(rows, Mapping)
+        else None
+    )
+    if mode == "noop":
+        return build_report, reads, 0
+    face = jc_srct_identity.catalog_rows(rconn)
+    changed = sum(
+        1
+        for key in prior_face.keys() | face.keys()
+        if prior_face.get(key) != face.get(key)
+    )
+    return build_report, reads, changed
 
 
 def _record_hhad_publication(
@@ -2887,7 +3057,8 @@ def _runs_of_day(
     关键定拍的计划与实际证据：只认 append-only 的发布账/摘要行（漏跑具名）。
 
     有发布账的定拍把逐次尝试随账——只有让位/失败的那一拍不算跑过；夜班摘要
-    与赛果同步没有发布账，仍只看窗内有没有证据。
+    与赛果同步没有发布账，仍只看窗内有没有证据。每次尝试带上发布账里的读/新增
+    计数（约定前的旧行没有=未知），日账逐拍列出。
     """
     night = next(
         (
@@ -2897,8 +3068,11 @@ def _runs_of_day(
         ),
         None,
     )
-    attempts = {
-        name: publications.attempts_in_window(conn, dataset, start, end)
+    attempts: dict[str, list[identity_ledger.AttemptRow]] = {
+        name: [
+            (row["ran_at"], row["status"], row["reads"], row["new"])
+            for row in publications.attempt_details_in_window(conn, dataset, start, end)
+        ]
         for name, dataset in _PUBLICATION_RUNS
     }
     evidence: dict[str, str | None] = {
@@ -3392,6 +3566,556 @@ def identity_recompute_audit(
         encoding="utf-8",
     )
     report["closure"] = identity_ledger.closure_window(store.root, through_day)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# 期末同输入隔离复算（quant-data-repair 票 06；只读）
+# ---------------------------------------------------------------------------
+
+#: 没有可复用的隔离重建入口、本报告没真算的层——具名缺口，不伪造对平
+_CUTOVER_NOT_RECOMPUTED: tuple[str, ...] = (
+    "strategy_query: 策略查询未在隔离库重跑",
+    "training: 训练未在隔离库重跑",
+    "backtest: 回测未在隔离库重跑",
+    "feature_label_versions: 特征/标签版本未逐键对平",
+    "funnel_valuation: 漏斗估值（p_sharp/价值代理取自盘上报价）未从输入重算",
+)
+_INPUT_RUN_SCHEMA = "run_db_schema"
+_INPUT_RULE_FROZEN = "rule:frozen_decisions"
+_INPUT_SILVER_JC = f"silver:{jc.JC_PROVIDER}/{publications.JC_SILVER_DATASET}"
+_INPUT_SILVER_SRCT_ODDS = f"silver:{srct.SRCT_PROVIDER}/{_SRCT_ODDS_SILVER}"
+_INPUT_GOLD = f"gold:{gold_reader.GOLD_PROVIDER}/{publications.GOLD_DATASET}"
+_INPUT_GOLD_HHAD = f"gold:{gold_reader.GOLD_PROVIDER}/{publications.HHAD_GOLD_DATASET}"
+
+
+@dataclass
+class _LayerFaces:
+    """
+    一层成员键的两侧值：生产账上的值 / 按决策时刻重取的值（缺=无法复算）。
+
+    ``fingerprints``=成员键记录的输入引用汇总（引用名 → {值: 键数}），对平的键
+    不逐个列，靠它留痕。
+    """
+
+    recorded: dict[str, object] = field(default_factory=dict)
+    recomputed: dict[str, object] = field(default_factory=dict)
+    #: 点名即无法复算的键 → 原因（即使重算侧有值也不作数）
+    reasons: dict[str, str] = field(default_factory=dict)
+    fingerprints: dict[str, Counter[str]] = field(default_factory=dict)
+
+    def note(self, ref: str, value: object) -> None:
+        """记一笔成员键的输入引用（规则版本、锚、策略版本……）。"""
+        self.fingerprints.setdefault(ref, Counter())[_ref(value)] += 1
+
+    def layer(self, name: str) -> cutover_recompute.LayerResult:
+        """交纯逻辑逐键判定。"""
+        return cutover_recompute.judge_layer(
+            name,
+            self.recorded,
+            self.recomputed,
+            reasons=self.reasons,
+            fingerprints={
+                ref: dict(counts) for ref, counts in self.fingerprints.items()
+            },
+        )
+
+
+def _ref(value: object) -> str:
+    """指纹汇总里的值串（``None`` 记 ``null``，不与字面量 "None" 混淆）。"""
+    return "null" if value is None else str(value)
+
+
+def _object_of(raw: object) -> dict[str, Any]:
+    """JSON 文本列 → dict（NULL/坏体/非对象体一律空 dict，不炸读口）。"""
+    try:
+        loaded: object = json.loads(str(raw)) if raw else None
+    except ValueError:
+        return {}
+    return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else {}
+
+
+def _read_text(path: Path) -> str | None:
+    """文本文件内容（缺席/读不出=None）。"""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _meta_version(meta: Mapping[str, Any], *fields: str) -> str | None:
+    """``_meta`` 的版本键：各字段都在才拼（缺任一=None，不拿半截当版本）。"""
+    if any(meta.get(name) is None for name in fields):
+        return None
+    return "|".join(f"{name}={meta[name]}" for name in fields)
+
+
+def _corpus_versions(store: CorpusStore) -> list[cutover_recompute.InputVersion]:
+    """语料树盘上各 Silver/Gold ``_meta`` 的版本（经既有读口取；读不到=None）。"""
+    srct_odds = publications.dataset_meta(store, srct.SRCT_PROVIDER, _SRCT_ODDS_SILVER)
+    built_at = srct_odds.get("built_at")
+    hhad = _object_of(
+        _read_text(
+            store.gold_path(gold_reader.GOLD_PROVIDER, publications.HHAD_GOLD_DATASET)
+            / "_meta.json"
+        )
+    )
+    return [
+        cutover_recompute.InputVersion(
+            _INPUT_SILVER_JC,
+            _meta_version(
+                publications.dataset_meta(
+                    store, jc.JC_PROVIDER, publications.JC_SILVER_DATASET
+                ),
+                "built_at",
+                "bronze_anchor",
+            ),
+        ),
+        # 与基准证据列 ``silver_built_at`` 是同一个串（逐键漂移比对要的是原值）
+        cutover_recompute.InputVersion(
+            _INPUT_SILVER_SRCT_ODDS,
+            built_at if isinstance(built_at, str) and built_at else None,
+        ),
+        cutover_recompute.InputVersion(
+            _INPUT_GOLD,
+            _meta_version(gold_reader.read_gold_meta(store), "built_at", "rows"),
+        ),
+        cutover_recompute.InputVersion(
+            _INPUT_GOLD_HHAD,
+            _meta_version(hhad, "built_at", "bridge_face", "face_digest"),
+        ),
+    ]
+
+
+def _cutover_inputs(
+    conn: sqlite3.Connection, store: CorpusStore | None
+) -> list[cutover_recompute.InputVersion]:
+    """
+    此刻的输入指纹，返回按名排序的版本表。
+
+    发布账各数据集、运行库 schema 版本、冻结规则版本；给了语料树再取各 Silver/Gold
+    盘上 ``_meta``。该有而没有的发布账数据集记 ``None``（降级）。
+    """
+    latest = publications.latest_publications(conn)
+    versions = cutover_recompute.publication_versions(latest)
+    versions.extend(
+        cutover_recompute.InputVersion(
+            cutover_recompute.publication_input_name(dataset), None
+        )
+        for _name, dataset in (
+            *_PUBLICATION_RUNS,
+            ("hhad-gold", publications.HHAD_GOLD_DATASET),
+        )
+        if dataset not in latest
+    )
+    versions.append(
+        cutover_recompute.InputVersion(_INPUT_RUN_SCHEMA, str(current_version(conn)))
+    )
+    versions.append(
+        cutover_recompute.InputVersion(_INPUT_RULE_FROZEN, frozen_mod.RULE_VERSION)
+    )
+    if store is not None:
+        versions.extend(_corpus_versions(store))
+    return sorted(versions, key=lambda item: item.name)
+
+
+def _require_closed_day(through_day: str, now: datetime) -> None:
+    """
+    ``through_day`` 须是零填充日期且北京时已结束（期末=已经过去的自然日）。
+
+    只认 ``YYYY-MM-DD`` 一种写法：紧凑写法（``20261126``）``fromisoformat`` 也认，
+    但落进 SQL 的 ``business_date <= ?`` 与账上的零填充日期不是同一串比较——
+    那会静默取出空成员集，所以按不是日期拒掉。
+    """
+    try:
+        parsed = datetime.fromisoformat(through_day).date().isoformat()
+    except ValueError as exc:
+        raise ValueError(
+            f"through_day={through_day!r} 不是日期（须零填充 YYYY-MM-DD）"
+        ) from exc
+    if parsed != through_day:
+        raise ValueError(f"through_day={through_day!r} 不是日期（须零填充 YYYY-MM-DD）")
+    closed = identity_ledger.previous_day(now)
+    if through_day > closed:
+        raise ValueError(
+            f"through_day={through_day} 北京时还没结束（已结束到 {closed}）"
+        )
+
+
+def _eu_replay_prices(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    cutoff_at: str,
+    replay: Mapping[str, Any] | None,
+    envelope_rows: baseline_freeze_mod.EnvelopeRows | None,
+) -> tuple[dict[str, float] | None, str]:
+    """
+    欧赔共识冻结行的重算值 ``(值, 无法复算的原因)``，二者恰一非空。
+
+    有记录（v75 起的证据列）=按记录的输入重算，不论对不对都给出值（不符由判定层
+    比出来）。旧行没有记录：源时钟 / 原件收到时钟能复现就取那一版；差异由「锚后才
+    发布进 Silver」解释的那一封，接了原件重放才按那一封重算复核，没接就不认。
+    """
+    if replay is None:
+        return None, "重放审计里没有这一行（冻结行读不出）"
+    if replay["recorded"] is not None:
+        return replay["recorded"], ""
+    if replay["source_clock_match"]:
+        return replay["source_clock"], ""
+    if replay["bronze_capture_match"]:
+        return replay["bronze_capture"], ""
+    lag = _eu_lag_envelope_prices(conn, fixture_id, cutoff_at, replay, envelope_rows)
+    if lag is not None:
+        return lag, ""
+    return None, (
+        f"旧行未记录读到的输入，按现存输入复现不了（{replay['classification']}）"
+    )
+
+
+def _eu_lag_envelope_prices(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    cutoff_at: str,
+    replay: Mapping[str, Any],
+    envelope_rows: baseline_freeze_mod.EnvelopeRows | None,
+) -> dict[str, float] | None:
+    """
+    旧行里「锚后才发布进 Silver」的那一封按原件重算的值。
+
+    重放审计标了哪一封精确复现冻结值（``envelopes[*].matches_frozen``）；没接原件
+    重放、找不到那一封、或重算值对不上冻结值=None（不拿审计的结论冒充重算）。
+    """
+    if envelope_rows is None:
+        return None
+    explained = [item for item in replay["envelopes"] if item["matches_frozen"]]
+    if not explained:
+        return None
+    sid = str(replay["sid"])
+    rows = next(
+        (
+            rows
+            for fetched_at, rows in envelope_rows(sid, cutoff_at)
+            if fetched_at == explained[0]["fetched_at"]
+        ),
+        None,
+    )
+    if rows is None:
+        return None
+    probs = quote_evidence.eu_consensus_asof(
+        conn, fixture_id, cutoff_at, sid=sid, rows=rows
+    )
+    return probs if probs is not None and probs == replay["frozen"] else None
+
+
+def _cutover_baselines(
+    conn: sqlite3.Connection,
+    rows: Sequence[sqlite3.Row],
+    replays: Mapping[tuple[int, str], Mapping[str, Any]],
+    envelope_rows: baseline_freeze_mod.EnvelopeRows | None,
+) -> tuple[_LayerFaces, _LayerFaces, dict[str, dict[str, str | None]]]:
+    """
+    基准冻结行（两个来源）逐键重取，返回 ``(价格层, 身份层, 各键记录的输入版本)``。
+
+    价格与可购状态按截止时刻重取；证据里记下的身份按锚时点重取。
+    """
+    price, identity = _LayerFaces(), _LayerFaces()
+    key_inputs: dict[str, dict[str, str | None]] = {}
+    for row in rows:
+        fixture_id = int(row["fixture_id"])
+        cutoff_at = str(row["cutoff_at"])
+        key = cutover_recompute.key_of(
+            row["source"], fixture_id, row["anchor_label"], row["business_date"]
+        )
+        price.recorded[key] = {
+            "prices": _object_of(row["prices"]),
+            "sale_state": row["sale_state"],
+        }
+        price.note("anchor_label", row["anchor_label"])
+        status = fx_store.latest_sale_status_asof(conn, fixture_id, "had", cutoff_at)
+        sale_state = str(status["sale_state"]) if status is not None else None
+        if row["source"] == "jc_official":
+            quotes = fx_store.latest_odds_by_selection_asof(
+                conn, fixture_id, "had", "sporttery", cutoff_at
+            )
+            if all(sel in quotes for sel in SELECTIONS):
+                price.recomputed[key] = {
+                    "prices": {sel: quotes[sel][0] for sel in SELECTIONS},
+                    "sale_state": sale_state,
+                }
+            else:
+                price.reasons[key] = "体彩三向在该截止时刻读不全"
+            continue
+        prices, reason = _eu_replay_prices(
+            conn,
+            fixture_id,
+            cutoff_at,
+            replays.get((fixture_id, cutoff_at)),
+            envelope_rows,
+        )
+        if prices is None:
+            price.reasons[key] = reason
+        else:
+            price.recomputed[key] = {"prices": prices, "sale_state": sale_state}
+        evidence = _object_of(row["evidence"])
+        built_at = evidence.get("silver_built_at")
+        built_at = built_at if isinstance(built_at, str) else None
+        key_inputs[key] = {_INPUT_SILVER_SRCT_ODDS: built_at}
+        price.note("silver_built_at", built_at)
+        identity_key = cutover_recompute.key_of(fixture_id, cutoff_at)
+        if evidence.get(
+            "schema"
+        ) == baseline_freeze_mod.EVIDENCE_SCHEMA and evidence.get("sid"):
+            identity.recorded[identity_key] = {
+                "sid": evidence.get("sid"),
+                "state": evidence.get("identity_state"),
+                "confirmed_at": evidence.get("identity_confirmed_at"),
+            }
+            identity.note("identity_state", evidence.get("identity_state"))
+            at_cutoff = mapping.srct_identity(conn, fixture_id, as_of=cutoff_at)
+            identity.recomputed[identity_key] = {
+                "sid": at_cutoff.sid,
+                "state": at_cutoff.state,
+                "confirmed_at": at_cutoff.confirmed_at,
+            }
+        else:
+            identity.recorded[identity_key] = None
+            identity.reasons[identity_key] = (
+                "旧行未记录冻结时读到的身份（证据列 v75 才有）"
+            )
+    return price, identity, key_inputs
+
+
+def _bet_day(bet: sqlite3.Row) -> str | None:
+    """
+    纸面注的建注日（北京）：未购=``""``（不是成员）；建注时刻不可解析=``None``。
+
+    时刻取 ``placed_at``（缺则 ``created_at``）。坏值不炸整份只读审计——由调用方
+    把这一注点名成无法归期。
+    """
+    if not bet["purchased"]:
+        return ""
+    try:
+        moment = datetime.fromisoformat(str(bet["placed_at"] or bet["created_at"]))
+    except ValueError:
+        return None
+    return fx_store.beijing_business_date(moment)
+
+
+def _cutover_decisions(
+    conn: sqlite3.Connection, through_day: str
+) -> tuple[_LayerFaces, dict[str, dict[str, str | None]]]:
+    """
+    决策成员逐键重算，返回 ``(决策层, 各键记录的输入版本)``。
+
+    冻结决策拿账上输入重走冻结规则；已购纸面注按当前赛果重投影结算（池票是另一套
+    引擎，不重算、点名）。
+    """
+    faces = _LayerFaces()
+    key_inputs: dict[str, dict[str, str | None]] = {}
+    for row in frozen_mod.frozen_decision_rows(conn, through_day=through_day):
+        key = cutover_recompute.key_of(
+            "frozen", row["business_date"], row["fixture_id"], row["selection_code"]
+        )
+        faces.recorded[key] = (row["decision"], row["reason_code"], row["value_proxy"])
+        reason_code = str(row["reason_code"])
+        replayed = frozen_mod.decision_from_inputs(
+            reason_code, row["value_proxy"], row["odds"], row["p_sharp"]
+        )
+        if replayed is None:
+            faces.reasons[key] = "账上输入不足以重走冻结规则"
+        else:
+            faces.recomputed[key] = replayed
+        rule_version = row["rule_version"]
+        key_inputs[key] = {
+            _INPUT_RULE_FROZEN: rule_version if isinstance(rule_version, str) else None
+        }
+        faces.note("rule_version", rule_version)
+        faces.note("anchor_ref", row["anchor_ref"])
+    for bet in bt_store.list_bets(conn, mode=BetMode.PAPER):
+        day = _bet_day(bet)
+        if day == "" or (day is not None and day > through_day):
+            continue  # 未购 / 截至日之后才建的注：不是本期成员
+        key = cutover_recompute.key_of("bet", bet["id"])
+        faces.recorded[key] = {
+            "status": bet["status"],
+            "payout": round(float(bet["payout"] or 0.0), 2),
+        }
+        faces.note("strategy_version", bet["strategy_version"])
+        if day is None:
+            faces.reasons[key] = "建注时刻不可解析，无法归期"
+            continue
+        if bet["market_kind"] != "fixed":
+            faces.reasons[key] = "池票结算是另一套引擎（pool），本报告未重算"
+            continue
+        outcome = evaluate_bet(conn, bet)
+        faces.recomputed[key] = {
+            "status": outcome.status,
+            "payout": round(outcome.payout, 2),
+        }
+    return faces, key_inputs
+
+
+def _cutover_identity_rebuild(
+    identity_rebuild: Mapping[str, Any] | None,
+    through_day: str,
+    identity: _LayerFaces,
+    degraded: list[str],
+) -> list[str]:
+    """把期末隔离复算（identity-recompute）报告接进身份层；返回具名缺口。"""
+    if identity_rebuild is None:
+        return [
+            "identity_isolated_rebuild: 没有期末隔离复算报告（先跑 identity-recompute）"
+        ]
+    through = str(identity_rebuild.get("through_day") or "")
+    if through < through_day:
+        return [
+            "identity_isolated_rebuild: "
+            + f"报告截至 {through or '未知'}，未覆盖到 {through_day}"
+        ]
+    degraded.extend(
+        f"identity_isolated_rebuild: {reason}"
+        for reason in cast("Sequence[str]", identity_rebuild.get("degraded") or [])
+    )
+    if not identity_rebuild.get("consistent"):
+        links = cast(
+            "Mapping[str, Any]",
+            identity_rebuild.get("run_links_and_strategy_reads") or {},
+        )
+        catalog = cast("Mapping[str, Any]", identity_rebuild.get("catalog") or {})
+        identity.recorded["isolated_rebuild"] = "隔离重建与生产一致"
+        identity.recomputed["isolated_rebuild"] = (
+            f"运行面链不符 {links.get('different')} 个、"
+            + f"目录不符 {catalog.get('different')} 个"
+        )
+    return []
+
+
+def _cutover_corpus(
+    conn: sqlite3.Connection,
+    rows: Sequence[sqlite3.Row],
+    settings: Settings | None,
+    store: CorpusStore | None,
+    degraded: list[str],
+) -> tuple[duckdb.DuckDBPyConnection | None, baseline_freeze_mod.EnvelopeRows | None]:
+    """
+    欧赔重放要用的语料桥与原件信封查找（``settings`` 不给=都不接，按读不出记）。
+
+    语料桥开不了、Silver 探针读失败都只降级具名（``degraded``），不让只读审计整跑
+    炸掉——按记录的重放不依赖它们。信封查找一次扫描只取这些行涉及的 sid。
+    """
+    if settings is None or store is None:
+        return None, None
+    try:
+        duck_con = corpus_duckdb.connect(settings)
+    except (duckdb.Error, OSError) as exc:
+        degraded.append(
+            f"corpus:{_SRCT_ODDS_SILVER}: 语料桥开不了（{type(exc).__name__}: {exc}）"
+        )
+        return None, None
+    sids = {
+        sid
+        for sid in (
+            mapping.srct_identity(
+                conn, int(row["fixture_id"]), as_of=str(row["cutoff_at"])
+            ).sid
+            for row in rows
+            if row["source"] == "eu_consensus"
+        )
+        if sid
+    }
+    read_errors: list[str] = []
+    lookup = srct_asof.envelope_rows_lookup(
+        store, duck_con, sids, on_error=read_errors.append
+    )
+    degraded.extend(f"corpus:{_SRCT_ODDS_SILVER}: {reason}" for reason in read_errors)
+    return duck_con, lookup
+
+
+def cutover_recompute_audit(
+    conn: sqlite3.Connection,
+    *,
+    through_day: str,
+    out_path: Path | None = None,
+    settings: Settings | None = None,
+    identity_rebuild: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+) -> cutover_recompute.CutoverReport:
+    """
+    期末同输入隔离复算（只读；判据见 ``data/cutover_recompute``）。
+
+    ``conn``=运行面库连接（生产走只读 + ``PRAGMA query_only``；测试传临时库）。
+    取截至 ``through_day``（北京时已结束）的决策成员——基准冻结行、冻结决策、已购
+    纸面注——逐键按各自的决策时刻重取身份、价格、可购状态与结算，与账上的值比；
+    同时钉住此刻各输入的版本，键记录的输入版本与之不同即漂移。
+
+    复用的既有重算入口：欧赔共识基准走 ``baseline_freeze.replay_audit``（按记录的
+    输入 / 源时钟 / 原件信封逐封重放）；已购纸面注结算走 ``settle.evaluate_bet``
+    （只投影不落账）；身份面的隔离全量重建走最近一份 ``identity-recompute`` 报告
+    （``identity_rebuild`` 不给则读语料树里最近的一份）。没有入口的层
+    （策略查询、训练/回测、特征/标签版本、漏斗估值）在 ``not_recomputed`` 具名，
+    所以生产上只要有这些缺口状态就是 ``unresolved``——成员是否对平看
+    ``members_matched``。``settings`` 给了才接语料侧（盘上 ``_meta`` 指纹、欧赔源
+    时钟与信封口径的重放、``identity-recompute`` 报告）；不给则这些按读不出记。
+    ``out_path`` 给了就把报告 JSON 落盘。
+    """
+    resolved_now = now or datetime.now(UTC)
+    _require_closed_day(through_day, resolved_now)
+    store = CorpusStore(settings.corpus_root) if settings is not None else None
+    try:
+        inputs = _cutover_inputs(conn, store)
+        degraded: list[str] = []
+        rows = baseline_freeze_mod.frozen_rows(conn, through_day=through_day)
+        duck_con, envelope_rows = _cutover_corpus(conn, rows, settings, store, degraded)
+        try:
+            eu_audit = baseline_freeze_mod.replay_audit(
+                conn, duck_con=duck_con, envelope_rows=envelope_rows
+            )
+        finally:
+            if duck_con is not None:
+                duck_con.close()
+        degraded.extend(
+            f"corpus:{_SRCT_ODDS_SILVER}: {reason}" for reason in eu_audit["degraded"]
+        )
+        replays = {
+            (int(item["fixture_id"]), str(item["cutoff_at"])): item
+            for item in eu_audit["replays"]
+        }
+        price, identity, key_inputs = _cutover_baselines(
+            conn, rows, replays, envelope_rows
+        )
+        decision, decision_inputs = _cutover_decisions(conn, through_day)
+        key_inputs.update(decision_inputs)
+        if identity_rebuild is None and store is not None:
+            identity_rebuild = identity_ledger.latest_recompute(store.root)
+        gaps = [
+            *_CUTOVER_NOT_RECOMPUTED,
+            *_cutover_identity_rebuild(
+                identity_rebuild, through_day, identity, degraded
+            ),
+        ]
+        report = cutover_recompute.build_report(
+            through_day=through_day,
+            generated_at=resolved_now.isoformat(timespec="seconds"),
+            inputs=inputs,
+            layers=[
+                identity.layer("identity"),
+                price.layer("price"),
+                decision.layer("decision"),
+            ],
+            key_inputs=key_inputs,
+            degraded_inputs=degraded,
+            not_recomputed=gaps,
+        )
+    finally:
+        if store is not None:
+            store.close()
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(report.to_dict(), ensure_ascii=False, indent=2, default=str)
+            + "\n",
+            encoding="utf-8",
+        )
     return report
 
 

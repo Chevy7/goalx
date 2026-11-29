@@ -2958,6 +2958,51 @@ def _cmd_identity_recompute(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_cutover_recompute(
+    args: argparse.Namespace,
+    *,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+) -> None:
+    """
+    期末同输入隔离复算（quant-data-repair 票 06；只读）：成员与指纹逐键对平。
+
+    生产库以只读连接打开并钉 ``PRAGMA query_only``——复算全程零写入。
+    ``status`` 只在三层全对平、无漂移无降级无缺口时才是 matched；没有可复用重建
+    入口的层在 ``not_recomputed`` 具名，成员是否对平另看 ``members_matched``。
+    settings/now 注入口只服务测试接缝。
+    """
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    conn.execute("PRAGMA query_only=ON")
+    try:
+        report = tasks.cutover_recompute_audit(
+            conn,
+            through_day=args.through,
+            out_path=Path(args.out) if args.out else None,
+            settings=resolved,
+            now=now,
+        )
+    finally:
+        conn.close()
+    payload = report.to_dict()
+    summary = {
+        "through_day": payload["through_day"],
+        "status": payload["status"],
+        "members_matched": payload["members_matched"],
+        "layers": {
+            name: {key: layer[key] for key in ("matched", "mismatched", "unresolvable")}
+            for name, layer in payload["layers"].items()
+        },
+        "drifted_inputs": {
+            name: item["keys"] for name, item in payload["drifted_inputs"].items()
+        },
+        "degraded_inputs": payload["degraded_inputs"],
+        "not_recomputed": payload["not_recomputed"],
+    }
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_identity_at(args: argparse.Namespace) -> None:
     """时点身份查询（续修规格 story 6）：当时有效的链接与可见报价证据（只读）。"""
     if args.fixture is None and args.jc is None:
@@ -4109,6 +4154,19 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
             )
         ),
     )
+    cutover = sub.add_parser(
+        "cutover-recompute",
+        help=" ".join(
+            (
+                "期末同输入隔离复算(quant-data-repair 票 06;只读):",
+                "固定输入指纹,逐键对平身份/价格/决策成员",
+            )
+        ),
+    )
+    cutover.add_argument(
+        "--through", required=True, help="截至日(YYYY-MM-DD;北京时须已结束)"
+    )
+    cutover.add_argument("--out", help="完整报告落盘路径(JSON)")
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"
     )
@@ -4633,6 +4691,7 @@ def main(argv: list[str] | None = None) -> int:
         "ticket-funnel": lambda: _cmd_ticket_funnel(args),
         "srct-odds-recollect": lambda: _cmd_srct_odds_recollect(args),
         "identity-recompute": lambda: _cmd_identity_recompute(args),
+        "cutover-recompute": lambda: _cmd_cutover_recompute(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,
         "tm-coach-crosscheck": lambda: _cmd_tm_coach_crosscheck(args),
