@@ -603,6 +603,46 @@ def _deep_paths(seen: list[httpx.Request]) -> list[str]:
     ]
 
 
+def _empty_deep_routes(routes: dict[str, httpx.Response]) -> None:
+    """三场深端点全空页（探针零证据 → 判浅深）。"""
+    for sid in DATE_TO_SID.values():
+        routes[f"ah:{sid}"] = httpx.Response(200, content=ASIANODDS_EMPTY_BYTES)
+        routes[f"ou:{sid}"] = httpx.Response(200, content=OVERDOWN_EMPTY_BYTES)
+        routes[f"dt:{sid}"] = httpx.Response(200, content=DETAIL_EMPTY_BYTES)
+        routes[f"ay:{sid}"] = httpx.Response(200, content=ANALYSIS_EMPTY_BYTES)
+        routes[f"stats:{sid}"] = httpx.Response(200, content=STATS_EMPTY_HTML)
+
+
+def _drop_odds(tmp_path: Path, *, sid: str, day: str) -> None:
+    """模拟存量缺口：抹去一场的 1X2 轨迹页（raw+台账行）与该日完成账。"""
+    store = _store(tmp_path)
+    try:
+        conn = store._checkpoint()
+        conn.execute(
+            "DELETE FROM raw_artifacts "
+            "WHERE provider='srct' AND dataset='odds_1x2d' AND key=?",
+            (sid,),
+        )
+        conn.execute("DELETE FROM srct_deep_backfill_days WHERE day=?", (day,))
+        conn.commit()
+    finally:
+        store.close()
+    (store.root / "raw" / "srct" / "odds_1x2d" / f"{sid}.js.gz").unlink(missing_ok=True)
+
+
+def _legacy_ledger(tmp_path: Path) -> None:
+    """把完成账改写成旧指纹——新指纹上线时存量 done 日的形态（不可豁免，须重探）。"""
+    store = _store(tmp_path)
+    try:
+        conn = store._checkpoint()
+        conn.execute(
+            "UPDATE srct_deep_backfill_days SET endpoints='legacy-fingerprint'"
+        )
+        conn.commit()
+    finally:
+        store.close()
+
+
 def test_phase1_window_not_layered(tmp_path: Path) -> None:
     """Phase1 季窗（2023/24 起）不落分层界：全深直跑，零深度行。"""
     seen, routes = _transport_spy()
@@ -694,6 +734,12 @@ def test_upgrade_backfill_refetches_only_deep_endpoints(tmp_path: Path) -> None:
     _run(tmp_path, seen, routes, seasons=OLD_SEASONS)  # 夜1：全季浅深完成
     wire_after_night1 = len(seen)
     store = _store(tmp_path)
+    # 浅深期 done 日只记浅端点账（odds 齐；深端点从未采）——浅端点账不得
+    # 挡住升深后的深端点补抓
+    assert store.srct_deep_days(srct_night._shallow_endpoints_fp) == {
+        "2019-08-01",
+        "2019-08-02",
+    }
     store.set_season_depth("2019/20", srct.DEPTH_FULL)  # 模拟人工升深
     store.close()
     night2 = _run(tmp_path, seen, routes, seasons=OLD_SEASONS)
@@ -701,6 +747,10 @@ def test_upgrade_backfill_refetches_only_deep_endpoints(tmp_path: Path) -> None:
     assert night2.dates_done == 2  # 探针日深端点已在（空页有 raw），不补
     assert night2.requests == 10  # 两日 × 5 深端点；日页/轨迹全缓存
     assert len(seen) == wire_after_night1 + 10
+    # 基础端点在探缺集内但已采：缓存命中零重抓（只补深端点）
+    assert not [
+        p for p in (r.url.path for r in seen[wire_after_night1:]) if "/odds/" in p
+    ]
     backfilled = sorted(p for p in _deep_paths(seen) if "91003" not in p)
     assert backfilled == [
         "/analysis/91001cn.htm",
@@ -720,7 +770,9 @@ def test_upgrade_backfill_refetches_only_deep_endpoints(tmp_path: Path) -> None:
 
 
 def test_phase1_done_day_backfills_new_spec_endpoints(tmp_path: Path) -> None:
-    """票 63：规格 v2 前完成的存量 done 日自动补新四端点（旧端点零重抓）。"""
+    """票 63：规格 v2 前完成的存量 done 日自动补新四端点（旧端点零重抓）。
+
+    探缺集=深端点∪基础端点 odds_1x2d：基础端点已采即缓存命中，不上 wire。"""
     seen, routes = _transport_spy()
     _run(tmp_path, seen, routes)  # 夜1：六端点规格完成三日
     wire_after_night1 = len(seen)
@@ -755,26 +807,127 @@ def test_phase1_done_day_backfills_new_spec_endpoints(tmp_path: Path) -> None:
     assert night3.dates_attempted == 0
 
 
-def test_shallow_judged_old_season_not_reopened(tmp_path: Path) -> None:
-    """浅深判定季的 done 日不重开（深端点已判空，重开纯浪费）。"""
+def test_shallow_judged_old_season_probes_only_base_endpoint(tmp_path: Path) -> None:
+    """浅深判定季纳入补欠候选但只探基础端点：odds 齐即不重开——浅深日
+    深端点缺席（从未采，已判空）不算缺口，重开纯浪费；探测即记浅端点账。
+
+    从旧指纹完成账起步（新指纹上线时存量 done 日的形态——不可豁免，须
+    重探），否则浅深日已在浅端点账里被直接排除，探哪个端点集无从分辨。"""
     seen, routes = _transport_spy()
     _old_day_routes(routes)
-    for sid in DATE_TO_SID.values():
-        routes[f"ah:{sid}"] = httpx.Response(200, content=ASIANODDS_EMPTY_BYTES)
-        routes[f"ou:{sid}"] = httpx.Response(200, content=OVERDOWN_EMPTY_BYTES)
-        routes[f"dt:{sid}"] = httpx.Response(200, content=DETAIL_EMPTY_BYTES)
-        routes[f"ay:{sid}"] = httpx.Response(200, content=ANALYSIS_EMPTY_BYTES)
-        routes[f"stats:{sid}"] = httpx.Response(200, content=STATS_EMPTY_HTML)
+    _empty_deep_routes(routes)
     summary = _run(tmp_path, seen, routes, seasons=OLD_SEASONS)  # 夜1：全季浅深 done
     assert summary.dates_done == 3
+    wire_after_night1 = len(seen)
+    _legacy_ledger(tmp_path)
     store = _store(tmp_path)
     try:
         backfill = srct_night._depth_backfill_dates(
             store, TODAY, OLD_SEASONS, store.season_depths()
         )
+        assert backfill == []  # 深端点缺席不重开（对比：Phase1 日见上测）
+        # 探测即记账：三日全记浅端点账（浅深日的深端点仍未采）
+        assert store.srct_deep_days(srct_night._shallow_endpoints_fp) == set(OLD_DATES)
+        assert not store.has("srct", "asian_odds", "91001")  # 顺带钉住：没被补采
     finally:
         store.close()
-    assert backfill == []  # 浅深季零重开（对比：Phase1 日见上测）
+    assert len(seen) == wire_after_night1  # 零网络
+
+
+def test_done_day_missing_odds_reopened_only_that_endpoint(tmp_path: Path) -> None:
+    """补欠检查基础端点（范围标签修正后新进 scope 的完场场漏采 1X2 页的
+    自愈通道）：done 日缺 odds_1x2d 的 sid 被检出并重开，重开只请求缺的
+    那一页——日页/深端点走缓存零重抓；补齐后不再挂账。"""
+    seen, routes = _transport_spy()
+    _run(tmp_path, seen, routes)  # 夜1：三日全深完成
+    wire_after_night1 = len(seen)
+    _drop_odds(tmp_path, sid="91002", day=DATES[1])  # 模拟存量缺口
+    night2 = _run(tmp_path, seen, routes)
+    assert night2.pending_before == 0  # 无新 pending——纯补抓
+    assert night2.dates_done == 1  # 只重开缺口日
+    assert night2.requests == 1
+    assert [r.url.path for r in seen[wire_after_night1:]] == ["/odds/91002.js"]
+    night3 = _run(tmp_path, seen, routes)
+    assert night3.requests == 0  # 补齐后零请求心跳
+    assert night3.dates_attempted == 0
+
+
+def test_shallow_season_done_day_missing_odds_reopened_shallow(tmp_path: Path) -> None:
+    """浅深度季只探/只采基础端点：done 日缺 odds_1x2d → 以 shallow 重开，
+    wire 上只有缺的那一页，深端点零上线，季深度判定不被扰动。
+
+    从旧指纹完成账起步：三日全须重探，只有缺基础端点的那日回候选——深
+    端点缺席的另一浅深日不算缺口。"""
+    seen, routes = _transport_spy()
+    _old_day_routes(routes)
+    _empty_deep_routes(routes)
+    _run(tmp_path, seen, routes, seasons=OLD_SEASONS)  # 夜1：全季浅深 done
+    assert _store(tmp_path).season_depths() == {"2019/20": srct.DEPTH_SHALLOW}
+    wire_after_night1 = len(seen)
+    _legacy_ledger(tmp_path)
+    _drop_odds(tmp_path, sid="91002", day="2019-08-02")
+    night2 = _run(tmp_path, seen, routes, seasons=OLD_SEASONS)
+    assert night2.pending_before == 0
+    assert night2.dates_done == 1
+    assert night2.requests == 1
+    assert [r.url.path for r in seen[wire_after_night1:]] == ["/odds/91002.js"]
+    assert _deep_paths(seen[wire_after_night1:]) == []
+    assert _store(tmp_path).season_depths() == {"2019/20": srct.DEPTH_SHALLOW}
+    assert _store(tmp_path).srct_deep_days(srct_night._shallow_endpoints_fp) == set(
+        OLD_DATES
+    )
+
+
+def test_shallow_ledger_skips_partial_failure_days(tmp_path: Path) -> None:
+    """浅深完成账同口径（留案票 01③ correctness）：浅深日基础端点传输失败
+    （未触发熔断）不记完成账——次夜重开只补缺的那一页。"""
+    seen, routes = _transport_spy()
+    _old_day_routes(routes)
+    _empty_deep_routes(routes)
+    routes["odds:91002"] = httpx.Response(500, text="boom")
+    night1 = _run(tmp_path, seen, routes, seasons=OLD_SEASONS)
+    assert night1.dates_done == 3  # 场级失败不阻断整日
+    store = _store(tmp_path)
+    try:
+        marked = store.srct_deep_days(srct_night._shallow_endpoints_fp)
+        assert "2019-08-02" not in marked  # 失败日不记账
+        assert "2019-08-01" in marked  # 干净日照记
+    finally:
+        store.close()
+    routes["odds:91002"] = httpx.Response(200, content=ODDS_JS)
+    wire_after_night1 = len(seen)
+    night2 = _run(tmp_path, seen, routes, seasons=OLD_SEASONS)
+    assert night2.requests == 1  # 自愈重开：只补缺的基础端点
+    assert [r.url.path for r in seen[wire_after_night1:]] == ["/odds/91002.js"]
+    assert _store(tmp_path).srct_deep_days(srct_night._shallow_endpoints_fp) == set(
+        OLD_DATES
+    )
+
+
+def test_ledger_fingerprint_change_reprobes_complete_days_zero_requests(
+    tmp_path: Path,
+) -> None:
+    """完成账指纹随口径版本变动（探缺端点集 / odds 解析器版本 / 日页范围
+    版本）：既有 done 日被重新探一遍并重新记账——完整日零网络只是记账，
+    次夜起候选扫描照旧零探测。"""
+    seen, routes = _transport_spy()
+    _run(tmp_path, seen, routes)  # 夜1：三日全深完成
+    fp = srct_night._deep_endpoints_fp
+    assert srct.ODDS_DATASET in fp.split("|")[0].split(",")  # 探缺集含基础端点
+    assert srct.BRONZE_VERSIONS[srct.ODDS_DATASET] in fp
+    assert str(srct.DAY_SCOPE_VERSION) in fp
+    _legacy_ledger(tmp_path)
+    store = _store(tmp_path)
+    try:
+        assert store.srct_deep_days(fp) == set()  # 旧指纹账对新指纹不可见
+    finally:
+        store.close()
+    wire_after_night1 = len(seen)
+    night2 = _run(tmp_path, seen, routes)
+    assert night2.requests == 0
+    assert night2.dates_attempted == 0
+    assert len(seen) == wire_after_night1
+    assert _store(tmp_path).srct_deep_days(fp) == set(DATES)  # 重新记账
 
 
 def test_probe_day_not_found_defers_decision(tmp_path: Path) -> None:
@@ -881,7 +1034,11 @@ def test_monthly_probe_cross_month_evidence_upgrades_full(tmp_path: Path) -> Non
 
 def test_deep_backfill_completion_ledger(tmp_path: Path) -> None:
     """留案票 01③：完成账——全深完成的 done 日记账后候选扫描零探测；
-    端点集指纹失配（注册表扩新深端点）自动重开（真缺口不丢）。"""
+    端点集指纹失配（注册表扩新深端点）自动重开（真缺口不丢）。
+
+    指纹=探缺端点集（深端点∪基础端点）+ odds 解析器版本 + 日页范围版本；
+    口径版本变动触发的重新探账见
+    test_ledger_fingerprint_change_reprobes_complete_days_zero_requests。"""
     seen, routes = _transport_spy()
     _run(tmp_path, seen, routes)  # 夜1：三日全深完成 → 完成账落行
     store = _store(tmp_path)

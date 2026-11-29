@@ -12,6 +12,11 @@
   管线，Over 页隔日稳态）。四拍组合即"当期轨迹 append-only 自建"
   （规格 v2 撤 changeDetail 的裁决）。
 
+**范围重评（每拍入口，零网络）**：开售拍首见即定 ``in_scope``；范围标签
+修正后既有 ``in_scope=0`` 行由 ``reclassify_scope`` 按现行标签重判入范围，
+并从在档 ``@open`` raw 补 bronze（fetched_at=原抓取时刻）。首拍付全量，
+其后每拍一条 ``WHERE in_scope=0`` 空扫。
+
 **赛前拍相位（autoresearch 票 14，srct_prematch）**：JC 板上场在
 −150/−90/−60/−30min 四档拍 detail 页快照（E-15 前向真值供给），挂主班
 循环后、JC 相位前——共用预算/滑窗/客户端，相位失败只留痕不炸班。
@@ -45,7 +50,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import httpx
 from limits.strategies import MovingWindowRateLimiter
@@ -104,6 +109,10 @@ class ShiftStats:
     parsed_ok: int = 0
     # 票 03 C8：@open 夹缝崩溃窗补 bronze 计数（两窗统一；镜像夜班口径）
     bronze_repaired: int = 0
+    # 范围重评（范围标签修正后既有 in_scope=0 建档行 0→1）：改写行数 /
+    # 其中补 @open bronze 行数；首拍付全量，其后恒 0
+    scope_reclassified: int = 0
+    scope_bronze_backfilled: int = 0
     failed: dict[str, str] = field(default_factory=dict)
     stopped: str | None = None  # budget/window_closed；None=清单跑完
     # 赛前拍相位（票 14；候选/落拍/满 XI 快照计数）
@@ -430,7 +439,16 @@ def _run_beat(  # noqa: PLR0913 同 collect_day 接缝集（防封/预算/统计
         return None
     store.ingest_raw(srct.SRCT_PROVIDER, dataset, key, page, ext=_beat_ext(dataset))
     stats.raw_new += 1
-    _append_beat_bronze(store, sid, dataset, key, payload, stats)
+    # 新抓：抓取时刻=现在（ingest_raw 刚落的台账行同戳）
+    _append_beat_bronze(
+        store,
+        sid,
+        dataset,
+        key,
+        payload,
+        stats,
+        fetched_at=srct.utc_now_iso(),
+    )
     return payload
 
 
@@ -441,8 +459,16 @@ def _append_beat_bronze(
     key: str,
     payload: dict[str, object],
     stats: ShiftStats,
+    *,
+    fetched_at: str,
 ) -> None:
-    """拍快照进 bronze（行 sid=裸 sid；raw_sha 回指拍键工件）。"""
+    """
+    拍快照进 bronze（行 sid=裸 sid；raw_sha 回指拍键工件）。
+
+    fetched_at=该拍键 raw 工件的抓取时刻：新抓传当前时刻；raw 早已在档的
+    补写（_repair_open_bronze）传台账原抓取时刻——silver 观测时刻与 as-of
+    重放都按 fetched_at 取可见信封，盖补写时刻会把页错档成补写拍才看到。
+    """
     store.append_bronze(
         srct.SRCT_PROVIDER,
         dataset,
@@ -451,7 +477,7 @@ def _append_beat_bronze(
                 "provider": srct.SRCT_PROVIDER,
                 "dataset": dataset,
                 "sid": sid,
-                "fetched_at": srct.utc_now_iso(),
+                "fetched_at": fetched_at,
                 "parser_version": srct.BRONZE_VERSIONS[dataset],
                 "raw_sha": store.raw_sha(srct.SRCT_PROVIDER, dataset, key),
                 "payload": payload,
@@ -461,7 +487,12 @@ def _append_beat_bronze(
     stats.parsed_ok += 1
 
 
-def _repair_open_bronze(store: CorpusStore, sid: str, stats: ShiftStats) -> None:
+#: @open 补判结果：appended=补追加；skipped=无需/无法补（bronze 已在、raw
+#: 不在台账、解析器不兼容）；deferred=读档故障留待下轮
+_OpenRepair = Literal["appended", "skipped", "deferred"]
+
+
+def _repair_open_bronze(store: CorpusStore, sid: str, stats: ShiftStats) -> _OpenRepair:
     """
     @open 拍键在而 bronze 无该 sid 行 → 本地重解析补追加。
 
@@ -470,31 +501,45 @@ def _repair_open_bronze(store: CorpusStore, sid: str, stats: ShiftStats) -> None
     latest-per-sid 语义下多余行自动收敛。越线/被推迟场再无后续拍可救，
     补判须在开球线检查之前。撕裂 member（EOFError/OSError）推迟到下轮，
     不炸拍班（C5 同族裁决：读者无锁、降级不中断）。
+
+    补写行 fetched_at 取 raw 台账的原抓取时刻（页是开售拍当时看到的），
+    台账行缺席才回退当前时刻。
     """
-    if not store.has(srct.SRCT_PROVIDER, srct.ODDS_DATASET, open_key(sid)):
-        return
+    key = open_key(sid)
+    if not store.has(srct.SRCT_PROVIDER, srct.ODDS_DATASET, key):
+        return "skipped"
     try:
         if sid in store.bronze_sids(
             srct.SRCT_PROVIDER,
             srct.ODDS_DATASET,
             srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
         ):
-            return
+            return "skipped"
         payload = _parse_fn(srct.ODDS_DATASET)(
             store.read_raw(
                 srct.SRCT_PROVIDER,
                 srct.ODDS_DATASET,
-                open_key(sid),
+                key,
                 ext=_beat_ext(srct.ODDS_DATASET),
             )
         )
     except (OSError, EOFError) as exc:
         logger.warning("srct shift @open bronze 补判推迟（{}）：{}", sid, exc)
-        return
+        return "deferred"
     except srct.SrctContentError:
-        return  # 解析器升版不兼容：留待下轮重拍（键在但行废）
-    _append_beat_bronze(store, sid, srct.ODDS_DATASET, open_key(sid), payload, stats)
+        return "skipped"  # 解析器升版不兼容：留待下轮重拍（键在但行废）
+    fetched_at = store.raw_fetched_at(srct.SRCT_PROVIDER, srct.ODDS_DATASET, key)
+    _append_beat_bronze(
+        store,
+        sid,
+        srct.ODDS_DATASET,
+        key,
+        payload,
+        stats,
+        fetched_at=fetched_at or srct.utc_now_iso(),
+    )
     stats.bronze_repaired += 1
+    return "appended"
 
 
 def _upsert_match(
@@ -531,6 +576,64 @@ def _bump_beats(
     row["last_beat_at"] = srct.utc_now_iso()
     store.upsert_shift_match(row)
     return row
+
+
+@dataclass(frozen=True)
+class ScopeReclass:
+    """
+    范围重评结果。
+
+    reclassified=入范围（in_scope 0→1）行数；bronze_backfilled=其中补
+    ``@open`` bronze 行数；raw_missing=其中无 ``@open`` raw 可补行数。
+    """
+
+    reclassified: int
+    bronze_backfilled: int
+    raw_missing: int
+
+
+def reclassify_scope(store: CorpusStore, stats: ShiftStats) -> ScopeReclass:
+    """
+    范围重评（零网络、幂等）：``in_scope=0`` 建档行按现行范围标签重判。
+
+    开售拍首见即定 in_scope（``_upsert_match``），此后范围标签修正（瑞超
+    「瑞典超」收编，leagues.SCOPE_RAW_LABELS）不回刷既有行——这些行卡在
+    ``_advance_sid`` 的非 scope 早退处，完场后不再出现在当期班页，逐拍路径
+    救不回。每拍扫 ``in_scope=0`` 行：league 现可解析 → 先补 ``{sid}@open``
+    bronze（走 ``_repair_open_bronze`` 同一路径——raw 台账行在且 bronze 缺
+    才追加，fetched_at=原抓取时刻），再把行改 ``in_scope=1``（first_seen_at/
+    beats/last_beat_at 等既有列原样保留）。
+
+    次序=先补 bronze 后改行：两步间崩溃的行仍是 ``in_scope=0``，下拍重评
+    自愈（bronze 已在只改行）；读档故障（deferred）同理留到下拍。范围资格
+    与 ``@open`` 页能否补上无关——无 raw/解析器不兼容的行照常入范围。
+
+    首拍付全量后收敛：其后每拍=一条 ``WHERE in_scope=0`` 查询 + 标签判定，
+    不可解析的行（罗丙/友谊赛类）原地不动。
+    """
+    reclassified = bronze_backfilled = raw_missing = 0
+    for row in store.shift_matches_out_of_scope():
+        league = str(row.get("league") or "")
+        if srct.scope_label(league) is None:
+            continue
+        sid = str(row["sid"])
+        repair = _repair_open_bronze(store, sid, stats)
+        if repair == "deferred":
+            continue
+        if repair == "appended":
+            bronze_backfilled += 1
+        elif not store.has(srct.SRCT_PROVIDER, srct.ODDS_DATASET, open_key(sid)):
+            raw_missing += 1
+        store.upsert_shift_match({**row, "in_scope": 1})
+        reclassified += 1
+    if reclassified:
+        logger.info(
+            "srct shift 范围重评：{} 行入范围，补 @open bronze {} 行（无 raw {} 行）",
+            reclassified,
+            bronze_backfilled,
+            raw_missing,
+        )
+    return ScopeReclass(reclassified, bronze_backfilled, raw_missing)
 
 
 def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝集随四类拍/赛前拍/缺账面累加（同 collect_day 先例）
@@ -570,6 +673,11 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     limiter = rate_limiter if rate_limiter is not None else default_limiter()
     jitter_rng = random.Random() if rng is None else rng  # noqa: S311 抖动非加密用途
     fetchers = _beat_fetchers(client, settings)
+    # 范围重评（零网络）先于建档快照：改写后的 in_scope 当拍即生效；放在
+    # 入口清单拉取之前——完场行救回不依赖当期班页可达
+    reclass = reclassify_scope(store, stats)
+    stats.scope_reclassified = reclass.reclassified
+    stats.scope_bronze_backfilled = reclass.bronze_backfilled
     known = store.shift_matches()
     # 入口清单（1 请求，闸门+预算内；raw 留档审计）。live 主机同站防爬：
     # 须带 r 缓存参数与 live 根 Referer（2026-09-26 实测缺则 200 空体）
@@ -820,8 +928,14 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
             return row
         if new_raw:
             stats.raw_new += 1
-            _append_beat_bronze(
-                store, sid, srct.ODDS_DATASET, open_key(sid), payload, stats
+            _append_beat_bronze(  # 新抓：抓取时刻=现在
+                store,
+                sid,
+                srct.ODDS_DATASET,
+                open_key(sid),
+                payload,
+                stats,
+                fetched_at=srct.utc_now_iso(),
             )
     if not row.get("in_scope"):
         return row  # 非 CorpusScope：开售拍后不再拍（语料面范围裁定）

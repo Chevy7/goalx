@@ -132,6 +132,54 @@ def test_ingest_raw_overwrite_updates_ledger(tmp_path: Path) -> None:
         store.close()
 
 
+def test_raw_fetched_at_point_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """单键点读台账原抓取时刻：无记录 None；覆写跟盘上最新体；数据集/键隔离。"""
+    clock = {"now": "2026-11-20T10:00:00+00:00"}
+    monkeypatch.setattr(corpus_store, "utc_now_iso", lambda: clock["now"])
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        assert store.raw_fetched_at("srct", "odds_1x2d", "k1") is None
+        store.ingest_raw("srct", "odds_1x2d", "k1", b"body-one")
+        assert store.raw_fetched_at("srct", "odds_1x2d", "k1") == clock["now"]
+        clock["now"] = "2026-11-21T10:00:00+00:00"
+        store.ingest_raw("srct", "odds_1x2d", "k1", b"body-two")
+        assert store.raw_fetched_at("srct", "odds_1x2d", "k1") == clock["now"]
+        assert store.raw_fetched_at("srct", "odds_1x2d", "k2") is None
+        assert store.raw_fetched_at("srct", "day_page", "k1") is None
+        assert store.raw_fetched_at("bfdata", "odds_1x2d", "k1") is None
+    finally:
+        store.close()
+
+
+def test_shift_matches_out_of_scope_read(tmp_path: Path) -> None:
+    """范围重评扫描入口：只回 in_scope=0 行，带全部列（改写时既有列可原样回写）。"""
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        assert store.shift_matches_out_of_scope() == []
+        for sid, league, in_scope in (("91001", "英超", 1), ("91002", "墨西联", 0)):
+            store.upsert_shift_match(
+                {
+                    "sid": sid,
+                    "league": league,
+                    "home": "主",
+                    "away": "客",
+                    "kickoff_utc": "2026-11-06T19:00:00+00:00",
+                    "in_scope": in_scope,
+                    "beats": 1,
+                    "last_beat_at": "2026-11-05T10:00:00+00:00",
+                }
+            )
+        rows = store.shift_matches_out_of_scope()
+        assert [row["sid"] for row in rows] == ["91002"]
+        assert rows[0]["in_scope"] == 0
+        assert rows[0]["league"] == "墨西联"
+        assert rows[0]["first_seen_at"]  # first_seen_at 等非回写列也在行里
+    finally:
+        store.close()
+
+
 def test_ingest_raw_ledger_busy_leaves_official_file_untouched(
     tmp_path: Path,
 ) -> None:

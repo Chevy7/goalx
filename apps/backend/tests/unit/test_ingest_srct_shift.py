@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from goalx_backend.config import Settings
+from goalx_backend.data import corpus_store
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_shift
 from goalx_backend.rate_limit import default_limiter
@@ -748,3 +749,232 @@ def test_open_bronze_repair_defers_on_torn_read(
     assert len(_open_bronze_rows(store2, SID_FAR)) == 1
     store.close()
     store2.close()
+
+
+# —— 范围重评（范围标签修正后既有 in_scope=0 行重判）+ 补写 bronze 的抓取时刻 ——
+
+# 瑞超的源页原标签：2026-11-26 前不在范围 → 开售拍首见即定 in_scope=0
+_SWEDISH = "瑞典超"
+_SEEN_AT = "2026-11-20T10:00:00+00:00"  # 开售拍原抓取时刻（建档期冻结钟）
+# 完场已久（不在任何当期班页里）
+_PAST_KICKOFF = datetime(2026, 9, 20, 11, 30, tzinfo=UTC).isoformat()
+_RECLASS_SID = "9300001"
+
+
+def _seed_out_of_scope(
+    store: CorpusStore, sid: str, *, league: str, open_raw: bytes | None
+) -> None:
+    """种一行 in_scope=0 建档（可选在档 @open raw）——首见即定范围的存量形态。"""
+    if open_raw is not None:
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, f"{sid}@open", open_raw, ext=".js"
+        )
+    store.upsert_shift_match(
+        {
+            "sid": sid,
+            "league": league,
+            "home": "主队",
+            "away": "客队",
+            "kickoff_utc": _PAST_KICKOFF,
+            "in_scope": 0,
+            "beats": 1,
+            "last_beat_at": _SEEN_AT,
+        }
+    )
+
+
+def _odds_bronze(store: CorpusStore) -> list[tuple[str, str]]:
+    """odds_1x2d bronze 行 (sid, fetched_at) 序（文件序=追加序）。"""
+    return [
+        (str(r["sid"]), str(r["fetched_at"]))
+        for r in store.read_bronze(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
+    ]
+
+
+def test_reclassify_scope_flips_rows_and_backfills_open_bronze(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """范围重评：in_scope=0 且 league 现可解析的行改写 in_scope=1（既有列
+    保留）并补 @open bronze（fetched_at=台账原抓取时刻，不盖重评时钟）；
+    不可解析的行不动；raw 不在台账只改行不补；sid 已有 bronze 行（如夜班
+    收口行）不追加——后行胜出下再补一行开盘页会把收口行挤出最新视图。
+    二次调用零动作。"""
+    store = CorpusStore(_settings(tmp_path).corpus_root)
+    page = _odds_js("9300001", _SWEDISH, "2026,09-1,20,11,30,00")
+    final = _odds_js("9300004", _SWEDISH, "2026,09-1,20,11,30,00")
+    with monkeypatch.context() as seeded:
+        seeded.setattr(corpus_store, "utc_now_iso", lambda: _SEEN_AT)
+        _seed_out_of_scope(store, "9300001", league=_SWEDISH, open_raw=page)
+        _seed_out_of_scope(store, "9300002", league="墨西联", open_raw=page)
+        _seed_out_of_scope(store, "9300003", league=_SWEDISH, open_raw=None)
+        _seed_out_of_scope(store, "9300004", league=_SWEDISH, open_raw=page)
+        # 9300004 已被夜班收口（裸 sid bronze 行在）
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "9300004", final, ext=".js"
+        )
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.ODDS_DATASET,
+                    "sid": "9300004",
+                    "fetched_at": "2026-11-21T10:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+                    "raw_sha": store.raw_sha(
+                        srct.SRCT_PROVIDER, srct.ODDS_DATASET, "9300004"
+                    ),
+                    "payload": srct.parse_odds_page(final),
+                }
+            ],
+        )
+    before = store.shift_matches()
+
+    stats = srct_shift.ShiftStats()
+    result = srct_shift.reclassify_scope(store, stats)
+    assert result == srct_shift.ScopeReclass(
+        reclassified=3, bronze_backfilled=1, raw_missing=1
+    )
+    assert stats.bronze_repaired == 1
+    rows = store.shift_matches()
+    assert rows["9300002"] == before["9300002"]  # 标签不可解析：整行原样
+    assert rows["9300002"]["in_scope"] == 0
+    for sid in ("9300001", "9300003", "9300004"):
+        assert rows[sid]["in_scope"] == 1
+        assert rows[sid]["first_seen_at"] == _SEEN_AT
+        assert rows[sid]["beats"] == 1
+        assert rows[sid]["last_beat_at"] == _SEEN_AT
+        assert rows[sid]["kickoff_utc"] == _PAST_KICKOFF
+    # bronze：只补 9300001 的 @open 行（时刻=台账原抓取时刻）；9300004 的
+    # 收口行不被开盘页盖过；9300002/9300003 无行
+    assert _odds_bronze(store) == [
+        ("9300004", "2026-11-21T10:00:00+00:00"),
+        ("9300001", _SEEN_AT),
+    ]
+    appended = store.read_bronze(srct.SRCT_PROVIDER, srct.ODDS_DATASET)[-1]
+    assert appended["raw_sha"] == store.raw_sha(
+        srct.SRCT_PROVIDER, srct.ODDS_DATASET, "9300001@open"
+    )
+    # 二次调用零动作（一条 WHERE in_scope=0 查询 + 标签判定）
+    snapshot = _odds_bronze(store)
+    again = srct_shift.reclassify_scope(store, srct_shift.ShiftStats())
+    assert again == srct_shift.ScopeReclass(
+        reclassified=0, bronze_backfilled=0, raw_missing=0
+    )
+    assert _odds_bronze(store) == snapshot
+    store.close()
+
+
+def test_run_shift_reclassifies_finished_row_off_entry_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """每拍入口调用：完场后已不在当期班页的存量行也救回（零网络），首拍
+    付全量并在 stats 留痕；次拍空扫零动作。"""
+    store = CorpusStore(_settings(tmp_path).corpus_root)
+    page = _odds_js(_RECLASS_SID, _SWEDISH, "2026,09-1,20,11,30,00")
+    with monkeypatch.context() as seeded:
+        seeded.setattr(corpus_store, "utc_now_iso", lambda: _SEEN_AT)
+        _seed_out_of_scope(store, _RECLASS_SID, league=_SWEDISH, open_raw=page)
+    store.close()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/basid/BaSID.js":
+            return httpx.Response(200, content=b'var Ba_Soccer="";var Ba_Basket="999";')
+        return httpx.Response(500, text="no-route")
+
+    now_utc = datetime(2026, 11, 29, 4, 30, tzinfo=UTC)
+    stats, store = _run(
+        tmp_path, httpx.Client(transport=httpx.MockTransport(handler)), now_utc
+    )
+    assert (stats.scope_reclassified, stats.scope_bronze_backfilled) == (1, 1)
+    assert stats.requests == 1  # 只剩入口清单：重评零网络
+    assert not [k for k in stats.failed if _RECLASS_SID in k]  # 重评无失败留痕
+    assert store.shift_matches()[_RECLASS_SID]["in_scope"] == 1
+    assert _odds_bronze(store) == [(_RECLASS_SID, _SEEN_AT)]
+    stats2, _ = _run(
+        tmp_path, httpx.Client(transport=httpx.MockTransport(handler)), now_utc
+    )
+    assert (stats2.scope_reclassified, stats2.scope_bronze_backfilled) == (0, 0)
+    assert stats2.bronze_repaired == 0
+    store.close()
+
+
+def test_reclassify_scope_defers_on_torn_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """读档故障（无锁读撞撕裂 member）：行留 in_scope=0 留待下拍——先补
+    bronze 后改行的次序不破，不炸；故障窗过去后重评自愈。"""
+    store = CorpusStore(_settings(tmp_path).corpus_root)
+    page = _odds_js(_RECLASS_SID, _SWEDISH, "2026,09-1,20,11,30,00")
+    with monkeypatch.context() as seeded:
+        seeded.setattr(corpus_store, "utc_now_iso", lambda: _SEEN_AT)
+        _seed_out_of_scope(store, _RECLASS_SID, league=_SWEDISH, open_raw=page)
+
+    def _torn(*_args: object, **_kwargs: object) -> set[str]:
+        raise EOFError("Compressed file ended before the end-of-stream marker")
+
+    monkeypatch.setattr(CorpusStore, "bronze_sids", _torn)
+    stats = srct_shift.ShiftStats()
+    assert srct_shift.reclassify_scope(store, stats) == srct_shift.ScopeReclass(0, 0, 0)
+    assert store.shift_matches()[_RECLASS_SID]["in_scope"] == 0
+    monkeypatch.undo()
+    stats2 = srct_shift.ShiftStats()
+    result = srct_shift.reclassify_scope(store, stats2)
+    assert (result.reclassified, result.bronze_backfilled) == (1, 1)
+    assert _odds_bronze(store) == [(_RECLASS_SID, _SEEN_AT)]
+    store.close()
+
+
+def test_night_window_closed_skips_scope_reclass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """夜窗让位：窗口内整班不跑，范围重评同样不写库（08:00 后首拍再做）。"""
+    store = CorpusStore(_settings(tmp_path).corpus_root)
+    page = _odds_js(_RECLASS_SID, _SWEDISH, "2026,09-1,20,11,30,00")
+    with monkeypatch.context() as seeded:
+        seeded.setattr(corpus_store, "utc_now_iso", lambda: _SEEN_AT)
+        _seed_out_of_scope(store, _RECLASS_SID, league=_SWEDISH, open_raw=page)
+    store.close()
+    now_utc = datetime(2026, 11, 28, 18, 0, tzinfo=UTC)  # 29 日 02:00 京
+    stats, store = _run(tmp_path, _client(), now_utc)
+    assert stats.stopped == "window_closed"
+    assert stats.scope_reclassified == 0
+    assert store.shift_matches()[_RECLASS_SID]["in_scope"] == 0
+    assert _odds_bronze(store) == []
+    store.close()
+
+
+def test_beat_bronze_timestamp_fresh_now_repair_ledger_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """补写 bronze 的抓取时刻：raw 在而 bronze 缺的补写行 fetched_at=台账原
+    抓取时刻（页是开售拍当时看到的——as-of 重放/观测时刻不错档）；真正
+    新抓的拍仍取当前时钟。"""
+    store = CorpusStore(_settings(tmp_path).corpus_root)
+    with monkeypatch.context() as seeded:
+        seeded.setattr(corpus_store, "utc_now_iso", lambda: _SEEN_AT)
+        store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            f"{SID_FAR}@open",
+            _ODDS_ROUTES[SID_FAR],
+            ext=".js",
+        )
+    store.close()
+    run_start = datetime.now(UTC).replace(microsecond=0)
+    now_utc = datetime(2026, 9, 26, 4, 30, tzinfo=UTC)  # 12:30 京：无日拍槽
+    stats, store = _run(tmp_path, _client(), now_utc)
+    run_end = datetime.now(UTC)
+    assert stats.bronze_repaired == 1  # FAR 走 C8 补判
+    repaired = _open_bronze_rows(store, SID_FAR)
+    assert [str(r["fetched_at"]) for r in repaired] == [_SEEN_AT]
+    assert repaired[0]["fetched_at"] == store.raw_fetched_at(
+        srct.SRCT_PROVIDER, srct.ODDS_DATASET, f"{SID_FAR}@open"
+    )
+    # 新抓拍（NEAR 本拍首见的开售拍）：行时刻落在本次运行窗内（非台账冻结钟）
+    for _sid, fetched_at in _odds_bronze(store):
+        if _sid == SID_FAR:
+            continue
+        assert run_start <= datetime.fromisoformat(fetched_at) <= run_end
+    store.close()
