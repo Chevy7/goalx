@@ -11,6 +11,7 @@ import gzip
 import json
 import random
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -2120,6 +2121,278 @@ def test_backfill_prefix_garbage_still_garbage_no_append(
         assert len(rows) == 4  # 零重复
     finally:
         store.close()
+
+
+# ---- 定向核取（spec 票 05）：已知缺陷原件（空页/仅初盘摘要）的留痕重取 ----
+
+# 形态样本（结构对齐实测裁剪）：game=逐书初盘摘要行，gameDetail=变价明细行
+ODDS_SUMMARY_ONLY_JS = (
+    'var matchname_cn="英超";var ScheduleID=2789205;\n'
+    "game=Array("
+    '"1129|146644870|Lottery Official|3.27|3.4|1.89|27.09|26.05|46.86|88.57|'
+    '2.95|3.18|2.1|30.01|27.84|42.15|88.52|0.85|0.85|0.93|2025,10-1,18,10,28,00|"'
+    ");\n"
+    "gameDetail=Array();\n"
+).encode()
+ODDS_EMPTY_JS = 'var matchname_cn="英超";game=Array();gameDetail=Array();\n'.encode()
+_BAD_ODDS_BODY = b"var x=1;"  # 伪 200：缺 game 数组
+
+
+def _beijing_day() -> str:
+    return datetime.now(srct._RECHECK_TZ).strftime("%Y%m%d")
+
+
+def _recollect(
+    tmp_path: Path,
+    seen: list[httpx.Request],
+    routes: dict[str, httpx.Response],
+    sids: list[str],
+    **kwargs: Any,
+) -> tuple[srct.RecollectReport, CorpusStore]:
+    kwargs.setdefault("sleeper", lambda _s: None)
+    kwargs.setdefault("jitter", None)
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    report = srct.recollect_odds(store, settings, _client(seen, routes), sids, **kwargs)
+    return report, store
+
+
+def _bronze_row_of(
+    store: CorpusStore, sid: str, payload: dict[str, object], fetched_at: str
+) -> dict[str, object]:
+    return {
+        "provider": srct.SRCT_PROVIDER,
+        "dataset": srct.ODDS_DATASET,
+        "sid": sid,
+        "fetched_at": fetched_at,
+        "parser_version": srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+        "raw_sha": store.raw_sha(srct.SRCT_PROVIDER, srct.ODDS_DATASET, sid),
+        "payload": payload,
+    }
+
+
+def test_recollect_odds_new_key_raw_and_bronze_old_keys_untouched(
+    tmp_path: Path,
+) -> None:
+    """新键 {sid}@recheck-<北京当日> 落 raw+bronze；既有 {sid}/{sid}@open
+    键的字节与台账行原样不动；bronze 行 sid=裸 sid（latest-wins 接管缺陷
+    原件）；同日重跑键在场即 skipped 零请求。只校验 1X2 端点配置。"""
+    sid = SCOPE_SIDS[0]
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    # 缺陷原件：裸键=空页（已在 bronze），@open 键=仅初盘摘要
+    store.ingest_raw("srct", "odds_1x2d", sid, ODDS_EMPTY_JS, ext=".js")
+    store.append_bronze(
+        "srct",
+        "odds_1x2d",
+        [
+            _bronze_row_of(
+                store,
+                sid,
+                srct.parse_odds_page(ODDS_EMPTY_JS),
+                "2025-10-19T01:00:00+00:00",
+            )
+        ],
+    )
+    store.ingest_raw(
+        "srct", "odds_1x2d", f"{sid}@open", ODDS_SUMMARY_ONLY_JS, ext=".js"
+    )
+    ledger_before = {
+        key: (
+            store.raw_sha("srct", "odds_1x2d", key),
+            store.raw_fetched_at("srct", "odds_1x2d", key),
+        )
+        for key in (sid, f"{sid}@open")
+    }
+    store.close()
+    odds_only = settings.model_copy(
+        update={
+            "srct_day_url": "",
+            "srct_asianodds_url": "",
+            "srct_overdown_url": "",
+            "srct_detail_url": "",
+            "srct_analysis_url": "",
+            "srct_stats_url": "",
+        }
+    )
+    seen, routes = _transport_spy()
+    page = SAMPLE_ODDS_JS.encode("utf-8")
+    day_before = _beijing_day()
+    store = CorpusStore(settings.corpus_root)
+    report = srct.recollect_odds(
+        store,
+        odds_only,
+        _client(seen, routes),
+        [sid],
+        reason="空页核取",
+        sleeper=lambda _s: None,
+        jitter=None,
+    )
+    day_after = _beijing_day()
+    assert report.reason == "空页核取"
+    assert report.day in {day_before, day_after}  # 北京当日
+    assert report.stopped is None
+    assert report.requests == 1
+    key = f"{sid}@recheck-{report.day}"
+    assert report.results == [
+        srct.RecollectResult(
+            sid=sid,
+            key=key,
+            outcome="ok",
+            bytes=len(page),
+            game_detail_rows=1,
+        )
+    ]
+    # 新键落 raw（字节还原）；旧键字节与台账行不动
+    assert store.read_raw("srct", "odds_1x2d", key, ext=".js") == page
+    assert store.read_raw("srct", "odds_1x2d", sid, ext=".js") == ODDS_EMPTY_JS
+    assert store.read_raw("srct", "odds_1x2d", f"{sid}@open", ext=".js") == (
+        ODDS_SUMMARY_ONLY_JS
+    )
+    assert {
+        k: (
+            store.raw_sha("srct", "odds_1x2d", k),
+            store.raw_fetched_at("srct", "odds_1x2d", k),
+        )
+        for k in ledger_before
+    } == ledger_before
+    # bronze：原件行保留（append-only），核取行 sid=裸 sid、raw_sha 回指核取键
+    rows = store.read_bronze("srct", "odds_1x2d")
+    assert len(rows) == 2
+    assert rows[0]["raw_sha"] == ledger_before[sid][0]
+    assert rows[-1]["sid"] == sid
+    assert rows[-1]["raw_sha"] == store.raw_sha("srct", "odds_1x2d", key)
+    assert rows[-1]["payload"]["game_detail"]  # type: ignore[index]
+    assert str(rows[-1]["fetched_at"]) >= str(rows[0]["fetched_at"])  # 新抓=现在
+    # 同日重跑：键在场 → skipped，零请求、零追加
+    wire = len(seen)
+    again = srct.recollect_odds(
+        store,
+        odds_only,
+        _client(seen, routes),
+        [sid],
+        reason="空页核取",
+        sleeper=lambda _s: None,
+        jitter=None,
+    )
+    assert [r.outcome for r in again.results] == ["skipped"]
+    assert again.requests == 0
+    assert len(seen) == wire
+    assert len(store.read_bronze("srct", "odds_1x2d")) == 2
+    store.close()
+
+
+def test_recollect_odds_content_shapes_each_outcome(tmp_path: Path) -> None:
+    """三种结果各一例：仅初盘摘要（写 bronze）/ 空页（只留 raw）/
+    伪 200 坏体（只留 raw，不写行）——逐 sid 报告形状。"""
+    summary_sid, empty_sid, bad_sid = "920001", "920002", "920003"
+    seen, routes = _transport_spy()
+    routes[f"odds:{summary_sid}"] = httpx.Response(200, content=ODDS_SUMMARY_ONLY_JS)
+    routes[f"odds:{empty_sid}"] = httpx.Response(200, content=ODDS_EMPTY_JS)
+    routes[f"odds:{bad_sid}"] = httpx.Response(200, content=_BAD_ODDS_BODY)
+    report, store = _recollect(
+        tmp_path, seen, routes, [summary_sid, empty_sid, bad_sid], reason="形态核取"
+    )
+    assert report.requests == 3
+    assert [(r.outcome, r.bytes, r.game_detail_rows) for r in report.results] == [
+        ("summary_only", len(ODDS_SUMMARY_ONLY_JS), 0),
+        ("empty", len(ODDS_EMPTY_JS), 0),
+        ("content_error", len(_BAD_ODDS_BODY), 0),
+    ]
+    assert "game 数组" in report.results[2].detail
+    for result in report.results:  # 三页 raw 全部留档（核取证据）
+        assert store.read_raw("srct", "odds_1x2d", result.key, ext=".js")
+    # bronze 只有有内容的一页；空页/坏体不写行（latest-wins 不被挤占）
+    rows = store.read_bronze("srct", "odds_1x2d")
+    assert [(str(r["sid"]), r["raw_sha"]) for r in rows] == [
+        (
+            summary_sid,
+            store.raw_sha("srct", "odds_1x2d", report.results[0].key),
+        )
+    ]
+    assert store.raw_fetched_at("srct", "odds_1x2d", report.results[1].key)
+    store.close()
+
+
+def test_recollect_odds_http_failure_recorded_no_raw(tmp_path: Path) -> None:
+    """HTTP 失败：重试耗尽记 http_error（带摘要），不落 raw 不写行。"""
+    sid = "920001"
+    seen, routes = _transport_spy()  # 无路由=500
+    report, store = _recollect(tmp_path, seen, routes, [sid], reason="失败核取")
+    assert [r.outcome for r in report.results] == ["http_error"]
+    assert "500" in report.results[0].detail
+    assert report.requests == srct.MAX_RETRIES + 1
+    assert report.stopped is None
+    assert not store.has("srct", "odds_1x2d", report.results[0].key)
+    assert store.read_bronze("srct", "odds_1x2d") == []
+    store.close()
+
+
+def test_recollect_odds_budget_yield_marks_rest(tmp_path: Path) -> None:
+    """预算让位：触顶那场请求未发出——该场起全部记 yielded（原因留痕），
+    报告 stopped=budget 正常返回（不抛）。"""
+    sids = ["920001", "920002", "920003"]
+    seen, routes = _transport_spy()
+    for sid in sids:
+        routes[f"odds:{sid}"] = httpx.Response(
+            200, content=SAMPLE_ODDS_JS.encode("utf-8")
+        )
+    report, store = _recollect(
+        tmp_path,
+        seen,
+        routes,
+        sids,
+        reason="预算让位",
+        budget=srct.NightBudget(request_cap=2),
+    )
+    assert [r.outcome for r in report.results] == ["ok", "yielded", "yielded"]
+    assert {r.detail for r in report.results[1:]} == {"budget"}
+    assert report.stopped == "budget"
+    assert report.requests == 1
+    assert [r.url.path for r in seen] == ["/odds/920001.js"]
+    assert not store.has("srct", "odds_1x2d", report.results[1].key)
+    store.close()
+
+
+def test_recollect_odds_circuit_yield_marks_rest(tmp_path: Path) -> None:
+    """连败熔断让位：熔断那场结果照记（http_error），其后记 yielded。"""
+    sids = ["920001", "920002", "920003"]
+    seen, routes = _transport_spy()  # 全 500
+    report, _store = _recollect(
+        tmp_path,
+        seen,
+        routes,
+        sids,
+        reason="熔断让位",
+        budget=srct.NightBudget(failure_streak_cap=2),
+    )
+    assert [r.outcome for r in report.results] == [
+        "http_error",
+        "http_error",
+        "yielded",
+    ]
+    assert report.results[2].detail == "circuit"
+    assert report.stopped == "circuit"
+    assert report.requests == 2 * (srct.MAX_RETRIES + 1)
+
+
+def test_recollect_odds_unconfigured_odds_endpoint_raises(tmp_path: Path) -> None:
+    """只校验 1X2 端点配置：odds URL/Referer 缺则开跑前拒绝（不发请求）。"""
+    settings = _settings(tmp_path).model_copy(update={"srct_odds_referer": ""})
+    seen, routes = _transport_spy()
+    store = CorpusStore(settings.corpus_root)
+    with pytest.raises(RuntimeError, match="SRCT_ODDS_REFERER"):
+        srct.recollect_odds(
+            store,
+            settings,
+            _client(seen, routes),
+            ["920001"],
+            reason="配置校验",
+            sleeper=lambda _s: None,
+            jitter=None,
+        )
+    assert seen == []
+    store.close()
 
 
 def test_cached_raw_bronze_repair_uses_ledger_fetch_time(

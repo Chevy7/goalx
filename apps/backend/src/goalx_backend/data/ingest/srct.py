@@ -36,9 +36,9 @@ import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import cast
+from typing import Literal, cast
 
 import httpx
 from limits import RateLimitItemPerMinute
@@ -1388,11 +1388,14 @@ _ENDPOINT_SETTINGS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _require_endpoints(settings: Settings) -> None:
+def _require_endpoints(
+    settings: Settings, datasets: tuple[str, ...] | None = None
+) -> None:
+    """活跃端点的必配 settings 字段校验；datasets 限定只校验该子集（缺省=全部）。"""
     required = [
         field
         for spec in SPEC_ENDPOINTS
-        if spec.status == "active"
+        if spec.status == "active" and (datasets is None or spec.dataset in datasets)
         for field in _ENDPOINT_SETTINGS[spec.dataset]
     ]
     missing = [f"GOALX_{f.upper()}" for f in required if not getattr(settings, f)]
@@ -2144,3 +2147,184 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
             stats.stopped = stop.reason  # 进度已落库；次夜按 checkpoint 续传
             return stats
     return stats
+
+
+# —— 定向核取（spec 票 05）：已知缺陷原件（空页/仅初盘摘要）的留痕重取 ——
+#: 核取键日期的业务时区（北京当日；与当期班拍键同口径）
+_RECHECK_TZ = timezone(timedelta(hours=8))
+_RECHECK_DAY_FMT = "%Y%m%d"
+
+#: 单 sid 核取结果类别
+RecollectOutcome = Literal[
+    "ok",  # 解析出 gameDetail 变价行
+    "summary_only",  # 仅初盘摘要行（game 有、gameDetail 零）
+    "empty",  # 空页（零书商行）
+    "content_error",  # 伪 200/坏体（缺 game 数组）
+    "http_error",  # 重试耗尽（raw 未落）
+    "yielded",  # 预算触顶/连败熔断让位（请求未发）
+    "skipped",  # 当日核取键已在（不覆写）
+]
+
+
+def recheck_key(sid: str, day: str) -> str:
+    """定向核取 raw 键：``{sid}@recheck-<YYYYMMDD>``（day=北京当日）。"""
+    return f"{sid}@recheck-{day}"
+
+
+@dataclass(frozen=True)
+class RecollectResult:
+    """单 sid 核取结果。"""
+
+    sid: str
+    key: str
+    outcome: RecollectOutcome
+    bytes: int = 0  # 响应体字节数（未取到页为 0）
+    game_detail_rows: int = 0  # 解析出的 gameDetail 变价行数（0=未解析出）
+    detail: str = ""  # 失败摘要 / 让位原因
+
+
+@dataclass
+class RecollectReport:
+    """定向核取报告（reason 留痕 + 逐 sid 结果；CLI/flow 返回口径）。"""
+
+    reason: str
+    day: str  # 核取键日期（北京当日 YYYYMMDD）
+    requests: int = 0
+    stopped: str | None = None  # 预算/熔断让位原因；None=清单跑完
+    results: list[RecollectResult] = field(default_factory=list)
+
+
+def _recollect_page(
+    store: CorpusStore,
+    spec: _EndpointSpec,
+    sid: str,
+    key: str,
+    page: bytes | None,
+    error: str | None,
+) -> RecollectResult:
+    """
+    一场核取落盘：HTTP 失败只留痕；有页即落核取键 raw（原件不覆写）。
+
+    bronze 只在页有内容时追加（行 sid=裸 sid，raw_sha 回指核取键工件）：
+    空页/坏体只留 raw——silver latest-per-sid 后行胜出，再写一行空页只会
+    把好页挤出最新视图（源端下架老页的形态），不带来新信息。
+    """
+    if page is None:
+        return RecollectResult(
+            sid=sid, key=key, outcome="http_error", detail=error or "unknown"
+        )
+    store.ingest_raw(SRCT_PROVIDER, ODDS_DATASET, key, page, ext=spec.ext)
+    try:
+        payload = spec.parse(page)
+    except SrctContentError as exc:
+        logger.warning("srct 核取 {} 坏体（{}）", key, exc)
+        return RecollectResult(
+            sid=sid,
+            key=key,
+            outcome="content_error",
+            bytes=len(page),
+            detail=str(exc)[:120],
+        )
+    games = cast("list[object]", payload.get("game") or [])
+    details = cast("list[object]", payload.get("game_detail") or [])
+    outcome: RecollectOutcome = "empty"
+    if games or details:
+        outcome = "ok" if details else "summary_only"
+        store.append_bronze(
+            SRCT_PROVIDER,
+            ODDS_DATASET,
+            [_bronze_row(sid, ODDS_DATASET, _page_sha(page), utc_now_iso(), payload)],
+        )
+    return RecollectResult(
+        sid=sid,
+        key=key,
+        outcome=outcome,
+        bytes=len(page),
+        game_detail_rows=len(details),
+    )
+
+
+def recollect_odds(  # noqa: PLR0913 接缝与 collect_day 同集（防封/预算/测试）
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client,
+    sids: list[str],
+    *,
+    reason: str,
+    sleeper: Callable[[float], None] | None = None,
+    jitter: tuple[float, float] | None = JITTER_RANGE,
+    rng: random.Random | None = None,
+    rate_limiter: MovingWindowRateLimiter | None = None,
+    budget: NightBudget | None = None,
+) -> RecollectReport:
+    """
+    定向核取（spec 票 05）：对给定 sid 重新请求 1X2 欧赔页。
+
+    **不覆盖**既有 ``{sid}``/``{sid}@open`` 键——以新键
+    ``{sid}@recheck-<YYYYMMDD>``（北京当日）落 raw，同日重跑键在场即跳过。
+    bronze 行 sid 仍为裸 sid（拍键惯例）：silver latest-per-sid 后行胜出，
+    核取到的完整轨迹自然接管缺陷原件（下次 remat 生效；增量按 raw 键剥
+    后缀归 sid）。空页/坏体只留 raw 不写 bronze（见 ``_recollect_page``）。
+
+    逐 sid 结果：ok（解析出 gameDetail 行）/ summary_only（仅初盘摘要行）/
+    empty（空页）/ content_error（伪 200 坏体）/ http_error（重试耗尽）/
+    yielded（预算触顶或连败熔断让位，请求未发）/ skipped（当日键已在）。
+
+    防封与夜班同口径（闸门滑窗 + 抖动 + 指数退避重试）。budget 缺省不设
+    （有界清单）；注入后与夜班同一护栏语义——预算触顶/连败熔断即停，其后
+    sid 记 yielded，报告 stopped 留原因（不抛：让位是正常返回）。
+    """
+    _require_endpoints(settings, (ODDS_DATASET,))
+    sleep_fn = sleeper if sleeper is not None else time.sleep
+    limiter = rate_limiter if rate_limiter is not None else default_limiter()
+    jitter_rng = random.Random() if rng is None else rng  # noqa: S311 抖动非加密用途
+    day = datetime.now(_RECHECK_TZ).strftime(_RECHECK_DAY_FMT)
+    report = RecollectReport(reason=reason, day=day)
+    results = report.results
+    spec = next(
+        s for s in _endpoint_specs(client, settings) if s.dataset == ODDS_DATASET
+    )
+
+    def _yield(start: int, why: str) -> None:
+        """预算/熔断让位：start 起的 sid 记 yielded（请求未发）。"""
+        report.stopped = why
+        results.extend(
+            RecollectResult(
+                sid=s, key=recheck_key(s, day), outcome="yielded", detail=why
+            )
+            for s in sids[start:]
+        )
+
+    for index, sid in enumerate(sids):
+        key = recheck_key(sid, day)
+        if store.has(SRCT_PROVIDER, ODDS_DATASET, key):
+            results.append(RecollectResult(sid=sid, key=key, outcome="skipped"))
+            continue
+        try:
+            page, wire, error = _attempt_fetch(spec, sid, limiter, sleep_fn, budget)
+        except NightStop as stop:  # 预算触顶：本场请求未发出
+            _yield(index, stop.reason)
+            break
+        report.requests += wire
+        # 抖动对成败两态都生效（collect_day 同规——失败连发后立即打下一场同样扰站）
+        if jitter is not None:
+            sleep_fn(jitter_rng.uniform(*jitter))
+        result = _recollect_page(store, spec, sid, key, page, error)
+        results.append(result)
+        if budget is None:
+            continue
+        try:
+            budget.note(result.outcome == "http_error")  # 传输失败计连败（夜班同口径）
+        except NightStop as stop:  # 熔断：本场结果已记，其后让位
+            _yield(index + 1, stop.reason)
+            break
+    tally = Counter(r.outcome for r in results)
+    logger.info(
+        "srct 核取（{}）：{} sid，请求 {}，{}{}",
+        reason,
+        len(sids),
+        report.requests,
+        dict(tally),
+        f"，让位 {report.stopped}" if report.stopped else "",
+    )
+    return report
