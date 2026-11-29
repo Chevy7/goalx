@@ -476,6 +476,37 @@ def _pseudo_rows(
     return pseudo
 
 
+def rows_of_books(
+    books: dict[str, tuple[float, float, float, str, str]],
+) -> list[SnapshotRow]:
+    """逐书三向 → 伪快照行（``rows=`` 注入缝可用的形态；``books_of_rows`` 的逆）。"""
+    return _pseudo_rows(books)
+
+
+def books_of_rows(
+    rows: Sequence[SnapshotRow],
+) -> dict[str, tuple[float, float, float, str, str]]:
+    """
+    伪快照行 → 逐书 ``[主, 平, 客, 源发布时刻, 本机收到时刻]``（``_pseudo_rows`` 逆）。
+
+    读口实际读到的行存成紧凑证据形（冻结基准的 ``evidence`` 列），重放时
+    ``rows_of_books`` 还原回同一批行——同一锚重新得到同一价格。三向不全的书
+    剔除。
+    """
+    by_book: dict[str, dict[str, tuple[float, str, str]]] = {}
+    for row in rows:
+        by_book.setdefault(str(row["source"]), {})[str(row["selection_code"])] = (
+            float(row["odds"]),
+            str(row["captured_at"]),
+            str(row["observed_at"]),
+        )
+    return {
+        book: (sel["h"][0], sel["d"][0], sel["a"][0], sel["h"][1], sel["h"][2])
+        for book, sel in by_book.items()
+        if set(sel) == set(SELECTIONS)
+    }
+
+
 # 维度覆盖缓存（票 05 性能）：08:10 全量重建前覆盖数不变，10min TTL
 # 足够新鲜；进程内多线程共享（API 线程池/拍班子进程各自一份），无锁——
 # 过期重填走整只 rebond（新实例一次换入），读者要么旧整只要么新整只

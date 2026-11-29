@@ -701,3 +701,71 @@ def test_void_result_settles_refund_terminal(db: sqlite3.Connection) -> None:
     )
     assert stats2["still_pending"] == 0
     assert stats2["settled"] == 0
+
+
+def test_frozen_srct_consumptions_split_anchor_and_close_by_write_day(
+    db: sqlite3.Connection,
+) -> None:
+    """quant-data-repair 票 01（复审 Standards P1）：源T 锚按决策时刻、源T 收盘按
+    首次写入时刻各自归日；窗外锚不因 OR/AND 未分组进窗；旧行收盘首写未知不归日。"""
+    rows = [
+        # fixture, as_of, anchor_ref, close_ref, close_reconciled_at, reconciled_at
+        (1, "2026-11-25T00:00:00Z", "srct:pinnacle", None, None, None),
+        (
+            2,
+            "2026-11-25T00:00:00Z",
+            None,
+            "srct:pinnacle",
+            "2026-11-25T06:00:00Z",
+            None,
+        ),
+        (3, "2026-11-27T00:00:00Z", "srct:pinnacle", None, None, None),
+        (
+            4,
+            "2026-11-27T00:00:00Z",
+            None,
+            "srct:pinnacle",
+            "2026-11-27T06:00:00Z",
+            None,
+        ),
+        (5, "2026-11-29T00:00:00Z", "srct:pinnacle", None, None, None),
+        (6, "2026-11-26T00:00:00Z", None, None, None, None),
+        (
+            7,
+            "2026-11-26T00:00:00Z",
+            None,
+            "srct:pinnacle",
+            None,
+            "2026-11-28T00:00:00Z",
+        ),
+    ]
+    db.executemany(
+        "INSERT INTO frozen_decisions (fixture_id, selection_code, business_date,"
+        " decision, reason_code, rule_version, as_of, anchor_ref, close_ref,"
+        " close_reconciled_at, reconciled_at)"
+        " VALUES (?, 'h', substr(?, 1, 10), 'not', 'x', 'v1', ?, ?, ?, ?, ?)",
+        [
+            (f, as_of, as_of, anchor, close, close_at, rec)
+            for f, as_of, anchor, close, close_at, rec in rows
+        ],
+    )
+    db.commit()
+    start, end = "2026-11-27T00:00:00Z", "2026-11-28T00:00:00Z"
+
+    def fixtures(lower: str, upper: str) -> list[int]:
+        return sorted({fid for fid, _ in fz.frozen_srct_consumptions(db, lower, upper)})
+
+    assert fixtures(start, end) == [3, 4]  # 窗外锚（1）、未来锚（5）、旧行收盘（7）不进
+    # 晚到的收盘落在消费日：原锚日不记，首次写入日记
+    assert 6 not in fixtures("2026-11-26T00:00:00Z", start)
+    fz._apply_reconcile(
+        db,
+        6,
+        {"p_sharp_close": 0.63, "close_ref": "srct:pinnacle"},
+        start.replace("00:00:00Z", "12:00:00Z"),
+    )
+    assert 6 in fixtures(start, end)
+    assert 6 not in fixtures("2026-11-26T00:00:00Z", start)
+    # 收盘首写时刻只落一次：之后的对账触碰（结算）不改归日
+    fz._apply_reconcile(db, 6, {"settled_outcome": "won"}, end)
+    assert 6 not in fixtures(end, "2026-11-29T00:00:00Z")

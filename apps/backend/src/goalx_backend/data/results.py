@@ -41,7 +41,12 @@ def with_kept_halves(
 
 
 def upsert_draw_result(conn: sqlite3.Connection, result: DrawResultInput) -> int:
-    """Import an official draw result (唯一事实源，ADR 0001；修正可覆盖)。"""
+    """
+    Import an official draw result (唯一事实源，ADR 0001；修正可覆盖)。
+
+    ``first_seen_at``（本机首见）只在首写落下，更正不改——``created_at`` 会被
+    更正改写成更正时刻，标签按时点选「当时已知版本」靠的是首见。
+    """
     previous = get_draw_result(conn, result.fixture_id)
     kept = with_kept_halves(result, previous)
     replacement = kept.model_dump(exclude={"correction_reason"})
@@ -63,14 +68,15 @@ def upsert_draw_result(conn: sqlite3.Connection, result: DrawResultInput) -> int
                 utc_now_iso(),
             ),
         )
+    now = utc_now_iso()
     conn.execute(
         """
             INSERT INTO draw_results
 (fixture_id, home_goals, away_goals,
             half_home_goals, half_away_goals,
 void, void_reason, source, published_at,
-            created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_at, first_seen_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(fixture_id) DO
             UPDATE SET home_goals=excluded.home_goals,
 away_goals=excluded.away_goals,
@@ -89,7 +95,8 @@ away_goals=excluded.away_goals,
             kept.void_reason,
             kept.source,
             kept.published_at,
-            utc_now_iso(),
+            now,
+            now,
         ),
     )
     row = conn.execute(

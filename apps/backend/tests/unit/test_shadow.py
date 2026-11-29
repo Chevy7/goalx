@@ -40,8 +40,8 @@ def test_migration_v57_idempotent(db: sqlite3.Connection) -> None:
     """v57 幂等：账表就位、forecasts 重建（shadow 轨道+版本标签列）、重跑零效果。"""
     from goalx_backend.db import migrate
 
-    assert migrate(db) == 74
-    assert migrate(db) == 74  # 同版本重跑零效果
+    assert migrate(db) == 75
+    assert migrate(db) == 75  # 同版本重跑零效果
     assert (
         db.execute(
             "SELECT COUNT(*) c FROM sqlite_master WHERE type='table'"
@@ -885,7 +885,7 @@ def test_v57_upgrade_rehearsal_preserves_forecast_rows() -> None:
             (fid,),
         )
         conn.commit()
-    assert db_mod.migrate(conn) == 74  # v57 施行：重建 forecasts（全链恢复后）
+    assert db_mod.migrate(conn) == 75  # v57 施行：重建 forecasts（全链恢复后）
     # F3：全七列逐一保行（id 序/track/model_version/issued_at/content_hash/
     # payload 逐字）+ strategy_version_id 不回溯打标
     rows = conn.execute(
@@ -915,7 +915,7 @@ def test_v57_upgrade_rehearsal_preserves_forecast_rows() -> None:
         " 'h-new', '{}')",
         (fid,),
     )
-    assert db_mod.migrate(conn) == 74  # 重入幂等
+    assert db_mod.migrate(conn) == 75  # 重入幂等
     # 两存量行 + 一新影子行；重入不重复重建不丢行
     assert conn.execute("SELECT COUNT(*) c FROM forecasts").fetchone()["c"] == 3
     conn.close()

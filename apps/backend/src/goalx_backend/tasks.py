@@ -117,6 +117,7 @@ from goalx_backend.evaluation import (
     shadow,
     weekly_agent,
 )
+from goalx_backend.evaluation import baseline_freeze as baseline_freeze_mod
 from goalx_backend.evaluation import clv as clv_mod
 from goalx_backend.evaluation.baseline_freeze import (
     anchor_label_at,
@@ -2571,11 +2572,27 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
                     "status": publications.STATUS_DEFERRED,
                     "note": f"catalog degraded: {degraded}",
                 }
+                hhad_report = _record_hhad_publication(
+                    run_conn, bridge_state, hhad_report
+                )
             else:
-                hhad_report = _rebuild_hhad_gold(store, duck_con, resolved)
-            hhad_report = _record_hhad_publication(
-                run_conn, store, bridge_state, hhad_report
-            )
+                # 读 Silver 版本 → 构建 → 记账同在构建锁内：与五玩法 Silver 重建
+                # 互斥，账上记的 Silver 版本就是这次构建读到的那版（复审
+                # Standards P2：锁外记账会把构建后才换上的版本记成输入）
+                try:
+                    with srct_remat.silver_build_lock(store):
+                        hhad_report = _rebuild_hhad_gold(store, duck_con, resolved)
+                        hhad_report = _record_hhad_publication(
+                            run_conn, bridge_state, hhad_report
+                        )
+                except srct_remat.RematLockBusy as exc:
+                    note = f"deferred_silver_build_lock_busy: {exc}"
+                    logger.warning("identity-reconcile HHAD Gold {}", note)
+                    hhad_report = _record_hhad_publication(
+                        run_conn,
+                        bridge_state,
+                        {"status": publications.STATUS_DEFERRED, "note": note},
+                    )
         finally:
             duck_con.close()
             rconn.close()
@@ -2607,15 +2624,16 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
 
 def _record_hhad_publication(
     run_conn: sqlite3.Connection,
-    store: CorpusStore,
     bridge_state: dict[str, Any],
     hhad_report: dict[str, object],
 ) -> dict[str, object]:
     """
     HHAD Gold 发布账（身份定拍内、身份面账之后）。
 
-    记账自身出任何异常都只落在 HHAD 名下：身份面本拍已发布留账，不得让外层
-    把刚发布的身份面记成 failed。返回最终生效的 HHAD 报告。
+    输入版本只取自 ``hhad_report``（构建前读到的 Silver 版本随报告带来），不在
+    记账时另读盘上的 ``_meta``。记账自身出任何异常都只落在 HHAD 名下：身份面
+    本拍已发布留账，不得让外层把刚发布的身份面记成 failed。返回最终生效的
+    HHAD 报告。
     """
     try:
         publications.record_publication(
@@ -2626,9 +2644,6 @@ def _record_hhad_publication(
             inputs={
                 **{k: v for k, v in hhad_report.items() if k not in ("status", "note")},
                 "bridge_built_at": bridge_state.get("built_at"),
-                "jc_silver_built_at": publications.dataset_meta(
-                    store, "jc", publications.JC_SILVER_DATASET
-                ).get("built_at"),
             },
         )
         return hhad_report
@@ -2656,8 +2671,24 @@ def _rebuild_hhad_gold(
 
     构建与随后的报告整理一并包住：这一段的任何异常都只算 HHAD 失败——身份面
     在它之前已经发布留账，不能被外层改记成 failed。
+
+    输入版本钉在构建**之前**：五玩法 Silver 的 ``_meta`` 先读一次并随报告带走
+    （``jc_silver_built_at``），发布账据此记这次构建读到的那版。带降级标记的
+    Silver（开球覆写降级时显式越过护栏建的，``kickoff_overrides_degraded``）
+    不拿它重算——让位，盘上一份好 Gold 保持可读。
     """
     try:
+        silver_meta: dict[str, Any] = publications.dataset_meta(
+            store, "jc", publications.JC_SILVER_DATASET
+        )
+        degraded = str(silver_meta.get("kickoff_overrides_degraded") or "")
+        if degraded:
+            logger.warning("jc-hhad-gold 让位：五玩法 Silver 自称降级：{}", degraded)
+            return {
+                "status": publications.STATUS_DEFERRED,
+                "note": f"jc silver degraded: {degraded}"[:200],
+                "jc_silver_built_at": silver_meta.get("built_at"),
+            }
         report = jc_hhad_gold.build_jc_hhad_gold(
             store, duck_con, resolved.research_db_path
         )
@@ -2670,6 +2701,7 @@ def _rebuild_hhad_gold(
             "bridge_face": report.get("bridge_face"),
             "face_digest": report.get("face_digest"),
             "orientation_flips": audit.get("orientation_flips"),
+            "jc_silver_built_at": silver_meta.get("built_at"),
         }
     except Exception as exc:
         logger.warning("jc-hhad-gold 重建失败: {}", exc)
@@ -2726,7 +2758,24 @@ def _runs_of_day(
             conn, publications.JC_SILVER_DATASET, start, end
         ),
     }
-    return identity_ledger.runs_of_day(evidence=evidence, day=day, start=start, end=end)
+    # 逐次尝试的结果随账：只有让位/失败的那一拍不算跑过（夜班摘要/赛果同步
+    # 没有发布账，仍只看有没有证据）
+    attempts = {
+        name: publications.attempts_in_window(conn, dataset, start, end)
+        for name, dataset in (
+            ("srct-remat", publications.SRCT_REMAT_DATASET),
+            ("identity-reconcile", publications.IDENTITY_DATASET),
+            ("gold-rebuild", publications.GOLD_DATASET),
+            ("jc-silver-rebuild", publications.JC_SILVER_DATASET),
+        )
+    }
+    return identity_ledger.runs_of_day(
+        evidence=evidence,
+        day=day,
+        start=start,
+        end=end,
+        attempts=attempts,
+    )
 
 
 def _lifecycle_rows(
@@ -2737,6 +2786,9 @@ def _lifecycle_rows(
 
     覆盖首见在 ``[end − 携带窗, end)`` 的全部当期建档场（含往日首见、尚未
     走完的）；``complete``=四步齐备 ∧ 首见与身份确认都不晚于停售锚。
+
+    四步的时刻都须早于封账窗结束 ``end``（quant-data-repair 票 06）：封账后才
+    发生的事实不属于这一天，重跑旧日报读不到未来。
     """
     shift = store.jc_shift_matches()
     by_jc = fx_store.jingcai_fixture_ids_by_match_id(conn)
@@ -2770,15 +2822,23 @@ def _lifecycle_rows(
             and identity.state == mapping.STATE_CONFIRMED
         )
         result = rs.get_draw_result(conn, fixture_id)
+        # 四步各验时间窗：封账之后才发生的事实不属于这一天（重跑旧日报不得读
+        # 未来——复审：11-28 入库的赛果曾让 11-25 的账显示走完）。完场时刻取
+        # 本机首见（更正会改写 created_at）
+        finalized = (
+            str(result["first_seen_at"] or result["created_at"]) if result else None
+        )
         steps = {
             "found_at": found,
             "identity_confirmed_at": (
-                at_stop.confirmed_at if confirmed_before_stop else None
+                at_stop.confirmed_at
+                if confirmed_before_stop and _before(at_stop.confirmed_at, end)
+                else None
             ),
-            "pre_anchor_quote_at": fx_store.first_full_had_quote_at(
-                conn, fixture_id, stop
+            "pre_anchor_quote_at": _clip(
+                fx_store.first_full_had_quote_at(conn, fixture_id, stop), end
             ),
-            "finalized_at": str(result["created_at"]) if result else None,
+            "finalized_at": _clip(finalized, end),
         }
         rows.append(
             {
@@ -2794,6 +2854,18 @@ def _lifecycle_rows(
             }
         )
     return rows
+
+
+def _before(moment: str | None, end: str) -> bool:
+    """``moment`` 是否早于封账窗结束（两种时刻都归一到 UTC 规范形再比）。"""
+    return moment is not None and mapping.normalize_instant(
+        moment
+    ) < mapping.normalize_instant(end)
+
+
+def _clip(moment: str | None, end: str) -> str | None:
+    """封账前发生的时刻原样保留；封账后的=那一天还不可知，记 None。"""
+    return moment if _before(moment, end) else None
 
 
 def _untrusted_consumer_links(
@@ -3268,6 +3340,53 @@ def identity_at(
     finally:
         if rconn is not None:
             rconn.close()
+        conn.close()
+
+
+def baseline_replay_audit(
+    *,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    冻结基准逐条重放（quant-data-repair 票 01，只读）。
+
+    每条欧赔共识冻结在同一锚的几个输入版本下各算一遍（实际读到的那版 / 当前
+    语料按源时钟 / 原件信封逐封），分类汇总见 ``baseline_freeze.replay_audit``。
+    原件信封按本次涉及的 sid **一次扫描**取齐（``srct_asof.envelope_rows_lookup``）。
+    ``business_date`` / ``anchor_label`` 缩到某个锚；都不给=全部。
+    """
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        targets = baseline_freeze_mod.snapshot_rows(
+            conn, business_date=business_date, anchor_label=anchor_label
+        )
+        sids = {
+            sid
+            for sid in (
+                mapping.srct_identity(
+                    conn, int(row["fixture_id"]), as_of=str(row["cutoff_at"])
+                ).sid
+                for row in targets
+            )
+            if sid
+        }
+        duck_con = corpus_duckdb.connect(resolved)
+        try:
+            return baseline_freeze_mod.replay_audit(
+                conn,
+                duck_con=duck_con,
+                business_date=business_date,
+                anchor_label=anchor_label,
+                envelope_rows=srct_asof.envelope_rows_lookup(store, duck_con, sids),
+            )
+        finally:
+            duck_con.close()
+    finally:
+        store.close()
         conn.close()
 
 

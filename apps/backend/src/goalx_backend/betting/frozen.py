@@ -374,20 +374,41 @@ def frozen_srct_fixture_ids(conn: sqlite3.Connection) -> set[int]:
 def frozen_srct_consumptions(
     conn: sqlite3.Connection, start: str, end: str
 ) -> list[tuple[int, str]]:
-    """[start, end) 内以源T 为参考或收盘的冻结决策：逐条 ``(fixture_id, 决策时刻)``。"""
-    return [
+    """
+    [start, end) 内以源T 为参考或收盘的冻结决策：逐条 ``(fixture_id, 消费时刻)``。
+
+    锚价与收盘按**各自首次实际写入的时刻**归日（复审 Standards P1）：锚按决策
+    时刻 ``as_of``；收盘按首次写入时刻 ``close_reconciled_at``——晚到的收盘记在
+    它真正被写入的那一天，不按原锚日期倒回。两路各带各的时间条件（早先 OR/AND
+    未分组，带源T 锚的场无论哪天都进窗）。v75 前的旧行没记收盘首次写入时刻=
+    归属未知，不进任何一天。
+    """
+    anchor = {
         (int(row[0]), str(row[1]))
         for row in conn.execute(
             " ".join(
                 (
                     "SELECT fixture_id, as_of FROM frozen_decisions",
-                    "WHERE anchor_ref LIKE 'srct%' OR close_ref LIKE 'srct%'",
-                    "  AND as_of >= ? AND as_of < ?",
+                    "WHERE anchor_ref LIKE 'srct%' AND as_of >= ? AND as_of < ?",
                 )
             ),
             (start, end),
         )
-    ]
+    }
+    close = {
+        (int(row[0]), str(row[1]))
+        for row in conn.execute(
+            " ".join(
+                (
+                    "SELECT fixture_id, close_reconciled_at FROM frozen_decisions",
+                    "WHERE close_ref LIKE 'srct%'",
+                    "  AND close_reconciled_at >= ? AND close_reconciled_at < ?",
+                )
+            ),
+            (start, end),
+        )
+    }
+    return sorted(anchor | close)
 
 
 def reconcile_frozen_decisions(
@@ -493,7 +514,12 @@ def _apply_reconcile(
     update: dict[str, Any],
     moment: str,
 ) -> None:
-    """回填一条冻结记录（列白名单构造，幂等；reconciled_at=最近一次对账触碰）。"""
+    """
+    回填一条冻结记录（列白名单构造，幂等；reconciled_at=最近一次对账触碰）。
+
+    首次写入收盘时同时落下 ``close_reconciled_at``（已有值不覆盖）——结算等后续
+    触碰会再刷 ``reconciled_at``，收盘消费的归日只认首写时刻。
+    """
     allowed = (
         "p_sharp_close",
         "drift_after_lock",
@@ -506,6 +532,9 @@ def _apply_reconcile(
         return
     assignments = ", ".join(f"{k} = ?" for k in sets)
     values = [update[k] for k in sets]
+    if "p_sharp_close" in update:
+        assignments += ", close_reconciled_at = COALESCE(close_reconciled_at, ?)"
+        values.append(moment)
     with conn:
         sql = (
             f"UPDATE frozen_decisions SET {assignments}, reconciled_at = ? "  # noqa: S608

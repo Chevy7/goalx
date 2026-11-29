@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from typing import Any, cast
+from unittest.mock import patch
 
 import duckdb
 import pytest
@@ -934,4 +935,155 @@ def test_run_face_consistency_counts_confirmed_links_only(db) -> None:
     )
     sync(db, con, now=T1)
     assert mapping.jc_identity_consistency(db, {"2040001": "true"})["agree"] == 1
+    con.close()
+
+
+# --- quant-data-repair 票 02：确认只随未变的身份事实续用；开球冲突不确认 ---
+
+
+def _odds_bridge(con, sid: str) -> None:
+    """给内存桥补一张源T 锚书收盘表（CLV 读口的价源；固定一行）。"""
+    con.execute(
+        "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
+        " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
+        " source_order INTEGER, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT)"
+    )
+    con.execute(
+        "INSERT INTO odds_change_event VALUES (?, ?, ?,"
+        " '2026-11-25 16:59:00+00', '2026-11-25 16:59:30+00', 1, 2.0, 3.1, 4.2)",
+        [sid, quote_evidence.SRCT_PINNACLE_BOOK, quote_evidence.SRCT_MARKET],
+    )
+
+
+def test_same_sid_changed_away_team_rechecks_and_blocks_consumption(db) -> None:
+    """复审 Standards P1：同 sid 把客队改掉后只剩单侧命中——旧确认不得沿用，别名、
+    正式赛果、价格一律不供给；源侧改回后重新确认并各留版本。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)
+    assert mapping.srct_identity(db, fid).state == "confirmed"
+    con.execute("UPDATE fixture_universe SET away = '丙队' WHERE sid = 'true'")
+    stats = sync(db, con, now=T1)
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.reason, identity.sid) == (
+        "candidate",
+        "single_side",
+        None,
+    )
+    row = link_row(db, fid)
+    assert (row["source_match_id"], row["confirmed_at"]) == ("true", None)
+    assert "confirmed_facts" not in json.loads(row["meta"])
+    assert stats.srct_alias_pairs == []  # 丙队不得借旧确认成为客队的别名
+    scores = srct_results.materialize_results(db, con, now=datetime.fromisoformat(T2))
+    assert scores.imported == 0  # 新对阵的 0–2 不写进旧场
+    assert mapping.srct_sid_for_fixture_strict(db, fid) is None
+    # 源侧改回（更正撤销）→ 按当前证据重新确认，确认时刻重新起算
+    con.execute("UPDATE fixture_universe SET away = '乙队' WHERE sid = 'true'")
+    sync(db, con, now=T3)
+    assert mapping.srct_identity(db, fid).confirmed_at == T3
+    versions = [
+        (v["recorded_at"], v["confirmed_at"]) for v in mapping.link_versions(db, fid)
+    ]
+    assert versions == [(T0, T0), (T1, None), (T3, T3)]
+    con.close()
+
+
+def test_confirmation_without_recorded_facts_is_reverified_at_next_sync(db) -> None:
+    """旧链没有存下确认所依据的身份事实=无从证明未变：下一拍按当前证据重核
+    （双侧仍在=重新确认并留版本；只剩单侧=降回待核）。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)
+    db.execute("UPDATE source_match_links SET meta = '{}' WHERE fixture_id = ?", (fid,))
+    db.commit()
+    sync(db, con, now=T1)
+    assert mapping.srct_identity(db, fid).confirmed_at == T1
+    assert [v["reason"] for v in mapping.link_versions(db, fid)] == [
+        "linked",
+        "confirmed",
+    ]
+    assert mapping.srct_identity(db, fid, as_of=T0).confirmed_at == T0  # as-of 复原旧版
+    con.execute("UPDATE fixture_universe SET away = '丙队' WHERE sid = 'true'")
+    db.execute("UPDATE source_match_links SET meta = '{}' WHERE fixture_id = ?", (fid,))
+    db.commit()
+    sync(db, con, now=T2)
+    assert mapping.srct_identity(db, fid).state == "candidate"
+    con.close()
+
+
+def test_same_day_kickoff_conflict_is_not_confirmed(db) -> None:
+    """复审 Spec P1：同名同日而开球差 15 小时（跨赛事错配的形态）——没有独立
+    改期证据就不确认；开球对上（官方改期落库）后才确认。"""
+    fid = seed_fixture(db)
+    con = duck_universe([("far", "甲队", "乙队", "2026-11-26 16:00:00", 0, 2)])
+    _odds_bridge(con, "far")
+    sync(db, con, now=T0)
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.reason) == ("candidate", "kickoff_conflict")
+    row = link_row(db, fid)
+    assert (row["method"], row["confirmed_at"], row["evidence"]) == (
+        "primary_key",
+        None,
+        None,
+    )
+    assert json.loads(row["meta"])["kickoff_conflict_seconds"] == 54000
+    assert mapping.srct_sid_for_fixture_strict(db, fid) is None
+    assert clv._closing_prob(db, fid, "h", duck_con=con) is None
+    assert (
+        srct_results.materialize_results(
+            db, con, now=datetime.fromisoformat(T2)
+        ).imported
+        == 0
+    )
+    # 合法改期：运行面开球随官方改期更新 → 开球纪元一致 → 确认
+    fx_store.update_fixture_kickoff(db, fid, "2026-11-26T08:00:00+00:00")
+    db.commit()
+    sync(db, con, now=T1)
+    assert (
+        mapping.srct_identity(db, fid).state,
+        mapping.srct_identity(db, fid).sid,
+    ) == (
+        "confirmed",
+        "far",
+    )
+    assert [v["reason"] for v in mapping.link_versions(db, fid)] == [
+        "linked",
+        "confirmed",
+    ]
+    con.close()
+
+
+def test_result_import_drops_stale_score_when_link_changes_underneath(db) -> None:
+    """复审 Standards P1：比分算完到入账之间并发改链——入账时短事务核对身份版本，
+    变了就放弃旧比分并按新链重取（旧场 3–1 不得写进该场）。"""
+    fid = seed_fixture(db)
+    mapping.link_fixture_sid(db, fid, "OLD", method="manual", now=T0)
+    db.commit()
+    con = duckdb.connect(":memory:")
+    con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, home_goals SMALLINT,"
+        " away_goals SMALLINT)"
+    )
+    con.execute("INSERT INTO fixture_universe VALUES ('OLD', 3, 1), ('NEW', 0, 2)")
+    real = srct_results._universe_goals_by_sid
+    state = {"calls": 0}
+
+    def remap(duck_con, sids):
+        scores = real(duck_con, sids)
+        state["calls"] += 1
+        if state["calls"] == 1:  # 读数据期间另一连接改链并提交
+            mapping.link_fixture_sid(db, fid, "NEW", method="manual", now=T1)
+            db.commit()
+        return scores
+
+    with patch.object(srct_results, "_universe_goals_by_sid", remap):
+        stats = srct_results.materialize_results(
+            db, con, now=datetime.fromisoformat(T2)
+        )
+    stored = db.execute(
+        "SELECT home_goals, away_goals, source FROM draw_results WHERE fixture_id = ?",
+        (fid,),
+    ).fetchone()
+    assert stats.imported == 1
+    assert tuple(stored) == (0, 2, "srct")
     con.close()

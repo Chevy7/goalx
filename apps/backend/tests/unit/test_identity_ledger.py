@@ -203,6 +203,102 @@ def test_missing_fields_and_missed_runs_cannot_pass() -> None:
     )
 
 
+def test_lifecycle_ignores_a_result_finalized_after_the_ledger_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """quant-data-repair 票 06（复审 Spec P1）：封账之后才入库的赛果不属于那一天——
+    重跑旧日报不得读未来；晚到的那日记它走完。"""
+    late = "2026-11-28T08:53:10+00:00"  # 11-25 的账三天后才入库
+    monkeypatch.setattr("goalx_backend.data.results.utc_now_iso", lambda: late)
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    conn = connect(":memory:")
+    migrate(conn)
+    try:
+        fid = _seed_new_sale(store, conn, jc_id="7")
+        _finalize(conn, fid)
+        (old_day,) = [
+            row
+            for row in tasks._lifecycle_rows(conn, store, END)
+            if row["jc_match_id"] == "7"
+        ]
+        assert old_day["steps"]["finalized_at"] is None
+        assert old_day["complete"] is False
+        (later,) = [
+            row
+            for row in tasks._lifecycle_rows(conn, store, "2026-11-29T16:00:00+00:00")
+            if row["jc_match_id"] == "7"
+        ]
+        assert later["steps"]["finalized_at"] == late
+        assert later["complete"] is True
+    finally:
+        conn.close()
+        store.close()
+
+
+def test_runs_of_day_judges_by_outcome_not_mere_evidence() -> None:
+    """quant-data-repair 票 06（复审 Spec P1）：窗内只有让位/失败的尝试不算跑过；
+    早拍让位/失败而后拍建成=可核恢复；不读结果的定拍仍只看有没有证据。"""
+    ran_at = "2026-11-25T10:15:00+00:00"  # 北京 18:15（窗内，仅作证据时刻）
+    runs = identity_ledger.runs_of_day(
+        evidence={
+            "srct-night": ran_at,  # 夜班摘要：没有发布账，只看证据
+            "srct-remat": ran_at,
+            "identity-reconcile": ran_at,
+            "gold-rebuild": ran_at,
+            "draw-results-sync": ran_at,
+        },
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={
+            "srct-remat": [("2026-11-25T00:11:00+00:00", "built")],
+            "identity-reconcile": [
+                ("2026-11-25T00:15:00+00:00", "failed"),
+                ("2026-11-25T05:16:00+00:00", "deferred"),
+                ("2026-11-25T05:18:00+00:00", "built"),
+            ],
+            "gold-rebuild": [("2026-11-25T00:45:00+00:00", "deferred")],
+            "jc-silver-rebuild": [("2026-11-25T03:40:00+00:00", "failed")],
+        },
+    )
+    rows = {row["task"]: row for row in runs["runs"]}
+    assert (rows["srct-remat"]["outcome"], rows["srct-remat"]["succeeded"]) == (
+        "success",
+        True,
+    )
+    reconcile = rows["identity-reconcile"]
+    assert (reconcile["ran"], reconcile["outcome"], reconcile["succeeded"]) == (
+        True,
+        "recovered",
+        True,
+    )
+    assert [a["status"] for a in reconcile["attempts"]] == [
+        "failed",
+        "deferred",
+        "built",
+    ]
+    gold = rows["gold-rebuild"]
+    assert (gold["ran"], gold["outcome"], gold["succeeded"]) == (
+        True,  # 有证据≠跑过
+        "deferred",
+        False,
+    )
+    assert (rows["srct-night"]["outcome"], rows["srct-night"]["succeeded"]) == (
+        "ran",
+        True,
+    )
+    assert runs["missed"] == ["gold-rebuild"]  # 周三不核 jc-silver-rebuild
+    nothing = identity_ledger.runs_of_day(
+        evidence={},
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={"gold-rebuild": []},
+    )
+    assert "gold-rebuild" in nothing["missed"]
+
+
 def test_runs_of_day_names_missed_beats() -> None:
     """反例⑤：无任何运行证据=关键定拍逐个具名；周定拍只在其星期几要求；
     封账后的证据不算当日运行；必核清单与 serve 实际装配逐项相等。"""
@@ -402,12 +498,17 @@ def _finalize(conn: sqlite3.Connection, fid: int) -> None:
     conn.commit()
 
 
+#: 完场证据落在封账窗内（开球后、封账前）——四步各验时间窗，赛果写入时刻钉住
+FINAL_AT = "2026-11-25T12:00:00+00:00"
+
+
 def test_lifecycle_completes_only_with_all_four_steps_before_sale_stop(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """生命周期正例：提前一天开售的场按首次发现归属、逐日续记；四步齐备 ∧
     首见与身份确认都不晚于停售锚=complete。身份晚于锚 / 首见晚于锚 / 只有
     锚后的价=续记但未走完；不在当期班档案=无从归属，不续记。"""
+    monkeypatch.setattr("goalx_backend.data.results.utc_now_iso", lambda: FINAL_AT)
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     conn = connect(":memory:")

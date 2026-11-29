@@ -172,6 +172,7 @@ from goalx_backend.modelling.fusion import FUSION_MODES
 from goalx_backend.modelling.residual_layer import RESIDUAL_MODES
 from goalx_backend.morning_check import run_morning_check
 from goalx_backend.tasks import (
+    baseline_replay_audit,
     clubelo_elo_for_team,
     corpus_anchor,
     mapping_audit,
@@ -2687,6 +2688,41 @@ def _cmd_identity_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
+    """冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。"""
+    report = baseline_replay_audit(
+        business_date=args.business_date, anchor_label=args.anchor_label
+    )
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    summary = {
+        key: report[key]
+        for key in ("total", "strict_replay", "classification", "identity_state")
+    }
+    if not args.quiet:
+        summary["replays"] = [
+            {
+                key: replay[key]
+                for key in (
+                    "fixture_id",
+                    "anchor_label",
+                    "cutoff_at",
+                    "classification",
+                    "strict_replay",
+                    "identity_state",
+                    "sid",
+                    "recorded_match",
+                    "source_clock_match",
+                    "bronze_capture_match",
+                )
+            }
+            for replay in report["replays"]
+        ]
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_identity_closure() -> None:
     """七日结案窗读数（续修批 3）：连续绿日/周末覆盖/生命周期/重起日。"""
     report = tasks.identity_closure()
@@ -3766,6 +3802,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "identity-closure",
         help="七日结案窗读数(续修批 3):连续绿日/周末覆盖/生命周期/重起日",
     )
+    breplay = sub.add_parser(
+        "baseline-replay-audit",
+        help="冻结基准逐条重放(只读):同一锚在记录/源时钟/原件信封各版本下的值",
+    )
+    breplay.add_argument("--business-date", help="只看这个业务日(如 2026-11-28)")
+    breplay.add_argument("--anchor-label", help="只看这个锚(12:30/16:30/21:00)")
+    breplay.add_argument("--out", help="完整报告落盘路径(JSON)")
+    breplay.add_argument("--quiet", action="store_true", help="只出汇总,不逐条列")
     irecompute = sub.add_parser(
         "identity-recompute",
         help="期末隔离全量复算(续修批 3):快照上强制全量重建+逐ID对账",
@@ -4303,6 +4347,7 @@ def main(argv: list[str] | None = None) -> int:
         "identity-audit": lambda: _cmd_identity_audit(args),
         "identity-at": lambda: _cmd_identity_at(args),
         "identity-closure": _cmd_identity_closure,
+        "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
         "identity-recompute": lambda: _cmd_identity_recompute(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,

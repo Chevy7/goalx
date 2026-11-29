@@ -1456,3 +1456,16 @@ def test_apply_audit_on_an_empty_universe_reports_the_reason_and_writes_nothing(
     assert report["degraded"] is True
     json.dumps(report, ensure_ascii=False)  # CLI 照常出报告
     con.close()
+
+
+def test_review_links_names_a_kickoff_conflict_candidate_not_confirmed(db) -> None:
+    """quant-data-repair 票 02：同名同日而开球差 15 小时的链——同步落候选，审计
+    与同步同一判据（不报 confirmed，也不因比分恰好相符落 corroborated）。"""
+    fid = seed(db, "甲队", "乙队", "周三001")
+    con = duck_universe([("far", "甲队", "乙队", "2026-11-26 16:00:00", 0, 0)])
+    sync(db, con, live_rows=[])
+    assert mapping.srct_identity(db, fid).state == "candidate"
+    report = identity_audit.review_links(db, con, live_rows=[])
+    (link,) = [link for link in report["links"] if link["fixture_id"] == fid]
+    assert (link["recheck"], link["verdict"]) == ("kickoff_conflict", "candidate")
+    con.close()

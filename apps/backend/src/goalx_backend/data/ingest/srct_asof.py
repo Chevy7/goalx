@@ -26,7 +26,7 @@ batch_asof_rows：wanted sid 集一次扫描摊销。
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -191,6 +191,59 @@ def asof_rows(
     floor = cutoff - timedelta(seconds=max_age_seconds) if max_age_seconds else None
     by_book = _books_from_event_rows(rows, floor)
     return qe.pseudo_rows_capped(duck_con, by_book)
+
+
+def envelope_rows_lookup(
+    store: CorpusStore, duck_con: DuckCon, sids: Iterable[str]
+) -> Callable[[str, str], list[tuple[str, list[qe.SnapshotRow]]]]:
+    """
+    锚前收到的各 bronze 信封逐个重放的批查询函数。
+
+    返回 ``(sid, as_of) → [(本机收到时刻, 该信封的伪快照行)]``：一次 bronze 扫描
+    建好这些 sid 的信封集（文件序=抓取序），调用方按
+    ``(sid, as_of)`` 反复查。与 ``asof_rows`` 同一转换（``kept_1x2_event_rows`` →
+    逐书 as-of 三向），只是不只取最后一封：冻结基准的重放审计逐封比对，分清
+    「锚后才发布进 Silver」（早一封精确复现冻结值）与「现存输入确实解释不了」。
+    没扫到信封的 sid 返回空表。
+    """
+    probe = _silver_max_probe_batch(duck_con, sorted(set(sids)))
+    by_sid: dict[str, list[dict[str, object]]] = {}
+    for env in silver.iter_bronze_envelopes_for_sids(
+        store,
+        srct.SRCT_PROVIDER,
+        srct.ODDS_DATASET,
+        srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+        set(probe),
+    ):
+        by_sid.setdefault(str(env["sid"]), []).append(env)
+    scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
+
+    def lookup(sid: str, as_of: str) -> list[tuple[str, list[qe.SnapshotRow]]]:
+        cutoff = qe.parse_ts(as_of)
+        top = probe.get(sid)
+        kickoff_ms = (
+            int(top[1].timestamp() * 1000)
+            if top is not None and top[1] is not None
+            else None
+        )
+        out: list[tuple[str, list[qe.SnapshotRow]]] = []
+        for env in by_sid.get(sid, ()):
+            try:
+                fetched = qe.parse_ts(str(env["fetched_at"]))
+            except ValueError:
+                continue
+            if fetched > cutoff:
+                continue
+            rows = srct_odds.kept_1x2_event_rows(env, kickoff_ms, scratch)
+            out.append(
+                (
+                    fetched.isoformat(timespec="seconds"),
+                    qe.pseudo_rows_capped(duck_con, _books_from_event_rows(rows, None)),
+                )
+            )
+        return out
+
+    return lookup
 
 
 # IN 绑定分块（duckdb 绑定参数上限独立于 SQLite，取同量级保守值）

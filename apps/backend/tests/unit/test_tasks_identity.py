@@ -498,3 +498,95 @@ def test_hhad_segment_failure_stays_under_hhad(tmp_path, monkeypatch) -> None:
     assert ("jc_srct_catalog", "built") in ledger
     assert ("jc_srct_catalog", "failed") not in ledger
     assert ledger["jc_hhad_close", "failed"]["note"].startswith("AttributeError:")
+
+
+def _write_silver_meta(store: CorpusStore, meta: dict[str, Any]) -> None:
+    """盘上的五玩法 Silver ``_meta.json``（身份定拍读它的构建戳与降级标记）。"""
+    silver_root = store.silver_path("jc", publications.JC_SILVER_DATASET)
+    silver_root.mkdir(parents=True, exist_ok=True)
+    silver_root.joinpath("_meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def test_hhad_publication_pins_the_silver_version_it_read(
+    tmp_path, monkeypatch
+) -> None:
+    """quant-data-repair 票 01（复审 Standards P2）：Gold 算完之后 Silver 换了版——
+    发布账记的 Silver 版本须是**这次构建读到的那版**，不是记账那一刻盘上的。"""
+    settings = _settings(tmp_path)
+    _stub_reconcile(monkeypatch, settings)
+    old, new = "2026-11-25T00:00:00+00:00", "2026-11-27T00:00:00+00:00"
+
+    def build_then_silver_moves(store, con, path):
+        _write_silver_meta(store, {"built_at": new})  # 构建之后、记账之前换版
+        return _hhad_stub(face_digest="gold-of-old-silver")
+
+    monkeypatch.setattr(
+        tasks.jc_hhad_gold, "build_jc_hhad_gold", build_then_silver_moves
+    )
+    store = CorpusStore(settings.corpus_root)
+    try:
+        _write_silver_meta(store, {"built_at": old})
+    finally:
+        store.close()
+    report = tasks.identity_reconcile_run(settings=settings)
+    assert report["hhad_gold"]["status"] == "built"
+    inputs = json.loads(_ledger(settings)[("jc_hhad_close", "built")]["inputs"])
+    assert (inputs["jc_silver_built_at"], inputs["face_digest"]) == (
+        old,
+        "gold-of-old-silver",
+    )
+
+
+def test_hhad_gold_defers_on_a_degraded_silver(tmp_path, monkeypatch) -> None:
+    """带降级标记的五玩法 Silver（开球覆写降级时显式越过护栏建的）不拿它重算：
+    让位留账，盘上一份好 Gold 保持可读。"""
+
+    def refuse(store, con, path):
+        raise AssertionError("Silver 自称降级时不得重建 HHAD Gold")
+
+    settings = _settings(tmp_path)
+    _stub_reconcile(monkeypatch, settings)
+    monkeypatch.setattr(tasks.jc_hhad_gold, "build_jc_hhad_gold", refuse)
+    reason = mapping.BRIDGE_UNAVAILABLE
+    store = CorpusStore(settings.corpus_root)
+    try:
+        _write_silver_meta(
+            store, {"built_at": T_BUILD, "kickoff_overrides_degraded": reason}
+        )
+    finally:
+        store.close()
+    report = tasks.identity_reconcile_run(settings=settings)
+    assert report["hhad_gold"]["status"] == "deferred"  # 身份面本拍照常建成
+    row = _ledger(settings)[("jc_hhad_close", "deferred")]
+    assert row["note"] == f"jc silver degraded: {reason}"
+    assert json.loads(row["inputs"])["jc_silver_built_at"] == T_BUILD
+
+
+def test_hhad_gold_defers_when_the_build_lock_is_busy(tmp_path, monkeypatch) -> None:
+    """HHAD 段与 Silver 重建互斥：锁被占=让位留账（不丢已发布的身份面账）。"""
+    settings = _settings(tmp_path)
+    _stub_reconcile(monkeypatch, settings)
+    calls = {"n": 0}
+
+    def busy_on_second(store):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _fake_lock(store)  # 日页重建那一段照常拿锁
+        raise srct_remat.RematLockBusy(
+            {"holder_pid": 4242, "started_at": "2026-11-28T00:40:00+00:00"}
+        )
+
+    monkeypatch.setattr(tasks.srct_remat, "silver_build_lock", busy_on_second)
+    monkeypatch.setattr(tasks, "_next_run", lambda cron: f"next:{cron}")
+    monkeypatch.setattr(
+        tasks.jc_hhad_gold, "build_jc_hhad_gold", lambda *a: _hhad_stub()
+    )
+    report = tasks.identity_reconcile_run(settings=settings)
+    assert report["mode"] == "build"
+    assert report["hhad_gold"]["status"] == "deferred"
+    ledger = _ledger(settings)
+    assert ("jc_srct_catalog", "built") in ledger
+    row = ledger[("jc_hhad_close", "deferred")]
+    assert row["note"].startswith("deferred_silver_build_lock_busy: pid=4242")

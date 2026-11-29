@@ -16,6 +16,19 @@
 ttg/crs/hafu 无捕获行可读——基准按可得者=had 冻结，缺口由评分侧
 unknown 差值语义兜住（票 02 不变量），不伪造空基准。
 
+证据版本（quant-data-repair-20261128 票 01）：欧赔共识冻结时把**实际读到的
+输入**落 ``evidence`` 列——身份版本（``cutoff_at`` 时点已确认的 sid 与确认
+时刻）+ 逐书报价行（三价、源发布时刻、本机收到时刻）。Silver 是最新视图：
+锚后才发布进 Silver 的报价，按抓取时刻回看会被读进锚前样本（复审 812：
+16:30:28 收到、16:39:32 才发布，锚 16:33:20 读到的是上一版 44.48%，事后回看
+成了 49.47%）。同一锚从此有两种重放，各有各的用途：
+- **实际可见**=按记录的输入重算（:func:`replay_eu_consensus` 的 ``recorded``）
+  ——决策当时真正读到的版本，严格回放只认它；
+- **源时钟**=按当前语料里 ``published_at``/``observed_at`` ≤ 锚的报价重算
+  （``source_clock``）——历史源端研究用，不保证当时已发布。
+旧行没有记录=严格重放资格未知，不回填猜测；原件信封能精确解释差异的逐条
+给出（``envelopes``）。
+
 market_baseline_snapshots 表归本模块（ADR-0008）；UNIQUE 键吸收同锚重跑
 （write-once：重跑只补缺席行，不改既有值）。快照是证据非缓存——
 cutoff_at 记录真实读数时点，评分侧以它为同窗口径；锚后到价不倒填
@@ -25,7 +38,10 @@ cutoff_at 记录真实读数时点，评分侧以它为同窗口径；锚后到�
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -99,14 +115,15 @@ def _insert_snapshot(  # noqa: PLR0913 证据列随 source 解释累加（observ
     prices: dict[str, Any],
     observed_at: dict[str, str] | None,
     sale_state: str | None,
+    evidence: dict[str, Any] | None = None,
 ) -> bool:
     """write-once 落一行基准；UNIQUE 吸收返回 False。"""
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO market_baseline_snapshots
         (business_date, fixture_id, anchor_label, cutoff_at, source, market,
-         prices, observed_at, sale_state, created_at)
-        VALUES (?, ?, ?, ?, ?, 'had', ?, ?, ?, ?)
+         prices, observed_at, sale_state, created_at, evidence)
+        VALUES (?, ?, ?, ?, ?, 'had', ?, ?, ?, ?, ?)
         """,
         (
             stats.business_date,
@@ -122,9 +139,39 @@ def _insert_snapshot(  # noqa: PLR0913 证据列随 source 解释累加（observ
             ),
             sale_state,
             utc_now_iso(),
+            (
+                json.dumps(evidence, ensure_ascii=False, sort_keys=True)
+                if evidence is not None
+                else None
+            ),
         ),
     )
     return cur.rowcount > 0
+
+
+#: ``evidence`` 列的形状版本（结构变了换号，读口按号解释）
+EVIDENCE_SCHEMA = 1
+
+
+def eu_evidence(
+    identity: mapping.SrctIdentity, rows: list[quote_evidence.SnapshotRow] | None
+) -> dict[str, Any] | None:
+    """
+    欧赔共识冻结时实际读到的输入版本（落 ``evidence`` 列）。
+
+    ``books``=逐书 ``[主, 平, 客, 源发布时刻, 本机收到时刻]``（``(sid, 收到时刻)``
+    即 bronze 信封指针）；没有读到行=``None``（旧行语义：严格重放资格未知）。
+    """
+    books = quote_evidence.books_of_rows(rows or [])
+    if not books:
+        return None
+    return {
+        "schema": EVIDENCE_SCHEMA,
+        "sid": identity.sid,
+        "identity_state": identity.state,
+        "identity_confirmed_at": identity.confirmed_at,
+        "books": {book: list(values) for book, values in books.items()},
+    }
 
 
 def baseline_probs_asof(
@@ -189,9 +236,14 @@ def freeze_anchor_baselines(
     )
     fixtures = fx_store.fixtures_for_business_date(conn, stats.business_date)
     stats.fixtures = len(fixtures)
-    sid_by_fixture = {
-        int(f["id"]): mapping.srct_sid_for_fixture_strict(conn, int(f["id"]))
+    # 身份按锚的读数时点判资格（复审 Spec P1）：锚后才确认的链在锚时不可用——
+    # 补跑不得拿此刻的确认把晚到的身份写进老锚
+    identity_by_fixture = {
+        int(f["id"]): mapping.srct_identity(conn, int(f["id"]), as_of=cutoff_at)
         for f in fixtures
+    }
+    sid_by_fixture = {
+        fid: identity.sid for fid, identity in identity_by_fixture.items()
     }
     prefetched = (
         quote_evidence.srct_snapshot_rows_bulk(
@@ -227,13 +279,9 @@ def freeze_anchor_baselines(
         else:
             stats.jc_absent += 1
         sid = sid_by_fixture[fixture_id]
+        rows = prefetched.get(sid) if sid is not None else None
         probs = quote_evidence.eu_consensus_asof(
-            conn,
-            fixture_id,
-            cutoff_at,
-            duck_con=duck_con,
-            sid=sid,
-            rows=prefetched.get(sid) if sid is not None else None,
+            conn, fixture_id, cutoff_at, duck_con=duck_con, sid=sid, rows=rows
         )
         if probs is not None:
             frozen = _insert_snapshot(
@@ -245,6 +293,7 @@ def freeze_anchor_baselines(
                 prices=probs,
                 observed_at=None,  # 共识是派生态：窗口=cutoff_at，无逐源时刻可记
                 sale_state=sale_state,
+                evidence=eu_evidence(identity_by_fixture[fixture_id], rows),
             )
             if frozen:
                 stats.eu_frozen += 1
@@ -254,3 +303,238 @@ def freeze_anchor_baselines(
             stats.eu_absent += 1
     conn.commit()
     return stats
+
+
+# ---- 重放（quant-data-repair-20261128 票 01）----
+#: 重放分类（``replay_eu_consensus`` 的 ``classification``）
+REPLAY_RECORDED = "recorded"  # 按记录的输入重算=冻结值（实际可见重放成立）
+REPLAY_RECORDED_MISMATCH = "recorded_mismatch"  # 记录在而重算不上：冻结或重放有 bug
+REPLAY_LEGACY_MATCH = "legacy_source_clock_match"  # 旧行无记录；按源时钟重算=冻结值
+REPLAY_LEGACY_LAG = (
+    "legacy_publication_lag_explained"  # 旧行无记录；锚后发布的报价解释差异
+)
+REPLAY_LEGACY_UNKNOWN = "legacy_unknown"  # 旧行无记录；现存输入解释不了
+#: 严格重放资格（``strict_replay``）：旧行没有记录实际读到的输入=未知
+STRICT_RECORDED = "recorded"
+STRICT_UNKNOWN = "unknown"
+
+#: 原件信封重放注入缝（实现在 ingest.srct_asof，分层位于本包之上；组合根注入）
+EnvelopeRows = Callable[[str, str], list[tuple[str, list[quote_evidence.SnapshotRow]]]]
+
+
+def _same(probs: dict[str, float] | None, frozen: dict[str, Any]) -> bool | None:
+    """重算值与冻结值是否逐位相同（重算不出=None，不冒充相同或不同）。"""
+    if probs is None:
+        return None
+    return all(
+        math.isclose(probs[sel], float(frozen[sel]), rel_tol=0, abs_tol=1e-12)
+        for sel in SELECTIONS
+    )
+
+
+def _snapshot_row(
+    conn: sqlite3.Connection, fixture_id: int, source: str, as_of: str
+) -> sqlite3.Row | None:
+    """as_of 前最近锚的冻结行（与 ``baseline_probs_asof`` 同一取法）。"""
+    return conn.execute(
+        """
+        SELECT * FROM market_baseline_snapshots
+        WHERE fixture_id = ? AND source = ? AND market = 'had' AND cutoff_at <= ?
+        ORDER BY cutoff_at DESC, id DESC LIMIT 1
+        """,
+        (fixture_id, source, as_of),
+    ).fetchone()
+
+
+def _consensus(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    cutoff_at: str,
+    sid: str | None,
+    rows: list[quote_evidence.SnapshotRow] | None,
+) -> dict[str, float] | None:
+    """同一批行 → 共识概率（与冻结同一函数，行只来自调用方指定的版本）。"""
+    return quote_evidence.eu_consensus_asof(
+        conn, fixture_id, cutoff_at, sid=sid, rows=rows
+    )
+
+
+def _envelope_replays(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    cutoff_at: str,
+    sid: str | None,
+    frozen: dict[str, Any],
+    envelope_rows: EnvelopeRows | None,
+) -> tuple[list[dict[str, Any]], list[quote_evidence.SnapshotRow] | None]:
+    """
+    锚前收到的原件信封逐封重算：(逐封结果, 锚前最后一封的行)。
+
+    逐封结果标出哪一封精确复现冻结值；最后一封=收到时钟口径的输入（与
+    ``srct_asof.asof_rows`` 选的是同一封）。没有信封可重放=``([], None)``。
+    """
+    if sid is None or envelope_rows is None:
+        return [], None
+    replayed = envelope_rows(sid, cutoff_at)
+    if not replayed:
+        return [], None
+    out: list[dict[str, Any]] = []
+    for fetched_at, rows in replayed:
+        probs = _consensus(conn, fixture_id, cutoff_at, sid, rows)
+        out.append(
+            {
+                "fetched_at": fetched_at,
+                "matches_frozen": _same(probs, frozen),
+                "home": probs["h"] if probs else None,
+            }
+        )
+    return out, replayed[-1][1]
+
+
+def replay_eu_consensus(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    as_of: str,
+    *,
+    duck_con: quote_evidence.DuckCon | None = None,
+    envelope_rows: EnvelopeRows | None = None,
+) -> dict[str, Any] | None:
+    """
+    重放一条欧赔共识冻结（``as_of`` 前最近锚）：同一锚在几个输入版本下的值。
+
+    - ``recorded``：按冻结时实际读到的输入（``evidence`` 列）重算——实际可见
+      重放。``strict_replay`` 只认它；旧行没有记录=``unknown``，不回填猜测。
+    - ``source_clock``：按当前语料里源发布/本机收到时刻 ≤ 锚的报价重算
+      （``eu_consensus_asof`` 的缺省读法）——历史源端研究口径，锚后才发布进
+      Silver 的报价会进来。身份同样按锚时点判。
+    - ``bronze_capture``：按原件信封（本机收到时刻 ≤ 锚的最后一封）重算——
+      收到时钟口径；``envelopes``：锚前收到的每一封各算一遍，标出哪一封精确
+      复现冻结值、哪一封改变了它（``envelope_rows`` 给定时才有）。
+
+    ``classification`` 见 :data:`REPLAY_RECORDED` 起的五个词。
+    """
+    row = _snapshot_row(conn, fixture_id, "eu_consensus", as_of)
+    if row is None:
+        return None
+    cutoff_at = str(row["cutoff_at"])
+    frozen: dict[str, Any] = json.loads(str(row["prices"]))
+    evidence: dict[str, Any] = (
+        json.loads(str(row["evidence"])) if row["evidence"] else {}
+    )
+    identity = mapping.srct_identity(conn, fixture_id, as_of=cutoff_at)
+    sid = identity.sid
+    recorded_rows: list[quote_evidence.SnapshotRow] | None = None
+    if evidence.get("schema") == EVIDENCE_SCHEMA and evidence.get("books"):
+        recorded_rows = quote_evidence.rows_of_books(
+            {
+                book: (float(v[0]), float(v[1]), float(v[2]), str(v[3]), str(v[4]))
+                for book, v in evidence["books"].items()
+            }
+        )
+    recorded = _consensus(
+        conn, fixture_id, cutoff_at, evidence.get("sid") or sid, recorded_rows
+    )
+    source_rows: list[quote_evidence.SnapshotRow] | None = None
+    if duck_con is not None and sid is not None:
+        source_rows = quote_evidence.srct_snapshot_rows_bulk(
+            duck_con, [sid], cutoff_at
+        ).get(sid)
+    source_clock = _consensus(conn, fixture_id, cutoff_at, sid, source_rows)
+    envelopes, capture_rows = _envelope_replays(
+        conn, fixture_id, cutoff_at, sid, frozen, envelope_rows
+    )
+    bronze = _consensus(conn, fixture_id, cutoff_at, sid, capture_rows)
+    recorded_match = _same(recorded, frozen) if recorded_rows is not None else None
+    source_match = _same(source_clock, frozen)
+    reproducing = [e["fetched_at"] for e in envelopes if e["matches_frozen"]]
+    if recorded_match is not None:
+        classification = REPLAY_RECORDED if recorded_match else REPLAY_RECORDED_MISMATCH
+    elif source_match:
+        classification = REPLAY_LEGACY_MATCH
+    elif reproducing:
+        # 早一封精确复现冻结值，而锚前最后一封（=源时钟口径）不是它：冻结时
+        # Silver 还没发布那一封——差异由发布时差解释
+        classification = REPLAY_LEGACY_LAG
+    else:
+        classification = REPLAY_LEGACY_UNKNOWN
+    return {
+        "fixture_id": fixture_id,
+        "anchor_label": str(row["anchor_label"]),
+        "cutoff_at": cutoff_at,
+        "created_at": str(row["created_at"]),
+        "frozen": {sel: float(frozen[sel]) for sel in SELECTIONS},
+        "identity_state": identity.state,
+        "identity_confirmed_at": identity.confirmed_at,
+        "sid": sid,
+        "strict_replay": STRICT_RECORDED
+        if recorded_rows is not None
+        else STRICT_UNKNOWN,
+        "recorded": recorded,
+        "recorded_match": recorded_match,
+        "source_clock": source_clock,
+        "source_clock_match": source_match,
+        "bronze_capture": bronze,
+        "bronze_capture_match": _same(bronze, frozen),
+        "envelopes": envelopes,
+        "classification": classification,
+    }
+
+
+def snapshot_rows(
+    conn: sqlite3.Connection,
+    *,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+) -> list[sqlite3.Row]:
+    """冻结的欧赔共识行（可按业务日/锚缩域；组合根据此一次取齐要重放的 sid）。"""
+    sql = (
+        "SELECT fixture_id, cutoff_at FROM market_baseline_snapshots"
+        " WHERE source = 'eu_consensus' AND market = 'had'"
+    )
+    params: list[str] = []
+    if business_date is not None:
+        sql += " AND business_date = ?"
+        params.append(business_date)
+    if anchor_label is not None:
+        sql += " AND anchor_label = ?"
+        params.append(anchor_label)
+    return conn.execute(sql + " ORDER BY cutoff_at, fixture_id", params).fetchall()
+
+
+def replay_audit(
+    conn: sqlite3.Connection,
+    *,
+    duck_con: quote_evidence.DuckCon | None = None,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+    envelope_rows: EnvelopeRows | None = None,
+) -> dict[str, Any]:
+    """
+    冻结的欧赔共识逐条重放（只读）：每条的几个版本值 + 分类汇总。
+
+    ``business_date`` / ``anchor_label`` 缩到某个锚（如复审的 11-28 16:30 档）；
+    都不给=全部。每条重放以冻结行自己的 ``cutoff_at`` 为 as_of（取到的就是
+    那一行），逐条对上 ``replay_eu_consensus``。
+    """
+    rows = snapshot_rows(conn, business_date=business_date, anchor_label=anchor_label)
+    replays = [
+        replay
+        for replay in (
+            replay_eu_consensus(
+                conn,
+                int(row["fixture_id"]),
+                str(row["cutoff_at"]),
+                duck_con=duck_con,
+                envelope_rows=envelope_rows,
+            )
+            for row in rows
+        )
+        if replay is not None
+    ]
+    return {
+        "total": len(replays),
+        "classification": dict(Counter(r["classification"] for r in replays)),
+        "strict_replay": dict(Counter(r["strict_replay"] for r in replays)),
+        "identity_state": dict(Counter(r["identity_state"] for r in replays)),
+        "replays": replays,
+    }

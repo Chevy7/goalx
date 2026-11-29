@@ -30,13 +30,20 @@ from typing import Any
 import duckdb
 
 from goalx_backend.data import mapping
+from goalx_backend.data import results as rs_store
 from goalx_backend.data.ingest.results import import_draw_results
+from goalx_backend.db import atomic
 from goalx_backend.models import DrawResultInput
 
 SOURCE = "srct"
 _SID_CHUNK = 500  # IN 子句分块（待出面个位~百位级，防御性上限）
+# 读后并发改链的重取轮数：每轮身份再变的概率极低，三轮仍变=留给下一拍
+_RELINK_RETRIES = 3
 
 DuckCon = duckdb.DuckDBPyConnection
+
+#: 一场待落的事实 + 读到它时的身份版本（sid, 确认时刻）
+_PendingFact = tuple[DrawResultInput, tuple[str | None, str | None]]
 
 
 @dataclass
@@ -88,6 +95,30 @@ def _universe_goals_by_sid(
     return out
 
 
+def _import_verified(conn: sqlite3.Connection, facts: list[_PendingFact]) -> list[int]:
+    """
+    短事务内落事实：逐场核对身份版本仍是读到的那一版、且仍未开奖。
+
+    读比分在事务外完成（语料查询慢，不持写锁）；入账时链可能已被并发改指——
+    读到的比分属于旧身份，不得写给这场。返回读后已变、本次放弃的场次（调用方
+    按新链重取）。
+    """
+    fixture_ids = [fact.fixture_id for fact, _ in facts]
+    with atomic(conn):
+        versions = mapping.identity_versions(conn, fixture_ids)
+        settled = rs_store.draw_results_for_fixtures(conn, fixture_ids)
+        keep: list[DrawResultInput] = []
+        stale: list[int] = []
+        for fact, version in facts:
+            if versions.get(fact.fixture_id) != version or fact.fixture_id in settled:
+                stale.append(fact.fixture_id)
+            else:
+                keep.append(fact)
+        if keep:
+            import_draw_results(conn, keep)
+    return stale
+
+
 def materialize_results(
     conn: sqlite3.Connection,
     duck_con: DuckCon | None,
@@ -99,7 +130,8 @@ def materialize_results(
 
     待出窗口与 uniform.candidate_business_dates 同源（近 7 天已开赛无开奖）。
     语料桥缺席（silver 未建/库缺）降级零动作——调用链 uniform 独走，行为
-    与票 44 完全一致。
+    与票 44 完全一致。读后并发改链的场次放弃旧比分、按新链重取
+    （:func:`_import_verified`）。
     """
     stats = SrctResultsStats()
     now_iso = (now or datetime.now(UTC)).isoformat(timespec="seconds")
@@ -108,31 +140,45 @@ def materialize_results(
     if duck_con is None:
         stats.degraded = mapping.BRIDGE_UNAVAILABLE
         return stats
-    linked = [row for row in rows if row["sid"] is not None]
-    stats.unmapped = stats.pending - len(linked)
-    if not linked:
-        return stats
-    try:
-        goals = _universe_goals_by_sid(duck_con, [str(row["sid"]) for row in linked])
-    except duckdb.Error as exc:
-        stats.degraded = str(exc)
-        return stats
-    inputs: list[DrawResultInput] = []
-    for row in linked:
-        score = goals.get(str(row["sid"]))
-        if score is None:
-            stats.awaiting_universe += 1
-            continue
-        inputs.append(
-            DrawResultInput(
-                fixture_id=int(row["fixture_id"]),
-                home_goals=score[0],
-                away_goals=score[1],
-                source=SOURCE,
+    todo = [row for row in rows if row["sid"] is not None]
+    stats.unmapped = stats.pending - len(todo)
+    for _ in range(_RELINK_RETRIES):
+        if not todo:
+            break
+        try:
+            goals = _universe_goals_by_sid(duck_con, [str(row["sid"]) for row in todo])
+        except duckdb.Error as exc:
+            stats.degraded = str(exc)
+            return stats
+        facts: list[_PendingFact] = []
+        for row in todo:
+            score = goals.get(str(row["sid"]))
+            if score is None:
+                stats.awaiting_universe += 1
+                continue
+            facts.append(
+                (
+                    DrawResultInput(
+                        fixture_id=int(row["fixture_id"]),
+                        home_goals=score[0],
+                        away_goals=score[1],
+                        source=SOURCE,
+                    ),
+                    (str(row["sid"]), row["confirmed_at"]),
+                )
             )
-        )
-    if inputs:
-        stats.imported = import_draw_results(conn, inputs)
+        if not facts:
+            break
+        stale = _import_verified(conn, facts)
+        stats.imported += len(facts) - len(stale)
+        if not stale:
+            break
+        stale_ids = set(stale)
+        todo = [
+            row
+            for row in mapping.pending_srct_results(conn, now_iso)
+            if int(row["fixture_id"]) in stale_ids
+        ]
     return stats
 
 

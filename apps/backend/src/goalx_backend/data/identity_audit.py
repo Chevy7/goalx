@@ -171,8 +171,9 @@ def _verdict(
     """
     if recheck in _UNRECHECKED_PATHS:
         return _UNRECHECKED_PATHS[recheck]
-    if recheck in ("names", "manual_alias"):
-        return "confirmed"
+    # 双侧同名而开球纪元对不上=待核（须独立改期证据），不算证明
+    if recheck in _DIRECT_VERDICTS:
+        return _DIRECT_VERDICTS[recheck]
     if identity.state == mapping.STATE_AMBIGUOUS:
         return "ambiguous"
     if identity.state == mapping.STATE_REJECTED:
@@ -184,6 +185,12 @@ def _verdict(
 
 #: 重解析仍能独立证明当前链的路径：字面双侧 / 人工别名双侧
 _PROVEN_PATHS = frozenset({"names", "manual_alias"})
+#: 重解析路径 → 不看身份态与比分的直接判定（证明 / 开球冲突）
+_DIRECT_VERDICTS = {
+    "names": "confirmed",
+    "manual_alias": "confirmed",
+    "kickoff_conflict": "candidate",
+}
 
 
 def _is_live_unresolved(row: sqlite3.Row, recheck: str) -> bool:
@@ -197,6 +204,29 @@ def _is_live_unresolved(row: sqlite3.Row, recheck: str) -> bool:
     ``corroborated`` 会让那一桶混入与别名无关的链。
     """
     return row["evidence"] == "names" and recheck not in _PROVEN_PATHS
+
+
+def _proven_or_conflict(
+    index: mapping.SidIndex,
+    hit: mapping.Resolution,
+    home: str,
+    away: str,
+    fixture_kickoff_utc: str,
+) -> str:
+    """
+    命中当前 sid 的重解析路径；开球纪元对不上则是 ``kickoff_conflict``。
+
+    路径取字面双侧同日直证 / 人工别名双侧 / 单侧之一。与生产落链同一判据
+    （``mapping.kickoff_conflicts``）：同名同日而开球差出自动校准上限=跨赛事
+    错配的形态，没有独立改期证据不算证明——否则审计报 ``confirmed`` 而同步
+    落的是候选。
+    """
+    universe = index.row_for(hit.sid) if hit.sid is not None else None
+    if universe is not None and mapping.kickoff_conflicts(
+        universe, fixture_kickoff_utc
+    ):
+        return "kickoff_conflict"
+    return mapping.link_evidence(hit, home, away) or "single_side"
 
 
 def _recheck(
@@ -218,11 +248,11 @@ def _recheck(
     kickoff = str(row["kickoff_utc"])
     literal = index.resolve_variants((home,), (away,), kickoff)
     if literal.sid == sid and literal.method == mapping.METHOD_PRIMARY_KEY:
-        return "names"  # 字面双侧同日直证（kickoff_exact=单侧，不算）
+        return _proven_or_conflict(index, literal, home, away, kickoff)
     home_variants, away_variants = mapping.name_variants(row, trusted)
     widened = index.resolve_variants(home_variants, away_variants, kickoff)
     if widened.sid == sid:
-        return mapping.link_evidence(widened, home, away) or "single_side"
+        return _proven_or_conflict(index, widened, home, away, kickoff)
     if literal.sid is not None:
         return "other_sid"
     if literal.candidates:

@@ -51,6 +51,7 @@ __all__ = [
     "STATUS_BUILT",
     "STATUS_DEFERRED",
     "STATUS_FAILED",
+    "attempts_in_window",
     "dataset_meta",
     "gold_backlog",
     "latest_publications",
@@ -198,6 +199,23 @@ def ran_in_window(
         (dataset, start, end),
     ).fetchone()
     return str(row[0]) if row and row[0] else None
+
+
+def attempts_in_window(
+    conn: sqlite3.Connection, dataset: str, start: str, end: str
+) -> list[tuple[str, str]]:
+    """[start, end) 内该数据集的逐次发布尝试 ``(时刻, status)``（时间升序）。"""
+    return [
+        (str(row[0]), str(row[1]))
+        for row in conn.execute(
+            """
+            SELECT ran_at, status FROM build_publications
+            WHERE dataset = ? AND ran_at >= ? AND ran_at < ?
+            ORDER BY ran_at, id
+            """,
+            (dataset, start, end),
+        )
+    ]
 
 
 def dataset_meta(store: CorpusStore, provider: str, dataset: str) -> dict[str, Any]:

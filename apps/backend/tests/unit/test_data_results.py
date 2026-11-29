@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from goalx_backend.data import fixtures as fx
 from goalx_backend.data import results as rs
+from goalx_backend.db import _apply_chain, connect
+from goalx_backend.migrations import MIGRATIONS
 from goalx_backend.models import DrawResultInput
 
 
@@ -94,3 +97,98 @@ def test_cost_ledger_credit_usage(db) -> None:
     rs.record_cost(db, "llm_call", units=1.0, amount_cny=0.02)
     assert rs.credit_usage(db, "2026-09-10T00:00:00+00:00") == 2.0
     assert rs.credit_usage(db, "2026-08-01T00:00:00+00:00") == 3.0
+
+
+def test_draw_result_first_seen_survives_correction(db, monkeypatch) -> None:
+    """quant-data-repair 票 02：更正改写 created_at（更正时刻），本机首见不动。"""
+    fixture = seed_fixtures(db, 1)[0]
+    # 首写 1 次取钟；更正 2 次（修订留痕 + 行）
+    ticks = iter(
+        (
+            "2026-11-01T05:00:00+00:00",
+            "2026-11-03T09:00:00+00:00",
+            "2026-11-03T09:00:00+00:00",
+        )
+    )
+    monkeypatch.setattr(rs, "utc_now_iso", lambda: next(ticks))
+    rs.upsert_draw_result(
+        db, DrawResultInput(fixture_id=fixture, home_goals=2, away_goals=1)
+    )
+    rs.upsert_draw_result(
+        db,
+        DrawResultInput(
+            fixture_id=fixture,
+            home_goals=2,
+            away_goals=2,
+            correction_reason="official correction",
+        ),
+    )
+    row = rs.get_draw_result(db, fixture)
+    assert row is not None
+    assert (row["created_at"], row["first_seen_at"]) == (
+        "2026-11-03T09:00:00+00:00",
+        "2026-11-01T05:00:00+00:00",
+    )
+
+
+def test_migration_v75_backfills_first_seen_from_the_first_revision() -> None:
+    """v75 回填只认有据可查的：修订行取首条修订 previous 里的 created_at，
+    未修订行=当前 created_at；收盘首次写入时刻不回填（未知不伪造）。"""
+    conn = connect(":memory:")
+    _apply_chain(conn, MIGRATIONS[:74])
+    plain, revised = seed_fixtures(conn, 2)
+    for fixture, created in (
+        (plain, "2026-11-01T00:00:00+00:00"),
+        (revised, "2026-11-04T00:00:00+00:00"),
+    ):
+        conn.execute(
+            "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source,"
+            " created_at) VALUES (?, 1, 0, 'srct', ?)",
+            (fixture, created),
+        )
+    conn.execute(
+        "INSERT INTO draw_result_revisions (fixture_id, previous, replacement, reason,"
+        " recorded_at) VALUES (?, ?, ?, 'corrected', '2026-11-04T00:00:00+00:00')",
+        (
+            revised,
+            json.dumps(
+                {
+                    "fixture_id": revised,
+                    "home_goals": 0,
+                    "away_goals": 0,
+                    "created_at": "2026-11-02T06:00:00+00:00",
+                }
+            ),
+            json.dumps({"fixture_id": revised, "home_goals": 1, "away_goals": 0}),
+        ),
+    )
+    conn.execute(
+        "INSERT INTO frozen_decisions (fixture_id, selection_code, business_date,"
+        " decision, reason_code, rule_version, as_of, odds, p_sharp, settled_outcome,"
+        " p_sharp_close, close_ref, reconciled_at)"
+        " VALUES (?, 'h', '2026-11-01', 'would_bet', 'edge', 'v1',"
+        " '2026-11-01T12:00:00+00:00', 2.0, 0.5, 'won', 0.55, 'srct:pinnacle',"
+        " '2026-11-05T00:00:00+00:00')",
+        (plain,),
+    )
+
+    _apply_chain(conn, MIGRATIONS)
+
+    seen = {
+        int(row["fixture_id"]): row["first_seen_at"]
+        for row in conn.execute("SELECT fixture_id, first_seen_at FROM draw_results")
+    }
+    assert seen == {
+        plain: "2026-11-01T00:00:00+00:00",
+        revised: "2026-11-02T06:00:00+00:00",
+    }
+    legacy = conn.execute(
+        "SELECT close_reconciled_at, reconciled_at FROM frozen_decisions"
+        " WHERE fixture_id = ?",
+        (plain,),
+    ).fetchone()
+    assert (legacy["close_reconciled_at"], legacy["reconciled_at"]) == (
+        None,
+        "2026-11-05T00:00:00+00:00",
+    )
+    conn.close()

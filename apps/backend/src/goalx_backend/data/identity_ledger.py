@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -27,7 +27,16 @@ from typing import Any, TypedDict, cast
 from goalx_backend.data.identity_repair import batch5_observe_path
 
 #: 日账结构版本（口径变更时递增；旧版文件按不绿处理，不冒充可比）
-LEDGER_VERSION = 2
+#: v3（quant-data-repair 票 06）：关键定拍按**结果**判——窗内只有让位/失败的那一拍
+#: 不算跑过（v2 只看有没有证据），生命周期四步各验时间窗
+LEDGER_VERSION = 3
+
+#: 关键定拍一次尝试的结果（``runs_of_day`` 的 ``outcome``）
+RUN_SUCCESS = "success"  # 窗内有建成的那一拍（含零新增）
+RUN_RECOVERED = "recovered"  # 早拍让位/失败，后拍建成——可核恢复
+RUN_DEFERRED = "deferred"  # 只有让位的尝试
+RUN_FAILED = "failed"  # 有失败的尝试、没有建成
+RUN_MISSED = "missed"  # 没有任何尝试（或不读结果的定拍：无证据）
 
 #: 必需日门（缺任一键=日报不完整，不计通过）
 REQUIRED_GATES = (
@@ -302,12 +311,25 @@ class LedgerFacts(TypedDict, total=False):
     supply_chain: dict[str, Any]
 
 
+def _run_outcome(ran: bool, history: Sequence[tuple[str, str]] | None) -> str:
+    """关键定拍当天的结果（五个词见 :data:`RUN_SUCCESS` 起）；``history``=逐次尝试。"""
+    if not history:
+        return RUN_MISSED
+    first_built = next(
+        (i for i, (_at, status) in enumerate(history) if status == "built"), None
+    )
+    if first_built is None:
+        return RUN_FAILED if any(s == "failed" for _a, s in history) else RUN_DEFERRED
+    return RUN_RECOVERED if first_built > 0 else RUN_SUCCESS
+
+
 def runs_of_day(
     *,
     evidence: Mapping[str, str | None],
     day: str,
     start: str,
     end: str,
+    attempts: Mapping[str, Sequence[tuple[str, str]]] | None = None,
 ) -> dict[str, Any]:
     """
     关键定拍的计划与实际证据：逐项列窗口内最近证据时刻；漏跑具名。
@@ -315,11 +337,28 @@ def runs_of_day(
     ``evidence``=各定拍的 append-only 证据时刻（发布账行/夜班摘要等；
     ``None``=没有任何记录）。**不读会被下一拍覆盖的最新状态戳**——08:50
     封账时它已是当天早上的那一拍，会把每天都误报成漏跑。
+
+    ``attempts``=各定拍窗内的逐次发布尝试 ``(时刻, status)``（发布账行）。
+    给了就按**结果**判（quant-data-repair 票 06，复审 Spec P1）：``ran`` 只表示
+    窗内有证据；``succeeded``=有建成的那一拍——只有让位/失败的尝试不算跑过
+    （否则「两拍里一拍失败」「Gold 只有让位尝试」都被记成 ran、不进漏跑门）；
+    早拍让位/失败而后拍建成=``outcome="recovered"``（可核恢复）。没给（不读结果
+    的定拍，如夜班摘要）沿用 ``ran``。
     """
     rows: list[dict[str, Any]] = []
     for name, cron in REQUIRED_RUNS:
         last = evidence.get(name)
         ran = last is not None and start <= last < end
+        # 没列进 attempts 的定拍（夜班摘要、赛果同步没有发布账）仍只看证据
+        history = (
+            sorted(attempts[name])
+            if attempts is not None and name in attempts
+            else None
+        )
+        if history is None:
+            outcome: str = "ran" if ran else RUN_MISSED
+        else:
+            outcome = _run_outcome(ran, history)
         rows.append(
             {
                 "task": name,
@@ -327,12 +366,17 @@ def runs_of_day(
                 "required": cron_matches_weekday(cron, day),
                 "last_evidence_at": last if ran else None,
                 "ran": ran,
+                "attempts": [
+                    {"ran_at": at, "status": status} for at, status in history or ()
+                ],
+                "outcome": outcome,
+                "succeeded": outcome not in (RUN_MISSED, RUN_DEFERRED, RUN_FAILED),
             }
         )
     return {
         "runs": rows,
         "missed": [
-            str(row["task"]) for row in rows if row["required"] and not row["ran"]
+            str(row["task"]) for row in rows if row["required"] and not row["succeeded"]
         ],
     }
 

@@ -3827,6 +3827,49 @@ def _apply_v72(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE source_coverage_v72 RENAME TO source_coverage")
 
 
+def _apply_v75(conn: sqlite3.Connection) -> None:
+    """
+    v75（quant-data-repair-20261128 票 01/02）：读到的证据版本随记录落账。
+
+    - ``draw_results.first_seen_at``：本机首见。``created_at`` 在更正时被改写成
+      更正时刻，首见随之丢失——标签按训练截止选「当时已知版本」要靠它。回填只
+      认有据可查的：有修订的行取首条修订 ``previous`` 里的 ``created_at``，其余
+      =当前 ``created_at``。
+    - ``frozen_decisions.close_reconciled_at``：源T 收盘**首次写入**时刻。
+      ``reconciled_at`` 是最近一次对账触碰（结算会再刷它），收盘消费按首次写入
+      归日要单列。旧行不回填（未知不伪造）。
+    - ``market_baseline_snapshots.evidence``：eu_consensus 冻结时实际读到的输入
+      版本（身份版本 + 逐书报价行 + 语料层构建戳）。旧行 NULL=严格重放资格未知。
+    """
+    if not _column_exists(conn, "draw_results", "first_seen_at"):
+        conn.execute("ALTER TABLE draw_results ADD COLUMN first_seen_at TEXT")
+        first_seen: dict[int, str] = {}
+        for row in conn.execute(
+            "SELECT fixture_id, previous FROM draw_result_revisions ORDER BY id"
+        ):
+            try:
+                previous = json.loads(str(row["previous"]))
+            except ValueError:
+                continue
+            created = previous.get("created_at") if isinstance(previous, dict) else None
+            if isinstance(created, str):
+                first_seen.setdefault(int(row["fixture_id"]), created)
+        conn.executemany(
+            "UPDATE draw_results SET first_seen_at = ? WHERE fixture_id = ?",
+            [(seen, fid) for fid, seen in first_seen.items()],
+        )
+        conn.execute(
+            "UPDATE draw_results SET first_seen_at = created_at"
+            " WHERE first_seen_at IS NULL"
+        )
+    for table, column in (
+        ("frozen_decisions", "close_reconciled_at"),
+        ("market_baseline_snapshots", "evidence"),
+    ):
+        if not _column_exists(conn, table, column):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+
+
 def _apply_v74(conn: sqlite3.Connection) -> None:
     """
     v74（srct-identity-followup 批 2d）：策略产物发布账 build_publications。
@@ -4103,6 +4146,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (72, _apply_v72),
     (73, _apply_v73),
     (74, _apply_v74),
+    (75, _apply_v75),
 )
 
 
