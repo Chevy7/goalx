@@ -4115,6 +4115,29 @@ class _RecomputeSink:
         return self.face(name) if in_window else self.out_face(name)
 
 
+#: 窗外参考面里留样的最新不符键上限（两侧并列，给人看；全量计数在分布里）
+OUT_OF_WINDOW_SAMPLES = 50
+
+
+def _latest_mismatches(name: str, face: _LayerFaces) -> list[dict[str, Any]]:
+    """窗外参考面里最新的若干不符键（按决策时刻倒序，两侧并列）。"""
+    judged = [
+        key
+        for key in face.layer(name).keys
+        if key.verdict == cutover_recompute.MISMATCH
+    ]
+    judged.sort(key=lambda key: face.times.get(key.key, ""), reverse=True)
+    return [
+        {
+            "key": key.key,
+            "at": face.times.get(key.key),
+            "recorded": key.recorded,
+            "recomputed": key.recomputed,
+        }
+        for key in judged[:OUT_OF_WINDOW_SAMPLES]
+    ]
+
+
 def _beijing_day(moment: str | None) -> str | None:
     """ISO 时刻 → 北京日（naive 墙钟按北京读，与工件排序键同约定；解析不了=None）。"""
     if not moment:
@@ -4769,6 +4792,12 @@ def cutover_recompute_audit(  # noqa: PLR0913 期末报告入口：库/截至日
                     name: cutover_recompute.tally(face.layer(name), face.times)
                     for name, face in sink.faces.items()
                     if face.times
+                },
+                # 窗外参考面里最新的不符键样例（合并后新增的行还对不对得上要看这个）
+                "out_of_window_mismatches": {
+                    name: samples
+                    for name, face in sink.out_faces.items()
+                    if (samples := _latest_mismatches(name, face))
                 },
                 "elapsed_seconds": round(time.perf_counter() - started, 1),
                 "peak_rss_mb": _peak_rss_mb(),

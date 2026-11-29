@@ -804,6 +804,40 @@ def test_funnel_mismatch_and_a_missing_funnel_row_are_named(
     )
 
 
+def test_out_of_window_mismatches_keep_the_latest_samples_with_both_sides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """窗外参考面里的不符键不留进层，但最新的若干条带两侧值留在 details 里——
+    合并后新增的行还对不对得上要靠它点名。"""
+    settings = _settings(tmp_path)
+    _seed_db(settings)
+    db = connect(settings.db_path)
+    try:
+        fids = _seed_funnel_fixtures(db)
+        _funnel_production(db)
+        db.execute(
+            "UPDATE funnel_fixture_days SET p_sharp_h = p_sharp_h + 0.01"
+            " WHERE fixture_id = ?",
+            (fids[0],),
+        )
+        db.commit()
+    finally:
+        db.close()
+    report = _funnel_audit(settings, monkeypatch, window_start="2026-12-01")
+    assert report.out_of_window["funnel_valuation"] == {
+        QUOTE_AT: _tally(3, matched=2, mismatched=1)
+    }
+    (sample,) = report.details["out_of_window_mismatches"]["funnel_valuation"]
+    assert (sample["key"], sample["at"]) == (
+        cr.key_of("funnel", BUSINESS_DATE, fids[0]),
+        QUOTE_AT,
+    )
+    assert sample["recorded"]["p_sharp"]["h"] == pytest.approx(
+        sample["recomputed"]["p_sharp"]["h"] + 0.01
+    )
+    assert report.layers["funnel_valuation"].keys == []
+
+
 def test_layers_needing_the_corpus_bridge_are_named_when_it_is_missing(
     tmp_path: Path,
 ) -> None:
