@@ -11,22 +11,25 @@
 - **官方销售 ID 同场确认**：研究目录逐 ID 给去向（官方 ID 投影取自目录，
   不整装 Bronze 身份面）。
 
-口径沿用 11-28 根因审计（``.scratch/quant-data-repair-20261128/research/
-core15-gap-census.py``）：复审冻结数字 52,021 / 43,900 / 32,766 / 25,555 /
-306 / 153 应能由本模块在同一输入上重现。语料读取在
-:mod:`goalx_backend.data.coverage_reads`；本模块不读任何库。
+口径沿用 11-28 复审（``docs/plans/strategy-data-atlas-20261121/
+coverage-20261128.md``）：冻结数字 52,021 / 43,900 / 32,766 / 25,555 / 306 /
+153 应能由本模块在同一输入上重现。语料读取在
+:mod:`goalx_backend.data.coverage_reads`；本模块不读任何库、不上翻到 data.ingest。
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from goalx_backend.data.coverage_reads import Member, PriceClock
-from goalx_backend.data.ingest.srct import ScheduleRow, scope_label
-from goalx_backend.data.jc_srct_identity import JC_LEAGUE_TO_SCOPE
+from goalx_backend.data.coverage_reads import Member, PriceClock, ScheduleMember
+from goalx_backend.data.jc_srct_identity import (
+    JC_LEAGUE_TO_SCOPE,
+    CatalogEvidence,
+)
+from goalx_backend.data.leagues import scope_label_of as scope_label
 from goalx_backend.evaluation.replay_clock import sale_stop_ms
 
 #: 官方 ID 逐键去向（顺序即判定优先级）
@@ -45,15 +48,6 @@ OFFICIAL_REASONS: tuple[str, ...] = (
 
 NONFINISHED_STATUSES: tuple[str, ...] = ("推迟", "腰斩", "中断", "取消")
 
-# catalog_detail_rows 的列位（表列序）：只取判定要用的五列
-_CATALOG_SID = 1
-_CATALOG_LEAGUE_JC = 2
-_CATALOG_LEAGUE_SRCT = 3
-_CATALOG_LAST_CHANGE = 9
-_CATALOG_CAUSE = 14
-_CATALOG_SCORE_CHECK = 15
-_CATALOG_STRICT = 16
-
 
 @dataclass(frozen=True)
 class OfficialId:
@@ -64,15 +58,15 @@ class OfficialId:
     last_change: str
 
 
-def official_ids_from_catalog(catalog: dict[str, tuple[Any, ...]]) -> list[OfficialId]:
+def official_ids_from_catalog(catalog: dict[str, CatalogEvidence]) -> list[OfficialId]:
     """目录行 → 官方 ID 投影（目录未收录的新售 ID 不在面内——如实少计，不补猜）。"""
     return [
         OfficialId(
-            match_id=match_id,
-            league_jc=str(row[_CATALOG_LEAGUE_JC] or ""),
-            last_change=str(row[_CATALOG_LAST_CHANGE] or ""),
+            match_id=row.match_id,
+            league_jc=row.league_jc,
+            last_change=row.last_change_date,
         )
-        for match_id, row in catalog.items()
+        for row in catalog.values()
     ]
 
 
@@ -83,9 +77,9 @@ class CoverageInputs:
     finished: dict[str, Member]
     light: dict[str, Member]
     prices: dict[str, PriceClock]
-    catalog: dict[str, tuple[Any, ...]]
+    catalog: dict[str, CatalogEvidence]
     jc_face: list[OfficialId]
-    schedule: list[tuple[str, ScheduleRow]]
+    schedule: list[tuple[str, ScheduleMember]]
     catalog_built_at: str = ""
 
 
@@ -154,24 +148,16 @@ def _at_nominal_stop(
 
 def classify_official(
     official: OfficialId,
-    catalog_row: tuple[Any, ...],
+    evidence: CatalogEvidence,
     light: dict[str, Member],
     finished: dict[str, Member],
     prices: dict[str, PriceClock],
 ) -> tuple[str, str | None]:
-    """一个官方 ID → (去向, 源T sid)。catalog_row 为 catalog_detail_rows 的列序。"""
-    sid = (
-        str(catalog_row[_CATALOG_SID])
-        if catalog_row[_CATALOG_SID] is not None
-        else None
-    )
-    if not catalog_row[_CATALOG_STRICT] or sid is None:
+    """一个官方 ID → (去向, 源T sid)。"""
+    sid = evidence.sid
+    if not evidence.strict or sid is None:
         return REASON_IDENTITY_PENDING, sid
-    declared = (
-        light[sid].league
-        if sid in light
-        else str(catalog_row[_CATALOG_LEAGUE_SRCT] or "")
-    )
+    declared = light[sid].league if sid in light else evidence.league_srct
     if scope_label(declared) != JC_LEAGUE_TO_SCOPE.get(official.league_jc):
         return REASON_PHASE_TO_VALIDATE, sid
     if sid not in finished:
@@ -182,7 +168,7 @@ def classify_official(
 
 
 def scan_nonfinished(
-    schedule: list[tuple[str, ScheduleRow]], finished: dict[str, Member]
+    schedule: list[tuple[str, ScheduleMember]], finished: dict[str, Member]
 ) -> dict[str, dict[str, Any]]:
     """
     归档日页里的范围内非完赛成员（sid 去重，取最早日页）。
@@ -218,8 +204,8 @@ def _cell() -> dict[str, int]:
 def build_core15_coverage(
     inputs: CoverageInputs, *, now: datetime | None = None
 ) -> Core15Coverage:
-    """纯计算：三个分母 + 逐键去向（不读任何库）。"""
-    stamp = (now or datetime.now()).isoformat(timespec="seconds")
+    """纯计算：三个分母 + 逐键去向（不读任何库）。``now`` 缺省取 UTC 当前时刻。"""
+    stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
     report = Core15Coverage(snapshot_at=stamp, catalog_built_at=inputs.catalog_built_at)
     report.finished_sids = len(inputs.finished)
     stop_clock: Counter[tuple[bool, bool]] = Counter()
@@ -276,8 +262,8 @@ def build_core15_coverage(
                     "league": official.league_jc,
                     "last_change": official.last_change,
                     "reason": reason,
-                    "catalog_cause": row[_CATALOG_CAUSE],
-                    "score_check": row[_CATALOG_SCORE_CHECK],
+                    "catalog_cause": row.cause,
+                    "score_check": row.score_check,
                     "sid": sid,
                 }
             )

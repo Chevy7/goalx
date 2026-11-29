@@ -82,3 +82,20 @@ TM_LEAGUES: dict[str, str] = {
 ERA_TRAJECTORY_SEASON = "2023-24"
 ERA_PSC_PROXY = "psc_proxy"
 ERA_TRAJECTORY = "trajectory"
+
+
+def scope_label_of(
+    league: str, scope: tuple[str, ...] = CORPUS_SCOPE_LEAGUES
+) -> str | None:
+    """
+    日页/当期班原始赛事标签 → 范围内的赛事名；不在范围=None。
+
+    先按赛事名精确匹配，再查已登记的同义原标签（如「瑞典超」→「瑞超」）。住本叶子
+    模块：ingest.srct.scope_label 与 evaluation 侧的覆盖审计共用同一判据，下层不必
+    上翻到 data.ingest（分层契约）。
+    """
+    name = league.strip()
+    if name in scope:
+        return name
+    canonical = RAW_LABEL_TO_SCOPE.get(name)
+    return canonical if canonical is not None and canonical in scope else None

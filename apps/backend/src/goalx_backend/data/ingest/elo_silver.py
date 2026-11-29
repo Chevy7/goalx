@@ -353,16 +353,22 @@ def _warmup_matches(rows: list[sqlite3.Row]) -> list[elo.EloMatch]:
     ]
 
 
-def elo_missing_by_competition(duck_con: DuckCon) -> dict[str, int]:
-    """完赛语料里有、elo_self 里没有的 sid 数（按赛事；自算 Elo 覆盖缺口普查）。"""
+def elo_missing_sids(duck_con: DuckCon) -> list[tuple[str, str]]:
+    """完赛语料里有、elo_self 里没有的 (sid, 赛事)（自算 Elo 覆盖缺口逐键清单）。"""
     rows = duck_con.execute(
         """
-        SELECT coalesce(elo.league, fu.league) AS league, count(*) AS missing
-        FROM fixture_universe fu
+        SELECT fu.sid, fu.league FROM fixture_universe fu
         LEFT JOIN elo_self elo USING (sid)
         WHERE elo.sid IS NULL
-        GROUP BY 1
-        ORDER BY 1
+        ORDER BY fu.league, fu.sid
         """
     ).fetchall()
-    return {str(league): int(missing) for league, missing in rows}
+    return [(str(sid), str(league)) for sid, league in rows]
+
+
+def elo_missing_by_competition(duck_con: DuckCon) -> dict[str, int]:
+    """完赛语料里有、elo_self 里没有的 sid 数（按赛事）。"""
+    counts: dict[str, int] = {}
+    for _, league in elo_missing_sids(duck_con):
+        counts[league] = counts.get(league, 0) + 1
+    return counts

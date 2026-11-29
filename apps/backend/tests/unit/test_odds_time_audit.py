@@ -107,8 +107,8 @@ def test_replay_outlier_redates_same_day_post_kickoff_rows(tmp_path: Path) -> No
         ],
     )
     store.close()
-    counts = ota.replay_outlier(store, {"1878156", "nope"}, {"1878156": kickoff_ms})
-    assert counts["1878156"] == ota.ReplayCounts(
+    counts = cr.replay_outlier(store, {"1878156", "nope"}, {"1878156": kickoff_ms})
+    assert counts["1878156"] == cr.ReplayCounts(
         events=5,
         far_rows=0,
         post_kickoff_rows=2,

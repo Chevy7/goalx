@@ -366,37 +366,51 @@ def stated_last_change_ms(game_fields: list[str]) -> int | None:
         return None
 
 
+def _nearest_in_window(
+    wall: tuple[int, int, int, int],
+    anchor_ms: int,
+    *,
+    before_ms: int,
+    after_ms: int,
+) -> int | None:
+    """锚年 ±1 的候选里取 [锚−before, 锚+after] 内离锚最近者；窗内无候选 → None。"""
+    year = datetime.fromtimestamp(anchor_ms / 1000, tz=_BEIJING).year
+    candidates = [
+        ms
+        for ms in (_wall_ms(wall, y) for y in (year - 1, year, year + 1))
+        if ms is not None and anchor_ms - before_ms <= ms <= anchor_ms + after_ms
+    ]
+    return min(candidates, key=lambda ms: abs(ms - anchor_ms)) if candidates else None
+
+
 def _anchor_year_ms(
     wall: tuple[int, int, int, int], stated_ms: int | None, kickoff_ms: int | None
 ) -> int | None:
     """
     轨迹里第一笔待定年的无年份行（其后各行沿它回链）的年份。
 
-    优先源页自述：自述年 ±1 的候选里取「不晚于自述 +1 天」中离自述最近者。
-    自述缺席或对不上时回退开球锚：开球年 ±1 的候选里取「不晚于开球 +6 小时」
-    中离开球最近者——同日赛后价落回当年，不再像旧规则那样为满足「≤开球」
-    被回推一年（1878156 缺陷）。两锚皆无 → None（不落事件）。
+    优先源页自述：离自述最近的候选，且不晚于自述 +1 天、不早于自述 −180 天
+    （自述是本书末次变价，最新一行不可能比它早一个赛季）。自述缺席或对不上时
+    回退开球锚：离开球最近的候选，且不晚于开球 +6 小时、不早于开球 −180 天
+    ——同日赛后价落回当年（1878156 缺陷），而离开球快一年的行不会被当成
+    「上一年」采信（correctness V1：宁可整条隔离）。两锚皆无 → None（不落事件）。
     """
     if stated_ms is not None:
-        ceiling = stated_ms + _STATED_TOLERANCE_MS
-        year = datetime.fromtimestamp(stated_ms / 1000, tz=_BEIJING).year
-        candidates = [
-            ms
-            for ms in (_wall_ms(wall, y) for y in (year - 1, year, year + 1))
-            if ms is not None and ms <= ceiling
-        ]
-        if candidates:
-            return min(candidates, key=lambda ms: abs(ms - stated_ms))
+        anchored = _nearest_in_window(
+            wall,
+            stated_ms,
+            before_ms=_CHAIN_MAX_GAP_MS,
+            after_ms=_STATED_TOLERANCE_MS,
+        )
+        if anchored is not None:
+            return anchored
     if kickoff_ms is not None:
-        ceiling = kickoff_ms + _INPLAY_WINDOW_MS
-        year = datetime.fromtimestamp(kickoff_ms / 1000, tz=_BEIJING).year
-        candidates = [
-            ms
-            for ms in (_wall_ms(wall, y) for y in (year - 1, year, year + 1))
-            if ms is not None and ms <= ceiling
-        ]
-        if candidates:
-            return min(candidates, key=lambda ms: abs(ms - kickoff_ms))
+        return _nearest_in_window(
+            wall,
+            kickoff_ms,
+            before_ms=_CHAIN_MAX_GAP_MS,
+            after_ms=_INPLAY_WINDOW_MS,
+        )
     return None
 
 

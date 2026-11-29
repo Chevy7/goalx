@@ -369,9 +369,12 @@ def test_hash_mismatch_and_missing_raw_are_skipped(db, tmp_path: Path) -> None:
     had = menu.market("had")
     assert had is not None
     assert had.last_seen_at == _ms(T0 + 2 * MIN)
-    assert had.confirmations == 2  # 挂单 + 跨过坏证据的 T0
-    assert had.confirmed_from == _ms(T0)
-    assert had.content_hashes == (sha_at[T0 + 2 * MIN], sha_at[T0])
+    # 坏证据（哈希不符）夹在中间：那段状态未知，链在它这里截断——跳过的抓取不构成
+    # 证据，也不能被无声越过（T0 那份再好也不计入连续确认）
+    assert had.confirmations == 1
+    assert had.confirmed_from == _ms(T0 + 2 * MIN)
+    assert had.content_hashes == (sha_at[T0 + 2 * MIN],)
+    assert had.confirmation_refs[0][2] == sha_at[T0 + 2 * MIN]
 
 
 def test_forward_menu_is_deterministic(db, tmp_path: Path) -> None:

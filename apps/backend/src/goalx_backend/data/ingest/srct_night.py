@@ -277,6 +277,26 @@ def _probe_set(
     return _FULL_PROBE_DATASETS, _deep_endpoints_fp
 
 
+def _ledgers(
+    store: CorpusStore, probes: list[tuple[SeasonWindow, tuple[str, ...], str]]
+) -> tuple[set[str], set[str], set[str]]:
+    """
+    完成账按探缺集深度分账：(全探缺集指纹集, 全深度记账日, 浅深度记账日)。
+
+    全探缺集是浅探缺集的超集——全深记账的日对浅探缺同样齐，所以浅深度账
+    含全深度账；反向不成立（浅深记账不能豁免深端点）。
+    """
+    deep_set = set(srct.deep_endpoint_datasets())
+    full_fps = {fp for _, datasets, fp in probes if set(datasets) & deep_set}
+    ledger_full: set[str] = set()
+    for fp in sorted(full_fps):
+        ledger_full |= store.srct_deep_days(fp)
+    ledger_shallow: set[str] = set(ledger_full)
+    for fp in sorted({fp for _, _, fp in probes} - full_fps):
+        ledger_shallow |= store.srct_deep_days(fp)
+    return full_fps, ledger_full, ledger_shallow
+
+
 def _depth_backfill_dates(
     store: CorpusStore,
     today: date,
@@ -304,30 +324,38 @@ def _depth_backfill_dates(
     ~2.7 夜补完再续推进新日期；季窗内均为最新日倒序）。
     """
     probes = [(season, *_probe_set(season, depths)) for season in seasons]
-    # 完成账排除（留案票 01③）：在任一探缺集指纹下已记账的 done 日零探测
-    # （全探缺集是浅探缺集的超集——全深记账的日对浅探缺同样齐）；指纹
-    # 失配 → 老日自动重开补采（真缺口不丢）
-    done = store.day_status_dates("done") - set().union(
-        *(store.srct_deep_days(fp) for _, _, fp in probes)
-    )
+    # 完成账排除（留案票 01③），**按季深度各算各的**（correctness B1）：全探缺
+    # 集季只认全探缺集指纹下的记账；浅探缺集季认浅+全（全探缺集是浅探缺集的
+    # 超集——全深记账的日对浅探缺同样齐）。不能跨季并集：只要窗口里还有一季
+    # 在浅指纹上，并集就把浅指纹也排除掉，升深季在浅深期记的 done 日永远不
+    # 会对深端点重开。指纹失配 → 老日自动重开补采（真缺口不丢）
+    full_fps, ledger_full, ledger_shallow = _ledgers(store, probes)
+    done_all = store.day_status_dates("done")
     # day_page 惰性解析：只为仍需探测的 done 日解析 JSON（4,779 行逐行
-    # 重解析随语料线性涨——留案票 01③）
+    # 重解析随语料线性涨——留案票 01③）。全探缺集记账的日对两种深度都齐，
+    # 不必解析
     day_sids: dict[str, list[str]] = {}
     for line in store.iter_bronze_lines(srct.SRCT_PROVIDER, srct.DAY_DATASET):
         row = json.loads(line)
-        if str(row["sid"]) not in done:
+        if str(row["sid"]) not in done_all or str(row["sid"]) in ledger_full:
             continue
         payload = cast("dict[str, object] | None", row.get("payload"))
         if payload is not None:
             day_sids[str(row["sid"])] = srct.day_page_sids(payload)
     backfill: list[tuple[str, str]] = []
     for season, datasets, fp in probes:
+        done = done_all - (ledger_full if fp in full_fps else ledger_shallow)
         for day in reversed(season_dates(season, today)):
             if day not in done:
                 continue
+            members = day_sids.get(day)
+            if not members:
+                # done 日没有可读的日页 bronze 成员：无从探测——不记账
+                # （correctness I4：记了就把这一天永久豁免；等日页重解析后再探）
+                continue
             if any(
                 not store.has(srct.SRCT_PROVIDER, dataset, sid)
-                for sid in day_sids.get(day, [])
+                for sid in members
                 for dataset in datasets
             ):
                 backfill.append((season.label, day))

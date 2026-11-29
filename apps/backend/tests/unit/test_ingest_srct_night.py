@@ -807,6 +807,47 @@ def test_phase1_done_day_backfills_new_spec_endpoints(tmp_path: Path) -> None:
     assert night3.dates_attempted == 0
 
 
+def test_upgrade_reopens_only_the_upgraded_season(tmp_path: Path) -> None:
+    """correctness B1：升深季在浅深期记的 done 日必须对深端点重开——哪怕窗口里
+    另一季仍在浅指纹上（跨季并集排除会把升深季的浅深期 done 日永久豁免）。"""
+    seen, routes = _transport_spy()
+    _old_day_routes(routes)
+    second = dict(
+        zip(
+            ["2018-08-01", "2018-08-02", "2018-08-03"],
+            ["92001", "92002", "92003"],
+            strict=True,
+        )
+    )
+    for day, sid in second.items():
+        routes[f"day:{day.replace('-', '')}"] = httpx.Response(
+            200, content=_day_page(sid)
+        )
+    for sid in (*DATE_TO_SID.values(), *second.values()):
+        routes[f"odds:{sid}"] = httpx.Response(200, content=ODDS_JS)
+        routes[f"ah:{sid}"] = httpx.Response(200, content=ASIANODDS_EMPTY_BYTES)
+        routes[f"ou:{sid}"] = httpx.Response(200, content=OVERDOWN_EMPTY_BYTES)
+        routes[f"dt:{sid}"] = httpx.Response(200, content=DETAIL_EMPTY_BYTES)
+        routes[f"ay:{sid}"] = httpx.Response(200, content=ANALYSIS_EMPTY_BYTES)
+        routes[f"stats:{sid}"] = httpx.Response(200, content=STATS_EMPTY_HTML)
+    seasons = (
+        srct_night.SeasonWindow("2019/20", "2019-08-01", "2019-08-03"),
+        srct_night.SeasonWindow("2018/19", "2018-08-01", "2018-08-03"),
+    )
+    night1 = _run(tmp_path, seen, routes, seasons=seasons)  # 两季均判浅深、done
+    assert night1.dates_done == 6
+    wire_after_night1 = len(seen)
+    store = _store(tmp_path)
+    store.set_season_depth("2019/20", srct.DEPTH_FULL)  # 只升 2019/20
+    store.close()
+    _run(tmp_path, seen, routes, seasons=seasons)
+    reopened = _deep_paths(seen[wire_after_night1:])
+    assert reopened  # 升深季的 done 日对深端点重开
+    assert all(any(sid in path for sid in DATE_TO_SID.values()) for path in reopened), (
+        reopened
+    )  # 只重开 2019/20；仍在浅深的 2018/19 不重开
+
+
 def test_shallow_judged_old_season_probes_only_base_endpoint(tmp_path: Path) -> None:
     """浅深判定季纳入补欠候选但只探基础端点：odds 齐即不重开——浅深日
     深端点缺席（从未采，已判空）不算缺口，重开纯浪费；探测即记浅端点账。

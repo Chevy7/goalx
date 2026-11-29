@@ -17,10 +17,9 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 
-from goalx_backend.data import gold
+from goalx_backend.data import gold, silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_odds
-from goalx_backend.data.ingest.srct import ScheduleRow
 
 # pyright: reportUnknownMemberType=false, reportUnknownArgumentType=false
 # （duckdb 无 stub，同 srct_odds/srct_silver 先例）
@@ -150,14 +149,34 @@ def count_schedule_only_sids(
     )
 
 
-def scan_archived_schedule(store: CorpusStore) -> list[tuple[str, ScheduleRow]]:
-    """归档日页全量重解析 → (日页键, 带状态的赛程行)。零网络，逐页读放。"""
-    out: list[tuple[str, ScheduleRow]] = []
+@dataclass(frozen=True)
+class ScheduleMember:
+    """
+    归档日页里的一行赛程成员（带状态）。
+
+    供 evaluation 侧按属性读，免其上翻到 data.ingest（分层契约）。
+    """
+
+    sid: str
+    league: str
+    kickoff_label: str
+    home: str
+    away: str
+    score: str | None
+    status: str
+
+
+def scan_archived_schedule(store: CorpusStore) -> list[tuple[str, ScheduleMember]]:
+    """归档日页全量重解析 → (日页键, 带状态的赛程成员)。零网络，逐页读放。"""
+    out: list[tuple[str, ScheduleMember]] = []
     for key in store.raw_keys(srct.SRCT_PROVIDER, srct.DAY_DATASET):
         html = srct.decode_day_page(
             store.read_raw(srct.SRCT_PROVIDER, srct.DAY_DATASET, key, ext=".htm")
         )
-        out.extend((key, row) for row in srct.parse_schedule_rows(html))
+        out.extend(
+            (key, ScheduleMember(*(getattr(row, f) for f in _SCHEDULE_FIELDS)))
+            for row in srct.parse_schedule_rows(html)
+        )
     return out
 
 
@@ -176,6 +195,17 @@ class OutlierSid:
 
 #: 距开球异常远的默认阈值（天）
 DEFAULT_MIN_DAYS = 300
+
+#: ScheduleMember 的字段序（与 ingest 侧 ScheduleRow 同序同义）
+_SCHEDULE_FIELDS: tuple[str, ...] = (
+    "sid",
+    "league",
+    "kickoff_label",
+    "home",
+    "away",
+    "score",
+    "status",
+)
 
 
 def silver_outliers(
@@ -211,7 +241,7 @@ def silver_outliers(
     ]
 
 
-def kickoff_ms_by_sid(
+def silver_kickoff_ms_by_sid(
     duck_con: duckdb.DuckDBPyConnection, sids: set[str]
 ) -> dict[str, int]:
     """这些 sid 在 Silver 里的开球（北京钟面毫秒）；无开球行不入。"""
@@ -264,7 +294,7 @@ def final_scores_by_sid(
     }
 
 
-def kickoff_ms_by_sids(
+def fixture_kickoff_ms_by_sid(
     duck_con: duckdb.DuckDBPyConnection, sids: list[str]
 ) -> dict[str, int]:
     """这些 sid 的开球（北京墙钟 → epoch 毫秒）；无开球的不入。"""
@@ -279,4 +309,56 @@ def kickoff_ms_by_sids(
         moment = _beijing(kickoff)
         if moment is not None:
             out[sid] = int(moment.timestamp() * 1000)
+    return out
+
+
+@dataclass
+class ReplayCounts:
+    """一个 sid 按当前转换重放后的计数。"""
+
+    events: int = 0
+    far_rows: int = 0
+    post_kickoff_rows: int = 0
+    undated_rows: int = 0
+    legacy_rows: int = 0
+    envelopes: int = 0
+
+
+def replay_outlier(
+    store: CorpusStore, sids: set[str], kickoffs: dict[str, int]
+) -> dict[str, ReplayCounts]:
+    """
+    这些 sid 的现行 bronze 信封按当前转换重放（一次全文件扫；每 sid 只留最后一封）。
+
+    ``kickoffs`` 给开球毫秒（取不到的 sid 按无锚重放——那就只剩隔离行数有意义）。
+    """
+    latest: dict[str, dict[str, object]] = {}
+    for env in silver.iter_bronze_envelopes_for_sids(
+        store,
+        srct.SRCT_PROVIDER,
+        srct.ODDS_DATASET,
+        srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+        set(sids),
+    ):
+        latest[str(env["sid"])] = env
+    out: dict[str, ReplayCounts] = {}
+    for sid in sorted(sids):
+        counts = ReplayCounts(envelopes=1 if sid in latest else 0)
+        env = latest.get(sid)
+        if env is not None:
+            report = srct_odds.SilverOddsReport()
+            kickoff_ms = kickoffs.get(sid)
+            rows = srct_odds.kept_1x2_event_rows(env, kickoff_ms, report)
+            counts.events = len(rows)
+            counts.undated_rows = report.bad_time_rows
+            counts.legacy_rows = report.legacy_rows_1x2
+            published = [cast("int", row["published_at"]) for row in rows]
+            if kickoff_ms is not None:
+                counts.far_rows = sum(
+                    1
+                    for ms in published
+                    if kickoff_ms - ms > DEFAULT_MIN_DAYS * 86_400_000
+                )
+                counts.post_kickoff_rows = sum(1 for ms in published if ms > kickoff_ms)
+        out[sid] = counts
     return out

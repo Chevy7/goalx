@@ -51,7 +51,7 @@ from typing import cast
 import psutil
 from loguru import logger
 
-from goalx_backend.data import silver
+from goalx_backend.data import publications, silver
 from goalx_backend.data.corpus_store import CorpusStore, RawArtifact
 from goalx_backend.data.ingest import srct, srct_odds, srct_silver
 from goalx_backend.db import utc_now_iso
@@ -382,6 +382,21 @@ def _prune_drained_partitions(
         )
 
 
+def _odds_version_reason(store: CorpusStore) -> str:
+    """
+    盘上欧赔 Silver 的版本戳与现行转换不一致 → 全量（空串=一致或尚无产物）。
+
+    增量只重写触及分区：转换版本升了而不全量，未触及分区会留着旧定年
+    （correctness V2：v4 修的回推一年在历史分区里原样留存）。
+    """
+    meta = publications.dataset_meta(store, srct.SRCT_PROVIDER, srct_odds.ODDS_DATASET)
+    on_disk = str(meta.get("silver_version") or "")
+    if not on_disk or on_disk == srct_odds.ODDS_SILVER_VERSION:
+        return ""
+    current = srct_odds.ODDS_SILVER_VERSION
+    return f"欧赔 Silver 版本 {on_disk}≠{current}（转换已变，全量重定年）"
+
+
 def _guard_reason(
     store: CorpusStore,
     *,
@@ -395,6 +410,9 @@ def _guard_reason(
         return "强制全量（--full）"
     if state is None:
         return "无状态行（首次运行）"
+    version_reason = _odds_version_reason(store)
+    if version_reason:
+        return version_reason
     count_reason = _count_guard_reason(store, new_raw, recorded)
     if count_reason:
         return count_reason

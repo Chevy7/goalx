@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
-from typing import Any
 
 from goalx_backend.data import coverage_reads as cr
 from goalx_backend.data.ingest.srct import ScheduleRow
+from goalx_backend.data.jc_srct_identity import CatalogEvidence
 from goalx_backend.evaluation import core15_coverage as cc
 
 _KICK = datetime(2025, 10, 1, 20, 0)  # 北京 20:00 开球 → 名义停售 19:00
@@ -16,21 +17,19 @@ def _jc(match_id: str, league: str) -> cc.OfficialId:
     return cc.OfficialId(match_id=match_id, league_jc=league, last_change="2025-10-01")
 
 
-def _catalog(
-    sid: str | None, league_jc: str, league_srct: str, strict: int
-) -> tuple[Any, ...]:
-    """catalog_detail_rows 列序的 17 列。"""
-    row: list[Any] = [None] * 17
-    row[0], row[1], row[2], row[3], row[13], row[15], row[16] = (
-        "x",
-        sid,
-        league_jc,
-        league_srct,
-        "linked",
-        "ok",
-        strict,
+def _catalog(sid: str | None, league_jc: str, league_srct: str, strict: int):
+    """研究目录一行的判定用字段。"""
+    return CatalogEvidence(
+        match_id="x",
+        sid=sid,
+        league_jc=league_jc,
+        league_srct=league_srct,
+        last_change_date="2025-10-01",
+        status="linked",
+        cause=None,
+        score_check="ok",
+        strict=strict,
     )
-    return tuple(row)
 
 
 def _inputs() -> cc.CoverageInputs:
@@ -51,7 +50,8 @@ def _inputs() -> cc.CoverageInputs:
         "jc6": _catalog("NOPE", "英超", "英超", 1),
         "jc9": _catalog(None, "日职", "日职", 0),  # 15 项之外：不计
     }
-    face = cc.official_ids_from_catalog(cat)
+    catalog = {key: replace(row, match_id=key) for key, row in cat.items()}
+    face = cc.official_ids_from_catalog(catalog)
     schedule = [
         ("2025-09-30", ScheduleRow("B2", "瑞超", "1日20:00", "甲", "乙", None, "推迟")),
         ("2025-09-29", ScheduleRow("B2", "瑞超", "1日20:00", "甲", "乙", None, "推迟")),
@@ -62,7 +62,7 @@ def _inputs() -> cc.CoverageInputs:
         finished=finished,
         light={},
         prices=prices,
-        catalog={key: tuple(row) for key, row in cat.items()},
+        catalog=catalog,
         jc_face=face,
         schedule=schedule,
         catalog_built_at="2026-11-29T08:21:10+00:00",

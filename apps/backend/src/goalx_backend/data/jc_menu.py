@@ -105,6 +105,13 @@ class MarketMenu:
     #: sale_statuses 显式 stopped 行的时刻（锚前最近一条；无=None）
     stopped_seen_at: int | None
     locally_visible: bool
+    #: 逐次确认的引用 (observation_id, 看到时刻 ms, 原文 sha256)——不去重，
+    #: 每条都能回到 quote_observations 行与原文独立复核
+    confirmation_refs: tuple[tuple[int, int, str], ...] = ()
+    #: 逐选项未变价确认：选项 → 确认次数 / 最早仍为锚时价的看到时刻 ms。
+    #: 别的选项变价只截断它自己，未变价的选项继续向旧数
+    selection_confirmations: dict[str, int] = field(default_factory=dict)
+    selection_confirmed_from: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -152,6 +159,11 @@ class _Capture:
     observed_ms: int
     sha: str
     matches: dict[str, sporttery.ParsedMatch]
+    observation_id: int = 0
+
+
+#: 一次确认的引用：(observation_id, 看到时刻 ms, 原文 sha256)
+type _Ref = tuple[int, int, str]
 
 
 type _Signature = tuple[tuple[tuple[str, float], ...], float | None]
@@ -169,6 +181,11 @@ class _Chain:
     hashes: list[str]
     confirmations: int = 1
     closed: bool = False
+    #: 逐次确认引用（不去重）
+    refs: list[_Ref] = field(default_factory=list)
+    #: 逐选项链：选项 → 引用列表；某选项在后续抓取里变价即从 open 里移除
+    selection_refs: dict[str, list[_Ref]] = field(default_factory=dict)
+    open_selections: set[str] = field(default_factory=set)
 
 
 def _line_of(quote: sporttery.MarketQuote) -> float | None:
@@ -209,6 +226,7 @@ def _load_capture(raw_root: Path, row: sqlite3.Row) -> _Capture | str:
         observed_ms=iso_to_ms(str(row["observed_at"])),
         sha=sha,
         matches={m.source_match_id: m for m in matches},
+        observation_id=int(row["id"]),
     )
 
 
@@ -232,13 +250,20 @@ class _Replay:
     def captures(
         self, raw_root: Path, rows: Iterable[sqlite3.Row]
     ) -> Iterator[_Capture]:
-        """逐份装载观测行；跳过的按原因计数。"""
+        """
+        逐份装载观测行；跳过的按原因计数。
+
+        挂单已开且在向旧数确认链时遇到跳过的抓取（哈希不符/原文缺失/不可解析）
+        ——那段时间的状态未知，链在此截断：跳过的抓取不构成证据，也不能被无声越过。
+        """
         for row in rows:
             loaded = _load_capture(raw_root, row)
             if isinstance(loaded, str):
                 self.skipped[loaded] = self.skipped.get(loaded, 0) + 1
-            else:
-                yield loaded
+                if self.listing is not None:
+                    self._close_all()
+                continue
+            yield loaded
 
     def walk_back(
         self, conn: sqlite3.Connection, raw_root: Path
@@ -266,8 +291,8 @@ class _Replay:
             if found is None or found != self.listing_id:
                 self._close_all()  # 该编号此刻不在列表（缺席或已换号）→ 链断
             else:
-                self._extend(capture.matches[found], capture)
-            if all(chain.closed for chain in self.chains.values()):
+                self._extend(capture)
+            if self._all_closed():
                 break
         return self.listing
 
@@ -291,24 +316,58 @@ class _Replay:
                 published_ms=iso_to_ms(quote.captured_at),
                 confirmed_from=capture.observed_ms,
                 hashes=[capture.sha],
+                refs=[(capture.observation_id, capture.observed_ms, capture.sha)],
+                selection_refs={
+                    key: [(capture.observation_id, capture.observed_ms, capture.sha)]
+                    for key in quote.prices
+                },
+                open_selections=set(quote.prices),
             )
 
     def _close_all(self) -> None:
         for chain in self.chains.values():
             chain.closed = True
+            chain.open_selections.clear()
 
-    def _extend(self, parsed: sporttery.ParsedMatch, capture: _Capture) -> None:
-        quotes = {quote.market_code: quote for quote in parsed.markets}
+    def _extend(self, capture: _Capture) -> None:
+        """
+        一份仍含该场的抓取向旧推进确认链。
+
+        玩法级：全部选项价与盘线逐值未变才推进（任一变价即截断）。选项级：
+        仍是锚时价的选项各自推进，变价的只截断它自己。
+        """
+        found = self._listed(capture)
+        if found is None:
+            self._close_all()
+            return
+        quotes = {quote.market_code: quote for quote in capture.matches[found].markets}
+        ref = (capture.observation_id, capture.observed_ms, capture.sha)
         for code, chain in self.chains.items():
-            if chain.closed:
-                continue
             quote = quotes.get(code)
-            if quote is None or _signature(quote) != chain.signature:
-                chain.closed = True
-                continue
-            chain.confirmations += 1
-            chain.confirmed_from = capture.observed_ms
-            chain.hashes.append(capture.sha)
+            if quote is None:
+                self._close_all()
+                return
+            if not chain.closed:
+                if _signature(quote) != chain.signature:
+                    chain.closed = True
+                else:
+                    chain.confirmations += 1
+                    chain.confirmed_from = capture.observed_ms
+                    chain.hashes.append(capture.sha)
+                    chain.refs.append(ref)
+            for key in sorted(chain.open_selections):
+                same = quote.prices.get(key) == chain.prices.get(key) and (
+                    code != "hhad" or _line_of(quote) == chain.goal_line
+                )
+                if same:
+                    chain.selection_refs[key].append(ref)
+                else:
+                    chain.open_selections.discard(key)
+
+    def _all_closed(self) -> bool:
+        return all(
+            chain.closed and not chain.open_selections for chain in self.chains.values()
+        )
 
     def walk_forward(self, conn: sqlite3.Connection, raw_root: Path) -> None:
         """停售证据：晚于挂单的首份不含该场/该玩法块的抓取。"""
@@ -392,6 +451,13 @@ def _market_menu(
         confirmations=chain.confirmations,
         confirmed_from=chain.confirmed_from,
         content_hashes=tuple(dict.fromkeys(chain.hashes)),
+        confirmation_refs=tuple(chain.refs),
+        selection_confirmations={
+            key: len(refs) for key, refs in sorted(chain.selection_refs.items())
+        },
+        selection_confirmed_from={
+            key: refs[-1][1] for key, refs in sorted(chain.selection_refs.items())
+        },
         gone_seen_at=gone_at,
         stopped_seen_at=stopped_at,
         locally_visible=True,

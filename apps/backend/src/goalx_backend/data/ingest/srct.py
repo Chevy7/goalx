@@ -55,7 +55,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest.shell import DESKTOP_UA
-from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, RAW_LABEL_TO_SCOPE
+from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, scope_label_of
 from goalx_backend.db import utc_now_iso
 from goalx_backend.rate_limit import default_limiter, throttle
 
@@ -411,7 +411,10 @@ def parse_schedule_rows(html: str) -> list[ScheduleRow]:
         )
         if status_at is None or status_at < _STATUS_MIN_INDEX:
             continue
-        home_cell, *tail = cells[status_at + 1 :]
+        rest = cells[status_at + 1 :]
+        if not rest:
+            continue  # 状态格即末格（残行）
+        home_cell, *tail = rest
         if not home_cell:
             continue
         # 比分格归一后是三格 "0" "-" "0"（与 _TEAMS_RE 的 \d+\|-\|\d+ 同形）
@@ -443,11 +446,10 @@ def scope_label(league: str, scope: tuple[str, ...] = CORPUS_SCOPE) -> str | Non
     日页原始赛事标签 → CorpusScope 名；不在范围=None。
 
     字面同名直接命中；已确认的标签差（瑞超↔「瑞典超」，续修批 2）经
-    ``RAW_LABEL_TO_SCOPE`` 归一——精确映射，不做前缀/模糊并入。
+    ``RAW_LABEL_TO_SCOPE`` 归一——精确映射，不做前缀/模糊并入。判据单源在
+    :func:`goalx_backend.data.leagues.scope_label_of`（下层消费方不必上翻到本模块）。
     """
-    if league in scope:
-        return league
-    return RAW_LABEL_TO_SCOPE.get(league)
+    return scope_label_of(league, scope)
 
 
 def filter_scope(

@@ -3527,25 +3527,31 @@ def core15_coverage_audit(
     rconn = connect(resolved.research_db_path, readonly=True)
     duck_con = corpus_duckdb.connect(resolved)
     try:
-        catalog = {
-            str(row[0]): tuple(row)
-            for row in jc_srct_identity.catalog_detail_rows(rconn)
-        }
+        catalog = jc_srct_identity.catalog_evidence(rconn)
+        schedule: list[tuple[str, coverage_reads.ScheduleMember]] = []
+        if not skip_raw:
+            for page_day, row in coverage_reads.scan_archived_schedule(store):
+                schedule.append((page_day, row))
         inputs = core15_coverage.CoverageInputs(
             finished=coverage_reads.load_finished(duck_con),
             light=coverage_reads.load_light_sids(
                 duck_con,
-                sorted({str(row[1]) for row in catalog.values() if row[1] is not None}),
+                sorted({row.sid for row in catalog.values() if row.sid is not None}),
             ),
             prices=coverage_reads.load_price_clock(duck_con),
             catalog=catalog,
             jc_face=core15_coverage.official_ids_from_catalog(catalog),
-            schedule=([] if skip_raw else coverage_reads.scan_archived_schedule(store)),
+            schedule=schedule,
             catalog_built_at=str(
                 jc_srct_identity.catalog_state(rconn).get("built_at", "")
             ),
         )
         report = core15_coverage.build_core15_coverage(inputs)
+        # 自算 Elo 覆盖缺口（票 04）：完赛语料里有、elo_self 里没有的场逐键入去向
+        elo_missing = elo_silver.elo_missing_sids(duck_con)
+        elo_by_competition: dict[str, int] = {}
+        for _, league in elo_missing:
+            elo_by_competition[league] = elo_by_competition.get(league, 0) + 1
         scope_labels = sorted(set(CORPUS_SCOPE_LEAGUES) | set(RAW_LABEL_TO_SCOPE))
         (
             report.light_only_sids,
@@ -3553,6 +3559,10 @@ def core15_coverage_audit(
         ) = coverage_reads.count_schedule_only_sids(duck_con, scope_labels)
         out = report.to_dict(include_gaps=True)
         out["raw_scanned"] = not skip_raw
+        out["elo_missing"] = {
+            "sids": len(elo_missing),
+            "by_competition": dict(sorted(elo_by_competition.items())),
+        }
         return out
     finally:
         duck_con.close()
@@ -3584,7 +3594,7 @@ def odds_time_audit(
         gmeta = coverage_reads.gold_meta(store)
         outliers = coverage_reads.silver_outliers(duck_con, min_days=min_days)
         sids = {row.sid for row in outliers}
-        kickoffs = coverage_reads.kickoff_ms_by_sid(duck_con, sids)
+        kickoffs = coverage_reads.silver_kickoff_ms_by_sid(duck_con, sids)
         digests = cast("dict[str, Any]", gmeta.get("input_digests", {}))
         report = ota_mod.OddsTimeAudit(
             snapshot_at=utc_now_iso(),
@@ -3606,7 +3616,7 @@ def odds_time_audit(
             },
         )
         if replay and sids:
-            report.replay = ota_mod.replay_outlier(store, sids, kickoffs)
+            report.replay = coverage_reads.replay_outlier(store, sids, kickoffs)
         return report.to_dict()
     finally:
         duck_con.close()
@@ -3634,11 +3644,7 @@ def ticket_funnel_report(
     conn = connect(resolved.db_path, readonly=True)
     duck_con = corpus_duckdb.connect(resolved)
     try:
-        linked = {
-            str(row[0]): str(row[1])
-            for row in jc_srct_identity.catalog_detail_rows(rconn)
-            if row[1] is not None and row[16]
-        }
+        linked = jc_srct_identity.catalog_strict_links(rconn)
         scores = coverage_reads.final_scores_by_sid(
             duck_con, sorted(set(linked.values()))
         )
@@ -3648,7 +3654,7 @@ def ticket_funnel_report(
             if sid in scores
             for home, away in (scores[sid],)
         }
-        kickoff_by_sid = coverage_reads.kickoff_ms_by_sids(
+        kickoff_by_sid = coverage_reads.fixture_kickoff_ms_by_sid(
             duck_con, sorted(set(linked.values()))
         )
         funnel = ticket_funnel.build_ticket_funnel(

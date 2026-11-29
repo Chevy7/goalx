@@ -2569,6 +2569,58 @@ def catalog_rows(rconn: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
     }
 
 
+@dataclass(frozen=True)
+class CatalogEvidence:
+    """v2 面一行的判定用字段（具名；取代按表列序的位置读法）。"""
+
+    match_id: str
+    sid: str | None
+    league_jc: str
+    league_srct: str
+    last_change_date: str
+    status: str | None
+    cause: str | None
+    score_check: str | None
+    strict: int | None
+
+
+def catalog_evidence(rconn: sqlite3.Connection) -> dict[str, CatalogEvidence]:
+    """v2 面逐官方 ID 的判定用字段（覆盖审计/漏斗用；SQL 归本模块）。"""
+    out: dict[str, CatalogEvidence] = {}
+    for row in rconn.execute(
+        """
+        SELECT jc_match_id, sid, league_jc, league_srct, last_change_date,
+               status, cause, score_check, strict
+        FROM jc_srct_catalog
+        """
+    ):
+        out[str(row["jc_match_id"])] = CatalogEvidence(
+            match_id=str(row["jc_match_id"]),
+            sid=None if row["sid"] is None else str(row["sid"]),
+            league_jc=str(row["league_jc"] or ""),
+            league_srct=str(row["league_srct"] or ""),
+            last_change_date=str(row["last_change_date"] or ""),
+            status=None if row["status"] is None else str(row["status"]),
+            cause=None if row["cause"] is None else str(row["cause"]),
+            score_check=None if row["score_check"] is None else str(row["score_check"]),
+            strict=None if row["strict"] is None else int(row["strict"]),
+        )
+    return out
+
+
+def catalog_strict_links(rconn: sqlite3.Connection) -> dict[str, str]:
+    """v2 面 strict 已链行（官方 ID → 源T sid）；严格消费面的单一出处之一。"""
+    return {
+        str(row["jc_match_id"]): str(row["sid"])
+        for row in rconn.execute(
+            """
+            SELECT jc_match_id, sid FROM jc_srct_catalog
+            WHERE status = 'linked' AND strict = 1 AND sid IS NOT NULL
+            """
+        )
+    }
+
+
 def catalog_id_set(rconn: sqlite3.Connection) -> set[str]:
     """身份面全部官方 ID 集（日账按集合核对处置，不用总数相减）。"""
     return {
