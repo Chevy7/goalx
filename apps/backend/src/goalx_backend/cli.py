@@ -78,7 +78,6 @@ from goalx_backend.data import (
     close_alignment,
     corpus_duckdb,
     corpus_gate,
-    coverage_reads,
     decade_context,
     delay_survival,
     gold_repair,
@@ -104,6 +103,7 @@ from goalx_backend.data.corpus_store import (
     GOLD_PROVIDER,
     CorpusStore,
 )
+from goalx_backend.data.coverage_types import DEFAULT_MIN_DAYS
 from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
     archive538,
@@ -4085,7 +4085,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     otime.add_argument(
         "--min-days",
         type=int,
-        default=coverage_reads.DEFAULT_MIN_DAYS,
+        default=DEFAULT_MIN_DAYS,
         help="距开球天数阈值",
     )
     otime.add_argument("--replay", action="store_true", help="再按当前转换重放这些 sid")

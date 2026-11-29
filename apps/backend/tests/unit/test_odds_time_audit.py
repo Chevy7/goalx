@@ -9,8 +9,9 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from goalx_backend.data import coverage_reads as cr
+from goalx_backend.data import coverage_types as ct
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.ingest import coverage_reads as cr
 from goalx_backend.data.ingest import srct, srct_odds
 from goalx_backend.evaluation import baseline_freeze
 from goalx_backend.evaluation import odds_time_audit as ota
@@ -108,7 +109,7 @@ def test_replay_outlier_redates_same_day_post_kickoff_rows(tmp_path: Path) -> No
     )
     store.close()
     counts = cr.replay_outlier(store, {"1878156", "nope"}, {"1878156": kickoff_ms})
-    assert counts["1878156"] == cr.ReplayCounts(
+    assert counts["1878156"] == ct.ReplayCounts(
         events=5,
         far_rows=0,
         post_kickoff_rows=2,

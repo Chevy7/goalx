@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from goalx_backend.data.coverage_reads import (
+from goalx_backend.data.coverage_types import (
     OutlierSid,
     ReplayCounts,
 )

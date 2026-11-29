@@ -33,8 +33,7 @@ from pathlib import Path
 import duckdb
 
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import observations
-from goalx_backend.data.ingest import sporttery
+from goalx_backend.data import jc_calculator, observations
 from goalx_backend.markets import (
     CRS_SELECTIONS,
     HAFU_SELECTIONS,
@@ -57,7 +56,7 @@ SKIP_UNREADABLE = "unreadable"
 SKIP_HASH_MISMATCH = "hash_mismatch"
 SKIP_PARSE_ERROR = "parse_error"
 
-#: 锚时网格完整的判据：选项码取 ``sporttery.parse_matches`` 的规范码
+#: 锚时网格完整的判据：选项码取 ``jc_calculator.parse_matches`` 的规范码
 #: （crs 精确比分 ``H:A``、其他档 ``h_other``/``d_other``/``a_other``），
 #: 集合单源在 markets；hhad 另须带整数盘线。
 GRID_SELECTIONS: dict[str, frozenset[str]] = {
@@ -158,7 +157,7 @@ class _Capture:
 
     observed_ms: int
     sha: str
-    matches: dict[str, sporttery.ParsedMatch]
+    matches: dict[str, jc_calculator.ParsedMatch]
     observation_id: int = 0
 
 
@@ -188,7 +187,7 @@ class _Chain:
     open_selections: set[str] = field(default_factory=set)
 
 
-def _line_of(quote: sporttery.MarketQuote) -> float | None:
+def _line_of(quote: jc_calculator.MarketQuote) -> float | None:
     """盘线串（``"+1"``）→ float；缺/坏值 None。"""
     if quote.goal_line is None:
         return None
@@ -198,7 +197,7 @@ def _line_of(quote: sporttery.MarketQuote) -> float | None:
         return None
 
 
-def _signature(quote: sporttery.MarketQuote) -> _Signature:
+def _signature(quote: jc_calculator.MarketQuote) -> _Signature:
     """挂单身份 = 全部选项价 + 盘线（逐值相等才算同价）。"""
     return (tuple(sorted(quote.prices.items())), _line_of(quote))
 
@@ -219,7 +218,7 @@ def _load_capture(raw_root: Path, row: sqlite3.Row) -> _Capture | str:
     if observations.sha256_hex(raw) != sha:
         return SKIP_HASH_MISMATCH
     try:
-        matches = sporttery.parse_matches(json.loads(raw))
+        matches = jc_calculator.parse_matches(json.loads(raw))
     except (ValueError, KeyError, TypeError, AttributeError):
         return SKIP_PARSE_ERROR
     return _Capture(
@@ -238,7 +237,7 @@ class _Replay:
     match_ids: tuple[str, ...]
     anchor_ms: int
     skipped: dict[str, int] = field(default_factory=dict)
-    listing: sporttery.ParsedMatch | None = None
+    listing: jc_calculator.ParsedMatch | None = None
     #: 锚时挂单所用的官方编号
     listing_id: str = ""
     listing_ms: int = 0
@@ -267,7 +266,7 @@ class _Replay:
 
     def walk_back(
         self, conn: sqlite3.Connection, raw_root: Path
-    ) -> sporttery.ParsedMatch | None:
+    ) -> jc_calculator.ParsedMatch | None:
         """
         从新到旧：先找锚时挂单，再把同价抓取累进确认链（价变/缺席即截断）。
 

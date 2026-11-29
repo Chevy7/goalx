@@ -52,7 +52,6 @@ from goalx_backend.data import (
     coach_changes,
     coach_crosscheck,
     corpus_duckdb,
-    coverage_reads,
     cutover_recompute,
     formations,
     gold,
@@ -78,6 +77,7 @@ from goalx_backend.data import results as rs
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import (
     clubelo,
+    coverage_reads,
     elo_silver,
     fdhist,
     guardian,

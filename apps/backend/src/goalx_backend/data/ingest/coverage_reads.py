@@ -1,16 +1,14 @@
 """
-覆盖/时点审计的语料读口（ADR-0008：DuckDB 视图与语料树的 SQL/读取归 data 包）。
+覆盖/时点审计的语料读口（DuckDB 视图查询与归档原件扫描）。
 
-evaluation 侧的 15 项硬验收审计（``evaluation.core15_coverage``）与欧赔时点
-审计（``evaluation.odds_time_audit``）只做纯计算；对 fixture_universe /
-day_catalog / odds_change_event / match_features 四个语料视图的查询、以及归档
-日页的扫描集中在本模块。全部只读。
+要用采集侧的解析器（日页赛程行、1X2 轨迹转换），故住 data.ingest——只有 tasks
+这一层调用；纯数据类型在 :mod:`goalx_backend.data.coverage_types`，供 evaluation
+按属性读而不必上翻（ADR-0008 分层契约）。全部只读。
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -19,6 +17,14 @@ import duckdb
 
 from goalx_backend.data import gold, silver
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.coverage_types import (
+    DEFAULT_MIN_DAYS,
+    Member,
+    OutlierSid,
+    PriceClock,
+    ReplayCounts,
+    ScheduleMember,
+)
 from goalx_backend.data.ingest import srct, srct_odds
 
 # pyright: reportUnknownMemberType=false, reportUnknownArgumentType=false
@@ -32,30 +38,6 @@ def _beijing(ts: datetime | None) -> datetime | None:
     if ts is None:
         return None
     return ts.replace(tzinfo=_BJ) if ts.tzinfo is None else ts.astimezone(_BJ)
-
-
-@dataclass(frozen=True)
-class Member:
-    """赛程母体里的一场（深度或轻量）。"""
-
-    league: str
-    season: str
-    kickoff: datetime | None
-    day: str
-    stage: str | None
-
-
-@dataclass(frozen=True)
-class PriceClock:
-    """
-    一场 1X2 的最早完整三价。
-
-    ``first_published``=源时钟；``first_visible``=本机可见（max(published,
-    observed)）——Silver 只保留最新观测时，后者对老锚读不出是常态。
-    """
-
-    first_published: datetime | None
-    first_visible: datetime | None
 
 
 def _rows(
@@ -149,23 +131,6 @@ def count_schedule_only_sids(
     )
 
 
-@dataclass(frozen=True)
-class ScheduleMember:
-    """
-    归档日页里的一行赛程成员（带状态）。
-
-    供 evaluation 侧按属性读，免其上翻到 data.ingest（分层契约）。
-    """
-
-    sid: str
-    league: str
-    kickoff_label: str
-    home: str
-    away: str
-    score: str | None
-    status: str
-
-
 def scan_archived_schedule(store: CorpusStore) -> list[tuple[str, ScheduleMember]]:
     """归档日页全量重解析 → (日页键, 带状态的赛程成员)。零网络，逐页读放。"""
     out: list[tuple[str, ScheduleMember]] = []
@@ -179,22 +144,6 @@ def scan_archived_schedule(store: CorpusStore) -> list[tuple[str, ScheduleMember
         )
     return out
 
-
-@dataclass(frozen=True)
-class OutlierSid:
-    """一个 sid 在一个盘口上的远期事件组。"""
-
-    sid: str
-    market: str
-    competition: str
-    far_rows: int
-    first_far: datetime
-    last_far: datetime
-    kickoff: datetime | None
-
-
-#: 距开球异常远的默认阈值（天）
-DEFAULT_MIN_DAYS = 300
 
 #: ScheduleMember 的字段序（与 ingest 侧 ScheduleRow 同序同义）
 _SCHEDULE_FIELDS: tuple[str, ...] = (
@@ -292,18 +241,6 @@ def fixture_kickoff_ms_by_sid(
         if moment is not None:
             out[sid] = int(moment.timestamp() * 1000)
     return out
-
-
-@dataclass
-class ReplayCounts:
-    """一个 sid 按当前转换重放后的计数。"""
-
-    events: int = 0
-    far_rows: int = 0
-    post_kickoff_rows: int = 0
-    undated_rows: int = 0
-    legacy_rows: int = 0
-    envelopes: int = 0
 
 
 def replay_outlier(

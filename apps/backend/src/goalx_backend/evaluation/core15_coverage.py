@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from goalx_backend.data.coverage_reads import Member, PriceClock, ScheduleMember
+from goalx_backend.data.coverage_types import Member, PriceClock, ScheduleMember
 from goalx_backend.data.jc_srct_identity import (
     JC_LEAGUE_TO_SCOPE,
     CatalogEvidence,
