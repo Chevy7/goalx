@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -15,7 +16,12 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import jc_menu, observations
 from goalx_backend.data.ingest import sporttery
 from goalx_backend.markets import CRS_KEYS, HAFU_KEYS
-from goalx_backend.models import ObservationInput, ObservationPurpose, SaleStatusInput
+from goalx_backend.models import (
+    MatchCodeInput,
+    ObservationInput,
+    ObservationPurpose,
+    SaleStatusInput,
+)
 
 T0 = datetime(2026, 10, 17, 10, 0, tzinfo=UTC)
 MIN = timedelta(minutes=5)
@@ -203,7 +209,7 @@ def test_withdrawn_listing_is_not_on_sale(db, tmp_path: Path) -> None:
     assert ttg is not None
     assert ttg.sale_state == "not_on_sale"
     assert ttg.single_eligible is False  # 比赛级否决（bettingSingle=0）
-    assert had.parlay_eligible is None  # 过关许可无数据源
+    assert had.parlay_eligible is False  # 未开售的玩法不可能过关（已知，非未知）
     # 比赛级不否决、池里又没给 ttg 单关旗 → 未知（None，不伪造）
     _capture(
         db,
@@ -788,8 +794,6 @@ def test_listing_not_on_sale_beats_older_market_status(db, tmp_path: Path) -> No
 
     状态行没跟上（只落了原文与观测行）——锚时菜单必须报 not_on_sale。
     """
-    import json
-
     _capture(db, tmp_path, _payload(_match("101", _markets())), T0)
     withdrawn = _payload(_match("101", _markets(), sell_status=2))
     body = json.dumps(withdrawn).encode()
@@ -816,3 +820,300 @@ def test_listing_not_on_sale_beats_older_market_status(db, tmp_path: Path) -> No
         block = menu.market(code)
         assert block is not None
         assert block.sale_state == "not_on_sale"
+
+
+# ---- 过关许可证据（quant-data-repair 票 03 第三批 C1：原文 poolList / allUpList）----
+
+
+def _switched(
+    match: dict[str, object],
+    *,
+    all_up: int = 1,
+    status: str = "Selling",
+    singles: dict[str, int] | None = None,
+    formulas: dict[str, list[str]] | None = None,
+) -> tuple[dict[str, object], dict[str, object] | None]:
+    """给一场加 poolList（五池各一条）并返回 (match, payload 级 allUpList)。
+
+    singles 缺省：ttg/crs/hafu 单关开、had/hhad 关（归档实测的常见形状）。
+    """
+    default = {"had": 0, "hhad": 0, "ttg": 1, "crs": 1, "hafu": 1}
+    match["poolList"] = [
+        {
+            "poolCode": code.upper(),
+            "allUp": all_up,
+            "single": (singles or default)[code],
+            "bettingAllup": 1,
+            "poolStatus": status,
+        }
+        for code in ("had", "hhad", "ttg", "crs", "hafu")
+    ]
+    listing = (
+        None
+        if formulas is None
+        else {
+            code.upper(): [
+                {"fValue": 1, "formula": formula, "formulaType": 2, "poolCode": code}
+                for formula in names
+            ]
+            for code, names in formulas.items()
+        }
+    )
+    return match, listing
+
+
+def _switched_payload(
+    match_id: str,
+    *,
+    all_up: int = 1,
+    sell_status: int | None = None,
+    formulas: dict[str, list[str]] | None = None,
+    had: tuple[str, str, str] = ("2.10", "3.20", "3.40"),
+    update: str = "20:00:00",
+    singles: dict[str, int] | None = None,
+) -> dict[str, object]:
+    """带 poolList 的单场载荷；``update`` 逐拍不同 → 原文字节与 sha 各异。"""
+    match, listing = _switched(
+        _match(match_id, _markets(had=had, update=update), sell_status=sell_status),
+        all_up=all_up,
+        singles=singles,
+        formulas=formulas,
+    )
+    payload = _payload(match)
+    if listing is not None:
+        payload["value"]["allUpList"] = listing
+    return payload
+
+
+def test_parlay_permission_is_chain_confirmed_with_refs(db, tmp_path: Path) -> None:
+    """过关许可随确认链带出：开关、玩法状态、确认次数与逐次原文引用、过关公式。"""
+    formulas = {"had": ["2x1", "8x1", "Single"], "hafu": ["2x1", "4x1", "Single"]}
+    ids = [
+        _capture(
+            db,
+            tmp_path,
+            _switched_payload("101", formulas=formulas, had=("2.10", "3.20", "3.40")),
+            T0,
+        ),
+        _capture(
+            db,
+            tmp_path,
+            _switched_payload("101", formulas=formulas, had=("2.10", "3.20", "3.40")),
+            T0 + MIN,
+        ),
+        _capture(
+            db,
+            tmp_path,
+            _switched_payload("101", formulas=formulas, had=("2.10", "3.20", "3.40")),
+            T0 + 2 * MIN,
+        ),
+    ]
+    menu = jc_menu.menu_at_anchor(
+        db, tmp_path, _fixture_id(db, "101"), _ms(T0 + 3 * MIN)
+    )
+    assert menu is not None
+    # 过关公式取自锚时挂单那份原文（payload 级，整份共用）
+    assert menu.parlay_formulas == {
+        "had": frozenset({"2x1", "8x1", "Single"}),
+        "hafu": frozenset({"2x1", "4x1", "Single"}),
+    }
+    had = menu.market("had")
+    assert had is not None
+    assert had.parlay_eligible is True
+    assert had.pool_status == "Selling"
+    assert had.parlay_confirmations == 3
+    assert had.parlay_confirmed_from == _ms(T0)
+    # 引用按回放顺序（挂单在前、向旧），与 confirmation_refs 同约定
+    assert [ref[0] for ref in had.parlay_confirmation_refs] == ids[::-1]
+    assert [ref[1] for ref in had.parlay_confirmation_refs] == [
+        _ms(T0 + 2 * MIN),
+        _ms(T0 + MIN),
+        _ms(T0),
+    ]
+    assert all(len(ref[2]) == 64 for ref in had.parlay_confirmation_refs)
+    hafu = menu.market("hafu")
+    assert hafu is not None
+    assert hafu.parlay_eligible is True
+    assert hafu.parlay_confirmations == 3
+
+
+def test_switch_change_truncates_permission_chain_not_price_chain(
+    db, tmp_path: Path
+) -> None:
+    """开关变了只截断开关链：价未变的确认照算，过关许可只数到开关相同的那些拍。"""
+    _capture(
+        db,
+        tmp_path,
+        _switched_payload("101", all_up=0, sell_status=2),
+        T0,  # 开售前：列出未开售，同价
+    )
+    _capture(db, tmp_path, _switched_payload("101"), T0 + MIN)
+    _capture(db, tmp_path, _switched_payload("101"), T0 + 2 * MIN)
+    menu = jc_menu.menu_at_anchor(
+        db, tmp_path, _fixture_id(db, "101"), _ms(T0 + 3 * MIN)
+    )
+    assert menu is not None
+    had = menu.market("had")
+    assert had is not None
+    assert had.confirmations == 3  # 三拍同价
+    assert had.parlay_eligible is True
+    assert had.parlay_confirmations == 2  # 开售前那拍 allUp=0，不计入过关许可确认
+    assert had.parlay_confirmed_from == _ms(T0 + MIN)
+    assert len(had.parlay_confirmation_refs) == 2
+
+
+def test_parlay_denied_when_switch_off_at_anchor(db, tmp_path: Path) -> None:
+    """锚时挂单的开关是关的（停过关）→ parlay_eligible=False（已知不可过关）。"""
+    _capture(db, tmp_path, _switched_payload("101"), T0)
+    _capture(db, tmp_path, _switched_payload("101", all_up=0), T0 + MIN)
+    menu = jc_menu.menu_at_anchor(
+        db, tmp_path, _fixture_id(db, "101"), _ms(T0 + 2 * MIN)
+    )
+    assert menu is not None
+    had = menu.market("had")
+    assert had is not None
+    assert had.parlay_eligible is False
+    assert had.parlay_confirmations == 0  # 关着的开关不构成「可过关」确认
+    assert had.parlay_confirmation_refs == ()
+
+
+def test_parlay_permission_unknown_without_pool_list(db, tmp_path: Path) -> None:
+    """原文没有 poolList（旧载荷）→ 过关许可未知、玩法状态未知，不伪造。"""
+    _capture(db, tmp_path, _payload(_match("101", _markets())), T0)
+    menu = jc_menu.menu_at_anchor(db, tmp_path, _fixture_id(db, "101"), _ms(T0 + MIN))
+    assert menu is not None
+    had = menu.market("had")
+    assert had is not None
+    assert had.parlay_eligible is None
+    assert had.pool_status is None
+    assert had.parlay_confirmations == 0
+    assert menu.parlay_formulas is None
+
+
+def test_gone_before_anchor_makes_parlay_known_closed(db, tmp_path: Path) -> None:
+    """锚前已从在售列表消失：停售即不可过关（parlay_eligible=False，不是未知）。"""
+    _capture(db, tmp_path, _switched_payload("101"), T0)
+    _capture(db, tmp_path, _switched_payload("202"), T0 + MIN)  # 101 消失
+    menu = jc_menu.menu_at_anchor(
+        db, tmp_path, _fixture_id(db, "101"), _ms(T0 + 2 * MIN)
+    )
+    assert menu is not None
+    had = menu.market("had")
+    assert had is not None
+    assert had.sale_state == "stopped"
+    assert had.parlay_eligible is False
+
+
+def test_bad_evidence_truncates_permission_chain(db, tmp_path: Path) -> None:
+    """坏证据夹在中间：开关链同价链一样在它这里截断，不无声越过。"""
+    stamps = ("19:00:00", "20:00:00", "21:00:00")
+    obs = [
+        _capture(db, tmp_path, _switched_payload("101", update=update), at)
+        for update, at in zip(stamps, (T0, T0 + MIN, T0 + 2 * MIN), strict=True)
+    ]
+    sha = db.execute(
+        "SELECT raw_sha256 FROM quote_observations WHERE id = ?", (obs[1],)
+    ).fetchone()[0]
+    (tmp_path / "sporttery" / f"{sha}.json.gz").write_bytes(
+        gzip.compress(b'{"errorCode":"0","value":{}}')
+    )
+    menu = jc_menu.menu_at_anchor(
+        db, tmp_path, _fixture_id(db, "101"), _ms(T0 + 3 * MIN)
+    )
+    assert menu is not None
+    assert menu.skipped == {"hash_mismatch": 1}
+    had = menu.market("had")
+    assert had is not None
+    assert had.confirmations == 1
+    assert had.parlay_confirmations == 1
+    assert had.parlay_confirmed_from == _ms(T0 + 2 * MIN)
+
+
+def test_single_switch_falls_back_to_raw_without_market_row(db, tmp_path: Path) -> None:
+    """没有结构化玩法级行时（v5 前的 hhad/hafu 行），单关开关取原文 poolList。"""
+    # 只落原文与观测行、不落销售状态行（模拟旧行缺席），再手工挂上竞彩码
+    body = json.dumps(_switched_payload("303")).encode()
+    digest, ref = observations.save_raw(tmp_path, "sporttery", body)
+    fx_store.record_quote_observation(
+        db,
+        ObservationInput(
+            source="sporttery",
+            purpose=ObservationPurpose.LIVE,
+            observed_at=(T0 + MIN).isoformat(),
+            endpoint=jc_menu.CALC_ENDPOINT,
+            parse_version="sporttery_calculator_v6",
+            raw_sha256=digest,
+            raw_ref=ref,
+            summary="matches=1",
+        ),
+    )
+    competition = fx_store.upsert_competition(db, "英超")
+    home = fx_store.upsert_team(db, "假主队303")
+    away = fx_store.upsert_team(db, "假客队303")
+    fixture = fx_store.upsert_fixture(
+        db, competition, "2026-10-17T14:00:00+00:00", home, away
+    )
+    fx_store.upsert_match_code(
+        db,
+        MatchCodeInput(
+            fixture_id=fixture,
+            kind="jingcai",
+            business_date="2026-10-17",
+            code="周六303",
+            source_match_id="303",
+            is_single=False,
+        ),
+    )
+    db.commit()
+    menu = jc_menu.menu_at_anchor(db, tmp_path, fixture, _ms(T0 + 2 * MIN))
+    assert menu is not None
+    hafu = menu.market("hafu")
+    assert hafu is not None
+    assert hafu.single_eligible is True  # 原文 poolList：ttg/crs/hafu 单关开
+    assert hafu.parlay_eligible is True
+    had = menu.market("had")
+    assert had is not None
+    assert had.single_eligible is False  # 原文 poolList：had 单关关
+    assert had.sale_state == "on_sale"  # 挂单自身 sellStatus 缺失=端点在售
+
+
+def test_single_switch_takes_the_newer_evidence(db, tmp_path: Path) -> None:
+    """单关开关取更新的证据：挂单原文比结构化玩法级行新 → 用原文 poolList。"""
+    # 结构化行：T0 那拍 had 单关关
+    _capture(
+        db,
+        tmp_path,
+        _switched_payload(
+            "101", singles={"had": 0, "hhad": 0, "ttg": 1, "crs": 1, "hafu": 1}
+        ),
+        T0,
+    )
+    # 只有原文与观测行、没有销售状态行的更新一拍：had 单关开
+    body = json.dumps(
+        _switched_payload(
+            "101", singles={"had": 1, "hhad": 0, "ttg": 1, "crs": 1, "hafu": 1}
+        )
+    ).encode()
+    digest, ref = observations.save_raw(tmp_path, "sporttery", body)
+    fx_store.record_quote_observation(
+        db,
+        ObservationInput(
+            source="sporttery",
+            purpose=ObservationPurpose.LIVE,
+            observed_at=(T0 + MIN).isoformat(),
+            endpoint=jc_menu.CALC_ENDPOINT,
+            parse_version="sporttery_calculator_v6",
+            raw_sha256=digest,
+            raw_ref=ref,
+            summary="matches=1",
+        ),
+    )
+    db.commit()
+    menu = jc_menu.menu_at_anchor(
+        db, tmp_path, _fixture_id(db, "101"), _ms(T0 + 2 * MIN)
+    )
+    assert menu is not None
+    had = menu.market("had")
+    assert had is not None
+    assert had.single_eligible is True  # 原文 poolList（更新）
+    assert had.parlay_eligible is True

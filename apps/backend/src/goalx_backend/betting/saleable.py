@@ -11,16 +11,25 @@
   完整、价龄超政策阈值、非单关、同场两腿、明确不许过关）——无论是否
   另有未知项（确定的事先说）；
 - ``unknown``：没有已知不成立，但有未知项（缺菜单/缺玩法、销售态未知、
-  缺源时钟、**缺过关许可**、各腿菜单来自不同锚）。
+  缺源时钟、**缺过关许可**、缺过关公式证据、各腿菜单来自不同锚）。
 
-过关许可在数据面不存在（只在文档）：多腿票没有许可证据就永远是
-``unknown``，不得判 ``saleable``；单腿单关票不需要过关许可。原因串是
-模块常量（稳定可枚举）。政策是纯数据，不是配置系统。
+过关许可来自官方原文（玩法级开关 ``poolList.allUp`` 与 payload 级 ``allUpList``
+公式表，经 :mod:`goalx_backend.data.jc_menu` 按同锚确认链带出）。多腿票每一腿
+都要有「锚时该玩法可过关」的证据，腿数还不得超过各腿玩法公式表的最大串关数
+（组合许可）；任一腿缺证据即 ``unknown``，明确不许即 ``known_unsaleable``。
+单腿单关票不需要过关许可与公式。
+
+选项级：官方载荷没有选项级停售旗（选项键旁的 ``*f`` 是涨跌指示），所以
+「选项可售」的证据就是它带着 >1 的价出现在锚时价块里——缺价即
+``selection_missing``。
+
+原因串是模块常量（稳定可枚举）。政策是纯数据，不是配置系统。
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -28,6 +37,7 @@ from typing import Literal
 
 from goalx_backend import settlement
 from goalx_backend.betting import tax
+from goalx_backend.data.jc_calculator import POOL_STATUS_SELLING
 from goalx_backend.data.jc_menu import AnchorMenu, MarketMenu
 from goalx_backend.data.quote_evidence import DEFAULT_FRESHNESS_SECONDS
 
@@ -53,6 +63,12 @@ SOURCE_TIME_UNKNOWN = "source_time_unknown"
 STALE_SOURCE = "stale_source"
 PARLAY_PERMISSION_UNKNOWN = "parlay_permission_unknown"
 PARLAY_NOT_ALLOWED = "parlay_not_allowed"
+#: 过关公式证据缺席（历史 Silver 菜单、原文无 allUpList、该玩法无公式条目）
+PARLAY_FORMULA_UNKNOWN = "parlay_formula_unknown"
+#: 腿数超过某腿玩法公式表的最大串关数（组合不许）
+PARLAY_FORMULA_NOT_ALLOWED = "parlay_formula_not_allowed"
+#: 玩法状态不是在售（原文 poolStatus 非 Selling；如暂停）
+POOL_STATUS_NOT_SELLING = "pool_status_not_selling"
 SAME_FIXTURE_LEGS = "same_fixture_legs"
 ANCHOR_MISMATCH = "anchor_mismatch"
 #: 锚时该报价在本机尚不可见（历史回填数据对老锚的常态）：缺省政策下=已知不可售
@@ -73,6 +89,8 @@ KNOWN_UNSALEABLE_PROBLEMS = frozenset(
         SINGLE_INELIGIBLE,
         STALE_SOURCE,
         PARLAY_NOT_ALLOWED,
+        PARLAY_FORMULA_NOT_ALLOWED,
+        POOL_STATUS_NOT_SELLING,
         SAME_FIXTURE_LEGS,
     }
 )
@@ -101,13 +119,15 @@ class SalePolicy:
     require_local_visibility: bool = True
 
 
-#: 缺省政策：价龄阈值沿用现行 HAD 深链口径（quote_evidence.DEFAULT_FRESHNESS_SECONDS）
+#: 缺省政策：价龄阈值沿用现行 HAD 深链口径（quote_evidence.DEFAULT_FRESHNESS_SECONDS）。
+#: v2（quant-data-repair 票 03）：政策数据未变，版本随准入规则递增——规则纳入
+#: 原文过关许可证据、过关公式与玩法状态（v1 下多腿票恒不可判 saleable）。
 DEFAULT_POLICY = SalePolicy(
-    version="jc-saleable-v1", max_source_age_seconds=DEFAULT_FRESHNESS_SECONDS
+    version="jc-saleable-v2", max_source_age_seconds=DEFAULT_FRESHNESS_SECONDS
 )
 #: 15 分钟窗对照政策（同一菜单两套政策并排出对照矩阵）
 FIFTEEN_MIN_POLICY = SalePolicy(
-    version="jc-saleable-15m", max_source_age_seconds=CONTRAST_WINDOW_SECONDS
+    version="jc-saleable-15m-v2", max_source_age_seconds=CONTRAST_WINDOW_SECONDS
 )
 
 #: 竞彩固定赔率（单关/串关）在计税归集里的游戏键（单源 tax.JC_GAME）
@@ -117,6 +137,26 @@ FIXED_GAME = tax.JC_GAME
 SETTLEMENT_RULE_VERSION = "jc-fixed-settle-v1"
 
 _MS_PER_SECOND = 1000.0
+#: 过关公式里的「k 串 1」写法（k x1）
+_STRAIGHT_FORMULA = re.compile(r"^(\d+)x1$")
+
+
+def parlay_max_legs(
+    formulas: Mapping[str, frozenset[str]] | None, market_code: str
+) -> int | None:
+    """
+    该玩法一场过关最多能串几场：公式表里 ``k x1`` 的最大 k。
+
+    无公式证据、该玩法无条目、或条目里没有 ``k x1`` → None（不猜）。
+    """
+    if not formulas:
+        return None
+    sizes = [
+        int(match.group(1))
+        for formula in formulas.get(market_code, frozenset())
+        if (match := _STRAIGHT_FORMULA.match(formula)) is not None
+    ]
+    return max(sizes) if sizes else None
 
 
 @dataclass(frozen=True)
@@ -170,6 +210,10 @@ class LegEvidence:
     confirmations: int
     content_hashes: tuple[str, ...]
     locally_visible: bool
+    #: 过关许可（原文玩法级开关）与逐次确认它的引用：
+    #: (observation_id, 看到时刻 ms, 原文 sha256)
+    parlay_eligible: bool | None = None
+    parlay_confirmation_refs: tuple[tuple[int, int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -291,9 +335,17 @@ def leg_problem(
             _single_problems(market, requires_single),
             _age_problems(market, anchor_ms, policy),
             _evidence_problems(market, policy),
+            _pool_status_problems(market),
         )
         for code in group
     )
+
+
+def _pool_status_problems(market: MarketMenu) -> tuple[str, ...]:
+    """玩法状态：原文给了状态且不是在售（如暂停）=已知不可售；没给不单独定资格。"""
+    if market.pool_status is not None and market.pool_status != POOL_STATUS_SELLING:
+        return (POOL_STATUS_NOT_SELLING,)
+    return ()
 
 
 def _evidence_problems(market: MarketMenu, policy: SalePolicy) -> tuple[str, ...]:
@@ -347,19 +399,36 @@ def _ticket_problems(
     menus: Sequence[AnchorMenu | None],
     anchor_ms: int,
 ) -> list[str]:
-    """票级问题：同场两腿、菜单不是本锚的、多腿票的过关许可证据。"""
+    """票级问题：同场两腿、菜单不是本锚的、多腿票的过关许可与过关公式证据。"""
     out: list[str] = []
     if len({leg.fixture_id for leg in legs}) != len(legs):
         out.append(SAME_FIXTURE_LEGS)
     if any(menu is not None and menu.anchor_ms != anchor_ms for menu in menus):
         out.append(ANCHOR_MISMATCH)
     if len(legs) > 1:
-        out.extend(
-            code
-            for leg, menu in zip(legs, menus, strict=True)
-            for code in _parlay_problems(leg, menu)
-        )
+        for leg, menu in zip(legs, menus, strict=True):
+            out.extend(_parlay_problems(leg, menu))
+            out.extend(_parlay_formula_problems(leg, menu, len(legs)))
     return out
+
+
+def _parlay_formula_problems(
+    leg: LegRequest, menu: AnchorMenu | None, leg_count: int
+) -> tuple[str, ...]:
+    """
+    该腿的过关公式证据（组合许可）：腿数 ≤ 该腿玩法公式表的最大串关数。
+
+    缺菜单/缺玩法已由腿级问题具名，这里不重复；公式证据缺席=未知（不猜）。
+    """
+    market = menu.market(leg.market_code) if menu is not None else None
+    if market is None or market.parlay_eligible is False:
+        return ()  # 已明确不许过关的腿，公式无从适用
+    limit = parlay_max_legs(menu.parlay_formulas, leg.market_code) if menu else None
+    if limit is None:
+        return (PARLAY_FORMULA_UNKNOWN,)
+    if leg_count > limit:
+        return (PARLAY_FORMULA_NOT_ALLOWED,)
+    return ()
 
 
 def _parlay_problems(leg: LegRequest, menu: AnchorMenu | None) -> tuple[str, ...]:
@@ -394,6 +463,8 @@ def _evidence(leg: LegRequest, menu: AnchorMenu | None) -> LegEvidence:
         confirmations=market.confirmations,
         content_hashes=market.content_hashes,
         locally_visible=market.locally_visible,
+        parlay_eligible=market.parlay_eligible,
+        parlay_confirmation_refs=market.parlay_confirmation_refs,
     )
 
 
@@ -409,7 +480,8 @@ def admit_ticket(
     ``menus`` 按腿的场次键取菜单（缺键=无菜单）；菜单的锚必须就是
     ``anchor_ms``，否则 ``anchor_mismatch``（未知）。资格优先级：
     已知不可售 > 未知 > 可售。多腿票没有过关许可证据即 ``unknown``，
-    永不 ``saleable``；单腿单关票不看过关许可、只看单关资格。
+    没有过关许可与过关公式证据即 ``unknown``，永不 ``saleable``；单腿单关票
+    不看过关许可与公式、只看单关资格。
     """
     if not legs:
         raise ValueError("整票至少一腿")

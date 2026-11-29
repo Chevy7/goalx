@@ -442,7 +442,8 @@ def test_funnel_ticket_layer_counts_and_problems() -> None:
     assert tickets.pairs_by_eligibility == {"known_unsaleable": 3, "unknown": 3}
     assert tickets.problem_counts == {
         "grid_incomplete": 3,
-        "parlay_permission_unknown": 6,  # 过关许可无数据源
+        "parlay_formula_unknown": 6,  # Silver 菜单没有过关公式证据（组合许可未知）
+        "parlay_permission_unknown": 6,  # Silver 菜单没有玩法级开关证据
         "price_age_unbounded": 6,  # 研究口径不设价龄阈值——原因留痕
         "quote_not_visible_at_anchor": 5,  # 回填数据对老锚本机不可见——原因留痕
         "sale_status_unknown": 6,  # Silver 没有销售状态证据——两条独立的未知

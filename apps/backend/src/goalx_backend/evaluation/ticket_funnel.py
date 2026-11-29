@@ -66,8 +66,9 @@ TICKET_STAKE = 2.0
 
 #: 组票层的准入政策：历史回放按源时钟全史已知，价龄不是新鲜度证据——
 #: 不设价龄阈值（L5 单列价龄分布供对照）；其余检查同 saleable。
+#: v2：随准入规则 v2 递增（过关许可/公式证据纳入；政策数据未变）。
 FUNNEL_POLICY = saleable.SalePolicy(
-    version="jc-funnel-beat-v1",
+    version="jc-funnel-beat-v2",
     max_source_age_seconds=math.inf,
     require_local_visibility=False,  # 源时钟研究口径：不可见只留原因
 )

@@ -15,7 +15,13 @@
   同值心跳，**没有未变价确认**，``confirmations`` 恒 0；``observed_at <= 锚``
   是否成立单列 ``locally_visible``（历史回填一般为 False）。
 
-两源都无「过关许可」数据（只在文档），``parlay_eligible`` 恒 None。
+玩法级销售证据（过关许可 ``parlay_eligible``、玩法状态 ``pool_status``、过关公式
+``parlay_formulas``）只在前向原文里有（``poolList`` / ``allUpList``，字段语义见
+:data:`goalx_backend.data.jc_calculator` 模块说明），与价链**各自独立**按链确认：
+开关变了的更旧抓取只截断开关链，价未变的确认照算；坏证据（哈希不符/原文缺失/
+不可解析）两条链一起截断，不无声越过；锚前从在售列表消失即停售——停售的玩法
+不可能过关，``parlay_eligible`` 记 False 而不是未知。历史 Silver 菜单没有这些
+证据（恒 None）。
 表 SQL 归属（ADR-0008）：quote_observations/match_codes/sale_statuses 经
 data/fixtures 读口；jc_sp_change_event 归本包。
 """
@@ -111,6 +117,13 @@ class MarketMenu:
     #: 别的选项变价只截断它自己，未变价的选项继续向旧数
     selection_confirmations: dict[str, int] = field(default_factory=dict)
     selection_confirmed_from: dict[str, int] = field(default_factory=dict)
+    #: 玩法状态（原文 ``poolList.poolStatus``；无开关证据=None）
+    pool_status: str | None = None
+    #: 过关许可的同锚确认链（与价链独立）：``parlay_eligible`` 为 True 时才有——
+    #: 确认次数（含挂单）/ 最早仍看到可过关的时刻 / 逐次引用；开关关着或未知=0
+    parlay_confirmations: int = 0
+    parlay_confirmed_from: int | None = None
+    parlay_confirmation_refs: tuple[tuple[int, int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -127,6 +140,9 @@ class AnchorMenu:
     markets: dict[str, MarketMenu]
     #: 前向回放跳过的抓取计数（SKIP_* → 条数）；历史恒空
     skipped: dict[str, int] = field(default_factory=dict)
+    #: 过关公式证据：挂单那份原文的 ``allUpList``（玩法 → 允许的公式）；
+    #: 历史或原文无此字段=None（没有公式证据）
+    parlay_formulas: dict[str, frozenset[str]] | None = None
 
     def market(self, market_code: str) -> MarketMenu | None:
         """该玩法的锚时挂单（锚时无此玩法=None）。"""
@@ -159,6 +175,8 @@ class _Capture:
     sha: str
     matches: dict[str, jc_calculator.ParsedMatch]
     observation_id: int = 0
+    #: payload 级过关公式（``allUpList``）；原文无此字段=None
+    parlay_formulas: dict[str, frozenset[str]] | None = None
 
 
 #: 一次确认的引用：(observation_id, 看到时刻 ms, 原文 sha256)
@@ -166,6 +184,12 @@ type _Ref = tuple[int, int, str]
 
 
 type _Signature = tuple[tuple[tuple[str, float], ...], float | None]
+
+
+def _parlay_of(parsed: jc_calculator.ParsedMatch, code: str) -> bool | None:
+    """该抓取里该玩法的过关开关；无 poolList 记录=None。"""
+    switches = parsed.pool_switches.get(code)
+    return None if switches is None else switches.all_up
 
 
 @dataclass
@@ -185,6 +209,14 @@ class _Chain:
     #: 逐选项链：选项 → 引用列表；某选项在后续抓取里变价即从 open 里移除
     selection_refs: dict[str, list[_Ref]] = field(default_factory=dict)
     open_selections: set[str] = field(default_factory=set)
+    #: 玩法级开关（挂单那份原文的 poolList）：过关 / 单关 / 玩法状态；无记录=None
+    parlay: bool | None = None
+    single: bool | None = None
+    pool_status: str | None = None
+    #: 过关许可确认链（与价链独立）：挂单开关为「可过关」才起链——逐次仍看到
+    #: 可过关的引用；更旧抓取里开关关了/缺了即截断（``switch_closed``）
+    switch_refs: list[_Ref] = field(default_factory=list)
+    switch_closed: bool = False
 
 
 def _line_of(quote: jc_calculator.MarketQuote) -> float | None:
@@ -218,7 +250,9 @@ def _load_capture(raw_root: Path, row: sqlite3.Row) -> _Capture | str:
     if observations.sha256_hex(raw) != sha:
         return SKIP_HASH_MISMATCH
     try:
-        matches = jc_calculator.parse_matches(json.loads(raw))
+        payload = json.loads(raw)
+        matches = jc_calculator.parse_matches(payload)
+        parlay_formulas = jc_calculator.parse_parlay_formulas(payload)
     except (ValueError, KeyError, TypeError, AttributeError):
         return SKIP_PARSE_ERROR
     return _Capture(
@@ -226,6 +260,7 @@ def _load_capture(raw_root: Path, row: sqlite3.Row) -> _Capture | str:
         sha=sha,
         matches={m.source_match_id: m for m in matches},
         observation_id=int(row["id"]),
+        parlay_formulas=parlay_formulas,
     )
 
 
@@ -245,6 +280,8 @@ class _Replay:
     absent_newer: list[int] = field(default_factory=list)
     chains: dict[str, _Chain] = field(default_factory=dict)
     gone: dict[str, int] = field(default_factory=dict)
+    #: 锚时挂单那份原文的过关公式（payload 级，整份共用）
+    parlay_formulas: dict[str, frozenset[str]] | None = None
 
     def captures(
         self, raw_root: Path, rows: Iterable[sqlite3.Row]
@@ -307,8 +344,10 @@ class _Replay:
         self.listing = parsed
         self.listing_id = match_id
         self.listing_ms = capture.observed_ms
+        self.parlay_formulas = capture.parlay_formulas
         for quote in parsed.markets:
-            self.chains[quote.market_code] = _Chain(
+            switches = parsed.pool_switches.get(quote.market_code)
+            chain = _Chain(
                 signature=_signature(quote),
                 prices=dict(quote.prices),
                 goal_line=_line_of(quote),
@@ -321,11 +360,20 @@ class _Replay:
                     for key in quote.prices
                 },
                 open_selections=set(quote.prices),
+                parlay=None if switches is None else switches.all_up,
+                single=None if switches is None else switches.single,
+                pool_status=None if switches is None else switches.status,
             )
+            if chain.parlay is True:
+                chain.switch_refs = [chain.refs[0]]  # 挂单本身是第一次确认
+            else:
+                chain.switch_closed = True  # 关着/未知：没有「可过关」确认可数
+            self.chains[quote.market_code] = chain
 
     def _close_all(self) -> None:
         for chain in self.chains.values():
             chain.closed = True
+            chain.switch_closed = True
             chain.open_selections.clear()
 
     def _extend(self, capture: _Capture) -> None:
@@ -339,7 +387,8 @@ class _Replay:
         if found is None:
             self._close_all()
             return
-        quotes = {quote.market_code: quote for quote in capture.matches[found].markets}
+        parsed = capture.matches[found]
+        quotes = {quote.market_code: quote for quote in parsed.markets}
         ref = (capture.observation_id, capture.observed_ms, capture.sha)
         for code, chain in self.chains.items():
             quote = quotes.get(code)
@@ -354,6 +403,11 @@ class _Replay:
                     chain.confirmed_from = capture.observed_ms
                     chain.hashes.append(capture.sha)
                     chain.refs.append(ref)
+            if not chain.switch_closed:
+                if _parlay_of(parsed, code) is True:
+                    chain.switch_refs.append(ref)
+                else:
+                    chain.switch_closed = True
             for key in sorted(chain.open_selections):
                 same = quote.prices.get(key) == chain.prices.get(key) and (
                     code != "hhad" or _line_of(quote) == chain.goal_line
@@ -452,13 +506,23 @@ def _market_menu(
         # 锚时挂单自身显示未在售：比它旧的玩法级 on_sale 行盖不住（correctness V3，
         # 状态写入滞后于原文存档时的失效开放）
         state = "not_on_sale"
+    final_state = state if state is not None else listing_state
+    # 停售/未开售的玩法不可能过关：按已知不可过关记，不留给「未知」
+    parlay = False if final_state in ("stopped", "not_on_sale") else chain.parlay
+    # 单关开关取更新的那份证据：结构化玩法级行与挂单通常同出一拍；状态行写入
+    # 滞后于原文（挂单更新）或根本没有行（v5 前的 hhad/hafu）时，用原文 poolList
+    raw_newer = market_ms is None or market_ms < replay.listing_ms
+    if raw_newer and chain.single is not None:
+        single = chain.single
     return MarketMenu(
         market_code=code,
         prices=dict(chain.prices),
         goal_line=chain.goal_line,
-        sale_state=state if state is not None else listing_state,
-        single_eligible=single,
-        parlay_eligible=None,
+        sale_state=final_state,
+        # 结构化玩法级行优先（入库时同一份原文的解析结果）；没有行或行上为空
+        # （v5 前的 hhad/hafu 行）时退回原文 poolList 的单关开关
+        single_eligible=single if single is not None else chain.single,
+        parlay_eligible=parlay,
         last_seen_at=replay.listing_ms,
         published_at=chain.published_ms,
         confirmations=chain.confirmations,
@@ -474,6 +538,10 @@ def _market_menu(
         gone_seen_at=gone_at,
         stopped_seen_at=stopped_at,
         locally_visible=True,
+        pool_status=chain.pool_status,
+        parlay_confirmations=len(chain.switch_refs),
+        parlay_confirmed_from=(chain.switch_refs[-1][1] if chain.switch_refs else None),
+        parlay_confirmation_refs=tuple(chain.switch_refs),
     )
 
 
@@ -521,6 +589,7 @@ def menu_at_anchor(
             for code_, chain in replay.chains.items()
         },
         skipped=dict(replay.skipped),
+        parlay_formulas=replay.parlay_formulas,
     )
 
 
