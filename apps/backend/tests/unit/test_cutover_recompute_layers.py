@@ -32,6 +32,7 @@ from goalx_backend.data import cutover_recompute as cr
 from goalx_backend.data import fixtures as fx
 from goalx_backend.data import (
     gold,
+    identity_ledger,
     mapping,
     publications,
     quote_evidence,
@@ -108,14 +109,36 @@ def _write_metas(root: Path) -> None:
     )
 
 
-def _audit(settings: Settings, **kwargs: Any) -> cr.CutoverReport:
-    """生产姿势：运行面库只读打开并钉 query_only，再走期末同输入隔离复算。"""
+#: 测试里观测窗已起算：本文件的成员（11-08、11-25）都在窗内
+WINDOW_START = "2026-11-01"
+THROUGH = "through"  # ``window_start=THROUGH``：窗=只有截至日这一天
+
+
+def _audit(
+    settings: Settings, *, later: bool = False, **kwargs: Any
+) -> cr.CutoverReport:
+    """
+    生产姿势：运行面库只读打开并钉 query_only，再走期末同输入隔离复算。
+
+    ``later=True``：封账时刻往后拨两天——回测 run 与训练工件的时刻是真实时钟
+    的当下，要让它们落进 [窗首日, 截至日] 且截至日已结束，就得把截至日推到
+    「今天之后」。``window_start`` 不给=WINDOW_START（不推日账）。
+    """
+    through, now = THROUGH_DAY, NOW
+    if later:
+        through = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
+        now = datetime.fromisoformat(through).replace(
+            tzinfo=UTC, minute=50
+        ) + timedelta(days=1)
+    if kwargs.get("window_start") == THROUGH:
+        kwargs["window_start"] = through
+    kwargs.setdefault("window_start", WINDOW_START)
+    kwargs.setdefault("identity_rebuild", {**REBUILD_OK, "through_day": through})
     conn = connect(settings.db_path, readonly=True)
     conn.execute("PRAGMA query_only=ON")
     try:
-        kwargs.setdefault("identity_rebuild", REBUILD_OK)
         return tasks.cutover_recompute_audit(
-            conn, through_day=THROUGH_DAY, now=NOW, settings=settings, **kwargs
+            conn, through_day=through, now=now, settings=settings, **kwargs
         )
     finally:
         conn.close()
@@ -250,7 +273,7 @@ def test_same_input_rerun_matches_and_leaves_production_untouched(
     before = _files(settings.corpus_root)
     work = tmp_path / "work"
     work.mkdir()
-    report = _audit(settings, work_dir=work)
+    report = _audit(settings, later=True, work_dir=work)
     assert (report.status, report.members_matched) == (cr.STATUS_MATCHED, True)
     assert (report.not_recomputed, report.degraded_inputs) == ([], [])
     assert report.drifted_inputs == {}
@@ -278,6 +301,8 @@ def test_same_input_rerun_matches_and_leaves_production_untouched(
     )
     assert report.details["training"]["retrained"] == ["E0"]
     assert report.details["peak_rss_mb"] > 0
+    assert report.window["start"] == WINDOW_START
+    assert report.out_of_window == {}
     # 生产侧零写入
     assert _files(settings.corpus_root) == before
     assert list(work.iterdir()) == []  # 隔离临时库用完即删
@@ -315,7 +340,7 @@ def test_input_drift_runs_anyway_but_is_unresolvable_with_both_sides(
             },
         )
         store.close()
-    report = _audit(settings)
+    report = _audit(settings, later=True)
     assert (report.status, report.members_matched) == (cr.STATUS_UNRESOLVED, False)
     assert set(report.drifted_inputs) == {ir.INPUT_GOLD, ir.INPUT_GOLD_DIGESTS}
     for name in ir.MODEL_LAYERS:
@@ -366,7 +391,7 @@ def test_mismatch_on_the_same_input_is_listed_apart_from_drift(
         prod.commit()
     finally:
         prod.close()
-    report = _audit(settings)
+    report = _audit(settings, later=True)
     assert (report.drifted_inputs, report.status) == ({}, cr.STATUS_UNRESOLVED)
     layer = report.layers[ir.LAYER_PREDICTIONS]
     payload = layer.to_dict()
@@ -402,7 +427,9 @@ def test_production_run_without_a_fold_ledger_is_a_named_gap(
         old.commit()
     finally:
         old.close()
-    report = _audit(settings.model_copy(update={"research_db_path": legacy}))
+    report = _audit(
+        settings.model_copy(update={"research_db_path": legacy}), later=True
+    )
     assert report.status == cr.STATUS_UNRESOLVED
     folds = report.layers[ir.LAYER_FOLDS]
     assert (folds.matched, folds.mismatched, folds.unresolvable) == (0, 0, 1)
@@ -491,7 +518,7 @@ def test_training_drift_and_engine_mismatch_are_told_apart(
         _train(face, settings)
     finally:
         face.close()
-    clean = _audit(settings).layers["training"]
+    clean = _audit(settings, later=True).layers["training"]
     assert (clean.matched, clean.mismatched, clean.unresolvable) == (1, 0, 0)
     prod = connect(settings.db_path)
     try:
@@ -509,7 +536,7 @@ def test_training_drift_and_engine_mismatch_are_told_apart(
         prod.commit()
     finally:
         prod.close()
-    drifted = _audit(settings)
+    drifted = _audit(settings, later=True)
     assert set(drifted.drifted_inputs) == {"training:E0:hist_matches"}
     layer = drifted.layers["training"]
     assert (layer.matched, layer.mismatched, layer.unresolvable) == (0, 0, 1)
@@ -534,7 +561,7 @@ def test_training_drift_and_engine_mismatch_are_told_apart(
         )
 
     monkeypatch.setattr(dc_model, "fit_dc_model", perturbed)
-    layer = _audit(settings).layers["training"]
+    layer = _audit(settings, later=True).layers["training"]
     payload = layer.to_dict()
     assert (layer.matched, layer.unresolvable) == (0, 0)
     assert layer.mismatched == 1
@@ -1121,3 +1148,119 @@ def test_a_fixture_whose_replay_crashes_is_named_and_the_rest_still_recomputed(
             == cr.UNRESOLVABLE
         )
     assert cards[cr.key_of("frozen", BUSINESS_DATE, fids[0], "h")].verdict == cr.MATCHED
+
+
+def _write_v4_ledger(root: Path, day: str) -> None:
+    """语料树里一份当前版本的日账（只用到版本与业务日）。"""
+    path = identity_ledger.batch5_observe_path(root, day)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": identity_ledger.LEDGER_VERSION,
+                "business_date": day,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _tally(rows: int, **verdicts: int) -> dict[str, int]:
+    return {
+        "rows": rows,
+        "matched": verdicts.get("matched", 0),
+        "mismatched": verdicts.get("mismatched", 0),
+        "unresolvable": verdicts.get("unresolvable", 0),
+    }
+
+
+def test_members_before_the_window_are_listed_but_do_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """窗从 12-01 才起算：11-25 的漏斗行与冻结卡在窗外——照常重跑，但只进
+    out_of_window 的参考分布（按决策时刻列条数与「假如比会怎样」），不进层、
+    不进判定。窗没覆盖到截至日时具名缺口，不拿「窗口内没有成员」冒充对平。"""
+    settings = _settings(tmp_path)
+    _seed_db(settings)
+    db = connect(settings.db_path)
+    try:
+        _seed_funnel_fixtures(db)
+        _funnel_production(db)
+    finally:
+        db.close()
+    report = _funnel_audit(settings, monkeypatch, window_start="2026-12-01")
+    assert report.layers["funnel_valuation"].keys == []
+    assert report.layers["strategy_query"].keys == []
+    assert report.out_of_window["funnel_valuation"] == {QUOTE_AT: _tally(3, matched=3)}
+    assert report.out_of_window["strategy_query"] == {QUOTE_AT: _tally(9, matched=9)}
+    assert "funnel_valuation" not in report.to_dict()["details"]["by_decision_time"]
+    assert any(
+        gap.startswith("window: 截至日 2026-11-26 早于观测窗首日 2026-12-01")
+        for gap in report.not_recomputed
+    )
+    assert report.window["start"] == "2026-12-01"
+
+
+def test_window_is_read_from_the_ledgers_unless_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """不给窗首日就从语料树的日账推：首个当前版本日账的业务日是切换当日（单列），
+    窗从次日起；没有当前版本的日账=窗未起算（具名缺口，没有窗内成员）。"""
+    settings = _settings(tmp_path)
+    _seed_db(settings)
+    db = connect(settings.db_path)
+    try:
+        _seed_funnel_fixtures(db)
+        _funnel_production(db)
+    finally:
+        db.close()
+    none = _funnel_audit(settings, monkeypatch, window_start=None)
+    assert none.window["start"] is None
+    assert any(gap.startswith("window: 观测窗未起算") for gap in none.not_recomputed)
+    assert none.layers["funnel_valuation"].keys == []
+    assert none.out_of_window["funnel_valuation"] == {QUOTE_AT: _tally(3, matched=3)}
+    _write_v4_ledger(settings.corpus_root, "2026-11-24")
+    started = _funnel_audit(settings, monkeypatch, window_start=None)
+    window = started.window
+    assert (window["cutover_day"], window["start"]) == ("2026-11-24", "2026-11-25")
+    assert started.layers["funnel_valuation"].matched == 3
+    assert started.to_dict()["details"]["by_decision_time"]["funnel_valuation"] == {
+        QUOTE_AT: _tally(3, matched=3)
+    }
+    assert "funnel_valuation" not in started.out_of_window
+    assert not any(gap.startswith("window:") for gap in started.not_recomputed)
+
+
+def test_an_out_of_window_backtest_is_counted_not_rerun(
+    gold_env: Any, tmp_path: Path
+) -> None:
+    """窗外的生产回测：默认不重跑（不占语料桥只读锁），只按 run 建立日列成员
+    条数，不进层、不进缺口；``reference_rerun`` 才整跑一次，结果只进参考分布。"""
+    settings = _settings(tmp_path)
+    with gold_env(league_rows(12)) as (face, duck_con, store):
+        _backtest(face, duck_con, store, settings)
+        store.close()
+    counted = _audit(settings, later=True, window_start=THROUGH)
+    detail = counted.details["backtest_rerun"]
+    members = detail["members"]
+    assert (detail["rerun"], detail["in_window"]) == (False, False)
+    assert members["predictions"] > 0
+    assert counted.out_of_window == {
+        "backtest": {
+            detail["run_day"]: _tally(
+                members["predictions"] + members["bets"] + members["folds"]
+            )
+        }
+    }
+    assert [name for name in counted.layers if name.startswith("backtest")] == []
+    assert not any(gap.startswith("backtest") for gap in counted.not_recomputed)
+    assert counted.drifted_inputs == {}
+    reference = _audit(settings, later=True, window_start=THROUGH, reference_rerun=True)
+    assert reference.details["backtest_rerun"]["rerun"] is True
+    assert [name for name in reference.layers if name.startswith("backtest")] == []
+    assert reference.drifted_inputs == {}
+    assert reference.out_of_window["backtest_predictions"] == {
+        detail["run_day"]: _tally(
+            members["predictions"], matched=members["predictions"]
+        )
+    }

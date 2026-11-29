@@ -790,6 +790,26 @@ def test_cutover_gate_fails_closed_on_unreadable_or_foreign_reports(
     assert missing == (None, f"没有 {DAY} 的期末同输入复算报告（cutover-{DAY}.json）")
 
 
+def test_observation_window_starts_the_day_after_the_cutover_ledger(
+    tmp_path: Path,
+) -> None:
+    """窗首日=首个当前版本日账业务日的次日（切换当日单列，规格 06）。旧版账
+    不算切换；没有当前版本的日账=窗未起算；同目录的 recompute-/cutover- 报告
+    不被当成日账。"""
+    root = tmp_path / "corpus"
+    assert identity_ledger.observation_window_start(root) is None
+    _write_ledger(
+        root, "2026-11-20", {**_green_ledger("2026-11-20"), "schema_version": 3}
+    )
+    _write_recompute(root, "2026-11-25", consistent=True)
+    _write_cutover(root, "2026-11-25")
+    assert identity_ledger.observation_window_start(root) is None
+    _write_ledger(root, "2026-11-22", _green_ledger("2026-11-22"))
+    _write_ledger(root, "2026-11-21", _green_ledger("2026-11-21"))
+    assert identity_ledger.cutover_ledger_day(root) == "2026-11-21"
+    assert identity_ledger.observation_window_start(root) == "2026-11-22"
+
+
 def test_closure_window_counts_a_match_once_after_it_completes(tmp_path: Path) -> None:
     """携带窗去重：同一新售场连续多日续记，走完后只计一次（取最先标记的那天）。"""
     root = tmp_path / "corpus"

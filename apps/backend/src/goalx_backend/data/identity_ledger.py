@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
@@ -234,6 +234,48 @@ def cutover_gate(
         "blockers": blockers,
         "reason": None,
     }
+
+
+def cutover_ledger_day(store_root: Path) -> str | None:
+    """
+    切换当日=首个当前版本日账（:data:`LEDGER_VERSION`）的业务日；没有=None。
+
+    只认文件名是北京日的证据件（同目录还有 recompute-*/cutover-* 报告）。
+    """
+    start: str | None = None
+    for path in sorted(batch5_observe_path(store_root, "x").parent.glob("*.json")):
+        day = path.stem
+        try:
+            parsed = datetime.fromisoformat(day).date().isoformat()
+        except ValueError:
+            continue
+        if parsed != day:
+            continue
+        evidence = read_ledger(store_root, day)
+        if (
+            evidence is not None
+            and evidence.get("schema_version") == LEDGER_VERSION
+            and (start is None or day < start)
+        ):
+            start = day
+    return start
+
+
+def observation_window_start(store_root: Path) -> str | None:
+    """
+    观测窗首日=切换当日的**次日**；没有当前版本的日账=None（窗未起算）。
+
+    依据（quant-data-repair 规格 06）：「七日窗口在该轮目标上线面完成切换后的
+    首个完整北京时间自然日起算」「切换当日的未满自然日观测单列，进入七日窗口的
+    每个自然日须从零点起使用符合验收范围的版本」。首个当前版本日账的业务日就是
+    切换当日——那天的流程踩着上一版跑、只有账是新版出的——单列不进窗，窗从
+    次日起。期末同输入复算的成员范围（:func:`goalx_backend.tasks.cutover_recompute_audit`）
+    与之对齐：早于窗首日的行是切换前的史，不是本轮上线面的生产报告。
+    """
+    cutover = cutover_ledger_day(store_root)
+    if cutover is None:
+        return None
+    return (date.fromisoformat(cutover) + timedelta(days=1)).isoformat()
 
 
 def ledger_problems(evidence: dict[str, Any] | None) -> list[str]:

@@ -114,6 +114,8 @@ class TrainingRecompute:
     #: 重训读到的此刻版本（``(输入名, 版本键)``；重训失败=None）
     inputs: list[tuple[str, str | None]] = field(default_factory=list)
     retrained: list[str] = field(default_factory=list)
+    #: 联赛 → 生产工件的拟合时刻（归观测窗用）
+    fitted_at: dict[str, str] = field(default_factory=dict)
 
 
 def latest_done_run(conn: sqlite3.Connection) -> DoneRun | None:
@@ -182,6 +184,23 @@ def _versions(
         INPUT_GOLD_DIGESTS: _canon(digests) if isinstance(digests, dict) else None,
         INPUT_IMPLEMENTATION: _canon(versions) if isinstance(versions, dict) else None,
     }
+
+
+def run_member_counts(conn: sqlite3.Connection, run_id: int) -> dict[str, int | None]:
+    """一次 run 的成员条数（预测/下注/折账；没有折账表=None）。窗外的 run 只列条数。"""
+    predictions = conn.execute(
+        "SELECT COUNT(*) FROM backtest_predictions WHERE run_id = ?", (run_id,)
+    ).fetchone()[0]
+    bets = conn.execute(
+        "SELECT COUNT(*) FROM backtest_bets WHERE run_id = ?", (run_id,)
+    ).fetchone()[0]
+    try:
+        folds = conn.execute(
+            "SELECT COUNT(*) FROM backtest_folds WHERE run_id = ?", (run_id,)
+        ).fetchone()[0]
+    except sqlite3.OperationalError:  # 生产库早于 v13：没有折账表
+        return {"predictions": int(predictions), "bets": int(bets), "folds": None}
+    return {"predictions": int(predictions), "bets": int(bets), "folds": int(folds)}
 
 
 def prediction_faces(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
@@ -418,6 +437,7 @@ def retrain_artifacts(
             out.reasons[key] = f"没有可读的生产工件（{directory}）"
             continue
         prod = stored[-1][0]
+        out.fitted_at[competition] = prod.base.fitted_at
         name_data = f"training:{competition}:hist_matches"
         name_impl = f"training:{competition}:implementation"
         out.recorded[key] = artifact_face(prod)

@@ -277,6 +277,31 @@ def test_closure_blockers_name_what_holds_the_report_open() -> None:
     assert cr.closure_blockers({"layers": "坏形", "drifted_inputs": None}) == []
 
 
+def test_tally_buckets_verdicts_by_each_members_decision_time() -> None:
+    """按时刻的分布：成员各按自己的决策时刻分桶，每桶条数与对平/不符/无法复算
+    计数；没有时刻的键不计。窗外的成员只进 out_of_window，不拦结案。"""
+    layer = cr.judge_layer(
+        "price", {"a": 1, "b": 1, "c": 1}, {"a": 1, "b": 2, "c": 9}, reasons={"c": "x"}
+    )
+    assert cr.tally(layer, {"a": "t2", "b": "t1", "c": "t1", "zz": "t0"}) == {
+        "t1": {"rows": 2, "matched": 0, "mismatched": 1, "unresolvable": 1},
+        "t2": {"rows": 1, "matched": 1, "mismatched": 0, "unresolvable": 0},
+    }
+    outside = {
+        "2026-10-20": {"rows": 3, "matched": 1, "mismatched": 2, "unresolvable": 0}
+    }
+    report = _report(
+        window={"start": "2026-11-30"}, out_of_window={"backtest_predictions": outside}
+    )
+    payload = report.to_dict()
+    assert (payload["window"], payload["out_of_window"]) == (
+        {"start": "2026-11-30"},
+        {"backtest_predictions": outside},
+    )
+    assert (report.status, cr.closure_blockers(payload)) == (cr.STATUS_MATCHED, [])
+    assert _report().to_dict()["out_of_window"] == {}
+
+
 def test_report_carries_how_the_layers_were_run_without_affecting_the_status() -> None:
     """details 只留痕（重跑的 run、耗时、范围、内存峰值）不参与判定。"""
     report = _report(details={"backtest_rerun": {"seconds": 612.3, "scope": "full"}})
@@ -919,6 +944,11 @@ def test_cli_runs_read_only_and_prints_a_summary(
     assert any(item.startswith("training") for item in summary["not_recomputed"])
     assert summary["report"] == str(out)
     assert summary["details"]["peak_rss_mb"] > 0  # 各层怎么跑的随汇总出
+    assert summary["window"]["start"] is None  # 没有当前版本的日账：窗未起算
+    assert any(
+        gap.startswith("window: 观测窗未起算") for gap in summary["not_recomputed"]
+    )
+    assert summary["out_of_window"] == {}
     stored = json.loads(out.read_text(encoding="utf-8"))
     assert stored["status"] == cr.STATUS_UNRESOLVED
     assert stored["schema_version"] == cr.REPORT_VERSION

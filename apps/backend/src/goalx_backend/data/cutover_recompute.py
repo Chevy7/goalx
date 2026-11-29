@@ -182,6 +182,12 @@ class CutoverReport:
     #: 各层怎么跑的（重跑的 run、耗时、范围、内存峰值……）：给人看的留痕，
     #: 不参与判定
     details: dict[str, Any] = field(default_factory=dict)
+    #: 观测窗：``start``=窗首日（None=窗未起算），来源见
+    #: :func:`goalx_backend.data.identity_ledger.observation_window_start`
+    window: dict[str, Any] = field(default_factory=dict)
+    #: 窗外成员按决策时刻的参考分布：``{层: {时刻: {rows, matched, …}}}``。
+    #: 不进判定、不拦结案——只是不藏
+    out_of_window: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """落盘形（JSON 可序列化；``drifted_inputs`` 每项带全量键数与样例）。"""
@@ -202,6 +208,8 @@ class CutoverReport:
             },
             "degraded_inputs": list(self.degraded_inputs),
             "not_recomputed": list(self.not_recomputed),
+            "window": self.window,
+            "out_of_window": self.out_of_window,
             "details": self.details,
         }
 
@@ -308,6 +316,30 @@ def drifted_inputs(
     return {name: sorted(keys) for name, keys in sorted(out.items())}
 
 
+#: 判定 → 分布桶里的计数键（与层计数的键同名）
+_COUNT_OF = {MATCHED: "matched", MISMATCH: "mismatched", UNRESOLVABLE: "unresolvable"}
+
+
+def tally(layer: LayerResult, times: Mapping[str, str]) -> dict[str, dict[str, int]]:
+    """
+    一层成员按各自的决策时刻分桶的判定分布（给人看，不参与判定）。
+
+    ``times``=成员键 → 时刻串（漏斗的 as_of、锚的 ran_at、工件的拟合时刻、
+    run 的建立日……）；没有时刻的键不计。每桶=条数与对平/不符/无法复算计数。
+    """
+    out: dict[str, dict[str, int]] = {}
+    for key in layer.keys:
+        moment = times.get(key.key)
+        if moment is None:
+            continue
+        bucket = out.setdefault(
+            moment, {"rows": 0, "matched": 0, "mismatched": 0, "unresolvable": 0}
+        )
+        bucket["rows"] += 1
+        bucket[_COUNT_OF[key.verdict]] += 1
+    return dict(sorted(out.items()))
+
+
 def drift_reason(drifted: Sequence[str]) -> str:
     """一个键的漂移原因：点名它记录了不同版本的输入。"""
     return (
@@ -372,7 +404,7 @@ def _strings(report: Mapping[str, Any], key: str) -> list[str]:
     return [str(item) for item in cast("Sequence[object]", raw)]
 
 
-def build_report(  # noqa: PLR0913 装订入口面：成员/指纹/漂移/降级/缺口/细节各一
+def build_report(  # noqa: PLR0913 装订入口面：成员/指纹/漂移/降级/缺口/窗/细节各一
     *,
     through_day: str,
     generated_at: str,
@@ -382,6 +414,8 @@ def build_report(  # noqa: PLR0913 装订入口面：成员/指纹/漂移/降级
     degraded_inputs: Iterable[str] = (),
     not_recomputed: Iterable[str] = (),
     details: Mapping[str, Any] | None = None,
+    window: Mapping[str, Any] | None = None,
+    out_of_window: Mapping[str, Mapping[str, Mapping[str, int]]] | None = None,
 ) -> CutoverReport:
     """
     装订报告：补齐漂移与降级，给出成员对平与否、状态。
@@ -432,4 +466,9 @@ def build_report(  # noqa: PLR0913 装订入口面：成员/指纹/漂移/降级
         status=STATUS_MATCHED if clean and not gaps else STATUS_UNRESOLVED,
         members_matched=clean,
         details=dict(details or {}),
+        window=dict(window or {}),
+        out_of_window={
+            name: {moment: dict(counts) for moment, counts in buckets.items()}
+            for name, buckets in (out_of_window or {}).items()
+        },
     )

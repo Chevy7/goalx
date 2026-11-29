@@ -2975,6 +2975,8 @@ def _cmd_cutover_recompute(
     ``members_matched``。报告不带 ``--out`` 时落语料树
     ``reports/batch5-observe/cutover-{截至日}.json``——结案门读的就是这一份。
 
+    回测/训练/漏斗估值/策略查询四层的成员取观测窗内（切换当日的次日起，从
+    语料树的日账推）；窗前的行只进 ``out_of_window`` 的参考分布，不比、不拦结案。
     回测重跑期间整段时间持有语料桥（corpus.duckdb）的只读锁：DuckDB 单写锁，
     持有期内写方开不了库——避开会写语料树的定拍（08:10 物化、08:40 gold 重建
     等）再跑，否则那一拍会因锁让位/失败。
@@ -2996,6 +2998,7 @@ def _cmd_cutover_recompute(
             settings=resolved,
             now=now,
             work_dir=Path(args.work_dir) if args.work_dir else None,
+            reference_rerun=args.reference_rerun,
         )
     finally:
         conn.close()
@@ -3018,6 +3021,8 @@ def _cmd_cutover_recompute(
         "degraded_inputs": payload["degraded_inputs"],
         "not_recomputed": payload["not_recomputed"],
         "report": str(out_path),
+        "window": payload["window"],
+        "out_of_window": payload["out_of_window"],
         "details": payload["details"],
     }
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
@@ -4191,6 +4196,12 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "--out",
         help="完整报告落盘路径(JSON);缺省落语料树 reports/batch5-observe/"
         "cutover-{截至日}.json(结案门读这一份)",
+    )
+    cutover.add_argument(
+        "--reference-rerun",
+        action="store_true",
+        help="观测窗外的生产回测也整跑一次作参考(约占十余分钟语料桥只读锁;"
+        "结果只进 out_of_window 参考分布,不进判定)",
     )
     cutover.add_argument(
         "--work-dir",

@@ -3608,6 +3608,9 @@ class _LayerFaces:
     #: 点名即无法复算的键 → 原因（即使重算侧有值也不作数）
     reasons: dict[str, str] = field(default_factory=dict)
     fingerprints: dict[str, Counter[str]] = field(default_factory=dict)
+    #: 成员键 → 各自的决策时刻（漏斗 as_of、锚 ran_at、工件拟合时刻、run 建立日）：
+    #: 只用来按时刻列分布，不参与判定
+    times: dict[str, str] = field(default_factory=dict)
 
     def note(self, ref: str, value: object) -> None:
         """记一笔成员键的输入引用（规则版本、锚、策略版本……）。"""
@@ -4058,53 +4061,120 @@ def _peak_rss_mb() -> float:
     )
 
 
+#: 研究库/语料桥缺席时回测与折账两层的具名缺口（用 ``;`` 分开两条）
+_BACKTEST_ABSENT = (
+    "backtest: {what}，没有生产回测可在隔离库重跑;"
+    "feature_label_versions: {what}，没有折账可比"
+)
+
+
+@dataclass(frozen=True)
+class _Window:
+    """观测窗 ``[首日, 截至日]``（首日 None=窗未起算，没有窗内成员）。"""
+
+    start: str | None
+    through_day: str
+    #: 窗外的生产回测也整跑一次作参考（默认不跑：要占十几分钟语料桥只读锁）
+    reference_rerun: bool = False
+
+    def holds(self, day: str | None) -> bool:
+        """成员的业务日是否在窗内；归不了日的成员不算在窗内。"""
+        return (
+            self.start is not None
+            and day is not None
+            and self.start <= day <= self.through_day
+        )
+
+
 @dataclass
 class _RecomputeSink:
     """各隔离重跑层往里放的事实（成员两侧值、输入版本、具名缺口、怎么跑的）。"""
 
+    #: 窗内成员（进判定）
     faces: dict[str, _LayerFaces] = field(default_factory=dict)
+    #: 观测窗外的成员：只列参考分布，不进判定、不拦结案
+    out_faces: dict[str, _LayerFaces] = field(default_factory=dict)
     #: 重跑读到的此刻输入版本（与键记录的版本比漂移）
     inputs: list[cutover_recompute.InputVersion] = field(default_factory=list)
     key_inputs: dict[str, dict[str, str | None]] = field(default_factory=dict)
     gaps: list[str] = field(default_factory=list)
     details: dict[str, Any] = field(default_factory=dict)
+    #: 只数了条数、没重跑的窗外成员（层 → 时刻 → 计数）
+    counted_only: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     def face(self, name: str) -> _LayerFaces:
-        """取/建一层。"""
+        """取/建一层的窗内面。"""
         return self.faces.setdefault(name, _LayerFaces())
 
+    def out_face(self, name: str) -> _LayerFaces:
+        """取/建一层的窗外面。"""
+        return self.out_faces.setdefault(name, _LayerFaces())
 
-def _cutover_backtest(
+    def face_for(self, name: str, in_window: bool) -> _LayerFaces:
+        """按成员在不在观测窗内取面。"""
+        return self.face(name) if in_window else self.out_face(name)
+
+
+def _beijing_day(moment: str | None) -> str | None:
+    """ISO 时刻 → 北京日（naive 墙钟按北京读，与工件排序键同约定；解析不了=None）。"""
+    if not moment:
+        return None
+    try:
+        parsed = datetime.fromisoformat(moment)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=au.BJ)
+    return parsed.astimezone(au.BJ).date().isoformat()
+
+
+def _apply_drift(
+    face: _LayerFaces, reasons: Mapping[str, str], *, run_level: bool
+) -> None:
+    """
+    把输入漂移的原因落到一层的键上（层内已点名的更具体原因优先）。
+
+    ``run_level``：整次 run/整份工件读的是同一版输入的层——只在一侧出现的键
+    同样不可比，沿用同一原因。
+    """
+    keys = face.recorded.keys() | face.recomputed.keys()
+    own = {key: reason for key, reason in reasons.items() if key in keys}
+    for key, reason in own.items():
+        face.reasons.setdefault(key, reason)
+    if run_level and own:
+        same = next(iter(own.values()))
+        for key in keys:
+            face.reasons.setdefault(key, same)
+
+
+def _peek_done_run(
+    research: Path,
+) -> tuple[isolated_recompute.DoneRun | None, dict[str, int | None] | None]:
+    """只读看一眼研究库里最近的生产回测与它的成员条数（不备份、不重跑）。"""
+    peek = connect(research, readonly=True)
+    try:
+        latest = isolated_recompute.latest_done_run(peek)
+        if latest is None:
+            return None, None
+        return latest, isolated_recompute.run_member_counts(peek, latest.run_id)
+    finally:
+        peek.close()
+
+
+def _rerun_backtest(
     conn: sqlite3.Connection,
     settings: Settings,
     store: CorpusStore,
-    duck_con: duckdb.DuckDBPyConnection | None,
+    duck_con: duckdb.DuckDBPyConnection,
     work_dir: Path | None,
     sink: _RecomputeSink,
-) -> None:
-    """回测四层（run 溯源/折账/预测/下注）：研究库备份到临时目录，副本上同入口重跑。"""
-    research = settings.research_db_path
-    if not research.exists():
-        sink.gaps.extend(
-            (
-                f"backtest: 研究库缺席（{research}），没有生产回测可在隔离库重跑",
-                "feature_label_versions: 研究库缺席，没有折账可逐键对",
-            )
-        )
-        return
-    if duck_con is None:
-        sink.gaps.extend(
-            (
-                "backtest: 语料桥缺席，回测读不到 gold，未在隔离库重跑",
-                "feature_label_versions: 语料桥缺席，回测未重跑，没有折账可比",
-            )
-        )
-        return
+) -> isolated_recompute.BacktestRecompute | None:
+    """研究库备份到临时目录，在副本上同入口整跑；备份/重跑出错只具名缺口。"""
     with tempfile.TemporaryDirectory(prefix="cutover-backtest-", dir=work_dir) as tmp:
         copy = Path(tmp) / "research.db"
         try:
-            _snapshot_db(research, copy)
-            rerun = isolated_recompute.rerun_backtest(
+            _snapshot_db(settings.research_db_path, copy)
+            return isolated_recompute.rerun_backtest(
                 copy,
                 duck_con=duck_con,
                 store=store,
@@ -4118,8 +4188,86 @@ def _cutover_backtest(
                     "feature_label_versions: 回测未重跑，没有折账可比",
                 )
             )
-            return
-    if rerun is None:
+            return None
+
+
+def _collect_backtest_faces(
+    rerun: isolated_recompute.BacktestRecompute,
+    *,
+    in_window: bool,
+    run_day: str | None,
+    sink: _RecomputeSink,
+) -> None:
+    """把一次重跑的两侧成员落进面里：窗内进判定，窗外只进参考分布。"""
+    run = rerun.run
+    faces = {
+        layer: sink.face_for(layer, in_window)
+        for layer in isolated_recompute.MODEL_LAYERS
+    }
+    if in_window:
+        # 窗内：此刻版本与键记录的版本交给装订层统一比漂移
+        sink.inputs.extend(
+            cutover_recompute.InputVersion(name, version)
+            for name, version in rerun.inputs
+        )
+        sink.key_inputs.update(rerun.key_inputs)
+    else:
+        # 窗外参考：漂移只在这份参考分布里体现，不进报告的 drifted_inputs
+        reasons = cutover_recompute.reasons_from_drift(
+            cutover_recompute.drifted_inputs(rerun.key_inputs, dict(rerun.inputs))
+        )
+        for face in faces.values():
+            _apply_drift(face, reasons, run_level=True)
+    moment = run_day or "未知"
+    for layer, face in faces.items():
+        if layer == isolated_recompute.LAYER_FOLDS and rerun.fold_ledger is not None:
+            # 生产 run 没有折账行：留一个具名键，结案门逐层计数看得见这一层拦着
+            missing = cutover_recompute.key_of("folds", "run", run.run_id)
+            face.recorded[missing] = None
+            face.reasons[missing] = rerun.fold_ledger
+            face.times[missing] = moment
+            continue
+        face.recorded.update(rerun.recorded.get(layer, {}))
+        face.recomputed.update(rerun.recomputed.get(layer, {}))
+        if rerun.error:
+            face.reasons.update(
+                dict.fromkeys(face.recorded, f"隔离重跑失败：{rerun.error}")
+            )
+        face.times.update(
+            dict.fromkeys(face.recorded.keys() | face.recomputed.keys(), moment)
+        )
+
+
+def _cutover_backtest(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    work_dir: Path | None,
+    window: _Window,
+    sink: _RecomputeSink,
+) -> None:
+    """
+    回测四层（run 溯源/折账/预测/下注）。
+
+    最近的生产 run 落在观测窗内：研究库备份到临时目录，在副本上同入口重跑
+    （见 :func:`isolated_recompute.rerun_backtest`）。落在窗外：默认不重跑，
+    只按 run 建立日列成员条数；``window.reference_rerun`` 才整跑一次，结果
+    只进窗外的参考分布。
+    """
+    research = settings.research_db_path
+    if not research.exists():
+        sink.gaps.extend(
+            _BACKTEST_ABSENT.format(what=f"研究库缺席（{research}）").split(";")
+        )
+        return
+    if duck_con is None:
+        sink.gaps.extend(
+            _BACKTEST_ABSENT.format(what="语料桥缺席，回测读不到 gold").split(";")
+        )
+        return
+    latest, counts = _peek_done_run(research)
+    if latest is None or counts is None:
         sink.gaps.extend(
             (
                 "backtest: 研究库里没有已完成的回测运行（status=done），无可复算",
@@ -4127,42 +4275,53 @@ def _cutover_backtest(
             )
         )
         return
-    run = rerun.run
-    sink.details["backtest_rerun"] = {
-        "run_id": run.run_id,
-        "label": run.label,
-        "production_created_at": run.created_at,
-        "production_finished_at": run.finished_at,
-        "production_research_schema": rerun.production_schema,
-        "rerun_run_id": rerun.rerun_run_id,
-        "scope": "full",
-        "seconds": round(rerun.seconds, 1),
-        "error": rerun.error,
-        "fold_ledger": rerun.fold_ledger,
+    run_day = _beijing_day(latest.created_at)
+    in_window = window.holds(run_day)
+    detail: dict[str, Any] = {
+        "run_id": latest.run_id,
+        "label": latest.label,
+        "production_created_at": latest.created_at,
+        "production_finished_at": latest.finished_at,
+        "run_day": run_day,
+        "in_window": in_window,
+        "members": counts,
+        "rerun": False,
     }
-    sink.inputs.extend(
-        cutover_recompute.InputVersion(name, version) for name, version in rerun.inputs
+    sink.details["backtest_rerun"] = detail
+    if not in_window and not window.reference_rerun:
+        members = int(counts["predictions"] + counts["bets"] + (counts["folds"] or 0))
+        detail["note"] = (
+            "观测窗外的生产回测：不重跑、不进判定（--reference-rerun 可做参考重跑）"
+        )
+        sink.counted_only["backtest"] = {
+            run_day or "未知": {
+                "rows": members,
+                "matched": 0,
+                "mismatched": 0,
+                "unresolvable": 0,
+            }
+        }
+        return
+    rerun = _rerun_backtest(conn, settings, store, duck_con, work_dir, sink)
+    if rerun is None:
+        return
+    detail.update(
+        rerun=True,
+        production_research_schema=rerun.production_schema,
+        rerun_run_id=rerun.rerun_run_id,
+        scope="full",
+        seconds=round(rerun.seconds, 1),
+        error=rerun.error,
+        fold_ledger=rerun.fold_ledger,
     )
-    sink.key_inputs.update(rerun.key_inputs)
-    for layer in isolated_recompute.MODEL_LAYERS:
-        face = sink.face(layer)
-        if layer == isolated_recompute.LAYER_FOLDS and rerun.fold_ledger is not None:
-            # 生产 run 没有折账行：留一个具名键，结案门逐层计数看得见这一层拦着
-            missing = cutover_recompute.key_of("folds", "run", run.run_id)
-            face.recorded[missing] = None
-            face.reasons[missing] = rerun.fold_ledger
-            continue
-        face.recorded.update(rerun.recorded.get(layer, {}))
-        face.recomputed.update(rerun.recomputed.get(layer, {}))
-        if rerun.error:
-            failure = f"隔离重跑失败：{rerun.error}"
-            face.reasons.update(dict.fromkeys(face.recorded, failure))
+    _collect_backtest_faces(rerun, in_window=in_window, run_day=run_day, sink=sink)
 
 
 def _cutover_training(
     conn: sqlite3.Connection,
     settings: Settings,
     work_dir: Path | None,
+    window: _Window,
     sink: _RecomputeSink,
 ) -> None:
     """训练层：按各联赛最新生产工件的截止与配置重训到临时目录（``conn`` 只读）。"""
@@ -4174,15 +4333,25 @@ def _cutover_training(
         return
     with tempfile.TemporaryDirectory(prefix="cutover-models-", dir=work_dir) as tmp:
         retrain = isolated_recompute.retrain_artifacts(conn, models, Path(tmp))
-    face = sink.face("training")
-    face.recorded.update(retrain.recorded)
-    face.recomputed.update(retrain.recomputed)
-    face.reasons.update(retrain.reasons)
-    sink.inputs.extend(
-        cutover_recompute.InputVersion(name, version)
-        for name, version in retrain.inputs
-    )
-    sink.key_inputs.update(retrain.key_inputs)
+    for key, recorded in retrain.recorded.items():
+        competition = key.removeprefix("training|")
+        day = _beijing_day(retrain.fitted_at.get(competition))
+        face = sink.face_for("training", window.holds(day))
+        face.recorded[key] = recorded
+        face.times[key] = day or "未知"
+        if key in retrain.recomputed:
+            face.recomputed[key] = retrain.recomputed[key]
+        if key in retrain.reasons:
+            face.reasons[key] = retrain.reasons[key]
+        if face is sink.face("training"):
+            # 窗内：此刻版本与键记录的版本交给装订层统一比漂移
+            prefix = f"training:{competition}:"
+            sink.key_inputs[key] = retrain.key_inputs.get(key, {})
+            sink.inputs.extend(
+                cutover_recompute.InputVersion(name, version)
+                for name, version in retrain.inputs
+                if name.startswith(prefix)
+            )
     sink.details["training"] = {
         "models_dir": str(models),
         "competitions": sorted(retrain.recorded),
@@ -4217,7 +4386,7 @@ def _funnel_face_replayed(row: funnel_mod.FunnelFixtureRow) -> dict[str, Any]:
 
 def _cutover_funnel(
     conn: sqlite3.Connection,
-    through_day: str,
+    window: _Window,
     duck_con: duckdb.DuckDBPyConnection | None,
     sink: _RecomputeSink,
 ) -> None:
@@ -4226,7 +4395,7 @@ def _cutover_funnel(
 
     同一决策时刻（``as_of``）的行共用一个 reader——sid 解析钉在该时刻，与
     ``funnel_day`` 落账时同一构造。没接语料桥时 p_sharp 读不到，两层都只具名
-    缺口（不拿「读不到」当重算值去比）。
+    缺口（不拿「读不到」当重算值去比）。观测窗外的行照常重跑，但只进参考分布。
     """
     if duck_con is None:
         sink.gaps.extend(
@@ -4236,11 +4405,13 @@ def _cutover_funnel(
             )
         )
         return
-    valuation = sink.face("funnel_valuation")
-    strategy = sink.face("strategy_query")
-    rows = funnel_mod.funnel_fixture_rows(conn, through_day=through_day)
-    cards = frozen_mod.frozen_decision_rows(conn, through_day=through_day)
+    # 窗内面常在：成员全在窗外时这两层也出（空），报告的层形状不随窗摆动
+    sink.face("funnel_valuation")
+    sink.face("strategy_query")
     started = time.perf_counter()
+    rows = funnel_mod.funnel_fixture_rows(conn, through_day=window.through_day)
+    cards = frozen_mod.frozen_decision_rows(conn, through_day=window.through_day)
+    moments: dict[tuple[str, int], str] = {}
     replayed: dict[tuple[str, int], funnel_mod.FunnelFixtureRow] = {}
     readers: dict[str, quote_evidence.QuoteReads] = {}
     for row in rows:
@@ -4250,7 +4421,10 @@ def _cutover_funnel(
             str(row["as_of"]),
         )
         key = cutover_recompute.key_of("funnel", business_date, fixture_id)
-        valuation.recorded[key] = _funnel_face_recorded(row)
+        moments[(business_date, fixture_id)] = as_of
+        face = sink.face_for("funnel_valuation", window.holds(business_date))
+        face.recorded[key] = _funnel_face_recorded(row)
+        face.times[key] = as_of
         reads = readers.get(as_of)
         if reads is None:
             reads = readers[as_of] = quote_evidence.bind_quote_reads(
@@ -4259,10 +4433,10 @@ def _cutover_funnel(
         try:
             again = funnel_mod.replay_fixture(conn, fixture_id, as_of, reads=reads)
         except Exception as exc:  # 单场重跑出错只点名这一场，不炸整份只读报告
-            valuation.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            face.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
             continue
         replayed[(business_date, fixture_id)] = again
-        valuation.recomputed[key] = _funnel_face_replayed(again)
+        face.recomputed[key] = _funnel_face_replayed(again)
     sink.details["funnel_valuation"] = {
         "rows": len(rows),
         "seconds": round(time.perf_counter() - started, 1),
@@ -4274,24 +4448,28 @@ def _cutover_funnel(
             str(card["selection_code"]),
         )
         key = cutover_recompute.key_of("frozen", business_date, fixture_id, sel)
-        strategy.recorded[key] = (
+        face = sink.face_for("strategy_query", window.holds(business_date))
+        face.recorded[key] = (
             card["decision"],
             card["reason_code"],
             card["value_proxy"],
             card["odds"],
             card["p_sharp"],
         )
+        face.times[key] = moments.get((business_date, fixture_id), "未知")
         again = replayed.get((business_date, fixture_id))
         if again is None:
-            strategy.reasons[key] = (
+            face.reasons[key] = (
                 "漏斗明细里没有这一场（重跑后流失/改期），估值输入无从按决策时刻重取"
+                if (business_date, fixture_id) not in moments
+                else "这一场的漏斗重跑出错，冻结卡的估值输入无从按决策时刻重取"
             )
             continue
         proxy = again.value_proxy.get(sel)
         decision, reason = frozen_mod.decision_from_valuation(
             again.loss_reason, again.level_reached, proxy
         )
-        strategy.recomputed[key] = (
+        face.recomputed[key] = (
             decision,
             reason,
             proxy,
@@ -4306,8 +4484,9 @@ def _auto_legs(
     """auto-v2 校准探针的成注腿：``(业务日, 锚)`` → ``{场|玩法: 腿}``。"""
     out: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for bet in bt_store.list_bets(conn, mode=BetMode.PAPER):
+        request = str(bet["client_request_id"] or "")
         # 请求键 ``auto-v2:{业务日}:{锚}:cal:{场}:{玩法}``——锚标签自带冒号，从 cal 段切
-        head, sep, _tail = str(bet["client_request_id"] or "").partition(":cal:")
+        head, sep, _tail = request.partition(":cal:")
         engine, _first, day_and_anchor = head.partition(":")
         business_date, colon, anchor = day_and_anchor.partition(":")
         if not sep or engine != probes.AUTO_V2 or not colon or not anchor:
@@ -4334,13 +4513,13 @@ def _occurred(detail: Mapping[str, Any]) -> dict[str, int]:
 
 
 def _cutover_auto(
-    conn: sqlite3.Connection, through_day: str, sink: _RecomputeSink
+    conn: sqlite3.Connection, window: _Window, sink: _RecomputeSink
 ) -> None:
     """策略查询层的 auto-v2 部分：按锚时点重跑候选面与选票（只读运行库，不落注）。"""
-    strategy = sink.face("strategy_query")
+    sink.face("strategy_query")  # 窗内面常在：没有锚也出这一层（空）
     legs = _auto_legs(conn)
     started = time.perf_counter()
-    rows = au.anchor_run_rows(conn, through_day=through_day)
+    rows = au.anchor_run_rows(conn, through_day=window.through_day)
     for row in rows:
         business_date, anchor, engine = (
             str(row["business_date"]),
@@ -4350,18 +4529,20 @@ def _cutover_auto(
         key = cutover_recompute.key_of("auto", business_date, anchor, engine)
         detail = _object_of(row["detail_json"])
         placed = legs.get((business_date, anchor), {})
-        strategy.recorded[key] = {
+        face = sink.face_for("strategy_query", window.holds(business_date))
+        face.recorded[key] = {
             "candidates": int(row["candidates"]),
             "excluded": _occurred(detail),
             "legs": placed,
         }
+        face.times[key] = str(row["ran_at"])
         if engine != probes.AUTO_V2:
-            strategy.reasons[key] = (
+            face.reasons[key] = (
                 f"已退役引擎（{engine}）的史行：查询实现已随引擎退役，不可重跑"
             )
             continue
         if detail.get("version_not_live"):
-            strategy.reasons[key] = (
+            face.reasons[key] = (
                 f"版本闸当时拒单（{row['zero_note']}）：未执行策略查询，"
                 + "闸状态无时点记录不可重放"
             )
@@ -4374,7 +4555,7 @@ def _cutover_auto(
                 ),
             )
         except Exception as exc:  # 这一锚重跑出错只点名，不炸整份只读报告
-            strategy.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            face.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
             continue
         picks = {
             f"{pick.fixture_id}|{pick.market_code}": {
@@ -4384,7 +4565,7 @@ def _cutover_auto(
             }
             for pick in replay.picks
         }
-        strategy.recomputed[key] = {
+        face.recomputed[key] = {
             "candidates": replay.candidates,
             "excluded": _occurred(replay.excluded),
             "legs": picks,
@@ -4392,7 +4573,7 @@ def _cutover_auto(
         unplaced = sorted(set(picks) - set(placed))
         if unplaced:
             # 成注与否是运行时刻的落注闸（官方性同比对/建注闸）定的，闸因没入账
-            strategy.reasons[key] = (
+            face.reasons[key] = (
                 f"落注闸在运行时刻判、闸因未入账：选票 {len(picks)} 注里"
                 + f" {len(unplaced)} 注没有成注记录（{unplaced[:5]}），不可重放"
             )
@@ -4404,30 +4585,30 @@ def _cutover_auto(
 
 def _isolated_recompute_layers(
     conn: sqlite3.Connection,
-    through_day: str,
     settings: Settings,
     store: CorpusStore,
     duck_con: duckdb.DuckDBPyConnection | None,
     work_dir: Path | None,
+    window: _Window,
     sink: _RecomputeSink,
 ) -> None:
     """
     接了语料侧才真算的五层：回测/折账、训练、漏斗估值、策略查询。
 
-    一层整体抛错只把这一层记成具名缺口（带错因）——期末报告是只读的，一层
-    出错不该让其余层的对账结果一起没了。
+    成员取观测窗内的（:class:`_Window`）；窗外的照常重跑但只进参考分布。一层
+    整体抛错只把这一层记成具名缺口（带错因）——期末报告是只读的，一层出错
+    不该让其余层的对账结果一起没了。
     """
     for gap_name, layer in (
         (
             "backtest",
-            lambda: _cutover_backtest(conn, settings, store, duck_con, work_dir, sink),
+            lambda: _cutover_backtest(
+                conn, settings, store, duck_con, work_dir, window, sink
+            ),
         ),
-        ("training", lambda: _cutover_training(conn, settings, work_dir, sink)),
-        (
-            "funnel_valuation",
-            lambda: _cutover_funnel(conn, through_day, duck_con, sink),
-        ),
-        ("strategy_query", lambda: _cutover_auto(conn, through_day, sink)),
+        ("training", lambda: _cutover_training(conn, settings, work_dir, window, sink)),
+        ("funnel_valuation", lambda: _cutover_funnel(conn, window, duck_con, sink)),
+        ("strategy_query", lambda: _cutover_auto(conn, window, sink)),
     ):
         try:
             layer()
@@ -4437,7 +4618,7 @@ def _isolated_recompute_layers(
             )
 
 
-def cutover_recompute_audit(
+def cutover_recompute_audit(  # noqa: PLR0913 期末报告入口：库/截至日/落盘/装配/重建报告/时钟/临时目录/窗/参考重跑
     conn: sqlite3.Connection,
     *,
     through_day: str,
@@ -4446,6 +4627,8 @@ def cutover_recompute_audit(
     identity_rebuild: Mapping[str, Any] | None = None,
     now: datetime | None = None,
     work_dir: Path | None = None,
+    window_start: str | None = None,
+    reference_rerun: bool = False,
 ) -> cutover_recompute.CutoverReport:
     """
     期末同输入隔离复算（只读；判据见 ``data/cutover_recompute``）。
@@ -4468,6 +4651,13 @@ def cutover_recompute_audit(
     - 漏斗估值：每行按决策时刻重取赔率与 p_sharp；策略查询：冻结卡由重取的
       估值重走规则、auto-v2 按锚时点重跑候选面与选票（只读，不落注）。
 
+    后三层（回测/训练/漏斗估值/策略查询）的成员取**观测窗内**的
+    （:func:`identity_ledger.observation_window_start`——切换当日的次日起；
+    ``window_start`` 不给则从语料树的日账推）。窗前的行是切换前的史，不是
+    本轮上线面的生产报告：照常重跑但只进 ``out_of_window`` 的参考分布，不比、
+    不计不符、不计无法复算、不拦结案。身份面保持累计（无状态全量重建）。
+    窗外的生产回测默认不重跑（只列条数），``reference_rerun`` 才整跑一次作参考。
+
     身份面的隔离全量重建走最近一份 ``identity-recompute`` 报告（``identity_rebuild``
     不给则读语料树里最近的一份）。``settings`` 给了才接研究库/语料侧——不给则
     依赖它们的层在 ``not_recomputed`` 具名。隔离重跑的临时文件（研究库备份、
@@ -4483,6 +4673,7 @@ def cutover_recompute_audit(
     store = CorpusStore(settings.corpus_root) if settings is not None else None
     sink = _RecomputeSink()
     duck_con: duckdb.DuckDBPyConnection | None = None
+    window = _Window(window_start, through_day, reference_rerun)
     try:
         inputs = _cutover_inputs(conn, store)
         degraded: list[str] = []
@@ -4506,18 +4697,35 @@ def cutover_recompute_audit(
         key_inputs.update(decision_inputs)
         if identity_rebuild is None and store is not None:
             identity_rebuild = identity_ledger.latest_recompute(store.root)
+        window_note = ""
         if settings is not None:
+            if window.start is None and store is not None:
+                window = _Window(
+                    identity_ledger.observation_window_start(store.root),
+                    through_day,
+                    reference_rerun,
+                )
             _isolated_recompute_layers(
                 conn,
-                through_day,
                 settings,
                 cast("CorpusStore", store),
                 duck_con,
                 work_dir,
+                window,
                 sink,
             )
+            if window.start is None:
+                window_note = (
+                    "window: 观测窗未起算（没有当前版本的日账），窗口内没有可复算的成员"
+                )
+            elif window.start > through_day:
+                window_note = (
+                    f"window: 截至日 {through_day} 早于观测窗首日 {window.start}"
+                    + "（切换当日单列），窗口内没有可复算的成员"
+                )
         gaps = [
             *(_CUTOVER_NOT_BOUND if settings is None else ()),
+            *((window_note,) if window_note else ()),
             *_cutover_identity_rebuild(
                 identity_rebuild, through_day, identity, degraded
             ),
@@ -4532,15 +4740,9 @@ def cutover_recompute_audit(
             cutover_recompute.drifted_inputs(key_inputs, current)
         )
         for name, face in sink.faces.items():
-            keys = face.recorded.keys() | face.recomputed.keys()
-            own = {key: reason for key, reason in drift_reasons.items() if key in keys}
-            for key, reason in own.items():
-                face.reasons.setdefault(key, reason)
-            if own and name in isolated_recompute.MODEL_LAYERS:
-                # 整次 run 读的是同一版输入：只在一侧出现的键同样不可比
-                same = next(iter(own.values()))
-                for key in keys:
-                    face.reasons.setdefault(key, same)
+            _apply_drift(
+                face, drift_reasons, run_level=name in isolated_recompute.MODEL_LAYERS
+            )
         report = cutover_recompute.build_report(
             through_day=through_day,
             generated_at=resolved_now.isoformat(timespec="seconds"),
@@ -4556,8 +4758,32 @@ def cutover_recompute_audit(
             not_recomputed=gaps,
             details={
                 **sink.details,
+                # 窗内成员按各自决策时刻的判定分布（给人看，不参与判定）
+                "by_decision_time": {
+                    name: cutover_recompute.tally(face.layer(name), face.times)
+                    for name, face in sink.faces.items()
+                    if face.times
+                },
                 "elapsed_seconds": round(time.perf_counter() - started, 1),
                 "peak_rss_mb": _peak_rss_mb(),
+            },
+            window={
+                "cutover_day": (
+                    identity_ledger.cutover_ledger_day(store.root)
+                    if store is not None
+                    else None
+                ),
+                "start": window.start,
+                "through_day": through_day,
+                "basis": "窗首日=首个当前版本日账业务日的次日（切换当日单列；规格 06）",
+            },
+            out_of_window={
+                **sink.counted_only,
+                **{
+                    name: cutover_recompute.tally(face.layer(name), face.times)
+                    for name, face in sink.out_faces.items()
+                    if face.times
+                },
             },
         )
     finally:
