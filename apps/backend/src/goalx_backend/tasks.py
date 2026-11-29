@@ -4211,13 +4211,6 @@ def _collect_backtest_faces(
             for name, version in rerun.inputs
         )
         sink.key_inputs.update(rerun.key_inputs)
-    else:
-        # 窗外参考：漂移只在这份参考分布里体现，不进报告的 drifted_inputs
-        reasons = cutover_recompute.reasons_from_drift(
-            cutover_recompute.drifted_inputs(rerun.key_inputs, dict(rerun.inputs))
-        )
-        for face in faces.values():
-            _apply_drift(face, reasons, run_level=True)
     moment = run_day or "未知"
     for layer, face in faces.items():
         if layer == isolated_recompute.LAYER_FOLDS and rerun.fold_ledger is not None:
@@ -4237,7 +4230,14 @@ def _collect_backtest_faces(
             dict.fromkeys(face.recorded.keys() | face.recomputed.keys(), moment)
         )
     if not in_window:
-        # 窗外参考重跑：两侧差异样例留在 details 里给人看（不进判定）
+        # 窗外参考：漂移只在这份参考分布里体现，不进报告的 drifted_inputs
+        # （键落进面之后才点名——先点名后落键等于没点）
+        reasons = cutover_recompute.reasons_from_drift(
+            cutover_recompute.drifted_inputs(rerun.key_inputs, dict(rerun.inputs))
+        )
+        for face in faces.values():
+            _apply_drift(face, reasons, run_level=True)
+        # 两侧差异样例留在 details 里给人看
         sink.details["backtest_reference"] = {
             layer: face.layer(layer).to_dict().get("drifted", {})
             for layer, face in faces.items()

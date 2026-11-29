@@ -1264,9 +1264,34 @@ def test_an_out_of_window_backtest_is_counted_not_rerun(
             members["predictions"], matched=members["predictions"]
         )
     }
-    # 参考重跑的两侧差异样例留在 details（同输入下没有差异）
-    assert reference.details["backtest_reference"]["backtest_predictions"] == {
-        "keys": members["predictions"],
-        "different": 0,
-        "sample": [],
+    # 参考重跑的两侧差异样例留在 details：同输入没有漂移，没有差异可列
+    assert reference.details["backtest_reference"]["backtest_predictions"] == {}
+    # gold 重建后参考重跑：漂移只体现为参考分布里的无法复算与差异样例，
+    # 不进 drifted_inputs
+    rows = league_rows(13)
+    rows[0]["home_goals"] += 1
+    with gold_env(rows) as (_face, _duck, store):
+        root = store.gold_path(GOLD_PROVIDER, GOLD_DATASET)
+        silver.write_dataset_meta(
+            root,
+            {
+                "gold_version": gold.GOLD_VERSION,
+                "built_at": "2026-12-20T00:00:00+00:00",
+                "rows": len(rows),
+                "maturity_today": "2026-12-20",
+                "input_digests": {"srct/fixture_universe": silver.dataset_digest(root)},
+            },
+        )
+        store.close()
+    drifted = _audit(settings, later=True, window_start=THROUGH, reference_rerun=True)
+    assert drifted.drifted_inputs == {}
+    assert drifted.out_of_window["backtest_run"] == {
+        detail["run_day"]: _tally(1, unresolvable=1)
     }
+    kept = drifted.details["backtest_reference"]
+    assert kept["backtest_run"]["different"] == 1
+    assert kept["backtest_predictions"]["keys"] > 0
+    assert kept["backtest_predictions"]["different"] >= 1
+    assert {"key", "recorded", "recomputed"} <= set(
+        kept["backtest_predictions"]["sample"][0]
+    )
