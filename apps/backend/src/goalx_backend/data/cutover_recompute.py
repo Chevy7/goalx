@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from goalx_backend.data.publications import NEW_KEY, READS_KEY
 
@@ -355,7 +355,8 @@ def _mapping(raw: object) -> dict[str, dict[str, Any]]:
     """落盘形里的嵌套对象（缺席/坏形=空 dict，不炸结案门）。"""
     if not isinstance(raw, dict):
         return {}
-    return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    pairs = cast("dict[object, object]", raw)
+    return {str(name): item for name, item in pairs.items() if isinstance(item, dict)}
 
 
 def _count(raw: object) -> int:
@@ -366,7 +367,9 @@ def _count(raw: object) -> int:
 def _strings(report: Mapping[str, Any], key: str) -> list[str]:
     """落盘形里的字符串清单（缺席/坏形=空清单）。"""
     raw = report.get(key)
-    return [str(item) for item in raw] if isinstance(raw, (list, tuple)) else []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(item) for item in cast("Sequence[object]", raw)]
 
 
 def build_report(  # noqa: PLR0913 装订入口面：成员/指纹/漂移/降级/缺口/细节各一
