@@ -18,7 +18,7 @@ import sqlite3
 import tempfile
 import time
 import zlib
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
@@ -75,6 +75,7 @@ from goalx_backend.data.ingest import (
     clubelo,
     fdhist,
     guardian,
+    jc,
     jc_silver,
     lottery_gov,
     news_pit,
@@ -628,6 +629,7 @@ def srct_remat_run(
             else publications.STATUS_BUILT
         )
     )
+    reads, new = _remat_counts(report)
     _record_publication(
         resolved,
         publications.SRCT_REMAT_DATASET,
@@ -638,6 +640,8 @@ def srct_remat_run(
             "built_at": report.built_at,
             "next_run_at": _next_run(_SRCT_REMAT_CRON),
         },
+        reads=reads,
+        new=new,
     )
     return asdict(report)
 
@@ -723,6 +727,8 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
     """
     resolved = settings if settings is not None else get_settings()
     try:
+        # 构建前盘上 Gold 的行数：新增计数的基线（构建会改写它，须在读段体之前取）
+        prior = _prior_gold_rows(resolved)
         result = _gold_rebuild_segments(settings=resolved)
     except Exception as exc:  # 构建器异常也留账：失败不得记成「没跑」
         _record_publication(
@@ -740,6 +746,7 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
         note = duck_note
     # 产物已重建即发布成功；段后让位（只是视图刷新被跳过）进 note，不改记让位
     built = "gold" in result
+    reads, new = _gold_counts(gold, prior)
     _record_publication(
         resolved,
         publications.GOLD_DATASET,
@@ -752,8 +759,46 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
             "next_run_at": _next_run(_GOLD_REBUILD_CRON),
         },
         backlog=_duck_backlog(resolved),
+        reads=reads,
+        new=new,
     )
     return result
+
+
+def _prior_gold_rows(resolved: Settings) -> tuple[bool, int | None]:
+    """
+    构建前盘上 Gold 的 ``(是否有 _meta 文件, 行数)``。
+
+    文件在而行数读不出（坏体/降级态的 ``_meta`` 没有 rows）=行数 ``None``——
+    与「盘上原本没有」分开，后者才谈得上「写出的行全是新增」。
+    """
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        path = store.gold_path(gold_reader.GOLD_PROVIDER, publications.GOLD_DATASET)
+        return path.joinpath("_meta.json").exists(), (
+            publications.io_count(gold_reader.read_gold_meta(store).get("rows"))
+        )
+    finally:
+        store.close()
+
+
+def _gold_counts(
+    gold: object, prior: tuple[bool, int | None]
+) -> tuple[int | None, int | None]:
+    """
+    Gold 一拍的读/新增计数：``(读入的全集行数, 相对构建前盘上行数的新增)``。
+
+    ``reads``取产出行数——构建器一场一行，``fixture_universe`` 读入多少行就写出
+    多少行（``gold.build_match_features`` 现行实现）。``new``=行数相对构建前盘上
+    那版的增量；盘上原本没有 ``_meta``（首次构建）即写出的行全是新增；盘上行数
+    读不出、或行数不增反减（输入回缩）记未知。
+    """
+    rows = publications.io_count(_gold_inputs(gold).get("gold_rows"))
+    if rows is None:
+        return None, None
+    existed, prior_rows = prior
+    new = rows if not existed else (None if prior_rows is None else rows - prior_rows)
+    return rows, new if new is not None and new >= 0 else None
 
 
 def _gold_inputs(gold: object) -> dict[str, object]:
@@ -774,7 +819,7 @@ def _duck_backlog(resolved: Settings) -> dict[str, object]:
         duck_con.close()
 
 
-def _record_publication(
+def _record_publication(  # noqa: PLR0913 读/新增计数是一对具名关键字，不并成元组
     resolved: Settings,
     dataset: str,
     *,
@@ -782,16 +827,45 @@ def _record_publication(
     note: str = "",
     inputs: dict[str, object] | None = None,
     backlog: dict[str, object] | None = None,
+    reads: int | None = None,
+    new: int | None = None,
 ) -> None:
-    """发布账落行（运行面库；独立短连接，不复用段体连接）。"""
+    """
+    发布账落行（运行面库；独立短连接，不复用段体连接）。
+
+    ``reads``/``new``=这一拍读了多少输入、产生了多少新增（非负整数；没读、
+    读不到或不适用一律不传——账上落 ``null``，日账据此标 ``reads_unknown``，
+    不拿 0 冒充「读到了零个」）。坏值降级成未知、不抛：计数出不了错把一次
+    已建成的发布变成任务失败。
+    """
     conn = connect(resolved.db_path)
     try:
         migrate(conn)
         publications.record_publication(
-            conn, dataset, status=status, note=note, inputs=inputs, backlog=backlog
+            conn,
+            dataset,
+            status=status,
+            note=note,
+            inputs={**publications.io_counts(reads, new), **(inputs or {})},
+            backlog=backlog,
         )
     finally:
         conn.close()
+
+
+def _remat_counts(report: srct_remat.RematReport) -> tuple[int | None, int | None]:
+    """
+    源T silver 增量物化一拍的读/新增计数：``(自水位起读到的新工件数, 新增行数)``。
+
+    ``reads``=各数据集自上次水位起的新工件数之和——增量物化这一拍真正取用的
+    输入（``skip``=零新工件，如实记 0；``busy``=没读，记未知；全量兜底同口径，
+    不计全量重读）。``new``：``skip``=零写入即 0；其余模式（增量/全量）报告里
+    只有重写行的总数、没有相对上一版的增量——如实记未知，不由总数反推。
+    """
+    if report.busy:
+        return None, None
+    reads = sum(report.new_raw.values())
+    return reads, 0 if report.mode == "skip" else None
 
 
 def _jc_silver_kickoff_degraded(reason: str) -> dict[str, object]:
@@ -879,6 +953,8 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
                         f"deferred_low_headroom: {headroom / 1024**3:.1f}GiB"
                     )
                 try:
+                    # 构建前盘上银层的事件行数：新增计数的基线（锁内读——构建会改写它）
+                    prior = _jc_silver_prior(store)
                     report, deferred = _segment_in_child_or_defer(
                         _jc_silver_worker, resolved, "jc_silver", {}
                     )
@@ -931,8 +1007,48 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
             "next_run_at": _next_run(_JC_SILVER_CRON),
         },
         backlog={"pending_match_counts": dict(silver_report.pending_match_counts)},
+        reads=silver_report.matches,
+        new=_jc_silver_new(silver_report, prior),
     )
     return payload
+
+
+def _jc_silver_events(meta: Mapping[str, object]) -> int | None:
+    """五玩法 Silver ``_meta`` 的总事件行数（各玩法事件数齐才加总；缺任一=None）。"""
+    total = 0
+    for play in jc.PLAYTYPES:
+        count = publications.io_count(meta.get(f"events_{play}"))
+        if count is None:
+            return None
+        total += count
+    return total
+
+
+def _jc_silver_prior(store: CorpusStore) -> tuple[bool, int | None]:
+    """构建前盘上五玩法 Silver 的 ``(是否有 _meta 文件, 事件行数)``。"""
+    root = store.silver_path(jc.JC_PROVIDER, publications.JC_SILVER_DATASET)
+    return root.joinpath("_meta.json").exists(), _jc_silver_events(
+        publications.dataset_meta(store, jc.JC_PROVIDER, publications.JC_SILVER_DATASET)
+    )
+
+
+def _jc_silver_new(
+    report: jc_silver.SilverJcSpReport, prior: tuple[bool, int | None]
+) -> int | None:
+    """
+    五玩法 Silver 一拍的新增：事件行数相对构建前盘上那版的增量。
+
+    盘上原本没有 ``_meta``（首次构建）即写出的行全是新增；盘上行数读不出、或
+    不增反减（latest 行被更短的收口行顶替）记未知——不取绝对值冒充新增。
+    """
+    total = sum(getattr(report, f"events_{play}") for play in jc.PLAYTYPES)
+    existed, prior_events = prior
+    new = (
+        total
+        if not existed
+        else (None if prior_events is None else total - prior_events)
+    )
+    return new if new is not None and new >= 0 else None
 
 
 def _gold_rebuild_segments(  # noqa: PLR0911 deferred 状态机：锁忙/三探/两段子进程硬死，线性分支即审计面
@@ -2564,8 +2680,8 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
         migrate(run_conn)  # 发布账表（v74）在位才落账
         try:
             official_finals = uniform.final_scores(run_conn)
-            build_report = jc_srct_identity.materialize_jc_srct_catalog(
-                rconn, store, duck_con, uniform_finals=official_finals
+            build_report, reads, new = _materialize_catalog(
+                rconn, store, duck_con, official_finals
             )
             evidence = mapping.verify_link_evidence(
                 run_conn, duck_con, official_finals=official_finals
@@ -2584,6 +2700,7 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
                 note=degraded or str(build_report.get("mode") or ""),
                 inputs={
                     **bridge_state,
+                    **publications.io_counts(reads, new),
                     "next_run_at": _next_run(_IDENTITY_RECONCILE_CRON),
                 },
                 backlog={
@@ -2644,6 +2761,47 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
         }
     finally:
         store.close()
+
+
+def _materialize_catalog(
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection,
+    official_finals: Mapping[int, tuple[int, int]],
+) -> tuple[dict[str, Any], int | None, int | None]:
+    """
+    物化目录身份面，并给出这一拍的读/新增计数 ``(报告, reads, new)``。
+
+    ``reads``=本拍从 Bronze 读到的官方 ID 数：物化报告 ``jc_rows.bronze_matches``
+    （latest-per-matchId 去重后的场数）。``noop`` 报告复读的是上次构建的 stats：
+    能 noop 是因为输入指纹相等——Bronze 锚（size:mtime）相同即同一份字节，本拍
+    读到的官方 ID 数与上次构建相同，所以取它；不另读一遍 Bronze 取数（那会混进
+    指纹判定之后才追加的行）。``new``：``noop``=零写入即 0；``build``=相对本拍
+    之前的面（构建整面重写，须在物化之前读），新增或 ``(sid, 状态, strict, 比分
+    核对, 确认时刻)`` 变了的行数。降级或报告里读不出=未知。
+    """
+    prior_face = jc_srct_identity.catalog_rows(rconn)
+    build_report = jc_srct_identity.materialize_jc_srct_catalog(
+        rconn, store, duck_con, uniform_finals=official_finals
+    )
+    mode = build_report.get("mode")
+    if mode not in ("noop", "build"):
+        return build_report, None, None
+    rows = build_report.get("jc_rows")
+    reads = (
+        publications.io_count(cast("Mapping[str, object]", rows).get("bronze_matches"))
+        if isinstance(rows, Mapping)
+        else None
+    )
+    if mode == "noop":
+        return build_report, reads, 0
+    face = jc_srct_identity.catalog_rows(rconn)
+    changed = sum(
+        1
+        for key in prior_face.keys() | face.keys()
+        if prior_face.get(key) != face.get(key)
+    )
+    return build_report, reads, changed
 
 
 def _record_hhad_publication(
@@ -2782,7 +2940,8 @@ def _runs_of_day(
     关键定拍的计划与实际证据：只认 append-only 的发布账/摘要行（漏跑具名）。
 
     有发布账的定拍把逐次尝试随账——只有让位/失败的那一拍不算跑过；夜班摘要
-    与赛果同步没有发布账，仍只看窗内有没有证据。
+    与赛果同步没有发布账，仍只看窗内有没有证据。每次尝试带上发布账里的读/新增
+    计数（约定前的旧行没有=未知），日账逐拍列出。
     """
     night = next(
         (
@@ -2792,8 +2951,11 @@ def _runs_of_day(
         ),
         None,
     )
-    attempts = {
-        name: publications.attempts_in_window(conn, dataset, start, end)
+    attempts: dict[str, list[identity_ledger.AttemptRow]] = {
+        name: [
+            (row["ran_at"], row["status"], row["reads"], row["new"])
+            for row in publications.attempt_details_in_window(conn, dataset, start, end)
+        ]
         for name, dataset in _PUBLICATION_RUNS
     }
     evidence: dict[str, str | None] = {

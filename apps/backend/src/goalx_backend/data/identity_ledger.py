@@ -13,6 +13,10 @@
   窗内）、且窗内至少一场走完「发现→锚前确认→同锚合格数据→正式完场」
   的真实新售生命周期；任一日不绿即从该日重新起算。
 
+日账 ``runs`` 段逐拍证明执行及产物（v4）：每个计划拍是一个实例（08:15 与
+13:15 是两拍），各列计划时刻、实际时刻、结果类别与读/新增计数——成功零新增
+须有读有证，读数未知的建成只记 ``built`` 并标 ``reads_unknown``。
+
 证据件路径沿用 ``identity_repair.batch5_observe_path``（读写同一出处）。
 """
 
@@ -30,7 +34,10 @@ from goalx_backend.data.publications import STATUS_BUILT, STATUS_FAILED
 #: 日账结构版本（口径变更时递增；旧版文件按不绿处理，不冒充可比）
 #: v3（quant-data-repair 票 06）：关键定拍按**结果**判——窗内只有让位/失败的那一拍
 #: 不算跑过（v2 只看有没有证据），生命周期四步各验时间窗
-LEDGER_VERSION = 3
+#: v4（quant-data-repair 票 06）：``runs`` 逐拍列出计划时刻、实际时刻、结果类别与
+#: 读/新增计数（成功零新增须有读有证）。v3 及更早的日账读口照常读回（不炸：
+#: 新增字段只有 v4 账才有，读旧账的读口不取它们），但按既有口径版本不对即不计绿
+LEDGER_VERSION = 4
 
 #: 关键定拍当天的结果（``runs_of_day`` 的 ``outcome``）
 RUN_SUCCESS = "success"  # 各计划拍都跑成（含零新增）
@@ -38,6 +45,19 @@ RUN_RECOVERED = "recovered"  # 早拍让位/失败，末拍建成——可核恢
 RUN_DEFERRED = "deferred"  # 末拍只有让位的尝试（少一拍）
 RUN_FAILED = "failed"  # 有失败的尝试、末拍没有建成（少一拍）
 RUN_MISSED = "missed"  # 末拍没有任何尝试，或不读结果的定拍无证据
+
+#: 结果类别（``category``：在 ``outcome`` 之上细分「成功零新增」有没有读数证据）
+RUN_SUCCESS_ZERO_NEW = "success_zero_new"  # 建成 ∧ 零新增 ∧ 有读
+RUN_BUILT_WITH_NEW = "built_with_new"  # 建成且新增 > 0
+RUN_BUILT = "built"  # 建成，但读数或新增未知（零新增/有读未证实）
+
+#: 一次发布尝试：``(ran_at, status)``，或带读/新增计数的
+#: ``(ran_at, status, reads, new)``（发布账 ``inputs`` 的 ``reads``/``new``）
+Attempt = tuple[str, str] | tuple[str, str, int | None, int | None]
+#: 尝试的规范形（计数未知=None）
+AttemptRow = tuple[str, str, int | None, int | None]
+#: 带计数形态的尝试元组长度
+_COUNTED_ATTEMPT = 4
 
 #: 必需日门（缺任一键=日报不完整，不计通过）
 REQUIRED_GATES = (
@@ -355,9 +375,16 @@ def planned_ticks(cron: str, start: str, end: str) -> list[str] | None:
         now = datetime.fromisoformat(moment)
 
 
-def _slot_outcome(history: Sequence[tuple[str, str]]) -> str:
+def _attempt(item: Attempt) -> AttemptRow:
+    """发布尝试的规范形（4 元组；不带计数的旧 2 元组=计数未知）。"""
+    if len(item) == _COUNTED_ATTEMPT:
+        return item
+    return (item[0], item[1], None, None)
+
+
+def _slot_outcome(history: Sequence[AttemptRow]) -> str:
     """一段尝试的结果：建成优先，其次失败，再次让位；没有尝试=漏跑。"""
-    statuses = {status for _at, status in history}
+    statuses = {status for _at, status, _reads, _new in history}
     if STATUS_BUILT in statuses:
         return STATUS_BUILT
     if STATUS_FAILED in statuses:
@@ -366,22 +393,69 @@ def _slot_outcome(history: Sequence[tuple[str, str]]) -> str:
 
 
 def _slots(
-    history: Sequence[tuple[str, str]], ticks: Sequence[str]
-) -> list[list[tuple[str, str]]]:
+    history: Sequence[AttemptRow], ticks: Sequence[str]
+) -> list[list[AttemptRow]]:
     """逐计划拍的尝试：第 i 拍=[tick_i, tick_{i+1})，末拍到窗口结束。"""
     return [
         [
-            (at, status)
-            for at, status in history
-            if tick <= at and (i + 1 == len(ticks) or at < ticks[i + 1])
+            attempt
+            for attempt in history
+            if tick <= attempt[0] and (i + 1 == len(ticks) or attempt[0] < ticks[i + 1])
         ]
         for i, tick in enumerate(ticks)
     ]
 
 
-def _run_outcome(
-    history: Sequence[tuple[str, str]], ticks: Sequence[str] | None
-) -> str:
+def _total(values: Sequence[int | None]) -> int | None:
+    """非负整数求和；含未知（``None``）即未知。"""
+    total = 0
+    for value in values:
+        if value is None:
+            return None
+        total += value
+    return total
+
+
+def _slot_counts(history: Sequence[AttemptRow]) -> tuple[int | None, int | None]:
+    """
+    一段尝试读到/新增的合计 ``(reads, new)``：只算**建成**的尝试（让位/失败没产出）。
+
+    没有建成的尝试=都是 ``None``；各计数独立判未知——任一建成尝试缺某个数，
+    该数即未知（不在部分已知上加出个偏小的数）。
+    """
+    built = [
+        (reads, new) for _at, status, reads, new in history if status == STATUS_BUILT
+    ]
+    if not built:
+        return None, None
+    return _total([reads for reads, _new in built]), _total(
+        [new for _reads, new in built]
+    )
+
+
+def reads_unknown(reads: int | None) -> bool:
+    """没有「有读」的证据：读数未知或为 0（建成的那一拍不能据此算成功零新增）。"""
+    return reads is None or reads <= 0
+
+
+def tick_category(outcome: str, reads: int | None, new: int | None) -> str:
+    """
+    一拍的结果类别（词表见 :data:`RUN_SUCCESS_ZERO_NEW` 起）。
+
+    只有建成才细分：新增 > 0=``built_with_new``；零新增且有读=``success_zero_new``；
+    其余建成（新增未知，或零新增而读数未知/为 0）=``built``——证据不足就只说建成，
+    不冒充「有读的零新增」。让位/失败/漏跑原样返回。
+    """
+    if outcome != STATUS_BUILT:
+        return outcome
+    if new is not None and new > 0:
+        return RUN_BUILT_WITH_NEW
+    if new == 0 and not reads_unknown(reads):
+        return RUN_SUCCESS_ZERO_NEW
+    return RUN_BUILT
+
+
+def _run_outcome(history: Sequence[AttemptRow], ticks: Sequence[str] | None) -> str:
     """
     关键定拍当天的结果（词表见 :data:`RUN_SUCCESS` 起）。
 
@@ -395,13 +469,13 @@ def _run_outcome(
         return RUN_MISSED
     if not ticks:
         first_built = next(
-            (i for i, (_at, status) in enumerate(history) if status == STATUS_BUILT),
+            (i for i, attempt in enumerate(history) if attempt[1] == STATUS_BUILT),
             None,
         )
         if first_built is None:
             return (
                 RUN_FAILED
-                if any(status == STATUS_FAILED for _a, status in history)
+                if any(attempt[1] == STATUS_FAILED for attempt in history)
                 else RUN_DEFERRED
             )
         return RUN_RECOVERED if first_built > 0 else RUN_SUCCESS
@@ -410,7 +484,7 @@ def _run_outcome(
     if outcomes[-1] != STATUS_BUILT:
         return outcomes[-1]
     trouble = any(outcome != STATUS_BUILT for outcome in outcomes[:-1]) or any(
-        status != STATUS_BUILT for _at, status in slots[-1]
+        attempt[1] != STATUS_BUILT for attempt in slots[-1]
     )
     return RUN_RECOVERED if trouble else RUN_SUCCESS
 
@@ -421,7 +495,7 @@ def runs_of_day(
     day: str,
     start: str,
     end: str,
-    attempts: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    attempts: Mapping[str, Sequence[Attempt]] | None = None,
 ) -> dict[str, Any]:
     """
     关键定拍的计划与实际证据：逐项列窗口内最近证据时刻；漏跑具名。
@@ -430,20 +504,28 @@ def runs_of_day(
     ``None``=没有任何记录）。**不读会被下一拍覆盖的最新状态戳**——08:50
     封账时它已是当天早上的那一拍，会把每天都误报成漏跑。
 
-    ``attempts``=各定拍窗内的逐次发布尝试 ``(时刻, status)``（发布账行）。
-    给了就按**结果**判（quant-data-repair 票 06，复审 Spec P1）：``ran`` 只表示
-    窗内有证据；``succeeded``=跑成了（判据见 :func:`_run_outcome`——只有让位/
-    失败的尝试不算跑过；两个计划拍是两个实例，末拍没跑成且当天没有更晚的
-    建成补上=少一拍；``ticks`` 逐拍列出各自的结果）。没给（不读结果的定拍，
-    如夜班摘要）沿用 ``ran``。
+    ``attempts``=各定拍窗内的逐次发布尝试。给了就按**结果**判
+    （quant-data-repair 票 06，复审 Spec P1）：``ran`` 只表示窗内有证据；
+    ``succeeded``=跑成了（判据见 :func:`_run_outcome`——只有让位/失败的尝试不算
+    跑过；两个计划拍是两个实例，末拍没跑成且当天没有更晚的建成补上=少一拍）。
+    没给（不读结果的定拍，如夜班摘要）沿用 ``ran``。
+
+    逐拍证明执行及产物（v4）：尝试是 ``(时刻, status)`` 或带计数的
+    ``(时刻, status, reads, new)``——``reads``/``new`` 是这一拍读了多少输入、
+    产生多少新增（发布账 ``inputs``，未知=``None``）。每个计划拍在 ``ticks`` 里
+    列 ``at``（计划时刻）、``ran_at``（实际时刻）、``outcome``、``category``
+    （:func:`tick_category`）、``reads``、``new``、``reads_unknown``；定拍行上的
+    同名计数是各建成尝试的合计。``reads_unknown`` 只对有发布账的定拍有意义
+    （没读、读数未知或为 0 都算），无发布账的定拍=``None``（不适用）。绿/非绿
+    判定不因计数改变：读数未知的建成仍算跑成，只是类别停在 ``built``。
     """
     rows: list[dict[str, Any]] = []
     for name, cron in REQUIRED_RUNS:
         last = evidence.get(name)
         ran = last is not None and start <= last < end
         # 没列进 attempts 的定拍（夜班摘要、赛果同步没有发布账）仍只看证据
-        history = (
-            sorted(attempts[name])
+        history: list[AttemptRow] | None = (
+            sorted((_attempt(item) for item in attempts[name]), key=lambda a: a[0])
             if attempts is not None and name in attempts
             else None
         )
@@ -456,6 +538,7 @@ def runs_of_day(
             outcome: str = "ran" if ran else RUN_MISSED
         else:
             outcome = _run_outcome(history, ticks)
+        reads, new = (None, None) if history is None else _slot_counts(history)
         rows.append(
             {
                 "task": name,
@@ -464,11 +547,18 @@ def runs_of_day(
                 "last_evidence_at": last if ran else None,
                 "ran": ran,
                 "attempts": [
-                    {"ran_at": at, "status": status} for at, status in history or ()
+                    {"ran_at": at, "status": status, "reads": r, "new": n}
+                    for at, status, r, n in history or ()
                 ],
                 "ticks": _tick_rows(history or (), ticks),
                 "outcome": outcome,
                 "succeeded": outcome not in (RUN_MISSED, RUN_DEFERRED, RUN_FAILED),
+                "category": (
+                    outcome if history is None else _run_category(outcome, history)
+                ),
+                "reads": reads,
+                "new": new,
+                "reads_unknown": None if history is None else reads_unknown(reads),
             }
         )
     return {
@@ -479,16 +569,42 @@ def runs_of_day(
     }
 
 
+def _run_category(outcome: str, history: Sequence[AttemptRow]) -> str:
+    """定拍当天的结果类别：恢复/让位/失败/漏跑沿用结果；跑成的那天按合计计数细分。"""
+    if outcome != RUN_SUCCESS:
+        return outcome
+    reads, new = _slot_counts(history)
+    return tick_category(STATUS_BUILT, reads, new)
+
+
 def _tick_rows(
-    history: Sequence[tuple[str, str]], ticks: Sequence[str] | None
-) -> list[dict[str, str]]:
-    """逐计划拍的结果（``{at, outcome}``，升序；逐拍不可判=空表）。"""
+    history: Sequence[AttemptRow], ticks: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """
+    逐计划拍的结果（升序；逐拍不可判=空表）。
+
+    ``ran_at``=该拍实际跑的时刻：建成的那次（多次建成取最后一次，盘上是它的产物），
+    没建成取最后一次尝试，没有尝试=``None``。
+    """
     if not ticks:
         return []
-    return [
-        {"at": tick, "outcome": _slot_outcome(slot)}
-        for tick, slot in zip(ticks, _slots(history, ticks), strict=True)
-    ]
+    rows: list[dict[str, Any]] = []
+    for tick, slot in zip(ticks, _slots(history, ticks), strict=True):
+        outcome = _slot_outcome(slot)
+        reads, new = _slot_counts(slot)
+        built_at = [at for at, status, _r, _n in slot if status == STATUS_BUILT]
+        rows.append(
+            {
+                "at": tick,
+                "ran_at": (built_at[-1] if built_at else slot[-1][0]) if slot else None,
+                "outcome": outcome,
+                "category": tick_category(outcome, reads, new),
+                "reads": reads,
+                "new": new,
+                "reads_unknown": reads_unknown(reads),
+            }
+        )
+    return rows
 
 
 def ledger_ids(

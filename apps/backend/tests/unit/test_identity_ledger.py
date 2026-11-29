@@ -1407,3 +1407,277 @@ def test_read_only_recompute_leaves_an_absent_corpus_root_without_a_checkpoint(
     assert "run_face: live_rows unavailable" in report["degraded"]
     assert not (settings.corpus_root / "checkpoint.db").exists()
     assert [p.name for p in settings.corpus_root.iterdir()] == ["reports"]
+
+
+# ---------------------------------------------------------------------------
+# 票 06（v4）：逐拍读/新增计数——成功零新增须有读有证
+# ---------------------------------------------------------------------------
+
+
+def _run_row(runs: dict[str, Any], task: str) -> dict[str, Any]:
+    """日账 runs 段里某个定拍的那一行。"""
+    (row,) = [row for row in runs["runs"] if row["task"] == task]
+    return row
+
+
+IDENTITY_EARLY, IDENTITY_FINAL = (
+    "2026-11-25T00:18:00+00:00",
+    "2026-11-25T05:18:00+00:00",
+)
+
+
+def test_success_zero_new_requires_a_positive_read_count() -> None:
+    """成功零新增=建成 ∧ 零新增 ∧ 有读。建成而读数未知或新增未知的只记 built；绿/非绿
+    判定不因计数改变（读数未知的建成仍算跑成）。"""
+    runs = identity_ledger.runs_of_day(
+        evidence={},
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={
+            "identity-reconcile": [
+                (IDENTITY_EARLY, "built", 74_207, 0),
+                (IDENTITY_FINAL, "built", 74_207, 0),
+            ],
+            "srct-remat": [("2026-11-25T00:11:00+00:00", "built", 12, None)],
+            "gold-rebuild": [("2026-11-25T00:45:00+00:00", "built", None, 0)],
+            "jc-silver-rebuild": [("2026-11-25T03:40:00+00:00", "built", 72_207, 153)],
+        },
+    )
+    reconcile = _run_row(runs, "identity-reconcile")
+    assert (reconcile["outcome"], reconcile["succeeded"], reconcile["category"]) == (
+        "success",
+        True,
+        "success_zero_new",
+    )
+    assert (reconcile["reads"], reconcile["new"], reconcile["reads_unknown"]) == (
+        148_414,  # 两拍各读 74,207
+        0,
+        False,
+    )
+    assert [t["category"] for t in reconcile["ticks"]] == [
+        "success_zero_new",
+        "success_zero_new",
+    ]
+    assert reconcile["attempts"] == [
+        {"ran_at": IDENTITY_EARLY, "status": "built", "reads": 74_207, "new": 0},
+        {"ran_at": IDENTITY_FINAL, "status": "built", "reads": 74_207, "new": 0},
+    ]
+    # remat 增量：读到了新工件、新增行数未知——只说建成（不猜零新增），读数不是问题
+    remat = _run_row(runs, "srct-remat")
+    assert (remat["category"], remat["new"], remat["reads_unknown"]) == (
+        "built",
+        None,
+        False,
+    )
+    # 建成而读数未知（账上 null）：标 reads_unknown，不冒充「有读的零新增」
+    unknown = _run_row(runs, "gold-rebuild")
+    assert (unknown["outcome"], unknown["succeeded"], unknown["category"]) == (
+        "success",
+        True,
+        "built",
+    )
+    assert unknown["reads_unknown"] is True
+    assert "gold-rebuild" not in runs["missed"]  # 判定不变：读数未知照样算跑成
+    silver = _run_row(runs, "jc-silver-rebuild")
+    assert (silver["category"], silver["reads"], silver["new"]) == (
+        "built_with_new",
+        72_207,
+        153,
+    )
+
+
+def test_zero_read_count_is_not_evidence_of_a_read() -> None:
+    """读数为 0（如 remat 零新工件）不是「有读」：建成而零新增也只记 built。"""
+    runs = identity_ledger.runs_of_day(
+        evidence={},
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={"srct-remat": [("2026-11-25T00:11:00+00:00", "built", 0, 0)]},
+    )
+    row = _run_row(runs, "srct-remat")
+    assert (row["outcome"], row["category"], row["reads_unknown"]) == (
+        "success",
+        "built",
+        True,
+    )
+
+
+def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
+    """日账 runs 段逐拍列出：计划时刻、实际 ran_at、结果类别、读/新增计数。
+    另有 reads_unknown；两个计划拍是两个实例；没跑的拍 ran_at 为空；没建成的拍取最后
+    一次尝试的时刻；无发布账的定拍（夜班摘要）读数不适用（None）。"""
+    runs = identity_ledger.runs_of_day(
+        evidence={"srct-night": "2026-11-24T17:01:00+00:00"},
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={
+            "identity-reconcile": [
+                ("2026-11-25T00:16:00+00:00", "deferred", None, None),
+                ("2026-11-25T00:18:00+00:00", "built", 10, 3),
+                (IDENTITY_FINAL, "built", 10, 0),
+            ],
+            "gold-rebuild": [
+                ("2026-11-25T00:45:00+00:00", "failed", None, None),
+                ("2026-11-25T00:47:00+00:00", "deferred", None, None),
+            ],
+            "srct-remat": [],  # 当天没有任何尝试
+        },
+    )
+    reconcile = _run_row(runs, "identity-reconcile")
+    assert reconcile["ticks"] == [
+        {
+            "at": "2026-11-25T00:15:00+00:00",
+            "ran_at": "2026-11-25T00:18:00+00:00",  # 建成的那次（让位的不算）
+            "outcome": "built",
+            "category": "built_with_new",
+            "reads": 10,
+            "new": 3,
+            "reads_unknown": False,
+        },
+        {
+            "at": "2026-11-25T05:15:00+00:00",
+            "ran_at": IDENTITY_FINAL,
+            "outcome": "built",
+            "category": "success_zero_new",
+            "reads": 10,
+            "new": 0,
+            "reads_unknown": False,
+        },
+    ]
+    assert (reconcile["category"], reconcile["reads"], reconcile["new"]) == (
+        "built_with_new",  # 两拍合计新增 3
+        20,
+        3,
+    )
+    gold = _run_row(runs, "gold-rebuild")
+    (tick,) = gold["ticks"]
+    assert tick == {
+        "at": "2026-11-25T00:40:00+00:00",
+        "ran_at": "2026-11-25T00:47:00+00:00",  # 最后一次尝试
+        "outcome": "failed",  # 同拍先失败后让位：失败优先（既有判据）
+        "category": "failed",
+        "reads": None,
+        "new": None,
+        "reads_unknown": True,
+    }
+    assert (gold["outcome"], gold["category"], gold["succeeded"]) == (
+        "failed",
+        "failed",
+        False,
+    )
+    (missed,) = _run_row(runs, "srct-remat")["ticks"]
+    assert missed == {
+        "at": "2026-11-25T00:10:00+00:00",
+        "ran_at": None,
+        "outcome": "missed",
+        "category": "missed",
+        "reads": None,
+        "new": None,
+        "reads_unknown": True,
+    }
+    night = _run_row(runs, "srct-night")
+    assert (night["category"], night["reads_unknown"]) == ("ran", None)
+
+
+def test_recovered_run_keeps_its_category_and_names_the_recovering_tick() -> None:
+    """可核恢复：早拍失败、末拍建成——定拍类别仍是 recovered；末拍自己带读/新增。"""
+    runs = identity_ledger.runs_of_day(
+        evidence={},
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={
+            "identity-reconcile": [
+                ("2026-11-25T00:16:00+00:00", "failed"),
+                (IDENTITY_FINAL, "built", 5, 0),
+            ]
+        },
+    )
+    row = _run_row(runs, "identity-reconcile")
+    assert (row["outcome"], row["category"], row["succeeded"]) == (
+        "recovered",
+        "recovered",
+        True,
+    )
+    assert [t["category"] for t in row["ticks"]] == ["failed", "success_zero_new"]
+    assert (row["reads"], row["new"]) == (5, 0)
+
+
+def test_ledger_evidence_writes_per_tick_counts(tmp_path: Path) -> None:
+    """装订成日账：schema_version=4，runs 段逐拍计数落盘后原样读回（观测面的落盘
+    口径）。"""
+    runs = identity_ledger.runs_of_day(
+        evidence={},
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={"srct-remat": [("2026-11-25T00:11:00+00:00", "built", 12, 0)]},
+    )
+    evidence = identity_ledger.ledger_evidence(
+        _facts(runs=runs),
+        [],
+        day=DAY,
+        now=NOW,
+        store_root=tmp_path,
+        pending_cron=SILVER_CRON,
+    )
+    assert evidence["schema_version"] == identity_ledger.LEDGER_VERSION == 4
+    path = identity_ledger.batch5_observe_path(tmp_path, DAY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(evidence, ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    back = identity_ledger.read_ledger(tmp_path, DAY)
+    assert back is not None
+    remat = _run_row(back["runs"], "srct-remat")
+    assert (remat["category"], remat["reads"], remat["new"]) == (
+        "success_zero_new",
+        12,
+        0,
+    )
+    (tick,) = remat["ticks"]
+    assert (tick["at"], tick["ran_at"], tick["category"]) == (
+        "2026-11-25T00:10:00+00:00",
+        "2026-11-25T00:11:00+00:00",
+        "success_zero_new",
+    )
+
+
+def test_v3_ledger_reads_back_without_crashing(tmp_path: Path) -> None:
+    """v4 起 runs 逐拍带计数：v3 旧账照样读回、不炸（读口不取新字段）。按既有口径版本
+    不对即不计绿——结案窗从首个 v4 日重起，不拿没有读数证据的旧账冒充可比。"""
+    root = tmp_path / "corpus"
+    v3 = _green_ledger(
+        "2026-11-24",
+        schema_version=3,
+        runs={
+            "runs": [
+                {
+                    "task": "srct-remat",
+                    "outcome": "success",
+                    "succeeded": True,
+                    "attempts": [
+                        {"ran_at": "2026-11-24T00:11:00+00:00", "status": "built"}
+                    ],
+                    "ticks": [{"at": "2026-11-24T00:10:00+00:00", "outcome": "built"}],
+                }
+            ],
+            "missed": [],
+        },
+    )
+    _write_ledger(root, "2026-11-24", v3)
+    read = identity_ledger.read_ledger(root, "2026-11-24")
+    assert read is not None
+    assert read["schema_version"] == 3
+    assert identity_ledger.ledger_problems(read) == ["schema_version=3!=4"]
+    _write_ledger(root, DAY, _green_ledger(DAY))
+    window = identity_ledger.closure_window(root, DAY)
+    assert window["green_days"] == [DAY]  # v3 那天不计绿
+    assert window["restarts"] == [
+        {"day": "2026-11-24", "reasons": ["schema_version=3!=4"]}
+    ]
+    assert window["closure_ready"] is False

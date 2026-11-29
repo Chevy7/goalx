@@ -19,7 +19,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb, mapping, publications, silver
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import jc, jc_silver, srct, srct_silver
+from goalx_backend.data.ingest import jc, jc_silver, srct, srct_remat, srct_silver
 from goalx_backend.db import connect, migrate
 from goalx_backend.models import Tier
 
@@ -554,8 +554,16 @@ class _JcSilverEnv:
             conn.close()
 
 
-def _built_row(anchor: str) -> tuple[str, str, str, str, str]:
-    """覆写健康时定拍的发布账行（逐字段）。"""
+#: 定拍读到的那一场（夹具只有一场 JC MatchCode）——发布账 ``reads`` 的期望值
+_JC_READS = 1
+
+
+def _built_row(anchor: str, *, new: int) -> tuple[str, str, str, str, str]:
+    """覆写健康时定拍的发布账行（逐字段）。
+
+    ``new``=事件行数相对盘上那版的增量（票 06 逐拍计数）：首次构建=写出的行全是
+    新增；同输入重建=零新增且有读。
+    """
     return (
         publications.JC_SILVER_DATASET,
         publications.STATUS_BUILT,
@@ -565,6 +573,8 @@ def _built_row(anchor: str) -> tuple[str, str, str, str, str]:
                 "built_at": _T_JC,
                 "bronze_anchor": anchor,
                 "next_run_at": f"next:{tasks._JC_SILVER_CRON}",
+                "reads": _JC_READS,
+                "new": new,
             },
             sort_keys=True,
         ),
@@ -575,12 +585,20 @@ def _built_row(anchor: str) -> tuple[str, str, str, str, str]:
 
 
 def _deferred_row(note: str) -> tuple[str, str, str, str, str]:
-    """让位一拍的发布账行（逐字段；积压恒是 JSON 串，没积压即 ``{}``）。"""
+    """让位一拍的发布账行（逐字段；积压恒是 JSON 串，没积压即 ``{}``；
+    没读=读/新增计数皆 null，不写 0 冒充）。"""
     return (
         publications.JC_SILVER_DATASET,
         publications.STATUS_DEFERRED,
         note,
-        json.dumps({"next_run_at": f"next:{tasks._JC_SILVER_CRON}"}, sort_keys=True),
+        json.dumps(
+            {
+                "next_run_at": f"next:{tasks._JC_SILVER_CRON}",
+                "reads": None,
+                "new": None,
+            },
+            sort_keys=True,
+        ),
         "{}",
     )
 
@@ -603,7 +621,8 @@ def test_jc_silver_rebuild_with_healthy_overrides_publishes_as_before(
     reference_parquet, reference_meta = env.reference_build({_JC_MATCH_ID: _KICKOFF_MS})
     assert env.artifacts()["data.parquet"] == reference_parquet
     assert env.meta() == {**reference_meta, "bronze_anchor": anchor}
-    assert env.ledger() == [_built_row(anchor)]
+    # 首次构建：盘上原本没有银层，写出的一场 2 条事件全是新增
+    assert env.ledger() == [_built_row(anchor, new=2)]
     silver_file = env.store.silver_path(jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET)
     kickoffs = pq.read_table(silver_file / "data.parquet").column("kickoff").to_pylist()
     assert {int(moment.timestamp() * 1000) for moment in kickoffs} == {_KICKOFF_MS}
@@ -631,7 +650,8 @@ def test_jc_silver_rebuild_defers_when_the_universe_reads_empty(
     env.write_universe([_UNIVERSE_ROW])
     tasks.jc_silver_rebuild(settings=env.settings)
     anchor = env.store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
-    assert env.ledger()[-2:] == [_deferred_row(note), _built_row(anchor)]
+    # 同输入重建：读到 1 场、事件行数没变=成功零新增（有读有证）
+    assert env.ledger()[-2:] == [_deferred_row(note), _built_row(anchor, new=0)]
     assert env.artifacts() == good
 
 
@@ -824,3 +844,160 @@ def test_supply_chain_report_carries_the_jc_silver_degradation_mark(
     assert "kickoff_overrides_degraded" not in healthy
     assert degraded.pop("kickoff_overrides_degraded") == mapping.BRIDGE_UNAVAILABLE
     assert degraded == healthy  # 读口只是带出这一键，别的不动
+
+
+# ---------------------------------------------------------------------------
+# 票 06：发布账的读/新增计数（逐拍证明执行及产物）
+# ---------------------------------------------------------------------------
+
+_START, _END = "2026-11-24T16:00:00+00:00", "2026-11-25T16:00:00+00:00"
+
+
+def test_io_count_only_accepts_non_negative_integers() -> None:
+    """读/新增计数只认非负整数；None/负数/布尔/字符串一律未知——0 只留给「确实是零」。"""
+    assert publications.io_count(0) == 0
+    assert publications.io_count(74_207) == 74_207
+    for bad in (None, -1, True, "12", 1.5):
+        assert publications.io_count(bad) is None
+    assert publications.io_counts(True, -3) == {"reads": None, "new": None}
+
+
+def test_attempt_details_carry_counts_and_read_older_rows_as_unknown() -> None:
+    """逐次发布尝试带上读/新增计数；约定前的旧行没有这两键=未知（不读成 0）。"""
+    conn = connect(":memory:")
+    migrate(conn)
+    try:
+        publications.record_publication(  # 约定前的旧行
+            conn,
+            publications.GOLD_DATASET,
+            status="built",
+            ran_at="2026-11-25T00:45:00+00:00",
+            inputs={"gold_rows": 49359},
+        )
+        publications.record_publication(
+            conn,
+            publications.GOLD_DATASET,
+            status="built",
+            ran_at="2026-11-25T00:46:00+00:00",
+            inputs={"reads": 49359, "new": 59},
+        )
+        rows = publications.attempt_details_in_window(
+            conn, publications.GOLD_DATASET, _START, _END
+        )
+        assert rows == [
+            {
+                "ran_at": "2026-11-25T00:45:00+00:00",
+                "status": "built",
+                "reads": None,
+                "new": None,
+            },
+            {
+                "ran_at": "2026-11-25T00:46:00+00:00",
+                "status": "built",
+                "reads": 49359,
+                "new": 59,
+            },
+        ]
+        assert publications.attempts_in_window(
+            conn, publications.GOLD_DATASET, _START, _END
+        ) == [
+            ("2026-11-25T00:45:00+00:00", "built"),
+            ("2026-11-25T00:46:00+00:00", "built"),
+        ]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("mode", "busy", "new_raw", "expected"),
+    [
+        ("skip", "", {}, (0, 0)),  # 零新工件：读到 0、零写入
+        ("incremental", "", {"day": 2, "odds_1x2": 3}, (5, None)),  # 新增行数无现成统计
+        ("full", "", {"day": 1}, (1, None)),
+        ("deferred", "", {"day": 1}, (1, None)),
+        ("degraded", "", {"day": 1}, (1, None)),
+        ("skip", "held by remat", {"day": 4}, (None, None)),  # 锁被占：没读
+    ],
+)
+def test_remat_publication_counts_new_artifacts_read(
+    tmp_path, monkeypatch, mode, busy, new_raw, expected
+) -> None:
+    """remat 的 reads=自水位起读到的新工件数（skip 如实记 0；锁被占没读=未知）；
+    new 只在 skip（零写入）时有据，其余模式报告里没有相对上一版的增量=未知。"""
+    settings = Settings(db_path=tmp_path / "run.db", corpus_root=tmp_path / "corpus")
+    monkeypatch.setattr(
+        tasks.srct_remat,
+        "run_remat",
+        lambda store, full: srct_remat.RematReport(
+            mode=mode, busy=busy, new_raw=new_raw
+        ),
+    )
+    tasks.srct_remat_run(settings=settings)
+    row = _latest(settings, publications.SRCT_REMAT_DATASET)
+    assert (row["inputs"]["reads"], row["inputs"]["new"]) == expected
+
+
+def _write_gold_meta(root_corpus: Path, meta: object) -> None:
+    root = CorpusStore(root_corpus).gold_path("goalx", publications.GOLD_DATASET)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "_meta.json").write_text(
+        meta if isinstance(meta, str) else json.dumps(meta), encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    ("prior", "expected"),
+    [
+        (None, (49359, 49359)),  # 盘上原本没有：写出的行全是新增
+        ({"rows": 49300}, (49359, 59)),  # 相对盘上那版新增 59 行
+        ({"gold_version": "x"}, (49359, None)),  # 盘上行数读不出：未知
+        ("{broken", (49359, None)),
+        ({"rows": 49400}, (49359, None)),  # 行数回缩：不取绝对值冒充新增
+    ],
+)
+def test_gold_publication_counts_rows_read_and_new_rows(
+    tmp_path, monkeypatch, prior, expected
+) -> None:
+    """Gold 的 reads=读入的全集行数（一场一行=产出行数）；new=相对构建前盘上行数的
+    增量，基线须在构建改写它之前读。"""
+    settings = Settings(db_path=tmp_path / "run.db", corpus_root=tmp_path / "corpus")
+    if prior is not None:
+        _write_gold_meta(settings.corpus_root, prior)
+    monkeypatch.setattr(
+        tasks,
+        "_gold_rebuild_segments",
+        lambda *, settings: {
+            "market": {},
+            "gold": {"built_at": "2026-11-27T01:00:00+00:00", "rows": 49359},
+        },
+    )
+    monkeypatch.setattr(tasks, "_duck_backlog", lambda resolved: {})
+    tasks.gold_rebuild(settings=settings)
+    row = _latest(settings, publications.GOLD_DATASET)
+    assert (row["status"], row["inputs"]["reads"], row["inputs"]["new"]) == (
+        "built",
+        *expected,
+    )
+
+
+def test_jc_silver_new_is_unknown_when_the_prior_meta_has_no_event_counts(
+    tmp_path, monkeypatch
+) -> None:
+    """盘上那份 _meta 读不出事件行数（旧行/坏体）：新增未知，读数（场数）照记。"""
+    settings = Settings(db_path=tmp_path / "run.db", corpus_root=tmp_path / "corpus")
+    _stub_jc_silver(
+        monkeypatch,
+        jc_silver.SilverJcSpReport(
+            matches=72_207, built_at="2026-12-01T19:40:00+00:00", bronze_anchor="7000:1"
+        ),
+    )
+    root = CorpusStore(settings.corpus_root).silver_path(
+        "jc", publications.JC_SILVER_DATASET
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "_meta.json").write_text(
+        '{"built_at": "2026-11-21T16:41:09+00:00"}', encoding="utf-8"
+    )
+    tasks.jc_silver_rebuild(settings=settings)
+    row = _latest(settings, publications.JC_SILVER_DATASET)
+    assert (row["inputs"]["reads"], row["inputs"]["new"]) == (72_207, None)
