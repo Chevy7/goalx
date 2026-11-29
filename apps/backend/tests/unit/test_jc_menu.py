@@ -750,7 +750,11 @@ def test_cli_menu_baseline_and_recollect_dry_run(
     sids_file.write_text("1131009\n# 注释\n1131047\n", encoding="utf-8")
     cli._cmd_srct_odds_recollect(
         argparse.Namespace(
-            sids_file=str(sids_file), reason="空页复核", apply=False, out=None
+            sids_file=str(sids_file),
+            reason="空页复核",
+            apply=False,
+            request_cap=10,
+            out=None,
         ),
         settings=settings,
     )

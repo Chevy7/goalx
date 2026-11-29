@@ -47,11 +47,13 @@ from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping, observations, price_ledger
 from goalx_backend.data.ingest.shell import SPORTTERY_CALC_UA
-from goalx_backend.data.jc_calculator import (
+from goalx_backend.data.jc_calculator import (  # noqa: F401 采集用例沿用这些名字（重导出）
     CST,
     LEAGUE_MAP,
     PARSE_VERSION,
     POOL_CODES,
+    SELL_STATUS_MAP,
+    MarketQuote,
     ParsedMatch,
     parse_matches,
 )
