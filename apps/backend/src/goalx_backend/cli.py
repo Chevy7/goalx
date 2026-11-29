@@ -2915,8 +2915,8 @@ def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
 def _cmd_draw_results_publish_time(
     args: argparse.Namespace, *, settings: Settings | None = None
 ) -> None:
-    """DrawResult 源发布时刻证据提取（票 05；只读试跑）：回显汇总，逐键落盘。"""
-    report = draw_results_publish_time_audit(settings=settings)
+    """DrawResult 源发布时刻证据提取（票 05）：缺省只读试跑，--apply 才回填。"""
+    report = draw_results_publish_time_audit(apply=args.apply, settings=settings)
     rows = cast("list[dict[str, object]]", report.pop("rows"))
     if args.out:
         target = Path(args.out)
@@ -4130,6 +4130,11 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="DrawResult 源发布时刻证据提取(票 05;只读试跑):各来源可取数与精度分布",
     )
     dpt.add_argument("--out", help="完整报告含逐键拟回填值落盘路径(JSON)")
+    dpt.add_argument(
+        "--apply",
+        action="store_true",
+        help="带上才回填发布时刻/精度/证据引用三列元数据(事实列不动)",
+    )
     otime = sub.add_parser(
         "srct-odds-time-audit",
         help="源T 欧赔时点审计(只读):距开球异常远的变价事件与下游暴露面",

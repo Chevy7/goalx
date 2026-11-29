@@ -31,22 +31,18 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import cast
 
+from goalx_backend import models
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc, srct
 from goalx_backend.settlement import ResultFacts
 
-#: 发布时间精度（``draw_results.published_precision`` 取值）
+#: 发布时间精度取值（单一定义点在 models.PublishPrecision；此处再导出便于按名用）
+PUBLISH_PRECISIONS: tuple[str, ...] = models.PUBLISH_PRECISIONS
 PRECISION_SECOND = "second"
 PRECISION_MINUTE = "minute"
 PRECISION_DAY = "day"
 #: 源发布时刻无法核定，只有本机首见（``first_seen_at``）可用
 PRECISION_LOCAL_FIRST_SEEN_ONLY = "local_first_seen_only"
-PUBLISH_PRECISIONS: tuple[str, ...] = (
-    PRECISION_SECOND,
-    PRECISION_MINUTE,
-    PRECISION_DAY,
-    PRECISION_LOCAL_FIRST_SEEN_ONLY,
-)
 
 #: 逐来源「归档里有没有源发布时刻」的核查结论（代码看不出的实证）
 SOURCE_ARCHIVE_NOTES: dict[str, str] = {
@@ -249,14 +245,21 @@ def resolve_publish_time(
 
 
 def load_draw_results(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """全部开奖事实（只取提取要用的列：事实、来源、发布时刻、本机首见）。"""
+    """
+    全部开奖事实（只取提取要用的列：事实、来源、发布时刻元数据、本机首见）。
+
+    v78 之前的库没有精度/证据两列：按 NULL 读出，试跑照常出「拟回填值」。
+    """
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(draw_results)")}
+    has_v78 = {"published_precision", "publish_evidence"} <= columns
     return conn.execute(
-        """
+        f"""
         SELECT fixture_id, void, home_goals, away_goals, source, published_at,
+               {"published_precision, publish_evidence" if has_v78 else "NULL, NULL"},
                created_at, first_seen_at
         FROM draw_results
         ORDER BY fixture_id
-        """
+        """  # noqa: S608 列清单是二选一的常量，无输入拼接
     ).fetchall()
 
 
@@ -422,7 +425,8 @@ def audit_publish_times(
 
     官方侧按 MatchCode 对齐（``match_codes.source_match_id``）；源T 日页只对
     source=srct 的事实找最早一版「完」。逐键结果分「库内现值」与「拟回填值」，
-    回填只动后者与前者不同的元数据列。
+    回填只动后者与前者不同的元数据列；事实列随行带出，供回填时乐观核对
+    （读与写之间被更正的场次不落旧版本的证据）。
     """
     keys_by_match = sp_history_keys(store)
     srct_rows = [row for row in rows if str(row["source"]) == srct.SRCT_PROVIDER]
@@ -456,11 +460,15 @@ def audit_publish_times(
                 "fixture_id": fixture_id,
                 "source": str(row["source"]),
                 "void": want.void,
+                "home_goals": want.home_goals,
+                "away_goals": want.away_goals,
                 "official_match_id": match_id,
                 "srct_sid": sid,
                 "stored": {
                     "published_at": row["published_at"],
                     "first_seen_at": row["first_seen_at"],
+                    "precision": row["published_precision"],
+                    "evidence": _load_evidence(row["publish_evidence"]),
                 },
                 "proposed": resolved.as_dict(),
             }
@@ -487,6 +495,17 @@ class _SourceCell:
         return {**asdict(self), "precision": dict(sorted(self.precision.items()))}
 
 
+def _load_evidence(raw: object) -> dict[str, object] | None:
+    """库内 ``publish_evidence``（JSON 文本）→ 字典；空/坏体 None（如实按未落处理）。"""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        loaded: object = json.loads(raw)
+    except ValueError:
+        return None
+    return cast("dict[str, object]", loaded) if isinstance(loaded, dict) else None
+
+
 def _stored(item: dict[str, object]) -> dict[str, object]:
     return cast("dict[str, object]", item["stored"])
 
@@ -496,10 +515,19 @@ def _proposed(item: dict[str, object]) -> dict[str, object]:
 
 
 def needs_backfill(item: dict[str, object]) -> bool:
-    """拟回填的发布时刻或精度与库内现值不同（回填只动这类行；证据引用随之落）。"""
+    """
+    拟回填的发布时刻元数据与库内现值不同（回填只动这类行）。
+
+    发布时刻只认「库内空而拟回填有值」——已有的非空值不被覆盖（对现有记录
+    有证明的才回填）；精度与证据引用按现行版本整体比对，更正后失效的证据
+    （被置空）与重放补全两种情形都算不同。
+    """
+    stored = _stored(item)
     proposed = _proposed(item)
-    return _stored(item)["published_at"] != proposed["published_at"] or bool(
-        proposed["precision"]
+    return (
+        (stored["published_at"] is None and proposed["published_at"] is not None)
+        or stored["precision"] != proposed["precision"]
+        or stored["evidence"] != proposed["evidence"]
     )
 
 

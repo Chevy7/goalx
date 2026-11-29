@@ -15,6 +15,7 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import draw_publish, jc, srct, uniform
+from goalx_backend.data.ingest.results import import_draw_results
 from goalx_backend.db import connect, current_version, migrate
 from goalx_backend.models import DrawResultInput, MatchCodeInput, Tier
 from goalx_backend.settlement import ResultFacts
@@ -404,7 +405,7 @@ def test_cli_draw_results_publish_time_dry_run(
     before = Path(settings.db_path).read_bytes()
     out = tmp_path / "report.json"
     cli._cmd_draw_results_publish_time(
-        argparse.Namespace(out=str(out)), settings=settings
+        argparse.Namespace(out=str(out), apply=False), settings=settings
     )
     printed = capsys.readouterr().out
     assert '"fixture_id"' not in printed  # stdout 只有汇总，逐键行在 --out 文件里
@@ -418,4 +419,212 @@ def test_cli_draw_results_publish_time_dry_run(
     )
     assert Path(settings.db_path).read_bytes() == before  # 零写入
     parsed = cli.build_parser().parse_args(["draw-results-publish-time"])
-    assert parsed.out is None
+    assert (parsed.out, parsed.apply) == (None, False)
+    assert cli.build_parser().parse_args(["draw-results-publish-time", "--apply"]).apply
+
+
+def _row(face: Any, fixture_id: int) -> Any:
+    return face.execute(
+        "SELECT * FROM draw_results WHERE fixture_id = ?", (fixture_id,)
+    ).fetchone()
+
+
+def test_v78_adds_publish_columns_idempotently() -> None:
+    """v78 只加两列（精度/证据引用），重复施用不重复 ALTER。"""
+    db = connect(":memory:")
+    migrate(db)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(draw_results)")}
+    assert {"published_precision", "publish_evidence"} <= columns
+    db.execute("DELETE FROM schema_migrations WHERE version = 78")
+    assert migrate(db) == 78
+    db.close()
+
+
+def test_import_draw_results_resolves_precision_through_shared_extractor() -> None:
+    """入库入口（API/uniform/源T 三个上游共用 import_draw_results）与存量重放同一
+    提取函数：未带精度的输入落 local_first_seen_only；重复导入不因精度被判成更正；
+    入口自带的精度与发布时刻原样保留。"""
+    db = connect(":memory:")
+    migrate(db)
+    fixture_id = _seed_fixture(db, with_result=False)
+    import_draw_results(
+        db,
+        [
+            DrawResultInput(
+                fixture_id=fixture_id, home_goals=2, away_goals=0, source=uniform.SOURCE
+            )
+        ],
+    )
+    row = _row(db, fixture_id)
+    assert row["published_precision"] == draw_publish.PRECISION_LOCAL_FIRST_SEEN_ONLY
+    assert (row["published_at"], row["publish_evidence"]) == (None, None)
+    # 同值重导（精度未带）：不抛「更正必须提供原因」，不写修订
+    import_draw_results(
+        db,
+        [
+            DrawResultInput(
+                fixture_id=fixture_id, home_goals=2, away_goals=0, source=uniform.SOURCE
+            )
+        ],
+    )
+    assert db.execute("SELECT count(*) FROM draw_result_revisions").fetchone()[0] == 0
+    # 入口自带精度 + 发布时刻：尊重
+    import_draw_results(
+        db,
+        [
+            DrawResultInput(
+                fixture_id=fixture_id,
+                home_goals=2,
+                away_goals=0,
+                source=uniform.SOURCE,
+                published_precision="minute",
+                published_at="2026-09-27T12:30:00+00:00",
+                correction_reason="补源发布时刻",
+            )
+        ],
+    )
+    assert (
+        _row(db, fixture_id)["published_precision"],
+        _row(db, fixture_id)["published_at"],
+    ) == (
+        "minute",
+        "2026-09-27T12:30:00+00:00",
+    )
+    with pytest.raises(ValueError):
+        DrawResultInput(
+            fixture_id=fixture_id,
+            home_goals=2,
+            away_goals=0,
+            published_precision="hour",
+        )
+    db.close()
+
+
+def test_correction_invalidates_evidence_and_keeps_first_seen(tmp_path: Path) -> None:
+    """更正：证据引用属于被替换的版本 → 置空待重放；首见不变、精度保留；修订链的
+    replacement 带精度；重放取新版本的一致观测，旧比分的观测不再算数。"""
+    db = connect(":memory:")
+    migrate(db)
+    fixture_id = _seed_fixture(db, with_result=True)  # 2:0，源T 日页物化
+    before = _row(db, fixture_id)
+    rs_store.backfill_publish_time(
+        db,
+        [
+            (
+                fixture_id,
+                2,
+                0,
+                False,
+                None,
+                "local_first_seen_only",
+                '{"source_archive": "x"}',
+            )
+        ],
+    )
+    uniform.store_observations(
+        db,
+        [_obs(fixture_id=fixture_id, status="2", pool="Payout", score="2:0")],
+        "2026-09-27T12:00:00+00:00",
+    )
+    import_draw_results(
+        db,
+        [
+            DrawResultInput(
+                fixture_id=fixture_id,
+                home_goals=1,
+                away_goals=1,
+                source=srct.SRCT_PROVIDER,
+                correction_reason="官方更正",
+            )
+        ],
+    )
+    after = _row(db, fixture_id)
+    assert (after["home_goals"], after["away_goals"]) == (1, 1)
+    assert after["publish_evidence"] is None
+    assert after["first_seen_at"] == before["first_seen_at"]
+    assert after["published_precision"] == "local_first_seen_only"
+    revision = db.execute(
+        "SELECT previous, replacement FROM draw_result_revisions"
+    ).fetchone()
+    assert '"published_precision"' in revision["replacement"]
+    previous = json.loads(revision["previous"])  # 修订链原样保留旧版本的两列元数据
+    assert json.loads(previous["publish_evidence"]) == {"source_archive": "x"}
+    assert previous["published_precision"] == "local_first_seen_only"
+    # 重放：新版本自己的观测（旧比分那条已派彩的观测不算）
+    uniform.store_observations(
+        db,
+        [_obs(fixture_id=fixture_id, status="2", pool="", score="1:1")],
+        "2026-09-28T12:00:00+00:00",
+    )
+    store = CorpusStore(tmp_path / "empty-corpus")
+    try:
+        item = draw_publish.audit_publish_times(
+            db, store, draw_publish.load_draw_results(db)
+        )[0]
+    finally:
+        store.close()
+        db.close()
+    evidence = item["proposed"]["evidence"]
+    assert evidence["official_first_final_observed_at"] == "2026-09-28T12:00:00+00:00"
+    assert "official_first_payout_observed_at" not in evidence
+
+
+def test_backfill_publish_time_metadata_only_with_optimistic_guard(
+    tmp_path: Path,
+) -> None:
+    """--apply：只动三列元数据（首见/created_at/修订表不动），幂等；事实列乐观核对
+    挡住读后被更正的行；已有的非空发布时刻不被空值覆盖。"""
+    settings = Settings(db_path=tmp_path / "face.db", corpus_root=tmp_path / "corpus")
+    face = connect(settings.db_path)
+    migrate(face)
+    fixture_id = _seed_fixture(face, with_result=True)
+    face.commit()
+    before = dict(_row(face, fixture_id))
+    face.close()
+    _seed_corpus(tmp_path / "corpus")
+    report = tasks.draw_results_publish_time_audit(apply=True, settings=settings)
+    assert report["apply"] is True
+    assert report["backfill"] == {"attempted": 1, "updated": 1, "unchanged": 0}
+    face = connect(settings.db_path)
+    after = dict(_row(face, fixture_id))
+    assert after["published_precision"] == draw_publish.PRECISION_LOCAL_FIRST_SEEN_ONLY
+    evidence = json.loads(after["publish_evidence"])
+    assert evidence["source_page"]["key"] == "2026-09-27"
+    for column in (
+        "created_at",
+        "first_seen_at",
+        "home_goals",
+        "away_goals",
+        "void",
+        "source",
+    ):
+        assert after[column] == before[column]
+    assert face.execute("SELECT count(*) FROM draw_result_revisions").fetchone()[0] == 0
+    face.close()
+    again = tasks.draw_results_publish_time_audit(apply=True, settings=settings)
+    assert again["backfill"] == {"attempted": 0, "updated": 0, "unchanged": 1}
+    # 乐观核对：事实列对不上（读后被更正）不写；已有的非空发布时刻不被 NULL 覆盖
+    face = connect(settings.db_path)
+    stale = rs_store.backfill_publish_time(
+        face, [(fixture_id, 9, 9, False, None, "day", "{}")]
+    )
+    assert stale == (1, 0)
+    face.execute(
+        "UPDATE draw_results SET published_at = ? WHERE fixture_id = ?",
+        ("2026-09-27T13:00:00+00:00", fixture_id),
+    )
+    face.commit()
+    face.close()
+    kept = _apply_and_read(settings, fixture_id)
+    assert kept["published_at"] == "2026-09-27T13:00:00+00:00"
+    assert kept["published_precision"] == draw_publish.PRECISION_LOCAL_FIRST_SEEN_ONLY
+
+
+def _apply_and_read(settings: Settings, fixture_id: int) -> dict[str, Any]:
+    """跑一次 apply 后读回该行（已有非空发布时刻的行：时刻不动，精度/证据照落）。"""
+    tasks.draw_results_publish_time_audit(apply=True, settings=settings)
+    face = connect(settings.db_path)
+    try:
+        return dict(_row(face, fixture_id))
+    finally:
+        face.close()

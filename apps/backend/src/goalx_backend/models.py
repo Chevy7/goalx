@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal, get_args
 
 from annotated_types import Gt, Le
 from pydantic import (
@@ -377,6 +377,12 @@ class SettlementInput(BaseModel):
     detail: dict[str, object]
 
 
+#: DrawResult 源发布时刻的精度（quant-data-repair 票 05）。``local_first_seen_only``
+#: =源发布时刻无法核定，只有本机首见（``first_seen_at``）可用
+PublishPrecision = Literal["second", "minute", "day", "local_first_seen_only"]
+PUBLISH_PRECISIONS: tuple[str, ...] = get_args(PublishPrecision)
+
+
 class DrawResultInput(BaseModel):
     """upsert_draw_result 的输入。"""
 
@@ -389,4 +395,6 @@ class DrawResultInput(BaseModel):
     void_reason: str | None = None
     source: str = "manual"
     published_at: str | None = None
+    #: 发布时间精度；None=入库时由 import_draw_results 按同一提取函数现取
+    published_precision: PublishPrecision | None = None
     correction_reason: str | None = None

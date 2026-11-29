@@ -1307,33 +1307,67 @@ def draw_results_sync() -> dict[str, object]:
 
 
 def draw_results_publish_time_audit(
-    *, settings: Settings | None = None
+    *, apply: bool = False, settings: Settings | None = None
 ) -> dict[str, Any]:
     """
-    DrawResult 源发布时刻只读试跑（quant-data-repair 票 05；零外呼、零写入）。
+    DrawResult 源发布时刻提取（quant-data-repair 票 05；零外呼）。
 
     逐条按官方 MatchCode 对齐证据并提取（见 data/ingest/draw_publish.py）：各来源
     能取到源发布时刻的条数与精度分布入汇总，逐键「库内现值 / 拟回填值」随报告
-    落盘——回填（``--apply``）前的证据，也是回填时复核的同一份输入。
+    落盘。缺省只读试跑；``apply`` 才把拟回填值与现值不同的行写回三列元数据
+    （发布时刻/精度/证据引用，见 data/results.backfill_publish_time——事实列、
+    首见与修订表不动），同一份提取结果既是回填前的证据也是回填时的输入。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
-    conn = connect(resolved.db_path, readonly=True)
+    if apply:
+        conn = connect(resolved.db_path)
+        migrate(conn)  # 回填写的是 v78 两列：与 task_conn 同款壳（connect → migrate）
+    else:
+        conn = connect(resolved.db_path, readonly=True)
     try:
         items = draw_publish.audit_publish_times(
             conn, store, draw_publish.load_draw_results(conn)
         )
         report = draw_publish.summarize_publish_times(items)
         report["schema_version"] = current_version(conn)
+        if apply:
+            todo = [item for item in items if draw_publish.needs_backfill(item)]
+            attempted, updated = rs.backfill_publish_time(
+                conn, [_backfill_row(item) for item in todo]
+            )
+            report["backfill"] = {
+                "attempted": attempted,
+                "updated": updated,
+                "unchanged": len(items) - len(todo),
+            }
     finally:
         conn.close()
         store.close()
     return {
         "snapshot_at": utc_now_iso(),
-        "apply": False,
+        "apply": apply,
         **report,
         "rows": items,
     }
+
+
+def _backfill_row(
+    item: dict[str, object],
+) -> tuple[int, int, int, bool, str | None, str, str]:
+    """逐键提取结果 → 回填行（事实列做乐观核对；已有的非空发布时刻不被空值覆盖）。"""
+    stored = cast("dict[str, object]", item["stored"])
+    proposed = cast("dict[str, object]", item["proposed"])
+    return (
+        int(cast("int", item["fixture_id"])),
+        int(cast("int", item["home_goals"])),
+        int(cast("int", item["away_goals"])),
+        bool(item["void"]),
+        cast("str | None", stored["published_at"])
+        or cast("str | None", proposed["published_at"]),
+        str(proposed["precision"]),
+        json.dumps(proposed["evidence"], ensure_ascii=False, sort_keys=True),
+    )
 
 
 def official_results_reconcile() -> dict[str, object]:
