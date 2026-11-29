@@ -471,11 +471,12 @@ def replay_eu_consensus(
         source_rows = quote_evidence.srct_snapshot_rows_bulk(
             duck_con, [sid], cutoff_at
         ).get(sid)
-    source_clock = _consensus(conn, fixture_id, cutoff_at, sid, source_rows)
+    # 三种口径不混源：当前语料/原件里没有行就是没有值，不回落旧 Odds API 快照
+    source_clock = _consensus(conn, fixture_id, cutoff_at, sid, source_rows or [])
     envelopes, capture_rows = _envelope_replays(
         conn, fixture_id, cutoff_at, sid, frozen, envelope_rows
     )
-    bronze = _consensus(conn, fixture_id, cutoff_at, sid, capture_rows)
+    bronze = _consensus(conn, fixture_id, cutoff_at, sid, capture_rows or [])
     recorded_match = _same(recorded, frozen) if recorded_rows is not None else None
     source_match = _same(source_clock, frozen)
     last_matches = envelopes[-1]["matches_frozen"] if envelopes else None
@@ -573,6 +574,8 @@ def replay_audit(
             conn, int(row["fixture_id"]), as_of=str(row["cutoff_at"])
         ).sid
         by_cutoff.setdefault(str(row["cutoff_at"]), []).append((row, sid))
+    # corpus 读失败具名带出（空≠无）：读不出的那几路按「没有值」算，汇总里可辨
+    degraded: list[str] = []
     replays: list[dict[str, Any]] = []
     for cutoff_at, group in by_cutoff.items():
         batch = (
@@ -580,6 +583,7 @@ def replay_audit(
                 duck_con,
                 sorted({sid for _row, sid in group if sid is not None}),
                 cutoff_at,
+                on_error=degraded.append,
             )
             if duck_con is not None
             else {}
@@ -597,6 +601,8 @@ def replay_audit(
                 replays.append(replay)
     return {
         "total": len(replays),
+        # 非空=有一步读失败，分类按「没有值」算——这份审计不作数
+        "degraded": degraded,
         "classification": dict(Counter(r["classification"] for r in replays)),
         "strict_replay": dict(Counter(r["strict_replay"] for r in replays)),
         "identity_state": dict(Counter(r["identity_state"] for r in replays)),

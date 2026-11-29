@@ -214,7 +214,11 @@ def _envelope_rows(
 
 
 def envelope_rows_lookup(
-    store: CorpusStore, duck_con: DuckCon, sids: Iterable[str]
+    store: CorpusStore,
+    duck_con: DuckCon,
+    sids: Iterable[str],
+    *,
+    on_error: Callable[[str], None] | None = None,
 ) -> Callable[[str, str], list[tuple[str, list[qe.SnapshotRow]]]]:
     """
     锚前收到的各 bronze 信封逐个重放的批查询函数。
@@ -223,14 +227,16 @@ def envelope_rows_lookup(
     建好这些 sid 的信封（文件序=抓取序），调用方按 ``(sid, as_of)`` 反复查。
     与 ``asof_rows`` 同一转换（:func:`_envelope_rows`），只是不只取最后一封：
     冻结基准的重放审计逐封比对，分清「锚后才发布进 Silver」（早一封精确复现
-    冻结值）与「现存输入确实解释不了」。没扫到信封的 sid 返回空表。
+    冻结值）与「现存输入确实解释不了」。没扫到信封的 sid 返回空表。Silver 探针读
+    失败时原因交给 ``on_error``（原件照扫——过滤集是要查的 sid，不是探针的结果；
+    开球拿不到就按没有开球重放）。
 
     shortcut: 扫描时就把每封信封换成伪快照行、只留行不留信封（整页载荷不攒
     内存；逐书三向每封几十行），锚后才收到的信封也一并换了——全量审计
     （数百 sid）换的是 CPU；要再省就先把各 sid 最晚的 as_of 传进来跳过换。
     """
     wanted = sorted(set(sids))
-    probe = _silver_max_probe_batch(duck_con, wanted)
+    probe = _silver_max_probe_batch(duck_con, wanted, on_error=on_error)
     # (本机收到时刻, 其 ISO 形, 该信封的伪快照行)：时刻按 datetime 比，不按串比
     by_sid: dict[str, list[tuple[datetime, str, list[qe.SnapshotRow]]]] = {}
     scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
@@ -239,19 +245,24 @@ def envelope_rows_lookup(
         srct.SRCT_PROVIDER,
         srct.ODDS_DATASET,
         srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
-        set(probe),
+        set(wanted),
     ):
         sid = str(env["sid"])
         try:
             fetched = qe.parse_ts(str(env["fetched_at"]))
         except ValueError:
             continue
-        top = probe[sid]
+        top = probe.get(sid)
         by_sid.setdefault(sid, []).append(
             (
                 fetched,
                 fetched.isoformat(timespec="seconds"),
-                _envelope_rows(env, _kickoff_ms(top[1]), duck_con, scratch),
+                _envelope_rows(
+                    env,
+                    _kickoff_ms(top[1] if top is not None else None),
+                    duck_con,
+                    scratch,
+                ),
             )
         )
 
@@ -271,9 +282,17 @@ _SID_IN_CHUNK = 900
 
 
 def _silver_max_probe_batch(
-    duck_con: DuckCon, sids: list[str]
+    duck_con: DuckCon,
+    sids: list[str],
+    *,
+    on_error: Callable[[str], None] | None = None,
 ) -> dict[str, tuple[datetime, datetime | None]]:
-    """Silver 逐 sid (最新观测, 最新开球) 一次批查（分块 IN，探测降级空表）。"""
+    """
+    Silver 逐 sid (最新观测, 最新开球) 一次批查（分块 IN，探测降级空表）。
+
+    ``on_error`` 给定时把降级原因交给它（空≠无：空表既可能是读失败也可能
+    是真没有，调用方要区分时据此具名）。
+    """
     probe: dict[str, tuple[datetime, datetime | None]] = {}
     try:
         for i in range(0, len(sids), _SID_IN_CHUNK):
@@ -293,6 +312,8 @@ def _silver_max_probe_batch(
             )
     except duckdb.Error as exc:
         logger.warning("srct asof bronze: silver max probe (batch) degraded: {}", exc)
+        if on_error is not None:
+            on_error(f"srct silver max probe: {exc}")
         return {}
     return probe
 

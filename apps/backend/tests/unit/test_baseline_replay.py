@@ -17,7 +17,7 @@ import pytest
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping, quote_evidence
 from goalx_backend.evaluation import baseline_freeze as bf
-from goalx_backend.models import MatchCodeInput, Tier
+from goalx_backend.models import MatchCodeInput, SnapshotInput, Tier
 
 CUTOFF = "2026-11-28T08:33:20+00:00"  # 北京 16:33:20（16:30 锚后）
 KICKOFF = "2026-11-28T20:00:00+00:00"
@@ -290,3 +290,66 @@ def test_legacy_row_without_evidence_is_explained_or_flagged_unknown(
     assert audit["strict_replay"] == {bf.STRICT_UNKNOWN: 1}
     assert audit["classification"] == {bf.REPLAY_LEGACY_UNKNOWN: 1}
     con.close()
+
+
+def test_replay_audit_names_a_failed_corpus_read(db: sqlite3.Connection) -> None:
+    """空≠无：语料读失败时报告带 degraded 具名，不把「读不出」写成「没有」。"""
+
+    class BrokenBridge:
+        def execute(self, *_args: object, **_kwargs: object) -> None:
+            raise duckdb.Error("lock held by another process")
+
+    _seed(db)
+    con = _bridge([EARLY_ROW])
+    bf.freeze_anchor_baselines(
+        db,
+        anchor_label="16:30",
+        cutoff_at=CUTOFF,
+        business_date=BUSINESS_DATE,
+        duck_con=con,
+    )
+    con.close()
+    audit = bf.replay_audit(
+        db, business_date=BUSINESS_DATE, anchor_label="16:30", duck_con=BrokenBridge()
+    )
+    assert audit["total"] == 1
+    assert len(audit["degraded"]) == 1
+    assert "lock held" in audit["degraded"][0]
+    assert audit["replays"][0]["source_clock"] is None
+
+
+def test_replay_never_falls_back_to_legacy_odds_api_rows(
+    db: sqlite3.Connection,
+) -> None:
+    """三种口径不混源：当前语料/原件里没有行就是没有值，不回落旧 Odds API 快照
+    贴着语料的标签给数（冻结当时走的就是旧行源，所以有冻结行、没有证据）。"""
+    fid = _seed(db)
+    for sel, price in zip(("h", "d", "a"), (2.2, 3.3, 3.4), strict=True):
+        fx_store.insert_odds_snapshot(
+            db,
+            SnapshotInput(
+                fixture_id=fid,
+                market_code="had",
+                selection_code=sel,
+                source="odds_api:pinnacle",
+                odds=price,
+                captured_at=EARLY[:19] + "+00:00",
+                observed_at=EARLY[:19] + "+00:00",
+            ),
+        )
+    db.commit()
+    bf.freeze_anchor_baselines(
+        db,
+        anchor_label="16:30",
+        cutoff_at=CUTOFF,
+        business_date=BUSINESS_DATE,
+        duck_con=None,
+    )
+    assert _eu_row(db, fid)["evidence"] is None
+    replay = bf.replay_eu_consensus(db, fid, CUTOFF)
+    assert replay is not None
+    assert (replay["source_clock"], replay["bronze_capture"], replay["recorded"]) == (
+        None,
+        None,
+        None,
+    )

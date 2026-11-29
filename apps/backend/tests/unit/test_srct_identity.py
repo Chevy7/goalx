@@ -383,7 +383,7 @@ def test_v62_rebuild_rekeys_facet_drops_tm_rows(tmp_path: object) -> None:
             """
         )
         conn.commit()
-        assert db.migrate(conn) == 75
+        assert db.migrate(conn) == 76
         cols = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(formation_family_facet)")

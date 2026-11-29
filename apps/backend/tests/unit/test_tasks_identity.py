@@ -543,6 +543,9 @@ def test_hhad_publication_pins_the_silver_version_it_read(
         old,
         "gold-of-old-silver",
     )
+    # Gold 还读比赛全集开球与体彩原件单关旗：两路的版本随账（这里盘上没有=不伪造）
+    assert "fixture_universe_built_at" in inputs
+    assert "jc_bronze_anchor" in inputs
 
 
 def test_hhad_gold_defers_on_a_degraded_silver(tmp_path, monkeypatch) -> None:

@@ -387,6 +387,8 @@ def srct_snapshot_rows_bulk(
     duck_con: DuckCon,
     sids: list[str],
     as_of: str,
+    *,
+    on_error: Callable[[str], None] | None = None,
 ) -> dict[str, list[SnapshotRow]]:
     """
     Bulk 版 :func:`srct_snapshot_rows_asof`（odds-read-switch 票 05 批查）。
@@ -394,6 +396,9 @@ def srct_snapshot_rows_bulk(
     一次 SQL 取多 sid 的逐书 as-of 最新三向（今日页 28 场×4 查 → 1 批查）。
     书集截断逐 sid 独立同规（top-N 覆盖、cid177 豁免、维度滞后降级
     保全量）；空 sid 集或 corpus 异常返回空 dict。
+
+    ``on_error`` 给定时，corpus 读失败的原因除了告警还交给它——调用方要区分
+    「读不出」（空≠无）与「确实没有」时用它把降级具名带出去。
     """
     if not sids:
         return {}
@@ -422,6 +427,8 @@ def srct_snapshot_rows_bulk(
         ).fetchall()
     except duckdb.Error as exc:
         logger.warning("srct eu bulk rows degraded: {}", exc)
+        if on_error is not None:
+            on_error(f"srct eu bulk rows: {exc}")
         return {}
     by_sid: dict[str, dict[str, tuple[float, float, float, str, str]]] = {}
     for sid, book, home, draw, away, published, observed in rows:

@@ -2702,7 +2702,13 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
         )
     summary = {
         key: report[key]
-        for key in ("total", "strict_replay", "classification", "identity_state")
+        for key in (
+            "total",
+            "degraded",
+            "strict_replay",
+            "classification",
+            "identity_state",
+        )
     }
     if not args.quiet:
         summary["replays"] = [

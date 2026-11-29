@@ -3827,6 +3827,27 @@ def _apply_v72(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE source_coverage_v72 RENAME TO source_coverage")
 
 
+def _apply_v76(conn: sqlite3.Connection) -> None:
+    """
+    v76（quant-data-repair-20261128 票 06）：旧收盘行的首次写入时刻回填。
+
+    v75 起源T 收盘首次写入时落 ``frozen_decisions.close_reconciled_at``；v75 之前
+    已写入的行没有这一时刻，不进任何日账窗口——上线当日的收盘消费门有盲区
+    （对抗性审查）。回填取 ``reconciled_at``：最近一次对账触碰 ≥ 首写时刻，是
+    首写的**上界**。旧行从此按上界进窗受核，而不是被漏掉；此后再被结算触碰只刷
+    ``reconciled_at``，不动它。
+    """
+    conn.execute(
+        " ".join(
+            (
+                "UPDATE frozen_decisions SET close_reconciled_at = reconciled_at",
+                "WHERE p_sharp_close IS NOT NULL AND close_reconciled_at IS NULL",
+                "AND reconciled_at IS NOT NULL",
+            )
+        )
+    )
+
+
 def _apply_v75(conn: sqlite3.Connection) -> None:
     """
     v75（quant-data-repair-20261128 票 01/02）：读到的证据版本随记录落账。
@@ -3837,7 +3858,7 @@ def _apply_v75(conn: sqlite3.Connection) -> None:
       =当前 ``created_at``。
     - ``frozen_decisions.close_reconciled_at``：源T 收盘**首次写入**时刻。
       ``reconciled_at`` 是最近一次对账触碰（结算会再刷它），收盘消费按首次写入
-      归日要单列。旧行不回填（未知不伪造）。
+      归日要单列。v75 只加列；旧行由 v76 以 ``reconciled_at``（首写的上界）回填。
     - ``market_baseline_snapshots.evidence``：eu_consensus 冻结时实际读到的输入
       版本（身份版本 + 逐书报价行 + 语料层构建戳）。旧行 NULL=严格重放资格未知。
     """
@@ -4153,6 +4174,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (73, _apply_v73),
     (74, _apply_v74),
     (75, _apply_v75),
+    (76, _apply_v76),
 )
 
 

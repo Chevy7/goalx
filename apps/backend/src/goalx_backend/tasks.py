@@ -273,6 +273,8 @@ def forecast_daily(business_date: str | None = None) -> dict[str, int]:
 
 #: 源T 欧赔 Silver 数据集名（语料树 ``silver/srct/odds_change_event``）
 _SRCT_ODDS_SILVER = "odds_change_event"
+#: 源T 比赛全集 Silver 数据集名（语料树 ``silver/srct/fixture_universe``）
+_SRCT_UNIVERSE_SILVER = "fixture_universe"
 
 
 def baseline_freeze() -> dict[str, int]:
@@ -2733,6 +2735,13 @@ def _rebuild_hhad_gold(
             "face_digest": report.get("face_digest"),
             "orientation_flips": audit.get("orientation_flips"),
             "jc_silver_built_at": silver_meta.get("built_at"),
+            # Gold 还读比赛全集的开球与体彩原件的单关旗（face_digest 不覆盖这两路）
+            "fixture_universe_built_at": publications.dataset_meta(
+                store, srct.SRCT_PROVIDER, _SRCT_UNIVERSE_SILVER
+            ).get("built_at"),
+            "jc_bronze_anchor": store.bronze_anchor(
+                jc_srct_identity.JC_PROVIDER, jc_srct_identity.JC_SP_DATASET
+            ),
         }
     except Exception as exc:
         logger.warning("jc-hhad-gold 重建失败: {}", exc)
@@ -2854,8 +2863,18 @@ def _lifecycle_rows(
         # 四步各验时间窗：封账之后才发生的事实不属于这一天（重跑旧日报不得读
         # 未来——复审：11-28 入库的赛果曾让 11-25 的账显示走完）。完场时刻取
         # 本机首见（更正会改写 created_at）
+        # 本机首见列 v75 才有：库还没迁到时按没有这一列读（缺证据不计通过，不炸整份账）
         finalized = (
-            str(result["first_seen_at"] or result["created_at"]) if result else None
+            str(
+                (
+                    result["first_seen_at"]
+                    if "first_seen_at" in result.keys()  # noqa: SIM118 — sqlite3.Row 的 in 判值不判键
+                    else None
+                )
+                or result["created_at"]
+            )
+            if result
+            else None
         )
         clip = partial(identity_ledger.clip_to_window, end=end)
         steps = {
@@ -3395,13 +3414,19 @@ def baseline_replay_audit(
         }
         duck_con = corpus_duckdb.connect(resolved)
         try:
-            return baseline_freeze_mod.replay_audit(
+            # 语料读失败具名（空≠无）：原件扫描那一路的原因并入报告的 degraded
+            read_errors: list[str] = []
+            report = baseline_freeze_mod.replay_audit(
                 conn,
                 duck_con=duck_con,
                 business_date=business_date,
                 anchor_label=anchor_label,
-                envelope_rows=srct_asof.envelope_rows_lookup(store, duck_con, sids),
+                envelope_rows=srct_asof.envelope_rows_lookup(
+                    store, duck_con, sids, on_error=read_errors.append
+                ),
             )
+            report["degraded"] = [*read_errors, *report["degraded"]]
+            return report
         finally:
             duck_con.close()
     finally:
