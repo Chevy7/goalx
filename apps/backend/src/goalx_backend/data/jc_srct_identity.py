@@ -34,6 +34,16 @@ v9 两道跨赛事防线（spec 票 02）：①**中立场反向探针**——�
 （ambiguous，候选 sid 入 meta，进裁决队列）。已证错链形态：杯赛官方 ID 挂到
 同对阵同比分的联赛场。
 
+v10 跨标签门（spec 票 02「跨标签匹配须有独立赛事阶段证据」）：竞彩标签与源T
+标签归一后不同的链（兜底、变体回放），只有 (竞彩标签, 源T 标签) 对在**赛事族
+登记表**（:data:`JC_LEAGUE_FAMILIES`，逐对写依据）里、且源T 行的 stage 列与登记
+阶段相符才保留；否则不落链，挂 ``cross_label_unverified``（ambiguous，候选入
+meta，进裁决队列）。登记表内的直链（tier1/2 兜底）以登记表+阶段证据替代比分作
+独立佐证（无效场次也可 strict；比分不符仍不放行）。配套**阶段族探针**：前向
+名字键落空时（源T 名带「(中)」场地标记、或登记成主客互倒的阶段行）按登记表
+找候选，位移 ≤ ``REVERSED_PROBE_MAX_DRIFT_DAYS``、唯一即成链——不收获别名，
+strict 须结算比分相符。同标签链行为不变；人工强制链不受门约束。
+
 比分对账 = report-only 审计（非准入键）：JC ``sectionsNo999`` 终场比分 ×
 源T goals 逐链标记 ``score_check``——JC 台账有未结算占位（0:0 簇）与改判
 差异（判负改比分），不能作门；账面 per-tier mismatch 率是错链透镜。
@@ -77,7 +87,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any, cast
 
@@ -111,8 +121,10 @@ FACE_VERSION = "jc_srct_identity_v1"
 #: 与行自身证据矛盾的不施加并标 ``orientation_conflict``）；v9=中立场反向
 #: 探针（主客互倒+联赛门佐证的链 ``meta.reversed_neutral``）+ league_free
 #: 兜底的开球纪元门（候选开球日距末次变价 > ``LEAGUE_FREE_MAX_DRIFT_DAYS``
-#: 天不落链，挂 ``league_free_epoch_conflict``）
-FACE_VERSION_V2 = "jc_srct_catalog_v9"
+#: 天不落链，挂 ``league_free_epoch_conflict``）；v10=跨标签门（登记表外的
+#: (竞彩标签, 源T 标签) 对不再凭比分给 strict，挂 ``cross_label_unverified``）
+#: + 阶段族探针（中立场同序/互倒的阶段行按登记表成链）
+FACE_VERSION_V2 = "jc_srct_catalog_v10"
 
 #: bronze 数据集坐标（属主=data/ingest/jc.py；本模块不 import ingest——
 #: importlinter 分层契约，leagues.py 同款注释先例）
@@ -238,6 +250,315 @@ def league_targets(league_jc: str) -> tuple[str, ...]:
     return JC_LEAGUE_TO_CATALOG.get(league_jc, (league_jc,))
 
 
+#: 赛事族关系：同一赛事的另一个名字/词形
+FAMILY_VARIANT = "variant"
+#: 赛事族关系：该项赛事官方定义内的分组/淘汰/附加阶段
+FAMILY_STAGE = "stage"
+#: 赛事族关系：跨级升降级附加赛（竞彩归上级联赛售卖，源T 按下级联赛的升级/保级
+#: 赛登记；参赛=上级联赛倒数位对下级联赛附加赛胜者——「跨级附加赛按正式赛事
+#: 归属和参赛级别核定」）
+FAMILY_PLAYOFF = "promotion_playoff"
+#: 赛事族关系：预选赛/附加赛阶段（源T 归在正赛标签下，竞彩单独售卖）
+FAMILY_QUALIFIER = "qualifier"
+FAMILY_RELATIONS: tuple[str, ...] = (
+    FAMILY_VARIANT,
+    FAMILY_STAGE,
+    FAMILY_PLAYOFF,
+    FAMILY_QUALIFIER,
+)
+
+#: 源T 日页 stage 列的联赛形态——登记表各标签在日页里登记成这个阶段（实测
+#: 2026-11-30：全目录 1,721,245 行里只有 欧冠杯/欧罗巴杯 另有 main/qualifier）
+_LEAGUE_STAGE: tuple[str, ...] = ("league",)
+
+
+@dataclass(frozen=True)
+class LeagueFamily:
+    """
+    赛事族登记表的一行：源T 日页赛事标签在竞彩联赛名所指赛事里的身份。
+
+    ``relation`` 取 :data:`FAMILY_RELATIONS` 之一；``basis`` 是这一对的依据
+    （赛制事实 + v8 目录只读普查的链数，普查 2026-11-30）；``stages`` 是该标签
+    在源T 日页 stage 列的合法取值——对不上即阶段证据不成立。**登记表只收能对上
+    且不产生歧义的对**：竞彩泛标签（杯赛/国际赛/俱乐部赛/Play-offs 1/2）不点名
+    赛事、真跨赛事的对（英联赛杯↔英超）、女足对男足（瑞典女超↔瑞超）不入表。
+    """
+
+    relation: str
+    basis: str
+    stages: tuple[str, ...] = _LEAGUE_STAGE
+
+
+def _family(relation: str, basis: str) -> LeagueFamily:
+    return LeagueFamily(relation, basis)
+
+
+#: 赛事族登记表：竞彩联赛名 → {源T 日页赛事标签: 身份}。跨标签链的独立赛事阶段
+#: 证据（v10）：不在表里的对不落链。每对写依据；新增条目=新的证据判断，改表
+#: 即触发重建（入增量指纹）。
+JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
+    # —— 同一赛事的另一个译名/词形 ——
+    "韩国杯": {
+        "韩足总": _family(
+            FAMILY_VARIANT,
+            "韩国足协杯（K 联赛球队的足协杯赛）的两个译名；v8 普查 46 链"
+            "（全北现代/蔚山现代/浦项制铁等 K 联赛球队的周中杯赛），比分全部相符",
+        ),
+    },
+    "亚冠乙": {
+        "亚冠联2": _family(
+            FAMILY_VARIANT,
+            "亚足联冠军联赛二级联赛（AFC Champions League Two）；亚足联比赛中心"
+            "实证 2025-11-26 杜尚别独立 0–4 利雅得胜利（D 组）同一对阵"
+            "（研究 external-reality-check）；v8 普查 21 链",
+        ),
+    },
+    "女亚洲杯": {
+        "女亚杯": _family(
+            FAMILY_VARIANT,
+            "亚足联女子亚洲杯（AFC Women's Asian Cup）；v8 普查 13 链，"
+            "参赛为各国女足国家队",
+        ),
+    },
+    "女东亚锦": {
+        "东亚女足": _family(
+            FAMILY_VARIANT,
+            "东亚足联 E-1 女足锦标赛；v8 普查 15 链（日本/中国/韩国/中国台北女足）",
+        ),
+    },
+    "Concacaf Nations League": {
+        "美洲联": _family(
+            FAMILY_VARIANT,
+            "中北美及加勒比海足联国家联赛（CONCACAF Nations League）；v8 普查 2 链",
+        ),
+    },
+    "墨超": {
+        "墨西联春附": _family(
+            FAMILY_VARIANT,
+            "墨西哥甲秋季联赛（Apertura）季后赛——JC 词表已把「墨西联附/秋/春」"
+            "归墨超，本对是带半季前缀的同一季后赛；v8 普查 3 链（2020-11 季后赛）",
+        ),
+    },
+    "荷乙": {
+        label: _family(
+            FAMILY_VARIANT,
+            "荷兰乙级联赛（Eerste Divisie）升级附加赛的第 N 期——JC 词表已登记"
+            "「荷乙附」，带期号的是同一附加赛；v8 普查 附1 3 链、附4 2 链"
+            "（均在赛季末五月）",
+        )
+        for label in ("荷乙附1", "荷乙附4")
+    },
+    # —— 该项赛事官方定义内的分组/淘汰/附加阶段 ——
+    "英冠": {
+        label: _family(
+            FAMILY_STAGE,
+            "英格兰足球联赛冠军联赛附加赛（EFL Championship play-offs，决赛在"
+            "温布利中立场）；源T 标签逐年漂移「英冠附/英冠升」是同一附加赛；"
+            "EFL 官方历年决赛记录 + 研究 1007206（2021 升级附加赛决赛 "
+            "布伦特福德 2–0 斯旺西）实证；v8 普查 附 18 链、升 26 链",
+        )
+        for label in ("英冠附", "英冠升")
+    },
+    "英甲": {
+        "英甲升": _family(
+            FAMILY_STAGE,
+            "英格兰甲级联赛附加赛（EFL League One play-offs）；JC 词表已登记"
+            "「英甲附」；v8 普查 6 链（2020/2021 赛季末）",
+        ),
+    },
+    "日乙": {
+        "日职乙升": _family(
+            FAMILY_STAGE,
+            "日本 J2 联赛升级附加赛（J2 自身的淘汰阶段）；v8 普查 4 链"
+            "（2022/2024/2025 赛季末）",
+        ),
+    },
+    "芬超": {
+        label: _family(
+            FAMILY_STAGE,
+            "芬兰超级联赛（Veikkausliiga）常规赛后的争冠组/保级组附加轮，"
+            "属同一赛事的分组阶段；v8 普查 冠 31 链、降 2 链（2025 年 9 月起）",
+        )
+        for label in ("芬超冠", "芬超降")
+    },
+    "日职": {
+        "日职联附": _family(
+            FAMILY_STAGE,
+            "源T 归在 J1 名下的附加赛（2016 年 J1 锦标赛、年末 J1 参入附加赛）；"
+            "v8 普查 3 链（2016-11/12 川崎前锋/鹿岛鹿角/浦和红钻）",
+        ),
+        "日职联东": _family(
+            FAMILY_STAGE,
+            "J1 联赛 2026–27 赛季起的东西两分区赛（東/西），属同一赛事的分组阶段；"
+            "v8 普查 3 链（2026-05-23，柏太阳神/千叶市原 在東）",
+        ),
+        "日职联西": _family(
+            FAMILY_STAGE,
+            "J1 联赛 2026–27 赛季起的东西两分区赛（東/西），属同一赛事的分组阶段；"
+            "v8 普查 3 链（2026-05-23，京都不死鸟/长崎航海 在西）",
+        ),
+    },
+    "澳超": {
+        "澳超附": _family(
+            FAMILY_STAGE,
+            "澳大利亚 A 联赛总决赛系列（淘汰阶段）；v8 普查 4 链（2025/2026 赛季末）",
+        ),
+    },
+    "美职": {
+        label: _family(
+            FAMILY_STAGE,
+            "2020 赛季美职联复赛分组赛（七月，A–F 六个小组，小组赛计入常规赛），"
+            "同一赛事的分组阶段；v8 普查 16 链（2020-07-17 至 07-24）",
+        )
+        for label in ("美职业A", "美职业B", "美职业C", "美职业D", "美职业E", "美职业F")
+    },
+    # —— 跨级升降级附加赛（竞彩归上级联赛售卖；源T 按下级联赛登记） ——
+    "德甲": {
+        label: _family(
+            FAMILY_PLAYOFF,
+            "德国甲乙级联赛间的升降级附加赛（Relegation：德甲第 16 对德乙第 3）；"
+            "参赛 2021 科隆—基尔、2022/2023 汉堡—柏林赫塔/斯图加特、2016 "
+            "法兰克福—纽伦堡（标签 德乙附）；v8 普查 升 18 链、附 2 链",
+        )
+        for label in ("德乙升", "德乙附")
+    },
+    "法甲": {
+        label: _family(
+            FAMILY_PLAYOFF,
+            "法国甲乙级联赛间的升降级附加赛（法甲倒数位对法乙附加赛胜者）；"
+            "参赛 2021 图卢兹—南特、2022 欧塞尔—圣埃蒂安、2024 圣埃蒂安—梅斯"
+            "（标签 法乙附）；v8 普查 升 13 链、附 7 链",
+        )
+        for label in ("法乙升", "法乙附")
+    },
+    "葡超": {
+        label: _family(
+            FAMILY_PLAYOFF,
+            "葡萄牙超级联赛与甲级联赛间的升降级附加赛；参赛 2023 阿马多拉—"
+            "马里迪莫（标签 葡甲附）、2024 波尔蒂芒尼斯—阿维斯SAD、2025 "
+            "阿维斯SAD—维兹拉；v8 普查 升 6 链、附 2 链",
+        )
+        for label in ("葡甲升", "葡甲附")
+    },
+    "瑞超": {
+        label: _family(
+            FAMILY_PLAYOFF,
+            "瑞典超级联赛与超级甲级联赛（Superettan）间的升降级附加赛；"
+            "v8 普查 升 5 链、附 8 链（赛季末 11–12 月）",
+        )
+        for label in ("瑞典甲升", "瑞典甲附")
+    },
+    "苏超": {
+        label: _family(
+            FAMILY_PLAYOFF,
+            "苏格兰超级联赛与冠军联赛间的升降级附加赛（决赛两回合）；源T 逐年"
+            "登记成「苏冠附」或直接用下级联赛名「苏冠」；参赛 2016 福尔柯克—"
+            "基尔马诺克、2017 邓迪联—汉密尔顿、2018 利文斯顿—帕尔蒂克；"
+            "v8 普查 苏冠 2 链、苏冠附 4 链",
+        )
+        for label in ("苏冠", "苏冠附")
+    },
+    "挪超": {
+        "挪甲": _family(
+            FAMILY_PLAYOFF,
+            "挪威超级联赛与甲级联赛间的升降级附加赛，源T 这几年直接用下级联赛名"
+            "登记；参赛 2017 松达尔—兰赫姆、2019 斯达—利勒斯特罗姆；v8 普查 4 链",
+        ),
+        "挪甲附": _family(
+            FAMILY_PLAYOFF,
+            "挪威超级联赛与甲级联赛间的升降级附加赛（附=下级联赛的附加赛）；"
+            "v8 普查 8 链（赛季末 11–12 月）",
+        ),
+        "挪超保": _family(
+            FAMILY_PLAYOFF,
+            "挪威超级联赛保级附加赛（上级联赛倒数位对甲级联赛附加赛胜者）；"
+            "参赛 2025 布莱尼—奥勒松；v8 普查 2 链",
+        ),
+    },
+    "俄超": {
+        "俄超附": _family(
+            FAMILY_PLAYOFF,
+            "俄罗斯超级联赛升降级附加赛，源T 归在上级联赛名下的附加阶段；"
+            "参赛 2016 库班—托木斯克、2017 叶尼塞—图拉兵工厂；v8 普查 4 链",
+        ),
+    },
+    "法乙": {
+        label: _family(
+            FAMILY_PLAYOFF,
+            "法国乙级联赛与全国联赛（Championnat National）间的升降级附加赛；"
+            "参赛 2018 格勒诺布尔—布尔格、2019 勒芒—阿雅克肖GFCO（标签 法丙升）、"
+            "2022 维利法兰—奎维利鲁昂（标签 法丙附）；v8 普查 升 6 链、附 2 链",
+        )
+        for label in ("法丙升", "法丙附")
+    },
+    "韩职": {
+        label: _family(
+            FAMILY_PLAYOFF,
+            "K 联赛 1 与 K 联赛 2 间的升降级附加赛（JC 词表已登记「韩K联冠/降」）；"
+            "参赛 2024 大邱FC—忠南牙山、2025 水原三星—济州SK；"
+            "v8 普查 升 4 链、附 3 链",
+        )
+        for label in ("韩K联升", "韩K联附")
+    },
+    "智利甲级联赛附加赛": {
+        "智利乙附": _family(
+            FAMILY_PLAYOFF,
+            "智利乙级联赛（Primera B）升级附加赛决赛（升入甲级）——竞彩标签点名"
+            "甲级联赛的附加赛；参赛 2017 拉卡莱拉联合—圣地亚哥漫步者（两回合）；"
+            "v8 普查 2 链",
+        ),
+    },
+    # —— 预选赛/附加赛阶段（源T 归在正赛标签下） ——
+    "欧预赛": {
+        "欧洲杯": _family(
+            FAMILY_QUALIFIER,
+            "欧洲足球锦标赛（UEFA European Championship）的预选赛阶段——源T 把"
+            "预选赛与正赛登记在同一标签「欧洲杯」下；v8 普查 328 链（含研究实证 "
+            "1021301 比利时—瑞典：半场中止按 1–1 计、竞彩判无效）",
+        ),
+    },
+    "亚预赛": {
+        "亚洲杯": _family(
+            FAMILY_QUALIFIER,
+            "亚足联亚洲杯（AFC Asian Cup）的预选赛阶段，源T 归在正赛标签下；"
+            "v8 普查 11 链",
+        ),
+    },
+    "世预赛": {
+        "世界杯附": _family(
+            FAMILY_QUALIFIER,
+            "世界杯预选赛的附加赛阶段（洲际/跨洲附加赛）；参赛 2017 "
+            "洪都拉斯—澳大利亚、新西兰—秘鲁，2022 澳大利亚—秘鲁、"
+            "哥斯达黎加—新西兰，2026 三月；v8 普查 10 链",
+        ),
+    },
+}
+
+
+def league_family(league_jc: str, league_srct: str) -> LeagueFamily | None:
+    """登记表查表：源T 标签在竞彩联赛所指赛事里的身份；未登记=None。"""
+    return JC_LEAGUE_FAMILIES.get(league_jc, {}).get(league_srct)
+
+
+def cross_label_verified(league_jc: str, target: UniverseMatch) -> tuple[bool, str]:
+    """
+    跨标签链的独立赛事阶段证据核对 → ``(通过, 依据)``。
+
+    依据是 ``same_label``（归一后同标签，本就不需要登记表）、登记表里的关系名
+    （:data:`FAMILY_RELATIONS` 之一），或不通过的原因：``unregistered``（对不在
+    登记表）/ ``stage_mismatch``（在表，但源T 行的 stage 列与登记阶段不符）。
+    证据只取两侧赛事自己的标签与登记表，不取这条链导入的赔率/别名/比分。
+    """
+    if same_competition_label(league_jc, target.league):
+        return True, "same_label"
+    family = league_family(league_jc, target.league)
+    if family is None:
+        return False, "unregistered"
+    if (target.stage or "") not in family.stages:
+        return False, "stage_mismatch"
+    return True, family.relation
+
+
 #: 窗口键上界（天）：变价末日 → 开球日最大位移（真树实测位移>2 天的
 #: 改期场存在、>7 天零例；宽窗由「窗内唯一」门兜底歧义）
 WINDOW_MAX_DRIFT_DAYS = 7
@@ -256,6 +577,9 @@ CAUSE_LEAGUE_DAY_EMPTY = "league_day_empty"
 CAUSE_NAME_UNRESOLVED = "name_unresolved"
 #: league_free 兜底被开球纪元门拦下（status=ambiguous，候选在 meta.candidates）
 CAUSE_LEAGUE_FREE_EPOCH_CONFLICT = "league_free_epoch_conflict"
+#: 跨标签链未获独立赛事阶段证据（v10：对不在登记表或 stage 不符；status=
+#: ambiguous，候选与证据在 meta.candidates / meta.cross_label）
+CAUSE_CROSS_LABEL_UNVERIFIED = "cross_label_unverified"
 
 #: league_free 兜底的开球纪元门（天）：候选开球日 − 末次变价日超过它就不落链。
 #: 依据=真树 2026-11-29 只读普查：499 条兜底链里 495 条 drift∈{0,1}（0 天 156、
@@ -272,6 +596,10 @@ REVERSED_PROBE_MAX_DRIFT_DAYS = LEAGUE_FREE_MAX_DRIFT_DAYS
 
 #: meta 键：反向探针落的链（JC 主客与源T 互倒 + 联赛门佐证）
 META_REVERSED_NEUTRAL = "reversed_neutral"
+#: meta 键：阶段族探针落的链（按登记表对上的阶段/变体标签行；值恒 True）
+META_STAGE_FAMILY = "stage_family"
+#: meta 键：登记表内的跨标签链的赛事族关系（FAMILY_RELATIONS 之一）
+META_LEAGUE_FAMILY = "league_family"
 
 #: 降级原因（报告 ``degraded`` 的取值）：调用方与测试引用常量，不抄字面量。
 #: 三道护栏都是「输入读空 ∧ 旧面非空」；桥缺席那一道与运行面同步、核验同一措辞
@@ -324,6 +652,9 @@ class UniverseMatch:
     #: 完整开球时刻（北京 naive ISO）——匹配只用日，但同日改时刻须触发
     #: 重核，故入增量指纹（续修批 2）
     kickoff_at: str | None = None
+    #: 源T 日页 stage 列（league/main/qualifier；v1 桥与开球缺行为 None）——
+    #: 跨标签链的阶段证据之一
+    stage: str | None = None
 
 
 @dataclass(frozen=True)
@@ -491,6 +822,26 @@ class UniverseIndex:
                                 seen.add(sid)
                                 out.append(sid)
         return out
+
+    def pair_hits_neutral(
+        self, home: str, away: str, days: tuple[str, ...]
+    ) -> list[str]:
+        """
+        (主,客) 对**同向**在带「(中)」场地标记的行里的命中（v10 阶段族探针用）。
+
+        只读 ``by_neutral_pair_day``：源T 把中立场场登记成「主队(中)」时前向
+        名字键落空，同向其实对得上（杯赛决赛/附加赛决赛的常态）。别名展开与
+        :meth:`pair_hits` 同构。**只读不裁决**——登记表与唯一性由调用方把关。
+        """
+        homes = (home, *sorted(self.aliases.get(home, ())))
+        aways = (away, *sorted(self.aliases.get(away, ())))
+        return [
+            sid
+            for h in homes
+            for a in aways
+            for day in days
+            for sid in self.by_neutral_pair_day.get((h, a, day), [])
+        ]
 
     def anchor_hits(
         self, league: str, days: tuple[str, ...], *, home: str, away: str
@@ -783,16 +1134,24 @@ class LinkOutcome:
     meta_extra: dict[str, Any] = field(default_factory=dict)
     #: 链由反向探针落下（主客互倒）——不进别名收获，strict 须结算比分佐证
     reversed: bool = False
+    #: 链由阶段族探针落下（按登记表对上的阶段/变体标签行）——同上不收获别名，
+    #: strict 须结算比分佐证
+    probed: bool = False
 
 
 class _Resolver:
     """四步键解析器（序无关：pass1 → derive → 收获快照 → variant 回放）。"""
 
     def __init__(
-        self, index: UniverseIndex, jc_lexicon: dict[tuple[str, str], set[str]]
+        self,
+        index: UniverseIndex,
+        jc_lexicon: dict[tuple[str, str], set[str]],
+        families: Mapping[str, Mapping[str, LeagueFamily]] | None = None,
     ) -> None:
         self._index = index
         self._jc_lexicon = jc_lexicon  # (源T 联赛, 赛季) → JC 当季名词典（derive 门）
+        # 赛事族登记表（v10 阶段族探针）；None=不装探针（v1 桥冻结，只走原分支）
+        self._families: Mapping[str, Mapping[str, LeagueFamily]] = families or {}
         self._harvest: dict[int, dict[str, set[str]]] = {}
         self._harvest_via: dict[tuple[int, str, str], set[str]] = {}
 
@@ -842,6 +1201,8 @@ class _Resolver:
         v9：前向不恰为联赛门内唯一（含零命中）时先过**反向探针**
         （:meth:`_probe_reversed`），探针无唯一命中才走兜底/歧义分支；
         兜底另过开球纪元门（``LEAGUE_FREE_MAX_DRIFT_DAYS``）。
+
+        v10：前向零命中时反向探针之后过**阶段族探针**（:meth:`_probe_family`）。
         """
         index = self._index
         day = (match.last_change,)
@@ -855,6 +1216,9 @@ class _Resolver:
                 probe = self._probe_reversed(match, days, method)
                 if probe is not None:
                     return probe
+                family = self._probe_family(match, days, method)
+                if family is not None:
+                    return family
                 continue
             exact_hits = set(index.pair_hits_exact(match.home, match.away, days))
             scoped = [
@@ -901,6 +1265,59 @@ class _Resolver:
             method=method,
             meta_extra={META_REVERSED_NEUTRAL: True},
             reversed=True,
+        )
+
+    def _probe_family(
+        self, match: JcMatch, days: tuple[str, ...], method: str
+    ) -> LinkOutcome | None:
+        """
+        阶段族探针（v10）：登记表把竞彩联赛与其阶段/变体标签对上的行里找候选。
+
+        v9 反向探针只认联赛门内的互倒行，两类阶段行落空：源T 名带「(中)」场地
+        标记而与竞彩**同序**（附加赛决赛常态），或互倒但标签是登记表里的阶段
+        标签（英冠附）。本探针两个方向都查，候选须 league 在登记表内、位移在
+        正常停售→开球纪元内（``REVERSED_PROBE_MAX_DRIFT_DAYS``）。唯一即成链
+        （``meta.stage_family``，互倒另带 ``reversed_neutral``）；多候选落歧义
+        （候选进 meta 供裁决）；没有返回 None，由调用方走原有分支。
+        """
+        families = self._families.get(match.league_jc)
+        if not families:
+            return None
+        index = self._index
+        found: dict[str, bool] = {}  # sid → 是否互倒
+        for sid in index.pair_hits_neutral(match.home, match.away, days):
+            found.setdefault(sid, False)
+        for sid in index.pair_hits_reversed(match.home, match.away, days):
+            found.setdefault(sid, True)
+        scoped: dict[str, bool] = {}
+        for sid, swapped in found.items():
+            target = index.by_sid[sid]
+            drift = _drift_days(match, target)
+            if (
+                target.league in families
+                and drift is not None
+                and drift <= REVERSED_PROBE_MAX_DRIFT_DAYS
+            ):
+                scoped.setdefault(sid, swapped)
+        if not scoped:
+            return None
+        if len(scoped) > 1:
+            return LinkOutcome(
+                STATUS_AMBIGUOUS,
+                candidates=tuple(sorted(scoped)),
+                cause=CAUSE_AMBIGUOUS,
+            )
+        sid, swapped = next(iter(scoped.items()))
+        extra = {META_STAGE_FAMILY: True}
+        if swapped:  # 互倒：同 v9 反向探针留旗，读口按同一标记识别换向链
+            extra[META_REVERSED_NEUTRAL] = True
+        return LinkOutcome(
+            STATUS_LINKED,
+            sid=sid,
+            method=method,
+            meta_extra=extra,
+            reversed=swapped,
+            probed=True,
         )
 
     def _unscoped(
@@ -1270,6 +1687,10 @@ def _face_row(
                 meta["epoch_conflict"] = _epoch_candidate_notes(
                     index, match, outcome.candidates
                 )
+            elif cause == CAUSE_CROSS_LABEL_UNVERIFIED:
+                meta["cross_label"] = _cross_label_notes(
+                    index, match, outcome.candidates
+                )
     return (
         match.match_id,
         outcome.sid,
@@ -1357,6 +1778,17 @@ def _input_fingerprint(
             "league_vocab": hashlib.sha256(
                 json.dumps(
                     JC_LEAGUE_TO_CATALOG, ensure_ascii=False, sort_keys=True
+                ).encode()
+            ).hexdigest(),
+            # 赛事族登记表同理（v10）：改表即改跨标签门的判定，不得被 noop 遮蔽
+            "league_families": hashlib.sha256(
+                json.dumps(
+                    {
+                        jc: {label: (f.relation, f.stages) for label, f in fam.items()}
+                        for jc, fam in JC_LEAGUE_FAMILIES.items()
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
                 ).encode()
             ).hexdigest(),
         },
@@ -1490,12 +1922,13 @@ def _resolve_all(resolver: _Resolver, face: list[JcMatch]) -> dict[str, LinkOutc
 
     反向探针链**不收获别名**（v9）：链上 JC 名对位的是源T 的客位，按
     (teamId, 名) 摊平收获会把对手记成这支队的名变体——一条中立场链毒化
-    整个回放面。
+    整个回放面。阶段族探针链同样不收获（v10）：对位的源T 名带场地标记，收获
+    会把「某队(中)」记成该队的名变体。
     """
     outcomes: dict[str, LinkOutcome] = {}
     for match in face:  # face 已按 match_id 排序（确定性）
         outcome = resolver.resolve(match)
-        if outcome.status == STATUS_LINKED and not outcome.reversed:
+        if outcome.status == STATUS_LINKED and not (outcome.reversed or outcome.probed):
             resolver.note_link(match, outcome.sid or "", outcome.method or "")
         outcomes[match.match_id] = outcome
     for match in face:
@@ -1810,6 +2243,28 @@ def alignment_account(
 #
 
 
+#: 目录投影的两条读法——stage 列有则一并读（v10 跨标签门的阶段证据），没有
+#: 则取 NULL（阶段未知=跨标签链的阶段证据不成立；同标签链不受影响）
+_CATALOG_SQL: dict[bool, str] = {
+    True: (
+        "SELECT sid, league, kickoff, home, away, home_goals, away_goals, day, stage"
+        " FROM day_catalog"
+    ),
+    False: (
+        "SELECT sid, league, kickoff, home, away, home_goals, away_goals, day, NULL"
+        " FROM day_catalog"
+    ),
+}
+
+
+def _catalog_has_stage(duck_con: DuckCon) -> bool:
+    """day_catalog 有没有 ``stage`` 列（只看列名，不读行）。"""
+    description = duck_con.execute("SELECT * FROM day_catalog LIMIT 0").description
+    return description is not None and any(
+        column[0] == "stage" for column in description
+    )
+
+
 def load_catalog_universe(
     duck_con: DuckCon, *, leagues: set[str]
 ) -> tuple[list[UniverseMatch], list[UniverseMatch]]:
@@ -1822,17 +2277,13 @@ def load_catalog_universe(
     径）；开球缺行退业务日。比分缺行保留（score_check=unavailable）。
     """
     full: list[UniverseMatch] = []
-    cursor = duck_con.execute(
-        """
-        SELECT sid, league, kickoff, home, away, home_goals, away_goals, day
-        FROM day_catalog
-        """
-    )
+    has_stage = _catalog_has_stage(duck_con)
+    cursor = duck_con.execute(_CATALOG_SQL[has_stage])
     while True:
         batch = cursor.fetchmany(200_000)
         if not batch:
             break
-        for sid, league, kickoff, home, away, hg, ag, day in batch:
+        for sid, league, kickoff, home, away, hg, ag, day, stage in batch:
             if kickoff is not None:
                 season = silver.season_of(kickoff)
                 kickoff_day = kickoff.date().isoformat()
@@ -1850,6 +2301,7 @@ def load_catalog_universe(
                     kickoff_at=kickoff.isoformat() if kickoff is not None else None,
                     home_goals=None if hg is None else int(hg),
                     away_goals=None if ag is None else int(ag),
+                    stage=stage if isinstance(stage, str) and stage else None,
                 )
             )
     scoped = [row for row in full if row.league in leagues]
@@ -1863,6 +2315,8 @@ def _strict_flag(
     league_free: bool = False,
     alias_matched: bool = False,
     reversed_neutral: bool = False,
+    family_probe: bool = False,
+    league_family_ok: bool = False,
 ) -> int:
     """
     严格消费资格判定（spec §一：跨赛事兜底与派生链须独立佐证）。
@@ -1872,17 +2326,31 @@ def _strict_flag(
     （独立佐证——比分与队名证据正交）。v10 correctness F4：**别名腿命中**
     的 tier1/2 同须比分佐证——手动变体是外部映射不是双侧直证，未佐证
     不得自证入严格消费（story 7）。v9：**反向探针链**同须比分佐证——名字
-    对位的是互倒方向，主客归属只有换向对账能证。miss/ambiguous 不适用
-    （调用方置 NULL）。
+    对位的是互倒方向，主客归属只有换向对账能证；阶段族探针链（v10）同理。
+
+    v10 跨标签门：league_free 直链的 (竞彩标签, 源T 标签) 对在登记表内且
+    阶段相符（``league_family_ok``）时，登记表+阶段证据就是独立佐证——不再
+    只靠比分，无效场次/未开奖也可 strict；但比分**不符**仍不放行（独立赛果与
+    链矛盾=待核）。miss/ambiguous 不适用（调用方置 NULL）。
     """
     if (
         tier in ("tier1", "tier2")
         and not league_free
         and not alias_matched
         and not reversed_neutral
+        and not family_probe
     ):
         return 1
-    return 1 if score_check == "ok" else 0
+    if score_check == "ok":
+        return 1
+    if (
+        league_free
+        and league_family_ok
+        and tier in ("tier1", "tier2")
+        and score_check != "mismatch"
+    ):
+        return 1
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -2175,6 +2643,8 @@ def _forced_outcome(adj: sqlite3.Row) -> LinkOutcome:
 _ORIENTATION_META_KEYS = (
     "league_free",
     META_REVERSED_NEUTRAL,
+    META_STAGE_FAMILY,
+    META_LEAGUE_FAMILY,
     "orientation_swap",
     "orientation_unknown",
     "score_reversed",
@@ -2260,6 +2730,59 @@ def _uniform_finals_anchor(
     ).hexdigest()
 
 
+def _cross_label_gate(
+    match: JcMatch, index: UniverseIndex, outcome: LinkOutcome
+) -> LinkOutcome:
+    """
+    跨标签门（v10）：跨标签链须有登记表+阶段证据才保留。
+
+    链的目标行与竞彩标签归一后不同赛事时，证据取 :func:`cross_label_verified`。
+    通过=原样返回，登记表内的跨标签链另留 ``meta.league_family``（关系名）；
+    不通过=降为 ambiguous（``cross_label_unverified``，候选进 meta 供裁决）。
+    同标签链、非 linked 结果原样返回。
+    """
+    if outcome.status != STATUS_LINKED or not outcome.sid:
+        return outcome
+    target = index.by_sid.get(outcome.sid)
+    if target is None:
+        return outcome
+    verified, relation = cross_label_verified(match.league_jc, target)
+    if not verified:
+        return LinkOutcome(
+            STATUS_AMBIGUOUS,
+            candidates=(outcome.sid,),
+            cause=CAUSE_CROSS_LABEL_UNVERIFIED,
+        )
+    if relation == "same_label":
+        return outcome
+    return replace(
+        outcome, meta_extra={**(outcome.meta_extra or {}), META_LEAGUE_FAMILY: relation}
+    )
+
+
+def _cross_label_notes(
+    index: UniverseIndex, match: JcMatch, sids: tuple[str, ...]
+) -> list[dict[str, Any]]:
+    """跨标签门拦下的候选证据行（sid / 两侧标签 / 源T stage / 位移 / 未通过原因）。"""
+    notes: list[dict[str, Any]] = []
+    for sid in sids:
+        target = index.by_sid.get(sid)
+        if target is None:
+            continue
+        _verified, reason = cross_label_verified(match.league_jc, target)
+        notes.append(
+            {
+                "sid": sid,
+                "league_jc": match.league_jc,
+                "league_srct": target.league,
+                "stage": target.stage,
+                "drift_days": _drift_days(match, target),
+                "reason": reason,
+            }
+        )
+    return notes
+
+
 def _row_with_rulings(
     match: JcMatch,
     index: UniverseIndex,
@@ -2275,6 +2798,7 @@ def _row_with_rulings(
 
     只计实际改行的裁决（批 5 correctness F7：无 sid 的 force_link 是记账
     no-op；名字已判反序时方向裁决只是背书）——``adjudicated_rows`` 是行数。
+    跨标签门（v10）施加在**非强制链**上：force_link 是人工裁决，不被门改写。
     """
     touched = False
     # force_link 目标先于行构建生效（票 09 重接）：只换 sid 的后置覆写
@@ -2282,8 +2806,11 @@ def _row_with_rulings(
     # 撤链重接 14 mid 全踩此坑（score_check 陈旧 mismatch 污染真冲突账）。
     # sid 缺于 universe 时 _face_row 的 target=None 路径自然置空目标侧
     # 列（league_srct 落 JC 标签兜底，schema NOT NULL）。
-    if adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]:
-        outcome = _forced_outcome(adj)
+    forced = adj is not None and str(adj["decision"]) == "force_link" and adj["sid"]
+    if forced:
+        outcome = _forced_outcome(adj)  # type: ignore[arg-type]
+    else:
+        outcome = _cross_label_gate(match, index, outcome)
     row = _face_row(match, index, outcome, built_at, harvest=harvest, ruling=ruling)
     target = index.by_sid.get(outcome.sid or "") if outcome.sid else None
     if ruling is not None and target is not None:
@@ -2299,6 +2826,8 @@ def _row_with_rulings(
             league_free=bool(extra.get("league_free")),
             alias_matched=bool(extra.get("alias_matched")),
             reversed_neutral=outcome.reversed,
+            family_probe=outcome.probed,
+            league_family_ok=META_LEAGUE_FAMILY in extra,
         )
     if adj is not None:
         before = (row, strict)
@@ -2327,6 +2856,11 @@ def materialize_jc_srct_catalog(
       恒 1；league_free 兜底与 tier3/4 派生链（含派生别名回放——循环
       自证的可能路径）须 score_check=ok（结算比分独立佐证）才 1，否则
       0=候选（历史状态保留、严格消费禁入）。
+
+    v10 跨标签门：目标行标签与竞彩标签归一后不同的链，须在赛事族登记表内
+    且阶段相符才落链——登记表内的 league_free 直链以登记表替代比分作独立
+    佐证（比分不符仍不放行）；表外挂 ``cross_label_unverified``（ambiguous）。
+    阶段族探针把中立场同序/互倒的阶段行按登记表链上（strict 仍须比分相符）。
 
     增量纪律同 v1（指纹 noop / degraded 不清面 / 整跑一事务）。增量边界声明
     也同 v1 三条——bronze 缺席、bronze 在位却读成空面（票 10：崩溃留下的
@@ -2402,7 +2936,7 @@ def materialize_jc_srct_catalog(
 
     overrides = load_active_adjudications(rconn, kind=KIND_CATALOG_LINK)
     rulings = load_active_adjudications(rconn, kind=KIND_CATALOG_ORIENTATION)
-    resolver = _Resolver(index, _jc_lexicon(face))
+    resolver = _Resolver(index, _jc_lexicon(face), JC_LEAGUE_FAMILIES)
     outcomes = _resolve_all(resolver, face)
     # 定向看匹配器实际用到的身份：人工变体 ∪ 本轮链接收获的变体对（按球队 ID 锚定）
     harvest = resolver.variants_snapshot()
@@ -3075,12 +3609,17 @@ def catalog_reconcile_report(
 
 #: 普查 verdict（每行一个）
 CENSUS_SAME_COMPETITION_LABEL = "same_competition_label"
-CENSUS_STAGE_OR_FAMILY = "stage_or_family"
+#: v10：跨标签、(竞彩标签, 源T 标签) 对在赛事族登记表内（取代 v9 的 stage_or_family
+#: ——「待阶段证据」现在有了数据源，分落两类）
+CENSUS_REGISTERED_FAMILY = "registered_family"
+#: v10：跨标签、对不在登记表——只有人工强制链还能以这种形态留在已链行里
+CENSUS_CROSS_LABEL_UNVERIFIED = "cross_label_unverified"
 CENSUS_EPOCH_CONFLICT = "epoch_conflict"
 CENSUS_REVERSED_NEUTRAL = "reversed_neutral"
 CENSUS_VERDICTS: tuple[str, ...] = (
     CENSUS_SAME_COMPETITION_LABEL,
-    CENSUS_STAGE_OR_FAMILY,
+    CENSUS_REGISTERED_FAMILY,
+    CENSUS_CROSS_LABEL_UNVERIFIED,
     CENSUS_EPOCH_CONFLICT,
     CENSUS_REVERSED_NEUTRAL,
 )
@@ -3088,7 +3627,13 @@ CENSUS_VERDICTS: tuple[str, ...] = (
 #: 普查 risks（可叠加）
 CENSUS_RISK_DUAL_CLAIM = "dual_claim"
 CENSUS_RISK_SCORE_CONFLICT = "score_conflict"
-CENSUS_RISKS: tuple[str, ...] = (CENSUS_RISK_DUAL_CLAIM, CENSUS_RISK_SCORE_CONFLICT)
+#: 跨标签链来自人工强制（force_link），未经登记表核对
+CENSUS_RISK_ADJUDICATED = "adjudicated"
+CENSUS_RISKS: tuple[str, ...] = (
+    CENSUS_RISK_DUAL_CLAIM,
+    CENSUS_RISK_SCORE_CONFLICT,
+    CENSUS_RISK_ADJUDICATED,
+)
 
 _CENSUS_LINKED_SQL = """
 SELECT jc_match_id, sid, league_jc, league_srct, season, method, tier, status,
@@ -3125,8 +3670,8 @@ def _census_verdict(
     普查行的 verdict。
 
     归类序：反向探针链 → 纪元冲突（仅 league_free 行：联赛门内的窗内位移
-    合法，``WINDOW_MAX_DRIFT_DAYS`` 本就到 7 天）→ 同赛事标签 → 阶段/同族
-    （词表外但位移正常，待阶段证据）。
+    合法，``WINDOW_MAX_DRIFT_DAYS`` 本就到 7 天）→ 同赛事标签 → 登记表内
+    （v10：阶段证据已核）/ 登记表外（v10：待裁决）。
     """
     if reversed_neutral:
         return CENSUS_REVERSED_NEUTRAL
@@ -3138,7 +3683,9 @@ def _census_verdict(
         return CENSUS_EPOCH_CONFLICT
     if same_competition_label(league_jc, league_srct):
         return CENSUS_SAME_COMPETITION_LABEL
-    return CENSUS_STAGE_OR_FAMILY
+    if league_family(league_jc, league_srct) is not None:
+        return CENSUS_REGISTERED_FAMILY
+    return CENSUS_CROSS_LABEL_UNVERIFIED
 
 
 def league_free_census(rconn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -3147,8 +3694,10 @@ def league_free_census(rconn: sqlite3.Connection) -> list[dict[str, Any]]:
 
     来源的并集：``meta.league_free`` 已链（跨赛事兜底）/ ``meta.reversed_neutral``
     已链（v9 反向探针——新机制，全量可复核）/ 同一 sid 被多个官方 ID 认领 /
-    ``strict=1`` 且 ``score_check='mismatch'``。行带位移天数（开球日 −
-    末次变价日）、方向旗、叠加的 risks 与一个 verdict（:func:`_census_verdict`）。
+    ``strict=1`` 且 ``score_check='mismatch'`` / **跨标签**已链（v10：归一后
+    不同标签——含没有 league_free 旗的变体回放与人工强制链）。行带位移天数
+    （开球日 − 末次变价日）、方向旗、叠加的 risks 与一个 verdict
+    （:func:`_census_verdict`）；跨标签的人工强制链带 ``adjudicated`` 风险。
     开球纪元门拦下的行是 ambiguous、不带 sid，不在本读口——它们在裁决队列
     ``league_free_epoch_review`` 族出证。
     """
@@ -3164,7 +3713,16 @@ def league_free_census(rconn: sqlite3.Connection) -> list[dict[str, Any]]:
         reversed_neutral = bool(meta.get(META_REVERSED_NEUTRAL))
         dual_claim = claims[str(row["sid"])] > 1
         score_conflict = row["strict"] == 1 and row["score_check"] == "mismatch"
-        if not (league_free or reversed_neutral or dual_claim or score_conflict):
+        league_jc, league_srct = str(row["league_jc"]), str(row["league_srct"])
+        cross_label = not same_competition_label(league_jc, league_srct)
+        adjudicated = cross_label and row["method"] == "manual_adjudicated"
+        if not (
+            league_free
+            or reversed_neutral
+            or dual_claim
+            or score_conflict
+            or cross_label
+        ):
             continue
         drift_days: int | None = None
         if row["kickoff_date"] and row["last_change_date"]:
@@ -3172,7 +3730,6 @@ def league_free_census(rconn: sqlite3.Connection) -> list[dict[str, Any]]:
                 date.fromisoformat(str(row["kickoff_date"]))
                 - date.fromisoformat(str(row["last_change_date"]))
             ).days
-        league_jc, league_srct = str(row["league_jc"]), str(row["league_srct"])
         census.append(
             {
                 "jc_match_id": str(row["jc_match_id"]),
@@ -3197,6 +3754,7 @@ def league_free_census(rconn: sqlite3.Connection) -> list[dict[str, Any]]:
                     for tag, flagged in (
                         (CENSUS_RISK_DUAL_CLAIM, dual_claim),
                         (CENSUS_RISK_SCORE_CONFLICT, score_conflict),
+                        (CENSUS_RISK_ADJUDICATED, adjudicated),
                     )
                     if flagged
                 ),
@@ -3224,22 +3782,29 @@ def league_free_census_summary(census: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 __all__ = [
+    "CAUSE_CROSS_LABEL_UNVERIFIED",
     "CAUSE_LEAGUE_FREE_EPOCH_CONFLICT",
+    "CENSUS_CROSS_LABEL_UNVERIFIED",
     "CENSUS_EPOCH_CONFLICT",
+    "CENSUS_REGISTERED_FAMILY",
     "CENSUS_REVERSED_NEUTRAL",
     "CENSUS_RISKS",
+    "CENSUS_RISK_ADJUDICATED",
     "CENSUS_RISK_DUAL_CLAIM",
     "CENSUS_RISK_SCORE_CONFLICT",
     "CENSUS_SAME_COMPETITION_LABEL",
-    "CENSUS_STAGE_OR_FAMILY",
     "CENSUS_VERDICTS",
     "FACE_VERSION",
     "FACE_VERSION_V2",
+    "FAMILY_RELATIONS",
+    "JC_LEAGUE_FAMILIES",
     "JC_LEAGUE_TO_CATALOG",
     "JC_LEAGUE_TO_SCOPE",
     "JLEAGUE_PINS",
     "LEAGUE_FREE_MAX_DRIFT_DAYS",
+    "META_LEAGUE_FAMILY",
     "META_REVERSED_NEUTRAL",
+    "META_STAGE_FAMILY",
     "REVERSED_PROBE_MAX_DRIFT_DAYS",
     "WINDOW_MAX_DRIFT_DAYS",
     "JcMatch",
@@ -3250,6 +3815,8 @@ __all__ = [
     "catalog_detail_rows",
     "catalog_face_sids",
     "catalog_reconcile_report",
+    "cross_label_verified",
+    "league_family",
     "league_free_census",
     "league_free_census_summary",
     "league_targets",
