@@ -271,6 +271,10 @@ def forecast_daily(business_date: str | None = None) -> dict[str, int]:
     }
 
 
+#: 源T 欧赔 Silver 数据集名（语料树 ``silver/srct/odds_change_event``）
+_SRCT_ODDS_SILVER = "odds_change_event"
+
+
 def baseline_freeze() -> dict[str, int]:
     """
     三锚市场基准冻结（auto-paper 票 01）：读库 as-of 冻结，无采集副作用。
@@ -286,6 +290,20 @@ def baseline_freeze() -> dict[str, int]:
         raise RuntimeError("当前北京时早于首锚 12:30，无锚可冻（误拍防护）")
     business_date = fx_store.beijing_business_date()
     cutoff = effective_cutoff(label, business_date)
+    # 读数时源T 欧赔 Silver 数据集的构建戳（产物标识，随证据落账；读不到不伪造）
+    store = CorpusStore(settings.corpus_root)
+    try:
+        silver_built_at = (
+            str(
+                publications.dataset_meta(
+                    store, srct.SRCT_PROVIDER, _SRCT_ODDS_SILVER
+                ).get("built_at")
+                or ""
+            )
+            or None
+        )
+    finally:
+        store.close()
     with task_conn() as conn:
         duck_con = None
         try:
@@ -299,6 +317,7 @@ def baseline_freeze() -> dict[str, int]:
                 cutoff_at=cutoff,
                 business_date=business_date,
                 duck_con=duck_con,
+                silver_built_at=silver_built_at,
             )
         finally:
             if duck_con is not None:
@@ -1903,7 +1922,10 @@ def edge_scan_day(business_date: str | None = None) -> dict[str, object]:
                 conn,
                 business_date=business_date,
                 duck_con=duck_con,
-                resolve_sid=lambda fid: mapping.srct_sid_for_fixture_strict(conn, fid),
+                # 身份按决策时刻判：夜扫查的是昨日决策，其后才确认的链当时不可用
+                resolve_sid_asof=lambda fid, at: mapping.srct_sid_for_fixture_strict(
+                    conn, fid, as_of=at
+                ),
                 asof_resolver=(
                     partial(srct_asof.asof_rows, store, duck_con)
                     if store is not None and duck_con is not None
@@ -2674,8 +2696,9 @@ def _rebuild_hhad_gold(
 
     输入版本钉在构建**之前**：五玩法 Silver 的 ``_meta`` 先读一次并随报告带走
     （``jc_silver_built_at``），发布账据此记这次构建读到的那版。带降级标记的
-    Silver（开球覆写降级时显式越过护栏建的，``kickoff_overrides_degraded``）
-    不拿它重算——让位，盘上一份好 Gold 保持可读。
+    Silver（开球覆写降级时显式越过护栏建的，``kickoff_overrides_degraded``）、
+    或读不到构建戳（``_meta`` 缺席，没有可核的输入版本）都不拿它重算——让位，
+    盘上一份好 Gold 保持可读。
     """
     try:
         silver_meta: dict[str, Any] = publications.dataset_meta(
@@ -2688,6 +2711,14 @@ def _rebuild_hhad_gold(
                 "status": publications.STATUS_DEFERRED,
                 "note": f"jc silver degraded: {degraded}"[:200],
                 "jc_silver_built_at": silver_meta.get("built_at"),
+            }
+        if not silver_meta.get("built_at"):
+            # 读不到构建戳=没有可核的输入版本（半成品/从未建成）：不拿它发布
+            logger.warning("jc-hhad-gold 让位：五玩法 Silver 无构建戳（_meta 缺席）")
+            return {
+                "status": publications.STATUS_DEFERRED,
+                "note": "jc silver meta missing: no built_at",
+                "jc_silver_built_at": None,
             }
         report = jc_hhad_gold.build_jc_hhad_gold(
             store, duck_con, resolved.research_db_path
@@ -2713,6 +2744,13 @@ def _rebuild_hhad_gold(
 
 #: 正常待同步的下一可运行时点（五玩法 Silver 周定拍）
 _JC_SILVER_CRON = "40 3 * * 2"
+#: 有发布账的关键定拍 → 发布账数据集键（名字须在 identity_ledger.REQUIRED_RUNS 里）
+_PUBLICATION_RUNS: tuple[tuple[str, str], ...] = (
+    ("srct-remat", publications.SRCT_REMAT_DATASET),
+    ("identity-reconcile", publications.IDENTITY_DATASET),
+    ("gold-rebuild", publications.GOLD_DATASET),
+    ("jc-silver-rebuild", publications.JC_SILVER_DATASET),
+)
 #: 生命周期携带窗（天）：首见在此窗内、尚未走完四步的新售场逐日续记——
 #: 提前开售的场要到开球后才完场，不能只看首见当天的账
 _LIFECYCLE_CARRY_DAYS = 14
@@ -2731,7 +2769,12 @@ def _runs_of_day(
     start: str,
     end: str,
 ) -> dict[str, Any]:
-    """关键定拍的计划与实际证据：只认 append-only 的发布账/摘要行（漏跑具名）。"""
+    """
+    关键定拍的计划与实际证据：只认 append-only 的发布账/摘要行（漏跑具名）。
+
+    有发布账的定拍把逐次尝试随账——只有让位/失败的那一拍不算跑过；夜班摘要
+    与赛果同步没有发布账，仍只看窗内有没有证据。
+    """
     night = next(
         (
             row
@@ -2740,34 +2783,20 @@ def _runs_of_day(
         ),
         None,
     )
+    attempts = {
+        name: publications.attempts_in_window(conn, dataset, start, end)
+        for name, dataset in _PUBLICATION_RUNS
+    }
     evidence: dict[str, str | None] = {
         "srct-night": str(night.get("started_at")) if night else None,
-        "srct-remat": publications.ran_in_window(
-            conn, publications.SRCT_REMAT_DATASET, start, end
-        ),
-        "identity-reconcile": publications.ran_in_window(
-            conn, publications.IDENTITY_DATASET, start, end
-        ),
-        "gold-rebuild": publications.ran_in_window(
-            conn, publications.GOLD_DATASET, start, end
-        ),
         "draw-results-sync": start
         if uniform.sync_runs_between(conn, start, end)
         else None,
-        "jc-silver-rebuild": publications.ran_in_window(
-            conn, publications.JC_SILVER_DATASET, start, end
-        ),
-    }
-    # 逐次尝试的结果随账：只有让位/失败的那一拍不算跑过（夜班摘要/赛果同步
-    # 没有发布账，仍只看有没有证据）
-    attempts = {
-        name: publications.attempts_in_window(conn, dataset, start, end)
-        for name, dataset in (
-            ("srct-remat", publications.SRCT_REMAT_DATASET),
-            ("identity-reconcile", publications.IDENTITY_DATASET),
-            ("gold-rebuild", publications.GOLD_DATASET),
-            ("jc-silver-rebuild", publications.JC_SILVER_DATASET),
-        )
+        # 窗内最近一次尝试的时刻（让位/失败同样是证据；算不算跑过看 attempts）
+        **{
+            name: history[-1][0] if history else None
+            for name, history in attempts.items()
+        },
     }
     return identity_ledger.runs_of_day(
         evidence=evidence,
@@ -2828,17 +2857,16 @@ def _lifecycle_rows(
         finalized = (
             str(result["first_seen_at"] or result["created_at"]) if result else None
         )
+        clip = partial(identity_ledger.clip_to_window, end=end)
         steps = {
             "found_at": found,
             "identity_confirmed_at": (
-                at_stop.confirmed_at
-                if confirmed_before_stop and _before(at_stop.confirmed_at, end)
-                else None
+                clip(at_stop.confirmed_at) if confirmed_before_stop else None
             ),
-            "pre_anchor_quote_at": _clip(
-                fx_store.first_full_had_quote_at(conn, fixture_id, stop), end
+            "pre_anchor_quote_at": clip(
+                fx_store.first_full_had_quote_at(conn, fixture_id, stop)
             ),
-            "finalized_at": _clip(finalized, end),
+            "finalized_at": clip(finalized),
         }
         rows.append(
             {
@@ -2847,25 +2875,16 @@ def _lifecycle_rows(
                 "sid": identity.sid,
                 "identity_state": identity.state,
                 "sale_stop": stop,
-                "result_source": str(result["source"]) if result else None,
+                # 封账后才入库的赛果：那一天还不可知，来源同样不透出
+                "result_source": (
+                    str(result["source"]) if result and steps["finalized_at"] else None
+                ),
                 "steps": steps,
                 # 四步齐备 ∧ 首见早于锚（新售）∧ 双方身份锚前已确认
                 "complete": bool(all(steps.values()) and found <= stop),
             }
         )
     return rows
-
-
-def _before(moment: str | None, end: str) -> bool:
-    """``moment`` 是否早于封账窗结束（两种时刻都归一到 UTC 规范形再比）。"""
-    return moment is not None and mapping.normalize_instant(
-        moment
-    ) < mapping.normalize_instant(end)
-
-
-def _clip(moment: str | None, end: str) -> str | None:
-    """封账前发生的时刻原样保留；封账后的=那一天还不可知，记 None。"""
-    return moment if _before(moment, end) else None
 
 
 def _untrusted_consumer_links(

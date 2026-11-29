@@ -105,8 +105,18 @@ def _corpus_replay_pairs(
     （legacy 口径不动）；asof_batch 缺席时重放面空（corpus 走 silver
     最新视图，由调用方语义决定）。
     """
+    # 身份按预报发布时刻判（复审 Spec P1 同形）：其后才确认的链，重放时不可用
     sids: dict[int, str] = (
-        mapping.srct_sids_for_fixtures(conn, frozen_by_fixture)
+        {
+            fid: identity.sid
+            for fid, frozen in frozen_by_fixture.items()
+            if (
+                identity := mapping.srct_identity(
+                    conn, fid, as_of=str(frozen["issued_at"])
+                )
+            ).sid
+            is not None
+        }
         if duck_con is not None
         else {}
     )

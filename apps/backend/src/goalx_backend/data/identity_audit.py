@@ -183,14 +183,16 @@ def _verdict(
     return {"ok": "corroborated", "mismatch": "disputed"}.get(score, "unverified")
 
 
-#: 重解析仍能独立证明当前链的路径：字面双侧 / 人工别名双侧
-_PROVEN_PATHS = frozenset({"names", "manual_alias"})
 #: 重解析路径 → 不看身份态与比分的直接判定（证明 / 开球冲突）
 _DIRECT_VERDICTS = {
     "names": "confirmed",
     "manual_alias": "confirmed",
     "kickoff_conflict": "candidate",
 }
+#: 重解析仍能独立证明当前链的路径：字面双侧 / 人工别名双侧
+_PROVEN_PATHS = frozenset(
+    path for path, verdict in _DIRECT_VERDICTS.items() if verdict == "confirmed"
+)
 
 
 def _is_live_unresolved(row: sqlite3.Row, recheck: str) -> bool:

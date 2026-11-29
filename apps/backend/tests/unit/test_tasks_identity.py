@@ -97,6 +97,12 @@ def _stub_reconcile(
         tasks, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
     )
     _seed_bridge(settings.research_db_path)
+    # HHAD Gold 只拿有构建戳的五玩法 Silver 重算：定拍夹具盘上得有健康的 _meta
+    store = CorpusStore(settings.corpus_root)
+    try:
+        _write_silver_meta(store, {"built_at": T_BUILD})
+    finally:
+        store.close()
 
 
 def _ledger(settings: Settings) -> dict[tuple[str, str], dict[str, Any]]:
@@ -590,3 +596,23 @@ def test_hhad_gold_defers_when_the_build_lock_is_busy(tmp_path, monkeypatch) -> 
     assert ("jc_srct_catalog", "built") in ledger
     row = ledger[("jc_hhad_close", "deferred")]
     assert row["note"].startswith("deferred_silver_build_lock_busy: pid=4242")
+
+
+def test_hhad_gold_defers_when_the_silver_has_no_meta(tmp_path, monkeypatch) -> None:
+    """盘上没有五玩法 Silver 的 ``_meta``（从未建成/半成品）=没有可核的输入版本：
+    不重算、报让位并具名，不记成 built。"""
+
+    def refuse(store, con, path):
+        raise AssertionError("没有可核输入版本时不得重建 HHAD Gold")
+
+    settings = _settings(tmp_path)
+    _stub_reconcile(monkeypatch, settings)
+    monkeypatch.setattr(tasks.jc_hhad_gold, "build_jc_hhad_gold", refuse)
+    settings.corpus_root.joinpath(
+        "silver", "jc", publications.JC_SILVER_DATASET, "_meta.json"
+    ).unlink()
+    report = tasks.identity_reconcile_run(settings=settings)
+    assert report["mode"] == "build"
+    assert report["hhad_gold"]["status"] == "deferred"
+    row = _ledger(settings)[("jc_hhad_close", "deferred")]
+    assert row["note"] == "jc silver meta missing: no built_at"

@@ -129,6 +129,9 @@ class ScanContext:
     business_date: str
     duck_con: qe.DuckCon | None = None
     resolve_sid: Callable[[int], str | None] | None = None
+    #: 按决策时刻判身份的解析器 ``(fixture_id, as_of) → sid``（给了优先于
+    #: ``resolve_sid``：夜扫查的是昨日决策，其后才确认的链当时不可用）
+    resolve_sid_asof: Callable[[int, str], str | None] | None = None
     asof_resolver: Callable[[str, str], list[qe.SnapshotRow] | None] | None = None
 
 
@@ -955,7 +958,13 @@ def _s4_read_phase(
             fixture["id"],
             as_of=decision,
             duck_con=ctx.duck_con,
-            sid=ctx.resolve_sid(fixture["id"]) if ctx.resolve_sid else None,
+            sid=(
+                ctx.resolve_sid_asof(fixture["id"], decision)
+                if ctx.resolve_sid_asof is not None
+                else ctx.resolve_sid(fixture["id"])
+                if ctx.resolve_sid
+                else None
+            ),
             asof_resolver=ctx.asof_resolver,
         )
         if signal is None:
@@ -1187,6 +1196,7 @@ def edge_scan_day(
     duck_con: qe.DuckCon | None = None,
     resolve_sid: Callable[[int], str | None] | None = None,
     asof_resolver: Callable[[str, str], list[qe.SnapshotRow] | None] | None = None,
+    resolve_sid_asof: Callable[[int, str], str | None] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """
@@ -1202,6 +1212,7 @@ def edge_scan_day(
         duck_con=duck_con,
         resolve_sid=resolve_sid,
         asof_resolver=asof_resolver,
+        resolve_sid_asof=resolve_sid_asof,
     )
     stats: dict[str, Any] = {"business_date": ctx.business_date}
     for name in ACTIVE_SCANNERS:

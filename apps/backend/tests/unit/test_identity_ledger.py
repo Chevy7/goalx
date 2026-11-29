@@ -223,6 +223,7 @@ def test_lifecycle_ignores_a_result_finalized_after_the_ledger_day(
             if row["jc_match_id"] == "7"
         ]
         assert old_day["steps"]["finalized_at"] is None
+        assert old_day["result_source"] is None  # 封账后的赛果来源同样不透出
         assert old_day["complete"] is False
         (later,) = [
             row
@@ -230,6 +231,7 @@ def test_lifecycle_ignores_a_result_finalized_after_the_ledger_day(
             if row["jc_match_id"] == "7"
         ]
         assert later["steps"]["finalized_at"] == late
+        assert later["result_source"] == "sporttery.cn"
         assert later["complete"] is True
     finally:
         conn.close()
@@ -297,6 +299,42 @@ def test_runs_of_day_judges_by_outcome_not_mere_evidence() -> None:
         attempts={"gold-rebuild": []},
     )
     assert "gold-rebuild" in nothing["missed"]
+
+
+def test_runs_of_day_requires_the_last_planned_tick() -> None:
+    """quant-data-repair 票 06：08:15 与 13:15 是两个计划实例——早拍跑成而末拍
+    没跑/只让位=少一拍，不绿；末拍跑成（不论早拍如何）才算跑过。"""
+    early, final = "2026-11-25T00:18:00+00:00", "2026-11-25T05:18:00+00:00"
+    deferred_late = "2026-11-25T05:20:00+00:00"
+
+    def reconcile(history: list[tuple[str, str]]) -> dict[str, Any]:
+        runs = identity_ledger.runs_of_day(
+            evidence={},
+            day=DAY,
+            start=START,
+            end=END,
+            attempts={"identity-reconcile": history},
+        )
+        (row,) = [row for row in runs["runs"] if row["task"] == "identity-reconcile"]
+        assert row["required"] is True
+        return row
+
+    only_early = reconcile([(early, "built")])
+    assert (only_early["outcome"], only_early["succeeded"]) == ("missed", False)
+    assert [t["outcome"] for t in only_early["ticks"]] == ["built", "missed"]
+    let_go = reconcile([(early, "built"), (deferred_late, "deferred")])
+    assert (let_go["outcome"], let_go["succeeded"]) == ("deferred", False)
+    both = reconcile([(early, "built"), (final, "built")])
+    assert (both["outcome"], both["succeeded"]) == ("success", True)
+    # 末拍让位后当天更晚手工补跑建成：算补上（可核恢复）
+    made_up = reconcile(
+        [
+            (early, "built"),
+            (deferred_late, "deferred"),
+            ("2026-11-25T09:00:00+00:00", "built"),
+        ]
+    )
+    assert (made_up["outcome"], made_up["succeeded"]) == ("recovered", True)
 
 
 def test_runs_of_day_names_missed_beats() -> None:

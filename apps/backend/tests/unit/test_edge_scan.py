@@ -892,6 +892,47 @@ def test_s4_corpus_asof_resolver_reads_history(
         store.close()
 
 
+def test_s4_identity_is_resolved_as_of_the_decision(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """quant-data-repair 票 01：夜扫查的是昨日决策——身份按决策时刻判。按时刻的
+    解析器在场时优先，且拿到的是决策时刻；它读不到就不回落「此刻已确认」。"""
+    store, duck_path = _build_s4_corpus(tmp_path)
+    duck_con = duckdb.connect(duck_path, read_only=True)
+    try:
+        _seed_s4_corpus_fixture(db)
+        moments: list[str] = []
+        stats = edge_scan.run_s4(
+            db,
+            edge_scan.ScanContext(
+                business_date=_BUSINESS_DATE,
+                duck_con=duck_con,
+                resolve_sid=lambda fid: None,  # 此刻读不到（或不可用）
+                resolve_sid_asof=lambda fid, at: moments.append(at) or _SID,
+                asof_resolver=partial(srct_asof.asof_rows, store, duck_con),
+            ),
+        )
+        assert stats["n_observed"] == 1
+        assert stats["n_confirmed"] == 1
+        assert len(moments) == 1  # 拿到的是决策时刻本身
+        # 按时刻读不到：即便「此刻」能读到，也不用（其后才确认的链当时不可用）
+        blind = edge_scan.run_s4(
+            db,
+            edge_scan.ScanContext(
+                business_date=_BUSINESS_DATE,
+                duck_con=duck_con,
+                resolve_sid=lambda fid: _SID,
+                resolve_sid_asof=lambda fid, at: None,
+                asof_resolver=partial(srct_asof.asof_rows, store, duck_con),
+            ),
+        )
+        assert blind["n_observed"] == 1
+        assert blind["n_confirmed"] == 0
+    finally:
+        duck_con.close()
+        store.close()
+
+
 def test_s4_without_resolver_pins_the_coverage_gap(
     db: sqlite3.Connection, tmp_path: Path
 ) -> None:

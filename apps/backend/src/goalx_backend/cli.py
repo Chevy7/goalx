@@ -2177,7 +2177,10 @@ def _edge_scan_payload(
         ctx = edge_scan.ScanContext(
             business_date=business_date,
             duck_con=duck_con,
-            resolve_sid=lambda fid: mapping.srct_sid_for_fixture_strict(conn, fid),
+            # 身份按决策时刻判：夜扫查的是昨日决策，其后才确认的链当时不可用
+            resolve_sid_asof=lambda fid, at: mapping.srct_sid_for_fixture_strict(
+                conn, fid, as_of=at
+            ),
             asof_resolver=(
                 partial(srct_asof.asof_rows, store, duck_con)
                 if store is not None and duck_con is not None

@@ -25,18 +25,19 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from goalx_backend.data.identity_repair import batch5_observe_path
+from goalx_backend.data.publications import STATUS_BUILT, STATUS_FAILED
 
 #: 日账结构版本（口径变更时递增；旧版文件按不绿处理，不冒充可比）
 #: v3（quant-data-repair 票 06）：关键定拍按**结果**判——窗内只有让位/失败的那一拍
 #: 不算跑过（v2 只看有没有证据），生命周期四步各验时间窗
 LEDGER_VERSION = 3
 
-#: 关键定拍一次尝试的结果（``runs_of_day`` 的 ``outcome``）
-RUN_SUCCESS = "success"  # 窗内有建成的那一拍（含零新增）
-RUN_RECOVERED = "recovered"  # 早拍让位/失败，后拍建成——可核恢复
-RUN_DEFERRED = "deferred"  # 只有让位的尝试
-RUN_FAILED = "failed"  # 有失败的尝试、没有建成
-RUN_MISSED = "missed"  # 没有任何尝试（或不读结果的定拍：无证据）
+#: 关键定拍当天的结果（``runs_of_day`` 的 ``outcome``）
+RUN_SUCCESS = "success"  # 各计划拍都跑成（含零新增）
+RUN_RECOVERED = "recovered"  # 早拍让位/失败，末拍建成——可核恢复
+RUN_DEFERRED = "deferred"  # 末拍只有让位的尝试（少一拍）
+RUN_FAILED = "failed"  # 有失败的尝试、末拍没有建成（少一拍）
+RUN_MISSED = "missed"  # 末拍没有任何尝试，或不读结果的定拍无证据
 
 #: 必需日门（缺任一键=日报不完整，不计通过）
 REQUIRED_GATES = (
@@ -311,16 +312,107 @@ class LedgerFacts(TypedDict, total=False):
     supply_chain: dict[str, Any]
 
 
-def _run_outcome(ran: bool, history: Sequence[tuple[str, str]] | None) -> str:
-    """关键定拍当天的结果（五个词见 :data:`RUN_SUCCESS` 起）；``history``=逐次尝试。"""
+def _instant(value: str) -> datetime | None:
+    """ISO 时刻 → aware datetime（naive 按 UTC；解析不了=None）。"""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return (
+        moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+    )
+
+
+def before_window(moment: str | None, end: str) -> bool:
+    """``moment`` 是否早于封账窗结束（两侧归一到 UTC 再比；解析不了=不算）。"""
+    at = _instant(moment) if moment else None
+    bound = _instant(end)
+    return at is not None and bound is not None and at < bound
+
+
+def clip_to_window(moment: str | None, end: str) -> str | None:
+    """封账前发生的时刻原样保留；封账后的=那一天还不可知，记 None。"""
+    return moment if before_window(moment, end) else None
+
+
+def planned_ticks(cron: str, start: str, end: str) -> list[str] | None:
+    """
+    Cron 在封账窗内的计划拍时刻（UTC ISO 升序）。
+
+    只认 :func:`next_cron_after` 支持的形态（``分 时 * * 星期``，小时可列表）；
+    其余（如 ``*/30``）返回 None=逐拍不可判，那一项退回只看窗内有没有证据。
+    """
+    ticks: list[str] = []
+    now = datetime.fromisoformat(start) - timedelta(minutes=1)
+    bound = datetime.fromisoformat(end)
+    while True:
+        moment = next_cron_after(cron, now)
+        if moment is None:
+            return None
+        if datetime.fromisoformat(moment) >= bound:
+            return ticks or None
+        ticks.append(moment)
+        now = datetime.fromisoformat(moment)
+
+
+def _slot_outcome(history: Sequence[tuple[str, str]]) -> str:
+    """一段尝试的结果：建成优先，其次失败，再次让位；没有尝试=漏跑。"""
+    statuses = {status for _at, status in history}
+    if STATUS_BUILT in statuses:
+        return STATUS_BUILT
+    if STATUS_FAILED in statuses:
+        return RUN_FAILED
+    return RUN_DEFERRED if statuses else RUN_MISSED
+
+
+def _slots(
+    history: Sequence[tuple[str, str]], ticks: Sequence[str]
+) -> list[list[tuple[str, str]]]:
+    """逐计划拍的尝试：第 i 拍=[tick_i, tick_{i+1})，末拍到窗口结束。"""
+    return [
+        [
+            (at, status)
+            for at, status in history
+            if tick <= at and (i + 1 == len(ticks) or at < ticks[i + 1])
+        ]
+        for i, tick in enumerate(ticks)
+    ]
+
+
+def _run_outcome(
+    history: Sequence[tuple[str, str]], ticks: Sequence[str] | None
+) -> str:
+    """
+    关键定拍当天的结果（词表见 :data:`RUN_SUCCESS` 起）。
+
+    ``history``=逐次尝试（升序），``ticks``=窗内计划拍时刻。逐拍可判时（两个
+    计划拍是两个实例）：**末拍须自己跑成**或当天更晚有建成的尝试补上——早拍
+    漏了由末拍整轮重建兜住；末拍只有让位/失败、或早拍跑成而末拍没跑=少一拍，
+    不算跑过。早拍让位/失败而末拍建成=可核恢复。逐拍不可判时只看有没有建成
+    的尝试。
+    """
     if not history:
         return RUN_MISSED
-    first_built = next(
-        (i for i, (_at, status) in enumerate(history) if status == "built"), None
+    if not ticks:
+        first_built = next(
+            (i for i, (_at, status) in enumerate(history) if status == STATUS_BUILT),
+            None,
+        )
+        if first_built is None:
+            return (
+                RUN_FAILED
+                if any(status == STATUS_FAILED for _a, status in history)
+                else RUN_DEFERRED
+            )
+        return RUN_RECOVERED if first_built > 0 else RUN_SUCCESS
+    slots = _slots(history, ticks)
+    outcomes = [_slot_outcome(slot) for slot in slots]
+    if outcomes[-1] != STATUS_BUILT:
+        return outcomes[-1]
+    trouble = any(outcome != STATUS_BUILT for outcome in outcomes[:-1]) or any(
+        status != STATUS_BUILT for _at, status in slots[-1]
     )
-    if first_built is None:
-        return RUN_FAILED if any(s == "failed" for _a, s in history) else RUN_DEFERRED
-    return RUN_RECOVERED if first_built > 0 else RUN_SUCCESS
+    return RUN_RECOVERED if trouble else RUN_SUCCESS
 
 
 def runs_of_day(
@@ -340,10 +432,10 @@ def runs_of_day(
 
     ``attempts``=各定拍窗内的逐次发布尝试 ``(时刻, status)``（发布账行）。
     给了就按**结果**判（quant-data-repair 票 06，复审 Spec P1）：``ran`` 只表示
-    窗内有证据；``succeeded``=有建成的那一拍——只有让位/失败的尝试不算跑过
-    （否则「两拍里一拍失败」「Gold 只有让位尝试」都被记成 ran、不进漏跑门）；
-    早拍让位/失败而后拍建成=``outcome="recovered"``（可核恢复）。没给（不读结果
-    的定拍，如夜班摘要）沿用 ``ran``。
+    窗内有证据；``succeeded``=跑成了（判据见 :func:`_run_outcome`——只有让位/
+    失败的尝试不算跑过；两个计划拍是两个实例，末拍没跑成且当天没有更晚的
+    建成补上=少一拍；``ticks`` 逐拍列出各自的结果）。没给（不读结果的定拍，
+    如夜班摘要）沿用 ``ran``。
     """
     rows: list[dict[str, Any]] = []
     for name, cron in REQUIRED_RUNS:
@@ -355,10 +447,15 @@ def runs_of_day(
             if attempts is not None and name in attempts
             else None
         )
+        ticks = (
+            planned_ticks(cron, start, end)
+            if history is not None and cron_matches_weekday(cron, day)
+            else None
+        )
         if history is None:
             outcome: str = "ran" if ran else RUN_MISSED
         else:
-            outcome = _run_outcome(ran, history)
+            outcome = _run_outcome(history, ticks)
         rows.append(
             {
                 "task": name,
@@ -369,6 +466,7 @@ def runs_of_day(
                 "attempts": [
                     {"ran_at": at, "status": status} for at, status in history or ()
                 ],
+                "ticks": _tick_rows(history or (), ticks),
                 "outcome": outcome,
                 "succeeded": outcome not in (RUN_MISSED, RUN_DEFERRED, RUN_FAILED),
             }
@@ -379,6 +477,18 @@ def runs_of_day(
             str(row["task"]) for row in rows if row["required"] and not row["succeeded"]
         ],
     }
+
+
+def _tick_rows(
+    history: Sequence[tuple[str, str]], ticks: Sequence[str] | None
+) -> list[dict[str, str]]:
+    """逐计划拍的结果（``{at, outcome}``，升序；逐拍不可判=空表）。"""
+    if not ticks:
+        return []
+    return [
+        {"at": tick, "outcome": _slot_outcome(slot)}
+        for tick, slot in zip(ticks, _slots(history, ticks), strict=True)
+    ]
 
 
 def ledger_ids(

@@ -1465,6 +1465,11 @@ def test_review_links_names_a_kickoff_conflict_candidate_not_confirmed(db) -> No
     con = duck_universe([("far", "甲队", "乙队", "2026-11-26 16:00:00", 0, 0)])
     sync(db, con, live_rows=[])
     assert mapping.srct_identity(db, fid).state == "candidate"
+    # 独立赛果恰好相符：仍只是候选，不落 corroborated
+    import_draw_results(
+        db, [DrawResultInput(fixture_id=fid, home_goals=0, away_goals=0, source="x")]
+    )
+    db.commit()
     report = identity_audit.review_links(db, con, live_rows=[])
     (link,) = [link for link in report["links"] if link["fixture_id"] == fid]
     assert (link["recheck"], link["verdict"]) == ("kickoff_conflict", "candidate")

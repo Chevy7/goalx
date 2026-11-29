@@ -26,7 +26,7 @@ import sqlite3
 from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import duckdb
 
@@ -127,7 +127,9 @@ def _admit(
         return "ok"
     if str(row["sid"]) not in source:
         return "awaiting"
-    if isinstance(confirmed, list) and source[str(row["sid"])] == tuple(confirmed[:3]):
+    if isinstance(confirmed, list) and source[str(row["sid"])] == tuple(
+        cast("list[Any]", confirmed)[:3]
+    ):
         return "ok"
     return "changed"  # 源侧对阵已变，或该存事实的链没存而无从核对
 
