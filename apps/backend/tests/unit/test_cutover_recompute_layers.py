@@ -1055,3 +1055,69 @@ def test_a_picked_leg_without_a_placed_bet_is_not_adjudicated(
     assert key.verdict == cr.UNRESOLVABLE
     assert "没有成注记录" in str(key.reason)
     assert "999|ttg" in str(key.reason)
+
+
+def test_a_layer_that_crashes_is_a_named_gap_not_a_lost_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一层整体抛错：只把这一层记成具名缺口（带错因），其余层照常出结果——
+    期末报告是只读的，一层出错不该让整份报告没了。"""
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("备份炸了")
+
+    monkeypatch.setattr(tasks, "_cutover_backtest", boom)
+    settings = _settings(tmp_path)
+    _seed_db(settings)
+    db = connect(settings.db_path)
+    try:
+        _auto_production(db)
+    finally:
+        db.close()
+    report = _audit(settings)
+    assert any(
+        gap == "backtest: 这一层重跑出错（RuntimeError: 备份炸了）"
+        for gap in report.not_recomputed
+    )
+    assert _auto_key(report).verdict == cr.MATCHED  # 其余层照常
+
+
+def test_a_fixture_whose_replay_crashes_is_named_and_the_rest_still_recomputed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一场的漏斗重跑出错：只点名这一场（它的冻结卡一并无法复算），其余场照常对平。"""
+    settings = _settings(tmp_path)
+    _seed_db(settings)
+    db = connect(settings.db_path)
+    try:
+        fids = _seed_funnel_fixtures(db)
+        _funnel_production(db)
+    finally:
+        db.close()
+    real = tasks.funnel_mod.replay_fixture
+
+    def flaky(
+        conn: sqlite3.Connection, fixture_id: int, as_of: str, **kwargs: Any
+    ) -> Any:
+        if fixture_id == fids[1]:
+            raise duckdb.IOException("桥断了")
+        return real(conn, fixture_id, as_of, **kwargs)
+
+    monkeypatch.setattr(tasks.funnel_mod, "replay_fixture", flaky)
+    report = _funnel_audit(settings, monkeypatch)
+    valuation = report.layers["funnel_valuation"]
+    assert (valuation.matched, valuation.mismatched, valuation.unresolvable) == (
+        2,
+        0,
+        1,
+    )
+    (named,) = valuation.to_dict()["unresolvable_keys"]
+    assert named["key"] == cr.key_of("funnel", BUSINESS_DATE, fids[1])
+    assert named["reason"] == "重跑出错（IOException: 桥断了）"
+    cards = {key.key: key for key in report.layers["strategy_query"].keys}
+    for sel in "hda":
+        assert (
+            cards[cr.key_of("frozen", BUSINESS_DATE, fids[1], sel)].verdict
+            == cr.UNRESOLVABLE
+        )
+    assert cards[cr.key_of("frozen", BUSINESS_DATE, fids[0], "h")].verdict == cr.MATCHED

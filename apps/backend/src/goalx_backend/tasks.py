@@ -4256,7 +4256,11 @@ def _cutover_funnel(
             reads = readers[as_of] = quote_evidence.bind_quote_reads(
                 conn, duck_con, mapping.confirmed_sid_resolver(conn, as_of=as_of)
             )
-        again = funnel_mod.replay_fixture(conn, fixture_id, as_of, reads=reads)
+        try:
+            again = funnel_mod.replay_fixture(conn, fixture_id, as_of, reads=reads)
+        except Exception as exc:  # 单场重跑出错只点名这一场，不炸整份只读报告
+            valuation.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            continue
         replayed[(business_date, fixture_id)] = again
         valuation.recomputed[key] = _funnel_face_replayed(again)
     sink.details["funnel_valuation"] = {
@@ -4362,12 +4366,16 @@ def _cutover_auto(
                 + "闸状态无时点记录不可重放"
             )
             continue
-        replay = probes.replay_calibration_probe(
-            conn,
-            anchor_at=au.anchor_datetime(
-                anchor, datetime.fromisoformat(business_date).replace(tzinfo=au.BJ)
-            ),
-        )
+        try:
+            replay = probes.replay_calibration_probe(
+                conn,
+                anchor_at=au.anchor_datetime(
+                    anchor, datetime.fromisoformat(business_date).replace(tzinfo=au.BJ)
+                ),
+            )
+        except Exception as exc:  # 这一锚重跑出错只点名，不炸整份只读报告
+            strategy.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            continue
         picks = {
             f"{pick.fixture_id}|{pick.market_code}": {
                 "selection_code": pick.selection_code,
@@ -4403,11 +4411,30 @@ def _isolated_recompute_layers(
     work_dir: Path | None,
     sink: _RecomputeSink,
 ) -> None:
-    """接了语料侧才真算的五层：回测/折账、训练、漏斗估值、策略查询。"""
-    _cutover_backtest(conn, settings, store, duck_con, work_dir, sink)
-    _cutover_training(conn, settings, work_dir, sink)
-    _cutover_funnel(conn, through_day, duck_con, sink)
-    _cutover_auto(conn, through_day, sink)
+    """
+    接了语料侧才真算的五层：回测/折账、训练、漏斗估值、策略查询。
+
+    一层整体抛错只把这一层记成具名缺口（带错因）——期末报告是只读的，一层
+    出错不该让其余层的对账结果一起没了。
+    """
+    for gap_name, layer in (
+        (
+            "backtest",
+            lambda: _cutover_backtest(conn, settings, store, duck_con, work_dir, sink),
+        ),
+        ("training", lambda: _cutover_training(conn, settings, work_dir, sink)),
+        (
+            "funnel_valuation",
+            lambda: _cutover_funnel(conn, through_day, duck_con, sink),
+        ),
+        ("strategy_query", lambda: _cutover_auto(conn, through_day, sink)),
+    ):
+        try:
+            layer()
+        except Exception as exc:  # 具名留痕，不静默
+            sink.gaps.append(
+                f"{gap_name}: 这一层重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            )
 
 
 def cutover_recompute_audit(
