@@ -4591,7 +4591,8 @@ def _impact_facts(
     一条链版本终点名下、旧版本有效窗 ``[confirmed_at, ended_at)`` 内的下游事实。
 
     逐个消费读口列，只定位不更正。单个读口读失败具名进 degraded（表缺席/
-    库缺/清单旁车坏了），不拖垮整份清单。
+    库缺/清单旁车坏了；条目=``<读口>: <异常>``，场号在编排层汇总时合并计数），
+    不拖垮整份清单。
     """
     facts: list[dict[str, Any]] = []
     degraded: list[str] = []
@@ -4650,7 +4651,7 @@ def identity_impact(
         impacts: list[dict[str, Any]] = []
         for end in ends:
             facts, failures = _impact_facts(conn, research, store, end)
-            degraded.extend(f"fixture={end.fixture_id}: {note}" for note in failures)
+            degraded.extend(failures)
             impacts.append(
                 {
                     "fixture_id": end.fixture_id,
@@ -4666,6 +4667,8 @@ def identity_impact(
                 }
             )
         ports = Counter(f["port"] for item in impacts for f in item["facts"])
+        # 读失败的具名去重：同一个原因（如研究库缺表）会逐场重复，合并成一条并计数
+        failures = Counter(degraded)
         return {
             "generated_at": utc_now_iso(),
             "sid": sid,
@@ -4680,7 +4683,10 @@ def identity_impact(
             "by_disposition": dict(
                 Counter(f["disposition"] for item in impacts for f in item["facts"])
             ),
-            "degraded": degraded,
+            "degraded": [
+                note if count == 1 else f"{note}（{count} 场）"
+                for note, count in sorted(failures.items())
+            ],
             "impacts": impacts,
         }
     finally:

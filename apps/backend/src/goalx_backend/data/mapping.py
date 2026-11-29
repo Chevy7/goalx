@@ -1288,8 +1288,7 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
 END_WITHDRAWN = "withdrawn"  # 撤回：此后没有可用指向（撤除/歧义）
 END_DEMOTED = "demoted"  # 降级：仍指向同一 sid，但确认作废（候选/拒绝）
 END_REPOINTED = "repointed"  # 改指：确认仍在，指向换成了另一个 sid
-END_RECONFIRMED = "reconfirmed"  # 同 sid 换了确认时刻（有效区间重新起算）
-LINK_VERSION_ENDS = (END_WITHDRAWN, END_DEMOTED, END_REPOINTED, END_RECONFIRMED)
+LINK_VERSION_ENDS = (END_WITHDRAWN, END_DEMOTED, END_REPOINTED)
 
 
 @dataclass(frozen=True)
@@ -1297,9 +1296,10 @@ class LinkVersionEnd:
     """
     一条已确认链版本的终点：旧版本在 ``[confirmed_at, ended_at)`` 内有效。
 
-    终点=版本事件流里第一个让「已确认的指向」失效或换版的事件（撤回/降级/
-    改指/重新确认）。旧版本有效期间产生的下游事实可能引用了它——定位清单
-    以此为窗口。
+    终点=版本事件流里第一个让「已确认的指向」失效或改指的事件（撤回/降级/
+    改指）。旧版本有效期间产生的下游事实可能引用了它——定位清单以此为窗口。
+    同一个 sid 只是确认时刻刷新不算终点：链还是那条链，窗内事实引用的身份
+    没变，列出来只是噪声。
     """
 
     fixture_id: int
@@ -1382,7 +1382,7 @@ def link_version_ends(
                     old_sid=old[0],
                     confirmed_at=old[1],
                     ended_at=ended_at,
-                    kind=_end_kind(event, new_version, old[0]),
+                    kind=_end_kind(event, new_version),
                     reason=str(event["reason"]),
                     new_sid=new_sid,
                     event_id=int(event["id"]),
@@ -1397,8 +1397,8 @@ def _walk_versions(
     """
     一场的版本游走。
 
-    逐个「已确认版本 → 使它失效或换版的事件」产出 (旧版本 (sid, 确认时刻),
-    事件后的新版本（无确认=None), 事件行)。
+    逐个「已确认版本 → 使它失效或改指的事件」产出 (旧版本 (sid, 确认时刻),
+    事件后的事件版本（无确认=None), 事件行)。同 sid 的重新确认不产出。
     """
     current: tuple[str, str] | None = None
     events = conn.execute(
@@ -1412,20 +1412,20 @@ def _walk_versions(
     )
     for event in events:
         version = _confirmed_version(event)
-        if current is not None and version != current:
-            yield current, version, event
+        if current is None or (version is not None and version[0] == current[0]):
+            # 首次确认，或同一个 sid 重新确认——后者的窗口起点不后移：链没变，
+            # 自最早确认起的事实都可能引用它（有效窗取并集）
+            current = version if current is None else current
+            continue
+        yield current, version, event
         current = version
 
 
-def _end_kind(
-    event: sqlite3.Row, new_version: tuple[str, str] | None, old_sid: str
-) -> str:
-    """终点性质：看事件后还有没有可用指向、指向换没换、确认换没换。"""
+def _end_kind(event: sqlite3.Row, new_version: tuple[str, str] | None) -> str:
+    """终点性质：事件后没有可用指向=撤回（连指向都没了）或降级（指向还在、确认没了）；有=改指。"""
     if new_version is None:
         return END_WITHDRAWN if event["source_match_id"] is None else END_DEMOTED
-    if new_version[0] != old_sid:
-        return END_REPOINTED
-    return END_RECONFIRMED
+    return END_REPOINTED
 
 
 def srct_identity(

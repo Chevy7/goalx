@@ -459,9 +459,46 @@ def test_missing_research_tables_are_named_not_fatal(tmp_path: Path) -> None:
         report = tasks.identity_impact(sid=OLD_SID, settings=settings)
     assert "backtest_folds" not in report["by_port"]
     assert len(report["degraded"]) == 1
-    assert report["degraded"][0].startswith("fixture=")
+    assert report["degraded"][0].startswith("backtest_folds: ")
     assert "backtest_folds" in report["degraded"][0]
     assert report["by_port"]["draw_results"] == 1
+
+
+def test_same_sid_reconfirmation_is_not_a_version_end(tmp_path: Path) -> None:
+    """同一个 sid 只是确认时刻刷新：链还是那条链，不算终点（生产里这是大头）。"""
+    with _env(tmp_path) as (conn, _settings, _store):
+        fid, _, _ = _fixture(conn)
+        mapping.link_fixture_sid(conn, fid, OLD_SID, method="manual", now=T_CONFIRMED)
+        _version_event(
+            conn,
+            fid,
+            recorded_at=T_IN_WINDOW,
+            sid=OLD_SID,
+            status="linked",
+            confirmed_at="2026-11-20T00:00:00+00:00",
+            reason="confirmed",
+        )
+        conn.commit()
+        assert mapping.link_version_ends(conn) == []
+        # 之后的撤回仍是终点，且窗口从最初的确认时刻起算
+        _version_event(
+            conn,
+            fid,
+            recorded_at=T_ENDED,
+            sid=None,
+            status="unlinked",
+            confirmed_at=None,
+            reason="withdrawn",
+        )
+        conn.commit()
+    with db.connect(Path(tmp_path) / "run.db") as conn:
+        (end,) = mapping.link_version_ends(conn)
+    assert (end.old_sid, end.kind, end.confirmed_at, end.ended_at) == (
+        OLD_SID,
+        "withdrawn",
+        T_CONFIRMED,
+        T_ENDED,
+    )
 
 
 def test_official_id_without_fixture_is_rejected(tmp_path: Path) -> None:
