@@ -2120,3 +2120,54 @@ def test_backfill_prefix_garbage_still_garbage_no_append(
         assert len(rows) == 4  # 零重复
     finally:
         store.close()
+
+
+# —— quant-data-repair 票 02/05：独立赛历成员（含非完赛状态） ——
+_SCORE_HTML = "<font color=blue>0</font>-<font color=red>3</font>"
+
+
+def test_parse_schedule_rows_keeps_status_and_nonfinished_members() -> None:
+    """带状态的赛程行：完赛行与 parse_over_page 同值，腰斩/推迟行不再被丢。"""
+    abandoned = _ROW_EPL.replace(
+        "<td class=style1>完</td>", "<td class=style1>腰斩</td>"
+    )
+    abandoned = abandoned.replace("2789205", "1211376")
+    postponed = _ROW_EPL.replace(
+        "<td class=style1>完</td>", "<td class=style1>推迟</td>"
+    )
+    postponed = postponed.replace("2789205", "1209401").replace(_SCORE_HTML, " ")
+    rows_html = f"{_ROW_EPL}{abandoned}{postponed}{_SHAPE_BROKEN_ROW}"
+    html = f"<html><table>{rows_html}</table></html>"
+    by_sid = {row.sid: row for row in srct.parse_schedule_rows(html)}
+    finished = by_sid["2789205"]
+    over = srct.parse_over_page(html)[0]
+    assert finished.status == "完"
+    assert (finished.home, finished.away, finished.score) == (
+        over.home,
+        over.away,
+        over.score,
+    )
+    assert (finished.league, finished.kickoff_label) == (
+        over.league,
+        over.kickoff_label,
+    )
+    assert by_sid["1211376"] == srct.ScheduleRow(
+        sid="1211376",
+        league="英超",
+        kickoff_label="18日19:30",
+        home="诺丁汉森林",
+        away="切尔西",
+        score="0-3",
+        status="腰斩",
+    )
+    assert by_sid["1209401"] == srct.ScheduleRow(
+        sid="1209401",
+        league="英超",
+        kickoff_label="18日19:30",
+        home="诺丁汉森林",
+        away="切尔西",
+        score=None,
+        status="推迟",
+    )
+    # 比分段被改版吃掉的行：完赛解析与赛历解析都不认（无主客可言）
+    assert len(by_sid) == 3

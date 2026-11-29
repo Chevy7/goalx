@@ -349,6 +349,95 @@ def parse_over_page(
     return matches
 
 
+#: 日页状态格取值（实测：完/推迟/腰斩/中断；「推」为旧页缩写，「取消」留作字面兜底）
+_DAY_STATUSES: frozenset[str] = frozenset({"完", "推", "推迟", "腰斩", "中断", "取消"})
+#: 状态格之前至少有「<tr 属性残片」「联赛」「开球」三格
+_STATUS_MIN_INDEX = 2
+#: 比分占三格：主队进球、"-"、客队进球
+_SCORE_CELL_COUNT = 3
+
+
+def _is_score(cells: list[str]) -> bool:
+    """三格是否为比分（"0" "-" "0"）。"""
+    return cells[1] == "-" and cells[0].isdigit() and cells[2].isdigit()
+
+
+@dataclass(frozen=True)
+class ScheduleRow:
+    """
+    日页一行赛程成员（含非完赛状态）。
+
+    与 :class:`DayMatch` 的分工：完赛语料（fixture_universe/day_catalog）只收
+    「完」，推迟/腰斩/中断行在两层完赛解析里都被静默跳过——赛历母体因此
+    看不到已开赛中止与改期的场（quant-data-repair 票 02/05：瑞超 1211376
+    腰斩 0–0 后行政判 0–3，两层赛程均缺）。本类只供独立赛历核对，不进模型输入。
+    """
+
+    sid: str
+    league: str
+    kickoff_label: str
+    home: str
+    away: str
+    score: str | None  # 推迟行无比分格 → None
+    status: str
+
+
+def _day_row_text(chunk: str) -> str:
+    """<tr 片段 → 竖线分格文本（parse_over_page 同一归一）。"""
+    text = re.sub(r"<[^>]+>", "|", chunk)
+    text = re.sub(r"&nbsp;", " ", text)
+    return re.sub(r"\|+", "|", text)
+
+
+def parse_schedule_rows(html: str) -> list[ScheduleRow]:
+    """
+    Over 日页 → 带状态的赛程成员行（完赛与非完赛同收；无 sid 行跳过）。
+
+    按格位解析：找到状态格后，前两格是联赛与开球，其后依次是主队、
+    （有则）比分、客队。排名徽标格（[17]/[西甲8]）与空格在归一后剔除。
+    """
+    rows: list[ScheduleRow] = []
+    for chunk in re.split(r"<tr", html):
+        sid = _SID_RE.search(chunk)
+        if sid is None:
+            continue
+        cells = [
+            cell
+            for cell in (part.strip() for part in _day_row_text(chunk).split("|"))
+            if cell and not _RANK_RE.fullmatch(cell)
+        ]
+        status_at = next(
+            (i for i, cell in enumerate(cells[:4]) if cell in _DAY_STATUSES), None
+        )
+        if status_at is None or status_at < _STATUS_MIN_INDEX:
+            continue
+        home_cell, *tail = cells[status_at + 1 :]
+        if not home_cell:
+            continue
+        # 比分格归一后是三格 "0" "-" "0"（与 _TEAMS_RE 的 \d+\|-\|\d+ 同形）
+        if len(tail) > _SCORE_CELL_COUNT and _is_score(tail[:_SCORE_CELL_COUNT]):
+            score = f"{tail[0]}-{tail[2]}"
+            away = tail[_SCORE_CELL_COUNT]
+        else:
+            score = None
+            away = tail[0] if tail else ""
+        if not away or (score is None and cells[status_at] == "完"):
+            # 完赛行无比分=形状漂移（同 parse_over_page 的跳过口径）
+            continue
+        rows.append(
+            ScheduleRow(
+                sid=sid.group(1),
+                league=cells[status_at - 2],
+                kickoff_label=cells[status_at - 1],
+                home=_RANK_RE.sub("", home_cell).strip(),
+                away=_RANK_RE.sub("", away).strip(),
+                score=score,
+                status=cells[status_at],
+            )
+        )
+    return rows
+
+
 def scope_label(league: str, scope: tuple[str, ...] = CORPUS_SCOPE) -> str | None:
     """
     日页原始赛事标签 → CorpusScope 名；不在范围=None。

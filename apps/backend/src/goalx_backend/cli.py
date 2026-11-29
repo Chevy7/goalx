@@ -174,6 +174,7 @@ from goalx_backend.morning_check import run_morning_check
 from goalx_backend.tasks import (
     baseline_replay_audit,
     clubelo_elo_for_team,
+    core15_coverage_audit,
     corpus_anchor,
     mapping_audit,
     mapping_sync,
@@ -2691,6 +2692,19 @@ def _cmd_identity_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
+    """15 项赛事硬验收审计（quant-data-repair；只读）：三个分母与逐键去向。"""
+    report = core15_coverage_audit(skip_raw=args.skip_raw)
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    summary = {
+        key: value for key, value in report.items() if not key.startswith("gaps")
+    }
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
     """冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。"""
     report = baseline_replay_audit(
@@ -3819,6 +3833,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     breplay.add_argument("--anchor-label", help="只看这个锚(12:30/16:30/21:00)")
     breplay.add_argument("--out", help="完整报告落盘路径(JSON)")
     breplay.add_argument("--quiet", action="store_true", help="只出汇总,不逐条列")
+    core15 = sub.add_parser(
+        "core15-coverage-audit",
+        help="15 项赛事硬验收审计(只读):赛历母体×源T 赛前欧赔×官方 ID 同场确认",
+    )
+    core15.add_argument("--out", help="完整报告含逐键去向落盘路径(JSON)")
+    core15.add_argument(
+        "--skip-raw", action="store_true", help="不重解析归档日页(不扫非完赛成员)"
+    )
     irecompute = sub.add_parser(
         "identity-recompute",
         help="期末隔离全量复算(续修批 3):快照上强制全量重建+逐ID对账",
@@ -4357,6 +4379,7 @@ def main(argv: list[str] | None = None) -> int:
         "identity-at": lambda: _cmd_identity_at(args),
         "identity-closure": _cmd_identity_closure,
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
+        "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
         "identity-recompute": lambda: _cmd_identity_recompute(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,

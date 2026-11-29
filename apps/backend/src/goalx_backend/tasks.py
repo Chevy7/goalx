@@ -99,6 +99,7 @@ from goalx_backend.data.ingest import (
     zucai_official,
 )
 from goalx_backend.data.ingest.shell import browser_ssl_context, polite_client
+from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, RAW_LABEL_TO_SCOPE
 from goalx_backend.data.quote_evidence import (
     bind_quote_reads,
 )
@@ -107,6 +108,7 @@ from goalx_backend.evaluation import (
     accuracy,
     anchor_sentinel,
     contraction,
+    core15_coverage,
     edge_scan,
     h8_drift,
     jc_overround,
@@ -3432,6 +3434,56 @@ def baseline_replay_audit(
     finally:
         store.close()
         conn.close()
+
+
+def core15_coverage_audit(
+    *, skip_raw: bool = False, settings: Settings | None = None
+) -> dict[str, Any]:
+    """
+    15 项赛事硬验收审计（quant-data-repair「15 项赛事硬验收」节，只读）。
+
+    赛历母体（完赛语料 ∪ 归档日页里的非完赛成员）× 源T 赛前欧赔 × 官方 ID
+    同场确认，逐键去向见 ``evaluation.core15_coverage``。``skip_raw`` 跳过
+    归档日页重解析（只出完赛语料口径，非完赛成员不扫）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    rconn = connect(resolved.research_db_path, readonly=True)
+    duck_con = corpus_duckdb.connect(resolved)
+    try:
+        catalog = {
+            str(row[0]): tuple(row)
+            for row in jc_srct_identity.catalog_detail_rows(rconn)
+        }
+        inputs = core15_coverage.CoverageInputs(
+            finished=core15_coverage.load_finished(duck_con),
+            light=core15_coverage.load_light_sids(
+                duck_con,
+                sorted({str(row[1]) for row in catalog.values() if row[1] is not None}),
+            ),
+            prices=core15_coverage.load_price_clock(duck_con),
+            catalog=catalog,
+            jc_face=core15_coverage.official_ids_from_catalog(catalog),
+            schedule=(
+                [] if skip_raw else core15_coverage.scan_archived_schedule(store)
+            ),
+            catalog_built_at=str(
+                jc_srct_identity.catalog_state(rconn).get("built_at", "")
+            ),
+        )
+        report = core15_coverage.build_core15_coverage(inputs)
+        scope_labels = sorted(set(CORPUS_SCOPE_LEAGUES) | set(RAW_LABEL_TO_SCOPE))
+        (
+            report.light_only_sids,
+            report.depth_only_sids,
+        ) = core15_coverage.count_schedule_only_sids(duck_con, scope_labels)
+        out = report.to_dict(include_gaps=True)
+        out["raw_scanned"] = not skip_raw
+        return out
+    finally:
+        duck_con.close()
+        store.close()
+        rconn.close()
 
 
 def _catalog_identity(
