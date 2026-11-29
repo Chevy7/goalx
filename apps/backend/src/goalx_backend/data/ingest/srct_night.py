@@ -27,6 +27,11 @@ checkpoint 库（srct_night_summaries，`goalx srct-night --list` 晨检）。
 不重探）；升深后浅深期 done 日自动重开端点集（day/odds 缓存命中，只补
 深端点；端点集注册表驱动，票 59 起）。
 
+补欠探缺（票 63 泛化）：done 日按季深度对探缺端点集做 has() 探测——全
+深度季=深端点∪基础端点 odds_1x2d，老季判浅深/未判=只基础端点；完成账
+指纹带端点集+odds 解析器版本+日页范围版本，任一变动老日自动重开探一遍
+（完整日零网络只重新记账）。
+
 挂接：Prefect srct-night deployment 每日 01:00（schedules.py）；窗口逐日
 复判（越 08:00 当场收手），手工白天冒烟走 `--no-window`。
 """
@@ -232,8 +237,44 @@ def _record_probe(
         logger.info("srct night {}: 老季深度判定 shallow（12 月采样全零证据）", season)
 
 
-# 深端点集指纹（留案票 01③ 完成账键）：注册表扩容即变，老日自动重开
-_deep_endpoints_fp = ",".join(srct.deep_endpoint_datasets())
+# 补欠完成账指纹（留案票 01③ 完成账键）= 探缺端点集 + 基础端点解析器版本
+# + 日页范围版本。任一变动（注册表扩容 / odds 解析器升版 / 日页范围口径
+# 修正后 reparse_day_pages 长出新 scope 场）都令指纹失配 → 老日自动重开
+# 探一遍（完整日零网络只重新记账；真缺口不丢）
+_LEDGER_VERSIONS = (
+    f"odds={srct.BRONZE_VERSIONS[srct.ODDS_DATASET]}|day_scope={srct.DAY_SCOPE_VERSION}"
+)
+# 全深度季的探缺集：深端点 ∪ 基础端点。odds_1x2d 每场必采（浅深成员），此前
+# 补欠只探深端点——范围标签修正后新进 scope 的完场场因此漏采 1X2 页
+_FULL_PROBE_DATASETS: tuple[str, ...] = (
+    *srct.deep_endpoint_datasets(),
+    srct.ODDS_DATASET,
+)
+# 浅深度季的探缺集：只含基础端点（深端点已判空，不探不采）
+_SHALLOW_PROBE_DATASETS: tuple[str, ...] = srct.match_endpoint_datasets(
+    srct.DEPTH_SHALLOW
+)
+_deep_endpoints_fp = ",".join(_FULL_PROBE_DATASETS) + "|" + _LEDGER_VERSIONS
+_shallow_endpoints_fp = ",".join(_SHALLOW_PROBE_DATASETS) + "|" + _LEDGER_VERSIONS
+#: 采集深度 → 该日干净完成时记的完成账指纹（全深日证全探缺集齐；浅深日
+#: 只证浅端点齐——老季日后升深，全探缺集指纹下无账即自动重开）
+_LEDGER_FP: dict[str, str] = {
+    srct.DEPTH_FULL: _deep_endpoints_fp,
+    srct.DEPTH_SHALLOW: _shallow_endpoints_fp,
+}
+
+
+def _probe_set(
+    season: SeasonWindow, depths: dict[str, str]
+) -> tuple[tuple[str, ...], str]:
+    """
+    该季补欠探缺的 (端点集, 完成账指纹)。
+
+    老季判全深=全探缺集；否则（判浅深/未判）=浅端点集。
+    """
+    if _is_layered(season) and depths.get(season.label) != srct.DEPTH_FULL:
+        return _SHALLOW_PROBE_DATASETS, _shallow_endpoints_fp
+    return _FULL_PROBE_DATASETS, _deep_endpoints_fp
 
 
 def _depth_backfill_dates(
@@ -245,29 +286,30 @@ def _depth_backfill_dates(
     """
     补抓清单（票 18 升深 + 票 63 规格扩展泛化）。
 
-    判据=done 日 CorpusScope 场次的任一当前深端点 raw 缺席（跳过端点不记
+    判据=done 日 CorpusScope 场次的任一**探缺端点** raw 缺席（跳过端点不记
     checkpoint；传输失败同形态——重试无害且自愈，预算/熔断照护栏计）。
-    重跑 day/odds/已采端点命中缓存零重抓，只补缺的端点。适用面：
+    探缺端点集按季深度：全深度季=深端点 ∪ 基础端点 ``odds_1x2d``；老季判
+    浅深或未判=只 ``odds_1x2d``（基础端点两种深度都采，其完整性不等深度
+    裁定；深端点已判空不探）。重跑 day/已采端点命中缓存零重抓，只补缺的
+    端点——浅深季的重开日经 ``_resolve_depth`` 以 shallow 采集，不碰深端点。
+    适用面：
 
     - Phase1（不分层季）：规格 v2 新四端点（票 59-62）落地前 done 的存量日
-      自动补采新端点（~492 日 ≈ 21.6K 请求 ≈ 2.7 夜，票 63 测算）；
-    - 老季分层：浅深判定季不重开（深端点已判空，重开纯浪费请求），
-      全深季照常补。
+      自动补采新端点（~492 日 ≈ 21.6K 请求 ≈ 2.7 夜，票 63 测算）；范围
+      标签修正后新进 scope 的完场场补采漏掉的 1X2 页；
+    - 老季分层：判全深季照常补全探缺集（升深后浅深期 done 日自动重开）；
+      浅深/未判季只探基础端点。
 
     顺序=补欠在前、pending 殿后（票 63 裁决：存量日深页有源端老化风险，
     ~2.7 夜补完再续推进新日期；季窗内均为最新日倒序）。
     """
-    candidates = [
-        season
-        for season in seasons
-        if not (_is_layered(season) and depths.get(season.label) != srct.DEPTH_FULL)
-    ]
-    if not candidates:
-        return []
-    deep_datasets = srct.deep_endpoint_datasets()  # 注册表驱动（票 59 起）
-    # 完成账排除（留案票 01③）：该端点集指纹下已补齐的 done 日零探测；
-    # 注册表加新深端点 → 指纹失配 → 老日自动重开补采（真缺口不丢）
-    done = store.day_status_dates("done") - store.srct_deep_days(_deep_endpoints_fp)
+    probes = [(season, *_probe_set(season, depths)) for season in seasons]
+    # 完成账排除（留案票 01③）：在任一探缺集指纹下已记账的 done 日零探测
+    # （全探缺集是浅探缺集的超集——全深记账的日对浅探缺同样齐）；指纹
+    # 失配 → 老日自动重开补采（真缺口不丢）
+    done = store.day_status_dates("done") - set().union(
+        *(store.srct_deep_days(fp) for _, _, fp in probes)
+    )
     # day_page 惰性解析：只为仍需探测的 done 日解析 JSON（4,779 行逐行
     # 重解析随语料线性涨——留案票 01③）
     day_sids: dict[str, list[str]] = {}
@@ -279,21 +321,21 @@ def _depth_backfill_dates(
         if payload is not None:
             day_sids[str(row["sid"])] = srct.day_page_sids(payload)
     backfill: list[tuple[str, str]] = []
-    for season in candidates:
+    for season, datasets, fp in probes:
         for day in reversed(season_dates(season, today)):
             if day not in done:
                 continue
             if any(
                 not store.has(srct.SRCT_PROVIDER, dataset, sid)
                 for sid in day_sids.get(day, [])
-                for dataset in deep_datasets
+                for dataset in datasets
             ):
                 backfill.append((season.label, day))
             else:
                 # 探测即记账（留案票 01③ correctness F1）：干净存量 done 日
                 # 当场落完成账（记账判据=探测判据同一 has()），次夜起零探测
                 # ——首夜付全量探测后收敛，否则存量 3,960 日永不记账
-                store.set_srct_deep_day(day, _deep_endpoints_fp)
+                store.set_srct_deep_day(day, fp)
     return backfill
 
 
@@ -470,9 +512,10 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
         label: store.season_probe_months(label)
         for label in (s.label for s in scoped_seasons if _is_layered(s))
     }
-    # 补抓（票 18 升深 + 票 63 规格扩展）：done 日缺当前深端点 raw 即重开
-    # （缓存命中零重抓，只补缺端点）；浅深判定老季不重开。补欠在前、
-    # pending 殿后（存量日深页老化风险 > 新日页下线风险）。
+    # 补抓（票 18 升深 + 票 63 规格扩展）：done 日缺探缺端点 raw 即重开
+    # （缓存命中零重抓，只补缺端点）——全深度季探深端点∪基础端点，浅深/
+    # 未判老季只探基础端点 odds_1x2d。补欠在前、pending 殿后（存量日深页
+    # 老化风险 > 新日页下线风险）。
     tasks = _depth_backfill_dates(store, run_today, scoped_seasons, depths) + tasks
     windows = {season.label: season for season in scoped_seasons}
     budget = srct.NightBudget(
@@ -554,9 +597,11 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
             break
         store.set_day_status(day, "done")
         # 完成账（留案票 01③）：仅零失败记账——部分传输失败日（stats.failed
-        # 非空但未触发熔断）不记，次夜 has() 扫描自愈重开（真缺口不丢）
-        if depth == srct.DEPTH_FULL and not stats.failed:
-            store.set_srct_deep_day(day, _deep_endpoints_fp)
+        # 非空但未触发熔断）不记，次夜 has() 扫描自愈重开（真缺口不丢）。
+        # 按当日采集深度的探缺集指纹记账：全深日证全探缺集齐，浅深日只证
+        # 浅端点齐——老季日后升深，全探缺集指纹下无账即自动重开
+        if not stats.failed:
+            store.set_srct_deep_day(day, _LEDGER_FP[depth])
         summary.dates_done += 1
         logger.info(
             "srct night {} {}: +{} raw / {} req（{} 剩余预算）",
