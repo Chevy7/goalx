@@ -608,3 +608,32 @@ def replay_audit(
         "identity_state": dict(Counter(r["identity_state"] for r in replays)),
         "replays": replays,
     }
+
+
+def frozen_rows(
+    conn: sqlite3.Connection,
+    *,
+    through_day: str,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+    source: str | None = None,
+) -> list[sqlite3.Row]:
+    """
+    截至 ``through_day``（含）的冻结基准行（整行；期末隔离复算的成员取数口，只读）。
+
+    ``business_date``/``anchor_label``/``source`` 进一步缩域。两个来源（jc_official/
+    eu_consensus）都取，价格、可购状态与证据列原样带出。按业务日、截止时刻、场次、
+    来源排序（稳定）。
+    """
+    sql = "SELECT * FROM market_baseline_snapshots WHERE business_date <= ?"
+    params: list[str] = [through_day]
+    for clause, value in (
+        (" AND business_date = ?", business_date),
+        (" AND anchor_label = ?", anchor_label),
+        (" AND source = ?", source),
+    ):
+        if value is not None:
+            sql += clause
+            params.append(value)
+    sql += " ORDER BY business_date, cutoff_at, fixture_id, source"
+    return conn.execute(sql, params).fetchall()
