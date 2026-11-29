@@ -187,6 +187,23 @@ def write_dataset_meta(root: Path, meta: dict[str, object]) -> None:
     )
 
 
+def read_dataset_meta(root: Path) -> dict[str, object]:
+    """
+    数据集 ``_meta.json`` 的零依赖读口（缺席/坏体/非对象体=空 dict，如实入档）。
+
+    与 write_dataset_meta 成对，住本叶子（零 ingest 依赖）：evaluation 等
+    importlinter 分层在 data.ingest 之下的消费面经此读 silver/gold 数据集的
+    版本戳——data/publications.dataset_meta 同义但传递依赖 ingest，对下层不可达。
+    """
+    try:
+        meta: object = json.loads((root / "_meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(meta, dict):
+        return {}
+    return {str(key): value for key, value in meta.items()}
+
+
 def dataset_digest(root: Path) -> str:
     """
     数据集 parquet 摘要。

@@ -189,6 +189,9 @@ OWNERS: dict[str, set[str]] = {
         "backtest_predictions",
         "backtest_bets",
         "backtest_metrics",
+        # qdr2 折留痕：walk-forward 训练折账（evaluation/backtest.py 写口；
+        # 研究库 RESEARCH_MIGRATIONS v13，append-only）
+        "backtest_folds",
         "clv_records",
         "haircut_calibrations",
         # auto-paper 票 01：决策锚基准冻结（evaluation/baseline_freeze.py）

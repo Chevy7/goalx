@@ -45,9 +45,10 @@ from goalx_backend.data.corpus_store import (
     CorpusStore,
 )
 from goalx_backend.data.silver import write_dataset_meta, write_partition
-from goalx_backend.db import connect, migrate
+from goalx_backend.db import atomic, connect, migrate
 from goalx_backend.export_openapi import EXPORT_SETTINGS
 from goalx_backend.main import create_app
+from goalx_backend.migrations import RESEARCH_MIGRATIONS
 
 
 @pytest.fixture
@@ -82,22 +83,34 @@ def db() -> Iterator[sqlite3.Connection]:
 def gold_env(tmp_path: Path):
     """工厂：种 gold 行集 → 建桥 → 上下文管理器 yielding (face, duck_con, store)。
 
-    face 为迁移后的运行面 sqlite（backtest 表就绪）；duck_con 挂
-    match_features 视图与 face 只读 ATTACH。_meta 钉的成熟度基准日
-    = 2026-10-08（era1/era2 样本全放行）。用法：
-    ``with gold_env(rows) as (face, duck_con, store): ...``
+    face 为迁移后的运行面 sqlite，**两链表齐备**（backtest 表就绪）：回测引擎
+    的生产写口是研究库连接（票 07②），测试经同一张 face 既写回测表又用
+    运行面表（hist_matches/fixtures 等）；研究库专有表（backtest_folds 等）
+    的 DDL 也落在这张混合库上。duck_con 挂 match_features 视图与 face
+    只读 ATTACH。_meta 钉的成熟度基准日 = 2026-10-08（era1/era2 样本全
+    放行）。用法：``with gold_env(rows) as (face, duck_con, store): ...``
     """
     settings = Settings(
         corpus_root=tmp_path / "corpus",
         db_path=tmp_path / "goalx.db",
     )
+    research_applied = False  # 同一测试多次 make() 共用同一库文件：只施加一次
 
     @contextmanager
     def make(
         rows: list[dict[str, Any]],
     ) -> Iterator[tuple[sqlite3.Connection, duckdb.DuckDBPyConnection, CorpusStore]]:
+        nonlocal research_applied
         face = connect(settings.db_path)
         migrate(face)
+        # 研究链 DDL 直接施加（不走 _apply_chain）：两链共用 schema_migrations
+        # 的版本号空间，研究 v1..v13 会与运行面 v1..v76 撞号被当成已施加。
+        # 全新库上逐版恰跑一次，与 connect_research 的真实路径同一批函数。
+        if not research_applied:
+            for _version, apply_fn in RESEARCH_MIGRATIONS:
+                with atomic(face):
+                    apply_fn(face)
+            research_applied = True
         store = CorpusStore(settings.corpus_root)
         root = store.gold_path(GOLD_PROVIDER, GOLD_DATASET)
         if rows:  # 空行集=空语料（无 parquet → 建桥跳过 gold 视图，同真树初生态）

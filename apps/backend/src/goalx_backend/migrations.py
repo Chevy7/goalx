@@ -5111,6 +5111,67 @@ def _apply_research_v12(conn: sqlite3.Connection) -> None:
     _adjudication_ledger_objects(conn)
 
 
+def _apply_research_v13(conn: sqlite3.Connection) -> None:
+    """
+    研究库 v13（qdr2 折留痕）：训练折账 ``backtest_folds``。
+
+    walk-forward 每联赛每个决策周一折（写口 evaluation/backtest.py
+    ``_walk_competition``；SQL 归 evaluation 包，此处只有 DDL——infra 例外
+    同 v1-v12）。此前每折只余预测行上的指纹与训练窗尾，``thin_train`` /
+    ``fit_failed`` 的周连一行都没有，折不可独立回读：
+
+    - ``cutoff``=训练截止（周最早比赛日−1，决策时刻）；``train_window_start/
+      end``=训练成员**实际**比赛日上下界，与 cutoff 分列——DC 工件（最大
+      训练日）与 GBM 工件（=cutoff）两套 ``train_window_end`` 口径在此显式
+      分开；
+    - ``status``=fit / thin_train（训练池不足）/ fit_failed——未拟合的周同样
+      落行，``reason`` 记拒绝理由；
+    - 成员清单=sidecar（gz JSONL；``members_ref``=相对语料树根的内容寻址
+      路径），``members_sha256``=解压后字节的 sha256，读口据此校验；
+    - ``feature_version`` / ``label_version`` / ``input_versions`` 钉本折拟合
+      实际读到的特征定义、赛果版本（数据集级）与各输入版本。
+
+    append-only（触发器纪律同 v9）：折一经落账不改——「追加未来数据或改版
+    不得改变较早训练折」由库约束兜底。同 run 重走由 UNIQUE 键吸收
+    （write-once：写口先落 sidecar 再插行，撞键即不动既有行；同
+    market_baseline_snapshots 先例）。纯新增，不动既有表。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS backtest_folds (
+            id INTEGER PRIMARY KEY,
+            run_id INTEGER NOT NULL REFERENCES backtest_runs(id),
+            competition TEXT NOT NULL,
+            week_key TEXT NOT NULL,
+            status TEXT NOT NULL
+                CHECK (status IN ('fit', 'thin_train', 'fit_failed')),
+            cutoff TEXT NOT NULL,
+            train_window_start TEXT,
+            train_window_end TEXT,
+            n_train INTEGER NOT NULL CHECK (n_train >= 0),
+            data_fingerprint TEXT,
+            model_fingerprint TEXT,
+            feature_version TEXT NOT NULL,
+            label_version TEXT NOT NULL,
+            input_versions TEXT NOT NULL,
+            members_sha256 TEXT NOT NULL,
+            members_ref TEXT NOT NULL,
+            reason TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (run_id, competition, week_key)
+        )
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS backtest_folds_no_{trigger.lower()}
+            BEFORE {trigger} ON backtest_folds
+            BEGIN SELECT RAISE(ABORT, 'backtest_folds is append-only'); END
+            """
+        )
+
+
 RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (1, _apply_research_v1),
     (2, _apply_research_v2),
@@ -5124,4 +5185,5 @@ RESEARCH_MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (10, _apply_research_v10),
     (11, _apply_research_v11),
     (12, _apply_research_v12),
+    (13, _apply_research_v13),
 )
