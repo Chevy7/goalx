@@ -134,6 +134,15 @@ def fixture_rows(store: CorpusStore) -> tuple[list[dict[str, object]], int, int]
 _CST = timezone(timedelta(hours=8))  # 北京墙钟（与 fixtures/映射层同口径）
 
 
+def _live_league(label: str) -> str:
+    """
+    当期班原标签 → 分区名。
+
+    范围同义原标签（如「瑞典超」）归一到赛事名，免得 odds 分区因标签同义词裂开。
+    """
+    return srct.scope_label(label) or label or "live"
+
+
 def shift_live_rows(store: CorpusStore) -> list[dict[str, object]]:
     """
     当期班 ``srct_shift_matches`` → odds 元数据形态行（odds-read-switch 票 03）。
@@ -157,7 +166,7 @@ def shift_live_rows(store: CorpusStore) -> list[dict[str, object]]:
         out.append(
             {
                 "sid": str(sid),
-                "league": str(row.get("league") or "live"),
+                "league": _live_league(str(row.get("league") or "")),
                 "kickoff": naive,
                 "day": naive.date().isoformat(),
             }

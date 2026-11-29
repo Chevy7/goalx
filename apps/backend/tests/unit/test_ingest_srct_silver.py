@@ -619,3 +619,32 @@ def test_cli_srct_silver_busy_lock_exits_with_holder(
         cli._cmd_srct_silver(args, settings=settings)
     assert str(os.getpid()) in str(excinfo.value)
     assert capsys.readouterr().out == ""  # 无成功路径 payload
+
+
+def test_shift_live_rows_normalizes_scope_raw_labels(tmp_path: Path) -> None:
+    """当期班原标签「瑞典超」归一为赛事名「瑞超」：odds 分区不因标签同义词裂开。"""
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        for sid, league in (
+            ("2912288", "瑞典超"),
+            ("2912289", "杯赛"),
+            ("2912290", ""),
+        ):
+            store.upsert_shift_match(
+                {
+                    "sid": sid,
+                    "league": league,
+                    "home": "主队甲",
+                    "away": "客队乙",
+                    "kickoff_utc": "2026-10-11T12:00:00+00:00",
+                    "in_scope": 1,
+                    "beats": 1,
+                }
+            )
+        rows = {
+            str(row["sid"]): str(row["league"])
+            for row in srct_silver.shift_live_rows(store)
+        }
+    finally:
+        store.close()
+    assert rows == {"2912288": "瑞超", "2912289": "杯赛", "2912290": "live"}
