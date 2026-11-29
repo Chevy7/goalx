@@ -187,6 +187,21 @@ def jingcai_fixture_ids_by_match_id(conn: sqlite3.Connection) -> dict[str, int]:
     }
 
 
+def fixtures_with_official_quotes(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """
+    有竞彩官方报价快照的场次：fixture_id、开球（UTC ISO）、有报价的玩法集。
+
+    同拍菜单基线的母体（quant-data-repair 票 03）；玩法集为逗号分隔的 market_code。
+    """
+    sql = (
+        "SELECT s.fixture_id AS fixture_id, f.kickoff_utc AS kickoff_utc,"
+        " group_concat(DISTINCT s.market_code) AS markets"
+        " FROM odds_snapshots s JOIN fixtures f ON f.id = s.fixture_id"
+        " WHERE s.source = 'sporttery' GROUP BY s.fixture_id ORDER BY s.fixture_id"
+    )
+    return conn.execute(sql).fetchall()
+
+
 def jingcai_codes_for_fixture(
     conn: sqlite3.Connection, fixture_id: int
 ) -> list[sqlite3.Row]:

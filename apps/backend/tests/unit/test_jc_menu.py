@@ -686,3 +686,87 @@ def test_quote_observation_without_raw_ref_is_recorded(db) -> None:
 def test_line_of(line: str | None, expected: float | None) -> None:
     quote = sporttery.MarketQuote(market_code="hhad", captured_at="x", goal_line=line)
     assert jc_menu._line_of(quote) == expected
+
+
+# ---- 同拍完整菜单基线（quant-data-repair 票 03）与 CLI 接线 ----
+
+
+def test_menu_baseline_counts_same_beat_complete_menus(db, tmp_path: Path) -> None:
+    """基线：锚时在售且网格完整的场按玩法计数；「锚前窗口内」另计（挂单早于窗口=0）。"""
+    from goalx_backend.evaluation import menu_baseline as mb
+
+    _capture(db, tmp_path, _payload(_match("101", _markets())), T0)
+    _capture(db, tmp_path, _payload(_match("101", _markets())), T0 + MIN)
+    # 开球 2026-10-17 22:00 北京=14:00Z，名义停售锚=13:00Z；挂单 10:05Z 距锚近 3 小时
+    wide = mb.menu_baseline(db, tmp_path, window_ms=4 * 3_600_000)
+    assert wide["fixtures"] == 1
+    assert wide["by_market"]["had"] == {
+        "fixtures_with_quotes": 1,
+        "menu_at_anchor": 1,
+        "on_sale": 1,
+        "grid_complete": 1,
+        "within_window": 1,
+        "single_flagged": 0,
+    }
+    assert wide["by_market"]["crs"]["grid_complete"] == 1
+    tight = mb.menu_baseline(db, tmp_path)  # 缺省 15 分钟窗
+    assert tight["by_market"]["had"]["grid_complete"] == 1
+    assert tight["by_market"]["had"]["within_window"] == 0
+    assert tight["detail"][0]["complete"] == ["had", "hhad", "ttg", "crs", "hafu"]
+
+
+def test_cli_menu_baseline_and_recollect_dry_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """jc-menu-baseline 落盘并回显汇总；srct-odds-recollect 不带 --apply 只列清单。"""
+    import argparse
+    import json
+
+    from goalx_backend import cli
+    from goalx_backend.db import connect, migrate
+
+    face = connect(tmp_path / "face.db")
+    migrate(face)
+    settings = Settings(db_path=tmp_path / "face.db", observations_dir=tmp_path)
+    try:
+        _capture(face, tmp_path, _payload(_match("101", _markets())), T0)
+    finally:
+        face.close()
+    out = tmp_path / "baseline.json"
+    cli._cmd_jc_menu_baseline(
+        argparse.Namespace(window_minutes=15, fixture_id=None, out=str(out)),
+        settings=settings,
+    )
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["by_market"]["had"]["grid_complete"] == 1
+    sids_file = tmp_path / "sids.txt"
+    sids_file.write_text("1131009\n# 注释\n1131047\n", encoding="utf-8")
+    cli._cmd_srct_odds_recollect(
+        argparse.Namespace(
+            sids_file=str(sids_file), reason="空页复核", apply=False, out=None
+        ),
+        settings=settings,
+    )
+    listing = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert listing == {
+        "sids": ["1131009", "1131047"],
+        "apply": False,
+        "reason": "空页复核",
+    }
+    parser = cli.build_parser()
+    menu_args = parser.parse_args(
+        ["jc-menu", "--match-id", "104510", "--anchor-ms", "1"]
+    )
+    assert menu_args.match_id == "104510"
+    funnel_args = parser.parse_args(
+        [
+            "ticket-funnel",
+            "--from-day",
+            "2026-01-01",
+            "--to-day",
+            "2026-01-31",
+            "--out",
+            "x",
+        ]
+    )
+    assert funnel_args.from_day == "2026-01-01"

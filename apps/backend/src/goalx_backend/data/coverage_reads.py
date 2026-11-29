@@ -244,3 +244,21 @@ def gold_meta(store: CorpusStore) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else {}
+
+
+def final_scores_by_sid(
+    duck_con: duckdb.DuckDBPyConnection, sids: list[str]
+) -> dict[str, tuple[int, int]]:
+    """这些 sid 的完场比分（主, 客）；无比分或不在完赛语料的不入。"""
+    sql = (
+        "SELECT sid, home_goals, away_goals FROM fixture_universe"
+        " WHERE sid IN (SELECT unnest(?)) AND home_goals IS NOT NULL"
+        " AND away_goals IS NOT NULL"
+    )
+    return {
+        sid: (home, away)
+        for sid, home, away in cast(
+            "list[tuple[str, int, int]]",
+            duck_con.execute(sql, [sids]).fetchall(),
+        )
+    }

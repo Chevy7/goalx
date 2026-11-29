@@ -59,10 +59,11 @@ from collections import Counter
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import duckdb
 import httpx
@@ -82,6 +83,7 @@ from goalx_backend.data import (
     gold_repair,
     identity_repair,
     jc_hhad_gold,
+    jc_menu,
     jc_settlement,
     jc_srct_identity,
     mapping,
@@ -136,6 +138,7 @@ from goalx_backend.evaluation import (
     edge_scan,
     hypothesis_registry,
     market_lambda,
+    menu_baseline,
     quality_gate,
     rag,
     six_axes,
@@ -185,6 +188,7 @@ from goalx_backend.tasks import (
     srct_tenure_silver_rebuild,
     srct_tenure_two_source_report,
     task_conn,
+    ticket_funnel_report,
     tm_coach_crosscheck,
     tm_coach_report,
 )
@@ -2707,6 +2711,119 @@ def _cmd_identity_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_jc_menu(args: argparse.Namespace, *, settings: Settings | None = None) -> None:
+    """同锚菜单（票 03；只读）：前向按归档原文回放，历史按 Silver 源时钟。"""
+    resolved = settings if settings is not None else get_settings()
+    anchor_ms = (
+        args.anchor_ms if args.anchor_ms is not None else jc_menu.iso_to_ms(args.anchor)
+    )
+    menu = None
+    if args.match_id:
+        with corpus_duckdb.reader(resolved) as duck_con:
+            if duck_con is None:
+                raise SystemExit(2)  # corpus.duckdb 被写方锁占：降级即不可读
+            menu = jc_menu.menu_at_anchor_silver(duck_con, args.match_id, anchor_ms)
+    else:
+        conn = connect(resolved.db_path, readonly=True)
+        try:
+            menu = jc_menu.menu_at_anchor(
+                conn, resolved.observations_dir, args.fixture_id, anchor_ms
+            )
+        finally:
+            conn.close()
+    _write_json(asdict(menu) if menu is not None else {"menu": None}, args.out)
+
+
+def _cmd_jc_menu_baseline(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """同拍完整菜单基线（票 03；只读）：逐场在名义停售锚回放原文。"""
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        report = menu_baseline.menu_baseline(
+            conn,
+            resolved.observations_dir,
+            window_ms=args.window_minutes * 60_000,
+            fixture_ids=set(args.fixture_id) if args.fixture_id else None,
+        )
+    finally:
+        conn.close()
+    _write_json(report, args.out)
+    summary = {
+        key: report[key]
+        for key in ("window_ms", "fixtures", "excluded_no_kickoff", "by_market")
+    }
+    summary["skipped_captures"] = sum(
+        sum(d["skipped"].values()) for d in report["detail"]
+    )
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
+    """整票逐级减量与税后报告（票 03；只读）。窗口按北京日，止日含。"""
+    bj = ZoneInfo("Asia/Shanghai")
+    from_ms = int(
+        datetime.fromisoformat(args.from_day).replace(tzinfo=bj).timestamp() * 1000
+    )
+    to_day = datetime.fromisoformat(args.to_day).replace(tzinfo=bj)
+    to_ms = int((to_day + timedelta(days=1)).timestamp() * 1000)
+    report = ticket_funnel_report(
+        from_ms=from_ms,
+        to_ms=to_ms,
+        business_date_from=args.from_day,
+        business_date_to=args.to_day,
+    )
+    _write_json(report, args.out)
+
+
+def _cmd_srct_odds_recollect(
+    args: argparse.Namespace,
+    *,
+    settings: Settings | None = None,
+    client: httpx.Client | None = None,
+) -> None:
+    """源T 1X2 欧赔定向核取（票 05）：空页/仅摘要原件的重取，留痕不覆盖。"""
+    resolved = settings if settings is not None else get_settings()
+    sids = [
+        line.strip()
+        for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    if not args.apply:
+        text = json.dumps(
+            {"sids": sids, "apply": False, "reason": args.reason}, ensure_ascii=False
+        )
+        sys.stdout.write(text + "\n")
+        return
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        if client is None:
+            with httpx.Client(verify=browser_ssl_context()) as owned:
+                report = srct.recollect_odds(
+                    store, resolved, owned, sids, reason=args.reason
+                )
+        else:
+            report = srct.recollect_odds(
+                store, resolved, client, sids, reason=args.reason
+            )
+    finally:
+        store.close()
+    _write_json(asdict(report), args.out)
+
+
+def _write_json(payload: object, out: str | None) -> None:
+    """报告落盘（给了 --out 才写并回显路径；否则回显正文）。"""
+    text = json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n"
+    if not out:
+        sys.stdout.write(text)
+        return
+    target = Path(out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    sys.stdout.write(json.dumps({"written": out}, ensure_ascii=False) + "\n")
+
+
 def _cmd_srct_odds_time_audit(args: argparse.Namespace) -> None:
     """源T 欧赔时点审计（quant-data-repair 票 01/04；只读）：远期事件与下游暴露。"""
     report = odds_time_audit(min_days=args.min_days, replay=args.replay)
@@ -3910,6 +4027,35 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     otime.add_argument("--min-days", type=int, default=300, help="距开球天数阈值")
     otime.add_argument("--replay", action="store_true", help="再按当前转换重放这些 sid")
     otime.add_argument("--out", help="完整报告落盘路径(JSON)")
+    jmenu = sub.add_parser(
+        "jc-menu", help="同锚菜单(只读):--fixture-id 或 --match-id 配 --anchor"
+    )
+    jmenu.add_argument("--fixture-id", type=int, help="运行面场次(前向归档回放)")
+    jmenu.add_argument("--match-id", help="官方 matchId(历史 Silver 源时钟)")
+    jmenu.add_argument("--anchor", help="锚时刻(ISO;北京时间写 +08:00)")
+    jmenu.add_argument(
+        "--anchor-ms", type=int, help="锚时刻(epoch 毫秒;优先于 --anchor)"
+    )
+    jmenu.add_argument("--out", help="完整菜单落盘路径(JSON)")
+    jbase = sub.add_parser(
+        "jc-menu-baseline", help="同拍完整菜单基线(只读):名义停售锚回放"
+    )
+    jbase.add_argument("--window-minutes", type=int, default=15, help="锚前窗口(分钟)")
+    jbase.add_argument("--fixture-id", type=int, action="append", help="只看这些场次")
+    jbase.add_argument("--out", help="完整报告含逐场明细落盘路径(JSON)")
+    tfunnel = sub.add_parser("ticket-funnel", help="整票逐级减量与税后报告(只读)")
+    tfunnel.add_argument("--from-day", required=True, help="窗口起(北京日 YYYY-MM-DD)")
+    tfunnel.add_argument("--to-day", required=True, help="窗口止(北京日,含)")
+    tfunnel.add_argument("--out", required=True, help="报告落盘路径(JSON)")
+    orecollect = sub.add_parser(
+        "srct-odds-recollect", help="源T 1X2 欧赔定向核取(留痕)"
+    )
+    orecollect.add_argument("--sids-file", required=True, help="每行一个 sid")
+    orecollect.add_argument("--reason", required=True, help="核取原因(入账)")
+    orecollect.add_argument(
+        "--apply", action="store_true", help="不带=只列清单不发请求"
+    )
+    orecollect.add_argument("--out", help="报告落盘路径(JSON)")
     irecompute = sub.add_parser(
         "identity-recompute",
         help="期末隔离全量复算(续修批 3):快照上强制全量重建+逐ID对账",
@@ -4450,6 +4596,10 @@ def main(argv: list[str] | None = None) -> int:
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
         "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
         "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
+        "jc-menu": lambda: _cmd_jc_menu(args),
+        "jc-menu-baseline": lambda: _cmd_jc_menu_baseline(args),
+        "ticket-funnel": lambda: _cmd_ticket_funnel(args),
+        "srct-odds-recollect": lambda: _cmd_srct_odds_recollect(args),
         "identity-recompute": lambda: _cmd_identity_recompute(args),
         "clubelo-elo": lambda: _cmd_clubelo_elo(args),
         "tm-coach-report": _cmd_tm_coach_report,

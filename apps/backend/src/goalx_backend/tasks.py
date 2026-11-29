@@ -120,6 +120,7 @@ from goalx_backend.evaluation import (
     monthly_read,
     rag,
     shadow,
+    ticket_funnel,
     weekly_agent,
 )
 from goalx_backend.evaluation import baseline_freeze as baseline_freeze_mod
@@ -159,6 +160,7 @@ from goalx_backend.modelling.team_align import (
 from goalx_backend.modelling.team_align import (
     trusted_alias_sets as team_align_trusted_sets,
 )
+from goalx_backend.settlement import ResultFacts
 
 
 @contextmanager
@@ -3610,6 +3612,60 @@ def odds_time_audit(
         duck_con.close()
         store.close()
         conn.close()
+
+
+def ticket_funnel_report(
+    *,
+    from_ms: int,
+    to_ms: int,
+    business_date_from: str,
+    business_date_to: str,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    整票逐级减量与税后报告（quant-data-repair 票 03，只读）。
+
+    赛果经研究目录的 strict 链接到完赛语料取（官方 ID → sid → 比分）；链不到
+    或无比分的票不结算（如实留 open）。纸面与真实票的税后净额分母分开。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    rconn = connect(resolved.research_db_path, readonly=True)
+    conn = connect(resolved.db_path, readonly=True)
+    duck_con = corpus_duckdb.connect(resolved)
+    try:
+        linked = {
+            str(row[0]): str(row[1])
+            for row in jc_srct_identity.catalog_detail_rows(rconn)
+            if row[1] is not None and row[16]
+        }
+        scores = coverage_reads.final_scores_by_sid(
+            duck_con, sorted(set(linked.values()))
+        )
+        results = {
+            match_id: ResultFacts(home_goals=home, away_goals=away)
+            for match_id, sid in linked.items()
+            if sid in scores
+            for home, away in (scores[sid],)
+        }
+        funnel = ticket_funnel.build_ticket_funnel(
+            duck_con, from_ms=from_ms, to_ms=to_ms, results=results
+        )
+        tax = ticket_funnel.after_tax_report(
+            conn,
+            business_date_from=business_date_from,
+            business_date_to=business_date_to,
+        )
+        return {
+            "funnel": funnel.to_dict(),
+            "after_tax": tax.to_dict(),
+            "results_available": len(results),
+        }
+    finally:
+        duck_con.close()
+        conn.close()
+        rconn.close()
+        store.close()
 
 
 def _catalog_identity(
