@@ -48,8 +48,8 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from goalx_backend import odds_math as om
+from goalx_backend.data import far_rows, mapping, quote_evidence
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import mapping, quote_evidence
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
@@ -73,6 +73,9 @@ class BaselineFreezeStats:
     jc_absent: int = 0  # JC 三向不全（该锚可见价不完整，不伪造）
     eu_absent: int = 0  # 无完整共识（未链/书数不足/降级行源空）
     duplicates: int = 0  # 同锚重跑被 UNIQUE 吸收的行数
+    #: 读数时被读侧隔离的远期行数（``far_rows``；逐场合计——某场共识因隔离
+    #: 整体缺席时计入 ``eu_absent``，这里留下缺席的原因线索）
+    isolated_far: int = 0
 
 
 def anchor_label_at(now: datetime | None = None) -> str | None:
@@ -157,6 +160,8 @@ def eu_evidence(
     identity: mapping.SrctIdentity,
     rows: list[quote_evidence.SnapshotRow] | None,
     silver_built_at: str | None = None,
+    *,
+    isolated_far: int = 0,
 ) -> dict[str, Any] | None:
     """
     欧赔共识冻结时实际读到的输入版本（落 ``evidence`` 列）。
@@ -164,12 +169,14 @@ def eu_evidence(
     ``books``=逐书 ``[主, 平, 客, 源发布时刻, 本机收到时刻]``（``(sid, 收到时刻)``
     即 bronze 信封指针）；``silver_built_at``=读数时源T 欧赔 Silver 数据集的
     构建戳（产物标识，读不到不伪造）；没有读到行=``None``（旧行语义：严格重放
-    资格未知）。
+    资格未知）。``isolated_far``>0 时另记该数：读数时有这么多远期行被读侧隔离
+    （:mod:`goalx_backend.data.far_rows`）——``books`` 是隔离后的行，重放按它
+    复现；键只在发生隔离时出现，健康行的证据字节不变。
     """
     books = quote_evidence.books_of_rows(rows or [])
     if not books:
         return None
-    return {
+    evidence: dict[str, Any] = {
         "schema": EVIDENCE_SCHEMA,
         "sid": identity.sid,
         "identity_state": identity.state,
@@ -177,6 +184,9 @@ def eu_evidence(
         "silver_built_at": silver_built_at,
         "books": {book: list(values) for book, values in books.items()},
     }
+    if isolated_far > 0:
+        evidence["isolated_far"] = isolated_far
+    return evidence
 
 
 def baseline_probs_asof(
@@ -249,15 +259,18 @@ def freeze_anchor_baselines(
     sid_by_fixture = {
         fid: identity.sid for fid, identity in identity_by_fixture.items()
     }
-    prefetched = (
-        quote_evidence.srct_snapshot_rows_bulk(
-            duck_con,
-            sorted({s for s in sid_by_fixture.values() if s}),
-            cutoff_at,
+    # 读数期间的远期行隔离记账（读口默认隔离，这里接住随证据落账）
+    with far_rows.isolation_ledger() as isolation:
+        prefetched = (
+            quote_evidence.srct_snapshot_rows_bulk(
+                duck_con,
+                sorted({s for s in sid_by_fixture.values() if s}),
+                cutoff_at,
+            )
+            if duck_con is not None
+            else {}
         )
-        if duck_con is not None
-        else {}
-    )
+    stats.isolated_far = isolation.rows
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
         sale_row = fx_store.latest_sale_status_asof(conn, fixture_id, "had", cutoff_at)
@@ -298,7 +311,12 @@ def freeze_anchor_baselines(
                 observed_at=None,  # 共识是派生态：窗口=cutoff_at，无逐源时刻可记
                 sale_state=sale_state,
                 evidence=eu_evidence(
-                    identity_by_fixture[fixture_id], rows, silver_built_at
+                    identity_by_fixture[fixture_id],
+                    rows,
+                    silver_built_at,
+                    isolated_far=(
+                        isolation.by_sid.get(sid, 0) if sid is not None else 0
+                    ),
                 ),
             )
             if frozen:
@@ -579,6 +597,11 @@ def replay_audit(
     都不给=全部。每条重放以冻结行自己的 ``cutoff_at`` 为 as_of（取到的就是
     那一行），逐条对上 ``replay_eu_consensus``。当前语料的报价行按截止时刻
     分组、每组一次批查（sid 无索引，逐行单查=逐行全表扫）。
+
+    ``isolated_far``：重放期间被读侧隔离的远期行（行数 / sid 总数 / 有界 sid
+    清单——零隔离也落显式的 0）；每条重放带自己 sid 名下的行数。调用方在外层
+    再套一层 :func:`far_rows.isolation_ledger` 的话，这里逐笔上报，原件信封
+    换算时的隔离也一并入外层的账。
     """
     rows = snapshot_rows(conn, business_date=business_date, anchor_label=anchor_label)
     # (冻结行, 锚时点已确认的 sid)：同一截止时刻的 sid 一次批查
@@ -591,28 +614,34 @@ def replay_audit(
     # corpus 读失败具名带出（空≠无）：读不出的那几路按「没有值」算，汇总里可辨
     degraded: list[str] = []
     replays: list[dict[str, Any]] = []
-    for cutoff_at, group in by_cutoff.items():
-        batch = (
-            quote_evidence.srct_snapshot_rows_bulk(
-                duck_con,
-                sorted({sid for _row, sid in group if sid is not None}),
-                cutoff_at,
-                on_error=degraded.append,
+    with far_rows.isolation_ledger() as isolation:
+        for cutoff_at, group in by_cutoff.items():
+            batch = (
+                quote_evidence.srct_snapshot_rows_bulk(
+                    duck_con,
+                    sorted({sid for _row, sid in group if sid is not None}),
+                    cutoff_at,
+                    on_error=degraded.append,
+                )
+                if duck_con is not None
+                else {}
             )
-            if duck_con is not None
-            else {}
+            for row, sid in group:
+                # 空表=当前语料里该场 ≤ 锚没有报价（与「没取过」的 None 区分开）
+                replay = replay_eu_consensus(
+                    conn,
+                    int(row["fixture_id"]),
+                    cutoff_at,
+                    envelope_rows=envelope_rows,
+                    source_rows=(batch.get(sid) or []) if sid is not None else [],
+                )
+                if replay is not None:
+                    replays.append(replay)
+    for replay in replays:
+        sid = replay["sid"]
+        replay["isolated_far"] = (
+            isolation.by_sid.get(str(sid), 0) if sid is not None else 0
         )
-        for row, sid in group:
-            # 空表=当前语料里该场 ≤ 锚没有报价（与「没取过」的 None 区分开）
-            replay = replay_eu_consensus(
-                conn,
-                int(row["fixture_id"]),
-                cutoff_at,
-                envelope_rows=envelope_rows,
-                source_rows=(batch.get(sid) or []) if sid is not None else [],
-            )
-            if replay is not None:
-                replays.append(replay)
     return {
         "total": len(replays),
         # 非空=有一步读失败，分类按「没有值」算——这份审计不作数

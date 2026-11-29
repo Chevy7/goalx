@@ -200,6 +200,44 @@ def test_closing_picks_last_complete_pre_kickoff_event() -> None:
     rconn.close()
 
 
+def test_far_row_is_isolated_and_named_in_report() -> None:
+    """quant-data-repair 票 01：被回推一年的远期行不当收盘——读侧隔离，报告具名。"""
+    duck_con = make_duck()
+    rconn = make_research()
+    seed_fixture(duck_con, "s1", kickoff_beijing="2024-08-17 15:00:00")
+    seed_fixture(duck_con, "s2", kickoff_beijing="2024-08-17 15:00:00")
+    # 开球（UTC 2024-08-17 07:00）前 400 天的行：旧七列行被回推一年的形态
+    far_at = "2023-06-13 07:00:00+00"
+    # s1：该书本场只剩远期行 → 零资格行，不入面
+    seed_event(duck_con, "s1", "b1", published_utc=far_at, h=1.5, d=4.0, a=6.0)
+    # s2：远期行与正常赛前行并存 → 取正常行
+    seed_event(
+        duck_con, "s2", "b1", published_utc=far_at, h=1.5, d=4.0, a=6.0, source_order=1
+    )
+    seed_event(
+        duck_con,
+        "s2",
+        "b1",
+        published_utc="2024-08-17 06:00:00+00",
+        h=2.0,
+        d=3.4,
+        a=3.6,
+        source_order=2,
+    )
+    report = ca.materialize_book_close(rconn, duck_con, now="2026-11-30T00:00:00+00:00")
+    assert report["isolated_far"] == {
+        "rows": 2,
+        "sids_total": 2,
+        "sids": ["s1", "s2"],
+    }
+    assert report["rows"] == 1
+    rows = {(r["sid"], r["bookmaker_id"]): r for r in face_rows(rconn)}
+    assert set(rows) == {("s2", "b1")}
+    assert rows[("s2", "b1")]["odds_home"] == 2.0
+    duck_con.close()
+    rconn.close()
+
+
 def test_same_timestamp_tie_later_source_order_wins() -> None:
     duck_con = make_duck()
     rconn = make_research()

@@ -138,11 +138,13 @@ def test_candidate_result_and_prices_stay_out_of_formal_reads(db) -> None:
     con = duck_universe([WRONG])
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
-        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT)"
+        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT,"
+        " kickoff TIMESTAMPTZ)"
     )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
     con.execute(
         "INSERT INTO odds_change_event VALUES ('wrong', ?,"
-        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2)",
+        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2, '2026-11-25 18:00:00+00')",
         [quote_evidence.SRCT_PINNACLE_BOOK],
     )
     sync(db, con, now=T0)
@@ -280,11 +282,13 @@ def test_price_bridge_fallback_is_explicit_opt_in(db) -> None:
     con = duck_universe([WRONG])
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
-        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT)"
+        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT,"
+        " kickoff TIMESTAMPTZ)"
     )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
     con.execute(
         "INSERT INTO odds_change_event VALUES ('wrong', ?,"
-        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2)",
+        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2, '2026-11-25 18:00:00+00')",
         [quote_evidence.SRCT_PINNACLE_BOOK],
     )
     args = ("甲队", "乙队", KICKOFF_UTC)
@@ -946,11 +950,14 @@ def _odds_bridge(con, sid: str) -> None:
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
         " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
-        " source_order INTEGER, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT)"
+        " source_order INTEGER, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT,"
+        " kickoff TIMESTAMPTZ)"
     )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
     con.execute(
         "INSERT INTO odds_change_event VALUES (?, ?, ?,"
-        " '2026-11-25 16:59:00+00', '2026-11-25 16:59:30+00', 1, 2.0, 3.1, 4.2)",
+        " '2026-11-25 16:59:00+00', '2026-11-25 16:59:30+00', 1, 2.0, 3.1, 4.2,"
+        " '2026-11-25 18:00:00+00')",
         [sid, quote_evidence.SRCT_PINNACLE_BOOK, quote_evidence.SRCT_MARKET],
     )
 

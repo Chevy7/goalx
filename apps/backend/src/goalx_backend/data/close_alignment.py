@@ -54,7 +54,7 @@ from typing import Any
 import duckdb
 from loguru import logger
 
-from goalx_backend.data import mapping
+from goalx_backend.data import far_rows, mapping
 from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES
 from goalx_backend.db import atomic, utc_now_iso
 
@@ -159,9 +159,12 @@ def _closing_stream(
     逐书收盘流查询（sids=None 全量，否则只重算受影响场）。
 
     ORDER BY sid, bookmaker_id——流序确定，幂等重建字节级一致。返回
-    游标——调用方 fetchmany 流式消费。
+    游标——调用方 fetchmany 流式消费。远期行读侧隔离
+    （:mod:`goalx_backend.data.far_rows`）：资格线内早于开球 300 天以上的行
+    不参与末笔决胜。
     """
     sid_clause = "" if sids is None else "AND e.sid IN (SELECT unnest(?))"
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "scoped.kickoff_ms")
     # published_at IS NOT NULL 防御线：arg_max 对 NULL 键 struct 取最大
     # （2026-11-15 实测），坏行胜出即 close_q.p=NULL → NOT NULL 违例炸库；
     # 今日被 silver 跳行契约与比较子句双重挡住，显式排除零成本（correctness F1）
@@ -185,6 +188,7 @@ def _closing_stream(
                          AND e.odds_home IS NOT NULL AND e.odds_draw IS NOT NULL
                          AND e.odds_away IS NOT NULL
                          AND epoch_ms(e.published_at) <= scoped.kickoff_ms
+                         AND NOT {far}
                    ) AS close_q,
                    max(epoch_ms(e.observed_at)) AS last_obs_ms
             FROM odds_change_event e
@@ -200,6 +204,35 @@ def _closing_stream(
     if sids is not None:
         params.append(sids)
     return duck_con.execute(sql, params)
+
+
+def _isolated_far_report(
+    duck_con: DuckCon, sids: list[str] | None
+) -> dict[str, object]:
+    """
+    这次重算范围内被读侧隔离的远期行（``isolated_far`` 报告体）。
+
+    scope/市场/sid 筛选与收盘流同文。只为把隔离具名带出：一场某书的收盘
+    因隔离消失时，报告上要能看出原因。零隔离=显式的 0。
+    """
+    sid_clause = "" if sids is None else "AND e.sid IN (SELECT unnest(?))"
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "scoped.kickoff_ms")
+    sql = f"""
+        WITH {_scoped_cte()}
+        SELECT e.sid, count(*)
+        FROM odds_change_event e
+        JOIN scoped ON scoped.sid = e.sid
+        WHERE e.market = ? {sid_clause}
+          AND e.published_at IS NOT NULL AND {far}
+        GROUP BY e.sid
+        """  # noqa: S608 表/列名全字面量；sid_clause 二值常量
+    params: list[Any] = [MARKET_1X2]
+    if sids is not None:
+        params.append(sids)
+    with far_rows.isolation_ledger() as ledger:
+        for sid, count in duck_con.execute(sql, params).fetchall():
+            far_rows.note_isolated(str(sid), int(count), where="book close alignment")
+        return ledger.report()
 
 
 def _face_row_tuple(
@@ -264,6 +297,7 @@ def materialize_book_close(
     sids: list[str] | None = None
     if not full_mode and max_obs_ms is not None:
         sids = _sids_with_new_events(duck_con, max_obs_ms)
+    isolated_far = _isolated_far_report(duck_con, sids)
     cur = _closing_stream(duck_con, sids)
 
     rows_written = 0
@@ -316,6 +350,8 @@ def materialize_book_close(
             "mode": "full" if full_mode else "incremental",
             "rows": rows_written,
             "sids_recomputed": len(sids) if sids is not None else None,
+            # 读侧隔离的远期行（票 01）：零隔离也落显式的 0
+            "isolated_far": isolated_far,
         }
         rconn.execute(
             """
@@ -353,6 +389,7 @@ def materialize_book_close(
         "sids_recomputed": stats["sids_recomputed"],
         "watermark_observed_at": watermark_out,
         "built_at": built_at,
+        "isolated_far": stats["isolated_far"],
     }
 
 

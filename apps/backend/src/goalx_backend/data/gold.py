@@ -61,6 +61,7 @@ from typing import Any
 import duckdb
 import pyarrow as pa
 
+from goalx_backend.data import far_rows
 from goalx_backend.data.corpus_gate import (
     ANCHOR_BOOK,
     FD_TO_LEAGUE,
@@ -113,6 +114,13 @@ SLICE_24H_MS = 86_400_000
 # 在档，切片不限时代；1x2 锚轨迹 2023/24 起，早时代自然为空
 E1X2_ANCHOR = ANCHOR_BOOK
 AH_ANCHOR = AH_ANCHOR_ID
+#: 切片读口的锚书面（取价语句与其远期行记账共用同一份字面量）。整体带外层
+#: 括号：它要和外层条件以 AND 相接，裸的 `(…) OR (…)` 会把后面的条件只粘到
+#: 后一支上（远期行隔离曾因此只对 AH 臂生效——test_far_rows 钉住）
+_ANCHOR_SCOPE_SQL = (
+    f"((e.market = '1x2' AND e.bookmaker_id = '{E1X2_ANCHOR}')"
+    f" OR (e.market = 'ah' AND e.bookmaker_id = '{AH_ANCHOR}'))"
+)
 # understat 主源赛季下界（2014+ 语料窗内全量取）；源T stats xG 近代源
 # 稳定季下界（story 10：2024/25+，早季缺口诚实留空不补）
 UNDERSTAT_SEASON_MIN = 2014
@@ -273,6 +281,9 @@ class GoldBuildReport:
     maturity_today: str = ""
     input_digests: dict[str, str] = field(default_factory=dict)
     face_inputs: dict[str, int] = field(default_factory=dict)
+    #: 读侧隔离的远期行（``far_rows.IsolationLedger.report``：行数/sid 总数/有界
+    #: sid 清单；零隔离=显式的 0）——收盘因隔离整组变空时，报告上能看出为什么
+    isolated_far: dict[str, object] = field(default_factory=dict)
     degraded: str | None = None
 
 
@@ -384,7 +395,12 @@ def _trajectory_close(
     返回（sid → 特征条目, 逐季覆盖率）；零资格书 sid 不入条目（整组
     NULL，绝不为 0）。流序按 (sid, bookmaker_id) 定序——浮点累加顺序
     确定，幂等重建字节级一致。
+
+    远期行（``published_at`` 早于开球 300 天以上，被回推一年的赛后价）读侧
+    隔离，不参与末笔决胜：某书只剩远期行即零资格书（:mod:`goalx_backend.data.
+    far_rows`）。隔离行数经 ``report`` 带出（``isolated_far``，gold _meta 入档）。
     """
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "kickoffs.kickoff_ms")
     cur = con.execute(
         f"""
         WITH {_kickoffs_cte()},
@@ -399,7 +415,8 @@ def _trajectory_close(
                            t := epoch_ms(e.published_at), o := e.source_order
                        )
                    ) FILTER (WHERE epoch_ms(e.published_at)
-                                 <= kickoffs.kickoff_ms) AS close_q,
+                                 <= kickoffs.kickoff_ms
+                                 AND NOT {far}) AS close_q,
                    any_value(kickoffs.season) AS season
             FROM odds_change_event e
             JOIN kickoffs ON kickoffs.sid = e.sid
@@ -427,6 +444,7 @@ def _trajectory_close(
             out[sid] = entry
 
     _stream_close_groups(cur, _absorb)
+    _note_far_rows(con, "AND e.market = '1x2'", where="gold trajectory close")
     coverage = {
         season: {
             "fixtures": season_fixtures.get(season, 0),
@@ -450,6 +468,28 @@ def _kickoffs_cte() -> str:
     """
 
 
+def _note_far_rows(con: DuckCon, scope: str, *, where: str) -> None:
+    """
+    这一读口实际读到的输入面里被隔离的远期行，逐 sid 记账（开球口径=收盘同款 CTE）。
+
+    取价语句里远期行已被 ``NOT`` 滤掉，这里单独数一遍只为把它具名带出——
+    没有这一步，一场的收盘因隔离整组变空时，报告上只看得到「少了」而不知道
+    为什么。``scope``=模块内字面量的附加筛选（与取价语句同文）。
+    """
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "kickoffs.kickoff_ms")
+    rows = con.execute(
+        f"""
+        WITH {_kickoffs_cte()}
+        SELECT e.sid, count(*) FROM odds_change_event e
+        JOIN kickoffs ON kickoffs.sid = e.sid
+        WHERE {far} {scope}
+        GROUP BY e.sid
+        """  # noqa: S608 表名全字面量；scope=模块常量
+    ).fetchall()
+    for sid, count in rows:
+        far_rows.note_isolated(str(sid), int(count), where=where)
+
+
 def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
     """
     锚轨迹临场切片（全时代；1x2 锚轨迹 2023/24 起、早时代自然为空）。
@@ -457,7 +497,10 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
     1x2 cid177 与 AH cid8 双锚，开球前 1h/24h 时点的末价（arg_max ≤ 界点
     ——时点报价语义，含等于；同刻并列按 source_order 决胜，与 silver 层
     语义一致）。条目 = {"features": 特征列, "pit": 该行所用最大 published_at}。
+    远期行读侧隔离（:mod:`goalx_backend.data.far_rows`），与收盘族同口径。
     """
+    anchor_scope = _ANCHOR_SCOPE_SQL
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "kickoffs.kickoff_ms")
     rows = con.execute(
         f"""
         WITH {_kickoffs_cte()}
@@ -484,11 +527,11 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
                                <= kickoffs.kickoff_ms - {SLICE_24H_MS}) AS q24h_ah
         FROM odds_change_event e
         JOIN kickoffs ON kickoffs.sid = e.sid
-        WHERE (e.market = '1x2' AND e.bookmaker_id = '{E1X2_ANCHOR}')
-           OR (e.market = 'ah' AND e.bookmaker_id = '{AH_ANCHOR}')
+        WHERE {anchor_scope} AND NOT {far}
         GROUP BY e.sid, e.market
         """  # noqa: S608 锚 id/窗常量=模块常量
     ).fetchall()
+    _note_far_rows(con, f"AND {anchor_scope}", where="gold anchor slices")
     out: dict[str, dict[str, Any]] = {}
     for sid, market, q1h, q24h, q1h_ah, q24h_ah in rows:
         entry = out.setdefault(str(sid), {"features": {}, "pit": None})
@@ -1122,20 +1165,23 @@ def build_match_features(
     )
     understat_by_sid, understat_counts = _understat_pairing(fixture_rows, under_rows)
     ah_family, ou_family = _market_family(duck_con)
-    close1x2, close1x2_coverage = _trajectory_close(duck_con)
+    # 远期行隔离发生在下面各读口里：用账本接住，随报告与 _meta 具名带出
+    with far_rows.isolation_ledger() as isolation:
+        close1x2, close1x2_coverage = _trajectory_close(duck_con)
+        sources = _Sources(
+            fd_by_sid=fd_by_sid,
+            admin_sids=admin_sids,
+            elo=_elo_rows(duck_con),
+            understat_by_sid=understat_by_sid,
+            srct_xg=_srct_xg_rows(duck_con),
+            close1x2=close1x2,
+            slices=_anchor_slices(duck_con),
+            ah_family=ah_family,
+            ou_family=ou_family,
+            phases=_phase_counts(duck_con),
+        )
+    report.isolated_far = isolation.report()
     report.close1x2_coverage = close1x2_coverage
-    sources = _Sources(
-        fd_by_sid=fd_by_sid,
-        admin_sids=admin_sids,
-        elo=_elo_rows(duck_con),
-        understat_by_sid=understat_by_sid,
-        srct_xg=_srct_xg_rows(duck_con),
-        close1x2=close1x2,
-        slices=_anchor_slices(duck_con),
-        ah_family=ah_family,
-        ou_family=ou_family,
-        phases=_phase_counts(duck_con),
-    )
     rows = [_assemble_row(f, sources) for f in fixtures]
     report.fd_paired = paired
     report.fd_immature = immature
@@ -1176,6 +1222,8 @@ def build_match_features(
             "maturity_today": report.maturity_today,
             "input_digests": report.input_digests,
             "face_inputs": report.face_inputs,
+            # 读侧隔离的远期行（票 01）：零隔离也落显式的 0——「查过为零」可辨
+            "isolated_far": report.isolated_far,
             "partitioning": "single",
         },
     )

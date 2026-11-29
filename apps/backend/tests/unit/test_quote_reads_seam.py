@@ -31,7 +31,7 @@ def _seed_corpus_duck() -> duckdb.DuckDBPyConnection:
             sid VARCHAR, bookmaker_id VARCHAR, market VARCHAR,
             published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,
             odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
-            source_order INTEGER
+            source_order INTEGER, kickoff TIMESTAMPTZ
         )
         """
     )
@@ -40,9 +40,11 @@ def _seed_corpus_duck() -> duckdb.DuckDBPyConnection:
         "bookmaker_id VARCHAR, match_count BIGINT, name_en VARCHAR)"
     )
     for book, h, d, a in ((ANCHOR, 2.0, 3.5, 3.2), ("srct:1x2:281", 2.05, 3.45, 3.25)):
+        # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
         con.execute(
-            "INSERT INTO odds_change_event VALUES ('3001', ?, '1x2', ?, ?, ?, ?, ?, 1)",
-            [book, OBSERVED - timedelta(hours=2), OBSERVED, h, d, a],
+            "INSERT INTO odds_change_event VALUES"
+            " ('3001', ?, '1x2', ?, ?, ?, ?, ?, 1, ?)",
+            [book, OBSERVED - timedelta(hours=2), OBSERVED, h, d, a, OBSERVED],
         )
     con.execute("INSERT INTO bookmaker VALUES (?, 100, NULL)", [ANCHOR])
     con.execute("INSERT INTO bookmaker VALUES ('srct:1x2:281', 90, NULL)")
@@ -276,8 +278,8 @@ def test_reader_per_book_window_corpus_path(db: sqlite3.Connection) -> None:
     stale_obs = OBSERVED - timedelta(minutes=600)
     duck_con.execute(
         "INSERT INTO odds_change_event VALUES"
-        " ('3001', ?, '1x2', ?, ?, 2.2, 3.4, 3.3, 1)",
-        [ANCHOR, OBSERVED, stale_obs],
+        " ('3001', ?, '1x2', ?, ?, 2.2, 3.4, 3.3, 1, ?)",
+        [ANCHOR, OBSERVED, stale_obs, OBSERVED],
     )
     # 窗=3600s（种子行龄 480s 在窗内；分水岭行 600min=10h 出窗）
     per_book = reader.books_complete_asof(

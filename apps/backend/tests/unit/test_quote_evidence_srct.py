@@ -17,6 +17,8 @@ BEIJING = timezone(timedelta(hours=8))
 AS_OF = "2026-10-31T01:00:00+00:00"
 OBSERVED = datetime(2026, 10, 31, 8, 30, tzinfo=BEIJING)
 KICKOFF_UTC = "2026-10-31T12:30:00+00:00"
+#: 开球（Silver 事件行自带冗余 kickoff 列——远期行隔离按它判）
+KICKOFF_DT = datetime(2026, 10, 31, 20, 30, tzinfo=BEIJING)
 ANCHOR = quote_evidence.SRCT_PINNACLE_BOOK
 
 
@@ -33,7 +35,7 @@ def seed_corpus(
             sid VARCHAR, bookmaker_id VARCHAR, market VARCHAR,
             published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,
             odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
-            source_order INTEGER
+            source_order INTEGER, kickoff TIMESTAMPTZ
         )
         """
     )
@@ -43,8 +45,8 @@ def seed_corpus(
     )
     for sid, book, published, observed, h, d, a in events:
         con.execute(
-            "INSERT INTO odds_change_event VALUES (?, ?, '1x2', ?, ?, ?, ?, ?, 1)",
-            [sid, book, published, observed, h, d, a],
+            "INSERT INTO odds_change_event VALUES (?, ?, '1x2', ?, ?, ?, ?, ?, 1, ?)",
+            [sid, book, published, observed, h, d, a, KICKOFF_DT],
         )
     names = book_names or {}
     for book, count in (book_counts or {}).items():
@@ -336,14 +338,15 @@ def test_same_minute_tiebreak_by_source_order() -> None:
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
         " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
-        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER)"
+        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER,"
+        " kickoff TIMESTAMPTZ)"
     )
     pub = datetime(2026, 10, 30, 20, 0, tzinfo=BEIJING)
     for order, home in ((1, 2.10), (2, 2.05)):  # 同分钟两笔，order 2 是后价
         con.execute(
             "INSERT INTO odds_change_event VALUES"
-            " ('3001', 'srct:1x2:281', '1x2', ?, ?, ?, 3.5, 3.2, ?)",
-            [pub, OBSERVED, home, order],
+            " ('3001', 'srct:1x2:281', '1x2', ?, ?, ?, 3.5, 3.2, ?, ?)",
+            [pub, OBSERVED, home, order, KICKOFF_DT],
         )
     rows = quote_evidence.srct_snapshot_rows_asof(con, "3001", AS_OF)
     by_sel = {r["selection_code"]: r["odds"] for r in rows}

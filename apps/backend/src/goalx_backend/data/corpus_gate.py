@@ -58,7 +58,7 @@ import duckdb
 from goalx_backend import db
 from goalx_backend import run_fingerprint as rfp
 from goalx_backend.config import Settings
-from goalx_backend.data import corpus_duckdb, silver
+from goalx_backend.data import corpus_duckdb, far_rows, silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.hygiene import admin_exclusions, is_admin_excluded, psc_mature
 from goalx_backend.data.ingest import srct
@@ -672,26 +672,42 @@ def gate1_fixture_reconciliation(
 def _anchor_last_pre_kickoff(
     con: duckdb.DuckDBPyConnection, sids: list[str]
 ) -> dict[str, tuple[float, float, float]]:
-    """门②锚价：cid177 赛前末可见三元组（last_pre_kickoff 代理）。"""
+    """
+    门②锚价：cid177 赛前末可见三元组（last_pre_kickoff 代理）。
+
+    远期行读侧隔离（:mod:`goalx_backend.data.far_rows`），与 gold 收盘族同口径
+    ——门比的是 gold 与语料两侧的同一末笔，只隔离一侧会把隔离本身判成偏差。
+    """
     if not sids:
         return {}
     quoted = _sql_in(sids)
     anchor = ANCHOR_BOOK
+    pre = f"published_at < kickoff AND NOT {far_rows.FAR_EVENT_SQL}"
     rows = con.execute(
         f"""
         SELECT sid,
                last(odds_home ORDER BY published_at, source_order)
-                   FILTER (WHERE published_at < kickoff),
+                   FILTER (WHERE {pre}),
                last(odds_draw ORDER BY published_at, source_order)
-                   FILTER (WHERE published_at < kickoff),
+                   FILTER (WHERE {pre}),
                last(odds_away ORDER BY published_at, source_order)
-                   FILTER (WHERE published_at < kickoff)
+                   FILTER (WHERE {pre})
         FROM odds_change_event
         WHERE market = '1x2' AND bookmaker_id = '{anchor}'
           AND sid IN ({quoted})
         GROUP BY sid
         """  # noqa: S608 锚书商=常量；sid=语料内值
     ).fetchall()
+    isolated = con.execute(
+        f"""
+        SELECT sid, count(*) FROM odds_change_event
+        WHERE market = '1x2' AND bookmaker_id = '{anchor}'
+          AND sid IN ({quoted}) AND published_at < kickoff AND {far_rows.FAR_EVENT_SQL}
+        GROUP BY sid
+        """  # noqa: S608 同上
+    ).fetchall()
+    for sid, count in isolated:
+        far_rows.note_isolated(str(sid), int(count), where="corpus gate anchor")
     return {
         str(r[0]): (float(r[1]), float(r[2]), float(r[3]))
         for r in rows

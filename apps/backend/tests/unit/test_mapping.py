@@ -503,12 +503,13 @@ def _duck_with_event() -> duckdb.DuckDBPyConnection:
         "CREATE TABLE odds_change_event"
         " (sid VARCHAR, bookmaker_id VARCHAR, market VARCHAR,"
         " published_at TIMESTAMPTZ, odds_home DOUBLE, odds_draw DOUBLE,"
-        " odds_away DOUBLE)"
+        " odds_away DOUBLE, kickoff TIMESTAMPTZ)"
     )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
     con.execute(
         "INSERT INTO odds_change_event VALUES"
         " ('2790099', ?, '1x2', TIMESTAMPTZ '2026-09-12 05:00:00+08:00',"
-        " 2.0, 3.5, 3.5)",
+        " 2.0, 3.5, 3.5, TIMESTAMPTZ '2026-09-13 03:00:00+08:00')",
         [quote_evidence.SRCT_PINNACLE_BOOK],
     )
     return con

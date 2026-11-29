@@ -40,14 +40,15 @@ def _bridge(rows: list[tuple[str, float, float, float]]) -> duckdb.DuckDBPyConne
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
         " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
-        " source_order INTEGER, odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE)"
+        " source_order INTEGER, odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,"
+        " kickoff TIMESTAMPTZ)"
     )
     for at, home, draw, away in rows:
         for book in (PINNACLE, OTHER):
             con.execute(
                 "INSERT INTO odds_change_event VALUES ('S', ?, ?, ?::TIMESTAMPTZ,"
-                " ?::TIMESTAMPTZ, 1, ?, ?, ?)",
-                [book, quote_evidence.SRCT_MARKET, at, at, home, draw, away],
+                " ?::TIMESTAMPTZ, 1, ?, ?, ?, ?::TIMESTAMPTZ)",
+                [book, quote_evidence.SRCT_MARKET, at, at, home, draw, away, KICKOFF],
             )
     return con
 

@@ -845,14 +845,17 @@ def _bridge_backed_db(tmp_path: Path, *, with_view: bool) -> tuple[Settings, obj
             """
             CREATE TABLE odds_change_event (
                 sid VARCHAR, bookmaker_id VARCHAR, published_at TIMESTAMP,
-                odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE
+                odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
+                kickoff TIMESTAMP
             )
             """
         )
         for i in range(11):
+            # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
             bridge.execute(
                 "INSERT INTO odds_change_event VALUES (?, 'srct:1x2:177',"
-                " TIMESTAMP '2026-11-02 10:00:00', 2.5, 3.3, 2.8)",
+                " TIMESTAMP '2026-11-02 10:00:00', 2.5, 3.3, 2.8,"
+                " TIMESTAMP '2026-11-02 12:00:00')",
                 [f"s{i}"],
             )
     return settings, bridge

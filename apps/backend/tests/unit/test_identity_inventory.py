@@ -178,16 +178,19 @@ def test_track2_capture_names_identity_refusal(db) -> None:
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
         " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
-        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER)"
+        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER,"
+        " kickoff TIMESTAMPTZ)"
     )
     con.execute(
         "CREATE TABLE bookmaker ("
         "bookmaker_id VARCHAR, match_count BIGINT, name_en VARCHAR)"
     )
     for sid in ("wrong", "true"):
+        # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
         con.execute(
             "INSERT INTO odds_change_event VALUES (?, ?, '1x2',"
-            " '2026-11-25 08:00:00+00', '2026-11-25 08:00:00+00', 2.0, 3.1, 4.2, 1)",
+            " '2026-11-25 08:00:00+00', '2026-11-25 08:00:00+00', 2.0, 3.1, 4.2, 1,"
+            " '2026-11-25 12:00:00+00')",
             [sid, quote_evidence.SRCT_PINNACLE_BOOK],
         )
     con.execute(
