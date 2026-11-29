@@ -36,6 +36,8 @@ from typing import Any
 
 TAX_FREE_THRESHOLD = 10_000.0  # 单次中奖收入免征线（元）
 INCIDENTAL_TAX_RATE = 0.20  # 超限全额计税（偶然所得）
+#: 竞彩固定赔率（单关/串关）在计税归集里的游戏键（account._after_tax 同字面）
+JC_GAME = "jc"
 
 
 @dataclass(frozen=True)

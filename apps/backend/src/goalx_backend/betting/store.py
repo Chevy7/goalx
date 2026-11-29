@@ -7,10 +7,12 @@ import json
 import sqlite3
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import date
 from itertools import combinations, product
 from typing import Any
 
 from goalx_backend.betting.snapshot import EMPTY_SNAPSHOT, BetEvSnapshot
+from goalx_backend.betting.tax import JC_GAME, TaxedBet
 from goalx_backend.data import fixtures as fx
 from goalx_backend.data.pool import pool_matches_for_period
 from goalx_backend.db import atomic, utc_now_iso
@@ -176,6 +178,96 @@ def settled_purchased_bets(conn: sqlite3.Connection) -> list[SettledBet]:
         for entry in by_bet.values()
     ]
     return sorted(bets, key=lambda b: (b.settled_at or "", b.bet_id))
+
+
+@dataclass(frozen=True)
+class SettledForTax:
+    """已结算已购固定赔率注的计税投影（税后报告读口）。"""
+
+    bet_id: int
+    mode: str
+    status: str
+    stake: float
+    #: won 的奖金（含本金）；lost/void=0
+    prize: float
+    #: void 的退款（=本金）
+    refund: float
+    #: 计税组游戏键：恒 ``jc``（竞彩固定赔率单关/串关）
+    game: str
+    #: 竞彩期次=票内最晚比赛编号日期；缺=None（自成一组，不与他注合并）
+    period: str | None
+    #: 规则生效日判定用=期次日期；缺=None
+    period_date: date | None
+
+    def taxed_bet(self) -> TaxedBet:
+        """喂 tax.after_tax_totals 的计税投影。"""
+        return TaxedBet(
+            game=self.game,
+            period=self.period,
+            status=self.status,
+            stake=self.stake,
+            prize=self.prize,
+            period_date=self.period_date,
+        )
+
+
+def _fixed_tax_period(
+    fixtures: Iterable[int], jc_dates: dict[int, str]
+) -> tuple[str | None, date | None]:
+    """竞彩期次=票内最晚比赛编号日期（同 account._after_tax 归集口径）。"""
+    dates = [jc_dates[fid] for fid in fixtures if fid in jc_dates]
+    if not dates:
+        return None, None
+    latest = max(dates)
+    return latest, date.fromisoformat(latest)
+
+
+def settled_purchased_for_tax(conn: sqlite3.Connection) -> list[SettledForTax]:
+    """
+    已结算已购**固定赔率**注的计税投影（纸面与真实一并返回，按 ``mode`` 分）。
+
+    分母同 :func:`settled_purchased_bets`（purchased=1、已结算、排除
+    manual_research 纸面与携带 actual 条款的异常旧行）——该读口 INNER JOIN
+    bet_legs，**池票（bet_slips/combinations）不在其中**，池面税后账须另接。
+    计税组口径同 ``account._after_tax``：竞彩期次=票内最晚比赛编号日期；
+    腿上没有竞彩编号的注期次未知，保守自成一计税组（period=None）。
+    """
+    bets = settled_purchased_bets(conn)
+    if not bets:
+        return []
+    ids = [bet.bet_id for bet in bets]
+    marks = ",".join("?" * len(ids))
+    rows = {
+        int(row["id"]): row
+        for row in conn.execute(
+            f"SELECT id, payout FROM bets WHERE id IN ({marks})",  # noqa: S608 占位符拼接
+            ids,
+        )
+    }
+    jc_dates = fx.jingcai_business_dates(
+        conn,
+        sorted({leg.fixture_id for bet in bets for leg in bet.legs}),
+    )
+    out: list[SettledForTax] = []
+    for bet in bets:
+        won, void = bet.status == "won", bet.status == "void"
+        period, period_date = _fixed_tax_period(
+            (leg.fixture_id for leg in bet.legs), jc_dates
+        )
+        out.append(
+            SettledForTax(
+                bet_id=bet.bet_id,
+                mode=bet.mode,
+                status=bet.status,
+                stake=bet.stake,
+                prize=float(rows[bet.bet_id]["payout"] or 0.0) if won else 0.0,
+                refund=bet.stake if void else 0.0,
+                game=JC_GAME,
+                period=period,
+                period_date=period_date,
+            )
+        )
+    return out
 
 
 def bets_total(conn: sqlite3.Connection) -> int:

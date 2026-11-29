@@ -94,8 +94,8 @@ FIFTEEN_MIN_POLICY = SalePolicy(
     version="jc-saleable-15m", max_source_age_seconds=CONTRAST_WINDOW_SECONDS
 )
 
-#: 竞彩固定赔率（单关/串关）在计税归集里的游戏键（同 account._after_tax）
-FIXED_GAME = "jc"
+#: 竞彩固定赔率（单关/串关）在计税归集里的游戏键（单源 tax.JC_GAME）
+FIXED_GAME = tax.JC_GAME
 #: settlement.settle_fixed_bet 规则集的版本标签：90 分钟赛果、单腿无效退单、
 #: 串关无效腿赔率按 1、全无效整单退款、禁止同场串关
 SETTLEMENT_RULE_VERSION = "jc-fixed-settle-v1"

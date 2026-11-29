@@ -1,0 +1,492 @@
+"""
+逐级减量与税后报告（规格「二串一可售菜单」：用历史可售票验证税后收益）。
+
+- :func:`build_ticket_funnel`：以历史 Silver ``jc_sp_change_event`` 在名义
+  停售锚上按官方 ID 逐级计量，再进到组票层与税后净额。纯读、纯数据
+  （dataclass + ``to_dict``，无时间戳——同一输入重跑逐值相同）。
+- :func:`after_tax_report`：已购纸面票与真实票按 (game, period) 计税组算
+  税后净额，纸面与真实各按自己的分母。
+
+漏斗各层（每层按玩法分列，带相对上一层的差量）：
+
+- L1 全语料：名义锚落在窗口内的官方 ID（窗口内有任一玩法行）；
+- L2 官方销售 ID：有 HAD 行；
+- L3 各玩法锚前有价（源时钟 published_at ≤ 锚）；
+- L3b 本机可见：所选行 observed_at 全部 ≤ 锚（历史回填一般为 False，
+  是旁支列——L4/L5 从 L3 继续，不从 L3b 收窄）；
+- L4 锚时网格完整；
+- L5 价龄 ≤15 分钟（对照窗）。
+
+组票层：同一销售日北京 19:00 决策拍，两腿不同 match_id 且各自开球
+≥40 分钟后的所有两腿组合 → 两腿同锚（决策拍）都有价 → 整票同锚准入
+（``betting.saleable.admit_ticket``；过关许可没有证据即 unknown）→
+以 ``settle_ticket`` + 税规则按销售日归组重放的税后净额。
+"""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, time
+from itertools import combinations
+from typing import Any
+
+from goalx_backend.betting import saleable, tax
+from goalx_backend.betting import store as bt_store
+from goalx_backend.betting.saleable import Eligibility, LegRequest, TicketSettlement
+from goalx_backend.data import jc_menu
+from goalx_backend.data.jc_menu import AnchorMenu, DuckCon, MarketMenu
+from goalx_backend.evaluation import replay_clock
+from goalx_backend.markets import SELECTIONS
+from goalx_backend.settlement import LegSpec, ResultFacts
+
+#: 五玩法（漏斗按玩法分列的列序）
+PLAYTYPES: tuple[str, ...] = ("had", "hhad", "ttg", "crs", "hafu")
+#: 漏斗主腿玩法（规格：普通胜平负二串一）
+TICKET_MARKET = "had"
+
+L1_CORPUS = "l1_corpus"
+L2_HAD_SOLD = "l2_had_sold"
+L3_PRICED = "l3_priced_source_clock"
+L3B_VISIBLE = "l3b_locally_visible"
+L4_GRID = "l4_grid_complete"
+L5_AGE = "l5_age_le_15m"
+
+#: 对照窗（规格「价龄 ≤15 分钟」）
+CONTRAST_WINDOW_MS = 900_000
+#: 两场距开球各至少 40 分钟
+MIN_LEAD_MS = 40 * 60_000
+#: 决策拍=销售日北京 19:00
+DECISION_BEAT = time(19, 0)
+#: 一注 2 元（竞彩 2 串 1 最低注额）
+TICKET_STAKE = 2.0
+
+#: 组票层的准入政策：历史回放按源时钟全史已知，价龄不是新鲜度证据——
+#: 不设价龄阈值（L5 单列价龄分布供对照）；其余检查同 saleable。
+FUNNEL_POLICY = saleable.SalePolicy(
+    version="jc-funnel-beat-v1", max_source_age_seconds=math.inf
+)
+
+AnchorOf = Callable[[int], int]
+
+
+def decision_beat_ms(sale_day: date) -> int:
+    """决策拍=销售日北京 19:00（replay_clock 无现成决策拍件，按规格定义）。"""
+    beat = datetime.combine(sale_day, DECISION_BEAT, tzinfo=replay_clock.BEIJING)
+    return int(beat.timestamp() * 1000)
+
+
+@dataclass(frozen=True)
+class FunnelLayer:
+    """一层漏斗：各玩法在该层的 ID 数 + 五玩法同时成立的 ID 数。"""
+
+    name: str
+    parent: str | None
+    by_playtype: dict[str, int]
+    all_playtypes: int
+    #: 相对上一层的减少量（按玩法 + ``all``）；首层为空
+    drop_from_parent: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TicketLayer:
+    """组票层：按资格三态分列的对数、问题计数与税后账。"""
+
+    sale_days_n: int
+    #: 有 HAD 行、开球距决策拍 ≥40 分钟的官方 ID 数
+    candidate_matches_n: int
+    #: 候选里两腿不同 match_id 的全部对数
+    pairs_n: int
+    #: 决策拍上两腿都有 HAD 价的对数（进准入的全体）
+    priced_pairs_n: int
+    pairs_by_eligibility: dict[str, int]
+    #: 两腿该选项在决策拍上都有价、可结算的票数（每对至多 3×3 张）
+    tickets_n: int
+    #: 每对一个问题集合（去重后计数）
+    problem_counts: dict[str, int]
+    #: 按资格三态的结算/税后面（known_unsaleable 不结算——买不了）
+    faces: dict[str, tax.AfterTaxTotals]
+
+    def to_dict(self) -> dict[str, Any]:
+        """纯数据序列化（嵌套 dataclass 一并展开）。"""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class TicketFunnelReport:
+    """一次漏斗的完整读数。"""
+
+    from_ms: int
+    to_ms: int
+    layers: tuple[FunnelLayer, ...]
+    #: 有行但进不了 L1 的官方 ID 数（无开球 / 名义锚在窗外）
+    excluded: dict[str, int]
+    tickets: TicketLayer
+
+    def to_dict(self) -> dict[str, Any]:
+        """纯数据序列化（嵌套 dataclass 一并展开）。"""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class AfterTaxReport:
+    """已购票的税后报告：纸面与真实各一个分母。"""
+
+    business_date_from: str
+    business_date_to: str
+    paper: tax.AfterTaxTotals
+    live: tax.AfterTaxTotals
+    #: 已购已结算但期次无日期、进不了窗的注数
+    undated_excluded_n: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """纯数据序列化（嵌套 dataclass 一并展开）。"""
+        return asdict(self)
+
+
+# ---- 漏斗各层 ----
+
+
+def _priced(menu: AnchorMenu | None, playtype: str) -> MarketMenu | None:
+    """该玩法在锚前是否有价（源时钟）；无行/无有效价=None。"""
+    market = menu.market(playtype) if menu is not None else None
+    if market is None or not market.prices:
+        return None
+    return market
+
+
+def _visible(menu: AnchorMenu | None, playtype: str) -> bool:
+    market = _priced(menu, playtype)
+    return market is not None and market.locally_visible
+
+
+def _complete(menu: AnchorMenu | None, playtype: str) -> bool:
+    return (
+        menu is not None
+        and _priced(menu, playtype) is not None
+        and menu.grid_complete(playtype)
+    )
+
+
+def _fresh(menu: AnchorMenu | None, playtype: str, anchor_ms: int) -> bool:
+    market = _priced(menu, playtype)
+    if market is None or market.published_at is None:
+        return False
+    return anchor_ms - market.published_at <= CONTRAST_WINDOW_MS
+
+
+def _layer(
+    name: str,
+    parent: FunnelLayer | None,
+    sets: Mapping[str, set[str]],
+) -> FunnelLayer:
+    """一层：按玩法计数 + 五玩法同时成立数 + 相对上一层的差量。"""
+    both = set(sets[PLAYTYPES[0]])
+    for playtype in PLAYTYPES[1:]:
+        both &= sets[playtype]
+    drop: dict[str, int] = {}
+    if parent is not None:
+        drop = {
+            playtype: parent.by_playtype[playtype] - len(ids)
+            for playtype, ids in sets.items()
+        }
+        drop["all"] = parent.all_playtypes - len(both)
+    return FunnelLayer(
+        name=name,
+        parent=parent.name if parent is not None else None,
+        by_playtype={playtype: len(ids) for playtype, ids in sets.items()},
+        all_playtypes=len(both),
+        drop_from_parent=drop,
+    )
+
+
+def _funnel_layers(
+    index: Mapping[str, jc_menu.SilverMatch],
+    anchors: Mapping[str, int],
+    menus: Mapping[str, AnchorMenu | None],
+) -> list[FunnelLayer]:
+    l1 = sorted(anchors)
+    l2 = [mid for mid in l1 if TICKET_MARKET in index[mid].playtypes]
+    with_rows = {p: {mid for mid in l1 if p in index[mid].playtypes} for p in PLAYTYPES}
+    sold = {p: {mid for mid in l2 if p in index[mid].playtypes} for p in PLAYTYPES}
+    priced = {
+        p: {mid for mid in l2 if _priced(menus.get(mid), p) is not None}
+        for p in PLAYTYPES
+    }
+    visible = {
+        p: {mid for mid in priced[p] if _visible(menus[mid], p)} for p in PLAYTYPES
+    }
+    grid = {
+        p: {mid for mid in priced[p] if _complete(menus[mid], p)} for p in PLAYTYPES
+    }
+    fresh = {
+        p: {mid for mid in grid[p] if _fresh(menus[mid], p, anchors[mid])}
+        for p in PLAYTYPES
+    }
+    l1_layer = _layer(L1_CORPUS, None, with_rows)
+    l2_layer = _layer(L2_HAD_SOLD, l1_layer, sold)
+    l3_layer = _layer(L3_PRICED, l2_layer, priced)
+    l3b_layer = _layer(L3B_VISIBLE, l3_layer, visible)
+    l4_layer = _layer(L4_GRID, l3_layer, grid)
+    l5_layer = _layer(L5_AGE, l4_layer, fresh)
+    return [l1_layer, l2_layer, l3_layer, l3b_layer, l4_layer, l5_layer]
+
+
+# ---- 组票层 ----
+
+
+def _candidates(
+    index: Mapping[str, jc_menu.SilverMatch], anchors: Mapping[str, int]
+) -> dict[date, list[str]]:
+    """按销售日分组的组票候选：有 HAD 行、开球距决策拍 ≥40 分钟的官方 ID。"""
+    by_day: dict[date, dict[str, None]] = {}
+    for mid in sorted(anchors):
+        if TICKET_MARKET not in index[mid].playtypes:
+            continue
+        kickoff = index[mid].kickoff_ms
+        if kickoff is None:
+            continue
+        day = replay_clock.sale_day_of(kickoff)
+        if kickoff - decision_beat_ms(day) >= MIN_LEAD_MS:
+            by_day.setdefault(day, {})[mid] = None
+    return {day: list(mids) for day, mids in by_day.items()}
+
+
+@dataclass(frozen=True)
+class _DayRun:
+    """一个销售日的组票输入（决策拍、菜单、赛果、注额、政策）。"""
+
+    beat: int
+    day: date
+    menus: Mapping[int, AnchorMenu]
+    results: Mapping[int, ResultFacts]
+    stake: float
+    policy: saleable.SalePolicy
+
+
+@dataclass
+class _TicketRun:
+    """组票层累加器。"""
+
+    pairs_n: int = 0
+    priced_pairs_n: int = 0
+    tickets_n: int = 0
+    by_eligibility: Counter[str] = field(default_factory=Counter)
+    problems: Counter[str] = field(default_factory=Counter)
+    settled: dict[str, list[TicketSettlement]] = field(default_factory=dict)
+
+
+def _pair_tickets(
+    run: _DayRun, a: int, b: int
+) -> tuple[Eligibility, set[str], list[tuple[Eligibility, TicketSettlement]]]:
+    """
+    一对比赛的全部 3×3 张 HAD 2 串 1 → (对级资格, 问题集合, [(票级资格, 结算)])。
+
+    对级资格取该对各票里最确定的那个（同票级优先级：已知不可售 >
+    未知 > 可售）。锚时缺价的选项无价可锁，那张票不结算（它必然
+    ``selection_missing``，属已知不可售）。
+    """
+    had_a = _priced(run.menus.get(a), TICKET_MARKET)
+    had_b = _priced(run.menus.get(b), TICKET_MARKET)
+    if had_a is None or had_b is None:
+        return saleable.KNOWN_UNSALEABLE, {saleable.MARKET_MISSING}, []
+    verdicts: list[saleable.TicketVerdict] = []
+    tickets: list[tuple[Eligibility, TicketSettlement]] = []
+    problems: set[str] = set()
+    for sel_a in SELECTIONS:
+        for sel_b in SELECTIONS:
+            legs = (
+                LegRequest(a, TICKET_MARKET, sel_a),
+                LegRequest(b, TICKET_MARKET, sel_b),
+            )
+            verdict = saleable.admit_ticket(run.beat, legs, run.menus, run.policy)
+            verdicts.append(verdict)
+            problems.update(verdict.problems)
+            if sel_a in had_a.prices and sel_b in had_b.prices:
+                tickets.append(
+                    (
+                        verdict.eligibility,
+                        _settle(
+                            run,
+                            a,
+                            b,
+                            sel_a,
+                            sel_b,
+                            had_a.prices[sel_a],
+                            had_b.prices[sel_b],
+                        ),
+                    )
+                )
+    classes = {verdict.eligibility for verdict in verdicts}
+    if saleable.KNOWN_UNSALEABLE in classes:
+        return saleable.KNOWN_UNSALEABLE, problems, tickets
+    if saleable.UNKNOWN in classes:
+        return saleable.UNKNOWN, problems, tickets
+    return saleable.SALEABLE, problems, tickets
+
+
+def _settle(
+    run: _DayRun, a: int, b: int, sel_a: str, sel_b: str, odds_a: float, odds_b: float
+) -> TicketSettlement:
+    legs = [
+        LegSpec(
+            fixture_id=a,
+            market_code=TICKET_MARKET,
+            selection_code=sel_a,
+            locked_odds=odds_a,
+        ),
+        LegSpec(
+            fixture_id=b,
+            market_code=TICKET_MARKET,
+            selection_code=sel_b,
+            locked_odds=odds_b,
+        ),
+    ]
+    return saleable.settle_ticket(run.stake, legs, run.results, run.day)
+
+
+def _ticket_layer(
+    duck_con: DuckCon,
+    index: Mapping[str, jc_menu.SilverMatch],
+    anchors: Mapping[str, int],
+    results: Mapping[str, ResultFacts],
+    stake: float,
+    policy: saleable.SalePolicy,
+) -> TicketLayer:
+    """组票层：逐销售日枚举两腿组合，整票同锚准入后按资格分列结算。"""
+    handle = {mid: i for i, mid in enumerate(sorted(anchors))}
+    by_handle = {handle[mid]: facts for mid, facts in results.items() if mid in handle}
+    candidates = _candidates(index, anchors)
+    run = _TicketRun()
+    for day, mids in sorted(candidates.items()):
+        beat = decision_beat_ms(day)
+        beat_menus = jc_menu.silver_menus_at_anchors(
+            duck_con, dict.fromkeys(mids, beat)
+        )
+        priced = [
+            mid
+            for mid in mids
+            if _priced(beat_menus.get(mid), TICKET_MARKET) is not None
+        ]
+        menus = {
+            handle[mid]: menu for mid, menu in beat_menus.items() if menu is not None
+        }
+        day_run = _DayRun(beat, day, menus, by_handle, stake, policy)
+        run.pairs_n += len(mids) * (len(mids) - 1) // 2
+        run.priced_pairs_n += len(priced) * (len(priced) - 1) // 2
+        for a, b in combinations(priced, 2):
+            eligibility, problems, tickets = _pair_tickets(
+                day_run, handle[a], handle[b]
+            )
+            run.by_eligibility[eligibility] += 1
+            run.problems.update(problems)
+            run.tickets_n += len(tickets)
+            for ticket_eligibility, ticket in tickets:
+                if ticket_eligibility != saleable.KNOWN_UNSALEABLE:
+                    run.settled.setdefault(ticket_eligibility, []).append(ticket)
+    return TicketLayer(
+        sale_days_n=len(candidates),
+        candidate_matches_n=sum(len(mids) for mids in candidates.values()),
+        pairs_n=run.pairs_n,
+        priced_pairs_n=run.priced_pairs_n,
+        pairs_by_eligibility=dict(sorted(run.by_eligibility.items())),
+        tickets_n=run.tickets_n,
+        problem_counts=dict(sorted(run.problems.items())),
+        faces={
+            eligibility: tax.after_tax_totals(
+                ticket.taxed_bet() for ticket in run.settled.get(eligibility, [])
+            )
+            for eligibility in (saleable.SALEABLE, saleable.UNKNOWN)
+        },
+    )
+
+
+def _window(
+    index: Mapping[str, jc_menu.SilverMatch],
+    anchor_of: AnchorOf,
+    from_ms: int,
+    to_ms: int,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """名义锚落在 [from_ms, to_ms) 的官方 ID → 锚；其余按原因计数。"""
+    anchors: dict[str, int] = {}
+    excluded: Counter[str] = Counter()
+    for mid, info in index.items():
+        if info.kickoff_ms is None:
+            excluded["kickoff_unknown"] += 1
+            continue
+        anchor = anchor_of(info.kickoff_ms)
+        if from_ms <= anchor < to_ms:
+            anchors[mid] = anchor
+        else:
+            excluded["anchor_outside_window"] += 1
+    return anchors, dict(sorted(excluded.items()))
+
+
+def build_ticket_funnel(
+    duck_con: DuckCon,
+    *,
+    anchor_of: AnchorOf = replay_clock.sale_stop_ms,
+    from_ms: int,
+    to_ms: int,
+    results: Mapping[str, ResultFacts] | None = None,
+    stake: float = TICKET_STAKE,
+    policy: saleable.SalePolicy = FUNNEL_POLICY,
+) -> TicketFunnelReport:
+    """
+    历史 Silver 的逐级减量 + 组票层税后净额（纯读；同输入重跑逐值相同）。
+
+    - 窗口按**名义锚**（``anchor_of(kickoff_ms)``，缺省停售锚）落在
+      ``[from_ms, to_ms)`` 取官方 ID；无开球的 ID 进不了窗口，计入
+      ``excluded``。
+    - ``results``：官方赛果，按官方 match_id 给（终场比分/无效旗）。
+      缺省不给——此时所有票 ``open``，各面 ``settled_n=0``、净额 0，
+      不拿 0 冒充已结算的盈亏。历史回放的赛果不在 DuckDB 视图里
+      （在 JC bronze ``sectionsNo999``），由调用方装载后传入。
+    - 税：同一销售日（竞彩期次）的全部票并成一个计税组，按该期的
+      计税规则计；2024-09-01 前的销售日记 ``counterfactual_groups_n``。
+    """
+    index = jc_menu.silver_match_index(duck_con)
+    anchors, excluded = _window(index, anchor_of, from_ms, to_ms)
+    menus = jc_menu.silver_menus_at_anchors(duck_con, anchors)
+    return TicketFunnelReport(
+        from_ms=from_ms,
+        to_ms=to_ms,
+        layers=tuple(_funnel_layers(index, anchors, menus)),
+        excluded=excluded,
+        tickets=_ticket_layer(duck_con, index, anchors, results or {}, stake, policy),
+    )
+
+
+def after_tax_report(
+    conn: sqlite3.Connection, *, business_date_from: str, business_date_to: str
+) -> AfterTaxReport:
+    """
+    已购票的税后报告：纸面与真实各一个分母，期次落在闭区间内的注。
+
+    读口 ``betting.store.settled_purchased_for_tax``（已购=锁定/回录的
+    纸面与真实票，分母同正式纸面成绩面）；期次无日期的注进不了窗，
+    计入 ``undated_excluded_n``（不静默丢弃）。净额 = 税后收入 − 本金
+    （手续费无逐票数据，恒 0）。真实票当前为 0 张时如实给全零。
+    """
+    rows = bt_store.settled_purchased_for_tax(conn)
+    undated = sum(1 for row in rows if row.period_date is None)
+    in_window = [
+        row
+        for row in rows
+        if row.period_date is not None
+        and business_date_from <= row.period_date.isoformat() <= business_date_to
+    ]
+    return AfterTaxReport(
+        business_date_from=business_date_from,
+        business_date_to=business_date_to,
+        paper=tax.after_tax_totals(
+            row.taxed_bet() for row in in_window if row.mode == "paper"
+        ),
+        live=tax.after_tax_totals(
+            row.taxed_bet() for row in in_window if row.mode == "live"
+        ),
+        undated_excluded_n=undated,
+    )
