@@ -238,6 +238,177 @@ def import_history(
     return stats
 
 
+# Ticket 14 (D-3): 额外 10 年联赛 CSV（football-data.co.uk/new/<CODE>.csv）
+EXTRA_LEAGUE_CODES: tuple[str, ...] = (
+    "JPN",
+    "USA",
+    "BRA",
+    "ARG",
+    "MEX",
+    "SWE",
+    "NOR",
+    "FIN",
+    "DNK",
+    "AUT",
+    "SWZ",
+    "POL",
+    "CHN",
+)
+
+
+_YEAR_DIGITS = 4
+
+
+def _normalize_extra_season(raw: str, match_date: str) -> str:
+    cleaned = raw.strip()
+    if "/" in cleaned:
+        parts = cleaned.split("/", 1)
+        if len(parts[0]) == _YEAR_DIGITS and len(parts[1]) == _YEAR_DIGITS:
+            return f"{parts[0][2:]}{parts[1][2:]}"
+    return cleaned or match_date[:_YEAR_DIGITS]
+
+
+def _first_float(rec: dict[str, str | None], *keys: str) -> float | None:
+    for key in keys:
+        val = _parse_float(rec.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def parse_extra_csv(
+    text: str, competition: str, *, min_year: int = 2016
+) -> tuple[list[dict[str, object]], int]:
+    """Parse ``football-data.co.uk/new/<CODE>.csv`` (US/Asia/Nordic 10y archive)."""
+    reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+    rows: list[dict[str, object]] = []
+    skipped = 0
+    for rec in reader:
+        fthg = _parse_int(rec.get("HG"))
+        ftag = _parse_int(rec.get("AG"))
+        ftr = (rec.get("Res") or "").strip().upper()
+        date = _parse_date(rec.get("Date") or "")
+        home = (rec.get("Home") or "").strip()
+        away = (rec.get("Away") or "").strip()
+        if fthg is None or ftag is None or ftr not in ("H", "D", "A") or not date:
+            skipped += 1
+            continue
+        if not home or not away or int(date[:4]) < min_year:
+            skipped += 1
+            continue
+        season = _normalize_extra_season(rec.get("Season") or "", date)
+        hthg = _parse_int(rec.get("HTHG"))
+        htag = _parse_int(rec.get("HTAG"))
+        if hthg is not None and htag is not None:
+            htr: str | None = "H" if hthg > htag else ("A" if hthg < htag else "D")
+        else:
+            htr = None
+        rows.append(
+            {
+                "competition": competition,
+                "season": season,
+                "match_date": date,
+                "home_team": home,
+                "away_team": away,
+                "fthg": fthg,
+                "ftag": ftag,
+                "ftr": ftr,
+                # Closing columns accept *C* closing markers only (not PH/AvgH).
+                "psc_home": _parse_float(rec.get("PSCH")),
+                "psc_draw": _parse_float(rec.get("PSCD")),
+                "psc_away": _parse_float(rec.get("PSCA")),
+                "psh_home": _first_float(rec, "PSH", "PH"),
+                "psh_draw": _first_float(rec, "PSD", "PD"),
+                "psh_away": _first_float(rec, "PSA", "PA"),
+                "avgc_home": _parse_float(rec.get("AvgCH")),
+                "avgc_draw": _parse_float(rec.get("AvgCD")),
+                "avgc_away": _parse_float(rec.get("AvgCA")),
+                "avg_ou_over": _parse_float(rec.get("Avg>2.5")),
+                "avg_ou_under": _parse_float(rec.get("Avg<2.5")),
+                "avgc_ou_over": _parse_float(rec.get("AvgC>2.5")),
+                "avgc_ou_under": _parse_float(rec.get("AvgC<2.5")),
+                "ah_line": _parse_float(rec.get("AHh")),
+                "avg_ah_home": _parse_float(rec.get("AvgAHH")),
+                "avg_ah_away": _parse_float(rec.get("AvgAHA")),
+                "ahc_line": _parse_float(rec.get("AHCh")),
+                "avgc_ah_home": _parse_float(rec.get("AvgCAHH")),
+                "avgc_ah_away": _parse_float(rec.get("AvgCAHA")),
+                "pinn_ah_home": _parse_float(rec.get("PAHH")),
+                "pinn_ah_away": _parse_float(rec.get("PAHA")),
+                "pinn_ahc_home": _parse_float(rec.get("PCAHH")),
+                "pinn_ahc_away": _parse_float(rec.get("PCAHA")),
+                "b365_ah_home": _parse_float(rec.get("B365AHH")),
+                "b365_ah_away": _parse_float(rec.get("B365AHA")),
+                "b365_ahc_home": _parse_float(rec.get("B365CAHH")),
+                "b365_ahc_away": _parse_float(rec.get("B365CAHA")),
+                "max_ah_home": _parse_float(rec.get("MaxAHH")),
+                "max_ah_away": _parse_float(rec.get("MaxAHA")),
+                "max_ahc_home": _parse_float(rec.get("MaxCAHH")),
+                "max_ahc_away": _parse_float(rec.get("MaxCAHA")),
+                "bfe_ah_home": _parse_float(rec.get("BFEAHH")),
+                "bfe_ah_away": _parse_float(rec.get("BFEAHA")),
+                # BFECH/BFECD are 1X2 Home/Draw — NEVER fallback into AH columns!
+                "bfe_ahc_home": _parse_float(rec.get("BFECAHH")),
+                "bfe_ahc_away": _parse_float(rec.get("BFECAHA")),
+                "hthg": hthg,
+                "htag": htag,
+                "htr": htr,
+                "referee": None,
+                "shots_home": None,
+                "shots_away": None,
+                "shots_on_target_home": None,
+                "shots_on_target_away": None,
+                "corners_home": None,
+                "corners_away": None,
+                "fouls_home": None,
+                "fouls_away": None,
+                "yellow_home": None,
+                "yellow_away": None,
+                "red_home": None,
+                "red_away": None,
+            }
+        )
+    return rows, skipped
+
+
+def import_extra_leagues(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    client: httpx.Client | None,
+    *,
+    competitions: tuple[str, ...] = EXTRA_LEAGUE_CODES,
+    min_year: int = 2016,
+    fetch: Callable[[str], str] | None = None,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> HistImportStats:
+    """Import extra 10-year league CSVs idempotently into ``hist_matches``."""
+    stats = HistImportStats()
+    base = settings.fd_extra_base_url.rstrip("/")
+    for competition in competitions:
+        url = f"{base}/{competition}.csv"
+        try:
+            if fetch is not None:
+                text = fetch(url)
+            else:
+                if client is None:
+                    msg = "import_extra_leagues requires client when fetch is None"
+                    raise ValueError(msg)
+                response = client.get(url, timeout=30.0, follow_redirects=True)
+                response.raise_for_status()
+                text = response.content.decode("utf-8-sig", errors="replace")
+        except (httpx.HTTPError, ValueError) as exc:
+            stats.failed_files += 1
+            logger.warning("fdhist extra fetch failed, skipped: {} ({})", url, exc)
+            continue
+        rows, skipped = parse_extra_csv(text, competition, min_year=min_year)
+        stats.rows += len(rows)
+        stats.skipped += skipped
+        stats.written += rs_store.upsert_hist_matches(conn, rows)
+        sleeper(0.5)
+    conn.commit()
+    return stats
+
+
 def hist_team_names(conn: sqlite3.Connection, competition: str) -> list[str]:
     """某 fd 联赛在库的全部队名（别名匹配候选集）。"""
     return [
