@@ -67,6 +67,7 @@ OWNERS: dict[str, set[str]] = {
         # 语料树独立 SQLite，不进运行面 migrations）
         "raw_artifacts",
         "corrupt_archive_quarantine",
+        "dataset_watermarks",
         "ops_alert_events",
         # 票 55 切片 13：夜班台账（日级状态 + 每夜摘要，同 checkpoint 库）
         "srct_day_status",

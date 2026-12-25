@@ -1,91 +1,40 @@
 """
-Prefect 连续运行调度入口（票 37 协议 v1，用户已授权调度）。
+Embedded APScheduler 3.11 scheduler (D-5; replaces Prefect 3.x dual-process stack).
 
-专用 server + serve 两进程（``task serve-schedules`` 一条命令拉起）：
-
-    nohup task serve-schedules >> .scratch/prefect-serve.log 2>&1 &
-
-Prefect ≥3.7 的临时 server 不运行 scheduler（上游设计，``flow.serve`` 会警告
-"Cannot schedule flows on an ephemeral server"），单进程 serve 的 schedule 永不
-触发——票 37 day0 起连续 2 天 0 触发的根因。serve-schedules 会自动启动专用
-server（PREFECT_API_URL=http://127.0.0.1:4201/api，scheduler 在其中运行），
-server 存活独立于 serve 进程，serve 重启不影响已排程的 run。
-
-节奏（Asia/Shanghai，协议 run-protocol-v1.md §3，启动后不改口径）：
-- daily-capture 10:00/19:00（竞彩→预测）+ 12:30/16:30 可购窗拍
-  （票 09）：开售后到停售前的 on_sale 观测，此前 L2 证据恒空
-- eu-odds-closing 每 30 分钟：**判死面**（resume=False 不在役；2026-09-25
-  裁决国际赔率全走源T，锚真值=srct as-of 读）——显式 --only 可复活
-- odds-anchor-dense 每 5 分钟（票 47/04；feed-cutover 票 01 收窄）：停售
-  加密探测（候选面=广义已链）+ 开售锚轮询，零候选零请求；odds_api 锚
-  拉取双腿已拔（真值走源T as-of）
-- anchor-sentinel-capture 每小时 :02/:32（票 34）：欧赔哨兵抓取（propline
-  仅 pinnacle）——错开 daily-capture 等整半点大拍，不同秒起跑抢写锁
-  （2026-11-22/27 同秒起跑撞锁丢 7 拍）；这一拍的落库等写锁最长 90 秒
-- draw-results-sync 18:00-05:59 每 30 分钟 + 08:00 补扫（双 deployment）：
-  官方 uniform 赛果同步（票 44 切换，票 42 时代为源D；无待出赛果时零成本
-  跳过；频率如有调整只改 cron）
-- official-reconcile 08:30：赛果日终审计（票 44）——源D 页面 + openfootball
-  双参照源对账，跟在官方同步 08:00 补扫落事实之后
-- srcb-collect 10:40/22:40：**判死面**（resume=False 不在役，三源停采
-  留备用 2026-09-26 终局）——显式 --only 可复活
-- srct-shift 赛前拍相位（autoresearch 票 14）：srct-shift */30 拍内挂
-  JC 板上场 −150/−90/−60/−30min 四档 detail 快照（E-15 前向真值），
-  ≈32 请求/日共享当期班预算/滑窗，晨检第 18 项观察落库计数
-- srct-night 01:00（票 55 切片 13）：源T夜班 Phase1 回填——01:00-08:00 窗口
-  内 ~8K 请求预算自动推进，连败 5 场熔断当晚收手，每夜摘要落语料树
-  checkpoint 库（`goalx srct-night --list` 晨检）；Phase1 批次（三完整季+
-  当季 ≈47K 请求）跑完后每夜零成本心跳
-- srct-remat 08:10（票 11）：夜班收口后 silver 增量物化——odds 水位增量
-  （触及分区重写，A 线参考链保鲜）、fixture/xg 门控全量；护栏命中自动
-  全量兜底；零新工件秒级返回
-- gold-rebuild 08:40（misprice 票 03）：market_quote 保鲜 + gold 全量
-  重算——remat 不覆盖 market_quote（曾停摆月余无红面，ou_line_drift 对
-  10 月全缺），复盘面/晨检 gold 新鲜度面的日频输入
-- understat-sync 09:20：xG 特征同步（票 45）——1 首页 + 5 联赛 = 6 请求/日
-  （票面上限 10；robots Disallow，个人研究低频使用），赶在 daily-capture 前
-- clubelo-sync 09:10：Elo 评级日拍（票 74）——单请求全量快照，赶在
-  daily-capture 前
-- daily-wrap 23:30：结算批跑 + CLV 对账 + 只读账务核查 + 新闻 PIT 夜拍
-  （autoresearch 票 17，§4.1#11）：当日卫报文章以拍纪元 observed_at 落
-  news_article_pit 专表（每晚不开=永久缺口；拍失败降级不炸 wrap 主链，
-  晨检第 21 项缺夜可见；零新增 cron）
-- weekly-agent 默认停用，显式启用后周一 06:00（vision-build 票 03）读台账/
-  注册表/教训库→LLM 提案（≤5 条+对抗质疑）落语料树，人审 CLI 注册；
-  空转守卫无新料只报心跳（TM 周拍 03:20 后、周报/晨检前）
-- monthly-read 每月 1 日 09:35（vision-build 票 04）：月读报告生成器
-  （晨检 09:05 后）——八节只读报告落语料树 reports/monthly/（JSON+MD，
-  append-only 拍次）；②双锚审计/⑥双钟+四信号账（v55）落账+ B.3 到期
-  读数（票 08 缝回填）；裁定动作全人 CLI，报告不写决策状态；首读
-  2026-12-01 部署注册后自然到点
-- pool-snapshot 10:20/16:20/22:20（票 43）：彩池期次/对阵/人气分布三拍
-- stack-watchdog 每 30 分钟（票 15）：serve 栈守护——goalx 三进程（prefect
-  server/schedules/API）按 venv 路径判别三态（勿按端口，ditto 占 4200）；
-  healthy no-op / partial 零动作+告警（部分存活不动，防多栈/孤儿 Runner
-  事故）/ dead 自动 task serve-schedules 拉起并落账 .scratch/watchdog.log
-  （晨检第 31 项读 24h 拉起次数）
-
-ponytail: 本机进程随睡眠暂停，睡过的窗口如实记漏跑（协议允许，
-有分母）；要无人值守升级为 launchd/远端时换 deployment 即可，flow 不动。
+Runs purely in-memory inside the single-process `Granian --workers 1` FastAPI
+lifespan (zero extra scheduler database, zero port 4201, zero `PREFECT_HOME`).
+Supports:
+- Cron schedules in `Asia/Shanghai` with `coalesce=True`, `max_instances=1`
+- Startup & macOS sleep-wakeup catch-up against `dataset_watermarks`
+- Bounded `spawn` subprocess isolation for heavy materialization/training jobs
+- Standalone CLI execution (`python -m goalx_backend.schedules`) with `flock`
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import fcntl
 import os
+import signal
 import sqlite3
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any
+from zoneinfo import ZoneInfo
 
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
-from prefect import serve
-from prefect.deployments.runner import RunnerDeployment
-from prefect.schedules import Schedule
 
 from goalx_backend import datasets
 from goalx_backend.config import get_settings
+from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.datasets import ScheduledJob
 from goalx_backend.db import connect as db_connect
 from goalx_backend.flows import (
     auto_paper_flow,
@@ -97,141 +46,448 @@ from goalx_backend.flows import (
     weekly_refresh_flow,
 )
 from goalx_backend.run_fingerprint import process_face
+from goalx_backend.subprocess_pool import BoundedSubprocessExecutor
+
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+DEFAULT_WAKEUP_INTERVAL_SECONDS = 60.0
+DEFAULT_CLOCK_DRIFT_SECONDS = 60.0
+DEFAULT_MISFIRE_GRACE_SECONDS = 300
 
 
-def build_deployments() -> dict[str, RunnerDeployment]:
-    """
-    全量 deployment 装配：手写组合面 + 注册表推导面 = 38 面（10 + 28）。
-
-    默认服务 32、停用 6 见 RESUME_DEPLOYMENTS / DEAD_DEPLOYMENTS。
-    组合面手写（票 09 后 6 面 + auto-paper 票 01 冻结/落注面 + 票 15
-    stack-watchdog 守护面）+ 注册表推导面（含 vision-build 票 03
-    weekly-agent/票 04 monthly-read/票 07 shadow-retrain）。
-
-    纯构造不副作用（serve 在 main）；规格断言测试打此处锁 serve 清单。
-    """
-    # to_deployment 经 async_dispatch 在同步路径返回 RunnerDeployment（stub 联合类型）
-    daily = cast(
-        RunnerDeployment,
-        daily_capture_flow.to_deployment(
+def build_jobs() -> dict[str, ScheduledJob]:
+    """Assemble all 38 scheduled jobs (10 composed + 28 dataset registry)."""
+    jobs: dict[str, ScheduledJob] = {
+        "daily-capture": ScheduledJob(
+            key="daily-capture",
             name="protocol-v1",
-            schedule=Schedule(cron="0 10,19 * * *", timezone="Asia/Shanghai"),
+            job_name="daily-capture",
+            cron="0 10,19 * * *",
+            timezone="Asia/Shanghai",
+            func=daily_capture_flow,
+            entrypoint="goalx_backend.flows:daily_capture_flow",
         ),
-    )
-    # 票 42：赛程集中在 18:00-次日 06:00，半小时一拍；08:00 补扫收尾晚场。
-    # Prefect Schedule 单 deployment 只收一个 cron → 同 flow 双 deployment
-    # （建议频率写入票 Answer 待追认）——双 cron 形状不进注册表，手写保留
-    # 票 09 可购窗拍点（同 flow 第三/四拍）：开售 ~11:30 后到逐场停售之间
-    # 12:30/16:30 两拍落 on_sale 观测——此前 10 点拍全未开售、19 点拍是
-    # 唯一在售拍，L2 证据恒空（delay-audit 首跑实证）。每拍=计算器端点
-    # 1 请求，预算可忽略。
-    daily_window = cast(
-        RunnerDeployment,
-        daily_capture_flow.to_deployment(
+        "daily-capture-window": ScheduledJob(
+            key="daily-capture-window",
             name="protocol-v1-window",
-            schedule=Schedule(cron="30 12,16 * * *", timezone="Asia/Shanghai"),
+            job_name="daily-capture",
+            cron="30 12,16 * * *",
+            timezone="Asia/Shanghai",
+            func=daily_capture_flow,
+            entrypoint="goalx_backend.flows:daily_capture_flow",
+            catchup=False,
         ),
-    )
-    draw_sync = cast(
-        RunnerDeployment,
-        draw_results_sync_flow.to_deployment(
+        "draw-results-sync": ScheduledJob(
+            key="draw-results-sync",
             name="protocol-v1",
-            schedule=Schedule(cron="*/30 0-5,18-23 * * *", timezone="Asia/Shanghai"),
+            job_name="draw-results-sync",
+            cron="*/30 0-5,18-23 * * *",
+            timezone="Asia/Shanghai",
+            func=draw_results_sync_flow,
+            entrypoint="goalx_backend.flows:draw_results_sync_flow",
+            catchup=False,
         ),
-    )
-    draw_sync_sweep = cast(
-        RunnerDeployment,
-        draw_results_sync_flow.to_deployment(
+        "draw-results-sweep": ScheduledJob(
+            key="draw-results-sweep",
             name="protocol-v1-sweep",
-            schedule=Schedule(cron="0 8 * * *", timezone="Asia/Shanghai"),
+            job_name="draw-results-sync",
+            cron="0 8 * * *",
+            timezone="Asia/Shanghai",
+            func=draw_results_sync_flow,
+            entrypoint="goalx_backend.flows:draw_results_sync_flow",
         ),
-    )
-    wrap = cast(
-        RunnerDeployment,
-        daily_wrap_flow.to_deployment(
+        "weekly-refresh": ScheduledJob(
+            key="weekly-refresh",
             name="protocol-v1",
-            schedule=Schedule(cron="30 23 * * *", timezone="Asia/Shanghai"),
+            job_name="weekly-refresh",
+            cron="10 6 * * 1",
+            timezone="Asia/Shanghai",
+            func=weekly_refresh_flow,
+            entrypoint="goalx_backend.flows:weekly_refresh_flow",
+            heavy=True,
         ),
-    )
-    # 周刷新（票 54）：周一 06:10 fdhist 幂等重导（周末赛果）→ DC 周训练
-    # （五大+N1）。此前训练无定拍——工件停在旧数据导致升班马 no_mapping
-    # （2026-09-22 实证），定拍防再烂
-    weekly = cast(
-        RunnerDeployment,
-        weekly_refresh_flow.to_deployment(
+        "daily-wrap": ScheduledJob(
+            key="daily-wrap",
             name="protocol-v1",
-            schedule=Schedule(cron="10 6 * * 1", timezone="Asia/Shanghai"),
+            job_name="daily-wrap",
+            cron="30 23 * * *",
+            timezone="Asia/Shanghai",
+            func=daily_wrap_flow,
+            entrypoint="goalx_backend.flows:daily_wrap_flow",
         ),
-    )
-    # auto-paper 票 01：三锚（12:30/16:30/21:00）后 3 分钟读库冻结基准。
-    # 12:30/16:30 锚吃 daily-capture-window 拍刚落的观测；21:33 读 19:00
-    # 拍后最新可见价（as-of 语义，不新增采集请求）。
-    freeze = cast(
-        RunnerDeployment,
-        baseline_freeze_flow.to_deployment(
+        "baseline-freeze": ScheduledJob(
+            key="baseline-freeze",
             name="protocol-v1",
-            schedule=Schedule(cron="33 12,16,21 * * *", timezone="Asia/Shanghai"),
+            job_name="baseline-freeze",
+            cron="33 12,16,21 * * *",
+            timezone="Asia/Shanghai",
+            func=baseline_freeze_flow,
+            entrypoint="goalx_backend.flows:baseline_freeze_flow",
+            catchup=False,
         ),
-    )
-    # auto-paper 票 03：三锚（12:30/16:30/21:00）后 1 分钟跑 auto-v2 探针
-    # 落注（auto-v1 引擎 2026-11-11 人裁退役）。Prefect 单 deployment 单
-    # cron → 12:31/16:31 与 21:01 双面（与 baseline-freeze 的 +3min 错拍，
-    # 冻结先于决策读数落地）。
-    auto_day = cast(
-        RunnerDeployment,
-        auto_paper_flow.to_deployment(
+        "auto-paper-day": ScheduledJob(
+            key="auto-paper-day",
             name="protocol-v1-day",
-            schedule=Schedule(cron="31 12,16 * * *", timezone="Asia/Shanghai"),
+            job_name="auto-paper",
+            cron="31 12,16 * * *",
+            timezone="Asia/Shanghai",
+            func=auto_paper_flow,
+            entrypoint="goalx_backend.flows:auto_paper_flow",
         ),
-    )
-    auto_evening = cast(
-        RunnerDeployment,
-        auto_paper_flow.to_deployment(
+        "auto-paper-evening": ScheduledJob(
+            key="auto-paper-evening",
             name="protocol-v1-evening",
-            schedule=Schedule(cron="1 21 * * *", timezone="Asia/Shanghai"),
+            job_name="auto-paper",
+            cron="1 21 * * *",
+            timezone="Asia/Shanghai",
+            func=auto_paper_flow,
+            entrypoint="goalx_backend.flows:auto_paper_flow",
         ),
-    )
-    # 票 15：serve 栈守护 */30——healthy no-op / partial 零动作+告警 /
-    # dead 自动拉起+落账（watchdog.py 三态判定，goalx/ditto 按 venv 路径
-    # 判别不按端口）；拉起账晨检第 31 项
-    stack_watchdog = cast(
-        RunnerDeployment,
-        stack_watchdog_flow.to_deployment(
+        "stack-watchdog": ScheduledJob(
+            key="stack-watchdog",
             name="protocol-v1",
-            schedule=Schedule(cron="*/30 * * * *", timezone="Asia/Shanghai"),
+            job_name="stack-watchdog",
+            cron="*/30 * * * *",
+            timezone="Asia/Shanghai",
+            func=stack_watchdog_flow,
+            entrypoint="goalx_backend.flows:stack_watchdog_flow",
+            catchup=False,
         ),
-    )
-    deployments: dict[str, RunnerDeployment] = {
-        "daily-capture": daily,
-        "daily-capture-window": daily_window,
-        "draw-results-sync": draw_sync,
-        "draw-results-sweep": draw_sync_sweep,
-        "weekly-refresh": weekly,
-        "daily-wrap": wrap,
-        "baseline-freeze": freeze,
-        "auto-paper-day": auto_day,
-        "auto-paper-evening": auto_evening,
-        "stack-watchdog": stack_watchdog,
     }
-    # 注册表面（票 03 全量：单 cron 定拍数据集，含两判死面）
-    deployments.update(datasets.build_deployments())
-    return deployments
+    jobs.update(datasets.build_scheduled_jobs())
+    return jobs
+
+
+# Backward-compatible alias for tests/tooling
+build_deployments = build_jobs
+
+
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _last_expected_fire(
+    trigger: CronTrigger,
+    now_local: datetime,
+    *,
+    lookback_hours: int,
+) -> datetime | None:
+    cursor = now_local - timedelta(hours=lookback_hours)
+    last_fire: datetime | None = None
+    # Guard against runaway loops on malformed triggers
+    for _ in range(2048):
+        next_fire = trigger.get_next_fire_time(last_fire, cursor)
+        if next_fire is None or next_fire > now_local:
+            break
+        last_fire = next_fire
+        cursor = next_fire + timedelta(seconds=1)
+    return last_fire
+
+
+def detect_missed_jobs(
+    now: datetime,
+    jobs: Sequence[ScheduledJob],
+    watermarks: Mapping[str, Mapping[str, object]],
+    *,
+    lookback_hours: int = 24,
+) -> list[ScheduledJob]:
+    """Identify catchup-enabled jobs whose latest scheduled fire missed watermark."""
+    aware_now = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    missed: list[ScheduledJob] = []
+    for job in jobs:
+        if not job.catchup:
+            continue
+        tz = ZoneInfo(job.timezone)
+        trigger = CronTrigger.from_crontab(job.cron, timezone=tz)
+        last_expected = _last_expected_fire(
+            trigger, aware_now.astimezone(tz), lookback_hours=lookback_hours
+        )
+        if last_expected is None:
+            continue
+        wm = watermarks.get(job.key)
+        last_ok = _parse_iso_utc(wm.get("last_succeeded_at")) if wm else None
+        if last_ok is None or last_ok < last_expected.astimezone(UTC):
+            missed.append(job)
+    return missed
+
+
+class EmbeddedScheduler:
+    """In-memory APScheduler 3.11 runner with sleep-wakeup catch-up & spawn pool."""
+
+    def __init__(  # noqa: PLR0913
+        self,
+        jobs: Sequence[ScheduledJob],
+        store: CorpusStore,
+        *,
+        executor: BoundedSubprocessExecutor | None = None,
+        auto_catchup: bool = True,
+        wakeup_interval_seconds: float = DEFAULT_WAKEUP_INTERVAL_SECONDS,
+        clock_drift_threshold_seconds: float = DEFAULT_CLOCK_DRIFT_SECONDS,
+        run_heavy_in_subprocess: bool = True,
+        now_fn: Callable[[], datetime] | None = None,
+        monotonic_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self._jobs = list(jobs)
+        self._jobs_by_key = {job.key: job for job in self._jobs}
+        self._store = store
+        self._owns_executor = executor is None
+        self._executor = (
+            executor if executor is not None else BoundedSubprocessExecutor()
+        )
+        self._auto_catchup = auto_catchup
+        self._wakeup_interval_seconds = wakeup_interval_seconds
+        self._clock_drift_threshold_seconds = clock_drift_threshold_seconds
+        self._run_heavy_in_subprocess = run_heavy_in_subprocess
+        self._now_fn = now_fn if now_fn is not None else lambda: datetime.now(UTC)
+        self._monotonic_fn = (
+            monotonic_fn if monotonic_fn is not None else time.monotonic
+        )
+
+        self._scheduler = AsyncIOScheduler(timezone=SHANGHAI_TZ)
+        self._active_jobs: set[str] = set()
+        self._running_tasks: set[asyncio.Task[Any]] = set()
+        self._catchup_lock = asyncio.Lock()
+        self._catchup_task: asyncio.Task[list[str]] | None = None
+        self._started_at: str | None = None
+        self._heartbeat_at: str | None = None
+        self._last_wall: datetime | None = None
+        self._last_mono: float | None = None
+        self._last_catchup_at: str | None = None
+        self._last_catchup_jobs: tuple[str, ...] = ()
+        self._last_wakeup_jump_seconds: float | None = None
+        self._running = False
+
+    def _safe_record_start(self, job_key: str, *, started_at: str) -> None:
+        try:
+            self._store.record_job_start(job_key, started_at=started_at)
+        except sqlite3.Error as exc:
+            logger.warning("watermark start write failed for {}: {}", job_key, exc)
+
+    def _safe_record_finish(
+        self,
+        job_key: str,
+        *,
+        status: str,
+        finished_at: str,
+        error: str | None = None,
+        missed_runs_delta: int = 0,
+    ) -> None:
+        try:
+            self._store.record_job_finish(
+                job_key,
+                status=status,
+                finished_at=finished_at,
+                error=error,
+                missed_runs_delta=missed_runs_delta,
+            )
+        except sqlite3.Error as exc:
+            logger.warning("watermark finish write failed for {}: {}", job_key, exc)
+
+    async def execute_job(
+        self,
+        job: ScheduledJob,
+        *,
+        missed_runs_delta: int = 0,
+    ) -> bool:
+        """Execute one job safely with overlap guard and watermark recording."""
+        if job.key in self._active_jobs:
+            logger.debug("scheduler skipping overlapping job: {}", job.key)
+            return False
+        self._active_jobs.add(job.key)
+        task = asyncio.current_task()
+        if task is not None:
+            self._running_tasks.add(task)
+        try:
+            started_at = self._now_fn().isoformat()
+            self._safe_record_start(job.key, started_at=started_at)
+            try:
+                if job.heavy and self._run_heavy_in_subprocess:
+                    await self._executor.run_entrypoint_async(job.entrypoint)
+                else:
+                    await asyncio.to_thread(job.func)
+            except asyncio.CancelledError:
+                self._safe_record_finish(
+                    job.key,
+                    status="cancelled",
+                    finished_at=self._now_fn().isoformat(),
+                    error="scheduler shutdown",
+                    missed_runs_delta=missed_runs_delta,
+                )
+                raise
+            except Exception as exc:
+                finished_at = self._now_fn().isoformat()
+                logger.warning("scheduled job {} failed: {}", job.key, exc)
+                self._safe_record_finish(
+                    job.key,
+                    status="failed",
+                    finished_at=finished_at,
+                    error=f"{type(exc).__name__}: {exc}"[:400],
+                    missed_runs_delta=missed_runs_delta,
+                )
+                return False
+            else:
+                finished_at = self._now_fn().isoformat()
+                self._safe_record_finish(
+                    job.key,
+                    status="ok",
+                    finished_at=finished_at,
+                    error=None,
+                    missed_runs_delta=missed_runs_delta,
+                )
+                return True
+        finally:
+            self._active_jobs.discard(job.key)
+            if task is not None:
+                self._running_tasks.discard(task)
+
+    async def run_catchup(self, *, lookback_hours: int = 24) -> list[str]:
+        """Compare watermarks against recent cron fire times and run missed jobs."""
+        async with self._catchup_lock:
+            now = self._now_fn()
+            try:
+                watermarks = self._store.list_watermarks()
+            except sqlite3.Error as exc:
+                logger.warning("scheduler catchup skipped (watermark read): {}", exc)
+                return []
+            missed = detect_missed_jobs(
+                now, self._jobs, watermarks, lookback_hours=lookback_hours
+            )
+            ran: list[str] = []
+            for job in missed:
+                ok = await self.execute_job(job, missed_runs_delta=1)
+                if ok:
+                    ran.append(job.key)
+            self._last_catchup_at = self._now_fn().isoformat()
+            self._last_catchup_jobs = tuple(ran)
+            return ran
+
+    async def check_wakeup(self) -> float:
+        """Heartbeat tick that detects forward macOS sleep-wakeup clock jumps."""
+        now = self._now_fn()
+        mono = self._monotonic_fn()
+        self._heartbeat_at = now.isoformat()
+        jump = 0.0
+        if self._last_wall is not None and self._last_mono is not None:
+            wall_delta = (now - self._last_wall).total_seconds()
+            mono_delta = mono - self._last_mono
+            jump = max(0.0, wall_delta - mono_delta)
+        self._last_wall = now
+        self._last_mono = mono
+        if jump >= self._clock_drift_threshold_seconds:
+            self._last_wakeup_jump_seconds = jump
+            logger.info("scheduler wakeup drift detected ({:.1f}s); catching up", jump)
+            if self._running:
+                if self._catchup_task is None or self._catchup_task.done():
+                    self._catchup_task = asyncio.get_running_loop().create_task(
+                        self.run_catchup()
+                    )
+            else:
+                await self.run_catchup()
+        return jump
+
+    def start(self) -> None:
+        """Register all jobs, start AsyncIOScheduler, and schedule startup catch-up."""
+        if self._running:
+            return
+        for job in self._jobs:
+            tz = ZoneInfo(job.timezone)
+            trigger = CronTrigger.from_crontab(job.cron, timezone=tz)
+            self._scheduler.add_job(
+                self.execute_job,
+                trigger=trigger,
+                args=[job],
+                id=job.key,
+                replace_existing=True,
+                coalesce=True,
+                max_instances=1,
+                misfire_grace_time=DEFAULT_MISFIRE_GRACE_SECONDS,
+            )
+        self._scheduler.add_job(
+            self.check_wakeup,
+            trigger=IntervalTrigger(seconds=self._wakeup_interval_seconds),
+            id="_wakeup_sentinel",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
+        now = self._now_fn()
+        self._started_at = now.isoformat()
+        self._heartbeat_at = self._started_at
+        self._last_wall = now
+        self._last_mono = self._monotonic_fn()
+        self._scheduler.start()
+        self._running = True
+        if self._auto_catchup:
+            loop = asyncio.get_running_loop()
+            self._catchup_task = loop.create_task(self.run_catchup())
+
+    async def stop(self) -> None:
+        """Gracefully stop scheduler, drain in-flight tasks, and close executor."""
+        if self._running:
+            self._scheduler.shutdown(wait=False)
+            self._running = False
+        pending: list[asyncio.Task[Any]] = []
+        if self._catchup_task is not None and not self._catchup_task.done():
+            self._catchup_task.cancel()
+            pending.append(self._catchup_task)
+        current = asyncio.current_task()
+        for task in list(self._running_tasks):
+            if task is not current and not task.done():
+                task.cancel()
+                pending.append(task)
+        if pending:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*pending, return_exceptions=True),
+                    timeout=5.0,
+                )
+            except TimeoutError:
+                logger.warning(
+                    "scheduler stop timed out draining {} tasks", len(pending)
+                )
+        self._catchup_task = None
+        if self._owns_executor:
+            await asyncio.to_thread(self._executor.shutdown, wait=True, timeout=5.0)
+
+    def snapshot(self) -> dict[str, object]:
+        """Expose live scheduler status for `/healthz` / `/readyz` / ops UI."""
+        next_runs: dict[str, str | None] = {}
+        if self._running:
+            for ap_job in self._scheduler.get_jobs():
+                if ap_job.id == "_wakeup_sentinel":
+                    continue
+                next_run = getattr(ap_job, "next_run_time", None)
+                next_runs[ap_job.id] = (
+                    next_run.isoformat() if isinstance(next_run, datetime) else None
+                )
+        return {
+            "running": self._running,
+            "timezone": str(SHANGHAI_TZ),
+            "started_at": self._started_at,
+            "heartbeat_at": self._heartbeat_at,
+            "active_jobs": sorted(self._active_jobs),
+            "last_catchup_at": self._last_catchup_at,
+            "last_catchup_jobs": list(self._last_catchup_jobs),
+            "last_wakeup_jump_seconds": self._last_wakeup_jump_seconds,
+            "next_run_by_job": next_runs,
+        }
 
 
 def log_startup_fingerprint() -> None:
-    """
-    启动指纹一行（boundary-hardening 票 06 运行隔离）。
-
-    晨检 grep 此行即知调度进程加载代码的 git 身份与库 schema;dirty=true
-    属亮黄照跑（人裁决 2026-11-02①:不拒跑——10-31 票01 实录的未提交代码
-    触主库风险靠可见性兜底,而非拒绝服务）。
-    """
+    """Log startup git/config/schema identity for morning check inspection."""
     settings = get_settings()
     conn: sqlite3.Connection | None = None
     try:
         conn = db_connect(settings.db_path, readonly=True)
     except sqlite3.Error:
-        pass  # 库缺席/未迁移=unknown,不假装(票 06)
+        pass
     try:
         face = process_face(settings, conn=conn)
     finally:
@@ -250,34 +506,22 @@ def log_startup_fingerprint() -> None:
 
 @dataclass
 class _ServeLockSlot:
-    """持锁 fd 槽：防被 GC 关闭；进程退出由 OS 释放，不留残锁。"""
+    """Hold flock fd alive for the process lifetime."""
 
     fd: int | None = None
 
 
-#: serve 单实例锁文件名（主仓库 .scratch/serve.lock——每个 checkout 各一把）
 _SERVE_LOCK_NAME = "serve.lock"
 _SERVE_LOCK = _ServeLockSlot()
 
 
 def serve_lock_path() -> Path:
-    """Serve 单实例锁路径（主仓库 .scratch/serve.lock，随 checkout 走）。"""
+    """Single-instance scheduler lock path (`.scratch/serve.lock`)."""
     return Path(__file__).resolve().parents[4] / ".scratch" / _SERVE_LOCK_NAME
 
 
 def acquire_serve_lock(path: Path | None = None) -> bool:
-    """
-    Serve 单实例闸：非阻塞独占 flock，拿到=True，已被持有=False。
-
-    同一 checkout 同时只许一个调度进程——双 Runner 抢活是红线（2026-09-22
-    三栈并存实录；2026-11-26 correctness 审查：看门狗拉起会撞上人手重启的
-    空档，`uv`/`task` 包装层阶段进程签名还不可见）。闸设在 python 进程自身：
-    谁先到谁跑、后到的立即退出，不依赖包装层是否可见。锁随持锁进程死亡由
-    OS 释放。
-
-    锁文件打不开、或加锁本身报错（非「已被持有」的 OSError）→ fail-open
-    放行并告警：闸是防双栈的保险，不是可用性的前提。
-    """
+    """Non-blocking exclusive flock ensuring one scheduler per checkout."""
     resolved = path if path is not None else serve_lock_path()
     try:
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -290,7 +534,7 @@ def acquire_serve_lock(path: Path | None = None) -> bool:
     except BlockingIOError:
         os.close(fd)
         return False
-    except OSError as exc:  # EWOULDBLOCK 之外的加锁错误：不拦启动
+    except OSError as exc:
         os.close(fd)
         logger.warning("serve 单实例锁加锁失败（{}）——放行", exc)
         return True
@@ -298,56 +542,82 @@ def acquire_serve_lock(path: Path | None = None) -> bool:
     return True
 
 
+def release_serve_lock() -> None:
+    """Release and close the single-instance scheduler flock if held."""
+    fd = _SERVE_LOCK.fd
+    _SERVE_LOCK.fd = None
+    if fd is None:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def select_jobs(only: str | None = None) -> list[ScheduledJob]:
+    """Resolve active jobs safely (None -> RESUME_DEPLOYMENTS; 'all' -> all 38)."""
+    jobs = build_jobs()
+    known = set(jobs)
+    if os.environ.get("GOALX_SRCT_NIGHT_OFF"):
+        jobs.pop("srct-night", None)
+        logger.info("GOALX_SRCT_NIGHT_OFF 置位：摘除 srct-night（手动连续窗防叠加）")
+    if only is None:
+        wanted = set(RESUME_DEPLOYMENTS)
+        return [job for key, job in jobs.items() if key in wanted]
+    if only.strip().lower() == "all":
+        return list(jobs.values())
+    wanted = {name.strip() for name in only.split(",") if name.strip()}
+    if not wanted:
+        raise SystemExit("--only 为空串或纯分隔符：要全量请显式传 all")
+    unknown = wanted - known
+    if unknown:
+        known_names = sorted(known)
+        msg = f"--only 未知作业：{sorted(unknown)}（可用 {known_names}）"
+        raise SystemExit(msg)
+    selected = [job for key, job in jobs.items() if key in wanted]
+    logger.info("schedules --only：{}（其余停采面不注册）", sorted(wanted))
+    return selected
+
+
+def run_scheduler(*jobs: ScheduledJob) -> None:
+    """Run `EmbeddedScheduler` standalone until SIGINT/SIGTERM."""
+
+    async def _serve_forever() -> None:
+        store = CorpusStore(get_settings().corpus_root)
+        scheduler = EmbeddedScheduler(jobs, store)
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except NotImplementedError:  # pragma: no cover
+                pass
+        scheduler.start()
+        try:
+            await stop_event.wait()
+        finally:
+            await scheduler.stop()
+            store.close()
+            release_serve_lock()
+
+    asyncio.run(_serve_forever())
+
+
 def main(only: str | None = None) -> None:
-    """
-    单进程服务协议 v1 的定时 deployment（随票累加）。
-
-    only=逗号分隔 deployment 键——停采期只服务指定面（票 63：源T 夜班
-    先行恢复，竞彩/池侧复采另议后撤过滤恢复全量）；None=全量；空串/纯
-    分隔符拒绝（fail-loud——静默全量会复活判死面，静默零面则空转常驻，
-    2026-10-31 correctness F2/F3）。
-
-    入口先过单实例闸（:func:`acquire_serve_lock`）：已有调度进程在役即
-    SystemExit——人手重启撞上看门狗拉起、或误起第二个栈时，后到的退出。
-    """
+    """Standalone scheduler entrypoint (single-instance lock + APScheduler 3.11)."""
     if not acquire_serve_lock():
         raise SystemExit(
-            "goalx serve 已在役（.scratch/serve.lock 被持有）——拒绝起第二个 Runner；"
-            + "换栈先按 PID 清旧三层（task/uv/python）"
+            "goalx scheduler 已在役（.scratch/serve.lock 被持有）——拒绝起第二个实例"
         )
     log_startup_fingerprint()
-    deployments = build_deployments()
-    # 未知键校验取 gate 摘除前的全量键集：缺省 --only 含 srct-night，先摘
-    # 后校验会把缺省键判为未知——GOALX_SRCT_NIGHT_OFF 置位即崩、零面服务
-    # （2026-10-31 correctness F1；gate 胜出=该面静默不选，摘除日志已响）。
-    known = set(deployments)
-    # 全程班模式闸门（2026-09-28）：手动连续窗期间摘除 srct-night 定拍触发，
-    # 防双进程叠加；恢复=不带此环境变量重启栈。须在 selected 固化前摘除
-    # （工作区原稿插在固化后属无效位，重建时修正）。
-    if os.environ.get("GOALX_SRCT_NIGHT_OFF"):
-        deployments.pop("srct-night", None)
-        logger.info("GOALX_SRCT_NIGHT_OFF 置位：摘除 srct-night（手动连续窗防叠加）")
-    selected = tuple(deployments.values())
-    if only is not None:
-        wanted = {name.strip() for name in only.split(",") if name.strip()}
-        if not wanted:
-            raise SystemExit("--only 为空串或纯分隔符：要全量请显式传 all")
-        unknown = wanted - known
-        if unknown:
-            known_names = sorted(known)
-            msg = f"--only 未知 deployment：{sorted(unknown)}（可用 {known_names}）"
-            raise SystemExit(msg)
-        selected = tuple(dep for key, dep in deployments.items() if key in wanted)
-        logger.info("schedules --only：{}（其余停采面不注册）", sorted(wanted))
-    serve(
-        *selected,
-    )
+    selected = select_jobs(only)
+    run_scheduler(*selected)
 
 
-# 默认只服务在役面。2026-11-21 起周批提案与两档自动纸单须显式恢复。
-# 覆盖不变量在 test_datasets_registry.test_resume_derivation：装配面必须
-# 恰归 RESUME ∪ DEAD（2026-10-31 daily-capture-window 漏进清单实证漏法——
-# CLI 缺省即本清单，漏登记=面从未上线）。
 RESUME_DEPLOYMENTS = (
     "daily-capture",
     "daily-capture-window",
@@ -360,18 +630,20 @@ RESUME_DEPLOYMENTS = (
     *datasets.resume_names(),
 )
 DEAD_DEPLOYMENTS = ("auto-paper-day", "auto-paper-evening", *datasets.dead_names())
+RESUME_JOBS = RESUME_DEPLOYMENTS
+DEAD_JOBS = DEAD_DEPLOYMENTS
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """CLI 解析器（缺陷现场抽出口——2026-10-31 票 09 漏登记正是缺省值无人钉）。"""
+    """CLI parser for standalone APScheduler runner."""
     parser = argparse.ArgumentParser(
-        description="Prefect 调度入口（--only 停采期过滤）"
+        description="GoalX APScheduler 3.11 调度入口（--only 停采期过滤）"
     )
     parser.add_argument(
         "--only",
         default=",".join(RESUME_DEPLOYMENTS),
         help=(
-            "逗号分隔要服务的 deployment 键（全量传 all）。默认停用："
+            "逗号分隔要服务的作业键（全量传 all）。默认停用："
             + ", ".join(DEAD_DEPLOYMENTS)
         ),
     )
@@ -380,4 +652,4 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 if __name__ == "__main__":
     args = build_arg_parser().parse_args()
-    main(only=None if args.only == "all" else args.only)
+    main(only=args.only)

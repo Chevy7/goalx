@@ -56,7 +56,7 @@ def test_main_refuses_when_lock_held(monkeypatch: pytest.MonkeyPatch) -> None:
     served: list[object] = []
     fingerprinted: list[int] = []
     monkeypatch.setattr(schedules, "acquire_serve_lock", lambda: False)
-    monkeypatch.setattr(schedules, "serve", lambda *deps: served.extend(deps))
+    monkeypatch.setattr(schedules, "run_scheduler", lambda *deps: served.extend(deps))
     monkeypatch.setattr(
         schedules, "log_startup_fingerprint", lambda: fingerprinted.append(1)
     )

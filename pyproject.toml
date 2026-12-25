@@ -12,8 +12,9 @@ description = "GoalX monorepo (FastAPI backend + React web)"
 
 dependencies = [
     "ag-ui-protocol>=1.0,<2",
+    "apscheduler>=3.11,<4",
     "duckdb>=1.5.5",
-    "fastapi>=0.115,<0.137",
+    "fastapi>=0.139,<1",
     "fastembed>=0.7",
     "granian>=2.0,<3",
     "httpx>=0.28,<1",
@@ -23,11 +24,11 @@ dependencies = [
     "openai-agents>=0.22.3",
     "penaltyblog>=1.6.2",
     "polars==1.43.2",
-    "prefect>=3.4,<4",
     "psutil>=6.0",
     "pyarrow>=25.0.1",
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.10,<3",
+    "pytz>=2024.1",
     "scipy>=1.18.1",
     "tenacity>=9.1.4",
 ]
@@ -288,7 +289,7 @@ omit = [
     "**/tests/**",
     # Granian CLI passthrough entrypoint; exercised by process smoke tests only.
     "apps/backend/src/goalx_backend/server.py",
-    # Prefect/CLI 入口式编排层；服务层承载逻辑并有单测，入口由手工冒烟覆盖。
+    # Scheduler/CLI 入口式编排层；服务层承载逻辑并有单测，入口由手工冒烟覆盖。
     "apps/backend/src/goalx_backend/flows.py",
     "apps/backend/src/goalx_backend/schedules.py",
     "apps/backend/src/goalx_backend/cli.py",

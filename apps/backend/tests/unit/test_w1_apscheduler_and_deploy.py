@@ -1,0 +1,349 @@
+"""Wave 1 Ticket 05 tests: de-Prefect, APScheduler 3.11, spawn pool, token bucket."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import plistlib
+import threading
+import time
+import tomllib
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from goalx_backend import cli, rate_limit, schedules, server
+from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.datasets import ScheduledJob
+from goalx_backend.ops_deploy import (
+    MacOSDeployConfig,
+    deploy_macos,
+    render_launchagent_plist,
+)
+from goalx_backend.subprocess_pool import BoundedSubprocessExecutor
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _sample_pid_job() -> dict[str, object]:
+    """Top-level importable target for spawn subprocess pool test."""
+    return {"pid": os.getpid()}
+
+
+def test_prefect_removed_and_versions_updated() -> None:
+    cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    deps = "\n".join(cfg["project"]["dependencies"])
+    assert "prefect" not in deps
+    assert "apscheduler>=3.11" in deps
+    assert "fastapi>=0.139" in deps
+    lock_text = (REPO_ROOT / "uv.lock").read_text()
+    assert 'name = "prefect"' not in lock_text
+    taskfile = (REPO_ROOT / "Taskfile.yml").read_text()
+    assert "PREFECT_HOME" not in taskfile
+    assert "4201" not in taskfile
+    assert "prefect server start" not in taskfile
+
+
+def test_server_enforces_single_worker() -> None:
+    base = ["goalx_backend.main:app", "--interface", "asgi", "--port", "8000"]
+    assert server.enforce_single_worker(base) == [*base, "--workers", "1"]
+    assert server.enforce_single_worker([*base, "--workers", "1"]) == [
+        *base,
+        "--workers",
+        "1",
+    ]
+    for bad in (
+        [*base, "--workers", "2"],
+        [*base, "--workers=4"],
+        [*base, "-w", "2"],
+        [*base, "-w3"],
+        [*base, "--workers"],
+    ):
+        with pytest.raises(SystemExit, match="D-5"):
+            server.enforce_single_worker(bad)
+
+
+def test_embedded_scheduler_catchup_and_wakeup_drift(tmp_path: Path) -> None:
+    store = CorpusStore(tmp_path / "corpus")
+    runs: list[str] = []
+    # 2026-12-25 10:05 Asia/Shanghai == 02:05 UTC
+    wall = [datetime(2026, 12, 25, 2, 5, tzinfo=UTC)]
+    mono = [100.0]
+
+    job = ScheduledJob(
+        key="sample-daily",
+        name="protocol-v1",
+        job_name="sample-daily",
+        cron="0 10 * * *",
+        timezone="Asia/Shanghai",
+        func=lambda: runs.append("ran") or {"ok": True},
+        entrypoint="tests.unit.test_w1_apscheduler_and_deploy:_sample_pid_job",
+        heavy=False,
+        catchup=True,
+    )
+
+    async def _run() -> None:
+        sched = schedules.EmbeddedScheduler(
+            [job],
+            store,
+            auto_catchup=False,
+            run_heavy_in_subprocess=False,
+            now_fn=lambda: wall[0],
+            monotonic_fn=lambda: mono[0],
+        )
+        # Missing watermark → catch-up runs job once
+        ran_first = await sched.run_catchup()
+        assert ran_first == ["sample-daily"]
+        assert runs == ["ran"]
+        # Watermark fresh → second catch-up is a no-op
+        ran_second = await sched.run_catchup()
+        assert ran_second == []
+        assert runs == ["ran"]
+        # Seed baseline wakeup tick, then simulate macOS sleep jump (wall +1d, mono +5s)
+        await sched.check_wakeup()
+        wall[0] = wall[0] + timedelta(days=1)
+        mono[0] = mono[0] + 5.0
+        jump = await sched.check_wakeup()
+        assert jump > 60.0
+        assert runs == ["ran", "ran"]
+        snap = sched.snapshot()
+        assert snap["last_catchup_jobs"] == ["sample-daily"]
+        assert isinstance(snap["last_wakeup_jump_seconds"], float)
+
+    try:
+        asyncio.run(_run())
+    finally:
+        store.close()
+
+
+def test_bounded_subprocess_executor_uses_spawn_child() -> None:
+    with pytest.raises(ValueError, match="max_workers"):
+        BoundedSubprocessExecutor(max_workers=0)
+    with pytest.raises(ValueError, match="max_workers"):
+        BoundedSubprocessExecutor(max_workers=5)
+
+    executor = BoundedSubprocessExecutor(max_workers=1, max_tasks_per_child=2)
+    try:
+        result = asyncio.run(
+            executor.run_entrypoint_async(f"{__name__}:_sample_pid_job")
+        )
+        assert isinstance(result["pid"], int)
+        assert result["pid"] != os.getpid()
+    finally:
+        executor.shutdown(wait=True, timeout=5.0)
+
+
+def test_priority_token_bucket_prefers_live_over_backfill() -> None:
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    # Fast real-clock bucket (10 tokens/sec -> 100ms refill) to avoid flakiness
+    bucket = rate_limit.PriorityTokenBucket(rate_per_minute=600.0, capacity=1.0)
+    assert bucket.try_acquire(rate_limit.PRIORITY_LIVE) is True
+    assert bucket.try_acquire(rate_limit.PRIORITY_BACKFILL) is False
+
+    order: list[str] = []
+    ready_backfill = threading.Event()
+    ready_live = threading.Event()
+
+    def worker(label: str, priority: int, started: threading.Event) -> None:
+        started.set()
+        assert bucket.acquire(priority, timeout=5.0) is True
+        order.append(label)
+
+    # First enqueue backfill waiter while bucket is empty
+    t_backfill = threading.Thread(
+        target=worker, args=("backfill", rate_limit.PRIORITY_BACKFILL, ready_backfill)
+    )
+    t_backfill.start()
+    ready_backfill.wait(timeout=2.0)
+    time.sleep(0.01)
+
+    # Then enqueue live waiter BEFORE the next token refills
+    t_live = threading.Thread(
+        target=worker, args=("live", rate_limit.PRIORITY_LIVE, ready_live)
+    )
+    t_live.start()
+    ready_live.wait(timeout=2.0)
+
+    t_backfill.join(timeout=5.0)
+    t_live.join(timeout=5.0)
+    assert order == ["live", "backfill"]
+    stats = bucket.stats()
+    assert stats["granted"] == {
+        rate_limit.PRIORITY_LIVE: 2,
+        rate_limit.PRIORITY_BACKFILL: 1,
+    }
+    _ = clock()
+
+
+def test_deploy_macos_plist_and_cli_lifecycle(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plist_path = tmp_path / "LaunchAgents" / "org.goalx.workstation.plist"
+    log_dir = tmp_path / "logs"
+    cfg = MacOSDeployConfig(
+        repo_root=REPO_ROOT,
+        python_executable=tmp_path / "python3",
+        plist_path=plist_path,
+        log_dir=log_dir,
+        port=8000,
+    )
+    cfg.python_executable.write_text("#!/bin/sh\n")
+    raw = render_launchagent_plist(cfg)
+    parsed = plistlib.loads(raw)
+    assert parsed["Label"] == "org.goalx.workstation"
+    assert "--workers" in parsed["ProgramArguments"]
+    assert parsed["ProgramArguments"][-2:] == ["--workers", "1"]
+    assert parsed["KeepAlive"] is True
+    assert parsed["RunAtLoad"] is True
+    env = parsed["EnvironmentVariables"]
+    assert env["GOALX_ENABLE_EMBEDDED_SCHEDULER"] == "1"
+    assert all("PREFECT" not in key for key in env)
+
+    pre = deploy_macos(cfg, mode="precheck")
+    assert pre["mode"] == "precheck"
+
+    rc = cli.main(
+        [
+            "ops",
+            "deploy-macos",
+            "--mode",
+            "install",
+            "--plist-path",
+            str(plist_path),
+            "--log-dir",
+            str(log_dir),
+        ]
+    )
+    assert rc == 0
+    installed = json.loads(capsys.readouterr().out)
+    assert installed["ok"] is True
+    assert plist_path.is_file()
+
+    rc_rm = cli.main(
+        [
+            "ops",
+            "deploy-macos",
+            "--mode",
+            "uninstall",
+            "--plist-path",
+            str(plist_path),
+        ]
+    )
+    assert rc_rm == 0
+    removed = json.loads(capsys.readouterr().out)
+    assert removed["removed"] is True
+    assert not plist_path.exists()
+
+    # --load without --yes must refuse with exit code 2
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(
+            [
+                "ops",
+                "deploy-macos",
+                "--mode",
+                "install",
+                "--plist-path",
+                str(plist_path),
+                "--load",
+            ]
+        )
+    assert exc_info.value.code == 2
+
+
+def test_plist_env_activates_settings_and_lifespan_starts_resume_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from goalx_backend import datasets
+    from goalx_backend import main as main_mod
+    from goalx_backend.config import Settings
+
+    cfg = MacOSDeployConfig(
+        repo_root=REPO_ROOT,
+        python_executable=tmp_path / "python3",
+        plist_path=tmp_path / "org.goalx.workstation.plist",
+        log_dir=tmp_path / "logs",
+    )
+    env = plistlib.loads(render_launchagent_plist(cfg))["EnvironmentVariables"]
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    loaded = Settings(
+        db_path=tmp_path / "g.db",
+        corpus_root=tmp_path / "corpus",
+    )
+    assert loaded.enable_embedded_scheduler is True
+
+    # srct-night shares parent PriorityTokenBucket (not spawned in child)
+    jobs = datasets.build_scheduled_jobs()
+    assert jobs["srct-night"].heavy is False
+    assert jobs["srct-remat"].heavy is True
+
+    # select_jobs(None) must ONLY return RESUME_DEPLOYMENTS (no DEAD jobs!)
+    default_keys = {j.key for j in schedules.select_jobs(None)}
+    assert default_keys == set(schedules.RESUME_DEPLOYMENTS)
+    assert default_keys.isdisjoint(schedules.DEAD_DEPLOYMENTS)
+    assert len(schedules.select_jobs("all")) == len(schedules.build_jobs())
+
+    # Double TestClient lifespan proves release_serve_lock() cleans up on exit
+    real_scheduler_cls = schedules.EmbeddedScheduler
+    app = main_mod.create_app(loaded)
+    monkeypatch.setattr(schedules, "EmbeddedScheduler", _NoopScheduler)
+    monkeypatch.setattr(main_mod, "EmbeddedScheduler", _NoopScheduler)
+    monkeypatch.setattr(
+        main_mod, "serve_lock_path", lambda: tmp_path / "serve.lock", raising=False
+    )
+    monkeypatch.setattr(schedules, "serve_lock_path", lambda: tmp_path / "serve.lock")
+    with TestClient(app):
+        assert app.state.scheduler is not None
+    with TestClient(app):
+        assert app.state.scheduler is not None
+
+    # execute_job must NOT leak job.key in _active_jobs when record_job_start locks
+    store = CorpusStore(tmp_path / "lock_corpus")
+    try:
+
+        def _locked(*_args: object, **_kwargs: object) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(store, "record_job_start", _locked)
+        job = ScheduledJob(
+            key="locked-job",
+            name="protocol-v1",
+            job_name="locked-job",
+            cron="0 10 * * *",
+            timezone="Asia/Shanghai",
+            func=lambda: {"ok": True},
+            entrypoint=f"{__name__}:_sample_pid_job",
+        )
+        sched = real_scheduler_cls([job], store, auto_catchup=False)
+        assert asyncio.run(sched.execute_job(job)) is True
+        assert "locked-job" not in sched._active_jobs
+    finally:
+        store.close()
+
+
+class _NoopScheduler:
+    """Minimal stand-in verifying lifespan start/stop & lock cleanup."""
+
+    def __init__(self, jobs: object, store: object) -> None:
+        self.jobs = jobs
+        self.store = store
+        self.started = False
+        self.stopped = False
+
+    def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.stopped = True

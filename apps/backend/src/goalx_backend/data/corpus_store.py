@@ -394,6 +394,18 @@ CREATE TABLE IF NOT EXISTS corrupt_archive_quarantine (
     quarantined_at TEXT NOT NULL
 )
 """
+# 调度器作业运行水位（D-5 内嵌 APScheduler 3.11 启动/休眠唤醒幂等补跑）
+_DATASET_WATERMARKS_SQL = """
+CREATE TABLE IF NOT EXISTS dataset_watermarks (
+    job_key TEXT PRIMARY KEY,
+    last_started_at TEXT,
+    last_succeeded_at TEXT,
+    last_status TEXT NOT NULL DEFAULT 'never',
+    last_error TEXT,
+    missed_runs INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+)
+"""
 # checkpoint 建表单处登记（票 02 前 ensure_tree 与 _checkpoint 双抄两处；
 # 现两路共用本序列；新表 = 加一条 DDL 常量 + 入本元组）
 _CHECKPOINT_TABLE_SQL = (
@@ -419,6 +431,7 @@ _CHECKPOINT_TABLE_SQL = (
     _LOTTERY_GOV_BEATS_SQL,
     _LOTTERY_GOV_ENTRIES_SQL,
     _CORRUPT_ARCHIVE_QUARANTINE_SQL,
+    _DATASET_WATERMARKS_SQL,
 )
 _TABLE_NAME_RE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)")
 
@@ -604,7 +617,7 @@ class CorpusStore:
         _create_checkpoint_tables(self._checkpoint())
 
     def _checkpoint(self) -> sqlite3.Connection:
-        # ponytail: 进程内单连接串行用；夜班单进程采集足够，多进程并发再上锁
+        # ponytail: 进程内单连接串行用；调度器水位写入已兜 sqlite3.Error 防泄漏
         if self._conn is None:
             self.root.mkdir(parents=True, exist_ok=True)
             self._conn = sqlite3.connect(self.checkpoint_path)
@@ -2265,6 +2278,76 @@ class CorpusStore:
             )
         conn.commit()
         return conn.total_changes - before
+
+    def get_watermark(self, job_key: str) -> dict[str, object] | None:
+        """读取单个调度作业的运行水位（未跑过返回 None）。"""
+        row = (
+            self._checkpoint()
+            .execute(
+                "SELECT * FROM dataset_watermarks WHERE job_key = ?",
+                (job_key,),
+            )
+            .fetchone()
+        )
+        return dict(row) if row is not None else None
+
+    def list_watermarks(self) -> dict[str, dict[str, object]]:
+        """读取全部调度作业运行水位，键为 `job_key`。"""
+        rows = self._checkpoint().execute("SELECT * FROM dataset_watermarks").fetchall()
+        return {str(row["job_key"]): dict(row) for row in rows}
+
+    def record_job_start(self, job_key: str, *, started_at: str) -> None:
+        """记录调度作业启动时刻（状态置 `running`）。"""
+        conn = self._checkpoint()
+        conn.execute(
+            """
+            INSERT INTO dataset_watermarks
+                (job_key, last_started_at, last_status, updated_at)
+            VALUES (?, ?, 'running', ?)
+            ON CONFLICT(job_key) DO UPDATE SET
+                last_started_at = excluded.last_started_at,
+                last_status = 'running',
+                updated_at = excluded.updated_at
+            """,
+            (job_key, started_at, utc_now_iso()),
+        )
+        conn.commit()
+
+    def record_job_finish(
+        self,
+        job_key: str,
+        *,
+        status: str,
+        finished_at: str,
+        error: str | None = None,
+        missed_runs_delta: int = 0,
+    ) -> None:
+        """记录调度作业结束状态；仅 `status == 'ok'` 推进 `last_succeeded_at`。"""
+        conn = self._checkpoint()
+        succeeded_at = finished_at if status == "ok" else None
+        conn.execute(
+            """
+            INSERT INTO dataset_watermarks (
+                job_key,
+                last_succeeded_at,
+                last_status,
+                last_error,
+                missed_runs,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(job_key) DO UPDATE SET
+                last_succeeded_at = COALESCE(
+                    excluded.last_succeeded_at, dataset_watermarks.last_succeeded_at
+                ),
+                last_status = excluded.last_status,
+                last_error = excluded.last_error,
+                missed_runs = dataset_watermarks.missed_runs + excluded.missed_runs,
+                updated_at = excluded.updated_at
+            """,
+            (job_key, succeeded_at, status, error, missed_runs_delta, utc_now_iso()),
+        )
+        conn.commit()
 
     def close(self) -> None:
         """关 checkpoint 连接（树文件保留）。"""

@@ -217,41 +217,23 @@ tasks:
     dir: apps/web
 
   serve-schedules:
-    desc: Prefect 连续运行调度(票37 协议 v1;server+serve 两进程, nohup/tmux 常驻)
+    desc: Standalone APScheduler 3.11 scheduler (D-5; normally embedded in `task server`)
+    preconditions:
+      - sh: 'test -f "{{.VENV_PYTHON}}"'
+        msg: Python environment is missing; run task python-install explicitly.
+    cmds:
+      - uv run --no-sync python -m goalx_backend.schedules {{.CLI_ARGS}}
+
+  server:
+    desc: Run single-process API server + embedded APScheduler 3.11 (granian --workers 1, 127.0.0.1:8000)
     preconditions:
       - sh: 'test -f "{{.VENV_PYTHON}}"'
         msg: Python environment is missing; run task python-install explicitly.
     env:
-      # 4201=goalx 专端口（2026-11-10 隔离终裁）：4200 曾与 ditto 共用，谁先起
-      # server 谁的 PREFECT_HOME 就是公共库；各占一端口后重启/升级/版本互不相干
-      PREFECT_API_URL: http://127.0.0.1:4201/api
-      # 2026-11-10 人裁固化：goalx 独立 PREFECT_HOME——默认 ~/.prefect 与 ditto
-      # (prefect 3.9.x) 共库，其迁移 goalx 3.7.x 不认（27d8f4e1a6c9 事故实录）
-      PREFECT_HOME: "{{.ROOT_DIR}}/.scratch/prefect-home"
-    cmds:
-      # Prefect ≥3.7 临时 server 不跑 scheduler,serve 的 schedule 永不触发;
-      # 必须连专用 server(task 内自动拉起,server 独立存活于本 serve 进程)
-      # 健康检查带 --max-time：server 进程在而不响应 HTTP 时 curl 不得永挂
-      # ——包装层卡死=看门狗逐周期再拉一个（2026-11-26 correctness F2）
-      - |
-        if ! curl -sf --max-time 5 http://127.0.0.1:4201/api/health >/dev/null 2>&1; then
-          nohup uv run --no-sync prefect server start --host 127.0.0.1 --port 4201 \
-            >> .scratch/prefect-server.log 2>&1 &
-          for _ in $(seq 1 60); do
-            curl -sf --max-time 5 http://127.0.0.1:4201/api/health >/dev/null 2>&1 && break
-            sleep 1
-          done
-        fi
-      - uv run --no-sync python -m goalx_backend.schedules {{.CLI_ARGS}}
-
-  server:
-    desc: Run the API server (granian, 127.0.0.1:8000)
-    preconditions:
-      - sh: 'test -f "{{.VENV_PYTHON}}"'
-        msg: Python environment is missing; run task python-install explicitly.
+      GOALX_ENABLE_EMBEDDED_SCHEDULER: "1"
     cmds:
       - uv run --no-sync python -m goalx_backend.server goalx_backend.main:app
-        --interface asgi --host 127.0.0.1 --port 8000 {{.CLI_ARGS}}
+        --interface asgi --host 127.0.0.1 --port 8000 --workers 1 {{.CLI_ARGS}}
 
   db-migrate:
     desc: Apply SQLite schema migrations (data/goalx.db)

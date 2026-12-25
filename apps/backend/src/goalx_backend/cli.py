@@ -70,7 +70,7 @@ import duckdb
 import httpx
 from loguru import logger
 
-from goalx_backend import datasets, run_fingerprint, tasks, watchdog
+from goalx_backend import datasets, ops_deploy, run_fingerprint, tasks, watchdog
 from goalx_backend.betting import funnel as fn
 from goalx_backend.betting import versioning
 from goalx_backend.betting.ledger_audit import audit_ledger
@@ -1492,6 +1492,44 @@ def _open_day_catalog(
         yield duck_con
     finally:
         duck_con.close()
+
+
+def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
+    """D-5：单进程 GoalX macOS LaunchAgent 预检/安装/卸载。"""
+    if args.mode in {"install", "uninstall"} and args.load and not args.yes:
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "ok": False,
+                    "status": "confirmation_required",
+                    "mode": args.mode,
+                    "message": (
+                        "Pass --yes when combining --load with install/uninstall."
+                    ),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+        raise SystemExit(2)
+    settings = get_settings()
+    repo_root = Path(__file__).resolve().parents[4]
+    cfg = ops_deploy.MacOSDeployConfig(
+        repo_root=repo_root,
+        python_executable=Path(sys.executable).resolve(),
+        plist_path=Path(args.plist_path).expanduser(),
+        log_dir=Path(args.log_dir).expanduser() if args.log_dir else None,
+        host=args.host,
+        port=args.port,
+        db_path=settings.db_path,
+        corpus_root=settings.corpus_root,
+        scheduler_only=args.only,
+    )
+    report = ops_deploy.deploy_macos(cfg, mode=args.mode, load=bool(args.load))
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    if not report.get("ok"):
+        raise SystemExit(1)
 
 
 def _cmd_ops_alert_check(args: argparse.Namespace) -> None:
@@ -4130,6 +4168,30 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "ops-alert-check",
         help="W0-2: 常开单机健康巡检与 macOS/SMTP 双通道去重告警",
     )
+    ops_parser = sub.add_parser(
+        "ops",
+        help="D-5: 运维命令组（deploy-macos LaunchAgent 管理）",
+    )
+    ops_sub = ops_parser.add_subparsers(dest="ops_command", required=True)
+    deploy_parser = ops_sub.add_parser(
+        "deploy-macos",
+        help="D-5: 单进程 Granian+APScheduler macOS LaunchAgent 预检/安装/卸载",
+    )
+    deploy_parser.add_argument(
+        "--mode",
+        choices=("precheck", "install", "uninstall"),
+        default="precheck",
+    )
+    deploy_parser.add_argument(
+        "--plist-path",
+        default=str(ops_deploy.DEFAULT_LAUNCHAGENT_PLIST),
+    )
+    deploy_parser.add_argument("--host", default="127.0.0.1")
+    deploy_parser.add_argument("--port", type=int, default=8000)
+    deploy_parser.add_argument("--log-dir", default=None)
+    deploy_parser.add_argument("--only", default=None)
+    deploy_parser.add_argument("--load", action="store_true")
+    deploy_parser.add_argument("--yes", action="store_true")
     alerts_parser.add_argument(
         "--dry-run", action="store_true", help="只检查并打印，不发通知不落账"
     )
@@ -5235,6 +5297,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
         "srct-identity-dispositions": lambda: _cmd_srct_identity_dispositions(args),
         "ops-alert-check": lambda: _cmd_ops_alert_check(args),
+        "ops": lambda: _cmd_ops_deploy_macos(args),
         "srct-restore-audit": lambda: _cmd_srct_restore_audit(args),
         "identity-adjudicate": lambda: _cmd_identity_adjudicate(args),
         "identity-variant": lambda: _cmd_identity_variant(args),
