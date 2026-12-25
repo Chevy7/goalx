@@ -210,6 +210,8 @@ class Settings(BaseSettings):
         ),
     )
     scheduler_only: str | None = None
+    # 静态前端构建产物目录（同源托管 apps/web/dist；None 时仅提供 API）
+    web_dist_dir: Path | None = None
 
     @property
     def is_production(self) -> bool:
