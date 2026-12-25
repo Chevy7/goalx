@@ -1252,27 +1252,26 @@ def test_content_404_discrimination() -> None:
 def test_collect_day_full_loop(tmp_path: Path) -> None:
     seen, routes = _transport_spy()
     stats, store = _collect(tmp_path, seen, routes, jitter=None)
-    assert stats.requests == 25  # 1 日页 + 4 场×6 端点
-    assert stats.raw_new == 24
-    assert stats.parsed_ok == 25  # 24 端点 + 1 日页 bronze 行（切片 14）
+    assert stats.requests == 21  # 1 日页 + 4 场×5 端点（默认停采旧 HTML 详情页）
+    assert stats.raw_new == 20
+    assert stats.parsed_ok == 21  # 20 端点 + 1 日页 bronze 行（切片 14）
     assert stats.xg_matches == 3  # 挪超场无 xG（老键集），其余三家有
     assert stats.asian_odds_nonempty == 4  # 老季深度探针证据面（票 59 起接管）
     assert stats.asian_odds_books == 20  # 4 场 × 5 逐盘行
     assert stats.over_down_nonempty == 4
     assert stats.over_down_books == 12  # 4 场 × 3 逐盘行
-    assert stats.detail_nonempty == 4  # 票 61 探针证据面
+    assert stats.detail_nonempty == 0  # Ticket 12 默认停采冗余 HTML 详情页
     assert stats.analysis_nonempty == 4  # 票 62 特征面
     assert stats.scope_sids == SCOPE_SIDS
     assert stats.failed == {}
     assert stats.parse_failed == {}
-    # raw 落盘：内容逐字节还原、sha 对账通过、三端点 checkpoint 可查
+    # raw 落盘：内容逐字节还原、sha 对账通过、端点 checkpoint 可查
     assert store.read_raw("srct", "day_page", DATE, ext=".htm") == SAMPLE_OVER_BYTES
     assert store.verify_raw("srct", "day_page", DATE, ext=".htm")
     for sid in SCOPE_SIDS:
         assert store.verify_raw("srct", "odds_1x2d", sid, ext=".js")
         assert store.verify_raw("srct", "asian_odds", sid, ext=".html")
         assert store.verify_raw("srct", "over_down", sid, ext=".html")
-        assert store.verify_raw("srct", "match_detail", sid, ext=".html")
         assert store.verify_raw("srct", "match_analysis", sid, ext=".html")
         assert store.verify_raw("srct", "match_stats", sid, ext=".html")
     # bronze：信封字段齐全、raw_sha 回溯到 checkpoint 的 raw 件、按数据集分文件
@@ -1280,7 +1279,6 @@ def test_collect_day_full_loop(tmp_path: Path) -> None:
         ("odds_1x2d", 4),
         ("asian_odds", 4),
         ("over_down", 4),
-        ("match_detail", 4),
         ("match_analysis", 4),
         ("match_stats", 4),
     ):
@@ -1355,7 +1353,6 @@ def test_collect_day_resume_zero_refetch(tmp_path: Path) -> None:
         "odds_1x2d",
         "asian_odds",
         "over_down",
-        "match_detail",
         "match_analysis",
         "match_stats",
     ):
@@ -1374,11 +1371,11 @@ def test_collect_day_backoff_retries_then_failed(tmp_path: Path) -> None:
     )
     assert sleeps == [2.0, 4.0, 8.0]
     # requests 数全部线上请求（含重试），非仅成功数——夜班预算记账口径
-    assert stats.requests == 1 + (srct.MAX_RETRIES + 1) + 23
+    assert stats.requests == 1 + (srct.MAX_RETRIES + 1) + 19
     assert "500" in stats.failed["2789205:odds_1x2d"]
-    # 同场另五端点与其余场不受牵连
-    assert stats.raw_new == 23
-    assert stats.parsed_ok == 24  # 端点 + 日页 bronze 行
+    # 同场另四端点与其余场不受牵连
+    assert stats.raw_new == 19
+    assert stats.parsed_ok == 20  # 端点 + 日页 bronze 行
     store = CorpusStore(_settings(tmp_path).corpus_root)
     assert store.verify_raw("srct", "asian_odds", "2789205", ext=".html")
     assert store.verify_raw("srct", "odds_1x2d", "2711573", ext=".js")
@@ -1439,11 +1436,11 @@ def test_parse_failed_raw_kept_no_bronze_row(tmp_path: Path) -> None:
     assert (
         sum(1 for r in seen if r.url.path.startswith("/odds/2789205")) == 1
     )  # 内容坏响应不重试
-    assert stats.requests == 25
+    assert stats.requests == 21
     assert sleeps == []
     assert "game 数组" in stats.parse_failed["2789205:odds_1x2d"]
     assert stats.failed == {}
-    assert stats.parsed_ok == 24  # 端点 + 日页 bronze 行
+    assert stats.parsed_ok == 20  # 端点 + 日页 bronze 行
     assert store.verify_raw("srct", "odds_1x2d", "2789205", ext=".js")  # raw 留档
     assert len(store.read_bronze("srct", "odds_1x2d")) == 3  # 失败场无 bronze 行
 
@@ -1473,8 +1470,8 @@ def test_jitter_within_range(tmp_path: Path) -> None:
         sleeper=sleeps.append,
         rng=random.Random(7),
     )
-    assert stats.raw_new == 24
-    assert len(sleeps) == 24  # 每次线上请求后一次礼貌间隔
+    assert stats.raw_new == 20
+    assert len(sleeps) == 20  # 每次线上请求后一次礼貌间隔
     assert all(srct.JITTER_RANGE[0] <= s <= srct.JITTER_RANGE[1] for s in sleeps)
     assert srct.JITTER_RANGE == (1.4, 2.6)  # 2.0s±0.6s 防封参数（2026-09-30 再提速）
 
@@ -1586,9 +1583,9 @@ def test_cli_three_endpoint_seam(
         args, settings=_settings(tmp_path), client=_client(seen, routes)
     )
     payload = json.loads(capsys.readouterr().out)
-    assert payload["requests"] == 7  # 日页 + 六端点
-    assert payload["raw_new"] == 6
-    assert payload["parsed_ok"] == 7  # 6 端点 + 1 日页
+    assert payload["requests"] == 6  # 日页 + 五端点（默认停采旧 HTML 详情页）
+    assert payload["raw_new"] == 5
+    assert payload["parsed_ok"] == 6  # 5 端点 + 1 日页
     assert payload["parse_failed"] == {}
     assert payload["xg_matches"] == 1  # 英超场统计页含 xG
     assert payload["parse_success_rate"] == 1.0
@@ -1597,7 +1594,6 @@ def test_cli_three_endpoint_seam(
         "odds_1x2d",
         "asian_odds",
         "over_down",
-        "match_detail",
         "match_analysis",
         "match_stats",
     ):

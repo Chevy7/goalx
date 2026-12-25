@@ -113,6 +113,7 @@ def _settings(tmp_path: Path) -> Settings:
         srct_asianodds_url="https://srct.test/asian/{sid}",
         srct_overdown_url="https://srct.test/overdown/{sid}",
         srct_detail_url="https://srct.test/detail/{sid}cn.htm",
+        srct_fetch_legacy_detail=True,
         srct_analysis_url="https://srct.test/analysis/{sid}cn.htm",
         srct_stats_url="https://srct.test/shijian/{sid}.htm",
     )

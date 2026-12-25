@@ -279,6 +279,20 @@ def _jc_waiting_rows(store: CorpusStore, now: datetime) -> list[JcWaitingRow]:
     return waiting
 
 
+def _live_root(settings: Settings) -> str | None:
+    """Derive Source T live-host Referer origin even when legacy detail URL is empty."""
+    for candidate in (
+        settings.srct_detail_url,
+        settings.srct_stats_url,
+        settings.srct_odds_url,
+        settings.srct_day_url,
+    ):
+        found = re.match(r"https?://[^/]+", candidate or "")
+        if found is not None:
+            return found.group(0)
+    return None
+
+
 def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统计一路传参）
     store: CorpusStore,
     settings: Settings,
@@ -309,7 +323,7 @@ def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统
             "srct shift 补缺待命：{} 场等源T（bfdata_url 未配置）", len(waiting)
         )
         return []
-    live_root = re.match(r"https?://[^/]+", settings.srct_detail_url or "")
+    live_root = _live_root(settings)
     throttle(
         limiter,
         srct.REQUEST_WINDOW,
@@ -324,7 +338,7 @@ def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统
         params={"r": _CACHE_BUSTER},
         headers={
             "User-Agent": DESKTOP_UA,
-            **({"Referer": live_root.group(0) + "/"} if live_root else {}),
+            **({"Referer": f"{live_root}/"} if live_root else {}),
         },
         timeout=25.0,
     )
@@ -759,7 +773,7 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     # 入口清单（1 请求，闸门+预算内；raw 留档审计）。live 主机同站防爬：
     # 须带 r 缓存参数与 live 根 Referer（2026-09-26 实测缺则 200 空体）
     entry_key = f"{now.astimezone(BEIJING):%Y%m%d%H%M}"
-    live_root = re.match(r"https?://[^/]+", settings.srct_detail_url or "")
+    live_root = _live_root(settings)
     try:
         throttle(
             limiter,
@@ -775,7 +789,7 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
             params={"r": _CACHE_BUSTER},
             headers={
                 "User-Agent": DESKTOP_UA,
-                **({"Referer": live_root.group(0) + "/"} if live_root else {}),
+                **({"Referer": f"{live_root}/"} if live_root else {}),
             },
             timeout=20.0,
         )

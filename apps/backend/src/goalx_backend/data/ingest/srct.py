@@ -174,7 +174,9 @@ SPEC_ENDPOINTS: tuple[SpecEndpoint, ...] = (
 )
 
 
-def match_endpoint_datasets(depth: str = DEPTH_FULL) -> tuple[str, ...]:
+def match_endpoint_datasets(
+    depth: str = DEPTH_FULL, *, include_legacy_detail: bool = True
+) -> tuple[str, ...]:
     """该深度的每场端点数据集（注册表序；浅深只含 in_shallow 成员）。"""
     return tuple(
         spec.dataset
@@ -182,13 +184,18 @@ def match_endpoint_datasets(depth: str = DEPTH_FULL) -> tuple[str, ...]:
         if spec.status == "active"
         and not spec.per_day
         and (depth == DEPTH_FULL or spec.in_shallow)
+        and (include_legacy_detail or spec.dataset != DETAIL_DATASET)
     )
 
 
-def deep_endpoint_datasets() -> tuple[str, ...]:
+def deep_endpoint_datasets(*, include_legacy_detail: bool = True) -> tuple[str, ...]:
     """全深独占的每场端点（浅深跳过）：升深补抓判据与中断证据重放集。"""
     shallow = set(match_endpoint_datasets(DEPTH_SHALLOW))
-    return tuple(d for d in match_endpoint_datasets() if d not in shallow)
+    return tuple(
+        d
+        for d in match_endpoint_datasets(include_legacy_detail=include_legacy_detail)
+        if d not in shallow
+    )
 
 
 def retired_endpoint_datasets() -> tuple[str, ...]:
@@ -1547,10 +1554,20 @@ def _require_endpoints(
     settings: Settings, datasets: tuple[str, ...] | None = None
 ) -> None:
     """活跃端点的必配 settings 字段校验；datasets 限定只校验该子集（缺省=全部）。"""
+    allowed = (
+        {
+            DAY_DATASET,
+            *match_endpoint_datasets(
+                DEPTH_FULL, include_legacy_detail=settings.srct_fetch_legacy_detail
+            ),
+        }
+        if datasets is None
+        else set(datasets)
+    )
     required = [
         field
         for spec in SPEC_ENDPOINTS
-        if spec.status == "active" and (datasets is None or spec.dataset in datasets)
+        if spec.status == "active" and spec.dataset in allowed
         for field in _ENDPOINT_SETTINGS[spec.dataset]
     ]
     missing = [f"GOALX_{f.upper()}" for f in required if not getattr(settings, f)]
@@ -1647,15 +1664,15 @@ def _endpoint_specs(
     全深=全部 active 每场端点；浅深=仅 in_shallow 成员（老季两请求层）；
     retired 永不进；日页 per_day 不进（按日单独走 `_load_day_page`）。
     """
+    allowed = set(
+        match_endpoint_datasets(
+            depth, include_legacy_detail=settings.srct_fetch_legacy_detail
+        )
+    )
     specs: list[_EndpointSpec] = []
     for spec in SPEC_ENDPOINTS:
         wiring = _ENDPOINT_WIRING.get(spec.dataset)
-        if (
-            wiring is None
-            or spec.status != "active"
-            or spec.per_day
-            or (depth != DEPTH_FULL and not spec.in_shallow)
-        ):
+        if wiring is None or spec.dataset not in allowed:
             continue
         specs.append(
             _EndpointSpec(
