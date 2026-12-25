@@ -82,6 +82,7 @@ from goalx_backend.data import (
     decade_context,
     delay_survival,
     gold_repair,
+    identity_ledger,
     identity_repair,
     jc_hhad_gold,
     jc_menu,
@@ -3316,21 +3317,37 @@ def _cmd_cutover_recompute(
     """
     期末同输入隔离复算（quant-data-repair 票 06；只读）：成员与指纹逐键对平。
 
-    生产库以只读连接打开并钉 ``PRAGMA query_only``——复算全程零写入。
-    ``status`` 只在三层全对平、无漂移无降级无缺口时才是 matched；没有可复用重建
-    入口的层在 ``not_recomputed`` 具名，成员是否对平另看 ``members_matched``。
+    生产库以只读连接打开并钉 ``PRAGMA query_only``——复算全程对生产库零写入；
+    隔离重跑的临时文件（研究库备份、重训工件、成员清单 sidecar）落 ``--work-dir``
+    下的一次性子目录，用完即删。``status`` 只在各层全对平、无漂移无降级无缺口
+    时才是 matched；没真算的层在 ``not_recomputed`` 具名，成员是否对平另看
+    ``members_matched``。报告不带 ``--out`` 时落语料树
+    ``reports/batch5-observe/cutover-{截至日}.json``——结案门读的就是这一份。
+
+    回测/训练/漏斗估值/策略查询四层的成员取观测窗内（切换当日的次日起，从
+    语料树的日账推）；窗前的行只进 ``out_of_window`` 的参考分布，不比、不拦结案。
+    回测重跑期间整段时间持有语料桥（corpus.duckdb）的只读锁：DuckDB 单写锁，
+    持有期内写方开不了库——避开会写语料树的定拍（08:10 物化、08:40 gold 重建
+    等）再跑，否则那一拍会因锁让位/失败。
     settings/now 注入口只服务测试接缝。
     """
     resolved = settings if settings is not None else get_settings()
+    out_path = (
+        Path(args.out)
+        if args.out
+        else identity_ledger.cutover_report_path(resolved.corpus_root, args.through)
+    )
     conn = connect(resolved.db_path, readonly=True)
     conn.execute("PRAGMA query_only=ON")
     try:
         report = tasks.cutover_recompute_audit(
             conn,
             through_day=args.through,
-            out_path=Path(args.out) if args.out else None,
+            out_path=out_path,
             settings=resolved,
             now=now,
+            work_dir=Path(args.work_dir) if args.work_dir else None,
+            reference_rerun=args.reference_rerun,
         )
     finally:
         conn.close()
@@ -3340,7 +3357,11 @@ def _cmd_cutover_recompute(
         "status": payload["status"],
         "members_matched": payload["members_matched"],
         "layers": {
-            name: {key: layer[key] for key in ("matched", "mismatched", "unresolvable")}
+            name: {
+                key: layer[key]
+                for key in ("matched", "mismatched", "unresolvable", "drifted")
+                if key in layer
+            }
             for name, layer in payload["layers"].items()
         },
         "drifted_inputs": {
@@ -3348,6 +3369,10 @@ def _cmd_cutover_recompute(
         },
         "degraded_inputs": payload["degraded_inputs"],
         "not_recomputed": payload["not_recomputed"],
+        "report": str(out_path),
+        "window": payload["window"],
+        "out_of_window": payload["out_of_window"],
+        "details": payload["details"],
     }
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
@@ -4659,14 +4684,30 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help=" ".join(
             (
                 "期末同输入隔离复算(quant-data-repair 票 06;只读):",
-                "固定输入指纹,逐键对平身份/价格/决策成员",
+                "固定输入指纹,逐键对平身份/价格/决策/回测/训练/漏斗估值成员;",
+                "回测重跑期间持有语料桥只读锁(约十余分钟),避开写语料树的定拍",
             )
         ),
     )
     cutover.add_argument(
         "--through", required=True, help="截至日(YYYY-MM-DD;北京时须已结束)"
     )
-    cutover.add_argument("--out", help="完整报告落盘路径(JSON)")
+    cutover.add_argument(
+        "--out",
+        help="完整报告落盘路径(JSON);缺省落语料树 reports/batch5-observe/"
+        "cutover-{截至日}.json(结案门读这一份)",
+    )
+    cutover.add_argument(
+        "--reference-rerun",
+        action="store_true",
+        help="观测窗外的生产回测也整跑一次作参考(约占十余分钟语料桥只读锁;"
+        "结果只进 out_of_window 参考分布,不进判定)",
+    )
+    cutover.add_argument(
+        "--work-dir",
+        help="隔离重跑临时文件(研究库备份/重训工件/成员清单)的父目录;"
+        "缺省系统临时目录;用完即删",
+    )
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"
     )

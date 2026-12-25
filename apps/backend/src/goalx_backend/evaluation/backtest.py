@@ -53,7 +53,7 @@ import math
 import os
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -2145,6 +2145,7 @@ def run_backtest(
     *,
     label: str,
     fingerprint_conn: sqlite3.Connection | None = None,
+    members_root: Path | None = None,
 ) -> BacktestResult:
     """
     执行一次完整回测（run 维度隔离，同参数重跑产生新 run）。
@@ -2153,6 +2154,11 @@ def run_backtest(
     相同的 ``settle_fixed_bet`` 代码路径。数据面 = gold 快照：run params
     入档 gold 版本/构建戳/输入 digest 与成熟度基准日（gold 构建侧钉的
     口径，非 run 日）——重放差异由该组字段解释。
+
+    ``members_root``=折成员清单 sidecar 的落盘根（缺省=语料树根）。期末
+    隔离复算从语料树读 gold/silver 却不得往里写：同成员集的 sidecar 已在
+    树里时内容寻址会静默跳过，成员不同就会落进生产语料——所以重跑另指
+    一个根，读与写分开。只改 sidecar 落点，不动折账行。
 
     conn = 研究库连接（票 07② 人裁决①：backtest 表物理独立于运行面库，
     组合根注入；fingerprint_conn = 运行面库连接，供运行指纹 db 面描述
@@ -2233,6 +2239,8 @@ def run_backtest(
             [m.sid for m in matches],
         )
         fold_prov = _fold_provenance(store, params, gold_version, meta, label_facts)
+        if members_root is not None:
+            fold_prov = replace(fold_prov, root=members_root)
         for competition, comp_rows in by_comp.items():
             _walk_competition(
                 conn,

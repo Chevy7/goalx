@@ -177,6 +177,36 @@ def _run_calibration_probe(
     return stats
 
 
+@dataclass(frozen=True)
+class ProbeReplay:
+    """校准探针在锚时点的查询结果（只读重跑，不落注）。"""
+
+    candidates: int
+    excluded: dict[str, int]
+    picks: tuple[au.Pick, ...]
+
+
+def replay_calibration_probe(
+    conn: sqlite3.Connection,
+    *,
+    anchor_at: datetime,
+    params: AutoV2Params = AUTO_V2_PARAMS,
+) -> ProbeReplay:
+    """
+    以锚时点重跑校准探针的候选面与选票（只读；期末隔离复算用）。
+
+    走 :func:`_run_calibration_probe` 落注之前的那一段——同一候选查询
+    （``au.anchor_candidates``）、同一选票（``select_singles`` + had 保底槽），
+    不落注。成注与否是运行时刻的落注闸（官方性同比对、建注闸）决定的，不在
+    这一段里。
+    """
+    singles, _parlay_pool, excluded = au.anchor_candidates(
+        conn, anchor_at=anchor_at, params=params
+    )
+    picks = _with_had_slot(au.select_singles(singles, params), singles, params)
+    return ProbeReplay(len(singles), dict(excluded), tuple(picks))
+
+
 def _pool_stake_today(
     conn: sqlite3.Connection, source: str, business_date: str
 ) -> float:
