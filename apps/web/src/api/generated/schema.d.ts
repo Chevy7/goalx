@@ -2458,6 +2458,33 @@ export interface components {
          */
         Environment: "development" | "testing" | "production";
         /**
+         * EvIntervalView
+         * @description 不确定度收缩区间 [EV_lower, EV_upper]（Rule U2 双层语义色防火墙权威源）。
+         */
+        EvIntervalView: {
+            /** Selection */
+            selection: string;
+            /** Market Code */
+            market_code: string;
+            /** Ev Point */
+            ev_point: number;
+            /** Ev Lower */
+            ev_lower: number;
+            /** Ev Upper */
+            ev_upper: number;
+            /** Sigma P */
+            sigma_p: number;
+            /** Eligible */
+            eligible: boolean;
+            /**
+             * Adverse Selection Trap
+             * @default false
+             */
+            adverse_selection_trap: boolean;
+            /** Reject Reason */
+            reject_reason?: string | null;
+        };
+        /**
          * EvidenceMatchView
          * @description 彩池证据卡一行（一场）。
          *
@@ -2585,6 +2612,12 @@ export interface components {
             consensus?: components["schemas"]["ConsensusView"] | null;
             model?: components["schemas"]["ModelForecastView"] | null;
             had_quote?: components["schemas"]["HadQuoteStatus"] | null;
+            /** Timeline */
+            timeline?: components["schemas"]["MultiMarketTimelinePoint"][];
+            /** Timeline Anchors */
+            timeline_anchors?: components["schemas"]["TimelineAnchorEvent"][];
+            kernel_lab?: components["schemas"]["ScoreMatrixLabView"] | null;
+            half_npxg_card?: components["schemas"]["HalfNpxgCardView"];
         };
         /**
          * ForwardCoverage
@@ -2870,6 +2903,74 @@ export interface components {
             sources: string[];
         };
         /**
+         * HalfNpxgCardView
+         * @description 半场分拆真 npxG、红牌减员分钟与首发身价卡（诚实标注 pending_75m）。
+         */
+        HalfNpxgCardView: {
+            /** Home H1 Npxg */
+            home_h1_npxg?: number | null;
+            /** Home H2 Npxg */
+            home_h2_npxg?: number | null;
+            /** Away H1 Npxg */
+            away_h1_npxg?: number | null;
+            /** Away H2 Npxg */
+            away_h2_npxg?: number | null;
+            /**
+             * Home Red Minutes
+             * @default 0
+             */
+            home_red_minutes: number;
+            /**
+             * Away Red Minutes
+             * @default 0
+             */
+            away_red_minutes: number;
+            /** Lineup Value Drop Pct */
+            lineup_value_drop_pct?: number | null;
+            /**
+             * Lineup Status
+             * @default pending_75m
+             * @enum {string}
+             */
+            lineup_status: "confirmed" | "expected" | "pending_75m";
+            /** Home Lineup */
+            home_lineup?: components["schemas"]["LineupPlayerView"][];
+            /** Away Lineup */
+            away_lineup?: components["schemas"]["LineupPlayerView"][];
+            /** Injuries */
+            injuries?: string[];
+            /** Weather Summary */
+            weather_summary?: string | null;
+        };
+        /**
+         * HhadCrossLineView
+         * @description 竞彩固定整数让球线（HHAD）与尖锐连续亚盘跨线视图（Ticket 16 / U2）。
+         */
+        HhadCrossLineView: {
+            /** Goal Line */
+            goal_line: number;
+            jc_odds: components["schemas"]["SelectionTriple"];
+            /** Sharp Ah Line */
+            sharp_ah_line?: number | null;
+            /** Sharp Anchor Tier */
+            sharp_anchor_tier?: string | null;
+            /**
+             * Cross Line Window
+             * @default false
+             */
+            cross_line_window: boolean;
+            /** Best Selection */
+            best_selection?: string | null;
+            /** P Point */
+            p_point?: number | null;
+            /** Sigma P */
+            sigma_p?: number | null;
+            /** Ev Lower */
+            ev_lower?: number | null;
+            /** Ev Upper */
+            ev_upper?: number | null;
+        };
+        /**
          * IdentityLedgerDayView
          * @description Single Beijing calendar day summary inside the identity daily ledger window.
          */
@@ -2953,6 +3054,23 @@ export interface components {
             avg_sources: number | null;
         };
         /**
+         * KernelWaterfallStep
+         * @description 定价核对数强度瀑布拆解单步。
+         */
+        KernelWaterfallStep: {
+            /** Label */
+            label: string;
+            /** Delta S */
+            delta_s: number;
+            /** Delta Tau */
+            delta_tau: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "prior" | "fundamental" | "lineup_weather" | "total";
+        };
+        /**
          * LegPayload
          * @description 一腿输入（市场/选项按 markets 闭集拒收，审计批B #7）。
          */
@@ -2967,6 +3085,23 @@ export interface components {
             locked_odds: number;
             /** Goal Line */
             goal_line?: number | null;
+        };
+        /**
+         * LineupPlayerView
+         * @description 首发/替补球员身价与位置项。
+         */
+        LineupPlayerView: {
+            /** Name */
+            name: string;
+            /** Expected Value Eur */
+            expected_value_eur?: number | null;
+            /** Position */
+            position?: string | null;
+            /**
+             * Is Starter
+             * @default true
+             */
+            is_starter: boolean;
         };
         /**
          * M3ProtocolReport
@@ -3083,6 +3218,22 @@ export interface components {
             coverage: components["schemas"]["CoverageRowView"];
             /** Rows */
             rows: components["schemas"]["MarketRowView"][];
+        };
+        /**
+         * MultiMarketTimelinePoint
+         * @description 单场深研室多市场去水隐含概率时序点（Ticket 16 / U3）。
+         */
+        MultiMarketTimelinePoint: {
+            /** Captured At */
+            captured_at: string;
+            /** Pinnacle Prob */
+            pinnacle_prob?: number | null;
+            /** Crown Prob */
+            crown_prob?: number | null;
+            /** Jc Prob */
+            jc_prob?: number | null;
+            /** Sharp Ah Line */
+            sharp_ah_line?: number | null;
         };
         /**
          * NoCandidateAttribution
@@ -3748,6 +3899,37 @@ export interface components {
             items: components["schemas"]["ReviewQueueItemView"][];
         };
         /**
+         * ScoreMatrixLabView
+         * @description 单场深研室 7×7 ScoreMatrix、Skellam 净胜球分布与瀑布拆解视图。
+         */
+        ScoreMatrixLabView: {
+            /** Lam Home */
+            lam_home: number;
+            /** Lam Away */
+            lam_away: number;
+            /** Rho */
+            rho: number;
+            /** Alpha Ht */
+            alpha_ht: number;
+            /**
+             * Ht Source
+             * @enum {string}
+             */
+            ht_source: "market" | "prior";
+            /** Sigma P */
+            sigma_p: number;
+            /** Grid 7X7 */
+            grid_7x7: number[][];
+            /** Skellam Margins */
+            skellam_margins: {
+                [key: string]: number;
+            };
+            /** Hhad Goal Line */
+            hhad_goal_line?: number | null;
+            /** Waterfall */
+            waterfall?: components["schemas"]["KernelWaterfallStep"][];
+        };
+        /**
          * SelectionTriple
          * @description 主/平/客三元组（赔率、概率或 EV）。
          */
@@ -4079,6 +4261,21 @@ export interface components {
             dm_p_reported?: number | null;
         };
         /**
+         * TimelineAnchorEvent
+         * @description 多市场时序图垂直事件锚点（-75m 官方首发 / SaleStop / 伤停）。
+         */
+        TimelineAnchorEvent: {
+            /** At */
+            at: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "lineup_75m" | "salestop" | "injury_alert";
+        };
+        /**
          * TodayFixtureView
          * @description 场次列表页一行：竞彩 vs 欧洲共识对照（票 22/36；票 wb-01 加业务日）。
          */
@@ -4117,6 +4314,22 @@ export interface components {
             flags?: string[];
             had_quote?: components["schemas"]["HadQuoteStatus"] | null;
             stale_line?: components["schemas"]["StaleLineView"] | null;
+            hhad_cross_line?: components["schemas"]["HhadCrossLineView"] | null;
+            ev_interval?: components["schemas"]["EvIntervalView"] | null;
+            /** Trajectory 24H */
+            trajectory_24h?: components["schemas"]["TrajectoryPointView"][];
+            /** Lineup Value Drop Pct */
+            lineup_value_drop_pct?: number | null;
+            /**
+             * Lineup Confirmed
+             * @default false
+             */
+            lineup_confirmed: boolean;
+            /**
+             * Adverse Selection Trap
+             * @default false
+             */
+            adverse_selection_trap: boolean;
         };
         /**
          * TrackTripleView
@@ -4142,6 +4355,18 @@ export interface components {
              * @default false
              */
             analyst: boolean;
+        };
+        /**
+         * TrajectoryPointView
+         * @description 24h 双线火花线单点（尖锐锚 vs 竞彩隐含概率）。
+         */
+        TrajectoryPointView: {
+            /** T */
+            t: string;
+            /** Sharp Prob */
+            sharp_prob?: number | null;
+            /** Jc Prob */
+            jc_prob?: number | null;
         };
         /** ValidationError */
         ValidationError: {

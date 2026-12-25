@@ -3,6 +3,8 @@ import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { fetchBankroll, fetchTodayFixtures, type TodayFixture } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { DualTrajectorySpark } from "../components/data/dual-trajectory-spark";
+import { EvIntervalBar, isQualifiedPositiveEv } from "../components/data/ev-interval-bar";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
@@ -60,11 +62,13 @@ function dayTabs(fixtures: TodayFixture[], now: number): string[] {
 	return [...tabs].sort();
 }
 
-function EvSpan({ value }: { value: number | null | undefined }) {
+function EvSpan({ value, allowProfit }: { value: number | null | undefined; allowProfit: boolean }) {
 	if (value === null || value === undefined) {
 		return <span className="mr-1.5 text-muted-foreground">—</span>;
 	}
-	return <span className={`mr-1.5 ${evClass(value)}`}>{evText(value)}</span>;
+	// Rule U2 双层语义色防火墙：未过资格或 EV_lower ≤ 0 绝不亮 --profit
+	const cls = value > 0.002 && !allowProfit ? "text-muted-foreground" : evClass(value);
+	return <span className={`mr-1.5 ${cls}`}>{evText(value)}</span>;
 }
 
 export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) {
@@ -247,6 +251,9 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 													<TableHead>
 														<GlossaryTerm id="ev">EV H/D/A</GlossaryTerm>
 													</TableHead>
+													<TableHead>HHAD 跨线</TableHead>
+													<TableHead>EV_lower 区间</TableHead>
+													<TableHead>24h 轨迹</TableHead>
 													<TableHead className="text-center">
 														<GlossaryTerm id="books">books</GlossaryTerm>
 													</TableHead>
@@ -254,7 +261,10 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 											</TableHeader>
 											<TableBody>
 												{dayFixtures.map((fixture) => {
-													const canPick = isPickable(fixture, now);
+													const isTrap = fixture.adverse_selection_trap === true;
+													const canPick = isPickable(fixture, now) && !isTrap;
+													const hhad = fixture.hhad_cross_line;
+													const evInt = fixture.ev_interval;
 													const cd = kickoffInfo(fixture.kickoff_utc, now);
 													const jcAgeRow = minutesAgo(fixture.jc_updated_at, now);
 													return (
@@ -321,8 +331,30 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	{fixture.home_team} vs {fixture.away_team}
 																</Link>
 															</TableCell>
-															<TableCell>
-																<EligibilityBadge quote={fixture.had_quote} />
+															<TableCell className="whitespace-nowrap">
+																<div className="flex flex-col gap-1">
+																	<EligibilityBadge quote={fixture.had_quote} />
+																	{isTrap ? (
+																		<span
+																			data-testid={`adverse-trap-${fixture.fixture_id}`}
+																			className="w-fit rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-warning"
+																		>
+																			逆向保护拒单
+																		</span>
+																	) : null}
+																	{fixture.lineup_confirmed ? (
+																		<span
+																			data-testid={`lineup-badge-${fixture.fixture_id}`}
+																			className="w-fit rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground"
+																		>
+																			已出首发
+																			{fixture.lineup_value_drop_pct !== null &&
+																			fixture.lineup_value_drop_pct !== undefined
+																				? ` ${fixture.lineup_value_drop_pct.toFixed(0)}%`
+																				: ""}
+																		</span>
+																	) : null}
+																</div>
 															</TableCell>
 															<TableCell>
 																<span className="flex gap-1">
@@ -349,8 +381,59 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 															</TableCell>
 															<TableCell className={`${TABULAR_NUMS} whitespace-nowrap`} data-testid="ev-cell">
 																{fixture.ev
-																	? SELECTIONS.map((sel) => <EvSpan key={sel} value={fixture.ev?.[sel]} />)
+																	? SELECTIONS.map((sel) => (
+																			<EvSpan
+																				key={sel}
+																				value={fixture.ev?.[sel]}
+																				allowProfit={
+																					isQualifiedPositiveEv({
+																						eligible: canPick && !isTrap && evInt?.eligible === true,
+																						evLower: evInt?.ev_lower ?? -1,
+																						adverseSelectionTrap: isTrap || evInt?.adverse_selection_trap === true,
+																					}) && sel === evInt?.selection
+																				}
+																			/>
+																		))
 																	: "—"}
+															</TableCell>
+															<TableCell
+																className={`${TABULAR_NUMS} whitespace-nowrap text-xs`}
+																data-testid={`hhad-cell-${fixture.fixture_id}`}
+															>
+																{hhad ? (
+																	<div className="flex flex-col gap-0.5">
+																		<span>
+																			线 {hhad.goal_line > 0 ? `+${hhad.goal_line}` : hhad.goal_line}
+																			{hhad.sharp_ah_line !== null && hhad.sharp_ah_line !== undefined
+																				? ` vs ${hhad.sharp_ah_line > 0 ? `+${hhad.sharp_ah_line}` : hhad.sharp_ah_line}`
+																				: ""}
+																		</span>
+																		{hhad.cross_line_window ? (
+																			<span className="w-fit rounded bg-warning/15 px-1 text-[10px] font-medium text-warning">
+																				HHAD 跨线
+																			</span>
+																		) : null}
+																	</div>
+																) : (
+																	<span className="text-muted-foreground">—</span>
+																)}
+															</TableCell>
+															<TableCell data-testid={`ev-interval-cell-${fixture.fixture_id}`}>
+																{evInt ? (
+																	<EvIntervalBar
+																		compact
+																		evPoint={evInt.ev_point}
+																		evLower={evInt.ev_lower}
+																		evUpper={evInt.ev_upper}
+																		eligible={evInt.eligible}
+																		adverseSelectionTrap={evInt.adverse_selection_trap}
+																	/>
+																) : (
+																	<span className="text-xs text-muted-foreground">—</span>
+																)}
+															</TableCell>
+															<TableCell>
+																<DualTrajectorySpark points={fixture.trajectory_24h ?? []} />
 															</TableCell>
 															<TableCell className={`${TABULAR_NUMS} text-center`}>
 																{fixture.books ? (

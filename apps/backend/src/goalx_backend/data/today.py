@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import sqlite3
 from datetime import date, timedelta
 from typing import Literal
@@ -75,6 +77,43 @@ class StaleLineView(BaseModel):
     sharp_ref: str | None = None
 
 
+class HhadCrossLineView(BaseModel):
+    """竞彩固定整数让球线（HHAD）与尖锐连续亚盘跨线视图（Ticket 16 / U2）。"""
+
+    goal_line: float
+    jc_odds: SelectionTriple
+    sharp_ah_line: float | None = None
+    sharp_anchor_tier: str | None = None
+    cross_line_window: bool = False
+    best_selection: str | None = None
+    p_point: float | None = None
+    sigma_p: float | None = None
+    ev_lower: float | None = None
+    ev_upper: float | None = None
+
+
+class TrajectoryPointView(BaseModel):
+    """24h 双线火花线单点（尖锐锚 vs 竞彩隐含概率）。"""
+
+    t: str
+    sharp_prob: float | None = None
+    jc_prob: float | None = None
+
+
+class EvIntervalView(BaseModel):
+    """不确定度收缩区间 [EV_lower, EV_upper]（Rule U2 双层语义色防火墙权威源）。"""
+
+    selection: str
+    market_code: str
+    ev_point: float
+    ev_lower: float
+    ev_upper: float
+    sigma_p: float
+    eligible: bool
+    adverse_selection_trap: bool = False
+    reject_reason: str | None = None
+
+
 class TodayFixtureView(BaseModel):
     """场次列表页一行：竞彩 vs 欧洲共识对照（票 22/36；票 wb-01 加业务日）。"""
 
@@ -96,6 +135,12 @@ class TodayFixtureView(BaseModel):
     flags: list[str] = Field(default_factory=list)
     had_quote: HadQuoteStatus | None = None
     stale_line: StaleLineView | None = None
+    hhad_cross_line: HhadCrossLineView | None = None
+    ev_interval: EvIntervalView | None = None
+    trajectory_24h: list[TrajectoryPointView] = Field(default_factory=list)
+    lineup_value_drop_pct: float | None = None
+    lineup_confirmed: bool = False
+    adverse_selection_trap: bool = False
 
 
 def business_dates_from(start: str, days: int) -> list[str]:
@@ -142,7 +187,13 @@ def build_today_view(
     rows: list[TodayFixtureView] = []
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
-        jc = fx_store.latest_odds_by_selection(conn, fixture_id, "had", "sporttery")
+        jc = (
+            fx_store.latest_odds_by_selection_asof(
+                conn, fixture_id, "had", "sporttery", moment
+            )
+            if as_of is not None
+            else fx_store.latest_odds_by_selection(conn, fixture_id, "had", "sporttery")
+        )
         sid = sid_by_fixture[fixture_id]
         eu_rows = prefetched.get(sid) if sid is not None else None
         books = quote_evidence.eu_book_odds(
@@ -232,8 +283,196 @@ def build_today_view(
         # （前端与 few_books 合并为一个显示位；阈值待人追认，见 odds_math）。
         if view.books and om.consensus_low_confidence(view.books):
             view.flags.append(LOW_CONFIDENCE_FLAG)
+        _attach_desk_quant_views(conn, view, jc, moment)
         rows.append(view)
     return rows
+
+
+_DESK_K_CONSERVATIVE = 1.5
+_ADVERSE_DRIFT_THRESHOLD = 0.03
+_ADVERSE_STALE_MINUTES = 15
+_SPARK_MAX_POINTS = 16
+
+
+def downsample_evenly[T](items: list[T], max_points: int) -> list[T]:
+    """按均匀步长下采样，保留首尾两端（避免截断丢失早期窗口）。"""
+    n = len(items)
+    if max_points <= 0 or n <= max_points:
+        return items
+    if max_points == 1:
+        return [items[-1]]
+    return [items[round(i * (n - 1) / (max_points - 1))] for i in range(max_points)]
+
+
+def _parse_finite_float(raw: object) -> float | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    if isinstance(raw, str):
+        try:
+            val = float(raw)
+        except ValueError:
+            return None
+        return val if math.isfinite(val) else None
+    return None
+
+
+def extract_goal_line(ev_rows: dict[str, sqlite3.Row]) -> float | None:
+    """
+    从 sporttery ``hhad`` 证据行的 ``meta`` 提取一致的有限数值 ``goal_line``。
+
+    若各选项处于不同让球线（部分刷新撕裂态）， fail-closed 返回 ``None``。
+    """
+    lines: set[float] = set()
+    for row in ev_rows.values():
+        raw_meta = row["meta"]
+        if not raw_meta:
+            continue
+        try:
+            meta = json.loads(str(raw_meta))
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        for key in ("goal_line", "goalLine"):
+            parsed = _parse_finite_float(meta.get(key))
+            if parsed is not None:
+                lines.add(parsed)
+                break
+    return next(iter(lines)) if len(lines) == 1 else None
+
+
+def _estimate_sigma(view: TodayFixtureView) -> float:
+    base = 0.014 if view.books >= 4 else 0.028  # noqa: PLR2004
+    eu_age_s = view.had_quote.eu_age_seconds if view.had_quote is not None else None
+    age_add = (
+        min(0.03, max(0.0, eu_age_s) / 3600.0 * 0.008)
+        if eu_age_s is not None
+        else 0.005
+    )
+    return round(min(0.15, base + age_add), 4)
+
+
+def _build_ev_interval(
+    view: TodayFixtureView, jc: dict[str, tuple[float, str]]
+) -> EvIntervalView | None:
+    if view.eu_prob is None or view.ev is None:
+        return None
+    sigma_p = _estimate_sigma(view)
+    scored: list[tuple[float, str, float, float, float]] = []
+    for s in SELECTIONS:
+        ev_pt = getattr(view.ev, s)
+        p_pt = getattr(view.eu_prob, s)
+        if ev_pt is None or p_pt is None or s not in jc or jc[s][0] <= 1.0:
+            continue
+        odds = float(jc[s][0])
+        p_cons = max(0.0, float(p_pt) - _DESK_K_CONSERVATIVE * sigma_p)
+        p_up = min(1.0, float(p_pt) + _DESK_K_CONSERVATIVE * sigma_p)
+        ev_lo = p_cons * odds - 1.0
+        ev_hi = p_up * odds - 1.0
+        scored.append((ev_lo, s, float(ev_pt), ev_lo, ev_hi))
+    if not scored:
+        return None
+    # 按保守下界 EV_lower 最大选取头条选项（Rule U2 / Spec §03）
+    _, best_sel, ev_pt, ev_lo, ev_hi = max(scored, key=lambda it: it[0])
+    stale = view.stale_line
+    trap = (
+        stale is not None
+        and stale.drift_selection == best_sel
+        and stale.drift is not None
+        and stale.drift <= -_ADVERSE_DRIFT_THRESHOLD
+        and stale.minutes_since_move >= _ADVERSE_STALE_MINUTES
+    )
+    eligible = (
+        view.had_quote is not None
+        and view.had_quote.status == "valid"
+        and view.had_quote.sale_state == "on_sale"
+        and not trap
+    )
+    reason = (
+        "adverse_selection_stale_trap"
+        if trap
+        else (
+            view.had_quote.reasons[0]
+            if view.had_quote is not None and view.had_quote.reasons
+            else None
+        )
+    )
+    return EvIntervalView(
+        selection=best_sel,
+        market_code="had",
+        ev_point=round(ev_pt, 4),
+        ev_lower=round(ev_lo, 4),
+        ev_upper=round(ev_hi, 4),
+        sigma_p=sigma_p,
+        eligible=eligible,
+        adverse_selection_trap=trap,
+        reject_reason=reason,
+    )
+
+
+def _build_trajectory_24h(
+    conn: sqlite3.Connection, view: TodayFixtureView, moment: str
+) -> list[TrajectoryPointView]:
+    history = fx_store.odds_history(conn, view.fixture_id, "had", source="sporttery")
+    if not history:
+        return []
+    moment_dt = fx_store.kickoff_to_utc(moment)
+    if moment_dt is None:
+        return []
+    moment_ts = moment_dt.timestamp()
+    cutoff_ts = moment_ts - 86_400.0
+    points: list[TrajectoryPointView] = []
+    for row in history:
+        if str(row["selection_code"]) != "h":
+            continue
+        odds_val = float(row["odds"])
+        if not math.isfinite(odds_val) or odds_val <= 1.0:
+            continue
+        obs_str = str(row["observed_at"] or row["captured_at"])
+        obs_dt = fx_store.kickoff_to_utc(obs_str)
+        if obs_dt is None:
+            continue
+        ts = obs_dt.timestamp()
+        # 严守 PIT（ts <= moment_ts）；历史点绝不平铺当前 sharp_prob 伪造直线
+        if cutoff_ts <= ts <= moment_ts:
+            points.append(
+                TrajectoryPointView(
+                    t=obs_str, sharp_prob=None, jc_prob=round(1.0 / odds_val, 4)
+                )
+            )
+    return downsample_evenly(points, _SPARK_MAX_POINTS)
+
+
+def _attach_desk_quant_views(
+    conn: sqlite3.Connection,
+    view: TodayFixtureView,
+    jc: dict[str, tuple[float, str]],
+    moment: str,
+) -> None:
+    hhad_ev = fx_store.latest_odds_evidence_asof(
+        conn, view.fixture_id, "hhad", moment, source="sporttery"
+    )
+    goal_line = extract_goal_line(hhad_ev)
+    if hhad_ev and goal_line is not None:
+        hhad_odds = SelectionTriple(
+            **{
+                s: float(hhad_ev[s]["odds"]) if s in hhad_ev else None
+                for s in SELECTIONS
+            }
+        )
+        view.hhad_cross_line = HhadCrossLineView(
+            goal_line=goal_line,
+            jc_odds=hhad_odds,
+            cross_line_window=False,
+        )
+    ev_interval = _build_ev_interval(view, jc)
+    if ev_interval is not None:
+        view.ev_interval = ev_interval
+        view.adverse_selection_trap = ev_interval.adverse_selection_trap
+    view.trajectory_24h = _build_trajectory_24h(conn, view, moment)
 
 
 def board_coverage(conn: sqlite3.Connection, business_date: str) -> tuple[int, int]:

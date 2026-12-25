@@ -3,10 +3,21 @@ import { RouterProvider } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { fixtureEvidenceFixture, researchFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
 import { router } from "../router";
+
+const chartMock = { setOption: vi.fn(), dispose: vi.fn(), resize: vi.fn() };
+const initMock = vi.fn(() => chartMock);
+vi.mock("echarts/core", () => ({
+	init: () => initMock(),
+	use: vi.fn(),
+}));
+beforeEach(() => {
+	initMock.mockClear();
+	chartMock.setOption.mockClear();
+});
 
 /**
  * 票 wb-02 研究页测试：逐书赔率明细（偏差高亮/缺向占位/书名剥前缀）、
@@ -418,4 +429,64 @@ test("research books prefer dictionary name, fall back to cid (票 13)", async (
 	expect(within(books).queryByText("srct:1x2:281")).not.toBeInTheDocument();
 	// 悬浮 title 保留原始 source 串（可追溯 cid ↔ 书商名）
 	expect(within(books).getByText("Pinnacle").closest("td")).toHaveAttribute("title", "srct:1x2:104");
+});
+
+test("Ticket 16：五联量化终端渲染时序图窗口切换、ScoreMatrix 与首发身价状态", async () => {
+	const user = userEvent.setup();
+	server.use(
+		http.get("*/api/v1/fixtures/:id/research", () =>
+			HttpResponse.json({
+				...researchFixture,
+				timeline: [
+					{ captured_at: "2026-12-26T08:00:00Z", pinnacle_prob: 0.55, crown_prob: 0.54, jc_prob: 0.5 },
+					{ captured_at: "2026-12-26T12:00:00Z", pinnacle_prob: 0.59, crown_prob: 0.57, jc_prob: 0.52 },
+				],
+				timeline_anchors: [
+					{ at: "2026-12-26T11:45:00Z", label: "-75m 官方首发", kind: "lineup_75m" },
+					{ at: "2026-12-26T13:55:00Z", label: "SaleStop 停售锚", kind: "salestop" },
+				],
+				kernel_lab: {
+					lam_home: 1.85,
+					lam_away: 0.95,
+					rho: -0.05,
+					alpha_ht: 0.44,
+					ht_source: "market",
+					sigma_p: 0.014,
+					hhad_goal_line: -1,
+					grid_7x7: Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => 0.02)),
+					skellam_margins: {
+						"-4": 0.01,
+						"-3": 0.02,
+						"-2": 0.05,
+						"-1": 0.12,
+						"0": 0.22,
+						"1": 0.24,
+						"2": 0.18,
+						"3": 0.1,
+						"4": 0.06,
+					},
+					waterfall: [{ label: "市场先验", delta_s: 0.9, delta_tau: 2.8, kind: "prior" }],
+				},
+				half_npxg_card: {
+					home_h1_npxg: 0.95,
+					home_h2_npxg: 1.15,
+					away_h1_npxg: 0.4,
+					away_h2_npxg: 0.55,
+					home_red_minutes: 0,
+					away_red_minutes: 25,
+					lineup_status: "confirmed",
+					injuries: ["萨卡（腿筋）"],
+					weather_summary: "晴 12°C",
+				},
+			}),
+		),
+	);
+	await renderAt("/fixtures/1");
+	expect(await screen.findByTestId("research-panel-timeline")).toBeInTheDocument();
+	await user.click(screen.getByTestId("timeline-window-2h"));
+	expect(screen.getByTestId("timeline-window-2h")).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByTestId("research-panel-matrix")).toBeInTheDocument();
+	expect(screen.getByTestId("lineup-status-badge")).toHaveTextContent("官方首发已确认");
+	expect(screen.getByTestId("research-panel-lineup")).toHaveTextContent("萨卡（腿筋）");
+	expect(screen.getByTestId("research-panel-lineup")).toHaveTextContent("晴 12°C");
 });
