@@ -90,7 +90,7 @@ required-version = ">=0.6.0"
 line-length = 88
 target-version = "py313"
 
-src = ["apps/backend/src", "apps/backend/tests"]
+src = ["apps/backend/src", "apps/backend/tests", "tooling"]
 
 exclude = [
     # docs/ 下的 .py 是转正的历史研究证据（prototype），非产品代码
@@ -217,10 +217,10 @@ max-complexity = 10
 [tool.ty.environment]
 python-version = "3.13"
 python-platform = "all"
-extra-paths = ["apps/backend/src"]
+extra-paths = ["apps/backend/src", "."]
 
 [tool.ty.src]
-include = ["apps/backend/src"]
+include = ["apps/backend/src", "tooling/agent_harness"]
 exclude = [
     "**/__pycache__",
     "**/node_modules",

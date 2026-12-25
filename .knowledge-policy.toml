@@ -1,0 +1,25 @@
+schema_version = 1
+
+# Exact machine-input and active-doc sentinels validated by `task harness-validate`.
+machine_inputs = [
+  "contracts/openapi/v1.json",
+  "apps/web/PRODUCT.md",
+  "apps/web/DESIGN.md",
+  "tach.toml",
+]
+
+active_docs = [
+  "README.md",
+  "AGENTS.md",
+  "CONTEXT.md",
+  "docs/README.md",
+  "docs/ARCHITECTURE.md",
+  "docs/RUNBOOK.md",
+  "docs/USER-GUIDE.md",
+  "docs/data-flow.md",
+  "docs/db-and-domains.md",
+  "docs/github-main-protection.md",
+  "docs/agents/domain.md",
+  "docs/agents/issue-tracker.md",
+  "docs/agents/triage-labels.md",
+]

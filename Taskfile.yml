@@ -206,9 +206,43 @@ tasks:
       - task: web-arch
       - task: web-coverage
 
-  check:
-    desc: Full local gate (what CI enforces, minus the CI-only security workflow)
+  harness-validate:
+    desc: Validate knowledge policy, domain skills, markdown links/anchors, and harness LOC cap
+    preconditions:
+      - sh: 'test -f "{{.VENV_PYTHON}}"'
+        msg: Python environment is missing; run task python-install explicitly.
     cmds:
+      - uv run --no-sync python -m tooling.agent_harness.validate {{.CLI_ARGS}}
+
+  harness-test:
+    desc: Run GoalX Agent Harness unit tests
+    preconditions:
+      - sh: 'test -f "{{.VENV_PYTHON}}"'
+        msg: Python environment is missing; run task python-install explicitly.
+    cmds:
+      - uv run --no-sync pytest tooling/agent_harness/tests -q --no-cov {{.CLI_ARGS}}
+
+  check-changed:
+    desc: Monotonic obligation composition and scoped tests for changed paths
+    preconditions:
+      - sh: 'test -f "{{.VENV_PYTHON}}"'
+        msg: Python environment is missing; run task python-install explicitly.
+    cmds:
+      - uv run --no-sync python -m tooling.agent_harness.runner check-changed {{.CLI_ARGS}}
+
+  verify-push:
+    desc: Fail-closed pre-push verification across changed obligations
+    preconditions:
+      - sh: 'test -f "{{.VENV_PYTHON}}"'
+        msg: Python environment is missing; run task python-install explicitly.
+    cmds:
+      - uv run --no-sync python -m tooling.agent_harness.runner verify-push {{.CLI_ARGS}}
+
+  check:
+    desc: Full local gate (what CI and Deep CI enforce, minus CI-only security workflow)
+    cmds:
+      - task: harness-validate
+      - task: harness-test
       - task: check-backend
       - task: check-web
       - task: check-contract

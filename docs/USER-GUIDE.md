@@ -3,50 +3,24 @@
 > 面向**使用者**（非开发者）的操作手册：怎么用这套系统看比赛、构票、锁纸面注、复盘。
 > 运维视角（进程/调度/数据源/备份）见 [RUNBOOK](RUNBOOK.md)；术语词典见
 > [plans/goalx-quant/glossary.md](plans/goalx-quant/glossary.md)（正式版）与页面 `/glossary`。
-> 截图拍摄于 **2026-11-06**（对真实在售场次数据页拍摄；界面随版本演进，UI 变更后由
-> `task web-guide-shots` 一条命令重拍）。
+> 历史截图已按 `D-8.2` 知识生命周期治理移出当前工作树（可在 Git 历史 `git show 3f320e7b:docs/user-guide/<name>.png` 查阅，或运行 `task web-guide-shots` 重拍）。
 
 ## 1. 全链操作路径
 
 一句话流程：**总览发现问题 → 场次/研究页理解依据 → 构票 → 投注页确认 → 锁定 → 历史/验证复盘**。
 
-![总览页](user-guide/overview.png)
-
 1. **总览页 `/`（分诊台）**：今天有哪些场、哪些值得看、资金快照。没有候选时看 §5 的归因，先弄清"为什么是 0"。
 2. **场次页 `/fixtures`**（今天起 3 天）→ 点进**单场研究页**：
-
-![场次页](user-guide/fixtures.png)
-
-![场次研究页](user-guide/research.png)
 
    研究页是一场一档的证据面：竞彩三向价、多书报价（书商名直显，无名书回退编号）、我方模型概率、EV、**资格判定徽章**（可投/拒绝/证据未知+原因）、情报与三轨预测。判断一笔值不值，先在这里看两件事——*模型概率与市场共识差多少*、*报价证据是否新鲜*。
 3. **构票**（三个入口，V1 均为纸面）：
    - 胜平负 `/markets/had`：EV×置信排序，单关为主；
-
-![胜平负玩法页](user-guide/markets-had.png)
-
    - 进球 `/markets/goals`：比分矩阵推导的总进球/比分；
-
-![进球玩法页](user-guide/markets-goals.png)
-
    - 彩池 `/markets/pool`（14场/任9）与 `/markets/pool4`（四场进球）：**研究构票**，见 §2 边界。
-
-![彩池页](user-guide/markets-pool.png)
-
-![四场进球页](user-guide/markets-pool4.png)
 
    支持的票型：**HAD 单关**、**两笔独立单关**（singles，预期按 EV×注额 线性合计）、**一注 2 串 1**（parlay，联合 EV = Π(1+EV)−1，全中才赢）。票型选择显式、默认记忆上次。
 4. **投注页 `/bets` 确认与锁定**：篮内预览（口径与提交一致）→ 提交 → 建议落库。提交瞬间服务器按锁定时点冻结双口径概率与 EV 快照（共识口径/模型口径分开存、分开读）。
-
-![投注页](user-guide/bets.png)
-
 5. **赛后**：赛果自动同步（也可"立即同步"兜底）→ 结算批跑（23:30 自动）→ **历史页 `/history`** 看每注结算与盈亏、**验证页 `/validation`** 看前瞻 skill/CLV/复核三条件进度。
-
-![历史页](user-guide/history.png)
-
-![验证页](user-guide/validation.png)
-
-![资金页](user-guide/bankroll.png)
 
    live 真金回录 = 赛前建建议 + 赛后**人工**回录票据，系统不开任何自动真实执行。
 
@@ -79,8 +53,6 @@
 ## 4. 指标判读入门
 
 完整口径以 [glossary 正式版](plans/goalx-quant/glossary.md) 与页面词典 tooltip 为准；本节给判读方向与数字实例。
-
-![词典页](user-guide/glossary.jpg)
 
 | 指标 | 一句话判读 | 数字实例 |
 | --- | --- | --- |
