@@ -128,7 +128,7 @@ test("default snapshot: todo rules ①③ fire, four cards render, validation li
 	await renderAt("/");
 
 	// 默认 mock：建议 #1（腿→fixture 1，开赛 +2.5h）与 #3（腿→fixture 2，开赛 +1.5h）
-	const todos = await screen.findByTestId("overview-todos");
+	const todos = await screen.findByTestId("overview-todos", undefined, { timeout: 5000 });
 	const unlocked = within(todos).getByTestId("todo-unlocked");
 	expect(unlocked).toHaveTextContent("未锁定建议 2 条");
 	// 最早开赛 = fixture 2（+1.5h <2h）→ 琥珀紧迫倒计时；动作去场次

@@ -15,6 +15,7 @@ from goalx_backend.api import bets as bets_api
 from goalx_backend.api import evidence as evidence_api
 from goalx_backend.api import fixtures as fixtures_api
 from goalx_backend.api import markets as markets_api
+from goalx_backend.api import ops as ops_api
 from goalx_backend.api import pool as pool_api
 from goalx_backend.api import results as results_api
 from goalx_backend.api import validation as validation_api
@@ -135,6 +136,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "name": "evidence",
                 "description": "LLM 线证据面：证据卡/证据链/复核队列/盲评(M3, 票 14)。",
             },
+            {
+                "name": "ops",
+                "description": (
+                    "语料与身份哨兵台、锚点覆盖矩阵、身份日账与"
+                    " append-only 人工裁决账。"
+                ),
+            },
         ],
     )
     app.state.settings = resolved
@@ -213,6 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(results_api.router)
     app.include_router(validation_api.router)
     app.include_router(evidence_api.router)
+    app.include_router(ops_api.router)
     return app
 
 

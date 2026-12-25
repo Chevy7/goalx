@@ -383,6 +383,8 @@ def latest_week_face(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     （--iso-week 指定历史周重算）不把晨检面滚回旧周（correctness：最新
     行≠最新周，id 序会被回填行顶替）。
     """
+    if not db_mod.table_exists(conn, "anchor_sentinel_weekly"):
+        return {}
     face: dict[str, dict[str, Any]] = {}
     for axis in AXES:
         row = conn.execute(

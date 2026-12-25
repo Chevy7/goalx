@@ -103,7 +103,7 @@ describe("Workstation v3 legacy redirects & SaleStop countdown", () => {
 		expect(basketStore.getSnapshot().mode).toBe("live");
 
 		await router.navigate({ to: "/portfolio", search: { tab: "history" } });
-		const modePaper = await screen.findByTestId("mode-paper");
+		const modePaper = await screen.findByTestId("mode-paper", undefined, { timeout: 5000 });
 		await user.click(modePaper);
 		expect(router.state.location.search).toMatchObject({ tab: "history", mode: "paper" });
 		expect(basketStore.getSnapshot().mode).toBe("live");

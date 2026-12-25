@@ -12,7 +12,23 @@ describe("workstation-store", () => {
 			dockTab: "inspector",
 			lastFixtureId: "1",
 			focusedFixture: null,
+			sentinelSummary: {
+				status: "pending",
+				headline: "哨兵待接",
+				pendingAdjudications: null,
+			},
 		});
+
+		// Runtime sentinelSummary must NOT persist to localStorage and must ignore identical updates
+		let sentinelNotifications = 0;
+		const unsubSentinel = store.subscribe(() => {
+			sentinelNotifications += 1;
+		});
+		store.setSentinelSummary({ status: "alert", headline: "哨兵告警: 1 项失败", pendingAdjudications: 2 });
+		store.setSentinelSummary({ status: "alert", headline: "哨兵告警: 1 项失败", pendingAdjudications: 2 });
+		expect(sentinelNotifications).toBe(1);
+		expect(store.getSnapshot().sentinelSummary.status).toBe("alert");
+		unsubSentinel();
 
 		store.setRailCollapsed(false); // no-op
 		store.setRailCollapsed(true);

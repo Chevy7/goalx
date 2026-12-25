@@ -22,13 +22,28 @@ export interface FocusedFixtureSummary {
 	readonly kickoff_utc?: string;
 }
 
+export type SentinelStatus = "pending" | "healthy" | "degraded" | "alert";
+
+export interface SentinelSummary {
+	readonly status: SentinelStatus;
+	readonly headline: string;
+	readonly pendingAdjudications: number | null;
+}
+
 export interface WorkstationState {
 	readonly railCollapsed: boolean;
 	readonly dockOpen: boolean;
 	readonly dockTab: DockTab;
 	readonly lastFixtureId: string;
 	readonly focusedFixture: FocusedFixtureSummary | null;
+	readonly sentinelSummary: SentinelSummary;
 }
+
+const DEFAULT_SENTINEL: SentinelSummary = {
+	status: "pending",
+	headline: "哨兵待接",
+	pendingAdjudications: null,
+};
 
 const DEFAULT_STATE: WorkstationState = {
 	railCollapsed: false,
@@ -36,6 +51,7 @@ const DEFAULT_STATE: WorkstationState = {
 	dockTab: "inspector",
 	lastFixtureId: "1",
 	focusedFixture: null,
+	sentinelSummary: DEFAULT_SENTINEL,
 };
 
 function isValidFixtureSummary(raw: unknown): raw is FocusedFixtureSummary {
@@ -67,6 +83,7 @@ function loadInitial(storageKey: string): WorkstationState {
 					? obj.lastFixtureId
 					: DEFAULT_STATE.lastFixtureId,
 			focusedFixture: isValidFixtureSummary(obj.focusedFixture) ? obj.focusedFixture : null,
+			sentinelSummary: DEFAULT_SENTINEL,
 		};
 	} catch {
 		return DEFAULT_STATE;
@@ -77,12 +94,15 @@ export function createWorkstationStore(storageKey = STORAGE_KEY) {
 	let state: WorkstationState = loadInitial(storageKey);
 	const listeners = new Set<() => void>();
 
-	function commit(next: WorkstationState): void {
+	function commit(next: WorkstationState, persist = true): void {
 		state = next;
-		try {
-			globalThis.localStorage?.setItem(storageKey, JSON.stringify(next));
-		} catch {
-			// Ignore storage failures (private mode / quota).
+		if (persist) {
+			try {
+				const { sentinelSummary: _omit, ...persisted } = next;
+				globalThis.localStorage?.setItem(storageKey, JSON.stringify(persisted));
+			} catch {
+				// Ignore storage failures (private mode / quota).
+			}
 		}
 		for (const notify of listeners) notify();
 	}
@@ -136,6 +156,17 @@ export function createWorkstationStore(storageKey = STORAGE_KEY) {
 			}
 			commit({ ...state, focusedFixture });
 		},
+		setSentinelSummary(sentinelSummary: SentinelSummary): void {
+			const prev = state.sentinelSummary;
+			if (
+				prev.status === sentinelSummary.status &&
+				prev.headline === sentinelSummary.headline &&
+				prev.pendingAdjudications === sentinelSummary.pendingAdjudications
+			) {
+				return;
+			}
+			commit({ ...state, sentinelSummary }, false);
+		},
 		reset(): void {
 			state = DEFAULT_STATE;
 			try {
@@ -161,6 +192,7 @@ export const workstationActions = {
 	setDockTab: (tab: DockTab): void => workstationStore.setDockTab(tab),
 	setLastFixtureId: (id: string): void => workstationStore.setLastFixtureId(id),
 	setFocusedFixture: (fixture: FocusedFixtureSummary | null): void => workstationStore.setFocusedFixture(fixture),
+	setSentinelSummary: (summary: SentinelSummary): void => workstationStore.setSentinelSummary(summary),
 };
 
 export interface SaleStopCountdown {

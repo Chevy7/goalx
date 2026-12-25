@@ -1053,6 +1053,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ops/sentinel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 语料与管线哨兵快照
+         * @description Return full read-only /ops sentinel snapshot with explicit degraded flags.
+         */
+        get: operations["get_ops_sentinel_api_v1_ops_sentinel_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ops/anchors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 尖锐锚分赛事覆盖率与周级哨兵
+         * @description Return weekly anchor sentinel verdicts and per-competition coverage matrix.
+         */
+        get: operations["get_ops_anchors_api_v1_ops_anchors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ops/identity/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 身份日账 14 日窗口与七日绿窗进度
+         * @description Return 14-day identity daily ledger grid and 7-day closure status.
+         */
+        get: operations["get_ops_identity_ledger_api_v1_ops_identity_ledger_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ops/adjudications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 跨源身份裁决队列与 append-only 历史账
+         * @description List reviewable identity conflicts side-by-side plus immutable ruling history.
+         */
+        get: operations["get_ops_adjudications_api_v1_ops_adjudications_get"];
+        put?: never;
+        /**
+         * 追加写入人工裁决账（append-only，阻断矛盾换向裁决）
+         * @description Append a new ruling row to jc_identity_adjudications (never mutates history).
+         */
+        post: operations["create_ops_adjudication_api_v1_ops_adjudications_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ops/alerts/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 触发双通道告警自检（macOS 系统通知 + SMTP）
+         * @description Run or dry-run a dual-channel ops self-test alert outside DB transactions.
+         */
+        post: operations["trigger_ops_test_alert_api_v1_ops_alerts_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1066,6 +1170,22 @@ export interface components {
             reading_rule: string;
             /** Months */
             months: components["schemas"]["MonthBlockView"][];
+        };
+        /**
+         * ActiveRulingView
+         * @description Active adjudication summary keyed by kind.
+         */
+        ActiveRulingView: {
+            /** Id */
+            id: number;
+            /** Decision */
+            decision: string;
+            /** Reason */
+            reason: string;
+            /** Decided By */
+            decided_by: string;
+            /** Decided At */
+            decided_at: string;
         };
         /**
          * ActualLegOdds
@@ -1088,6 +1208,151 @@ export interface components {
             leg_odds?: components["schemas"]["ActualLegOdds"][];
         };
         /**
+         * AdjudicationCreateRequest
+         * @description Request payload for appending a new identity adjudication row.
+         */
+        AdjudicationCreateRequest: {
+            /**
+             * Subject
+             * @description Official jc_match_id
+             */
+            subject: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "catalog_link" | "settlement_conflict" | "dual_claim" | "xg_pending" | "admin_flag" | "catalog_orientation";
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "confirm" | "withdraw" | "force_link" | "defer";
+            /**
+             * Sid
+             * @description Optional Source T sid
+             */
+            sid?: string | null;
+            /**
+             * Reason
+             * @description Mandatory audit rationale
+             */
+            reason: string;
+            /**
+             * Evidence Ref
+             * @description Mandatory evidence link/ref
+             */
+            evidence_ref: string;
+            /**
+             * Decided By
+             * @default operator
+             */
+            decided_by: string;
+            /**
+             * Supersedes
+             * @description Optional prior adjudication id replaced by this new row
+             */
+            supersedes?: number | null;
+        };
+        /**
+         * AdjudicationQueueItemView
+         * @description Side-by-side identity review item from jc_srct_catalog.
+         */
+        AdjudicationQueueItemView: {
+            /** Jc Match Id */
+            jc_match_id: string;
+            /** Sid */
+            sid: string | null;
+            /** League Jc */
+            league_jc: string;
+            /** League Srct */
+            league_srct: string;
+            /** Season */
+            season: string;
+            /** Home Jc */
+            home_jc: string;
+            /** Away Jc */
+            away_jc: string;
+            /** Home Srct */
+            home_srct: string | null;
+            /** Away Srct */
+            away_srct: string | null;
+            /** Last Change Date */
+            last_change_date: string;
+            /** Kickoff Date */
+            kickoff_date: string | null;
+            /** Status */
+            status: string;
+            /** Cause */
+            cause: string | null;
+            /** Score Check */
+            score_check: string | null;
+            /** Strict */
+            strict: boolean | null;
+            /** Pool Order */
+            pool_order: string | null;
+            /** Score Reversed */
+            score_reversed: boolean;
+            /** Orientation Swap */
+            orientation_swap: boolean;
+            /** Orientation Conflict */
+            orientation_conflict: boolean;
+            /** Jc Score */
+            jc_score: string | null;
+            /** Srct Score */
+            srct_score: string | null;
+            /** Orientation Confirm Blocked */
+            orientation_confirm_blocked: boolean;
+            /** Orientation Block Reason */
+            orientation_block_reason: string | null;
+            /** Active Rulings */
+            active_rulings: {
+                [key: string]: components["schemas"]["ActiveRulingView"];
+            };
+        };
+        /**
+         * AdjudicationQueueView
+         * @description Adjudication review queue and append-only history.
+         */
+        AdjudicationQueueView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "degraded";
+            /** Degraded Reason */
+            degraded_reason: string | null;
+            /** Items */
+            items: components["schemas"]["AdjudicationQueueItemView"][];
+            /** History */
+            history: components["schemas"]["AdjudicationRecordView"][];
+        };
+        /**
+         * AdjudicationRecordView
+         * @description Immutable append-only adjudication ledger row.
+         */
+        AdjudicationRecordView: {
+            /** Id */
+            id: number;
+            /** Subject */
+            subject: string;
+            /** Kind */
+            kind: string;
+            /** Decision */
+            decision: string;
+            /** Sid */
+            sid: string | null;
+            /** Reason */
+            reason: string;
+            /** Evidence Ref */
+            evidence_ref: string;
+            /** Decided By */
+            decided_by: string;
+            /** Decided At */
+            decided_at: string;
+            /** Supersedes */
+            supersedes: number | null;
+        };
+        /**
          * AffectedBetPreviewView
          * @description 预览里一注受影响注的当前 vs 投影结算。
          */
@@ -1108,6 +1373,35 @@ export interface components {
             payout_projected: number | null;
             /** Delta Payout */
             delta_payout: number | null;
+        };
+        /**
+         * AlertChannelsView
+         * @description Readiness of local alert delivery channels.
+         */
+        AlertChannelsView: {
+            /** Macos Enabled */
+            macos_enabled: boolean;
+            /** Smtp Configured */
+            smtp_configured: boolean;
+        };
+        /**
+         * AnchorMatrixView
+         * @description Weekly anchor sentinel axes and per-competition coverage matrix.
+         */
+        AnchorMatrixView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "degraded";
+            /** Degraded Reason */
+            degraded_reason: string | null;
+            /** Checked At */
+            checked_at: string;
+            /** Weekly Axes */
+            weekly_axes: components["schemas"]["WeeklyAnchorAxisView"][];
+            /** Competitions */
+            competitions: components["schemas"]["CompetitionAnchorRowView"][];
         };
         /**
          * AttributionBucket
@@ -1705,6 +1999,24 @@ export interface components {
             caliber: string;
         };
         /**
+         * CompetitionAnchorRowView
+         * @description Per-competition anchor coverage over the active fixture window.
+         */
+        CompetitionAnchorRowView: {
+            /** Competition */
+            competition: string;
+            /** Fixtures N */
+            fixtures_n: number;
+            /** Cid177 Pct */
+            cid177_pct: number;
+            /** Cid47 Pct */
+            cid47_pct: number;
+            /** Propline Pct */
+            propline_pct: number;
+            /** Jc Pct */
+            jc_pct: number;
+        };
+        /**
          * ConditionProgress
          * @description 纸面转真金三条件之一的进度（票 10）。
          */
@@ -1818,6 +2130,25 @@ export interface components {
             occurred_at?: string | null;
             /** Note */
             note?: string | null;
+        };
+        /**
+         * DiskStatusView
+         * @description CorpusStore disk free-space check.
+         */
+        DiskStatusView: {
+            /** Path */
+            path: string;
+            /** Free Gib */
+            free_gib: number | null;
+            /** Total Gib */
+            total_gib: number | null;
+            /** Threshold Gib */
+            threshold_gib: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "low" | "degraded";
         };
         /**
          * DivergenceView
@@ -2392,6 +2723,53 @@ export interface components {
             sources: string[];
         };
         /**
+         * IdentityLedgerDayView
+         * @description Single Beijing calendar day summary inside the identity daily ledger window.
+         */
+        IdentityLedgerDayView: {
+            /** Day */
+            day: string;
+            /** Present */
+            present: boolean;
+            /** Green */
+            green: boolean;
+            /** Problems */
+            problems: string[];
+            /** Gates */
+            gates: {
+                [key: string]: number | null;
+            };
+        };
+        /**
+         * IdentityLedgerWindowView
+         * @description 14-day identity daily ledger grid and 7-day closure window progress.
+         */
+        IdentityLedgerWindowView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "degraded";
+            /** Degraded Reason */
+            degraded_reason: string | null;
+            /** Through Day */
+            through_day: string;
+            /** Consecutive Green */
+            consecutive_green: number;
+            /** Target Days */
+            target_days: number;
+            /** Weekend Covered */
+            weekend_covered: boolean;
+            /** Closure Ready */
+            closure_ready: boolean;
+            /** Recompute Consistent */
+            recompute_consistent: boolean | null;
+            /** Cutover Status */
+            cutover_status: string;
+            /** Days */
+            days: components["schemas"]["IdentityLedgerDayView"][];
+        };
+        /**
          * ImportResultView
          * @description 导入统计。
          */
@@ -2611,6 +2989,77 @@ export interface components {
             odds: number;
             /** Captured At */
             captured_at: string;
+        };
+        /**
+         * OpsAlertEventView
+         * @description Recent dual-channel alert or recovery delivery event.
+         */
+        OpsAlertEventView: {
+            /** Id */
+            id: number;
+            /** Fingerprint */
+            fingerprint: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "alert" | "recovery";
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+            /** Body */
+            body: string;
+            /** Macos Delivery */
+            macos_delivery: string;
+            /** Email Delivery */
+            email_delivery: string;
+            /** Created At */
+            created_at: string;
+        };
+        /**
+         * OpsFindingView
+         * @description Active health check finding.
+         */
+        OpsFindingView: {
+            /** Fingerprint */
+            fingerprint: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+            /** Body */
+            body: string;
+        };
+        /**
+         * OpsSentinelView
+         * @description Full /ops sentinel snapshot (`degraded` explicitly marks missing surfaces).
+         */
+        OpsSentinelView: {
+            /** Checked At */
+            checked_at: string;
+            /**
+             * Overall Status
+             * @enum {string}
+             */
+            overall_status: "healthy" | "degraded" | "alert";
+            /** Headline */
+            headline: string;
+            /** Degraded Reasons */
+            degraded_reasons: string[];
+            /** Pending Adjudications */
+            pending_adjudications: number | null;
+            /** Findings */
+            findings: components["schemas"]["OpsFindingView"][];
+            /** Publications */
+            publications: components["schemas"]["PublicationItemView"][];
+            /** Watermarks */
+            watermarks: components["schemas"]["WatermarkItemView"][];
+            quarantine: components["schemas"]["QuarantineSummaryView"];
+            disk: components["schemas"]["DiskStatusView"];
+            channels: components["schemas"]["AlertChannelsView"];
+            /** Recent Alerts */
+            recent_alerts: components["schemas"]["OpsAlertEventView"][];
         };
         /**
          * PairedFusedVsMl
@@ -2924,6 +3373,74 @@ export interface components {
             period_count: number;
         };
         /**
+         * PublicationItemView
+         * @description Latest BuildPublication record for a dataset.
+         */
+        PublicationItemView: {
+            /** Dataset */
+            dataset: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "built" | "deferred" | "failed";
+            /** Ran At */
+            ran_at: string;
+            /** Note */
+            note: string;
+            /** Inputs */
+            inputs: {
+                [key: string]: unknown;
+            };
+            /** Backlog */
+            backlog: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * QuarantineRecordView
+         * @description Quarantined corrupt Bronze/Raw archive entry.
+         */
+        QuarantineRecordView: {
+            /** Id */
+            id: number;
+            /** Layer */
+            layer: string;
+            /** Provider */
+            provider: string;
+            /** Dataset */
+            dataset: string;
+            /** Artifact Key */
+            artifact_key: string;
+            /** Reason */
+            reason: string;
+            /** Intact Rows */
+            intact_rows: number;
+            /** Replayed Rows */
+            replayed_rows: number;
+            /** Quarantined At */
+            quarantined_at: string;
+        };
+        /**
+         * QuarantineSummaryView
+         * @description Corrupt archive quarantine summary (`status=degraded` when unavailable).
+         */
+        QuarantineSummaryView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "degraded";
+            /** Total */
+            total: number | null;
+            /** Bronze Count */
+            bronze_count: number | null;
+            /** Raw Count */
+            raw_count: number | null;
+            /** Recent */
+            recent: components["schemas"]["QuarantineRecordView"][];
+        };
+        /**
          * RecordedView
          * @description 落库结果（幂等语义化：recorded=false = 重复提交被吸收）。
          */
@@ -3210,6 +3727,33 @@ export interface components {
             caliber: string;
         };
         /**
+         * TestAlertRequest
+         * @description Trigger payload for dual-channel alert self-test.
+         */
+        TestAlertRequest: {
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
+        /**
+         * TestAlertResponse
+         * @description Result of dual-channel self-test alert dispatch.
+         */
+        TestAlertResponse: {
+            /** Fingerprint */
+            fingerprint: string;
+            /** Dry Run */
+            dry_run: boolean;
+            /** Macos Delivery */
+            macos_delivery: string;
+            /** Email Delivery */
+            email_delivery: string;
+            /** Recorded At */
+            recorded_at: string;
+        };
+        /**
          * TierStatus
          * @description 一档达标状态行（阈值冻结，票 05）。
          */
@@ -3332,6 +3876,48 @@ export interface components {
             classification: "key_contribution" | "irrelevant" | "misleading";
             /** Note */
             note?: string | null;
+        };
+        /**
+         * WatermarkItemView
+         * @description Latest APScheduler job watermark record.
+         */
+        WatermarkItemView: {
+            /** Job Key */
+            job_key: string;
+            /** Last Started At */
+            last_started_at: string | null;
+            /** Last Succeeded At */
+            last_succeeded_at: string | null;
+            /** Last Status */
+            last_status: string;
+            /** Last Error */
+            last_error: string | null;
+            /** Missed Runs */
+            missed_runs: number;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * WeeklyAnchorAxisView
+         * @description Latest weekly anchor sentinel verdict for one axis.
+         */
+        WeeklyAnchorAxisView: {
+            /** Axis */
+            axis: string;
+            /** Iso Year */
+            iso_year: number;
+            /** Iso Week */
+            iso_week: number;
+            /** Status */
+            status: string;
+            /** N Fixtures */
+            n_fixtures: number;
+            /** Metrics */
+            metrics: {
+                [key: string]: unknown;
+            };
+            /** Computed At */
+            computed_at: string;
         };
         /**
          * YieldPoint
@@ -4948,6 +5534,190 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_ops_sentinel_api_v1_ops_sentinel_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsSentinelView"];
+                };
+            };
+        };
+    };
+    get_ops_anchors_api_v1_ops_anchors_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnchorMatrixView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_ops_identity_ledger_api_v1_ops_identity_ledger_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentityLedgerWindowView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_ops_adjudications_api_v1_ops_adjudications_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdjudicationQueueView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_ops_adjudication_api_v1_ops_adjudications_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdjudicationCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdjudicationRecordView"];
+                };
+            };
+            /** @description 矛盾的方向裁决（行自身名字与非对称比分均否认换向） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 裁决字段非法或对象不符合要求 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    trigger_ops_test_alert_api_v1_ops_alerts_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestAlertRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestAlertResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

@@ -127,9 +127,45 @@ test("Cmd+K command palette navigates to /ops and /fixtures/1", async ({ page })
 	await expect(page.getByTestId("ops-panel-sentinel")).toBeVisible();
 });
 
-test("ops sentinel workspace shows honest ready-state panels", async ({ page }) => {
+test("ops sentinel workspace degrades honestly when backend offline and renders live sentinel data", async ({
+	page,
+}) => {
+	await page.route("**/api/v1/ops/sentinel", (route) =>
+		route.fulfill({
+			json: {
+				checked_at: "2026-12-25T12:00:00+00:00",
+				overall_status: "degraded",
+				headline: "哨兵降级 · 1 项待查",
+				degraded_reasons: ["night_summary_unavailable"],
+				pending_adjudications: 0,
+				findings: [],
+				publications: [],
+				watermarks: [],
+				quarantine: { status: "ok", total: 0, bronze_count: 0, raw_count: 0, recent: [] },
+				disk: { path: "/tmp", free_gib: 80.0, total_gib: 256.0, threshold_gib: 25.0, status: "ok" },
+				channels: { macos_enabled: true, smtp_configured: false },
+				recent_alerts: [],
+			},
+		}),
+	);
+	await page.route("**/api/v1/ops/anchors**", (route) =>
+		route.fulfill({
+			json: {
+				status: "degraded",
+				degraded_reason: "no_fixtures_in_window",
+				checked_at: "2026-12-25T12:00:00+00:00",
+				weekly_axes: [],
+				competitions: [],
+			},
+		}),
+	);
 	await page.goto("/ops");
-	await expect(page.getByTestId("ops-panel-sentinel")).toContainText("Ticket 10");
+	await expect(page.getByTestId("ops-overall-banner")).toContainText("哨兵降级");
+	await expect(page.getByTestId("status-bar-sentinel")).toContainText("哨兵降级");
+	await expectNoSeriousAxeViolations(page);
+
+	await page.getByTestId("ops-tabs").getByRole("link", { name: "尖锐锚覆盖" }).click();
+	await expect(page.getByTestId("ops-anchors-degraded")).toBeVisible();
 });
 
 // 票 18：词典页真实落地——词条常显、检索过滤、无结果 no-data 空状态

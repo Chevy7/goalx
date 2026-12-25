@@ -1012,6 +1012,75 @@ class CorpusStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def _query_checkpoint_if_present(
+        self, table: str, sql: str, params: tuple[object, ...] = ()
+    ) -> list[dict[str, object]] | None:
+        """Read-only checkpoint query with busy_timeout; returns None if absent."""
+        if not self.checkpoint_path.exists():
+            return None
+        uri = f"file:{quote(str(self.checkpoint_path))}?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True)
+        except sqlite3.Error:
+            return None
+        try:
+            conn.execute("PRAGMA busy_timeout = 15000")
+            conn.row_factory = sqlite3.Row
+            if not table_exists(conn, table):
+                return None
+            return [dict(row) for row in conn.execute(sql, params).fetchall()]
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+
+    def quarantine_records_if_present(
+        self, *, layer: str | None = None, limit: int = 50
+    ) -> list[dict[str, object]] | None:
+        """Read-only quarantine audit query without creating DB or running DDL."""
+        if layer is None:
+            return self._query_checkpoint_if_present(
+                "corrupt_archive_quarantine",
+                "SELECT * FROM corrupt_archive_quarantine ORDER BY id DESC LIMIT ?",
+                (limit,),
+            )
+        return self._query_checkpoint_if_present(
+            "corrupt_archive_quarantine",
+            "SELECT * FROM corrupt_archive_quarantine "
+            "WHERE layer=? ORDER BY id DESC LIMIT ?",
+            (layer, limit),
+        )
+
+    def quarantine_counts_if_present(self) -> dict[str, int] | None:
+        """Return exact total/bronze/raw quarantine counts without row cap."""
+        rows = self._query_checkpoint_if_present(
+            "corrupt_archive_quarantine",
+            "SELECT layer, COUNT(*) AS n "
+            "FROM corrupt_archive_quarantine GROUP BY layer",
+        )
+        if rows is None:
+            return None
+        counts = {"total": 0, "bronze": 0, "raw": 0}
+        for row in rows:
+            layer = str(row.get("layer") or "")
+            raw_n = row.get("n")
+            n = (
+                int(raw_n)
+                if isinstance(raw_n, int) and not isinstance(raw_n, bool)
+                else 0
+            )
+            counts["total"] += n
+            if layer in ("bronze", "raw"):
+                counts[layer] += n
+        return counts
+
+    def dataset_watermarks_if_present(self) -> list[dict[str, object]] | None:
+        """Read-only scheduler watermark query without creating DB or running DDL."""
+        return self._query_checkpoint_if_present(
+            "dataset_watermarks",
+            "SELECT * FROM dataset_watermarks ORDER BY job_key",
+        )
+
     def quarantine_raw(
         self,
         provider: str,
@@ -1707,31 +1776,12 @@ class CorpusStore:
         self, limit: int = 20
     ) -> list[dict[str, object]] | None:
         """只读点查夜班摘要（不建库不建表；库/表缺席返回 None）。"""
-        if not self.checkpoint_path.exists():
-            return None
-        uri = f"file:{quote(str(self.checkpoint_path))}?mode=ro"
-        try:
-            conn = sqlite3.connect(uri, uri=True)
-        except sqlite3.Error:
-            return None
-        try:
-            conn.row_factory = sqlite3.Row
-            if not table_exists(conn, "srct_night_summaries"):
-                return None
-            rows = conn.execute(
-                " ".join(
-                    (
-                        "SELECT * FROM srct_night_summaries",
-                        "ORDER BY night_date DESC, id DESC LIMIT ?",
-                    )
-                ),
-                (limit,),
-            )
-            return [dict(row) for row in rows]
-        except sqlite3.Error:
-            return None
-        finally:
-            conn.close()
+        return self._query_checkpoint_if_present(
+            "srct_night_summaries",
+            "SELECT * FROM srct_night_summaries "
+            "ORDER BY night_date DESC, id DESC LIMIT ?",
+            (limit,),
+        )
 
     def night_summaries(self, limit: int = 20) -> list[dict[str, object]]:
         """

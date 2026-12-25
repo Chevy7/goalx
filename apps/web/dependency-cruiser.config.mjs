@@ -9,6 +9,7 @@ const workflowBarrels = ["^src/workflows/index\\.(?:ts|tsx)$", "^src/workflows/[
 const approvedPeerFeatureDependencies = {
 	betting: [],
 	evidence: [],
+	ops: [],
 	pool: [],
 };
 

@@ -32,6 +32,10 @@ export const costsKey = ["costs"] as const;
 export const reviewQueueKey = ["review-queue"] as const;
 export const poolPeriodsKey = ["pool-periods"] as const;
 export const poolSyncStatusKey = ["pool-sync-status"] as const;
+export const opsSentinelKey = ["ops", "sentinel"] as const;
+export const opsAnchorsKey = ["ops", "anchors"] as const;
+export const opsIdentityLedgerKey = ["ops", "identity-ledger"] as const;
+export const opsAdjudicationsKey = ["ops", "adjudications"] as const;
 
 // ---- 带参键工厂 ----
 

@@ -1,14 +1,17 @@
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { basketStore } from "../lib/basket-store";
 import { workstationStore } from "../lib/workstation-store";
+import { resetOpsMockState } from "../mocks/handlers";
 import { server } from "../mocks/server";
 
 // The matcher-only entry point is workspace-isolation safe: unlike the
 // convenience `/vitest` entry point, it does not resolve Vitest from inside
 // jest-dom's package directory.
 expect.extend(jestDomMatchers);
+// Lazy-routed Workstation v3 workspaces + parallel coverage workers can exceed the 1s default.
+configure({ asyncUtilTimeout: 4000 });
 
 // jsdom 三件套（票 11）：
 // 1) pointer-capture —— Base UI 组件依赖 hasPointerCapture，jsdom 未实现；
@@ -36,5 +39,6 @@ afterEach(() => {
 	// 票 06：全站篮草稿是模块级单源——测试间必须隔离（含 localStorage）
 	basketStore.reset();
 	workstationStore.reset();
+	resetOpsMockState();
 });
 afterAll(() => server.close());
