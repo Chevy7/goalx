@@ -14,7 +14,9 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import multiprocessing
+import resource
 import sqlite3
+import sys
 import tempfile
 import time
 import zlib
@@ -32,7 +34,9 @@ import duckdb
 import httpx
 from loguru import logger
 
+from goalx_backend.betting import auto_strategy as au
 from goalx_backend.betting import frozen as frozen_mod
+from goalx_backend.betting import funnel as funnel_mod
 from goalx_backend.betting import probes
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.funnel import (
@@ -53,6 +57,8 @@ from goalx_backend.data import (
     coach_crosscheck,
     corpus_duckdb,
     cutover_recompute,
+    duck_limits,
+    far_rows,
     formations,
     gold,
     gold_reader,
@@ -60,12 +66,15 @@ from goalx_backend.data import (
     identity_ledger,
     identity_repair,
     jc_hhad_gold,
+    jc_menu,
     jc_srct_identity,
     mapping,
     pedigree,
     prematch_standings,
+    price_ledger,
     publications,
     quote_evidence,
+    read_manifest,
     reconcile,
     srct_tenure_reconcile,
     srct_tenure_silver,
@@ -77,10 +86,13 @@ from goalx_backend.data import results as rs
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import (
     clubelo,
+    corpus_diff,
     coverage_reads,
+    draw_publish,
     elo_silver,
     fdhist,
     guardian,
+    held_audit,
     jc,
     jc_silver,
     lottery_gov,
@@ -126,6 +138,7 @@ from goalx_backend.evaluation import (
     core15_coverage,
     edge_scan,
     h8_drift,
+    isolated_recompute,
     jc_overround,
     league_mix,
     lessons,
@@ -135,6 +148,7 @@ from goalx_backend.evaluation import (
     ticket_funnel,
     weekly_agent,
 )
+from goalx_backend.evaluation import backtest as bt_mod
 from goalx_backend.evaluation import baseline_freeze as baseline_freeze_mod
 from goalx_backend.evaluation import clv as clv_mod
 from goalx_backend.evaluation import (
@@ -158,7 +172,11 @@ from goalx_backend.llm.scout import scout_stats_dict, scout_sweep
 from goalx_backend.llm.sina_intel import collect_sina_injury_intel, sina_stats_dict
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS, train_competition
-from goalx_backend.modelling.forecast import generate_forecasts, record_coverage
+from goalx_backend.modelling.forecast import (
+    forecasts_for_fixture_between,
+    generate_forecasts,
+    record_coverage,
+)
 from goalx_backend.modelling.team_align import (
     alias_index,
     clubelo_alias_for_team,
@@ -166,6 +184,7 @@ from goalx_backend.modelling.team_align import (
     nonself_srct_aliases,
     record_srct_aliases,
     record_srct_en_aliases,
+    srct_alias_rows_for_teams,
     srct_en_team_ids,
     sync_clubelo_aliases,
     sync_tm_club_aliases,
@@ -901,7 +920,12 @@ def _gold_counts(
 def _gold_inputs(gold: object) -> dict[str, object]:
     """段体报告 → 发布账输入水位（非 dict 形态如实为空）。"""
     report = cast("dict[str, object]", gold) if isinstance(gold, dict) else {}
-    return {"gold_built_at": report.get("built_at"), "gold_rows": report.get("rows")}
+    return {
+        "gold_built_at": report.get("built_at"),
+        "gold_rows": report.get("rows"),
+        # 实际读入清单摘要（五个 Silver 数据集逐文件 + 运行面三表行集）
+        "gold_read_manifest": report.get("read_manifest"),
+    }
 
 
 def _duck_backlog(resolved: Settings) -> dict[str, object]:
@@ -1055,6 +1079,9 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
                     report, deferred = _segment_in_child_or_defer(
                         _jc_silver_worker, resolved, "jc_silver", {}
                     )
+                except read_manifest.InputDrift as exc:
+                    # 构建期间上游更新（读前清单与读后复核对不上）：让位不发布
+                    return deferred_row(str(exc)[:200])
                 except Exception as exc:  # 构建器异常也留账：失败不得记成「没跑」
                     _record_publication(
                         resolved,
@@ -1101,6 +1128,8 @@ def jc_silver_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
         inputs={
             "built_at": silver_report.built_at,
             "bronze_anchor": silver_report.bronze_anchor,
+            # 实际读入清单摘要（读了哪个 Bronze 前缀、目录面哪一版）
+            "read_manifest": silver_report.read_manifest,
             "next_run_at": _next_run(_JC_SILVER_CRON),
         },
         backlog={"pending_match_counts": dict(silver_report.pending_match_counts)},
@@ -1214,12 +1243,23 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
                 return deferred
             # 派生段已重算即进账：后续任一段让位时发布账也要记到（correctness I3）
             elo_block: dict[str, object] = {**derivations, **(rebuilt or {})}
-            report, deferred = _segment_in_child_or_defer(
-                _gold_rebuild_gold_worker,
-                resolved,
-                "gold",
-                {"market": asdict(market_report), **elo_block},
-            )
+            try:
+                report, deferred = _segment_in_child_or_defer(
+                    _gold_rebuild_gold_worker,
+                    resolved,
+                    "gold",
+                    {"market": asdict(market_report), **elo_block},
+                )
+            except read_manifest.InputDrift as exc:
+                # 构建期间上游更新（读前清单与读后复核对不上）：让位不发布，
+                # 盘上一份好 Gold 保持可读；已经重算的派生段照常进账
+                note = str(exc)[:200]
+                logger.warning("gold-rebuild {}", note)
+                return {
+                    "deferred": note,
+                    "market": asdict(market_report),
+                    **elo_block,
+                }
             if deferred is not None:
                 return deferred
             report = cast("gold.GoldBuildReport", report)  # 同上
@@ -1303,6 +1343,221 @@ def draw_results_sync() -> dict[str, object]:
         "uniform_reconcile": reconcile.stats_dict(rec),
         "accuracy": asdict(accuracy_stats),
     }
+
+
+def draw_results_publish_time_audit(
+    *, apply: bool = False, settings: Settings | None = None
+) -> dict[str, Any]:
+    """
+    DrawResult 源发布时刻提取（quant-data-repair 票 05；零外呼）。
+
+    逐条按官方 MatchCode 对齐证据并提取（见 data/ingest/draw_publish.py）：各来源
+    能取到源发布时刻的条数与精度分布入汇总，逐键「库内现值 / 拟回填值」随报告
+    落盘。缺省只读试跑；``apply`` 才把拟回填值与现值不同的行写回三列元数据
+    （发布时刻/精度/证据引用，见 data/results.backfill_publish_time——事实列、
+    首见与修订表不动），同一份提取结果既是回填前的证据也是回填时的输入。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    if apply:
+        conn = connect(resolved.db_path)
+        migrate(conn)  # 回填写的是 v78 两列：与 task_conn 同款壳（connect → migrate）
+    else:
+        conn = connect(resolved.db_path, readonly=True)
+    try:
+        items = draw_publish.audit_publish_times(
+            conn, store, draw_publish.load_draw_results(conn)
+        )
+        report = draw_publish.summarize_publish_times(items)
+        report["schema_version"] = current_version(conn)
+        if apply:
+            todo = [item for item in items if draw_publish.needs_backfill(item)]
+            attempted, updated = rs.backfill_publish_time(
+                conn, [_backfill_row(item) for item in todo]
+            )
+            report["backfill"] = {
+                "attempted": attempted,
+                "updated": updated,
+                "unchanged": len(items) - len(todo),
+            }
+    finally:
+        conn.close()
+        store.close()
+    return {
+        "snapshot_at": utc_now_iso(),
+        "apply": apply,
+        **report,
+        "rows": items,
+    }
+
+
+def _backfill_row(
+    item: dict[str, object],
+) -> tuple[int, int, int, bool, str | None, str, str]:
+    """逐键提取结果 → 回填行（事实列做乐观核对；已有的非空发布时刻不被空值覆盖）。"""
+    stored = cast("dict[str, object]", item["stored"])
+    proposed = cast("dict[str, object]", item["proposed"])
+    return (
+        int(cast("int", item["fixture_id"])),
+        int(cast("int", item["home_goals"])),
+        int(cast("int", item["away_goals"])),
+        bool(item["void"]),
+        cast("str | None", stored["published_at"])
+        or cast("str | None", proposed["published_at"]),
+        str(proposed["precision"]),
+        json.dumps(proposed["evidence"], ensure_ascii=False, sort_keys=True),
+    )
+
+
+def _write_jsonl(path: Path, rows: Sequence[dict[str, object]]) -> None:
+    """逐键清单落盘（一行一 JSON；确定序由调用方保证）。"""
+    with path.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def srct_held_classify(
+    *, out_dir: str | Path, settings: Settings | None = None
+) -> dict[str, Any]:
+    """
+    已持有项逐键分类（quant-data-repair 票 04；只读、零外呼）。
+
+    15 项母体（完赛语料 ∪ 轻量赛程补集）上，源T 分析页/详情页/盘口/xG/赛程目录按
+    (sid, 数据集, 键) 分入转正/未解析/有冲突/只适合赛后/缺原件（判据见
+    data/ingest/held_audit.TIME_CRITERIA）。``out_dir`` 落三份：汇总 json、逐键
+    jsonl、真正缺原件 jsonl（交票 05 补采）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    duck = held_audit.open_duck(store.root)
+    try:
+        universe = held_audit.load_universe(
+            duck, held_audit.silver_glob(store, srct_silver.FIXTURE_DATASET)
+        )
+    finally:
+        duck.close()
+    faces, population = held_audit.load_corpus_faces(store, universe)
+    keys = held_audit.classify_held(population, faces, set(universe))
+    missing = held_audit.missing_raw_rows(keys)
+    report = held_audit.summarize_held(keys, len(population), faces)
+    target = Path(out_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    files = {
+        "summary": str(target / "held-classification.json"),
+        "keys": str(target / "held-classification.jsonl"),
+        "missing_raw": str(target / "held-missing.jsonl"),
+    }
+    (target / "held-classification.json").write_text(
+        json.dumps(
+            {
+                **report,
+                "snapshot_at": utc_now_iso(),
+                "universe": len(universe),
+                "light_only": len(population) - len(universe),
+                "missing_raw_rows": len(missing),
+                "files": files,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _write_jsonl(Path(files["keys"]), keys)
+    _write_jsonl(Path(files["missing_raw"]), missing)
+    return {**report, "missing_raw_rows": len(missing), "files": files}
+
+
+def srct_endpoint_census(
+    *,
+    competition: str,
+    out: str | Path,
+    expected_missing: int | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    单项赛事端点盘点（quant-data-repair 票 05；只读、零外呼）。
+
+    该赛事完赛语料逐 sid 盘 亚盘/大小/赛后技统/xG 的 日页声明 → 原件 → bronze →
+    银层；逐 sid 三态落 ``out`` 同名 jsonl，汇总（含与 ``expected_missing`` 的对账）
+    落 ``out``。
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    duck = held_audit.open_duck(store.root)
+    try:
+        universe = held_audit.load_universe(
+            duck, held_audit.silver_glob(store, srct_silver.FIXTURE_DATASET)
+        )
+    finally:
+        duck.close()
+    members = {
+        sid: member for sid, member in universe.items() if member[0] == competition
+    }
+    faces, _population = held_audit.load_corpus_faces(store, universe)
+    lines = held_audit.day_page_lines(store, set(members))
+    states = held_audit.endpoint_states(members, lines, faces)
+    report = held_audit.summarize_endpoints(states, competition, expected_missing)
+    target = Path(out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    states_path = target.with_suffix(".jsonl")
+    _write_jsonl(states_path, states)
+    report = {
+        **report,
+        "snapshot_at": utc_now_iso(),
+        "bronze_index_fresh": dict(sorted(faces.bronze_fresh.items())),
+        "files": {"summary": str(target), "states": str(states_path)},
+    }
+    target.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return report
+
+
+def _diff_temp_dir(after: Path) -> Path:
+    """差分 spill 目录：数据集所属语料树的 tmp（找不到树形则退回系统临时目录）。"""
+    for parent in Path(after).resolve().parents:
+        if parent.name in {"silver", "gold"}:
+            return parent.parent / "tmp"
+    return Path(tempfile.gettempdir())
+
+
+def corpus_layer_diff(
+    *,
+    layer: str,
+    before: str | Path,
+    after: str | Path,
+    out: str | Path,
+    chunk_sids: int = corpus_diff.DEFAULT_CHUNK_SIDS,
+) -> dict[str, Any]:
+    """
+    两层语料前后差分（quant-data-repair 票 04；只读、零外呼）。
+
+    ``--layer odds``：Silver 欧赔逐 sid 指纹预筛 + 变了的场行级全外连接（重定年/
+    价格水位/观测/归属/新增/删除分计，远期行前后对照）；``gold``/``elo``：逐场
+    入样变动与逐列变动。汇总落 ``out``，逐 sid/键明细落同名 ``.detail.jsonl``。
+    """
+    target = Path(out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    summary, detail = corpus_diff.diff_layer(
+        layer,
+        before,
+        after,
+        temp_dir=_diff_temp_dir(Path(after)),
+        chunk_sids=chunk_sids,
+    )
+    detail_path = target.with_suffix(".detail.jsonl")
+    _write_jsonl(detail_path, detail)
+    summary = {
+        **summary,
+        "snapshot_at": utc_now_iso(),
+        "files": {"summary": str(target), "detail": str(detail_path)},
+    }
+    target.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    return summary
 
 
 def official_results_reconcile() -> dict[str, object]:
@@ -2970,8 +3225,9 @@ def _rebuild_hhad_gold(
     或读不到构建戳（``_meta`` 缺席，没有可核的输入版本）都不拿它重算——让位，
     盘上一份好 Gold 保持可读。
     """
+    silver_meta: dict[str, Any] = {}
     try:
-        silver_meta: dict[str, Any] = publications.dataset_meta(
+        silver_meta = publications.dataset_meta(
             store, "jc", publications.JC_SILVER_DATASET
         )
         degraded = str(silver_meta.get("kickoff_overrides_degraded") or "")
@@ -3010,6 +3266,16 @@ def _rebuild_hhad_gold(
             "jc_bronze_anchor": store.bronze_anchor(
                 jc_srct_identity.JC_PROVIDER, jc_srct_identity.JC_SP_DATASET
             ),
+            # 实际读入清单摘要（三路 Silver 逐文件、Bronze 前缀、身份面行集）
+            "read_manifest": report.get("read_manifest"),
+        }
+    except read_manifest.InputDrift as exc:
+        # 构建期间上游更新：读前清单与读后复核对不上——让位不发布
+        logger.warning("jc-hhad-gold 让位：构建期间输入更新：{}", exc)
+        return {
+            "status": publications.STATUS_DEFERRED,
+            "note": str(exc)[:200],
+            "jc_silver_built_at": silver_meta.get("built_at"),
         }
     except Exception as exc:
         logger.warning("jc-hhad-gold 重建失败: {}", exc)
@@ -3573,13 +3839,13 @@ def identity_recompute_audit(
 # 期末同输入隔离复算（quant-data-repair 票 06；只读）
 # ---------------------------------------------------------------------------
 
-#: 没有可复用的隔离重建入口、本报告没真算的层——具名缺口，不伪造对平
-_CUTOVER_NOT_RECOMPUTED: tuple[str, ...] = (
-    "strategy_query: 策略查询未在隔离库重跑",
-    "training: 训练未在隔离库重跑",
-    "backtest: 回测未在隔离库重跑",
-    "feature_label_versions: 特征/标签版本未逐键对平",
-    "funnel_valuation: 漏斗估值（p_sharp/价值代理取自盘上报价）未从输入重算",
+#: 没接语料侧/研究库（``settings`` 缺席）时无从真算的层——具名缺口，不伪造对平
+_CUTOVER_NOT_BOUND: tuple[str, ...] = (
+    "backtest: 未接研究库，回测未在隔离库重跑",
+    "training: 未接工件目录，训练未在隔离库重跑",
+    "feature_label_versions: 未接研究库，折账未逐键对平",
+    "funnel_valuation: 未接语料侧，漏斗估值未从输入重算",
+    "strategy_query: 未接语料侧，策略查询未按决策时刻重跑",
 )
 _INPUT_RUN_SCHEMA = "run_db_schema"
 _INPUT_RULE_FROZEN = "rule:frozen_decisions"
@@ -3603,6 +3869,9 @@ class _LayerFaces:
     #: 点名即无法复算的键 → 原因（即使重算侧有值也不作数）
     reasons: dict[str, str] = field(default_factory=dict)
     fingerprints: dict[str, Counter[str]] = field(default_factory=dict)
+    #: 成员键 → 各自的决策时刻（漏斗 as_of、锚 ran_at、工件拟合时刻、run 建立日）：
+    #: 只用来按时刻列分布，不参与判定
+    times: dict[str, str] = field(default_factory=dict)
 
     def note(self, ref: str, value: object) -> None:
         """记一笔成员键的输入引用（规则版本、锚、策略版本……）。"""
@@ -3990,28 +4259,40 @@ def _cutover_identity_rebuild(
     return []
 
 
-def _cutover_corpus(
-    conn: sqlite3.Connection,
-    rows: Sequence[sqlite3.Row],
-    settings: Settings | None,
-    store: CorpusStore | None,
-    degraded: list[str],
-) -> tuple[duckdb.DuckDBPyConnection | None, baseline_freeze_mod.EnvelopeRows | None]:
+def _cutover_corpus_conn(
+    settings: Settings | None, degraded: list[str]
+) -> duckdb.DuckDBPyConnection | None:
     """
-    欧赔重放要用的语料桥与原件信封查找（``settings`` 不给=都不接，按读不出记）。
+    语料桥只读连接（整份审计共用）。
 
-    语料桥开不了、Silver 探针读失败都只降级具名（``degraded``），不让只读审计整跑
-    炸掉——按记录的重放不依赖它们。信封查找一次扫描只取这些行涉及的 sid。
+    不给 ``settings`` 或开不了=None；开不了降级具名。
     """
-    if settings is None or store is None:
-        return None, None
+    if settings is None:
+        return None
     try:
-        duck_con = corpus_duckdb.connect(settings)
+        return corpus_duckdb.connect(settings)
     except (duckdb.Error, OSError) as exc:
         degraded.append(
             f"corpus:{_SRCT_ODDS_SILVER}: 语料桥开不了（{type(exc).__name__}: {exc}）"
         )
-        return None, None
+        return None
+
+
+def _cutover_corpus(
+    conn: sqlite3.Connection,
+    rows: Sequence[sqlite3.Row],
+    store: CorpusStore | None,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    degraded: list[str],
+) -> baseline_freeze_mod.EnvelopeRows | None:
+    """
+    欧赔重放要用的原件信封查找（没接语料桥/语料树=None，按读不出记）。
+
+    Silver 探针读失败只降级具名（``degraded``），不让只读审计整跑炸掉——按记录
+    的重放不依赖它。信封查找一次扫描只取这些行涉及的 sid。
+    """
+    if duck_con is None or store is None:
+        return None
     sids = {
         sid
         for sid in (
@@ -4028,10 +4309,608 @@ def _cutover_corpus(
         store, duck_con, sids, on_error=read_errors.append
     )
     degraded.extend(f"corpus:{_SRCT_ODDS_SILVER}: {reason}" for reason in read_errors)
-    return duck_con, lookup
+    return lookup
 
 
-def cutover_recompute_audit(
+def _peak_rss_mb() -> float:
+    """本进程峰值常驻内存（MB）。``ru_maxrss`` 在 macOS 是字节、Linux 是 KB。"""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return (
+        round(peak / (1024 * 1024), 1)
+        if sys.platform == "darwin"
+        else round(peak / 1024, 1)
+    )
+
+
+#: 研究库/语料桥缺席时回测与折账两层的具名缺口（用 ``;`` 分开两条）
+_BACKTEST_ABSENT = (
+    "backtest: {what}，没有生产回测可在隔离库重跑;"
+    "feature_label_versions: {what}，没有折账可比"
+)
+
+
+@dataclass(frozen=True)
+class _Window:
+    """观测窗 ``[首日, 截至日]``（首日 None=窗未起算，没有窗内成员）。"""
+
+    start: str | None
+    through_day: str
+    #: 窗外的生产回测也整跑一次作参考（默认不跑：要占十几分钟语料桥只读锁）
+    reference_rerun: bool = False
+
+    def holds(self, day: str | None) -> bool:
+        """成员的业务日是否在窗内；归不了日的成员不算在窗内。"""
+        return (
+            self.start is not None
+            and day is not None
+            and self.start <= day <= self.through_day
+        )
+
+
+@dataclass
+class _RecomputeSink:
+    """各隔离重跑层往里放的事实（成员两侧值、输入版本、具名缺口、怎么跑的）。"""
+
+    #: 窗内成员（进判定）
+    faces: dict[str, _LayerFaces] = field(default_factory=dict)
+    #: 观测窗外的成员：只列参考分布，不进判定、不拦结案
+    out_faces: dict[str, _LayerFaces] = field(default_factory=dict)
+    #: 重跑读到的此刻输入版本（与键记录的版本比漂移）
+    inputs: list[cutover_recompute.InputVersion] = field(default_factory=list)
+    key_inputs: dict[str, dict[str, str | None]] = field(default_factory=dict)
+    gaps: list[str] = field(default_factory=list)
+    details: dict[str, Any] = field(default_factory=dict)
+    #: 只数了条数、没重跑的窗外成员（层 → 时刻 → 计数）
+    counted_only: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
+
+    def face(self, name: str) -> _LayerFaces:
+        """取/建一层的窗内面。"""
+        return self.faces.setdefault(name, _LayerFaces())
+
+    def out_face(self, name: str) -> _LayerFaces:
+        """取/建一层的窗外面。"""
+        return self.out_faces.setdefault(name, _LayerFaces())
+
+    def face_for(self, name: str, in_window: bool) -> _LayerFaces:
+        """按成员在不在观测窗内取面。"""
+        return self.face(name) if in_window else self.out_face(name)
+
+
+#: 窗外参考面里留样的最新不符键上限（两侧并列，给人看；全量计数在分布里）
+OUT_OF_WINDOW_SAMPLES = 50
+
+
+def _latest_mismatches(name: str, face: _LayerFaces) -> list[dict[str, Any]]:
+    """窗外参考面里最新的若干不符键（按决策时刻倒序，两侧并列）。"""
+    judged = [
+        key
+        for key in face.layer(name).keys
+        if key.verdict == cutover_recompute.MISMATCH
+    ]
+    judged.sort(key=lambda key: face.times.get(key.key, ""), reverse=True)
+    return [
+        {
+            "key": key.key,
+            "at": face.times.get(key.key),
+            "recorded": key.recorded,
+            "recomputed": key.recomputed,
+        }
+        for key in judged[:OUT_OF_WINDOW_SAMPLES]
+    ]
+
+
+def _beijing_day(moment: str | None) -> str | None:
+    """ISO 时刻 → 北京日（naive 墙钟按北京读，与工件排序键同约定；解析不了=None）。"""
+    if not moment:
+        return None
+    try:
+        parsed = datetime.fromisoformat(moment)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=au.BJ)
+    return parsed.astimezone(au.BJ).date().isoformat()
+
+
+def _apply_drift(
+    face: _LayerFaces, reasons: Mapping[str, str], *, run_level: bool
+) -> None:
+    """
+    把输入漂移的原因落到一层的键上（层内已点名的更具体原因优先）。
+
+    ``run_level``：整次 run/整份工件读的是同一版输入的层——只在一侧出现的键
+    同样不可比，沿用同一原因。
+    """
+    keys = face.recorded.keys() | face.recomputed.keys()
+    own = {key: reason for key, reason in reasons.items() if key in keys}
+    for key, reason in own.items():
+        face.reasons.setdefault(key, reason)
+    if run_level and own:
+        same = next(iter(own.values()))
+        for key in keys:
+            face.reasons.setdefault(key, same)
+
+
+def _peek_done_run(
+    research: Path,
+) -> tuple[isolated_recompute.DoneRun | None, dict[str, int | None] | None]:
+    """只读看一眼研究库里最近的生产回测与它的成员条数（不备份、不重跑）。"""
+    peek = connect(research, readonly=True)
+    try:
+        latest = isolated_recompute.latest_done_run(peek)
+        if latest is None:
+            return None, None
+        return latest, isolated_recompute.run_member_counts(peek, latest.run_id)
+    finally:
+        peek.close()
+
+
+def _rerun_backtest(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection,
+    work_dir: Path | None,
+    sink: _RecomputeSink,
+) -> isolated_recompute.BacktestRecompute | None:
+    """研究库备份到临时目录，在副本上同入口整跑；备份/重跑出错只具名缺口。"""
+    with tempfile.TemporaryDirectory(prefix="cutover-backtest-", dir=work_dir) as tmp:
+        copy = Path(tmp) / "research.db"
+        try:
+            _snapshot_db(settings.research_db_path, copy)
+            return isolated_recompute.rerun_backtest(
+                copy,
+                duck_con=duck_con,
+                store=store,
+                fingerprint_conn=conn,
+                members_root=Path(tmp) / "members",
+            )
+        except sqlite3.Error as exc:
+            sink.gaps.extend(
+                (
+                    f"backtest: 研究库备份/重跑失败（{type(exc).__name__}: {exc}）",
+                    "feature_label_versions: 回测未重跑，没有折账可比",
+                )
+            )
+            return None
+
+
+def _collect_backtest_faces(
+    rerun: isolated_recompute.BacktestRecompute,
+    *,
+    in_window: bool,
+    run_day: str | None,
+    sink: _RecomputeSink,
+) -> None:
+    """把一次重跑的两侧成员落进面里：窗内进判定，窗外只进参考分布。"""
+    run = rerun.run
+    faces = {
+        layer: sink.face_for(layer, in_window)
+        for layer in isolated_recompute.MODEL_LAYERS
+    }
+    if in_window:
+        # 窗内：此刻版本与键记录的版本交给装订层统一比漂移
+        sink.inputs.extend(
+            cutover_recompute.InputVersion(name, version)
+            for name, version in rerun.inputs
+        )
+        sink.key_inputs.update(rerun.key_inputs)
+    moment = run_day or "未知"
+    for layer, face in faces.items():
+        if layer == isolated_recompute.LAYER_FOLDS and rerun.fold_ledger is not None:
+            # 生产 run 没有折账行：留一个具名键，结案门逐层计数看得见这一层拦着
+            missing = cutover_recompute.key_of("folds", "run", run.run_id)
+            face.recorded[missing] = None
+            face.reasons[missing] = rerun.fold_ledger
+            face.times[missing] = moment
+            continue
+        face.recorded.update(rerun.recorded.get(layer, {}))
+        face.recomputed.update(rerun.recomputed.get(layer, {}))
+        if rerun.error:
+            face.reasons.update(
+                dict.fromkeys(face.recorded, f"隔离重跑失败：{rerun.error}")
+            )
+        face.times.update(
+            dict.fromkeys(face.recorded.keys() | face.recomputed.keys(), moment)
+        )
+    if not in_window:
+        # 窗外参考：漂移只在这份参考分布里体现，不进报告的 drifted_inputs
+        # （键落进面之后才点名——先点名后落键等于没点）
+        reasons = cutover_recompute.reasons_from_drift(
+            cutover_recompute.drifted_inputs(rerun.key_inputs, dict(rerun.inputs))
+        )
+        for face in faces.values():
+            _apply_drift(face, reasons, run_level=True)
+        # 两侧差异样例留在 details 里给人看
+        sink.details["backtest_reference"] = {
+            layer: face.layer(layer).to_dict().get("drifted", {})
+            for layer, face in faces.items()
+        }
+
+
+def _cutover_backtest(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    work_dir: Path | None,
+    window: _Window,
+    sink: _RecomputeSink,
+) -> None:
+    """
+    回测四层（run 溯源/折账/预测/下注）。
+
+    最近的生产 run 落在观测窗内：研究库备份到临时目录，在副本上同入口重跑
+    （见 :func:`isolated_recompute.rerun_backtest`）。落在窗外：默认不重跑，
+    只按 run 建立日列成员条数；``window.reference_rerun`` 才整跑一次，结果
+    只进窗外的参考分布。
+    """
+    research = settings.research_db_path
+    if not research.exists():
+        sink.gaps.extend(
+            _BACKTEST_ABSENT.format(what=f"研究库缺席（{research}）").split(";")
+        )
+        return
+    if duck_con is None:
+        sink.gaps.extend(
+            _BACKTEST_ABSENT.format(what="语料桥缺席，回测读不到 gold").split(";")
+        )
+        return
+    latest, counts = _peek_done_run(research)
+    if latest is None or counts is None:
+        sink.gaps.extend(
+            (
+                "backtest: 研究库里没有已完成的回测运行（status=done），无可复算",
+                "feature_label_versions: 没有已完成的生产回测，没有折账可逐键对",
+            )
+        )
+        return
+    run_day = _beijing_day(latest.created_at)
+    in_window = window.holds(run_day)
+    detail: dict[str, Any] = {
+        "run_id": latest.run_id,
+        "label": latest.label,
+        "production_created_at": latest.created_at,
+        "production_finished_at": latest.finished_at,
+        "run_day": run_day,
+        "in_window": in_window,
+        "members": counts,
+        "rerun": False,
+    }
+    sink.details["backtest_rerun"] = detail
+    if not in_window and not window.reference_rerun:
+        members = sum(
+            int(counts[name] or 0) for name in ("predictions", "bets", "folds")
+        )
+        detail["note"] = (
+            "观测窗外的生产回测：不重跑、不进判定（--reference-rerun 可做参考重跑）"
+        )
+        sink.counted_only["backtest"] = {
+            run_day or "未知": {
+                "rows": members,
+                "matched": 0,
+                "mismatched": 0,
+                "unresolvable": 0,
+            }
+        }
+        return
+    rerun = _rerun_backtest(conn, settings, store, duck_con, work_dir, sink)
+    if rerun is None:
+        return
+    detail.update(
+        rerun=True,
+        production_research_schema=rerun.production_schema,
+        rerun_run_id=rerun.rerun_run_id,
+        scope="full",
+        seconds=round(rerun.seconds, 1),
+        error=rerun.error,
+        fold_ledger=rerun.fold_ledger,
+    )
+    _collect_backtest_faces(rerun, in_window=in_window, run_day=run_day, sink=sink)
+
+
+def _cutover_training(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    work_dir: Path | None,
+    window: _Window,
+    sink: _RecomputeSink,
+) -> None:
+    """训练层：按各联赛最新生产工件的截止与配置重训到临时目录（``conn`` 只读）。"""
+    models = settings.models_dir
+    if not models.is_dir():
+        sink.gaps.append(
+            f"training: 没有生产工件目录（{models}），无训练可在隔离库重跑"
+        )
+        return
+    with tempfile.TemporaryDirectory(prefix="cutover-models-", dir=work_dir) as tmp:
+        retrain = isolated_recompute.retrain_artifacts(conn, models, Path(tmp))
+    for key, recorded in retrain.recorded.items():
+        competition = key.removeprefix("training|")
+        day = _beijing_day(retrain.fitted_at.get(competition))
+        face = sink.face_for("training", window.holds(day))
+        face.recorded[key] = recorded
+        face.times[key] = day or "未知"
+        if key in retrain.recomputed:
+            face.recomputed[key] = retrain.recomputed[key]
+        if key in retrain.reasons:
+            face.reasons[key] = retrain.reasons[key]
+        if face is sink.face("training"):
+            # 窗内：此刻版本与键记录的版本交给装订层统一比漂移
+            prefix = f"training:{competition}:"
+            sink.key_inputs[key] = retrain.key_inputs.get(key, {})
+            sink.inputs.extend(
+                cutover_recompute.InputVersion(name, version)
+                for name, version in retrain.inputs
+                if name.startswith(prefix)
+            )
+    sink.details["training"] = {
+        "models_dir": str(models),
+        "competitions": sorted(retrain.recorded),
+        "retrained": list(retrain.retrained),
+        "seconds": round(retrain.seconds, 1),
+    }
+
+
+def _funnel_face_recorded(row: sqlite3.Row) -> dict[str, Any]:
+    """漏斗明细行的比对面（三向赔率/p_sharp/价值代理 + 级与流失原因 + 锚身份）。"""
+    return {
+        "jc_odds": {sel: row[f"jc_odds_{sel}"] for sel in SELECTIONS},
+        "p_sharp": {sel: row[f"p_sharp_{sel}"] for sel in SELECTIONS},
+        "value_proxy": {sel: row[f"value_proxy_{sel}"] for sel in SELECTIONS},
+        "level_reached": row["level_reached"],
+        "loss_reason": row["loss_reason"],
+        "anchor_ref": row["anchor_ref"],
+    }
+
+
+def _funnel_face_replayed(row: funnel_mod.FunnelFixtureRow) -> dict[str, Any]:
+    """重跑一行的比对面（与 :func:`_funnel_face_recorded` 同键同形）。"""
+    return {
+        "jc_odds": {sel: row.jc_odds.get(sel) for sel in SELECTIONS},
+        "p_sharp": {sel: row.p_sharp.get(sel) for sel in SELECTIONS},
+        "value_proxy": {sel: row.value_proxy.get(sel) for sel in SELECTIONS},
+        "level_reached": row.level_reached,
+        "loss_reason": row.loss_reason,
+        "anchor_ref": row.anchor_ref,
+    }
+
+
+def _cutover_funnel(
+    conn: sqlite3.Connection,
+    window: _Window,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    sink: _RecomputeSink,
+) -> None:
+    """
+    漏斗估值层 + 策略查询层的冻结卡部分：按各行的决策时刻重取赔率与 p_sharp。
+
+    同一决策时刻（``as_of``）的行共用一个 reader——sid 解析钉在该时刻，与
+    ``funnel_day`` 落账时同一构造。没接语料桥时 p_sharp 读不到，两层都只具名
+    缺口（不拿「读不到」当重算值去比）。观测窗外的行照常重跑，但只进参考分布。
+    """
+    if duck_con is None:
+        sink.gaps.extend(
+            (
+                "funnel_valuation: 语料桥缺席，p_sharp/价值代理未按决策时刻重取",
+                "strategy_query: 语料桥缺席，冻结卡的估值输入未按决策时刻重取",
+            )
+        )
+        return
+    # 窗内面常在：成员全在窗外时这两层也出（空），报告的层形状不随窗摆动
+    sink.face("funnel_valuation")
+    sink.face("strategy_query")
+    started = time.perf_counter()
+    rows = funnel_mod.funnel_fixture_rows(conn, through_day=window.through_day)
+    cards = frozen_mod.frozen_decision_rows(conn, through_day=window.through_day)
+    moments: dict[tuple[str, int], str] = {}
+    replayed: dict[tuple[str, int], funnel_mod.FunnelFixtureRow] = {}
+    readers: dict[str, quote_evidence.QuoteReads] = {}
+    for row in rows:
+        business_date, fixture_id, as_of = (
+            str(row["business_date"]),
+            int(row["fixture_id"]),
+            str(row["as_of"]),
+        )
+        key = cutover_recompute.key_of("funnel", business_date, fixture_id)
+        moments[(business_date, fixture_id)] = as_of
+        face = sink.face_for("funnel_valuation", window.holds(business_date))
+        face.recorded[key] = _funnel_face_recorded(row)
+        face.times[key] = as_of
+        reads = readers.get(as_of)
+        if reads is None:
+            reads = readers[as_of] = quote_evidence.bind_quote_reads(
+                conn, duck_con, mapping.confirmed_sid_resolver(conn, as_of=as_of)
+            )
+        try:
+            again = funnel_mod.replay_fixture(conn, fixture_id, as_of, reads=reads)
+        except Exception as exc:  # 单场重跑出错只点名这一场，不炸整份只读报告
+            face.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            continue
+        replayed[(business_date, fixture_id)] = again
+        face.recomputed[key] = _funnel_face_replayed(again)
+    sink.details["funnel_valuation"] = {
+        "rows": len(rows),
+        "seconds": round(time.perf_counter() - started, 1),
+    }
+    for card in cards:
+        business_date, fixture_id, sel = (
+            str(card["business_date"]),
+            int(card["fixture_id"]),
+            str(card["selection_code"]),
+        )
+        key = cutover_recompute.key_of("frozen", business_date, fixture_id, sel)
+        face = sink.face_for("strategy_query", window.holds(business_date))
+        face.recorded[key] = (
+            card["decision"],
+            card["reason_code"],
+            card["value_proxy"],
+            card["odds"],
+            card["p_sharp"],
+        )
+        face.times[key] = moments.get((business_date, fixture_id), "未知")
+        again = replayed.get((business_date, fixture_id))
+        if again is None:
+            face.reasons[key] = (
+                "漏斗明细里没有这一场（重跑后流失/改期），估值输入无从按决策时刻重取"
+                if (business_date, fixture_id) not in moments
+                else "这一场的漏斗重跑出错，冻结卡的估值输入无从按决策时刻重取"
+            )
+            continue
+        proxy = again.value_proxy.get(sel)
+        decision, reason = frozen_mod.decision_from_valuation(
+            again.loss_reason, again.level_reached, proxy
+        )
+        face.recomputed[key] = (
+            decision,
+            reason,
+            proxy,
+            again.jc_odds.get(sel),
+            again.p_sharp.get(sel),
+        )
+
+
+def _auto_legs(
+    conn: sqlite3.Connection,
+) -> dict[tuple[str, str], dict[str, dict[str, Any]]]:
+    """auto-v2 校准探针的成注腿：``(业务日, 锚)`` → ``{场|玩法: 腿}``。"""
+    out: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for bet in bt_store.list_bets(conn, mode=BetMode.PAPER):
+        request = str(bet["client_request_id"] or "")
+        # 请求键 ``auto-v2:{业务日}:{锚}:cal:{场}:{玩法}``——锚标签自带冒号，从 cal 段切
+        head, sep, _tail = request.partition(":cal:")
+        engine, _first, day_and_anchor = head.partition(":")
+        business_date, colon, anchor = day_and_anchor.partition(":")
+        if not sep or engine != probes.AUTO_V2 or not colon or not anchor:
+            continue  # 不是 ``auto-v2:{业务日}:{锚}:cal:…`` 形：别的请求键不是探针腿
+        legs = out.setdefault((business_date, anchor), {})
+        for leg in cast("list[dict[str, Any]]", json.loads(str(bet["legs"] or "[]"))):
+            legs[f"{leg['fixture_id']}|{leg['market_code']}"] = {
+                "selection_code": leg["selection_code"],
+                "odds": leg["locked_odds"],
+                "goal_line": leg.get("goal_line"),
+            }
+    return out
+
+
+def _occurred(detail: Mapping[str, Any]) -> dict[str, int]:
+    """排除账里出现过的原因（``excluded_*`` 且 >0；两侧都只留出现过的键）。"""
+    out: dict[str, int] = {}
+    for name, value in detail.items():
+        if not name.startswith("excluded_") or not isinstance(value, int):
+            continue
+        if value:
+            out[name.removeprefix("excluded_")] = value
+    return out
+
+
+def _cutover_auto(
+    conn: sqlite3.Connection, window: _Window, sink: _RecomputeSink
+) -> None:
+    """策略查询层的 auto-v2 部分：按锚时点重跑候选面与选票（只读运行库，不落注）。"""
+    sink.face("strategy_query")  # 窗内面常在：没有锚也出这一层（空）
+    legs = _auto_legs(conn)
+    started = time.perf_counter()
+    rows = au.anchor_run_rows(conn, through_day=window.through_day)
+    for row in rows:
+        business_date, anchor, engine = (
+            str(row["business_date"]),
+            str(row["anchor_label"]),
+            str(row["strategy"]),
+        )
+        key = cutover_recompute.key_of("auto", business_date, anchor, engine)
+        detail = _object_of(row["detail_json"])
+        placed = legs.get((business_date, anchor), {})
+        face = sink.face_for("strategy_query", window.holds(business_date))
+        face.recorded[key] = {
+            "candidates": int(row["candidates"]),
+            "excluded": _occurred(detail),
+            "legs": placed,
+        }
+        face.times[key] = str(row["ran_at"])
+        if engine != probes.AUTO_V2:
+            face.reasons[key] = (
+                f"已退役引擎（{engine}）的史行：查询实现已随引擎退役，不可重跑"
+            )
+            continue
+        if detail.get("version_not_live"):
+            face.reasons[key] = (
+                f"版本闸当时拒单（{row['zero_note']}）：未执行策略查询，"
+                + "闸状态无时点记录不可重放"
+            )
+            continue
+        try:
+            replay = probes.replay_calibration_probe(
+                conn,
+                anchor_at=au.anchor_datetime(
+                    anchor, datetime.fromisoformat(business_date).replace(tzinfo=au.BJ)
+                ),
+            )
+        except Exception as exc:  # 这一锚重跑出错只点名，不炸整份只读报告
+            face.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            continue
+        picks = {
+            f"{pick.fixture_id}|{pick.market_code}": {
+                "selection_code": pick.selection_code,
+                "odds": pick.odds,
+                "goal_line": pick.goal_line,
+            }
+            for pick in replay.picks
+        }
+        face.recomputed[key] = {
+            "candidates": replay.candidates,
+            "excluded": _occurred(replay.excluded),
+            "legs": picks,
+        }
+        unplaced = sorted(set(picks) - set(placed))
+        if unplaced:
+            # 成注与否是运行时刻的落注闸（官方性同比对/建注闸）定的，闸因没入账
+            face.reasons[key] = (
+                f"落注闸在运行时刻判、闸因未入账：选票 {len(picks)} 注里"
+                + f" {len(unplaced)} 注没有成注记录（{unplaced[:5]}），不可重放"
+            )
+    sink.details["strategy_query"] = {
+        "anchor_runs": len(rows),
+        "seconds": round(time.perf_counter() - started, 1),
+    }
+
+
+def _isolated_recompute_layers(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    store: CorpusStore,
+    duck_con: duckdb.DuckDBPyConnection | None,
+    work_dir: Path | None,
+    window: _Window,
+    sink: _RecomputeSink,
+) -> None:
+    """
+    接了语料侧才真算的五层：回测/折账、训练、漏斗估值、策略查询。
+
+    成员取观测窗内的（:class:`_Window`）；窗外的照常重跑但只进参考分布。一层
+    整体抛错只把这一层记成具名缺口（带错因）——期末报告是只读的，一层出错
+    不该让其余层的对账结果一起没了。
+    """
+    for gap_name, layer in (
+        (
+            "backtest",
+            lambda: _cutover_backtest(
+                conn, settings, store, duck_con, work_dir, window, sink
+            ),
+        ),
+        ("training", lambda: _cutover_training(conn, settings, work_dir, window, sink)),
+        ("funnel_valuation", lambda: _cutover_funnel(conn, window, duck_con, sink)),
+        ("strategy_query", lambda: _cutover_auto(conn, window, sink)),
+    ):
+        try:
+            layer()
+        except Exception as exc:  # 具名留痕，不静默
+            sink.gaps.append(
+                f"{gap_name}: 这一层重跑出错（{type(exc).__name__}: {exc}）"[:300]
+            )
+
+
+def cutover_recompute_audit(  # noqa: PLR0913 期末报告入口：库/截至日/落盘/装配/重建报告/时钟/临时目录/窗/参考重跑
     conn: sqlite3.Connection,
     *,
     through_day: str,
@@ -4039,40 +4918,63 @@ def cutover_recompute_audit(
     settings: Settings | None = None,
     identity_rebuild: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    work_dir: Path | None = None,
+    window_start: str | None = None,
+    reference_rerun: bool = False,
 ) -> cutover_recompute.CutoverReport:
     """
     期末同输入隔离复算（只读；判据见 ``data/cutover_recompute``）。
 
     ``conn``=运行面库连接（生产走只读 + ``PRAGMA query_only``；测试传临时库）。
-    取截至 ``through_day``（北京时已结束）的决策成员——基准冻结行、冻结决策、已购
-    纸面注——逐键按各自的决策时刻重取身份、价格、可购状态与结算，与账上的值比；
-    同时钉住此刻各输入的版本，键记录的输入版本与之不同即漂移。
+    取截至 ``through_day``（北京时已结束）的决策成员逐键重算、与账上的值比，
+    同时钉住此刻各输入的版本：键记录的输入版本与之不同即漂移——漂移的键
+    一律无法复算并点名输入，重算值留在 ``drifted`` 里给人看两侧。
 
-    复用的既有重算入口：欧赔共识基准走 ``baseline_freeze.replay_audit``（按记录的
-    输入 / 源时钟 / 原件信封逐封重放）；已购纸面注结算走 ``settle.evaluate_bet``
-    （只投影不落账）；身份面的隔离全量重建走最近一份 ``identity-recompute`` 报告
-    （``identity_rebuild`` 不给则读语料树里最近的一份）。没有入口的层
-    （策略查询、训练/回测、特征/标签版本、漏斗估值）在 ``not_recomputed`` 具名，
-    所以生产上只要有这些缺口状态就是 ``unresolved``——成员是否对平看
-    ``members_matched``。``settings`` 给了才接语料侧（盘上 ``_meta`` 指纹、欧赔源
-    时钟与信封口径的重放、``identity-recompute`` 报告）；不给则这些按读不出记。
-    ``out_path`` 给了就把报告 JSON 落盘。
+    成员与各自的重算入口：
+
+    - 基准冻结行（身份/价格/可购状态）：按截止时刻重取；欧赔共识走
+      ``baseline_freeze.replay_audit``（按记录的输入/源时钟/原件信封逐封重放）；
+    - 冻结决策：拿账上输入重走冻结规则；已购纸面注：``settle.evaluate_bet``
+      只投影不落账的结算重投影（池票是另一套引擎，具名）；
+    - 回测四层（run 溯源/折账/预测/下注）：最近一次已完成的生产回测，研究库
+      备份到临时目录、在副本上走 ``evaluation.backtest.run_backtest`` 同一入口
+      整跑（生产侧没有折账行——早于研究库 v13 的 run——记具名缺口）；
+    - 训练：各联赛最新生产工件按原截止与配置重训到临时目录，逐值比；
+    - 漏斗估值：每行按决策时刻重取赔率与 p_sharp；策略查询：冻结卡由重取的
+      估值重走规则、auto-v2 按锚时点重跑候选面与选票（只读，不落注）。
+
+    后三层（回测/训练/漏斗估值/策略查询）的成员取**观测窗内**的
+    （:func:`identity_ledger.observation_window_start`——切换当日的次日起；
+    ``window_start`` 不给则从语料树的日账推）。窗前的行是切换前的史，不是
+    本轮上线面的生产报告：照常重跑但只进 ``out_of_window`` 的参考分布，不比、
+    不计不符、不计无法复算、不拦结案。身份面保持累计（无状态全量重建）。
+    窗外的生产回测默认不重跑（只列条数），``reference_rerun`` 才整跑一次作参考。
+
+    身份面的隔离全量重建走最近一份 ``identity-recompute`` 报告（``identity_rebuild``
+    不给则读语料树里最近的一份）。``settings`` 给了才接研究库/语料侧——不给则
+    依赖它们的层在 ``not_recomputed`` 具名。隔离重跑的临时文件（研究库备份、
+    重训工件、成员清单 sidecar）落 ``work_dir`` 下的一次性子目录，用完即删
+    （缺省=系统临时目录）；生产库与语料树零写入。``out_path`` 给了就把报告
+    JSON 落盘。语料桥连接整份审计共用一条——回测重跑那几分钟也一直持有
+    （DuckDB 单写锁：持有期内写语料树的定拍开不了库），所以这份审计要避开
+    08:10 物化、08:40 gold 重建这类写方定拍跑。
     """
     resolved_now = now or datetime.now(UTC)
     _require_closed_day(through_day, resolved_now)
+    started = time.perf_counter()
     store = CorpusStore(settings.corpus_root) if settings is not None else None
+    sink = _RecomputeSink()
+    duck_con: duckdb.DuckDBPyConnection | None = None
+    window = _Window(window_start, through_day, reference_rerun)
     try:
         inputs = _cutover_inputs(conn, store)
         degraded: list[str] = []
+        duck_con = _cutover_corpus_conn(settings, degraded)
         rows = baseline_freeze_mod.frozen_rows(conn, through_day=through_day)
-        duck_con, envelope_rows = _cutover_corpus(conn, rows, settings, store, degraded)
-        try:
-            eu_audit = baseline_freeze_mod.replay_audit(
-                conn, duck_con=duck_con, envelope_rows=envelope_rows
-            )
-        finally:
-            if duck_con is not None:
-                duck_con.close()
+        envelope_rows = _cutover_corpus(conn, rows, store, duck_con, degraded)
+        eu_audit = baseline_freeze_mod.replay_audit(
+            conn, duck_con=duck_con, envelope_rows=envelope_rows
+        )
         degraded.extend(
             f"corpus:{_SRCT_ODDS_SILVER}: {reason}" for reason in eu_audit["degraded"]
         )
@@ -4087,12 +4989,52 @@ def cutover_recompute_audit(
         key_inputs.update(decision_inputs)
         if identity_rebuild is None and store is not None:
             identity_rebuild = identity_ledger.latest_recompute(store.root)
+        window_note = ""
+        if settings is not None:
+            if window.start is None and store is not None:
+                window = _Window(
+                    identity_ledger.observation_window_start(store.root),
+                    through_day,
+                    reference_rerun,
+                )
+            _isolated_recompute_layers(
+                conn,
+                settings,
+                cast("CorpusStore", store),
+                duck_con,
+                work_dir,
+                window,
+                sink,
+            )
+            if window.start is None:
+                window_note = (
+                    "window: 观测窗未起算（没有当前版本的日账），窗口内没有可复算的成员"
+                )
+            elif window.start > through_day:
+                window_note = (
+                    f"window: 截至日 {through_day} 早于观测窗首日 {window.start}"
+                    + "（切换当日单列），窗口内没有可复算的成员"
+                )
         gaps = [
-            *_CUTOVER_NOT_RECOMPUTED,
+            *(_CUTOVER_NOT_BOUND if settings is None else ()),
+            *((window_note,) if window_note else ()),
             *_cutover_identity_rebuild(
                 identity_rebuild, through_day, identity, degraded
             ),
+            *sink.gaps,
         ]
+        inputs = sorted([*inputs, *sink.inputs], key=lambda item: item.name)
+        key_inputs.update(sink.key_inputs)
+        # 输入漂移的键：按当下输入重跑的不是同输入——逐键无法复算并点名漂移的
+        # 输入（层内已点名的更具体原因优先）
+        current = {item.name: item.version_key for item in inputs}
+        drift_reasons = cutover_recompute.reasons_from_drift(
+            cutover_recompute.drifted_inputs(key_inputs, current)
+        )
+        for name, face in sink.faces.items():
+            _apply_drift(
+                face, drift_reasons, run_level=name in isolated_recompute.MODEL_LAYERS
+            )
         report = cutover_recompute.build_report(
             through_day=through_day,
             generated_at=resolved_now.isoformat(timespec="seconds"),
@@ -4101,12 +5043,50 @@ def cutover_recompute_audit(
                 identity.layer("identity"),
                 price.layer("price"),
                 decision.layer("decision"),
+                *(face.layer(name) for name, face in sink.faces.items()),
             ],
             key_inputs=key_inputs,
             degraded_inputs=degraded,
             not_recomputed=gaps,
+            details={
+                **sink.details,
+                # 窗内成员按各自决策时刻的判定分布（给人看，不参与判定）
+                "by_decision_time": {
+                    name: cutover_recompute.tally(face.layer(name), face.times)
+                    for name, face in sink.faces.items()
+                    if face.times
+                },
+                # 窗外参考面里最新的不符键样例（合并后新增的行还对不对得上要看这个）
+                "out_of_window_mismatches": {
+                    name: samples
+                    for name, face in sink.out_faces.items()
+                    if (samples := _latest_mismatches(name, face))
+                },
+                "elapsed_seconds": round(time.perf_counter() - started, 1),
+                "peak_rss_mb": _peak_rss_mb(),
+            },
+            window={
+                "cutover_day": (
+                    identity_ledger.cutover_ledger_day(store.root)
+                    if store is not None
+                    else None
+                ),
+                "start": window.start,
+                "through_day": through_day,
+                "basis": "窗首日=首个当前版本日账业务日的次日（切换当日单列；规格 06）",
+            },
+            out_of_window={
+                **sink.counted_only,
+                **{
+                    name: cutover_recompute.tally(face.layer(name), face.times)
+                    for name, face in sink.out_faces.items()
+                    if face.times
+                },
+            },
         )
     finally:
+        if duck_con is not None:
+            duck_con.close()
         if store is not None:
             store.close()
     if out_path is not None:
@@ -4210,22 +5190,19 @@ def identity_at(
         conn.close()
 
 
-def baseline_replay_audit(
-    *,
-    business_date: str | None = None,
-    anchor_label: str | None = None,
-    settings: Settings | None = None,
+def _replay_audit_batch(
+    resolved: Settings, *, business_date: str | None, anchor_label: str | None
 ) -> dict[str, Any]:
     """
-    冻结基准逐条重放（quant-data-repair 票 01，只读）。
+    一批（一个业务日，或缩域参数下的全部）的逐条重放：自开自合一套只读连接。
 
-    每条欧赔共识冻结在同一锚的几个输入版本下各算一遍（实际读到的那版 / 当前
-    语料按源时钟 / 原件信封逐封），分类汇总见 ``baseline_freeze.replay_audit``。
-    原件信封按本次涉及的 sid **一次扫描**取齐（``srct_asof.envelope_rows_lookup``）。
-    ``business_date`` / ``anchor_label`` 缩到某个锚；都不给=全部。
+    运行库只读连接钉 ``PRAGMA query_only``，语料桥压到审计档的资源帽（线程 2 /
+    内存 1GB——批内只批查当日的 sid，用不满建库档的帽）；批毕全部关闭，内存
+    不随批数累积。原件信封按本批 sid 一次扫描取齐。远期行隔离（Silver 批查 +
+    原件换算两路）由外层账本合计：汇总体、逐 sid 全量、逐条重放各一份。
     """
-    resolved = settings if settings is not None else get_settings()
     conn = connect(resolved.db_path, readonly=True)
+    conn.execute("PRAGMA query_only=ON")
     store = CorpusStore(resolved.corpus_root)
     try:
         targets = baseline_freeze_mod.snapshot_rows(
@@ -4243,23 +5220,417 @@ def baseline_replay_audit(
         }
         duck_con = corpus_duckdb.connect(resolved)
         try:
+            duck_limits.apply_audit_limits(duck_con)
             # 语料读失败具名（空≠无）：原件扫描那一路的原因并入报告的 degraded
             read_errors: list[str] = []
-            report = baseline_freeze_mod.replay_audit(
-                conn,
-                duck_con=duck_con,
-                business_date=business_date,
-                anchor_label=anchor_label,
-                envelope_rows=srct_asof.envelope_rows_lookup(
-                    store, duck_con, sids, on_error=read_errors.append
-                ),
-            )
+            with far_rows.isolation_ledger() as isolation:
+                report = baseline_freeze_mod.replay_audit(
+                    conn,
+                    duck_con=duck_con,
+                    business_date=business_date,
+                    anchor_label=anchor_label,
+                    envelope_rows=srct_asof.envelope_rows_lookup(
+                        store, duck_con, sids, on_error=read_errors.append
+                    ),
+                )
             report["degraded"] = [*read_errors, *report["degraded"]]
+            report["isolated_far"] = isolation.report()
+            report["isolated_far_by_sid"] = dict(isolation.by_sid)
+            for replay in report["replays"]:
+                sid = replay["sid"]
+                replay["isolated_far"] = (
+                    isolation.by_sid.get(str(sid), 0) if sid is not None else 0
+                )
             return report
         finally:
             duck_con.close()
     finally:
         store.close()
+        conn.close()
+
+
+def baseline_replay_audit(
+    *,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+    settings: Settings | None = None,
+    by_day: bool = False,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """
+    冻结基准逐条重放（quant-data-repair 票 01，只读）。
+
+    每条欧赔共识冻结在同一锚的几个输入版本下各算一遍（实际读到的那版 / 当前
+    语料按源时钟 / 原件信封逐封），分类汇总见 ``baseline_freeze.replay_audit``。
+    原件信封按本次涉及的 sid **一次扫描**取齐（``srct_asof.envelope_rows_lookup``）。
+    ``business_date`` / ``anchor_label`` 缩到某个锚；都不给=全部。
+
+    ``by_day=True``：按业务日分批跑完全部冻结行（批清单=
+    ``baseline_freeze.snapshot_days``）。一次跑全部要把所有 sid 的信封换算结果
+    攒在内存里；分批后每批只持有当日的场、连接批毕即释放，汇总见
+    ``baseline_freeze.merge_replay_audit``。``progress`` 逐批收进度文字（缺省进
+    日志）。
+    """
+    resolved = settings if settings is not None else get_settings()
+    if not by_day:
+        return _replay_audit_batch(
+            resolved, business_date=business_date, anchor_label=anchor_label
+        )
+    tell: Callable[[str], None] = progress or (
+        lambda message: logger.info("baseline-replay-audit {}", message)
+    )
+    conn = connect(resolved.db_path, readonly=True)
+    conn.execute("PRAGMA query_only=ON")
+    try:
+        days = baseline_freeze_mod.snapshot_days(
+            conn, business_date=business_date, anchor_label=anchor_label
+        )
+    finally:
+        conn.close()
+    batches: list[tuple[str, dict[str, Any]]] = []
+    for index, day in enumerate(days, start=1):
+        tell(f"[{index}/{len(days)}] 业务日 {day}：开始")
+        report = _replay_audit_batch(
+            resolved, business_date=day, anchor_label=anchor_label
+        )
+        batches.append((day, report))
+        isolated = cast("dict[str, object]", report["isolated_far"])
+        tell(
+            f"[{index}/{len(days)}] 业务日 {day}：重放 {report['total']} 条，"
+            + f"隔离远期行 {isolated.get('rows')}，读失败 {len(report['degraded'])}"
+        )
+    return baseline_freeze_mod.merge_replay_audit(batches)
+
+
+#: 处置建议（``identity_impact`` 每条事实的 ``disposition``）
+DISPOSITION_FOLLOW = "沿用更正"  # 既有机制会按新链重算/重放：不改旧行
+DISPOSITION_EXCLUDE = "排除"  # 旧行留指纹不改；从评测/严格样本里排除
+DISPOSITION_MANUAL = "人裁"  # 没有自动更正路径：人工逐条裁
+
+
+def _fact(
+    port: str,
+    key: str,
+    produced_at: str | None,
+    identity_version: str,
+    disposition: str,
+    **detail: object,
+) -> dict[str, Any]:
+    """一条可能引用了旧链的事实：(读口, 行键, 产生时刻, 所记身份版本, 处置建议)。"""
+    return {
+        "port": port,
+        "key": key,
+        "produced_at": produced_at,
+        "identity_version": identity_version,
+        "disposition": disposition,
+        **detail,
+    }
+
+
+#: 每个消费读口一条取数函数：(运行库连接, 研究库连接, 语料树, 终点) → 事实清单。
+#: ``research``/``store`` 只有训练折读口用（折账在研究库、成员清单在语料树）
+ImpactReader = Callable[
+    [sqlite3.Connection, sqlite3.Connection, CorpusStore, mapping.LinkVersionEnd],
+    list[dict[str, Any]],
+]
+
+
+def _impact_aliases(conn: sqlite3.Connection, *_unused: object) -> list[dict[str, Any]]:
+    """别名行：该场两队的 ``source='srct'`` 别名（映射链产出；表无时间列，取全量）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    fixture = fx_store.get_fixture(conn, end.fixture_id)
+    if fixture is None:
+        return []
+    return [
+        _fact(
+            "team_aliases",
+            f"team_aliases.id={row['id']}",
+            None,
+            "none",
+            DISPOSITION_MANUAL,
+            team_id=int(row["team_id"]),
+            alias=str(row["alias"]),
+        )
+        for row in srct_alias_rows_for_teams(
+            conn, [int(fixture["home_team_id"]), int(fixture["away_team_id"])]
+        )
+    ]
+
+
+def _impact_price_ledger(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """报价归属：窗内观测到的价差账行（参考价经身份读口取源T 收盘）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "price_deviation_ledger",
+            f"price_deviation_ledger.id={row['id']}",
+            str(row["observed_at"]),
+            "none",
+            DISPOSITION_MANUAL,
+            selection_code=str(row["selection_code"]),
+            reference_bound=row["p_sharp_h"] is not None,
+            backfilled=row["reference_backfilled_at"],
+        )
+        for row in price_ledger.rows_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_draw_result(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """DrawResult：窗内按源T 落的正式赛果（源T 赛果不冲正，仍在库=要人裁）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    row = rs.get_draw_result(conn, end.fixture_id)
+    if row is None or str(row["source"]) != "srct":
+        return []
+    produced = str(row["first_seen_at"] or row["created_at"])
+    if not (end.confirmed_at <= produced < end.ended_at):
+        return []
+    return [
+        _fact(
+            "draw_results",
+            f"draw_results.fixture_id={end.fixture_id}",
+            produced,
+            "none",
+            DISPOSITION_MANUAL,
+            score=f"{row['home_goals']}-{row['away_goals']}",
+            void=bool(row["void"]),
+        )
+    ]
+
+
+def _impact_baselines(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """冻结基准：证据列记了旧 sid 的欧赔共识冻结行（重放审计按记录解释）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "market_baseline_snapshots",
+            f"{row['business_date']}/{row['anchor_label']}/fixture={end.fixture_id}",
+            str(row["cutoff_at"]),
+            "recorded",  # 证据列记了当时的 sid 与确认时刻
+            DISPOSITION_FOLLOW,
+            sid=end.old_sid,
+        )
+        for row in baseline_freeze_mod.snapshots_for_sids(conn, {end.old_sid})
+        if int(row["fixture_id"]) == end.fixture_id
+        and end.confirmed_at <= str(row["cutoff_at"]) < end.ended_at
+    ]
+
+
+def _impact_forecasts(
+    conn: sqlite3.Connection, *_unused: object
+) -> list[dict[str, Any]]:
+    """预测：窗内发布的 Forecast（旧预测保留指纹；评测样本里排除）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "forecasts",
+            f"forecasts.id={row['id']}",
+            str(row["issued_at"]),
+            "none",
+            DISPOSITION_EXCLUDE,
+            track=str(row["track"]),
+            model_version=str(row["model_version"]),
+        )
+        for row in forecasts_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_frozen(conn: sqlite3.Connection, *_unused: object) -> list[dict[str, Any]]:
+    """冻结决策：窗内冻结的决策行（收盘对账/结算按新赛果重算，账不改）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "frozen_decisions",
+            f"{row['business_date']}/fixture={end.fixture_id}/{row['selection_code']}",
+            str(row["as_of"]),
+            "none",
+            DISPOSITION_FOLLOW,
+            decision=str(row["decision"]),
+        )
+        for row in frozen_mod.frozen_decisions_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_bets(conn: sqlite3.Connection, *_unused: object) -> list[dict[str, Any]]:
+    """结算/票据：窗内建的、含该场为腿的票据及其结算（按旧链的赛果结算过）。"""
+    end = cast("mapping.LinkVersionEnd", _unused[-1])
+    return [
+        _fact(
+            "bets",
+            f"bet={row['bet_id']}/leg={row['leg_id']}",
+            str(row["created_at"]),
+            "none",
+            DISPOSITION_MANUAL,
+            mode=str(row["mode"]),
+            bet_status=str(row["bet_status"]),
+            settlement_status=(
+                str(row["settlement_status"])
+                if row["settlement_status"] is not None
+                else None
+            ),
+        )
+        for row in bt_store.bets_for_fixture_between(
+            conn, end.fixture_id, end.confirmed_at, end.ended_at
+        )
+    ]
+
+
+def _impact_folds(
+    _conn: sqlite3.Connection,
+    research: sqlite3.Connection,
+    store: CorpusStore,
+    end: mapping.LinkVersionEnd,
+) -> list[dict[str, Any]]:
+    """训练/回测产物：成员含旧 sid 这一场的训练折（折不改写；严格回放样本里排除）。"""
+    return [
+        _fact(
+            "backtest_folds",
+            f"run={row['run_id']}/{row['competition']}/{row['week_key']}",
+            str(row["created_at"]),
+            "recorded",  # 成员清单逐场带 sid
+            DISPOSITION_EXCLUDE,
+            cutoff=row["cutoff"],
+            members_sha256=row["members_sha256"],
+        )
+        for row in bt_mod.folds_with_member(research, store, end.old_sid)
+    ]
+
+
+#: 消费读口清单（读口名=事实的 ``port``，也是 degraded 里的具名前缀）
+_IMPACT_READERS: tuple[tuple[str, ImpactReader], ...] = (
+    ("team_aliases", _impact_aliases),
+    ("price_deviation_ledger", _impact_price_ledger),
+    ("draw_results", _impact_draw_result),
+    ("market_baseline_snapshots", _impact_baselines),
+    ("forecasts", _impact_forecasts),
+    ("frozen_decisions", _impact_frozen),
+    ("bets", _impact_bets),
+    ("backtest_folds", _impact_folds),
+)
+
+
+def _impact_facts(
+    conn: sqlite3.Connection,
+    research: sqlite3.Connection,
+    store: CorpusStore,
+    end: mapping.LinkVersionEnd,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """
+    一条链版本终点名下、旧版本有效窗 ``[confirmed_at, ended_at)`` 内的下游事实。
+
+    逐个消费读口列，只定位不更正。单个读口读失败具名进 degraded（表缺席/
+    库缺/清单旁车坏了；条目=``<读口>: <异常>``，场号在编排层汇总时合并计数），
+    不拖垮整份清单。
+    """
+    facts: list[dict[str, Any]] = []
+    degraded: list[str] = []
+    for port, read in _IMPACT_READERS:
+        try:
+            facts.extend(read(conn, research, store, end))
+        except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
+            degraded.append(f"{port}: {type(exc).__name__}: {exc}"[:200])
+    facts.sort(key=lambda f: (f["produced_at"] or "", f["port"], f["key"]))
+    return facts, degraded
+
+
+def identity_impact(
+    *,
+    sid: str | None = None,
+    fixture_id: int | None = None,
+    official_id: str | None = None,
+    recorded_from: str | None = None,
+    recorded_to: str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """
+    错链已传播的逐条定位（quant-data-repair 票 02；只读，只列不改）。
+
+    对每条被撤回/降级/改指的链版本，在旧版本有效窗 ``[确认时刻, 终点时刻)``
+    内逐个消费读口列出可能引用了旧链的事实——别名行、报价归属、冻结基准、
+    预测、冻结决策、DrawResult、票据/结算、成员含该场的训练折。每条给
+    (读口, 行键, 产生时刻, 所记身份版本, 处置建议)；更正走既有机制
+    （源T 赛果重取、收盘对账、重放审计）或人工裁决，本命令不动任何行。
+
+    定位：``sid``（旧版本指向它的全部终点）/ ``fixture_id`` / ``official_id``
+    （体彩官方 MatchCode → 竞彩场次）；``--from/--to`` 缩到终点事件记录时刻的
+    窗。都不给=全部链版本终点。运行库与研究库都以只读连接打开（研究库不走
+    自动迁移的连接入口），折成员经语料树的清单旁车核对。
+    """
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    conn.execute("PRAGMA query_only=ON")
+    research = connect(resolved.research_db_path, readonly=True)
+    research.execute("PRAGMA query_only=ON")
+    store = CorpusStore(resolved.corpus_root)
+    degraded: list[str] = []
+    try:
+        if official_id is not None:
+            found = fx_store.find_fixture_by_source_match(conn, "jingcai", official_id)
+            if found is None:
+                raise ValueError(f"官方 ID {official_id} 没有对应的竞彩场次")
+            fixture_id = int(found["id"])
+        ends = mapping.link_version_ends(
+            conn,
+            fixture_id=fixture_id,
+            source_match_id=sid,
+            recorded_from=recorded_from,
+            recorded_to=recorded_to,
+        )
+        impacts: list[dict[str, Any]] = []
+        for end in ends:
+            facts, failures = _impact_facts(conn, research, store, end)
+            degraded.extend(failures)
+            impacts.append(
+                {
+                    "fixture_id": end.fixture_id,
+                    "old_sid": end.old_sid,
+                    "confirmed_at": end.confirmed_at,
+                    "ended_at": end.ended_at,
+                    "kind": end.kind,
+                    "reason": end.reason,
+                    "new_sid": end.new_sid,
+                    "event_id": end.event_id,
+                    "counts": dict(Counter(f["port"] for f in facts)),
+                    "facts": facts,
+                }
+            )
+        ports = Counter(f["port"] for item in impacts for f in item["facts"])
+        # 读失败的具名去重：同一个原因（如研究库缺表）会逐场重复，合并成一条并计数
+        failures = Counter(degraded)
+        return {
+            "generated_at": utc_now_iso(),
+            "sid": sid,
+            "fixture_id": fixture_id,
+            "official_id": official_id,
+            "recorded_from": recorded_from,
+            "recorded_to": recorded_to,
+            "chains": len(impacts),
+            "by_kind": dict(Counter(item["kind"] for item in impacts)),
+            "facts": sum(ports.values()),
+            "by_port": dict(ports),
+            "by_disposition": dict(
+                Counter(f["disposition"] for item in impacts for f in item["facts"])
+            ),
+            "degraded": [
+                note if count == 1 else f"{note}（{count} 场）"
+                for note, count in sorted(failures.items())
+            ],
+            "impacts": impacts,
+        }
+    finally:
+        store.close()
+        research.close()
         conn.close()
 
 
@@ -4314,11 +5685,52 @@ def core15_coverage_audit(
             "sids": len(elo_missing),
             "by_competition": dict(sorted(elo_by_competition.items())),
         }
+        out["standings_watermark"] = standings_watermark_view(duck_con, inputs.finished)
         return out
     finally:
         duck_con.close()
         store.close()
         rconn.close()
+
+
+def standings_watermark_view(
+    duck_con: duckdb.DuckDBPyConnection, finished: dict[str, coverage_reads.Member]
+) -> dict[str, Any]:
+    """
+    逐联赛积分榜水位（票 04；只读）：应有/现有/仍缺及逐原因。
+
+    应有=完赛语料里 15 项、联赛阶段、已结算的场；现有与原因取运行面派生现态
+    （prematch_standings 行与 face_derive_state 的逐格拒入记录）。运行面桥缺席
+    （未 ATTACH goalx）如实降级，只报应有数。
+    """
+    expected = [
+        (sid, member.league, member.season)
+        for sid, member in sorted(finished.items())
+        if member.stage == "league"
+    ]
+    try:
+        have = coverage_reads.standings_sids(duck_con)
+        state = coverage_reads.standings_state(duck_con)
+    except duckdb.Error as exc:
+        return {"degraded": str(exc)[:160], "total": {"expected": len(expected)}}
+    return {
+        **prematch_standings.standings_watermark(expected, have, state),
+        "rebuilt_at": (state or {}).get("rebuilt_at"),
+    }
+
+
+def standings_watermark_report(*, settings: Settings | None = None) -> dict[str, Any]:
+    """逐联赛积分榜水位单出一份（票 04；只读）：重算前后各跑一次即得补齐与新缺。"""
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    duck_con = corpus_duckdb.connect(resolved)
+    try:
+        finished = coverage_reads.load_finished(duck_con)
+        report = standings_watermark_view(duck_con, finished)
+    finally:
+        duck_con.close()
+        store.close()
+    return {"snapshot_at": utc_now_iso(), **report}
 
 
 def odds_time_audit(
@@ -4382,12 +5794,18 @@ def ticket_funnel_report(
     business_date_from: str,
     business_date_to: str,
     settings: Settings | None = None,
+    status_overlay: bool = True,
 ) -> dict[str, Any]:
     """
     整票逐级减量与税后报告（quant-data-repair 票 03，只读）。
 
     赛果经研究目录的 strict 链接到完赛语料取（官方 ID → sid → 比分）；链不到
     或无比分的票不结算（如实留 open）。纸面与真实票的税后净额分母分开。
+
+    ``status_overlay``：历史 Silver 菜单在归档原文覆盖范围内叠上前向销售证据
+    （销售态、过关/单关开关、过关公式）——官方编号经 match_codes 对到运行面
+    场次后逐锚回放原文；对不上或原文覆盖不到的 ID 保持未知。关掉即纯源时钟
+    口径。报告带原文覆盖面（时间范围与场次数）与叠加耗时。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
@@ -4416,6 +5834,8 @@ def ticket_funnel_report(
         kickoff_by_sid = coverage_reads.fixture_kickoff_ms_by_sid(
             duck_con, sorted(set(linked.values()))
         )
+        status_of = _forward_status_resolver(conn, resolved)
+        started = time.perf_counter()
         funnel = ticket_funnel.build_ticket_funnel(
             duck_con,
             from_ms=from_ms,
@@ -4426,7 +5846,9 @@ def ticket_funnel_report(
                 for match_id, sid in linked.items()
                 if sid in kickoff_by_sid
             },
+            status_of=status_of if status_overlay else None,
         )
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
         tax = ticket_funnel.after_tax_report(
             conn,
             business_date_from=business_date_from,
@@ -4438,12 +5860,139 @@ def ticket_funnel_report(
             "results_source": "jc_official_finals",
             "results_settled": sum(1 for r in results.values() if not r.void),
             "results_void": sum(1 for r in results.values() if r.void),
+            "status_overlay": status_overlay,
+            "funnel_seconds": round(elapsed_ms / 1000, 1),
+            "raw_coverage": (
+                jc_menu.raw_coverage_summary(conn, resolved.observations_dir)
+                if status_overlay
+                else None
+            ),
         }
     finally:
         duck_con.close()
         conn.close()
         rconn.close()
         store.close()
+
+
+def _forward_status_resolver(
+    conn: sqlite3.Connection, resolved: Settings
+) -> ticket_funnel.StatusResolver:
+    """前向原文证据解析器：官方编号 → 运行面场次 → 同锚回放菜单（对不上=None）。"""
+    by_match_id = fx_store.jingcai_fixture_ids_by_match_id(conn)
+
+    def status_of(match_id: str, anchor_ms: int) -> jc_menu.AnchorMenu | None:
+        fixture_id = by_match_id.get(match_id)
+        if fixture_id is None:
+            return None
+        return jc_menu.menu_at_anchor(
+            conn, resolved.observations_dir, fixture_id, anchor_ms
+        )
+
+    return status_of
+
+
+def all_history_funnel_report(
+    *,
+    ledger_path: str | Path,
+    settings: Settings | None = None,
+    status_overlay: bool = True,
+    log_every_seconds: float = 60.0,
+) -> dict[str, Any]:
+    """
+    全历史逐级减量与复审对账（quant-data-repair 票 03 第三批 C5，只读）。
+
+    源时钟口径读 ``jc_sp_change_event``，按销售日年份分批（内存与批大小成正比）；
+    销售状态/过关许可只在归档原文覆盖得到的官方 ID 上叠出，其余保持未知。复审
+    规则母体按复审原办法取：研究目录 strict 链 + ``day_catalog`` 开球。逐 ID
+    台账写 ``ledger_path``（jsonl），报告由调用方落盘。
+    """
+    resolved = settings if settings is not None else get_settings()
+    started = time.perf_counter()
+    store = CorpusStore(resolved.corpus_root)
+    rconn = connect(resolved.research_db_path, readonly=True)
+    conn = connect(resolved.db_path, readonly=True)
+    duck_con = corpus_duckdb.connect(resolved)
+    # 全历史是长查询：线程收到 2，内存峰值才压得住（与生产定拍互不挤占）
+    duck_con.execute("SET threads=2")
+    try:
+        finals = jc_srct_identity.official_finals(store)
+        results: dict[str, ResultFacts] = {}
+        for match_id, final in finals.items():
+            if final.void:
+                results[match_id] = ResultFacts(
+                    home_goals=0, away_goals=0, void=True, void_reason=final.status
+                )
+            elif (
+                final.settled
+                and final.home_goals is not None
+                and final.away_goals is not None
+            ):
+                results[match_id] = ResultFacts(
+                    home_goals=final.home_goals, away_goals=final.away_goals
+                )
+        linked = jc_srct_identity.catalog_strict_links(rconn)
+        # 我方开球：Silver 自带 + strict 链到完赛语料；复审母体开球：strict 链到日页目录
+        kickoff_by_sid = coverage_reads.fixture_kickoff_ms_by_sid(
+            duck_con, sorted(set(linked.values()))
+        )
+        catalog_kickoff = coverage_reads.day_catalog_kickoff_ms_by_sid(
+            duck_con, sorted(set(linked.values()))
+        )
+        review_stops = {
+            match_id: sale_stop_ms(catalog_kickoff[sid])
+            for match_id, sid in linked.items()
+            if sid in catalog_kickoff
+        }
+        last_log = time.perf_counter()
+
+        def progress(batch: str) -> None:
+            nonlocal last_log
+            now = time.perf_counter()
+            if now - last_log >= log_every_seconds:
+                logger.info("全历史漏斗：完成批次 {}", batch)
+                last_log = now
+
+        funnel = ticket_funnel.all_history_funnel(
+            duck_con,
+            results=results,
+            kickoffs={
+                match_id: kickoff_by_sid[sid]
+                for match_id, sid in linked.items()
+                if sid in kickoff_by_sid
+            },
+            status_of=(
+                _forward_status_resolver(conn, resolved) if status_overlay else None
+            ),
+            review_stops=review_stops,
+            strict_ids=set(linked),
+            progress=progress,
+        )
+        ledger_path = Path(ledger_path)
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with ledger_path.open("w", encoding="utf-8") as handle:
+            for row in funnel.ledger_lines():
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return {
+            **funnel.to_dict(),
+            "ledger_path": str(ledger_path),
+            "status_overlay": status_overlay,
+            "strict_links_n": len(linked),
+            "review_population_without_kickoff_n": len(linked) - len(review_stops),
+            "results_source": "jc_official_finals",
+            "results_settled": sum(1 for r in results.values() if not r.void),
+            "raw_coverage": (
+                jc_menu.raw_coverage_summary(conn, resolved.observations_dir)
+                if status_overlay
+                else None
+            ),
+            "seconds": round(time.perf_counter() - started, 1),
+        }
+    finally:
+        duck_con.close()
+        store.close()
+        conn.close()
+        rconn.close()
 
 
 def _catalog_identity(

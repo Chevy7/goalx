@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -26,6 +27,8 @@ def _market(
     line: float | None = 1.0,
     prices: dict[str, float] | None = None,
     visible: bool = True,
+    pool_status: str | None = None,
+    parlay_refs: tuple[tuple[int, int, str], ...] = (),
 ) -> jc_menu.MarketMenu:
     return jc_menu.MarketMenu(
         market_code=code,
@@ -44,6 +47,10 @@ def _market(
         gone_seen_at=None,
         stopped_seen_at=None,
         locally_visible=visible,
+        pool_status=pool_status,
+        parlay_confirmations=len(parlay_refs),
+        parlay_confirmed_from=parlay_refs[-1][1] if parlay_refs else None,
+        parlay_confirmation_refs=parlay_refs,
     )
 
 
@@ -68,6 +75,26 @@ def _fresh_had(
     fixture_id: int, anchor_ms: int = ANCHOR, **kwargs: object
 ) -> jc_menu.AnchorMenu:
     return _menu(fixture_id, _market("had", **kwargs), anchor_ms=anchor_ms)
+
+
+#: 原文 allUpList 的过关公式形状（归档实测：HAD/HHAD 最多 8 场、TTG 6、CRS/HAFU 4）
+_FORMULAS = {
+    "had": frozenset({f"{n}x1" for n in range(2, 9)} | {"Single"}),
+    "hafu": frozenset({f"{n}x1" for n in range(2, 5)} | {"Single"}),
+}
+
+
+def _with_formulas(menu: jc_menu.AnchorMenu) -> jc_menu.AnchorMenu:
+    """给菜单补上过关公式证据（返回新实例；dataclass 冻结）。"""
+    return replace(menu, parlay_formulas=_FORMULAS)
+
+
+def _parlay_ok(a: int = 1, b: int = 2) -> dict[int, jc_menu.AnchorMenu]:
+    """两腿过关许可与公式证据齐备的 2 串 1 输入。"""
+    return {
+        a: _with_formulas(_fresh_had(a, parlay=True)),
+        b: _with_formulas(_fresh_had(b, parlay=True)),
+    }
 
 
 def _parlay(a: int = 1, b: int = 2) -> tuple[saleable.LegRequest, ...]:
@@ -180,8 +207,8 @@ def test_late_leg_price_age(
 
 
 def test_same_fixture_two_legs_is_known_unsaleable() -> None:
-    """不允许串关：同场两腿 → 已知不可售（即便过关许可齐备）。"""
-    menus = {1: _fresh_had(1, parlay=True)}
+    """不允许串关：同场两腿 → 已知不可售（即便过关许可与公式齐备）。"""
+    menus = {1: _with_formulas(_fresh_had(1, parlay=True))}
     legs = [
         saleable.LegRequest(1, "had", "h"),
         saleable.LegRequest(1, "had", "a"),
@@ -197,7 +224,11 @@ def test_missing_parlay_permission_is_unknown() -> None:
     menus = {1: _fresh_had(1), 2: _fresh_had(2)}
     verdict = saleable.admit_ticket(ANCHOR, _parlay(), menus)
     assert verdict.eligibility == "unknown"
-    assert verdict.problems == (saleable.PARLAY_PERMISSION_UNKNOWN,)
+    # 两项都缺证据，各自具名：过关许可（玩法级开关）与过关公式（组合许可）
+    assert verdict.problems == (
+        saleable.PARLAY_FORMULA_UNKNOWN,
+        saleable.PARLAY_PERMISSION_UNKNOWN,
+    )
     assert all(leg.admitted for leg in verdict.legs)  # 腿级各自无问题
     assert all(leg.quote is not None for leg in verdict.legs)
     assert [
@@ -227,13 +258,15 @@ def test_multi_leg_ticket_never_saleable_without_parlay_permission(
 
 def test_parlay_evidence_decides_two_leg_ticket() -> None:
     """过关许可有证据时：两腿都许可 → saleable；任一腿明确不许 → 已知不可售。"""
-    ok = {1: _fresh_had(1, parlay=True), 2: _fresh_had(2, parlay=True)}
-    verdict = saleable.admit_ticket(ANCHOR, _parlay(), ok)
+    verdict = saleable.admit_ticket(ANCHOR, _parlay(), _parlay_ok())
     assert verdict.eligibility == "saleable"
     assert verdict.problems == ()
     assert verdict.anchor_ms == ANCHOR
     assert verdict.policy_version == saleable.DEFAULT_POLICY.version
-    denied = {1: _fresh_had(1, parlay=True), 2: _fresh_had(2, parlay=False)}
+    denied = {
+        1: _with_formulas(_fresh_had(1, parlay=True)),
+        2: _fresh_had(2, parlay=False),
+    }
     verdict = saleable.admit_ticket(ANCHOR, _parlay(), denied)
     assert verdict.eligibility == "known_unsaleable"
     assert verdict.problems == (saleable.PARLAY_NOT_ALLOWED,)
@@ -255,16 +288,99 @@ def test_single_bet_needs_no_parlay_permission() -> None:
 
 def test_parlay_legs_ignore_single_flag() -> None:
     """串关腿不看单关资格（单关旗未知也照判）。"""
-    menus = {1: _fresh_had(1, parlay=True), 2: _fresh_had(2, parlay=True, single=None)}
+    menus = _parlay_ok()
+    menus[2] = _with_formulas(_fresh_had(2, parlay=True, single=None))
     verdict = saleable.admit_ticket(ANCHOR, _parlay(), menus)
     assert verdict.eligibility == "saleable"
+
+
+def test_parlay_formula_gate() -> None:
+    """组合许可：腿数不得超过各腿玩法公式表的最大串关数；缺公式证据=未知。"""
+    # 5 串 1 里有一腿 HAFU（公式表最多 4x1）→ 已知不可售
+    legs = [saleable.LegRequest(n, "had", "h") for n in range(1, 5)] + [
+        saleable.LegRequest(5, "hafu", "hh")
+    ]
+    menus = {
+        n: _with_formulas(_menu(n, _market("had", parlay=True))) for n in range(1, 5)
+    }
+    menus[5] = _with_formulas(_menu(5, _market("hafu", parlay=True)))
+    verdict = saleable.admit_ticket(ANCHOR, legs, menus)
+    assert verdict.eligibility == "known_unsaleable"
+    assert verdict.problems == (saleable.PARLAY_FORMULA_NOT_ALLOWED,)
+    # 恰好 4 腿（HAD 上限 8、HAFU 上限 4）→ 可售
+    four = [*legs[:3], legs[4]]
+    assert saleable.admit_ticket(ANCHOR, four, menus).eligibility == "saleable"
+    # 任一腿的菜单没有公式证据（历史 Silver）→ 未知，具名
+    no_formula = _parlay_ok()
+    no_formula[2] = _fresh_had(2, parlay=True)  # parlay_formulas=None
+    verdict = saleable.admit_ticket(ANCHOR, _parlay(), no_formula)
+    assert verdict.eligibility == "unknown"
+    assert verdict.problems == (saleable.PARLAY_FORMULA_UNKNOWN,)
+    # 该腿玩法在公式表里没有条目 → 同样未知（不猜）
+    partial = _parlay_ok()
+    partial[2] = replace(partial[2], parlay_formulas={"hafu": _FORMULAS["hafu"]})
+    verdict = saleable.admit_ticket(ANCHOR, _parlay(), partial)
+    assert verdict.problems == (saleable.PARLAY_FORMULA_UNKNOWN,)
+    # 单关票不过过关公式这一门
+    single = {1: _fresh_had(1, single=True)}
+    assert (
+        saleable.admit_ticket(
+            ANCHOR, [saleable.LegRequest(1, "had", "h")], single
+        ).eligibility
+        == "saleable"
+    )
+
+
+def test_parlay_max_legs_reads_straight_formulas() -> None:
+    """最大串关数 = 公式表里 k x1 的最大 k；没有 k x1 或无证据=None。"""
+    assert saleable.parlay_max_legs(_FORMULAS, "had") == 8
+    assert saleable.parlay_max_legs(_FORMULAS, "hafu") == 4
+    assert (
+        saleable.parlay_max_legs({"crs": frozenset({"Single", "3x3"})}, "crs") is None
+    )
+    assert saleable.parlay_max_legs(None, "had") is None
+    assert saleable.parlay_max_legs(_FORMULAS, "ttg") is None
+
+
+def test_pool_status_not_selling_is_known_unsaleable() -> None:
+    """玩法状态不是在售（如暂停）→ 已知不可售；状态未知不单独定资格。"""
+    paused = _menu(1, _market("had", pool_status="Paused", parlay=True))
+    leg = saleable.LegRequest(1, "had", "h")
+    assert saleable.leg_problem(paused, leg, ANCHOR, saleable.DEFAULT_POLICY) == (
+        saleable.POOL_STATUS_NOT_SELLING,
+    )
+    selling = _menu(1, _market("had", pool_status="Selling", parlay=True))
+    assert saleable.leg_problem(selling, leg, ANCHOR, saleable.DEFAULT_POLICY) == ()
+    unstated = _menu(1, _market("had", pool_status=None, parlay=True))
+    assert saleable.leg_problem(unstated, leg, ANCHOR, saleable.DEFAULT_POLICY) == ()
+
+
+def test_verdict_evidence_carries_parlay_permission_refs() -> None:
+    """逐腿证据带过关许可与确认它的原文引用，判定可回原文独立复核。"""
+    ref = (7, ANCHOR - 5_000, "ab" * 32)
+    menus = _parlay_ok()
+    menus[2] = _menu(
+        2,
+        _market(
+            "had", parlay=True, parlay_refs=(ref, (6, ANCHOR - 300_000, "cd" * 32))
+        ),
+    )
+    menus[2] = _with_formulas(menus[2])
+    verdict = saleable.admit_ticket(ANCHOR, _parlay(), menus)
+    assert verdict.eligibility == "saleable"
+    assert [
+        (e.parlay_eligible, e.parlay_confirmation_refs) for e in verdict.evidence
+    ] == [
+        (True, ()),
+        (True, (ref, (6, ANCHOR - 300_000, "cd" * 32))),
+    ]
 
 
 def test_menus_from_different_anchor_are_unknown() -> None:
     """各腿菜单来自不同锚（或不是本锚）→ unknown 且原因具名。"""
     menus = {
-        1: _fresh_had(1, parlay=True),
-        2: _fresh_had(2, parlay=True, anchor_ms=ANCHOR + MIN),
+        1: _with_formulas(_fresh_had(1, parlay=True)),
+        2: _with_formulas(_fresh_had(2, parlay=True, anchor_ms=ANCHOR + MIN)),
     }
     verdict = saleable.admit_ticket(ANCHOR, _parlay(), menus)
     assert verdict.eligibility == "unknown"
@@ -288,6 +404,7 @@ def test_missing_menu_and_known_problem_reports_known_first() -> None:
     assert verdict.eligibility == "known_unsaleable"
     assert verdict.problems == (
         saleable.MENU_MISSING,
+        saleable.PARLAY_FORMULA_UNKNOWN,  # 停售那腿没有公式证据
         saleable.PARLAY_PERMISSION_UNKNOWN,  # 停售那腿的过关许可同样缺证据
         saleable.SALE_STOPPED,
     )
@@ -295,9 +412,11 @@ def test_missing_menu_and_known_problem_reports_known_first() -> None:
 
 
 def test_policies_are_pure_data() -> None:
-    assert saleable.DEFAULT_POLICY.version == "jc-saleable-v1"
+    # v2：准入规则纳入原文过关许可证据、过关公式与玩法状态
+    # （政策数据未变，版本随规则递增）
+    assert saleable.DEFAULT_POLICY.version == "jc-saleable-v2"
     assert saleable.DEFAULT_POLICY.max_source_age_seconds == 300.0
-    assert saleable.FIFTEEN_MIN_POLICY.version == "jc-saleable-15m"
+    assert saleable.FIFTEEN_MIN_POLICY.version == "jc-saleable-15m-v2"
     assert saleable.FIFTEEN_MIN_POLICY.max_source_age_seconds == 900.0
 
 
@@ -313,6 +432,8 @@ def test_problem_codes_are_stable_and_classified() -> None:
         saleable.STALE_SOURCE,
         saleable.PARLAY_NOT_ALLOWED,
         saleable.SAME_FIXTURE_LEGS,
+        saleable.PARLAY_FORMULA_NOT_ALLOWED,
+        saleable.POOL_STATUS_NOT_SELLING,
     }
     unknown_codes = {
         saleable.MENU_MISSING,
@@ -323,9 +444,10 @@ def test_problem_codes_are_stable_and_classified() -> None:
         saleable.SOURCE_TIME_UNKNOWN,
         saleable.PARLAY_PERMISSION_UNKNOWN,
         saleable.ANCHOR_MISMATCH,
+        saleable.PARLAY_FORMULA_UNKNOWN,
     }
     assert not unknown_codes & _known_codes()
-    assert len(unknown_codes | _known_codes()) == 17  # 词表无重复串
+    assert len(unknown_codes | _known_codes()) == 20  # 词表无重复串
 
 
 def test_empty_ticket_is_rejected() -> None:
@@ -338,17 +460,18 @@ def test_empty_ticket_is_rejected() -> None:
 
 def test_fixed_anchor_rerun_gives_same_verdict() -> None:
     """锚固定后重跑得到同一判定与同一证据；挪锚才会变。"""
-    menus = {1: _fresh_had(1, parlay=True), 2: _fresh_had(2, parlay=True)}
+    menus = _parlay_ok()
     first = saleable.admit_ticket(ANCHOR, _parlay(), menus)
     second = saleable.admit_ticket(
         ANCHOR, _parlay(), dict(reversed(list(menus.items())))
     )
     assert first == second
+    assert first.eligibility == "saleable"
     assert [leg.leg for leg in first.legs] == list(_parlay())  # 票成员稳定
     later = ANCHOR + 10 * MIN
     aged = {
-        1: _fresh_had(1, parlay=True, anchor_ms=later),
-        2: _fresh_had(2, parlay=True, anchor_ms=later),
+        1: _with_formulas(_fresh_had(1, parlay=True, anchor_ms=later)),
+        2: _with_formulas(_fresh_had(2, parlay=True, anchor_ms=later)),
     }
     moved = saleable.admit_ticket(later, _parlay(), aged)
     assert moved.eligibility == "known_unsaleable"

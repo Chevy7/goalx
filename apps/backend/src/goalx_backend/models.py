@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal, get_args
 
 from annotated_types import Gt, Le
 from pydantic import (
@@ -301,6 +301,27 @@ class SaleStatusInput(BaseModel):
     observation_id: int | None = None
 
 
+class QuoteConfirmationInput(BaseModel):
+    """
+    同拍确认关联的输入（quant-data-repair 票 03 第三批 C4）。
+
+    一次成功观测对一个场次确认了什么：各玩法价块的价钟（``blocks``：玩法 →
+    价块源自报时刻，即快照行自然键里的 ``captured_at``——各选项的价由它连回
+    ``odds_snapshots``）、销售态、玩法级开关（``switches``：玩法 →
+    ``{all_up, single, status}``；原文无 poolList=None）与所用过关公式表的内容哈希。
+    原文 sha256 不重复落：``observation_id`` 连回观测行即得。
+    """
+
+    observation_id: int
+    fixture_id: int
+    match_id: str
+    business_date: str
+    sale_state: str
+    blocks: dict[str, str]
+    switches: dict[str, dict[str, object]] | None = None
+    formulas_sha256: str | None = None
+
+
 class SnapshotInput(BaseModel):
     """insert_odds_snapshot 的输入。"""
 
@@ -377,6 +398,12 @@ class SettlementInput(BaseModel):
     detail: dict[str, object]
 
 
+#: DrawResult 源发布时刻的精度（quant-data-repair 票 05）。``local_first_seen_only``
+#: =源发布时刻无法核定，只有本机首见（``first_seen_at``）可用
+PublishPrecision = Literal["second", "minute", "day", "local_first_seen_only"]
+PUBLISH_PRECISIONS: tuple[str, ...] = get_args(PublishPrecision)
+
+
 class DrawResultInput(BaseModel):
     """upsert_draw_result 的输入。"""
 
@@ -389,4 +416,6 @@ class DrawResultInput(BaseModel):
     void_reason: str | None = None
     source: str = "manual"
     published_at: str | None = None
+    #: 发布时间精度；None=入库时由 import_draw_results 按同一提取函数现取
+    published_precision: PublishPrecision | None = None
     correction_reason: str | None = None

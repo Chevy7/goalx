@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from goalx_backend.config import Settings
+from goalx_backend.data import read_manifest
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc, jc_silver
 
@@ -376,7 +377,9 @@ def test_meta_written(tmp_path: Path) -> None:
 
 #: 健康 ``_meta`` 的键集（含顺序——``write_dataset_meta`` 按插入序落盘）。下游按
 #: Bronze 锚等比对 ``_meta``、测试逐字节比产物：键集多一个（哪怕值为空）健康产物
-#: 的字节就变。降级标记 ``kickoff_overrides_degraded`` 不在其中，只在降级时追加末尾
+#: 的字节就变。降级标记 ``kickoff_overrides_degraded`` 不在其中，只在降级时追加末尾。
+#: ``read_manifest``（quant-data-repair 票 01）是健康键集的末键：记这份银层读了哪个
+#: Bronze 前缀、目录面哪一版——取数时刻=构建戳，同输入同戳的两次构建逐字节相同
 _HEALTHY_META_KEYS = (
     "silver_version",
     "bronze_version",
@@ -392,6 +395,7 @@ _HEALTHY_META_KEYS = (
     "unexplained_gap",
     "pending_match_counts",
     "bronze_anchor",
+    "read_manifest",
 )
 
 
@@ -590,8 +594,8 @@ def test_bronze_anchor_is_taken_before_the_bronze_read(
     before = store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
     real = jc_silver._latest_bronze  # 读前取锚的注入缝
 
-    def append_during_read(target: CorpusStore) -> dict:
-        latest = real(target)
+    def append_during_read(target: CorpusStore, **kwargs: object) -> dict:
+        latest = real(target, **kwargs)  # type: ignore[arg-type]
         target.append_bronze(
             jc.JC_PROVIDER,
             jc.SP_DATASET,
@@ -615,6 +619,17 @@ def test_bronze_anchor_is_taken_before_the_bronze_read(
     assert (report.matches, report.bronze_anchor) == (1, before)
     assert meta["bronze_anchor"] == before  # != 当前锚：Silver 相对 Bronze 陈旧可判
     assert before != after
+    # 读入清单钉的是读前量定的前缀：读取途中追加的行不在本次所读里
+    manifest = read_manifest.read_manifest(
+        store.root / "silver" / jc.JC_PROVIDER / jc_silver.SP_EVENT_DATASET
+    )
+    assert manifest is not None
+    (bronze_entry,) = manifest.files_of(jc_silver.MANIFEST_BRONZE)
+    assert (
+        bronze_entry.size
+        == int(before.partition(":")[0])
+        < int(after.partition(":")[0])
+    )
 
 
 def test_pending_sync_detail_lists_ids_with_reasons(tmp_path: Path) -> None:

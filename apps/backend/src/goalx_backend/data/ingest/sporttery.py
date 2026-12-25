@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import zlib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from datetime import date as d_date
@@ -63,6 +64,7 @@ from goalx_backend.models import (
     MatchCodeInput,
     ObservationInput,
     ObservationPurpose,
+    QuoteConfirmationInput,
     SaleStatusInput,
     SnapshotInput,
     Tier,
@@ -88,6 +90,8 @@ class IngestStats:
     # 缺账（票 03，防整面静默空）：场次零玩法块 / 玩法块全场缺席
     no_market_matches: int = 0
     empty_markets: list[str] = field(default_factory=list)
+    # 同拍确认关联：本次新追加的 (观测, 场) 行数（qdr3 票 03 C4）
+    confirmations: int = 0
 
 
 @dataclass
@@ -100,6 +104,7 @@ class ReprocessStats:
     matches: int = 0
     snapshots: int = 0
     duplicate_snapshots: int = 0
+    confirmations: int = 0  # 新追加的同拍确认关联行数
 
 
 # 采集用例沿用的解析名字（重导出；本模块自身不再直接用到这两个）
@@ -181,17 +186,115 @@ def _account_empty_faces(matches: list[ParsedMatch], stats: IngestStats) -> None
         stats.empty_markets = [code for code in POOL_CODES if code not in present]
 
 
+def _store_parlay_formulas(
+    conn: sqlite3.Connection,
+    observation_id: int | None,
+    parlay_formulas: Mapping[str, frozenset[str]] | None,
+) -> str | None:
+    """落内容寻址过关公式表并返回摘要（缺证据或空表返回 None）。"""
+    if observation_id is None or not parlay_formulas:
+        return None
+    formulas_sha = jc_calculator.parlay_formulas_digest(parlay_formulas)
+    fx_store.record_parlay_formulas(conn, formulas_sha, parlay_formulas, observation_id)
+    return formulas_sha
+
+
+def _store_match_snapshots(
+    conn: sqlite3.Connection,
+    match: ParsedMatch,
+    fixture: int,
+    observed: str,
+    observation_id: int | None,
+    stats: IngestStats,
+) -> None:
+    """落一场次的全部玩法赔率快照并同步报价账本。"""
+    for quote in match.markets:
+        for selection, odds in quote.prices.items():
+            meta = {"goal_line": quote.goal_line} if quote.goal_line else None
+            snap = SnapshotInput(
+                fixture_id=fixture,
+                market_code=quote.market_code,
+                selection_code=selection,
+                source="sporttery",
+                odds=odds,
+                captured_at=quote.captured_at,
+                observed_at=observed,
+                source_updated_at=quote.captured_at,
+                observation_id=observation_id,
+                meta=meta,
+            )
+            snapshot_id = fx_store.insert_odds_snapshot(conn, snap)
+            if snapshot_id is None:
+                stats.duplicate_snapshots += 1
+                continue
+            stats.snapshots += 1
+            # 同步报价账本（measure-07，A 线仪器）：had 新观测同刻
+            # 配对参考锚；参考缺 NULL 留日终 sweep 回填
+            if quote.market_code == "had":
+                price_ledger.record_jc_observation(conn, snap, snapshot_id=snapshot_id)
+
+
+def _store_market_statuses(
+    conn: sqlite3.Connection,
+    match: ParsedMatch,
+    fixture: int,
+    observed: str,
+    observation_id: int | None,
+) -> None:
+    """落一场次的玩法级销售态与 had 确认关联。"""
+    for quote in match.markets:
+        if quote.market_code == "had":
+            _append_sale_status_once(
+                conn,
+                SaleStatusInput(
+                    fixture_id=fixture,
+                    market_code="had",
+                    sale_state=match.sale_state,
+                    single_eligible=match.had_single_eligible(),
+                    observed_at=observed,
+                    observation_id=observation_id,
+                ),
+            )
+            if observation_id is not None:
+                fx_store.record_had_confirmation(
+                    conn, fixture, observed, observation_id
+                )
+        elif quote.market_code in NON_HAD_POOL_MARKETS:
+            _append_sale_status_once(
+                conn,
+                SaleStatusInput(
+                    fixture_id=fixture,
+                    market_code=quote.market_code,
+                    sale_state=match.sale_state,
+                    single_eligible=match.pool_single_eligible(quote.market_code),
+                    observed_at=observed,
+                    observation_id=observation_id,
+                ),
+            )
+
+
 def store_matches(
     conn: sqlite3.Connection,
     matches: list[ParsedMatch],
     *,
     observed_at: str | None = None,
     observation_id: int | None = None,
+    parlay_formulas: Mapping[str, frozenset[str]] | None = None,
 ) -> IngestStats:
-    """把解析结果幂等入库（fixtures/match_codes/odds_snapshots/sale_statuses）。"""
+    """
+    把解析结果幂等入库（fixtures/match_codes/odds_snapshots/sale_statuses）。
+
+    带证据身份（``observation_id``）时每次成功观测另落**同拍确认关联**
+    （qdr3 票 03 C4）：该观测对各场看到的价块价钟、销售态与玩法级开关。
+    快照表对相同源价自然键去重——同价重采的第二拍在盘上没有自己的快照行；
+    确认关联让这一拍仍能由 observation_id 连出同拍完整价，不必回原文重放。
+    历史存量不回填（重解析 ``reprocess_observations`` 是例外：它按旧观测行重放
+    同一份入库逻辑，会补上）。
+    """
     stats = IngestStats(observation_id=observation_id)
     _account_empty_faces(matches, stats)
     observed = observed_at or utc_now_iso()
+    formulas_sha = _store_parlay_formulas(conn, observation_id, parlay_formulas)
     for match in matches:
         sport_key, tier = LEAGUE_MAP.get(match.league, (None, Tier.TIER2))
         competition = fx_store.upsert_competition(
@@ -221,70 +324,42 @@ def store_matches(
                 observation_id=observation_id,
             ),
         )
-        for quote in match.markets:
-            if quote.market_code == "had":
-                # had 单固（票 38）：poolList 池级 single 接入解析链
-                _append_sale_status_once(
-                    conn,
-                    SaleStatusInput(
-                        fixture_id=fixture,
-                        market_code="had",
-                        sale_state=match.sale_state,
-                        single_eligible=match.had_single_eligible(),
-                        observed_at=observed,
-                        observation_id=observation_id,
-                    ),
-                )
-                # 票 03：每次成功观测留确认关联（同价重采被快照去重吸收，
-                # 观测钟靠本表读"最近一次成功确认"）
-                if observation_id is not None:
-                    fx_store.record_had_confirmation(
-                        conn, fixture, observed, observation_id
-                    )
-            elif quote.market_code in NON_HAD_POOL_MARKETS:
-                # 非 had 池市场行（进球类票 wb-04；hhad/hafu 票 14 接入）：
-                # 单固链 poolList 池级 → 市场块 → 比赛级否决（前向生效，
-                # 历史无行时代单关资格按未知拒，不回扫）
-                _append_sale_status_once(
-                    conn,
-                    SaleStatusInput(
-                        fixture_id=fixture,
-                        market_code=quote.market_code,
-                        sale_state=match.sale_state,
-                        single_eligible=match.pool_single_eligible(quote.market_code),
-                        observed_at=observed,
-                        observation_id=observation_id,
-                    ),
-                )
+        if observation_id is not None:
+            stats.confirmations += _record_confirmation(
+                conn, match, fixture, observation_id, formulas_sha
+            )
+        _store_market_statuses(conn, match, fixture, observed, observation_id)
         stats.matches += 1
-        for quote in match.markets:
-            for selection, odds in quote.prices.items():
-                meta = {"goal_line": quote.goal_line} if quote.goal_line else None
-                snap = SnapshotInput(
-                    fixture_id=fixture,
-                    market_code=quote.market_code,
-                    selection_code=selection,
-                    source="sporttery",
-                    odds=odds,
-                    captured_at=quote.captured_at,
-                    observed_at=observed,
-                    source_updated_at=quote.captured_at,
-                    observation_id=observation_id,
-                    meta=meta,
-                )
-                snapshot_id = fx_store.insert_odds_snapshot(conn, snap)
-                if snapshot_id is None:
-                    stats.duplicate_snapshots += 1
-                else:
-                    stats.snapshots += 1
-                    # 同步报价账本（measure-07，A 线仪器）：had 新观测同刻
-                    # 配对参考锚；参考缺 NULL 留日终 sweep 回填
-                    if quote.market_code == "had":
-                        price_ledger.record_jc_observation(
-                            conn, snap, snapshot_id=snapshot_id
-                        )
+        _store_match_snapshots(conn, match, fixture, observed, observation_id, stats)
     conn.commit()
     return stats
+
+
+def _record_confirmation(
+    conn: sqlite3.Connection,
+    match: ParsedMatch,
+    fixture: int,
+    observation_id: int,
+    formulas_sha256: str | None,
+) -> bool:
+    """一次观测对一个场次的同拍确认关联（见 :func:`store_matches`）。"""
+    return fx_store.record_quote_confirmation(
+        conn,
+        QuoteConfirmationInput(
+            observation_id=observation_id,
+            fixture_id=fixture,
+            match_id=match.source_match_id,
+            business_date=match.business_date,
+            sale_state=match.sale_state,
+            blocks={quote.market_code: quote.captured_at for quote in match.markets},
+            switches={
+                code: {"all_up": sw.all_up, "single": sw.single, "status": sw.status}
+                for code, sw in match.pool_switches.items()
+            }
+            or None,
+            formulas_sha256=formulas_sha256,
+        ),
+    )
 
 
 def _capture_pipeline(
@@ -301,6 +376,7 @@ def _capture_pipeline(
     # 预盖章会让 25s 超时窗内的网络耗时从观测时序里消失
     observed = (now or datetime.now(UTC)).isoformat(timespec="seconds")
     matches = parse_matches(fetched.payload)
+    parlay_formulas = jc_calculator.parse_parlay_formulas(fetched.payload)
     sha, raw_ref = (
         observations.save_raw(raw_root, "sporttery", fetched.raw)
         if raw_root
@@ -320,7 +396,11 @@ def _capture_pipeline(
         ),
     )
     stats = store_matches(
-        conn, matches, observed_at=observed, observation_id=observation_id
+        conn,
+        matches,
+        observed_at=observed,
+        observation_id=observation_id,
+        parlay_formulas=parlay_formulas,
     )
     return stats, matches, observation_id
 
@@ -521,16 +601,19 @@ def reprocess_observations(conn: sqlite3.Connection, raw_root: Path) -> Reproces
         raw = observations.read_raw(raw_root, str(raw_ref))
         if observations.sha256_hex(raw) != str(row["raw_sha256"]):
             raise ValueError(f"raw evidence hash mismatch for observation {row['id']}")
+        payload = json.loads(raw)
         replayed = store_matches(
             conn,
-            parse_matches(json.loads(raw)),
+            parse_matches(payload),
             observed_at=str(row["observed_at"]),
             observation_id=int(row["id"]),
+            parlay_formulas=jc_calculator.parse_parlay_formulas(payload),
         )
         stats.reparsed += 1
         stats.matches += replayed.matches
         stats.snapshots += replayed.snapshots
         stats.duplicate_snapshots += replayed.duplicate_snapshots
+        stats.confirmations += replayed.confirmations
     conn.commit()
     return stats
 

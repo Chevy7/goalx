@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
 from typing import Any
@@ -13,6 +13,7 @@ from goalx_backend.db import utc_now_iso
 from goalx_backend.models import (
     MatchCodeInput,
     ObservationInput,
+    QuoteConfirmationInput,
     SaleStatusInput,
     SnapshotInput,
     Tier,
@@ -548,6 +549,135 @@ def record_had_confirmation(
     )
 
 
+def record_parlay_formulas(
+    conn: sqlite3.Connection,
+    formulas_sha256: str,
+    formulas: Mapping[str, Collection[str]],
+    observation_id: int,
+) -> None:
+    """
+    落一份过关公式表（内容寻址：同内容只留一行；v77 表）。
+
+    公式表是 payload 级的静态规则，逐份原文相同——按内容哈希存一份，确认
+    关联行只引用哈希，不在每行里重复整张表。
+    """
+    conn.execute(
+        """
+            INSERT OR IGNORE INTO parlay_formula_tables
+                (formulas_sha256, formulas, first_observation_id, created_at)
+            VALUES (?, ?, ?, ?)
+        """,
+        (
+            formulas_sha256,
+            json.dumps(
+                {code: sorted(names) for code, names in sorted(formulas.items())},
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            observation_id,
+            utc_now_iso(),
+        ),
+    )
+
+
+def parlay_formulas_table(
+    conn: sqlite3.Connection, formulas_sha256: str
+) -> dict[str, list[str]] | None:
+    """按内容哈希取过关公式表（玩法 → 公式列表）；没存过=None。"""
+    row = conn.execute(
+        "SELECT formulas FROM parlay_formula_tables WHERE formulas_sha256 = ?",
+        (formulas_sha256,),
+    ).fetchone()
+    return None if row is None else json.loads(str(row["formulas"]))
+
+
+def record_quote_confirmation(
+    conn: sqlite3.Connection, confirmation: QuoteConfirmationInput
+) -> bool:
+    """
+    追加一条同拍确认关联（v77 表，append-only）；返回是否真的追加了。
+
+    自然键 (observation_id, fixture_id, match_id)：同一份证据重解析时跳过。
+    """
+    cur = conn.execute(
+        """
+            INSERT OR IGNORE INTO quote_confirmations
+                (observation_id, fixture_id, match_id, business_date, sale_state,
+                 blocks, switches, formulas_sha256, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            confirmation.observation_id,
+            confirmation.fixture_id,
+            confirmation.match_id,
+            confirmation.business_date,
+            confirmation.sale_state,
+            json.dumps(confirmation.blocks, ensure_ascii=False, sort_keys=True),
+            (
+                json.dumps(confirmation.switches, ensure_ascii=False, sort_keys=True)
+                if confirmation.switches is not None
+                else None
+            ),
+            confirmation.formulas_sha256,
+            utc_now_iso(),
+        ),
+    )
+    return cur.rowcount > 0
+
+
+#: 确认关联行连同观测行的时刻与原文哈希（读口共用的一份 SELECT）
+_CONFIRMATION_SELECT = """
+    SELECT c.observation_id, c.fixture_id, c.match_id, c.business_date,
+           c.sale_state, c.blocks, c.switches, c.formulas_sha256,
+           q.observed_at, q.raw_sha256
+    FROM quote_confirmations c
+    JOIN quote_observations q ON q.id = c.observation_id
+"""
+
+
+def quote_confirmation(
+    conn: sqlite3.Connection, observation_id: int, fixture_id: int
+) -> sqlite3.Row | None:
+    """某次观测对某场的确认关联（同场多编号取最晚业务日的）；无=None。"""
+    return conn.execute(
+        _CONFIRMATION_SELECT
+        + " WHERE c.observation_id = ? AND c.fixture_id = ?"
+        + " ORDER BY c.business_date DESC, c.id DESC LIMIT 1",
+        (observation_id, fixture_id),
+    ).fetchone()
+
+
+def latest_confirmation_asof(
+    conn: sqlite3.Connection, fixture_id: int, as_of: str
+) -> sqlite3.Row | None:
+    """as_of 前最近一条对该场留有确认关联的观测（不读原文）；无=None。"""
+    return conn.execute(
+        _CONFIRMATION_SELECT
+        + " WHERE c.fixture_id = ? AND q.observed_at <= ?"
+        + " ORDER BY q.observed_at DESC, c.observation_id DESC LIMIT 1",
+        (fixture_id, as_of),
+    ).fetchone()
+
+
+def snapshots_at_source_clock(
+    conn: sqlite3.Connection, fixture_id: int, market_code: str, captured_at: str
+) -> list[sqlite3.Row]:
+    """
+    某场某玩法在某个价钟（价块源自报时刻）上的全部快照行。
+
+    确认关联靠 (场, 玩法, 价钟) 连回各选项的价。不限 purpose：同一价钟下同一
+    选项出现两个价就是自然键歧义，由读口 fail-closed。
+    """
+    return conn.execute(
+        """
+            SELECT selection_code, odds, meta FROM odds_snapshots
+            WHERE fixture_id = ? AND market_code = ? AND source = 'sporttery'
+              AND captured_at = ?
+        """,
+        (fixture_id, market_code, captured_at),
+    ).fetchall()
+
+
 def latest_had_confirmation_asof(
     conn: sqlite3.Connection, fixture_id: int, as_of: str
 ) -> str | None:
@@ -709,6 +839,28 @@ def latest_sale_status_asof(
             LIMIT 1
         """,
         (fixture_id, as_of, market_code, market_code),
+    ).fetchone()
+
+
+def latest_market_status_asof(
+    conn: sqlite3.Connection, fixture_id: int, market_code: str, as_of: str
+) -> sqlite3.Row | None:
+    """
+    as_of 前最近一条**玩法级**销售状态行，且必须有观测行作证据身份。
+
+    与 ``latest_sale_status_asof`` 的区别：不回落到比赛级行——复审的
+    「名义停售前有玩法状态」按玩法级行单独计（quant-data-repair 票 03）；
+    ``observation_id`` 为空的行（手工追加、无原文可回）不算证据。
+    """
+    return conn.execute(
+        """
+            SELECT * FROM sale_statuses
+            WHERE fixture_id = ? AND market_code = ? AND observed_at <= ?
+              AND observation_id IN (SELECT id FROM quote_observations)
+            ORDER BY observed_at DESC, id DESC
+            LIMIT 1
+        """,
+        (fixture_id, market_code, as_of),
     ).fetchone()
 
 

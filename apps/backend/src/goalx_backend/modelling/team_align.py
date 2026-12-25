@@ -338,6 +338,27 @@ def record_srct_aliases(
     return added
 
 
+def srct_alias_rows_for_teams(
+    conn: sqlite3.Connection, team_ids: Sequence[int]
+) -> list[sqlite3.Row]:
+    """
+    这些队的 ``source='srct'`` 别名行（id/队/别名；按队、id 定序）。
+
+    错链定位用（quant-data-repair 票 02）：映射链产出的 (team_id, 源T队名) 对
+    都落这个来源——链撤了，别名行不会自己走。表没有时间列，产生时刻无从
+    按窗筛，调用方按队取全量再裁。
+    """
+    wanted = sorted(set(team_ids))
+    if not wanted:
+        return []
+    marks = ",".join("?" for _ in wanted)
+    return conn.execute(
+        "SELECT id, team_id, alias FROM team_aliases"  # noqa: S608 marks=定长占位，值全参数绑定
+        + f" WHERE source = 'srct' AND team_id IN ({marks}) ORDER BY team_id, id",
+        wanted,
+    ).fetchall()
+
+
 def nonself_srct_aliases(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
     """
     非自身 ``srct`` 别名清单：``(team_id, alias, canonical_name)``。

@@ -3827,6 +3827,78 @@ def _apply_v72(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE source_coverage_v72 RENAME TO source_coverage")
 
 
+def _apply_v77(conn: sqlite3.Connection) -> None:
+    """
+    v77（quant-data-repair 票 03 第三批 C4）：同拍确认关联与过关公式表。
+
+    - ``parlay_formula_tables``：过关公式表按内容哈希存一份（载荷级静态规则，
+      不逐行重复）；
+    - ``quote_confirmations``：每次成功观测对一场次的同拍确认（价块源自报
+      时刻、玩法级开关、销售态、引用公式表哈希），append-only 证据表，
+      自然键 ``(observation_id, fixture_id, match_id)``。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS parlay_formula_tables (
+            formulas_sha256 TEXT PRIMARY KEY,
+            formulas TEXT NOT NULL,
+            first_observation_id INTEGER REFERENCES quote_observations(id),
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS quote_confirmations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            observation_id INTEGER NOT NULL REFERENCES quote_observations(id),
+            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),
+            match_id TEXT NOT NULL,
+            business_date TEXT NOT NULL,
+            sale_state TEXT NOT NULL,
+            blocks TEXT NOT NULL,
+            switches TEXT,
+            formulas_sha256 TEXT REFERENCES parlay_formula_tables(formulas_sha256),
+            created_at TEXT NOT NULL,
+            UNIQUE (observation_id, fixture_id, match_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_quote_confirmations_fixture_obs
+        ON quote_confirmations (fixture_id, observation_id)
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS quote_confirmations_no_{trigger.lower()}
+            BEFORE {trigger} ON quote_confirmations
+            BEGIN SELECT RAISE(ABORT, 'quote_confirmations is append-only'); END
+            """
+        )
+
+
+def _apply_v78(conn: sqlite3.Connection) -> None:
+    """
+    v78（quant-data-repair-20261128 票 05）：开奖源发布时刻的精度与证据引用。
+
+    - ``draw_results.published_precision``：``published_at`` 的精度（second/minute/
+      day），或 ``local_first_seen_only``=源发布时刻无法核定、只有本机首见
+      （``first_seen_at``）可用。NULL=尚未核定。
+    - ``draw_results.publish_evidence``：证据引用（JSON）——官方侧最早一致终态观测、
+      最早派彩观测、含官方开奖的 SP 历史原件及其抓取时刻、源T 日页最早一版
+      「完」。属于现行版本：更正时置空，待 ``draw-results-publish-time --apply``
+      重放重取。
+
+    只加列不回填：回填是对归档原件的只读提取（CLI ``--apply``），与迁移分开执行。
+    """
+    for column in ("published_precision", "publish_evidence"):
+        if not _column_exists(conn, "draw_results", column):
+            conn.execute(f"ALTER TABLE draw_results ADD COLUMN {column} TEXT")
+
+
 def _apply_v76(conn: sqlite3.Connection) -> None:
     """
     v76（quant-data-repair-20261128 票 06）：旧收盘行的首次写入时刻回填。
@@ -4175,6 +4247,8 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (74, _apply_v74),
     (75, _apply_v75),
     (76, _apply_v76),
+    (77, _apply_v77),
+    (78, _apply_v78),
 )
 
 

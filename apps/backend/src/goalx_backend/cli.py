@@ -55,6 +55,7 @@ import gzip
 import json
 import sqlite3
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
@@ -81,10 +82,12 @@ from goalx_backend.data import (
     decade_context,
     delay_survival,
     gold_repair,
+    identity_ledger,
     identity_repair,
     jc_hhad_gold,
     jc_menu,
     jc_settlement,
+    jc_srct_dispositions,
     jc_srct_identity,
     mapping,
     prematch_standings,
@@ -108,6 +111,7 @@ from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
     archive538,
     caiguo,
+    corpus_diff,
     elo_silver,
     fdhist,
     jc,
@@ -176,19 +180,25 @@ from goalx_backend.modelling.fusion import FUSION_MODES
 from goalx_backend.modelling.residual_layer import RESIDUAL_MODES
 from goalx_backend.morning_check import run_morning_check
 from goalx_backend.tasks import (
+    all_history_funnel_report,
     baseline_replay_audit,
     clubelo_elo_for_team,
     core15_coverage_audit,
     corpus_anchor,
+    corpus_layer_diff,
+    draw_results_publish_time_audit,
     jc_silver_next_run_at,
     mapping_audit,
     mapping_sync,
     odds_time_audit,
     six_axes_derive,
     six_axes_report,
+    srct_endpoint_census,
+    srct_held_classify,
     srct_tenure_coach_replay,
     srct_tenure_silver_rebuild,
     srct_tenure_two_source_report,
+    standings_watermark_report,
     task_conn,
     ticket_funnel_report,
     tm_coach_crosscheck,
@@ -1439,6 +1449,116 @@ def _cmd_srct_identity_reconcile(args: argparse.Namespace) -> None:
         sys.stdout.write(payload + "\n")
     finally:
         duck_con.close()
+        rconn.close()
+
+
+@contextmanager
+def _open_day_catalog(
+    args: argparse.Namespace,
+) -> Generator[duckdb.DuckDBPyConnection]:
+    """
+    只读的源T 日页目录连接（有 ``day_catalog`` 关系）。
+
+    ``--day-catalog-parquet`` 给了用内存视图读该 parquet（不碰语料桥，适合对
+    快照库做重放；溢写落系统临时目录，不在语料树里建目录，内存帽收到 1GB）；
+    否则开语料桥只读（写方持锁等，限额同其它命令）。
+    """
+    settings = get_settings()
+    if args.day_catalog_parquet:
+        parquet = Path(args.day_catalog_parquet)
+        if not parquet.exists():
+            raise SystemExit(f"day_catalog parquet 不存在: {parquet}")
+        with tempfile.TemporaryDirectory(prefix="goalx-srct-") as spill_dir:
+            duck_con = duckdb.connect(":memory:")
+            try:
+                duck_con.read_parquet(str(parquet)).create_view("day_catalog")
+                apply_resource_limits(duck_con, Path(spill_dir))
+                duck_con.execute("SET memory_limit='1GB'")
+                duck_con.execute("SET threads=2")
+                yield duck_con
+            finally:
+                duck_con.close()
+        return
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先跑 srct-day-catalog）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    try:
+        apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+        yield duck_con
+    finally:
+        duck_con.close()
+
+
+def _cmd_srct_identity_dispositions(args: argparse.Namespace) -> None:
+    """
+    票 02 第三批：研究目录非 strict 官方 ID 逐项处置 + 15 项阶段归属复核（只读）。
+
+    ``--db`` 研究库以只读打开（不迁移、不写）；源T 侧证据见 ``_open_day_catalog``；
+    官方终态取自竞彩 bronze（``--corpus-root``），``--no-official`` 跳过。
+    ``--out`` JSONL 一行一 ID；``--phase-review`` 给则另出阶段复核 JSONL；
+    ``--summary`` 给则计数落 JSON，计数恒出 stdout。
+    """
+    settings = get_settings()
+    rconn = connect(args.db, readonly=True)
+    rconn.execute("PRAGMA query_only=ON")
+    try:
+        with _open_day_catalog(args) as duck_con:
+            finals = (
+                None
+                if args.no_official
+                else jc_srct_identity.official_finals(
+                    CorpusStore(
+                        Path(args.corpus_root)
+                        if args.corpus_root
+                        else settings.corpus_root
+                    )
+                )
+            )
+            rows = jc_srct_dispositions.catalog_dispositions(
+                rconn, duck_con, finals=finals, as_of=args.as_of or None
+            )
+            phases = (
+                jc_srct_dispositions.phase_review(rconn, duck_con, finals=finals)
+                if args.phase_review
+                else []
+            )
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                "".join(
+                    json.dumps(row.as_dict(), ensure_ascii=False) + "\n" for row in rows
+                ),
+                encoding="utf-8",
+            )
+        if args.phase_review:
+            phase_path = Path(args.phase_review)
+            phase_path.parent.mkdir(parents=True, exist_ok=True)
+            phase_path.write_text(
+                "".join(
+                    json.dumps(row.as_dict(), ensure_ascii=False) + "\n"
+                    for row in phases
+                ),
+                encoding="utf-8",
+            )
+        summary: dict[str, object] = {
+            "face": jc_srct_identity.catalog_state(rconn),
+            "non_strict": len(rows),
+            "dispositions": jc_srct_dispositions.disposition_counts(rows),
+        }
+        if args.phase_review:
+            summary["phase_review"] = jc_srct_dispositions.phase_review_counts(phases)
+        payload = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
+        if args.summary:
+            summary_path = Path(args.summary)
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            summary_path.write_text(payload + "\n", encoding="utf-8")
+        sys.stdout.write(payload + "\n")
+    finally:
         rconn.close()
 
 
@@ -2718,6 +2838,63 @@ def _cmd_identity_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_identity_impact(args: argparse.Namespace) -> None:
+    """
+    错链已传播的逐条定位（quant-data-repair 票 02；只读，只列不改）。
+
+    每条被撤回/降级/改指的链版本，列旧版本有效窗内可能引用了它的下游事实：
+    (读口, 行键, 产生时刻, 所记身份版本, 处置建议)。完整报告落 --out；
+    stdout 出汇总与逐条事实（--quiet 只出汇总）。--db/--research-db 显式指
+    两个库（给绝对路径；缺省 Settings）。
+    """
+    resolved = get_settings()
+    if args.db or args.research_db:
+        resolved = resolved.model_copy(
+            update={
+                "db_path": Path(args.db) if args.db else resolved.db_path,
+                "research_db_path": (
+                    Path(args.research_db)
+                    if args.research_db
+                    else resolved.research_db_path
+                ),
+            }
+        )
+    report = tasks.identity_impact(
+        sid=args.sid,
+        fixture_id=args.fixture_id,
+        official_id=args.official_id,
+        recorded_from=args.record_from,
+        recorded_to=args.record_to,
+        settings=resolved,
+    )
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    summary = {
+        key: report[key]
+        for key in (
+            "sid",
+            "fixture_id",
+            "official_id",
+            "recorded_from",
+            "recorded_to",
+            "chains",
+            "by_kind",
+            "facts",
+            "by_port",
+            "by_disposition",
+            "degraded",
+        )
+    }
+    if not args.quiet:
+        summary["impacts"] = [
+            {**{k: v for k, v in item.items() if k != "facts"}, "facts": item["facts"]}
+            for item in report["impacts"]
+        ]
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_jc_menu(args: argparse.Namespace, *, settings: Settings | None = None) -> None:
     """同锚菜单（票 03；只读）：前向按归档原文回放，历史按 Silver 源时钟。"""
     resolved = settings if settings is not None else get_settings()
@@ -2744,8 +2921,14 @@ def _cmd_jc_menu(args: argparse.Namespace, *, settings: Settings | None = None) 
 def _cmd_jc_menu_baseline(
     args: argparse.Namespace, *, settings: Settings | None = None
 ) -> None:
-    """同拍完整菜单基线（票 03；只读）：逐场在名义停售锚回放原文。"""
+    """
+    同拍完整菜单基线（票 03；只读）：逐场在名义停售锚回放原文。
+
+    ``--as-of`` 钉测量时点（ISO，北京时间写 +08:00）：复现复审快照用——复审
+    跑的时候有些场还没停售，不带它重跑窗口列会偏大。
+    """
     resolved = settings if settings is not None else get_settings()
+    as_of_ms = None if args.as_of is None else jc_menu.iso_to_ms(args.as_of)
     conn = connect(resolved.db_path, readonly=True)
     try:
         report = menu_baseline.menu_baseline(
@@ -2753,13 +2936,20 @@ def _cmd_jc_menu_baseline(
             resolved.observations_dir,
             window_ms=args.window_minutes * 60_000,
             fixture_ids=set(args.fixture_id) if args.fixture_id else None,
+            as_of_ms=as_of_ms,
         )
     finally:
         conn.close()
     _write_json(report, args.out)
     summary = {
         key: report[key]
-        for key in ("window_ms", "fixtures", "excluded_no_kickoff", "by_market")
+        for key in (
+            "window_ms",
+            "as_of_ms",
+            "fixtures",
+            "excluded_no_kickoff",
+            "by_market",
+        )
     }
     summary["skipped_captures"] = sum(
         sum(d["skipped"].values()) for d in report["detail"]
@@ -2768,7 +2958,21 @@ def _cmd_jc_menu_baseline(
 
 
 def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
-    """整票逐级减量与税后报告（票 03；只读）。窗口按北京日，止日含。"""
+    """
+    整票逐级减量与税后报告（票 03；只读）。窗口按北京日，止日含。
+
+    缺省把归档原文的前向销售证据叠到历史菜单上；``--no-status-overlay`` 走
+    纯源时钟口径（状态与过关许可全是未知）。
+    """
+    overlay = not args.no_status_overlay
+    if args.all_history:
+        # 全历史：逐 ID 台账落在报告旁边的 <报告名>.ids.jsonl
+        report = all_history_funnel_report(
+            ledger_path=f"{args.out.rsplit('.', 1)[0]}.ids.jsonl",
+            status_overlay=overlay,
+        )
+        _write_json(report, args.out)
+        return
     bj = ZoneInfo("Asia/Shanghai")
     from_ms = int(
         datetime.fromisoformat(args.from_day).replace(tzinfo=bj).timestamp() * 1000
@@ -2780,8 +2984,64 @@ def _cmd_ticket_funnel(args: argparse.Namespace) -> None:
         to_ms=to_ms,
         business_date_from=args.from_day,
         business_date_to=args.to_day,
+        status_overlay=overlay,
     )
     _write_json(report, args.out)
+
+
+def _cmd_jc_sale_timeline(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """销售状态时间线（票 03；只读）：逐份回放原文，按观测时刻给状态段与证据引用。"""
+    resolved = settings if settings is not None else get_settings()
+    until_ms = None if args.until is None else jc_menu.iso_to_ms(args.until)
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        timeline = jc_menu.sale_timeline(
+            conn,
+            resolved.observations_dir,
+            args.fixture_id,
+            args.market,
+            until_ms=until_ms,
+        )
+    finally:
+        conn.close()
+    _write_json(asdict(timeline), args.out)
+
+
+def _cmd_jc_raw_coverage(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """归档原文覆盖面（票 03；只读）：抓取数、时间范围、能叠出状态的场次数。"""
+    resolved = settings if settings is not None else get_settings()
+    conn = connect(resolved.db_path, readonly=True)
+    try:
+        summary = jc_menu.raw_coverage_summary(conn, resolved.observations_dir)
+    finally:
+        conn.close()
+    _write_json(summary, args.out)
+
+
+def _recollect_sids(args: argparse.Namespace) -> tuple[list[str], dict[str, object]]:
+    """核取清单来源二选一：``--sids-file`` 逐行 / ``--from-census`` 按分类名筛。"""
+    if bool(args.sids_file) == bool(args.from_census):
+        raise SystemExit(
+            "srct-odds-recollect：--sids-file 与 --from-census 必须且只能给一个"
+        )
+    if args.sids_file:
+        sids = [
+            line.strip()
+            for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        return sids, {}
+    classes = {name.strip() for name in (args.classes or "").split(",") if name.strip()}
+    if not classes:
+        raise SystemExit("srct-odds-recollect：--from-census 须配 --classes 分类名")
+    return srct.recollect_sids_from_census(Path(args.from_census), classes), {
+        "census": args.from_census,
+        "classes": sorted(classes),
+    }
 
 
 def _cmd_srct_odds_recollect(
@@ -2793,14 +3053,11 @@ def _cmd_srct_odds_recollect(
     """源T 1X2 欧赔定向核取（票 05）：空页/仅摘要原件的重取，留痕不覆盖。"""
     resolved = settings if settings is not None else get_settings()
     budget = srct.NightBudget(request_cap=args.request_cap)
-    sids = [
-        line.strip()
-        for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.startswith("#")
-    ]
+    sids, origin = _recollect_sids(args)
     if not args.apply:
         text = json.dumps(
-            {"sids": sids, "apply": False, "reason": args.reason}, ensure_ascii=False
+            {"sids": sids, "apply": False, "reason": args.reason, **origin},
+            ensure_ascii=False,
         )
         sys.stdout.write(text + "\n")
         return
@@ -2892,10 +3149,102 @@ def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_draw_results_publish_time(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """DrawResult 源发布时刻证据提取（票 05）：缺省只读试跑，--apply 才回填。"""
+    report = draw_results_publish_time_audit(apply=args.apply, settings=settings)
+    rows = cast("list[dict[str, object]]", report.pop("rows"))
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(
+                {**report, "rows": rows}, ensure_ascii=False, indent=2, default=str
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    sys.stdout.write(
+        json.dumps(
+            {**report, "row_count": len(rows)},
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+        + "\n"
+    )
+
+
+def _cmd_srct_odds_silver_diff(args: argparse.Namespace) -> None:
+    """两层语料前后差分（票 04；只读）：汇总回显并落 --out，逐键明细另落 jsonl。"""
+    report = corpus_layer_diff(
+        layer=args.layer,
+        before=args.before,
+        after=args.after,
+        out=args.out,
+        chunk_sids=args.chunk_sids,
+    )
+    slim = {**report, "outlier_sids": len(report.get("outlier_sids", []))}
+    sys.stdout.write(json.dumps(slim, ensure_ascii=False, indent=2, default=str) + "\n")
+
+
+def _cmd_standings_watermark(args: argparse.Namespace) -> None:
+    """逐联赛积分榜水位（票 04；只读）：应有/现有/仍缺及原因，重算前后各跑一次。"""
+    report = standings_watermark_report()
+    if args.out:
+        _write_json(report, args.out)
+        report = {**report, "written": args.out}
+    sys.stdout.write(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
+
+
+def _cmd_srct_held_classify(args: argparse.Namespace) -> None:
+    """已持有项逐键分类（票 04；只读）：汇总/逐键/缺原件三份清单落 --out-dir。"""
+    report = srct_held_classify(out_dir=args.out_dir)
+    slim = {
+        key: value
+        for key, value in report.items()
+        if key not in {"by_competition", "time_criteria"}
+    }
+    sys.stdout.write(json.dumps(slim, ensure_ascii=False, indent=2, default=str) + "\n")
+
+
+def _cmd_srct_endpoint_census(args: argparse.Namespace) -> None:
+    """单项赛事端点盘点（票 05；只读）：逐 sid 三态落 jsonl，汇总落 --out。"""
+    report = srct_endpoint_census(
+        competition=args.competition,
+        out=args.out,
+        expected_missing=args.expected_missing,
+    )
+    sys.stdout.write(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
+
+
+def _replay_progress(message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.stderr.flush()
+
+
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
-    """冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。"""
+    """
+    冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。
+
+    ``--by-day`` 按业务日分批跑完全部冻结行（全量重放审计），进度逐批写
+    stderr——stdout 只有报告 JSON。``--db`` 显式指运行库（给绝对路径；缺省
+    settings）。完整报告落盘含逐批汇总档与逐条重放。
+    """
+    resolved = get_settings()
+    if args.db:
+        resolved = resolved.model_copy(update={"db_path": Path(args.db)})
     report = baseline_replay_audit(
-        business_date=args.business_date, anchor_label=args.anchor_label
+        business_date=args.business_date,
+        anchor_label=args.anchor_label,
+        settings=resolved,
+        by_day=args.by_day,
+        progress=_replay_progress,
     )
     if args.out:
         Path(args.out).write_text(
@@ -2905,17 +3254,25 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
         key: report[key]
         for key in (
             "total",
+            "explained",
+            "unexplained",
+            "recorded_mismatch",
             "degraded",
             "strict_replay",
             "classification",
             "identity_state",
+            "isolated_far",
         )
+        if key in report
     }
+    if "batches" in report:
+        summary["batches"] = report["batches"]
     if not args.quiet:
         summary["replays"] = [
             {
                 key: replay[key]
                 for key in (
+                    "business_date",
                     "fixture_id",
                     "anchor_label",
                     "cutoff_at",
@@ -2926,7 +3283,9 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
                     "recorded_match",
                     "source_clock_match",
                     "bronze_capture_match",
+                    "isolated_far",
                 )
+                if key in replay
             }
             for replay in report["replays"]
         ]
@@ -2967,21 +3326,37 @@ def _cmd_cutover_recompute(
     """
     期末同输入隔离复算（quant-data-repair 票 06；只读）：成员与指纹逐键对平。
 
-    生产库以只读连接打开并钉 ``PRAGMA query_only``——复算全程零写入。
-    ``status`` 只在三层全对平、无漂移无降级无缺口时才是 matched；没有可复用重建
-    入口的层在 ``not_recomputed`` 具名，成员是否对平另看 ``members_matched``。
+    生产库以只读连接打开并钉 ``PRAGMA query_only``——复算全程对生产库零写入；
+    隔离重跑的临时文件（研究库备份、重训工件、成员清单 sidecar）落 ``--work-dir``
+    下的一次性子目录，用完即删。``status`` 只在各层全对平、无漂移无降级无缺口
+    时才是 matched；没真算的层在 ``not_recomputed`` 具名，成员是否对平另看
+    ``members_matched``。报告不带 ``--out`` 时落语料树
+    ``reports/batch5-observe/cutover-{截至日}.json``——结案门读的就是这一份。
+
+    回测/训练/漏斗估值/策略查询四层的成员取观测窗内（切换当日的次日起，从
+    语料树的日账推）；窗前的行只进 ``out_of_window`` 的参考分布，不比、不拦结案。
+    回测重跑期间整段时间持有语料桥（corpus.duckdb）的只读锁：DuckDB 单写锁，
+    持有期内写方开不了库——避开会写语料树的定拍（08:10 物化、08:40 gold 重建
+    等）再跑，否则那一拍会因锁让位/失败。
     settings/now 注入口只服务测试接缝。
     """
     resolved = settings if settings is not None else get_settings()
+    out_path = (
+        Path(args.out)
+        if args.out
+        else identity_ledger.cutover_report_path(resolved.corpus_root, args.through)
+    )
     conn = connect(resolved.db_path, readonly=True)
     conn.execute("PRAGMA query_only=ON")
     try:
         report = tasks.cutover_recompute_audit(
             conn,
             through_day=args.through,
-            out_path=Path(args.out) if args.out else None,
+            out_path=out_path,
             settings=resolved,
             now=now,
+            work_dir=Path(args.work_dir) if args.work_dir else None,
+            reference_rerun=args.reference_rerun,
         )
     finally:
         conn.close()
@@ -2991,7 +3366,11 @@ def _cmd_cutover_recompute(
         "status": payload["status"],
         "members_matched": payload["members_matched"],
         "layers": {
-            name: {key: layer[key] for key in ("matched", "mismatched", "unresolvable")}
+            name: {
+                key: layer[key]
+                for key in ("matched", "mismatched", "unresolvable", "drifted")
+                if key in layer
+            }
             for name, layer in payload["layers"].items()
         },
         "drifted_inputs": {
@@ -2999,6 +3378,10 @@ def _cmd_cutover_recompute(
         },
         "degraded_inputs": payload["degraded_inputs"],
         "not_recomputed": payload["not_recomputed"],
+        "report": str(out_path),
+        "window": payload["window"],
+        "out_of_window": payload["out_of_window"],
+        "details": payload["details"],
     }
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
@@ -3708,6 +4091,40 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         default="",
         help="高风险官方ID普查JSONL落盘路径(一行一ID;计数入报告;缺省不出)",
     )
+    dispositions_parser = sub.add_parser(
+        "srct-identity-dispositions",
+        help="票02第三批:研究目录非strict官方ID逐项处置+15项阶段归属复核(只读)",
+    )
+    dispositions_parser.add_argument(
+        "--db", required=True, help="研究库路径(只读打开,不迁移)"
+    )
+    dispositions_parser.add_argument(
+        "--out", required=True, help="处置 JSONL 落盘路径(一行一ID)"
+    )
+    dispositions_parser.add_argument(
+        "--day-catalog-parquet",
+        default="",
+        help="源T 日页目录 parquet(内存视图;缺省开语料桥只读)",
+    )
+    dispositions_parser.add_argument(
+        "--corpus-root",
+        default="",
+        help="语料树根(读竞彩 bronze 官方终态;缺省 settings)",
+    )
+    dispositions_parser.add_argument(
+        "--no-official",
+        action="store_true",
+        help="不读竞彩 bronze(不判无效/取消、不核结算比分)",
+    )
+    dispositions_parser.add_argument(
+        "--phase-review", default="", help="阶段归属复核 JSONL 落盘路径(缺省不出)"
+    )
+    dispositions_parser.add_argument(
+        "--summary", default="", help="计数 JSON 落盘路径(缺省仅 stdout)"
+    )
+    dispositions_parser.add_argument(
+        "--as-of", default="", help="待源窗基准日 YYYY-MM-DD(缺省取面的最近构建日)"
+    )
     restore_parser = sub.add_parser(
         "srct-restore-audit",
         help="批4恢复对账:五玩法/首发/Elo/Understat四面只读复算(srct-identity-repair)",
@@ -4068,8 +4485,37 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     breplay.add_argument("--business-date", help="只看这个业务日(如 2026-11-28)")
     breplay.add_argument("--anchor-label", help="只看这个锚(12:30/16:30/21:00)")
+    breplay.add_argument(
+        "--by-day",
+        action="store_true",
+        help="按业务日分批跑完缩域内的全部冻结行(控内存;进度逐批写 stderr)",
+    )
+    breplay.add_argument(
+        "--db", default="", help="运行库路径(给绝对路径;缺省 Settings.db_path)"
+    )
     breplay.add_argument("--out", help="完整报告落盘路径(JSON)")
     breplay.add_argument("--quiet", action="store_true", help="只出汇总,不逐条列")
+    impact = sub.add_parser(
+        "identity-impact",
+        help="错链已传播的逐条定位(只读):旧链有效窗内可能引用它的下游事实",
+    )
+    impact.add_argument("--sid", help="旧版本指向这个源T sid 的全部链版本终点")
+    impact.add_argument("--fixture-id", type=int, help="只看这一场竞彩场次")
+    impact.add_argument("--official-id", help="体彩官方 MatchCode → 竞彩场次")
+    impact.add_argument("--from", dest="record_from", help="终点事件记录时刻下界(ISO)")
+    impact.add_argument(
+        "--to", dest="record_to", help="终点事件记录时刻上界(ISO, 开区间)"
+    )
+    impact.add_argument(
+        "--db", default="", help="运行库路径(给绝对路径;缺省 Settings.db_path)"
+    )
+    impact.add_argument(
+        "--research-db",
+        default="",
+        help="研究库路径(给绝对路径;缺省 Settings.research_db_path)",
+    )
+    impact.add_argument("--out", help="完整报告落盘路径(JSON)")
+    impact.add_argument("--quiet", action="store_true", help="只出汇总,不逐条列")
     core15 = sub.add_parser(
         "core15-coverage-audit",
         help="15 项赛事硬验收审计(只读):赛历母体×源T 赛前欧赔×官方 ID 同场确认",
@@ -4077,6 +4523,59 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     core15.add_argument("--out", help="完整报告含逐键去向落盘路径(JSON)")
     core15.add_argument(
         "--skip-raw", action="store_true", help="不重解析归档日页(不扫非完赛成员)"
+    )
+    dpt = sub.add_parser(
+        "draw-results-publish-time",
+        help="DrawResult 源发布时刻证据提取(票 05;只读试跑):各来源可取数与精度分布",
+    )
+    dpt.add_argument("--out", help="完整报告含逐键拟回填值落盘路径(JSON)")
+    held = sub.add_parser(
+        "srct-held-classify",
+        help="已持有项逐键分类(票 04;只读):转正/未解析/有冲突/只适合赛后/缺原件",
+    )
+    held.add_argument(
+        "--out-dir", required=True, help="汇总 json、逐键 jsonl、缺原件 jsonl 落此目录"
+    )
+    swm = sub.add_parser(
+        "standings-watermark",
+        help="逐联赛积分榜水位(票 04;只读):应有/现有/仍缺及原因",
+    )
+    swm.add_argument("--out", help="报告落盘路径(JSON)")
+    odiff = sub.add_parser(
+        "srct-odds-silver-diff",
+        help="两层语料前后差分(票 04;只读):--layer odds|gold|elo",
+    )
+    odiff.add_argument("--layer", default="odds", choices=list(corpus_diff.LAYERS))
+    odiff.add_argument("--before", required=True, help="重算前的数据集目录")
+    odiff.add_argument("--after", required=True, help="重算后的数据集目录")
+    odiff.add_argument(
+        "--out",
+        required=True,
+        help="汇总落盘路径(JSON，建议绝对路径)；逐 sid/键明细另落同名 .detail.jsonl",
+    )
+    odiff.add_argument(
+        "--chunk-sids",
+        type=int,
+        default=corpus_diff.DEFAULT_CHUNK_SIDS,
+        help="行级差分每块的 sid 数(odds 层)",
+    )
+    census = sub.add_parser(
+        "srct-endpoint-census",
+        help="单项赛事端点盘点(票 05;只读):亚盘/大小/技统/xG 的声明→原件→bronze→银层",
+    )
+    census.add_argument("--competition", required=True, help="赛事规范名(如 瑞超)")
+    census.add_argument(
+        "--out", required=True, help="汇总 json 落盘路径(逐 sid 另落同名 jsonl)"
+    )
+    census.add_argument(
+        "--expected-missing",
+        type=int,
+        help="规格冻结的每端点缺项数(给了才做对账，如瑞超 2631)",
+    )
+    dpt.add_argument(
+        "--apply",
+        action="store_true",
+        help="带上才回填发布时刻/精度/证据引用三列元数据(事实列不动)",
     )
     otime = sub.add_parser(
         "srct-odds-time-audit",
@@ -4110,15 +4609,50 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="锚前窗口(分钟)",
     )
     jbase.add_argument("--fixture-id", type=int, action="append", help="只看这些场次")
+    jbase.add_argument(
+        "--as-of",
+        help="测量时点(ISO;北京时间写 +08:00):晚于它的抓取不算证据",
+    )
     jbase.add_argument("--out", help="完整报告含逐场明细落盘路径(JSON)")
     tfunnel = sub.add_parser("ticket-funnel", help="整票逐级减量与税后报告(只读)")
-    tfunnel.add_argument("--from-day", required=True, help="窗口起(北京日 YYYY-MM-DD)")
-    tfunnel.add_argument("--to-day", required=True, help="窗口止(北京日,含)")
+    tfunnel.add_argument(
+        "--all-history",
+        action="store_true",
+        help="全历史逐级减量与复审 69,559 对账(分批;此时不填窗口)",
+    )
+    tfunnel.add_argument("--from-day", help="窗口起(北京日 YYYY-MM-DD)")
+    tfunnel.add_argument("--to-day", help="窗口止(北京日,含)")
     tfunnel.add_argument("--out", required=True, help="报告落盘路径(JSON)")
+    tfunnel.add_argument(
+        "--no-status-overlay",
+        action="store_true",
+        help="不叠前向原文的销售证据(纯源时钟口径)",
+    )
+    jtimeline = sub.add_parser(
+        "jc-sale-timeline", help="销售状态时间线(只读):--fixture-id 配 --market"
+    )
+    jtimeline.add_argument("--fixture-id", type=int, required=True, help="运行面场次")
+    jtimeline.add_argument(
+        "--market", required=True, help="玩法(had/hhad/ttg/crs/hafu)"
+    )
+    jtimeline.add_argument("--until", help="测量时点(ISO;之后的抓取不算)")
+    jtimeline.add_argument("--out", help="时间线落盘路径(JSON)")
+    jcov = sub.add_parser("jc-raw-coverage", help="归档原文覆盖面(只读)")
+    jcov.add_argument("--out", help="摘要落盘路径(JSON)")
     orecollect = sub.add_parser(
         "srct-odds-recollect", help="源T 1X2 欧赔定向核取(留痕)"
     )
-    orecollect.add_argument("--sids-file", required=True, help="每行一个 sid")
+    orecollect.add_argument(
+        "--sids-file", help="每行一个 sid（与 --from-census 二选一）"
+    )
+    orecollect.add_argument(
+        "--from-census",
+        help="原件普查产物(JSONL：sid/state 逐行)替代 --sids-file",
+    )
+    orecollect.add_argument(
+        "--classes",
+        help="--from-census 的分类名(逗号分隔，如 empty_page,summary_only)",
+    )
     orecollect.add_argument("--reason", required=True, help="核取原因(入账)")
     orecollect.add_argument(
         "--apply", action="store_true", help="不带=只列清单不发请求"
@@ -4159,14 +4693,30 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help=" ".join(
             (
                 "期末同输入隔离复算(quant-data-repair 票 06;只读):",
-                "固定输入指纹,逐键对平身份/价格/决策成员",
+                "固定输入指纹,逐键对平身份/价格/决策/回测/训练/漏斗估值成员;",
+                "回测重跑期间持有语料桥只读锁(约十余分钟),避开写语料树的定拍",
             )
         ),
     )
     cutover.add_argument(
         "--through", required=True, help="截至日(YYYY-MM-DD;北京时须已结束)"
     )
-    cutover.add_argument("--out", help="完整报告落盘路径(JSON)")
+    cutover.add_argument(
+        "--out",
+        help="完整报告落盘路径(JSON);缺省落语料树 reports/batch5-observe/"
+        + "cutover-{截至日}.json(结案门读这一份)",
+    )
+    cutover.add_argument(
+        "--reference-rerun",
+        action="store_true",
+        help="观测窗外的生产回测也整跑一次作参考(约占十余分钟语料桥只读锁;"
+        + "结果只进 out_of_window 参考分布,不进判定)",
+    )
+    cutover.add_argument(
+        "--work-dir",
+        help="隔离重跑临时文件(研究库备份/重训工件/成员清单)的父目录;"
+        + "缺省系统临时目录;用完即删",
+    )
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"
     )
@@ -4632,6 +5182,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-stoploss-report": lambda: _cmd_srct_stoploss_report(args),
         "srct-day-catalog": lambda: _cmd_srct_day_catalog(args),
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
+        "srct-identity-dispositions": lambda: _cmd_srct_identity_dispositions(args),
         "srct-restore-audit": lambda: _cmd_srct_restore_audit(args),
         "identity-adjudicate": lambda: _cmd_identity_adjudicate(args),
         "identity-variant": lambda: _cmd_identity_variant(args),
@@ -4681,14 +5232,22 @@ def main(argv: list[str] | None = None) -> int:
         "mapping-sync": lambda: _cmd_mapping_sync(args),
         "mapping-audit": lambda: _cmd_mapping_audit(args),
         "identity-audit": lambda: _cmd_identity_audit(args),
+        "identity-impact": lambda: _cmd_identity_impact(args),
         "identity-at": lambda: _cmd_identity_at(args),
         "identity-closure": _cmd_identity_closure,
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
         "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
+        "draw-results-publish-time": lambda: _cmd_draw_results_publish_time(args),
+        "srct-held-classify": lambda: _cmd_srct_held_classify(args),
+        "standings-watermark": lambda: _cmd_standings_watermark(args),
+        "srct-odds-silver-diff": lambda: _cmd_srct_odds_silver_diff(args),
+        "srct-endpoint-census": lambda: _cmd_srct_endpoint_census(args),
         "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
         "jc-menu": lambda: _cmd_jc_menu(args),
         "jc-menu-baseline": lambda: _cmd_jc_menu_baseline(args),
         "ticket-funnel": lambda: _cmd_ticket_funnel(args),
+        "jc-sale-timeline": lambda: _cmd_jc_sale_timeline(args),
+        "jc-raw-coverage": lambda: _cmd_jc_raw_coverage(args),
         "srct-odds-recollect": lambda: _cmd_srct_odds_recollect(args),
         "identity-recompute": lambda: _cmd_identity_recompute(args),
         "cutover-recompute": lambda: _cmd_cutover_recompute(args),

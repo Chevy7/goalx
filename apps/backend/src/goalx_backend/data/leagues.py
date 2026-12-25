@@ -59,6 +59,19 @@ RAW_LABEL_TO_SCOPE: dict[str, str] = {
     raw: name for name, raws in SCOPE_RAW_LABELS.items() for raw in raws
 }
 
+# 竞彩联赛名（leagueAbbName；运行面 competitions.name 就是它）↔ CorpusScope 赛事名
+# 的跨源词形差（运行面赛事门的对齐表，ADR-0012 2026-11-30 修订）。只登记「能对
+# 上且不产生歧义」的对：研究目录全量分布实测（72,119 场 121 联赛）scope 内 15 项
+# 全部直名，仅欧冠/欧罗巴两个词形差一字；运行面 2026-11-30 只读普查 450 条链里
+# 跨词形的同样只有这两对。「欧联」从未作为实际上架名出现（jc_calculator 保留的
+# 兼容别名），指向无歧义，一并登记以免被读成另一赛事。未登记的源侧标签由
+# 赛事门按「不可比」处理（不否决），不在这里做前缀/模糊并入。
+JC_LEAGUE_ALIASES: dict[str, str] = {
+    "欧冠": "欧冠杯",
+    "欧罗巴": "欧罗巴杯",
+    "欧联": "欧罗巴杯",
+}
+
 # fd 联赛码 → Transfermarkt 联赛码（票 18 TM 采集范围，CorpusScope 重叠
 # 11 项；常量唯一落点在此——data 主链消费（coach_changes/pedigree）不得
 # 传递依赖 data.ingest，importlinter 分层契约）

@@ -58,7 +58,7 @@ def seed_catalog(
 ) -> None:
     resolved_day = day or kickoff[:10]
     con.execute(
-        "INSERT INTO day_catalog VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 1)",
+        "INSERT INTO day_catalog VALUES (?, ?, ?, ?, ?, ?, ?, 'league', ?, ?, 1)",
         [
             sid,
             league,
@@ -252,10 +252,10 @@ def test_v2_links_allsvenskan_after_rename(tmp_path: Path) -> None:
     assert report["linked"] >= 1
 
 
-def test_v2_league_free_fallback_flagged_for_unmapped_label(tmp_path: Path) -> None:
-    """联赛门零命中但全域双名唯一 → league_free 兜底链 + meta 留痕待复核
-    （v1 同款逃生口：源T 联赛标签漂移不丢唯一命中；女超标签绝不因前缀
-    进瑞超映射——兜底认的是双名唯一，不是标签相近）。"""
+def test_v2_league_free_unmapped_label_is_unverified(tmp_path: Path) -> None:
+    """联赛门零命中、全域双名唯一、比分也相符，但 (竞彩标签, 源T 标签) 对不在
+    赛事族登记表（v10 跨标签门）：不落链，ambiguous + cross_label_unverified，
+    候选与证据入 meta——女超标签绝不因前缀进瑞超映射，比分相符也不再自证。"""
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
@@ -283,46 +283,52 @@ def test_v2_league_free_fallback_flagged_for_unmapped_label(tmp_path: Path) -> N
     row = v2row(rconn, "800002")
     meta = json.loads(str(row["meta"]))
 
-    assert row["status"] == "linked"
-    assert row["sid"] == "900002"
-    assert meta.get("league_free") is True
-    assert row["strict"] == 1  # 比分 2:1 相符=跨赛事兜底的独立佐证
+    assert (row["status"], row["sid"], row["strict"]) == ("ambiguous", None, None)
+    assert row["cause"] == ib.CAUSE_CROSS_LABEL_UNVERIFIED
+    assert meta["candidates"] == ["900002"]
+    assert meta["cross_label"][0]["reason"] == "unregistered"
+    assert "league_free" not in meta
+    rconn.close()
 
 
-def test_v2_league_free_without_corroboration_is_candidate(tmp_path: Path) -> None:
-    """league_free 兜底缺佐证（结算比分缺）→ strict=0 候选（spec：跨赛事
-    兜底须验直接或独立佐证）。"""
+def test_v2_league_free_with_contradicting_score_is_candidate(tmp_path: Path) -> None:
+    """登记表内的 league_free 兜底以登记表+阶段证据作独立佐证（v10），但独立
+    赛果与链矛盾（结算比分不符）→ strict=0 候选（spec：跨赛事兜底须验直接或
+    独立佐证，矛盾不放行）。"""
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
     seed_catalog(
         duck_con,
-        "900006",
-        home="哈马比女足",
-        away="马尔默女足",
-        kickoff="2026-05-17 19:00:00",
-        league="瑞典女超",
+        "2364878",
+        home="比利时",
+        away="瑞典",
+        kickoff="2023-10-17 02:45:00",
+        league="欧洲杯",
         home_goals=2,
         away_goals=1,
     )
-    seed_jc(  # JC 结算比分 0:0（未结算占位）≠源T 2:1 → 无佐证
+    seed_jc(  # JC 结算比分 1:2 ≠源T 2:1 → 独立赛果与链矛盾
         store,
-        "800006",
-        home="哈马比女足",
-        away="马尔默女足",
-        league="瑞超",
+        "1021302",
+        home="比利时",
+        away="瑞典",
+        league="欧预赛",
         home_id=1,
         away_id=2,
-        dates=["2026-05-17"],
-        score="0:0",
+        dates=["2023-10-16"],
+        score="1:2",
     )
 
     _, rconn = build(store, duck_con)
-    row = v2row(rconn, "800006")
+    row = v2row(rconn, "1021302")
+    meta = json.loads(str(row["meta"]))
 
     assert row["status"] == "linked"
-    assert json.loads(str(row["meta"])).get("league_free") is True
-    assert row["strict"] == 0
+    assert meta.get("league_free") is True
+    assert meta.get("league_family") == "qualifier"
+    assert (row["score_check"], row["strict"]) == ("mismatch", 0)
+    rconn.close()
 
 
 def test_v2_out_of_scope_league_enters_face(tmp_path: Path) -> None:
@@ -952,36 +958,37 @@ def test_v2_empty_scoped_universe_is_not_a_read_empty(tmp_path: Path) -> None:
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
-    # 源T 标签「瑞典女超」不在 JC 瑞超的目标标签里 → 词表层为空
+    # 源T 标签「欧洲杯」不在 JC 欧预赛的目标标签里 → 词表层为空（登记表内的
+    # 对，v10 跨标签门放行——走全量层的 league_free 兜底）
     seed_catalog(
         duck_con,
-        "900002",
-        home="哈马比女足",
-        away="马尔默女足",
-        kickoff="2026-05-17 19:00:00",
-        league="瑞典女超",
+        "2364877",
+        home="比利时",
+        away="瑞典",
+        kickoff="2023-10-17 02:45:00",
+        league="欧洲杯",
     )
     seed_jc(
         store,
-        "800002",
-        home="哈马比女足",
-        away="马尔默女足",
-        league="瑞超",
+        "1021301",
+        home="比利时",
+        away="瑞典",
+        league="欧预赛",
         home_id=1,
         away_id=2,
-        dates=["2026-05-17"],
+        dates=["2023-10-16"],
         score="2:1",
     )
     report, rconn = build(store, duck_con, now="2026-11-21T00:00:00+00:00")
     assert (report["universe_rows"], report["universe_scoped_rows"]) == (1, 0)
-    assert v2row(rconn, "800002")["status"] == "linked"
+    assert v2row(rconn, "1021301")["status"] == "linked"
     # 旧面非空 + 词表层仍空 → 全量重建照常（built_at 翻新=真重建，不是 noop）
     rerun = ib.materialize_jc_srct_catalog(
         rconn, store, duck_con, now="2026-11-22T00:00:00+00:00", force=True
     )
     assert rerun["mode"] == "build"
     assert "degraded" not in rerun
-    row = v2row(rconn, "800002")
+    row = v2row(rconn, "1021301")
     assert row["built_at"] == "2026-11-22T00:00:00+00:00"
     assert row["status"] == "linked"
     assert json.loads(str(row["meta"]))["league_free"] is True
@@ -1768,35 +1775,38 @@ def test_force_link_out_of_universe_strips_old_sid_facts(tmp_path: Path) -> None
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
-    # league_free 链（源T 联赛标签与 JC 词表零映射）：league_free 旗 + 瑞典女超
+    # league_free 链（源T 联赛标签与 JC 词表零映射、在赛事族登记表内——v10）：
+    # league_free 旗 + league_family + 欧洲杯
     seed_catalog(
         duck_con,
-        "900002",
-        home="哈马比女足",
-        away="马尔默女足",
-        kickoff="2026-05-17 19:00:00",
-        league="瑞典女超",
+        "2364877",
+        home="比利时",
+        away="瑞典",
+        kickoff="2023-10-17 02:45:00",
+        league="欧洲杯",
     )
     seed_jc(
         store,
-        "800002",
-        home="哈马比女足",
-        away="马尔默女足",
-        league="瑞超",
+        "1021301",
+        home="比利时",
+        away="瑞典",
+        league="欧预赛",
         home_id=1,
         away_id=2,
-        dates=["2026-05-17"],
+        dates=["2023-10-16"],
         score="2:1",
     )
     _report, rconn = build(store, duck_con)
-    before = v2row(rconn, "800002")
-    assert before["sid"] == "900002"
-    assert before["league_srct"] == "瑞典女超"
-    assert json.loads(str(before["meta"]))["league_free"] is True
+    before = v2row(rconn, "1021301")
+    assert before["sid"] == "2364877"
+    assert before["league_srct"] == "欧洲杯"
+    before_meta = json.loads(str(before["meta"]))
+    assert before_meta["league_free"] is True
+    assert before_meta["league_family"] == "qualifier"
 
     ib.record_adjudication(
         rconn,
-        subject="800002",
+        subject="1021301",
         kind="catalog_link",
         decision="force_link",
         sid="999999",  # universe 外（错裁/未入库 sid）
@@ -1806,10 +1816,10 @@ def test_force_link_out_of_universe_strips_old_sid_facts(tmp_path: Path) -> None
         decided_at="2026-11-22T02:00:00+00:00",
     )
     ib.materialize_jc_srct_catalog(rconn, store, duck_con)
-    row = v2row(rconn, "800002")
+    row = v2row(rconn, "1021301")
     assert row["status"] == "linked"
     assert row["sid"] == "999999"
-    assert row["league_srct"] == "瑞典超"  # JC 标签兜底，非旧 sid 的 瑞典女超
+    assert row["league_srct"] == "欧洲预选"  # JC 词表目标兜底，非旧 sid 的 欧洲杯
     assert row["home_srct"] is None
     assert row["away_srct"] is None
     assert row["kickoff_date"] is None
@@ -4270,9 +4280,11 @@ def test_adjudication_queue_without_pool_orders_keeps_legacy_shape(
         "dual_claim_review",
         "gold_pending",
         "league_free_epoch_review",
+        "cross_label_review",
         "channel",
     ]
     assert implicit["league_free_epoch_review"] == []
+    assert implicit["cross_label_review"] == []
     assert implicit["settlement_conflict_review"]  # 夹具确有冲突族可比
     for conflict in implicit["settlement_conflict_review"]:
         assert list(conflict) == [

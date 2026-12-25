@@ -44,6 +44,7 @@ from typing import Any
 
 import duckdb
 
+from goalx_backend.data import read_manifest
 from goalx_backend.odds_math import normalized_implied
 
 # 特征列名唯一落点（gbm_model.JC_GBM_FEATURES 同源引用；run params 记录）
@@ -264,6 +265,32 @@ def load_bridge_links(bridge_path: Path) -> tuple[dict[str, str], dict[str, int]
     return links, audit
 
 
+#: 目录已链行（准入面读的就是这一组；摘要与 ``_read_bridge_rows`` 同一筛选）
+_BRIDGE_LINKED_SQL = (
+    "SELECT jc_match_id, sid, tier, score_check, strict, meta, method"
+    " FROM jc_srct_catalog WHERE status = 'linked'"
+)
+
+
+def bridge_rows_digest(bridge_path: Path) -> tuple[int, str]:
+    """
+    目录已链行的逻辑摘要 (行数, sha256)——HHAD Gold 实际读入的身份面版本。
+
+    单独一个只读读事务；构建前取一次、写盘前复核一次，两次不同=构建期间目录
+    被重建（:mod:`goalx_backend.data.read_manifest`）。行序按 jc_match_id 定，
+    同一版目录必同摘要。
+    """
+    conn = sqlite3.connect(f"file:{bridge_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN")
+        return read_manifest.rows_digest(
+            conn, f"{_BRIDGE_LINKED_SQL} ORDER BY jc_match_id"
+        )
+    finally:
+        conn.close()
+
+
 def _read_bridge_rows(bridge_path: Path) -> tuple[list[sqlite3.Row], set[str]]:
     """
     同一连接、同一读事务内读目录的已链行与换向集。
@@ -275,13 +302,7 @@ def _read_bridge_rows(bridge_path: Path) -> tuple[list[sqlite3.Row], set[str]]:
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("BEGIN")
-        rows = conn.execute(
-            """
-            SELECT jc_match_id, sid, tier, score_check, strict, meta, method
-            FROM jc_srct_catalog
-            WHERE status = 'linked'
-            """
-        ).fetchall()
+        rows = conn.execute(_BRIDGE_LINKED_SQL).fetchall()
         swapped = {
             str(row[0])
             for row in conn.execute(

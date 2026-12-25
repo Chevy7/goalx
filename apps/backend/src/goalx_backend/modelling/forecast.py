@@ -260,6 +260,26 @@ def insert_forecast(  # noqa: PLR0913 - 仓储原始层, 参数即列（store.py
     return None
 
 
+def forecasts_for_fixture_between(
+    conn: sqlite3.Connection, fixture_id: int, start: str, end: str
+) -> list[sqlite3.Row]:
+    """
+    一场在 ``[start, end)`` 内发布的预测（id/轨/模型版本/发布时刻/内容哈希）。
+
+    错链定位用（quant-data-repair 票 02）：这段时间身份读口给的是旧链，
+    预测可能读了旧链的特征。只读；不改预测（旧预测保留指纹）。
+    """
+    return conn.execute(
+        """
+        SELECT id, track, model_version, issued_at, content_hash
+        FROM forecasts
+        WHERE fixture_id = ? AND issued_at >= ? AND issued_at < ?
+        ORDER BY issued_at, id
+        """,
+        (fixture_id, start, end),
+    ).fetchall()
+
+
 def latest_model_version(conn: sqlite3.Connection, track: str = "ml") -> str | None:
     """
     最新发出的 Forecast 的 model_version（= 当前部署版本；票 09 裁决口径）。

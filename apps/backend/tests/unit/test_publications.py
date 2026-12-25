@@ -16,7 +16,13 @@ import pytest
 from goalx_backend import cli, tasks
 from goalx_backend import morning_check as mc
 from goalx_backend.config import Settings
-from goalx_backend.data import corpus_duckdb, mapping, publications, silver
+from goalx_backend.data import (
+    corpus_duckdb,
+    mapping,
+    publications,
+    read_manifest,
+    silver,
+)
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc, jc_silver, srct, srct_remat, srct_silver
@@ -500,6 +506,8 @@ class _JcSilverEnv:
             lambda func, settings, tag, payload: (func(settings), None),
         )
         monkeypatch.setattr(jc_silver, "utc_now_iso", lambda: _T_JC)
+        # 读入清单的取数时刻同样钉死：发布账行才可比逐字段
+        monkeypatch.setattr(read_manifest, "utc_now_iso", lambda: _T_JC)
 
     def write_universe(self, rows: list[dict[str, object]]) -> None:
         """重写源T 全集分区（同 schema）：空行集=桥在、视图在而全集读成空。"""
@@ -513,9 +521,16 @@ class _JcSilverEnv:
     def artifacts(self) -> dict[str, bytes]:
         """五玩法 Silver 的盘上产物（parquet + _meta）逐字节。"""
         root = self.store.silver_path(jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET)
-        return {
-            name: (root / name).read_bytes() for name in ("data.parquet", "_meta.json")
-        }
+        names = ("data.parquet", "_meta.json", read_manifest.MANIFEST_BASENAME)
+        return {name: (root / name).read_bytes() for name in names}
+
+    def manifest_summary(self) -> dict[str, object]:
+        """盘上银层记的实际读入清单摘要（旁车文件的 summary）。"""
+        recorded = read_manifest.read_manifest(
+            self.store.silver_path(jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET)
+        )
+        assert recorded is not None
+        return recorded.summary()
 
     def reference_build(
         self, overrides: dict[str, int]
@@ -558,11 +573,13 @@ class _JcSilverEnv:
 _JC_READS = 1
 
 
-def _built_row(anchor: str, *, new: int) -> tuple[str, str, str, str, str]:
+def _built_row(
+    anchor: str, *, new: int, manifest: dict[str, object]
+) -> tuple[str, str, str, str, str]:
     """覆写健康时定拍的发布账行（逐字段）。
 
     ``new``=事件行数相对盘上那版的增量（票 06 逐拍计数）：首次构建=写出的行全是
-    新增；同输入重建=零新增且有读。
+    新增；同输入重建=零新增且有读。``manifest``=这一拍落盘的读入清单摘要。
     """
     return (
         publications.JC_SILVER_DATASET,
@@ -575,6 +592,7 @@ def _built_row(anchor: str, *, new: int) -> tuple[str, str, str, str, str]:
                 "next_run_at": f"next:{tasks._JC_SILVER_CRON}",
                 "reads": _JC_READS,
                 "new": new,
+                "read_manifest": manifest,
             },
             sort_keys=True,
         ),
@@ -620,9 +638,15 @@ def test_jc_silver_rebuild_with_healthy_overrides_publishes_as_before(
     assert payload["pending_match_counts"] == dict.fromkeys(jc.PLAYTYPES, 0)
     reference_parquet, reference_meta = env.reference_build({_JC_MATCH_ID: _KICKOFF_MS})
     assert env.artifacts()["data.parquet"] == reference_parquet
-    assert env.meta() == {**reference_meta, "bronze_anchor": anchor}
+    # 读入清单各记各的树（Bronze 文件 mtime、旁车取数时刻），其余逐键相同
+    built_meta, reference_meta = env.meta(), dict(reference_meta)
+    manifest = built_meta.pop("read_manifest")
+    reference_meta.pop("read_manifest")
+    assert built_meta == {**reference_meta, "bronze_anchor": anchor}
+    assert manifest == env.manifest_summary()  # 发布账/_meta 的摘要=旁车文件
+    assert manifest["datasets"][jc_silver.MANIFEST_BRONZE]["state"] == "read"
     # 首次构建：盘上原本没有银层，写出的一场 2 条事件全是新增
-    assert env.ledger() == [_built_row(anchor, new=2)]
+    assert env.ledger() == [_built_row(anchor, new=2, manifest=manifest)]
     silver_file = env.store.silver_path(jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET)
     kickoffs = pq.read_table(silver_file / "data.parquet").column("kickoff").to_pylist()
     assert {int(moment.timestamp() * 1000) for moment in kickoffs} == {_KICKOFF_MS}
@@ -651,8 +675,67 @@ def test_jc_silver_rebuild_defers_when_the_universe_reads_empty(
     tasks.jc_silver_rebuild(settings=env.settings)
     anchor = env.store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
     # 同输入重建：读到 1 场、事件行数没变=成功零新增（有读有证）
-    assert env.ledger()[-2:] == [_deferred_row(note), _built_row(anchor, new=0)]
+    assert env.ledger()[-2:] == [
+        _deferred_row(note),
+        _built_row(anchor, new=0, manifest=env.manifest_summary()),
+    ]
     assert env.artifacts() == good
+
+
+def test_jc_silver_rebuild_defers_when_inputs_change_during_build(
+    tmp_path, monkeypatch
+) -> None:
+    """quant-data-repair 票 01：读前清单与读后复核对不上（构建期间台账面被改）
+    ——这一拍让位不发布：deferred、note 具名（deferred_input_drift）、银层/清单
+    旁车逐字节不动；输入稳定后的下一次重建照常。"""
+    env = _JcSilverEnv(tmp_path, monkeypatch)
+    tasks.jc_silver_rebuild(settings=env.settings)  # 盘上的上一份好银层
+    good = env.artifacts()
+    original = jc_silver.silver.keep_value_changes
+    touched = 0
+
+    def _catalog_touched_midway(*args: object, **kwargs: object) -> object:
+        # 输入已读完、写盘之前：当期拍给台账面加了一场
+        nonlocal touched
+        result = original(*args, **kwargs)  # type: ignore[call-arg]
+        touched += 1
+        env.store.upsert_jc_shift_match(
+            {
+                "match_id": "999",
+                "league": "",
+                "home": "",
+                "away": "",
+                "kickoff_utc": "2026-09-14T19:00:00+00:00",
+                "beats": 0,
+                "last_seen_at": "",
+                "finalized": 0,
+                "code": "",
+            }
+        )
+        return result
+
+    monkeypatch.setattr(jc_silver.silver, "keep_value_changes", _catalog_touched_midway)
+
+    result = tasks.jc_silver_rebuild(settings=env.settings)
+
+    assert touched > 0  # 钩子确实落在构建途中
+    note = str(result["deferred"])
+    assert note.startswith(f"{read_manifest.DRIFT_NOTE}: ")
+    assert jc_silver.MANIFEST_CATALOG in note
+    assert env.ledger()[-1][:3] == (
+        publications.JC_SILVER_DATASET,
+        publications.STATUS_DEFERRED,
+        note,
+    )
+    assert env.artifacts() == good  # 银层、_meta、清单旁车都不动
+    # 输入稳定后的下一次重建照常（台账面已是新版本，读前清单如实记它）
+    monkeypatch.setattr(jc_silver.silver, "keep_value_changes", original)
+    tasks.jc_silver_rebuild(settings=env.settings)
+    anchor = env.store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
+    manifest = env.manifest_summary()
+    tables = {row["name"]: row["rows"] for row in manifest["tables"]}
+    assert tables[jc_silver.MANIFEST_CATALOG] == 1
+    assert env.ledger()[-1] == _built_row(anchor, new=0, manifest=manifest)
 
 
 @pytest.mark.parametrize("shape", ["missing_file", "missing_view"])
@@ -809,10 +892,15 @@ def test_jc_silver_cli_override_build_marks_the_meta_degraded(
 
     marked = env.artifacts()
     assert marked["data.parquet"] != healthy["data.parquet"]  # 真按台账开球重建了
-    assert env.meta() == {
-        **json.loads(healthy["_meta.json"]),
-        "kickoff_overrides_degraded": reason,
-    }
+    marked_meta = env.meta()
+    manifest = marked_meta.pop("read_manifest")
+    healthy_meta = json.loads(healthy["_meta.json"])
+    # 读入清单如实记下降级那份的输入：覆写表一场都没有（健康那份有一场）
+    healthy_manifest = healthy_meta.pop("read_manifest")
+    tables = {row["name"]: row["rows"] for row in manifest["tables"]}
+    assert tables[jc_silver.MANIFEST_OVERRIDES] == 0
+    assert healthy_manifest != manifest
+    assert marked_meta == {**healthy_meta, "kickoff_overrides_degraded": reason}
 
 
 def test_supply_chain_report_carries_the_jc_silver_degradation_mark(

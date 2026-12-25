@@ -26,6 +26,7 @@ import duckdb
 from loguru import logger
 
 from goalx_backend import odds_math as om
+from goalx_backend.data import far_rows
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.db import utc_now_iso
@@ -196,6 +197,16 @@ def had_snapshot_rows(
     return conn.execute(sql, params).fetchall()
 
 
+def _count_far(duck_con: DuckCon, base: str, params: Sequence[object]) -> int:
+    """同一筛选下被隔离的远期行数（``base`` 与取价语句同文，只差远期谓词的正反）。"""
+    row = duck_con.execute(
+        "SELECT count(*) FROM odds_change_event"  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+        + f" WHERE {base} AND {far_rows.FAR_EVENT_SQL}",
+        list(params),
+    ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
 def srct_snapshot_rows_asof(
     duck_con: DuckCon,
     sid: str,
@@ -217,6 +228,10 @@ def srct_snapshot_rows_asof(
     并告警（EU 段空值，不炸调用方——corpus_anchor 同款降级哲学）。
 
 
+    远期行（``published_at`` 早于开球 300 天以上，被回推一年的赛后价）在读侧
+    隔离——不参与「最新一笔」决胜，数量与 sid 经 :func:`far_rows.note_isolated`
+    具名带出（quant-data-repair 票 01；四口 Silver as-of 读桥同此）。
+
     ponytail: sid 无索引、逐场单查百毫秒级——今日页 28 场 ≈ 秒级可接受；
     页面变慢后按 sid 批量聚合一次拿全。历史时点（早于 silver 最新观测）
     的青铜重放见 ingest.srct_asof（票 04，分层：本模块不依赖 ingest）。
@@ -235,6 +250,8 @@ def srct_snapshot_rows_asof(
         floor = cutoff - timedelta(seconds=max_age_seconds)
         age_clause = "AND observed_at >= ?"
         age_param = [floor]
+    base = f"sid = ? AND market = ? AND observed_at {compare} ? {age_clause}"
+    params = [sid, SRCT_MARKET, cutoff, *age_param]
     try:
         rows = duck_con.execute(
             f"""
@@ -250,16 +267,17 @@ def srct_snapshot_rows_asof(
                                     source_order DESC NULLS LAST
                        ) AS rn
                 FROM odds_change_event
-                WHERE sid = ? AND market = ? AND observed_at {compare} ?
-                      {age_clause}
+                WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
             ) ranked
             WHERE rn = 1
             """,  # noqa: S608 compare/age_clause 为常量白名单插值（<,<=/固定子句）
-            [sid, SRCT_MARKET, cutoff, *age_param],
+            params,
         ).fetchall()
+        isolated = _count_far(duck_con, base, params)
     except duckdb.Error as exc:
         logger.warning("srct eu rows degraded: {}", exc)
         return []
+    far_rows.note_isolated(sid, isolated, where="srct_snapshot_rows_asof")
     by_book: dict[str, tuple[float, float, float, str, str]] = {}
     for book, home, draw, away, published, observed in rows:
         if home is None or draw is None or away is None or observed is None:
@@ -328,7 +346,8 @@ def srct_anchor_triplets_at_cutoffs(
     末价三向（并列按 source_order 决胜，与 gold ``_anchor_slices`` 同语义
     ——决策侧复用判据的单一出处）；返回按请求序对齐的三向列表，无价切点
     None。同 sid 多条（共享链不同开球时刻——correctness F1）逐条各窗，
-    不合并。查询异常降级为逐请求空列表（调用面让位，序对齐不变）。
+    不合并。查询异常降级为逐请求空列表（调用面让位，序对齐不变）。远期行
+    读侧隔离（:mod:`goalx_backend.data.far_rows`），逐请求记到 sid 名下。
 
     ponytail: 切点元数逐请求统一（混合元数 ValueError——调用方 bug
     fail-loud）；sid 无索引全扫，今日页量级批查秒内（单查先例同）。
@@ -362,13 +381,27 @@ def srct_anchor_triplets_at_cutoffs(
             FROM odds_change_event e
             JOIN bounds b ON b.sid = e.sid
             WHERE e.market = ? AND e.bookmaker_id = ?
+              AND NOT {far_rows.FAR_EVENT_SQL}
             GROUP BY b.rid
             """,  # noqa: S608 列名/占位=行集形状推导，值全参数绑定
+            params,
+        ).fetchall()
+        isolated = duck_con.execute(
+            f"""
+            WITH bounds(rid, sid, {cols}) AS (VALUES {values})
+            SELECT b.sid, count(*)
+            FROM odds_change_event e
+            JOIN bounds b ON b.sid = e.sid
+            WHERE e.market = ? AND e.bookmaker_id = ? AND {far_rows.FAR_EVENT_SQL}
+            GROUP BY b.sid
+            """,  # noqa: S608 同上
             params,
         ).fetchall()
     except duckdb.Error as exc:
         logger.warning("srct 锚书切片批查降级: {}", exc)
         return [[] for _ in requests]
+    for sid, count in isolated:
+        far_rows.note_isolated(str(sid), int(count), where="srct_anchor_triplets")
     by_rid: dict[int, list[tuple[float, float, float] | None]] = {}
     for row in rows:
         triplets: list[tuple[float, float, float] | None] = []
@@ -398,14 +431,17 @@ def srct_snapshot_rows_bulk(
     保全量）；空 sid 集或 corpus 异常返回空 dict。
 
     ``on_error`` 给定时，corpus 读失败的原因除了告警还交给它——调用方要区分
-    「读不出」（空≠无）与「确实没有」时用它把降级具名带出去。
+    「读不出」（空≠无）与「确实没有」时用它把降级具名带出。远期行读侧隔离
+    （:mod:`goalx_backend.data.far_rows`），逐 sid 记账。
     """
     if not sids:
         return {}
     cutoff = parse_ts(as_of)
+    base = "sid IN (SELECT unnest(?)) AND market = ? AND observed_at <= ?"
+    params: list[object] = [sids, SRCT_MARKET, cutoff]
     try:
         rows = duck_con.execute(
-            """
+            f"""
             SELECT sid, bookmaker_id, odds_home, odds_draw, odds_away,
                    published_at, observed_at
             FROM (
@@ -418,18 +454,29 @@ def srct_snapshot_rows_bulk(
                                     source_order DESC NULLS LAST
                        ) AS rn
                 FROM odds_change_event
-                WHERE sid IN (SELECT unnest(?)) AND market = ?
-                      AND observed_at <= ?
+                WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
             ) ranked
             WHERE rn = 1
-            """,
-            [sids, SRCT_MARKET, cutoff],
+            """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+            params,
+        ).fetchall()
+        isolated = duck_con.execute(
+            f"""
+            SELECT sid, count(*) FROM odds_change_event
+            WHERE {base} AND {far_rows.FAR_EVENT_SQL}
+            GROUP BY sid
+            """,  # noqa: S608 同上
+            params,
         ).fetchall()
     except duckdb.Error as exc:
         logger.warning("srct eu bulk rows degraded: {}", exc)
         if on_error is not None:
             on_error(f"srct eu bulk rows: {exc}")
         return {}
+    for isolated_sid, count in isolated:
+        far_rows.note_isolated(
+            str(isolated_sid), int(count), where="srct_snapshot_rows_bulk"
+        )
     by_sid: dict[str, dict[str, tuple[float, float, float, str, str]]] = {}
     for sid, book, home, draw, away, published, observed in rows:
         if home is None or draw is None or away is None or observed is None:
@@ -1525,7 +1572,11 @@ def _srct_pinnacle_asof(
     sid: str | None,
     allow_fallback: bool = False,
 ) -> tuple[float, float, float] | None:
-    """查询体：sid 直传（缺省不兜底）+ published_at ≤ as_of 最新一笔。"""
+    """
+    查询体：sid 直传（缺省不兜底）+ published_at ≤ as_of 最新一笔。
+
+    远期行读侧隔离（:mod:`goalx_backend.data.far_rows`）。
+    """
     cutoff = parse_ts(as_of)
     if sid is None:
         if not allow_fallback:
@@ -1535,14 +1586,19 @@ def _srct_pinnacle_asof(
         )
     if sid is None:
         return None
+    base = "sid = ? AND bookmaker_id = ? AND published_at <= ?"
+    params: list[object] = [sid, SRCT_PINNACLE_BOOK, cutoff]
     event = con.execute(
-        """
+        f"""
         SELECT odds_home, odds_draw, odds_away FROM odds_change_event
-        WHERE sid = ? AND bookmaker_id = ? AND published_at <= ?
+        WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
         ORDER BY published_at DESC LIMIT 1
-        """,
-        [sid, SRCT_PINNACLE_BOOK, cutoff],
+        """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+        params,
     ).fetchone()
+    far_rows.note_isolated(
+        sid, _count_far(con, base, params), where="srct_pinnacle_asof"
+    )
     if event is None or any(price is None for price in event):
         return None
     return float(event[0]), float(event[1]), float(event[2])

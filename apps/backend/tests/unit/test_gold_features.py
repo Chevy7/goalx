@@ -12,6 +12,7 @@ Gold 特征面测试（backtest-decade B 相票 06，spec User Story 6-12）。
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
@@ -23,8 +24,8 @@ import pytest
 
 from goalx_backend import db, odds_math
 from goalx_backend.config import Settings
-from goalx_backend.data import corpus_duckdb, gold
-from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data import corpus_duckdb, gold, publications, read_manifest
+from goalx_backend.data.corpus_store import GOLD_DATASET, GOLD_PROVIDER, CorpusStore
 from goalx_backend.data.ingest import (
     elo_silver,
     srct,
@@ -757,7 +758,13 @@ def test_version_stamp_idempotent_and_digest(built: Built) -> None:
     assert second.input_digests == first.input_digests
 
     def strip(r: gold.GoldBuildReport) -> dict[str, Any]:
-        return {k: v for k, v in asdict(r).items() if k != "built_at"}
+        # 构建戳与读入清单的取数时刻是每次构建的时钟；清单本身（摘要/文件/表）
+        # 同输入必同
+        report = {k: v for k, v in asdict(r).items() if k != "built_at"}
+        report["read_manifest"] = {
+            k: v for k, v in report["read_manifest"].items() if k != "taken_at"
+        }
+        return report
 
     assert strip(second) == strip(first)
     # 版本列随行落盘
@@ -1241,3 +1248,169 @@ def test_gold_rebuild_records_elo_when_later_segment_defers(
     inputs = json.loads(str(row[0]))
     assert inputs["elo_rebuilt"] is True
     assert inputs["elo_built_at"]
+
+
+# ---------------------------------------------------------------------------
+# 实际读入清单（quant-data-repair 票 01）：读了哪些文件、哪一版；构建期间上游
+# 更新=让位不发布。清单原语与五玩法 Silver / HHAD Gold 的用例在 test_read_manifest。
+# ---------------------------------------------------------------------------
+
+
+def _gold_artifacts(store: CorpusStore) -> dict[str, bytes]:
+    root = store.gold_path(GOLD_PROVIDER, GOLD_DATASET)
+    names = ("all/data.parquet", "_meta.json", read_manifest.MANIFEST_BASENAME)
+    return {name: (root / name).read_bytes() for name in names}
+
+
+def _replace_same_bytes(part: Path) -> None:
+    """同字节换 mtime：模拟并发重建原子替换出了一个内容相同的 parquet。"""
+    tmp = part.with_name("concurrent.tmp")
+    tmp.write_bytes(part.read_bytes())
+    tmp.replace(part)
+
+
+def test_gold_records_what_it_read_and_consumers_can_recheck(built: Built) -> None:
+    """_meta 记清单摘要、旁车存整份；五个 Silver 数据集与运行面三表逐个在账；
+    消费者复核此刻一致，输入换版/运行面表被改后点名哪一路。"""
+    store, settings, report = built
+    root = store.gold_path(GOLD_PROVIDER, GOLD_DATASET)
+    manifest = read_manifest.read_manifest(root)
+    assert manifest is not None
+    assert manifest.label == gold.MANIFEST_LABEL
+    assert report.read_manifest == manifest.summary()
+    assert json.loads((root / "_meta.json").read_text())["read_manifest"] == (
+        manifest.summary()
+    )
+    assert {name: d["state"] for name, d in manifest.datasets().items()} == {
+        "silver:srct/fixture_universe": "read",
+        "silver:srct/market_quote": "read",
+        "silver:srct/odds_change_event": "read",
+        "silver:srct/xg_observation": "read",
+        "silver:elo/elo_self": "read",
+    }
+    # 逐文件在账：odds_change_event 的每个 parquet 都有一条 (字节数, mtime, sha256)
+    odds_root = store.silver_path("srct", "odds_change_event")
+    on_disk = sorted(
+        p.relative_to(odds_root).as_posix() for p in odds_root.glob("**/*.parquet")
+    )
+    assert [
+        e.rel for e in manifest.files_of("silver:srct/odds_change_event")
+    ] == on_disk
+    assert all(len(e.sha256) == 64 for e in manifest.files)
+    tables = {entry.name: entry.rows for entry in manifest.tables}
+    assert set(tables) == {
+        "face:hist_matches",
+        "face:understat_matches",
+        "face:admin_match_exclusions",
+    }
+    assert tables["face:hist_matches"] == len(_HIST_SEED)
+
+    face = db.connect(settings.db_path)
+    try:
+        assert gold.verify_inputs_unchanged(store, face)["consistent"] is True
+        part = next(store.silver_path("srct", "xg_observation").glob("**/data.parquet"))
+        _replace_same_bytes(part)
+        verdict = gold.verify_inputs_unchanged(store, face)
+        assert verdict["consistent"] is False
+        assert list(verdict["diff"]) == ["silver:srct/xg_observation"]
+        assert "replaced" in verdict["diff"]["silver:srct/xg_observation"][0]
+        face.execute("UPDATE hist_matches SET referee = 'RefY' WHERE id = 1")
+        face.commit()
+        verdict = gold.verify_inputs_unchanged(store, face)
+        assert set(verdict["diff"]) == {
+            "silver:srct/xg_observation",
+            "face:hist_matches",
+        }
+    finally:
+        face.close()
+    # 没有清单旁车的旧产物：无从核对=None，不假装一致
+    (root / read_manifest.MANIFEST_BASENAME).unlink()
+    assert gold.verify_inputs_unchanged(store, face)["consistent"] is None
+
+
+def test_gold_build_yields_when_silver_is_replaced_during_build(
+    built: Built, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """各路输入读出后、写盘之前，并发重建换掉一个输入 parquet：读前清单与读后
+    复核对不上——抛 InputDrift、不写盘，盘上一份好 Gold（含清单旁车）不动。"""
+    store, settings, _report = built
+    before = _gold_artifacts(store)
+    part = next(store.silver_path("srct", "xg_observation").glob("**/data.parquet"))
+    original = gold._assemble_row
+
+    def _replace_midway(*args: Any, **kwargs: Any) -> Any:
+        _replace_same_bytes(part)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gold, "_assemble_row", _replace_midway)
+    with pytest.raises(read_manifest.InputDrift, match="silver:srct/xg_observation"):
+        _build_gold(store, settings, today=TODAY)
+    assert _gold_artifacts(store) == before
+
+
+def test_gold_build_yields_when_the_running_face_changes_during_build(
+    built: Built, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """运行面表在构建期间被改（另一连接提交）：同样让位不发布。"""
+    store, settings, _report = built
+    before = _gold_artifacts(store)
+    original = gold._assemble_row
+
+    def _face_edited_midway(*args: Any, **kwargs: Any) -> Any:
+        conn = db.connect(settings.db_path)
+        try:
+            conn.execute("UPDATE understat_matches SET xg_home = xg_home + 0.01")
+            conn.commit()
+        finally:
+            conn.close()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gold, "_assemble_row", _face_edited_midway)
+    with pytest.raises(read_manifest.InputDrift, match="face:understat_matches"):
+        _build_gold(store, settings, today=TODAY)
+    assert _gold_artifacts(store) == before
+
+
+def test_gold_rebuild_defers_when_inputs_change_during_build(
+    built: Built, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """定拍面：gold 段因输入前后不一致让位——发布账 deferred、note 具名，不记
+    failed、不炸定拍；market 段成果保留入账，盘上 Gold 不动。"""
+    from goalx_backend import tasks as tasks_mod
+    from goalx_backend.data.ingest import srct_remat
+
+    store, settings, _report = built
+    before = _gold_artifacts(store)
+    store.close()
+    # 余量钉足：本用例考的是输入让位那一条，不让机器空闲内存左右结果
+    monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 16 * 1024**3)
+    real = tasks_mod._segment_in_child_or_defer
+
+    def _gold_segment_drifts(
+        func: Any, settings_arg: Any, tag: str, payload: Any
+    ) -> Any:
+        if tag == "gold":
+            raise read_manifest.InputDrift(
+                f"{read_manifest.DRIFT_NOTE}: gold: silver:srct/xg_observation:"
+                " p/data.parquet: replaced during build",
+                changes={"silver:srct/xg_observation": ["replaced during build"]},
+            )
+        return real(func, settings_arg, tag, payload)
+
+    monkeypatch.setattr(tasks_mod, "_segment_in_child_or_defer", _gold_segment_drifts)
+    payload = tasks_mod.gold_rebuild(settings=settings)
+    note = str(payload["deferred"])
+    assert note.startswith(read_manifest.DRIFT_NOTE)
+    assert "market" in payload
+    assert "gold" not in payload
+    conn = sqlite3.connect(settings.db_path)
+    try:
+        status, noted = conn.execute(
+            "SELECT status, note FROM build_publications WHERE dataset = ?"
+            " ORDER BY id DESC LIMIT 1",
+            (publications.GOLD_DATASET,),
+        ).fetchone()
+    finally:
+        conn.close()
+    assert (status, noted) == ("deferred", note)
+    assert _gold_artifacts(CorpusStore(settings.corpus_root)) == before

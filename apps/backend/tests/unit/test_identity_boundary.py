@@ -138,11 +138,13 @@ def test_candidate_result_and_prices_stay_out_of_formal_reads(db) -> None:
     con = duck_universe([WRONG])
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
-        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT)"
+        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT,"
+        " kickoff TIMESTAMPTZ)"
     )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
     con.execute(
         "INSERT INTO odds_change_event VALUES ('wrong', ?,"
-        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2)",
+        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2, '2026-11-25 18:00:00+00')",
         [quote_evidence.SRCT_PINNACLE_BOOK],
     )
     sync(db, con, now=T0)
@@ -280,11 +282,13 @@ def test_price_bridge_fallback_is_explicit_opt_in(db) -> None:
     con = duck_universe([WRONG])
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
-        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT)"
+        " published_at TIMESTAMPTZ, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT,"
+        " kickoff TIMESTAMPTZ)"
     )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
     con.execute(
         "INSERT INTO odds_change_event VALUES ('wrong', ?,"
-        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2)",
+        " '2026-11-25 16:59:00+00', 2.0, 3.1, 4.2, '2026-11-25 18:00:00+00')",
         [quote_evidence.SRCT_PINNACLE_BOOK],
     )
     args = ("甲队", "乙队", KICKOFF_UTC)
@@ -946,11 +950,14 @@ def _odds_bridge(con, sid: str) -> None:
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
         " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
-        " source_order INTEGER, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT)"
+        " source_order INTEGER, odds_home FLOAT, odds_draw FLOAT, odds_away FLOAT,"
+        " kickoff TIMESTAMPTZ)"
     )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
     con.execute(
         "INSERT INTO odds_change_event VALUES (?, ?, ?,"
-        " '2026-11-25 16:59:00+00', '2026-11-25 16:59:30+00', 1, 2.0, 3.1, 4.2)",
+        " '2026-11-25 16:59:00+00', '2026-11-25 16:59:30+00', 1, 2.0, 3.1, 4.2,"
+        " '2026-11-25 18:00:00+00')",
         [sid, quote_evidence.SRCT_PINNACLE_BOOK, quote_evidence.SRCT_MARKET],
     )
 
@@ -1144,4 +1151,199 @@ def test_result_import_gives_up_after_repeated_relinks(db) -> None:
         ).fetchone()[0]
         == 0
     )
+    con.close()
+
+
+# --- 赛事门（quant-data-repair 票 02 第三批，ADR-0012 2026-11-30 修订）---
+
+
+def _with_league_labels(con, **labels: str) -> None:
+    """给内存 fixture_universe 补联赛列并逐行贴标签（未贴的行=标签未知）。"""
+    con.execute("ALTER TABLE fixture_universe ADD COLUMN league VARCHAR")
+    for sid, league in labels.items():
+        con.execute(
+            "UPDATE fixture_universe SET league = ? WHERE sid = ?", [league, sid]
+        )
+
+
+def _move_fixture_to(db, fid: int, league: str) -> None:
+    competition = fx_store.upsert_competition(db, league, tier=Tier.TIER2)
+    db.execute(
+        "UPDATE fixtures SET competition_id = ? WHERE id = ?", (competition, fid)
+    )
+    db.commit()
+
+
+def test_same_day_cross_competition_pair_is_not_confirmed(db) -> None:
+    """票 02 留账项：同名同日、开球也一致，但两侧是两个不同赛事（已证错链
+    104510 的形态——联赛杯场对上同对阵的联赛场）——不确认，原因
+    ``competition_conflict``；运行面赛事改正后才确认并留版本。"""
+    fid = seed_fixture(db)
+    _move_fixture_to(db, fid, "英联赛杯")
+    con = duck_universe([TRUE])
+    _with_league_labels(con, true="英超")
+    stats = sync(db, con, now=T0)
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.reason) == ("candidate", "competition_conflict")
+    row = link_row(db, fid)
+    assert (row["source_match_id"], row["method"]) == ("true", "primary_key")
+    assert (row["confirmed_at"], row["evidence"]) == (None, None)
+    assert json.loads(row["meta"])["competition_conflict"] == {
+        "runtime": "英联赛杯",
+        "source": "英超",
+    }
+    assert "confirmed_facts" not in json.loads(row["meta"])
+    assert (stats.competition_conflicts, stats.srct_alias_pairs) == (1, [])
+    assert mapping.srct_sid_for_fixture_strict(db, fid) is None
+    # 运行面赛事改正（官方更正归属）→ 两侧同一赛事 → 确认
+    _move_fixture_to(db, fid, "英超")
+    sync(db, con, now=T1)
+    assert (
+        mapping.srct_identity(db, fid).state,
+        mapping.srct_identity(db, fid).sid,
+    ) == (
+        "confirmed",
+        "true",
+    )
+    assert [v["reason"] for v in mapping.link_versions(db, fid)] == [
+        "linked",
+        "confirmed",
+    ]
+    con.close()
+
+
+def test_competition_alias_counts_as_same_competition(db) -> None:
+    """归一后同一赛事=佐证：竞彩「欧冠」对源T「欧冠杯」（跨源词形差）、竞彩
+    「瑞超」对日页原标签「瑞典超」都照常确认；确认事实存下两侧赛事标签。"""
+    fid = seed_fixture(db)
+    _move_fixture_to(db, fid, "欧冠")
+    con = duck_universe([TRUE])
+    _with_league_labels(con, true="欧冠杯")
+    sync(db, con, now=T0)
+    facts = json.loads(link_row(db, fid)["meta"])["confirmed_facts"]
+    assert facts[-2:] == ["欧冠", "欧冠杯"]
+    assert mapping.srct_identity(db, fid).state == "confirmed"
+    _move_fixture_to(db, fid, "瑞超")
+    con.execute("UPDATE fixture_universe SET league = '瑞典超' WHERE sid = 'true'")
+    sync(db, con, now=T1)
+    assert mapping.srct_identity(db, fid).state == "confirmed"
+    assert json.loads(link_row(db, fid)["meta"])["confirmed_facts"][-2:] == [
+        "瑞超",
+        "瑞典超",
+    ]
+    con.close()
+
+
+def test_competition_gate_does_not_veto_unknown_labels(db) -> None:
+    """任一侧标签未知=赛事不否决：全集视图没有联赛列、源侧行联赛为空、
+    当期班行联赛为空——按名字能确认的场照常确认。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    sync(db, con, now=T0)  # 无联赛列的旧形状视图
+    assert mapping.srct_identity(db, fid).state == "confirmed"
+    assert json.loads(link_row(db, fid)["meta"])["confirmed_facts"][-2:] == ["英超", ""]
+    con.execute("ALTER TABLE fixture_universe ADD COLUMN league VARCHAR")
+    con.execute("UPDATE fixture_universe SET league = '英冠' WHERE sid = 'true'")
+    sync(db, con, now=T1)  # 源侧标签出现：与运行面不同 → 这时才否决
+    assert mapping.srct_identity(db, fid).reason == "competition_conflict"
+    con.close()
+
+
+def test_live_link_competition_gate(db) -> None:
+    """当期班兜底的链同样过赛事门：当期班行无联赛=不否决（照常确认）；联赛
+    归一后同一赛事（日页原标签）=佐证；是别的 scope 赛事=不确认。"""
+    fid = seed_fixture(db)
+    con = duck_universe([])  # 全集零命中 → 走当期班兜底
+
+    def live(league: str) -> mapping.UniverseRow:
+        return mapping.UniverseRow(
+            sid="live1",
+            home="甲队",
+            away="乙队",
+            kickoff_bj=datetime(2026, 11, 26, 1, 0),
+            league=league,
+        )
+
+    sync(db, con, now=T0, live_rows=[live("")])
+    assert (
+        mapping.srct_identity(db, fid).state,
+        mapping.srct_identity(db, fid).sid,
+    ) == (
+        "confirmed",
+        "live1",
+    )
+    sync(db, con, now=T1, live_rows=[live("英超")])
+    assert mapping.srct_identity(db, fid).state == "confirmed"
+    stats = sync(db, con, now=T2, live_rows=[live("西甲")])
+    identity = mapping.srct_identity(db, fid)
+    assert (identity.state, identity.reason, stats.competition_conflicts) == (
+        "candidate",
+        "competition_conflict",
+        1,
+    )
+    con.close()
+
+
+def test_competition_label_change_reverifies_confirmation(db) -> None:
+    """确认事实含两侧赛事标签：源侧标签改成另一赛事、或运行面改挂别的赛事，
+    下一拍都重核——对不上即降回待核并留版本；改回后重新确认。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    _with_league_labels(con, true="英超")
+    sync(db, con, now=T0)
+    con.execute("UPDATE fixture_universe SET league = '西甲' WHERE sid = 'true'")
+    sync(db, con, now=T1)
+    assert (
+        mapping.srct_identity(db, fid).state,
+        mapping.srct_identity(db, fid).reason,
+    ) == (
+        "candidate",
+        "competition_conflict",
+    )
+    con.execute("UPDATE fixture_universe SET league = '英超' WHERE sid = 'true'")
+    sync(db, con, now=T2)
+    assert mapping.srct_identity(db, fid).confirmed_at == T2
+    _move_fixture_to(db, fid, "英冠")
+    sync(db, con, now=T3)
+    assert mapping.srct_identity(db, fid).reason == "competition_conflict"
+    assert [v["reason"] for v in mapping.link_versions(db, fid)] == [
+        "linked",
+        "demoted_candidate",
+        "confirmed",
+        "demoted_candidate",
+    ]
+    con.close()
+
+
+def test_legacy_five_fact_archive_keeps_time_when_competition_agrees(db) -> None:
+    """旧存档只记前五项事实（赛事两列上线前落的链）：前五项未变且赛事门现在
+    不否决 → 续用原确认时刻（不为加一维事实整表重置确认时刻、让锚前读口
+    空出一拍待核），并把存档补齐到七项；赛事现在对不上则照样降回待核。"""
+    fid = seed_fixture(db)
+    con = duck_universe([TRUE])
+    _with_league_labels(con, true="英超")
+    sync(db, con, now=T0)
+    meta = json.loads(link_row(db, fid)["meta"])
+    assert len(meta["confirmed_facts"]) == 7
+    meta["confirmed_facts"] = meta["confirmed_facts"][:5]
+    db.execute(
+        "UPDATE source_match_links SET meta = ? WHERE fixture_id = ?",
+        (json.dumps(meta, ensure_ascii=False), fid),
+    )
+    db.commit()
+    sync(db, con, now=T1)
+    row = link_row(db, fid)
+    assert row["confirmed_at"] == T0
+    assert json.loads(row["meta"])["confirmed_facts"][-2:] == ["英超", "英超"]
+    assert [v["reason"] for v in mapping.link_versions(db, fid)] == ["linked"]
+    # 旧存档 + 赛事现在对不上：这一维没有「未变」可续用
+    _move_fixture_to(db, fid, "英联赛杯")
+    meta["confirmed_facts"] = meta["confirmed_facts"][:5]
+    db.execute(
+        "UPDATE source_match_links SET meta = ? WHERE fixture_id = ?",
+        (json.dumps(meta, ensure_ascii=False), fid),
+    )
+    db.commit()
+    sync(db, con, now=T2)
+    assert mapping.srct_identity(db, fid).reason == "competition_conflict"
     con.close()

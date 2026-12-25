@@ -65,7 +65,7 @@ def seed_catalog(
 ) -> None:
     resolved_day = day or kickoff[:10]
     con.execute(
-        "INSERT INTO day_catalog VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 1)",
+        "INSERT INTO day_catalog VALUES (?, ?, ?, ?, ?, ?, ?, 'league', ?, ?, 1)",
         [
             sid,
             league,
@@ -262,7 +262,7 @@ def test_trio_cup_id_links_to_neutral_final_league_keeps_own_sid(
     仍链原 sid 且 strict=1；杯赛 ID 不再认领联赛 sid；反向链不收获别名。"""
     store, duck_con = _seed_trio(tmp_path)
     report, rconn = build(store, duck_con)
-    assert report["face_version"] == "jc_srct_catalog_v9"
+    assert report["face_version"] == "jc_srct_catalog_v10"
     cup = v2row(rconn, CUP_ID)
     assert (cup["status"], cup["sid"], cup["method"], cup["tier"]) == (
         "linked",
@@ -721,10 +721,15 @@ def _seed_league_free(
     tmp_path: Path,
     drift: int,
     *,
-    league: str = "挪威杯",
+    league: str = "欧洲杯",
+    jc_league: str = "欧预赛",
     last_change: date = date(2017, 4, 10),
 ) -> Any:
-    """JC 瑞超一场，源T 把它登记在词表外赛事，开球在末次变价 drift 天后。"""
+    """JC 一场，源T 把它登记在词表外赛事，开球在末次变价 drift 天后。
+
+    缺省是登记表内的对（欧预赛↔欧洲杯，v10）：词表外**且**表外的对不再落链
+    （见 test_jc_srct_cross_label），纪元门 ≤1 天照旧落链的分支要靠表内的对演示。
+    """
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
     duck_con = make_duck()
@@ -742,7 +747,7 @@ def _seed_league_free(
         "910001",
         home="北队",
         away="南队",
-        league="瑞超",
+        league=jc_league,
         home_id=1,
         away_id=2,
         dates=[last_change.isoformat()],
@@ -771,8 +776,8 @@ def test_league_free_gate_blocks_cross_season_candidate(tmp_path: Path) -> None:
     [(0, "linked"), (1, "linked"), (2, "ambiguous"), (4, "ambiguous")],
 )
 def test_league_free_epoch_gate(tmp_path: Path, drift: int, expected: str) -> None:
-    """兜底的开球纪元门：候选开球日距末次变价 ≤1 天照旧落链（strict 规则
-    不动）；>1 天不落链——ambiguous + league_free_epoch_conflict + 候选 sid，
+    """兜底的开球纪元门：候选开球日距末次变价 ≤1 天照旧落链（登记表内的对，
+    v10）；>1 天不落链——ambiguous + league_free_epoch_conflict + 候选 sid，
     不携带目标侧事实（开球/比分/方法）。"""
     duck_con, store, kickoff = _seed_league_free(tmp_path, drift)
     _report, rconn = build(store, duck_con)
@@ -803,7 +808,7 @@ def test_league_free_epoch_gate(tmp_path: Path, drift: int, expected: str) -> No
         assert meta["epoch_conflict"] == [
             {
                 "sid": "920001",
-                "league_srct": "挪威杯",
+                "league_srct": "欧洲杯",
                 "kickoff_date": kickoff,
                 "drift_days": drift,
             }
@@ -814,7 +819,9 @@ def test_league_free_epoch_gate(tmp_path: Path, drift: int, expected: str) -> No
 
 def test_epoch_gate_leaves_in_league_window_links_alone(tmp_path: Path) -> None:
     """纪元门只管跨赛事兜底：联赛门内的窗内位移（到 7 天）照旧 tier2 strict=1。"""
-    duck_con, store, _kickoff = _seed_league_free(tmp_path, 4, league="瑞典超")
+    duck_con, store, _kickoff = _seed_league_free(
+        tmp_path, 4, jc_league="瑞超", league="瑞典超"
+    )
     _report, rconn = build(store, duck_con)
     row = v2row(rconn, "910001")
     assert (row["status"], row["sid"], row["method"], row["tier"], row["strict"]) == (
@@ -841,12 +848,12 @@ def test_league_free_epoch_review_family(tmp_path: Path) -> None:
     assert queue["league_free_epoch_review"] == [
         {
             "subject": "910001",
-            "league_jc": "瑞超",
+            "league_jc": "欧预赛",
             "last_change_date": "2017-04-10",
             "candidates": [
                 {
                     "sid": "920001",
-                    "league_srct": "挪威杯",
+                    "league_srct": "欧洲杯",
                     "kickoff_date": kickoff,
                     "drift_days": 2,
                 }
@@ -987,21 +994,21 @@ def _seed_census(store: CorpusStore, duck_con: duckdb.DuckDBPyConnection) -> Non
             **jc,
         )
 
-    # (a) 跨赛事兜底、位移 0 天：词表外标签 → stage_or_family
+    # (a) 跨赛事兜底、位移 0 天：词表外标签、登记表内的对 → registered_family
     seed_catalog(
         duck_con,
         "920001",
         home="北队",
         away="南队",
         kickoff="2017-04-08 19:00:00",
-        league="挪威杯",
+        league="欧洲杯",
     )
     seed_jc(
         store,
         "910001",
         home="北队",
         away="南队",
-        league="瑞超",
+        league="欧预赛",
         home_id=1,
         away_id=2,
         dates=["2017-04-08"],
@@ -1064,11 +1071,12 @@ _CENSUS_SUMMARY = {
     "rows": 7,
     "by_verdict": {
         "same_competition_label": 5,
-        "stage_or_family": 1,
+        "registered_family": 1,
+        "cross_label_unverified": 0,
         "epoch_conflict": 0,
         "reversed_neutral": 1,
     },
-    "by_risks": {"dual_claim": 4, "score_conflict": 2},
+    "by_risks": {"dual_claim": 4, "score_conflict": 2, "adjudicated": 0},
 }
 
 
@@ -1096,8 +1104,8 @@ def test_league_free_census(tmp_path: Path) -> None:
     assert by_id["910001"] == {
         "jc_match_id": "910001",
         "sid": "920001",
-        "league_jc": "瑞超",
-        "league_srct": "挪威杯",
+        "league_jc": "欧预赛",
+        "league_srct": "欧洲杯",
         "season": "2016-17",
         "method": "name_day",
         "tier": "tier1",
@@ -1109,7 +1117,7 @@ def test_league_free_census(tmp_path: Path) -> None:
         "drift_days": 0,
         "orientation": {"swap": False, "unknown": False},
         "risks": (),
-        "verdict": "stage_or_family",
+        "verdict": "registered_family",
     }
     assert (by_id["910002"]["risks"], by_id["910002"]["verdict"]) == (
         ("dual_claim",),
@@ -1130,11 +1138,12 @@ def test_league_free_census(tmp_path: Path) -> None:
         "rows": 7,
         "by_verdict": {
             "same_competition_label": 5,
-            "stage_or_family": 1,
+            "registered_family": 1,
+            "cross_label_unverified": 0,
             "epoch_conflict": 0,
             "reversed_neutral": 1,
         },
-        "by_risks": {"dual_claim": 4, "score_conflict": 2},
+        "by_risks": {"dual_claim": 4, "score_conflict": 2, "adjudicated": 0},
     }
     rconn.close()
 

@@ -17,18 +17,22 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
+from itertools import count
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import gold as gold_mod
-from goalx_backend.data import silver
+from goalx_backend.data import mapping, silver
+from goalx_backend.data import results as data_results
 from goalx_backend.data.corpus_store import GOLD_DATASET, GOLD_PROVIDER
 from goalx_backend.db import connect_research
 from goalx_backend.evaluation import backtest as bt
 from goalx_backend.modelling.dc_model import TrainingRow, TrainingRun
+from goalx_backend.models import DrawResultInput
 
 STRENGTH = {"A": 0.5, "B": 0.2, "C": -0.1, "D": -0.3, "E": 0.0, "F": -0.4}
 ERA1_BALANCED = (2.30, 3.30, 3.10)  # 与实力无关的固定盘
@@ -112,6 +116,11 @@ def week_keys(first: int, last: int) -> list[str]:
 
 def by_week(folds: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {str(fold["week_key"]): fold for fold in folds}
+
+
+def _dataset_level(label_version: dict[str, Any]) -> dict[str, Any]:
+    """``label_version`` 的数据集级键（去掉逐场指针 ``per_match``）。"""
+    return {key: value for key, value in label_version.items() if key != "per_match"}
 
 
 @contextmanager
@@ -376,6 +385,60 @@ def test_appending_later_data_leaves_earlier_folds_and_old_run_untouched(
         assert fold["label_version"]["gold_built_at"] == "2026-10-08T00:00:00"
 
 
+def _label_shas(store: Any, folds: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """各折逐场标签版本：周键 → (sid → label_sha)。"""
+    return {
+        str(fold["week_key"]): {
+            cell["sid"]: cell["label_sha"] for cell in bt.read_fold_labels(store, fold)
+        }
+        for fold in folds
+    }
+
+
+def _fold_after_correction(  # 逐折比对读入面：两折+两周标签版本+成员+摘要+目标场
+    fold1: dict[str, Any],
+    fold2: dict[str, Any],
+    *,
+    shas1: dict[str, str],
+    shas2: dict[str, str],
+    members2: list[dict[str, Any]],
+    digests: tuple[str, str],
+    target_sid: str,
+    new_score: tuple[int, int],
+) -> bool:
+    """更正前后同一折的逐值比对；返回该折成员是否含被更正的那一场。"""
+    digest1, digest2 = digests
+    assert fold2["label_version"]["digest"] == digest2
+    assert fold1["label_version"]["digest"] == digest1
+    # 构建戳未变：数据集级的差别只来自赛果数据本身
+    assert _dataset_level(fold2["label_version"]) == _dataset_level(
+        fold1["label_version"]
+    ) | {"digest": digest2}
+    has_target = target_sid in {m["sid"] for m in members2}
+    for key in ("cutoff", "n_train", "feature_version"):
+        assert fold2[key] == fold1[key]
+    per1 = fold1["label_version"]["per_match"]
+    per2 = fold2["label_version"]["per_match"]
+    if not has_target:
+        assert fold2["members_sha256"] == fold1["members_sha256"]
+        assert fold2["members_ref"] == fold1["members_ref"]
+        assert shas2 == shas1
+        assert per2 == per1
+        return False
+    assert fold2["members_sha256"] != fold1["members_sha256"]
+    assert fold2["members_ref"] != fold1["members_ref"]
+    member = next(m for m in members2 if m["sid"] == target_sid)
+    assert (member["fthg"], member["ftag"]) == new_score
+    if fold2["status"] == "fit":
+        assert fold2["data_fingerprint"] != fold1["data_fingerprint"]
+    # 逐场标签版本：只有被更正的那一场换版本，同折其余成员逐值不变
+    assert shas1.keys() == shas2.keys()
+    changed = {sid for sid in shas1 if shas1[sid] != shas2[sid]}
+    assert changed == {target_sid}
+    assert per2 != per1
+    return True
+
+
 def test_score_correction_bumps_label_version_and_only_affected_members(
     gold_env, tmp_path
 ) -> None:
@@ -410,28 +473,23 @@ def test_score_correction_bumps_label_version_and_only_affected_members(
             }
     assert digest2 != digest1
     assert [f["week_key"] for f in folds2] == [f["week_key"] for f in folds1]
-    touched: list[str] = []
-    for fold1, fold2 in zip(folds1, folds2, strict=True):
-        assert fold2["label_version"]["digest"] == digest2
-        assert fold1["label_version"]["digest"] == digest1
-        # 构建戳未变：标签版本的差别只来自赛果数据本身
-        assert fold2["label_version"] == fold1["label_version"] | {"digest": digest2}
-        has_target = target_sid in {m["sid"] for m in members2[str(fold2["week_key"])]}
-        for key in ("cutoff", "n_train", "feature_version"):
-            assert fold2[key] == fold1[key]
-        if has_target:
-            touched.append(str(fold2["week_key"]))
-            assert fold2["members_sha256"] != fold1["members_sha256"]
-            assert fold2["members_ref"] != fold1["members_ref"]
-            member = next(
-                m for m in members2[str(fold2["week_key"])] if m["sid"] == target_sid
+    with gold_env(corrected) as (_face, _duck_con, store):
+        shas1 = _label_shas(store, folds1)
+        shas2 = _label_shas(store, folds2)
+        touched = [
+            str(fold2["week_key"])
+            for fold1, fold2 in zip(folds1, folds2, strict=True)
+            if _fold_after_correction(
+                fold1,
+                fold2,
+                shas1=shas1[str(fold2["week_key"])],
+                shas2=shas2[str(fold2["week_key"])],
+                members2=members2[str(fold2["week_key"])],
+                digests=(digest1, digest2),
+                target_sid=target_sid,
+                new_score=new_score,
             )
-            assert (member["fthg"], member["ftag"]) == new_score
-            if fold2["status"] == "fit":
-                assert fold2["data_fingerprint"] != fold1["data_fingerprint"]
-        else:
-            assert fold2["members_sha256"] == fold1["members_sha256"]
-            assert fold2["members_ref"] == fold1["members_ref"]
+        ]
     # 目标场在 W32：W31/W32 的截止早于它，成员不含；W33 起每折都含
     assert touched == week_keys(33, 37)
     old = next(m for m in members1["2016-W33"] if m["sid"] == target_sid)
@@ -461,7 +519,7 @@ def test_same_run_rewalk_never_duplicates_or_rewrites_folds(
             root=store.root,
             versions={},
             feature_version="x",
-            label_version="{}",
+            label_base={},
             input_versions="{}",
         )
         with pytest.raises(RuntimeError, match="拒绝改写"):
@@ -682,3 +740,246 @@ def test_research_v13_folds_table_shape() -> None:
     ]
     assert uniques == {("run_id", "competition", "week_key")}
     assert triggers == {"backtest_folds_no_update", "backtest_folds_no_delete"}
+
+
+# ---- 逐场标签版本（quant-data-repair 票 01 第三批） ----
+
+
+_KICKOFF_SEQ = count()  # 逐场错开开球日：fixtures 按对阵+开球去重，别撞同一场
+
+
+def _linked_result(
+    db: sqlite3.Connection, row: dict[str, Any], *, score: tuple[int, int], **facts: str
+) -> int:
+    """运行面一场：已确认链到 gold 行的 sid + 正式赛果（首见/发布时刻可指定）。"""
+    competition = fx_store.upsert_competition(db, "英超")
+    kickoff = row["kickoff"] + timedelta(days=next(_KICKOFF_SEQ))
+    fid = fx_store.upsert_fixture(
+        db,
+        competition,
+        kickoff.isoformat() + "+00:00",
+        fx_store.upsert_team(db, row["home"]),
+        fx_store.upsert_team(db, row["away"]),
+    )
+    mapping.link_fixture_sid(
+        db, fid, str(row["sid"]), method="manual", now="2016-08-14T00:00:00+00:00"
+    )
+    data_results.upsert_draw_result(
+        db,
+        DrawResultInput(
+            fixture_id=fid, home_goals=score[0], away_goals=score[1], source="uniform"
+        ),
+    )
+    if facts:
+        sets = ", ".join(f"{key} = ?" for key in facts)
+        db.execute(
+            f"UPDATE draw_results SET {sets} WHERE fixture_id = ?",
+            (*facts.values(), fid),
+        )
+    db.commit()
+    return fid
+
+
+def test_every_fold_records_per_match_label_versions(gold_env) -> None:
+    """每折逐场记标签版本：内容寻址 sidecar、与成员清单同行序同比分、指针入账。"""
+    rows = league_rows(6)
+    with gold_env(rows) as (face, duck_con, store):
+        result = bt.run_backtest(face, duck_con, store, PARAMS, label="labels")
+        folds = bt.fold_rows(face, result.run_id)
+        paths: set[str] = set()
+        for fold in folds:
+            per = fold["label_version"]["per_match"]
+            assert per["schema"] == bt.FOLD_LABELS_SCHEMA
+            assert (per["n"], per["with_result_facts"]) == (fold["n_train"], 0)
+            labels = bt.read_fold_labels(store, fold)
+            members = bt.read_fold_members(store, fold)
+            assert labels is not None
+            assert len(labels) == fold["n_train"]
+            # 与成员清单逐行对齐：同序、同场、应用当时的比分
+            assert [(c["sid"], c["fthg"], c["ftag"]) for c in labels] == [
+                (m["sid"], m["fthg"], m["ftag"]) for m in members
+            ]
+            assert all(re.fullmatch(r"[0-9a-f]{16}", c["label_sha"]) for c in labels)
+            # 研究库连接上没有运行面赛果表：正式赛果事实如实留空
+            assert all(c["result"] is None for c in labels)
+            # sidecar：内容寻址路径、解压字节 sha256=per_match.sha256
+            path = store.root / str(per["ref"])
+            assert str(per["ref"]).startswith("reports/backtest-folds/labels/")
+            assert path.name == f"{per['sha256']}.jsonl.gz"
+            payload = gzip.decompress(path.read_bytes())
+            assert hashlib.sha256(payload).hexdigest() == per["sha256"]
+            # 逐场版本摘要=各成员 label_sha 再摘要（16 hex）
+            assert re.fullmatch(r"[0-9a-f]{16}", per["digest"])
+            paths.add(str(per["ref"]))
+        # 数据集级键不动（只加不改）
+        assert folds[0]["label_version"]["level"] == "dataset"
+        assert folds[0]["label_version"]["digest"] == "deadbeef"
+    # 同一场比分未变 → 同一个版本号；空折（训练池 0 行）只有表头
+    first_two = bt.read_fold_labels(store, folds[0])
+    assert first_two == []
+    week4, week5 = (bt.read_fold_labels(store, f) for f in folds[3:5])
+    shared = {c["sid"]: c["label_sha"] for c in week4}
+    assert all(shared[c["sid"]] == c["label_sha"] for c in week5[: len(week4)])
+    assert len(paths) == len({f["members_sha256"] for f in folds})
+
+
+def test_label_versions_carry_confirmed_result_facts(gold_env, db) -> None:
+    """有已确认链的成员带正式赛果事实：比分是否一致、本机首见是否不晚于训练截止。"""
+    rows = league_rows(6)
+    target, other = rows[3], rows[4]  # W32 的两场：W33 起每折都含
+    target_sid, other_sid = str(target["sid"]), str(other["sid"])
+    # 目标场：正式赛果与 gold 比分一致，首见 2016-09-01（W33/W34 截止晚于它之前）
+    _linked_result(
+        db,
+        target,
+        score=(int(target["home_goals"]), int(target["away_goals"])),
+        first_seen_at="2016-09-01T10:00:00+00:00",
+        published_at="2016-08-13T14:05:00+00:00",
+    )
+    # 另一场：正式赛果改过一次且与 gold 比分不一致（gold 快照里的标签不是终版）
+    fid = _linked_result(
+        db, other, score=(0, 0), first_seen_at="2016-08-13T00:00:00+00:00"
+    )
+    data_results.upsert_draw_result(
+        db,
+        DrawResultInput(
+            fixture_id=fid,
+            home_goals=7,
+            away_goals=0,
+            source="manual",
+            correction_reason="记错",
+        ),
+    )
+    db.commit()
+    with gold_env(rows) as (face, duck_con, store):
+        result = bt.run_backtest(
+            face, duck_con, store, PARAMS, label="labels-face", fingerprint_conn=db
+        )
+        folds = {str(f["week_key"]): f for f in bt.fold_rows(face, result.run_id)}
+        by_week: dict[str, dict[str, dict[str, Any]]] = {}
+        for week, fold in folds.items():
+            labels = bt.read_fold_labels(store, fold)
+            assert labels is not None
+            by_week[week] = {c["sid"]: c for c in labels}
+            expected = sum(1 for c in labels if c["sid"] in {target_sid, other_sid})
+            assert fold["label_version"]["per_match"]["with_result_facts"] == expected
+    assert (
+        by_week["2016-W32"].keys().isdisjoint({target_sid, other_sid})
+    )  # 截止早于比赛日
+    for week in week_keys(33, 36):
+        target_cell = by_week[week][target_sid]
+        result_facts = target_cell["result"]
+        assert result_facts is not None
+        assert (
+            result_facts["source"],
+            result_facts["void"],
+            result_facts["revisions"],
+        ) == (
+            "uniform",
+            0,
+            0,
+        )
+        assert result_facts["score_matches"] is True
+        assert result_facts["published_at"] == "2016-08-13T14:05:00+00:00"
+        # 首见 09-01：W33/W34 的截止（08-19/08-26）早于首见；
+        # W35/W36 的截止（09-02/09-09）不晚于首见
+        expected_known = week in ("2016-W35", "2016-W36")
+        assert result_facts["first_seen_by_cutoff"] is expected_known
+        other_cell = by_week[week][other_sid]
+        assert other_cell["result"] is not None
+        assert other_cell["result"]["revisions"] == 1
+        assert (
+            other_cell["result"]["score_matches"] is False
+        )  # 终版 7-0 ≠ gold 里的标签
+        # 未链到运行面的成员照旧只有比分版本
+        assert all(
+            c["result"] is None
+            for sid, c in by_week[week].items()
+            if sid not in {target_sid, other_sid}
+        )
+    # 同一成员同一事实：跨折同一个版本号
+    assert (
+        by_week["2016-W33"][target_sid]["label_sha"]
+        == by_week["2016-W36"][target_sid]["label_sha"]
+    )
+
+
+def test_draw_result_facts_for_sids_needs_confirmed_unique_link(db) -> None:
+    """只认已确认链；候选链不作证；多场认领同一 sid 不猜；空库/研究库=空表。"""
+    row = league_rows(2)[0]
+    confirmed = _linked_result(
+        db, row, score=(int(row["home_goals"]), int(row["away_goals"]))
+    )
+    candidate_row = {**row, "sid": "cand"}
+    candidate = _linked_result(db, candidate_row, score=(1, 1))
+    db.execute(
+        "UPDATE source_match_links SET confirmed_at = NULL WHERE fixture_id = ?",
+        (candidate,),
+    )
+    shared_row = {**row, "sid": "shared"}
+    _linked_result(db, shared_row, score=(1, 0))
+    _linked_result(db, shared_row, score=(2, 0))  # 第二场也确认到同一 sid
+    db.commit()
+
+    facts = data_results.draw_result_facts_for_sids(
+        db, [str(row["sid"]), "cand", "shared", "missing"]
+    )
+    assert set(facts) == {str(row["sid"])}
+    fact = facts[str(row["sid"])]
+    assert fact.fixture_id == confirmed
+    assert (fact.source, fact.void, fact.revisions) == ("uniform", 0, 0)
+    assert fact.first_seen_at  # 首写落下
+    # 更正一次：修订数 +1、created_at 改写为首见之后的更正时刻、首见不动
+    data_results.upsert_draw_result(
+        db,
+        DrawResultInput(
+            fixture_id=confirmed, home_goals=9, away_goals=9, correction_reason="记错"
+        ),
+    )
+    db.commit()
+    revised = data_results.draw_result_facts_for_sids(db, [str(row["sid"])])[
+        str(row["sid"])
+    ]
+    assert (revised.revisions, revised.first_seen_at) == (1, fact.first_seen_at)
+    assert (revised.home_goals, revised.away_goals) == (9, 9)
+    assert data_results.draw_result_facts_for_sids(db, []) == {}
+    research = connect_research(":memory:")
+    try:
+        assert data_results.draw_result_facts_for_sids(research, ["x"]) == {}
+    finally:
+        research.close()
+
+
+def test_read_fold_labels_is_none_for_legacy_rows_and_rejects_tampering(
+    gold_env,
+) -> None:
+    """旧行（无逐场指针）读口给 None 不猜；sidecar 缺席/篡改/条数不符一律报错。"""
+    with gold_env(league_rows(5)) as (face, duck_con, store):
+        result = bt.run_backtest(face, duck_con, store, PARAMS, label="labels-tamper")
+        fold = bt.fold_rows(face, result.run_id)[-1]
+    legacy = {**fold, "label_version": _dataset_level(fold["label_version"])}
+    assert bt.read_fold_labels(store, legacy) is None
+    assert bt.read_fold_labels(store, {"label_version": None}) is None
+    path = store.root / str(fold["label_version"]["per_match"]["ref"])
+    payload = gzip.decompress(path.read_bytes())
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        bt.read_fold_labels(store, fold)
+    tampered = payload.replace(b'"fthg"', b'"ftHg"')
+    assert tampered != payload
+    path.write_bytes(gzip.compress(tampered, mtime=0))
+    with pytest.raises(RuntimeError, match="摘要不符"):
+        bt.read_fold_labels(store, fold)
+    path.write_bytes(gzip.compress(payload, mtime=0))
+    short = {
+        **fold,
+        "label_version": {
+            **fold["label_version"],
+            "per_match": {
+                **fold["label_version"]["per_match"],
+                "n": fold["n_train"] + 1,
+            },
+        },
+    }
+    with pytest.raises(RuntimeError, match="条数不符"):
+        bt.read_fold_labels(store, short)

@@ -33,8 +33,8 @@ from typing import cast
 import duckdb
 from loguru import logger
 
+from goalx_backend.data import far_rows, silver
 from goalx_backend.data import quote_evidence as qe
-from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_odds
 from goalx_backend.db import utc_now_iso
@@ -103,7 +103,15 @@ def _visible_envelope(
 def _books_from_event_rows(
     rows: list[dict[str, object]], floor: datetime | None
 ) -> dict[str, tuple[float, float, float, str, str]]:
-    """事件行 → 逐书 as-of 三向（ROW_NUMBER 的 python 镜像，与 qe 读桥同改）。"""
+    """
+    事件行 → 逐书 as-of 三向（ROW_NUMBER 的 python 镜像，与 qe 读桥同改）。
+
+    远期行（``published_at`` 早于行自带 ``kickoff`` 300 天以上）在读侧隔离，
+    与 Silver 读桥同一把尺（:mod:`goalx_backend.data.far_rows`）；行没有开球
+    （孤儿场信封）判不了，照常参与。
+    """
+    isolated = 0
+    sid: str | None = None
 
     def rank(row: dict[str, object]) -> tuple[bool, int, int, int]:
         # ROW_NUMBER 的 ORDER BY：published DESC NULLS LAST / observed / order
@@ -124,6 +132,13 @@ def _books_from_event_rows(
             floor is not None
             and datetime.fromtimestamp(observed_ms / 1000, UTC) < floor
         ):
+            continue
+        if far_rows.is_far(
+            cast("int | None", row["published_at"]),
+            cast("int | None", row.get("kickoff")),
+        ):
+            isolated += 1
+            sid = str(row["sid"])
             continue
         book = str(row["bookmaker_id"])
         current = best.get(book)
@@ -146,6 +161,7 @@ def _books_from_event_rows(
             captured,
             obs_iso,
         )
+    far_rows.note_isolated(sid, isolated, where="srct_asof bronze replay")
     return by_book
 
 

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import atomic, table_exists, utc_now_iso
 from goalx_backend.migrations import HIST_EXTENDED_COLUMNS, HIST_PERBOOK_AH_COLUMNS
 from goalx_backend.models import DrawResultInput
 
@@ -46,6 +48,10 @@ def upsert_draw_result(conn: sqlite3.Connection, result: DrawResultInput) -> int
 
     ``first_seen_at``（本机首见）只在首写落下，更正不改——``created_at`` 会被
     更正改写成更正时刻，标签按时点选「当时已知版本」靠的是首见。
+
+    发布时刻元数据（票 05）：``published_precision`` 未带（None）则保留库内现值；
+    ``publish_evidence`` 属于被写入的那个版本——更正时置空（旧版本的证据引用
+    不能留给新版本），待 ``draw-results-publish-time --apply`` 重放重取。
     """
     previous = get_draw_result(conn, result.fixture_id)
     kept = with_kept_halves(result, previous)
@@ -74,16 +80,34 @@ def upsert_draw_result(conn: sqlite3.Connection, result: DrawResultInput) -> int
             INSERT INTO draw_results
 (fixture_id, home_goals, away_goals,
             half_home_goals, half_away_goals,
-void, void_reason, source, published_at,
-            created_at, first_seen_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            void, void_reason, source, published_at,
+            created_at, first_seen_at, published_precision)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(fixture_id) DO
             UPDATE SET home_goals=excluded.home_goals,
 away_goals=excluded.away_goals,
-            half_home_goals=excluded.half_home_goals,
-            half_away_goals=excluded.half_away_goals, void=excluded.void,
-            void_reason=excluded.void_reason, source=excluded.source,
-            published_at=excluded.published_at, created_at=excluded.created_at
+half_home_goals=excluded.half_home_goals,
+half_away_goals=excluded.half_away_goals, void=excluded.void,
+void_reason=excluded.void_reason, source=excluded.source,
+published_at=excluded.published_at, created_at=excluded.created_at,
+published_precision=CASE
+    WHEN draw_results.home_goals IS excluded.home_goals
+     AND draw_results.away_goals IS excluded.away_goals
+     AND draw_results.half_home_goals IS excluded.half_home_goals
+     AND draw_results.half_away_goals IS excluded.half_away_goals
+     AND draw_results.void IS excluded.void
+    THEN coalesce(excluded.published_precision, draw_results.published_precision)
+    ELSE excluded.published_precision
+END,
+publish_evidence=CASE
+    WHEN draw_results.home_goals IS excluded.home_goals
+     AND draw_results.away_goals IS excluded.away_goals
+     AND draw_results.half_home_goals IS excluded.half_home_goals
+     AND draw_results.half_away_goals IS excluded.half_away_goals
+     AND draw_results.void IS excluded.void
+    THEN draw_results.publish_evidence
+    ELSE NULL
+END
         """,
         (
             kept.fixture_id,
@@ -97,6 +121,7 @@ away_goals=excluded.away_goals,
             kept.published_at,
             now,
             now,
+            kept.published_precision,
         ),
     )
     row = conn.execute(
@@ -105,6 +130,36 @@ away_goals=excluded.away_goals,
     if row is None:
         raise RuntimeError("draw_result upsert 后未找到行")
     return int(row["id"])
+
+
+def backfill_publish_time(
+    conn: sqlite3.Connection,
+    rows: Sequence[tuple[int, int, int, bool, str | None, str, str]],
+) -> tuple[int, int]:
+    """
+    回填发布时刻元数据（票 05；只动元数据列，不写修订）。
+
+    逐行为 (fixture_id, 主/客进球, void, 发布时刻, 精度, 证据 JSON)。只动
+    ``published_at``/``published_precision``/``publish_evidence`` 三列——事实列、
+    ``created_at``/``first_seen_at`` 与修订表都不碰（核定发布时刻不是对开奖的
+    更正）。``WHERE`` 带事实列做乐观核对：提取（读）与回填（写）之间被更正或
+    改动的场次不落旧版本的证据，留给下一次重放。返回（尝试行数, 实际更新行数）。
+    """
+    if not rows:
+        return 0, 0
+    with atomic(conn):
+        cursor = conn.executemany(
+            """
+            UPDATE draw_results
+            SET published_at = ?, published_precision = ?, publish_evidence = ?
+            WHERE fixture_id = ? AND home_goals = ? AND away_goals = ? AND void = ?
+            """,
+            [
+                (at, precision, evidence, fixture_id, home, away, int(void))
+                for fixture_id, home, away, void, at, precision, evidence in rows
+            ],
+        )
+    return len(rows), max(cursor.rowcount, 0)
 
 
 def get_draw_result(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | None:
@@ -148,6 +203,95 @@ def draw_results_for_fixtures(
         fixture_ids,
     ).fetchall()
     return {int(row["fixture_id"]): row for row in rows}
+
+
+@dataclass(frozen=True)
+class LabelFacts:
+    """
+    一场经**已确认**链挂到源T sid 的正式赛果事实（运行面侧的标签证据）。
+
+    比分之外带来源、作废、源发布时刻、本机首见与修订数——训练折逐场记标签
+    版本用（quant-data-repair 票 01）：光有比分看不出这条标签是哪一版、当时
+    本机是否已经拿到。
+    """
+
+    fixture_id: int
+    home_goals: int
+    away_goals: int
+    source: str
+    void: int
+    published_at: str | None
+    first_seen_at: str | None
+    created_at: str
+    revisions: int
+
+
+# IN 绑定分块（SQLite 变量帽之下留余量）
+_SID_CHUNK = 800
+
+
+def draw_result_facts_for_sids(
+    conn: sqlite3.Connection, sids: Sequence[str]
+) -> dict[str, LabelFacts]:
+    """
+    这些源T sid 的正式赛果事实（sid → 事实；取不到的不入）。
+
+    只认运行面**已确认**的链（``status='linked'`` 且有 ``confirmed_at``）——候选、
+    待核的链不给标签作证。同一个 sid 被多场已确认链认领（改期双挂等形态）时
+    不猜是哪一场：该 sid 不入结果。运行库里没有这两张表（研究库连接、空库）
+    =空表，不抛。
+    """
+    wanted = sorted(set(sids))
+    if not wanted:
+        return {}
+    if not (
+        table_exists(conn, "draw_results")
+        and table_exists(conn, "source_match_links")
+        and table_exists(conn, "draw_result_revisions")
+    ):
+        return {}
+    out: dict[str, LabelFacts] = {}
+    claimed: set[str] = set()
+    for start in range(0, len(wanted), _SID_CHUNK):
+        chunk = wanted[start : start + _SID_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT l.source_match_id AS sid, d.fixture_id, d.home_goals, d.away_goals,
+                   d.source, d.void, d.published_at, d.first_seen_at, d.created_at,
+                   (SELECT count(*) FROM draw_result_revisions r
+                    WHERE r.fixture_id = d.fixture_id) AS revisions
+            FROM source_match_links l
+            JOIN draw_results d ON d.fixture_id = l.fixture_id
+            WHERE l.source = 'srct' AND l.status = 'linked'
+              AND l.confirmed_at IS NOT NULL
+              AND l.source_match_id IN ({marks})
+            ORDER BY l.source_match_id, d.fixture_id
+            """,  # noqa: S608 marks=定长占位，sid 全参数绑定
+            chunk,
+        ).fetchall()
+        for row in rows:
+            sid = str(row["sid"])
+            if sid in claimed:
+                out.pop(sid, None)  # 多场认领同一 sid：不猜
+                continue
+            claimed.add(sid)
+            out[sid] = LabelFacts(
+                fixture_id=int(row["fixture_id"]),
+                home_goals=int(row["home_goals"]),
+                away_goals=int(row["away_goals"]),
+                source=str(row["source"]),
+                void=int(row["void"] or 0),
+                published_at=(
+                    str(row["published_at"]) if row["published_at"] else None
+                ),
+                first_seen_at=(
+                    str(row["first_seen_at"]) if row["first_seen_at"] else None
+                ),
+                created_at=str(row["created_at"]),
+                revisions=int(row["revisions"]),
+            )
+    return out
 
 
 def upsert_hist_matches(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> int:

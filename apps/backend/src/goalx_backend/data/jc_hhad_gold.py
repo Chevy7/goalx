@@ -21,13 +21,14 @@ from __future__ import annotations
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import duckdb
 import pyarrow as pa
 from loguru import logger
 
+from goalx_backend.data import read_manifest
 from goalx_backend.data.corpus_store import (
     GOLD_JC_HHAD_DATASET,
     GOLD_PROVIDER,
@@ -35,6 +36,7 @@ from goalx_backend.data.corpus_store import (
 )
 from goalx_backend.data.jc_hhad_features import (
     DuckCon,
+    bridge_rows_digest,
     build_jc_hhad_face_full,
     face_digest,
     load_kickoffs,
@@ -69,17 +71,147 @@ JC_HHAD_GOLD_SCHEMA = pa.schema(
 
 _MS_PER_HOUR = 3_600_000
 
+# ---- 实际读入清单（quant-data-repair 票 01）----
+#: 清单标签与各输入的数据集键（``_meta`` / 发布账 ``read_manifest`` 里同名）
+MANIFEST_LABEL = "gold:goalx/jc_hhad_close"
+MANIFEST_JC_SILVER = "silver:jc/jc_sp_change_event"
+MANIFEST_FIXTURES = "silver:srct/fixture_universe"
+MANIFEST_CATALOG = "silver:srct/day_catalog"
+MANIFEST_BRONZE = "bronze:jc/sp_history"
+MANIFEST_BRIDGE = "research:jc_srct_catalog#linked"
+#: 五玩法 Silver 数据集名与源T provider 名（与 data.publications 里的同名常量
+#: 同值；本模块被 evaluation 直接引用，不能经 publications 把 ingest 依赖带上去）
+_JC_SILVER_DATASET = "jc_sp_change_event"
+_SRCT_PROVIDER = "srct"
+_SILVER_INPUTS: tuple[tuple[str, str, str], ...] = (
+    (MANIFEST_JC_SILVER, JC_PROVIDER, _JC_SILVER_DATASET),
+    (MANIFEST_FIXTURES, _SRCT_PROVIDER, "fixture_universe"),
+    (MANIFEST_CATALOG, _SRCT_PROVIDER, "day_catalog"),
+)
 
-def load_single_flags(store: CorpusStore) -> dict[str, bool]:
+
+def _capture_inputs(
+    store: CorpusStore, bridge_path: Path, *, taken_at: str
+) -> read_manifest.ReadManifest:
+    """
+    读前清单：三路 Silver parquet、Bronze 前缀、身份面已链行。
+
+    Silver 逐文件字节数/mtime/sha256，Bronze 记读入前缀，身份面记已链行的逻辑
+    摘要。目录缺席的数据计进 ``absent``（空读具名）。
+    """
+    files: list[read_manifest.FileEntry] = []
+    absent: list[str] = []
+    for label, provider, dataset in _SILVER_INPUTS:
+        entries = read_manifest.parquet_entries(
+            store.silver_path(provider, dataset), dataset=label
+        )
+        if entries:
+            files.extend(entries)
+        else:
+            absent.append(label)
+    bronze = read_manifest.bronze_entry(
+        store.bronze_path(JC_PROVIDER, JC_SP_DATASET), dataset=MANIFEST_BRONZE
+    )
+    if bronze is None:
+        absent.append(MANIFEST_BRONZE)
+    else:
+        files.append(bronze)
+    rows, digest = bridge_rows_digest(bridge_path)
+    return read_manifest.capture(
+        MANIFEST_LABEL,
+        files,
+        tables=[
+            read_manifest.TableEntry(name=MANIFEST_BRIDGE, rows=rows, sha256=digest)
+        ],
+        absent=absent,
+        taken_at=taken_at,
+    )
+
+
+def _drift_checks(
+    store: CorpusStore,
+    bridge_path: Path,
+    manifest: read_manifest.ReadManifest,
+) -> dict[str, Callable[[], list[str]]]:
+    """逐输入的复核函数（读前条目 → 逐项变化；空=未变）：构建器与消费者复核共用。"""
+    checks: dict[str, Callable[[], list[str]]] = {}
+    for label, provider, dataset in _SILVER_INPUTS:
+        root = store.silver_path(provider, dataset)
+        before = manifest.files_of(label)
+        checks[label] = lambda root=root, before=before, label=label: (
+            read_manifest.parquet_drift(root, before, dataset=label)
+        )
+    bronze = next(iter(manifest.files_of(MANIFEST_BRONZE)), None)
+    bronze_path = store.bronze_path(JC_PROVIDER, JC_SP_DATASET)
+    checks[MANIFEST_BRONZE] = lambda: (
+        []
+        if bronze is not None and read_manifest.prefix_unchanged(bronze_path, bronze)
+        else [f"{MANIFEST_BRONZE}: prefix rewritten during build"]
+    )
+    recorded = {entry.name: entry for entry in manifest.tables}[MANIFEST_BRIDGE]
+
+    def _bridge() -> list[str]:
+        rows, digest = bridge_rows_digest(bridge_path)
+        if (rows, digest) == (recorded.rows, recorded.sha256):
+            return []
+        return [
+            f"{MANIFEST_BRIDGE}: changed during build (rows {recorded.rows}->{rows})"
+        ]
+
+    checks[MANIFEST_BRIDGE] = _bridge
+    return checks
+
+
+def _verify_inputs(
+    store: CorpusStore, bridge_path: Path, inputs: read_manifest.ReadManifest
+) -> None:
+    """读后复核（写盘之前）：任一输入变了即抛 :class:`read_manifest.InputDrift`。"""
+    read_manifest.check_drift(MANIFEST_LABEL, _drift_checks(store, bridge_path, inputs))
+
+
+def verify_inputs_unchanged(
+    store: CorpusStore,
+    bridge_path: Path,
+    *,
+    provider: str = GOLD_PROVIDER,
+    dataset: str = GOLD_JC_HHAD_DATASET,
+) -> dict[str, object]:
+    """
+    消费者复核（只读）：盘上 Gold 记的读入清单与现有输入是否一致。
+
+    「Gold 记的摘要和实际所读 Silver 一致」的机读答案。``consistent=None``=这份
+    Gold 没有清单旁车（逐场留痕之前建的），无从核对。
+    """
+    recorded = read_manifest.read_manifest(store.gold_path(provider, dataset))
+    if recorded is None:
+        return {"consistent": None, "recorded": None, "diff": {}}
+    diff = {
+        name: found
+        for name, check in _drift_checks(store, bridge_path, recorded).items()
+        if (found := check())
+    }
+    return {
+        "consistent": not diff,
+        "recorded": recorded.summary(),
+        "diff": diff,
+    }
+
+
+def load_single_flags(
+    store: CorpusStore, *, limit_bytes: int | None = None
+) -> dict[str, bool]:
     """
     Bronze jc/sp_history latest-per-matchId → HHAD 单关旗（match_id → flag）。
 
     流式口（``iter_bronze_lines``，jc_srct_identity 同款——多 member gzip
     全缓冲近平方慢）；latest=后行胜出。无 singleList/无 HHAD 行/缺
-    oddsHistory → False（旗是资格标记，缺=不可单关）。
+    oddsHistory → False（旗是资格标记，缺=不可单关）。``limit_bytes``=读前
+    量定的前缀字节数（实际读入清单，:mod:`goalx_backend.data.read_manifest`）。
     """
     latest: dict[str, dict[str, object]] = {}
-    for line in store.iter_bronze_lines(JC_PROVIDER, JC_SP_DATASET):
+    for line in store.iter_bronze_lines(
+        JC_PROVIDER, JC_SP_DATASET, limit_bytes=limit_bytes
+    ):
         parsed: object = json.loads(line)
         if isinstance(parsed, dict):
             sid = parsed.get("sid")
@@ -119,9 +251,13 @@ def build_jc_hhad_gold(
     与 CLI stdout 同源）。
     """
     built_at = utc_now_iso()
+    inputs = _capture_inputs(store, bridge_path, taken_at=built_at)
+    bronze = next(iter(inputs.files_of(MANIFEST_BRONZE)), None)
     face, mid_of_sid, audit = build_jc_hhad_face_full(duck_con, bridge_path)
     kickoffs = load_kickoffs(duck_con, fallback_sids=face)
-    flags = load_single_flags(store)
+    flags = load_single_flags(
+        store, limit_bytes=None if bronze is None else bronze.size
+    )
     rows: list[dict[str, object]] = []
     n_single = 0
     for sid in sorted(face):
@@ -148,6 +284,8 @@ def build_jc_hhad_gold(
             f"空面（0 行）拒绝覆盖既有 gold 面: {prior}"
             + "——先查桥库路径（jc-srct-identity 是否跑对库）"
         )
+    # 读后复核在写盘之前：输入前后不一致就不发布，盘上一份好 Gold 保持可读
+    _verify_inputs(store, bridge_path, inputs)
     write_partition(root / "all", rows, JC_HHAD_GOLD_SCHEMA)
     report: dict[str, object] = {
         "gold_version": GOLD_JC_HHAD_VERSION,
@@ -158,8 +296,11 @@ def build_jc_hhad_gold(
         "jc_single_rows": n_single,
         "audit": audit,
         "partitioning": "single",
+        # 实际读入清单摘要（整份清单在产物目录 ``_read_manifest.json``）
+        "read_manifest": inputs.summary(),
     }
     write_dataset_meta(root, report)
+    read_manifest.write_manifest(root, inputs)
     logger.info(
         "jc-hhad-gold: rows={} digest={} single={}",
         len(rows),

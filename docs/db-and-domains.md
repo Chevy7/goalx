@@ -30,6 +30,8 @@
 | `odds_snapshots` | 报价快照 | source（sporttery / odds_api:<book>）、purpose（live_capture/closing）、observation_id→存证 | append+幂等，触发器禁改删 |
 | `quote_observations` | 原始报价观测存证（票 35） | endpoint+parse_version+raw_sha256；两次捕获可共用一次观测 | append-only |
 | `had_quote_confirmations` | had 报价确认观测关联（报告审计 2026-11-04 票 03） | (observation, fixture) 每次成功观测一行；观测钟读最近确认，同价重采去重后仍可回查 | append-only |
+| `parlay_formula_tables` | 过关公式表（qdr3 C4，v77） | 内容寻址 `formulas_sha256` 存一份载荷级过关公式规则 | append-only |
+| `quote_confirmations` | 同拍确认关联（qdr3 C4，v77） | (observation, fixture, match_id) 同价重采去重后仍可不经原文连出同拍价、开关与公式表 | append-only |
 | `sale_statuses` | 销售状态/单固资格时序 | 竞彩快照解析；observation_id 关联 | append |
 | `draw_results` | 开奖**唯一事实源** | upsert 可更正（必须走 revision 留痕）；void 标记在此 | upsert+revision |
 | `draw_result_revisions` | 开奖更正留痕 | previous/replacement/reason 全存 JSON | append |
@@ -301,6 +303,9 @@ erDiagram
     odds_snapshots {
         INTEGER id PK
     }
+    parlay_formula_tables {
+        TEXT formulas_sha256 PK
+    }
     pool_matches {
         INTEGER id PK
     }
@@ -334,6 +339,9 @@ erDiagram
         INTEGER id PK
     }
     quality_gate_specs {
+        INTEGER id PK
+    }
+    quote_confirmations {
         INTEGER id PK
     }
     quote_observations {
@@ -467,6 +475,7 @@ erDiagram
     odds_snapshots }|--|| selections : selection_code
     odds_snapshots }o--|| quote_observations : observation_id
     odds_snapshots }|--|| fixtures : fixture_id
+    parlay_formula_tables }o--|| quote_observations : first_observation_id
     pool_matches }|--|| pool_periods : pool_period_id
     pool_periods }|--|| markets : market_code
     pool_picks }o--|| fixtures : fixture_id
@@ -477,6 +486,9 @@ erDiagram
     quality_gate_events }o--|| strategy_versions : champion_version_id
     quality_gate_events }|--|| strategy_versions : challenger_version_id
     quality_gate_specs }|--|| strategy_versions : challenger_version_id
+    quote_confirmations }o--|| parlay_formula_tables : formulas_sha256
+    quote_confirmations }|--|| fixtures : fixture_id
+    quote_confirmations }|--|| quote_observations : observation_id
     review_items }|--|| fixtures : fixture_id
     sale_statuses }o--|| quote_observations : observation_id
     sale_statuses }|--|| fixtures : fixture_id
@@ -737,6 +749,46 @@ UNIQUE 吸收同证据重解析；不覆写旧快照 observed_at（as-of 重放�
 
 append-only 触发器：`had_quote_confirmations_no_delete`、`had_quote_confirmations_no_update`
 <!-- schema-doc:END:table:had_quote_confirmations -->
+
+qdr3 票 03 第三批 C4（v77）：内容寻址过关公式表（载荷级静态规则，
+不逐行重复）。
+
+<!-- schema-doc:BEGIN:table:parlay_formula_tables -->
+#### `parlay_formula_tables`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `formulas_sha256` | TEXT | PK |
+| `formulas` | TEXT | NOT NULL |
+| `first_observation_id` | INTEGER | FK→quote_observations.id |
+| `created_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`formulas_sha256`)`
+<!-- schema-doc:END:table:parlay_formula_tables -->
+
+qdr3 票 03 第三批 C4（v77）：同拍确认关联（价块源自报时刻、玩法级开关、
+销售态与引用公式表哈希），append-only 证据表。
+
+<!-- schema-doc:BEGIN:table:quote_confirmations -->
+#### `quote_confirmations`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `observation_id` | INTEGER | NOT NULL，FK→quote_observations.id |
+| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `match_id` | TEXT | NOT NULL |
+| `business_date` | TEXT | NOT NULL |
+| `sale_state` | TEXT | NOT NULL |
+| `blocks` | TEXT | NOT NULL |
+| `switches` | TEXT | — |
+| `formulas_sha256` | TEXT | FK→parlay_formula_tables.formulas_sha256 |
+| `created_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`observation_id`, `fixture_id`, `match_id`)`
+
+append-only 触发器：`quote_confirmations_no_delete`、`quote_confirmations_no_update`
+<!-- schema-doc:END:table:quote_confirmations -->
 <!-- schema-doc:BEGIN:table:sale_statuses -->
 #### `sale_statuses`
 
@@ -791,6 +843,8 @@ append-only 触发器：`sale_statuses_no_delete`、`sale_statuses_no_update`
 | `published_at` | TEXT | — |
 | `created_at` | TEXT | NOT NULL |
 | `first_seen_at` | TEXT | — |
+| `published_precision` | TEXT | — |
+| `publish_evidence` | TEXT | — |
 
 唯一键 `UNIQUE(`fixture_id`)`
 <!-- schema-doc:END:table:draw_results -->

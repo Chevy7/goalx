@@ -217,6 +217,101 @@ def test_publication_versions_skip_per_attempt_keys() -> None:
     assert again[0].version_key == versions[0].version_key
 
 
+def test_drift_reasons_name_the_inputs_and_keep_the_recompute_apart() -> None:
+    """漂移的键：点名漂移的输入；重算值留在键上另列 drifted（与同输入下的
+    mismatches 分开），判定仍是无法复算；没留重算值的无法复算键不出 drifted。"""
+    reasons = cr.reasons_from_drift({"gold": ["k1", "k2"], "impl": ["k1"]})
+    assert set(reasons) == {"k1", "k2"}
+    assert reasons["k1"] == cr.drift_reason(["gold", "impl"])
+    assert reasons["k2"] == cr.drift_reason(["gold"])
+    assert reasons["k1"].startswith(cr.DRIFT_PREFIX)
+    assert "gold、impl" in reasons["k1"]
+    layer = cr.judge_layer(
+        "price", {"k1": 1, "k2": 2}, {"k1": 9, "k2": 2}, reasons=reasons
+    )
+    payload = layer.to_dict()
+    assert (layer.matched, layer.mismatched, layer.unresolvable) == (0, 0, 2)
+    assert payload["mismatches"] == []
+    assert payload["drifted"] == {
+        "keys": 2,
+        "different": 1,
+        "sample": [{"key": "k1", "recorded": 1, "recomputed": 9}],
+    }
+    # 留了重算值的键不逐键铺开（归 drifted），重算侧没有值的才逐键列
+    assert payload["unresolvable_keys"] == []
+    absent = cr.judge_layer(
+        "price", {"k1": 1, "k2": 2}, {"k1": 9}, reasons=reasons
+    ).to_dict()
+    assert absent["unresolvable_keys"] == [
+        {"key": "k2", "reason": reasons["k2"], "recorded": 2}
+    ]
+    assert absent["drifted"]["keys"] == 1
+    assert "drifted" not in cr.judge_layer("price", {"k": 1}, {}).to_dict()
+    # drifted.sample 有上限、计数恒为全量
+    many = cr.judge_layer(
+        "price",
+        {f"k{i}": i for i in range(cr.DIFF_SAMPLE + 5)},
+        {f"k{i}": i + 1000 for i in range(cr.DIFF_SAMPLE + 5)},
+        reasons=dict.fromkeys([f"k{i}" for i in range(cr.DIFF_SAMPLE + 5)], "漂移"),
+    ).to_dict()["drifted"]
+    assert (many["keys"], many["different"]) == (cr.DIFF_SAMPLE + 5,) * 2
+    assert len(many["sample"]) == cr.DIFF_SAMPLE
+
+
+def test_closure_blockers_name_what_holds_the_report_open() -> None:
+    """结案门用的阻断项摘要：逐层的不符/无法复算计数、漂移与降级的输入、没真算
+    的层；对平的报告为空；坏形不炸。"""
+    report = _report(
+        layers=[cr.judge_layer("identity", {"k": 1}, {"k": 2}), *_clean_layers()[1:]],
+        key_inputs={"k": {"gold": "old"}},
+        degraded_inputs=["silver: 此刻读不到版本"],
+        not_recomputed=["training: 未在隔离库重跑"],
+    ).to_dict()
+    assert cr.closure_blockers(report) == [
+        "identity: 不符 1、无法复算 0",
+        "漂移输入 gold: 1 键",
+        "降级输入: silver: 此刻读不到版本",
+        "未复算: training: 未在隔离库重跑",
+    ]
+    assert cr.closure_blockers(_report().to_dict()) == []
+    assert cr.closure_blockers({"layers": "坏形", "drifted_inputs": None}) == []
+
+
+def test_tally_buckets_verdicts_by_each_members_decision_time() -> None:
+    """按时刻的分布：成员各按自己的决策时刻分桶，每桶条数与对平/不符/无法复算
+    计数；没有时刻的键不计。窗外的成员只进 out_of_window，不拦结案。"""
+    layer = cr.judge_layer(
+        "price", {"a": 1, "b": 1, "c": 1}, {"a": 1, "b": 2, "c": 9}, reasons={"c": "x"}
+    )
+    assert cr.tally(layer, {"a": "t2", "b": "t1", "c": "t1", "zz": "t0"}) == {
+        "t1": {"rows": 2, "matched": 0, "mismatched": 1, "unresolvable": 1},
+        "t2": {"rows": 1, "matched": 1, "mismatched": 0, "unresolvable": 0},
+    }
+    outside = {
+        "2026-10-20": {"rows": 3, "matched": 1, "mismatched": 2, "unresolvable": 0}
+    }
+    report = _report(
+        window={"start": "2026-11-30"}, out_of_window={"backtest_predictions": outside}
+    )
+    payload = report.to_dict()
+    assert (payload["window"], payload["out_of_window"]) == (
+        {"start": "2026-11-30"},
+        {"backtest_predictions": outside},
+    )
+    assert (report.status, cr.closure_blockers(payload)) == (cr.STATUS_MATCHED, [])
+    assert _report().to_dict()["out_of_window"] == {}
+
+
+def test_report_carries_how_the_layers_were_run_without_affecting_the_status() -> None:
+    """details 只留痕（重跑的 run、耗时、范围、内存峰值）不参与判定。"""
+    report = _report(details={"backtest_rerun": {"seconds": 612.3, "scope": "full"}})
+    assert report.status == cr.STATUS_MATCHED
+    assert report.to_dict()["details"] == {
+        "backtest_rerun": {"seconds": 612.3, "scope": "full"}
+    }
+    assert _report().to_dict()["details"] == {}
+
+
 def test_report_to_dict_keeps_counts_full_and_samples_drift() -> None:
     """落盘形：drifted_inputs 每项带全量键数与样例；JSON 可序列化。"""
     keys = [f"k{i:03d}" for i in range(60)]
@@ -707,9 +802,8 @@ def test_identity_isolated_rebuild_report_is_reused(
     )
 
 
-def test_decision_replay_mirrors_the_frozen_writer(db: sqlite3.Connection) -> None:
-    """重走冻结规则与落账同一条规则：真实写口落下的每一张卡（五条原因路径），拿
-    账上的输入重算都得回账上的 (决策, 原因码, 价值代理)；输入不足时如实说重算不了。"""
+def _freeze_six_reason_paths(db: sqlite3.Connection) -> list[int]:
+    """六场冻结成 18 张卡：五条原因路径（合格/门槛/不可购/陈旧/估值空）都在。"""
     fids = _seed(db, 6)
     _freeze_decisions(db, fids[:3])
     # 再补三条流失路径：L3 报价陈旧、漏斗级估值空（L4 止步）、合格场估值面空
@@ -732,6 +826,13 @@ def test_decision_replay_mirrors_the_frozen_writer(db: sqlite3.Connection) -> No
         )
     db.commit()
     assert fz.record_frozen_decisions(db, business_date=BUSINESS_DATE).n_cards == 18
+    return fids
+
+
+def test_decision_replay_mirrors_the_frozen_writer(db: sqlite3.Connection) -> None:
+    """重走冻结规则与落账同一条规则：真实写口落下的每一张卡（五条原因路径），拿
+    账上的输入重算都得回账上的 (决策, 原因码, 价值代理)；输入不足时如实说重算不了。"""
+    _freeze_six_reason_paths(db)
     rows = fz.frozen_decision_rows(db, through_day=BUSINESS_DATE)
     assert len(rows) == 18
     assert fz.frozen_decision_rows(db, through_day="2026-11-24") == []
@@ -751,6 +852,38 @@ def test_decision_replay_mirrors_the_frozen_writer(db: sqlite3.Connection) -> No
     assert fz.decision_from_inputs("mystery", 0.47, 3.0, 0.49) is None
 
 
+def test_decision_from_valuation_mirrors_the_frozen_writer(
+    db: sqlite3.Connection,
+) -> None:
+    """由估值重走规则与落账同一条规则：拿漏斗行的级/流失原因与价值代理重算，
+    五条原因路径的 18 张卡都回到账上的 (决策, 原因码)。"""
+    _freeze_six_reason_paths(db)
+    cards = {
+        (int(row["fixture_id"]), row["selection_code"]): (
+            row["decision"],
+            row["reason_code"],
+        )
+        for row in fz.frozen_decision_rows(db, through_day=BUSINESS_DATE)
+    }
+    assert len(cards) == 18
+    for row in db.execute(
+        "SELECT * FROM funnel_fixture_days WHERE business_date = ?", (BUSINESS_DATE,)
+    ):
+        for sel in ("h", "d", "a"):
+            odds, sharp = row[f"jc_odds_{sel}"], row[f"p_sharp_{sel}"]
+            proxy = (
+                round(odds * sharp - 1.0, 4)
+                if odds is not None and sharp is not None
+                else None
+            )
+            assert (
+                fz.decision_from_valuation(
+                    row["loss_reason"], int(row["level_reached"]), proxy
+                )
+                == cards[(int(row["fixture_id"]), sel)]
+            )
+
+
 def test_cli_runs_read_only_and_prints_a_summary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -760,6 +893,7 @@ def test_cli_runs_read_only_and_prints_a_summary(
         db_path=tmp_path / "run.db",
         corpus_root=tmp_path / "corpus",
         research_db_path=tmp_path / "research.db",
+        models_dir=tmp_path / "models",
     )
     conn = connect(settings.db_path)
     migrate(conn)
@@ -808,9 +942,60 @@ def test_cli_runs_read_only_and_prints_a_summary(
     }
     assert summary["drifted_inputs"] == {}
     assert any(item.startswith("training") for item in summary["not_recomputed"])
+    assert summary["report"] == str(out)
+    assert summary["details"]["peak_rss_mb"] > 0  # 各层怎么跑的随汇总出
+    assert summary["window"]["start"] is None  # 没有当前版本的日账：窗未起算
+    assert any(
+        gap.startswith("window: 观测窗未起算") for gap in summary["not_recomputed"]
+    )
+    assert summary["out_of_window"] == {}
     stored = json.loads(out.read_text(encoding="utf-8"))
     assert stored["status"] == cr.STATUS_UNRESOLVED
+    assert stored["schema_version"] == cr.REPORT_VERSION
     assert stored["inputs"]  # 输入指纹表落盘
+
+
+def test_cli_writes_the_report_the_closure_gate_reads_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """不带 ``--out``：报告落语料树 ``reports/batch5-observe/cutover-{截至日}.json``
+    ——结案门读的就是这一份（此前=待复算）。``--work-dir`` 是隔离重跑临时文件的
+    父目录，用完即删。"""
+    settings = Settings(
+        db_path=tmp_path / "run.db",
+        corpus_root=tmp_path / "corpus",
+        research_db_path=tmp_path / "research.db",
+        models_dir=tmp_path / "models",
+    )
+    conn = connect(settings.db_path)
+    migrate(conn)
+    conn.close()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    seen: list[Path | None] = []
+    real = tasks.cutover_recompute_audit
+
+    def spy(conn: sqlite3.Connection, **kwargs: Any) -> cr.CutoverReport:
+        seen.append(kwargs.get("work_dir"))
+        return real(conn, **kwargs)
+
+    monkeypatch.setattr(cli.tasks, "cutover_recompute_audit", spy)
+    parser = cli.build_parser()
+    cli._cmd_cutover_recompute(
+        parser.parse_args(
+            ["cutover-recompute", "--through", THROUGH_DAY, "--work-dir", str(scratch)]
+        ),
+        settings=settings,
+        now=NOW,
+    )
+    summary = json.loads(capsys.readouterr().out)
+    canonical = identity_ledger.cutover_report_path(settings.corpus_root, THROUGH_DAY)
+    assert (seen, summary["report"]) == ([scratch], str(canonical))
+    assert canonical.is_file()
+    assert list(scratch.iterdir()) == []
+    gate = identity_ledger.closure_window(settings.corpus_root, THROUGH_DAY)
+    assert gate["cutover_recompute"]["status"] == cr.STATUS_UNRESOLVED
+    assert gate["closure_ready"] is False
 
 
 def _write_recompute(root: Path) -> None:

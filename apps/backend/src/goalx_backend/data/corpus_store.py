@@ -41,7 +41,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, cast
+from typing import IO, Any, Literal, NamedTuple, cast
 
 import psutil
 
@@ -507,6 +507,31 @@ def _shift_rows(conn: sqlite3.Connection) -> dict[str, dict[str, object]]:
     return {str(row["sid"]): dict(row) for row in rows}
 
 
+class _PrefixReader:
+    """
+    只放行底层文件前若干字节的只读包装（gzip 解压器的输入端）。
+
+    append-only 的 bronze 按读前量定的前缀封顶：解压到前缀末尾即见 EOF，
+    读取途中追加的行进不来（实际读入清单见 data.read_manifest）。
+    """
+
+    __slots__ = ("_raw", "_remaining")
+
+    def __init__(self, raw: IO[bytes], limit: int) -> None:
+        self._raw = raw
+        self._remaining = max(0, limit)
+
+    def read(self, size: int | None = -1) -> bytes:
+        """读至多 ``size`` 字节，且不超过前缀剩余；前缀读尽后恒回空。"""
+        if self._remaining <= 0:
+            return b""
+        if size is None or size < 0:
+            size = self._remaining
+        chunk = self._raw.read(min(size, self._remaining))
+        self._remaining -= len(chunk)
+        return chunk
+
+
 class CorpusStore:
     """语料树句柄：目录树 + raw 落盘 + checkpoint。"""
 
@@ -939,28 +964,50 @@ class CorpusStore:
         )
         conn.commit()
 
-    def read_bronze(self, provider: str, dataset: str) -> list[dict[str, object]]:
-        """读回全部 bronze 行（测试/对账用；文件不存在返回空）。"""
+    def read_bronze(
+        self, provider: str, dataset: str, *, limit_bytes: int | None = None
+    ) -> list[dict[str, object]]:
+        """
+        读回全部 bronze 行（测试/对账用；文件不存在返回空）。
+
+        ``limit_bytes``=只读文件前这么多字节：append-only 文件按读前量定的
+        前缀封顶，读取途中追加的行不进本次结果（实际读入清单见
+        :mod:`goalx_backend.data.read_manifest`）。
+        """
         path = self.bronze_path(provider, dataset)
         if not path.exists():
             return []
-        lines = gzip.decompress(path.read_bytes()).decode("utf-8").splitlines()
-        return [json.loads(line) for line in lines if line]
+        with path.open("rb") as fh:
+            raw = fh.read() if limit_bytes is None else fh.read(limit_bytes)
+        return [
+            json.loads(line)
+            for line in gzip.decompress(raw).decode("utf-8").splitlines()
+            if line
+        ]
 
-    def iter_bronze_lines(self, provider: str, dataset: str) -> Iterator[str]:
+    def iter_bronze_lines(
+        self, provider: str, dataset: str, *, limit_bytes: int | None = None
+    ) -> Iterator[str]:
         """
         逐行流式读 bronze NDJSON 原文（内存有界遍历；文件不存在静默空）。
 
         票 19 选轨/spill 遍用——只解 gzip 不落整表（多 member 追加对
-        顺序读取透明）。调用方自行 json.loads 需要的行。
+        顺序读取透明）。调用方自行 json.loads 需要的行。``limit_bytes`` 同
+        :meth:`read_bronze`：读到前缀末尾即止。
         """
         path = self.bronze_path(provider, dataset)
         if not path.exists():
             return
-        with gzip.open(path, mode="rt", encoding="utf-8") as fh:
-            for line in fh:
-                if line.strip():
-                    yield line.rstrip("\n")
+        with path.open("rb") as raw:
+            stream: IO[bytes] = (
+                raw
+                if limit_bytes is None
+                else cast("IO[bytes]", _PrefixReader(raw, limit_bytes))
+            )
+            with gzip.open(stream, mode="rt", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.strip():
+                        yield line.rstrip("\n")
 
     def set_day_status(self, date: str, status: str) -> None:
         """记/改一日状态（done / not_found；夜班台账，幂等覆盖）。"""

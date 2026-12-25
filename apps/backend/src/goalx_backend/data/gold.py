@@ -61,6 +61,7 @@ from typing import Any
 import duckdb
 import pyarrow as pa
 
+from goalx_backend.data import far_rows, read_manifest
 from goalx_backend.data.corpus_gate import (
     ANCHOR_BOOK,
     FD_TO_LEAGUE,
@@ -90,7 +91,7 @@ from goalx_backend.data.silver import (
     write_dataset_meta,
     write_partition,
 )
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.odds_math import shin_implied
 
 # 数据集身份 GOLD_PROVIDER/GOLD_DATASET 唯一落点=corpus_store（防环，见其注释）
@@ -113,6 +114,13 @@ SLICE_24H_MS = 86_400_000
 # 在档，切片不限时代；1x2 锚轨迹 2023/24 起，早时代自然为空
 E1X2_ANCHOR = ANCHOR_BOOK
 AH_ANCHOR = AH_ANCHOR_ID
+#: 切片读口的锚书面（取价语句与其远期行记账共用同一份字面量）。整体带外层
+#: 括号：它要和外层条件以 AND 相接，裸的 `(…) OR (…)` 会把后面的条件只粘到
+#: 后一支上（远期行隔离曾因此只对 AH 臂生效——test_far_rows 钉住）
+_ANCHOR_SCOPE_SQL = (
+    f"((e.market = '1x2' AND e.bookmaker_id = '{E1X2_ANCHOR}')"
+    f" OR (e.market = 'ah' AND e.bookmaker_id = '{AH_ANCHOR}'))"
+)
 # understat 主源赛季下界（2014+ 语料窗内全量取）；源T stats xG 近代源
 # 稳定季下界（story 10：2024/25+，早季缺口诚实留空不补）
 UNDERSTAT_SEASON_MIN = 2014
@@ -273,6 +281,12 @@ class GoldBuildReport:
     maturity_today: str = ""
     input_digests: dict[str, str] = field(default_factory=dict)
     face_inputs: dict[str, int] = field(default_factory=dict)
+    #: 读侧隔离的远期行（``far_rows.IsolationLedger.report``：行数/sid 总数/有界
+    #: sid 清单；零隔离=显式的 0）——收盘因隔离整组变空时，报告上能看出为什么
+    isolated_far: dict[str, object] = field(default_factory=dict)
+    #: 实际读入清单摘要（读了哪些文件、哪一版；整份在产物目录
+    #: ``_read_manifest.json``）——拿不到时为空 dict（降级早退）
+    read_manifest: dict[str, Any] = field(default_factory=dict)
     degraded: str | None = None
 
 
@@ -384,7 +398,12 @@ def _trajectory_close(
     返回（sid → 特征条目, 逐季覆盖率）；零资格书 sid 不入条目（整组
     NULL，绝不为 0）。流序按 (sid, bookmaker_id) 定序——浮点累加顺序
     确定，幂等重建字节级一致。
+
+    远期行（``published_at`` 早于开球 300 天以上，被回推一年的赛后价）读侧
+    隔离，不参与末笔决胜：某书只剩远期行即零资格书（:mod:`goalx_backend.data.
+    far_rows`）。隔离行数经 ``report`` 带出（``isolated_far``，gold _meta 入档）。
     """
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "kickoffs.kickoff_ms")
     cur = con.execute(
         f"""
         WITH {_kickoffs_cte()},
@@ -399,7 +418,8 @@ def _trajectory_close(
                            t := epoch_ms(e.published_at), o := e.source_order
                        )
                    ) FILTER (WHERE epoch_ms(e.published_at)
-                                 <= kickoffs.kickoff_ms) AS close_q,
+                                 <= kickoffs.kickoff_ms
+                                 AND NOT {far}) AS close_q,
                    any_value(kickoffs.season) AS season
             FROM odds_change_event e
             JOIN kickoffs ON kickoffs.sid = e.sid
@@ -427,6 +447,7 @@ def _trajectory_close(
             out[sid] = entry
 
     _stream_close_groups(cur, _absorb)
+    _note_far_rows(con, "AND e.market = '1x2'", where="gold trajectory close")
     coverage = {
         season: {
             "fixtures": season_fixtures.get(season, 0),
@@ -450,6 +471,28 @@ def _kickoffs_cte() -> str:
     """
 
 
+def _note_far_rows(con: DuckCon, scope: str, *, where: str) -> None:
+    """
+    这一读口实际读到的输入面里被隔离的远期行，逐 sid 记账（开球口径=收盘同款 CTE）。
+
+    取价语句里远期行已被 ``NOT`` 滤掉，这里单独数一遍只为把它具名带出——
+    没有这一步，一场的收盘因隔离整组变空时，报告上只看得到「少了」而不知道
+    为什么。``scope``=模块内字面量的附加筛选（与取价语句同文）。
+    """
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "kickoffs.kickoff_ms")
+    rows = con.execute(
+        f"""
+        WITH {_kickoffs_cte()}
+        SELECT e.sid, count(*) FROM odds_change_event e
+        JOIN kickoffs ON kickoffs.sid = e.sid
+        WHERE {far} {scope}
+        GROUP BY e.sid
+        """  # noqa: S608 表名全字面量；scope=模块常量
+    ).fetchall()
+    for sid, count in rows:
+        far_rows.note_isolated(str(sid), int(count), where=where)
+
+
 def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
     """
     锚轨迹临场切片（全时代；1x2 锚轨迹 2023/24 起、早时代自然为空）。
@@ -457,7 +500,10 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
     1x2 cid177 与 AH cid8 双锚，开球前 1h/24h 时点的末价（arg_max ≤ 界点
     ——时点报价语义，含等于；同刻并列按 source_order 决胜，与 silver 层
     语义一致）。条目 = {"features": 特征列, "pit": 该行所用最大 published_at}。
+    远期行读侧隔离（:mod:`goalx_backend.data.far_rows`），与收盘族同口径。
     """
+    anchor_scope = _ANCHOR_SCOPE_SQL
+    far = far_rows.far_predicate("epoch_ms(e.published_at)", "kickoffs.kickoff_ms")
     rows = con.execute(
         f"""
         WITH {_kickoffs_cte()}
@@ -484,11 +530,11 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
                                <= kickoffs.kickoff_ms - {SLICE_24H_MS}) AS q24h_ah
         FROM odds_change_event e
         JOIN kickoffs ON kickoffs.sid = e.sid
-        WHERE (e.market = '1x2' AND e.bookmaker_id = '{E1X2_ANCHOR}')
-           OR (e.market = 'ah' AND e.bookmaker_id = '{AH_ANCHOR}')
+        WHERE {anchor_scope} AND NOT {far}
         GROUP BY e.sid, e.market
         """  # noqa: S608 锚 id/窗常量=模块常量
     ).fetchall()
+    _note_far_rows(con, f"AND {anchor_scope}", where="gold anchor slices")
     out: dict[str, dict[str, Any]] = {}
     for sid, market, q1h, q24h, q1h_ah, q24h_ah in rows:
         entry = out.setdefault(str(sid), {"features": {}, "pit": None})
@@ -833,6 +879,107 @@ _INPUT_DATASETS: tuple[tuple[str, str], ...] = (
     ("elo", "elo_self"),
 )
 
+# ---- 实际读入清单（quant-data-repair 票 01）----
+#: 清单标签（``_meta`` / 发布账 ``read_manifest.label``）
+MANIFEST_LABEL = "gold:goalx/match_features"
+
+
+def _manifest_silver() -> dict[str, tuple[str, str]]:
+    """Silver 输入的清单数据集键 → (provider, dataset)。"""
+    return {f"silver:{p}/{d}": (p, d) for p, d in _INPUT_DATASETS}
+
+
+#: 运行面三表的逻辑摘要取数（表归 data；行序按主键定，同一版表必同摘要）
+_FACE_DIGEST_SQL: tuple[tuple[str, str], ...] = (
+    ("face:hist_matches", "SELECT * FROM hist_matches ORDER BY id"),
+    ("face:understat_matches", "SELECT * FROM understat_matches ORDER BY id"),
+    ("face:admin_match_exclusions", "SELECT * FROM admin_match_exclusions ORDER BY id"),
+)
+#: 清单数据集键 → 表名（在场探测用）
+_FACE_TABLES = {
+    "face:hist_matches": "hist_matches",
+    "face:understat_matches": "understat_matches",
+    "face:admin_match_exclusions": "admin_match_exclusions",
+}
+
+
+def _capture_read_manifest(
+    store: CorpusStore, face: sqlite3.Connection, *, taken_at: str
+) -> read_manifest.ReadManifest:
+    """
+    读前清单：五个输入 Silver 数据集 + 运行面三表。
+
+    Silver 逐文件 (相对路径, 字节数, mtime_ns, sha256)，运行面表记行集逻辑
+    摘要。一个可读文件都没有的数据集计进 ``absent``。
+    运行面缺表不在这里报：缺表由各自的读口 fail-closed（如 ``admin_exclusions``），
+    清单只记在场的表。
+    """
+    files: list[read_manifest.FileEntry] = []
+    absent: list[str] = []
+    for label, (provider, dataset) in _manifest_silver().items():
+        entries = read_manifest.parquet_entries(
+            store.silver_path(provider, dataset), dataset=label
+        )
+        if entries:
+            files.extend(entries)
+        else:
+            absent.append(label)
+    return read_manifest.capture(
+        MANIFEST_LABEL,
+        files,
+        tables=[
+            read_manifest.TableEntry(name=name, rows=rows, sha256=digest)
+            for name, sql in _FACE_DIGEST_SQL
+            if table_exists(face, _FACE_TABLES[name])
+            for rows, digest in (read_manifest.rows_digest(face, sql),)
+        ],
+        absent=absent,
+        taken_at=taken_at,
+    )
+
+
+def _drift_checks(
+    store: CorpusStore, face: sqlite3.Connection, manifest: read_manifest.ReadManifest
+) -> dict[str, Callable[[], list[str]]]:
+    """逐输入的复核函数（读前条目 → 逐项变化；空=未变）：构建器与消费者复核共用。"""
+    checks: dict[str, Callable[[], list[str]]] = {}
+    for label, (provider, dataset) in _manifest_silver().items():
+        root = store.silver_path(provider, dataset)
+        before = manifest.files_of(label)
+        checks[label] = lambda root=root, before=before, label=label: (
+            read_manifest.parquet_drift(root, before, dataset=label)
+        )
+    recorded = {entry.name: entry for entry in manifest.tables}
+    for name, sql in _FACE_DIGEST_SQL:
+        if name not in recorded:
+            continue  # 读前就不在场的表：由读口自己 fail-closed
+        checks[name] = lambda name=name, sql=sql, was=recorded[name]: (
+            []
+            if read_manifest.rows_digest(face, sql) == (was.rows, was.sha256)
+            else [f"{name}: changed during build"]
+        )
+    return checks
+
+
+def verify_inputs_unchanged(
+    store: CorpusStore, face: sqlite3.Connection
+) -> dict[str, object]:
+    """
+    消费者复核（只读）：盘上 Gold 记的读入清单与现有输入是否一致。
+
+    「Gold 记的摘要和实际所读 Silver 一致」的机读答案。``consistent=None``=
+    这份 Gold 没有清单旁车（逐场留痕之前建的），无从核对。
+    """
+    recorded = read_manifest.read_manifest(store.gold_path(GOLD_PROVIDER, GOLD_DATASET))
+    if recorded is None:
+        return {"consistent": None, "recorded": None, "diff": {}}
+    diff = {
+        name: found
+        for name, check in _drift_checks(store, face, recorded).items()
+        if (found := check())
+    }
+    return {"consistent": not diff, "recorded": recorded.summary(), "diff": diff}
+
 
 def _fd_pairing(
     fixture_rows: list[FixtureRow],
@@ -1097,6 +1244,8 @@ def build_match_features(
     report = GoldBuildReport(
         built_at=utc_now_iso(), maturity_today=maturity.isoformat()
     )
+    # 读前清单：任何输入都还没读，先把各输入此刻的版本量下来（取数时刻=构建戳）
+    inputs = _capture_read_manifest(store, face, taken_at=report.built_at)
     exclusions = admin_exclusions(face)
     try:
         fixtures = fetch_fixtures(duck_con)
@@ -1122,20 +1271,23 @@ def build_match_features(
     )
     understat_by_sid, understat_counts = _understat_pairing(fixture_rows, under_rows)
     ah_family, ou_family = _market_family(duck_con)
-    close1x2, close1x2_coverage = _trajectory_close(duck_con)
+    # 远期行隔离发生在下面各读口里：用账本接住，随报告与 _meta 具名带出
+    with far_rows.isolation_ledger() as isolation:
+        close1x2, close1x2_coverage = _trajectory_close(duck_con)
+        sources = _Sources(
+            fd_by_sid=fd_by_sid,
+            admin_sids=admin_sids,
+            elo=_elo_rows(duck_con),
+            understat_by_sid=understat_by_sid,
+            srct_xg=_srct_xg_rows(duck_con),
+            close1x2=close1x2,
+            slices=_anchor_slices(duck_con),
+            ah_family=ah_family,
+            ou_family=ou_family,
+            phases=_phase_counts(duck_con),
+        )
+    report.isolated_far = isolation.report()
     report.close1x2_coverage = close1x2_coverage
-    sources = _Sources(
-        fd_by_sid=fd_by_sid,
-        admin_sids=admin_sids,
-        elo=_elo_rows(duck_con),
-        understat_by_sid=understat_by_sid,
-        srct_xg=_srct_xg_rows(duck_con),
-        close1x2=close1x2,
-        slices=_anchor_slices(duck_con),
-        ah_family=ah_family,
-        ou_family=ou_family,
-        phases=_phase_counts(duck_con),
-    )
     rows = [_assemble_row(f, sources) for f in fixtures]
     report.fd_paired = paired
     report.fd_immature = immature
@@ -1157,7 +1309,12 @@ def build_match_features(
 
     rows.sort(key=lambda r: (r["kickoff"], r["sid"]))
     root = store.gold_path(GOLD_PROVIDER, GOLD_DATASET)
+    # 读后复核在写盘之前：构建期间上游换版/运行面表被改=输入前后不一致，
+    # 不发布（抛 InputDrift，调用方让位）——盘上一份好 Gold 保持可读
+    read_manifest.check_drift(MANIFEST_LABEL, _drift_checks(store, face, inputs))
     write_partition(root / "all", rows, _SCHEMA)
+    report.read_manifest = inputs.summary()
+    read_manifest.write_manifest(root, inputs)
     report.input_digests = {
         f"{p}/{d}": _input_digest(store, p, d) for p, d in _INPUT_DATASETS
     }
@@ -1176,6 +1333,9 @@ def build_match_features(
             "maturity_today": report.maturity_today,
             "input_digests": report.input_digests,
             "face_inputs": report.face_inputs,
+            # 读侧隔离的远期行（票 01）：零隔离也落显式的 0——「查过为零」可辨
+            "isolated_far": report.isolated_far,
+            "read_manifest": report.read_manifest,
             "partitioning": "single",
         },
     )
