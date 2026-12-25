@@ -351,6 +351,10 @@ test("进球玩法页（票 wb-05）：模型 EV 组合 → ttg 独立单关落�
 test("任九预览门与历史回读（票 07）：改选后旧金额不可提交，建票回读组合口径", async ({ page }) => {
 	await page.goto("/markets/pool");
 	await expect(page.getByTestId("pool-period-select")).toHaveValue("26999");
+	// Rule U2: 常规期 dormant 护盾默认隐藏提交主按钮，须显式展开仅供份额研究
+	await expect(page.getByTestId("pool-dormant-shield")).toBeVisible();
+	await expect(page.getByTestId("pool-submit")).toBeHidden();
+	await page.getByTestId("pool-study-toggle").click();
 	await page.getByTestId("pool-prefill-recommended").click();
 
 	// 9 场签名预览完成 → 按确认金额（1 注 ¥2）可提交
