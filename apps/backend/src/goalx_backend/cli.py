@@ -1526,7 +1526,9 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
     repo_root = Path(__file__).resolve().parents[4]
     cfg = ops_deploy.MacOSDeployConfig(
         repo_root=repo_root,
-        python_executable=Path(sys.executable).resolve(),
+        # Preserve the venv symlink (do NOT `.resolve()` to the base uv CPython binary,
+        # which bypasses `.venv/pyvenv.cfg` and breaks imports under launchd).
+        python_executable=Path(sys.executable).absolute(),
         plist_path=Path(args.plist_path).expanduser(),
         log_dir=Path(args.log_dir).expanduser() if args.log_dir else None,
         host=args.host,

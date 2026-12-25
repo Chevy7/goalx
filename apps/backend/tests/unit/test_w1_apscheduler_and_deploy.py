@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import plistlib
+import sys
 import threading
 import time
 import tomllib
@@ -255,6 +256,41 @@ def test_deploy_macos_plist_and_cli_lifecycle(
             ]
         )
     assert exc_info.value.code == 2
+
+
+def test_deploy_macos_cli_preserves_venv_symlink(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    base_py = tmp_path / "base" / "python3.13"
+    base_py.parent.mkdir(parents=True)
+    base_py.write_text("#!/bin/sh\n")
+    base_py.chmod(0o755)
+    venv_py = tmp_path / ".venv" / "bin" / "python3"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.symlink_to(base_py)
+    monkeypatch.setattr(sys, "executable", str(venv_py))
+
+    plist_path = tmp_path / "LaunchAgents" / "org.goalx.workstation.plist"
+    log_dir = tmp_path / "logs"
+    rc = cli.main(
+        [
+            "ops",
+            "deploy-macos",
+            "--mode",
+            "install",
+            "--plist-path",
+            str(plist_path),
+            "--log-dir",
+            str(log_dir),
+        ]
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+    parsed = plistlib.loads(plist_path.read_bytes())
+    assert parsed["ProgramArguments"][0] == str(venv_py)
+    assert parsed["ProgramArguments"][0] != str(base_py)
 
 
 def test_plist_env_activates_settings_and_lifespan_starts_resume_only(
