@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import cast
 
@@ -106,19 +107,35 @@ def consensus_probs(
     selections: Iterable[str],
 ) -> tuple[int, tuple[float, ...]] | None:
     """
-    三向共识装配单一正典（今日列表页与场次详情页同源，review-20260928 票 05）。
+    三向共识装配单一正典（Bug 4 修复 Jensen 偏差与残缺书混算）。
 
-    ``by_selection``: selection → {book: price}（fx_store.eu_book_odds 形态）；
-    ``selections``：选定顺序（调用方传 markets.SELECTIONS——odds_math 不越层
-    引 markets，分层契约 lint-imports 强制）。任一向无价（对照不完整）返回
-    None；否则返回 (书数 = 最大向价数, Shin 去水概率按 selections 序)。
+    先筛出在全部 ``ordered`` 选项上都有有效赔率（``> 1.0``）的完整书商，
+    **逐书 Shin 去水**后再对概率取均值并归一化；返回
+    ``(完整书数, 归一概率按 selections 序)``。无完整书商返回 ``None``。
     """
     ordered = tuple(selections)
-    consensus = consensus_odds([by_selection.get(s) or {} for s in ordered])
-    if consensus is None:
+    if not ordered:
         return None
-    books = max(len(prices) for prices in by_selection.values())
-    return books, shin_implied(consensus)
+    book_sets = [
+        {
+            book
+            for book, price in (by_selection.get(sel) or {}).items()
+            if math.isfinite(price) and price > 1.0
+        }
+        for sel in ordered
+    ]
+    complete_books = sorted(set.intersection(*book_sets))
+    if not complete_books:
+        return None
+    sums = [0.0] * len(ordered)
+    for book in complete_books:
+        odds_vec = tuple(by_selection[sel][book] for sel in ordered)
+        probs = shin_implied(odds_vec)
+        for idx, prob in enumerate(probs):
+            sums[idx] += prob
+    mean_probs = [total / len(complete_books) for total in sums]
+    scale = sum(mean_probs)
+    return len(complete_books), tuple(p / scale for p in mean_probs)
 
 
 def expected_value(probability: float, odds: float) -> float:

@@ -54,7 +54,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +77,7 @@ from goalx_backend.data.jc_hhad_features import (
 # 联赛映射/era 常量经零依赖叶子引（corpus_gate/gold 传递依赖 data.ingest，
 # 分层执法 evaluation 不可达——见 data/leagues.py 模块注释）
 from goalx_backend.data.leagues import ERA_TRAJECTORY, LEAGUE_TO_FD
+from goalx_backend.data.sale_clock import BEIJING, INPLAY_LEAD_MS, sale_stop_ms
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS, TTG_SELECTIONS
 from goalx_backend.modelling.calibration import (
@@ -249,11 +250,17 @@ class GoldMatch:
     ref: int  # run 内整数寻址（结算内核）；审计面用 sid
     psc_odds: tuple[float | None, float | None, float | None]
     avgc_odds: tuple[float | None, float | None, float | None]
+    # 场次级滞后面（票 02）；ou_line 供 market-λ 联合约束
     anchor_odds: tuple[float | None, float | None, float | None]  # cid177 锚收盘
     cons_probs: tuple[float | None, float | None, float | None]  # 多书中位数归一
     ou_line: float | None = None  # OU 收盘中位线（market-λ 联合约束）
     ou_over_water: float | None = None
     ou_under_water: float | None = None
+    # W0-3 Bug 4：停售锚（SaleStop ≤ 22:00 CST）决策时点欧赔 + era1 开盘 PSH
+    psh_odds: Odds3 = (None, None, None)
+    salestop_anchor_odds: Odds3 = (None, None, None)
+    salestop_cons_probs: Odds3 = (None, None, None)
+    kickoff_iso: str | None = None
     # JC hhad 收盘三特征（票 36：jc_features=on 时随面携带；GBM 消费）
     jc: JcHhadClose | None = None
     # 错价桶特征（票 03 同源连续化；缺失=None；measure-05 起 7 维）
@@ -383,6 +390,59 @@ def era_fair_probs(
                 probs = om.shin_implied(odds3)
                 return dict(zip(SELECTIONS, probs, strict=True)), source
     return None
+
+
+def _is_overnight_salestop_cut(kickoff_iso: str | None) -> bool:
+    """
+    该场开球前 1h 是否越过竞彩停售锚 ``SaleStop``（22:00 CST）。
+
+    典型如 03:00 CST 欧冠/五大联赛凌晨场：``kickoff - 1h = 02:00 CST > 22:00 CST``，
+    决策时刻必须截断于前夜 22:00 CST，严禁使用开球收盘价穿透前视偏差。
+    """
+    if not kickoff_iso:
+        return False
+    try:
+        raw = kickoff_iso.strip().replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=BEIJING)
+        kickoff_ms = int(parsed.timestamp() * 1000)
+    except ValueError:
+        return False
+    return kickoff_ms - INPLAY_LEAD_MS > sale_stop_ms(kickoff_ms)
+
+
+def decision_fair_probs_from_gold(
+    match: GoldMatch, *, fair_source: str = "auto"
+) -> tuple[dict[str, float], str] | None:
+    """
+    决策时点公允概率（W0-3 Bug 4：严格不穿透 ``SaleStop`` 22:00 CST）。
+
+    - ``psc``/``avgc`` 显式诊断选择器仍按原义透传；
+    - ``era2`` 优先消费 ``salestop1x2_*`` / ``salestop1x2_cons_*``；若未物化且
+      **非**跨日凌晨场（``kickoff - 1h ≤ sale_stop_ms``）才回退 ``close1x2_*``；
+      跨日场缺 ``salestop1x2_*`` 宁返回 ``None`` 亦不泄漏盘后收盘价；
+    - ``era1`` 跨日凌晨场禁用次日凌晨 ``PSC/AvgC`` 收盘，改取 ``PSH`` 开盘锚。
+    """
+    if fair_source in ("psc", "avgc"):
+        return fair_probs_from_gold(match, fair_source=fair_source)
+    overnight = _is_overnight_salestop_cut(match.kickoff_iso)
+    result: tuple[dict[str, float], str] | None = None
+    if match.era == ERA_TRAJECTORY:
+        if (stop_anchor := _valid_odds(match.salestop_anchor_odds)) is not None:
+            probs = om.shin_implied(stop_anchor)
+            result = (dict(zip(SELECTIONS, probs, strict=True)), "salestop_anchor")
+        elif (stop_cons := _valid_probs(match.salestop_cons_probs)) is not None:
+            result = (dict(zip(SELECTIONS, stop_cons, strict=True)), "salestop_cons")
+        elif not overnight:
+            result = fair_probs_from_gold(match, fair_source="auto")
+    elif overnight:
+        if (psh := _valid_odds(match.psh_odds)) is not None:
+            probs = om.shin_implied(psh)
+            result = (dict(zip(SELECTIONS, probs, strict=True)), "psh_overnight")
+    else:
+        result = fair_probs_from_gold(match, fair_source="auto")
+    return result
 
 
 def fair_probs_from_gold(
@@ -565,9 +625,28 @@ def fetch_decade_matches(
             sot_away,
             elo_home_pre,
             elo_away_pre,
+            psh_h,
+            psh_d,
+            psh_a,
+            stop_h,
+            stop_d,
+            stop_a,
+            stop_cons_h,
+            stop_cons_d,
+            stop_cons_a,
             _row_version,
         ) = row
         close = (odds_cols[6], odds_cols[7], odds_cols[8])  # cid177 锚收盘
+        stop_anchor = (stop_h, stop_d, stop_a)
+        stop_cons = (stop_cons_h, stop_cons_d, stop_cons_a)
+        overnight = _is_overnight_salestop_cut(str(kickoff_iso))
+        # W0-3 Bug 4：late_move 锚定 ≤ SaleStop，凌晨场绝不引用 22:00 后收盘价
+        if _valid_odds(stop_anchor) is not None:
+            move_ref: Odds3 = stop_anchor
+        elif overnight:
+            move_ref = (None, None, None)
+        else:
+            move_ref = close
         lag_rows.append(
             LagRow(
                 sid=str(sid),
@@ -603,6 +682,10 @@ def fetch_decade_matches(
                 avgc_odds=(odds_cols[3], odds_cols[4], odds_cols[5]),
                 anchor_odds=close,
                 cons_probs=(odds_cols[9], odds_cols[10], odds_cols[11]),
+                psh_odds=(psh_h, psh_d, psh_a),
+                salestop_anchor_odds=stop_anchor,
+                salestop_cons_probs=stop_cons,
+                kickoff_iso=str(kickoff_iso),
                 ou_line=float(ou_line) if ou_line is not None else None,
                 ou_over_water=(
                     float(ou_over_water) if ou_over_water is not None else None
@@ -614,8 +697,8 @@ def fetch_decade_matches(
                     ah_line_drift=_f(ah_line_drift),
                     ou_line_drift=_f(ou_line_drift),
                     ah_phase_pre=_f(ah_n_pre),
-                    late_move_h=_late_move((q1h_h, q1h_d, q1h_a), close),
-                    late_move24_h=_late_move((q24h_h, q24h_d, q24h_a), close),
+                    late_move_h=_late_move((q1h_h, q1h_d, q1h_a), move_ref),
+                    late_move24_h=_late_move((q24h_h, q24h_d, q24h_a), move_ref),
                     ah_home_water=_f(ah_home_water),
                     ou_over_water=_f(ou_over_water),
                 ),
@@ -1097,7 +1180,9 @@ def _record_week_predictions(
         ):
             skip("untrained_teams")
             continue
-        fair = fair_probs_from_gold(match, fair_source=params.fair_source)
+        # W0-3 Bug 4：决策时点定价/特征/选注统一使用 ≤ SaleStop 基准，
+        # 与收盘 CLV 基准（fair_probs_from_gold）严格分离。
+        fair = decision_fair_probs_from_gold(match, fair_source=params.fair_source)
         if fair is None:
             skip("no_fair_baseline")
             continue
@@ -1498,7 +1583,8 @@ def _gbm_pool_advance(
     """
     if params.model != "gbm" or lag_face is None:
         return False
-    fair = fair_probs_from_gold(row, fair_source=params.fair_source)
+    # W0-3 Bug 4 / 审查 W6：训练与预测统一使用 ≤ SaleStop 决策基准，防前视偏差
+    fair = decision_fair_probs_from_gold(row, fair_source=params.fair_source)
     if fair is None:
         return False
     gbm_pool.append(

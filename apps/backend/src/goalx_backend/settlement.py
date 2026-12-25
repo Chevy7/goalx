@@ -12,11 +12,17 @@ Settlement 引擎：按官方规则兑付（纯函数，无存储依赖）。
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from typing import Any, cast
 
-from goalx_backend.markets import CRS_EXACT_SCORES, GOALS4_CODES
+from goalx_backend.markets import (
+    BASE_TICKET_YUAN,
+    CRS_EXACT_SCORES,
+    GOALS4_CODES,
+    single_ticket_payout_cap,
+)
 
 CRS_EXACT_SET = frozenset(CRS_EXACT_SCORES)
 _POOL_WDL = {"h": "3", "d": "1", "a": "0"}
@@ -240,18 +246,8 @@ def settle_fixed_bet(
             notes=[note],
         )
 
-    if len(live_legs) == 1:
-        leg, outcome = live_legs[0]
-        if outcome.hit is None:
-            raise ValueError("open 检查后仍出现未判定腿")
-        payout = round(stake * leg.locked_odds, 2) if outcome.hit else 0.0
-        return SettlementOutcome(
-            status="won" if outcome.hit else "lost",
-            stake=stake,
-            payout=payout,
-            profit=round(payout - stake, 2),
-            legs=leg_outcomes,
-        )
+    if any(outcome.hit is None for _, outcome in live_legs):
+        raise ValueError("open 检查后仍出现未判定腿")
 
     if any(outcome.hit is False for _, outcome in live_legs):
         return SettlementOutcome(
@@ -262,17 +258,354 @@ def settle_fixed_bet(
             legs=leg_outcomes,
             notes=["leg_missed"],
         )
-    product = 1.0
-    for leg, _ in live_legs:
-        product *= leg.locked_odds
-    payout = round(stake * product, 2)
+
     notes = [f"void_legs_odds_1:{len(void_legs)}"] if void_legs else []
+    payout = _fixed_win_payout(stake, [leg for leg, _ in live_legs], notes)
     return SettlementOutcome(
         status="won",
         stake=stake,
         payout=payout,
         profit=round(payout - stake, 2),
         legs=leg_outcomes,
+        notes=notes,
+    )
+
+
+def _fixed_win_payout(
+    stake: float, live_legs: list[LegSpec], notes: list[str]
+) -> float:
+    """
+    竞彩固定赔率中奖兑付计算（W0-3 Bug 4）。
+
+    - 符合 ``¥2 × 倍数`` 偶数整数元物理域的新/标准票：按 **单注 ¥2** 计算
+      ``Decimal("2") * Π(odds)``，``ROUND_HALF_EVEN`` 舍入到分，下限 ``¥2.00``，
+      按有效过关腿数封顶（2–3 场 ¥200k / 4–5 场 ¥500k / ≥6 场 ¥1M），
+      最后再 ``× multiplier``。
+    - 仅当 ``stake`` 是历史非偶数浮点存量行（如 10.005）时保留旧
+      ``round(stake * product, 2)`` 回退以兼容既有史行/单测。
+    """
+    is_even_ticket = (
+        stake >= BASE_TICKET_YUAN
+        and float(stake).is_integer()
+        and int(stake) % BASE_TICKET_YUAN == 0
+    )
+    if not is_even_ticket:
+        product = 1.0
+        for leg in live_legs:
+            product *= leg.locked_odds
+        return round(stake * product, 2)
+    multiplier = int(stake) // BASE_TICKET_YUAN
+    raw_base = Decimal(str(BASE_TICKET_YUAN))
+    for leg in live_legs:
+        raw_base *= Decimal(str(leg.locked_odds))
+    base_prize = raw_base.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+    floor_prize = Decimal("2.00")
+    if base_prize < floor_prize:
+        base_prize = floor_prize
+        notes.append("min_base_payout_floor_2")
+    cap = single_ticket_payout_cap(len(live_legs))
+    if cap is not None and base_prize > Decimal(cap):
+        base_prize = Decimal(cap)
+        notes.append(f"single_ticket_cap:{cap}")
+    return float(base_prize * multiplier)
+
+
+# ---- 传统足彩多奖级精确 DP 结算（W0-3 Bug 4） ----
+
+_POOL_GAME_FACE: dict[str, str] = {
+    "ttt14": "sfc",
+    "pick9": "rj",
+    "goals4": "jqc",
+    "htft6": "bqc",
+}
+_POOL_REQUIRED_SLOTS: dict[str, int] = {
+    "ttt14": 14,
+    "pick9": 9,
+    "goals4": 4,
+    "htft6": 6,
+}
+_POOL_TAX_THRESHOLD = Decimal("10000")
+_POOL_TAX_RATE = Decimal("0.20")
+
+
+@dataclass(frozen=True)
+class PoolPrizeTier:
+    """传统足彩单奖级官方单注（¥2）奖金。"""
+
+    level: int  # 1=一等奖, 2=二等奖
+    unit_prize: Decimal
+
+
+@dataclass(frozen=True)
+class PoolSettlementOutcome:
+    """一张传统足彩复式票的多奖级结算结果（精确 DP，无需枚举组合）。"""
+
+    status: str  # open | won | lost
+    stake: float
+    payout: float  # 税后实发总额
+    gross_payout: float  # 税前总额
+    tax_withheld: float
+    profit: float
+    combination_count: int
+    tier_hits: dict[int, int] = field(default_factory=dict)  # level -> 命中注数
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def settled(self) -> bool:
+        """Whether the pool slip settlement is final."""
+        return self.status != "open"
+
+
+_POOL_TIER_FIRST = 1
+_POOL_TIER_SECOND = 2
+
+
+def _parse_tier_level(raw: object) -> int | None:
+    text = str(raw or "").strip()
+    if text in ("1", "一等奖"):
+        return _POOL_TIER_FIRST
+    if text in ("2", "二等奖"):
+        return _POOL_TIER_SECOND
+    return None
+
+
+def _parse_tier_amount(raw: object) -> Decimal | None:
+    if raw is None:
+        return None
+    try:
+        amount = Decimal(str(raw))
+    except InvalidOperation:
+        return None
+    return amount if amount >= 0 else None
+
+
+def extract_pool_tier_prizes(
+    market_code: str, prize_tiers: Mapping[str, Any] | None
+) -> dict[int, Decimal] | None:
+    """
+    从 ``pool_states.prize_tiers`` 解析玩法单注奖金（元）；未发布返回 ``None``。
+
+    支持官方多面 JSON（``{"sfc": {"tiers": [...]}, "rj": ...}``）与
+    扁平测试 JSON（``{"tiers": [...]}``）。缺额/未发布绝不按 0 结算。
+    """
+    if not prize_tiers:
+        return None
+    face_key = _POOL_GAME_FACE.get(market_code)
+    face: Any = prize_tiers.get(face_key) if face_key else None
+    if face is None and "tiers" in prize_tiers:
+        face = prize_tiers
+    raw_tiers = (
+        cast("Mapping[str, Any]", face).get("tiers")
+        if isinstance(face, Mapping)
+        else None
+    )
+    if not isinstance(raw_tiers, list) or not raw_tiers:
+        return None
+    prizes: dict[int, Decimal] = {}
+    for item in cast("list[object]", raw_tiers):
+        if not isinstance(item, Mapping):
+            continue
+        item_map = cast("Mapping[str, Any]", item)
+        level = _parse_tier_level(item_map.get("level"))
+        amount = _parse_tier_amount(item_map.get("stake_amount"))
+        if amount is None and item_map.get("stake_count") == 0:
+            amount = Decimal("0")  # 官方 0 注中奖（如 14 场无人中头奖）不卡死二等奖结算
+        if level is not None and amount is not None:
+            prizes[level] = amount
+    if _POOL_TIER_FIRST not in prizes:
+        return None
+    if market_code == "ttt14" and _POOL_TIER_SECOND not in prizes:
+        return None
+    return prizes
+
+
+def _goals4_hit_miss(picks: list[str], result: ResultFacts) -> tuple[int, int] | None:
+    actual_h = f"h{min(result.home_goals, 3)}"
+    actual_a = f"a{min(result.away_goals, 3)}"
+    h_picks = [s for s in picks if s.startswith("h")]
+    a_picks = [s for s in picks if s.startswith("a")]
+    if not h_picks or not a_picks:
+        return None
+    hit = (1 if actual_h in h_picks else 0) * (1 if actual_a in a_picks else 0)
+    total = len(h_picks) * len(a_picks)
+    return hit, total - hit
+
+
+def _slot_hit_miss(
+    market_code: str, selections: Sequence[str], result: ResultFacts
+) -> tuple[int, int] | None:
+    """
+    单场在复式票上 ``(命中选项数, 未中选项数)``；赛果缺关键值返回 ``None``。
+
+    无效场次（``void=True``）按官方规则作通配符 ``*``（全部所选皆命中）。
+    """
+    picks = list(dict.fromkeys(selections))
+    if not picks:
+        return 0, 0
+    if result.void:
+        return len(picks), 0
+    if market_code == "goals4":
+        return _goals4_hit_miss(picks, result)
+    actual: str | None = None
+    if market_code in ("ttt14", "pick9"):
+        actual = _POOL_WDL[_full_time_code(result.home_goals, result.away_goals)]
+    elif market_code == "htft6":
+        actual = _hafu_code(result)
+    if actual is None:
+        return None
+    hit = sum(1 for s in picks if s == actual)
+    return hit, len(picks) - hit
+
+
+def _dp_exact_hits(
+    slot_counts: Sequence[tuple[int, int]], choose_k: int | None = None
+) -> list[int]:
+    """
+    多项式 DP：``dp[h]`` = 恰命中 ``h`` 场的组合数。
+
+    ``choose_k=None`` 表示全部槽位必选（ttt14/goals4/htft6）；
+    ``choose_k=9`` 表示任 9 场子集（pick9），状态为 ``(已选场数, 命中数)``。
+    """
+    if choose_k is None:
+        dp = [1]
+        for hit, miss in slot_counts:
+            nxt = [0] * (len(dp) + 1)
+            for k, count in enumerate(dp):
+                if count == 0:
+                    continue
+                nxt[k] += count * miss
+                nxt[k + 1] += count * hit
+            dp = nxt
+        return dp
+    dp2 = [[0] * (choose_k + 1) for _ in range(choose_k + 1)]
+    dp2[0][0] = 1
+    for hit, miss in slot_counts:
+        nxt2 = [[0] * (choose_k + 1) for _ in range(choose_k + 1)]
+        for c in range(choose_k + 1):
+            for h in range(c + 1):
+                count = dp2[c][h]
+                if count == 0:
+                    continue
+                # 不选该场
+                nxt2[c][h] += count
+                if c + 1 <= choose_k:
+                    # 选该场
+                    nxt2[c + 1][h] += count * miss
+                    nxt2[c + 1][h + 1] += count * hit
+        dp2 = nxt2
+    return dp2[choose_k]
+
+
+def _open_pool_outcome(note: str) -> PoolSettlementOutcome:
+    return PoolSettlementOutcome(
+        status="open",
+        stake=0.0,
+        payout=0.0,
+        gross_payout=0.0,
+        tax_withheld=0.0,
+        profit=0.0,
+        combination_count=0,
+        notes=[note],
+    )
+
+
+def _compute_pool_slot_counts(
+    market_code: str,
+    by_slot: Mapping[int, Sequence[str]],
+    results_by_slot: Mapping[int, ResultFacts],
+) -> tuple[list[tuple[int, int]], int] | str:
+    """校验逐槽赛果完备并返回 (命中/未中计数, 无效通配场数)；未就绪返回原因串。"""
+    slot_counts: list[tuple[int, int]] = []
+    void_count = 0
+    for slot in sorted(by_slot):
+        res = results_by_slot.get(slot)
+        if res is None:
+            return f"awaiting_result_slot:{slot}"
+        if res.void:
+            void_count += 1
+        hm = _slot_hit_miss(market_code, by_slot[slot], res)
+        if hm is None:
+            return f"incomplete_result_slot:{slot}"
+        slot_counts.append(hm)
+    return slot_counts, void_count
+
+
+def settle_pool_slip(
+    market_code: str,
+    by_slot: Mapping[int, Sequence[str]],
+    results_by_slot: Mapping[int, ResultFacts],
+    prize_tiers: Mapping[str, Any] | None,
+    *,
+    stake_per_combination: float = 2.0,
+) -> PoolSettlementOutcome:
+    """
+    精确 DP 结算传统足彩复式票（ttt14/pick9/goals4/htft6）。
+
+    - 任一场次赛果缺席（或 htft6 缺半场）→ ``open``；
+    - 官方 ``prize_tiers`` 未发布或缺该玩法奖级 → ``open``（严禁按 0 结算）；
+    - 无效场次作通配符 ``*``（全部选项计命中）；
+    - 单注（¥2）某奖级奖金 > ¥10,000 时按 20% 扣偶然所得税，再乘命中注数与倍数。
+    """
+    required = _POOL_REQUIRED_SLOTS.get(market_code)
+    if required is None:
+        return _open_pool_outcome(f"unsupported_pool_market:{market_code}")
+    if len(by_slot) < required:
+        return _open_pool_outcome("incomplete_pool_slots")
+    tier_prizes = extract_pool_tier_prizes(market_code, prize_tiers)
+    if tier_prizes is None:
+        return _open_pool_outcome("awaiting_prize_tiers")
+    prepared = _compute_pool_slot_counts(market_code, by_slot, results_by_slot)
+    if isinstance(prepared, str):
+        return _open_pool_outcome(prepared)
+    slot_counts, void_count = prepared
+    choose_k = 9 if market_code == "pick9" else None
+    dp = _dp_exact_hits(slot_counts, choose_k=choose_k)
+    comb_count = sum(dp)
+    if (
+        stake_per_combination < BASE_TICKET_YUAN
+        or not float(stake_per_combination).is_integer()
+        or int(stake_per_combination) % BASE_TICKET_YUAN != 0
+    ):
+        return _open_pool_outcome("invalid_pool_stake")
+    multiplier = int(stake_per_combination) // BASE_TICKET_YUAN
+    total_stake = float(Decimal(comb_count) * Decimal(str(stake_per_combination)))
+    tier_hits: dict[int, int] = {}
+    gross = Decimal("0.00")
+    net = Decimal("0.00")
+    tax = Decimal("0.00")
+    notes: list[str] = [f"void_wildcard_slots:{void_count}"] if void_count else []
+    tier_targets = ((1, 14), (2, 13)) if market_code == "ttt14" else ((1, required),)
+    for level, target_hits in tier_targets:
+        hits = dp[target_hits] if target_hits < len(dp) else 0
+        if hits <= 0:
+            continue
+        tier_hits[level] = hits
+        unit_gross = tier_prizes[level]
+        unit_tax = (
+            (unit_gross * _POOL_TAX_RATE).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_EVEN
+            )
+            if unit_gross > _POOL_TAX_THRESHOLD
+            else Decimal("0.00")
+        )
+        gross += unit_gross * hits * multiplier
+        tax += unit_tax * hits * multiplier
+        net += (unit_gross - unit_tax) * hits * multiplier
+        if unit_tax > 0:
+            notes.append(f"tier_{level}_tax_20pct")
+    status = "won" if any(tier_hits.values()) else "lost"
+    payout_f = float(net.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
+    gross_f = float(gross.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
+    tax_f = float(tax.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
+    return PoolSettlementOutcome(
+        status=status,
+        stake=round(total_stake, 2),
+        payout=payout_f,
+        gross_payout=gross_f,
+        tax_withheld=tax_f,
+        profit=round(payout_f - total_stake, 2),
+        combination_count=comb_count,
+        tier_hits=tier_hits,
         notes=notes,
     )
 

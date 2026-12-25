@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from typing import cast
 
+import anyio
 from ag_ui.core.events import (
     RunErrorEvent,
     RunFinishedEvent,
@@ -132,7 +133,9 @@ async def ask_analyst_events(
     yield encoder.encode(RunStartedEvent(thread_id=thread_id, run_id=run))
     message_id = uuid.uuid4().hex
     try:
-        intels = intel_for_fixture(conn, fixture_id, as_of=moment)
+        intels = await anyio.to_thread.run_sync(
+            lambda: intel_for_fixture(conn, fixture_id, as_of=moment)
+        )
         if not intels:
             yield encoder.encode(
                 TextMessageStartEvent(message_id=message_id, role="assistant")
@@ -148,14 +151,16 @@ async def ask_analyst_events(
             )
             return
 
-        model_name = resolve_ask_model(conn, settings)
+        model_name = await anyio.to_thread.run_sync(resolve_ask_model, conn, settings)
         agent = Agent(
             name="analyst-ask",
             instructions=_ASK_SYSTEM_PROMPT,
             model=agent_model(settings, model_name),
             model_settings=_ASK_SETTINGS,
         )
-        info = fx_store.fixture_team_info(conn, fixture_id)
+        info = await anyio.to_thread.run_sync(
+            fx_store.fixture_team_info, conn, fixture_id
+        )
         if info is None:
             raise ValueError(f"fixture {fixture_id} 无对阵信息")
         result = Runner.run_streamed(agent, _user_prompt(info, intels, question))
@@ -183,24 +188,28 @@ async def ask_analyst_events(
                     "ask-analyst 流中断：上游生成已取消（fixture={}）", fixture_id
                 )
         usage = result.context_wrapper.usage
-        record_cost(
-            conn,
-            COST_CATEGORY,
-            units=float(usage.total_tokens),
-            amount_cny=estimate_cost_cny(
-                model_name, usage.input_tokens, usage.output_tokens
-            ),
-            note=f"{model_name}/coding/{Purpose.ASK.value}",
-            meta={
-                "model": model_name,
-                "surface": "coding",
-                "purpose": Purpose.ASK.value,
-                "fixture_id": fixture_id,
-                "prompt_tokens": usage.input_tokens,
-                "completion_tokens": usage.output_tokens,
-            },
-        )
-        conn.commit()
+
+        def _persist_cost() -> None:
+            record_cost(
+                conn,
+                COST_CATEGORY,
+                units=float(usage.total_tokens),
+                amount_cny=estimate_cost_cny(
+                    model_name, usage.input_tokens, usage.output_tokens
+                ),
+                note=f"{model_name}/coding/{Purpose.ASK.value}",
+                meta={
+                    "model": model_name,
+                    "surface": "coding",
+                    "purpose": Purpose.ASK.value,
+                    "fixture_id": fixture_id,
+                    "prompt_tokens": usage.input_tokens,
+                    "completion_tokens": usage.output_tokens,
+                },
+            )
+            conn.commit()
+
+        await anyio.to_thread.run_sync(_persist_cost)
         yield encoder.encode(
             RunFinishedEvent(
                 thread_id=thread_id,

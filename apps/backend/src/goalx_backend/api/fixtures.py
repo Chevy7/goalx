@@ -148,7 +148,7 @@ class OddsSnapshotView(BaseModel):
     response_model=list[OddsSnapshotView],
     responses={404: {"description": "fixture 不存在"}},
 )
-async def get_fixture_odds(
+def get_fixture_odds(
     fixture_id: int,
     db: DbDep,
     market: Annotated[str, Query(description="玩法 poolCode")] = "had",
@@ -183,7 +183,7 @@ class ManualJoinPayload(BaseModel):
     response_model=dict[str, str],
     responses={404: {"description": "fixture 不存在"}},
 )
-async def set_manual_join(
+def set_manual_join(
     fixture_id: int, payload: ManualJoinPayload, db: DbDep
 ) -> dict[str, str]:
     """把 fixture 手工映射到 The Odds API event（join_method=manual）。"""

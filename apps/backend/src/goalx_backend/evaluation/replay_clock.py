@@ -38,22 +38,29 @@ from __future__ import annotations
 import bisect
 import math
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, time, timedelta, timezone
 from itertools import pairwise
 from typing import Any
 
 import numpy as np
 
+from goalx_backend.data.sale_clock import (
+    BEIJING,
+    INPLAY_LEAD_MS,
+    SALE_DAY_CLOSE,
+    SALE_DAY_OPEN,
+    sale_day_of,
+    sale_stop_ms,
+)
 from goalx_backend.evaluation import odds_sequence as osq
 
-BEIJING = timezone(timedelta(hours=8))
-
-#: 销售日起售界（票 09 考据 ~11:30；fixtures.SALE_WINDOW_DEFAULT_OPEN 同源值）
-SALE_DAY_OPEN = time(11, 30)
-#: 销售日收市界（票 09 考据 ~22:00；fixtures.SALE_WINDOW_DEFAULT_CLOSE 同源值）
-SALE_DAY_CLOSE = time(22, 0)
-#: 晚间场临场停售提前量（票 09 probe：显式停售提前量最小档 ≤1h）
-INPLAY_LEAD_MS = 3_600_000
+__all__ = [
+    "BEIJING",
+    "INPLAY_LEAD_MS",
+    "SALE_DAY_CLOSE",
+    "SALE_DAY_OPEN",
+    "sale_day_of",
+    "sale_stop_ms",
+]
 
 _DAY_MS = 86_400_000
 #: 收盘书门槛（票 23 基线 ≥5 有效书同值）
@@ -76,31 +83,6 @@ type HhadTick = tuple[int, int, float | None, float | None, float | None, float 
 type AhEvent = tuple[int, str, float, float, float]
 
 _HAD_CELLS = ("h", "d", "a")
-
-
-def sale_day_of(kickoff_ms: int) -> date:
-    """Kickoff 所属销售日（北京墙钟 <起售界 ⇒ 前一自然日=凌晨场前夜销售）。"""
-    wall = datetime.fromtimestamp(kickoff_ms / 1000, tz=BEIJING)
-    if wall.time() >= SALE_DAY_OPEN:
-        return wall.date()
-    return wall.date() - timedelta(days=1)
-
-
-def sale_stop_ms(kickoff_ms: int) -> int:
-    """
-    固定停售锚 t_stop（kickoff 的纯函数；票 47 先例=决策锚）。
-
-    = min(开球 − 临场提前量, 销售日 22:00 收市)。两形态（票 47 设计）：
-    晚间场（同销售日开球）取开球−1h；跨收市/凌晨场取前夜 22:00 日终。
-    本锚 ≤ 名义收市与开球−1h（名义界）；实际逐场停售时点以销售状态证据
-    层判定（门 4 purchasability_at）——不声明与实际停售的恒不等关系
-    （个别场可先于名义锚停售）。
-    """
-    sale_day = sale_day_of(kickoff_ms)
-    close_ms = int(
-        datetime.combine(sale_day, SALE_DAY_CLOSE, tzinfo=BEIJING).timestamp() * 1000
-    )
-    return min(kickoff_ms - INPLAY_LEAD_MS, close_ms)
 
 
 def sp_tick_at_or_before(

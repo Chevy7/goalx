@@ -3938,6 +3938,47 @@ def _apply_v79(conn: sqlite3.Connection) -> None:
         )
 
 
+def _apply_v80(conn: sqlite3.Connection) -> None:
+    """
+    v80（W0-3 Bug 2）：``bets.decision_stage`` 解耦自动锁单纸面注与真金回录。
+
+    - ``draft``: 未购草稿/手工建议（不进正式分母、不碰 Bankroll）；
+    - ``locked_paper``: 已锁正式纸面注（含 ``auto-v2`` 自动纸面与回录纸面注），
+      进入 CLV / ``/api/v1/validation`` / summary 正式分母，严守零 Bankroll 影响；
+    - ``purchased_live``: 已购真金票（唯一影响 Bankroll 的阶段）。
+    """
+    if not _column_exists(conn, "bets", "decision_stage"):
+        conn.execute(
+            """
+            ALTER TABLE bets ADD COLUMN decision_stage TEXT NOT NULL DEFAULT 'draft'
+                CHECK (decision_stage IN ('draft', 'locked_paper', 'purchased_live'))
+            """
+        )
+    conn.execute(
+        """
+        UPDATE bets SET decision_stage = 'purchased_live'
+        WHERE mode = 'live' AND purchased = 1 AND decision_stage = 'draft'
+        """
+    )
+    conn.execute(
+        """
+        UPDATE bets SET decision_stage = 'locked_paper'
+        WHERE mode = 'paper'
+          AND (
+              purchased = 1
+              OR (price_source = 'system_paper' AND strategy_version = 'auto-v2')
+          )
+          AND decision_stage = 'draft'
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_bets_decision_stage_status
+        ON bets (decision_stage, status)
+        """
+    )
+
+
 def _apply_v76(conn: sqlite3.Connection) -> None:
     """
     v76（quant-data-repair-20261128 票 06）：旧收盘行的首次写入时刻回填。
@@ -4289,6 +4330,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (77, _apply_v77),
     (78, _apply_v78),
     (79, _apply_v79),
+    (80, _apply_v80),
 )
 
 

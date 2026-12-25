@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
-from goalx_backend.api.deps import get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.betting import account, summary
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.bets import (
@@ -32,13 +32,17 @@ from goalx_backend.data.pool import pool_period_exists
 from goalx_backend.data.quote_evidence import bind_quote_reads
 from goalx_backend.db import atomic
 from goalx_backend.evaluation.bet_review import BetReviewView, review_views
-from goalx_backend.markets import LEG_MARKETS, LEG_SELECTIONS
+from goalx_backend.markets import (
+    LEG_MARKETS,
+    LEG_SELECTIONS,
+    max_parlay_legs_for_markets,
+)
 from goalx_backend.models import (
     PRICE_SOURCE_LIVE_BACKFILL,
     BetMode,
+    EvenTicketYuan,
     IsoTimestamp,
     LegInput,
-    MoneyCny,
 )
 
 router = APIRouter(tags=["bets"])
@@ -78,7 +82,7 @@ class BetCreate(BaseModel):
     """建注(建议或直接回录)输入。"""
 
     mode: BetMode
-    stake: MoneyCny
+    stake: EvenTicketYuan
     legs: list[LegPayload] = Field(min_length=1)
     strategy_version: str | None = None
     # 手工研究假设通道(票 04 三分类③):客户端价不被系统报价约束,
@@ -87,6 +91,15 @@ class BetCreate(BaseModel):
     # 客户端幂等键(票 06):同键重复提交不落双行(回带既有注);
     # 腿级单关=腿稳定键,串关=腿键有序拼接;不传=旧行为
     client_request_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("legs")
+    @classmethod
+    def _check_parlay_cap(cls, value: list[LegPayload]) -> list[LegPayload]:
+        if len(value) > 1:
+            cap = max_parlay_legs_for_markets(leg.market_code for leg in value)
+            if len(value) > cap:
+                raise ValueError(f"串关腿数 {len(value)} 超出玩法上限 {cap}")
+        return value
 
 
 class SlipCreate(BaseModel):
@@ -124,7 +137,7 @@ class PoolSlipCreate(BaseModel):
     pool_period_id: int | None = None
     market_code: Literal["pick9", "ttt14", "goals4"] = "pick9"
     note: str | None = None
-    stake_per_combination: MoneyCny = 2.0
+    stake_per_combination: EvenTicketYuan = 2.0
     # picks 上限（correctness F1）：存在性探测 IN 列表有界——>32766 去重 id
     # 超 SQLite 主机参数上限裸 500；64 覆盖 goals4 复式 4×8 极值
     picks: list[PoolPickPayload] = Field(min_length=1, max_length=64)
@@ -134,7 +147,7 @@ class PoolSlipPreviewRequest(BaseModel):
     """复式组合预览输入（票 01/10）：与创建同载荷减 mode/note/期次（只读）。"""
 
     market_code: Literal["pick9", "ttt14", "goals4"] = "pick9"
-    stake_per_combination: MoneyCny = 2.0
+    stake_per_combination: EvenTicketYuan = 2.0
     picks: list[PoolPickPayload] = Field(min_length=1, max_length=64)
 
 
@@ -182,6 +195,7 @@ class BetView(BaseModel):
     mode: str
     market_kind: str
     purchased: bool
+    decision_stage: str = "draft"
     stake: float
     actual_stake: float | None = None
     strategy_version: str | None = None
@@ -330,7 +344,7 @@ class StakeAdviceRequest(BaseModel):
     summary="建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 单注上限截断",
     response_model=StakeSuggestion,
 )
-async def stake_advice(payload: StakeAdviceRequest) -> StakeSuggestion:
+def stake_advice(payload: StakeAdviceRequest) -> StakeSuggestion:
     """
     只读注额建议（票 wb-06，不自动改单）。
 
@@ -369,6 +383,7 @@ def _bet_view(row: sqlite3.Row, review: BetReviewView | None = None) -> BetView:
         mode=str(row["mode"]),
         market_kind=str(row["market_kind"]),
         purchased=bool(row["purchased"]),
+        decision_stage=str(row["decision_stage"]),
         stake=float(row["stake"]),
         actual_stake=(
             float(row["actual_stake"]) if row["actual_stake"] is not None else None
@@ -543,7 +558,7 @@ def create_bet(payload: BetCreate, db: DbDep) -> BetView:
     summary="复盘列表(注级; 最新 100; 聚合口径走 /bets/summary)",
     response_model=list[BetView],
 )
-async def list_bets(
+def list_bets(
     db: DbDep, mode: BetMode | None = None, only_open: bool = False
 ) -> list[BetView]:
     """
@@ -635,7 +650,7 @@ def _mode_summary_view(face: summary.ModeSummary) -> BetsModeSummaryView:
     summary="注级全量聚合(两模式分列; totalPnl/命中率/日桶累计; 不随列表有界截断)",
     response_model=BetsSummaryView,
 )
-def get_bets_summary(db: DbDep) -> BetsSummaryView:
+def get_bets_summary(db: ReadOnlyDbDep) -> BetsSummaryView:
     """
     复盘经济账的服务端单源（iterate 票 10）。
 
@@ -750,7 +765,7 @@ def _slip_view(row: sqlite3.Row) -> SlipView:
     summary="票列表",
     response_model=list[SlipView],
 )
-async def list_slips(db: DbDep) -> list[SlipView]:
+def list_slips(db: ReadOnlyDbDep) -> list[SlipView]:
     """全部投注票及聚合（票 04 D11：最新 100——每行 6 个相关子查询）。"""
     return [_slip_view(row) for row in bt_store.list_slips(db, limit=100)]
 
@@ -991,7 +1006,7 @@ class PaperAccountView(BaseModel):
     summary="纸面账户 P&L 面（只读聚合）",
     response_model=PaperAccountView,
 )
-def paper_account(db: DbDep) -> PaperAccountView:
+def paper_account(db: ReadOnlyDbDep) -> PaperAccountView:
     """
     auto-paper 票 04：账户=初始 ¥1000+Σ已结算 P&L；待结算浮仓单列；
 

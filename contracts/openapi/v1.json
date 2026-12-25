@@ -2252,8 +2252,9 @@
         "properties": {
           "stake": {
             "type": "number",
+            "multipleOf": 2.0,
             "maximum": 1000000000.0,
-            "exclusiveMinimum": 0.0,
+            "minimum": 2.0,
             "title": "Stake"
           },
           "leg_odds": {
@@ -2771,8 +2772,9 @@
           },
           "stake": {
             "type": "number",
+            "multipleOf": 2.0,
             "maximum": 1000000000.0,
-            "exclusiveMinimum": 0.0,
+            "minimum": 2.0,
             "title": "Stake"
           },
           "legs": {
@@ -3014,6 +3016,11 @@
           "purchased": {
             "type": "boolean",
             "title": "Purchased"
+          },
+          "decision_stage": {
+            "type": "string",
+            "title": "Decision Stage",
+            "default": "draft"
           },
           "stake": {
             "type": "number",
@@ -6736,8 +6743,9 @@
           },
           "stake_per_combination": {
             "type": "number",
+            "multipleOf": 2.0,
             "maximum": 1000000000.0,
-            "exclusiveMinimum": 0.0,
+            "minimum": 2.0,
             "title": "Stake Per Combination",
             "default": 2.0
           },
@@ -6807,8 +6815,9 @@
           },
           "stake_per_combination": {
             "type": "number",
+            "multipleOf": 2.0,
             "maximum": 1000000000.0,
-            "exclusiveMinimum": 0.0,
+            "minimum": 2.0,
             "title": "Stake Per Combination",
             "default": 2.0
           },

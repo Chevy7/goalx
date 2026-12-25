@@ -10,7 +10,7 @@ import {
 } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
-import { useECharts } from "../components/charts/use-echarts";
+import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { StatusBadge } from "../components/status-badge";
@@ -178,11 +178,13 @@ export function cumulativePnlOption(
  * 容器必须随组件一起挂载（数据到位、点数 ≥2 才挂），否则 init 拿不到容器。
  */
 function CumulativeChart({ points }: { points: Array<{ label: string; value: number }> }) {
-	// 票 05 E17：option 引用稳定——useECharts 依赖 [option]，内联构造会
-	// 每渲染 setOption(notMerge) 重置交互态（30s tick 掐 tooltip）
-	const fg = cssVar("--chart-1", "#2563eb");
-	const muted = cssVar("--muted-foreground", "#6b7280");
-	const option = useMemo(() => cumulativePnlOption(points, fg, muted), [points, fg, muted]);
+	// 票 05 E17：option 引用稳定；W0-3 Bug 5：订阅主题切换实时重读 CSS token
+	const theme = useThemeSnapshot();
+	const option = useMemo(() => {
+		const fg = cssVar("--chart-1", theme === "dark" ? "#60a5fa" : "#2563eb");
+		const muted = cssVar("--muted-foreground", theme === "dark" ? "#9ca3af" : "#6b7280");
+		return cumulativePnlOption(points, fg, muted);
+	}, [points, theme]);
 	const ref = useECharts(option);
 	return (
 		<div ref={ref} data-testid="history-chart" role="img" aria-label="盈亏累计曲线（0 基准）" className="h-64 w-full" />

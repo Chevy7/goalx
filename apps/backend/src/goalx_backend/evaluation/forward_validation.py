@@ -90,6 +90,41 @@ def _ftr(home_goals: int, away_goals: int) -> str:
     return "D" if home_goals == away_goals else "A"
 
 
+def collect_replay_requests(
+    conn: sqlite3.Connection,
+    tracks: tuple[str, ...] = ("ml",),
+) -> list[tuple[str, str]]:
+    """
+    收集指定轨道冻结赛前样本的 (sid, issued_at) 重放请求（纯 SQLite，零 DuckDB 锁）。
+
+    供 API 组合根在打开 ``corpus_duckdb.reader()`` **之前** 预扫描磁盘 Bronze，
+    确保扫描期间不持有任何 DuckDB reader 锁（W0-3 Bug 3）。
+    """
+    seen: dict[tuple[str, str], None] = {}
+    settled = rs_store.settled_jingcai_fixtures(conn)
+    for track in tracks:
+        forecasts_by_fixture: dict[int, list[sqlite3.Row]] = {}
+        for forecast in forecasts_for_track(conn, track):
+            forecasts_by_fixture.setdefault(int(forecast["fixture_id"]), []).append(
+                forecast
+            )
+        for row in settled:
+            fixture_id = int(row["fixture_id"])
+            kickoff = str(row["kickoff_utc"])
+            pre = [
+                f
+                for f in forecasts_by_fixture.get(fixture_id, [])
+                if _issued_pre_kickoff(str(f["issued_at"]), kickoff)
+            ]
+            if not pre:
+                continue
+            issued = str(pre[-1]["issued_at"])
+            identity = mapping.srct_identity(conn, fixture_id, as_of=issued)
+            if identity.sid is not None:
+                seen[(identity.sid, issued)] = None
+    return list(seen)
+
+
 def _corpus_replay_pairs(
     conn: sqlite3.Connection,
     frozen_by_fixture: dict[int, sqlite3.Row],

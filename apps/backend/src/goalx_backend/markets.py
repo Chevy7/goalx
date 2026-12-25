@@ -2,6 +2,43 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
+# 竞彩单注基础票面金额与分玩法串关上限 / 单票赔付封顶（W0-3 Bug 4）
+BASE_TICKET_YUAN = 2
+MARKET_MAX_PARLAY_LEGS: dict[str, int] = {
+    "crs": 4,
+    "ttg": 6,
+    "hafu": 6,
+    "had": 8,
+    "hhad": 8,
+}
+
+
+def max_parlay_legs_for_markets(markets: Iterable[str]) -> int:
+    """组合串关最高腿数 = 票内各玩法上限的最小值（crs≤4, ttg/hafu≤6, had/hhad≤8）。"""
+    caps = [MARKET_MAX_PARLAY_LEGS.get(m, 8) for m in markets]
+    return min(caps) if caps else 8
+
+
+def single_ticket_payout_cap(n_live_legs: int) -> int | None:
+    """
+    竞彩单注（¥2 基础票面）赔付封顶（官方规则，W0-3 Bug 4）：
+
+    - 2–3 场过关：¥200,000
+    - 4–5 场过关：¥500,000
+    - 6 场及以上过关：¥1,000,000
+    - 单关（≤1 场有效）：无过关单注封顶（返回 None）
+    """
+    if n_live_legs <= 1:
+        return None
+    if n_live_legs <= 3:  # noqa: PLR2004
+        return 200_000
+    if n_live_legs <= 5:  # noqa: PLR2004
+        return 500_000
+    return 1_000_000
+
+
 # 竞彩比分（crs/goals4）精确比分集合（28 个，取自官方网关实际盘口）——
 # 不在集合内的高比分落入「其他」档。
 CRS_AWAY_RANGE: tuple[tuple[int, int], ...] = (

@@ -70,6 +70,7 @@ function makeBet(overrides: Partial<Bet> & { id: number }): Bet {
 		mode: "paper",
 		market_kind: "fixed",
 		purchased: false,
+		decision_stage: "draft",
 		stake: 10,
 		actual_stake: null,
 		strategy_version: null,

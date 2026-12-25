@@ -128,7 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
         },
     )
-    async def readiness_check() -> dict[str, str]:
+    def readiness_check() -> dict[str, str]:
         """
         Report whether the service can accept traffic（票 10④）。
 

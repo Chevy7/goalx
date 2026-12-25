@@ -86,6 +86,11 @@ from goalx_backend.data.leagues import (
     ERA_TRAJECTORY_SEASON,
 )
 from goalx_backend.data.results import UNDERSTAT_LEAGUES
+from goalx_backend.data.sale_clock import (
+    INPLAY_LEAD_MS,
+    SALE_DAY_CLOSE,
+    SALE_DAY_OPEN,
+)
 from goalx_backend.data.silver import (
     dataset_digest,
     write_dataset_meta,
@@ -205,6 +210,13 @@ _SCHEMA = pa.schema(
         _f64("close1x2_cons_h"),
         _f64("close1x2_cons_d"),
         _f64("close1x2_cons_a"),
+        # W0-3 Bug 4：竞彩停售锚（SaleStop ≤ 22:00 CST）决策时点欧赔切片
+        _f64("salestop1x2_h"),
+        _f64("salestop1x2_d"),
+        _f64("salestop1x2_a"),
+        _f64("salestop1x2_cons_h"),
+        _f64("salestop1x2_cons_d"),
+        _f64("salestop1x2_cons_a"),
         # 临场切片（1x2 锚 + AH 锚轨迹，开球前 1h/24h 时点报价）
         _f64("q1h1x2_h"),
         _f64("q1h1x2_d"),
@@ -329,6 +341,8 @@ class _CloseAcc:
         self.entry: dict[str, Any] = {}
         self._sums = [0.0, 0.0, 0.0]
         self._books = 0
+        self._stop_sums = [0.0, 0.0, 0.0]
+        self._stop_books = 0
         self.pit_ms: int | None = None
         self.coverage_books: set[str] = set()
 
@@ -349,14 +363,32 @@ class _CloseAcc:
             self._books += 1
             self.coverage_books.add(book)
 
+    def add_salestop(self, book: str, stop_q: dict[str, Any]) -> None:
+        """一书的 SaleStop（≤22:00 CST）快照：锚原值 + 逐书 Shin 共识累加。"""
+        if book == E1X2_ANCHOR:
+            self.entry["salestop1x2_h"] = stop_q["h"]
+            self.entry["salestop1x2_d"] = stop_q["d"]
+            self.entry["salestop1x2_a"] = stop_q["a"]
+        odds3 = (stop_q["h"], stop_q["d"], stop_q["a"])
+        if all(o is not None and o > 1.0 for o in odds3):
+            probs = shin_implied(odds3)
+            for i in range(3):
+                self._stop_sums[i] += probs[i]
+            self._stop_books += 1
+
     def finalize(self) -> tuple[dict[str, Any], int]:
-        """组末落账：补书数/共识均值/pit；返回 (特征条目, 贡献书数)。"""
+        """组末落账：补书数/共识均值/SaleStop 共识/pit；返回 (特征条目, 贡献书数)。"""
         if self._books:
             n = self._books
             self.entry["close1x2_books"] = n
             self.entry["close1x2_cons_h"] = self._sums[0] / n
             self.entry["close1x2_cons_d"] = self._sums[1] / n
             self.entry["close1x2_cons_a"] = self._sums[2] / n
+        if self._stop_books:
+            ns = self._stop_books
+            self.entry["salestop1x2_cons_h"] = self._stop_sums[0] / ns
+            self.entry["salestop1x2_cons_d"] = self._stop_sums[1] / ns
+            self.entry["salestop1x2_cons_a"] = self._stop_sums[2] / ns
         if self.pit_ms is not None:
             self.entry["pit_ms"] = self.pit_ms
         return self.entry, self._books
@@ -373,13 +405,15 @@ def _stream_close_groups(
         batch = cur.fetchmany(_CLOSE_BATCH_ROWS)
         if not batch:
             break
-        for sid, book, season, close_q in batch:
+        for sid, book, season, close_q, stop_q in batch:
             if acc is None or sid != sid_cur:
                 if acc is not None:
                     absorb(sid_cur, season_cur, acc)
                 sid_cur, season_cur, acc = sid, season, _CloseAcc()
             if close_q is not None:  # None=该书零资格行（占位行，不入收盘面）
                 acc.add(book, close_q)
+            if stop_q is not None:
+                acc.add_salestop(book, stop_q)
     if acc is not None:
         absorb(sid_cur, season_cur, acc)
 
@@ -420,13 +454,24 @@ def _trajectory_close(
                    ) FILTER (WHERE epoch_ms(e.published_at)
                                  <= kickoffs.kickoff_ms
                                  AND NOT {far}) AS close_q,
+                   arg_max(
+                       struct_pack(
+                           h := e.odds_home, d := e.odds_draw, a := e.odds_away,
+                           t := epoch_ms(e.published_at)
+                       ),
+                       struct_pack(
+                           t := epoch_ms(e.published_at), o := e.source_order
+                       )
+                   ) FILTER (WHERE epoch_ms(e.published_at)
+                                 <= kickoffs.sale_stop_ms
+                                 AND NOT {far}) AS stop_q,
                    any_value(kickoffs.season) AS season
             FROM odds_change_event e
             JOIN kickoffs ON kickoffs.sid = e.sid
             WHERE e.market = '1x2'
             GROUP BY e.sid, e.bookmaker_id
         )
-        SELECT sid, bookmaker_id, season, close_q
+        SELECT sid, bookmaker_id, season, close_q, stop_q
         FROM per_book
         ORDER BY sid, bookmaker_id
         """  # noqa: S608 表名/列名全字面量；锚 id=模块常量
@@ -460,15 +505,35 @@ def _trajectory_close(
 
 
 def _kickoffs_cte() -> str:
-    """全量场次 kickoff CTE（切片与收盘都不限时代；season 供收盘覆盖率）。"""
-    return """
+    """全量场次 kickoff + sale_stop_ms CTE（单一真相源=data.sale_clock）。"""
+    open_min = SALE_DAY_OPEN.hour * 60 + SALE_DAY_OPEN.minute
+    close_hour = SALE_DAY_CLOSE.hour
+    return f"""
         kickoffs AS (
             SELECT sid, season,
-                   epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai') AS kickoff_ms
+                   epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai') AS kickoff_ms,
+                   CASE
+                       WHEN EXTRACT(HOUR FROM kickoff) * 60
+                            + EXTRACT(MINUTE FROM kickoff) >= {open_min}
+                       THEN LEAST(
+                           epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai')
+                               - {INPLAY_LEAD_MS},
+                           epoch_ms((DATE_TRUNC('day', kickoff)
+                                     + INTERVAL '{close_hour} hours')
+                                    AT TIME ZONE 'Asia/Shanghai')
+                       )
+                       ELSE LEAST(
+                           epoch_ms(kickoff AT TIME ZONE 'Asia/Shanghai')
+                               - {INPLAY_LEAD_MS},
+                           epoch_ms((DATE_TRUNC('day', kickoff) - INTERVAL '1 day'
+                                     + INTERVAL '{close_hour} hours')
+                                    AT TIME ZONE 'Asia/Shanghai')
+                       )
+                   END AS sale_stop_ms
             FROM fixture_universe
             WHERE kickoff IS NOT NULL
         )
-    """
+    """  # noqa: S608 — 常量源自 data.sale_clock 模块
 
 
 def _note_far_rows(con: DuckCon, scope: str, *, where: str) -> None:
@@ -512,7 +577,7 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
                                    v3 := e.odds_away, t := epoch_ms(e.published_at)),
                        struct_pack(t := epoch_ms(e.published_at), o := e.source_order))
                    FILTER (WHERE epoch_ms(e.published_at)
-                               <= kickoffs.kickoff_ms - {SLICE_1H_MS}) AS q1h,
+                               <= kickoffs.sale_stop_ms - {SLICE_1H_MS}) AS q1h,
                arg_max(struct_pack(v1 := e.odds_home, v2 := e.odds_draw,
                                    v3 := e.odds_away, t := epoch_ms(e.published_at)),
                        struct_pack(t := epoch_ms(e.published_at), o := e.source_order))

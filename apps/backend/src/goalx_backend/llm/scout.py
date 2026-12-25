@@ -46,6 +46,7 @@ _JSON_RE = re.compile(r"\{[^{}]*\}")
 # scout_fixture 结果状态
 INSERTED = "inserted"
 KNOWN = "known"  # 同内容已存在（幂等吸收）
+NO_INTEL = "no_intel"  # 无已存证情报（零外呼，不装懂）
 PARSE_FAILED = "parse_failed"
 
 
@@ -56,6 +57,7 @@ class ScoutStats:
     targets: int = 0
     inserted: int = 0
     skipped_known: int = 0
+    skipped_no_intel: int = 0
     parse_failed: int = 0
     call_failed: int = 0
 
@@ -149,41 +151,44 @@ def scout_fixture(
     一场 → GLM 三项概率 → forecasts(track='llm')。
 
     返回 (状态, 新行 id)：inserted / known（同内容幂等吸收）/
-    parse_failed（模型输出不可解析，零行——宁缺毋假）。
+    no_intel（零已存证情报，零 LLM 外呼不落行）/ parse_failed（输出不可解析）。
     """
     info = fx_store.fixture_team_info(conn, fixture_id)
     if info is None:
         return PARSE_FAILED, None
     moment = now or utc_now_iso()
     intels = intel_for_fixture(conn, fixture_id, as_of=moment)
-    payload: dict[str, object] | None = None
-    with atomic(conn):
-        result = glm_chat(
-            conn,
-            settings,
-            ModelTier.SCOUT,
-            _build_messages(info, intels),
-            purpose=purpose,
-            max_tokens=_MAX_TOKENS,
-            temperature=_TEMPERATURE,
+    if not intels:
+        # Bug 5：无存证情报严禁外呼 LLM 强猜，零成本返回 no_intel
+        return NO_INTEL, None
+    # 网络调用放在 SQLite 写事务外（遵循单机短写事务纪律）
+    result = glm_chat(
+        conn,
+        settings,
+        ModelTier.SCOUT,
+        _build_messages(info, intels),
+        purpose=purpose,
+        max_tokens=_MAX_TOKENS,
+        temperature=_TEMPERATURE,
+    )
+    parsed = parse_probs(result.content)
+    if parsed is None:
+        logger.warning(
+            "scout 输出不可解析 fixture={}: {}", fixture_id, result.content[:80]
         )
-        parsed = parse_probs(result.content)
-        if parsed is None:
-            logger.warning(
-                "scout 输出不可解析 fixture={}: {}", fixture_id, result.content[:80]
-            )
-            return PARSE_FAILED, None
-        h, d, a, rationale = parsed
-        payload = {
-            "h": h,
-            "d": d,
-            "a": a,
-            "rationale": rationale,
-            "model": result.model,
-            "intel_count": len(intels),
-            "intel_ids": [int(r["id"]) for r in intels],
-            "kickoff_utc": str(info["kickoff_utc"]),
-        }
+        return PARSE_FAILED, None
+    h, d, a, rationale = parsed
+    payload: dict[str, object] = {
+        "h": h,
+        "d": d,
+        "a": a,
+        "rationale": rationale,
+        "model": result.model,
+        "intel_count": len(intels),
+        "intel_ids": [int(r["id"]) for r in intels],
+        "kickoff_utc": str(info["kickoff_utc"]),
+    }
+    with atomic(conn):
         row_id = insert_forecast(
             conn,
             fixture_id=fixture_id,
@@ -253,6 +258,8 @@ def scout_sweep(
             stats.inserted += 1
         elif status == KNOWN:
             stats.skipped_known += 1
+        elif status == NO_INTEL:
+            stats.skipped_no_intel += 1
         else:
             stats.parse_failed += 1
     return stats
@@ -264,6 +271,7 @@ def scout_stats_dict(stats: ScoutStats) -> dict[str, object]:
         "targets": stats.targets,
         "inserted": stats.inserted,
         "skipped_known": stats.skipped_known,
+        "skipped_no_intel": stats.skipped_no_intel,
         "parse_failed": stats.parse_failed,
         "call_failed": stats.call_failed,
     }

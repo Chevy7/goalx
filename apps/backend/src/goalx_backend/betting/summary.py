@@ -112,8 +112,8 @@ def bets_summary(conn: sqlite3.Connection) -> list[ModeSummary]:
     accs = {mode.value: _ModeAcc(mode=mode.value) for mode in BetMode}
     rows = conn.execute(
         """
-        SELECT mode, purchased, status, settled_at, profit, stake, actual_stake,
-               snap_ev_consensus, snap_ev_model
+        SELECT mode, purchased, decision_stage, status, settled_at, profit, stake,
+               actual_stake, snap_ev_consensus, snap_ev_model
         FROM bets
         """
     ).fetchall()
@@ -124,7 +124,11 @@ def bets_summary(conn: sqlite3.Connection) -> list[ModeSummary]:
         acc.bets_n += 1
         if row["status"] == "open":
             acc.open_n += 1
-        if row["purchased"] and row["settled_at"]:
+        committed = bool(row["purchased"]) or str(row["decision_stage"]) in (
+            "locked_paper",
+            "purchased_live",
+        )
+        if committed and row["settled_at"]:
             acc.stake_settled += float(
                 row["actual_stake"] if row["actual_stake"] is not None else row["stake"]
             )

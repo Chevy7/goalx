@@ -57,15 +57,16 @@ def test_fit_xg_dc_recovers_strength_ordering_and_level() -> None:
     artifact = fit_xg_dc(rows, competition="TEST", as_of=day)
     assert artifact.rho == 0.0
     assert set(artifact.teams) == set(truth_attack)
-    # λ 量级恢复（A 主场 vs C：真实 λ≈exp(0.25+0.35-0.15)≈1.82）
+    # λ 量级恢复（A 主场 vs C：真实 λ_h = exp(0.25 + att[A] + def[C]) ≈ 2.12）
     lam_h, lam_a = artifact.lambdas("A", "C")
-    assert lam_h == pytest.approx(1.82, abs=0.35)
-    assert lam_a == pytest.approx(math.exp(-0.15 - 0.20), abs=0.25)
+    assert lam_h == pytest.approx(math.exp(0.25 + 0.35 + 0.15), abs=0.35)
+    assert lam_a == pytest.approx(math.exp(-0.15 - 0.30), abs=0.25)
     # 攻防排序恢复：A 攻最强、D 攻最弱
     attacks = {t: p["attack"] for t, p in artifact.teams.items()}
+    defences = {t: p["defence"] for t, p in artifact.teams.items()}
     assert attacks["A"] > attacks["B"] > attacks["C"] > attacks["D"]
-    # 参数化约束闭合
-    assert sum(attacks.values()) == pytest.approx(0.0, abs=1e-8)
+    # 双侧均分吸收基准截距 gamma/2：sum(attacks) == sum(defences)
+    assert sum(attacks.values()) == pytest.approx(sum(defences.values()), abs=1e-8)
 
 
 def test_fit_xg_dc_raises_on_insufficient_rows() -> None:

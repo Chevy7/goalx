@@ -21,9 +21,12 @@ export function resolveTheme(): Theme {
 	return "light";
 }
 
-/** 应用主题到 <html>：.dark class 驱动 globals.css 的 @custom-variant dark。 */
+export const THEME_CHANGE_EVENT = "goalx-theme-change";
+
+/** 应用主题到 <html>：.dark class 驱动 globals.css 的 @custom-variant dark，并通知图表等订阅者实时重绘。 */
 export function applyTheme(theme: Theme): void {
 	document.documentElement.classList.toggle("dark", theme === "dark");
+	window.dispatchEvent(new CustomEvent<Theme>(THEME_CHANGE_EVENT, { detail: theme }));
 }
 
 /** 持久化选择；写入失败时静默降级为会话内生效。 */

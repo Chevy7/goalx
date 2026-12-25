@@ -10,12 +10,12 @@ import {
 } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
-import { useECharts } from "../components/charts/use-echarts";
+import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
 import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { bankrollKey, costsKey } from "../lib/query-keys";
-import { beijingBusinessDate, cssVar, errorText, shortTime, TABULAR_NUMS } from "../lib/ui";
+import { beijingBusinessDate, cssVar, errorText, parseShanghaiDateTimeLocal, shortTime, TABULAR_NUMS } from "../lib/ui";
 
 /**
  * 票 20：资金页重设计落地（票 09 定稿 = 唯一事实源）。
@@ -104,10 +104,13 @@ export function balanceCurveOption(points: BalancePoint[], lineColor: string, ax
  * 跑一次（deps=[]），容器必须随组件一起挂载——点数 ≥2 才挂，否则 init 拿不到容器。
  */
 function BalanceChart({ points }: { points: BalancePoint[] }) {
-	// 票 05 E17：option 引用稳定（同 history-page 的 CumulativeChart——useECharts 依赖 [option]）
-	const fg = cssVar("--chart-1", "#2563eb");
-	const muted = cssVar("--muted-foreground", "#6b7280");
-	const option = useMemo(() => balanceCurveOption(points, fg, muted), [points, fg, muted]);
+	// 票 05 E17：option 引用稳定；W0-3 Bug 5：订阅主题切换实时重读 CSS token
+	const theme = useThemeSnapshot();
+	const option = useMemo(() => {
+		const fg = cssVar("--chart-1", theme === "dark" ? "#60a5fa" : "#2563eb");
+		const muted = cssVar("--muted-foreground", theme === "dark" ? "#9ca3af" : "#6b7280");
+		return balanceCurveOption(points, fg, muted);
+	}, [points, theme]);
 	const ref = useECharts(option);
 	return (
 		<div ref={ref} data-testid="balance-curve" role="img" aria-label="近 30 天余额迷你曲线" className="h-32 w-full" />
@@ -162,10 +165,10 @@ function DepositForm({ onSuccess, onCancel }: DepositFormProps) {
 		}
 		setProblem(null);
 		const rawDate = occurredAt.trim();
-		const parsed = rawDate === "" ? null : new Date(rawDate);
+		const parsed = parseShanghaiDateTimeLocal(rawDate);
 		deposit.mutate({
 			amount_cny: amountValue,
-			occurred_at: parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : null,
+			occurred_at: parsed ? parsed.toISOString() : null,
 			note: note.trim() === "" ? null : note.trim(),
 		});
 	}

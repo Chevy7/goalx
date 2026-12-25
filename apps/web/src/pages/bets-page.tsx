@@ -42,6 +42,7 @@ import {
 	legText,
 	localTime,
 	openBetFixtureIds,
+	parseShanghaiDateTimeLocal,
 	pnlClass,
 	SELECTION_LABELS,
 	shortTime,
@@ -348,12 +349,12 @@ export function BetsPage() {
 			return raw === undefined || raw === "" ? [] : [{ fixture_id: leg.fixture_id, odds: Number(raw) }];
 		});
 		const rawPlaced = actualForm.placedAt.trim();
-		const parsed = rawPlaced === "" ? null : new Date(rawPlaced);
+		const parsed = parseShanghaiDateTimeLocal(rawPlaced);
 		recordLive.mutate({
 			betId: actualBet.id,
 			stake: actualStakeValue,
 			legOdds,
-			placedAt: parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : null,
+			placedAt: parsed ? parsed.toISOString() : null,
 		});
 	}
 

@@ -49,6 +49,39 @@ _DECADE_SQL = """
            CAST(kickoff AS VARCHAR), xg_home, xg_away,
            fd_shots_home, fd_shots_away, fd_sot_home, fd_sot_away,
            elo_home_pre, elo_away_pre,
+           psh_home, psh_draw, psh_away,
+           salestop1x2_h, salestop1x2_d, salestop1x2_a,
+           salestop1x2_cons_h, salestop1x2_cons_d, salestop1x2_cons_a,
+           version
+    FROM match_features
+    WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+      AND admin_excluded = false
+      AND league IN (SELECT unnest(?))
+      AND (? IS NULL OR CAST(kickoff AS DATE) <= ?)
+    ORDER BY league, day, sid
+"""
+
+# 兼容旧 Gold parquet（未含 salestop1x2_* 列；缺失列补 NULL 保持元组同长）
+_DECADE_SQL_LEGACY = """
+    SELECT sid, league,
+           strftime(CAST(kickoff AS DATE), '%Y-%m-%d') AS day,
+           season, home, away, home_goals, away_goals, era,
+           psc_home, psc_draw, psc_away,
+           avgc_home, avgc_draw, avgc_away,
+           close1x2_h, close1x2_d, close1x2_a,
+           close1x2_cons_h, close1x2_cons_d, close1x2_cons_a,
+           ou_close_line_med, ou_close_over_water_med, ou_close_under_water_med,
+           ah_line_drift, ou_line_drift,
+           ah_n_pre,
+           ah_close_home_water_med,
+           q1h1x2_h, q1h1x2_d, q1h1x2_a,
+           q24h1x2_h, q24h1x2_d, q24h1x2_a,
+           CAST(kickoff AS VARCHAR), xg_home, xg_away,
+           fd_shots_home, fd_shots_away, fd_sot_home, fd_sot_away,
+           elo_home_pre, elo_away_pre,
+           psh_home, psh_draw, psh_away,
+           CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE),
+           CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE),
            version
     FROM match_features
     WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
@@ -99,7 +132,11 @@ def fetch_decade_rows(
         except ValueError as exc:
             raise ValueError(f"end={end!r} 非法：须零填充 YYYY-MM-DD") from exc
     try:
-        rows = duck_con.execute(_DECADE_SQL, [leagues, end, end]).fetchall()
+        col_names = {
+            str(r[0]) for r in duck_con.execute("DESCRIBE match_features").fetchall()
+        }
+        sql = _DECADE_SQL if "salestop1x2_h" in col_names else _DECADE_SQL_LEGACY
+        rows = duck_con.execute(sql, [leagues, end, end]).fetchall()
     except (duckdb.CatalogException, duckdb.IOException) as exc:
         logger.warning("match_features 视图不可用（先跑 gold-build + 建桥）: {}", exc)
         return [], None, "missing", 0

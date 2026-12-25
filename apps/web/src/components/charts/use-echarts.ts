@@ -3,8 +3,37 @@
  * 测试约定：jsdom 无 canvas，单测 `vi.mock` 本模块依赖的 `echarts/core`；
  * 数据 → option 的映射写成纯函数直接断言，渲染交给 Playwright e2e。
  */
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useSyncExternalStore } from "react";
+import { THEME_CHANGE_EVENT, type Theme } from "../../lib/theme";
 import { type ECharts, type EChartsOption, echarts } from "./echarts";
+
+function readDomTheme(): Theme {
+	if (typeof document === "undefined") {
+		return "light";
+	}
+	return document.documentElement.classList.contains("dark") ||
+		document.documentElement.getAttribute("data-theme") === "dark"
+		? "dark"
+		: "light";
+}
+
+function subscribeTheme(onChange: () => void): () => void {
+	window.addEventListener(THEME_CHANGE_EVENT, onChange);
+	const observer = new MutationObserver(onChange);
+	observer.observe(document.documentElement, {
+		attributes: true,
+		attributeFilter: ["class", "data-theme"],
+	});
+	return () => {
+		window.removeEventListener(THEME_CHANGE_EVENT, onChange);
+		observer.disconnect();
+	};
+}
+
+/** 订阅实时主题切换（W0-3 Bug 5）：供图表 useMemo 在浅/暗切换时重算 CSS 变量颜色。 */
+export function useThemeSnapshot(): Theme {
+	return useSyncExternalStore(subscribeTheme, readDomTheme, () => "light");
+}
 
 export function useECharts(option: EChartsOption): RefObject<HTMLDivElement | null> {
 	const containerRef = useRef<HTMLDivElement>(null);

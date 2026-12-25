@@ -449,6 +449,22 @@ def pool_state_for_period(
     ).fetchone()
 
 
+def pool_period_with_state(
+    conn: sqlite3.Connection, pool_period_id: int
+) -> sqlite3.Row | None:
+    """一期元数据 + 最新奖池开奖状态（结算编排读口，SQL 归 data 域）。"""
+    return conn.execute(
+        """
+        SELECT p.id, p.market_code, p.period_no, p.sales_deadline,
+               s.sales_amount, s.rollover_in, s.prize_tiers, s.published_at
+        FROM pool_periods p
+        LEFT JOIN pool_states s ON s.pool_period_id = p.id
+        WHERE p.id = ?
+        """,
+        (pool_period_id,),
+    ).fetchone()
+
+
 def settled_state_rows(
     conn: sqlite3.Connection,
     *,

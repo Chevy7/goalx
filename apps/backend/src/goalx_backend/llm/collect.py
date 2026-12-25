@@ -22,7 +22,10 @@ from goalx_backend.data import pool as pool_store
 from goalx_backend.data.ingest import fdhist
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.llm.store import IntelDraft, insert_intel_observation
-from goalx_backend.modelling.team_align import odds_api_aliases_for_team
+from goalx_backend.modelling.team_align import (
+    match_model_team,
+    ordered_english_aliases_for_team,
+)
 
 # 竞彩 sport key → football-data 联赛码（六联赛，票 26 冻结范围）
 _SPORT_KEY_TO_FD = {
@@ -78,13 +81,14 @@ def _h2h_line(row: sqlite3.Row) -> str:
 def _hist_name_for(
     conn: sqlite3.Connection, team_id: int, team_name: str, fd_competition: str
 ) -> str | None:
-    """球队 → hist 队名：odds_api 英文别名与 fd 队名集求交（无命中 None）。"""
-    candidates = {team_name, *odds_api_aliases_for_team(conn, team_id)}
-    known = set(fdhist.hist_team_names(conn, fd_competition))
+    """球队 → hist 队名：优先 manual / srct_en 别名并经 NameIndex 归一匹配。"""
+    candidates = [team_name, *ordered_english_aliases_for_team(conn, team_id)]
+    known = fdhist.hist_team_names(conn, fd_competition)
+    known_set = set(known)
     for name in candidates:
-        if name in known:
+        if name in known_set:
             return name
-    return None
+    return match_model_team(known, candidates)
 
 
 def collect_fdhist_intel(

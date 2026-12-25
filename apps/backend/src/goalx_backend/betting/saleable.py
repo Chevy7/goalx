@@ -40,6 +40,7 @@ from goalx_backend.betting import tax
 from goalx_backend.data.jc_calculator import POOL_STATUS_SELLING
 from goalx_backend.data.jc_menu import AnchorMenu, MarketMenu
 from goalx_backend.data.quote_evidence import DEFAULT_FRESHNESS_SECONDS
+from goalx_backend.markets import MARKET_MAX_PARLAY_LEGS
 
 type Eligibility = Literal["saleable", "known_unsaleable", "unknown"]
 
@@ -423,10 +424,13 @@ def _parlay_formula_problems(
     market = menu.market(leg.market_code) if menu is not None else None
     if market is None or market.parlay_eligible is False:
         return ()  # 已明确不许过关的腿，公式无从适用
+    physical_cap = MARKET_MAX_PARLAY_LEGS.get(leg.market_code, 8)
+    if leg_count > physical_cap:
+        return (PARLAY_FORMULA_NOT_ALLOWED,)
     limit = parlay_max_legs(menu.parlay_formulas, leg.market_code) if menu else None
     if limit is None:
         return (PARLAY_FORMULA_UNKNOWN,)
-    if leg_count > limit:
+    if leg_count > min(limit, physical_cap):
         return (PARLAY_FORMULA_NOT_ALLOWED,)
     return ()
 

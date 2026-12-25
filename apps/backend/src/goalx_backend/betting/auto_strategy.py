@@ -65,7 +65,12 @@ from goalx_backend.modelling.forecast import (
     latest_forecast_asof,
 )
 from goalx_backend.modelling.score_matrix import ScoreMatrix
-from goalx_backend.models import PRICE_SOURCE_SYSTEM_PAPER, BetMode, LegInput
+from goalx_backend.models import (
+    PRICE_SOURCE_SYSTEM_PAPER,
+    BetMode,
+    DecisionStage,
+    LegInput,
+)
 
 #: 已退役引擎的策略标识（2026-11-11 人裁；v2 唯一现役）：保留供史行
 #: 读面（account 台账/晨检 pulse）与结算/CLV 兼容范围引用——不再有
@@ -310,6 +315,7 @@ def place_single(  # noqa: PLR0913 - 引擎内单关落注，参数即通道
             reads=reads,
             strategy_version=strategy_version,
             edge_source=edge_source,
+            placed_at=run_iso,
         )
         else "rejected"
     )
@@ -369,7 +375,7 @@ def _verified_leg(
     )
 
 
-def _place(
+def _place(  # noqa: PLR0913 - 内部落注透传参数
     conn: sqlite3.Connection,
     legs: list[LegInput],
     *,
@@ -378,6 +384,7 @@ def _place(
     reads: QuoteReads | None,
     strategy_version: str,
     edge_source: str | None = None,
+    placed_at: str | None = None,
 ) -> bool:
     """经 create 闸门落一注；闸门拒绝（资格/价）返回 False 由调用方留痕。"""
     try:
@@ -397,7 +404,12 @@ def _place(
         # 了纯 ttg/crs 注。与预筛同源，前向生效（历史注不追溯改判）。
         validate_selections(conn, legs, reads=reads)
         create_bet_with_legs(
-            conn, draft, reads=reads, price_source=PRICE_SOURCE_SYSTEM_PAPER
+            conn,
+            draft,
+            reads=reads,
+            price_source=PRICE_SOURCE_SYSTEM_PAPER,
+            decision_stage=DecisionStage.LOCKED_PAPER,
+            placed_at=placed_at,
         )
         return True
     except IntentConflictError:

@@ -4161,7 +4161,10 @@ def _bet_day(bet: sqlite3.Row) -> str | None:
     时刻取 ``placed_at``（缺则 ``created_at``）。坏值不炸整份只读审计——由调用方
     把这一注点名成无法归期。
     """
-    if not bet["purchased"]:
+    if not bet["purchased"] and str(bet["decision_stage"]) not in (
+        "locked_paper",
+        "purchased_live",
+    ):
         return ""
     try:
         moment = datetime.fromisoformat(str(bet["placed_at"] or bet["created_at"]))

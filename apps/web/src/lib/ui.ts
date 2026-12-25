@@ -26,6 +26,31 @@ export function beijingBusinessDate(now: number): string {
 	return new Date(now + 8 * 3_600_000).toISOString().slice(0, 10);
 }
 
+const EXPLICIT_TZ_RE = /(?:Z|z|[+-]\d{2}:\d{2})$/;
+const NAIVE_DT_RE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?$/;
+
+/**
+ * 解析 `<input type="datetime-local">` 值为 `Asia/Shanghai` (+08:00) 时间戳（W0-3 Bug 5）。
+ * 若输入已含显式时区后缀（Z / ±HH:MM）则按原时区解析；空串或畸形串返回 null。
+ */
+export function parseShanghaiDateTimeLocal(raw: string): Date | null {
+	const trimmed = raw.trim();
+	if (trimmed === "") {
+		return null;
+	}
+	let normalized = trimmed;
+	if (!EXPLICIT_TZ_RE.test(trimmed)) {
+		const match = NAIVE_DT_RE.exec(trimmed);
+		if (!match) {
+			return null;
+		}
+		const seconds = match[3] ?? "00";
+		normalized = `${match[1]}T${match[2]}:${seconds}+08:00`;
+	}
+	const parsed = new Date(normalized);
+	return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function addDays(isoDate: string, days: number): string {
 	const date = new Date(`${isoDate}T00:00:00Z`);
 	date.setUTCDate(date.getUTCDate() + days);

@@ -62,9 +62,11 @@ class StakeSuggestion(BaseModel):
     reason: str
 
 
-def _round_cny(value: float) -> float:
-    """按分取整（与组合引擎 flat 档同精度，两处数字可对账）。"""
-    return round(value * 100) / 100
+def _floor_even_yuan(value: float) -> float:
+    """向下取整到 ¥2 的整数倍（不足 ¥2 返回 0.0）。"""
+    if not math.isfinite(value) or value < MIN_STAKE_CNY:
+        return 0.0
+    return float((math.floor(value) // 2) * 2)
 
 
 def _pct(value: float) -> str:
@@ -120,12 +122,12 @@ def _flat_stake(bankroll: float) -> StakeSuggestion:
             tier=StakeTier.FLAT,
             reason=(
                 "纸面期一律 flat（红线）：资金池未入金——暂按竞彩最低注"
-                f" ¥{_round_cny(MIN_STAKE_CNY):.0f} 建议，入金后按 bankroll 1–5% 校准"
+                f" ¥{MIN_STAKE_CNY:.0f} 建议，入金后按 bankroll 1–5% 校准"
             ),
         )
     upper = bankroll * MAX_BET_FRACTION
     target = min(max(bankroll * FLAT_FRACTION, bankroll * MIN_BET_FRACTION), upper)
-    stake = _round_cny(max(target, MIN_STAKE_CNY))
+    stake = max(_floor_even_yuan(target), MIN_STAKE_CNY)
     fraction = stake / bankroll
     reason = (
         f"纸面期一律 flat（红线）：bankroll × {_pct(FLAT_FRACTION)} 截断到 1–5% 区间"
@@ -135,7 +137,7 @@ def _flat_stake(bankroll: float) -> StakeSuggestion:
     if stake > upper:
         reason += f"；bankroll ¥{bankroll:.2f} 较小"
         reason += (
-            f"：最低注 ¥{MIN_STAKE_CNY:.0f} 已超出 5% 上限（¥{_round_cny(upper):.2f}）"
+            f"：最低注 ¥{MIN_STAKE_CNY:.0f} 已超出 5% 上限（¥{round(upper, 2):.2f}）"
         )
         reason += "——建议先入金再按比例投注"
     return StakeSuggestion(
@@ -166,7 +168,7 @@ def _quarter_kelly_stake(
     quarter = full * KELLY_FRACTION
     capped = quarter > cap_fraction
     if quarter < MIN_BET_FRACTION:
-        stake = _round_cny(MIN_STAKE_CNY)
+        stake = MIN_STAKE_CNY
         capped = False  # 下限路径无截断面（比例语义已让位最低注）
         reason = (
             f"真金 ¼ fractional Kelly：f* = EV/(odds−1) = {_pct(full)}"
@@ -184,7 +186,7 @@ def _quarter_kelly_stake(
             reason=reason,
         )
     fraction = min(quarter, cap_fraction)
-    stake = _round_cny(max(bankroll * fraction, MIN_STAKE_CNY))
+    stake = max(_floor_even_yuan(bankroll * fraction), MIN_STAKE_CNY)
     reason = (
         f"真金 ¼ fractional Kelly：f* = EV/(odds−1) = {_pct(full)}"
         f"，取 1/4 = {_pct(quarter)}"
@@ -233,4 +235,5 @@ def tax_free_stake_cap(odds: float, *, prize_cap: float = TAX_FREE_THRESHOLD) ->
     """
     if odds <= 1:
         raise ValueError(f"odds 须 > 1（decimal 口径），得到 {odds}")
-    return float(math.floor(prize_cap / odds))
+    # W0-3 Bug 4：竞彩注额强制 ¥2 × 倍数偶数整数元
+    return float((math.floor(prize_cap / odds) // 2) * 2)

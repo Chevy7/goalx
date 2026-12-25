@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from goalx_backend import tasks
-from goalx_backend.api.deps import get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.settle import preview_draw_result_change, run_settlement
 from goalx_backend.data import fixtures as fx_store
@@ -241,7 +241,7 @@ def _run_view(row: sqlite3.Row) -> DrawSyncRunView:
         404: {"description": "比赛不存在"},
     },
 )
-async def create_draw_results(payload: DrawResultImport, db: DbDep) -> ImportResultView:
+def create_draw_results(payload: DrawResultImport, db: DbDep) -> ImportResultView:
     """批量导入开奖结果; 更正需原因, 保留历史并原子重算与冲正。"""
     for item in payload.results:
         if fx_store.get_fixture(db, item.fixture_id) is None:
@@ -279,7 +279,7 @@ def _to_input(item: DrawResultPayload, source: str) -> DrawResultInput:
     response_model=DrawResultPreviewResponse,
     responses={404: {"description": "比赛不存在"}},
 )
-async def preview_draw_results(
+def preview_draw_results(
     payload: DrawResultImport, db: DbDep
 ) -> DrawResultPreviewResponse:
     """预览结果变化与受影响注的当前 vs 投影结算; 不落库、不冲正。"""
@@ -322,8 +322,8 @@ async def preview_draw_results(
     summary="查询开奖结果",
     response_model=list[DrawResultView],
 )
-async def list_draw_results(
-    db: DbDep, fixture_id: int | None = None
+def list_draw_results(
+    db: ReadOnlyDbDep, fixture_id: int | None = None
 ) -> list[DrawResultView]:
     """已导入的开奖结果(可按场次过滤; 票 04 D11 无过滤时最新 100)。"""
     if fixture_id is not None:
@@ -353,7 +353,7 @@ async def list_draw_results(
     response_model=DrawSyncStatusView,
     responses={502: {"description": "同步源不可达或返回异常"}},
 )
-async def run_draw_sync(db: DbDep) -> DrawSyncStatusView:
+def run_draw_sync(db: DbDep) -> DrawSyncStatusView:
     """
     同步待出赛果(已开赛、无开奖的竞彩场次, 近 7 天窗口)。
 
@@ -379,7 +379,7 @@ async def run_draw_sync(db: DbDep) -> DrawSyncStatusView:
     summary="赛果同步状态",
     response_model=DrawSyncStatusView,
 )
-async def get_draw_sync_status(db: DbDep) -> DrawSyncStatusView:
+def get_draw_sync_status(db: ReadOnlyDbDep) -> DrawSyncStatusView:
     """上次同步元信息与当前待出赛果数; 从未同步时 last_run 为空。"""
     row = uniform.latest_sync_run(db)
     return DrawSyncStatusView(
@@ -393,7 +393,7 @@ async def get_draw_sync_status(db: DbDep) -> DrawSyncStatusView:
     summary="结算批跑",
     responses={400: {"description": "旧账异常, 需人工核查"}},
 )
-async def run_settlements(db: DbDep) -> SettlementRunResponse:
+def run_settlements(db: DbDep) -> SettlementRunResponse:
     """对已开赛且有赛果的未结注执行官方规则结算。"""
     try:
         stats = run_settlement(db)
@@ -403,7 +403,7 @@ async def run_settlements(db: DbDep) -> SettlementRunResponse:
 
 
 @router.get("/api/v1/bankroll", summary="资金池状态")
-async def get_bankroll(db: DbDep) -> BankrollResponse:
+def get_bankroll(db: ReadOnlyDbDep) -> BankrollResponse:
     """Bankroll 余额与最近变动(仅 live 模式影响，ADR 0002)。"""
     events = [
         BankrollEventView(
@@ -427,7 +427,7 @@ async def get_bankroll(db: DbDep) -> BankrollResponse:
     response_model=DepositCreatedView,
     responses={400: {"description": "入金金额非法(≤0)"}},
 )
-async def create_deposit(payload: DepositPayload, db: DbDep) -> DepositCreatedView:
+def create_deposit(payload: DepositPayload, db: DbDep) -> DepositCreatedView:
     """记录一笔入金(kind=deposit)；返回入金事件与最新余额。无鉴权(单用户产品既定)。"""
     try:
         row = bt_store.record_deposit(
@@ -455,7 +455,7 @@ async def create_deposit(payload: DepositPayload, db: DbDep) -> DepositCreatedVi
     summary="期间成本摘要(金额/credits 分列)",
     response_model=CostSummaryView,
 )
-async def get_cost_summary(
+def get_cost_summary(
     db: DbDep,
     since: Annotated[
         str | None, Query(description="期间起点(UTC ISO); 默认全部已记账")
