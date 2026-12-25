@@ -74,6 +74,7 @@ export type PickableFixture = {
 	away_team: string;
 	kickoff_utc: string;
 	had_quote?: HadQuoteStatus | null;
+	adverse_selection_trap?: boolean | null;
 };
 
 export type { Leg, ProbabilitySnapshot, ProbabilitySource };
@@ -138,8 +139,11 @@ export function minutesAgo(iso: string | null | undefined, now: number): number 
 	return Math.max(0, Math.round((now - at) / 60_000));
 }
 
-/** 可投 = 判定 valid + 在售 + 未开赛（证据链完整且新鲜，不等于必成交）。 */
+/** 可投 = 判定 valid + 在售 + 未开赛 + 未命中逆向保护拒单（单源权威）。 */
 export function isPickable(fixture: PickableFixture, now: number): boolean {
+	if (fixture.adverse_selection_trap === true) {
+		return false;
+	}
 	const quote = fixture.had_quote;
 	if (quote?.status !== "valid" || quote.sale_state !== "on_sale") {
 		return false;
@@ -289,6 +293,14 @@ export function EligibleCard({
 	const cd = kickoffInfo(fixture.kickoff_utc, now);
 	const evValues = SELECTIONS.map((sel) => fixture.ev?.[sel]).filter((v): v is number => v !== null && v !== undefined);
 	const best = evValues.length > 0 ? SELECTIONS.find((sel) => fixture.ev?.[sel] === Math.max(...evValues)) : undefined;
+	const evInt = fixture.ev_interval;
+	const allowPositiveFor = (sel: Selection) =>
+		pickable &&
+		fixture.adverse_selection_trap !== true &&
+		evInt?.eligible === true &&
+		!evInt.adverse_selection_trap &&
+		evInt.ev_lower > 0 &&
+		evInt.selection === sel;
 	const selected = (sel: Selection) =>
 		legs.some((leg) => leg.fixture_id === fixture.fixture_id && leg.selection === sel);
 	return (
@@ -310,6 +322,11 @@ export function EligibleCard({
 				<span className="flex items-center gap-2">
 					{/* 推荐流含非可投场：徽章说明原因（可投场不重复徽章——区块即过滤结果的约束保留） */}
 					{pickable ? null : <EligibilityBadge quote={fixture.had_quote} />}
+					{fixture.adverse_selection_trap === true ? (
+						<span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-warning">
+							逆向保护拒单
+						</span>
+					) : null}
 					<span
 						className={`text-xs ${TABULAR_NUMS} ${cd.urgent ? "font-medium text-warning" : "text-muted-foreground"}`}
 					>
@@ -330,7 +347,10 @@ export function EligibleCard({
 							{SELECTION_LABELS[sel]} —
 						</span>
 					) : (
-						<span key={sel} className={`${TABULAR_NUMS} ${evClass(value)}`}>
+						<span
+							key={sel}
+							className={`${TABULAR_NUMS} ${value > 0.002 && !allowPositiveFor(sel) ? "text-muted-foreground" : evClass(value)}`}
+						>
 							{SELECTION_LABELS[sel]} {evText(value)}
 						</span>
 					);

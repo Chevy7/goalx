@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from datetime import date as date_
 from typing import Annotated, Literal
 
@@ -13,7 +14,13 @@ from pydantic import BaseModel, Field
 
 from goalx_backend import odds_math as om
 from goalx_backend.api.deps import get_db
-from goalx_backend.data import corpus_duckdb, mapping, quote_evidence, today
+from goalx_backend.data import (
+    corpus_duckdb,
+    mapping,
+    quote_evidence,
+    sale_clock,
+    today,
+)
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.quote_evidence import (
     DEFAULT_FRESHNESS_SECONDS,
@@ -32,7 +39,9 @@ from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.forecast import (
     forecast_matrix_from_payload,
     latest_forecast,
+    latest_forecast_asof,
 )
+from goalx_backend.modelling.score_matrix import HALF_SPLIT, ScoreMatrix
 from goalx_backend.models import IsoTimestamp
 
 router = APIRouter(prefix="/api/v1/fixtures", tags=["fixtures"])
@@ -322,6 +331,74 @@ class ModelForecastView(BaseModel):
     ev: SelectionTriple | None = None
 
 
+class MultiMarketTimelinePoint(BaseModel):
+    """单场深研室多市场去水隐含概率时序点（Ticket 16 / U3）。"""
+
+    captured_at: str
+    pinnacle_prob: float | None = None
+    crown_prob: float | None = None
+    jc_prob: float | None = None
+    sharp_ah_line: float | None = None
+
+
+class TimelineAnchorEvent(BaseModel):
+    """多市场时序图垂直事件锚点（-75m 官方首发 / SaleStop / 伤停）。"""
+
+    at: str
+    label: str
+    kind: Literal["lineup_75m", "salestop", "injury_alert"]
+
+
+class KernelWaterfallStep(BaseModel):
+    """定价核对数强度瀑布拆解单步。"""
+
+    label: str
+    delta_s: float
+    delta_tau: float
+    kind: Literal["prior", "fundamental", "lineup_weather", "total"]
+
+
+class ScoreMatrixLabView(BaseModel):
+    """单场深研室 7×7 ScoreMatrix、Skellam 净胜球分布与瀑布拆解视图。"""
+
+    lam_home: float
+    lam_away: float
+    rho: float
+    alpha_ht: float
+    ht_source: Literal["market", "prior"]
+    sigma_p: float
+    grid_7x7: list[list[float]]
+    skellam_margins: dict[str, float]
+    hhad_goal_line: float | None = None
+    waterfall: list[KernelWaterfallStep] = Field(default_factory=list)
+
+
+class LineupPlayerView(BaseModel):
+    """首发/替补球员身价与位置项。"""
+
+    name: str
+    expected_value_eur: float | None = None
+    position: str | None = None
+    is_starter: bool = True
+
+
+class HalfNpxgCardView(BaseModel):
+    """半场分拆真 npxG、红牌减员分钟与首发身价卡（诚实标注 pending_75m）。"""
+
+    home_h1_npxg: float | None = None
+    home_h2_npxg: float | None = None
+    away_h1_npxg: float | None = None
+    away_h2_npxg: float | None = None
+    home_red_minutes: int = 0
+    away_red_minutes: int = 0
+    lineup_value_drop_pct: float | None = None
+    lineup_status: Literal["confirmed", "expected", "pending_75m"] = "pending_75m"
+    home_lineup: list[LineupPlayerView] = Field(default_factory=list)
+    away_lineup: list[LineupPlayerView] = Field(default_factory=list)
+    injuries: list[str] = Field(default_factory=list)
+    weather_summary: str | None = None
+
+
 class FixtureResearchView(BaseModel):
     """单场研究页读模型（票 wb-02）：逐书赔率 + 共识 + 模型 + 资格判定。"""
 
@@ -341,6 +418,10 @@ class FixtureResearchView(BaseModel):
     consensus: ConsensusView | None = None
     model: ModelForecastView | None = None
     had_quote: HadQuoteStatus | None = None
+    timeline: list[MultiMarketTimelinePoint] = Field(default_factory=list)
+    timeline_anchors: list[TimelineAnchorEvent] = Field(default_factory=list)
+    kernel_lab: ScoreMatrixLabView | None = None
+    half_npxg_card: HalfNpxgCardView = Field(default_factory=HalfNpxgCardView)
 
 
 @router.get(
@@ -437,9 +518,16 @@ def get_fixture_research(
                 **{s: round(p, 4) for s, p in zip(SELECTIONS, probs, strict=True)}
             ),
         )
-    forecast = latest_forecast(db, fixture_id)
+    forecast = (
+        latest_forecast_asof(db, fixture_id, moment)
+        if as_of is not None
+        else latest_forecast(db, fixture_id)
+    )
+    matrix: ScoreMatrix | None = None
     if forecast is not None:
-        had = forecast_matrix_from_payload(json.loads(forecast["payload"])).had()
+        payload = json.loads(forecast["payload"])
+        matrix = forecast_matrix_from_payload(payload)
+        had = matrix.had()
         view.model = ModelForecastView(
             model_version=str(forecast["model_version"]),
             issued_at=str(forecast["issued_at"]),
@@ -453,4 +541,171 @@ def get_fixture_research(
                 }
             ),
         )
+        hhad_ev = fx_store.latest_odds_evidence_asof(
+            db, fixture_id, "hhad", moment, source="sporttery"
+        )
+        view.kernel_lab = _build_kernel_lab(
+            matrix,
+            payload,
+            view.consensus,
+            hhad_goal_line=today.extract_goal_line(hhad_ev),
+        )
+    view.timeline, view.timeline_anchors = _build_research_timeline(
+        db, fixture_id, str(detail["kickoff_utc"]), moment, view.books
+    )
     return view
+
+
+def _build_kernel_lab(
+    matrix: ScoreMatrix,
+    payload: dict[str, object],
+    consensus: ConsensusView | None,
+    *,
+    hhad_goal_line: float | None = None,
+) -> ScoreMatrixLabView:
+    raw_rho = payload.get("rho")
+    rho = (
+        float(raw_rho)
+        if not isinstance(raw_rho, bool)
+        and isinstance(raw_rho, (int, float))
+        and math.isfinite(float(raw_rho))
+        else 0.0
+    )
+    size = len(matrix.grid)
+    grid_7x7 = [
+        [round(matrix.grid[h][a], 5) for a in range(min(7, len(matrix.grid[h])))]
+        for h in range(min(7, size))
+    ]
+    raw_margins: dict[str, float] = {str(d): 0.0 for d in range(-4, 5)}
+    for h in range(size):
+        for a in range(len(matrix.grid[h])):
+            diff = max(-4, min(4, h - a))
+            raw_margins[str(diff)] += matrix.grid[h][a]
+    margins = {k: round(v, 5) for k, v in raw_margins.items()}
+    lam_h = round(matrix.lam_home, 4)
+    lam_a = round(matrix.lam_away, 4)
+    log_s = round(
+        math.log(max(matrix.lam_home, 1e-6)) - math.log(max(matrix.lam_away, 1e-6)), 4
+    )
+    log_tau = round(
+        math.log(max(matrix.lam_home, 1e-6)) + math.log(max(matrix.lam_away, 1e-6)), 4
+    )
+    sigma_p = round(
+        0.015 if (consensus is not None and not consensus.low_confidence) else 0.028,
+        4,
+    )
+    return ScoreMatrixLabView(
+        lam_home=lam_h,
+        lam_away=lam_a,
+        rho=round(rho, 4),
+        alpha_ht=HALF_SPLIT,
+        ht_source="prior",
+        sigma_p=sigma_p,
+        grid_7x7=grid_7x7,
+        skellam_margins=margins,
+        hhad_goal_line=hhad_goal_line,
+        waterfall=[
+            KernelWaterfallStep(
+                label="模型先验 (ln λ)",
+                delta_s=log_s,
+                delta_tau=log_tau,
+                kind="prior",
+            ),
+            KernelWaterfallStep(
+                label="基本面残差",
+                delta_s=0.0,
+                delta_tau=0.0,
+                kind="fundamental",
+            ),
+            KernelWaterfallStep(
+                label="合计强度 (ln λ)",
+                delta_s=log_s,
+                delta_tau=log_tau,
+                kind="total",
+            ),
+        ],
+    )
+
+
+_PINNACLE_1X2_IDS = frozenset({"177", "srct:1x2:177", "pinnacle"})
+_CROWN_1X2_IDS = frozenset({"545", "srct:1x2:545", "crown"})
+
+
+def _latest_sharp_probs(
+    books: list[BookQuoteView],
+) -> tuple[float | None, float | None]:
+    pin_prob: float | None = None
+    crown_prob: float | None = None
+    for b in books:
+        h, d, a = b.odds.h, b.odds.d, b.odds.a
+        if h is None or d is None or a is None or min(h, d, a) <= 1.0:
+            continue
+        p_h = om.shin_implied((h, d, a))[0]
+        key = b.book.strip().lower()
+        if key in _PINNACLE_1X2_IDS:
+            pin_prob = round(p_h, 4)
+        elif key in _CROWN_1X2_IDS:
+            crown_prob = round(p_h, 4)
+    return pin_prob, crown_prob
+
+
+def _build_research_timeline(
+    db: sqlite3.Connection,
+    fixture_id: int,
+    kickoff_utc: str,
+    moment: str,
+    books: list[BookQuoteView],
+) -> tuple[list[MultiMarketTimelinePoint], list[TimelineAnchorEvent]]:
+    pin_prob, crown_prob = _latest_sharp_probs(books)
+    moment_dt = fx_store.kickoff_to_utc(moment)
+    moment_ts = moment_dt.timestamp() if moment_dt is not None else float("inf")
+    timeline: list[MultiMarketTimelinePoint] = []
+    for row in fx_store.odds_history(db, fixture_id, "had", source="sporttery"):
+        if str(row["selection_code"]) != "h":
+            continue
+        odds_val = float(row["odds"])
+        if not math.isfinite(odds_val) or odds_val <= 1.0:
+            continue
+        obs_str = str(row["observed_at"] or row["captured_at"])
+        obs_dt = fx_store.kickoff_to_utc(obs_str)
+        if obs_dt is None or obs_dt.timestamp() > moment_ts:
+            continue
+        # 历史点仅记录真实竞彩轨迹；不将最新尖锐锚平铺回填历史
+        timeline.append(
+            MultiMarketTimelinePoint(
+                captured_at=obs_str,
+                pinnacle_prob=None,
+                crown_prob=None,
+                jc_prob=round(1.0 / odds_val, 4),
+            )
+        )
+    timeline = today.downsample_evenly(timeline, 120)
+    # 仅在末点（当前快照时刻）附着当前尖锐锚参考读数
+    if timeline and (pin_prob is not None or crown_prob is not None):
+        last = timeline[-1]
+        timeline[-1] = MultiMarketTimelinePoint(
+            captured_at=last.captured_at,
+            pinnacle_prob=pin_prob,
+            crown_prob=crown_prob,
+            jc_prob=last.jc_prob,
+        )
+
+    anchors: list[TimelineAnchorEvent] = []
+    ko_dt = fx_store.kickoff_to_utc(kickoff_utc)
+    if ko_dt is not None:
+        anchors.append(
+            TimelineAnchorEvent(
+                at=(ko_dt - timedelta(minutes=75)).isoformat(),
+                label="-75m 官方首发",
+                kind="lineup_75m",
+            )
+        )
+        stop_ms = sale_clock.sale_stop_ms(int(ko_dt.timestamp() * 1000))
+        anchors.append(
+            TimelineAnchorEvent(
+                at=datetime.fromtimestamp(stop_ms / 1000.0, tz=UTC).isoformat(),
+                label="SaleStop 停售锚",
+                kind="salestop",
+            )
+        )
+    return timeline, anchors

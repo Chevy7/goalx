@@ -1,8 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { fetchBankroll, fetchFixtureResearch } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
+import { MultiMarketTimelineChart } from "../components/charts/multi-market-timeline-chart";
+import type { TimelineWindow } from "../components/charts/multi-market-timeline-option";
+import { ScoreMatrixHeatmap } from "../components/data/score-matrix-heatmap";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
@@ -81,6 +84,7 @@ export function FixtureResearchPage() {
 		workstationActions.setLastFixtureId(id);
 	}, [id]);
 	const fixtureId = Number(id);
+	const [timelineWindow, setTimelineWindow] = useState<TimelineWindow>("all");
 	const research = useQuery({
 		queryKey: fixtureResearchKey(fixtureId),
 		queryFn: () => fetchFixtureResearch(fixtureId),
@@ -401,6 +405,129 @@ export function FixtureResearchPage() {
 								{!canPick ? (
 									<span className="ml-2 text-xs text-muted-foreground">停售/已开赛/证据未知时不可选注</span>
 								) : null}
+							</div>
+						</section>
+
+						{/* 五联量化深研第 1 联：多市场时序轨迹叠加图（含 -75m 官方首发与 SaleStop 标线） */}
+						<section
+							aria-labelledby="research-timeline-heading"
+							className="rounded-lg border border-border p-4"
+							data-testid="research-panel-timeline"
+						>
+							<div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+								<h3 id="research-timeline-heading" className="text-sm font-medium">
+									多市场时序轨迹
+									<span className="ml-2 text-xs font-normal text-muted-foreground">
+										平博尖锐锚 / 皇冠共识 / 竞彩 SP 阶梯线 · 含 -75m 与 SaleStop 锚线
+									</span>
+								</h3>
+								<fieldset className="flex gap-1 text-xs" aria-label="时间窗切换">
+									{(
+										[
+											["all", "全程"],
+											["24h", "24h"],
+											["2h", "临场 2h"],
+										] as const
+									).map(([win, label]) => (
+										<button
+											key={win}
+											type="button"
+											onClick={() => setTimelineWindow(win)}
+											aria-pressed={timelineWindow === win}
+											data-testid={`timeline-window-${win}`}
+											className={
+												timelineWindow === win
+													? "rounded border border-primary bg-primary px-2 py-0.5 text-primary-foreground"
+													: "rounded border border-border bg-card px-2 py-0.5 text-muted-foreground hover:bg-muted"
+											}
+										>
+											{label}
+										</button>
+									))}
+								</fieldset>
+							</div>
+							<MultiMarketTimelineChart
+								points={data.timeline ?? []}
+								anchors={data.timeline_anchors ?? []}
+								window={timelineWindow}
+							/>
+						</section>
+
+						{/* 五联量化深研第 2 联：定价核瀑布 + 7×7 ScoreMatrix / Skellam 热力图 */}
+						<section
+							aria-labelledby="research-matrix-heading"
+							className="rounded-lg border border-border p-4"
+							data-testid="research-panel-matrix"
+						>
+							<h3 id="research-matrix-heading" className="mb-3 text-sm font-medium">
+								定价核瀑布与 7×7 ScoreMatrix / Skellam 探针
+							</h3>
+							{data.kernel_lab ? (
+								<ScoreMatrixHeatmap
+									grid7x7={data.kernel_lab.grid_7x7}
+									skellamMargins={data.kernel_lab.skellam_margins}
+									hhadGoalLine={data.kernel_lab.hhad_goal_line}
+									lamHome={data.kernel_lab.lam_home}
+									lamAway={data.kernel_lab.lam_away}
+									rho={data.kernel_lab.rho}
+									alphaHt={data.kernel_lab.alpha_ht}
+									htSource={data.kernel_lab.ht_source}
+									sigmaP={data.kernel_lab.sigma_p}
+									waterfall={data.kernel_lab.waterfall ?? []}
+								/>
+							) : (
+								<p className="text-xs text-muted-foreground">暂无定价核矩阵——待市场隐含快照或模型预测入库。</p>
+							)}
+						</section>
+
+						{/* 五联量化深研第 3 联：首发身价与上下半场真 npxG 卡 */}
+						<section
+							aria-labelledby="research-lineup-heading"
+							className="rounded-lg border border-border p-4"
+							data-testid="research-panel-lineup"
+						>
+							<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+								<h3 id="research-lineup-heading" className="text-sm font-medium">
+									首发身价与半场分拆真 npxG
+								</h3>
+								<span
+									data-testid="lineup-status-badge"
+									className={
+										data.half_npxg_card?.lineup_status === "confirmed"
+											? "rounded bg-info/10 px-2 py-0.5 text-xs text-info"
+											: "rounded border border-border px-2 py-0.5 text-xs text-muted-foreground"
+									}
+								>
+									{data.half_npxg_card?.lineup_status === "confirmed"
+										? "官方首发已确认"
+										: data.half_npxg_card?.lineup_status === "expected"
+											? "预计首发（待 -75m 确认）"
+											: "待临场 -75m 官方首发"}
+								</span>
+							</div>
+							<div className={`grid gap-3 text-xs sm:grid-cols-2 ${TABULAR_NUMS}`}>
+								<div className="rounded border border-border bg-surface-1 p-2.5">
+									<p className="mb-1 font-medium">半场真 npxG / 红牌减员</p>
+									<p className="text-muted-foreground">
+										主：H1 {data.half_npxg_card?.home_h1_npxg?.toFixed(2) ?? "—"} / H2{" "}
+										{data.half_npxg_card?.home_h2_npxg?.toFixed(2) ?? "—"} · 红牌{" "}
+										{data.half_npxg_card?.home_red_minutes ?? 0}m
+									</p>
+									<p className="text-muted-foreground">
+										客：H1 {data.half_npxg_card?.away_h1_npxg?.toFixed(2) ?? "—"} / H2{" "}
+										{data.half_npxg_card?.away_h2_npxg?.toFixed(2) ?? "—"} · 红牌{" "}
+										{data.half_npxg_card?.away_red_minutes ?? 0}m
+									</p>
+								</div>
+								<div className="rounded border border-border bg-surface-1 p-2.5">
+									<p className="mb-1 font-medium">伤停与赛前气象</p>
+									<p className="text-muted-foreground">
+										伤停：{data.half_npxg_card?.injuries?.length ? data.half_npxg_card.injuries.join("、") : "暂无"}
+									</p>
+									<p className="text-muted-foreground">
+										气象：{data.half_npxg_card?.weather_summary ?? "暂无严格赛前预报"}
+									</p>
+								</div>
 							</div>
 						</section>
 

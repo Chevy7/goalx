@@ -5772,6 +5772,66 @@
         "title": "Environment",
         "description": "Deployment environments the backend understands."
       },
+      "EvIntervalView": {
+        "properties": {
+          "selection": {
+            "type": "string",
+            "title": "Selection"
+          },
+          "market_code": {
+            "type": "string",
+            "title": "Market Code"
+          },
+          "ev_point": {
+            "type": "number",
+            "title": "Ev Point"
+          },
+          "ev_lower": {
+            "type": "number",
+            "title": "Ev Lower"
+          },
+          "ev_upper": {
+            "type": "number",
+            "title": "Ev Upper"
+          },
+          "sigma_p": {
+            "type": "number",
+            "title": "Sigma P"
+          },
+          "eligible": {
+            "type": "boolean",
+            "title": "Eligible"
+          },
+          "adverse_selection_trap": {
+            "type": "boolean",
+            "title": "Adverse Selection Trap",
+            "default": false
+          },
+          "reject_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reject Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "selection",
+          "market_code",
+          "ev_point",
+          "ev_lower",
+          "ev_upper",
+          "sigma_p",
+          "eligible"
+        ],
+        "title": "EvIntervalView",
+        "description": "不确定度收缩区间 [EV_lower, EV_upper]（Rule U2 双层语义色防火墙权威源）。"
+      },
       "EvidenceMatchView": {
         "properties": {
           "match_seq": {
@@ -6115,6 +6175,33 @@
                 "type": "null"
               }
             ]
+          },
+          "timeline": {
+            "items": {
+              "$ref": "#/components/schemas/MultiMarketTimelinePoint"
+            },
+            "type": "array",
+            "title": "Timeline"
+          },
+          "timeline_anchors": {
+            "items": {
+              "$ref": "#/components/schemas/TimelineAnchorEvent"
+            },
+            "type": "array",
+            "title": "Timeline Anchors"
+          },
+          "kernel_lab": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScoreMatrixLabView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "half_npxg_card": {
+            "$ref": "#/components/schemas/HalfNpxgCardView"
           }
         },
         "type": "object",
@@ -6833,6 +6920,220 @@
         "title": "HadQuoteVerdictView",
         "description": "某 as-of 时点的 had 报价判定（票 35 交接契约；票 08 五时钟）。"
       },
+      "HalfNpxgCardView": {
+        "properties": {
+          "home_h1_npxg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home H1 Npxg"
+          },
+          "home_h2_npxg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home H2 Npxg"
+          },
+          "away_h1_npxg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away H1 Npxg"
+          },
+          "away_h2_npxg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away H2 Npxg"
+          },
+          "home_red_minutes": {
+            "type": "integer",
+            "title": "Home Red Minutes",
+            "default": 0
+          },
+          "away_red_minutes": {
+            "type": "integer",
+            "title": "Away Red Minutes",
+            "default": 0
+          },
+          "lineup_value_drop_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lineup Value Drop Pct"
+          },
+          "lineup_status": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "expected",
+              "pending_75m"
+            ],
+            "title": "Lineup Status",
+            "default": "pending_75m"
+          },
+          "home_lineup": {
+            "items": {
+              "$ref": "#/components/schemas/LineupPlayerView"
+            },
+            "type": "array",
+            "title": "Home Lineup"
+          },
+          "away_lineup": {
+            "items": {
+              "$ref": "#/components/schemas/LineupPlayerView"
+            },
+            "type": "array",
+            "title": "Away Lineup"
+          },
+          "injuries": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Injuries"
+          },
+          "weather_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weather Summary"
+          }
+        },
+        "type": "object",
+        "title": "HalfNpxgCardView",
+        "description": "半场分拆真 npxG、红牌减员分钟与首发身价卡（诚实标注 pending_75m）。"
+      },
+      "HhadCrossLineView": {
+        "properties": {
+          "goal_line": {
+            "type": "number",
+            "title": "Goal Line"
+          },
+          "jc_odds": {
+            "$ref": "#/components/schemas/SelectionTriple"
+          },
+          "sharp_ah_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharp Ah Line"
+          },
+          "sharp_anchor_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharp Anchor Tier"
+          },
+          "cross_line_window": {
+            "type": "boolean",
+            "title": "Cross Line Window",
+            "default": false
+          },
+          "best_selection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Selection"
+          },
+          "p_point": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Point"
+          },
+          "sigma_p": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sigma P"
+          },
+          "ev_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ev Lower"
+          },
+          "ev_upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ev Upper"
+          }
+        },
+        "type": "object",
+        "required": [
+          "goal_line",
+          "jc_odds"
+        ],
+        "title": "HhadCrossLineView",
+        "description": "竞彩固定整数让球线（HHAD）与尖锐连续亚盘跨线视图（Ticket 16 / U2）。"
+      },
       "IdentityLedgerDayView": {
         "properties": {
           "day": {
@@ -7055,6 +7356,41 @@
         "title": "IntelQuality",
         "description": "情报质量列（报告列不设门槛）。"
       },
+      "KernelWaterfallStep": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "delta_s": {
+            "type": "number",
+            "title": "Delta S"
+          },
+          "delta_tau": {
+            "type": "number",
+            "title": "Delta Tau"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "prior",
+              "fundamental",
+              "lineup_weather",
+              "total"
+            ],
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "delta_s",
+          "delta_tau",
+          "kind"
+        ],
+        "title": "KernelWaterfallStep",
+        "description": "定价核对数强度瀑布拆解单步。"
+      },
       "LegPayload": {
         "properties": {
           "fixture_id": {
@@ -7095,6 +7431,47 @@
         ],
         "title": "LegPayload",
         "description": "一腿输入（市场/选项按 markets 闭集拒收，审计批B #7）。"
+      },
+      "LineupPlayerView": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "expected_value_eur": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Value Eur"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "is_starter": {
+            "type": "boolean",
+            "title": "Is Starter",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "LineupPlayerView",
+        "description": "首发/替补球员身价与位置项。"
       },
       "M3ProtocolReport": {
         "properties": {
@@ -7450,6 +7827,64 @@
         ],
         "title": "MonthBlockView",
         "description": "一个月块：覆盖首行 + 玩法行（总体行在前）。"
+      },
+      "MultiMarketTimelinePoint": {
+        "properties": {
+          "captured_at": {
+            "type": "string",
+            "title": "Captured At"
+          },
+          "pinnacle_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinnacle Prob"
+          },
+          "crown_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Crown Prob"
+          },
+          "jc_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jc Prob"
+          },
+          "sharp_ah_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharp Ah Line"
+          }
+        },
+        "type": "object",
+        "required": [
+          "captured_at"
+        ],
+        "title": "MultiMarketTimelinePoint",
+        "description": "单场深研室多市场去水隐含概率时序点（Ticket 16 / U3）。"
       },
       "NoCandidateAttribution": {
         "properties": {
@@ -9126,6 +9561,86 @@
         "title": "ReviewQueueView",
         "description": "待复核清单。"
       },
+      "ScoreMatrixLabView": {
+        "properties": {
+          "lam_home": {
+            "type": "number",
+            "title": "Lam Home"
+          },
+          "lam_away": {
+            "type": "number",
+            "title": "Lam Away"
+          },
+          "rho": {
+            "type": "number",
+            "title": "Rho"
+          },
+          "alpha_ht": {
+            "type": "number",
+            "title": "Alpha Ht"
+          },
+          "ht_source": {
+            "type": "string",
+            "enum": [
+              "market",
+              "prior"
+            ],
+            "title": "Ht Source"
+          },
+          "sigma_p": {
+            "type": "number",
+            "title": "Sigma P"
+          },
+          "grid_7x7": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Grid 7X7"
+          },
+          "skellam_margins": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Skellam Margins"
+          },
+          "hhad_goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hhad Goal Line"
+          },
+          "waterfall": {
+            "items": {
+              "$ref": "#/components/schemas/KernelWaterfallStep"
+            },
+            "type": "array",
+            "title": "Waterfall"
+          }
+        },
+        "type": "object",
+        "required": [
+          "lam_home",
+          "lam_away",
+          "rho",
+          "alpha_ht",
+          "ht_source",
+          "sigma_p",
+          "grid_7x7",
+          "skellam_margins"
+        ],
+        "title": "ScoreMatrixLabView",
+        "description": "单场深研室 7×7 ScoreMatrix、Skellam 净胜球分布与瀑布拆解视图。"
+      },
       "SelectionTriple": {
         "properties": {
           "h": {
@@ -9955,6 +10470,35 @@
         "title": "TierStatus",
         "description": "一档达标状态行（阈值冻结，票 05）。"
       },
+      "TimelineAnchorEvent": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "title": "At"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "lineup_75m",
+              "salestop",
+              "injury_alert"
+            ],
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "at",
+          "label",
+          "kind"
+        ],
+        "title": "TimelineAnchorEvent",
+        "description": "多市场时序图垂直事件锚点（-75m 官方首发 / SaleStop / 伤停）。"
+      },
       "TodayFixtureView": {
         "properties": {
           "fixture_id": {
@@ -10062,6 +10606,54 @@
                 "type": "null"
               }
             ]
+          },
+          "hhad_cross_line": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HhadCrossLineView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ev_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvIntervalView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trajectory_24h": {
+            "items": {
+              "$ref": "#/components/schemas/TrajectoryPointView"
+            },
+            "type": "array",
+            "title": "Trajectory 24H"
+          },
+          "lineup_value_drop_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lineup Value Drop Pct"
+          },
+          "lineup_confirmed": {
+            "type": "boolean",
+            "title": "Lineup Confirmed",
+            "default": false
+          },
+          "adverse_selection_trap": {
+            "type": "boolean",
+            "title": "Adverse Selection Trap",
+            "default": false
           }
         },
         "type": "object",
@@ -10135,6 +10727,42 @@
         ],
         "title": "TrackTripleView",
         "description": "一条轨道预测的三项与发出时点（llm 轨带 rationale/analyst 标记）。"
+      },
+      "TrajectoryPointView": {
+        "properties": {
+          "t": {
+            "type": "string",
+            "title": "T"
+          },
+          "sharp_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharp Prob"
+          },
+          "jc_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jc Prob"
+          }
+        },
+        "type": "object",
+        "required": [
+          "t"
+        ],
+        "title": "TrajectoryPointView",
+        "description": "24h 双线火花线单点（尖锐锚 vs 竞彩隐含概率）。"
       },
       "ValidationError": {
         "properties": {

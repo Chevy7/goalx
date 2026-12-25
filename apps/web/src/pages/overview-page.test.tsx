@@ -51,6 +51,8 @@ function makeFixture(overrides: Partial<TodayFixture> & { fixture_id: number }):
 		eu_prob: { h: 0.4, d: 0.3, a: 0.3 },
 		ev: { h: 0.01, d: -0.02, a: -0.03 },
 		flags: [],
+		lineup_confirmed: false,
+		adverse_selection_trap: false,
 		had_quote: {
 			as_of: new Date().toISOString(),
 			status: "valid",

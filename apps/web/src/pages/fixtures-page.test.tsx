@@ -789,3 +789,63 @@ test("create suggestion 409 price drift clears basket and surfaces new price (�
 	// 旧价腿清篮：不再按页面旧价直接落库
 	expect(screen.getByTestId("basket-count")).toHaveTextContent("0/2");
 });
+
+test("Ticket 16：HHAD 跨线列、EvIntervalBar、逆向保护禁用与火花线渲染", async () => {
+	server.use(
+		http.get("*/api/v1/fixtures/today", () =>
+			HttpResponse.json([
+				{
+					...todayFixture[0],
+					hhad_cross_line: {
+						goal_line: -1,
+						jc_odds: { h: 2.42, d: 3.4, a: 2.5 },
+						sharp_ah_line: -1.25,
+						cross_line_window: true,
+					},
+					ev_interval: {
+						selection: "h",
+						market_code: "hhad",
+						ev_point: 0.084,
+						ev_lower: 0.033,
+						ev_upper: 0.135,
+						sigma_p: 0.014,
+						eligible: true,
+						adverse_selection_trap: false,
+					},
+					trajectory_24h: [
+						{ t: "2026-12-26T00:00:00Z", sharp_prob: 0.52, jc_prob: 0.49 },
+						{ t: "2026-12-26T10:00:00Z", sharp_prob: 0.56, jc_prob: 0.51 },
+					],
+					lineup_confirmed: true,
+					lineup_value_drop_pct: -18,
+				},
+				{
+					...todayFixture[1],
+					adverse_selection_trap: true,
+					ev_interval: {
+						selection: "a",
+						market_code: "had",
+						ev_point: 0.07,
+						ev_lower: 0.02,
+						ev_upper: 0.12,
+						sigma_p: 0.015,
+						eligible: false,
+						adverse_selection_trap: true,
+						reject_reason: "adverse_selection_stale_trap",
+					},
+				},
+			]),
+		),
+	);
+	await renderAt("/fixtures");
+	expect(await screen.findByTestId("hhad-cell-1")).toHaveTextContent("HHAD 跨线");
+	expect(screen.getByTestId("hhad-cell-1")).toHaveTextContent("-1 vs -1.25");
+	expect(screen.getByTestId("lineup-badge-1")).toHaveTextContent("已出首发 -18%");
+	expect(screen.getByTestId("dual-trajectory-spark")).toBeInTheDocument();
+	expect(screen.getByTestId("ev-interval-cell-1").querySelector("[data-qualified-positive='true']")).not.toBeNull();
+	// 逆向保护拒单：不出现在可投卡片区、表格显示警示徽章、禁选且不亮 --profit
+	expect(screen.queryByTestId("fixtures-card-2")).not.toBeInTheDocument();
+	expect(screen.getByTestId("adverse-trap-2")).toHaveTextContent("逆向保护拒单");
+	expect(screen.getByTestId("pick-2-a")).toBeDisabled();
+	expect(screen.getByTestId("ev-interval-cell-2").querySelector(".text-profit")).toBeNull();
+});

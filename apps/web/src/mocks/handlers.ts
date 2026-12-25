@@ -92,6 +92,18 @@ export const todayFixture = [
 			drift_selection: "a",
 			sharp_ref: "pinnacle",
 		},
+		lineup_confirmed: false,
+		adverse_selection_trap: false,
+		ev_interval: {
+			selection: "h",
+			market_code: "had",
+			ev_point: 0.053,
+			ev_lower: 0.012,
+			ev_upper: 0.094,
+			sigma_p: 0.014,
+			eligible: true,
+			adverse_selection_trap: false,
+		},
 	},
 	{
 		fixture_id: 2,
@@ -119,6 +131,8 @@ export const todayFixture = [
 			jc_source_updated_at: minutesAgoIso(45),
 			eu_books: 3,
 		},
+		lineup_confirmed: false,
+		adverse_selection_trap: false,
 	},
 	{
 		fixture_id: 3,
@@ -146,6 +160,8 @@ export const todayFixture = [
 			jc_source_updated_at: null,
 			eu_books: 0,
 		},
+		lineup_confirmed: false,
+		adverse_selection_trap: false,
 	},
 	{
 		fixture_id: 4,
@@ -173,6 +189,8 @@ export const todayFixture = [
 			jc_source_updated_at: minutesAgoIso(20),
 			eu_books: 5,
 		},
+		lineup_confirmed: false,
+		adverse_selection_trap: false,
 	},
 ] as const satisfies readonly DeepReadonly<TodayFixture>[];
 
@@ -297,6 +315,8 @@ export const poolListTodayFixture = {
 		jc_source_updated_at: minutesAgoIso(12),
 		eu_books: 6,
 	},
+	lineup_confirmed: false,
+	adverse_selection_trap: false,
 } as const satisfies DeepReadonly<TodayFixture>;
 
 export const betsFixture = [
