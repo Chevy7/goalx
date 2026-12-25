@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import lightgbm as lgb
 import numpy as np
@@ -326,7 +326,7 @@ def _mean_best_iteration(tuned: list[dict[str, object]]) -> float | None:
     for entry in tuned:
         # 日志行由 _fit_week_model 写入（best_iteration=int），object 面
         # 收窄与 alpha_survival 的 float(entry[...]) 同先例
-        iterations.append(int(entry["best_iteration"]))  # type: ignore[arg-type]
+        iterations.append(int(cast("int | str", entry["best_iteration"])))
     return round(sum(iterations) / len(iterations), 1)
 
 

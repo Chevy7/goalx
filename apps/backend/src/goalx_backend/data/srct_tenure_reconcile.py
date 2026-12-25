@@ -593,10 +593,11 @@ def assemble_club_bridge(
                 both += 1
             else:
                 conflicts += 1
-        else:
-            bridge[club] = lex if lex is not None else int(struct)  # type: ignore[arg-type]
-            if struct is None:
-                only_lexical += 1
+        elif lex is not None:
+            bridge[club] = lex
+            only_lexical += 1
+        elif struct is not None:
+            bridge[club] = struct
     return {
         "bridge": bridge,
         "both_routes": both,

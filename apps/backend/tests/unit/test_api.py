@@ -819,7 +819,7 @@ def test_attribution_marks_degraded_corpus_reader(
     def _unavailable(settings: object) -> None:
         raise OSError("corpus file missing")
 
-    monkeypatch.setattr(corpus_duckdb, "connect", _unavailable)
+    monkeypatch.setattr(corpus_duckdb, "connect_lockfree", _unavailable)
     response = demo_client.get("/api/v1/fixtures/today/attribution")
     assert response.status_code == 200
     payload = response.json()

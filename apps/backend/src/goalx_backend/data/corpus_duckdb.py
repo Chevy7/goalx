@@ -82,6 +82,63 @@ def corpus_duckdb_path(root: Path) -> Path:
     return Path(root) / "duckdb" / CORPUS_DUCKDB_NAME
 
 
+def _sql_literal(value: str) -> str:
+    """Escape single quotes for DuckDB SQL string literals."""
+    return value.replace("'", "''")
+
+
+def _escape_glob(path_str: str) -> str:
+    """Escape DuckDB glob metacharacters in a literal directory prefix."""
+    return path_str.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
+
+
+def _available_view_globs(store: CorpusStore) -> list[tuple[str, str]]:
+    """Return `(view_name, parquet_glob)` for datasets with at least one parquet."""
+    available: list[tuple[str, str]] = []
+    for view, provider, dataset in _ALL_VIEWS:
+        dataset_dir = (
+            store.gold_path(provider, dataset)
+            if provider == GOLD_PROVIDER
+            else store.silver_path(provider, dataset)
+        )
+        if not any(dataset_dir.glob("**/*.parquet")):
+            continue
+        glob = _escape_glob(dataset_dir.as_posix()) + "/**/*.parquet"
+        available.append((view, glob))
+    return available
+
+
+def _register_parquet_views(
+    con: duckdb.DuckDBPyConnection,
+    store: CorpusStore,
+    *,
+    drop_missing: bool = False,
+) -> int:
+    """Register published Silver/Gold Parquet datasets as DuckDB views."""
+    available = dict(_available_view_globs(store))
+    created = 0
+    for view, _provider, _dataset in _ALL_VIEWS:
+        glob = available.get(view)
+        if glob is None:
+            if drop_missing:
+                # 无 parquet：跳建并弃残视图——残留 CREATE OR REPLACE 的旧
+                # 视图指向空 glob，查询即 IOException（correctness-review
+                # 2026-10-08 F2/F3 根因）
+                logger.warning("corpus.duckdb：{} 无 parquet，跳过建视图", view)
+                con.execute(f"DROP VIEW IF EXISTS {view}")  # 视图名=模块常量
+            continue
+        sql_glob = _sql_literal(glob)
+        con.execute(
+            # 视图名/路径来自模块常量与语料树根，非用户输入
+            f"""
+            CREATE OR REPLACE VIEW {view} AS
+            SELECT * FROM read_parquet('{sql_glob}', hive_partitioning = true)
+            """  # noqa: S608
+        )
+        created += 1
+    return created
+
+
 def build_corpus_duckdb(store: CorpusStore) -> Path:
     """
     建/重建 corpus.duckdb：全部 silver 视图（幂等，CREATE OR REPLACE）。
@@ -92,32 +149,21 @@ def build_corpus_duckdb(store: CorpusStore) -> Path:
     store.ensure_tree()  # duckdb/ 目录随首建落地
     path = corpus_duckdb_path(store.root)
     con = duckdb.connect(str(path))
-    apply_resource_limits(con, store.root / "tmp")
     try:
-        for view, provider, dataset in _ALL_VIEWS:
-            dataset_dir = (
-                store.gold_path(provider, dataset)
-                if provider == GOLD_PROVIDER
-                else store.silver_path(provider, dataset)
-            )
-            if not any(dataset_dir.glob("**/*.parquet")):
-                # 无 parquet：跳建并弃残视图——残留 CREATE OR REPLACE 的旧
-                # 视图指向空 glob，查询即 IOException（correctness-review
-                # 2026-10-08 F2/F3 根因）
-                logger.warning("corpus.duckdb：{} 无 parquet，跳过建视图", view)
-                con.execute(f"DROP VIEW IF EXISTS {view}")  # 视图名=模块常量
-                continue
-            glob = dataset_dir.as_posix() + "/**/*.parquet"
-            con.execute(
-                # 视图名/路径来自模块常量与语料树根，非用户输入
-                f"""
-                CREATE OR REPLACE VIEW {view} AS
-                SELECT * FROM read_parquet('{glob}', hive_partitioning = true)
-                """  # noqa: S608
-            )
+        apply_resource_limits(con, store.root / "tmp")
+        _register_parquet_views(con, store, drop_missing=True)
     finally:
         con.close()
     return path
+
+
+def _attach_running_face(con: duckdb.DuckDBPyConnection, settings: Settings) -> None:
+    """Attach the SQLite running face read-only as `goalx`."""
+    face = _sql_literal(settings.db_path.resolve().as_posix())
+    con.execute(
+        f"""ATTACH IF NOT EXISTS '{face}'
+        AS {RUNNING_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
+    )
 
 
 def connect(settings: Settings) -> duckdb.DuckDBPyConnection:
@@ -128,12 +174,41 @@ def connect(settings: Settings) -> duckdb.DuckDBPyConnection:
     DuckDB 拒绝。调用方负责 close()。
     """
     con = duckdb.connect(str(corpus_duckdb_path(settings.corpus_root)), read_only=True)
-    apply_resource_limits(con, settings.corpus_root / "tmp")
-    face = settings.db_path.resolve().as_posix()
-    con.execute(
-        f"""ATTACH IF NOT EXISTS '{face}'
-        AS {RUNNING_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
-    )
+    try:
+        apply_resource_limits(con, settings.corpus_root / "tmp")
+        _attach_running_face(con, settings)
+    except BaseException:
+        con.close()
+        raise
+    return con
+
+
+def connect_lockfree(settings: Settings) -> duckdb.DuckDBPyConnection:
+    """
+    无锁只读连接：`:memory:` 直挂已发布 Silver/Gold Parquet 视图 + 只读 goalx。
+
+    永不打开磁盘上的持久化 `corpus.duckdb` 文件，避免与 `build_corpus_duckdb`
+    / 08:10 remat 争抢跨进程 DuckDB 文件锁。若语料树内无任何已发布 Parquet，
+    抛 `FileNotFoundError` 供 `reader()` 降级为 `None`（且不在空语料根下建 tmp/）。
+    调用方负责 close()。
+    """
+    store = CorpusStore(settings.corpus_root)
+    if not _available_view_globs(store):
+        raise FileNotFoundError(
+            f"no published silver/gold parquet under {settings.corpus_root}"
+        )
+    con = duckdb.connect(":memory:")
+    try:
+        apply_resource_limits(con, settings.corpus_root / "tmp")
+        created = _register_parquet_views(con, store, drop_missing=False)
+        if created == 0:
+            raise FileNotFoundError(
+                f"no published silver/gold parquet under {settings.corpus_root}"
+            )
+        _attach_running_face(con, settings)
+    except BaseException:
+        con.close()
+        raise
     return con
 
 
@@ -142,14 +217,14 @@ def reader(
     settings: Settings | None = None,
 ) -> Generator[duckdb.DuckDBPyConnection | None]:
     """
-    请求域只读连接（odds-read-switch 票 02）：缺席/被写方锁占降级 None。
+    请求域无锁只读连接：`:memory:` 直读已发布 Parquet 视图，缺席降级 None。
 
-    短生命周期——持有期会挡住 remat 写方开库（duckdb 单写锁），跨请求
-    常驻连接会弄死 08:10 物化，故按请求开合，绝不缓存进程级连接。
+    不打开持久化 `corpus.duckdb`，因此不会与 `build_corpus_duckdb` / 08:10
+    remat 互相阻塞；按请求开合，不缓存进程级连接。
     """
     con: duckdb.DuckDBPyConnection | None
     try:
-        con = connect(settings or get_settings())
+        con = connect_lockfree(settings or get_settings())
     except (duckdb.Error, OSError) as exc:
         logger.warning("corpus reader degraded: {}", exc)
         con = None

@@ -1,0 +1,61 @@
+# Astral ty configuration for Python test suites (mirrors ditto/ty.tests.toml).
+
+[environment]
+python-version = "3.13"
+python-platform = "all"
+extra-paths = ["apps/backend/src"]
+
+[src]
+include = ["apps/backend/tests"]
+exclude = [
+    "**/__pycache__",
+    ".venv",
+    "apps/backend/src",
+]
+
+[rules]
+# Ignore-directive hygiene stays strictly enforced across all tests.
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"
+blanket-ignore-comment = "error"
+# Legacy dynamic test files carry relaxed typing until touched in their own waves;
+# unresolved imports/references/syntax remain errors globally.
+invalid-argument-type = "ignore"
+not-subscriptable = "ignore"
+not-iterable = "ignore"
+invalid-assignment = "ignore"
+missing-attribute = "ignore"
+unsupported-operator = "ignore"
+missing-union-attribute = "ignore"
+no-matching-overload = "ignore"
+invalid-explicit-return = "ignore"
+invalid-generator-return-type = "ignore"
+invalid-type-form = "ignore"
+too-many-positional-arguments = "ignore"
+incompatible-method-override = "ignore"
+deprecated = "ignore"
+redundant-cast = "ignore"
+
+# Wave 0+ and Wave 1+ test files run under full strict ty rules.
+[[overrides]]
+include = [
+    "apps/backend/tests/unit/test_wave0_bugs.py",
+    "apps/backend/tests/unit/test_w1_*.py",
+]
+
+[overrides.rules]
+invalid-argument-type = "error"
+not-subscriptable = "error"
+not-iterable = "error"
+invalid-assignment = "error"
+missing-attribute = "error"
+unsupported-operator = "error"
+missing-union-attribute = "error"
+no-matching-overload = "error"
+invalid-explicit-return = "error"
+invalid-generator-return-type = "error"
+invalid-type-form = "error"
+too-many-positional-arguments = "error"
+incompatible-method-override = "error"
+deprecated = "error"
+redundant-cast = "error"

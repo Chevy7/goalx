@@ -17,25 +17,33 @@ tasks:
       - task: pre-commit-install
 
   python-install:
-    desc: Sync the locked uv workspace
+    desc: Sync the locked uv environment
     env:
       UV_PYTHON_DOWNLOADS: automatic
     cmds:
-      - uv sync --locked --all-packages {{.CLI_ARGS}}
+      - uv sync --locked {{.CLI_ARGS}}
 
   bun-install:
     desc: Install the locked Bun workspace
     cmds:
       - bun install --frozen-lockfile --registry=https://registry.npmjs.org {{.CLI_ARGS}}
 
+  arch-check:
+    desc: Native Rust tach architecture boundary check (ADR-0008)
+    preconditions:
+      - sh: 'test -f "{{.VENV_PYTHON}}"'
+        msg: Python environment is missing; run task python-install explicitly.
+    cmds:
+      - uv run --no-sync tach check {{.CLI_ARGS}}
+
   lint:
-    desc: Ruff lint + import 分层契约(ADR-0008)
+    desc: Ruff lint + tach architecture boundary check (ADR-0008)
     preconditions:
       - sh: 'test -f "{{.VENV_PYTHON}}"'
         msg: Python environment is missing; run task python-install explicitly.
     cmds:
       - uv run --no-sync ruff check . {{.CLI_ARGS}}
-      - uv run --no-sync lint-imports {{.CLI_ARGS}}
+      - uv run --no-sync tach check
 
   fmt:
     desc: Ruff format (write)
@@ -54,12 +62,13 @@ tasks:
       - uv run --no-sync ruff format --check . {{.CLI_ARGS}}
 
   type:
-    desc: basedpyright strict type check
+    desc: Astral ty strict type check (src + tests)
     preconditions:
       - sh: 'test -f "{{.VENV_PYTHON}}"'
         msg: Python environment is missing; run task python-install explicitly.
     cmds:
-      - uv run --no-sync basedpyright {{.CLI_ARGS}}
+      - uv run --no-sync ty check {{.CLI_ARGS}}
+      - uv run --no-sync ty check --config-file ty.tests.toml
 
   test:
     desc: Backend tests with coverage gate

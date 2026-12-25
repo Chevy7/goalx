@@ -274,10 +274,14 @@ def _had_from_payload(payload: dict[str, Any]) -> dict[str, float] | None:
     （llm/fused 轨，票 10/12）。
     """
     raw = cast(dict[str, object] | None, payload.get("had_probs"))
-    if raw is not None and all(
-        isinstance(raw.get(s), (int, float)) for s in SELECTIONS
-    ):
-        return {s: float(raw[s]) for s in SELECTIONS}  # type: ignore[arg-type]
+    if raw is not None:
+        vals: dict[str, float] = {}
+        for s in SELECTIONS:
+            v = raw.get(s)
+            if isinstance(v, (int, float)):
+                vals[s] = float(v)
+        if len(vals) == len(SELECTIONS):
+            return vals
     if "matrix" in payload:
         return forecast_matrix_from_payload(payload).had()
     if all(k in payload for k in ("h", "d", "a")):

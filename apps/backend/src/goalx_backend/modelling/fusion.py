@@ -19,7 +19,7 @@ research/22 十年复验的定量兑现：p_final ∝ p_calib^α × p_fair^(1−
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import numpy as np
 
@@ -136,7 +136,7 @@ def alpha_survival(alpha_log: list[dict[str, object]]) -> dict[str, object]:
     """
     if not alpha_log:
         return {"n_weeks": 0}
-    alphas = [float(entry["alpha"]) for entry in alpha_log]  # type: ignore[arg-type]
+    alphas = [float(cast("int | float | str", entry["alpha"])) for entry in alpha_log]
     per_era: dict[str, dict[str, float]] = {}
     per_year: dict[str, dict[str, float]] = {}
     for entry in alpha_log:
@@ -145,13 +145,13 @@ def alpha_survival(alpha_log: list[dict[str, object]]) -> dict[str, object]:
         if era != "mixed":
             stats = per_era.setdefault(era, {"n": 0.0, "alpha_sum": 0.0})
             stats["n"] += 1
-            stats["alpha_sum"] += float(entry["alpha"])  # type: ignore[arg-type]
+            stats["alpha_sum"] += float(cast("int | float | str", entry["alpha"]))
         # week 形如 "2023-W40"（ISO 年-周）——按 ISO 年聚合
         week = str(entry.get("week") or "")
         year = week[:4] if week[:4].isdigit() else "unknown"
         year_stats = per_year.setdefault(year, {"n": 0.0, "alpha_sum": 0.0})
         year_stats["n"] += 1
-        year_stats["alpha_sum"] += float(entry["alpha"])  # type: ignore[arg-type]
+        year_stats["alpha_sum"] += float(cast("int | float | str", entry["alpha"]))
     array = np.array(alphas)
     histogram = {
         str(a): int((array == a).sum()) for a in ALPHA_GRID if (array == a).any()

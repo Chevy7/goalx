@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -460,12 +461,10 @@ def test_backtest_overnight_salestop_prevents_lookahead() -> None:
         salestop_cons_probs=(0.48, 0.28, 0.24),
         kickoff_iso="2026-12-26T03:00:00",
     )
-    m2 = bt_mod.GoldMatch(
-        **{
-            **m1.__dict__,
-            "anchor_odds": (1.10, 8.00, 18.00),
-            "cons_probs": (0.88, 0.08, 0.04),
-        }
+    m2 = replace(
+        m1,
+        anchor_odds=(1.10, 8.00, 18.00),
+        cons_probs=(0.88, 0.08, 0.04),
     )
     f1 = bt_mod.decision_fair_probs_from_gold(m1)
     f2 = bt_mod.decision_fair_probs_from_gold(m2)
@@ -473,15 +472,13 @@ def test_backtest_overnight_salestop_prevents_lookahead() -> None:
     assert f1 is not None
     assert f1[1] == "salestop_anchor"
     # era1 凌晨场缺 PSH 不泄漏 PSC
-    e1 = bt_mod.GoldMatch(
-        **{
-            **m1.__dict__,
-            "era": "psc_proxy",
-            "psc_odds": (1.50, 4.00, 6.00),
-            "psh_odds": (None, None, None),
-            "salestop_anchor_odds": (None, None, None),
-            "salestop_cons_probs": (None, None, None),
-        }
+    e1 = replace(
+        m1,
+        era="psc_proxy",
+        psc_odds=(1.50, 4.00, 6.00),
+        psh_odds=(None, None, None),
+        salestop_anchor_odds=(None, None, None),
+        salestop_cons_probs=(None, None, None),
     )
     assert bt_mod.decision_fair_probs_from_gold(e1) is None
 
@@ -504,7 +501,7 @@ def test_scout_no_intel_makes_zero_llm_calls(
 
     monkeypatch.setattr(scout_mod, "glm_chat", boom)
     status, row_id = scout_mod.scout_fixture(
-        conn, Settings(db_path=tmp_path / "s.db"), fid, purpose="scout"
+        conn, Settings(db_path=tmp_path / "s.db"), fid, purpose=scout_mod.Purpose.SCOUT
     )
     assert status == scout_mod.NO_INTEL
     assert row_id is None
@@ -618,9 +615,11 @@ def test_review_fixes_inf_odds_pool_edge_and_scout_sweep(
 
     # live 池票严格保持 open
     live_slip = bt_store.create_slip(conn, BetMode.LIVE, pool_period_id=pid)
-    assert (
-        settle._settle_one_pool_slip(conn, {"id": live_slip, "mode": "live"}) == "open"
-    )  # type: ignore[arg-type]
+    live_slip_row = conn.execute(
+        "SELECT id, mode FROM bet_slips WHERE id = ?", (live_slip,)
+    ).fetchone()
+    assert live_slip_row is not None
+    assert settle._settle_one_pool_slip(conn, live_slip_row) == "open"
 
     # scout_sweep 计数 skipped_no_intel
     fid = _seed_fixture(conn)
