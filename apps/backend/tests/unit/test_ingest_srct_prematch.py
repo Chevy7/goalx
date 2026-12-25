@@ -86,6 +86,7 @@ def _settings(tmp_path: Path) -> Settings:
     return Settings(
         corpus_root=tmp_path / "corpus",
         srct_detail_url="https://srct.test/analysis/{sid}.html",
+        srct_fetch_legacy_detail=True,
     )
 
 
@@ -132,23 +133,23 @@ def _bronze_rows(store: CorpusStore, sid: str) -> list[dict[str, object]]:
 
 
 def test_due_lead_window_membership() -> None:
-    """四档拍窗 (n−30, n]：档内任一时刻恰命中本档；边界不双中。"""
-    # −150 档窗 (120, 150]：边界与窗内各取样
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(150)) == 150
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(121)) == 150
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(90)) == 90
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(61)) == 90
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(60)) == 60
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(31)) == 60
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(30)) == 30
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(1)) == 30
+    """Ticket 13 互斥拍窗覆盖 (0, 85]：75->(55,85], 45->(30,55], 20->(0,30]。"""
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(85)) == 75
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(75)) == 75
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(56)) == 75
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(55)) == 45
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(45)) == 45
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(31)) == 45
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(30)) == 20
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(20)) == 20
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(1)) == 20
 
 
 def test_due_lead_gap_between_windows_is_none() -> None:
-    """档间空档 (90, 120]：不拍（4 档离散拍点，非连续采样）。"""
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(120)) is None
+    """超 85m 外窗不拍（(0, 85] 内三拍无缝互斥覆盖）。"""
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(86)) is None
     assert srct_prematch.due_prematch_lead(KICKOFF, _at(105)) is None
-    assert srct_prematch.due_prematch_lead(KICKOFF, _at(91)) is None
+    assert srct_prematch.due_prematch_lead(KICKOFF, _at(120)) is None
 
 
 def test_due_lead_outside_horizon_or_started_is_none() -> None:
@@ -184,20 +185,20 @@ def test_prematch_key_shape() -> None:
 
 
 def test_prematch_beat_lands_snapshot(tmp_path: Path) -> None:
-    """−140 落 −150 档：raw 拍键 + bronze 行（sid 裸键、阵容空、PIT 时刻）。"""
+    """−75 落 −75 档：raw 拍键 + bronze 行（sid 裸键、阵容空、PIT 时刻）。"""
     started = datetime.now(UTC)
-    stats, store = _run_beats(tmp_path, _client(), _at(140))
+    stats, store = _run_beats(tmp_path, _client(), _at(75))
     assert (stats.candidates, stats.due, stats.beats) == (1, 1, 1)
     assert stats.raw_new == 1
     assert stats.parsed_ok == 1
     assert stats.full_xi == 0  # 赛前页阵容空（首次公开读数的"空"态）
-    key = srct_prematch.prematch_key(SID, 150, KICKOFF)
+    key = srct_prematch.prematch_key(SID, 75, KICKOFF)
     assert store.has(srct.SRCT_PROVIDER, srct_prematch.PREMATCH_DATASET, key)
     rows = _bronze_rows(store, SID)
     assert len(rows) == 1
     row = rows[0]
     assert row["dataset"] == srct_prematch.PREMATCH_DATASET
-    assert row["parser_version"] == srct_prematch.PREMATCH_BRONZE_VERSION
+    assert row["parser_version"] == srct_prematch.LEGACY_PREMATCH_BRONZE_VERSION
     assert row["raw_sha"] == store.raw_sha(
         srct.SRCT_PROVIDER, srct_prematch.PREMATCH_DATASET, key
     )
@@ -207,13 +208,13 @@ def test_prematch_beat_lands_snapshot(tmp_path: Path) -> None:
     observed = datetime.fromisoformat(str(row["fetched_at"]))
     assert observed.tzinfo is not None
     assert observed >= started.replace(microsecond=0)
-    assert observed != _at(150)
+    assert observed != _at(75)
     store.close()
 
 
 def test_same_beat_twice_no_dup(tmp_path: Path) -> None:
     """append-only 幂等：同窗重跑零请求零重复行（拍键即台账）。"""
-    now = _at(140)
+    now = _at(75)
     stats1, store = _run_beats(tmp_path, _client(), now)
     assert stats1.beats == 1
     stats2, _ = _run_beats(tmp_path, _client(), now + timedelta(minutes=5))
@@ -224,15 +225,14 @@ def test_same_beat_twice_no_dup(tmp_path: Path) -> None:
 
 
 def test_each_lead_lands_own_key(tmp_path: Path) -> None:
-    """四档四键四行：逐档推进各落各拍（窗口空档轮零请求）。"""
+    """三档三键三行：逐档推进各落各拍（窗口外零请求）。"""
     store = CorpusStore(_settings(tmp_path).corpus_root)
     landed = 0
     for minutes, expect_beat in (
-        (140, 150),
-        (85, 90),
-        (55, 60),
-        (25, 30),
-        (105, None),  # 档间空档不拍
+        (75, 75),
+        (45, 45),
+        (20, 20),
+        (105, None),  # 窗外不拍
     ):
         stats, store = _run_beats(
             tmp_path, _client(), _at(minutes), settings=_settings(tmp_path)
@@ -248,15 +248,15 @@ def test_each_lead_lands_own_key(tmp_path: Path) -> None:
             srct_prematch.prematch_key(SID, expect_beat, KICKOFF),
         )
         landed += 1
-    assert landed == 4
-    assert len(_bronze_rows(store, SID)) == 4
+    assert landed == 3
+    assert len(_bronze_rows(store, SID)) == 3
     store.close()
 
 
 def test_full_xi_snapshot_counted(tmp_path: Path) -> None:
     """两侧 11 齐页：full_xi 计数（首次公开时刻读数的"满"态面）。"""
     stats, store = _run_beats(
-        tmp_path, _client(_detail_page(starters_per_side=11)), _at(55)
+        tmp_path, _client(_detail_page(starters_per_side=11)), _at(45)
     )
     assert stats.beats == 1
     assert stats.full_xi == 1
@@ -274,16 +274,16 @@ def test_failed_beat_no_key_retries_next_round(tmp_path: Path) -> None:
         return httpx.Response(500, text="boom")
 
     stats, store = _run_beats(
-        tmp_path, httpx.Client(transport=httpx.MockTransport(handler)), _at(140)
+        tmp_path, httpx.Client(transport=httpx.MockTransport(handler)), _at(75)
     )
     assert stats.beats == 0
-    assert srct_prematch.prematch_key(SID, 150, KICKOFF) in stats.failed
+    assert srct_prematch.prematch_key(SID, 75, KICKOFF) in stats.failed
     assert not store.has(
         srct.SRCT_PROVIDER,
         srct_prematch.PREMATCH_DATASET,
-        srct_prematch.prematch_key(SID, 150, KICKOFF),
+        srct_prematch.prematch_key(SID, 75, KICKOFF),
     )
-    stats2, store = _run_beats(tmp_path, _client(), _at(135))
+    stats2, store = _run_beats(tmp_path, _client(), _at(70))
     assert stats2.beats == 1
     store.close()
 
@@ -292,13 +292,13 @@ def test_pseudo_200_page_counts_failed_no_key(tmp_path: Path) -> None:
     """内容判别失败（伪 200 图）不占键不落行——真拍点窗口内可重试。"""
     bad = (_PREMATCH_HEAD + "error_404.gif" + "</body></html>").encode()
 
-    stats, store = _run_beats(tmp_path, _client(bad), _at(140))
+    stats, store = _run_beats(tmp_path, _client(bad), _at(75))
     assert stats.beats == 0
     assert stats.raw_new == 0
     assert not store.has(
         srct.SRCT_PROVIDER,
         srct_prematch.PREMATCH_DATASET,
-        srct_prematch.prematch_key(SID, 150, KICKOFF),
+        srct_prematch.prematch_key(SID, 75, KICKOFF),
     )
     store.close()
 
@@ -311,7 +311,7 @@ def test_budget_stop_records_partial_progress(tmp_path: Path) -> None:
     stats, store = _run_beats(
         tmp_path,
         _client(),
-        _at(140),
+        _at(75),
         candidates=[(SID, KICKOFF), (other, kickoff2)],
         budget=srct.NightBudget(
             request_cap=2
@@ -323,7 +323,7 @@ def test_budget_stop_records_partial_progress(tmp_path: Path) -> None:
     assert store.has(
         srct.SRCT_PROVIDER,
         srct_prematch.PREMATCH_DATASET,
-        srct_prematch.prematch_key(SID, 150, KICKOFF),
+        srct_prematch.prematch_key(SID, 75, KICKOFF),
     )
     store.close()
 
@@ -354,7 +354,7 @@ def test_prematch_snapshot_face_counts(tmp_path: Path) -> None:
     不进计数；recent 按水线切。"""
     import sqlite3
 
-    stats, store = _run_beats(tmp_path, _client(), _at(140))
+    stats, store = _run_beats(tmp_path, _client(), _at(75))
     assert stats.beats == 1
     store.close()
     store = CorpusStore(_settings(tmp_path).corpus_root)
@@ -374,7 +374,7 @@ def test_prematch_snapshot_face_counts(tmp_path: Path) -> None:
     store.ingest_raw(
         srct.SRCT_PROVIDER,
         srct_prematch.PREMATCH_DATASET,
-        srct_prematch.prematch_key(SID, 90, KICKOFF),
+        srct_prematch.prematch_key(SID, 45, KICKOFF),
         b"older",
         ext=".html",
     )
@@ -382,13 +382,13 @@ def test_prematch_snapshot_face_counts(tmp_path: Path) -> None:
     conn.execute(
         "UPDATE raw_artifacts SET fetched_at = '2026-11-01T00:00:00+00:00'"
         " WHERE key = ?",
-        (srct_prematch.prematch_key(SID, 90, KICKOFF),),
+        (srct_prematch.prematch_key(SID, 45, KICKOFF),),
     )
     conn.commit()
     conn.close()
     face = store.prematch_snapshot_face(since_iso="2026-11-10T00:00:00+00:00")
-    assert face["total"] == 2  # @pre-150 + @pre-90（裸键/@close 不计）
-    assert face["recent"] == 1  # 只有 @pre-150 在水线后
+    assert face["total"] == 2  # @pre-75 + @pre-45（裸键/@close 不计）
+    assert face["recent"] == 1  # 只有 @pre-75 在水线后
     assert face["latest_fetched_at"] is not None
     assert face["latest_fetched_at"] > "2026-11-10T00:00:00"
     store.close()
@@ -449,6 +449,7 @@ def _run_shift(
     settings = Settings(
         corpus_root=tmp_path / "corpus",
         srct_detail_url="https://srct.test/analysis/{sid}.html",
+        srct_fetch_legacy_detail=True,
         **_SHIFT_SETTINGS_KW,
     )
     store = CorpusStore(settings.corpus_root)
@@ -467,7 +468,7 @@ def _run_shift(
 
 def test_run_shift_phase_lands_prematch_beat(tmp_path: Path) -> None:
     """相位挂接：主班循环后、JC 相位前，赛前拍共用预算/滑窗落拍。"""
-    stats, store = _run_shift(tmp_path, _shift_client(), _at(140), [(SID, KICKOFF)])
+    stats, store = _run_shift(tmp_path, _shift_client(), _at(75), [(SID, KICKOFF)])
     assert stats.stopped is None
     assert stats.open_beats == 1  # 主班开售拍照常（BaSID 一场）
     assert stats.prematch_candidates == 1
@@ -475,7 +476,7 @@ def test_run_shift_phase_lands_prematch_beat(tmp_path: Path) -> None:
     assert store.has(
         srct.SRCT_PROVIDER,
         srct_prematch.PREMATCH_DATASET,
-        srct_prematch.prematch_key(SID, 150, KICKOFF),
+        srct_prematch.prematch_key(SID, 75, KICKOFF),
     )
     store.close()
 
@@ -483,12 +484,12 @@ def test_run_shift_phase_lands_prematch_beat(tmp_path: Path) -> None:
 def test_run_shift_prematch_failure_isolated(tmp_path: Path) -> None:
     """红线：赛前拍 500 → 只留痕 failed，主班开售拍已落、JC 相位照常走到。"""
     stats, store = _run_shift(
-        tmp_path, _shift_client(detail_fails=True), _at(140), [(SID, KICKOFF)]
+        tmp_path, _shift_client(detail_fails=True), _at(75), [(SID, KICKOFF)]
     )
     assert stats.stopped is None
     assert stats.open_beats == 1  # 主链不受阻
     assert stats.prematch_beats == 0
-    assert srct_prematch.prematch_key(SID, 150, KICKOFF) in stats.failed
+    assert srct_prematch.prematch_key(SID, 75, KICKOFF) in stats.failed
     assert "jc:jc:discovery" in stats.failed  # JC 相位照常执行（未配置降级留痕）
     store.close()
 
@@ -502,6 +503,7 @@ def test_run_shift_prematch_budget_stop(tmp_path: Path) -> None:
     settings = Settings(
         corpus_root=tmp_path / "corpus",
         srct_detail_url="https://srct.test/analysis/{sid}.html",
+        srct_fetch_legacy_detail=True,
         **_SHIFT_SETTINGS_KW,
     )
     store = CorpusStore(settings.corpus_root)
@@ -509,7 +511,7 @@ def test_run_shift_prematch_budget_stop(tmp_path: Path) -> None:
         store,
         settings,
         _shift_client(),
-        now_fn=lambda: _at(140),
+        now_fn=lambda: _at(75),
         sleeper=lambda _s: None,
         jitter=None,
         rate_limiter=default_limiter(),
@@ -540,7 +542,7 @@ def test_jc_prematch_candidates_resolves_linked_in_window(
     comp = fx_store.upsert_competition(db, "英超", tier=Tier.TIER1)
     home = fx_store.upsert_team(db, "主队甲")
     away = fx_store.upsert_team(db, "客队乙")
-    kickoff_iso = (now + timedelta(minutes=100)).isoformat(timespec="seconds")
+    kickoff_iso = (now + timedelta(minutes=70)).isoformat(timespec="seconds")
     linked = fx_store.upsert_fixture(db, comp, kickoff_iso, home, away)
     fx_store.upsert_match_code(
         db,
@@ -697,9 +699,9 @@ def test_due_lead_timezone_explicit_equivalence() -> None:
     cst = timezone(timedelta(hours=8))
     kickoff_cst = KICKOFF.astimezone(cst)  # 北京 2026-11-11 03:00+08:00
     assert kickoff_cst != KICKOFF.replace(tzinfo=None)  # 钟面同数不同刻
-    assert srct_prematch.due_prematch_lead(kickoff_cst, _at(140)) == 150
+    assert srct_prematch.due_prematch_lead(kickoff_cst, _at(75)) == 75
     assert (
-        srct_prematch.due_prematch_lead(KICKOFF.replace(tzinfo=None), _at(140)) == 150
+        srct_prematch.due_prematch_lead(KICKOFF.replace(tzinfo=None), _at(75)) == 75
     )  # naive 防御=UTC（文档化口径，不抛 TypeError）
     # PIT 准入侧：observed_at 恒 +00:00（utc_now_iso），与拍窗钟面同源无混比
     row_time = datetime.fromisoformat(srct.utc_now_iso())
@@ -745,7 +747,7 @@ def test_w1_prematch_rows_do_not_mask_bare_backfill_repair(tmp_path: Path) -> No
     """W1：赛前拍 bronze 行不得掩蔽 collect_day 裸键断窗自愈——分表
     （match_detail_prematch）后 bronze_sids[match_detail] 只含裸键行；
     夹缝崩溃（裸 raw 在/bronze 缺）次夜照常回补终版 11 人行。"""
-    stats, store = _run_beats(tmp_path, _client(), _at(140))
+    stats, store = _run_beats(tmp_path, _client(), _at(75))
     assert stats.beats == 1
     store.close()
     settings = Settings(
@@ -817,11 +819,9 @@ def test_w1_prematch_rows_do_not_mask_bare_backfill_repair(tmp_path: Path) -> No
 def test_w2_rescheduled_kickoff_rebeats(tmp_path: Path) -> None:
     """W2：拍键带开球纪元——旧日程四键耗尽后改期 +24h，新日程重新落拍
     （旧码 due=1/beats=0：键被废弃日程占用，真实比赛日零快照）。"""
-    stats, store = _run_beats(
-        tmp_path, _client(), _at(140), candidates=[(SID, KICKOFF)]
-    )
+    stats, store = _run_beats(tmp_path, _client(), _at(75), candidates=[(SID, KICKOFF)])
     assert stats.beats == 1
-    for minutes in (85, 55, 25):  # 旧日程四档全耗尽
+    for minutes in (45, 20):  # 旧日程三档全耗尽
         stats_n, _ = _run_beats(
             tmp_path, _client(), _at(minutes), candidates=[(SID, KICKOFF)]
         )
@@ -831,7 +831,7 @@ def test_w2_rescheduled_kickoff_rebeats(tmp_path: Path) -> None:
     stats2, store2 = _run_beats(
         tmp_path,
         _client(),
-        new_ko - timedelta(minutes=140),
+        new_ko - timedelta(minutes=75),
         candidates=[(SID, new_ko)],
     )
     assert stats2.due == 1
@@ -839,12 +839,12 @@ def test_w2_rescheduled_kickoff_rebeats(tmp_path: Path) -> None:
     assert store2.has(
         srct.SRCT_PROVIDER,
         srct_prematch.PREMATCH_DATASET,
-        srct_prematch.prematch_key(SID, 150, new_ko),
+        srct_prematch.prematch_key(SID, 75, new_ko),
     )
     # 旧日程键原样存档（PIT 诚实：废弃日程的观测仍是观测）
     assert store2.has(
         srct.SRCT_PROVIDER,
         srct_prematch.PREMATCH_DATASET,
-        srct_prematch.prematch_key(SID, 150, KICKOFF),
+        srct_prematch.prematch_key(SID, 75, KICKOFF),
     )
     store2.close()

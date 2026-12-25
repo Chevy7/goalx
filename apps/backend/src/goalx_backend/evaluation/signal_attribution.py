@@ -273,7 +273,11 @@ def features_of(gold_row: dict[str, Any]) -> dict[str, float]:
         if gold_row.get("ah_anchor_close_line") is not None
         else False
     )
-    if same_line and ah_early is not None and ah_close is not None:
+    # Prevent cross-bookmaker water delta (allows legacy both-None rows).
+    slice_bm = gold_row.get("ah_slice_anchor_bookmaker_id")
+    close_bm = gold_row.get("ah_anchor_bookmaker_id")
+    same_anchor = slice_bm == close_bm
+    if same_anchor and same_line and ah_early is not None and ah_close is not None:
         features["late_move_ah_home"] = ah_close - ah_early
     return features
 

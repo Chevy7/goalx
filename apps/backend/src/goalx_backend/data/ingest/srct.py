@@ -604,6 +604,58 @@ def fetch_asianodds_page(client: httpx.Client, settings: Settings, sid: str) -> 
     )
 
 
+def fetch_sharp_ah_detail(
+    client: httpx.Client,
+    settings: Settings,
+    sid: str,
+    *,
+    cid: str = "47",
+) -> bytes:
+    """Fetch sharp AH change-detail trajectory page (default Pinnacle ``cid=47``)."""
+    if not settings.srct_sharp_ah_detail_url:
+        msg = "GOALX_SRCT_SHARP_AH_DETAIL_URL 未配置"
+        raise RuntimeError(msg)
+    return _fetch_bytes(
+        client,
+        settings.srct_sharp_ah_detail_url.format(sid=sid, cid=cid),
+        referer=settings.srct_odds_referer.format(sid=sid)
+        if settings.srct_odds_referer
+        else None,
+    )
+
+
+SHARP_AH_DETAIL_DATASET = "sharp_ah_detail"
+SHARP_AH_DETAIL_BRONZE_VERSION = "srct_sharp_ah_detail_v1"
+_HALF_AH_MIN_CELLS = 5
+
+
+def parse_half_ah_quotes(body: bytes) -> list[dict[str, object]]:
+    """Extract half-time handicap quotes from a sharp AH detail/table HTML page."""
+    text = body.decode("utf-8-sig", errors="replace")
+    if is_content_404(text):
+        raise SrctContentError("sharp_ah_detail: 伪 200（404 内容）")
+    quotes: list[dict[str, object]] = []
+    for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", text, flags=re.S | re.I):
+        cells = [
+            _clean_html(raw)
+            for raw in re.findall(r"<td\b[^>]*>(.*?)</td>", row, flags=re.S | re.I)
+        ]
+        if len(cells) < _HALF_AH_MIN_CELLS:
+            continue
+        if "半场" not in cells[0] and not re.search(r"\bHT\b", cells[0], flags=re.I):
+            continue
+        quotes.append(
+            {
+                "label": cells[0],
+                "home_water": cells[1],
+                "line_raw": cells[2],
+                "away_water": cells[3],
+                "observed_raw": cells[4],
+            }
+        )
+    return quotes
+
+
 def fetch_overdown_page(client: httpx.Client, settings: Settings, sid: str) -> bytes:
     """拉一场大小球多庄页原始字节（UTF-8；vip 域 2026-09-26 起强制 Referer）。"""
     return _fetch_bytes(

@@ -118,7 +118,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["eu-odds-closing"].cron == "*/30 * * * *"
     assert by_name["intel-collect"].cron == "40 10,22 * * *"
     assert by_name["scout-line"].cron == "50 10,22 * * *"
-    assert by_name["srct-shift"].cron == "*/30 8-23,0 * * *"
+    assert by_name["srct-shift"].cron == "*/15 * * * *"
     assert by_name["srct-remat"].cron == "10 8 * * *"
     # 批 4/5：08:15（remat 后）收昨夜页+13:15 收午间开售波；观测面 08:50
     # （gold 08:40 后、晨检 09:05 前）落当日证据件
@@ -178,9 +178,11 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "core-backup",
     }
     assert datasets.dead_names() == (
+        "guardian-sync",
         "clubelo-sync",
         "srcb-collect",
         "eu-odds-closing",
+        "scout-line",
         "weekly-agent",
     )
 
@@ -235,7 +237,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "track2-snapshots": "*/10 * * * *",
         "srcb-collect": "40 10,22 * * *",
         "srct-night": "0 1 * * *",
-        "srct-shift": "*/30 8-23,0 * * *",
+        "srct-shift": "*/15 * * * *",
         "srct-remat": "10 8 * * *",
         "identity-reconcile": "15 8,13 * * *",
         "identity-observe": "50 8 * * *",

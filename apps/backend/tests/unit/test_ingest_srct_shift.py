@@ -240,7 +240,7 @@ def test_budget_stops_mid_run(tmp_path: Path) -> None:
 
 def test_night_window_closed(tmp_path: Path) -> None:
     now_utc = datetime(2026, 9, 26, 18, 0, tzinfo=UTC)  # 26 日 02:00 京
-    stats, _ = _run(tmp_path, _client(), now_utc)
+    stats, _ = _run(tmp_path, _client(), now_utc, enforce_window=True)
     assert stats.stopped == "window_closed"
     assert stats.requests == 0
 
@@ -937,7 +937,7 @@ def test_night_window_closed_skips_scope_reclass(
         _seed_out_of_scope(store, _RECLASS_SID, league=_SWEDISH, open_raw=page)
     store.close()
     now_utc = datetime(2026, 11, 28, 18, 0, tzinfo=UTC)  # 29 日 02:00 京
-    stats, store = _run(tmp_path, _client(), now_utc)
+    stats, store = _run(tmp_path, _client(), now_utc, enforce_window=True)
     assert stats.stopped == "window_closed"
     assert stats.scope_reclassified == 0
     assert store.shift_matches()[_RECLASS_SID]["in_scope"] == 0

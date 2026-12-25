@@ -79,7 +79,14 @@ from goalx_backend.data.corpus_store import (
 )
 from goalx_backend.data.hygiene import admin_exclusions, is_admin_excluded, psc_mature
 from goalx_backend.data.ingest.srct_market import MARKET_AH
-from goalx_backend.data.ingest.srct_odds import AH_ANCHOR_CID, AH_ANCHOR_ID, beijing_ms
+from goalx_backend.data.ingest.srct_odds import (
+    NO_SHARP_AH_ANCHOR,
+    SHARP_AH_ANCHOR_CASCADE,
+    SHARP_AH_ANCHOR_CIDS,
+    SPACE_AH,
+    beijing_ms,
+    select_sharp_ah_anchor,
+)
 from goalx_backend.data.leagues import (
     ERA_PSC_PROXY,
     ERA_TRAJECTORY,
@@ -105,7 +112,7 @@ from goalx_backend.odds_math import shin_implied
 # v3（srct-identity-repair 批 3）：配对身份面语义变更——understat 主源补
 # 真名走名字身份轮（≥5 票双语映射、禁比分+日期兜底），fdhist 兜底遇已知
 # 双方名冲突拒配；错配行（审计 427+2/4+行政误排）随之修正或隔离
-GOLD_VERSION = "gold_features_v3"
+GOLD_VERSION = "gold_features_v4"
 
 # ---- 时代分层常量（spec 实现决策：集中一处，下游只读 era 字段）----
 # 定义落零依赖叶子 data/leagues.py（票 13：evaluation 下层经叶子引，本模块
@@ -114,17 +121,18 @@ GOLD_VERSION = "gold_features_v3"
 # 轨迹切片窗（开球前）：1h / 24h
 SLICE_1H_MS = 3_600_000
 SLICE_24H_MS = 86_400_000
-# 轨迹锚：1x2 = 门②同锚（corpus_gate.ANCHOR_BOOK 单一真相源）；AH = 亚盘锚
-# 书商（srct_odds.AH_ANCHOR_ID，design-15 双空间）。AH 锚轨迹自 2016 全程
-# 在档，切片不限时代；1x2 锚轨迹 2023/24 起，早时代自然为空
+# 轨迹锚：1x2 = 门②同锚（corpus_gate.ANCHOR_BOOK 单一真相源）；AH = 尖锐锚级联
+# （cid47 平博 → cid3 皇冠 → cid31 利记，严禁 cid8 软锚）。
 E1X2_ANCHOR = ANCHOR_BOOK
-AH_ANCHOR = AH_ANCHOR_ID
+_SHARP_AH_IDS_SQL = ", ".join(
+    f"'srct:{SPACE_AH}:{cid}'" for cid in SHARP_AH_ANCHOR_CIDS
+)
 #: 切片读口的锚书面（取价语句与其远期行记账共用同一份字面量）。整体带外层
 #: 括号：它要和外层条件以 AND 相接，裸的 `(…) OR (…)` 会把后面的条件只粘到
 #: 后一支上（远期行隔离曾因此只对 AH 臂生效——test_far_rows 钉住）
 _ANCHOR_SCOPE_SQL = (
     f"((e.market = '1x2' AND e.bookmaker_id = '{E1X2_ANCHOR}')"
-    f" OR (e.market = 'ah' AND e.bookmaker_id = '{AH_ANCHOR}'))"
+    f" OR (e.market = 'ah' AND e.bookmaker_id IN ({_SHARP_AH_IDS_SQL})))"
 )
 # understat 主源赛季下界（2014+ 语料窗内全量取）；源T stats xG 近代源
 # 稳定季下界（story 10：2024/25+，早季缺口诚实留空不补）
@@ -230,7 +238,7 @@ _SCHEMA = pa.schema(
         _f64("q24hah_line"),
         _f64("q24hah_home_water"),
         _f64("q24hah_away_water"),
-        # AH/OU 收盘族（market_quote 盘1；中位数共识 + 分歧度 + cid8 亚盘锚）
+        # AH/OU 收盘族（market_quote 盘1；中位数共识 + 分歧度 + cid47→3→31 尖锐锚）
         _i32("ah_n_books"),
         _f64("ah_open_line_med"),
         _f64("ah_close_line_med"),
@@ -238,6 +246,10 @@ _SCHEMA = pa.schema(
         _f64("ah_close_dispersion"),
         _f64("ah_close_home_water_med"),
         _f64("ah_close_away_water_med"),
+        pa.field("ah_anchor_bookmaker_id", pa.string()),
+        pa.field("ah_anchor_tier", pa.string()),
+        pa.field("ah_slice_anchor_bookmaker_id", pa.string()),
+        pa.field("ah_slice_anchor_tier", pa.string()),
         _f64("ah_anchor_open_line"),
         _f64("ah_anchor_close_line"),
         _f64("ah_anchor_drift"),
@@ -558,21 +570,40 @@ def _note_far_rows(con: DuckCon, scope: str, *, where: str) -> None:
         far_rows.note_isolated(str(sid), int(count), where=where)
 
 
+def _record_slice_pair(
+    out: dict[str, dict[str, Any]],
+    sid: str,
+    pairs: tuple[tuple[str, Any], ...],
+    *,
+    is_1x2: bool,
+) -> None:
+    entry = out.setdefault(sid, {"features": {}, "pit": None})
+    pits = [int(q["t"]) for _, q in pairs if q is not None and q["t"] is not None]
+    if pits:
+        entry["pit"] = max(entry["pit"] or 0, *pits)
+    fields = ("h", "d", "a") if is_1x2 else ("line", "home_water", "away_water")
+    for prefix, q in pairs:
+        if q is None:
+            continue
+        entry["features"][f"{prefix}_{fields[0]}"] = q["v1"]
+        entry["features"][f"{prefix}_{fields[1]}"] = q["v2"]
+        entry["features"][f"{prefix}_{fields[2]}"] = q["v3"]
+
+
 def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
     """
     锚轨迹临场切片（全时代；1x2 锚轨迹 2023/24 起、早时代自然为空）。
 
-    1x2 cid177 与 AH cid8 双锚，开球前 1h/24h 时点的末价（arg_max ≤ 界点
-    ——时点报价语义，含等于；同刻并列按 source_order 决胜，与 silver 层
-    语义一致）。条目 = {"features": 特征列, "pit": 该行所用最大 published_at}。
-    远期行读侧隔离（:mod:`goalx_backend.data.far_rows`），与收盘族同口径。
+    1x2 cid177 与 AH 尖锐级联锚（``47 -> 3 -> 31``，严禁 ``cid8``），开球前
+    1h/24h 时点的末价（arg_max ≤ 界点——时点报价语义，含等于；同刻并列按
+    source_order 决胜）。条目 = {"features": 特征列, "pit": 最大 published_at}。
     """
     anchor_scope = _ANCHOR_SCOPE_SQL
     far = far_rows.far_predicate("epoch_ms(e.published_at)", "kickoffs.kickoff_ms")
     rows = con.execute(
         f"""
         WITH {_kickoffs_cte()}
-        SELECT e.sid, e.market,
+        SELECT e.sid, e.market, e.bookmaker_id,
                arg_max(struct_pack(v1 := e.odds_home, v2 := e.odds_draw,
                                    v3 := e.odds_away, t := epoch_ms(e.published_at)),
                        struct_pack(t := epoch_ms(e.published_at), o := e.source_order))
@@ -596,35 +627,32 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
         FROM odds_change_event e
         JOIN kickoffs ON kickoffs.sid = e.sid
         WHERE {anchor_scope} AND NOT {far}
-        GROUP BY e.sid, e.market
+        GROUP BY e.sid, e.market, e.bookmaker_id
         """  # noqa: S608 锚 id/窗常量=模块常量
     ).fetchall()
     _note_far_rows(con, f"AND {anchor_scope}", where="gold anchor slices")
     out: dict[str, dict[str, Any]] = {}
-    for sid, market, q1h, q24h, q1h_ah, q24h_ah in rows:
-        entry = out.setdefault(str(sid), {"features": {}, "pit": None})
-        pits = [
-            int(q["t"])
-            for q in (q1h, q24h, q1h_ah, q24h_ah)
-            if q is not None and q["t"] is not None
-        ]
-        if pits:
-            entry["pit"] = max(entry["pit"] or 0, *pits)
+    ah_candidates: dict[str, dict[str, tuple[Any, Any]]] = {}
+    for sid, market, bookmaker_id, q1h, q24h, q1h_ah, q24h_ah in rows:
+        sid_s = str(sid)
         if market == "1x2":
-            pairs = (("q1h1x2", q1h), ("q24h1x2", q24h))
-        else:
-            pairs = (("q1hah", q1h_ah), ("q24hah", q24h_ah))
-        for prefix, q in pairs:
-            if q is None:
-                continue
-            if market == "1x2":
-                entry["features"][f"{prefix}_h"] = q["v1"]
-                entry["features"][f"{prefix}_d"] = q["v2"]
-                entry["features"][f"{prefix}_a"] = q["v3"]
-            else:
-                entry["features"][f"{prefix}_line"] = q["v1"]
-                entry["features"][f"{prefix}_home_water"] = q["v2"]
-                entry["features"][f"{prefix}_away_water"] = q["v3"]
+            _record_slice_pair(
+                out, sid_s, (("q1h1x2", q1h), ("q24h1x2", q24h)), is_1x2=True
+            )
+        elif q1h_ah is not None or q24h_ah is not None:
+            cid = str(bookmaker_id).rsplit(":", 1)[-1]
+            ah_candidates.setdefault(sid_s, {})[cid] = (q1h_ah, q24h_ah)
+    for sid_s, by_cid in ah_candidates.items():
+        bm, tier, chosen = select_sharp_ah_anchor(by_cid)
+        if chosen is not None:
+            _record_slice_pair(
+                out,
+                sid_s,
+                (("q1hah", chosen[0]), ("q24hah", chosen[1])),
+                is_1x2=False,
+            )
+            out[sid_s]["features"]["ah_slice_anchor_bookmaker_id"] = bm
+            out[sid_s]["features"]["ah_slice_anchor_tier"] = tier
     return out
 
 
@@ -634,9 +662,15 @@ def _market_family(
     """
     AH/OU 收盘族（market_quote 盘1 行，全时代）。
 
-    多书中位数终盘线/水、初→终漂移、分歧度（终盘线样本标准差）、cid8
-    亚盘锚行值（AH 族独有）。
+    多书中位数终盘线/水、初→终漂移、分歧度（终盘线样本标准差），以及按
+    ``cid47 -> cid3 -> cid31`` 优先级选出的尖锐亚盘锚（绝不拿 ``cid8`` 充当）。
     """
+    anchor_cols = ",\n               ".join(
+        f"any_value(struct_pack(ol := open_line, cl := close_line,"
+        f" hw := close_home_water, aw := close_away_water))"
+        f" FILTER (WHERE cid = '{cid}') AS anchor_{cid}"
+        for cid, _ in SHARP_AH_ANCHOR_CASCADE
+    )
     rows = con.execute(
         f"""
         SELECT sid, market,
@@ -646,10 +680,7 @@ def _market_family(
                median(open_line) AS open_line_med,
                median(close_home_water) AS close_home_water_med,
                median(close_away_water) AS close_away_water_med,
-               any_value(struct_pack(ol := open_line, cl := close_line,
-                                     hw := close_home_water,
-                                     aw := close_away_water))
-                   FILTER (WHERE cid = '{AH_ANCHOR_CID}') AS anchor
+               {anchor_cols}
         FROM market_quote
         WHERE multi = '盘1' AND close_line IS NOT NULL
         GROUP BY sid, market
@@ -657,7 +688,17 @@ def _market_family(
     ).fetchall()
     ah: dict[str, dict[str, Any]] = {}
     ou: dict[str, dict[str, Any]] = {}
-    for sid, market, n_books, close_med, disp, open_med, hw_med, aw_med, anchor in rows:
+    for (
+        sid,
+        market,
+        n_books,
+        close_med,
+        disp,
+        open_med,
+        hw_med,
+        aw_med,
+        *anchor_vals,
+    ) in rows:
         base: dict[str, Any] = {
             "n_books": int(n_books),
             "open_line_med": open_med,
@@ -672,6 +713,15 @@ def _market_family(
         if market == MARKET_AH:
             base["close_home_water_med"] = hw_med
             base["close_away_water_med"] = aw_med
+            by_cid = {
+                cid: val
+                for (cid, _), val in zip(
+                    SHARP_AH_ANCHOR_CASCADE, anchor_vals, strict=True
+                )
+            }
+            anchor_id, anchor_tier, anchor = select_sharp_ah_anchor(by_cid)
+            base["anchor_bookmaker_id"] = anchor_id
+            base["anchor_tier"] = anchor_tier or NO_SHARP_AH_ANCHOR
             if anchor is not None:
                 base["anchor_open_line"] = anchor["ol"]
                 base["anchor_close_line"] = anchor["cl"]

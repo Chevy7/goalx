@@ -587,6 +587,7 @@ def srct_shift_run(
     store = CorpusStore(resolved.corpus_root)
     now = datetime.now(UTC)
     prematch: list[tuple[str, datetime]] = []
+    listed_sporttery: frozenset[str] = frozenset()
     prematch_degraded: str | None = None
     try:
         with task_conn() as conn:
@@ -594,6 +595,11 @@ def srct_shift_run(
     except (sqlite3.Error, ValueError) as exc:  # I3：坏 kickoff 串只降级本相位
         prematch_degraded = f"{type(exc).__name__}: {exc}"[:120]
         logger.warning("prematch 候选解析降级（{}）：本轮赛前拍让位", exc)
+    try:
+        with task_conn() as conn:
+            listed_sporttery = srct_prematch.jc_listed_sporttery_sids(conn, now)
+    except (sqlite3.Error, ValueError) as exc:
+        logger.warning("listed sporttery 扩围集合解析降级（{}）", exc)
     try:
         with ExitStack() as stack:
             run_client = (
@@ -608,9 +614,11 @@ def srct_shift_run(
                 request_cap=(
                     srct_shift.SHIFT_REQUEST_CAP if request_cap is None else request_cap
                 ),
-                enforce_window=not no_window,
+                # Ticket 13 (R3): 24/7 临场拍取消静默窗（no_window 保留兼容 CLI）
+                enforce_window=False,
                 now_fn=lambda: now,
                 prematch_candidates=prematch,
+                listed_sporttery_sids=listed_sporttery,
             )
     finally:
         store.close()

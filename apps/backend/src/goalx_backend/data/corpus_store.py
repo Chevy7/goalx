@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS srct_shift_matches (
     away TEXT NOT NULL DEFAULT '',
     kickoff_utc TEXT,
     in_scope INTEGER NOT NULL DEFAULT 0,
+    capture_reason TEXT NOT NULL DEFAULT '',
     first_seen_at TEXT NOT NULL,
     beats INTEGER NOT NULL DEFAULT 0,
     last_beat_at TEXT
@@ -203,6 +204,18 @@ def _ensure_boundary_column(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(guardian_sync_state)")}
     if "boundary" not in cols:
         conn.execute(_GUARDIAN_BOUNDARY_ALTER_SQL)
+
+
+_SHIFT_CAPTURE_REASON_ALTER_SQL = (
+    "ALTER TABLE srct_shift_matches ADD COLUMN capture_reason TEXT NOT NULL DEFAULT ''"
+)
+
+
+def _ensure_shift_capture_reason_column(conn: sqlite3.Connection) -> None:
+    """幂等补齐 srct_shift_matches.capture_reason 列（Ticket 13；老库升级）。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(srct_shift_matches)")}
+    if "capture_reason" not in cols:
+        conn.execute(_SHIFT_CAPTURE_REASON_ALTER_SQL)
 
 
 def _ensure_jc_code_column(conn: sqlite3.Connection) -> None:
@@ -453,6 +466,7 @@ def _create_checkpoint_tables(conn: sqlite3.Connection) -> None:
     for ddl in _CHECKPOINT_TABLE_SQL:
         conn.execute(ddl)
     _ensure_boundary_column(conn)
+    _ensure_shift_capture_reason_column(conn)
     _ensure_jc_code_column(conn)
     _ensure_jc_settle_columns(conn)
     _ensure_remat_token_column(conn)
@@ -1601,7 +1615,7 @@ class CorpusStore:
         self._checkpoint().commit()
 
     def upsert_shift_match(self, row: Mapping[str, object]) -> None:
-        """当期班 sid 建档/刷新（票 65；键=sid，开售拍后随拍更新计数）。"""
+        """当期班 sid 建档/刷新（票 65/Ticket 13；键=sid，开售拍后随拍更新计数）。"""
         columns = (
             "sid",
             "league",
@@ -1609,10 +1623,13 @@ class CorpusStore:
             "away",
             "kickoff_utc",
             "in_scope",
+            "capture_reason",
             "beats",
             "last_beat_at",
         )
-        values = tuple(row.get(c) for c in columns)
+        normalized = dict(row)
+        normalized.setdefault("capture_reason", "")
+        values = tuple(normalized.get(c) for c in columns)
         updates = ",".join(f"{c}=excluded.{c}" for c in columns if c != "sid")
         self._checkpoint().execute(
             # 列名来自模块常量元组，非用户输入；first_seen_at 插入盖戳、
@@ -1749,16 +1766,32 @@ class CorpusStore:
         )
         return [dict(row) for row in rows]
 
-    def set_shift_scope(self, sid: str, in_scope: int) -> None:
+    def shift_matches_missing_capture_reason(self) -> list[dict[str, object]]:
+        """已入范围但缺 capture_reason 的存量行（升级幂等回填入口）。"""
+        rows = self._checkpoint().execute(
+            "SELECT * FROM srct_shift_matches WHERE in_scope=1 AND capture_reason=''"
+        )
+        return [dict(row) for row in rows]
+
+    def set_shift_scope(
+        self, sid: str, in_scope: int, *, capture_reason: str | None = None
+    ) -> None:
         """
-        只改一行的范围旗（范围重评专用）。
+        只改一行的范围旗与捕获原因（范围重评专用）。
 
         不走整行 upsert：重评从快照读行，若期间另一拍已推进该行的 beats/
         last_beat_at，整行写回会把那次推进盖掉（correctness I5）。
         """
-        self._checkpoint().execute(
-            "UPDATE srct_shift_matches SET in_scope=? WHERE sid=?", (in_scope, sid)
-        )
+        if capture_reason is None:
+            self._checkpoint().execute(
+                "UPDATE srct_shift_matches SET in_scope=? WHERE sid=?", (in_scope, sid)
+            )
+        else:
+            self._checkpoint().execute(
+                "UPDATE srct_shift_matches SET in_scope=?, capture_reason=?"
+                " WHERE sid=?",
+                (in_scope, capture_reason, sid),
+            )
         self._checkpoint().commit()
 
     def record_night_summary(self, row: Mapping[str, object]) -> None:

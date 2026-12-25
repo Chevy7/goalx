@@ -185,8 +185,8 @@ def _asian_page() -> bytes:
             "handicap",
         ),
         _book_row(
-            "8",
-            "书商8 封",
+            "47",
+            "平博47 封",
             "",
             ("0.90", "受让半球", "0.95"),
             ("2.65", "平手/半球", "0.27"),
@@ -195,7 +195,7 @@ def _asian_page() -> bytes:
         ),
         # 盘2 行：多盘档位——共识/锚只取盘1
         _book_row(
-            "8",
+            "47",
             "",
             "盘2",
             ("1.10", "受让平手/半球", "0.70"),
@@ -204,12 +204,12 @@ def _asian_page() -> bytes:
             "handicap",
         ),
     )
-    # 矩阵（行序新→旧）：cid8 列=col2。场内/盘中两拍/24h 前早盘
+    # 矩阵（行序新→旧）：col1 = cid3（皇冠回退；严禁 cid8）。场内/盘中两拍/早盘
     matrix = (
-        _matrix_row(2, "#eaeaff", "受让半球", ("0.70", "1.20"), "1-2", "10-01 21:48")
-        + _matrix_row(2, "#FFFFFF", "半球", ("0.85", "1.05"), "", "10-01 19:00")
-        + _matrix_row(2, "#FFFFFF", "半球", ("0.90", "1.00"), "", "10-01 10:00")
-        + _matrix_row(2, "#dcfbff", "半球", ("0.95", "0.95"), "", "09-30 18:00")
+        _matrix_row(1, "#eaeaff", "受让半球", ("0.70", "1.20"), "1-2", "10-01 21:48")
+        + _matrix_row(1, "#FFFFFF", "半球", ("0.85", "1.05"), "", "10-01 19:00")
+        + _matrix_row(1, "#FFFFFF", "半球", ("0.90", "1.00"), "", "10-01 10:00")
+        + _matrix_row(1, "#dcfbff", "半球", ("0.95", "0.95"), "", "09-30 18:00")
     )
     return (
         "<html><head><title>甲VS乙-亚指指数-新球体育</title></head><body><table>"
@@ -710,6 +710,8 @@ def test_market_family_and_phases(built: Built) -> None:
     assert row["ah_close_dispersion"] == pytest.approx(0.0)
     assert row["ah_close_home_water_med"] == pytest.approx(0.80)
     assert row["ah_close_away_water_med"] == pytest.approx((1.06 + 1.05) / 2)
+    assert row["ah_anchor_bookmaker_id"] == "srct:ah:47"
+    assert row["ah_anchor_tier"] == "pinnacle"
     assert row["ah_anchor_open_line"] == pytest.approx(-0.5)
     assert row["ah_anchor_close_line"] == pytest.approx(-0.25)
     assert row["ah_anchor_drift"] == pytest.approx(0.25)

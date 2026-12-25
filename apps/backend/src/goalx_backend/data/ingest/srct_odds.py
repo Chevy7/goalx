@@ -51,7 +51,7 @@ import shutil
 import statistics
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from itertools import batched, pairwise
@@ -81,10 +81,34 @@ MATRIX_PHASE: dict[str, str] = {
     "#FFFFFF": "pre",
     "#eaeaff": "inplay",
 }
-# 亚盘 changeDetail 锚定书商（URL 模板 companyid 固定值；页面无名——身份
-# 按端点+cid 登记，人工核名挂账 design-15 §八）
-AH_ANCHOR_CID = "8"
+# 撤采留档 asian_handicap 历史单书原件固定为 cid=8（保留原身份，不冒充尖锐锚）
+LEGACY_AH_ANCHOR_CID = "8"
+LEGACY_AH_ANCHOR_ID = f"srct:{SPACE_AH}:{LEGACY_AH_ANCHOR_CID}"
+# Ticket 13 (Rule R2): 尖锐亚盘锚优先级级联（cid47 平博 → cid3 皇冠 → cid31 利记）。
+# 严禁将软书商 cid8（Bet365）作为尖锐锚回退。
+SHARP_AH_ANCHOR_CASCADE: tuple[tuple[str, str], ...] = (
+    ("47", "pinnacle"),
+    ("3", "crown_fallback"),
+    ("31", "sbobet_fallback"),
+)
+SHARP_AH_ANCHOR_CIDS: tuple[str, ...] = tuple(cid for cid, _ in SHARP_AH_ANCHOR_CASCADE)
+NO_SHARP_AH_ANCHOR = "no_sharp_ah_anchor"
+AH_ANCHOR_CID = "47"
 AH_ANCHOR_ID = f"srct:{SPACE_AH}:{AH_ANCHOR_CID}"
+
+
+def select_sharp_ah_anchor[T](
+    quotes_by_cid: Mapping[str, T],
+) -> tuple[str | None, str, T | None]:
+    """Select sharp AH anchor strictly by ``47 -> 3 -> 31`` (never ``cid8``)."""
+    for cid, tier in SHARP_AH_ANCHOR_CASCADE:
+        quote = quotes_by_cid.get(cid)
+        if quote is None or (isinstance(quote, Mapping) and not quote):
+            continue
+        return f"srct:{SPACE_AH}:{cid}", tier, quote
+    return None, NO_SHARP_AH_ANCHOR, None
+
+
 # 流式写行组阈值（测试经 build_odds_change_events(chunk_rows=…) 注入）
 STREAM_CHUNK_ROWS = 200_000
 # 分块默认：内存峰值=单块，与语料总量无关（2026-09-25 真树实测 4.7K sid
@@ -820,7 +844,7 @@ def build_bookmakers(store: CorpusStore) -> SilverBookmakerReport:
     # 留空（design-15 §二挂账，票 64 起多庄页可补遮罩名）
     if ah_count:
         anchor = entries.setdefault(
-            AH_ANCHOR_ID, _BookEntry(first_ms=ah_first, last_ms=ah_last)
+            LEGACY_AH_ANCHOR_ID, _BookEntry(first_ms=ah_first, last_ms=ah_last)
         )
         anchor.match_count += ah_count
         anchor.first_ms = min(anchor.first_ms, ah_first)
@@ -1056,7 +1080,7 @@ def _emit_ah_events(
             partition[1],
             {
                 "sid": bronze.get("sid"),
-                "bookmaker_id": AH_ANCHOR_ID,
+                "bookmaker_id": LEGACY_AH_ANCHOR_ID,
                 "market": SPACE_AH,
                 "published_at": rec.published_ms,
                 "observed_at": observed,
@@ -1077,7 +1101,7 @@ def _emit_ah_events(
                 "status": rec.status,
             },
         )
-        kept_meta.append((AH_ANCHOR_ID, rec.published_ms or 0))
+        kept_meta.append((LEGACY_AH_ANCHOR_ID, rec.published_ms or 0))
         report.events_ah += 1
     return kept_meta
 

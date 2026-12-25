@@ -57,25 +57,30 @@ from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct
+from goalx_backend.data.ingest import srct, srct_deep
 from goalx_backend.rate_limit import (
     PRIORITY_LIVE,
     PriorityTokenBucket,
     throttle,
 )
 
-# 四档拍点（分钟）：−150 首档窗上界；E-15 公布窗先验 −75±30min 落在
-# −90/−60 档邻域，−30 档兜公布后残差
-PREMATCH_LEADS: tuple[int, ...] = (150, 90, 60, 30)
-# 每档拍窗宽度（分钟）：窗 (n−30, n]，*/30 cadence 下恰一拍
+# Ticket 13 (Rule R3): 24/7 临场三拍（-75 / -45 / -20m，不重叠全覆盖 (0, 85]）
+PREMATCH_LEADS: tuple[int, ...] = (75, 45, 20)
+PREMATCH_WINDOWS: dict[int, tuple[int, int]] = {
+    75: (55, 85),
+    45: (30, 55),
+    20: (0, 30),
+}
+# 每档参考窗宽（兼容旧常量导出）
 PREMATCH_WINDOW_MINUTES = 30
 # 拍键中缀（corpus_store.prematch_snapshot_face 的 LIKE 模式与此同源钉死）
 PREMATCH_KEY_INFIX = "@pre-"
 # 赛前拍独立数据集（W1：不进 match_detail——防 sid 索引掩蔽夜班裸键
 # 断窗自愈；票面「与既有同表或按拍点档分表由实现裁」的分表裁量）
 PREMATCH_DATASET = "match_detail_prematch"
-# 赛前拍 bronze 版本（独立于 srct_detail_v3：赛前页形态演进独立升版）
-PREMATCH_BRONZE_VERSION = "srct_detail_prematch_v1"
+# 赛前拍 bronze 版本（v2=结构化 match_stats JSON；legacy=v1 detail HTML）
+PREMATCH_BRONZE_VERSION = "srct_detail_prematch_v2"
+LEGACY_PREMATCH_BRONZE_VERSION = "srct_detail_prematch_v1"
 # 首发齐判（足球队首发 11 人；两侧同齐才算「名单已公开」的保守读数）
 _STARTERS_COMPLETE = 11
 
@@ -92,9 +97,8 @@ def due_prematch_lead(kickoff: datetime, now: datetime) -> int | None:
     """
     当前时刻命中的拍档（分钟）；无命中 None。
 
-    档窗 (n−30, n]（含上界、不含下界）：边界不双中；开球已过/超首档窗
-    不拍。naive 输入按 UTC 解释（运行面 kickoff 恒带偏移，防御同
-    fx_store.beijing_naive 惯例）。
+    互斥拍窗覆盖 ``(0, 85]``：``75 -> (55, 85]``、``45 -> (30, 55]``、
+    ``20 -> (0, 30]``，确保边界零双中且无盲区。
     """
     if kickoff.tzinfo is None:
         kickoff = kickoff.replace(tzinfo=UTC)
@@ -104,13 +108,28 @@ def due_prematch_lead(kickoff: datetime, now: datetime) -> int | None:
     if lead <= 0:
         return None
     for n in PREMATCH_LEADS:
-        if n - PREMATCH_WINDOW_MINUTES < lead <= n:
+        low, high = PREMATCH_WINDOWS[n]
+        if low < lead <= high:
             return n
     return None
 
 
 def lineup_complete(payload: Mapping[str, object]) -> bool:
-    """两侧首发各满 11（快照读数的「名单已公开」保守判据）。"""
+    """两侧首发各满 11（兼容结构化 ``srct_deep.lineups`` 与旧 ``detail.lineup``）。"""
+    structured = payload.get("lineups")
+    if isinstance(structured, list):
+        home_cnt = sum(
+            1
+            for r in structured
+            if isinstance(r, dict) and r.get("is_starter") and r.get("side") == "home"
+        )
+        away_cnt = sum(
+            1
+            for r in structured
+            if isinstance(r, dict) and r.get("is_starter") and r.get("side") == "away"
+        )
+        if home_cnt or away_cnt:
+            return home_cnt >= _STARTERS_COMPLETE and away_cnt >= _STARTERS_COMPLETE
     lineup = cast("dict[str, list[object]]", payload.get("lineup") or {})
     return (
         len(lineup.get("home_starters") or []) >= _STARTERS_COMPLETE
@@ -132,6 +151,32 @@ class PrematchStats:
     parsed_ok: int = 0
     failed: dict[str, str] = field(default_factory=dict)
     stopped: str | None = None  # budget（NightStop 不上抛——collect_day 先例）
+
+
+def _fetch_prematch_page(
+    client: httpx.Client, settings: Settings, sid: str
+) -> tuple[bytes, str, dict[str, object], str]:
+    """Fetch & parse one prematch snapshot (structured stats by default)."""
+    if settings.srct_fetch_legacy_detail:
+        page = srct.fetch_detail_page(client, settings, sid)
+        observed_at = srct.utc_now_iso()
+        return (
+            page,
+            observed_at,
+            srct.parse_detail_dispatch(page),
+            LEGACY_PREMATCH_BRONZE_VERSION,
+        )
+    if not settings.srct_stats_url:
+        msg = "GOALX_SRCT_STATS_URL 未配置"
+        raise httpx.InvalidURL(msg)
+    page = srct.fetch_stats_page(client, settings, sid)
+    observed_at = srct.utc_now_iso()
+    return (
+        page,
+        observed_at,
+        srct_deep.parse_stats_deep(page, sid=sid, fetched_at=observed_at),
+        PREMATCH_BRONZE_VERSION,
+    )
 
 
 def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封/预算/统计一路传参）
@@ -185,13 +230,13 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
                 budget.charge(1)  # 触顶时本次请求不发出（requests 不计）
             stats.requests += 1
             try:
-                page = srct.fetch_detail_page(client, settings, sid)
-                payload = srct.parse_detail_dispatch(page)
-            except (httpx.HTTPError, srct.SrctContentError) as exc:
+                page, observed_at, payload, parser_version = _fetch_prematch_page(
+                    client, settings, sid
+                )
+            except (httpx.HTTPError, httpx.InvalidURL, srct.SrctContentError) as exc:
                 stats.failed[key] = f"{type(exc).__name__}: {exc}"[:120]
                 logger.warning("srct prematch {} failed ({})", key, exc)
                 continue
-            observed_at = srct.utc_now_iso()
             store.ingest_raw(
                 srct.SRCT_PROVIDER, PREMATCH_DATASET, key, page, ext=".html"
             )
@@ -205,7 +250,7 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
                         "dataset": PREMATCH_DATASET,
                         "sid": sid,
                         "fetched_at": observed_at,
-                        "parser_version": PREMATCH_BRONZE_VERSION,
+                        "parser_version": parser_version,
                         "raw_sha": store.raw_sha(
                             srct.SRCT_PROVIDER, PREMATCH_DATASET, key
                         ),
@@ -222,23 +267,21 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
     return stats
 
 
-def jc_prematch_candidates(
-    conn: sqlite3.Connection, now: datetime
+def _jc_linked_candidates(
+    conn: sqlite3.Connection,
+    now: datetime,
+    *,
+    horizon_minutes: int,
+    day_offsets: tuple[int, ...],
 ) -> list[tuple[str, datetime]]:
-    """
-    JC 板上场次的已链源T候选（票 14 拍面）：[now, now+150min] 开球场。
-
-    主库归属函数拼装（fixtures/match_codes/mapping，ADR-0008——无内联
-    SQL）；未链场不进候选（无 sid 可拍，等映射同步自愈）。含已停售场
-    （停售时刻配对是离线读数，拍点只管真值供给）。
-    """
+    """Resolve linked Source T ``(sid, kickoff)`` rows across a JC board horizon."""
     horizon_from = now.isoformat(timespec="seconds")
-    horizon_to = (now + timedelta(minutes=max(PREMATCH_LEADS))).isoformat(
+    horizon_to = (now + timedelta(minutes=horizon_minutes)).isoformat(
         timespec="seconds"
     )
     business_dates = tuple(
         fx_store.beijing_business_date(now + timedelta(days=offset))
-        for offset in (-1, 0, 1)
+        for offset in day_offsets
     )
     rows = fx_store.jc_board_rows_in_horizon(
         conn,
@@ -252,14 +295,37 @@ def jc_prematch_candidates(
         sid = sids.get(int(row["fid"]))
         if sid is None:
             continue
-        # kickoff tz 读口注记（独立复核 I4）：naive 行的规范转换口是
-        # fx_store.kickoff_to_utc（v1 legacy=北京墙钟 naive 的单一读口，
-        # fixtures.py）；此处按 fx_store.beijing_naive 的防御惯例 naive→UTC
-        # ——生产面 623/623 全 '+00:00' aware（2026-11-10 只读实证）且在售
-        # 板行恒被 v2 写手（sporttery._cst_to_utc）刷新，naive 分支实为死
-        # 路；若 legacy naive 行回流，先经 kickoff_to_utc 归一再入本口。
         kickoff = datetime.fromisoformat(str(row["kickoff"]))
         if kickoff.tzinfo is None:
             kickoff = kickoff.replace(tzinfo=UTC)
         out.append((sid, kickoff))
     return out
+
+
+def jc_prematch_candidates(
+    conn: sqlite3.Connection, now: datetime
+) -> list[tuple[str, datetime]]:
+    """
+    JC 板上场次的已链源T临场拍候选：``[now, now+85min]`` 开球场。
+
+    主库归属函数拼装（fixtures/match_codes/mapping，ADR-0008——无内联 SQL）。
+    """
+    return _jc_linked_candidates(
+        conn,
+        now,
+        horizon_minutes=max(high for _, high in PREMATCH_WINDOWS.values()),
+        day_offsets=(-1, 0, 1),
+    )
+
+
+def jc_listed_sporttery_sids(
+    conn: sqlite3.Connection, now: datetime, *, horizon_hours: int = 72
+) -> frozenset[str]:
+    """Full in-sale Sporttery SID set (independent of the 85m prematch beat window)."""
+    candidates = _jc_linked_candidates(
+        conn,
+        now,
+        horizon_minutes=horizon_hours * 60,
+        day_offsets=(-1, 0, 1, 2, 3),
+    )
+    return frozenset(sid for sid, _ in candidates)
