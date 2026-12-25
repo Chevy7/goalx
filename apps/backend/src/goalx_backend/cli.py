@@ -110,6 +110,7 @@ from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
     archive538,
     caiguo,
+    corpus_diff,
     elo_silver,
     fdhist,
     jc,
@@ -183,15 +184,20 @@ from goalx_backend.tasks import (
     clubelo_elo_for_team,
     core15_coverage_audit,
     corpus_anchor,
+    corpus_layer_diff,
+    draw_results_publish_time_audit,
     jc_silver_next_run_at,
     mapping_audit,
     mapping_sync,
     odds_time_audit,
     six_axes_derive,
     six_axes_report,
+    srct_endpoint_census,
+    srct_held_classify,
     srct_tenure_coach_replay,
     srct_tenure_silver_rebuild,
     srct_tenure_two_source_report,
+    standings_watermark_report,
     task_conn,
     ticket_funnel_report,
     tm_coach_crosscheck,
@@ -3008,6 +3014,28 @@ def _cmd_jc_raw_coverage(
     _write_json(summary, args.out)
 
 
+def _recollect_sids(args: argparse.Namespace) -> tuple[list[str], dict[str, object]]:
+    """核取清单来源二选一：``--sids-file`` 逐行 / ``--from-census`` 按分类名筛。"""
+    if bool(args.sids_file) == bool(args.from_census):
+        raise SystemExit(
+            "srct-odds-recollect：--sids-file 与 --from-census 必须且只能给一个"
+        )
+    if args.sids_file:
+        sids = [
+            line.strip()
+            for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+        return sids, {}
+    classes = {name.strip() for name in (args.classes or "").split(",") if name.strip()}
+    if not classes:
+        raise SystemExit("srct-odds-recollect：--from-census 须配 --classes 分类名")
+    return srct.recollect_sids_from_census(Path(args.from_census), classes), {
+        "census": args.from_census,
+        "classes": sorted(classes),
+    }
+
+
 def _cmd_srct_odds_recollect(
     args: argparse.Namespace,
     *,
@@ -3017,14 +3045,11 @@ def _cmd_srct_odds_recollect(
     """源T 1X2 欧赔定向核取（票 05）：空页/仅摘要原件的重取，留痕不覆盖。"""
     resolved = settings if settings is not None else get_settings()
     budget = srct.NightBudget(request_cap=args.request_cap)
-    sids = [
-        line.strip()
-        for line in Path(args.sids_file).read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.startswith("#")
-    ]
+    sids, origin = _recollect_sids(args)
     if not args.apply:
         text = json.dumps(
-            {"sids": sids, "apply": False, "reason": args.reason}, ensure_ascii=False
+            {"sids": sids, "apply": False, "reason": args.reason, **origin},
+            ensure_ascii=False,
         )
         sys.stdout.write(text + "\n")
         return
@@ -3114,6 +3139,80 @@ def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
         key: value for key, value in report.items() if not key.startswith("gaps")
     }
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_draw_results_publish_time(
+    args: argparse.Namespace, *, settings: Settings | None = None
+) -> None:
+    """DrawResult 源发布时刻证据提取（票 05）：缺省只读试跑，--apply 才回填。"""
+    report = draw_results_publish_time_audit(apply=args.apply, settings=settings)
+    rows = cast("list[dict[str, object]]", report.pop("rows"))
+    if args.out:
+        target = Path(args.out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(
+                {**report, "rows": rows}, ensure_ascii=False, indent=2, default=str
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    sys.stdout.write(
+        json.dumps(
+            {**report, "row_count": len(rows)},
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+        + "\n"
+    )
+
+
+def _cmd_srct_odds_silver_diff(args: argparse.Namespace) -> None:
+    """两层语料前后差分（票 04；只读）：汇总回显并落 --out，逐键明细另落 jsonl。"""
+    report = corpus_layer_diff(
+        layer=args.layer,
+        before=args.before,
+        after=args.after,
+        out=args.out,
+        chunk_sids=args.chunk_sids,
+    )
+    slim = {**report, "outlier_sids": len(report.get("outlier_sids", []))}
+    sys.stdout.write(json.dumps(slim, ensure_ascii=False, indent=2, default=str) + "\n")
+
+
+def _cmd_standings_watermark(args: argparse.Namespace) -> None:
+    """逐联赛积分榜水位（票 04；只读）：应有/现有/仍缺及原因，重算前后各跑一次。"""
+    report = standings_watermark_report()
+    if args.out:
+        _write_json(report, args.out)
+        report = {**report, "written": args.out}
+    sys.stdout.write(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
+
+
+def _cmd_srct_held_classify(args: argparse.Namespace) -> None:
+    """已持有项逐键分类（票 04；只读）：汇总/逐键/缺原件三份清单落 --out-dir。"""
+    report = srct_held_classify(out_dir=args.out_dir)
+    slim = {
+        key: value
+        for key, value in report.items()
+        if key not in {"by_competition", "time_criteria"}
+    }
+    sys.stdout.write(json.dumps(slim, ensure_ascii=False, indent=2, default=str) + "\n")
+
+
+def _cmd_srct_endpoint_census(args: argparse.Namespace) -> None:
+    """单项赛事端点盘点（票 05；只读）：逐 sid 三态落 jsonl，汇总落 --out。"""
+    report = srct_endpoint_census(
+        competition=args.competition,
+        out=args.out,
+        expected_missing=args.expected_missing,
+    )
+    sys.stdout.write(
+        json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    )
 
 
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
@@ -4391,6 +4490,59 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     core15.add_argument(
         "--skip-raw", action="store_true", help="不重解析归档日页(不扫非完赛成员)"
     )
+    dpt = sub.add_parser(
+        "draw-results-publish-time",
+        help="DrawResult 源发布时刻证据提取(票 05;只读试跑):各来源可取数与精度分布",
+    )
+    dpt.add_argument("--out", help="完整报告含逐键拟回填值落盘路径(JSON)")
+    held = sub.add_parser(
+        "srct-held-classify",
+        help="已持有项逐键分类(票 04;只读):转正/未解析/有冲突/只适合赛后/缺原件",
+    )
+    held.add_argument(
+        "--out-dir", required=True, help="汇总 json、逐键 jsonl、缺原件 jsonl 落此目录"
+    )
+    swm = sub.add_parser(
+        "standings-watermark",
+        help="逐联赛积分榜水位(票 04;只读):应有/现有/仍缺及原因",
+    )
+    swm.add_argument("--out", help="报告落盘路径(JSON)")
+    odiff = sub.add_parser(
+        "srct-odds-silver-diff",
+        help="两层语料前后差分(票 04;只读):--layer odds|gold|elo",
+    )
+    odiff.add_argument("--layer", default="odds", choices=list(corpus_diff.LAYERS))
+    odiff.add_argument("--before", required=True, help="重算前的数据集目录")
+    odiff.add_argument("--after", required=True, help="重算后的数据集目录")
+    odiff.add_argument(
+        "--out",
+        required=True,
+        help="汇总落盘路径(JSON，建议绝对路径)；逐 sid/键明细另落同名 .detail.jsonl",
+    )
+    odiff.add_argument(
+        "--chunk-sids",
+        type=int,
+        default=corpus_diff.DEFAULT_CHUNK_SIDS,
+        help="行级差分每块的 sid 数(odds 层)",
+    )
+    census = sub.add_parser(
+        "srct-endpoint-census",
+        help="单项赛事端点盘点(票 05;只读):亚盘/大小/技统/xG 的声明→原件→bronze→银层",
+    )
+    census.add_argument("--competition", required=True, help="赛事规范名(如 瑞超)")
+    census.add_argument(
+        "--out", required=True, help="汇总 json 落盘路径(逐 sid 另落同名 jsonl)"
+    )
+    census.add_argument(
+        "--expected-missing",
+        type=int,
+        help="规格冻结的每端点缺项数(给了才做对账，如瑞超 2631)",
+    )
+    dpt.add_argument(
+        "--apply",
+        action="store_true",
+        help="带上才回填发布时刻/精度/证据引用三列元数据(事实列不动)",
+    )
     otime = sub.add_parser(
         "srct-odds-time-audit",
         help="源T 欧赔时点审计(只读):距开球异常远的变价事件与下游暴露面",
@@ -4456,7 +4608,17 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     orecollect = sub.add_parser(
         "srct-odds-recollect", help="源T 1X2 欧赔定向核取(留痕)"
     )
-    orecollect.add_argument("--sids-file", required=True, help="每行一个 sid")
+    orecollect.add_argument(
+        "--sids-file", help="每行一个 sid（与 --from-census 二选一）"
+    )
+    orecollect.add_argument(
+        "--from-census",
+        help="原件普查产物(JSONL：sid/state 逐行)替代 --sids-file",
+    )
+    orecollect.add_argument(
+        "--classes",
+        help="--from-census 的分类名(逗号分隔，如 empty_page,summary_only)",
+    )
     orecollect.add_argument("--reason", required=True, help="核取原因(入账)")
     orecollect.add_argument(
         "--apply", action="store_true", help="不带=只列清单不发请求"
@@ -5025,6 +5187,11 @@ def main(argv: list[str] | None = None) -> int:
         "identity-closure": _cmd_identity_closure,
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),
         "core15-coverage-audit": lambda: _cmd_core15_coverage_audit(args),
+        "draw-results-publish-time": lambda: _cmd_draw_results_publish_time(args),
+        "srct-held-classify": lambda: _cmd_srct_held_classify(args),
+        "standings-watermark": lambda: _cmd_standings_watermark(args),
+        "srct-odds-silver-diff": lambda: _cmd_srct_odds_silver_diff(args),
+        "srct-endpoint-census": lambda: _cmd_srct_endpoint_census(args),
         "srct-odds-time-audit": lambda: _cmd_srct_odds_time_audit(args),
         "jc-menu": lambda: _cmd_jc_menu(args),
         "jc-menu-baseline": lambda: _cmd_jc_menu_baseline(args),

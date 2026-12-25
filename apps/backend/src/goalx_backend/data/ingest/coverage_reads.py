@@ -222,6 +222,28 @@ def gold_rows_for_sids(duck_con: duckdb.DuckDBPyConnection, sids: set[str]) -> i
     return cast("int", row[0]) if row is not None else 0
 
 
+def standings_sids(duck_con: duckdb.DuckDBPyConnection) -> set[str]:
+    """运行面 prematch_standings 里有行的 sid（goalx.* 经 READ_ONLY ATTACH，只读）。"""
+    return {
+        str(sid)
+        for (sid,) in _rows(
+            duck_con, "SELECT DISTINCT sid FROM goalx.prematch_standings"
+        )
+    }
+
+
+def standings_state(duck_con: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
+    """运行面记下的最近一次积分榜派生现态（face_derive_state.stats；从未派生=None）。"""
+    rows = _rows(
+        duck_con,
+        "SELECT stats FROM goalx.face_derive_state WHERE face = 'prematch_standings'",
+    )
+    if not rows or rows[0][0] is None:
+        return None
+    loaded: object = json.loads(str(rows[0][0]))
+    return cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
+
+
 def gold_meta(store: CorpusStore) -> dict[str, Any]:
     """Gold 特征面 ``_meta.json``（缺席/坏体=空 dict）。"""
     path = store.gold_path(gold.GOLD_PROVIDER, gold.GOLD_DATASET) / "_meta.json"

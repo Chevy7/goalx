@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from goalx_backend.db import table_exists, utc_now_iso
+from goalx_backend.db import atomic, table_exists, utc_now_iso
 from goalx_backend.migrations import HIST_EXTENDED_COLUMNS, HIST_PERBOOK_AH_COLUMNS
 from goalx_backend.models import DrawResultInput
 
@@ -48,6 +48,10 @@ def upsert_draw_result(conn: sqlite3.Connection, result: DrawResultInput) -> int
 
     ``first_seen_at``（本机首见）只在首写落下，更正不改——``created_at`` 会被
     更正改写成更正时刻，标签按时点选「当时已知版本」靠的是首见。
+
+    发布时刻元数据（票 05）：``published_precision`` 未带（None）则保留库内现值；
+    ``publish_evidence`` 属于被写入的那个版本——更正时置空（旧版本的证据引用
+    不能留给新版本），待 ``draw-results-publish-time --apply`` 重放重取。
     """
     previous = get_draw_result(conn, result.fixture_id)
     kept = with_kept_halves(result, previous)
@@ -76,16 +80,19 @@ def upsert_draw_result(conn: sqlite3.Connection, result: DrawResultInput) -> int
             INSERT INTO draw_results
 (fixture_id, home_goals, away_goals,
             half_home_goals, half_away_goals,
-void, void_reason, source, published_at,
-            created_at, first_seen_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            void, void_reason, source, published_at,
+            created_at, first_seen_at, published_precision)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(fixture_id) DO
             UPDATE SET home_goals=excluded.home_goals,
 away_goals=excluded.away_goals,
-            half_home_goals=excluded.half_home_goals,
-            half_away_goals=excluded.half_away_goals, void=excluded.void,
-            void_reason=excluded.void_reason, source=excluded.source,
-            published_at=excluded.published_at, created_at=excluded.created_at
+half_home_goals=excluded.half_home_goals,
+half_away_goals=excluded.half_away_goals, void=excluded.void,
+void_reason=excluded.void_reason, source=excluded.source,
+published_at=excluded.published_at, created_at=excluded.created_at,
+published_precision=coalesce(excluded.published_precision,
+    draw_results.published_precision),
+publish_evidence=NULL
         """,
         (
             kept.fixture_id,
@@ -99,6 +106,7 @@ away_goals=excluded.away_goals,
             kept.published_at,
             now,
             now,
+            kept.published_precision,
         ),
     )
     row = conn.execute(
@@ -107,6 +115,36 @@ away_goals=excluded.away_goals,
     if row is None:
         raise RuntimeError("draw_result upsert 后未找到行")
     return int(row["id"])
+
+
+def backfill_publish_time(
+    conn: sqlite3.Connection,
+    rows: Sequence[tuple[int, int, int, bool, str | None, str, str]],
+) -> tuple[int, int]:
+    """
+    回填发布时刻元数据（票 05；只动元数据列，不写修订）。
+
+    逐行为 (fixture_id, 主/客进球, void, 发布时刻, 精度, 证据 JSON)。只动
+    ``published_at``/``published_precision``/``publish_evidence`` 三列——事实列、
+    ``created_at``/``first_seen_at`` 与修订表都不碰（核定发布时刻不是对开奖的
+    更正）。``WHERE`` 带事实列做乐观核对：提取（读）与回填（写）之间被更正或
+    改动的场次不落旧版本的证据，留给下一次重放。返回（尝试行数, 实际更新行数）。
+    """
+    if not rows:
+        return 0, 0
+    with atomic(conn):
+        cursor = conn.executemany(
+            """
+            UPDATE draw_results
+            SET published_at = ?, published_precision = ?, publish_evidence = ?
+            WHERE fixture_id = ? AND home_goals = ? AND away_goals = ? AND void = ?
+            """,
+            [
+                (at, precision, evidence, fixture_id, home, away, int(void))
+                for fixture_id, home, away, void, at, precision, evidence in rows
+            ],
+        )
+    return len(rows), max(cursor.rowcount, 0)
 
 
 def get_draw_result(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | None:

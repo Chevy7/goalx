@@ -28,13 +28,13 @@ from goalx_backend.data.ingest import srct
 def test_v63_creates_table_idempotent() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 76
+    assert db.migrate(conn) == 78
     tables = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     assert "prematch_standings" in tables
-    assert db.migrate(conn) == 76  # 重跑幂等
+    assert db.migrate(conn) == 78  # 重跑幂等
     cols = {
         row["name"] for row in conn.execute("PRAGMA table_info(prematch_standings)")
     }
@@ -972,3 +972,118 @@ def test_cli_prematch_standings_end_to_end(
         assert totals == {"甲": 6, "丙": 2}
     finally:
         conn.close()
+
+
+# —— 逐联赛积分榜水位（quant-data-repair 票 04）——
+
+
+def test_standings_watermark_reasons_pure() -> None:
+    """纯计算：应有/现有/仍缺与逐原因——联赛不在准入面、季前于下界、格拒入、
+    格隔离、格已准入却无行（单列待查）。"""
+    expected = [
+        ("a", "英超", "2015-16"),
+        ("b", "土超", "2020-21"),
+        ("c", "荷甲", "2024-25"),
+        ("d", "英超", "2024-25"),
+        ("e", "瑞超", "2024-25"),
+    ]
+    state: dict[str, object] = {
+        "incomplete_rejected": [
+            {"league": "英超", "season": "2015-16", "reason": "season_head_gap:x"}
+        ],
+        "quarantined": [{"league": "土超", "season": "2020-21"}],
+    }
+    report = ps.standings_watermark(expected, have={"c"}, state=state)
+    by_league = report["by_league"]
+    assert by_league is not None
+    assert by_league["英超"] == {
+        "expected": 2,
+        "have": 0,
+        "missing": 2,
+        # 2015-16 格虽被完整性守卫拒，但先归到更上游的「季前于下界」
+        "reasons": {ps.REASON_BEFORE_FLOOR: 1, ps.REASON_UNEXPLAINED: 1},
+    }
+    assert by_league["土超"]["reasons"] == {ps.REASON_QUARANTINED: 1}
+    assert by_league["荷甲"] == {"expected": 1, "have": 1, "missing": 0, "reasons": {}}
+    assert by_league["瑞超"]["reasons"] == {ps.REASON_NOT_ADMITTED: 1}
+    assert report["total"] == {"expected": 5, "have": 1, "missing": 4}
+    # 无从归属（没有那次派生的 stats）：仍缺只计数
+    blind = ps.standings_watermark([("d", "英超", "2024-25")], have=set(), state=None)
+    assert blind["by_league"]["英超"]["reasons"] == {ps.REASON_UNEXPLAINED: 1}
+
+
+def test_rebuild_records_watermark_before_and_after(
+    tmp_path: Path, face_db: sqlite3.Connection
+) -> None:
+    """重建把重算前/后两侧水位随 stats 落 face_derive_state：前=空表，后=本轮补齐；
+    再跑一次时「前」即上一轮的「后」。"""
+    duck_con = duckdb.connect(":memory:")
+    base = "2024-08-17 15:00:00"
+    _seed_fixture_universe(
+        duck_con,
+        [
+            _fixture_row("s1", "英超", "2024-25", base, "甲", "乙", 2, 0),
+            _fixture_row(
+                "s2", "英超", "2024-25", "2024-08-24 15:00:00", "丙", "甲", 1, 1
+            ),
+            _fixture_row("x1", "比甲", "2024-25", base, "甲", "乙", 1, 0),
+            _fixture_row("x2", "英超", "2014-15", base, "甲", "乙", 1, 0),
+            _fixture_row(
+                "x3", "欧冠杯", "2024-25", base, "甲", "乙", 1, 0, stage="main"
+            ),
+            _fixture_row("x4", "英超", "2024-25", base, "丙", "丁", None, None),
+        ],
+    )
+    store = CorpusStore(tmp_path / "corpus")
+    report = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2024-08-30T00:00:00+00:00"
+    )
+    watermark = report["watermark"]
+    assert watermark is not None
+    before, after = watermark["before"], watermark["after"]
+    assert before["by_league"]["英超"]["have"] == 0
+    assert before["by_league"]["英超"]["reasons"] == {
+        ps.REASON_BEFORE_FLOOR: 1,
+        ps.REASON_UNEXPLAINED: 2,
+    }
+    assert after["by_league"]["英超"] == {
+        "expected": 3,
+        "have": 2,
+        "missing": 1,
+        "reasons": {ps.REASON_BEFORE_FLOOR: 1},
+    }
+    assert after["by_league"]["比甲"]["reasons"] == {ps.REASON_NOT_ADMITTED: 1}
+    assert after["total"] == {"expected": 4, "have": 2, "missing": 2}
+    # 落账可查（JSON 可序列化）
+    stored = ps.derive_state(face_db)
+    assert stored is not None
+    assert stored["watermark"] == watermark
+    again = ps.rebuild_prematch_standings(
+        face_db, store, duck_con, now="2024-08-30T01:00:00+00:00"
+    )
+    assert again["watermark"]["before"] == after
+    store.close()
+    duck_con.close()
+
+
+def test_standings_watermark_view_degrades_without_running_face(tmp_path: Path) -> None:
+    """运行面桥缺席（未 ATTACH goalx）：只报应有数并如实标降级，不炸覆盖审计。"""
+    from goalx_backend import tasks
+    from goalx_backend.data.ingest import coverage_reads
+
+    duck_con = duckdb.connect(":memory:")
+    duck_con.execute(
+        "CREATE TABLE fixture_universe (sid VARCHAR, league VARCHAR,"
+        " season VARCHAR, kickoff TIMESTAMP, day VARCHAR, stage VARCHAR)"
+    )
+    duck_con.execute(
+        "INSERT INTO fixture_universe VALUES"
+        " ('s1', '英超', '2024-25', NULL, 'd', 'league')"
+    )
+    try:
+        finished = coverage_reads.load_finished(duck_con)
+        view = tasks.standings_watermark_view(duck_con, finished)
+    finally:
+        duck_con.close()
+    assert view["total"] == {"expected": 1}
+    assert "degraded" in view
