@@ -1603,9 +1603,9 @@ def understat_sync(
 
 @contextmanager
 def corpus_anchor() -> Generator[duckdb.DuckDBPyConnection | None]:
-    """Srct 收盘锚连接统一开关（票 75）：corpus_duckdb 只读连接，库缺席降级 None。"""
+    """Srct 收盘锚连接统一开关（票 75）：无锁 Parquet 内存视图，缺席降级 None。"""
     try:
-        con = corpus_duckdb.connect(get_settings())
+        con = corpus_duckdb.connect_lockfree(get_settings())
     except (duckdb.Error, OSError) as exc:
         logger.warning("clv srct anchor unavailable, degraded: {}", exc)
         con = None

@@ -838,7 +838,7 @@ def test_corpus_anchor_contextmanager_closes(monkeypatch) -> None:
     import goalx_backend.tasks as tasks_mod
 
     fake = FakeCon()
-    monkeypatch.setattr(tasks_mod.corpus_duckdb, "connect", lambda _s: fake)
+    monkeypatch.setattr(tasks_mod.corpus_duckdb, "connect_lockfree", lambda _s: fake)
     with tasks_mod.corpus_anchor() as anchor:
         assert anchor is fake
     assert closed == [True]
@@ -846,7 +846,7 @@ def test_corpus_anchor_contextmanager_closes(monkeypatch) -> None:
     def boom(_s: object) -> object:
         raise OSError("no corpus")
 
-    monkeypatch.setattr(tasks_mod.corpus_duckdb, "connect", boom)
+    monkeypatch.setattr(tasks_mod.corpus_duckdb, "connect_lockfree", boom)
     with tasks_mod.corpus_anchor() as anchor:
         assert anchor is None
     assert closed == [True]  # 缺席路径无连接可关

@@ -538,8 +538,12 @@ def run_tenure_shift(  # noqa: C901, PLR0912, PLR0913, PLR0915 三相位接缝�
                     )
                     if payload is None:
                         continue
-                for team in payload["teams"]:  # type: ignore[union-attr]
-                    gb_team_ids.add(str(team["team_id"]))  # type: ignore[index]
+                teams = payload.get("teams")
+                if not isinstance(teams, list):
+                    continue
+                for team in teams:
+                    if isinstance(team, dict) and "team_id" in team:
+                        gb_team_ids.add(str(team["team_id"]))
     except srct.NightStop as stop:
         stats.stopped = stop.reason
         return stats

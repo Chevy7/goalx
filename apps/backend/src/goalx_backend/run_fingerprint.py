@@ -35,11 +35,10 @@ from goalx_backend.db import current_version
 
 SCHEMA = 1
 
-# deps 面固定文件集（repo 相对路径）：依赖锁 + 两层 pyproject
+# deps 面固定文件集（repo 相对路径）：依赖锁 + 根 pyproject
 _DEPS_FILES: tuple[str, ...] = (
     "uv.lock",
     "pyproject.toml",
-    "apps/backend/pyproject.toml",
 )
 
 

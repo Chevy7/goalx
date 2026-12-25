@@ -25,7 +25,7 @@
 
 - [ ] `task check` 全部通过
 - [ ] 覆盖率达标（backend ≥90%，web ≥85%）
-- [ ] basedpyright / tsc 0 错误
+- [ ] ty / tsc 0 错误
 - [ ] API 变更已同步契约（`task contract-export` + `task contract-codegen`）
 - [ ] 命名符合项目约定，无冗余代码
 

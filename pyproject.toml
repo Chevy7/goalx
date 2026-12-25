@@ -1,20 +1,52 @@
 # pyproject.toml
 
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
 [project]
-name = "goalx-workspace"
+name = "goalx"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
 description = "GoalX monorepo (FastAPI backend + React web)"
 
 dependencies = [
-    "goalx-backend",
+    "ag-ui-protocol>=1.0,<2",
+    "duckdb>=1.5.5",
+    "fastapi>=0.115,<0.137",
+    "fastembed>=0.7",
+    "granian>=2.0,<3",
+    "httpx>=0.28,<1",
     "lightgbm>=4.7.0",
+    "limits>=5.8.0",
+    "loguru>=0.7,<1",
+    "openai-agents>=0.22.3",
+    "penaltyblog>=1.6.2",
+    "polars==1.43.2",
+    "prefect>=3.4,<4",
+    "psutil>=6.0",
+    "pyarrow>=25.0.1",
+    "pydantic>=2.10,<3",
+    "pydantic-settings>=2.10,<3",
+    "scipy>=1.18.1",
+    "tenacity>=9.1.4",
 ]
 
+[project.scripts]
+server = "goalx_backend.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["apps/backend/src/goalx_backend"]
+
 [dependency-groups]
+build = [
+    "hatchling>=1.27,<2",
+]
 dev = [
+    { include-group = "build" },
     "ruff==0.15.11",
-    "basedpyright>=1.29,<2",
+    "ty==1.4.0",
+    "tach==0.35.3",
     "pre-commit>=4.0,<5",
     "pytest>=9.0,<10",
     "pytest-cov>=7.0,<8",
@@ -30,18 +62,15 @@ dev = [
 
 [tool.uv]
 required-version = "==0.12.13"
-package = false
-# uv still builds first-party workspace/editable packages; block third-party sdists.
+# uv still builds first-party editable wheel; block third-party sdists.
 no-build = true
 environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64' and implementation_name == 'cpython' and platform_python_implementation == 'CPython'",
     "sys_platform == 'darwin' and platform_machine == 'arm64' and implementation_name == 'cpython' and platform_python_implementation == 'CPython'",
-    "sys_platform == 'win32' and platform_machine == 'AMD64' and implementation_name == 'cpython' and platform_python_implementation == 'CPython'"
 ]
 required-environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64' and implementation_name == 'cpython' and platform_python_implementation == 'CPython'",
     "sys_platform == 'darwin' and platform_machine == 'arm64' and implementation_name == 'cpython' and platform_python_implementation == 'CPython'",
-    "sys_platform == 'win32' and platform_machine == 'AMD64' and implementation_name == 'cpython' and platform_python_implementation == 'CPython'"
 ]
 python-preference = "only-managed"
 
@@ -49,12 +78,6 @@ python-preference = "only-managed"
 name = "pypi"
 url = "https://pypi.org/simple"
 default = true
-
-[tool.uv.workspace]
-members = ["apps/backend"]
-
-[tool.uv.sources]
-goalx-backend = { workspace = true }
 
 
 # ===================================================================
@@ -119,6 +142,8 @@ select = [
     "ANN",
     "S",
     "T20",
+    "ISC001",
+    "ISC002",
 ]
 
 ignore = [
@@ -185,19 +210,16 @@ max-returns = 6
 max-complexity = 10
 
 # ===================================================================
-# BasedPyright (类型检查) - Pyright fork，更严格的默认设置
+# Astral ty (Rust 类型检查，替代 basedpyright)
+# 测试代码使用根目录 ty.tests.toml。
 # ===================================================================
-[tool.basedpyright]
-pythonVersion = "3.13"
-pythonPlatform = "All"
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "all"
+extra-paths = ["apps/backend/src"]
 
-venvPath = "."
-venv = ".venv"
-
-typeCheckingMode = "standard"
-
+[tool.ty.src]
 include = ["apps/backend/src"]
-
 exclude = [
     "**/__pycache__",
     "**/node_modules",
@@ -208,18 +230,10 @@ exclude = [
     "**/tests",
 ]
 
-strict = ["apps/backend/src"]
-
-# 让 Ruff 管风格，Pyright 专注类型
-reportUnusedImport = "none"
-reportUnusedVariable = "none"
-reportMissingTypeStubs = "warning"
-reportUnnecessaryTypeIgnoreComment = "error"
-reportImplicitStringConcatenation = "error"
-
-extraPaths = [
-    "apps/backend/src",
-]
+[tool.ty.rules]
+unused-ignore-comment = "error"
+unused-type-ignore-comment = "error"
+blanket-ignore-comment = "error"
 
 # ===================================================================
 # Pytest (测试框架)
@@ -253,42 +267,13 @@ asyncio_mode = "strict"
 addopts = [
     "-ra",
     "-v",
+    "-p", "no:tach",        # 架构边界由 tach check 统一裁决
     "--import-mode=importlib",
     "-n", "auto",           # 默认并行运行
     "--dist", "loadfile",   # 同文件测试串行（避免 snapshot 冲突）
     "--strict-markers",
     "--strict-config",
     "--durations=10",       # 报告最慢的 10 个测试
-]
-
-# ===================================================================
-# Importlinter (ADR-0008 方向执法；task lint 执行)
-# ===================================================================
-[tool.importlinter]
-root_package = "goalx_backend"
-
-[[tool.importlinter.contracts]]
-name = "领域分层（ADR-0008）：shared < data < modelling < betting < evaluation < ingest < llm < tasks < datasets < api/server < main < cli/flows"
-type = "layers"
-layers = [
-    "goalx_backend.cli | goalx_backend.flows | goalx_backend.export_openapi",
-    "goalx_backend.main",
-    "goalx_backend.api | goalx_backend.server",
-    # 定拍数据集注册表（票 02）：声明持 tasks 函数引用，cli/flows/schedules 消费
-    "goalx_backend.datasets",
-    # tasks 是任务实现唯一住所，api/cli/flows 都是它的 adapter（ADR-0008 2026-09-28 补）
-    "goalx_backend.tasks",
-    # ingest 是采集用例编排（可用 modelling/betting/data）；llm 情报域在其上
-    "goalx_backend.llm",
-    "goalx_backend.data.ingest",
-    "goalx_backend.evaluation",
-    "goalx_backend.betting",
-    "goalx_backend.modelling",
-    "goalx_backend.data.today",
-    "goalx_backend.data.results | goalx_backend.data.quote_evidence | goalx_backend.data.observations | goalx_backend.data.mapping",
-    "goalx_backend.data.fixtures",
-    "goalx_backend.db | goalx_backend.settlement",
-    "goalx_backend.config | goalx_backend.markets | goalx_backend.odds_math | goalx_backend.models",
 ]
 
 # ===================================================================

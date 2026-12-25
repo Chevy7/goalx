@@ -49,7 +49,7 @@ def log_pool(
         for p, q in zip(p_ml, p_llm, strict=True)
     ]
     total = sum(pooled)
-    return tuple(x / total for x in pooled)
+    return (pooled[0] / total, pooled[1] / total, pooled[2] / total)
 
 
 def _latest_forecast_id(

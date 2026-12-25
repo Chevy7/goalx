@@ -40,7 +40,6 @@ def test_bare_fingerprint_has_no_volatile_fields() -> None:
     assert set(fp["deps"]) == {
         "uv.lock",
         "pyproject.toml",
-        "apps/backend/pyproject.toml",
     }
     assert all(_SHA256.match(str(v)) for v in fp["deps"].values())
 

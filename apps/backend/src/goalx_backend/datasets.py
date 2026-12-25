@@ -27,7 +27,7 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Protocol, cast
 
@@ -50,7 +50,7 @@ class CliArg:
 
     flag: str
     help: str
-    type: type | None = None  # int 等（None=flag 型）
+    type: Callable[[str], object] | None = None  # int 等（None=flag 型）
     default: object = None
     action: str | None = None  # "store_true" 时 default 恒 False
     nargs: str | None = None  # "*" 等（understat 回填参数形态）
@@ -85,9 +85,10 @@ class CliArg:
 
 def _tuple_or_none(value: object) -> tuple[str, ...] | None:
     """Nargs 列表 → tuple；空/None 归一 None（understat seasons/leagues 形态）。"""
-    if not value:
+    if not isinstance(value, Iterable) or isinstance(value, (str, bytes)):
         return None
-    return tuple(str(item) for item in value)  # type: ignore[arg-type]
+    items = tuple(str(item) for item in value)
+    return items or None
 
 
 @dataclass(frozen=True)

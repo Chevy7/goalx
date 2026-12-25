@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from importlib import metadata
 from pathlib import Path
+from typing import Any, cast
 
 from numpy import random as np_random
 from penaltyblog.models import DixonColesGoalModel
@@ -56,7 +57,7 @@ def implementation_versions() -> dict[str, str]:
     扩容只作用于新建工件，旧三键版本负载工件按冻结值寻址不受影响。
     """
     versions = {"artifact_schema": str(ARTIFACT_SCHEMA_VERSION)}
-    for dist in ("goalx-backend", "penaltyblog", "scipy", "lightgbm", "numpy"):
+    for dist in ("goalx", "penaltyblog", "scipy", "lightgbm", "numpy"):
         try:
             versions[dist] = metadata.version(dist)
         except metadata.PackageNotFoundError:  # 环境未装分发包时如实标注
@@ -278,8 +279,12 @@ class TrainingRun:
         严校验——篡改身份字段（含降级 schema 绕过）被拒。票 34 前无
         artifact_id 字段的更老工件无身份可校,按现行重算寻址。
         """
-        base = DCArtifact(**payload["base"])  # type: ignore[arg-type]
-        boots = [DCArtifact(**item) for item in payload["bootstrap"]]  # type: ignore[arg-type]
+        base_raw = payload["base"]
+        boot_raw = payload["bootstrap"]
+        if not isinstance(base_raw, dict) or not isinstance(boot_raw, list):
+            raise ValueError("DC artifact payload 缺少 dict base 或 list bootstrap")
+        base = DCArtifact(**cast("dict[str, Any]", base_raw))
+        boots = [DCArtifact(**cast("dict[str, Any]", item)) for item in boot_raw]
         seed = int(str(payload.get("seed", 0)))
         raw_versions = payload.get("versions")
         versions = (
@@ -416,6 +421,7 @@ def list_runs(
         key=lambda item: (
             item[0].base.train_window_end,
             _fitted_at_key(item[0].base.fitted_at),
+            item[1].stat().st_mtime_ns,
         )
     )
     return runs

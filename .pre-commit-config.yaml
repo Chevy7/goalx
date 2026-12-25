@@ -3,7 +3,7 @@
 # 设计原则（沿用 ditto）：
 # - 所有 Python 工具使用 local 模式，通过 uv run --no-sync 调用
 # - 确保 pre-commit、CI、开发环境使用完全相同的工具版本
-# - basedpyright 放在 CI 中运行（避免 pre-commit 隔离环境的依赖问题）
+# - ty 放在 CI 中运行（避免 pre-commit 隔离环境的依赖问题）
 # - 提交口只拦不修：ruff 不在提交时改文件（提交=被审 diff），修复走 task fmt；
 #   仅字节级卫生 fixer（trailing-whitespace/EOF）保留——无 check 模式且不涉代码语义
 #

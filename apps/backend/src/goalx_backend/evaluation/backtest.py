@@ -783,11 +783,21 @@ def _usable_ou(match: GoldMatch) -> tuple[float, float, float] | None:
         or abs(line - round(line)) < HALF_STEP_EPS
     ):
         return None  # 四分线 / 整数线（push 面）
-    waters = (match.ou_over_water, match.ou_under_water)
+    over_w = match.ou_over_water
+    under_w = match.ou_under_water
     lo, hi = WATER_SANITY_BAND
-    if not all(w is not None and math.isfinite(w) and lo <= w <= hi for w in waters):
+    if (
+        over_w is None
+        or under_w is None
+        or not (
+            math.isfinite(over_w)
+            and lo <= over_w <= hi
+            and math.isfinite(under_w)
+            and lo <= under_w <= hi
+        )
+    ):
         return None
-    return line, float(match.ou_over_water), float(match.ou_under_water)  # type: ignore[arg-type]
+    return line, float(over_w), float(under_w)
 
 
 def two_way_devig(over_water: float, under_water: float) -> float:
@@ -853,7 +863,7 @@ def _market_side_candidates(
 
 
 def _candidates_for_match(
-    matrix: ScoreMatrix,
+    matrix: ScoreMatrix | None,
     jc_had: dict[str, float],
     params: BacktestParams,
     match: GoldMatch,
@@ -869,7 +879,12 @@ def _candidates_for_match(
     """
     candidates: list[_Candidate] = []
     if "had" in params.markets:
-        had = had_probs if had_probs is not None else matrix.had()
+        if had_probs is not None:
+            had = had_probs
+        elif matrix is not None:
+            had = matrix.had()
+        else:
+            raise RuntimeError("had 候选缺少 calibrated had_probs 与比分矩阵")
         for sel in SELECTIONS:
             market_prob = 1.0 / jc_had[sel]
             if market_prob >= MIN_MARKET_PROB and jc_had[sel] <= params.max_sim_odds:
@@ -884,8 +899,10 @@ def _candidates_for_match(
                         bucket=match.features,
                     )
                 )
-    if market_matrix is not None and (
-        "hhad" in params.markets or "ttg" in params.markets
+    if (
+        matrix is not None
+        and market_matrix is not None
+        and ("hhad" in params.markets or "ttg" in params.markets)
     ):
         candidates.extend(_market_side_candidates(market_matrix, matrix, params, match))
     return candidates
@@ -1244,7 +1261,7 @@ def _record_week_predictions(
             if market_matrix is None:
                 skip("no_market_side")  # 无干净 OU 线/联合反推失败
         candidates_by_match[match.ref] = _candidates_for_match(
-            matrix,  # type: ignore[arg-type]
+            matrix,
             jc_had,
             params,
             match,
@@ -2496,7 +2513,11 @@ def run_summary(conn: sqlite3.Connection, run_id: int) -> dict[str, Any] | None:
     if row is None or row["summary"] is None:
         return None
     summary: object = json.loads(row["summary"])
-    return dict(summary)  # type: ignore[arg-type]
+    if not isinstance(summary, dict):
+        raise ValueError(
+            f"backtest_runs.summary 不是 JSON object: {type(summary).__name__}"
+        )
+    return dict(summary)
 
 
 #: ``fold_rows`` 每行的键序（JSON 列 label_version/input_versions 已解析为 dict）

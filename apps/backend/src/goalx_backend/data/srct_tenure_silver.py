@@ -230,11 +230,13 @@ def _select_tenure_row(group: Sequence[TenureEntry]) -> tuple[SelectedTenure, st
         return _selected(unique[0]), "single"
 
     # 3. 总分行：四项战绩各自等于其余行之和（唯一才可信）
-    totals = tuple(sum(r[k] for r in unique) for k in _STATS_KEYS)
+    totals = tuple(
+        sum(vals) for vals in zip(*(_stats_tuple(r) for r in unique), strict=True)
+    )
     aggregate = [
         r
         for r in unique
-        if all(r[k] == totals[i] - r[k] for i, k in enumerate(_STATS_KEYS))
+        if all(v == totals[i] - v for i, v in enumerate(_stats_tuple(r)))
     ]
     if len(aggregate) == 1:
         return _selected(aggregate[0]), "exact_sum"
@@ -371,9 +373,10 @@ def club_season_rows_from_bronze(
     ]
     rows: list[ClubSeasonRow] = []
     for key, bronze in sorted(league_rows.items()):
-        entry = cast("LeaguePayload", _payload(bronze))
-        if not entry.get("league") or not entry.get("teams"):
+        raw_entry = _payload(bronze)
+        if not isinstance(raw_entry.get("league"), dict) or not raw_entry.get("teams"):
             continue
+        entry = cast("LeaguePayload", raw_entry)
         league = entry["league"]
         for team in entry["teams"]:
             rows.append(
