@@ -28,6 +28,7 @@ from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
     archive538,
     elo_silver,
+    fotmob,
     jc,
     jc_silver,
     srct,
@@ -35,6 +36,7 @@ from goalx_backend.data.ingest import (
     srct_market,
     srct_odds,
     srct_silver,
+    weather,
 )
 
 CORPUS_DUCKDB_NAME = "corpus.duckdb"
@@ -97,6 +99,18 @@ _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
         srct_deep.ANALYSIS_DEEP_DATASET,
         srct.SRCT_PROVIDER,
         srct_deep.ANALYSIS_DEEP_DATASET,
+    ),
+    (
+        fotmob.EXPECTED_LINEUPS_DATASET,
+        fotmob.FOTMOB_PROVIDER,
+        fotmob.EXPECTED_LINEUPS_DATASET,
+    ),
+    (fotmob.INJURIES_DATASET, fotmob.FOTMOB_PROVIDER, fotmob.INJURIES_DATASET),
+    (fotmob.XG_DATASET, fotmob.FOTMOB_PROVIDER, fotmob.XG_DATASET),
+    (
+        weather.FORECAST_DATASET,
+        weather.WEATHER_PROVIDER,
+        weather.FORECAST_DATASET,
     ),
     (jc_silver.SP_EVENT_DATASET, jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET),
     # 票 78：自算 Elo 逐场赛前值（消费即 join fixture_universe，零跨源映射）
