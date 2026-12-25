@@ -14,6 +14,10 @@ from pydantic import BaseModel, Field
 
 from goalx_backend import odds_math as om
 from goalx_backend.api.deps import get_db
+from goalx_backend.api.polymarket import (
+    PolymarketShadowMarketView,
+    build_shadow_market_views,
+)
 from goalx_backend.data import (
     corpus_duckdb,
     mapping,
@@ -422,6 +426,7 @@ class FixtureResearchView(BaseModel):
     timeline_anchors: list[TimelineAnchorEvent] = Field(default_factory=list)
     kernel_lab: ScoreMatrixLabView | None = None
     half_npxg_card: HalfNpxgCardView = Field(default_factory=HalfNpxgCardView)
+    polymarket_shadow: list[PolymarketShadowMarketView] = Field(default_factory=list)
 
 
 @router.get(
@@ -553,6 +558,26 @@ def get_fixture_research(
     view.timeline, view.timeline_anchors = _build_research_timeline(
         db, fixture_id, str(detail["kickoff_utc"]), moment, view.books
     )
+    fair_probs: dict[str, float] | None = (
+        {
+            k: v
+            for k, v in (
+                ("h", view.model.probability.h),
+                ("d", view.model.probability.d),
+                ("a", view.model.probability.a),
+            )
+            if v is not None
+        }
+        if view.model is not None
+        else None
+    )
+    with corpus_duckdb.reader() as duck_con:
+        view.polymarket_shadow = build_shadow_market_views(
+            duck_con,
+            fixture_id=fixture_id,
+            as_of=moment,
+            fair_probs_90m=fair_probs,
+        )
     return view
 
 

@@ -6,6 +6,7 @@ import { AppShell } from "../components/app-shell";
 import { MultiMarketTimelineChart } from "../components/charts/multi-market-timeline-chart";
 import type { TimelineWindow } from "../components/charts/multi-market-timeline-option";
 import { ScoreMatrixHeatmap } from "../components/data/score-matrix-heatmap";
+import { SemanticOrderbookLadder } from "../components/data/semantic-orderbook-ladder";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
@@ -529,6 +530,28 @@ export function FixtureResearchPage() {
 									</p>
 								</div>
 							</div>
+						</section>
+
+						{/* 五联量化深研第 4 联：Polymarket 微观结构与合约规则语义卡（只读） */}
+						<section
+							aria-labelledby="research-polymarket-heading"
+							className="rounded-lg border border-border p-4"
+							data-testid="research-panel-polymarket"
+						>
+							<h3 id="research-polymarket-heading" className="mb-2 text-sm font-medium">
+								Polymarket 微观结构与合约语义锁
+							</h3>
+							{data.polymarket_shadow && data.polymarket_shadow.length > 0 ? (
+								<div className="space-y-3">
+									{data.polymarket_shadow.map((market) => (
+										<SemanticOrderbookLadder key={market.market_id} market={market} />
+									))}
+								</div>
+							) : (
+								<p className="text-xs text-muted-foreground" data-testid="polymarket-unmapped-line">
+									本场无已确认关联 Polymarket 合约
+								</p>
+							)}
 						</section>
 
 						{/* 证据链（票 14 V2：三轨对照+JS 徽章+情报时间线+复核结论+追问占位+盲评入口） */}

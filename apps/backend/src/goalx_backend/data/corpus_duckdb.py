@@ -31,6 +31,7 @@ from goalx_backend.data.ingest import (
     fotmob,
     jc,
     jc_silver,
+    polymarket,
     srct,
     srct_deep,
     srct_market,
@@ -111,6 +112,21 @@ _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
         weather.FORECAST_DATASET,
         weather.WEATHER_PROVIDER,
         weather.FORECAST_DATASET,
+    ),
+    (
+        polymarket.MARKETS_DATASET,
+        polymarket.POLYMARKET_PROVIDER,
+        polymarket.MARKETS_DATASET,
+    ),
+    (
+        polymarket.ORDERBOOK_DATASET,
+        polymarket.POLYMARKET_PROVIDER,
+        polymarket.ORDERBOOK_DATASET,
+    ),
+    (
+        polymarket.TRADES_DATASET,
+        polymarket.POLYMARKET_PROVIDER,
+        polymarket.TRADES_DATASET,
     ),
     (jc_silver.SP_EVENT_DATASET, jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET),
     # 票 78：自算 Elo 逐场赛前值（消费即 join fixture_universe，零跨源映射）

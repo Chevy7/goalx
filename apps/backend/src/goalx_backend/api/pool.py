@@ -30,6 +30,7 @@ from goalx_backend.data import pool as pool_store
 from goalx_backend.data.ingest import zucai_official
 from goalx_backend.data.pool import PoolMatchView
 from goalx_backend.db import utc_now_iso
+from goalx_backend.evaluation.pricing_confirmation import evaluate_pool_regime
 from goalx_backend.models import IsoTimestamp
 
 router = APIRouter(tags=["pool"])
@@ -56,6 +57,9 @@ class PoolPeriodView(BaseModel):
     shares_captured_at: str | None = None
     state: PoolStateView | None = None
     status: str  # on_sale | finished | unknown（按最后开赛时间）
+    pool_regime: Literal["dormant", "active"] = "dormant"
+    effective_return_ratio: float | None = None
+    bonus_yuan: float | None = None
 
 
 class PoolPeriodDetailView(BaseModel):
@@ -68,6 +72,11 @@ class PoolPeriodDetailView(BaseModel):
     state: PoolStateView | None = None
     shares_captured_at: str | None = None
     caliber: str  # 口径说明（前端原样展示）
+    pool_regime: Literal["dormant", "active"] = "dormant"
+    effective_return_ratio: float | None = None
+    bonus_yuan: float | None = None
+    share_snapshot_count: int = 0
+    share_drift: dict[str, dict[str, float]] = Field(default_factory=dict)
 
 
 CALIBER_TEXT = (
@@ -169,19 +178,33 @@ def list_pool_periods(
 ) -> list[PoolPeriodView]:
     """已采集期次（期次/对阵来自体彩官方源同步；销量列无官方直接源）。"""
     now = utc_now_iso()
-    return [
-        PoolPeriodView(
-            period_no=str(row["period_no"]),
-            sales_deadline=row["sales_deadline"],
-            match_count=int(row["match_count"] or 0),
-            first_kickoff=row["first_kickoff"],
-            last_kickoff=row["last_kickoff"],
-            shares_captured_at=row["shares_captured_at"],
-            state=_state_view_from_list(row),
-            status=_status_for(row["first_kickoff"], row["last_kickoff"], now),
+    periods: list[PoolPeriodView] = []
+    for row in pool_store.list_pool_periods(db, market_code):
+        state = _state_view_from_list(row)
+        bonus_yuan = pool_store.extract_bonus_yuan(row["prize_tiers"])
+        regime, eff_ratio = evaluate_pool_regime(
+            state.sales_amount if state is not None else None,
+            state.rollover_in if state is not None else None,
+            bonus_yuan=bonus_yuan,
         )
-        for row in pool_store.list_pool_periods(db, market_code)
-    ]
+        periods.append(
+            PoolPeriodView(
+                period_no=str(row["period_no"]),
+                sales_deadline=row["sales_deadline"],
+                match_count=int(row["match_count"] or 0),
+                first_kickoff=row["first_kickoff"],
+                last_kickoff=row["last_kickoff"],
+                shares_captured_at=row["shares_captured_at"],
+                state=state,
+                status=_status_for(row["first_kickoff"], row["last_kickoff"], now),
+                pool_regime=regime,
+                effective_return_ratio=(
+                    round(eff_ratio, 4) if eff_ratio is not None else None
+                ),
+                bonus_yuan=bonus_yuan if bonus_yuan > 0 else None,
+            )
+        )
+    return periods
 
 
 @router.get(
@@ -202,15 +225,38 @@ def get_pool_period(
     if pool_period_id is None:
         raise HTTPException(status_code=404, detail=f"period {period_no} not found")
     now = utc_now_iso()
+    deadline = pool_store.pool_period_deadline(db, pool_period_id)
     views = pool_store.match_views(db, pool_period_id, now)
+    state_row = pool_store.pool_state_for_period(db, pool_period_id)
+    state = _state_view(state_row)
+    bonus_yuan = (
+        pool_store.extract_bonus_yuan(state_row["prize_tiers"])
+        if state_row is not None
+        else 0.0
+    )
+    regime, eff_ratio = evaluate_pool_regime(
+        state.sales_amount if state is not None else None,
+        state.rollover_in if state is not None else None,
+        bonus_yuan=bonus_yuan,
+    )
+    drift_by_seq = pool_store.public_share_drift_by_match(
+        db, pool_period_id, cutoff_utc=deadline
+    )
     return PoolPeriodDetailView(
         period_no=period_no,
         pool_period_id=pool_period_id,
-        sales_deadline=pool_store.pool_period_deadline(db, pool_period_id),
+        sales_deadline=deadline,
         matches=views,
-        state=_state_view(pool_store.pool_state_for_period(db, pool_period_id)),
+        state=state,
         shares_captured_at=pool_store.shares_captured_at(db, pool_period_id),
         caliber=CALIBER_TEXT_GOALS4 if market_code == "goals4" else CALIBER_TEXT,
+        pool_regime=regime,
+        effective_return_ratio=(round(eff_ratio, 4) if eff_ratio is not None else None),
+        bonus_yuan=bonus_yuan if bonus_yuan > 0 else None,
+        share_snapshot_count=pool_store.public_share_snapshot_count(
+            db, pool_period_id, cutoff_utc=deadline
+        ),
+        share_drift={str(seq): d for seq, d in drift_by_seq.items()},
     )
 
 

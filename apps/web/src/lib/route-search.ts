@@ -220,7 +220,7 @@ export function validateValidationSearch(search: RawSearch): ValidationSearch {
 	return out;
 }
 
-export type DeskView = "triage" | "all" | "had" | "goals" | "pool" | "pool4";
+export type DeskView = "triage" | "all" | "had" | "goals" | "pool" | "pool4" | "polymarket";
 
 export interface DeskSearch {
 	view?: DeskView;
@@ -235,7 +235,7 @@ export interface DeskSearch {
 
 export function validateDeskSearch(search: RawSearch): DeskSearch {
 	const out: DeskSearch = {};
-	const view = optionalEnum(search["view"], ["triage", "all", "had", "goals", "pool", "pool4"] as const);
+	const view = optionalEnum(search["view"], ["triage", "all", "had", "goals", "pool", "pool4", "polymarket"] as const);
 	if (view !== undefined) out.view = view;
 	const date = optionalDate(search["date"]);
 	if (date !== undefined) out.date = date;

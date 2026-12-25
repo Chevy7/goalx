@@ -1241,6 +1241,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/polymarket/shadow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Polymarket 只读影子监控列表(含语义锁与 VWAP 阶梯)
+         * @description 无锁读取已录制 Polymarket 影子快照（无记录时诚实返回空列表）。
+         */
+        get: operations["list_polymarket_shadow_api_v1_polymarket_shadow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2578,6 +2598,8 @@ export interface components {
             intels: components["schemas"]["IntelItemView"][];
             /** Reviews */
             reviews: components["schemas"]["ReviewItemView"][];
+            /** Event Triggers */
+            event_triggers?: string[];
         };
         /**
          * FixtureResearchView
@@ -2618,6 +2640,8 @@ export interface components {
             timeline_anchors?: components["schemas"]["TimelineAnchorEvent"][];
             kernel_lab?: components["schemas"]["ScoreMatrixLabView"] | null;
             half_npxg_card?: components["schemas"]["HalfNpxgCardView"];
+            /** Polymarket Shadow */
+            polymarket_shadow?: components["schemas"]["PolymarketShadowMarketView"][];
         };
         /**
          * ForwardCoverage
@@ -3428,6 +3452,77 @@ export interface components {
             profit: number;
         };
         /**
+         * PolymarketLevelView
+         * @description L2 单档买卖挂单。
+         */
+        PolymarketLevelView: {
+            /** Price */
+            price: number;
+            /** Size Usdc */
+            size_usdc: number;
+        };
+        /**
+         * PolymarketShadowMarketView
+         * @description Polymarket 只读影子市场视图（含硬性合约结算语义锁）。
+         */
+        PolymarketShadowMarketView: {
+            /** Market Id */
+            market_id: string;
+            /** Fixture Id */
+            fixture_id?: number | null;
+            /** Outcome */
+            outcome?: string | null;
+            /** Title */
+            title: string;
+            /** Contract Semantics */
+            contract_semantics: string;
+            /** Comparable To 90M Had */
+            comparable_to_90m_had: boolean;
+            /** Rules Hash */
+            rules_hash: string;
+            /** Postponement Clause */
+            postponement_clause?: string | null;
+            /**
+             * Fee Bps
+             * @default 0
+             */
+            fee_bps: number;
+            /** Observed At */
+            observed_at: string;
+            /** Bids */
+            bids?: components["schemas"]["PolymarketLevelView"][];
+            /** Asks */
+            asks?: components["schemas"]["PolymarketLevelView"][];
+            /** Vwap Ladder */
+            vwap_ladder?: components["schemas"]["PolymarketVwapQuoteView"][];
+            /** Fair Prob 90M */
+            fair_prob_90m?: number | null;
+            /** Lag Seconds */
+            lag_seconds?: number | null;
+            /** Net Edge */
+            net_edge?: number | null;
+        };
+        /**
+         * PolymarketVwapQuoteView
+         * @description 指定名义规模吃单 VWAP 滑点试算（含单源扣费净边际）。
+         */
+        PolymarketVwapQuoteView: {
+            /** Notional Usdc */
+            notional_usdc: number;
+            /** Vwap Price */
+            vwap_price?: number | null;
+            /** Filled Usdc */
+            filled_usdc: number;
+            /** Unfilled Usdc */
+            unfilled_usdc: number;
+            /** Fully Filled */
+            fully_filled: boolean;
+            /** Slippage Vs Top */
+            slippage_vs_top?: number | null;
+            /** Net Edge */
+            net_edge?: number | null;
+        };
+        /**
          * PoolMatchView
          * @description 一期一场对阵。
          */
@@ -3473,6 +3568,27 @@ export interface components {
             shares_captured_at?: string | null;
             /** Caliber */
             caliber: string;
+            /**
+             * Pool Regime
+             * @default dormant
+             * @enum {string}
+             */
+            pool_regime: "dormant" | "active";
+            /** Effective Return Ratio */
+            effective_return_ratio?: number | null;
+            /** Bonus Yuan */
+            bonus_yuan?: number | null;
+            /**
+             * Share Snapshot Count
+             * @default 0
+             */
+            share_snapshot_count: number;
+            /** Share Drift */
+            share_drift?: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
         };
         /**
          * PoolPeriodView
@@ -3494,6 +3610,16 @@ export interface components {
             state?: components["schemas"]["PoolStateView"] | null;
             /** Status */
             status: string;
+            /**
+             * Pool Regime
+             * @default dormant
+             * @enum {string}
+             */
+            pool_regime: "dormant" | "active";
+            /** Effective Return Ratio */
+            effective_return_ratio?: number | null;
+            /** Bonus Yuan */
+            bonus_yuan?: number | null;
         };
         /**
          * PoolPickPayload
@@ -6396,6 +6522,38 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    list_polymarket_shadow_api_v1_polymarket_shadow_get: {
+        parameters: {
+            query?: {
+                /** @description 按 fixture_id 过滤 */
+                fixture_id?: number | null;
+                /** @description PIT 截止时点(带时区 ISO) */
+                as_of?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolymarketShadowMarketView"][];
+                };
+            };
+            /** @description as_of 缺少时区信息或格式非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

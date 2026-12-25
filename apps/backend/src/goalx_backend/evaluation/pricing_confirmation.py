@@ -567,6 +567,28 @@ def _empty_pool_row(
     )
 
 
+def evaluate_pool_regime(
+    sales_amount: float | None,
+    rollover_in: float | None,
+    *,
+    bonus_yuan: float = 0.0,
+    rollover_threshold: float = 5_000_000.0,
+    base_ratio: float = 0.65,
+) -> tuple[PoolStatus, float | None]:
+    """单源判定传统足彩奖池状态（``dormant`` / ``active``）与有效返奖率。"""
+    if sales_amount is None or not math.isfinite(sales_amount) or sales_amount <= 0.0:
+        return "dormant", None
+    rollover = float(rollover_in) if rollover_in is not None else 0.0
+    bonus = float(bonus_yuan) if math.isfinite(bonus_yuan) else 0.0
+    total_pool = sales_amount * base_ratio + rollover + bonus
+    eff_return_ratio = total_pool / sales_amount
+    rollover_hit = (
+        rollover > 0.0 if rollover_threshold <= 0.0 else rollover >= rollover_threshold
+    )
+    is_active = (rollover_hit or bonus > 0.0) and eff_return_ratio > 1.0
+    return ("active" if is_active else "dormant"), eff_return_ratio
+
+
 def _evaluate_pool_period(
     period: HistoricalPoolPeriod,
 ) -> tuple[dict[str, Any], TaxedBet | None]:
@@ -574,22 +596,20 @@ def _evaluate_pool_period(
         raise ValueError(
             f"stake_per_combo 须为 ¥2 偶数整数元，收到 {period.stake_per_combo}"
         )
+    regime, eff_ratio_opt = evaluate_pool_regime(
+        period.total_pool_sales_yuan,
+        period.rollover_yuan,
+        bonus_yuan=period.bonus_yuan,
+        rollover_threshold=period.rollover_wakeup_threshold,
+        base_ratio=period.base_prize_pool_ratio,
+    )
     total_pool = (
         period.total_pool_sales_yuan * period.base_prize_pool_ratio
         + period.rollover_yuan
         + period.bonus_yuan
     )
-    eff_return_ratio = (
-        total_pool / period.total_pool_sales_yuan
-        if period.total_pool_sales_yuan > 0.0
-        else 0.0
-    )
-    rollover_hit = (
-        period.rollover_yuan > 0.0
-        if period.rollover_wakeup_threshold <= 0.0
-        else period.rollover_yuan >= period.rollover_wakeup_threshold
-    )
-    if not ((rollover_hit or period.bonus_yuan > 0.0) and eff_return_ratio > 1.0):
+    eff_return_ratio = eff_ratio_opt if eff_ratio_opt is not None else 0.0
+    if regime != "active":
         return _empty_pool_row(period, "dormant", eff_return_ratio)
     if period.budget_yuan < period.stake_per_combo:
         return _empty_pool_row(period, "active", eff_return_ratio)

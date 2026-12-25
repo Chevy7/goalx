@@ -67,3 +67,13 @@ B 相）落地时裁定 schema 与构建器归 `data/gold.py`（OWNERS 登记 da
   （分别由本 ADR 决策 1/2 与模型栈出图裁决覆盖）。
 - silver 逐张扩展（provider_entity_mapping、lineup/availability PIT、player 域等按消费
   需求逐张落）与 feature 面模型图回接，走后续票，不动本 ADR；推翻本 ADR 需新 ADR。
+
+## 2026-12-25 修订（Ticket 17 / Rule R6）：Polymarket 只读微观结构分区
+
+在 `CorpusStore`（`lake/`）内新增 `polymarket` 只读分区与三张 Silver DuckDB 视图（`goalx_backend.data.ingest.polymarket` + `data/corpus_duckdb.py`）：
+
+1. `polymarket_markets`：市场目录、UMA 结算规则原文与 SHA-256 哈希、`contract_semantics` 及推迟/中断结算条款。
+2. `polymarket_orderbooks`：Top-5 L2 买卖深度阶梯快照（`observed_at` 与源端 `source_ts`），供 VWAP 滑点回放。
+3. `polymarket_trades`：公开逐笔成交价量流。
+
+合规与隔离红线：**零钱包 SDK、零私钥配置、零签名、零任何网络写请求**；API 层通过无锁 DuckDB 视图只读消费，未录制快照时诚实返回空列表。
