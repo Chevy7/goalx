@@ -2612,6 +2612,73 @@
           }
         }
       }
+    },
+    "/api/v1/polymarket/shadow": {
+      "get": {
+        "tags": [
+          "polymarket"
+        ],
+        "summary": "Polymarket 只读影子监控列表(含语义锁与 VWAP 阶梯)",
+        "description": "无锁读取已录制 Polymarket 影子快照（无记录时诚实返回空列表）。",
+        "operationId": "list_polymarket_shadow_api_v1_polymarket_shadow_get",
+        "parameters": [
+          {
+            "name": "fixture_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按 fixture_id 过滤",
+              "title": "Fixture Id"
+            },
+            "description": "按 fixture_id 过滤"
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "PIT 截止时点(带时区 ISO)",
+              "title": "As Of"
+            },
+            "description": "PIT 截止时点(带时区 ISO)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PolymarketShadowMarketView"
+                  },
+                  "title": "Response List Polymarket Shadow Api V1 Polymarket Shadow Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "as_of 缺少时区信息或格式非法"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6068,6 +6135,13 @@
             },
             "type": "array",
             "title": "Reviews"
+          },
+          "event_triggers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Event Triggers"
           }
         },
         "type": "object",
@@ -6202,6 +6276,13 @@
           },
           "half_npxg_card": {
             "$ref": "#/components/schemas/HalfNpxgCardView"
+          },
+          "polymarket_shadow": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketShadowMarketView"
+            },
+            "type": "array",
+            "title": "Polymarket Shadow"
           }
         },
         "type": "object",
@@ -8361,6 +8442,218 @@
         "title": "PerMarketView",
         "description": "分玩法盈亏一行（已结算）。"
       },
+      "PolymarketLevelView": {
+        "properties": {
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "size_usdc": {
+            "type": "number",
+            "title": "Size Usdc"
+          }
+        },
+        "type": "object",
+        "required": [
+          "price",
+          "size_usdc"
+        ],
+        "title": "PolymarketLevelView",
+        "description": "L2 单档买卖挂单。"
+      },
+      "PolymarketShadowMarketView": {
+        "properties": {
+          "market_id": {
+            "type": "string",
+            "title": "Market Id"
+          },
+          "fixture_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixture Id"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "contract_semantics": {
+            "type": "string",
+            "title": "Contract Semantics"
+          },
+          "comparable_to_90m_had": {
+            "type": "boolean",
+            "title": "Comparable To 90M Had"
+          },
+          "rules_hash": {
+            "type": "string",
+            "title": "Rules Hash"
+          },
+          "postponement_clause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postponement Clause"
+          },
+          "fee_bps": {
+            "type": "number",
+            "title": "Fee Bps",
+            "default": 0.0
+          },
+          "observed_at": {
+            "type": "string",
+            "title": "Observed At"
+          },
+          "bids": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketLevelView"
+            },
+            "type": "array",
+            "title": "Bids"
+          },
+          "asks": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketLevelView"
+            },
+            "type": "array",
+            "title": "Asks"
+          },
+          "vwap_ladder": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketVwapQuoteView"
+            },
+            "type": "array",
+            "title": "Vwap Ladder"
+          },
+          "fair_prob_90m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fair Prob 90M"
+          },
+          "lag_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lag Seconds"
+          },
+          "net_edge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Edge"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market_id",
+          "title",
+          "contract_semantics",
+          "comparable_to_90m_had",
+          "rules_hash",
+          "observed_at"
+        ],
+        "title": "PolymarketShadowMarketView",
+        "description": "Polymarket 只读影子市场视图（含硬性合约结算语义锁）。"
+      },
+      "PolymarketVwapQuoteView": {
+        "properties": {
+          "notional_usdc": {
+            "type": "number",
+            "title": "Notional Usdc"
+          },
+          "vwap_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vwap Price"
+          },
+          "filled_usdc": {
+            "type": "number",
+            "title": "Filled Usdc"
+          },
+          "unfilled_usdc": {
+            "type": "number",
+            "title": "Unfilled Usdc"
+          },
+          "fully_filled": {
+            "type": "boolean",
+            "title": "Fully Filled"
+          },
+          "slippage_vs_top": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slippage Vs Top"
+          },
+          "net_edge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Edge"
+          }
+        },
+        "type": "object",
+        "required": [
+          "notional_usdc",
+          "filled_usdc",
+          "unfilled_usdc",
+          "fully_filled"
+        ],
+        "title": "PolymarketVwapQuoteView",
+        "description": "指定名义规模吃单 VWAP 滑点试算（含单源扣费净边际）。"
+      },
       "PoolMatchView": {
         "properties": {
           "match_seq": {
@@ -8494,6 +8787,52 @@
           "caliber": {
             "type": "string",
             "title": "Caliber"
+          },
+          "pool_regime": {
+            "type": "string",
+            "enum": [
+              "dormant",
+              "active"
+            ],
+            "title": "Pool Regime",
+            "default": "dormant"
+          },
+          "effective_return_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Return Ratio"
+          },
+          "bonus_yuan": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus Yuan"
+          },
+          "share_snapshot_count": {
+            "type": "integer",
+            "title": "Share Snapshot Count",
+            "default": 0
+          },
+          "share_drift": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Share Drift"
           }
         },
         "type": "object",
@@ -8573,6 +8912,37 @@
           "status": {
             "type": "string",
             "title": "Status"
+          },
+          "pool_regime": {
+            "type": "string",
+            "enum": [
+              "dormant",
+              "active"
+            ],
+            "title": "Pool Regime",
+            "default": "dormant"
+          },
+          "effective_return_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Return Ratio"
+          },
+          "bonus_yuan": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus Yuan"
           }
         },
         "type": "object",
@@ -11075,6 +11445,10 @@
     {
       "name": "ops",
       "description": "语料与身份哨兵台、锚点覆盖矩阵、身份日账与 append-only 人工裁决账。"
+    },
+    {
+      "name": "polymarket",
+      "description": "Polymarket 公开只读影子监控（零钱包零写请求）。"
     }
   ]
 }

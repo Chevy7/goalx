@@ -11,6 +11,9 @@ const MarketHadPage = lazy(() => import("./market-had-page").then((m) => ({ defa
 const MarketGoalsPage = lazy(() => import("./market-goals-page").then((m) => ({ default: m.MarketGoalsPage })));
 const MarketPoolPage = lazy(() => import("./market-pool-page").then((m) => ({ default: m.MarketPoolPage })));
 const MarketPool4Page = lazy(() => import("./market-pool4-page").then((m) => ({ default: m.MarketPool4Page })));
+const PolymarketShadowPage = lazy(() =>
+	import("./polymarket-shadow-page").then((m) => ({ default: m.PolymarketShadowPage })),
+);
 
 const DESK_TABS: readonly { view: DeskView; label: string }[] = [
 	{ view: "triage", label: "分诊" },
@@ -19,6 +22,7 @@ const DESK_TABS: readonly { view: DeskView; label: string }[] = [
 	{ view: "goals", label: "进球" },
 	{ view: "pool", label: "14场任9" },
 	{ view: "pool4", label: "四场进球" },
+	{ view: "polymarket", label: "PM影子" },
 ];
 
 const DESK_TITLES: Record<DeskView, string> = {
@@ -28,6 +32,7 @@ const DESK_TITLES: Record<DeskView, string> = {
 	goals: "进球",
 	pool: "14场任9",
 	pool4: "四场进球",
+	polymarket: "PM影子",
 };
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -144,8 +149,10 @@ export function DeskPage() {
 					<MarketGoalsPage embedded />
 				) : view === "pool" ? (
 					<MarketPoolPage embedded />
-				) : (
+				) : view === "pool4" ? (
 					<MarketPool4Page embedded />
+				) : (
+					<PolymarketShadowPage embedded />
 				)}
 			</Suspense>
 		</AppShell>

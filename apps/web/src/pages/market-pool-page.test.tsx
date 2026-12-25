@@ -152,7 +152,8 @@ test("被动换期清除旧选择，不产生新期 POST（票 04 验收）", as
 	await renderAt("/markets/pool");
 	await screen.findByTestId("pool-slot-1");
 
-	// 旧默认期 26999 预选 9 场（预览完成,提交可用）
+	// 旧默认期 26999 预选 9 场（dormant 期先展开研究草稿，预览完成,提交可用）
+	await user.click(screen.getByTestId("pool-study-toggle"));
 	await user.click(screen.getByTestId("pool-prefill-recommended"));
 	await waitFor(() => {
 		expect(screen.getByTestId("pool-submit")).toBeEnabled();
@@ -164,9 +165,9 @@ test("被动换期清除旧选择，不产生新期 POST（票 04 验收）", as
 		expect(screen.getByTestId("pool-period-select")).toHaveValue("27000");
 	});
 
-	// 旧期选择归零、提交禁用——用户重新选择前不产生新期 POST
+	// 旧期选择归零、studyDrawerOpen 重置后 dormant 期提交按钮重新隐藏——用户重新选择前不产生新期 POST
 	expect(screen.getByTestId("pool-pick-count")).toHaveTextContent("已选 0/14");
-	expect(screen.getByTestId("pool-submit")).toBeDisabled();
+	expect(screen.queryByTestId("pool-submit")).toBeNull();
 	expect(slipPosts).toBe(0);
 });
 
@@ -198,9 +199,43 @@ test("tier mapping is paper-flat only with live tiers disabled", async () => {
 	expect(within(conservative).getByTestId("pool-tier-conservative-reason")).toHaveTextContent("建议不投");
 });
 
+test("active rollover pool wakes up banner, shows submit directly (paper-only), and displays share drift note", async () => {
+	server.use(
+		http.get("*/api/v1/pool/periods/:periodNo", () =>
+			HttpResponse.json({
+				...poolPeriodDetailFixture,
+				pool_regime: "active",
+				effective_return_ratio: 1.55,
+				bonus_yuan: 6_000_000,
+				share_snapshot_count: 3,
+				state: {
+					sales_amount: 20_000_000,
+					rollover_in: 18_000_000,
+					published_at: "2026-12-25T08:00:00Z",
+					source: "agent",
+				},
+			}),
+		),
+	);
+	await renderAt("/markets/pool");
+	await screen.findByTestId("pool-slot-1");
+
+	expect(screen.getByTestId("pool-active-banner")).toHaveTextContent("155.0%");
+	expect(screen.getByTestId("pool-active-banner")).toHaveTextContent("18,000,000");
+	expect(screen.getByTestId("pool-active-banner")).toHaveTextContent("6,000,000");
+	expect(screen.getByTestId("pool-share-drift-note")).toHaveTextContent("已采集 3 期次赛前份额快照");
+	expect(screen.queryByTestId("pool-dormant-shield")).toBeNull();
+	expect(screen.getByTestId("pool-submit")).toBeVisible();
+});
+
 test("submit wires pool-slips as paper-only and reports the created slip", async () => {
 	await renderAt("/markets/pool");
 	await screen.findByTestId("pool-slot-1");
+
+	// Rule U2: dormant 期默认隐藏提交主按钮，须显式展开研究草稿
+	expect(screen.getByTestId("pool-dormant-shield")).toBeVisible();
+	expect(screen.queryByTestId("pool-submit")).toBeNull();
+	await userEvent.click(screen.getByTestId("pool-study-toggle"));
 
 	// 不足 9 场：disabled + 说明
 	const submit = screen.getByTestId("pool-submit");
@@ -274,6 +309,7 @@ test("ticket-level advice feeds ∏p×R/∏s−1 and degrades beyond nine picks 
 test("submit gate holds while the preview for current picks is in flight (票 07)", async () => {
 	await renderAt("/markets/pool");
 	await screen.findByTestId("pool-slot-1");
+	await userEvent.click(screen.getByTestId("pool-study-toggle"));
 
 	await userEvent.click(screen.getByTestId("pool-prefill-recommended"));
 	const submit = screen.getByTestId("pool-submit");
@@ -319,6 +355,7 @@ test("submit gate holds while the preview for current picks is in flight (票 07
 test("preview failure blocks submit with an honest error until retry recovers (票 07)", async () => {
 	await renderAt("/markets/pool");
 	await screen.findByTestId("pool-slot-1");
+	await userEvent.click(screen.getByTestId("pool-study-toggle"));
 	await userEvent.click(screen.getByTestId("pool-prefill-recommended"));
 	const submit = screen.getByTestId("pool-submit");
 	await waitFor(() => {
@@ -693,6 +730,7 @@ test("submit failure reports the error honestly without crashing", async () => {
 	server.use(http.post("*/api/v1/pool-slips", () => HttpResponse.json({ detail: "boom" }, { status: 500 })));
 	await renderAt("/markets/pool");
 	await screen.findByTestId("pool-slot-1");
+	await userEvent.click(screen.getByTestId("pool-study-toggle"));
 	await userEvent.click(screen.getByTestId("pool-prefill-recommended"));
 
 	await userEvent.click(screen.getByTestId("pool-submit"));

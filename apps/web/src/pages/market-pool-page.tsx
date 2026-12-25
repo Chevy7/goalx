@@ -88,6 +88,8 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 	/** 已选场序 → 三向选择（一场一选，任9 口径）。 */
 	const [picks, setPicks] = useState<Record<number, string>>({});
 	const [submitResult, setSubmitResult] = useState<string | null>(null);
+	// Rule U2: dormant 期默认隐藏提交主按钮，须显式展开研究提交抽屉
+	const [studyDrawerOpen, setStudyDrawerOpen] = useState(false);
 	// 期次被动漂移（同步后默认期变化）时清 picks——旧期选择继承进新期会是
 	// 结构上合法但意图错位的 POST（票 04，goals4 correctness I5 同款先例）
 	const userPickedPeriod = useRef<string | null>(null);
@@ -96,6 +98,7 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 			userPickedPeriod.current = activePeriod ?? null;
 			setPicks({});
 			setSubmitResult(null);
+			setStudyDrawerOpen(false);
 		}
 	}, [activePeriod]);
 	const submitMutation = useMutation({
@@ -112,6 +115,7 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 
 	const detail = detailQuery.data;
 	const matches = detail?.matches ?? [];
+	const isPoolActive = detail?.pool_regime === "active";
 	// 已选（一场一选）：match + 所选向，索引访问经 flatMap 收窄（无 undefined）
 	const pickedEntries: PoolPickEntry[] = matches.flatMap((m) => {
 		const code = picks[m.match_seq];
@@ -333,6 +337,48 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 							</p>
 						</section>
 
+						{/* Rule U2 双态奖池护盾：dormant 冷静护盾 / active 滚存派奖唤醒 */}
+						<section aria-label="奖池期望门控状态" className="mb-5">
+							{isPoolActive ? (
+								<div
+									className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm"
+									data-testid="pool-active-banner"
+								>
+									<p className="font-medium text-warning">唤醒态 · 高滚存/派奖窗口（仅纸面模式）</p>
+									<p className={`mt-1 text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+										有效返奖率：
+										{detail?.effective_return_ratio !== null && detail?.effective_return_ratio !== undefined
+											? `${(detail.effective_return_ratio * 100).toFixed(1)}%`
+											: "—"}
+										{detail?.state?.rollover_in ? ` · 滚存 ¥${detail.state.rollover_in.toLocaleString("zh-CN")}` : ""}
+										{detail?.bonus_yuan ? ` · 派奖 ¥${detail.bonus_yuan.toLocaleString("zh-CN")}` : ""}
+									</p>
+								</div>
+							) : (
+								<div
+									className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-1 p-3 text-sm"
+									data-testid="pool-dormant-shield"
+								>
+									<div>
+										<p className="font-medium text-foreground">
+											休眠态 · 本期无滚存无派奖（理论返奖率 65%），不建议建票
+										</p>
+										<p className="mt-0.5 text-xs text-muted-foreground">
+											常规期负期望显著，主建票提交已默认隐藏；可展开仅供份额研究。
+										</p>
+									</div>
+									<button
+										type="button"
+										data-testid="pool-study-toggle"
+										className="shrink-0 rounded-md border border-border bg-card px-3 py-1.5 text-xs hover:bg-muted"
+										onClick={() => setStudyDrawerOpen((open) => !open)}
+									>
+										{studyDrawerOpen ? "收起研究草稿" : "展开仅供份额研究"}
+									</button>
+								</div>
+							)}
+						</section>
+
 						{/* 销量区块：AI 代采待命（官方销量四源直接 GET 不可得，票 43 兜底层） */}
 						<section aria-label="彩池销量" className="mb-5" data-testid="pool-sales">
 							{detail?.state ? (
@@ -353,6 +399,15 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 									官方销量/滚存暂无自动源（四源实证均不可直接拉取）——AI 代采待命：代理读官方公布页结构化回填后此处点亮。
 								</p>
 							)}
+							{detail && detail.share_snapshot_count >= 2 ? (
+								<p className={`mt-2 text-xs text-muted-foreground ${TABULAR_NUMS}`} data-testid="pool-share-drift-note">
+									已采集 {detail.share_snapshot_count} 期次赛前份额快照，可追踪热度漂移
+									{Object.keys(detail.share_drift ?? {}).length > 0
+										? `（${Object.keys(detail.share_drift ?? {}).length} 场出现变动）`
+										: ""}
+									。
+								</p>
+							) : null}
 						</section>
 
 						<PoolSlotList
@@ -425,42 +480,44 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 					</>
 				) : null}
 
-				{/* 提交：纸面池票（pool-slips 接线，票 43）；真金不呈现 */}
-				<section aria-labelledby="pool-submit-heading" className="rounded-lg border border-border bg-card p-4">
-					<h2 id="pool-submit-heading" className="text-sm font-medium">
-						提交（纸面）
-					</h2>
-					<p className="mt-1 text-xs text-muted-foreground">
-						提交建纸面池票（pool-slips 端点，复式组合物化落库，任9 一注 ¥{STAKE_PER_COMBINATION}）——
-						奖池型真金开放须用户单独裁决（当前只纸面，红线）。
-					</p>
-					<button
-						type="button"
-						data-testid="pool-submit"
-						disabled={pickedEntries.length < PICK9 || submitMutation.isPending || !detail || !previewGate.submittable}
-						className="mt-3 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
-						onClick={submitPaperSlip}
-					>
-						{submitMutation.isPending
-							? "提交中…"
-							: pickedEntries.length < PICK9
-								? `提交（纸面，任9 需 ≥${PICK9} 场）`
-								: (poolPreviewBlockLabel(previewGate) ??
-									`提交纸面池票（${comboCount} 注 × ¥${STAKE_PER_COMBINATION}）`)}
-					</button>
-					{pickedEntries.length >= PICK9 ? (
-						<PoolPreviewStatus
-							gate={previewGate}
-							onRetry={() => void previewQuery.refetch()}
-							testid="pool-preview-status"
-						/>
-					) : null}
-					{submitResult ? (
-						<p className="mt-2 text-xs" data-testid="pool-submit-result">
-							{submitResult}
+				{/* 提交：纸面池票（pool-slips 接线，票 43）；真金不呈现；dormant 须显式展开 */}
+				{isPoolActive || studyDrawerOpen ? (
+					<section aria-labelledby="pool-submit-heading" className="rounded-lg border border-border bg-card p-4">
+						<h2 id="pool-submit-heading" className="text-sm font-medium">
+							提交（纸面）
+						</h2>
+						<p className="mt-1 text-xs text-muted-foreground">
+							提交建纸面池票（pool-slips 端点，复式组合物化落库，任9 一注 ¥{STAKE_PER_COMBINATION}）——
+							奖池型真金开放须用户单独裁决（当前只纸面，红线）。
 						</p>
-					) : null}
-				</section>
+						<button
+							type="button"
+							data-testid="pool-submit"
+							disabled={pickedEntries.length < PICK9 || submitMutation.isPending || !detail || !previewGate.submittable}
+							className="mt-3 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
+							onClick={submitPaperSlip}
+						>
+							{submitMutation.isPending
+								? "提交中…"
+								: pickedEntries.length < PICK9
+									? `提交（纸面，任9 需 ≥${PICK9} 场）`
+									: (poolPreviewBlockLabel(previewGate) ??
+										`提交纸面池票（${comboCount} 注 × ¥${STAKE_PER_COMBINATION}）`)}
+						</button>
+						{pickedEntries.length >= PICK9 ? (
+							<PoolPreviewStatus
+								gate={previewGate}
+								onRetry={() => void previewQuery.refetch()}
+								testid="pool-preview-status"
+							/>
+						) : null}
+						{submitResult ? (
+							<p className="mt-2 text-xs" data-testid="pool-submit-result">
+								{submitResult}
+							</p>
+						) : null}
+					</section>
+				) : null}
 			</div>
 		</PageFrame>
 	);

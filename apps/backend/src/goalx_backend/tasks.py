@@ -571,6 +571,8 @@ def srct_shift_run(
     no_window: bool = False,
     settings: Settings | None = None,
     client: httpx.Client | None = None,
+    listed_pool_sids: frozenset[str] = frozenset(),
+    listed_polymarket_sids: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     """
     源T 当期班（票 65）：在售清单 → 四类拍决策 → raw+bronze append。
@@ -619,6 +621,8 @@ def srct_shift_run(
                 now_fn=lambda: now,
                 prematch_candidates=prematch,
                 listed_sporttery_sids=listed_sporttery,
+                listed_pool_sids=listed_pool_sids,
+                listed_polymarket_sids=listed_polymarket_sids,
             )
     finally:
         store.close()

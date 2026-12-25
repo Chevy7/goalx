@@ -25,6 +25,10 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
 from goalx_backend.db import utc_now_iso
 from goalx_backend.llm.ask import ask_analyst_events, extract_question
+from goalx_backend.llm.event_trigger import (
+    EventTriggerContext,
+    should_trigger_event_intel,
+)
 from goalx_backend.llm.gate import latest_divergence
 from goalx_backend.llm.review import (
     open_reviews,
@@ -250,6 +254,7 @@ class FixtureEvidenceView(BaseModel):
     divergence: DivergenceView
     intels: list[IntelItemView]
     reviews: list[ReviewItemView]
+    event_triggers: list[str] = Field(default_factory=list)
 
 
 @router.get(
@@ -264,6 +269,12 @@ def get_fixture_evidence(fixture_id: int, db: ReadOnlyDbDep) -> FixtureEvidenceV
         raise HTTPException(status_code=404, detail="fixture not found")
     tracks = {t: _latest_track(db, fixture_id, t) for t in ("ml", "llm", "fused")}
     js = latest_divergence(db, fixture_id)
+    trigger = should_trigger_event_intel(
+        EventTriggerContext(
+            fixture_id=str(fixture_id),
+            cross_source_divergence=js,
+        )
+    )
     return FixtureEvidenceView(
         fixture_id=fixture_id,
         generated_at=utc_now_iso(),
@@ -288,6 +299,7 @@ def get_fixture_evidence(fixture_id: int, db: ReadOnlyDbDep) -> FixtureEvidenceV
             )
             for r in review_items_for_fixture(db, fixture_id)
         ],
+        event_triggers=list(trigger.reasons),
     )
 
 

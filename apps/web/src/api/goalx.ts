@@ -409,3 +409,15 @@ export function recordExecutionReceipt(betId: number, payload: ExecutionReceiptC
 		}),
 	);
 }
+
+// --- Ticket 17: Polymarket read-only shadow tape ---
+
+export type PolymarketShadowMarket = Schemas["PolymarketShadowMarketView"];
+
+export function fetchPolymarketShadow(fixtureId?: number): Promise<PolymarketShadowMarket[]> {
+	return unwrap(
+		client.GET("/api/v1/polymarket/shadow", {
+			params: { query: { ...(fixtureId === undefined ? {} : { fixture_id: fixtureId }) } },
+		}),
+	);
+}

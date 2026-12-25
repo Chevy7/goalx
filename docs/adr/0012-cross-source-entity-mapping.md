@@ -200,3 +200,11 @@ main/qualifier，其余 171 万行都是 league）：阶段判别力来自登记
 （「英冠附」「世界杯附」就是源T 自己登记的阶段），stage 核对是防日后重标的
 护栏，不是当下的区分器。日门口径不变：新原因与既有 ambiguous 同待，过窗且无
 链裁决才计入无解释差额。
+
+## 2026-12-25 修订（Ticket 17 / Rule R6）：跨场域 `contract_semantics` 强制隔离
+
+为防止 Polymarket 合约的结算规则差异污染常规 90 分钟胜率对比，跨场域映射层引入结构化 **`contract_semantics`** 分类并硬性执行语义隔离：
+
+1. 六值分类：`90m_3way`（含伤停补时、不含加时与点球三项）、`to_advance`、`outright`、`ah_90m`、`ou_90m`、`unmapped_rule`。
+2. 仅 **`90m_3way`** 允许与 `ScoreMatrix.had()` 直接对比或计算影子净边际（`comparable_to_90m_had = True`）；其余五类在回放引擎、后端 API 与前端 `SemanticOrderbookLadder` 三层均硬性拦截（`blocked_semantic_mismatch` / `net_edge = None` / `—（语义隔离）`）。
+3. 同步提取推迟/中断失效窗口条款（`postponement_clause`），与竞彩跨期无效退票规则并列披露。

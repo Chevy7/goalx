@@ -31,3 +31,14 @@ ADR-0006 定比分矩阵为 canonical 概率表示。M3 引入 LLM 线（scout/a
 - 每轨三项可同层对照（验证报告三列，票 13），JS 散度路由（票 11）与
   融合共用同一读取口径。
 - 若未来 LLM 线需要比分级输出（如比分玩法证据），须新 ADR 推翻本决策。
+
+## 2026-12-25 修订（Ticket 17 / Rule D-2）：停用日常全量扫盘，收敛为事件触发式 `EvidenceSummary`
+
+2026-12 复盘证实例行 LLM 全场三项概率扫描算力与产出严重倒挂。自 Ticket 17 起：
+
+1. **日常全量 LLM 三项概率扫盘退役**，仅保留三类高杠杆事件触发门（`goalx_backend.llm.event_trigger`）：
+   - `knockout_or_final_round_incentive`（淘汰赛/末轮博弈激励）；
+   - `lineup_value_drop_ge_15pct`（开球前 `-75m` 官方首发身价折损 `>= 15%`）；
+   - `cross_source_divergence`（定价核与竞彩盘面显著异常分歧）。
+2. 唤醒后产出结构化 **`EvidenceSummary`**，**强制携带至少一条带来源、UTC 时间与 SHA-256 哈希的 `IntelObservationRef` 原文引用**；未命中触发门或零引用一律拒收。
+3. 冲击提示默认限幅且 `live_track_applied = False`；未过独立时间外折证明前绝不自动改写主轨概率。流式 `AskAnalyst` 端点保持只引已存证情报的边界不变。

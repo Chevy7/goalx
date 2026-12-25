@@ -822,6 +822,18 @@ export const researchFixture = {
 		pair_gap_seconds: 0,
 		eu_books: 3,
 	},
+	half_npxg_card: {
+		lineup_status: "pending_75m",
+		home_h1_npxg: null,
+		home_h2_npxg: null,
+		away_h1_npxg: null,
+		away_h2_npxg: null,
+		home_red_minutes: 0,
+		away_red_minutes: 0,
+		injuries: [],
+		weather_summary: null,
+	},
+	polymarket_shadow: [],
 } as const satisfies DeepReadonly<FixtureResearch>;
 
 /**
@@ -1247,6 +1259,9 @@ export const poolPeriodsFixture = [
 		shares_captured_at: "2026-09-18T06:30:00Z",
 		state: null,
 		status: "on_sale",
+		pool_regime: "dormant",
+		effective_return_ratio: null,
+		bonus_yuan: null,
 	},
 	{
 		period_no: "26998",
@@ -1257,6 +1272,9 @@ export const poolPeriodsFixture = [
 		shares_captured_at: "2026-09-16T06:30:00Z",
 		state: null,
 		status: "finished",
+		pool_regime: "dormant",
+		effective_return_ratio: null,
+		bonus_yuan: null,
 	},
 ] as const satisfies readonly DeepReadonly<PoolPeriod>[];
 
@@ -1269,6 +1287,11 @@ export const poolPeriodDetailFixture = {
 	shares_captured_at: "2026-09-18T06:30:00Z",
 	caliber:
 		"概率 = 模型（映射场次有赛前 Forecast 时）或期次页三向欧指去水；份额 = 实测人气（源B 停采前存量）或 JC 官方赔率去水隐含投影（P0，share_source=projected 标注，非实测；官方仅开奖后 published 数据）；估计派彩赔率 = 返奖率 65% ÷ 份额（抽水折算）；EV = 概率 × 估计赔率 − 1（缺份额不可算），份额为投影时 EV 门槛不放宽、读数自带投影不确定性，未建模 price impact 与分彩风险。",
+	pool_regime: "dormant",
+	effective_return_ratio: null,
+	bonus_yuan: null,
+	share_snapshot_count: 1,
+	share_drift: {},
 } satisfies PoolPeriodDetail;
 
 // --- 票 10：goals4 四场进球 mock 面（联合=格聚合可验） ---
@@ -1303,6 +1326,9 @@ export const goals4PeriodsFixture = [
 		shares_captured_at: null,
 		state: null,
 		status: "on_sale",
+		pool_regime: "dormant",
+		effective_return_ratio: null,
+		bonus_yuan: null,
 	},
 ] as const satisfies readonly DeepReadonly<PoolPeriod>[];
 
@@ -1341,6 +1367,11 @@ export const goals4PeriodDetailFixture = {
 	shares_captured_at: null,
 	caliber:
 		"四场进球每场主/客各选一档（0/1/2/3+球）；档位概率 = 模型边际，同场主客联合 = 比分矩阵格聚合（非边际连乘）；跨场独立假设沿用池票现状并披露；份额无源时估计派彩赔率与 EV 不可算。",
+	pool_regime: "dormant",
+	effective_return_ratio: null,
+	bonus_yuan: null,
+	share_snapshot_count: 0,
+	share_drift: {},
 } satisfies PoolPeriodDetail;
 
 /** 池票预览/创建请求体（goals4 分支消费的最小面）。 */
@@ -1804,6 +1835,7 @@ export const fixtureEvidenceFixture = {
 			decided_at: null,
 		},
 	],
+	event_triggers: ["cross_source_divergence"],
 } as const satisfies DeepReadonly<FixtureEvidence>;
 
 export const reviewQueueFixture = {
@@ -2165,4 +2197,5 @@ handlers.push(
 		executionReceiptsState.push(rec);
 		return HttpResponse.json(rec, { status: 201 });
 	}),
+	http.get("*/api/v1/polymarket/shadow", () => HttpResponse.json([])),
 );

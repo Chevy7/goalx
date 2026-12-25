@@ -40,3 +40,11 @@ API 免费档无历史、源B 2026-09 起才积累）。2026-09-23 grilling 决�
 - 源T 是"容忍而非合同"：若未来收紧（改版/限流），语料退化为只增不减的既有资产，
   不阻塞主线；届时再评估飞鲸 B2B 合法购买路径。
 - 推翻本 ADR（CorpusScope 大改或 xG 换防）需新 ADR。
+
+## 2026-12-25 修订（Ticket 17 / Rule D-2）：当期在售动态扩围与 `capture_reason`
+
+为消除非静态 15 项 `CorpusScope` 联赛在售期间（竞彩、传统足彩奖池、Polymarket 关联场次）无国际赔率轨迹的盲区，同时不污染历史研究 15 项静态分母：
+
+1. `srct_shift.classify_capture_reason` 新增四值归因：`corpus_scope` / `listed_sporttery` / `listed_pool` / `listed_polymarket`。
+2. `tasks.srct_shift_run` 将 `listed_sporttery_sids`、`listed_pool_sids` 与 `listed_polymarket_sids` 动态注入 `srct_shift.run_shift`，仅在售期按需扩围抓取，历史 15 项 `CorpusScope` 分母保持不变。
+3. `srct_shift.run_shift` 默认 24/7 运行（取消 `01:00-08:00` 静默窗），保障欧洲夜赛开球前 `-75m` 官方首发与临场异动不断档。

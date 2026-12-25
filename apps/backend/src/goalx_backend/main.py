@@ -16,6 +16,7 @@ from goalx_backend.api import evidence as evidence_api
 from goalx_backend.api import fixtures as fixtures_api
 from goalx_backend.api import markets as markets_api
 from goalx_backend.api import ops as ops_api
+from goalx_backend.api import polymarket as polymarket_api
 from goalx_backend.api import pool as pool_api
 from goalx_backend.api import results as results_api
 from goalx_backend.api import validation as validation_api
@@ -143,6 +144,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     " append-only 人工裁决账。"
                 ),
             },
+            {
+                "name": "polymarket",
+                "description": "Polymarket 公开只读影子监控（零钱包零写请求）。",
+            },
         ],
     )
     app.state.settings = resolved
@@ -222,6 +227,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(validation_api.router)
     app.include_router(evidence_api.router)
     app.include_router(ops_api.router)
+    app.include_router(polymarket_api.router)
     return app
 
 

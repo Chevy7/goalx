@@ -27,7 +27,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, cast
 
 from pydantic import BaseModel
@@ -386,7 +386,8 @@ def list_pool_periods(
                    AS match_count,
                (SELECT MAX(captured_at) FROM public_shares s
                  WHERE s.pool_period_id = p.id) AS shares_captured_at,
-               st.sales_amount, st.rollover_in, st.published_at AS sales_published_at,
+               st.sales_amount, st.rollover_in, st.prize_tiers,
+               st.published_at AS sales_published_at,
                (SELECT MIN(kickoff_utc) FROM pool_matches m
                  WHERE m.pool_period_id = p.id) AS first_kickoff,
                (SELECT MAX(kickoff_utc) FROM pool_matches m
@@ -1047,3 +1048,90 @@ def match_views(
             )
         )
     return views
+
+
+def _parse_utc_dt(raw: str | None) -> datetime | None:
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def extract_bonus_yuan(prize_tiers_raw: object) -> float:
+    """从 ``pool_states.prize_tiers`` JSON 中安全提取官方派奖金额（缺省 0）。"""
+    if prize_tiers_raw is None:
+        return 0.0
+    data: object = prize_tiers_raw
+    if isinstance(prize_tiers_raw, str):
+        try:
+            data = json.loads(prize_tiers_raw)
+        except json.JSONDecodeError:
+            return 0.0
+    if isinstance(data, Mapping):
+        val = data.get("bonus_yuan")
+        if isinstance(val, int | float) and not isinstance(val, bool) and val >= 0:
+            return float(val)
+    return 0.0
+
+
+def public_share_snapshot_count(
+    conn: sqlite3.Connection, pool_period_id: int, *, cutoff_utc: str | None = None
+) -> int:
+    """统计指定期次在截止时刻前（含）采集到的 ``public_shares`` 快照批次数。"""
+    cutoff_dt = _parse_utc_dt(cutoff_utc) if cutoff_utc is not None else None
+    rows = conn.execute(
+        "SELECT DISTINCT captured_at FROM public_shares WHERE pool_period_id = ?",
+        (pool_period_id,),
+    ).fetchall()
+    if cutoff_dt is None:
+        return len(rows)
+    seen: set[datetime] = set()
+    for row in rows:
+        obs_dt = _parse_utc_dt(str(row[0]))
+        if obs_dt is not None and obs_dt <= cutoff_dt:
+            seen.add(obs_dt)
+    return len(seen)
+
+
+def public_share_drift_by_match(
+    conn: sqlite3.Connection, pool_period_id: int, *, cutoff_utc: str | None = None
+) -> dict[int, dict[str, float]]:
+    """
+    计算赛前多时点 ``public_shares`` 热度漂移（``latest - earliest``，严格 PIT）。
+
+    按 UTC-aware ``datetime`` 精确排序与截断（消除非零时区偏移与亚秒串序偏差）。
+    仅在至少存在 2 个不同 ``captured_at`` 快照时返回漂移差值。
+    """
+    cutoff_dt = _parse_utc_dt(cutoff_utc) if cutoff_utc is not None else None
+    rows = conn.execute(
+        """
+        SELECT match_seq, selection_code, share, captured_at
+        FROM public_shares
+        WHERE pool_period_id = ?
+        """,
+        (pool_period_id,),
+    ).fetchall()
+    series: dict[tuple[int, str], list[tuple[datetime, float]]] = {}
+    for row in rows:
+        obs_dt = _parse_utc_dt(str(row["captured_at"]))
+        if obs_dt is None:
+            continue
+        if cutoff_dt is not None and obs_dt > cutoff_dt:
+            continue
+        code = str(row["selection_code"])
+        had_key = _WDL_TO_HAD.get(code, code)
+        key = (int(row["match_seq"]), had_key)
+        series.setdefault(key, []).append((obs_dt, float(row["share"])))
+    drift: dict[int, dict[str, float]] = {}
+    for (seq, had_key), points in series.items():
+        if len({ts for ts, _ in points}) < 2:  # noqa: PLR2004
+            continue
+        points.sort(key=lambda item: item[0])
+        delta = round(points[-1][1] - points[0][1], 4)
+        drift.setdefault(seq, {})[had_key] = delta
+    return drift

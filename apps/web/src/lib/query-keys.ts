@@ -37,6 +37,7 @@ export const opsAnchorsKey = ["ops", "anchors"] as const;
 export const opsIdentityLedgerKey = ["ops", "identity-ledger"] as const;
 export const opsAdjudicationsKey = ["ops", "adjudications"] as const;
 export const executionReceiptsKey = ["bets", "execution-receipts"] as const;
+export const polymarketShadowKey = ["polymarket", "shadow"] as const;
 
 // ---- 带参键工厂 ----
 
