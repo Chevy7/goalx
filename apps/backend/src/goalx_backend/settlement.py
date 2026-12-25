@@ -271,6 +271,31 @@ def settle_fixed_bet(
     )
 
 
+def base_ticket_win_payout(odds_list: Sequence[float]) -> tuple[Decimal, list[str]]:
+    """
+    计算单注 ¥2 基础票的官方舍入与封顶兑付（settlement 与 tax_cliff 共用单源）。
+
+    按 ``Decimal("2") * Π(Decimal(str(odds)))`` 计算，``ROUND_HALF_EVEN`` 舍入到分，
+    下限 ``¥2.00``，再按有效过关腿数封顶（2–3 场 ¥200k / 4–5 场 ¥500k / ≥6 场 ¥1M）。
+    """
+    if not odds_list:
+        raise ValueError("odds_list 不能为空")
+    notes: list[str] = []
+    raw_base = Decimal(str(BASE_TICKET_YUAN))
+    for odds in odds_list:
+        raw_base *= Decimal(str(odds))
+    base_prize = raw_base.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+    floor_prize = Decimal("2.00")
+    if base_prize < floor_prize:
+        base_prize = floor_prize
+        notes.append("min_base_payout_floor_2")
+    cap = single_ticket_payout_cap(len(odds_list))
+    if cap is not None and base_prize > Decimal(cap):
+        base_prize = Decimal(cap)
+        notes.append(f"single_ticket_cap:{cap}")
+    return base_prize, notes
+
+
 def _fixed_win_payout(
     stake: float, live_legs: list[LegSpec], notes: list[str]
 ) -> float:
@@ -278,9 +303,7 @@ def _fixed_win_payout(
     竞彩固定赔率中奖兑付计算（W0-3 Bug 4）。
 
     - 符合 ``¥2 × 倍数`` 偶数整数元物理域的新/标准票：按 **单注 ¥2** 计算
-      ``Decimal("2") * Π(odds)``，``ROUND_HALF_EVEN`` 舍入到分，下限 ``¥2.00``，
-      按有效过关腿数封顶（2–3 场 ¥200k / 4–5 场 ¥500k / ≥6 场 ¥1M），
-      最后再 ``× multiplier``。
+      ``base_ticket_win_payout`` 后再 ``× multiplier``。
     - 仅当 ``stake`` 是历史非偶数浮点存量行（如 10.005）时保留旧
       ``round(stake * product, 2)`` 回退以兼容既有史行/单测。
     """
@@ -295,18 +318,10 @@ def _fixed_win_payout(
             product *= leg.locked_odds
         return round(stake * product, 2)
     multiplier = int(stake) // BASE_TICKET_YUAN
-    raw_base = Decimal(str(BASE_TICKET_YUAN))
-    for leg in live_legs:
-        raw_base *= Decimal(str(leg.locked_odds))
-    base_prize = raw_base.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
-    floor_prize = Decimal("2.00")
-    if base_prize < floor_prize:
-        base_prize = floor_prize
-        notes.append("min_base_payout_floor_2")
-    cap = single_ticket_payout_cap(len(live_legs))
-    if cap is not None and base_prize > Decimal(cap):
-        base_prize = Decimal(cap)
-        notes.append(f"single_ticket_cap:{cap}")
+    base_prize, base_notes = base_ticket_win_payout(
+        [leg.locked_odds for leg in live_legs]
+    )
+    notes.extend(base_notes)
     return float(base_prize * multiplier)
 
 

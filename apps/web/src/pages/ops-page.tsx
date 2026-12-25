@@ -7,6 +7,7 @@ import { EmptyState } from "../components/empty-state";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { UnifiedSlipDock } from "../features/betting";
 import { AdjudicationPanel } from "../features/ops";
 import { opsAnchorsKey, opsIdentityLedgerKey, opsSentinelKey } from "../lib/query-keys";
 import type { OpsTab } from "../lib/route-search";
@@ -423,6 +424,7 @@ export function OpsPage() {
 		<AppShell
 			title="语料与哨兵"
 			caliber="哨兵台汇总 24/7 APScheduler 定拍发布账、Bronze/Raw 压缩自愈隔离区、尖锐锚覆盖率及 append-only 人工裁决账；缺面一律显式报 degraded（空≠无）。"
+			dockSlip={<UnifiedSlipDock />}
 		>
 			<nav aria-label="语料与哨兵切面" data-testid="ops-tabs" className="mb-4 flex flex-wrap gap-1.5 text-sm">
 				{OPS_TABS.map((item) => {

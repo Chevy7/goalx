@@ -379,3 +379,33 @@ export function createOpsAdjudication(payload: AdjudicationCreateInput): Promise
 export function triggerOpsTestAlert(dryRun = false): Promise<TestAlertResult> {
 	return unwrap(client.POST("/api/v1/ops/alerts/test", { body: { dry_run: dryRun } }));
 }
+
+// --- Ticket 11: Tax cliff, Baker-McHale portfolio Kelly & execution receipts ---
+
+export type TaxCliffRequest = Schemas["TaxCliffRequest"];
+export type TaxCliffEvaluation = Schemas["TaxCliffEvaluation"];
+export type PortfolioKellyRequest = Schemas["PortfolioKellyRequest"];
+export type PortfolioKellyResponse = Schemas["PortfolioKellyResponse"];
+export type ExecutionReceipt = Schemas["BetExecutionReceiptView"];
+export type ExecutionReceiptCreateInput = Schemas["ExecutionReceiptCreate"];
+
+export function evaluateTaxCliff(payload: TaxCliffRequest): Promise<TaxCliffEvaluation> {
+	return unwrap(client.POST("/api/v1/tax-cliff/evaluate", { body: payload }));
+}
+
+export function recommendPortfolioKelly(payload: PortfolioKellyRequest): Promise<PortfolioKellyResponse> {
+	return unwrap(client.POST("/api/v1/portfolio-kelly/recommend", { body: payload }));
+}
+
+export function fetchExecutionReceipts(): Promise<ExecutionReceipt[]> {
+	return unwrap(client.GET("/api/v1/bets/execution-receipts"));
+}
+
+export function recordExecutionReceipt(betId: number, payload: ExecutionReceiptCreateInput): Promise<ExecutionReceipt> {
+	return unwrap(
+		client.POST("/api/v1/bets/{bet_id}/execution-receipt", {
+			params: { path: { bet_id: betId } },
+			body: payload,
+		}),
+	);
+}

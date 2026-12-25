@@ -2020,3 +2020,129 @@ handlers.push(
 		} satisfies components["schemas"]["TestAlertResponse"]);
 	}),
 );
+
+// --- Ticket 11: Tax cliff, Baker-McHale portfolio Kelly & execution receipts ---
+
+let executionReceiptsState: components["schemas"]["BetExecutionReceiptView"][] = [];
+
+export function resetBetExecutionMockState(): void {
+	executionReceiptsState = [];
+}
+
+function mockEvaluateTaxCliff(
+	body: components["schemas"]["TaxCliffRequest"],
+): components["schemas"]["TaxCliffEvaluation"] {
+	const jointOdds = body.leg_odds.reduce((acc, o) => acc * o, 1);
+	const basePrize = Math.max(2, Math.round(2 * jointOdds * 100) / 100);
+	const mult = body.stake >= 2 ? Math.floor(body.stake / 2) : 0;
+	const grossPrize = Math.round(basePrize * mult * 100) / 100;
+	const existing = body.same_group_existing_prize ?? 0;
+	const combinedGross = Math.round((grossPrize + existing) * 100) / 100;
+	const effUnit = Math.max(jointOdds, basePrize / 2);
+	const remaining = Math.max(0, 10_000 - existing);
+	const cap = Math.floor(Math.floor(remaining / effUnit) / 2) * 2;
+	const zone: "tax_free" | "dead_zone" | "above_cliff" =
+		combinedGross <= 10_000 ? "tax_free" : combinedGross <= 12_500 ? "dead_zone" : "above_cliff";
+	const tax = combinedGross <= 10_000 ? 0 : Math.round(combinedGross * 0.2 * 100) / 100;
+	const existingTax = existing <= 10_000 ? 0 : Math.round(existing * 0.2 * 100) / 100;
+	const incTax = Math.round((tax - existingTax) * 100) / 100;
+	const netAfterTax = Math.round((grossPrize - incTax) * 100) / 100;
+	const p = body.conservative_prob ?? null;
+	const preTaxEv = p !== null ? (body.stake > 0 ? p * (grossPrize / body.stake) - 1 : p * jointOdds - 1) : null;
+	const afterTaxEv = p !== null ? (body.stake > 0 ? p * (netAfterTax / body.stake) - 1 : p * jointOdds - 1) : null;
+	const floor =
+		p !== null && p > 0 ? Math.ceil((zone === "tax_free" ? 1 / p : 1 / (p * 0.8)) * 100 - 1e-12) / 100 : null;
+	return {
+		joint_odds: Number(jointOdds.toFixed(4)),
+		base_ticket_prize: basePrize,
+		gross_prize: grossPrize,
+		same_group_existing_prize: existing,
+		combined_gross_prize: combinedGross,
+		tax_free_threshold: 10_000,
+		dead_zone_upper_prize: 12_500,
+		tax_free_stake_cap: cap,
+		zone,
+		estimated_tax: incTax,
+		combined_net_payout: Math.round((combinedGross - tax) * 100) / 100,
+		net_payout_after_tax: netAfterTax,
+		pre_tax_ev: preTaxEv !== null ? Number(preTaxEv.toFixed(4)) : null,
+		after_tax_ev: afterTaxEv !== null ? Number(afterTaxEv.toFixed(4)) : null,
+		blocked_by_default: zone === "dead_zone",
+		allow_cross_cliff_override: zone === "above_cliff" && (afterTaxEv === null || afterTaxEv > 0),
+		walk_away_odds_floor: floor,
+		warning_message:
+			zone === "dead_zone"
+				? `触发 20% 全额偶然所得税（预估扣税 ¥${incTax.toFixed(2)}），税后实得降至 ¥${netAfterTax.toFixed(2)}。建议吸附免税上限 ¥${cap}。`
+				: zone === "above_cliff"
+					? `已跨过 ¥12,500 税阶恢复线（预估扣税 ¥${incTax.toFixed(2)}），须显式确认跨阶扣税风险。`
+					: null,
+		cap_notes: [],
+	};
+}
+
+handlers.push(
+	http.post("*/api/v1/tax-cliff/evaluate", async ({ request }) => {
+		const body = (await request.json()) as components["schemas"]["TaxCliffRequest"];
+		return HttpResponse.json(mockEvaluateTaxCliff(body));
+	}),
+	http.post("*/api/v1/portfolio-kelly/recommend", async ({ request }) => {
+		const body = (await request.json()) as components["schemas"]["PortfolioKellyRequest"];
+		const allocations = body.tickets.map((t) => {
+			const jOdds = t.leg_odds.reduce((acc, o) => acc * o, 1);
+			const pCons = Math.max(0, t.p_hat - (body.k_conservative ?? 1) * (t.sigma_p ?? 0));
+			const evLower = pCons * jOdds - 1;
+			const cap = Math.floor(Math.floor(10_000 / jOdds) / 2) * 2;
+			const stake = evLower > 0 ? Math.min(cap, Math.floor(Math.floor(body.bankroll * 0.02) / 2) * 2) : 0;
+			return {
+				ticket_id: t.ticket_id,
+				tax_group: t.tax_group,
+				correlation_group: t.correlation_group,
+				joint_odds: Number(jOdds.toFixed(4)),
+				p_conservative: Number(pCons.toFixed(4)),
+				effective_ev_lower: Number(evLower.toFixed(4)),
+				baker_mchale_shrink: 0.96,
+				tax_free_stake_cap: cap,
+				recommended_stake: stake,
+				merged_group_gross_prize: Number((stake * jOdds).toFixed(2)),
+				dead_zone_blocked: false,
+			};
+		});
+		const totalStake = allocations.reduce((acc, a) => acc + a.recommended_stake, 0);
+		return HttpResponse.json({
+			bankroll: body.bankroll,
+			total_stake: totalStake,
+			expected_tax: 0,
+			expected_after_tax_log_growth: 0.0021,
+			method: "exact_joint",
+			allocations,
+		} satisfies components["schemas"]["PortfolioKellyResponse"]);
+	}),
+	http.get("*/api/v1/bets/execution-receipts", () => HttpResponse.json(executionReceiptsState)),
+	http.post("*/api/v1/bets/:betId/execution-receipt", async ({ params, request }) => {
+		const betId = Number(params["betId"]);
+		if (executionReceiptsState.some((r) => r.bet_id === betId)) {
+			return HttpResponse.json({ detail: `bet ${betId} 已存在执行回执` }, { status: 409 });
+		}
+		const body = (await request.json()) as components["schemas"]["ExecutionReceiptCreate"];
+		const decisionJointOdds = 4.0172;
+		const slippage = Number((body.terminal_odds - decisionJointOdds).toFixed(4));
+		const rec: components["schemas"]["BetExecutionReceiptView"] = {
+			id: executionReceiptsState.length + 1,
+			bet_id: betId,
+			slip_id: body.outcome === "purchased" ? 10 + executionReceiptsState.length : null,
+			outcome: body.outcome,
+			decision_joint_odds: decisionJointOdds,
+			walk_away_floor: body.walk_away_floor ?? null,
+			terminal_odds: body.terminal_odds,
+			slippage_odds: slippage,
+			slippage_ev_delta: Number((0.27 * slippage).toFixed(4)),
+			printed_stake: body.printed_stake ?? null,
+			printed_at: body.printed_at ?? "2026-12-25T13:00:00Z",
+			bankroll_delta: body.outcome === "purchased" && body.printed_stake ? -body.printed_stake : 0,
+			note: body.note ?? null,
+			recorded_at: "2026-12-25T13:00:05Z",
+		};
+		executionReceiptsState.push(rec);
+		return HttpResponse.json(rec, { status: 201 });
+	}),
+);

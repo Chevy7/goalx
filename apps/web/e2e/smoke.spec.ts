@@ -545,3 +545,131 @@ test("ask analyst streams AG-UI events end to end", async ({ page }) => {
 	await expect(answer).toContainText("证据弱点：情报仅一条");
 	await expect(chain.getByTestId("ask-citations")).toContainText("okooo formation");
 });
+
+test("Rule U4: unified slip dock tax-cliff snap and mobile ShopExecutionSheet", async ({ page }) => {
+	await page.addInitScript(() => {
+		window.localStorage.setItem(
+			"goalx:basket",
+			JSON.stringify({
+				hadLegs: [
+					{
+						fixture_id: 101,
+						match_code: "周三001",
+						home_team: "阿森纳",
+						away_team: "拜仁",
+						kickoff_utc: "2026-12-26T20:00:00Z",
+						selection: "h",
+						odds: 1.66,
+						single_eligible: true,
+						request_id: "e2e-had-101",
+						probability: { value: 0.62, source: "today-list:eu_prob", at: null },
+					},
+				],
+				goalsLegs: [],
+				hhadLegs: [
+					{
+						fixture_id: 104,
+						match_code: "周三004",
+						home_team: "巴萨",
+						away_team: "皇马",
+						kickoff_utc: "2026-12-26T22:00:00Z",
+						market: "hhad",
+						selection: "h",
+						goal_line: -1,
+						label: "让球胜",
+						odds: 2.42,
+						single_eligible: true,
+						probability: 0.44,
+						sigma_p: 0.015,
+						request_id: "e2e-hhad-104",
+					},
+				],
+				slipForm: "parlay",
+				stake: "2600",
+				strategyVersion: "",
+				mode: "paper",
+			}),
+		);
+	});
+	await page.route("**/api/v1/tax-cliff/evaluate", async (route) => {
+		const body = route.request().postDataJSON() as { stake: number };
+		const isDead = body.stake > 2488;
+		return route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				joint_odds: 4.0172,
+				base_ticket_prize: 8.03,
+				gross_prize: isDead ? 10439 : 9989.32,
+				same_group_existing_prize: 0,
+				combined_gross_prize: isDead ? 10439 : 9989.32,
+				tax_free_threshold: 10000,
+				dead_zone_upper_prize: 12500,
+				tax_free_stake_cap: 2488,
+				zone: isDead ? "dead_zone" : "tax_free",
+				estimated_tax: isDead ? 2087.8 : 0,
+				combined_net_payout: isDead ? 8351.2 : 9989.32,
+				net_payout_after_tax: isDead ? 8351.2 : 9989.32,
+				pre_tax_ev: 0.084,
+				after_tax_ev: isDead ? -0.132 : 0.084,
+				blocked_by_default: isDead,
+				allow_cross_cliff_override: false,
+				walk_away_odds_floor: isDead ? 4.63 : 3.71,
+				warning_message: isDead ? "触发 20% 全额偶然所得税，建议吸附免税上限 ¥2,488。" : null,
+				cap_notes: [],
+			}),
+		});
+	});
+	await page.goto("/desk");
+	await page.getByTestId("dock-tab-slip").click();
+	await expect(page.getByTestId("tax-cliff-meter")).toHaveAttribute("data-zone", "dead_zone");
+	await expect(page.getByTestId("unified-slip-submit")).toBeDisabled();
+	await page.getByTestId("tax-cliff-snap-cap").click();
+	await expect(page.getByTestId("tax-cliff-meter")).toHaveAttribute("data-zone", "tax_free");
+	await expect(page.getByTestId("unified-slip-submit")).toBeEnabled();
+
+	// Mobile 390x844 ShopExecutionSheet check on /portfolio?tab=lifecycle
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.route("**/api/v1/bets*", async (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify([
+				{
+					id: 901,
+					slip_id: null,
+					mode: "live",
+					market_kind: "fixed",
+					purchased: false,
+					decision_stage: "draft",
+					stake: 2488,
+					actual_stake: null,
+					strategy_version: "w2-11",
+					placed_at: null,
+					locked_at: null,
+					created_at: "2026-12-25T12:00:00Z",
+					status: "open",
+					payout: null,
+					profit: null,
+					settled_at: null,
+					legs: [
+						{ fixture_id: 101, market_code: "hhad", selection_code: "h", locked_odds: 2.42, goal_line: -1 },
+						{ fixture_id: 104, market_code: "had", selection_code: "h", locked_odds: 1.66 },
+					],
+					review: null,
+					ev_snapshot: { prob_model: 0.27, prob_consensus: 0.27, ev_model: 0.0846, ev_consensus: 0.0846 },
+					price_source: null,
+					edge_source: null,
+					clv: null,
+					client_request_id: null,
+					execution_receipt: null,
+				},
+			]),
+		}),
+	);
+	await page.goto("/portfolio?tab=lifecycle");
+	await page.getByTestId("open-shop-sheet-901").click();
+	await expect(page.getByTestId("shop-execution-sheet")).toBeVisible();
+	await expect(page.getByTestId("walk-away-floor-value")).toContainText("3.71");
+	await expectNoSeriousAxeViolations(page);
+});

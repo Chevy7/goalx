@@ -5,17 +5,20 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, cast
 
 from goalx_backend.betting import store as bt_store
 from goalx_backend.data import pool as pool_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import atomic
+from goalx_backend.markets import BASE_TICKET_YUAN, single_ticket_payout_cap
 from goalx_backend.models import BetStatus, DrawResultInput, SettlementInput
 from goalx_backend.settlement import (
     LegSpec,
     ResultFacts,
     SettlementOutcome,
+    base_ticket_win_payout,
     detail_payload,
     settle_fixed_bet,
     settle_pool_slip,
@@ -106,6 +109,46 @@ def _effective_terms(
     return stake, specs
 
 
+def _apply_live_parlay_receipt_odds(
+    conn: sqlite3.Connection,
+    bet: sqlite3.Row,
+    stake: float,
+    outcome: SettlementOutcome,
+) -> SettlementOutcome:
+    """按实票联合赔率重算未回录逐腿赔率的真金串关兑付（防资金账漂移）。"""
+    if str(bet["mode"]) != "live" or outcome.status != "won":
+        return outcome
+    raw_legs = json.loads(bet["legs"])
+    if len(raw_legs) < BASE_TICKET_YUAN or any(
+        leg.get("actual_odds") is not None for leg in raw_legs
+    ):
+        return outcome
+    receipt = bt_store.get_execution_receipt(conn, int(bet["id"]))
+    if receipt is None or str(receipt["outcome"]) != "purchased":
+        return outcome
+    if any(leg.void for leg in outcome.legs):
+        outcome.notes.append("receipt_joint_odds_skipped_void_leg")
+        return outcome
+    terminal_odds = float(receipt["terminal_odds"])
+    is_even = (
+        stake >= BASE_TICKET_YUAN
+        and float(stake).is_integer()
+        and int(stake) % BASE_TICKET_YUAN == 0
+    )
+    if is_even:
+        base_prize, _ = base_ticket_win_payout([terminal_odds])
+        cap = single_ticket_payout_cap(len(raw_legs))
+        if cap is not None and base_prize > Decimal(cap):
+            base_prize = Decimal(cap)
+        payout = float(base_prize * (int(stake) // BASE_TICKET_YUAN))
+    else:
+        payout = round(stake * terminal_odds, 2)
+    outcome.payout = payout
+    outcome.profit = round(payout - stake, 2)
+    outcome.notes.append(f"receipt_joint_odds:{terminal_odds}")
+    return outcome
+
+
 def evaluate_bet(
     conn: sqlite3.Connection, bet: sqlite3.Row, *, legacy_paper_actuals: bool = False
 ) -> SettlementOutcome:
@@ -117,7 +160,10 @@ def evaluate_bet(
             conn, [spec.fixture_id for spec in leg_specs]
         ).items()
     }
-    return settle_fixed_bet(stake, leg_specs, results)
+    outcome = settle_fixed_bet(stake, leg_specs, results)
+    if not legacy_paper_actuals:
+        return _apply_live_parlay_receipt_odds(conn, bet, stake, outcome)
+    return outcome
 
 
 def _settle_one_bet(

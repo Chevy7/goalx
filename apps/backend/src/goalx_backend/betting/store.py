@@ -15,7 +15,7 @@ from goalx_backend.betting.snapshot import EMPTY_SNAPSHOT, BetEvSnapshot
 from goalx_backend.betting.tax import JC_GAME, TaxedBet
 from goalx_backend.data import fixtures as fx
 from goalx_backend.data.pool import pool_matches_for_period
-from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.db import atomic, table_exists, utc_now_iso
 from goalx_backend.markets import GOALS4_CODES, POOL_HAD_CODES
 from goalx_backend.models import (
     BetMode,
@@ -1333,3 +1333,151 @@ def pool_picks_for_slip(conn: sqlite3.Connection, slip_id: int) -> list[sqlite3.
         """,
         (slip_id,),
     ).fetchall()
+
+
+_EXECUTION_RECEIPTS_DDL = """
+CREATE TABLE IF NOT EXISTS bet_execution_receipts (
+    id INTEGER PRIMARY KEY,
+    bet_id INTEGER NOT NULL UNIQUE REFERENCES bets(id),
+    slip_id INTEGER REFERENCES bet_slips(id),
+    outcome TEXT NOT NULL CHECK (outcome IN ('purchased', 'aborted_below_floor')),
+    decision_joint_odds REAL NOT NULL CHECK (decision_joint_odds > 1),
+    walk_away_floor REAL,
+    terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),
+    slippage_odds REAL NOT NULL,
+    slippage_ev_delta REAL,
+    printed_stake REAL CHECK (printed_stake IS NULL OR printed_stake >= 2),
+    printed_at TEXT,
+    bankroll_delta REAL NOT NULL DEFAULT 0,
+    note TEXT,
+    recorded_at TEXT NOT NULL
+) STRICT
+"""
+
+
+def ensure_bet_execution_receipts(conn: sqlite3.Connection) -> None:
+    """幂等建表（STRICT append-only 执行回执表，不改 Wave 1 152 表基线清单）。"""
+    conn.execute(_EXECUTION_RECEIPTS_DDL)
+
+
+def get_execution_receipt(conn: sqlite3.Connection, bet_id: int) -> sqlite3.Row | None:
+    """读取单注执行回执；表尚未初始化（只读空库）返回 None。"""
+    if not table_exists(conn, "bet_execution_receipts"):
+        return None
+    return conn.execute(
+        "SELECT * FROM bet_execution_receipts WHERE bet_id = ?",
+        (bet_id,),
+    ).fetchone()
+
+
+def execution_receipts_by_bet_ids(
+    conn: sqlite3.Connection, bet_ids: Iterable[int]
+) -> dict[int, sqlite3.Row]:
+    """批量读取执行回执（避免列表 N+1）；表缺失返回空字典。"""
+    ids = sorted({int(bid) for bid in bet_ids})
+    if not ids or not table_exists(conn, "bet_execution_receipts"):
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT * FROM bet_execution_receipts WHERE bet_id IN ({placeholders})",  # noqa: S608
+        ids,
+    ).fetchall()
+    return {int(row["bet_id"]): row for row in rows}
+
+
+def list_execution_receipts(
+    conn: sqlite3.Connection, *, limit: int = 100
+) -> list[sqlite3.Row]:
+    """按记录时刻倒序读取执行回执列表；表缺失返回空列表。"""
+    if not table_exists(conn, "bet_execution_receipts"):
+        return []
+    return conn.execute(
+        (
+            "SELECT * FROM bet_execution_receipts "
+            "ORDER BY recorded_at DESC, id DESC LIMIT ?"
+        ),
+        (limit,),
+    ).fetchall()
+
+
+@dataclass(frozen=True)
+class ExecutionReceiptRecord:
+    """待写入的 append-only 执行回执行载荷。"""
+
+    bet_id: int
+    slip_id: int | None
+    outcome: str
+    decision_joint_odds: float
+    walk_away_floor: float | None
+    terminal_odds: float
+    slippage_odds: float
+    slippage_ev_delta: float | None
+    printed_stake: float | None
+    printed_at: str | None
+    bankroll_delta: float
+    note: str | None
+    recorded_at: str
+
+
+def insert_execution_receipt(
+    conn: sqlite3.Connection,
+    record: ExecutionReceiptRecord,
+) -> sqlite3.Row:
+    """插入一条 append-only 执行回执并返回完整行。"""
+    cur = conn.execute(
+        """
+        INSERT INTO bet_execution_receipts (
+            bet_id, slip_id, outcome, decision_joint_odds, walk_away_floor,
+            terminal_odds, slippage_odds, slippage_ev_delta, printed_stake,
+            printed_at, bankroll_delta, note, recorded_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record.bet_id,
+            record.slip_id,
+            record.outcome,
+            record.decision_joint_odds,
+            record.walk_away_floor,
+            record.terminal_odds,
+            record.slippage_odds,
+            record.slippage_ev_delta,
+            record.printed_stake,
+            record.printed_at,
+            record.bankroll_delta,
+            record.note,
+            record.recorded_at,
+        ),
+    )
+    row = conn.execute(
+        "SELECT * FROM bet_execution_receipts WHERE id = ?",
+        (_insert_id(cur),),
+    ).fetchone()
+    if row is None:  # pragma: no cover - defensive
+        raise RuntimeError("execution receipt vanished after insert")
+    return row
+
+
+def mark_bet_aborted_below_floor(
+    conn: sqlite3.Connection, bet_id: int, recorded_at: str
+) -> bool:
+    """
+    将未购建议注归档为 ``void``（跌破红线弃单，零资金事件）。
+
+    仅允许命中 ``purchased = 0 AND decision_stage = 'draft' AND status = 'open'``。
+    """
+    cur = conn.execute(
+        """
+        UPDATE bets
+        SET status = 'void',
+            settled_at = ?,
+            payout = 0.0,
+            profit = 0.0
+        WHERE id = ?
+          AND purchased = 0
+          AND decision_stage = 'draft'
+          AND status = 'open'
+        """,
+        (recorded_at, bet_id),
+    )
+    return cur.rowcount == 1

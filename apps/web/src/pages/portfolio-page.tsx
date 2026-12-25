@@ -1,6 +1,7 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 import { AppShell } from "../components/app-shell";
+import { UnifiedSlipDock } from "../features/betting";
 import { useBasket } from "../lib/basket-store";
 import type { PortfolioTab } from "../lib/route-search";
 
@@ -39,6 +40,7 @@ export function PortfolioPage() {
 		<AppShell
 			title={PORTFOLIO_TITLES[tab]}
 			caliber="纸面模拟账本与真金实盘账本物理隔离；任何纸面建议、锁定、结算与更正操作均不得变动真金 Bankroll 余额。"
+			dockSlip={<UnifiedSlipDock />}
 		>
 			<nav aria-label="票据与账本切面" data-testid="portfolio-tabs" className="mb-4 flex flex-wrap gap-1.5 text-sm">
 				{PORTFOLIO_TABS.map((item) => {

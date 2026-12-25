@@ -139,7 +139,15 @@ function RailLink({
 	);
 }
 
-function DockPanel({ dockInspector, legCount }: { dockInspector?: ReactNode; legCount: number }) {
+function DockPanel({
+	dockInspector,
+	dockSlip,
+	legCount,
+}: {
+	dockInspector?: ReactNode;
+	dockSlip?: ReactNode;
+	legCount: number;
+}) {
 	const workstation = useWorkstation();
 	const basket = useBasket();
 	const focused = workstation.focusedFixture;
@@ -215,6 +223,8 @@ function DockPanel({ dockInspector, legCount }: { dockInspector?: ReactNode; leg
 							<kbd className="rounded border border-border px-1">k</kbd> 移动焦点，即可在此零跳转速览单场摘要。
 						</p>
 					)
+				) : dockSlip ? (
+					dockSlip
 				) : (
 					<div data-testid="dock-slip-summary" className="space-y-3">
 						<div className="flex items-center justify-between text-muted-foreground">
@@ -237,6 +247,17 @@ function DockPanel({ dockInspector, legCount }: { dockInspector?: ReactNode; leg
 										</div>
 										<p className="mt-0.5 truncate text-foreground">
 											{leg.home_team} vs {leg.away_team} · {leg.selection}
+										</p>
+									</li>
+								))}
+								{basket.hhadLegs.map((leg) => (
+									<li key={leg.request_id} className="rounded-md border border-border bg-card p-2">
+										<div className="flex items-center justify-between gap-2">
+											<span className="font-mono text-[11px] text-muted-foreground">{leg.match_code}</span>
+											<span className={`font-mono font-medium ${TABULAR_NUMS}`}>@{leg.odds.toFixed(2)}</span>
+										</div>
+										<p className="mt-0.5 truncate text-foreground">
+											{leg.home_team} vs {leg.away_team} · {leg.label}
 										</p>
 									</li>
 								))}
@@ -271,11 +292,13 @@ export function AppShell({
 	title,
 	caliber,
 	dockInspector,
+	dockSlip,
 	children,
 }: {
 	title: string;
 	caliber?: string;
 	dockInspector?: ReactNode;
+	dockSlip?: ReactNode;
 	children: ReactNode;
 }) {
 	const location = useLocation();
@@ -285,7 +308,7 @@ export function AppShell({
 	const [cmdOpen, setCmdOpen] = useState(false);
 
 	const saleStop = nextSaleStopCountdown(now);
-	const legCount = basket.hadLegs.length + basket.goalsLegs.length;
+	const legCount = basket.hadLegs.length + basket.goalsLegs.length + basket.hhadLegs.length;
 
 	useEffect(() => {
 		function onKeyDown(event: KeyboardEvent) {
@@ -479,7 +502,9 @@ export function AppShell({
 					<main className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 px-4 py-4 pb-20 lg:px-6 lg:pb-6">
 						{children}
 					</main>
-					{workstation.dockOpen ? <DockPanel dockInspector={dockInspector} legCount={legCount} /> : null}
+					{workstation.dockOpen ? (
+						<DockPanel dockInspector={dockInspector} dockSlip={dockSlip} legCount={legCount} />
+					) : null}
 				</div>
 			</div>
 

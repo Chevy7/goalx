@@ -44,3 +44,26 @@ export type GoalsLeg = {
 	/** 腿稳定幂等键（票 06）：pick/带入时生成，重试同键；开球时间随注持久化（篮内截止展示）。 */
 	request_id: string;
 };
+
+/** 固定赔率统一选注坞支持的四类玩法（Ticket 11 / UX-3）。 */
+export type FixedMarketCode = "had" | "hhad" | "ttg" | "crs";
+
+/** 统一持久化选注坞单腿模型（合并 had / hhad / ttg / crs）。 */
+export type UnifiedLeg = {
+	fixture_id: number;
+	match_code: string;
+	home_team: string;
+	away_team: string;
+	kickoff_utc: string;
+	market: FixedMarketCode;
+	selection: string;
+	goal_line?: number | null;
+	label: string;
+	odds: number;
+	single_eligible: boolean | null;
+	/** 保守概率估计（或入篮快照概率），用于税阶评估与赔率红线计算。 */
+	probability?: number | null;
+	/** 概率标准误（供 Baker-McHale 并发组合凯利收缩）。 */
+	sigma_p?: number | null;
+	request_id: string;
+};

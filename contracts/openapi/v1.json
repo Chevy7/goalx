@@ -670,6 +670,90 @@
         }
       }
     },
+    "/api/v1/tax-cliff/evaluate": {
+      "post": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "税阶悬崖评估(只读): 免税硬帽、20%死区拦截与最低可买赔率红线",
+        "description": "按官方 ¥2 基础票舍入/封顶与 2024-09-01 偶然所得税口径评估单票位置。",
+        "operationId": "tax_cliff_evaluate_api_v1_tax_cliff_evaluate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaxCliffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaxCliffEvaluation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/portfolio-kelly/recommend": {
+      "post": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "Baker-McHale 并发组合凯利(只读): 同场同向合并 + 独立票联合期望税后效用",
+        "description": "返回严守免税上限与离散 ¥2 倍数的并发组合凯利建议配额。",
+        "operationId": "portfolio_kelly_recommend_api_v1_portfolio_kelly_recommend_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortfolioKellyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioKellyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/bets": {
       "post": {
         "tags": [
@@ -867,6 +951,94 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/bets/execution-receipts": {
+      "get": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "线下体彩店执行回执列表(含跌破红线弃单纪律样本)",
+        "description": "只读返回最新 100 条 append-only 执行回执；表未建时返回空列表。",
+        "operationId": "list_execution_receipts_api_v1_bets_execution_receipts_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BetExecutionReceiptView"
+                  },
+                  "type": "array",
+                  "title": "Response List Execution Receipts Api V1 Bets Execution Receipts Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/bets/{bet_id}/execution-receipt": {
+      "post": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "记录线下体彩店实票滑点或跌破红线弃单(append-only)",
+        "description": "录入实体店出票回执或弃单决定。\n\n- ``purchased``（真金注）：原子建票、记滑点并扣减 Bankroll；\n- ``purchased``（纸面注）：仅记影子滑点，零 Bankroll 改动；\n- ``aborted_below_floor``：置 draft 注为 void，零 Bankroll 改动并永久留痕。",
+        "operationId": "create_execution_receipt_api_v1_bets__bet_id__execution_receipt_post",
+        "parameters": [
+          {
+            "name": "bet_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Bet Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecutionReceiptCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BetExecutionReceiptView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "载荷或玩法非法"
+          },
+          "404": {
+            "description": "bet 不存在"
+          },
+          "409": {
+            "description": "已存在回执、已购/已结注冲突或重复扣款"
           },
           "422": {
             "description": "Validation Error",
@@ -3642,6 +3814,125 @@
         "title": "BetEvSnapshotView",
         "description": "注级 EV 快照（票 41）：建注时刻双口径概率与 EV；存量注无快照为 null。\n\n票 04 注记：锁定价重验（allow_price_update）刷新 locked_odds 但 EV\n快照不倒填——EV 口径恒为建注时刻，对照实绩时留意价已重绑。"
       },
+      "BetExecutionReceiptView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "bet_id": {
+            "type": "integer",
+            "title": "Bet Id"
+          },
+          "slip_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slip Id"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "purchased",
+              "aborted_below_floor"
+            ],
+            "title": "Outcome"
+          },
+          "decision_joint_odds": {
+            "type": "number",
+            "title": "Decision Joint Odds"
+          },
+          "walk_away_floor": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Walk Away Floor"
+          },
+          "terminal_odds": {
+            "type": "number",
+            "title": "Terminal Odds"
+          },
+          "slippage_odds": {
+            "type": "number",
+            "title": "Slippage Odds"
+          },
+          "slippage_ev_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slippage Ev Delta"
+          },
+          "printed_stake": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printed Stake"
+          },
+          "printed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printed At"
+          },
+          "bankroll_delta": {
+            "type": "number",
+            "title": "Bankroll Delta"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "recorded_at": {
+            "type": "string",
+            "title": "Recorded At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "bet_id",
+          "outcome",
+          "decision_joint_odds",
+          "terminal_odds",
+          "slippage_odds",
+          "bankroll_delta",
+          "recorded_at"
+        ],
+        "title": "BetExecutionReceiptView",
+        "description": "线下体彩店执行回执（append-only，含滑点与弃单纪律样本）。"
+      },
       "BetLegView": {
         "properties": {
           "fixture_id": {
@@ -3942,6 +4233,16 @@
               }
             ],
             "title": "Client Request Id"
+          },
+          "execution_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BetExecutionReceiptView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -5582,6 +5883,86 @@
         ],
         "title": "EvidenceSummaryView",
         "description": "期次证据卡汇总（一 fetch 渲染整期，V1 组件消费）。"
+      },
+      "ExecutionReceiptCreate": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "purchased",
+              "aborted_below_floor"
+            ],
+            "title": "Outcome"
+          },
+          "terminal_odds": {
+            "type": "number",
+            "exclusiveMinimum": 1.0,
+            "title": "Terminal Odds"
+          },
+          "walk_away_floor": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Walk Away Floor"
+          },
+          "printed_stake": {
+            "anyOf": [
+              {
+                "type": "number",
+                "multipleOf": 2.0,
+                "maximum": 1000000000.0,
+                "minimum": 2.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printed Stake"
+          },
+          "printed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printed At"
+          },
+          "leg_actual_odds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Leg Actual Odds"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome",
+          "terminal_odds"
+        ],
+        "title": "ExecutionReceiptCreate",
+        "description": "回录实票滑点或标记跌破最低赔率红线弃单。"
       },
       "FixtureEvidenceView": {
         "properties": {
@@ -8208,6 +8589,224 @@
         "title": "PoolSyncStatusView",
         "description": "彩池同步状态（触发后/查询）。"
       },
+      "PortfolioKellyRequest": {
+        "properties": {
+          "bankroll": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Bankroll"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioTicketInput"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "minItems": 1,
+            "title": "Tickets"
+          },
+          "kelly_fraction": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Kelly Fraction",
+            "default": 0.25
+          },
+          "max_single_fraction": {
+            "type": "number",
+            "maximum": 0.25,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Single Fraction",
+            "default": 0.05
+          },
+          "k_conservative": {
+            "type": "number",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "K Conservative",
+            "default": 1.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "bankroll",
+          "tickets"
+        ],
+        "title": "PortfolioKellyRequest",
+        "description": "Baker-McHale 并发组合凯利求解请求。"
+      },
+      "PortfolioKellyResponse": {
+        "properties": {
+          "bankroll": {
+            "type": "number",
+            "title": "Bankroll"
+          },
+          "total_stake": {
+            "type": "number",
+            "title": "Total Stake"
+          },
+          "expected_tax": {
+            "type": "number",
+            "title": "Expected Tax"
+          },
+          "expected_after_tax_log_growth": {
+            "type": "number",
+            "title": "Expected After Tax Log Growth"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "exact_joint",
+              "exact_top10_plus_individual"
+            ],
+            "title": "Method"
+          },
+          "allocations": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioTicketAllocation"
+            },
+            "type": "array",
+            "title": "Allocations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bankroll",
+          "total_stake",
+          "expected_tax",
+          "expected_after_tax_log_growth",
+          "method",
+          "allocations"
+        ],
+        "title": "PortfolioKellyResponse",
+        "description": "并发组合凯利求解响应。"
+      },
+      "PortfolioTicketAllocation": {
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "title": "Ticket Id"
+          },
+          "tax_group": {
+            "type": "string",
+            "title": "Tax Group"
+          },
+          "correlation_group": {
+            "type": "string",
+            "title": "Correlation Group"
+          },
+          "joint_odds": {
+            "type": "number",
+            "title": "Joint Odds"
+          },
+          "p_conservative": {
+            "type": "number",
+            "title": "P Conservative"
+          },
+          "effective_ev_lower": {
+            "type": "number",
+            "title": "Effective Ev Lower"
+          },
+          "baker_mchale_shrink": {
+            "type": "number",
+            "title": "Baker Mchale Shrink"
+          },
+          "tax_free_stake_cap": {
+            "type": "number",
+            "title": "Tax Free Stake Cap"
+          },
+          "recommended_stake": {
+            "type": "number",
+            "title": "Recommended Stake"
+          },
+          "merged_group_gross_prize": {
+            "type": "number",
+            "title": "Merged Group Gross Prize"
+          },
+          "dead_zone_blocked": {
+            "type": "boolean",
+            "title": "Dead Zone Blocked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "tax_group",
+          "correlation_group",
+          "joint_odds",
+          "p_conservative",
+          "effective_ev_lower",
+          "baker_mchale_shrink",
+          "tax_free_stake_cap",
+          "recommended_stake",
+          "merged_group_gross_prize",
+          "dead_zone_blocked"
+        ],
+        "title": "PortfolioTicketAllocation",
+        "description": "单张候选票的税后并发组合凯利配额结果。"
+      },
+      "PortfolioTicketInput": {
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Ticket Id"
+          },
+          "tax_group": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Tax Group"
+          },
+          "correlation_group": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Correlation Group"
+          },
+          "leg_odds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Leg Odds"
+          },
+          "p_hat": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "P Hat"
+          },
+          "sigma_p": {
+            "type": "number",
+            "maximum": 0.5,
+            "minimum": 0.0,
+            "title": "Sigma P",
+            "default": 0.0
+          },
+          "existing_group_prize": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Existing Group Prize",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "tax_group",
+          "correlation_group",
+          "leg_odds",
+          "p_hat"
+        ],
+        "title": "PortfolioTicketInput",
+        "description": "Baker-McHale 并发组合凯利单张候选票。"
+      },
       "PublicationItemView": {
         "properties": {
           "dataset": {
@@ -9089,6 +9688,191 @@
         ],
         "title": "TargetPlanView",
         "description": "反推结果：推荐票面 + 建议注数 + 是否达到目标（不承诺达成）。"
+      },
+      "TaxCliffEvaluation": {
+        "properties": {
+          "joint_odds": {
+            "type": "number",
+            "title": "Joint Odds"
+          },
+          "base_ticket_prize": {
+            "type": "number",
+            "title": "Base Ticket Prize"
+          },
+          "gross_prize": {
+            "type": "number",
+            "title": "Gross Prize"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "title": "Same Group Existing Prize"
+          },
+          "combined_gross_prize": {
+            "type": "number",
+            "title": "Combined Gross Prize"
+          },
+          "tax_free_threshold": {
+            "type": "number",
+            "title": "Tax Free Threshold"
+          },
+          "dead_zone_upper_prize": {
+            "type": "number",
+            "title": "Dead Zone Upper Prize"
+          },
+          "tax_free_stake_cap": {
+            "type": "number",
+            "title": "Tax Free Stake Cap"
+          },
+          "zone": {
+            "type": "string",
+            "enum": [
+              "tax_free",
+              "dead_zone",
+              "above_cliff"
+            ],
+            "title": "Zone"
+          },
+          "estimated_tax": {
+            "type": "number",
+            "title": "Estimated Tax"
+          },
+          "combined_net_payout": {
+            "type": "number",
+            "title": "Combined Net Payout"
+          },
+          "net_payout_after_tax": {
+            "type": "number",
+            "title": "Net Payout After Tax"
+          },
+          "pre_tax_ev": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pre Tax Ev"
+          },
+          "after_tax_ev": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Tax Ev"
+          },
+          "blocked_by_default": {
+            "type": "boolean",
+            "title": "Blocked By Default"
+          },
+          "allow_cross_cliff_override": {
+            "type": "boolean",
+            "title": "Allow Cross Cliff Override"
+          },
+          "walk_away_odds_floor": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Walk Away Odds Floor"
+          },
+          "warning_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning Message"
+          },
+          "cap_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cap Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "joint_odds",
+          "base_ticket_prize",
+          "gross_prize",
+          "same_group_existing_prize",
+          "combined_gross_prize",
+          "tax_free_threshold",
+          "dead_zone_upper_prize",
+          "tax_free_stake_cap",
+          "zone",
+          "estimated_tax",
+          "combined_net_payout",
+          "net_payout_after_tax",
+          "pre_tax_ev",
+          "after_tax_ev",
+          "blocked_by_default",
+          "allow_cross_cliff_override",
+          "walk_away_odds_floor",
+          "warning_message"
+        ],
+        "title": "TaxCliffEvaluation",
+        "description": "税阶悬崖评估结果（前端 TaxCliffMeter 与打票卡红线唯一权威源）。"
+      },
+      "TaxCliffRequest": {
+        "properties": {
+          "leg_odds": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Leg Odds"
+          },
+          "stake": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Stake"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Same Group Existing Prize",
+            "default": 0.0
+          },
+          "conservative_prob": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conservative Prob"
+          }
+        },
+        "type": "object",
+        "required": [
+          "leg_odds",
+          "stake"
+        ],
+        "title": "TaxCliffRequest",
+        "description": "单票（及同计税组同向拆分票）税阶悬崖评估输入。"
       },
       "TestAlertRequest": {
         "properties": {

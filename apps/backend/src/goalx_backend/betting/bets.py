@@ -64,6 +64,10 @@ class BetEligibilityError(ValueError):
     """had 选择/锁定不满足服务端共享证据资格（票 36；界面禁用不替代本判定）。"""
 
 
+class ReceiptConflictError(ValueError):
+    """执行回执冲突：重复回录、已购注弃单或已结注回录（HTTP 409）。"""
+
+
 class IntentConflictError(Exception):
     """
     同 client_request_id 已绑定不同提交意图（票 09）。
@@ -812,3 +816,216 @@ def record_purchase(
                     note=f"slip {slip}",
                 )
     return slip
+
+
+class ExecutionReceiptDraft(BaseModel):
+    """线下体彩店执行回执输入（``purchased`` 或 ``aborted_below_floor``）。"""
+
+    outcome: str
+    terminal_odds: float
+    walk_away_floor: float | None = None
+    printed_stake: EvenTicketYuan | None = None
+    printed_at: str | None = None
+    leg_actual_odds: dict[int, float] | None = None
+    note: str | None = None
+
+
+def _resolve_receipt_leg_odds(
+    bet_id: int,
+    raw_legs: list[dict[str, object]],
+    terminal_odds: float,
+    leg_actual_odds: dict[int, float] | None,
+) -> dict[int, float]:
+    """校验并映射实票单腿赔率。"""
+    leg_fixtures = {int(str(leg["fixture_id"])) for leg in raw_legs}
+    odds_by_fixture: dict[int, float] = {}
+    if leg_actual_odds:
+        unknown = set(leg_actual_odds) - leg_fixtures
+        if unknown:
+            raise ValueError(
+                f"bet {bet_id} leg_actual_odds 引用了不存在的腿 fixture: "
+                f"{sorted(unknown)}"
+            )
+        for fid, odds in leg_actual_odds.items():
+            if not math.isfinite(odds) or odds <= 1.0:
+                raise ValueError(f"实票单腿赔率须 > 1.0，收到 {odds}")
+            odds_by_fixture[int(fid)] = round(float(odds), 4)
+    elif len(raw_legs) == 1:
+        odds_by_fixture[int(str(raw_legs[0]["fixture_id"]))] = round(
+            float(terminal_odds), 4
+        )
+    return odds_by_fixture
+
+
+def _commit_live_shop_purchase(
+    conn: sqlite3.Connection,
+    bet: sqlite3.Row,
+    raw_legs: list[dict[str, object]],
+    draft: ExecutionReceiptDraft,
+    *,
+    effective_stake: float,
+    at: str,
+    recorded_at: str,
+) -> tuple[int, float]:
+    """真金注实票原子建票、记条款并扣减 Bankroll。"""
+    bet_id = int(bet["id"])
+    if (
+        bool(bet["purchased"])
+        or bet["slip_id"] is not None
+        or bt_store.has_settlement_or_bankroll_event(conn, bet_id)
+    ):
+        raise ReceiptConflictError(f"bet {bet_id} 已购或已有资金记录，禁止重复扣款")
+    odds_by_fixture = _resolve_receipt_leg_odds(
+        bet_id, raw_legs, draft.terminal_odds, draft.leg_actual_odds
+    )
+    slip_id = bt_store.create_slip(conn, BetMode.LIVE, placed_at=at, note=draft.note)
+    bt_store.attach_bets_to_slip(conn, slip_id, [bet_id], at)
+    bt_store.set_actual_terms(conn, bet_id, effective_stake, odds_by_fixture)
+    for fid, odds in odds_by_fixture.items():
+        bt_store.record_price_stage(
+            conn,
+            bet_id,
+            fid,
+            _selection_for_fixture(bet, fid),
+            "ticket",
+            odds=odds,
+            snapshot_id=None,
+            recorded_at=recorded_at,
+        )
+    bt_store.record_bankroll_event(
+        conn,
+        "bet_stake",
+        -effective_stake,
+        bet_id=bet_id,
+        slip_id=slip_id,
+        note=f"shop receipt slip {slip_id}",
+    )
+    return slip_id, -effective_stake
+
+
+def _receipt_ev_delta(
+    bet: sqlite3.Row,
+    terminal_odds: float,
+    decision_joint_odds: float,
+) -> float | None:
+    """按建注快照参考概率折算实票赔率滑点对应的 EV 变化。"""
+    p_ref_raw = bet["snap_prob_model"]
+    if p_ref_raw is None:
+        p_ref_raw = bet["snap_prob_consensus"]
+    if p_ref_raw is None:
+        return None
+    return round(float(p_ref_raw) * (terminal_odds - decision_joint_odds), 4)
+
+
+def _load_bet_for_receipt(
+    conn: sqlite3.Connection, bet_id: int
+) -> tuple[sqlite3.Row, list[dict[str, object]], float]:
+    """读取待回录注单并校验未重复回录及玩法边界。"""
+    bet = bt_store.get_bet(conn, bet_id)
+    if bet is None:
+        raise LookupError(f"bet {bet_id} 不存在")
+    if bt_store.get_execution_receipt(conn, bet_id) is not None:
+        raise ReceiptConflictError(f"bet {bet_id} 已存在执行回执，禁止重复覆盖")
+    if str(bet["market_kind"]) != "fixed":
+        raise ValueError("奖池票暂不支持线下赔率红线回执")
+    raw_legs: list[dict[str, object]] = json.loads(bet["legs"])
+    if not raw_legs:
+        raise ValueError(f"bet {bet_id} 缺少腿记录")
+    decision_joint_odds = math.prod(float(str(leg["locked_odds"])) for leg in raw_legs)
+    return bet, raw_legs, decision_joint_odds
+
+
+def record_execution_receipt(
+    conn: sqlite3.Connection,
+    bet_id: int,
+    draft: ExecutionReceiptDraft,
+) -> sqlite3.Row:
+    """
+    记录线下体彩店执行回执（Ticket 11 / Rule U4，append-only）。
+
+    - ``aborted_below_floor``：仅允许未购未结草稿注，置 ``void`` 且零 Bankroll；
+    - ``purchased``：``live`` 扣减 Bankroll，``paper`` 仅记影子滑点。
+    """
+    if draft.outcome not in ("purchased", "aborted_below_floor"):
+        raise ValueError(f"不支持的执行回执结果：{draft.outcome}")
+    if not math.isfinite(draft.terminal_odds) or draft.terminal_odds <= 1.0:
+        raise ValueError(f"terminal_odds 须 > 1.0，收到 {draft.terminal_odds}")
+
+    # DDL 放在显式写事务外，幂等建表。
+    bt_store.ensure_bet_execution_receipts(conn)
+
+    with atomic(conn):
+        bet, raw_legs, decision_joint_odds = _load_bet_for_receipt(conn, bet_id)
+        slippage_odds = round(draft.terminal_odds - decision_joint_odds, 4)
+        slippage_ev_delta = _receipt_ev_delta(
+            bet, draft.terminal_odds, decision_joint_odds
+        )
+        recorded_at = utc_now_iso()
+        at = draft.printed_at or recorded_at
+
+        if draft.outcome == "aborted_below_floor":
+            if not bt_store.mark_bet_aborted_below_floor(conn, bet_id, recorded_at):
+                raise ReceiptConflictError(
+                    f"bet {bet_id} 已购、已锁定或已结，无法标记为跌破红线弃单"
+                )
+            return bt_store.insert_execution_receipt(
+                conn,
+                bt_store.ExecutionReceiptRecord(
+                    bet_id=bet_id,
+                    slip_id=None,
+                    outcome=draft.outcome,
+                    decision_joint_odds=round(decision_joint_odds, 4),
+                    walk_away_floor=draft.walk_away_floor,
+                    terminal_odds=round(draft.terminal_odds, 4),
+                    slippage_odds=slippage_odds,
+                    slippage_ev_delta=slippage_ev_delta,
+                    printed_stake=None,
+                    printed_at=draft.printed_at,
+                    bankroll_delta=0.0,
+                    note=draft.note,
+                    recorded_at=recorded_at,
+                ),
+            )
+
+        if str(bet["status"]) != "open":
+            raise ReceiptConflictError(f"bet {bet_id} 已结算，无法记录出票回执")
+
+        mode = BetMode(str(bet["mode"]))
+        effective_stake = (
+            float(draft.printed_stake)
+            if draft.printed_stake is not None
+            else float(bet["stake"])
+        )
+        slip_id = int(bet["slip_id"]) if bet["slip_id"] is not None else None
+        bankroll_delta = 0.0
+        if mode is BetMode.LIVE:
+            slip_id, bankroll_delta = _commit_live_shop_purchase(
+                conn,
+                bet,
+                raw_legs,
+                draft,
+                effective_stake=effective_stake,
+                at=at,
+                recorded_at=recorded_at,
+            )
+
+        return bt_store.insert_execution_receipt(
+            conn,
+            bt_store.ExecutionReceiptRecord(
+                bet_id=bet_id,
+                slip_id=slip_id,
+                outcome=draft.outcome,
+                decision_joint_odds=round(decision_joint_odds, 4),
+                walk_away_floor=draft.walk_away_floor,
+                terminal_odds=round(draft.terminal_odds, 4),
+                slippage_odds=slippage_odds,
+                slippage_ev_delta=slippage_ev_delta,
+                printed_stake=(
+                    effective_stake if mode is BetMode.LIVE else draft.printed_stake
+                ),
+                printed_at=at,
+                bankroll_delta=bankroll_delta,
+                note=draft.note,
+                recorded_at=recorded_at,
+            ),
+        )
