@@ -10,8 +10,15 @@ from goalx_backend.table_owners import OWNERS
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "goalx_backend"
 # schema_migrations/DDL 归 infra；export_schema_doc 读 sqlite_master 系统目录
-# （schema 工具本职，同 migrations 豁免）
-INFRA = {"db.py", "migrations.py", "export_schema_doc.py"}
+# （schema 工具本职，同 migrations 豁免）；storage_* 为 D-6 五域存储基础设施。
+INFRA = {
+    "db.py",
+    "migrations.py",
+    "export_schema_doc.py",
+    "storage_schemas.py",
+    "storage_migration_v2.py",
+    "storage_backup.py",
+}
 TABLE = re.compile(
     r"(?:FROM|JOIN|INTO|UPDATE)\s+([a-z_][a-z0-9_]*)(\.)?", re.IGNORECASE
 )

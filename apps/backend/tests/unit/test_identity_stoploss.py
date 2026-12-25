@@ -15,7 +15,6 @@ import sqlite3
 import duckdb
 import pytest
 
-from goalx_backend import migrations
 from goalx_backend.data import identity_repair, quote_evidence
 from goalx_backend.data.ingest import propline
 from goalx_backend.modelling import team_align
@@ -177,24 +176,17 @@ def test_migration_seeds_exclusions(db) -> None:
     assert ("alias", 0, "", AUXERRE, "Toulouse FC") in rows
 
 
-def test_migration_unbinds_wrong_fixture_722(db) -> None:
+def test_exclusions_block_wrong_binding_and_keep_append_only(db) -> None:
     seed_fixture_722(db)
-    migrations._apply_v65(db)  # 幂等重放=生产迁移同一函数
-    row = db.execute(
-        "SELECT propline_event_id, propline_sport_key FROM fixtures WHERE id = 722"
-    ).fetchone()
-    assert row["propline_event_id"] is None
-    assert row["propline_sport_key"] is None
-
-
-def test_migration_keeps_other_bindings(db) -> None:
-    seed_fixture_722(db, event_id="999999")
-    migrations._apply_v65(db)
-    row = db.execute("SELECT propline_event_id FROM fixtures WHERE id = 722").fetchone()
-    assert row["propline_event_id"] == "999999"
-
-
-def test_exclusions_append_only(db) -> None:
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM identity_exclusions "
+            "WHERE kind = 'propline_binding' AND fixture_id = 722 "
+            "AND event_id = ?",
+            (WRONG_EVENT,),
+        ).fetchone()[0]
+        == 1
+    )
     with pytest.raises(sqlite3.IntegrityError):
         db.execute("DELETE FROM identity_exclusions")
     with pytest.raises(sqlite3.IntegrityError):

@@ -402,55 +402,24 @@ def test_materialize_pick9_full_cover_14_matches(db: sqlite3.Connection) -> None
     assert agg["pool_stake_total"] == 4004.0
 
 
-def test_v36_quarantines_legacy_cartesian_rows(db: sqlite3.Connection) -> None:
-    """票 01 人裁决：任9 旧笛卡尔积史行标记隔离——原行保留、只标不改写。"""
-    from goalx_backend.data.pool import upsert_pool_period
-    from goalx_backend.migrations import _apply_v36
-
-    legacy = bt.create_slip(db, BetMode.PAPER)  # 无期次 → 任9 归因
-    _legacy_combination_row(db, legacy, 0, 8)  # n<9 笛卡尔积
-    _legacy_combination_row(db, legacy, 1, 10)  # n>9 笛卡尔积（10 腿整票）
-    _legacy_combination_row(db, legacy, 2, 9)  # 9 腿 = 两口径等价 → 不标
-    # 挂期次的史行同规则（任9 页是唯一池票来源，不按期次 market 分叉）：
-    # 12 腿与 14 腿均 ≠9 → 标记隔离（14 腿的"真整体票"歧义见 v36 docstring）
-    goals4_period = upsert_pool_period(
-        db, "goals4", "9999", "2026-11-04T12:30:00+00:00"
+def test_combinations_quarantine_reason_filters_live_slip_view(
+    db: sqlite3.Connection,
+) -> None:
+    """扁平化基线保留 combinations.quarantine_reason 列：隔离行不计入活口径。"""
+    legacy = bt.create_slip(db, BetMode.PAPER)
+    _legacy_combination_row(db, legacy, 0, 8)
+    _legacy_combination_row(db, legacy, 1, 10)
+    _legacy_combination_row(db, legacy, 2, 9)
+    db.execute(
+        "UPDATE combinations SET quarantine_reason = 'legacy_cartesian_pick9_20261103' "
+        "WHERE slip_id = ? AND seq IN (0, 1)",
+        (legacy,),
     )
-    goals4_slip = bt.create_slip(db, BetMode.PAPER, pool_period_id=goals4_period)
-    _legacy_combination_row(db, goals4_slip, 0, 12)
-    ttt14_period = upsert_pool_period(db, "ttt14", "9998", "2026-11-04T12:30:00+00:00")
-    ttt14_slip = bt.create_slip(db, BetMode.PAPER, pool_period_id=ttt14_period)
-    _legacy_combination_row(db, ttt14_slip, 0, 14)
-
-    _apply_v36(db)
-    marks = {
-        (row["slip_id"], row["seq"]): row["quarantine_reason"]
-        for row in db.execute(
-            "SELECT slip_id, seq, quarantine_reason FROM combinations"
-        )
-    }
-    assert marks[(legacy, 0)] == "legacy_cartesian_pick9_20261103"
-    assert marks[(legacy, 1)] == "legacy_cartesian_pick9_20261103"
-    assert marks[(legacy, 2)] is None
-    assert marks[(goals4_slip, 0)] == "legacy_cartesian_pick9_20261103"
-    assert marks[(ttt14_slip, 0)] == "legacy_cartesian_pick9_20261103"
-
-    # SlipView 活口径排除隔离行 + 隔离计数单列（对账注记）
     agg = bt.get_slip(db, legacy)
     assert agg is not None
     assert agg["combination_count"] == 1
     assert agg["pool_stake_total"] == 2.0
     assert agg["quarantined_combinations"] == 2
-
-    # 重入幂等：只标未标行
-    _apply_v36(db)
-    marks2 = {
-        (row["slip_id"], row["seq"]): row["quarantine_reason"]
-        for row in db.execute(
-            "SELECT slip_id, seq, quarantine_reason FROM combinations"
-        )
-    }
-    assert marks2 == marks
 
 
 def test_bankroll_events(db: sqlite3.Connection) -> None:

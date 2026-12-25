@@ -102,46 +102,25 @@ def state(db, fid: int) -> tuple[str, str | None]:
     return identity.state, (row["evidence"] if row else None)
 
 
-def test_migration_reviews_inventory_by_stored_evidence() -> None:
-    """v73 存量复核：人工/双侧直链保留确认；不可证别名与单侧链降候选并播版本。"""
+def test_source_match_link_events_append_only_on_baseline() -> None:
+    """扁平化基线确认：链接确认列与 append-only 事件账就位。"""
     conn = connect(":memory:")
-    _apply_chain(conn, MIGRATIONS[:SCHEMA_V72])
-    f_manual = seed(conn, "手工队", "对手一", "900001")
-    f_names = seed(conn, "直链队", "对手二", "900002")
-    f_srct_alias = seed(conn, "变体队", "对手三", "900003")
-    f_manual_alias = seed(conn, "人工变体队", "对手四", "900004")
-    f_single = seed(conn, "单侧队", "对手五", "900005")
-    team_align.set_manual_alias(conn, "对手四", "对手四B")
-    legacy_link(conn, f_manual, "m", "manual", {})
-    legacy_link(conn, f_names, "n", "primary_key", {"method": "primary_key"})
-    legacy_link(
-        conn,
-        f_srct_alias,
-        "a",
-        "primary_key",
-        {"method": "primary_key", "away_variant": "对手三B"},
-    )
-    legacy_link(
-        conn,
-        f_manual_alias,
-        "b",
-        "primary_key",
-        {"method": "primary_key", "away_variant": "对手四B"},
-    )
-    legacy_link(conn, f_single, "s", "kickoff_exact", {"method": "kickoff_exact"})
-
     _apply_chain(conn, MIGRATIONS)
-
-    assert state(conn, f_manual) == ("confirmed", "manual")
-    assert state(conn, f_names) == ("confirmed", "names")  # 无变体=字面双侧直证
-    assert state(conn, f_manual_alias) == ("confirmed", "manual_alias")
-    # 自动别名命中的旧 primary_key 与单侧链：来源不可证 → 候选（不是确认）
-    assert state(conn, f_srct_alias) == ("candidate", None)
-    assert state(conn, f_single) == ("candidate", None)
-    events = conn.execute(
-        "SELECT reason, count(*) FROM source_match_link_events GROUP BY reason"
-    ).fetchall()
-    assert [tuple(e) for e in events] == [("seed_v73", 5)]  # 每行一粒种子版本
+    fid = seed(conn, "手工队", "对手一", "900001")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(source_match_links)")}
+    assert {"confirmed_at", "evidence"} <= cols
+    conn.execute(
+        "INSERT INTO source_match_link_events "
+        "(fixture_id, source, recorded_at, source_match_id, method, status, "
+        "confirmed_at, evidence, reason) "
+        "VALUES (?, 'srct', '2026-12-01T00:00:00+00:00', '900001', 'manual', "
+        "'linked', '2026-12-01T00:00:00+00:00', 'manual', 'test')",
+        (fid,),
+    )
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+        conn.execute("UPDATE source_match_link_events SET reason = 'mutated'")
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+        conn.execute("DELETE FROM source_match_link_events")
     conn.close()
 
 

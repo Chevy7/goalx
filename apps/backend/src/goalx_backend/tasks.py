@@ -69,6 +69,7 @@ from goalx_backend.data import (
     jc_menu,
     jc_srct_identity,
     mapping,
+    ops_alerts,
     pedigree,
     prematch_standings,
     price_ledger,
@@ -194,6 +195,8 @@ from goalx_backend.modelling.team_align import (
 )
 from goalx_backend.models import BetMode
 from goalx_backend.settlement import ResultFacts
+from goalx_backend.storage_backup import BackupPolicy, backup_workstation
+from goalx_backend.storage_layout import CORE_BACKUP_DOMAINS, StorageLayout
 
 
 @contextmanager
@@ -6005,3 +6008,47 @@ def _catalog_identity(
     if rconn is None or jc_match_id is None:
         return None
     return jc_srct_identity.catalog_identity(rconn, jc_match_id, as_of=as_of)
+
+
+def core_backup(settings: Settings | None = None) -> dict[str, object]:
+    """Daily post-market ``core`` tier hot backup (workstation + reference, D-6)."""
+    resolved = settings or get_settings()
+    layout = StorageLayout.from_settings(resolved)
+    missing = [dom for dom in CORE_BACKUP_DOMAINS if not layout.db_path(dom).is_file()]
+    # Only skip cleanly before cutover when NEITHER core DB exists.
+    # A single missing RPO=0 core DB MUST fail closed and alert!
+    if len(missing) == len(CORE_BACKUP_DOMAINS):
+        return {
+            "status": "skipped_unmigrated",
+            "state_root": str(layout.state_root),
+            "missing_dbs": list(missing),
+        }
+
+    def _alert_on_failure(title: str, message: str) -> None:
+        event = ops_alerts.emit_alert(
+            resolved,
+            fingerprint=f"core_backup:{title}",
+            title=f"GoalX 核心热备失败: {title}",
+            body=message,
+            severity="critical",
+        )
+        if event.macos_delivery != "sent" and event.email_delivery != "sent":
+            logger.warning(
+                "core_backup failure alert not delivered (macos={}, email={})",
+                event.macos_delivery,
+                event.email_delivery,
+            )
+
+    policy = BackupPolicy(
+        max_dir_bytes=resolved.backup_max_dir_bytes,
+        min_free_bytes=resolved.backup_min_free_bytes,
+        gfs_daily_keep=resolved.backup_gfs_daily_keep,
+        gfs_weekly_keep=resolved.backup_gfs_weekly_keep,
+    )
+    return backup_workstation(
+        layout,
+        profile="core",
+        env_enabled_dbs=resolved.backup_enabled_dbs,
+        policy=policy,
+        on_failure_alert=_alert_on_failure,
+    )

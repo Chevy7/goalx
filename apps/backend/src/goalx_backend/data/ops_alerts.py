@@ -391,6 +391,36 @@ def _in_cooldown(prev: sqlite3.Row, *, current: datetime, cooldown: timedelta) -
     return prev_dt is not None and (current - prev_dt) < cooldown
 
 
+def emit_alert(
+    settings: Settings,
+    *,
+    fingerprint: str,
+    title: str,
+    body: str,
+    severity: str = "critical",
+    conn: sqlite3.Connection | None = None,
+    detail: dict[str, Any] | None = None,
+) -> DispatchedAlert:
+    """Dispatch a single event-triggered dual-channel alert (outside DB tx)."""
+    macos_status = _send_macos_notification(
+        title, body, enabled=settings.alert_macos_enabled
+    )
+    email_status = _send_smtp_email(settings, title, body)
+    event = DispatchedAlert(
+        fingerprint=fingerprint,
+        kind="alert",
+        severity=severity,
+        title=title,
+        body=body,
+        macos_delivery=macos_status,
+        email_delivery=email_status,
+        detail=detail or {},
+    )
+    if conn is not None:
+        _persist_alerts(conn, [event], recorded_at=utc_now_iso())
+    return event
+
+
 def run_ops_alert_check(  # noqa: PLR0913 - 测试接缝显式注入
     conn: sqlite3.Connection,
     store: CorpusStore,

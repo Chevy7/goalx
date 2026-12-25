@@ -325,37 +325,12 @@ def _cst_midnight_pool_row(conn: sqlite3.Connection) -> int:
     return pid
 
 
-def test_v68_heal_moves_cst_midnight_to_day_precision(
+def test_pool_states_has_published_date_column(
     db: sqlite3.Connection,
 ) -> None:
-    """假零点 → published_at 置空 + published_date（北京日历日）；带真时刻
-    行与既有 NULL 行不动。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE pool_states (
-            id INTEGER PRIMARY KEY, pool_period_id INTEGER NOT NULL,
-            sales_amount REAL, rollover_in REAL, prize_tiers TEXT,
-            published_at TEXT
-        )
-        """
-    )
-    conn.execute(
-        "INSERT INTO pool_states (pool_period_id, published_at) VALUES"
-        " (1, '2026-06-13T16:00:00+00:00'), (2, '2026-06-14T11:30:00+00:00'),"
-        " (3, NULL)"
-    )
-    from goalx_backend import migrations
-
-    migrations._apply_v68(conn)
-    rows = {
-        int(r["pool_period_id"]): (r["published_at"], r["published_date"])
-        for r in conn.execute("SELECT * FROM pool_states")
-    }
-    assert rows[1] == (None, "2026-06-14")  # CST 零点 → 北京日历日
-    assert rows[2] == ("2026-06-14T11:30:00+00:00", None)  # 真时刻不动
-    assert rows[3] == (None, None)
+    """扁平化基线确认：pool_states 具备 published_date 日精度列。"""
+    cols = {row[1] for row in db.execute("PRAGMA table_info(pool_states)")}
+    assert {"published_at", "published_date"} <= cols
 
 
 def test_day_precision_rows_never_leak_into_pre_sale_window(

@@ -75,6 +75,7 @@ _RECORD_NAMES = (
     "weekly-agent",
     "monthly-read",
     "shadow-retrain",
+    "core-backup",
 )
 
 
@@ -138,6 +139,8 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["monthly-read"].cron == "35 9 1 * *"
     # 票 07：日拍 10:35（daily-capture 10:00 首拍后——champion 当日流量就位）
     assert by_name["shadow-retrain"].cron == "35 10 * * *"
+    assert by_name["core-backup"].cron == "45 23 * * *"
+    assert by_name["core-backup"].task is tasks.core_backup
     # cli 面：命令名逐字保留（pool/closing 历史上命令名 ≠ deployment 键）；
     # cli=False 六面不派生 cli（official-reconcile 手写 handler 保留）
     assert [spec.command for spec in datasets.DATASETS if spec.cli] == [
@@ -172,6 +175,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "scout-line",
         "gold-rebuild",
         "anchor-sentinel-capture",
+        "core-backup",
     }
     assert datasets.dead_names() == (
         "clubelo-sync",
@@ -256,6 +260,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "weekly-agent": "0 6 * * 1",
         "monthly-read": "35 9 1 * *",
         "shadow-retrain": "35 10 * * *",
+        "core-backup": "45 23 * * *",
     }
 
 
