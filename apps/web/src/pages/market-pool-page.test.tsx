@@ -29,8 +29,8 @@ test("caliber line shows pool-parimutuel wording and sync info row", async () =>
 	await renderAt("/markets/pool");
 
 	expect(await screen.findByRole("heading", { name: "GoalX · 14场任9" })).toBeVisible();
-	// 口径行 = 后端 caliber 原样（估计派彩赔率/份额/未建模说明；等 detail 到位）
-	expect(await screen.findByText(/未建模 price impact 与分彩风险/)).toBeVisible();
+	// 口径行 = 后端 caliber 原样（估计派彩赔率/份额/未建模说明；等 lazy chunk + detail 到位）
+	expect(await screen.findByText(/未建模 price impact 与分彩风险/, undefined, { timeout: 5000 })).toBeVisible();
 	const caliber = screen.getByTestId("pool-caliber");
 	expect(caliber).toHaveTextContent("返奖率 65%");
 	// 票 04(b) 研究入口身份三件：不计正式验证/不承诺结算/EV 依赖份额
