@@ -2202,6 +2202,244 @@
           }
         }
       }
+    },
+    "/api/v1/ops/sentinel": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "语料与管线哨兵快照",
+        "description": "Return full read-only /ops sentinel snapshot with explicit degraded flags.",
+        "operationId": "get_ops_sentinel_api_v1_ops_sentinel_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsSentinelView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ops/anchors": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "尖锐锚分赛事覆盖率与周级哨兵",
+        "description": "Return weekly anchor sentinel verdicts and per-competition coverage matrix.",
+        "operationId": "get_ops_anchors_api_v1_ops_anchors_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 14,
+              "minimum": 1,
+              "default": 3,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnchorMatrixView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ops/identity/ledger": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "身份日账 14 日窗口与七日绿窗进度",
+        "description": "Return 14-day identity daily ledger grid and 7-day closure status.",
+        "operationId": "get_ops_identity_ledger_api_v1_ops_identity_ledger_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 30,
+              "minimum": 7,
+              "default": 14,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityLedgerWindowView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ops/adjudications": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "跨源身份裁决队列与 append-only 历史账",
+        "description": "List reviewable identity conflicts side-by-side plus immutable ruling history.",
+        "operationId": "get_ops_adjudications_api_v1_ops_adjudications_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 300,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdjudicationQueueView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "追加写入人工裁决账（append-only，阻断矛盾换向裁决）",
+        "description": "Append a new ruling row to jc_identity_adjudications (never mutates history).",
+        "operationId": "create_ops_adjudication_api_v1_ops_adjudications_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdjudicationCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdjudicationRecordView"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "矛盾的方向裁决（行自身名字与非对称比分均否认换向）"
+          },
+          "422": {
+            "description": "裁决字段非法或对象不符合要求"
+          }
+        }
+      }
+    },
+    "/api/v1/ops/alerts/test": {
+      "post": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "触发双通道告警自检（macOS 系统通知 + SMTP）",
+        "description": "Run or dry-run a dual-channel ops self-test alert outside DB transactions.",
+        "operationId": "trigger_ops_test_alert_api_v1_ops_alerts_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestAlertRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestAlertResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2227,6 +2465,41 @@
         ],
         "title": "AccuracyReportView",
         "description": "前瞻准确率报告（prereg acc-v1 冻结口径）。"
+      },
+      "ActiveRulingView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "decision": {
+            "type": "string",
+            "title": "Decision"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "decided_by": {
+            "type": "string",
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "type": "string",
+            "title": "Decided At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "decision",
+          "reason",
+          "decided_by",
+          "decided_at"
+        ],
+        "title": "ActiveRulingView",
+        "description": "Active adjudication summary keyed by kind."
       },
       "ActualLegOdds": {
         "properties": {
@@ -2271,6 +2544,422 @@
         ],
         "title": "ActualTerms",
         "description": "一注的实际执行条款；结算按实际条款，原建议快照保留可追溯。"
+      },
+      "AdjudicationCreateRequest": {
+        "properties": {
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Subject",
+            "description": "Official jc_match_id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "catalog_link",
+              "settlement_conflict",
+              "dual_claim",
+              "xg_pending",
+              "admin_flag",
+              "catalog_orientation"
+            ],
+            "title": "Kind"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "confirm",
+              "withdraw",
+              "force_link",
+              "defer"
+            ],
+            "title": "Decision"
+          },
+          "sid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sid",
+            "description": "Optional Source T sid"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Mandatory audit rationale"
+          },
+          "evidence_ref": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Evidence Ref",
+            "description": "Mandatory evidence link/ref"
+          },
+          "decided_by": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Decided By",
+            "default": "operator"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes",
+            "description": "Optional prior adjudication id replaced by this new row"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "subject",
+          "kind",
+          "decision",
+          "reason",
+          "evidence_ref"
+        ],
+        "title": "AdjudicationCreateRequest",
+        "description": "Request payload for appending a new identity adjudication row."
+      },
+      "AdjudicationQueueItemView": {
+        "properties": {
+          "jc_match_id": {
+            "type": "string",
+            "title": "Jc Match Id"
+          },
+          "sid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sid"
+          },
+          "league_jc": {
+            "type": "string",
+            "title": "League Jc"
+          },
+          "league_srct": {
+            "type": "string",
+            "title": "League Srct"
+          },
+          "season": {
+            "type": "string",
+            "title": "Season"
+          },
+          "home_jc": {
+            "type": "string",
+            "title": "Home Jc"
+          },
+          "away_jc": {
+            "type": "string",
+            "title": "Away Jc"
+          },
+          "home_srct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Srct"
+          },
+          "away_srct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Srct"
+          },
+          "last_change_date": {
+            "type": "string",
+            "title": "Last Change Date"
+          },
+          "kickoff_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kickoff Date"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause"
+          },
+          "score_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Check"
+          },
+          "strict": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strict"
+          },
+          "pool_order": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Order"
+          },
+          "score_reversed": {
+            "type": "boolean",
+            "title": "Score Reversed"
+          },
+          "orientation_swap": {
+            "type": "boolean",
+            "title": "Orientation Swap"
+          },
+          "orientation_conflict": {
+            "type": "boolean",
+            "title": "Orientation Conflict"
+          },
+          "jc_score": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jc Score"
+          },
+          "srct_score": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Srct Score"
+          },
+          "orientation_confirm_blocked": {
+            "type": "boolean",
+            "title": "Orientation Confirm Blocked"
+          },
+          "orientation_block_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orientation Block Reason"
+          },
+          "active_rulings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ActiveRulingView"
+            },
+            "type": "object",
+            "title": "Active Rulings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "jc_match_id",
+          "sid",
+          "league_jc",
+          "league_srct",
+          "season",
+          "home_jc",
+          "away_jc",
+          "home_srct",
+          "away_srct",
+          "last_change_date",
+          "kickoff_date",
+          "status",
+          "cause",
+          "score_check",
+          "strict",
+          "pool_order",
+          "score_reversed",
+          "orientation_swap",
+          "orientation_conflict",
+          "jc_score",
+          "srct_score",
+          "orientation_confirm_blocked",
+          "orientation_block_reason",
+          "active_rulings"
+        ],
+        "title": "AdjudicationQueueItemView",
+        "description": "Side-by-side identity review item from jc_srct_catalog."
+      },
+      "AdjudicationQueueView": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status"
+          },
+          "degraded_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded Reason"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdjudicationQueueItemView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/AdjudicationRecordView"
+            },
+            "type": "array",
+            "title": "History"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "degraded_reason",
+          "items",
+          "history"
+        ],
+        "title": "AdjudicationQueueView",
+        "description": "Adjudication review queue and append-only history."
+      },
+      "AdjudicationRecordView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "decision": {
+            "type": "string",
+            "title": "Decision"
+          },
+          "sid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sid"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "evidence_ref": {
+            "type": "string",
+            "title": "Evidence Ref"
+          },
+          "decided_by": {
+            "type": "string",
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "type": "string",
+            "title": "Decided At"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "subject",
+          "kind",
+          "decision",
+          "sid",
+          "reason",
+          "evidence_ref",
+          "decided_by",
+          "decided_at",
+          "supersedes"
+        ],
+        "title": "AdjudicationRecordView",
+        "description": "Immutable append-only adjudication ledger row."
       },
       "AffectedBetPreviewView": {
         "properties": {
@@ -2341,6 +3030,78 @@
         ],
         "title": "AffectedBetPreviewView",
         "description": "预览里一注受影响注的当前 vs 投影结算。"
+      },
+      "AlertChannelsView": {
+        "properties": {
+          "macos_enabled": {
+            "type": "boolean",
+            "title": "Macos Enabled"
+          },
+          "smtp_configured": {
+            "type": "boolean",
+            "title": "Smtp Configured"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "macos_enabled",
+          "smtp_configured"
+        ],
+        "title": "AlertChannelsView",
+        "description": "Readiness of local alert delivery channels."
+      },
+      "AnchorMatrixView": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status"
+          },
+          "degraded_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded Reason"
+          },
+          "checked_at": {
+            "type": "string",
+            "title": "Checked At"
+          },
+          "weekly_axes": {
+            "items": {
+              "$ref": "#/components/schemas/WeeklyAnchorAxisView"
+            },
+            "type": "array",
+            "title": "Weekly Axes"
+          },
+          "competitions": {
+            "items": {
+              "$ref": "#/components/schemas/CompetitionAnchorRowView"
+            },
+            "type": "array",
+            "title": "Competitions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "degraded_reason",
+          "checked_at",
+          "weekly_axes",
+          "competitions"
+        ],
+        "title": "AnchorMatrixView",
+        "description": "Weekly anchor sentinel axes and per-competition coverage matrix."
       },
       "AttributionBucket": {
         "properties": {
@@ -3901,6 +4662,46 @@
         "title": "ColdVariantsView",
         "description": "基础票 + 冷度 1..N 的贪心变体；口径说明前端原样展示。"
       },
+      "CompetitionAnchorRowView": {
+        "properties": {
+          "competition": {
+            "type": "string",
+            "title": "Competition"
+          },
+          "fixtures_n": {
+            "type": "integer",
+            "title": "Fixtures N"
+          },
+          "cid177_pct": {
+            "type": "number",
+            "title": "Cid177 Pct"
+          },
+          "cid47_pct": {
+            "type": "number",
+            "title": "Cid47 Pct"
+          },
+          "propline_pct": {
+            "type": "number",
+            "title": "Propline Pct"
+          },
+          "jc_pct": {
+            "type": "number",
+            "title": "Jc Pct"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "competition",
+          "fixtures_n",
+          "cid177_pct",
+          "cid47_pct",
+          "propline_pct",
+          "jc_pct"
+        ],
+        "title": "CompetitionAnchorRowView",
+        "description": "Per-competition anchor coverage over the active fixture window."
+      },
       "ConditionProgress": {
         "properties": {
           "key": {
@@ -4145,6 +4946,60 @@
         ],
         "title": "DepositPayload",
         "description": "一笔入金输入。"
+      },
+      "DiskStatusView": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "free_gib": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Gib"
+          },
+          "total_gib": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Gib"
+          },
+          "threshold_gib": {
+            "type": "number",
+            "title": "Threshold Gib"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "low",
+              "degraded"
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "free_gib",
+          "total_gib",
+          "threshold_gib",
+          "status"
+        ],
+        "title": "DiskStatusView",
+        "description": "CorpusStore disk free-space check."
       },
       "DivergenceView": {
         "properties": {
@@ -5597,6 +6452,135 @@
         "title": "HadQuoteVerdictView",
         "description": "某 as-of 时点的 had 报价判定（票 35 交接契约；票 08 五时钟）。"
       },
+      "IdentityLedgerDayView": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "title": "Day"
+          },
+          "present": {
+            "type": "boolean",
+            "title": "Present"
+          },
+          "green": {
+            "type": "boolean",
+            "title": "Green"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "gates": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Gates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "day",
+          "present",
+          "green",
+          "problems",
+          "gates"
+        ],
+        "title": "IdentityLedgerDayView",
+        "description": "Single Beijing calendar day summary inside the identity daily ledger window."
+      },
+      "IdentityLedgerWindowView": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status"
+          },
+          "degraded_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded Reason"
+          },
+          "through_day": {
+            "type": "string",
+            "title": "Through Day"
+          },
+          "consecutive_green": {
+            "type": "integer",
+            "title": "Consecutive Green"
+          },
+          "target_days": {
+            "type": "integer",
+            "title": "Target Days"
+          },
+          "weekend_covered": {
+            "type": "boolean",
+            "title": "Weekend Covered"
+          },
+          "closure_ready": {
+            "type": "boolean",
+            "title": "Closure Ready"
+          },
+          "recompute_consistent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recompute Consistent"
+          },
+          "cutover_status": {
+            "type": "string",
+            "title": "Cutover Status"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/IdentityLedgerDayView"
+            },
+            "type": "array",
+            "title": "Days"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "degraded_reason",
+          "through_day",
+          "consecutive_green",
+          "target_days",
+          "weekend_covered",
+          "closure_ready",
+          "recompute_consistent",
+          "cutover_status",
+          "days"
+        ],
+        "title": "IdentityLedgerWindowView",
+        "description": "14-day identity daily ledger grid and 7-day closure window progress."
+      },
       "ImportResultView": {
         "properties": {
           "imported": {
@@ -6217,6 +7201,189 @@
         ],
         "title": "OddsSnapshotView",
         "description": "一条赔率快照。"
+      },
+      "OpsAlertEventView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "alert",
+              "recovery"
+            ],
+            "title": "Kind"
+          },
+          "severity": {
+            "type": "string",
+            "title": "Severity"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "macos_delivery": {
+            "type": "string",
+            "title": "Macos Delivery"
+          },
+          "email_delivery": {
+            "type": "string",
+            "title": "Email Delivery"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "fingerprint",
+          "kind",
+          "severity",
+          "title",
+          "body",
+          "macos_delivery",
+          "email_delivery",
+          "created_at"
+        ],
+        "title": "OpsAlertEventView",
+        "description": "Recent dual-channel alert or recovery delivery event."
+      },
+      "OpsFindingView": {
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "severity": {
+            "type": "string",
+            "title": "Severity"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fingerprint",
+          "severity",
+          "title",
+          "body"
+        ],
+        "title": "OpsFindingView",
+        "description": "Active health check finding."
+      },
+      "OpsSentinelView": {
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "title": "Checked At"
+          },
+          "overall_status": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "degraded",
+              "alert"
+            ],
+            "title": "Overall Status"
+          },
+          "headline": {
+            "type": "string",
+            "title": "Headline"
+          },
+          "degraded_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Degraded Reasons"
+          },
+          "pending_adjudications": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Adjudications"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/OpsFindingView"
+            },
+            "type": "array",
+            "title": "Findings"
+          },
+          "publications": {
+            "items": {
+              "$ref": "#/components/schemas/PublicationItemView"
+            },
+            "type": "array",
+            "title": "Publications"
+          },
+          "watermarks": {
+            "items": {
+              "$ref": "#/components/schemas/WatermarkItemView"
+            },
+            "type": "array",
+            "title": "Watermarks"
+          },
+          "quarantine": {
+            "$ref": "#/components/schemas/QuarantineSummaryView"
+          },
+          "disk": {
+            "$ref": "#/components/schemas/DiskStatusView"
+          },
+          "channels": {
+            "$ref": "#/components/schemas/AlertChannelsView"
+          },
+          "recent_alerts": {
+            "items": {
+              "$ref": "#/components/schemas/OpsAlertEventView"
+            },
+            "type": "array",
+            "title": "Recent Alerts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "checked_at",
+          "overall_status",
+          "headline",
+          "degraded_reasons",
+          "pending_adjudications",
+          "findings",
+          "publications",
+          "watermarks",
+          "quarantine",
+          "disk",
+          "channels",
+          "recent_alerts"
+        ],
+        "title": "OpsSentinelView",
+        "description": "Full /ops sentinel snapshot (`degraded` explicitly marks missing surfaces)."
       },
       "PairedFusedVsMl": {
         "properties": {
@@ -7041,6 +8208,171 @@
         "title": "PoolSyncStatusView",
         "description": "彩池同步状态（触发后/查询）。"
       },
+      "PublicationItemView": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "built",
+              "deferred",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "ran_at": {
+            "type": "string",
+            "title": "Ran At"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "inputs": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Inputs"
+          },
+          "backlog": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Backlog"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset",
+          "status",
+          "ran_at",
+          "note",
+          "inputs",
+          "backlog"
+        ],
+        "title": "PublicationItemView",
+        "description": "Latest BuildPublication record for a dataset."
+      },
+      "QuarantineRecordView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "layer": {
+            "type": "string",
+            "title": "Layer"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "artifact_key": {
+            "type": "string",
+            "title": "Artifact Key"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "intact_rows": {
+            "type": "integer",
+            "title": "Intact Rows"
+          },
+          "replayed_rows": {
+            "type": "integer",
+            "title": "Replayed Rows"
+          },
+          "quarantined_at": {
+            "type": "string",
+            "title": "Quarantined At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "layer",
+          "provider",
+          "dataset",
+          "artifact_key",
+          "reason",
+          "intact_rows",
+          "replayed_rows",
+          "quarantined_at"
+        ],
+        "title": "QuarantineRecordView",
+        "description": "Quarantined corrupt Bronze/Raw archive entry."
+      },
+      "QuarantineSummaryView": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "bronze_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bronze Count"
+          },
+          "raw_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Count"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/QuarantineRecordView"
+            },
+            "type": "array",
+            "title": "Recent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "total",
+          "bronze_count",
+          "raw_count",
+          "recent"
+        ],
+        "title": "QuarantineSummaryView",
+        "description": "Corrupt archive quarantine summary (`status=degraded` when unavailable)."
+      },
       "RecordedView": {
         "properties": {
           "recorded": {
@@ -7758,6 +9090,54 @@
         "title": "TargetPlanView",
         "description": "反推结果：推荐票面 + 建议注数 + 是否达到目标（不承诺达成）。"
       },
+      "TestAlertRequest": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TestAlertRequest",
+        "description": "Trigger payload for dual-channel alert self-test."
+      },
+      "TestAlertResponse": {
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run"
+          },
+          "macos_delivery": {
+            "type": "string",
+            "title": "Macos Delivery"
+          },
+          "email_delivery": {
+            "type": "string",
+            "title": "Email Delivery"
+          },
+          "recorded_at": {
+            "type": "string",
+            "title": "Recorded At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fingerprint",
+          "dry_run",
+          "macos_delivery",
+          "email_delivery",
+          "recorded_at"
+        ],
+        "title": "TestAlertResponse",
+        "description": "Result of dual-channel self-test alert dispatch."
+      },
       "TierStatus": {
         "properties": {
           "checks": {
@@ -8103,6 +9483,118 @@
         "title": "VerdictPayload",
         "description": "复核结论提交（三分类只进评测集，票 05 冻结）。"
       },
+      "WatermarkItemView": {
+        "properties": {
+          "job_key": {
+            "type": "string",
+            "title": "Job Key"
+          },
+          "last_started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Started At"
+          },
+          "last_succeeded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Succeeded At"
+          },
+          "last_status": {
+            "type": "string",
+            "title": "Last Status"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "missed_runs": {
+            "type": "integer",
+            "title": "Missed Runs"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_key",
+          "last_started_at",
+          "last_succeeded_at",
+          "last_status",
+          "last_error",
+          "missed_runs",
+          "updated_at"
+        ],
+        "title": "WatermarkItemView",
+        "description": "Latest APScheduler job watermark record."
+      },
+      "WeeklyAnchorAxisView": {
+        "properties": {
+          "axis": {
+            "type": "string",
+            "title": "Axis"
+          },
+          "iso_year": {
+            "type": "integer",
+            "title": "Iso Year"
+          },
+          "iso_week": {
+            "type": "integer",
+            "title": "Iso Week"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "n_fixtures": {
+            "type": "integer",
+            "title": "N Fixtures"
+          },
+          "metrics": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Metrics"
+          },
+          "computed_at": {
+            "type": "string",
+            "title": "Computed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "axis",
+          "iso_year",
+          "iso_week",
+          "status",
+          "n_fixtures",
+          "metrics",
+          "computed_at"
+        ],
+        "title": "WeeklyAnchorAxisView",
+        "description": "Latest weekly anchor sentinel verdict for one axis."
+      },
       "YieldPoint": {
         "properties": {
           "index": {
@@ -8167,6 +9659,10 @@
     {
       "name": "evidence",
       "description": "LLM 线证据面：证据卡/证据链/复核队列/盲评(M3, 票 14)。"
+    },
+    {
+      "name": "ops",
+      "description": "语料与身份哨兵台、锚点覆盖矩阵、身份日账与 append-only 人工裁决账。"
     }
   ]
 }

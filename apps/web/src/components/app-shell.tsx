@@ -390,10 +390,28 @@ export function AppShell({
 								to="/ops"
 								search={{ tab: "sentinel" }}
 								data-testid="status-bar-sentinel"
-								className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground"
+								data-status={workstation.sentinelSummary.status}
+								className={`inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 hover:text-foreground ${
+									workstation.sentinelSummary.status === "alert"
+										? "text-destructive"
+										: workstation.sentinelSummary.status === "degraded"
+											? "text-warning"
+											: "text-muted-foreground"
+								}`}
 							>
-								<span className="size-1.5 rounded-full bg-muted-foreground/50" aria-hidden="true" />
-								<span>哨兵待接</span>
+								<span
+									className={`size-1.5 rounded-full ${
+										workstation.sentinelSummary.status === "healthy"
+											? "bg-success"
+											: workstation.sentinelSummary.status === "alert"
+												? "bg-destructive"
+												: workstation.sentinelSummary.status === "degraded"
+													? "bg-warning"
+													: "bg-muted-foreground/50"
+									}`}
+									aria-hidden="true"
+								/>
+								<span>{workstation.sentinelSummary.headline}</span>
 							</Link>
 							<span
 								data-testid="status-bar-salestop"

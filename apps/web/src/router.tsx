@@ -20,6 +20,7 @@ import {
 	validateValidationSearch,
 } from "./lib/route-search";
 
+const OpsSentinelSync = lazy(() => import("./features/ops").then((m) => ({ default: m.OpsSentinelSync })));
 const DeskPage = lazy(() => import("./pages/desk-page").then((m) => ({ default: m.DeskPage })));
 const FixtureResearchPage = lazy(() =>
 	import("./pages/fixture-research-page").then((m) => ({ default: m.FixtureResearchPage })),
@@ -32,6 +33,9 @@ const GlossaryPage = lazy(() => import("./pages/glossary-page").then((m) => ({ d
 function RootLayout() {
 	return (
 		<ErrorBoundary fallback={<p role="alert">Something went wrong. Reload the page to retry.</p>}>
+			<Suspense fallback={null}>
+				<OpsSentinelSync />
+			</Suspense>
 			<Suspense fallback={<div className="p-6 text-sm text-muted-foreground">页面加载中…</div>}>
 				<Outlet />
 			</Suspense>

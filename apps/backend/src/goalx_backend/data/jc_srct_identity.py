@@ -85,8 +85,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any, cast
@@ -101,7 +102,7 @@ from goalx_backend.data.leagues import RAW_LABEL_TO_SCOPE
 # 站内中文名规范化（剥「(中)」场地标记 + 受控别名）的属主是 srct_identity；
 # 本模块只读复用，不另立一份（两处口径分叉=身份判定的隐性裂缝）
 from goalx_backend.data.srct_identity import ZH_NAME_MARKER_SUFFIX, canonical_zh_name
-from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.db import atomic, table_exists, utc_now_iso
 
 DuckCon = duckdb.DuckDBPyConnection
 
@@ -2401,6 +2402,99 @@ MATERIALIZED_ADJUDICATION_KINDS: tuple[str, ...] = (
 )
 
 
+ORIENTATION_CONTRADICTION_MSG = "行自身名字与非对称比分均否认换向，禁止施加矛盾方向裁决"
+
+
+class OrientationContradictionError(ValueError):
+    """Raised when catalog_orientation=confirm contradicts row evidence."""
+
+
+_SCORE_PAIR_RE = re.compile(r"^\s*(\d+)\s*[:\-]\s*(\d+)")
+
+
+def _parse_score_pair(raw: object) -> tuple[int, int] | None:
+    if not isinstance(raw, str):
+        return None
+    match = _SCORE_PAIR_RE.match(raw)
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _safe_meta_dict(raw: object) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        loaded: object = json.loads(raw)
+    except ValueError:
+        return {}
+    return dict(loaded) if isinstance(loaded, dict) else {}
+
+
+def _check_orientation_contradiction_row(
+    row: sqlite3.Row,
+    *,
+    score_override: str | None = None,
+    pool_order: str | None = None,
+) -> tuple[bool, str | None]:
+    if str(row["status"]) != STATUS_LINKED:
+        return False, None
+    meta = _safe_meta_dict(row["meta"])
+    if bool(meta.get("orientation_conflict")):
+        return True, ORIENTATION_CONTRADICTION_MSG
+    effective_pool_order = (
+        pool_order if pool_order is not None else meta.get("pool_order")
+    )
+    if (
+        meta.get("orientation_swap")
+        or meta.get("orientation_unknown")
+        or meta.get("score_reversed")
+        or effective_pool_order == "reversed"
+    ):
+        return False, None
+    if str(row["score_check"] or "") == "ok":
+        score_raw = (
+            score_override
+            or meta.get("jc_score")
+            or meta.get("score")
+            or meta.get("srct_score")
+        )
+        pair = _parse_score_pair(score_raw)
+        if pair is not None and pair[0] != pair[1]:
+            return True, ORIENTATION_CONTRADICTION_MSG
+    return False, None
+
+
+def _validate_adjudication_inputs(
+    *,
+    subject: str,
+    kind: str,
+    decision: str,
+    reason: str,
+    evidence_ref: str,
+    decided_by: str,
+) -> tuple[str, str, str, str]:
+    clean_subject = subject.strip()
+    clean_reason = reason.strip()
+    clean_ref = evidence_ref.strip()
+    clean_by = decided_by.strip()
+    if not clean_subject:
+        raise ValueError("裁决对象 subject 不能为空")
+    if kind not in ADJUDICATION_KINDS:
+        raise ValueError(f"非法裁决类型 kind: {kind}")
+    if decision not in ADJUDICATION_DECISIONS:
+        raise ValueError(f"非法裁决结论 decision: {decision}")
+    if not clean_reason:
+        raise ValueError("裁决理由 reason 不能为空")
+    if not clean_ref:
+        raise ValueError("证据出处 evidence_ref 不能为空")
+    if not clean_by:
+        raise ValueError("裁决人 decided_by 不能为空")
+    return clean_subject, clean_reason, clean_ref, clean_by
+
+
 def record_adjudication(  # noqa: PLR0913
     rconn: sqlite3.Connection,
     *,
@@ -2413,6 +2507,8 @@ def record_adjudication(  # noqa: PLR0913
     sid: str | None = None,
     supersedes: int | None = None,
     decided_at: str | None = None,
+    score_override: str | None = None,
+    pool_order: str | None = None,
 ) -> int:
     """
     落一条人工裁决（append-only；修订=新行 supersedes 旧行）。
@@ -2423,52 +2519,247 @@ def record_adjudication(  # noqa: PLR0913
     dual_claim 的 confirm）只记账。spec §一
     「允许对错误人工裁决追加可追溯的修订」——旧行永不改删。
     """
-    if supersedes is not None:
-        # 批 5 correctness F3：修订链良构——被修订行须同 subject 同 kind
-        # （跨族/跨对象取代会无声摘除生效覆写且队列不复列）
-        target = rconn.execute(
-            "SELECT subject, kind FROM jc_identity_adjudications WHERE id = ?",
-            (supersedes,),
-        ).fetchone()
-        if target is None:
-            raise ValueError(f"supersedes 指向不存在的裁决行: {supersedes}")
-        if str(target["subject"]) != subject or str(target["kind"]) != kind:
-            target_desc = f"{target['subject']}/{target['kind']}"
-            raise ValueError(
-                f"修订链须同 subject 同 kind（目标 {target_desc} ≠ {subject}/{kind}）"
-            )
-    if kind == KIND_CATALOG_ORIENTATION and decision == "confirm":
-        # subject 录错会把一条正确的行判成换向（对称比分/无比分时没有任何信号）：
-        # 对象须是身份面里已链的官方 ID
-        linked = rconn.execute(
-            "SELECT 1 FROM jc_srct_catalog WHERE jc_match_id = ? AND status = ?",
-            (subject, STATUS_LINKED),
-        ).fetchone()
-        if linked is None:
-            raise ValueError(f"方向裁决的对象须是身份面里已链的官方 ID: {subject}")
-    cur = rconn.execute(
-        """
-        INSERT INTO jc_identity_adjudications
-            (subject, kind, decision, sid, reason, evidence_ref, decided_by,
-             decided_at, supersedes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            subject,
-            kind,
-            decision,
-            sid,
-            reason,
-            evidence_ref,
-            decided_by,
-            decided_at or utc_now_iso(),
-            supersedes,
-        ),
+    subject, reason, evidence_ref, decided_by = _validate_adjudication_inputs(
+        subject=subject,
+        kind=kind,
+        decision=decision,
+        reason=reason,
+        evidence_ref=evidence_ref,
+        decided_by=decided_by,
     )
-    rconn.commit()
+    with atomic(rconn):
+        if supersedes is not None:
+            # 批 5 correctness F3：修订链良构——被修订行须同 subject 同 kind
+            # （跨族/跨对象取代会无声摘除生效覆写且队列不复列）
+            target = rconn.execute(
+                "SELECT subject, kind FROM jc_identity_adjudications WHERE id = ?",
+                (supersedes,),
+            ).fetchone()
+            if target is None:
+                raise ValueError(f"supersedes 指向不存在的裁决行: {supersedes}")
+            if str(target["subject"]) != subject or str(target["kind"]) != kind:
+                target_desc = f"{target['subject']}/{target['kind']}"
+                raise ValueError(
+                    f"修订链须同 subject 同 kind"
+                    f"（目标 {target_desc} ≠ {subject}/{kind}）"
+                )
+        if kind == KIND_CATALOG_ORIENTATION and decision == "confirm":
+            # subject 录错会把一条正确的行判成换向（对称比分/无比分时没有任何信号）：
+            # 对象须是身份面里已链的官方 ID，且不能与行自身证据矛盾（ADR-0012 / U6）
+            linked = rconn.execute(
+                "SELECT status, score_check, meta FROM jc_srct_catalog "
+                "WHERE jc_match_id = ?",
+                (subject,),
+            ).fetchone()
+            if linked is None or str(linked["status"]) != STATUS_LINKED:
+                raise ValueError(f"方向裁决的对象须是身份面里已链的官方 ID: {subject}")
+            blocked, block_reason = _check_orientation_contradiction_row(
+                linked,
+                score_override=score_override,
+                pool_order=pool_order,
+            )
+            if blocked:
+                raise OrientationContradictionError(
+                    block_reason or ORIENTATION_CONTRADICTION_MSG
+                )
+        cur = rconn.execute(
+            """
+            INSERT INTO jc_identity_adjudications
+                (subject, kind, decision, sid, reason, evidence_ref, decided_by,
+                 decided_at, supersedes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                subject,
+                kind,
+                decision,
+                sid.strip() if isinstance(sid, str) and sid.strip() else None,
+                reason,
+                evidence_ref,
+                decided_by,
+                decided_at or utc_now_iso(),
+                supersedes,
+            ),
+        )
     if not cur.lastrowid:
         raise RuntimeError("jc_identity_adjudications INSERT 未产生 rowid")
     return int(cur.lastrowid)
+
+
+def _active_rulings_for_subject(
+    active_by_kind: Mapping[str, Mapping[str, sqlite3.Row]], subject: str
+) -> dict[str, dict[str, Any]]:
+    rulings: dict[str, dict[str, Any]] = {}
+    for kind, subjects in active_by_kind.items():
+        ruling = subjects.get(subject)
+        if ruling is not None:
+            rulings[kind] = {
+                "id": int(ruling["id"]),
+                "decision": str(ruling["decision"]),
+                "reason": str(ruling["reason"]),
+                "decided_by": str(ruling["decided_by"]),
+                "decided_at": str(ruling["decided_at"]),
+            }
+    return rulings
+
+
+def _resolved_pool_order(
+    row: sqlite3.Row,
+    meta: Mapping[str, Any],
+    pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None,
+    pool_order_resolver: Callable[[str, str, Sequence[tuple[str, str]]], str] | None,
+) -> str | None:
+    subject = str(row["jc_match_id"])
+    if pool_orders and pool_order_resolver is not None:
+        pairs = pool_orders.get(subject, ())
+        if pairs:
+            verdict = pool_order_resolver(
+                str(row["home_jc"] or ""), str(row["away_jc"] or ""), pairs
+            )
+            if verdict != "absent":
+                return verdict
+    raw = meta.get("pool_order")
+    return str(raw) if raw is not None else None
+
+
+def _is_reviewable_catalog_row(
+    row: sqlite3.Row, meta: Mapping[str, Any], pool_order: str | None
+) -> bool:
+    status = str(row["status"])
+    if status in (STATUS_AMBIGUOUS, STATUS_MISS):
+        return True
+    if row["strict"] == 0:
+        return True
+    if str(row["score_check"] or "") == "mismatch":
+        return True
+    if pool_order == "reversed":
+        return True
+    return bool(
+        meta.get("score_reversed")
+        or meta.get("orientation_conflict")
+        or meta.get("orientation_swap")
+    )
+
+
+def list_adjudication_queue(
+    rconn: sqlite3.Connection,
+    *,
+    limit: int = 100,
+    pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    official_scores: Mapping[str, str] | None = None,
+    pool_order_resolver: Callable[[str, str, Sequence[tuple[str, str]]], str]
+    | None = None,
+) -> tuple[list[dict[str, Any]], bool, int, int]:
+    """Return (items, catalog_present, catalog_total_rows, total_unruled)."""
+    if not table_exists(rconn, "jc_srct_catalog"):
+        return [], False, 0, 0
+    catalog_total_rows = int(
+        rconn.execute("SELECT COUNT(*) FROM jc_srct_catalog").fetchone()[0]
+    )
+    active_by_kind: dict[str, dict[str, sqlite3.Row]] = {}
+    if table_exists(rconn, "jc_identity_adjudications"):
+        active_by_kind = load_active_adjudications_by_kind(rconn)
+    rows = rconn.execute(
+        """
+        SELECT jc_match_id, sid, league_jc, league_srct, season,
+               home_jc, away_jc, home_srct, away_srct,
+               last_change_date, kickoff_date, status, cause,
+               score_check, strict, meta
+        FROM jc_srct_catalog
+        ORDER BY last_change_date DESC, jc_match_id DESC
+        """
+    ).fetchall()
+    items: list[dict[str, Any]] = []
+    total_unruled = 0
+    for row in rows:
+        subject = str(row["jc_match_id"])
+        meta = _safe_meta_dict(row["meta"])
+        pool_order = _resolved_pool_order(row, meta, pool_orders, pool_order_resolver)
+        if not _is_reviewable_catalog_row(row, meta, pool_order):
+            continue
+        active_rulings = _active_rulings_for_subject(active_by_kind, subject)
+        if not active_rulings:
+            total_unruled += 1
+        if len(items) >= limit:
+            continue
+        score_override = official_scores.get(subject) if official_scores else None
+        blocked, block_reason = _check_orientation_contradiction_row(
+            row, score_override=score_override, pool_order=pool_order
+        )
+        jc_score = score_override or meta.get("jc_score") or meta.get("score")
+        srct_score = meta.get("srct_score")
+        items.append(
+            {
+                "jc_match_id": subject,
+                "sid": str(row["sid"]) if row["sid"] is not None else None,
+                "league_jc": str(row["league_jc"]),
+                "league_srct": str(row["league_srct"]),
+                "season": str(row["season"]),
+                "home_jc": str(row["home_jc"]),
+                "away_jc": str(row["away_jc"]),
+                "home_srct": str(row["home_srct"])
+                if row["home_srct"] is not None
+                else None,
+                "away_srct": str(row["away_srct"])
+                if row["away_srct"] is not None
+                else None,
+                "last_change_date": str(row["last_change_date"]),
+                "kickoff_date": str(row["kickoff_date"])
+                if row["kickoff_date"] is not None
+                else None,
+                "status": str(row["status"]),
+                "cause": str(row["cause"]) if row["cause"] is not None else None,
+                "score_check": str(row["score_check"])
+                if row["score_check"] is not None
+                else None,
+                "strict": bool(row["strict"]) if row["strict"] is not None else None,
+                "pool_order": pool_order,
+                "score_reversed": bool(meta.get("score_reversed")),
+                "orientation_swap": bool(meta.get("orientation_swap")),
+                "orientation_conflict": bool(meta.get("orientation_conflict")),
+                "jc_score": str(jc_score) if jc_score is not None else None,
+                "srct_score": str(srct_score) if srct_score is not None else None,
+                "orientation_confirm_blocked": blocked,
+                "orientation_block_reason": block_reason,
+                "active_rulings": active_rulings,
+            }
+        )
+    return items, True, catalog_total_rows, total_unruled
+
+
+def list_adjudication_history(
+    rconn: sqlite3.Connection, *, limit: int = 100
+) -> list[dict[str, Any]]:
+    """Return newest append-only adjudication records (never mutates/deletes)."""
+    if not table_exists(rconn, "jc_identity_adjudications"):
+        return []
+    rows = rconn.execute(
+        """
+        SELECT id, subject, kind, decision, sid, reason, evidence_ref,
+               decided_by, decided_at, supersedes
+        FROM jc_identity_adjudications
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [
+        {
+            "id": int(row["id"]),
+            "subject": str(row["subject"]),
+            "kind": str(row["kind"]),
+            "decision": str(row["decision"]),
+            "sid": str(row["sid"]) if row["sid"] is not None else None,
+            "reason": str(row["reason"]),
+            "evidence_ref": str(row["evidence_ref"]),
+            "decided_by": str(row["decided_by"]),
+            "decided_at": str(row["decided_at"]),
+            "supersedes": int(row["supersedes"])
+            if row["supersedes"] is not None
+            else None,
+        }
+        for row in rows
+    ]
 
 
 def _active_adjudication_rows(

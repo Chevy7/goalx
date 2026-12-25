@@ -1,0 +1,600 @@
+"""
+Read-only ops sentinel & adjudication orchestration service (Ticket 10, D-1 / U6).
+
+Aggregates:
+- BuildPublication latest runs, APScheduler watermarks, Bronze/Raw quarantine counts,
+  disk headroom, active ops alert findings, and recent alert deliveries.
+- Per-competition anchor coverage over the upcoming/recent 3-day fixture window
+  using exact canonical source tags (`sporttery`, `srct:1x2:177`, `srct:ah:47`,
+  `propline:*`) and linked `srct` `source_match_links`.
+- 14-day identity daily ledger grid + 7-day closure window progress.
+- Real `pool_matches` order & official `draw_results` score wiring for adjudication
+  queue & orientation contradiction guard.
+- Dual-channel test alert dispatch (external I/O strictly outside SQLite write tx).
+
+Missing or empty surfaces report explicit ``degraded`` status (`空≠无`, D-1).
+"""
+
+from __future__ import annotations
+
+import shutil
+import sqlite3
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from goalx_backend.config import Settings
+from goalx_backend.data import (
+    identity_ledger,
+    identity_repair,
+    jc_srct_identity,
+    ops_alerts,
+    pool,
+)
+from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.publications import latest_publications
+from goalx_backend.db import table_exists, utc_now_iso
+
+
+def _as_int(value: object, default: int = 0) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def _probe_disk(corpus_root: Path, threshold_gib: float) -> dict[str, Any]:
+    probe = corpus_root
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        usage = shutil.disk_usage(probe)
+    except OSError:
+        return {
+            "path": str(probe),
+            "free_gib": None,
+            "total_gib": None,
+            "threshold_gib": threshold_gib,
+            "status": "degraded",
+        }
+    free_gib = round(usage.free / float(1024**3), 2)
+    total_gib = round(usage.total / float(1024**3), 2)
+    return {
+        "path": str(probe),
+        "free_gib": free_gib,
+        "total_gib": total_gib,
+        "threshold_gib": threshold_gib,
+        "status": "low" if free_gib < threshold_gib else "ok",
+    }
+
+
+def _recent_alert_events(
+    conn: sqlite3.Connection, *, limit: int = 20
+) -> list[dict[str, Any]]:
+    if not table_exists(conn, "ops_alert_events"):
+        return []
+    rows = conn.execute(
+        """
+        SELECT id, fingerprint, kind, severity, title, body,
+               macos_delivery, email_delivery, created_at
+        FROM ops_alert_events
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [
+        {
+            "id": int(row["id"]),
+            "fingerprint": str(row["fingerprint"]),
+            "kind": str(row["kind"]),
+            "severity": str(row["severity"]),
+            "title": str(row["title"]),
+            "body": str(row["body"]),
+            "macos_delivery": str(row["macos_delivery"]),
+            "email_delivery": str(row["email_delivery"]),
+            "created_at": str(row["created_at"]),
+        }
+        for row in rows
+    ]
+
+
+def _quarantine_summary(store: CorpusStore) -> tuple[dict[str, Any], bool]:
+    records = store.quarantine_records_if_present(limit=20)
+    counts = store.quarantine_counts_if_present()
+    if records is None or counts is None:
+        return (
+            {
+                "status": "degraded",
+                "total": None,
+                "bronze_count": None,
+                "raw_count": None,
+                "recent": [],
+            },
+            False,
+        )
+    return (
+        {
+            "status": "ok",
+            "total": counts["total"],
+            "bronze_count": counts["bronze"],
+            "raw_count": counts["raw"],
+            "recent": [
+                {
+                    "id": _as_int(row.get("id")),
+                    "layer": str(row.get("layer") or ""),
+                    "provider": str(row.get("provider") or ""),
+                    "dataset": str(row.get("dataset") or ""),
+                    "artifact_key": str(row.get("artifact_key") or ""),
+                    "reason": str(row.get("reason") or ""),
+                    "intact_rows": _as_int(row.get("intact_rows")),
+                    "replayed_rows": _as_int(row.get("replayed_rows")),
+                    "quarantined_at": str(row.get("quarantined_at") or ""),
+                }
+                for row in records
+            ],
+        },
+        True,
+    )
+
+
+def pool_orders_if_present(conn: sqlite3.Connection) -> pool.PoolOrders:
+    """Return official pool match orders when `pool_matches` exists."""
+    if not table_exists(conn, "pool_matches"):
+        return {}
+    return pool.pool_match_orders(conn)
+
+
+def official_scores_by_jc_id(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return official non-void scores keyed by Jingcai `source_match_id`."""
+    if not (table_exists(conn, "match_codes") and table_exists(conn, "draw_results")):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT m.source_match_id, d.home_goals, d.away_goals
+        FROM match_codes m
+        JOIN draw_results d ON d.fixture_id = m.fixture_id
+        WHERE m.kind = 'jingcai'
+          AND m.source_match_id IS NOT NULL
+          AND d.void = 0
+        """
+    ).fetchall()
+    return {
+        str(
+            row["source_match_id"]
+        ): f"{int(row['home_goals'])}:{int(row['away_goals'])}"
+        for row in rows
+    }
+
+
+def resolve_pool_order_for_subject(
+    conn: sqlite3.Connection, rconn: sqlite3.Connection, subject: str
+) -> str | None:
+    """Resolve official pool roster order for one linked catalog row."""
+    orders = pool_orders_if_present(conn)
+    pairs = orders.get(subject, ())
+    if not pairs or not table_exists(rconn, "jc_srct_catalog"):
+        return None
+    row = rconn.execute(
+        "SELECT home_jc, away_jc FROM jc_srct_catalog WHERE jc_match_id = ?",
+        (subject,),
+    ).fetchone()
+    if row is None:
+        return None
+    verdict = identity_repair.pool_order_verdict(
+        str(row["home_jc"] or ""), str(row["away_jc"] or ""), pairs
+    )
+    return None if verdict == "absent" else verdict
+
+
+def adjudication_queue_snapshot(
+    conn: sqlite3.Connection, rconn: sqlite3.Connection, *, limit: int = 100
+) -> dict[str, Any]:
+    """Build /api/v1/ops/adjudications payload backed by real pool orders & scores."""
+    pool_orders = pool_orders_if_present(conn)
+    official_scores = official_scores_by_jc_id(conn)
+    items, catalog_present, _total_rows, _total_unruled = (
+        jc_srct_identity.list_adjudication_queue(
+            rconn,
+            limit=limit,
+            pool_orders=pool_orders,
+            official_scores=official_scores,
+            pool_order_resolver=identity_repair.pool_order_verdict,
+        )
+    )
+    history = jc_srct_identity.list_adjudication_history(rconn, limit=limit)
+    return {
+        "status": "ok" if catalog_present else "degraded",
+        "degraded_reason": None if catalog_present else "jc_srct_catalog_missing",
+        "items": items,
+        "history": history,
+    }
+
+
+def _format_headline(
+    overall_status: str,
+    *,
+    failed_pubs: int,
+    critical_findings: int,
+    degraded_count: int,
+    pending_adjudications: int | None,
+) -> str:
+    pending_suffix = (
+        f" · 待裁 {pending_adjudications}"
+        if pending_adjudications is not None and pending_adjudications > 0
+        else ""
+    )
+    if overall_status == "alert":
+        parts: list[str] = []
+        if failed_pubs > 0:
+            parts.append(f"{failed_pubs} 项失败")
+        if critical_findings > 0:
+            parts.append(f"{critical_findings} 项告警")
+        detail = " / ".join(parts) if parts else "异常"
+        return f"哨兵告警: {detail}{pending_suffix}"
+    if overall_status == "degraded":
+        return f"哨兵降级 · {degraded_count} 项待查{pending_suffix}"
+    return f"哨兵正常{pending_suffix}"
+
+
+def _read_publications(
+    conn: sqlite3.Connection, degraded_reasons: list[str]
+) -> list[dict[str, Any]]:
+    if not table_exists(conn, "build_publications"):
+        degraded_reasons.append("build_publications_table_missing")
+        return []
+    pub_map = latest_publications(conn)
+    if not pub_map:
+        degraded_reasons.append("build_publications_empty")
+        return []
+    return [
+        {
+            "dataset": name,
+            "status": str(entry["status"]),
+            "ran_at": str(entry["ran_at"]),
+            "note": str(entry["note"]),
+            "inputs": entry["inputs"],
+            "backlog": entry["backlog"],
+        }
+        for name, entry in pub_map.items()
+    ]
+
+
+def _read_watermarks(
+    store: CorpusStore, degraded_reasons: list[str]
+) -> list[dict[str, Any]]:
+    watermarks_raw = store.dataset_watermarks_if_present()
+    if watermarks_raw is None:
+        degraded_reasons.append("dataset_watermarks_unavailable")
+        return []
+    if not watermarks_raw:
+        degraded_reasons.append("dataset_watermarks_empty")
+        return []
+    return [
+        {
+            "job_key": str(row.get("job_key") or ""),
+            "last_started_at": (
+                str(row["last_started_at"]) if row.get("last_started_at") else None
+            ),
+            "last_succeeded_at": (
+                str(row["last_succeeded_at"]) if row.get("last_succeeded_at") else None
+            ),
+            "last_status": str(row.get("last_status") or "never"),
+            "last_error": str(row["last_error"]) if row.get("last_error") else None,
+            "missed_runs": _as_int(row.get("missed_runs")),
+            "updated_at": str(row.get("updated_at") or ""),
+        }
+        for row in watermarks_raw
+    ]
+
+
+def ops_sentinel_snapshot(
+    conn: sqlite3.Connection,
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Assemble full read-only /ops sentinel snapshot with explicit degradation."""
+    current = now or datetime.now(UTC)
+    degraded_reasons: list[str] = []
+
+    publications = _read_publications(conn, degraded_reasons)
+    watermarks = _read_watermarks(store, degraded_reasons)
+
+    quarantine, quarantine_ok = _quarantine_summary(store)
+    if not quarantine_ok:
+        degraded_reasons.append("quarantine_ledger_unavailable")
+
+    night_summaries = store.night_summaries_if_present(limit=1)
+    if not night_summaries:
+        degraded_reasons.append("night_summary_unavailable")
+
+    disk = _probe_disk(store.root, settings.alert_min_free_disk_gib)
+    if disk["status"] == "degraded":
+        degraded_reasons.append("disk_usage_unavailable")
+
+    findings_raw = ops_alerts.evaluate_health(conn, store, settings, now=current)
+    findings = [
+        {
+            "fingerprint": f.fingerprint,
+            "severity": f.severity,
+            "title": f.title,
+            "body": f.body,
+        }
+        for f in findings_raw
+    ]
+
+    pool_orders = pool_orders_if_present(conn)
+    official_scores = official_scores_by_jc_id(conn)
+    _queue_items, catalog_present, catalog_total_rows, total_unruled = (
+        jc_srct_identity.list_adjudication_queue(
+            rconn,
+            limit=0,
+            pool_orders=pool_orders,
+            official_scores=official_scores,
+            pool_order_resolver=identity_repair.pool_order_verdict,
+        )
+    )
+    if catalog_present:
+        pending_adjudications: int | None = total_unruled
+        if catalog_total_rows == 0:
+            degraded_reasons.append("jc_srct_catalog_empty")
+    else:
+        pending_adjudications = None
+        degraded_reasons.append("jc_srct_catalog_missing")
+
+    failed_pubs = sum(1 for pub in publications if pub["status"] == "failed")
+    critical_findings = sum(1 for f in findings if f["severity"] == "critical")
+    warning_findings = sum(1 for f in findings if f["severity"] == "warning")
+
+    if critical_findings > 0 or failed_pubs > 0:
+        overall_status = "alert"
+    elif warning_findings > 0 or degraded_reasons:
+        overall_status = "degraded"
+    else:
+        overall_status = "healthy"
+
+    headline = _format_headline(
+        overall_status,
+        failed_pubs=failed_pubs,
+        critical_findings=critical_findings,
+        degraded_count=max(len(degraded_reasons), warning_findings),
+        pending_adjudications=pending_adjudications,
+    )
+
+    return {
+        "checked_at": current.isoformat(timespec="seconds") if now else utc_now_iso(),
+        "overall_status": overall_status,
+        "headline": headline,
+        "degraded_reasons": degraded_reasons,
+        "pending_adjudications": pending_adjudications,
+        "findings": findings,
+        "publications": publications,
+        "watermarks": watermarks,
+        "quarantine": quarantine,
+        "disk": disk,
+        "channels": {
+            "macos_enabled": bool(settings.alert_macos_enabled),
+            "smtp_configured": bool(
+                settings.alert_smtp_host and settings.alert_smtp_to
+            ),
+        },
+        "recent_alerts": _recent_alert_events(conn, limit=20),
+    }
+
+
+def _pct(numerator: int, denominator: int) -> float:
+    return round((numerator / denominator) * 100.0, 1) if denominator > 0 else 0.0
+
+
+def _window_anchor_sources(
+    conn: sqlite3.Connection, start_iso: str, end_iso: str
+) -> tuple[dict[int, set[str]], set[int]]:
+    sources_by_fixture: dict[int, set[str]] = defaultdict(set)
+    if table_exists(conn, "odds_snapshots"):
+        snap_rows = conn.execute(
+            """
+            SELECT DISTINCT o.fixture_id, o.source
+            FROM odds_snapshots o
+            JOIN fixtures f ON f.id = o.fixture_id
+            WHERE f.kickoff_utc >= ? AND f.kickoff_utc <= ?
+            """,
+            (start_iso, end_iso),
+        ).fetchall()
+        for row in snap_rows:
+            sources_by_fixture[int(row["fixture_id"])].add(str(row["source"]).lower())
+
+    linked_sids: set[int] = set()
+    if table_exists(conn, "source_match_links"):
+        link_rows = conn.execute(
+            """
+            SELECT DISTINCT l.fixture_id
+            FROM source_match_links l
+            JOIN fixtures f ON f.id = l.fixture_id
+            WHERE l.source = 'srct'
+              AND l.status = 'linked'
+              AND f.kickoff_utc >= ? AND f.kickoff_utc <= ?
+            """,
+            (start_iso, end_iso),
+        ).fetchall()
+        linked_sids = {int(row["fixture_id"]) for row in link_rows}
+    return sources_by_fixture, linked_sids
+
+
+def anchor_coverage_matrix(
+    conn: sqlite3.Connection,
+    *,
+    weekly_axes: list[dict[str, Any]],
+    now: datetime | None = None,
+    days: int = 3,
+) -> dict[str, Any]:
+    """Build per-competition sharp anchor coverage over recent/upcoming window."""
+    current = now or datetime.now(UTC)
+    checked_at = current.isoformat(timespec="seconds") if now else utc_now_iso()
+    if not (table_exists(conn, "fixtures") and table_exists(conn, "competitions")):
+        return {
+            "status": "degraded",
+            "degraded_reason": "fixtures_table_missing",
+            "checked_at": checked_at,
+            "weekly_axes": weekly_axes,
+            "competitions": [],
+        }
+
+    start_iso = (current - timedelta(days=1)).isoformat(timespec="seconds")
+    end_iso = (current + timedelta(days=days)).isoformat(timespec="seconds")
+    fixtures = conn.execute(
+        """
+        SELECT f.id, c.name AS competition
+        FROM fixtures f
+        JOIN competitions c ON c.id = f.competition_id
+        WHERE f.kickoff_utc >= ? AND f.kickoff_utc <= ?
+        """,
+        (start_iso, end_iso),
+    ).fetchall()
+    if not fixtures:
+        return {
+            "status": "degraded",
+            "degraded_reason": "no_fixtures_in_window",
+            "checked_at": checked_at,
+            "weekly_axes": weekly_axes,
+            "competitions": [],
+        }
+
+    sources_by_fixture, linked_sids = _window_anchor_sources(conn, start_iso, end_iso)
+
+    grouped: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"n": 0, "cid177": 0, "cid47": 0, "propline": 0, "jc": 0}
+    )
+    for row in fixtures:
+        fid = int(row["id"])
+        comp = str(row["competition"] or "未知")
+        bucket = grouped[comp]
+        bucket["n"] += 1
+        srcs = sources_by_fixture.get(fid, set())
+        if fid in linked_sids or "srct:1x2:177" in srcs:
+            bucket["cid177"] += 1
+        if "srct:ah:47" in srcs:
+            bucket["cid47"] += 1
+        if "propline:pinnacle" in srcs or any(s.startswith("propline:") for s in srcs):
+            bucket["propline"] += 1
+        if "sporttery" in srcs:
+            bucket["jc"] += 1
+
+    competitions = [
+        {
+            "competition": comp,
+            "fixtures_n": counts["n"],
+            "cid177_pct": _pct(counts["cid177"], counts["n"]),
+            "cid47_pct": _pct(counts["cid47"], counts["n"]),
+            "propline_pct": _pct(counts["propline"], counts["n"]),
+            "jc_pct": _pct(counts["jc"], counts["n"]),
+        }
+        for comp, counts in sorted(grouped.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
+    ]
+    return {
+        "status": "ok",
+        "degraded_reason": None,
+        "checked_at": checked_at,
+        "weekly_axes": weekly_axes,
+        "competitions": competitions,
+    }
+
+
+def identity_ledger_window(
+    store: CorpusStore, *, now: datetime | None = None, days: int = 14
+) -> dict[str, Any]:
+    """Read 14-day identity daily ledger grid and 7-day closure window."""
+    current = now or datetime.now(UTC)
+    through_day = identity_ledger.previous_day(current)
+    closure = identity_ledger.closure_window(store.root, through_day)
+    anchor_date = datetime.fromisoformat(through_day).date()
+    ledger_days: list[dict[str, Any]] = []
+    present_count = 0
+    for offset in range(days - 1, -1, -1):
+        day_str = (anchor_date - timedelta(days=offset)).isoformat()
+        evidence = identity_ledger.read_ledger(store.root, day_str)
+        if evidence is None:
+            ledger_days.append(
+                {
+                    "day": day_str,
+                    "present": False,
+                    "green": False,
+                    "problems": ["ledger_missing"],
+                    "gates": {},
+                }
+            )
+            continue
+        present_count += 1
+        problems = identity_ledger.ledger_problems(evidence)
+        raw_gates = evidence.get("gates")
+        gates: dict[str, int | None] = {}
+        if isinstance(raw_gates, dict):
+            for key in identity_ledger.REQUIRED_GATES:
+                val = raw_gates.get(key)
+                gates[key] = (
+                    int(val)
+                    if isinstance(val, int) and not isinstance(val, bool)
+                    else None
+                )
+        ledger_days.append(
+            {
+                "day": day_str,
+                "present": True,
+                "green": len(problems) == 0,
+                "problems": problems,
+                "gates": gates,
+            }
+        )
+
+    return {
+        "status": "degraded" if present_count == 0 else "ok",
+        "degraded_reason": "identity_ledgers_missing" if present_count == 0 else None,
+        "through_day": through_day,
+        "consecutive_green": int(closure["consecutive_green"]),
+        "target_days": identity_ledger.CLOSURE_DAYS,
+        "weekend_covered": bool(closure["weekend_covered"]),
+        "closure_ready": bool(closure["closure_ready"]),
+        "recompute_consistent": (
+            bool(closure["recompute"]["consistent"])
+            if closure["recompute"] is not None
+            else None
+        ),
+        "cutover_status": str(closure["cutover_recompute"]["status"]),
+        "days": ledger_days,
+    }
+
+
+def dispatch_test_alert(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Send (or dry-run) a dual-channel ops self-test alert outside DB write tx."""
+    if dry_run:
+        smtp_configured = bool(settings.alert_smtp_host and settings.alert_smtp_to)
+        return {
+            "fingerprint": "ops_self_test",
+            "dry_run": True,
+            "macos_delivery": (
+                "dry_run" if settings.alert_macos_enabled else "skipped_disabled"
+            ),
+            "email_delivery": "dry_run" if smtp_configured else "skipped_unconfigured",
+            "recorded_at": utc_now_iso(),
+        }
+    event = ops_alerts.emit_alert(
+        settings,
+        fingerprint="ops_self_test",
+        title="GoalX 哨兵告警连通性自检",
+        body="Web 哨兵台触发的双通道自检通知。",
+        severity="info",
+        conn=conn,
+        detail={"trigger": "web_ops"},
+    )
+    return {
+        "fingerprint": event.fingerprint,
+        "dry_run": False,
+        "macos_delivery": event.macos_delivery,
+        "email_delivery": event.email_delivery,
+        "recorded_at": utc_now_iso(),
+    }

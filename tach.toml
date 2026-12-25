@@ -20,7 +20,7 @@ require_ignore_directive_reasons = "error"
 
 [[modules]]
 path = "goalx_backend.api"
-depends_on = ["goalx_backend.modelling", "goalx_backend.llm", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.tasks", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.evaluation", "goalx_backend.data.mapping", "goalx_backend.data.corpus_store", "goalx_backend.betting", "goalx_backend.data.quote_evidence", "goalx_backend.data.pool", "goalx_backend.models", "goalx_backend.data.corpus_duckdb", "goalx_backend.markets", "goalx_backend.config", "goalx_backend.data.ingest", "goalx_backend.data.today"]
+depends_on = ["goalx_backend.modelling", "goalx_backend.llm", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.tasks", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.evaluation", "goalx_backend.data.mapping", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_sentinel", "goalx_backend.betting", "goalx_backend.data.quote_evidence", "goalx_backend.data.pool", "goalx_backend.models", "goalx_backend.data.corpus_duckdb", "goalx_backend.markets", "goalx_backend.config", "goalx_backend.data.ingest", "goalx_backend.data.today"]
 
 [[modules]]
 path = "goalx_backend.betting"
@@ -197,6 +197,10 @@ depends_on = []
 [[modules]]
 path = "goalx_backend.data.ops_alerts"
 depends_on = ["goalx_backend.data.corpus_store", "goalx_backend.db", "goalx_backend.config"]
+
+[[modules]]
+path = "goalx_backend.data.ops_sentinel"
+depends_on = ["goalx_backend.config", "goalx_backend.db", "goalx_backend.data.corpus_store", "goalx_backend.data.identity_ledger", "goalx_backend.data.identity_repair", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_alerts", "goalx_backend.data.pool", "goalx_backend.data.publications"]
 
 [[modules]]
 path = "goalx_backend.data.pedigree"

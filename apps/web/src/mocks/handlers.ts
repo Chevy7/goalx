@@ -1839,3 +1839,184 @@ handlers.push(
 		return new HttpResponse(sse, { headers: { "content-type": "text/event-stream" } });
 	}),
 );
+
+// --- Ticket 10: /api/v1/ops/* MSW handlers ---
+const opsHistoryState: Array<components["schemas"]["AdjudicationRecordView"]> = [];
+
+export function resetOpsMockState(): void {
+	opsHistoryState.length = 0;
+}
+
+handlers.push(
+	http.get("*/api/v1/ops/sentinel", () =>
+		HttpResponse.json({
+			checked_at: "2026-12-25T12:00:00+00:00",
+			overall_status: "degraded",
+			headline: "哨兵降级 · 1 项待查 · 待裁 2",
+			degraded_reasons: ["night_summary_unavailable"],
+			pending_adjudications: 2,
+			findings: [],
+			publications: [
+				{
+					dataset: "srct_silver_remat",
+					status: "built",
+					ran_at: "2026-12-25T08:15:00+00:00",
+					note: "ok",
+					inputs: { reads: 100, new: 4 },
+					backlog: {},
+				},
+			],
+			watermarks: [
+				{
+					job_key: "srct-remat",
+					last_started_at: "2026-12-25T08:14:00+00:00",
+					last_succeeded_at: "2026-12-25T08:15:00+00:00",
+					last_status: "ok",
+					last_error: null,
+					missed_runs: 0,
+					updated_at: "2026-12-25T08:15:00+00:00",
+				},
+			],
+			quarantine: { status: "ok", total: 1, bronze_count: 1, raw_count: 0, recent: [] },
+			disk: { path: "/tmp/corpus", free_gib: 82.4, total_gib: 256.0, threshold_gib: 25.0, status: "ok" },
+			channels: { macos_enabled: true, smtp_configured: false },
+			recent_alerts: [],
+		} satisfies components["schemas"]["OpsSentinelView"]),
+	),
+	http.get("*/api/v1/ops/anchors", () =>
+		HttpResponse.json({
+			status: "ok",
+			degraded_reason: null,
+			checked_at: "2026-12-25T12:00:00+00:00",
+			weekly_axes: [
+				{
+					axis: "coverage_anchor",
+					iso_year: 2026,
+					iso_week: 52,
+					status: "ok",
+					n_fixtures: 24,
+					metrics: { rate: 0.96 },
+					computed_at: "2026-12-25T08:50:00+00:00",
+				},
+			],
+			competitions: [
+				{
+					competition: "英超",
+					fixtures_n: 10,
+					cid177_pct: 100.0,
+					cid47_pct: 90.0,
+					propline_pct: 80.0,
+					jc_pct: 100.0,
+				},
+			],
+		} satisfies components["schemas"]["AnchorMatrixView"]),
+	),
+	http.get("*/api/v1/ops/identity/ledger", () =>
+		HttpResponse.json({
+			status: "ok",
+			degraded_reason: null,
+			through_day: "2026-12-24",
+			consecutive_green: 5,
+			target_days: 7,
+			weekend_covered: true,
+			closure_ready: false,
+			recompute_consistent: true,
+			cutover_status: "pending_recompute",
+			days: Array.from({ length: 14 }, (_, idx) => {
+				const day = `2026-12-${String(11 + idx).padStart(2, "0")}`;
+				return { day, present: idx >= 9, green: idx >= 9, problems: idx >= 9 ? [] : ["ledger_missing"], gates: {} };
+			}),
+		} satisfies components["schemas"]["IdentityLedgerWindowView"]),
+	),
+	http.get("*/api/v1/ops/adjudications", () =>
+		HttpResponse.json({
+			status: "ok",
+			degraded_reason: null,
+			items: [
+				{
+					jc_match_id: "109882",
+					sid: "500109",
+					league_jc: "欧冠",
+					league_srct: "欧冠",
+					season: "2026-2027",
+					home_jc: "拜仁",
+					away_jc: "阿森纳",
+					home_srct: "阿森纳",
+					away_srct: "拜仁",
+					last_change_date: "2026-12-25",
+					kickoff_date: "2026-12-25",
+					status: "linked",
+					cause: null,
+					score_check: "mismatch",
+					strict: false,
+					pool_order: "reversed",
+					score_reversed: true,
+					orientation_swap: false,
+					orientation_conflict: false,
+					jc_score: "0:2",
+					srct_score: "2:0",
+					orientation_confirm_blocked: false,
+					orientation_block_reason: null,
+					active_rulings: {},
+				},
+				{
+					jc_match_id: "200001",
+					sid: "500201",
+					league_jc: "英超",
+					league_srct: "英超",
+					season: "2026-2027",
+					home_jc: "阿森纳",
+					away_jc: "切尔西",
+					home_srct: "阿森纳",
+					away_srct: "切尔西",
+					last_change_date: "2026-12-25",
+					kickoff_date: "2026-12-25",
+					status: "linked",
+					cause: null,
+					score_check: "ok",
+					strict: true,
+					pool_order: null,
+					score_reversed: false,
+					orientation_swap: false,
+					orientation_conflict: false,
+					jc_score: "2:1",
+					srct_score: "2:1",
+					orientation_confirm_blocked: true,
+					orientation_block_reason: "行自身名字与非对称比分均否认换向，禁止施加矛盾方向裁决",
+					active_rulings: {},
+				},
+			],
+			history: [...opsHistoryState].reverse(),
+		} satisfies components["schemas"]["AdjudicationQueueView"]),
+	),
+	http.post("*/api/v1/ops/adjudications", async ({ request }) => {
+		const body = (await request.json()) as components["schemas"]["AdjudicationCreateRequest"];
+		if (body.subject === "200001" && body.kind === "catalog_orientation" && body.decision === "confirm") {
+			return HttpResponse.json({ detail: "行自身名字与非对称比分均否认换向，禁止施加矛盾方向裁决" }, { status: 409 });
+		}
+		const rec: components["schemas"]["AdjudicationRecordView"] = {
+			id: opsHistoryState.length + 1,
+			subject: body.subject,
+			kind: body.kind,
+			decision: body.decision,
+			sid: body.sid ?? null,
+			reason: body.reason,
+			evidence_ref: body.evidence_ref,
+			decided_by: body.decided_by ?? "operator",
+			decided_at: "2026-12-25T12:05:00+00:00",
+			supersedes: body.supersedes ?? null,
+		};
+		opsHistoryState.push(rec);
+		return HttpResponse.json(rec, { status: 201 });
+	}),
+	http.post("*/api/v1/ops/alerts/test", async ({ request }) => {
+		const body = (await request.json()) as { dry_run?: boolean };
+		return HttpResponse.json({
+			fingerprint: "ops_self_test",
+			dry_run: Boolean(body.dry_run),
+			macos_delivery: body.dry_run ? "dry_run" : "sent",
+			email_delivery: "skipped_unconfigured",
+			recorded_at: "2026-12-25T12:06:00+00:00",
+		} satisfies components["schemas"]["TestAlertResponse"]);
+	}),
+);

@@ -344,3 +344,38 @@ export function submitReviewVerdict(itemId: number, payload: VerdictInput): Prom
 export function submitBlindReview(payload: BlindReviewInput): Promise<Schemas["RecordedView"]> {
 	return unwrap(client.POST("/api/v1/blind-reviews", { body: payload }));
 }
+
+// --- Ticket 10: Ops Sentinel & append-only adjudication ---
+
+export type OpsSentinel = Schemas["OpsSentinelView"];
+export type AnchorMatrix = Schemas["AnchorMatrixView"];
+export type IdentityLedgerWindow = Schemas["IdentityLedgerWindowView"];
+export type AdjudicationQueue = Schemas["AdjudicationQueueView"];
+export type AdjudicationQueueItem = Schemas["AdjudicationQueueItemView"];
+export type AdjudicationRecord = Schemas["AdjudicationRecordView"];
+export type AdjudicationCreateInput = Schemas["AdjudicationCreateRequest"];
+export type TestAlertResult = Schemas["TestAlertResponse"];
+
+export function fetchOpsSentinel(): Promise<OpsSentinel> {
+	return unwrap(client.GET("/api/v1/ops/sentinel"));
+}
+
+export function fetchOpsAnchors(days = 3): Promise<AnchorMatrix> {
+	return unwrap(client.GET("/api/v1/ops/anchors", { params: { query: { days } } }));
+}
+
+export function fetchOpsIdentityLedger(days = 14): Promise<IdentityLedgerWindow> {
+	return unwrap(client.GET("/api/v1/ops/identity/ledger", { params: { query: { days } } }));
+}
+
+export function fetchOpsAdjudications(limit = 100): Promise<AdjudicationQueue> {
+	return unwrap(client.GET("/api/v1/ops/adjudications", { params: { query: { limit } } }));
+}
+
+export function createOpsAdjudication(payload: AdjudicationCreateInput): Promise<AdjudicationRecord> {
+	return unwrap(client.POST("/api/v1/ops/adjudications", { body: payload }));
+}
+
+export function triggerOpsTestAlert(dryRun = false): Promise<TestAlertResult> {
+	return unwrap(client.POST("/api/v1/ops/alerts/test", { body: { dry_run: dryRun } }));
+}
