@@ -47,7 +47,7 @@ import random
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Literal, cast
@@ -628,6 +628,32 @@ def _repair_open_bronze(store: CorpusStore, sid: str, stats: ShiftStats) -> _Ope
     return "appended"
 
 
+# Ticket 13 (Rule R3): 动态在售范围标签（绝不污染静态 15 项历史回测分母）
+CAPTURE_REASON_CORPUS = "corpus_scope"
+CAPTURE_REASON_SPORTTERY = "listed_sporttery"
+CAPTURE_REASON_POOL = "listed_pool"
+CAPTURE_REASON_POLYMARKET = "listed_polymarket"
+
+
+def classify_capture_reason(
+    league: str,
+    *,
+    is_listed_sporttery: bool = False,
+    is_listed_pool: bool = False,
+    is_listed_polymarket: bool = False,
+) -> str | None:
+    """Classify capture scope without polluting the static 15-league denominator."""
+    if srct.scope_label(str(league)) is not None:
+        return CAPTURE_REASON_CORPUS
+    if is_listed_sporttery:
+        return CAPTURE_REASON_SPORTTERY
+    if is_listed_pool:
+        return CAPTURE_REASON_POOL
+    if is_listed_polymarket:
+        return CAPTURE_REASON_POLYMARKET
+    return None
+
+
 def _upsert_match(
     store: CorpusStore,
     sid: str,
@@ -635,10 +661,16 @@ def _upsert_match(
     *,
     kickoff: datetime | None,
     beat: bool = True,
+    capture_reason: str | None = None,
 ) -> None:
-    """开售拍建档/拍后刷新（联赛/主客/开球/scope 资格）。"""
+    """开售拍建档/拍后刷新（联赛/主客/开球/scope 资格与 capture_reason）。"""
     meta = cast("dict[str, object]", payload.get("meta") or {})
     league = str(meta.get("league") or "")
+    reason = (
+        capture_reason
+        if capture_reason is not None
+        else classify_capture_reason(league)
+    )
     store.upsert_shift_match(
         {
             "sid": sid,
@@ -646,7 +678,8 @@ def _upsert_match(
             "home": str(meta.get("home") or ""),
             "away": str(meta.get("away") or ""),
             "kickoff_utc": kickoff.isoformat() if kickoff else None,
-            "in_scope": int(srct.scope_label(str(league)) is not None),
+            "in_scope": int(reason is not None),
+            "capture_reason": reason or "",
             "beats": 1 if beat else 0,
             "last_beat_at": srct.utc_now_iso() if beat else None,
         }
@@ -678,7 +711,96 @@ class ScopeReclass:
     raw_missing: int
 
 
-def reclassify_scope(store: CorpusStore, stats: ShiftStats) -> ScopeReclass:
+def collect_sharp_ah_detail(  # noqa: PLR0913
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client,
+    sid: str,
+    *,
+    open_cids: frozenset[str] | None,
+    stats: ShiftStats,
+    limiter: MovingWindowRateLimiter,
+    sleeper: Callable[[float], None],
+    budget: srct.NightBudget,
+    cid: str = "47",
+    priority_bucket: PriorityTokenBucket | None = None,
+) -> bool:
+    """
+    Fetch sharp AH detail trajectory & half-time quotes (default ``cid=47``).
+
+    Skips with zero requests when URL template is unset, when ``open_cids`` is
+    known and excludes ``cid``, or when already cached in ``store``.
+    """
+    if not settings.srct_sharp_ah_detail_url:
+        return False
+    if open_cids is not None and cid not in open_cids:
+        return False
+    key = f"{sid}@cid{cid}"
+    if store.has(srct.SRCT_PROVIDER, srct.SHARP_AH_DETAIL_DATASET, key):
+        return False
+    throttle(
+        limiter,
+        srct.REQUEST_WINDOW,
+        sleeper,
+        priority_bucket=priority_bucket,
+        priority=PRIORITY_LIVE,
+    )
+    budget.charge(1)
+    stats.requests += 1
+    try:
+        body = srct.fetch_sharp_ah_detail(client, settings, sid, cid=cid)
+        half_quotes = srct.parse_half_ah_quotes(body)
+    except (httpx.HTTPError, httpx.InvalidURL, srct.SrctContentError) as exc:
+        stats.failed[f"{key}:{srct.SHARP_AH_DETAIL_DATASET}"] = (
+            f"{type(exc).__name__}: {exc}"[:120]
+        )
+        logger.warning("srct sharp_ah_detail {} failed ({})", key, exc)
+        return False
+    observed_at = srct.utc_now_iso()
+    store.ingest_raw(
+        srct.SRCT_PROVIDER, srct.SHARP_AH_DETAIL_DATASET, key, body, ext=".html"
+    )
+    stats.raw_new += 1
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.SHARP_AH_DETAIL_DATASET,
+        [
+            {
+                "provider": srct.SRCT_PROVIDER,
+                "dataset": srct.SHARP_AH_DETAIL_DATASET,
+                "sid": sid,
+                "fetched_at": observed_at,
+                "parser_version": srct.SHARP_AH_DETAIL_BRONZE_VERSION,
+                "raw_sha": store.raw_sha(
+                    srct.SRCT_PROVIDER, srct.SHARP_AH_DETAIL_DATASET, key
+                ),
+                "payload": {"cid": cid, "half_quotes": half_quotes},
+            }
+        ],
+    )
+    stats.parsed_ok += 1
+    return True
+
+
+def _extract_open_cids(payload: Mapping[str, object] | None) -> frozenset[str] | None:
+    if not isinstance(payload, Mapping):
+        return None
+    books = payload.get("books")
+    if not isinstance(books, list):
+        return None
+    return frozenset(
+        str(b["cid"]) for b in books if isinstance(b, Mapping) and b.get("cid")
+    )
+
+
+def reclassify_scope(
+    store: CorpusStore,
+    stats: ShiftStats,
+    *,
+    listed_sporttery_sids: frozenset[str] = frozenset(),
+    listed_pool_sids: frozenset[str] = frozenset(),
+    listed_polymarket_sids: frozenset[str] = frozenset(),
+) -> ScopeReclass:
     """
     范围重评（零网络、幂等）：``in_scope=0`` 建档行按现行范围标签重判。
 
@@ -700,9 +822,15 @@ def reclassify_scope(store: CorpusStore, stats: ShiftStats) -> ScopeReclass:
     reclassified = bronze_backfilled = raw_missing = 0
     for row in store.shift_matches_out_of_scope():
         league = str(row.get("league") or "")
-        if srct.scope_label(league) is None:
-            continue
         sid = str(row["sid"])
+        reason = classify_capture_reason(
+            league,
+            is_listed_sporttery=sid in listed_sporttery_sids,
+            is_listed_pool=sid in listed_pool_sids,
+            is_listed_polymarket=sid in listed_polymarket_sids,
+        )
+        if reason is None:
+            continue
         repair = _repair_open_bronze(store, sid, stats)
         if repair == "deferred":
             continue
@@ -710,8 +838,19 @@ def reclassify_scope(store: CorpusStore, stats: ShiftStats) -> ScopeReclass:
             bronze_backfilled += 1
         elif not store.has(srct.SRCT_PROVIDER, srct.ODDS_DATASET, open_key(sid)):
             raw_missing += 1
-        store.set_shift_scope(sid, 1)
+        store.set_shift_scope(sid, 1, capture_reason=reason)
         reclassified += 1
+    for row in store.shift_matches_missing_capture_reason():
+        league = str(row.get("league") or "")
+        sid = str(row["sid"])
+        reason = classify_capture_reason(
+            league,
+            is_listed_sporttery=sid in listed_sporttery_sids,
+            is_listed_pool=sid in listed_pool_sids,
+            is_listed_polymarket=sid in listed_polymarket_sids,
+        )
+        if reason is not None:
+            store.set_shift_scope(sid, 1, capture_reason=reason)
     if reclassified:
         logger.info(
             "srct shift 范围重评：{} 行入范围，补 @open bronze {} 行（无 raw {} 行）",
@@ -734,18 +873,17 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     request_cap: int = SHIFT_REQUEST_CAP,
     rate_limiter: MovingWindowRateLimiter | None = None,
     budget: srct.NightBudget | None = None,
-    enforce_window: bool = True,
+    enforce_window: bool = False,
     prematch_candidates: Sequence[tuple[str, datetime]] | None = None,
+    listed_sporttery_sids: frozenset[str] = frozenset(),
+    listed_pool_sids: frozenset[str] = frozenset(),
+    listed_polymarket_sids: frozenset[str] = frozenset(),
 ) -> ShiftStats:
     """
     推进一次当期班：在售清单 → 逐 sid 四类拍决策 → raw+bronze append。
 
-    幂等：每拍以 raw 键查 checkpoint，已拍零重抓；失败拍无键下轮自愈。
-    budget 触顶记 stopped 正常返回（进度已落库）。01:00-08:00 夜窗让位
-    （enforce_window=False 供冒烟/手工回补绕过）。
-
-    prematch_candidates（票 14）：JC 板上场的已链 (sid, 开球) 候选——
-    赛前拍相位输入（主班循环后执行；None/空 = 相位零成本跳过）。
+    Ticket 13 (Rule R3) 起默认 24/7 运行（取消 01:00-08:00 静默窗）；
+    仅显式传 ``enforce_window=True`` 时才启用旧静默窗拦截。
     """
     now = now_fn() if now_fn is not None else datetime.now(UTC)
     stats = ShiftStats(run_at=now.isoformat(timespec="seconds"))
@@ -766,7 +904,13 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     fetchers = _beat_fetchers(client, settings)
     # 范围重评（零网络）先于建档快照：改写后的 in_scope 当拍即生效；放在
     # 入口清单拉取之前——完场行救回不依赖当期班页可达
-    reclass = reclassify_scope(store, stats)
+    reclass = reclassify_scope(
+        store,
+        stats,
+        listed_sporttery_sids=listed_sporttery_sids,
+        listed_pool_sids=listed_pool_sids,
+        listed_polymarket_sids=listed_polymarket_sids,
+    )
     stats.scope_reclassified = reclass.reclassified
     stats.scope_bronze_backfilled = reclass.bronze_backfilled
     known = store.shift_matches()
@@ -859,7 +1003,11 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
                 budget,
                 jitter_rng,
                 jitter,
+                client=client,
                 priority_bucket=bucket,
+                listed_sporttery_sids=listed_sporttery_sids,
+                listed_pool_sids=listed_pool_sids,
+                listed_polymarket_sids=listed_polymarket_sids,
             )
         except srct.NightStop as stop:
             stats.stopped = stop.reason  # 进度已落库，下轮拍键续
@@ -987,7 +1135,11 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
     budget: srct.NightBudget,
     jitter_rng: random.Random,
     jitter: tuple[float, float] | None,
+    client: httpx.Client | None = None,
     priority_bucket: PriorityTokenBucket | None = None,
+    listed_sporttery_sids: frozenset[str] = frozenset(),
+    listed_pool_sids: frozenset[str] = frozenset(),
+    listed_polymarket_sids: frozenset[str] = frozenset(),
 ) -> dict[str, object] | None:
     """一个 sid 的拍决策（开售/每日/临场；返回刷新后的建档行）。"""
     # 夜班已收口（裸 sid raw 在）→ 全生命周期完结，无需任何拍
@@ -1033,7 +1185,18 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
         )
         if kickoff is None:
             stats.missing_kickoff += 1
-        _upsert_match(store, sid, payload, kickoff=kickoff)
+        meta_league = str(
+            cast("dict[str, object]", payload.get("meta") or {}).get("league") or ""
+        )
+        capture_reason = classify_capture_reason(
+            meta_league,
+            is_listed_sporttery=sid in listed_sporttery_sids,
+            is_listed_pool=sid in listed_pool_sids,
+            is_listed_polymarket=sid in listed_polymarket_sids,
+        )
+        _upsert_match(
+            store, sid, payload, kickoff=kickoff, capture_reason=capture_reason
+        )
         stats.open_beats += 1
         # 点读（留案票 01④）：每新 sid 全表重读 3k+ 行随班线性涨
         row = store.shift_match(sid) or {"sid": sid}
@@ -1066,6 +1229,7 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
     lead = closing_lead(kickoff)
     if kickoff - now <= lead:
         # 临场拍：三端点全拍（陈盘/早锁信号源）；一键一数据集
+        asian_payload: Mapping[str, object] | None = None
         for dataset in (
             srct.ODDS_DATASET,
             srct.ASIANODDS_DATASET,
@@ -1074,25 +1238,53 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
             key = close_key(sid, dataset)
             if store.has(srct.SRCT_PROVIDER, dataset, key):
                 continue
-            if (
-                _run_beat(
-                    store,
-                    sid,
-                    dataset,
-                    key,
-                    fetchers[dataset],
-                    stats,
-                    limiter,
-                    sleeper,
-                    budget,
-                    priority_bucket=priority_bucket,
-                )
-                is not None
-            ):
+            beat_payload = _run_beat(
+                store,
+                sid,
+                dataset,
+                key,
+                fetchers[dataset],
+                stats,
+                limiter,
+                sleeper,
+                budget,
+                priority_bucket=priority_bucket,
+            )
+            if beat_payload is not None:
                 stats.close_beats += 1
                 row = _bump_beats(store, row, 1)
+                if dataset == srct.ASIANODDS_DATASET:
+                    asian_payload = beat_payload
             if jitter is not None:
                 sleeper(jitter_rng.uniform(*jitter))
+        if client is not None and settings.srct_sharp_ah_detail_url:
+            if asian_payload is None:
+                ah_close_key = close_key(sid, srct.ASIANODDS_DATASET)
+                if store.has(srct.SRCT_PROVIDER, srct.ASIANODDS_DATASET, ah_close_key):
+                    try:
+                        cached_ah = store.read_raw(
+                            srct.SRCT_PROVIDER,
+                            srct.ASIANODDS_DATASET,
+                            ah_close_key,
+                            ext=_beat_ext(srct.ASIANODDS_DATASET),
+                        )
+                        asian_payload = _parse_fn(srct.ASIANODDS_DATASET)(cached_ah)
+                    except (OSError, EOFError, srct.SrctContentError):
+                        asian_payload = None
+            open_cids = _extract_open_cids(asian_payload)
+            if open_cids is not None:
+                collect_sharp_ah_detail(
+                    store,
+                    settings,
+                    client,
+                    sid,
+                    open_cids=open_cids,
+                    stats=stats,
+                    limiter=limiter,
+                    sleeper=sleeper,
+                    budget=budget,
+                    priority_bucket=priority_bucket,
+                )
         return row
     # 每日两拍：当日槽位内一拍 1x2d（中程轨迹；临场窗内不重复）
     slot = slot_for_hour(now.astimezone(BEIJING).hour)

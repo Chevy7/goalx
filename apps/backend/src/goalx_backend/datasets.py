@@ -151,6 +151,7 @@ _GUARDIAN = DatasetSpec(
     name="guardian-sync",
     cron="40 9 * * *",
     task=tasks.guardian_sync,
+    resume=False,  # D-2: 停排例行泛英文媒体新闻定时抓取（保留 CLI/--only）
     cli_help="卫报新闻语料同步(票79;回填~2日@500/日,断点续跑幂等)",
     flow_help="卫报新闻语料同步（票 79）：回填翻页/日增量，断点续跑幂等。",
     cli_args=(
@@ -369,6 +370,7 @@ _SCOUT = DatasetSpec(
     name="scout-line",
     cron="50 10,22 * * *",
     task=tasks.scout_line,
+    resume=False,  # D-2: 停排例行全量 GLM-5.3-Flash 扫盘（改事件触发）
     cli_help="Scout 线(票 10)",
     flow_help="Scout 线（票 10）：读已存证情报出三项概率（跟 intel-collect 后）。",
     cli=False,
@@ -376,11 +378,11 @@ _SCOUT = DatasetSpec(
 
 _SRCT_SHIFT = DatasetSpec(
     name="srct-shift",
-    cron="*/30 8-23,0 * * *",
+    cron="*/15 * * * *",
     task=tasks.srct_shift_run,
     cli_help=(
-        "源T当期班四类拍+赛前拍相位(票65/14;在售清单发现+开售/每日/临场拍"
-        "+JC赛前detail快照,拍键幂等)"
+        "源T当期班四类拍+赛前拍相位(票65/14/13;24/7全天候动态扩围+"
+        "JC赛前结构化统计快照 -75/-45/-20m,拍键幂等)"
     ),
     flow_help=(
         "源T 当期班（票 65）：*/30 拍，竞彩在售场四类拍决策。\n\n"

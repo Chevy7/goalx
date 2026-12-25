@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     srct_fetch_legacy_detail: bool = False
     srct_analysis_url: str = ""
     srct_stats_url: str = ""
+    # Ticket 13 (D-2 / R2): 平博 cid47 尖锐亚盘轨迹与半场盘口 URL（{sid}/{cid}）
+    srct_sharp_ah_detail_url: str = ""
     # 当期班在售清单（票 65 实测票 d）：live 主机当日场次 ID 表（var Ba_Soccer）
     srct_basid_url: str = ""
     # 当日全量场次数据文件（票 05 发现面补缺）：行内嵌竞彩编号 → sid 直连
