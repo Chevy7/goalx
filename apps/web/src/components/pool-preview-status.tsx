@@ -1,5 +1,9 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { PoolSlipPreview } from "../api/goalx";
+/** Structural query snapshot keeping shared components free of TanStack Query. */
+export interface PoolPreviewQueryState {
+	readonly isError: boolean;
+	readonly isPending: boolean;
+	readonly isPlaceholderData: boolean;
+}
 
 /**
  * 池票预览新鲜度门（报告审计票 07）：提交金额只认当前 picks 签名的预览。
@@ -14,7 +18,7 @@ export type PoolPreviewGate = {
 	status: "loading" | "error" | null;
 };
 
-export function poolPreviewGate(query: UseQueryResult<PoolSlipPreview, Error>): PoolPreviewGate {
+export function poolPreviewGate(query: PoolPreviewQueryState): PoolPreviewGate {
 	if (query.isError) {
 		return { submittable: false, status: "error" };
 	}

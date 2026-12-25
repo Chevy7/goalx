@@ -2,12 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useState } from "react";
-import { type FixtureEvidence, fetchFixtureEvidence, type TrackTriple } from "../api/goalx";
-import { fixtureEvidenceKey } from "../lib/query-keys";
-import { pct, shortTime, TABULAR_NUMS } from "../lib/ui";
+import { type FixtureEvidence, fetchFixtureEvidence, type TrackTriple } from "../../api/goalx";
+import { EmptyState } from "../../components/empty-state";
+import { IntelLine } from "../../components/intel-line";
+import { fixtureEvidenceKey } from "../../lib/query-keys";
+import { pct, shortTime, TABULAR_NUMS } from "../../lib/ui";
 import { AskAnalystPanel } from "./ask-analyst";
-import { EmptyState } from "./empty-state";
-import { IntelLine } from "./intel-line";
 
 /**
  * 票 14 V2 证据链区块：挂 fixture-research 页底部（方案 A，票 06 定案）。

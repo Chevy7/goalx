@@ -1,0 +1,50 @@
+/* Semantic UI surface, foreground, border, and feedback tokens (WCAG AA calibrated). */
+:root {
+	color-scheme: light;
+	--background: var(--primitive-neutral-0);
+	--foreground: var(--primitive-neutral-900);
+	--card: var(--primitive-neutral-0);
+	--card-foreground: var(--primitive-neutral-900);
+	--popover: var(--primitive-neutral-0);
+	--popover-foreground: var(--primitive-neutral-900);
+	--primary: var(--primitive-neutral-800);
+	--primary-foreground: var(--primitive-neutral-50);
+	--secondary: var(--primitive-neutral-100);
+	--secondary-foreground: var(--primitive-neutral-800);
+	--muted: var(--primitive-neutral-100);
+	--muted-foreground: var(--primitive-neutral-500);
+	--accent: var(--primitive-neutral-100);
+	--accent-foreground: var(--primitive-neutral-800);
+	--destructive: var(--primitive-red-600);
+	--warning: var(--primitive-amber-700);
+	--info: var(--primitive-blue-700);
+	--success: var(--primitive-green-700);
+	--border: var(--primitive-neutral-200);
+	--input: var(--primitive-neutral-200);
+	--ring: var(--primitive-neutral-400);
+}
+
+.dark {
+	color-scheme: dark;
+	--background: var(--primitive-neutral-900);
+	--foreground: var(--primitive-neutral-50);
+	--card: var(--primitive-neutral-800);
+	--card-foreground: var(--primitive-neutral-50);
+	--popover: var(--primitive-neutral-800);
+	--popover-foreground: var(--primitive-neutral-50);
+	--primary: var(--primitive-neutral-200);
+	--primary-foreground: var(--primitive-neutral-800);
+	--secondary: var(--primitive-neutral-700);
+	--secondary-foreground: var(--primitive-neutral-50);
+	--muted: var(--primitive-neutral-700);
+	--muted-foreground: var(--primitive-neutral-400);
+	--accent: var(--primitive-neutral-700);
+	--accent-foreground: var(--primitive-neutral-50);
+	--destructive: var(--primitive-red-400);
+	--warning: var(--primitive-amber-400);
+	--info: var(--primitive-blue-400);
+	--success: var(--primitive-green-400);
+	--border: var(--primitive-white-alpha-10);
+	--input: var(--primitive-white-alpha-15);
+	--ring: var(--primitive-neutral-500);
+}

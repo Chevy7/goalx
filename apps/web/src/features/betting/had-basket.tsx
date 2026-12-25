@@ -1,13 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
-import { createBet, type TodayFixture } from "../api/goalx";
-import { basketActions, basketStore, requestIdForLegs, useBasket } from "../lib/basket-store";
-import { submitBasketUnits } from "../lib/basket-submit";
-import { type SlipForm, type SlipFormPlan, slipFormPlan, slipFormSummary } from "../lib/combo-engine";
-import { invalidateLegQuoteQueries } from "../lib/query-keys";
-import { errorText, localTime, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
-import { useNow } from "../lib/use-now";
+import { createBet, type TodayFixture } from "../../api/goalx";
 import {
 	isPickable,
 	kickoffInfo,
@@ -18,8 +12,7 @@ import {
 	type ProbabilitySnapshot,
 	type Selection,
 	todayProbabilitySnapshot,
-} from "./had-quote-ui";
-import { parlayAdviceInput, StakeAdviceNote } from "./stake-advice";
+} from "../../components/had-quote-ui";
 import {
 	Drawer,
 	DrawerClose,
@@ -28,7 +21,14 @@ import {
 	DrawerFooter,
 	DrawerHeader,
 	DrawerTitle,
-} from "./ui/drawer";
+} from "../../components/ui/drawer";
+import { basketActions, basketStore, requestIdForLegs, useBasket } from "../../lib/basket-store";
+import { submitBasketUnits } from "../../lib/basket-submit";
+import { type SlipForm, type SlipFormPlan, slipFormPlan, slipFormSummary } from "../../lib/combo-engine";
+import { invalidateLegQuoteQueries } from "../../lib/query-keys";
+import { errorText, localTime, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
+import { useNow } from "../../lib/use-now";
+import { parlayAdviceInput, StakeAdviceNote } from "./stake-advice";
 
 /**
  * 篮共享件（lean-audit 票 04；review-20260928 票 06 收编研究页；票 08 续作

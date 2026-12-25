@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { GoalsLeg } from "../components/goals-ui";
-import type { Leg } from "../components/had-quote-ui";
+import type { GoalsLeg, Leg } from "./basket-types";
 
 /**
  * 全站选注篮单源（票 06）：had 三页（场次/胜平负/研究）+ 进球页共用

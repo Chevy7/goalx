@@ -3,9 +3,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { fetchBankroll, fetchFixtureResearch } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
-import { EvidenceChainSection } from "../components/evidence-chain";
 import { GlossaryTerm } from "../components/glossary-term";
-import { BasketBar, BasketDrawer, useHadBasket } from "../components/had-basket";
 import {
 	EligibilityBadge,
 	euObservedAt,
@@ -19,9 +17,10 @@ import {
 	oddsText,
 	SELECTIONS,
 } from "../components/had-quote-ui";
-import { bankrollForAdvice } from "../components/stake-advice";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { BasketBar, BasketDrawer, bankrollForAdvice, useHadBasket } from "../features/betting";
+import { EvidenceChainSection } from "../features/evidence";
 import { bankrollKey, fixtureResearchKey } from "../lib/query-keys";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";

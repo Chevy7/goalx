@@ -21,7 +21,7 @@ export default defineConfig({
 	},
 	projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 	webServer: {
-		command: `bun run dev --host 127.0.0.1 --port ${webPort}`,
+		command: `pnpm run dev --host 127.0.0.1 --port ${webPort}`,
 		url: `http://127.0.0.1:${webPort}`,
 		reuseExistingServer: false,
 		timeout: 120_000,

@@ -1,8 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { buildTargetPlan, type ColdVariants, generateColdVariants } from "../api/goalx";
-import { errorText, TABULAR_NUMS } from "../lib/ui";
-import { POOL_LABELS, type PoolPickEntry } from "./pool-slots";
+import { buildTargetPlan, type ColdVariants, generateColdVariants } from "../../api/goalx";
+import { POOL_LABELS, type PoolPickEntry } from "../../components/pool-slots";
+import { errorText, TABULAR_NUMS } from "../../lib/ui";
 
 /**
  * 彩池页两件工具（review-20260928 票 07 自 market-pool-page 拆出）：

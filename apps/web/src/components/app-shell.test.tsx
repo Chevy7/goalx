@@ -18,7 +18,7 @@ test("renders the two-level flat IA: nine primary items, three secondary, no gro
 	// 票 14：/review 已换真实复核页（自带区块 h2），导航断言改走仍是占位的 /settings
 	await renderAt("/settings");
 
-	const primary = within(screen.getByRole("navigation", { name: "主导航" }));
+	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
 	expect(primary.getAllByRole("link").map((link) => link.textContent)).toEqual([
 		"总览",
 		"场次",
@@ -41,7 +41,7 @@ test("renders the two-level flat IA: nine primary items, three secondary, no gro
 test("aria-current marks the active page in the primary nav", async () => {
 	await renderAt("/fixtures");
 
-	const primary = within(screen.getByRole("navigation", { name: "主导航" }));
+	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
 	expect(primary.getByRole("link", { name: "场次" })).toHaveAttribute("aria-current", "page");
 	expect(primary.getByRole("link", { name: "总览" })).not.toHaveAttribute("aria-current");
 	expect(primary.getByRole("link", { name: "投注" })).not.toHaveAttribute("aria-current");
@@ -49,19 +49,21 @@ test("aria-current marks the active page in the primary nav", async () => {
 
 test("玩法 group keeps aria-current across all market pages (票 wb-03)", async () => {
 	// /markets/had 与占位页都按前缀归属"玩法"一级入口
-	await renderAt("/markets/had");
-	const primary = within(screen.getByRole("navigation", { name: "主导航" }));
+	const { unmount } = await renderAt("/markets/had");
+	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
 	expect(primary.getByRole("link", { name: "玩法" })).toHaveAttribute("aria-current", "page");
 	expect(primary.getByRole("link", { name: "场次" })).not.toHaveAttribute("aria-current");
+	unmount();
 
 	await renderAt("/markets/pool");
-	expect(primary.getByRole("link", { name: "玩法" })).toHaveAttribute("aria-current", "page");
+	const poolPrimary = within(await screen.findByRole("navigation", { name: "主导航" }));
+	expect(poolPrimary.getByRole("link", { name: "玩法" })).toHaveAttribute("aria-current", "page");
 });
 
 test("aria-current marks the active page in the secondary nav without spilling over", async () => {
 	await renderAt("/glossary");
 
-	const secondary = within(screen.getByRole("navigation", { name: "次级导航" }));
+	const secondary = within(await screen.findByRole("navigation", { name: "次级导航" }));
 	expect(secondary.getByRole("link", { name: "词典" })).toHaveAttribute("aria-current", "page");
 	expect(secondary.getByRole("link", { name: "复核" })).not.toHaveAttribute("aria-current");
 	for (const link of within(screen.getByRole("navigation", { name: "主导航" })).getAllByRole("link")) {
@@ -73,7 +75,7 @@ test("keeps the theme toggle beside the primary navigation", async () => {
 	await renderAt("/history");
 
 	// 测试环境无 dark class → 显示"切换到暗色主题"单按钮
-	expect(screen.getByRole("button", { name: "切换到暗色主题" })).toBeInTheDocument();
+	expect(await screen.findByRole("button", { name: "切换到暗色主题" })).toBeInTheDocument();
 	expect(screen.queryByRole("button", { name: "切换到浅色主题" })).not.toBeInTheDocument();
 });
 
@@ -82,7 +84,7 @@ test("legacy /today path redirects to the fixtures page", async () => {
 	await renderAt("/today");
 
 	expect(router.state.location.pathname).toBe("/fixtures");
-	expect(screen.getByRole("heading", { name: "GoalX · 场次" })).toBeInTheDocument();
+	expect(await screen.findByRole("heading", { name: "GoalX · 场次" })).toBeInTheDocument();
 });
 
 test("bare /markets path redirects to the had market page", async () => {
@@ -90,5 +92,5 @@ test("bare /markets path redirects to the had market page", async () => {
 	await renderAt("/markets");
 
 	expect(router.state.location.pathname).toBe("/markets/had");
-	expect(screen.getByRole("heading", { name: "GoalX · 胜平负" })).toBeInTheDocument();
+	expect(await screen.findByRole("heading", { name: "GoalX · 胜平负" })).toBeInTheDocument();
 });

@@ -1,4 +1,5 @@
 import type { GoalsFixture, GoalsSelection } from "../api/goalx";
+import type { GoalsLeg } from "../lib/basket-types";
 import { type GoalsMarket, isGoalsPickable } from "../lib/combo-engine";
 import { TABULAR_NUMS } from "../lib/ui";
 import { evClass, evText, kickoffInfo, localTime } from "./had-quote-ui";
@@ -29,23 +30,7 @@ export function goalsLabel(market: GoalsMarket, code: string): string {
 	return market === "ttg" ? ttgLabel(code) : crsLabel(code);
 }
 
-/** 进球类选注篮一注（独立单关，非串关腿）。 */
-export type GoalsLeg = {
-	fixture_id: number;
-	match_code: string;
-	home_team: string;
-	away_team: string;
-	kickoff_utc: string;
-	market: GoalsMarket;
-	selection: string;
-	/** 人话标签（提交仍用 market/selection 原码）。 */
-	label: string;
-	odds: number;
-	/** 模型×竞彩价口径 EV（票 wb-06 选注篮建议仓位用；无模型场为 null）。 */
-	ev: number | null;
-	/** 腿稳定幂等键（票 06）：pick/带入时生成，重试同键；开球时间随注持久化（篮内截止展示）。 */
-	request_id: string;
-};
+export type { GoalsLeg };
 
 /** 选项钮：赔率 + EV 着色；无报价/不可投禁用（诚实显示网格）。 */
 export function GoalsOddsButton({
