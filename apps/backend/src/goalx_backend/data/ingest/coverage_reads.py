@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 
-from goalx_backend.data import gold, silver
+from goalx_backend.data import far_rows, gold, silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.coverage_types import (
     DEFAULT_MIN_DAYS,
@@ -160,21 +160,28 @@ _SCHEDULE_FIELDS: tuple[str, ...] = (
 def silver_outliers(
     duck_con: duckdb.DuckDBPyConnection, *, min_days: int = DEFAULT_MIN_DAYS
 ) -> list[OutlierSid]:
-    """Silver 里距开球超过 ``min_days`` 天的事件，按 (sid, market) 聚合。"""
+    """
+    Silver 里距开球超过 ``min_days`` 天的事件，按 (sid, market) 聚合。
+
+    远期判据与读侧隔离同一谓词形状（:func:`goalx_backend.data.far_rows.far_predicate`
+    ）——审计数出来的，就是读口隔离掉的那一类行。
+    """
+    far = far_rows.far_predicate(
+        "epoch_ms(published_at)",
+        "epoch_ms(kickoff)",
+        far_ms=min_days * far_rows.MS_PER_DAY,
+    )
     rows = duck_con.execute(
-        """
+        f"""
         SELECT sid, market, coalesce(any_value(competition), '') AS competition,
                count(*) AS far_rows,
                min(published_at) AS first_far, max(published_at) AS last_far,
                any_value(kickoff) AS kickoff
         FROM odds_change_event
-        WHERE kickoff IS NOT NULL
-          AND date_diff('millisecond', published_at, kickoff)
-              > CAST(? AS BIGINT) * 86_400_000
+        WHERE {far}
         GROUP BY sid, market
         ORDER BY sid, market
-        """,
-        [min_days],
+        """  # noqa: S608 谓词=模块内字面量，阈值=模块常量取整
     ).fetchall()
     return [
         OutlierSid(
@@ -274,9 +281,7 @@ def replay_outlier(
             published = [cast("int", row["published_at"]) for row in rows]
             if kickoff_ms is not None:
                 counts.far_rows = sum(
-                    1
-                    for ms in published
-                    if kickoff_ms - ms > DEFAULT_MIN_DAYS * 86_400_000
+                    1 for ms in published if far_rows.is_far(ms, kickoff_ms)
                 )
                 counts.post_kickoff_rows = sum(1 for ms in published if ms > kickoff_ms)
         out[sid] = counts

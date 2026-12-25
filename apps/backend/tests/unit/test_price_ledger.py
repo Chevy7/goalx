@@ -289,19 +289,21 @@ def test_backfill_via_srct_corpus_asof(db) -> None:
     duck = ddb.connect()
     duck.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
-        " published_at TIMESTAMP, odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE)"
+        " published_at TIMESTAMP, odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,"
+        " kickoff TIMESTAMP)"
+    )
+    # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
+    duck.execute(
+        "INSERT INTO odds_change_event VALUES ('s-srct-1', 'srct:1x2:177',"
+        " '2026-10-16 13:00:00', 2.20, 3.40, 3.60, '2026-10-17 19:00:00')"
     )
     duck.execute(
         "INSERT INTO odds_change_event VALUES ('s-srct-1', 'srct:1x2:177',"
-        " '2026-10-16 13:00:00', 2.20, 3.40, 3.60)"
+        " '2026-10-16 14:02:00', 2.05, 3.45, 3.80, '2026-10-17 19:00:00')"
     )
     duck.execute(
         "INSERT INTO odds_change_event VALUES ('s-srct-1', 'srct:1x2:177',"
-        " '2026-10-16 14:02:00', 2.05, 3.45, 3.80)"
-    )
-    duck.execute(
-        "INSERT INTO odds_change_event VALUES ('s-srct-1', 'srct:1x2:177',"
-        " '2026-10-16 15:00:00', 1.90, 3.50, 4.00)"
+        " '2026-10-16 15:00:00', 1.90, 3.50, 4.00, '2026-10-17 19:00:00')"
     )
     assert pl.backfill_missing_reference(db, duck) == 1
     row = db.execute(

@@ -560,7 +560,8 @@ def test_track2_srct_only_candidate_via_corpus(tmp_path, monkeypatch) -> None:
     duck_con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
         " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
-        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER)"
+        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER,"
+        " kickoff TIMESTAMPTZ)"
     )
     duck_con.execute(
         "CREATE TABLE bookmaker ("
@@ -570,8 +571,8 @@ def test_track2_srct_only_candidate_via_corpus(tmp_path, monkeypatch) -> None:
     observed = now - timedelta(minutes=10)
     duck_con.execute(
         "INSERT INTO odds_change_event VALUES"
-        " ('3001', ?, '1x2', ?, ?, 2.0, 3.5, 3.2, 1)",
-        [anchor, observed - timedelta(hours=1), observed],
+        " ('3001', ?, '1x2', ?, ?, 2.0, 3.5, 3.2, 1, ?)",
+        [anchor, observed - timedelta(hours=1), observed, observed],
     )
     duck_con.execute("INSERT INTO bookmaker VALUES (?, 100, NULL)", [anchor])
 

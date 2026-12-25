@@ -2718,6 +2718,63 @@ def _cmd_identity_audit(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_identity_impact(args: argparse.Namespace) -> None:
+    """
+    错链已传播的逐条定位（quant-data-repair 票 02；只读，只列不改）。
+
+    每条被撤回/降级/改指的链版本，列旧版本有效窗内可能引用了它的下游事实：
+    (读口, 行键, 产生时刻, 所记身份版本, 处置建议)。完整报告落 --out；
+    stdout 出汇总与逐条事实（--quiet 只出汇总）。--db/--research-db 显式指
+    两个库（给绝对路径；缺省 Settings）。
+    """
+    resolved = get_settings()
+    if args.db or args.research_db:
+        resolved = resolved.model_copy(
+            update={
+                "db_path": Path(args.db) if args.db else resolved.db_path,
+                "research_db_path": (
+                    Path(args.research_db)
+                    if args.research_db
+                    else resolved.research_db_path
+                ),
+            }
+        )
+    report = tasks.identity_impact(
+        sid=args.sid,
+        fixture_id=args.fixture_id,
+        official_id=args.official_id,
+        recorded_from=args.record_from,
+        recorded_to=args.record_to,
+        settings=resolved,
+    )
+    if args.out:
+        Path(args.out).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    summary = {
+        key: report[key]
+        for key in (
+            "sid",
+            "fixture_id",
+            "official_id",
+            "recorded_from",
+            "recorded_to",
+            "chains",
+            "by_kind",
+            "facts",
+            "by_port",
+            "by_disposition",
+            "degraded",
+        )
+    }
+    if not args.quiet:
+        summary["impacts"] = [
+            {**{k: v for k, v in item.items() if k != "facts"}, "facts": item["facts"]}
+            for item in report["impacts"]
+        ]
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_jc_menu(args: argparse.Namespace, *, settings: Settings | None = None) -> None:
     """同锚菜单（票 03；只读）：前向按归档原文回放，历史按 Silver 源时钟。"""
     resolved = settings if settings is not None else get_settings()
@@ -2893,9 +2950,25 @@ def _cmd_core15_coverage_audit(args: argparse.Namespace) -> None:
 
 
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
-    """冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。"""
+    """
+    冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。
+
+    ``--by-day`` 按业务日分批跑完全部冻结行（全量重放审计），进度逐批写
+    stderr——stdout 只有报告 JSON。``--db`` 显式指运行库（给绝对路径；缺省
+    settings）。完整报告落盘含逐批汇总档与逐条重放。
+    """
+    resolved = get_settings()
+    if args.db:
+        resolved = resolved.model_copy(update={"db_path": Path(args.db)})
     report = baseline_replay_audit(
-        business_date=args.business_date, anchor_label=args.anchor_label
+        business_date=args.business_date,
+        anchor_label=args.anchor_label,
+        settings=resolved,
+        by_day=args.by_day,
+        progress=lambda message: (
+            sys.stderr.write(f"{message}\n"),
+            sys.stderr.flush(),
+        ),
     )
     if args.out:
         Path(args.out).write_text(
@@ -2905,17 +2978,25 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
         key: report[key]
         for key in (
             "total",
+            "explained",
+            "unexplained",
+            "recorded_mismatch",
             "degraded",
             "strict_replay",
             "classification",
             "identity_state",
+            "isolated_far",
         )
+        if key in report
     }
+    if "batches" in report:
+        summary["batches"] = report["batches"]
     if not args.quiet:
         summary["replays"] = [
             {
                 key: replay[key]
                 for key in (
+                    "business_date",
                     "fixture_id",
                     "anchor_label",
                     "cutoff_at",
@@ -2926,7 +3007,9 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
                     "recorded_match",
                     "source_clock_match",
                     "bronze_capture_match",
+                    "isolated_far",
                 )
+                if key in replay
             }
             for replay in report["replays"]
         ]
@@ -4068,8 +4151,37 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     breplay.add_argument("--business-date", help="只看这个业务日(如 2026-11-28)")
     breplay.add_argument("--anchor-label", help="只看这个锚(12:30/16:30/21:00)")
+    breplay.add_argument(
+        "--by-day",
+        action="store_true",
+        help="按业务日分批跑完缩域内的全部冻结行(控内存;进度逐批写 stderr)",
+    )
+    breplay.add_argument(
+        "--db", default="", help="运行库路径(给绝对路径;缺省 Settings.db_path)"
+    )
     breplay.add_argument("--out", help="完整报告落盘路径(JSON)")
     breplay.add_argument("--quiet", action="store_true", help="只出汇总,不逐条列")
+    impact = sub.add_parser(
+        "identity-impact",
+        help="错链已传播的逐条定位(只读):旧链有效窗内可能引用它的下游事实",
+    )
+    impact.add_argument("--sid", help="旧版本指向这个源T sid 的全部链版本终点")
+    impact.add_argument("--fixture-id", type=int, help="只看这一场竞彩场次")
+    impact.add_argument("--official-id", help="体彩官方 MatchCode → 竞彩场次")
+    impact.add_argument("--from", dest="record_from", help="终点事件记录时刻下界(ISO)")
+    impact.add_argument(
+        "--to", dest="record_to", help="终点事件记录时刻上界(ISO, 开区间)"
+    )
+    impact.add_argument(
+        "--db", default="", help="运行库路径(给绝对路径;缺省 Settings.db_path)"
+    )
+    impact.add_argument(
+        "--research-db",
+        default="",
+        help="研究库路径(给绝对路径;缺省 Settings.research_db_path)",
+    )
+    impact.add_argument("--out", help="完整报告落盘路径(JSON)")
+    impact.add_argument("--quiet", action="store_true", help="只出汇总,不逐条列")
     core15 = sub.add_parser(
         "core15-coverage-audit",
         help="15 项赛事硬验收审计(只读):赛历母体×源T 赛前欧赔×官方 ID 同场确认",
@@ -4681,6 +4793,7 @@ def main(argv: list[str] | None = None) -> int:
         "mapping-sync": lambda: _cmd_mapping_sync(args),
         "mapping-audit": lambda: _cmd_mapping_audit(args),
         "identity-audit": lambda: _cmd_identity_audit(args),
+        "identity-impact": lambda: _cmd_identity_impact(args),
         "identity-at": lambda: _cmd_identity_at(args),
         "identity-closure": _cmd_identity_closure,
         "baseline-replay-audit": lambda: _cmd_baseline_replay_audit(args),

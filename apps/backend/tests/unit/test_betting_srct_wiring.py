@@ -42,7 +42,7 @@ def seed_corpus_duck() -> duckdb.DuckDBPyConnection:
             sid VARCHAR, bookmaker_id VARCHAR, market VARCHAR,
             published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,
             odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
-            source_order INTEGER
+            source_order INTEGER, kickoff TIMESTAMPTZ
         )
         """
     )
@@ -55,9 +55,11 @@ def seed_corpus_duck() -> duckdb.DuckDBPyConnection:
         ("srct:1x2:281", 2.05, 3.45, 3.25),
     ]
     for book, h, d, a in events:
+        # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
         con.execute(
-            "INSERT INTO odds_change_event VALUES ('3001', ?, '1x2', ?, ?, ?, ?, ?, 1)",
-            [book, OBSERVED - timedelta(hours=2), OBSERVED, h, d, a],
+            "INSERT INTO odds_change_event VALUES"
+            " ('3001', ?, '1x2', ?, ?, ?, ?, ?, 1, ?)",
+            [book, OBSERVED - timedelta(hours=2), OBSERVED, h, d, a, OBSERVED],
         )
     con.execute("INSERT INTO bookmaker VALUES (?, 100, NULL)", [ANCHOR])
     con.execute("INSERT INTO bookmaker VALUES ('srct:1x2:281', 90, NULL)")
@@ -277,7 +279,8 @@ def test_prefetched_rows_respect_age_gate(db: sqlite3.Connection) -> None:
     con.execute(
         "CREATE TABLE odds_change_event (sid VARCHAR, bookmaker_id VARCHAR,"
         " market VARCHAR, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,"
-        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER)"
+        " odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE, source_order INTEGER,"
+        " kickoff TIMESTAMPTZ)"
     )
     con.execute(
         "CREATE TABLE bookmaker ("
@@ -286,8 +289,8 @@ def test_prefetched_rows_respect_age_gate(db: sqlite3.Connection) -> None:
     stale_obs = OBSERVED - timedelta(hours=3)  # as_of 前 3h>60min
     con.execute(
         "INSERT INTO odds_change_event VALUES"
-        " ('3001', ?, '1x2', ?, ?, 2.0, 3.5, 3.2, 1)",
-        [ANCHOR, stale_obs - timedelta(hours=1), stale_obs],
+        " ('3001', ?, '1x2', ?, ?, 2.0, 3.5, 3.2, 1, ?)",
+        [ANCHOR, stale_obs - timedelta(hours=1), stale_obs, stale_obs],
     )
     con.execute("INSERT INTO bookmaker VALUES (?, 100, NULL)", [ANCHOR])
     prefetched = quote_evidence.srct_snapshot_rows_bulk(con, ["3001"], AS_OF)

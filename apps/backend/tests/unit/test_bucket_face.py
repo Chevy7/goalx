@@ -227,14 +227,23 @@ def _live_duck(quotes: list[_Quote]) -> duckdb.DuckDBPyConnection:
         CREATE TABLE odds_change_event (
             sid VARCHAR, market VARCHAR, bookmaker_id VARCHAR,
             published_at TIMESTAMPTZ, source_order INTEGER,
-            odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE
+            odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
+            kickoff TIMESTAMPTZ
         )
         """
     )
     for order, q in enumerate(quotes):
+        # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
         con.execute(
-            "INSERT INTO odds_change_event VALUES (?, '1x2', ?, ?, ?, ?, ?, ?)",
-            ("1234567", quote_evidence.SRCT_PINNACLE_BOOK, q.at, order, *q.triplet),
+            "INSERT INTO odds_change_event VALUES (?, '1x2', ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "1234567",
+                quote_evidence.SRCT_PINNACLE_BOOK,
+                q.at,
+                order,
+                *q.triplet,
+                NOW,
+            ),
         )
     return con
 

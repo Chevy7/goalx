@@ -41,15 +41,15 @@ import json
 import math
 import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from goalx_backend import odds_math as om
+from goalx_backend.data import far_rows, mapping, quote_evidence
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import mapping, quote_evidence
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
@@ -73,6 +73,9 @@ class BaselineFreezeStats:
     jc_absent: int = 0  # JC 三向不全（该锚可见价不完整，不伪造）
     eu_absent: int = 0  # 无完整共识（未链/书数不足/降级行源空）
     duplicates: int = 0  # 同锚重跑被 UNIQUE 吸收的行数
+    #: 读数时被读侧隔离的远期行数（``far_rows``；逐场合计——某场共识因隔离
+    #: 整体缺席时计入 ``eu_absent``，这里留下缺席的原因线索）
+    isolated_far: int = 0
 
 
 def anchor_label_at(now: datetime | None = None) -> str | None:
@@ -157,6 +160,8 @@ def eu_evidence(
     identity: mapping.SrctIdentity,
     rows: list[quote_evidence.SnapshotRow] | None,
     silver_built_at: str | None = None,
+    *,
+    isolated_far: int = 0,
 ) -> dict[str, Any] | None:
     """
     欧赔共识冻结时实际读到的输入版本（落 ``evidence`` 列）。
@@ -164,12 +169,14 @@ def eu_evidence(
     ``books``=逐书 ``[主, 平, 客, 源发布时刻, 本机收到时刻]``（``(sid, 收到时刻)``
     即 bronze 信封指针）；``silver_built_at``=读数时源T 欧赔 Silver 数据集的
     构建戳（产物标识，读不到不伪造）；没有读到行=``None``（旧行语义：严格重放
-    资格未知）。
+    资格未知）。``isolated_far``>0 时另记该数：读数时有这么多远期行被读侧隔离
+    （:mod:`goalx_backend.data.far_rows`）——``books`` 是隔离后的行，重放按它
+    复现；键只在发生隔离时出现，健康行的证据字节不变。
     """
     books = quote_evidence.books_of_rows(rows or [])
     if not books:
         return None
-    return {
+    evidence: dict[str, Any] = {
         "schema": EVIDENCE_SCHEMA,
         "sid": identity.sid,
         "identity_state": identity.state,
@@ -177,6 +184,9 @@ def eu_evidence(
         "silver_built_at": silver_built_at,
         "books": {book: list(values) for book, values in books.items()},
     }
+    if isolated_far > 0:
+        evidence["isolated_far"] = isolated_far
+    return evidence
 
 
 def baseline_probs_asof(
@@ -249,15 +259,18 @@ def freeze_anchor_baselines(
     sid_by_fixture = {
         fid: identity.sid for fid, identity in identity_by_fixture.items()
     }
-    prefetched = (
-        quote_evidence.srct_snapshot_rows_bulk(
-            duck_con,
-            sorted({s for s in sid_by_fixture.values() if s}),
-            cutoff_at,
+    # 读数期间的远期行隔离记账（读口默认隔离，这里接住随证据落账）
+    with far_rows.isolation_ledger() as isolation:
+        prefetched = (
+            quote_evidence.srct_snapshot_rows_bulk(
+                duck_con,
+                sorted({s for s in sid_by_fixture.values() if s}),
+                cutoff_at,
+            )
+            if duck_con is not None
+            else {}
         )
-        if duck_con is not None
-        else {}
-    )
+    stats.isolated_far = isolation.rows
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
         sale_row = fx_store.latest_sale_status_asof(conn, fixture_id, "had", cutoff_at)
@@ -298,7 +311,12 @@ def freeze_anchor_baselines(
                 observed_at=None,  # 共识是派生态：窗口=cutoff_at，无逐源时刻可记
                 sale_state=sale_state,
                 evidence=eu_evidence(
-                    identity_by_fixture[fixture_id], rows, silver_built_at
+                    identity_by_fixture[fixture_id],
+                    rows,
+                    silver_built_at,
+                    isolated_far=(
+                        isolation.by_sid.get(sid, 0) if sid is not None else 0
+                    ),
                 ),
             )
             if frozen:
@@ -579,6 +597,11 @@ def replay_audit(
     都不给=全部。每条重放以冻结行自己的 ``cutoff_at`` 为 as_of（取到的就是
     那一行），逐条对上 ``replay_eu_consensus``。当前语料的报价行按截止时刻
     分组、每组一次批查（sid 无索引，逐行单查=逐行全表扫）。
+
+    ``isolated_far``：重放期间被读侧隔离的远期行（行数 / sid 总数 / 有界 sid
+    清单——零隔离也落显式的 0）；每条重放带自己 sid 名下的行数。调用方在外层
+    再套一层 :func:`far_rows.isolation_ledger` 的话，这里逐笔上报，原件信封
+    换算时的隔离也一并入外层的账。
     """
     rows = snapshot_rows(conn, business_date=business_date, anchor_label=anchor_label)
     # (冻结行, 锚时点已确认的 sid)：同一截止时刻的 sid 一次批查
@@ -591,28 +614,34 @@ def replay_audit(
     # corpus 读失败具名带出（空≠无）：读不出的那几路按「没有值」算，汇总里可辨
     degraded: list[str] = []
     replays: list[dict[str, Any]] = []
-    for cutoff_at, group in by_cutoff.items():
-        batch = (
-            quote_evidence.srct_snapshot_rows_bulk(
-                duck_con,
-                sorted({sid for _row, sid in group if sid is not None}),
-                cutoff_at,
-                on_error=degraded.append,
+    with far_rows.isolation_ledger() as isolation:
+        for cutoff_at, group in by_cutoff.items():
+            batch = (
+                quote_evidence.srct_snapshot_rows_bulk(
+                    duck_con,
+                    sorted({sid for _row, sid in group if sid is not None}),
+                    cutoff_at,
+                    on_error=degraded.append,
+                )
+                if duck_con is not None
+                else {}
             )
-            if duck_con is not None
-            else {}
+            for row, sid in group:
+                # 空表=当前语料里该场 ≤ 锚没有报价（与「没取过」的 None 区分开）
+                replay = replay_eu_consensus(
+                    conn,
+                    int(row["fixture_id"]),
+                    cutoff_at,
+                    envelope_rows=envelope_rows,
+                    source_rows=(batch.get(sid) or []) if sid is not None else [],
+                )
+                if replay is not None:
+                    replays.append(replay)
+    for replay in replays:
+        sid = replay["sid"]
+        replay["isolated_far"] = (
+            isolation.by_sid.get(str(sid), 0) if sid is not None else 0
         )
-        for row, sid in group:
-            # 空表=当前语料里该场 ≤ 锚没有报价（与「没取过」的 None 区分开）
-            replay = replay_eu_consensus(
-                conn,
-                int(row["fixture_id"]),
-                cutoff_at,
-                envelope_rows=envelope_rows,
-                source_rows=(batch.get(sid) or []) if sid is not None else [],
-            )
-            if replay is not None:
-                replays.append(replay)
     return {
         "total": len(replays),
         # 非空=有一步读失败，分类按「没有值」算——这份审计不作数
@@ -620,6 +649,115 @@ def replay_audit(
         "classification": dict(Counter(r["classification"] for r in replays)),
         "strict_replay": dict(Counter(r["strict_replay"] for r in replays)),
         "identity_state": dict(Counter(r["identity_state"] for r in replays)),
+        "isolated_far": isolation.report(),
+        # 逐 sid 全量（未截断）：按日分批汇总时跨批求并集用
+        "isolated_far_by_sid": dict(isolation.by_sid),
+        "replays": replays,
+    }
+
+
+def snapshot_days(
+    conn: sqlite3.Connection,
+    *,
+    business_date: str | None = None,
+    anchor_label: str | None = None,
+) -> list[str]:
+    """
+    有欧赔共识冻结行的业务日（升序；缩域参数同 :func:`snapshot_rows`）。
+
+    全量重放审计的批次清单：一次跑完全部冻结行要把所有 sid 的原件信封换算结果
+    攒在内存里，按业务日分批后每批只持有当日的场。
+    """
+    sql = (
+        "SELECT DISTINCT business_date FROM market_baseline_snapshots"
+        " WHERE source = 'eu_consensus' AND market = 'had'"
+    )
+    params: list[str] = []
+    for clause, value in (
+        (" AND business_date = ?", business_date),
+        (" AND anchor_label = ?", anchor_label),
+    ):
+        if value is not None:
+            sql += clause
+            params.append(value)
+    sql += " ORDER BY business_date"
+    return [str(row[0]) for row in conn.execute(sql, params)]
+
+
+#: 「可解释」的重放分类：按记录重算成立，或旧行的差能由源时钟 / 收到时钟 /
+#: 发布时差解释。不在集里的两类分列——记录在而重算不上（重放或冻结有 bug）、
+#: 现存输入解释不了。
+EXPLAINED_CLASSIFICATIONS = frozenset(
+    {REPLAY_RECORDED, REPLAY_LEGACY_MATCH, REPLAY_LEGACY_CAPTURE, REPLAY_LEGACY_LAG}
+)
+
+
+def _batch_summary(day: str, report: Mapping[str, Any]) -> dict[str, Any]:
+    """一批的汇总档：计数 + 分类 + 读失败（不含逐条重放——那些平铺进总表）。"""
+    classification = Counter(report["classification"])
+    return {
+        "business_date": day,
+        "total": int(report["total"]),
+        "explained": sum(
+            count
+            for key, count in classification.items()
+            if key in EXPLAINED_CLASSIFICATIONS
+        ),
+        "classification": dict(classification),
+        "strict_replay": dict(report["strict_replay"]),
+        "identity_state": dict(report["identity_state"]),
+        "isolated_far": report["isolated_far"],
+        "degraded": list(report["degraded"]),
+    }
+
+
+def merge_replay_audit(
+    batches: Sequence[tuple[str, Mapping[str, Any]]],
+) -> dict[str, Any]:
+    """
+    按日分批的逐条重放汇总（每批=一次 :func:`replay_audit` 的报告，带业务日名）。
+
+    计数相加、重放逐条带上业务日平铺进总表、读失败按批具名（``<业务日>: <原因>``，
+    哪一批不作数一目了然）、隔离行跨批按 sid 求并。与单批报告同形（``total`` /
+    ``degraded`` / ``classification`` / ``strict_replay`` / ``identity_state`` /
+    ``isolated_far`` / ``replays``），另多 ``explained`` / ``unexplained`` /
+    ``recorded_mismatch`` / ``batches``。
+    """
+    classification: Counter[str] = Counter()
+    strict: Counter[str] = Counter()
+    identity: Counter[str] = Counter()
+    isolated: dict[str, int] = {}
+    degraded: list[str] = []
+    replays: list[dict[str, Any]] = []
+    summaries: list[dict[str, Any]] = []
+    for day, report in batches:
+        classification.update(report["classification"])
+        strict.update(report["strict_replay"])
+        identity.update(report["identity_state"])
+        isolated.update(report["isolated_far_by_sid"])
+        degraded.extend(f"{day}: {reason}" for reason in report["degraded"])
+        replays.extend({"business_date": day, **replay} for replay in report["replays"])
+        summaries.append(_batch_summary(day, report))
+    explained = sum(
+        count
+        for key, count in classification.items()
+        if key in EXPLAINED_CLASSIFICATIONS
+    )
+    return {
+        "total": len(replays),
+        "explained": explained,
+        "unexplained": classification.get(REPLAY_LEGACY_UNKNOWN, 0),
+        "recorded_mismatch": classification.get(REPLAY_RECORDED_MISMATCH, 0),
+        "degraded": degraded,
+        "classification": dict(classification),
+        "strict_replay": dict(strict),
+        "identity_state": dict(identity),
+        "isolated_far": {
+            "rows": sum(isolated.values()),
+            "sids_total": len(isolated),
+            "sids": sorted(isolated)[: far_rows.MAX_REPORT_SIDS],
+        },
+        "batches": summaries,
         "replays": replays,
     }
 

@@ -66,6 +66,7 @@ from scipy.optimize import minimize
 from goalx_backend import odds_math as om
 from goalx_backend import run_fingerprint as rfp
 from goalx_backend.data import gold_reader, silver
+from goalx_backend.data import results as data_results
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.jc_hhad_features import (
     JcHhadClose,
@@ -1560,6 +1561,22 @@ FOLD_INPUT_VERSIONS_SCHEMA = 1
 LABEL_SOURCE_DATASET = "srct/fixture_universe"
 #: 成员清单单元的列序（sidecar 每行=按此序的 JSON 数组）
 _MEMBER_KEYS = ("match_date", "home", "away", "fthg", "ftag", "sid")
+#: 逐场标签版本 sidecar 子目录（quant-data-repair 票 01：成员清单旁，同一套
+#: 内容寻址舞步——逐场明细不进 SQLite 行，折行只留指针）
+FOLD_LABELS_SUBDIR = "backtest-folds/labels"
+#: 逐场标签版本清单形状版本（sidecar 首行 ``{"schema": N, "keys": [...]}``）
+FOLD_LABELS_SCHEMA = 1
+#: 标签版本单元的列序；``result``=运行面正式赛果事实及其派生读数（无已确认链=None）
+_LABEL_KEYS = (
+    "match_date",
+    "home",
+    "away",
+    "sid",
+    "fthg",
+    "ftag",
+    "label_sha",
+    "result",
+)
 #: sidecar gzip 级别：成员行实测 6 级与缺省 9 级压缩比相同（约 5.6x）、快三倍
 _MEMBERS_GZIP_LEVEL = 6
 #: 调参周进 GBM 模型身份的超参键（gbm_tuning_log 行的子集）
@@ -1602,13 +1619,20 @@ def feature_version(params: BacktestParams, versions: Mapping[str, str]) -> str:
 
 @dataclass(frozen=True)
 class _FoldProvenance:
-    """Run 级折溯源（见 ``_fold_provenance``）：各折共用的版本戳与 sidecar 根。"""
+    """
+    Run 级折溯源（见 ``_fold_provenance``）：各折共用的版本戳与 sidecar 根。
+
+    ``label_base``=数据集级标签版本（各折同一份）；``label_facts``=成员 sid 在
+    运行面的正式赛果事实（逐场标签版本的运行面侧证据，没有的 sid 不入）——
+    逐场那一份随折成员不同，在 ``_record_fold`` 里按折落 sidecar。
+    """
 
     root: Path  # 语料树根（members_ref 的相对基准）
     versions: dict[str, str]
     feature_version: str
-    label_version: str  # 规范化 JSON
+    label_base: dict[str, Any]
     input_versions: str  # 规范化 JSON
+    label_facts: Mapping[str, data_results.LabelFacts] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1627,6 +1651,7 @@ def _fold_provenance(
     params: BacktestParams,
     gold_version: str | None,
     meta: Mapping[str, Any],
+    label_facts: Mapping[str, data_results.LabelFacts],
 ) -> _FoldProvenance:
     """
     Run 级折溯源（开跑时读一次，各折共用）：本次运行实际读到的各输入版本。
@@ -1638,11 +1663,12 @@ def _fold_provenance(
     在 importlinter 分层下不可达 data.publications（传递依赖 data.ingest），
     本 run 未读，不编造。拿不到的键一律 null（空语料/视图缺席/缺 _meta）。
 
-    ``label_version``=拟合标签所依据的赛果版本——只能证明到**数据集级**：
-    回测读的是 gold 快照里的比分行，逐场赛果没有版本戳可钉；gold _meta 的
-    srct/fixture_universe 内容摘要是「这一版赛果数据」的标识（赛果更正后
-    silver 重建→gold 重建→摘要必变）。折内成员级的标签身份另由
-    members_sha256 承载（成员清单逐行带应用当时的比分）。
+    ``label_version``（数据集级，既有键不动）=拟合标签所依据的赛果快照：回测
+    读的是 gold 快照里的比分行，gold _meta 的 srct/fixture_universe 内容摘要是
+    「这一版赛果数据」的标识（赛果更正后 silver 重建→gold 重建→摘要必变）。
+    逐场的标签版本另记（``label_version.per_match`` 指向内容寻址 sidecar，
+    见 :func:`_fold_label_version`）：每个成员应用当时的比分 + 运行面正式赛果
+    事实（来源/作废/发布/本机首见/修订数，有已确认链才有）各算一个内容摘要。
     """
     digests = meta.get("input_digests")
     gold_digests = dict(digests) if isinstance(digests, dict) else None
@@ -1684,8 +1710,9 @@ def _fold_provenance(
         root=store.root,
         versions=versions,
         feature_version=feature,
-        label_version=_canonical_json(label),
+        label_base=label,
         input_versions=_canonical_json(input_versions),
+        label_facts=label_facts,
     )
 
 
@@ -1709,19 +1736,18 @@ def _members_payload(rows: Sequence[GoldMatch]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def _write_members_sidecar(root: Path, payload: bytes, digest: str) -> str:
+def _write_sidecar(subdir: str, root: Path, payload: bytes, digest: str) -> str:
     """
-    成员清单落盘（内容寻址），返回相对 ``root`` 的路径（入 ``members_ref``）。
+    折证据清单落盘（内容寻址），返回相对 ``root`` 的路径。
 
-    文件名=成员清单字节 sha256：同成员集必同文件，跨 run 的同锚折共用一份
-    （追加数据后重跑，较早折零增量）。已有同摘要文件即跳过（字节必同）。
-    先落盘后插行：本函数正常返回时文件已在最终路径（tmp+rename 原子写，
-    rename 前文件内容刷盘；目录项不额外 fsync——折行到逐联赛 checkpoint
-    才提交，真丢了目录项读口报 FileNotFoundError 而非静默），任何写盘
-    失败在此上抛——该折不留行。gzip 头 mtime=0：同内容同字节，sidecar
-    自身可逐字节比对。
+    文件名=清单字节 sha256：同内容必同文件，跨 run 的同锚折共用一份（追加
+    数据后重跑，较早折零增量）。已有同摘要文件即跳过（字节必同）。先落盘后
+    插行：本函数正常返回时文件已在最终路径（tmp+rename 原子写，rename 前文件
+    内容刷盘；目录项不额外 fsync——折行到逐联赛 checkpoint 才提交，真丢了
+    目录项读口报 FileNotFoundError 而非静默），任何写盘失败在此上抛——该折
+    不留行。gzip 头 mtime=0：同内容同字节，sidecar 自身可逐字节比对。
     """
-    rel = Path("reports") / FOLD_MEMBERS_SUBDIR / digest[:2] / f"{digest}.jsonl.gz"
+    rel = Path("reports") / subdir / digest[:2] / f"{digest}.jsonl.gz"
     path = root / rel
     if path.exists():
         return rel.as_posix()
@@ -1737,6 +1763,110 @@ def _write_members_sidecar(root: Path, payload: bytes, digest: str) -> str:
         tmp.unlink(missing_ok=True)
         raise
     return rel.as_posix()
+
+
+def _write_members_sidecar(root: Path, payload: bytes, digest: str) -> str:
+    """成员清单 sidecar（:func:`_write_sidecar` 的成员目录版）。"""
+    return _write_sidecar(FOLD_MEMBERS_SUBDIR, root, payload, digest)
+
+
+def _first_seen_by_cutoff(first_seen_at: str | None, cutoff: str) -> bool | None:
+    """本机首见是否不晚于训练截止日（首见缺席=None；按 UTC 日期比，取不上的不猜）。"""
+    if not first_seen_at:
+        return None
+    return first_seen_at[:10] <= cutoff
+
+
+def _label_cell(
+    member: GoldMatch, facts: data_results.LabelFacts | None, cutoff: str
+) -> dict[str, Any]:
+    """
+    一个成员的标签版本：应用当时的比分 + 运行面正式赛果事实 → 内容寻址摘要。
+
+    ``label_sha`` 只盖**事实本身**（sid、比分、正式赛果的来源/作废/发布/首见/
+    修订数）——不含折的截止、也不含 gold 构建戳：同一份事实在任何折、任何次
+    重建下都是同一个版本，跨 run 比对才有意义。``result`` 里另带两个派生读数
+    （比分与正式赛果是否一致、首见是否不晚于截止），不入摘要。
+    """
+    core: list[Any] = [member.sid, member.fthg, member.ftag]
+    if facts is not None:
+        core += [
+            facts.fixture_id,
+            facts.source,
+            facts.void,
+            facts.published_at,
+            facts.first_seen_at,
+            facts.created_at,
+            facts.revisions,
+            facts.home_goals,
+            facts.away_goals,
+        ]
+    result: dict[str, Any] | None = None
+    if facts is not None:
+        result = {
+            "fixture_id": facts.fixture_id,
+            "home_goals": facts.home_goals,
+            "away_goals": facts.away_goals,
+            "source": facts.source,
+            "void": facts.void,
+            "published_at": facts.published_at,
+            "first_seen_at": facts.first_seen_at,
+            "created_at": facts.created_at,
+            "revisions": facts.revisions,
+            "score_matches": (facts.home_goals, facts.away_goals)
+            == (
+                member.fthg,
+                member.ftag,
+            ),
+            "first_seen_by_cutoff": _first_seen_by_cutoff(facts.first_seen_at, cutoff),
+        }
+    return {
+        "match_date": member.match_date,
+        "home": member.home,
+        "away": member.away,
+        "sid": member.sid,
+        "fthg": member.fthg,
+        "ftag": member.ftag,
+        "label_sha": hashlib.sha256(_canonical_json(core).encode()).hexdigest()[:16],
+        "result": result,
+    }
+
+
+def _fold_label_version(prov: _FoldProvenance, fold: _Fold) -> str:
+    """
+    一折的 ``label_version``：数据集级键原样 + ``per_match`` 指向逐场标签版本 sidecar。
+
+    sidecar 与成员清单同行序（(match_date, home, away, sid)），内容寻址——
+    同成员同比分同事实的折跨 run 共用一份；``per_match.digest``=各成员
+    ``label_sha`` 按行序再摘要，不读文件也能比两折的逐场标签版本是否全同。
+    """
+    ordered = sorted(fold.members, key=lambda m: (m.match_date, m.home, m.away, m.sid))
+    cells = [_label_cell(m, prov.label_facts.get(m.sid), fold.cutoff) for m in ordered]
+    lines = [_canonical_json({"schema": FOLD_LABELS_SCHEMA, "keys": _LABEL_KEYS})]
+    lines += [
+        json.dumps(
+            [cell[key] for key in _LABEL_KEYS],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        for cell in cells
+    ]
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    sha256 = hashlib.sha256(payload).hexdigest()
+    shas = "\n".join(str(cell["label_sha"]) for cell in cells)
+    return _canonical_json(
+        {
+            **prov.label_base,
+            "per_match": {
+                "schema": FOLD_LABELS_SCHEMA,
+                "ref": _write_sidecar(FOLD_LABELS_SUBDIR, prov.root, payload, sha256),
+                "sha256": sha256,
+                "n": len(cells),
+                "with_result_facts": sum(1 for cell in cells if cell["result"]),
+                "digest": hashlib.sha256(shas.encode()).hexdigest()[:16],
+            },
+        }
+    )
 
 
 def _record_fold(
@@ -1756,11 +1886,14 @@ def _record_fold(
     sidecar 的行）。write-once：UNIQUE(run_id, competition, week_key) 撞键
     不动既有行——同 run 重走同内容幂等；成员不同=改写历史，fail-loud。
     ``train_window_start/end``=成员实际比赛日上下界（非 cutoff）。
+    ``label_version``=数据集级键 + 逐场标签版本 sidecar 指针（两个 sidecar
+    都先于行落盘）。
     """
     members = fold.members
     payload = _members_payload(members)
     digest = hashlib.sha256(payload).hexdigest()
     members_ref = _write_members_sidecar(prov.root, payload, digest)
+    label_version = _fold_label_version(prov, fold)
     cur = conn.execute(
         """
         INSERT INTO backtest_folds
@@ -1783,7 +1916,7 @@ def _record_fold(
             data_fingerprint,
             model_fingerprint,
             prov.feature_version,
-            prov.label_version,
+            label_version,
             prov.input_versions,
             digest,
             members_ref,
@@ -2023,7 +2156,8 @@ def run_backtest(
 
     conn = 研究库连接（票 07② 人裁决①：backtest 表物理独立于运行面库，
     组合根注入；fingerprint_conn = 运行面库连接，供运行指纹 db 面描述
-    系统身份，缺席时指纹 db 面退用 conn）。事务粒度（票 07②）：running
+    系统身份，并供折成员读正式赛果事实（逐场标签版本的运行面侧证据，只读）
+    ——缺席时两者都退用 conn。事务粒度（票 07②）：running
     行先提交（其他连接中途可见），逐联赛一短事务（回测进行中运行面库
     写入不被占——研究库分文件后更是零竞争面）。
     """
@@ -2091,8 +2225,14 @@ def run_backtest(
         by_comp: dict[str, list[GoldMatch]] = {}
         for match in matches:
             by_comp.setdefault(match.competition, []).append(match)
-        # 折溯源在行走前读定（行集与 _meta 已读毕）：各折共用同一份版本戳
-        fold_prov = _fold_provenance(store, params, gold_version, meta)
+        # 折溯源在行走前读定（行集与 _meta 已读毕）：各折共用同一份版本戳。
+        # 正式赛果事实按成员 sid 一次取齐（已确认链才作数；运行面没有这两张
+        # 表=空表，逐场标签只余 gold 快照里的比分）
+        label_facts = data_results.draw_result_facts_for_sids(
+            fingerprint_conn if fingerprint_conn is not None else conn,
+            [m.sid for m in matches],
+        )
+        fold_prov = _fold_provenance(store, params, gold_version, meta, label_facts)
         for competition, comp_rows in by_comp.items():
             _walk_competition(
                 conn,
@@ -2346,3 +2486,90 @@ def read_fold_members(
             raise RuntimeError(f"成员清单行形状非法：{line!r}（{path}）")
         members.append(dict(zip(_MEMBER_KEYS, cells, strict=True)))
     return members
+
+
+def folds_with_member(
+    research: sqlite3.Connection, store: CorpusStore, sid: str
+) -> list[dict[str, Any]]:
+    """
+    成员里含这一场的训练折（研究库 ``backtest_folds`` × 成员清单 sidecar；只读）。
+
+    错链定位用（quant-data-repair 票 02）：折成员按源T sid 记，链撤了折不会
+    自己走——这些折的拟合用过该场，是否受错链影响由人按链的性质裁。成员清单
+    内容寻址，同一份 sidecar 跨 run 共用，按路径缓存只读一次；清单缺席或
+    损坏的折抛上来（证据坏了就报，不静默略过）。
+    """
+    folds = research.execute(
+        """
+        SELECT run_id, competition, week_key, status, cutoff, n_train,
+               members_sha256, members_ref, created_at
+        FROM backtest_folds
+        ORDER BY run_id, competition, week_key
+        """
+    ).fetchall()
+    hits: list[dict[str, Any]] = []
+    seen: dict[str, bool] = {}
+    for row in folds:
+        ref = str(row["members_ref"])
+        if ref not in seen:
+            seen[ref] = any(
+                member["sid"] == sid for member in read_fold_members(store, row)
+            )
+        if seen[ref]:
+            hits.append(
+                {
+                    "run_id": int(row["run_id"]),
+                    "competition": str(row["competition"]),
+                    "week_key": str(row["week_key"]),
+                    "status": str(row["status"]),
+                    "cutoff": str(row["cutoff"]),
+                    "n_train": int(row["n_train"]),
+                    "members_sha256": str(row["members_sha256"]),
+                    "created_at": str(row["created_at"]),
+                }
+            )
+    return hits
+
+
+def read_fold_labels(
+    store: CorpusStore, fold: Mapping[str, Any]
+) -> list[dict[str, Any]] | None:
+    """
+    按 ``label_version.per_match`` 复原一折的逐场标签版本（``fold_rows`` 的一行）。
+
+    与成员清单同行序（(match_date, home, away, sid)），逐行对应
+    ``read_fold_members`` 的成员；键=match_date/home/away/sid/fthg/ftag/label_sha/
+    result——``label_sha``=该成员所用标签的内容寻址版本（应用当时的比分 +
+    运行面正式赛果事实），``result``=正式赛果事实及派生读数（没有已确认链
+    =None）。读 sidecar、校验解压字节的 sha256=``per_match.sha256``、按形状
+    版本头解释、条数对 ``per_match.n``；文件缺席抛 FileNotFoundError，摘要
+    不符/形状版本不识/条数不符抛 RuntimeError——证据坏了就报，不返回残缺清单。
+    ``None``=该折没有逐场标签版本（逐场留痕之前的旧行）：不猜，如实留空。
+    """
+    version = fold.get("label_version")
+    per_match = version.get("per_match") if isinstance(version, Mapping) else None
+    if not isinstance(per_match, Mapping):
+        return None
+    path = store.root / str(per_match["ref"])
+    raw = gzip.decompress(path.read_bytes())
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != str(per_match["sha256"]):
+        raise RuntimeError(
+            f"逐场标签版本摘要不符：记 {per_match['sha256']} 算 {digest}（{path}）"
+        )
+    lines = raw.decode("utf-8").splitlines()
+    header: object = json.loads(lines[0]) if lines else None
+    schema = header.get("schema") if isinstance(header, dict) else None
+    if schema != FOLD_LABELS_SCHEMA:
+        raise RuntimeError(f"逐场标签版本形状版本不识：{schema!r}（{path}）")
+    labels: list[dict[str, Any]] = []
+    for line in lines[1:]:
+        cells = json.loads(line)
+        if not isinstance(cells, list) or len(cells) != len(_LABEL_KEYS):
+            raise RuntimeError(f"逐场标签版本行形状非法：{line!r}（{path}）")
+        labels.append(dict(zip(_LABEL_KEYS, cells, strict=True)))
+    if len(labels) != int(per_match["n"]):
+        raise RuntimeError(
+            f"逐场标签版本条数不符：记 {per_match['n']} 读 {len(labels)}（{path}）"
+        )
+    return labels

@@ -263,6 +263,33 @@ def test_identity_reconcile_records_hhad_gold_failure(tmp_path, monkeypatch) -> 
     assert "空面" in row["note"]
 
 
+def test_identity_reconcile_hhad_gold_input_drift_is_a_deferral(
+    tmp_path, monkeypatch
+) -> None:
+    """quant-data-repair 票 01：HHAD Gold 构建期间输入更新（读前清单与读后复核
+    对不上）——记 deferred 让位（不是 failed：不是产物出错，是这一拍不发布），
+    身份定拍照常；盘上一份好 Gold 保持可读。"""
+    from goalx_backend.data import read_manifest
+
+    settings = _settings(tmp_path)
+    _stub_reconcile(monkeypatch, settings)
+
+    def drift(store, con, path):
+        raise read_manifest.InputDrift(
+            f"{read_manifest.DRIFT_NOTE}: gold: silver:jc/jc_sp_change_event"
+            "/data.parquet: replaced during build",
+            changes={"silver:jc/jc_sp_change_event": ["replaced during build"]},
+        )
+
+    monkeypatch.setattr(tasks.jc_hhad_gold, "build_jc_hhad_gold", drift)
+    report = tasks.identity_reconcile_run(settings=settings)
+    assert report["mode"] == "build"  # 身份定拍不丢
+    assert report["hhad_gold"]["status"] == "deferred"
+    row = _ledger(settings)[("jc_hhad_close", "deferred")]
+    assert row["note"].startswith(read_manifest.DRIFT_NOTE)
+    assert ("jc_hhad_close", "failed") not in _ledger(settings)
+
+
 @pytest.mark.parametrize(
     ("mode", "busy", "expected"),
     [

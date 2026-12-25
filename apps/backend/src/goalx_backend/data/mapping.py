@@ -1283,6 +1283,151 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
     return stats
 
 
+# ---- 链版本终点（quant-data-repair 票 02：错链已传播时逐条定位引用） ----
+#: ``LinkVersionEnd.kind``：旧版本怎么结束的
+END_WITHDRAWN = "withdrawn"  # 撤回：此后没有可用指向（撤除/歧义）
+END_DEMOTED = "demoted"  # 降级：仍指向同一 sid，但确认作废（候选/拒绝）
+END_REPOINTED = "repointed"  # 改指：确认仍在，指向换成了另一个 sid
+LINK_VERSION_ENDS = (END_WITHDRAWN, END_DEMOTED, END_REPOINTED)
+
+
+@dataclass(frozen=True)
+class LinkVersionEnd:
+    """
+    一条已确认链版本的终点：旧版本在 ``[confirmed_at, ended_at)`` 内有效。
+
+    终点=版本事件流里第一个让「已确认的指向」失效或改指的事件（撤回/降级/
+    改指）。旧版本有效期间产生的下游事实可能引用了它——定位清单以此为窗口。
+    同一个 sid 只是确认时刻刷新不算终点：链还是那条链，窗内事实引用的身份
+    没变，列出来只是噪声。
+    """
+
+    fixture_id: int
+    old_sid: str
+    confirmed_at: str
+    ended_at: str
+    kind: str
+    reason: str  # 终点那一粒版本事件的 reason 原文
+    new_sid: str | None
+    event_id: int
+
+
+def _confirmed_version(row: sqlite3.Row) -> tuple[str, str] | None:
+    """事件行若是「已确认的指向」→ (sid, 确认时刻)，否则 None。"""
+    sid, confirmed = row["source_match_id"], row["confirmed_at"]
+    if sid is None or confirmed is None or str(row["status"]) != STATUS_LINKED:
+        return None
+    return str(sid), str(confirmed)
+
+
+def link_version_ends(
+    conn: sqlite3.Connection,
+    *,
+    fixture_id: int | None = None,
+    source_match_id: str | None = None,
+    recorded_from: str | None = None,
+    recorded_to: str | None = None,
+) -> list[LinkVersionEnd]:
+    """
+    链版本的终点清单（只读）：哪些已确认指向在何时结束、怎么结束的。
+
+    - ``fixture_id``：只看这一场；
+    - ``source_match_id``：只看旧版本指向这个 sid 的终点（事件里曾指向过它
+      的场都要走一遍版本流——改指之后终点落在别的 sid 上）；
+    - ``recorded_from`` / ``recorded_to``：终点事件记录时刻的 ``[from, to)``
+      窗（不给 sid 时的「这段时间里全部撤回/降级/改指」）。
+
+    版本流只认 ``source_match_link_events``（append-only）：当前链行与最新
+    事件不一致=未经版本化写入口改过，其确认不沿用，不在这里当版本。
+    """
+    # 候选场：给了 sid=事件里曾指向过该 sid 的场（终点事件本身可以指向别的
+    # sid，时间窗留到逐版本判）；否则=（窗内）有过版本事件的场
+    clauses = ["source = ?"]
+    params: list[object] = [SRCT_SOURCE]
+    if fixture_id is not None:
+        clauses.append("fixture_id = ?")
+        params.append(fixture_id)
+    if source_match_id is not None:
+        clauses.append("source_match_id = ?")
+        params.append(source_match_id)
+    else:
+        if recorded_from is not None:
+            clauses.append("recorded_at >= ?")
+            params.append(recorded_from)
+        if recorded_to is not None:
+            clauses.append("recorded_at < ?")
+            params.append(recorded_to)
+    fixtures = [
+        int(row[0])
+        for row in conn.execute(
+            "SELECT DISTINCT fixture_id FROM source_match_link_events"  # noqa: S608 子句=本函数内拼装的常量，值全参数绑定
+            f" WHERE {' AND '.join(clauses)} ORDER BY fixture_id",
+            params,
+        )
+    ]
+    ends: list[LinkVersionEnd] = []
+    for candidate in fixtures:
+        for old, new_version, event in _walk_versions(conn, candidate):
+            ended_at = str(event["recorded_at"])
+            if (recorded_from is not None and ended_at < recorded_from) or (
+                recorded_to is not None and ended_at >= recorded_to
+            ):
+                continue
+            if source_match_id is not None and old[0] != source_match_id:
+                continue
+            new_sid = new_version[0] if new_version is not None else None
+            ends.append(
+                LinkVersionEnd(
+                    fixture_id=candidate,
+                    old_sid=old[0],
+                    confirmed_at=old[1],
+                    ended_at=ended_at,
+                    kind=_end_kind(event, new_version),
+                    reason=str(event["reason"]),
+                    new_sid=new_sid,
+                    event_id=int(event["id"]),
+                )
+            )
+    return ends
+
+
+def _walk_versions(
+    conn: sqlite3.Connection, fixture_id: int
+) -> Iterator[tuple[tuple[str, str], tuple[str, str] | None, sqlite3.Row]]:
+    """
+    一场的版本游走。
+
+    逐个「已确认版本 → 使它失效或改指的事件」产出 (旧版本 (sid, 确认时刻),
+    事件后的事件版本（无确认=None), 事件行)。同 sid 的重新确认不产出。
+    """
+    current: tuple[str, str] | None = None
+    events = conn.execute(
+        """
+        SELECT id, recorded_at, source_match_id, status, confirmed_at, reason
+        FROM source_match_link_events
+        WHERE fixture_id = ? AND source = ?
+        ORDER BY id
+        """,
+        (fixture_id, SRCT_SOURCE),
+    )
+    for event in events:
+        version = _confirmed_version(event)
+        if current is None or (version is not None and version[0] == current[0]):
+            # 首次确认，或同一个 sid 重新确认——后者的窗口起点不后移：链没变，
+            # 自最早确认起的事实都可能引用它（有效窗取并集）
+            current = version if current is None else current
+            continue
+        yield current, version, event
+        current = version
+
+
+def _end_kind(event: sqlite3.Row, new_version: tuple[str, str] | None) -> str:
+    """终点性质：事件后没有可用指向=撤回（连指向都没了）或降级（指向还在、确认没了）；有=改指。"""
+    if new_version is None:
+        return END_WITHDRAWN if event["source_match_id"] is None else END_DEMOTED
+    return END_REPOINTED
+
+
 def srct_identity(
     conn: sqlite3.Connection, fixture_id: int, *, as_of: str | None = None
 ) -> SrctIdentity:

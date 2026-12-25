@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.migrations import HIST_EXTENDED_COLUMNS, HIST_PERBOOK_AH_COLUMNS
 from goalx_backend.models import DrawResultInput
 
@@ -148,6 +150,95 @@ def draw_results_for_fixtures(
         fixture_ids,
     ).fetchall()
     return {int(row["fixture_id"]): row for row in rows}
+
+
+@dataclass(frozen=True)
+class LabelFacts:
+    """
+    一场经**已确认**链挂到源T sid 的正式赛果事实（运行面侧的标签证据）。
+
+    比分之外带来源、作废、源发布时刻、本机首见与修订数——训练折逐场记标签
+    版本用（quant-data-repair 票 01）：光有比分看不出这条标签是哪一版、当时
+    本机是否已经拿到。
+    """
+
+    fixture_id: int
+    home_goals: int
+    away_goals: int
+    source: str
+    void: int
+    published_at: str | None
+    first_seen_at: str | None
+    created_at: str
+    revisions: int
+
+
+# IN 绑定分块（SQLite 变量帽之下留余量）
+_SID_CHUNK = 800
+
+
+def draw_result_facts_for_sids(
+    conn: sqlite3.Connection, sids: Sequence[str]
+) -> dict[str, LabelFacts]:
+    """
+    这些源T sid 的正式赛果事实（sid → 事实；取不到的不入）。
+
+    只认运行面**已确认**的链（``status='linked'`` 且有 ``confirmed_at``）——候选、
+    待核的链不给标签作证。同一个 sid 被多场已确认链认领（改期双挂等形态）时
+    不猜是哪一场：该 sid 不入结果。运行库里没有这两张表（研究库连接、空库）
+    =空表，不抛。
+    """
+    wanted = sorted(set(sids))
+    if not wanted:
+        return {}
+    if not (
+        table_exists(conn, "draw_results")
+        and table_exists(conn, "source_match_links")
+        and table_exists(conn, "draw_result_revisions")
+    ):
+        return {}
+    out: dict[str, LabelFacts] = {}
+    claimed: set[str] = set()
+    for start in range(0, len(wanted), _SID_CHUNK):
+        chunk = wanted[start : start + _SID_CHUNK]
+        marks = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT l.source_match_id AS sid, d.fixture_id, d.home_goals, d.away_goals,
+                   d.source, d.void, d.published_at, d.first_seen_at, d.created_at,
+                   (SELECT count(*) FROM draw_result_revisions r
+                    WHERE r.fixture_id = d.fixture_id) AS revisions
+            FROM source_match_links l
+            JOIN draw_results d ON d.fixture_id = l.fixture_id
+            WHERE l.source = 'srct' AND l.status = 'linked'
+              AND l.confirmed_at IS NOT NULL
+              AND l.source_match_id IN ({marks})
+            ORDER BY l.source_match_id, d.fixture_id
+            """,  # noqa: S608 marks=定长占位，sid 全参数绑定
+            chunk,
+        ).fetchall()
+        for row in rows:
+            sid = str(row["sid"])
+            if sid in claimed:
+                out.pop(sid, None)  # 多场认领同一 sid：不猜
+                continue
+            claimed.add(sid)
+            out[sid] = LabelFacts(
+                fixture_id=int(row["fixture_id"]),
+                home_goals=int(row["home_goals"]),
+                away_goals=int(row["away_goals"]),
+                source=str(row["source"]),
+                void=int(row["void"] or 0),
+                published_at=(
+                    str(row["published_at"]) if row["published_at"] else None
+                ),
+                first_seen_at=(
+                    str(row["first_seen_at"]) if row["first_seen_at"] else None
+                ),
+                created_at=str(row["created_at"]),
+                revisions=int(row["revisions"]),
+            )
+    return out
 
 
 def upsert_hist_matches(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> int:
