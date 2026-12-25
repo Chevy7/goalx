@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Fail if the PR base is not main
         if: ${{ github.event.pull_request.base.ref != 'main' }}
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          echo "::error::PR base 是 '${{ github.event.pull_request.base.ref }}' 而非 main——合并会落进该分支而不是主线。改法：等前票合入后再开 PR，或直接以 main 为 base（先合的先落）。"
+          echo "::error::PR base 是 '${BASE_REF}' 而非 main——合并会落进该分支而不是主线。改法：等前票合入后再开 PR，或直接以 main 为 base（先合的先落）。"
           exit 1

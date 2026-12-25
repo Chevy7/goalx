@@ -570,13 +570,16 @@ def _beat(
     )
 
 
-def test_shadow_retrain_chain_e2e(db: sqlite3.Connection, tmp_path: Path) -> None:
+def test_shadow_retrain_chain_e2e(
+    db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """一次影子重训链 e2e：月度兜底触发→重训（真 fit 管线写独立 challenger
     工件目录）→注册 shadow 态（genesis 一行，永无自动晋升）→同流量双写
     （challenger 行=champion 覆盖的同一批 fixture，带版本标签）→月读③读口
     两版本可数。"""
     from goalx_backend.modelling import dc_model as dcm
 
+    monkeypatch.setattr(fc, "utc_now_iso", _RUN_AT.isoformat)
     _seed_league_history(db)
     champion_dir = tmp_path / "models"
     challenger_dir = tmp_path / "models-shadow"

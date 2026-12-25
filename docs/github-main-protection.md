@@ -1,7 +1,7 @@
 # GitHub main 分支服务端门禁
 
-**状态（2026-11-06）**：**已配置**——ruleset `main-protection`（id 26675911，
-enforcement=active）按 §2 模板落地，随 V1 发布收口生效；必须 PR 合入、
+**状态（2026-12-25 迁移更新）**：**已配置**——随仓库迁移至 `Chevy7/goalx`，ruleset `goalx-main`（id 30477901，
+enforcement=active）按 §2 模板落地生效；必须 PR 合入、强制线性历史、
 必需检查（`CI gate`/`base-must-be-main`）绿才可合、禁强推/删除，无人可绕。
 本文保留为配置模板与验证步骤记录。
 
@@ -16,12 +16,12 @@ enforcement=active）按 §2 模板落地，随 V1 发布收口生效；必须 P
 ```bash
 cat > /tmp/goalx-ruleset.json <<'EOF'
 {
-  "name": "main-protection",
+  "name": "goalx-main",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
     "ref_name": {
-      "include": ["refs/heads/main"],
+      "include": ["~DEFAULT_BRANCH"],
       "exclude": []
     }
   },
@@ -39,20 +39,21 @@ cat > /tmp/goalx-ruleset.json <<'EOF'
     {
       "type": "required_status_checks",
       "parameters": {
-        "strict_required_status_checks_policy": false,
+        "strict_required_status_checks_policy": true,
         "required_status_checks": [
-          { "context": "CI gate" },
-          { "context": "base-must-be-main" }
+          { "context": "CI gate", "integration_id": 15368 },
+          { "context": "base-must-be-main", "integration_id": 15368 }
         ]
       }
     },
+    { "type": "required_linear_history" },
     { "type": "non_fast_forward" },
     { "type": "deletion" }
   ],
   "bypass_actors": []
 }
 EOF
-gh api -X POST repos/cosmos-arc/goalx/rulesets --input /tmp/goalx-ruleset.json
+gh api -X POST repos/Chevy7/goalx/rulesets --input /tmp/goalx-ruleset.json
 ```
 
 说明：
@@ -78,7 +79,7 @@ gh api -X POST repos/cosmos-arc/goalx/rulesets --input /tmp/goalx-ruleset.json
 
 ```bash
 # ① ruleset 已挂
-gh api repos/cosmos-arc/goalx/rulesets --jq '.[] | {name, enforcement, rules: [.rules[].type]}'
+gh api repos/Chevy7/goalx/rulesets --jq '.[] | {name, enforcement, rules: [.rules[].type]}'
 
 # ② 直接 push main 被拒（建一个一次性提交验证,预期 remote 拒绝;
 #    --no-verify 跳过本地 no-commit-to-branch hook——否则先被本地拦住到不了远端）

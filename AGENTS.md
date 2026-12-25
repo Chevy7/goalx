@@ -4,8 +4,8 @@ Guidance for ZCode agents working in this repository.
 
 ## Project
 
-**goalx** — FastAPI backend + React web monorepo under the `cosmos-arc` org
-(remote: `git@github.com:cosmos-arc/goalx.git`), MIT licensed. The tech-stack
+**goalx** — FastAPI backend + React web monorepo under `Chevy7`
+(remote: `git@github.com:Chevy7/goalx.git`), MIT licensed. The tech-stack
 skeleton is ported from the `ditto` repo with quant/business libraries
 removed; the backend is organized into domain packages (see ADR-0008).
 
