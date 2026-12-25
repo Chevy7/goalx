@@ -1,9 +1,0 @@
-=== 票 33 E-56 载体判定 · stage=faces · 2026-11-15T13:20:49+08:00 ===
-[env] research_db=/Users/chevy/Desktop/code/goalx-wt-fm23/data/goalx-research.db
-[bridge] linked 非 mismatch 29855 行（cancel 0；fixture 面内 29131）
-[face ah] {'universe': 47758, 'no_events': 0, 'baseline_lt5': 11, 'push': 3175, 'tv_identity_violations': 0, 'rows': 44562}（80s）
-[face s2_hhad] {'bridge_rows': 29131, 'no_events': 0, 'pit_empty': 2894, 'baseline_invalid': 0, 'invalid_event_rows': 8, 'rows': 26237}（2s）
-[gate③] s1_ah digest 63933137aa252316 / 44562 行 ✓
-[gate③] s2_hhad digest e7883a5a525ef8bc / 26237 行 ✓
-[gate③] s3_hhad digest 465fa0e776143f9f / 18931 行 ✓
-[faces] 载体面 18931 行（digest d856b15cf441aad2）→ /Users/chevy/Desktop/code/goalx-wt-fm33/.scratch/feature-mining-20261115/reports/33-artifacts（85s）

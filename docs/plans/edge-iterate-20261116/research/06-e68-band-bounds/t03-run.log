@@ -1,9 +1,0 @@
-[selftest] ok: mini-fixture 3 例 + 随机纯梯 200 例 LP==clamp
-{"face_diag": {"ladder_sids": 49229, "stale_lines_dropped_6h": 45955, "no_ladder": 0, "infeasible_ladder": 1390, "mixed_infeasible": 65, "supplyfix_lp_infeasible_fallback": 0, "vig0_lp_infeasible_fallback": 7194, "lp_identity_check_diff": 0.0, "lp_identity_checked": 792}, "inplay_8h_exposure": {"lines_with_post_kickoff_quote": 427930, "sids_exposed": 49176, "face_sids_exposed": 21353}}
-vig: {"pt_width_global_median": 0.0343, "pt_width_per_k_median": {"2": 0.0369, "3": 0.0348, "4": 0.0327, "5": 0.0336, "6": 0.0343, "8": 0.0343}, "pt_width_per_k_n": {"2": 45, "3": 11547, "4": 1814, "5": 82, "6": 12, "8": 1}, "pair_width_median": 0.0337, "pair_n": 20172, "int_side_gap_median": 0.0337, "int_n": 8640, "market_anchor_example": {"odds": [1.9, 1.9], "q": 0.5263, "bracket": [0.4737, 0.5263], "note": "双侧 EV≤0 是市场锚假设：真实大球概率 0.60 与 1.90/1.90 无套利但违反双侧 EV≤0；接受该约束则概率被锚在 [0.4737,0.5263]"}}
-23 W= 0.71 S1= 0.5264 (0.7415) S2= 0.0968 (0.1364) resid= 0.0867 supply both/one/none = 0.0575 0.8708 0.0717 S3Δ= 0.2181
-123 W= 0.8051 S1= 0.6696 (0.8317) S2= 0.0818 (0.1016) resid= 0.0537 supply both/one/none = 0.0004 0.5776 0.4219 S3Δ= 0.1292
-0123 W= 0.3424 S1= 0.241 (0.7038) S2= 0.0498 (0.1454) resid= 0.0516 supply both/one/none = 0.5777 0.0 0.4223 S3Δ= 0.1149
-2345 W= 0.8536 S1= 0.7337 (0.8594) S2= 0.0821 (0.0962) resid= 0.0378 supply both/one/none = 0.0 0.4102 0.5898 S3Δ= 0.1224
-45 W= 0.4851 S1= 0.3698 (0.7623) S2= 0.0623 (0.1285) resid= 0.053 supply both/one/none = 0.0012 0.5774 0.4214 S3Δ= 0.0247
-67p W= 0.4781 S1= 0.4442 (0.9291) S2= 0.0319 (0.0668) resid= 0.0019 supply both/one/none = 0.0021 0.0 0.9979 S3Δ= 0.0221

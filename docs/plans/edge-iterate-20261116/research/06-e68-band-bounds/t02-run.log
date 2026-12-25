@@ -1,7 +1,0 @@
-{"rows": 21363, "diag": {"ladder_sids": 49229, "stale_lines_dropped_6h": 45955, "no_ladder": 0, "infeasible_ladder": 1390, "lp_identity_check_diff": 0.0, "lp_identity_checked": 16086}, "mean_ladder_lines": 1.98, "sellable_share": 0.9935}
-{'band': '23', 'c_b': 0.5622, 'poisson_point': 0.4551, 'l_b': 0.0494, 'u_b': 0.7594, 'roi_interval': [-0.912, 0.3508], 'verdict': '区间跨零=无法识别'}
-{'band': '123', 'c_b': 0.7647, 'poisson_point': 0.647, 'l_b': 0.0495, 'u_b': 0.8546, 'roi_interval': [-0.9353, 0.1174], 'verdict': '区间跨零=无法识别'}
-{'band': '0123', 'c_b': 0.8518, 'poisson_point': 0.7241, 'l_b': 0.5123, 'u_b': 0.8547, 'roi_interval': [-0.3986, 0.0034], 'verdict': '区间跨零=无法识别'}
-{'band': '2345', 'c_b': 0.8681, 'poisson_point': 0.6723, 'l_b': 0.0525, 'u_b': 0.9061, 'roi_interval': [-0.9395, 0.0438], 'verdict': '区间跨零=无法识别'}
-{'band': '45', 'c_b': 0.3059, 'poisson_point': 0.2172, 'l_b': 0.0019, 'u_b': 0.4869, 'roi_interval': [-0.9938, 0.5918], 'verdict': '区间跨零=无法识别'}
-{'band': '67p', 'c_b': 0.1136, 'poisson_point': 0.0506, 'l_b': 0.0007, 'u_b': 0.4789, 'roi_interval': [-0.9934, 3.2161], 'verdict': '区间跨零=无法识别'}

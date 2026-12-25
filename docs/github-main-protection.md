@@ -1,8 +1,8 @@
 # GitHub main 分支服务端门禁
 
-**状态（2026-12-25 迁移更新）**：**已配置**——随仓库迁移至 `Chevy7/goalx`，ruleset `goalx-main`（id 30477901，
+**状态（2026-12-25 双门禁更新）**：**已配置**——随仓库迁移至 `Chevy7/goalx`，ruleset `goalx-main`（id 30477901，
 enforcement=active）按 §2 模板落地生效；必须 PR 合入、强制线性历史、
-必需检查（`CI gate`/`base-must-be-main`）绿才可合、禁强推/删除，无人可绕。
+必需检查（`CI gate`/`Deep CI gate`/`base-must-be-main`）绿才可合、禁强推/删除，无人可绕。
 本文保留为配置模板与验证步骤记录。
 
 ## 1. 为什么
@@ -42,6 +42,7 @@ cat > /tmp/goalx-ruleset.json <<'EOF'
         "strict_required_status_checks_policy": true,
         "required_status_checks": [
           { "context": "CI gate", "integration_id": 15368 },
+          { "context": "Deep CI gate", "integration_id": 15368 },
           { "context": "base-must-be-main", "integration_id": 15368 }
         ]
       }

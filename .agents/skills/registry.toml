@@ -1,0 +1,13 @@
+schema_version = 1
+
+[[skills]]
+name = "goalx-pit-salestop"
+owner = "backend"
+
+[[skills]]
+name = "goalx-contract-pipeline"
+owner = "cross-stack"
+
+[[skills]]
+name = "goalx-corpus-identity"
+owner = "backend"
