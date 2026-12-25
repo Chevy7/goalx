@@ -21,6 +21,10 @@
 	--color-sale-open: var(--sale-open);
 	--color-sale-closing: var(--sale-closing);
 	--color-sale-stopped: var(--sale-stopped);
+	--color-venue-pm: var(--venue-pm);
+	--color-surface-0: var(--surface-0);
+	--color-surface-1: var(--surface-1);
+	--color-surface-2: var(--surface-2);
 	--color-warning: var(--warning);
 	--color-info: var(--info);
 	--color-success: var(--success);

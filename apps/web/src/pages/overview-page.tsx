@@ -11,7 +11,7 @@ import {
 	fetchTodayFixtures,
 	fetchValidationProgress,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { isPickable, localTime } from "../components/had-quote-ui";
@@ -161,7 +161,7 @@ function BucketCard({
 	);
 }
 
-export function OverviewPage() {
+export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const todayQuery = useQuery({ queryKey: todayFixturesKey(1), queryFn: () => fetchTodayFixtures(undefined, 1) });
 	// 票 10：待办规则走 only_open 面（待办/结算判定集合，服务端不有界）；
 	// 经济面（真金 ROI/未结数、今日纸面盈亏）走 /bets/summary 全量聚合
@@ -323,7 +323,7 @@ export function OverviewPage() {
 	const achievedCount = coreConditions.filter((condition) => condition.achieved).length;
 
 	return (
-		<AppShell title="总览">
+		<PageFrame title="总览" embedded={embedded}>
 			<div className="pb-4">
 				<header className="mb-6">
 					<p className="text-sm text-muted-foreground">
@@ -544,7 +544,7 @@ export function OverviewPage() {
 									) : (paperFace?.bets_n ?? 0) === 0 ? (
 										<p className="text-sm text-muted-foreground" data-testid="paper-guide">
 											还没有纸面记录——
-											<Link to="/fixtures" className="text-primary underline-offset-2 hover:underline">
+											<Link to="/fixtures" className="text-primary underline underline-offset-2">
 												从场次页建第一笔建议
 											</Link>
 											，模拟收益会在这里累积。
@@ -592,6 +592,6 @@ export function OverviewPage() {
 					</>
 				) : null}
 			</div>
-		</AppShell>
+		</PageFrame>
 	);
 }

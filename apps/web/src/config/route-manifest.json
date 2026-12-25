@@ -1,133 +1,152 @@
 {
 	"routes": [
-		{ "id": "/", "label": "总览", "kind": "page", "samplePath": "/", "e2ePath": "/", "searchParams": [] },
+		{ "id": "/", "label": "首页（重定向）", "kind": "redirect", "redirectTo": "/desk", "searchParams": [] },
 		{
-			"id": "/fixtures",
-			"label": "场次",
+			"id": "/desk",
+			"label": "作战台",
 			"kind": "page",
-			"samplePath": "/fixtures",
-			"e2ePath": "/fixtures",
-			"searchParams": ["date", "league", "days", "q"]
+			"samplePath": "/desk",
+			"e2ePath": "/desk",
+			"searchParams": ["view", "date", "league", "days", "q", "market", "mode", "period"]
 		},
 		{
 			"id": "/fixtures/$id",
-			"label": "单场研究",
+			"label": "单场深研",
 			"kind": "page",
 			"samplePath": "/fixtures/1",
 			"e2ePath": "/fixtures/1",
 			"searchParams": ["tab"]
 		},
-		{ "id": "/today", "label": "今日（重定向）", "kind": "redirect", "redirectTo": "/fixtures", "searchParams": [] },
 		{
-			"id": "/markets",
-			"label": "玩法（重定向）",
-			"kind": "redirect",
-			"redirectTo": "/markets/had",
-			"searchParams": []
+			"id": "/portfolio",
+			"label": "票据与账本",
+			"kind": "page",
+			"samplePath": "/portfolio",
+			"e2ePath": "/portfolio",
+			"searchParams": ["tab", "mode", "status", "range", "competition"]
 		},
 		{
-			"id": "/markets/had",
-			"label": "胜平负",
+			"id": "/lab",
+			"label": "量化实验室",
 			"kind": "page",
-			"samplePath": "/markets/had",
-			"e2ePath": "/markets/had",
-			"searchParams": ["date", "league", "mode"]
+			"samplePath": "/lab",
+			"e2ePath": "/lab",
+			"searchParams": ["tab", "runId"]
 		},
 		{
-			"id": "/markets/goals",
-			"label": "进球玩法",
+			"id": "/ops",
+			"label": "语料与哨兵",
 			"kind": "page",
-			"samplePath": "/markets/goals",
-			"e2ePath": "/markets/goals",
-			"searchParams": ["market", "date"]
-		},
-		{
-			"id": "/markets/pool",
-			"label": "14场/任9",
-			"kind": "page",
-			"samplePath": "/markets/pool",
-			"e2ePath": "/markets/pool",
-			"searchParams": ["period", "market"]
-		},
-		{
-			"id": "/markets/pool4",
-			"label": "四场进球",
-			"kind": "page",
-			"samplePath": "/markets/pool4",
-			"e2ePath": "/markets/pool4",
-			"searchParams": ["period"]
-		},
-		{
-			"id": "/history",
-			"label": "历史复盘",
-			"kind": "page",
-			"samplePath": "/history",
-			"e2ePath": "/history",
-			"searchParams": ["mode", "range", "competition"]
+			"samplePath": "/ops",
+			"e2ePath": "/ops",
+			"searchParams": ["tab"]
 		},
 		{
 			"id": "/glossary",
-			"label": "术语表",
+			"label": "术语词典",
 			"kind": "page",
 			"samplePath": "/glossary",
 			"e2ePath": "/glossary",
 			"searchParams": ["q"]
 		},
 		{
-			"id": "/review",
-			"label": "复核队列",
-			"kind": "page",
-			"samplePath": "/review",
-			"e2ePath": "/review",
-			"searchParams": ["tab"]
+			"id": "/today",
+			"label": "今日（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/desk",
+			"searchParams": ["date", "league", "days", "q"]
+		},
+		{
+			"id": "/fixtures",
+			"label": "场次（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/desk",
+			"searchParams": ["date", "league", "days", "q"]
+		},
+		{
+			"id": "/markets",
+			"label": "玩法（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/desk",
+			"searchParams": ["date", "league", "mode"]
+		},
+		{
+			"id": "/markets/had",
+			"label": "胜平负（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/desk",
+			"searchParams": ["date", "league", "mode"]
+		},
+		{
+			"id": "/markets/goals",
+			"label": "进球（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/desk",
+			"searchParams": ["market", "date"]
+		},
+		{
+			"id": "/markets/pool",
+			"label": "14场/任9（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/desk",
+			"searchParams": ["period", "market"]
+		},
+		{
+			"id": "/markets/pool4",
+			"label": "四场进球（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/desk",
+			"searchParams": ["period"]
 		},
 		{
 			"id": "/bets",
-			"label": "注单账本",
-			"kind": "page",
-			"samplePath": "/bets",
-			"e2ePath": "/bets",
+			"label": "投注（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/portfolio",
 			"searchParams": ["mode", "status"]
 		},
 		{
-			"id": "/bankroll",
-			"label": "资金池",
-			"kind": "page",
-			"samplePath": "/bankroll",
-			"e2ePath": "/bankroll",
-			"searchParams": []
-		},
-		{
 			"id": "/paper-account",
-			"label": "纸面账户",
-			"kind": "page",
-			"samplePath": "/paper-account",
-			"e2ePath": "/paper-account",
+			"label": "纸面账户（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/portfolio",
 			"searchParams": []
 		},
 		{
-			"id": "/accuracy",
-			"label": "前瞻准确率",
-			"kind": "page",
-			"samplePath": "/accuracy",
-			"e2ePath": "/accuracy",
+			"id": "/bankroll",
+			"label": "资金（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/portfolio",
 			"searchParams": []
+		},
+		{
+			"id": "/history",
+			"label": "历史（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/portfolio",
+			"searchParams": ["mode", "range", "competition"]
 		},
 		{
 			"id": "/validation",
-			"label": "验证门",
-			"kind": "page",
-			"samplePath": "/validation",
-			"e2ePath": "/validation",
+			"label": "验证（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/lab",
 			"searchParams": ["runId", "tab"]
 		},
 		{
-			"id": "/settings",
-			"label": "设置",
-			"kind": "page",
-			"samplePath": "/settings",
-			"e2ePath": "/settings",
+			"id": "/accuracy",
+			"label": "准确率（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/lab",
 			"searchParams": []
-		}
+		},
+		{
+			"id": "/review",
+			"label": "复核（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/lab",
+			"searchParams": ["tab"]
+		},
+		{ "id": "/settings", "label": "设置（重定向）", "kind": "redirect", "redirectTo": "/ops", "searchParams": [] }
 	]
 }

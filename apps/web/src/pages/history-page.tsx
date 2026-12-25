@@ -8,7 +8,7 @@ import {
 	fetchBetsSummary,
 	fetchTodayFixtures,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
@@ -182,11 +182,21 @@ function CumulativeChart({ points }: { points: Array<{ label: string; value: num
 	);
 }
 
-export function HistoryPage() {
+export function HistoryPage({
+	embedded = false,
+	mode: controlledMode,
+	onModeChange,
+}: {
+	embedded?: boolean;
+	mode?: Mode;
+	onModeChange?: (mode: Mode) => void;
+} = {}) {
 	const betsQuery = useQuery({ queryKey: betsKey, queryFn: () => fetchBets() });
 	const summaryQuery = useQuery({ queryKey: betsSummaryKey, queryFn: fetchBetsSummary });
 	const todayQuery = useQuery({ queryKey: todayFixturesKey(1), queryFn: () => fetchTodayFixtures(undefined, 1) });
-	const [mode, setMode] = useState<Mode>("paper");
+	const [localMode, setLocalMode] = useState<Mode>("paper");
+	const mode = controlledMode ?? localMode;
+	const setMode = onModeChange ?? setLocalMode;
 	const [rangeKey, setRangeKey] = useState<RangeKey>("all");
 	const [competition, setCompetition] = useState("");
 	const [strategy, setStrategy] = useState("");
@@ -271,13 +281,13 @@ export function HistoryPage() {
 	}
 
 	return (
-		<AppShell title="历史">
+		<PageFrame title="历史" embedded={embedded}>
 			<div className="pb-4">
 				<header className="mb-5">
 					{/* 口径行（票 07 Answer 定稿文案，逐字）：与验证页各按口径标注，两页数字可对账 */}
 					<p data-testid="history-caliber" className="text-sm text-muted-foreground">
 						统计已锁定且已结算的注；前瞻验证口径（含排除规则）见
-						<Link to="/validation" className="text-primary underline-offset-2 hover:underline">
+						<Link to="/validation" className="text-primary underline underline-offset-2">
 							验证页
 						</Link>
 						。术语
@@ -592,6 +602,6 @@ export function HistoryPage() {
 					</>
 				) : null}
 			</div>
-		</AppShell>
+		</PageFrame>
 	);
 }

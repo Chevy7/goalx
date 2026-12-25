@@ -72,21 +72,25 @@ export function dayLabel(isoDate: string, now: number): string {
 	return isoDate.slice(5).replace("-", "月");
 }
 
-/** 路由词典型（IA 命名）：总览/场次/玩法(胜平负·进球·14场任9·4场进球)/投注/历史/验证/资金/纸面账户/准确率/词典/复核/设置。 */
+/** Workstation v3 4+1 主路由与兼容旧路径。 */
 export type AppRoute =
 	| "/"
+	| "/desk"
 	| "/fixtures"
 	| "/markets"
 	| "/markets/had"
 	| "/markets/goals"
 	| "/markets/pool"
 	| "/markets/pool4"
+	| "/portfolio"
 	| "/bets"
 	| "/history"
+	| "/lab"
 	| "/validation"
 	| "/bankroll"
 	| "/paper-account"
 	| "/accuracy"
+	| "/ops"
 	| "/glossary"
 	| "/review"
 	| "/settings";

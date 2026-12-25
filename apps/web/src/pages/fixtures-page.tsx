@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { fetchBankroll, fetchTodayFixtures, type TodayFixture } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
@@ -26,6 +26,7 @@ import { BasketBar, BasketDrawer, bankrollForAdvice, useHadBasket } from "../fea
 import { bankrollKey, todayFixturesKey } from "../lib/query-keys";
 import { addDays, beijingBusinessDate, dayLabel, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
+import { useWorkstation } from "../lib/workstation-store";
 
 /**
  * 票 wb-01：今日页升级为"场次"页（票 14 的信息分层与编码硬约束全部继承）。
@@ -66,7 +67,7 @@ function EvSpan({ value }: { value: number | null | undefined }) {
 	return <span className={`mr-1.5 ${evClass(value)}`}>{evText(value)}</span>;
 }
 
-export function FixturesPage() {
+export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const fixturesQuery = useQuery({
 		queryKey: todayFixturesKey(FIXTURES_WINDOW_DAYS),
 		queryFn: () => fetchTodayFixtures(undefined, FIXTURES_WINDOW_DAYS),
@@ -74,6 +75,7 @@ export function FixturesPage() {
 	// 票 wb-06：选注篮建议仓位需要 bankroll（读取失败时建议块诚实降级）
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
 	const [selectedDay, setSelectedDay] = useState<string | null>(null);
+	const focusedFixtureId = useWorkstation().focusedFixture?.fixture_id ?? null;
 	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
 	const fixtures = fixturesQuery.data ?? [];
 	const basket = useHadBasket(now, fixtures);
@@ -91,7 +93,7 @@ export function FixturesPage() {
 		.sort((a, b) => a - b)
 		.at(0);
 	return (
-		<AppShell title="场次">
+		<PageFrame title="场次" embedded={embedded}>
 			<div className="pb-24">
 				<header className="mb-5">
 					<div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -261,7 +263,19 @@ export function FixturesPage() {
 														<TableRow
 															key={fixture.fixture_id}
 															data-testid="fixtures-row"
-															className={canPick ? "" : "bg-muted/50"}
+															data-fixture-id={fixture.fixture_id}
+															data-match-code={fixture.match_code}
+															data-home-team={fixture.home_team}
+															data-away-team={fixture.away_team}
+															data-competition={fixture.competition}
+															data-focused={focusedFixtureId === fixture.fixture_id ? "true" : undefined}
+															className={
+																focusedFixtureId === fixture.fixture_id
+																	? "bg-accent/50 outline-1 outline-ring"
+																	: canPick
+																		? ""
+																		: "bg-muted/50"
+															}
 														>
 															<TableCell className={`${TABULAR_NUMS} whitespace-nowrap text-muted-foreground`}>
 																{localTime(fixture.kickoff_utc)}
@@ -377,6 +391,6 @@ export function FixturesPage() {
 				bankroll={bankrollForAdvice(bankrollQuery)}
 				emptyHint="未选择。点页面里任意赔率加入。"
 			/>
-		</AppShell>
+		</PageFrame>
 	);
 }

@@ -219,3 +219,91 @@ export function validateValidationSearch(search: RawSearch): ValidationSearch {
 	if (tab !== undefined) out.tab = tab;
 	return out;
 }
+
+export type DeskView = "triage" | "all" | "had" | "goals" | "pool" | "pool4";
+
+export interface DeskSearch {
+	view?: DeskView;
+	date?: string;
+	league?: string;
+	days?: number;
+	q?: string;
+	market?: MarketGoalsKind | MarketPoolKind;
+	mode?: MarketHadMode;
+	period?: string;
+}
+
+export function validateDeskSearch(search: RawSearch): DeskSearch {
+	const out: DeskSearch = {};
+	const view = optionalEnum(search["view"], ["triage", "all", "had", "goals", "pool", "pool4"] as const);
+	if (view !== undefined) out.view = view;
+	const date = optionalDate(search["date"]);
+	if (date !== undefined) out.date = date;
+	const league = optionalString(search["league"]);
+	if (league !== undefined) out.league = league;
+	const days = optionalPositiveInt(search["days"]);
+	if (days !== undefined && days <= 14) out.days = days;
+	const q = optionalString(search["q"]);
+	if (q !== undefined) out.q = q;
+	const market = optionalEnum(search["market"], ["ttg", "crs", "ttt14", "pick9"] as const);
+	if (market !== undefined) out.market = market;
+	const mode = optionalEnum(search["mode"], ["had", "hhad", "all"] as const);
+	if (mode !== undefined) out.mode = mode;
+	const period = optionalString(search["period"]);
+	if (period !== undefined) out.period = period;
+	return out;
+}
+
+export type PortfolioTab = "lifecycle" | "history" | "ledger" | "attribution";
+
+export interface PortfolioSearch {
+	tab?: PortfolioTab;
+	mode?: AccountModeFilter;
+	status?: BetsStatusFilter;
+	range?: HistoryRangeFilter;
+	competition?: string;
+}
+
+export function validatePortfolioSearch(search: RawSearch): PortfolioSearch {
+	const out: PortfolioSearch = {};
+	const tab = optionalEnum(search["tab"], ["lifecycle", "history", "ledger", "attribution"] as const);
+	if (tab !== undefined) out.tab = tab;
+	const mode = optionalEnum(search["mode"], ["paper", "live", "all"] as const);
+	if (mode !== undefined) out.mode = mode;
+	const status = optionalEnum(search["status"], ["open", "settled", "all"] as const);
+	if (status !== undefined) out.status = status;
+	const range = optionalEnum(search["range"], ["7d", "30d", "90d", "all"] as const);
+	if (range !== undefined) out.range = range;
+	const competition = optionalString(search["competition"]);
+	if (competition !== undefined) out.competition = competition;
+	return out;
+}
+
+export type LabTab = "lifecycle" | "calibration" | "review";
+
+export interface LabSearch {
+	tab?: LabTab;
+	runId?: number;
+}
+
+export function validateLabSearch(search: RawSearch): LabSearch {
+	const out: LabSearch = {};
+	const tab = optionalEnum(search["tab"], ["lifecycle", "calibration", "review"] as const);
+	if (tab !== undefined) out.tab = tab;
+	const runId = optionalPositiveInt(search["runId"]);
+	if (runId !== undefined) out.runId = runId;
+	return out;
+}
+
+export type OpsTab = "sentinel" | "anchors" | "adjudication";
+
+export interface OpsSearch {
+	tab?: OpsTab;
+}
+
+export function validateOpsSearch(search: RawSearch): OpsSearch {
+	const out: OpsSearch = {};
+	const tab = optionalEnum(search["tab"], ["sentinel", "anchors", "adjudication"] as const);
+	if (tab !== undefined) out.tab = tab;
+	return out;
+}

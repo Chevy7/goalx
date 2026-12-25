@@ -3,39 +3,31 @@ import { lazy, Suspense } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 import {
 	validateBetsSearch,
+	validateDeskSearch,
 	validateEmptySearch,
 	validateFixtureDetailSearch,
 	validateFixturesSearch,
 	validateGlossarySearch,
 	validateHistorySearch,
+	validateLabSearch,
 	validateMarketGoalsSearch,
 	validateMarketHadSearch,
 	validateMarketPool4Search,
 	validateMarketPoolSearch,
+	validateOpsSearch,
+	validatePortfolioSearch,
 	validateReviewSearch,
 	validateValidationSearch,
 } from "./lib/route-search";
 
-const OverviewPage = lazy(() => import("./pages/overview-page").then((m) => ({ default: m.OverviewPage })));
-const FixturesPage = lazy(() => import("./pages/fixtures-page").then((m) => ({ default: m.FixturesPage })));
+const DeskPage = lazy(() => import("./pages/desk-page").then((m) => ({ default: m.DeskPage })));
 const FixtureResearchPage = lazy(() =>
 	import("./pages/fixture-research-page").then((m) => ({ default: m.FixtureResearchPage })),
 );
-const MarketHadPage = lazy(() => import("./pages/market-had-page").then((m) => ({ default: m.MarketHadPage })));
-const MarketGoalsPage = lazy(() => import("./pages/market-goals-page").then((m) => ({ default: m.MarketGoalsPage })));
-const MarketPoolPage = lazy(() => import("./pages/market-pool-page").then((m) => ({ default: m.MarketPoolPage })));
-const MarketPool4Page = lazy(() => import("./pages/market-pool4-page").then((m) => ({ default: m.MarketPool4Page })));
-const HistoryPage = lazy(() => import("./pages/history-page").then((m) => ({ default: m.HistoryPage })));
+const PortfolioPage = lazy(() => import("./pages/portfolio-page").then((m) => ({ default: m.PortfolioPage })));
+const LabPage = lazy(() => import("./pages/lab-page").then((m) => ({ default: m.LabPage })));
+const OpsPage = lazy(() => import("./pages/ops-page").then((m) => ({ default: m.OpsPage })));
 const GlossaryPage = lazy(() => import("./pages/glossary-page").then((m) => ({ default: m.GlossaryPage })));
-const ReviewPage = lazy(() => import("./pages/review-page").then((m) => ({ default: m.ReviewPage })));
-const BetsPage = lazy(() => import("./pages/bets-page").then((m) => ({ default: m.BetsPage })));
-const BankrollPage = lazy(() => import("./pages/bankroll-page").then((m) => ({ default: m.BankrollPage })));
-const AccuracyPage = lazy(() => import("./pages/accuracy-page").then((m) => ({ default: m.AccuracyPage })));
-const PaperAccountPage = lazy(() =>
-	import("./pages/paper-account-page").then((m) => ({ default: m.PaperAccountPage })),
-);
-const ValidationPage = lazy(() => import("./pages/validation-page").then((m) => ({ default: m.ValidationPage })));
-const StubPage = lazy(() => import("./pages/stub-page").then((m) => ({ default: m.StubPage })));
 
 function RootLayout() {
 	return (
@@ -52,17 +44,20 @@ const rootRoute = createRootRoute({
 	notFoundComponent: () => <p>Page not found.</p>,
 });
 
+// Canonical Workstation v3 4+1 workspaces (+ standalone glossary)
 const indexRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/",
 	validateSearch: validateEmptySearch,
-	component: OverviewPage,
+	beforeLoad: () => {
+		throw redirect({ to: "/desk", search: { view: "triage" } });
+	},
 });
-const fixturesRoute = createRoute({
+const deskRoute = createRoute({
 	getParentRoute: () => rootRoute,
-	path: "/fixtures",
-	validateSearch: validateFixturesSearch,
-	component: FixturesPage,
+	path: "/desk",
+	validateSearch: validateDeskSearch,
+	component: DeskPage,
 });
 const fixtureResearchRoute = createRoute({
 	getParentRoute: () => rootRoute,
@@ -70,51 +65,23 @@ const fixtureResearchRoute = createRoute({
 	validateSearch: validateFixtureDetailSearch,
 	component: FixtureResearchPage,
 });
-const todayRoute = createRoute({
+const portfolioRoute = createRoute({
 	getParentRoute: () => rootRoute,
-	path: "/today",
-	validateSearch: validateEmptySearch,
-	beforeLoad: () => {
-		throw redirect({ to: "/fixtures" });
-	},
+	path: "/portfolio",
+	validateSearch: validatePortfolioSearch,
+	component: PortfolioPage,
 });
-const marketsRoute = createRoute({
+const labRoute = createRoute({
 	getParentRoute: () => rootRoute,
-	path: "/markets",
-	validateSearch: validateEmptySearch,
-	beforeLoad: () => {
-		throw redirect({ to: "/markets/had" });
-	},
+	path: "/lab",
+	validateSearch: validateLabSearch,
+	component: LabPage,
 });
-const marketHadRoute = createRoute({
+const opsRoute = createRoute({
 	getParentRoute: () => rootRoute,
-	path: "/markets/had",
-	validateSearch: validateMarketHadSearch,
-	component: MarketHadPage,
-});
-const marketGoalsRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/markets/goals",
-	validateSearch: validateMarketGoalsSearch,
-	component: MarketGoalsPage,
-});
-const marketPoolRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/markets/pool",
-	validateSearch: validateMarketPoolSearch,
-	component: MarketPoolPage,
-});
-const marketPool4Route = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/markets/pool4",
-	validateSearch: validateMarketPool4Search,
-	component: MarketPool4Page,
-});
-const historyRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/history",
-	validateSearch: validateHistorySearch,
-	component: HistoryPage,
+	path: "/ops",
+	validateSearch: validateOpsSearch,
+	component: OpsPage,
 });
 const glossaryRoute = createRoute({
 	getParentRoute: () => rootRoute,
@@ -122,68 +89,155 @@ const glossaryRoute = createRoute({
 	validateSearch: validateGlossarySearch,
 	component: GlossaryPage,
 });
-const reviewRoute = createRoute({
+
+// 15 lossless legacy redirects (UX-1 / Rule U1) — preserve validated search params
+const todayRedirect = createRoute({
 	getParentRoute: () => rootRoute,
-	path: "/review",
-	validateSearch: validateReviewSearch,
-	component: ReviewPage,
+	path: "/today",
+	validateSearch: validateFixturesSearch,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/desk", search: { ...search, view: "all" } });
+	},
 });
-const betsRoute = createRoute({
+const fixturesRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/fixtures",
+	validateSearch: validateFixturesSearch,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/desk", search: { ...search, view: "all" } });
+	},
+});
+const marketsRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/markets",
+	validateSearch: validateMarketHadSearch,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/desk", search: { ...search, view: "had" } });
+	},
+});
+const marketHadRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/markets/had",
+	validateSearch: validateMarketHadSearch,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/desk", search: { ...search, view: "had" } });
+	},
+});
+const marketGoalsRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/markets/goals",
+	validateSearch: validateMarketGoalsSearch,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/desk", search: { ...search, view: "goals" } });
+	},
+});
+const marketPoolRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/markets/pool",
+	validateSearch: validateMarketPoolSearch,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/desk", search: { ...search, view: "pool" } });
+	},
+});
+const marketPool4Redirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/markets/pool4",
+	validateSearch: validateMarketPool4Search,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/desk", search: { ...search, view: "pool4" } });
+	},
+});
+const betsRedirect = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/bets",
 	validateSearch: validateBetsSearch,
-	component: BetsPage,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/portfolio", search: { ...search, tab: "lifecycle" } });
+	},
 });
-const bankrollRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/bankroll",
-	validateSearch: validateEmptySearch,
-	component: BankrollPage,
-});
-const accuracyRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/accuracy",
-	validateSearch: validateEmptySearch,
-	component: AccuracyPage,
-});
-const paperAccountRoute = createRoute({
+const paperAccountRedirect = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/paper-account",
 	validateSearch: validateEmptySearch,
-	component: PaperAccountPage,
+	beforeLoad: () => {
+		throw redirect({ to: "/portfolio", search: { tab: "attribution", mode: "paper" } });
+	},
 });
-const validationRoute = createRoute({
+const bankrollRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/bankroll",
+	validateSearch: validateEmptySearch,
+	beforeLoad: () => {
+		throw redirect({ to: "/portfolio", search: { tab: "ledger", mode: "live" } });
+	},
+});
+const historyRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/history",
+	validateSearch: validateHistorySearch,
+	beforeLoad: ({ search }) => {
+		throw redirect({ to: "/portfolio", search: { ...search, tab: "history" } });
+	},
+});
+const validationRedirect = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/validation",
 	validateSearch: validateValidationSearch,
-	component: ValidationPage,
+	beforeLoad: ({ search }) => {
+		throw redirect({
+			to: "/lab",
+			search: search.runId !== undefined ? { tab: "lifecycle", runId: search.runId } : { tab: "lifecycle" },
+		});
+	},
 });
-const settingsRoute = createRoute({
+const accuracyRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/accuracy",
+	validateSearch: validateEmptySearch,
+	beforeLoad: () => {
+		throw redirect({ to: "/lab", search: { tab: "calibration" } });
+	},
+});
+const reviewRedirect = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/review",
+	validateSearch: validateReviewSearch,
+	beforeLoad: () => {
+		throw redirect({ to: "/lab", search: { tab: "review" } });
+	},
+});
+const settingsRedirect = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/settings",
 	validateSearch: validateEmptySearch,
-	component: () => <StubPage title="设置" message="设置页将集中参数与数据源健康管理。" hint="随 M4 上线。" />,
+	beforeLoad: () => {
+		throw redirect({ to: "/ops", search: { tab: "sentinel" } });
+	},
 });
 
 const routeTree = rootRoute.addChildren([
 	indexRoute,
-	fixturesRoute,
+	deskRoute,
 	fixtureResearchRoute,
-	todayRoute,
-	marketsRoute,
-	marketHadRoute,
-	marketGoalsRoute,
-	marketPoolRoute,
-	marketPool4Route,
-	historyRoute,
+	portfolioRoute,
+	labRoute,
+	opsRoute,
 	glossaryRoute,
-	reviewRoute,
-	betsRoute,
-	bankrollRoute,
-	paperAccountRoute,
-	accuracyRoute,
-	validationRoute,
-	settingsRoute,
+	todayRedirect,
+	fixturesRedirect,
+	marketsRedirect,
+	marketHadRedirect,
+	marketGoalsRedirect,
+	marketPoolRedirect,
+	marketPool4Redirect,
+	betsRedirect,
+	paperAccountRedirect,
+	bankrollRedirect,
+	historyRedirect,
+	validationRedirect,
+	accuracyRedirect,
+	reviewRedirect,
+	settingsRedirect,
 ]);
 
 export const router = createRouter({ routeTree });

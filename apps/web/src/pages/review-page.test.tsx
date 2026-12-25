@@ -35,8 +35,8 @@ test("queue renders open items and submits a three-way verdict", async () => {
 	await renderAt("/review");
 
 	expect(await screen.findByRole("heading", { name: "GoalX · 复核" })).toBeVisible();
-	expect(screen.getByTestId("review-caliber")).toHaveTextContent("只进评测集");
-	const queue = screen.getByTestId("review-queue");
+	expect(await screen.findByTestId("review-caliber")).toHaveTextContent("只进评测集");
+	const queue = await screen.findByTestId("review-queue");
 	const row = await within(queue).findByTestId("review-queue-row");
 	expect(row).toHaveTextContent("阿森纳 vs 切尔西");
 	expect(row).toHaveTextContent("赛前分歧");

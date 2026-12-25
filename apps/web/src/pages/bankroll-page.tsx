@@ -8,7 +8,7 @@ import {
 	fetchBankroll,
 	fetchCostSummary,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
@@ -245,7 +245,7 @@ function DepositForm({ onSuccess, onCancel }: DepositFormProps) {
 
 // ---- 页面 ----
 
-export function BankrollPage() {
+export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const bankroll = useQuery({ queryKey: bankrollKey, queryFn: () => fetchBankroll() });
 	const costs = useQuery({ queryKey: costsKey, queryFn: () => fetchCostSummary() });
 	const [depositOpen, setDepositOpen] = useState(false);
@@ -263,7 +263,7 @@ export function BankrollPage() {
 	}
 
 	return (
-		<AppShell title="资金">
+		<PageFrame title="资金" embedded={embedded}>
 			{/* 口径行（票 09/20 不变量逐字落呈）：纸面不进本页主呈现 */}
 			<p data-testid="bankroll-caliber" className="mb-4 text-sm text-muted-foreground">
 				Bankroll 只受真金（live）模式影响；纸面收益是模拟收益，不进入本页。纸面与真实流水相互隔离。
@@ -437,6 +437,6 @@ export function BankrollPage() {
 					</p>
 				)}
 			</section>
-		</AppShell>
+		</PageFrame>
 	);
 }

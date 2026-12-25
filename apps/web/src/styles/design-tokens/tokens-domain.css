@@ -8,7 +8,8 @@
 	--tax-cliff-danger: var(--primitive-red-600);
 	--sale-open: var(--primitive-blue-700);
 	--sale-closing: var(--primitive-amber-700);
-	--sale-stopped: var(--primitive-neutral-500);
+	--sale-stopped: var(--primitive-neutral-600);
+	--venue-pm: var(--primitive-indigo-600);
 }
 
 .dark {
@@ -21,4 +22,5 @@
 	--sale-open: var(--primitive-blue-400);
 	--sale-closing: var(--primitive-amber-400);
 	--sale-stopped: var(--primitive-neutral-400);
+	--venue-pm: var(--primitive-indigo-400);
 }

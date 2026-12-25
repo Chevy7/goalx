@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type AccuracyReport, fetchAccuracyReport } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
@@ -34,11 +34,11 @@ const pct4 = (value: number | null | undefined): string => (value == null ? "—
 const diffText = (diff: number | null, se: number | null): string =>
 	diff == null ? "—" : `${diff >= 0 ? "+" : ""}${diff.toFixed(4)}${se == null ? "" : ` ±${(2 * se).toFixed(4)}`}`;
 
-export function AccuracyPage() {
+export function AccuracyPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const reportQuery = useQuery({ queryKey: accuracyKey, queryFn: fetchAccuracyReport });
 
 	return (
-		<AppShell title="准确率">
+		<PageFrame title="准确率" embedded={embedded}>
 			{reportQuery.isPending ? (
 				<div data-testid="accuracy-loading" className="h-24 max-w-2xl animate-pulse rounded bg-muted" />
 			) : null}
@@ -51,7 +51,7 @@ export function AccuracyPage() {
 				/>
 			) : null}
 			{reportQuery.data ? <ReportBody report={reportQuery.data} /> : null}
-		</AppShell>
+		</PageFrame>
 	);
 }
 

@@ -1,42 +1,48 @@
-/* Semantic UI surface, foreground, border, and feedback tokens (WCAG AA calibrated). */
+/* Semantic UI 3-tier surface, foreground, border, and feedback tokens (WCAG AA calibrated). */
 :root {
 	color-scheme: light;
-	--background: var(--primitive-neutral-0);
+	--surface-0: var(--primitive-slate-50);
+	--surface-1: var(--primitive-neutral-0);
+	--surface-2: var(--primitive-slate-100);
+	--background: var(--surface-0);
 	--foreground: var(--primitive-neutral-900);
-	--card: var(--primitive-neutral-0);
+	--card: var(--surface-1);
 	--card-foreground: var(--primitive-neutral-900);
-	--popover: var(--primitive-neutral-0);
+	--popover: var(--surface-2);
 	--popover-foreground: var(--primitive-neutral-900);
 	--primary: var(--primitive-neutral-800);
 	--primary-foreground: var(--primitive-neutral-50);
-	--secondary: var(--primitive-neutral-100);
+	--secondary: var(--primitive-slate-100);
 	--secondary-foreground: var(--primitive-neutral-800);
-	--muted: var(--primitive-neutral-100);
-	--muted-foreground: var(--primitive-neutral-500);
-	--accent: var(--primitive-neutral-100);
+	--muted: var(--primitive-slate-100);
+	--muted-foreground: var(--primitive-neutral-600);
+	--accent: var(--primitive-slate-100);
 	--accent-foreground: var(--primitive-neutral-800);
 	--destructive: var(--primitive-red-600);
 	--warning: var(--primitive-amber-700);
 	--info: var(--primitive-blue-700);
 	--success: var(--primitive-green-700);
-	--border: var(--primitive-neutral-200);
-	--input: var(--primitive-neutral-200);
+	--border: var(--primitive-slate-200);
+	--input: var(--primitive-slate-200);
 	--ring: var(--primitive-neutral-400);
 }
 
 .dark {
 	color-scheme: dark;
-	--background: var(--primitive-neutral-900);
+	--surface-0: var(--primitive-slate-900);
+	--surface-1: var(--primitive-slate-850);
+	--surface-2: var(--primitive-slate-800);
+	--background: var(--surface-0);
 	--foreground: var(--primitive-neutral-50);
-	--card: var(--primitive-neutral-800);
+	--card: var(--surface-1);
 	--card-foreground: var(--primitive-neutral-50);
-	--popover: var(--primitive-neutral-800);
+	--popover: var(--surface-2);
 	--popover-foreground: var(--primitive-neutral-50);
 	--primary: var(--primitive-neutral-200);
 	--primary-foreground: var(--primitive-neutral-800);
 	--secondary: var(--primitive-neutral-700);
 	--secondary-foreground: var(--primitive-neutral-50);
-	--muted: var(--primitive-neutral-700);
+	--muted: var(--primitive-slate-800);
 	--muted-foreground: var(--primitive-neutral-400);
 	--accent: var(--primitive-neutral-700);
 	--accent-foreground: var(--primitive-neutral-50);

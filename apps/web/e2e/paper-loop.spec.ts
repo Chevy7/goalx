@@ -123,10 +123,9 @@ test("场次行点进研究页：逐书赔率与共识可见，可返回", async
 	await expect(page.getByTestId("research-model-missing")).toContainText("暂无模型预测");
 	// 资格徽章随研究页头部内嵌；一级导航"场次"保持激活
 	await expect(page.getByTestId("had-quote-valid").first()).toContainText("可投");
-	await expect(page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "场次" })).toHaveAttribute(
-		"aria-current",
-		"page",
-	);
+	await expect(
+		page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "单场深研" }),
+	).toHaveAttribute("aria-current", "page");
 
 	await page.getByRole("navigation", { name: "返回" }).getByRole("link").click();
 	await expect(page.getByRole("heading", { name: "GoalX · 场次" })).toBeVisible();

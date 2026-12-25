@@ -46,8 +46,8 @@ test("goals4 period loads with joint caliber and tab active", async () => {
 	const caliber = screen.getByTestId("pool4-caliber");
 	expect(caliber).toHaveTextContent("比分矩阵格聚合");
 	expect(caliber).toHaveTextContent("非边际连乘");
-	// 四入口 tab 且当前页点亮
-	const tabs = screen.getByTestId("market-tabs");
+	// desk-tabs 切面入口且当前页点亮（embedded 下不重复渲染 MarketTabs）
+	const tabs = screen.getByTestId("desk-tabs");
 	expect(within(tabs).getByRole("link", { name: "四场进球" })).toHaveAttribute("aria-current", "page");
 	expect(within(tabs).getByRole("link", { name: "14场任9" })).not.toHaveAttribute("aria-current");
 	// 4 场 8 档面 + 档位概率展示（pct 一位小数口径）

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { GoalsFixture, GoalsSelection } from "../api/goalx";
 import { createBet, fetchBankroll, fetchGoalsMarket } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { type GoalsLeg, GoalsMarketCard, goalsLabel } from "../components/goals-ui";
@@ -33,7 +33,7 @@ const GOALS_WINDOW_DAYS = 3;
 /** 选注篮上限：与引擎 top-N 一致（单关为主，一篮最多 3 注独立单关）。 */
 const MAX_GOALS_LEGS = GOALS_COMBO_CONFIG.maxPicks;
 
-export function MarketGoalsPage() {
+export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const goalsQuery = useQuery({
 		queryKey: goalsMarketKey(GOALS_WINDOW_DAYS),
 		queryFn: () => fetchGoalsMarket(undefined, GOALS_WINDOW_DAYS),
@@ -185,9 +185,9 @@ export function MarketGoalsPage() {
 	});
 
 	return (
-		<AppShell title="进球">
+		<PageFrame title="进球" embedded={embedded}>
 			<div className="pb-24">
-				<MarketTabs />
+				{embedded ? null : <MarketTabs />}
 				<header className="mb-5">
 					<div className="flex flex-wrap items-baseline justify-between gap-3">
 						<p className="text-sm text-muted-foreground" data-testid="goals-caliber">
@@ -510,6 +510,6 @@ export function MarketGoalsPage() {
 					</div>
 				) : null}
 			</BasketDrawerView>
-		</AppShell>
+		</PageFrame>
 	);
 }

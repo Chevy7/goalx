@@ -43,8 +43,8 @@ test("caliber line shows pool-parimutuel wording and sync info row", async () =>
 	expect(screen.getByTestId("pool-sync-info")).toHaveTextContent("上次同步");
 	expect(screen.getByTestId("pool-sync-info")).toHaveTextContent("okooo.com");
 	expect(screen.getByTestId("pool-sync-run")).toBeEnabled();
-	// MarketTabs 三入口在页内且当前页点亮
-	const tabs = screen.getByTestId("market-tabs");
+	// desk-tabs 统一在页内提供切面入口且当前页点亮（embedded 下不重复渲染 MarketTabs）
+	const tabs = screen.getByTestId("desk-tabs");
 	expect(within(tabs).getByRole("link", { name: "14场任9" })).toHaveAttribute("aria-current", "page");
 });
 

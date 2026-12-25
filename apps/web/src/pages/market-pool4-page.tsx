@@ -8,7 +8,7 @@ import {
 	type PoolMatch,
 	previewPoolSlip,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { MarketTabs } from "../components/market-tabs";
@@ -90,7 +90,7 @@ export function matchHitProb(match: PoolMatch, picks: string[]): number | null {
 	return values.reduce((acc, joint) => acc + joint, 0);
 }
 
-export function MarketPool4Page() {
+export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {}) {
 	const periodsQuery = useQuery({
 		queryKey: poolPeriodsKeyFor(MARKET),
 		queryFn: () => fetchPoolPeriods(MARKET),
@@ -275,9 +275,9 @@ export function MarketPool4Page() {
 	}
 
 	return (
-		<AppShell title="四场进球">
+		<PageFrame title="四场进球" embedded={embedded}>
 			<div className="pb-24">
-				<MarketTabs />
+				{embedded ? null : <MarketTabs />}
 
 				<header className="mb-5">
 					<p className="text-sm text-muted-foreground" data-testid="pool4-caliber">
@@ -523,6 +523,6 @@ export function MarketPool4Page() {
 					</>
 				) : null}
 			</div>
-		</AppShell>
+		</PageFrame>
 	);
 }

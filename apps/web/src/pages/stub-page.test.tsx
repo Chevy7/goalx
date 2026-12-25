@@ -14,16 +14,9 @@ async function renderAt(path: string) {
 	);
 }
 
-// 票 14：/review 已换真实复核页——占位断言下线，见 review-page.test.tsx。
-
-test("settings placeholder names its scope and milestone", async () => {
+test("legacy /settings redirects to /ops sentinel ready-state panel", async () => {
 	await renderAt("/settings");
-	expect(await screen.findByRole("heading", { name: "GoalX · 设置" })).toBeInTheDocument();
-	const state = screen.getByTestId("empty-state");
-	expect(state).toHaveTextContent("参数与数据源健康");
-	expect(state).toHaveTextContent("M4");
+	expect(await screen.findByRole("heading", { name: "GoalX · 语料与哨兵" })).toBeInTheDocument();
+	expect(router.state.location.pathname).toBe("/ops");
+	expect(await screen.findByTestId("ops-panel-sentinel")).toHaveTextContent("Ticket 10");
 });
-
-// 票 15：`/` 已换为真实总览页，占位断言随之下线——见 overview-page.test.tsx。
-// 票 17：`/history` 已换为真实历史页，占位断言随之下线——见 history-page.test.tsx。
-// 票 18：`/glossary` 已换为真实词典页，占位断言随之下线——见 glossary-page.test.tsx。

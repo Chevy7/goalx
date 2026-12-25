@@ -74,7 +74,7 @@ test("renders caliber line, combo card from the engine, and the feed in engine o
 	expect(await screen.findByText("GoalX · 进球")).toBeInTheDocument();
 
 	// 口径行：三处词典标注（矩阵推导 / 模型×竞彩价 / 单关为主）
-	const caliber = screen.getByTestId("goals-caliber");
+	const caliber = await screen.findByTestId("goals-caliber");
 	expect(caliber).toHaveTextContent("比分矩阵推导");
 	expect(caliber).toHaveTextContent("模型概率 × 竞彩价");
 	expect(caliber).toHaveTextContent("单关为主");
@@ -86,8 +86,8 @@ test("renders caliber line, combo card from the engine, and the feed in engine o
 	expect(note).toHaveTextContent("自动结算");
 	expect(note).toHaveTextContent("模型概率 × 竞彩价");
 
-	// 玩法页顶部三入口 Tab：当前页 aria-current（进球点亮）
-	const tabs = screen.getByTestId("market-tabs");
+	// 玩法页顶部切面 Tab（embedded 下由 desk-tabs 统一提供，避免双导航）
+	const tabs = screen.getByTestId("desk-tabs");
 	expect(within(tabs).getByRole("link", { name: "进球" })).toHaveAttribute("aria-current", "page");
 	expect(within(tabs).getByRole("link", { name: "胜平负" })).not.toHaveAttribute("aria-current");
 	expect(within(tabs).getByRole("link", { name: "14场任9" })).not.toHaveAttribute("aria-current");

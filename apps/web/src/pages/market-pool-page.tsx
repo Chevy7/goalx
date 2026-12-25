@@ -9,7 +9,7 @@ import {
 	previewPoolSlip,
 	runPoolSync,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { MarketTabs } from "../components/market-tabs";
@@ -61,7 +61,7 @@ const HAD_TO_POOL_CODE = { h: "3", d: "1", a: "0" } as const;
 /** 每注金额（任9 一注 ¥2，规则价）。 */
 const STAKE_PER_COMBINATION = 2;
 
-export function MarketPoolPage() {
+export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const periodsQuery = useQuery({ queryKey: poolPeriodsKey, queryFn: () => fetchPoolPeriods() });
 	const syncQuery = useQuery({ queryKey: poolSyncStatusKey, queryFn: fetchPoolSyncStatus });
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
@@ -213,9 +213,9 @@ export function MarketPoolPage() {
 	}
 
 	return (
-		<AppShell title="14场任9">
+		<PageFrame title="14场任9" embedded={embedded}>
 			<div className="pb-24">
-				<MarketTabs />
+				{embedded ? null : <MarketTabs />}
 
 				<header className="mb-5">
 					<p className="text-sm text-muted-foreground" data-testid="pool-caliber">
@@ -462,6 +462,6 @@ export function MarketPoolPage() {
 					) : null}
 				</section>
 			</div>
-		</AppShell>
+		</PageFrame>
 	);
 }
