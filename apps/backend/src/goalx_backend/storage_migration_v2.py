@@ -37,7 +37,10 @@ from goalx_backend.storage_schemas import (
     verify_strict_tables,
 )
 
-_IGNORED_TABLES: Final[frozenset[str]] = frozenset({"schema_migrations"})
+# Ignore schema bookkeeping and SQLite `.recover` orphan-page residue.
+_IGNORED_TABLES: Final[frozenset[str]] = frozenset(
+    {"schema_migrations", "lost_and_found"}
+)
 _SHARED_BACKTEST_TABLES: Final[frozenset[str]] = frozenset(
     {
         "backtest_runs",

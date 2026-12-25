@@ -333,6 +333,42 @@ def test_migrate_storage_v2_rejects_unmapped_table(tmp_path: Path) -> None:
         mig_v2.migrate_storage_v2(layout, sources, dry_run=True)
 
 
+def test_migrate_storage_v2_ignores_sqlite_recover_lost_and_found(
+    tmp_path: Path,
+) -> None:
+    layout, sources = _seed_legacy_stack(tmp_path)
+    assert sources.ops_db_path is not None
+    conn = sqlite3.connect(sources.ops_db_path)
+    conn.execute(
+        "CREATE TABLE lost_and_found("
+        "rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0)"
+    )
+    conn.execute("INSERT INTO lost_and_found VALUES (1, 2, 1, 1, 'orphan')")
+    conn.commit()
+    conn.close()
+
+    dry = mig_v2.migrate_storage_v2(layout, sources, dry_run=True)
+    assert dry["status"] == "dry_run"
+
+    done = mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+    assert done["status"] == "completed"
+    _assert_migrated_domain_rows(layout)
+    for db_path in (
+        layout.workstation_db_path,
+        layout.reference_db_path,
+        layout.catalog_db_path,
+    ):
+        dst = sqlite3.connect(db_path)
+        try:
+            row = dst.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name='lost_and_found'"
+            ).fetchone()
+            assert row is None
+        finally:
+            dst.close()
+
+
 def test_backup_dedup_space_breaker_config_error_and_gfs(tmp_path: Path) -> None:
     layout, sources = _seed_legacy_stack(tmp_path)
     mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
