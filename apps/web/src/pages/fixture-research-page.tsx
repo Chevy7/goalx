@@ -20,7 +20,7 @@ import {
 } from "../components/had-quote-ui";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
-import { BasketBar, BasketDrawer, bankrollForAdvice, useHadBasket } from "../features/betting";
+import { BasketBar, BasketDrawer, bankrollForAdvice, UnifiedSlipDock, useHadBasket } from "../features/betting";
 import { EvidenceChainSection } from "../features/evidence";
 import { bankrollKey, fixtureResearchKey } from "../lib/query-keys";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
@@ -110,7 +110,7 @@ export function FixtureResearchPage() {
 	const jcAge = data ? minutesAgo(data.jc_updated_at, now) : null;
 
 	return (
-		<AppShell title="场次研究">
+		<AppShell title="场次研究" dockSlip={<UnifiedSlipDock />}>
 			<div className="pb-24">
 				<nav className="mb-4 text-sm" aria-label="返回">
 					<Link

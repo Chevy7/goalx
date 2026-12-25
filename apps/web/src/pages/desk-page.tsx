@@ -1,6 +1,7 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { AppShell } from "../components/app-shell";
+import { UnifiedSlipDock } from "../features/betting";
 import type { DeskView } from "../lib/route-search";
 import { workstationActions } from "../lib/workstation-store";
 
@@ -107,6 +108,7 @@ export function DeskPage() {
 		<AppShell
 			title={DESK_TITLES[view]}
 			caliber="作战台汇总可执行候选、3日盘面、胜平负/进球玩法与彩池研究；所有资格判定与 EV 计算以服务端契约输出为准，默认纸面视角。"
+			dockSlip={<UnifiedSlipDock />}
 		>
 			<nav aria-label="作战台切面" data-testid="desk-tabs" className="mb-4 flex flex-wrap gap-1.5 text-sm">
 				{DESK_TABS.map((tab) => {

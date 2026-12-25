@@ -241,6 +241,8 @@ OWNERS: dict[str, set[str]] = {
     "betting": {
         "bets",
         "bet_legs",
+        # Ticket 11: 线下体彩店执行回执与跌破红线弃单账（append-only, STRICT）
+        "bet_execution_receipts",
         # auto-paper 票 03：auto 锚执行台账（写口=probes auto-v2；史行含已退役 auto-v1）
         "auto_paper_runs",
         "bet_slips",

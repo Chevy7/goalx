@@ -48,7 +48,7 @@ test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch,
 	expect(screen.getByTestId("nav-rail")).toHaveAttribute("data-collapsed", "true");
 
 	await user.click(screen.getByTestId("dock-tab-slip"));
-	expect(screen.getByTestId("dock-slip-summary")).toBeInTheDocument();
+	expect(screen.getByTestId("unified-slip-dock")).toBeInTheDocument();
 
 	await user.click(screen.getByTestId("global-mode-toggle"));
 	expect(screen.getByTestId("global-mode-toggle")).toHaveTextContent("真金实盘");

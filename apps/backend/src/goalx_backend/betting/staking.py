@@ -34,6 +34,7 @@ from pydantic import BaseModel
 
 from goalx_backend.betting.tax import TAX_FREE_THRESHOLD
 from goalx_backend.models import BetMode
+from goalx_backend.settlement import base_ticket_win_payout
 
 FLAT_FRACTION = 0.02  # flat 档目标比例（组合引擎 StakeProfile.flatFraction 同值）
 MIN_BET_FRACTION = 0.01  # 单注占 bankroll 下限（map 定稿 1–5% 硬区间）
@@ -235,5 +236,12 @@ def tax_free_stake_cap(odds: float, *, prize_cap: float = TAX_FREE_THRESHOLD) ->
     """
     if odds <= 1:
         raise ValueError(f"odds 须 > 1（decimal 口径），得到 {odds}")
-    # W0-3 Bug 4：竞彩注额强制 ¥2 × 倍数偶数整数元
-    return float((math.floor(prize_cap / odds) // 2) * 2)
+    # W0-3 Bug 4 + Ticket 11: 共用单注 ¥2 基础票舍入（防 1.998 -> ¥4.00 隐形死区）
+    base_prize, _ = base_ticket_win_payout([odds])
+    unit_odds = max(odds, float(base_prize) / MIN_STAKE_CNY)
+    cap = float((math.floor(prize_cap / unit_odds) // 2) * 2)
+    while cap >= MIN_STAKE_CNY:
+        if (cap / MIN_STAKE_CNY) * float(base_prize) <= prize_cap + 1e-12:
+            break
+        cap -= MIN_STAKE_CNY
+    return max(0.0, cap)

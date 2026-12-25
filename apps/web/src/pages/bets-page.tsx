@@ -26,6 +26,7 @@ import {
 	DrawerTitle,
 } from "../components/ui/drawer";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { ShopExecutionSheet } from "../features/betting";
 import {
 	betsKey,
 	drawResultsKey,
@@ -160,6 +161,21 @@ function BetTable({
 							<TableCell className={`${TABULAR_NUMS} whitespace-nowrap`}>{stakeText(bet)}</TableCell>
 							<TableCell>
 								<StatusBadge status={bet.status} />
+								{bet.execution_receipt ? (
+									<Badge
+										variant="outline"
+										data-testid={`receipt-badge-${bet.id}`}
+										className={`ml-1 text-[10px] ${
+											bet.execution_receipt.outcome === "aborted_below_floor"
+												? "border-destructive text-destructive"
+												: "text-muted-foreground"
+										}`}
+									>
+										{bet.execution_receipt.outcome === "aborted_below_floor"
+											? "红线弃单"
+											: `实票滑点 ${bet.execution_receipt.slippage_odds >= 0 ? "+" : ""}${bet.execution_receipt.slippage_odds.toFixed(2)}`}
+									</Badge>
+								) : null}
 							</TableCell>
 							<TableCell className={`${TABULAR_NUMS} whitespace-nowrap ${pnlClass(bet.profit)}`}>
 								{bet.profit === null ? "—" : `${bet.profit >= 0 ? "+" : ""}${bet.profit.toFixed(2)}`}
@@ -202,6 +218,7 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const [warnedBets, setWarnedBets] = useState<ReadonlySet<number>>(new Set());
 	// 真实回录 Drawer（票 06 定稿：右侧抽屉，不用模态/行展开）
 	const [actualFor, setActualFor] = useState<number | null>(null);
+	const [shopSheetBet, setShopSheetBet] = useState<Bet | null>(null);
 	const [actualForm, setActualForm] = useState<{
 		stake: string;
 		oddsByFixture: Record<number, string>;
@@ -515,6 +532,19 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 												回录实际条款
 											</button>
 										)}
+										{bet.market_kind === "fixed" &&
+										bet.status === "open" &&
+										!bet.execution_receipt &&
+										!(bet.mode === "live" && bet.purchased) ? (
+											<button
+												type="button"
+												data-testid={`open-shop-sheet-${bet.id}`}
+												className="rounded-md border border-primary/50 bg-primary/5 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-primary/10"
+												onClick={() => setShopSheetBet(bet)}
+											>
+												照单打票
+											</button>
+										) : null}
 									</span>
 								)}
 							/>
@@ -1032,6 +1062,14 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 					) : null}
 				</DrawerContent>
 			</Drawer>
+			<ShopExecutionSheet
+				bet={shopSheetBet}
+				open={shopSheetBet !== null}
+				onOpenChange={(open) => {
+					if (!open) setShopSheetBet(null);
+				}}
+				onRecorded={(msg) => setMessage(msg)}
+			/>
 		</PageFrame>
 	);
 }

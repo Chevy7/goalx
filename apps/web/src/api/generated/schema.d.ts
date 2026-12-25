@@ -282,6 +282,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tax-cliff/evaluate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 税阶悬崖评估(只读): 免税硬帽、20%死区拦截与最低可买赔率红线
+         * @description 按官方 ¥2 基础票舍入/封顶与 2024-09-01 偶然所得税口径评估单票位置。
+         */
+        post: operations["tax_cliff_evaluate_api_v1_tax_cliff_evaluate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/portfolio-kelly/recommend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Baker-McHale 并发组合凯利(只读): 同场同向合并 + 独立票联合期望税后效用
+         * @description 返回严守免税上限与离散 ¥2 倍数的并发组合凯利建议配额。
+         */
+        post: operations["portfolio_kelly_recommend_api_v1_portfolio_kelly_recommend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bets": {
         parameters: {
             query?: never;
@@ -320,6 +360,50 @@ export interface paths {
          *     原决策已落库，腿事后停售/价变不改变"该请求已建注"的事实。
          */
         post: operations["create_bet_api_v1_bets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bets/execution-receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 线下体彩店执行回执列表(含跌破红线弃单纪律样本)
+         * @description 只读返回最新 100 条 append-only 执行回执；表未建时返回空列表。
+         */
+        get: operations["list_execution_receipts_api_v1_bets_execution_receipts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bets/{bet_id}/execution-receipt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 记录线下体彩店实票滑点或跌破红线弃单(append-only)
+         * @description 录入实体店出票回执或弃单决定。
+         *
+         *     - ``purchased``（真金注）：原子建票、记滑点并扣减 Bankroll；
+         *     - ``purchased``（纸面注）：仅记影子滑点，零 Bankroll 改动；
+         *     - ``aborted_below_floor``：置 draft 注为 void，零 Bankroll 改动并永久留痕。
+         */
+        post: operations["create_execution_receipt_api_v1_bets__bet_id__execution_receipt_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1599,6 +1683,43 @@ export interface components {
             ev_model?: number | null;
         };
         /**
+         * BetExecutionReceiptView
+         * @description 线下体彩店执行回执（append-only，含滑点与弃单纪律样本）。
+         */
+        BetExecutionReceiptView: {
+            /** Id */
+            id: number;
+            /** Bet Id */
+            bet_id: number;
+            /** Slip Id */
+            slip_id?: number | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "purchased" | "aborted_below_floor";
+            /** Decision Joint Odds */
+            decision_joint_odds: number;
+            /** Walk Away Floor */
+            walk_away_floor?: number | null;
+            /** Terminal Odds */
+            terminal_odds: number;
+            /** Slippage Odds */
+            slippage_odds: number;
+            /** Slippage Ev Delta */
+            slippage_ev_delta?: number | null;
+            /** Printed Stake */
+            printed_stake?: number | null;
+            /** Printed At */
+            printed_at?: string | null;
+            /** Bankroll Delta */
+            bankroll_delta: number;
+            /** Note */
+            note?: string | null;
+            /** Recorded At */
+            recorded_at: string;
+        };
+        /**
          * BetLegView
          * @description 一腿视图。
          */
@@ -1688,6 +1809,7 @@ export interface components {
             clv?: number | null;
             /** Client Request Id */
             client_request_id?: string | null;
+            execution_receipt?: components["schemas"]["BetExecutionReceiptView"] | null;
         };
         /**
          * BetsDayBucketView
@@ -2383,6 +2505,31 @@ export interface components {
             caliber: string;
             /** Matches */
             matches: components["schemas"]["EvidenceMatchView"][];
+        };
+        /**
+         * ExecutionReceiptCreate
+         * @description 回录实票滑点或标记跌破最低赔率红线弃单。
+         */
+        ExecutionReceiptCreate: {
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "purchased" | "aborted_below_floor";
+            /** Terminal Odds */
+            terminal_odds: number;
+            /** Walk Away Floor */
+            walk_away_floor?: number | null;
+            /** Printed Stake */
+            printed_stake?: number | null;
+            /** Printed At */
+            printed_at?: string | null;
+            /** Leg Actual Odds */
+            leg_actual_odds?: {
+                [key: string]: number;
+            };
+            /** Note */
+            note?: string | null;
         };
         /**
          * FixtureEvidenceView
@@ -3373,6 +3520,106 @@ export interface components {
             period_count: number;
         };
         /**
+         * PortfolioKellyRequest
+         * @description Baker-McHale 并发组合凯利求解请求。
+         */
+        PortfolioKellyRequest: {
+            /** Bankroll */
+            bankroll: number;
+            /** Tickets */
+            tickets: components["schemas"]["PortfolioTicketInput"][];
+            /**
+             * Kelly Fraction
+             * @default 0.25
+             */
+            kelly_fraction: number;
+            /**
+             * Max Single Fraction
+             * @default 0.05
+             */
+            max_single_fraction: number;
+            /**
+             * K Conservative
+             * @default 1
+             */
+            k_conservative: number;
+        };
+        /**
+         * PortfolioKellyResponse
+         * @description 并发组合凯利求解响应。
+         */
+        PortfolioKellyResponse: {
+            /** Bankroll */
+            bankroll: number;
+            /** Total Stake */
+            total_stake: number;
+            /** Expected Tax */
+            expected_tax: number;
+            /** Expected After Tax Log Growth */
+            expected_after_tax_log_growth: number;
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "exact_joint" | "exact_top10_plus_individual";
+            /** Allocations */
+            allocations: components["schemas"]["PortfolioTicketAllocation"][];
+        };
+        /**
+         * PortfolioTicketAllocation
+         * @description 单张候选票的税后并发组合凯利配额结果。
+         */
+        PortfolioTicketAllocation: {
+            /** Ticket Id */
+            ticket_id: string;
+            /** Tax Group */
+            tax_group: string;
+            /** Correlation Group */
+            correlation_group: string;
+            /** Joint Odds */
+            joint_odds: number;
+            /** P Conservative */
+            p_conservative: number;
+            /** Effective Ev Lower */
+            effective_ev_lower: number;
+            /** Baker Mchale Shrink */
+            baker_mchale_shrink: number;
+            /** Tax Free Stake Cap */
+            tax_free_stake_cap: number;
+            /** Recommended Stake */
+            recommended_stake: number;
+            /** Merged Group Gross Prize */
+            merged_group_gross_prize: number;
+            /** Dead Zone Blocked */
+            dead_zone_blocked: boolean;
+        };
+        /**
+         * PortfolioTicketInput
+         * @description Baker-McHale 并发组合凯利单张候选票。
+         */
+        PortfolioTicketInput: {
+            /** Ticket Id */
+            ticket_id: string;
+            /** Tax Group */
+            tax_group: string;
+            /** Correlation Group */
+            correlation_group: string;
+            /** Leg Odds */
+            leg_odds: number[];
+            /** P Hat */
+            p_hat: number;
+            /**
+             * Sigma P
+             * @default 0
+             */
+            sigma_p: number;
+            /**
+             * Existing Group Prize
+             * @default 0
+             */
+            existing_group_prize: number;
+        };
+        /**
          * PublicationItemView
          * @description Latest BuildPublication record for a dataset.
          */
@@ -3725,6 +3972,70 @@ export interface components {
             note: string;
             /** Caliber */
             caliber: string;
+        };
+        /**
+         * TaxCliffEvaluation
+         * @description 税阶悬崖评估结果（前端 TaxCliffMeter 与打票卡红线唯一权威源）。
+         */
+        TaxCliffEvaluation: {
+            /** Joint Odds */
+            joint_odds: number;
+            /** Base Ticket Prize */
+            base_ticket_prize: number;
+            /** Gross Prize */
+            gross_prize: number;
+            /** Same Group Existing Prize */
+            same_group_existing_prize: number;
+            /** Combined Gross Prize */
+            combined_gross_prize: number;
+            /** Tax Free Threshold */
+            tax_free_threshold: number;
+            /** Dead Zone Upper Prize */
+            dead_zone_upper_prize: number;
+            /** Tax Free Stake Cap */
+            tax_free_stake_cap: number;
+            /**
+             * Zone
+             * @enum {string}
+             */
+            zone: "tax_free" | "dead_zone" | "above_cliff";
+            /** Estimated Tax */
+            estimated_tax: number;
+            /** Combined Net Payout */
+            combined_net_payout: number;
+            /** Net Payout After Tax */
+            net_payout_after_tax: number;
+            /** Pre Tax Ev */
+            pre_tax_ev: number | null;
+            /** After Tax Ev */
+            after_tax_ev: number | null;
+            /** Blocked By Default */
+            blocked_by_default: boolean;
+            /** Allow Cross Cliff Override */
+            allow_cross_cliff_override: boolean;
+            /** Walk Away Odds Floor */
+            walk_away_odds_floor: number | null;
+            /** Warning Message */
+            warning_message: string | null;
+            /** Cap Notes */
+            cap_notes?: string[];
+        };
+        /**
+         * TaxCliffRequest
+         * @description 单票（及同计税组同向拆分票）税阶悬崖评估输入。
+         */
+        TaxCliffRequest: {
+            /** Leg Odds */
+            leg_odds: number[];
+            /** Stake */
+            stake: number;
+            /**
+             * Same Group Existing Prize
+             * @default 0
+             */
+            same_group_existing_prize: number;
+            /** Conservative Prob */
+            conservative_prob?: number | null;
         };
         /**
          * TestAlertRequest
@@ -4343,6 +4654,72 @@ export interface operations {
             };
         };
     };
+    tax_cliff_evaluate_api_v1_tax_cliff_evaluate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaxCliffRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaxCliffEvaluation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    portfolio_kelly_recommend_api_v1_portfolio_kelly_recommend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PortfolioKellyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortfolioKellyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_bets_api_v1_bets_get: {
         parameters: {
             query?: {
@@ -4436,6 +4813,82 @@ export interface operations {
                         };
                     };
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_execution_receipts_api_v1_bets_execution_receipts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BetExecutionReceiptView"][];
+                };
+            };
+        };
+    };
+    create_execution_receipt_api_v1_bets__bet_id__execution_receipt_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bet_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExecutionReceiptCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BetExecutionReceiptView"];
+                };
+            };
+            /** @description 载荷或玩法非法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bet 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 已存在回执、已购/已结注冲突或重复扣款 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

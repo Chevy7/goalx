@@ -3,7 +3,7 @@ import { cleanup, configure } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { basketStore } from "../lib/basket-store";
 import { workstationStore } from "../lib/workstation-store";
-import { resetOpsMockState } from "../mocks/handlers";
+import { resetBetExecutionMockState, resetOpsMockState } from "../mocks/handlers";
 import { server } from "../mocks/server";
 
 // The matcher-only entry point is workspace-isolation safe: unlike the
@@ -40,5 +40,6 @@ afterEach(() => {
 	basketStore.reset();
 	workstationStore.reset();
 	resetOpsMockState();
+	resetBetExecutionMockState();
 });
 afterAll(() => server.close());

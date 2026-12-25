@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
-import type { GoalsLeg, Leg } from "./basket-types";
+import type { GoalsLeg, Leg, UnifiedLeg } from "./basket-types";
+import type { SlipForm } from "./combo-engine";
+import { SELECTION_LABELS } from "./ui";
 
 /**
  * 全站选注篮单源（票 06）：had 三页（场次/胜平负/研究）+ 进球页共用
@@ -24,6 +26,9 @@ export type BasketKind = "had" | "goals";
 type BasketState = {
 	hadLegs: Leg[];
 	goalsLegs: GoalsLeg[];
+	/** 统一坞补充腿（如 hhad 跨线让球；had/ttg/crs 分别镜像既有 hadLegs/goalsLegs 保持向后兼容）。 */
+	hhadLegs: UnifiedLeg[];
+	slipForm: SlipForm;
 	stake: string;
 	strategyVersion: string;
 	mode: "paper" | "live";
@@ -37,6 +42,8 @@ type BasketState = {
 const EMPTY: BasketState = {
 	hadLegs: [],
 	goalsLegs: [],
+	hhadLegs: [],
+	slipForm: "singles",
 	stake: "100",
 	strategyVersion: "",
 	mode: "paper",
@@ -91,6 +98,19 @@ function loadInitial(storageKey: string): BasketState {
 		return {
 			hadLegs: Array.isArray(parsed.hadLegs) ? parsed.hadLegs.filter(isPersistableLeg).map(sanitizeSnapshot) : [],
 			goalsLegs: Array.isArray(parsed.goalsLegs) ? parsed.goalsLegs.filter(isPersistableLeg) : [],
+			hhadLegs: Array.isArray(parsed.hhadLegs)
+				? (parsed.hhadLegs.filter(isPersistableLeg) as UnifiedLeg[]).map((leg) => ({
+						...leg,
+						probability:
+							typeof leg.probability === "number" &&
+							Number.isFinite(leg.probability) &&
+							leg.probability >= 0 &&
+							leg.probability <= 1
+								? leg.probability
+								: null,
+					}))
+				: [],
+			slipForm: parsed.slipForm === "parlay" ? "parlay" : "singles",
 			stake: typeof parsed.stake === "string" ? parsed.stake : EMPTY.stake,
 			strategyVersion: typeof parsed.strategyVersion === "string" ? parsed.strategyVersion : EMPTY.strategyVersion,
 			mode: parsed.mode === "live" ? "live" : "paper",
@@ -197,6 +217,24 @@ export function createBasketStore(storageKey = STORAGE_KEY) {
 			}
 			commit({ ...state, mode });
 		},
+		setSlipForm(slipForm: SlipForm): void {
+			if (this.frozenAny()) {
+				return;
+			}
+			commit({ ...state, slipForm });
+		},
+		setHhadLegs(hhadLegs: UnifiedLeg[]): void {
+			if (inFlight.had > 0) {
+				return;
+			}
+			commit({ ...state, hhadLegs });
+		},
+		clearUnifiedLegs(): void {
+			if (this.frozenAny()) {
+				return;
+			}
+			commit({ ...state, hadLegs: [], goalsLegs: [], hhadLegs: [] });
+		},
 		/** 测试隔离（setup.ts afterEach 调默认实例；自建实例各测各清）。 */
 		reset(): void {
 			state = EMPTY;
@@ -231,7 +269,60 @@ export const basketActions = {
 	setStake: (stake: string): void => basketStore.setStake(stake),
 	setStrategyVersion: (strategyVersion: string): void => basketStore.setStrategyVersion(strategyVersion),
 	setMode: (mode: "paper" | "live"): void => basketStore.setMode(mode),
+	setSlipForm: (slipForm: SlipForm): void => basketStore.setSlipForm(slipForm),
+	setHhadLegs: (legs: UnifiedLeg[]): void => basketStore.setHhadLegs(legs),
+	clearUnifiedLegs: (): void => basketStore.clearUnifiedLegs(),
 };
+
+/** 从统一视图投影当前全部固定赔率腿（had + hhad + ttg + crs）。 */
+export function selectUnifiedLegs(state: Pick<BasketState, "hadLegs" | "goalsLegs" | "hhadLegs">): UnifiedLeg[] {
+	const hadMapped: UnifiedLeg[] = state.hadLegs.map((leg) => ({
+		fixture_id: leg.fixture_id,
+		match_code: leg.match_code,
+		home_team: leg.home_team,
+		away_team: leg.away_team,
+		kickoff_utc: leg.kickoff_utc,
+		market: "had",
+		selection: leg.selection,
+		label: `胜平负 ${SELECTION_LABELS[leg.selection]}`,
+		odds: leg.odds,
+		single_eligible: leg.single_eligible,
+		probability: leg.probability?.value ?? null,
+		sigma_p: null,
+		request_id: leg.request_id,
+	}));
+	const goalsMapped: UnifiedLeg[] = state.goalsLegs.map((leg) => ({
+		fixture_id: leg.fixture_id,
+		match_code: leg.match_code,
+		home_team: leg.home_team,
+		away_team: leg.away_team,
+		kickoff_utc: leg.kickoff_utc,
+		market: leg.market,
+		selection: leg.selection,
+		label: leg.label,
+		odds: leg.odds,
+		single_eligible: true,
+		probability:
+			leg.ev !== null && leg.odds > 0 && (leg.ev + 1) / leg.odds >= 0 && (leg.ev + 1) / leg.odds <= 1
+				? (leg.ev + 1) / leg.odds
+				: null,
+		sigma_p: null,
+		request_id: leg.request_id,
+	}));
+	return [...hadMapped, ...state.hhadLegs, ...goalsMapped];
+}
+
+/** 从统一视图移除一条腿（按 request_id 分发到所属存储槽）。 */
+export function removeUnifiedLeg(requestId: string): void {
+	const snap = basketStore.getSnapshot();
+	if (snap.hadLegs.some((leg) => leg.request_id === requestId)) {
+		basketActions.setHadLegs(snap.hadLegs.filter((leg) => leg.request_id !== requestId));
+	} else if (snap.hhadLegs.some((leg) => leg.request_id === requestId)) {
+		basketActions.setHhadLegs(snap.hhadLegs.filter((leg) => leg.request_id !== requestId));
+	} else if (snap.goalsLegs.some((leg) => leg.request_id === requestId)) {
+		basketActions.setGoalsLegs(snap.goalsLegs.filter((leg) => leg.request_id !== requestId));
+	}
+}
 
 /** 腿稳定幂等键（浏览器/jsdom 均可用；无 crypto.randomUUID 时降级）。 */
 export function newRequestId(): string {

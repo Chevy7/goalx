@@ -17,16 +17,27 @@ from goalx_backend.betting.bets import (
     ActualTerms,
     BetDraft,
     BetEligibilityError,
+    ExecutionReceiptDraft,
     IntentConflictError,
     PriceMismatchError,
+    ReceiptConflictError,
     create_bet_with_legs,
     intent_fingerprint,
+    record_execution_receipt,
     record_purchase,
     replay_bet_id,
     resolve_paper_price,
     validate_selections,
 )
 from goalx_backend.betting.staking import StakeSuggestion, suggest_stake
+from goalx_backend.betting.tax_cliff import (
+    PortfolioKellyRequest,
+    PortfolioKellyResponse,
+    TaxCliffEvaluation,
+    TaxCliffRequest,
+    concurrent_portfolio_kelly,
+    evaluate_tax_cliff,
+)
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data.pool import pool_period_exists
 from goalx_backend.data.quote_evidence import bind_quote_reads
@@ -187,6 +198,37 @@ class BetEvSnapshotView(BaseModel):
     ev_model: float | None = None
 
 
+class BetExecutionReceiptView(BaseModel):
+    """线下体彩店执行回执（append-only，含滑点与弃单纪律样本）。"""
+
+    id: int
+    bet_id: int
+    slip_id: int | None = None
+    outcome: Literal["purchased", "aborted_below_floor"]
+    decision_joint_odds: float
+    walk_away_floor: float | None = None
+    terminal_odds: float
+    slippage_odds: float
+    slippage_ev_delta: float | None = None
+    printed_stake: float | None = None
+    printed_at: str | None = None
+    bankroll_delta: float
+    note: str | None = None
+    recorded_at: str
+
+
+class ExecutionReceiptCreate(BaseModel):
+    """回录实票滑点或标记跌破最低赔率红线弃单。"""
+
+    outcome: Literal["purchased", "aborted_below_floor"]
+    terminal_odds: float = Field(gt=1.0)
+    walk_away_floor: float | None = Field(default=None, gt=1.0)
+    printed_stake: EvenTicketYuan | None = None
+    printed_at: IsoTimestamp | None = None
+    leg_actual_odds: dict[str, float] = Field(default_factory=dict)
+    note: str | None = Field(default=None, max_length=500)
+
+
 class BetView(BaseModel):
     """一注的复盘视图。"""
 
@@ -220,6 +262,8 @@ class BetView(BaseModel):
     clv: float | None = None
     # 客户端幂等键(票 06,永久保留——对账需要);未带键的历史注 null
     client_request_id: str | None = None
+    # 线下执行回执(Ticket 11 / Rule U4);无回执为 null
+    execution_receipt: BetExecutionReceiptView | None = None
 
 
 class SlipView(BaseModel):
@@ -358,6 +402,37 @@ def stake_advice(payload: StakeAdviceRequest) -> StakeSuggestion:
     )
 
 
+@router.post(
+    "/api/v1/tax-cliff/evaluate",
+    summary="税阶悬崖评估(只读): 免税硬帽、20%死区拦截与最低可买赔率红线",
+    response_model=TaxCliffEvaluation,
+)
+def tax_cliff_evaluate(payload: TaxCliffRequest) -> TaxCliffEvaluation:
+    """按官方 ¥2 基础票舍入/封顶与 2024-09-01 偶然所得税口径评估单票位置。"""
+    return evaluate_tax_cliff(
+        payload.leg_odds,
+        payload.stake,
+        same_group_existing_prize=payload.same_group_existing_prize,
+        conservative_prob=payload.conservative_prob,
+    )
+
+
+@router.post(
+    "/api/v1/portfolio-kelly/recommend",
+    summary="Baker-McHale 并发组合凯利(只读): 同场同向合并 + 独立票联合期望税后效用",
+    response_model=PortfolioKellyResponse,
+)
+def portfolio_kelly_recommend(payload: PortfolioKellyRequest) -> PortfolioKellyResponse:
+    """返回严守免税上限与离散 ¥2 倍数的并发组合凯利建议配额。"""
+    return concurrent_portfolio_kelly(
+        bankroll=payload.bankroll,
+        tickets=payload.tickets,
+        kelly_fraction=payload.kelly_fraction,
+        max_single_fraction=payload.max_single_fraction,
+        k_conservative=payload.k_conservative,
+    )
+
+
 def _ev_snapshot_view(row: sqlite3.Row) -> BetEvSnapshotView | None:
     """行 → 注级 EV 快照视图；四列全空（存量注/口径外注）返回 None。"""
     snapshot = BetEvSnapshotView(
@@ -375,7 +450,46 @@ def _ev_snapshot_view(row: sqlite3.Row) -> BetEvSnapshotView | None:
     return snapshot if any(value is not None for value in fields) else None
 
 
-def _bet_view(row: sqlite3.Row, review: BetReviewView | None = None) -> BetView:
+def _receipt_view(row: sqlite3.Row) -> BetExecutionReceiptView:
+    """回执行 → API 视图。"""
+    outcome: Literal["purchased", "aborted_below_floor"] = (
+        "aborted_below_floor"
+        if str(row["outcome"]) == "aborted_below_floor"
+        else "purchased"
+    )
+    return BetExecutionReceiptView(
+        id=int(row["id"]),
+        bet_id=int(row["bet_id"]),
+        slip_id=int(row["slip_id"]) if row["slip_id"] is not None else None,
+        outcome=outcome,
+        decision_joint_odds=float(row["decision_joint_odds"]),
+        walk_away_floor=(
+            float(row["walk_away_floor"])
+            if row["walk_away_floor"] is not None
+            else None
+        ),
+        terminal_odds=float(row["terminal_odds"]),
+        slippage_odds=float(row["slippage_odds"]),
+        slippage_ev_delta=(
+            float(row["slippage_ev_delta"])
+            if row["slippage_ev_delta"] is not None
+            else None
+        ),
+        printed_stake=(
+            float(row["printed_stake"]) if row["printed_stake"] is not None else None
+        ),
+        printed_at=row["printed_at"],
+        bankroll_delta=float(row["bankroll_delta"]),
+        note=row["note"],
+        recorded_at=str(row["recorded_at"]),
+    )
+
+
+def _bet_view(
+    row: sqlite3.Row,
+    review: BetReviewView | None = None,
+    execution_receipt: BetExecutionReceiptView | None = None,
+) -> BetView:
     """行 → API 视图。"""
     return BetView(
         id=int(row["id"]),
@@ -403,6 +517,7 @@ def _bet_view(row: sqlite3.Row, review: BetReviewView | None = None) -> BetView:
         edge_source=row["edge_source"],
         clv=(float(row["clv"]) if row["clv"] is not None else None),
         client_request_id=row["client_request_id"],
+        execution_receipt=execution_receipt,
     )
 
 
@@ -572,7 +687,82 @@ def list_bets(
         db, mode=mode, only_open=only_open, limit=None if only_open else LIST_LIMIT
     )
     reviews = review_views(db, rows)
-    return [_bet_view(row, reviews.get(int(row["id"]))) for row in rows]
+    receipts = bt_store.execution_receipts_by_bet_ids(
+        db, (int(row["id"]) for row in rows)
+    )
+    return [
+        _bet_view(
+            row,
+            reviews.get(int(row["id"])),
+            _receipt_view(receipts[int(row["id"])])
+            if int(row["id"]) in receipts
+            else None,
+        )
+        for row in rows
+    ]
+
+
+@router.get(
+    "/api/v1/bets/execution-receipts",
+    summary="线下体彩店执行回执列表(含跌破红线弃单纪律样本)",
+    response_model=list[BetExecutionReceiptView],
+)
+def list_execution_receipts(db: ReadOnlyDbDep) -> list[BetExecutionReceiptView]:
+    """只读返回最新 100 条 append-only 执行回执；表未建时返回空列表。"""
+    return [
+        _receipt_view(row) for row in bt_store.list_execution_receipts(db, limit=100)
+    ]
+
+
+@router.post(
+    "/api/v1/bets/{bet_id}/execution-receipt",
+    summary="记录线下体彩店实票滑点或跌破红线弃单(append-only)",
+    status_code=201,
+    response_model=BetExecutionReceiptView,
+    responses={
+        400: {"description": "载荷或玩法非法"},
+        404: {"description": "bet 不存在"},
+        409: {"description": "已存在回执、已购/已结注冲突或重复扣款"},
+    },
+)
+def create_execution_receipt(
+    bet_id: int, payload: ExecutionReceiptCreate, db: DbDep
+) -> BetExecutionReceiptView:
+    """
+    录入实体店出票回执或弃单决定。
+
+    - ``purchased``（真金注）：原子建票、记滑点并扣减 Bankroll；
+    - ``purchased``（纸面注）：仅记影子滑点，零 Bankroll 改动；
+    - ``aborted_below_floor``：置 draft 注为 void，零 Bankroll 改动并永久留痕。
+    """
+    try:
+        leg_odds: dict[int, float] = {
+            int(fid): float(odds) for fid, odds in payload.leg_actual_odds.items()
+        }
+        row = record_execution_receipt(
+            db,
+            bet_id,
+            ExecutionReceiptDraft(
+                outcome=payload.outcome,
+                terminal_odds=payload.terminal_odds,
+                walk_away_floor=payload.walk_away_floor,
+                printed_stake=(
+                    float(payload.printed_stake)
+                    if payload.printed_stake is not None
+                    else None
+                ),
+                printed_at=payload.printed_at,
+                leg_actual_odds=leg_odds or None,
+                note=payload.note,
+            ),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReceiptConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, sqlite3.IntegrityError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _receipt_view(row)
 
 
 class BetsDayBucketView(BaseModel):

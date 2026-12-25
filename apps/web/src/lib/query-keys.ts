@@ -36,6 +36,7 @@ export const opsSentinelKey = ["ops", "sentinel"] as const;
 export const opsAnchorsKey = ["ops", "anchors"] as const;
 export const opsIdentityLedgerKey = ["ops", "identity-ledger"] as const;
 export const opsAdjudicationsKey = ["ops", "adjudications"] as const;
+export const executionReceiptsKey = ["bets", "execution-receipts"] as const;
 
 // ---- 带参键工厂 ----
 
@@ -103,6 +104,17 @@ export const stakeAdviceKey = (input: {
 	odds: number | null;
 	cap: number;
 }) => ["stake-advice", input] as const;
+
+/** Ticket 11: 税阶悬崖评估键（结构哈希入参）。 */
+export const taxCliffKey = (input: {
+	leg_odds: number[];
+	stake: number;
+	same_group_existing_prize?: number;
+	conservative_prob?: number | null;
+}) => ["tax-cliff", input] as const;
+
+/** Ticket 11: Baker-McHale 并发组合凯利键。 */
+export const portfolioKellyKey = (signature: string) => ["portfolio-kelly", signature] as const;
 
 // ---- 失效辅助（只包住既有清单）----
 

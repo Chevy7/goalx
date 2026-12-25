@@ -1,6 +1,7 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 import { AppShell } from "../components/app-shell";
+import { UnifiedSlipDock } from "../features/betting";
 import type { LabTab } from "../lib/route-search";
 
 const ValidationPage = lazy(() => import("./validation-page").then((m) => ({ default: m.ValidationPage })));
@@ -31,6 +32,7 @@ export function LabPage() {
 		<AppShell
 			title={LAB_TITLES[tab]}
 			caliber="量化实验室仅统计前瞻正式分母与已归档评测样本；未满预注册样本门槛的切片只报读数不作晋升判定。"
+			dockSlip={<UnifiedSlipDock />}
 		>
 			<nav aria-label="量化实验室切面" data-testid="lab-tabs" className="mb-4 flex flex-wrap gap-1.5 text-sm">
 				{LAB_TABS.map((item) => {
