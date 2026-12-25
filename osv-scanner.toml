@@ -63,3 +63,32 @@ ecosystem = "npm"
 name = "minimatch"
 version = "10.2.6"
 ignore = true
+
+[[PackageOverrides]]
+# lightgbm 4.7.0（GHSA-fhjh-xqqj-cjf5，first_patched_version=null）：4.7.0 即当前
+# PyPI 最新版，上游尚无修复版。仅本地受控特征矩阵离线训练消费，不加载外部不可信模型文件。
+# 复核触发器：lightgbm 发布 >4.7.0 修复版即删本条升级。
+ecosystem = "PyPI"
+name = "lightgbm"
+version = "4.7.0"
+ignore = true
+
+[[PackageOverrides]]
+# orjson 3.13.0（PYSEC-2026-4403..4406，first_patched_version=null）：3.13.0 即当前
+# PyPI 最新版，上游尚无修复版。goalx_backend 源码零直接导入（已按 FastAPI 0.13x 迁
+# pydantic-core），仅由 prefect 与 penaltyblog->kaleido 传递引入。
+# 复核触发器：Wave 1（D-5）卸载 prefect / 剥离 penaltyblog 绘图依赖清退 orjson，或上游发修复版即删。
+ecosystem = "PyPI"
+name = "orjson"
+version = "3.13.0"
+ignore = true
+
+[[PackageOverrides]]
+# pillow 13.0.0（GHSA-rr9w-vmjp-9cg9，first_patched_version=null）：13.0.0 即当前
+# PyPI 最新版，上游尚无修复版。goalx_backend 源码零直接导入，仅由 fastembed 与
+# penaltyblog->matplotlib 传递引入，不处理任何外部图片上传。
+# 复核触发器：pillow 发布 >13.0.0 修复版或 Wave 1 精简传递依赖后删除本条。
+ecosystem = "PyPI"
+name = "pillow"
+version = "13.0.0"
+ignore = true

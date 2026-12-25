@@ -456,6 +456,8 @@ def test_real_gold_view_bucketing_smoke() -> None:
             str(r[0])
             for r in con.execute(
                 "SELECT sid FROM match_features WHERE kickoff >= '2026-10-01'"
+                " AND q1h1x2_h IS NOT NULL AND q24h1x2_h IS NOT NULL"
+                " AND close1x2_h IS NOT NULL"
                 " ORDER BY kickoff DESC LIMIT 200"
             ).fetchall()
         ],

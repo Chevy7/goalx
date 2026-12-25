@@ -379,8 +379,11 @@ def test_shadow_compare_ok_when_shadow_track_present(
 # ---- ④ 版本状态机事件流 ----
 
 
-def test_version_events_classification(db: sqlite3.Connection) -> None:
+def test_version_events_classification(
+    db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """④ 事件流回放：晋升/降级/触发器命中 reason 分类计数。"""
+    monkeypatch.setattr(versioning, "utc_now_iso", lambda: "2026-11-15T10:00:00+00:00")
     vid = versioning.register_version(
         db,
         estimator_version="e1",
