@@ -66,7 +66,7 @@ function mockCreatedBet(id: number, captured: { body: unknown }) {
 test("renders the research view: books table with deviation highlight, consensus and model", async () => {
 	await renderAt("/fixtures/1");
 
-	expect(await screen.findByText("GoalX · 场次研究")).toBeInTheDocument();
+	expect(await screen.findByText("GoalX · 场次研究", {}, { timeout: 5000 })).toBeInTheDocument();
 	const page = await screen.findByTestId("research-page");
 	expect(page).toBeInTheDocument();
 	// 头部：对阵 + 编号/联赛 + 开赛信息 + 资格徽章（复用场次页编码）
@@ -291,9 +291,9 @@ test("fixtures list links into the research page", async () => {
 	await user.click(await screen.findByTestId("fixtures-link-1"));
 	await waitFor(() => expect(router.state.location.pathname).toBe("/fixtures/1"));
 	expect(await screen.findByTestId("research-page")).toBeInTheDocument();
-	// 一级导航"场次"在研究页保持激活（前缀归属）
+	// 一级导航"单场深研"在研究页保持激活（前缀归属）
 	const primary = within(screen.getByRole("navigation", { name: "主导航" }));
-	expect(primary.getByRole("link", { name: "场次" })).toHaveAttribute("aria-current", "page");
+	expect(primary.getByRole("link", { name: "单场深研" })).toHaveAttribute("aria-current", "page");
 });
 
 test("ask panel streams the AG-UI answer and shows citation badges (票 15)", async () => {

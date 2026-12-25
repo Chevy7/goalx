@@ -8,7 +8,7 @@ import {
 	submitReviewVerdict,
 	type TrackTriple,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { fixtureEvidenceKey, reviewQueueKey } from "../lib/query-keys";
 import { pct, shortTime, TABULAR_NUMS } from "../lib/ui";
@@ -247,11 +247,11 @@ function BlindPickCard({
 	);
 }
 
-export function ReviewPage() {
+export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const queueQuery = useQuery({ queryKey: reviewQueueKey, queryFn: fetchReviewQueue });
 	const items = queueQuery.data?.items ?? [];
 	return (
-		<AppShell title="复核">
+		<PageFrame title="复核" embedded={embedded}>
 			<div className="space-y-6 pb-24">
 				<p className="text-sm text-muted-foreground" data-testid="review-caliber">
 					复核是 M3
@@ -306,6 +306,6 @@ export function ReviewPage() {
 
 				<BlindReviewPanel />
 			</div>
-		</AppShell>
+		</PageFrame>
 	);
 }

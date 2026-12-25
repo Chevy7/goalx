@@ -6,9 +6,20 @@
 	--primitive-neutral-200: oklch(0.922 0 0);
 	--primitive-neutral-400: oklch(0.708 0 0);
 	--primitive-neutral-500: oklch(0.556 0 0);
+	--primitive-neutral-600: oklch(0.47 0 0);
 	--primitive-neutral-700: oklch(0.269 0 0);
 	--primitive-neutral-800: oklch(0.205 0 0);
 	--primitive-neutral-900: oklch(0.145 0 0);
+
+	/* Cool mineral slate 3-tier workstation surfaces (Workstation v3 UX-2). */
+	--primitive-slate-50: oklch(0.972 0.006 255);
+	--primitive-slate-100: oklch(0.946 0.009 255);
+	--primitive-slate-200: oklch(0.892 0.012 255);
+	--primitive-slate-800: oklch(0.215 0.014 260);
+	--primitive-slate-850: oklch(0.185 0.013 260);
+	--primitive-slate-900: oklch(0.148 0.012 260);
+	--primitive-indigo-400: oklch(0.68 0.14 275);
+	--primitive-indigo-600: oklch(0.49 0.15 275);
 
 	--primitive-red-400: oklch(0.704 0.191 22.216);
 	--primitive-red-600: oklch(0.577 0.245 27.325);

@@ -15,6 +15,6 @@
 	--chart-3: var(--primitive-teal-400);
 	--chart-4: var(--primitive-violet-400);
 	--chart-5: var(--primitive-amber-400);
-	--chart-grid: var(--primitive-slate-alpha-10);
+	--chart-grid: var(--primitive-white-alpha-10);
 	--chart-axis: var(--primitive-neutral-400);
 }

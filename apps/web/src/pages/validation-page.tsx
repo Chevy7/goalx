@@ -8,7 +8,7 @@ import {
 	fetchValidationProgress,
 	type ValidationProgress,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
@@ -475,7 +475,7 @@ function BacktestRunTable({ runs }: { runs: BacktestRun[] }) {
 
 // ---- 页面 ----
 
-export function ValidationPage() {
+export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const progress = useQuery({ queryKey: validationProgressKey, queryFn: () => fetchValidationProgress() });
 	const runs = useQuery({ queryKey: backtestRunsKey, queryFn: () => fetchBacktestRuns() });
 
@@ -491,7 +491,7 @@ export function ValidationPage() {
 	const backtestRuns = runs.data ?? [];
 
 	return (
-		<AppShell title="验证">
+		<PageFrame title="验证" embedded={embedded}>
 			<div className="pb-4">
 				<header className="mb-5 space-y-1">
 					{/* 口径行：票 09 不变量逐字落呈——三条件只认前瞻 skill，判定以服务端为准 */}
@@ -742,6 +742,6 @@ export function ValidationPage() {
 					</>
 				) : null}
 			</div>
-		</AppShell>
+		</PageFrame>
 	);
 }

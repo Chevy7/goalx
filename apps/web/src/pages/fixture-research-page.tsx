@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { fetchBankroll, fetchFixtureResearch } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
@@ -24,6 +25,7 @@ import { EvidenceChainSection } from "../features/evidence";
 import { bankrollKey, fixtureResearchKey } from "../lib/query-keys";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
+import { workstationActions } from "../lib/workstation-store";
 
 /**
  * 票 wb-02：单场研究页 `/fixtures/$id`。研究动线 = 公司间定价分歧 → 去水共识 →
@@ -75,6 +77,9 @@ function clockMinutes(seconds: number | null | undefined): string {
 
 export function FixtureResearchPage() {
 	const { id } = useParams({ from: "/fixtures/$id" });
+	useEffect(() => {
+		workstationActions.setLastFixtureId(id);
+	}, [id]);
 	const fixtureId = Number(id);
 	const research = useQuery({
 		queryKey: fixtureResearchKey(fixtureId),
@@ -109,7 +114,8 @@ export function FixtureResearchPage() {
 			<div className="pb-24">
 				<nav className="mb-4 text-sm" aria-label="返回">
 					<Link
-						to="/fixtures"
+						to="/desk"
+						search={{ view: "all" }}
 						className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
 					>
 						← 返回场次

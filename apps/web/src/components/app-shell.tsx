@@ -1,88 +1,520 @@
 import { Link, useLocation } from "@tanstack/react-router";
+import {
+	BookOpen,
+	Clock,
+	Crosshair,
+	FlaskConical,
+	PanelLeftClose,
+	PanelLeftOpen,
+	PanelRightClose,
+	PanelRightOpen,
+	Radar,
+	Search,
+	ShieldAlert,
+	Wallet,
+} from "lucide-react";
 import type { ReactNode } from "react";
-import type { AppRoute } from "../lib/ui";
+import { useEffect, useState } from "react";
+import { basketActions, useBasket } from "../lib/basket-store";
+import { TABULAR_NUMS } from "../lib/ui";
+import { useNow } from "../lib/use-now";
+import { nextSaleStopCountdown, useWorkstation, workstationActions } from "../lib/workstation-store";
+import { CaliberPill } from "./caliber-pill";
+import { CommandPalette } from "./command-palette";
 import { ThemeToggle } from "./theme-toggle";
 
-/**
- * 票 03 定稿的两级扁平导航（票 13 落地；票 wb-01 今日→场次；票 wb-03 加"玩法"组）：
- * 不设组标题。一级 = 高频页（总览/场次/玩法/投注/历史/验证/资金）；
- * 次级 = 低处页脚位（词典/复核/设置）。
- * 票 wb-03：玩法组只占一个一级入口（勿过度嵌套）——组内三入口
- * （胜平负/进球/14场任9）由玩法页顶部 MarketTabs 承载；/markets 前缀归属高亮。
- */
-const PRIMARY_NAV = [
-	{ to: "/", label: "总览" },
-	{ to: "/fixtures", label: "场次" },
-	{ to: "/markets", label: "玩法" },
-	{ to: "/bets", label: "投注" },
-	{ to: "/history", label: "历史" },
-	{ to: "/validation", label: "验证" },
-	{ to: "/bankroll", label: "资金" },
-	{ to: "/paper-account", label: "纸面账户" },
-	{ to: "/accuracy", label: "准确率" },
-] as const;
+function isEditableTarget(target: EventTarget | null): boolean {
+	if (!(target instanceof HTMLElement)) return false;
+	const tag = target.tagName;
+	return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
 
-const SECONDARY_NAV = [
-	{ to: "/glossary", label: "词典" },
-	{ to: "/review", label: "复核" },
-	{ to: "/settings", label: "设置" },
-] as const;
+interface PrimaryNavSpec {
+	readonly key: "desk" | "fixture" | "portfolio" | "lab" | "ops";
+	readonly label: string;
+	readonly icon: typeof Radar;
+}
 
-type NavItem = { to: AppRoute; label: string };
+const PRIMARY_NAV: readonly PrimaryNavSpec[] = [
+	{ key: "desk", label: "作战台", icon: Radar },
+	{ key: "fixture", label: "单场深研", icon: Crosshair },
+	{ key: "portfolio", label: "票据与账本", icon: Wallet },
+	{ key: "lab", label: "量化实验室", icon: FlaskConical },
+	{ key: "ops", label: "语料与哨兵", icon: ShieldAlert },
+];
 
-function NavLink({ item, active }: { item: NavItem; active: boolean }) {
+function isPrimaryActive(pathname: string, key: PrimaryNavSpec["key"]): boolean {
+	if (key === "desk") return pathname === "/" || pathname === "/desk" || pathname.startsWith("/desk/");
+	if (key === "fixture") return pathname.startsWith("/fixtures/");
+	if (key === "portfolio") return pathname === "/portfolio" || pathname.startsWith("/portfolio/");
+	if (key === "lab") return pathname === "/lab" || pathname.startsWith("/lab/");
+	return pathname === "/ops" || pathname.startsWith("/ops/");
+}
+
+function PrimaryNavLink({
+	item,
+	active,
+	lastFixtureId,
+	title,
+	className,
+	children,
+}: {
+	item: PrimaryNavSpec;
+	active: boolean;
+	lastFixtureId: string;
+	title?: string | undefined;
+	className: string;
+	children: ReactNode;
+}) {
+	const ariaCurrent = active ? "page" : undefined;
+	const titleProp = title !== undefined ? { title } : {};
+	if (item.key === "fixture") {
+		return (
+			<Link
+				to="/fixtures/$id"
+				params={{ id: lastFixtureId }}
+				search={{}}
+				aria-current={ariaCurrent}
+				{...titleProp}
+				className={className}
+			>
+				{children}
+			</Link>
+		);
+	}
+	if (item.key === "desk") {
+		return (
+			<Link to="/desk" search={{}} aria-current={ariaCurrent} {...titleProp} className={className}>
+				{children}
+			</Link>
+		);
+	}
+	if (item.key === "portfolio") {
+		return (
+			<Link to="/portfolio" search={{}} aria-current={ariaCurrent} {...titleProp} className={className}>
+				{children}
+			</Link>
+		);
+	}
+	if (item.key === "lab") {
+		return (
+			<Link to="/lab" search={{}} aria-current={ariaCurrent} {...titleProp} className={className}>
+				{children}
+			</Link>
+		);
+	}
 	return (
-		<Link
-			to={item.to}
-			aria-current={active ? "page" : undefined}
-			className={
-				active
-					? "rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground"
-					: "rounded-md px-3 py-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-			}
-		>
-			{item.label}
+		<Link to="/ops" search={{}} aria-current={ariaCurrent} {...titleProp} className={className}>
+			{children}
 		</Link>
 	);
 }
 
-/** 导航高亮：列表页精确匹配；次级页（如 /fixtures/:id 研究页）按前缀归属其一级入口。 */
-function isNavActive(pathname: string, to: AppRoute): boolean {
-	if (to === "/") {
-		return pathname === "/";
-	}
-	return pathname === to || pathname.startsWith(`${to}/`);
+function RailLink({
+	item,
+	active,
+	collapsed,
+	lastFixtureId,
+}: {
+	item: PrimaryNavSpec;
+	active: boolean;
+	collapsed: boolean;
+	lastFixtureId: string;
+}) {
+	const Icon = item.icon;
+	const baseClass = active
+		? "flex items-center gap-2.5 rounded-md bg-primary px-2.5 py-2 text-sm font-medium text-primary-foreground"
+		: "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground";
+	return (
+		<PrimaryNavLink
+			item={item}
+			active={active}
+			lastFixtureId={lastFixtureId}
+			title={collapsed ? item.label : undefined}
+			className={collapsed ? `${baseClass} justify-center` : baseClass}
+		>
+			<Icon className="size-4 shrink-0" aria-hidden="true" />
+			<span className={collapsed ? "sr-only" : "truncate"}>{item.label}</span>
+		</PrimaryNavLink>
+	);
 }
 
-export function AppShell({ title, children }: { title: string; children: ReactNode }) {
-	const location = useLocation();
+function DockPanel({ dockInspector, legCount }: { dockInspector?: ReactNode; legCount: number }) {
+	const workstation = useWorkstation();
+	const basket = useBasket();
+	const focused = workstation.focusedFixture;
+
 	return (
-		// 票 12：语义 token（bg-background 等）浅/暗双主题全应用生效
-		<div className="flex min-h-screen flex-col bg-background text-foreground">
-			<header className="border-b border-border">
-				<div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-2.5">
-					<h1 className="text-xl font-semibold">GoalX · {title}</h1>
-					<div className="flex items-center gap-3">
-						<nav aria-label="主导航" className="flex flex-wrap items-center gap-1 text-sm">
-							{PRIMARY_NAV.map((item) => (
-								<NavLink key={item.to} item={item} active={isNavActive(location.pathname, item.to)} />
-							))}
-						</nav>
-						<ThemeToggle />
-					</div>
-				</div>
-			</header>
-			<main className="mx-auto w-full max-w-6xl flex-1 px-6 py-6">{children}</main>
-			<footer className="border-t border-border">
-				<nav
-					aria-label="次级导航"
-					className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-1 px-6 py-2 text-xs"
+		<aside
+			aria-label="上下文坞"
+			data-testid="context-dock"
+			className="hidden w-80 shrink-0 flex-col border-l border-border bg-surface-2 xl:flex"
+		>
+			<div role="tablist" aria-label="上下文坞页签" className="flex border-b border-border px-2 pt-2">
+				<button
+					type="button"
+					role="tab"
+					data-testid="dock-tab-inspector"
+					aria-selected={workstation.dockTab === "inspector"}
+					onClick={() => workstationActions.setDockTab("inspector")}
+					className={
+						workstation.dockTab === "inspector"
+							? "border-b-2 border-primary px-3 pb-2 text-xs font-medium text-foreground"
+							: "border-b-2 border-transparent px-3 pb-2 text-xs text-muted-foreground hover:text-foreground"
+					}
 				>
-					{SECONDARY_NAV.map((item) => (
-						<NavLink key={item.to} item={item} active={location.pathname === item.to} />
+					速览
+				</button>
+				<button
+					type="button"
+					role="tab"
+					data-testid="dock-tab-slip"
+					aria-selected={workstation.dockTab === "slip"}
+					onClick={() => workstationActions.setDockTab("slip")}
+					className={
+						workstation.dockTab === "slip"
+							? "border-b-2 border-primary px-3 pb-2 text-xs font-medium text-foreground"
+							: "border-b-2 border-transparent px-3 pb-2 text-xs text-muted-foreground hover:text-foreground"
+					}
+				>
+					<span className={TABULAR_NUMS}>选注篮 ({legCount})</span>
+				</button>
+			</div>
+
+			<div className="flex-1 overflow-y-auto p-3 text-xs">
+				{workstation.dockTab === "inspector" ? (
+					dockInspector ? (
+						dockInspector
+					) : focused ? (
+						<div data-testid="dock-focused-fixture" className="space-y-2 rounded-md border border-border bg-card p-3">
+							<div className="flex items-center justify-between gap-2">
+								<span className={`font-mono text-[11px] text-muted-foreground ${TABULAR_NUMS}`}>
+									{focused.match_code}
+								</span>
+								{focused.competition ? (
+									<span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+										{focused.competition}
+									</span>
+								) : null}
+							</div>
+							<p className="text-sm font-medium text-foreground">
+								{focused.home_team} vs {focused.away_team}
+							</p>
+							<Link
+								to="/fixtures/$id"
+								params={{ id: String(focused.fixture_id) }}
+								search={{}}
+								className="inline-flex items-center rounded border border-border bg-surface-2 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted"
+							>
+								打开五联深研 →
+							</Link>
+						</div>
+					) : (
+						<p className="rounded-md border border-dashed border-border p-3 leading-relaxed text-muted-foreground">
+							在作战台用 <kbd className="rounded border border-border px-1">j</kbd> /{" "}
+							<kbd className="rounded border border-border px-1">k</kbd> 移动焦点，即可在此零跳转速览单场摘要。
+						</p>
+					)
+				) : (
+					<div data-testid="dock-slip-summary" className="space-y-3">
+						<div className="flex items-center justify-between text-muted-foreground">
+							<span>当前账本视角</span>
+							<span className="rounded border border-border bg-card px-1.5 py-0.5 font-medium text-foreground">
+								{basket.mode === "live" ? "真金实盘" : "纸面模拟"}
+							</span>
+						</div>
+						{legCount === 0 ? (
+							<p className="rounded-md border border-dashed border-border p-3 text-muted-foreground">
+								选注篮为空。点击任一盘面赔率按钮即可加入草稿。
+							</p>
+						) : (
+							<ul className="space-y-1.5">
+								{basket.hadLegs.map((leg) => (
+									<li key={leg.request_id} className="rounded-md border border-border bg-card p-2">
+										<div className="flex items-center justify-between gap-2">
+											<span className="font-mono text-[11px] text-muted-foreground">{leg.match_code}</span>
+											<span className={`font-mono font-medium ${TABULAR_NUMS}`}>@{leg.odds.toFixed(2)}</span>
+										</div>
+										<p className="mt-0.5 truncate text-foreground">
+											{leg.home_team} vs {leg.away_team} · {leg.selection}
+										</p>
+									</li>
+								))}
+								{basket.goalsLegs.map((leg) => (
+									<li key={leg.request_id} className="rounded-md border border-border bg-card p-2">
+										<div className="flex items-center justify-between gap-2">
+											<span className="font-mono text-[11px] text-muted-foreground">{leg.match_code}</span>
+											<span className={`font-mono font-medium ${TABULAR_NUMS}`}>@{leg.odds.toFixed(2)}</span>
+										</div>
+										<p className="mt-0.5 truncate text-foreground">
+											{leg.home_team} vs {leg.away_team} · {leg.label}
+										</p>
+									</li>
+								))}
+							</ul>
+						)}
+						<Link
+							to="/portfolio"
+							search={{ tab: "lifecycle" }}
+							className="block w-full rounded-md bg-primary px-3 py-1.5 text-center text-xs font-medium text-primary-foreground hover:opacity-90"
+						>
+							前往票据与账本锁单
+						</Link>
+					</div>
+				)}
+			</div>
+		</aside>
+	);
+}
+
+export function AppShell({
+	title,
+	caliber,
+	dockInspector,
+	children,
+}: {
+	title: string;
+	caliber?: string;
+	dockInspector?: ReactNode;
+	children: ReactNode;
+}) {
+	const location = useLocation();
+	const workstation = useWorkstation();
+	const basket = useBasket();
+	const now = useNow();
+	const [cmdOpen, setCmdOpen] = useState(false);
+
+	const saleStop = nextSaleStopCountdown(now);
+	const legCount = basket.hadLegs.length + basket.goalsLegs.length;
+
+	useEffect(() => {
+		function onKeyDown(event: KeyboardEvent) {
+			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+				event.preventDefault();
+				setCmdOpen((prev) => !prev);
+				return;
+			}
+			if (cmdOpen || isEditableTarget(event.target)) return;
+			if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+				event.preventDefault();
+				setCmdOpen(true);
+			} else if (event.key.toLowerCase() === "b" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+				event.preventDefault();
+				workstationActions.toggleDock();
+			}
+		}
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [cmdOpen]);
+
+	return (
+		<div className="flex min-h-screen bg-surface-0 text-foreground">
+			{/* Desktop collapsible 4+1 navigation rail */}
+			<aside
+				data-testid="nav-rail"
+				data-collapsed={workstation.railCollapsed ? "true" : "false"}
+				className={`hidden shrink-0 flex-col border-r border-border bg-surface-0 lg:flex ${
+					workstation.railCollapsed ? "w-14" : "w-48"
+				}`}
+			>
+				<div className="flex h-12 items-center justify-between border-b border-border px-3">
+					<Link
+						to="/desk"
+						search={{}}
+						className={workstation.railCollapsed ? "sr-only" : "text-sm font-semibold tracking-tight text-foreground"}
+					>
+						GoalX v3
+					</Link>
+					<button
+						type="button"
+						data-testid="rail-toggle"
+						aria-label={workstation.railCollapsed ? "展开导航轨" : "折叠导航轨"}
+						onClick={() => workstationActions.toggleRail()}
+						className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+					>
+						{workstation.railCollapsed ? (
+							<PanelLeftOpen className="size-4" aria-hidden="true" />
+						) : (
+							<PanelLeftClose className="size-4" aria-hidden="true" />
+						)}
+					</button>
+				</div>
+
+				<nav aria-label="主导航" className="flex flex-1 flex-col gap-1 p-2">
+					{PRIMARY_NAV.map((item) => (
+						<RailLink
+							key={item.key}
+							item={item}
+							active={isPrimaryActive(location.pathname, item.key)}
+							collapsed={workstation.railCollapsed}
+							lastFixtureId={workstation.lastFixtureId}
+						/>
 					))}
 				</nav>
-			</footer>
+
+				<div className="border-t border-border p-2">
+					<nav aria-label="次级导航" className="flex flex-col gap-1">
+						<Link
+							to="/glossary"
+							search={{}}
+							aria-current={location.pathname === "/glossary" ? "page" : undefined}
+							title={workstation.railCollapsed ? "词典" : undefined}
+							className={
+								location.pathname === "/glossary"
+									? `flex items-center gap-2.5 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground${
+											workstation.railCollapsed ? " justify-center" : ""
+										}`
+									: `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground${
+											workstation.railCollapsed ? " justify-center" : ""
+										}`
+							}
+						>
+							<BookOpen className="size-3.5 shrink-0" aria-hidden="true" />
+							<span className={workstation.railCollapsed ? "sr-only" : ""}>词典</span>
+						</Link>
+					</nav>
+				</div>
+			</aside>
+
+			<div className="flex min-w-0 flex-1 flex-col">
+				{/* Global Status Bar */}
+				<header className="sticky top-0 z-30 border-b border-border bg-surface-2/95 backdrop-blur-xs">
+					<div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-4 py-1.5">
+						<div className="flex min-w-0 items-center gap-2">
+							<h1 className="truncate text-base font-semibold tracking-tight text-foreground">GoalX · {title}</h1>
+							{caliber ? <CaliberPill text={caliber} /> : null}
+						</div>
+
+						<div className="hidden items-center gap-2 text-xs md:flex">
+							<Link
+								to="/ops"
+								search={{ tab: "sentinel" }}
+								data-testid="status-bar-sentinel"
+								className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground"
+							>
+								<span className="size-1.5 rounded-full bg-muted-foreground/50" aria-hidden="true" />
+								<span>哨兵待接</span>
+							</Link>
+							<span
+								data-testid="status-bar-salestop"
+								className={`inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 ${TABULAR_NUMS} ${
+									saleStop.urgent ? "text-warning" : "text-muted-foreground"
+								}`}
+							>
+								<Clock className="size-3" aria-hidden="true" />
+								<span>{saleStop.label}</span>
+							</span>
+							<Link
+								to="/desk"
+								search={{ view: "pool" }}
+								data-testid="status-bar-pool"
+								className="inline-flex items-center rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground"
+							>
+								彩池待接
+							</Link>
+						</div>
+
+						<div className="flex items-center gap-1.5">
+							<button
+								type="button"
+								data-testid="cmdk-trigger"
+								aria-label="打开命令面板"
+								onClick={() => setCmdOpen(true)}
+								className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+							>
+								<Search className="size-3.5" aria-hidden="true" />
+								<span className="hidden sm:inline">命令</span>
+								<kbd className="hidden rounded border border-border bg-surface-0 px-1 text-[11px] sm:inline">⌘K</kbd>
+							</button>
+							<button
+								type="button"
+								data-testid="global-mode-toggle"
+								aria-pressed={basket.mode === "live"}
+								onClick={() => basketActions.setMode(basket.mode === "live" ? "paper" : "live")}
+								className={
+									basket.mode === "live"
+										? "rounded-md border border-warning bg-card px-2 py-1 text-xs font-medium text-warning"
+										: "rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-muted"
+								}
+							>
+								{basket.mode === "live" ? "真金实盘" : "纸面模拟"}
+							</button>
+							<button
+								type="button"
+								data-testid="dock-toggle"
+								aria-label={workstation.dockOpen ? "收起上下文坞" : "展开上下文坞"}
+								onClick={() => workstationActions.toggleDock()}
+								className="hidden rounded-md border border-border bg-card p-1 text-muted-foreground hover:text-foreground xl:inline-flex"
+							>
+								{workstation.dockOpen ? (
+									<PanelRightClose className="size-4" aria-hidden="true" />
+								) : (
+									<PanelRightOpen className="size-4" aria-hidden="true" />
+								)}
+							</button>
+							<ThemeToggle />
+						</div>
+					</div>
+				</header>
+
+				<div className="flex min-h-0 flex-1">
+					<main className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 px-4 py-4 pb-20 lg:px-6 lg:pb-6">
+						{children}
+					</main>
+					{workstation.dockOpen ? <DockPanel dockInspector={dockInspector} legCount={legCount} /> : null}
+				</div>
+			</div>
+
+			{/* Mobile bottom bar (<lg) */}
+			<nav
+				aria-label="移动端导航"
+				className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-border bg-surface-2 px-1 py-1.5 lg:hidden"
+			>
+				{PRIMARY_NAV.map((item) => {
+					const active = isPrimaryActive(location.pathname, item.key);
+					const Icon = item.icon;
+					const cls = active
+						? "flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-medium text-foreground"
+						: "flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded px-1 py-0.5 text-[11px] text-muted-foreground";
+					return (
+						<PrimaryNavLink
+							key={item.key}
+							item={item}
+							active={active}
+							lastFixtureId={workstation.lastFixtureId}
+							className={cls}
+						>
+							<Icon className="size-4" aria-hidden="true" />
+							<span className="truncate">{item.label.slice(0, 2)}</span>
+						</PrimaryNavLink>
+					);
+				})}
+			</nav>
+
+			<CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
 		</div>
+	);
+}
+
+/**
+ * Renders inside AppShell when standalone, or bare when embedded inside a
+ * Workstation v3 4+1 container page (prevents duplicate header/main/h1 landmarks).
+ */
+export function PageFrame({
+	title,
+	embedded = false,
+	caliber,
+	children,
+}: {
+	title: string;
+	embedded?: boolean;
+	caliber?: string;
+	children: ReactNode;
+}) {
+	if (embedded) return <>{children}</>;
+	return (
+		<AppShell title={title} {...(caliber !== undefined ? { caliber } : {})}>
+			{children}
+		</AppShell>
 	);
 }

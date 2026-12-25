@@ -13,7 +13,7 @@ import {
 	runDrawSync,
 	runSettlement,
 } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { StatusBadge } from "../components/status-badge";
 import { Badge } from "../components/ui/badge";
 import {
@@ -195,7 +195,7 @@ const EMPTY_DRAW_FORM: DrawForm = {
 	correctionReason: "",
 };
 
-export function BetsPage() {
+export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const queryClient = useQueryClient();
 	const [message, setMessage] = useState<string | null>(null);
 	// 已警示过的建议（票 06 规则前置：开赛 <5 分钟先警示，不阻止——再次点击继续）
@@ -445,7 +445,7 @@ export function BetsPage() {
 		: "纸面锁定不产生真金流水；锁定后进入复盘样本";
 
 	return (
-		<AppShell title="投注">
+		<PageFrame title="投注" embedded={embedded}>
 			<div className="pb-4">
 				<header className="mb-5">
 					<p className="text-sm text-muted-foreground">
@@ -1032,6 +1032,6 @@ export function BetsPage() {
 					) : null}
 				</DrawerContent>
 			</Drawer>
-		</AppShell>
+		</PageFrame>
 	);
 }

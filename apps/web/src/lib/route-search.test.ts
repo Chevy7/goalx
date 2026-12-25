@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
 	validateBetsSearch,
+	validateDeskSearch,
 	validateEmptySearch,
 	validateFixtureDetailSearch,
 	validateFixturesSearch,
 	validateGlossarySearch,
 	validateHistorySearch,
+	validateLabSearch,
 	validateMarketGoalsSearch,
 	validateMarketHadSearch,
 	validateMarketPool4Search,
 	validateMarketPoolSearch,
+	validateOpsSearch,
+	validatePortfolioSearch,
 	validateReviewSearch,
 	validateValidationSearch,
 } from "./route-search";
@@ -52,5 +56,24 @@ describe("route-search validators", () => {
 		expect(validateValidationSearch({ runId: "NaN" })).toEqual({});
 		expect(validateValidationSearch({ runId: Number.POSITIVE_INFINITY })).toEqual({});
 		expect(validateMarketGoalsSearch({ market: "hafu" })).toEqual({});
+	});
+
+	it("validates Workstation v3 4+1 workspace search params strictly", () => {
+		expect(validateDeskSearch({ view: "had", date: "2026-12-25", days: "3", mode: "hhad" })).toEqual({
+			view: "had",
+			date: "2026-12-25",
+			days: 3,
+			mode: "hhad",
+		});
+		expect(validateDeskSearch({ view: "invalid", days: "99", market: "bad" })).toEqual({});
+		expect(validatePortfolioSearch({ tab: "attribution", mode: "paper", range: "30d" })).toEqual({
+			tab: "attribution",
+			mode: "paper",
+			range: "30d",
+		});
+		expect(validatePortfolioSearch({ tab: "nope", status: "unknown" })).toEqual({});
+		expect(validateLabSearch({ tab: "calibration", runId: "12" })).toEqual({ tab: "calibration", runId: 12 });
+		expect(validateOpsSearch({ tab: "adjudication" })).toEqual({ tab: "adjudication" });
+		expect(validateOpsSearch({ tab: "bogus" })).toEqual({});
 	});
 });

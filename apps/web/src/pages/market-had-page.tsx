@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchBankroll, fetchTodayFixtures } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
@@ -50,7 +50,7 @@ import { useNow } from "../lib/use-now";
 /** 场次窗口与场次页同宽（同一 queryKey 共享缓存——键登记在 lib/query-keys）。 */
 const MARKET_WINDOW_DAYS = 3;
 
-export function MarketHadPage() {
+export function MarketHadPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const fixturesQuery = useQuery({
 		queryKey: todayFixturesKey(MARKET_WINDOW_DAYS),
 		queryFn: () => fetchTodayFixtures(undefined, MARKET_WINDOW_DAYS),
@@ -127,9 +127,9 @@ export function MarketHadPage() {
 	}
 
 	return (
-		<AppShell title="胜平负">
+		<PageFrame title="胜平负" embedded={embedded}>
 			<div className="pb-24">
-				<MarketTabs />
+				{embedded ? null : <MarketTabs />}
 				<header className="mb-5">
 					<div className="flex flex-wrap items-baseline justify-between gap-3">
 						<p className="text-sm text-muted-foreground">
@@ -377,6 +377,6 @@ export function MarketHadPage() {
 				bankroll={bankrollForAdvice(bankrollQuery)}
 				emptyHint="未选择。点推荐流赔率或组合卡“一键带入”加入。"
 			/>
-		</AppShell>
+		</PageFrame>
 	);
 }

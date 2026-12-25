@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchPaperAccount, type PaperAccount, type StrategyFace } from "../api/goalx";
-import { AppShell } from "../components/app-shell";
+import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
@@ -36,11 +36,11 @@ export function evGapText(face: StrategyFace): string {
 	return `${Number(pct) >= 0 ? "+" : ""}${pct}%`;
 }
 
-export function PaperAccountPage() {
+export function PaperAccountPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const accountQuery = useQuery({ queryKey: paperAccountKey, queryFn: fetchPaperAccount });
 
 	return (
-		<AppShell title="纸面账户">
+		<PageFrame title="纸面账户" embedded={embedded}>
 			{accountQuery.isPending ? (
 				<div data-testid="paper-account-loading" className="h-24 max-w-2xl animate-pulse rounded bg-muted" />
 			) : null}
@@ -53,7 +53,7 @@ export function PaperAccountPage() {
 				/>
 			) : null}
 			{accountQuery.data ? <AccountBody face={accountQuery.data} /> : null}
-		</AppShell>
+		</PageFrame>
 	);
 }
 

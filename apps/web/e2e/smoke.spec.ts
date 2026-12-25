@@ -7,96 +7,129 @@ import { expectNoSeriousAxeViolations } from "./axe-baseline";
  */
 
 const ALL_ROUTES = [
-	{ path: "/", heading: "GoalX · 总览" },
-	{ path: "/fixtures", heading: "GoalX · 场次" },
-	// 票 wb-02：研究页逐页 axe（无数据/404 时空状态也过基调）
+	{ path: "/desk", heading: "GoalX · 作战台" },
+	{ path: "/desk?view=all", heading: "GoalX · 场次" },
 	{ path: "/fixtures/1", heading: "GoalX · 场次研究" },
-	// 票 wb-03：玩法组三页逐页 axe（胜平负/进球真实页 + 14场任9 占位引导态）
-	{ path: "/markets/had", heading: "GoalX · 胜平负" },
-	{ path: "/markets/goals", heading: "GoalX · 进球" },
-	{ path: "/markets/pool", heading: "GoalX · 14场任9" },
-	{ path: "/bets", heading: "GoalX · 投注" },
-	{ path: "/history", heading: "GoalX · 历史" },
-	{ path: "/validation", heading: "GoalX · 验证" },
-	{ path: "/bankroll", heading: "GoalX · 资金" },
-	// auto-paper 票 04：纸面账户页（fixture sample_sufficient=false → 样本不足横幅）
-	{ path: "/paper-account", heading: "GoalX · 纸面账户" },
-	// auto-paper 票 02：准确率页（空态=判读规则横幅 + 无月块）
-	{ path: "/accuracy", heading: "GoalX · 准确率" },
+	{ path: "/desk?view=had", heading: "GoalX · 胜平负" },
+	{ path: "/desk?view=goals", heading: "GoalX · 进球" },
+	{ path: "/desk?view=pool", heading: "GoalX · 14场任9" },
+	{ path: "/portfolio?tab=lifecycle", heading: "GoalX · 投注" },
+	{ path: "/portfolio?tab=history", heading: "GoalX · 历史" },
+	{ path: "/lab?tab=lifecycle", heading: "GoalX · 验证" },
+	{ path: "/portfolio?tab=ledger", heading: "GoalX · 资金" },
+	{ path: "/portfolio?tab=attribution", heading: "GoalX · 纸面账户" },
+	{ path: "/lab?tab=calibration", heading: "GoalX · 准确率" },
 	{ path: "/glossary", heading: "GoalX · 词典" },
-	{ path: "/review", heading: "GoalX · 复核" },
-	{ path: "/settings", heading: "GoalX · 设置" },
+	{ path: "/lab?tab=review", heading: "GoalX · 复核" },
+	{ path: "/ops", heading: "GoalX · 语料与哨兵" },
 ] as const;
 
 test("overview triage is the new home and links into fixtures", async ({ page }) => {
 	await page.goto("/");
 
-	await expect(page.getByRole("heading", { name: "GoalX · 总览" })).toBeVisible();
+	await expect(page).toHaveURL(/\/desk\?view=triage$/);
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台" })).toBeVisible();
 	await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
-	// 票 15：真实总览（待办清单卡 + 快照四卡）或后端不可用降级态，两者都算通过
-	// （react-query 默认重试后才进 error 态，放宽超时；常驻后端下未入金引导的
-	// EmptyState 也在页内，or() 会双命中 → .first() 放行严格模式）
 	await expect(page.getByTestId("overview-todos").or(page.getByTestId("empty-state")).first()).toBeVisible({
 		timeout: 20_000,
 	});
-	await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "场次" }).click();
+	await page.getByTestId("desk-tabs").getByRole("link", { name: "全部盘面" }).click();
 	await expect(page.getByRole("heading", { name: "GoalX · 场次" })).toBeVisible();
 });
 
-test("two-level navigation matches the IA and marks the active page", async ({ page }) => {
-	await page.goto("/fixtures");
+test("4+1 navigation rail matches Workstation v3 IA and marks the active workspace", async ({ page }) => {
+	await page.goto("/desk?view=all");
 
 	const primary = page.getByRole("navigation", { name: "主导航" });
-	for (const label of ["总览", "场次", "玩法", "投注", "历史", "验证", "资金"]) {
+	for (const label of ["作战台", "单场深研", "票据与账本", "量化实验室", "语料与哨兵"]) {
 		await expect(primary.getByRole("link", { name: label })).toBeVisible();
 	}
 	const secondary = page.getByRole("navigation", { name: "次级导航" });
-	for (const label of ["词典", "复核", "设置"]) {
-		await expect(secondary.getByRole("link", { name: label })).toBeVisible();
-	}
-	await expect(primary.getByRole("link", { name: "场次" })).toHaveAttribute("aria-current", "page");
+	await expect(secondary.getByRole("link", { name: "词典" })).toBeVisible();
+	await expect(primary.getByRole("link", { name: "作战台" })).toHaveAttribute("aria-current", "page");
 
-	// 玩法组（票 wb-03）：入口默认落胜平负，组内 Tab 在页内（票 10 起四入口；
-	// "进球"与"四场进球"是子串关系——exact 防严格模式双命中）
-	await primary.getByRole("link", { name: "玩法" }).click();
-	await expect(page).toHaveURL(/\/markets\/had$/);
+	await page.getByTestId("desk-tabs").getByRole("link", { name: "胜平负" }).click();
+	await expect(page).toHaveURL(/\/desk\?view=had$/);
 	await expect(page.getByRole("heading", { name: "GoalX · 胜平负" })).toBeVisible();
-	await expect(primary.getByRole("link", { name: "玩法" })).toHaveAttribute("aria-current", "page");
-	const tabs = page.getByTestId("market-tabs");
+	const tabs = page.getByTestId("desk-tabs");
 	await expect(tabs.getByRole("link", { name: "胜平负", exact: true })).toHaveAttribute("aria-current", "page");
 
-	// 进球入口（票 wb-05 已上线真实页）：Tab 点亮 + 口径行常显
 	await tabs.getByRole("link", { name: "进球", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "GoalX · 进球" })).toBeVisible();
 	await expect(tabs.getByRole("link", { name: "进球", exact: true })).toHaveAttribute("aria-current", "page");
 	await expect(page.getByTestId("goals-caliber")).toContainText("比分矩阵推导");
-	await expect(primary.getByRole("link", { name: "玩法" })).toHaveAttribute("aria-current", "page");
 
-	// 四场进球入口（票 10 goals4 开面）：Tab 点亮 + 联合口径行常显
 	await tabs.getByRole("link", { name: "四场进球" }).click();
 	await expect(page.getByRole("heading", { name: "GoalX · 四场进球" })).toBeVisible();
 	await expect(tabs.getByRole("link", { name: "四场进球" })).toHaveAttribute("aria-current", "page");
 	await expect(page.getByTestId("pool4-caliber")).toContainText("比分矩阵格聚合");
 
-	// 跨级切换后 active 态随路由移动
-	await primary.getByRole("link", { name: "历史" }).click();
-	await expect(page.getByRole("heading", { name: "GoalX · 历史" })).toBeVisible();
-	await expect(primary.getByRole("link", { name: "历史" })).toHaveAttribute("aria-current", "page");
-	await expect(primary.getByRole("link", { name: "玩法" })).not.toHaveAttribute("aria-current");
+	await primary.getByRole("link", { name: "票据与账本" }).click();
+	await expect(page).toHaveURL(/\/portfolio$/);
+	await expect(primary.getByRole("link", { name: "票据与账本" })).toHaveAttribute("aria-current", "page");
+	await expect(primary.getByRole("link", { name: "作战台" })).not.toHaveAttribute("aria-current");
 });
 
-// 票 wb-01：/today 让位 /fixtures——旧路径重定向不破坏书签
-test("legacy /today path redirects to the fixtures page", async ({ page }) => {
+test("legacy routes redirect losslessly without dropping basket draft", async ({ page }) => {
+	await page.addInitScript(() => {
+		localStorage.setItem(
+			"goalx:basket",
+			JSON.stringify({
+				hadLegs: [
+					{
+						fixture_id: 1,
+						match_code: "周三001",
+						home_team: "阿森纳",
+						away_team: "切尔西",
+						kickoff_utc: "2026-12-26T12:00:00Z",
+						selection: "h",
+						odds: 2.42,
+						single_eligible: true,
+						request_id: "e2e-keep-1",
+					},
+				],
+				goalsLegs: [],
+				stake: "100",
+				strategyVersion: "",
+				mode: "paper",
+				hadPending: false,
+				goalsPending: false,
+			}),
+		);
+	});
 	await page.goto("/today");
-
-	await expect(page).toHaveURL(/\/fixtures$/);
+	await expect(page).toHaveURL(/\/desk\?view=all$/);
 	await expect(page.getByRole("heading", { name: "GoalX · 场次" })).toBeVisible();
+
+	await page.goto("/markets/had");
+	await expect(page).toHaveURL(/\/desk\?view=had$/);
+
+	await page.goto("/bets");
+	await expect(page).toHaveURL(/\/portfolio\?tab=lifecycle$/);
+
+	await page.goto("/settings");
+	await expect(page).toHaveURL(/\/ops\?tab=sentinel$/);
+	await expect(page.getByTestId("ops-panel-sentinel")).toBeVisible();
+
+	const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("goalx:basket") || "{}"));
+	expect(persisted.hadLegs).toHaveLength(1);
+	expect(persisted.hadLegs[0].request_id).toBe("e2e-keep-1");
 });
 
-test("stub pages say what they are and when they arrive", async ({ page }) => {
-	// 票 14：/review 已换为真实复核页（queue/盲评）——stub 只剩 /settings
-	await page.goto("/settings");
-	await expect(page.getByTestId("empty-state")).toContainText("M4");
+test("Cmd+K command palette navigates to /ops and /fixtures/1", async ({ page }) => {
+	await page.goto("/desk");
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台" })).toBeVisible();
+	await page.getByTestId("cmdk-trigger").click();
+	await expect(page.getByTestId("command-palette")).toBeVisible();
+	await page.getByTestId("command-palette-input").fill("哨兵");
+	await page.getByTestId("command-item-ops-sentinel").click();
+	await expect(page).toHaveURL(/\/ops\?tab=sentinel$/);
+	await expect(page.getByTestId("ops-panel-sentinel")).toBeVisible();
+});
+
+test("ops sentinel workspace shows honest ready-state panels", async ({ page }) => {
+	await page.goto("/ops");
+	await expect(page.getByTestId("ops-panel-sentinel")).toContainText("Ticket 10");
 });
 
 // 票 18：词典页真实落地——词条常显、检索过滤、无结果 no-data 空状态
@@ -322,7 +355,8 @@ test("theme toggle switches to dark and persists across reload", async ({ page }
 	// 重载保留暗色（localStorage 持久化 + main.tsx 首帧前应用）
 	await page.reload();
 	await expect(page.locator("html")).toHaveClass(/dark/);
-	await expect(page.getByRole("heading", { name: "GoalX · 总览" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台" })).toBeVisible();
+	await expectNoSeriousAxeViolations(page);
 });
 
 // auto-paper 票 04 验收：样本不足横幅渲染（<200 注不判盈亏）——route mock
@@ -379,7 +413,7 @@ test("paper account renders strategy split and insufficient-sample banner", asyn
 	await expect(page.getByTestId("paper-account-manual")).toContainText("人工纸面");
 });
 
-// 票 13 验收基调：逐页跑 axe，零严重违例（票 wb-02 起含研究页，票 wb-03 起含玩法组三页）
+// 票 13 验收基调：逐页跑 axe，零严重违例（Workstation v3 4+1 双主题基线）
 for (const route of ALL_ROUTES) {
 	test(`axe baseline: ${route.path} has no serious violations`, async ({ page }) => {
 		await page.goto(route.path);
@@ -387,6 +421,15 @@ for (const route of ALL_ROUTES) {
 		await expectNoSeriousAxeViolations(page);
 	});
 }
+
+test("dark-theme axe baseline across 4+1 workspaces", async ({ page }) => {
+	await page.addInitScript(() => localStorage.setItem("goalx-theme", "dark"));
+	for (const path of ["/desk", "/fixtures/1", "/portfolio", "/lab", "/ops", "/glossary"]) {
+		await page.goto(path);
+		await expect(page.locator("html")).toHaveClass(/dark/);
+		await expectNoSeriousAxeViolations(page);
+	}
+});
 
 // 票 15：AG-UI 追问流式 e2e——route mock 完整 SSE 事件序列
 // （RUN_STARTED → TEXT_MESSAGE_* → RUN_FINISHED），断言流式回答渲染与引用徽章

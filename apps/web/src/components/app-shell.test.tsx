@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { router } from "../router";
 
@@ -14,83 +15,76 @@ async function renderAt(path: string) {
 	);
 }
 
-test("renders the two-level flat IA: nine primary items, three secondary, no group titles", async () => {
-	// 票 14：/review 已换真实复核页（自带区块 h2），导航断言改走仍是占位的 /settings
-	await renderAt("/settings");
+test("renders Workstation v3 4+1 navigation rail, status bar, dock, and glossary link", async () => {
+	await renderAt("/ops");
 
 	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
 	expect(primary.getAllByRole("link").map((link) => link.textContent)).toEqual([
-		"总览",
-		"场次",
-		"玩法",
-		"投注",
-		"历史",
-		"验证",
-		"资金",
-		"纸面账户",
-		"准确率",
+		"作战台",
+		"单场深研",
+		"票据与账本",
+		"量化实验室",
+		"语料与哨兵",
 	]);
+	expect(primary.getByRole("link", { name: "语料与哨兵" })).toHaveAttribute("aria-current", "page");
+
 	const secondary = within(screen.getByRole("navigation", { name: "次级导航" }));
-	expect(secondary.getAllByRole("link").map((link) => link.textContent)).toEqual(["词典", "复核", "设置"]);
+	expect(secondary.getAllByRole("link").map((link) => link.textContent)).toEqual(["词典"]);
 
-	// 不设组标题：除页面标题外不渲染任何 heading
-	expect(screen.getByRole("heading", { name: "GoalX · 设置" })).toBeInTheDocument();
-	expect(screen.getAllByRole("heading")).toHaveLength(1);
+	expect(screen.getByTestId("status-bar-sentinel")).toBeInTheDocument();
+	expect(screen.getByTestId("status-bar-salestop")).toBeInTheDocument();
+	expect(screen.getByTestId("status-bar-pool")).toBeInTheDocument();
+	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
+	expect(screen.getByRole("heading", { name: "GoalX · 语料与哨兵" })).toBeInTheDocument();
 });
 
-test("aria-current marks the active page in the primary nav", async () => {
-	await renderAt("/fixtures");
+test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch, and b shortcut", async () => {
+	const user = userEvent.setup();
+	await renderAt("/ops");
 
-	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
-	expect(primary.getByRole("link", { name: "场次" })).toHaveAttribute("aria-current", "page");
-	expect(primary.getByRole("link", { name: "总览" })).not.toHaveAttribute("aria-current");
-	expect(primary.getByRole("link", { name: "投注" })).not.toHaveAttribute("aria-current");
+	await screen.findByRole("navigation", { name: "主导航" });
+	expect(screen.getByTestId("nav-rail")).toHaveAttribute("data-collapsed", "false");
+	await user.click(screen.getByTestId("rail-toggle"));
+	expect(screen.getByTestId("nav-rail")).toHaveAttribute("data-collapsed", "true");
+
+	await user.click(screen.getByTestId("dock-tab-slip"));
+	expect(screen.getByTestId("dock-slip-summary")).toBeInTheDocument();
+
+	await user.click(screen.getByTestId("global-mode-toggle"));
+	expect(screen.getByTestId("global-mode-toggle")).toHaveTextContent("真金实盘");
+
+	await user.click(screen.getByTestId("caliber-pill"));
+	expect(screen.getByRole("region", { name: "口径说明" })).toBeInTheDocument();
+
+	await user.keyboard("b");
+	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
+	await user.keyboard("b");
+	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
 });
 
-test("玩法 group keeps aria-current across all market pages (票 wb-03)", async () => {
-	// /markets/had 与占位页都按前缀归属"玩法"一级入口
-	const { unmount } = await renderAt("/markets/had");
-	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
-	expect(primary.getByRole("link", { name: "玩法" })).toHaveAttribute("aria-current", "page");
-	expect(primary.getByRole("link", { name: "场次" })).not.toHaveAttribute("aria-current");
+test("marks active workspace cleanly across /desk, /portfolio, /lab, and /glossary", async () => {
+	const { unmount } = await renderAt("/desk");
+	const deskNav = within(await screen.findByRole("navigation", { name: "主导航" }));
+	expect(deskNav.getByRole("link", { name: "作战台" })).toHaveAttribute("aria-current", "page");
 	unmount();
 
-	await renderAt("/markets/pool");
-	const poolPrimary = within(await screen.findByRole("navigation", { name: "主导航" }));
-	expect(poolPrimary.getByRole("link", { name: "玩法" })).toHaveAttribute("aria-current", "page");
-});
+	const second = await renderAt("/portfolio");
+	const portfolioNav = within(await screen.findByRole("navigation", { name: "主导航" }));
+	expect(portfolioNav.getByRole("link", { name: "票据与账本" })).toHaveAttribute("aria-current", "page");
+	second.unmount();
 
-test("aria-current marks the active page in the secondary nav without spilling over", async () => {
-	await renderAt("/glossary");
-
-	const secondary = within(await screen.findByRole("navigation", { name: "次级导航" }));
-	expect(secondary.getByRole("link", { name: "词典" })).toHaveAttribute("aria-current", "page");
-	expect(secondary.getByRole("link", { name: "复核" })).not.toHaveAttribute("aria-current");
+	const third = await renderAt("/glossary");
+	const secNav = within(await screen.findByRole("navigation", { name: "次级导航" }));
+	expect(secNav.getByRole("link", { name: "词典" })).toHaveAttribute("aria-current", "page");
 	for (const link of within(screen.getByRole("navigation", { name: "主导航" })).getAllByRole("link")) {
 		expect(link).not.toHaveAttribute("aria-current");
 	}
+	third.unmount();
 });
 
-test("keeps the theme toggle beside the primary navigation", async () => {
-	await renderAt("/history");
+test("keeps the theme toggle in the global status bar", async () => {
+	await renderAt("/ops");
 
-	// 测试环境无 dark class → 显示"切换到暗色主题"单按钮
 	expect(await screen.findByRole("button", { name: "切换到暗色主题" })).toBeInTheDocument();
 	expect(screen.queryByRole("button", { name: "切换到浅色主题" })).not.toBeInTheDocument();
-});
-
-test("legacy /today path redirects to the fixtures page", async () => {
-	// 票 wb-01：/today 让位 /fixtures——旧路径/书签重定向，不 404
-	await renderAt("/today");
-
-	expect(router.state.location.pathname).toBe("/fixtures");
-	expect(await screen.findByRole("heading", { name: "GoalX · 场次" })).toBeInTheDocument();
-});
-
-test("bare /markets path redirects to the had market page", async () => {
-	// 票 wb-03：玩法组入口默认落胜平负（组内三入口由玩法页顶部 Tab 切换）
-	await renderAt("/markets");
-
-	expect(router.state.location.pathname).toBe("/markets/had");
-	expect(await screen.findByRole("heading", { name: "GoalX · 胜平负" })).toBeInTheDocument();
 });

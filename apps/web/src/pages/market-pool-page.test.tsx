@@ -29,8 +29,8 @@ test("caliber line shows pool-parimutuel wording and sync info row", async () =>
 	await renderAt("/markets/pool");
 
 	expect(await screen.findByRole("heading", { name: "GoalX · 14场任9" })).toBeVisible();
-	// 口径行 = 后端 caliber 原样（估计派彩赔率/份额/未建模说明；等 detail 到位）
-	expect(await screen.findByText(/未建模 price impact 与分彩风险/)).toBeVisible();
+	// 口径行 = 后端 caliber 原样（估计派彩赔率/份额/未建模说明；等 lazy chunk + detail 到位）
+	expect(await screen.findByText(/未建模 price impact 与分彩风险/, undefined, { timeout: 5000 })).toBeVisible();
 	const caliber = screen.getByTestId("pool-caliber");
 	expect(caliber).toHaveTextContent("返奖率 65%");
 	// 票 04(b) 研究入口身份三件：不计正式验证/不承诺结算/EV 依赖份额
@@ -43,8 +43,8 @@ test("caliber line shows pool-parimutuel wording and sync info row", async () =>
 	expect(screen.getByTestId("pool-sync-info")).toHaveTextContent("上次同步");
 	expect(screen.getByTestId("pool-sync-info")).toHaveTextContent("okooo.com");
 	expect(screen.getByTestId("pool-sync-run")).toBeEnabled();
-	// MarketTabs 三入口在页内且当前页点亮
-	const tabs = screen.getByTestId("market-tabs");
+	// desk-tabs 统一在页内提供切面入口且当前页点亮（embedded 下不重复渲染 MarketTabs）
+	const tabs = screen.getByTestId("desk-tabs");
 	expect(within(tabs).getByRole("link", { name: "14场任9" })).toHaveAttribute("aria-current", "page");
 });
 
