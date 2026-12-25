@@ -574,6 +574,14 @@ _LEAGUE_FREE_EPOCH_EVIDENCE = (
     "不在正常的停售→开球关系内——跨赛事链接待逐项核）"
 )
 
+#: 跨标签门待裁的出证（队列 cross_label_review 族 evidence 字段）
+_CROSS_LABEL_EVIDENCE = (
+    "身份面 jc_srct_catalog.meta.cross_label（v10 跨标签门：(竞彩标签, 源T 标签) 对"
+    "不在赛事族登记表 JC_LEAGUE_FAMILIES、或源T stage 与登记阶段不符，不落链——"
+    "逐项核赛事归属：确属同一赛事的阶段/变体=登记入表（随重建自动成链）或 "
+    "catalog_link force_link 到该 sid，否则 confirm/defer 记账）"
+)
+
 
 def _pool_name_norm(name: str) -> str:
     """抹掉名字里的空白与标点（研究脚本 pool_census.py 的 norm；路径见本节头注）。"""
@@ -837,6 +845,34 @@ def _league_free_epoch_item(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _cross_label_rows(rconn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """跨标签门拦下的行（ambiguous ∧ cause=cross_label_unverified）。"""
+    return rconn.execute(
+        """
+        SELECT jc_match_id, league_jc, last_change_date, meta
+        FROM jc_srct_catalog
+        WHERE status = ? AND cause = ?
+        ORDER BY jc_match_id
+        """,
+        (jsi.STATUS_AMBIGUOUS, jsi.CAUSE_CROSS_LABEL_UNVERIFIED),
+    ).fetchall()
+
+
+def _cross_label_item(row: sqlite3.Row) -> dict[str, Any]:
+    """跨标签门条目：被拦的官方 ID 与候选的两侧标签/源T stage/位移/未通过原因。"""
+    meta: dict[str, Any] = json.loads(str(row["meta"]) or "{}")
+    candidates: list[dict[str, Any]] = meta.get("cross_label") or [
+        {"sid": sid} for sid in meta.get("candidates", ())
+    ]
+    return {
+        "subject": str(row["jc_match_id"]),
+        "league_jc": row["league_jc"],
+        "last_change_date": row["last_change_date"],
+        "candidates": candidates,
+        "evidence": _CROSS_LABEL_EVIDENCE,
+    }
+
+
 def adjudication_queue(
     rconn: sqlite3.Connection, pool_orders: PoolOrders | None = None
 ) -> dict[str, Any]:
@@ -868,6 +904,11 @@ def adjudication_queue(
     ``league_free_epoch_conflict``）。只读列出候选的源T 联赛/开球日/位移，
     供人工裁决（确认同场=``catalog_link`` force_link 到该 sid，否则
     confirm/defer 记账）；摘除口径同既有三族（链裁决是各族共解）。
+
+    ``cross_label_review``（恒在，v10）：跨标签门拦下的行——(竞彩标签, 源T
+    标签) 对不在赛事族登记表、或源T stage 与登记阶段不符，物化不落链
+    （ambiguous + ``cross_label_unverified``）。只读列出候选的两侧标签/源T
+    stage/位移/未通过原因；摘除口径同上。
     """
     active = jsi.load_active_adjudications_by_kind(rconn)
 
@@ -934,12 +975,18 @@ def adjudication_queue(
         for row in _league_free_epoch_rows(rconn)
         if not _is_decided(active, str(row["jc_match_id"]))
     ]
+    cross_label = [
+        _cross_label_item(row)
+        for row in _cross_label_rows(rconn)
+        if not _is_decided(active, str(row["jc_match_id"]))
+    ]
     queue: dict[str, Any] = {
         "generated_at": utc_now_iso(),
         "settlement_conflict_review": conflicts,
         "dual_claim_review": dual_claims,
         "gold_pending": gold_pending,
         "league_free_epoch_review": league_free_epoch,
+        "cross_label_review": cross_label,
         "channel": (
             "jc_identity_adjudications（研究库 v9 起 append-only；CLI "
             "identity-adjudicate 落账——catalog_link 裁决随重建入面，"

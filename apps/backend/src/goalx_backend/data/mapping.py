@@ -49,6 +49,12 @@
   读口复原决策时刻有效的身份——晚到的双侧证据可作历史配对，前向资格取
   当时证据。
 
+赛事门（quant-data-repair 票 02，ADR-0012 2026-11-30 修订）：确认另看两侧
+赛事标签（:func:`competition_verdict`）——都归一得出、却是两个不同赛事的
+同名同日对不确认（原因 ``competition_conflict``）；归一到同一赛事=佐证；任一
+侧标签未知/不可比=赛事不否决（标签缺席不得把按名字能确认的场打回）。两侧
+标签入确认事实（``confirmed_facts``），变了即重核。
+
 消费端只读本模块入口（``srct_identity`` / ``srct_sid_for_fixture_strict``），
 不自行重写匹配。
 """
@@ -67,6 +73,7 @@ import duckdb
 from loguru import logger
 
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data.leagues import JC_LEAGUE_ALIASES, scope_label_of
 from goalx_backend.db import atomic, utc_now_iso
 
 SRCT_SOURCE = "srct"
@@ -101,6 +108,9 @@ KICKOFF_ALIGN_MAX_DRIFT_SECONDS = 12 * 3600
 
 #: 链 meta 里的开球冲突标记（校准超限 / 撞自然键唯一约束）——带其一=不可确认
 _KICKOFF_CONFLICT_KEYS = ("kickoff_conflict_seconds", "kickoff_conflict_unique")
+
+#: 链 meta 里的赛事冲突标记（值=两侧原标签）——带着它=不可确认
+META_COMPETITION_CONFLICT = "competition_conflict"
 
 
 def has_kickoff_conflict(meta: MappingABC[str, Any]) -> bool:
@@ -178,6 +188,8 @@ def identity_of(row: sqlite3.Row | None, as_of: str | None) -> SrctIdentity:
         return SrctIdentity(STATE_REJECTED, reason="score_mismatch")
     if has_kickoff_conflict(meta):
         reason = "kickoff_conflict"
+    elif META_COMPETITION_CONFLICT in meta:
+        reason = META_COMPETITION_CONFLICT
     elif str(row["method"]) == METHOD_KICKOFF_EXACT:
         reason = "single_side"
     else:
@@ -198,6 +210,9 @@ class UniverseRow:
     home: str
     away: str
     kickoff_bj: datetime  # 北京墙钟 naive（与 silver 口径一致）
+    #: 源侧赛事标签（fixture_universe 为归一后的 scope 名；当期班为日页原标签）。
+    #: 空串=标签未知（视图无联赛列 / 行未登记）——赛事门不否决
+    league: str = ""
 
 
 @dataclass(frozen=True)
@@ -311,18 +326,45 @@ class SidIndex:
 
 
 def _universe_row(
-    sid: object, home: object, away: object, kickoff: object
+    sid: object,
+    home: object,
+    away: object,
+    kickoff: object,
+    league: object = None,
 ) -> UniverseRow | None:
     """
     fixture_universe 一行 → 映射投影行；开球缺行（NULL/不可解析）→ None。
 
     投影只有这一份：``load_universe``（同步的解析索引）与赛果核验的空集护栏
     都经它——「全集里算不算一行」两处同口径，护栏才判的是同步判的那份全集。
+    联赛标签空白/NULL 归空串（标签未知）。
     """
     moment = _as_beijing_naive(kickoff)
     if moment is None:
         return None  # 开球缺行不参与映射（历史浅层场），audit 侧诚实计数
-    return UniverseRow(sid=str(sid), home=str(home), away=str(away), kickoff_bj=moment)
+    return UniverseRow(
+        sid=str(sid),
+        home=str(home),
+        away=str(away),
+        kickoff_bj=moment,
+        league=league.strip() if isinstance(league, str) else "",
+    )
+
+
+#: 全集投影的两条读法——有没有联赛列在读取前按列名判（旧形状的测试视图/早期
+#: 银面没有这一列）；没有则标签取 NULL（未知），不让赛事门因列缺席把同步整次降级
+_LOAD_UNIVERSE_SQL: dict[bool, str] = {
+    True: "SELECT sid, league, home, away, kickoff FROM fixture_universe",
+    False: "SELECT sid, NULL, home, away, kickoff FROM fixture_universe",
+}
+
+
+def _universe_has_league(con: DuckCon) -> bool:
+    """fixture_universe 有没有 ``league`` 列（只看列名，不读行）。"""
+    description = con.execute("SELECT * FROM fixture_universe LIMIT 0").description
+    return description is not None and any(
+        column[0] == "league" for column in description
+    )
 
 
 def load_universe(con: DuckCon) -> Iterator[UniverseRow]:
@@ -330,13 +372,12 @@ def load_universe(con: DuckCon) -> Iterator[UniverseRow]:
     fixture_universe → 映射投影行（视图缺席抛 duckdb.Error，调用方降级）。
 
     silver 的 kickoff 是站点墙钟（北京 naive）；TIMESTAMPTZ 形态（视图
-    升级等）统一折回北京 naive，与两步法口径一致。
+    升级等）统一折回北京 naive，与两步法口径一致。联赛列有则一并投影
+    （赛事门的源侧标签），没有则各行标签未知。
     """
-    rows = con.execute(
-        "SELECT sid, home, away, kickoff FROM fixture_universe"
-    ).fetchall()
-    for sid, home, away, kickoff in rows:
-        row = _universe_row(sid, home, away, kickoff)
+    rows = con.execute(_LOAD_UNIVERSE_SQL[_universe_has_league(con)]).fetchall()
+    for sid, league, home, away, kickoff in rows:
+        row = _universe_row(sid, home, away, kickoff, league)
         if row is not None:
             yield row
 
@@ -363,12 +404,15 @@ def live_universe_rows(
         kickoff = row.get("kickoff_utc")
         if not isinstance(kickoff, str) or not kickoff:
             continue
+        league = row.get("league")
         try:
             yield UniverseRow(
                 sid=str(row["sid"]),
                 home=str(row["home"]),
                 away=str(row["away"]),
                 kickoff_bj=_beijing_naive(kickoff),
+                # 当期班的联赛是日页原标签（建表缺省空串=未登记）
+                league=league.strip() if isinstance(league, str) else "",
             )
         except (KeyError, ValueError):
             continue
@@ -378,9 +422,8 @@ def live_universe_rows(
 class UniverseResultRow(UniverseRow):
     """fixture_universe 赛果投影行（票 78 Elo/对账消费；比分可缺）。"""
 
-    league: str
-    home_goals: int | None
-    away_goals: int | None
+    home_goals: int | None = None
+    away_goals: int | None = None
 
 
 def load_universe_results(con: DuckCon) -> list[UniverseResultRow]:
@@ -426,6 +469,7 @@ class MappingSyncStats:
     unmapped: int = 0
     kickoff_aligned: int = 0
     kickoff_conflicts: int = 0
+    competition_conflicts: int = 0
     live_linked: int = 0
     live_kickoff_rejected: int = 0
     srct_alias_pairs: list[tuple[int, str]] = field(default_factory=list)
@@ -443,6 +487,7 @@ class MappingSyncStats:
             "unmapped": self.unmapped,
             "kickoff_aligned": self.kickoff_aligned,
             "kickoff_conflicts": self.kickoff_conflicts,
+            "competition_conflicts": self.competition_conflicts,
             "live_linked": self.live_linked,
             "live_kickoff_rejected": self.live_kickoff_rejected,
             "stale_skipped": self.stale_skipped,
@@ -744,16 +789,45 @@ def _unversioned_links(conn: sqlite3.Connection) -> set[int]:
 #: 无从证明事实未变（本键上线前的旧链），确认按当前证据重核
 CONFIRMED_FACTS = "confirmed_facts"
 
+#: 确认事实的旧形状长度：赛事两列入事实之前落的链只存前五项（源侧主客与开球
+#: + 运行面主客名）
+_LEGACY_FACTS = 5
+
+
+def competition_verdict(
+    runtime_league: str | None, source_league: str | None
+) -> Literal["same", "conflict", "unknown"]:
+    """
+    两侧赛事标签是否指向同一赛事（运行面赛事门，ADR-0012 2026-11-30 修订）。
+
+    ``same``：归一后同一赛事，佐证；``conflict``：都归一得出、却是两个不同赛事
+    （同日跨赛事同名对的形态——已证错链：联赛杯场对上同对阵的联赛场）——不
+    确认；``unknown``：任一侧标签缺失，或源侧标签不在可解释的范围（scope 外
+    联赛没有登记词形）——赛事**不否决**：标签缺席不得把按名字能确认的场打回。
+    运行面标签取竞彩联赛名（``competitions.name``），经
+    :data:`leagues.JC_LEAGUE_ALIASES` 归一；源侧取 fixture_universe / 当期班的
+    联赛标签，经 :func:`leagues.scope_label_of`（日页原标签 → scope 名）归一。
+    """
+    source_key = scope_label_of(source_league) if source_league else None
+    if source_key is None or not runtime_league:
+        return "unknown"
+    runtime_key = JC_LEAGUE_ALIASES.get(runtime_league, runtime_league)
+    return "same" if runtime_key == source_key else "conflict"
+
 
 def identity_facts(
-    universe: UniverseRow | None, home_name: str, away_name: str
+    universe: UniverseRow | None,
+    home_name: str,
+    away_name: str,
+    competition: str | None = None,
 ) -> list[str] | None:
     """
-    一条确认所依据的身份事实：源侧主客与开球 + 运行面主客名。
+    一条确认所依据的身份事实：源侧主客与开球 + 运行面主客名 + 两侧赛事标签。
 
-    旧确认只在这份事实逐项未变时才续用——同 sid 换客队、换开球都是「另一场
-    比赛的事实」，旧确认对它不成立。运行面开球不在此列：它由校准向源侧看齐，
-    列进来会把每次校准都当成事实变化。
+    旧确认只在这份事实逐项未变时才续用——同 sid 换客队、换开球、任一侧赛事
+    标签换成别的赛事都是「另一场比赛的事实」，旧确认对它不成立。运行面开球
+    不在此列：它由校准向源侧看齐，列进来会把每次校准都当成事实变化。标签
+    未知记空串（未知也是一种要原样保持的事实：标签后来出现=事实变了，重核）。
     """
     if universe is None:
         return None
@@ -763,7 +837,27 @@ def identity_facts(
         universe.kickoff_bj.isoformat(),
         home_name,
         away_name,
+        competition or "",
+        universe.league,
     ]
+
+
+def _facts_carried(prior: object, facts: list[str] | None) -> bool:
+    """
+    旧确认存下的身份事实是否可以视为未变（:func:`identity_facts` 的 JSON 形）。
+
+    存档与本次逐项相同=未变。旧形状存档（赛事两列上线前落的链，只存前五项）
+    只比前五项：前五项相同即视为未变——赛事这一维在旧存档里没有「之前」可比，
+    由赛事门按**当前证据**现判（对不上照样不确认，见 :func:`_record_linked`）；
+    若把它一律当作「变了」，全部存量链会在上线后的第一拍被重置确认时刻，
+    锚在那一拍之前的决策会在 as-of 读口里读成当时待核。没有存档=无从证明
+    未变（本键上线前的旧链），按当前证据重核。
+    """
+    if facts is None or not isinstance(prior, list):
+        return False
+    if prior == facts:
+        return True
+    return len(prior) == _LEGACY_FACTS and prior == facts[:_LEGACY_FACTS]
 
 
 def _confirmation(
@@ -840,8 +934,9 @@ def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计�
     """
     Linked 场落链：确认判定 + 已确认链副作用 + 版本留痕。
 
-    确认的三个前提缺一不可：双侧名证据（或可续用的旧确认）、确认所依据的身份
-    事实未变（:func:`identity_facts`）、开球纪元对得上（冲突须独立改期证据）。
+    确认的四个前提缺一不可：双侧名证据（或可续用的旧确认）、确认所依据的身份
+    事实未变（:func:`identity_facts`）、赛事对得上（:func:`competition_verdict`；
+    未知不否决）、开球纪元对得上（冲突须独立改期证据）。
     任一不成立=候选——不产别名、不校准开球（候选不得为同一链接产出可用来确认
     自己的证据）。
     """
@@ -852,6 +947,7 @@ def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计�
     trusted = fixture_id not in index.unversioned
     prior = _prior_link(conn, fixture_id)
     home_name, away_name = str(row["home_name"]), str(row["away_name"])
+    competition = str(row["competition_name"])
     meta = _link_meta(resolution, home_name, away_name, origin)
     prior_meta: dict[str, Any] = (
         load_meta(prior["meta"])
@@ -861,16 +957,25 @@ def _record_linked(  # noqa: PLR0913 落链要素=链行+统计+时钟（审计�
     if prior_meta.get("score_check") is not None:
         meta["score_check"] = prior_meta["score_check"]
     universe = index.row_for(sid)
-    facts = identity_facts(universe, home_name, away_name)
+    facts = identity_facts(universe, home_name, away_name, competition)
     confirmed_at, evidence = _confirmation(
         prior,
         sid,
         link_evidence(resolution, home_name, away_name),
         now,
-        trusted_prior=prior_meta.get(CONFIRMED_FACTS) == facts,
+        trusted_prior=_facts_carried(prior_meta.get(CONFIRMED_FACTS), facts),
     )
     if confirmed_at is not None and universe is not None:
-        if _align_confirmed_kickoff(
+        if competition_verdict(competition, universe.league) == "conflict":
+            # 赛事门：两个不同赛事的同名同日对——没有独立证据就不是同一场。
+            # 标签未知/不可比不落到这里（赛事不否决）
+            meta[META_COMPETITION_CONFLICT] = {
+                "runtime": competition,
+                "source": universe.league,
+            }
+            stats.competition_conflicts += 1
+            confirmed_at, evidence = None, None
+        elif _align_confirmed_kickoff(
             conn, universe, row, meta, stats, align_kickoff=align_kickoff
         ):
             meta[CONFIRMED_FACTS] = facts
@@ -2319,6 +2424,7 @@ def audit_mapping(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 __all__ = [
+    "META_COMPETITION_CONFLICT",
     "UNIVERSE_EMPTY_MANUAL_LIVE_ONLY",
     "AuditBucket",
     "EvidenceCounts",
@@ -2330,6 +2436,7 @@ __all__ = [
     "UniverseResultRow",
     "UniverseRow",
     "audit_mapping",
+    "competition_verdict",
     "confirmed_sid_for_fixture_key",
     "confirmed_sid_resolver",
     "has_kickoff_conflict",

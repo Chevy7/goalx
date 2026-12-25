@@ -1301,3 +1301,46 @@ def test_empty_universe_with_live_rows_keeps_syncing_on_every_beat(db) -> None:
     assert {
         fid for (fid,) in db.execute("SELECT fixture_id FROM source_match_links")
     } == {first_fid, fresh_fid}
+
+
+# --- 赛事门（quant-data-repair 票 02，ADR-0012 2026-11-30 修订）---
+
+
+@pytest.mark.parametrize(
+    ("runtime", "source", "expected"),
+    [
+        ("英超", "英超", "same"),  # 直名
+        ("欧冠", "欧冠杯", "same"),  # 竞彩↔源T 跨源词形差（登记的对齐对）
+        ("欧罗巴", "欧罗巴杯", "same"),
+        ("瑞超", "瑞典超", "same"),  # 日页原标签经 leagues 归一
+        ("英联赛杯", "英超", "conflict"),  # 两个不同赛事：已证错链的形态
+        ("英超", "英冠", "conflict"),
+        ("英超", "", "unknown"),  # 源侧标签缺失
+        ("英超", None, "unknown"),
+        ("", "英超", "unknown"),  # 运行面标签缺失
+        (None, "英超", "unknown"),
+        ("巴甲", "巴西甲", "unknown"),  # 源侧 scope 外、没有登记词形=不可比
+        ("英联赛杯", "英联杯", "unknown"),
+    ],
+)
+def test_competition_verdict(
+    runtime: str | None, source: str | None, expected: str
+) -> None:
+    """赛事门判定：归一后同一赛事=佐证；都归一得出却不同=冲突；任一侧缺失或
+    源侧不可比=未知（不否决）。"""
+    assert mapping.competition_verdict(runtime, source) == expected
+
+
+def test_runtime_league_aliases_agree_with_research_vocabulary() -> None:
+    """运行面对齐表与研究目录词表是同一批跨源词形差（两处口径分叉=身份判定的
+    隐性裂缝）；目标域 ⊆ CorpusScope。"""
+    from goalx_backend.data.jc_srct_identity import JC_LEAGUE_TO_SCOPE
+    from goalx_backend.data.leagues import (
+        CORPUS_SCOPE_LEAGUES,
+        JC_LEAGUE_ALIASES,
+    )
+
+    research = {k: v for k, v in JC_LEAGUE_TO_SCOPE.items() if k not in (v, "瑞超")}
+    assert JC_LEAGUE_ALIASES["欧冠"] == research["欧冠"]
+    assert JC_LEAGUE_ALIASES["欧罗巴"] == research["欧罗巴"]
+    assert set(JC_LEAGUE_ALIASES.values()) <= set(CORPUS_SCOPE_LEAGUES)

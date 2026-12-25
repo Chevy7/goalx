@@ -1477,3 +1477,53 @@ def test_review_links_names_a_kickoff_conflict_candidate_not_confirmed(db) -> No
     (link,) = [link for link in report["links"] if link["fixture_id"] == fid]
     assert (link["recheck"], link["verdict"]) == ("kickoff_conflict", "candidate")
     con.close()
+
+
+def test_review_links_names_a_competition_conflict_candidate_not_confirmed(db) -> None:
+    """quant-data-repair 票 02：同名同日、开球也对得上，但两侧是两个不同赛事
+    （联赛杯场对上联赛场）——审计与同步同一判据，不报 confirmed；标签不可比
+    （scope 外）与归一后同一赛事（欧冠↔欧冠杯）= 佐证。"""
+    fid = seed(db, "甲队", "乙队", "周三002")
+    cup = fx_store.upsert_competition(db, "英联赛杯", tier=Tier.TIER2)
+    db.execute("UPDATE fixtures SET competition_id = ? WHERE id = ?", (cup, fid))
+    db.commit()
+    con = duck_universe([("cup", "甲队", "乙队", "2026-11-26 01:00:00", 1, 0)])
+    sync(db, con, live_rows=[])
+    assert mapping.srct_identity(db, fid).state == "candidate"
+    # 独立赛果恰好相符：仍只是候选
+    import_draw_results(
+        db, [DrawResultInput(fixture_id=fid, home_goals=1, away_goals=0, source="x")]
+    )
+    db.commit()
+
+    def reviewed() -> identity_audit.LinkReview:
+        report = identity_audit.review_links(db, con, live_rows=[])
+        json.dumps(report, ensure_ascii=False)  # CLI 照常出报告
+        (link,) = [link for link in report["links"] if link["fixture_id"] == fid]
+        return link
+
+    link = reviewed()
+    assert (link["recheck"], link["verdict"], link["competition"]) == (
+        "competition_conflict",
+        "candidate",
+        "conflict",
+    )
+    con.execute("UPDATE fixture_universe SET league = '巴西甲' WHERE sid = 'cup'")
+    link = reviewed()
+    assert (link["recheck"], link["verdict"], link["competition"]) == (
+        "names",
+        "confirmed",
+        "unknown",
+    )
+    ucl = fx_store.upsert_competition(db, "欧冠", tier=Tier.TIER1)
+    db.execute("UPDATE fixtures SET competition_id = ? WHERE id = ?", (ucl, fid))
+    db.execute("UPDATE source_match_links SET meta = '{}' WHERE fixture_id = ?", (fid,))
+    db.commit()
+    con.execute("UPDATE fixture_universe SET league = '欧冠杯' WHERE sid = 'cup'")
+    link = reviewed()
+    assert (link["recheck"], link["verdict"], link["competition"]) == (
+        "names",
+        "confirmed",
+        "same",
+    )
+    con.close()

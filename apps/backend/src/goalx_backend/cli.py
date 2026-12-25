@@ -55,6 +55,7 @@ import gzip
 import json
 import sqlite3
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
@@ -85,6 +86,7 @@ from goalx_backend.data import (
     jc_hhad_gold,
     jc_menu,
     jc_settlement,
+    jc_srct_dispositions,
     jc_srct_identity,
     mapping,
     prematch_standings,
@@ -1439,6 +1441,109 @@ def _cmd_srct_identity_reconcile(args: argparse.Namespace) -> None:
         sys.stdout.write(payload + "\n")
     finally:
         duck_con.close()
+        rconn.close()
+
+
+def _open_day_catalog(args: argparse.Namespace) -> duckdb.DuckDBPyConnection:
+    """
+    只读的源T 日页目录连接（有 ``day_catalog`` 关系）。
+
+    ``--day-catalog-parquet`` 给了用内存视图读该 parquet（不碰语料桥，适合对
+    快照库做重放；溢写落系统临时目录，不在语料树里建目录，内存帽收到 1GB）；
+    否则开语料桥只读（写方持锁等，限额同其它命令）。
+    """
+    settings = get_settings()
+    if args.day_catalog_parquet:
+        duck_con = duckdb.connect(":memory:")
+        parquet = Path(args.day_catalog_parquet)
+        if not parquet.exists():
+            raise SystemExit(f"day_catalog parquet 不存在: {parquet}")
+        duck_con.read_parquet(str(parquet)).create_view("day_catalog")
+        apply_resource_limits(duck_con, Path(tempfile.mkdtemp(prefix="goalx-srct-")))
+        duck_con.execute("SET memory_limit='1GB'")
+        duck_con.execute("SET threads=2")
+        return duck_con
+    else:
+        bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+        if not bridge.exists():
+            raise SystemExit(f"corpus.duckdb 不存在（先跑 srct-day-catalog）: {bridge}")
+        try:
+            duck_con = duckdb.connect(str(bridge), read_only=True)
+        except duckdb.Error as exc:
+            raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+    return duck_con
+
+
+def _cmd_srct_identity_dispositions(args: argparse.Namespace) -> None:
+    """
+    票 02 第三批：研究目录非 strict 官方 ID 逐项处置 + 15 项阶段归属复核（只读）。
+
+    ``--db`` 研究库以只读打开（不迁移、不写）；源T 侧证据见 ``_open_day_catalog``；
+    官方终态取自竞彩 bronze（``--corpus-root``），``--no-official`` 跳过。
+    ``--out`` JSONL 一行一 ID；``--phase-review`` 给则另出阶段复核 JSONL；
+    ``--summary`` 给则计数落 JSON，计数恒出 stdout。
+    """
+    settings = get_settings()
+    rconn = connect(args.db, readonly=True)
+    rconn.execute("PRAGMA query_only=ON")
+    try:
+        duck_con = _open_day_catalog(args)
+        try:
+            finals = (
+                None
+                if args.no_official
+                else jc_srct_identity.official_finals(
+                    CorpusStore(
+                        Path(args.corpus_root)
+                        if args.corpus_root
+                        else settings.corpus_root
+                    )
+                )
+            )
+            rows = jc_srct_dispositions.catalog_dispositions(
+                rconn, duck_con, finals=finals, as_of=args.as_of or None
+            )
+            phases = (
+                jc_srct_dispositions.phase_review(rconn, duck_con, finals=finals)
+                if args.phase_review
+                else []
+            )
+        finally:
+            duck_con.close()
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                "".join(
+                    json.dumps(row.as_dict(), ensure_ascii=False) + "\n" for row in rows
+                ),
+                encoding="utf-8",
+            )
+        if args.phase_review:
+            phase_path = Path(args.phase_review)
+            phase_path.parent.mkdir(parents=True, exist_ok=True)
+            phase_path.write_text(
+                "".join(
+                    json.dumps(row.as_dict(), ensure_ascii=False) + "\n"
+                    for row in phases
+                ),
+                encoding="utf-8",
+            )
+        summary: dict[str, object] = {
+            "face": jc_srct_identity.catalog_state(rconn),
+            "non_strict": len(rows),
+            "dispositions": jc_srct_dispositions.disposition_counts(rows),
+        }
+        if args.phase_review:
+            summary["phase_review"] = jc_srct_dispositions.phase_review_counts(phases)
+        payload = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
+        if args.summary:
+            summary_path = Path(args.summary)
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            summary_path.write_text(payload + "\n", encoding="utf-8")
+        sys.stdout.write(payload + "\n")
+    finally:
         rconn.close()
 
 
@@ -3791,6 +3896,40 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         default="",
         help="高风险官方ID普查JSONL落盘路径(一行一ID;计数入报告;缺省不出)",
     )
+    dispositions_parser = sub.add_parser(
+        "srct-identity-dispositions",
+        help="票02第三批:研究目录非strict官方ID逐项处置+15项阶段归属复核(只读)",
+    )
+    dispositions_parser.add_argument(
+        "--db", required=True, help="研究库路径(只读打开,不迁移)"
+    )
+    dispositions_parser.add_argument(
+        "--out", required=True, help="处置 JSONL 落盘路径(一行一ID)"
+    )
+    dispositions_parser.add_argument(
+        "--day-catalog-parquet",
+        default="",
+        help="源T 日页目录 parquet(内存视图;缺省开语料桥只读)",
+    )
+    dispositions_parser.add_argument(
+        "--corpus-root",
+        default="",
+        help="语料树根(读竞彩 bronze 官方终态;缺省 settings)",
+    )
+    dispositions_parser.add_argument(
+        "--no-official",
+        action="store_true",
+        help="不读竞彩 bronze(不判无效/取消、不核结算比分)",
+    )
+    dispositions_parser.add_argument(
+        "--phase-review", default="", help="阶段归属复核 JSONL 落盘路径(缺省不出)"
+    )
+    dispositions_parser.add_argument(
+        "--summary", default="", help="计数 JSON 落盘路径(缺省仅 stdout)"
+    )
+    dispositions_parser.add_argument(
+        "--as-of", default="", help="待源窗基准日 YYYY-MM-DD(缺省取面的最近构建日)"
+    )
     restore_parser = sub.add_parser(
         "srct-restore-audit",
         help="批4恢复对账:五玩法/首发/Elo/Understat四面只读复算(srct-identity-repair)",
@@ -4744,6 +4883,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-stoploss-report": lambda: _cmd_srct_stoploss_report(args),
         "srct-day-catalog": lambda: _cmd_srct_day_catalog(args),
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
+        "srct-identity-dispositions": lambda: _cmd_srct_identity_dispositions(args),
         "srct-restore-audit": lambda: _cmd_srct_restore_audit(args),
         "identity-adjudicate": lambda: _cmd_identity_adjudicate(args),
         "identity-variant": lambda: _cmd_identity_variant(args),
