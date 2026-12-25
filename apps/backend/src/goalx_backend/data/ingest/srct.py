@@ -2349,7 +2349,7 @@ def recollect_sids_from_census(path: Path, classes: set[str]) -> list[str]:
     if missing:
         raise ValueError(
             f"普查 {path.name} 无这些分类: {missing}；"
-            f"实有: {dict(sorted(available.items()))}"
+            + f"实有: {dict(sorted(available.items()))}"
         )
     return sorted(picked, key=lambda sid: (len(sid), sid))
 
@@ -2474,7 +2474,7 @@ def _recollect_held(
                 sid=sid, key=key, outcome="skipped", detail=_DETAIL_RAW_ONLY_NO_CONTENT
             )
     wanted = {held[index][0] for index in content}
-    in_bronze = _bronze_raw_shas(store, wanted) if wanted else set()
+    in_bronze: set[str] = _bronze_raw_shas(store, wanted) if wanted else set()
     written: set[str] = set()  # 同 sid 在清单里重复出现：只续写一次
     for index in sorted(content):
         sid, key, page = held[index]

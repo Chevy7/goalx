@@ -549,8 +549,9 @@ def summarize_publish_times(items: Sequence[dict[str, object]]) -> dict[str, obj
         cell.official_payout_seen += "official_first_payout_observed_at" in evidence
         sp = evidence.get("sp_history")
         if isinstance(sp, dict):
+            sp_map = cast("dict[str, object]", sp)
             cell.sp_history_with_result += 1
-            cell.sp_history_consistent += sp.get("matches") is True
+            cell.sp_history_consistent += sp_map.get("matches") is True
         cell.source_page_found += "source_page" in evidence
     return {
         "total": len(items),

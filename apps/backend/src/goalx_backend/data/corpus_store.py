@@ -521,7 +521,7 @@ class _PrefixReader:
         self._raw = raw
         self._remaining = max(0, limit)
 
-    def read(self, size: int = -1) -> bytes:
+    def read(self, size: int | None = -1) -> bytes:
         """读至多 ``size`` 字节，且不超过前缀剩余；前缀读尽后恒回空。"""
         if self._remaining <= 0:
             return b""
@@ -1000,7 +1000,9 @@ class CorpusStore:
             return
         with path.open("rb") as raw:
             stream: IO[bytes] = (
-                raw if limit_bytes is None else _PrefixReader(raw, limit_bytes)
+                raw
+                if limit_bytes is None
+                else cast("IO[bytes]", _PrefixReader(raw, limit_bytes))
             )
             with gzip.open(stream, mode="rt", encoding="utf-8") as fh:
                 for line in fh:

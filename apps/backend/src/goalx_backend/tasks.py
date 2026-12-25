@@ -3225,8 +3225,9 @@ def _rebuild_hhad_gold(
     或读不到构建戳（``_meta`` 缺席，没有可核的输入版本）都不拿它重算——让位，
     盘上一份好 Gold 保持可读。
     """
+    silver_meta: dict[str, Any] = {}
     try:
-        silver_meta: dict[str, Any] = publications.dataset_meta(
+        silver_meta = publications.dataset_meta(
             store, "jc", publications.JC_SILVER_DATASET
         )
         degraded = str(silver_meta.get("kickoff_overrides_degraded") or "")
@@ -5275,7 +5276,7 @@ def baseline_replay_audit(
         return _replay_audit_batch(
             resolved, business_date=business_date, anchor_label=anchor_label
         )
-    tell = progress or (
+    tell: Callable[[str], None] = progress or (
         lambda message: logger.info("baseline-replay-audit {}", message)
     )
     conn = connect(resolved.db_path, readonly=True)
@@ -5296,7 +5297,7 @@ def baseline_replay_audit(
         isolated = cast("dict[str, object]", report["isolated_far"])
         tell(
             f"[{index}/{len(days)}] 业务日 {day}：重放 {report['total']} 条，"
-            f"隔离远期行 {isolated.get('rows')}，读失败 {len(report['degraded'])}"
+            + f"隔离远期行 {isolated.get('rows')}，读失败 {len(report['degraded'])}"
         )
     return baseline_freeze_mod.merge_replay_audit(batches)
 
@@ -5920,7 +5921,7 @@ def all_history_funnel_report(
         for match_id, final in finals.items():
             if final.void:
                 results[match_id] = ResultFacts(
-                    home_goals=0, away_goals=0, void=True, voidReason=final.status
+                    home_goals=0, away_goals=0, void=True, void_reason=final.status
                 )
             elif (
                 final.settled

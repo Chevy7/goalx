@@ -29,7 +29,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from goalx_backend.db import utc_now_iso
 
@@ -239,38 +239,50 @@ class ReadManifest:
     @classmethod
     def from_dict(cls, payload: object) -> ReadManifest:
         """旁车文件体 → 清单（形状版本不识/体坏抛 ValueError）。"""
-        if (
-            not isinstance(payload, dict)
-            or payload.get("schema") != MANIFEST_FILE_SCHEMA
-        ):
-            raise ValueError(f"读入清单形状版本不识：{payload.get('schema')!r}")
-        files, tables = payload.get("files"), payload.get("tables")
-        if not isinstance(files, list) or not isinstance(tables, list):
+        if not isinstance(payload, dict):
+            raise ValueError("读入清单体须为 JSON 对象")
+        data = cast("dict[str, object]", payload)
+        if data.get("schema") != MANIFEST_FILE_SCHEMA:
+            raise ValueError(f"读入清单形状版本不识：{data.get('schema')!r}")
+        raw_files, raw_tables = data.get("files"), data.get("tables")
+        if not isinstance(raw_files, list) or not isinstance(raw_tables, list):
             raise ValueError("读入清单缺 files/tables")
+        file_items = [
+            cast("dict[str, object]", item) for item in cast("list[object]", raw_files)
+        ]
+        table_items = [
+            cast("dict[str, object]", item) for item in cast("list[object]", raw_tables)
+        ]
+        raw_absent = data.get("absent", ())
+        absent_items = (
+            cast("list[object]", raw_absent)
+            if isinstance(raw_absent, list)
+            else cast("tuple[object, ...]", ())
+        )
         try:
             return cls(
-                label=str(payload["label"]),
-                taken_at=str(payload["taken_at"]),
+                label=str(data["label"]),
+                taken_at=str(data["taken_at"]),
                 files=tuple(
                     FileEntry(
                         dataset=str(item["dataset"]),
                         rel=str(item["rel"]),
-                        size=int(item["size"]),
-                        mtime_ns=int(item["mtime_ns"]),
+                        size=int(cast("int | str", item["size"])),
+                        mtime_ns=int(cast("int | str", item["mtime_ns"])),
                         sha256=str(item["sha256"]),
                         kind=str(item.get("kind", KIND_FILE)),
                     )
-                    for item in files
+                    for item in file_items
                 ),
                 tables=tuple(
                     TableEntry(
                         name=str(item["name"]),
-                        rows=int(item["rows"]),
+                        rows=int(cast("int | str", item["rows"])),
                         sha256=str(item["sha256"]),
                     )
-                    for item in tables
+                    for item in table_items
                 ),
-                absent=tuple(str(name) for name in payload.get("absent", ())),
+                absent=tuple(str(name) for name in absent_items),
             )
         except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError("读入清单条目形状非法") from exc
@@ -350,7 +362,7 @@ def parquet_drift(
         elif now != (entry.size, entry.mtime_ns):
             changes.append(
                 f"{dataset}/{rel}: replaced during build"
-                f" (size {entry.size}->{now[0]}, mtime_ns {entry.mtime_ns}->{now[1]})"
+                + f" (size {entry.size}->{now[0]}, mtime_ns {entry.mtime_ns}->{now[1]})"
             )
     changes.extend(
         f"{dataset}/{rel}: added during build"

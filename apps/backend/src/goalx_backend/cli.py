@@ -1452,7 +1452,10 @@ def _cmd_srct_identity_reconcile(args: argparse.Namespace) -> None:
         rconn.close()
 
 
-def _open_day_catalog(args: argparse.Namespace) -> duckdb.DuckDBPyConnection:
+@contextmanager
+def _open_day_catalog(
+    args: argparse.Namespace,
+) -> Generator[duckdb.DuckDBPyConnection]:
     """
     只读的源T 日页目录连接（有 ``day_catalog`` 关系）。
 
@@ -1462,25 +1465,32 @@ def _open_day_catalog(args: argparse.Namespace) -> duckdb.DuckDBPyConnection:
     """
     settings = get_settings()
     if args.day_catalog_parquet:
-        duck_con = duckdb.connect(":memory:")
         parquet = Path(args.day_catalog_parquet)
         if not parquet.exists():
             raise SystemExit(f"day_catalog parquet 不存在: {parquet}")
-        duck_con.read_parquet(str(parquet)).create_view("day_catalog")
-        apply_resource_limits(duck_con, Path(tempfile.mkdtemp(prefix="goalx-srct-")))
-        duck_con.execute("SET memory_limit='1GB'")
-        duck_con.execute("SET threads=2")
-        return duck_con
-    else:
-        bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
-        if not bridge.exists():
-            raise SystemExit(f"corpus.duckdb 不存在（先跑 srct-day-catalog）: {bridge}")
-        try:
-            duck_con = duckdb.connect(str(bridge), read_only=True)
-        except duckdb.Error as exc:
-            raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
-    apply_resource_limits(duck_con, settings.corpus_root / "tmp")
-    return duck_con
+        with tempfile.TemporaryDirectory(prefix="goalx-srct-") as spill_dir:
+            duck_con = duckdb.connect(":memory:")
+            try:
+                duck_con.read_parquet(str(parquet)).create_view("day_catalog")
+                apply_resource_limits(duck_con, Path(spill_dir))
+                duck_con.execute("SET memory_limit='1GB'")
+                duck_con.execute("SET threads=2")
+                yield duck_con
+            finally:
+                duck_con.close()
+        return
+    bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
+    if not bridge.exists():
+        raise SystemExit(f"corpus.duckdb 不存在（先跑 srct-day-catalog）: {bridge}")
+    try:
+        duck_con = duckdb.connect(str(bridge), read_only=True)
+    except duckdb.Error as exc:
+        raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
+    try:
+        apply_resource_limits(duck_con, settings.corpus_root / "tmp")
+        yield duck_con
+    finally:
+        duck_con.close()
 
 
 def _cmd_srct_identity_dispositions(args: argparse.Namespace) -> None:
@@ -1496,8 +1506,7 @@ def _cmd_srct_identity_dispositions(args: argparse.Namespace) -> None:
     rconn = connect(args.db, readonly=True)
     rconn.execute("PRAGMA query_only=ON")
     try:
-        duck_con = _open_day_catalog(args)
-        try:
+        with _open_day_catalog(args) as duck_con:
             finals = (
                 None
                 if args.no_official
@@ -1517,8 +1526,6 @@ def _cmd_srct_identity_dispositions(args: argparse.Namespace) -> None:
                 if args.phase_review
                 else []
             )
-        finally:
-            duck_con.close()
         if args.out:
             out_path = Path(args.out)
             out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3216,6 +3223,11 @@ def _cmd_srct_endpoint_census(args: argparse.Namespace) -> None:
     )
 
 
+def _replay_progress(message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+    sys.stderr.flush()
+
+
 def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
     """
     冻结基准逐条重放（quant-data-repair 票 01；只读）：同一锚的几个输入版本。
@@ -3232,10 +3244,7 @@ def _cmd_baseline_replay_audit(args: argparse.Namespace) -> None:
         anchor_label=args.anchor_label,
         settings=resolved,
         by_day=args.by_day,
-        progress=lambda message: (
-            sys.stderr.write(f"{message}\n"),
-            sys.stderr.flush(),
-        ),
+        progress=_replay_progress,
     )
     if args.out:
         Path(args.out).write_text(
@@ -4695,18 +4704,18 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     cutover.add_argument(
         "--out",
         help="完整报告落盘路径(JSON);缺省落语料树 reports/batch5-observe/"
-        "cutover-{截至日}.json(结案门读这一份)",
+        + "cutover-{截至日}.json(结案门读这一份)",
     )
     cutover.add_argument(
         "--reference-rerun",
         action="store_true",
         help="观测窗外的生产回测也整跑一次作参考(约占十余分钟语料桥只读锁;"
-        "结果只进 out_of_window 参考分布,不进判定)",
+        + "结果只进 out_of_window 参考分布,不进判定)",
     )
     cutover.add_argument(
         "--work-dir",
         help="隔离重跑临时文件(研究库备份/重训工件/成员清单)的父目录;"
-        "缺省系统临时目录;用完即删",
+        + "缺省系统临时目录;用完即删",
     )
     xgcmp = sub.add_parser(
         "xg-compare", help="xG 融合实证对比报告(票 45;语料先 understat-sync)"

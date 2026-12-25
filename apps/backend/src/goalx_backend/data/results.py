@@ -90,9 +90,24 @@ half_home_goals=excluded.half_home_goals,
 half_away_goals=excluded.half_away_goals, void=excluded.void,
 void_reason=excluded.void_reason, source=excluded.source,
 published_at=excluded.published_at, created_at=excluded.created_at,
-published_precision=coalesce(excluded.published_precision,
-    draw_results.published_precision),
-publish_evidence=NULL
+published_precision=CASE
+    WHEN draw_results.home_goals IS excluded.home_goals
+     AND draw_results.away_goals IS excluded.away_goals
+     AND draw_results.half_home_goals IS excluded.half_home_goals
+     AND draw_results.half_away_goals IS excluded.half_away_goals
+     AND draw_results.void IS excluded.void
+    THEN coalesce(excluded.published_precision, draw_results.published_precision)
+    ELSE excluded.published_precision
+END,
+publish_evidence=CASE
+    WHEN draw_results.home_goals IS excluded.home_goals
+     AND draw_results.away_goals IS excluded.away_goals
+     AND draw_results.half_home_goals IS excluded.half_home_goals
+     AND draw_results.half_away_goals IS excluded.half_away_goals
+     AND draw_results.void IS excluded.void
+    THEN draw_results.publish_evidence
+    ELSE NULL
+END
         """,
         (
             kept.fixture_id,

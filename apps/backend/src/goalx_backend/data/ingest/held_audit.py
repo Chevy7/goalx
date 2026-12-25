@@ -22,11 +22,11 @@ from __future__ import annotations
 import gzip
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from zoneinfo import ZoneInfo
 
 import duckdb
@@ -535,7 +535,11 @@ def _xg_close(left: float | None, right: float | None) -> bool:
 
 
 #: 详情页的键 → (是否赛后事实, 可用性取法)；场地/名单按可读时间判，其余按性质
-_Emitter = Callable[[str, str, str, str], None]
+class _Emitter(Protocol):
+    def __call__(
+        self, dataset: str, key: str, verdict: str, detail: str = ""
+    ) -> None: ...
+
 
 #: 详情页的键 → 是否赛后事实；场地/名单按可读时间判，其余按性质
 _DETAIL_KEYS: tuple[tuple[str, bool], ...] = (
@@ -786,7 +790,7 @@ def _flag(value: bool) -> int:
 
 
 def endpoint_states(
-    population: dict[str, tuple[str, str, datetime | None]],
+    population: Mapping[str, tuple[str, str, datetime | None]],
     lines: dict[str, srct.DayLine],
     faces: CorpusFaces,
 ) -> list[dict[str, object]]:
@@ -864,9 +868,9 @@ def summarize_endpoints(
             if flags[0] is not None:
                 with_line += 1
                 declared += flags[0]
-            raw += flags[1]
-            bronze += flags[2]
-            silver += flags[3]
+            raw += int(flags[1] or 0)
+            bronze += int(flags[2] or 0)
+            silver += int(flags[3] or 0)
             if not flags[1]:
                 chain["no_raw"] += 1
             elif not flags[2]:

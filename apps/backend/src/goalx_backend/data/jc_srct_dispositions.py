@@ -290,7 +290,7 @@ def _source_rows(
             for a in (away, *sorted(aliases.get(away, ()))):
                 values.append(
                     f"({_sql_literal(jc)}, {_sql_literal(h)}, {_sql_literal(a)},"
-                    f" {_sql_literal(last)})"
+                    + f" {_sql_literal(last)})"
                 )
     plain_home = _PLAIN.format(col="home")
     plain_away = _PLAIN.format(col="away")
@@ -388,7 +388,9 @@ def _league_window_rows(
     for jc, league, day, count in rows:
         bucket = out.setdefault(str(jc), {"rows": 0, "by_league": {}, "days": set()})
         bucket["rows"] += int(count)
-        bucket["by_league"][str(league)] = int(count)
+        bucket["by_league"][str(league)] = bucket["by_league"].get(
+            str(league), 0
+        ) + int(count)
         bucket["days"].add(str(day))
     for bucket in out.values():
         bucket["days"] = sorted(bucket["days"])
@@ -402,13 +404,13 @@ def _stage_by_sid(duck_con: DuckCon, sids: Sequence[str]) -> dict[str, str | Non
     values = ", ".join(_sql_literal(sid) for sid in sids)
     rows = duck_con.execute(
         f"SELECT sid, any_value(stage) FROM day_catalog WHERE sid IN ({values})"  # noqa: S608
-        " GROUP BY 1"
+        + " GROUP BY 1"
     ).fetchall()
     return {str(sid): _stage_or_none(stage) for sid, stage in rows}
 
 
 def _source_by_sid(
-    duck_con: DuckCon, sids: Sequence[str]
+    duck_con: DuckCon | None, sids: Sequence[str]
 ) -> dict[str, tuple[str, str | None, int | None, int | None, str | None]]:
     """Sid → (联赛标签, 开球, 主队进球, 客队进球, stage)。"""
     if not sids or duck_con is None:
@@ -416,7 +418,7 @@ def _source_by_sid(
     values = ", ".join(_sql_literal(sid) for sid in sids)
     rows = duck_con.execute(
         "SELECT sid, league, kickoff, home_goals, away_goals, stage FROM day_catalog"  # noqa: S608
-        f" WHERE sid IN ({values})"
+        + f" WHERE sid IN ({values})"
     ).fetchall()
     return {
         str(sid): (
@@ -481,7 +483,7 @@ def _v10_of_linked(
     )
     verified, relation = jsi.cross_label_verified(str(row["league_jc"]), target)
     family_ok = verified and relation != "same_label"
-    strict = jsi._strict_flag(
+    strict = jsi.strict_flag(
         row["tier"],
         row["score_check"],
         league_free=bool(meta.get("league_free")),
@@ -506,7 +508,7 @@ def _classify_linked(
         return (
             DISP_CROSS_LABEL,
             "已链但 (竞彩标签, 源T 标签) 对不在赛事族登记表（或 stage 不符）："
-            "v10 降为 ambiguous + cross_label_unverified，待核赛事归属",
+            + "v10 降为 ambiguous + cross_label_unverified，待核赛事归属",
         )
     if meta.get("league_free") and (
         (drift := _drift(row["last_change_date"], row["kickoff_date"])) is not None
@@ -515,7 +517,7 @@ def _classify_linked(
         return (
             DISP_EPOCH_CONFLICT,
             "兜底候选开球日距末次变价超过 1 天：v9/v10 都不落链"
-            "（league_free_epoch_conflict）",
+            + "（league_free_epoch_conflict）",
         )
     if v10["strict"] == 1:
         return (
@@ -596,13 +598,13 @@ def _verdict_from_candidates(
             return (
                 DISP_ALIAS_NEEDED,
                 "同赛事窗内唯一候选靠人工别名/去场地标记才对上：核别名对"
-                "（jc_srct_manual_variants），补齐后随重建成链",
+                + "（jc_srct_manual_variants），补齐后随重建成链",
                 dict(_NO_V10),
             )
         return (
             DISP_OTHER,
             "同赛事窗内唯一候选、名字与日期都对得上，面里仍未链——"
-            "核开球缺行/别名腿/后续裁决",
+            + "核开球缺行/别名腿/后续裁决",
             dict(_NO_V10),
         )
     if len(fam_in) > 1:
@@ -631,7 +633,7 @@ def _verdict_out_of_scope(
             return (
                 DISP_CROSS_LABEL,
                 "候选只在登记表外的赛事标签下（真跨赛事或竞彩泛标签）："
-                "v10 待裁，核赛事归属后登记入表或 force_link",
+                + "v10 待裁，核赛事归属后登记入表或 force_link",
                 dict(_NO_V10),
             )
         return (
@@ -643,7 +645,7 @@ def _verdict_out_of_scope(
         return (
             DISP_ALIAS_NEEDED,
             "同赛事（或登记表内阶段）窗内只对上一侧队名——另一侧队名别名待补"
-            "（见 suggestions）",
+            + "（见 suggestions）",
             dict(_NO_V10),
         )
     return None

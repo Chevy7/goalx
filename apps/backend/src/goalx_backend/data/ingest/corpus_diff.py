@@ -296,12 +296,15 @@ def diff_odds(
         elif verdict == SID_REMOVED:
             counts = {KIND_REMOVED: int(cast("Fingerprint", old).n)}
         elif verdict == SID_UNCHANGED:
-            counts = {KIND_UNCHANGED: old.n}  # 指纹相同=整场逐行不变
+            counts = {
+                KIND_UNCHANGED: int(cast("Fingerprint", old).n)
+            }  # 指纹相同=整场逐行不变
+        anchor = new or old
         row: dict[str, object] = {
             "sid": sid,
             "verdict": verdict,
-            "competition": (new or old).competition if (new or old) else "",
-            "season": (new or old).season if (new or old) else "",
+            "competition": anchor.competition if anchor is not None else "",
+            "season": anchor.season if anchor is not None else "",
             "n_before": old.n if old is not None else 0,
             "n_after": new.n if new is not None else 0,
             "far_before": old.far_rows if old is not None else 0,

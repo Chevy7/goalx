@@ -225,7 +225,10 @@ def _status_evidence(
     """名义锚上各玩法的销售证据覆盖：有价的菜单里，状态/在售/过关已知/可过关各多少。"""
     out: dict[str, dict[str, int]] = {}
     for playtype, ids in priced.items():
-        blocks = [menus[match_id].market(playtype) for match_id in ids]
+        blocks = [
+            menu.market(playtype) if (menu := menus[match_id]) is not None else None
+            for match_id in ids
+        ]
         out[playtype] = {
             "menus": len(blocks),
             "sale_state_known": sum(
@@ -878,7 +881,7 @@ def all_history_funnel(  # noqa: PLR0913 审计面：各层输入分列注入
                 for mid in mids
                 if mid in review_stops
                 and jc_menu.review_grids(events.get(mid, ()), review_stops[mid])
-                == set(MARKET_CODES)
+                == frozenset(MARKET_CODES)
             )
         ours = [mid for mid in mids if mid in anchors]
         menus = {
@@ -931,7 +934,8 @@ def _run_history_layers(
         complete = {mid for mid in priced[playtype] if _complete(menus[mid], playtype)}
         acc.members["grid_complete"][playtype] |= complete
         for mid in complete:
-            block = menus[mid].market(playtype) if menus[mid] is not None else None
+            menu = menus[mid]
+            block = menu.market(playtype) if menu is not None else None
             if block is None:
                 continue
             if block.sale_state is not None:

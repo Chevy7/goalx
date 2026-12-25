@@ -143,7 +143,10 @@ def backtest_params_of(params: Mapping[str, Any]) -> bt.BacktestParams:
     for spec in fields(bt.BacktestParams):
         if spec.name in params:
             value = params[spec.name]
-            values[spec.name] = tuple(value) if isinstance(value, list) else value
+            if isinstance(value, list):
+                values[spec.name] = tuple(cast("list[object]", value))
+            else:
+                values[spec.name] = value
     return bt.BacktestParams(**values)
 
 
@@ -181,8 +184,12 @@ def _versions(
     """三个输入的版本键；没记/读不到的那一项=None（不拿半截当版本）。"""
     return {
         INPUT_GOLD: _canon(gold) if built_at is not None else None,
-        INPUT_GOLD_DIGESTS: _canon(digests) if isinstance(digests, dict) else None,
-        INPUT_IMPLEMENTATION: _canon(versions) if isinstance(versions, dict) else None,
+        INPUT_GOLD_DIGESTS: _canon(cast("dict[object, object]", digests))
+        if isinstance(digests, dict)
+        else None,
+        INPUT_IMPLEMENTATION: _canon(cast("dict[object, object]", versions))
+        if isinstance(versions, dict)
+        else None,
     }
 
 
@@ -492,7 +499,11 @@ def _object(raw: object) -> dict[str, Any]:
 def _dicts(raw: object) -> list[dict[str, Any]]:
     """对象清单（非清单/非对象单元剔除，不炸只读审计）。"""
     return (
-        [dict(item) for item in cast("list[object]", raw) if isinstance(item, dict)]
+        [
+            dict(cast("dict[str, Any]", item))
+            for item in cast("list[object]", raw)
+            if isinstance(item, dict)
+        ]
         if isinstance(raw, list)
         else []
     )
@@ -502,4 +513,8 @@ def _drop(mapping: object, key: str) -> dict[str, Any]:
     """映射去掉一个键（非映射体=空映射）。"""
     if not isinstance(mapping, dict):
         return {}
-    return {name: value for name, value in mapping.items() if name != key}
+    return {
+        str(name): value
+        for name, value in cast("dict[object, Any]", mapping).items()
+        if str(name) != key
+    }

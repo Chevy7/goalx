@@ -65,6 +65,8 @@ SKIP_RAW_MISSING = "raw_missing"
 SKIP_UNREADABLE = "unreadable"
 SKIP_HASH_MISMATCH = "hash_mismatch"
 SKIP_PARSE_ERROR = "parse_error"
+SKIP_AMBIGUOUS_NATURAL_KEY = "ambiguous_natural_key"
+SKIP_MISSING_SNAPSHOTS = "missing_snapshots"
 
 #: 锚时网格完整的判据：选项码取 ``jc_calculator.parse_matches`` 的规范码
 #: （crs 精确比分 ``H:A``、其他档 ``h_other``/``d_other``/``a_other``），
@@ -649,6 +651,137 @@ def menu_at_anchor(
         },
         skipped=dict(replay.skipped),
         parlay_formulas=replay.parlay_formulas,
+    )
+
+
+def _confirmed_market_chain(
+    snap_rows: Sequence[sqlite3.Row],
+    *,
+    obs_id: int,
+    observed_ms: int,
+    raw_sha: str,
+    code: str,
+    captured_at: str,
+    switch_raw: Mapping[str, Any] | None,
+) -> _Chain | str:
+    """将同价钟快照行与开关装配为单拍确认链；自然键歧义时返回跳过原因。"""
+    prices: dict[str, float] = {}
+    goal_lines: set[float | None] = set()
+    for srow in snap_rows:
+        sel = str(srow["selection_code"])
+        odds_val = float(srow["odds"])
+        meta_raw = srow["meta"]
+        gl_raw = json.loads(str(meta_raw)).get("goal_line") if meta_raw else None
+        gl = float(str(gl_raw)) if gl_raw is not None else None
+        if sel in prices and prices[sel] != odds_val:
+            return SKIP_AMBIGUOUS_NATURAL_KEY
+        if code == "hhad" and goal_lines and gl not in goal_lines:
+            return SKIP_AMBIGUOUS_NATURAL_KEY
+        prices[sel] = odds_val
+        if code == "hhad":
+            goal_lines.add(gl)
+    goal_line = next(iter(goal_lines), None) if code == "hhad" else None
+    parlay_sw = None if switch_raw is None else switch_raw.get("all_up")
+    single_sw = None if switch_raw is None else switch_raw.get("single")
+    pool_status = None if switch_raw is None else switch_raw.get("status")
+    ref: _Ref = (obs_id, observed_ms, raw_sha)
+    return _Chain(
+        signature=(tuple(sorted(prices.items())), goal_line),
+        prices=prices,
+        goal_line=goal_line,
+        published_ms=iso_to_ms(captured_at),
+        confirmed_from=observed_ms,
+        hashes=[raw_sha],
+        confirmations=1,
+        refs=[ref],
+        selection_refs={key: [ref] for key in prices},
+        open_selections=set(),
+        parlay=None if parlay_sw is None else bool(parlay_sw),
+        single=None if single_sw is None else bool(single_sw),
+        pool_status=None if pool_status is None else str(pool_status),
+        switch_refs=[ref] if parlay_sw is True else [],
+        switch_closed=parlay_sw is not True,
+    )
+
+
+def latest_confirmation_asof(
+    conn: sqlite3.Connection, fixture_id: int, as_of_ms: int
+) -> int | None:
+    """锚前最近一条对该场留有同拍确认关联的 ``observation_id``（不读原文）。"""
+    row = fx_store.latest_confirmation_asof(
+        conn, fixture_id, fx_store.ms_to_iso(as_of_ms)
+    )
+    return None if row is None else int(row["observation_id"])
+
+
+def confirmed_menu(
+    conn: sqlite3.Connection, observation_id: int, fixture_id: int
+) -> AnchorMenu | None:
+    """由同拍确认关联连出该观测的完整菜单（不触碰 raw 原文；歧义 fail-closed）。"""
+    row = fx_store.quote_confirmation(conn, observation_id, fixture_id)
+    if row is None:
+        return None
+    obs_id = int(row["observation_id"])
+    match_id = str(row["match_id"])
+    business_date = str(row["business_date"])
+    listing_state = str(row["sale_state"])
+    blocks: dict[str, str] = json.loads(str(row["blocks"]))
+    switches_raw: dict[str, dict[str, Any]] = (
+        json.loads(str(row["switches"])) if row["switches"] is not None else {}
+    )
+    formulas_sha = (
+        str(row["formulas_sha256"]) if row["formulas_sha256"] is not None else None
+    )
+    observed_ms = iso_to_ms(str(row["observed_at"]))
+    raw_sha = str(row["raw_sha256"])
+    parlay_formulas: dict[str, frozenset[str]] | None = None
+    if formulas_sha is not None:
+        table = fx_store.parlay_formulas_table(conn, formulas_sha)
+        if table is not None:
+            parlay_formulas = {code: frozenset(names) for code, names in table.items()}
+    fixture = fx_store.get_fixture(conn, fixture_id)
+    kickoff = fx_store.kickoff_to_utc(str(fixture["kickoff_utc"])) if fixture else None
+    replay = _Replay(
+        match_ids=(match_id,),
+        anchor_ms=observed_ms,
+        as_of_ms=observed_ms,
+        listing_id=match_id,
+        listing_ms=observed_ms,
+    )
+    markets: dict[str, MarketMenu] = {}
+    skipped: dict[str, int] = {}
+    for code, captured_at in blocks.items():
+        snap_rows = fx_store.snapshots_at_source_clock(
+            conn, fixture_id, code, captured_at
+        )
+        if not snap_rows:
+            skipped[SKIP_MISSING_SNAPSHOTS] = skipped.get(SKIP_MISSING_SNAPSHOTS, 0) + 1
+            continue
+        chain = _confirmed_market_chain(
+            snap_rows,
+            obs_id=obs_id,
+            observed_ms=observed_ms,
+            raw_sha=raw_sha,
+            code=code,
+            captured_at=captured_at,
+            switch_raw=switches_raw.get(code),
+        )
+        if isinstance(chain, str):
+            skipped[chain] = skipped.get(chain, 0) + 1
+            continue
+        markets[code] = _market_menu(
+            conn, fixture_id, code, chain, replay, listing_state
+        )
+    return AnchorMenu(
+        source=SOURCE_FORWARD,
+        anchor_ms=observed_ms,
+        match_id=match_id,
+        fixture_id=fixture_id,
+        kickoff_ms=int(kickoff.timestamp() * 1000) if kickoff else None,
+        business_date=business_date,
+        markets=markets,
+        skipped=skipped,
+        parlay_formulas=parlay_formulas,
     )
 
 

@@ -201,7 +201,7 @@ def _count_far(duck_con: DuckCon, base: str, params: Sequence[object]) -> int:
     """同一筛选下被隔离的远期行数（``base`` 与取价语句同文，只差远期谓词的正反）。"""
     row = duck_con.execute(
         "SELECT count(*) FROM odds_change_event"  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
-        f" WHERE {base} AND {far_rows.FAR_EVENT_SQL}",
+        + f" WHERE {base} AND {far_rows.FAR_EVENT_SQL}",
         list(params),
     ).fetchone()
     return int(row[0]) if row is not None else 0

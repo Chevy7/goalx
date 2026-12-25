@@ -354,7 +354,7 @@ def srct_alias_rows_for_teams(
     marks = ",".join("?" for _ in wanted)
     return conn.execute(
         "SELECT id, team_id, alias FROM team_aliases"  # noqa: S608 marks=定长占位，值全参数绑定
-        f" WHERE source = 'srct' AND team_id IN ({marks}) ORDER BY team_id, id",
+        + f" WHERE source = 'srct' AND team_id IN ({marks}) ORDER BY team_id, id",
         wanted,
     ).fetchall()
 

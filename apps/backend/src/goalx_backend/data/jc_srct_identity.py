@@ -302,22 +302,22 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         "韩足总": _family(
             FAMILY_VARIANT,
             "韩国足协杯（K 联赛球队的足协杯赛）的两个译名；v8 普查 46 链"
-            "（全北现代/蔚山现代/浦项制铁等 K 联赛球队的周中杯赛），比分全部相符",
+            + "（全北现代/蔚山现代/浦项制铁等 K 联赛球队的周中杯赛），比分全部相符",
         ),
     },
     "亚冠乙": {
         "亚冠联2": _family(
             FAMILY_VARIANT,
             "亚足联冠军联赛二级联赛（AFC Champions League Two）；亚足联比赛中心"
-            "实证 2025-11-26 杜尚别独立 0–4 利雅得胜利（D 组）同一对阵"
-            "（研究 external-reality-check）；v8 普查 21 链",
+            + "实证 2025-11-26 杜尚别独立 0–4 利雅得胜利（D 组）同一对阵"
+            + "（研究 external-reality-check）；v8 普查 21 链",
         ),
     },
     "女亚洲杯": {
         "女亚杯": _family(
             FAMILY_VARIANT,
             "亚足联女子亚洲杯（AFC Women's Asian Cup）；v8 普查 13 链，"
-            "参赛为各国女足国家队",
+            + "参赛为各国女足国家队",
         ),
     },
     "女东亚锦": {
@@ -336,15 +336,15 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         "墨西联春附": _family(
             FAMILY_VARIANT,
             "墨西哥甲秋季联赛（Apertura）季后赛——JC 词表已把「墨西联附/秋/春」"
-            "归墨超，本对是带半季前缀的同一季后赛；v8 普查 3 链（2020-11 季后赛）",
+            + "归墨超，本对是带半季前缀的同一季后赛；v8 普查 3 链（2020-11 季后赛）",
         ),
     },
     "荷乙": {
         label: _family(
             FAMILY_VARIANT,
             "荷兰乙级联赛（Eerste Divisie）升级附加赛的第 N 期——JC 词表已登记"
-            "「荷乙附」，带期号的是同一附加赛；v8 普查 附1 3 链、附4 2 链"
-            "（均在赛季末五月）",
+            + "「荷乙附」，带期号的是同一附加赛；v8 普查 附1 3 链、附4 2 链"
+            + "（均在赛季末五月）",
         )
         for label in ("荷乙附1", "荷乙附4")
     },
@@ -353,9 +353,9 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_STAGE,
             "英格兰足球联赛冠军联赛附加赛（EFL Championship play-offs，决赛在"
-            "温布利中立场）；源T 标签逐年漂移「英冠附/英冠升」是同一附加赛；"
-            "EFL 官方历年决赛记录 + 研究 1007206（2021 升级附加赛决赛 "
-            "布伦特福德 2–0 斯旺西）实证；v8 普查 附 18 链、升 26 链",
+            + "温布利中立场）；源T 标签逐年漂移「英冠附/英冠升」是同一附加赛；"
+            + "EFL 官方历年决赛记录 + 研究 1007206（2021 升级附加赛决赛 "
+            + "布伦特福德 2–0 斯旺西）实证；v8 普查 附 18 链、升 26 链",
         )
         for label in ("英冠附", "英冠升")
     },
@@ -363,21 +363,21 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         "英甲升": _family(
             FAMILY_STAGE,
             "英格兰甲级联赛附加赛（EFL League One play-offs）；JC 词表已登记"
-            "「英甲附」；v8 普查 6 链（2020/2021 赛季末）",
+            + "「英甲附」；v8 普查 6 链（2020/2021 赛季末）",
         ),
     },
     "日乙": {
         "日职乙升": _family(
             FAMILY_STAGE,
             "日本 J2 联赛升级附加赛（J2 自身的淘汰阶段）；v8 普查 4 链"
-            "（2022/2024/2025 赛季末）",
+            + "（2022/2024/2025 赛季末）",
         ),
     },
     "芬超": {
         label: _family(
             FAMILY_STAGE,
             "芬兰超级联赛（Veikkausliiga）常规赛后的争冠组/保级组附加轮，"
-            "属同一赛事的分组阶段；v8 普查 冠 31 链、降 2 链（2025 年 9 月起）",
+            + "属同一赛事的分组阶段；v8 普查 冠 31 链、降 2 链（2025 年 9 月起）",
         )
         for label in ("芬超冠", "芬超降")
     },
@@ -385,17 +385,17 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         "日职联附": _family(
             FAMILY_STAGE,
             "源T 归在 J1 名下的附加赛（2016 年 J1 锦标赛、年末 J1 参入附加赛）；"
-            "v8 普查 3 链（2016-11/12 川崎前锋/鹿岛鹿角/浦和红钻）",
+            + "v8 普查 3 链（2016-11/12 川崎前锋/鹿岛鹿角/浦和红钻）",
         ),
         "日职联东": _family(
             FAMILY_STAGE,
             "J1 联赛 2026–27 赛季起的东西两分区赛（東/西），属同一赛事的分组阶段；"
-            "v8 普查 3 链（2026-05-23，柏太阳神/千叶市原 在東）",
+            + "v8 普查 3 链（2026-05-23，柏太阳神/千叶市原 在東）",
         ),
         "日职联西": _family(
             FAMILY_STAGE,
             "J1 联赛 2026–27 赛季起的东西两分区赛（東/西），属同一赛事的分组阶段；"
-            "v8 普查 3 链（2026-05-23，京都不死鸟/长崎航海 在西）",
+            + "v8 普查 3 链（2026-05-23，京都不死鸟/长崎航海 在西）",
         ),
     },
     "澳超": {
@@ -408,7 +408,7 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_STAGE,
             "2020 赛季美职联复赛分组赛（七月，A–F 六个小组，小组赛计入常规赛），"
-            "同一赛事的分组阶段；v8 普查 16 链（2020-07-17 至 07-24）",
+            + "同一赛事的分组阶段；v8 普查 16 链（2020-07-17 至 07-24）",
         )
         for label in ("美职业A", "美职业B", "美职业C", "美职业D", "美职业E", "美职业F")
     },
@@ -417,8 +417,8 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_PLAYOFF,
             "德国甲乙级联赛间的升降级附加赛（Relegation：德甲第 16 对德乙第 3）；"
-            "参赛 2021 科隆—基尔、2022/2023 汉堡—柏林赫塔/斯图加特、2016 "
-            "法兰克福—纽伦堡（标签 德乙附）；v8 普查 升 18 链、附 2 链",
+            + "参赛 2021 科隆—基尔、2022/2023 汉堡—柏林赫塔/斯图加特、2016 "
+            + "法兰克福—纽伦堡（标签 德乙附）；v8 普查 升 18 链、附 2 链",
         )
         for label in ("德乙升", "德乙附")
     },
@@ -426,8 +426,8 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_PLAYOFF,
             "法国甲乙级联赛间的升降级附加赛（法甲倒数位对法乙附加赛胜者）；"
-            "参赛 2021 图卢兹—南特、2022 欧塞尔—圣埃蒂安、2024 圣埃蒂安—梅斯"
-            "（标签 法乙附）；v8 普查 升 13 链、附 7 链",
+            + "参赛 2021 图卢兹—南特、2022 欧塞尔—圣埃蒂安、2024 圣埃蒂安—梅斯"
+            + "（标签 法乙附）；v8 普查 升 13 链、附 7 链",
         )
         for label in ("法乙升", "法乙附")
     },
@@ -435,8 +435,8 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_PLAYOFF,
             "葡萄牙超级联赛与甲级联赛间的升降级附加赛；参赛 2023 阿马多拉—"
-            "马里迪莫（标签 葡甲附）、2024 波尔蒂芒尼斯—阿维斯SAD、2025 "
-            "阿维斯SAD—维兹拉；v8 普查 升 6 链、附 2 链",
+            + "马里迪莫（标签 葡甲附）、2024 波尔蒂芒尼斯—阿维斯SAD、2025 "
+            + "阿维斯SAD—维兹拉；v8 普查 升 6 链、附 2 链",
         )
         for label in ("葡甲升", "葡甲附")
     },
@@ -444,7 +444,7 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_PLAYOFF,
             "瑞典超级联赛与超级甲级联赛（Superettan）间的升降级附加赛；"
-            "v8 普查 升 5 链、附 8 链（赛季末 11–12 月）",
+            + "v8 普查 升 5 链、附 8 链（赛季末 11–12 月）",
         )
         for label in ("瑞典甲升", "瑞典甲附")
     },
@@ -452,9 +452,9 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_PLAYOFF,
             "苏格兰超级联赛与冠军联赛间的升降级附加赛（决赛两回合）；源T 逐年"
-            "登记成「苏冠附」或直接用下级联赛名「苏冠」；参赛 2016 福尔柯克—"
-            "基尔马诺克、2017 邓迪联—汉密尔顿、2018 利文斯顿—帕尔蒂克；"
-            "v8 普查 苏冠 2 链、苏冠附 4 链",
+            + "登记成「苏冠附」或直接用下级联赛名「苏冠」；参赛 2016 福尔柯克—"
+            + "基尔马诺克、2017 邓迪联—汉密尔顿、2018 利文斯顿—帕尔蒂克；"
+            + "v8 普查 苏冠 2 链、苏冠附 4 链",
         )
         for label in ("苏冠", "苏冠附")
     },
@@ -462,32 +462,32 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         "挪甲": _family(
             FAMILY_PLAYOFF,
             "挪威超级联赛与甲级联赛间的升降级附加赛，源T 这几年直接用下级联赛名"
-            "登记；参赛 2017 松达尔—兰赫姆、2019 斯达—利勒斯特罗姆；v8 普查 4 链",
+            + "登记；参赛 2017 松达尔—兰赫姆、2019 斯达—利勒斯特罗姆；v8 普查 4 链",
         ),
         "挪甲附": _family(
             FAMILY_PLAYOFF,
             "挪威超级联赛与甲级联赛间的升降级附加赛（附=下级联赛的附加赛）；"
-            "v8 普查 8 链（赛季末 11–12 月）",
+            + "v8 普查 8 链（赛季末 11–12 月）",
         ),
         "挪超保": _family(
             FAMILY_PLAYOFF,
             "挪威超级联赛保级附加赛（上级联赛倒数位对甲级联赛附加赛胜者）；"
-            "参赛 2025 布莱尼—奥勒松；v8 普查 2 链",
+            + "参赛 2025 布莱尼—奥勒松；v8 普查 2 链",
         ),
     },
     "俄超": {
         "俄超附": _family(
             FAMILY_PLAYOFF,
             "俄罗斯超级联赛升降级附加赛，源T 归在上级联赛名下的附加阶段；"
-            "参赛 2016 库班—托木斯克、2017 叶尼塞—图拉兵工厂；v8 普查 4 链",
+            + "参赛 2016 库班—托木斯克、2017 叶尼塞—图拉兵工厂；v8 普查 4 链",
         ),
     },
     "法乙": {
         label: _family(
             FAMILY_PLAYOFF,
             "法国乙级联赛与全国联赛（Championnat National）间的升降级附加赛；"
-            "参赛 2018 格勒诺布尔—布尔格、2019 勒芒—阿雅克肖GFCO（标签 法丙升）、"
-            "2022 维利法兰—奎维利鲁昂（标签 法丙附）；v8 普查 升 6 链、附 2 链",
+            + "参赛 2018 格勒诺布尔—布尔格、2019 勒芒—阿雅克肖GFCO（标签 法丙升）、"
+            + "2022 维利法兰—奎维利鲁昂（标签 法丙附）；v8 普查 升 6 链、附 2 链",
         )
         for label in ("法丙升", "法丙附")
     },
@@ -495,8 +495,8 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         label: _family(
             FAMILY_PLAYOFF,
             "K 联赛 1 与 K 联赛 2 间的升降级附加赛（JC 词表已登记「韩K联冠/降」）；"
-            "参赛 2024 大邱FC—忠南牙山、2025 水原三星—济州SK；"
-            "v8 普查 升 4 链、附 3 链",
+            + "参赛 2024 大邱FC—忠南牙山、2025 水原三星—济州SK；"
+            + "v8 普查 升 4 链、附 3 链",
         )
         for label in ("韩K联升", "韩K联附")
     },
@@ -504,8 +504,8 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         "智利乙附": _family(
             FAMILY_PLAYOFF,
             "智利乙级联赛（Primera B）升级附加赛决赛（升入甲级）——竞彩标签点名"
-            "甲级联赛的附加赛；参赛 2017 拉卡莱拉联合—圣地亚哥漫步者（两回合）；"
-            "v8 普查 2 链",
+            + "甲级联赛的附加赛；参赛 2017 拉卡莱拉联合—圣地亚哥漫步者（两回合）；"
+            + "v8 普查 2 链",
         ),
     },
     # —— 预选赛/附加赛阶段（源T 归在正赛标签下） ——
@@ -513,26 +513,48 @@ JC_LEAGUE_FAMILIES: dict[str, dict[str, LeagueFamily]] = {
         "欧洲杯": _family(
             FAMILY_QUALIFIER,
             "欧洲足球锦标赛（UEFA European Championship）的预选赛阶段——源T 把"
-            "预选赛与正赛登记在同一标签「欧洲杯」下；v8 普查 328 链（含研究实证 "
-            "1021301 比利时—瑞典：半场中止按 1–1 计、竞彩判无效）",
+            + "预选赛与正赛登记在同一标签「欧洲杯」下；v8 普查 328 链（含研究实证 "
+            + "1021301 比利时—瑞典：半场中止按 1–1 计、竞彩判无效）",
         ),
     },
     "亚预赛": {
         "亚洲杯": _family(
             FAMILY_QUALIFIER,
             "亚足联亚洲杯（AFC Asian Cup）的预选赛阶段，源T 归在正赛标签下；"
-            "v8 普查 11 链",
+            + "v8 普查 11 链",
         ),
     },
     "世预赛": {
         "世界杯附": _family(
             FAMILY_QUALIFIER,
             "世界杯预选赛的附加赛阶段（洲际/跨洲附加赛）；参赛 2017 "
-            "洪都拉斯—澳大利亚、新西兰—秘鲁，2022 澳大利亚—秘鲁、"
-            "哥斯达黎加—新西兰，2026 三月；v8 普查 10 链",
+            + "洪都拉斯—澳大利亚、新西兰—秘鲁，2022 澳大利亚—秘鲁、"
+            + "哥斯达黎加—新西兰，2026 三月；v8 普查 10 链",
         ),
     },
 }
+
+
+def strict_flag(
+    tier: str | None,
+    score_check: str | None,
+    *,
+    league_free: bool = False,
+    alias_matched: bool = False,
+    reversed_neutral: bool = False,
+    family_probe: bool = False,
+    league_family_ok: bool = False,
+) -> int:
+    """研究目录 strict 资格判定（公开读口供 dispositions 只读重放）。"""
+    return _strict_flag(
+        tier,
+        score_check,
+        league_free=league_free,
+        alias_matched=alias_matched,
+        reversed_neutral=reversed_neutral,
+        family_probe=family_probe,
+        league_family_ok=league_family_ok,
+    )
 
 
 def league_family(league_jc: str, league_srct: str) -> LeagueFamily | None:
@@ -2260,9 +2282,7 @@ _CATALOG_SQL: dict[bool, str] = {
 def _catalog_has_stage(duck_con: DuckCon) -> bool:
     """day_catalog 有没有 ``stage`` 列（只看列名，不读行）。"""
     description = duck_con.execute("SELECT * FROM day_catalog LIMIT 0").description
-    return description is not None and any(
-        column[0] == "stage" for column in description
-    )
+    return any(column[0] == "stage" for column in description)
 
 
 def load_catalog_universe(

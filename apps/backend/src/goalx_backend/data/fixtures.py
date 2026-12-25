@@ -640,8 +640,9 @@ def quote_confirmation(
 ) -> sqlite3.Row | None:
     """某次观测对某场的确认关联（同场多编号取最晚业务日的）；无=None。"""
     return conn.execute(
-        _CONFIRMATION_SELECT + " WHERE c.observation_id = ? AND c.fixture_id = ?"
-        " ORDER BY c.business_date DESC, c.id DESC LIMIT 1",
+        _CONFIRMATION_SELECT
+        + " WHERE c.observation_id = ? AND c.fixture_id = ?"
+        + " ORDER BY c.business_date DESC, c.id DESC LIMIT 1",
         (observation_id, fixture_id),
     ).fetchone()
 
@@ -651,8 +652,9 @@ def latest_confirmation_asof(
 ) -> sqlite3.Row | None:
     """as_of 前最近一条对该场留有确认关联的观测（不读原文）；无=None。"""
     return conn.execute(
-        _CONFIRMATION_SELECT + " WHERE c.fixture_id = ? AND q.observed_at <= ?"
-        " ORDER BY q.observed_at DESC, c.observation_id DESC LIMIT 1",
+        _CONFIRMATION_SELECT
+        + " WHERE c.fixture_id = ? AND q.observed_at <= ?"
+        + " ORDER BY q.observed_at DESC, c.observation_id DESC LIMIT 1",
         (fixture_id, as_of),
     ).fetchone()
 

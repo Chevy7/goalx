@@ -628,3 +628,60 @@ def _apply_and_read(settings: Settings, fixture_id: int) -> dict[str, Any]:
         return dict(_row(face, fixture_id))
     finally:
         face.close()
+
+
+def test_upsert_draw_result_preserves_evidence_on_metadata_only_update(
+    tmp_path: Path,
+) -> None:
+    """仅更新元数据/重导同事实比分时保留 publish_evidence；改比分才清空。"""
+    settings = Settings(db_path=tmp_path / "face.db", corpus_root=tmp_path / "corpus")
+    face = connect(settings.db_path)
+    migrate(face)
+    fixture_id = _seed_fixture(face, with_result=True)
+    face.commit()
+    _seed_corpus(tmp_path / "corpus")
+    face.close()
+    tasks.draw_results_publish_time_audit(apply=True, settings=settings)
+
+    face = connect(settings.db_path)
+    before = dict(_row(face, fixture_id))
+    assert before["publish_evidence"] is not None
+    # 事实不变、仅 source / published_at 变动：保留 publish_evidence 与精度
+    rs_store.upsert_draw_result(
+        face,
+        DrawResultInput(
+            fixture_id=fixture_id,
+            home_goals=before["home_goals"],
+            away_goals=before["away_goals"],
+            half_home_goals=before["half_home_goals"],
+            half_away_goals=before["half_away_goals"],
+            void=bool(before["void"]),
+            source="manual",
+            published_at="2026-09-27T14:00:00+00:00",
+            correction_reason="metadata refresh",
+        ),
+    )
+    face.commit()
+    after_meta = dict(_row(face, fixture_id))
+    assert after_meta["publish_evidence"] == before["publish_evidence"]
+    assert after_meta["published_precision"] == before["published_precision"]
+
+    # 实际比分更正：publish_evidence 必须清空
+    rs_store.upsert_draw_result(
+        face,
+        DrawResultInput(
+            fixture_id=fixture_id,
+            home_goals=before["home_goals"] + 1,
+            away_goals=before["away_goals"],
+            half_home_goals=before["half_home_goals"],
+            half_away_goals=before["half_away_goals"],
+            void=bool(before["void"]),
+            source="manual",
+            published_at="2026-09-27T15:00:00+00:00",
+            correction_reason="score fix",
+        ),
+    )
+    face.commit()
+    after_fix = dict(_row(face, fixture_id))
+    assert after_fix["publish_evidence"] is None
+    face.close()

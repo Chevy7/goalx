@@ -35,7 +35,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
 from goalx_backend.markets import GOALS_MARKETS, JC_POOL_MARKETS, NON_HAD_POOL_MARKETS
 from goalx_backend.models import Tier
@@ -316,13 +316,16 @@ def parse_parlay_formulas(payload: dict[str, Any]) -> dict[str, frozenset[str]] 
     if not isinstance(raw, dict):
         return None
     out: dict[str, frozenset[str]] = {}
-    for code, entries in raw.items():
+    for code, raw_entries in cast("dict[object, object]", raw).items():
+        if not isinstance(raw_entries, list):
+            continue
         formulas = {
-            str(entry.get("formula"))
-            for entry in entries or []
+            str(entry_map.get("formula"))
+            for entry in cast("list[object]", raw_entries)
             if isinstance(entry, dict)
-            and entry.get("fValue") in (1, "1")
-            and entry.get("formula")
+            and (entry_map := cast("dict[str, object]", entry)).get("fValue")
+            in (1, "1")
+            and entry_map.get("formula")
         }
         if formulas:
             out[str(code).lower()] = frozenset(formulas)

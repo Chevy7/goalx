@@ -694,7 +694,9 @@ EXPLAINED_CLASSIFICATIONS = frozenset(
 
 def _batch_summary(day: str, report: Mapping[str, Any]) -> dict[str, Any]:
     """一批的汇总档：计数 + 分类 + 读失败（不含逐条重放——那些平铺进总表）。"""
-    classification = Counter(report["classification"])
+    classification: Counter[str] = Counter(
+        cast("dict[str, int]", report["classification"])
+    )
     return {
         "business_date": day,
         "total": int(report["total"]),

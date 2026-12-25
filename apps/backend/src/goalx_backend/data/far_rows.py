@@ -25,7 +25,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -110,7 +110,7 @@ _ledger: ContextVar[IsolationLedger | None] = ContextVar(
 
 
 @contextmanager
-def isolation_ledger() -> Iterator[IsolationLedger]:
+def isolation_ledger() -> Generator[IsolationLedger]:
     """
     接住这段读取里各读口的隔离记账（报告面用）。
 
@@ -136,7 +136,7 @@ def note_isolated(sid: str | None, rows: int, *, where: str) -> None:
         ledger.note(sid, rows)
     logger.warning(
         "读侧隔离远期行 isolated_far：where={} sid={} rows={}"
-        "（published_at 早于开球 {} 天以上）",
+        + "（published_at 早于开球 {} 天以上）",
         where,
         sid,
         rows,

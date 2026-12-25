@@ -362,9 +362,7 @@ _LOAD_UNIVERSE_SQL: dict[bool, str] = {
 def _universe_has_league(con: DuckCon) -> bool:
     """fixture_universe 有没有 ``league`` 列（只看列名，不读行）。"""
     description = con.execute("SELECT * FROM fixture_universe LIMIT 0").description
-    return description is not None and any(
-        column[0] == "league" for column in description
-    )
+    return any(column[0] == "league" for column in description)
 
 
 def load_universe(con: DuckCon) -> Iterator[UniverseRow]:
@@ -855,9 +853,10 @@ def _facts_carried(prior: object, facts: list[str] | None) -> bool:
     """
     if facts is None or not isinstance(prior, list):
         return False
-    if prior == facts:
+    prior_items = cast("list[object]", prior)
+    if prior_items == facts:
         return True
-    return len(prior) == _LEGACY_FACTS and prior == facts[:_LEGACY_FACTS]
+    return len(prior_items) == _LEGACY_FACTS and prior_items == facts[:_LEGACY_FACTS]
 
 
 def _confirmation(
@@ -1466,7 +1465,7 @@ def link_version_ends(
         int(row[0])
         for row in conn.execute(
             "SELECT DISTINCT fixture_id FROM source_match_link_events"  # noqa: S608 子句=本函数内拼装的常量，值全参数绑定
-            f" WHERE {' AND '.join(clauses)} ORDER BY fixture_id",
+            + f" WHERE {' AND '.join(clauses)} ORDER BY fixture_id",
             params,
         )
     ]
