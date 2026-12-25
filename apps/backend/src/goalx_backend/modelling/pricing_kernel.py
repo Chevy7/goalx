@@ -1,0 +1,881 @@
+"""
+场域无关市场隐含定价核（Ticket 15 / Rule R4）。
+
+纯领域数学模块：零 SQL、零网络。遵守 ADR-0006 与 Rule R4：
+- 严禁在概率空间对两个独立泊松网格做线性混合；
+- 所有残差/事件微调一律在对数强度参数空间 ``(s, τ, ρ)`` 完成，再生成单一
+  边际闭合的 canonical ``ScoreMatrix``；
+- 尖锐书商优先级：1X2 ``cid177 → cid545 → cid474``，AH/OU ``cid47 → cid3 → cid31``；
+  软书商（如 Bet365 ``cid8``）绝不冒充尖锐锚；
+- 逐书先去水（1X2 用 Shin、AH/OU/HT 用 Power），再在对数几率/对数概率空间
+  按尖锐度权重与价龄衰减聚合（零 Jensen 偏差）。
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Literal
+
+import numpy as np
+from scipy.optimize import minimize, minimize_scalar
+
+from goalx_backend.modelling.hhad_arms import SkellamHhadArtifact, skellam_three_way
+from goalx_backend.modelling.score_matrix import HALF_SPLIT, MATRIX_SIZE, ScoreMatrix
+from goalx_backend.odds_math import power_implied, shin_implied
+
+AnchorTier = Literal[
+    "pinnacle", "crown_fallback", "sbobet_fallback", "soft_only", "none"
+]
+HalfTimeSource = Literal["market", "prior"]
+
+#: 1X2 尖锐书商优先级与权重（欧赔空间）
+SHARP_1X2_WEIGHTS: dict[str, tuple[AnchorTier, float]] = {
+    "177": ("pinnacle", 1.0),
+    "srct:1x2:177": ("pinnacle", 1.0),
+    "pinnacle": ("pinnacle", 1.0),
+    "545": ("crown_fallback", 0.70),
+    "srct:1x2:545": ("crown_fallback", 0.70),
+    "crown": ("crown_fallback", 0.70),
+    "474": ("sbobet_fallback", 0.65),
+    "srct:1x2:474": ("sbobet_fallback", 0.65),
+    "sbobet": ("sbobet_fallback", 0.65),
+}
+
+#: AH / OU 尖锐书商优先级与权重（亚盘/大小球空间）
+SHARP_AH_OU_WEIGHTS: dict[str, tuple[AnchorTier, float]] = {
+    "47": ("pinnacle", 1.0),
+    "srct:ah:47": ("pinnacle", 1.0),
+    "srct:ou:47": ("pinnacle", 1.0),
+    "pinnacle": ("pinnacle", 1.0),
+    "3": ("crown_fallback", 0.70),
+    "srct:ah:3": ("crown_fallback", 0.70),
+    "srct:ou:3": ("crown_fallback", 0.70),
+    "crown": ("crown_fallback", 0.70),
+    "31": ("sbobet_fallback", 0.65),
+    "srct:ah:31": ("sbobet_fallback", 0.65),
+    "srct:ou:31": ("sbobet_fallback", 0.65),
+    "sbobet": ("sbobet_fallback", 0.65),
+}
+
+#: 软书商标识集合（严禁晋升为尖锐锚）
+SOFT_BOOKMAKER_IDS: frozenset[str] = frozenset(
+    {"8", "srct:ah:8", "srct:ou:8", "srct:1x2:8", "bet365"}
+)
+
+_TIER_RANK: dict[AnchorTier, int] = {
+    "pinnacle": 4,
+    "crown_fallback": 3,
+    "sbobet_fallback": 2,
+    "soft_only": 1,
+    "none": 0,
+}
+_TIER_SIGMA_BASE: dict[AnchorTier, float] = {
+    "pinnacle": 0.008,
+    "crown_fallback": 0.015,
+    "sbobet_fallback": 0.020,
+    "soft_only": 0.045,
+    "none": 0.120,
+}
+
+#: 强正则化残差硬帽（单位：进球预期差 s / 总进球预期 τ）
+MAX_DELTA_S = 0.25
+MAX_DELTA_TAU = 0.30
+ALPHA_HT_BOUNDS: tuple[float, float] = (0.35, 0.55)
+DEFAULT_K_CONSERVATIVE = 1.5
+
+_MIN_LAMBDA = 0.05
+_MAX_RHO_ABS = 0.25
+_AGE_DECAY_MINUTES = 180.0
+_EPS = 1e-12
+_QUARTER_LINE_TOL = 1e-6
+
+
+@dataclass(frozen=True)
+class Book1X2Quote:
+    """单书商 1X2 十进制赔率快照。"""
+
+    bookmaker_id: str
+    home_odds: float
+    draw_odds: float
+    away_odds: float
+    observed_at: datetime
+
+
+@dataclass(frozen=True)
+class BookLineQuote:
+    """
+    单书商二项盘线十进制赔率快照（AH / OU / HT-AH / HT-OU 共用）。
+
+    - AH 符号律（与 GoalX/竞彩一致）：``line = -1.0`` 表示主队让 1 球，
+      ``side_a_odds = home``，``side_b_odds = away``；
+    - OU 语义：``side_a_odds = over``，``side_b_odds = under``。
+    """
+
+    bookmaker_id: str
+    line: float
+    side_a_odds: float
+    side_b_odds: float
+    observed_at: datetime
+
+
+@dataclass(frozen=True)
+class FundamentalResidualInput:
+    """
+    有界对数强度残差输入（默认全 0；事件冲击默认关闭）。
+
+    缺失基本面的次级联赛直接传默认值，定价核仍完整输出。
+    """
+
+    delta_s: float = 0.0
+    delta_tau: float = 0.0
+    event_delta_s: float = 0.0
+    event_delta_tau: float = 0.0
+    event_impact_enabled: bool = False
+    source: str = "none"
+
+
+@dataclass(frozen=True)
+class MarketQuotesBundle:
+    """单场截至决策锚的原始多市场报价包。"""
+
+    fixture_key: str
+    decision_clock: datetime
+    salestop_utc: datetime | None = None
+    quotes_1x2: tuple[Book1X2Quote, ...] = ()
+    quotes_ah: tuple[BookLineQuote, ...] = ()
+    quotes_ou: tuple[BookLineQuote, ...] = ()
+    quotes_ht_ah: tuple[BookLineQuote, ...] = ()
+    quotes_ht_ou: tuple[BookLineQuote, ...] = ()
+    prior_alpha_ht: float = HALF_SPLIT
+
+
+@dataclass(frozen=True)
+class PricingKernelResult:
+    """市场隐含定价核输出（边际闭合 canonical ScoreMatrix + 不确定度）。"""
+
+    fixture_key: str
+    effective_cutoff: datetime
+    s: float
+    tau: float
+    rho: float
+    alpha_ht: float
+    ht_source: HalfTimeSource
+    lam_home: float
+    lam_away: float
+    sigma_p: float
+    anchor_tier: AnchorTier
+    anchor_1x2_tier: AnchorTier
+    anchor_ah_ou_tier: AnchorTier
+    market_dims: tuple[str, ...]
+    fit_rmse: float
+    cross_book_dispersion: float
+    max_quote_age_minutes: float
+    applied_delta_s: float
+    applied_delta_tau: float
+    filtered_future_quotes: int
+    matrix: ScoreMatrix
+    consensus_1x2: dict[str, float] | None = None
+
+    def hafu(self) -> dict[str, float]:
+        """按定价核反解（或先验回退）的 ``alpha_ht`` 生成半全场九格视图。"""
+        return self.matrix.hafu(half_split=self.alpha_ht)
+
+
+@dataclass(frozen=True)
+class HhadComparison:
+    """定价核 ScoreMatrix 与 Skellam 整数让球线并列校准结果（无概率线性混合）。"""
+
+    goal_line: float
+    matrix_probs: dict[str, float]
+    skellam_probs: dict[str, float]
+    artifact_probs: dict[str, float] | None
+    max_abs_diff: float
+
+
+def _require_aware_utc(dt: datetime, label: str) -> datetime:
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError(f"{label} 必须为带时区时间戳，收到 naive datetime: {dt}")
+    return dt.astimezone(UTC)
+
+
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, value))
+
+
+def _is_valid_odds(value: float) -> bool:
+    return math.isfinite(value) and value > 1.0
+
+
+def _logit(p: float) -> float:
+    clipped = _clamp(p, 1e-9, 1.0 - 1e-9)
+    return math.log(clipped / (1.0 - clipped))
+
+
+def _sigmoid(x: float) -> float:
+    if x >= 0.0:
+        z = math.exp(-x)
+        return 1.0 / (1.0 + z)
+    z = math.exp(x)
+    return z / (1.0 + z)
+
+
+def _classify_bookmaker(
+    raw_id: str,
+    table: dict[str, tuple[AnchorTier, float]],
+    *,
+    allow_soft_fallback: bool,
+) -> tuple[AnchorTier, float] | None:
+    key = raw_id.strip().lower()
+    if key in table:
+        return table[key]
+    if key in SOFT_BOOKMAKER_IDS:
+        return ("soft_only", 0.35) if allow_soft_fallback else None
+    if allow_soft_fallback:
+        return ("soft_only", 0.35)
+    return None
+
+
+def _best_tier(tiers: Sequence[AnchorTier]) -> AnchorTier:
+    if not tiers:
+        return "none"
+    return max(tiers, key=lambda t: _TIER_RANK[t])
+
+
+def _age_weight(age_minutes: float, sharpness_weight: float) -> float:
+    return sharpness_weight * math.exp(-max(0.0, age_minutes) / _AGE_DECAY_MINUTES)
+
+
+def _dc_rho_bounds(lam_h: float, lam_a: float) -> tuple[float, float]:
+    """确保 Dixon-Coles 0/1 四格严格非负且恒含 ``0.0`` 的乘法收缩 ρ 可行域。"""
+    lo = max(
+        -_MAX_RHO_ABS,
+        -0.99 / max(lam_h, _MIN_DENOM),
+        -0.99 / max(lam_a, _MIN_DENOM),
+    )
+    hi = min(_MAX_RHO_ABS, 0.99 / max(lam_h * lam_a, _MIN_DENOM))
+    if lo >= hi:
+        return 0.0, 0.0
+    return lo, hi
+
+
+_MIN_DENOM = 1e-9
+
+
+def _split_asian_line(line: float) -> tuple[float, float]:
+    """将四分之一盘线拆成两个半注整数/半球线（整数与半球线原样返回）。"""
+    quarters = line * 4.0
+    if abs(quarters - round(quarters)) < _QUARTER_LINE_TOL and round(quarters) % 2 != 0:
+        return line - 0.25, line + 0.25
+    return line, line
+
+
+def _ah_fair_home_prob(matrix: ScoreMatrix, line: float) -> float:
+    """
+    亚盘主队去水公平概率（精确处理整数/半球/四分之一盘）。
+
+    ``p_fair = E[win] / (1 - E[push])``，天然满足 ``p_home + p_away == 1``。
+    """
+    l1, l2 = _split_asian_line(line)
+    win = 0.0
+    push = 0.0
+    size = len(matrix.grid)
+    for h in range(size):
+        for a in range(size):
+            cell = matrix.grid[h][a]
+            diff = h - a
+            for sub in (l1, l2):
+                margin = diff + sub
+                if margin > _QUARTER_LINE_TOL:
+                    win += 0.5 * cell
+                elif abs(margin) <= _QUARTER_LINE_TOL:
+                    push += 0.5 * cell
+    denom = 1.0 - push
+    return 0.5 if denom <= _MIN_DENOM else win / denom
+
+
+def _ou_fair_over_prob(matrix: ScoreMatrix, line: float) -> float:
+    """大小球大球去水公平概率（精确处理整数/半球/四分之一盘）。"""
+    l1, l2 = _split_asian_line(line)
+    over = 0.0
+    push = 0.0
+    size = len(matrix.grid)
+    for h in range(size):
+        for a in range(size):
+            cell = matrix.grid[h][a]
+            total = h + a
+            for sub in (l1, l2):
+                margin = total - sub
+                if margin > _QUARTER_LINE_TOL:
+                    over += 0.5 * cell
+                elif abs(margin) <= _QUARTER_LINE_TOL:
+                    push += 0.5 * cell
+    denom = 1.0 - push
+    return 0.5 if denom <= _MIN_DENOM else over / denom
+
+
+@dataclass(frozen=True)
+class _Consensus1X2:
+    probs: tuple[float, float, float]
+    tier: AnchorTier
+    dispersion: float
+    max_age_minutes: float
+    total_weight: float
+    filtered_future: int
+
+
+@dataclass(frozen=True)
+class _ConsensusLine:
+    line: float
+    prob_a: float
+    tier: AnchorTier
+    dispersion: float
+    max_age_minutes: float
+    total_weight: float
+
+
+def _build_1x2_consensus(
+    quotes: Sequence[Book1X2Quote],
+    cutoff: datetime,
+    *,
+    allow_soft_fallback: bool,
+) -> _Consensus1X2 | None:
+    filtered_future = 0
+    latest_by_book: dict[
+        str, tuple[datetime, AnchorTier, float, tuple[float, float, float]]
+    ] = {}
+    for q in quotes:
+        obs = _require_aware_utc(q.observed_at, "Book1X2Quote.observed_at")
+        if obs > cutoff:
+            filtered_future += 1
+            continue
+        if not (
+            _is_valid_odds(q.home_odds)
+            and _is_valid_odds(q.draw_odds)
+            and _is_valid_odds(q.away_odds)
+        ):
+            continue
+        classified = _classify_bookmaker(
+            q.bookmaker_id, SHARP_1X2_WEIGHTS, allow_soft_fallback=allow_soft_fallback
+        )
+        if classified is None:
+            continue
+        tier, base_w = classified
+        book_key = q.bookmaker_id.strip().lower()
+        prev = latest_by_book.get(book_key)
+        if prev is not None and obs <= prev[0]:
+            continue
+        # 逐书 Shin 去水（无 Jensen 偏差）
+        probs_raw = shin_implied((q.home_odds, q.draw_odds, q.away_odds))
+        latest_by_book[book_key] = (
+            obs,
+            tier,
+            base_w,
+            (probs_raw[0], probs_raw[1], probs_raw[2]),
+        )
+
+    all_entries = [
+        (
+            tier,
+            (cutoff - obs).total_seconds() / 60.0,
+            _age_weight((cutoff - obs).total_seconds() / 60.0, base_w),
+            probs,
+        )
+        for obs, tier, base_w, probs in latest_by_book.values()
+    ]
+    sharp_items = [it for it in all_entries if it[0] != "soft_only"]
+    chosen = sharp_items if sharp_items else all_entries
+    if not chosen:
+        return None
+    total_w = sum(item[2] for item in chosen)
+    if total_w <= _EPS:
+        return None
+    # 对数概率空间加权共识
+    log_means = [
+        sum(item[2] * math.log(max(item[3][idx], 1e-12)) for item in chosen) / total_w
+        for idx in range(3)
+    ]
+    max_log = max(log_means)
+    exps = [math.exp(v - max_log) for v in log_means]
+    scale = sum(exps)
+    probs = (exps[0] / scale, exps[1] / scale, exps[2] / scale)
+    dispersion = 0.0
+    if len(chosen) >= 2:  # noqa: PLR2004
+        sq = sum(
+            (item[3][idx] - probs[idx]) ** 2 for item in chosen for idx in range(3)
+        )
+        dispersion = math.sqrt(sq / (len(chosen) * 3))
+    return _Consensus1X2(
+        probs=probs,
+        tier=_best_tier([item[0] for item in chosen]),
+        dispersion=dispersion,
+        max_age_minutes=max(item[1] for item in chosen),
+        total_weight=total_w,
+        filtered_future=filtered_future,
+    )
+
+
+def _aggregate_lines(
+    latest_by_key: dict[tuple[str, float], tuple[datetime, AnchorTier, float, float]],
+    cutoff: datetime,
+) -> list[_ConsensusLine]:
+    # 维度级尖锐优先：只要该维度存在任何尖锐报价，一律剔除全部软书商报价
+    has_sharp = any(tier != "soft_only" for _, tier, _, _ in latest_by_key.values())
+    by_line: dict[float, list[tuple[AnchorTier, float, float, float]]] = {}
+    for (_book, line_key), (obs, tier, base_w, prob_a) in latest_by_key.items():
+        if has_sharp and tier == "soft_only":
+            continue
+        age_min = (cutoff - obs).total_seconds() / 60.0
+        by_line.setdefault(line_key, []).append(
+            (tier, age_min, _age_weight(age_min, base_w), prob_a)
+        )
+    out: list[_ConsensusLine] = []
+    for line_key in sorted(by_line):
+        chosen = by_line[line_key]
+        total_w = sum(it[2] for it in chosen)
+        if total_w <= _EPS:
+            continue
+        # 对数几率空间加权共识
+        mean_logit = sum(it[2] * _logit(it[3]) for it in chosen) / total_w
+        prob_a = _sigmoid(mean_logit)
+        dispersion = (
+            math.sqrt(sum((it[3] - prob_a) ** 2 for it in chosen) / len(chosen))
+            if len(chosen) >= 2  # noqa: PLR2004
+            else 0.0
+        )
+        out.append(
+            _ConsensusLine(
+                line=line_key,
+                prob_a=prob_a,
+                tier=_best_tier([it[0] for it in chosen]),
+                dispersion=dispersion,
+                max_age_minutes=max(it[1] for it in chosen),
+                total_weight=total_w,
+            )
+        )
+    return out
+
+
+def _build_line_consensus(
+    quotes: Sequence[BookLineQuote],
+    cutoff: datetime,
+    *,
+    allow_soft_fallback: bool,
+) -> tuple[list[_ConsensusLine], int]:
+    filtered_future = 0
+    latest_by_key: dict[
+        tuple[str, float], tuple[datetime, AnchorTier, float, float]
+    ] = {}
+    for q in quotes:
+        obs = _require_aware_utc(q.observed_at, "BookLineQuote.observed_at")
+        if obs > cutoff:
+            filtered_future += 1
+            continue
+        if not (
+            math.isfinite(q.line)
+            and _is_valid_odds(q.side_a_odds)
+            and _is_valid_odds(q.side_b_odds)
+        ):
+            continue
+        classified = _classify_bookmaker(
+            q.bookmaker_id, SHARP_AH_OU_WEIGHTS, allow_soft_fallback=allow_soft_fallback
+        )
+        if classified is None:
+            continue
+        tier, base_w = classified
+        line_key = round(q.line, 4)
+        dedup_key = (q.bookmaker_id.strip().lower(), line_key)
+        prev = latest_by_key.get(dedup_key)
+        if prev is not None and obs <= prev[0]:
+            continue
+        prob_a = power_implied((q.side_a_odds, q.side_b_odds))[0]
+        latest_by_key[dedup_key] = (obs, tier, base_w, prob_a)
+    return _aggregate_lines(latest_by_key, cutoff), filtered_future
+
+
+def _initial_params(
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+) -> tuple[float, float, float]:
+    if c_ou:
+        ou_mid = sorted(item.line for item in c_ou)[len(c_ou) // 2]
+        tau0 = _clamp(ou_mid, 1.4, 4.5)
+    else:
+        tau0 = 2.65
+    if c_ah:
+        ah_mid = sorted(item.line for item in c_ah)[len(c_ah) // 2]
+        s0 = _clamp(-ah_mid, -3.5, 3.5)
+    elif c_1x2 is not None:
+        s0 = _clamp((c_1x2.probs[0] - c_1x2.probs[2]) * tau0 * 0.75, -3.0, 3.0)
+    else:
+        s0 = 0.0
+    # 保证初始 λ_h、λ_a 均严格大于 0.15
+    max_s = max(0.0, tau0 - 0.30)
+    s0 = _clamp(s0, -max_s, max_s)
+    return s0, tau0, 0.0
+
+
+def _invert_alpha_ht(
+    lam_h: float,
+    lam_a: float,
+    ht_ah: Sequence[_ConsensusLine],
+    ht_ou: Sequence[_ConsensusLine],
+    prior_alpha_ht: float,
+) -> tuple[float, HalfTimeSource]:
+    if not ht_ah and not ht_ou:
+        return _clamp(prior_alpha_ht, *ALPHA_HT_BOUNDS), "prior"
+
+    def objective(alpha: float) -> float:
+        mat = ScoreMatrix.from_lambdas(
+            max(_MIN_LAMBDA, lam_h * alpha),
+            max(_MIN_LAMBDA, lam_a * alpha),
+            size=MATRIX_SIZE,
+        )
+        loss = 0.0
+        for item in ht_ah:
+            loss += 1.2 * (_ah_fair_home_prob(mat, item.line) - item.prob_a) ** 2
+        for item in ht_ou:
+            loss += 1.2 * (_ou_fair_over_prob(mat, item.line) - item.prob_a) ** 2
+        return loss
+
+    res = minimize_scalar(
+        objective,
+        bounds=ALPHA_HT_BOUNDS,
+        method="bounded",
+        options={"xatol": 1e-4},
+    )
+    return _clamp(float(res.x), *ALPHA_HT_BOUNDS), "market"
+
+
+def _apply_parameter_residual(
+    s: float,
+    tau: float,
+    rho: float,
+    residual: FundamentalResidualInput | None,
+) -> tuple[float, float, float, float, float]:
+    """
+    在 ``(s, τ, ρ)`` 对数强度参数空间施加有界残差（严禁概率空间线性混合）。
+
+    返回 ``(lam_h, lam_a, rho_clamped, applied_delta_s, applied_delta_tau)``。
+    """
+    if residual is None:
+        ds = 0.0
+        dt = 0.0
+    else:
+        raw_ds = residual.delta_s + (
+            residual.event_delta_s if residual.event_impact_enabled else 0.0
+        )
+        raw_dt = residual.delta_tau + (
+            residual.event_delta_tau if residual.event_impact_enabled else 0.0
+        )
+        ds = _clamp(raw_ds, -MAX_DELTA_S, MAX_DELTA_S)
+        dt = _clamp(raw_dt, -MAX_DELTA_TAU, MAX_DELTA_TAU)
+    s_final = s + ds
+    tau_final = max(0.6, tau + dt)
+    lam_h = max(_MIN_LAMBDA, 0.5 * (tau_final + s_final))
+    lam_a = max(_MIN_LAMBDA, 0.5 * (tau_final - s_final))
+    rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
+    rho_final = _clamp(rho, rho_lo, rho_hi)
+    return lam_h, lam_a, rho_final, ds, dt
+
+
+def _market_residual_loss(
+    s_val: float,
+    tau_val: float,
+    rho_val: float,
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+) -> float:
+    lam_h = max(_MIN_LAMBDA, 0.5 * (tau_val + s_val))
+    lam_a = max(_MIN_LAMBDA, 0.5 * (tau_val - s_val))
+    rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
+    rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
+    mat = ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_clamped, size=MATRIX_SIZE)
+    loss = 0.0
+    if c_1x2 is not None:
+        had = mat.had()
+        loss += (had["h"] - c_1x2.probs[0]) ** 2
+        loss += (had["d"] - c_1x2.probs[1]) ** 2
+        loss += (had["a"] - c_1x2.probs[2]) ** 2
+    for item in c_ah:
+        loss += 1.2 * (_ah_fair_home_prob(mat, item.line) - item.prob_a) ** 2
+    for item in c_ou:
+        loss += 1.2 * (_ou_fair_over_prob(mat, item.line) - item.prob_a) ** 2
+    return loss
+
+
+def _fit_joint_params(
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+) -> tuple[float, float, float, float]:
+    """联合 NLS 反解 ``(s, τ, ρ, fit_rmse)``（RMSE 按无罚项市场残差计算）。"""
+    x0 = np.array(_initial_params(c_1x2, c_ah, c_ou), dtype=float)
+    n_obs = (3 if c_1x2 is not None else 0) + len(c_ah) + len(c_ou)
+
+    def objective(x: np.ndarray) -> float:
+        s_val, tau_val, rho_val = float(x[0]), float(x[1]), float(x[2])
+        lam_h = 0.5 * (tau_val + s_val)
+        lam_a = 0.5 * (tau_val - s_val)
+        if lam_h <= _MIN_LAMBDA or lam_a <= _MIN_LAMBDA:
+            return 1e6 + abs(lam_h - _MIN_LAMBDA) + abs(lam_a - _MIN_LAMBDA)
+        rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
+        rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
+        return _market_residual_loss(
+            s_val, tau_val, rho_clamped, c_1x2, c_ah, c_ou
+        ) + 1e-3 * (rho_clamped**2)
+
+    res = minimize(
+        objective,
+        x0,
+        method="L-BFGS-B",
+        bounds=[(-4.5, 4.5), (0.6, 7.0), (-_MAX_RHO_ABS, _MAX_RHO_ABS)],
+        options={"ftol": 1e-12, "maxiter": 300},
+    )
+    s_fit, tau_fit, rho_fit = float(res.x[0]), float(res.x[1]), float(res.x[2])
+    lam_h_raw = max(_MIN_LAMBDA, 0.5 * (tau_fit + s_fit))
+    lam_a_raw = max(_MIN_LAMBDA, 0.5 * (tau_fit - s_fit))
+    r_lo, r_hi = _dc_rho_bounds(lam_h_raw, lam_a_raw)
+    rho_fit = _clamp(rho_fit, r_lo, r_hi)
+    raw_loss = _market_residual_loss(s_fit, tau_fit, rho_fit, c_1x2, c_ah, c_ou)
+    fit_rmse = math.sqrt(max(0.0, raw_loss) / max(1, n_obs))
+    return s_fit, tau_fit, rho_fit, fit_rmse
+
+
+def _compute_kernel_sigma(
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+    overall_tier: AnchorTier,
+    fit_rmse: float,
+) -> tuple[float, float, float]:
+    dispersions = ([c_1x2.dispersion] if c_1x2 is not None else []) + [
+        it.dispersion for it in (*c_ah, *c_ou)
+    ]
+    ages = ([c_1x2.max_age_minutes] if c_1x2 is not None else []) + [
+        it.max_age_minutes for it in (*c_ah, *c_ou)
+    ]
+    mean_disp = sum(dispersions) / len(dispersions) if dispersions else 0.0
+    max_age = max(ages) if ages else 0.0
+    n_main_dims = int(c_1x2 is not None) + int(bool(c_ah)) + int(bool(c_ou))
+    sigma_p = _clamp(
+        _TIER_SIGMA_BASE[overall_tier]
+        + 0.006 * max(0, 3 - n_main_dims)
+        + mean_disp
+        + 0.012 * min(max_age, 360.0) / 180.0
+        + 0.8 * fit_rmse,
+        0.005,
+        0.20,
+    )
+    return sigma_p, mean_disp, max_age
+
+
+def solve_pricing_kernel(
+    bundle: MarketQuotesBundle,
+    *,
+    residual: FundamentalResidualInput | None = None,
+    allow_soft_fallback: bool = False,
+) -> PricingKernelResult | None:
+    """
+    联合去水反解 ``(s, τ, ρ, α_HT, σ_p)`` 并生成边际闭合 ``ScoreMatrix``。
+
+    无有效 PIT 尖锐报价（且未允许软书商兜底）时返回 ``None``。
+    """
+    decision_utc = _require_aware_utc(bundle.decision_clock, "decision_clock")
+    cutoff = (
+        min(decision_utc, _require_aware_utc(bundle.salestop_utc, "salestop_utc"))
+        if bundle.salestop_utc is not None
+        else decision_utc
+    )
+    c_1x2 = _build_1x2_consensus(
+        bundle.quotes_1x2, cutoff, allow_soft_fallback=allow_soft_fallback
+    )
+    c_ah, f_ah = _build_line_consensus(
+        bundle.quotes_ah, cutoff, allow_soft_fallback=allow_soft_fallback
+    )
+    c_ou, f_ou = _build_line_consensus(
+        bundle.quotes_ou, cutoff, allow_soft_fallback=allow_soft_fallback
+    )
+    c_ht_ah, f_ht_ah = _build_line_consensus(
+        bundle.quotes_ht_ah, cutoff, allow_soft_fallback=allow_soft_fallback
+    )
+    c_ht_ou, f_ht_ou = _build_line_consensus(
+        bundle.quotes_ht_ou, cutoff, allow_soft_fallback=allow_soft_fallback
+    )
+    filtered_future = (
+        (c_1x2.filtered_future if c_1x2 is not None else 0)
+        + f_ah
+        + f_ou
+        + f_ht_ah
+        + f_ht_ou
+    )
+    # 跨维度尖锐隔离：任一主维度存在尖锐锚时，丢弃软书商兜底维度以免污染拟合
+    any_sharp = (
+        (c_1x2 is not None and c_1x2.tier != "soft_only")
+        or any(it.tier != "soft_only" for it in c_ah)
+        or any(it.tier != "soft_only" for it in c_ou)
+    )
+    if any_sharp:
+        if c_1x2 is not None and c_1x2.tier == "soft_only":
+            c_1x2 = None
+        c_ah = [it for it in c_ah if it.tier != "soft_only"]
+        c_ou = [it for it in c_ou if it.tier != "soft_only"]
+
+    if c_1x2 is None and not c_ah and not c_ou:
+        return None
+
+    s_fit, tau_fit, rho_fit, fit_rmse = _fit_joint_params(c_1x2, c_ah, c_ou)
+    # 施加有界参数空间残差后再生成单一 canonical ScoreMatrix
+    lam_h, lam_a, rho_final, applied_ds, applied_dt = _apply_parameter_residual(
+        s_fit, tau_fit, rho_fit, residual
+    )
+    matrix = ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_final, size=MATRIX_SIZE)
+    alpha_ht, ht_source = _invert_alpha_ht(
+        lam_h, lam_a, c_ht_ah, c_ht_ou, bundle.prior_alpha_ht
+    )
+    dims = tuple(
+        d
+        for d, ok in (
+            ("1x2", c_1x2 is not None),
+            ("ah", bool(c_ah)),
+            ("ou", bool(c_ou)),
+            ("ht", ht_source == "market"),
+        )
+        if ok
+    )
+    tier_1x2: AnchorTier = c_1x2.tier if c_1x2 is not None else "none"
+    tier_ah_ou = _best_tier([it.tier for it in (*c_ah, *c_ou)])
+    overall_tier = _best_tier([t for t in (tier_1x2, tier_ah_ou) if t != "none"])
+    sigma_p, mean_disp, max_age = _compute_kernel_sigma(
+        c_1x2, c_ah, c_ou, overall_tier, fit_rmse
+    )
+    return PricingKernelResult(
+        fixture_key=bundle.fixture_key,
+        effective_cutoff=cutoff,
+        # 由最终截断后 (lam_h, lam_a) 回导，保证 s/tau 与 λ 恒自洽
+        s=round(lam_h - lam_a, 6),
+        tau=round(lam_h + lam_a, 6),
+        rho=round(rho_final, 6),
+        alpha_ht=round(alpha_ht, 6),
+        ht_source=ht_source,
+        lam_home=round(lam_h, 6),
+        lam_away=round(lam_a, 6),
+        sigma_p=round(sigma_p, 6),
+        anchor_tier=overall_tier,
+        anchor_1x2_tier=tier_1x2,
+        anchor_ah_ou_tier=tier_ah_ou,
+        market_dims=dims,
+        fit_rmse=round(fit_rmse, 6),
+        cross_book_dispersion=round(mean_disp, 6),
+        max_quote_age_minutes=round(max_age, 2),
+        applied_delta_s=round(applied_ds, 6),
+        applied_delta_tau=round(applied_dt, 6),
+        filtered_future_quotes=filtered_future,
+        matrix=matrix,
+        consensus_1x2=(
+            {"h": c_1x2.probs[0], "d": c_1x2.probs[1], "a": c_1x2.probs[2]}
+            if c_1x2 is not None
+            else None
+        ),
+    )
+
+
+def market_sigma(base_sigma: float, market_code: str) -> float:
+    """按玩法尾部方差缩放不确定度 ``σ_p``（CRS/TTG/HAFU 自动放大）。"""
+    scale_map = {
+        "had": 1.0,
+        "hhad": 1.0,
+        "ttg": 1.35,
+        "hafu": 1.55,
+        "crs": 1.90,
+    }
+    scale = scale_map.get(market_code, 1.25)
+    floor_add = 0.010 if market_code == "crs" else 0.0
+    return min(0.25, max(0.005, base_sigma * scale + floor_add))
+
+
+def hhad_with_skellam(
+    result: PricingKernelResult,
+    goal_line: float,
+    *,
+    skellam_artifact: SkellamHhadArtifact | None = None,
+    supremacy: float | None = None,
+    ou_line: float | None = None,
+) -> HhadComparison:
+    """
+    并行运行 Skellam 整数让球线校准臂并与 canonical ``ScoreMatrix.hhad`` 对照。
+
+    绝不做两个概率网格的线性混合（Rule R4）。
+    """
+    matrix_probs = result.matrix.hhad(goal_line)
+    sk_arr = skellam_three_way(
+        np.array([result.matrix.lam_home]),
+        np.array([result.matrix.lam_away]),
+        np.array([goal_line]),
+    )[0]
+    skellam_probs = {
+        "h": float(sk_arr[0]),
+        "d": float(sk_arr[1]),
+        "a": float(sk_arr[2]),
+    }
+    artifact_probs = (
+        skellam_artifact.predict_hhad(supremacy, ou_line, goal_line)
+        if skellam_artifact is not None
+        else None
+    )
+    ref = artifact_probs if artifact_probs is not None else skellam_probs
+    max_diff = max(abs(matrix_probs[k] - ref[k]) for k in ("h", "d", "a"))
+    return HhadComparison(
+        goal_line=goal_line,
+        matrix_probs=matrix_probs,
+        skellam_probs=skellam_probs,
+        artifact_probs=artifact_probs,
+        max_abs_diff=round(max_diff, 6),
+    )
+
+
+def apply_bounded_logit_offset(
+    base_probs: dict[str, float],
+    delta_logits: dict[str, float],
+    *,
+    max_abs_delta: float = 0.35,
+) -> dict[str, float]:
+    """以市场隐含概率对数几率为基准偏移量（Logit-Offset）施加有界残差。"""
+    keys = tuple(base_probs.keys())
+    logits = [
+        math.log(max(base_probs[k], _EPS))
+        + _clamp(delta_logits.get(k, 0.0), -max_abs_delta, max_abs_delta)
+        for k in keys
+    ]
+    top = max(logits)
+    exps = [math.exp(v - top) for v in logits]
+    scale = sum(exps)
+    return {k: e / scale for k, e in zip(keys, exps, strict=True)}
+
+
+def batch_pricing_coverage(
+    bundles: Sequence[MarketQuotesBundle],
+    *,
+    allow_soft_fallback: bool = False,
+) -> dict[str, object]:
+    """批量运行定价核并统计覆盖率（验收门：≥85% 在售场次）。"""
+    total = len(bundles)
+    covered = 0
+    results: dict[str, PricingKernelResult | None] = {}
+    for bundle in bundles:
+        solved = solve_pricing_kernel(bundle, allow_soft_fallback=allow_soft_fallback)
+        results[bundle.fixture_key] = solved
+        if solved is not None:
+            covered += 1
+    rate = (covered / total) if total > 0 else 0.0
+    return {
+        "total": total,
+        "covered": covered,
+        "coverage_rate": round(rate, 4),
+        "meets_target_85pct": rate >= 0.85,  # noqa: PLR2004
+        "results": results,
+    }
