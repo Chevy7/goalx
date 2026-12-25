@@ -46,6 +46,14 @@ class Settings(BaseSettings):
     observations_dir: Path = Path("data/observations")  # 原始响应 gzip 存档（票 35）
     # CorpusStore 语料树根（ADR-0011）：repo 外独立数据资产，换机/外置盘改这里
     corpus_root: Path = Path.home() / "goalx-data"
+    # 五域存储根与备份策略（D-6；与 legacy db_path / research_db_path 并存兼容）
+    state_root: Path = Path("data")
+    backup_dir: Path | None = None
+    backup_enabled_dbs: str = ""
+    backup_max_dir_bytes: int = 500 * 1024 * 1024  # 500 MiB
+    backup_min_free_bytes: int = 2 * 1024 * 1024 * 1024  # 2 GiB
+    backup_gfs_daily_keep: int = 7
+    backup_gfs_weekly_keep: int = 4
 
     # 源T（srct）端点模板（票 55 切片 11）：代称红线——实名/接口路径不落码库，
     # 真值进本地 .env（事实源 research/20 §二/§九）；{date}=YYYYMMDD、{sid}=场次 id

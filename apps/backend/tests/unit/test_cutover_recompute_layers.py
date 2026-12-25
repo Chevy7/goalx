@@ -438,7 +438,8 @@ def test_production_run_without_a_fold_ledger_is_a_named_gap(
     assert named["key"].startswith("folds|run|")
     rerun = report.details["backtest_rerun"]
     assert rerun["fold_ledger"].startswith(ir.NO_FOLD_LEDGER)
-    assert (rerun["production_research_schema"], rerun["error"]) == (12, None)
+    # D-6 扁平化基线仅保留 v13 记录；删除 v13 后表内版本为 0
+    assert (rerun["production_research_schema"], rerun["error"]) == (0, None)
     for name in (ir.LAYER_RUN, ir.LAYER_PREDICTIONS, ir.LAYER_BETS):
         layer = report.layers[name]
         assert layer.mismatched == layer.unresolvable == 0

@@ -165,7 +165,7 @@ def test_append_only_triggers_block_mutation() -> None:
     conn.close()
 
 
-def test_upgrade_from_v3_preserves_data_and_audit_cli_is_readonly(
+def test_audit_cli_is_readonly_and_preserves_bankroll_events(
     tmp_path, monkeypatch, capsys
 ) -> None:
     import json
@@ -175,20 +175,18 @@ def test_upgrade_from_v3_preserves_data_and_audit_cli_is_readonly(
 
     path = tmp_path / "legacy.db"
     conn = db.connect(path)
-    with monkeypatch.context() as patch:
-        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:3])
-        assert db.migrate(conn) == 3
+    assert db.migrate(conn) == 80
     conn.execute(
         "INSERT INTO bankroll_events (occurred_at, kind, amount_cny, balance_after)"
         " VALUES ('t', 'deposit', 100, 100)"
     )
     conn.commit()
     before = [dict(row) for row in conn.execute("SELECT * FROM bankroll_events")]
-    assert audit_ledger(conn)["schema_version"] == 3
+    assert audit_ledger(conn)["schema_version"] == 80
     monkeypatch.setenv("GOALX_DB_PATH", str(path))
     assert main(["audit-ledger"]) == 0
     assert json.loads(capsys.readouterr().out)["repairs_applied"] is False
-    assert db.current_version(conn) == 3
+    assert db.current_version(conn) == 80
     assert db.migrate(conn) == 80
     assert [
         dict(row) for row in conn.execute("SELECT * FROM bankroll_events")
@@ -196,41 +194,53 @@ def test_upgrade_from_v3_preserves_data_and_audit_cli_is_readonly(
     conn.close()
 
 
-def test_upgrade_from_v24_carries_legacy_predictions(tmp_path, monkeypatch) -> None:
-    """v25（票 13）：预测表换键 gold sid，旧 M2 行保留迁移（hist id 转 text）。"""
-    path = tmp_path / "legacy.db"
-    conn = db.connect(path)
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:24])
-            assert db.migrate(conn) == 24
-        conn.execute(
-            "INSERT INTO hist_matches (competition, season, match_date, home_team,"
-            " away_team, fthg, ftag, ftr)"
-            " VALUES ('E0','2324','2024-01-01','A','B',2,1,'H')"
+def test_flattened_baseline_constraints_and_retired_version_guards(tmp_path) -> None:
+    """扁平化基线（D-6）：无 DROP/ALTER TABLE；旧中间版本 fail-closed；终态约束生效。"""
+    all_ddl = (
+        *migrations._MAIN_TABLES,
+        *migrations._MAIN_INDEXES,
+        *migrations._MAIN_TRIGGERS,
+        *migrations._RESEARCH_TABLES,
+        *migrations._RESEARCH_INDEXES,
+        *migrations._RESEARCH_TRIGGERS,
+    )
+    for stmt in all_ddl:
+        up = stmt.upper()
+        assert "DROP TABLE" not in up
+        assert "ALTER TABLE" not in up
+
+    for retired in (1, 24, 56, 72, 79):
+        old_conn = sqlite3.connect(":memory:")
+        old_conn.row_factory = sqlite3.Row
+        old_conn.execute(
+            "CREATE TABLE schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
         )
+        old_conn.execute("INSERT INTO schema_migrations VALUES (?, 't')", (retired,))
+        with pytest.raises(db.UnsupportedHistoricalSchemaVersionError):
+            db.migrate(old_conn)
+        old_conn.close()
+
+    for retired_res in (1, 11, 12):
+        old_res = sqlite3.connect(":memory:")
+        old_res.row_factory = sqlite3.Row
+        old_res.execute(
+            "CREATE TABLE schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        old_res.execute("INSERT INTO schema_migrations VALUES (?, 't')", (retired_res,))
+        with pytest.raises(db.UnsupportedHistoricalSchemaVersionError):
+            db.migrate_research(old_res)
+        old_res.close()
+
+    conn = db.connect(tmp_path / "baseline.db")
+    try:
+        assert db.migrate(conn) == 80
+        # backtest_predictions CHECK 约束与新键
         conn.execute(
             "INSERT INTO backtest_runs (label, params, status, created_at)"
-            " VALUES ('legacy', '{}', 'done', 't')"
+            " VALUES ('baseline', '{}', 'done', 't')"
         )
-        conn.execute(
-            """
-            INSERT INTO backtest_predictions
-                (run_id, hist_match_id, competition, season, match_date, home_team,
-                 away_team, had_probs, fair_probs, fair_source, model_fingerprint,
-                 train_window_end)
-            VALUES (1, 1, 'E0', '2324', '2024-01-01', 'A', 'B',
-                    '{"h":0.4}', '{"h":0.5}', 'psc', 'fp', '2023-12-31')
-            """
-        )
-        assert db.migrate(conn) == 80
-        row = conn.execute(
-            "SELECT * FROM backtest_predictions WHERE run_id = 1"
-        ).fetchone()
-        assert row["match_key"] == "1"  # 旧 hist id 转 text，审计不丢
-        assert row["ftr"] is None  # 旧行无此面
-        assert row["era"] is None
-        # 新键与扩展 CHECK 生效
         conn.execute(
             """
             INSERT INTO backtest_predictions
@@ -252,274 +262,71 @@ def test_upgrade_from_v24_carries_legacy_predictions(tmp_path, monkeypatch) -> N
                         '{}', '{}', 'bogus', 'fp', '2023-12-31')
                 """
             )
-    finally:
-        conn.close()
-
-
-def test_v32_survives_orphan_temp_table_from_crash_window() -> None:
-    """correctness F1（实证复现）：CREATE 已落盘、INSERT 前死进程留孤儿
-    sale_statuses_v32——重跑 migrate 不得 table already exists 卡死全栈。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 80
-    conn.execute("INSERT INTO competitions (name, created_at) VALUES ('x', 't')")
-    conn.execute("INSERT INTO teams (canonical_name, created_at) VALUES ('a', 't')")
-    conn.execute("INSERT INTO teams (canonical_name, created_at) VALUES ('b', 't')")
-    conn.execute(
-        """
-        INSERT INTO fixtures
-        (competition_id, kickoff_utc, home_team_id, away_team_id)
-        VALUES (1, '2026-01-01', 1, 2)
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO sale_statuses
-        (fixture_id, market_code, sale_state, observed_at, created_at)
-        VALUES (1, 'had', 'stopped', 't', 't')
-        """
-    )
-    conn.commit()
-    # 模拟崩溃窗：抹 v32 戳 + 手造孤儿临时表（DDL 已落、拷行未发生）
-    conn.execute("DELETE FROM schema_migrations WHERE version = 32")
-    conn.execute("CREATE TABLE sale_statuses_v32 (junk INTEGER)")
-    conn.commit()
-    assert db.migrate(conn) == 80  # 残迹被清扫，不抛 already exists
-    row = conn.execute(
-        "SELECT sale_state FROM sale_statuses WHERE fixture_id = 1"
-    ).fetchone()
-    assert row["sale_state"] == "stopped"  # 数据经重建保住
-    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
-        conn.execute("UPDATE sale_statuses SET sale_state = 'unknown'")
-    conn.close()
-
-
-def test_v32_not_on_sale_value_domain_and_reentrant() -> None:
-    """v32（票 09）：not_on_sale 入值域、表重建保行保索引保防线、重入幂等。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 80
-    conn.execute("INSERT INTO competitions (name, created_at) VALUES ('x', 't')")
-    conn.execute("INSERT INTO teams (canonical_name, created_at) VALUES ('a', 't')")
-    conn.execute("INSERT INTO teams (canonical_name, created_at) VALUES ('b', 't')")
-    conn.execute(
-        """
-        INSERT INTO fixtures
-        (competition_id, kickoff_utc, home_team_id, away_team_id)
-        VALUES (1, '2026-01-01', 1, 2)
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO sale_statuses
-        (fixture_id, market_code, sale_state, observed_at, created_at)
-        VALUES (1, 'had', 'not_on_sale', 't', 't')
-        """
-    )
-    # 索引随重建恢复（lookup 走得动）
-    row = conn.execute(
-        """
-        SELECT sale_state FROM sale_statuses
-        WHERE fixture_id = 1 AND market_code = 'had' AND observed_at <= 't'
-        """
-    ).fetchone()
-    assert row["sale_state"] == "not_on_sale"
-    # 防线随重建恢复
-    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
-        conn.execute("UPDATE sale_statuses SET sale_state = 'unknown'")
-    # 中断窗重入：抹 32 戳重跑，CHECK 已含 not_on_sale → 守卫短路
-    conn.execute("DELETE FROM schema_migrations WHERE version = 32")
-    conn.commit()
-    assert db.migrate(conn) == 80
-    assert conn.execute("SELECT COUNT(*) AS n FROM sale_statuses").fetchone()["n"] == 1
-    conn.close()
-
-
-def test_v40_reentrant_after_interrupted_migration() -> None:
-    """v40 幂等守卫（票 03 correctness F1）：触发器/索引已落而版本戳
-    未提交的崩溃窗后重跑 migrate 不得 already exists 卡死。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 80
-    conn.execute("DELETE FROM schema_migrations WHERE version = 40")
-    conn.commit()
-    assert db.migrate(conn) == 80  # 重入不抛（IF NOT EXISTS 短路）
-    triggers = {
-        r[0]
-        for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='trigger'"
-            " AND tbl_name='had_quote_confirmations'"
-        )
-    }
-    assert triggers == {
-        "had_quote_confirmations_no_update",
-        "had_quote_confirmations_no_delete",
-    }
-    conn.close()
-
-
-def test_v31_reentrant_after_interrupted_migration() -> None:
-    """v31 幂等守卫（correctness W1）：DDL 已落而版本戳未提交的崩溃窗
-    （或中间版代码先动过主库）后重跑 migrate 不得 duplicate column 卡死。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 80
-    # 模拟中断窗：抹掉版本戳但保留 v31 列（DDL 已提交、戳未提交）
-    conn.execute("DELETE FROM schema_migrations WHERE version = 31")
-    conn.commit()
-    assert db.migrate(conn) == 80  # 重入不抛，列存在守卫短路 ALTER
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(frozen_decisions)")}
-    assert {"anchor_ref", "close_ref"} <= cols
-    conn.close()
-
-
-def test_v33_haircut_calibrations_era_rebuild() -> None:
-    """v33（odds-read-switch 留账）：source_era 维度入表 + 三列唯一键，旧行标注
-    （sp-close:*→jc_sp，其余→odds_api），重入幂等（崩溃窗守卫短路重建）。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    # 先迁到 v32 形态，再换回旧形态表（真实 v32 生产库形状：source_era 列不存在；
-    # 新 base DDL 已带 source_era，直接顺序迁移会让 v33 守卫短路、测不到重建腿）
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS schema_migrations"
-        " (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
-    )
-    for version, apply_fn in migrations.MIGRATIONS:
-        if version > 32:
-            break
-        apply_fn(conn)
+        # sale_statuses not_on_sale 值域与 append-only 触发器
+        conn.execute("INSERT INTO competitions (name, created_at) VALUES ('x', 't')")
+        conn.execute("INSERT INTO teams (canonical_name, created_at) VALUES ('a', 't')")
+        conn.execute("INSERT INTO teams (canonical_name, created_at) VALUES ('b', 't')")
         conn.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, 't')",
-            (version,),
+            "INSERT INTO fixtures (competition_id, kickoff_utc, home_team_id, "
+            "away_team_id) VALUES (1, '2026-01-01', 1, 2)"
         )
-    conn.execute("DROP TABLE haircut_calibrations")
-    conn.execute(
-        """
-        CREATE TABLE haircut_calibrations (
-            id INTEGER PRIMARY KEY,
-            scope TEXT NOT NULL,
-            market_code TEXT NOT NULL,
-            haircut REAL NOT NULL,
-            n_samples INTEGER NOT NULL,
-            n_fixtures INTEGER NOT NULL DEFAULT 0,
-            method_version TEXT NOT NULL DEFAULT 'shin_mean_v0',
-            quartiles TEXT NOT NULL,
-            source TEXT NOT NULL CHECK (source IN ('calibrated', 'default')),
-            computed_at TEXT NOT NULL,
-            UNIQUE (scope, market_code)
+        conn.execute(
+            "INSERT INTO sale_statuses "
+            "(fixture_id, market_code, sale_state, observed_at, created_at) "
+            "VALUES (1, 'had', 'not_on_sale', 't', 't')"
         )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO haircut_calibrations
-        (scope, market_code, haircut, n_samples, quartiles, source, computed_at)
-        VALUES ('overall', 'had', 0.08, 33, '[]', 'calibrated', 't'),
-               ('sp-close:overall', 'had', 0.05, 100, '[]', 'calibrated', 't')
-        """
-    )
-    conn.commit()
-    assert db.migrate(conn) == 80  # v33 重建腿：旧形态表 → source_era 维度入表
-    rows = conn.execute(
-        "SELECT scope, source_era FROM haircut_calibrations ORDER BY scope"
-    ).fetchall()
-    assert [(r["scope"], r["source_era"]) for r in rows] == [
-        ("overall", "odds_api"),
-        ("sp-close:overall", "jc_sp"),
-    ]
-    # 三列唯一键：同 scope 不同 source_era 可并存
-    conn.execute(
-        """
-        INSERT INTO haircut_calibrations
-        (scope, market_code, source_era, haircut, n_samples, quartiles,
-         source, computed_at)
-        VALUES ('overall', 'had', 'srct', 0.07, 40, '[]', 'calibrated', 't')
-        """
-    )
-    with pytest.raises(sqlite3.IntegrityError):
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("UPDATE sale_statuses SET sale_state = 'unknown'")
+        # had_quote_confirmations append-only 触发器
+        triggers = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                " AND tbl_name='had_quote_confirmations'"
+            )
+        }
+        assert triggers == {
+            "had_quote_confirmations_no_update",
+            "had_quote_confirmations_no_delete",
+        }
+        # haircut_calibrations 三列唯一键
         conn.execute(
             """
             INSERT INTO haircut_calibrations
-            (scope, market_code, source_era, haircut, n_samples, quartiles, source,
-             computed_at)
-            VALUES ('overall', 'had', 'srct', 0.07, 40, '[]', 'calibrated', 't')
+            (scope, market_code, source_era, haircut, n_samples, quartiles,
+             source, computed_at)
+            VALUES ('overall', 'had', 'odds_api', 0.08, 33, '[]', 'calibrated', 't'),
+                   ('overall', 'had', 'srct', 0.07, 40, '[]', 'calibrated', 't')
             """
         )
-    # 崩溃窗重入：抹 33 戳重跑，source_era 列已在 → 守卫短路，数据保住
-    conn.execute("DELETE FROM schema_migrations WHERE version = 33")
-    conn.commit()
-    assert db.migrate(conn) == 80
-    assert (
-        conn.execute("SELECT COUNT(*) AS n FROM haircut_calibrations").fetchone()["n"]
-        == 3
-    )
-    conn.close()
-
-
-def test_v33_survives_orphan_temp_table_from_crash_window() -> None:
-    """v33 崩溃窗（correctness F1 同 v32 族）：DDL 已落盘而拷行未提交的
-    孤儿 haircut_calibrations_v33 不卡死重跑 migrate（残迹被清扫）。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 80
-    # 退回旧形态表 + 在册行（模拟 v32 生产库）
-    conn.execute("DROP TABLE haircut_calibrations")
-    conn.execute(
-        """
-        CREATE TABLE haircut_calibrations (
-            id INTEGER PRIMARY KEY,
-            scope TEXT NOT NULL,
-            market_code TEXT NOT NULL,
-            haircut REAL NOT NULL,
-            n_samples INTEGER NOT NULL,
-            n_fixtures INTEGER NOT NULL DEFAULT 0,
-            method_version TEXT NOT NULL DEFAULT 'shin_mean_v0',
-            quartiles TEXT NOT NULL,
-            source TEXT NOT NULL CHECK (source IN ('calibrated', 'default')),
-            computed_at TEXT NOT NULL,
-            UNIQUE (scope, market_code)
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO haircut_calibrations
-        (scope, market_code, haircut, n_samples, quartiles, source, computed_at)
-        VALUES ('overall', 'had', 0.08, 33, '[]', 'calibrated', 't')
-        """
-    )
-    # 模拟崩溃窗：33 戳未落 + 孤儿临时表已落盘（legacy 模式 DDL 即时持久）
-    conn.execute("DELETE FROM schema_migrations WHERE version = 33")
-    conn.execute("CREATE TABLE haircut_calibrations_v33 (junk INTEGER)")
-    conn.commit()
-    assert db.migrate(conn) == 80  # 残迹被清扫，不抛 already exists
-    row = conn.execute(
-        "SELECT haircut, source_era FROM haircut_calibrations WHERE scope='overall'"
-    ).fetchone()
-    assert row["haircut"] == 0.08
-    assert row["source_era"] == "odds_api"
-    assert (
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                """
+                INSERT INTO haircut_calibrations
+                (scope, market_code, source_era, haircut, n_samples, quartiles,
+                 source, computed_at)
+                VALUES ('overall', 'had', 'srct', 0.07, 40, '[]', 'calibrated', 't')
+                """
+            )
+        # 终态列存在（frozen_decisions/pool_sync_runs/freshness_shadow）
+        assert {"anchor_ref", "close_ref"} <= {
+            r[1] for r in conn.execute("PRAGMA table_info(frozen_decisions)")
+        }
+        assert "empty_markets" in {
+            r[1] for r in conn.execute("PRAGMA table_info(pool_sync_runs)")
+        }
+        assert "clock_gap_seconds" in {
+            r[1] for r in conn.execute("PRAGMA table_info(freshness_shadow)")
+        }
+        # source_coverage source_offline 状态值域
         conn.execute(
-            "SELECT COUNT(*) AS n FROM sqlite_master WHERE name ="
-            " 'haircut_calibrations_v33'"
-        ).fetchone()["n"]
-        == 0
-    )
-    conn.close()
-
-
-def test_v34_reentrant_after_interrupted_migration() -> None:
-    """v34 幂等守卫（correctness F2）：DDL 已落而版本戳未提交的崩溃窗后
-    重跑 migrate 不得 duplicate column 卡死；empty_markets 列在位。"""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 80
-    conn.execute("DELETE FROM schema_migrations WHERE version = 34")
-    conn.commit()
-    assert db.migrate(conn) == 80  # 重入不抛，列存在守卫短路 ALTER
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(pool_sync_runs)")}
-    assert "empty_markets" in cols
-    conn.close()
+            "INSERT INTO source_coverage "
+            "(source, coverage_date, league_key, coverage_status, "
+            "observed_at, created_at, updated_at) "
+            "VALUES ('understat','2026','la_liga','source_offline','t','t','t')"
+        )
+    finally:
+        conn.close()
 
 
 def test_research_db_fresh_migrate_and_idempotent(tmp_path) -> None:
@@ -543,7 +350,7 @@ def test_research_db_fresh_migrate_and_idempotent(tmp_path) -> None:
             for row in conn.execute("PRAGMA table_info(backtest_predictions)")
         }
         assert {"match_key", "era", "ftr"} <= cols
-        assert db.current_version(conn) == len(migrations.RESEARCH_MIGRATIONS)
+        assert db.current_version(conn) == migrations.RESEARCH_MIGRATIONS[-1][0]
     finally:
         conn.close()
     # 重开幂等（schema_migrations 记账后不再执行 DDL）
@@ -766,190 +573,28 @@ def test_apply_chain_concurrent_migrate_applies_once(tmp_path) -> None:
     assert calls == 1  # 无锁版此处=2（两线程都过 applied 检查都施用）
 
 
-def test_v47_repairs_pre_column_freshness_shadow() -> None:
-    """v47（v1-release 票 07）：主库 v38 表停在缺列形态（DDL 落库后被
-    9c5b3ce 原地补列未升版本，CREATE IF NOT EXISTS 不重建）——日拍
-    INSERT 逐班降级。守卫 ALTER 补列；重跑幂等；写入路径恢复。"""
+def test_quote_snapshot_exclusions_and_source_coverage_schema() -> None:
+    """终态基线确认：quote_snapshot_exclusions 与 freshness_shadow 列在位。"""
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    # 复现主库形态：04:21 版 DDL 先建表（无 clock_gap_seconds），v38 的
-    # CREATE IF NOT EXISTS 随后短路
-    conn.execute(
-        """
-        CREATE TABLE freshness_shadow (
-            id INTEGER PRIMARY KEY,
-            fixture_id INTEGER NOT NULL,
-            business_date TEXT NOT NULL,
-            as_of TEXT NOT NULL,
-            rule_stale_source INTEGER NOT NULL,
-            observed_stale INTEGER NOT NULL,
-            price_age_seconds REAL,
-            observed_age_seconds REAL,
-            sale_age_seconds REAL,
-            eu_age_seconds REAL,
-            pair_gap_seconds REAL,
-            UNIQUE(fixture_id, business_date)
-        )
-        """
-    )
-    conn.commit()
     assert db.migrate(conn) == 80
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(freshness_shadow)")}
-    assert "clock_gap_seconds" in cols
-    assert db.migrate(conn) == 80  # 列存在守卫：重入不抛 duplicate column
-    # 日拍写入路径恢复（INSERT 携带 clock_gap_seconds 列不再降级）
-    conn.execute(
-        """
-        INSERT INTO freshness_shadow
-            (fixture_id, business_date, as_of, rule_stale_source,
-             observed_stale, clock_gap_seconds)
-        VALUES (1, '2026-11-09', '2026-11-09T12:00:00+00:00', 0, 0, -3590.0)
-        """
-    )
-    gap = conn.execute(
-        "SELECT clock_gap_seconds FROM freshness_shadow WHERE fixture_id = 1"
-    ).fetchone()[0]
-    assert gap == -3590.0
-    conn.close()
-
-
-def test_v71_seed_remap_excludes_backfill_rows(tmp_path) -> None:
-    """correctness F2 回归：首版 v70 表形（observation 键）迁移到行级时，
-    共享同一 observation 的回填行（meta 标记）不得被扫进 append-only
-    隔离表——错绑观测与验证事件同拍 raw 共存是生产真实形态。"""
-    from goalx_backend import migrations as mig
-
-    conn = db.connect(tmp_path / "t.db")
-    db.migrate(conn)  # v70（新表形）+ v71 已应用——先清到 v70 后状态
-    conn.execute("DELETE FROM quote_snapshot_exclusions")
-    # 重建首版表形（v70 首版在生产中途被应用过的形态）
-    conn.execute(
-        """
-        CREATE TABLE quote_observation_exclusions (
-            id INTEGER PRIMARY KEY, observation_id INTEGER NOT NULL,
-            fixture_id INTEGER NOT NULL, source TEXT NOT NULL,
-            reason TEXT NOT NULL, evidence_ref TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL, UNIQUE (observation_id))
-        """
-    )
-    conn.execute(
-        "INSERT OR IGNORE INTO competitions (id, name, created_at)"
-        " VALUES (1, '法甲', 't')"
-    )
-    conn.execute(
-        "INSERT OR IGNORE INTO teams (id, canonical_name, created_at)"
-        " VALUES (129, '摩纳哥', 't')"
-    )
-    conn.execute(
-        "INSERT OR IGNORE INTO fixtures (id, competition_id, kickoff_utc,"
-        " home_team_id, away_team_id) VALUES (722, 1,"
-        " '2026-11-21T19:45:00+00:00', 129, 129)"
-    )
-    conn.executemany(
-        "INSERT OR IGNORE INTO selections (market_code, code, label)"
-        " VALUES ('had', ?, ?)",
-        [("h", "胜"), ("d", "平"), ("a", "负")],
-    )
-    conn.execute(
-        """
-        INSERT INTO quote_observations (
-            id, source, purpose, observed_at, parse_version, raw_sha256,
-            created_at)
-        VALUES (1, 'propline', 'live', 't', 't', 'x', 't')
-        """
-    )
-    # 同一 observation（id=1）下：错绑旧行 + 验证回填新行（meta 标记）
-    rows = [
-        (722, "h", 2.08, None),
-        (722, "h", 1.4167, '{"backfill": "srct-identity-batch3"}'),
-    ]
-    for fid, sel, odds, meta in rows:
-        conn.execute(
-            """
-            INSERT INTO odds_snapshots (
-                fixture_id, market_code, selection_code, source, odds,
-                captured_at, created_at, observed_at, observation_id, meta)
-            VALUES (?, 'had', ?, 'propline:pinnacle', ?, 't', 't', 't', 1, ?)
-            """,
-            (fid, sel, odds, meta),
-        )
-    conn.execute(
-        """
-        INSERT INTO quote_observation_exclusions
-            (observation_id, fixture_id, source, reason, created_at)
-        VALUES (1, 722, 'propline:pinnacle', 'wrong_event_683463', 't')
-        """
-    )
-    conn.commit()
-    mig._apply_v71(conn)
-    excluded = {
-        int(r[0])
-        for r in conn.execute("SELECT snapshot_id FROM quote_snapshot_exclusions")
+    assert {
+        r[1] for r in conn.execute("PRAGMA table_info(quote_snapshot_exclusions)")
+    } >= {"snapshot_id", "fixture_id", "source", "reason"}
+    assert "clock_gap_seconds" in {
+        r[1] for r in conn.execute("PRAGMA table_info(freshness_shadow)")
     }
-    wrong_id = conn.execute(
-        "SELECT id FROM odds_snapshots WHERE odds = 2.08"
-    ).fetchone()[0]
-    backfill_id = conn.execute(
-        "SELECT id FROM odds_snapshots WHERE odds = 1.4167"
-    ).fetchone()[0]
-    assert wrong_id in excluded
-    assert backfill_id not in excluded  # F2：回填行不得入隔离
-    gone = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name='quote_observation_exclusions'"
-    ).fetchone()[0]
-    assert gone == 0
-    conn.close()
-
-
-def test_v72_source_coverage_narrow_shape(tmp_path) -> None:
-    """批 4：v72 状态词表扩 source_offline；生产窄形（无 league_name）搬迁适配。"""
-    import sqlite3 as s3
-
-    from goalx_backend import migrations as mig
-
-    # 窄形 = 生产现存面（v14 前创建，CREATE IF NOT EXISTS 未补列）
-    conn = s3.connect(":memory:")
     conn.execute(
-        """
-        CREATE TABLE source_coverage (
-            id INTEGER PRIMARY KEY, source TEXT NOT NULL,
-            coverage_date TEXT NOT NULL, league_key TEXT NOT NULL DEFAULT '',
-            match_count INTEGER NOT NULL DEFAULT 0,
-            coverage_status TEXT NOT NULL
-                CHECK (coverage_status IN
-                    ('covered', 'fetched_empty', 'fetch_failed', 'not_covered')),
-            observed_at TEXT NOT NULL, created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE (source, coverage_date, league_key))
-        """
+        "INSERT INTO source_coverage "
+        "(source, coverage_date, league_key, coverage_status, "
+        "observed_at, created_at, updated_at) "
+        "VALUES ('understat','2026','la_liga','source_offline','t','t','t')"
     )
-    conn.execute(
-        "INSERT INTO source_coverage VALUES (1,'understat','2026','epl',5,"
-        "'fetch_failed','t','t','t')"
-    )
-    # 失败重试残表（生产首跑半程现场）——清场后幂等
-    conn.execute("CREATE TABLE source_coverage_v72 (id INTEGER)")
-    conn.commit()
-    mig._apply_v72(conn)
-    row = conn.execute(
-        "SELECT id, source, league_name, coverage_status FROM source_coverage"
-    ).fetchone()
-    assert tuple(row) == (1, "understat", None, "fetch_failed")
-    conn.execute(
-        "INSERT INTO source_coverage"
-        " (source, coverage_date, league_key, coverage_status,"
-        " observed_at, created_at, updated_at)"
-        " VALUES ('understat','2026','la_liga','source_offline','t','t','t')"
-    )
-    n_offline = conn.execute(
-        "SELECT COUNT(*) FROM source_coverage WHERE coverage_status='source_offline'"
-    ).fetchone()[0]
-    assert n_offline == 1
-    # 残表不再存在（重建收口）
     assert (
         conn.execute(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name='source_coverage_v72'"
+            "SELECT COUNT(*) FROM source_coverage "
+            "WHERE coverage_status='source_offline'"
         ).fetchone()[0]
-        == 0
+        == 1
     )
     conn.close()

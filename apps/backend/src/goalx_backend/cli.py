@@ -70,7 +70,16 @@ import duckdb
 import httpx
 from loguru import logger
 
-from goalx_backend import datasets, ops_deploy, run_fingerprint, tasks, watchdog
+from goalx_backend import (
+    datasets,
+    ops_deploy,
+    run_fingerprint,
+    storage_backup,
+    storage_layout,
+    storage_migration_v2,
+    tasks,
+    watchdog,
+)
 from goalx_backend.betting import funnel as fn
 from goalx_backend.betting import versioning
 from goalx_backend.betting.ledger_audit import audit_ledger
@@ -1530,6 +1539,185 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     if not report.get("ok"):
         raise SystemExit(1)
+
+
+def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
+    """D-6：停服迁移旧三库至五域三纯净 STRICT SQLite 基线。"""
+    settings = get_settings()
+    state_root = Path(args.state_root) if args.state_root else settings.state_root
+    ops_db = Path(args.db_path) if args.db_path else settings.db_path
+    research_db = (
+        Path(args.research_db_path)
+        if args.research_db_path
+        else settings.research_db_path
+    )
+    corpus_root = Path(args.corpus_root) if args.corpus_root else settings.corpus_root
+    checkpoint_db = corpus_root / "checkpoint.db"
+    layout = storage_layout.StorageLayout(
+        state_root=state_root,
+        lake_root=corpus_root,
+        backup_dir=settings.backup_dir,
+    )
+    sources = storage_migration_v2.LegacySources(
+        ops_db_path=ops_db,
+        research_db_path=research_db,
+        checkpoint_db_path=checkpoint_db,
+    )
+    repo_root = Path(__file__).resolve().parents[4]
+    dry_run = not bool(args.yes)
+    try:
+        report = storage_migration_v2.migrate_storage_v2(
+            layout,
+            sources,
+            dry_run=dry_run,
+            force=bool(args.force),
+            repo_root=repo_root,
+        )
+    except (
+        storage_migration_v2.StorageMigrationError,
+        OSError,
+        sqlite3.Error,
+        ValueError,
+    ) as exc:
+        sys.stdout.write(
+            json.dumps(
+                {"status": "failed", "error": str(exc)},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+        raise SystemExit(1) from exc
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_ops_backup_core(args: argparse.Namespace) -> None:
+    """D-6：执行 SQLite Online Backup API + SHA-256 + GFS 热备。"""
+    settings = get_settings()
+    state_root = Path(args.state_root) if args.state_root else settings.state_root
+    layout = storage_layout.StorageLayout(
+        state_root=state_root,
+        lake_root=settings.corpus_root,
+        backup_dir=Path(args.dest) if args.dest else settings.backup_dir,
+    )
+    policy = storage_backup.BackupPolicy(
+        max_dir_bytes=(
+            int(args.max_dir_bytes)
+            if args.max_dir_bytes is not None
+            else settings.backup_max_dir_bytes
+        ),
+        min_free_bytes=(
+            int(args.min_free_bytes)
+            if args.min_free_bytes is not None
+            else settings.backup_min_free_bytes
+        ),
+        gfs_daily_keep=settings.backup_gfs_daily_keep,
+        gfs_weekly_keep=settings.backup_gfs_weekly_keep,
+    )
+    try:
+        dbs = [args.dbs] if args.dbs is not None else None
+        receipt = storage_backup.backup_workstation(
+            layout,
+            profile=args.profile,
+            dbs=dbs,
+            env_enabled_dbs=settings.backup_enabled_dbs,
+            backup_dir=Path(args.dest) if args.dest else None,
+            policy=policy,
+            force=bool(args.force),
+        )
+    except (storage_backup.BackupError, OSError, sqlite3.Error, ValueError) as exc:
+        sys.stdout.write(
+            json.dumps(
+                {"status": "failed", "error": str(exc)},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+        raise SystemExit(1) from exc
+    sys.stdout.write(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_ops_restore_core(args: argparse.Namespace) -> None:
+    """D-6：校验并安全恢复热备归档（活跃写锁 fail-closed 拒写）。"""
+    settings = get_settings()
+    state_root = Path(args.state_root) if args.state_root else settings.state_root
+    layout = storage_layout.StorageLayout(
+        state_root=state_root,
+        lake_root=settings.corpus_root,
+        backup_dir=settings.backup_dir,
+    )
+    repo_root = Path(__file__).resolve().parents[4]
+    try:
+        dbs = [args.dbs] if args.dbs is not None else None
+        receipt = storage_backup.restore_workstation(
+            Path(args.archive),
+            layout,
+            dbs=dbs,
+            repo_root=repo_root,
+        )
+    except (storage_backup.BackupError, OSError, sqlite3.Error, ValueError) as exc:
+        sys.stdout.write(
+            json.dumps(
+                {"status": "failed", "error": str(exc)},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+        raise SystemExit(1) from exc
+    sys.stdout.write(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_ops_verify_backup(args: argparse.Namespace) -> None:
+    """D-6：校验备份归档（.sha256 + integrity_check + logical hash）或单库。"""
+    try:
+        if args.archive:
+            report = storage_backup.verify_backup_archive(Path(args.archive))
+        elif args.database:
+            report = storage_backup.inspect_sqlite(Path(args.database)).to_dict()
+            report["ok"] = True
+        else:
+            raise storage_backup.BackupConfigError(
+                "Specify either --archive or --database"
+            )
+    except (storage_backup.BackupError, OSError, sqlite3.Error, ValueError) as exc:
+        sys.stdout.write(
+            json.dumps(
+                {"ok": False, "error": str(exc)},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+        raise SystemExit(1) from exc
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cmd_ops(args: argparse.Namespace) -> None:
+    """Dispatch ``ops`` subcommands explicitly."""
+    handlers = {
+        "deploy-macos": _cmd_ops_deploy_macos,
+        "migrate-storage-v2": _cmd_migrate_storage_v2,
+        "backup-core": _cmd_ops_backup_core,
+        "restore-core": _cmd_ops_restore_core,
+        "verify-backup": _cmd_ops_verify_backup,
+    }
+    handler = handlers.get(str(args.ops_command))
+    if handler is None:
+        raise SystemExit(f"Unknown ops subcommand: {args.ops_command}")
+    handler(args)
+
+
+def _add_migrate_storage_v2_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--state-root", default=None)
+    parser.add_argument("--db-path", default=None)
+    parser.add_argument("--research-db-path", default=None)
+    parser.add_argument("--corpus-root", default=None)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="仅检查并输出迁移计划")
+    mode.add_argument("--yes", action="store_true", help="确认停服执行迁移")
+    parser.add_argument("--force", action="store_true", help="允许覆写已有 v2 目标库")
 
 
 def _cmd_ops_alert_check(args: argparse.Namespace) -> None:
@@ -4170,7 +4358,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     ops_parser = sub.add_parser(
         "ops",
-        help="D-5: 运维命令组（deploy-macos LaunchAgent 管理）",
+        help=(
+            "D-5/D-6: 运维命令组（deploy-macos / migrate-storage-v2 / "
+            "backup-core / restore-core / verify-backup）"
+        ),
     )
     ops_sub = ops_parser.add_subparsers(dest="ops_command", required=True)
     deploy_parser = ops_sub.add_parser(
@@ -4192,6 +4383,46 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     deploy_parser.add_argument("--only", default=None)
     deploy_parser.add_argument("--load", action="store_true")
     deploy_parser.add_argument("--yes", action="store_true")
+
+    migrate_top_parser = sub.add_parser(
+        "migrate-storage-v2",
+        help="D-6: 停服迁移旧三库至五域三纯净 STRICT SQLite 基线",
+    )
+    _add_migrate_storage_v2_args(migrate_top_parser)
+
+    ops_migrate_parser = ops_sub.add_parser(
+        "migrate-storage-v2",
+        help="D-6: 停服迁移旧三库至五域三纯净 STRICT SQLite 基线",
+    )
+    _add_migrate_storage_v2_args(ops_migrate_parser)
+
+    backup_parser = ops_sub.add_parser(
+        "backup-core",
+        help="D-6: 执行 SQLite Online Backup API + SHA-256 + GFS 热备",
+    )
+    backup_parser.add_argument("--profile", choices=("core", "full"), default="core")
+    backup_parser.add_argument("--state-root", default=None)
+    backup_parser.add_argument("--dest", default=None)
+    backup_parser.add_argument("--dbs", default=None)
+    backup_parser.add_argument("--max-dir-bytes", type=int, default=None)
+    backup_parser.add_argument("--min-free-bytes", type=int, default=None)
+    backup_parser.add_argument("--force", action="store_true")
+
+    restore_parser = ops_sub.add_parser(
+        "restore-core",
+        help="D-6: 校验并安全恢复热备归档（活跃锁 fail-closed）",
+    )
+    restore_parser.add_argument("--archive", required=True)
+    restore_parser.add_argument("--state-root", default=None)
+    restore_parser.add_argument("--dbs", default=None)
+
+    verify_parser = ops_sub.add_parser(
+        "verify-backup",
+        help="D-6: 校验热备归档或单库 SQLite 完整性",
+    )
+    verify_target = verify_parser.add_mutually_exclusive_group(required=True)
+    verify_target.add_argument("--archive", default=None)
+    verify_target.add_argument("--database", default=None)
     alerts_parser.add_argument(
         "--dry-run", action="store_true", help="只检查并打印，不发通知不落账"
     )
@@ -5297,7 +5528,8 @@ def main(argv: list[str] | None = None) -> int:
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
         "srct-identity-dispositions": lambda: _cmd_srct_identity_dispositions(args),
         "ops-alert-check": lambda: _cmd_ops_alert_check(args),
-        "ops": lambda: _cmd_ops_deploy_macos(args),
+        "ops": lambda: _cmd_ops(args),
+        "migrate-storage-v2": lambda: _cmd_migrate_storage_v2(args),
         "srct-restore-audit": lambda: _cmd_srct_restore_audit(args),
         "identity-adjudicate": lambda: _cmd_identity_adjudicate(args),
         "identity-variant": lambda: _cmd_identity_variant(args),

@@ -3138,12 +3138,11 @@ def test_orientation_variants_are_keyed_by_team_not_by_name(tmp_path: Path) -> N
 
 
 def test_research_v12_adds_orientation_kind_preserving_the_ledger() -> None:
-    """研究库 v12：裁决账扩「方向」族须重建带 CHECK 的表——行、id、修订链、
-    索引、append-only 触发器、自引用外键原样保留；词表与 Python 侧逐项相等。"""
+    """扁平化研究库基线：裁决账支持 catalog_orientation、自引用外键与 append-only。"""
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.row_factory = sqlite3.Row
-    db._apply_chain(conn, db.RESEARCH_MIGRATIONS[:11])  # v11 形态（v9 建的旧 CHECK）
+    db.migrate_research(conn)
     insert = (
         "INSERT INTO jc_identity_adjudications (id, subject, kind, decision, sid,"
         " reason, evidence_ref, decided_by, decided_at, supersedes)"
@@ -3152,30 +3151,25 @@ def test_research_v12_adds_orientation_kind_preserving_the_ledger() -> None:
     ledger = [
         (1, "900001", "xg_pending", "defer", "2026-01-01", None),
         (2, "900002", "catalog_link", "force_link", "2026-01-02", None),
-        (3, "900002", "catalog_link", "withdraw", "2026-01-03", 2),  # 修订链
+        (3, "900002", "catalog_link", "withdraw", "2026-01-03", 2),
     ]
     conn.executemany(insert, ledger)
     conn.commit()
-    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):  # 旧 CHECK 拒收新族
-        conn.execute(insert, (4, "900003", "catalog_orientation", "confirm", "t", None))
-
-    db._apply_chain(conn, db.RESEARCH_MIGRATIONS)
-
     rows = conn.execute(
         "SELECT id, subject, kind, decision, decided_at, supersedes FROM"
         " jc_identity_adjudications ORDER BY id"
     ).fetchall()
-    assert [tuple(r) for r in rows] == ledger  # 原样搬行
+    assert [tuple(r) for r in rows] == ledger
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-    for offset, kind in enumerate(ib.ADJUDICATION_KINDS):  # Python 侧词表逐项可写
+    for offset, kind in enumerate(ib.ADJUDICATION_KINDS):
         conn.execute(insert, (100 + offset, f"k{offset}", kind, "confirm", "t", None))
-    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):  # 词表之外仍拒
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
         conn.execute(insert, (200, "bogus", "bogus", "confirm", "t", None))
-    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):  # 自引用外键仍在
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
         conn.execute(insert, (201, "dangling", "xg_pending", "defer", "t", 999))
     for statement in (
         "UPDATE jc_identity_adjudications SET reason = 'x' WHERE id = 1",
-        "DELETE FROM jc_identity_adjudications WHERE id = 100",  # 无被引用的行
+        "DELETE FROM jc_identity_adjudications WHERE id = 100",
     ):
         with pytest.raises(sqlite3.DatabaseError, match="append-only"):
             conn.execute(statement)
@@ -3193,7 +3187,7 @@ def test_research_v12_adds_orientation_kind_preserving_the_ledger() -> None:
         ).fetchone()[0]
         == "jc_identity_adjudications"
     )
-    assert db.migrate_research(conn) == len(db.RESEARCH_MIGRATIONS)  # 幂等重跑
+    assert db.migrate_research(conn) == db.RESEARCH_MIGRATIONS[-1][0]  # 幂等重跑
     assert conn.execute("SELECT count(*) FROM jc_identity_adjudications").fetchone()[
         0
     ] == (3 + len(ib.ADJUDICATION_KINDS))
@@ -3289,122 +3283,20 @@ def test_orientation_adjudication_confirms_a_swap_names_cannot_see(
     rconn.close()
 
 
-def _ledger_v11_conn() -> sqlite3.Connection:
-    """v11 形态的研究库（v9 建的旧 CHECK），裁决账里带一条修订链。"""
-    conn = sqlite3.connect(":memory:")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.row_factory = sqlite3.Row
-    db._apply_chain(conn, db.RESEARCH_MIGRATIONS[:11])
-    conn.executemany(
-        "INSERT INTO jc_identity_adjudications (id, subject, kind, decision, sid,"
-        " reason, evidence_ref, decided_by, decided_at, supersedes)"
-        " VALUES (?, ?, ?, ?, NULL, 'r', 'e', 'me', ?, ?)",
-        [
-            (1, "900001", "catalog_link", "force_link", "2026-01-01", None),
-            (2, "900001", "catalog_link", "withdraw", "2026-01-02", 1),
-        ],
-    )
-    conn.commit()
-    return conn
-
-
-def _assert_ledger_untouched(conn: sqlite3.Connection) -> None:
-    assert (
-        conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 11
-    )
-    rows = conn.execute(
-        "SELECT id, subject, decision, supersedes FROM jc_identity_adjudications"
-        " ORDER BY id"
-    ).fetchall()
-    assert [tuple(r) for r in rows] == [
-        (1, "900001", "force_link", None),
-        (2, "900001", "withdraw", 1),
-    ]
-    with pytest.raises(sqlite3.DatabaseError, match="append-only"):
-        conn.execute("DELETE FROM jc_identity_adjudications WHERE id = 2")
-
-
-@pytest.mark.parametrize(
-    ("setup", "teardown", "named"),
-    [
-        (
-            "CREATE VIEW led_v AS SELECT id FROM jc_identity_adjudications",
-            "DROP VIEW led_v",
-            "led_v",
-        ),
-        (
-            "CREATE TRIGGER ledger_custom BEFORE UPDATE ON jc_identity_adjudications"
-            " BEGIN SELECT 1; END",
-            "DROP TRIGGER ledger_custom",
-            "ledger_custom",
-        ),
-    ],
-)
-def test_research_v12_refuses_to_rebuild_over_foreign_schema_state(
-    setup: str, teardown: str, named: str
-) -> None:
-    """v12 预检：有视图引用裁决账、或账上有本模块之外建的触发器/索引时，任何
-    DDL 之前具名报错——RENAME 会在旧表已删后撞上视图，库外对象会随旧表被
-    静默丢弃。原表、行、触发器原样；障碍移除后同一库可正常升级。"""
-    conn = _ledger_v11_conn()
-    conn.execute(setup)
-    with pytest.raises(RuntimeError, match=named):
-        db._apply_chain(conn, db.RESEARCH_MIGRATIONS)
-    _assert_ledger_untouched(conn)
-    conn.execute(teardown)
-    db._apply_chain(conn, db.RESEARCH_MIGRATIONS)
-    assert db.migrate_research(conn) == len(db.RESEARCH_MIGRATIONS)
-    assert [
-        tuple(r)
-        for r in conn.execute(
-            "SELECT id, decision, supersedes FROM jc_identity_adjudications ORDER BY id"
-        )
-    ] == [(1, "force_link", None), (2, "withdraw", 1)]
-    conn.close()
-
-
-def test_research_v12_refuses_dangling_supersedes() -> None:
-    """外键关闭期间混入的悬空 supersedes：搬行会撞外键——预检先具名报错，原表原样。"""
-    conn = sqlite3.connect(":memory:")  # 外键默认关闭
-    conn.row_factory = sqlite3.Row
-    db._apply_chain(conn, db.RESEARCH_MIGRATIONS[:11])
-    conn.execute(
-        "INSERT INTO jc_identity_adjudications (id, subject, kind, decision,"
-        " reason, evidence_ref, decided_by, decided_at, supersedes)"
-        " VALUES (1, 's', 'xg_pending', 'defer', 'r', 'e', 'me', 't', 999)"
-    )
-    conn.commit()
-    with pytest.raises(RuntimeError, match="外键违例"):
-        db._apply_chain(conn, db.RESEARCH_MIGRATIONS)
-    assert (
-        conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 11
-    )
-    assert (
-        conn.execute("SELECT count(*) FROM jc_identity_adjudications").fetchone()[0]
-        == 1
-    )
-    conn.close()
-
-
-def test_ledger_supersedes_index_after_fresh_chain_and_upgrade() -> None:
-    """supersedes 是自引用外键的子键：建索引后 DROP 的隐式 DELETE 与生效裁决的
-    关联探测才走索引（否则外键开启下逐行全表扫描、持写锁）。"""
+def test_ledger_supersedes_index_on_flattened_baseline() -> None:
+    """supersedes 是自引用外键子键：基线已建 idx_adjudications_supersedes。"""
     fresh = sqlite3.connect(":memory:")
     fresh.row_factory = sqlite3.Row
     db.migrate_research(fresh)
-    upgraded = _ledger_v11_conn()
-    db._apply_chain(upgraded, db.RESEARCH_MIGRATIONS)
-    for conn in (fresh, upgraded):
-        plan = " ".join(
-            str(row[3])
-            for row in conn.execute(
-                "EXPLAIN QUERY PLAN SELECT 1 FROM jc_identity_adjudications"
-                " WHERE supersedes = ?",
-                (1,),
-            )
+    plan = " ".join(
+        str(row[3])
+        for row in fresh.execute(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM jc_identity_adjudications"
+            " WHERE supersedes = ?",
+            (1,),
         )
-        assert "idx_adjudications_supersedes" in plan
-    conn.close()
+    )
+    assert "idx_adjudications_supersedes" in plan
     fresh.close()
 
 

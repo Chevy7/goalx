@@ -14,8 +14,22 @@ from loguru import logger
 
 from goalx_backend.config import get_settings
 from goalx_backend.migrations import MIGRATIONS, RESEARCH_MIGRATIONS, MigrationFn
+from goalx_backend.storage_layout import StorageDomain, synchronous_mode
 
 SQLITE_BUSY_TIMEOUT_MS = 15_000
+
+
+class UnsupportedHistoricalSchemaVersionError(RuntimeError):
+    """Raised when an existing SQLite DB is at a retired pre-baseline version."""
+
+    def __init__(self, *, current_version: int, required_version: int) -> None:
+        self.current_version = current_version
+        self.required_version = required_version
+        super().__init__(
+            f"Unsupported historical SQLite schema version ({current_version}); "
+            f"required baseline version is v{required_version} "
+            "(only fresh v0 or baseline+ versions may open; run migrate-storage-v2)"
+        )
 
 
 def utc_now_iso() -> str:
@@ -90,6 +104,11 @@ def migrate_research(conn: sqlite3.Connection) -> int:
 def _apply_chain(
     conn: sqlite3.Connection, chain: tuple[tuple[int, MigrationFn], ...]
 ) -> int:
+    current = current_version(conn)
+    if chain and 0 < current < chain[0][0]:
+        raise UnsupportedHistoricalSchemaVersionError(
+            current_version=current, required_version=chain[0][0]
+        )
     conn.execute(
         """
             CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -161,6 +180,63 @@ def connect_research(
     conn.execute("PRAGMA foreign_keys=ON")
     migrate_research(conn)
     return conn
+
+
+def connect_domain(
+    domain: StorageDomain,
+    db_path: str | Path,
+    *,
+    readonly: bool = False,
+) -> sqlite3.Connection:
+    """Open a five-domain SQLite connection with domain-appropriate durability."""
+    resolved = Path(db_path)
+    if readonly:
+        quoted = quote(resolved.resolve().as_posix(), safe="/:")
+        conn = sqlite3.connect(
+            f"file:{quoted}?mode=ro", uri=True, check_same_thread=False
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(resolved, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+    _wal_attempts = 3
+    for attempt in range(_wal_attempts):
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            break
+        except sqlite3.OperationalError:
+            if attempt == _wal_attempts - 1:
+                logger.warning("域库 {} WAL 设置让位（并发首开）：{}", domain, resolved)
+            time.sleep(0.1)
+    conn.execute(f"PRAGMA synchronous={synchronous_mode(domain)}")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def connect_workstation(
+    db_path: str | Path, *, readonly: bool = False
+) -> sqlite3.Connection:
+    """Open ``workstation.sqlite`` (RPO=0, ``synchronous=FULL``)."""
+    return connect_domain("workstation", db_path, readonly=readonly)
+
+
+def connect_reference(
+    db_path: str | Path, *, readonly: bool = False
+) -> sqlite3.Connection:
+    """Open ``reference.sqlite`` (RPO=0, ``synchronous=FULL``)."""
+    return connect_domain("reference", db_path, readonly=readonly)
+
+
+def connect_catalog(
+    db_path: str | Path, *, readonly: bool = False
+) -> sqlite3.Connection:
+    """Open ``catalog.sqlite`` (rebuildable, ``synchronous=NORMAL``)."""
+    return connect_domain("catalog", db_path, readonly=readonly)
 
 
 @contextmanager

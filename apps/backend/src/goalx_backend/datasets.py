@@ -647,9 +647,22 @@ _SHADOW_RETRAIN = DatasetSpec(
     ),
 )
 
+_CORE_BACKUP = DatasetSpec(
+    name="core-backup",
+    cron="45 23 * * *",
+    task=tasks.core_backup,
+    cli_help="D-6: 每日盘后 core 档在线热备（workstation + reference）",
+    flow_help=(
+        "每日盘后 23:45（Asia/Shanghai）执行 core 档 SQLite Online Backup + GFS 热备。"
+    ),
+    cli=False,
+    resume=True,
+    catchup=True,
+)
+
 #: 注册面（edge-frontier 票 01 加 h8-drift-weekly 成 23 条；edge-deep
 #: 票 13 U11 加 lottery-ann-weekly + quarterly-sweep 成 25 条；srct-identity
-#: 批 4/5 加 identity-reconcile + identity-observe 成 27 条）：
+#: 批 4/5 加 identity-reconcile + identity-observe 成 27 条；D-6 加 core-backup）：
 #: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
     _GUARDIAN,
@@ -680,6 +693,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _WEEKLY_AGENT,
     _MONTHLY_READ,
     _SHADOW_RETRAIN,
+    _CORE_BACKUP,
 )
 
 

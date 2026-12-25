@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 from goalx_backend.data import fixtures as fx
@@ -131,99 +130,14 @@ def test_draw_result_first_seen_survives_correction(db, monkeypatch) -> None:
     )
 
 
-def test_migration_v75_backfills_first_seen_from_the_first_revision() -> None:
-    """v75 回填只认有据可查的：修订行取首条修订 previous 里的 created_at，
-    未修订行=当前 created_at；收盘首次写入时刻不回填（未知不伪造）。"""
+def test_baseline_has_first_seen_and_close_reconciled_columns() -> None:
+    """扁平化基线确认：first_seen_at 与 close_reconciled_at 列在位。"""
     conn = connect(":memory:")
-    _apply_chain(conn, MIGRATIONS[:74])
-    plain, revised = seed_fixtures(conn, 2)
-    for fixture, created in (
-        (plain, "2026-11-01T00:00:00+00:00"),
-        (revised, "2026-11-04T00:00:00+00:00"),
-    ):
-        conn.execute(
-            "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source,"
-            " created_at) VALUES (?, 1, 0, 'srct', ?)",
-            (fixture, created),
-        )
-    conn.execute(
-        "INSERT INTO draw_result_revisions (fixture_id, previous, replacement, reason,"
-        " recorded_at) VALUES (?, ?, ?, 'corrected', '2026-11-04T00:00:00+00:00')",
-        (
-            revised,
-            json.dumps(
-                {
-                    "fixture_id": revised,
-                    "home_goals": 0,
-                    "away_goals": 0,
-                    "created_at": "2026-11-02T06:00:00+00:00",
-                }
-            ),
-            json.dumps({"fixture_id": revised, "home_goals": 1, "away_goals": 0}),
-        ),
-    )
-    conn.execute(
-        "INSERT INTO frozen_decisions (fixture_id, selection_code, business_date,"
-        " decision, reason_code, rule_version, as_of, odds, p_sharp, settled_outcome,"
-        " p_sharp_close, close_ref, reconciled_at)"
-        " VALUES (?, 'h', '2026-11-01', 'would_bet', 'edge', 'v1',"
-        " '2026-11-01T12:00:00+00:00', 2.0, 0.5, 'won', 0.55, 'srct:pinnacle',"
-        " '2026-11-05T00:00:00+00:00')",
-        (plain,),
-    )
-
     _apply_chain(conn, MIGRATIONS)
-
-    seen = {
-        int(row["fixture_id"]): row["first_seen_at"]
-        for row in conn.execute("SELECT fixture_id, first_seen_at FROM draw_results")
+    assert "first_seen_at" in {
+        row[1] for row in conn.execute("PRAGMA table_info(draw_results)")
     }
-    assert seen == {
-        plain: "2026-11-01T00:00:00+00:00",
-        revised: "2026-11-02T06:00:00+00:00",
-    }
-    # v75 只加列不回填：旧收盘行在 v75 这一步还没有首写时刻
-    v75_conn = conn
     assert "close_reconciled_at" in {
-        row[1] for row in v75_conn.execute("PRAGMA table_info(frozen_decisions)")
+        row[1] for row in conn.execute("PRAGMA table_info(frozen_decisions)")
     }
-    legacy = conn.execute(
-        "SELECT close_reconciled_at, reconciled_at FROM frozen_decisions"
-        " WHERE fixture_id = ?",
-        (plain,),
-    ).fetchone()
-    # v76 以最近一次对账触碰（首写时刻的上界）回填——旧行从此按它进窗受核
-    assert (legacy["close_reconciled_at"], legacy["reconciled_at"]) == (
-        "2026-11-05T00:00:00+00:00",
-        "2026-11-05T00:00:00+00:00",
-    )
-    conn.close()
-
-
-def test_migration_v75_leaves_legacy_close_time_alone_and_v76_fills_it() -> None:
-    """v75 只加列、不动旧行；v76 才以 reconciled_at 回填（分两步各自幂等）。"""
-    conn = connect(":memory:")
-    _apply_chain(conn, MIGRATIONS[:74])  # v74：还没有这两列
-    plain, _ = seed_fixtures(conn, 2)
-    conn.execute(
-        "INSERT INTO frozen_decisions (fixture_id, selection_code, business_date,"
-        " decision, reason_code, rule_version, as_of, odds, p_sharp, settled_outcome,"
-        " p_sharp_close, close_ref, reconciled_at)"
-        " VALUES (?, 'h', '2026-11-01', 'would_bet', 'edge', 'v1',"
-        " '2026-11-01T12:00:00+00:00', 2.0, 0.5, 'won', 0.55, 'srct:pinnacle',"
-        " '2026-11-05T00:00:00+00:00')",
-        (plain,),
-    )
-    _apply_chain(conn, MIGRATIONS[:75])  # 只到 v75
-    row = conn.execute(
-        "SELECT close_reconciled_at FROM frozen_decisions WHERE fixture_id = ?",
-        (plain,),
-    ).fetchone()
-    assert row["close_reconciled_at"] is None
-    _apply_chain(conn, MIGRATIONS)  # v76
-    row = conn.execute(
-        "SELECT close_reconciled_at FROM frozen_decisions WHERE fixture_id = ?",
-        (plain,),
-    ).fetchone()
-    assert row["close_reconciled_at"] == "2026-11-05T00:00:00+00:00"
     conn.close()

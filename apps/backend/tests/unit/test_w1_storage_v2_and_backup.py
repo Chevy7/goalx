@@ -1,0 +1,637 @@
+"""Ticket 06 (D-6) tests: five-domain layout, STRICT SQLite, migrate-v2, GFS backup."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import sqlite3
+import tarfile
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import NamedTuple, cast
+
+import pytest
+
+from goalx_backend import cli, datasets, db, schedules, storage_backup, tasks
+from goalx_backend import storage_migration_v2 as mig_v2
+from goalx_backend import storage_schemas as schemas
+from goalx_backend.config import Settings
+from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.storage_layout import (
+    ALL_STORAGE_DOMAINS,
+    CORE_BACKUP_DOMAINS,
+    StorageLayout,
+)
+
+
+class _FakeDiskUsage(NamedTuple):
+    total: int
+    used: int
+    free: int
+
+
+def _seed_legacy_stack(root: Path) -> tuple[StorageLayout, mig_v2.LegacySources]:
+    """Build populated legacy ops + research + checkpoint DBs under ``root``."""
+    ops_path = root / "legacy-goalx.db"
+    research_path = root / "legacy-research.db"
+    corpus_root = root / "legacy-corpus"
+    state_root = root / "v2-state"
+
+    ops_conn = db.connect(ops_path)
+    assert db.migrate(ops_conn) == 80
+    ops_conn.execute(
+        "INSERT INTO competitions (id, name, created_at) "
+        "VALUES (1, 'Premier League', '2026-12-25T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO teams (id, canonical_name, created_at) "
+        "VALUES (1, 'Arsenal', '2026-12-25T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO teams (id, canonical_name, created_at) "
+        "VALUES (2, 'Chelsea', '2026-12-25T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO fixtures (id, competition_id, kickoff_utc, home_team_id, "
+        "away_team_id) VALUES (10, 1, '2026-12-26T15:00:00+00:00', 1, 2)"
+    )
+    ops_conn.execute(
+        "INSERT INTO source_match_links (fixture_id, source, source_match_id, "
+        "method, status, mapped_at, confirmed_at, evidence) "
+        "VALUES (10, 'srct', '555001', 'manual', 'linked', "
+        "'2026-12-25T01:00:00+00:00', '2026-12-25T01:00:00+00:00', 'manual')"
+    )
+    ops_conn.execute(
+        "INSERT INTO bankroll_events (occurred_at, kind, amount_cny, balance_after) "
+        "VALUES ('2026-12-25T02:00:00+00:00', 'deposit', 1000.0, 1000.0)"
+    )
+    ops_conn.execute(
+        "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source, "
+        "created_at) VALUES (10, 2, 1, 'uniform', '2026-12-25T23:00:00+00:00')"
+    )
+    ops_conn.commit()
+    ops_conn.close()
+
+    res_conn = db.connect_research(research_path)
+    res_conn.execute(
+        "INSERT INTO backtest_runs (id, label, params, status, created_at) "
+        "VALUES (1, 'baseline-run', '{}', 'done', '2026-12-25T00:00:00+00:00')"
+    )
+    res_conn.execute(
+        "INSERT INTO jc_identity_adjudications (id, subject, kind, decision, sid, "
+        "reason, evidence_ref, decided_by, decided_at, supersedes) "
+        "VALUES (1, '900001', 'catalog_orientation', 'confirm', '555001', "
+        "'human-verified', 'ref:1', 'owner', '2026-12-25T03:00:00+00:00', NULL)"
+    )
+    res_conn.execute(
+        "INSERT INTO jc_srct_manual_variants (id, jc_name, srct_name, evidence_ref, "
+        "decided_by, decided_at, note) "
+        "VALUES (1, '阿森纳', 'Arsenal FC', 'ref:2', 'owner', "
+        "'2026-12-25T03:05:00+00:00', 'alias confirmed')"
+    )
+    res_conn.commit()
+    res_conn.close()
+
+    store = CorpusStore(corpus_root)
+    store.ensure_tree()
+    with store._checkpoint() as cp_conn:
+        cp_conn.execute(
+            "INSERT INTO dataset_watermarks (job_key, last_started_at, "
+            "last_succeeded_at, last_status, last_error, missed_runs, updated_at) "
+            "VALUES ('daily-capture', '2026-12-25T10:00:00+00:00', "
+            "'2026-12-25T10:00:00+00:00', 'succeeded', NULL, 0, "
+            "'2026-12-25T10:00:00+00:00')"
+        )
+        cp_conn.execute(
+            "INSERT INTO corrupt_archive_quarantine "
+            "(layer, provider, dataset, artifact_key, original_path, quarantine_path, "
+            "byte_size, intact_rows, replayed_rows, reason, quarantined_at) "
+            "VALUES ('bronze', 'srct', 'day_page', '20261225', 'bronze/a.gz', "
+            "'quarantine/a.gz', 128, 0, 0, 'truncated', '2026-12-25T04:00:00+00:00')"
+        )
+        cp_conn.commit()
+    store.close()
+
+    layout = StorageLayout(state_root=state_root, lake_root=corpus_root)
+    sources = mig_v2.LegacySources(
+        ops_db_path=ops_path,
+        research_db_path=research_path,
+        checkpoint_db_path=corpus_root / "checkpoint.db",
+    )
+    return layout, sources
+
+
+def _make_archive_with_timestamp(
+    layout: StorageLayout,
+    backup_dir: Path,
+    stamp: datetime,
+    *,
+    profile: storage_backup.BackupProfile = "core",
+) -> Path:
+    receipt = storage_backup.backup_workstation(
+        layout, profile=profile, backup_dir=backup_dir, force=True
+    )
+    src_archive = Path(str(receipt["archive_path"]))
+    src_checksum = Path(str(receipt["checksum_path"]))
+    target_name = f"goalx-{profile}-{stamp.strftime('%Y%m%dT%H%M%S%fZ')}.tar.gz"
+    dst_archive = backup_dir / target_name
+    dst_checksum = backup_dir / f"{target_name}.sha256"
+    src_archive.rename(dst_archive)
+    hex_digest = src_checksum.read_text(encoding="utf-8").split()[0]
+    dst_checksum.write_text(f"{hex_digest}  {target_name}\n", encoding="utf-8")
+    src_checksum.unlink(missing_ok=True)
+    return dst_archive
+
+
+def test_five_domain_layout_and_rpo_pragmas(tmp_path: Path) -> None:
+    layout = StorageLayout(state_root=tmp_path / "state")
+    layout.ensure_dirs()
+    assert layout.workstation_dir.is_dir()
+    assert layout.reference_dir.is_dir()
+    assert layout.catalog_dir.is_dir()
+    assert layout.lake_dir.is_dir()
+    assert layout.runtime_dir.is_dir()
+    assert CORE_BACKUP_DOMAINS == ("workstation", "reference")
+
+    expected_sync = {"workstation": 2, "reference": 2, "catalog": 1}  # FULL=2, NORMAL=1
+    for domain in ALL_STORAGE_DOMAINS:
+        conn = db.connect_domain(domain, layout.db_path(domain))
+        try:
+            sync_val = int(conn.execute("PRAGMA synchronous").fetchone()[0])
+            jmode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            fk = int(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+            busy = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+            assert sync_val == expected_sync[domain]
+            assert jmode == "wal"
+            assert fk == 1
+            assert busy == db.SQLITE_BUSY_TIMEOUT_MS
+        finally:
+            conn.close()
+
+
+def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
+    layout = StorageLayout(state_root=tmp_path / "state")
+    versions = schemas.init_storage_v2(layout)
+    assert versions == {"workstation": 1, "reference": 1, "catalog": 1}
+    # Idempotent re-init.
+    assert schemas.init_storage_v2(layout) == versions
+
+    # Disjoint partition covers all 152 unique domain tables.
+    w = schemas.DOMAIN_TABLES["workstation"]
+    r = schemas.DOMAIN_TABLES["reference"]
+    c = schemas.DOMAIN_TABLES["catalog"]
+    assert w.isdisjoint(r)
+    assert w.isdisjoint(c)
+    assert r.isdisjoint(c)
+    assert len(w | r | c) == 152
+    assert "jc_identity_adjudications" in r
+    assert "jc_srct_manual_variants" in r
+    assert "jc_identity_adjudications" not in c
+    assert "dataset_watermarks" in c
+
+    for domain in ALL_STORAGE_DOMAINS:
+        conn = db.connect_domain(domain, layout.db_path(domain))
+        try:
+            assert schemas.verify_strict_tables(conn) == []
+            assert schemas.read_user_version(conn) == 1
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        finally:
+            conn.close()
+
+    # STRICT rejects wrong-type insert; source_match_links has contract_semantics.
+    ref_conn = db.connect_reference(layout.reference_db_path)
+    try:
+        cols = {
+            str(row["name"])
+            for row in ref_conn.execute("PRAGMA table_info(source_match_links)")
+        }
+        assert "contract_semantics" in cols
+        with pytest.raises(sqlite3.IntegrityError):
+            ref_conn.execute(
+                "INSERT INTO competitions (id, name, created_at) "
+                "VALUES ('not-an-int', 'Bad', 't')"
+            )
+    finally:
+        ref_conn.close()
+
+    # Retired/future versions fail closed.
+    bad_conn = sqlite3.connect(":memory:")
+    bad_conn.execute("PRAGMA user_version = 99")
+    with pytest.raises(db.UnsupportedHistoricalSchemaVersionError):
+        schemas.migrate_workstation(bad_conn)
+    bad_conn.close()
+
+    legacy_conn = sqlite3.connect(":memory:")
+    legacy_conn.row_factory = sqlite3.Row
+    legacy_conn.execute(
+        "CREATE TABLE schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    legacy_conn.execute(
+        "INSERT INTO schema_migrations VALUES (79, '2026-12-01T00:00:00+00:00')"
+    )
+    with pytest.raises(db.UnsupportedHistoricalSchemaVersionError):
+        db.migrate(legacy_conn)
+    legacy_conn.close()
+
+
+def _assert_migrated_domain_rows(layout: StorageLayout) -> None:
+    ws_conn = db.connect_workstation(layout.workstation_db_path, readonly=True)
+    try:
+        assert schemas.verify_strict_tables(ws_conn) == []
+        row = ws_conn.execute("SELECT balance_after FROM bankroll_events").fetchone()
+        assert row is not None
+        assert float(row["balance_after"]) == 1000.0
+    finally:
+        ws_conn.close()
+
+    ref_conn = db.connect_reference(layout.reference_db_path)
+    try:
+        assert schemas.verify_strict_tables(ref_conn) == []
+        adj = ref_conn.execute(
+            "SELECT subject, kind FROM jc_identity_adjudications"
+        ).fetchone()
+        assert adj is not None
+        assert tuple(adj) == ("900001", "catalog_orientation")
+        with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+            ref_conn.execute("DELETE FROM jc_identity_adjudications WHERE id = 1")
+    finally:
+        ref_conn.close()
+
+    cat_conn = db.connect_catalog(layout.catalog_db_path, readonly=True)
+    try:
+        assert schemas.verify_strict_tables(cat_conn) == []
+        wm = cat_conn.execute("SELECT job_key FROM dataset_watermarks").fetchone()
+        assert wm is not None
+        assert str(wm["job_key"]) == "daily-capture"
+        bt = cat_conn.execute("SELECT label FROM backtest_runs").fetchone()
+        assert bt is not None
+        assert str(bt["label"]) == "baseline-run"
+    finally:
+        cat_conn.close()
+
+
+def test_migrate_storage_v2_dry_run_lock_guard_and_parity(tmp_path: Path) -> None:
+    layout, sources = _seed_legacy_stack(tmp_path)
+
+    # --dry-run creates zero files.
+    plan = mig_v2.migrate_storage_v2(layout, sources, dry_run=True)
+    assert plan["status"] == "dry_run"
+    assert plan["adjudications_to_reference"] == 1
+    assert plan["manual_variants_to_reference"] == 1
+    assert not layout.state_root.exists()
+
+    # Active flock fails closed.
+    lock_file = layout.runtime_dir / "serve.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(mig_v2.ActiveLockError):
+            mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    # Active SQLite writer lock fails closed.
+    assert sources.ops_db_path is not None
+    writer = sqlite3.connect(sources.ops_db_path)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(mig_v2.ActiveLockError):
+            mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+        writer.rollback()
+    finally:
+        writer.close()
+
+    # Execute full migration with parity checks.
+    receipt = mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+    assert receipt["status"] == "completed"
+    assert receipt["adjudications_migrated"] == 1
+    assert receipt["manual_variants_migrated"] == 1
+
+    # Refuses overwrite without --force.
+    with pytest.raises(mig_v2.StorageMigrationError):
+        mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+
+    _assert_migrated_domain_rows(layout)
+    assert sources.ops_db_path.is_file()
+    assert sources.research_db_path is not None
+    assert sources.research_db_path.is_file()
+
+
+def test_migrate_storage_v2_rejects_unmapped_table(tmp_path: Path) -> None:
+    layout, sources = _seed_legacy_stack(tmp_path)
+    assert sources.ops_db_path is not None
+    conn = sqlite3.connect(sources.ops_db_path)
+    conn.execute("CREATE TABLE rogue_unknown_table (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(mig_v2.UnmappedTableError, match="rogue_unknown_table"):
+        mig_v2.migrate_storage_v2(layout, sources, dry_run=True)
+
+
+def test_backup_dedup_space_breaker_config_error_and_gfs(tmp_path: Path) -> None:
+    layout, sources = _seed_legacy_stack(tmp_path)
+    mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+    backup_dir = layout.resolved_backup_dir
+
+    # Open WAL writer concurrently during online backup.
+    writer = db.connect_workstation(layout.workstation_db_path)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        first = storage_backup.backup_workstation(
+            layout,
+            profile="core",
+            backup_dir=backup_dir,
+            disk_usage_fn=lambda _p: _FakeDiskUsage(10**12, 0, 10**12),
+        )
+        writer.rollback()
+    finally:
+        writer.close()
+
+    assert first["status"] == "completed"
+    assert first["included_dbs"] == ["workstation", "reference"]
+    archive_path = Path(str(first["archive_path"]))
+    assert archive_path.is_file()
+    assert Path(str(first["checksum_path"])).is_file()
+    verified = storage_backup.verify_backup_archive(archive_path)
+    assert verified["ok"] is True
+    assert verified["verified_dbs"] == ["workstation", "reference"]
+
+    # Skip-if-unchanged produces zero new archive files.
+    second = storage_backup.backup_workstation(
+        layout, profile="core", backup_dir=backup_dir
+    )
+    assert second["status"] == "skipped_unchanged"
+    assert second["skipped_unchanged"] is True
+    assert len(list(backup_dir.glob("goalx-core-*.tar.gz"))) == 1
+
+    # Unknown DB env var fails closed & invokes alert callback.
+    alerts: list[tuple[str, str]] = []
+    with pytest.raises(storage_backup.BackupConfigError):
+        storage_backup.backup_workstation(
+            layout,
+            profile="core",
+            env_enabled_dbs="workstation,nonexistent",
+            backup_dir=backup_dir,
+            on_failure_alert=lambda t, m: alerts.append((t, m)),
+        )
+    assert alerts
+    assert alerts[0][0] == "backup_config_error"
+    # Config typo must NOT overwrite healthy latest-receipt.json.
+    receipt_data = cast(
+        "dict[str, object]",
+        json.loads((backup_dir / "latest-receipt.json").read_text(encoding="utf-8")),
+    )
+    assert receipt_data["status"] == "skipped_unchanged"
+
+    # Low disk free space fails closed & writes failed receipt.
+    alerts.clear()
+    with pytest.raises(storage_backup.BackupSpaceError):
+        storage_backup.backup_workstation(
+            layout,
+            profile="core",
+            backup_dir=backup_dir,
+            force=True,
+            disk_usage_fn=lambda _p: _FakeDiskUsage(1024, 1020, 4),
+            on_failure_alert=lambda t, m: alerts.append((t, m)),
+        )
+    assert alerts
+    assert alerts[0][0] == "backup_failed"
+
+    # GFS retention keeps newest 7 daily + 4 weekly and enforces byte cap (>=2 kept).
+    gfs_dir = tmp_path / "gfs"
+    gfs_dir.mkdir()
+    base = datetime(2026, 12, 25, 23, 45, 0, tzinfo=UTC)
+    for days_ago in range(15):
+        _make_archive_with_timestamp(layout, gfs_dir, base - timedelta(days=days_ago))
+    # Also add 3 older weekly snapshots.
+    for weeks_ago in (4, 5, 6):
+        _make_archive_with_timestamp(layout, gfs_dir, base - timedelta(weeks=weeks_ago))
+
+    pruned, retained_count, _total_bytes = storage_backup.prune_backups(
+        gfs_dir,
+        "core",
+        storage_backup.BackupPolicy(
+            max_dir_bytes=500 * 1024 * 1024,
+            gfs_daily_keep=7,
+            gfs_weekly_keep=4,
+            min_keep_archives=2,
+        ),
+    )
+    assert len(pruned) > 0
+    # At most 7 daily + distinct weekly slots (some days overlap ISO weeks).
+    assert retained_count <= 11
+    assert retained_count >= 7
+
+    # Tiny byte cap still retains at least min_keep_archives=2.
+    _pruned2, retained2, _ = storage_backup.prune_backups(
+        gfs_dir,
+        "core",
+        storage_backup.BackupPolicy(max_dir_bytes=1, min_keep_archives=2),
+    )
+    assert retained2 == 2
+
+
+def test_restore_integrity_tar_safety_lock_guard_and_untouched(tmp_path: Path) -> None:
+    layout, sources = _seed_legacy_stack(tmp_path)
+    mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+    receipt = storage_backup.backup_workstation(layout, profile="core")
+    archive = Path(str(receipt["archive_path"]))
+
+    # Tampered checksum rejected.
+    tampered_archive = tmp_path / "tampered.tar.gz"
+    tampered_archive.write_bytes(archive.read_bytes())
+    tampered_sha = tmp_path / "tampered.tar.gz.sha256"
+    tampered_sha.write_text("0" * 64 + "  tampered.tar.gz\n", encoding="utf-8")
+    with pytest.raises(storage_backup.RestoreIntegrityError, match="SHA-256 mismatch"):
+        storage_backup.verify_backup_archive(tampered_archive)
+
+    # Path traversal archive rejected.
+    evil_tar = tmp_path / "evil.tar.gz"
+    with tarfile.open(evil_tar, "w:gz") as tf:
+        info = tarfile.TarInfo("../escape.txt")
+        payload = b"bad"
+        info.size = len(payload)
+        import io
+
+        tf.addfile(info, io.BytesIO(payload))
+    digest = storage_backup._sha256_file(evil_tar).removeprefix("sha256:")
+    tmp_path.joinpath("evil.tar.gz.sha256").write_text(
+        f"{digest}  evil.tar.gz\n", encoding="utf-8"
+    )
+    with pytest.raises(storage_backup.RestoreIntegrityError, match="escapes"):
+        storage_backup.verify_backup_archive(evil_tar)
+
+    # Active SQLite writer blocks restore fail-closed.
+    writer = db.connect_workstation(layout.workstation_db_path)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(storage_backup.RestoreLockError):
+            storage_backup.restore_workstation(archive, layout)
+        writer.rollback()
+    finally:
+        writer.close()
+
+    # Restore to clean drill root reports restored_dbs & untouched_dbs=("catalog",).
+    drill_layout = StorageLayout(state_root=tmp_path / "drill")
+    restored = storage_backup.restore_workstation(archive, drill_layout)
+    assert restored["status"] == "completed"
+    assert restored["restored_dbs"] == ["workstation", "reference"]
+    assert restored["untouched_dbs"] == ["catalog"]
+    assert drill_layout.workstation_db_path.is_file()
+    assert drill_layout.reference_db_path.is_file()
+    assert not drill_layout.catalog_db_path.exists()
+
+
+def test_core_backup_task_schedule_and_cli_roundtrip(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Isolate repo_root lock check to tmp_path so tests do not collide with a
+    # live workstation `.scratch/serve.lock` on the host machine.
+    real_check_locks = mig_v2.check_active_locks
+    monkeypatch.setattr(
+        mig_v2,
+        "check_active_locks",
+        lambda layout, sources, **_kw: real_check_locks(
+            layout, sources, repo_root=tmp_path
+        ),
+    )
+    # Pre-cutover cleanly skips without raising.
+    empty_settings = Settings(state_root=tmp_path / "unmigrated")
+    assert tasks.core_backup(empty_settings)["status"] == "skipped_unmigrated"
+
+    # Registered in daily schedules right after daily-wrap.
+    jobs = schedules.build_jobs()
+    assert "core-backup" in jobs
+    assert jobs["core-backup"].cron == "45 23 * * *"
+    assert jobs["core-backup"].timezone == "Asia/Shanghai"
+    assert "core-backup" in datasets.resume_names()
+
+    layout, sources = _seed_legacy_stack(tmp_path)
+    assert (
+        cli.main(
+            [
+                "migrate-storage-v2",
+                "--state-root",
+                str(layout.state_root),
+                "--db-path",
+                str(sources.ops_db_path),
+                "--research-db-path",
+                str(sources.research_db_path),
+                "--corpus-root",
+                str(layout.lake_dir),
+                "--yes",
+            ]
+        )
+        == 0
+    )
+    mig_out = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    assert mig_out["status"] == "completed"
+
+    assert (
+        cli.main(
+            [
+                "ops",
+                "backup-core",
+                "--state-root",
+                str(layout.state_root),
+                "--profile",
+                "core",
+            ]
+        )
+        == 0
+    )
+    bk_out = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    assert bk_out["status"] == "completed"
+    archive_str = str(bk_out["archive_path"])
+
+    assert cli.main(["ops", "verify-backup", "--archive", archive_str]) == 0
+    vf_out = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    assert vf_out["ok"] is True
+
+    # Also invoke tasks.core_backup directly (hits skipped_unchanged).
+    migrated_settings = Settings(
+        state_root=layout.state_root,
+        corpus_root=layout.lake_dir,
+    )
+    assert tasks.core_backup(migrated_settings)["status"] == "skipped_unchanged"
+    # Use Callable annotation check cleanly.
+    cb: Callable[..., dict[str, object]] = tasks.core_backup
+    assert callable(cb)
+
+
+def test_review_blocker_regressions(tmp_path: Path) -> None:
+    """Regressions for all 3-axis review Blockers (#1-#5)."""
+    # Blocker #1: tm_snap_transfers preserves NULL from_club_id / to_club_id.
+    layout, sources = _seed_legacy_stack(tmp_path)
+    assert sources.research_db_path is not None
+    rconn = sqlite3.connect(sources.research_db_path)
+    rconn.execute(
+        "INSERT INTO tm_snap_transfers "
+        "(player_id, transfer_date, from_club_id, to_club_id, player_name) "
+        "VALUES (42, '2026-07-01', NULL, NULL, 'Free Agent')"
+    )
+    rconn.commit()
+    rconn.close()
+    receipt = mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+    assert receipt["status"] == "completed"
+    cat = db.connect_catalog(layout.catalog_db_path, readonly=True)
+    try:
+        row = cat.execute(
+            "SELECT player_id, from_club_id, to_club_id FROM tm_snap_transfers"
+        ).fetchone()
+        assert row is not None
+        assert tuple(row) == (42, None, None)
+    finally:
+        cat.close()
+
+    # Blocker #2: single missing RPO=0 core DB MUST fail closed, never skip.
+    partial_root = tmp_path / "partial-core"
+    partial_layout = StorageLayout(state_root=partial_root)
+    schemas.init_storage_v2(partial_layout)
+    partial_layout.reference_db_path.unlink()
+    partial_settings = Settings(
+        state_root=partial_root,
+        alert_macos_enabled=False,
+    )
+    with pytest.raises(storage_backup.BackupError, match="reference"):
+        tasks.core_backup(partial_settings)
+
+    # Blocker #3: all-missing legacy sources fail closed instead of empty DBs.
+    empty_sources = mig_v2.LegacySources(
+        ops_db_path=tmp_path / "typo-goalx.db",
+        research_db_path=tmp_path / "typo-research.db",
+        checkpoint_db_path=tmp_path / "typo-checkpoint.db",
+    )
+    with pytest.raises(mig_v2.StorageMigrationError, match="No legacy source"):
+        mig_v2.migrate_storage_v2(
+            StorageLayout(state_root=tmp_path / "never-created"),
+            empty_sources,
+            dry_run=False,
+        )
+
+    # Blocker #5: corrupt manifest.json raises RestoreIntegrityError.
+    corrupt_tar = tmp_path / "corrupt-manifest.tar.gz"
+    import io
+
+    with tarfile.open(corrupt_tar, "w:gz") as tf:
+        payload = b"{not valid json"
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    digest = storage_backup._sha256_file(corrupt_tar).removeprefix("sha256:")
+    tmp_path.joinpath("corrupt-manifest.tar.gz.sha256").write_text(
+        f"{digest}  corrupt-manifest.tar.gz\n", encoding="utf-8"
+    )
+    with pytest.raises(storage_backup.RestoreIntegrityError, match="Corrupt archive"):
+        storage_backup.verify_backup_archive(corrupt_tar)
+
+    # Explicit empty --dbs "" raises BackupConfigError instead of default fallback.
+    with pytest.raises(storage_backup.BackupConfigError):
+        storage_backup.resolve_enabled_dbs("core", dbs=[""])

@@ -360,30 +360,15 @@ def test_srct_tenures_loader_orders_by_date_from(
 # —— 迁移 v62：facet 换键重建 ——
 
 
-def test_v62_rebuild_rekeys_facet_drops_tm_rows(tmp_path: object) -> None:
-    """v61→v62：club_tm_id/coach_name → club_srct_id/coach_key；TM 键旧行
-    整表弃（全量重派口径——迁移不 import data 域做键翻译，运维步先快照）。"""
+def test_formation_facet_srct_keys_and_index_on_baseline(tmp_path: object) -> None:
+    """扁平化基线确认：formation_family_facet 使用 club_srct_id/coach_key 终态键。"""
     import pathlib
 
     from goalx_backend import db as db_mod
 
-    conn = db.connect(pathlib.Path(str(tmp_path)) / "goalx.db")
+    conn = db_mod.connect(pathlib.Path(str(tmp_path)) / "goalx.db")
     try:
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(db_mod, "MIGRATIONS", db_mod.MIGRATIONS[:61])
-            assert db.migrate(conn) == 61
-        conn.execute(
-            """
-            INSERT INTO formation_family_facet
-                (season, league_fd, league_zh, team_id, club_tm_id, club_name,
-                 coach_name, coach_role, family, n_matches, n_known,
-                 first_match_date, last_match_date, rebuilt_at)
-            VALUES ('2023-24', 'E0', '英超', NULL, 900, 'Jia FC', 'Old Manager',
-                    'manager', '4-4-2', 8, 8, '2023-08-01', '2024-05-01', 't')
-            """
-        )
-        conn.commit()
-        assert db.migrate(conn) == 80
+        assert db_mod.migrate(conn) == 80
         cols = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(formation_family_facet)")
@@ -391,12 +376,6 @@ def test_v62_rebuild_rekeys_facet_drops_tm_rows(tmp_path: object) -> None:
         assert {"club_srct_id", "coach_key"} <= cols
         assert "club_tm_id" not in cols
         assert "coach_name" not in cols
-        # 旧键空间行整表弃（迁移内不做键翻译；重派由 derive 全量补）
-        assert (
-            conn.execute("SELECT COUNT(*) FROM formation_family_facet").fetchone()[0]
-            == 0
-        )
-        # 新 UNIQUE 形状：双行同格（换键后）撞约束
         insert_sql = """
             INSERT INTO formation_family_facet
                 (season, league_fd, league_zh, team_id, club_srct_id, club_name,
@@ -409,10 +388,9 @@ def test_v62_rebuild_rekeys_facet_drops_tm_rows(tmp_path: object) -> None:
         conn.execute(insert_sql)
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(insert_sql)
-        # 教练索引随新键重建
         index_cols = {
             row["name"]
-            for row in conn.execute(  # sqlite_master 系统目录读
+            for row in conn.execute(
                 "SELECT name FROM pragma_index_info('idx_formation_facet_coach')"
             )
         }

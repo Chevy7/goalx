@@ -858,69 +858,53 @@ def test_tasks_wrapper_wires_challenger_dir_from_settings(
     assert captured["challenger_models_dir"] == settings.shadow_models_dir
 
 
-def test_v57_upgrade_rehearsal_preserves_forecast_rows() -> None:
-    """v56 存量库升级演练（test_db MIGRATIONS[:N] 先例）：既有 forecasts
-    行经 v57 重建保行；影子轨道/标签列随后就位；重入幂等。"""
-    from unittest.mock import patch
-
+def test_flattened_forecasts_supports_shadow_track_idempotently() -> None:
+    """扁平化基线确认：forecasts 支持 ml/llm/shadow 三轨与 strategy_version_id。"""
     from goalx_backend import db as db_mod
 
-    with patch.object(db_mod, "MIGRATIONS", db_mod.MIGRATIONS[:56]):
-        conn = db_mod.connect(":memory:")
-        assert db_mod.migrate(conn) == 56
-        fid = _seed_fixture(conn)
-        # 双轨存量：ml（生产史行）+ llm（他轨同表共存）
-        conn.execute(
-            """
-            INSERT INTO forecasts
-                (id, fixture_id, track, model_version, issued_at, content_hash, payload)
-            VALUES (11, ?, 'ml', 'dc-old', '2026-10-01T00:00:00+00:00', 'h-old',
-                    '{"matrix": [[0.1, 0.2], [0.3, 0.1]]}')
-            """,
-            (fid,),
-        )
-        conn.execute(
-            """
-            INSERT INTO forecasts
-                (id, fixture_id, track, model_version, issued_at, content_hash, payload)
-            VALUES (12, ?, 'llm', 'llm-old', '2026-10-02T00:00:00+00:00', 'h-llm', '{}')
-            """,
-            (fid,),
-        )
-        conn.commit()
-    assert db_mod.migrate(conn) == 80  # v57 施行：重建 forecasts（全链恢复后）
-    # F3：全七列逐一保行（id 序/track/model_version/issued_at/content_hash/
-    # payload 逐字）+ strategy_version_id 不回溯打标
-    rows = conn.execute(
+    conn = db_mod.connect(":memory:")
+    assert db_mod.migrate(conn) == 80
+    fid = _seed_fixture(conn)
+    conn.executemany(
         """
-        SELECT id, fixture_id, track, model_version, issued_at, content_hash,
-               payload, strategy_version_id
-        FROM forecasts ORDER BY id
-        """
-    ).fetchall()
-    assert [tuple(r) for r in rows] == [
-        (
-            11,
-            fid,
-            "ml",
-            "dc-old",
-            "2026-10-01T00:00:00+00:00",
-            "h-old",
-            '{"matrix": [[0.1, 0.2], [0.3, 0.1]]}',
-            None,
-        ),
-        (12, fid, "llm", "llm-old", "2026-10-02T00:00:00+00:00", "h-llm", "{}", None),
-    ]
-    conn.execute(
-        "INSERT OR IGNORE INTO forecasts"
-        " (fixture_id, track, model_version, issued_at, content_hash, payload)"
-        " VALUES (?, 'shadow', 'shadow-dc-new', '2026-11-01T00:00:00+00:00',"
-        " 'h-new', '{}')",
-        (fid,),
+        INSERT INTO forecasts
+            (id, fixture_id, track, model_version, issued_at, content_hash, payload)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                11,
+                fid,
+                "ml",
+                "dc-old",
+                "2026-10-01T00:00:00+00:00",
+                "h-old",
+                '{"matrix": [[0.1, 0.2], [0.3, 0.1]]}',
+            ),
+            (
+                12,
+                fid,
+                "llm",
+                "llm-old",
+                "2026-10-02T00:00:00+00:00",
+                "h-llm",
+                "{}",
+            ),
+            (
+                13,
+                fid,
+                "shadow",
+                "shadow-dc-new",
+                "2026-11-01T00:00:00+00:00",
+                "h-new",
+                "{}",
+            ),
+        ],
     )
-    assert db_mod.migrate(conn) == 80  # 重入幂等
-    # 两存量行 + 一新影子行；重入不重复重建不丢行
+    assert db_mod.migrate(conn) == 80
     assert conn.execute("SELECT COUNT(*) c FROM forecasts").fetchone()["c"] == 3
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(forecasts)")}
+    assert "strategy_version_id" in cols
     conn.close()
 
 

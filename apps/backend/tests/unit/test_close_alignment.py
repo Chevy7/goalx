@@ -122,8 +122,10 @@ def test_research_v2_creates_tables_idempotent() -> None:
     # 形状自 v2 不变——钉链长不钉裸号（跨票并行同链的合并语义）
     from goalx_backend import migrations as _migrations
 
-    assert db.migrate_research(conn) == len(_migrations.RESEARCH_MIGRATIONS)
-    assert db.migrate_research(conn) == len(_migrations.RESEARCH_MIGRATIONS)  # 幂等重跑
+    assert db.migrate_research(conn) == _migrations.RESEARCH_MIGRATIONS[-1][0]
+    assert (
+        db.migrate_research(conn) == _migrations.RESEARCH_MIGRATIONS[-1][0]
+    )  # 幂等重跑
     tables = {
         r["name"]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
