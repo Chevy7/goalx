@@ -44,9 +44,9 @@ def test_paper_mode_is_always_flat_red_line() -> None:
 
 def test_paper_flat_uses_stake_profile_caliber() -> None:
     """flat 档与组合引擎 StakeProfile 同口径：2% 截断 1-5%、下限 ¥2。"""
-    # 常规 bankroll：2% 落在 1-5% 区间内
+    # 常规 bankroll：2% = 100.08 → W0-3 Bug 4 向下取整偶数元 = 100.0
     hit = suggest_stake(BetMode.PAPER, bankroll=5_004.2, ev=0.03, odds=2.3)
-    assert hit.stake == pytest.approx(100.08)
+    assert hit.stake == 100.0
     assert hit.fraction == pytest.approx(hit.stake / 5_004.2)
     # 小 bankroll：最低注 ¥2 已越 5% 上限（30×5%=1.5）→ 按最低注建议并说明越限
     small = suggest_stake(BetMode.PAPER, bankroll=30, ev=0.03, odds=2.3)
@@ -128,8 +128,8 @@ def test_live_unfunded_bankroll_is_honest_zero() -> None:
 def test_live_small_bankroll_min_stake_note() -> None:
     """小 bankroll：比例注额低于 ¥2 时按最低注建议并说明越限。"""
     hit = suggest_stake(BetMode.LIVE, bankroll=150, ev=0.10, odds=2.0)
-    assert hit.fraction == pytest.approx(0.025)
-    assert hit.stake == pytest.approx(3.75)  # 2.5% × 150 在区间且 ≥ ¥2
+    assert hit.fraction == pytest.approx(2.0 / 150)
+    assert hit.stake == 2.0  # 2.5% × 150 = 3.75 → 向下取整偶数元 = 2.0
     tiny = suggest_stake(BetMode.LIVE, bankroll=30, ev=0.02, odds=3.0)
     # ¼Kelly 0.25% < 1% → 最低注 ¥2 已越 5% 上限（¥1.5）→ 兜底并说明
     assert tiny.stake == MIN_STAKE_CNY
@@ -174,12 +174,12 @@ def test_kelly_fraction_constant_is_quarter() -> None:
 
 
 def test_tax_free_cap_is_floor_to_yuan() -> None:
-    """帽=floor(¥10,000/赔率)，取整规则=向下取整到元（票面两选一写死）。"""
+    """帽=floor(¥10,000/赔率) 并向下取整到 ¥2 偶数整数元（W0-3 Bug 4）。"""
     assert tax_free_stake_cap(2.0) == 5000.0
-    # 整除：10000/2.5=4000 → 帽上奖金恰 ¥10,000（税口径"不超过 1 万"免）
+    # 整除：10000/2.5=4000 → 帽上奖金恰 ¥10,000（免税）
     assert tax_free_stake_cap(2.5) == 4000.0
-    # 元位向下取整（分位取整会给 4999.75——被否：竞彩注额元的整数倍+保守）
-    assert tax_free_stake_cap(2.0001) == 4999.0
+    # 偶数元向下取整：floor(10000/2.0001)=4999 → 4998
+    assert tax_free_stake_cap(2.0001) == 4998.0
     # 非整除：10000/3.7=2702.70 → 2702（奖金 9997.4 < 1 万）
     assert tax_free_stake_cap(3.7) == 2702.0
     # 高赔端：10000/5.74=1742.16 → 1742（奖金 9999.08）

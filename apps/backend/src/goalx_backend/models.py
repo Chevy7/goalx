@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal, get_args
@@ -41,6 +42,35 @@ MoneyCny = Annotated[
 ]
 
 
+_MAX_MONEY_CNY = 1e9
+
+
+def _check_even_ticket_yuan(value: object) -> float:
+    """
+    竞彩/传统足彩单注注额物理域（W0-3 Bug 4）：``¥2 × 倍数`` 偶数正整数元。
+
+    非标量交核心校验拒收；奇数（如 3）、小数（如 2.5）、≤0、inf/nan 均抛
+    ValueError（FastAPI 自动映射 422）。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError("注额须为 ¥2 的正整数倍（偶数元）")
+    num = float(value)
+    if not math.isfinite(num) or num < 2.0:  # noqa: PLR2004
+        raise ValueError("注额须 ≥ ¥2 且为偶数整数元")
+    if not num.is_integer() or int(num) % 2 != 0:
+        raise ValueError(f"注额须为 ¥2 × 倍数的偶数整数元，收到 {value}")
+    if num > _MAX_MONEY_CNY:
+        raise ValueError("注额超过上界 1e9")
+    return float(int(num))
+
+
+EvenTicketYuan = Annotated[
+    float,
+    BeforeValidator(_check_even_ticket_yuan),
+    WithJsonSchema({"type": "number", "minimum": 2, "maximum": 1e9, "multipleOf": 2}),
+]
+
+
 def _check_iso8601(value: str) -> str:
     """ISO-8601 校验（审计批B #16）：坏串入口 422，不入库后崩消费端。"""
     datetime.fromisoformat(value)
@@ -70,6 +100,14 @@ class BetMode(StrEnum):
 
     PAPER = "paper"
     LIVE = "live"
+
+
+class DecisionStage(StrEnum):
+    """注单决策阶段（W0-3 Bug 2）：解耦自动纸面锁单与真金回录。"""
+
+    DRAFT = "draft"
+    LOCKED_PAPER = "locked_paper"
+    PURCHASED_LIVE = "purchased_live"
 
 
 class BetStatus(StrEnum):
@@ -207,6 +245,7 @@ class Bet(BaseModel):
     mode: BetMode
     market_kind: MarketKind
     purchased: bool = False
+    decision_stage: DecisionStage = DecisionStage.DRAFT
     stake: float
     placed_at: str | None = None
     created_at: str

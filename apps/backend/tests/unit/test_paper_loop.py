@@ -549,4 +549,6 @@ def test_domain_input_constraints() -> None:
         )
     with pytest.raises(ValidationError):
         ActualTerms(stake=1e308)
-    assert ActualTerms(stake=10.006).stake == 10.01  # MoneyCny 取整单源
+    with pytest.raises(ValidationError):
+        ActualTerms(stake=10.006)  # W0-3 Bug 4：票注额强制偶数整数元
+    assert ActualTerms(stake=10).stake == 10.0

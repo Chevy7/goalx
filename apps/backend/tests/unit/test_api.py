@@ -951,16 +951,16 @@ def test_slip_sum_fields_rounded_to_cents(api_client: TestClient) -> None:
             },
         ).json()["id"]
         for selection, odds, stake in (
-            ("h", 6.5, 28.10),
-            ("d", 5.0, 35.95),
-            ("a", 1.3, 35.95),
+            ("h", 6.5, 28),
+            ("d", 5.0, 36),
+            ("a", 1.3, 36),
         )
     ]
     slip = api_client.post("/api/v1/bet-slips", json={"bet_ids": bet_ids})
     assert slip.status_code == 201
     assert slip.json()["stake_total"] == 100.0
 
-    # 0:1 客胜：h/d 负、a 中（payout 35.95×1.3）——profit_total 非零面同走 round
+    # 0:1 客胜：h/d 负、a 中（payout 36×1.3 = 46.80）——profit_total 非零面同走 round
     api_client.post(
         "/api/v1/draw-results",
         json={
@@ -969,9 +969,7 @@ def test_slip_sum_fields_rounded_to_cents(api_client: TestClient) -> None:
     )
     api_client.post("/api/v1/settlements/run")
     listing = api_client.get("/api/v1/bet-slips").json()
-    assert listing[0]["profit_total"] == round(
-        -28.10 - 35.95 + round(35.95 * 1.3, 2) - 35.95, 2
-    )
+    assert listing[0]["profit_total"] == round(-28 - 36 + round(36 * 1.3, 2) - 36, 2)
 
 
 def test_slip_view_rounds_float_tails_on_all_sum_fields() -> None:
@@ -1087,16 +1085,15 @@ def test_leg_market_and_selection_closed_sets(api_client: TestClient) -> None:
 
 
 def test_stake_money_fields_rounded_and_bounded(api_client: TestClient) -> None:
-    """审计批B #5：四 Money 入口取整到分+上界 1e9——亚分级 stake 进台账
-    后账面与流水（已 round）永久漂移；inf/巨值上界挡库外。"""
+    """审计批B #5 + W0-3 Bug 4：注额强制偶数整数元，入金保持分位取整 + 上界 1e9。"""
     fixture_id = _fixture_id(api_client)
     created = api_client.post(
         "/api/v1/bets",
-        json={**_had_leg_payload(fixture_id, "h"), "stake": 10.006},
+        json={**_had_leg_payload(fixture_id, "h"), "stake": 10},
     )
     assert created.status_code == 201
-    assert created.json()["stake"] == 10.01  # 入口取整，亚分不落库
-    for bad_stake in (1e308, 0.001):  # 上界 + 取整后归零
+    assert created.json()["stake"] == 10.0
+    for bad_stake in (1e308, 0.001, 10.006, 3):  # 上界 / 亚分 / 非偶数
         rejected = api_client.post(
             "/api/v1/bets",
             json={**_had_leg_payload(fixture_id, "h"), "stake": bad_stake},
@@ -1608,16 +1605,21 @@ def test_pool_slip_preview_matches_readback_on_fractional_stake(
     ]
     preview = api_client.post(
         "/api/v1/pool-slips/preview",
-        json={"stake_per_combination": 0.1, "picks": picks},
+        json={"stake_per_combination": 4, "picks": picks},
     )
     assert preview.status_code == 200
     assert preview.json()["combination_count"] == 3
     created = api_client.post(
         "/api/v1/pool-slips",
-        json={"mode": "paper", "stake_per_combination": 0.1, "picks": picks},
+        json={"mode": "paper", "stake_per_combination": 4, "picks": picks},
     )
     assert created.status_code == 201
     assert created.json()["pool_stake_total"] == preview.json()["total_stake"]
+    bad = api_client.post(
+        "/api/v1/pool-slips/preview",
+        json={"stake_per_combination": 0.1, "picks": picks},
+    )
+    assert bad.status_code == 422
 
 
 def test_pool_slip_preview_over_limit_rejected(api_client: TestClient) -> None:

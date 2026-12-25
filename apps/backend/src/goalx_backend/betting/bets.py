@@ -14,15 +14,17 @@ from goalx_backend.betting.snapshot import build_ev_snapshot
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import quote_evidence
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.markets import max_parlay_legs_for_markets
 from goalx_backend.models import (
     EDGE_SOURCES,
     PRICE_SOURCE_MANUAL_RESEARCH,
     PRICE_SOURCE_SYSTEM_PAPER,
     PRICE_SOURCES,
     BetMode,
+    DecisionStage,
+    EvenTicketYuan,
     LegInput,
     MarketKind,
-    MoneyCny,
 )
 
 # 价格来源三分类词表在 models.py（store 与本用例层共用，ADR-0008 归属）；
@@ -105,7 +107,7 @@ class BetDraft(BaseModel):
     """一注建议/回录的输入（API 反序列化后）。"""
 
     mode: BetMode
-    stake: float = Field(gt=0, allow_inf_nan=False)
+    stake: EvenTicketYuan
     legs: list[LegInput] = Field(min_length=1)
     strategy_version: str | None = None
     # 边缘来源标签（edge-program 票 01）：auto-v2 探针注声明；None=不落
@@ -163,8 +165,8 @@ class ActualLegOdds(BaseModel):
 class ActualTerms(BaseModel):
     """一注的实际执行条款；结算按实际条款，原建议快照保留可追溯。"""
 
-    # 金额约束收敛到域模型（审计批C 附录⑦）：API 层复用本类，单一来源
-    stake: MoneyCny
+    # 金额约束收敛到域模型（审计批C 附录⑦；W0-3 Bug 4 强制偶数整数元）
+    stake: EvenTicketYuan
     leg_odds: list[ActualLegOdds] = Field(default_factory=list)
 
 
@@ -295,12 +297,48 @@ def _validate_labels(price_source: str | None, edge_source: str | None) -> None:
         raise ValueError(f"未知 edge_source: {edge_source}")
 
 
+def _check_parlay_legs(legs: list[LegInput]) -> None:
+    """校验无同场串关且未超分玩法腿数上限（W0-3 Bug 4）。"""
+    seen: set[int] = set()
+    for leg in legs:
+        if leg.fixture_id in seen:
+            raise SameFixtureParlayError(f"fixture {leg.fixture_id} 重复出现在串关中")
+        seen.add(leg.fixture_id)
+    if len(legs) > 1:
+        cap = max_parlay_legs_for_markets(leg.market_code for leg in legs)
+        if len(legs) > cap:
+            raise BetEligibilityError(f"串关腿数 {len(legs)} 超出玩法上限 {cap}")
+
+
+def _record_auto_confirm_stages(
+    conn: sqlite3.Connection,
+    bet_id: int,
+    legs: list[LegInput],
+    *,
+    recorded_at: str,
+) -> None:
+    """auto-v2 自动锁单纸面注落 confirm 价阶段（打通 official_paper_decision_legs）。"""
+    for leg in legs:
+        bt_store.record_price_stage(
+            conn,
+            bet_id,
+            leg.fixture_id,
+            leg.selection_code,
+            "confirm",
+            odds=leg.locked_odds,
+            snapshot_id=leg.snapshot_id,
+            recorded_at=recorded_at,
+        )
+
+
 def create_bet_with_legs(
     conn: sqlite3.Connection,
     draft: BetDraft,
     *,
     reads: quote_evidence.QuoteReads | None = None,
     price_source: str | None = None,
+    decision_stage: DecisionStage | None = None,
+    placed_at: str | None = None,
 ) -> int:
     """
     建注（含校验：竞彩禁止同场串关）；返回 bet id。
@@ -322,11 +360,7 @@ def create_bet_with_legs(
         )
         if existing is not None:
             return existing
-    seen: set[int] = set()
-    for leg in draft.legs:
-        if leg.fixture_id in seen:
-            raise SameFixtureParlayError(f"fixture {leg.fixture_id} 重复出现在串关中")
-        seen.add(leg.fixture_id)
+    _check_parlay_legs(draft.legs)
     with atomic(conn):
         discovery_at = utc_now_iso()
         snapshot = build_ev_snapshot(
@@ -341,6 +375,8 @@ def create_bet_with_legs(
                 draft.mode,
                 MarketKind.FIXED,
                 draft.stake,
+                decision_stage=decision_stage,
+                placed_at=placed_at,
                 strategy_version=draft.strategy_version,
                 edge_source=draft.edge_source,
                 ev_snapshot=snapshot,
@@ -357,6 +393,10 @@ def create_bet_with_legs(
             bt_store.add_leg(conn, bet, leg)
         if draft.mode is BetMode.PAPER:
             _record_discovery_stages(conn, bet, draft.legs, recorded_at=discovery_at)
+            if decision_stage is DecisionStage.LOCKED_PAPER:
+                _record_auto_confirm_stages(
+                    conn, bet, draft.legs, recorded_at=placed_at or discovery_at
+                )
     return bet
 
 
@@ -598,7 +638,12 @@ def _load_purchasable_bets(
         bet = bt_store.get_bet(conn, bet_id)
         if bet is None:
             raise LookupError(f"bet {bet_id} 不存在")
-        if bet["purchased"] or bet["slip_id"] is not None or bet["status"] != "open":
+        if (
+            bet["purchased"]
+            or str(bet["decision_stage"]) != DecisionStage.DRAFT.value
+            or bet["slip_id"] is not None
+            or bet["status"] != "open"
+        ):
             raise ValueError(f"bet {bet_id} 已购、已绑定或已结, 不能再次回录")
         if bt_store.has_settlement_or_bankroll_event(conn, bet_id):
             raise ValueError(f"bet {bet_id} 已有结算或资金记录, 请人工核查")

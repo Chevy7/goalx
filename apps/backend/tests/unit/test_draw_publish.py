@@ -436,7 +436,7 @@ def test_v78_adds_publish_columns_idempotently() -> None:
     columns = {row[1] for row in db.execute("PRAGMA table_info(draw_results)")}
     assert {"published_precision", "publish_evidence"} <= columns
     db.execute("DELETE FROM schema_migrations WHERE version = 78")
-    assert migrate(db) == 79
+    assert migrate(db) == 80
     db.close()
 
 

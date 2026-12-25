@@ -52,7 +52,12 @@ def review_views(
         bet_id = int(row["id"])
         leg_fixtures = [int(leg["fixture_id"]) for leg in json.loads(row["legs"])]
         leg_kickoffs = [kickoffs[fid] for fid in leg_fixtures if fid in kickoffs]
-        locked_at = row["locked_at"]
+        stage = str(row["decision_stage"])
+        locked_at = row["locked_at"] or (
+            row["placed_at"]
+            if not row["purchased"] and stage == "locked_paper"
+            else None
+        )
         # 开球走双代统一读口（审计批D #4）：kickoff legacy=北京墙钟 naive，
         # 此前 _parse_ts 按 UTC 贴签令锁定资格跨 8h 错位；locked_at 是服务
         # 器生成的 aware UTC 串维持原读法
@@ -67,7 +72,7 @@ def review_views(
         closing_present = (
             closing.get(bet_id, 0) >= len(leg_fixtures) if leg_fixtures else None
         )
-        if not row["purchased"]:
+        if not row["purchased"] and stage == "draft":
             forward = "excluded_unlocked"
         elif locked_at is None:
             forward = "unknown"

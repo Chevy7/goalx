@@ -34,7 +34,11 @@ def _artifact(
 
 
 def test_build_payload_blend_is_exact_had_linear_pool() -> None:
-    """矩阵算术混合：had 池精确 = 0.5·goal + 0.5·xG（实证口径逐位一致）。"""
+    """对数强度空间融合（W0-3 Bug 1）：单一自洽 ScoreMatrix，废除概率双网格混合。"""
+    import math
+
+    from goalx_backend.modelling.score_matrix import ScoreMatrix
+
     goal_artifact = _artifact({"A": (0.4, -0.2), "B": (-0.1, 0.15)}, rho=-0.08)
     xg_artifact = _artifact({"A": (0.1, -0.05), "B": (0.0, 0.0)}, rho=0.0)
     run = dcm.TrainingRun(base=goal_artifact)
@@ -47,32 +51,26 @@ def test_build_payload_blend_is_exact_had_linear_pool() -> None:
     )
     goal_matrix = goal_artifact.predict("A", "B")
     xg_matrix = xg_artifact.predict("A", "B")
-    # 网格混合（抽样格；浮点求和序差用 approx）
-    assert payload["matrix"][0][0] == pytest.approx(
-        0.5 * goal_matrix.grid[0][0] + 0.5 * xg_matrix.grid[0][0]
-    )
-    assert payload["matrix"][2][1] == pytest.approx(
-        0.5 * goal_matrix.grid[2][1] + 0.5 * xg_matrix.grid[2][1]
-    )
-    # had 池 = 线性池（票 45 实证口径）
+    fused_lam_h = math.sqrt(goal_matrix.lam_home * xg_matrix.lam_home)
+    fused_lam_a = math.sqrt(goal_matrix.lam_away * xg_matrix.lam_away)
+    fused_rho = 0.5 * (-0.08)
+    expected = ScoreMatrix.from_lambdas(fused_lam_h, fused_lam_a, rho=fused_rho)
+    # 单一自洽矩阵：网格各格与 had 均精确来自融合后的 (λ_H, λ_A, ρ)
+    assert payload["matrix"][0][0] == pytest.approx(expected.grid[0][0])
+    assert payload["matrix"][2][1] == pytest.approx(expected.grid[2][1])
     blended = fc.forecast_matrix_from_payload(payload).had()
-    goal_had = goal_matrix.had()
-    xg_had = xg_matrix.had()
+    expected_had = expected.had()
     for sel in ("h", "d", "a"):
-        assert blended[sel] == pytest.approx(0.5 * goal_had[sel] + 0.5 * xg_had[sel])
-    # λ 语义 = 几何均值（对数池）；rho = 加权混合
-    import math
-
-    assert payload["lambda_home"] == pytest.approx(
-        math.sqrt(goal_matrix.lam_home * xg_matrix.lam_home)
-    )
-    assert payload["rho"] == 0.5 * (-0.08)
+        assert blended[sel] == pytest.approx(expected_had[sel])
+    assert payload["lambda_home"] == pytest.approx(fused_lam_h)
+    assert payload["lambda_away"] == pytest.approx(fused_lam_a)
+    assert payload["rho"] == pytest.approx(fused_rho)
     # 溯源字段
     meta = payload["xg_blend"]
     assert meta is not None
     assert meta["weight_goal_side"] == 0.5
     assert meta["xg_model_fingerprint"] == "f" * 64
-    assert meta["ci_method"] == "goal_bootstrap_pooled_with_xg_point"
+    assert meta["ci_method"] == "log_intensity_fused_dc"
     assert meta["xg_home"] == "A"
     assert meta["xg_away"] == "B"
 

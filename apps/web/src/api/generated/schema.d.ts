@@ -1357,6 +1357,11 @@ export interface components {
             market_kind: string;
             /** Purchased */
             purchased: boolean;
+            /**
+             * Decision Stage
+             * @default draft
+             */
+            decision_stage: string;
             /** Stake */
             stake: number;
             /** Actual Stake */

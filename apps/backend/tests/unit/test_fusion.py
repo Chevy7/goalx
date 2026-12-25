@@ -133,7 +133,7 @@ def _gold_rows(seed: int, count: int) -> list[dict[str, Any]]:
     rows = []
     for i in range(count):
         day = 1 + (i // 5) * 7
-        kickoff = dt.datetime(2023, 9, 1) + dt.timedelta(days=day - 1)
+        kickoff = dt.datetime(2023, 9, 1, 20, 0) + dt.timedelta(days=day - 1)
         rows.append(
             {
                 "sid": f"m{seed}-{i}",

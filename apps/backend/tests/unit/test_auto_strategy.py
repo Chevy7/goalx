@@ -335,8 +335,8 @@ def test_migration_v43_idempotent(db: sqlite3.Connection) -> None:
     from goalx_backend.db import migrate
 
     version = migrate(db)
-    assert version == 79
-    assert migrate(db) == 79  # 同版本重跑零效果
+    assert version == 80
+    assert migrate(db) == 80  # 同版本重跑零效果
     assert db.execute("SELECT COUNT(*) c FROM auto_paper_runs").fetchone()["c"] == 0
 
 

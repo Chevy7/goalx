@@ -7,17 +7,13 @@
 
 from __future__ import annotations
 
-import sqlite3
-from typing import Annotated
-
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
 
-from goalx_backend.api.deps import get_db
+from goalx_backend.api.deps import ReadOnlyDbDep
 from goalx_backend.evaluation.accuracy import build_accuracy_report
 
 router = APIRouter(tags=["accuracy"])
-DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 
 
 class CalibBinView(BaseModel):
@@ -89,7 +85,7 @@ class AccuracyReportView(BaseModel):
     summary="前瞻准确率报告(月×玩法×联赛)",
     response_model=AccuracyReportView,
 )
-async def get_accuracy_report(db: DbDep) -> AccuracyReportView:
+def get_accuracy_report(db: ReadOnlyDbDep) -> AccuracyReportView:
     """只读派生面：评分行聚合 + 覆盖账同源首行；判读规则文字随报告。"""
     report = build_accuracy_report(db)
     return AccuracyReportView(

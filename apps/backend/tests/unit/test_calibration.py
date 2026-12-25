@@ -136,7 +136,7 @@ def _gold_rows(seed: int, count: int) -> list[dict[str, Any]]:
         day = 1 + (i // 5) * 7
         gh = (seed * 7 + i * 3) % 4
         ga = (seed * 11 + i * 5) % 3
-        kickoff = dt.datetime(2023, 9, 1) + dt.timedelta(days=day - 1)
+        kickoff = dt.datetime(2023, 9, 1, 20, 0) + dt.timedelta(days=day - 1)
         rows.append(
             {
                 "sid": f"m{seed}-{i}",

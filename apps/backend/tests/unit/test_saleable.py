@@ -514,7 +514,9 @@ def test_settle_two_legs_with_one_void_pays_the_other_leg() -> None:
     assert one_void.payout == 6.0  # 2 × (1 × 3.0)
     assert one_void.refund == 0.0
     assert one_void.profit == 4.0
-    assert one_void.notes == ()  # 引擎只剩一腿有效时直接按该腿兑付、不加注
+    assert one_void.notes == (
+        "void_legs_odds_1:1",
+    )  # W0-3 结算引擎显式留痕无效腿按 1 计
     all_void = saleable.settle_ticket(2.0, legs, {1: VOID, 2: VOID}, DAY)
     assert all_void.status == "void"
     assert all_void.refund == 2.0

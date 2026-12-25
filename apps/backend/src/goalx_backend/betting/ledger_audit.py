@@ -105,7 +105,7 @@ def _bet_issues(
 ) -> list[str]:
     """Check one recorded bet against its ledger and the current rules."""
     issues: list[str] = []
-    real = bet["mode"] == "live" and bool(bet["purchased"])
+    real = bet["mode"] == "live" and str(bet["decision_stage"]) == "purchased_live"
     stakes = [e for e in events if e["kind"] == "bet_stake"]
     paid = sum(float(e["amount_cny"]) for e in events if e["kind"] == "bet_payout")
     # 扣款核查口径与结算引擎一致：实际条款优先（票 36），旧库缺列回退建议注金

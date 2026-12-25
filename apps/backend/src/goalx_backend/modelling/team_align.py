@@ -285,6 +285,31 @@ def odds_api_aliases_for_team(conn: sqlite3.Connection, team_id: int) -> set[str
     }
 
 
+def ordered_english_aliases_for_team(
+    conn: sqlite3.Connection, team_id: int
+) -> list[str]:
+    """
+    该 canonical 队的英文/人工别名列表（优先级：manual → srct_en → odds_api）。
+
+    Bug 5：情报采集不再硬依赖已退场的 ``odds_api`` 别名，优先复用人工核准
+    与源T 英文名（排除名单行仍由 ``ALIAS_FILTER_SQL`` 过滤）。
+    """
+    rows = conn.execute(
+        f"""
+        SELECT ta.alias, ta.source FROM team_aliases ta
+        WHERE ta.team_id = ? AND ta.source IN ('manual', 'srct_en', 'odds_api')
+          AND {ix_store.ALIAS_FILTER_SQL}
+        ORDER BY CASE ta.source
+            WHEN 'manual' THEN 0
+            WHEN 'srct_en' THEN 1
+            ELSE 2
+        END, ta.alias
+        """,  # noqa: S608 过滤片段=模块常量，值全参数化
+        (team_id,),
+    ).fetchall()
+    return [str(row["alias"]) for row in rows]
+
+
 def record_odds_api_alias(conn: sqlite3.Connection, team_id: int, alias: str) -> None:
     """Join 命中时回填一条 Odds API 别名（幂等；排除名单行不再学回）。"""
     if ix_store.alias_excluded(conn, team_id, alias, "odds_api"):

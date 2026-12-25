@@ -19,6 +19,7 @@ from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.markets import GOALS4_CODES, POOL_HAD_CODES
 from goalx_backend.models import (
     BetMode,
+    DecisionStage,
     LegInput,
     MarketKind,
     SettlementInput,
@@ -126,7 +127,11 @@ def settled_purchased_bets(conn: sqlite3.Connection) -> list[SettledBet]:
                COALESCE(l.actual_odds, l.locked_odds) AS locked_odds
         FROM bets b
         JOIN bet_legs l ON l.bet_id = b.id
-        WHERE b.status IN ('won', 'lost', 'void') AND b.purchased = 1
+        WHERE b.status IN ('won', 'lost', 'void')
+          AND (
+              b.purchased = 1
+              OR b.decision_stage IN ('locked_paper', 'purchased_live')
+          )
           AND NOT (b.mode = 'paper' AND b.price_source IS 'manual_research')
           AND NOT (b.mode = 'paper' AND (
                 b.actual_stake IS NOT NULL
@@ -315,6 +320,7 @@ def count_unpurchased_open(conn: sqlite3.Connection) -> int:
         conn.execute(
             """
             SELECT COUNT(*) FROM bets WHERE purchased = 0
+              AND decision_stage = 'draft'
               AND status = 'open' AND market_kind = 'fixed'
             """
         ).fetchone()[0]
@@ -350,6 +356,7 @@ def create_bet(  # noqa: PLR0913 - 仓储原始层, 参数即列
     stake: float,
     *,
     purchased: bool = False,
+    decision_stage: DecisionStage | None = None,
     placed_at: str | None = None,
     slip_id: int | None = None,
     strategy_version: str | None = None,
@@ -372,20 +379,31 @@ def create_bet(  # noqa: PLR0913 - 仓储原始层, 参数即列
     锁票重绑不改值；None=未带键（不受约束）。
     """
     snap = ev_snapshot or EMPTY_SNAPSHOT
+    if decision_stage is not None:
+        stage_value = decision_stage.value
+    elif purchased:
+        stage_value = (
+            DecisionStage.PURCHASED_LIVE.value
+            if mode is BetMode.LIVE
+            else DecisionStage.LOCKED_PAPER.value
+        )
+    else:
+        stage_value = DecisionStage.DRAFT.value
     cur = conn.execute(
         """
             INSERT INTO bets
-            (slip_id, mode, market_kind, purchased, stake, placed_at,
+            (slip_id, mode, market_kind, purchased, decision_stage, stake, placed_at,
             created_at, strategy_version, edge_source,
             snap_prob_consensus, snap_prob_model, snap_ev_consensus, snap_ev_model,
             price_source, client_request_id, intent_fingerprint)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             slip_id,
             mode.value,
             market_kind.value,
             int(purchased),
+            stage_value,
             stake,
             placed_at,
             utc_now_iso(),
@@ -501,7 +519,8 @@ def official_paper_decision_legs(
         LEFT JOIN bet_price_timeline c
             ON c.bet_id = b.id AND c.fixture_id = l.fixture_id
             AND c.selection_code = l.selection_code AND c.stage = 'confirm'
-        WHERE b.mode = 'paper' AND b.purchased = 1
+        WHERE b.mode = 'paper'
+          AND (b.purchased = 1 OR b.decision_stage = 'locked_paper')
           AND b.price_source IS NOT 'manual_research'
           AND c.recorded_at IS NOT NULL
           AND substr(c.recorded_at, 1, 10) BETWEEN ? AND ?
@@ -577,7 +596,8 @@ def list_bets(
     （待办/结算判定）天然小，调用方不传 limit 保持全量。
     """
     sql = """
-            SELECT b.id, b.slip_id, b.mode, b.market_kind, b.purchased, b.stake,
+            SELECT b.id, b.slip_id, b.mode, b.market_kind, b.purchased,
+            b.decision_stage, b.stake,
             b.actual_stake, b.strategy_version, b.price_source, b.edge_source, b.clv,
             b.client_request_id,
             b.placed_at, b.created_at, b.status, b.payout, b.profit, b.settled_at,
@@ -659,7 +679,17 @@ def attach_bets_to_slip(
     """票级回录：把勾选的建议注挂到一张票并标记已购；返回注数。"""
     for bet_id in bet_ids:
         conn.execute(
-            "UPDATE bets SET slip_id = ?, purchased = 1, placed_at = ? WHERE id = ?",
+            """
+            UPDATE bets
+            SET slip_id = ?,
+                purchased = 1,
+                decision_stage = CASE
+                    WHEN mode = 'live' THEN 'purchased_live'
+                    ELSE 'locked_paper'
+                END,
+                placed_at = ?
+            WHERE id = ?
+            """,
             (slip_id, placed_at, bet_id),
         )
     return len(bet_ids)
@@ -1271,3 +1301,35 @@ def count_pending_pool_slips(conn: sqlite3.Connection) -> int:
            AND NOT EXISTS (SELECT 1 FROM settlements st WHERE st.slip_id = s.id)"""
         ).fetchone()[0]
     )
+
+
+def list_pending_pool_slips(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """未结算的传统足彩池票（含期次 ID 与样本组合供区分 ttt14/pick9）。"""
+    return conn.execute(
+        """
+        SELECT s.id, s.mode, s.pool_period_id,
+               (SELECT c.stake FROM combinations c
+                WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
+                ORDER BY c.seq LIMIT 1) AS stake_per_combination,
+               (SELECT c.selections FROM combinations c
+                WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
+                ORDER BY c.seq LIMIT 1) AS sample_selections
+        FROM bet_slips s
+        WHERE EXISTS (SELECT 1 FROM pool_picks p WHERE p.slip_id = s.id)
+          AND NOT EXISTS (SELECT 1 FROM settlements st WHERE st.slip_id = s.id)
+        ORDER BY s.id
+        """
+    ).fetchall()
+
+
+def pool_picks_for_slip(conn: sqlite3.Connection, slip_id: int) -> list[sqlite3.Row]:
+    """一张池票的逐场选择行（match_seq / fixture_id / selection_code）。"""
+    return conn.execute(
+        """
+        SELECT match_seq, fixture_id, selection_code
+        FROM pool_picks
+        WHERE slip_id = ?
+        ORDER BY match_seq, selection_code
+        """,
+        (slip_id,),
+    ).fetchall()

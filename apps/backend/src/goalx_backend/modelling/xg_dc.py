@@ -32,6 +32,7 @@ from goalx_backend.modelling.dc_model import DCArtifact
 
 _PARAM_BOUND = 3.0  # |attack|/|defence| 对数界（足够宽，不裁真值）
 _GAMMA_BOUNDS = (math.log(0.1), math.log(10.0))
+_ETA_BOUNDS = (-1.0, 1.5)  # 主场优势对数偏移界
 _MIN_TEAMS = 2
 
 
@@ -102,19 +103,35 @@ def fit_xg_dc(
         [r.match_date for r in rows], as_of=resolved, half_life_days=half_life_days
     )
     n_free = len(teams) - 1
-    mean_goals = sum(
-        weights[i] * (rows[i].xg_home + rows[i].xg_away) for i in range(len(rows))
-    ) / (2.0 * sum(weights))
-    x0 = [0.0] * (2 * n_free) + [math.log(max(mean_goals, 0.1))]
-    bounds = [(-_PARAM_BOUND, _PARAM_BOUND)] * (2 * n_free) + [_GAMMA_BOUNDS]
+    mean_home = sum(weights[i] * rows[i].xg_home for i in range(len(rows))) / sum(
+        weights
+    )
+    mean_away = sum(weights[i] * rows[i].xg_away for i in range(len(rows))) / sum(
+        weights
+    )
+    gamma0 = math.log(max(mean_away, 0.1))
+    eta0 = max(
+        _ETA_BOUNDS[0],
+        min(_ETA_BOUNDS[1], math.log(max(mean_home, 0.1)) - gamma0),
+    )
+    # 2*n_free 个攻防零和参数 + gamma（客队基准对数截距）+ eta（主场对数优势）
+    x0 = [0.0] * (2 * n_free) + [gamma0, eta0]
+    bounds = [(-_PARAM_BOUND, _PARAM_BOUND)] * (2 * n_free) + [
+        _GAMMA_BOUNDS,
+        _ETA_BOUNDS,
+    ]
 
     def neg_log_likelihood(free: list[float]) -> float:
-        attack, defence = _expand(teams, free)
-        gamma = free[-1]
+        attack0, defence0 = _expand(teams, free[:-2])
+        gamma, eta = free[-2], free[-1]
         total = 0.0
         for row, weight in zip(rows, weights, strict=True):
-            lam_home = math.exp(gamma + attack[row.home_team] + defence[row.away_team])
-            lam_away = math.exp(gamma + attack[row.away_team] + defence[row.home_team])
+            lam_home = math.exp(
+                gamma + eta + attack0[row.home_team] + defence0[row.away_team]
+            )
+            lam_away = math.exp(
+                gamma + attack0[row.away_team] + defence0[row.home_team]
+            )
             for goals, lam in ((row.xg_home, lam_home), (row.xg_away, lam_away)):
                 total -= weight * (
                     goals * math.log(lam) - lam - math.lgamma(goals + 1.0)
@@ -130,8 +147,12 @@ def fit_xg_dc(
     )
     if not bool(result.success):
         raise ValueError(f"{competition} xG 拟合未收敛: {result.message}")
-    attack, defence = _expand(teams, list(result.x))
-    gamma = float(result.x[-1])
+    params = list(result.x)
+    attack0, defence0 = _expand(teams, params[:-2])
+    gamma, eta = float(params[-2]), float(params[-1])
+    # 将基准截距 gamma 均分吸收进 attack/defence，保证 DCArtifact.lambdas()
+    # 对 lam_away = exp(attack[a] + defence[h]) 保留完整 gamma（Bug 1 修复）
+    half_gamma = gamma / 2.0
     return DCArtifact(
         competition=competition,
         train_window_start=min(r.match_date for r in rows),
@@ -140,9 +161,13 @@ def fit_xg_dc(
         n_matches=len(rows),
         half_life_days=half_life_days,
         teams={
-            team: {"attack": attack[team], "defence": defence[team]} for team in teams
+            team: {
+                "attack": attack0[team] + half_gamma,
+                "defence": defence0[team] + half_gamma,
+            }
+            for team in teams
         },
-        home_advantage=gamma,
+        home_advantage=eta,
         rho=0.0,
         data_fingerprint=_fingerprint(rows),
         loglikelihood=-float(result.fun),

@@ -256,7 +256,9 @@ def _per_market(conn: sqlite3.Connection) -> list[dict[str, float | int | str]]:
     pool_rows = conn.execute(
         """
         SELECT COALESCE(SUM(c.stake), 0) AS stake FROM combinations c
-        JOIN bet_slips s ON s.id = c.slip_id WHERE c.hit IS NULL
+        JOIN bet_slips s ON s.id = c.slip_id
+        WHERE c.hit IS NULL AND c.quarantine_reason IS NULL
+          AND NOT EXISTS (SELECT 1 FROM settlements st WHERE st.slip_id = s.id)
         """
     ).fetchone()
     agg: dict[str, dict[str, float | int | str]] = {}
@@ -288,7 +290,9 @@ def _floating(conn: sqlite3.Connection) -> tuple[float, float]:
     pool = conn.execute(
         """
         SELECT COALESCE(SUM(c.stake), 0) AS s FROM combinations c
-        JOIN bet_slips s ON s.id = c.slip_id WHERE c.hit IS NULL
+        JOIN bet_slips s ON s.id = c.slip_id
+        WHERE c.hit IS NULL AND c.quarantine_reason IS NULL
+          AND NOT EXISTS (SELECT 1 FROM settlements st WHERE st.slip_id = s.id)
         """
     ).fetchone()
     return round(float(fixed["s"] or 0.0), 2), round(float(pool["s"] or 0.0), 2)

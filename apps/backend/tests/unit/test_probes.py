@@ -351,16 +351,20 @@ def test_calibration_probe_stake_pressed_into_tax_free_cap(
     fixture = _seed_fixture(db, "戌", code="周二011")
     _seed_on_sale(db, fixture)
     _seed_forecast(db, fixture)
-    _snap(db, fixture, "ttg", "2", 6000.0)  # 极端正 EV 价：帽 floor(10000/6000)=¥1
+    _snap(
+        db, fixture, "ttg", "2", 2500.0
+    )  # 偶数元免税帽 floor(10000/2500)=¥4，flat=¥2 不越线
     db.commit()
 
     _make_v2_live(db)
     stats = probes.run_auto_v2(db, run_at=RUN_AT, anchor_label=ANCHOR)
     assert stats["bets"] == 1
     rows = _v2_rows(db)
-    assert rows[0]["stake"] == pytest.approx(min(2.0, tax_free_stake_cap(6000.0)))
-    assert rows[0]["stake"] == 1.0
+    assert rows[0]["stake"] == pytest.approx(min(2.0, tax_free_stake_cap(2500.0)))
+    assert rows[0]["stake"] == 2.0
     assert rows[0]["stake"] * float(rows[0]["locked_odds"]) <= 10_000.0
+    # 极端价 6000：最低 ¥2 票奖金 ¥12,000 > ¥10,000 税崖，偶数元帽=0
+    assert tax_free_stake_cap(6000.0) == 0.0
 
 
 def test_zero_signal_day_ledger(db: sqlite3.Connection) -> None:
@@ -703,8 +707,8 @@ def test_edge_source_clv_se_clusters_by_fixture(db: sqlite3.Connection) -> None:
 def test_migration_v46_idempotent(db: sqlite3.Connection) -> None:
     from goalx_backend.db import migrate
 
-    assert migrate(db) == 79
-    assert migrate(db) == 79
+    assert migrate(db) == 80
+    assert migrate(db) == 80
     cols = {row["name"] for row in db.execute("PRAGMA table_info(bets)").fetchall()}
     assert {"edge_source", "clv"} <= cols
     run_cols = {

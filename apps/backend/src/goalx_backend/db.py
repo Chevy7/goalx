@@ -8,11 +8,14 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from loguru import logger
 
 from goalx_backend.config import get_settings
 from goalx_backend.migrations import MIGRATIONS, RESEARCH_MIGRATIONS, MigrationFn
+
+SQLITE_BUSY_TIMEOUT_MS = 15_000
 
 
 def utc_now_iso() -> str:
@@ -30,11 +33,15 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
     # check_same_thread=False：连接按请求/任务独占，ASGI 测试线程与
     # Prefect worker 都可能跨线程使用自己的连接（WAL 支持单写多读）。
     if readonly:
-        uri = f"file:{resolved}?mode=ro"
+        quoted = quote(resolved.resolve().as_posix(), safe="/:")
+        uri = f"file:{quoted}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA query_only=ON")
     else:
         resolved.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(resolved, check_same_thread=False)
+        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA journal_mode=WAL")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -116,9 +123,11 @@ version INTEGER PRIMARY KEY,
     return current_version(conn)
 
 
-def connect_research(db_path: str | Path = "") -> sqlite3.Connection:
+def connect_research(
+    db_path: str | Path = "", *, readonly: bool = False
+) -> sqlite3.Connection:
     """
-    打开研究库连接（WAL + 自动迁移，票 07②）。
+    打开研究库连接（WAL + 自动迁移，票 07②；支持 readonly=True）。
 
     全新库并发首开（如前端首屏两个请求各开一连接）时，journal_mode
     切换可能瞬时报 database is locked（correctness F2）——短退避重试，
@@ -126,9 +135,20 @@ def connect_research(db_path: str | Path = "") -> sqlite3.Connection:
     双开最终一致。
     """
     resolved = Path(db_path) if db_path else get_settings().research_db_path
+    if readonly:
+        quoted = quote(resolved.resolve().as_posix(), safe="/:")
+        conn = sqlite3.connect(
+            f"file:{quoted}?mode=ro", uri=True, check_same_thread=False
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
     resolved.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(resolved, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
     _wal_attempts = 3
     for attempt in range(_wal_attempts):
         try:

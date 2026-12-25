@@ -25,10 +25,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from statistics import geometric_mean
 from typing import Any
 
 from goalx_backend.data import fixtures as fx_store
@@ -40,7 +40,7 @@ from goalx_backend.modelling.dc_model import (
     TrainingRun,
     load_latest_run,
 )
-from goalx_backend.modelling.score_matrix import Grid, ScoreMatrix
+from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.modelling.team_align import NameIndex, match_model_team
 from goalx_backend.modelling.xg_dc import XGRow, fit_xg_dc
 
@@ -128,20 +128,6 @@ class XGSide:
     away_title: str
 
 
-def _blend_grid(
-    goal_grid: Grid, xg_grid: Grid, weight: float = XG_BLEND_WEIGHT
-) -> Grid:
-    """两网格算术混合（had 池精确 = 线性池；权重为 goal 侧占比）。"""
-    size = len(goal_grid)
-    return tuple(
-        tuple(
-            weight * goal_grid[h][a] + (1.0 - weight) * xg_grid[h][a]
-            for a in range(size)
-        )
-        for h in range(size)
-    )
-
-
 def build_forecast_payload(
     run: TrainingRun,
     *,
@@ -153,9 +139,9 @@ def build_forecast_payload(
     """
     从训练工件构造 Forecast payload（矩阵 + λ + bootstrap CI 材料）。
 
-    xg_side 提供时（票 47 blend）：matrix = 两网格混合、λ = 几何均值
-    （hafu 附属视图的半场拆分近似用）、bootstrap had 样本与 xG 点估计
-    逐样本池化（ci_method 注明口径）。
+    xg_side 提供时（Bug 1 / ADR-0006 强化）：废除概率空间双网格线性混合，
+    统一在对数强度空间 ``(ln λ_H, ln λ_A, ρ)`` 融合后生成单一自洽
+    ``ScoreMatrix``；bootstrap 样本同步在对数强度空间融合后重算 had。
     """
     lam_home, lam_away = run.base.lambdas(home_model_team, away_model_team)
     matrix = run.base.predict(home_model_team, away_model_team)
@@ -165,27 +151,33 @@ def build_forecast_payload(
     )
     xg_blend_meta: dict[str, Any] | None = None
     if xg_side is not None:
-        xg_matrix = xg_side.artifact.predict(xg_side.home_title, xg_side.away_title)
-        xg_had = xg_matrix.had()
-        grid = _blend_grid(matrix.grid, xg_matrix.grid)
-        lam_home = geometric_mean((lam_home, xg_matrix.lam_home))
-        lam_away = geometric_mean((lam_away, xg_matrix.lam_away))
-        matrix = ScoreMatrix(grid, lam_home=lam_home, lam_away=lam_away)
-        rho = XG_BLEND_WEIGHT * rho + (1.0 - XG_BLEND_WEIGHT) * xg_side.artifact.rho
-        had_samples = [
-            {
-                sel: XG_BLEND_WEIGHT * sample[sel]
-                + (1.0 - XG_BLEND_WEIGHT) * xg_had[sel]
-                for sel in ("h", "d", "a")
-            }
-            for sample in had_samples
-        ]
+        xg_lam_home, xg_lam_away = xg_side.artifact.lambdas(
+            xg_side.home_title, xg_side.away_title
+        )
+        if min(lam_home, lam_away, xg_lam_home, xg_lam_away) <= 0.0:
+            raise ValueError("对数强度融合要求 λ 严格为正")
+        weight = XG_BLEND_WEIGHT
+        lam_home = math.exp(
+            weight * math.log(lam_home) + (1.0 - weight) * math.log(xg_lam_home)
+        )
+        lam_away = math.exp(
+            weight * math.log(lam_away) + (1.0 - weight) * math.log(xg_lam_away)
+        )
+        rho = weight * rho + (1.0 - weight) * xg_side.artifact.rho
+        grid_size = len(matrix.grid)
+        matrix = ScoreMatrix.from_lambdas(lam_home, lam_away, rho=rho, size=grid_size)
+        log_xg_h = math.log(xg_lam_home)
+        log_xg_a = math.log(xg_lam_away)
         bootstrap_lambda = [
             [
-                XG_BLEND_WEIGHT * lh + (1.0 - XG_BLEND_WEIGHT) * xg_matrix.lam_home,
-                XG_BLEND_WEIGHT * la + (1.0 - XG_BLEND_WEIGHT) * xg_matrix.lam_away,
+                math.exp(weight * math.log(lh) + (1.0 - weight) * log_xg_h),
+                math.exp(weight * math.log(la) + (1.0 - weight) * log_xg_a),
             ]
             for lh, la in bootstrap_lambda
+        ]
+        had_samples = [
+            ScoreMatrix.from_lambdas(lh_b, la_b, rho=rho, size=grid_size).had()
+            for lh_b, la_b in bootstrap_lambda
         ]
         xg_blend_meta = {
             "weight_goal_side": XG_BLEND_WEIGHT,
@@ -194,7 +186,7 @@ def build_forecast_payload(
             "xg_as_of": xg_side.artifact.as_of,
             "xg_home": xg_side.home_title,
             "xg_away": xg_side.away_title,
-            "ci_method": "goal_bootstrap_pooled_with_xg_point",
+            "ci_method": "log_intensity_fused_dc",
         }
     had_ci = had_ci_from_samples(had_samples)
     return {

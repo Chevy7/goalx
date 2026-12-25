@@ -27,6 +27,7 @@ batch_asof_rows：wanted sid 集一次扫描摊销。
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -442,6 +443,73 @@ def batch_asof_rows(
             env, _kickoff_ms(top[1]), duck_con, scratch
         )
     return [by_pair[pair] for pair in requests]
+
+
+def _materialize_unlocked_batch(
+    pending: list[tuple[str, str]],
+    cutoffs: dict[tuple[str, str], datetime],
+    visible: dict[tuple[str, str], dict[str, object]],
+    seen: set[str],
+    probe: dict[str, tuple[datetime, datetime | None]],
+    duck_con: DuckCon | None,
+) -> dict[tuple[str, str], list[qe.SnapshotRow] | None]:
+    """在短 reader 窗口内把已扫出的可见信封物化为 SnapshotRow。"""
+    scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
+    out: dict[tuple[str, str], list[qe.SnapshotRow] | None] = {}
+    for sid, as_of in pending:
+        if (sid, as_of) not in cutoffs or duck_con is None or sid not in seen:
+            out[(sid, as_of)] = None
+        elif (env := visible.get((sid, as_of))) is None:
+            out[(sid, as_of)] = []
+        else:
+            out[(sid, as_of)] = _envelope_rows(
+                env, _kickoff_ms(probe[sid][1]), duck_con, scratch
+            )
+    return out
+
+
+def unlocked_batch_asof_resolver(
+    store: CorpusStore,
+    open_reader: Callable[[], object],
+) -> Callable[[list[tuple[str, str]]], list[list[qe.SnapshotRow] | None]]:
+    """
+    锁分离的批量历史时点青铜重放解析器（W0-3 Bug 3）。
+
+    在 DuckDB reader 锁外完成 GB 级 Bronze ``.jsonl.gz`` 全文件扫描，仅在
+    ``_silver_max_probe_batch`` 与 ``_envelope_rows`` 两个短查询相里打开
+    并立即关闭 ``corpus_duckdb.reader()``，杜绝挡住 08:10 remat 写方。
+    """
+    cache: dict[tuple[str, str], list[qe.SnapshotRow] | None] = {}
+
+    def _open() -> AbstractContextManager[DuckCon | None]:
+        return cast("AbstractContextManager[DuckCon | None]", open_reader())
+
+    def resolve(requests: list[tuple[str, str]]) -> list[list[qe.SnapshotRow] | None]:
+        pending = [p for p in dict.fromkeys(requests) if p not in cache]
+        if pending:
+            with _open() as duck_con:
+                if duck_con is None:
+                    for pair in pending:
+                        cache[pair] = None
+                    return [cache[p] for p in requests]
+                probe = _silver_max_probe_batch(
+                    duck_con, sorted({sid for sid, _ in pending})
+                )
+            cutoffs, pending_by_sid = _pending_replay(pending, probe)
+            # 关键：在无任何 DuckDB reader 持锁的状态下扫描磁盘 Bronze 文件
+            visible: dict[tuple[str, str], dict[str, object]] = {}
+            seen: set[str] = set()
+            if pending_by_sid:
+                visible, seen = _scan_visible_envelopes(store, pending_by_sid)
+            with _open() as duck_con:
+                cache.update(
+                    _materialize_unlocked_batch(
+                        pending, cutoffs, visible, seen, probe, duck_con
+                    )
+                )
+        return [cache[p] for p in requests]
+
+    return resolve
 
 
 def batch_asof_resolver(

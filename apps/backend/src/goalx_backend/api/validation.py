@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Annotated
 
-import duckdb
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query
 
-from goalx_backend.api.deps import get_db, get_research_db
+from goalx_backend.api.deps import (
+    ReadOnlyDbDep,
+    ReadOnlyResearchDbDep,
+)
 from goalx_backend.config import get_settings
 from goalx_backend.data import corpus_duckdb
 from goalx_backend.data.corpus_store import CorpusStore
@@ -30,26 +31,36 @@ from goalx_backend.llm.m3_report import M3ProtocolReport
 from goalx_backend.llm.review import verdict_counts as review_verdict_counts
 
 router = APIRouter(tags=["validation"])
-DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
+DbDep = ReadOnlyDbDep
 # 回测表读面走研究库（票 07②：与运行面库分文件）
-ResearchDbDep = Annotated[sqlite3.Connection, Depends(get_research_db)]
+ResearchDbDep = ReadOnlyResearchDbDep
 
 
-def _asof_batch(
-    duck_con: duckdb.DuckDBPyConnection | None,
-) -> fwd.AsOfBatch | None:
+def _unlocked_asof_batch(
+    db: ReadOnlyDbDep,
+    tracks: tuple[str, ...],
+) -> fwd.AsOfBatch:
     """
-    票 05：青铜重放批解析器（corpus 缺席 None=无重放面，维持旧口径）。
+    W0-3 Bug 3：在打开外层 DuckDB reader 之前完成青铜重放预扫描。
 
-    shortcut: 青铜全文件扫发生在 reader 持有窗内（~10s 挡 remat 写方开
-    库），验证页低频+与 08:10 remat 无定时重叠可接受；页面变热后按
-    「扫 bronze 在 reader 外、探针/重放在 reader 内」拆相。
+    ``_scan_visible_envelopes`` 期间不持有任何 DuckDB reader 锁，杜绝挡住
+    08:10 remat 写方；预计算结果通过只读闭包返回，绝不在锁窗内重入扫盘。
     """
-    if duck_con is None:
-        return None
-    return srct_asof.batch_asof_resolver(
-        CorpusStore(get_settings().corpus_root), duck_con
+    resolver = srct_asof.unlocked_batch_asof_resolver(
+        CorpusStore(get_settings().corpus_root), corpus_duckdb.reader
     )
+    requests = fwd.collect_replay_requests(db, tracks)
+    cache: dict[tuple[str, str], list[srct_asof.qe.SnapshotRow] | None] = {}
+    if requests:
+        for pair, rows in zip(requests, resolver(requests), strict=True):
+            cache[pair] = rows
+
+    def _memo(
+        reqs: list[tuple[str, str]],
+    ) -> list[list[srct_asof.qe.SnapshotRow] | None]:
+        return [cache.get(r) for r in reqs]
+
+    return _memo
 
 
 @router.get(
@@ -105,6 +116,8 @@ def get_validation_progress(
     - 复核：误导率 ≤10% 且 ≥10 条（counts 在 api 层取——evaluation 不引 llm）；
     - 整赛季：独立显示，未验收前不通过。
     """
+    # W0-3 Bug 3：/validation/progress 仅走 Silver/水位快路径（<50ms），
+    # 严禁触发 GB 级 Bronze 扫描（历史重放在 forward-skill/m3-protocol）。
     with corpus_duckdb.reader() as duck_con:
         return validation_progress(
             db,
@@ -112,7 +125,7 @@ def get_validation_progress(
             yield_mode=yield_mode,
             review_counts=review_verdict_counts(db),
             duck_con=duck_con,
-            asof_batch=_asof_batch(duck_con),
+            asof_batch=None,
         )
 
 
@@ -130,9 +143,12 @@ def get_forward_skill(db: DbDep) -> ForwardSkillReport:
     同步 def：corpus 行源含青铜全文件扫（GB 级 ~10s），走线程池不阻
     事件环。
     """
+    asof_batch = _unlocked_asof_batch(db, ("ml",))
     with corpus_duckdb.reader() as duck_con:
         return fwd.forward_skill_report(
-            db, duck_con=duck_con, asof_batch=_asof_batch(duck_con)
+            db,
+            duck_con=duck_con,
+            asof_batch=asof_batch if duck_con is not None else None,
         )
 
 
@@ -160,9 +176,12 @@ def get_m3_protocol(db: DbDep) -> M3ProtocolReport:
 
     同步 def：同 forward-skill（青铜批扫走线程池）。
     """
+    asof_batch = _unlocked_asof_batch(db, ("ml", "llm", "fused"))
     with corpus_duckdb.reader() as duck_con:
         return m3_report.m3_protocol_report(
-            db, duck_con=duck_con, asof_batch=_asof_batch(duck_con)
+            db,
+            duck_con=duck_con,
+            asof_batch=asof_batch if duck_con is not None else None,
         )
 
 

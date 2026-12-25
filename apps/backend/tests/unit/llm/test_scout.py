@@ -235,6 +235,9 @@ def test_scout_fixture_parse_failed_zero_rows(
     db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fixture_id = _seed_fixture(db)
+    _seed_intel(
+        db, fixture_id
+    )  # W0-3 Bug 5：有存证情报才会调用 LLM 并验证 parse_failed
     monkeypatch.setattr(
         "goalx_backend.llm.client._build_client",
         lambda s, base: _StubClient("主场氛围不错，应该能赢"),

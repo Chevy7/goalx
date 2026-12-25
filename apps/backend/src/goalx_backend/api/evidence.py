@@ -13,12 +13,13 @@ import json
 import sqlite3
 from typing import Annotated, Literal
 
+import anyio
 from ag_ui.core import RunAgentInput
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from goalx_backend.api.deps import get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
@@ -207,7 +208,7 @@ def _match_evidence_view(
     response_model=EvidenceSummaryView,
     responses={404: {"description": "期次不存在"}},
 )
-async def get_pool_evidence_summary(
+def get_pool_evidence_summary(
     period_no: str,
     db: DbDep,
     market_code: str = "ttt14",
@@ -257,7 +258,7 @@ class FixtureEvidenceView(BaseModel):
     response_model=FixtureEvidenceView,
     responses={404: {"description": "fixture 不存在"}},
 )
-async def get_fixture_evidence(fixture_id: int, db: DbDep) -> FixtureEvidenceView:
+def get_fixture_evidence(fixture_id: int, db: ReadOnlyDbDep) -> FixtureEvidenceView:
     """一场的完整证据链（存量工件只读；无数据轨为 None 不虚构）。"""
     if fx_store.get_fixture(db, fixture_id) is None:
         raise HTTPException(status_code=404, detail="fixture not found")
@@ -316,7 +317,7 @@ class ReviewQueueView(BaseModel):
     summary="复核队列(open 项,票 13 闭环人工面)",
     response_model=ReviewQueueView,
 )
-async def get_review_queue(db: DbDep) -> ReviewQueueView:
+def get_review_queue(db: ReadOnlyDbDep) -> ReviewQueueView:
     """Open 状态复核项（赛前路由 + 赛后一对一错）按入队时点升序。"""
     items: list[ReviewQueueItemView] = []
     for row in open_reviews(db):
@@ -359,7 +360,7 @@ class RecordedView(BaseModel):
     response_model=RecordedView,
     responses={404: {"description": "复核项不存在或已裁决"}},
 )
-async def submit_review_verdict(
+def submit_review_verdict(
     item_id: int, payload: VerdictPayload, db: DbDep
 ) -> RecordedView:
     """结论三分类落库（不改任何预测工件）。"""
@@ -385,7 +386,7 @@ class BlindReviewPayload(BaseModel):
     summary="提交盲评(双周匿名二选一,幂等)",
     response_model=RecordedView,
 )
-async def submit_blind_review(payload: BlindReviewPayload, db: DbDep) -> RecordedView:
+def submit_blind_review(payload: BlindReviewPayload, db: DbDep) -> RecordedView:
     """同周期同场次重复提交被吸收（recorded=false 语义化返回）。"""
     recorded = record_blind_review(
         db,
@@ -416,7 +417,7 @@ async def ask_analyst(fixture_id: int, request: Request, db: DbDep) -> Response:
     按 usage 记 cost_ledger（用途标签 ask；断开/失败路径 usage 未定不
     记账，票 08②）。追问是增量交互面——不落任何预测/证据工件。
     """
-    if fx_store.get_fixture(db, fixture_id) is None:
+    if await anyio.to_thread.run_sync(fx_store.get_fixture, db, fixture_id) is None:
         raise HTTPException(status_code=404, detail="fixture not found")
     try:
         payload = RunAgentInput.model_validate(await request.json())

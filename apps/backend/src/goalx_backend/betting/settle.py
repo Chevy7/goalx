@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from goalx_backend.betting import store as bt_store
+from goalx_backend.data import pool as pool_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import atomic
 from goalx_backend.models import BetStatus, DrawResultInput, SettlementInput
@@ -17,6 +18,7 @@ from goalx_backend.settlement import (
     SettlementOutcome,
     detail_payload,
     settle_fixed_bet,
+    settle_pool_slip,
 )
 
 
@@ -125,7 +127,7 @@ def _settle_one_bet(
     outcome = evaluate_bet(conn, bet)
     if not outcome.settled and bet["status"] == "open":
         return "open"
-    real = bet["mode"] == "live" and bool(bet["purchased"])
+    real = bet["mode"] == "live" and str(bet["decision_stage"]) == "purchased_live"
     previous_payout = float(bet["payout"] or 0)
     events = bt_store.bankroll_events_for_bet(conn, int(bet["id"]))
     stakes = [event for event in events if event["kind"] == "bet_stake"]
@@ -232,9 +234,132 @@ def run_settlement(conn: sqlite3.Connection) -> dict[str, int]:
             else:
                 stats["settled"] += 1
                 stats[status] += 1
-        # Pool awards are unsupported: keep drafts pending, never finalize at zero.
-        stats["still_open"] += bt_store.count_pending_pool_slips(conn)
+        # 传统足彩多奖级精确 DP 结算（W0-3 Bug 4）：缺赛果/缺官方 prize_tiers
+        # 严格保持 open（绝不按 0 结算）
+        for slip in bt_store.list_pending_pool_slips(conn):
+            status = _settle_one_pool_slip(conn, slip)
+            if status == "open":
+                stats["still_open"] += 1
+            else:
+                stats["settled"] += 1
+                stats[status] += 1
     return stats
+
+
+def _resolve_pool_market_code(
+    period_market: str, sample_selections: object
+) -> str | None:
+    """ttt14 与 pick9 共用期次市场码 ttt14，缺样本组合时 fail-closed 保持 open。"""
+    if period_market != "ttt14":
+        return period_market
+    resolved: str | None = None
+    if sample_selections:
+        try:
+            parsed: object = json.loads(str(sample_selections))
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            leg_len = len(cast("list[object]", parsed))
+            resolved = {9: "pick9", 14: "ttt14"}.get(leg_len)
+    return resolved
+
+
+def _load_ready_pool_context(
+    conn: sqlite3.Connection, slip: sqlite3.Row
+) -> tuple[str, dict[int, list[str]], dict[int, ResultFacts], dict[str, Any]] | None:
+    """加载待结池票上下文；任一前置（期次/奖级/载荷）缺失返回 None。"""
+    period_id = slip["pool_period_id"]
+    if period_id is None:
+        return None
+    period_row = pool_store.pool_period_with_state(conn, int(period_id))
+    raw_tiers = period_row["prize_tiers"] if period_row is not None else None
+    if period_row is None or not raw_tiers:
+        return None
+    try:
+        raw_json: object = json.loads(str(raw_tiers))
+    except json.JSONDecodeError:
+        return None
+    market_code = _resolve_pool_market_code(
+        str(period_row["market_code"]), slip["sample_selections"]
+    )
+    if not isinstance(raw_json, dict) or market_code is None:
+        return None
+    pick_rows = bt_store.pool_picks_for_slip(conn, int(slip["id"]))
+    if not pick_rows:
+        return None
+    match_fids: dict[int, int] = {
+        int(match_row["match_seq"]): fid
+        for match_row, fid in pool_store.match_rows_with_fixture_ids(
+            conn, int(period_id)
+        )
+        if fid is not None
+    }
+    by_slot: dict[int, list[str]] = {}
+    slot_to_fid: dict[int, int] = {}
+    for row in pick_rows:
+        seq = int(row["match_seq"])
+        by_slot.setdefault(seq, []).append(str(row["selection_code"]))
+        fid = (
+            int(row["fixture_id"])
+            if row["fixture_id"] is not None
+            else match_fids.get(seq)
+        )
+        if fid is not None:
+            slot_to_fid[seq] = fid
+    draw_rows = rs_store.draw_results_for_fixtures(
+        conn, sorted(set(slot_to_fid.values()))
+    )
+    results_by_slot = {
+        seq: _result_facts(draw_rows[fid])
+        for seq, fid in slot_to_fid.items()
+        if fid in draw_rows
+    }
+    return market_code, by_slot, results_by_slot, cast("dict[str, Any]", raw_json)
+
+
+def _settle_one_pool_slip(conn: sqlite3.Connection, slip: sqlite3.Row) -> str:
+    """尝试结算一张纸面传统足彩池票；live 票或未就绪严格保持 ``open``。"""
+    if str(slip["mode"]) == "live":
+        return "open"
+    ctx = _load_ready_pool_context(conn, slip)
+    if ctx is None:
+        return "open"
+    market_code, by_slot, results_by_slot, prize_tiers = ctx
+    slip_id = int(slip["id"])
+    stake_per_comb = float(slip["stake_per_combination"] or 2.0)
+    outcome = settle_pool_slip(
+        market_code,
+        by_slot,
+        results_by_slot,
+        prize_tiers,
+        stake_per_combination=stake_per_comb,
+    )
+    if not outcome.settled:
+        return "open"
+    bt_store.save_settlement(
+        conn,
+        SettlementInput(
+            slip_id=slip_id,
+            status=BetStatus(outcome.status),
+            stake=outcome.stake,
+            payout=outcome.payout,
+            profit=outcome.profit,
+            detail={
+                "status": outcome.status,
+                "market_code": market_code,
+                "combination_count": outcome.combination_count,
+                "stake": outcome.stake,
+                "gross_payout": outcome.gross_payout,
+                "tax_withheld": outcome.tax_withheld,
+                "payout": outcome.payout,
+                "profit": outcome.profit,
+                "tier_hits": {str(k): v for k, v in outcome.tier_hits.items()},
+                "notes": outcome.notes,
+            },
+        ),
+        reason="pool_settlement",
+    )
+    return outcome.status
 
 
 @dataclass(frozen=True)

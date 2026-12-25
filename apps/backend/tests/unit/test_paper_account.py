@@ -152,7 +152,7 @@ def seeded_client(tmp_path: Path) -> Iterator[TestClient]:
     b1 = _bet(db, stake=2.0, strategy="auto-v1", fid=f1)
     b2 = _bet(db, stake=2.0, strategy="auto-v1", fid=f2)
     b3 = _bet(db, stake=10.0, strategy=None, fid=f3)
-    _bet(db, stake=5.0, strategy=None, fid=f4)
+    _bet(db, stake=6.0, strategy=None, fid=f4)
     # auto-v1：day1 won +¥2（payout 6 免税），day2 lost −¥2
     _settle(
         db,
@@ -225,8 +225,8 @@ def test_account_face_curve_drawdown_floating_split_tax(
     assert face["total_profit_settled"] == pytest.approx(14990.0)  # 2−2+14990
     assert face["bankroll_now"] == pytest.approx(15990.0)
 
-    # 浮仓单列：open 注 ¥5+彩池未开奖 ¥4，绝不进已实现
-    assert face["floating_stake_fixed"] == pytest.approx(5.0)
+    # 浮仓单列：open 注 ¥6+彩池未开奖 ¥4，绝不进已实现
+    assert face["floating_stake_fixed"] == pytest.approx(6.0)
     assert face["floating_stake_pool"] == pytest.approx(4.0)
 
     # 税后（票 13 归集口径）：¥6 与 ¥15000 同期（2026-11-08）同游戏归集
@@ -459,14 +459,14 @@ def test_realized_roi_dual_columns(db: sqlite3.Connection) -> None:
     f1 = _fixture(db, "申", 21)
     f2 = _fixture(db, "酉", 22)
     bets = [
-        _bet(db, stake=1.0, strategy=None, fid=f1, req_tag="a"),
-        _bet(db, stake=1.0, strategy=None, fid=f1, req_tag="b"),
-        _bet(db, stake=1.0, strategy=None, fid=f2),
+        _bet(db, stake=2.0, strategy=None, fid=f1, req_tag="a"),
+        _bet(db, stake=2.0, strategy=None, fid=f1, req_tag="b"),
+        _bet(db, stake=2.0, strategy=None, fid=f2),
     ]
     outcomes = (
-        (BetStatus.WON, 1.0, 2.0),
-        (BetStatus.LOST, -1.0, 0.0),
-        (BetStatus.WON, 1.0, 2.0),
+        (BetStatus.WON, 2.0, 4.0),
+        (BetStatus.LOST, -2.0, 0.0),
+        (BetStatus.WON, 2.0, 4.0),
     )
     for bet, (status, profit, payout) in zip(bets, outcomes, strict=True):
         _settle(

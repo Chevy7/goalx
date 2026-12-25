@@ -17,7 +17,7 @@ from httpx import HTTPError
 from pydantic import BaseModel, Field
 
 from goalx_backend import tasks
-from goalx_backend.api.deps import get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.betting.pool_strategy import (
     COLD_CALIBER_TEXT,
     TARGET_CALIBER_TEXT,
@@ -164,8 +164,8 @@ def _state_view_from_list(row: sqlite3.Row) -> PoolStateView | None:
     summary="彩池期次列表(传统足彩)",
     response_model=list[PoolPeriodView],
 )
-async def list_pool_periods(
-    db: DbDep, market_code: str = "ttt14"
+def list_pool_periods(
+    db: ReadOnlyDbDep, market_code: str = "ttt14"
 ) -> list[PoolPeriodView]:
     """已采集期次（期次/对阵来自体彩官方源同步；销量列无官方直接源）。"""
     now = utc_now_iso()
@@ -190,7 +190,7 @@ async def list_pool_periods(
     response_model=PoolPeriodDetailView,
     responses={404: {"description": "期次不存在"}},
 )
-async def get_pool_period(
+def get_pool_period(
     period_no: str, db: DbDep, market_code: str = "ttt14"
 ) -> PoolPeriodDetailView:
     """
@@ -244,9 +244,7 @@ class ColdVariantsView(BaseModel):
         422: {"description": "基础票场次/选项非法"},
     },
 )
-async def generate_cold_variants(
-    payload: ColdVariantsPayload, db: DbDep
-) -> ColdVariantsView:
+def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVariantsView:
     """基础票 + 冷度 1..N 贪心冷门变体（估值口径与期次详情一致）。"""
     if payload.market_code not in {"ttt14", "pick9"}:
         # 生成器语义=一场一选；goals4 一场两档硬跑产出废票（pool-mapping-goals4/02）。
@@ -315,7 +313,7 @@ class TargetPlanView(BaseModel):
         422: {"description": "期次无可选概率"},
     },
 )
-async def build_target_plan(payload: TargetPlanPayload, db: DbDep) -> TargetPlanView:
+def build_target_plan(payload: TargetPlanPayload, db: DbDep) -> TargetPlanView:
     """目标奖金 → 推荐票面 + 建议注数（估计口径，诚实标注不承诺）。"""
     if payload.market_code not in {"ttt14", "pick9"}:
         # 同搏冷护栏：一场一选语义（pool-mapping-goals4/02）
@@ -378,7 +376,7 @@ def run_pool_sync(db: DbDep) -> PoolSyncStatusView:
     summary="彩池同步状态",
     response_model=PoolSyncStatusView,
 )
-async def get_pool_sync_status(db: DbDep) -> PoolSyncStatusView:
+def get_pool_sync_status(db: ReadOnlyDbDep) -> PoolSyncStatusView:
     """上次同步元信息与已采集期次数；从未同步时 last_run 为空。"""
     return _sync_status(db)
 
@@ -410,7 +408,7 @@ def _sync_status(db: sqlite3.Connection) -> PoolSyncStatusView:
     response_model=PoolStateImportView,
     responses={404: {"description": "期次不存在(先运行同步建期次)"}},
 )
-async def import_pool_state(
+def import_pool_state(
     payload: PoolStateImportPayload, db: DbDep
 ) -> PoolStateImportView:
     """

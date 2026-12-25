@@ -131,3 +131,18 @@ def test_slow_endpoints_are_threadpool_routed() -> None:
         assert not inspect.iscoroutinefunction(getattr(module, name)), (
             f"{name} 是 async def：同步 I/O 会占事件循环（票 07①）"
         )
+
+
+def test_only_allowlisted_routes_are_async() -> None:
+    """W0-3 Bug 3 全路由守卫：除纯内存探针与 SSE 追问外禁止 async def 路由。"""
+    import inspect
+
+    from fastapi.routing import APIRoute
+
+    app = create_app(settings=Settings())
+    async_routes = {
+        route.name
+        for route in app.routes
+        if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
+    }
+    assert async_routes == {"health_check", "get_status", "ask_analyst"}
