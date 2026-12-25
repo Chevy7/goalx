@@ -363,10 +363,7 @@ def test_runs_of_day_names_missed_beats() -> None:
         end=END,
     )
     assert "srct-remat" in late["missed"]
-    deployed = {
-        name: dep.schedules[0].schedule.cron
-        for name, dep in schedules.build_deployments().items()
-    }
+    deployed = {name: dep.cron for name, dep in schedules.build_deployments().items()}
     assert dict(identity_ledger.REQUIRED_RUNS) == {
         name: deployed[name] for name, _cron in identity_ledger.REQUIRED_RUNS
     }

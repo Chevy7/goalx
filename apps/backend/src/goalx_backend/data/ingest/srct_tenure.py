@@ -51,7 +51,12 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct
 from goalx_backend.data.ingest.shell import DESKTOP_UA
 from goalx_backend.data.ingest.srct_shift import BEIJING, SHIFT_INACTIVE_HOURS
-from goalx_backend.rate_limit import default_limiter, throttle
+from goalx_backend.rate_limit import (
+    PRIORITY_BACKFILL,
+    default_limiter,
+    srct_priority_bucket,
+    throttle,
+)
 
 # —— 数据集与解析器版本（模块自持；不进 srct.BRONZE_VERSIONS 每场注册面） ——
 
@@ -486,13 +491,24 @@ def run_tenure_shift(  # noqa: C901, PLR0912, PLR0913, PLR0915 三相位接缝�
         raise RuntimeError(msg)
     budget = budget if budget is not None else srct.NightBudget(request_cap=request_cap)
     limiter = rate_limiter if rate_limiter is not None else default_limiter()
+    bucket = (
+        srct_priority_bucket()
+        if rate_limiter is None and sleeper is time.sleep
+        else None
+    )
     jitter_rng = random.Random() if rng is None else rng  # noqa: S311 抖动非加密用途
     # 日级 version（tdl/逐季缓存参数；教练履历用档案页引用串，见相位 C）
     version_day = now.strftime("%Y%m%d")
 
     def _get(url: str) -> httpx.Response:
         """一请求：闸门 → 预算 → 裸头 GET（实测 Referer 无益、根 Referer 有害）。"""
-        throttle(limiter, srct.REQUEST_WINDOW, sleeper)
+        throttle(
+            limiter,
+            srct.REQUEST_WINDOW,
+            sleeper,
+            priority_bucket=bucket,
+            priority=PRIORITY_BACKFILL,
+        )
         budget.charge(1)
         stats.requests += 1
         response = client.get(url, headers={"User-Agent": DESKTOP_UA}, timeout=30.0)

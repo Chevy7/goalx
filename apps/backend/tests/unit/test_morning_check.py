@@ -897,9 +897,7 @@ def test_morning_check_survives_poison_guardian_bronze(
     monkeypatch.setattr(
         wd,
         "probe_stack",
-        lambda: wd.StackHealth(
-            wd.HEALTHY, (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), (), ()
-        ),
+        lambda: wd.StackHealth(wd.HEALTHY, (wd.API,), (), ()),
     )
     settings = Settings(db_path=tmp_path / "goalx.db", corpus_root=tmp_path / "corpus")
     conn = _connect(settings.db_path)
@@ -951,13 +949,9 @@ def test_check_watchdog_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     不可用=黄不炸整检；healthy 零拉起=绿。标记路径钉到 tmp，不读真实标记。
     """
     monkeypatch.setattr(wd, "hold_marker_path", lambda: tmp_path / "watchdog.hold")
-    healthy = wd.StackHealth(
-        wd.HEALTHY, (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), (), ()
-    )
-    partial = wd.StackHealth(
-        wd.PARTIAL, (wd.SCHEDULES,), (wd.PREFECT_SERVER, wd.API), ("schedules=…",)
-    )
-    dead = wd.StackHealth(wd.DEAD, (), (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), ())
+    healthy = wd.StackHealth(wd.HEALTHY, (wd.API,), (), ())
+    partial = wd.StackHealth(wd.PARTIAL, (wd.SCHEDULES,), (wd.API,), ("schedules=…",))
+    dead = wd.StackHealth(wd.DEAD, (), (wd.API,), ())
 
     # healthy + 无拉起账 = 绿（部署后常态）
     item = check_watchdog(tmp_path / "watchdog.log", now=NOW, probe=lambda: healthy)
@@ -979,7 +973,7 @@ def test_check_watchdog_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     # partial = 黄（watchdog 零动作红线态，待人处置）
     item = check_watchdog(log, now=NOW, probe=lambda: partial)
     assert item.status == DEGRADED
-    assert "缺席 ['prefect_server', 'api']" in item.detail
+    assert "缺席 ['api']" in item.detail
 
     # dead = 红（晨检时刻仍在死态）
     item = check_watchdog(log, now=NOW, probe=lambda: dead)
@@ -1021,9 +1015,7 @@ def test_morning_check_watchdog_log_anchored_to_repo_root(
     monkeypatch.setattr(
         wd,
         "probe_stack",
-        lambda: wd.StackHealth(
-            wd.HEALTHY, (wd.PREFECT_SERVER, wd.SCHEDULES, wd.API), (), ()
-        ),
+        lambda: wd.StackHealth(wd.HEALTHY, (wd.API,), (), ()),
     )
     # cwd 非仓库根：若账随 cwd 解析则读到空文件（计数 0）
     (tmp_path / "elsewhere").mkdir()

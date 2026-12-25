@@ -59,7 +59,12 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest.shell import DESKTOP_UA
 from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, scope_label_of
 from goalx_backend.db import utc_now_iso
-from goalx_backend.rate_limit import default_limiter, throttle
+from goalx_backend.rate_limit import (
+    PRIORITY_BACKFILL,
+    PriorityTokenBucket,
+    default_limiter,
+    throttle,
+)
 
 PARSE_VERSION = "srct_day_v1"
 SRCT_PROVIDER = "srct"
@@ -1688,11 +1693,19 @@ def _gated(
     sleeper: Callable[[float], None],
     budget: NightBudget | None,
     wire: list[int],
+    *,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> Callable[[], bytes]:
     """闸门包裹：滑窗 → 计数 → 预算计费 → 拉取（日页/端点共用形状）。"""
 
     def gated() -> bytes:
-        throttle(limiter, _REQUEST_WINDOW, sleeper)
+        throttle(
+            limiter,
+            _REQUEST_WINDOW,
+            sleeper,
+            priority_bucket=priority_bucket,
+            priority=PRIORITY_BACKFILL,
+        )
         wire[0] += 1
         if budget is not None:
             budget.charge(1)  # 逐请求计（重试也计）；触顶时本次请求不发出
@@ -1707,10 +1720,19 @@ def _attempt_fetch(
     limiter: MovingWindowRateLimiter,
     sleeper: Callable[[float], None],
     budget: NightBudget | None = None,
+    *,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> tuple[bytes | None, int, str | None]:
     """闸门+计数+重试拉一页；失败返回 (None, 线上请求数, 错误摘要)。"""
     wire = [0]
-    gated = _gated(lambda: spec.fetch(sid), limiter, sleeper, budget, wire)
+    gated = _gated(
+        lambda: spec.fetch(sid),
+        limiter,
+        sleeper,
+        budget,
+        wire,
+        priority_bucket=priority_bucket,
+    )
     try:
         return _retrying(sleeper)(gated), wire[0], None
     except httpx.HTTPError as exc:
@@ -2211,6 +2233,7 @@ def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预�
     stats: SrctCollectStats,
     *,
     refresh: bool = False,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> bytes | None:
     """
     日页字节：缓存命中本地读，否则闸门+重试+预算计费+落 raw。
@@ -2257,6 +2280,7 @@ def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预�
         sleeper,
         budget,
         day_wire,
+        priority_bucket=priority_bucket,
     )
     try:
         body = _retrying(sleeper)(fetch_day)
@@ -2306,6 +2330,7 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
     budget: NightBudget | None = None,
     depth: str = DEPTH_FULL,
     refresh_day_page: bool = False,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> SrctCollectStats:
     """
     一日闭环：日页发现 sid → 每场按注册表端点集 → raw+bronze。
@@ -2339,6 +2364,7 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
         budget,
         stats,
         refresh=refresh_day_page,
+        priority_bucket=priority_bucket,
     )
     if body is None:
         return stats
@@ -2367,7 +2393,14 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
                 ):
                     cached += 1
                     continue
-                page, wire, error = _attempt_fetch(spec, sid, limiter, sleeper, budget)
+                page, wire, error = _attempt_fetch(
+                    spec,
+                    sid,
+                    limiter,
+                    sleeper,
+                    budget,
+                    priority_bucket=priority_bucket,
+                )
                 stats.requests += wire
                 # 抖动对成败两态都生效——失败连发后立即打下一场同样扰站
                 if jitter is not None:

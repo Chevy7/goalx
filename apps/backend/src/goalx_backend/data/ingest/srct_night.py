@@ -55,7 +55,7 @@ from loguru import logger
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct
-from goalx_backend.rate_limit import default_limiter
+from goalx_backend.rate_limit import default_limiter, srct_priority_bucket
 
 # 夜班窗口（spec story 3）：家宽低峰 01:00-08:00（本机墙钟，不跨午夜）
 NIGHT_WINDOW: tuple[dt_time, dt_time] = (dt_time(1, 0), dt_time(8, 0))
@@ -461,6 +461,9 @@ def _refresh_trailing_days(  # noqa: PLR0913 接缝与 collect_day 同集（防�
                 budget=budget,
                 depth=srct.DEPTH_FULL,
                 refresh_day_page=True,
+                priority_bucket=(
+                    srct_priority_bucket() if sleeper is time.sleep else None
+                ),
             )
         except srct.SrctContentError:
             logger.info("srct night 重收 {}: 页未归档，跳过（不记 not_found）", day)
@@ -587,6 +590,9 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
                 rate_limiter=limiter,
                 budget=budget,
                 depth=depth,
+                priority_bucket=(
+                    srct_priority_bucket() if sleep_fn is time.sleep else None
+                ),
             )
         except srct.SrctContentError as exc:
             store.set_day_status(day, "not_found")

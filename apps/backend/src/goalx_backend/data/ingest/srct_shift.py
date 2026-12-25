@@ -60,7 +60,13 @@ from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct
 from goalx_backend.data.ingest.shell import DESKTOP_UA
-from goalx_backend.rate_limit import default_limiter, throttle
+from goalx_backend.rate_limit import (
+    PRIORITY_LIVE,
+    PriorityTokenBucket,
+    default_limiter,
+    srct_priority_bucket,
+    throttle,
+)
 
 if TYPE_CHECKING:
     from goalx_backend.data.ingest import jc_shift
@@ -284,6 +290,7 @@ def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统
     limiter: MovingWindowRateLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> list[str]:
     """
     JC 在售等源T 差集 → bfdata 编号直连补 sid（票 05）。
@@ -303,7 +310,13 @@ def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统
         )
         return []
     live_root = re.match(r"https?://[^/]+", settings.srct_detail_url or "")
-    throttle(limiter, srct.REQUEST_WINDOW, sleeper)
+    throttle(
+        limiter,
+        srct.REQUEST_WINDOW,
+        sleeper,
+        priority_bucket=priority_bucket,
+        priority=PRIORITY_LIVE,
+    )
     budget.charge(1)  # 与 _entry 同口径：1 请求入闸入账
     stats.requests += 1
     response = client.get(
@@ -471,6 +484,7 @@ def _run_beat(  # noqa: PLR0913 同 collect_day 接缝集（防封/预算/统计
     limiter: MovingWindowRateLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget | None,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> dict[str, object] | None:
     """
     一拍：闸门 → 预算 → 拉取 → raw+bronze（键=拍键，行 sid=裸 sid）。
@@ -478,7 +492,13 @@ def _run_beat(  # noqa: PLR0913 同 collect_day 接缝集（防封/预算/统计
     解析失败不落 raw（坏页不占拍键——下轮自动重试，幂等自愈）；传输/
     内容失败只计数。返回解析 payload（开售拍建档用），失败 None。
     """
-    throttle(limiter, srct.REQUEST_WINDOW, sleeper)
+    throttle(
+        limiter,
+        srct.REQUEST_WINDOW,
+        sleeper,
+        priority_bucket=priority_bucket,
+        priority=PRIORITY_LIVE,
+    )
     if budget is not None:
         budget.charge(1)
     stats.requests += 1
@@ -723,6 +743,11 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
         raise RuntimeError(msg)
     budget = budget if budget is not None else srct.NightBudget(request_cap=request_cap)
     limiter = rate_limiter if rate_limiter is not None else default_limiter()
+    bucket = (
+        srct_priority_bucket()
+        if rate_limiter is None and sleeper is time.sleep
+        else None
+    )
     jitter_rng = random.Random() if rng is None else rng  # noqa: S311 抖动非加密用途
     fetchers = _beat_fetchers(client, settings)
     # 范围重评（零网络）先于建档快照：改写后的 in_scope 当拍即生效；放在
@@ -736,7 +761,13 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     entry_key = f"{now.astimezone(BEIJING):%Y%m%d%H%M}"
     live_root = re.match(r"https?://[^/]+", settings.srct_detail_url or "")
     try:
-        throttle(limiter, srct.REQUEST_WINDOW, sleeper)
+        throttle(
+            limiter,
+            srct.REQUEST_WINDOW,
+            sleeper,
+            priority_bucket=bucket,
+            priority=PRIORITY_LIVE,
+        )
         budget.charge(1)
         stats.requests += 1
         response = client.get(
@@ -779,7 +810,17 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     # 的差集在这里提前到"当日可见"。降级不拖垮主班（补缺失败下轮重试）。
     try:
         gap_sids = _fill_gap_sids(
-            store, settings, client, sids, known, now, stats, limiter, sleeper, budget
+            store,
+            settings,
+            client,
+            sids,
+            known,
+            now,
+            stats,
+            limiter,
+            sleeper,
+            budget,
+            priority_bucket=bucket,
         )
     except srct.NightStop as stop:
         stats.stopped = stop.reason
@@ -804,6 +845,7 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
                 budget,
                 jitter_rng,
                 jitter,
+                priority_bucket=bucket,
             )
         except srct.NightStop as stop:
             stats.stopped = stop.reason  # 进度已落库，下轮拍键续
@@ -831,6 +873,7 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
                 limiter=limiter,
                 sleeper=sleeper,
                 budget=budget,
+                priority_bucket=bucket,
             )
         except (httpx.HTTPError, sqlite3.Error, OSError, EOFError) as exc:
             stats.failed["prematch"] = f"{type(exc).__name__}: {exc}"[:120]
@@ -880,7 +923,7 @@ def _absorb_jc(stats: ShiftStats, jc_stats: jc_shift.JcShiftStats) -> None:
     stats.failed.update({f"jc:{k}": v for k, v in jc_stats.failed.items()})
 
 
-def _open_beat(
+def _open_beat(  # noqa: PLR0913 同 _run_beat 接缝集（防封/预算/统计）
     store: CorpusStore,
     sid: str,
     fetch: Callable[[str], bytes],
@@ -888,9 +931,16 @@ def _open_beat(
     limiter: MovingWindowRateLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> dict[str, object] | None:
     """开售拍抓取：raw 落 @open 键；解析 payload 返回（bronze 归调方裁）。"""
-    throttle(limiter, srct.REQUEST_WINDOW, sleeper)
+    throttle(
+        limiter,
+        srct.REQUEST_WINDOW,
+        sleeper,
+        priority_bucket=priority_bucket,
+        priority=PRIORITY_LIVE,
+    )
     budget.charge(1)
     stats.requests += 1
     try:
@@ -923,6 +973,7 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
     budget: srct.NightBudget,
     jitter_rng: random.Random,
     jitter: tuple[float, float] | None,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> dict[str, object] | None:
     """一个 sid 的拍决策（开售/每日/临场；返回刷新后的建档行）。"""
     # 夜班已收口（裸 sid raw 在）→ 全生命周期完结，无需任何拍
@@ -956,6 +1007,7 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
                 limiter,
                 sleeper,
                 budget,
+                priority_bucket=priority_bucket,
             )
             if jitter is not None:
                 sleeper(jitter_rng.uniform(*jitter))
@@ -1019,6 +1071,7 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
                     limiter,
                     sleeper,
                     budget,
+                    priority_bucket=priority_bucket,
                 )
                 is not None
             ):
@@ -1043,6 +1096,7 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
                     limiter,
                     sleeper,
                     budget,
+                    priority_bucket=priority_bucket,
                 )
                 is not None
             ):

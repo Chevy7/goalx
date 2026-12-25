@@ -19,10 +19,18 @@ from goalx_backend.api import pool as pool_api
 from goalx_backend.api import results as results_api
 from goalx_backend.api import validation as validation_api
 from goalx_backend.config import Environment, Settings, get_settings
+from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
 from goalx_backend.db import current_version as db_current_version
 from goalx_backend.migrations import MIGRATIONS
 from goalx_backend.run_fingerprint import process_face
+from goalx_backend.schedules import (
+    EmbeddedScheduler,
+    acquire_serve_lock,
+    log_startup_fingerprint,
+    release_serve_lock,
+    select_jobs,
+)
 
 OPENAPI_DESCRIPTION = (
     "GoalX backend API. The contract under `contracts/openapi/v1.json` is the "
@@ -36,6 +44,44 @@ class StatusResponse(BaseModel):
     app_name: str
     app_version: str
     environment: Environment
+
+
+async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None]:
+    """Manage startup/shutdown logging and optional embedded APScheduler."""
+    logger.info(
+        "{} v{} starting ({})",
+        resolved.app_name,
+        resolved.app_version,
+        resolved.environment,
+    )
+    log_startup_fingerprint()
+    scheduler: EmbeddedScheduler | None = None
+    store: CorpusStore | None = None
+    lock_acquired = False
+    app.state.scheduler = None
+    try:
+        if resolved.enable_embedded_scheduler:
+            if not acquire_serve_lock():
+                raise RuntimeError(
+                    "embedded scheduler lock held (.scratch/serve.lock); "
+                    "stop existing scheduler before starting single-process server"
+                )
+            lock_acquired = True
+            store = CorpusStore(resolved.corpus_root)
+            selected = select_jobs(resolved.scheduler_only)
+            scheduler = EmbeddedScheduler(selected, store)
+            scheduler.start()
+            app.state.scheduler = scheduler
+        yield
+    finally:
+        if scheduler is not None:
+            await scheduler.stop()
+        if store is not None:
+            store.close()
+        if lock_acquired:
+            release_serve_lock()
+        app.state.scheduler = None
+        logger.info("{} stopping", resolved.app_name)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -54,16 +100,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         runtime_face = process_face(resolved)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-        """Log process start and stop for local observability."""
-        logger.info(
-            "{} v{} starting ({})",
-            resolved.app_name,
-            resolved.app_version,
-            resolved.environment,
-        )
-        yield
-        logger.info("{} stopping", resolved.app_name)
+    async def lifespan(instance: FastAPI) -> AsyncGenerator[None]:
+        async for _ in _run_lifespan(instance, resolved):
+            yield
 
     app = FastAPI(
         title=resolved.app_name,

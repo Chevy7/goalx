@@ -108,7 +108,7 @@ def _patch_all(monkeypatch: Any, business_date: str) -> list[str]:
 def test_m3_failure_degrades_without_dragging_downstream(monkeypatch: Any) -> None:
     """注入一次 M3 读取异常 → 错误可见（返回体含 error）→ 后续步确实执行。"""
     order = _patch_all(monkeypatch, "2026-11-05")  # 周四：无周报
-    result = flows.daily_wrap_flow.fn()
+    result = flows.daily_wrap_flow()
 
     # M3 失败可见：error + degraded 标记，不生成任何有效判词（失败≠通过）
     assert result["m3"] == {
@@ -148,7 +148,7 @@ def test_m3_failure_degrades_without_dragging_downstream(monkeypatch: Any) -> No
 def test_monday_runs_weekly_digest(monkeypatch: Any) -> None:
     """周一（funnel 业务日）→ 日扫后加跑周报 digest（夜拍殿后）。"""
     order = _patch_all(monkeypatch, "2026-11-09")  # 周一
-    result = flows.daily_wrap_flow.fn()
+    result = flows.daily_wrap_flow()
     assert order[-2:] == ["edge_digest", "news_pit"]
     assert result["edge_digest"] == {"week": "ok"}
 
@@ -162,7 +162,7 @@ def test_edge_scan_failure_degrades_without_dragging_return(monkeypatch: Any) ->
         raise RuntimeError("扫描面断线")
 
     monkeypatch.setattr(flows.tasks, "edge_scan_day", boom_scan)
-    result = flows.daily_wrap_flow.fn()
+    result = flows.daily_wrap_flow()
     assert result["edge_scan"] == {"error": "扫描面断线", "degraded": True}
     assert result["frozen_summary"] == {"date": "2026-11-05"}
 
@@ -180,7 +180,7 @@ def test_news_pit_beat_failure_degrades_isolated(monkeypatch: Any) -> None:
         raise httpx.ConnectError("卫报直连断线")
 
     monkeypatch.setattr(flows.tasks, "news_pit_beat", boom_beat)
-    result = flows.daily_wrap_flow.fn()
+    result = flows.daily_wrap_flow()
     assert result["news_pit"] == {
         "error": "卫报直连断线",
         "degraded": True,

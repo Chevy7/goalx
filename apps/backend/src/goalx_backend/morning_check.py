@@ -154,11 +154,11 @@ def _verdict(age: float | None, *, green: float, yellow: float | None = None) ->
     return FAIL
 
 
-def check_stack(*, api_port: int = 8000, prefect_port: int = 4201) -> CheckItem:
-    """项 1 栈活性：Prefect 4201（goalx 专端口，ditto 占 4200）+ API 8000 双端口。"""
+def check_stack(*, api_port: int = 8000) -> CheckItem:
+    """项 1 栈活性：单进程 API 8000 端口（D-5 已废除 Prefect 4201）。"""
     up: list[str] = []
     down: list[str] = []
-    for label, port in (("prefect", prefect_port), ("api", api_port)):
+    for label, port in (("api", api_port),):
         probe = socket.socket()
         probe.settimeout(2.0)
         try:
@@ -170,8 +170,7 @@ def check_stack(*, api_port: int = 8000, prefect_port: int = 4201) -> CheckItem:
         finally:
             probe.close()
         (up if reachable else down).append(label)
-    both_down = len(down) == len(up) + len(down)
-    status = OK if not down else (FAIL if both_down else DEGRADED)
+    status = OK if not down else FAIL
     return CheckItem("stack", status, f"up={up} down={down}")
 
 
@@ -1247,7 +1246,7 @@ def run_morning_check(
 ) -> list[CheckItem]:
     """跑全部 32 项（只读；网络面第 10 项官方当期端点 + 第 13 项本机 /healthz）。"""
     resolved_now = now or datetime.now(UTC)
-    log_path = serve_log or Path.cwd() / ".scratch" / "prefect-serve.log"
+    log_path = serve_log or Path.cwd() / ".scratch" / "goalx-server.log"
     # watchdog 账锚定主仓库根（watchdog 模块同锚）——晨检从任意 cwd 跑都读
     # 同一本账（serve_log 是历史 cwd 锚，不动；F3 correctness 修正）
     resolved_watchdog_log = watchdog_log or watchdog.watchdog_log_path()

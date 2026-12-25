@@ -76,23 +76,17 @@ HEALTHY = "healthy"
 PARTIAL = "partial"
 DEAD = "dead"
 
-PREFECT_SERVER = "prefect_server"
 SCHEDULES = "schedules"
 API = "api"
 
-#: 组件签名（键序即 StackHealth.alive/missing 输出序）
-_COMPONENT_SIGNATURES: tuple[tuple[str, str], ...] = (
-    (PREFECT_SERVER, "prefect server start"),
-    (SCHEDULES, "-m goalx_backend.schedules"),
-    (API, "-m goalx_backend.server"),
-)
+#: 组件签名（D-5 单进程 Granian + 内嵌 APScheduler；Prefect 4201 已废除）
+_COMPONENT_SIGNATURES: tuple[tuple[str, str], ...] = ((API, "-m goalx_backend.server"),)
 
-#: serve-schedules 承载的两组件（API 是独立 task server，不在拉起面）
-_SERVE_COMPONENTS = (PREFECT_SERVER, SCHEDULES)
+#: 拉起面组件（单进程 `task server` 同时承载 API 与内嵌 APScheduler）
+_SERVE_COMPONENTS = (API,)
 
-#: 异己 goalx 栈签名（任一 venv 的 goalx 实体在场即拒绝拉起——多栈防线：
-#: 其他 checkout/worktree 的 serve 若在跑，本栈拉起=双 Runner 抢活面）
-_FOREIGN_SIGNATURES = ("-m goalx_backend.schedules", "-m goalx_backend.server")
+#: 异己 goalx 栈签名（任一 venv 的 goalx 实体在场即拒绝拉起——多栈防线）
+_FOREIGN_SIGNATURES = ("-m goalx_backend.server", "-m goalx_backend.schedules")
 _ANY_VENV_HINT = "/.venv/bin/"
 
 _EVIDENCE_MAX_CHARS = 160
@@ -120,7 +114,7 @@ HOLD_NAME = "watchdog.hold"
 #: 到了拉起分支还见到它=这棵树的 python 不可见（人手重启的头半秒/上次
 #: 拉起卡在 server 健康检查），再拉即重复起。漏认（绝对路径起 task）
 #: 无害：双 Runner 由 serve 单实例闸兜底
-_LAUNCH_CMD = ("task", "serve-schedules")
+_LAUNCH_CMD = ("task", "server")
 
 
 class ProbeError(RuntimeError):
@@ -343,12 +337,12 @@ def pull_up_stack(
       宁可留人查。
     """
     root = repo_root if repo_root is not None else default_repo_root()
-    serve_log = root / ".scratch" / "prefect-serve.log"
+    serve_log = root / ".scratch" / "goalx-server.log"
     serve_log.parent.mkdir(parents=True, exist_ok=True)
     with serve_log.open("a", encoding="utf-8") as sink:
         try:
             proc = popen(
-                ["task", "serve-schedules"],
+                ["task", "server"],
                 cwd=root,
                 stdin=subprocess.DEVNULL,
                 stdout=sink,
@@ -540,23 +534,16 @@ def _locked_pullup_action(
         if hold is not None and hold.exists():
             logger.warning("watchdog: 锁内复核见维护标记在场（{}）——不拉起", hold)
             return {"state": state, "action": "hold", "reason": MAINTENANCE_HOLD}
-        if SCHEDULES in recheck.alive:
-            # 本 venv 调度进程在役=已有 Runner 领活，再拉即双 Runner——不问
-            # server 是否在役（2026-11-23 收紧：原判据要求 server+调度同在，
-            # 调度在而 server 缺时会再拉一个）
+        if API in recheck.alive:
             logger.warning(
-                "watchdog: 锁内重探见调度进程在役（{}）——中止拉起"
+                "watchdog: 锁内重探见 API 进程在役（{}）——中止拉起"
                 + "（他方已拉起，防双栈）",
                 recheck.status,
             )
             return {"state": state, "action": "abort", "recheck": recheck.status}
         if recheck.launching and not recheck.foreign:
-            # 有一棵 serve-schedules 进程树（task 包装层在）而其 python 不可见
-            # ——人手重启的头半秒、或上一次拉起卡在 server 健康检查：再拉即
-            # 重复起（2026-11-26 F1/F2）。异己栈在场时不走这里，交给下面的
-            # 异己守卫按真实原因告警落账（别的 checkout 的包装层同样命中）
             logger.warning(
-                "watchdog: 锁内重探见 serve-schedules 进程树在途"
+                "watchdog: 锁内重探见 task server 进程树在途"
                 + "（包装层在、python 不可见）——中止拉起，不重复拉"
             )
             return {"state": state, "action": "abort", "recheck": recheck.status}
@@ -582,10 +569,8 @@ def _locked_pullup_action(
                 "foreign": list(recheck.foreign),
             }
         logger.warning(
-            "watchdog: {}——task serve-schedules 拉起",
-            "栈全死（三进程皆无）"
-            if reason == DEAD
-            else "仅调度进程缺席（prefect server/API 在役）",
+            "watchdog: {}——task server 拉起",
+            "栈全死（单进程 API 皆无）" if reason == DEAD else "仅调度进程缺席",
         )
         try:
             result = spawn()

@@ -184,6 +184,15 @@ class Settings(BaseSettings):
     alert_min_free_disk_gib: float = 25.0
     alert_min_anchor_coverage: float = 0.25
 
+    # --- D-5 单进程内嵌调度（APScheduler 3.11 + Granian --workers 1） ---
+    enable_embedded_scheduler: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "GOALX_ENABLE_EMBEDDED_SCHEDULER", "GOALX_EMBEDDED_SCHEDULER"
+        ),
+    )
+    scheduler_only: str | None = None
+
     @property
     def is_production(self) -> bool:
         """Whether the process runs with production posture."""

@@ -213,11 +213,9 @@ def test_schedules_serve_list_pinned_golden() -> None:
     )
     crons = {}
     for name, dep in deps.items():
-        schedules_on_dep = dep.schedules
-        assert len(schedules_on_dep) == 1
         assert dep.name.startswith("protocol-v1") or name == "draw-results-sweep"
-        assert schedules_on_dep[0].schedule.timezone == "Asia/Shanghai"
-        crons[name] = schedules_on_dep[0].schedule.cron
+        assert dep.timezone == "Asia/Shanghai"
+        crons[name] = dep.cron
     assert crons == {
         "daily-capture": "0 10,19 * * *",
         "daily-capture-window": "30 12,16 * * *",
@@ -262,12 +260,12 @@ def test_schedules_serve_list_pinned_golden() -> None:
 
 
 def test_derived_deployments_flow_names_match_records() -> None:
-    """推导面：deployment 名 protocol-v1、flow 名=记录名（注册数据集部分）。"""
+    """推导面：作业名 protocol-v1、job_name=记录名（注册数据集部分）。"""
     deps = schedules.build_deployments()
     for spec in datasets.DATASETS:
         dep = deps[spec.name]
         assert dep.name == "protocol-v1"
-        assert dep.flow_name == spec.name
+        assert dep.job_name == spec.name
 
 
 def test_resume_derivation() -> None:
@@ -310,7 +308,9 @@ def test_main_env_gate_with_default_only_serves_without_srct_night(
     """
     served: list[str] = []
     monkeypatch.setattr(
-        schedules, "serve", lambda *deps: served.extend(d.flow_name for d in deps)
+        schedules,
+        "run_scheduler",
+        lambda *deps: served.extend(d.job_name for d in deps),
     )
     monkeypatch.setenv("GOALX_SRCT_NIGHT_OFF", "1")
     schedules.main(only=",".join(schedules.RESUME_DEPLOYMENTS))
@@ -326,7 +326,7 @@ def test_main_blank_only_fails_loud(monkeypatch: pytest.MonkeyPatch) -> None:
         nonlocal called
         called = True
 
-    monkeypatch.setattr(schedules, "serve", fail)
+    monkeypatch.setattr(schedules, "run_scheduler", fail)
     with pytest.raises(SystemExit):
         schedules.main(only="")
     with pytest.raises(SystemExit):
@@ -349,8 +349,8 @@ def test_forward_research_schedules_can_be_explicitly_restored(
     monkeypatch.setattr(schedules, "log_startup_fingerprint", lambda: None)
     monkeypatch.setattr(
         schedules,
-        "serve",
-        lambda *deps: served.extend((d.flow_name, d.name) for d in deps),
+        "run_scheduler",
+        lambda *deps: served.extend((d.job_name, d.name) for d in deps),
     )
     args = schedules.build_arg_parser().parse_args(
         ["--only", "auto-paper-day,auto-paper-evening,weekly-agent"]
@@ -457,12 +457,15 @@ def test_deployment_entrypoints_importable() -> None:
     2026-10-01 实证事故：build_flow 闭包 qualname（build_flow.<locals>…）
     不可导入 → 注册面 serve 后每拍必炸、数据零落地 ~24h。此断言红=再犯。
     """
-    from prefect.utilities.importtools import import_object
+    import importlib
 
     for name, deployment in datasets.build_deployments().items():
         entrypoint = deployment.entrypoint
         assert entrypoint, name
+        mod_name, sep, attr_name = entrypoint.partition(":")
+        assert sep, entrypoint
         try:
-            import_object(entrypoint)
+            target = getattr(importlib.import_module(mod_name), attr_name)
+            assert callable(target), entrypoint
         except Exception as exc:
             pytest.fail(f"{name} 入口点不可导入: {entrypoint} ({exc})")

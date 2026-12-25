@@ -58,7 +58,11 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct
-from goalx_backend.rate_limit import throttle
+from goalx_backend.rate_limit import (
+    PRIORITY_LIVE,
+    PriorityTokenBucket,
+    throttle,
+)
 
 # 四档拍点（分钟）：−150 首档窗上界；E-15 公布窗先验 −75±30min 落在
 # −90/−60 档邻域，−30 档兜公布后残差
@@ -140,6 +144,7 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
     limiter: MovingWindowRateLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget | None = None,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> PrematchStats:
     """
     推进一轮赛前拍：逐候选判档 → 未拍即抓 → raw+bronze append。
@@ -169,7 +174,13 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
             key = prematch_key(sid, lead, kickoff)  # 开球纪元（W2 改期重拍）
             if store.has(srct.SRCT_PROVIDER, PREMATCH_DATASET, key):
                 continue
-            throttle(limiter, srct.REQUEST_WINDOW, sleeper)
+            throttle(
+                limiter,
+                srct.REQUEST_WINDOW,
+                sleeper,
+                priority_bucket=priority_bucket,
+                priority=PRIORITY_LIVE,
+            )
             if budget is not None:
                 budget.charge(1)  # 触顶时本次请求不发出（requests 不计）
             stats.requests += 1

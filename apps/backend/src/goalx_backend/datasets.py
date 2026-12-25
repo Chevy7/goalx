@@ -27,15 +27,11 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Protocol, cast
+from typing import Protocol
 
 from loguru import logger
-from prefect import flow
-from prefect.deployments.runner import RunnerDeployment
-from prefect.flows import Flow
-from prefect.schedules import Schedule
 
 from goalx_backend import tasks
 from goalx_backend.data.ingest import srct, srct_shift, srct_tenure
@@ -92,10 +88,46 @@ def _tuple_or_none(value: object) -> tuple[str, ...] | None:
 
 
 @dataclass(frozen=True)
+class ScheduledJob:
+    """One cron job declaration served by the embedded APScheduler 3.11 runtime."""
+
+    key: str
+    name: str
+    job_name: str
+    cron: str
+    timezone: str
+    func: Callable[[], Mapping[str, object]]
+    entrypoint: str
+    heavy: bool = False
+    catchup: bool = True
+
+
+_HEAVY_DATASETS: frozenset[str] = frozenset(
+    {
+        "srct-remat",
+        "gold-rebuild",
+        "jc-silver-rebuild",
+        "identity-reconcile",
+        "shadow-retrain",
+    }
+)
+# PIT intraday/high-frequency observation jobs must NOT stampede on startup/wakeup.
+_NO_CATCHUP_DATASETS: frozenset[str] = frozenset(
+    {
+        "pool-snapshot",
+        "odds-anchor-dense",
+        "track2-snapshots",
+        "anchor-sentinel-capture",
+        "srct-shift",
+    }
+)
+
+
+@dataclass(frozen=True)
 class DatasetSpec:
     """一条定拍数据集声明：名字、cron、任务函数、cli 参数、checkpoint 表。"""
 
-    name: str  # deployment 键 = flow 名（kebab-case）
+    name: str  # 调度键 = 作业名（kebab-case）
     cron: str  # Asia/Shanghai
     task: Callable[..., dict[str, object]]  # 住所是 tasks；此处持引用不持实现
     cli_help: str
@@ -106,6 +138,8 @@ class DatasetSpec:
     checkpoint_tables: tuple[str, ...] = ()  # 语料 checkpoint 表名（规格核对面）
     cli: bool = True  # False = 不派生 cli（纯 schedule 面/手写 handler 保留）
     resume: bool = True  # False = 默认停用，可显式 --only 注册
+    heavy: bool = False  # True = 隔离到有界 spawn 子进程池执行
+    catchup: bool = True  # True = 启动/唤醒对比水位补跑
 
     @property
     def command(self) -> str:
@@ -659,50 +693,57 @@ def dead_names() -> tuple[str, ...]:
     return tuple(spec.name for spec in DATASETS if not spec.resume)
 
 
-def _flow_attr(name: str) -> str:
-    """数据集名 → 模块级 flow 属性名（非法字符转下划线）。"""
-    return "_" + re.sub(r"[^0-9a-zA-Z_]", "_", name) + "_flow"
+def _job_attr(name: str) -> str:
+    """数据集名 → 模块级作业函数属性名（非法字符转下划线）。"""
+    return "_" + re.sub(r"[^0-9a-zA-Z_]", "_", name) + "_job"
 
 
-def build_flow(spec: DatasetSpec) -> Flow[[], dict[str, object]]:
+def build_job_fn(spec: DatasetSpec) -> Callable[[], dict[str, object]]:
     """
-    同构 flow 壳工厂：调 tasks 函数、记日志、回 stats（非同构的留 flows.py）。
+    同构作业壳工厂：调 tasks 函数、记日志、回 stats（非同构的留 flows.py）。
 
-    __qualname__ 指向模块级物化属性（_REGISTRY_FLOWS）——Runner 按入口点
-    字符串起子进程 import，闭包 qualname 不可导入=必炸（2026-10-01 实证：
-    注册面 deployment 空转 ~24h，根因即此）。
+    __qualname__ 指向模块级物化属性（_REGISTRY_JOBS）——spawn 子进程池按
+    `module:attr` 导入执行，闭包 qualname 不可导入。
     """
 
-    def _recorded_flow() -> dict[str, object]:
+    def _recorded_job() -> dict[str, object]:
         stats = spec.task()
         logger.info("{}: {}", spec.name, stats)
         return stats
 
-    _recorded_flow.__doc__ = spec.flow_help  # @flow 取 docstring 作 description
-    _recorded_flow.__qualname__ = _flow_attr(spec.name)
-    return flow(name=spec.name, log_prints=True)(_recorded_flow)
+    _recorded_job.__doc__ = spec.flow_help
+    _recorded_job.__name__ = _job_attr(spec.name)
+    _recorded_job.__qualname__ = _job_attr(spec.name)
+    return _recorded_job
 
 
-# 模块级物化：子进程入口点 import 的就是这些属性（单一物化点）
-_REGISTRY_FLOWS: dict[str, Flow[[], dict[str, object]]] = {
-    spec.name: build_flow(spec) for spec in DATASETS
+# 模块级物化：spawn 子进程池按 entrypoint 字符串导入的就是这些属性
+_REGISTRY_JOBS: dict[str, Callable[[], dict[str, object]]] = {
+    spec.name: build_job_fn(spec) for spec in DATASETS
 }
-for _name, _built in _REGISTRY_FLOWS.items():
-    globals()[_flow_attr(_name)] = _built
+for _name, _built in _REGISTRY_JOBS.items():
+    globals()[_job_attr(_name)] = _built
 
 
-def build_deployments() -> dict[str, RunnerDeployment]:
-    """注册表 → serve deployment（name=protocol-v1，与手写面同形）。"""
+def build_scheduled_jobs() -> dict[str, ScheduledJob]:
+    """注册表 → APScheduler 作业声明表（name=protocol-v1，与手写面同形）。"""
     return {
-        spec.name: cast(
-            RunnerDeployment,
-            _REGISTRY_FLOWS[spec.name].to_deployment(
-                name=_DEPLOYMENT_NAME,
-                schedule=Schedule(cron=spec.cron, timezone=_TIMEZONE),
-            ),
+        spec.name: ScheduledJob(
+            key=spec.name,
+            name=_DEPLOYMENT_NAME,
+            job_name=spec.name,
+            cron=spec.cron,
+            timezone=_TIMEZONE,
+            func=_REGISTRY_JOBS[spec.name],
+            entrypoint=f"goalx_backend.datasets:{_job_attr(spec.name)}",
+            heavy=spec.heavy or spec.name in _HEAVY_DATASETS,
+            catchup=spec.catchup and spec.name not in _NO_CATCHUP_DATASETS,
         )
         for spec in DATASETS
     }
+
+
+build_deployments = build_scheduled_jobs
 
 
 class _SubParserAdder(Protocol):

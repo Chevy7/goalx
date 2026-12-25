@@ -1,15 +1,14 @@
 """
-Prefect flows（ADR 0005）：组合面编排（票 03 后只剩非同构形状）。
+调度编排体（ADR 0005）：组合面编排（单进程 APScheduler 3.11 调用，零 Prefect 依赖）。
 
 流程体是 goalx_backend.tasks 的薄 adapter——任务实现只有一份，cli 与
-flows 共用（票 35 证据契约因此不可能再漂移）；deployment 由本地
-Prefect server 调度（见 README「运行采集」）。单 cron 同构壳（调 tasks
+调度器共用（票 35 证据契约因此不可能再漂移）。单 cron 同构壳（调 tasks
 函数、记日志、回 stats）自 deepen-20260928 票 02/03 起由数据集注册表
 （datasets.py）生成；本文件只剩：
 
-- 组合面（多 flow 编排）：daily-capture / weekly-refresh / daily-wrap
-- 双 cron 面：draw-results-sync（单 flow 双 deployment，schedules 手写）
-- 运维面：stack-watchdog（serve 栈守护薄壳，逻辑在 watchdog.py）
+- 组合面（多任务编排）：daily-capture / weekly-refresh / daily-wrap
+- 双 cron 面：draw-results-sync（单函数双作业，schedules.py 声明）
+- 运维面：stack-watchdog（单进程守护薄壳，逻辑在 watchdog.py）
 - 组合面子件：jingcai-snapshot / fd-history-import / weekly-train /
   forecast-daily / settlement-sweep
 """
@@ -22,7 +21,6 @@ from datetime import date
 from typing import Any
 
 from loguru import logger
-from prefect import flow
 
 from goalx_backend import tasks, watchdog
 from goalx_backend.betting import frozen as frozen_mod
@@ -33,7 +31,6 @@ from goalx_backend.evaluation import clv as clv_mod
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS
 
 
-@flow(name="jingcai-snapshot", log_prints=True)
 def jingcai_snapshot_flow() -> dict[str, object]:
     """拉取竞彩官方全玩法报价：原始证据落盘 + append-only 入库（票 35）。"""
     stats = tasks.jingcai_snapshot()
@@ -58,7 +55,6 @@ def jingcai_snapshot_flow() -> dict[str, object]:
     }
 
 
-@flow(name="fd-history-import", log_prints=True)
 def fd_history_import_flow() -> dict[str, int]:
     """导入五大 2023-26 历史底座（幂等）。"""
     stats = tasks.fd_history_import()
@@ -66,7 +62,6 @@ def fd_history_import_flow() -> dict[str, int]:
     return {"rows": stats.rows, "written": stats.written, "skipped": stats.skipped}
 
 
-@flow(name="weekly-train", log_prints=True)
 def weekly_train_flow(
     competitions: tuple[str, ...] = TIER1_COMPETITIONS,
 ) -> dict[str, int]:
@@ -74,7 +69,6 @@ def weekly_train_flow(
     return tasks.weekly_train(competitions)
 
 
-@flow(name="weekly-refresh", log_prints=True)
 def weekly_refresh_flow() -> dict[str, object]:
     """
     周刷新（票 54）：fdhist 幂等重导（新赛果/新季行落库）→ DC 周训练。
@@ -89,13 +83,11 @@ def weekly_refresh_flow() -> dict[str, object]:
     return {"import": import_stats, "trained": matches}
 
 
-@flow(name="forecast-daily", log_prints=True)
 def forecast_daily_flow(business_date: str | None = None) -> dict[str, int]:
     """每日在售竞彩场次 ML Forecast 生成（幂等，跳过清单入日志，票 27）。"""
     return tasks.forecast_daily(business_date)
 
 
-@flow(name="auto-paper", log_prints=True)
 def auto_paper_flow() -> dict[str, int]:
     """auto-v2 探针落注（票 03/票 01）：锚后 1 分钟跑当前锚（v1 已退役）。"""
     stats = tasks.auto_paper()
@@ -103,7 +95,6 @@ def auto_paper_flow() -> dict[str, int]:
     return stats
 
 
-@flow(name="baseline-freeze", log_prints=True)
 def baseline_freeze_flow() -> dict[str, int]:
     """三锚市场基准冻结（auto-paper 票 01）：12:33/16:33/21:33 读库 as-of 冻结。"""
     stats = tasks.baseline_freeze()
@@ -111,7 +102,6 @@ def baseline_freeze_flow() -> dict[str, int]:
     return stats
 
 
-@flow(name="settlement-sweep", log_prints=True)
 def settlement_flow() -> dict[str, int]:
     """结算批跑（配合开奖导入；paper/live 统一引擎）。"""
     stats = tasks.settlement_sweep()
@@ -119,7 +109,6 @@ def settlement_flow() -> dict[str, int]:
     return stats
 
 
-@flow(name="draw-results-sync", log_prints=True)
 def draw_results_sync_flow() -> dict[str, object]:
     """赛果自动同步（票 44 切换后）：官方 uniform；无待出赛果零成本跳过。"""
     stats = tasks.draw_results_sync()
@@ -127,7 +116,6 @@ def draw_results_sync_flow() -> dict[str, object]:
     return stats
 
 
-@flow(name="daily-capture", log_prints=True)
 def daily_capture_flow() -> dict[str, object]:
     """
     销售日两拍采集（票 37 协议 v1；2026-09-25 停采重整后改段）：竞彩→预测。
@@ -156,7 +144,6 @@ def daily_capture_flow() -> dict[str, object]:
     }
 
 
-@flow(name="daily-wrap", log_prints=True)
 def daily_wrap_flow() -> dict[str, object]:
     """日终收尾：结算批跑 + 漏斗/冻结决策日拍 + 冻结对账 + CLV 对账 + 账务核查。"""
     settlement = settlement_flow()
@@ -248,7 +235,6 @@ def daily_wrap_flow() -> dict[str, object]:
     }
 
 
-@flow(name="stack-watchdog", log_prints=True)
 def stack_watchdog_flow() -> dict[str, object]:
     """
     Serve 栈守护（edge-correct-20261118 票 15）：*/30 周期健康判定薄壳。

@@ -139,10 +139,23 @@ def test_only_allowlisted_routes_are_async() -> None:
 
     from fastapi.routing import APIRoute
 
+    def _iter_api_routes(routes: object) -> list[APIRoute]:
+        found: list[APIRoute] = []
+        for route in routes:  # type: ignore[union-attr]
+            if isinstance(route, APIRoute):
+                found.append(route)
+            else:
+                nested = getattr(route, "original_router", None)
+                if nested is not None:
+                    found.extend(_iter_api_routes(nested.routes))
+        return found
+
     app = create_app(settings=Settings())
+    all_routes = _iter_api_routes(app.routes)
+    assert len(all_routes) > 20
     async_routes = {
         route.name
-        for route in app.routes
-        if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
+        for route in all_routes
+        if inspect.iscoroutinefunction(route.endpoint)
     }
     assert async_routes == {"health_check", "get_status", "ask_analyst"}
