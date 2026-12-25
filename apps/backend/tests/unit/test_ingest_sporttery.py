@@ -12,7 +12,7 @@ import pytest
 
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import observations
+from goalx_backend.data import jc_calculator, observations
 from goalx_backend.data.ingest import sporttery
 from goalx_backend.models import ObservationInput, ObservationPurpose
 
@@ -1145,3 +1145,214 @@ def test_observed_at_stamp_taken_after_fetch_returns(db) -> None:
     observed = datetime.fromisoformat(str(obs["observed_at"]))
     # 预盖章时戳≈before（截秒后 < before+1s）；正确时序戳 ≥ 响应返回时刻
     assert observed >= (before + timedelta(seconds=1)).replace(microsecond=0)
+
+
+# --- quant-data-repair 票 03：玩法级过关/单关开关、玩法状态与过关公式 ---
+# （原文 poolList / allUpList）
+
+
+def _switch_payload(**overrides: object) -> dict:
+    """带 poolList 的载荷（2026-11-30 归档实测形状：每池一条，含销售开关与状态）。"""
+    payload = json.loads(json.dumps(SAMPLE))
+    sub = payload["value"]["matchInfoList"][0]["subMatchList"][0]
+    sub["sellStatus"] = 1
+    sub["poolList"] = [
+        {
+            "poolCode": "HAD",
+            "allUp": 1,
+            "single": 0,
+            "bettingAllup": 1,
+            "bettingSingle": 0,
+            "cbtAllUp": 1,
+            "cbtSingle": 0,
+            "poolStatus": "Selling",
+            "updateDate": "",
+            "updateTime": "",
+            **overrides,
+        }
+    ]
+    return payload
+
+
+def test_pool_switches_parsed_from_pool_list() -> None:
+    """玩法级开关逐字段读出：过关/单关当前开关、能力位、玩法状态。"""
+    match = sporttery.parse_matches(_switch_payload())[0]
+    switches = match.pool_switches["had"]
+    assert switches.all_up is True  # 过关当前可售
+    assert switches.single is False  # 单关当前不可售（本场未指定单关）
+    assert switches.betting_all_up is True  # 能力位（归档恒 1）
+    assert switches.betting_single is False  # 单关指定（had 逐场恒定）
+    assert switches.status == "Selling"
+    # 单关开关与既有 pool_single 同源同值（票 38 的 had 单固链不漂）
+    assert match.pool_single["had"] is False
+    assert match.had_single_eligible() is False
+
+
+def test_pool_switches_unknown_or_absent() -> None:
+    """开关缺失/取值未知 → None（不伪造）；无 poolList 的旧载荷 → 空字典。"""
+    unknown = sporttery.parse_matches(_switch_payload(allUp="x", poolStatus=None))[0]
+    switches = unknown.pool_switches["had"]
+    assert switches.all_up is None
+    assert switches.status is None
+    assert switches.single is False  # single 字段仍在，照常读
+    bare = sporttery.parse_matches(SAMPLE)[0]
+    assert bare.pool_switches == {}
+    assert bare.pool_single == {}
+
+
+def test_pool_switches_off_when_listed_not_on_sale() -> None:
+    """列出未开售（sellStatus=2，实测开售前/收市后）：allUp 与 single 全 0。"""
+    payload = _switch_payload(allUp=0, single=0)
+    payload["value"]["matchInfoList"][0]["subMatchList"][0]["sellStatus"] = 2
+    match = sporttery.parse_matches(payload)[0]
+    assert match.sale_state == "not_on_sale"
+    assert match.pool_switches["had"].all_up is False
+    assert match.pool_switches["had"].single is False
+
+
+def test_option_flags_are_odds_movement_not_sale_flags() -> None:
+    """选项键旁的 ``*f`` 是涨跌指示，不是可售/封旗：带 '1'/'-1' 的选项照常有价。
+
+    2026-11-30 归档核实：非零旗 99% 落在玩法块源调盘时刻后 60 分钟内，'1' 对应
+    相邻拍价升、'-1' 对应价降，三种旗下价格全部 >1。计算器载荷没有选项级停售旗
+    ——选项可售的证据只能是它带着 >1 的价出现在锚时玩法块里。
+    """
+    payload = json.loads(json.dumps(SAMPLE))
+    sub = payload["value"]["matchInfoList"][0]["subMatchList"][0]
+    sub["had"].update({"hf": "1", "df": "-1", "af": "0"})
+    sub["crs"].update({"s00s00f": "1", "s01s00f": "-1"})
+    by_code = {q.market_code: q for q in sporttery.parse_matches(payload)[0].markets}
+    assert by_code["had"].prices == {"h": 6.60, "d": 5.10, "a": 1.28}
+    assert by_code["crs"].prices["0:0"] == 32.0
+    assert by_code["crs"].prices["1:0"] == 26.0
+
+
+def test_parse_parlay_formulas() -> None:
+    """顶层 allUpList → {玩法: 允许的过关公式}；只收 fValue=1 的条目；缺席=None。"""
+    payload = json.loads(json.dumps(SAMPLE))
+    payload["value"]["allUpList"] = {
+        "HAD": [
+            {"fValue": 1, "formula": "2x1", "formulaType": 2, "poolCode": "HAD"},
+            {"fValue": 1, "formula": "8x1", "formulaType": 2, "poolCode": "HAD"},
+            {"fValue": 1, "formula": "Single", "formulaType": 2, "poolCode": "HAD"},
+        ],
+        "HAFU": [
+            {"fValue": 1, "formula": "2x1", "formulaType": 2, "poolCode": "HAFU"},
+            {"fValue": 0, "formula": "9x1", "formulaType": 2, "poolCode": "HAFU"},
+        ],
+    }
+    formulas = jc_calculator.parse_parlay_formulas(payload)
+    assert formulas is not None
+    assert formulas["had"] == frozenset({"2x1", "8x1", "Single"})
+    assert formulas["hafu"] == frozenset({"2x1"})  # fValue≠1 的条目不收
+    assert jc_calculator.parse_parlay_formulas(SAMPLE) is None  # 无 allUpList
+    broken = json.loads(json.dumps(SAMPLE))
+    broken["value"]["allUpList"] = "odd"
+    assert jc_calculator.parse_parlay_formulas(broken) is None
+
+
+def test_parse_version_bumped_for_pool_switches() -> None:
+    """解析版本随新增字段递增（重解析历史证据以本版本为准）。"""
+    assert sporttery.PARSE_VERSION == "sporttery_calculator_v6"
+
+
+# --- quant-data-repair 票 03 第三批 C4：同拍确认关联（quote_confirmations，v77）---
+
+
+def _switched_sample(**pool: object) -> dict:
+    """带 poolList 的实测形状载荷（在售、had 过关开/单关关、玩法状态 Selling）。"""
+    payload = json.loads(json.dumps(SAMPLE))
+    sub = payload["value"]["matchInfoList"][0]["subMatchList"][0]
+    sub["sellStatus"] = 1
+    sub["poolList"] = [
+        {
+            "poolCode": code.upper(),
+            "allUp": 1,
+            "single": 1 if code in ("ttg", "crs", "hafu") else 0,
+            "bettingAllup": 1,
+            "poolStatus": "Selling",
+            **pool,
+        }
+        for code in ("had", "hhad", "ttg", "crs", "hafu")
+    ]
+    return payload
+
+
+def _confirmations(db: sqlite3.Connection) -> list[sqlite3.Row]:
+    return db.execute("SELECT * FROM quote_confirmations ORDER BY id").fetchall()
+
+
+def test_capture_records_quote_confirmation_per_observation(db, tmp_path) -> None:
+    """每次成功观测落一条确认关联：价块价钟、玩法级开关、销售态；重解析幂等。"""
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json=_switched_sample())
+        )
+    )
+    first = sporttery.capture_jingcai(
+        db,
+        Settings(),
+        client,
+        raw_root=tmp_path,
+        now=datetime(2026, 9, 12, 14, 35, tzinfo=UTC),
+    )
+    fixture = db.execute("SELECT DISTINCT fixture_id FROM odds_snapshots").fetchone()[0]
+    rows = _confirmations(db)
+    assert len(rows) == 1  # 每 (观测, 场) 一行
+    row = rows[0]
+    assert (row["observation_id"], row["fixture_id"]) == (first.observation_id, fixture)
+    assert row["match_id"] == "2041430"
+    assert row["sale_state"] == "on_sale"
+    # 价块价钟 = 各玩法块自己的源自报时刻（与快照行的 captured_at/captured 列同值）
+    assert json.loads(row["blocks"]) == {
+        "had": "2026-09-12T14:29:36+00:00",
+        "hhad": "2026-09-12T14:29:27+00:00",
+        "crs": "2026-09-12T13:10:00+00:00",
+        "ttg": "2026-09-12T09:56:39+00:00",
+        "hafu": "2026-09-12T11:49:59+00:00",
+    }
+    assert json.loads(row["switches"]) == {
+        "had": {"all_up": True, "single": False, "status": "Selling"},
+        "hhad": {"all_up": True, "single": False, "status": "Selling"},
+        "ttg": {"all_up": True, "single": True, "status": "Selling"},
+        "crs": {"all_up": True, "single": True, "status": "Selling"},
+        "hafu": {"all_up": True, "single": True, "status": "Selling"},
+    }
+    # 同一证据重解析：确认关联按 (观测, 场) 判重，不重复
+    stats = sporttery.reprocess_observations(db, tmp_path)
+    assert stats.reparsed == 1
+    assert len(_confirmations(db)) == 1
+
+
+def test_quote_confirmation_is_append_only(db) -> None:
+    """确认关联是证据：UPDATE/DELETE 被防线拒绝。"""
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json=_switched_sample())
+        )
+    )
+    sporttery.capture_jingcai(
+        db, Settings(), client, raw_root=None, now=datetime.now(UTC)
+    )
+    row = _confirmations(db)[0]
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        db.execute(
+            "UPDATE quote_confirmations SET sale_state = 'stopped' WHERE id = ?",
+            (row["id"],),
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        db.execute("DELETE FROM quote_confirmations WHERE id = ?", (row["id"],))
+    db.rollback()
+
+
+def test_quote_confirmation_without_pool_list_has_null_switches(db) -> None:
+    """原文没有 poolList（旧载荷）：switches 为 NULL（没有开关证据），价块价钟照记。"""
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=SAMPLE))
+    )
+    sporttery.capture_jingcai(
+        db, Settings(), client, raw_root=None, now=datetime.now(UTC)
+    )
+    row = _confirmations(db)[0]
+    assert row["switches"] is None
+    assert set(json.loads(row["blocks"])) == {"had", "hhad", "crs", "ttg", "hafu"}

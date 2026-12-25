@@ -5,10 +5,34 @@
 入库。采集用例（data.ingest.sporttery）与同锚菜单回放（data.jc_menu）、整票
 准入（betting.saleable）共用同一份——后者在分层契约里位于 data.ingest 之下，
 不能反向依赖采集编排（ADR-0008；quant-data-repair 票 03 落地时从 sporttery 抽出）。
+
+可售证据的字段语义（quant-data-repair 票 03；2026-11-30 对 1,686 份归档原文
+逐行核实，不是按字段名猜的）：
+
+- 比赛级 ``sellStatus``：1=在售，2=列出但当前未开售（开售前 / 收市后）；停售场
+  直接从列表消失。比赛级 ``bettingAllUp``/``bettingSingle`` 归档恒 0，不是判别位。
+- ``poolList`` 每池一条：``allUp``（过关当前可售开关，≡ ``cbtAllUp``）、``single``
+  （单关当前可售开关，≡ ``cbtSingle``）随 ``sellStatus`` 同步——在售时 ``allUp``
+  恒 1，未开售时两者全 0。``bettingAllup`` 是玩法能力位（恒 1）；``bettingSingle``
+  是单关**指定**（had/hhad 逐场恒定，ttg/crs/hafu 恒 1），不等于当前开关。
+  ``poolStatus`` 恒 ``"Selling"``；``updateDate``/``updateTime``/``sellInitial*``/
+  ``poolClose*`` 归档全空——**玩法级状态没有源时钟**，状态变化只能由本机观测
+  时刻界定。玩法价块自带的 ``updateDate``/``updateTime`` 是价钟（``captured_at``），
+  不得当状态钟用。
+- 玩法价块里选项键旁的 ``*f``（had.hf、crs.s00s00f…）是**涨跌指示**，不是可售/封旗：
+  非零旗 99% 落在价块源调盘时刻后 60 分钟内，'1' 对应相邻拍价升、'-1' 对应价降，
+  三种旗下价格全部 >1。载荷里没有选项级停售旗；选项可售的证据只能是它带着 >1
+  的价出现在锚时价块里。
+- 顶层 ``allUpList``：各玩法允许的过关公式（静态规则表，归档内逐份相同）——
+  ``k x1`` 的最大 k 即该玩法一场过关里最多能串几场（HAD/HHAD 8、TTG 6、
+  CRS/HAFU 4）。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
@@ -23,7 +47,9 @@ POOL_CODES = JC_POOL_MARKETS
 # v3（票 38）：had 单固补 poolList 池级解析（v2 会把 poolList single=1 的
 # 场次误记为非单固）；重解析历史证据时以本版本为准。
 # v5（edge-audit 票 14）：hhad/hafu 市场行落库（玩法资格链前向数据面）。
-PARSE_VERSION = "sporttery_calculator_v5"  # v4=票09 sellStatus 语义修正
+# v6（quant-data-repair 票 03）：玩法级过关/单关开关与状态（poolList）+ 过关公式
+# （allUpList）；v5 及以前的原行没有这些字段，重解析历史证据以本版本为准。
+PARSE_VERSION = "sporttery_calculator_v6"  # v4=票09 sellStatus 语义修正
 
 # sellStatus 原始值 → 内部状态（票 09 语义修正，2026-10-29 考据实证）：
 # 计算器端点只列在售场次（49 份 raw×845 行 matchStatus 全='Selling'）；
@@ -82,6 +108,26 @@ class MarketQuote:
     prices: dict[str, float] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class PoolSwitches:
+    """``poolList`` 一条玩法记录的销售开关与状态（字段语义见模块说明）。"""
+
+    #: 过关当前可售开关
+    all_up: bool | None
+    #: 单关当前可售开关
+    single: bool | None
+    #: 玩法可过关的能力位（归档恒 1）
+    betting_all_up: bool | None
+    #: 单关指定（had/hhad 逐场恒定；ttg/crs/hafu 恒 1）
+    betting_single: bool | None
+    #: ``poolStatus``（归档恒 ``Selling``）
+    status: str | None
+
+
+#: ``poolStatus`` 的在售字面值；其它取值按不在售处理（消费方 fail-closed）
+POOL_STATUS_SELLING = "Selling"
+
+
 @dataclass
 class ParsedMatch:
     """一场竞彩比赛的采集结果。"""
@@ -98,6 +144,8 @@ class ParsedMatch:
     markets: list[MarketQuote]
     sell_status_raw: str | None = None
     pool_single: dict[str, bool | None] = field(default_factory=dict)
+    #: 玩法级销售开关（原文 ``poolList``）；无 poolList 的旧载荷为空
+    pool_switches: dict[str, PoolSwitches] = field(default_factory=dict)
 
     @property
     def sale_state(self) -> str:
@@ -187,6 +235,7 @@ def _parse_market(market_code: str, raw: dict[str, Any]) -> MarketQuote | None:
     quote = MarketQuote(market_code=market_code, captured_at=captured)
     if market_code == "crs":
         for key, value in raw.items():
+            # 尾缀 f 的键是涨跌指示（见模块说明），不是价格
             if key.endswith("f") or key in ("goalLine", "goalLineValue", "id"):
                 continue
             selection = _parse_crs_key(str(key))
@@ -219,29 +268,75 @@ def _add_price(prices: dict[str, float], selection: str, value: object) -> None:
         prices[selection] = odds
 
 
-def _parse_pool_single(sub_match: dict[str, Any]) -> dict[str, bool | None]:
-    """
-    各池（poolList）单固资格 → ``{pool_code: True/False/None}``（票 wb-04）。
+_POOL_SWITCH_CODES = frozenset((*GOALS_MARKETS, "had", "hhad", "hafu"))
 
-    实测 payload 的市场块（had/ttg/crs/...）恒缺 ``single`` 字段，
-    poolList 的 ``single``（int 1/0）是单固资格唯一可靠来源；未列出的
-    池不进字典（调用方继续走市场块/比赛级否决规则）。ttg/crs 与 had
-    （票 38）共用本解析。
+
+def _flag_of(value: object) -> bool | None:
+    """开关原值（int/str 的 1/0）→ bool；缺失或未知取值 → None（不伪造）。"""
+    if value in (1, "1"):
+        return True
+    if value in (0, "0"):
+        return False
+    return None
+
+
+def _parse_pool_switches(sub_match: dict[str, Any]) -> dict[str, PoolSwitches]:
     """
-    out: dict[str, bool | None] = {}
+    各池（poolList）销售开关 → ``{pool_code: PoolSwitches}``。
+
+    quant-data-repair 票 03。只收五池玩法码；未列出的池不进字典（调用方继续走
+    市场块/比赛级规则）。``single`` 与票 wb-04/票 38 的 ``pool_single`` 同源
+    ——那边由本结果导出，两处不会漂。
+    """
+    out: dict[str, PoolSwitches] = {}
     pools: list[dict[str, Any]] = sub_match.get("poolList") or []
     for pool in pools:
         code = str(pool.get("poolCode", "")).lower()
-        if code not in (*GOALS_MARKETS, "had", "hhad", "hafu"):
+        if code not in _POOL_SWITCH_CODES:
             continue
-        raw: object = pool.get("single")
-        if raw in (1, "1"):
-            out[code] = True
-        elif raw in (0, "0"):
-            out[code] = False
-        else:
-            out[code] = None
+        status_raw = pool.get("poolStatus")
+        out[code] = PoolSwitches(
+            all_up=_flag_of(pool.get("allUp")),
+            single=_flag_of(pool.get("single")),
+            betting_all_up=_flag_of(pool.get("bettingAllup")),
+            betting_single=_flag_of(pool.get("bettingSingle")),
+            status=str(status_raw) if status_raw is not None else None,
+        )
     return out
+
+
+def parse_parlay_formulas(payload: dict[str, Any]) -> dict[str, frozenset[str]] | None:
+    """
+    顶层 ``allUpList`` → ``{pool_code: 允许的过关公式}``（quant-data-repair 票 03）。
+
+    只收 ``fValue`` 为 1 的条目（归档内全为 1，0 的含义未观测——不采信）；
+    ``allUpList`` 缺席或形状不对 → None（没有公式证据）。
+    """
+    raw: object = payload.get("value", {}).get("allUpList")
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, frozenset[str]] = {}
+    for code, entries in raw.items():
+        formulas = {
+            str(entry.get("formula"))
+            for entry in entries or []
+            if isinstance(entry, dict)
+            and entry.get("fValue") in (1, "1")
+            and entry.get("formula")
+        }
+        if formulas:
+            out[str(code).lower()] = frozenset(formulas)
+    return out
+
+
+def parlay_formulas_digest(formulas: Mapping[str, frozenset[str]]) -> str:
+    """过关公式表的内容哈希（规范化 JSON：玩法键与公式都排序）。"""
+    canonical = json.dumps(
+        {code: sorted(names) for code, names in sorted(formulas.items())},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def parse_matches(payload: dict[str, Any]) -> list[ParsedMatch]:
@@ -258,6 +353,7 @@ def parse_matches(payload: dict[str, Any]) -> list[ParsedMatch]:
                 quote = _parse_market(code, raw)
                 if quote is not None:
                     markets.append(quote)
+            switches = _parse_pool_switches(m)
             parsed.append(
                 ParsedMatch(
                     source_match_id=str(m["matchId"]),
@@ -275,7 +371,8 @@ def parse_matches(payload: dict[str, Any]) -> list[ParsedMatch]:
                         if m.get("sellStatus") is not None
                         else None
                     ),
-                    pool_single=_parse_pool_single(m),
+                    pool_single={code: sw.single for code, sw in switches.items()},
+                    pool_switches=switches,
                 )
             )
     return parsed

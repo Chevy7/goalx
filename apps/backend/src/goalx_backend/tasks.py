@@ -62,6 +62,7 @@ from goalx_backend.data import (
     identity_ledger,
     identity_repair,
     jc_hhad_gold,
+    jc_menu,
     jc_srct_identity,
     mapping,
     pedigree,
@@ -4814,12 +4815,18 @@ def ticket_funnel_report(
     business_date_from: str,
     business_date_to: str,
     settings: Settings | None = None,
+    status_overlay: bool = True,
 ) -> dict[str, Any]:
     """
     整票逐级减量与税后报告（quant-data-repair 票 03，只读）。
 
     赛果经研究目录的 strict 链接到完赛语料取（官方 ID → sid → 比分）；链不到
     或无比分的票不结算（如实留 open）。纸面与真实票的税后净额分母分开。
+
+    ``status_overlay``：历史 Silver 菜单在归档原文覆盖范围内叠上前向销售证据
+    （销售态、过关/单关开关、过关公式）——官方编号经 match_codes 对到运行面
+    场次后逐锚回放原文；对不上或原文覆盖不到的 ID 保持未知。关掉即纯源时钟
+    口径。报告带原文覆盖面（时间范围与场次数）与叠加耗时。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
@@ -4848,6 +4855,8 @@ def ticket_funnel_report(
         kickoff_by_sid = coverage_reads.fixture_kickoff_ms_by_sid(
             duck_con, sorted(set(linked.values()))
         )
+        status_of = _forward_status_resolver(conn, resolved)
+        started = time.perf_counter()
         funnel = ticket_funnel.build_ticket_funnel(
             duck_con,
             from_ms=from_ms,
@@ -4858,7 +4867,9 @@ def ticket_funnel_report(
                 for match_id, sid in linked.items()
                 if sid in kickoff_by_sid
             },
+            status_of=status_of if status_overlay else None,
         )
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
         tax = ticket_funnel.after_tax_report(
             conn,
             business_date_from=business_date_from,
@@ -4870,12 +4881,139 @@ def ticket_funnel_report(
             "results_source": "jc_official_finals",
             "results_settled": sum(1 for r in results.values() if not r.void),
             "results_void": sum(1 for r in results.values() if r.void),
+            "status_overlay": status_overlay,
+            "funnel_seconds": round(elapsed_ms / 1000, 1),
+            "raw_coverage": (
+                jc_menu.raw_coverage_summary(conn, resolved.observations_dir)
+                if status_overlay
+                else None
+            ),
         }
     finally:
         duck_con.close()
         conn.close()
         rconn.close()
         store.close()
+
+
+def _forward_status_resolver(
+    conn: sqlite3.Connection, resolved: Settings
+) -> ticket_funnel.StatusResolver:
+    """前向原文证据解析器：官方编号 → 运行面场次 → 同锚回放菜单（对不上=None）。"""
+    by_match_id = fx_store.jingcai_fixture_ids_by_match_id(conn)
+
+    def status_of(match_id: str, anchor_ms: int) -> jc_menu.AnchorMenu | None:
+        fixture_id = by_match_id.get(match_id)
+        if fixture_id is None:
+            return None
+        return jc_menu.menu_at_anchor(
+            conn, resolved.observations_dir, fixture_id, anchor_ms
+        )
+
+    return status_of
+
+
+def all_history_funnel_report(
+    *,
+    ledger_path: str | Path,
+    settings: Settings | None = None,
+    status_overlay: bool = True,
+    log_every_seconds: float = 60.0,
+) -> dict[str, Any]:
+    """
+    全历史逐级减量与复审对账（quant-data-repair 票 03 第三批 C5，只读）。
+
+    源时钟口径读 ``jc_sp_change_event``，按销售日年份分批（内存与批大小成正比）；
+    销售状态/过关许可只在归档原文覆盖得到的官方 ID 上叠出，其余保持未知。复审
+    规则母体按复审原办法取：研究目录 strict 链 + ``day_catalog`` 开球。逐 ID
+    台账写 ``ledger_path``（jsonl），报告由调用方落盘。
+    """
+    resolved = settings if settings is not None else get_settings()
+    started = time.perf_counter()
+    store = CorpusStore(resolved.corpus_root)
+    rconn = connect(resolved.research_db_path, readonly=True)
+    conn = connect(resolved.db_path, readonly=True)
+    duck_con = corpus_duckdb.connect(resolved)
+    # 全历史是长查询：线程收到 2，内存峰值才压得住（与生产定拍互不挤占）
+    duck_con.execute("SET threads=2")
+    try:
+        finals = jc_srct_identity.official_finals(store)
+        results: dict[str, ResultFacts] = {}
+        for match_id, final in finals.items():
+            if final.void:
+                results[match_id] = ResultFacts(
+                    home_goals=0, away_goals=0, void=True, voidReason=final.status
+                )
+            elif (
+                final.settled
+                and final.home_goals is not None
+                and final.away_goals is not None
+            ):
+                results[match_id] = ResultFacts(
+                    home_goals=final.home_goals, away_goals=final.away_goals
+                )
+        linked = jc_srct_identity.catalog_strict_links(rconn)
+        # 我方开球：Silver 自带 + strict 链到完赛语料；复审母体开球：strict 链到日页目录
+        kickoff_by_sid = coverage_reads.fixture_kickoff_ms_by_sid(
+            duck_con, sorted(set(linked.values()))
+        )
+        catalog_kickoff = coverage_reads.day_catalog_kickoff_ms_by_sid(
+            duck_con, sorted(set(linked.values()))
+        )
+        review_stops = {
+            match_id: sale_stop_ms(catalog_kickoff[sid])
+            for match_id, sid in linked.items()
+            if sid in catalog_kickoff
+        }
+        last_log = time.perf_counter()
+
+        def progress(batch: str) -> None:
+            nonlocal last_log
+            now = time.perf_counter()
+            if now - last_log >= log_every_seconds:
+                logger.info("全历史漏斗：完成批次 {}", batch)
+                last_log = now
+
+        funnel = ticket_funnel.all_history_funnel(
+            duck_con,
+            results=results,
+            kickoffs={
+                match_id: kickoff_by_sid[sid]
+                for match_id, sid in linked.items()
+                if sid in kickoff_by_sid
+            },
+            status_of=(
+                _forward_status_resolver(conn, resolved) if status_overlay else None
+            ),
+            review_stops=review_stops,
+            strict_ids=set(linked),
+            progress=progress,
+        )
+        ledger_path = Path(ledger_path)
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with ledger_path.open("w", encoding="utf-8") as handle:
+            for row in funnel.ledger_lines():
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return {
+            **funnel.to_dict(),
+            "ledger_path": str(ledger_path),
+            "status_overlay": status_overlay,
+            "strict_links_n": len(linked),
+            "review_population_without_kickoff_n": len(linked) - len(review_stops),
+            "results_source": "jc_official_finals",
+            "results_settled": sum(1 for r in results.values() if not r.void),
+            "raw_coverage": (
+                jc_menu.raw_coverage_summary(conn, resolved.observations_dir)
+                if status_overlay
+                else None
+            ),
+            "seconds": round(time.perf_counter() - started, 1),
+        }
+    finally:
+        duck_con.close()
+        store.close()
+        conn.close()
+        rconn.close()
 
 
 def _catalog_identity(

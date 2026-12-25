@@ -250,6 +250,30 @@ def fixture_kickoff_ms_by_sid(
     return out
 
 
+def day_catalog_kickoff_ms_by_sid(
+    duck_con: duckdb.DuckDBPyConnection, sids: list[str]
+) -> dict[str, int]:
+    """
+    这些 sid 在全赛事日页目录里的开球（北京墙钟 → epoch 毫秒）；无开球的不入。
+
+    quant-data-repair 票 03 全历史对账用：复审「五市全格 69,559」的母体开球取自
+    ``day_catalog``（与 ``fixture_kickoff_ms_by_sid`` 的完赛语料开球是两个来源），
+    要复现那个数就得用同一个来源。
+    """
+    sql = (
+        "SELECT sid, kickoff FROM day_catalog"
+        " WHERE sid IN (SELECT unnest(?)) AND kickoff IS NOT NULL"
+    )
+    out: dict[str, int] = {}
+    for sid, kickoff in cast(
+        "list[tuple[str, datetime]]", duck_con.execute(sql, [sids]).fetchall()
+    ):
+        moment = _beijing(kickoff)
+        if moment is not None:
+            out[str(sid)] = int(moment.timestamp() * 1000)
+    return out
+
+
 def replay_outlier(
     store: CorpusStore, sids: set[str], kickoffs: dict[str, int]
 ) -> dict[str, ReplayCounts]:

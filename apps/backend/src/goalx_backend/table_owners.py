@@ -36,6 +36,8 @@ OWNERS: dict[str, set[str]] = {
         "price_deviation_ledger",
         "quote_observations",
         "had_quote_confirmations",
+        "parlay_formula_tables",
+        "quote_confirmations",
         "draw_results",
         "draw_result_revisions",
         "draw_sync_runs",

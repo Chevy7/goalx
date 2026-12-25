@@ -207,6 +207,46 @@ def after_tax_totals(bets: Iterable[TaxedBet], *, fees: float = 0.0) -> AfterTax
     )
 
 
+#: AfterTaxTotals 里可以跨批相加的计数与金额——计税组按期次（销售日）划分，
+#: 逐期次分批算出的账相加就是整批的账（期次互不相交，组内没有跨批合并）
+_SUMMABLE_FIELDS = (
+    "bets_n",
+    "settled_n",
+    "open_n",
+    "won_n",
+    "lost_n",
+    "void_n",
+    "stake",
+    "prize_gross",
+    "tax",
+    "refund",
+    "fees",
+    "net_after_tax",
+    "groups_n",
+    "counterfactual_groups_n",
+    "undated_groups_n",
+)
+
+
+def merge_totals(parts: Iterable[AfterTaxTotals]) -> AfterTaxTotals:
+    """
+    分批（逐期次）算出的税后账相加（全历史审计逐日归集用，内存有界）。
+
+    每批各自四舍五入到分，相加与整批一次算可能差几分——期次内不拆批就没有
+    这个差。
+    """
+    merged = after_tax_totals([])
+    for part in parts:
+        merged = replace(
+            merged,
+            **{
+                name: getattr(merged, name) + getattr(part, name)
+                for name in _SUMMABLE_FIELDS
+            },
+        )
+    return merged
+
+
 def frozen_tax_face(conn: sqlite3.Connection, business_date: str) -> dict[str, Any]:
     """
     冻结 would_bet 面的计税组测算（同业务日=同期同游戏同人的假设组）。

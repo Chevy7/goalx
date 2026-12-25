@@ -212,3 +212,39 @@ def test_after_tax_totals_empty_is_zero_with_rule_version() -> None:
     assert totals.net_after_tax == 0.0
     assert totals.groups_n == 0
     assert totals.rule_version == "jc-incidental-v1"
+
+
+def test_merge_totals_sums_disjoint_periods() -> None:
+    """逐期次分批算出的账相加=整批一次算的账（计税组按期次划分，组内不跨批）。"""
+
+    def bet(period: date, status: str, prize: float) -> tax.TaxedBet:
+        return tax.TaxedBet(
+            game=tax.JC_GAME,
+            period=period.isoformat(),
+            status=status,
+            stake=100.0,
+            prize=prize,
+            period_date=period,
+        )
+
+    first = [
+        bet(date(2026, 10, 17), "won", 7000.0),
+        bet(date(2026, 10, 17), "lost", 0.0),
+    ]
+    second = [
+        bet(date(2026, 10, 18), "won", 6000.0),
+        bet(date(2026, 10, 18), "void", 0.0),
+    ]
+    whole = tax.after_tax_totals([*first, *second])
+    # 两个计税组；已结算非退款票的本金=两赢一输共 300（void 不进成本）
+    assert (whole.groups_n, whole.stake, whole.prize_gross) == (2, 300.0, 13000.0)
+    merged = tax.merge_totals(
+        [
+            tax.after_tax_totals(first),
+            tax.after_tax_totals([]),
+            tax.after_tax_totals(second),
+        ]
+    )
+    assert merged == whole
+    # 空输入=全零账（规则版本照给）
+    assert tax.merge_totals([]) == tax.after_tax_totals([])
