@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     srct_asianodds_url: str = ""
     srct_overdown_url: str = ""
     srct_detail_url: str = ""
+    # Ticket 12 (D-3 / R2): 统计页 15 键 JSON 覆盖对账达标后默认停采冗余 HTML 详情页
+    # （保留历史 raw 与只读 match_detail 视图不动；仅显式 True 时才再抓旧详情页）。
+    srct_fetch_legacy_detail: bool = False
     srct_analysis_url: str = ""
     srct_stats_url: str = ""
     # 当期班在售清单（票 65 实测票 d）：live 主机当日场次 ID 表（var Ba_Soccer）

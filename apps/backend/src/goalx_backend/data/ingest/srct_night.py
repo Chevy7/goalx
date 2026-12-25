@@ -264,8 +264,28 @@ _LEDGER_FP: dict[str, str] = {
 }
 
 
+def _full_probe_datasets(*, include_legacy_detail: bool = True) -> tuple[str, ...]:
+    return (
+        *srct.deep_endpoint_datasets(include_legacy_detail=include_legacy_detail),
+        srct.ODDS_DATASET,
+    )
+
+
+def _ledger_fp(depth: str, *, include_legacy_detail: bool = True) -> str:
+    if depth == srct.DEPTH_SHALLOW:
+        return _shallow_endpoints_fp
+    return (
+        ",".join(_full_probe_datasets(include_legacy_detail=include_legacy_detail))
+        + "|"
+        + _LEDGER_VERSIONS
+    )
+
+
 def _probe_set(
-    season: SeasonWindow, depths: dict[str, str]
+    season: SeasonWindow,
+    depths: dict[str, str],
+    *,
+    include_legacy_detail: bool = True,
 ) -> tuple[tuple[str, ...], str]:
     """
     该季补欠探缺的 (端点集, 完成账指纹)。
@@ -274,7 +294,10 @@ def _probe_set(
     """
     if _is_layered(season) and depths.get(season.label) != srct.DEPTH_FULL:
         return _SHALLOW_PROBE_DATASETS, _shallow_endpoints_fp
-    return _FULL_PROBE_DATASETS, _deep_endpoints_fp
+    return (
+        _full_probe_datasets(include_legacy_detail=include_legacy_detail),
+        _ledger_fp(srct.DEPTH_FULL, include_legacy_detail=include_legacy_detail),
+    )
 
 
 def _ledgers(
@@ -302,6 +325,8 @@ def _depth_backfill_dates(
     today: date,
     seasons: tuple[SeasonWindow, ...],
     depths: dict[str, str],
+    *,
+    include_legacy_detail: bool = True,
 ) -> list[tuple[str, str]]:
     """
     补抓清单（票 18 升深 + 票 63 规格扩展泛化）。
@@ -323,7 +348,13 @@ def _depth_backfill_dates(
     顺序=补欠在前、pending 殿后（票 63 裁决：存量日深页有源端老化风险，
     ~2.7 夜补完再续推进新日期；季窗内均为最新日倒序）。
     """
-    probes = [(season, *_probe_set(season, depths)) for season in seasons]
+    probes = [
+        (
+            season,
+            *_probe_set(season, depths, include_legacy_detail=include_legacy_detail),
+        )
+        for season in seasons
+    ]
     # 完成账排除（留案票 01③），**按季深度各算各的**（correctness B1）：全探缺
     # 集季只认全探缺集指纹下的记账；浅探缺集季认浅+全（全探缺集是浅探缺集的
     # 超集——全深记账的日对浅探缺同样齐）。不能跨季并集：只要窗口里还有一季
@@ -547,7 +578,16 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
     # （缓存命中零重抓，只补缺端点）——全深度季探深端点∪基础端点，浅深/
     # 未判老季只探基础端点 odds_1x2d。补欠在前、pending 殿后（存量日深页
     # 老化风险 > 新日页下线风险）。
-    tasks = _depth_backfill_dates(store, run_today, scoped_seasons, depths) + tasks
+    tasks = (
+        _depth_backfill_dates(
+            store,
+            run_today,
+            scoped_seasons,
+            depths,
+            include_legacy_detail=settings.srct_fetch_legacy_detail,
+        )
+        + tasks
+    )
     windows = {season.label: season for season in scoped_seasons}
     budget = srct.NightBudget(
         request_cap=request_cap, failure_streak_cap=failure_streak_cap
@@ -635,7 +675,12 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
         # 按当日采集深度的探缺集指纹记账：全深日证全探缺集齐，浅深日只证
         # 浅端点齐——老季日后升深，全探缺集指纹下无账即自动重开
         if not stats.failed:
-            store.set_srct_deep_day(day, _LEDGER_FP[depth])
+            store.set_srct_deep_day(
+                day,
+                _ledger_fp(
+                    depth, include_legacy_detail=settings.srct_fetch_legacy_detail
+                ),
+            )
         summary.dates_done += 1
         logger.info(
             "srct night {} {}: +{} raw / {} req（{} 剩余预算）",

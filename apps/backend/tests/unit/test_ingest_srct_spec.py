@@ -66,7 +66,7 @@ def test_retired_never_collected_nor_required() -> None:
 
 
 def test_full_depth_request_count_per_match() -> None:
-    """每场请求数=全深端点数（夜班预算/规格 §一测算口径）。"""
+    """每场请求数=全深端点数（默认停采冗余旧 HTML 详情页；显式开关可恢复）。"""
     settings = Settings(
         _env_file=None,
         srct_day_url="https://srct.test/over/{date}.htm",
@@ -78,14 +78,26 @@ def test_full_depth_request_count_per_match() -> None:
         srct_analysis_url="https://srct.test/analysis/{sid}cn.htm",
         srct_stats_url="https://srct.test/shijian/{sid}.htm",
     )
-    specs = srct._endpoint_specs(httpx.Client(), settings)
-    assert len(specs) == len(srct.match_endpoint_datasets(srct.DEPTH_FULL))
-    assert [s.dataset for s in specs] == list(
-        srct.match_endpoint_datasets(srct.DEPTH_FULL)
+    default_expected = srct.match_endpoint_datasets(
+        srct.DEPTH_FULL, include_legacy_detail=False
     )
+    opt_in_expected = srct.match_endpoint_datasets(
+        srct.DEPTH_FULL, include_legacy_detail=True
+    )
+    with httpx.Client() as client:
+        specs = srct._endpoint_specs(client, settings)
+        opt_in_specs = srct._endpoint_specs(
+            client, settings.model_copy(update={"srct_fetch_legacy_detail": True})
+        )
+    assert [s.dataset for s in specs] == list(default_expected)
+    assert len(specs) == 5
+    assert srct.DETAIL_DATASET not in default_expected
+    assert [s.dataset for s in opt_in_specs] == list(opt_in_expected)
+    assert len(opt_in_specs) == 6
+    assert srct.DETAIL_DATASET in opt_in_expected
     # 每端点 ext 与注册表一致（raw 落盘扩展名契约）
     ext_of = {e.dataset: e.ext for e in srct.SPEC_ENDPOINTS}
-    assert all(spec.ext == ext_of[spec.dataset] for spec in specs)
+    assert all(spec.ext == ext_of[spec.dataset] for spec in opt_in_specs)
 
 
 def test_bronze_versions_cover_all_registered() -> None:

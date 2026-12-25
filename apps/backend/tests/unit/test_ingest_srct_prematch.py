@@ -756,6 +756,7 @@ def test_w1_prematch_rows_do_not_mask_bare_backfill_repair(tmp_path: Path) -> No
         srct_asianodds_url="https://srct.test/asian/{sid}.aspx",
         srct_overdown_url="https://srct.test/overdown/{sid}.aspx",
         srct_detail_url="https://srct.test/analysis/{sid}.html",
+        srct_fetch_legacy_detail=True,
         srct_analysis_url="https://srct.test/zq/{sid}.html",
         srct_stats_url="https://srct.test/stats/{sid}.html",
     )

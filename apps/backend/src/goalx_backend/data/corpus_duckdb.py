@@ -31,6 +31,7 @@ from goalx_backend.data.ingest import (
     jc,
     jc_silver,
     srct,
+    srct_deep,
     srct_market,
     srct_odds,
     srct_silver,
@@ -60,6 +61,42 @@ _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
         srct_market.ANALYSIS_DATASET,
         srct.SRCT_PROVIDER,
         srct_market.ANALYSIS_DATASET,
+    ),
+    (
+        srct_deep.HALF_STATS_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_deep.HALF_STATS_DATASET,
+    ),
+    (srct_deep.EVENTS_DATASET, srct.SRCT_PROVIDER, srct_deep.EVENTS_DATASET),
+    (
+        srct_deep.LINEUPS_DEEP_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_deep.LINEUPS_DEEP_DATASET,
+    ),
+    (
+        srct_deep.INJURIES_DEEP_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_deep.INJURIES_DEEP_DATASET,
+    ),
+    (
+        srct_deep.PLAYER_RATINGS_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_deep.PLAYER_RATINGS_DATASET,
+    ),
+    (
+        srct_deep.DAY_HALFTIME_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_deep.DAY_HALFTIME_DATASET,
+    ),
+    (
+        srct_deep.ODDS_ENTITIES_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_deep.ODDS_ENTITIES_DATASET,
+    ),
+    (
+        srct_deep.ANALYSIS_DEEP_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_deep.ANALYSIS_DEEP_DATASET,
     ),
     (jc_silver.SP_EVENT_DATASET, jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET),
     # 票 78：自算 Elo 逐场赛前值（消费即 join fixture_universe，零跨源映射）
