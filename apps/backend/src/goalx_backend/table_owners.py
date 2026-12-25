@@ -66,6 +66,8 @@ OWNERS: dict[str, set[str]] = {
         # 票 55 切片 11：CorpusStore 语料树 checkpoint（data/corpus_store.py，
         # 语料树独立 SQLite，不进运行面 migrations）
         "raw_artifacts",
+        "corrupt_archive_quarantine",
+        "ops_alert_events",
         # 票 55 切片 13：夜班台账（日级状态 + 每夜摘要，同 checkpoint 库）
         "srct_day_status",
         # 票 18：老季深度判定（同 checkpoint 库，跨夜不重探）

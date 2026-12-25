@@ -32,16 +32,20 @@ import contextlib
 import fcntl
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import uuid
-from collections.abc import Iterator, Mapping
+import zlib
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Literal, NamedTuple, cast
+from urllib.parse import quote
 
 import psutil
 
@@ -372,6 +376,24 @@ CREATE TABLE IF NOT EXISTS bronze_sid_backfill (
     PRIMARY KEY (provider, dataset)
 )
 """
+# 损坏压缩件隔离审计账（W0-2 规则 R1）：损坏原件字节原样移入 quarantine/，
+# 本表记录原始/隔离路径、完好前缀行数、本地 raw 重放补差行数与原因
+_CORRUPT_ARCHIVE_QUARANTINE_SQL = """
+CREATE TABLE IF NOT EXISTS corrupt_archive_quarantine (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    layer TEXT NOT NULL CHECK (layer IN ('bronze', 'raw')),
+    provider TEXT NOT NULL,
+    dataset TEXT NOT NULL,
+    artifact_key TEXT NOT NULL,
+    original_path TEXT NOT NULL,
+    quarantine_path TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    intact_rows INTEGER NOT NULL DEFAULT 0,
+    replayed_rows INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    quarantined_at TEXT NOT NULL
+)
+"""
 # checkpoint 建表单处登记（票 02 前 ensure_tree 与 _checkpoint 双抄两处；
 # 现两路共用本序列；新表 = 加一条 DDL 常量 + 入本元组）
 _CHECKPOINT_TABLE_SQL = (
@@ -396,6 +418,7 @@ _CHECKPOINT_TABLE_SQL = (
     _SRCT_LIVE_SID_PARTITIONS_SQL,
     _LOTTERY_GOV_BEATS_SQL,
     _LOTTERY_GOV_ENTRIES_SQL,
+    _CORRUPT_ARCHIVE_QUARANTINE_SQL,
 )
 _TABLE_NAME_RE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)")
 
@@ -481,7 +504,22 @@ GOLD_DATASET = "match_features"
 # 唯一落点在此（match_features 同则，防环见上注）
 GOLD_JC_HHAD_DATASET = "jc_hhad_close"
 
-_TREE_SUBDIRS = ("raw", "bronze", "silver", "gold", "duckdb")
+_TREE_SUBDIRS = ("raw", "bronze", "silver", "gold", "duckdb", "quarantine")
+
+
+@dataclass(frozen=True)
+class BronzeHealReport:
+    """Bronze 损坏隔离与本地 raw 零网络补差结果（W0-2 规则 R1）。"""
+
+    provider: str
+    dataset: str
+    healed: bool
+    quarantine_path: str | None = None
+    intact_rows: int = 0
+    replayed_rows: int = 0
+    corrupt_raw_skipped: int = 0
+    raw_mtime_fallbacks: int = 0
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -530,6 +568,17 @@ class _PrefixReader:
         chunk = self._raw.read(min(size, self._remaining))
         self._remaining -= len(chunk)
         return chunk
+
+
+def _parse_utc_ts(value: str) -> float:
+    """ISO 时间串 → UTC epoch 秒（naive 按 UTC 解释；异常回退 0.0）。"""
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
 
 
 class CorpusStore:
@@ -813,23 +862,42 @@ class CorpusStore:
         append-only：不查重不改写（重跑由 checkpoint 上游拦截；解析器升版
         重物化时按 parser_version 取最新行，归 silver 层）。gzip 追加 =
         新起 member，读取侧透明拼接。
+
+        防撕裂加固（W0-2 规则 R1）：先在内存把整批完整 gzip member 压完，
+        拿 flock 后记录文件原长度，单次写完 + flush + fsync；盘写失败时
+        立即 ftruncate 回原长度并 fsync，杜绝半截 member 残留盘上。
         """
         if not rows:
             return 0
+        payload_bytes = "".join(
+            json.dumps(row, ensure_ascii=False) + "\n" for row in rows
+        ).encode("utf-8")
+        member_buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=member_buf, mode="wb", mtime=0) as fh:
+            fh.write(payload_bytes)
+        member = member_buf.getvalue()
         path = self.bronze_path(provider, dataset)
         path.parent.mkdir(parents=True, exist_ok=True)
-        # 跨进程互斥：day 班/夜班/马拉松多写者并发 append 同一 gzip 文件
-        # 会使 member 字节交错撕裂（2026-10-03 实测四数据集尾部 BAD）；
-        # flock 把"起 member→写行→close"整段串行化。checkpoint SQLite 自
-        # 带锁不在此护。
-        with path.open("ab") as raw_fh:
-            fcntl.flock(raw_fh, fcntl.LOCK_EX)
-            try:
-                with gzip.GzipFile(fileobj=raw_fh, mode="ab", mtime=0) as fh:
-                    for row in rows:
-                        fh.write((json.dumps(row, ensure_ascii=False) + "\n").encode())
-            finally:
-                fcntl.flock(raw_fh, fcntl.LOCK_UN)
+        # 跨进程互斥：与 heal_corrupt_bronze 共享同一把父目录 flock
+        # （避免锁不同 inode 导致 RPO=0 隔离原件被并发追加污染）。
+        lock_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            with path.open("ab") as raw_fh:
+                fd = raw_fh.fileno()
+                orig_size = os.fstat(fd).st_size
+                try:
+                    raw_fh.write(member)
+                    raw_fh.flush()
+                    os.fsync(fd)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.ftruncate(fd, orig_size)
+                        os.fsync(fd)
+                    raise
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
         index_rows = [
             (provider, dataset, str(row["sid"]), str(row["parser_version"]))
             for row in rows
@@ -841,6 +909,7 @@ class CorpusStore:
                 "INSERT OR REPLACE INTO bronze_sids VALUES (?, ?, ?, ?)",
                 index_rows,
             )
+            anchor = self.bronze_anchor(provider, dataset)
             conn.execute(
                 """
                 INSERT OR REPLACE INTO bronze_sid_backfill
@@ -850,19 +919,407 @@ class CorpusStore:
                     provider,
                     dataset,
                     -1,  # 行数由重扫维护；自写路径 anchor 同步防误扫
-                    self.bronze_anchor(provider, dataset),
+                    anchor,
                     utc_now_iso(),
                 ),
             )
             conn.commit()
-            self._bronze_sid_anchor_cache[(provider, dataset)] = self.bronze_anchor(
-                provider, dataset
-            )
+            self._bronze_sid_anchor_cache[(provider, dataset)] = anchor
             for _, _, sid, version in index_rows:
                 cached = self._bronze_sid_cache.get((provider, dataset, version))
                 if cached is not None:
                     cached.add(sid)
         return len(rows)
+
+    def clear_raw_artifact(self, provider: str, dataset: str, key: str) -> None:
+        """清除单个 raw 工件的 checkpoint 缓存登记（允许后续受控重抓）。"""
+        conn = self._checkpoint()
+        conn.execute(
+            "DELETE FROM raw_artifacts WHERE provider=? AND dataset=? AND key=?",
+            (provider, dataset, key),
+        )
+        conn.commit()
+
+    def _record_quarantine(  # noqa: PLR0913 - 审计账字段显式传参
+        self,
+        *,
+        layer: Literal["bronze", "raw"],
+        provider: str,
+        dataset: str,
+        artifact_key: str,
+        original_path: Path,
+        quarantine_path: Path,
+        byte_size: int,
+        reason: str,
+        intact_rows: int = 0,
+        replayed_rows: int = 0,
+    ) -> None:
+        conn = self._checkpoint()
+        conn.execute(
+            """
+            INSERT INTO corrupt_archive_quarantine
+                (layer, provider, dataset, artifact_key, original_path,
+                 quarantine_path, byte_size, intact_rows, replayed_rows,
+                 reason, quarantined_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                layer,
+                provider,
+                dataset,
+                artifact_key,
+                str(original_path),
+                str(quarantine_path),
+                byte_size,
+                intact_rows,
+                replayed_rows,
+                reason[:300],
+                utc_now_iso(),
+            ),
+        )
+        conn.commit()
+
+    def quarantine_records(
+        self, *, layer: str | None = None, limit: int = 100
+    ) -> list[dict[str, object]]:
+        """查询损坏隔离审计账（新→旧）。"""
+        conn = self._checkpoint()
+        if layer is None:
+            rows = conn.execute(
+                "SELECT * FROM corrupt_archive_quarantine ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM corrupt_archive_quarantine
+                WHERE layer=? ORDER BY id DESC LIMIT ?
+                """,
+                (layer, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def quarantine_raw(
+        self,
+        provider: str,
+        dataset: str,
+        key: str,
+        *,
+        ext: str = "",
+        reason: str,
+    ) -> Path | None:
+        """
+        将损坏 raw 压缩件字节原样移入隔离区并清除 checkpoint 登记。
+
+        严禁直接静默删除/覆写唯一现场证据（W0-2 规则 R1）。
+        """
+        path = self.raw_path(provider, dataset, key, ext=ext)
+        quarantine_path: Path | None = None
+        if path.parent.exists():
+            lock_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                if path.exists():
+                    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+                    qdir = self.root / "quarantine" / "raw" / provider / dataset
+                    qdir.mkdir(parents=True, exist_ok=True)
+                    quarantine_path = (
+                        qdir / f"{key}{ext}.{ts}.{uuid.uuid4().hex[:6]}.gz"
+                    )
+                    byte_size = path.stat().st_size
+                    shutil.move(str(path), str(quarantine_path))
+                    self._record_quarantine(
+                        layer="raw",
+                        provider=provider,
+                        dataset=dataset,
+                        artifact_key=key,
+                        original_path=path,
+                        quarantine_path=quarantine_path,
+                        byte_size=byte_size,
+                        reason=reason,
+                    )
+                self.clear_raw_artifact(provider, dataset, key)
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+        else:
+            self.clear_raw_artifact(provider, dataset, key)
+        return quarantine_path
+
+    def scan_bronze_prefix(
+        self, provider: str, dataset: str
+    ) -> tuple[list[str], str | None]:
+        """
+        逐行流式校验 Bronze gzip 流，保留全部结构完好的 JSON 对象行前缀。
+
+        返回 ``(完好行列表, 错误描述或 None)``；文件不存在视为完好空流。
+        """
+        path = self.bronze_path(provider, dataset)
+        if not path.exists():
+            return [], None
+        intact: list[str] = []
+        try:
+            with gzip.open(path, mode="rb") as fh:
+                for raw_line in fh:
+                    if not raw_line.strip():
+                        continue
+                    text = raw_line.decode("utf-8").rstrip("\r\n")
+                    parsed = json.loads(text)
+                    if not isinstance(parsed, dict):
+                        return intact, "ValueError: bronze line is not a JSON object"
+                    intact.append(text)
+        except (EOFError, OSError, zlib.error, UnicodeDecodeError, ValueError) as exc:
+            return intact, f"{type(exc).__name__}: {exc}"
+        return intact, None
+
+    def _raw_entries_for_heal(
+        self, provider: str, dataset: str, raw_ext: str
+    ) -> dict[str, tuple[Path, str | None, int | float]]:
+        """收集本地 raw 目录与台账全部 (key -> (path, fetched_at, rowid))。"""
+        conn = self._checkpoint()
+        ledger: dict[str, tuple[Path, str, int]] = {
+            str(r["key"]): (Path(str(r["path"])), str(r["fetched_at"]), int(r["rowid"]))
+            for r in conn.execute(
+                """
+                SELECT rowid, key, path, fetched_at FROM raw_artifacts
+                WHERE provider=? AND dataset=?
+                """,
+                (provider, dataset),
+            ).fetchall()
+        }
+        entries: dict[str, tuple[Path, str | None, int | float]] = {}
+        raw_dir = self.raw_dir(provider, dataset)
+        suffix = f"{raw_ext}.gz"
+        if raw_dir.exists():
+            for file_path in sorted(raw_dir.iterdir()):
+                if not file_path.is_file():
+                    continue
+                name = file_path.name
+                if name.endswith((".part", ".tmp")) or not name.endswith(suffix):
+                    continue
+                key = name.removesuffix(suffix)
+                if key in ledger:
+                    _, fetched_at, rowid = ledger[key]
+                    entries[key] = (file_path, fetched_at, rowid)
+                else:
+                    entries[key] = (file_path, None, float("inf"))
+        for key, (path, fetched_at, rowid) in ledger.items():
+            if key not in entries and path.exists():
+                entries[key] = (path, fetched_at, rowid)
+        return entries
+
+    def _replay_missing_from_raw(
+        self,
+        provider: str,
+        dataset: str,
+        *,
+        raw_ext: str,
+        intact_exact: set[tuple[str, str, str, str]],
+        intact_max_ts_by_sid_ver: dict[tuple[str, str], float],
+        replay_fn: Callable[[str, bytes, str, str], dict[str, object] | None],
+    ) -> tuple[list[str], int, int]:
+        """
+        从本地 raw 按时间顺序补齐损坏前缀缺失的键。
+
+        严守 ``raw_artifacts``（非空且可解析 ISO）或 ``raw_mtime`` 时钟；按
+        ``(fetched_at, "@" not in key, rowid, key)`` 排序，确保裸终版键永远
+        排在同秒的 ``@open``/``@close`` 之后（配合 silver 后行胜出语义），
+        且按 ``(sid, parser_version)`` 判重以支持 A→B→A 回调与升版重放。
+        """
+        replayed_lines: list[str] = []
+        corrupt_raw_skipped = 0
+        raw_mtime_fallbacks = 0
+        entries = self._raw_entries_for_heal(provider, dataset, raw_ext)
+        candidates: list[
+            tuple[tuple[float, bool, float, str], float, str, Path, str, str]
+        ] = []
+        for key, (raw_file, fetched_at, rowid) in entries.items():
+            parsed_ts = _parse_utc_ts(fetched_at) if fetched_at else 0.0
+            if fetched_at and parsed_ts > 0.0:
+                ts, provenance = fetched_at, "raw_artifacts"
+            else:
+                try:
+                    mtime = raw_file.stat().st_mtime
+                except OSError:
+                    continue
+                ts = datetime.fromtimestamp(mtime, tz=UTC).isoformat(timespec="seconds")
+                parsed_ts = _parse_utc_ts(ts)
+                provenance = "raw_mtime"
+            sort_key = (parsed_ts, "@" not in key, float(rowid), key)
+            candidates.append((sort_key, parsed_ts, key, raw_file, ts, provenance))
+        candidates.sort(key=lambda item: item[0])
+
+        for _sort_key, parsed_ts, key, raw_file, ts, provenance in candidates:
+            base_sid = key.split("@", 1)[0]
+            try:
+                body = gzip.decompress(raw_file.read_bytes())
+            except (EOFError, OSError, zlib.error) as raw_exc:
+                corrupt_raw_skipped += 1
+                self.quarantine_raw(
+                    provider,
+                    dataset,
+                    key,
+                    ext=raw_ext,
+                    reason=f"bronze_heal: {type(raw_exc).__name__}: {raw_exc}",
+                )
+                continue
+            rebuilt = replay_fn(key, body, ts, provenance)
+            if rebuilt is None:
+                continue
+            ver = str(rebuilt.get("parser_version") or "")
+            body_sha = str(rebuilt.get("raw_sha") or hashlib.sha256(body).hexdigest())
+            if (base_sid, ver, body_sha, ts) in intact_exact:
+                continue
+            max_intact = intact_max_ts_by_sid_ver.get((base_sid, ver))
+            if max_intact is not None and (
+                parsed_ts < max_intact or (parsed_ts == max_intact and "@" in key)
+            ):
+                continue
+            if provenance == "raw_mtime":
+                raw_mtime_fallbacks += 1
+            replayed_lines.append(json.dumps(rebuilt, ensure_ascii=False))
+            intact_exact.add((base_sid, ver, body_sha, ts))
+        return replayed_lines, corrupt_raw_skipped, raw_mtime_fallbacks
+
+    @staticmethod
+    def _compress_ndjson_lines(lines: list[str]) -> bytes:
+        """将 NDJSON 行列表压缩为单一完整 gzip member。"""
+        payload_bytes = (
+            ("".join(line + "\n" for line in lines)).encode("utf-8") if lines else b""
+        )
+        member_buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=member_buf, mode="wb", mtime=0) as fh:
+            if payload_bytes:
+                fh.write(payload_bytes)
+        return member_buf.getvalue()
+
+    def _replace_bronze_quarantining_original_locked(
+        self, provider: str, dataset: str, path: Path, compressed: bytes
+    ) -> tuple[Path, int]:
+        """持锁原子写入修复后的 Bronze 并硬链/拷贝隔离损坏原件（path 永不缺席）。"""
+        ts_tag = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        qdir = self.root / "quarantine" / "bronze" / provider
+        qdir.mkdir(parents=True, exist_ok=True)
+        quarantine_path = qdir / f"{dataset}.{ts_tag}.{uuid.uuid4().hex[:6]}.ndjson.gz"
+        tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.heal.tmp")
+        orig_size = path.stat().st_size
+        try:
+            with tmp_path.open("wb") as out_fh:
+                out_fh.write(compressed)
+                out_fh.flush()
+                os.fsync(out_fh.fileno())
+            try:
+                os.link(path, quarantine_path)
+            except OSError:
+                shutil.copy2(path, quarantine_path)
+            tmp_path.replace(path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+            raise
+        return quarantine_path, orig_size
+
+    @staticmethod
+    def _index_intact_envelopes(
+        intact_lines: list[str],
+    ) -> tuple[set[tuple[str, str, str, str]], dict[tuple[str, str], float]]:
+        exact: set[tuple[str, str, str, str]] = set()
+        max_ts_by_sid_ver: dict[tuple[str, str], float] = {}
+        for line in intact_lines:
+            env = json.loads(line)
+            sid = env.get("sid")
+            if sid is None:
+                continue
+            sid_s = str(sid)
+            ver = str(env.get("parser_version") or "")
+            sha = str(env.get("raw_sha") or "")
+            fetched_at = str(env.get("fetched_at") or "")
+            exact.add((sid_s, ver, sha, fetched_at))
+            parsed_ts = _parse_utc_ts(fetched_at) if fetched_at else 0.0
+            prev = max_ts_by_sid_ver.get((sid_s, ver))
+            if prev is None or parsed_ts > prev:
+                max_ts_by_sid_ver[(sid_s, ver)] = parsed_ts
+        return exact, max_ts_by_sid_ver
+
+    def heal_corrupt_bronze(
+        self,
+        provider: str,
+        dataset: str,
+        *,
+        raw_ext: str = "",
+        replay_fn: (
+            Callable[[str, bytes, str, str], dict[str, object] | None] | None
+        ) = None,
+    ) -> BronzeHealReport:
+        """
+        检测并零网络自愈损坏的 Bronze gzip 流（W0-2 规则 R1）。
+
+        全程持有与 ``append_bronze`` 相同的父目录 ``LOCK_EX``，确保扫描、
+        补差、硬链隔离原件、原子替换与索引重建之间零并发撕裂与丢行。
+        """
+        path = self.bronze_path(provider, dataset)
+        if not path.exists():
+            return BronzeHealReport(provider=provider, dataset=dataset, healed=False)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            intact_lines, error = self.scan_bronze_prefix(provider, dataset)
+            if error is None:
+                return BronzeHealReport(
+                    provider=provider,
+                    dataset=dataset,
+                    healed=False,
+                    intact_rows=len(intact_lines),
+                )
+            intact_exact, intact_max_ts = self._index_intact_envelopes(intact_lines)
+            replayed_lines: list[str] = []
+            corrupt_raw_skipped = 0
+            raw_mtime_fallbacks = 0
+            if replay_fn is not None:
+                replayed_lines, corrupt_raw_skipped, raw_mtime_fallbacks = (
+                    self._replay_missing_from_raw(
+                        provider,
+                        dataset,
+                        raw_ext=raw_ext,
+                        intact_exact=intact_exact,
+                        intact_max_ts_by_sid_ver=intact_max_ts,
+                        replay_fn=replay_fn,
+                    )
+                )
+            compressed = self._compress_ndjson_lines(intact_lines + replayed_lines)
+            quarantine_path, orig_size = (
+                self._replace_bronze_quarantining_original_locked(
+                    provider, dataset, path, compressed
+                )
+            )
+            self._record_quarantine(
+                layer="bronze",
+                provider=provider,
+                dataset=dataset,
+                artifact_key=dataset,
+                original_path=path,
+                quarantine_path=quarantine_path,
+                byte_size=orig_size,
+                intact_rows=len(intact_lines),
+                replayed_rows=len(replayed_lines),
+                reason=error,
+            )
+            self.reset_bronze_index(provider, dataset)
+            return BronzeHealReport(
+                provider=provider,
+                dataset=dataset,
+                healed=True,
+                quarantine_path=str(quarantine_path),
+                intact_rows=len(intact_lines),
+                replayed_rows=len(replayed_lines),
+                corrupt_raw_skipped=corrupt_raw_skipped,
+                raw_mtime_fallbacks=raw_mtime_fallbacks,
+                error=error,
+            )
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
 
     def bronze_anchor(self, provider: str, dataset: str) -> str:
         """Bronze 文件身份锚（size:mtime；缺文件=空串；票 04 信封缓存键）。"""
@@ -1232,6 +1689,36 @@ class CorpusStore:
             tuple(row[column] for column in _NIGHT_SUMMARY_COLUMNS),
         )
         self._checkpoint().commit()
+
+    def night_summaries_if_present(
+        self, limit: int = 20
+    ) -> list[dict[str, object]] | None:
+        """只读点查夜班摘要（不建库不建表；库/表缺席返回 None）。"""
+        if not self.checkpoint_path.exists():
+            return None
+        uri = f"file:{quote(str(self.checkpoint_path))}?mode=ro"
+        try:
+            conn = sqlite3.connect(uri, uri=True)
+        except sqlite3.Error:
+            return None
+        try:
+            conn.row_factory = sqlite3.Row
+            if not table_exists(conn, "srct_night_summaries"):
+                return None
+            rows = conn.execute(
+                " ".join(
+                    (
+                        "SELECT * FROM srct_night_summaries",
+                        "ORDER BY night_date DESC, id DESC LIMIT ?",
+                    )
+                ),
+                (limit,),
+            )
+            return [dict(row) for row in rows]
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
 
     def night_summaries(self, limit: int = 20) -> list[dict[str, object]]:
         """

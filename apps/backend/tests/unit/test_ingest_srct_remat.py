@@ -201,6 +201,55 @@ def _seed_two_partitions(tmp_path: Path) -> tuple[CorpusStore, Settings]:
     return store, settings
 
 
+def test_full_remat_self_heals_torn_bronze_from_local_raw_preserving_timestamps(
+    tmp_path: Path,
+) -> None:
+    store, _ = _seed_two_partitions(tmp_path)
+    before_digests = _tree_face_digests(store)
+    path = store.bronze_path("srct", srct.ODDS_DATASET)
+    orig_fetched = store.raw_fetched_at("srct", srct.ODDS_DATASET, "90001")
+    assert orig_fetched is not None
+    # 注入损坏 trailing member，触发自愈并保留原件
+    with path.open("ab") as stream:
+        stream.write(bytes.fromhex("1f8b08080000000002ff") + path.name.encode() + b"\0")
+    corrupt_bytes = path.read_bytes()
+
+    report = srct_remat.run_remat(store, full=True)
+
+    assert report.mode == "full"
+    assert report.degraded == []
+    assert srct.ODDS_DATASET in report.healed_bronze
+    q_path = Path(str(report.healed_bronze[srct.ODDS_DATASET]["quarantine_path"]))
+    assert q_path.read_bytes() == corrupt_bytes
+    assert _tree_face_digests(store) == before_digests
+    # 重放信封保留原始 fetched_at，绝不刷成当前系统时间
+    rebuilt_rows = {
+        str(r["sid"]): r for r in store.read_bronze("srct", srct.ODDS_DATASET)
+    }
+    assert rebuilt_rows["90001"]["fetched_at"] == orig_fetched
+    store.close()
+
+
+def test_full_remat_degrades_when_torn_bronze_unrecoverable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = _seed_two_partitions(tmp_path)
+    before = _tree_face(store)
+    watermark = store.remat_state()
+    path = store.bronze_path("srct", srct.ODDS_DATASET)
+    with path.open("ab") as stream:
+        stream.write(bytes.fromhex("1f8b08080000000002ff") + path.name.encode() + b"\0")
+    monkeypatch.setattr(srct_remat, "_try_heal_srct_bronze", lambda *_a, **_k: False)
+
+    report = srct_remat.run_remat(store, full=True)
+
+    assert report.mode == "degraded"
+    assert report.degraded
+    assert store.remat_state() == watermark
+    assert _tree_face(store) == before
+    store.close()
+
+
 def test_incremental_byte_equivalence_and_idempotent_rerun(
     tmp_path: Path,
 ) -> None:

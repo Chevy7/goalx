@@ -171,6 +171,19 @@ class Settings(BaseSettings):
     m3_fusion_enabled: bool = True
     glm_request_timeout: float = 90.0
 
+    # --- 常开单机双通道运维告警（W0-2 裁决 D-1；凭据仅从环境变量读取） ---
+    alert_macos_enabled: bool = True
+    alert_smtp_host: str = ""
+    alert_smtp_port: int = 465
+    alert_smtp_user: str = ""
+    alert_smtp_password: str = ""
+    alert_smtp_from: str = ""
+    alert_smtp_to: str = ""
+    alert_smtp_timeout_seconds: float = 5.0
+    alert_cooldown_seconds: int = 14400  # 同指纹 4h 冷却去重
+    alert_min_free_disk_gib: float = 25.0
+    alert_min_anchor_coverage: float = 0.25
+
     @property
     def is_production(self) -> bool:
         """Whether the process runs with production posture."""
