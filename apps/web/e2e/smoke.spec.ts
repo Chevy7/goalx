@@ -673,3 +673,283 @@ test("Rule U4: unified slip dock tax-cliff snap and mobile ShopExecutionSheet", 
 	await expect(page.getByTestId("walk-away-floor-value")).toContainText("3.71");
 	await expectNoSeriousAxeViolations(page);
 });
+
+const FOUR_QUADRANTS = [
+	{ name: "desktop-light", width: 1440, height: 900, theme: "light" },
+	{ name: "desktop-dark", width: 1440, height: 900, theme: "dark" },
+	{ name: "mobile-light", width: 390, height: 844, theme: "light" },
+	{ name: "mobile-dark", width: 390, height: 844, theme: "dark" },
+] as const;
+
+for (const q of FOUR_QUADRANTS) {
+	test(`Rule U5 / UX-4 (${q.name}): portfolio, lab, pool, and polymarket E2E & axe`, async ({ page }) => {
+		await page.setViewportSize({ width: q.width, height: q.height });
+		await page.addInitScript((theme) => {
+			localStorage.setItem("goalx-theme", theme);
+		}, q.theme);
+
+		await page.route("**/api/v1/paper-account", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					initial_bankroll: 1000,
+					bankroll_now: 12988.8,
+					total_profit_settled: 14990,
+					profit_after_tax: 11988.8,
+					tax_total: 3001.2,
+					floating_stake_fixed: 0,
+					floating_stake_pool: 0,
+					independent_exposures_n: 3,
+					sample_sufficient: false,
+					strategies: [
+						{
+							strategy: "auto-v1",
+							bets_n: 2,
+							settled_n: 2,
+							open_n: 0,
+							stake_settled: 200,
+							profit_settled: 0,
+							realized_roi: 0,
+							realized_roi_per_match: 0,
+							mean_decision_ev: 0.05,
+							ev_realization_gap: -0.05,
+							max_drawdown: 2,
+							curve: [
+								{ date: "2026-12-01", value: 1002 },
+								{ date: "2026-12-02", value: 1000 },
+							],
+						},
+						{
+							strategy: "manual",
+							bets_n: 1,
+							settled_n: 1,
+							open_n: 0,
+							stake_settled: 10,
+							profit_settled: 14990,
+							realized_roi: 1499,
+							realized_roi_per_match: 1499,
+							mean_decision_ev: null,
+							ev_realization_gap: null,
+							max_drawdown: 0,
+							curve: [{ date: "2026-12-01", value: 15990 }],
+						},
+					],
+					per_market: [{ market: "had", bets_n: 3, profit: 14990 }],
+				}),
+			}),
+		);
+		await page.route("**/api/v1/bankroll", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					balance: 50000,
+					deposited_total: 50000,
+					withdrawn_total: 0,
+					net_settled_profit: 0,
+					events: [],
+				}),
+			}),
+		);
+		await page.route("**/api/v1/validation/progress", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					yield_curve_mode: "paper",
+					yield_curve: [],
+					conditions: [
+						{ key: "clv", label: "CLV beat", current: "0%", target: "≥60%", achieved: false },
+						{ key: "forward_skill", label: "前瞻 skill", current: "0", target: "≥0", achieved: false },
+						{ key: "review", label: "复核零系统错", current: "0", target: "0", achieved: false },
+					],
+					paper: { bets: 3, unique_bets: 3, legs: 3, fixtures: 3, staked: 210, profit: 14990 },
+					live: { bets: 0, unique_bets: 0, legs: 0, fixtures: 0, staked: 0, profit: 0 },
+					unpurchased_open: 0,
+					latest_run: null,
+					clv: {
+						singles: {
+							paper: { n_bets: 3, beat_rate: 0.5, avg_clv: 0.01 },
+							live: { n_bets: 0, beat_rate: null, avg_clv: null },
+						},
+						parlay2: {
+							paper: { n_bets: 0, beat_rate: null, avg_clv: null },
+							live: { n_bets: 0, beat_rate: null, avg_clv: null },
+						},
+						independence_assumed: true,
+						close_basis_note: "pinnacle 主锚",
+						by_close_basis: {},
+						denominator: {
+							settled_bets: 3,
+							legs: 3,
+							no_close_bets: 0,
+							unsupported_bets: 0,
+							raw_bets: 3,
+							reconciled_bets: 3,
+							unique_bets: 3,
+							deduped_duplicates: 0,
+							fixtures: 3,
+						},
+						by_minutes_bucket_single: {},
+						regression: { n: 3, slope: 0, r_squared: 0, note: "singles only" },
+					},
+					forward: {
+						rule: "latest_forecast_before_kickoff_v1",
+						track: "ml",
+						coverage: { settled_fixtures: 3, no_forecast: 0, post_kickoff_only: 0, no_market_baseline: 0, scored: 3 },
+						groups: {},
+					},
+				}),
+			}),
+		);
+		await page.route("**/api/v1/costs/summary", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({ since: null, total_cny: 0, credits_used: 0, items: [] }),
+			}),
+		);
+		await page.route("**/api/v1/backtest/runs", (route) =>
+			route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+		);
+		await page.route("**/api/v1/accuracy/report", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					reading_rule: "n>=1800 且 |差|>2SE 才可定论",
+					months: [
+						{
+							coverage: {
+								month: "2026-12",
+								covered: 120,
+								total: 140,
+								not_fd_league: 10,
+								no_model: 5,
+								no_mapping: 5,
+								unknown: 0,
+							},
+							rows: [
+								{
+									month: "2026-12",
+									market: "had",
+									competition: null,
+									n: 120,
+									skipped: 0,
+									model_metric: 0.201,
+									model_logloss: 0.98,
+									jc_baseline: 0.21,
+									eu_baseline: 0.205,
+									diff_jc: -0.009,
+									diff_jc_se: 0.004,
+									diff_eu: -0.004,
+									diff_eu_se: 0.003,
+									verdict_ready: false,
+									cum_n_baseline: 120,
+									calibration: [
+										{ bin_index: 1, hit_rate: 0.3, mean_conf: 0.32, count: 40 },
+										{ bin_index: 2, hit_rate: 0.62, mean_conf: 0.6, count: 80 },
+									],
+								},
+							],
+						},
+					],
+				}),
+			}),
+		);
+		await page.route("**/api/v1/polymarket/shadow", (route) =>
+			route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+		);
+		await page.route("**/api/v1/pool/periods*", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify(
+					route.request().url().includes("/periods/")
+						? {
+								period_no: "26999",
+								pool_period_id: 1,
+								sales_deadline: "2026-12-26T12:00:00Z",
+								matches: [],
+								state: null,
+								shares_captured_at: null,
+								caliber: "彩池口径",
+								pool_regime: "dormant",
+								effective_return_ratio: null,
+								bonus_yuan: null,
+								share_snapshot_count: 0,
+								share_drift: {},
+							}
+						: [
+								{
+									period_no: "26999",
+									sales_deadline: "2026-12-26T12:00:00Z",
+									match_count: 14,
+									first_kickoff: "2026-12-26T14:00:00Z",
+									last_kickoff: "2026-12-27T02:00:00Z",
+									shares_captured_at: null,
+									state: null,
+									status: "on_sale",
+									pool_regime: "dormant",
+									effective_return_ratio: null,
+									bonus_yuan: null,
+								},
+							],
+				),
+			}),
+		);
+		await page.route("**/api/v1/pool-sync/status", (route) =>
+			route.fulfill({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({ last_run: null, period_count: 1 }),
+			}),
+		);
+
+		const checkNoOverflow = async (label: string) => {
+			if (q.width <= 390) {
+				const overflow = await page.evaluate(
+					() => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+				);
+				expect(overflow, `${q.name} ${label} horizontal overflow`).toBeLessThanOrEqual(2);
+			}
+		};
+
+		await page.goto("/portfolio?tab=attribution");
+		if (q.theme === "dark") {
+			await expect(page.locator("html")).toHaveClass(/dark/);
+		}
+		await expect(page.getByTestId("portfolio-ledger-switcher")).toBeVisible();
+		await expect(page.getByTestId("portfolio-attribution-charts")).toBeVisible();
+		await expect(page.getByTestId("portfolio-attribution-waterfall")).toBeVisible();
+		await checkNoOverflow("portfolio");
+		await expectNoSeriousAxeViolations(page);
+
+		// Switching to live ledger from attribution must navigate to live Bankroll tab
+		await page.getByTestId("ledger-switch-live").click();
+		await expect(page).toHaveURL(/tab=ledger/);
+
+		await page.goto("/lab?tab=lifecycle");
+		await expect(page.getByTestId("strategy-state-machine")).toBeVisible();
+		await expect(page.getByTestId("strategy-promote-btn")).toBeDisabled();
+		await expect(page.getByTestId("lab-polymarket-summary")).toBeVisible();
+		await checkNoOverflow("lab-lifecycle");
+		await expectNoSeriousAxeViolations(page);
+
+		await page.goto("/lab?tab=calibration");
+		await expect(page.getByTestId("lab-calibration-charts")).toBeVisible();
+		await checkNoOverflow("lab-calibration");
+		await expectNoSeriousAxeViolations(page);
+
+		await page.goto("/desk?view=pool");
+		await expect(page.getByTestId("pool-dormant-shield")).toBeVisible();
+		await checkNoOverflow("desk-pool");
+		await expectNoSeriousAxeViolations(page);
+
+		await page.goto("/desk?view=polymarket");
+		await expect(page.getByTestId("polymarket-shadow-caliber")).toBeVisible();
+		await checkNoOverflow("desk-polymarket");
+		await expectNoSeriousAxeViolations(page);
+	});
+}

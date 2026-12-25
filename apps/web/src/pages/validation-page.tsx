@@ -5,19 +5,22 @@ import {
 	type ClvReport,
 	type ForwardSkillReport,
 	fetchBacktestRuns,
+	fetchPaperAccount,
+	fetchPolymarketShadow,
 	fetchValidationProgress,
 	type ValidationProgress,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
+import { StrategyStateMachine } from "../components/data/strategy-state-machine";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { Badge } from "../components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import type { GlossaryId } from "../lib/glossary";
 import { resolveChartPalette } from "../lib/oklch";
-import { backtestRunsKey, validationProgressKey } from "../lib/query-keys";
+import { backtestRunsKey, paperAccountKey, polymarketShadowKey, validationProgressKey } from "../lib/query-keys";
 import { TABULAR_NUMS } from "../lib/ui";
 
 /**
@@ -478,9 +481,14 @@ function BacktestRunTable({ runs }: { runs: BacktestRun[] }) {
 export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const progress = useQuery({ queryKey: validationProgressKey, queryFn: () => fetchValidationProgress() });
 	const runs = useQuery({ queryKey: backtestRunsKey, queryFn: () => fetchBacktestRuns() });
+	const paperAccount = useQuery({ queryKey: paperAccountKey, queryFn: () => fetchPaperAccount() });
+	const polymarketShadow = useQuery({ queryKey: polymarketShadowKey, queryFn: () => fetchPolymarketShadow() });
 
 	const data = progress.data ?? null;
 	const verdict = data ? validationVerdict(data.conditions) : null;
+	const pmMarkets = polymarketShadow.data ?? [];
+	// Never fall back to unique_bets (multiple bets on one match inflate exposure count).
+	const exposuresN = paperAccount.data?.independent_exposures_n ?? 0;
 	const curve = data?.yield_curve ?? [];
 	const latestRun = data?.latest_run ?? runs.data?.[0] ?? null;
 	const metrics = latestRun?.overall_metrics ?? null;
@@ -537,6 +545,16 @@ export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}
 
 				{data && verdict ? (
 					<>
+						{/* Ticket 18 (Rule U5): 六级生命周期状态机（晋升仅限人工审签、回滚全自动） */}
+						<div className="mb-6">
+							<StrategyStateMachine
+								currentStage={data.yield_curve_mode === "live" ? "live-real" : "live-paper"}
+								independentExposuresN={exposuresN}
+								conditionsMet={verdict.achieved}
+								conditionsTotal={verdict.total}
+							/>
+						</div>
+
 						{/* 首屏：三条件卡（整赛季独立显示，不计入 x/3） */}
 						<section aria-labelledby="validation-conditions-heading" className="mb-8">
 							<h2 id="validation-conditions-heading" className="mb-3 text-sm font-medium">
@@ -739,6 +757,66 @@ export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}
 								</section>
 							</div>
 						</details>
+
+						<section aria-labelledby="lab-polymarket-heading" data-testid="lab-polymarket-summary" className="mt-6">
+							<h3 id="lab-polymarket-heading" className="mb-2 text-sm font-medium">
+								Polymarket 跨场域时滞与滑点实证总表（只读）
+							</h3>
+							{polymarketShadow.isError ? (
+								<p className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
+									Polymarket 影子数据加载失败，请稍后重试。
+								</p>
+							) : polymarketShadow.isPending ? (
+								<p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
+									正在加载 Polymarket 影子样本…
+								</p>
+							) : pmMarkets.length === 0 ? (
+								<p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
+									积累中：尚无已录制 Polymarket 影子样本（待后台零密钥只读录制器落盘）。
+								</p>
+							) : (
+								<Table>
+									<TableHeader>
+										<TableRow>
+											<TableHead>合约</TableHead>
+											<TableHead>语义</TableHead>
+											<TableHead>500 USDC VWAP</TableHead>
+											<TableHead>滑点</TableHead>
+											<TableHead>跟调时滞</TableHead>
+											<TableHead>扣费净边际</TableHead>
+										</TableRow>
+									</TableHeader>
+									<TableBody>
+										{pmMarkets.map((m) => {
+											const q500 = (m.vwap_ladder ?? []).find((q) => Math.abs(q.notional_usdc - 500) < 0.01);
+											const comparable = m.contract_semantics === "90m_3way" && m.comparable_to_90m_had;
+											return (
+												<TableRow key={m.market_id}>
+													<TableCell>{m.title}</TableCell>
+													<TableCell>{m.contract_semantics}</TableCell>
+													<TableCell className={TABULAR_NUMS}>
+														{q500?.vwap_price != null ? q500.vwap_price.toFixed(4) : "—"}
+													</TableCell>
+													<TableCell className={TABULAR_NUMS}>
+														{q500?.slippage_vs_top != null ? q500.slippage_vs_top.toFixed(4) : "—"}
+													</TableCell>
+													<TableCell className={TABULAR_NUMS}>
+														{m.lag_seconds != null ? `${m.lag_seconds.toFixed(1)}s` : "—"}
+													</TableCell>
+													<TableCell className={TABULAR_NUMS}>
+														{comparable
+															? q500?.net_edge != null
+																? `${(q500.net_edge * 100).toFixed(2)}pp`
+																: "—"
+															: "—（语义隔离）"}
+													</TableCell>
+												</TableRow>
+											);
+										})}
+									</TableBody>
+								</Table>
+							)}
+						</section>
 					</>
 				) : null}
 			</div>

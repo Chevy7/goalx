@@ -22,12 +22,12 @@
 	--primitive-indigo-600: oklch(0.49 0.15 275);
 
 	--primitive-red-400: oklch(0.704 0.191 22.216);
-	--primitive-red-600: oklch(0.577 0.245 27.325);
+	--primitive-red-600: oklch(0.535 0.235 27.325);
 	--primitive-green-400: oklch(0.792 0.155 152.935);
 	--primitive-green-600: oklch(0.627 0.194 149.214);
 	--primitive-green-700: oklch(0.527 0.154 150.069);
 	--primitive-amber-400: oklch(0.828 0.189 84.429);
-	--primitive-amber-700: oklch(0.555 0.163 48.998);
+	--primitive-amber-700: oklch(0.505 0.163 48.998);
 	--primitive-blue-400: oklch(0.707 0.165 254.624);
 	--primitive-blue-600: oklch(0.546 0.245 262.881);
 	--primitive-blue-700: oklch(0.488 0.217 264.376);

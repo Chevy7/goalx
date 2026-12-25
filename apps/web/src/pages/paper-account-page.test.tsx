@@ -1,9 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { paperAccountFixture } from "../mocks/handlers";
 import { router } from "../router";
+
+const chartMock = { setOption: vi.fn(), dispose: vi.fn(), resize: vi.fn() };
+vi.mock("echarts/core", () => ({
+	init: () => chartMock,
+	use: vi.fn(),
+}));
 
 /**
  * auto-paper 票 04：纸面账户页——两策略分列不混数、样本不足横幅
@@ -42,8 +48,20 @@ test("renders strategy split, insufficient-sample banner, floating and tax note"
 	expect(screen.getByText("¥9.00")).toBeInTheDocument();
 	// 税后注记（同期同游戏归集计税）
 	expect(screen.getByTestId("paper-account-tax-note")).toHaveTextContent("¥3001.20");
-	// 曲线要点按结算日
+	// 曲线要点按结算日 + 四步归因闭合误差 + 全策略合并后税后净值绝不假崩盘为负数
 	expect(screen.getByTestId("paper-account-curve-auto-v1")).toHaveTextContent("2026-11-09 ¥1002 → 2026-11-10 ¥1000");
+	expect(screen.getByTestId("portfolio-attribution-charts")).toBeVisible();
+	expect(screen.getByTestId("attribution-closure-badge")).toHaveTextContent("¥0.00");
+	expect(screen.getByTestId("attribution-caveat-note")).toHaveTextContent("滑点/CLV 暂未接入");
+	const curveCall = chartMock.setOption.mock.calls.find(
+		(args) =>
+			Array.isArray((args[0] as { series?: Array<{ name?: string }> })?.series) &&
+			(args[0] as { series: Array<{ name?: string }> }).series.some((s) => s.name === "税后净值"),
+	);
+	const afterTaxSeries = (curveCall?.[0] as { series: Array<{ name: string; data: number[] }> })?.series.find(
+		(s) => s.name === "税后净值",
+	);
+	expect(afterTaxSeries?.data.at(-1)).toBeGreaterThan(10000);
 });
 
 test("evGapText: 缺 EV 快照显 — 不冒充", async () => {

@@ -42,6 +42,53 @@ export function PortfolioPage() {
 			caliber="纸面模拟账本与真金实盘账本物理隔离；任何纸面建议、锁定、结算与更正操作均不得变动真金 Bankroll 余额。"
 			dockSlip={<UnifiedSlipDock />}
 		>
+			<div
+				className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2 text-xs"
+				data-testid="portfolio-ledger-switcher"
+			>
+				<fieldset className="flex items-center gap-1.5" aria-label="双账本物理隔离切换">
+					<button
+						type="button"
+						aria-pressed={viewMode === "paper"}
+						data-testid="ledger-switch-paper"
+						onClick={() =>
+							void navigate({
+								to: "/portfolio",
+								search: { ...search, mode: "paper", tab: tab === "ledger" ? "attribution" : tab },
+							})
+						}
+						className={
+							viewMode === "paper"
+								? "rounded border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground"
+								: "rounded border border-border bg-card px-2.5 py-1 text-muted-foreground hover:bg-muted"
+						}
+					>
+						纸面模拟盘
+					</button>
+					<button
+						type="button"
+						aria-pressed={viewMode === "live"}
+						data-testid="ledger-switch-live"
+						onClick={() =>
+							void navigate({
+								to: "/portfolio",
+								search: { ...search, mode: "live", tab: tab === "attribution" ? "ledger" : tab },
+							})
+						}
+						className={
+							viewMode === "live"
+								? "rounded border border-warning bg-warning/10 px-2.5 py-1 font-medium text-warning"
+								: "rounded border border-border bg-card px-2.5 py-1 text-muted-foreground hover:bg-muted"
+						}
+					>
+						真金实盘
+					</button>
+				</fieldset>
+				<span className="text-muted-foreground" data-testid="portfolio-isolation-badge">
+					{viewMode === "paper" ? "物理隔离 · 零真金 Bankroll 变动" : "真金实盘 · 受 Bankroll 与免税硬帽约束"}
+				</span>
+			</div>
+
 			<nav aria-label="票据与账本切面" data-testid="portfolio-tabs" className="mb-4 flex flex-wrap gap-1.5 text-sm">
 				{PORTFOLIO_TABS.map((item) => {
 					const active = tab === item.tab;

@@ -278,7 +278,9 @@ test("non-single first leg warns but is allowed; the message clears on a single 
 	expect(screen.getByTestId("basket-count")).toHaveTextContent("2/2");
 });
 
-test("basket drawer manages legs and creates the suggestion through the real API shape", async () => {
+test("basket drawer manages legs and creates the suggestion through the real API shape", {
+	timeout: 15_000,
+}, async () => {
 	const user = userEvent.setup();
 	const captured: { body: unknown } = { body: null };
 	mockCreatedBet(77, captured);

@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { type AccuracyReport, fetchAccuracyReport } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { LabCalibrationCharts } from "../components/charts/lab-calibration-charts";
+import type { CalibrationBinInput, ForestSliceInput } from "../components/charts/lab-charts-option";
 import { EmptyState } from "../components/empty-state";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
@@ -56,9 +58,38 @@ export function AccuracyPage({ embedded = false }: { embedded?: boolean } = {}) 
 }
 
 function ReportBody({ report }: { report: AccuracyReport }) {
+	// Scope reliability curve to a single explicit slice (latest overall `had`,
+	// else first row with calibration bins) to prevent cross-market zig-zag.
+	const allRows = report.months.flatMap((block) => block.rows);
+	const calRow =
+		allRows.find((r) => r.market === "had" && r.competition == null && r.calibration.length > 0) ??
+		allRows.find((r) => r.calibration.length > 0) ??
+		null;
+	const bins: CalibrationBinInput[] = calRow
+		? calRow.calibration.map((bin) => ({ mean_conf: bin.mean_conf, hit_rate: bin.hit_rate }))
+		: [];
+	const calibrationLabel = calRow ? `${calRow.month} ${calRow.competition ?? "总体"} ${calRow.market}` : undefined;
+	// Tag explicit benchmark ([欧] vs [JC]) and cap globally to 12 slices.
+	const slices: ForestSliceInput[] = allRows
+		.filter((row) => row.diff_eu !== null || row.diff_jc !== null)
+		.slice(0, 12)
+		.map((row) => {
+			const useEu = row.diff_eu !== null;
+			return {
+				label: `${row.month} ${row.competition ?? "总体"} ${row.market} [${useEu ? "欧" : "JC"}]`,
+				diff: useEu ? row.diff_eu : row.diff_jc,
+				se: useEu ? row.diff_eu_se : row.diff_jc_se,
+				verdict_ready: row.verdict_ready,
+				n: row.n,
+			};
+		});
+
 	return (
 		<div className="space-y-6" data-testid="accuracy">
 			<StatusToast testid="accuracy-reading-rule">{report.reading_rule}</StatusToast>
+			{report.months.length > 0 ? (
+				<LabCalibrationCharts bins={bins} slices={slices} {...(calibrationLabel ? { calibrationLabel } : {})} />
+			) : null}
 			{report.months.length === 0 ? (
 				<EmptyState
 					variant="no-data"
