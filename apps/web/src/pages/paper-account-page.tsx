@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchPaperAccount, type PaperAccount, type StrategyFace } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { PortfolioAttributionChart } from "../components/charts/portfolio-attribution-chart";
+import { computeFourStepAttribution, type EquityCurvePoint } from "../components/charts/portfolio-attribution-option";
 import { EmptyState } from "../components/empty-state";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
@@ -57,7 +59,57 @@ export function PaperAccountPage({ embedded = false }: { embedded?: boolean } = 
 	);
 }
 
+function buildAccountEquityCurve(face: PaperAccount): EquityCurvePoint[] {
+	const activeStrategies = face.strategies.filter((row) => row.curve.length > 0);
+	if (activeStrategies.length === 0) return [];
+	const allDates = [...new Set(activeStrategies.flatMap((row) => row.curve.map((pt) => pt.date)))].sort();
+	const lastByStrategy = new Map<string, number>();
+	for (const row of activeStrategies) {
+		lastByStrategy.set(row.strategy, face.initial_bankroll);
+	}
+	const points = allDates.map((date) => {
+		let totalProfit = 0;
+		for (const row of activeStrategies) {
+			const hit = row.curve.find((pt) => pt.date === date);
+			if (hit) {
+				lastByStrategy.set(row.strategy, hit.value);
+			}
+			totalProfit += (lastByStrategy.get(row.strategy) ?? face.initial_bankroll) - face.initial_bankroll;
+		}
+		const preTaxValue = face.initial_bankroll + totalProfit;
+		return { date, preTaxValue, afterTaxValue: preTaxValue };
+	});
+	// Backend provides cumulative account-level tax_total (not per-day breakdown);
+	// apply it at the latest account-wide point so curves never crash a single untaxed strategy.
+	const last = points[points.length - 1];
+	if (last) {
+		last.afterTaxValue = last.preTaxValue - face.tax_total;
+	}
+	return points;
+}
+
 function AccountBody({ face }: { face: PaperAccount }) {
+	const missingEvCount = face.strategies.filter((s) => s.settled_n > 0 && s.mean_decision_ev == null).length;
+	const theoreticalEv = face.strategies.reduce(
+		(acc, row) => acc + (row.mean_decision_ev == null ? 0 : row.mean_decision_ev * row.stake_settled),
+		0,
+	);
+	const attribution = computeFourStepAttribution({
+		theoreticalEv,
+		slippageDelta: 0,
+		clvAdjustment: 0,
+		taxDeducted: face.tax_total,
+		realizedAfterTaxPnl: face.profit_after_tax,
+	});
+	const curvePoints = buildAccountEquityCurve(face);
+	const attributionNote = [
+		"滑点/CLV 暂未接入（归入运气残差）",
+		missingEvCount > 0 ? `含 ${missingEvCount} 个缺 EV 快照策略` : "",
+		face.tax_total > 0 ? "税后净值按账户累计税额于末点扣减（无逐日税额拆分）" : "",
+	]
+		.filter(Boolean)
+		.join(" · ");
+
 	return (
 		<div className="space-y-6" data-testid="paper-account">
 			{face.sample_sufficient ? null : (
@@ -133,10 +185,15 @@ function AccountBody({ face }: { face: PaperAccount }) {
 				</Table>
 			</section>
 
-			<section aria-labelledby="paper-account-curve">
-				<h2 id="paper-account-curve" className="mb-2 text-sm font-medium">
-					累计曲线（按结算日）
+			<section aria-labelledby="paper-account-curve" className="space-y-3">
+				<h2 id="paper-account-curve" className="text-sm font-medium">
+					四步归因与累计净值曲线（按结算日）
 				</h2>
+				<PortfolioAttributionChart
+					attribution={attribution}
+					curvePoints={curvePoints}
+					attributionNote={attributionNote}
+				/>
 				{face.strategies.every((row) => row.curve.length === 0) ? (
 					<p className="text-sm text-muted-foreground" data-testid="paper-account-curve-empty">
 						尚无已结算注——账户停在初始 ¥{face.initial_bankroll.toFixed(0)}。
