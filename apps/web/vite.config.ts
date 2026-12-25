@@ -14,6 +14,25 @@ export default defineConfig(({ mode }) => {
 				"@": path.resolve(import.meta.dirname, "./src"),
 			},
 		},
+		build: {
+			manifest: true,
+			rolldownOptions: {
+				output: {
+					codeSplitting: {
+						groups: [
+							{ name: "echarts-zrender", test: /node_modules\/zrender\//, priority: 30 },
+							{
+								name: "echarts-core",
+								test: /node_modules\/echarts\/lib\/(?:core|util|model|view|data|coord|component|chart)\//,
+								priority: 20,
+							},
+							{ name: "echarts-misc", test: /node_modules\/echarts\//, priority: 10 },
+							{ name: "react-vendor", test: /node_modules\/(?:react|react-dom|scheduler)\//, priority: 25 },
+						],
+					},
+				},
+			},
+		},
 		server: {
 			proxy: {
 				"/api": {

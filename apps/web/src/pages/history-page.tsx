@@ -15,17 +15,9 @@ import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { StatusBadge } from "../components/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { resolveChartPalette } from "../lib/oklch";
 import { betsKey, betsSummaryKey, todayFixturesKey } from "../lib/query-keys";
-import {
-	beijingBusinessDate,
-	cssVar,
-	legText,
-	pnlClass,
-	shortTime,
-	signedCny,
-	stakeText,
-	TABULAR_NUMS,
-} from "../lib/ui";
+import { beijingBusinessDate, legText, pnlClass, shortTime, signedCny, stakeText, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 
 /**
@@ -181,9 +173,8 @@ function CumulativeChart({ points }: { points: Array<{ label: string; value: num
 	// 票 05 E17：option 引用稳定；W0-3 Bug 5：订阅主题切换实时重读 CSS token
 	const theme = useThemeSnapshot();
 	const option = useMemo(() => {
-		const fg = cssVar("--chart-1", theme === "dark" ? "#60a5fa" : "#2563eb");
-		const muted = cssVar("--muted-foreground", theme === "dark" ? "#9ca3af" : "#6b7280");
-		return cumulativePnlOption(points, fg, muted);
+		const palette = resolveChartPalette(theme);
+		return cumulativePnlOption(points, palette.primary, palette.muted);
 	}, [points, theme]);
 	const ref = useECharts(option);
 	return (

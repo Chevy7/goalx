@@ -9,10 +9,10 @@ env:
 
 tasks:
   bootstrap:
-    desc: Install everything (Python, Bun, browser, git hooks)
+    desc: Install everything (Python, pnpm/Node 24, browser, git hooks)
     cmds:
       - task: python-install
-      - task: bun-install
+      - task: pnpm-install
       - task: browser-install
       - task: pre-commit-install
 
@@ -23,10 +23,10 @@ tasks:
     cmds:
       - uv sync --locked {{.CLI_ARGS}}
 
-  bun-install:
-    desc: Install the locked Bun workspace
+  pnpm-install:
+    desc: Install the locked pnpm workspace (Node 24 + pnpm 10)
     cmds:
-      - bun install --frozen-lockfile --registry=https://registry.npmjs.org {{.CLI_ARGS}}
+      - pnpm install --frozen-lockfile {{.CLI_ARGS}}
 
   arch-check:
     desc: Native Rust tach architecture boundary check (ADR-0008)
@@ -97,12 +97,12 @@ tasks:
   contract-lint:
     desc: Redocly strict contract lint
     cmds:
-      - bun run contract:lint {{.CLI_ARGS}}
+      - pnpm run contract:lint {{.CLI_ARGS}}
 
   contract-codegen:
     desc: Regenerate web API types from the contract
     cmds:
-      - bun run contract:codegen {{.CLI_ARGS}}
+      - pnpm run contract:codegen {{.CLI_ARGS}}
 
   contract-conformance:
     desc: Assert the served OpenAPI document equals the contract
@@ -141,55 +141,61 @@ tasks:
   web-lint:
     desc: Biome lint + format check
     cmds:
-      - bun run lint {{.CLI_ARGS}}
+      - pnpm run lint {{.CLI_ARGS}}
     dir: apps/web
 
   web-type:
-    desc: TypeScript project build (type check)
+    desc: TypeScript 7.0 (tsgo) project build (type check)
     cmds:
-      - bun run type {{.CLI_ARGS}}
+      - pnpm run type {{.CLI_ARGS}}
+    dir: apps/web
+
+  web-arch:
+    desc: FSD dependency-cruiser, frontend gates, and route manifest audit
+    cmds:
+      - pnpm run arch:check {{.CLI_ARGS}}
     dir: apps/web
 
   web-test:
     desc: Web unit tests
     cmds:
-      - bun run test:unit {{.CLI_ARGS}}
+      - pnpm run test:unit {{.CLI_ARGS}}
     dir: apps/web
 
   web-coverage:
     desc: Web unit tests with coverage thresholds
     cmds:
-      - bun run test:coverage {{.CLI_ARGS}}
+      - pnpm run test:coverage {{.CLI_ARGS}}
     dir: apps/web
 
   web-build:
-    desc: Production web build
+    desc: Production web build + <=300 KiB gzip asset budget
     cmds:
-      - bun run build {{.CLI_ARGS}}
+      - pnpm run build {{.CLI_ARGS}}
     dir: apps/web
 
   web-e2e:
     desc: Playwright e2e + a11y smoke
     cmds:
-      - bun run e2e {{.CLI_ARGS}}
+      - pnpm run e2e {{.CLI_ARGS}}
     dir: apps/web
 
   web-e2e-loop:
     desc: 纸面用户闭环 e2e(隔离真实 API/DB, 票 36 验收)
     cmds:
-      - bun run e2e:loop {{.CLI_ARGS}}
+      - pnpm run e2e:loop {{.CLI_ARGS}}
     dir: apps/web
 
   web-e2e-corpus:
     desc: corpus 主链 e2e(四场制式语料夹具, boundary-hardening 票 06)
     cmds:
-      - bun run e2e:corpus {{.CLI_ARGS}}
+      - pnpm run e2e:corpus {{.CLI_ARGS}}
     dir: apps/web
 
   web-guide-shots:
     desc: 使用手册截图重拍(serve 栈真实数据页→docs/user-guide/, v1rel 票 11)
     cmds:
-      - bun run e2e:guide {{.CLI_ARGS}}
+      - pnpm run e2e:guide {{.CLI_ARGS}}
     dir: apps/web
 
   check-web:
@@ -197,6 +203,7 @@ tasks:
     cmds:
       - task: web-lint
       - task: web-type
+      - task: web-arch
       - task: web-coverage
 
   check:
@@ -213,7 +220,7 @@ tasks:
   browser-install:
     desc: Install the Playwright chromium browser
     cmds:
-      - bun x playwright install chromium {{.CLI_ARGS}}
+      - pnpm exec playwright install chromium {{.CLI_ARGS}}
     dir: apps/web
 
   serve-schedules:
@@ -283,7 +290,7 @@ tasks:
   dev:
     desc: Run the web dev server (proxies /api to 127.0.0.1:8000)
     cmds:
-      - bun run dev {{.CLI_ARGS}}
+      - pnpm run dev {{.CLI_ARGS}}
     dir: apps/web
 
   clean:

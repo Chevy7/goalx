@@ -3,7 +3,6 @@ import { fetchBankroll, fetchTodayFixtures } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
-import { BasketBar, BasketDrawer, SlipFormChooser, useHadBasket } from "../components/had-basket";
 import {
 	EligibleCard,
 	evClass,
@@ -13,8 +12,16 @@ import {
 	todayProbabilitySnapshot,
 } from "../components/had-quote-ui";
 import { MarketTabs } from "../components/market-tabs";
-import { bankrollForAdvice, parlayAdviceInput, StakeAdviceNote } from "../components/stake-advice";
 import { StatusToast } from "../components/status-toast";
+import {
+	BasketBar,
+	BasketDrawer,
+	bankrollForAdvice,
+	parlayAdviceInput,
+	SlipFormChooser,
+	StakeAdviceNote,
+	useHadBasket,
+} from "../features/betting";
 import {
 	buildHadCombo,
 	HAD_COMBO_CONFIG,

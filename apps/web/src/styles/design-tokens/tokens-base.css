@@ -1,0 +1,33 @@
+/* Primitive OKLCH color ramps, typography, and radius foundations (D-7.2). */
+:root {
+	--primitive-neutral-0: oklch(1 0 0);
+	--primitive-neutral-50: oklch(0.985 0 0);
+	--primitive-neutral-100: oklch(0.97 0 0);
+	--primitive-neutral-200: oklch(0.922 0 0);
+	--primitive-neutral-400: oklch(0.708 0 0);
+	--primitive-neutral-500: oklch(0.556 0 0);
+	--primitive-neutral-700: oklch(0.269 0 0);
+	--primitive-neutral-800: oklch(0.205 0 0);
+	--primitive-neutral-900: oklch(0.145 0 0);
+
+	--primitive-red-400: oklch(0.704 0.191 22.216);
+	--primitive-red-600: oklch(0.577 0.245 27.325);
+	--primitive-green-400: oklch(0.792 0.155 152.935);
+	--primitive-green-600: oklch(0.627 0.194 149.214);
+	--primitive-green-700: oklch(0.527 0.154 150.069);
+	--primitive-amber-400: oklch(0.828 0.189 84.429);
+	--primitive-amber-700: oklch(0.555 0.163 48.998);
+	--primitive-blue-400: oklch(0.707 0.165 254.624);
+	--primitive-blue-600: oklch(0.546 0.245 262.881);
+	--primitive-blue-700: oklch(0.488 0.217 264.376);
+	--primitive-orange-400: oklch(0.75 0.183 55.934);
+	--primitive-orange-600: oklch(0.646 0.222 41.116);
+	--primitive-teal-400: oklch(0.777 0.152 181.912);
+	--primitive-teal-600: oklch(0.6 0.118 184.704);
+	--primitive-violet-400: oklch(0.702 0.183 293.541);
+	--primitive-violet-600: oklch(0.541 0.281 293.009);
+	--primitive-white-alpha-10: oklch(1 0 0 / 10%);
+	--primitive-white-alpha-15: oklch(1 0 0 / 15%);
+
+	--radius: 0.5rem;
+}

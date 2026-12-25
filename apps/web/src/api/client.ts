@@ -1,12 +1,10 @@
 import createClient from "openapi-fetch";
 import type { paths } from "./generated/schema";
 
-// Same-origin by default: in dev the Vite server proxies /api to the backend.
-// jsdom tests get an absolute base automatically (Node fetch rejects relative
-// URLs); VITE_API_BASE_URL overrides for split deployments.
-const configuredBase = import.meta.env["VITE_API_BASE_URL"];
-export const apiBaseUrl =
-	configuredBase || (typeof globalThis.location === "undefined" ? "" : globalThis.location.origin);
+// Same-origin by default (D-7.2: zero build-time API base URL baking):
+// in dev Vite proxies /api to the backend; jsdom tests get an absolute base
+// automatically because Node fetch rejects relative URLs.
+export const apiBaseUrl = typeof globalThis.location === "undefined" ? "" : globalThis.location.origin;
 
 export const client = createClient<paths>({
 	baseUrl: apiBaseUrl,

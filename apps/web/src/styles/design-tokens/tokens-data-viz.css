@@ -1,0 +1,20 @@
+/* Data-visualization series tokens (avoid red/green money-layer conflict). */
+:root {
+	--chart-1: var(--primitive-blue-600);
+	--chart-2: var(--primitive-orange-600);
+	--chart-3: var(--primitive-teal-600);
+	--chart-4: var(--primitive-violet-600);
+	--chart-5: var(--primitive-amber-700);
+	--chart-grid: var(--primitive-neutral-200);
+	--chart-axis: var(--primitive-neutral-500);
+}
+
+.dark {
+	--chart-1: var(--primitive-blue-400);
+	--chart-2: var(--primitive-orange-400);
+	--chart-3: var(--primitive-teal-400);
+	--chart-4: var(--primitive-violet-400);
+	--chart-5: var(--primitive-amber-400);
+	--chart-grid: var(--primitive-slate-alpha-10);
+	--chart-axis: var(--primitive-neutral-400);
+}

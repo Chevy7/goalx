@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { type EvidenceMatch, fetchPoolEvidenceSummary } from "../api/goalx";
-import { poolEvidenceSummaryKey } from "../lib/query-keys";
-import { pct, shortTime, TABULAR_NUMS } from "../lib/ui";
-import { EmptyState } from "./empty-state";
-import { IntelLine } from "./intel-line";
+import { type EvidenceMatch, fetchPoolEvidenceSummary } from "../../api/goalx";
+import { EmptyState } from "../../components/empty-state";
+import { IntelLine } from "../../components/intel-line";
+import { poolEvidenceSummaryKey } from "../../lib/query-keys";
+import { pct, shortTime, TABULAR_NUMS } from "../../lib/ui";
 
 /**
  * 票 14 V1 证据卡：彩池页"AI 证据总结"存量渲染。

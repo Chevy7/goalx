@@ -5,7 +5,6 @@ import { fetchBankroll, fetchTodayFixtures, type TodayFixture } from "../api/goa
 import { AppShell } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
-import { BasketBar, BasketDrawer, useHadBasket } from "../components/had-basket";
 import {
 	EligibilityBadge,
 	EligibleCard,
@@ -21,9 +20,9 @@ import {
 	PRICE_BAND_DISCLAIMER,
 	SELECTIONS,
 } from "../components/had-quote-ui";
-import { bankrollForAdvice } from "../components/stake-advice";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { BasketBar, BasketDrawer, bankrollForAdvice, useHadBasket } from "../features/betting";
 import { bankrollKey, todayFixturesKey } from "../lib/query-keys";
 import { addDays, beijingBusinessDate, dayLabel, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";

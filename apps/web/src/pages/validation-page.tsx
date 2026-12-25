@@ -16,8 +16,9 @@ import { GlossaryTerm } from "../components/glossary-term";
 import { Badge } from "../components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import type { GlossaryId } from "../lib/glossary";
+import { resolveChartPalette } from "../lib/oklch";
 import { backtestRunsKey, validationProgressKey } from "../lib/query-keys";
-import { cssVar, TABULAR_NUMS } from "../lib/ui";
+import { TABULAR_NUMS } from "../lib/ui";
 
 /**
  * 票 19：验证页重设计落地（票 09 定稿 = 唯一事实源）。
@@ -160,10 +161,8 @@ function YieldChart({ points }: { points: YieldPoint[] }) {
 	// 票 05 E17：option 引用稳定；W0-3 Bug 5：订阅主题切换实时重读 CSS token
 	const theme = useThemeSnapshot();
 	const option = useMemo(() => {
-		const fg = cssVar("--chart-1", theme === "dark" ? "#60a5fa" : "#2563eb");
-		const accent = cssVar("--chart-2", theme === "dark" ? "#fb923c" : "#ea580c");
-		const muted = cssVar("--muted-foreground", theme === "dark" ? "#9ca3af" : "#6b7280");
-		return yieldCurveOption(points, fg, accent, muted);
+		const palette = resolveChartPalette(theme);
+		return yieldCurveOption(points, palette.primary, palette.secondary, palette.muted);
 	}, [points, theme]);
 	const ref = useECharts(option);
 	return (

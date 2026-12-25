@@ -1,5 +1,6 @@
 import type { HadQuoteStatus, TodayFixture } from "../api/goalx";
 import { newRequestId } from "../lib/basket-store";
+import type { Leg, ProbabilitySnapshot, ProbabilitySource } from "../lib/basket-types";
 import { localTime, SELECTION_LABELS, SELECTIONS, type Selection, TABULAR_NUMS } from "../lib/ui";
 import { GlossaryTerm } from "./glossary-term";
 import { Badge } from "./ui/badge";
@@ -75,16 +76,7 @@ export type PickableFixture = {
 	had_quote?: HadQuoteStatus | null;
 };
 
-/** 入篮时概率快照（报告审计票 06 人裁决）：fixture 身份在腿上，值+来源+
- * 时点随腿落篮——切页/刷新/离线 EV 不随当前页面漂移；仅用于篮内预览
- * 展示，锁票仍以服务器重验为准。 */
-export type ProbabilitySource = "today-list:eu_prob" | "research:consensus";
-
-export type ProbabilitySnapshot = {
-	value: number;
-	source: ProbabilitySource;
-	at: string | null;
-};
+export type { Leg, ProbabilitySnapshot, ProbabilitySource };
 
 /** 欧赔共识观测钟（票 06 快照时点）：as_of − eu_age_seconds——两者同出
  * 一次服务器判定载荷，同钟域零换算（correctness：用点击时刻做减法基
@@ -99,21 +91,6 @@ export function euObservedAt(hadQuote: HadQuoteStatus | null | undefined): strin
 	const base = new Date(asOf).getTime();
 	return Number.isNaN(base) ? null : new Date(base - age * 1000).toISOString();
 }
-
-export type Leg = {
-	fixture_id: number;
-	match_code: string;
-	home_team: string;
-	away_team: string;
-	kickoff_utc: string;
-	selection: Selection;
-	odds: number;
-	single_eligible: boolean | null;
-	/** 腿稳定幂等键（票 06）：pick 时生成，重试同键不落双行；开球时间随腿持久化（篮内截止展示）。 */
-	request_id: string;
-	/** 入篮时概率快照（票 06）：缺省/undefined=EV 依据缺失（旧篮恢复腿/无共识面）。 */
-	probability?: ProbabilitySnapshot | null;
-};
 
 export function oddsText(value: number | null | undefined): string {
 	return value === null || value === undefined ? "—" : value.toFixed(2);

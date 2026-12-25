@@ -1,0 +1,24 @@
+/* Domain money-layer & workstation tokens (CN convention: red-up / green-down). */
+:root {
+	--profit: var(--primitive-red-600);
+	--loss: var(--primitive-green-700);
+	--ev-positive: var(--profit);
+	--ev-negative: var(--loss);
+	--tax-cliff-warn: var(--primitive-amber-700);
+	--tax-cliff-danger: var(--primitive-red-600);
+	--sale-open: var(--primitive-blue-700);
+	--sale-closing: var(--primitive-amber-700);
+	--sale-stopped: var(--primitive-neutral-500);
+}
+
+.dark {
+	--profit: var(--primitive-red-400);
+	--loss: var(--primitive-green-400);
+	--ev-positive: var(--profit);
+	--ev-negative: var(--loss);
+	--tax-cliff-warn: var(--primitive-amber-400);
+	--tax-cliff-danger: var(--primitive-red-400);
+	--sale-open: var(--primitive-blue-400);
+	--sale-closing: var(--primitive-amber-400);
+	--sale-stopped: var(--primitive-neutral-400);
+}

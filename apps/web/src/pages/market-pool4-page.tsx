@@ -13,7 +13,7 @@ import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { MarketTabs } from "../components/market-tabs";
 import { PoolPreviewStatus, poolPreviewBlockLabel, poolPreviewGate } from "../components/pool-preview-status";
-import { bankrollForAdvice, StakeAdviceNote } from "../components/stake-advice";
+import { bankrollForAdvice, StakeAdviceNote } from "../features/betting";
 import { poolTicketAdvice } from "../lib/pool-ticket-ev";
 import {
 	bankrollKey,

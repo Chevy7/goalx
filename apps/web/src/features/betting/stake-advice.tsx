@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { fetchStakeAdvice, type StakeAdviceInput } from "../api/goalx";
-import { stakeAdviceKey } from "../lib/query-keys";
-import { TABULAR_NUMS } from "../lib/ui";
-import { GlossaryTerm } from "./glossary-term";
+import { fetchStakeAdvice, type StakeAdviceInput } from "../../api/goalx";
+import { GlossaryTerm } from "../../components/glossary-term";
+import { stakeAdviceKey } from "../../lib/query-keys";
+import { TABULAR_NUMS } from "../../lib/ui";
 
 /**
  * 建议仓位展示（票 wb-06，只读不改单）：选注篮与组合头部共用一块。

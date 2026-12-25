@@ -7,7 +7,6 @@
   "enabledManagers": [
     "github-actions",
     "npm",
-    "bun",
     "pep621",
     "nodenv",
     "pyenv",
@@ -38,8 +37,7 @@
     {
       "description": "Group Web patch and minor updates",
       "matchManagers": [
-        "npm",
-        "bun"
+        "npm"
       ],
       "matchUpdateTypes": [
         "minor",

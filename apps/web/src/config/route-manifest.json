@@ -1,0 +1,133 @@
+{
+	"routes": [
+		{ "id": "/", "label": "总览", "kind": "page", "samplePath": "/", "e2ePath": "/", "searchParams": [] },
+		{
+			"id": "/fixtures",
+			"label": "场次",
+			"kind": "page",
+			"samplePath": "/fixtures",
+			"e2ePath": "/fixtures",
+			"searchParams": ["date", "league", "days", "q"]
+		},
+		{
+			"id": "/fixtures/$id",
+			"label": "单场研究",
+			"kind": "page",
+			"samplePath": "/fixtures/1",
+			"e2ePath": "/fixtures/1",
+			"searchParams": ["tab"]
+		},
+		{ "id": "/today", "label": "今日（重定向）", "kind": "redirect", "redirectTo": "/fixtures", "searchParams": [] },
+		{
+			"id": "/markets",
+			"label": "玩法（重定向）",
+			"kind": "redirect",
+			"redirectTo": "/markets/had",
+			"searchParams": []
+		},
+		{
+			"id": "/markets/had",
+			"label": "胜平负",
+			"kind": "page",
+			"samplePath": "/markets/had",
+			"e2ePath": "/markets/had",
+			"searchParams": ["date", "league", "mode"]
+		},
+		{
+			"id": "/markets/goals",
+			"label": "进球玩法",
+			"kind": "page",
+			"samplePath": "/markets/goals",
+			"e2ePath": "/markets/goals",
+			"searchParams": ["market", "date"]
+		},
+		{
+			"id": "/markets/pool",
+			"label": "14场/任9",
+			"kind": "page",
+			"samplePath": "/markets/pool",
+			"e2ePath": "/markets/pool",
+			"searchParams": ["period", "market"]
+		},
+		{
+			"id": "/markets/pool4",
+			"label": "四场进球",
+			"kind": "page",
+			"samplePath": "/markets/pool4",
+			"e2ePath": "/markets/pool4",
+			"searchParams": ["period"]
+		},
+		{
+			"id": "/history",
+			"label": "历史复盘",
+			"kind": "page",
+			"samplePath": "/history",
+			"e2ePath": "/history",
+			"searchParams": ["mode", "range", "competition"]
+		},
+		{
+			"id": "/glossary",
+			"label": "术语表",
+			"kind": "page",
+			"samplePath": "/glossary",
+			"e2ePath": "/glossary",
+			"searchParams": ["q"]
+		},
+		{
+			"id": "/review",
+			"label": "复核队列",
+			"kind": "page",
+			"samplePath": "/review",
+			"e2ePath": "/review",
+			"searchParams": ["tab"]
+		},
+		{
+			"id": "/bets",
+			"label": "注单账本",
+			"kind": "page",
+			"samplePath": "/bets",
+			"e2ePath": "/bets",
+			"searchParams": ["mode", "status"]
+		},
+		{
+			"id": "/bankroll",
+			"label": "资金池",
+			"kind": "page",
+			"samplePath": "/bankroll",
+			"e2ePath": "/bankroll",
+			"searchParams": []
+		},
+		{
+			"id": "/paper-account",
+			"label": "纸面账户",
+			"kind": "page",
+			"samplePath": "/paper-account",
+			"e2ePath": "/paper-account",
+			"searchParams": []
+		},
+		{
+			"id": "/accuracy",
+			"label": "前瞻准确率",
+			"kind": "page",
+			"samplePath": "/accuracy",
+			"e2ePath": "/accuracy",
+			"searchParams": []
+		},
+		{
+			"id": "/validation",
+			"label": "验证门",
+			"kind": "page",
+			"samplePath": "/validation",
+			"e2ePath": "/validation",
+			"searchParams": ["runId", "tab"]
+		},
+		{
+			"id": "/settings",
+			"label": "设置",
+			"kind": "page",
+			"samplePath": "/settings",
+			"e2ePath": "/settings",
+			"searchParams": []
+		}
+	]
+}

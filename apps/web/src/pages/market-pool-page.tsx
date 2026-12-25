@@ -11,13 +11,13 @@ import {
 } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
-import { EvidenceCardSection } from "../components/evidence-card";
 import { GlossaryTerm } from "../components/glossary-term";
 import { MarketTabs } from "../components/market-tabs";
-import { PoolGenerator, PoolTargetPlanner } from "../components/pool-generators";
 import { PoolPreviewStatus, poolPreviewBlockLabel, poolPreviewGate } from "../components/pool-preview-status";
 import { bestSelection, type PoolPickEntry, PoolSlotList, selectionOf } from "../components/pool-slots";
-import { bankrollForAdvice, StakeAdviceNote } from "../components/stake-advice";
+import { bankrollForAdvice, StakeAdviceNote } from "../features/betting";
+import { EvidenceCardSection } from "../features/evidence";
+import { PoolGenerator, PoolTargetPlanner } from "../features/pool";
 import { poolTicketAdvice } from "../lib/pool-ticket-ev";
 import {
 	bankrollKey,

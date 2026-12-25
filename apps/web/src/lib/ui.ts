@@ -72,7 +72,7 @@ export function dayLabel(isoDate: string, now: number): string {
 	return isoDate.slice(5).replace("-", "月");
 }
 
-/** 路由词典型（IA 命名）：总览/场次/玩法(胜平负·进球·14场任9)/投注/历史/验证/资金/纸面账户/准确率/词典/复核/设置。 */
+/** 路由词典型（IA 命名）：总览/场次/玩法(胜平负·进球·14场任9·4场进球)/投注/历史/验证/资金/纸面账户/准确率/词典/复核/设置。 */
 export type AppRoute =
 	| "/"
 	| "/fixtures"
@@ -80,6 +80,7 @@ export type AppRoute =
 	| "/markets/had"
 	| "/markets/goals"
 	| "/markets/pool"
+	| "/markets/pool4"
 	| "/bets"
 	| "/history"
 	| "/validation"
@@ -239,12 +240,6 @@ export function dayNoteOf(businessDate: string | null | undefined, now: number):
 /** 概率小数 → 百分比（digits 位小数）；空值 → "—"。 */
 export function pct(value: number | null | undefined, digits = 0): string {
 	return value === null || value === undefined ? "—" : `${(value * 100).toFixed(digits)}%`;
-}
-
-/** canvas 取不到 CSS 变量，option 构建时解析语义 token（解析失败退回近似色）。 */
-export function cssVar(name: string, fallback: string): string {
-	const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-	return raw === "" ? fallback : raw;
 }
 
 /** 注的腿描述：#场次 玩法@锁定价（实际价差异时 锁定价→实际价），多腿 × 连接。 */

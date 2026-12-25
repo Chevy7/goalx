@@ -3,11 +3,11 @@ import { act, renderHook } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { TodayFixture } from "../api/goalx";
-import { basketStore } from "../lib/basket-store";
-import { server } from "../mocks/server";
+import type { TodayFixture } from "../../api/goalx";
+import type { PickableFixture } from "../../components/had-quote-ui";
+import { basketStore } from "../../lib/basket-store";
+import { server } from "../../mocks/server";
 import { useHadBasket } from "./had-basket";
-import type { PickableFixture } from "./had-quote-ui";
 
 /**
  * 报告审计票 06：入篮时概率快照——EV 只读快照，不随当前研究页漂移；
