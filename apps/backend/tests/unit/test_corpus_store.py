@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
 import json
 import os
@@ -64,6 +65,300 @@ def test_append_bronze_concurrent_no_tear(tmp_path: Path) -> None:
     assert len(lines) == 600  # 2 写者 × 30 批 × 10 行，零撕裂零丢失
     sids = {json.loads(line)["sid"] for line in lines}
     assert len(sids) == 600
+
+
+def test_append_bronze_disk_full_discards_torn_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = CorpusStore(tmp_path)
+    store.append_bronze("p", "d", [{"sid": "before"}])
+    write_header = gzip.GzipFile._write_gzip_header
+
+    def fail_after_header(stream: gzip.GzipFile, compresslevel: int) -> None:
+        write_header(stream, compresslevel)
+        raise OSError(errno.ENOSPC, "disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gzip.GzipFile, "_write_gzip_header", fail_after_header)
+        with pytest.raises(OSError, match="disk full"):
+            store.append_bronze("p", "d", [{"sid": "failed"}])
+    store.append_bronze("p", "d", [{"sid": "after"}])
+
+    assert store.read_bronze("p", "d") == [{"sid": "before"}, {"sid": "after"}]
+
+
+def test_append_bronze_fsync_failure_rolls_back_with_ftruncate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = CorpusStore(tmp_path)
+    store.append_bronze("p", "d", [{"sid": "before"}])
+    real_fsync = os.fsync
+    calls = 0
+
+    def fail_first_fsync(fd: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError(errno.ENOSPC, "simulated write fail")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_first_fsync)
+    with pytest.raises(OSError, match="simulated write fail"):
+        store.append_bronze("p", "d", [{"sid": "failed"}])
+    assert store.read_bronze("p", "d") == [{"sid": "before"}]
+
+
+def test_heal_corrupt_bronze_preserves_timestamps_and_raw_mtime_fallback(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    from datetime import UTC, datetime
+
+    store = CorpusStore(tmp_path)
+    body_intact = b'{"ok": 1}'
+    body_ledger = b'{"ok": 2}'
+    body_orphan = b'{"ok": 3}'
+    sha_intact = hashlib.sha256(body_intact).hexdigest()
+    store.ingest_raw("p", "d", "100", body_intact, ext=".json")
+    store.ingest_raw("p", "d", "200", body_ledger, ext=".json")
+    # 100 的台账时刻与完好前缀行对齐（避免误触发"更新抓件"重放）
+    intact_ts = "2026-11-25T00:00:00+00:00"
+    store._checkpoint().execute(
+        "UPDATE raw_artifacts SET fetched_at=?"
+        " WHERE provider='p' AND dataset='d' AND key='100'",
+        (intact_ts,),
+    )
+    store._checkpoint().commit()
+    # 覆写 200 的历史抓取时刻，验证重放严格继承台账原时刻而非当前钟
+    orig_ts = "2026-11-28T16:30:28+00:00"
+    store._checkpoint().execute(
+        "UPDATE raw_artifacts SET fetched_at=?"
+        " WHERE provider='p' AND dataset='d' AND key='200'",
+        (orig_ts,),
+    )
+    store._checkpoint().commit()
+    # 300 只有盘上 raw 文件、无台账行 → 取 mtime 并标注 raw_mtime
+    orphan_path = store.raw_path("p", "d", "300", ext=".json")
+    orphan_path.parent.mkdir(parents=True, exist_ok=True)
+    orphan_path.write_bytes(gzip.compress(body_orphan))
+    orphan_dt = datetime(2026, 11, 20, 8, 15, 0, tzinfo=UTC)
+    os.utime(orphan_path, (orphan_dt.timestamp(), orphan_dt.timestamp()))
+
+    # 写入一个完好行，再在尾部注入损坏 gzip 字节
+    store.append_bronze(
+        "p",
+        "d",
+        [
+            {
+                "provider": "p",
+                "dataset": "d",
+                "sid": "100",
+                "fetched_at": "2026-11-25T00:00:00+00:00",
+                "parser_version": "v1",
+                "raw_sha": sha_intact,
+                "payload": {"ok": 1},
+            }
+        ],
+    )
+    bronze_file = store.bronze_path("p", "d")
+    with bronze_file.open("ab") as fh:
+        fh.write(b"\x1f\x8b\x08\x00corrupt-trailing-member")
+    orig_corrupt_bytes = bronze_file.read_bytes()
+
+    def replay(
+        key: str, body: bytes, fetched_at: str, provenance: str
+    ) -> dict[str, object]:
+        row: dict[str, object] = {
+            "provider": "p",
+            "dataset": "d",
+            "sid": key,
+            "fetched_at": fetched_at,
+            "parser_version": "v1",
+            "raw_sha": hashlib.sha256(body).hexdigest(),
+            "payload": json.loads(body),
+        }
+        if provenance != "raw_artifacts":
+            row["timestamp_provenance"] = provenance
+        return row
+
+    report = store.heal_corrupt_bronze("p", "d", raw_ext=".json", replay_fn=replay)
+    assert report.healed is True
+    assert report.intact_rows == 1
+    assert report.replayed_rows == 2
+    assert report.raw_mtime_fallbacks == 1
+    assert report.quarantine_path is not None
+    assert Path(report.quarantine_path).read_bytes() == orig_corrupt_bytes
+
+    rows = {str(r["sid"]): r for r in store.read_bronze("p", "d")}
+    assert set(rows) == {"100", "200", "300"}
+    assert rows["200"]["fetched_at"] == orig_ts
+    assert "timestamp_provenance" not in rows["200"]
+    assert rows["300"]["fetched_at"] == orphan_dt.isoformat(timespec="seconds")
+    assert rows["300"]["timestamp_provenance"] == "raw_mtime"
+    records = store.quarantine_records(layer="bronze")
+    assert len(records) == 1
+    assert records[0]["replayed_rows"] == 2
+    store.close()
+
+
+def test_heal_corrupt_bronze_replays_beats_in_chronological_order_for_latest_wins(
+    tmp_path: Path,
+) -> None:
+    """回归：重放按 (fetched_at, rowid, 裸键后置) 排序，确保裸终版盖住 @open/@close。"""
+    import hashlib
+
+    from goalx_backend.data import silver
+
+    store = CorpusStore(tmp_path)
+    t0 = "2026-11-30T01:00:00+00:00"
+    t1 = "2026-12-01T01:00:00+00:00"
+    t2 = "2026-12-02T01:00:00+00:00"
+    bodies = {
+        "90001@open": (b'{"beat": "open"}', t0),
+        "90001@close": (b'{"beat": "close"}', t1),
+        "90001": (b'{"beat": "final"}', t2),
+    }
+    for key, (body, ts) in bodies.items():
+        store.ingest_raw("p", "d", key, body, ext=".js")
+        store._checkpoint().execute(
+            "UPDATE raw_artifacts SET fetched_at=?"
+            " WHERE provider='p' AND dataset='d' AND key=?",
+            (ts, key),
+        )
+        store._checkpoint().commit()
+
+    # Bronze 前缀仅保留 @open，随后注入损坏成员
+    open_body, open_ts = bodies["90001@open"]
+    store.append_bronze(
+        "p",
+        "d",
+        [
+            {
+                "provider": "p",
+                "dataset": "d",
+                "sid": "90001",
+                "fetched_at": open_ts,
+                "parser_version": "v1",
+                "raw_sha": hashlib.sha256(open_body).hexdigest(),
+                "payload": json.loads(open_body),
+            }
+        ],
+    )
+    with store.bronze_path("p", "d").open("ab") as fh:
+        fh.write(b"\x1f\x8b\x08\x00corrupt")
+
+    def replay(
+        key: str, body: bytes, fetched_at: str, _provenance: str
+    ) -> dict[str, object]:
+        return {
+            "provider": "p",
+            "dataset": "d",
+            "sid": key.split("@", 1)[0],
+            "fetched_at": fetched_at,
+            "parser_version": "v1",
+            "raw_sha": hashlib.sha256(body).hexdigest(),
+            "payload": json.loads(body),
+        }
+
+    report = store.heal_corrupt_bronze("p", "d", raw_ext=".js", replay_fn=replay)
+    assert report.healed is True
+    assert report.replayed_rows == 2
+    rows = store.read_bronze("p", "d")
+    assert [str(r["fetched_at"]) for r in rows] == [t0, t1, t2]
+    latest = silver.latest_bronze_rows(store, "p", "d", "v1")
+    assert latest["90001"]["payload"] == {"beat": "final"}
+    store.close()
+
+
+def test_heal_corrupt_bronze_aba_revert_and_same_second_and_version(
+    tmp_path: Path,
+) -> None:
+    """回归：A→B→A 回调不丢最新行；同秒终版不被旧拍盖住；旧版本不拦重放。"""
+    import hashlib
+
+    from goalx_backend.data import silver
+
+    store = CorpusStore(tmp_path)
+    t0, t1, t2 = (
+        "2026-11-30T01:00:00+00:00",
+        "2026-12-01T01:00:00+00:00",
+        "2026-12-02T01:00:00+00:00",
+    )
+    body_x = b'{"v": "x"}'
+    body_y = b'{"v": "y"}'
+    for key, body, ts in (
+        ("90001@open", body_x, t0),
+        ("90001@mid", body_y, t1),
+        ("90001", body_x, t2),
+        ("90002@open", body_x, t0),
+        ("90002", body_y, t0),
+        ("90003", body_x, t0),
+    ):
+        store.ingest_raw("p", "d", key, body, ext=".js")
+        store._checkpoint().execute(
+            "UPDATE raw_artifacts SET fetched_at=?"
+            " WHERE provider='p' AND dataset='d' AND key=?",
+            (ts, key),
+        )
+        store._checkpoint().commit()
+
+    # 完好前缀含：90001@open (v2, X, t0)、90002 终版 (v2, Y, t0)、90003 旧版 (v1, X, t0)
+    store.append_bronze(
+        "p",
+        "d",
+        [
+            {
+                "provider": "p",
+                "dataset": "d",
+                "sid": "90001",
+                "fetched_at": t0,
+                "parser_version": "v2",
+                "raw_sha": hashlib.sha256(body_x).hexdigest(),
+                "payload": {"v": "x", "k": "open"},
+            },
+            {
+                "provider": "p",
+                "dataset": "d",
+                "sid": "90002",
+                "fetched_at": t0,
+                "parser_version": "v2",
+                "raw_sha": hashlib.sha256(body_y).hexdigest(),
+                "payload": {"v": "y", "k": "final"},
+            },
+            {
+                "provider": "p",
+                "dataset": "d",
+                "sid": "90003",
+                "fetched_at": t0,
+                "parser_version": "v1",
+                "raw_sha": hashlib.sha256(body_x).hexdigest(),
+                "payload": {"v": "x", "k": "old_ver"},
+            },
+        ],
+    )
+    with store.bronze_path("p", "d").open("ab") as fh:
+        fh.write(b"\x1f\x8b\x08\x00corrupt")
+
+    def replay(
+        key: str, body: bytes, fetched_at: str, _provenance: str
+    ) -> dict[str, object]:
+        return {
+            "provider": "p",
+            "dataset": "d",
+            "sid": key.split("@", 1)[0],
+            "fetched_at": fetched_at,
+            "parser_version": "v2",
+            "raw_sha": hashlib.sha256(body).hexdigest(),
+            "payload": {**json.loads(body), "k": key},
+        }
+
+    report = store.heal_corrupt_bronze("p", "d", raw_ext=".js", replay_fn=replay)
+    assert report.healed is True
+    latest = silver.latest_bronze_rows(store, "p", "d", "v2")
+    assert latest["90001"]["payload"] == {"v": "x", "k": "90001"}
+    assert latest["90002"]["payload"] == {"v": "y", "k": "final"}
+    assert latest["90003"]["payload"] == {"v": "x", "k": "90003"}
+    store.close()
 
 
 def test_bronze_sid_cache_anchor_recheck_on_external_replace(tmp_path: Path) -> None:

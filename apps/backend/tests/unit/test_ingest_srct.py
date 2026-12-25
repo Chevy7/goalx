@@ -1384,6 +1384,52 @@ def test_collect_day_backoff_retries_then_failed(tmp_path: Path) -> None:
     assert store.verify_raw("srct", "odds_1x2d", "2711573", ext=".js")
 
 
+@pytest.mark.parametrize("quarantined", [False, True])
+def test_collect_day_refetches_unreadable_cached_stats(
+    tmp_path: Path, quarantined: bool
+) -> None:
+    _, store = _collect(tmp_path, *_transport_spy(), jitter=None)
+    sid = "2789205"
+    path = store.raw_path("srct", "match_stats", sid, ext=".html")
+    if quarantined:
+        path.unlink()
+    else:
+        path.write_bytes(path.read_bytes()[:-8])
+    seen, routes = _transport_spy()
+
+    stats, resumed = _collect(tmp_path, seen, routes, jitter=None)
+
+    assert stats.requests == 1
+    assert [request.url.path for request in seen] == [f"/shijian/{sid}.htm"]
+    assert stats.failed == {}
+    assert resumed.verify_raw("srct", "match_stats", sid, ext=".html")
+    if not quarantined:
+        assert len(resumed.quarantine_records(layer="raw")) == 1
+
+
+def test_collect_day_isolates_corrupt_cached_raw_when_refetch_fails(
+    tmp_path: Path,
+) -> None:
+    _, store = _collect(tmp_path, *_transport_spy(), jitter=None)
+    sid = "2789205"
+    path = store.raw_path("srct", "match_stats", sid, ext=".html")
+    orig_bad = path.read_bytes()[:-8]
+    path.write_bytes(orig_bad)
+    seen, routes = _transport_spy()
+    routes[f"stats:{sid}"] = httpx.Response(500, text="upstream down")
+
+    stats, resumed = _collect(
+        tmp_path, seen, routes, jitter=None, sleeper=lambda _s: None
+    )
+
+    assert f"{sid}:match_stats" in stats.failed
+    records = resumed.quarantine_records(layer="raw")
+    assert len(records) == 1
+    assert Path(str(records[0]["quarantine_path"])).read_bytes() == orig_bad
+    # 其余场次与端点不受牵连
+    assert resumed.verify_raw("srct", "odds_1x2d", "2711573", ext=".js")
+
+
 def test_parse_failed_raw_kept_no_bronze_row(tmp_path: Path) -> None:
     """伪 200（缺 game 数组）：raw 100% 留档、计数入摘要、不写 bronze 行。"""
     seen, routes = _transport_spy()

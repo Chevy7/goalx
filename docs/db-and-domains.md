@@ -32,6 +32,7 @@
 | `had_quote_confirmations` | had 报价确认观测关联（报告审计 2026-11-04 票 03） | (observation, fixture) 每次成功观测一行；观测钟读最近确认，同价重采去重后仍可回查 | append-only |
 | `parlay_formula_tables` | 过关公式表（qdr3 C4，v77） | 内容寻址 `formulas_sha256` 存一份载荷级过关公式规则 | append-only |
 | `quote_confirmations` | 同拍确认关联（qdr3 C4，v77） | (observation, fixture, match_id) 同价重采去重后仍可不经原文连出同拍价、开关与公式表 | append-only |
+| `ops_alert_events` | 常开单机双通道告警账（W0-2，v79） | 故障指纹、告警/恢复类型、macOS/SMTP 投递状态与冷却时间基 | append-only |
 | `sale_statuses` | 销售状态/单固资格时序 | 竞彩快照解析；observation_id 关联 | append |
 | `draw_results` | 开奖**唯一事实源** | upsert 可更正（必须走 revision 留痕）；void 标记在此 | upsert+revision |
 | `draw_result_revisions` | 开奖更正留痕 | previous/replacement/reason 全存 JSON | append |
@@ -301,6 +302,9 @@ erDiagram
         INTEGER id PK
     }
     odds_snapshots {
+        INTEGER id PK
+    }
+    ops_alert_events {
         INTEGER id PK
     }
     parlay_formula_tables {
@@ -789,6 +793,28 @@ qdr3 票 03 第三批 C4（v77）：同拍确认关联（价块源自报时刻�
 
 append-only 触发器：`quote_confirmations_no_delete`、`quote_confirmations_no_update`
 <!-- schema-doc:END:table:quote_confirmations -->
+
+W0-2（v79，裁决 D-1）：常开单机双通道运维告警事件账，记录故障指纹、
+告警/恢复通知、macOS 系统通知与 SMTP 邮件投递状态。
+
+<!-- schema-doc:BEGIN:table:ops_alert_events -->
+#### `ops_alert_events`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `fingerprint` | TEXT | NOT NULL |
+| `kind` | TEXT | NOT NULL |
+| `severity` | TEXT | NOT NULL |
+| `title` | TEXT | NOT NULL |
+| `body` | TEXT | NOT NULL |
+| `macos_delivery` | TEXT | NOT NULL |
+| `email_delivery` | TEXT | NOT NULL |
+| `detail` | TEXT | — |
+| `created_at` | TEXT | NOT NULL |
+
+append-only 触发器：`ops_alert_events_no_delete`、`ops_alert_events_no_update`
+<!-- schema-doc:END:table:ops_alert_events -->
 <!-- schema-doc:BEGIN:table:sale_statuses -->
 #### `sale_statuses`
 

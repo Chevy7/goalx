@@ -90,6 +90,7 @@ from goalx_backend.data import (
     jc_srct_dispositions,
     jc_srct_identity,
     mapping,
+    ops_alerts,
     prematch_standings,
     quote_evidence,
     reconcile,
@@ -1491,6 +1492,40 @@ def _open_day_catalog(
         yield duck_con
     finally:
         duck_con.close()
+
+
+def _cmd_ops_alert_check(args: argparse.Namespace) -> None:
+    """W0-2：常开单机健康巡检与双通道去重告警。"""
+    settings = get_settings()
+    store = CorpusStore(settings.corpus_root)
+    with task_conn() as conn:
+        try:
+            report = ops_alerts.run_ops_alert_check(
+                conn,
+                store,
+                settings,
+                anchor_coverage=args.anchor_coverage,
+                dry_run=bool(args.dry_run),
+            )
+        finally:
+            store.close()
+    if args.as_json:
+        sys.stdout.write(
+            json.dumps(asdict(report), ensure_ascii=False, indent=2) + "\n"
+        )
+        return
+    sys.stdout.write(
+        " ".join(
+            (
+                "ops-alert-check",
+                f"checked_at={report.checked_at}",
+                f"findings={len(report.findings)}",
+                f"dispatched={len(report.dispatched)}",
+                f"suppressed={len(report.suppressed_cooldown)}",
+                f"dry_run={report.dry_run}\n",
+            )
+        )
+    )
 
 
 def _cmd_srct_identity_dispositions(args: argparse.Namespace) -> None:
@@ -4091,6 +4126,22 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         default="",
         help="高风险官方ID普查JSONL落盘路径(一行一ID;计数入报告;缺省不出)",
     )
+    alerts_parser = sub.add_parser(
+        "ops-alert-check",
+        help="W0-2: 常开单机健康巡检与 macOS/SMTP 双通道去重告警",
+    )
+    alerts_parser.add_argument(
+        "--dry-run", action="store_true", help="只检查并打印，不发通知不落账"
+    )
+    alerts_parser.add_argument(
+        "--anchor-coverage",
+        type=float,
+        default=None,
+        help="当日在售尖锐锚覆盖率 [0, 1]（不传则该项保持未评估，不触发误恢复）",
+    )
+    alerts_parser.add_argument(
+        "--json", action="store_true", dest="as_json", help="输出 JSON 报告"
+    )
     dispositions_parser = sub.add_parser(
         "srct-identity-dispositions",
         help="票02第三批:研究目录非strict官方ID逐项处置+15项阶段归属复核(只读)",
@@ -5183,6 +5234,7 @@ def main(argv: list[str] | None = None) -> int:
         "srct-day-catalog": lambda: _cmd_srct_day_catalog(args),
         "srct-identity-reconcile": lambda: _cmd_srct_identity_reconcile(args),
         "srct-identity-dispositions": lambda: _cmd_srct_identity_dispositions(args),
+        "ops-alert-check": lambda: _cmd_ops_alert_check(args),
         "srct-restore-audit": lambda: _cmd_srct_restore_audit(args),
         "identity-adjudicate": lambda: _cmd_identity_adjudicate(args),
         "identity-variant": lambda: _cmd_identity_variant(args),

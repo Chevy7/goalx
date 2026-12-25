@@ -28,13 +28,13 @@ from goalx_backend.data.ingest import srct
 def test_v63_creates_table_idempotent() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 78
+    assert db.migrate(conn) == 79
     tables = {
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     assert "prematch_standings" in tables
-    assert db.migrate(conn) == 78  # 重跑幂等
+    assert db.migrate(conn) == 79  # 重跑幂等
     cols = {
         row["name"] for row in conn.execute("PRAGMA table_info(prematch_standings)")
     }

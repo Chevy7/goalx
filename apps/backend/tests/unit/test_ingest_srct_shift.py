@@ -978,3 +978,93 @@ def test_beat_bronze_timestamp_fresh_now_repair_ledger_time(
             continue
         assert run_start <= datetime.fromisoformat(fetched_at) <= run_end
     store.close()
+
+
+def test_gap_fill_valid_zero_coded_matches_no_error(tmp_path: Path) -> None:
+    """规则 R1 相邻边界 A：合法非竞彩响应（总场次>0，编码场=0）不判故障。"""
+    settings = _settings(tmp_path).model_copy(
+        update={"srct_bfdata_url": "https://srct.test/bfdata_ut.js"}
+    )
+    store = CorpusStore(settings.corpus_root)
+    _seed_jc_row(store, code="周四001", kickoff_utc="2026-12-24T12:00:00+00:00")
+    store.close()
+
+    non_coded_js = (
+        'var A=Array(2);var matchdate="12月24日";'
+        'A[1]="5001111^#FF6699^土甲^土甲^^主队A^主队A^^客队A^客队A^^20:00^2026,11,24,20,00,00^0^0^0^^^0^0^0";'
+        'A[2]="5002222^#006665^埃及超^埃及超^^主队B^主队B^^客队B^客队B^^21:00^2026,11,24,21,00,00^0^0^0^^^0^0^0"'
+    ).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/basid/BaSID.js":
+            return httpx.Response(200, content=b'var Ba_Soccer="";')
+        if request.url.path == "/bfdata_ut.js":
+            return httpx.Response(200, content=non_coded_js)
+        return httpx.Response(500, text="no-route")
+
+    stats, _ = _run(
+        tmp_path,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        datetime(2026, 12, 24, 1, 0, tzinfo=UTC),
+        settings=settings,
+    )
+    assert "gap_fill" not in stats.failed
+    assert stats.gap_status == "valid_zero_coded_matches(total=2, coded=0)"
+
+
+def test_gap_fill_invalid_payload_marks_failed(tmp_path: Path) -> None:
+    """规则 R1 相邻边界 A：结构损坏或总场次=0 的响应判 source_payload_invalid。"""
+    settings = _settings(tmp_path).model_copy(
+        update={"srct_bfdata_url": "https://srct.test/bfdata_ut.js"}
+    )
+    store = CorpusStore(settings.corpus_root)
+    _seed_jc_row(store, code="周四001", kickoff_utc="2026-12-24T12:00:00+00:00")
+    store.close()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/basid/BaSID.js":
+            return httpx.Response(200, content=b'var Ba_Soccer="";')
+        if request.url.path == "/bfdata_ut.js":
+            return httpx.Response(200, content=b"var A=Array(0);")
+        return httpx.Response(500, text="no-route")
+
+    stats, _ = _run(
+        tmp_path,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        datetime(2026, 12, 24, 1, 0, tzinfo=UTC),
+        settings=settings,
+    )
+    assert stats.gap_status == "source_payload_invalid"
+    assert "source_payload_invalid" in stats.failed["gap_fill"]
+
+
+def test_gap_fill_truncated_tail_marks_source_payload_invalid(tmp_path: Path) -> None:
+    """回归：前几行合法但尾部截断的 HTTP 200 必须判 source_payload_invalid。"""
+    settings = _settings(tmp_path).model_copy(
+        update={"srct_bfdata_url": "https://srct.test/bfdata_ut.js"}
+    )
+    store = CorpusStore(settings.corpus_root)
+    _seed_jc_row(store, code="周四001", kickoff_utc="2026-12-24T12:00:00+00:00")
+    store.close()
+
+    truncated_js = (
+        'var A=Array(159);var matchdate="12月24日";'
+        'A[1]="5001111^#FF6699^土甲^土甲^^主A^主A^^客A^客A^^20:00^2026,11,24,20,00,00^0^0^0^^^0^0^0";'
+        'A[2]="5002222^trunc'
+    ).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/basid/BaSID.js":
+            return httpx.Response(200, content=b'var Ba_Soccer="";')
+        if request.url.path == "/bfdata_ut.js":
+            return httpx.Response(200, content=truncated_js)
+        return httpx.Response(500, text="no-route")
+
+    stats, _ = _run(
+        tmp_path,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        datetime(2026, 12, 24, 1, 0, tzinfo=UTC),
+        settings=settings,
+    )
+    assert stats.gap_status == "source_payload_invalid"
+    assert "source_payload_invalid" in stats.failed["gap_fill"]

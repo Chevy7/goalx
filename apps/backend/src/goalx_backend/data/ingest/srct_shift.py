@@ -104,6 +104,9 @@ class ShiftStats:
     # bfdata 编号直连补到的 sid 数（真差集口径的补侧面）
     gap_waiting: int = 0
     gap_filled: int = 0
+    gap_status: str = (
+        ""  # ok(...) / valid_zero_coded_matches(...) / source_payload_invalid
+    )
     requests: int = 0
     raw_new: int = 0
     parsed_ok: int = 0
@@ -178,15 +181,36 @@ class BfGapRow:
     kickoffs: tuple[datetime, ...]
 
 
-def parse_bfdata(body: bytes) -> dict[str, list[BfGapRow]]:
-    """bfdata_ut.js → 竞彩编号 → 候选行集（纯函数；无编号行跳过，同码全收）。"""
-    out: dict[str, list[BfGapRow]] = {}
-    for match in re.finditer(
-        r'[ABC]\[\d+\]="([^"]*)"', body.decode("utf-8", "replace")
-    ):
+@dataclass(frozen=True)
+class BfdataInspection:
+    """bfdata_ut.js 响应结构检查（W0-2 规则 R1 相邻边界 A）。"""
+
+    valid_structure: bool
+    total_matches: int
+    coded: dict[str, list[BfGapRow]]
+
+
+def inspect_bfdata_payload(body: bytes) -> BfdataInspection:
+    """
+    区分「响应结构损坏/总场次异常为零」与「合法零竞彩编码日」。
+
+    合法节假日早晨常见 159 场非竞彩赛事、0 条带官方 MatchCode 行；只有结构
+    缺失或总场次为 0 才判定为 ``source_payload_invalid``。
+    """
+    text = body.decode("utf-8", "replace")
+    has_marker = bool(
+        re.search(r"(?:var\s+A\s*=|matchcount|matchdate)", text, re.IGNORECASE)
+    )
+    truncated_tail = bool(re.search(r'[ABC]\[\d+\]="[^"]*$', text))
+    declared_match = re.search(r"matchcount\s*=\s*(\d+)", text, re.IGNORECASE)
+    declared_count = int(declared_match.group(1)) if declared_match else 0
+    total_matches = 0
+    coded: dict[str, list[BfGapRow]] = {}
+    for match in re.finditer(r'[ABC]\[\d+\]="([^"]*)"', text):
         parts = match.group(1).split("^")
         if len(parts) < _BF_MIN_FIELDS or not parts[0].isdigit():
             continue
+        total_matches += 1
         code = next((f for f in parts if _JC_CODE_RE.match(f)), None)
         if code is None:
             continue
@@ -204,8 +228,23 @@ def parse_bfdata(body: bytes) -> dict[str, list[BfGapRow]]:
             if g is not None
         )
         if kickoffs:
-            out.setdefault(code, []).append(BfGapRow(sid=parts[0], kickoffs=kickoffs))
-    return out
+            coded.setdefault(code, []).append(BfGapRow(sid=parts[0], kickoffs=kickoffs))
+    valid_structure = (
+        has_marker
+        and total_matches > 0
+        and not truncated_tail
+        and (declared_count <= 0 or total_matches >= declared_count)
+    )
+    return BfdataInspection(
+        valid_structure=valid_structure,
+        total_matches=total_matches,
+        coded=coded,
+    )
+
+
+def parse_bfdata(body: bytes) -> dict[str, list[BfGapRow]]:
+    """bfdata_ut.js → 竞彩编号 → 候选行集（纯函数；无编号行跳过，同码全收）。"""
+    return inspect_bfdata_payload(body).coded
 
 
 def _jc_waiting_rows(store: CorpusStore, now: datetime) -> list[JcWaitingRow]:
@@ -287,15 +326,28 @@ def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统
         response.content,
         ext=".js",
     )
-    coded = parse_bfdata(response.content)
-    if not coded:
-        # 面级缺账（票 03 惯例对偶，correctness F2）：有等待场而响应零编码行
-        # ——200 伪体（缺 Referer/防爬变形）不得静默归零
-        stats.failed["gap_fill"] = "bfdata 有响应但零编码行（面级缺账）"
+    inspection = inspect_bfdata_payload(response.content)
+    if not inspection.valid_structure:
+        # 响应结构损坏或总场次异常为 0 → 源端异常（规则 R1 相邻边界 A）
+        stats.gap_status = "source_payload_invalid"
+        stats.failed["gap_fill"] = (
+            "source_payload_invalid: bfdata 响应结构损坏或总场次异常为 0（零编码行）"
+        )
         logger.warning(
-            "srct shift 补缺 bfdata 零编码行（响应 {} 字节）", len(response.content)
+            "srct shift 补缺 bfdata 响应异常（{} 字节, total={}）",
+            len(response.content),
+            inspection.total_matches,
         )
         return []
+    coded = inspection.coded
+    if not coded:
+        # 合法响应含非竞彩赛事但零竞彩 MatchCode 行（如平安夜淡季早晨）
+        stats.gap_status = (
+            f"valid_zero_coded_matches(total={inspection.total_matches}, coded=0)"
+        )
+        logger.info("srct shift 补缺 bfdata {}", stats.gap_status)
+        return []
+    stats.gap_status = f"ok(total={inspection.total_matches}, coded={len(coded)})"
     out: list[str] = []
     for wait in waiting:
         candidates = coded.get(wait.code) or []

@@ -3899,6 +3899,45 @@ def _apply_v78(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE draw_results ADD COLUMN {column} TEXT")
 
 
+def _apply_v79(conn: sqlite3.Connection) -> None:
+    """
+    v79（W0-2 裁决 D-1）：常开单机双通道运维告警事件账 ``ops_alert_events``。
+
+    记录 macOS 系统通知与 SMTP 邮件的每次告警/恢复投递结果与故障指纹，
+    支撑冷却去重、恢复通知及后续 `/ops` 哨兵台只读展示。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ops_alert_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fingerprint TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('alert', 'recovery')),
+            severity TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            macos_delivery TEXT NOT NULL,
+            email_delivery TEXT NOT NULL,
+            detail TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_ops_alert_events_fp_id
+        ON ops_alert_events (fingerprint, id)
+        """
+    )
+    for trigger in ("UPDATE", "DELETE"):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS ops_alert_events_no_{trigger.lower()}
+            BEFORE {trigger} ON ops_alert_events
+            BEGIN SELECT RAISE(ABORT, 'ops_alert_events is append-only'); END
+            """
+        )
+
+
 def _apply_v76(conn: sqlite3.Connection) -> None:
     """
     v76（quant-data-repair-20261128 票 06）：旧收盘行的首次写入时刻回填。
@@ -4249,6 +4288,7 @@ MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = (
     (76, _apply_v76),
     (77, _apply_v77),
     (78, _apply_v78),
+    (79, _apply_v79),
 )
 
 

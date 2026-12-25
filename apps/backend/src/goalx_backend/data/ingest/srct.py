@@ -27,6 +27,7 @@ fetched_at（observed_at 语义）。行不带 fixture_id——身份绑定后�
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import random
@@ -36,7 +37,7 @@ import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from typing import Literal, cast
@@ -1587,6 +1588,51 @@ def endpoint_wiring(dataset: str) -> tuple[_FetchFn, _ParseFn]:
     return _ENDPOINT_WIRING[dataset]
 
 
+def raw_ext_for_dataset(dataset: str) -> str:
+    """数据集对应的 raw 文件扩展名（日页 .htm；其余查注册表）。"""
+    if dataset == DAY_DATASET:
+        return ".htm"
+    for spec in SPEC_ENDPOINTS:
+        if spec.dataset == dataset:
+            return spec.ext
+    return ""
+
+
+def srct_bronze_replayer(
+    dataset: str,
+) -> tuple[str, Callable[[str, bytes, str, str], dict[str, object] | None] | None]:
+    """
+    为 ``CorpusStore.heal_corrupt_bronze`` 提供零网络本地 raw 重放器。
+
+    严格保留传入的 ``fetched_at``（来自 ``raw_artifacts`` 或 ``raw_mtime``），
+    并在非台账兜底时在信封写入 ``timestamp_provenance`` 标记来源。
+    已撤采（retired，如 ``asian_handicap``）数据集返回 ``(ext, None)``，
+    自愈时只保留完好前缀而不抛 ``KeyError``。
+    """
+    ext = raw_ext_for_dataset(dataset)
+    if dataset == DAY_DATASET:
+        parse: _ParseFn = _day_payload
+    elif dataset in _ENDPOINT_WIRING:
+        parse = _ENDPOINT_WIRING[dataset][1]
+    else:
+        return ext, None
+
+    def _replay(
+        key: str, body: bytes, fetched_at: str, provenance: str
+    ) -> dict[str, object] | None:
+        try:
+            payload = parse(body)
+        except (SrctContentError, ValueError, KeyError, TypeError):
+            return None
+        base_sid = key.split("@", 1)[0]
+        row = _bronze_row(base_sid, dataset, _page_sha(body), fetched_at, payload)
+        if provenance != "raw_artifacts":
+            row["timestamp_provenance"] = provenance
+        return row
+
+    return ext, _replay
+
+
 def _endpoint_specs(
     client: httpx.Client, settings: Settings, *, depth: str = DEPTH_FULL
 ) -> tuple[_EndpointSpec, ...]:
@@ -1815,25 +1861,47 @@ def _handle_cached(
     key: str,
     in_bronze: bool,
     stats: SrctCollectStats,
-) -> None:
-    """Raw 在缓存：bronze 齐则纯跳过；缺（中断窗口）则本地重解析回补，零重抓。"""
+) -> bool:
+    """
+    Raw 在缓存：bronze 齐则纯跳过；缺（中断窗口）则本地重解析回补，零重抓。
+
+    返回 ``True`` 表示缓存可读且处理完毕；返回 ``False`` 表示缓存缺失或
+    解压损坏（已隔离原件并清登记，由调用方发起一次受控重抓）。
+    """
+    path = store.raw_path(SRCT_PROVIDER, dataset, key, ext=ext)
+    if not path.exists():
+        store.clear_raw_artifact(SRCT_PROVIDER, dataset, key)
+        return False
+    try:
+        page = store.read_raw(SRCT_PROVIDER, dataset, key, ext=ext)
+    except (EOFError, OSError, zlib.error) as exc:
+        logger.warning("srct raw 缓存损坏已隔离 {}:{} ({})", key, dataset, exc)
+        store.quarantine_raw(
+            SRCT_PROVIDER,
+            dataset,
+            key,
+            ext=ext,
+            reason=f"{type(exc).__name__}: {exc}",
+        )
+        return False
     if in_bronze:
         if dataset in deep_endpoint_datasets():
             # 票 18：中断探针日续传时，已落库深端点的证据要从缓存重放
             # （宁可错升不错漏——漏=数据永久缺口）；xg_matches 不重复记
-            _note_evidence(
-                dataset,
-                parse(store.read_raw(SRCT_PROVIDER, dataset, key, ext=ext)),
-                stats,
-            )
-        return
-    page = store.read_raw(SRCT_PROVIDER, dataset, key, ext=ext)
+            with contextlib.suppress(SrctContentError):
+                _note_evidence(dataset, parse(page), stats)
+        return True
     # 补写行的 fetched_at=raw 台账原抓取时刻（observed_at 语义：页是当时看到
     # 的；盖补写时刻会把观测时间错档到补写夜）。raw 在缓存=台账行必在，
-    # 缺席才回退当前时刻
-    fetched_at = store.raw_fetched_at(SRCT_PROVIDER, dataset, key) or utc_now_iso()
+    # 缺席才回退文件 mtime（绝不伪造成当前系统时间）
+    fetched_at = store.raw_fetched_at(SRCT_PROVIDER, dataset, key)
+    if fetched_at is None:
+        fetched_at = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC).isoformat(
+            timespec="seconds"
+        )
     if _bronze_append(store, dataset, parse, key, page, fetched_at, stats):
         stats.bronze_repaired += 1
+    return True
 
 
 def day_page_sids(payload: dict[str, object]) -> list[str]:
@@ -2003,7 +2071,15 @@ def _backfill_one(
     try:
         page = store.read_raw(SRCT_PROVIDER, DETAIL_DATASET, sid, ext=".html")
         payload = parse_detail_dispatch(page)
-    except (SrctContentError, OSError) as exc:
+    except (SrctContentError, OSError, EOFError, zlib.error) as exc:
+        if isinstance(exc, (EOFError, zlib.error)):
+            store.quarantine_raw(
+                SRCT_PROVIDER,
+                DETAIL_DATASET,
+                sid,
+                ext=".html",
+                reason=f"backfill: {type(exc).__name__}: {exc}",
+            )
         return {"outcome": "parse_error", "error": f"{sid}: {str(exc)[:80]}"}
     lineup = cast("dict[str, object]", payload.get("lineup") or {})
     counts = {
@@ -2145,19 +2221,35 @@ def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预�
     None = 夜班停机（预算触顶），stats.stopped 已记，进度已落库。
     """
     if store.has(SRCT_PROVIDER, DAY_DATASET, date) and not refresh:
-        stats.day_page_cached = True
-        body = store.read_raw(SRCT_PROVIDER, DAY_DATASET, date, ext=".htm")
-        # 回补：raw 在而 bronze 缺（切片 14 前存量/中断窗口）——本地重解析
-        _handle_cached(
-            store,
-            DAY_DATASET,
-            ".htm",
-            _day_payload,
-            date,
-            date in _bronze_sids(store, DAY_DATASET),
-            stats,
-        )
-        return body
+        day_path = store.raw_path(SRCT_PROVIDER, DAY_DATASET, date, ext=".htm")
+        if day_path.exists():
+            try:
+                body = store.read_raw(SRCT_PROVIDER, DAY_DATASET, date, ext=".htm")
+            except (EOFError, OSError, zlib.error) as exc:
+                logger.warning("srct day_page {} 缓存损坏已隔离: {}", date, exc)
+                store.quarantine_raw(
+                    SRCT_PROVIDER,
+                    DAY_DATASET,
+                    date,
+                    ext=".htm",
+                    reason=f"{type(exc).__name__}: {exc}",
+                )
+            else:
+                stats.day_page_cached = True
+                # 回补：raw 在而 bronze 缺（切片 14 前存量/中断窗口）——直接用已读字节
+                if date not in _bronze_sids(store, DAY_DATASET):
+                    fetched_at = store.raw_fetched_at(SRCT_PROVIDER, DAY_DATASET, date)
+                    if fetched_at is None:
+                        fetched_at = datetime.fromtimestamp(
+                            day_path.stat().st_mtime, tz=UTC
+                        ).isoformat(timespec="seconds")
+                    if _bronze_append(
+                        store, DAY_DATASET, _day_payload, date, body, fetched_at, stats
+                    ):
+                        stats.bronze_repaired += 1
+                return body
+        else:
+            store.clear_raw_artifact(SRCT_PROVIDER, DAY_DATASET, date)
     day_wire = [0]
     fetch_day = _gated(
         lambda: fetch_day_page(client, settings, date),
@@ -2171,6 +2263,7 @@ def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预�
     except NightStop as stop:
         stats.stopped = stop.reason
         return None
+    # httpx.HTTPError 原样上抛给 srct_night.run_night：触发熔断并阻止把未抓到日标为 done
     stats.requests += day_wire[0]
     store.ingest_raw(SRCT_PROVIDER, DAY_DATASET, date, body, ext=".htm")
     # 日页也进 bronze（切片 14）：sid=date，一行=一日 CorpusScope 完场清单
@@ -2263,17 +2356,16 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
         try:
             for spec in specs:
                 sid, dataset = match.sid, spec.dataset
-                if store.has(SRCT_PROVIDER, dataset, sid):
+                if store.has(SRCT_PROVIDER, dataset, sid) and _handle_cached(
+                    store,
+                    dataset,
+                    spec.ext,
+                    spec.parse,
+                    sid,
+                    sid in bronze_sids[dataset],
+                    stats,
+                ):
                     cached += 1
-                    _handle_cached(
-                        store,
-                        dataset,
-                        spec.ext,
-                        spec.parse,
-                        sid,
-                        sid in bronze_sids[dataset],
-                        stats,
-                    )
                     continue
                 page, wire, error = _attempt_fetch(spec, sid, limiter, sleeper, budget)
                 stats.requests += wire
