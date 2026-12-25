@@ -5,8 +5,11 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel
 
@@ -38,6 +41,65 @@ OPENAPI_DESCRIPTION = (
     "GoalX backend API. The contract under `contracts/openapi/v1.json` is the "
     "reviewed source of truth; this application must serve exactly that document."
 )
+
+_RESERVED_NON_SPA_PREFIXES: frozenset[str] = frozenset(
+    {"api", "assets", "healthz", "readyz", "docs", "redoc", "openapi.json"}
+)
+
+
+def _is_forbidden_spa_path(rel_path: str) -> bool:
+    """Reject hidden segments, parent traversal, and null bytes."""
+    if "\x00" in rel_path:
+        return True
+    rel = Path(rel_path)
+    return rel.is_absolute() or any(
+        part == ".." or part.startswith(".") for part in rel.parts
+    )
+
+
+def _safe_static_file(root: Path, rel_path: str) -> Path | None:
+    """Resolve a non-hidden regular file strictly inside ``root``."""
+    if not rel_path or _is_forbidden_spa_path(rel_path):
+        return None
+    try:
+        candidate = (root / rel_path).resolve()
+    except (OSError, ValueError):
+        return None
+    if not (candidate.is_relative_to(root) and candidate.is_file()):
+        return None
+    resolved_rel = candidate.relative_to(root)
+    if any(part.startswith(".") for part in resolved_rel.parts):
+        return None
+    return candidate
+
+
+def _mount_web_dist(app: FastAPI, dist_dir: Path) -> None:
+    """Mount built SPA assets and catch-all fallback after all API routers."""
+    root = dist_dir.resolve()
+    index_html = root / "index.html"
+    if not index_html.is_file():
+        logger.warning("GOALX_WEB_DIST_DIR missing index.html: {}", root)
+        return
+    assets_dir = root / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="web-assets")
+
+    @app.api_route(
+        "/{full_path:path}",
+        methods=["GET", "HEAD"],
+        include_in_schema=False,
+    )
+    def serve_spa(full_path: str) -> FileResponse:
+        stripped = full_path.lstrip("/")
+        first_segment = stripped.split("/", 1)[0] if stripped else ""
+        if first_segment in _RESERVED_NON_SPA_PREFIXES or (
+            stripped and _is_forbidden_spa_path(stripped)
+        ):
+            raise HTTPException(status_code=404, detail="Not Found")
+        static_file = _safe_static_file(root, stripped)
+        if static_file is not None:
+            return FileResponse(static_file)
+        return FileResponse(index_html, headers={"Cache-Control": "no-cache"})
 
 
 class StatusResponse(BaseModel):
@@ -228,6 +290,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(evidence_api.router)
     app.include_router(ops_api.router)
     app.include_router(polymarket_api.router)
+    if resolved.web_dist_dir is not None:
+        _mount_web_dist(app, resolved.web_dist_dir)
     return app
 
 

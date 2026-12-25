@@ -1524,6 +1524,11 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
         raise SystemExit(2)
     settings = get_settings()
     repo_root = Path(__file__).resolve().parents[4]
+    web_dist_dir = (
+        Path(args.web_dist).expanduser().absolute()
+        if args.web_dist
+        else settings.web_dist_dir
+    )
     cfg = ops_deploy.MacOSDeployConfig(
         repo_root=repo_root,
         # Preserve the venv symlink (do NOT `.resolve()` to the base uv CPython binary,
@@ -1536,6 +1541,7 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
         db_path=settings.db_path,
         corpus_root=settings.corpus_root,
         scheduler_only=args.only,
+        web_dist_dir=web_dist_dir,
     )
     report = ops_deploy.deploy_macos(cfg, mode=args.mode, load=bool(args.load))
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
@@ -4383,6 +4389,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     deploy_parser.add_argument("--port", type=int, default=8000)
     deploy_parser.add_argument("--log-dir", default=None)
     deploy_parser.add_argument("--only", default=None)
+    deploy_parser.add_argument("--web-dist", default=None)
     deploy_parser.add_argument("--load", action="store_true")
     deploy_parser.add_argument("--yes", action="store_true")
 

@@ -293,6 +293,185 @@ def test_deploy_macos_cli_preserves_venv_symlink(
     assert parsed["ProgramArguments"][0] != str(base_py)
 
 
+async def _asgi_get(app: object, raw_path: str) -> tuple[int, bytes]:
+    from collections.abc import Awaitable, Callable
+    from typing import cast
+
+    asgi = cast(
+        Callable[
+            [
+                dict[str, object],
+                Callable[[], Awaitable[dict[str, object]]],
+                Callable[[dict[str, object]], Awaitable[None]],
+            ],
+            Awaitable[None],
+        ],
+        app,
+    )
+    scope: dict[str, object] = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": raw_path,
+        "raw_path": raw_path.encode("latin-1"),
+        "query_string": b"",
+        "headers": [],
+    }
+    status_code = 0
+    body = bytearray()
+
+    async def _receive() -> dict[str, object]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(message: dict[str, object]) -> None:
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = int(str(message["status"]))
+        elif message["type"] == "http.response.body":
+            chunk = message.get("body", b"")
+            if isinstance(chunk, (bytes, bytearray)):
+                body.extend(chunk)
+
+    await asgi(scope, _receive, _send)
+    return status_code, bytes(body)
+
+
+def test_web_dist_static_spa_serving_and_api_404_firewall(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from goalx_backend import main as main_mod
+    from goalx_backend.config import Settings
+    from goalx_backend.export_openapi import CONTRACT_PATH
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / ".vite").mkdir(parents=True)
+    (dist / "index.html").write_text("<html><title>GoalX-SPA</title></html>")
+    (dist / "assets" / "app.js").write_text("console.log('ok');")
+    (dist / "favicon.ico").write_bytes(b"icon-bytes")
+    (dist / ".vite" / "manifest.json").write_text('{"secret_manifest": true}')
+    (dist / "hidden_link").symlink_to(dist / ".vite" / "manifest.json")
+
+    app = main_mod.create_app(
+        Settings(
+            db_path=tmp_path / "g.db",
+            corpus_root=tmp_path / "c",
+            web_dist_dir=dist,
+        )
+    )
+    client = TestClient(app)
+
+    root_res = client.get("/")
+    assert root_res.status_code == 200
+    assert "GoalX-SPA" in root_res.text
+    assert root_res.headers.get("cache-control") == "no-cache"
+    assert client.head("/").status_code == 200
+    assert client.head("/desk").status_code == 200
+
+    for spa_route in ("/desk", "/fixtures/123"):
+        r = client.get(spa_route)
+        assert r.status_code == 200
+        assert "GoalX-SPA" in r.text
+
+    js_res = client.get("/assets/app.js")
+    assert js_res.status_code == 200
+    assert "console.log('ok');" in js_res.text
+
+    missing_asset = client.get("/assets/missing.js")
+    assert missing_asset.status_code == 404
+    assert "GoalX-SPA" not in missing_asset.text
+
+    ico_res = client.get("/favicon.ico")
+    assert ico_res.status_code == 200
+    assert ico_res.content == b"icon-bytes"
+
+    for blocked in (
+        "/.vite/manifest.json",
+        "/%2e%2e/secret.txt",
+        "/foo/%00/bar",
+        "/%2fapi/v1/does-not-exist",
+        "/%2fassets/missing.js",
+        "/%2f.vite/manifest.json",
+    ):
+        r = client.get(blocked)
+        assert r.status_code == 404, f"expected 404 for {blocked}, got {r.status_code}"
+        assert "GoalX-SPA" not in r.text
+        assert "secret_manifest" not in r.text
+
+    # Test unnormalized paths directly against ASGI (httpx rewrites `//` and `/../`).
+    for raw_blocked in (
+        "//api/v1/does-not-exist",
+        "//assets/missing.js",
+        "/../secret.txt",
+        "/foo/\x00/bar",
+    ):
+        code, raw_body = asyncio.run(_asgi_get(app, raw_blocked))
+        assert code == 404, f"expected 404 for {raw_blocked!r}, got {code}"
+        assert b"GoalX-SPA" not in raw_body
+        assert b"secret_manifest" not in raw_body
+
+    hidden_link_res = client.get("/hidden_link")
+    assert "secret_manifest" not in hidden_link_res.text
+
+    missing_api = client.get("/api/v1/does-not-exist")
+    assert missing_api.status_code == 404
+    assert missing_api.json() == {"detail": "Not Found"}
+
+    status_res = client.get("/api/v1/status")
+    assert status_res.status_code == 200
+
+    # Zero OpenAPI contract drift from SPA catch-all route.
+    contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+    assert client.get("/openapi.json").json() == contract
+
+
+def test_deploy_macos_web_dist_plist_and_precheck(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    empty_dist = tmp_path / "empty-dist"
+    empty_dist.mkdir()
+    py = tmp_path / "python3"
+    py.write_text("#!/bin/sh\n")
+    cfg_bad = MacOSDeployConfig(
+        repo_root=REPO_ROOT,
+        python_executable=py,
+        plist_path=tmp_path / "LaunchAgents" / "org.goalx.workstation.plist",
+        log_dir=tmp_path / "logs",
+        web_dist_dir=empty_dist,
+    )
+    pre_bad = deploy_macos(cfg_bad, mode="precheck")
+    assert pre_bad["ok"] is False
+    checks_bad = pre_bad["checks"]
+    assert isinstance(checks_bad, dict)
+    assert checks_bad["web_dist_ready"] is False
+
+    ready_dist = tmp_path / "ready-dist"
+    ready_dist.mkdir()
+    (ready_dist / "index.html").write_text("<html></html>")
+    plist_path = tmp_path / "LaunchAgents" / "org.goalx.workstation.plist"
+    rc = cli.main(
+        [
+            "ops",
+            "deploy-macos",
+            "--mode",
+            "install",
+            "--plist-path",
+            str(plist_path),
+            "--log-dir",
+            str(tmp_path / "logs"),
+            "--web-dist",
+            str(ready_dist),
+        ]
+    )
+    assert rc == 0
+    _ = capsys.readouterr()
+    parsed = plistlib.loads(plist_path.read_bytes())
+    assert parsed["EnvironmentVariables"]["GOALX_WEB_DIST_DIR"] == str(ready_dist)
+
+
 def test_plist_env_activates_settings_and_lifespan_starts_resume_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

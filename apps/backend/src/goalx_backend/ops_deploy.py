@@ -30,6 +30,7 @@ class MacOSDeployConfig:
     db_path: Path | None = None
     corpus_root: Path | None = None
     scheduler_only: str | None = None
+    web_dist_dir: Path | None = None
 
     @property
     def resolved_log_dir(self) -> Path:
@@ -50,6 +51,8 @@ def render_launchagent_plist(cfg: MacOSDeployConfig) -> bytes:
         env["GOALX_CORPUS_ROOT"] = str(cfg.corpus_root)
     if cfg.scheduler_only:
         env["GOALX_SCHEDULER_ONLY"] = cfg.scheduler_only
+    if cfg.web_dist_dir is not None:
+        env["GOALX_WEB_DIST_DIR"] = str(cfg.web_dist_dir)
     payload: dict[str, object] = {
         "Label": cfg.label,
         "ProgramArguments": [
@@ -97,12 +100,25 @@ def run_precheck(cfg: MacOSDeployConfig) -> dict[str, object]:
     db_readable = resolved_db is None or (
         resolved_db.is_file() and os.access(resolved_db, os.R_OK)
     )
+    resolved_web_dist = (
+        None
+        if cfg.web_dist_dir is None
+        else (
+            cfg.web_dist_dir
+            if cfg.web_dist_dir.is_absolute()
+            else cfg.repo_root / cfg.web_dist_dir
+        )
+    )
+    web_dist_ready = (
+        resolved_web_dist is None or (resolved_web_dist / "index.html").is_file()
+    )
     checks: dict[str, bool] = {
         "repo_pyproject_exists": (cfg.repo_root / "pyproject.toml").is_file(),
         "python_executable_exists": cfg.python_executable.exists(),
         "plist_parent_ready": cfg.plist_path.parent.exists()
         or cfg.plist_path.parent.parent.exists(),
         "db_readable": db_readable,
+        "web_dist_ready": web_dist_ready,
         "legacy_prefect_4201_stopped": not _port_open("127.0.0.1", 4201),
     }
     ok = all(checks.values())
