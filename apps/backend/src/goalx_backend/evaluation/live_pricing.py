@@ -20,8 +20,16 @@ from goalx_backend.betting.pricing_gate import (
     compute_ev_lower,
     evaluate_selection_admission,
 )
-from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import kernel_reads, mapping, sale_clock, today
+from goalx_backend.data import (
+    fixtures as fx_store,
+)
+from goalx_backend.data import (
+    kernel_reads,
+    mapping,
+    quote_evidence,
+    sale_clock,
+    today,
+)
 from goalx_backend.data.today import (
     EvIntervalView,
     HhadCrossLineView,
@@ -365,11 +373,18 @@ def enrich_today_fixtures_with_kernel(
     if not sids:
         return
 
+    seasons = quote_evidence.candidate_seasons_for_kickoffs(
+        [row.kickoff_utc for row in rows], as_of_iso=as_of_iso
+    )
     markets_bulk = kernel_reads.fetch_kernel_market_inputs_bulk(
-        duck_con, sids, as_of_utc=as_of_utc
+        duck_con, sids, as_of_utc=as_of_utc, seasons=seasons
     )
     trajs_bulk = kernel_reads.fetch_sharp_trajectories_bulk(
-        duck_con, sids, as_of_utc=as_of_utc, since_utc=as_of_utc - timedelta(hours=24)
+        duck_con,
+        sids,
+        as_of_utc=as_of_utc,
+        since_utc=as_of_utc - timedelta(hours=24),
+        seasons=seasons,
     )
     confirmed_sids = kernel_reads.fetch_lineup_confirmed_sids_bulk(
         duck_con, sids, as_of_utc=as_of_utc

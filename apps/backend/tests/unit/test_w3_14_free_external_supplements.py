@@ -376,17 +376,23 @@ def test_wave_a_external_sync_wrappers(
     )
 
     def pm_handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path.endswith("/markets"):
+        if req.url.path.endswith(("/events", "/markets")):
             return httpx.Response(
                 200,
                 json=[
                     {
-                        "id": "pm-1",
-                        "question": "Anfield vs Arsenal",
-                        "conditionId": "0xabc",
-                        "clobTokenIds": '["tok-1"]',
-                        "active": True,
-                        "closed": False,
+                        "id": "ev-1",
+                        "title": "Arsenal vs Chelsea",
+                        "markets": [
+                            {
+                                "id": "pm-1",
+                                "question": "Anfield vs Arsenal",
+                                "conditionId": "0xabc",
+                                "clobTokenIds": '["tok-1"]',
+                                "active": True,
+                                "closed": False,
+                            }
+                        ],
                     }
                 ],
             )
@@ -394,10 +400,14 @@ def test_wave_a_external_sync_wrappers(
             200,
             json={
                 "asset_id": "tok-1",
+                "timestamp": "1798284233738",
                 "bids": [{"price": "0.52", "size": "100"}],
                 "asks": [{"price": "0.54", "size": "100"}],
             },
         )
+
+    assert weather.resolve_stadium("阿斯顿维拉") is not None
+    assert weather.resolve_stadium("曼彻斯特联") is not None
 
     with httpx.Client(transport=httpx.MockTransport(pm_handler)) as pm_client:
         pm_res = tasks.polymarket_shadow_sync(
