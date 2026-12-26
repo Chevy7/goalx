@@ -76,6 +76,10 @@ _RECORD_NAMES = (
     "monthly-read",
     "shadow-retrain",
     "core-backup",
+    "srct-deep-silver",
+    "polymarket-shadow",
+    "fotmob-sync",
+    "weather-sync",
 )
 
 
@@ -162,6 +166,10 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "weekly-agent",
         "monthly-read",
         "shadow-retrain",
+        "srct-deep-silver",
+        "polymarket-shadow",
+        "fotmob-sync",
+        "weather-sync",
     ]
     assert by_name["eu-odds-closing"].cli_command == "closing-snapshot"
     assert {name for name in _RECORD_NAMES if not by_name[name].cli} == {
@@ -179,6 +187,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     }
     assert datasets.dead_names() == (
         "guardian-sync",
+        "understat-sync",
         "clubelo-sync",
         "srcb-collect",
         "eu-odds-closing",
@@ -263,6 +272,10 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "monthly-read": "35 9 1 * *",
         "shadow-retrain": "35 10 * * *",
         "core-backup": "45 23 * * *",
+        "srct-deep-silver": "55 8 * * *",
+        "polymarket-shadow": "*/15 * * * *",
+        "fotmob-sync": "25 11,17,21 * * *",
+        "weather-sync": "20 11,17,21 * * *",
     }
 
 

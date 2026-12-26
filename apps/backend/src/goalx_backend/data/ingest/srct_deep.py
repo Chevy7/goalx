@@ -1133,6 +1133,7 @@ def build_srct_deep_silver(store: CorpusStore) -> SilverDeepReport:
     绝不阻塞其余场次重物化。
     """
     report = SilverDeepReport(built_at=utc_now_iso())
+    last_raw_rowid, _ = store.raw_artifacts_high_water(srct.SRCT_PROVIDER)
     raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.STATS_DATASET)
     half_rows: list[dict[str, Any]] = []
     event_rows: list[dict[str, Any]] = []
@@ -1195,6 +1196,7 @@ def build_srct_deep_silver(store: CorpusStore) -> SilverDeepReport:
                 "silver_version": SILVER_DEEP_VERSION,
                 "rows": len(rows),
                 "built_at": report.built_at,
+                "last_raw_rowid": last_raw_rowid,
                 "raw_mtime_fallbacks": report.raw_mtime_fallbacks,
             },
         )
@@ -1207,3 +1209,35 @@ def build_srct_deep_silver(store: CorpusStore) -> SilverDeepReport:
     report.odds_entities_rows = len(odds_rows)
     report.analysis_deep_rows = len(analysis_rows)
     return report
+
+
+ALL_DEEP_DATASETS: tuple[str, ...] = (
+    HALF_STATS_DATASET,
+    EVENTS_DATASET,
+    LINEUPS_DEEP_DATASET,
+    INJURIES_DEEP_DATASET,
+    PLAYER_RATINGS_DATASET,
+    DAY_HALFTIME_DATASET,
+    ODDS_ENTITIES_DATASET,
+    ANALYSIS_DEEP_DATASET,
+)
+
+
+def srct_deep_needs_rebuild(store: CorpusStore) -> bool:
+    """Return True if any of the 8 deep Silver datasets is missing or stale."""
+    current_rowid, _ = store.raw_artifacts_high_water(srct.SRCT_PROVIDER)
+    for dataset_name in ALL_DEEP_DATASETS:
+        root = store.silver_path(srct.SRCT_PROVIDER, dataset_name)
+        parquet_path = root / "data.parquet"
+        meta_path = root / "_meta.json"
+        if not parquet_path.is_file() or not meta_path.is_file():
+            return True
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return True
+        if meta.get("silver_version") != SILVER_DEEP_VERSION:
+            return True
+        if meta.get("last_raw_rowid") != current_rowid:
+            return True
+    return False

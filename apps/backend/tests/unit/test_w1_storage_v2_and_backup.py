@@ -71,6 +71,16 @@ def _seed_legacy_stack(root: Path) -> tuple[StorageLayout, mig_v2.LegacySources]
         "INSERT INTO draw_results (fixture_id, home_goals, away_goals, source, "
         "created_at) VALUES (10, 2, 1, 'uniform', '2026-12-25T23:00:00+00:00')"
     )
+    ops_conn.execute(
+        "INSERT INTO bets (id, mode, market_kind, stake, created_at) "
+        "VALUES (1, 'paper', 'fixed', 100.0, '2026-12-25T02:30:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO bet_execution_receipts "
+        "(id, bet_id, outcome, decision_joint_odds, terminal_odds, slippage_odds, "
+        "recorded_at) VALUES (1, 1, 'purchased', 2.10, 2.08, -0.02, "
+        "'2026-12-25T02:35:00+00:00')"
+    )
     ops_conn.commit()
     ops_conn.close()
 
@@ -178,14 +188,15 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     # Idempotent re-init.
     assert schemas.init_storage_v2(layout) == versions
 
-    # Disjoint partition covers all 152 unique domain tables.
+    # Disjoint partition covers all 153 unique domain tables.
     w = schemas.DOMAIN_TABLES["workstation"]
     r = schemas.DOMAIN_TABLES["reference"]
     c = schemas.DOMAIN_TABLES["catalog"]
     assert w.isdisjoint(r)
     assert w.isdisjoint(c)
     assert r.isdisjoint(c)
-    assert len(w | r | c) == 152
+    assert len(w | r | c) == 153
+    assert "bet_execution_receipts" in w
     assert "jc_identity_adjudications" in r
     assert "jc_srct_manual_variants" in r
     assert "jc_identity_adjudications" not in c
@@ -671,3 +682,99 @@ def test_review_blocker_regressions(tmp_path: Path) -> None:
     # Explicit empty --dbs "" raises BackupConfigError instead of default fallback.
     with pytest.raises(storage_backup.BackupConfigError):
         storage_backup.resolve_enabled_dbs("core", dbs=[""])
+
+
+def test_core_backup_snapshots_active_legacy_db_over_stale_v2_clone(
+    tmp_path: Path,
+) -> None:
+    """Active legacy goalx.db newer than frozen v2 clone MUST be backed up."""
+    state_root = tmp_path / "data"
+    state_root.mkdir()
+    legacy_ops = state_root / "goalx.db"
+    legacy_res = state_root / "goalx-research.db"
+    ops_conn = db.connect(legacy_ops)
+    db.migrate(ops_conn)
+    ops_conn.execute(
+        "INSERT INTO bankroll_events (occurred_at, kind, amount_cny, balance_after) "
+        "VALUES ('2026-12-26T09:00:00+00:00', 'deposit', 500.0, 500.0)"
+    )
+    ops_conn.commit()
+    ops_conn.close()
+    res_conn = db.connect_research(legacy_res)
+    res_conn.close()
+
+    layout = StorageLayout(state_root=state_root, lake_root=tmp_path / "lake")
+    schemas.init_storage_v2(layout)
+    old_ts = datetime(2026, 12, 25, 17, 43, tzinfo=UTC).timestamp()
+    os.utime(layout.workstation_db_path, (old_ts, old_ts))
+    os.utime(layout.reference_db_path, (old_ts, old_ts))
+
+    settings = Settings(
+        db_path=legacy_ops,
+        research_db_path=legacy_res,
+        corpus_root=tmp_path / "lake",
+        state_root=state_root,
+        backup_dir=tmp_path / "backups",
+        backup_min_free_bytes=1,
+    )
+    receipt = tasks.core_backup(settings)
+    assert receipt["status"] == "completed"
+    assert receipt["included_dbs"] == ["legacy_ops", "legacy_research"]
+    assert Path(str(receipt["archive_path"])).is_file()
+    second = tasks.core_backup(settings)
+    assert second["status"] == "skipped_unchanged"
+    assert second["included_dbs"] == ["legacy_ops", "legacy_research"]
+
+
+def test_parse_half_ah_quotes_gbk_and_orphan_watermarks(tmp_path: Path) -> None:
+    """Verify GBK/GB18030 decoding for Source T AH HTML and watermark recovery."""
+    from goalx_backend.data.ingest import srct
+
+    html = (
+        "<table><tr><td>半场</td><td>0.92</td><td>平手/半球</td>"
+        "<td>0.95</td><td>2026-12-26 10:00</td></tr></table>"
+    ).encode("gbk")
+    quotes = srct.parse_half_ah_quotes(html)
+    assert len(quotes) == 1
+    assert quotes[0]["label"] == "半场"
+    assert quotes[0]["home_water"] == "0.92"
+
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        store.record_job_start(
+            "draw-results-sync", started_at="2026-12-25T21:30:00+00:00"
+        )
+        mode = str(
+            store._checkpoint().execute("PRAGMA journal_mode").fetchone()[0]
+        ).lower()
+        assert mode == "wal"
+        recovered = store.recover_orphaned_running_watermarks(
+            recovered_at="2026-12-26T00:00:00+00:00"
+        )
+        assert recovered == ["draw-results-sync"]
+        wm = store.list_watermarks()["draw-results-sync"]
+        assert wm["last_status"] == "interrupted"
+    finally:
+        store.close()
+
+
+def test_migrate_upgrades_pre_iteration_v80_idempotently(tmp_path: Path) -> None:
+    """Pre-existing v80 DB lacking receipts/contract_semantics auto-upgrades cleanly."""
+    conn = db.connect(tmp_path / "legacy_v80.db")
+    try:
+        assert db.migrate(conn) == 80
+        # Simulate an older v80 DB before Wave A schema additions.
+        conn.execute("DROP TABLE bet_execution_receipts")
+        conn.execute("ALTER TABLE source_match_links DROP COLUMN contract_semantics")
+        conn.commit()
+        assert db.migrate(conn) == 80
+        assert db.table_exists(conn, "bet_execution_receipts")
+        cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(source_match_links)").fetchall()
+        }
+        assert "contract_semantics" in cols
+        # Second pass is a pure read-only no-op.
+        assert db.migrate(conn) == 80
+    finally:
+        conn.close()

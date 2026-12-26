@@ -21,14 +21,17 @@ import json
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import duckdb
+import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
+from loguru import logger
 
+from goalx_backend.config import Settings
 from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 
@@ -810,6 +813,162 @@ def record_polymarket_snapshots(
         "markets": len(market_rows),
         "orderbooks": len(book_rows),
         "trades": len(trade_rows),
+    }
+
+
+def ensure_empty_polymarket_silver(store: CorpusStore) -> None:
+    """Create schema-valid empty Parquet files so DuckDB views register cleanly."""
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    for dataset, schema in (
+        (MARKETS_DATASET, _MARKETS_SCHEMA),
+        (ORDERBOOK_DATASET, _ORDERBOOK_SCHEMA),
+        (TRADES_DATASET, _TRADES_SCHEMA),
+    ):
+        root = store.silver_path(POLYMARKET_PROVIDER, dataset)
+        if (root / "data.parquet").is_file():
+            continue
+        silver.write_dataset_file(root, [], schema)
+        silver.write_dataset_meta(
+            root,
+            {
+                "silver_version": POLYMARKET_SILVER_VERSION,
+                "rows": 0,
+                "built_at": now_iso,
+            },
+        )
+
+
+def _extract_first_clob_token(raw_item: Mapping[str, Any]) -> str | None:
+    raw_tokens = raw_item.get("clobTokenIds")
+    if isinstance(raw_tokens, str) and raw_tokens.startswith("["):
+        try:
+            decoded = json.loads(raw_tokens)
+        except ValueError:
+            return None
+        return str(decoded[0]) if isinstance(decoded, list) and decoded else None
+    if isinstance(raw_tokens, list) and raw_tokens:
+        return str(raw_tokens[0])
+    return None
+
+
+def _parse_gamma_market_entry(
+    raw_item: object,
+    *,
+    obs_utc: datetime,
+    links: Mapping[str, tuple[int, MarketOutcome | None]],
+) -> tuple[PolymarketMarketRecord, int | None, str | None] | None:
+    if not isinstance(raw_item, Mapping):
+        return None
+    try:
+        rec = parse_gamma_market_payload(raw_item, observed_at=obs_utc)
+    except (TypeError, ValueError):
+        return None
+    link_entry = links.get(rec.market_id)
+    fixture_id: int | None = None
+    if link_entry is not None:
+        fixture_id = link_entry[0]
+        if link_entry[1] is not None and rec.outcome is None:
+            rec = replace(rec, outcome=link_entry[1])
+    return rec, fixture_id, _extract_first_clob_token(raw_item)
+
+
+def _fetch_orderbook_snapshots(
+    client: httpx.Client,
+    clob_base: str,
+    token_targets: Sequence[tuple[str, str]],
+    *,
+    obs_utc: datetime,
+) -> tuple[list[OrderbookSnapshot], int]:
+    orderbooks: list[OrderbookSnapshot] = []
+    errors = 0
+    for market_id, token_id in token_targets:
+        try:
+            book_resp = client.get(
+                f"{clob_base}/book",
+                params={"token_id": token_id},
+                timeout=10.0,
+            )
+            book_resp.raise_for_status()
+            book_payload = book_resp.json()
+            if isinstance(book_payload, Mapping):
+                anchored = dict(book_payload)
+                anchored["market"] = market_id
+                orderbooks.append(
+                    parse_clob_orderbook_payload(anchored, observed_at=obs_utc)
+                )
+        except (httpx.HTTPError, ValueError):
+            errors += 1
+    return orderbooks, errors
+
+
+def collect_public_polymarket_snapshots(
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client,
+    *,
+    linked_markets: Mapping[str, tuple[int, MarketOutcome | None]] | None = None,
+    limit: int = 30,
+    observed_at: datetime | None = None,
+) -> dict[str, object]:
+    """Read-only public GET shadow recorder for Polymarket soccer markets & L2."""
+    ensure_empty_polymarket_silver(store)
+    if not settings.polymarket_enabled:
+        return {"status": "disabled", "markets": 0, "orderbooks": 0, "trades": 0}
+    obs_utc = _require_aware_utc(observed_at or datetime.now(UTC), "observed_at")
+    gamma_base = settings.polymarket_gamma_url.rstrip("/")
+    clob_base = settings.polymarket_clob_url.rstrip("/")
+    try:
+        resp = client.get(
+            f"{gamma_base}/markets",
+            params={
+                "active": "true",
+                "closed": "false",
+                "tag_slug": "soccer",
+                "limit": str(limit),
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("polymarket gamma fetch degraded: {}", exc)
+        return {
+            "status": "degraded",
+            "error": f"{type(exc).__name__}: {exc}"[:160],
+            "markets": 0,
+            "orderbooks": 0,
+            "trades": 0,
+        }
+    items = payload if isinstance(payload, list) else []
+    links = linked_markets or {}
+    markets: list[PolymarketMarketRecord] = []
+    fixture_ids: dict[str, int] = {}
+    token_targets: list[tuple[str, str]] = []
+    for raw_item in items:
+        parsed = _parse_gamma_market_entry(raw_item, obs_utc=obs_utc, links=links)
+        if parsed is None:
+            continue
+        rec, fid, token_id = parsed
+        markets.append(rec)
+        if fid is not None:
+            fixture_ids[rec.market_id] = fid
+        if token_id is not None:
+            token_targets.append((rec.market_id, token_id))
+    orderbooks, err_count = _fetch_orderbook_snapshots(
+        client, clob_base, token_targets[:limit], obs_utc=obs_utc
+    )
+    counts = record_polymarket_snapshots(
+        store,
+        markets=markets,
+        orderbooks=orderbooks,
+        trades=(),
+        fixture_ids=fixture_ids,
+        observed_at=obs_utc,
+    )
+    return {
+        "status": "ok" if err_count == 0 else "partial",
+        **counts,
+        "book_errors": err_count,
     }
 
 

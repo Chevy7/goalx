@@ -467,6 +467,27 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     return row_id
 
 
+def upcoming_fixtures_within(
+    conn: sqlite3.Connection, now_utc_iso: str, end_utc_iso: str
+) -> list[sqlite3.Row]:
+    """Return fixtures kicking off in ``[now_utc_iso, end_utc_iso]`` with team names."""
+    return conn.execute(
+        """
+        SELECT f.id AS fixture_id, f.kickoff_utc,
+               c.name AS competition_name,
+               ht.canonical_name AS home_team,
+               at.canonical_name AS away_team
+        FROM fixtures f
+        JOIN competitions c ON c.id = f.competition_id
+        JOIN teams ht ON ht.id = f.home_team_id
+        JOIN teams at ON at.id = f.away_team_id
+        WHERE f.kickoff_utc >= ? AND f.kickoff_utc <= ?
+        ORDER BY f.kickoff_utc, f.id
+        """,
+        (now_utc_iso, end_utc_iso),
+    ).fetchall()
+
+
 def latest_observation_time(conn: sqlite3.Connection) -> str | None:
     """最新原始观测时刻（无行 None）——采集活性读数（晨检消费，ADR-0008）。"""
     row = conn.execute(

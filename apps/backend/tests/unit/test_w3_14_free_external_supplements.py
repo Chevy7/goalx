@@ -279,3 +279,175 @@ def test_weather_stadium_pit_guard_and_duckdb_views(tmp_path: Path) -> None:
             stadium=azteca,
             observation_kind="actual",
         )
+
+
+def _seed_linked_fixture(db: sqlite3.Connection, now: datetime) -> tuple[int, str]:
+    from goalx_backend.data import fixtures as fx_store
+
+    kickoff = (now + timedelta(hours=6)).isoformat(timespec="seconds")
+    comp_id = fx_store.upsert_competition(db, "EPL")
+    home_id = fx_store.upsert_team(db, "Anfield")
+    away_id = fx_store.upsert_team(db, "Arsenal")
+    fx_id = fx_store.upsert_fixture(db, comp_id, kickoff, home_id, away_id)
+    confirmed_ts = now.isoformat(timespec="seconds")
+    db.executemany(
+        """
+        INSERT INTO source_match_links (
+            fixture_id, source, source_match_id, status, method,
+            contract_semantics, confirmed_at, mapped_at
+        ) VALUES (?, ?, ?, 'linked', 'manual', ?, ?, ?)
+        """,
+        [
+            (fx_id, "srct", "77001", "moneyline", confirmed_ts, confirmed_ts),
+            (fx_id, "polymarket", "pm-1", "ft_1x2_yes", confirmed_ts, confirmed_ts),
+            (fx_id, "fotmob", "fm-1", "match", confirmed_ts, confirmed_ts),
+        ],
+    )
+    db.commit()
+    return fx_id, kickoff
+
+
+def test_wave_a_link_queries_and_srct_deep_run(
+    db: sqlite3.Connection,
+    tmp_path: Path,
+) -> None:
+    """Wave A link queries and srct_deep_silver_run build/skip/force lifecycle."""
+    from goalx_backend import tasks
+    from goalx_backend.data import fixtures as fx_store
+    from goalx_backend.data import mapping
+    from goalx_backend.data.ingest import srct_deep
+
+    now = datetime.now(UTC)
+    fx_id, _ = _seed_linked_fixture(db, now)
+
+    assert mapping.confirmed_polymarket_links(db) == {"pm-1": (fx_id, "ft_1x2_yes")}
+    assert mapping.listed_polymarket_srct_sids(db) == frozenset({"77001"})
+    assert mapping.confirmed_external_links(db, "fotmob") == {"fm-1": "77001"}
+    upcoming = fx_store.upcoming_fixtures_within(
+        db,
+        now.isoformat(timespec="seconds"),
+        (now + timedelta(hours=24)).isoformat(timespec="seconds"),
+    )
+    assert [int(r["fixture_id"]) for r in upcoming] == [fx_id]
+
+    settings = Settings(
+        _env_file=None,
+        corpus_root=tmp_path / "corpus",
+        polymarket_enabled=True,
+    )
+    r1 = tasks.srct_deep_silver_run(settings=settings)
+    assert r1["mode"] == "built"
+    assert Path(str(r1["duckdb"])).is_file()
+    store = CorpusStore(settings.corpus_root)
+    try:
+        for ds in srct_deep.ALL_DEEP_DATASETS:
+            assert (store.silver_path("srct", ds) / "data.parquet").is_file()
+    finally:
+        store.close()
+    assert tasks.srct_deep_silver_run(settings=settings) == {
+        "mode": "skip",
+        "reason": "up_to_date",
+    }
+    assert tasks.srct_deep_silver_run(force=True, settings=settings)["mode"] == "built"
+
+
+def test_wave_a_external_sync_wrappers(
+    db: sqlite3.Connection,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave A polymarket/fotmob/weather task wrappers handle ok and HTTP error."""
+    from contextlib import contextmanager
+
+    from goalx_backend import tasks
+    from goalx_backend.data.ingest import polymarket
+
+    @contextmanager
+    def _fake_conn():
+        yield db
+
+    monkeypatch.setattr(tasks, "task_conn", _fake_conn)
+    now = datetime.now(UTC)
+    _seed_linked_fixture(db, now)
+    settings = Settings(
+        _env_file=None,
+        corpus_root=tmp_path / "corpus",
+        polymarket_enabled=True,
+    )
+
+    def pm_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/markets"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "pm-1",
+                        "question": "Anfield vs Arsenal",
+                        "conditionId": "0xabc",
+                        "clobTokenIds": '["tok-1"]',
+                        "active": True,
+                        "closed": False,
+                    }
+                ],
+            )
+        return httpx.Response(
+            200,
+            json={
+                "asset_id": "tok-1",
+                "bids": [{"price": "0.52", "size": "100"}],
+                "asks": [{"price": "0.54", "size": "100"}],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(pm_handler)) as pm_client:
+        pm_res = tasks.polymarket_shadow_sync(
+            limit=5, settings=settings, client=pm_client
+        )
+    assert pm_res["status"] == "ok"
+    assert pm_res["markets"] == 1
+    assert pm_res["orderbooks"] == 1
+
+    empty_store = CorpusStore(tmp_path / "corpus_pm_empty")
+    try:
+        with httpx.Client(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(503, text="down"))
+        ) as pm_bad_client:
+            pm_deg = polymarket.collect_public_polymarket_snapshots(
+                empty_store, settings, pm_bad_client
+            )
+        assert pm_deg["status"] == "degraded"
+        assert (
+            empty_store.silver_path("polymarket", "polymarket_markets") / "data.parquet"
+        ).is_file()
+    finally:
+        empty_store.close()
+
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, content=_fotmob_payload())
+        )
+    ) as fm_client:
+        fm_res = tasks.fotmob_sync(settings=settings, client=fm_client)
+    assert isinstance(fm_res["fetch"], dict)
+    assert fm_res["fetch"]["fetched"] == 1
+    assert isinstance(fm_res["silver"], dict)
+    assert fm_res["silver"]["lineup_rows"] == 1
+
+    weather_body = json.dumps(
+        {
+            "hourly": {
+                "time": [(now + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M")],
+                "temperature_2m": [11.0],
+                "precipitation": [0.0],
+                "wind_gusts_10m": [15.0],
+                "weather_code": [0],
+            }
+        }
+    ).encode()
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(200, content=weather_body)
+        )
+    ) as w_client:
+        w_res = tasks.weather_sync(settings=settings, client=w_client)
+    assert w_res["fetched"] == 1

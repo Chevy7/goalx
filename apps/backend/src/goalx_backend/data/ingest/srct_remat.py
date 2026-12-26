@@ -62,7 +62,7 @@ from goalx_backend.db import utc_now_iso
 # 此余量必被 memorystatus SIGKILL（10-22~24 四次实证，静默断链）；`--full`
 # 显式人值守不拦。低于即 deferred 降级（水位不推下轮重做），人按停栈
 # 安静全量口径处理。
-FULL_REMAT_MIN_HEADROOM_BYTES = 6 * 1024**3
+FULL_REMAT_MIN_HEADROOM_BYTES = 4 * 1024**3
 FULL_DEFERRED_POST_BEAT_PREFIX = "full_deferred_post_beat:"
 
 

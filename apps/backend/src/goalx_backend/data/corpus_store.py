@@ -631,12 +631,24 @@ class CorpusStore:
         _create_checkpoint_tables(self._checkpoint())
 
     def _checkpoint(self) -> sqlite3.Connection:
-        # ponytail: 进程内单连接串行用；调度器水位写入已兜 sqlite3.Error 防泄漏
+        # WAL + busy_timeout：支持 srct-night 与 24/7 srct-shift 并发短事务不撞锁
         if self._conn is None:
             self.root.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(self.checkpoint_path)
-            self._conn.row_factory = sqlite3.Row
-            _create_checkpoint_tables(self._conn)
+            conn = sqlite3.connect(self.checkpoint_path, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=15000")
+            for attempt in range(3):
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 2:  # noqa: PLR2004
+                        raise
+                    import time  # noqa: PLC0415
+
+                    time.sleep(0.1)
+            _create_checkpoint_tables(conn)
+            self._conn = conn
         return self._conn
 
     def has(self, provider: str, dataset: str, key: str) -> bool:
@@ -2378,6 +2390,35 @@ class CorpusStore:
         """读取全部调度作业运行水位，键为 `job_key`。"""
         rows = self._checkpoint().execute("SELECT * FROM dataset_watermarks").fetchall()
         return {str(row["job_key"]): dict(row) for row in rows}
+
+    def recover_orphaned_running_watermarks(
+        self, *, recovered_at: str | None = None
+    ) -> list[str]:
+        """Mark stale `running` watermarks left by prior crashes as `interrupted`."""
+        ts = recovered_at or utc_now_iso()
+        conn = self._checkpoint()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            rows = conn.execute(
+                "SELECT job_key FROM dataset_watermarks WHERE last_status = 'running'"
+            ).fetchall()
+            keys = [str(row["job_key"]) for row in rows]
+            if keys:
+                conn.execute(
+                    """
+                    UPDATE dataset_watermarks
+                    SET last_status = 'interrupted',
+                        last_error = 'interrupted by prior process exit',
+                        updated_at = ?
+                    WHERE last_status = 'running'
+                    """,
+                    (ts,),
+                )
+            conn.commit()
+            return keys
+        except BaseException:
+            conn.rollback()
+            raise
 
     def record_job_start(self, job_key: str, *, started_at: str) -> None:
         """记录调度作业启动时刻（状态置 `running`）。"""

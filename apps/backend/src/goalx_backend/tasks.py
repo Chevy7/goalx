@@ -92,6 +92,7 @@ from goalx_backend.data.ingest import (
     draw_publish,
     elo_silver,
     fdhist,
+    fotmob,
     guardian,
     held_audit,
     jc,
@@ -100,11 +101,13 @@ from goalx_backend.data.ingest import (
     news_pit,
     oddsapi,
     openfootball,
+    polymarket,
     propline,
     sporttery,
     srcb,
     srct,
     srct_asof,
+    srct_deep,
     srct_market,
     srct_night,
     srct_odds,
@@ -117,6 +120,7 @@ from goalx_backend.data.ingest import (
     tm_coach,
     understat,
     uniform,
+    weather,
     zucai_official,
 )
 from goalx_backend.data.ingest.shell import browser_ssl_context, polite_client
@@ -195,7 +199,11 @@ from goalx_backend.modelling.team_align import (
 )
 from goalx_backend.models import BetMode
 from goalx_backend.settlement import ResultFacts
-from goalx_backend.storage_backup import BackupPolicy, backup_workstation
+from goalx_backend.storage_backup import (
+    BackupPolicy,
+    backup_legacy_active_dbs,
+    backup_workstation,
+)
 from goalx_backend.storage_layout import CORE_BACKUP_DOMAINS, StorageLayout
 
 
@@ -590,6 +598,7 @@ def srct_shift_run(
     now = datetime.now(UTC)
     prematch: list[tuple[str, datetime]] = []
     listed_sporttery: frozenset[str] = frozenset()
+    effective_polymarket: frozenset[str] = listed_polymarket_sids
     prematch_degraded: str | None = None
     try:
         with task_conn() as conn:
@@ -600,8 +609,10 @@ def srct_shift_run(
     try:
         with task_conn() as conn:
             listed_sporttery = srct_prematch.jc_listed_sporttery_sids(conn, now)
+            if not effective_polymarket:
+                effective_polymarket = mapping.listed_polymarket_srct_sids(conn)
     except (sqlite3.Error, ValueError) as exc:
-        logger.warning("listed sporttery 扩围集合解析降级（{}）", exc)
+        logger.warning("listed sporttery/polymarket 扩围集合解析降级（{}）", exc)
     try:
         with ExitStack() as stack:
             run_client = (
@@ -622,7 +633,7 @@ def srct_shift_run(
                 prematch_candidates=prematch,
                 listed_sporttery_sids=listed_sporttery,
                 listed_pool_sids=listed_pool_sids,
-                listed_polymarket_sids=listed_polymarket_sids,
+                listed_polymarket_sids=effective_polymarket,
             )
     finally:
         store.close()
@@ -743,6 +754,7 @@ def _gold_rebuild_gold_worker(settings: Settings) -> gold.GoldBuildReport:
         try:
             migrate(face)  # admin_match_exclusions 缺表即 fail-closed 的前提
             duck_con = corpus_duckdb.connect(settings)
+            duck_limits.apply_build_limits(duck_con)
             try:
                 return gold.build_match_features(store, face, duck_con)
             finally:
@@ -761,6 +773,7 @@ def _gold_rebuild_derivations_worker(settings: Settings) -> dict[str, object]:
         try:
             migrate(face)
             duck_con = corpus_duckdb.connect(settings)
+            duck_limits.apply_build_limits(duck_con)
             try:
                 out: dict[str, object] = {}
                 if elo_silver.elo_stale_reason(store, face) is not None:
@@ -2124,15 +2137,18 @@ def intel_collection() -> dict[str, object]:
     with task_conn() as conn:
         stats = collect_pool_intel(conn)
     injury: dict[str, object] = {}
-    try:
-        with (
-            task_conn() as conn,
-            httpx.Client(verify=browser_ssl_context()) as client,
-        ):
-            injury = injury_stats_dict(collect_injury_intel(conn, client))
-    except httpx.HTTPError as exc:
-        logger.warning("澳客伤停采集整体失败（推导情报不受影响）: {}", exc)
-        injury = {"error": str(exc)}
+    if get_settings().okooo_formation_enabled:
+        try:
+            with (
+                task_conn() as conn,
+                httpx.Client(verify=browser_ssl_context()) as client,
+            ):
+                injury = injury_stats_dict(collect_injury_intel(conn, client))
+        except httpx.HTTPError as exc:
+            logger.warning("澳客伤停采集整体失败（推导情报不受影响）: {}", exc)
+            injury = {"error": str(exc)}
+    else:
+        injury = {"status": "disabled"}
     sina: dict[str, object] = {}
     try:
         with (
@@ -6037,19 +6053,156 @@ def _catalog_identity(
     return jc_srct_identity.catalog_identity(rconn, jc_match_id, as_of=as_of)
 
 
-def core_backup(settings: Settings | None = None) -> dict[str, object]:
-    """Daily post-market ``core`` tier hot backup (workstation + reference, D-6)."""
+def srct_deep_silver_run(
+    *,
+    force: bool = False,
+    settings: Settings | None = None,
+) -> dict[str, object]:
+    """Zero-network rebuild of the 8 Source T deep Silver Parquet tables."""
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        with srct_remat.silver_build_lock(store):
+            if not force and not srct_deep.srct_deep_needs_rebuild(store):
+                return {"mode": "skip", "reason": "up_to_date"}
+            report = srct_deep.build_srct_deep_silver(store)
+            duck_path = corpus_duckdb.build_corpus_duckdb(store)
+            return {
+                "mode": "built",
+                "duckdb": str(duck_path),
+                **asdict(report),
+            }
+    except srct_remat.RematLockBusy as exc:
+        return {"mode": "deferred", "busy": str(exc)}
+    finally:
+        store.close()
+
+
+def polymarket_shadow_sync(
+    *,
+    limit: int = 30,
+    settings: Settings | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, object]:
+    """Read-only public Polymarket soccer directory & L2 top-5 shadow recorder."""
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    linked: dict[str, tuple[int, polymarket.MarketOutcome | None]] = {}
+    try:
+        with task_conn() as conn:
+            raw_links = mapping.confirmed_polymarket_links(conn)
+            for market_id, (fid, _sem) in raw_links.items():
+                linked[market_id] = (fid, None)
+    except sqlite3.Error as exc:
+        logger.warning("polymarket link lookup degraded: {}", exc)
+    try:
+        with ExitStack() as stack:
+            run_client = (
+                client
+                if client is not None
+                else stack.enter_context(httpx.Client(verify=browser_ssl_context()))
+            )
+            stats = polymarket.collect_public_polymarket_snapshots(
+                store,
+                resolved,
+                run_client,
+                linked_markets=linked,
+                limit=limit,
+            )
+        corpus_duckdb.build_corpus_duckdb(store)
+        return stats
+    finally:
+        store.close()
+
+
+def fotmob_sync(
+    *,
+    settings: Settings | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, object]:
+    """Supplemental FotMob expected lineup/injury/xG fetch + zero-network Silver."""
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    sid_map: dict[str, str] = {}
+    try:
+        with task_conn() as conn:
+            sid_map = mapping.confirmed_external_links(conn, "fotmob")
+    except sqlite3.Error as exc:
+        logger.warning("fotmob link lookup degraded: {}", exc)
+    try:
+        with ExitStack() as stack:
+            run_client = (
+                client
+                if client is not None
+                else stack.enter_context(httpx.Client(verify=browser_ssl_context()))
+            )
+            fetch_stats = fotmob.collect_match_details(
+                store,
+                resolved,
+                run_client,
+                sorted(sid_map),
+                sid_map=sid_map,
+            )
+        silver_report = fotmob.build_fotmob_silver(store, sid_map=sid_map)
+        corpus_duckdb.build_corpus_duckdb(store)
+        return {
+            "fetch": asdict(fetch_stats),
+            "silver": asdict(silver_report),
+        }
+    finally:
+        store.close()
+
+
+def weather_sync(
+    *,
+    horizon_hours: int = 48,
+    settings: Settings | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, object]:
+    """Collect strict pre-match Open-Meteo forecasts for upcoming fixtures."""
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    now = datetime.now(UTC)
+    end = now + timedelta(hours=horizon_hours)
+    requests: list[tuple[str, str, str]] = []
+    try:
+        with task_conn() as conn:
+            for row in fx_store.upcoming_fixtures_within(
+                conn,
+                now.isoformat(timespec="seconds"),
+                end.isoformat(timespec="seconds"),
+            ):
+                requests.append(
+                    (
+                        str(row["fixture_id"]),
+                        str(row["home_team"]),
+                        str(row["kickoff_utc"]),
+                    )
+                )
+    except sqlite3.Error as exc:
+        logger.warning("weather upcoming fixture lookup degraded: {}", exc)
+    try:
+        with ExitStack() as stack:
+            run_client = (
+                client
+                if client is not None
+                else stack.enter_context(httpx.Client(verify=browser_ssl_context()))
+            )
+            report = weather.collect_prematch_weather(
+                store, resolved, run_client, requests
+            )
+        corpus_duckdb.build_corpus_duckdb(store)
+        return asdict(report)
+    finally:
+        store.close()
+
+
+def core_backup(
+    settings: Settings | None = None, *, force: bool = False
+) -> dict[str, object]:
+    """Daily post-market ``core`` tier hot backup (D-6; covers active legacy DB)."""
     resolved = settings or get_settings()
     layout = StorageLayout.from_settings(resolved)
-    missing = [dom for dom in CORE_BACKUP_DOMAINS if not layout.db_path(dom).is_file()]
-    # Only skip cleanly before cutover when NEITHER core DB exists.
-    # A single missing RPO=0 core DB MUST fail closed and alert!
-    if len(missing) == len(CORE_BACKUP_DOMAINS):
-        return {
-            "status": "skipped_unmigrated",
-            "state_root": str(layout.state_root),
-            "missing_dbs": list(missing),
-        }
 
     def _alert_on_failure(title: str, message: str) -> None:
         event = ops_alerts.emit_alert(
@@ -6072,10 +6225,48 @@ def core_backup(settings: Settings | None = None) -> dict[str, object]:
         gfs_daily_keep=resolved.backup_gfs_daily_keep,
         gfs_weekly_keep=resolved.backup_gfs_weekly_keep,
     )
+
+    state_root_resolved = layout.state_root.resolve(strict=False)
+    legacy_ops = (
+        resolved.db_path
+        if resolved.db_path.parent.resolve(strict=False) == state_root_resolved
+        else layout.state_root / "goalx.db"
+    )
+    legacy_research = (
+        resolved.research_db_path
+        if resolved.research_db_path.parent.resolve(strict=False) == state_root_resolved
+        else layout.state_root / "goalx-research.db"
+    )
+    missing = [dom for dom in CORE_BACKUP_DOMAINS if not layout.db_path(dom).is_file()]
+    use_legacy = legacy_ops.is_file() and (
+        len(missing) == len(CORE_BACKUP_DOMAINS)
+        or legacy_ops.stat().st_mtime > layout.workstation_db_path.stat().st_mtime
+    )
+    if use_legacy:
+        return backup_legacy_active_dbs(
+            legacy_ops,
+            legacy_research if legacy_research.is_file() else None,
+            backup_dir=layout.resolved_backup_dir,
+            lock_path=layout.runtime_dir / ".backup.lock",
+            policy=policy,
+            force=force,
+            on_failure_alert=_alert_on_failure,
+        )
+
+    # Only skip cleanly before cutover when NEITHER core DB nor legacy DB exists.
+    # A single missing RPO=0 core DB MUST fail closed and alert!
+    if len(missing) == len(CORE_BACKUP_DOMAINS):
+        return {
+            "status": "skipped_unmigrated",
+            "state_root": str(layout.state_root),
+            "missing_dbs": list(missing),
+        }
+
     return backup_workstation(
         layout,
         profile="core",
         env_enabled_dbs=resolved.backup_enabled_dbs,
         policy=policy,
+        force=force,
         on_failure_alert=_alert_on_failure,
     )

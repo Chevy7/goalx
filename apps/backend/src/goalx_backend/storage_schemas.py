@@ -159,6 +159,7 @@ _WORKSTATION_TABLES_SET: frozenset[str] = frozenset(
         "anchor_sentinel_weekly",
         "auto_paper_runs",
         "bankroll_events",
+        "bet_execution_receipts",
         "bet_legs",
         "bet_price_timeline",
         "bet_slips",
@@ -331,6 +332,7 @@ _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS anchor_sentinel_weekly (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            iso_year INTEGER NOT NULL,\n            iso_week INTEGER NOT NULL,\n            axis TEXT NOT NULL,\n            status TEXT NOT NULL\n                CHECK (status IN ('ok', 'warn', 'alert', 'insufficient')),\n            n_fixtures INTEGER NOT NULL,\n            metrics_json TEXT NOT NULL,\n            note TEXT,\n            computed_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS \"auto_paper_runs\" (\n                business_date TEXT NOT NULL,\n                anchor_label TEXT NOT NULL,\n                strategy TEXT NOT NULL DEFAULT 'auto-v1',\n                ran_at TEXT NOT NULL,\n                candidates INTEGER NOT NULL DEFAULT 0,\n                bets INTEGER NOT NULL DEFAULT 0,\n                slips INTEGER NOT NULL DEFAULT 0,\n                zero_note TEXT,\n                detail_json TEXT,\n                PRIMARY KEY (business_date, anchor_label, strategy)\n            ) STRICT",
     "CREATE TABLE IF NOT EXISTS bankroll_events (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        kind TEXT NOT NULL\n            CHECK (kind IN ('deposit', 'withdraw', 'bet_stake', 'bet_payout', 'cost')),\n        amount_cny REAL NOT NULL,\n        balance_after REAL NOT NULL,\n        bet_id INTEGER REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        note TEXT\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS bet_execution_receipts (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL UNIQUE REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        outcome TEXT NOT NULL CHECK (outcome IN ('purchased', 'aborted_below_floor')),\n        decision_joint_odds REAL NOT NULL CHECK (decision_joint_odds > 1),\n        walk_away_floor REAL,\n        terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),\n        slippage_odds REAL NOT NULL,\n        slippage_ev_delta REAL,\n        printed_stake REAL CHECK (printed_stake IS NULL OR printed_stake >= 2),\n        printed_at TEXT,\n        bankroll_delta REAL NOT NULL DEFAULT 0,\n        note TEXT,\n        recorded_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_legs (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL REFERENCES bets(id),\n        fixture_id INTEGER NOT NULL,\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        locked_odds REAL NOT NULL CHECK (locked_odds > 0),\n        snapshot_id INTEGER,\n        meta TEXT, actual_odds REAL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_price_timeline (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stage TEXT NOT NULL\n                CHECK (stage IN ('discovery', 'decision', 'confirm', 'ticket')),\n            odds REAL,\n            snapshot_id INTEGER,\n            recorded_at TEXT NOT NULL,\n            UNIQUE (bet_id, fixture_id, stage)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_slips (\n        id INTEGER PRIMARY KEY,\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        source TEXT NOT NULL DEFAULT 'manual',\n        pool_period_id INTEGER,\n        placed_at TEXT,\n        note TEXT,\n        created_at TEXT NOT NULL\n    ) STRICT",
@@ -373,6 +375,7 @@ _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS weekly_agent_state (\n            face TEXT PRIMARY KEY,\n            updated_at TEXT NOT NULL,\n            stats TEXT NOT NULL\n        ) STRICT",
 )
 _WORKSTATION_INDEX_DDL: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_bet_execution_receipts_recorded_at ON bet_execution_receipts(recorded_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_client_request_id\n        ON bets(client_request_id) WHERE client_request_id IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_bets_decision_stage_status\n        ON bets (decision_stage, status)",
     "CREATE INDEX IF NOT EXISTS idx_frozen_decisions_date ON frozen_decisions (business_date)",
@@ -390,6 +393,8 @@ _WORKSTATION_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_version_transitions\n            ON version_transitions (version_id, id)",
 )
 _WORKSTATION_TRIGGER_DDL: tuple[str, ...] = (
+    "CREATE TRIGGER IF NOT EXISTS bet_execution_receipts_no_delete\n            BEFORE DELETE ON bet_execution_receipts\n            BEGIN SELECT RAISE(ABORT, 'bet_execution_receipts is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS bet_execution_receipts_no_update\n            BEFORE UPDATE ON bet_execution_receipts\n            BEGIN SELECT RAISE(ABORT, 'bet_execution_receipts is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS contraction_clock_readings_no_delete\n                BEFORE DELETE ON contraction_clock_readings\n                BEGIN SELECT RAISE(ABORT, 'contraction_clock_readings is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS contraction_clock_readings_no_update\n                BEFORE UPDATE ON contraction_clock_readings\n                BEGIN SELECT RAISE(ABORT, 'contraction_clock_readings is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS contraction_transitions_no_delete\n                BEFORE DELETE ON contraction_transitions\n                BEGIN SELECT RAISE(ABORT, 'contraction_transitions is append-only'); END",

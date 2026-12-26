@@ -308,7 +308,7 @@ depends_on = ["goalx_backend.db"]
 
 [[modules]]
 path = "goalx_backend.flows"
-depends_on = ["goalx_backend.evaluation", "goalx_backend.modelling", "goalx_backend.betting", "goalx_backend.tasks", "goalx_backend.watchdog", "goalx_backend.data.price_ledger"]
+depends_on = ["goalx_backend.config", "goalx_backend.evaluation", "goalx_backend.modelling", "goalx_backend.betting", "goalx_backend.tasks", "goalx_backend.watchdog", "goalx_backend.data.price_ledger"]
 
 [[modules]]
 path = "goalx_backend.llm"
