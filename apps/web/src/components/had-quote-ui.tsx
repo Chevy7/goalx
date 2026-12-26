@@ -1,7 +1,7 @@
 import type { HadQuoteStatus, TodayFixture } from "../api/goalx";
 import { newRequestId } from "../lib/basket-store";
 import type { Leg, ProbabilitySnapshot, ProbabilitySource } from "../lib/basket-types";
-import { localTime, SELECTION_LABELS, SELECTIONS, type Selection, TABULAR_NUMS } from "../lib/ui";
+import { formatFixtureScore, localTime, SELECTION_LABELS, SELECTIONS, type Selection, TABULAR_NUMS } from "../lib/ui";
 import { GlossaryTerm } from "./glossary-term";
 import { Badge } from "./ui/badge";
 
@@ -146,6 +146,18 @@ export function isPickable(fixture: PickableFixture, now: number): boolean {
 	}
 	const quote = fixture.had_quote;
 	if (quote?.status !== "valid" || quote.sale_state !== "on_sale") {
+		return false;
+	}
+	const kickoff = new Date(fixture.kickoff_utc).getTime();
+	return !Number.isNaN(kickoff) && kickoff > now;
+}
+
+/** 可执行 HHAD 跨线窗口 = 未开赛 + 未完场/未取消 + 非停售 + 未命中逆向保护拒单 + cross_line_window=true。 */
+export function isTradableCrossLine(fixture: TodayFixture, now: number): boolean {
+	if (fixture.hhad_cross_line?.cross_line_window !== true || fixture.adverse_selection_trap === true) {
+		return false;
+	}
+	if (fixture.had_quote?.sale_state === "stopped" || formatFixtureScore(fixture) !== null) {
 		return false;
 	}
 	const kickoff = new Date(fixture.kickoff_utc).getTime();

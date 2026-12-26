@@ -10,12 +10,14 @@ import {
 	fetchNoCandidateAttribution,
 	fetchTodayFixtures,
 	fetchValidationProgress,
+	type TodayFixture,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
-import { isPickable, localTime } from "../components/had-quote-ui";
+import { EligibilityBadge, isPickable, isTradableCrossLine, kickoffInfo, localTime } from "../components/had-quote-ui";
 import { Badge } from "../components/ui/badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import {
 	attributionKey,
 	bankrollKey,
@@ -26,12 +28,16 @@ import {
 	validationProgressKey,
 } from "../lib/query-keys";
 import {
+	addDays,
 	beijingBusinessDate,
+	dayLabel,
 	earliestKickoffMs,
+	formatFixtureScore,
 	openBetFixtureIds,
 	pnlClass,
 	signedCnyAlways,
 	TABULAR_NUMS,
+	weekdayLabel,
 } from "../lib/ui";
 
 import { useNow } from "../lib/use-now";
@@ -161,8 +167,34 @@ function BucketCard({
 	);
 }
 
+const RADAR_PREVIEW_LIMIT = 8;
+
+function rankRadarFixtures(items: readonly TodayFixture[], now: number): TodayFixture[] {
+	return [...items].sort((a, b) => {
+		const aPick = isPickable(a, now) && a.adverse_selection_trap !== true ? 1 : 0;
+		const bPick = isPickable(b, now) && b.adverse_selection_trap !== true ? 1 : 0;
+		if (aPick !== bPick) return bPick - aPick;
+		const aCross = isTradableCrossLine(a, now) ? 1 : 0;
+		const bCross = isTradableCrossLine(b, now) ? 1 : 0;
+		if (aCross !== bCross) return bCross - aCross;
+		const aUpcoming = kickoffInfo(a.kickoff_utc, now).passed ? 0 : 1;
+		const bUpcoming = kickoffInfo(b.kickoff_utc, now).passed ? 0 : 1;
+		if (aUpcoming !== bUpcoming) return bUpcoming - aUpcoming;
+		return a.kickoff_utc.localeCompare(b.kickoff_utc) || a.match_code.localeCompare(b.match_code);
+	});
+}
+
 export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) {
-	const todayQuery = useQuery({ queryKey: todayFixturesKey(1), queryFn: () => fetchTodayFixtures(undefined, 1) });
+	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
+	const today = beijingBusinessDate(now);
+	const yesterday = addDays(today, -1);
+	const tomorrow = addDays(today, 1);
+
+	// 单一 4 日滚动盘面查询（昨天/今天/明天/后天）：避免双请求撕裂，首屏直出近 3 日雷达且切"全部盘面"0ms 命中
+	const boardQuery = useQuery({
+		queryKey: todayFixturesKey(4, yesterday),
+		queryFn: () => fetchTodayFixtures(yesterday, 4),
+	});
 	// 票 10：待办规则走 only_open 面（待办/结算判定集合，服务端不有界）；
 	// 经济面（真金 ROI/未结数、今日纸面盈亏）走 /bets/summary 全量聚合
 	const betsQuery = useQuery({ queryKey: openBetsKey, queryFn: () => fetchBets({ only_open: true }) });
@@ -176,18 +208,39 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 		queryFn: () => fetchNoCandidateAttribution(undefined, 1),
 	});
 	const [openBucket, setOpenBucket] = useState<string | null>(null);
-	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
+	const [selectedRadarDay, setSelectedRadarDay] = useState<string | null>(null);
 
-	const fixtures = todayQuery.data ?? [];
+	const boardFixtures = boardQuery.data ?? [];
+	const radarDays = [yesterday, today, tomorrow] as const;
+	const radarByDay = {
+		[yesterday]: boardFixtures.filter((f) => (f.business_date ?? today) === yesterday),
+		[today]: boardFixtures.filter((f) => (f.business_date ?? today) === today),
+		[tomorrow]: boardFixtures.filter((f) => (f.business_date ?? today) === tomorrow),
+	};
+	const fixtures = radarByDay[today] ?? [];
+	const defaultRadarDay =
+		fixtures.length > 0
+			? today
+			: (radarByDay[yesterday]?.length ?? 0) > 0
+				? yesterday
+				: (radarByDay[tomorrow]?.length ?? 0) > 0
+					? tomorrow
+					: today;
+	const activeRadarDay =
+		selectedRadarDay !== null && (radarDays as readonly string[]).includes(selectedRadarDay)
+			? selectedRadarDay
+			: defaultRadarDay;
+	const activeRadarFixtures = rankRadarFixtures(radarByDay[activeRadarDay] ?? [], now);
+	const radarPreviewRows = activeRadarFixtures.slice(0, RADAR_PREVIEW_LIMIT);
 	const bets = betsQuery.data ?? [];
 	const results = drawQuery.data ?? [];
 
-	const coreQueries = [todayQuery, betsQuery, summaryQuery, bankrollQuery];
+	const coreQueries = [boardQuery, betsQuery, summaryQuery, bankrollQuery];
 	const corePending = coreQueries.some((query) => query.isPending);
 	const coreFailed = coreQueries.every((query) => query.isError);
 
 	function retryAll() {
-		void todayQuery.refetch();
+		void boardQuery.refetch();
 		void betsQuery.refetch();
 		void summaryQuery.refetch();
 		void bankrollQuery.refetch();
@@ -267,7 +320,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const afterTen = new Date(now + 8 * 3_600_000).getUTCHours() >= 10;
 	const jcMissing = fixtures.every((fixture) => !fixture.jc_updated_at);
 	const euMissing = fixtures.every((fixture) => !fixture.joined);
-	if (todayQuery.isSuccess && afterTen && (jcMissing || euMissing)) {
+	if (boardQuery.isSuccess && afterTen && (jcMissing || euMissing)) {
 		const missing =
 			fixtures.length === 0
 				? "今日无场次数据——竞彩快照可能未拉取"
@@ -292,7 +345,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 		if (drawQuery.isError) {
 			notes.push("开奖结果加载失败——待录赛果与可结算判定暂缺。");
 		}
-		if (todayQuery.isError) {
+		if (boardQuery.isError) {
 			notes.push("今日场次加载失败——紧迫倒计时与数据异常判定暂缺。");
 		}
 	}
@@ -376,6 +429,160 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 									</p>
 								))}
 							</div>
+						</section>
+
+						<section aria-labelledby="overview-radar-heading" className="mb-8" data-testid="overview-board-radar">
+							<div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+								<div className="flex flex-wrap items-baseline gap-2">
+									<h2 id="overview-radar-heading" className="text-sm font-medium">
+										近 3 日盘面速览
+									</h2>
+									<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+										{activeRadarDay}
+										{weekdayLabel(activeRadarDay) ? ` · ${weekdayLabel(activeRadarDay)}` : ""}
+									</span>
+								</div>
+
+								<div className="flex flex-wrap items-center gap-2">
+									<fieldset className="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
+										<legend className="sr-only">近3日盘面切换</legend>
+										{radarDays.map((day) => {
+											const count = radarByDay[day]?.length ?? 0;
+											const active = day === activeRadarDay;
+											return (
+												<button
+													key={day}
+													type="button"
+													data-testid={`radar-day-${day}`}
+													aria-pressed={active}
+													onClick={() => setSelectedRadarDay(day)}
+													className={
+														active
+															? "rounded bg-primary px-2.5 py-1 font-medium text-primary-foreground"
+															: "rounded px-2.5 py-1 text-muted-foreground hover:text-foreground"
+													}
+												>
+													{dayLabel(day, now)}
+													<span className={`${TABULAR_NUMS} ml-1`}>{boardQuery.isError ? "—" : count}</span>
+												</button>
+											);
+										})}
+									</fieldset>
+
+									<Link
+										to="/desk"
+										search={activeRadarDay === today ? { view: "all" } : { view: "all", date: activeRadarDay }}
+										data-testid="radar-open-all"
+										className="rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+									>
+										打开完整盘面 →
+									</Link>
+								</div>
+							</div>
+
+							{boardQuery.isError ? (
+								<p
+									data-testid="radar-unavailable"
+									className="rounded-lg border border-border bg-card px-4 py-5 text-sm text-muted-foreground"
+								>
+									盘面速览加载失败——场次数据暂不可达，请稍后重试。
+								</p>
+							) : radarPreviewRows.length === 0 ? (
+								<p className="rounded-lg border border-dashed border-border bg-card px-4 py-5 text-center text-sm text-muted-foreground">
+									{dayLabel(activeRadarDay, now)}暂无已入库竞彩场次，可切换上方昨天/今天/明天查看相邻比赛日。
+								</p>
+							) : (
+								<div className="overflow-x-auto rounded-lg border border-border bg-card">
+									<Table data-density="compact">
+										<TableHeader>
+											<TableRow>
+												<TableHead>时间</TableHead>
+												<TableHead>编号 / 联赛</TableHead>
+												<TableHead>对阵</TableHead>
+												<TableHead>竞彩 H/D/A</TableHead>
+												<TableHead>欧共识</TableHead>
+												<TableHead>状态</TableHead>
+											</TableRow>
+										</TableHeader>
+										<TableBody>
+											{radarPreviewRows.map((fixture) => {
+												const score = formatFixtureScore(fixture);
+												const passed = kickoffInfo(fixture.kickoff_utc, now).passed;
+												return (
+													<TableRow key={fixture.fixture_id} data-testid={`radar-row-${fixture.fixture_id}`}>
+														<TableCell className={`whitespace-nowrap text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+															{localTime(fixture.kickoff_utc)}
+															{score ? (
+																<span className="ml-1">{score.isVoid ? "取消" : "完场"}</span>
+															) : passed ? (
+																<span className="ml-1 text-warning">已开赛</span>
+															) : null}
+														</TableCell>
+														<TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+															<span className="font-medium text-foreground">{fixture.match_code}</span> ·{" "}
+															{fixture.competition}
+															{fixture.tier === "tier1" ? (
+																<span className="ml-1 rounded border border-border px-1 text-[11px]">T1</span>
+															) : null}
+														</TableCell>
+														<TableCell className="whitespace-nowrap text-sm font-medium">
+															<Link
+																to="/fixtures/$id"
+																params={{ id: String(fixture.fixture_id) }}
+																className="text-foreground underline-offset-2 hover:text-primary hover:underline"
+															>
+																{fixture.home_team} vs {fixture.away_team}
+															</Link>
+															{score ? (
+																<span
+																	className={`ml-2 inline-flex items-center rounded border border-border bg-surface-2 px-1.5 py-0.5 text-xs font-semibold ${TABULAR_NUMS} ${
+																		score.isVoid ? "text-warning" : "text-foreground"
+																	}`}
+																>
+																	{score.full}
+																</span>
+															) : null}
+														</TableCell>
+														<TableCell className={`whitespace-nowrap text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+															{fixture.jc_odds.h?.toFixed(2) ?? "—"} / {fixture.jc_odds.d?.toFixed(2) ?? "—"} /{" "}
+															{fixture.jc_odds.a?.toFixed(2) ?? "—"}
+														</TableCell>
+														<TableCell className={`whitespace-nowrap text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+															{fixture.eu_prob
+																? `${((fixture.eu_prob.h ?? 0) * 100).toFixed(0)}/${((fixture.eu_prob.d ?? 0) * 100).toFixed(0)}/${((fixture.eu_prob.a ?? 0) * 100).toFixed(0)}`
+																: "—"}
+														</TableCell>
+														<TableCell className="whitespace-nowrap">
+															<div className="flex items-center gap-1.5">
+																<EligibilityBadge quote={fixture.had_quote} />
+																{fixture.hhad_cross_line?.cross_line_window ? (
+																	<span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+																		HHAD 跨线
+																	</span>
+																) : null}
+															</div>
+														</TableCell>
+													</TableRow>
+												);
+											})}
+										</TableBody>
+									</Table>
+									{activeRadarFixtures.length > RADAR_PREVIEW_LIMIT ? (
+										<div className="flex items-center justify-between border-t border-border px-3 py-2 text-xs text-muted-foreground">
+											<span className={TABULAR_NUMS}>
+												已展示前 {RADAR_PREVIEW_LIMIT} / {activeRadarFixtures.length} 场（按可投资格与开球序）
+											</span>
+											<Link
+												to="/desk"
+												search={activeRadarDay === today ? { view: "all" } : { view: "all", date: activeRadarDay }}
+												className="font-medium text-primary hover:underline"
+											>
+												查看全部 {activeRadarFixtures.length} 场 →
+											</Link>
+										</div>
+									) : null}
+								</div>
+							)}
 						</section>
 
 						<section aria-labelledby="overview-attribution-heading" className="mb-8" data-testid="overview-attribution">
@@ -526,7 +733,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 								>
 									<p className="text-xs text-muted-foreground">今日可投场次</p>
 									<p className={`mt-1 text-2xl font-semibold ${TABULAR_NUMS}`}>
-										{todayQuery.isError ? "—" : pickableCount}
+										{boardQuery.isError ? "—" : pickableCount}
 									</p>
 									<p className="mt-1 text-xs text-muted-foreground">
 										可投 = 在售且证据完整新鲜；多 = 选择余地，不等于该投。

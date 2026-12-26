@@ -159,30 +159,44 @@ def _escape_glob(path_str: str) -> str:
     return path_str.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
 
 
-def _available_view_globs(store: CorpusStore) -> list[tuple[str, str]]:
-    """Return `(view_name, parquet_glob)` for datasets with at least one parquet."""
+def _available_view_globs_for_root(root: Path) -> list[tuple[str, str]]:
+    """Return `(view_name, parquet_glob)` without opening `checkpoint.db`."""
     available: list[tuple[str, str]] = []
     for view, provider, dataset in _ALL_VIEWS:
         dataset_dir = (
-            store.gold_path(provider, dataset)
+            CorpusStore.gold_dir(root, provider, dataset)
             if provider == GOLD_PROVIDER
-            else store.silver_path(provider, dataset)
+            else CorpusStore.silver_dir(root, provider, dataset)
         )
-        if not any(dataset_dir.glob("**/*.parquet")):
+        if (
+            not dataset_dir.is_dir()
+            or next(dataset_dir.rglob("*.parquet"), None) is None
+        ):
             continue
         glob = _escape_glob(dataset_dir.as_posix()) + "/**/*.parquet"
         available.append((view, glob))
     return available
 
 
+def _available_view_globs(store: CorpusStore) -> list[tuple[str, str]]:
+    """Return `(view_name, parquet_glob)` for datasets with at least one parquet."""
+    return _available_view_globs_for_root(store.root)
+
+
 def _register_parquet_views(
     con: duckdb.DuckDBPyConnection,
-    store: CorpusStore,
+    store: CorpusStore | None = None,
     *,
     drop_missing: bool = False,
+    available_globs: list[tuple[str, str]] | None = None,
 ) -> int:
     """Register published Silver/Gold Parquet datasets as DuckDB views."""
-    available = dict(_available_view_globs(store))
+    if available_globs is not None:
+        available = dict(available_globs)
+    elif store is not None:
+        available = dict(_available_view_globs(store))
+    else:
+        available = {}
     created = 0
     for view, _provider, _dataset in _ALL_VIEWS:
         glob = available.get(view)
@@ -254,20 +268,22 @@ def connect_lockfree(settings: Settings) -> duckdb.DuckDBPyConnection:
     """
     无锁只读连接：`:memory:` 直挂已发布 Silver/Gold Parquet 视图 + 只读 goalx。
 
-    永不打开磁盘上的持久化 `corpus.duckdb` 文件，避免与 `build_corpus_duckdb`
-    / 08:10 remat 争抢跨进程 DuckDB 文件锁。若语料树内无任何已发布 Parquet，
-    抛 `FileNotFoundError` 供 `reader()` 降级为 `None`（且不在空语料根下建 tmp/）。
-    调用方负责 close()。
+    永不打开磁盘上的持久化 `corpus.duckdb` 或 `checkpoint.db` 文件，避免与
+    `build_corpus_duckdb` / 08:10 remat / 夜班写入争抢锁。若语料树内无任何已发布
+    Parquet，抛 `FileNotFoundError` 供 `reader()` 降级为 `None`（且不在空语料根下建
+    tmp/）。调用方负责 close()。
     """
-    store = CorpusStore(settings.corpus_root)
-    if not _available_view_globs(store):
+    available = _available_view_globs_for_root(settings.corpus_root)
+    if not available:
         raise FileNotFoundError(
             f"no published silver/gold parquet under {settings.corpus_root}"
         )
     con = duckdb.connect(":memory:")
     try:
         apply_resource_limits(con, settings.corpus_root / "tmp")
-        created = _register_parquet_views(con, store, drop_missing=False)
+        created = _register_parquet_views(
+            con, drop_missing=False, available_globs=available
+        )
         if created == 0:
             raise FileNotFoundError(
                 f"no published silver/gold parquet under {settings.corpus_root}"

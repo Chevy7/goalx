@@ -4482,6 +4482,16 @@ export interface components {
              * @default false
              */
             adverse_selection_trap: boolean;
+            /** Home Goals */
+            home_goals?: number | null;
+            /** Away Goals */
+            away_goals?: number | null;
+            /** Half Home Goals */
+            half_home_goals?: number | null;
+            /** Half Away Goals */
+            half_away_goals?: number | null;
+            /** Result Void */
+            result_void?: boolean | null;
         };
         /**
          * TrackTripleView

@@ -1252,30 +1252,32 @@ def fixtures_for_business_dates(
     """
     All jingcai fixtures carrying a sales code on any of the given dates.
 
-    工作台 v2 票 01：场次列表 3 日化的多业务日查询；行内携带 ``mc.business_date``
-    供调用方按日分组（单日查询同样带该列，响应形状一致）。
+    工作台 v2 票 01：场次列表多业务日查询；行内携带 ``mc.business_date`` 供调用方
+    按日分组，并左连官方 ``draw_results`` 供 PIT 守门后展示完场比分。
     """
     if not business_dates:
         return []
     placeholders = ", ".join("?" for _ in business_dates)
     return conn.execute(
         f"""
-            SELECT f.*, mc.code AS match_code, mc.is_single, mc.source_match_id,
-mc.business_date AS
-            business_date, c.name
-AS competition_name, c.tier AS competition_tier,
-ht.canonical_name AS
-            home_team, at2.canonical_name AS away_team
-FROM match_codes mc
-JOIN fixtures
-            f ON f.id = mc.fixture_id
-JOIN competitions c ON c.id = f.competition_id
-JOIN teams ht ON ht.id = f.home_team_id
-JOIN teams at2 ON at2.id =
-            f.away_team_id
-WHERE mc.kind = 'jingcai' AND mc.business_date IN ({placeholders})
-ORDER BY
-            f.kickoff_utc, mc.code
+        SELECT f.*, mc.code AS match_code, mc.is_single, mc.source_match_id,
+               mc.business_date AS business_date,
+               c.name AS competition_name, c.tier AS competition_tier,
+               ht.canonical_name AS home_team, at2.canonical_name AS away_team,
+               dr.home_goals AS result_home_goals,
+               dr.away_goals AS result_away_goals,
+               dr.half_home_goals AS result_half_home_goals,
+               dr.half_away_goals AS result_half_away_goals,
+               dr.void AS result_void,
+               COALESCE(dr.first_seen_at, dr.created_at) AS result_seen_at
+        FROM match_codes mc
+        JOIN fixtures f ON f.id = mc.fixture_id
+        JOIN competitions c ON c.id = f.competition_id
+        JOIN teams ht ON ht.id = f.home_team_id
+        JOIN teams at2 ON at2.id = f.away_team_id
+        LEFT JOIN draw_results dr ON dr.fixture_id = f.id
+        WHERE mc.kind = 'jingcai' AND mc.business_date IN ({placeholders})
+        ORDER BY f.kickoff_utc, mc.code
         """,  # noqa: S608
         tuple(business_dates),
     ).fetchall()
