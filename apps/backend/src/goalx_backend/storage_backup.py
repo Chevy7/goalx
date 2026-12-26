@@ -48,8 +48,14 @@ BackupProfile = Literal["core", "full"]
 AlertCallback = Callable[[str, str], object]
 DiskUsageFn = Callable[[Path], Any]
 
+LegacyBackupDb = Literal["legacy_ops", "legacy_research"]
+ArchiveDbName = StorageDomain | LegacyBackupDb
 ALL_BACKUP_DBS: Final[tuple[StorageDomain, ...]] = ALL_STORAGE_DOMAINS
 DEFAULT_CORE_DBS: Final[tuple[StorageDomain, ...]] = CORE_BACKUP_DOMAINS
+LEGACY_BACKUP_DBS: Final[tuple[LegacyBackupDb, ...]] = (
+    "legacy_ops",
+    "legacy_research",
+)
 DEFAULT_GFS_DAILY_KEEP: Final[int] = 7
 DEFAULT_GFS_WEEKLY_KEEP: Final[int] = 4
 DEFAULT_MAX_DIR_BYTES: Final[int] = 500 * 1024 * 1024  # 500 MiB
@@ -955,18 +961,25 @@ def _safe_extract_tar(archive_path: Path, dest_dir: Path) -> None:
         tf.extractall(resolved_dest, filter="data")
 
 
+def _parse_archive_db_name(raw: str) -> ArchiveDbName:
+    for dom in ALL_STORAGE_DOMAINS:
+        if raw == dom:
+            return dom
+    for leg in LEGACY_BACKUP_DBS:
+        if raw == leg:
+            return leg
+    raise RestoreIntegrityError(f"Unknown DB in archive manifest: {raw}")
+
+
 def _verify_manifest_entry(
     entry: object,
     dest_dir: Path,
     resolved_root: Path,
-    seen: set[StorageDomain],
-) -> tuple[StorageDomain, Path, str]:
+    seen: set[ArchiveDbName],
+) -> tuple[ArchiveDbName, Path, str]:
     if not isinstance(entry, dict):
         raise RestoreIntegrityError("Malformed database entry in manifest")
-    name = str(entry.get("name", ""))
-    if name not in ALL_STORAGE_DOMAINS:
-        raise RestoreIntegrityError(f"Unknown DB in archive manifest: {name}")
-    dom: StorageDomain = name  # type: ignore[assignment]
+    dom = _parse_archive_db_name(str(entry.get("name", "")))
     if dom in seen:
         raise RestoreIntegrityError(f"Duplicate DB entry in manifest: {dom}")
     member = str(entry.get("archive_member", ""))
@@ -985,7 +998,7 @@ def _verify_manifest_entry(
 
 def _extract_and_verify_into(
     archive_path: Path, dest_dir: Path
-) -> tuple[str, dict[str, Any], dict[StorageDomain, tuple[Path, str]]]:
+) -> tuple[str, dict[str, Any], dict[ArchiveDbName, tuple[Path, str]]]:
     """Verify checksum, safely extract once, and validate every DB in ``dest_dir``."""
     archive_sha256 = _verify_sidecar_checksum(archive_path)
     try:
@@ -1010,8 +1023,8 @@ def _extract_and_verify_into(
 
     resolved_root = dest_dir.resolve()
     logical_pairs: list[tuple[str, str]] = []
-    available: dict[StorageDomain, tuple[Path, str]] = {}
-    seen: set[StorageDomain] = set()
+    available: dict[ArchiveDbName, tuple[Path, str]] = {}
+    seen: set[ArchiveDbName] = set()
     for entry in entries:
         dom, extracted, logical_sha = _verify_manifest_entry(
             entry, dest_dir, resolved_root, seen
@@ -1019,6 +1032,13 @@ def _extract_and_verify_into(
         seen.add(dom)
         logical_pairs.append((dom, logical_sha))
         available[dom] = (extracted, logical_sha)
+
+    has_v2 = any(k in ALL_STORAGE_DOMAINS for k in available)
+    has_legacy = any(k in LEGACY_BACKUP_DBS for k in available)
+    if has_v2 and has_legacy:
+        raise RestoreIntegrityError(
+            "Mixed v2 and legacy DB entries in archive manifest"
+        )
 
     combined = _combined_logical_hash(logical_pairs)
     if combined != str(manifest_obj.get("combined_logical_sha256", "")):
@@ -1046,12 +1066,75 @@ def verify_backup_archive(archive_path: Path) -> dict[str, object]:
     }
 
 
+def _resolve_restore_plan(
+    layout: StorageLayout,
+    available: dict[ArchiveDbName, tuple[Path, str]],
+    *,
+    dbs: Sequence[str] | None,
+    legacy_ops_path: Path | None,
+    legacy_research_path: Path | None,
+) -> tuple[
+    tuple[ArchiveDbName, ...],
+    tuple[ArchiveDbName, ...],
+    dict[ArchiveDbName, Path],
+    bool,
+]:
+    is_legacy = any(k in LEGACY_BACKUP_DBS for k in available)
+    if is_legacy:
+        universe: tuple[ArchiveDbName, ...] = LEGACY_BACKUP_DBS
+        ops_dst = (
+            legacy_ops_path
+            if legacy_ops_path is not None
+            else layout.state_root / "goalx.db"
+        )
+        res_dst = (
+            legacy_research_path
+            if legacy_research_path is not None
+            else layout.state_root / "goalx-research.db"
+        )
+        target_map: dict[ArchiveDbName, Path] = {
+            "legacy_ops": ops_dst,
+            "legacy_research": res_dst,
+        }
+    else:
+        universe = ALL_STORAGE_DOMAINS
+        target_map = {}
+        for dom in ALL_STORAGE_DOMAINS:
+            target_map[dom] = layout.db_path(dom)
+    if dbs is not None:
+        requested = [
+            tok.strip().lower()
+            for item in dbs
+            for tok in item.split(",")
+            if tok.strip()
+        ]
+        if not requested:
+            raise BackupConfigError(
+                "At least one database must be specified for restore"
+            )
+        unknown = [name for name in requested if name not in available]
+        if unknown:
+            raise BackupConfigError(
+                f"Requested DB(s) not present in archive: {', '.join(unknown)}"
+            )
+        req_set = set(requested)
+        selected = tuple(name for name in universe if name in req_set)
+    else:
+        selected = tuple(name for name in universe if name in available)
+    if not selected:
+        raise BackupConfigError("No restorable databases present in archive")
+    untouched = tuple(name for name in universe if name not in selected)
+    return selected, untouched, target_map, (not is_legacy)
+
+
 def restore_workstation(
     archive_path: Path,
     layout: StorageLayout,
     *,
     dbs: Sequence[str] | None = None,
     repo_root: Path | None = None,
+    legacy_ops_path: Path | None = None,
+    legacy_research_path: Path | None = None,
 ) -> dict[str, object]:
     """Verify archive once and fail-closed restore selected SQLite DBs."""
     started = time.perf_counter()
@@ -1063,40 +1146,27 @@ def restore_workstation(
         _archive_sha, manifest, available = _extract_and_verify_into(
             resolved, Path(tmp_str)
         )
-        if dbs is not None:
-            requested = [
-                tok.strip().lower()
-                for item in dbs
-                for tok in item.split(",")
-                if tok.strip()
-            ]
-            if not requested:
-                raise BackupConfigError(
-                    "At least one database must be specified for restore"
-                )
-            unknown = [name for name in requested if name not in available]
-            if unknown:
-                raise BackupConfigError(
-                    f"Requested DB(s) not present in archive: {', '.join(unknown)}"
-                )
-            selected: tuple[StorageDomain, ...] = tuple(
-                dom for dom in ALL_STORAGE_DOMAINS if dom in set(requested)
-            )
-        else:
-            selected = tuple(dom for dom in ALL_STORAGE_DOMAINS if dom in available)
+        selected, untouched, target_map, ensure_layout_dirs = _resolve_restore_plan(
+            layout,
+            available,
+            dbs=dbs,
+            legacy_ops_path=legacy_ops_path,
+            legacy_research_path=legacy_research_path,
+        )
 
-        lock_targets = [(dom, layout.db_path(dom)) for dom in selected]
+        lock_targets = [(dom, target_map[dom]) for dom in selected]
         held = probe_active_locks(layout, lock_targets, repo_root=repo_root)
         if held:
             raise RestoreLockError(
                 f"WORKSTATION_RESTORE_ACTIVE_LOCK: {', '.join(held)}"
             )
 
-        layout.ensure_dirs()
+        if ensure_layout_dirs:
+            layout.ensure_dirs()
         logical_hashes: dict[str, str] = {}
         for dom in selected:
             src_file, expected_logical = available[dom]
-            target = layout.db_path(dom)
+            target = target_map[dom]
             target.parent.mkdir(parents=True, exist_ok=True)
             staged = target.with_name(f".{target.name}.{os.getpid()}.restore")
             try:
@@ -1115,7 +1185,6 @@ def restore_workstation(
                 staged.unlink(missing_ok=True)
                 raise
 
-        untouched = tuple(dom for dom in ALL_STORAGE_DOMAINS if dom not in selected)
         return {
             "status": "completed",
             "profile": str(manifest.get("profile", "")),

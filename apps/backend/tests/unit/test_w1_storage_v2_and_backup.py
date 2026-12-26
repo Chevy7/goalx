@@ -720,10 +720,31 @@ def test_core_backup_snapshots_active_legacy_db_over_stale_v2_clone(
     receipt = tasks.core_backup(settings)
     assert receipt["status"] == "completed"
     assert receipt["included_dbs"] == ["legacy_ops", "legacy_research"]
-    assert Path(str(receipt["archive_path"])).is_file()
+    archive_path = Path(str(receipt["archive_path"]))
+    assert archive_path.is_file()
     second = tasks.core_backup(settings)
     assert second["status"] == "skipped_unchanged"
     assert second["included_dbs"] == ["legacy_ops", "legacy_research"]
+
+    verified = storage_backup.verify_backup_archive(archive_path)
+    assert verified["ok"] is True
+    assert verified["verified_dbs"] == ["legacy_ops", "legacy_research"]
+
+    drill_root = tmp_path / "drill"
+    restored = storage_backup.restore_workstation(
+        archive_path, StorageLayout(state_root=drill_root)
+    )
+    assert restored["restored_dbs"] == ["legacy_ops", "legacy_research"]
+    assert not (drill_root / "workstation").exists()
+    drill_conn = db.connect(drill_root / "goalx.db")
+    try:
+        row = drill_conn.execute(
+            "SELECT kind, amount_cny FROM bankroll_events"
+        ).fetchone()
+    finally:
+        drill_conn.close()
+    assert row is not None
+    assert tuple(row) == ("deposit", 500.0)
 
 
 def test_parse_half_ah_quotes_gbk_and_orphan_watermarks(tmp_path: Path) -> None:

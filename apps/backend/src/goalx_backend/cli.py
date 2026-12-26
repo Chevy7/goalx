@@ -1663,6 +1663,14 @@ def _cmd_ops_restore_core(args: argparse.Namespace) -> None:
             layout,
             dbs=dbs,
             repo_root=repo_root,
+            legacy_ops_path=(
+                (state_root / "goalx.db") if args.state_root else settings.db_path
+            ),
+            legacy_research_path=(
+                (state_root / "goalx-research.db")
+                if args.state_root
+                else settings.research_db_path
+            ),
         )
     except (storage_backup.BackupError, OSError, sqlite3.Error, ValueError) as exc:
         sys.stdout.write(
