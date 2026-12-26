@@ -119,11 +119,20 @@ def test_inventory_fails_closed_on_checkpoint_lock(tmp_path: Path) -> None:
     不同还无从分辨比报错更糟，必须抛 OperationalError 让调用方重试。"""
     store = CorpusStore(tmp_path / "corpus")
     store.ensure_tree()
+    store.close()
     holder = sqlite3.connect(store.checkpoint_path)
+    holder.execute("PRAGMA locking_mode=EXCLUSIVE")
     holder.execute("BEGIN EXCLUSIVE")
+    holder.execute("DELETE FROM raw_artifacts WHERE 0")
     try:
-        with pytest.raises(sqlite3.OperationalError):
-            store.dataset_inventory()
+        reader = CorpusStore(tmp_path / "corpus")
+        reader._conn = sqlite3.connect(store.checkpoint_path, timeout=0.05)
+        reader._conn.row_factory = sqlite3.Row
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                reader.dataset_inventory()
+        finally:
+            reader.close()
     finally:
         holder.execute("ROLLBACK")
         holder.close()

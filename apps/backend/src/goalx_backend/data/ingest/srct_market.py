@@ -32,7 +32,7 @@ import pyarrow as pa
 
 from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.duck_limits import apply_resource_limits
+from goalx_backend.data.duck_limits import apply_build_limits, apply_resource_limits
 from goalx_backend.data.ingest import srct, srct_odds, srct_silver
 from goalx_backend.db import utc_now_iso
 
@@ -319,6 +319,7 @@ def build_market_quotes(
     con = duckdb.connect()
     try:
         apply_resource_limits(con, store.root / "tmp")
+        apply_build_limits(con)
         cols = "(market VARCHAR, sid VARCHAR, fetched_at VARCHAR, books VARCHAR)"
         con.execute(f"CREATE OR REPLACE TEMP TABLE staged {cols}")
         for market, dataset in (

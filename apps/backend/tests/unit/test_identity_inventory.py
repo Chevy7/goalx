@@ -624,7 +624,6 @@ def test_live_mapping_rows_treats_a_locked_checkpoint_as_unknown(
     持锁连接先开，不受补丁影响。"""
     corpus = tmp_path / "corpus"
     _seed_live_shift_match(corpus)
-    before = _tree(tmp_path)
     assert [row.sid for row in tasks_mod._live_mapping_rows(corpus) or ()] == [
         "970004"
     ]  # 库本身读得出：下面的 None 只会来自持锁
@@ -637,11 +636,15 @@ def test_live_mapping_rows_treats_a_locked_checkpoint_as_unknown(
 
     holder = sqlite3.connect(corpus / "checkpoint.db")
     try:
+        # WAL 模式下须配合 locking_mode=EXCLUSIVE + 写语句才能阻断只读连接
+        holder.execute("PRAGMA locking_mode=EXCLUSIVE")
         holder.execute("BEGIN EXCLUSIVE")
+        holder.execute("DELETE FROM srct_shift_matches WHERE 0")
+        before_locked = _tree(tmp_path)
         with monkeypatch.context() as patch:
             patch.setattr(sqlite3, "connect", connect_with_short_wait)
             assert tasks_mod._live_mapping_rows(corpus) is None
-            assert _tree(tmp_path) == before
+            assert _tree(tmp_path) == before_locked
     finally:
         holder.rollback()
         holder.close()

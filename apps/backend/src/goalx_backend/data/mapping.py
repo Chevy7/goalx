@@ -2422,6 +2422,79 @@ def audit_mapping(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def _has_contract_semantics_column(conn: sqlite3.Connection) -> bool:
+    cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(source_match_links)").fetchall()
+    }
+    return "contract_semantics" in cols
+
+
+def confirmed_polymarket_links(
+    conn: sqlite3.Connection,
+) -> dict[str, tuple[int, str | None]]:
+    """Return confirmed ``polymarket`` market_id -> ``(fixture_id, semantics)``."""
+    has_sem = _has_contract_semantics_column(conn)
+    sem_expr = "contract_semantics" if has_sem else "NULL AS contract_semantics"
+    rows = conn.execute(
+        f"""
+        SELECT source_match_id, fixture_id, {sem_expr}
+        FROM source_match_links
+        WHERE source = 'polymarket'
+          AND {CONFIRMED_LINK_SQL}
+          AND source_match_id IS NOT NULL
+        """  # noqa: S608 constant SQL fragment
+    ).fetchall()
+    return {
+        str(row["source_match_id"]): (
+            int(row["fixture_id"]),
+            str(row["contract_semantics"])
+            if row["contract_semantics"] is not None
+            else None,
+        )
+        for row in rows
+    }
+
+
+def listed_polymarket_srct_sids(conn: sqlite3.Connection) -> frozenset[str]:
+    """Return confirmed Source T sids linked to active mapped Polymarket fixtures."""
+    if not _has_contract_semantics_column(conn):
+        return frozenset()
+    rows = conn.execute(
+        """
+        SELECT DISTINCT sr.source_match_id AS sid
+        FROM source_match_links pm
+        JOIN source_match_links sr ON sr.fixture_id = pm.fixture_id
+        WHERE pm.source = 'polymarket'
+          AND pm.status = 'linked' AND pm.confirmed_at IS NOT NULL
+          AND COALESCE(pm.contract_semantics, 'unmapped_rule') != 'unmapped_rule'
+          AND sr.source = 'srct'
+          AND sr.status = 'linked' AND sr.confirmed_at IS NOT NULL
+          AND sr.source_match_id IS NOT NULL
+        """
+    ).fetchall()
+    return frozenset(str(row["sid"]) for row in rows if row["sid"])
+
+
+def confirmed_external_links(conn: sqlite3.Connection, source: str) -> dict[str, str]:
+    """Return confirmed ``external_match_id -> srct_sid`` for a secondary source."""
+    rows = conn.execute(
+        """
+        SELECT ext.source_match_id AS ext_id, sr.source_match_id AS sid
+        FROM source_match_links ext
+        JOIN source_match_links sr ON sr.fixture_id = ext.fixture_id
+        WHERE ext.source = ?
+          AND ext.status = 'linked' AND ext.confirmed_at IS NOT NULL
+          AND ext.source_match_id IS NOT NULL
+          AND sr.source = 'srct'
+          AND sr.status = 'linked' AND sr.confirmed_at IS NOT NULL
+          AND sr.source_match_id IS NOT NULL
+        """,
+        (source,),
+    ).fetchall()
+    return {str(row["ext_id"]): str(row["sid"]) for row in rows}
+
+
 __all__ = [
     "META_COMPETITION_CONFLICT",
     "UNIVERSE_EMPTY_MANUAL_LIVE_ONLY",
@@ -2436,6 +2509,8 @@ __all__ = [
     "UniverseRow",
     "audit_mapping",
     "competition_verdict",
+    "confirmed_external_links",
+    "confirmed_polymarket_links",
     "confirmed_sid_for_fixture_key",
     "confirmed_sid_resolver",
     "has_kickoff_conflict",
@@ -2447,6 +2522,7 @@ __all__ = [
     "kickoff_conflicts",
     "link_state_counts",
     "link_versions",
+    "listed_polymarket_srct_sids",
     "live_universe_rows",
     "load_meta",
     "load_universe",

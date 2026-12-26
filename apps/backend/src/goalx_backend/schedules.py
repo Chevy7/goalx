@@ -422,6 +422,18 @@ class EmbeddedScheduler:
         self._heartbeat_at = self._started_at
         self._last_wall = now
         self._last_mono = self._monotonic_fn()
+        try:
+            recovered = self._store.recover_orphaned_running_watermarks(
+                recovered_at=self._started_at
+            )
+            if recovered:
+                logger.warning(
+                    "recovered {} orphaned running watermark(s): {}",
+                    len(recovered),
+                    recovered,
+                )
+        except sqlite3.Error as exc:
+            logger.warning("orphan watermark recovery skipped: {}", exc)
         self._scheduler.start()
         self._running = True
         if self._auto_catchup:

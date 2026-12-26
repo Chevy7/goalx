@@ -630,8 +630,11 @@ _HALF_AH_MIN_CELLS = 5
 
 
 def parse_half_ah_quotes(body: bytes) -> list[dict[str, object]]:
-    """Extract half-time handicap quotes from a sharp AH detail/table HTML page."""
-    text = body.decode("utf-8-sig", errors="replace")
+    """Extract half-time handicap quotes from UTF-8 or GBK/GB18030 AH detail HTML."""
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = body.decode("gb18030", errors="replace")
     if is_content_404(text):
         raise SrctContentError("sharp_ah_detail: 伪 200（404 内容）")
     quotes: list[dict[str, object]] = []

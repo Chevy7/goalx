@@ -13,7 +13,14 @@ from urllib.parse import quote
 from loguru import logger
 
 from goalx_backend.config import get_settings
-from goalx_backend.migrations import MIGRATIONS, RESEARCH_MIGRATIONS, MigrationFn
+from goalx_backend.migrations import (
+    CURRENT_SCHEMA_VERSION,
+    MIGRATIONS,
+    RESEARCH_MIGRATIONS,
+    MigrationFn,
+    ensure_v80_post_iteration_schema,
+    v80_post_iteration_needs_upgrade,
+)
 from goalx_backend.storage_layout import StorageDomain, synchronous_mode
 
 SQLITE_BUSY_TIMEOUT_MS = 15_000
@@ -85,7 +92,12 @@ def current_version(conn: sqlite3.Connection) -> int:
 
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply pending migrations in order; return the resulting version."""
-    return _apply_chain(conn, MIGRATIONS)
+    version = _apply_chain(conn, MIGRATIONS)
+    if version >= CURRENT_SCHEMA_VERSION and v80_post_iteration_needs_upgrade(conn):
+        with atomic(conn):
+            if v80_post_iteration_needs_upgrade(conn):
+                ensure_v80_post_iteration_schema(conn)
+    return version
 
 
 def migrate_research(conn: sqlite3.Connection) -> int:

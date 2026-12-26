@@ -464,7 +464,7 @@ def _write_sha256_sidecar(archive_path: Path) -> str:
 def _failed_receipt(
     *,
     profile: BackupProfile,
-    included_dbs: tuple[StorageDomain, ...],
+    included_dbs: tuple[str, ...],
     error: str,
     started: float,
     now_iso: str,
@@ -514,7 +514,7 @@ def _try_skip_unchanged(
     receipt_path: Path,
     *,
     profile: BackupProfile,
-    enabled_dbs: tuple[StorageDomain, ...],
+    enabled_dbs: tuple[str, ...],
     combined_hash: str,
     now_iso: str,
     started: float,
@@ -742,6 +742,179 @@ def backup_workstation(  # noqa: PLR0913 - explicit testable seams
             if not isinstance(exc, BackupConfigError):
                 _atomic_write_json(receipt_path, receipt)
             _notify_failure(on_failure_alert, alert_key, str(exc))
+            raise
+
+
+def _stage_and_archive_sources(  # noqa: PLR0913 - mirrors _BackupContext fields
+    targets: Sequence[tuple[str, Path]],
+    *,
+    resolved_dir: Path,
+    receipt_path: Path,
+    profile: BackupProfile,
+    policy: BackupPolicy,
+    force: bool,
+    disk_usage_fn: DiskUsageFn,
+    now: datetime,
+    now_iso: str,
+    started: float,
+) -> dict[str, object]:
+    enabled_names = tuple(name for name, _ in targets)
+    estimated_raw = sum(path.stat().st_size for _, path in targets)
+    free_bytes = _check_free_space(resolved_dir, estimated_raw, policy, disk_usage_fn)
+    with tempfile.TemporaryDirectory(
+        prefix=".goalx-backup-stage-", dir=resolved_dir
+    ) as stage_str:
+        stage_dir = Path(stage_str)
+        db_entries: list[dict[str, object]] = []
+        logical_pairs: list[tuple[str, str]] = []
+        staged_files: list[tuple[str, Path]] = []
+        raw_bytes = 0
+        for name, src_path in targets:
+            member_name = f"dbs/{name}.sqlite"
+            staged_file = stage_dir / f"{name}.sqlite"
+            report = online_backup_sqlite(src_path, staged_file)
+            raw_bytes += report.size_bytes
+            logical_pairs.append((name, report.logical_sha256))
+            staged_files.append((member_name, staged_file))
+            db_entries.append(
+                {
+                    "name": name,
+                    "relative_path": src_path.name,
+                    "archive_member": member_name,
+                    "raw_bytes": report.size_bytes,
+                    "file_sha256": report.file_sha256,
+                    "logical_sha256": report.logical_sha256,
+                    "integrity_check": report.integrity_check,
+                    "table_row_counts": report.table_row_counts,
+                }
+            )
+        combined_hash = _combined_logical_hash(logical_pairs)
+        if not force:
+            skipped = _try_skip_unchanged(
+                resolved_dir,
+                receipt_path,
+                profile=profile,
+                enabled_dbs=enabled_names,
+                combined_hash=combined_hash,
+                now_iso=now_iso,
+                started=started,
+            )
+            if skipped is not None:
+                return skipped
+
+        free_bytes = _check_free_space(resolved_dir, raw_bytes, policy, disk_usage_fn)
+        stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
+        archive_path = resolved_dir / f"{_ARCHIVE_PREFIX}-{profile}-{stamp}.tar.gz"
+        tmp_archive = archive_path.with_name(f".{archive_path.name}.{os.getpid()}.tmp")
+        manifest_path = stage_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": _MANIFEST_SCHEMA_VERSION,
+                    "profile": profile,
+                    "created_at": now_iso,
+                    "included_dbs": list(enabled_names),
+                    "combined_logical_sha256": combined_hash,
+                    "databases": db_entries,
+                },
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        try:
+            with tarfile.open(tmp_archive, "w:gz") as tf:
+                tf.add(manifest_path, arcname="manifest.json")
+                for member_name, file_path in staged_files:
+                    tf.add(file_path, arcname=member_name)
+            tmp_archive.replace(archive_path)
+        except BaseException:
+            tmp_archive.unlink(missing_ok=True)
+            raise
+
+        archive_sha256 = _write_sha256_sidecar(archive_path)
+        pruned, retained_count, dir_total_bytes = prune_backups(
+            resolved_dir, profile, policy
+        )
+        receipt: dict[str, object] = {
+            "status": "completed",
+            "profile": profile,
+            "included_dbs": list(enabled_names),
+            "archive_path": str(archive_path),
+            "checksum_path": str(archive_path.with_name(f"{archive_path.name}.sha256")),
+            "compression": "gzip",
+            "raw_bytes": raw_bytes,
+            "compressed_bytes": archive_path.stat().st_size,
+            "combined_logical_sha256": combined_hash,
+            "archive_sha256": archive_sha256,
+            "skipped_unchanged": False,
+            "pruned_archives": list(pruned),
+            "retained_archives": retained_count,
+            "dir_total_bytes": dir_total_bytes,
+            "free_bytes_before": free_bytes,
+            "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
+            "created_at": now_iso,
+            "checked_at": now_iso,
+            "error": None,
+        }
+        _atomic_write_json(receipt_path, receipt)
+        return receipt
+
+
+def backup_legacy_active_dbs(  # noqa: PLR0913 - explicit testable seams
+    ops_db_path: Path,
+    research_db_path: Path | None,
+    *,
+    backup_dir: Path,
+    lock_path: Path,
+    policy: BackupPolicy | None = None,
+    force: bool = False,
+    disk_usage_fn: DiskUsageFn = shutil.disk_usage,
+    on_failure_alert: AlertCallback | None = None,
+) -> dict[str, object]:
+    """Snapshot active legacy ``goalx.db`` (+ research DB) via Online Backup API."""
+    started = time.perf_counter()
+    now = _utc_now()
+    now_iso = now.isoformat(timespec="seconds")
+    resolved_dir = backup_dir.expanduser().resolve(strict=False)
+    resolved_policy = policy if policy is not None else BackupPolicy()
+    resolved_dir.mkdir(parents=True, exist_ok=True)
+    receipt_path = resolved_dir / _RECEIPT_FILENAME
+
+    with _backup_flock(lock_path):
+        targets: list[tuple[str, Path]] = []
+        try:
+            if not ops_db_path.is_file():
+                raise BackupError(
+                    f"Required active legacy database missing: {ops_db_path}"
+                )
+            targets.append(("legacy_ops", ops_db_path))
+            if research_db_path is not None and research_db_path.is_file():
+                targets.append(("legacy_research", research_db_path))
+            return _stage_and_archive_sources(
+                targets,
+                resolved_dir=resolved_dir,
+                receipt_path=receipt_path,
+                profile="core",
+                policy=resolved_policy,
+                force=force,
+                disk_usage_fn=disk_usage_fn,
+                now=now,
+                now_iso=now_iso,
+                started=started,
+            )
+        except BackupError as exc:
+            receipt = _failed_receipt(
+                profile="core",
+                included_dbs=tuple(name for name, _ in targets),
+                error=str(exc),
+                started=started,
+                now_iso=now_iso,
+            )
+            _atomic_write_json(receipt_path, receipt)
+            _notify_failure(on_failure_alert, "backup_failed", str(exc))
             raise
 
 

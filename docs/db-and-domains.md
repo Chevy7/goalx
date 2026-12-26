@@ -164,6 +164,9 @@ erDiagram
     bankroll_events {
         INTEGER id PK
     }
+    bet_execution_receipts {
+        INTEGER id PK
+    }
     bet_legs {
         INTEGER id PK
     }
@@ -444,6 +447,8 @@ erDiagram
     backtest_predictions }|--|| backtest_runs : run_id
     bankroll_events }o--|| bet_slips : slip_id
     bankroll_events }o--|| bets : bet_id
+    bet_execution_receipts }o--|| bet_slips : slip_id
+    bet_execution_receipts }|--|| bets : bet_id
     bet_legs }|--|| selections : market_code
     bet_legs }|--|| selections : selection_code
     bet_legs }o--|| odds_snapshots : snapshot_id
@@ -592,6 +597,7 @@ erDiagram
 | `mapped_at` | TEXT | NOT NULL |
 | `confirmed_at` | TEXT | — |
 | `evidence` | TEXT | — |
+| `contract_semantics` | TEXT | — |
 
 唯一键 `UNIQUE(`fixture_id`, `source`)`
 <!-- schema-doc:END:table:source_match_links -->
@@ -1794,6 +1800,32 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | `meta` | TEXT | — |
 | `actual_odds` | REAL | — |
 <!-- schema-doc:END:table:bet_legs -->
+<!-- schema-doc:BEGIN:table:bet_execution_receipts -->
+#### `bet_execution_receipts`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `bet_id` | INTEGER | NOT NULL，FK→bets.id |
+| `slip_id` | INTEGER | FK→bet_slips.id |
+| `outcome` | TEXT | NOT NULL |
+| `decision_joint_odds` | REAL | NOT NULL |
+| `walk_away_floor` | REAL | — |
+| `terminal_odds` | REAL | NOT NULL |
+| `slippage_odds` | REAL | NOT NULL |
+| `slippage_ev_delta` | REAL | — |
+| `printed_stake` | REAL | — |
+| `printed_at` | TEXT | — |
+| `bankroll_delta` | REAL | NOT NULL，DEFAULT 0 |
+| `note` | TEXT | — |
+| `recorded_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`bet_id`)`
+
+append-only 触发器：`bet_execution_receipts_no_delete`、`bet_execution_receipts_no_update`
+<!-- schema-doc:END:table:bet_execution_receipts -->
+
+追加只读体彩实体店回执账本（`BEFORE UPDATE`/`BEFORE DELETE` 触发器封锁篡改），记录票面实际锁定赔率与计划赔率滑点（`slippage_delta`）。
 <!-- schema-doc:BEGIN:table:bet_price_timeline -->
 #### `bet_price_timeline`
 

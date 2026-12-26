@@ -191,6 +191,7 @@ _MAIN_TABLES: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS backtest_predictions (\n            id INTEGER PRIMARY KEY,\n            run_id INTEGER NOT NULL REFERENCES backtest_runs(id),\n            match_key TEXT NOT NULL,\n            competition TEXT NOT NULL,\n            season TEXT NOT NULL,\n            match_date TEXT NOT NULL,\n            home_team TEXT NOT NULL,\n            away_team TEXT NOT NULL,\n            era TEXT,\n            ftr TEXT CHECK (ftr IN ('H', 'D', 'A') OR ftr IS NULL),\n            had_probs TEXT NOT NULL,\n            fair_probs TEXT NOT NULL,\n            fair_source TEXT NOT NULL\n                CHECK (fair_source IN ('psc', 'avgc', 'traj_anchor', 'traj_cons')),\n            model_fingerprint TEXT NOT NULL,\n            train_window_end TEXT NOT NULL,\n            UNIQUE (run_id, match_key)\n        )",
     "CREATE TABLE IF NOT EXISTS backtest_runs (\n        id INTEGER PRIMARY KEY,\n        label TEXT NOT NULL,\n        params TEXT NOT NULL,\n        status TEXT NOT NULL DEFAULT 'running'\n            CHECK (status IN ('running', 'done', 'failed')),\n        created_at TEXT NOT NULL,\n        finished_at TEXT,\n        summary TEXT\n    )",
     "CREATE TABLE IF NOT EXISTS bankroll_events (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        kind TEXT NOT NULL\n            CHECK (kind IN ('deposit', 'withdraw', 'bet_stake', 'bet_payout', 'cost')),\n        amount_cny REAL NOT NULL,\n        balance_after REAL NOT NULL,\n        bet_id INTEGER REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        note TEXT\n    )",
+    "CREATE TABLE IF NOT EXISTS bet_execution_receipts (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL UNIQUE REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        outcome TEXT NOT NULL CHECK (outcome IN ('purchased', 'aborted_below_floor')),\n        decision_joint_odds REAL NOT NULL CHECK (decision_joint_odds > 1),\n        walk_away_floor REAL,\n        terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),\n        slippage_odds REAL NOT NULL,\n        slippage_ev_delta REAL,\n        printed_stake REAL CHECK (printed_stake IS NULL OR printed_stake >= 2),\n        printed_at TEXT,\n        bankroll_delta REAL NOT NULL DEFAULT 0,\n        note TEXT,\n        recorded_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_legs (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL REFERENCES bets(id),\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        locked_odds REAL NOT NULL CHECK (locked_odds > 0),\n        snapshot_id INTEGER REFERENCES odds_snapshots(id),\n        meta TEXT, actual_odds REAL,\n        FOREIGN KEY (market_code, selection_code)\n            REFERENCES selections(market_code, code)\n    )",
     "CREATE TABLE IF NOT EXISTS bet_price_timeline (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stage TEXT NOT NULL\n                CHECK (stage IN ('discovery', 'decision', 'confirm', 'ticket')),\n            odds REAL,\n            snapshot_id INTEGER REFERENCES odds_snapshots(id),\n            recorded_at TEXT NOT NULL,\n            UNIQUE (bet_id, fixture_id, stage)\n        )",
     "CREATE TABLE IF NOT EXISTS bet_slips (\n        id INTEGER PRIMARY KEY,\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        source TEXT NOT NULL DEFAULT 'manual',\n        pool_period_id INTEGER REFERENCES pool_periods(id),\n        placed_at TEXT,\n        note TEXT,\n        created_at TEXT NOT NULL\n    )",
@@ -266,7 +267,7 @@ _MAIN_TABLES: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS shadow_retrain_events (\n            id INTEGER PRIMARY KEY,\n            period TEXT NOT NULL,\n            reason TEXT NOT NULL CHECK (reason IN ('drift', 'monthly')),\n            outcome TEXT NOT NULL CHECK (outcome IN (\n                'registered', 'no_change', 'no_live_champion', 'no_traffic',\n                'skipped_contraction')),\n            challenger_version_id INTEGER REFERENCES strategy_versions(id),\n            drift_detail TEXT,\n            detail TEXT NOT NULL,\n            ts TEXT NOT NULL,\n            UNIQUE (period, reason, challenger_version_id)\n        )",
     "CREATE TABLE IF NOT EXISTS \"source_coverage\" (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            coverage_date TEXT NOT NULL,\n            league_key TEXT NOT NULL DEFAULT '',\n            league_name TEXT,\n            match_count INTEGER NOT NULL DEFAULT 0,\n            coverage_status TEXT NOT NULL\n                CHECK (\n                    coverage_status IN\n                        ('covered', 'fetched_empty', 'fetch_failed', 'not_covered',\n                         'source_offline')\n                ),\n            observed_at TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            updated_at TEXT NOT NULL,\n            UNIQUE (source, coverage_date, league_key)\n        )",
     "CREATE TABLE IF NOT EXISTS source_match_link_events (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            source TEXT NOT NULL,\n            recorded_at TEXT NOT NULL,\n            source_match_id TEXT,\n            method TEXT,\n            status TEXT NOT NULL,\n            confirmed_at TEXT,\n            evidence TEXT,\n            reason TEXT NOT NULL\n        )",
-    "CREATE TABLE IF NOT EXISTS source_match_links (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            source TEXT NOT NULL,\n            source_match_id TEXT,\n            method TEXT\n                CHECK (method IN ('primary_key', 'kickoff_exact', 'manual')),\n            status TEXT NOT NULL CHECK (status IN ('linked', 'ambiguous')),\n            meta TEXT,\n            mapped_at TEXT NOT NULL, confirmed_at TEXT, evidence TEXT,\n            UNIQUE (fixture_id, source),\n            CHECK (\n                (status = 'linked')\n                = (source_match_id IS NOT NULL AND method IS NOT NULL)\n            )\n        )",
+    "CREATE TABLE IF NOT EXISTS source_match_links (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            source TEXT NOT NULL,\n            source_match_id TEXT,\n            method TEXT\n                CHECK (method IN ('primary_key', 'kickoff_exact', 'manual')),\n            status TEXT NOT NULL CHECK (status IN ('linked', 'ambiguous')),\n            meta TEXT,\n            mapped_at TEXT NOT NULL, confirmed_at TEXT, evidence TEXT,\n            contract_semantics TEXT,\n            UNIQUE (fixture_id, source),\n            CHECK (\n                (status = 'linked')\n                = (source_match_id IS NOT NULL AND method IS NOT NULL)\n            )\n        )",
     "CREATE TABLE IF NOT EXISTS srcb_change_rows (\n            id INTEGER PRIMARY KEY,\n            mid TEXT NOT NULL,\n            pid TEXT NOT NULL,\n            odds_h REAL NOT NULL CHECK (odds_h > 1),\n            odds_d REAL NOT NULL CHECK (odds_d > 1),\n            odds_a REAL NOT NULL CHECK (odds_a > 1),\n            minutes_before INTEGER NOT NULL CHECK (minutes_before >= 0),\n            time_label TEXT NOT NULL,\n            observed_at TEXT NOT NULL,\n            first_seen_at TEXT NOT NULL,\n            UNIQUE (mid, pid, minutes_before, odds_h, odds_d, odds_a)\n        )",
     "CREATE TABLE IF NOT EXISTS srcb_change_runs (\n            id INTEGER PRIMARY KEY,\n            observed_at TEXT NOT NULL,\n            mids TEXT NOT NULL,\n            pids TEXT NOT NULL,\n            requests INTEGER NOT NULL,\n            rows_added INTEGER NOT NULL,\n            rows_absorbed INTEGER NOT NULL,\n            failed TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        )",
     "CREATE TABLE IF NOT EXISTS srct_club_seasons (\n            league_id INTEGER NOT NULL,\n            season TEXT NOT NULL,\n            team_id INTEGER NOT NULL,\n            team_name_cn TEXT NOT NULL,\n            team_name_tw TEXT NOT NULL,\n            team_name_en TEXT NOT NULL,\n            league_name_cn TEXT NOT NULL,\n            league_name_en TEXT NOT NULL,\n            source_key TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            materialized_at TEXT NOT NULL,\n            UNIQUE (league_id, season, team_id)\n        )",
@@ -289,6 +290,7 @@ _MAIN_TABLES: tuple[str, ...] = (
 _MAIN_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_backtest_bets_run ON backtest_bets(run_id)",
     "CREATE INDEX IF NOT EXISTS idx_backtest_predictions_run\n            ON backtest_predictions(run_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bet_execution_receipts_recorded_at ON bet_execution_receipts(recorded_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_client_request_id\n        ON bets(client_request_id) WHERE client_request_id IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_bets_decision_stage_status\n        ON bets (decision_stage, status)",
     "CREATE INDEX IF NOT EXISTS idx_build_publications_dataset\n        ON build_publications (dataset, ran_at)",
@@ -339,6 +341,8 @@ _MAIN_INDEXES: tuple[str, ...] = (
 _MAIN_TRIGGERS: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS admin_match_exclusions_no_delete\n            BEFORE DELETE ON admin_match_exclusions\n            BEGIN SELECT RAISE(ABORT, 'admin_match_exclusions is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS admin_match_exclusions_no_update\n            BEFORE UPDATE ON admin_match_exclusions\n            BEGIN SELECT RAISE(ABORT, 'admin_match_exclusions is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS bet_execution_receipts_no_delete\n            BEFORE DELETE ON bet_execution_receipts\n            BEGIN SELECT RAISE(ABORT, 'bet_execution_receipts is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS bet_execution_receipts_no_update\n            BEFORE UPDATE ON bet_execution_receipts\n            BEGIN SELECT RAISE(ABORT, 'bet_execution_receipts is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS build_publications_no_delete\n            BEFORE DELETE ON build_publications\n            BEGIN SELECT RAISE (ABORT, 'build_publications is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS build_publications_no_update\n            BEFORE UPDATE ON build_publications\n            BEGIN SELECT RAISE (ABORT, 'build_publications is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS contraction_clock_readings_no_delete\n                BEFORE DELETE ON contraction_clock_readings\n                BEGIN SELECT RAISE(ABORT, 'contraction_clock_readings is append-only'); END",
@@ -788,6 +792,43 @@ def _apply_research_baseline_v13(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
     for stmt in _RESEARCH_TRIGGERS:
         conn.execute(stmt)
+
+
+def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
+    """Read-only check for post-iteration additions missing on pre-existing v80 DBs."""
+    has_receipts = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='table' AND name='bet_execution_receipts'"
+        ).fetchone()
+        is not None
+    )
+    cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(source_match_links)").fetchall()
+    }
+    return (not has_receipts) or ("contract_semantics" not in cols)
+
+
+def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently add ``bet_execution_receipts`` and ``contract_semantics`` on v80."""
+    for stmt in _MAIN_TABLES:
+        if "bet_execution_receipts" in stmt:
+            conn.execute(stmt)
+    for stmt in _MAIN_INDEXES:
+        if "bet_execution_receipts" in stmt:
+            conn.execute(stmt)
+    for stmt in _MAIN_TRIGGERS:
+        if "bet_execution_receipts" in stmt:
+            conn.execute(stmt)
+    cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(source_match_links)").fetchall()
+    }
+    if "contract_semantics" not in cols:
+        conn.execute(
+            "ALTER TABLE source_match_links ADD COLUMN contract_semantics TEXT"
+        )
 
 
 MIGRATIONS: tuple[tuple[int, MigrationFn], ...] = ((80, _apply_baseline_v80),)

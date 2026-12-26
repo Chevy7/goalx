@@ -26,6 +26,7 @@ from goalx_backend import tasks, watchdog
 from goalx_backend.betting import frozen as frozen_mod
 from goalx_backend.betting import probes
 from goalx_backend.betting.ledger_audit import audit_ledger
+from goalx_backend.config import get_settings
 from goalx_backend.data import price_ledger
 from goalx_backend.evaluation import clv as clv_mod
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS
@@ -203,11 +204,14 @@ def daily_wrap_flow() -> dict[str, object]:
     # 挂 wrap 尾定拍（零新增 cron），当日新闻以拍纪元 observed_at 落
     # news_article_pit 专表；拍失败只降级不炸 wrap 主链（结算/对账/日扫
     # 照跑，失败夜由晨检缺夜面可见）。
-    try:
-        news_pit = tasks.news_pit_beat()
-    except Exception as exc:
-        logger.warning("news pit beat degraded: {}", exc)
-        news_pit = {"error": str(exc), "degraded": True}
+    if get_settings().news_pit_daily_enabled:
+        try:
+            news_pit = tasks.news_pit_beat()
+        except Exception as exc:
+            logger.warning("news pit beat degraded: {}", exc)
+            news_pit = {"error": str(exc), "degraded": True}
+    else:
+        news_pit = {"status": "disabled"}
     logger.info(
         "daily wrap: settlement={}, funnel={}, clv={}," + " audit_findings={}, m3={}",
         settlement,

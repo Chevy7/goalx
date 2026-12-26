@@ -108,6 +108,13 @@ class Settings(BaseSettings):
     fotmob_base_url: str = "https://www.fotmob.com/api"
     fotmob_enabled: bool = True
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
+    # Read-only public Polymarket shadow tape (zero wallet, zero signing, GET only)
+    polymarket_enabled: bool = True
+    polymarket_gamma_url: str = "https://gamma-api.polymarket.com"
+    polymarket_clob_url: str = "https://clob.polymarket.com"
+    # Retired / noisy optional scrapers default off (can be toggled on via env)
+    news_pit_daily_enabled: bool = False
+    okooo_formation_enabled: bool = False
     # clubelo 免费 Elo API（票 74；https 可用，http 为站点故障期备路）
     clubelo_base_url: str = "https://api.clubelo.com"
     # 卫报 open platform（票 79）：免费 developer 档 ~500 请求/日、~1 rps

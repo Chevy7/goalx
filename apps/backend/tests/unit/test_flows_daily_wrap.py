@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from goalx_backend import flows
+from goalx_backend.config import Settings
 
 
 @dataclass
@@ -96,6 +97,11 @@ def _patch_all(monkeypatch: Any, business_date: str) -> list[str]:
         flows.tasks,
         "edge_digest_week",
         lambda: step("edge_digest", {"week": "ok"}),
+    )
+    monkeypatch.setattr(
+        flows,
+        "get_settings",
+        lambda: Settings(news_pit_daily_enabled=True),
     )
     monkeypatch.setattr(
         flows.tasks,

@@ -100,6 +100,22 @@ OWNERS: dict[str, set[str]] = {
         "match_detail",
         # 票 78：自算 Elo 逐场赛前值（ingest/elo_silver.py 物化）
         "elo_self",
+        # Wave A: 源T 深度 8 表 / FotMob / Open-Meteo / Polymarket 只读影子视图
+        "srct_half_stats",
+        "srct_match_events",
+        "srct_lineups_deep",
+        "srct_injuries_deep",
+        "srct_player_ratings",
+        "srct_day_halftime",
+        "srct_odds_entities",
+        "srct_analysis_deep",
+        "fotmob_expected_lineups",
+        "fotmob_injuries",
+        "fotmob_xg",
+        "prematch_weather_forecast",
+        "polymarket_markets",
+        "polymarket_orderbooks",
+        "polymarket_trades",
         # 票 79：卫报语料游标状态机 + 500/日请求账本（checkpoint 库）
         "guardian_sync_state",
         "guardian_request_days",

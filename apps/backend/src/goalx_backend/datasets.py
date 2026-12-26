@@ -105,6 +105,7 @@ class ScheduledJob:
 _HEAVY_DATASETS: frozenset[str] = frozenset(
     {
         "srct-remat",
+        "srct-deep-silver",
         "gold-rebuild",
         "jc-silver-rebuild",
         "identity-reconcile",
@@ -119,6 +120,9 @@ _NO_CATCHUP_DATASETS: frozenset[str] = frozenset(
         "track2-snapshots",
         "anchor-sentinel-capture",
         "srct-shift",
+        "polymarket-shadow",
+        "fotmob-sync",
+        "weather-sync",
     }
 )
 
@@ -215,6 +219,7 @@ _UNDERSTAT = DatasetSpec(
     name="understat-sync",
     cron="20 9 * * *",
     task=tasks.understat_sync,
+    resume=False,  # 上游持续离线（text/html），停排保留 CLI/--only
     cli_help="Understat xG 特征同步(票 45;默认当前季)",
     flow_help="Understat xG 特征同步（票 45）：五大当前季，幂等。",
     cli_args=(
@@ -662,9 +667,63 @@ _CORE_BACKUP = DatasetSpec(
     catchup=True,
 )
 
-#: 注册面（edge-frontier 票 01 加 h8-drift-weekly 成 23 条；edge-deep
-#: 票 13 U11 加 lottery-ann-weekly + quarterly-sweep 成 25 条；srct-identity
-#: 批 4/5 加 identity-reconcile + identity-observe 成 27 条；D-6 加 core-backup）：
+_SRCT_DEEP_SILVER = DatasetSpec(
+    name="srct-deep-silver",
+    cron="55 8 * * *",
+    task=tasks.srct_deep_silver_run,
+    cli_help="源T深层8表Silver零网络重物化（半场npxG/红牌分钟/首发身价/伤停等）",
+    flow_help="源T 深层 8 张 Silver Parquet 零网络重物化（水位门控，子进程隔离）。",
+    cli_args=(
+        CliArg(
+            "--force",
+            help="忽略水位强制全量重算",
+            action="store_true",
+        ),
+    ),
+    heavy=True,
+    resume=True,
+    catchup=True,
+)
+
+_POLYMARKET_SHADOW = DatasetSpec(
+    name="polymarket-shadow",
+    cron="*/15 * * * *",
+    task=tasks.polymarket_shadow_sync,
+    cli_help="Polymarket 公开只读目录与 L2 五档影子录制（零钱包/零签名/GET only）",
+    flow_help="Polymarket 公开只读足球与 L2 五档影子录制（严守 90m_3way 隔离）。",
+    cli_args=(
+        CliArg(
+            "--limit",
+            help="单次拉取活跃市场上限（默认 30）",
+            type=int,
+            default=30,
+        ),
+    ),
+    resume=True,
+    catchup=False,
+)
+
+_FOTMOB_SYNC = DatasetSpec(
+    name="fotmob-sync",
+    cron="25 11,17,21 * * *",
+    task=tasks.fotmob_sync,
+    cli_help="FotMob 补充预计首发/伤停/xG 采集与 Silver 物化",
+    flow_help="FotMob 补充预计首发、伤停与 xG 采集及 Silver 重建（限流自动降级）。",
+    resume=True,
+    catchup=False,
+)
+
+_WEATHER_SYNC = DatasetSpec(
+    name="weather-sync",
+    cron="20 11,17,21 * * *",
+    task=tasks.weather_sync,
+    cli_help="Open-Meteo 未来 48h 严格赛前球场气象预报采集",
+    flow_help="Open-Meteo 未来 48h 严格赛前球场气象预报（开球前 issued_at 门禁）。",
+    resume=True,
+    catchup=False,
+)
+
+#: 注册面（Wave A 新增 4 条：srct-deep-silver / polymarket-shadow / fotmob / weather）
 #: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
     _GUARDIAN,
@@ -696,6 +755,10 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _MONTHLY_READ,
     _SHADOW_RETRAIN,
     _CORE_BACKUP,
+    _SRCT_DEEP_SILVER,
+    _POLYMARKET_SHADOW,
+    _FOTMOB_SYNC,
+    _WEATHER_SYNC,
 )
 
 
