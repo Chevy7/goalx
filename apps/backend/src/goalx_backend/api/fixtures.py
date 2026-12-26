@@ -38,7 +38,7 @@ from goalx_backend.data.today import (
     TodayFixtureView,
     build_today_view,
 )
-from goalx_backend.evaluation import bucket_face
+from goalx_backend.evaluation import bucket_face, live_pricing
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.forecast import (
     forecast_matrix_from_payload,
@@ -91,6 +91,7 @@ def get_today_fixtures(
         moment = datetime.now(tz=UTC)
         bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
         bucket_face.attach_live_faces(db, duck_con, rows, now=moment)
+        live_pricing.enrich_today_fixtures_with_kernel(db, duck_con, rows, as_of=moment)
         return rows
 
 
@@ -558,20 +559,35 @@ def get_fixture_research(
     view.timeline, view.timeline_anchors = _build_research_timeline(
         db, fixture_id, str(detail["kickoff_utc"]), moment, view.books
     )
-    fair_probs: dict[str, float] | None = (
-        {
-            k: v
-            for k, v in (
-                ("h", view.model.probability.h),
-                ("d", view.model.probability.d),
-                ("a", view.model.probability.a),
-            )
-            if v is not None
-        }
-        if view.model is not None
-        else None
-    )
     with corpus_duckdb.reader() as duck_con:
+        kernel_had = live_pricing.enrich_fixture_research_with_kernel(
+            db,
+            duck_con,
+            view,
+            sid=sid,
+            as_of=moment,
+            builders=live_pricing.ResearchViewBuilders(
+                lab=ScoreMatrixLabView,
+                step=KernelWaterfallStep,
+                timeline=MultiMarketTimelinePoint,
+                anchor=TimelineAnchorEvent,
+                half_card=HalfNpxgCardView,
+                lineup=LineupPlayerView,
+            ),
+        )
+        fair_probs: dict[str, float] | None = (
+            {
+                k: v
+                for k, v in (
+                    ("h", view.model.probability.h),
+                    ("d", view.model.probability.d),
+                    ("a", view.model.probability.a),
+                )
+                if v is not None
+            }
+            if view.model is not None
+            else kernel_had
+        )
         view.polymarket_shadow = build_shadow_market_views(
             duck_con,
             fixture_id=fixture_id,

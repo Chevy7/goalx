@@ -183,6 +183,10 @@ path = "goalx_backend.data.jc_srct_identity"
 depends_on = ["goalx_backend.data.leagues", "goalx_backend.data.corpus_store", "goalx_backend.db", "goalx_backend.data.srct_identity", "goalx_backend.data.mapping", "goalx_backend.data.silver"]
 
 [[modules]]
+path = "goalx_backend.data.kernel_reads"
+depends_on = ["goalx_backend.data.far_rows", "goalx_backend.data.sale_clock", "goalx_backend.odds_math"]
+
+[[modules]]
 path = "goalx_backend.data.leagues"
 depends_on = []
 
@@ -296,7 +300,7 @@ depends_on = ["goalx_backend.storage_layout"]
 
 [[modules]]
 path = "goalx_backend.evaluation"
-depends_on = ["goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.far_rows", "goalx_backend.data.jc_menu", "goalx_backend.markets", "goalx_backend.data.mapping", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.results", "goalx_backend.data.pool", "goalx_backend.data.gold_reader", "goalx_backend.data.coach_changes", "goalx_backend.data.silver", "goalx_backend.data.srct_identity", "goalx_backend.config", "goalx_backend.settlement", "goalx_backend.betting", "goalx_backend.data.coverage_types", "goalx_backend.data.delay_survival", "goalx_backend.data.sale_clock", "goalx_backend.run_fingerprint", "goalx_backend.odds_math", "goalx_backend.data.jc_hhad_features", "goalx_backend.data.leagues", "goalx_backend.data.formations", "goalx_backend.modelling", "goalx_backend.data.quote_evidence", "goalx_backend.db", "goalx_backend.modelling.lag_features", "goalx_backend.data.pedigree"]
+depends_on = ["goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.far_rows", "goalx_backend.data.jc_menu", "goalx_backend.markets", "goalx_backend.data.mapping", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.results", "goalx_backend.data.pool", "goalx_backend.data.gold_reader", "goalx_backend.data.coach_changes", "goalx_backend.data.silver", "goalx_backend.data.srct_identity", "goalx_backend.config", "goalx_backend.settlement", "goalx_backend.betting", "goalx_backend.data.coverage_types", "goalx_backend.data.delay_survival", "goalx_backend.data.sale_clock", "goalx_backend.run_fingerprint", "goalx_backend.odds_math", "goalx_backend.data.jc_hhad_features", "goalx_backend.data.kernel_reads", "goalx_backend.data.leagues", "goalx_backend.data.formations", "goalx_backend.modelling", "goalx_backend.data.quote_evidence", "goalx_backend.data.today", "goalx_backend.db", "goalx_backend.modelling.lag_features", "goalx_backend.data.pedigree"]
 
 [[modules]]
 path = "goalx_backend.export_openapi"

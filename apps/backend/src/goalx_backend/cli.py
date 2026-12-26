@@ -5491,6 +5491,16 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     proposal_register_parser.add_argument(
         "--family", help="假设族（缺省=h_id；家族复试继承 attempt 计数）"
     )
+    pricing_confirm_parser = sub.add_parser(
+        "pricing-confirm",
+        help="十年封存 SaleStop 前 PricingKernel vs Shin 1X2 验证报告",
+    )
+    pricing_confirm_parser.add_argument(
+        "--out", help="输出 JSON 报告路径（缺省打印到 stdout）"
+    )
+    pricing_confirm_parser.add_argument(
+        "--limit", type=int, default=None, help="抽样上限（缺省=全量封存样本）"
+    )
     # 注册数据集子命令（票 02 起：guardian-sync / pool-sync / srct-night）
     datasets.add_cli_subparsers(sub)
     return parser
@@ -5629,6 +5639,7 @@ def main(argv: list[str] | None = None) -> int:
         "contraction-set": lambda: _cmd_contraction_set(args),
         "contraction-read": _cmd_contraction_read,
         "proposal-register": lambda: _cmd_proposal_register(args),
+        "pricing-confirm": lambda: _cmd_pricing_confirm(args),
     }
     # 注册数据集命令（票 02 起）：dispatch 与手写面向同一 tasks 函数；
     # cli=False 记录不派生（official-reconcile 手写 handler 带 pending_manual 走查）
@@ -5636,6 +5647,12 @@ def main(argv: list[str] | None = None) -> int:
         handlers[spec.command] = partial(datasets.run_cli, spec, args)
     handlers[args.command]()
     return 0
+
+
+def _cmd_pricing_confirm(args: argparse.Namespace) -> None:
+    out_path = Path(args.out) if args.out else None
+    report = tasks.pricing_confirm(out_path=out_path, limit=args.limit)
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
 if __name__ == "__main__":

@@ -33,11 +33,12 @@ import duckdb
 from goalx_backend import odds_math as om
 from goalx_backend.betting import auto_strategy as au
 from goalx_backend.betting import staking
+from goalx_backend.betting.tax_cliff import evaluate_tax_cliff
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping, quote_evidence
 from goalx_backend.data.quote_evidence import QuoteReads
 from goalx_backend.db import atomic
-from goalx_backend.markets import SELECTIONS
+from goalx_backend.markets import BASE_TICKET_YUAN, SELECTIONS
 from goalx_backend.models import (
     EDGE_SOURCE_CALIBRATION_PROBE,
     EDGE_SOURCE_PRICE_BAND,
@@ -138,12 +139,42 @@ def _run_calibration_probe(
         conn, anchor_at=anchor_at, params=params
     )
     run_iso = run_at.astimezone(UTC).isoformat()
-    created = drift = rejected = replayed = 0
+    created = drift = rejected = replayed = tax_cliff_blocked = adverse_blocked = 0
     for pick in _with_had_slot(au.select_singles(singles, params), singles, params):
         request_id = (
             f"{AUTO_V2}:{business_date}:{anchor_label}:"
             f"cal:{pick.fixture_id}:{pick.market_code}"
         )
+        stake = min(spec.stake, staking.tax_free_stake_cap(pick.odds))
+        if stake >= BASE_TICKET_YUAN:
+            cliff = evaluate_tax_cliff([pick.odds], stake)
+            if cliff.blocked_by_default:
+                tax_cliff_blocked += 1
+                rejected += 1
+                continue
+        if reads is not None and reads.duck_con is not None:
+            sid = (
+                reads.resolve_sid(pick.fixture_id)
+                if reads.resolve_sid is not None
+                else None
+            )
+            stale = quote_evidence.stale_line_signal(
+                conn,
+                pick.fixture_id,
+                as_of=anchor_at.astimezone(UTC).isoformat(timespec="seconds"),
+                duck_con=reads.duck_con,
+                sid=sid,
+            )
+            if (
+                stale is not None
+                and stale.drift_selection == pick.selection_code
+                and stale.drift is not None
+                and stale.drift <= -0.03  # noqa: PLR2004
+                and stale.minutes_since_move >= 15  # noqa: PLR2004
+            ):
+                adverse_blocked += 1
+                rejected += 1
+                continue
         outcome = au.place_single(
             conn,
             pick,
@@ -151,7 +182,7 @@ def _run_calibration_probe(
             # sizing=min(注码, staking.tax_free_stake_cap(odds))——今日 flat ¥2
             # 恒不触帽（帽 <¥2 须 odds>5000，竞彩无此价=无行为变化），探针
             # 点亮升注码时规则已在链上（奖金 ≤¥1 万永处免税桶）。
-            stake=min(spec.stake, staking.tax_free_stake_cap(pick.odds)),
+            stake=stake,
             request_id=request_id,
             run_iso=run_iso,
             reads=reads,
@@ -172,6 +203,8 @@ def _run_calibration_probe(
         "price_drift": drift,
         "gate_rejected": rejected,
         "replayed": replayed,
+        "tax_cliff_blocked": tax_cliff_blocked,
+        "adverse_blocked": adverse_blocked,
     }
     stats.update({f"excluded_{key}": value for key, value in excluded.items()})
     return stats
