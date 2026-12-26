@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -961,15 +962,35 @@ class SilverDeepReport:
 
 
 def _resolve_raw_timestamp(
-    store: CorpusStore, dataset: str, key: str, raw_file: Path
+    fetched_map: Mapping[str, str], key: str, raw_file: Path
 ) -> tuple[str, str]:
     """严格继承原件 ``raw_artifacts.fetched_at``（缺则用 ``raw_mtime``）。"""
-    recorded = store.raw_fetched_at(srct.SRCT_PROVIDER, dataset, key)
+    recorded = fetched_map.get(key)
     if recorded:
         return recorded, "raw_artifacts"
     mtime = raw_file.stat().st_mtime
     ts = datetime.fromtimestamp(mtime, tz=UTC).isoformat(timespec="seconds")
     return ts, "raw_mtime"
+
+
+def _write_deep_meta(
+    root: Path,
+    *,
+    rows: int,
+    built_at: str,
+    last_raw_rowid: int,
+    raw_mtime_fallbacks: int,
+) -> None:
+    silver.write_dataset_meta(
+        root,
+        {
+            "silver_version": SILVER_DEEP_VERSION,
+            "rows": rows,
+            "built_at": built_at,
+            "last_raw_rowid": last_raw_rowid,
+            "raw_mtime_fallbacks": raw_mtime_fallbacks,
+        },
+    )
 
 
 def _read_raw_or_quarantine(
@@ -996,218 +1017,293 @@ def _read_raw_or_quarantine(
         return None
 
 
-def _replay_day_halftime(
-    store: CorpusStore, report: SilverDeepReport
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.DAY_DATASET)
-    if not raw_dir.is_dir():
-        return rows
-    for path in sorted(raw_dir.glob("*.htm.gz")):
-        day_key = path.name.removesuffix(".htm.gz")
-        fetched_at, provenance = _resolve_raw_timestamp(
-            store, srct.DAY_DATASET, day_key, path
-        )
-        if provenance == "raw_mtime":
-            report.raw_mtime_fallbacks += 1
-        body = _read_raw_or_quarantine(
-            store, srct.DAY_DATASET, day_key, ext=".htm", report=report
-        )
-        if body is None:
-            continue
-        html = srct.decode_day_page(body)
-        for card in parse_day_halftime_cards(html).values():
-            rows.append(
-                {
-                    "sid": card.sid,
-                    "day_key": day_key,
-                    "ht_home_goals": card.ht_home_goals,
-                    "ht_away_goals": card.ht_away_goals,
-                    "home_red_cards": card.home_red_cards,
-                    "away_red_cards": card.away_red_cards,
-                    "home_yellow_cards": card.home_yellow_cards,
-                    "away_yellow_cards": card.away_yellow_cards,
-                    "fetched_at": fetched_at,
-                    "timestamp_provenance": provenance,
-                }
-            )
-    return rows
-
-
-def _replay_odds_entities(
-    store: CorpusStore, report: SilverDeepReport
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
-    if not raw_dir.is_dir():
-        return rows
-    for path in sorted(raw_dir.glob("*.js.gz")):
-        sid = path.name.removesuffix(".js.gz")
-        fetched_at, provenance = _resolve_raw_timestamp(
-            store, srct.ODDS_DATASET, sid, path
-        )
-        if provenance == "raw_mtime":
-            report.raw_mtime_fallbacks += 1
-        body = _read_raw_or_quarantine(
-            store, srct.ODDS_DATASET, sid, ext=".js", report=report
-        )
-        if body is None:
-            continue
-        try:
-            parsed = parse_odds_page_deep(body)
-        except (ValueError, srct.SrctContentError):
-            report.parse_failed_sids.append(f"{srct.ODDS_DATASET}:{sid}")
-            continue
-        rows.append(
-            {
-                "sid": sid,
-                "schedule_id": parsed["schedule_id"],
-                "home_team_id": parsed["home_team_id"],
-                "away_team_id": parsed["away_team_id"],
-                "league_id": parsed["league_id"],
-                "home_cn": parsed["home_cn"],
-                "away_cn": parsed["away_cn"],
-                "league_cn": parsed["league_cn"],
-                "home_en": parsed["home_en"],
-                "away_en": parsed["away_en"],
-                "league_en": parsed["league_en"],
-                "cid1129_json": json.dumps(
-                    parsed["cid1129_quotes"], ensure_ascii=False
-                ),
-                "fetched_at": fetched_at,
-                "timestamp_provenance": provenance,
-            }
-        )
-    return rows
-
-
-def _replay_analysis_deep(
-    store: CorpusStore, report: SilverDeepReport
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET)
-    if not raw_dir.is_dir():
-        return rows
-    for path in sorted(raw_dir.glob("*.html.gz")):
-        sid = path.name.removesuffix(".html.gz")
-        fetched_at, provenance = _resolve_raw_timestamp(
-            store, srct.ANALYSIS_DATASET, sid, path
-        )
-        if provenance == "raw_mtime":
-            report.raw_mtime_fallbacks += 1
-        body = _read_raw_or_quarantine(
-            store, srct.ANALYSIS_DATASET, sid, ext=".html", report=report
-        )
-        if body is None:
-            continue
-        try:
-            parsed = parse_analysis_page_deep(body, captured_at=fetched_at)
-        except (ValueError, srct.SrctContentError):
-            report.parse_failed_sids.append(f"{srct.ANALYSIS_DATASET}:{sid}")
-            continue
-        rows.append(
-            {
-                "sid": sid,
-                "referee": parsed["referee"],
-                "standings_rows": parsed["standings_rows"],
-                "home_standings_json": json.dumps(
-                    parsed["home_standings"], ensure_ascii=False
-                ),
-                "away_standings_json": json.dumps(
-                    parsed["away_standings"], ensure_ascii=False
-                ),
-                "home_future_count": parsed["home_future_count"],
-                "away_future_count": parsed["away_future_count"],
-                "fetched_at": fetched_at,
-                "timestamp_provenance": provenance,
-            }
-        )
-    return rows
-
-
-def build_srct_deep_silver(store: CorpusStore) -> SilverDeepReport:
-    """
-    零网络扫描本地 ``srct`` raw `.gz` 原件，产出 8 组深度 Silver Parquet。
-
-    严格继承原始 ``fetched_at``；损坏解压件调用 ``quarantine_raw`` 留证，
-    绝不阻塞其余场次重物化。
-    """
-    report = SilverDeepReport(built_at=utc_now_iso())
-    last_raw_rowid, _ = store.raw_artifacts_high_water(srct.SRCT_PROVIDER)
+def _stream_stats_deep(
+    store: CorpusStore, report: SilverDeepReport, last_raw_rowid: int
+) -> None:
     raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.STATS_DATASET)
-    half_rows: list[dict[str, Any]] = []
-    event_rows: list[dict[str, Any]] = []
-    lineup_rows: list[dict[str, Any]] = []
-    injury_rows: list[dict[str, Any]] = []
-    rating_rows: list[dict[str, Any]] = []
-
-    if raw_dir.is_dir():
-        for path in sorted(raw_dir.glob("*.html.gz")):
-            sid = path.name.removesuffix(".html.gz")
-            report.sids_scanned += 1
-            fetched_at, provenance = _resolve_raw_timestamp(
-                store, srct.STATS_DATASET, sid, path
+    fetched_map = store.raw_fetched_at_map(srct.SRCT_PROVIDER, srct.STATS_DATASET)
+    writers: tuple[tuple[str, silver.StreamingDatasetFile], ...] = (
+        (
+            HALF_STATS_DATASET,
+            silver.StreamingDatasetFile(
+                store.silver_path(srct.SRCT_PROVIDER, HALF_STATS_DATASET),
+                _HALF_STATS_SCHEMA,
+            ),
+        ),
+        (
+            EVENTS_DATASET,
+            silver.StreamingDatasetFile(
+                store.silver_path(srct.SRCT_PROVIDER, EVENTS_DATASET), _EVENTS_SCHEMA
+            ),
+        ),
+        (
+            LINEUPS_DEEP_DATASET,
+            silver.StreamingDatasetFile(
+                store.silver_path(srct.SRCT_PROVIDER, LINEUPS_DEEP_DATASET),
+                _LINEUPS_SCHEMA,
+            ),
+        ),
+        (
+            INJURIES_DEEP_DATASET,
+            silver.StreamingDatasetFile(
+                store.silver_path(srct.SRCT_PROVIDER, INJURIES_DEEP_DATASET),
+                _INJURIES_SCHEMA,
+            ),
+        ),
+        (
+            PLAYER_RATINGS_DATASET,
+            silver.StreamingDatasetFile(
+                store.silver_path(srct.SRCT_PROVIDER, PLAYER_RATINGS_DATASET),
+                _RATINGS_SCHEMA,
+            ),
+        ),
+    )
+    half_w, event_w, lineup_w, injury_w, rating_w = (w for _, w in writers)
+    try:
+        if raw_dir.is_dir():
+            for path in sorted(raw_dir.glob("*.html.gz")):
+                sid = path.name.removesuffix(".html.gz")
+                report.sids_scanned += 1
+                fetched_at, provenance = _resolve_raw_timestamp(fetched_map, sid, path)
+                if provenance == "raw_mtime":
+                    report.raw_mtime_fallbacks += 1
+                body = _read_raw_or_quarantine(
+                    store, srct.STATS_DATASET, sid, ext=".html", report=report
+                )
+                if body is None:
+                    continue
+                try:
+                    parsed = parse_stats_deep(
+                        body,
+                        sid=sid,
+                        fetched_at=fetched_at,
+                        timestamp_provenance=provenance,
+                    )
+                except (ValueError, srct.SrctContentError):
+                    report.parse_failed_sids.append(sid)
+                    continue
+                half_w.extend(parsed["half_stats"])
+                event_w.extend(parsed["events"])
+                lineup_w.extend(parsed["lineups"])
+                injury_w.extend(parsed["injuries"])
+                rating_w.extend(parsed["player_ratings"])
+                if parsed["half_sum_mismatch"]:
+                    report.mismatch_sids += 1
+        counts: dict[str, int] = {}
+        for dataset_name, writer in writers:
+            count = writer.close()
+            counts[dataset_name] = count
+            _write_deep_meta(
+                store.silver_path(srct.SRCT_PROVIDER, dataset_name),
+                rows=count,
+                built_at=report.built_at,
+                last_raw_rowid=last_raw_rowid,
+                raw_mtime_fallbacks=report.raw_mtime_fallbacks,
             )
+    except BaseException:
+        for _, writer in writers:
+            writer.abort()
+        raise
+    report.half_stats_rows = counts[HALF_STATS_DATASET]
+    report.events_rows = counts[EVENTS_DATASET]
+    report.lineups_rows = counts[LINEUPS_DEEP_DATASET]
+    report.injuries_rows = counts[INJURIES_DEEP_DATASET]
+    report.ratings_rows = counts[PLAYER_RATINGS_DATASET]
+
+
+def _stream_day_halftime(
+    store: CorpusStore, report: SilverDeepReport, last_raw_rowid: int
+) -> None:
+    root = store.silver_path(srct.SRCT_PROVIDER, DAY_HALFTIME_DATASET)
+    writer = silver.StreamingDatasetFile(root, _DAY_HALFTIME_SCHEMA)
+    raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.DAY_DATASET)
+    fetched_map = store.raw_fetched_at_map(srct.SRCT_PROVIDER, srct.DAY_DATASET)
+    try:
+        if raw_dir.is_dir():
+            for path in sorted(raw_dir.glob("*.htm.gz")):
+                day_key = path.name.removesuffix(".htm.gz")
+                fetched_at, provenance = _resolve_raw_timestamp(
+                    fetched_map, day_key, path
+                )
+                if provenance == "raw_mtime":
+                    report.raw_mtime_fallbacks += 1
+                body = _read_raw_or_quarantine(
+                    store, srct.DAY_DATASET, day_key, ext=".htm", report=report
+                )
+                if body is None:
+                    continue
+                html = srct.decode_day_page(body)
+                for card in parse_day_halftime_cards(html).values():
+                    writer.append(
+                        {
+                            "sid": card.sid,
+                            "day_key": day_key,
+                            "ht_home_goals": card.ht_home_goals,
+                            "ht_away_goals": card.ht_away_goals,
+                            "home_red_cards": card.home_red_cards,
+                            "away_red_cards": card.away_red_cards,
+                            "home_yellow_cards": card.home_yellow_cards,
+                            "away_yellow_cards": card.away_yellow_cards,
+                            "fetched_at": fetched_at,
+                            "timestamp_provenance": provenance,
+                        }
+                    )
+        count = writer.close()
+    except BaseException:
+        writer.abort()
+        raise
+    _write_deep_meta(
+        root,
+        rows=count,
+        built_at=report.built_at,
+        last_raw_rowid=last_raw_rowid,
+        raw_mtime_fallbacks=report.raw_mtime_fallbacks,
+    )
+    report.day_halftime_rows = count
+
+
+def _select_best_odds_entity_files(
+    raw_dir: Path, fetched_map: Mapping[str, str]
+) -> dict[str, tuple[str, Path, str, str]]:
+    """按 ``base_sid`` 去重 ``@open``/``@close`` 拍键：裸键优先，否则最新时间戳。"""
+    best: dict[str, tuple[tuple[bool, str, str], tuple[str, Path, str, str]]] = {}
+    if not raw_dir.is_dir():
+        return {}
+    for path in sorted(raw_dir.glob("*.js.gz")):
+        raw_key = path.name.removesuffix(".js.gz")
+        base_sid = raw_key.split("@", 1)[0]
+        fetched_at, provenance = _resolve_raw_timestamp(fetched_map, raw_key, path)
+        rank = (raw_key == base_sid, fetched_at, raw_key)
+        prev = best.get(base_sid)
+        if prev is None or rank > prev[0]:
+            best[base_sid] = (rank, (raw_key, path, fetched_at, provenance))
+    return {sid: info for sid, (_, info) in sorted(best.items())}
+
+
+def _stream_odds_entities(
+    store: CorpusStore, report: SilverDeepReport, last_raw_rowid: int
+) -> None:
+    root = store.silver_path(srct.SRCT_PROVIDER, ODDS_ENTITIES_DATASET)
+    writer = silver.StreamingDatasetFile(root, _ODDS_ENTITIES_SCHEMA)
+    raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
+    fetched_map = store.raw_fetched_at_map(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
+    selected = _select_best_odds_entity_files(raw_dir, fetched_map)
+    try:
+        for base_sid, (raw_key, _path, fetched_at, provenance) in selected.items():
             if provenance == "raw_mtime":
                 report.raw_mtime_fallbacks += 1
             body = _read_raw_or_quarantine(
-                store, srct.STATS_DATASET, sid, ext=".html", report=report
+                store, srct.ODDS_DATASET, raw_key, ext=".js", report=report
             )
             if body is None:
                 continue
             try:
-                parsed = parse_stats_deep(
-                    body,
-                    sid=sid,
-                    fetched_at=fetched_at,
-                    timestamp_provenance=provenance,
-                )
+                parsed = parse_odds_page_deep(body)
             except (ValueError, srct.SrctContentError):
-                report.parse_failed_sids.append(sid)
+                report.parse_failed_sids.append(f"{srct.ODDS_DATASET}:{raw_key}")
                 continue
-            half_rows.extend(parsed["half_stats"])
-            event_rows.extend(parsed["events"])
-            lineup_rows.extend(parsed["lineups"])
-            injury_rows.extend(parsed["injuries"])
-            rating_rows.extend(parsed["player_ratings"])
-            if parsed["half_sum_mismatch"]:
-                report.mismatch_sids += 1
-
-    day_rows = _replay_day_halftime(store, report)
-    odds_rows = _replay_odds_entities(store, report)
-    analysis_rows = _replay_analysis_deep(store, report)
-
-    outputs: tuple[tuple[str, list[dict[str, Any]], pa.Schema], ...] = (
-        (HALF_STATS_DATASET, half_rows, _HALF_STATS_SCHEMA),
-        (EVENTS_DATASET, event_rows, _EVENTS_SCHEMA),
-        (LINEUPS_DEEP_DATASET, lineup_rows, _LINEUPS_SCHEMA),
-        (INJURIES_DEEP_DATASET, injury_rows, _INJURIES_SCHEMA),
-        (PLAYER_RATINGS_DATASET, rating_rows, _RATINGS_SCHEMA),
-        (DAY_HALFTIME_DATASET, day_rows, _DAY_HALFTIME_SCHEMA),
-        (ODDS_ENTITIES_DATASET, odds_rows, _ODDS_ENTITIES_SCHEMA),
-        (ANALYSIS_DEEP_DATASET, analysis_rows, _ANALYSIS_DEEP_SCHEMA),
+            writer.append(
+                {
+                    "sid": base_sid,
+                    "schedule_id": parsed["schedule_id"],
+                    "home_team_id": parsed["home_team_id"],
+                    "away_team_id": parsed["away_team_id"],
+                    "league_id": parsed["league_id"],
+                    "home_cn": parsed["home_cn"],
+                    "away_cn": parsed["away_cn"],
+                    "league_cn": parsed["league_cn"],
+                    "home_en": parsed["home_en"],
+                    "away_en": parsed["away_en"],
+                    "league_en": parsed["league_en"],
+                    "cid1129_json": json.dumps(
+                        parsed["cid1129_quotes"], ensure_ascii=False
+                    ),
+                    "fetched_at": fetched_at,
+                    "timestamp_provenance": provenance,
+                }
+            )
+        count = writer.close()
+    except BaseException:
+        writer.abort()
+        raise
+    _write_deep_meta(
+        root,
+        rows=count,
+        built_at=report.built_at,
+        last_raw_rowid=last_raw_rowid,
+        raw_mtime_fallbacks=report.raw_mtime_fallbacks,
     )
-    for dataset_name, rows, schema in outputs:
-        root = store.silver_path(srct.SRCT_PROVIDER, dataset_name)
-        silver.write_dataset_file(root, rows, schema)
-        silver.write_dataset_meta(
-            root,
-            {
-                "silver_version": SILVER_DEEP_VERSION,
-                "rows": len(rows),
-                "built_at": report.built_at,
-                "last_raw_rowid": last_raw_rowid,
-                "raw_mtime_fallbacks": report.raw_mtime_fallbacks,
-            },
-        )
-    report.half_stats_rows = len(half_rows)
-    report.events_rows = len(event_rows)
-    report.lineups_rows = len(lineup_rows)
-    report.injuries_rows = len(injury_rows)
-    report.ratings_rows = len(rating_rows)
-    report.day_halftime_rows = len(day_rows)
-    report.odds_entities_rows = len(odds_rows)
-    report.analysis_deep_rows = len(analysis_rows)
+    report.odds_entities_rows = count
+
+
+def _stream_analysis_deep(
+    store: CorpusStore, report: SilverDeepReport, last_raw_rowid: int
+) -> None:
+    root = store.silver_path(srct.SRCT_PROVIDER, ANALYSIS_DEEP_DATASET)
+    writer = silver.StreamingDatasetFile(root, _ANALYSIS_DEEP_SCHEMA)
+    raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET)
+    fetched_map = store.raw_fetched_at_map(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET)
+    try:
+        if raw_dir.is_dir():
+            for path in sorted(raw_dir.glob("*.html.gz")):
+                sid = path.name.removesuffix(".html.gz")
+                fetched_at, provenance = _resolve_raw_timestamp(fetched_map, sid, path)
+                if provenance == "raw_mtime":
+                    report.raw_mtime_fallbacks += 1
+                body = _read_raw_or_quarantine(
+                    store, srct.ANALYSIS_DATASET, sid, ext=".html", report=report
+                )
+                if body is None:
+                    continue
+                try:
+                    parsed = parse_analysis_page_deep(body, captured_at=fetched_at)
+                except (ValueError, srct.SrctContentError):
+                    report.parse_failed_sids.append(f"{srct.ANALYSIS_DATASET}:{sid}")
+                    continue
+                writer.append(
+                    {
+                        "sid": sid,
+                        "referee": parsed["referee"],
+                        "standings_rows": parsed["standings_rows"],
+                        "home_standings_json": json.dumps(
+                            parsed["home_standings"], ensure_ascii=False
+                        ),
+                        "away_standings_json": json.dumps(
+                            parsed["away_standings"], ensure_ascii=False
+                        ),
+                        "home_future_count": parsed["home_future_count"],
+                        "away_future_count": parsed["away_future_count"],
+                        "fetched_at": fetched_at,
+                        "timestamp_provenance": provenance,
+                    }
+                )
+        count = writer.close()
+    except BaseException:
+        writer.abort()
+        raise
+    _write_deep_meta(
+        root,
+        rows=count,
+        built_at=report.built_at,
+        last_raw_rowid=last_raw_rowid,
+        raw_mtime_fallbacks=report.raw_mtime_fallbacks,
+    )
+    report.analysis_deep_rows = count
+
+
+def build_srct_deep_silver(store: CorpusStore) -> SilverDeepReport:
+    """
+    零网络流式扫描本地 ``srct`` raw `.gz` 原件，产出 8 组深度 Silver Parquet。
+
+    按源数据集逐批流式写出（恒定内存），批量加载 ``fetched_at`` 并去重
+    ``@open``/``@close`` 拍键；损坏解压件调用 ``quarantine_raw`` 留证。
+    """
+    report = SilverDeepReport(built_at=utc_now_iso())
+    last_raw_rowid, _ = store.raw_artifacts_high_water(srct.SRCT_PROVIDER)
+    _stream_stats_deep(store, report, last_raw_rowid)
+    _stream_day_halftime(store, report, last_raw_rowid)
+    _stream_odds_entities(store, report, last_raw_rowid)
+    _stream_analysis_deep(store, report, last_raw_rowid)
     return report
 
 

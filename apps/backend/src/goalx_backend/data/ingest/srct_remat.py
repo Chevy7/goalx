@@ -147,6 +147,7 @@ def _try_heal_srct_bronze(
                 dataset,
                 raw_ext=ext,
                 replay_fn=replay_fn,
+                expected_parser_version=srct.BRONZE_VERSIONS.get(dataset),
             )
         except Exception as exc:
             logger.warning("srct-remat bronze 自愈失败 {}: {}", dataset, exc)

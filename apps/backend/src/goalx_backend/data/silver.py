@@ -16,11 +16,12 @@ pyarrow 无官方 stub（srct_silver/jc_silver/elo_silver 同先例）。
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
@@ -143,6 +144,69 @@ def write_dataset_file(
     tmp = root / tmp_name()
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), tmp, compression="zstd")
     tmp.replace(root / "data.parquet")
+
+
+class StreamingDatasetFile:
+    """单文件 Parquet 流式写入器（分批落行组，关闭时原子替换）。"""
+
+    def __init__(self, root: Path, schema: pa.Schema, chunk_rows: int = 20_000) -> None:
+        self._root = root
+        self._schema = schema
+        self._chunk_rows = max(1, chunk_rows)
+        self._tmp = root / tmp_name()
+        self._buffer: list[dict[str, object]] = []
+        self._writer: pq.ParquetWriter | None = None
+        self._rows_written = 0
+
+    def append(self, row: Mapping[str, object]) -> None:
+        """追加一行；缓冲区满 ``chunk_rows`` 自动落一个 row group。"""
+        self._buffer.append(dict(row))
+        if len(self._buffer) >= self._chunk_rows:
+            self._flush()
+
+    def extend(self, rows: Iterable[Mapping[str, object]]) -> None:
+        """批量追加多行。"""
+        for row in rows:
+            self.append(row)
+
+    def _ensure_writer(self) -> pq.ParquetWriter:
+        if self._writer is None:
+            self._root.mkdir(parents=True, exist_ok=True)
+            self._writer = pq.ParquetWriter(self._tmp, self._schema, compression="zstd")
+        return self._writer
+
+    def _flush(self) -> None:
+        if not self._buffer:
+            return
+        writer = self._ensure_writer()
+        writer.write_table(pa.Table.from_pylist(self._buffer, schema=self._schema))
+        self._rows_written += len(self._buffer)
+        self._buffer.clear()
+
+    def close(self) -> int:
+        """冲缓冲、关句柄并原子替换 ``data.parquet``，返回总行数。"""
+        try:
+            self._flush()
+            writer = self._ensure_writer()
+            if self._rows_written == 0:
+                writer.write_table(pa.Table.from_pylist([], schema=self._schema))
+            writer.close()
+            self._writer = None
+            self._tmp.replace(self._root / "data.parquet")
+            return self._rows_written
+        except BaseException:
+            self.abort()
+            raise
+
+    def abort(self) -> None:
+        """尽力关句柄并删除本轮临时文件（正式文件零触碰）。"""
+        if self._writer is not None:
+            with contextlib.suppress(Exception):
+                self._writer.close()
+            self._writer = None
+        with contextlib.suppress(OSError):
+            self._tmp.unlink(missing_ok=True)
+        self._buffer.clear()
 
 
 def delete_partition_dir(part: Path) -> bool:

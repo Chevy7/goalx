@@ -267,6 +267,13 @@ def test_build_srct_deep_silver_provenance_idempotency_and_corrupt_quarantine(
     store.ingest_raw(
         srct.SRCT_PROVIDER,
         srct.ODDS_DATASET,
+        "2789205@open",
+        SAMPLE_ODDS_JS.encode("utf-8"),
+        ext=".js",
+    )
+    store.ingest_raw(
+        srct.SRCT_PROVIDER,
+        srct.ODDS_DATASET,
         "2789205",
         SAMPLE_ODDS_JS.encode("utf-8"),
         ext=".js",
@@ -295,6 +302,11 @@ def test_build_srct_deep_silver_provenance_idempotency_and_corrupt_quarantine(
     assert not bad_path.exists()  # Quarantined out of raw dir!
     assert first.day_halftime_rows == 1
     assert first.odds_entities_rows == 1
+    entities_rows = pq.read_table(
+        store.silver_path(srct.SRCT_PROVIDER, srct_deep.ODDS_ENTITIES_DATASET)
+        / "data.parquet"
+    ).to_pylist()
+    assert [r["sid"] for r in entities_rows] == ["2789205"]
     assert first.analysis_deep_rows == 1
     assert second.day_halftime_rows == 1
     assert second.odds_entities_rows == 1

@@ -361,6 +361,105 @@ def test_heal_corrupt_bronze_aba_revert_and_same_second_and_version(
     store.close()
 
 
+def test_heal_corrupt_bronze_pre_read_skip_respects_expected_version(
+    tmp_path: Path,
+) -> None:
+    """流式自愈：指定 expected_parser_version 时跳过已完好行重放，升版仍重放。"""
+    import hashlib
+
+    store = CorpusStore(tmp_path)
+    t0 = "2026-11-30T01:00:00+00:00"
+    t1 = "2026-12-01T01:00:00+00:00"
+    body_intact = b'{"v": "intact"}'
+    body_tail = b'{"v": "tail"}'
+    store.ingest_raw("p", "d", "100", body_intact, ext=".js")
+    store.ingest_raw("p", "d", "200", body_tail, ext=".js")
+    for key, ts in (("100", t0), ("200", t1)):
+        store._checkpoint().execute(
+            "UPDATE raw_artifacts SET fetched_at=?"
+            " WHERE provider='p' AND dataset='d' AND key=?",
+            (ts, key),
+        )
+    store._checkpoint().commit()
+
+    store.append_bronze(
+        "p",
+        "d",
+        [
+            {
+                "provider": "p",
+                "dataset": "d",
+                "sid": "100",
+                "fetched_at": t0,
+                "parser_version": "v1",
+                "raw_sha": hashlib.sha256(body_intact).hexdigest(),
+                "payload": json.loads(body_intact),
+            }
+        ],
+    )
+    with store.bronze_path("p", "d").open("ab") as fh:
+        fh.write(b"\x1f\x8b\x08\x00corrupt-tail")
+
+    calls_v1: list[str] = []
+
+    def replay_v1(
+        key: str, body: bytes, fetched_at: str, _provenance: str
+    ) -> dict[str, object]:
+        calls_v1.append(key)
+        return {
+            "provider": "p",
+            "dataset": "d",
+            "sid": key,
+            "fetched_at": fetched_at,
+            "parser_version": "v1",
+            "raw_sha": hashlib.sha256(body).hexdigest(),
+            "payload": json.loads(body),
+        }
+
+    report = store.heal_corrupt_bronze(
+        "p",
+        "d",
+        raw_ext=".js",
+        replay_fn=replay_v1,
+        expected_parser_version="v1",
+    )
+    assert report.healed is True
+    assert report.intact_rows == 1
+    assert report.replayed_rows == 1
+    assert calls_v1 == ["200"]
+
+    # Second scenario: intact row is v1 while expected_parser_version is v2 → replays.
+    with store.bronze_path("p", "d").open("ab") as fh:
+        fh.write(b"\x1f\x8b\x08\x00corrupt-again")
+    calls_v2: list[str] = []
+
+    def replay_v2(
+        key: str, body: bytes, fetched_at: str, _provenance: str
+    ) -> dict[str, object]:
+        calls_v2.append(key)
+        return {
+            "provider": "p",
+            "dataset": "d",
+            "sid": key,
+            "fetched_at": fetched_at,
+            "parser_version": "v2",
+            "raw_sha": hashlib.sha256(body).hexdigest(),
+            "payload": json.loads(body),
+        }
+
+    report_v2 = store.heal_corrupt_bronze(
+        "p",
+        "d",
+        raw_ext=".js",
+        replay_fn=replay_v2,
+        expected_parser_version="v2",
+    )
+    assert report_v2.healed is True
+    assert report_v2.replayed_rows == 2
+    assert calls_v2 == ["100", "200"]
+    store.close()
+
+
 def test_bronze_sid_cache_anchor_recheck_on_external_replace(tmp_path: Path) -> None:
     """外部替换 bronze 文件：缓存锚复核即弃缓存重扫（跨进程掩盖根治）。"""
     store = CorpusStore(tmp_path)
