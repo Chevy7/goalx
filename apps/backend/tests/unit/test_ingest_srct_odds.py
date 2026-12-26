@@ -1424,3 +1424,88 @@ def test_build_emits_legacy_page_end_to_end(tmp_path: Path) -> None:
         / "competition=英超"
     )
     assert (part / "data.parquet").exists()
+
+
+def test_absorb_market_books_streams_without_read_bronze(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """build_bookmakers/_absorb_market_books 必须流式读 bronze，禁全量 read_bronze。"""
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.ODDS_DATASET,
+                    "sid": "91001",
+                    "fetched_at": "2026-12-01T00:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+                    "raw_sha": "1" * 64,
+                    "payload": {
+                        "meta": {},
+                        "game": ["47|700047|Sharp|1.90|3.50|4.00|"],
+                        "game_detail": [],
+                    },
+                }
+            ],
+        )
+        for dataset in (srct.ASIANODDS_DATASET, srct.OVERDOWN_DATASET):
+            store.append_bronze(
+                srct.SRCT_PROVIDER,
+                dataset,
+                [
+                    {
+                        "provider": srct.SRCT_PROVIDER,
+                        "dataset": dataset,
+                        "sid": "91001",
+                        "fetched_at": "2026-12-01T00:00:00+00:00",
+                        "parser_version": srct.BRONZE_VERSIONS[dataset],
+                        "raw_sha": "2" * 64,
+                        "payload": {"books": [{"cid": "47", "name_raw": "平* 开"}]},
+                    }
+                ],
+            )
+
+        def _forbid_read_bronze(*_args: object, **_kwargs: object) -> list[object]:
+            raise AssertionError("must stream bronze, not materialize full file")
+
+        monkeypatch.setattr(CorpusStore, "read_bronze", _forbid_read_bronze)
+        report = srct_odds.build_bookmakers(store)
+        assert report.rows == 3
+    finally:
+        store.close()
+
+
+def test_streaming_partitions_caps_global_buffered_rows(tmp_path: Path) -> None:
+    """StreamingPartitions 跨多分区总缓冲行受 chunk_rows 全局帽约束。"""
+    out = srct_odds.StreamingPartitions(
+        tmp_path / "odds_out", srct_odds._ODDS_SCHEMA, chunk_rows=5
+    )
+    for i in range(10):
+        row: dict[str, object] = {
+            "sid": f"s{i}",
+            "bookmaker_id": "srct:1x2:47",
+            "market": "1x2",
+            "line": None,
+            "odds_home": 2.0,
+            "odds_draw": 3.2,
+            "odds_away": 3.8,
+            "kelly_home": None,
+            "kelly_draw": None,
+            "kelly_away": None,
+            "published_at": 1_700_000_000_000 + i,
+            "source_order": i,
+            "kickoff_ms": 1_700_000_100_000,
+            "fetched_at": 1_700_000_050_000,
+            "raw_sha": "a" * 64,
+        }
+        out.append("2026-27", f"league_{i}", row)
+        total = sum(len(buf) for buf in out._buffers.values())
+        assert total < 5, f"global buffer exceeded cap: {total}"
+    written, _stale = out.close(prune=False)
+    assert written == 10
+    parquets = list((tmp_path / "odds_out").glob("**/data.parquet"))
+    assert len(parquets) == 10
+    assert sum(pq.read_table(p).num_rows for p in parquets) == 10

@@ -666,11 +666,15 @@ def test_post_beat_hooks_swallow_torn_gzip_eoferror(
         tasks.srct_shift, "run_shift", lambda *a, **k: srct_shift.ShiftStats()
     )
 
-    def _torn() -> dict[str, object]:
+    def _torn(*_a: object, **_k: object) -> dict[str, object]:
+        raise EOFError("Compressed file ended before the end-of-stream marker")
+
+    def _torn_remat(*_a: object, **kwargs: object) -> dict[str, object]:
+        assert kwargs.get("allow_full") is False
         raise EOFError("Compressed file ended before the end-of-stream marker")
 
     monkeypatch.setattr(tasks, "mapping_sync", _torn)
-    monkeypatch.setattr(tasks, "srct_remat_run", _torn)
+    monkeypatch.setattr(tasks, "srct_remat_run", _torn_remat)
     settings = Settings(
         corpus_root=tmp_path / "corpus",
         db_path=tmp_path / "goalx.db",

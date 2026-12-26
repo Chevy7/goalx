@@ -41,5 +41,6 @@ def apply_resource_limits(con: duckdb.DuckDBPyConnection, spill_dir: Path) -> No
     spill_dir.mkdir(parents=True, exist_ok=True)
     con.execute(f"SET memory_limit='{DUCKDB_MEMORY_LIMIT}'")
     con.execute(f"SET threads={duckdb_threads()}")
+    con.execute("SET preserve_insertion_order=false")
     spill = spill_dir.as_posix().replace("'", "''")
     con.execute(f"SET temp_directory='{spill}'")

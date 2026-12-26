@@ -639,7 +639,7 @@ def test_srct_shift_run_wires_prematch_candidates(
 
     monkeypatch.setattr(tasks.srct_shift, "run_shift", fake_run_shift)
     monkeypatch.setattr(tasks, "mapping_sync", lambda: {"ok": True})
-    monkeypatch.setattr(tasks, "srct_remat_run", lambda: {"ok": True})
+    monkeypatch.setattr(tasks, "srct_remat_run", lambda *_a, **_k: {"ok": True})
 
     def fake_candidates(_conn: object, now: datetime) -> list[tuple[str, datetime]]:
         stub_now.append(now)
@@ -674,7 +674,7 @@ def test_srct_shift_run_prematch_resolution_degrades(
 
     monkeypatch.setattr(tasks.srct_shift, "run_shift", fake_run_shift)
     monkeypatch.setattr(tasks, "mapping_sync", lambda: {"ok": True})
-    monkeypatch.setattr(tasks, "srct_remat_run", lambda: {"ok": True})
+    monkeypatch.setattr(tasks, "srct_remat_run", lambda *_a, **_k: {"ok": True})
 
     def _boom(_conn: object, _now: datetime) -> list[tuple[str, datetime]]:
         raise sqlite3.OperationalError("database is locked")

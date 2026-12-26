@@ -229,7 +229,8 @@ def latest_bronze_rows(
     handicap 大数据集走 latest_bronze_ledger + 流式遍。
     """
     latest: dict[str, dict[str, object]] = {}
-    for row in store.read_bronze(provider, dataset):
+    for line in store.iter_bronze_lines(provider, dataset):
+        row = json.loads(line)
         if row.get("parser_version") != version:
             continue
         latest[str(row["sid"])] = row
@@ -248,6 +249,16 @@ def latest_bronze_ledger(
     """
     ledger: dict[str, int] = {}
     for lineno, line in enumerate(store.iter_bronze_lines(provider, dataset)):
+        found = _ENVELOPE_PREFIX_RE.match(line)
+        if found is not None:
+            if (
+                found.group("provider") != provider
+                or found.group("dataset") != dataset
+                or found.group("version") != version
+            ):
+                continue
+            ledger[found.group("sid")] = lineno
+            continue
         row = json.loads(line)
         if row.get("parser_version") == version and row.get("sid") is not None:
             ledger[str(row["sid"])] = lineno
