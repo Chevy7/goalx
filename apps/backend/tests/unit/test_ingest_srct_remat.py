@@ -1125,3 +1125,28 @@ def test_meta_merge_torn_read_degrades_whole_round(
         assert not report2.degraded
     finally:
         store.close()
+
+
+def test_run_remat_post_beat_defers_full_guard_without_rebuilding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """拍后增量钩子（allow_full=False）遇全量护栏必须 deferred，不在 worker-1 重建。"""
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    try:
+        routes = _routes_for("2025-10-01", "90001", "英超")
+        _collect(store, settings, routes, "2025-10-01")
+
+        def _forbid(*_args: object, **_kwargs: object) -> object:
+            raise AssertionError("post-beat remat must not execute full rebuild")
+
+        monkeypatch.setattr(srct_remat.srct_odds, "build_bookmakers", _forbid)
+        monkeypatch.setattr(srct_remat.srct_odds, "build_odds_change_events", _forbid)
+        report = srct_remat.run_remat(store, allow_full=False)
+        assert report.mode == "deferred"
+        assert any(
+            d.startswith(srct_remat.FULL_DEFERRED_POST_BEAT_PREFIX)
+            for d in report.degraded
+        )
+    finally:
+        store.close()

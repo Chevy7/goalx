@@ -640,7 +640,7 @@ def srct_shift_run(
         logger.warning("post-beat mapping sync degraded: {}", exc)
         payload["mapping_sync"] = {"degraded": str(exc)}
     try:
-        payload["remat"] = srct_remat_run()
+        payload["remat"] = srct_remat_run(allow_full=False)
     except (sqlite3.Error, duckdb.Error, OSError, EOFError) as exc:
         logger.warning("post-beat remat degraded: {}", exc)
         payload["remat"] = {"degraded": str(exc)}
@@ -652,19 +652,25 @@ _GOLD_REBUILD_CRON = "40 8 * * *"
 
 
 def srct_remat_run(
-    *, full: bool = False, settings: Settings | None = None
+    *,
+    full: bool = False,
+    allow_full: bool = True,
+    settings: Settings | None = None,
 ) -> dict[str, object]:
     """
     源T silver 增量物化（票 11）：夜班后定拍，A 线参考链保鲜。
 
     fixture/xg 按水位门控全量；odds 水位增量（触及分区重写）；护栏命中
-    自动全量兜底。full=True 强制全量（维护口径）。增量语义与护栏面见
-    data/ingest/srct_remat 模块注释；settings 注入口只服务测试接缝。
+    自动全量兜底。full=True 强制全量（维护口径）。allow_full=False 用于
+    拍后增量钩子（遇全量护栏直接让位，避免在 worker-1 内触发全量重建）。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
     try:
-        report = srct_remat.run_remat(store, full=full)
+        if allow_full:
+            report = srct_remat.run_remat(store, full=full)
+        else:
+            report = srct_remat.run_remat(store, full=full, allow_full=False)
     except Exception as exc:  # 构建器异常也留账：失败不得记成「没跑」
         _record_publication(
             resolved,
@@ -676,6 +682,15 @@ def srct_remat_run(
         raise
     finally:
         store.close()
+    if (
+        not allow_full
+        and report.mode == "deferred"
+        and any(
+            d.startswith(srct_remat.FULL_DEFERRED_POST_BEAT_PREFIX)
+            for d in report.degraded
+        )
+    ):
+        return asdict(report)
     # 发布账（续修批 3）：每拍一行——日报据「当日有无此账」判定拍是否漏跑
     status = (
         publications.STATUS_FAILED

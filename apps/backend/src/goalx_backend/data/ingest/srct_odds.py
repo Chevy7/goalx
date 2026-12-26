@@ -580,6 +580,7 @@ class StreamingPartitions:
         self._schema = schema
         self._chunk = max(1, chunk_rows)
         self._buffers: dict[Path, list[dict[str, object]]] = {}
+        self._total_buffered = 0
         self._writers: dict[Path, pq.ParquetWriter] = {}
         self.season_rows: Counter[str] = Counter()
         # 实写分区键（"season/competition"）：增量收尾定向清理的判据面
@@ -591,10 +592,14 @@ class StreamingPartitions:
         part = self._root / f"season={season}" / f"competition={competition}"
         buffer = self._buffers.setdefault(part, [])
         buffer.append(row)
+        self._total_buffered += 1
         self.season_rows[season] += 1
         self.written_keys.add(f"{season}/{competition}")
         if len(buffer) >= self._chunk:
             self._flush(part)
+        elif self._total_buffered >= self._chunk:
+            largest_part = max(self._buffers, key=lambda p: len(self._buffers[p]))
+            self._flush(largest_part)
 
     def _flush(self, part: Path) -> None:
         buffer = self._buffers.get(part)
@@ -607,6 +612,7 @@ class StreamingPartitions:
             writer = pq.ParquetWriter(tmp, self._schema, compression="zstd")
             self._writers[part] = writer
         writer.write_table(pa.Table.from_pylist(buffer, schema=self._schema))
+        self._total_buffered -= len(buffer)
         self._buffers[part] = []
 
     def abort(self) -> None:
@@ -634,6 +640,7 @@ class StreamingPartitions:
                     part.parent.rmdir()
         self._writers.clear()
         self._buffers.clear()
+        self._total_buffered = 0
 
     def close(self, *, prune: bool = True) -> tuple[int, int]:
         """
@@ -767,9 +774,12 @@ def _absorb_market_books(store: CorpusStore, entries: dict[str, _BookEntry]) -> 
         (SPACE_AH, srct.ASIANODDS_DATASET),
         ("ou", srct.OVERDOWN_DATASET),
     ):
-        for sid, bronze in silver.latest_bronze_rows(
+        ledger = silver.latest_bronze_ledger(
             store, srct.SRCT_PROVIDER, dataset, srct.BRONZE_VERSIONS[dataset]
-        ).items():
+        )
+        for sid, bronze in silver.iter_selected_rows(
+            store, srct.SRCT_PROVIDER, dataset, ledger
+        ):
             payload = bronze.get("payload")
             books = (
                 cast("list[dict[str, object]]", payload.get("books", []))
@@ -790,9 +800,14 @@ def _absorb_market_books(store: CorpusStore, entries: dict[str, _BookEntry]) -> 
                 entry.first_ms = min(entry.first_ms, fetched)
                 entry.last_ms = max(entry.last_ms, fetched)
                 name = _masked_name(book.get("name_raw"))
-                if name and entry.name_en is None:
+                zh_key = (fetched, sid)
+                if (
+                    name
+                    and entry.name_en is None
+                    and (entry.zh_key is None or zh_key > entry.zh_key)
+                ):
                     entry.name_zh = name
-                    entry.zh_key = (fetched, sid)
+                    entry.zh_key = zh_key
 
 
 def build_bookmakers(store: CorpusStore) -> SilverBookmakerReport:

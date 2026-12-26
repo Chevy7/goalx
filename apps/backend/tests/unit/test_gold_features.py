@@ -1416,3 +1416,23 @@ def test_gold_rebuild_defers_when_inputs_change_during_build(
         conn.close()
     assert (status, noted) == ("deferred", note)
     assert _gold_artifacts(CorpusStore(settings.corpus_root)) == before
+
+
+def test_apply_resource_limits_disables_preserve_insertion_order(
+    tmp_path: Path,
+) -> None:
+    """DuckDB 资源帽须关闭 preserve_insertion_order 以防排序/JOIN 缓冲 OOM。"""
+    import duckdb
+
+    from goalx_backend.data import duck_limits
+
+    con = duckdb.connect(":memory:")
+    try:
+        duck_limits.apply_resource_limits(con, tmp_path / "spill")
+        setting = con.execute(
+            "SELECT current_setting('preserve_insertion_order')"
+        ).fetchone()
+        assert setting is not None
+        assert setting[0] is False
+    finally:
+        con.close()

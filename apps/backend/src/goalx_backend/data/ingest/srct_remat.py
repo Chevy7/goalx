@@ -63,6 +63,7 @@ from goalx_backend.db import utc_now_iso
 # 显式人值守不拦。低于即 deferred 降级（水位不推下轮重做），人按停栈
 # 安静全量口径处理。
 FULL_REMAT_MIN_HEADROOM_BYTES = 6 * 1024**3
+FULL_DEFERRED_POST_BEAT_PREFIX = "full_deferred_post_beat:"
 
 
 def headroom_bytes() -> int:
@@ -543,6 +544,7 @@ def run_remat(
     store: CorpusStore,
     *,
     full: bool = False,
+    allow_full: bool = True,
     headroom_fn: Callable[[], int] | None = None,
 ) -> RematReport:
     """
@@ -564,7 +566,9 @@ def run_remat(
         logger.warning("srct-remat 锁被占，本轮跳过：{}", report.busy)
         return report
     try:
-        return _run_remat_locked(store, report, full=full, headroom_fn=headroom_fn)
+        return _run_remat_locked(
+            store, report, full=full, allow_full=allow_full, headroom_fn=headroom_fn
+        )
     finally:
         _release_quietly(store, run_token)
 
@@ -680,6 +684,7 @@ def _run_remat_locked(
     report: RematReport,
     *,
     full: bool,
+    allow_full: bool = True,
     headroom_fn: Callable[[], int] | None,
 ) -> RematReport:
     state = store.remat_state()
@@ -695,6 +700,16 @@ def _run_remat_locked(
     if not _resolve_guard_or_heal(
         store, report, full=full, state=state, new_raw=new_raw, recorded=recorded
     ):
+        return report
+    if not allow_full and report.guard_reason:
+        report.mode = "deferred"
+        report.degraded.append(
+            f"{FULL_DEFERRED_POST_BEAT_PREFIX} {report.guard_reason}"
+        )
+        logger.warning(
+            "srct-remat 拍后增量让位（需全量，留待定时 srct-remat 子进程执行）：{}",
+            report.guard_reason,
+        )
         return report
     if _deferred_low_headroom(report, full=full, headroom_fn=headroom_fn):
         return report
