@@ -57,9 +57,12 @@ export function addDays(isoDate: string, days: number): string {
 	return date.toISOString().slice(0, 10);
 }
 
-/** 业务日的人话标签：今天/明天/后天，更远落 MM月DD。 */
+/** 业务日的人话标签：昨天/今天/明天/后天，更远落 MM月DD。 */
 export function dayLabel(isoDate: string, now: number): string {
 	const today = beijingBusinessDate(now);
+	if (isoDate === addDays(today, -1)) {
+		return "昨天";
+	}
 	if (isoDate === today) {
 		return "今天";
 	}
@@ -70,6 +73,94 @@ export function dayLabel(isoDate: string, now: number): string {
 		return "后天";
 	}
 	return isoDate.slice(5).replace("-", "月");
+}
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const WEEKDAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+/** 严格公历 YYYY-MM-DD 校验（拒绝 2026-02-31 越界进位与 2026-99-99 非法月日）。 */
+export function isValidIsoDate(raw: string): boolean {
+	const match = ISO_DATE_RE.exec(raw);
+	if (!match) {
+		return false;
+	}
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const date = new Date(Date.UTC(year, month - 1, day));
+	return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+/** YYYY-MM-DD → 中文短星期（周日..周六；非法公历串返回空串）。 */
+export function weekdayLabel(isoDate: string): string {
+	if (!isValidIsoDate(isoDate)) {
+		return "";
+	}
+	const parsed = new Date(`${isoDate}T00:00:00Z`);
+	return WEEKDAY_NAMES[parsed.getUTCDay()] ?? "";
+}
+
+export interface DeskDateWindow {
+	readonly startDate: string;
+	readonly days: number;
+	readonly defaultDay: string;
+	readonly isCustomWindow: boolean;
+}
+
+/**
+ * 作战台滚动日期窗口（覆盖跨零点复盘与前瞻看盘）：
+ * - 默认或请求日落在 [昨天, 后天] 内（或非法公历串降级）：一次请求 4 日窗口 [昨天, 今天, 明天, 后天]；
+ * - 请求日合法且超出滚动窗口（自选历史/远期日）：以该日为中心请求 [D-1, D, D+1] 3 日窗口。
+ */
+export function resolveDeskDateWindow(today: string, requestedDate?: string): DeskDateWindow {
+	const yesterday = addDays(today, -1);
+	const dayAfter = addDays(today, 2);
+	const validRequested = requestedDate !== undefined && isValidIsoDate(requestedDate) ? requestedDate : undefined;
+	if (validRequested === undefined || (validRequested >= yesterday && validRequested <= dayAfter)) {
+		return {
+			startDate: yesterday,
+			days: 4,
+			defaultDay: validRequested ?? today,
+			isCustomWindow: false,
+		};
+	}
+	return {
+		startDate: addDays(validRequested, -1),
+		days: 3,
+		defaultDay: validRequested,
+		isCustomWindow: true,
+	};
+}
+
+export interface FormattedScore {
+	readonly full: string;
+	readonly half: string | null;
+	readonly isVoid: boolean;
+}
+
+/** 官方完场/无效赛果格式化（PIT 守门由服务端保证；无赛果返回 null）。 */
+export function formatFixtureScore(fixture: {
+	readonly home_goals?: number | null | undefined;
+	readonly away_goals?: number | null | undefined;
+	readonly half_home_goals?: number | null | undefined;
+	readonly half_away_goals?: number | null | undefined;
+	readonly result_void?: boolean | null | undefined;
+}): FormattedScore | null {
+	if (fixture.result_void === true) {
+		return { full: "取消", half: null, isVoid: true };
+	}
+	if (typeof fixture.home_goals === "number" && typeof fixture.away_goals === "number") {
+		const half =
+			typeof fixture.half_home_goals === "number" && typeof fixture.half_away_goals === "number"
+				? `半 ${fixture.half_home_goals}:${fixture.half_away_goals}`
+				: null;
+		return {
+			full: `${fixture.home_goals} : ${fixture.away_goals}`,
+			half,
+			isVoid: false,
+		};
+	}
+	return null;
 }
 
 /** Workstation v3 4+1 主路由与兼容旧路径。 */

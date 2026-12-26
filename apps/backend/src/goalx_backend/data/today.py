@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from datetime import date, timedelta
-from typing import Literal
+from datetime import date, datetime, timedelta
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
@@ -141,6 +141,72 @@ class TodayFixtureView(BaseModel):
     lineup_value_drop_pct: float | None = None
     lineup_confirmed: bool = False
     adverse_selection_trap: bool = False
+    home_goals: int | None = None
+    away_goals: int | None = None
+    half_home_goals: int | None = None
+    half_away_goals: int | None = None
+    result_void: bool | None = None
+
+
+class _VisibleResult(NamedTuple):
+    home_goals: int | None = None
+    away_goals: int | None = None
+    half_home_goals: int | None = None
+    half_away_goals: int | None = None
+    result_void: bool | None = None
+
+
+def _parse_utc_moment(raw: str) -> datetime | None:
+    try:
+        return quote_evidence.parse_ts(raw)
+    except ValueError:
+        return None
+
+
+def _opt_int(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, (float, str)):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _visible_result_fields(fixture: sqlite3.Row, moment: str) -> _VisibleResult:
+    """Project official `draw_results` strictly when visible at `moment` (PIT-safe)."""
+    keys = set(fixture.keys())
+    moment_dt = _parse_utc_moment(moment)
+    kickoff_dt = fx_store.kickoff_to_utc(str(fixture["kickoff_utc"]))
+    if (
+        "result_void" not in keys
+        or fixture["result_void"] is None
+        or moment_dt is None
+        or kickoff_dt is None
+    ):
+        return _VisibleResult()
+    seen_raw = fixture["result_seen_at"] if "result_seen_at" in keys else None
+    seen_dt = _parse_utc_moment(str(seen_raw)) if seen_raw is not None else None
+    is_void = bool(fixture["result_void"])
+    # Fail-closed PIT: unproven or post-cutoff receipt timestamps never expose results.
+    if (
+        seen_dt is None
+        or seen_dt > moment_dt
+        or (kickoff_dt > moment_dt and not is_void)
+    ):
+        return _VisibleResult()
+    if is_void:
+        return _VisibleResult(result_void=True)
+    return _VisibleResult(
+        home_goals=_opt_int(fixture["result_home_goals"]),
+        away_goals=_opt_int(fixture["result_away_goals"]),
+        half_home_goals=_opt_int(fixture["result_half_home_goals"]),
+        half_away_goals=_opt_int(fixture["result_half_away_goals"]),
+        result_void=False,
+    )
 
 
 def business_dates_from(start: str, days: int) -> list[str]:
@@ -225,21 +291,27 @@ def build_today_view(
             else fx_store.latest_odds_by_selection(conn, fixture_id, "had", "sporttery")
         )
         sid = sid_by_fixture[fixture_id]
-        eu_rows = prefetched.get(sid) if sid is not None else None
+        has_corpus_sid = sid is not None and duck_con is not None
+        eu_rows = (
+            prefetched.get(sid, []) if has_corpus_sid and sid is not None else None
+        )
+        frozen_rows = (
+            frozen_by_fid.get(fixture_id, [])
+            if has_corpus_sid and fixture_id in last_moves
+            else None
+        )
         books = quote_evidence.eu_book_odds(
             conn, fixture_id, duck_con=duck_con, sid=sid, rows=eu_rows
         )
         jc_odds = SelectionTriple(**{s: jc.get(s, (None,))[0] for s in SELECTIONS})
         # EU 基准（批 3）：sid 链在场=语料桥（空即空不回退）；否则历史
         # odds_api 快照有书才标 legacy；两源皆无 None
-        if sid is not None and duck_con is not None:
-            eu_basis = "srct"
-        else:
-            eu_basis = "legacy_odds_api" if books else None
+        eu_basis = "srct" if has_corpus_sid else ("legacy_odds_api" if books else None)
         in_price_band = any(
             price is not None and PRICE_BAND[0] <= price <= PRICE_BAND[1]
             for price in (jc_odds.h, jc_odds.a)
         )
+        res = _visible_result_fields(fixture, moment)
         view = TodayFixtureView(
             fixture_id=fixture_id,
             match_code=str(fixture["match_code"]),
@@ -253,6 +325,11 @@ def build_today_view(
             joined=mapping.has_srct_link(conn, fixture_id),
             jc_odds=jc_odds,
             jc_updated_at=max((at for _, at in jc.values()), default=None),
+            home_goals=res.home_goals,
+            away_goals=res.away_goals,
+            half_home_goals=res.half_home_goals,
+            half_away_goals=res.half_away_goals,
+            result_void=res.result_void,
         )
         signal = quote_evidence.stale_line_signal(
             conn,
@@ -261,7 +338,7 @@ def build_today_view(
             duck_con=duck_con,
             sid=sid,
             rows=eu_rows,
-            frozen_rows=frozen_by_fid.get(fixture_id),
+            frozen_rows=frozen_rows,
             jc_last_move_override=last_moves.get(fixture_id, ""),
         )
         if signal is not None:

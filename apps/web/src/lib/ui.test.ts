@@ -1,5 +1,17 @@
 import { describe, expect, test } from "vitest";
-import { addDays, beijingBusinessDate, currentQuotes, dayLabel, errorText, localTime, shortTime } from "./ui";
+import {
+	addDays,
+	beijingBusinessDate,
+	currentQuotes,
+	dayLabel,
+	errorText,
+	formatFixtureScore,
+	isValidIsoDate,
+	localTime,
+	resolveDeskDateWindow,
+	shortTime,
+	weekdayLabel,
+} from "./ui";
 
 /**
  * 票 wb-03：日期/错误工具从 fixtures-page 下沉到 lib/ui 后的纯函数单测
@@ -23,15 +35,86 @@ describe("beijingBusinessDate / addDays", () => {
 describe("dayLabel", () => {
 	const now = Date.parse("2026-09-17T10:00:00Z");
 
-	test("今天/明天/后天三档", () => {
+	test("昨天/今天/明天/后天四档", () => {
+		expect(dayLabel("2026-09-16", now)).toBe("昨天");
 		expect(dayLabel("2026-09-17", now)).toBe("今天");
 		expect(dayLabel("2026-09-18", now)).toBe("明天");
 		expect(dayLabel("2026-09-19", now)).toBe("后天");
 	});
 
 	test("窗口外落 MM月DD", () => {
+		expect(dayLabel("2026-09-15", now)).toBe("09月15");
 		expect(dayLabel("2026-09-21", now)).toBe("09月21");
 		expect(dayLabel("2026-10-02", now)).toBe("10月02");
+	});
+});
+
+describe("weekdayLabel / resolveDeskDateWindow / formatFixtureScore", () => {
+	test("weekdayLabel 解析标准 YYYY-MM-DD 并对非法串安全返回空串", () => {
+		expect(isValidIsoDate("2026-12-26")).toBe(true);
+		expect(isValidIsoDate("2026-02-31")).toBe(false);
+		expect(isValidIsoDate("2026-99-99")).toBe(false);
+		expect(weekdayLabel("2026-12-26")).toBe("周六");
+		expect(weekdayLabel("2026-12-27")).toBe("周日");
+		expect(weekdayLabel("2026-02-31")).toBe("");
+		expect(weekdayLabel("2026-99-99")).toBe("");
+		expect(weekdayLabel("bad-date")).toBe("");
+	});
+
+	test("resolveDeskDateWindow：默认与滚动窗内请求复用 4 日窗，超界请求切 3 日自选窗，非法公历安全降级", () => {
+		expect(resolveDeskDateWindow("2026-12-27")).toEqual({
+			startDate: "2026-12-26",
+			days: 4,
+			defaultDay: "2026-12-27",
+			isCustomWindow: false,
+		});
+		expect(resolveDeskDateWindow("2026-12-27", "2026-12-26")).toEqual({
+			startDate: "2026-12-26",
+			days: 4,
+			defaultDay: "2026-12-26",
+			isCustomWindow: false,
+		});
+		expect(resolveDeskDateWindow("2026-12-27", "2026-02-31")).toEqual({
+			startDate: "2026-12-26",
+			days: 4,
+			defaultDay: "2026-12-27",
+			isCustomWindow: false,
+		});
+		expect(resolveDeskDateWindow("2026-12-27", "2026-99-99")).toEqual({
+			startDate: "2026-12-26",
+			days: 4,
+			defaultDay: "2026-12-27",
+			isCustomWindow: false,
+		});
+		expect(resolveDeskDateWindow("2026-12-27", "2026-12-20")).toEqual({
+			startDate: "2026-12-19",
+			days: 3,
+			defaultDay: "2026-12-20",
+			isCustomWindow: true,
+		});
+	});
+
+	test("formatFixtureScore：完场含半场、仅全场、取消与未完场四态", () => {
+		expect(
+			formatFixtureScore({
+				home_goals: 4,
+				away_goals: 2,
+				half_home_goals: 2,
+				half_away_goals: 1,
+				result_void: false,
+			}),
+		).toEqual({ full: "4 : 2", half: "半 2:1", isVoid: false });
+		expect(formatFixtureScore({ home_goals: 1, away_goals: 0 })).toEqual({
+			full: "1 : 0",
+			half: null,
+			isVoid: false,
+		});
+		expect(formatFixtureScore({ result_void: true })).toEqual({
+			full: "取消",
+			half: null,
+			isVoid: true,
+		});
+		expect(formatFixtureScore({ home_goals: null, away_goals: null })).toBeNull();
 	});
 });
 

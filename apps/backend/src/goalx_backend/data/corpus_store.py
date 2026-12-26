@@ -745,13 +745,23 @@ class CorpusStore:
         """Raw 工件约定路径（不保证已存在）。"""
         return self.raw_dir(provider, dataset) / f"{key}{ext}.gz"
 
+    @staticmethod
+    def silver_dir(root: Path, provider: str, dataset: str) -> Path:
+        """Silver 数据集根纯路径计算（只读消费无需打开 checkpoint.db）。"""
+        return Path(root) / "silver" / provider / dataset
+
+    @staticmethod
+    def gold_dir(root: Path, provider: str, dataset: str) -> Path:
+        """Gold 数据集根纯路径计算（只读消费无需打开 checkpoint.db）。"""
+        return Path(root) / "gold" / provider / dataset
+
     def silver_path(self, provider: str, dataset: str) -> Path:
         """Silver 数据集根（布局唯一落点：{provider}/{dataset} 分区树）。"""
-        return self.root / "silver" / provider / dataset
+        return self.silver_dir(self.root, provider, dataset)
 
     def gold_path(self, provider: str, dataset: str) -> Path:
         """Gold 数据集根（布局唯一落点；B 相特征面，schema 归 data/gold.py）。"""
-        return self.root / "gold" / provider / dataset
+        return self.gold_dir(self.root, provider, dataset)
 
     def dataset_inventory(self) -> dict[str, Any]:
         """

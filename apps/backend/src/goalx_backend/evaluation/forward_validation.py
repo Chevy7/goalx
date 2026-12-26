@@ -130,15 +130,18 @@ def _corpus_replay_pairs(
     frozen_by_fixture: dict[int, sqlite3.Row],
     duck_con: quote_evidence.DuckCon | None,
     asof_batch: AsOfBatch | None,
+    *,
+    kickoffs_by_fixture: dict[int, str] | None = None,
 ) -> tuple[
     dict[int, str], dict[tuple[str, str], list[quote_evidence.SnapshotRow] | None]
 ]:
     """
-    票 05 corpus 行源预处理：冻结面 sid 批解析 + 青铜重放一次批查。
+    票 05 corpus 行源预处理：冻结面 sid 批解析 + 青铜/白银一次批查。
 
     返回 (fixture_id → sid, (sid, as_of) → 重放行)。duck_con 缺席时双空
-    （legacy 口径不动）；asof_batch 缺席时重放面空（corpus 走 silver
-    最新视图，由调用方语义决定）。
+    （legacy 口径不动）；asof_batch 缺席或其返回 None（Silver 快路径 /
+    0 行 sid）的请求统一由 `srct_snapshot_rows_at_cutoffs` 一次批查补齐，
+    杜绝逐场回退全表扫。
     """
     # 身份按预报发布时刻判（复审 Spec P1 同形）：其后才确认的链，重放时不可用
     sids: dict[int, str] = (
@@ -156,14 +159,32 @@ def _corpus_replay_pairs(
         else {}
     )
     replayed: dict[tuple[str, str], list[quote_evidence.SnapshotRow] | None] = {}
-    if duck_con is not None and asof_batch is not None and sids:
+    if duck_con is not None and sids:
         requests = [
             (sids[fid], str(frozen["issued_at"]))
             for fid, frozen in frozen_by_fixture.items()
             if fid in sids
         ]
-        for pair, rows in zip(requests, asof_batch(requests), strict=True):
-            replayed[pair] = rows
+        if asof_batch is not None:
+            for pair, rows in zip(requests, asof_batch(requests), strict=True):
+                replayed[pair] = rows
+        silver_requests = [
+            pair for pair in dict.fromkeys(requests) if replayed.get(pair) is None
+        ]
+        if silver_requests:
+            season_anchors = [issued for _sid, issued in silver_requests]
+            if kickoffs_by_fixture:
+                season_anchors.extend(
+                    kickoffs_by_fixture[fid]
+                    for fid in frozen_by_fixture
+                    if fid in sids and fid in kickoffs_by_fixture
+                )
+            seasons = quote_evidence.candidate_seasons_for_kickoffs(season_anchors)
+            batched = quote_evidence.srct_snapshot_rows_at_cutoffs(
+                duck_con, silver_requests, seasons=seasons
+            )
+            for pair, rows in zip(silver_requests, batched, strict=True):
+                replayed[pair] = rows
     return sids, replayed
 
 
@@ -229,7 +250,16 @@ def build_forward_samples(
             counts["post_kickoff_only"] += 1  # 只有赛后预测 → 历史 replay
         else:
             counts["no_forecast"] += 1
-    sids, replayed = _corpus_replay_pairs(conn, frozen_by_fixture, duck_con, asof_batch)
+    kickoffs_by_fixture = {
+        fid: str(by_fixture[fid]["row"]["kickoff_utc"]) for fid in frozen_by_fixture
+    }
+    sids, replayed = _corpus_replay_pairs(
+        conn,
+        frozen_by_fixture,
+        duck_con,
+        asof_batch,
+        kickoffs_by_fixture=kickoffs_by_fixture,
+    )
     samples: list[ForwardSample] = []
     for fixture_id, frozen in frozen_by_fixture.items():
         row = by_fixture[fixture_id]["row"]

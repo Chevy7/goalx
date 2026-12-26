@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test } from "vitest";
@@ -884,4 +884,179 @@ test("HHAD 跨线 quick-pick button toggles hhad leg into unified basket store",
 	await userEvent.click(btn);
 	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(0);
 	expect(btn).toHaveAttribute("aria-pressed", "false");
+});
+
+test("rolling 4-day window supports yesterday replay, official score badges, and quick screener filters", async () => {
+	const user = userEvent.setup();
+	const today = todayBd();
+	const yesterdayDate = new Date(`${today}T00:00:00Z`);
+	yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+	const yesterday = yesterdayDate.toISOString().slice(0, 10);
+
+	server.use(
+		http.get("*/api/v1/fixtures/today", () =>
+			HttpResponse.json([
+				{
+					...todayFixture[2],
+					fixture_id: 201,
+					match_code: "周六001",
+					business_date: yesterday,
+					competition: "澳超",
+					home_team: "西悉尼漫步者",
+					away_team: "纽卡斯尔喷气机",
+					kickoff_utc: new Date(Date.now() - 16 * 3_600_000).toISOString(),
+					home_goals: 4,
+					away_goals: 2,
+					half_home_goals: 2,
+					half_away_goals: 1,
+					result_void: false,
+				},
+				{
+					...todayFixture[2],
+					fixture_id: 202,
+					match_code: "周六005",
+					business_date: yesterday,
+					competition: "英超",
+					home_team: "阿森纳",
+					away_team: "布赖顿",
+					kickoff_utc: new Date(Date.now() - 8 * 3_600_000).toISOString(),
+					home_goals: 2,
+					away_goals: 1,
+					result_void: false,
+				},
+				{
+					...todayFixture[2],
+					fixture_id: 203,
+					match_code: "周日001",
+					business_date: today,
+					competition: "意甲",
+					home_team: "AC米兰",
+					away_team: "维罗纳",
+					kickoff_utc: new Date(Date.now() + 10 * 3_600_000).toISOString(),
+				},
+			]),
+		),
+	);
+
+	await renderAt("/fixtures");
+	await screen.findAllByTestId("fixtures-row");
+
+	const tabs = screen.getByTestId("fixtures-day-tabs");
+	expect(within(tabs).getByRole("button", { name: /^昨天/ })).toHaveTextContent("2");
+	expect(within(tabs).getByRole("button", { name: /^今天/ })).toHaveTextContent("1");
+
+	// 今日全为未开售/不可投时，提供一键查看昨天盘面与赛果引导按钮
+	await user.click(screen.getByTestId("fixtures-switch-yesterday"));
+	expect(within(tabs).getByRole("button", { name: /^昨天/ })).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getAllByTestId("fixtures-row")).toHaveLength(2);
+	expect(screen.getByTestId("fixture-score-201")).toHaveTextContent("4 : 2");
+	expect(screen.getByText("(半 2:1)")).toBeInTheDocument();
+
+	// 快筛：按联赛筛选 + 按队名搜索 + 清空单框 + 一键重置 + 状态切面
+	await user.selectOptions(screen.getByTestId("fixtures-league-select"), "澳超");
+	expect(router.state.location.search).toMatchObject({ view: "all", date: yesterday, league: "澳超" });
+	expect(screen.getAllByTestId("fixtures-row")).toHaveLength(1);
+	await user.type(screen.getByTestId("fixtures-search-input"), "阿森纳");
+	expect(screen.getByTestId("fixtures-filter-empty")).toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "清空搜索" }));
+	expect(screen.getAllByTestId("fixtures-row")).toHaveLength(1);
+	await user.click(screen.getByTestId("fixtures-filter-reset"));
+	expect(screen.getAllByTestId("fixtures-row")).toHaveLength(2);
+});
+
+test("URL date sync, state filter gating on settled HHAD rows, void scores, and custom date window recovery", async () => {
+	const user = userEvent.setup();
+	const today = todayBd();
+	const yesterdayDate = new Date(`${today}T00:00:00Z`);
+	yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+	const yesterday = yesterdayDate.toISOString().slice(0, 10);
+
+	server.use(
+		http.get("*/api/v1/fixtures/today", ({ request }) => {
+			const url = new URL(request.url);
+			if (url.searchParams.get("date") === "2026-12-19") {
+				return HttpResponse.json([]);
+			}
+			return HttpResponse.json([
+				{
+					...todayFixture[2],
+					fixture_id: 211,
+					match_code: "周六001",
+					business_date: yesterday,
+					competition: "澳超",
+					home_team: "西悉尼漫步者",
+					away_team: "纽卡斯尔喷气机",
+					kickoff_utc: new Date(Date.now() - 14 * 3_600_000).toISOString(),
+					home_goals: 4,
+					away_goals: 2,
+					result_void: false,
+					// 历史完场行即使带赛前 cross_line_window=true 也严禁作为可执行跨线入篮或命中"可投/跨线"快筛
+					hhad_cross_line: {
+						goal_line: -1,
+						sharp_ah_line: -1.25,
+						cross_line_window: true,
+						best_selection: "H",
+						jc_odds: { h: 2.35, d: 3.4, a: 2.6 },
+					},
+				},
+				{
+					...todayFixture[2],
+					fixture_id: 212,
+					match_code: "周六009",
+					business_date: yesterday,
+					competition: "英冠",
+					home_team: "延期主队",
+					away_team: "延期客队",
+					kickoff_utc: new Date(Date.now() - 4 * 3_600_000).toISOString(),
+					result_void: true,
+				},
+				{
+					...todayFixture[0],
+					fixture_id: 213,
+					match_code: "周日002",
+					business_date: today,
+					competition: "意甲",
+					home_team: "国际米兰",
+					away_team: "科莫",
+					kickoff_utc: new Date(Date.now() + 5 * 3_600_000).toISOString(),
+				},
+			]);
+		}),
+	);
+
+	// 深链进入昨天盘面并带搜索词
+	await router.navigate({ to: "/desk", search: { view: "all", date: yesterday, q: "漫步者" } });
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={queryClient}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>,
+	);
+
+	expect(await screen.findByTestId("fixture-score-211")).toHaveTextContent("4 : 2");
+	// 完场历史行不渲染可点击 hhad-quick-pick 按钮
+	expect(screen.queryByTestId("hhad-quick-pick-211")).not.toBeInTheDocument();
+
+	// 清空搜索词后可见取消场次徽章；切"可投/跨线"快筛不包含完场/取消场次
+	await user.click(screen.getByRole("button", { name: "清空搜索" }));
+	expect(screen.getByTestId("fixture-score-212")).toHaveTextContent("取消");
+	await user.click(screen.getByTestId("fixtures-state-played"));
+	expect(screen.getAllByTestId("fixtures-row")).toHaveLength(2);
+	await user.click(screen.getByTestId("fixtures-state-signal"));
+	expect(screen.getByTestId("fixtures-filter-empty")).toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "清除筛选条件" }));
+
+	// 点击"回今天"必须清理 URL 中的 date 参数，不残留昨天日期
+	await user.click(screen.getByTestId("fixtures-jump-today"));
+	expect(router.state.location.search).toEqual({ view: "all" });
+	await user.click(screen.getByTestId("fixtures-state-upcoming"));
+	expect(screen.getAllByTestId("fixtures-row")).toHaveLength(1);
+
+	// 自选远期/历史空窗日期 → 触发 3 日自选窗空态并一键"返回今天"
+	fireEvent.change(screen.getByTestId("fixtures-date-picker"), { target: { value: "2026-12-20" } });
+	const emptyCustom = await screen.findByTestId("empty-state");
+	expect(emptyCustom).toHaveTextContent("2026-12-20 前后窗口暂无场次记录");
+	await user.click(within(emptyCustom).getByRole("button", { name: "返回今天" }));
+	expect(router.state.location.search).toEqual({ view: "all" });
+	expect(await screen.findAllByTestId("fixtures-row")).toHaveLength(1);
 });

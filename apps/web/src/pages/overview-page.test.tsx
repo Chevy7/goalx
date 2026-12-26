@@ -598,3 +598,82 @@ test("票 08：归因面板显示 300s 双口径读数行（最新已拍日影�
 	expect(shadow).toHaveTextContent("分歧（规则旧 /观测新）1");
 	expect(shadow).toHaveTextContent("仅记录不改规则");
 });
+
+test("近 3 日盘面速览：单次 4 日请求合并首屏、跨零点回落昨天赛果、9 场截断引导与场次断供诚实降级", async () => {
+	const user = userEvent.setup();
+	const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+	const yesterdayDate = new Date(`${today}T00:00:00Z`);
+	yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+	const yesterday = yesterdayDate.toISOString().slice(0, 10);
+	const tomorrowDate = new Date(`${today}T00:00:00Z`);
+	tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1);
+	const tomorrow = tomorrowDate.toISOString().slice(0, 10);
+
+	let fixturesCalls = 0;
+	server.use(
+		http.get("*/api/v1/fixtures/today", ({ request }) => {
+			fixturesCalls += 1;
+			const url = new URL(request.url);
+			expect(url.searchParams.get("days")).toBe("4");
+			expect(url.searchParams.get("date")).toBe(yesterday);
+			const yesterdayRows = Array.from({ length: 9 }, (_, idx) =>
+				makeFixture({
+					fixture_id: 301 + idx,
+					match_code: `周六00${idx + 1}`,
+					business_date: yesterday,
+					competition: "澳超",
+					tier: idx === 0 ? "tier1" : "tier2",
+					home_team: idx === 0 ? "西悉尼漫步者" : `昨主${idx}`,
+					away_team: idx === 0 ? "纽卡斯尔喷气机" : `昨客${idx}`,
+					kickoff_utc: new Date(Date.now() - (12 - idx) * 3_600_000).toISOString(),
+					...(idx === 0 ? { home_goals: 4, away_goals: 2 } : idx === 1 ? { result_void: true } : {}),
+				}),
+			);
+			return HttpResponse.json([
+				...yesterdayRows,
+				makeFixture({
+					fixture_id: 399,
+					match_code: "周一001",
+					business_date: tomorrow,
+					competition: "葡超",
+					home_team: "阿维卡",
+					away_team: "吉维森特",
+					kickoff_utc: new Date(Date.now() + 28 * 3_600_000).toISOString(),
+					hhad_cross_line: {
+						goal_line: -1,
+						sharp_ah_line: -1.25,
+						cross_line_window: true,
+						jc_odds: { h: 2.3, d: 3.3, a: 2.6 },
+					},
+				}),
+			]);
+		}),
+		http.get("*/api/v1/bets", () => HttpResponse.json([])),
+		http.get("*/api/v1/bets/summary", () => HttpResponse.json(summarizeBets([]))),
+		http.get("*/api/v1/bankroll", () => HttpResponse.json({ balance: null, events: [] })),
+		http.get("*/api/v1/draw-results", () => HttpResponse.json([])),
+	);
+
+	const view = await renderAt("/");
+	const radar = await screen.findByTestId("overview-board-radar");
+	// 挂载仅发 1 次 4 日滚动请求，不双发 days=1 + days=4
+	expect(fixturesCalls).toBe(1);
+	expect(within(radar).getByTestId(`radar-day-${yesterday}`)).toHaveAttribute("aria-pressed", "true");
+	expect(within(radar).getByTestId("radar-row-301")).toHaveTextContent("西悉尼漫步者 vs 纽卡斯尔喷气机");
+	expect(within(radar).getByTestId("radar-row-301")).toHaveTextContent("4 : 2");
+	expect(within(radar).getByTestId("radar-row-302")).toHaveTextContent("取消");
+	expect(within(radar).getByText(/已展示前 8 \/ 9 场/)).toBeInTheDocument();
+
+	// 切换到今天（0 场空提示）与明天（跨线标签）
+	await user.click(within(radar).getByTestId(`radar-day-${today}`));
+	expect(within(radar).getByText(/今天暂无已入库竞彩场次/)).toBeInTheDocument();
+	await user.click(within(radar).getByTestId(`radar-day-${tomorrow}`));
+	expect(within(radar).getByTestId("radar-row-399")).toHaveTextContent("HHAD 跨线");
+
+	// 场次查询单独失败时：雷达区诚实降级为不可达提示且徽章显示 — 而非 0
+	view.unmount();
+	server.use(http.get("*/api/v1/fixtures/today", () => HttpResponse.json({ detail: "down" }, { status: 503 })));
+	await renderAt("/");
+	expect(await screen.findByTestId("radar-unavailable")).toHaveTextContent("盘面速览加载失败");
+	expect(screen.getByTestId(`radar-day-${today}`)).toHaveTextContent("—");
+});

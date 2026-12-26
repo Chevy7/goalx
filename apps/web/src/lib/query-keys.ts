@@ -43,9 +43,10 @@ export const polymarketShadowKey = ["polymarket", "shadow"] as const;
 
 /**
  * 场次对照表（GET /fixtures/today）按窗参统一键（票 07 双键合一）：
- * 单日页传 1（后端 days 缺省即 1，请求等价），3 日页传各自窗口常数。
+ * 单日页传 1（后端 days 缺省即 1，请求等价），多日滚动窗附起始业务日防跨日缓存串窗。
  */
-export const todayFixturesKey = (days: number) => ["today-fixtures", days] as const;
+export const todayFixturesKey = (days: number, startDate?: string) =>
+	startDate === undefined ? (["today-fixtures", days] as const) : (["today-fixtures", days, startDate] as const);
 
 /** 首页无候选六桶归因（票 07，GET /fixtures/today/attribution 按窗参）。 */
 export const attributionKey = (days: number) => ["no-candidate-attribution", days] as const;

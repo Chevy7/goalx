@@ -6,6 +6,8 @@
  * Wave 2's shell and route migration.
  */
 
+import { isValidIsoDate } from "./ui";
+
 type RawSearch = Record<string, unknown>;
 
 function optionalString(raw: unknown): string | undefined {
@@ -16,17 +18,7 @@ function optionalString(raw: unknown): string | undefined {
 
 function optionalDate(raw: unknown): string | undefined {
 	const value = optionalString(raw);
-	if (value === undefined) return undefined;
-	const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
-	if (!match) return undefined;
-	const year = Number(match[1]);
-	const month = Number(match[2]);
-	const day = Number(match[3]);
-	const date = new Date(Date.UTC(year, month - 1, day));
-	if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
-		return undefined;
-	}
-	return value;
+	return value !== undefined && isValidIsoDate(value) ? value : undefined;
 }
 
 function optionalPositiveInt(raw: unknown): number | undefined {

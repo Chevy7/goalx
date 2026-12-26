@@ -498,20 +498,14 @@ def srct_anchor_triplets_at_cutoffs(
     return [by_rid.get(rid, [None] * arity) for rid in range(len(requests))]
 
 
-def srct_snapshot_rows_at_cutoffs(
-    duck_con: DuckCon,
+def _parse_cutoff_requests(
     requests: Sequence[tuple[str, str]],
-    *,
-    max_age_seconds: float | None = None,
-    seasons: Sequence[str] | None = None,
-) -> list[list[SnapshotRow]]:
-    """Batch-fetch per-request ``(sid, as_of)`` 1X2 snapshots in one DuckDB scan."""
-    if not requests:
-        return []
+    max_age_seconds: float | None,
+) -> tuple[list[int], list[str], list[datetime], list[datetime]]:
     rids: list[int] = []
     sids: list[str] = []
     cutoffs: list[datetime] = []
-    floors: list[datetime | None] = []
+    floors: list[datetime] = []
     for rid, (sid, raw_as_of) in enumerate(requests):
         try:
             cutoff = parse_ts(raw_as_of)
@@ -521,20 +515,38 @@ def srct_snapshot_rows_at_cutoffs(
         rids.append(rid)
         sids.append(str(sid))
         cutoffs.append(cutoff)
-        floors.append(
-            cutoff - timedelta(seconds=max_age_seconds)
-            if max_age_seconds is not None
-            else None
-        )
+        if max_age_seconds is not None:
+            floors.append(cutoff - timedelta(seconds=max_age_seconds))
+    return rids, sids, cutoffs, floors
+
+
+def srct_snapshot_rows_at_cutoffs(
+    duck_con: DuckCon,
+    requests: Sequence[tuple[str, str]],
+    *,
+    max_age_seconds: float | None = None,
+    seasons: Sequence[str] | None = None,
+) -> list[list[SnapshotRow]]:
+    """Batch-fetch per-request ``(sid, as_of)`` 1X2 snapshots in one DuckDB scan."""
+    rids, sids, cutoffs, floors = _parse_cutoff_requests(requests, max_age_seconds)
     if not rids:
         return [[] for _ in requests]
     season_list = sorted({str(s) for s in seasons if s}) if seasons else []
     use_season = bool(season_list) and _oce_has_season(duck_con)
     season_clause = "AND e.season IN (SELECT unnest(?))" if use_season else ""
-    floor_clause = (
-        "AND e.observed_at >= cut.floor_ts" if max_age_seconds is not None else ""
-    )
-    params: list[object] = [rids, sids, cutoffs, floors, SRCT_MARKET]
+    if max_age_seconds is not None:
+        cut_subquery = (
+            "SELECT unnest(?) AS rid, unnest(?) AS sid, "
+            "unnest(?) AS cutoff_ts, unnest(?) AS floor_ts"
+        )
+        floor_clause = "AND e.observed_at >= cut.floor_ts"
+        params: list[object] = [rids, sids, cutoffs, floors, SRCT_MARKET]
+    else:
+        cut_subquery = (
+            "SELECT unnest(?) AS rid, unnest(?) AS sid, unnest(?) AS cutoff_ts"
+        )
+        floor_clause = ""
+        params = [rids, sids, cutoffs, SRCT_MARKET]
     if use_season:
         params.append(season_list)
     try:
@@ -554,8 +566,7 @@ def srct_snapshot_rows_at_cutoffs(
                        ) AS rn
                 FROM odds_change_event e
                 JOIN (
-                    SELECT unnest(?) AS rid, unnest(?) AS sid,
-                           unnest(?) AS cutoff_ts, unnest(?) AS floor_ts
+                    {cut_subquery}
                 ) cut ON cut.sid = e.sid
                 WHERE e.market = ?
                   AND e.observed_at <= cut.cutoff_ts
@@ -572,8 +583,7 @@ def srct_snapshot_rows_at_cutoffs(
             SELECT e.sid, count(*)
             FROM odds_change_event e
             JOIN (
-                SELECT unnest(?) AS rid, unnest(?) AS sid,
-                       unnest(?) AS cutoff_ts, unnest(?) AS floor_ts
+                {cut_subquery}
             ) cut ON cut.sid = e.sid
             WHERE e.market = ?
               AND e.observed_at <= cut.cutoff_ts
