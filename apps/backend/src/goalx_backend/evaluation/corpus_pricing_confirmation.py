@@ -119,6 +119,7 @@ class _MarketAccum:
 def _evaluate_match(
     match: kernel_reads.SealedConfirmationMatch,
     accum: dict[str, dict[str, _MarketAccum]],
+    provenance_counts: dict[str, dict[str, int]],
 ) -> None:
     bucket = _split_bucket(match.season_year)
     full_bundle = build_market_bundle(
@@ -130,6 +131,12 @@ def _evaluate_match(
     kernel = solve_pricing_kernel(full_bundle)
     if kernel is None:
         return
+    p_key = (
+        match.pit_provenance
+        if match.pit_provenance in provenance_counts[bucket]
+        else "historical_published_cut"
+    )
+    provenance_counts[bucket][p_key] += 1
 
     had_out = _outcome_index(match.home_goals, match.away_goals)
     k_had = kernel.matrix.had()
@@ -198,8 +205,12 @@ def run_corpus_pricing_confirmation(
         }
         for name in ("2016-2024", "2025", "2026")
     }
+    provenance_counts: dict[str, dict[str, int]] = {
+        name: {"live_observed_pit": 0, "historical_published_cut": 0}
+        for name in ("2016-2024", "2025", "2026")
+    }
     for idx, match in enumerate(matches, start=1):
-        _evaluate_match(match, splits)
+        _evaluate_match(match, splits, provenance_counts)
         if idx % _PROGRESS_EVERY == 0:
             logger.info("pricing-confirm progress: {}/{}", idx, len(matches))
 
@@ -208,7 +219,10 @@ def run_corpus_pricing_confirmation(
         "limit": limit,
         "salestop_cutoff_rule": "22:00 CST (sale_clock.sale_stop_ms)",
         "splits": {
-            split_name: {k: v.to_dict() for k, v in metrics.items()}
+            split_name: {
+                **{k: v.to_dict() for k, v in metrics.items()},
+                "pit_provenance": provenance_counts[split_name],
+            }
             for split_name, metrics in splits.items()
         },
     }

@@ -434,6 +434,63 @@ def test_pricing_confirm_cli_and_salestop_pit_isolation(
     assert report["splits"]["2025"]["kernel_hhad"]["n"] == 1
     # Pre-stop home odds 1.80 wins 2-0 -> log_loss << 1.0 (post-stop 9.99 ignored).
     assert report["splits"]["2025"]["kernel_had"]["log_loss"] < 1.0
+    assert report["splits"]["2025"]["pit_provenance"] == {
+        "live_observed_pit": 1,
+        "historical_published_cut": 0,
+    }
+
+    # Historical backfill match: published_at <= salestop < observed_at.
+    hist_con = _create_synthetic_duckdb(tmp_path / "hist_confirm.duckdb")
+    try:
+        ko_hist = datetime(2021, 5, 1, 20, 0)
+        pub_pre = datetime(2021, 5, 1, 10, 0, tzinfo=UTC)
+        pub_post = datetime(2021, 5, 1, 15, 0, tzinfo=UTC)
+        obs_backfill = datetime(2026, 10, 1, 0, 0, tzinfo=UTC)
+        hist_con.execute(
+            "INSERT INTO fixture_universe VALUES ('77001', 'EPL', ?, 'H', 'A', 1, 0)",
+            [ko_hist],
+        )
+        hist_con.execute(
+            """
+            INSERT INTO odds_change_event VALUES
+            ('77001', 'srct:1x2:177', '1x2', ?, ?, NULL, 1,
+             1.90, 3.50, 4.10, NULL, NULL, NULL, '即'),
+            ('77001', 'srct:1x2:177', '1x2', ?, ?, NULL, 9,
+             9.99, 1.05, 9.99, NULL, NULL, NULL, '即')
+            """,
+            [pub_pre, obs_backfill, pub_post, obs_backfill],
+        )
+        hist_con.execute(
+            """
+            INSERT INTO jc_sp_change_event VALUES
+            ('jch1', 'had', NULL, ?, ?, 1, 1.95, 3.40, 3.90),
+            ('jch1', 'hhad', -1.0, ?, ?, 1, 3.50, 3.40, 1.85),
+            ('jch1', 'had', NULL, ?, ?, 9, 9.99, 1.05, 9.99)
+            """,
+            [pub_pre, obs_backfill, pub_pre, obs_backfill, pub_post, obs_backfill],
+        )
+        hist_report = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
+            hist_con, jc_to_sid={"jch1": "77001"}
+        )
+        from goalx_backend.data import quote_evidence
+
+        snap_batches = quote_evidence.srct_snapshot_rows_at_cutoffs(
+            hist_con,
+            [("77001", obs_backfill.isoformat())],
+            max_age_seconds=3600.0,
+        )
+        assert len(snap_batches) == 1
+        assert len(snap_batches[0]) == 3
+    finally:
+        hist_con.close()
+
+    assert hist_report["splits"]["2016-2024"]["shin_1x2_had"]["n"] == 1
+    assert hist_report["splits"]["2016-2024"]["kernel_hhad"]["n"] == 1
+    assert hist_report["splits"]["2016-2024"]["kernel_had"]["log_loss"] < 1.0
+    assert hist_report["splits"]["2016-2024"]["pit_provenance"] == {
+        "live_observed_pit": 0,
+        "historical_published_cut": 1,
+    }
 
     out_file = tmp_path / "reports" / "confirm.json"
     monkeypatch.setattr(

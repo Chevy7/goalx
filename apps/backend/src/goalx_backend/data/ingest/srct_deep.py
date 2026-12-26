@@ -49,7 +49,7 @@ PLAYER_RATINGS_DATASET = "srct_player_ratings"
 DAY_HALFTIME_DATASET = "srct_day_halftime"
 ODDS_ENTITIES_DATASET = "srct_odds_entities"
 ANALYSIS_DEEP_DATASET = "srct_analysis_deep"
-SILVER_DEEP_VERSION = "srct_deep_v1"
+SILVER_DEEP_VERSION = "srct_deep_v2"
 
 _STATS_JSON_MARKER = "var jsonData"
 _HT_TEXT_RE = re.compile(r"(\d+)\s*-\s*(\d+)")
@@ -66,18 +66,25 @@ _KIND_MAP: dict[str, str] = {
     "EXPECTED_GOALS_ON_TARGET": "xgot",
     "XGOT": "xgot",
     "XGOPEN_PLAY": "xg_open_play",
+    "XGNON_PENALTY": "npxg_native",
     "SHOOT": "shots",
     "SHOTS": "shots",
     "TOTAL_SHOTS": "shots",
+    "TARGET": "shots_on_target",
     "SHOOT_ON_TARGET": "shots_on_target",
     "SHOTS_ON_TARGET": "shots_on_target",
     "BIG_CHANCES": "big_chances",
     "TIOBX": "box_shots",
+    "SHOOT_INSIDE": "box_shots",
     "SHOTS_INSIDE_BOX": "box_shots",
     "POSSESSION": "possession",
     "BALL_POSSESSION": "possession",
+    "CONTROL_PERCENT": "possession",
+    "HALF_CONTROL_PERCENT": "possession",
     "CORNER": "corners",
     "CORNERS": "corners",
+    "HALF_CORNER": "corners",
+    "DANGEROUS_ATTACK": "dangerous_attacks",
     "DANGEROUS_ATTACKS": "dangerous_attacks",
 }
 
@@ -257,6 +264,13 @@ def _parse_minute_pair(raw: object) -> tuple[int, int]:
     return int(m.group(1)), int(m.group(2) or 0)
 
 
+def _stat_float(raw: object) -> float | None:
+    if isinstance(raw, str):
+        cleaned = raw.strip().rstrip("%").strip()
+        return silver.to_float(cleaned) if cleaned else None
+    return silver.to_float(raw)
+
+
 def _extract_stat_dict(
     items: list[Any],
 ) -> dict[str, tuple[float | None, float | None]]:
@@ -267,12 +281,12 @@ def _extract_stat_dict(
         canon = _KIND_MAP.get(kind_raw)
         if canon is None:
             continue
-        h_val = silver.to_float(_as_dict(item.get("home")).get("value"))
-        a_val = silver.to_float(_as_dict(item.get("away")).get("value"))
+        h_val = _stat_float(_as_dict(item.get("home")).get("value"))
+        a_val = _stat_float(_as_dict(item.get("away")).get("value"))
         if h_val is None and "home_value" in item:
-            h_val = silver.to_float(item.get("home_value"))
+            h_val = _stat_float(item.get("home_value"))
         if a_val is None and "away_value" in item:
-            a_val = silver.to_float(item.get("away_value"))
+            a_val = _stat_float(item.get("away_value"))
         out[canon] = (h_val, a_val)
     return out
 
@@ -310,19 +324,61 @@ def _normalize_event_kind(raw_item: dict[str, Any]) -> str:
     return mapping.get(kind_raw, kind_raw or "unknown")
 
 
+_NESTED_EVENT_KIND: tuple[tuple[str, str], ...] = (
+    ("goalIn", "goal"),
+    ("penaltyKick", "penalty_goal"),
+    ("penaltyKickMiss", "penalty_missed"),
+    ("ownGoal", "own_goal"),
+    ("yellowCard", "yellow"),
+    ("redCard", "red"),
+    ("doubleYellowToRed", "second_yellow"),
+    ("changePlayer", "sub"),
+    ("videoReferee", "var"),
+)
+
+
+def _extract_nested_event(
+    item: dict[str, Any],
+) -> tuple[str, str, str | None, str | None] | None:
+    """Parse real Source T ``events.eventList`` nested event objects."""
+    if "matchProcess" in item and not any(k in item for k, _ in _NESTED_EVENT_KIND):
+        return None
+    for nested_key, canon_kind in _NESTED_EVENT_KIND:
+        payload = item.get(nested_key)
+        if not isinstance(payload, dict):
+            continue
+        side = _normalize_side(item.get("kind"))
+        player = (
+            _as_dict(payload.get("onPlayer"))
+            if nested_key == "changePlayer"
+            else _as_dict(payload.get("player"))
+        )
+        pid = _first_present(player, "id", "playerId", "player_id")
+        name = _first_present(player, "name", "playerName")
+        return (
+            side,
+            canon_kind,
+            str(pid) if pid is not None else None,
+            str(name) if name is not None else None,
+        )
+    return None
+
+
 def _extract_events(obj: dict[str, Any]) -> list[dict[str, Any]]:
     """
     提取分钟级事件并严格去重。
 
-    优先使用首个非空主容器，
+    优先使用首个非空主容器（含真实 ``events.eventList`` 与测试 ``itemList``），
     再按 ``(minute, injury_minute, side, player_id, kind)`` 去重。
     """
     raw_events: list[Any] = []
     for key in ("events", "matchEvent", "eventList", "goalList", "incidents"):
         val = obj.get(key)
-        candidate = (
-            val if isinstance(val, list) else _as_list(_as_dict(val).get("itemList"))
-        )
+        if isinstance(val, list):
+            candidate = val
+        else:
+            val_d = _as_dict(val)
+            candidate = _as_list(val_d.get("eventList") or val_d.get("itemList"))
         if candidate:
             raw_events = candidate
             break
@@ -332,18 +388,25 @@ def _extract_events(obj: dict[str, Any]) -> list[dict[str, Any]]:
         item = _as_dict(raw)
         if not item:
             continue
+        nested = _extract_nested_event(item)
+        if nested is None:
+            if "matchProcess" in item:
+                continue
+            side = _normalize_side(_first_present(item, "side", "isHome"))
+            kind = _normalize_event_kind(item)
+            pid = _first_present(item, "playerId", "player_id")
+            pid_str = str(pid) if pid is not None else None
+            name_raw = _first_present(item, "playerName", "name")
+            name_str = str(name_raw) if name_raw is not None else None
+        else:
+            side, kind, pid_str, name_str = nested
         minute, injury_min = _parse_minute_pair(
             _first_present(item, "minute", "time", "eventTime")
         )
-        pid = _first_present(item, "playerId", "player_id")
-        pid_str = str(pid) if pid is not None else None
-        side = _normalize_side(_first_present(item, "side", "isHome"))
-        kind = _normalize_event_kind(item)
         dedupe_key = (minute, injury_min, side, pid_str, kind)
         if dedupe_key in seen:
             continue
         seen.add(dedupe_key)
-        name = _first_present(item, "playerName", "name")
         events.append(
             {
                 "event_idx": len(events),
@@ -352,7 +415,7 @@ def _extract_events(obj: dict[str, Any]) -> list[dict[str, Any]]:
                 "side": side,
                 "kind": kind,
                 "player_id": pid_str,
-                "player_name": str(name) if name is not None else None,
+                "player_name": name_str,
                 "detail_json": json.dumps(item, ensure_ascii=False, sort_keys=True),
             }
         )
@@ -403,9 +466,14 @@ def _derive_penalties_and_red_minutes(
 
 
 def _extract_side_lineups(
-    side: str, block: dict[str, Any]
+    side: str,
+    block: dict[str, Any],
+    *,
+    fallback_team_id: object = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     team_id = _first_present(block, "teamId", "team_id")
+    if team_id is None:
+        team_id = fallback_team_id
     formation = block.get("formation")
     lineups: list[dict[str, Any]] = []
     injuries: list[dict[str, Any]] = []
@@ -417,7 +485,7 @@ def _extract_side_lineups(
             players = _as_list(block.get("backup"))
         for raw in players:
             p = _as_dict(raw)
-            pid = _first_present(p, "playerId", "player_id", "id")
+            pid = _first_present(p, "playerId", "player_id", "Id", "id")
             name = _first_present(p, "name", "playerName")
             lineups.append(
                 {
@@ -439,19 +507,76 @@ def _extract_side_lineups(
         inj = _as_dict(raw)
         if not inj:
             continue
-        pid = _first_present(inj, "playerId", "player_id")
+        pid = _first_present(inj, "playerId", "player_id", "Id", "id")
         name = _first_present(inj, "name", "playerName")
         ret = _first_present(inj, "expectedReturn", "returnDate")
+        reason = _first_present(inj, "reason", "injuryReason", "injuryReson")
         injuries.append(
             {
                 "side": side,
                 "player_id": str(pid) if pid is not None else None,
                 "player_name": str(name) if name is not None else None,
-                "reason": str(_first_present(inj, "reason", "injuryReason") or ""),
+                "reason": str(reason) if reason is not None else "",
                 "expected_return": str(ret) if ret is not None else None,
             }
         )
     return lineups, injuries
+
+
+def _lineup_block_for_side(
+    obj: dict[str, Any], lineup_root: dict[str, Any], *, is_home: bool
+) -> dict[str, Any]:
+    nested = _as_dict(
+        lineup_root.get("home" if is_home else "away")
+        or obj.get("homeLineup" if is_home else "awayLineup")
+    )
+    if nested:
+        return nested
+    prefix = "home" if is_home else "guest"
+    starters = lineup_root.get(f"{prefix}PlayerList")
+    subs = lineup_root.get(f"{prefix}BakPlayerList")
+    injuries = lineup_root.get(f"{prefix}Injury")
+    if starters or subs or injuries:
+        return {
+            "starters": starters,
+            "substitutes": subs,
+            "injuries": injuries,
+            "formation": lineup_root.get(f"{prefix}Formation"),
+        }
+    return {}
+
+
+def _extract_player_tech_ratings(obj: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse real Source T ``playerTech.{home,guest}TeamDatas.playerTechInfo``."""
+    pt = _as_dict(obj.get("playerTech"))
+    out: list[dict[str, Any]] = []
+    for side, team_key in (("home", "homeTeamDatas"), ("away", "guestTeamDatas")):
+        players = _as_list(_as_dict(pt.get(team_key)).get("playerTechInfo"))
+        for raw in players:
+            item = _as_dict(raw)
+            if not item:
+                continue
+            info_map: dict[str, object] = {}
+            for entry in _as_list(item.get("techInfos")):
+                e_d = _as_dict(entry)
+                kind = e_d.get("infoKind")
+                if kind:
+                    info_map[str(kind)] = e_d.get("infoValue")
+            pid = _first_present(item, "playerId", "player_id", "Id", "id")
+            name = _first_present(item, "playerName", "name")
+            out.append(
+                {
+                    "side": side,
+                    "player_id": str(pid) if pid is not None else None,
+                    "player_name": str(name) if name is not None else None,
+                    "rating": silver.to_float(info_map.get("Ranking")),
+                    "minutes": _to_int(info_map.get("PlayingTime")),
+                    "metrics_json": json.dumps(
+                        item, ensure_ascii=False, sort_keys=True
+                    ),
+                }
+            )
+    return out
 
 
 def _extract_player_ratings(obj: dict[str, Any]) -> list[dict[str, Any]]:
@@ -466,12 +591,14 @@ def _extract_player_ratings(obj: dict[str, Any]) -> list[dict[str, Any]]:
             if combined:
                 raw_list = combined
                 break
+    if not raw_list:
+        return _extract_player_tech_ratings(obj)
     out: list[dict[str, Any]] = []
     for raw in raw_list:
         item = _as_dict(raw)
         if not item:
             continue
-        pid = _first_present(item, "playerId", "player_id")
+        pid = _first_present(item, "playerId", "player_id", "Id", "id")
         name = _first_present(item, "playerName", "name")
         out.append(
             {
@@ -519,8 +646,15 @@ def _period_row(
     h_xgot, a_xgot = metrics.get("xgot", (None, None))
     has_xg = h_xg is not None or a_xg is not None
     is_full = ctx.period == "full"
-    h_npxg, h_clamp = _compute_npxg(h_xg, ctx.home_pen) if is_full else (None, False)
-    a_npxg, a_clamp = _compute_npxg(a_xg, ctx.away_pen) if is_full else (None, False)
+    h_native, a_native = metrics.get("npxg_native", (None, None))
+    if h_native is not None:
+        h_npxg, h_clamp = h_native, False
+    else:
+        h_npxg, h_clamp = _compute_npxg(h_xg, ctx.home_pen)
+    if a_native is not None:
+        a_npxg, a_clamp = a_native, False
+    else:
+        a_npxg, a_clamp = _compute_npxg(a_xg, ctx.away_pen)
 
     def _pair(name: str) -> tuple[float | None, float | None]:
         return metrics.get(name, (None, None))
@@ -617,8 +751,18 @@ def parse_stats_deep(
     obj = _as_dict(decoded)
     tech = _as_dict(obj.get("techStat"))
     full_m = _extract_stat_dict(_as_list(tech.get("itemList") or tech.get("fullTime")))
-    h1_m = _extract_stat_dict(_as_list(tech.get("firstHalf") or obj.get("firstHalf")))
-    h2_m = _extract_stat_dict(_as_list(tech.get("secondHalf") or obj.get("secondHalf")))
+    h1_m = _extract_stat_dict(
+        _as_list(
+            tech.get("firstHalfList") or tech.get("firstHalf") or obj.get("firstHalf")
+        )
+    )
+    h2_m = _extract_stat_dict(
+        _as_list(
+            tech.get("secondHalfList")
+            or tech.get("secondHalf")
+            or obj.get("secondHalf")
+        )
+    )
     mismatch = _check_half_sum_mismatch(full_m, h1_m, h2_m)
 
     events = _extract_events(obj)
@@ -626,13 +770,34 @@ def parse_stats_deep(
         ev["sid"] = sid
         ev["fetched_at"] = fetched_at
     home_pen, away_pen, home_red, away_red = _derive_penalties_and_red_minutes(events)
+    h1_home_pen = sum(
+        1
+        for ev in events
+        if ev["kind"] in ("penalty_goal", "penalty_missed")
+        and ev["side"] == "home"
+        and int(ev["minute"]) <= 45  # noqa: PLR2004
+    )
+    h1_away_pen = sum(
+        1
+        for ev in events
+        if ev["kind"] in ("penalty_goal", "penalty_missed")
+        and ev["side"] == "away"
+        and int(ev["minute"]) <= 45  # noqa: PLR2004
+    )
+    h2_home_pen = max(0, home_pen - h1_home_pen)
+    h2_away_pen = max(0, away_pen - h1_away_pen)
 
+    pt_root = _as_dict(obj.get("playerTech"))
     lineup_root = _as_dict(obj.get("lineup"))
     home_l, home_i = _extract_side_lineups(
-        "home", _as_dict(lineup_root.get("home") or obj.get("homeLineup"))
+        "home",
+        _lineup_block_for_side(obj, lineup_root, is_home=True),
+        fallback_team_id=_as_dict(pt_root.get("homeTeamDatas")).get("teamId"),
     )
     away_l, away_i = _extract_side_lineups(
-        "away", _as_dict(lineup_root.get("away") or obj.get("awayLineup"))
+        "away",
+        _lineup_block_for_side(obj, lineup_root, is_home=False),
+        fallback_team_id=_as_dict(pt_root.get("guestTeamDatas")).get("teamId"),
     )
     lineups = [{**r, "sid": sid, "fetched_at": fetched_at} for r in home_l + away_l]
     injuries = [{**r, "sid": sid, "fetched_at": fetched_at} for r in home_i + away_i]
@@ -669,6 +834,8 @@ def parse_stats_deep(
                 _PeriodContext(
                     sid=sid,
                     period="first_half",
+                    home_pen=h1_home_pen,
+                    away_pen=h1_away_pen,
                     half_sum_mismatch=mismatch,
                     fetched_at=fetched_at,
                     timestamp_provenance=timestamp_provenance,
@@ -682,6 +849,8 @@ def parse_stats_deep(
                 _PeriodContext(
                     sid=sid,
                     period="second_half",
+                    home_pen=h2_home_pen,
+                    away_pen=h2_away_pen,
                     half_sum_mismatch=mismatch,
                     fetched_at=fetched_at,
                     timestamp_provenance=timestamp_provenance,

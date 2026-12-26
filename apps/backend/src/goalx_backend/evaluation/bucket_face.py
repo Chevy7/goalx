@@ -170,9 +170,14 @@ def attach_live_faces(
     # 逐行各窗（correctness F1）：共享链不同开球时刻的行不合并——锚窗跟
     # 本行 kickoff；切点序=(kickoff-1h, kickoff-24h, now)，返回按序对齐
     order = list(live.items())
+    seasons = quote_evidence.candidate_seasons_for_kickoffs(
+        [kickoff.isoformat() for _fid, (_sid, kickoff) in order],
+        as_of_iso=now.isoformat(),
+    )
     results = quote_evidence.srct_anchor_triplets_at_cutoffs(
         duck_con,
         [(sid, (kickoff - _1H, kickoff - _24H, now)) for _fid, (sid, kickoff) in order],
+        seasons=seasons,
     )
     by_fid = {fid: results[i] for i, (fid, _bound) in enumerate(order)}
     hit = 0

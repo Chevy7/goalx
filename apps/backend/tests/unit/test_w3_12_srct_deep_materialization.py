@@ -11,6 +11,7 @@ from typing import cast
 import duckdb
 import httpx
 import pyarrow.parquet as pq
+import pytest
 
 from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb
@@ -243,6 +244,153 @@ def test_dedupe_multi_red_union_npxg_clamp_and_zero_preservation() -> None:
     )
     assert xgot_bad["half_sum_mismatch"] is True
     assert xgot_bad["half_stats"][0]["home_xgot"] == 1.20
+
+
+def test_parse_stats_deep_real_live_jsondata_schema() -> None:
+    """Real Source T match_stats payload emits all 5 sub-tables & H1/H2 npxG."""
+    real_payload = {
+        "techStat": {
+            "itemList": [
+                {"kind": "CORNER", "home": {"value": 5}, "away": {"value": 2}},
+                {
+                    "kind": "CONTROL_PERCENT",
+                    "home": {"value": "58%"},
+                    "away": {"value": "42%"},
+                },
+                {"kind": "TARGET", "home": {"value": 6}, "away": {"value": 3}},
+                {
+                    "kind": "EXPECTED_GOALS",
+                    "home": {"value": 1.80},
+                    "away": {"value": 0.90},
+                },
+            ],
+            "firstHalfList": [
+                {
+                    "kind": "EXPECTED_GOALS",
+                    "home": {"value": 1.10},
+                    "away": {"value": 0.40},
+                },
+                {
+                    "kind": "XGNON_PENAlTY",
+                    "home": {"value": 0.34},
+                    "away": {"value": 0.40},
+                },
+                {
+                    "kind": "HALF_CONTROL_PERCENT",
+                    "home": {"value": "60%"},
+                    "away": {"value": "40%"},
+                },
+            ],
+            "secondHalfList": [
+                {
+                    "kind": "EXPECTED_GOALS",
+                    "home": {"value": 0.70},
+                    "away": {"value": 0.50},
+                },
+                {
+                    "kind": "DANGEROUS_ATTACK",
+                    "home": {"value": 20},
+                    "away": {"value": 15},
+                },
+            ],
+        },
+        "events": {
+            "eventList": [
+                {
+                    "time": "10'",
+                    "kind": "HOME",
+                    "matchProcess": {"homeScore": 0, "guestScore": 0},
+                },
+                {
+                    "time": "22'",
+                    "kind": "HOME",
+                    "goalIn": {"player": {"id": 10, "name": "Forward"}},
+                },
+                {
+                    "time": "35'",
+                    "kind": "HOME",
+                    "penaltyKick": {"player": {"id": 11, "name": "PenTaker"}},
+                },
+                {
+                    "time": "70'",
+                    "kind": "AWAY",
+                    "doubleYellowToRed": {"player": {"id": 22, "name": "Def"}},
+                },
+                {
+                    "time": "80'",
+                    "kind": "AWAY",
+                    "changePlayer": {
+                        "onPlayer": {"id": 23, "name": "SubIn"},
+                        "offPlayer": {"id": 24, "name": "SubOut"},
+                    },
+                },
+            ]
+        },
+        "lineup": {
+            "homeFormation": "4-3-3",
+            "guestFormation": "4-4-2",
+            "homePlayerList": [
+                {"Id": 10, "name": "Forward", "siteX": 2, "siteY": 3, "age": 25}
+            ],
+            "homeBakPlayerList": [{"Id": 15, "name": "KeeperSub", "age": 28}],
+            "guestPlayerList": [{"Id": 22, "name": "Def", "siteX": 1, "siteY": 1}],
+            "guestBakPlayerList": [],
+            "homeInjury": [{"Id": 99, "name": "Hurt", "injuryReson": "伤病"}],
+            "guestInjury": [],
+        },
+        "playerTech": {
+            "homeTeamDatas": {
+                "teamId": 59,
+                "playerTechInfo": [
+                    {
+                        "playerId": 10,
+                        "playerName": "Forward",
+                        "techInfos": [
+                            {"infoKind": "Ranking", "infoValue": "0"},
+                            {"infoKind": "PlayingTime", "infoValue": "0"},
+                        ],
+                    }
+                ],
+            },
+            "guestTeamDatas": {
+                "teamId": 348,
+                "playerTechInfo": [
+                    {
+                        "playerId": 22,
+                        "playerName": "Def",
+                        "techInfos": [
+                            {"infoKind": "Ranking", "infoValue": "6.85"},
+                            {"infoKind": "PlayingTime", "infoValue": "70"},
+                        ],
+                    }
+                ],
+            },
+        },
+    }
+    parsed = srct_deep.parse_stats_deep(_stats_html(real_payload), sid="3075316")
+    by_period = {r["period"]: r for r in parsed["half_stats"]}
+    assert set(by_period) == {"full", "first_half", "second_half"}
+    assert by_period["full"]["home_possession"] == 58.0
+    assert by_period["full"]["home_shots_on_target"] == 6.0
+    assert by_period["first_half"]["home_npxg"] == pytest.approx(0.34)
+    assert by_period["second_half"]["home_npxg"] == pytest.approx(0.70)
+    assert by_period["full"]["away_red_minutes"] == 20
+    # matchProcess skipped -> 4 real events
+    assert [e["kind"] for e in parsed["events"]] == [
+        "goal",
+        "penalty_goal",
+        "second_yellow",
+        "sub",
+    ]
+    assert len(parsed["lineups"]) == 3
+    assert parsed["lineups"][0]["team_id"] == "59"
+    assert len(parsed["injuries"]) == 1
+    assert parsed["injuries"][0]["reason"] == "伤病"
+    assert len(parsed["player_ratings"]) == 2
+    assert parsed["player_ratings"][0]["rating"] == 0.0
+    assert parsed["player_ratings"][0]["minutes"] == 0
+    assert parsed["player_ratings"][1]["rating"] == pytest.approx(6.85)
+    assert parsed["player_ratings"][1]["minutes"] == 70
 
 
 def test_build_srct_deep_silver_provenance_idempotency_and_corrupt_quarantine(

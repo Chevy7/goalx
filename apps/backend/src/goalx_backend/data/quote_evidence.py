@@ -335,9 +335,83 @@ def srct_anchor_season_face(duck_con: DuckCon, *, season: str) -> dict[str, Any]
     }
 
 
+def _oce_has_season(duck_con: DuckCon) -> bool:
+    """Return True when ``odds_change_event`` exposes a Hive ``season`` column."""
+    try:
+        cols = {
+            str(r[0]).lower()
+            for r in duck_con.execute("DESCRIBE odds_change_event").fetchall()
+        }
+        return "season" in cols
+    except duckdb.Error:
+        return False
+
+
+_SEASON_START_MONTH = 8
+
+
+def _season_for_dt(dt: datetime) -> str:
+    return (
+        f"{dt.year}-{str(dt.year + 1)[-2:]}"
+        if dt.month >= _SEASON_START_MONTH
+        else f"{dt.year - 1}-{str(dt.year)[-2:]}"
+    )
+
+
+def candidate_seasons_for_kickoffs(
+    kickoff_isos: Iterable[str],
+    *,
+    as_of_iso: str | None = None,
+) -> list[str]:
+    """Compute Hive ``season`` partition keys covering kickoffs (plus ``_unknown``)."""
+    seasons: set[str] = {"_unknown"}
+    samples: list[str] = list(kickoff_isos)
+    if as_of_iso:
+        samples.append(as_of_iso)
+    for raw in samples:
+        try:
+            dt = parse_ts(raw)
+        except ValueError:
+            continue
+        for delta_days in (-30, 0, 30):
+            seasons.add(_season_for_dt(dt + timedelta(days=delta_days)))
+    return sorted(seasons)
+
+
+def jc_last_move_map_asof(
+    conn: sqlite3.Connection,
+    fixture_ids: Sequence[int],
+    as_of: str,
+) -> dict[int, str]:
+    """Batch-fetch latest sporttery HAD ``captured_at`` per fixture as of ``as_of``."""
+    ids = sorted({int(fid) for fid in fixture_ids})
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"""
+        SELECT fixture_id, MAX(captured_at) AS last_move
+        FROM odds_snapshots
+        WHERE fixture_id IN ({placeholders})
+          AND market_code = 'had'
+          AND source = 'sporttery'
+          AND COALESCE(observed_at, captured_at) <= ?
+        GROUP BY fixture_id
+        """,  # noqa: S608 placeholders are generated "?" only
+        (*ids, as_of),
+    ).fetchall()
+    return {
+        int(row["fixture_id"]): str(row["last_move"])
+        for row in rows
+        if row["last_move"] is not None
+    }
+
+
 def srct_anchor_triplets_at_cutoffs(
     duck_con: DuckCon,
     requests: list[tuple[str, tuple[datetime, ...]]],
+    *,
+    seasons: Sequence[str] | None = None,
 ) -> list[list[tuple[float, float, float] | None]]:
     """
     源T 1x2 锚书三向多切点批查（misprice 票 03 临场态投影读口）。
@@ -367,12 +441,17 @@ def srct_anchor_triplets_at_cutoffs(
         f"{arg_max_expr} FILTER (WHERE epoch_ms(e.published_at) <= b.c{i}) AS q{i}"
         for i in range(arity)
     )
+    season_list = sorted({str(s) for s in seasons if s}) if seasons else []
+    use_season = bool(season_list) and _oce_has_season(duck_con)
+    season_clause = "AND e.season IN (SELECT unnest(?))" if use_season else ""
     params: list[object] = []
     for rid, (sid, cuts) in enumerate(requests):
         params.append(rid)
         params.append(sid)
         params.extend(int(cut.timestamp() * 1000) for cut in cuts)
     params.extend((SRCT_MARKET, SRCT_PINNACLE_BOOK))
+    if use_season:
+        params.append(season_list)
     try:
         rows = duck_con.execute(
             f"""
@@ -381,6 +460,7 @@ def srct_anchor_triplets_at_cutoffs(
             FROM odds_change_event e
             JOIN bounds b ON b.sid = e.sid
             WHERE e.market = ? AND e.bookmaker_id = ?
+              {season_clause}
               AND NOT {far_rows.FAR_EVENT_SQL}
             GROUP BY b.rid
             """,  # noqa: S608 列名/占位=行集形状推导，值全参数绑定
@@ -392,7 +472,9 @@ def srct_anchor_triplets_at_cutoffs(
             SELECT b.sid, count(*)
             FROM odds_change_event e
             JOIN bounds b ON b.sid = e.sid
-            WHERE e.market = ? AND e.bookmaker_id = ? AND {far_rows.FAR_EVENT_SQL}
+            WHERE e.market = ? AND e.bookmaker_id = ?
+              {season_clause}
+              AND {far_rows.FAR_EVENT_SQL}
             GROUP BY b.sid
             """,  # noqa: S608 同上
             params,
@@ -416,12 +498,129 @@ def srct_anchor_triplets_at_cutoffs(
     return [by_rid.get(rid, [None] * arity) for rid in range(len(requests))]
 
 
+def srct_snapshot_rows_at_cutoffs(
+    duck_con: DuckCon,
+    requests: Sequence[tuple[str, str]],
+    *,
+    max_age_seconds: float | None = None,
+    seasons: Sequence[str] | None = None,
+) -> list[list[SnapshotRow]]:
+    """Batch-fetch per-request ``(sid, as_of)`` 1X2 snapshots in one DuckDB scan."""
+    if not requests:
+        return []
+    rids: list[int] = []
+    sids: list[str] = []
+    cutoffs: list[datetime] = []
+    floors: list[datetime | None] = []
+    for rid, (sid, raw_as_of) in enumerate(requests):
+        try:
+            cutoff = parse_ts(raw_as_of)
+        except ValueError:
+            logger.warning("srct cutoff rows: as_of invalid, skipped: {!r}", raw_as_of)
+            continue
+        rids.append(rid)
+        sids.append(str(sid))
+        cutoffs.append(cutoff)
+        floors.append(
+            cutoff - timedelta(seconds=max_age_seconds)
+            if max_age_seconds is not None
+            else None
+        )
+    if not rids:
+        return [[] for _ in requests]
+    season_list = sorted({str(s) for s in seasons if s}) if seasons else []
+    use_season = bool(season_list) and _oce_has_season(duck_con)
+    season_clause = "AND e.season IN (SELECT unnest(?))" if use_season else ""
+    floor_clause = (
+        "AND e.observed_at >= cut.floor_ts" if max_age_seconds is not None else ""
+    )
+    params: list[object] = [rids, sids, cutoffs, floors, SRCT_MARKET]
+    if use_season:
+        params.append(season_list)
+    try:
+        rows = duck_con.execute(
+            f"""
+            SELECT rid, sid, bookmaker_id, odds_home, odds_draw, odds_away,
+                   published_at, observed_at
+            FROM (
+                SELECT cut.rid, e.sid, e.bookmaker_id,
+                       e.odds_home, e.odds_draw, e.odds_away,
+                       e.published_at, e.observed_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY cut.rid, e.bookmaker_id
+                           ORDER BY e.published_at DESC NULLS LAST,
+                                    e.observed_at DESC NULLS LAST,
+                                    e.source_order DESC NULLS LAST
+                       ) AS rn
+                FROM odds_change_event e
+                JOIN (
+                    SELECT unnest(?) AS rid, unnest(?) AS sid,
+                           unnest(?) AS cutoff_ts, unnest(?) AS floor_ts
+                ) cut ON cut.sid = e.sid
+                WHERE e.market = ?
+                  AND e.observed_at <= cut.cutoff_ts
+                  {floor_clause}
+                  {season_clause}
+                  AND NOT {far_rows.FAR_EVENT_SQL}
+            ) ranked
+            WHERE rn = 1
+            """,  # noqa: S608 constant clauses only; values parameterized
+            params,
+        ).fetchall()
+        isolated = duck_con.execute(
+            f"""
+            SELECT e.sid, count(*)
+            FROM odds_change_event e
+            JOIN (
+                SELECT unnest(?) AS rid, unnest(?) AS sid,
+                       unnest(?) AS cutoff_ts, unnest(?) AS floor_ts
+            ) cut ON cut.sid = e.sid
+            WHERE e.market = ?
+              AND e.observed_at <= cut.cutoff_ts
+              {floor_clause}
+              {season_clause}
+              AND {far_rows.FAR_EVENT_SQL}
+            GROUP BY e.sid
+            """,  # noqa: S608 constant clauses only; values parameterized
+            params,
+        ).fetchall()
+    except duckdb.Error as exc:
+        logger.warning("srct cutoff batch rows degraded: {}", exc)
+        return [[] for _ in requests]
+    for iso_sid, count in isolated:
+        far_rows.note_isolated(
+            str(iso_sid), int(count), where="srct_snapshot_rows_at_cutoffs"
+        )
+    by_rid: dict[int, dict[str, tuple[float, float, float, str, str]]] = {}
+    for rid, _sid, book, home, draw, away, published, observed in rows:
+        if home is None or draw is None or away is None or observed is None:
+            continue
+        pub_iso = (
+            published.astimezone(UTC).isoformat(timespec="seconds")
+            if published is not None
+            else None
+        )
+        obs_iso = observed.astimezone(UTC).isoformat(timespec="seconds")
+        by_rid.setdefault(int(rid), {})[str(book)] = (
+            float(home),
+            float(draw),
+            float(away),
+            pub_iso or obs_iso,
+            obs_iso,
+        )
+    return [
+        pseudo_rows_capped(duck_con, by_rid[rid]) if rid in by_rid else []
+        for rid in range(len(requests))
+    ]
+
+
 def srct_snapshot_rows_bulk(
     duck_con: DuckCon,
     sids: list[str],
     as_of: str,
     *,
     on_error: Callable[[str], None] | None = None,
+    seasons: Sequence[str] | None = None,
 ) -> dict[str, list[SnapshotRow]]:
     """
     Bulk 版 :func:`srct_snapshot_rows_asof`（odds-read-switch 票 05 批查）。
@@ -437,8 +636,15 @@ def srct_snapshot_rows_bulk(
     if not sids:
         return {}
     cutoff = parse_ts(as_of)
-    base = "sid IN (SELECT unnest(?)) AND market = ? AND observed_at <= ?"
+    season_list = sorted({str(s) for s in seasons if s}) if seasons else []
+    use_season = bool(season_list) and _oce_has_season(duck_con)
+    season_clause = "AND season IN (SELECT unnest(?))" if use_season else ""
+    base = (
+        f"sid IN (SELECT unnest(?)) AND market = ? AND observed_at <= ? {season_clause}"
+    )
     params: list[object] = [sids, SRCT_MARKET, cutoff]
+    if use_season:
+        params.append(season_list)
     try:
         rows = duck_con.execute(
             f"""
@@ -1416,7 +1622,7 @@ def bind_quote_reads(
     return QuoteReads(conn, duck_con, resolve_sid)
 
 
-def stale_line_signal(
+def stale_line_signal(  # noqa: PLR0913 optional batch-prefetch overrides keep single source of truth
     conn: sqlite3.Connection,
     fixture_id: int,
     *,
@@ -1424,6 +1630,8 @@ def stale_line_signal(
     duck_con: DuckCon | None = None,
     sid: str | None = None,
     rows: list[SnapshotRow] | None = None,
+    frozen_rows: list[SnapshotRow] | None = None,
+    jc_last_move_override: str | None = None,
     asof_resolver: Callable[[str, str], list[SnapshotRow] | None] | None = None,
 ) -> StaleLineSignal | None:
     """
@@ -1440,20 +1648,25 @@ def stale_line_signal(
     即真相）则该端走既有行源。[]（当时本机零可见）为空真，不回退。
     决策端显式 ``rows=`` 优先于 resolver（批量预取用户契约不变）。
     """
-    # observed_at 门槛（评审修正）：本机未看到的调盘不进 as-of 决策（重放
-    # 语义）；旧行无 observed_at 时按 captured_at 解释（源调盘时间，票 35 口径）
-    jc_rows = conn.execute(
-        """
-        SELECT captured_at FROM odds_snapshots
-        WHERE fixture_id = ? AND market_code = 'had' AND source = 'sporttery'
-          AND COALESCE(observed_at, captured_at) <= ?
-        ORDER BY captured_at DESC, id DESC LIMIT 1
-        """,
-        (fixture_id, as_of),
-    ).fetchall()
-    if not jc_rows:
-        return None
-    jc_last_move = str(jc_rows[0]["captured_at"])
+    if jc_last_move_override is not None:
+        if not jc_last_move_override:
+            return None
+        jc_last_move = jc_last_move_override
+    else:
+        # observed_at 门槛（评审修正）：本机未看到的调盘不进 as-of 决策（重放
+        # 语义）；旧行无 observed_at 时按 captured_at 解释（源调盘时间，票 35 口径）
+        jc_rows = conn.execute(
+            """
+            SELECT captured_at FROM odds_snapshots
+            WHERE fixture_id = ? AND market_code = 'had' AND source = 'sporttery'
+              AND COALESCE(observed_at, captured_at) <= ?
+            ORDER BY captured_at DESC, id DESC LIMIT 1
+            """,
+            (fixture_id, as_of),
+        ).fetchall()
+        if not jc_rows:
+            return None
+        jc_last_move = str(jc_rows[0]["captured_at"])
     signal = StaleLineSignal(
         as_of=as_of,
         jc_last_move=jc_last_move,
@@ -1472,7 +1685,7 @@ def stale_line_signal(
         max_age_seconds=SHARP_FREEZE_MAX_AGE_SECONDS,
         duck_con=duck_con,
         sid=sid,
-        rows=replay_rows(jc_last_move),
+        rows=frozen_rows if frozen_rows is not None else replay_rows(jc_last_move),
     )
     current = sharp_probs_asof(
         conn,

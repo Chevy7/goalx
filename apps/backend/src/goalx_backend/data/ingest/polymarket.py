@@ -512,13 +512,41 @@ _TRADES_SCHEMA = pa.schema(
 )
 
 
+_EPOCH_MS_THRESHOLD = 1e11
+
+
+def _parse_numeric_epoch(raw: object) -> datetime | None:
+    if isinstance(raw, bool):
+        return None
+    val: float | None = None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if text and re.fullmatch(r"\d+(?:\.\d+)?", text):
+            val = float(text)
+    if val is None or not math.isfinite(val):
+        return None
+    sec = val / 1000.0 if val >= _EPOCH_MS_THRESHOLD else val
+    try:
+        return datetime.fromtimestamp(sec, tz=UTC)
+    except (ValueError, OSError, OverflowError):
+        return None
+
+
 def _parse_iso_utc(raw: object, fallback: datetime) -> datetime:
     if isinstance(raw, datetime):
         return _require_aware_utc(raw, "timestamp")
+    epoch_dt = _parse_numeric_epoch(raw)
+    if epoch_dt is not None:
+        return epoch_dt
     if isinstance(raw, str) and raw.strip():
         text = raw.strip().replace("Z", "+00:00")
-        parsed = datetime.fromisoformat(text)
-        return _require_aware_utc(parsed, "timestamp")
+        try:
+            parsed = datetime.fromisoformat(text)
+            return _require_aware_utc(parsed, "timestamp")
+        except ValueError:
+            return _require_aware_utc(fallback, "fallback")
     return _require_aware_utc(fallback, "fallback")
 
 
@@ -919,7 +947,7 @@ def collect_public_polymarket_snapshots(
     clob_base = settings.polymarket_clob_url.rstrip("/")
     try:
         resp = client.get(
-            f"{gamma_base}/markets",
+            f"{gamma_base}/events",
             params={
                 "active": "true",
                 "closed": "false",
@@ -939,7 +967,16 @@ def collect_public_polymarket_snapshots(
             "orderbooks": 0,
             "trades": 0,
         }
-    items = payload if isinstance(payload, list) else []
+    raw_entries = payload if isinstance(payload, list) else []
+    items: list[object] = []
+    for entry in raw_entries:
+        if isinstance(entry, Mapping) and isinstance(entry.get("markets"), list):
+            items.extend(entry["markets"])
+        else:
+            items.append(entry)
+        if len(items) >= limit:
+            break
+    items = items[:limit]
     links = linked_markets or {}
     markets: list[PolymarketMarketRecord] = []
     fixture_ids: dict[str, int] = {}

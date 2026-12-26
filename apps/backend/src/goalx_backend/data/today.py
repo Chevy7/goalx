@@ -177,13 +177,43 @@ def build_today_view(
     # 批 5 严格读口：eu_basis=srct 只对双侧直链或已佐证链标注
     resolver = mapping.confirmed_sid_resolver(conn, as_of=moment)
     sid_by_fixture = {int(f["id"]): resolver(int(f["id"])) for f in fixtures}
+    seasons = quote_evidence.candidate_seasons_for_kickoffs(
+        [str(f["kickoff_utc"]) for f in fixtures], as_of_iso=moment
+    )
     prefetched = (
         quote_evidence.srct_snapshot_rows_bulk(
-            duck_con, sorted({s for s in sid_by_fixture.values() if s}), moment
+            duck_con,
+            sorted({s for s in sid_by_fixture.values() if s}),
+            moment,
+            seasons=seasons,
         )
         if duck_con is not None
         else {}
     )
+    last_moves = quote_evidence.jc_last_move_map_asof(
+        conn, [int(f["id"]) for f in fixtures], moment
+    )
+    freeze_items: list[tuple[int, str, str]] = [
+        (int(f["id"]), sid, last_moves[int(f["id"])])
+        for f in fixtures
+        if (sid := sid_by_fixture[int(f["id"])]) is not None
+        and int(f["id"]) in last_moves
+    ]
+    frozen_results = (
+        quote_evidence.srct_snapshot_rows_at_cutoffs(
+            duck_con,
+            [(sid, lm) for _fid, sid, lm in freeze_items],
+            max_age_seconds=quote_evidence.SHARP_FREEZE_MAX_AGE_SECONDS,
+            seasons=seasons,
+        )
+        if duck_con is not None and freeze_items
+        else []
+    )
+    frozen_by_fid = {
+        fid: frozen_results[idx]
+        for idx, (fid, _sid, _lm) in enumerate(freeze_items)
+        if idx < len(frozen_results)
+    }
     rows: list[TodayFixtureView] = []
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
@@ -225,7 +255,14 @@ def build_today_view(
             jc_updated_at=max((at for _, at in jc.values()), default=None),
         )
         signal = quote_evidence.stale_line_signal(
-            conn, fixture_id, as_of=moment, duck_con=duck_con, sid=sid, rows=eu_rows
+            conn,
+            fixture_id,
+            as_of=moment,
+            duck_con=duck_con,
+            sid=sid,
+            rows=eu_rows,
+            frozen_rows=frozen_by_fid.get(fixture_id),
+            jc_last_move_override=last_moves.get(fixture_id, ""),
         )
         if signal is not None:
             view.stale_line = StaleLineView(
