@@ -1,6 +1,12 @@
 # Product
 
+<!-- impeccable:product-schema 1 -->
+
 > GoalX Workstation v3 产品定位、边界与 `4+1` 路由规格（Ticket 09 · `UX-1 / UX-2 / UX-4`；Wave 2–6 逐票补齐 `/ops` 哨兵接口、统一计税组选注坞、`/desk` 定价核主表与 `/fixtures/$id` 五联深研室）。
+
+## Platform
+
+web
 
 ## Users
 
@@ -11,6 +17,14 @@
 单机本地优先的赛事数据采集、概率建模、市场隐含定价、纸面验证与人工实盘回录工作站。核心工作链路：
 
 `Ingest → Identity → Price/Model → Decide (EV_lower & Eligibility) → Paper Lock / Manual Live Record → Settle → Review`
+
+## Positioning
+
+面向单个本地操作者、零自动出票的中国体育彩票量化定价与物理隔离双账本（`paper` / `live`）工作站；严格执行 `SaleStop`（22:00 CST）停售门禁、严格时点（PIT）截断、保守下界 `EV_lower > 0` 准入门控，以及可追溯的显式未知与拒绝原因。
+
+## Operating Context
+
+通过同源 `/api` 运行在单进程 `Granian --workers 1`（内嵌 `APScheduler 3.11`）之上，挂载五域存储（`workstation.sqlite` 与 `reference.sqlite` RPO=0、`catalog.sqlite`、`lake/`、`runtime/`）；按北京时间（`Asia/Shanghai`, `+08:00`）覆盖每日筛选分诊、五联单场深研、离散 `¥2 × 倍数` 计税组选注篮锁单或赛后人工实盘回录、结算与四步税后归因复盘。
 
 ## Hard Product Boundaries
 
@@ -41,3 +55,21 @@
 | `/glossary` | 术语词典 | `?q=<term>` |
 
 全部 15 条旧路由（`/` 之外的 `/today`、`/fixtures`、`/markets`、`/markets/had`、`/markets/goals`、`/markets/pool`、`/markets/pool4`、`/bets`、`/paper-account`、`/bankroll`、`/history`、`/validation`、`/accuracy`、`/review`、`/settings`）均保留无损重定向，不丢失本地选注篮草稿或账本视角。
+
+## Evidence on Hand
+
+- 已落盘权威契约与源码构件：[`src/config/route-manifest.json`](src/config/route-manifest.json)、[`../../contracts/openapi/v1.json`](../../contracts/openapi/v1.json)、[`src/styles/design-tokens/tokens-base.css`](src/styles/design-tokens/tokens-base.css)。
+- 不存在外部客户证言、真实出票渠道集成或未经验证的盈利承诺，后续工作严禁虚构。
+
+## Product Principles
+
+- **时间与证据诚实**：严守严格时点（PIT）与 `SaleStop`（22:00 CST）口径，缺失、过期或未确认状态显式呈现，零静默兜底。
+- **保守边际与物理约束**：仅放行通过 `EV_lower > 0` 与可投资格检查的方案，始终遵守 `¥2` 偶数元注额、分玩法串关上限与赔付封顶。
+- **纸面优先与双账隔离**：默认以纸面验证先行，`paper` 与 `live` 账本及资金池物理隔离、人工实盘回录可追溯。
+- **高密度键盘可达**：以决策效率为先，提供 `⌘K` 命令面板、`j/k` 列表速览与低噪声三阶表面排版。
+
+## Accessibility & Inclusion
+
+- 覆盖桌面（`1440×900`）与移动（`390×844`）× 浅色/暗色四象限 `axe` 零严重违例门禁。
+- 禁止仅依赖颜色表达状态或盈亏（国内红盈绿亏须搭配显式 `+/-` 正负号、文字标签或图标）。
+- 所有交互控件具备清晰可见的键盘焦点环，赔率、概率、金额、注数、哈希与时间戳强制启用 `tabular-nums`。

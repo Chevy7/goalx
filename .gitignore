@@ -110,3 +110,10 @@ docs/plans/feature-mining-20261115/reports/24-e57-trajectory.jsonl
 
 # research script runtime caches under docs/plans
 **/research/**/_cache/
+
+# Impeccable 本地配置与 Hook 运行时缓存（共享设计元数据 design.json / design-full.md / config.json 正常入库）
+**/.impeccable/config.local.json
+**/.impeccable/hook.cache.json
+**/.impeccable/hook.pending.json
+**/.impeccable/hook-claims/
+**/.impeccable/hook-sessions/
