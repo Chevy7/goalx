@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { render, screen } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { expect, test, vi } from "vitest";
 import { paperAccountFixture } from "../mocks/handlers";
+import { server } from "../mocks/server";
 import { router } from "../router";
 
 const chartMock = { setOption: vi.fn(), dispose: vi.fn(), resize: vi.fn() };
@@ -52,7 +54,7 @@ test("renders strategy split, insufficient-sample banner, floating and tax note"
 	expect(screen.getByTestId("paper-account-curve-auto-v1")).toHaveTextContent("2026-11-09 ¥1002 → 2026-11-10 ¥1000");
 	expect(screen.getByTestId("portfolio-attribution-charts")).toBeVisible();
 	expect(screen.getByTestId("attribution-closure-badge")).toHaveTextContent("¥0.00");
-	expect(screen.getByTestId("attribution-caveat-note")).toHaveTextContent("滑点/CLV 暂未接入");
+	expect(screen.getByTestId("attribution-caveat-note")).toHaveTextContent("滑点待回执录入 · CLV 待收盘快照");
 	const curveCall = chartMock.setOption.mock.calls.find(
 		(args) =>
 			Array.isArray((args[0] as { series?: Array<{ name?: string }> })?.series) &&
@@ -62,6 +64,24 @@ test("renders strategy split, insufficient-sample banner, floating and tax note"
 		(s) => s.name === "税后净值",
 	);
 	expect(afterTaxSeries?.data.at(-1)).toBeGreaterThan(10000);
+});
+
+test("renders real slippage and CLV attribution counts when receipts exist", async () => {
+	server.use(
+		http.get("*/api/v1/paper-account", () =>
+			HttpResponse.json({
+				...paperAccountFixture,
+				receipts_n: 2,
+				slippage_delta_total: -3.5,
+				clv_bets_n: 4,
+				clv_delta_total: 8.2,
+			}),
+		),
+	);
+	await renderAt("/paper-account");
+	expect(await screen.findByTestId("attribution-caveat-note")).toHaveTextContent(
+		"滑点基于 2 张已结实票回执 · CLV 基于 4 注收盘快照",
+	);
 });
 
 test("evGapText: 缺 EV 快照显 — 不冒充", async () => {

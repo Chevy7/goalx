@@ -94,16 +94,21 @@ function AccountBody({ face }: { face: PaperAccount }) {
 		(acc, row) => acc + (row.mean_decision_ev == null ? 0 : row.mean_decision_ev * row.stake_settled),
 		0,
 	);
+	const slippageDelta = face.slippage_delta_total ?? 0;
+	const receiptsN = face.receipts_n ?? 0;
+	const clvDelta = face.clv_delta_total ?? 0;
+	const clvBetsN = face.clv_bets_n ?? 0;
 	const attribution = computeFourStepAttribution({
 		theoreticalEv,
-		slippageDelta: 0,
-		clvAdjustment: 0,
+		slippageDelta,
+		clvAdjustment: clvDelta,
 		taxDeducted: face.tax_total,
 		realizedAfterTaxPnl: face.profit_after_tax,
 	});
 	const curvePoints = buildAccountEquityCurve(face);
 	const attributionNote = [
-		"滑点/CLV 暂未接入（归入运气残差）",
+		receiptsN > 0 ? `滑点基于 ${receiptsN} 张已结实票回执` : "滑点待回执录入",
+		clvBetsN > 0 ? `CLV 基于 ${clvBetsN} 注收盘快照` : "CLV 待收盘快照",
 		missingEvCount > 0 ? `含 ${missingEvCount} 个缺 EV 快照策略` : "",
 		face.tax_total > 0 ? "税后净值按账户累计税额于末点扣减（无逐日税额拆分）" : "",
 	]

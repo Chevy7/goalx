@@ -851,3 +851,37 @@ test("Ticket 16：HHAD 跨线列、EvIntervalBar、逆向保护禁用与火花�
 	expect(screen.getByTestId("pick-2-a")).toBeDisabled();
 	expect(screen.getByTestId("ev-interval-cell-2").querySelector(".text-profit")).toBeNull();
 });
+
+test("HHAD 跨线 quick-pick button toggles hhad leg into unified basket store", async () => {
+	const { basketStore } = await import("../lib/basket-store");
+	basketStore.reset();
+	server.use(
+		http.get("*/api/v1/fixtures/today", () =>
+			HttpResponse.json([
+				{
+					...todayFixture[0],
+					fixture_id: 77,
+					hhad_cross_line: {
+						goal_line: -1,
+						sharp_ah_line: -0.75,
+						cross_line_window: true,
+						best_selection: "H",
+						p_point: 0.45,
+						sigma_p: 0.02,
+						jc_odds: { h: 2.35, d: 3.4, a: 2.6 },
+					},
+				},
+			]),
+		),
+	);
+	await renderAt("/fixtures");
+	const btn = await screen.findByTestId("hhad-quick-pick-77");
+	expect(btn).toHaveTextContent("HHAD 跨线 H @2.35");
+	expect(btn).toHaveAttribute("aria-pressed", "false");
+	await userEvent.click(btn);
+	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(1);
+	expect(btn).toHaveAttribute("aria-pressed", "true");
+	await userEvent.click(btn);
+	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(0);
+	expect(btn).toHaveAttribute("aria-pressed", "false");
+});

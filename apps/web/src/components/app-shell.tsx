@@ -22,6 +22,7 @@ import { nextSaleStopCountdown, useWorkstation, workstationActions } from "../li
 import { CaliberPill } from "./caliber-pill";
 import { CommandPalette } from "./command-palette";
 import { ThemeToggle } from "./theme-toggle";
+import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "./ui/drawer";
 
 function isEditableTarget(target: EventTarget | null): boolean {
 	if (!(target instanceof HTMLElement)) return false;
@@ -306,6 +307,7 @@ export function AppShell({
 	const basket = useBasket();
 	const now = useNow();
 	const [cmdOpen, setCmdOpen] = useState(false);
+	const [mobileDockOpen, setMobileDockOpen] = useState(false);
 
 	const saleStop = nextSaleStopCountdown(now);
 	const legCount = basket.hadLegs.length + basket.goalsLegs.length + basket.hhadLegs.length;
@@ -535,6 +537,30 @@ export function AppShell({
 			</nav>
 
 			<CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+			{dockSlip ? (
+				<>
+					<button
+						type="button"
+						data-testid="mobile-slip-dock-trigger"
+						aria-label={`打开选注坞 (${legCount})`}
+						onClick={() => setMobileDockOpen(true)}
+						className={`fixed right-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full border border-primary bg-primary px-3 py-2 text-xs font-medium text-primary-foreground shadow-sm xl:hidden ${TABULAR_NUMS}`}
+					>
+						<span>选注坞</span>
+						<span className="rounded-full bg-primary-foreground/20 px-1.5 py-0.5 font-mono text-[11px]">
+							{legCount}
+						</span>
+					</button>
+					<Drawer open={mobileDockOpen} onOpenChange={setMobileDockOpen}>
+						<DrawerContent className="mx-auto max-w-md bg-surface-1 xl:hidden">
+							<DrawerHeader className="border-b border-border pb-2">
+								<DrawerTitle className="text-sm">统一选注坞 ({legCount})</DrawerTitle>
+							</DrawerHeader>
+							<div className="max-h-[75vh] overflow-y-auto p-3">{dockSlip}</div>
+						</DrawerContent>
+					</Drawer>
+				</>
+			) : null}
 		</div>
 	);
 }

@@ -1758,6 +1758,12 @@ export interface components {
             goal_line?: number | null;
             /** Snapshot Id */
             snapshot_id?: number | null;
+            /** Match Code */
+            match_code?: string | null;
+            /** Home Team */
+            home_team?: string | null;
+            /** Away Team */
+            away_team?: string | null;
         };
         /**
          * BetMode
@@ -3438,6 +3444,26 @@ export interface components {
              * @default []
              */
             per_edge_source: components["schemas"]["EdgeSourceFaceView"][];
+            /**
+             * Slippage Delta Total
+             * @default 0
+             */
+            slippage_delta_total: number;
+            /**
+             * Receipts N
+             * @default 0
+             */
+            receipts_n: number;
+            /**
+             * Clv Delta Total
+             * @default 0
+             */
+            clv_delta_total: number;
+            /**
+             * Clv Bets N
+             * @default 0
+             */
+            clv_bets_n: number;
         };
         /**
          * PerMarketView

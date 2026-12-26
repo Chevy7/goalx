@@ -25,6 +25,7 @@ import {
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { BasketBar, BasketDrawer, bankrollForAdvice, useHadBasket } from "../features/betting";
+import { basketActions, useBasket } from "../lib/basket-store";
 import { bankrollKey, todayFixturesKey } from "../lib/query-keys";
 import { addDays, beijingBusinessDate, dayLabel, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
@@ -83,6 +84,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
 	const fixtures = fixturesQuery.data ?? [];
 	const basket = useHadBasket(now, fixtures);
+	const basketState = useBasket();
 	const { legs, message, pick } = basket;
 	const tabs = dayTabs(fixtures, now);
 	// 默认今天；数据到达前 selectedDay 为空 → 落到第一个 Tab（即今天）
@@ -408,11 +410,56 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																				? ` vs ${hhad.sharp_ah_line > 0 ? `+${hhad.sharp_ah_line}` : hhad.sharp_ah_line}`
 																				: ""}
 																		</span>
-																		{hhad.cross_line_window ? (
-																			<span className="w-fit rounded bg-warning/15 px-1 text-[10px] font-medium text-warning">
-																				HHAD 跨线
-																			</span>
-																		) : null}
+																		{hhad.cross_line_window
+																			? (() => {
+																					const rawSel = hhad.best_selection?.toLowerCase();
+																					const selKey =
+																						rawSel === "h" || rawSel === "d" || rawSel === "a" ? rawSel : null;
+																					const oddVal = selKey ? (hhad.jc_odds?.[selKey] ?? null) : null;
+																					if (!selKey || oddVal === null || oddVal <= 1) {
+																						return (
+																							<span className="w-fit rounded bg-warning/15 px-1 text-[10px] font-medium text-warning">
+																								HHAD 跨线
+																							</span>
+																						);
+																					}
+																					const reqId = `hhad-${fixture.fixture_id}-${hhad.goal_line}-${selKey}`;
+																					const active = basketState.hhadLegs.some((leg) => leg.request_id === reqId);
+																					return (
+																						<button
+																							type="button"
+																							data-testid={`hhad-quick-pick-${fixture.fixture_id}`}
+																							aria-pressed={active}
+																							onClick={(event) => {
+																								event.stopPropagation();
+																								basketActions.toggleHhadLeg({
+																									fixture_id: fixture.fixture_id,
+																									match_code: fixture.match_code,
+																									home_team: fixture.home_team,
+																									away_team: fixture.away_team,
+																									kickoff_utc: fixture.kickoff_utc,
+																									market: "hhad",
+																									selection: selKey,
+																									goal_line: hhad.goal_line,
+																									label: `让球${hhad.goal_line > 0 ? `+${hhad.goal_line}` : hhad.goal_line} ${hhad.best_selection}`,
+																									odds: oddVal,
+																									single_eligible: fixture.is_single,
+																									probability: hhad.p_point ?? null,
+																									sigma_p: hhad.sigma_p ?? null,
+																									request_id: reqId,
+																								});
+																							}}
+																							className={
+																								active
+																									? "w-fit rounded border border-warning bg-warning px-1.5 py-0.5 text-[10px] font-semibold text-warning-foreground"
+																									: "w-fit rounded border border-warning/40 bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning hover:bg-warning/25"
+																							}
+																						>
+																							HHAD 跨线 {hhad.best_selection} @{oddVal.toFixed(2)}
+																						</button>
+																					);
+																				})()
+																			: null}
 																	</div>
 																) : (
 																	<span className="text-muted-foreground">—</span>

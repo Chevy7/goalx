@@ -229,6 +229,16 @@ export function createBasketStore(storageKey = STORAGE_KEY) {
 			}
 			commit({ ...state, hhadLegs });
 		},
+		toggleHhadLeg(leg: UnifiedLeg): void {
+			if (inFlight.had > 0) {
+				return;
+			}
+			const exists = state.hhadLegs.some((item) => item.request_id === leg.request_id);
+			const next = exists
+				? state.hhadLegs.filter((item) => item.request_id !== leg.request_id)
+				: [...state.hhadLegs.filter((item) => item.fixture_id !== leg.fixture_id), leg];
+			commit({ ...state, hhadLegs: next });
+		},
 		clearUnifiedLegs(): void {
 			if (this.frozenAny()) {
 				return;
@@ -271,6 +281,7 @@ export const basketActions = {
 	setMode: (mode: "paper" | "live"): void => basketStore.setMode(mode),
 	setSlipForm: (slipForm: SlipForm): void => basketStore.setSlipForm(slipForm),
 	setHhadLegs: (legs: UnifiedLeg[]): void => basketStore.setHhadLegs(legs),
+	toggleHhadLeg: (leg: UnifiedLeg): void => basketStore.toggleHhadLeg(leg),
 	clearUnifiedLegs: (): void => basketStore.clearUnifiedLegs(),
 };
 
