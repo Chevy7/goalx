@@ -180,7 +180,7 @@ class _TimedRow(Protocol):
     source_order: int
 
 
-@dataclass
+@dataclass(slots=True)
 class _DetailRec:
     """
     1x2 detail 行解析记录。
@@ -198,7 +198,7 @@ class _DetailRec:
     legacy: bool = False  # 4 字段行（凯利留空）
 
 
-@dataclass
+@dataclass(slots=True)
 class _AhRec:
     """亚盘行解析记录（bronze rows 原行，年份推断后）。"""
 
@@ -582,6 +582,7 @@ class StreamingPartitions:
         self._buffers: dict[Path, list[dict[str, object]]] = {}
         self._total_buffered = 0
         self._writers: dict[Path, pq.ParquetWriter] = {}
+        self._part_cache: dict[tuple[str, str], Path] = {}
         self.season_rows: Counter[str] = Counter()
         # 实写分区键（"season/competition"）：增量收尾定向清理的判据面
         # （触及集内零行分区应消失=全量语义；票 11）
@@ -589,12 +590,16 @@ class StreamingPartitions:
 
     def append(self, season: str, competition: str, row: dict[str, object]) -> None:
         """一行入缓冲（达 chunk_rows 落一行组；分区参数见类注释）。"""
-        part = self._root / f"season={season}" / f"competition={competition}"
+        key = (season, competition)
+        part = self._part_cache.get(key)
+        if part is None:
+            part = self._root / f"season={season}" / f"competition={competition}"
+            self._part_cache[key] = part
+            self.written_keys.add(f"{season}/{competition}")
         buffer = self._buffers.setdefault(part, [])
         buffer.append(row)
         self._total_buffered += 1
         self.season_rows[season] += 1
-        self.written_keys.add(f"{season}/{competition}")
         if len(buffer) >= self._chunk:
             self._flush(part)
         elif self._total_buffered >= self._chunk:
@@ -639,6 +644,7 @@ class StreamingPartitions:
                 with contextlib.suppress(OSError):
                     part.parent.rmdir()
         self._writers.clear()
+        self._part_cache.clear()
         self._buffers.clear()
         self._total_buffered = 0
 

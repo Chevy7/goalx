@@ -41,7 +41,7 @@ import sqlite3
 import uuid
 import zlib
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Literal, NamedTuple, cast
@@ -597,6 +597,65 @@ class _PrefixReader:
         return chunk
 
 
+@dataclass(slots=True)
+class _BronzePrefixIndex:
+    """Bronze 完好前缀的轻量信封索引（避免整文件驻留内存）。"""
+
+    intact_rows: int = 0
+    exact: set[tuple[str, str, str, str]] = field(default_factory=set)
+    max_ts_by_sid_ver: dict[tuple[str, str], float] = field(default_factory=dict)
+    error: str | None = None
+    expected_ver: str | None = None
+
+    def record_envelope(self, env: Mapping[str, object]) -> None:
+        self.intact_rows += 1
+        sid = env.get("sid")
+        if sid is None:
+            return
+        sid_s = str(sid)
+        ver = str(env.get("parser_version") or "")
+        sha = str(env.get("raw_sha") or "")
+        fetched_at = str(env.get("fetched_at") or "")
+        self.exact.add((sid_s, ver, sha, fetched_at))
+        parsed_ts = _parse_utc_ts(fetched_at) if fetched_at else 0.0
+        prev = self.max_ts_by_sid_ver.get((sid_s, ver))
+        if prev is None or parsed_ts > prev:
+            self.max_ts_by_sid_ver[(sid_s, ver)] = parsed_ts
+
+    def can_skip_pre_read(
+        self,
+        base_sid: str,
+        key: str,
+        ts: str,
+        parsed_ts: float,
+        ledger_sha: str | None,
+    ) -> bool:
+        if self.expected_ver is None:
+            return False
+        if ledger_sha and (base_sid, self.expected_ver, ledger_sha, ts) in self.exact:
+            return True
+        max_intact = self.max_ts_by_sid_ver.get((base_sid, self.expected_ver))
+        return max_intact is not None and (
+            parsed_ts < max_intact or (parsed_ts == max_intact and "@" in key)
+        )
+
+    def should_skip_rebuilt(
+        self,
+        base_sid: str,
+        key: str,
+        ver: str,
+        body_sha: str,
+        ts: str,
+        parsed_ts: float,
+    ) -> bool:
+        if (base_sid, ver, body_sha, ts) in self.exact:
+            return True
+        max_intact = self.max_ts_by_sid_ver.get((base_sid, ver))
+        return max_intact is not None and (
+            parsed_ts < max_intact or (parsed_ts == max_intact and "@" in key)
+        )
+
+
 def _parse_utc_ts(value: str) -> float:
     """ISO 时间串 → UTC epoch 秒（naive 按 UTC 解释；异常回退 0.0）。"""
     try:
@@ -867,6 +926,21 @@ class CorpusStore:
             .fetchone()
         )
         return None if row is None else str(row["fetched_at"])
+
+    def raw_fetched_at_map(self, provider: str, dataset: str) -> dict[str, str]:
+        """批量加载指定数据集 ``key -> fetched_at``（避免逐文件查库）。"""
+        rows = (
+            self._checkpoint()
+            .execute(
+                """
+            SELECT key, fetched_at FROM raw_artifacts
+            WHERE provider=? AND dataset=?
+            """,
+                (provider, dataset),
+            )
+            .fetchall()
+        )
+        return {str(r["key"]): str(r["fetched_at"]) for r in rows if r["fetched_at"]}
 
     def verify_raw(
         self, provider: str, dataset: str, key: str, *, ext: str = ""
@@ -1180,22 +1254,71 @@ class CorpusStore:
             return intact, f"{type(exc).__name__}: {exc}"
         return intact, None
 
+    def _scan_bronze_prefix_index(
+        self,
+        provider: str,
+        dataset: str,
+        *,
+        expected_ver: str | None = None,
+    ) -> _BronzePrefixIndex:
+        """流式校验 Bronze gzip 流，仅留信封索引（O(sid_count) 内存）。"""
+        idx = _BronzePrefixIndex(expected_ver=expected_ver)
+        path = self.bronze_path(provider, dataset)
+        if not path.exists():
+            return idx
+        try:
+            with gzip.open(path, mode="rb") as fh:
+                for raw_line in fh:
+                    if not raw_line.strip():
+                        continue
+                    text = raw_line.decode("utf-8").rstrip("\r\n")
+                    parsed = json.loads(text)
+                    if not isinstance(parsed, dict):
+                        idx.error = "ValueError: bronze line is not a JSON object"
+                        return idx
+                    idx.record_envelope(parsed)
+        except (EOFError, OSError, zlib.error, UnicodeDecodeError, ValueError) as exc:
+            idx.error = f"{type(exc).__name__}: {exc}"
+        return idx
+
+    @staticmethod
+    def _copy_intact_prefix_lines(
+        path: Path, gz_out: gzip.GzipFile, intact_rows: int
+    ) -> None:
+        """流式拷贝前 ``intact_rows`` 条非空完好行到输出 gzip（永不触碰损坏尾）。"""
+        if intact_rows <= 0:
+            return
+        copied = 0
+        with gzip.open(path, mode="rb") as fh:
+            for raw_line in fh:
+                if not raw_line.strip():
+                    continue
+                gz_out.write(raw_line.rstrip(b"\r\n") + b"\n")
+                copied += 1
+                if copied >= intact_rows:
+                    return
+
     def _raw_entries_for_heal(
         self, provider: str, dataset: str, raw_ext: str
-    ) -> dict[str, tuple[Path, str | None, int | float]]:
-        """收集本地 raw 目录与台账全部 (key -> (path, fetched_at, rowid))。"""
+    ) -> dict[str, tuple[Path, str | None, int | float, str | None]]:
+        """收集本地 raw 目录与台账全部 (key -> (path, fetched_at, rowid, sha256))。"""
         conn = self._checkpoint()
-        ledger: dict[str, tuple[Path, str, int]] = {
-            str(r["key"]): (Path(str(r["path"])), str(r["fetched_at"]), int(r["rowid"]))
+        ledger: dict[str, tuple[Path, str, int, str | None]] = {
+            str(r["key"]): (
+                Path(str(r["path"])),
+                str(r["fetched_at"]),
+                int(r["rowid"]),
+                str(r["sha256"]) if r["sha256"] else None,
+            )
             for r in conn.execute(
                 """
-                SELECT rowid, key, path, fetched_at FROM raw_artifacts
+                SELECT rowid, key, path, fetched_at, sha256 FROM raw_artifacts
                 WHERE provider=? AND dataset=?
                 """,
                 (provider, dataset),
             ).fetchall()
         }
-        entries: dict[str, tuple[Path, str | None, int | float]] = {}
+        entries: dict[str, tuple[Path, str | None, int | float, str | None]] = {}
         raw_dir = self.raw_dir(provider, dataset)
         suffix = f"{raw_ext}.gz"
         if raw_dir.exists():
@@ -1207,41 +1330,27 @@ class CorpusStore:
                     continue
                 key = name.removesuffix(suffix)
                 if key in ledger:
-                    _, fetched_at, rowid = ledger[key]
-                    entries[key] = (file_path, fetched_at, rowid)
+                    _, fetched_at, rowid, sha = ledger[key]
+                    entries[key] = (file_path, fetched_at, rowid, sha)
                 else:
-                    entries[key] = (file_path, None, float("inf"))
-        for key, (path, fetched_at, rowid) in ledger.items():
+                    entries[key] = (file_path, None, float("inf"), None)
+        for key, (path, fetched_at, rowid, sha) in ledger.items():
             if key not in entries and path.exists():
-                entries[key] = (path, fetched_at, rowid)
+                entries[key] = (path, fetched_at, rowid, sha)
         return entries
 
-    def _replay_missing_from_raw(
-        self,
-        provider: str,
-        dataset: str,
-        *,
-        raw_ext: str,
-        intact_exact: set[tuple[str, str, str, str]],
-        intact_max_ts_by_sid_ver: dict[tuple[str, str], float],
-        replay_fn: Callable[[str, bytes, str, str], dict[str, object] | None],
-    ) -> tuple[list[str], int, int]:
-        """
-        从本地 raw 按时间顺序补齐损坏前缀缺失的键。
-
-        严守 ``raw_artifacts``（非空且可解析 ISO）或 ``raw_mtime`` 时钟；按
-        ``(fetched_at, "@" not in key, rowid, key)`` 排序，确保裸终版键永远
-        排在同秒的 ``@open``/``@close`` 之后（配合 silver 后行胜出语义），
-        且按 ``(sid, parser_version)`` 判重以支持 A→B→A 回调与升版重放。
-        """
-        replayed_lines: list[str] = []
-        corrupt_raw_skipped = 0
-        raw_mtime_fallbacks = 0
+    def _heal_candidates(
+        self, provider: str, dataset: str, raw_ext: str
+    ) -> list[
+        tuple[tuple[float, bool, float, str], float, str, Path, str, str, str | None]
+    ]:
         entries = self._raw_entries_for_heal(provider, dataset, raw_ext)
         candidates: list[
-            tuple[tuple[float, bool, float, str], float, str, Path, str, str]
+            tuple[
+                tuple[float, bool, float, str], float, str, Path, str, str, str | None
+            ]
         ] = []
-        for key, (raw_file, fetched_at, rowid) in entries.items():
+        for key, (raw_file, fetched_at, rowid, ledger_sha) in entries.items():
             parsed_ts = _parse_utc_ts(fetched_at) if fetched_at else 0.0
             if fetched_at and parsed_ts > 0.0:
                 ts, provenance = fetched_at, "raw_artifacts"
@@ -1254,11 +1363,38 @@ class CorpusStore:
                 parsed_ts = _parse_utc_ts(ts)
                 provenance = "raw_mtime"
             sort_key = (parsed_ts, "@" not in key, float(rowid), key)
-            candidates.append((sort_key, parsed_ts, key, raw_file, ts, provenance))
+            candidates.append(
+                (sort_key, parsed_ts, key, raw_file, ts, provenance, ledger_sha)
+            )
         candidates.sort(key=lambda item: item[0])
+        return candidates
 
-        for _sort_key, parsed_ts, key, raw_file, ts, provenance in candidates:
+    def _stream_replayed_from_raw(
+        self,
+        provider: str,
+        dataset: str,
+        gz_out: gzip.GzipFile,
+        *,
+        raw_ext: str,
+        prefix: _BronzePrefixIndex,
+        replay_fn: Callable[[str, bytes, str, str], dict[str, object] | None],
+    ) -> tuple[int, int, int]:
+        """按时间序流式重放损坏前缀缺失键，直写 ``gz_out``（恒定内存）。"""
+        replayed_rows = 0
+        corrupt_raw_skipped = 0
+        raw_mtime_fallbacks = 0
+        for (
+            _sort_key,
+            parsed_ts,
+            key,
+            raw_file,
+            ts,
+            provenance,
+            ledger_sha,
+        ) in self._heal_candidates(provider, dataset, raw_ext):
             base_sid = key.split("@", 1)[0]
+            if prefix.can_skip_pre_read(base_sid, key, ts, parsed_ts, ledger_sha):
+                continue
             try:
                 body = gzip.decompress(raw_file.read_bytes())
             except (EOFError, OSError, zlib.error) as raw_exc:
@@ -1276,78 +1412,30 @@ class CorpusStore:
                 continue
             ver = str(rebuilt.get("parser_version") or "")
             body_sha = str(rebuilt.get("raw_sha") or hashlib.sha256(body).hexdigest())
-            if (base_sid, ver, body_sha, ts) in intact_exact:
-                continue
-            max_intact = intact_max_ts_by_sid_ver.get((base_sid, ver))
-            if max_intact is not None and (
-                parsed_ts < max_intact or (parsed_ts == max_intact and "@" in key)
-            ):
+            if prefix.should_skip_rebuilt(base_sid, key, ver, body_sha, ts, parsed_ts):
                 continue
             if provenance == "raw_mtime":
                 raw_mtime_fallbacks += 1
-            replayed_lines.append(json.dumps(rebuilt, ensure_ascii=False))
-            intact_exact.add((base_sid, ver, body_sha, ts))
-        return replayed_lines, corrupt_raw_skipped, raw_mtime_fallbacks
+            gz_out.write((json.dumps(rebuilt, ensure_ascii=False) + "\n").encode())
+            prefix.exact.add((base_sid, ver, body_sha, ts))
+            replayed_rows += 1
+        return replayed_rows, corrupt_raw_skipped, raw_mtime_fallbacks
 
-    @staticmethod
-    def _compress_ndjson_lines(lines: list[str]) -> bytes:
-        """将 NDJSON 行列表压缩为单一完整 gzip member。"""
-        payload_bytes = (
-            ("".join(line + "\n" for line in lines)).encode("utf-8") if lines else b""
-        )
-        member_buf = io.BytesIO()
-        with gzip.GzipFile(fileobj=member_buf, mode="wb", mtime=0) as fh:
-            if payload_bytes:
-                fh.write(payload_bytes)
-        return member_buf.getvalue()
-
-    def _replace_bronze_quarantining_original_locked(
-        self, provider: str, dataset: str, path: Path, compressed: bytes
+    def _quarantine_and_swap_bronze_locked(
+        self, provider: str, dataset: str, path: Path, tmp_path: Path
     ) -> tuple[Path, int]:
-        """持锁原子写入修复后的 Bronze 并硬链/拷贝隔离损坏原件（path 永不缺席）。"""
+        """持锁硬链/拷贝隔离损坏原件，再原子替换 ``path``（永不缺席）。"""
         ts_tag = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         qdir = self.root / "quarantine" / "bronze" / provider
         qdir.mkdir(parents=True, exist_ok=True)
         quarantine_path = qdir / f"{dataset}.{ts_tag}.{uuid.uuid4().hex[:6]}.ndjson.gz"
-        tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.heal.tmp")
         orig_size = path.stat().st_size
         try:
-            with tmp_path.open("wb") as out_fh:
-                out_fh.write(compressed)
-                out_fh.flush()
-                os.fsync(out_fh.fileno())
-            try:
-                os.link(path, quarantine_path)
-            except OSError:
-                shutil.copy2(path, quarantine_path)
-            tmp_path.replace(path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                tmp_path.unlink()
-            raise
+            os.link(path, quarantine_path)
+        except OSError:
+            shutil.copy2(path, quarantine_path)
+        tmp_path.replace(path)
         return quarantine_path, orig_size
-
-    @staticmethod
-    def _index_intact_envelopes(
-        intact_lines: list[str],
-    ) -> tuple[set[tuple[str, str, str, str]], dict[tuple[str, str], float]]:
-        exact: set[tuple[str, str, str, str]] = set()
-        max_ts_by_sid_ver: dict[tuple[str, str], float] = {}
-        for line in intact_lines:
-            env = json.loads(line)
-            sid = env.get("sid")
-            if sid is None:
-                continue
-            sid_s = str(sid)
-            ver = str(env.get("parser_version") or "")
-            sha = str(env.get("raw_sha") or "")
-            fetched_at = str(env.get("fetched_at") or "")
-            exact.add((sid_s, ver, sha, fetched_at))
-            parsed_ts = _parse_utc_ts(fetched_at) if fetched_at else 0.0
-            prev = max_ts_by_sid_ver.get((sid_s, ver))
-            if prev is None or parsed_ts > prev:
-                max_ts_by_sid_ver[(sid_s, ver)] = parsed_ts
-        return exact, max_ts_by_sid_ver
 
     def heal_corrupt_bronze(
         self,
@@ -1358,12 +1446,13 @@ class CorpusStore:
         replay_fn: (
             Callable[[str, bytes, str, str], dict[str, object] | None] | None
         ) = None,
+        expected_parser_version: str | None = None,
     ) -> BronzeHealReport:
         """
-        检测并零网络自愈损坏的 Bronze gzip 流（W0-2 规则 R1）。
+        检测并零网络流式自愈损坏的 Bronze gzip 流（W0-2 规则 R1）。
 
-        全程持有与 ``append_bronze`` 相同的父目录 ``LOCK_EX``，确保扫描、
-        补差、硬链隔离原件、原子替换与索引重建之间零并发撕裂与丢行。
+        全程持有与 ``append_bronze`` 相同的父目录 ``LOCK_EX``；两遍流式
+        扫描+拷贝/补差直写临时 gzip，内存峰值 O(sid_count)，避免大流 OOM。
         """
         path = self.bronze_path(provider, dataset)
         if not path.exists():
@@ -1372,35 +1461,46 @@ class CorpusStore:
         lock_fd = os.open(path.parent, os.O_RDONLY)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            intact_lines, error = self.scan_bronze_prefix(provider, dataset)
-            if error is None:
+            prefix = self._scan_bronze_prefix_index(
+                provider, dataset, expected_ver=expected_parser_version
+            )
+            if prefix.error is None:
                 return BronzeHealReport(
                     provider=provider,
                     dataset=dataset,
                     healed=False,
-                    intact_rows=len(intact_lines),
+                    intact_rows=prefix.intact_rows,
                 )
-            intact_exact, intact_max_ts = self._index_intact_envelopes(intact_lines)
-            replayed_lines: list[str] = []
+            tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.heal.tmp")
+            replayed_rows = 0
             corrupt_raw_skipped = 0
             raw_mtime_fallbacks = 0
-            if replay_fn is not None:
-                replayed_lines, corrupt_raw_skipped, raw_mtime_fallbacks = (
-                    self._replay_missing_from_raw(
-                        provider,
-                        dataset,
-                        raw_ext=raw_ext,
-                        intact_exact=intact_exact,
-                        intact_max_ts_by_sid_ver=intact_max_ts,
-                        replay_fn=replay_fn,
-                    )
+            try:
+                with tmp_path.open("wb") as out_fh:
+                    with gzip.GzipFile(fileobj=out_fh, mode="wb", mtime=0) as gz_out:
+                        self._copy_intact_prefix_lines(path, gz_out, prefix.intact_rows)
+                        if replay_fn is not None:
+                            (
+                                replayed_rows,
+                                corrupt_raw_skipped,
+                                raw_mtime_fallbacks,
+                            ) = self._stream_replayed_from_raw(
+                                provider,
+                                dataset,
+                                gz_out,
+                                raw_ext=raw_ext,
+                                prefix=prefix,
+                                replay_fn=replay_fn,
+                            )
+                    out_fh.flush()
+                    os.fsync(out_fh.fileno())
+                quarantine_path, orig_size = self._quarantine_and_swap_bronze_locked(
+                    provider, dataset, path, tmp_path
                 )
-            compressed = self._compress_ndjson_lines(intact_lines + replayed_lines)
-            quarantine_path, orig_size = (
-                self._replace_bronze_quarantining_original_locked(
-                    provider, dataset, path, compressed
-                )
-            )
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink()
+                raise
             self._record_quarantine(
                 layer="bronze",
                 provider=provider,
@@ -1409,9 +1509,9 @@ class CorpusStore:
                 original_path=path,
                 quarantine_path=quarantine_path,
                 byte_size=orig_size,
-                intact_rows=len(intact_lines),
-                replayed_rows=len(replayed_lines),
-                reason=error,
+                intact_rows=prefix.intact_rows,
+                replayed_rows=replayed_rows,
+                reason=prefix.error,
             )
             self.reset_bronze_index(provider, dataset)
             return BronzeHealReport(
@@ -1419,11 +1519,11 @@ class CorpusStore:
                 dataset=dataset,
                 healed=True,
                 quarantine_path=str(quarantine_path),
-                intact_rows=len(intact_lines),
-                replayed_rows=len(replayed_lines),
+                intact_rows=prefix.intact_rows,
+                replayed_rows=replayed_rows,
                 corrupt_raw_skipped=corrupt_raw_skipped,
                 raw_mtime_fallbacks=raw_mtime_fallbacks,
-                error=error,
+                error=prefix.error,
             )
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
