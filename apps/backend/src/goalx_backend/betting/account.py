@@ -50,6 +50,7 @@ from goalx_backend.data.fixtures import (
     kickoff_to_utc,
 )
 from goalx_backend.data.pool import pool_period_meta
+from goalx_backend.db import table_exists
 
 INITIAL_BANKROLL = 1000.0  # prereg B：账户=初始 ¥1000+已结算 P&L
 # 小样本描述性标注线（票 13 收窄语义；2026-11-11 修订⑦：定论门撤——
@@ -133,6 +134,11 @@ class PaperAccountFace:
     profit_after_tax: float
     # 分来源账户行（edge-program 票 01）：edge_source 非空纸面注
     per_edge_source: list[EdgeSourceFace] = field(default_factory=list)
+    # 实票滑点与收盘价值（CLV）四步归因实测字段
+    slippage_delta_total: float = 0.0
+    receipts_n: int = 0
+    clv_delta_total: float = 0.0
+    clv_bets_n: int = 0
 
 
 def _strategy_rows(conn: sqlite3.Connection, strategy: str) -> list[sqlite3.Row]:
@@ -406,6 +412,74 @@ def _settled_bet_context(conn: sqlite3.Connection) -> dict[int, _SettledBetCtx]:
     return context
 
 
+def _slippage_and_clv_totals(
+    conn: sqlite3.Connection,
+) -> tuple[float, int, float, int]:
+    """Compute realized shop slippage and closing-line value CNY deltas."""
+    slippage_total = 0.0
+    receipts_n = 0
+    if table_exists(conn, "bet_execution_receipts"):
+        rows = conn.execute(
+            """
+            SELECT b.stake, r.decision_joint_odds, r.terminal_odds,
+                   r.slippage_ev_delta
+            FROM bets b
+            JOIN bet_execution_receipts r ON r.bet_id = b.id
+            WHERE b.mode = 'paper'
+              AND b.status IN ('won', 'lost')
+              AND r.outcome = 'purchased'
+            """
+        ).fetchall()
+        for row in rows:
+            stake = float(row["stake"] or 0.0)
+            ev_d = row["slippage_ev_delta"]
+            if ev_d is not None:
+                slippage_total += float(ev_d) * stake
+            else:
+                dec_odds = float(row["decision_joint_odds"] or 0.0)
+                term_odds = float(row["terminal_odds"] or 0.0)
+                if dec_odds > 0.0:
+                    slippage_total += ((term_odds - dec_odds) / dec_odds) * stake
+            receipts_n += 1
+
+    clv_total = 0.0
+    clv_bets_n = 0
+    clv_rows = conn.execute(
+        """
+        SELECT b.id, b.stake, b.clv
+        FROM bets b
+        WHERE b.mode = 'paper'
+          AND b.status IN ('won', 'lost')
+          AND b.clv IS NOT NULL
+        """
+    ).fetchall()
+    if clv_rows:
+        bet_ids = [int(r["id"]) for r in clv_rows]
+        placeholders = ",".join("?" for _ in bet_ids)
+        joint_by_bet: dict[int, float] = {}
+        for leg in conn.execute(
+            f"SELECT bet_id, locked_odds FROM bet_legs "  # noqa: S608
+            f"WHERE bet_id IN ({placeholders})",
+            bet_ids,
+        ).fetchall():
+            bid = int(leg["bet_id"])
+            joint_by_bet[bid] = joint_by_bet.get(bid, 1.0) * float(leg["locked_odds"])
+        for row in clv_rows:
+            bid = int(row["id"])
+            stake = float(row["stake"] or 0.0)
+            clv_val = float(row["clv"])
+            joint_odds = joint_by_bet.get(bid, 1.0)
+            clv_total += clv_val * joint_odds * stake
+            clv_bets_n += 1
+
+    return (
+        round(slippage_total, 2),
+        receipts_n,
+        round(clv_total, 2),
+        clv_bets_n,
+    )
+
+
 def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
     """全账视图（票 04 交付 1 的读面单源）。"""
     faces = [strategy_face(conn, AUTO_V1), strategy_face(conn, MANUAL)]
@@ -437,6 +511,7 @@ def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
             for fid in bet.fixtures
         }
     )
+    slippage_total, receipts_n, clv_total, clv_bets_n = _slippage_and_clv_totals(conn)
     return PaperAccountFace(
         initial_bankroll=INITIAL_BANKROLL,
         strategies=faces,
@@ -451,6 +526,10 @@ def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
         per_edge_source=edge_source_faces(conn),
         tax_total=tax_total,
         profit_after_tax=after_tax,
+        slippage_delta_total=slippage_total,
+        receipts_n=receipts_n,
+        clv_delta_total=clv_total,
+        clv_bets_n=clv_bets_n,
     )
 
 

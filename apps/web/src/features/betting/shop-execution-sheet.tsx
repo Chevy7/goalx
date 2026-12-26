@@ -170,10 +170,17 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 									className="rounded bg-surface-0 p-2.5"
 								>
 									<div className={`flex items-baseline justify-between gap-2 ${TABULAR_NUMS}`}>
-										<span className="font-mono text-base font-bold text-foreground">场次 #{leg.fixture_id}</span>
+										<span className="font-mono text-base font-bold text-foreground">
+											{leg.match_code ?? `场次 #${leg.fixture_id}`}
+										</span>
 										<span className="font-mono text-base font-bold text-foreground">@{leg.locked_odds.toFixed(2)}</span>
 									</div>
-									<p className="mt-1 text-sm font-medium text-foreground">
+									{leg.home_team && leg.away_team ? (
+										<p className="mt-0.5 text-sm font-semibold text-foreground">
+											{leg.home_team} vs {leg.away_team}
+										</p>
+									) : null}
+									<p className="mt-1 text-xs font-medium text-muted-foreground">
 										{formatMarketLabel(leg.market_code, leg.goal_line)} ·{" "}
 										{formatSelectionLabel(leg.market_code, leg.selection_code)}
 									</p>

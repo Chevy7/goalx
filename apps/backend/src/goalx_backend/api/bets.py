@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -39,6 +40,7 @@ from goalx_backend.betting.tax_cliff import (
     evaluate_tax_cliff,
 )
 from goalx_backend.data import corpus_duckdb, mapping
+from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.pool import pool_period_exists
 from goalx_backend.data.quote_evidence import bind_quote_reads
 from goalx_backend.db import atomic
@@ -182,6 +184,9 @@ class BetLegView(BaseModel):
     actual_odds: float | None = None
     goal_line: float | None = None
     snapshot_id: int | None = None  # 服务器报价快照身份(票 04;未绑定为 null)
+    match_code: str | None = None
+    home_team: str | None = None
+    away_team: str | None = None
 
 
 class BetEvSnapshotView(BaseModel):
@@ -485,10 +490,48 @@ def _receipt_view(row: sqlite3.Row) -> BetExecutionReceiptView:
     )
 
 
+def _leg_views(
+    raw_legs: list[dict[str, object]],
+    fixture_briefs: Mapping[int, fx_store.FixtureBrief] | None,
+) -> list[BetLegView]:
+    out: list[BetLegView] = []
+    for leg in raw_legs:
+        fid_raw = leg.get("fixture_id")
+        brief = (
+            fixture_briefs.get(int(fid_raw))
+            if fixture_briefs is not None and isinstance(fid_raw, (int, str))
+            else None
+        )
+        out.append(
+            BetLegView.model_validate(
+                {
+                    **leg,
+                    "match_code": brief.match_code if brief is not None else None,
+                    "home_team": brief.home_team if brief is not None else None,
+                    "away_team": brief.away_team if brief is not None else None,
+                }
+            )
+        )
+    return out
+
+
+def _briefs_for_rows(
+    db: sqlite3.Connection, rows: list[sqlite3.Row]
+) -> dict[int, fx_store.FixtureBrief]:
+    fids: set[int] = set()
+    for row in rows:
+        for leg in json.loads(row["legs"]):
+            fid = leg.get("fixture_id")
+            if isinstance(fid, int):
+                fids.add(fid)
+    return fx_store.fixture_briefs_by_ids(db, fids)
+
+
 def _bet_view(
     row: sqlite3.Row,
     review: BetReviewView | None = None,
     execution_receipt: BetExecutionReceiptView | None = None,
+    fixture_briefs: Mapping[int, fx_store.FixtureBrief] | None = None,
 ) -> BetView:
     """行 → API 视图。"""
     return BetView(
@@ -510,7 +553,7 @@ def _bet_view(
         payout=row["payout"],
         profit=row["profit"],
         settled_at=row["settled_at"],
-        legs=[BetLegView(**leg) for leg in json.loads(row["legs"])],
+        legs=_leg_views(json.loads(row["legs"]), fixture_briefs),
         review=review,
         ev_snapshot=_ev_snapshot_view(row),
         price_source=row["price_source"],
@@ -541,7 +584,11 @@ def _replay_or_conflict(
     existing = bt_store.get_bet(db, existing_id)
     if existing is None:
         return None
-    return _bet_view(existing, review_views(db, [existing]).get(existing_id))
+    return _bet_view(
+        existing,
+        review_views(db, [existing]).get(existing_id),
+        fixture_briefs=_briefs_for_rows(db, [existing]),
+    )
 
 
 def _persist_new_bet(
@@ -665,7 +712,11 @@ def create_bet(payload: BetCreate, db: DbDep) -> BetView:
     row = bt_store.get_bet(db, bet_id)
     if row is None:
         raise HTTPException(status_code=500, detail="bet vanished after insert")
-    return _bet_view(row, review_views(db, [row]).get(bet_id))
+    return _bet_view(
+        row,
+        review_views(db, [row]).get(bet_id),
+        fixture_briefs=_briefs_for_rows(db, [row]),
+    )
 
 
 @router.get(
@@ -690,6 +741,7 @@ def list_bets(
     receipts = bt_store.execution_receipts_by_bet_ids(
         db, (int(row["id"]) for row in rows)
     )
+    briefs = _briefs_for_rows(db, rows)
     return [
         _bet_view(
             row,
@@ -697,6 +749,7 @@ def list_bets(
             _receipt_view(receipts[int(row["id"])])
             if int(row["id"]) in receipts
             else None,
+            fixture_briefs=briefs,
         )
         for row in rows
     ]
@@ -1189,6 +1242,10 @@ class PaperAccountView(BaseModel):
     # 分来源账户行（edge-program 票 01）：auto-v2 探针注按 edge 来源分列，
     # 正 CLV 持续=六步门第③步证据
     per_edge_source: list[EdgeSourceFaceView] = []
+    slippage_delta_total: float = 0.0
+    receipts_n: int = 0
+    clv_delta_total: float = 0.0
+    clv_bets_n: int = 0
 
 
 @router.get(
@@ -1259,4 +1316,8 @@ def paper_account(db: ReadOnlyDbDep) -> PaperAccountView:
             )
             for f in face.per_edge_source
         ],
+        slippage_delta_total=face.slippage_delta_total,
+        receipts_n=face.receipts_n,
+        clv_delta_total=face.clv_delta_total,
+        clv_bets_n=face.clv_bets_n,
     )

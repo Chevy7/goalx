@@ -8,7 +8,7 @@
 
 - 个人、本地 Mac 运行；不做自动下单、多用户或 SaaS。纯分析 + 人工下单 + 真实票据回录。
 - 先纸面验证再谈真金：整赛季、CLV ≥200 注且 beat ≥60%、skill ≥0、复核无系统性错误之前，不放行真钱推荐。
-- 外部数据预算 ≤$50/月；SQLite 单机存储（ADR-0003）、Prefect 编排（ADR-0005），不引入分布式组件。
+- 外部数据预算 ≤\$50/月；五域存储架构（`workstation` / `reference` RPO=0，`catalog` 可重建，`lake` 不可变原件，`runtime` 瞬态锁），单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`（macOS `LaunchAgent` `org.goalx.workstation`），Prefect 4201 已彻底退役。
 
 ## 数据流
 
@@ -41,9 +41,9 @@ flowchart LR
         P[Bankroll / Cost 台账]
     end
     subgraph 交付层
-        Q[FastAPI api/]
-        R[Web 工作台]
-        S[Prefect 定时调度 19 项\n+ 每日晨检自动化]
+        Q[FastAPI api/\nPricingKernel 实时装配]
+        R[Web Workstation v3\n4+1 路由]
+        S[APScheduler 3.11 内嵌调度\nLaunchAgent 单进程]
     end
     A & T & C & D --> E --> F --> G
     G --> H --> I --> J
@@ -66,18 +66,18 @@ flowchart LR
 | 包 | 职责 | 要点 |
 | --- | --- | --- |
 | `data/` | 采集与证据 | `ingest/`（sporttery 竞彩、srct 语料链、fdhist/understat/clubelo 历史与特征、results 开奖）；fixtures/odds/results/pool 仓储；`quote_evidence`（报价证据与资格判定）；`today`（今日页聚合+六桶归因）；`mapping`（跨源身份映射，ADR-0012） |
-| `modelling/` | 概率基座 | `dc_model` Dixon-Coles 分池训练、`team_align` 队名对齐、`score_matrix` 10×10 比分矩阵（ADR-0006，had/hhad/ttg/crs 的共同表示）、`forecast` 在售预测 + 哈希存证 |
-| `evaluation/` | 验证 | `backtest` walk-forward 回测（ADR-0007，had-only）、`baseline` PSC/AvgC 分期质检、`haircut` 折价校准、`clv` 收盘对账、`forward_validation` 前瞻验证（市场 skill 只来自前瞻集合，不读回测）、`metrics`/`validation` |
-| `betting/` | 生命周期 | `store`/`bets` 建议与回录、`settle` 结算编排与更正重算、`ledger_audit` 只读旧账核查 |
-| 根级共享 | — | `models.py`（Pydantic 实体）、`migrations.py`（schema 迁移链，V1 冻结于 v41）、`db.py`、`config.py`、`datasets.py`（ScheduledDataset 注册表：cli/flow/deployment/恢复清单一体推导）、`markets.py`（竞彩选项网格，结算与迁移共用）、`odds_math.py`（隐含概率/Shin 去晦/EV）、`settlement.py`（**纯函数结算引擎**：无效腿赔率按 1 等官方规则，无存储依赖；`betting/` 负责编排落库）、`morning_check.py`（晨检十四项）、`run_fingerprint.py`（运行指纹） |
-| 交付层 | — | `api/`（fixtures/bets/results/validation/pool/system 等路由组，契约优先）、`cli.py`（命令注册表推导，`--help` 为准）、`flows.py`（Prefect flow 装配）、`schedules.py`（server+serve 两进程入口）、`main.py`/`server.py` |
+| `modelling/` | 概率基座 | `pricing_kernel` 多市场联合定价核（1X2 Shin + AH/OU Power + 有界残差）、`dc_model` Dixon-Coles、`team_align`、`score_matrix` 10×10（ADR-0006）、`forecast` |
+| `evaluation/` | 验证 | `live_pricing`（`/today` 与深研页实时定价核装配）、`corpus_pricing_confirmation`（`goalx pricing-confirm` 十年封存 `SaleStop` 前验证）、`backtest`（ADR-0007）、`clv`、`forward_validation` |
+| `betting/` | 生命周期 | `store`/`bets` 建议、回录与实体店回执、`account`（含实票滑点与 CLV 四步归因）、`probes`（`auto-v2` 含税阶死区与逆向选择拦截）、`tax_cliff` |
+| 根级共享 | — | `models.py`、`migrations.py`（v80 基线 + 幂等升级守卫）、`storage_schemas.py`（五域 STRICT 153 表）、`storage_backup.py`（RPO=0 热备含现役 legacy 桥）、`datasets.py`、`markets.py`、`odds_math.py`、`settlement.py`、`morning_check.py` |
+| 交付层 | — | `api/`（契约优先）、`cli.py`（含 `pricing-confirm` / `srct-deep-silver`）、`flows.py`、`schedules.py`（内嵌 `APScheduler 3.11`）、`main.py`/`server.py` |
 
-Web（`apps/web/`）：TanStack Router 14 个叶路由——总览 `/`、场次 `/fixtures`（+研究页 `$id`）、玩法 `/markets/{had,goals,pool,pool4}`、投注 `/bets`、历史 `/history`、验证 `/validation`、资金 `/bankroll`、词典 `/glossary`、复核 `/review`、设置 `/settings`（`/today`、`/markets` 为重定向）。契约驱动：`contracts/openapi/v1.json` 单一事实源 → `openapi-typescript` 生成 web 类型，CI 校验无漂移。e2e 的 `paper-loop.spec.ts` 就是当前阶段的"可执行用户故事"。
+Web（`apps/web/`）：Workstation v3 **4+1 路由**——作战台 `/desk`、单场深研 `/fixtures/$id`、票据与账本 `/portfolio`、语料与哨兵 `/ops`、量化实验室 `/lab`（含只读 Polymarket 影子面板）；`<xl` 屏幕提供悬浮 `UnifiedSlipDock` 抽屉。契约驱动：`contracts/openapi/v1.json` 单一事实源 → `openapi-typescript`（via `@typescript/typescript6` 兼容加载器）生成 TS 类型，CI 校验零漂移。
 
 ## 运行形态
 
-- **开发**：`task server`（API）+ `task dev`（web，/api 代理）；数据落 `data/goalx.db`（gitignored）。
-- **连续运行（V1）**：`task serve-schedules` 专用 Prefect server + serve 两进程（单进程临时 server 不跑 scheduler），默认服务 32 项 deployment（全量 38 − 6 项停用），cron 见 [RUNBOOK](RUNBOOK.md) §2；晨检十四项由本机侧自动化 09:05 定时执行（非 deployment）。节奏口径冻结于 [run-protocol-v1](plans/goalx-quant/run-protocol-v1.md) §3。**合入 main 后必须重启 serve 栈**（按 PID 直杀全栈再起新栈，重启后复核恰好一棵进程树）。
+- **开发**：`task server`（`Granian --workers 1`）+ `task dev`（Vite `/api` 同源代理）。
+- **连续运行（Mac mini）**：macOS `LaunchAgent`（`org.goalx.workstation`）托管单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`；核心调度含 `srct-remat`（Silver `v4` 增量自愈）、`srct-deep-silver`（8 表深度 Silver）、`srct-shift`、`polymarket-shadow`（只读公共盘口影子）、`fotmob-sync`、`weather-sync`、`gold-build`（`BUILD_MEMORY_LIMIT = "4GB"`）及每日 `core-backup`（SQLite Online Backup API + SHA-256 清单 + GFS 保留）；`understat-sync` 已停泊，`okooo_formation` / `news_pit_beat` 由配置旗标门控。
 
 ## 决策索引
 
@@ -99,4 +99,4 @@ Web（`apps/web/`）：TanStack Router 14 个叶路由——总览 `/`、场次 
 
 ## 质量门禁
 
-`task check` 本地全量：ruff（strict）→ basedpyright strict → pytest（覆盖率 ≥90%）→ Biome/tsc → vitest + Playwright + axe → 契约防漂移。`main` 受 pre-commit `no-commit-to-branch` 与 fail-closed CI 保护；提交走 Conventional Commits。API 变更流程：改 FastAPI → `task contract-export` → 审 diff → `task contract-codegen` → 一并提交。
+`task check` 本地全量：harness 校验 → ruff（strict）+ `tach check`（ADR-0008）→ Astral `ty`（`src` + `tests`）→ pytest（覆盖率 ≥90%）→ Biome / TypeScript 7（`tsgo`）/ `dependency-cruiser` FSD / OKLCH token 门禁 → vitest + Playwright + axe → 契约零漂移（Redocly + codegen）。`main` 受 `no-commit-to-branch` 与 `CI gate` / `Deep CI gate` / `base-must-be-main` 保护。API 变更流程：改 FastAPI → `task contract-export` → 审 diff → `task contract-codegen` → 一并提交。

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
 from typing import Any
@@ -465,6 +466,55 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     if row_id <= 0:
         raise RuntimeError("quote_observation insert failed")
     return row_id
+
+
+@dataclass(frozen=True)
+class FixtureBrief:
+    """Compact fixture display identity for ticket/receipt enrichment."""
+
+    fixture_id: int
+    match_code: str | None
+    home_team: str
+    away_team: str
+
+
+def fixture_briefs_by_ids(
+    conn: sqlite3.Connection, fixture_ids: Iterable[int]
+) -> dict[int, FixtureBrief]:
+    """Batch-load ``(match_code, home_team, away_team)`` for ``fixture_ids``."""
+    ids = sorted({int(fid) for fid in fixture_ids})
+    if not ids:
+        return {}
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"""
+        SELECT f.id AS fixture_id,
+               (
+                   SELECT mc.code FROM match_codes mc
+                   WHERE mc.fixture_id = f.id AND mc.kind = 'jingcai'
+                   ORDER BY mc.business_date DESC, mc.code
+                   LIMIT 1
+               ) AS match_code,
+               ht.canonical_name AS home_team,
+               at2.canonical_name AS away_team
+        FROM fixtures f
+        JOIN teams ht ON ht.id = f.home_team_id
+        JOIN teams at2 ON at2.id = f.away_team_id
+        WHERE f.id IN ({placeholders})
+        """,  # noqa: S608 constant placeholder expansion
+        ids,
+    ).fetchall()
+    return {
+        int(row["fixture_id"]): FixtureBrief(
+            fixture_id=int(row["fixture_id"]),
+            match_code=str(row["match_code"])
+            if row["match_code"] is not None
+            else None,
+            home_team=str(row["home_team"]),
+            away_team=str(row["away_team"]),
+        )
+        for row in rows
+    }
 
 
 def upcoming_fixtures_within(

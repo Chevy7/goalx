@@ -4050,6 +4050,39 @@
               }
             ],
             "title": "Snapshot Id"
+          },
+          "match_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Code"
+          },
+          "home_team": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Team"
+          },
+          "away_team": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Team"
           }
         },
         "type": "object",
@@ -8399,6 +8432,26 @@
             "type": "array",
             "title": "Per Edge Source",
             "default": []
+          },
+          "slippage_delta_total": {
+            "type": "number",
+            "title": "Slippage Delta Total",
+            "default": 0.0
+          },
+          "receipts_n": {
+            "type": "integer",
+            "title": "Receipts N",
+            "default": 0
+          },
+          "clv_delta_total": {
+            "type": "number",
+            "title": "Clv Delta Total",
+            "default": 0.0
+          },
+          "clv_bets_n": {
+            "type": "integer",
+            "title": "Clv Bets N",
+            "default": 0
           }
         },
         "type": "object",

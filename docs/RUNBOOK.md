@@ -1,6 +1,6 @@
 # goalx 运维手册
 
-goalx 是本机单机运行的足彩量化研究系统：FastAPI 后端（SQLite WAL）+ React 前端 + Prefect 定时调度。
+goalx 是本机单机运行的足彩量化研究系统：单进程 `Granian --workers 1`（FastAPI + 内嵌 `APScheduler 3.11`，由 macOS `LaunchAgent` `org.goalx.workstation` 托管）+ React Workstation v3（`4+1` 路由）。Prefect 4201 已彻底退役。
 本手册覆盖常驻进程、全部定时/手工任务、数据源、运维端点、故障排查与兜底流程。
 架构见 [ARCHITECTURE.md](ARCHITECTURE.md)；运行验收协议见 [plans/goalx-quant/run-protocol-v1.md](plans/goalx-quant/run-protocol-v1.md)（口径冻结，运行期不改）。
 
@@ -8,21 +8,33 @@ goalx 是本机单机运行的足彩量化研究系统：FastAPI 后端（SQLite
 
 | 进程 | 端口 | 启动 | 日志 |
 |---|---|---|---|
-| API server（granian） | 127.0.0.1:8000 | `nohup task server >> .scratch/server.log 2>&1 &` | `.scratch/server.log` |
-| Prefect server | 127.0.0.1:4201（API+UI；4201=goalx 专端口，ditto 占 4200） | 由 `task serve-schedules` 自动拉起 | `.scratch/prefect-server.log` |
-| 调度（serve，默认服务 32 个 deployment） | — | `nohup task serve-schedules >> .scratch/prefect-serve.log 2>&1 &` | `.scratch/prefect-serve.log` |
-| Web dev server（vite） | 5173 | `nohup task dev >> .scratch/web.log 2>&1 &` | `.scratch/web.log` |
+| Workstation（`Granian --workers 1` + 内嵌 `APScheduler 3.11`） | 127.0.0.1:8000 | `LaunchAgent` `org.goalx.workstation`（开发可用 `task server`） | `~/goalx-data/logs/` / `.scratch/server.log` |
+| Web dev server（vite，仅开发期） | 5173 | `task dev`（生产由 API 同源托管 `apps/web/dist`） | `.scratch/web.log` |
 
-**为什么是 server + serve 两进程**：Prefect ≥3.7 的临时 server 不运行 scheduler，单进程 `flow.serve()` 的 schedule 永不触发（2026-09 上线初期连续两天 0 触发的根因）。`task serve-schedules` 先探活并按需启动专用 server（`PREFECT_API_URL=http://127.0.0.1:4201/api`），再启动 serve；server 存活独立于 serve，serve 重启不影响已排程 run。
+**五域存储与 RPO=0 热备**：目标布局为 `workstation.sqlite`（RPO=0）、`reference.sqlite`（RPO=0）、`catalog.sqlite`（可重建）、`lake/`（不可变原件）、`runtime/`（瞬态锁）。在未执行三库 `ATTACH` 切换前，`core-backup` 自动识别现役 `data/goalx.db` + `data/goalx-research.db` 并通过 SQLite Online Backup API 生成 SHA-256 校验归档与 GFS（7d + 4w）保留；DuckDB 构建内存帽为 `4GB`（`threads = 2`），运行读面为 `768MB`。
 
 健康检查：
 
 ```bash
-curl -sf http://127.0.0.1:8000/readyz                  # 就绪：业务库可读 + schema==迁移链末版（v41）
-curl -sf http://127.0.0.1:8000/api/v1/fixtures/today   # API 业务面
-curl -sf http://127.0.0.1:4201/api/health              # Prefect
-pgrep -f goalx_backend.schedules                       # 调度进程
+curl -sf http://127.0.0.1:8000/readyz                  # 就绪：业务库可读 + schema==v80 基线
+curl -sf http://127.0.0.1:8000/api/v1/ops/sentinel     # 运维哨兵状态
+curl -sf http://127.0.0.1:8000/api/v1/fixtures/today   # 作战台业务面（含 PricingKernel / HHAD 跨线）
+curl -sf http://127.0.0.1:8000/api/v1/polymarket/shadow # Polymarket 只读影子盘口
 ```
+
+**常用运维与验证命令**（统一从仓库根目录运行）：
+
+```bash
+uv run --no-sync python -m goalx_backend.cli srct-remat --full           # 源T Silver v4 全量自愈物化
+uv run --no-sync python -m goalx_backend.cli srct-deep-silver            # 8 张深度 Silver 零网络物化
+uv run --no-sync python -m goalx_backend.cli polymarket-shadow           # Polymarket 只读公共盘口影子采集
+uv run --no-sync python -m goalx_backend.cli fotmob-sync                 # FotMob 预测首发/伤停/xG 同步
+uv run --no-sync python -m goalx_backend.cli weather-sync                # 赛前 Open-Meteo 天气同步
+uv run --no-sync python -m goalx_backend.cli gold-build                  # Gold 特征面重建（4GB DuckDB 帽）
+uv run --no-sync python -m goalx_backend.cli pricing-confirm --out <p>   # 十年封存 SaleStop 前 PricingKernel 验证
+```
+
+**停泊与门控项**：`understat-sync` 默认停泊（`resume=False`）；`okooo_formation` 与 `news_pit_beat` 由配置旗标门控。启动时 `EmbeddedScheduler` 自动将异常退出遗留的 `running` 水位恢复为 `interrupted`。
 
 **readyz 职责边界**：只证业务库存在可读 + schema 版本与部署迁移链一致（低/高都 503 拒服务）；不做 corpus 扫描、研究库或数据新鲜度检查——那由晨检（`uv run --no-sync python -m goalx_backend.cli morning-check` 十七项；09:05 由本机侧自动化定时执行，非 deployment，不入库）与页面降级表达。`/healthz` 只证进程活着并带运行指纹（git_sha/dirty/schema）。
 

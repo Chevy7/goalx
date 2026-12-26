@@ -22,7 +22,16 @@ const SAMPLE_BET: Bet = {
 	profit: null,
 	settled_at: null,
 	legs: [
-		{ fixture_id: 101, market_code: "hhad", selection_code: "h", locked_odds: 2.42, goal_line: -1 },
+		{
+			fixture_id: 101,
+			market_code: "hhad",
+			selection_code: "h",
+			locked_odds: 2.42,
+			goal_line: -1,
+			match_code: "周六001",
+			home_team: "阿森纳",
+			away_team: "切尔西",
+		},
 		{ fixture_id: 104, market_code: "had", selection_code: "h", locked_odds: 1.66 },
 	],
 	review: null,
@@ -49,6 +58,10 @@ describe("ShopExecutionSheet", () => {
 	it("shows Walk-Away Odds Floor 3.71 and records purchased slippage receipt", async () => {
 		const onRecorded = vi.fn();
 		renderSheet(SAMPLE_BET, onRecorded);
+
+		expect(screen.getByText("周六001")).toBeInTheDocument();
+		expect(screen.getByText("阿森纳 vs 切尔西")).toBeInTheDocument();
+		expect(screen.getByText("场次 #104")).toBeInTheDocument();
 
 		await waitFor(() => {
 			expect(screen.getByTestId("walk-away-floor-value")).toHaveTextContent("≥ 3.71");
