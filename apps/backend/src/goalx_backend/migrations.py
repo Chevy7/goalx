@@ -316,6 +316,7 @@ _MAIN_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_quote_confirmations_fixture_obs\n        ON quote_confirmations (fixture_id, observation_id)",
     "CREATE INDEX IF NOT EXISTS idx_review_open ON review_items(status, route)",
     "CREATE INDEX IF NOT EXISTS idx_sale_statuses_lookup ON sale_statuses(fixture_id, market_code, observed_at)",
+    "CREATE INDEX IF NOT EXISTS idx_sale_statuses_state_observed ON sale_statuses(sale_state, observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_snapshots_lookup\n        ON odds_snapshots(fixture_id, market_code, source, captured_at)",
     "CREATE INDEX IF NOT EXISTS idx_snapshots_observation\n            ON odds_snapshots(observation_id)",
     "CREATE INDEX IF NOT EXISTS idx_source_match_link_events_fixture\n        ON source_match_link_events (fixture_id, source, recorded_at)",
@@ -803,20 +804,34 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
         ).fetchone()
         is not None
     )
+    has_sale_state_idx = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='index' AND name='idx_sale_statuses_state_observed'"
+        ).fetchone()
+        is not None
+    )
     cols = {
         str(row[1])
         for row in conn.execute("PRAGMA table_info(source_match_links)").fetchall()
     }
-    return (not has_receipts) or ("contract_semantics" not in cols)
+    return (
+        (not has_receipts)
+        or (not has_sale_state_idx)
+        or ("contract_semantics" not in cols)
+    )
 
 
 def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
-    """Idempotently add ``bet_execution_receipts`` and ``contract_semantics`` on v80."""
+    """Idempotently add post-iteration v80 tables, columns, and hot-path indexes."""
     for stmt in _MAIN_TABLES:
         if "bet_execution_receipts" in stmt:
             conn.execute(stmt)
     for stmt in _MAIN_INDEXES:
-        if "bet_execution_receipts" in stmt:
+        if (
+            "bet_execution_receipts" in stmt
+            or "idx_sale_statuses_state_observed" in stmt
+        ):
             conn.execute(stmt)
     for stmt in _MAIN_TRIGGERS:
         if "bet_execution_receipts" in stmt:

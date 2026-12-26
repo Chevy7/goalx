@@ -180,9 +180,15 @@ def _corpus_replay_pairs(
                     if fid in sids and fid in kickoffs_by_fixture
                 )
             seasons = quote_evidence.candidate_seasons_for_kickoffs(season_anchors)
-            batched = quote_evidence.srct_snapshot_rows_at_cutoffs(
-                duck_con, silver_requests, seasons=seasons
-            )
+            with quote_evidence.pinned_odds_change_events(
+                duck_con,
+                [sid for sid, _ in silver_requests],
+                seasons=seasons,
+                markets=(quote_evidence.SRCT_MARKET,),
+            ):
+                batched = quote_evidence.srct_snapshot_rows_at_cutoffs(
+                    duck_con, silver_requests, seasons=seasons
+                )
             for pair, rows in zip(silver_requests, batched, strict=True):
                 replayed[pair] = rows
     return sids, replayed

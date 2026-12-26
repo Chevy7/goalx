@@ -231,24 +231,30 @@ def _available_views(duck_con: DuckCon) -> set[str]:
         return set()
 
 
-def _oce_has_season(duck_con: DuckCon) -> bool:
+def _table_has_season(duck_con: DuckCon, table_name: str) -> bool:
     try:
         cols = {
             str(r[0]).lower()
-            for r in duck_con.execute("DESCRIBE odds_change_event").fetchall()
+            for r in duck_con.execute(f"DESCRIBE {table_name}").fetchall()
         }
         return "season" in cols
     except duckdb.Error:
         return False
 
 
+def _table_season_filter_clause(
+    duck_con: DuckCon, table_name: str, seasons: Sequence[str] | None
+) -> tuple[str, list[object]]:
+    season_list = sorted({str(s) for s in seasons if s}) if seasons else []
+    if season_list and _table_has_season(duck_con, table_name):
+        return "AND season IN (SELECT unnest(?))", [season_list]
+    return "", []
+
+
 def _season_filter_clause(
     duck_con: DuckCon, seasons: Sequence[str] | None
 ) -> tuple[str, list[object]]:
-    season_list = sorted({str(s) for s in seasons if s}) if seasons else []
-    if season_list and _oce_has_season(duck_con):
-        return "AND season IN (SELECT unnest(?))", [season_list]
-    return "", []
+    return _table_season_filter_clause(duck_con, "odds_change_event", seasons)
 
 
 def _merge_line_quotes(
@@ -281,7 +287,19 @@ def _load_oce_1x2_and_ah(
     seasons: Sequence[str] | None = None,
 ) -> None:
     season_clause, season_params = _season_filter_clause(duck_con, seasons)
-    params: list[object] = [sid_list, cutoff_ms, cutoff_ms, *season_params]
+    params: list[object] = [
+        sid_list,
+        cutoff_ms,
+        cutoff_ms,
+        *season_params,
+        _VALID_HAD_LINE_MIN,
+        _VALID_HAD_LINE_MIN,
+        _VALID_HAD_LINE_MIN,
+        _MIN_WATER,
+        _MIN_WATER,
+        _MIN_OVERROUND,
+        _MAX_OVERROUND,
+    ]
     rows = duck_con.execute(
         f"""
         SELECT sid, bookmaker_id, market,
@@ -295,7 +313,52 @@ def _load_oce_1x2_and_ah(
           AND epoch_ms(observed_at) <= ?
           AND (published_at IS NULL OR epoch_ms(published_at) <= ?)
           {season_clause}
-        ORDER BY sid, market, bookmaker_id, eff_ms DESC, source_order DESC
+          AND (
+              (
+                  market = '1x2'
+                  AND odds_home IS NOT NULL
+                  AND odds_draw IS NOT NULL
+                  AND odds_away IS NOT NULL
+                  AND isfinite(CAST(odds_home AS DOUBLE))
+                  AND isfinite(CAST(odds_draw AS DOUBLE))
+                  AND isfinite(CAST(odds_away AS DOUBLE))
+                  AND CAST(odds_home AS DOUBLE) > ?
+                  AND CAST(odds_draw AS DOUBLE) > ?
+                  AND CAST(odds_away AS DOUBLE) > ?
+              )
+              OR (
+                  market IN ('ah', 'ou')
+                  AND line IS NOT NULL
+                  AND home_water IS NOT NULL
+                  AND away_water IS NOT NULL
+                  AND isfinite(CAST(line AS DOUBLE))
+                  AND isfinite(CAST(home_water AS DOUBLE))
+                  AND isfinite(CAST(away_water AS DOUBLE))
+                  AND CAST(home_water AS DOUBLE) > ?
+                  AND CAST(away_water AS DOUBLE) > ?
+                  AND (
+                      (1.0 / (1.0 + CAST(home_water AS DOUBLE)))
+                      + (1.0 / (1.0 + CAST(away_water AS DOUBLE)))
+                  ) BETWEEN ? AND ?
+              )
+          )
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY sid, market, bookmaker_id,
+                CASE
+                    WHEN market = 'ah' THEN round(
+                        CASE
+                            WHEN CAST(line AS DOUBLE) != 0.0
+                            THEN -CAST(line AS DOUBLE)
+                            ELSE 0.0
+                        END,
+                        4
+                    )
+                    WHEN market = 'ou' THEN round(CAST(line AS DOUBLE), 4)
+                    ELSE 0.0
+                END
+            ORDER BY eff_ms DESC, source_order DESC
+        ) = 1
+        ORDER BY sid, market, bookmaker_id, eff_ms DESC, source_order DESC, line ASC
         """,  # noqa: S608 constant clauses only; values parameterized
         params,
     ).fetchall()
@@ -349,10 +412,15 @@ def _load_market_quotes_ah_ou(
     cutoff_ms: int,
     qah_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]],
     qou_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]],
+    *,
+    seasons: Sequence[str] | None = None,
 ) -> None:
     """Strictly read pre-cutoff ``latest_*`` or ``open_*``; NEVER ``close_*``."""
+    season_clause, season_params = _table_season_filter_clause(
+        duck_con, "market_quote", seasons
+    )
     rows = duck_con.execute(
-        """
+        f"""
         SELECT sid, market, bookmaker_id,
                epoch_ms(observed_at) AS obs_ms,
                epoch_ms(open_at) AS open_ms,
@@ -362,13 +430,14 @@ def _load_market_quotes_ah_ou(
         FROM market_quote
         WHERE sid IN (SELECT unnest(?))
           AND market IN ('ah', 'ou')
+          {season_clause}
           AND (
               (epoch_ms(observed_at) <= ? AND COALESCE(latest_phase, 'pre') != 'inplay')
               OR (open_at IS NOT NULL AND epoch_ms(open_at) <= ?)
           )
         ORDER BY sid, market, bookmaker_id, obs_ms DESC
-        """,
-        [sid_list, cutoff_ms, cutoff_ms],
+        """,  # noqa: S608 constant clauses only; values parameterized
+        [sid_list, *season_params, cutoff_ms, cutoff_ms],
     ).fetchall()
     for row in rows:
         sid = str(row[0])
@@ -439,7 +508,9 @@ def fetch_kernel_market_inputs_bulk(
             seasons=seasons,
         )
     if "market_quote" in views:
-        _load_market_quotes_ah_ou(duck_con, sid_list, cutoff_ms, qah_by_sid, qou_by_sid)
+        _load_market_quotes_ah_ou(
+            duck_con, sid_list, cutoff_ms, qah_by_sid, qou_by_sid, seasons=seasons
+        )
     all_sids = set(q1x2_by_sid) | set(qah_by_sid) | set(qou_by_sid)
     return {
         sid: KernelMarketInputs(
@@ -470,8 +541,16 @@ def fetch_sharp_trajectories_bulk(
         return {}
     cutoff_ms = _utc_to_ms(as_of_utc)
     since_ms = _utc_to_ms(since_utc) if since_utc is not None else 0
+    sharp_books = sorted(_SHARP_1X2_IDS | _SHARP_AH_IDS)
     season_clause, season_params = _season_filter_clause(duck_con, seasons)
-    params: list[object] = [sid_list, cutoff_ms, cutoff_ms, since_ms, *season_params]
+    params: list[object] = [
+        sid_list,
+        sharp_books,
+        cutoff_ms,
+        cutoff_ms,
+        since_ms,
+        *season_params,
+    ]
     rows = duck_con.execute(
         f"""
         SELECT sid, bookmaker_id, market,
@@ -480,6 +559,7 @@ def fetch_sharp_trajectories_bulk(
         FROM odds_change_event
         WHERE sid IN (SELECT unnest(?))
           AND market IN ('1x2', 'ah')
+          AND lower(trim(CAST(bookmaker_id AS VARCHAR))) IN (SELECT unnest(?))
           AND NOT {far_rows.FAR_EVENT_SQL}
           AND epoch_ms(observed_at) <= ?
           AND (published_at IS NULL OR epoch_ms(published_at) <= ?)

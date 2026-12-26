@@ -54,6 +54,7 @@ export function MarketHadPage({ embedded = false }: { embedded?: boolean } = {})
 	const fixturesQuery = useQuery({
 		queryKey: todayFixturesKey(MARKET_WINDOW_DAYS),
 		queryFn: () => fetchTodayFixtures(undefined, MARKET_WINDOW_DAYS),
+		staleTime: 20_000,
 	});
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: () => fetchBankroll() });
 	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染

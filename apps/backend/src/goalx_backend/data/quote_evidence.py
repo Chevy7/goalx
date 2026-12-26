@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple, Protocol
@@ -376,6 +378,150 @@ def candidate_seasons_for_kickoffs(
         for delta_days in (-30, 0, 30):
             seasons.add(_season_for_dt(dt + timedelta(days=delta_days)))
     return sorted(seasons)
+
+
+def _has_temp_oce(duck_con: DuckCon) -> bool:
+    try:
+        duck_con.execute("DESCRIBE temp.main.odds_change_event")
+    except duckdb.Error:
+        return False
+    return True
+
+
+_PINNED_OCE_COLUMNS: tuple[str, ...] = (
+    "sid",
+    "bookmaker_id",
+    "market",
+    "kickoff",
+    "published_at",
+    "observed_at",
+    "source_order",
+    "odds_home",
+    "odds_draw",
+    "odds_away",
+    "line",
+    "home_water",
+    "away_water",
+    "season",
+)
+
+
+def _main_oce_columns(duck_con: DuckCon) -> frozenset[str] | None:
+    try:
+        return frozenset(
+            str(r[0]).lower()
+            for r in duck_con.execute("DESCRIBE main.odds_change_event").fetchall()
+        )
+    except duckdb.Error:
+        return None
+
+
+type _OcePinSpec = tuple[frozenset[str], frozenset[str] | None, frozenset[str] | None]
+_ACTIVE_OCE_PINS: dict[int, _OcePinSpec] = {}
+
+
+def _pin_covers(active: _OcePinSpec, requested: _OcePinSpec) -> bool:
+    act_sids, act_seasons, act_markets = active
+    req_sids, req_seasons, req_markets = requested
+    if not (req_sids <= act_sids):
+        return False
+    if act_seasons is not None and (
+        req_seasons is None or not (req_seasons <= act_seasons)
+    ):
+        return False
+    return not (
+        act_markets is not None
+        and (req_markets is None or not (req_markets <= act_markets))
+    )
+
+
+def _materialize_temp_oce(
+    duck_con: DuckCon,
+    spec: _OcePinSpec,
+    *,
+    main_cols: frozenset[str],
+) -> None:
+    sids_set, seasons_set, markets_set = spec
+    projected = [col for col in _PINNED_OCE_COLUMNS if col in main_cols]
+    select_list = ", ".join(projected) if projected else "*"
+    clauses = ["sid IN (SELECT unnest(?))"]
+    params: list[object] = [sorted(sids_set)]
+    if seasons_set is not None and "season" in main_cols:
+        clauses.append("season IN (SELECT unnest(?))")
+        params.append(sorted(seasons_set))
+    if markets_set is not None and "market" in main_cols:
+        clauses.append("market IN (SELECT unnest(?))")
+        params.append(sorted(markets_set))
+    where_sql = " AND ".join(clauses)
+    duck_con.execute("DROP TABLE IF EXISTS temp.main._oce_pin_staging")
+    duck_con.execute(
+        f"CREATE TEMP TABLE _oce_pin_staging AS "  # noqa: S608 constant column/clause names only
+        f"SELECT {select_list} FROM main.odds_change_event WHERE {where_sql}",
+        params,
+    )
+    duck_con.execute("DROP TABLE IF EXISTS temp.main.odds_change_event")
+    duck_con.execute(
+        "ALTER TABLE temp.main._oce_pin_staging RENAME TO odds_change_event"
+    )
+
+
+@contextmanager
+def pinned_odds_change_events(
+    duck_con: DuckCon | None,
+    sids: Sequence[str],
+    *,
+    seasons: Sequence[str] | None = None,
+    markets: Sequence[str] | None = None,
+) -> Generator[None]:
+    """
+    Pin ``odds_change_event`` rows for ``sids`` into ``temp`` for single-scan reuse.
+
+    Subset nested calls become zero-cost no-ops; non-subset nested calls re-pin for
+    their requested scope and restore the outer pin (or drop ``temp``) on exit.
+    """
+    req_sids = frozenset(str(s) for s in sids if s)
+    if duck_con is None or not req_sids:
+        yield
+        return
+    req_seasons = frozenset(str(s) for s in seasons if s) if seasons else None
+    req_markets = frozenset(str(m) for m in markets if m) if markets else None
+    req_spec: _OcePinSpec = (req_sids, req_seasons, req_markets)
+    con_key = id(duck_con)
+    prev_spec = _ACTIVE_OCE_PINS.get(con_key)
+    if (
+        prev_spec is not None
+        and _has_temp_oce(duck_con)
+        and _pin_covers(prev_spec, req_spec)
+    ):
+        yield
+        return
+
+    changed_here = False
+    main_cols: frozenset[str] = frozenset()
+    try:
+        if _has_temp_oce(duck_con):
+            duck_con.execute("DROP TABLE IF EXISTS temp.main.odds_change_event")
+        found_cols = _main_oce_columns(duck_con)
+        if found_cols is not None:
+            main_cols = found_cols
+            _materialize_temp_oce(duck_con, req_spec, main_cols=main_cols)
+            _ACTIVE_OCE_PINS[con_key] = req_spec
+            changed_here = True
+    except duckdb.Error as exc:
+        logger.warning("pin odds_change_event skipped: {}", exc)
+        _ACTIVE_OCE_PINS.pop(con_key, None)
+    try:
+        yield
+    finally:
+        if changed_here:
+            with contextlib.suppress(duckdb.Error):
+                if prev_spec is not None:
+                    duck_con.execute("DROP TABLE IF EXISTS temp.main.odds_change_event")
+                    _materialize_temp_oce(duck_con, prev_spec, main_cols=main_cols)
+                    _ACTIVE_OCE_PINS[con_key] = prev_spec
+                else:
+                    duck_con.execute("DROP TABLE IF EXISTS temp.main.odds_change_event")
+                    _ACTIVE_OCE_PINS.pop(con_key, None)
 
 
 def jc_last_move_map_asof(
@@ -1083,6 +1229,13 @@ def market_rows_with_competition(
     ).fetchall()
 
 
+class _UnsetSaleAnchor:
+    pass
+
+
+_UNSET_SALE_ANCHOR = _UnsetSaleAnchor()
+
+
 def adjudicate_had_quote(  # noqa: PLR0913 判定接缝集随 as-of/源切换/批量预取累加；票 07 起 reader 为主入口（rows= 批量用户留此）
     conn: sqlite3.Connection,
     fixture_id: int,
@@ -1093,6 +1246,7 @@ def adjudicate_had_quote(  # noqa: PLR0913 判定接缝集随 as-of/源切换/�
     duck_con: DuckCon | None = None,
     sid: str | None = None,
     rows: list[SnapshotRow] | None = None,
+    sale_anchor: str | None | _UnsetSaleAnchor = _UNSET_SALE_ANCHOR,
 ) -> HadQuoteVerdict:
     """
     判定某时点 had 报价是否可作正式候选依据。
@@ -1127,9 +1281,12 @@ def adjudicate_had_quote(  # noqa: PLR0913 判定接缝集随 as-of/源切换/�
             # 票 09：未开售≠停售≠未知——不可购同样短路，但归因独立。
             # 窗相位自算（sale-window 票 01）：窗外=相位事实（全场未开售），
             # 窗内仍未开售才是场次级归因。
-            phase = fx_store.sale_window_phase(
-                as_of, anchor=fx_store.sale_window_anchor_for(conn, as_of)
+            resolved_anchor = (
+                fx_store.sale_window_anchor_for(conn, as_of)
+                if isinstance(sale_anchor, _UnsetSaleAnchor)
+                else sale_anchor
             )
+            phase = fx_store.sale_window_phase(as_of, anchor=resolved_anchor)
             verdict.reject(fx_store.not_on_sale_reject_reason(phase))
             return verdict
         if sale["sale_state"] == "unknown":

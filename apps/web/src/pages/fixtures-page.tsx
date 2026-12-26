@@ -127,6 +127,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const fixturesQuery = useQuery({
 		queryKey: todayFixturesKey(windowSpec.days, windowSpec.startDate),
 		queryFn: () => fetchTodayFixtures(windowSpec.startDate, windowSpec.days),
+		staleTime: 20_000,
 	});
 	// 票 wb-06：选注篮建议仓位需要 bankroll（读取失败时建议块诚实降级）
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });

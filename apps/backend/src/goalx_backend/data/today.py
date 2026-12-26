@@ -217,11 +217,93 @@ def business_dates_from(start: str, days: int) -> list[str]:
     return [(begin + timedelta(days=offset)).isoformat() for offset in range(days)]
 
 
+def window_srct_sids_and_seasons(
+    conn: sqlite3.Connection,
+    business_date: str,
+    *,
+    days: int = 1,
+    as_of_iso: str | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return confirmed ``(sids, seasons)`` in ``[business_date, +days)``."""
+    fixtures = fx_store.fixtures_for_business_dates(
+        conn, business_dates_from(business_date, days)
+    )
+    if not fixtures:
+        return [], quote_evidence.candidate_seasons_for_kickoffs(
+            (), as_of_iso=as_of_iso
+        )
+    fixture_ids = sorted({int(f["id"]) for f in fixtures})
+    sids_set = set(mapping.srct_sids_for_fixtures(conn, fixture_ids).values())
+    if as_of_iso is not None:
+        resolver = mapping.confirmed_sid_resolver(conn, as_of=as_of_iso)
+        for fid in fixture_ids:
+            resolved = resolver(fid)
+            if resolved:
+                sids_set.add(resolved)
+    seasons = quote_evidence.candidate_seasons_for_kickoffs(
+        [str(f["kickoff_utc"]) for f in fixtures], as_of_iso=as_of_iso
+    )
+    return sorted(sids_set), seasons
+
+
+def _prefetch_window_eu_rows(
+    conn: sqlite3.Connection,
+    fixtures: list[sqlite3.Row],
+    moment: str,
+    duck_con: quote_evidence.DuckCon | None,
+) -> tuple[
+    dict[int, str | None],
+    dict[str, list[quote_evidence.SnapshotRow]],
+    dict[int, str],
+    dict[int, list[quote_evidence.SnapshotRow]],
+]:
+    fixture_ids = [int(f["id"]) for f in fixtures]
+    resolver = mapping.confirmed_sid_resolver(conn, as_of=moment)
+    sid_by_fixture = {fid: resolver(fid) for fid in fixture_ids}
+    unique_sids = sorted({s for s in sid_by_fixture.values() if s})
+    seasons = quote_evidence.candidate_seasons_for_kickoffs(
+        [str(f["kickoff_utc"]) for f in fixtures], as_of_iso=moment
+    )
+    last_moves = quote_evidence.jc_last_move_map_asof(conn, fixture_ids, moment)
+    freeze_items: list[tuple[int, str, str]] = [
+        (fid, sid, last_moves[fid])
+        for fid in fixture_ids
+        if (sid := sid_by_fixture[fid]) is not None and fid in last_moves
+    ]
+    with quote_evidence.pinned_odds_change_events(
+        duck_con, unique_sids, seasons=seasons
+    ):
+        prefetched = (
+            quote_evidence.srct_snapshot_rows_bulk(
+                duck_con, unique_sids, moment, seasons=seasons
+            )
+            if duck_con is not None
+            else {}
+        )
+        frozen_results = (
+            quote_evidence.srct_snapshot_rows_at_cutoffs(
+                duck_con,
+                [(sid, lm) for _fid, sid, lm in freeze_items],
+                max_age_seconds=quote_evidence.SHARP_FREEZE_MAX_AGE_SECONDS,
+                seasons=seasons,
+            )
+            if duck_con is not None and freeze_items
+            else []
+        )
+    frozen_by_fid = {
+        fid: frozen_results[idx]
+        for idx, (fid, _sid, _lm) in enumerate(freeze_items)
+        if idx < len(frozen_results)
+    }
+    return sid_by_fixture, prefetched, last_moves, frozen_by_fid
+
+
 def build_today_view(
     conn: sqlite3.Connection,
     business_date: str,
     *,
     as_of: str | None = None,
+    now_iso: str | None = None,
     days: int = 1,
     duck_con: quote_evidence.DuckCon | None = None,
 ) -> list[TodayFixtureView]:
@@ -234,52 +316,16 @@ def build_today_view(
     解析注入（欧赔共识/had 判定/陈盘锚三面同源同连接）；缺席 → EU 段空值，
     JC 段不受影响。
     """
-    moment = as_of or utc_now_iso()
+    moment = as_of or now_iso or utc_now_iso()
     fixtures = fx_store.fixtures_for_business_dates(
         conn, business_dates_from(business_date, days)
     )
-    # 批量预取（票 05）：窗口内全部已链 sid 的 as-of 逐书行一次取齐，
-    # 共识/had 判定/陈盘 current 端复用——28 场×N 查收敛 1 批查。
-    # 批 5 严格读口：eu_basis=srct 只对双侧直链或已佐证链标注
-    resolver = mapping.confirmed_sid_resolver(conn, as_of=moment)
-    sid_by_fixture = {int(f["id"]): resolver(int(f["id"])) for f in fixtures}
-    seasons = quote_evidence.candidate_seasons_for_kickoffs(
-        [str(f["kickoff_utc"]) for f in fixtures], as_of_iso=moment
+    fixture_ids = [int(f["id"]) for f in fixtures]
+    joined_ids = mapping.joined_fixture_ids(conn, fixture_ids) if fixture_ids else set()
+    sid_by_fixture, prefetched, last_moves, frozen_by_fid = _prefetch_window_eu_rows(
+        conn, fixtures, moment, duck_con
     )
-    prefetched = (
-        quote_evidence.srct_snapshot_rows_bulk(
-            duck_con,
-            sorted({s for s in sid_by_fixture.values() if s}),
-            moment,
-            seasons=seasons,
-        )
-        if duck_con is not None
-        else {}
-    )
-    last_moves = quote_evidence.jc_last_move_map_asof(
-        conn, [int(f["id"]) for f in fixtures], moment
-    )
-    freeze_items: list[tuple[int, str, str]] = [
-        (int(f["id"]), sid, last_moves[int(f["id"])])
-        for f in fixtures
-        if (sid := sid_by_fixture[int(f["id"])]) is not None
-        and int(f["id"]) in last_moves
-    ]
-    frozen_results = (
-        quote_evidence.srct_snapshot_rows_at_cutoffs(
-            duck_con,
-            [(sid, lm) for _fid, sid, lm in freeze_items],
-            max_age_seconds=quote_evidence.SHARP_FREEZE_MAX_AGE_SECONDS,
-            seasons=seasons,
-        )
-        if duck_con is not None and freeze_items
-        else []
-    )
-    frozen_by_fid = {
-        fid: frozen_results[idx]
-        for idx, (fid, _sid, _lm) in enumerate(freeze_items)
-        if idx < len(frozen_results)
-    }
+    sale_anchor = fx_store.sale_window_anchor_for(conn, moment)
     rows: list[TodayFixtureView] = []
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
@@ -322,7 +368,7 @@ def build_today_view(
             away_team=str(fixture["away_team"]),
             kickoff_utc=str(fixture["kickoff_utc"]),
             is_single=bool(fixture["is_single"]),
-            joined=mapping.has_srct_link(conn, fixture_id),
+            joined=fixture_id in joined_ids,
             jc_odds=jc_odds,
             jc_updated_at=max((at for _, at in jc.values()), default=None),
             home_goals=res.home_goals,
@@ -351,7 +397,13 @@ def build_today_view(
                 sharp_ref=signal.sharp_ref,
             )
         verdict = quote_evidence.adjudicate_had_quote(
-            conn, fixture_id, moment, duck_con=duck_con, sid=sid, rows=eu_rows
+            conn,
+            fixture_id,
+            moment,
+            duck_con=duck_con,
+            sid=sid,
+            rows=eu_rows,
+            sale_anchor=sale_anchor,
         )
         view.had_quote = HadQuoteStatus(
             as_of=moment,

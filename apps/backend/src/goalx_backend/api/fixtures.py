@@ -78,17 +78,26 @@ def get_today_fixtures(
 
     duckdb+sqlite 同步查询走线程池，不阻塞事件循环（票 07①）。
     """
-    with corpus_duckdb.reader() as duck_con:
+    start = fx_store.business_date_or_today(date)
+    moment = datetime.now(tz=UTC)
+    moment_iso = moment.isoformat(timespec="seconds")
+    sids, seasons = today.window_srct_sids_and_seasons(
+        db, start, days=days, as_of_iso=moment_iso
+    )
+    with (
+        corpus_duckdb.reader() as duck_con,
+        quote_evidence.pinned_odds_change_events(duck_con, sids, seasons=seasons),
+    ):
         rows = build_today_view(
             db,
-            fx_store.business_date_or_today(date),
+            start,
+            now_iso=moment_iso,
             days=days,
             duck_con=duck_con,
         )
         # 错价桶只读标注（misprice 票 02 裁决①=c 双件，同一 now 判面归属）：
         # 已开球行=复盘面（gold 收盘判据），未开球行=临场态投影（as-of now
         # 判据逐步变齐，锚未到该面不标）；gold/查询缺席均降级零动作
-        moment = datetime.now(tz=UTC)
         bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
         bucket_face.attach_live_faces(db, duck_con, rows, now=moment)
         live_pricing.enrich_today_fixtures_with_kernel(db, duck_con, rows, as_of=moment)

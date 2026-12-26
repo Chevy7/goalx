@@ -7,8 +7,8 @@ import type { QueryClient } from "@tanstack/react-query";
  * 清单，不发明新失效语义。新增查询必须先在此登记键再消费——散键会让跨页
  * 共享缓存与失效清单悄悄漂移（/fixtures/today 曾被 ["today"] 与
  * ["fixtures-window", 3] 两把键各缓存同一端点，就是这个漂移的实证）。
- * staleTime 不在此设值：全站默认 0（每次挂载重拍）是用户 2026-09-28 裁定，
- * 单用户工作台重拍代价可忽略、赔率新鲜优先。
+ * staleTime 不在此全局设值：默认 0（每次挂载重拍）；高频切 Tab 的工作台盘面读口可按页设短窗
+ * （如 20s）防同窗连击，且由下方价变/开奖失效清单主动击穿。
  */
 
 // ---- 无参键（单例读模型）----
@@ -125,7 +125,7 @@ export function invalidateBets(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: betsKey });
 }
 
-/** 开奖侧一动全刷：bets 页 refresh() 既有六键清单（票 07 原样迁移）。 */
+/** 开奖侧一动全刷：bets 页 refresh() 既有清单 + 场次盘面比分（击穿短窗 staleTime）。 */
 export function invalidateSettlementViews(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: betsKey });
 	void queryClient.invalidateQueries({ queryKey: drawResultsKey });
@@ -133,6 +133,7 @@ export function invalidateSettlementViews(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: bankrollKey });
 	void queryClient.invalidateQueries({ queryKey: validationProgressKey });
 	void queryClient.invalidateQueries({ queryKey: slipsKey });
+	void queryClient.invalidateQueries({ queryKey: todayFixturesPrefixKey });
 }
 
 /** 池同步成功后三键全刷（market-pool syncMutation 既有清单）。 */

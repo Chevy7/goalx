@@ -46,14 +46,16 @@ def _unlocked_asof_batch(
     ``_scan_visible_envelopes`` 期间不持有任何 DuckDB reader 锁，杜绝挡住
     08:10 remat 写方；预计算结果通过只读闭包返回，绝不在锁窗内重入扫盘。
     """
-    resolver = srct_asof.unlocked_batch_asof_resolver(
-        CorpusStore(get_settings().corpus_root), corpus_duckdb.reader
-    )
-    requests = fwd.collect_replay_requests(db, tracks)
-    cache: dict[tuple[str, str], list[srct_asof.qe.SnapshotRow] | None] = {}
-    if requests:
-        for pair, rows in zip(requests, resolver(requests), strict=True):
-            cache[pair] = rows
+    store = CorpusStore(get_settings().corpus_root)
+    try:
+        resolver = srct_asof.unlocked_batch_asof_resolver(store, corpus_duckdb.reader)
+        requests = fwd.collect_replay_requests(db, tracks)
+        cache: dict[tuple[str, str], list[srct_asof.qe.SnapshotRow] | None] = {}
+        if requests:
+            for pair, rows in zip(requests, resolver(requests), strict=True):
+                cache[pair] = rows
+    finally:
+        store.close()
 
     def _memo(
         reqs: list[tuple[str, str]],
