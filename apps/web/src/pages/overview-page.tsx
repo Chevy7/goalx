@@ -48,7 +48,7 @@ import { useNow } from "../lib/use-now";
  * 本页不做任何写操作；每张卡附判读方向，不裸放数字；红涨绿跌配正负号（票 02）。
  * 数据源 = 现有端点前端拼装（票 10 定稿，零 contract 变更），react-query 缓存键
  * 走 lib/query-keys 注册表与今日/投注/资金/验证各页同键——同端点单份缓存条目
- * （票 07；staleTime 全站默认 0，每次挂载重拍，赔率新鲜优先）。
+ * （票 07；盘面/归因/验证进度设 20s 短窗防工作台切 Tab 重复扫盘，写侧失效即时击穿）。
  *
  * 判定边界口径（与票 05 规则一一对应）：
  * - 规则①②的开赛时点只能对今日列表内的场次推导；历史挂注场次无 kickoff 数据，不下判不误报。
@@ -194,6 +194,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const boardQuery = useQuery({
 		queryKey: todayFixturesKey(4, yesterday),
 		queryFn: () => fetchTodayFixtures(yesterday, 4),
+		staleTime: 20_000,
 	});
 	// 票 10：待办规则走 only_open 面（待办/结算判定集合，服务端不有界）；
 	// 经济面（真金 ROI/未结数、今日纸面盈亏）走 /bets/summary 全量聚合
@@ -201,11 +202,16 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const summaryQuery = useQuery({ queryKey: betsSummaryKey, queryFn: fetchBetsSummary });
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: () => fetchBankroll() });
 	const drawQuery = useQuery({ queryKey: drawResultsKey, queryFn: () => fetchDrawResults() });
-	const progressQuery = useQuery({ queryKey: validationProgressKey, queryFn: () => fetchValidationProgress() });
+	const progressQuery = useQuery({
+		queryKey: validationProgressKey,
+		queryFn: () => fetchValidationProgress(),
+		staleTime: 20_000,
+	});
 	// 票 07：无候选六桶归因（独立查询——缺席不拖垮核心三路，失败诚实降级）
 	const attributionQuery = useQuery({
 		queryKey: attributionKey(1),
 		queryFn: () => fetchNoCandidateAttribution(undefined, 1),
+		staleTime: 20_000,
 	});
 	const [openBucket, setOpenBucket] = useState<string | null>(null);
 	const [selectedRadarDay, setSelectedRadarDay] = useState<string | null>(null);
@@ -246,6 +252,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 		void bankrollQuery.refetch();
 		void drawQuery.refetch();
 		void progressQuery.refetch();
+		void attributionQuery.refetch();
 	}
 
 	// ---- 待办四规则（票 05 预裁决，按紧迫排序） ----

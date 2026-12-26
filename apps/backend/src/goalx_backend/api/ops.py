@@ -346,7 +346,10 @@ def get_ops_sentinel(
     """Return full read-only /ops sentinel snapshot with explicit degraded flags."""
     settings = _request_settings(request)
     store = CorpusStore(settings.corpus_root)
-    payload = ops_sentinel.ops_sentinel_snapshot(db, rdb, store, settings)
+    try:
+        payload = ops_sentinel.ops_sentinel_snapshot(db, rdb, store, settings)
+    finally:
+        store.close()
     return OpsSentinelView.model_validate(payload)
 
 

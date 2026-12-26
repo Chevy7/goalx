@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import errno
+import gzip
 import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TextIO
 
 import duckdb
 import pytest
 
+from goalx_backend import migrations, storage_schemas
 from goalx_backend.config import Settings
-from goalx_backend.data import corpus_duckdb, mapping, quote_evidence, today
+from goalx_backend.data import (
+    corpus_duckdb,
+    kernel_reads,
+    mapping,
+    quote_evidence,
+    today,
+)
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.corpus_store import CorpusStore
@@ -316,3 +326,306 @@ def test_build_today_view_avoids_empty_sid_fallback_and_enforces_pit_scores(
     finally:
         con.close()
         store.close()
+
+
+def test_spill_uses_gzip_evicts_handles_and_unlinks_chunks_immediately(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spill 写多成员 `.ndjson.gz`、逐块 unlink，且 `ENOSPC` 下句柄全关零泄漏。"""
+    assert srct_odds._spill_name(0) == "000000.ndjson.gz"
+    # 4 个 sid 分 2 块，上限=1 且按 0→1→0→1 交错 → 关后再开追加第 2 个 gzip member
+    sids = ["96101", "96103", "96102", "96104"]
+    kickoffs = {
+        "96101": datetime(2026, 12, 26, 8, 0, tzinfo=UTC),
+        "96102": datetime(2026, 12, 26, 8, 10, tzinfo=UTC),
+        "96103": datetime(2026, 12, 26, 9, 0, tzinfo=UTC),
+        "96104": datetime(2026, 12, 26, 9, 10, tzinfo=UTC),
+    }
+    meta = {
+        sid: {"sid": sid, "kickoff": kickoffs[sid], "league": "澳超"} for sid in sids
+    }
+    store = CorpusStore(tmp_path / "corpus")
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.ODDS_DATASET,
+        [_envelope(sid) for sid in sids],
+    )
+    monkeypatch.setattr(srct_odds, "_MAX_OPEN_SPILL_HANDLES", 1)
+
+    remaining_at_last_emit: list[int] = []
+    orig_emit = srct_odds._emit_sid
+
+    def _spy_emit(sid: str, *args: object, **kwargs: object) -> None:
+        if sid == "96104":
+            spill_base = store.root / "tmp" / "srct_odds_spill"
+            gz_files = list(spill_base.rglob("*.ndjson.gz"))
+            remaining_at_last_emit.append(len(gz_files))
+        orig_emit(sid, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(srct_odds, "_emit_sid", _spy_emit)
+    try:
+        rep_chunked = srct_odds.build_odds_change_events(store, chunk_sids=2, meta=meta)
+        assert remaining_at_last_emit == [0]
+        assert rep_chunked.events_1x2 == 8
+
+        # 注入 ENOSPC：首句柄 close 抛错时，finally 仍必须关掉其余全部句柄
+        monkeypatch.setattr(srct_odds, "_MAX_OPEN_SPILL_HANDLES", 4)
+        opened: list[TextIO] = []
+        orig_gzip_open = gzip.open
+
+        class _EnospcWrapper:
+            def __init__(self, inner: TextIO, fail_on_close: bool) -> None:
+                self._inner = inner
+                self._fail = fail_on_close
+                self.closed = False
+
+            def write(self, data: str) -> int:
+                return self._inner.write(data)
+
+            def close(self) -> None:
+                self._inner.close()
+                self.closed = True
+                if self._fail:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+
+        def _fake_gzip_open(*args: object, **kwargs: object) -> TextIO:
+            raw = orig_gzip_open(*args, **kwargs)  # type: ignore[arg-type]
+            if len(args) >= 2 and args[1] == "at":
+                wrapped = _EnospcWrapper(raw, fail_on_close=(len(opened) == 2))  # type: ignore[arg-type]
+                opened.append(wrapped)  # type: ignore[arg-type]
+                return wrapped  # type: ignore[return-value]
+            return raw  # type: ignore[return-value]
+
+        monkeypatch.setattr(gzip, "open", _fake_gzip_open)
+        spill_dir = tmp_path / "enospc_spill"
+        spill_dir.mkdir()
+        with pytest.raises(OSError, match="No space left"):
+            srct_odds._spill_selected(
+                store,
+                srct.ODDS_DATASET,
+                {"96101": 0, "96103": 1, "96102": 2},
+                {"96101": 0, "96103": 1, "96102": 2},
+                spill_dir,
+            )
+        assert len(opened) == 3
+        assert all(h.closed for h in opened)
+    finally:
+        store.close()
+
+
+def test_v80_post_iteration_adds_sale_statuses_index_and_batches_sale_anchor(
+    db: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """v80 与 v2 均含新索引，整窗单次锚查且排除未确认候选链。"""
+    assert any(
+        "idx_sale_statuses_state_observed" in ddl
+        for ddl in storage_schemas._CATALOG_INDEX_DDL
+    )
+    db.execute("DROP INDEX IF EXISTS idx_sale_statuses_state_observed")
+    db.commit()
+    assert migrations.v80_post_iteration_needs_upgrade(db) is True
+
+    migrations.ensure_v80_post_iteration_schema(db)
+    db.commit()
+    assert migrations.v80_post_iteration_needs_upgrade(db) is False
+
+    plan_rows = db.execute(
+        "EXPLAIN QUERY PLAN SELECT MIN(observed_at) FROM sale_statuses "
+        "WHERE sale_state = 'on_sale' AND observed_at >= ? AND observed_at < ?",
+        ("2026-12-26T00:00:00+00:00", "2026-12-27T00:00:00+00:00"),
+    ).fetchall()
+    plan_text = " ".join(str(tuple(r)) for r in plan_rows)
+    assert "idx_sale_statuses_state_observed" in plan_text
+
+    f1 = _seed_fixture(db, label="nosale1", kickoff="2026-12-26T18:00:00+00:00")
+    f2 = _seed_fixture(db, label="nosale2", kickoff="2026-12-26T19:00:00+00:00")
+    # f1=已确认链，f2=未确认候选链 → window_srct_sids 只返回已确认链
+    mapping.link_fixture_sid(
+        db, f1, _SID_A, method="manual", now="2026-12-25T00:00:00+00:00"
+    )
+    db.execute(
+        "INSERT INTO source_match_links (fixture_id, source, source_match_id,"
+        " method, status, mapped_at, confirmed_at) VALUES (?, 'srct', ?,"
+        " 'kickoff_exact', 'linked', '2026-12-25T00:00:00+00:00', NULL)",
+        (f2, _SID_B),
+    )
+    for fid in (f1, f2):
+        db.execute(
+            "INSERT INTO sale_statuses (fixture_id, market_code, sale_state,"
+            " single_eligible, observed_at, created_at) VALUES (?, 'had',"
+            " 'not_on_sale', 0, '2026-12-26T05:00:00+00:00',"
+            " '2026-12-26T05:00:00+00:00')",
+            (fid,),
+        )
+    db.commit()
+
+    sids, _ = today.window_srct_sids_and_seasons(
+        db, "2026-12-26", days=1, as_of_iso="2026-12-26T06:00:00+00:00"
+    )
+    assert sids == [_SID_A]
+
+    calls = 0
+    orig_anchor = fx_store.sale_window_anchor_for
+
+    def _counted_anchor(conn: sqlite3.Connection, as_of: str) -> str | None:
+        nonlocal calls
+        calls += 1
+        return orig_anchor(conn, as_of)
+
+    monkeypatch.setattr(fx_store, "sale_window_anchor_for", _counted_anchor)
+    views = today.build_today_view(db, "2026-12-26", as_of="2026-12-26T06:00:00+00:00")
+    assert len(views) == 2
+    assert calls == 1
+
+
+def test_pinned_odds_change_events_restores_view_across_sequential_windows(
+    tmp_path: Path,
+) -> None:
+    """`connect_lockfree` 钉表零跨目录内省，非子集嵌套自动重钉并恢复外层。"""
+    corpus_root = tmp_path / "corpus"
+    store = CorpusStore(corpus_root)
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.ODDS_DATASET,
+        [_envelope(_SID_A), _envelope(_SID_B)],
+    )
+    srct_odds.build_odds_change_events(
+        store,
+        meta={
+            _SID_A: {"sid": _SID_A, "kickoff": _KICKOFF, "league": "澳超"},
+            _SID_B: {"sid": _SID_B, "kickoff": _KICKOFF, "league": "澳超"},
+        },
+    )
+    store.close()
+
+    db_path = tmp_path / "workstation.sqlite"
+    mig_conn = connect(db_path)
+    migrate(mig_conn)
+    mig_conn.close()
+
+    con = corpus_duckdb.connect_lockfree(
+        Settings(db_path=db_path, corpus_root=corpus_root)
+    )
+    try:
+        with quote_evidence.pinned_odds_change_events(
+            con, [_SID_A], seasons=["2026-27"]
+        ):
+            pinned_sids = {
+                str(r[0])
+                for r in con.execute(
+                    "SELECT DISTINCT sid FROM odds_change_event"
+                ).fetchall()
+            }
+            assert pinned_sids == {_SID_A}
+            # 子集嵌套：零开销 no-op 保持外层临时表
+            with quote_evidence.pinned_odds_change_events(
+                con, [_SID_A], seasons=["2026-27"]
+            ):
+                still_a = {
+                    str(r[0])
+                    for r in con.execute(
+                        "SELECT DISTINCT sid FROM odds_change_event"
+                    ).fetchall()
+                }
+                assert still_a == {_SID_A}
+            # 非子集嵌套：自动重钉暴露 _SID_B，退出内层后精确恢复外层 {_SID_A}
+            with quote_evidence.pinned_odds_change_events(
+                con, [_SID_B], seasons=["2026-27"]
+            ):
+                inner_b = {
+                    str(r[0])
+                    for r in con.execute(
+                        "SELECT DISTINCT sid FROM odds_change_event"
+                    ).fetchall()
+                }
+                assert inner_b == {_SID_B}
+            after_inner = {
+                str(r[0])
+                for r in con.execute(
+                    "SELECT DISTINCT sid FROM odds_change_event"
+                ).fetchall()
+            }
+            assert after_inner == {_SID_A}
+
+        restored_sids = {
+            str(r[0])
+            for r in con.execute(
+                "SELECT DISTINCT sid FROM odds_change_event"
+            ).fetchall()
+        }
+        assert restored_sids == {_SID_A, _SID_B}
+    finally:
+        con.close()
+
+
+def test_kernel_reads_qualify_skips_invalid_latest_tick_and_filters_sharp_books() -> (
+    None
+):
+    """`QUALIFY` 下推前先过滤非法赔率/超界返还率，确保回退至前一条合法报价。"""
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TABLE odds_change_event (
+                sid VARCHAR,
+                bookmaker_id VARCHAR,
+                market VARCHAR,
+                kickoff TIMESTAMPTZ,
+                published_at TIMESTAMPTZ,
+                observed_at TIMESTAMPTZ,
+                source_order INTEGER,
+                odds_home DOUBLE,
+                odds_draw DOUBLE,
+                odds_away DOUBLE,
+                line DOUBLE,
+                home_water DOUBLE,
+                away_water DOUBLE,
+                season VARCHAR
+            )
+            """
+        )
+        con.execute(
+            """
+            INSERT INTO odds_change_event VALUES
+            -- 1x2: 旧合法 tick (2.10/3.30/3.40) + 新非法 tick (1.00/3.30/3.40)
+            ('97001', 'srct:1x2:177', '1x2', '2026-12-27T14:00:00Z',
+             '2026-12-27T04:00:00Z', '2026-12-27T04:00:00Z', 1,
+             2.10, 3.30, 3.40, NULL, NULL, NULL, '2026-27'),
+            ('97001', 'srct:1x2:177', '1x2', '2026-12-27T14:00:00Z',
+             '2026-12-27T05:00:00Z', '2026-12-27T05:00:00Z', 2,
+             1.00, 3.30, 3.40, NULL, NULL, NULL, '2026-27'),
+            -- 软书商 tick：不进 sharp trajectory
+            ('97001', 'srct:1x2:999', '1x2', '2026-12-27T14:00:00Z',
+             '2026-12-27T04:30:00Z', '2026-12-27T04:30:00Z', 1,
+             2.05, 3.35, 3.45, NULL, NULL, NULL, '2026-27'),
+            -- ah: 旧合法水位 (0.92/0.94) + 新超界水位 (0.02/0.02, overround=1.96)
+            ('97001', 'srct:ah:47', 'ah', '2026-12-27T14:00:00Z',
+             '2026-12-27T04:10:00Z', '2026-12-27T04:10:00Z', 1,
+             NULL, NULL, NULL, 0.5, 0.92, 0.94, '2026-27'),
+            ('97001', 'srct:ah:47', 'ah', '2026-12-27T14:00:00Z',
+             '2026-12-27T05:00:00Z', '2026-12-27T05:00:00Z', 2,
+             NULL, NULL, NULL, 0.5, 0.02, 0.02, '2026-27')
+            """
+        )
+        cutoff = datetime(2026, 12, 27, 6, 0, tzinfo=UTC)
+        inputs = kernel_reads.fetch_kernel_market_inputs_bulk(
+            con, ["97001"], as_of_utc=cutoff, seasons=["2026-27"]
+        )["97001"]
+        by_book_1x2 = {q.bookmaker_id: q for q in inputs.quotes_1x2}
+        assert by_book_1x2["srct:1x2:177"].home_odds == pytest.approx(2.10)
+        assert len(inputs.quotes_ah) == 1
+        assert inputs.quotes_ah[0].line == pytest.approx(-0.5)
+        assert inputs.quotes_ah[0].side_a_odds == pytest.approx(1.92)
+
+        trajs = kernel_reads.fetch_sharp_trajectories_bulk(
+            con, ["97001"], as_of_utc=cutoff, seasons=["2026-27"]
+        )["97001"]
+        assert [t.kind for t in trajs] == [
+            "pinnacle_1x2",
+            "pinnacle_ah",
+            "pinnacle_ah",
+        ]
+    finally:
+        con.close()

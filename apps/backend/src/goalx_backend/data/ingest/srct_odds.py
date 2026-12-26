@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 import re
 import shutil
@@ -1323,8 +1324,11 @@ def _emit_sid(
             )
 
 
+_MAX_OPEN_SPILL_HANDLES = 64
+
+
 def _spill_name(chunk_idx: int) -> str:
-    return f"{chunk_idx:06d}.ndjson"
+    return f"{chunk_idx:06d}.ndjson.gz"
 
 
 def _spill_selected(
@@ -1335,10 +1339,11 @@ def _spill_selected(
     spill_root: Path,
 ) -> None:
     """
-    载荷遍（票 19 spill 步）：单次流过 bronze，选中行按块写暂存 NDJSON。
+    载荷遍（票 19 spill 步）：单次流过 bronze，选中行按块写压缩暂存 NDJSON.gz。
 
     与 iter_selected_rows 不同：原文透传零 json.loads——spill 保字节，
-    未选中行连解析都不付。
+    未选中行连解析都不付；compresslevel=1 将十年全量暂存峰值从 ~27 GB 压至
+    <2.5 GB，且同时打开句柄数封顶防 FD 耗尽。
     """
     want = {lineno: sid for sid, lineno in ledger.items()}
     handles: dict[int, TextIO] = {}
@@ -1350,23 +1355,38 @@ def _spill_selected(
             if sid is None:
                 continue  # 旧版本/已被后行胜出的轨迹：不物化
             idx = chunk_of[sid]
-            fh = handles.get(idx)
+            fh = handles.pop(idx, None)
             if fh is None:
-                # 追加模式：odds/hdp 两遍共用块文件（本轮独立目录，首写即建）
-                fh = (spill_root / _spill_name(idx)).open("a", encoding="utf-8")
-                handles[idx] = fh
+                if len(handles) >= _MAX_OPEN_SPILL_HANDLES:
+                    oldest_idx = next(iter(handles))
+                    handles.pop(oldest_idx).close()
+                # 追加模式：多数据集共用块文件（gzip 多成员流顺序拼接可读）
+                fh = gzip.open(  # noqa: SIM115 bounded handle pool closed on eviction/finally
+                    spill_root / _spill_name(idx),
+                    "at",
+                    encoding="utf-8",
+                    compresslevel=1,
+                )
+            handles[idx] = fh
             fh.write(line + "\n")
+        while handles:
+            _, fh = handles.popitem()
+            fh.close()
     finally:
         for fh in handles.values():
-            fh.close()
+            with contextlib.suppress(OSError):
+                fh.close()
+        handles.clear()
 
 
 def _load_chunk_bronzes(
     path: Path,
 ) -> dict[str, dict[str, dict[str, object]]]:
     """Spill 块文件 → 数据集 → (sid → bronze 行) 两级映射。"""
+    if not path.exists():
+        return {}
     maps: dict[str, dict[str, dict[str, object]]] = {}
-    with path.open(encoding="utf-8") as fh:
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
         for line in fh:
             row = json.loads(line)
             maps.setdefault(str(row.get("dataset")), {})[str(row["sid"])] = row
@@ -1480,7 +1500,11 @@ def build_odds_change_events(
         for dataset, ledger in ledgers.items():
             _spill_selected(store, dataset, ledger, chunk_of, spill_root)
         for idx, part in enumerate(chunks):
-            bronzes = _load_chunk_bronzes(spill_root / _spill_name(idx))
+            chunk_path = spill_root / _spill_name(idx)
+            bronzes = _load_chunk_bronzes(chunk_path)
+            chunk_path.unlink(
+                missing_ok=True
+            )  # 逐块即时释放暂存空间，杜绝与 Parquet 暂存峰值叠加
             for sid in part:  # 块内序=全局序切片：输出与不分块字节级一致
                 _emit_sid(
                     sid,

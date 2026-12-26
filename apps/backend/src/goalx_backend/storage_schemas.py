@@ -609,6 +609,7 @@ _CATALOG_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_price_ledger_fixture ON price_deviation_ledger (fixture_id, market_code)",
     "CREATE INDEX IF NOT EXISTS idx_quote_confirmations_fixture_obs\n        ON quote_confirmations (fixture_id, observation_id)",
     "CREATE INDEX IF NOT EXISTS idx_sale_statuses_lookup ON sale_statuses(fixture_id, market_code, observed_at)",
+    "CREATE INDEX IF NOT EXISTS idx_sale_statuses_state_observed ON sale_statuses(sale_state, observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_snapshots_lookup\n        ON odds_snapshots(fixture_id, market_code, source, captured_at)",
     "CREATE INDEX IF NOT EXISTS idx_snapshots_observation\n            ON odds_snapshots(observation_id)",
     "CREATE INDEX IF NOT EXISTS idx_srcb_change_rows_lookup\n            ON srcb_change_rows(mid, pid, minutes_before)",
