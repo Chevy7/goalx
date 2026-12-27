@@ -64,7 +64,8 @@ test("今日页按 sid 链接分叉：corpus 三书/改期单书/缺源空面/le
 
 test("场次页与研究页：corpus 行渲染逐书三行与共识", async ({ page }) => {
 	await page.goto("/desk?view=tape&venue=sporttery&window=72h");
-	await expect(page.getByTestId("fixtures-row")).toHaveCount(3);
+	// MD-01 rolling 4-day window displays all 4 corpus scenarios (incl. tomorrow's rescheduled fixture)
+	await expect(page.getByTestId("fixtures-row")).toHaveCount(4);
 
 	const mainline = byScenario("mainline");
 	await page.getByTestId(`fixtures-link-${mainline.fixture_id}`).click();

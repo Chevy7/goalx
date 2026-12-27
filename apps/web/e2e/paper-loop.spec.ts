@@ -304,7 +304,8 @@ test("进球玩法页（票 wb-05）：模型 EV 组合 → ttg 独立单关落�
 
 	await combo.getByTestId("goals-combo-apply").click();
 	await page.getByTestId("dock-tab-slip").click();
-	await expect(page.getByTestId("unified-slip-legs")).toContainText("总进球 2");
+	await expect(page.getByTestId("unified-slip-legs")).toContainText("TTG");
+	await expect(page.getByTestId("unified-slip-legs")).toContainText("利物浦 vs 曼城 · 2");
 	await expect(page.getByTestId("unified-slip-stake")).toHaveValue("2");
 	await page.getByTestId("unified-slip-submit").click();
 	await expect(page.getByTestId("unified-slip-notice")).toContainText("已建建议");
