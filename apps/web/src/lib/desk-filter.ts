@@ -82,9 +82,20 @@ export function serializeLeaguesParam(leagues: readonly string[]): string | unde
 	return unique.length > 0 ? unique.join(",") : undefined;
 }
 
+export function hasEligibleAnchorForEdge(row: TodayFixture): boolean {
+	if (row.competition_liquidity_tier !== "non_core") return true;
+	return (
+		row.anchor_tier !== null &&
+		row.anchor_tier !== undefined &&
+		row.anchor_tier !== "soft_only" &&
+		row.anchor_tier !== "none"
+	);
+}
+
 export function isPositiveEdgeCandidate(row: TodayFixture): boolean {
 	const iv = row.ev_interval;
 	if (iv?.eligible && !iv.adverse_selection_trap && iv.ev_lower > 0) return true;
+	if (!hasEligibleAnchorForEdge(row)) return false;
 	const pmEdge = row.polymarket_listing?.comparable_to_90m_had ? row.polymarket_listing.net_edge_500 : null;
 	return pmEdge !== null && pmEdge !== undefined && pmEdge > 0;
 }

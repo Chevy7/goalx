@@ -21,6 +21,10 @@ describe("PitTimeMachineBar", () => {
 		fireEvent.click(screen.getByTestId("pit-preset-T-24h"));
 		expect(onChange).toHaveBeenCalledWith("2026-12-26T18:00:00.000Z");
 
+		// SaleStop 22:00 preset resolves to 22:00 CST (14:00:00.000Z) on the Beijing date when saleStopUtc is omitted
+		fireEvent.click(screen.getByTestId("pit-preset-SaleStop 22:00"));
+		expect(onChange).toHaveBeenCalledWith("2026-12-28T14:00:00.000Z");
+
 		rerender(
 			<PitTimeMachineBar asOf="2026-12-27T12:00:00.000Z" onChange={onChange} kickoffUtc="2026-12-27T18:00:00Z" />,
 		);

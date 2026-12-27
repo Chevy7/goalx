@@ -29,6 +29,17 @@ function offsetIso(baseIso: string | undefined, deltaMinutes: number): string | 
 	return new Date(baseMs + deltaMinutes * 60_000).toISOString();
 }
 
+function defaultSaleStopIso(baseIso: string | undefined): string {
+	const baseMs = baseIso ? new Date(baseIso).getTime() : Date.now();
+	const safeMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+	const cst = new Date(safeMs + 8 * 3_600_000);
+	const y = cst.getUTCFullYear();
+	const m = cst.getUTCMonth();
+	const d = cst.getUTCDate();
+	// 22:00 Asia/Shanghai (CST, UTC+8) === 14:00 UTC of that Beijing date
+	return new Date(Date.UTC(y, m, d, 14, 0, 0, 0)).toISOString();
+}
+
 export function PitTimeMachineBar({ asOf, onChange, kickoffUtc, saleStopUtc }: PitTimeMachineBarProps) {
 	const [expanded, setExpanded] = useState(Boolean(asOf));
 	const [draft, setDraft] = useState<string>(asOf ? toShanghaiInputValue(asOf) : "");
@@ -36,7 +47,7 @@ export function PitTimeMachineBar({ asOf, onChange, kickoffUtc, saleStopUtc }: P
 	const presets: { label: string; iso: string | null }[] = [
 		{ label: "T-24h", iso: offsetIso(kickoffUtc, -24 * 60) },
 		{ label: "T-75m 首发窗", iso: offsetIso(kickoffUtc, -75) },
-		{ label: "SaleStop 22:00", iso: saleStopUtc ?? offsetIso(kickoffUtc, -120) },
+		{ label: "SaleStop 22:00", iso: saleStopUtc ?? defaultSaleStopIso(kickoffUtc) },
 		{ label: "开球前 1m", iso: offsetIso(kickoffUtc, -1) },
 	];
 

@@ -178,8 +178,7 @@ def test_ex4_polymarket_3way_synthesis_yes_no_savings_and_lag() -> None:
     assert home_q.no_vwap_500 == 0.47  # 1 - 0.5300 = 0.4700
     assert home_q.split_others_vwap_500 == 0.492  # 0.2460 + 0.2460 = 0.4920
     assert home_q.complement_savings_pp == 2.2
-    assert home_q.best_complement_route is not None
-    assert "2.20pp" in home_q.best_complement_route
+    assert home_q.best_complement_route == "buy_no"
 
     # 2000 USDC exceeds 800 USDC top-5 depth -> partial_depth=True
     band_2000 = next(b for b in syn.overround_ladder if b.notional_usdc == 2000.0)
@@ -429,3 +428,78 @@ def test_md03_notes_and_ex7_pit_sentinel(tmp_path: Path) -> None:
         assert after_r.json()["jc_odds"] == before_r.json()["jc_odds"]
         assert after_r.json()["home_goals"] is None
         assert after_r.json()["timeline"] == before_r.json()["timeline"]
+
+
+def test_review_regressions_pm_split_partial_and_companion_asof(
+    tmp_path: Path,
+) -> None:
+    """Review regressions: PM split route, partial null edge, fees, companion as_of."""
+    markets = [
+        {
+            "market_id": "m-h",
+            "contract_semantics": "90m_3way",
+            "outcome": "h",
+            "fee_bps": 100.0,
+            # Only 200 USDC ask depth -> partial at 500 USDC => net_edge_500 is None
+            "bids": (pm.OrderbookLevel(price=0.50, size_usdc=800.0),),
+            "asks": (pm.OrderbookLevel(price=0.52, size_usdc=200.0),),
+        },
+        {
+            "market_id": "m-d",
+            "contract_semantics": "90m_3way",
+            "outcome": "d",
+            "fee_bps": 100.0,
+            "bids": (pm.OrderbookLevel(price=0.22, size_usdc=800.0),),
+            "asks": (pm.OrderbookLevel(price=0.23, size_usdc=800.0),),
+        },
+        {
+            "market_id": "m-a",
+            "contract_semantics": "90m_3way",
+            "outcome": "a",
+            "fee_bps": 100.0,
+            "bids": (pm.OrderbookLevel(price=0.22, size_usdc=800.0),),
+            "asks": (pm.OrderbookLevel(price=0.23, size_usdc=800.0),),
+        },
+    ]
+    syn = pm.synthesize_90m_3way_group(
+        markets, fair_probs_90m={"h": 0.60, "d": 0.20, "a": 0.20}
+    )
+    home_q = next(q for q in syn.outcomes if q.outcome == "h")
+    # Partial ask fill at 500 USDC -> net_edge_500 must be suppressed (None)
+    assert home_q.yes_full_500 is False
+    assert home_q.net_edge_500 is None
+    # no_eff = 0.50 + 0.01 = 0.51; split_eff = 0.46 + 0.02 = 0.48 => split +3.00pp
+    assert home_q.best_complement_route == "split"
+    assert home_q.complement_savings_pp == 3.0
+
+    # Companion legs API accepts historical as_of without throwing and returns empty
+    db_path = tmp_path / "comp.sqlite"
+    conn = connect(db_path)
+    migrate(conn)
+    conn.close()
+    settings = Settings(
+        db_path=db_path,
+        research_db_path=tmp_path / "research.db",
+        corpus_root=tmp_path / "corpus",
+        enable_embedded_scheduler=False,
+    )
+    with TestClient(create_app(settings=settings)) as client:
+        resp = client.post(
+            "/api/v1/bets/companion-legs",
+            json={
+                "primary": {
+                    "fixture_id": 1,
+                    "market_code": "had",
+                    "selection_code": "h",
+                    "odds": 1.92,
+                    "p_conservative": 0.55,
+                },
+                "stake": 100,
+                "mode": "paper",
+                "as_of": "2026-11-01T12:00:00Z",
+                "top_k": 3,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json()["primary_tax_group"] == "2026-11-01"
+        assert resp.json()["candidates"] == []

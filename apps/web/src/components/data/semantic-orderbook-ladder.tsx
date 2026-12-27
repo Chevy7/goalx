@@ -75,7 +75,11 @@ export interface PolymarketSynthesisInput {
 const LAG_STATUS_LABELS: Record<string, string> = {
 	pm_leads: "PM 领先尖锐",
 	sharp_leads: "尖锐领先 PM",
+	followed: "尖锐领先 PM",
 	in_sync: "两场同步",
+	no_sharp_jump: "无显著跳变",
+	unfollowed: "尚未跟随",
+	semantic_isolated: "语义隔离",
 	insufficient_history: "历史不足",
 };
 
@@ -86,6 +90,9 @@ const OUTCOME_LABELS: Record<string, string> = {
 };
 
 export function formatLagBadge(lagSeconds: number | null | undefined, lagStatus: string | null | undefined): string {
+	if (lagStatus === "semantic_isolated") return "语义隔离";
+	if (lagStatus === "no_sharp_jump") return "无显著跳变";
+	if (lagStatus === "unfollowed") return "尚未跟随";
 	if (
 		lagStatus === "insufficient_history" ||
 		lagSeconds === null ||
@@ -97,7 +104,7 @@ export function formatLagBadge(lagSeconds: number | null | undefined, lagStatus:
 	const absSec = Math.abs(Math.round(lagSeconds));
 	const mag = absSec < 90 ? `${absSec}s` : `${Math.round(absSec / 60)}m`;
 	if (lagStatus === "pm_leads" || lagSeconds < -15) return `PM领先 ${mag}`;
-	if (lagStatus === "sharp_leads" || lagSeconds > 15) return `尖锐领先 ${mag}`;
+	if (lagStatus === "sharp_leads" || lagStatus === "followed" || lagSeconds > 15) return `尖锐领先 ${mag}`;
 	return `同步 (${mag})`;
 }
 

@@ -5,8 +5,11 @@ import {
 	basketStore,
 	createBasketStore,
 	newRequestId,
+	removeUnifiedLeg,
 	requestIdForLegs,
+	selectUnifiedLegs,
 	useBasket,
+	withFreshRequestIds,
 } from "./basket-store";
 
 /** 票 06 全站篮草稿单源：持久化往返/损坏恢复/幂等键组合。 */
@@ -342,4 +345,142 @@ test("createBasketStore 实例隔离（票 08 工厂）：互不渗透、独立�
 	expect(localStorage.getItem("goalx:test-b")).toBeNull();
 	a.reset();
 	b.reset();
+});
+
+test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/hhad/ttg/crs cleanly", () => {
+	basketActions.replaceUnifiedLegs([
+		{
+			fixture_id: 1,
+			match_code: "周六001",
+			business_date: "2026-12-27",
+			home_team: "甲",
+			away_team: "乙",
+			kickoff_utc: "2026-12-27T18:00:00Z",
+			market: "had",
+			selection: "h",
+			label: "主胜",
+			odds: 2.0,
+			single_eligible: true,
+			probability: 0.5,
+			sigma_p: null,
+			request_id: "u-had",
+		},
+		{
+			fixture_id: 2,
+			match_code: "周六002",
+			business_date: "2026-12-27",
+			home_team: "丙",
+			away_team: "丁",
+			kickoff_utc: "2026-12-27T19:00:00Z",
+			market: "had",
+			selection: "x",
+			label: "无效项回落",
+			odds: 2.5,
+			single_eligible: false,
+			probability: null,
+			sigma_p: null,
+			request_id: "u-had-fallback",
+		},
+		{
+			fixture_id: 3,
+			match_code: "周六003",
+			home_team: "戊",
+			away_team: "己",
+			kickoff_utc: "2026-12-27T20:00:00Z",
+			market: "hhad",
+			selection: "a",
+			goal_line: -1,
+			label: "让球负",
+			odds: 1.85,
+			single_eligible: true,
+			probability: 0.55,
+			sigma_p: 0.015,
+			request_id: "u-hhad",
+		},
+		{
+			fixture_id: 4,
+			match_code: "周六004",
+			business_date: "2026-12-27",
+			home_team: "庚",
+			away_team: "辛",
+			kickoff_utc: "2026-12-27T21:00:00Z",
+			market: "ttg",
+			selection: "s2",
+			label: "总进球2",
+			odds: 3.4,
+			single_eligible: true,
+			probability: 0.3,
+			sigma_p: null,
+			request_id: "u-ttg",
+		},
+		{
+			fixture_id: 5,
+			match_code: "周六005",
+			home_team: "壬",
+			away_team: "癸",
+			kickoff_utc: "2026-12-27T22:00:00Z",
+			market: "crs",
+			selection: "1:0",
+			label: "1:0",
+			odds: 6.5,
+			single_eligible: true,
+			probability: null,
+			sigma_p: null,
+			request_id: "u-crs",
+		},
+	]);
+
+	const snap = basketStore.getSnapshot();
+	expect(snap.hadLegs).toHaveLength(2);
+	expect(snap.hadLegs[1]?.selection).toBe("h");
+	expect(snap.hadLegs[1]?.probability).toBeNull();
+	expect(snap.hhadLegs).toHaveLength(1);
+	expect(snap.goalsLegs).toHaveLength(2);
+
+	expect(selectUnifiedLegs(snap)).toHaveLength(5);
+	const refreshed = withFreshRequestIds(snap.hadLegs);
+	expect(refreshed[0]?.request_id).not.toBe("u-had");
+
+	removeUnifiedLeg("u-had");
+	removeUnifiedLeg("u-hhad");
+	removeUnifiedLeg("u-ttg");
+	removeUnifiedLeg("missing-id");
+	expect(basketStore.getSnapshot().hadLegs).toHaveLength(1);
+	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(0);
+	expect(basketStore.getSnapshot().goalsLegs).toHaveLength(1);
+
+	basketActions.toggleHhadLeg({
+		fixture_id: 3,
+		match_code: "周六003",
+		home_team: "戊",
+		away_team: "己",
+		kickoff_utc: "2026-12-27T20:00:00Z",
+		market: "hhad",
+		selection: "a",
+		goal_line: -1,
+		label: "让球负",
+		odds: 1.85,
+		single_eligible: true,
+		probability: 0.55,
+		sigma_p: 0.015,
+		request_id: "u-hhad",
+	});
+	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(1);
+	basketActions.toggleHhadLeg({
+		fixture_id: 3,
+		match_code: "周六003",
+		home_team: "戊",
+		away_team: "己",
+		kickoff_utc: "2026-12-27T20:00:00Z",
+		market: "hhad",
+		selection: "a",
+		goal_line: -1,
+		label: "让球负",
+		odds: 1.85,
+		single_eligible: true,
+		probability: 0.55,
+		sigma_p: 0.015,
+		request_id: "u-hhad",
+	});
+	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(0);
 });

@@ -139,7 +139,8 @@ function computeUnitExistingPrize(params: {
 			const compatible = priorRefs.every((pLeg) => unitRefs.every((uLeg) => areTaxLegsCompatible(pLeg, uLeg)));
 			if (compatible) {
 				const priorOdds = prior.reduce((acc, l) => acc * l.odds, 1);
-				existing += Math.round(stakePerUnit * priorOdds * 100) / 100;
+				const basePrize = Math.round(2 * priorOdds * 100) / 100;
+				existing += Math.round(basePrize * Math.floor(stakePerUnit / 2) * 100) / 100;
 			}
 		}
 	}

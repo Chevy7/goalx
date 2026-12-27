@@ -89,7 +89,7 @@ VenueFilter = Literal["all", "sporttery", "single", "pool_listed", "polymarket",
 DeskWindowMode = Literal["6h", "24h", "72h", "day"]
 
 
-def _attach_venue_listings(  # noqa: C901
+def _attach_venue_listings(  # noqa: C901, PLR0912
     db: sqlite3.Connection,
     duck_con: quote_evidence.DuckCon | None,
     rows: list[TodayFixtureView],
@@ -102,10 +102,29 @@ def _attach_venue_listings(  # noqa: C901
     pool_map = pool_store.pool_listings_for_fixtures(db, fids)
     pm_raw = pm.read_polymarket_shadow_rows(duck_con, as_of=moment_iso)
     pm_by_fid: dict[int, list[dict[str, object]]] = {}
+    all_pm_home_ids: list[str] = []
     for entry in pm_raw:
         fid_raw = entry.get("fixture_id")
         if fid_raw is not None:
             pm_by_fid.setdefault(int(fid_raw), []).append(entry)
+            if (
+                str(entry.get("contract_semantics")) == "90m_3way"
+                and entry.get("outcome") == "h"
+            ):
+                all_pm_home_ids.append(str(entry["market_id"]))
+    moment_dt_obj = fx_store.kickoff_to_utc(moment_iso) or datetime.now(tz=UTC)
+    pm_hist_map = (
+        pm.read_polymarket_orderbook_history(
+            duck_con,
+            market_ids=list(dict.fromkeys(all_pm_home_ids)),
+            as_of=moment_iso,
+            since_utc=(moment_dt_obj - timedelta(hours=24)).isoformat(
+                timespec="seconds"
+            ),
+        )
+        if all_pm_home_ids
+        else {}
+    )
     for row in rows:
         raw_pools = pool_map.get(row.fixture_id, ())
         if raw_pools:
@@ -114,9 +133,21 @@ def _attach_venue_listings(  # noqa: C901
             ]
         pm_entries = pm_by_fid.get(row.fixture_id)
         if pm_entries:
+            # Anchor firewall (MD-07 / Ex-5): never compute PM net_edge from
+            # soft-only or missing anchors on non_core fixtures.
+            has_sharp_anchor = row.anchor_tier in (
+                "pinnacle",
+                "crown_fallback",
+                "sbobet_fallback",
+            )
+            allow_edge = (
+                row.competition_liquidity_tier != "non_core" or has_sharp_anchor
+            )
             fair_map: dict[str, float] | None = None
-            src_prob = row.fair_prob or row.eu_prob
-            if src_prob is not None:
+            src_prob = (
+                row.fair_prob if not allow_edge else (row.fair_prob or row.eu_prob)
+            )
+            if allow_edge and src_prob is not None:
                 fair_map = {
                     k: v
                     for k, v in (
@@ -126,7 +157,38 @@ def _attach_venue_listings(  # noqa: C901
                     )
                     if v is not None
                 }
-            syn = build_fixture_synthesis_view(pm_entries, fair_probs_90m=fair_map)
+            lag_sec: float | None = None
+            lag_status = "no_sharp_jump"
+            pm_home_ids = [
+                str(r["market_id"])
+                for r in pm_entries
+                if str(r.get("contract_semantics")) == "90m_3way"
+                and r.get("outcome") == "h"
+            ]
+            if pm_home_ids and row.trajectory_24h:
+                pm_pts: list[tuple[datetime, float]] = []
+                for mid in pm_home_ids:
+                    for snap in pm_hist_map.get(mid, ()):
+                        fill = pm.simulate_vwap_fill(snap.asks, 500.0)
+                        if fill.vwap_price is not None:
+                            pm_pts.append((snap.observed_at, fill.vwap_price))
+                sharp_pts = [
+                    (t_dt, pt.sharp_prob)
+                    for pt in row.trajectory_24h
+                    if pt.sharp_prob is not None
+                    and (t_dt := fx_store.kickoff_to_utc(pt.t)) is not None
+                ]
+                lag_sec, lag_status = pm.compute_sharp_lead_lag(
+                    sharp_pts, pm_pts, as_of_utc=moment_dt_obj
+                )
+            elif not pm_home_ids:
+                lag_status = "semantic_isolated"
+            syn = build_fixture_synthesis_view(
+                pm_entries,
+                fair_probs_90m=fair_map,
+                lag_seconds=lag_sec,
+                lag_status=lag_status,
+            )
             if syn is not None:
                 best_out: Literal["h", "d", "a"] | None
                 if syn.best_outcome == "h":
@@ -1103,7 +1165,6 @@ def create_fixture_note(
     cleaned = payload.body.strip()
     if not cleaned:
         raise HTTPException(status_code=422, detail="笔记正文不能为空")
-    bt_store.ensure_fixture_notes(db)
     created_at = datetime.now(tz=UTC).isoformat(timespec="seconds")
     with atomic(db):
         row = bt_store.insert_fixture_note(

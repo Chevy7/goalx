@@ -28,7 +28,13 @@ import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { UnifiedSlipDock, useHadBasket } from "../features/betting";
 import { basketActions, selectUnifiedLegs, useBasket } from "../lib/basket-store";
-import { applyDeskFilters, parseLeaguesParam, resolveVenueLens, serializeLeaguesParam } from "../lib/desk-filter";
+import {
+	applyDeskFilters,
+	hasEligibleAnchorForEdge,
+	parseLeaguesParam,
+	resolveVenueLens,
+	serializeLeaguesParam,
+} from "../lib/desk-filter";
 import { todayFixturesKey } from "../lib/query-keys";
 import type {
 	DeskMarketGroup,
@@ -219,13 +225,14 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const requestDays = windowMode === "72h" ? 4 : windowMode === "day" ? windowSpec.days : 3;
 	const requestStart = windowMode === "day" ? windowSpec.startDate : undefined;
 
+	const leaguesParam = serializeLeaguesParam(leaguesList);
 	const fixturesQuery = useQuery({
-		queryKey: todayFixturesKey(requestDays, requestStart, asOf, windowMode),
+		queryKey: todayFixturesKey(requestDays, requestStart, asOf, { windowMode, venue, leagues: leaguesParam }),
 		queryFn: () =>
 			fetchTodayFixtures(requestStart, requestDays, {
 				asOf,
 				venue,
-				leagues: serializeLeaguesParam(leaguesList),
+				leagues: leaguesParam,
 				window: windowMode,
 			}),
 		staleTime: 20_000,
@@ -365,7 +372,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 
 				{marketGroup === "goals" && venue !== "polymarket" ? (
 					<Suspense fallback={<div className="py-6 text-sm text-muted-foreground">进球玩法加载中…</div>}>
-						<MarketGoalsPage embedded />
+						<MarketGoalsPage embedded asOf={asOf} />
 					</Suspense>
 				) : (
 					<>
@@ -567,7 +574,9 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																			pm.net_edge_500 !== undefined ? (
 																				<span
 																					className={
-																						pm.net_edge_500 > 0 ? "font-medium text-profit" : "text-muted-foreground"
+																						pm.net_edge_500 > 0 && hasEligibleAnchorForEdge(fixture)
+																							? "font-medium text-profit"
+																							: "text-muted-foreground"
 																					}
 																				>
 																					{pm.net_edge_500 >= 0 ? "+" : ""}
@@ -792,7 +801,15 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																									label: `让球${hhad.goal_line > 0 ? `+${hhad.goal_line}` : hhad.goal_line} ${hhad.best_selection}`,
 																									odds: oddVal,
 																									single_eligible: fixture.is_single,
-																									probability: hhad.p_point ?? null,
+																									probability:
+																										hhad.ev_lower !== null && hhad.ev_lower !== undefined
+																											? Math.max(0, Math.min(1, (hhad.ev_lower + 1) / oddVal))
+																											: hhad.p_point !== null && hhad.p_point !== undefined
+																												? Math.max(
+																														0,
+																														Math.min(1, hhad.p_point - 1.5 * (hhad.sigma_p ?? 0)),
+																													)
+																												: null,
 																									sigma_p: hhad.sigma_p ?? null,
 																									request_id: reqId,
 																								});
@@ -925,7 +942,9 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																pm.net_edge_500 !== undefined ? (
 																	<span
 																		className={
-																			pm.net_edge_500 > 0 ? "font-medium text-profit" : "text-muted-foreground"
+																			pm.net_edge_500 > 0 && hasEligibleAnchorForEdge(fixture)
+																				? "font-medium text-profit"
+																				: "text-muted-foreground"
 																		}
 																	>
 																		{pm.net_edge_500 >= 0 ? "+" : ""}

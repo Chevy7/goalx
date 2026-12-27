@@ -33,10 +33,10 @@ const GOALS_WINDOW_DAYS = 3;
 /** 选注篮上限：与引擎 top-N 一致（单关为主，一篮最多 3 注独立单关）。 */
 const MAX_GOALS_LEGS = GOALS_COMBO_CONFIG.maxPicks;
 
-export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean; asOf?: string | undefined } = {}) {
 	const goalsQuery = useQuery({
-		queryKey: goalsMarketKey(GOALS_WINDOW_DAYS),
-		queryFn: () => fetchGoalsMarket(undefined, GOALS_WINDOW_DAYS),
+		queryKey: goalsMarketKey(GOALS_WINDOW_DAYS, asOf),
+		queryFn: () => fetchGoalsMarket(undefined, GOALS_WINDOW_DAYS, asOf),
 	});
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
 	const [market, setMarket] = useState<GoalsMarket>("ttg");
@@ -58,7 +58,7 @@ export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {
 	 * 全禁——失败处理按提交时快照留篮，中途变更会被快照覆写复活。
 	 * 预检只认 store 布尔 goalsPending（票 08 收敛，本页 isPending 是其子集）。 */
 	function pick(fixture: GoalsFixture, pickedMarket: GoalsMarket, selection: GoalsSelection) {
-		if (selection.odds === null || selection.odds === undefined || goalsPending) {
+		if (selection.odds === null || selection.odds === undefined || goalsPending || asOf) {
 			return;
 		}
 		const existing = legs.find(
@@ -96,7 +96,7 @@ export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {
 	/** 一键带入：组合腿就地进统一选注坞（每注独立单关，注额预填）。 */
 	function applyCombo() {
 		// 全局冻结门（票 04，同 had 侧 F2）：别页/前次飞行本页 isPending 看不到
-		if (combo === null || combo.picks.length === 0 || goalsPending) {
+		if (combo === null || combo.picks.length === 0 || goalsPending || asOf) {
 			return;
 		}
 		basketActions.setGoalsLegs(

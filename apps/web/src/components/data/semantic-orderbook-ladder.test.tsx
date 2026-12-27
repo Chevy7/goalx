@@ -88,6 +88,10 @@ test("to_advance ladder enforces semantic isolation lock and never subtracts 90m
 
 test("PolymarketSynthesisPanel renders 3-way overround, partial depth, Yes/No savings, and lag badge", () => {
 	expect(formatLagBadge(undefined, "insufficient_history")).toBe("历史不足");
+	expect(formatLagBadge(null, "no_sharp_jump")).toBe("无显著跳变");
+	expect(formatLagBadge(null, "unfollowed")).toBe("尚未跟随");
+	expect(formatLagBadge(null, "semantic_isolated")).toBe("语义隔离");
+	expect(formatLagBadge(42, "followed")).toBe("尖锐领先 42s");
 	expect(formatLagBadge(-40, "pm_leads")).toBe("PM领先 40s");
 	expect(formatLagBadge(135, "sharp_leads")).toBe("尖锐领先 2m");
 	expect(formatLagBadge(5, "in_sync")).toBe("同步 (5s)");

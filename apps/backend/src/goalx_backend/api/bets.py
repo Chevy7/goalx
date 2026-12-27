@@ -1409,7 +1409,7 @@ class CompanionLegsResponse(BaseModel):
     summary="非单固 2串1 整票税后最优低损配腿推荐(MD-08)",
     response_model=CompanionLegsResponse,
 )
-def recommend_companion_legs(  # noqa: C901, PLR0912
+def recommend_companion_legs(  # noqa: C901, PLR0912, PLR0915
     payload: CompanionLegsRequest,
     db: DbDep,
 ) -> CompanionLegsResponse:
@@ -1420,7 +1420,11 @@ def recommend_companion_legs(  # noqa: C901, PLR0912
         else datetime.now(tz=UTC)
     )
     moment_iso = moment_dt.isoformat(timespec="seconds")
-    start_bdate = fx_store.business_date_or_today(None)
+    start_bdate = (
+        fx_store.beijing_day(moment_iso)
+        if payload.as_of is not None
+        else fx_store.business_date_or_today(None)
+    )
     with corpus_duckdb.reader() as duck_con:
         rows = today_view.build_today_view(
             db,
@@ -1449,18 +1453,21 @@ def recommend_companion_legs(  # noqa: C901, PLR0912
         ko_dt = fx_store.kickoff_to_utc(row.kickoff_utc)
         if ko_dt is None or ko_dt <= moment_dt:
             continue
-        if row.had_quote is not None and row.had_quote.status != "valid":
+        sale_stop_str = row.sporttery_listing.sale_stop_utc
+        if sale_stop_str is not None:
+            stop_dt = fx_store.kickoff_to_utc(sale_stop_str)
+            if stop_dt is not None and stop_dt <= moment_dt:
+                continue
+        if row.had_quote is None:
             continue
-        if row.had_quote is not None and row.had_quote.sale_state != "on_sale":
+        if row.had_quote.status != "valid" or row.had_quote.sale_state != "on_sale":
             continue
         if row.ev_interval is None:
             continue
         ev_iv = row.ev_interval
-        if ev_iv.reject_reason in (
-            "non_core_missing_sharp_anchor",
-            "no_sharp_anchor",
-            "quote_stale",
-            "market_suspended",
+        if (
+            ev_iv.reject_reason is not None
+            and ev_iv.reject_reason != "ev_lower_non_positive"
         ):
             continue
         # Only expose the fixture's valid sharp-anchored HAD/HHAD options

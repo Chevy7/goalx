@@ -1308,7 +1308,7 @@ def fixture_detail(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | N
     ).fetchone()
 
 
-def fixtures_for_board_window(
+def fixtures_for_board_window(  # noqa: C901
     conn: sqlite3.Connection,
     *,
     business_dates: Sequence[str],
@@ -1330,8 +1330,41 @@ def fixtures_for_board_window(
         return fixtures_for_business_dates(conn, business_dates)
     if not business_dates and (utc_start is None or utc_end is None):
         return []
+    date_set = set(business_dates)
+    comp_set = {c.strip() for c in competitions if c.strip()} if competitions else None
+    start_dt = kickoff_to_utc(utc_start) if utc_start else None
+    end_dt = kickoff_to_utc(utc_end) if utc_end else None
+
+    where_clauses: list[str] = []
+    params: list[object] = []
+    if start_dt is not None and end_dt is not None:
+        where_clauses.append("f.kickoff_utc >= ? AND f.kickoff_utc <= ?")
+        params.extend(
+            [
+                (start_dt - timedelta(minutes=1)).isoformat(),
+                (end_dt + timedelta(minutes=1)).isoformat(),
+            ]
+        )
+    elif business_dates:
+        min_d = date.fromisoformat(min(business_dates))
+        max_d = date.fromisoformat(max(business_dates))
+        pad_start = datetime(
+            min_d.year, min_d.month, min_d.day, tzinfo=UTC
+        ) - timedelta(days=1)
+        pad_end = datetime(max_d.year, max_d.month, max_d.day, tzinfo=UTC) + timedelta(
+            days=2
+        )
+        placeholders = ", ".join("?" for _ in business_dates)
+        where_clauses.append(
+            f"(mc.business_date IN ({placeholders}) "
+            "OR (f.kickoff_utc >= ? AND f.kickoff_utc <= ?))"
+        )
+        params.extend(business_dates)
+        params.extend([pad_start.isoformat(), pad_end.isoformat()])
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
     rows = conn.execute(
-        """
+        f"""
         SELECT f.*, mc.code AS match_code, mc.is_single, mc.source_match_id,
                mc.business_date AS business_date,
                c.name AS competition_name, c.tier AS competition_tier,
@@ -1348,13 +1381,11 @@ def fixtures_for_board_window(
         JOIN teams at2 ON at2.id = f.away_team_id
         LEFT JOIN match_codes mc ON mc.fixture_id = f.id AND mc.kind = 'jingcai'
         LEFT JOIN draw_results dr ON dr.fixture_id = f.id
+        {where_sql}
         ORDER BY f.kickoff_utc, mc.code
-        """
+        """,  # noqa: S608
+        tuple(params),
     ).fetchall()
-    date_set = set(business_dates)
-    comp_set = {c.strip() for c in competitions if c.strip()} if competitions else None
-    start_dt = kickoff_to_utc(utc_start) if utc_start else None
-    end_dt = kickoff_to_utc(utc_end) if utc_end else None
     seen_fids: set[int] = set()
     selected: list[sqlite3.Row] = []
     for row in rows:

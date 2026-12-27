@@ -1566,36 +1566,8 @@ def mark_bet_aborted_below_floor(
 
 # ---------------------------------------------------------------------------
 # MD-03: 单场人工研判笔记（workstation.sqlite, RPO=0, append-only, STRICT）
+# DDL owned by migrations.py / storage_schemas.py (ADR-0008).
 # ---------------------------------------------------------------------------
-
-_FIXTURE_NOTES_DDL = """
-CREATE TABLE IF NOT EXISTS fixture_notes (
-    id INTEGER PRIMARY KEY,
-    fixture_id INTEGER NOT NULL REFERENCES fixtures(id),
-    note_kind TEXT NOT NULL CHECK (note_kind IN ('prematch', 'postmatch')),
-    body TEXT NOT NULL CHECK (length(trim(body)) > 0),
-    created_at TEXT NOT NULL
-) STRICT
-"""
-
-
-def ensure_fixture_notes(conn: sqlite3.Connection) -> None:
-    """幂等补齐运行面 ``fixture_notes`` 表、索引与 append-only 触发器。"""
-    conn.execute(_FIXTURE_NOTES_DDL)
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_fixture_notes_fixture_created "
-        "ON fixture_notes(fixture_id, created_at)"
-    )
-    conn.execute(
-        "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_delete "
-        "BEFORE DELETE ON fixture_notes "
-        "BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END"
-    )
-    conn.execute(
-        "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_update "
-        "BEFORE UPDATE ON fixture_notes "
-        "BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END"
-    )
 
 
 def insert_fixture_note(

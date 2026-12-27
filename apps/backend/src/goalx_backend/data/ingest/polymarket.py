@@ -1330,20 +1330,15 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
         best_comp_route: str | None = None
         savings_pp: float | None = None
         if no_fill.vwap_price is not None and split_vwap is not None:
-            diff_pp = round((split_vwap - no_fill.vwap_price) * 100.0, 2)
+            no_eff = no_fill.vwap_price + fee_rate
+            split_eff = split_vwap + 2.0 * fee_rate
+            diff_pp = round((split_eff - no_eff) * 100.0, 2)
             if diff_pp > 0:
-                best_comp_route = (
-                    f"买 {label_map[o]} No 比拆买 "
-                    f"{label_map[others[0]]}+{label_map[others[1]]} "
-                    f"节省 {diff_pp:.2f}pp 滑点成本"
-                )
+                best_comp_route = "buy_no"
                 savings_pp = diff_pp
             elif diff_pp < 0:
-                best_comp_route = (
-                    f"拆买 {label_map[others[0]]}+{label_map[others[1]]} "
-                    f"比买 {label_map[o]} No 节省 {abs(diff_pp):.2f}pp"
-                )
-                savings_pp = diff_pp
+                best_comp_route = "split"
+                savings_pp = abs(diff_pp)
         fair_p = (
             float(fair_probs_90m[o])
             if fair_probs_90m is not None and o in fair_probs_90m
@@ -1351,7 +1346,16 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
         )
         edge = (
             round(fair_p - (yes_fill.vwap_price + fee_rate), 6)
-            if fair_p is not None and yes_fill.vwap_price is not None
+            if fair_p is not None
+            and yes_fill.vwap_price is not None
+            and yes_fill.fully_filled
+            else None
+        )
+        no_edge = (
+            round((1.0 - fair_p) - (no_fill.vwap_price + fee_rate), 6)
+            if fair_p is not None
+            and no_fill.vwap_price is not None
+            and no_fill.fully_filled
             else None
         )
         outcome_quotes.append(
@@ -1368,11 +1372,17 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
                 net_edge_500=edge,
             )
         )
-        if edge is not None and (best_edge is None or edge > best_edge):
-            best_edge = edge
+        # Pick highest fee-adjusted fully-filled side (Yes or complementary No).
+        cand_side: tuple[float, str, float | None] | None = None
+        if edge is not None:
+            cand_side = (edge, f"{label_map[o]} Yes", yes_fill.vwap_price)
+        if no_edge is not None and (cand_side is None or no_edge > cand_side[0]):
+            cand_side = (no_edge, f"{label_map[o]} No", no_fill.vwap_price)
+        if cand_side is not None and (best_edge is None or cand_side[0] > best_edge):
+            best_edge = cand_side[0]
             best_out = out_k
-            best_label = f"{label_map[o]} Yes"
-            best_vwap = yes_fill.vwap_price
+            best_label = cand_side[1]
+            best_vwap = cand_side[2]
         elif best_out is None and yes_fill.vwap_price is not None:
             best_out = out_k
             best_label = f"{label_map[o]} Yes"

@@ -18,6 +18,7 @@ import {
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { basketActions, useBasket } from "../lib/basket-store";
+import { polymarketShadowKey, todayFixturesPrefixKey } from "../lib/query-keys";
 import { TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 import { nextSaleStopCountdown, useWorkstation, workstationActions } from "../lib/workstation-store";
@@ -329,10 +330,10 @@ export function AppShell({
 
 	function triggerManualRefresh() {
 		if (activeAsOf) return;
-		void queryClient.invalidateQueries({ queryKey: ["today-fixtures"] });
+		void queryClient.invalidateQueries({ queryKey: todayFixturesPrefixKey });
 		void queryClient.invalidateQueries({ queryKey: ["fixture-research"] });
-		void queryClient.invalidateQueries({ queryKey: ["markets-goals"] });
-		void queryClient.invalidateQueries({ queryKey: ["polymarket-shadow"] });
+		void queryClient.invalidateQueries({ queryKey: ["goals-market"] });
+		void queryClient.invalidateQueries({ queryKey: polymarketShadowKey });
 	}
 
 	function handleExitAsOf() {
@@ -369,8 +370,10 @@ export function AppShell({
 				workstationActions.toggleDock();
 			} else if (event.key.toLowerCase() === "r" && !event.metaKey && !event.ctrlKey && !event.altKey && !activeAsOf) {
 				event.preventDefault();
-				void queryClient.invalidateQueries({ queryKey: ["today-fixtures"] });
+				void queryClient.invalidateQueries({ queryKey: todayFixturesPrefixKey });
 				void queryClient.invalidateQueries({ queryKey: ["fixture-research"] });
+				void queryClient.invalidateQueries({ queryKey: ["goals-market"] });
+				void queryClient.invalidateQueries({ queryKey: polymarketShadowKey });
 			}
 		}
 		window.addEventListener("keydown", onKeyDown);

@@ -236,5 +236,27 @@ describe("desk-filter pure helpers (MD-06 / Ex-3)", () => {
 		expect(byTierNon15.rows).toHaveLength(4);
 		expect(applyDeskFilters(extraRows, { nowMs, hideClosed: false, sort: "drift" }).rows).toHaveLength(4);
 		expect(applyDeskFilters(extraRows, { nowMs, hideClosed: false, sort: "ev_lower" }).rows).toHaveLength(4);
+
+		// Anchor firewall: non_core fixture with soft_only anchor must NOT count as positive edge even with PM net_edge_500 > 0
+		const nonCoreSoft = makeRow({
+			fixture_id: 15,
+			competition_liquidity_tier: "non_core",
+			anchor_tier: "soft_only",
+			ev_interval: null,
+			polymarket_listing: {
+				market_count: 3,
+				primary_semantics: "90m_3way",
+				comparable_to_90m_had: true,
+				best_outcome: "h",
+				best_side_label: "Home Yes",
+				vwap_500_price: 0.4,
+				total_top5_depth_usdc: 5000,
+				net_edge_500: 0.05,
+				lag_seconds: 15,
+				lag_status: "followed",
+				observed_at: "2026-12-27T11:59:00Z",
+			},
+		});
+		expect(applyDeskFilters([nonCoreSoft], { nowMs, hideClosed: false, onlyEdge: true }).rows).toHaveLength(0);
 	});
 });
