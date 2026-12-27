@@ -7,6 +7,7 @@ const STATUS_META: Record<string, { label: string; className: string }> = {
 	lost: { label: "负", className: "bg-loss/10 text-foreground" },
 	void: { label: "退款", className: "bg-muted text-muted-foreground" },
 	partial: { label: "部分", className: "bg-warning/10 text-foreground" },
+	cancelled: { label: "已作废", className: "bg-muted text-muted-foreground line-through" },
 };
 
 export function StatusBadge({ status }: { status: string }) {

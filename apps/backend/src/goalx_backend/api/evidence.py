@@ -23,6 +23,7 @@ from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
+from goalx_backend.data import results as rs_store
 from goalx_backend.db import utc_now_iso
 from goalx_backend.llm.ask import ask_analyst_events, extract_question
 from goalx_backend.llm.event_trigger import (
@@ -304,7 +305,7 @@ def get_fixture_evidence(fixture_id: int, db: ReadOnlyDbDep) -> FixtureEvidenceV
 
 
 class ReviewQueueItemView(BaseModel):
-    """复核队列一行（含对阵信息，免前端二次取数）。"""
+    """复核队列一行（含对阵信息、三轨概率、存证情报与完场比分，免前端二次取数）。"""
 
     id: int
     fixture_id: int
@@ -316,6 +317,9 @@ class ReviewQueueItemView(BaseModel):
     js_value: float | None
     status: str
     created_at: str
+    tracks: dict[str, TrackTripleView | None] = Field(default_factory=dict)
+    intels: list[IntelItemView] = Field(default_factory=list)
+    final_score: str | None = None
 
 
 class ReviewQueueView(BaseModel):
@@ -333,11 +337,19 @@ def get_review_queue(db: ReadOnlyDbDep) -> ReviewQueueView:
     """Open 状态复核项（赛前路由 + 赛后一对一错）按入队时点升序。"""
     items: list[ReviewQueueItemView] = []
     for row in open_reviews(db):
-        info = fx_store.fixture_team_info(db, int(row["fixture_id"]))
+        fid = int(row["fixture_id"])
+        info = fx_store.fixture_team_info(db, fid)
+        draw = rs_store.get_draw_result(db, fid)
+        if draw is None:
+            final_score: str | None = None
+        elif bool(draw["void"]):
+            final_score = "作废"
+        else:
+            final_score = f"{int(draw['home_goals'])}:{int(draw['away_goals'])}"
         items.append(
             ReviewQueueItemView(
                 id=int(row["id"]),
-                fixture_id=int(row["fixture_id"]),
+                fixture_id=fid,
                 home_team=str(info["home_name"]) if info else "?",
                 away_team=str(info["away_name"]) if info else "?",
                 competition=str(info["competition_name"]) if info else "?",
@@ -348,6 +360,9 @@ def get_review_queue(db: ReadOnlyDbDep) -> ReviewQueueView:
                 else None,
                 status=str(row["status"]),
                 created_at=str(row["created_at"]),
+                tracks={t: _latest_track(db, fid, t) for t in ("ml", "llm", "fused")},
+                intels=_intel_views(intel_for_fixture(db, fid)),
+                final_score=final_score,
             )
         )
     return ReviewQueueView(items=items)

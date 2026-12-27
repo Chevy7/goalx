@@ -68,7 +68,7 @@ function mockCreatedBet(id: number, captured: { body: unknown }) {
 	);
 }
 
-test("renders summary tab with consensus, E-18 model diagnostic, Polymarket section, and lossless back link", async () => {
+test("renders summary tab with consensus, model diagnostic without jargon, Polymarket section, and lossless back link", async () => {
 	await renderAt("/fixtures/1");
 
 	expect(await screen.findByText("GoalX · 单场深研", {}, { timeout: 5000 })).toBeInTheDocument();
@@ -84,7 +84,8 @@ test("renders summary tab with consensus, E-18 model diagnostic, Polymarket sect
 	expect(within(consensus).getByTestId("consensus-low-confidence")).toHaveTextContent("共识低置信");
 
 	const model = screen.getByTestId("research-model");
-	expect(within(model).getByTestId("e18-diagnostic-badge")).toHaveTextContent("E-18");
+	expect(within(model).getByTestId("model-diagnostic-badge")).toHaveTextContent("参考诊断");
+	expect(model).not.toHaveTextContent("E-18");
 	expect(model).toHaveTextContent("主胜 58.0%");
 	expect(within(model).getByText("主胜 +11.4%")).toHaveClass("text-profit");
 	expect(within(model).getByText("客胜 -33.4%")).toHaveClass("text-loss");
@@ -270,7 +271,7 @@ test("shows the backend-unavailable state with retry", async () => {
 
 	const state = await screen.findByTestId("empty-state");
 	expect(state).toHaveAttribute("data-variant", "backend-unavailable");
-	expect(state).toHaveTextContent("task server");
+	expect(state).not.toHaveTextContent("task server");
 
 	server.use(http.get("*/api/v1/fixtures/:id/research", () => HttpResponse.json(researchFixture)));
 	await user.click(within(state).getByRole("button", { name: "重试" }));
@@ -519,4 +520,129 @@ test("MD-10 / Ex-7: ?asOf= activates PIT banner and hard-disables picks and note
 	expect(await screen.findByTestId("pit-replay-banner")).toBeInTheDocument();
 	expect(await screen.findByTestId("pick-1-h")).toBeDisabled();
 	expect(await screen.findByTestId("note-submit-btn")).toBeDisabled();
+});
+
+test("Ex-A2: de-vigs 90% soft book without false ↑ warning, marks incomplete book, and picks CRS 2:1 / HHAD / TTG from matrix tab", async () => {
+	const user = userEvent.setup();
+	server.use(
+		http.get("*/api/v1/fixtures/:id/research", () =>
+			HttpResponse.json({
+				...researchFixture,
+				consensus: { books: 3, low_confidence: true, probability: { h: 0.5, d: 0.25, a: 0.25 } },
+				books: [
+					{
+						book: "odds_api:soft_90",
+						name: "SoftBook90",
+						tier_group: "other",
+						odds: { h: 1.8, d: 3.6, a: 3.6 },
+						open_odds: null,
+						captured_at: "2026-12-27T08:00:00Z",
+					},
+					{
+						book: "odds_api:pinnacle",
+						name: "Pinnacle",
+						tier_group: "sharp",
+						odds: { h: 1.65, d: 3.9, a: 4.8 },
+						open_odds: { h: 1.75, d: 3.8, a: 4.5 },
+						captured_at: "2026-12-27T08:02:00Z",
+					},
+					{
+						book: "odds_api:partial",
+						name: "PartialBook",
+						tier_group: "other",
+						odds: { h: 1.5, d: null, a: 3.5 },
+						open_odds: null,
+						captured_at: "2026-12-27T08:01:00Z",
+					},
+				],
+				hhad_quote: {
+					goal_line: -1,
+					odds: { h: 3.4, d: 3.55, a: 1.82 },
+					probability: { h: 0.34, d: 0.25, a: 0.41 },
+					ev_lower: { h: 0.06, d: -0.15, a: -0.28 },
+					single_eligible: true,
+					sale_state: "on_sale",
+					pickable: true,
+					updated_at: "2026-12-27T08:02:00Z",
+				},
+				ttg_quote: {
+					selections: [
+						{ code: "2", odds: 3.4, probability: 0.33, p_lower: 0.303, ev: 0.122, ev_lower: 0.03 },
+						{ code: "3", odds: 3.8, probability: 0.24, p_lower: 0.215, ev: -0.088, ev_lower: -0.183 },
+					],
+					single_eligible: true,
+					sale_state: "on_sale",
+					pickable: true,
+					updated_at: "2026-12-27T08:02:00Z",
+				},
+				crs_quote: {
+					selections: [
+						{ code: "2:1", odds: 8.5, probability: 0.14, p_lower: 0.12, ev: 0.19, ev_lower: 0.02 },
+						{ code: "4:2", odds: 80.0, probability: 0.015, p_lower: 0.008, ev: 0.2, ev_lower: -0.36 },
+						{ code: "h_other", odds: 28.0, probability: 0.04, p_lower: 0.03, ev: 0.12, ev_lower: -0.16 },
+					],
+					single_eligible: true,
+					sale_state: "on_sale",
+					pickable: true,
+					updated_at: "2026-12-27T08:02:00Z",
+				},
+				kernel_lab: {
+					lam_home: 1.85,
+					lam_away: 0.95,
+					rho: -0.05,
+					alpha_ht: 0.44,
+					ht_source: "market",
+					sigma_p: 0.014,
+					hhad_goal_line: -1,
+					grid_7x7: Array.from({ length: 7 }, (_, h) =>
+						Array.from({ length: 7 }, (_, a) => (h === 2 && a === 1 ? 0.14 : h === 4 && a === 2 ? 0.015 : 0.02)),
+					),
+					skellam_margins: {
+						"-4": 0.01,
+						"-3": 0.02,
+						"-2": 0.05,
+						"-1": 0.12,
+						"0": 0.22,
+						"1": 0.25,
+						"2": 0.18,
+						"3": 0.1,
+						"4": 0.05,
+					},
+					waterfall: [],
+				},
+			}),
+		),
+	);
+
+	await renderAt("/fixtures/1?tab=odds");
+	const books = await screen.findByTestId("research-books");
+	const rows = within(books).getAllByTestId("research-book-row");
+	// Sharp Pinnacle sorted first
+	expect(rows[0]).toHaveTextContent("Pinnacle");
+	expect(within(rows[0]!).getByTestId("book-odds-h")).toHaveTextContent("↑");
+	// SoftBook90 (90.0% return rate) has NO false ↑ warning!
+	const softRow = rows.find((r) => r.textContent?.includes("SoftBook90"))!;
+	expect(softRow).toHaveTextContent("90.0%");
+	expect(within(softRow).getByTestId("book-odds-h")).not.toHaveTextContent("↑");
+	// PartialBook marked 缺项不评
+	const partialRow = rows.find((r) => r.textContent?.includes("PartialBook"))!;
+	expect(partialRow).toHaveTextContent("缺项不评");
+
+	// Switch to matrix tab and click 2:1 cell -> adds CRS 2:1 @8.50 leg directly to UnifiedSlipDock!
+	await user.click(screen.getByTestId("research-tab-matrix"));
+	const cell21 = await screen.findByTestId("matrix-cell-2-1");
+	await user.click(cell21);
+	// Also test HHAD, TTG, and CRS "other" strips + toggling off 2:1
+	await user.click(screen.getByTestId("pick-hhad-h"));
+	await user.click(screen.getByTestId("pick-ttg-2"));
+	await user.click(screen.getByTestId("pick-crs-h_other"));
+	await user.click(screen.getByTestId("dock-tab-slip"));
+	const dockLegs = await screen.findByTestId("unified-slip-legs");
+	expect(dockLegs).toHaveTextContent("CRS");
+	expect(dockLegs).toHaveTextContent("2:1");
+	expect(dockLegs).toHaveTextContent("@8.50");
+	expect(dockLegs).toHaveTextContent("总进球 2球");
+	// Toggle off 2:1 cell and h_other
+	await user.click(cell21);
+	await user.click(screen.getByTestId("pick-crs-h_other"));
 });

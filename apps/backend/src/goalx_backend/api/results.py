@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Annotated, Any, cast
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Any, Literal, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,12 +13,14 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from goalx_backend import tasks
 from goalx_backend.api.deps import ReadOnlyDbDep, get_db
+from goalx_backend.betting import account as account_mod
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.settle import preview_draw_result_change, run_settlement
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.ingest import uniform
 from goalx_backend.data.ingest.results import import_draw_results
+from goalx_backend.db import atomic
 from goalx_backend.models import DrawResultInput, IsoTimestamp, MoneyCny
 
 router = APIRouter(tags=["results"])
@@ -111,6 +114,33 @@ class CostItemView(BaseModel):
     entries: int
 
 
+class CostEntryView(BaseModel):
+    """一条 CostLedger 独立成本明细（不混入投注盈亏与真金 Bankroll，WC-07）。"""
+
+    id: int
+    occurred_at: str
+    category: str
+    units: float
+    amount_cny: float
+    note: str | None = None
+
+
+class CostEntryCreatePayload(BaseModel):
+    """新增一条独立期间成本（人民币与 API credits 分列，WC-07 / Ex-A6）。"""
+
+    category: Literal["data_subscription", "llm_api", "odds_api_credit", "other"]
+    amount_cny: float = Field(default=0.0, ge=0.0)
+    units: float = Field(default=0.0, ge=0.0)
+    note: str | None = Field(default=None, max_length=300)
+    occurred_at: IsoTimestamp | None = None
+
+    @model_validator(mode="after")
+    def _require_non_zero_cost(self) -> CostEntryCreatePayload:
+        if self.amount_cny <= 0 and self.units <= 0:
+            raise ValueError("amount_cny 与 units 至少一项须大于 0")
+        return self
+
+
 class CostSummaryView(BaseModel):
     """期间成本摘要(金额与 credits 分列；仅统计已记账成本)。"""
 
@@ -118,6 +148,7 @@ class CostSummaryView(BaseModel):
     total_cny: float
     credits_used: float
     items: list[CostItemView]
+    entries: list[CostEntryView] = Field(default_factory=list)
 
 
 class SettlementRunResponse(BaseModel):
@@ -142,11 +173,40 @@ class BankrollEventView(BaseModel):
     note: str | None
 
 
+class TradingCurvePointView(BaseModel):
+    """纯交易累计盈亏曲线节点（剔除出入金与期间成本，按计税组业务日扣税，WC-07）。"""
+
+    date: str
+    value: float
+    after_tax_value: float | None = None
+
+
+class FourStepAttributionView(BaseModel):
+    """真金实盘四步税后归因瀑布（理论EV + 滑点 + CLV - 税负 + 残差 == 税后净利）。"""
+
+    theoretical_ev: float = 0.0
+    slippage_delta: float = 0.0
+    clv_delta: float = 0.0
+    tax_total: float = 0.0
+    residual: float = 0.0
+    realized_net_pnl: float = 0.0
+    settled_n: int = 0
+    receipts_n: int = 0
+    clv_bets_n: int = 0
+
+
 class BankrollResponse(BaseModel):
-    """资金页数据。"""
+    """资金页数据（总余额与纯交易净盈亏/回撤/四步归因物理分栏，WC-07）。"""
 
     balance: float | None
     events: list[BankrollEventView]
+    trading_net_pnl: float = 0.0
+    trading_max_drawdown: float = 0.0
+    trading_current_drawdown: float = 0.0
+    trading_curve: list[TradingCurvePointView] = Field(default_factory=list)
+    attribution: FourStepAttributionView = Field(
+        default_factory=FourStepAttributionView
+    )
 
 
 class DepositPayload(BaseModel):
@@ -157,6 +217,32 @@ class DepositPayload(BaseModel):
         default=None, description="发生时点(UTC ISO); 缺省取服务器当前时间"
     )
     note: str | None = None
+
+
+class WithdrawalPayload(BaseModel):
+    """一笔真金出金输入（超额 422 拒绝，WC-07 / Ex-A6）。"""
+
+    amount_cny: MoneyCny = Field(
+        description="出金金额(人民币, 必须 > 0 且 <= 当前余额)"
+    )
+    occurred_at: IsoTimestamp | None = Field(
+        default=None, description="发生时点(UTC ISO); 缺省取服务器当前时间"
+    )
+    note: str | None = None
+
+
+class PendingDrawFixtureView(BaseModel):
+    """待出赛果/在途关联场次视图（近 3 日已开赛无赛果 ∪ 所有挂未结注场次，WC-05）。"""
+
+    fixture_id: int
+    match_code: str | None = None
+    business_date: str | None = None
+    competition: str
+    home_team: str
+    away_team: str
+    kickoff_utc: str
+    has_open_bet: bool
+    kicked_off: bool
 
 
 class DepositCreatedView(BaseModel):
@@ -318,6 +404,53 @@ def preview_draw_results(
 
 
 @router.get(
+    "/api/v1/draw-results/pending",
+    summary="待出赛果与在途未结场次(近 3 日已开赛无赛果 ∪ 全部挂未结注场次)",
+    response_model=list[PendingDrawFixtureView],
+)
+def list_pending_draw_fixtures(db: ReadOnlyDbDep) -> list[PendingDrawFixtureView]:
+    """返回近 3 日已开赛待出赛果场次与全部挂未结注场次（解决跨夜场隐身，WC-05）。"""
+    now_dt = datetime.now(tz=UTC)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    today_bdate = date.fromisoformat(fx_store.beijing_business_date(now_dt))
+    window_dates = tuple(
+        (today_bdate + timedelta(days=delta)).isoformat() for delta in (-2, -1, 0, 1)
+    )
+    open_ids = bt_store.open_bet_fixture_ids(db)
+    rows = fx_store.pending_draw_fixtures_window(
+        db,
+        business_dates=window_dates,
+        open_fixture_ids=open_ids,
+        now_utc_iso=now_iso,
+    )
+    out: list[PendingDrawFixtureView] = []
+    for row in rows:
+        fid = int(row["fixture_id"])
+        ko_str = str(row["kickoff_utc"])
+        ko_dt = fx_store.kickoff_to_utc(ko_str)
+        out.append(
+            PendingDrawFixtureView(
+                fixture_id=fid,
+                match_code=(
+                    str(row["match_code"]) if row["match_code"] is not None else None
+                ),
+                business_date=(
+                    str(row["business_date"])
+                    if row["business_date"] is not None
+                    else None
+                ),
+                competition=str(row["competition"]),
+                home_team=str(row["home_team"]),
+                away_team=str(row["away_team"]),
+                kickoff_utc=ko_str,
+                has_open_bet=fid in open_ids,
+                kicked_off=(ko_dt <= now_dt) if ko_dt is not None else False,
+            )
+        )
+    return out
+
+
+@router.get(
     "/api/v1/draw-results",
     summary="查询开奖结果",
     response_model=list[DrawResultView],
@@ -404,7 +537,7 @@ def run_settlements(db: DbDep) -> SettlementRunResponse:
 
 @router.get("/api/v1/bankroll", summary="资金池状态")
 def get_bankroll(db: ReadOnlyDbDep) -> BankrollResponse:
-    """Bankroll 余额与最近变动(仅 live 模式影响，ADR 0002)。"""
+    """Bankroll 余额、最近变动与纯交易净值/四步税后归因（仅 live 模式，ADR 0002）。"""
     events = [
         BankrollEventView(
             id=int(row["id"]),
@@ -417,7 +550,35 @@ def get_bankroll(db: ReadOnlyDbDep) -> BankrollResponse:
         )
         for row in bt_store.list_bankroll_events(db)
     ]
-    return BankrollResponse(balance=bt_store.bankroll_balance(db), events=events)
+    live_face = account_mod.live_trading_and_attribution_face(db)
+    attr = live_face.attribution
+    after_by_date = dict(live_face.trading_after_tax_curve)
+    return BankrollResponse(
+        balance=bt_store.bankroll_balance(db),
+        events=events,
+        trading_net_pnl=live_face.trading_net_pnl,
+        trading_max_drawdown=live_face.trading_max_drawdown,
+        trading_current_drawdown=live_face.trading_current_drawdown,
+        trading_curve=[
+            TradingCurvePointView(
+                date=d,
+                value=v,
+                after_tax_value=after_by_date.get(d, v),
+            )
+            for d, v in live_face.trading_curve
+        ],
+        attribution=FourStepAttributionView(
+            theoretical_ev=attr.theoretical_ev,
+            slippage_delta=attr.slippage_delta,
+            clv_delta=attr.clv_delta,
+            tax_total=attr.tax_total,
+            residual=attr.residual,
+            realized_net_pnl=attr.realized_net_pnl,
+            settled_n=attr.settled_n,
+            receipts_n=attr.receipts_n,
+            clv_bets_n=attr.clv_bets_n,
+        ),
+    )
 
 
 @router.post(
@@ -450,9 +611,76 @@ def create_deposit(payload: DepositPayload, db: DbDep) -> DepositCreatedView:
     return DepositCreatedView(event=event, balance=float(row["balance_after"]))
 
 
+@router.post(
+    "/api/v1/bankroll/withdrawals",
+    summary="记录出金(live 资金; 超出当前可用余额返回 422)",
+    status_code=201,
+    response_model=DepositCreatedView,
+    responses={
+        400: {"description": "出金金额非法(≤0)"},
+        422: {"description": "出金金额超出当前可用真金余额"},
+    },
+)
+def create_withdrawal(payload: WithdrawalPayload, db: DbDep) -> DepositCreatedView:
+    """记录一笔真金出金(kind=withdraw)；绝不触碰任何投注盈亏与回撤指标。"""
+    try:
+        row = bt_store.record_withdrawal(
+            db,
+            payload.amount_cny,
+            note=payload.note,
+            occurred_at=payload.occurred_at,
+        )
+    except bt_store.InsufficientBankrollError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    event = BankrollEventView(
+        id=int(row["id"]),
+        occurred_at=str(row["occurred_at"]),
+        kind=str(row["kind"]),
+        amount_cny=float(row["amount_cny"]),
+        balance_after=float(row["balance_after"]),
+        bet_id=row["bet_id"],
+        note=row["note"],
+    )
+    return DepositCreatedView(event=event, balance=float(row["balance_after"]))
+
+
+@router.post(
+    "/api/v1/costs",
+    summary="记录一条独立期间成本(CostLedger; 不混入投注盈亏与真金 Bankroll)",
+    status_code=201,
+    response_model=CostEntryView,
+)
+def create_cost_entry(payload: CostEntryCreatePayload, db: DbDep) -> CostEntryView:
+    """向 CostLedger 追加数据订阅、LLM 调用、API credit 或其他独立运营成本。"""
+    with atomic(db):
+        entry_id = rs_store.record_cost(
+            db,
+            payload.category,
+            units=payload.units,
+            amount_cny=round(payload.amount_cny, 2),
+            note=payload.note.strip()
+            if payload.note and payload.note.strip()
+            else None,
+            occurred_at=payload.occurred_at,
+        )
+    row = rs_store.get_cost_entry(db, entry_id)
+    if row is None:  # pragma: no cover - defensive
+        raise HTTPException(status_code=500, detail="cost entry vanished after insert")
+    return CostEntryView(
+        id=int(row["id"]),
+        occurred_at=str(row["occurred_at"]),
+        category=str(row["category"]),
+        units=float(row["units"] or 0.0),
+        amount_cny=float(row["amount_cny"] or 0.0),
+        note=row["note"],
+    )
+
+
 @router.get(
     "/api/v1/costs/summary",
-    summary="期间成本摘要(金额/credits 分列)",
+    summary="期间成本摘要(金额/credits 分列 + 最近明细)",
     response_model=CostSummaryView,
 )
 def get_cost_summary(
@@ -472,12 +700,25 @@ def get_cost_summary(
         )
         for row in rows
     ]
-    credits_total = next(
-        (item.units for item in items if item.category == "odds_api_credit"), 0.0
+    entry_rows = rs_store.list_cost_entries(db, since_utc=since, limit=50)
+    entries = [
+        CostEntryView(
+            id=int(r["id"]),
+            occurred_at=str(r["occurred_at"]),
+            category=str(r["category"]),
+            units=float(r["units"] or 0.0),
+            amount_cny=float(r["amount_cny"] or 0.0),
+            note=r["note"],
+        )
+        for r in entry_rows
+    ]
+    credits_total = sum(
+        item.units for item in items if item.category == "odds_api_credit"
     )
     return CostSummaryView(
         since=since,
         total_cny=round(sum(item.amount_cny for item in items), 2),
         credits_used=credits_total,
         items=items,
+        entries=entries,
     )

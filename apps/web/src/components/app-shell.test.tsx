@@ -15,8 +15,8 @@ async function renderAt(path: string) {
 	);
 }
 
-test("renders Workstation v3 4+1 navigation rail, status bar, dock, and glossary link", async () => {
-	await renderAt("/ops");
+test("renders Workstation v3 4+1 navigation rail, status bar, dock collapse on /ops & /lab, and glossary link", async () => {
+	const { unmount } = await renderAt("/ops");
 
 	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
 	expect(primary.getAllByRole("link").map((link) => link.textContent)).toEqual([
@@ -33,12 +33,26 @@ test("renders Workstation v3 4+1 navigation rail, status bar, dock, and glossary
 
 	expect(screen.getByTestId("status-bar-sentinel")).toBeInTheDocument();
 	expect(screen.getByTestId("status-bar-salestop")).toBeInTheDocument();
-	expect(screen.getByTestId("status-bar-pool")).toBeInTheDocument();
-	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
+	expect(await screen.findByTestId("status-bar-pool")).toBeInTheDocument();
+	// WC-01 & WC-09 / Ex-A8: /ops defaults right context-dock to collapsed on entry
+	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
 	expect(screen.getByRole("heading", { name: "GoalX · 语料与哨兵" })).toBeInTheDocument();
+	unmount();
+
+	// /desk defaults context-dock to open
+	const deskView = await renderAt("/desk");
+	await screen.findByRole("navigation", { name: "主导航" });
+	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
+	deskView.unmount();
+
+	// /lab defaults context-dock to collapsed
+	const labView = await renderAt("/lab");
+	await screen.findByRole("navigation", { name: "主导航" });
+	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
+	labView.unmount();
 });
 
-test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch, and b shortcut", async () => {
+test("supports rail collapse, dock toggle on /ops via b shortcut, caliber pill, and ledger mode switch", async () => {
 	const user = userEvent.setup();
 	await renderAt("/ops");
 
@@ -47,6 +61,10 @@ test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch,
 	await user.click(screen.getByTestId("rail-toggle"));
 	expect(screen.getByTestId("nav-rail")).toHaveAttribute("data-collapsed", "true");
 
+	// Expand dock via keyboard 'b' on /ops, switch tab, then collapse back via 'b'
+	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
+	await user.keyboard("b");
+	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
 	await user.click(screen.getByTestId("dock-tab-slip"));
 	expect(screen.getByTestId("unified-slip-dock")).toBeInTheDocument();
 
@@ -58,8 +76,6 @@ test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch,
 
 	await user.keyboard("b");
 	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
-	await user.keyboard("b");
-	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
 });
 
 test("marks active workspace cleanly across /desk, /portfolio, /lab, and /glossary", async () => {
@@ -139,5 +155,71 @@ test("covers status bar heartbeat, urgent auto-poll, active pool pill, shortcuts
 		workstationActions.setActivePoolSummary(null);
 		workstationActions.setAutoPoll30s(false);
 		workstationActions.setActiveAsOf(null);
+	}
+});
+
+test("OpsSentinelSync renders 彩池休市 when only finished periods exist and shows 滚存 badge on active rollover", async () => {
+	const { HttpResponse, http } = await import("msw");
+	const { server } = await import("../mocks/server");
+	const { workstationActions } = await import("../lib/workstation-store");
+
+	server.use(
+		http.get("*/api/v1/pool/periods", () =>
+			HttpResponse.json([
+				{
+					id: 1,
+					market_code: "ttt14",
+					period_no: "26029",
+					status: "finished",
+					match_count: 14,
+					first_kickoff_utc: "2026-12-20T12:00:00Z",
+					last_kickoff_utc: "2026-12-20T20:00:00Z",
+					sales_deadline: "2026-12-20T11:30:00Z",
+					pool_regime: "dormant",
+					bonus_yuan: 0,
+					state: null,
+				},
+			]),
+		),
+	);
+
+	try {
+		const closedView = await renderAt("/desk");
+		expect(await screen.findByTestId("status-bar-pool-closed")).toHaveTextContent("彩池休市");
+		closedView.unmount();
+
+		server.use(
+			http.get("*/api/v1/pool/periods", () =>
+				HttpResponse.json([
+					{
+						id: 2,
+						market_code: "ttt14",
+						period_no: "26030",
+						status: "on_sale",
+						match_count: 14,
+						first_kickoff_utc: "2026-12-28T12:00:00Z",
+						last_kickoff_utc: "2026-12-28T20:00:00Z",
+						sales_deadline: "2026-12-28T11:30:00Z",
+						pool_regime: "active",
+						bonus_yuan: 0,
+						state: {
+							sales_amount: 42000000,
+							rollover_in: 18500000,
+							prize_tiers: null,
+							published_at: null,
+							source: "agent",
+						},
+					},
+				]),
+			),
+		);
+
+		const activeView = await renderAt("/desk");
+		const poolCapsule = await screen.findByTestId("status-bar-pool");
+		expect(poolCapsule).toHaveTextContent("26030");
+		expect(poolCapsule).toHaveTextContent("滚存");
+		activeView.unmount();
+	} finally {
+		workstationActions.setActivePoolSummary(null);
 	}
 });

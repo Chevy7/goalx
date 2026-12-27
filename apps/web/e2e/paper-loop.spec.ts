@@ -13,6 +13,7 @@ const repoRoot = path.resolve(import.meta.dirname, "../..");
 const DB_ENV = {
 	...process.env,
 	GOALX_DB_PATH: path.join(import.meta.dirname, "../test-results/loop-e2e.db"),
+	GOALX_CORPUS_ROOT: path.join(import.meta.dirname, "../test-results/loop-e2e-corpus"),
 };
 
 /** 在隔离库上执行只读 SQL，返回 JSON 行。 */
@@ -195,19 +196,17 @@ test("真实回录：实际条款结算、建议快照保留、账务按实际�
 	await expect(page.getByTestId("unified-slip-notice")).toContainText("已建建议");
 
 	await page.goto("/bets");
-	// 票 16：回录走右侧 Drawer（不再内联在表格列），含快照对照与按实际条款记账提示
+	// WC-05：统一实票回录面板（合并“回录实际条款”与“照单打票”，真金实盘强隔离视角）
 	await page
-		.locator('[data-testid="section-suggestions"] [data-testid="bet-row"]', {
-			hasText: "真金",
-		})
-		.getByRole("button", { name: "回录实际条款" })
+		.locator('[data-testid="section-suggestions"] [data-testid="bet-row"]')
+		.first()
+		.getByRole("button", { name: "实票回录 / 打票" })
 		.click();
-	const drawer = page.getByTestId("actual-drawer");
-	await drawer.getByLabel("实际金额").fill("12");
-	await drawer.getByLabel(/实际赔率/).fill("1.2");
-	await expect(page.getByTestId("actual-diff-note")).toContainText("按实际条款记账");
-	await drawer.getByRole("button", { name: "提交" }).click();
-	await expect(page.getByTestId("bets-message")).toContainText("已回录真实购买票");
+	const sheet = page.getByTestId("shop-execution-sheet");
+	await sheet.getByTestId("shop-printed-stake").fill("12");
+	await sheet.getByTestId("shop-terminal-odds").fill("1.2");
+	await sheet.getByTestId("shop-confirm-purchased").click();
+	await expect(page.getByTestId("bets-message")).toContainText("已回录实票");
 
 	// live 注金事件按实际金额 -12
 	const bank = await (await page.request.get("/api/v1/bankroll")).json();
@@ -231,17 +230,20 @@ test("开奖→结算→复盘：胜负面目、盈亏与缺 closing 诚实展�
 	await page.getByRole("button", { name: "结算批跑" }).click();
 	await expect(page.getByTestId("bets-message")).toContainText("结算完成");
 
-	// 复盘（票 16 分组：结算后的注全在已结算段，纸面/真金以行内徽章区分）：纸面单关
-	// ¥100@6.5 命中 +550；串关命中 +26.6；live 客胜腿此时未中 -12
+	// 复盘（WC-05 双账本强隔离：纸面账本与真金账本各自独立呈现）：
+	await page.getByTestId("ledger-switch-paper").click();
 	const settledSection = page.getByTestId("section-settled");
 	await expect(settledSection.getByText("+550.00")).toBeVisible();
 	await expect(settledSection.getByText("+26.60")).toBeVisible();
-	await expect(settledSection.locator('[data-testid="bet-row"]', { hasText: "真金" }).first()).toContainText("-12.00");
 	await expect(settledSection.getByText("缺 closing").first()).toBeVisible();
-	await expect(settledSection.getByText("live 单独分组")).toBeVisible();
+
+	await page.getByTestId("ledger-switch-live").click();
+	const liveSettledSection = page.getByTestId("section-settled");
+	await expect(liveSettledSection.locator('[data-testid="bet-row"]').first()).toContainText("-12.00");
+	await expect(liveSettledSection.getByText("live 单独分组")).toBeVisible();
 	// live 建议快照保留：¥10@1.30 → 实际 ¥12@1.20
-	await expect(settledSection.getByText("¥10.00→¥12.00")).toBeVisible();
-	await expect(settledSection.getByText("1.30→1.20")).toBeVisible();
+	await expect(liveSettledSection.getByText("¥10.00→¥12.00")).toBeVisible();
+	await expect(liveSettledSection.getByText("1.30→1.20")).toBeVisible();
 
 	const bank = await (await page.request.get("/api/v1/bankroll")).json();
 	expect(bank["balance"]).toBe(-12); // live 腿未中: 只有实际注金流出
@@ -263,12 +265,15 @@ test("更正路径：预览影响→带原因导入→原子重算，纸面资�
 	await page.getByRole("button", { name: "导入" }).click();
 	await expect(page.getByTestId("bets-message")).toContainText("已导入 1 条开奖结果");
 
-	// 原子重算：纸面单关/串关由胜转负（仍在已结算段，票 16 分组）
+	// 原子重算：纸面单关/串关由胜转负，真金客胜腿经更正反败为胜（实际条款 12×1.2=14.4，冲正兑付后余额 +2.4）
+	await page.getByTestId("ledger-switch-paper").click();
 	const settledSection = page.getByTestId("section-settled");
 	await expect(settledSection.getByText("+550.00")).toHaveCount(0);
 	await expect(settledSection.getByText("负").first()).toBeVisible();
-	// live 客胜腿经更正反败为胜: 实际条款 12×1.2=14.4, 冲正兑付后余额 +2.4
-	await expect(settledSection.locator('[data-testid="bet-row"]', { hasText: "真金" }).first()).toContainText("+2.40");
+
+	await page.getByTestId("ledger-switch-live").click();
+	const liveSettledAfter = page.getByTestId("section-settled");
+	await expect(liveSettledAfter.locator('[data-testid="bet-row"]').first()).toContainText("+2.40");
 	const bank = await (await page.request.get("/api/v1/bankroll")).json();
 	expect(Number(bank["balance"])).toBeCloseTo(2.4, 2);
 
@@ -463,6 +468,7 @@ test("票 09：响应丢失改单重提 → 409 恢复原结果，新键另建�
 	const conflictBet = dbRows(`SELECT id, mode, stake FROM bets WHERE client_request_id = '${originalKey}'`);
 	expect(conflictBet).toHaveLength(1);
 
+	await page.getByTestId("unified-slip-rekey-conflict").click();
 	await page.getByTestId("unified-slip-submit").click();
 	await expect(message).toContainText("已建建议 #");
 	const newKey = betPosts[2]?.["client_request_id"];
@@ -478,16 +484,23 @@ test("票 09：响应丢失改单重提 → 409 恢复原结果，新键另建�
 });
 
 test("浏览器、API 与 DB 最终状态一致", async ({ page }) => {
-	const apiBets = (
-		(await (await page.request.get("/api/v1/bets")).json()) as Array<{
-			id: number;
-		}>
-	).map((bet) => bet.id);
+	const apiBetsRaw = (await (await page.request.get("/api/v1/bets")).json()) as Array<{
+		id: number;
+		mode: "paper" | "live";
+	}>;
+	const apiBets = apiBetsRaw.map((bet) => bet.id);
 	const dbBets = dbRows("SELECT id FROM bets").map((row) => Number(row["id"]));
 	expect(new Set(apiBets)).toEqual(new Set(dbBets));
 
+	const paperCount = apiBetsRaw.filter((bet) => bet.mode === "paper").length;
+	const liveCount = apiBetsRaw.filter((bet) => bet.mode === "live").length;
+	expect(paperCount + liveCount).toBe(apiBets.length);
+
 	await page.goto("/bets");
-	await expect(page.getByTestId("bet-row")).toHaveCount(apiBets.length);
+	await page.getByTestId("ledger-switch-paper").click();
+	await expect(page.getByTestId("bet-row")).toHaveCount(paperCount);
+	await page.getByTestId("ledger-switch-live").click();
+	await expect(page.getByTestId("bet-row")).toHaveCount(liveCount);
 
 	// paper 流程全程 0 真金流水：bankroll 只有 live 的一笔 stake 与一笔 payout
 	const kinds = dbRows("SELECT kind, COUNT(*) AS n FROM bankroll_events GROUP BY kind ORDER BY kind");
@@ -520,12 +533,6 @@ test("跨页构票遇价变 409：研究页就地刷新按新价重提（报告�
 	await expect(page.getByTestId("unified-slip-notice")).toContainText(newPrice.toFixed(2));
 	await expect(page.getByTestId("pick-2-a")).toContainText(newPrice.toFixed(2));
 
-	await page.goto("/fixtures/1");
-	await page.getByTestId("pick-1-h").click();
-	await page.goto("/fixtures/2");
-	await page.getByTestId("pick-2-a").click();
-	await page.getByTestId("dock-tab-slip").click();
-	await page.getByTestId("slip-form-parlay").click();
-	await page.getByTestId("unified-slip-submit").click();
+	await page.getByTestId("unified-slip-retry-new-price").click();
 	await expect(page.getByTestId("unified-slip-notice")).toContainText("已建建议");
 });

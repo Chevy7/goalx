@@ -178,11 +178,7 @@ export function MarketHadPage({ embedded = false }: { embedded?: boolean } = {})
 					<EmptyState
 						variant="backend-unavailable"
 						message="连不上后端，玩法推荐加载失败。"
-						hint={
-							<>
-								用 <code>task server</code> 启动 API；首次使用先跑 <code>task ingest-jingcai</code> 拉取竞彩数据。
-							</>
-						}
+						hint="请确认本地 API 服务已启动，或前往语料与哨兵工作区同步竞彩盘面。"
 						action={{ label: "重试", onClick: () => void fixturesQuery.refetch() }}
 					/>
 				) : null}
@@ -191,11 +187,7 @@ export function MarketHadPage({ embedded = false }: { embedded?: boolean } = {})
 					<EmptyState
 						variant="no-data"
 						message="3 天内无在售场次。"
-						hint={
-							<>
-								玩法推荐随竞彩开售更新；刚搭好环境先跑 <code>task ingest-jingcai</code>。
-							</>
-						}
+						hint="玩法推荐随竞彩开售更新；若刚初始化环境，可前往语料与哨兵触发竞彩盘面同步。"
 						action={{ label: "刷新", onClick: () => void fixturesQuery.refetch() }}
 					/>
 				) : null}

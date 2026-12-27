@@ -428,6 +428,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bets/{bet_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 作废未锁定建议注(append-only; 已锁定/已结算/已作废返回 409)
+         * @description 将 open 且未锁定的草稿建议置为 cancelled（不物理删除，零资金变动）。
+         */
+        post: operations["cancel_bet_api_v1_bets__bet_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bets/{bet_id}/execution-receipt": {
         parameters: {
             query?: never;
@@ -460,13 +480,30 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 注级全量聚合(两模式分列; totalPnl/命中率/日桶累计; 不随列表有界截断)
-         * @description 复盘经济账的服务端单源（iterate 票 10）。
-         *
-         *     结算口径=已锁定且已结算；日桶=北京业务日。EV 双口径（共识/模型）给和
-         *     与计数，均值由消费方取口径后相除——共识优先、两口径不混算。
+         * 注级全量/多维切片聚合(两模式分列; ROI/最大回撤/DecisionKey去重CLV)
+         * @description 复盘经济账与多维切片的服务端单源（iterate 票 10 + WC-06 / Ex-A6）。
          */
         get: operations["get_bets_summary_api_v1_bets_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bets/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 已结算复盘分页明细(与 /bets/summary 同源多维切片; 支持 CSV 导出全量拉取)
+         * @description 按服务端多维切片返回已结算且已锁定/已购注单分页列表（含规范联赛名与回执）。
+         */
+        get: operations["list_bets_history_api_v1_bets_history_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -739,12 +776,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * AI 代采导入: 官方彩池销量/滚存
-         * @description 彩池资金状态代采入口（票 43 兜底层；官方销量四源直接 GET 不可得）。
+         * 官方彩池销量/滚存与奖级派彩奖金录入(触发纸面池票自动结算)
+         * @description 彩池资金状态与官方奖级派彩录入入口（票 43 + WC-10 派彩闭环）。
          *
-         *     代理用浏览器读官方公布页 → 结构化 → 本端点；source 记 agent；
-         *     幂等：同值重放不改库，新值覆盖（状态表语义=最新公布为准）。
-         *     触发方式=用户命令，不做自动定时。
+         *     支持按期次与玩法录入当期一/二等奖单注官方派彩金额及无效场次标记，
+         *     幂等保存并自动结算该期赛果齐备的纸面池票。
          */
         post: operations["import_pool_state_api_v1_pool_states_post"];
         delete?: never;
@@ -791,6 +827,26 @@ export interface paths {
          * @description 预览结果变化与受影响注的当前 vs 投影结算; 不落库、不冲正。
          */
         post: operations["preview_draw_results_api_v1_draw_results_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/draw-results/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 待出赛果与在途未结场次(近 3 日已开赛无赛果 ∪ 全部挂未结注场次)
+         * @description 返回近 3 日已开赛待出赛果场次与全部挂未结注场次（解决跨夜场隐身，WC-05）。
+         */
+        get: operations["list_pending_draw_fixtures_api_v1_draw_results_pending_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -870,7 +926,7 @@ export interface paths {
         };
         /**
          * 资金池状态
-         * @description Bankroll 余额与最近变动(仅 live 模式影响，ADR 0002)。
+         * @description Bankroll 余额、最近变动与纯交易净值/四步税后归因（仅 live 模式，ADR 0002）。
          */
         get: operations["get_bankroll_api_v1_bankroll_get"];
         put?: never;
@@ -901,6 +957,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bankroll/withdrawals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 记录出金(live 资金; 超出当前可用余额返回 422)
+         * @description 记录一笔真金出金(kind=withdraw)；绝不触碰任何投注盈亏与回撤指标。
+         */
+        post: operations["create_withdrawal_api_v1_bankroll_withdrawals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 记录一条独立期间成本(CostLedger; 不混入投注盈亏与真金 Bankroll)
+         * @description 向 CostLedger 追加数据订阅、LLM 调用、API credit 或其他独立运营成本。
+         */
+        post: operations["create_cost_entry_api_v1_costs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/costs/summary": {
         parameters: {
             query?: never;
@@ -909,7 +1005,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 期间成本摘要(金额/credits 分列)
+         * 期间成本摘要(金额/credits 分列 + 最近明细)
          * @description 已记账成本聚合; 未记录的成本不在内, 不视为总成本已覆盖。
          */
         get: operations["get_cost_summary_api_v1_costs_summary_get"];
@@ -985,6 +1081,26 @@ export interface paths {
         get: operations["get_validation_progress_api_v1_validation_progress_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/validation/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 人工审签策略版本晋升（强校验零活跃熔断、独立暴露与前瞻三条件）
+         * @description 人工审签晋升：任一熔断器 tripped 或验证条件未过均以 409 fail-closed 拒绝。
+         */
+        post: operations["promote_strategy_version_api_v1_validation_promote_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1303,6 +1419,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ops/recover/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 受运行锁保护的幂等手动恢复动作（盘面拉取 / 赛果同步 / 结算批跑）
+         * @description Execute manual ops recovery outside DB write tx and coalesce overlaps.
+         */
+        post: operations["trigger_ops_recovery_api_v1_ops_recover__action__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/polymarket/shadow": {
         parameters: {
             query?: never;
@@ -1551,6 +1687,18 @@ export interface components {
             smtp_configured: boolean;
         };
         /**
+         * AnchorBookColumnView
+         * @description Anchor coverage matrix column header metadata (resolved name + raw cid).
+         */
+        AnchorBookColumnView: {
+            /** Key */
+            key: string;
+            /** Raw Id */
+            raw_id: string;
+            /** Display Name */
+            display_name: string;
+        };
+        /**
          * AnchorMatrixView
          * @description Weekly anchor sentinel axes and per-competition coverage matrix.
          */
@@ -1564,6 +1712,8 @@ export interface components {
             degraded_reason: string | null;
             /** Checked At */
             checked_at: string;
+            /** Book Columns */
+            book_columns?: components["schemas"]["AnchorBookColumnView"][];
             /** Weekly Axes */
             weekly_axes: components["schemas"]["WeeklyAnchorAxisView"][];
             /** Competitions */
@@ -1682,13 +1832,31 @@ export interface components {
         };
         /**
          * BankrollResponse
-         * @description 资金页数据。
+         * @description 资金页数据（总余额与纯交易净盈亏/回撤/四步归因物理分栏，WC-07）。
          */
         BankrollResponse: {
             /** Balance */
             balance: number | null;
             /** Events */
             events: components["schemas"]["BankrollEventView"][];
+            /**
+             * Trading Net Pnl
+             * @default 0
+             */
+            trading_net_pnl: number;
+            /**
+             * Trading Max Drawdown
+             * @default 0
+             */
+            trading_max_drawdown: number;
+            /**
+             * Trading Current Drawdown
+             * @default 0
+             */
+            trading_current_drawdown: number;
+            /** Trading Curve */
+            trading_curve?: components["schemas"]["TradingCurvePointView"][];
+            attribution?: components["schemas"]["FourStepAttributionView"];
         };
         /**
          * BaselinePeriod
@@ -1729,6 +1897,14 @@ export interface components {
             };
             /** Limitations */
             limitations: string;
+        };
+        /**
+         * BetCancelPayload
+         * @description 作废未锁定建议注输入（append-only，WC-05 / Ex-A5）。
+         */
+        BetCancelPayload: {
+            /** Reason */
+            reason?: string | null;
         };
         /**
          * BetCreate
@@ -1796,6 +1972,8 @@ export interface components {
             printed_at?: string | null;
             /** Bankroll Delta */
             bankroll_delta: number;
+            /** Expected Payout */
+            expected_payout?: number | null;
             /** Note */
             note?: string | null;
             /** Recorded At */
@@ -1826,6 +2004,8 @@ export interface components {
             home_team?: string | null;
             /** Away Team */
             away_team?: string | null;
+            /** Competition */
+            competition?: string | null;
         };
         /**
          * BetMode
@@ -1885,6 +2065,10 @@ export interface components {
             profit: number | null;
             /** Settled At */
             settled_at: string | null;
+            /** Cancelled At */
+            cancelled_at?: string | null;
+            /** Cancel Reason */
+            cancel_reason?: string | null;
             /** Legs */
             legs: components["schemas"]["BetLegView"][];
             review?: components["schemas"]["BetReviewView"] | null;
@@ -1924,8 +2108,22 @@ export interface components {
             n_ev_model: number;
         };
         /**
+         * BetsHistoryPageView
+         * @description 服务端分页的已结算复盘明细响应（WC-06 / Ex-A6）。
+         */
+        BetsHistoryPageView: {
+            /** Total */
+            total: number;
+            /** Offset */
+            offset: number;
+            /** Limit */
+            limit: number;
+            /** Items */
+            items: components["schemas"]["BetView"][];
+        };
+        /**
          * BetsModeSummaryView
-         * @description 一个模式（paper/live）的全量聚合行（iterate 票 10）。
+         * @description 一个模式（paper/live）的全量聚合行（iterate 票 10 + WC-06）。
          */
         BetsModeSummaryView: {
             /** Mode */
@@ -1944,6 +2142,22 @@ export interface components {
             total_pnl: number;
             /** Stake Settled */
             stake_settled: number;
+            /** Roi Stake Weighted */
+            roi_stake_weighted?: number | null;
+            /**
+             * Max Drawdown
+             * @default 0
+             */
+            max_drawdown: number;
+            /** Avg Clv */
+            avg_clv?: number | null;
+            /** Clv Beat Rate */
+            clv_beat_rate?: number | null;
+            /**
+             * Clv N
+             * @default 0
+             */
+            clv_n: number;
             /** Sum Ev Consensus */
             sum_ev_consensus: number;
             /** N Ev Consensus */
@@ -1957,11 +2171,22 @@ export interface components {
         };
         /**
          * BetsSummaryView
-         * @description 全量聚合面（票 10）：两模式分列不混算，永不随列表有界截断。
+         * @description 全量/多维切片聚合面（票 10 + WC-06）：两模式分列不混算，附可选过滤维。
          */
         BetsSummaryView: {
             paper: components["schemas"]["BetsModeSummaryView"];
             live: components["schemas"]["BetsModeSummaryView"];
+            /** Competitions */
+            competitions?: string[];
+            /** Markets */
+            markets?: string[];
+            /** Strategy Versions */
+            strategy_versions?: string[];
+            /**
+             * Has Unversioned Strategy
+             * @default false
+             */
+            has_unversioned_strategy: boolean;
         };
         /**
          * BlindReviewPayload
@@ -1996,17 +2221,24 @@ export interface components {
         };
         /**
          * BookQuoteView
-         * @description 研究页一行：某欧赔 book 的最新三向报价。
+         * @description 研究页一行：某欧赔 book 的最新三向报价、初盘快照与书商分组。
          *
          *     ``book`` 为快照 source 原值（``srct:<space>:<cid>`` 或 legacy
          *     ``odds_api:<book>``）；``name`` 为书商字典显示名（name_en，仅
          *     srct 源且字典有名时给，否则前端回退 cid 剥前缀展示）；
-         *     ``captured_at`` 取该 book 三向中最新的捕获时点。
+         *     ``open_odds`` 仅在该书商存在早于当前快照的历史初盘时填充，绝不伪造。
          */
         BookQuoteView: {
             /** Book */
             book: string;
             odds: components["schemas"]["SelectionTriple"];
+            open_odds?: components["schemas"]["SelectionTriple"] | null;
+            /**
+             * Tier Group
+             * @default other
+             * @enum {string}
+             */
+            tier_group: "sharp" | "mainstream" | "other";
             /** Captured At */
             captured_at?: string | null;
             /** Name */
@@ -2025,6 +2257,23 @@ export interface components {
             mean_conf: number;
             /** Hit Rate */
             hit_rate: number;
+        };
+        /**
+         * CircuitBreakerView
+         * @description 自动回滚熔断器实时状态（WC-08）。
+         */
+        CircuitBreakerView: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "tripped" | "monitoring";
+            /** Detail */
+            detail: string;
         };
         /**
          * ClvBasisEntry
@@ -2364,6 +2613,49 @@ export interface components {
             probability: components["schemas"]["SelectionTriple"];
         };
         /**
+         * CostEntryCreatePayload
+         * @description 新增一条独立期间成本（人民币与 API credits 分列，WC-07 / Ex-A6）。
+         */
+        CostEntryCreatePayload: {
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "data_subscription" | "llm_api" | "odds_api_credit" | "other";
+            /**
+             * Amount Cny
+             * @default 0
+             */
+            amount_cny: number;
+            /**
+             * Units
+             * @default 0
+             */
+            units: number;
+            /** Note */
+            note?: string | null;
+            /** Occurred At */
+            occurred_at?: string | null;
+        };
+        /**
+         * CostEntryView
+         * @description 一条 CostLedger 独立成本明细（不混入投注盈亏与真金 Bankroll，WC-07）。
+         */
+        CostEntryView: {
+            /** Id */
+            id: number;
+            /** Occurred At */
+            occurred_at: string;
+            /** Category */
+            category: string;
+            /** Units */
+            units: number;
+            /** Amount Cny */
+            amount_cny: number;
+            /** Note */
+            note?: string | null;
+        };
+        /**
          * CostItemView
          * @description 一类已记账成本。
          */
@@ -2390,6 +2682,8 @@ export interface components {
             credits_used: number;
             /** Items */
             items: components["schemas"]["CostItemView"][];
+            /** Entries */
+            entries?: components["schemas"]["CostEntryView"][];
         };
         /**
          * CoverageRowView
@@ -2420,6 +2714,24 @@ export interface components {
             date: string;
             /** Value */
             value: number;
+        };
+        /**
+         * DailyEquityPointView
+         * @description 纸面账户逐业务日净值点（税额归属计税组所属业务日，WC-07）。
+         */
+        DailyEquityPointView: {
+            /** Date */
+            date: string;
+            /** Pre Tax Pnl */
+            pre_tax_pnl: number;
+            /** Tax Deducted */
+            tax_deducted: number;
+            /** After Tax Pnl */
+            after_tax_pnl: number;
+            /** Pre Tax Equity */
+            pre_tax_equity: number;
+            /** After Tax Equity */
+            after_tax_equity: number;
         };
         /**
          * DepositCreatedView
@@ -2811,7 +3123,7 @@ export interface components {
         };
         /**
          * FixtureResearchView
-         * @description 单场研究页读模型（票 wb-02）：逐书赔率 + 共识 + 模型 + 资格判定。
+         * @description 单场研究页读模型（票 wb-02 / WC-02）：逐书赔率 + 共识 + 模型 + 全玩法选注。
          */
         FixtureResearchView: {
             /** Fixture Id */
@@ -2854,6 +3166,9 @@ export interface components {
             anchor_tier?: ("pinnacle" | "crown_fallback" | "sbobet_fallback" | "soft_only" | "none") | null;
             model?: components["schemas"]["ModelForecastView"] | null;
             had_quote?: components["schemas"]["HadQuoteStatus"] | null;
+            hhad_quote?: components["schemas"]["ResearchHhadQuoteView"] | null;
+            ttg_quote?: components["schemas"]["ResearchGoalsQuoteView"] | null;
+            crs_quote?: components["schemas"]["ResearchGoalsQuoteView"] | null;
             /** Timeline */
             timeline?: components["schemas"]["MultiMarketTimelinePoint"][];
             /** Timeline Anchors */
@@ -2992,6 +3307,57 @@ export interface components {
             };
         };
         /**
+         * FourStepAttributionView
+         * @description 真金实盘四步税后归因瀑布（理论EV + 滑点 + CLV - 税负 + 残差 == 税后净利）。
+         */
+        FourStepAttributionView: {
+            /**
+             * Theoretical Ev
+             * @default 0
+             */
+            theoretical_ev: number;
+            /**
+             * Slippage Delta
+             * @default 0
+             */
+            slippage_delta: number;
+            /**
+             * Clv Delta
+             * @default 0
+             */
+            clv_delta: number;
+            /**
+             * Tax Total
+             * @default 0
+             */
+            tax_total: number;
+            /**
+             * Residual
+             * @default 0
+             */
+            residual: number;
+            /**
+             * Realized Net Pnl
+             * @default 0
+             */
+            realized_net_pnl: number;
+            /**
+             * Settled N
+             * @default 0
+             */
+            settled_n: number;
+            /**
+             * Receipts N
+             * @default 0
+             */
+            receipts_n: number;
+            /**
+             * Clv Bets N
+             * @default 0
+             */
+            clv_bets_n: number;
+        };
+        /**
          * GoalsFixtureView
          * @description 进球玩法页一行（票 wb-04）：场次信息 + ttg/crs 两块 + 模型出处。
          */
@@ -3035,11 +3401,10 @@ export interface components {
         };
         /**
          * GoalsSelectionView
-         * @description 进球类玩法一个选项：竞彩价、矩阵推导概率与模型 EV。
+         * @description 进球类玩法一个选项：竞彩价、矩阵推导概率、点估计 EV 与保守下界 EV_lower。
          *
-         *     EV 口径 = 模型概率 × 竞彩价 − 1（进球类无欧赔共识，区别于 had 的
-         *     共识 EV——had 信市场，进球类只有自家模型可依，见词典 model-prob）。
-         *     无 Forecast 的场次 probability/ev 诚实为 null。
+         *     EV 口径 = 模型概率 × 竞彩价 − 1；EV_lower 扣除不确定度惩罚以屏蔽高赔尾部噪声。
+         *     无 Forecast 的场次 probability/p_lower/ev/ev_lower 诚实为 null。
          */
         GoalsSelectionView: {
             /** Code */
@@ -3048,8 +3413,12 @@ export interface components {
             odds?: number | null;
             /** Probability */
             probability?: number | null;
+            /** P Lower */
+            p_lower?: number | null;
             /** Ev */
             ev?: number | null;
+            /** Ev Lower */
+            ev_lower?: number | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3159,7 +3528,7 @@ export interface components {
         };
         /**
          * HalfNpxgCardView
-         * @description 半场分拆真 npxG、红牌减员分钟与首发身价卡（诚实标注 pending_75m）。
+         * @description 半场分拆 npxG、红牌分钟、首发身价与赛程语境卡（诚实标缺失与 pending_75m）。
          */
         HalfNpxgCardView: {
             /** Home H1 Npxg */
@@ -3196,6 +3565,12 @@ export interface components {
             injuries?: string[];
             /** Weather Summary */
             weather_summary?: string | null;
+            /** Home Rest Days */
+            home_rest_days?: number | null;
+            /** Away Rest Days */
+            away_rest_days?: number | null;
+            /** Motivation Note */
+            motivation_note?: string | null;
         };
         /**
          * HhadCrossLineView
@@ -3617,6 +3992,34 @@ export interface components {
             body: string;
         };
         /**
+         * OpsRecoveryResultView
+         * @description Idempotent manual recovery action execution or coalesced status.
+         */
+        OpsRecoveryResultView: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "ingest_jingcai" | "sync_results" | "run_settlement";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "executed" | "already_running";
+            /** Coalesced */
+            coalesced: boolean;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Message */
+            message: string;
+            /** Ran At */
+            ran_at: string;
+            /** Summary */
+            summary?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
          * OpsSentinelView
          * @description Full /ops sentinel snapshot (`degraded` explicitly marks missing surfaces).
          */
@@ -3721,6 +4124,35 @@ export interface components {
              * @default 0
              */
             clv_bets_n: number;
+            /**
+             * Daily Equity
+             * @default []
+             */
+            daily_equity: components["schemas"]["DailyEquityPointView"][];
+        };
+        /**
+         * PendingDrawFixtureView
+         * @description 待出赛果/在途关联场次视图（近 3 日已开赛无赛果 ∪ 所有挂未结注场次，WC-05）。
+         */
+        PendingDrawFixtureView: {
+            /** Fixture Id */
+            fixture_id: number;
+            /** Match Code */
+            match_code?: string | null;
+            /** Business Date */
+            business_date?: string | null;
+            /** Competition */
+            competition: string;
+            /** Home Team */
+            home_team: string;
+            /** Away Team */
+            away_team: string;
+            /** Kickoff Utc */
+            kickoff_utc: string;
+            /** Has Open Bet */
+            has_open_bet: boolean;
+            /** Kicked Off */
+            kicked_off: boolean;
         };
         /**
          * PerMarketView
@@ -4098,6 +4530,8 @@ export interface components {
             stake_per_combination: number;
             /** Picks */
             picks: components["schemas"]["PoolPickPayload"][];
+            /** Bankers */
+            bankers?: number[];
         };
         /**
          * PoolSlipPreview
@@ -4117,7 +4551,7 @@ export interface components {
         };
         /**
          * PoolSlipPreviewRequest
-         * @description 复式组合预览输入（票 01/10）：与创建同载荷减 mode/note/期次（只读）。
+         * @description 复式组合预览输入（票 01/10 + WC-03 胆拖，只读）。
          */
         PoolSlipPreviewRequest: {
             /**
@@ -4133,21 +4567,40 @@ export interface components {
             stake_per_combination: number;
             /** Picks */
             picks: components["schemas"]["PoolPickPayload"][];
+            /** Bankers */
+            bankers?: number[];
         };
         /**
          * PoolStateImportPayload
-         * @description AI 代采入口（票 43 兜底层）：代理读官方公布销量/滚存 → 结构化提交。
+         * @description 官方销量/滚存与开奖派彩奖金录入入口（票 43 + WC-10 派彩闭环）。
          *
-         *     字段自描述、幂等（同值重放无效果）、无鉴权（单用户既定）；
-         *     与自动采集的第三方源以 source 区分（本端点固定 agent）。
+         *     支持结构化录入 ttt14/pick9/goals4 当期一/二等奖单注官方派彩金额及无效场次标记，
+         *     幂等合并并记录来源与录入时刻；触发该期纸面池票自动核对结算。
          */
         PoolStateImportPayload: {
             /** Period No */
             period_no: string;
+            /**
+             * Market Code
+             * @default ttt14
+             * @enum {string}
+             */
+            market_code: "ttt14" | "pick9" | "goals4";
             /** Sales Amount */
             sales_amount?: number | null;
             /** Rollover In */
             rollover_in?: number | null;
+            /** First Prize */
+            first_prize?: number | null;
+            /** Second Prize */
+            second_prize?: number | null;
+            /** Void Match Seqs */
+            void_match_seqs?: number[] | null;
+            /**
+             * Source
+             * @default agent
+             */
+            source: string;
             /** Prize Tiers */
             prize_tiers?: {
                 [key: string]: unknown;
@@ -4157,23 +4610,37 @@ export interface components {
         };
         /**
          * PoolStateImportView
-         * @description 代采导入结果。
+         * @description 代采/人工派彩导入结果。
          */
         PoolStateImportView: {
             /** Period No */
             period_no: string;
+            /**
+             * Market Code
+             * @default ttt14
+             */
+            market_code: string;
             /** Imported */
             imported: boolean;
+            /**
+             * Settled Slips
+             * @default 0
+             */
+            settled_slips: number;
         };
         /**
          * PoolStateView
-         * @description 一期资金状态（官方销量仅 AI 代采可得，无则整体 None）。
+         * @description 一期资金状态（官方销量/派彩可由人工或 AI 代采录入，无则整体 None）。
          */
         PoolStateView: {
             /** Sales Amount */
             sales_amount?: number | null;
             /** Rollover In */
             rollover_in?: number | null;
+            /** Prize Tiers */
+            prize_tiers?: {
+                [key: string]: unknown;
+            } | null;
             /** Published At */
             published_at?: string | null;
             /** Source */
@@ -4400,6 +4867,65 @@ export interface components {
             recorded: boolean;
         };
         /**
+         * ResearchGoalsQuoteView
+         * @description 单场深研 TTG / CRS 玩法整块报价与销售资格视图（WC-02）。
+         */
+        ResearchGoalsQuoteView: {
+            /** Selections */
+            selections?: components["schemas"]["ResearchGoalsSelectionView"][];
+            /** Single Eligible */
+            single_eligible?: boolean | null;
+            /** Sale State */
+            sale_state?: string | null;
+            /**
+             * Pickable
+             * @default false
+             */
+            pickable: boolean;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /**
+         * ResearchGoalsSelectionView
+         * @description 单场深研 TTG / CRS 单选项报价与保守 EV_lower 视图（WC-02）。
+         */
+        ResearchGoalsSelectionView: {
+            /** Code */
+            code: string;
+            /** Odds */
+            odds?: number | null;
+            /** Probability */
+            probability?: number | null;
+            /** P Lower */
+            p_lower?: number | null;
+            /** Ev */
+            ev?: number | null;
+            /** Ev Lower */
+            ev_lower?: number | null;
+        };
+        /**
+         * ResearchHhadQuoteView
+         * @description 单场深研 HHAD 让球胜平负报价与保守 EV_lower 视图（WC-02）。
+         */
+        ResearchHhadQuoteView: {
+            /** Goal Line */
+            goal_line?: number | null;
+            odds: components["schemas"]["SelectionTriple"];
+            probability?: components["schemas"]["SelectionTriple"] | null;
+            ev_lower?: components["schemas"]["SelectionTriple"] | null;
+            /** Single Eligible */
+            single_eligible?: boolean | null;
+            /** Sale State */
+            sale_state?: string | null;
+            /**
+             * Pickable
+             * @default false
+             */
+            pickable: boolean;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /**
          * ReviewItemView
          * @description 一场的复核项（赛前 JS 路由 / 赛后一对一错，双路可并存）。
          */
@@ -4419,7 +4945,7 @@ export interface components {
         };
         /**
          * ReviewQueueItemView
-         * @description 复核队列一行（含对阵信息，免前端二次取数）。
+         * @description 复核队列一行（含对阵信息、三轨概率、存证情报与完场比分，免前端二次取数）。
          */
         ReviewQueueItemView: {
             /** Id */
@@ -4442,6 +4968,14 @@ export interface components {
             status: string;
             /** Created At */
             created_at: string;
+            /** Tracks */
+            tracks?: {
+                [key: string]: components["schemas"]["TrackTripleView"] | null;
+            };
+            /** Intels */
+            intels?: components["schemas"]["IntelItemView"][];
+            /** Final Score */
+            final_score?: string | null;
         };
         /**
          * ReviewQueueView
@@ -4553,6 +5087,28 @@ export interface components {
             pool_stake_total: number;
             /** Quarantined Combinations */
             quarantined_combinations: number;
+            /** Pool Period Id */
+            pool_period_id?: number | null;
+            /** Pool Period No */
+            pool_period_no?: string | null;
+            /** Pool Market Code */
+            pool_market_code?: string | null;
+            /** Pool Settlement Status */
+            pool_settlement_status?: ("pending_results" | "awaiting_payout_tier" | "settled") | null;
+            /** Pool Gross Payout */
+            pool_gross_payout?: number | null;
+            /** Pool Tax Withheld */
+            pool_tax_withheld?: number | null;
+            /** Pool Net Payout */
+            pool_net_payout?: number | null;
+            /** Pool Net Profit */
+            pool_net_profit?: number | null;
+            /** Pool Tier Hits */
+            pool_tier_hits?: {
+                [key: string]: number;
+            } | null;
+            /** Pool Settlement Notes */
+            pool_settlement_notes?: string[] | null;
         };
         /**
          * SportteryVenueListing
@@ -4682,6 +5238,80 @@ export interface components {
              * @default 0
              */
             max_drawdown: number;
+        };
+        /**
+         * StrategyLifecycleItemView
+         * @description 已注册策略版本的六梯状态机与实战样本摘要（WC-08）。
+         */
+        StrategyLifecycleItemView: {
+            /** Version Id */
+            version_id: number;
+            /** Label */
+            label: string;
+            /** Estimator Version */
+            estimator_version: string;
+            /** Calibration Version */
+            calibration_version: string;
+            /** Params Version */
+            params_version: string;
+            /** State */
+            state: string;
+            /** Created At */
+            created_at: string;
+            /** Last Transition At */
+            last_transition_at: string;
+            /** Last Actor */
+            last_actor: string;
+            /** Last Reason */
+            last_reason: string;
+            /** Bets N */
+            bets_n: number;
+            /** Settled N */
+            settled_n: number;
+            /** Profit Settled */
+            profit_settled: number;
+            /** Clv N */
+            clv_n: number;
+            /** Mean Clv */
+            mean_clv?: number | null;
+        };
+        /**
+         * StrategyPromoteRequest
+         * @description 人工审签策略版本晋升请求（append-only 审计账，WC-08）。
+         */
+        StrategyPromoteRequest: {
+            /** Version Id */
+            version_id: number;
+            /**
+             * To State
+             * @enum {string}
+             */
+            to_state: "registered" | "shadow" | "probe" | "candidate" | "live-paper" | "live-real";
+            /** Reason */
+            reason: string;
+            /**
+             * Actor Name
+             * @default operator
+             */
+            actor_name: string;
+        };
+        /**
+         * StrategyPromoteResultView
+         * @description 人工审签晋升落账回执。
+         */
+        StrategyPromoteResultView: {
+            /** Version Id */
+            version_id: number;
+            /** Label */
+            label: string;
+            /** From State */
+            from_state: string;
+            /** To State */
+            to_state: string;
+            /** Actor */
+            actor: string;
+            /** Reason */
+            reason: string;
         };
         /**
          * TargetPlanPayload
@@ -4998,6 +5628,18 @@ export interface components {
             analyst: boolean;
         };
         /**
+         * TradingCurvePointView
+         * @description 纯交易累计盈亏曲线节点（剔除出入金与期间成本，按计税组业务日扣税，WC-07）。
+         */
+        TradingCurvePointView: {
+            /** Date */
+            date: string;
+            /** Value */
+            value: number;
+            /** After Tax Value */
+            after_tax_value?: number | null;
+        };
+        /**
          * TrajectoryPointView
          * @description 24h 双线火花线单点（尖锐锚 vs 竞彩隐含概率）。
          */
@@ -5040,6 +5682,20 @@ export interface components {
             clv: components["schemas"]["ClvReport"];
             forward: components["schemas"]["ForwardSkillReport"];
             latest_run?: components["schemas"]["BacktestRunView"] | null;
+            /**
+             * Independent Exposures N
+             * @default 0
+             */
+            independent_exposures_n: number;
+            /**
+             * Active Stage
+             * @default shadow
+             */
+            active_stage: string;
+            /** Breakers */
+            breakers?: components["schemas"]["CircuitBreakerView"][];
+            /** Strategies */
+            strategies?: components["schemas"]["StrategyLifecycleItemView"][];
         };
         /**
          * VerdictPayload
@@ -5095,6 +5751,24 @@ export interface components {
             };
             /** Computed At */
             computed_at: string;
+        };
+        /**
+         * WithdrawalPayload
+         * @description 一笔真金出金输入（超额 422 拒绝，WC-07 / Ex-A6）。
+         */
+        WithdrawalPayload: {
+            /**
+             * Amount Cny
+             * @description 出金金额(人民币, 必须 > 0 且 <= 当前余额)
+             */
+            amount_cny: number;
+            /**
+             * Occurred At
+             * @description 发生时点(UTC ISO); 缺省取服务器当前时间
+             */
+            occurred_at?: string | null;
+            /** Note */
+            note?: string | null;
         };
         /**
          * YieldPoint
@@ -5816,6 +6490,55 @@ export interface operations {
             };
         };
     };
+    cancel_bet_api_v1_bets__bet_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bet_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BetCancelPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BetView"];
+                };
+            };
+            /** @description bet 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 已锁定、已购、已结算或已作废，禁止作废 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_execution_receipt_api_v1_bets__bet_id__execution_receipt_post: {
         parameters: {
             query?: never;
@@ -5874,7 +6597,16 @@ export interface operations {
     };
     get_bets_summary_api_v1_bets_summary_get: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: components["schemas"]["BetMode"] | null;
+                start_date?: string | null;
+                end_date?: string | null;
+                competition?: string | null;
+                market_code?: string | null;
+                strategy_version?: string | null;
+                slip_form?: ("all" | "single" | "parlay") | null;
+                status?: ("all" | "won" | "lost" | "void") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5888,6 +6620,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BetsSummaryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_bets_history_api_v1_bets_history_get: {
+        parameters: {
+            query?: {
+                mode?: components["schemas"]["BetMode"] | null;
+                start_date?: string | null;
+                end_date?: string | null;
+                competition?: string | null;
+                market_code?: string | null;
+                strategy_version?: string | null;
+                slip_form?: ("all" | "single" | "parlay") | null;
+                status?: ("all" | "won" | "lost" | "void") | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BetsHistoryPageView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -6340,14 +7121,12 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description 奖级金额或无效场次序号不合法 */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -6465,6 +7244,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_pending_draw_fixtures_api_v1_draw_results_pending_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingDrawFixtureView"][];
                 };
             };
         };
@@ -6603,6 +7402,77 @@ export interface operations {
             };
         };
     };
+    create_withdrawal_api_v1_bankroll_withdrawals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawalPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DepositCreatedView"];
+                };
+            };
+            /** @description 出金金额非法(≤0) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 出金金额超出当前可用真金余额 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_cost_entry_api_v1_costs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CostEntryCreatePayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostEntryView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_cost_summary_api_v1_costs_summary_get: {
         parameters: {
             query?: {
@@ -6713,6 +7583,53 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ValidationProgressView"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    promote_strategy_version_api_v1_validation_promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StrategyPromoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrategyPromoteResultView"];
+                };
+            };
+            /** @description 策略版本不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 熔断触发、验证门槛未达标或非法梯级转移 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -7165,6 +8082,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestAlertResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trigger_ops_recovery_api_v1_ops_recover__action__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action: "ingest_jingcai" | "sync_results" | "run_settlement";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsRecoveryResultView"];
                 };
             };
             /** @description Validation Error */

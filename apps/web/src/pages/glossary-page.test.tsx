@@ -59,3 +59,12 @@ test("search filters by term/alias/definition and empties into no-data with a re
 	await user.click(within(empty).getByRole("button", { name: "清空检索" }));
 	expect(screen.getAllByRole("article")).toHaveLength(GLOSSARY.length);
 });
+
+test("WC-01: syncs search box bidirectionally with URL ?q= deep link and hides outdated first-batch copy", async () => {
+	await renderAt("/glossary?q=EV_lower");
+
+	const search = await screen.findByTestId("glossary-search");
+	expect(search).toHaveValue("EV_lower");
+	expect(screen.getByTestId("glossary-card-ev-lower")).toBeInTheDocument();
+	expect(screen.queryByText(/首批 10 条/)).not.toBeInTheDocument();
+});

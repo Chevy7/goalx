@@ -468,3 +468,32 @@ describe("slipFormPlan 两口径黄金样例（票 02）", () => {
 		expect(slipFormSummary(slipFormPlan([{ ev: -0.25, stake: 20 }], "parlay"))).toContain("预期 -¥5.00");
 	});
 });
+
+describe("Ex-A4: EV_lower 长尾尾部防噪门禁", () => {
+	test("CRS 4:2 @80.00 点估计 EV=+20.0% 但 EV_lower=-36.0% 时禁止入选组合推荐，默认按 EV_lower 排序", () => {
+		const longshotTrap = goalsRow({ fixture_id: 10, match_code: "周六010" }, [
+			{ code: "2", odds: 3.5, probability: 0.2, ev: -0.3, p_lower: 0.17, ev_lower: -0.405 },
+		]);
+		const withTailNoise: GoalsFixture = {
+			...longshotTrap,
+			crs: {
+				...longshotTrap.crs,
+				selections: [{ code: "4:2", odds: 80.0, probability: 0.015, ev: 0.2, p_lower: 0.008, ev_lower: -0.36 }],
+			},
+		};
+		const genuineEdge = goalsRow({ fixture_id: 11, match_code: "周六011" }, [
+			{ code: "2", odds: 4.5, probability: 0.26, ev: 0.17, p_lower: 0.228, ev_lower: 0.026 },
+		]);
+
+		const combo = buildGoalsCombo({ rows: [withTailNoise, genuineEdge], bankroll: 1000, now: Date.now() });
+		expect(combo.picks).toHaveLength(1);
+		expect(combo.picks[0]?.fixture.fixture_id).toBe(11);
+		expect(combo.picks[0]?.selection).toBe("2");
+
+		const defaultFeed = rankGoalsFixturesForFeed([withTailNoise, genuineEdge]);
+		expect(defaultFeed.map((f) => f.fixture_id)).toEqual([11, 10]);
+
+		const pointFeed = rankGoalsFixturesForFeed([withTailNoise, genuineEdge], "ev");
+		expect(pointFeed.map((f) => f.fixture_id)).toEqual([10, 11]);
+	});
+});

@@ -470,51 +470,136 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 
 @dataclass(frozen=True)
 class FixtureBrief:
-    """Compact fixture display identity for ticket/receipt enrichment."""
+    """Compact fixture display identity for ticket/receipt/history enrichment."""
 
     fixture_id: int
     match_code: str | None
     home_team: str
     away_team: str
+    competition: str | None = None
+    kickoff_utc: str | None = None
+    business_date: str | None = None
 
 
 def fixture_briefs_by_ids(
     conn: sqlite3.Connection, fixture_ids: Iterable[int]
 ) -> dict[int, FixtureBrief]:
-    """Batch-load ``(match_code, home_team, away_team)`` for ``fixture_ids``."""
+    """Batch-load ``FixtureBrief`` metadata keyed by ``fixture_id``."""
     ids = sorted({int(fid) for fid in fixture_ids})
     if not ids:
         return {}
-    placeholders = ",".join("?" for _ in ids)
-    rows = conn.execute(
+    out: dict[int, FixtureBrief] = {}
+    chunk_size = 900
+    for start in range(0, len(ids), chunk_size):
+        chunk = ids[start : start + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT f.id AS fixture_id,
+                   f.kickoff_utc AS kickoff_utc,
+                   c.name AS competition,
+                   (
+                       SELECT mc.code FROM match_codes mc
+                       WHERE mc.fixture_id = f.id AND mc.kind = 'jingcai'
+                       ORDER BY mc.business_date DESC, mc.code
+                       LIMIT 1
+                   ) AS match_code,
+                   (
+                       SELECT mc.business_date FROM match_codes mc
+                       WHERE mc.fixture_id = f.id AND mc.kind = 'jingcai'
+                       ORDER BY mc.business_date DESC, mc.code
+                       LIMIT 1
+                   ) AS business_date,
+                   ht.canonical_name AS home_team,
+                   at2.canonical_name AS away_team
+            FROM fixtures f
+            JOIN competitions c ON c.id = f.competition_id
+            JOIN teams ht ON ht.id = f.home_team_id
+            JOIN teams at2 ON at2.id = f.away_team_id
+            WHERE f.id IN ({placeholders})
+            """,  # noqa: S608 constant placeholder expansion
+            chunk,
+        ).fetchall()
+        for row in rows:
+            out[int(row["fixture_id"])] = FixtureBrief(
+                fixture_id=int(row["fixture_id"]),
+                match_code=(
+                    str(row["match_code"]) if row["match_code"] is not None else None
+                ),
+                home_team=str(row["home_team"]),
+                away_team=str(row["away_team"]),
+                competition=(
+                    str(row["competition"]) if row["competition"] is not None else None
+                ),
+                kickoff_utc=(
+                    str(row["kickoff_utc"]) if row["kickoff_utc"] is not None else None
+                ),
+                business_date=(
+                    str(row["business_date"])
+                    if row["business_date"] is not None
+                    else None
+                ),
+            )
+    return out
+
+
+def pending_draw_fixtures_window(
+    conn: sqlite3.Connection,
+    *,
+    business_dates: tuple[str, ...],
+    open_fixture_ids: Iterable[int],
+    now_utc_iso: str,
+) -> list[sqlite3.Row]:
+    """待出赛果清单（WC-05）：近 3 日已开赛场次 ∪ 挂未结注场次（剔除已有赛果）。"""
+    open_ids = sorted({int(fid) for fid in open_fixture_ids})
+    date_marks = ",".join("?" for _ in business_dates)
+    params: list[object] = [*business_dates, now_utc_iso]
+    open_clause = ""
+    if open_ids:
+        open_marks = ",".join("?" for _ in open_ids)
+        open_clause = f" OR f.id IN ({open_marks})"
+        params.extend(open_ids)
+    return conn.execute(
         f"""
         SELECT f.id AS fixture_id,
+               f.kickoff_utc AS kickoff_utc,
+               c.name AS competition,
                (
                    SELECT mc.code FROM match_codes mc
                    WHERE mc.fixture_id = f.id AND mc.kind = 'jingcai'
                    ORDER BY mc.business_date DESC, mc.code
                    LIMIT 1
                ) AS match_code,
+               (
+                   SELECT mc.business_date FROM match_codes mc
+                   WHERE mc.fixture_id = f.id AND mc.kind = 'jingcai'
+                   ORDER BY mc.business_date DESC, mc.code
+                   LIMIT 1
+               ) AS business_date,
                ht.canonical_name AS home_team,
                at2.canonical_name AS away_team
         FROM fixtures f
+        JOIN competitions c ON c.id = f.competition_id
         JOIN teams ht ON ht.id = f.home_team_id
         JOIN teams at2 ON at2.id = f.away_team_id
-        WHERE f.id IN ({placeholders})
-        """,  # noqa: S608 constant placeholder expansion
-        ids,
+        LEFT JOIN draw_results dr ON dr.fixture_id = f.id
+        WHERE dr.id IS NULL
+          AND (
+              (
+                  EXISTS (
+                      SELECT 1 FROM match_codes mc2
+                      WHERE mc2.fixture_id = f.id
+                        AND mc2.kind = 'jingcai'
+                        AND mc2.business_date IN ({date_marks})
+                  )
+                  AND f.kickoff_utc <= ?
+              )
+              {open_clause}
+          )
+        ORDER BY f.kickoff_utc ASC, f.id ASC
+        """,  # noqa: S608
+        params,
     ).fetchall()
-    return {
-        int(row["fixture_id"]): FixtureBrief(
-            fixture_id=int(row["fixture_id"]),
-            match_code=str(row["match_code"])
-            if row["match_code"] is not None
-            else None,
-            home_team=str(row["home_team"]),
-            away_team=str(row["away_team"]),
-        )
-        for row in rows
-    }
 
 
 def upcoming_fixtures_within(
@@ -1306,6 +1391,26 @@ def fixture_detail(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | N
         """,
         (fixture_id,),
     ).fetchone()
+
+
+def previous_team_kickoff_utc(
+    conn: sqlite3.Connection,
+    team_id: int,
+    before_kickoff_utc: str,
+) -> str | None:
+    """查询该队严格早于 ``before_kickoff_utc`` 的最近一场比赛开球时刻（无则 None）。"""
+    row = conn.execute(
+        """
+        SELECT MAX(kickoff_utc) AS prev_ko
+        FROM fixtures
+        WHERE (home_team_id = ? OR away_team_id = ?)
+          AND kickoff_utc < ?
+        """,
+        (team_id, team_id, before_kickoff_utc),
+    ).fetchone()
+    if row is None or row["prev_ko"] is None:
+        return None
+    return str(row["prev_ko"])
 
 
 def fixtures_for_board_window(  # noqa: C901

@@ -2,21 +2,36 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import {
 	type BankrollEvent,
+	type CostEntry,
+	type CostEntryCreateInput,
+	createCostEntry,
 	createDeposit,
+	createWithdrawal,
 	type DepositCreated,
 	type DepositInput,
 	fetchBankroll,
 	fetchCostSummary,
+	type WithdrawalInput,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
+import { PortfolioAttributionChart } from "../components/charts/portfolio-attribution-chart";
+import { computeFourStepAttribution, type EquityCurvePoint } from "../components/charts/portfolio-attribution-option";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
 import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { resolveChartPalette } from "../lib/oklch";
 import { bankrollKey, costsKey } from "../lib/query-keys";
-import { beijingBusinessDate, errorText, parseShanghaiDateTimeLocal, shortTime, TABULAR_NUMS } from "../lib/ui";
+import {
+	beijingBusinessDate,
+	errorText,
+	parseShanghaiDateTimeLocal,
+	pnlClass,
+	shortTime,
+	signedCny,
+	TABULAR_NUMS,
+} from "../lib/ui";
 
 /**
  * 票 20：资金页重设计落地（票 09 定稿 = 唯一事实源）。
@@ -43,6 +58,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 	odds_api_credit: "The Odds API credits",
 	llm_api: "LLM 调用",
 	data_subscription: "数据订阅",
+	other: "其他成本",
 };
 
 // ---- 纯函数：余额曲线（use-echarts 测试约定：数据 → option 映射直接断言） ----
@@ -243,23 +259,282 @@ function DepositForm({ onSuccess, onCancel }: DepositFormProps) {
 	);
 }
 
+function WithdrawForm({
+	maxBalance,
+	onSuccess,
+	onCancel,
+}: {
+	maxBalance: number;
+	onSuccess: (result: DepositCreated) => void;
+	onCancel: () => void;
+}) {
+	const [amount, setAmount] = useState("");
+	const [occurredAt, setOccurredAt] = useState("");
+	const [note, setNote] = useState("");
+	const [problem, setProblem] = useState<string | null>(null);
+	const queryClient = useQueryClient();
+
+	const withdraw = useMutation({
+		mutationFn: (input: WithdrawalInput) => createWithdrawal(input),
+		onSuccess: (result) => {
+			void queryClient.invalidateQueries({ queryKey: bankrollKey });
+			onSuccess(result);
+		},
+		onError: (error) => setProblem(`出金失败：${errorText(error)}`),
+	});
+
+	function submit() {
+		const amountValue = Number(amount);
+		if (amount.trim() === "" || Number.isNaN(amountValue) || amountValue <= 0) {
+			setProblem("出金金额必须大于 0。");
+			return;
+		}
+		setProblem(null);
+		const rawDate = occurredAt.trim();
+		const parsed = parseShanghaiDateTimeLocal(rawDate);
+		withdraw.mutate({
+			amount_cny: amountValue,
+			occurred_at: parsed ? parsed.toISOString() : null,
+			note: note.trim() === "" ? null : note.trim(),
+		});
+	}
+
+	return (
+		<form
+			data-testid="withdraw-form"
+			className="mt-4 rounded-lg border border-border bg-card p-4"
+			onSubmit={(event) => {
+				event.preventDefault();
+				submit();
+			}}
+		>
+			<p className="text-sm font-medium">记录一笔出金</p>
+			<p className="mt-1 text-xs text-muted-foreground">
+				出金仅调减真金可用余额（当前最多 ¥{maxBalance.toFixed(2)}），绝不改变交易净盈亏与最大回撤。
+			</p>
+			<div className="mt-3 flex flex-wrap items-end gap-3">
+				<div>
+					<label htmlFor="withdraw-amount" className="block text-xs text-muted-foreground">
+						出金金额（¥）
+					</label>
+					<input
+						id="withdraw-amount"
+						data-testid="withdraw-amount"
+						type="number"
+						step="0.01"
+						value={amount}
+						onChange={(event) => setAmount(event.target.value)}
+						className={`w-32 rounded-md border border-input bg-background px-2 py-1.5 text-sm ${TABULAR_NUMS}`}
+					/>
+				</div>
+				<div>
+					<label htmlFor="withdraw-date" className="block text-xs text-muted-foreground">
+						发生时间（留空 = 现在）
+					</label>
+					<input
+						id="withdraw-date"
+						data-testid="withdraw-date"
+						type="datetime-local"
+						value={occurredAt}
+						onChange={(event) => setOccurredAt(event.target.value)}
+						className="w-56 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+					/>
+				</div>
+				<div>
+					<label htmlFor="withdraw-note" className="block text-xs text-muted-foreground">
+						备注
+					</label>
+					<input
+						id="withdraw-note"
+						data-testid="withdraw-note"
+						type="text"
+						value={note}
+						onChange={(event) => setNote(event.target.value)}
+						className="w-44 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+					/>
+				</div>
+				<Button type="submit" size="sm" disabled={withdraw.isPending} data-testid="withdraw-submit">
+					{withdraw.isPending ? "提交中…" : "提交出金"}
+				</Button>
+				<Button type="button" variant="ghost" size="sm" onClick={onCancel} data-testid="withdraw-cancel">
+					取消
+				</Button>
+			</div>
+			{problem ? (
+				<p data-testid="withdraw-problem" className="mt-2 text-xs text-loss" role="alert">
+					{problem}
+				</p>
+			) : null}
+		</form>
+	);
+}
+
+function CostEntryForm({ onSuccess, onCancel }: { onSuccess: (entry: CostEntry) => void; onCancel: () => void }) {
+	const [category, setCategory] = useState<CostEntryCreateInput["category"]>("data_subscription");
+	const [amountCny, setAmountCny] = useState("");
+	const [units, setUnits] = useState("");
+	const [note, setNote] = useState("");
+	const [problem, setProblem] = useState<string | null>(null);
+	const queryClient = useQueryClient();
+
+	const createCost = useMutation({
+		mutationFn: (input: CostEntryCreateInput) => createCostEntry(input),
+		onSuccess: (entry) => {
+			void queryClient.invalidateQueries({ queryKey: costsKey });
+			onSuccess(entry);
+		},
+		onError: (error) => setProblem(`成本记录失败：${errorText(error)}`),
+	});
+
+	function submit() {
+		const cnyVal = amountCny.trim() === "" ? 0 : Number(amountCny);
+		const unitsVal = units.trim() === "" ? 0 : Number(units);
+		if (
+			Number.isNaN(cnyVal) ||
+			cnyVal < 0 ||
+			Number.isNaN(unitsVal) ||
+			unitsVal < 0 ||
+			(cnyVal <= 0 && unitsVal <= 0)
+		) {
+			setProblem("金额（¥）与 API credits 至少填写一项大于 0 的数值。");
+			return;
+		}
+		setProblem(null);
+		createCost.mutate({
+			category,
+			amount_cny: cnyVal,
+			units: unitsVal,
+			note: note.trim() === "" ? null : note.trim(),
+		});
+	}
+
+	return (
+		<form
+			data-testid="cost-form"
+			className="mt-3 rounded-lg border border-border bg-surface-1 p-3"
+			onSubmit={(e) => {
+				e.preventDefault();
+				submit();
+			}}
+		>
+			<p className="text-xs font-medium text-foreground">
+				新增独立期间成本（CostLedger · 物理隔离于投注盈亏与 Bankroll）
+			</p>
+			<div className="mt-2.5 flex flex-wrap items-end gap-3 text-xs">
+				<label className="flex flex-col gap-1">
+					<span className="text-muted-foreground">成本类别</span>
+					<select
+						data-testid="cost-category"
+						value={category}
+						onChange={(e) => setCategory(e.target.value as CostEntryCreateInput["category"])}
+						className="rounded-md border border-input bg-background px-2 py-1.5 text-xs"
+					>
+						<option value="data_subscription">数据订阅</option>
+						<option value="llm_api">LLM 调用</option>
+						<option value="odds_api_credit">The Odds API credits</option>
+						<option value="other">其他成本</option>
+					</select>
+				</label>
+				<label className="flex flex-col gap-1">
+					<span className="text-muted-foreground">金额（¥）</span>
+					<input
+						type="number"
+						step="0.01"
+						min="0"
+						data-testid="cost-amount"
+						value={amountCny}
+						onChange={(e) => setAmountCny(e.target.value)}
+						placeholder="0.00"
+						className={`w-28 rounded-md border border-input bg-background px-2 py-1.5 text-xs ${TABULAR_NUMS}`}
+					/>
+				</label>
+				<label className="flex flex-col gap-1">
+					<span className="text-muted-foreground">units / credits</span>
+					<input
+						type="number"
+						step="1"
+						min="0"
+						data-testid="cost-units"
+						value={units}
+						onChange={(e) => setUnits(e.target.value)}
+						placeholder="0"
+						className={`w-24 rounded-md border border-input bg-background px-2 py-1.5 text-xs ${TABULAR_NUMS}`}
+					/>
+				</label>
+				<label className="flex flex-col gap-1">
+					<span className="text-muted-foreground">备注</span>
+					<input
+						type="text"
+						data-testid="cost-note"
+						value={note}
+						onChange={(e) => setNote(e.target.value)}
+						placeholder="如：月度情报订阅"
+						className="w-40 rounded-md border border-input bg-background px-2 py-1.5 text-xs"
+					/>
+				</label>
+				<Button type="submit" size="sm" disabled={createCost.isPending} data-testid="cost-submit">
+					{createCost.isPending ? "保存中…" : "保存成本"}
+				</Button>
+				<Button type="button" variant="ghost" size="sm" onClick={onCancel} data-testid="cost-cancel">
+					取消
+				</Button>
+			</div>
+			{problem ? (
+				<p data-testid="cost-problem" className="mt-2 text-xs text-loss" role="alert">
+					{problem}
+				</p>
+			) : null}
+		</form>
+	);
+}
+
 // ---- 页面 ----
 
 export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const bankroll = useQuery({ queryKey: bankrollKey, queryFn: () => fetchBankroll() });
 	const costs = useQuery({ queryKey: costsKey, queryFn: () => fetchCostSummary() });
 	const [depositOpen, setDepositOpen] = useState(false);
+	const [withdrawOpen, setWithdrawOpen] = useState(false);
+	const [costOpen, setCostOpen] = useState(false);
 	const [message, setMessage] = useState<string | null>(null);
 
 	const data = bankroll.data ?? null;
 	const events = data?.events ?? [];
-	// 票 05 E17 correctness F2：points 引用稳定——无关重渲染（入金弹窗等）
-	// 不再触发图表 setOption 重置交互态
 	const points = useMemo(() => (data ? balancePoints(events) : []), [data, events]);
+	const tradingNetPnl = data?.trading_net_pnl ?? 0;
+	const tradingMaxDd = data?.trading_max_drawdown ?? 0;
+	const tradingCurDd = data?.trading_current_drawdown ?? 0;
+	const liveAttrRaw = data?.attribution;
+	const liveAttribution = useMemo(
+		() =>
+			computeFourStepAttribution({
+				theoreticalEv: liveAttrRaw?.theoretical_ev ?? 0,
+				slippageDelta: liveAttrRaw?.slippage_delta ?? 0,
+				clvAdjustment: liveAttrRaw?.clv_delta ?? 0,
+				taxDeducted: liveAttrRaw?.tax_total ?? 0,
+				realizedAfterTaxPnl: liveAttrRaw?.realized_net_pnl ?? 0,
+			}),
+		[liveAttrRaw],
+	);
+	const tradingCurvePoints = useMemo<EquityCurvePoint[]>(() => {
+		const raw = data?.trading_curve ?? [];
+		return raw.map((pt) => ({
+			date: pt.date,
+			preTaxValue: pt.value,
+			afterTaxValue: pt.after_tax_value ?? pt.value,
+		}));
+	}, [data?.trading_curve]);
 
 	function openDeposit() {
 		setMessage(null);
+		setWithdrawOpen(false);
 		setDepositOpen(true);
+	}
+
+	function openWithdraw() {
+		setMessage(null);
+		setDepositOpen(false);
+		setWithdrawOpen(true);
 	}
 
 	return (
@@ -287,11 +562,7 @@ export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) 
 					<EmptyState
 						variant="backend-unavailable"
 						message="资金状态加载失败。"
-						hint={
-							<>
-								用 <code>task server</code> 启动 API。
-							</>
-						}
+						hint="请稍后重试，或前往系统运维页检查服务连接。"
 						action={{ label: "重试", onClick: () => void bankroll.refetch() }}
 					/>
 				</div>
@@ -299,25 +570,55 @@ export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) 
 
 			{data ? (
 				<>
-					{/* 余额大数字 + 近 30 天迷你曲线（点数 ≥2 才挂图，无流水不显示） */}
+					{/* 双指标物理分栏：账户总余额（含出入金） vs 纯交易净盈亏与回撤（剔除出入金，WC-07） */}
 					<section aria-labelledby="bankroll-balance-heading" className="mb-8">
 						<h2 id="bankroll-balance-heading" className="sr-only">
-							当前余额
+							当前余额与纯交易净值
 						</h2>
-						<div className="flex flex-wrap items-end justify-between gap-3">
-							<div>
-								<p className="text-xs text-muted-foreground">当前余额（真金）</p>
-								<p data-testid="bankroll-balance" className={`text-4xl font-semibold ${TABULAR_NUMS}`}>
-									{data.balance === null ? "尚未入金" : `¥${data.balance.toFixed(2)}`}
+						<div className="grid gap-4 md:grid-cols-2">
+							<div className="rounded-lg border border-border bg-card p-4">
+								<div className="flex flex-wrap items-end justify-between gap-3">
+									<div>
+										<p className="text-xs text-muted-foreground">账户总余额（含出入金）</p>
+										<p data-testid="bankroll-balance" className={`mt-1 text-3xl font-semibold ${TABULAR_NUMS}`}>
+											{data.balance === null ? "尚未入金" : `¥${data.balance.toFixed(2)}`}
+										</p>
+									</div>
+									{data.balance !== null ? (
+										<div className="flex items-center gap-2">
+											{!depositOpen ? (
+												<Button variant="outline" size="sm" onClick={openDeposit} data-testid="deposit-open">
+													记录入金
+												</Button>
+											) : null}
+											{!withdrawOpen && data.balance > 0 ? (
+												<Button variant="outline" size="sm" onClick={openWithdraw} data-testid="withdraw-open">
+													记录出金
+												</Button>
+											) : null}
+										</div>
+									) : null}
+								</div>
+							</div>
+
+							<div className="rounded-lg border border-border bg-card p-4" data-testid="bankroll-trading-card">
+								<p className="text-xs text-muted-foreground">累计交易净盈亏（剔除出入金与成本）</p>
+								<p
+									data-testid="bankroll-trading-pnl"
+									className={`mt-1 text-3xl font-semibold ${TABULAR_NUMS} ${pnlClass(tradingNetPnl)}`}
+								>
+									{signedCny(tradingNetPnl)}
+								</p>
+								<p
+									data-testid="bankroll-trading-drawdown"
+									className={`mt-1.5 text-xs text-muted-foreground ${TABULAR_NUMS}`}
+								>
+									当前回撤 ¥{tradingCurDd.toFixed(2)} · 最大回撤 ¥{tradingMaxDd.toFixed(2)}
+									（追加大额入金不稀释实盘回撤）
 								</p>
 							</div>
-							{/* 已有余额时的次级入金入口：不抢余额大数字的视觉焦点 */}
-							{data.balance !== null && !depositOpen ? (
-								<Button variant="outline" size="sm" onClick={openDeposit} data-testid="deposit-open">
-									记录入金
-								</Button>
-							) : null}
 						</div>
+
 						{points.length >= 2 ? (
 							<div className="mt-4 rounded-lg border border-border bg-card p-4">
 								<p className="mb-2 text-xs text-muted-foreground">近 30 天余额</p>
@@ -337,6 +638,34 @@ export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) 
 								onCancel={() => setDepositOpen(false)}
 							/>
 						) : null}
+						{withdrawOpen && data.balance !== null ? (
+							<WithdrawForm
+								maxBalance={data.balance}
+								onSuccess={(result) => {
+									setWithdrawOpen(false);
+									setMessage(
+										`已出金 ¥${Math.abs(result.event.amount_cny).toFixed(2)}，最新余额 ¥${result.balance.toFixed(2)}（交易净盈亏不变）`,
+									);
+								}}
+								onCancel={() => setWithdrawOpen(false)}
+							/>
+						) : null}
+					</section>
+
+					{/* 真金实盘四步税后归因瀑布（WC-07 / Ex-A6） */}
+					<section
+						aria-labelledby="bankroll-attribution-heading"
+						className="mb-8 space-y-2"
+						data-testid="bankroll-attribution-section"
+					>
+						<h2 id="bankroll-attribution-heading" className="text-sm font-medium">
+							真金四步税后归因瀑布（理论 EV → 实票滑点 → CLV 调整 → 税负损耗 → 税后已实现净利）
+						</h2>
+						<PortfolioAttributionChart
+							attribution={liveAttribution}
+							curvePoints={tradingCurvePoints}
+							attributionNote={`真金已结算 ${liveAttrRaw?.settled_n ?? 0} 注 · 实票回执 ${liveAttrRaw?.receipts_n ?? 0} 张 · CLV 快照 ${liveAttrRaw?.clv_bets_n ?? 0} 注（严格剔除出入金与 CostLedger）`}
+						/>
 					</section>
 
 					{/* 流水 compact 表 / 空态入金引导 */}
@@ -392,10 +721,30 @@ export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) 
 				</>
 			) : null}
 
-			{/* 期间成本摘要：¥ 与 credits 分列；未记录成本标缺失，不冒充已覆盖 */}
+			{/* 期间成本摘要：¥ 与 credits 分列；独立 CostLedger，不混入投注盈亏 */}
 			<section className="rounded-lg border border-border p-4" data-testid="cost-summary">
-				<h2 className="mb-2 text-sm font-semibold">期间成本摘要（金额与 credits 分列）</h2>
-				<p className="mb-3 text-xs text-muted-foreground">仅统计已记账成本；未记录的成本标缺失，不视为总成本已覆盖。</p>
+				<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+					<h2 className="text-sm font-semibold">期间成本摘要（CostLedger 独立账 · 金额与 credits 分列）</h2>
+					{!costOpen ? (
+						<Button variant="outline" size="sm" onClick={() => setCostOpen(true)} data-testid="cost-open">
+							记录期间成本
+						</Button>
+					) : null}
+				</div>
+				<p className="mb-3 text-xs text-muted-foreground">
+					仅统计已记账成本，不混入投注盈亏或真金 Bankroll 余额；未记录的成本标缺失，不视为总成本已覆盖。
+				</p>
+				{costOpen ? (
+					<CostEntryForm
+						onSuccess={(entry) => {
+							setCostOpen(false);
+							setMessage(
+								`已记录独立成本（${CATEGORY_LABELS[entry.category] ?? entry.category} ¥${entry.amount_cny.toFixed(2)} / ${entry.units} units，不扣减 Bankroll）`,
+							);
+						}}
+						onCancel={() => setCostOpen(false)}
+					/>
+				) : null}
 				{costs.isError ? (
 					<p data-testid="cost-error" className="text-sm text-muted-foreground">
 						成本摘要不可用。
@@ -436,6 +785,28 @@ export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) 
 						暂无已记账成本（未知成本不在此冒充已覆盖）。
 					</p>
 				)}
+				{costs.data?.entries && costs.data.entries.length > 0 ? (
+					<div className="mt-3 border-t border-border pt-3" data-testid="cost-entries-list">
+						<p className="mb-1.5 text-xs font-medium text-muted-foreground">最近成本流水</p>
+						<ul className="space-y-1 text-xs">
+							{costs.data.entries.slice(0, 10).map((entry) => (
+								<li
+									key={entry.id}
+									data-testid="cost-entry-row"
+									className={`flex flex-wrap items-center justify-between gap-2 rounded bg-surface-1 px-2.5 py-1 ${TABULAR_NUMS}`}
+								>
+									<span>
+										{CATEGORY_LABELS[entry.category] ?? entry.category}
+										{entry.note ? ` · ${entry.note}` : ""}
+									</span>
+									<span className="text-muted-foreground">
+										¥{entry.amount_cny.toFixed(2)} · {entry.units} units · {shortTime(entry.occurred_at)}
+									</span>
+								</li>
+							))}
+						</ul>
+					</div>
+				) : null}
 			</section>
 		</PageFrame>
 	);

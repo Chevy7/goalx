@@ -7,7 +7,7 @@ import { MultiMarketTimelineChart } from "../components/charts/multi-market-time
 import type { TimelineWindow } from "../components/charts/multi-market-timeline-option";
 import { CrossVenueHedgeCalculator } from "../components/data/cross-venue-hedge-calculator";
 import { PitTimeMachineBar } from "../components/data/pit-time-machine-bar";
-import { ScoreMatrixHeatmap } from "../components/data/score-matrix-heatmap";
+import { type MatrixCrsCellQuote, ScoreMatrixHeatmap } from "../components/data/score-matrix-heatmap";
 import { PolymarketSynthesisPanel, SemanticOrderbookLadder } from "../components/data/semantic-orderbook-ladder";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
@@ -28,13 +28,19 @@ import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { UnifiedSlipDock, useHadBasket } from "../features/betting";
 import { EvidenceChainSection } from "../features/evidence";
+import { basketActions, newRequestId, useBasket } from "../lib/basket-store";
+import {
+	type BookGroupTier,
+	classifyBookGroup,
+	computeBookDevig,
+	computeOddsMovement,
+	sortBooksByGroup,
+} from "../lib/book-devig";
 import { fixtureNotesKey, fixtureResearchKey } from "../lib/query-keys";
 import type { DeskSearch, FixtureDetailTab } from "../lib/route-search";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 import { useWorkstation, workstationActions } from "../lib/workstation-store";
-
-const BOOK_DEVIATION_PP = 5;
 
 const RESEARCH_TABS: readonly { key: FixtureDetailTab; shortcut: string; label: string }[] = [
 	{ key: "summary", shortcut: "1", label: "总览比价" },
@@ -49,6 +55,18 @@ const NOTE_KIND_LABELS: Record<string, string> = {
 	postmatch: "赛后复盘",
 };
 
+const BOOK_GROUP_LABELS: Record<BookGroupTier, string> = {
+	sharp: "尖锐锚",
+	mainstream: "主流",
+	other: "软书/其他",
+};
+
+const CRS_OTHER_LABELS: Record<string, string> = {
+	h_other: "胜其他",
+	d_other: "平其他",
+	a_other: "负其他",
+};
+
 function bookLabel(book: { book: string; name?: string | null }): string {
 	return book.name || bookName(book.book);
 }
@@ -56,10 +74,6 @@ function bookLabel(book: { book: string; name?: string | null }): string {
 function bookName(source: string): string {
 	const parts = source.split(":");
 	return parts[parts.length - 1] || source;
-}
-
-function normalizedImplied(odds: number): number {
-	return odds > 1 ? 1 / odds : 0;
 }
 
 function gapText(seconds: number): string {
@@ -85,13 +99,10 @@ export function FixtureResearchPage() {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const workstation = useWorkstation();
+	const rawBasket = useBasket();
 
 	const activeTab: FixtureDetailTab = search.tab ?? "summary";
 	const asOf = search.asOf ?? null;
-
-	useEffect(() => {
-		workstationActions.setLastFixtureId(id);
-	}, [id]);
 
 	useEffect(() => {
 		workstationActions.setActiveAsOf(asOf);
@@ -128,6 +139,23 @@ export function FixtureResearchPage() {
 		queryFn: () => fetchFixtureResearch(fixtureId, asOf ?? undefined),
 		retry: false,
 	});
+
+	// Persist lastFixtureId only when the fixture resolves cleanly; clear stale id on 404.
+	useEffect(() => {
+		if (research.data) {
+			workstationActions.setLastFixtureId(id);
+		} else if (
+			research.isError &&
+			typeof research.error === "object" &&
+			research.error !== null &&
+			"status" in research.error &&
+			Number((research.error as { status: unknown }).status) === 404 &&
+			workstation.lastFixtureId === id
+		) {
+			workstationActions.setLastFixtureId(null);
+		}
+	}, [id, research.data, research.error, research.isError, workstation.lastFixtureId]);
+
 	const notesQuery = useQuery({
 		queryKey: fixtureNotesKey(fixtureId, asOf ?? undefined),
 		queryFn: () => fetchFixtureNotes(fixtureId, asOf ?? undefined),
@@ -173,6 +201,85 @@ export function FixtureResearchPage() {
 		void navigate({ to: "/fixtures/$id", params: { id }, search: next });
 	}
 
+	function toggleResearchGoalsLeg(opts: {
+		market: "ttg" | "crs";
+		code: string;
+		odds: number;
+		label: string;
+		evValue: number | null;
+	}) {
+		const { market, code, odds, label, evValue } = opts;
+		if (!data || asOf) return;
+		const exists = rawBasket.goalsLegs.some(
+			(l) => l.fixture_id === data.fixture_id && l.market === market && l.selection === code,
+		);
+		if (exists) {
+			basketActions.setGoalsLegs(
+				rawBasket.goalsLegs.filter(
+					(l) => !(l.fixture_id === data.fixture_id && l.market === market && l.selection === code),
+				),
+			);
+			return;
+		}
+		basketActions.setGoalsLegs([
+			...rawBasket.goalsLegs,
+			{
+				fixture_id: data.fixture_id,
+				match_code: data.match_code ?? `场次#${data.fixture_id}`,
+				business_date: data.business_date,
+				home_team: data.home_team,
+				away_team: data.away_team,
+				kickoff_utc: data.kickoff_utc,
+				market,
+				selection: code,
+				label,
+				odds,
+				ev: evValue,
+				request_id: newRequestId(),
+			},
+		]);
+	}
+
+	function toggleResearchHhadLeg(sel: "h" | "d" | "a", odds: number) {
+		if (!data?.hhad_quote || asOf) return;
+		const line = data.hhad_quote.goal_line ?? 0;
+		const lineText = line > 0 ? `+${line}` : String(line);
+		const prob = data.hhad_quote.probability?.[sel] ?? null;
+		const reqId = `research-hhad-${data.fixture_id}-${sel}-${line}`;
+		basketActions.toggleHhadLeg({
+			fixture_id: data.fixture_id,
+			match_code: data.match_code ?? `场次#${data.fixture_id}`,
+			business_date: data.business_date,
+			home_team: data.home_team,
+			away_team: data.away_team,
+			kickoff_utc: data.kickoff_utc,
+			market: "hhad",
+			selection: sel,
+			goal_line: data.hhad_quote.goal_line ?? null,
+			label: `让球${lineText} ${SELECTION_LABELS[sel]}`,
+			odds,
+			single_eligible: data.hhad_quote.single_eligible ?? false,
+			probability: prob,
+			sigma_p: data.kernel_lab?.sigma_p ?? null,
+			request_id: reqId,
+		});
+	}
+
+	const crsQuotesMap: Record<string, MatrixCrsCellQuote> = {};
+	for (const item of data?.crs_quote?.selections ?? []) {
+		crsQuotesMap[item.code] = { odds: item.odds ?? null, ev_lower: item.ev_lower ?? null };
+	}
+	const selectedCrsCodes = new Set(
+		rawBasket.goalsLegs.filter((l) => l.fixture_id === fixtureId && l.market === "crs").map((l) => l.selection),
+	);
+	const canPickCrs = Boolean(data && !asOf && (data.crs_quote?.pickable ?? canPick));
+	const canPickTtg = Boolean(data && !asOf && (data.ttg_quote?.pickable ?? canPick));
+	const canPickHhad = Boolean(data && !asOf && (data.hhad_quote?.pickable ?? canPick));
+
+	const jcHadDevig = data ? computeBookDevig(data.jc_odds, null) : null;
+	const jcHhadDevig = data?.hhad_quote ? computeBookDevig(data.hhad_quote.odds, null) : null;
+	const sortedBooks = sortBooksByGroup(data?.books ?? []);
+
 	return (
 		<AppShell title="单场深研" dockSlip={<UnifiedSlipDock />} onExitAsOf={() => updateAsOf(null)}>
 			<div className="pb-24">
@@ -210,18 +317,14 @@ export function FixtureResearchPage() {
 								<EmptyState
 									variant="no-data"
 									message="找不到这场研究视图。"
-									hint="场次可能不存在、已下架，或后端版本较旧。"
+									hint="场次可能不存在、已下架，或尚未入库。"
 									action={{ label: "返回作战台", onClick: () => window.history.back() }}
 								/>
 							) : (
 								<EmptyState
 									variant="backend-unavailable"
-									message="连不上后端，研究视图加载失败。"
-									hint={
-										<>
-											用 <code>task server</code> 启动 API 后重试。
-										</>
-									}
+									message="连不上本地后端，研究视图加载失败。"
+									hint="请确认本地 API 服务已启动，或前往语料与哨兵工作区检查运行状态后重试。"
 									action={{ label: "重试", onClick: () => void research.refetch() }}
 								/>
 							);
@@ -370,10 +473,10 @@ export function FixtureResearchPage() {
 												<GlossaryTerm id="model-prob">基础 DC 模型（参考诊断位）</GlossaryTerm>
 											</h3>
 											<span
-												data-testid="e18-diagnostic-badge"
+												data-testid="model-diagnostic-badge"
 												className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground"
 											>
-												E-18 参考诊断（不驱动准入）
+												参考诊断（不驱动准入）
 											</span>
 										</div>
 										{data.model ? (
@@ -403,7 +506,7 @@ export function FixtureResearchPage() {
 														: "—"}
 												</p>
 												<p className="mt-1 text-xs text-muted-foreground">
-													{data.model.model_version} · E-18 尚未证成独立战胜收盘尖锐锚，仅作方向对照。
+													{data.model.model_version} · 前瞻技能尚未独立越过尖锐收盘锚，仅作方向对照。
 												</p>
 											</>
 										) : (
@@ -510,9 +613,9 @@ export function FixtureResearchPage() {
 
 								<section aria-labelledby="research-books-heading">
 									<h3 id="research-books-heading" className="mb-2 text-sm font-medium">
-										逐书赔率明细（<span className={TABULAR_NUMS}>{(data.books ?? []).length}</span> 家）
+										逐书赔率明细（<span className={TABULAR_NUMS}>{sortedBooks.length}</span> 家 · 三向等比例去水偏差）
 									</h3>
-									{(data.books ?? []).length === 0 ? (
+									{sortedBooks.length === 0 ? (
 										<p className="rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">
 											暂无欧赔逐书报价。
 										</p>
@@ -521,61 +624,131 @@ export function FixtureResearchPage() {
 											<Table data-density="compact">
 												<TableHeader>
 													<TableRow>
-														<TableHead>来源</TableHead>
+														<TableHead>来源 / 分组</TableHead>
 														<TableHead>主胜</TableHead>
 														<TableHead>平</TableHead>
 														<TableHead>客胜</TableHead>
-														<TableHead>捕获</TableHead>
+														<TableHead>返还率</TableHead>
+														<TableHead>捕获（北京）</TableHead>
 													</TableRow>
 												</TableHeader>
 												<TableBody>
-													<TableRow data-testid="research-jc-row">
-														<TableCell className="font-medium">竞彩（投注价）</TableCell>
+													<TableRow data-testid="research-jc-row" className="bg-surface-1/60">
+														<TableCell className="whitespace-nowrap font-medium">
+															<span>竞彩（投注价）</span>
+															<span className="ml-1.5 rounded border border-border px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+																{(data.had_quote?.single_eligible ?? data.is_single) ? "单固" : "非单固"}
+															</span>
+														</TableCell>
 														{SELECTIONS.map((sel) => (
 															<TableCell key={sel} className={TABULAR_NUMS}>
 																{oddsText(data.jc_odds[sel])}
 															</TableCell>
 														))}
+														<TableCell className={`${TABULAR_NUMS} text-xs text-muted-foreground`}>
+															{jcHadDevig?.returnRate !== null && jcHadDevig?.returnRate !== undefined
+																? `${(jcHadDevig.returnRate * 100).toFixed(1)}%`
+																: "—"}
+														</TableCell>
 														<TableCell className="text-xs text-muted-foreground">
 															{data.jc_updated_at ? localTime(data.jc_updated_at) : "—"}
 														</TableCell>
 													</TableRow>
-													{(data.books ?? []).map((book) => (
-														<TableRow key={book.book} data-testid="research-book-row">
-															<TableCell className="whitespace-nowrap" title={book.book}>
-																{bookLabel(book)}
+													{data.hhad_quote ? (
+														<TableRow data-testid="research-jc-hhad-row" className="bg-surface-1/40">
+															<TableCell className="whitespace-nowrap font-medium">
+																<span>
+																	竞彩 HHAD（
+																	{(data.hhad_quote.goal_line ?? 0) > 0
+																		? `+${data.hhad_quote.goal_line}`
+																		: (data.hhad_quote.goal_line ?? 0)}
+																	）
+																</span>
+																<span className="ml-1.5 rounded border border-border px-1 py-0.5 text-[10px] font-normal text-muted-foreground">
+																	{data.hhad_quote.single_eligible ? "单固" : "非单固"}
+																</span>
 															</TableCell>
-															{SELECTIONS.map((sel) => {
-																const odds = book.odds[sel];
-																const consensusProb = data.consensus?.probability[sel];
-																const dev =
-																	odds !== null &&
-																	odds !== undefined &&
-																	consensusProb !== null &&
-																	consensusProb !== undefined
-																		? normalizedImplied(odds) - consensusProb
-																		: null;
-																const flagged = dev !== null && Math.abs(dev * 100) >= BOOK_DEVIATION_PP;
-																return (
-																	<TableCell key={sel} className={TABULAR_NUMS} data-testid={`book-odds-${sel}`}>
-																		{odds === null || odds === undefined ? (
-																			"—"
-																		) : flagged ? (
-																			<span className="rounded bg-warning/10 px-1 text-foreground">
-																				{odds.toFixed(2)}
-																				<span className="ml-1 text-xs">{dev && dev > 0 ? "↑" : "↓"}</span>
-																			</span>
-																		) : (
-																			odds.toFixed(2)
-																		)}
-																	</TableCell>
-																);
-															})}
+															{SELECTIONS.map((sel) => (
+																<TableCell key={sel} className={TABULAR_NUMS}>
+																	{oddsText(data.hhad_quote?.odds[sel])}
+																</TableCell>
+															))}
 															<TableCell className={`${TABULAR_NUMS} text-xs text-muted-foreground`}>
-																{book.captured_at ? localTime(book.captured_at) : "—"}
+																{jcHhadDevig?.returnRate !== null && jcHhadDevig?.returnRate !== undefined
+																	? `${(jcHhadDevig.returnRate * 100).toFixed(1)}%`
+																	: "—"}
+															</TableCell>
+															<TableCell className="text-xs text-muted-foreground">
+																{data.hhad_quote.updated_at ? localTime(data.hhad_quote.updated_at) : "—"}
 															</TableCell>
 														</TableRow>
-													))}
+													) : null}
+													{sortedBooks.map((book) => {
+														const analysis = computeBookDevig(book.odds, data.consensus?.probability ?? null);
+														const tierGroup = classifyBookGroup(
+															book.book,
+															book.name,
+															(book as { tier_group?: BookGroupTier }).tier_group ?? null,
+														);
+														const openTriple = (
+															book as { open_odds?: { h?: number | null; d?: number | null; a?: number | null } | null }
+														).open_odds;
+														return (
+															<TableRow key={book.book} data-testid="research-book-row">
+																<TableCell className="whitespace-nowrap" title={book.book}>
+																	<span>{bookLabel(book)}</span>
+																	<span
+																		className={`ml-1.5 rounded px-1 py-0.5 text-[10px] ${
+																			tierGroup === "sharp"
+																				? "bg-info/10 font-medium text-info"
+																				: "bg-surface-2 text-muted-foreground"
+																		}`}
+																	>
+																		{BOOK_GROUP_LABELS[tierGroup]}
+																	</span>
+																</TableCell>
+																{SELECTIONS.map((sel) => {
+																	const odds = book.odds[sel];
+																	const flag = analysis.flagged[sel];
+																	const move = computeOddsMovement(openTriple?.[sel], odds);
+																	return (
+																		<TableCell key={sel} className={TABULAR_NUMS} data-testid={`book-odds-${sel}`}>
+																			{odds === null || odds === undefined ? (
+																				"—"
+																			) : (
+																				<span className="inline-flex items-center gap-1">
+																					{flag ? (
+																						<span className="rounded bg-warning/10 px-1 text-foreground">
+																							{odds.toFixed(2)}
+																							<span className="ml-1 text-xs">{flag === "up" ? "↑" : "↓"}</span>
+																						</span>
+																					) : (
+																						<span>{odds.toFixed(2)}</span>
+																					)}
+																					{move ? (
+																						<span
+																							title={`初盘 ${openTriple?.[sel]?.toFixed(2)} → 现盘 ${odds.toFixed(2)}`}
+																							className="text-[10px] text-muted-foreground"
+																						>
+																							{move.direction === "down" ? "↘" : "↗"}
+																						</span>
+																					) : null}
+																				</span>
+																			)}
+																		</TableCell>
+																	);
+																})}
+																<TableCell className={`${TABULAR_NUMS} text-xs text-muted-foreground`}>
+																	{analysis.complete && analysis.returnRate !== null
+																		? `${(analysis.returnRate * 100).toFixed(1)}%`
+																		: "缺项不评"}
+																</TableCell>
+																<TableCell className={`${TABULAR_NUMS} text-xs text-muted-foreground`}>
+																	{book.captured_at ? localTime(book.captured_at) : "—"}
+																</TableCell>
+															</TableRow>
+														);
+													})}
 												</TableBody>
 											</Table>
 										</div>
@@ -584,15 +757,15 @@ export function FixtureResearchPage() {
 							</div>
 						) : null}
 
-						{/* Panel 3: PricingKernel waterfall & 7×7 ScoreMatrix */}
+						{/* Panel 3: PricingKernel waterfall, 7×7 ScoreMatrix & in-place HHAD / TTG / CRS picking */}
 						{activeTab === "matrix" ? (
 							<section
 								aria-labelledby="research-matrix-heading"
-								className="rounded-lg border border-border p-4"
+								className="space-y-4 rounded-lg border border-border p-4"
 								data-testid="research-panel-matrix"
 							>
-								<h3 id="research-matrix-heading" className="mb-3 text-sm font-medium">
-									定价核瀑布与 7×7 ScoreMatrix / Skellam 探针
+								<h3 id="research-matrix-heading" className="text-sm font-medium">
+									定价核瀑布与 7×7 ScoreMatrix / Skellam 全玩法选注台
 								</h3>
 								{data.kernel_lab ? (
 									<ScoreMatrixHeatmap
@@ -606,24 +779,193 @@ export function FixtureResearchPage() {
 										htSource={data.kernel_lab.ht_source}
 										sigmaP={data.kernel_lab.sigma_p}
 										waterfall={data.kernel_lab.waterfall ?? []}
+										crsQuotes={Object.keys(crsQuotesMap).length > 0 ? crsQuotesMap : undefined}
+										selectedCrsCodes={selectedCrsCodes}
+										canPickCrs={canPickCrs}
+										pickDisabledReason={
+											asOf ? "PIT 回放态已锁定选注" : !canPickCrs ? "当前场次已停售或无 CRS 挂牌" : undefined
+										}
+										onToggleCrs={(code, quote) => {
+											if (quote.odds && quote.odds > 1) {
+												toggleResearchGoalsLeg({
+													market: "crs",
+													code,
+													odds: quote.odds,
+													label: `比分 ${code}`,
+													evValue: quote.ev_lower,
+												});
+											}
+										}}
 									/>
 								) : (
 									<p className="text-xs text-muted-foreground">暂无定价核矩阵——待市场隐含快照或模型预测入库。</p>
 								)}
+
+								{/* HHAD quick pick strip */}
+								{data.hhad_quote ? (
+									<div
+										data-testid="research-hhad-strip"
+										className="space-y-2 rounded-md border border-border bg-surface-1 p-3 text-xs"
+									>
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<span className="font-medium text-foreground">
+												HHAD 让球胜平负（让球线{" "}
+												{(data.hhad_quote.goal_line ?? 0) > 0
+													? `+${data.hhad_quote.goal_line}`
+													: (data.hhad_quote.goal_line ?? 0)}
+												）
+											</span>
+											<span className="text-[11px] text-muted-foreground">
+												{data.hhad_quote.single_eligible ? "支持单关" : "仅限串关"}
+											</span>
+										</div>
+										<div className="grid grid-cols-3 gap-2">
+											{SELECTIONS.map((sel) => {
+												const odds = data.hhad_quote?.odds[sel] ?? null;
+												const evLow = data.hhad_quote?.ev_lower?.[sel] ?? null;
+												const inBasket = rawBasket.hhadLegs.some(
+													(l) => l.fixture_id === data.fixture_id && l.selection === sel,
+												);
+												const positive = canPickHhad && evLow !== null && evLow > 0;
+												return (
+													<button
+														key={sel}
+														type="button"
+														data-testid={`pick-hhad-${sel}`}
+														aria-pressed={inBasket}
+														disabled={!canPickHhad || odds === null || odds <= 1}
+														onClick={() => odds !== null && toggleResearchHhadLeg(sel, odds)}
+														className={`flex items-center justify-between rounded border px-2.5 py-1.5 ${TABULAR_NUMS} ${
+															inBasket
+																? "border-primary bg-primary text-primary-foreground"
+																: positive
+																	? "border-profit/50 bg-card font-medium text-profit hover:bg-muted"
+																	: "border-border bg-card text-foreground hover:bg-muted"
+														} disabled:cursor-not-allowed disabled:opacity-50`}
+													>
+														<span>让{SELECTION_LABELS[sel]}</span>
+														<span className="font-mono">
+															{odds ? `@${odds.toFixed(2)}` : "—"}
+															{evLow !== null ? ` (${evLow >= 0 ? "+" : ""}${(evLow * 100).toFixed(1)}%)` : ""}
+														</span>
+													</button>
+												);
+											})}
+										</div>
+									</div>
+								) : null}
+
+								{/* TTG 8-band compact pick strip */}
+								{data.ttg_quote && (data.ttg_quote.selections ?? []).length > 0 ? (
+									<div
+										data-testid="research-ttg-strip"
+										className="space-y-2 rounded-md border border-border bg-surface-1 p-3 text-xs"
+									>
+										<span className="font-medium text-foreground">TTG 总进球（0–7+ 球就地选注）</span>
+										<div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-8">
+											{(data.ttg_quote.selections ?? []).map((sel) => {
+												const odds = sel.odds ?? null;
+												const evLow = sel.ev_lower ?? null;
+												const inBasket = rawBasket.goalsLegs.some(
+													(l) => l.fixture_id === data.fixture_id && l.market === "ttg" && l.selection === sel.code,
+												);
+												const positive = canPickTtg && evLow !== null && evLow > 0;
+												const labelText = sel.code === "7" ? "7+球" : `${sel.code}球`;
+												return (
+													<button
+														key={sel.code}
+														type="button"
+														data-testid={`pick-ttg-${sel.code}`}
+														aria-pressed={inBasket}
+														disabled={!canPickTtg || odds === null || odds <= 1}
+														onClick={() =>
+															odds !== null &&
+															toggleResearchGoalsLeg({
+																market: "ttg",
+																code: sel.code,
+																odds,
+																label: `总进球 ${labelText}`,
+																evValue: evLow,
+															})
+														}
+														className={`flex flex-col items-center rounded border px-2 py-1.5 ${TABULAR_NUMS} ${
+															inBasket
+																? "border-primary bg-primary text-primary-foreground"
+																: positive
+																	? "border-profit/50 bg-card font-medium text-profit hover:bg-muted"
+																	: "border-border bg-card text-foreground hover:bg-muted"
+														} disabled:cursor-not-allowed disabled:opacity-50`}
+													>
+														<span>
+															{labelText}
+															{positive ? " +EV" : ""}
+														</span>
+														<span className="font-mono text-[11px]">{odds ? `@${odds.toFixed(2)}` : "—"}</span>
+													</button>
+												);
+											})}
+										</div>
+									</div>
+								) : null}
+
+								{/* CRS "other" 3-tier buttons */}
+								{data.crs_quote &&
+								(data.crs_quote.selections ?? []).some((s) => s.code in CRS_OTHER_LABELS && s.odds && s.odds > 1) ? (
+									<div className="flex flex-wrap gap-2 text-xs" data-testid="research-crs-other-strip">
+										{(data.crs_quote.selections ?? [])
+											.filter((s) => s.code in CRS_OTHER_LABELS)
+											.map((s) => {
+												const odds = s.odds ?? null;
+												const evLow = s.ev_lower ?? null;
+												const inBasket = selectedCrsCodes.has(s.code);
+												const positive = canPickCrs && evLow !== null && evLow > 0;
+												const lbl = CRS_OTHER_LABELS[s.code] ?? s.code;
+												return (
+													<button
+														key={s.code}
+														type="button"
+														data-testid={`pick-crs-${s.code}`}
+														aria-pressed={inBasket}
+														disabled={!canPickCrs || odds === null || odds <= 1}
+														onClick={() =>
+															odds !== null &&
+															toggleResearchGoalsLeg({
+																market: "crs",
+																code: s.code,
+																odds,
+																label: `比分 ${lbl}`,
+																evValue: evLow,
+															})
+														}
+														className={`rounded border px-2.5 py-1 ${TABULAR_NUMS} ${
+															inBasket
+																? "border-primary bg-primary text-primary-foreground"
+																: positive
+																	? "border-profit/50 bg-card font-medium text-profit hover:bg-muted"
+																	: "border-border bg-card text-foreground hover:bg-muted"
+														} disabled:cursor-not-allowed disabled:opacity-50`}
+													>
+														{lbl} {odds ? `@${odds.toFixed(2)}` : "—"}
+														{positive ? " (+EV)" : ""}
+													</button>
+												);
+											})}
+									</div>
+								) : null}
 							</section>
 						) : null}
 
-						{/* Panel 4: Lineup / half-split npxG & Evidence chain */}
+						{/* Panel 4: Lineup / schedule context / half-split npxG & Evidence chain */}
 						{activeTab === "evidence" ? (
 							<div className="space-y-4" data-testid="research-panel-evidence">
 								<section
 									aria-labelledby="research-lineup-heading"
-									className="rounded-lg border border-border p-4"
+									className="space-y-3 rounded-lg border border-border p-4"
 									data-testid="research-panel-lineup"
 								>
-									<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+									<div className="flex flex-wrap items-center justify-between gap-2">
 										<h3 id="research-lineup-heading" className="text-sm font-medium">
-											首发身价与半场分拆真 npxG
+											首发身价、赛程语境与半场分拆真 npxG
 										</h3>
 										<span
 											data-testid="lineup-status-badge"
@@ -637,10 +979,28 @@ export function FixtureResearchPage() {
 												? "官方首发已确认"
 												: data.half_npxg_card?.lineup_status === "expected"
 													? "预计首发（待 -75m 确认）"
-													: "待临场 -75m 官方首发"}
+													: "未获取 · 待 -75m 官方首发"}
 										</span>
 									</div>
-									<div className={`grid gap-3 text-xs sm:grid-cols-2 ${TABULAR_NUMS}`}>
+									<div className={`grid gap-3 text-xs sm:grid-cols-3 ${TABULAR_NUMS}`}>
+										<div className="rounded border border-border bg-surface-1 p-2.5">
+											<p className="mb-1 font-medium">首发与身价折损</p>
+											<p className="text-muted-foreground">
+												身价变化：
+												{data.half_npxg_card?.lineup_value_drop_pct !== null &&
+												data.half_npxg_card?.lineup_value_drop_pct !== undefined
+													? `${data.half_npxg_card.lineup_value_drop_pct.toFixed(1)}%`
+													: "待首发确认"}
+											</p>
+											{data.half_npxg_card?.home_lineup?.length || data.half_npxg_card?.away_lineup?.length ? (
+												<p className="mt-1 text-muted-foreground">
+													主 {data.half_npxg_card.home_lineup?.length ?? 0} 人 / 客{" "}
+													{data.half_npxg_card.away_lineup?.length ?? 0} 人已登记
+												</p>
+											) : (
+												<p className="mt-1 text-muted-foreground">名单：暂无已入库 11 人名单</p>
+											)}
+										</div>
 										<div className="rounded border border-border bg-surface-1 p-2.5">
 											<p className="mb-1 font-medium">半场真 npxG / 红牌减员</p>
 											<p className="text-muted-foreground">
@@ -655,12 +1015,25 @@ export function FixtureResearchPage() {
 											</p>
 										</div>
 										<div className="rounded border border-border bg-surface-1 p-2.5">
-											<p className="mb-1 font-medium">伤停与赛前气象</p>
+											<p className="mb-1 font-medium">伤停、赛程间隔与气象</p>
 											<p className="text-muted-foreground">
 												伤停：{data.half_npxg_card?.injuries?.length ? data.half_npxg_card.injuries.join("、") : "暂无"}
 											</p>
 											<p className="text-muted-foreground">
-												气象：{data.half_npxg_card?.weather_summary ?? "暂无严格赛前预报"}
+												休息间隔：
+												{data.half_npxg_card?.home_rest_days !== null &&
+												data.half_npxg_card?.home_rest_days !== undefined
+													? `主 ${data.half_npxg_card.home_rest_days.toFixed(1)}天`
+													: "主暂无"}
+												{" / "}
+												{data.half_npxg_card?.away_rest_days !== null &&
+												data.half_npxg_card?.away_rest_days !== undefined
+													? `客 ${data.half_npxg_card.away_rest_days.toFixed(1)}天`
+													: "客暂无"}
+											</p>
+											<p className="text-muted-foreground">
+												气象/阶段：{data.half_npxg_card?.weather_summary ?? "暂无严格赛前预报"}
+												{data.half_npxg_card?.motivation_note ? ` · ${data.half_npxg_card.motivation_note}` : ""}
 											</p>
 										</div>
 									</div>

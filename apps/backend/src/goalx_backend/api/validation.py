@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+import sqlite3
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from goalx_backend.api.deps import (
     ReadOnlyDbDep,
     ReadOnlyResearchDbDep,
+    get_db,
 )
+from goalx_backend.betting import versioning
 from goalx_backend.config import get_settings
-from goalx_backend.data import corpus_duckdb
+from goalx_backend.data import corpus_duckdb, ops_sentinel
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct_asof
-from goalx_backend.evaluation import baseline
+from goalx_backend.evaluation import anchor_sentinel, baseline
 from goalx_backend.evaluation import forward_validation as fwd
 from goalx_backend.evaluation.baseline import BaselineQualityReport
 from goalx_backend.evaluation.forward_validation import ForwardSkillReport
 from goalx_backend.evaluation.validation import (
+    CLV_MIN_BETS,
+    CORE_PROMOTION_KEYS,
     BacktestRunDetailView,
     BacktestRunView,
     ValidationProgressView,
@@ -32,8 +38,29 @@ from goalx_backend.llm.review import verdict_counts as review_verdict_counts
 
 router = APIRouter(tags=["validation"])
 DbDep = ReadOnlyDbDep
+WriteDbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 # 回测表读面走研究库（票 07②：与运行面库分文件）
 ResearchDbDep = ReadOnlyResearchDbDep
+
+
+def _sentinel_breaker_reading(
+    db: sqlite3.Connection,
+) -> tuple[versioning.BreakerStatus, str]:
+    failed_pubs = ops_sentinel.failed_publication_names(db)
+    if failed_pubs:
+        return "tripped", f"数据集物化失败: {', '.join(failed_pubs)}"
+    face = anchor_sentinel.latest_week_face(db)
+    alert_axes = [
+        axis for axis, entry in sorted(face.items()) if entry.get("status") == "alert"
+    ]
+    if alert_axes:
+        return "tripped", f"尖锐锚周级哨兵告警: {', '.join(alert_axes)}"
+    ok_axes = [
+        axis for axis, entry in sorted(face.items()) if entry.get("status") == "ok"
+    ]
+    if ok_axes:
+        return "ok", f"尖锐锚周级对账正常 ({len(ok_axes)}/{len(face)} 轴)"
+    return "monitoring", "周级断点哨兵样本累积观测中"
 
 
 def _unlocked_asof_batch(
@@ -120,6 +147,7 @@ def get_validation_progress(
     """
     # W0-3 Bug 3：/validation/progress 仅走 Silver/水位快路径（<50ms），
     # 严禁触发 GB 级 Bronze 扫描（历史重放在 forward-skill/m3-protocol）。
+    sentinel_status, sentinel_detail = _sentinel_breaker_reading(db)
     with corpus_duckdb.reader() as duck_con:
         return validation_progress(
             db,
@@ -128,7 +156,146 @@ def get_validation_progress(
             review_counts=review_verdict_counts(db),
             duck_con=duck_con,
             asof_batch=None,
+            sentinel_status=sentinel_status,
+            sentinel_detail=sentinel_detail,
         )
+
+
+class StrategyPromoteRequest(BaseModel):
+    """人工审签策略版本晋升请求（append-only 审计账，WC-08）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: int
+    to_state: Literal[
+        "registered",
+        "shadow",
+        "probe",
+        "candidate",
+        "live-paper",
+        "live-real",
+    ]
+    reason: str = Field(..., min_length=3, max_length=500)
+    actor_name: str = Field(default="operator", min_length=1, max_length=64)
+
+
+class StrategyPromoteResultView(BaseModel):
+    """人工审签晋升落账回执。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: int
+    label: str
+    from_state: str
+    to_state: str
+    actor: str
+    reason: str
+
+
+@router.post(
+    "/api/v1/validation/promote",
+    summary="人工审签策略版本晋升（强校验零活跃熔断、独立暴露与前瞻三条件）",
+    response_model=StrategyPromoteResultView,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        404: {"description": "策略版本不存在"},
+        409: {"description": "熔断触发、验证门槛未达标或非法梯级转移"},
+    },
+)
+def promote_strategy_version(
+    body: StrategyPromoteRequest,
+    db: WriteDbDep,
+    research_db: ResearchDbDep,
+) -> StrategyPromoteResultView:
+    """人工审签晋升：任一熔断器 tripped 或验证条件未过均以 409 fail-closed 拒绝。"""
+    label = versioning.version_label(db, body.version_id)
+    from_state = versioning.current_state(db, body.version_id)
+    if label is None or from_state is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"strategy version {body.version_id} not found",
+        )
+    target_state = versioning.StrategyState(body.to_state)
+    if not versioning.is_promotion(from_state, target_state):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"invalid_promotion:{from_state.value}->{target_state.value}",
+        )
+
+    sentinel_status, sentinel_detail = _sentinel_breaker_reading(db)
+    with corpus_duckdb.reader() as duck_con:
+        prog = validation_progress(
+            db,
+            research_conn=research_db,
+            review_counts=review_verdict_counts(db),
+            duck_con=duck_con,
+            asof_batch=None,
+            sentinel_status=sentinel_status,
+            sentinel_detail=sentinel_detail,
+        )
+
+    tripped = [b for b in prog.breakers if b.status == "tripped"]
+    if tripped:
+        first = tripped[0]
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"breaker_tripped:{first.key}: {first.detail}",
+        )
+
+    if target_state in (
+        versioning.StrategyState.LIVE_PAPER,
+        versioning.StrategyState.LIVE_REAL,
+    ):
+        version_exposures = versioning.count_independent_paper_exposures(db, label)
+        if version_exposures < CLV_MIN_BETS:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(f"insufficient_exposures:{version_exposures}/{CLV_MIN_BETS}"),
+            )
+
+        required_keys = set(CORE_PROMOTION_KEYS)
+        if target_state is versioning.StrategyState.LIVE_REAL:
+            required_keys.add("full_season")
+        cond_by_key = {c.key: c for c in prog.conditions}
+        unmet = [
+            key
+            for key in required_keys
+            if not (cond_by_key.get(key) and cond_by_key[key].achieved)
+        ]
+        if unmet:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"conditions_unmet:{','.join(sorted(unmet))}",
+            )
+
+    clean_actor_suffix = body.actor_name.strip().replace(":", "_")
+    actor = f"human:{clean_actor_suffix}"
+    clean_reason = body.reason.strip()
+    try:
+        versioning.transition_version(
+            db,
+            body.version_id,
+            target_state,
+            actor=actor,
+            reason=clean_reason,
+        )
+    except versioning.UnknownVersion as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
+        ) from exc
+    except versioning.InvalidTransition as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+
+    return StrategyPromoteResultView(
+        version_id=body.version_id,
+        label=label,
+        from_state=from_state.value,
+        to_state=target_state.value,
+        actor=actor,
+        reason=clean_reason,
+    )
 
 
 @router.get(

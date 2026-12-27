@@ -1,7 +1,15 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
-import { fetchOpsAnchors, fetchOpsIdentityLedger, fetchOpsSentinel, triggerOpsTestAlert } from "../api/goalx";
+import {
+	type AnchorBookColumn,
+	fetchOpsAnchors,
+	fetchOpsIdentityLedger,
+	fetchOpsSentinel,
+	type OpsRecoveryAction,
+	triggerOpsRecovery,
+	triggerOpsTestAlert,
+} from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { Badge } from "../components/ui/badge";
@@ -9,9 +17,17 @@ import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { UnifiedSlipDock } from "../features/betting";
 import { AdjudicationPanel } from "../features/ops";
-import { opsAnchorsKey, opsIdentityLedgerKey, opsSentinelKey } from "../lib/query-keys";
+import {
+	bankrollKey,
+	betsKey,
+	betsSummaryKey,
+	opsAnchorsKey,
+	opsIdentityLedgerKey,
+	opsSentinelKey,
+	paperAccountKey,
+} from "../lib/query-keys";
 import type { OpsTab } from "../lib/route-search";
-import { TABULAR_NUMS } from "../lib/ui";
+import { errorText, formatBeijingTimestamp, TABULAR_NUMS } from "../lib/ui";
 
 const OPS_TABS: readonly { tab: OpsTab; label: string }[] = [
 	{ tab: "sentinel", label: "管线与发布账" },
@@ -31,11 +47,57 @@ const DEGRADED_REASON_LABELS: Record<string, string> = {
 	jc_srct_catalog_empty: "jc_srct_catalog 身份目录暂无记录",
 };
 
+const RECOVERY_ACTIONS: readonly { action: OpsRecoveryAction; label: string }[] = [
+	{ action: "ingest_jingcai", label: "立即拉取竞彩盘面" },
+	{ action: "sync_results", label: "立即同步官方赛果" },
+	{ action: "run_settlement", label: "触发结算批跑" },
+];
+
+const FALLBACK_ANCHOR_COLUMNS: readonly AnchorBookColumn[] = [
+	{ key: "cid177", raw_id: "cid177", display_name: "cid177" },
+	{ key: "cid47", raw_id: "cid47", display_name: "cid47" },
+	{ key: "propline", raw_id: "propline:pinnacle", display_name: "propline" },
+	{ key: "jc", raw_id: "sporttery", display_name: "竞彩" },
+];
+
 function SentinelPanel() {
+	const queryClient = useQueryClient();
 	const query = useQuery({ queryKey: opsSentinelKey, queryFn: fetchOpsSentinel });
 	const [dryRun, setDryRun] = useState(true);
+	const [recoveryNote, setRecoveryNote] = useState<{
+		kind: "executed" | "coalesced" | "error";
+		text: string;
+	} | null>(null);
 	const testAlert = useMutation({
 		mutationFn: () => triggerOpsTestAlert(dryRun),
+	});
+	const recoveryMutation = useMutation({
+		mutationFn: (action: OpsRecoveryAction) => triggerOpsRecovery(action),
+		onSuccess: (res) => {
+			if (res.coalesced || res.status === "already_running") {
+				setRecoveryNote({
+					kind: "coalesced",
+					text: `幂等合并 (already_running)：${res.message} · ${formatBeijingTimestamp(res.ran_at)}`,
+				});
+			} else {
+				setRecoveryNote({
+					kind: "executed",
+					text: `执行完成 (${res.duration_ms}ms)：${res.message} · ${formatBeijingTimestamp(res.ran_at)}`,
+				});
+			}
+			void queryClient.invalidateQueries({ queryKey: opsSentinelKey });
+			void queryClient.invalidateQueries({ queryKey: opsAnchorsKey });
+			void queryClient.invalidateQueries({ queryKey: betsKey });
+			void queryClient.invalidateQueries({ queryKey: betsSummaryKey });
+			void queryClient.invalidateQueries({ queryKey: paperAccountKey });
+			void queryClient.invalidateQueries({ queryKey: bankrollKey });
+		},
+		onError: (err) => {
+			setRecoveryNote({
+				kind: "error",
+				text: `恢复动作失败：${errorText(err)}`,
+			});
+		},
 	});
 
 	if (query.isPending) {
@@ -67,7 +129,9 @@ function SentinelPanel() {
 			>
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<span className="font-medium">{data.headline}</span>
-					<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>检测时刻 {data.checked_at}</span>
+					<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+						检测时刻 {formatBeijingTimestamp(data.checked_at)}
+					</span>
 				</div>
 				{data.degraded_reasons.length > 0 ? (
 					<ul data-testid="ops-degraded-reasons" className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-foreground">
@@ -75,6 +139,48 @@ function SentinelPanel() {
 							<li key={reason}>{DEGRADED_REASON_LABELS[reason] ?? reason}</li>
 						))}
 					</ul>
+				) : null}
+			</div>
+
+			<div
+				data-testid="ops-recovery-bar"
+				className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-card p-3"
+			>
+				<div>
+					<h3 className="text-sm font-medium text-foreground">受控手动恢复动作（运行锁防并发 · 零长事务）</h3>
+					<p className="text-xs text-muted-foreground">
+						若后台 APScheduler 正在执行同名作业，手动请求将立即幂等合并，不重复并发写库。
+					</p>
+				</div>
+				<div className="flex flex-wrap items-center gap-2">
+					{RECOVERY_ACTIONS.map((item) => (
+						<Button
+							key={item.action}
+							type="button"
+							size="sm"
+							variant="outline"
+							data-testid={`ops-recover-${item.action}`}
+							disabled={recoveryMutation.isPending}
+							onClick={() => recoveryMutation.mutate(item.action)}
+						>
+							{item.label}
+						</Button>
+					))}
+				</div>
+				{recoveryNote ? (
+					<p
+						role={recoveryNote.kind === "error" ? "alert" : "status"}
+						data-testid="ops-recovery-feedback"
+						className={`w-full text-xs ${TABULAR_NUMS} ${
+							recoveryNote.kind === "error"
+								? "text-destructive"
+								: recoveryNote.kind === "coalesced"
+									? "text-warning"
+									: "text-info"
+						}`}
+					>
+						{recoveryNote.text}
+					</p>
 				) : null}
 			</div>
 
@@ -190,7 +296,9 @@ function SentinelPanel() {
 												{pub.status}
 											</Badge>
 										</TableCell>
-										<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>{pub.ran_at}</TableCell>
+										<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+											{formatBeijingTimestamp(pub.ran_at)}
+										</TableCell>
 										<TableCell className="text-xs text-muted-foreground">{pub.note || "—"}</TableCell>
 									</TableRow>
 								))}
@@ -225,7 +333,7 @@ function SentinelPanel() {
 										<TableCell className="font-mono text-xs">{wm.job_key}</TableCell>
 										<TableCell>{wm.last_status}</TableCell>
 										<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
-											{wm.last_succeeded_at ?? "—"}
+											{formatBeijingTimestamp(wm.last_succeeded_at)}
 										</TableCell>
 										<TableCell className={TABULAR_NUMS}>{wm.missed_runs}</TableCell>
 										<TableCell className="text-xs text-muted-foreground">{wm.last_error ?? "—"}</TableCell>
@@ -265,7 +373,9 @@ function SentinelPanel() {
 										<TableCell className="text-xs text-muted-foreground">
 											macOS: {ev.macos_delivery} · SMTP: {ev.email_delivery}
 										</TableCell>
-										<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>{ev.created_at}</TableCell>
+										<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+											{formatBeijingTimestamp(ev.created_at)}
+										</TableCell>
 									</TableRow>
 								))}
 							</TableBody>
@@ -317,7 +427,9 @@ function AnchorsPanel() {
 			<div className="rounded-md border border-border bg-card">
 				<div className="flex items-center justify-between border-b border-border px-3 py-2">
 					<h3 className="text-sm font-medium">分赛事尖锐锚覆盖率（近 4 日窗）</h3>
-					<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>{data.competitions.length} 项</span>
+					<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+						检测时刻 {formatBeijingTimestamp(data.checked_at)} · {data.competitions.length} 项
+					</span>
 				</div>
 				{data.competitions.length === 0 ? (
 					<p className="p-3 text-xs text-muted-foreground">当前窗口暂无赛事行。</p>
@@ -328,10 +440,19 @@ function AnchorsPanel() {
 								<TableRow>
 									<TableHead>赛事</TableHead>
 									<TableHead className="text-right">场次</TableHead>
-									<TableHead className="text-right">cid177</TableHead>
-									<TableHead className="text-right">cid47</TableHead>
-									<TableHead className="text-right">propline</TableHead>
-									<TableHead className="text-right">竞彩</TableHead>
+									{(data.book_columns && data.book_columns.length > 0
+										? data.book_columns
+										: FALLBACK_ANCHOR_COLUMNS
+									).map((col) => (
+										<TableHead
+											key={col.key}
+											title={col.raw_id}
+											data-testid={`anchor-col-${col.key}`}
+											className="text-right"
+										>
+											{col.display_name}
+										</TableHead>
+									))}
 								</TableRow>
 							</TableHeader>
 							<TableBody>

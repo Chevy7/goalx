@@ -628,6 +628,38 @@ def cost_summary(
     return conn.execute(sql, params).fetchall()
 
 
+def get_cost_entry(conn: sqlite3.Connection, entry_id: int) -> sqlite3.Row | None:
+    """按主键读取单条 CostLedger 记录（支持补录历史日期而不受最近条数截断影响）。"""
+    return conn.execute(
+        """
+        SELECT id, occurred_at, category, units, amount_cny, note
+        FROM cost_ledger
+        WHERE id = ?
+        """,
+        (entry_id,),
+    ).fetchone()
+
+
+def list_cost_entries(
+    conn: sqlite3.Connection,
+    *,
+    since_utc: str | None = None,
+    limit: int = 50,
+) -> list[sqlite3.Row]:
+    """按发生时间倒序读取最近成本明细（CostLedger 独立账，WC-07）。"""
+    sql = """
+        SELECT id, occurred_at, category, units, amount_cny, note
+        FROM cost_ledger
+    """
+    params: list[object] = []
+    if since_utc is not None:
+        sql += " WHERE occurred_at >= ?"
+        params.append(since_utc)
+    sql += " ORDER BY occurred_at DESC, id DESC LIMIT ?"
+    params.append(limit)
+    return conn.execute(sql, params).fetchall()
+
+
 # --- Understat xG 特征读取（票 45；表归 data 域，ingest 写 / 各层读经本模块）---
 
 # fd 历史底座代码 → understat slug（票面覆盖=五大；俄超 rfpl 按需追加）

@@ -58,14 +58,16 @@ function isPrimaryActive(pathname: string, key: PrimaryNavSpec["key"]): boolean 
 function PrimaryNavLink({
 	item,
 	active,
-	lastFixtureId,
+	resolvedFixtureId,
+	onMissingFixture,
 	title,
 	className,
 	children,
 }: {
 	item: PrimaryNavSpec;
 	active: boolean;
-	lastFixtureId: string;
+	resolvedFixtureId: string | null;
+	onMissingFixture: () => void;
 	title?: string | undefined;
 	className: string;
 	children: ReactNode;
@@ -73,12 +75,26 @@ function PrimaryNavLink({
 	const ariaCurrent = active ? "page" : undefined;
 	const titleProp = title !== undefined ? { title } : {};
 	if (item.key === "fixture") {
+		if (resolvedFixtureId !== null) {
+			return (
+				<Link
+					to="/fixtures/$id"
+					params={{ id: resolvedFixtureId }}
+					search={{}}
+					aria-current={ariaCurrent}
+					{...titleProp}
+					className={className}
+				>
+					{children}
+				</Link>
+			);
+		}
 		return (
 			<Link
-				to="/fixtures/$id"
-				params={{ id: lastFixtureId }}
-				search={{}}
+				to="/desk"
+				search={{ view: "tape" }}
 				aria-current={ariaCurrent}
+				onClick={() => onMissingFixture()}
 				{...titleProp}
 				className={className}
 			>
@@ -118,12 +134,14 @@ function RailLink({
 	item,
 	active,
 	collapsed,
-	lastFixtureId,
+	resolvedFixtureId,
+	onMissingFixture,
 }: {
 	item: PrimaryNavSpec;
 	active: boolean;
 	collapsed: boolean;
-	lastFixtureId: string;
+	resolvedFixtureId: string | null;
+	onMissingFixture: () => void;
 }) {
 	const Icon = item.icon;
 	const baseClass = active
@@ -133,7 +151,8 @@ function RailLink({
 		<PrimaryNavLink
 			item={item}
 			active={active}
-			lastFixtureId={lastFixtureId}
+			resolvedFixtureId={resolvedFixtureId}
+			onMissingFixture={onMissingFixture}
 			title={collapsed ? item.label : undefined}
 			className={collapsed ? `${baseClass} justify-center` : baseClass}
 		>
@@ -315,8 +334,54 @@ export function AppShell({
 	const now = useNow();
 	const [cmdOpen, setCmdOpen] = useState(false);
 	const [mobileDockOpen, setMobileDockOpen] = useState(false);
+	const [fixtureNavNotice, setFixtureNavNotice] = useState<string | null>(null);
 
-	const saleStop = nextSaleStopCountdown(now);
+	const wideWorkspaceKey =
+		location.pathname === "/ops" || location.pathname.startsWith("/ops/")
+			? "ops"
+			: location.pathname === "/lab" || location.pathname.startsWith("/lab/")
+				? "lab"
+				: null;
+	const [wideDockOverride, setWideDockOverride] = useState<{ workspace: "ops" | "lab"; open: boolean } | null>(null);
+	const effectiveDockOpen =
+		wideWorkspaceKey !== null
+			? wideDockOverride?.workspace === wideWorkspaceKey
+				? wideDockOverride.open
+				: false
+			: workstation.dockOpen;
+
+	function toggleEffectiveDock() {
+		if (wideWorkspaceKey !== null) {
+			setWideDockOverride((prev) => ({
+				workspace: wideWorkspaceKey,
+				open: prev?.workspace === wideWorkspaceKey ? !prev.open : true,
+			}));
+			return;
+		}
+		workstationActions.toggleDock();
+	}
+
+	const resolvedFixtureId = (() => {
+		if (workstation.lastFixtureId !== null) return workstation.lastFixtureId;
+		if (workstation.focusedFixture !== null) return String(workstation.focusedFixture.fixture_id);
+		const cached = queryClient.getQueriesData<
+			ReadonlyArray<{ fixture_id: number; home_goals?: number | null; result_void?: boolean | null }>
+		>({ queryKey: todayFixturesPrefixKey });
+		let fallbackFirst: string | null = null;
+		for (const [, rows] of cached) {
+			if (!Array.isArray(rows)) continue;
+			for (const row of rows) {
+				if (typeof row?.fixture_id !== "number" || row.fixture_id <= 0) continue;
+				if (fallbackFirst === null) fallbackFirst = String(row.fixture_id);
+				if ((row.home_goals === null || row.home_goals === undefined) && row.result_void !== true) {
+					return String(row.fixture_id);
+				}
+			}
+		}
+		return fallbackFirst;
+	})();
+
+	const saleStop = nextSaleStopCountdown(now, workstation.nearestSaleStopMs);
 	const legCount = basket.hadLegs.length + basket.goalsLegs.length + basket.hhadLegs.length;
 	const activeAsOf = workstation.activeAsOf;
 	const syncAgeSec =
@@ -367,7 +432,14 @@ export function AppShell({
 				setCmdOpen(true);
 			} else if (event.key.toLowerCase() === "b" && !event.metaKey && !event.ctrlKey && !event.altKey) {
 				event.preventDefault();
-				workstationActions.toggleDock();
+				if (wideWorkspaceKey !== null) {
+					setWideDockOverride((prev) => ({
+						workspace: wideWorkspaceKey,
+						open: prev?.workspace === wideWorkspaceKey ? !prev.open : true,
+					}));
+				} else {
+					workstationActions.toggleDock();
+				}
 			} else if (event.key.toLowerCase() === "r" && !event.metaKey && !event.ctrlKey && !event.altKey && !activeAsOf) {
 				event.preventDefault();
 				void queryClient.invalidateQueries({ queryKey: todayFixturesPrefixKey });
@@ -378,7 +450,7 @@ export function AppShell({
 		}
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [activeAsOf, cmdOpen, queryClient]);
+	}, [activeAsOf, cmdOpen, queryClient, wideWorkspaceKey]);
 
 	return (
 		<div className="flex min-h-screen bg-surface-0 text-foreground">
@@ -420,7 +492,8 @@ export function AppShell({
 							item={item}
 							active={isPrimaryActive(location.pathname, item.key)}
 							collapsed={workstation.railCollapsed}
-							lastFixtureId={workstation.lastFixtureId}
+							resolvedFixtureId={resolvedFixtureId}
+							onMissingFixture={() => setFixtureNavNotice("当前暂无已选场次，请在作战台点击任意场次进入单场深研。")}
 						/>
 					))}
 				</nav>
@@ -536,9 +609,24 @@ export function AppShell({
 									to="/desk"
 									search={{ view: "pool" }}
 									data-testid="status-bar-pool"
-									className={`inline-flex items-center rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground ${TABULAR_NUMS}`}
+									className={`inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground ${TABULAR_NUMS}`}
 								>
-									{workstation.activePoolSummary.gameLabel} {workstation.activePoolSummary.periodNo}
+									<span>
+										{workstation.activePoolSummary.gameLabel} {workstation.activePoolSummary.periodNo}
+									</span>
+									{typeof workstation.activePoolSummary.rolloverCny === "number" &&
+									workstation.activePoolSummary.rolloverCny > 0 ? (
+										<span className="rounded bg-warning/15 px-1 text-[10px] font-medium text-warning">滚存</span>
+									) : null}
+								</Link>
+							) : workstation.poolLoaded ? (
+								<Link
+									to="/desk"
+									search={{ view: "pool" }}
+									data-testid="status-bar-pool-closed"
+									className="inline-flex items-center rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground"
+								>
+									彩池休市
 								</Link>
 							) : null}
 						</div>
@@ -559,7 +647,21 @@ export function AppShell({
 								type="button"
 								data-testid="global-mode-toggle"
 								aria-pressed={basket.mode === "live"}
-								onClick={() => basketActions.setMode(basket.mode === "live" ? "paper" : "live")}
+								onClick={() => {
+									const nextMode = basket.mode === "live" ? "paper" : "live";
+									basketActions.setMode(nextMode);
+									if (location.pathname === "/portfolio") {
+										void navigate({
+											to: "/portfolio",
+											search: (prev) => {
+												const next = { ...(prev as Record<string, unknown>) };
+												delete next["mode"];
+												return next;
+											},
+											replace: true,
+										});
+									}
+								}}
 								className={
 									basket.mode === "live"
 										? "rounded-md border border-warning bg-card px-2 py-1 text-xs font-medium text-warning"
@@ -571,11 +673,11 @@ export function AppShell({
 							<button
 								type="button"
 								data-testid="dock-toggle"
-								aria-label={workstation.dockOpen ? "收起上下文坞" : "展开上下文坞"}
-								onClick={() => workstationActions.toggleDock()}
+								aria-label={effectiveDockOpen ? "收起上下文坞" : "展开上下文坞"}
+								onClick={toggleEffectiveDock}
 								className="hidden rounded-md border border-border bg-card p-1 text-muted-foreground hover:text-foreground xl:inline-flex"
 							>
-								{workstation.dockOpen ? (
+								{effectiveDockOpen ? (
 									<PanelRightClose className="size-4" aria-hidden="true" />
 								) : (
 									<PanelRightOpen className="size-4" aria-hidden="true" />
@@ -620,9 +722,25 @@ export function AppShell({
 
 				<div className="flex min-h-0 flex-1">
 					<main className="mx-auto w-full max-w-[1680px] min-w-0 flex-1 px-4 py-4 pb-20 lg:px-6 lg:pb-6">
+						{fixtureNavNotice ? (
+							<div
+								role="status"
+								data-testid="fixture-nav-fallback-notice"
+								className="mb-3 flex items-center justify-between rounded-md border border-border bg-surface-1 px-3 py-2 text-xs text-foreground"
+							>
+								<span>{fixtureNavNotice}</span>
+								<button
+									type="button"
+									onClick={() => setFixtureNavNotice(null)}
+									className="ml-2 text-muted-foreground hover:text-foreground"
+								>
+									知道了
+								</button>
+							</div>
+						) : null}
 						{children}
 					</main>
-					{workstation.dockOpen ? (
+					{effectiveDockOpen ? (
 						<DockPanel dockInspector={dockInspector} dockSlip={dockSlip} legCount={legCount} />
 					) : null}
 				</div>
@@ -644,7 +762,8 @@ export function AppShell({
 							key={item.key}
 							item={item}
 							active={active}
-							lastFixtureId={workstation.lastFixtureId}
+							resolvedFixtureId={resolvedFixtureId}
+							onMissingFixture={() => setFixtureNavNotice("当前暂无已选场次，请在作战台点击任意场次进入单场深研。")}
 							className={cls}
 						>
 							<Icon className="size-4" aria-hidden="true" />

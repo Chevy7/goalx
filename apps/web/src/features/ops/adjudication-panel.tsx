@@ -11,7 +11,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
 import { opsAdjudicationsKey, opsSentinelKey } from "../../lib/query-keys";
-import { TABULAR_NUMS } from "../../lib/ui";
+import { formatBeijingTimestamp, TABULAR_NUMS } from "../../lib/ui";
 
 const KIND_OPTIONS: readonly { value: AdjudicationCreateInput["kind"]; label: string }[] = [
 	{ value: "catalog_orientation", label: "主客方向裁决 (catalog_orientation)" },
@@ -442,7 +442,7 @@ export function AdjudicationPanel() {
 										</TableCell>
 										<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
 											<div>{row.decided_by}</div>
-											<div>{row.decided_at}</div>
+											<div>{formatBeijingTimestamp(row.decided_at)}</div>
 										</TableCell>
 									</TableRow>
 								))}

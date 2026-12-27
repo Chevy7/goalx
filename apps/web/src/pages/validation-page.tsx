@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useMemo, useState } from "react";
 import {
 	type BacktestRun,
 	type ClvReport,
@@ -8,20 +8,24 @@ import {
 	fetchPaperAccount,
 	fetchPolymarketShadow,
 	fetchValidationProgress,
+	promoteStrategyVersion,
+	type StrategyLifecycleItem,
+	type StrategyPromoteInput,
 	type ValidationProgress,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
-import { StrategyStateMachine } from "../components/data/strategy-state-machine";
+import { type StrategyStage, StrategyStateMachine } from "../components/data/strategy-state-machine";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import type { GlossaryId } from "../lib/glossary";
 import { resolveChartPalette } from "../lib/oklch";
 import { backtestRunsKey, paperAccountKey, polymarketShadowKey, validationProgressKey } from "../lib/query-keys";
-import { TABULAR_NUMS } from "../lib/ui";
+import { errorText, formatBeijingTimestamp, pnlClass, signedCny, TABULAR_NUMS } from "../lib/ui";
 
 /**
  * 票 19：验证页重设计落地（票 09 定稿 = 唯一事实源）。
@@ -476,19 +480,134 @@ function BacktestRunTable({ runs }: { runs: BacktestRun[] }) {
 	);
 }
 
+const VALID_STAGES: readonly StrategyStage[] = [
+	"registered",
+	"shadow",
+	"probe",
+	"candidate",
+	"live-paper",
+	"live-real",
+];
+
+function coerceStrategyStage(raw: string | undefined, fallbackMode: string): StrategyStage {
+	if (raw && (VALID_STAGES as readonly string[]).includes(raw)) {
+		return raw as StrategyStage;
+	}
+	return fallbackMode === "live" ? "live-real" : "live-paper";
+}
+
+const NEXT_STAGE_MAP: Record<string, StrategyPromoteInput["to_state"] | null> = {
+	demoted: "registered",
+	registered: "shadow",
+	shadow: "probe",
+	probe: "candidate",
+	candidate: "live-paper",
+	"live-paper": "live-real",
+	"live-real": null,
+	retired: null,
+};
+
+function StrategyLifecycleComparisonTable({ strategies }: { strategies: readonly StrategyLifecycleItem[] }) {
+	if (strategies.length === 0) return null;
+	return (
+		<section
+			aria-labelledby="strategy-lifecycle-table-heading"
+			data-testid="strategy-lifecycle-table"
+			className="mt-3 rounded-lg border border-border bg-card p-3"
+		>
+			<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+				<h3 id="strategy-lifecycle-table-heading" className="text-xs font-medium text-foreground">
+					多策略版本生命周期对比账（按 strategy_version 隔离统计）
+				</h3>
+				<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>{strategies.length} 个注册版本</span>
+			</div>
+			<div className="overflow-x-auto">
+				<Table data-density="compact">
+					<TableHeader>
+						<TableRow>
+							<TableHead>版本标签</TableHead>
+							<TableHead>当前梯级</TableHead>
+							<TableHead>三元组 (估计器 / 校准 / 参数)</TableHead>
+							<TableHead className="text-right">已结 / 总注</TableHead>
+							<TableHead className="text-right">已结盈亏</TableHead>
+							<TableHead className="text-right">平均 CLV</TableHead>
+							<TableHead>最近审计记录</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{strategies.map((item) => (
+							<TableRow key={item.version_id} data-testid={`strategy-row-${item.label}`}>
+								<TableCell className="font-medium">{item.label}</TableCell>
+								<TableCell>
+									<Badge variant="outline">{item.state}</Badge>
+								</TableCell>
+								<TableCell className="font-mono text-xs text-muted-foreground">
+									{item.estimator_version} / {item.calibration_version} / {item.params_version}
+								</TableCell>
+								<TableCell className={`text-right ${TABULAR_NUMS}`}>
+									{item.settled_n} / {item.bets_n}
+								</TableCell>
+								<TableCell className={`text-right ${TABULAR_NUMS} ${pnlClass(item.profit_settled)}`}>
+									{signedCny(item.profit_settled)}
+								</TableCell>
+								<TableCell className={`text-right ${TABULAR_NUMS}`}>
+									{item.mean_clv != null ? `${formatSignedPct(item.mean_clv)} (n=${item.clv_n})` : "—"}
+								</TableCell>
+								<TableCell className="text-xs text-muted-foreground">
+									{item.last_actor} · {formatBeijingTimestamp(item.last_transition_at)} · {item.last_reason}
+								</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			</div>
+		</section>
+	);
+}
+
 // ---- 页面 ----
 
 export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}) {
+	const queryClient = useQueryClient();
 	const progress = useQuery({ queryKey: validationProgressKey, queryFn: () => fetchValidationProgress() });
 	const runs = useQuery({ queryKey: backtestRunsKey, queryFn: () => fetchBacktestRuns() });
 	const paperAccount = useQuery({ queryKey: paperAccountKey, queryFn: () => fetchPaperAccount() });
 	const polymarketShadow = useQuery({ queryKey: polymarketShadowKey, queryFn: () => fetchPolymarketShadow() });
 
+	const [showPromoteForm, setShowPromoteForm] = useState(false);
+	const [selectedVersionId, setSelectedVersionId] = useState<number | null>(null);
+	const [promoteActor, setPromoteActor] = useState("operator");
+	const [promoteReason, setPromoteReason] = useState("");
+	const [promoteFeedback, setPromoteFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+	const promoteMutation = useMutation({
+		mutationFn: promoteStrategyVersion,
+		onSuccess: (res) => {
+			setPromoteFeedback({
+				kind: "ok",
+				text: `已写入 append-only 晋升审计：${res.label} (${res.from_state} → ${res.to_state} · ${res.actor})`,
+			});
+			setPromoteReason("");
+			setShowPromoteForm(false);
+			void queryClient.invalidateQueries({ queryKey: validationProgressKey });
+		},
+		onError: (err) => {
+			setPromoteFeedback({
+				kind: "error",
+				text: `审签晋升被阻断：${errorText(err)}`,
+			});
+		},
+	});
+
 	const data = progress.data ?? null;
 	const verdict = data ? validationVerdict(data.conditions) : null;
 	const pmMarkets = polymarketShadow.data ?? [];
-	// Never fall back to unique_bets (multiple bets on one match inflate exposure count).
-	const exposuresN = paperAccount.data?.independent_exposures_n ?? 0;
+	const exposuresN = data?.independent_exposures_n ?? paperAccount.data?.independent_exposures_n ?? 0;
+	const strategies = data?.strategies ?? [];
+	const activeStage = coerceStrategyStage(data?.active_stage, data?.yield_curve_mode ?? "paper");
+	const promotableStrategies = strategies.filter((s) => NEXT_STAGE_MAP[s.state] != null);
+	const activePromoteStrategy =
+		promotableStrategies.find((s) => s.version_id === selectedVersionId) ?? promotableStrategies[0] ?? null;
 	const curve = data?.yield_curve ?? [];
 	const latestRun = data?.latest_run ?? runs.data?.[0] ?? null;
 	const metrics = latestRun?.overall_metrics ?? null;
@@ -527,11 +646,7 @@ export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}
 						<EmptyState
 							variant="backend-unavailable"
 							message="验证进度加载失败。"
-							hint={
-								<>
-									用 <code>task server</code> 启动 API。
-								</>
-							}
+							hint="请检查本地工作台服务连接后点击重试。"
 							action={{
 								label: "重试",
 								onClick: () => {
@@ -545,14 +660,120 @@ export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}
 
 				{data && verdict ? (
 					<>
-						{/* Ticket 18 (Rule U5): 六级生命周期状态机（晋升仅限人工审签、回滚全自动） */}
+						{/* Ticket 18 / WC-08 (Rule U5): 六级生命周期状态机（晋升仅限人工审签、回滚全自动） */}
 						<div className="mb-6">
 							<StrategyStateMachine
-								currentStage={data.yield_curve_mode === "live" ? "live-real" : "live-paper"}
+								currentStage={activeStage}
 								independentExposuresN={exposuresN}
 								conditionsMet={verdict.achieved}
 								conditionsTotal={verdict.total}
+								breakers={data.breakers && data.breakers.length > 0 ? data.breakers : undefined}
+								onRequestPromote={() => {
+									setPromoteFeedback(null);
+									setShowPromoteForm((prev) => !prev);
+								}}
 							/>
+
+							{promoteFeedback ? (
+								<p
+									role={promoteFeedback.kind === "error" ? "alert" : "status"}
+									data-testid="promote-feedback"
+									className={
+										promoteFeedback.kind === "error"
+											? "mt-2 rounded-md border border-destructive/40 bg-card px-3 py-2 text-xs text-destructive"
+											: "mt-2 rounded-md border border-info/40 bg-card px-3 py-2 text-xs text-info"
+									}
+								>
+									{promoteFeedback.text}
+								</p>
+							) : null}
+
+							{showPromoteForm ? (
+								<form
+									data-testid="strategy-promote-dialog"
+									className="mt-3 space-y-3 rounded-lg border border-border bg-surface-2 p-4 text-xs"
+									onSubmit={(event) => {
+										event.preventDefault();
+										if (!activePromoteStrategy) return;
+										const nextStage = NEXT_STAGE_MAP[activePromoteStrategy.state];
+										if (!nextStage) return;
+										const cleanReason = promoteReason.trim();
+										if (cleanReason.length < 3) {
+											setPromoteFeedback({ kind: "error", text: "请填写至少 3 个字的审签理由。" });
+											return;
+										}
+										promoteMutation.mutate({
+											version_id: activePromoteStrategy.version_id,
+											to_state: nextStage,
+											reason: cleanReason,
+											actor_name: promoteActor.trim() || "operator",
+										});
+									}}
+								>
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<p className="font-medium text-foreground">
+											人工审签晋升确认（写入 append-only 转移账，永不自动晋升）
+										</p>
+										<Button type="button" size="sm" variant="ghost" onClick={() => setShowPromoteForm(false)}>
+											取消
+										</Button>
+									</div>
+									{activePromoteStrategy ? (
+										<div className="grid gap-3 md:grid-cols-3">
+											<label className="space-y-1">
+												<span className="text-muted-foreground">目标策略版本</span>
+												<select
+													data-testid="promote-version-select"
+													value={activePromoteStrategy.version_id}
+													onChange={(e) => setSelectedVersionId(Number(e.target.value))}
+													className="w-full rounded-md border border-input bg-card px-2 py-1.5 text-xs text-foreground"
+												>
+													{promotableStrategies.map((s) => (
+														<option key={s.version_id} value={s.version_id}>
+															{s.label} ({s.state} → {NEXT_STAGE_MAP[s.state]})
+														</option>
+													))}
+												</select>
+											</label>
+											<label className="space-y-1">
+												<span className="text-muted-foreground">审签人</span>
+												<input
+													type="text"
+													data-testid="promote-actor-input"
+													value={promoteActor}
+													onChange={(e) => setPromoteActor(e.target.value)}
+													className="w-full rounded-md border border-input bg-card px-2 py-1.5 text-xs text-foreground"
+												/>
+											</label>
+											<label className="space-y-1">
+												<span className="text-muted-foreground">审签理由（必填）</span>
+												<input
+													type="text"
+													data-testid="promote-reason-input"
+													value={promoteReason}
+													onChange={(e) => setPromoteReason(e.target.value)}
+													placeholder="例：前瞻三条件达成且零熔断，审签晋升一级"
+													className="w-full rounded-md border border-input bg-card px-2 py-1.5 text-xs text-foreground"
+												/>
+											</label>
+										</div>
+									) : (
+										<p className="text-muted-foreground">当前无处于可晋升梯级的注册策略版本。</p>
+									)}
+									<div className="flex justify-end">
+										<Button
+											type="submit"
+											size="sm"
+											data-testid="promote-confirm-btn"
+											disabled={!activePromoteStrategy || promoteMutation.isPending}
+										>
+											{promoteMutation.isPending ? "审签写入中…" : "确认写入晋升审计账"}
+										</Button>
+									</div>
+								</form>
+							) : null}
+
+							<StrategyLifecycleComparisonTable strategies={strategies} />
 						</div>
 
 						{/* 首屏：三条件卡（整赛季独立显示，不计入 x/3） */}

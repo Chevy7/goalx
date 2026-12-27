@@ -12,7 +12,7 @@ Settlement 引擎：按官方规则兑付（纯函数，无存储依赖）。
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import Any, cast
@@ -524,13 +524,16 @@ def _open_pool_outcome(note: str) -> PoolSettlementOutcome:
     )
 
 
+_MAX_PICK9_BANKERS = 8
+
+
 def _compute_pool_slot_counts(
     market_code: str,
     by_slot: Mapping[int, Sequence[str]],
     results_by_slot: Mapping[int, ResultFacts],
-) -> tuple[list[tuple[int, int]], int] | str:
-    """校验逐槽赛果完备并返回 (命中/未中计数, 无效通配场数)；未就绪返回原因串。"""
-    slot_counts: list[tuple[int, int]] = []
+) -> tuple[dict[int, tuple[int, int]], int] | str:
+    """校验逐槽赛果并返回 (slot -> 命中/未中计数, 无效通配场数)；缺席返回原因串。"""
+    slot_counts: dict[int, tuple[int, int]] = {}
     void_count = 0
     for slot in sorted(by_slot):
         res = results_by_slot.get(slot)
@@ -541,40 +544,144 @@ def _compute_pool_slot_counts(
         hm = _slot_hit_miss(market_code, by_slot[slot], res)
         if hm is None:
             return f"incomplete_result_slot:{slot}"
-        slot_counts.append(hm)
+        slot_counts[slot] = hm
     return slot_counts, void_count
 
 
-def settle_pool_slip(
+def _convolve_hits(
+    dp_a: Sequence[int], dp_b: Sequence[int], max_hits: int
+) -> list[int]:
+    """必选胆码 DP 与任选拖码 DP 的命中场次数卷积。"""
+    out = [0] * (max_hits + 1)
+    for ha, ca in enumerate(dp_a):
+        if ca == 0:
+            continue
+        for hb, cb in enumerate(dp_b):
+            if cb == 0 or ha + hb > max_hits:
+                continue
+            out[ha + hb] += ca * cb
+    return out
+
+
+def _pool_hits_distribution(
+    market_code: str,
+    hm_by_slot: Mapping[int, tuple[int, int]],
+    banker_set: set[int],
+) -> list[int]:
+    ordered_slots = sorted(hm_by_slot)
+    if market_code != "pick9":
+        return _dp_exact_hits([hm_by_slot[s] for s in ordered_slots], choose_k=None)
+    if not banker_set:
+        return _dp_exact_hits([hm_by_slot[s] for s in ordered_slots], choose_k=9)
+    b_counts = [hm_by_slot[s] for s in ordered_slots if s in banker_set]
+    f_counts = [hm_by_slot[s] for s in ordered_slots if s not in banker_set]
+    dp_b = _dp_exact_hits(b_counts, choose_k=None)
+    dp_f = _dp_exact_hits(f_counts, choose_k=9 - len(banker_set))
+    return _convolve_hits(dp_b, dp_f, max_hits=9)
+
+
+def _pool_group_tax_adjustment(
+    gross: Decimal, prior_gross: float
+) -> tuple[Decimal, Decimal]:
+    prior_d = Decimal(str(round(max(0.0, prior_gross), 2)))
+    combined_d = prior_d + gross
+    combined_tax = (
+        (combined_d * _POOL_TAX_RATE).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_EVEN
+        )
+        if combined_d > _POOL_TAX_THRESHOLD
+        else Decimal("0.00")
+    )
+    prior_tax = (
+        (prior_d * _POOL_TAX_RATE).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+        if prior_d > _POOL_TAX_THRESHOLD
+        else Decimal("0.00")
+    )
+    tax = max(Decimal("0.00"), combined_tax - prior_tax)
+    return tax, gross - tax
+
+
+def _tally_pool_tier_prizes(
+    market_code: str,
+    required: int,
+    dp: Sequence[int],
+    tier_prizes: Mapping[int, Decimal],
+    multiplier: int,
+    *,
+    tax_group_prior_gross: float | None,
+) -> tuple[dict[int, int], Decimal, Decimal, Decimal, list[str]]:
+    tier_hits: dict[int, int] = {}
+    gross = Decimal("0.00")
+    net = Decimal("0.00")
+    tax = Decimal("0.00")
+    notes: list[str] = []
+    tier_targets = ((1, 14), (2, 13)) if market_code == "ttt14" else ((1, required),)
+    for level, target_hits in tier_targets:
+        hits = dp[target_hits] if target_hits < len(dp) else 0
+        if hits <= 0:
+            continue
+        tier_hits[level] = hits
+        unit_gross = tier_prizes[level]
+        gross += unit_gross * hits * multiplier
+        if tax_group_prior_gross is None:
+            unit_tax = (
+                (unit_gross * _POOL_TAX_RATE).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_EVEN
+                )
+                if unit_gross > _POOL_TAX_THRESHOLD
+                else Decimal("0.00")
+            )
+            tax += unit_tax * hits * multiplier
+            net += (unit_gross - unit_tax) * hits * multiplier
+            if unit_tax > 0:
+                notes.append(f"tier_{level}_tax_20pct")
+    if tax_group_prior_gross is not None:
+        tax, net = _pool_group_tax_adjustment(gross, tax_group_prior_gross)
+        if tax > 0:
+            notes.append("tax_group_20pct")
+    return tier_hits, gross, tax, net, notes
+
+
+def settle_pool_slip(  # noqa: PLR0911
     market_code: str,
     by_slot: Mapping[int, Sequence[str]],
     results_by_slot: Mapping[int, ResultFacts],
     prize_tiers: Mapping[str, Any] | None,
     *,
     stake_per_combination: float = 2.0,
+    bankers: Collection[int] = (),
+    tax_group_prior_gross: float | None = None,
 ) -> PoolSettlementOutcome:
     """
-    精确 DP 结算传统足彩复式票（ttt14/pick9/goals4/htft6）。
+    精确 DP 结算传统足彩复式/胆拖票（ttt14/pick9/goals4/htft6）。
 
     - 任一场次赛果缺席（或 htft6 缺半场）→ ``open``；
     - 官方 ``prize_tiers`` 未发布或缺该玩法奖级 → ``open``（严禁按 0 结算）；
     - 无效场次作通配符 ``*``（全部选项计命中）；
-    - 单注（¥2）某奖级奖金 > ¥10,000 时按 20% 扣偶然所得税，再乘命中注数与倍数。
+    - 支持 ``pick9`` 胆拖（0..8 胆必选 + 其余场次任选 9-b 场）；
+    - ``tax_group_prior_gross`` 传入时按同 ``(池游戏, 期号)`` 计税组（2024年第12号公告）
+      归集全额 20% 偶然所得税；未传时保持单注奖级计税口径。
     """
     required = _POOL_REQUIRED_SLOTS.get(market_code)
     if required is None:
         return _open_pool_outcome(f"unsupported_pool_market:{market_code}")
     if len(by_slot) < required:
         return _open_pool_outcome("incomplete_pool_slots")
-    tier_prizes = extract_pool_tier_prizes(market_code, prize_tiers)
-    if tier_prizes is None:
-        return _open_pool_outcome("awaiting_prize_tiers")
+    banker_set = {int(s) for s in bankers}
+    if banker_set and (
+        market_code != "pick9"
+        or len(banker_set) > _MAX_PICK9_BANKERS
+        or not banker_set.issubset(by_slot)
+    ):
+        return _open_pool_outcome("invalid_pool_bankers")
     prepared = _compute_pool_slot_counts(market_code, by_slot, results_by_slot)
     if isinstance(prepared, str):
         return _open_pool_outcome(prepared)
-    slot_counts, void_count = prepared
-    choose_k = 9 if market_code == "pick9" else None
-    dp = _dp_exact_hits(slot_counts, choose_k=choose_k)
+    tier_prizes = extract_pool_tier_prizes(market_code, prize_tiers)
+    if tier_prizes is None:
+        return _open_pool_outcome("awaiting_prize_tiers")
+    hm_by_slot, void_count = prepared
+    dp = _pool_hits_distribution(market_code, hm_by_slot, banker_set)
     comb_count = sum(dp)
     if (
         stake_per_combination < BASE_TICKET_YUAN
@@ -584,30 +691,16 @@ def settle_pool_slip(
         return _open_pool_outcome("invalid_pool_stake")
     multiplier = int(stake_per_combination) // BASE_TICKET_YUAN
     total_stake = float(Decimal(comb_count) * Decimal(str(stake_per_combination)))
-    tier_hits: dict[int, int] = {}
-    gross = Decimal("0.00")
-    net = Decimal("0.00")
-    tax = Decimal("0.00")
     notes: list[str] = [f"void_wildcard_slots:{void_count}"] if void_count else []
-    tier_targets = ((1, 14), (2, 13)) if market_code == "ttt14" else ((1, required),)
-    for level, target_hits in tier_targets:
-        hits = dp[target_hits] if target_hits < len(dp) else 0
-        if hits <= 0:
-            continue
-        tier_hits[level] = hits
-        unit_gross = tier_prizes[level]
-        unit_tax = (
-            (unit_gross * _POOL_TAX_RATE).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_EVEN
-            )
-            if unit_gross > _POOL_TAX_THRESHOLD
-            else Decimal("0.00")
-        )
-        gross += unit_gross * hits * multiplier
-        tax += unit_tax * hits * multiplier
-        net += (unit_gross - unit_tax) * hits * multiplier
-        if unit_tax > 0:
-            notes.append(f"tier_{level}_tax_20pct")
+    tier_hits, gross, tax, net, tier_notes = _tally_pool_tier_prizes(
+        market_code,
+        required,
+        dp,
+        tier_prizes,
+        multiplier,
+        tax_group_prior_gross=tax_group_prior_gross,
+    )
+    notes.extend(tier_notes)
     status = "won" if any(tier_hits.values()) else "lost"
     payout_f = float(net.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
     gross_f = float(gross.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))

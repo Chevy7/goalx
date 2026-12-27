@@ -125,6 +125,7 @@ export type MarketPoolKind = "ttt14" | "pick9";
 export interface MarketPoolSearch {
 	period?: string;
 	market?: MarketPoolKind;
+	poolGame?: MarketPoolKind;
 }
 
 export function validateMarketPoolSearch(search: RawSearch): MarketPoolSearch {
@@ -133,6 +134,8 @@ export function validateMarketPoolSearch(search: RawSearch): MarketPoolSearch {
 	if (period !== undefined) out.period = period;
 	const market = optionalEnum(search["market"], ["ttt14", "pick9"] as const);
 	if (market !== undefined) out.market = market;
+	const poolGame = optionalEnum(search["poolGame"], ["ttt14", "pick9"] as const);
+	if (poolGame !== undefined) out.poolGame = poolGame;
 	return out;
 }
 
@@ -182,12 +185,15 @@ export type ReviewTab = "queue" | "blind";
 
 export interface ReviewSearch {
 	tab?: ReviewTab;
+	fixtureId?: number;
 }
 
 export function validateReviewSearch(search: RawSearch): ReviewSearch {
 	const out: ReviewSearch = {};
 	const tab = optionalEnum(search["tab"], ["queue", "blind"] as const);
 	if (tab !== undefined) out.tab = tab;
+	const fixtureId = optionalPositiveInt(search["fixtureId"]);
+	if (fixtureId !== undefined) out.fixtureId = fixtureId;
 	return out;
 }
 
@@ -229,7 +235,7 @@ export type DeskTierFilter = "all" | "tier1" | "corpus15";
 export type DeskMarketGroup = "had_hhad" | "goals";
 export type DeskWindowMode = "6h" | "24h" | "72h" | "day";
 export type DeskSortKey = "ev_lower" | "kickoff" | "drift" | "liquidity";
-export type DeskPoolGame = "ttt14_pick9" | "goals4";
+export type DeskPoolGame = "ttt14_pick9" | "ttt14" | "pick9" | "goals4";
 
 export interface DeskSearch {
 	view?: DeskView;
@@ -328,7 +334,7 @@ export function validateDeskSearch(search: RawSearch): DeskSearch {
 	const q = optionalString(search["q"]);
 	if (q !== undefined) out.q = q;
 
-	const poolGame = optionalEnum(search["poolGame"], ["ttt14_pick9", "goals4"] as const);
+	const poolGame = optionalEnum(search["poolGame"], ["ttt14_pick9", "ttt14", "pick9", "goals4"] as const);
 	if (poolGame !== undefined) out.poolGame = poolGame;
 
 	const market = optionalEnum(search["market"], ["ttg", "crs", "ttt14", "pick9"] as const);
@@ -375,6 +381,7 @@ export type LabTab = "lifecycle" | "calibration" | "review";
 export interface LabSearch {
 	tab?: LabTab;
 	runId?: number;
+	fixtureId?: number;
 }
 
 export function validateLabSearch(search: RawSearch): LabSearch {
@@ -383,6 +390,8 @@ export function validateLabSearch(search: RawSearch): LabSearch {
 	if (tab !== undefined) out.tab = tab;
 	const runId = optionalPositiveInt(search["runId"]);
 	if (runId !== undefined) out.runId = runId;
+	const fixtureId = optionalPositiveInt(search["fixtureId"]);
+	if (fixtureId !== undefined) out.fixtureId = fixtureId;
 	return out;
 }
 

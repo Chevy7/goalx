@@ -172,10 +172,10 @@ export function DeskPage() {
 				<div className="mb-4 flex items-center gap-1.5 text-xs" data-testid="pool-game-switcher">
 					<Link
 						to="/desk"
-						search={{ ...search, view: "pool", poolGame: "ttt14_pick9" }}
-						aria-current={poolGame === "ttt14_pick9" ? "page" : undefined}
+						search={{ ...search, view: "pool", poolGame: poolGame === "goals4" ? "ttt14_pick9" : poolGame }}
+						aria-current={poolGame !== "goals4" ? "page" : undefined}
 						className={
-							poolGame === "ttt14_pick9"
+							poolGame !== "goals4"
 								? "rounded border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground"
 								: "rounded border border-border bg-card px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
 						}

@@ -450,7 +450,8 @@ test("后端不可用降级为空状态 + 重试恢复", async () => {
 	await renderAt("/validation");
 
 	const error = await screen.findByTestId("validation-error");
-	expect(error).toHaveTextContent("task server");
+	expect(error).not.toHaveTextContent("task server");
+	expect(error).toHaveTextContent("重试");
 	expect(screen.queryByTestId("validation-verdict")).not.toBeInTheDocument();
 
 	server.resetHandlers();
@@ -468,4 +469,105 @@ test("加载中先出骨架屏", async () => {
 	expect(await screen.findByTestId("validation-loading")).toBeInTheDocument();
 	expect(screen.queryByTestId("validation-verdict")).not.toBeInTheDocument();
 	expect(screen.queryByTestId("condition-row")).not.toBeInTheDocument();
+});
+
+test("Ex-A7: real backend circuit breakers gate human-only promotion and submit append-only audit sign-off", async () => {
+	const user = userEvent.setup();
+	const capturedPayloads: unknown[] = [];
+
+	// 1. 暴露 220 >= 200 且三条件 3/3 达成，但 clv 熔断器处于 tripped -> 晋升按钮强制禁用
+	const achievedConditions = validationProgressFixture.conditions.map((c) =>
+		c.key === "full_season" ? c : { ...c, achieved: true },
+	);
+	server.use(
+		http.get("*/api/v1/validation/progress", () =>
+			HttpResponse.json({
+				...validationProgressFixture,
+				independent_exposures_n: 220,
+				active_stage: "candidate",
+				conditions: achievedConditions,
+				breakers: [
+					{ key: "clv", label: "CLV 显著衰减 (50 注窗)", status: "tripped", detail: "近 50 注均值 -0.0400" },
+					{ key: "drawdown", label: "账户最大回撤 (>10%)", status: "ok", detail: "正常" },
+					{ key: "sentinel", label: "断点哨兵与锚点健康", status: "ok", detail: "正常" },
+				],
+				strategies: [
+					{
+						...validationProgressFixture.strategies[0],
+						version_id: 1,
+						label: "auto-v1",
+						state: "candidate",
+					},
+				],
+			}),
+		),
+	);
+	await renderAt("/validation");
+
+	const promoteBtn = await screen.findByTestId("strategy-promote-btn");
+	expect(promoteBtn).toBeDisabled();
+	expect(screen.getByTestId("strategy-state-machine")).toHaveTextContent("已触发");
+	expect(screen.getByTestId("strategy-lifecycle-table")).toHaveTextContent("auto-v1");
+
+	cleanup();
+
+	// 2. 熔断解除后 -> 可打开人工审签确认表单并写入 append-only 晋升记录
+	server.use(
+		http.get("*/api/v1/validation/progress", () =>
+			HttpResponse.json({
+				...validationProgressFixture,
+				independent_exposures_n: 220,
+				active_stage: "candidate",
+				conditions: achievedConditions,
+				breakers: [
+					{ key: "clv", label: "CLV 显著衰减 (50 注窗)", status: "ok", detail: "近 50 注均值 +0.0250" },
+					{ key: "drawdown", label: "账户最大回撤 (>10%)", status: "ok", detail: "正常" },
+					{ key: "sentinel", label: "断点哨兵与锚点健康", status: "ok", detail: "正常" },
+				],
+				strategies: [
+					{
+						...validationProgressFixture.strategies[0],
+						version_id: 1,
+						label: "auto-v1",
+						state: "candidate",
+					},
+				],
+			}),
+		),
+		http.post("*/api/v1/validation/promote", async ({ request }) => {
+			const payload = await request.json();
+			capturedPayloads.push(payload);
+			return HttpResponse.json(
+				{
+					version_id: 1,
+					label: "auto-v1",
+					from_state: "candidate",
+					to_state: "live-paper",
+					actor: "human:chevy",
+					reason: "前瞻三条件达成且零熔断，审签晋升",
+				},
+				{ status: 201 },
+			);
+		}),
+	);
+	await renderAt("/validation");
+
+	const enabledBtn = await screen.findByTestId("strategy-promote-btn");
+	expect(enabledBtn).toBeEnabled();
+	await user.click(enabledBtn);
+	const dialog = await screen.findByTestId("strategy-promote-dialog");
+	await user.clear(within(dialog).getByTestId("promote-actor-input"));
+	await user.type(within(dialog).getByTestId("promote-actor-input"), "chevy");
+	await user.type(within(dialog).getByTestId("promote-reason-input"), "前瞻三条件达成且零熔断，审签晋升");
+	await user.click(within(dialog).getByTestId("promote-confirm-btn"));
+
+	expect(await screen.findByTestId("promote-feedback")).toHaveTextContent("append-only 晋升审计");
+	expect(capturedPayloads).toEqual([
+		{
+			version_id: 1,
+			to_state: "live-paper",
+			reason: "前瞻三条件达成且零熔断，审签晋升",
+			actor_name: "chevy",
+		},
+	]);
 });

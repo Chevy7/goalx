@@ -6,8 +6,8 @@ import { workstationActions } from "../../lib/workstation-store";
 
 /**
  * Background status-bar health & active pool period sync mounted in RootLayout.
- * Reports explicit degraded state when sentinel is unreachable, and hides the
- * pool pill when no active pool period exists (never shows static "彩池待接").
+ * Reports explicit degraded state when sentinel is unreachable, and reports
+ * real active pool state or closed status (never shows static "彩池待接").
  */
 export function OpsSentinelSync() {
 	const query = useQuery({
@@ -43,13 +43,22 @@ export function OpsSentinelSync() {
 	}, [query.data, query.isError]);
 
 	useEffect(() => {
-		const first = poolQuery.data?.[0];
-		if (!first) {
-			workstationActions.setActivePoolSummary(null);
+		if (poolQuery.isPending) return;
+		const active = poolQuery.data?.find((p) => p.status === "on_sale");
+		if (!active) {
+			workstationActions.setActivePoolSummary(null, true);
 			return;
 		}
-		workstationActions.setActivePoolSummary({ periodNo: first.period_no, gameLabel: "14场/任9" });
-	}, [poolQuery.data]);
+		const rollover = active.state?.rollover_in ?? active.bonus_yuan ?? null;
+		workstationActions.setActivePoolSummary(
+			{
+				periodNo: active.period_no,
+				gameLabel: "14场/任9",
+				rolloverCny: typeof rollover === "number" && rollover > 0 ? rollover : null,
+			},
+			true,
+		);
+	}, [poolQuery.data, poolQuery.isPending]);
 
 	return null;
 }

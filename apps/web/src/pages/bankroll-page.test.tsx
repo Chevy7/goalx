@@ -280,4 +280,135 @@ test("shows a degraded hint when the backend is unreachable", async () => {
 
 	expect(await screen.findByTestId("bankroll-error")).toBeInTheDocument();
 	expect(screen.getByTestId("empty-state")).toHaveAttribute("data-variant", "backend-unavailable");
+	expect(screen.getByTestId("empty-state")).not.toHaveTextContent("task server");
+});
+
+test("WC-07: splits total balance vs trading PnL/drawdown, rejects over-withdrawal 422, records CostLedger independently, and renders 4-step live attribution", async () => {
+	const user = userEvent.setup();
+	let currentBalance = 5004.2;
+	let costTotal = 12.5;
+	server.use(
+		http.get("*/api/v1/bankroll", () =>
+			HttpResponse.json({
+				balance: currentBalance,
+				trading_net_pnl: -180.0,
+				trading_max_drawdown: 260.0,
+				trading_current_drawdown: 180.0,
+				trading_curve: [
+					{ date: "2026-12-10", value: 80 },
+					{ date: "2026-12-12", value: -180 },
+				],
+				attribution: {
+					theoretical_ev: 24.0,
+					slippage_delta: -6.5,
+					clv_delta: 8.0,
+					tax_total: 0,
+					residual: -205.5,
+					realized_net_pnl: -180.0,
+					settled_n: 4,
+					receipts_n: 3,
+					clv_bets_n: 4,
+				},
+				events: [
+					{
+						id: 1,
+						occurred_at: daysAgo(10),
+						kind: "deposit",
+						amount_cny: 5000,
+						balance_after: currentBalance,
+						bet_id: null,
+						note: "入金",
+					},
+				],
+			}),
+		),
+		http.post("*/api/v1/bankroll/withdrawals", async ({ request }) => {
+			const body = (await request.json()) as { amount_cny: number; note?: string | null };
+			if (body.amount_cny > currentBalance) {
+				return HttpResponse.json({ detail: "出金金额超出当前可用真金余额" }, { status: 422 });
+			}
+			currentBalance = Number((currentBalance - body.amount_cny).toFixed(2));
+			return HttpResponse.json(
+				{
+					event: {
+						id: 88,
+						occurred_at: new Date().toISOString(),
+						kind: "withdraw",
+						amount_cny: -body.amount_cny,
+						balance_after: currentBalance,
+						bet_id: null,
+						note: body.note ?? null,
+					},
+					balance: currentBalance,
+				},
+				{ status: 201 },
+			);
+		}),
+		http.get("*/api/v1/costs/summary", () =>
+			HttpResponse.json({
+				since: null,
+				total_cny: costTotal,
+				credits_used: 500,
+				items: [{ category: "llm_api", units: 500, amount_cny: costTotal, entries: 1 }],
+				entries: [
+					{
+						id: 1,
+						occurred_at: daysAgo(1),
+						category: "llm_api",
+						units: 500,
+						amount_cny: costTotal,
+						note: "GLM 月度账单",
+					},
+				],
+			}),
+		),
+		http.post("*/api/v1/costs", async ({ request }) => {
+			const body = (await request.json()) as { category: string; amount_cny: number; units: number; note?: string };
+			costTotal = Number((costTotal + body.amount_cny).toFixed(2));
+			return HttpResponse.json(
+				{
+					id: 2,
+					occurred_at: new Date().toISOString(),
+					category: body.category,
+					units: body.units,
+					amount_cny: body.amount_cny,
+					note: body.note ?? null,
+				},
+				{ status: 201 },
+			);
+		}),
+	);
+
+	await renderBankroll();
+
+	// 双指标物理分栏：总余额 ¥5004.20 vs 交易净盈亏 -¥180.00（入金不掩盖实盘亏损）
+	expect(await screen.findByTestId("bankroll-balance")).toHaveTextContent("¥5004.20");
+	expect(screen.getByTestId("bankroll-trading-pnl")).toHaveTextContent("-¥180.00");
+	expect(screen.getByTestId("bankroll-trading-drawdown")).toHaveTextContent("当前回撤 ¥180.00 · 最大回撤 ¥260.00");
+
+	// 真金四步税后归因瀑布闭合误差 ¥0.00
+	expect(screen.getByTestId("bankroll-attribution-section")).toBeInTheDocument();
+	expect(screen.getByTestId("attribution-closure-badge")).toHaveTextContent("¥0.00");
+
+	// 超额出金 -> 422 拒绝；合法出金 ¥2,000 -> 总余额降至 ¥3004.20，交易净盈亏仍为 -¥180.00
+	await user.click(screen.getByTestId("withdraw-open"));
+	await user.type(screen.getByTestId("withdraw-amount"), "6000");
+	await user.click(screen.getByTestId("withdraw-submit"));
+	expect(await screen.findByTestId("withdraw-problem")).toHaveTextContent("出金金额超出当前可用真金余额");
+
+	await user.clear(screen.getByTestId("withdraw-amount"));
+	await user.type(screen.getByTestId("withdraw-amount"), "2000");
+	await user.click(screen.getByTestId("withdraw-submit"));
+	expect(await screen.findByTestId("bankroll-balance")).toHaveTextContent("¥3004.20");
+	expect(screen.getByTestId("bankroll-trading-pnl")).toHaveTextContent("-¥180.00");
+
+	// 录入独立 CostLedger 成本 -> 不变动 Bankroll 总余额或交易净盈亏
+	await user.click(screen.getByTestId("cost-open"));
+	await user.selectOptions(screen.getByTestId("cost-category"), "llm_api");
+	await user.type(screen.getByTestId("cost-amount"), "150");
+	await user.type(screen.getByTestId("cost-units"), "500");
+	await user.type(screen.getByTestId("cost-note"), "GLM API");
+	await user.click(screen.getByTestId("cost-submit"));
+	expect(await screen.findByTestId("cost-total")).toHaveTextContent("¥162.50");
+	expect(screen.getByTestId("bankroll-balance")).toHaveTextContent("¥3004.20");
 });

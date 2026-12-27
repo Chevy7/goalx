@@ -36,6 +36,60 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
 from goalx_backend.db import table_exists, utc_now_iso
 
+ANCHOR_BOOK_DICTIONARY: dict[str, str] = {
+    "cid177": "平博 1X2 (Pinnacle)",
+    "srct:1x2:177": "平博 1X2 (Pinnacle)",
+    "177": "平博 1X2 (Pinnacle)",
+    "cid47": "平博亚盘 (Pinnacle AH)",
+    "srct:ah:47": "平博亚盘 (Pinnacle AH)",
+    "47": "平博亚盘 (Pinnacle AH)",
+    "cid3": "皇冠 (Crown)",
+    "srct:1x2:3": "皇冠 (Crown)",
+    "3": "皇冠 (Crown)",
+    "cid31": "利记 (SBOBET)",
+    "srct:1x2:31": "利记 (SBOBET)",
+    "31": "利记 (SBOBET)",
+    "propline": "PropLine 平博直连",
+    "propline:pinnacle": "PropLine 平博直连",
+    "jc": "中国竞彩官方",
+    "sporttery": "中国竞彩官方",
+}
+
+ANCHOR_MATRIX_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("cid177", "cid177"),
+    ("cid47", "cid47"),
+    ("propline", "propline:pinnacle"),
+    ("jc", "sporttery"),
+)
+
+
+def resolve_anchor_book_name(raw_book_id: str) -> str:
+    """将内部书商/数据源标识解析为标准直名；未知代号诚实回退原字符串（WC-09）。"""
+    normalized = raw_book_id.strip().lower()
+    return ANCHOR_BOOK_DICTIONARY.get(normalized, raw_book_id)
+
+
+def anchor_book_columns() -> list[dict[str, str]]:
+    """尖锐锚覆盖矩阵列元数据（直名 + 原始 cid/source 供悬浮排查）。"""
+    return [
+        {
+            "key": key,
+            "raw_id": raw_id,
+            "display_name": resolve_anchor_book_name(key),
+        }
+        for key, raw_id in ANCHOR_MATRIX_COLUMNS
+    ]
+
+
+def failed_publication_names(conn: sqlite3.Connection) -> list[str]:
+    """返回最近物化状态为 failed 的数据集名称（供验证页哨兵熔断器读取）。"""
+    if not table_exists(conn, "build_publications"):
+        return []
+    pub_map = latest_publications(conn)
+    return sorted(
+        name for name, entry in pub_map.items() if str(entry["status"]) == "failed"
+    )
+
 
 def _as_int(value: object, default: int = 0) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
@@ -431,11 +485,13 @@ def anchor_coverage_matrix(
     """Build per-competition sharp anchor coverage over recent/upcoming window."""
     current = now or datetime.now(UTC)
     checked_at = current.isoformat(timespec="seconds") if now else utc_now_iso()
+    columns = anchor_book_columns()
     if not (table_exists(conn, "fixtures") and table_exists(conn, "competitions")):
         return {
             "status": "degraded",
             "degraded_reason": "fixtures_table_missing",
             "checked_at": checked_at,
+            "book_columns": columns,
             "weekly_axes": weekly_axes,
             "competitions": [],
         }
@@ -456,6 +512,7 @@ def anchor_coverage_matrix(
             "status": "degraded",
             "degraded_reason": "no_fixtures_in_window",
             "checked_at": checked_at,
+            "book_columns": columns,
             "weekly_axes": weekly_axes,
             "competitions": [],
         }
@@ -495,6 +552,7 @@ def anchor_coverage_matrix(
         "status": "ok",
         "degraded_reason": None,
         "checked_at": checked_at,
+        "book_columns": columns,
         "weekly_axes": weekly_axes,
         "competitions": competitions,
     }

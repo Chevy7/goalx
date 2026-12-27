@@ -121,6 +121,20 @@ def default_base_picks(views: list[PoolMatchView]) -> dict[int, str]:
     return picks
 
 
+def default_pick9_base_picks(views: list[PoolMatchView]) -> dict[int, str]:
+    """任9 基础票缺省：按各场最高概率降序取前 9 场（与 target_plan 同口径）。"""
+    base = default_base_picks(views)
+    if len(base) < PICK9_COUNT:
+        return {}
+    top9 = sorted(
+        base,
+        key=lambda seq: (
+            -max(s.prob or 0 for v in views if v.match_seq == seq for s in v.selections)
+        ),
+    )[:PICK9_COUNT]
+    return {seq: base[seq] for seq in top9}
+
+
 def cold_candidates(
     views: list[PoolMatchView], base_picks: dict[int, str]
 ) -> list[tuple[float, int, str, str]]:

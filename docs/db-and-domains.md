@@ -1786,6 +1786,8 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | `edge_source` | TEXT | — |
 | `clv` | REAL | — |
 | `decision_stage` | TEXT | NOT NULL，DEFAULT 'draft' |
+| `cancelled_at` | TEXT | — |
+| `cancel_reason` | TEXT | — |
 
 唯一键 `UNIQUE(`client_request_id`)`（部分索引：WHERE 内才约束，NULL 行不受约束）
 <!-- schema-doc:END:table:bets -->
@@ -1870,6 +1872,7 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `mode` | TEXT | NOT NULL |
 | `source` | TEXT | NOT NULL，DEFAULT 'manual' |
 | `pool_period_id` | INTEGER | FK→pool_periods.id |
+| `pool_market_code` | TEXT | — |
 | `placed_at` | TEXT | — |
 | `note` | TEXT | — |
 | `created_at` | TEXT | NOT NULL |
@@ -1900,6 +1903,7 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `match_seq` | INTEGER | NOT NULL |
 | `fixture_id` | INTEGER | FK→fixtures.id |
 | `selection_code` | TEXT | NOT NULL |
+| `is_banker` | INTEGER | NOT NULL，DEFAULT 0 |
 
 唯一键 `UNIQUE(`slip_id`, `match_seq`, `selection_code`)`
 <!-- schema-doc:END:table:pool_picks -->

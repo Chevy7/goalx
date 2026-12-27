@@ -4,11 +4,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { Bet, BetsDayBucket, BetsModeSummary, TodayFixture } from "../api/goalx";
-import { summarizeBets } from "../mocks/bets-summary";
+import type { Bet, BetsDayBucket, BetsModeSummary, BetsSummaryFilters, TodayFixture } from "../api/goalx";
+import { filterSettledHistoryBets, summarizeBets } from "../mocks/bets-summary";
 import { server } from "../mocks/server";
 import { router } from "../router";
-import { buildDailyCumulativePoints, summarizeRange } from "./history-page";
+import { buildDailyCumulativePoints, buildHistoryCsv, escapeCsvCell, summarizeRange } from "./history-page";
 
 /**
  * 票 17 历史页测试：口径行（07 定稿文案逐字）/模式+时间范围联动（票 10 起
@@ -50,41 +50,6 @@ function daysAgoIso(days: number): string {
 	return new Date(Date.now() - days * 86_400_000).toISOString();
 }
 
-function makeTodayFixture(overrides: Partial<TodayFixture> & { fixture_id: number }): TodayFixture {
-	return {
-		match_code: "周日001",
-		business_date: new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10),
-		competition: "英超",
-		tier: "tier2",
-		competition_liquidity_tier: "tier1",
-		trajectory_selection: "h",
-		trajectory_market: "had",
-		home_team: "主队",
-		away_team: "客队",
-		kickoff_utc: new Date(Date.now() + 6 * 3_600_000).toISOString(),
-		is_single: true,
-		joined: true,
-		jc_odds: { h: 2.0, d: 3.2, a: 3.4 },
-		jc_updated_at: daysAgoIso(0.01),
-		books: 8,
-		eu_prob: { h: 0.4, d: 0.3, a: 0.3 },
-		ev: { h: 0.01, d: -0.02, a: -0.03 },
-		flags: [],
-		lineup_confirmed: false,
-		adverse_selection_trap: false,
-		had_quote: {
-			as_of: new Date().toISOString(),
-			status: "valid",
-			reasons: [],
-			sale_state: "on_sale",
-			single_eligible: true,
-			jc_source_updated_at: daysAgoIso(0.01),
-			eu_books: 8,
-		},
-		...overrides,
-	};
-}
-
 function makeBet(overrides: Partial<Bet> & { id: number }): Bet {
 	return {
 		slip_id: 1,
@@ -116,11 +81,39 @@ function settledPaper(overrides: Partial<Bet> & { id: number }): Bet {
 	return makeBet({ settled_at: daysAgoIso(1), profit: 10, ...overrides });
 }
 
+function parseFiltersFromUrl(urlStr: string): BetsSummaryFilters {
+	const sp = new URL(urlStr).searchParams;
+	return {
+		mode: (sp.get("mode") as "paper" | "live" | null) ?? undefined,
+		start_date: sp.get("start_date") ?? undefined,
+		end_date: sp.get("end_date") ?? undefined,
+		competition: sp.get("competition") ?? undefined,
+		market_code: sp.get("market_code") ?? undefined,
+		strategy_version: sp.get("strategy_version") ?? undefined,
+		slip_form: (sp.get("slip_form") as "all" | "single" | "parlay" | null) ?? undefined,
+		status: (sp.get("status") as "all" | "won" | "lost" | "void" | null) ?? undefined,
+	};
+}
+
 function mockAll({ bets, fixtures }: { bets: Bet[]; fixtures?: TodayFixture[] }) {
+	const compMap = new Map((fixtures ?? []).map((f) => [f.fixture_id, f.competition]));
 	server.use(
 		http.get("*/api/v1/bets", () => HttpResponse.json(bets)),
-		// 票 10：summary 与列表同源派生——指标卡断言值即这份 bets 的全量聚合
-		http.get("*/api/v1/bets/summary", () => HttpResponse.json(summarizeBets(bets))),
+		http.get("*/api/v1/bets/summary", ({ request }) =>
+			HttpResponse.json(summarizeBets(bets, parseFiltersFromUrl(request.url), compMap)),
+		),
+		http.get("*/api/v1/bets/history", ({ request }) => {
+			const sp = new URL(request.url).searchParams;
+			const filtered = filterSettledHistoryBets(bets, parseFiltersFromUrl(request.url), compMap);
+			const limit = Number(sp.get("limit") ?? 50);
+			const offset = Number(sp.get("offset") ?? 0);
+			return HttpResponse.json({
+				total: filtered.length,
+				offset,
+				limit,
+				items: filtered.slice(offset, offset + limit),
+			});
+		}),
 		http.get("*/api/v1/fixtures/today", () => HttpResponse.json(fixtures ?? [])),
 	);
 }
@@ -268,23 +261,22 @@ test("模式切换不混算：真金口径只聚合真金已结算注", async ()
 	expect(screen.getByTestId("metric-count")).toHaveTextContent("1");
 });
 
-test("二层筛选只作用于明细表：指标卡保持全量口径，明细随筛选收窄，清筛选还原", async () => {
+test("多维切片同步联动（WC-06）：筛选变更同时刷新指标卡、盈亏累计曲线与明细表，清筛选还原", async () => {
 	const user = userEvent.setup();
 	mockAll({
-		fixtures: [
-			makeTodayFixture({ fixture_id: 1, competition: "英超" }),
-			makeTodayFixture({ fixture_id: 2, competition: "德乙" }),
-		],
+		fixtures: [], // 即使今日 1 天列表为空，服务端历史 Competition 仍完整可用
 		bets: [
 			settledPaper({
 				id: 1,
 				status: "won",
 				profit: 10,
+				clv: 0.0325,
 				strategy_version: "dc-demo-v1",
-				settled_at: daysAgoIso(1),
+				settled_at: daysAgoIso(15),
 				legs: [
 					{
 						fixture_id: 1,
+						competition: "英超",
 						market_code: "had",
 						selection_code: "h",
 						locked_odds: 2.0,
@@ -298,10 +290,11 @@ test("二层筛选只作用于明细表：指标卡保持全量口径，明细�
 				status: "lost",
 				profit: -10,
 				strategy_version: null,
-				settled_at: daysAgoIso(2),
+				settled_at: daysAgoIso(16),
 				legs: [
 					{
 						fixture_id: 2,
+						competition: "德乙",
 						market_code: "had",
 						selection_code: "a",
 						locked_odds: 1.8,
@@ -315,13 +308,13 @@ test("二层筛选只作用于明细表：指标卡保持全量口径，明细�
 				status: "won",
 				profit: 8,
 				strategy_version: null,
-				settled_at: daysAgoIso(3),
-				// 腿场次不在今日列表 → Competition 无法归因，仅"全部"可见
+				settled_at: daysAgoIso(17),
 				legs: [
 					{
 						fixture_id: 99,
-						market_code: "had",
-						selection_code: "h",
+						competition: "意甲",
+						market_code: "ttg",
+						selection_code: "2",
 						locked_odds: 2.5,
 						actual_odds: null,
 						goal_line: null,
@@ -332,36 +325,41 @@ test("二层筛选只作用于明细表：指标卡保持全量口径，明细�
 	});
 	await renderAt("/history");
 
-	// 票 10 不变量：指标卡=服务端全量口径，二级筛选不联动（防有界列表截断聚合面）
 	expect(await screen.findByTestId("metric-count")).toHaveTextContent("3");
+	expect(screen.getByTestId("metric-pnl")).toHaveTextContent("+¥8.00");
 	await user.click(screen.getByTestId("detail-toggle"));
-	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(3);
+	expect(await screen.findAllByTestId("history-detail-row")).toHaveLength(3);
+	expect(screen.getByTestId("history-drilldown-1")).toHaveAttribute("href", "/fixtures/1");
+
 	await user.click(screen.getByTestId("filters-more").querySelector("summary") as HTMLElement);
 
-	// Competition 过滤：英超 → 明细仅注 1；指标卡仍 3
+	// Competition 过滤：英超（15 天前历史场次）→ 指标卡 + 明细同步联动为 1 注、+¥10.00、真实 CLV +3.25%
 	await user.selectOptions(screen.getByTestId("filter-competition"), "英超");
-	expect(screen.getByTestId("metric-count")).toHaveTextContent("3");
+	await waitFor(() => expect(screen.getByTestId("metric-count")).toHaveTextContent("1"));
+	expect(screen.getByTestId("metric-pnl")).toHaveTextContent("+¥10.00");
+	expect(screen.getByTestId("metric-clv")).toHaveTextContent("+3.25%");
 	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(1);
 	await user.selectOptions(screen.getByTestId("filter-competition"), "");
+	await waitFor(() => expect(screen.getByTestId("metric-count")).toHaveTextContent("3"));
 
-	// 策略版本过滤：未标注 → 明细注 2、3；dc-demo-v1 → 仅注 1
+	// 策略版本过滤：未标注 → 指标卡与明细同为 2 注；dc-demo-v1 → 仅注 1
 	await user.selectOptions(screen.getByTestId("filter-strategy"), "none");
+	await waitFor(() => expect(screen.getByTestId("metric-count")).toHaveTextContent("2"));
 	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(2);
 	await user.selectOptions(screen.getByTestId("filter-strategy"), "dc-demo-v1");
+	await waitFor(() => expect(screen.getByTestId("metric-count")).toHaveTextContent("1"));
 	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(1);
 	await user.selectOptions(screen.getByTestId("filter-strategy"), "");
 
 	// 结果状态过滤：负 → 仅注 2；组合到空 → 明细空态 + 清二级筛选一键还原
 	await user.selectOptions(screen.getByTestId("filter-status"), "lost");
+	await waitFor(() => expect(screen.getByTestId("metric-count")).toHaveTextContent("1"));
 	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(1);
 	await user.selectOptions(screen.getByTestId("filter-status"), "void");
-	expect(screen.getByTestId("history-detail-empty")).toBeInTheDocument();
+	expect(await screen.findByTestId("history-detail-empty")).toBeInTheDocument();
 	await user.click(within(screen.getByTestId("history-detail-empty")).getByRole("button", { name: "清二级筛选" }));
 	expect(await screen.findAllByTestId("history-detail-row")).toHaveLength(3);
-	expect(screen.getByTestId("range-all")).toHaveAttribute("aria-pressed", "true");
-	expect(screen.getByTestId("filter-competition")).toHaveDisplayValue("全部");
-	expect(screen.getByTestId("filter-strategy")).toHaveDisplayValue("全部");
-	expect(screen.getByTestId("filter-status")).toHaveDisplayValue("全部");
+	expect(screen.getByTestId("metric-count")).toHaveTextContent("3");
 });
 
 test("查看明细同页展开：五列与投注页已结算行同构，收起即隐藏，不跳页", async () => {
@@ -525,6 +523,8 @@ test("EV 均值纯函数（票 10 日桶求和版）：共识优先不混算，�
 		decided_n: 0,
 		total_pnl: 0,
 		stake_settled: 0,
+		max_drawdown: 0,
+		clv_n: 0,
 		sum_ev_consensus: 0,
 		n_ev_consensus: 0,
 		sum_ev_model: 0,
@@ -555,24 +555,37 @@ test("EV 均值纯函数（票 10 日桶求和版）：共识优先不混算，�
 	expect(summarizeRange(face([bucket({})]), null).ev).toBeNull();
 });
 
-test("票 10 不变量：列表窗截到 100，指标卡/曲线仍是全量口径（130 注 fixture）", async () => {
-	// 130 注已结算（近两日分布）；服务端缺省面只回最新 100 → 明细 ≤100，
-	// 指标卡与曲线取 /bets/summary 全量（130 注口径，第 101 注起不截断）
+test("WC-06: 服务端分页（50 条/页）与全量聚合不截断（130 注 fixture）+ CSV 防公式注入转义", async () => {
+	const user = userEvent.setup();
 	const all: Bet[] = Array.from({ length: 130 }, (_, index) =>
 		settledPaper({ id: index + 1, profit: 1, settled_at: daysAgoIso(index % 2) }),
 	);
-	server.use(
-		http.get("*/api/v1/bets", () => HttpResponse.json(all.slice(0, 100))),
-		http.get("*/api/v1/bets/summary", () => HttpResponse.json(summarizeBets(all))),
-		http.get("*/api/v1/fixtures/today", () => HttpResponse.json([])),
-	);
+	mockAll({ bets: all });
 	await renderAt("/history");
 
 	const count = await screen.findByTestId("metric-count");
-	expect(count).toHaveTextContent("130"); // 全量口径，不是窗内 100
+	expect(count).toHaveTextContent("130");
 	expect(screen.getByTestId("metric-pnl")).toHaveTextContent("+¥130.00");
-	await userEvent.setup().click(screen.getByTestId("detail-toggle"));
-	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(100); // 明细=窗内
+	await user.click(screen.getByTestId("detail-toggle"));
+	expect(await screen.findAllByTestId("history-detail-row")).toHaveLength(50);
+	expect(screen.getByTestId("history-pagination")).toHaveTextContent("第 1 / 3 页 · 共 130 注");
+
+	await user.click(screen.getByTestId("history-page-next"));
+	await waitFor(() => expect(screen.getByTestId("history-pagination")).toHaveTextContent("第 2 / 3 页"));
+	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(50);
+
+	await user.click(screen.getByTestId("history-page-next"));
+	await waitFor(() => expect(screen.getByTestId("history-pagination")).toHaveTextContent("第 3 / 3 页"));
+	expect(screen.getAllByTestId("history-detail-row")).toHaveLength(30);
+
+	// CSV 防公式注入转义验证（= / + / - / @ 开头文本单元格前置单引号）
+	expect(escapeCsvCell("=CMD|' /C calc'!A0")).toBe("\"'=CMD|' /C calc'!A0\"");
+	expect(escapeCsvCell("+SUM(A1:A2)")).toBe('"\'+SUM(A1:A2)"');
+	expect(escapeCsvCell("-1+1")).toBe('"\'-1+1"');
+	expect(escapeCsvCell("@SUM(1,2)")).toBe('"\'@SUM(1,2)"');
+	const csv = buildHistoryCsv([settledPaper({ id: 9, strategy_version: "=EVIL()", profit: -12 })]);
+	expect(csv).toContain('"\'=EVIL()"');
+	expect(csv).toContain(",-12.00,");
 });
 
 test("correctness F1：时间范围边界=北京业务日粒度，指标卡与明细表同口径（边界日整日纳入）", async () => {
@@ -594,11 +607,11 @@ test("correctness F1：时间范围边界=北京业务日粒度，指标卡与�
 		await act(async () => {
 			screen.getByTestId("range-7d").click();
 		});
-		expect(screen.getByTestId("metric-count")).toHaveTextContent("2"); // 11-01 + 11-07 桶
+		await waitFor(() => expect(screen.getByTestId("metric-count")).toHaveTextContent("2")); // 11-01 + 11-07 桶
 		await act(async () => {
 			screen.getByTestId("detail-toggle").click();
 		});
-		expect(screen.getAllByTestId("history-detail-row")).toHaveLength(2); // 明细同口径
+		await waitFor(() => expect(screen.getAllByTestId("history-detail-row")).toHaveLength(2)); // 明细同口径
 	} finally {
 		vi.useRealTimers();
 	}
@@ -624,7 +637,7 @@ test("后端不可用降级为三态空状态，重试后恢复", async () => {
 
 	const state = await screen.findByTestId("empty-state");
 	expect(state).toHaveAttribute("data-variant", "backend-unavailable");
-	expect(state).toHaveTextContent("task server");
+	expect(state).not.toHaveTextContent("task server");
 
 	server.resetHandlers();
 	await user.click(within(state).getByRole("button", { name: "重试" }));

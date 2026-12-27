@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { GoalsFixture, GoalsSelection } from "../api/goalx";
 import { fetchBankroll, fetchGoalsMarket } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
@@ -11,9 +11,16 @@ import { MarketTabs } from "../components/market-tabs";
 import { StatusToast } from "../components/status-toast";
 import { bankrollForAdvice, StakeAdviceNote, UnifiedSlipDock } from "../features/betting";
 import { basketActions, newRequestId, useBasket } from "../lib/basket-store";
-import { buildGoalsCombo, GOALS_COMBO_CONFIG, type GoalsMarket, rankGoalsFixturesForFeed } from "../lib/combo-engine";
+import {
+	buildGoalsCombo,
+	GOALS_COMBO_CONFIG,
+	type GoalsEvRankMode,
+	type GoalsMarket,
+	rankGoalsFixturesForFeed,
+} from "../lib/combo-engine";
+import { allocateDutchingStakes } from "../lib/dutching";
 import { bankrollKey, goalsMarketKey } from "../lib/query-keys";
-import { dayNoteOf, TABULAR_NUMS } from "../lib/ui";
+import { dayNoteOf, signedCny, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 import { workstationActions } from "../lib/workstation-store";
 
@@ -30,8 +37,9 @@ import { workstationActions } from "../lib/workstation-store";
 /** 场次窗口与场次/胜平负页同宽。 */
 const GOALS_WINDOW_DAYS = 3;
 
-/** 选注篮上限：与引擎 top-N 一致（单关为主，一篮最多 3 注独立单关）。 */
+/** 选注篮上限：跨场推荐上限 3 注；同场同玩法互斥荷兰赌模式放宽至 8 项。 */
 const MAX_GOALS_LEGS = GOALS_COMBO_CONFIG.maxPicks;
+const MAX_SAME_FIXTURE_DUTCHING_LEGS = 8;
 
 export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean; asOf?: string | undefined } = {}) {
 	const goalsQuery = useQuery({
@@ -40,23 +48,50 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 	});
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
 	const [market, setMarket] = useState<GoalsMarket>("ttg");
+	const [rankMode, setRankMode] = useState<GoalsEvRankMode>("ev_lower");
+	const [dutchingBudget, setDutchingBudget] = useState<string>("100");
 	// 票 06：篮草稿走全站单源 store（与 had 三页共用一份草稿，路由/刷新不丢）
 	const { goalsLegs: legs, goalsPending } = useBasket();
 	const [message, setMessage] = useState<string | null>(null);
 	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
 
 	const rows = goalsQuery.data ?? [];
-	const feedOrder = goalsQuery.data !== undefined ? rankGoalsFixturesForFeed(rows) : [];
+	const feedOrder = goalsQuery.data !== undefined ? rankGoalsFixturesForFeed(rows, rankMode) : [];
 	const combo =
 		goalsQuery.data !== undefined && bankrollQuery.isSuccess
 			? buildGoalsCombo({ rows, bankroll: bankrollQuery.data.balance ?? 0, now })
 			: null;
 
-	/** 选注规则：同选项再点=移除；上限=行内提示；独立单关允许同场多注。
-	 * request_id 生成于 pick（票 06）：重试同键，服务端不落双行。
-	 * 提交中篮内容冻结（correctness F1）：逐腿派发期间 pick/移除/带入
-	 * 全禁——失败处理按提交时快照留篮，中途变更会被快照覆写复活。
-	 * 预检只认 store 布尔 goalsPending（票 08 收敛，本页 isPending 是其子集）。 */
+	/** 同场同玩法 >= 2 个互斥选项时激活荷兰赌等收益配比器（禁止对跨场/跨玩法套用）。 */
+	const dutchingGroup = useMemo(() => {
+		const groups = new Map<string, typeof legs>();
+		for (const leg of legs) {
+			const key = `${leg.fixture_id}:${leg.market}`;
+			const cur = groups.get(key) ?? [];
+			cur.push(leg);
+			groups.set(key, cur);
+		}
+		for (const groupLegs of groups.values()) {
+			if (groupLegs.length >= 2) {
+				return groupLegs;
+			}
+		}
+		return null;
+	}, [legs]);
+
+	const dutchingResult = useMemo(() => {
+		if (!dutchingGroup) return null;
+		const parsedBudget = Number(dutchingBudget);
+		return allocateDutchingStakes(
+			dutchingGroup.map((leg) => ({
+				code: leg.selection,
+				label: leg.label,
+				odds: leg.odds,
+			})),
+			parsedBudget,
+		);
+	}, [dutchingBudget, dutchingGroup]);
+
 	function pick(fixture: GoalsFixture, pickedMarket: GoalsMarket, selection: GoalsSelection) {
 		if (selection.odds === null || selection.odds === undefined || goalsPending || asOf) {
 			return;
@@ -69,7 +104,10 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 			setMessage(null);
 			return;
 		}
-		if (legs.length >= MAX_GOALS_LEGS) {
+		const allSameFixtureMarket =
+			legs.length > 0 && legs.every((leg) => leg.fixture_id === fixture.fixture_id && leg.market === pickedMarket);
+		const cap = allSameFixtureMarket ? MAX_SAME_FIXTURE_DUTCHING_LEGS : MAX_GOALS_LEGS;
+		if (legs.length >= cap) {
 			setMessage(`已达 ${MAX_GOALS_LEGS} 注上限（进球类单关为主）——先在选注篮移除一注`);
 			return;
 		}
@@ -91,6 +129,28 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 			},
 		]);
 		setMessage(null);
+	}
+
+	function importDutchingToSlipDock() {
+		if (!dutchingGroup || !dutchingResult?.ok || goalsPending || asOf) {
+			return;
+		}
+		const stakeByCode = new Map(dutchingResult.allocations.map((a) => [a.code, a.stake]));
+		const groupSet = new Set(dutchingGroup.map((l) => l.request_id));
+		const firstStake = dutchingResult.allocations[0]?.stake ?? 2;
+		basketActions.setSlipForm("singles");
+		basketActions.setStake(String(firstStake));
+		basketActions.setGoalsLegs(
+			legs.map((leg) => {
+				if (!groupSet.has(leg.request_id)) return leg;
+				const allocated = stakeByCode.get(leg.selection);
+				return allocated !== undefined ? { ...leg, stake_override: allocated } : leg;
+			}),
+		);
+		workstationActions.setDockTab("slip");
+		setMessage(
+			`已按荷兰赌等收益配比导入 ${dutchingResult.allocations.length} 笔独立单关（总投入 ¥${dutchingResult.totalStake.toFixed(2)}）`,
+		);
 	}
 
 	/** 一键带入：组合腿就地进统一选注坞（每注独立单关，注额预填）。 */
@@ -176,12 +236,7 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 					<EmptyState
 						variant="backend-unavailable"
 						message="连不上后端，进球玩法加载失败。"
-						hint={
-							<>
-								用 <code>task server</code> 启动 API；进球数据随 <code>task ingest-jingcai</code> 的 ttg/crs
-								玩法一同拉取。
-							</>
-						}
+						hint={<>请确认本地后端服务已启动后点击重试；进球数据随竞彩总进球与比分盘面自动同步更新。</>}
 						action={{ label: "重试", onClick: () => void goalsQuery.refetch() }}
 					/>
 				) : null}
@@ -190,11 +245,7 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 					<EmptyState
 						variant="no-data"
 						message="3 天内无在售场次。"
-						hint={
-							<>
-								玩法推荐随竞彩开售更新；刚搭好环境先跑 <code>task ingest-jingcai</code>。
-							</>
-						}
+						hint={<>进球玩法推荐随竞彩开售窗口同步更新，可稍后点击刷新或前往语料与哨兵检查盘面水位。</>}
 						action={{ label: "刷新", onClick: () => void goalsQuery.refetch() }}
 					/>
 				) : null}
@@ -314,38 +365,160 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 							) : null}
 						</section>
 
-						{/* 推荐流：玩法切换 + 全部场次按引擎排序 */}
+						{dutchingGroup ? (
+							<section
+								aria-label="同场荷兰赌等收益配比"
+								data-testid="goals-dutching-panel"
+								className="mb-6 rounded-lg border border-border bg-card p-4"
+							>
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<div>
+										<h3 className="text-sm font-medium">
+											<GlossaryTerm id="dutching">荷兰赌（Dutching）等收益配比</GlossaryTerm> ·{" "}
+											{dutchingGroup[0]?.match_code} {dutchingGroup[0]?.home_team} vs {dutchingGroup[0]?.away_team}
+										</h3>
+										<p className="text-xs text-muted-foreground">
+											仅针对同场互斥 {dutchingGroup[0]?.market === "ttg" ? "总进球" : "比分"}（已选{" "}
+											{dutchingGroup.length} 项），按 ¥2 偶数元离散平衡任意命中项净回报。
+										</p>
+									</div>
+									<label className="flex items-center gap-2 text-xs">
+										<span className="text-muted-foreground">总预算（¥偶数元）</span>
+										<input
+											type="number"
+											min={2}
+											step={2}
+											data-testid="goals-dutching-budget"
+											value={dutchingBudget}
+											onChange={(e) => setDutchingBudget(e.target.value)}
+											className={`w-24 rounded-md border border-border bg-background px-2 py-1 font-mono text-sm ${TABULAR_NUMS}`}
+										/>
+									</label>
+								</div>
+
+								{dutchingResult?.ok ? (
+									<div className="mt-3 space-y-2">
+										<div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+											{dutchingResult.allocations.map((item) => (
+												<div
+													key={item.code}
+													data-testid={`goals-dutching-item-${item.code}`}
+													className={`rounded-md border border-border bg-surface-1 px-3 py-2 text-xs ${TABULAR_NUMS}`}
+												>
+													<div className="flex items-center justify-between font-medium">
+														<span>
+															{item.label} @{item.odds.toFixed(2)}
+														</span>
+														<span className="font-mono text-sm text-foreground">
+															¥{item.stake}（{item.multiple}倍）
+														</span>
+													</div>
+													<div className="mt-1 flex items-center justify-between text-muted-foreground">
+														<span>命中回报 ¥{item.grossPayout.toFixed(2)}</span>
+														<span className={item.netProfit >= 0 ? "text-foreground" : "text-loss"}>
+															净 {signedCny(item.netProfit)}
+														</span>
+													</div>
+												</div>
+											))}
+										</div>
+										<div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+											<span className={`text-muted-foreground ${TABULAR_NUMS}`}>
+												总投入 ¥{dutchingResult.totalStake.toFixed(2)} · 最差/最佳命中回报 ¥
+												{dutchingResult.minGrossPayout.toFixed(2)} ~ ¥{dutchingResult.maxGrossPayout.toFixed(2)} ·
+												有效综合隐含赔率 @{dutchingResult.effectiveOdds.toFixed(2)}
+											</span>
+											<button
+												type="button"
+												data-testid="goals-dutching-import"
+												disabled={goalsPending || Boolean(asOf)}
+												onClick={importDutchingToSlipDock}
+												className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+											>
+												一键按配比导入统一选注坞
+											</button>
+										</div>
+									</div>
+								) : (
+									<div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+										<p className="text-xs text-warning" data-testid="goals-dutching-error">
+											{dutchingResult && !dutchingResult.ok ? dutchingResult.reason : "请输入合法偶数元预算"}
+										</p>
+										<button
+											type="button"
+											data-testid="goals-dutching-import"
+											disabled
+											className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground opacity-40"
+										>
+											一键按配比导入统一选注坞
+										</button>
+									</div>
+								)}
+							</section>
+						) : null}
+
+						{/* 推荐流：玩法切换 + 保守下界/点估计排序对照 */}
 						<section aria-labelledby="goals-feed-heading">
 							<div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
 								<h2 id="goals-feed-heading" className="text-sm font-medium">
 									推荐流 <span className={`${TABULAR_NUMS} text-muted-foreground`}>{feedOrder.length}</span>{" "}
 									<span className="text-xs font-normal text-muted-foreground">
-										按模型 EV 排序；无模型场按开赛时间沉底
+										{rankMode === "ev_lower"
+											? "默认按保守下界 EV_lower 排序（防高赔长尾噪声）；无模型场按开赛时间沉底"
+											: "按点估计模型 EV 排序对照；无模型场按开赛时间沉底"}
 									</span>
 								</h2>
-								<div
-									role="tablist"
-									aria-label="玩法切换"
-									className="flex gap-1 text-xs"
-									data-testid="goals-market-toggle"
-								>
-									{(["ttg", "crs"] as const).map((code) => (
+								<div className="flex flex-wrap items-center gap-2">
+									<div className="flex gap-1 text-xs" data-testid="goals-rank-mode">
 										<button
-											key={code}
 											type="button"
-											role="tab"
-											aria-selected={market === code}
-											data-testid={`goals-market-tab-${code}`}
-											className={`rounded-md border px-2.5 py-1 transition-colors ${
-												market === code
-													? "border-primary bg-primary font-medium text-primary-foreground"
-													: "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+											aria-pressed={rankMode === "ev_lower"}
+											onClick={() => setRankMode("ev_lower")}
+											className={`rounded-md border px-2 py-1 transition-colors ${
+												rankMode === "ev_lower"
+													? "border-foreground/40 bg-muted font-medium text-foreground"
+													: "border-border text-muted-foreground hover:text-foreground"
 											}`}
-											onClick={() => setMarket(code)}
 										>
-											{code === "ttg" ? "总进球" : "比分"}
+											保守 EV_lower
 										</button>
-									))}
+										<button
+											type="button"
+											aria-pressed={rankMode === "ev"}
+											onClick={() => setRankMode("ev")}
+											className={`rounded-md border px-2 py-1 transition-colors ${
+												rankMode === "ev"
+													? "border-foreground/40 bg-muted font-medium text-foreground"
+													: "border-border text-muted-foreground hover:text-foreground"
+											}`}
+										>
+											点估计对照
+										</button>
+									</div>
+									<div
+										role="tablist"
+										aria-label="玩法切换"
+										className="flex gap-1 text-xs"
+										data-testid="goals-market-toggle"
+									>
+										{(["ttg", "crs"] as const).map((code) => (
+											<button
+												key={code}
+												type="button"
+												role="tab"
+												aria-selected={market === code}
+												data-testid={`goals-market-tab-${code}`}
+												className={`rounded-md border px-2.5 py-1 transition-colors ${
+													market === code
+														? "border-primary bg-primary font-medium text-primary-foreground"
+														: "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+												}`}
+												onClick={() => setMarket(code)}
+											>
+												{code === "ttg" ? "总进球" : "比分"}
+											</button>
+										))}
+									</div>
 								</div>
 							</div>
 							<div className="grid gap-3 sm:grid-cols-2" data-testid="goals-feed">

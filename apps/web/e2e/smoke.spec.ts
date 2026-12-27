@@ -173,8 +173,8 @@ test("glossary page lists first-batch entries, searches, and empties honestly", 
 	await expect(page.getByRole("heading", { name: "GoalX · 词典" })).toBeVisible();
 	const list = page.getByTestId("glossary-list");
 	await expect(list.getByTestId("glossary-card-ev")).toBeVisible();
-	// 词条计数随票增补（misprice-bucket-display/01 后 21）
-	expect(await list.locator("article").count()).toBe(22);
+	// 词条计数随票增补（WC-01 补齐 Workstation v3 十大核心词条后共 32 条）
+	expect(await list.locator("article").count()).toBe(32);
 
 	const search = page.getByTestId("glossary-search");
 	await search.fill("clv_prob");
@@ -185,7 +185,7 @@ test("glossary page lists first-batch entries, searches, and empties honestly", 
 	const empty = page.getByTestId("empty-state");
 	await expect(empty).toBeVisible();
 	await empty.getByRole("button", { name: "清空检索" }).click();
-	await expect(list.locator("article")).toHaveCount(22);
+	await expect(list.locator("article")).toHaveCount(32);
 });
 
 // 票 17：历史页真实落地——口径行常显，聚合区/空态/降级三选一都算通过
@@ -645,6 +645,8 @@ test("Rule U4: unified slip dock tax-cliff snap and mobile ShopExecutionSheet", 
 		}),
 	);
 	await page.goto("/portfolio?tab=lifecycle");
+	await expect(page.getByTestId("open-shop-sheet-901")).toHaveCount(0);
+	await page.getByTestId("ledger-switch-live").click();
 	await page.getByTestId("open-shop-sheet-901").click();
 	await expect(page.getByTestId("shop-execution-sheet")).toBeVisible();
 	await expect(page.getByTestId("walk-away-floor-value")).toContainText("3.71");

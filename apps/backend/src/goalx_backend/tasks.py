@@ -208,9 +208,9 @@ from goalx_backend.storage_layout import CORE_BACKUP_DOMAINS, StorageLayout
 
 
 @contextmanager
-def task_conn() -> Generator[sqlite3.Connection]:
-    """任务壳：connect → migrate → finally close（cli/flows 共享）。"""
-    conn = connect()
+def task_conn(settings: Settings | None = None) -> Generator[sqlite3.Connection]:
+    """任务壳：connect → migrate → finally close（cli/flows/api 共享）。"""
+    conn = connect(settings.db_path) if settings is not None else connect()
     try:
         migrate(conn)
         yield conn
@@ -218,12 +218,12 @@ def task_conn() -> Generator[sqlite3.Connection]:
         conn.close()
 
 
-def jingcai_snapshot() -> sporttery.IngestStats:
+def jingcai_snapshot(settings: Settings | None = None) -> sporttery.IngestStats:
     """竞彩全玩法快照：原始证据落盘 + append-only 入库（票 35）。"""
-    settings = get_settings()
-    with task_conn() as conn, polite_client() as client:
+    active = settings or get_settings()
+    with task_conn(active) as conn, polite_client() as client:
         return sporttery.capture_jingcai(
-            conn, settings, client, raw_root=settings.observations_dir
+            conn, active, client, raw_root=active.observations_dir
         )
 
 
@@ -729,9 +729,9 @@ def srct_remat_run(
     return asdict(report)
 
 
-def settlement_sweep() -> dict[str, int]:
+def settlement_sweep(settings: Settings | None = None) -> dict[str, int]:
     """结算批跑（配合开奖导入；paper/live 统一引擎）。"""
-    with task_conn() as conn:
+    with task_conn(settings) as conn:
         return run_settlement(conn)
 
 
@@ -1347,7 +1347,7 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
     }
 
 
-def draw_results_sync() -> dict[str, object]:
+def draw_results_sync(settings: Settings | None = None) -> dict[str, object]:
     """
     赛果自动同步（票 76 切换：源T 日页物化落事实，官方 uniform 兜底+审计）。
 
@@ -1357,10 +1357,12 @@ def draw_results_sync() -> dict[str, object]:
     源T 段降级跳过，uniform 独走（票 44 行为不变）。无待出赛果时
     uniform 零请求跳过（零成本，与 eu-odds-closing 同模式）。
     """
-    settings = get_settings()
+    active = settings or get_settings()
+    conn_cm = task_conn(settings) if settings is not None else task_conn()
+    anchor_cm = corpus_anchor(settings) if settings is not None else corpus_anchor()
     with (
-        task_conn() as conn,
-        corpus_anchor() as duck_con,
+        conn_cm as conn,
+        anchor_cm as duck_con,
         polite_client() as client,
     ):
         links: mapping.MappingSyncStats | None = None
@@ -1369,7 +1371,9 @@ def draw_results_sync() -> dict[str, object]:
                 conn, duck_con, team_aliases=team_align_trusted_sets(conn)
             )
         srct_stats = srct_results.materialize_results(conn, duck_con)
-        stats, rec = uniform.sync_uniform_results(conn, settings, client)
+        if conn.in_transaction:
+            conn.commit()
+        stats, rec = uniform.sync_uniform_results(conn, active, client)
         # 批 1：赛果落定即核——独立来源（体彩官方完场/非源T 正式赛果）佐证
         # 候选；同 sid 派生的源T 赛果不作数（候选不自证）
         evidence = mapping.verify_link_evidence(
@@ -1645,10 +1649,12 @@ def understat_sync(
 
 
 @contextmanager
-def corpus_anchor() -> Generator[duckdb.DuckDBPyConnection | None]:
+def corpus_anchor(
+    settings: Settings | None = None,
+) -> Generator[duckdb.DuckDBPyConnection | None]:
     """Srct 收盘锚连接统一开关（票 75）：无锁 Parquet 内存视图，缺席降级 None。"""
     try:
-        con = corpus_duckdb.connect_lockfree(get_settings())
+        con = corpus_duckdb.connect_lockfree(settings or get_settings())
     except (duckdb.Error, OSError) as exc:
         logger.warning("clv srct anchor unavailable, degraded: {}", exc)
         con = None

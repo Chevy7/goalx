@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from itertools import combinations, product
@@ -38,10 +38,20 @@ PICK9_LEGS = 9
 GOALS4_MATCHES = 4
 # ttt14 固定场次数（票 08：14 场完备才可创建；预览允许未选完整）。
 TTT14_LEGS = 14
+# 任9 最多可设胆码数（8 胆 + 至少 1 拖；9 胆退化为无拖固定 9 场，显式拒收）。
+MAX_PICK9_BANKERS = 8
 
 
 class CombinationLimitExceeded(ValueError):
     """复式组合数超上限（票 07④）：API 层据此精确映射 422。"""
+
+
+class BetCancelConflictError(ValueError):
+    """注单已锁定、已购、已结算或已作废，禁止作废（HTTP 409，WC-05 / Ex-A5）。"""
+
+
+class InsufficientBankrollError(ValueError):
+    """出金金额超出当前可用真金余额（HTTP 422，WC-07 / Ex-A6）。"""
 
 
 @dataclass(frozen=True)
@@ -682,6 +692,7 @@ def list_bets(
             b.actual_stake, b.strategy_version, b.price_source, b.edge_source, b.clv,
             b.client_request_id,
             b.placed_at, b.created_at, b.status, b.payout, b.profit, b.settled_at,
+            b.cancelled_at, b.cancel_reason,
             b.snap_prob_consensus, b.snap_prob_model,
             b.snap_ev_consensus, b.snap_ev_model,
             s.created_at AS locked_at,
@@ -703,7 +714,7 @@ FROM bets b LEFT JOIN bet_slips s ON s.id = b.slip_id WHERE 1=1
         sql += " AND b.mode = ?"
         params.append(mode.value)
     if only_open:
-        sql += " AND b.status = 'open'"
+        sql += " AND b.status = 'open' AND b.cancelled_at IS NULL"
     sql += " ORDER BY b.created_at DESC, b.id DESC"
     if limit is not None:
         sql += " LIMIT ?"
@@ -737,6 +748,7 @@ def create_slip(
     mode: BetMode,
     *,
     pool_period_id: int | None = None,
+    pool_market_code: str | None = None,
     placed_at: str | None = None,
     note: str | None = None,
     source: str = "manual",
@@ -745,11 +757,19 @@ def create_slip(
     cur = conn.execute(
         """
             INSERT INTO bet_slips
-(mode, source, pool_period_id, placed_at, note,
-            created_at)
-VALUES (?, ?, ?, ?, ?, ?)
+            (mode, source, pool_period_id, pool_market_code, placed_at, note,
+             created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (mode.value, source, pool_period_id, placed_at, note, utc_now_iso()),
+        (
+            mode.value,
+            source,
+            pool_period_id,
+            pool_market_code,
+            placed_at,
+            note,
+            utc_now_iso(),
+        ),
     )
     return _insert_id(cur)
 
@@ -798,16 +818,18 @@ def add_pool_pick(
     selection_code: str,
     *,
     fixture_id: int | None = None,
+    is_banker: bool = False,
 ) -> int:
     """Add one multi-select pick to a pool slip (复式票的一格多选之一)。"""
     cur = conn.execute(
         """
-            INSERT INTO pool_picks (slip_id, match_seq, fixture_id, selection_code)
-            VALUES (?, ?, ?, ?)
-ON CONFLICT(slip_id, match_seq, selection_code) DO
-            NOTHING
+            INSERT INTO pool_picks
+                (slip_id, match_seq, fixture_id, selection_code, is_banker)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(slip_id, match_seq, selection_code) DO UPDATE SET
+                is_banker = MAX(pool_picks.is_banker, excluded.is_banker)
         """,
-        (slip_id, match_seq, fixture_id, selection_code),
+        (slip_id, match_seq, fixture_id, selection_code, int(is_banker)),
     )
     return _insert_id(cur)
 
@@ -971,60 +993,103 @@ def _count_goals4(by_match: dict[int, list[str]]) -> int:
     return total
 
 
-def count_pool_combinations(by_match: dict[int, list[str]], market_code: str) -> int:
-    """
-    组合数（票 01/10 单源）：任9 子集积 / 14 场连乘 / goals4 双侧积。
-
-    pick9 = 全部 9 场子集 × 各子集内逐场 picks 之积；ttt14 = 整体
-    连乘；goals4 = 每场 |主档|×|客档| 之积（4 场固定，双侧齐才成形）。
-    先算后拒：超 ``MAX_MATERIALIZED_COMBINATIONS`` 抛
-    ``CombinationLimitExceeded``（票 07④），调用方须在写入前调用。
-    """
+def validate_pool_bankers(
+    by_match: Mapping[int, Sequence[str]],
+    market_code: str,
+    bankers: Sequence[int] = (),
+) -> frozenset[int]:
+    """校验任9胆码集合（0..8 胆且均位于已选场次内；非 pick9 禁止设胆）。"""
     _validate_market_code(market_code)
+    if not bankers:
+        return frozenset()
+    normalized = [int(seq) for seq in bankers]
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("胆码场序不能重复")
+    if market_code != "pick9":
+        raise ValueError(f"{market_code} 不支持设胆（仅任选9场可设胆码）")
+    if len(normalized) > MAX_PICK9_BANKERS:
+        raise ValueError(
+            f"任选9场最多可设 {MAX_PICK9_BANKERS} 个胆码（当前 {len(normalized)} 胆）"
+        )
+    outside = sorted(seq for seq in normalized if seq not in by_match)
+    if outside:
+        raise ValueError(f"胆码 {outside} 必须位于已选场次内")
+    return frozenset(normalized)
+
+
+def _count_pick9_combinations(
+    by_match: dict[int, list[str]],
+    ordered_seqs: list[int],
+    banker_set: frozenset[int],
+) -> int:
+    if len(ordered_seqs) < PICK9_LEGS:
+        raise ValueError(
+            f"任9 需至少 {PICK9_LEGS} 场已选（当前 {len(ordered_seqs)} 场）"
+        )
+    banker_prod = 1
+    for seq in sorted(banker_set):
+        banker_prod *= len(by_match[seq])
+        if banker_prod > MAX_MATERIALIZED_COMBINATIONS:
+            raise CombinationLimitExceeded(
+                f"胆码组合已连乘至 {banker_prod} 超上限 "
+                f"{MAX_MATERIALIZED_COMBINATIONS}；缩小复式面后重试"
+            )
+    float_sizes = [len(by_match[seq]) for seq in ordered_seqs if seq not in banker_set]
+    choose_n = PICK9_LEGS - len(banker_set)
+    total = 0
+    for subset in combinations(float_sizes, choose_n):
+        subtotal = banker_prod
+        for size in subset:
+            subtotal *= size
+        total += subtotal
+        if total > MAX_MATERIALIZED_COMBINATIONS:
+            raise CombinationLimitExceeded(
+                f"组合数已累加至 {total} 超上限 {MAX_MATERIALIZED_COMBINATIONS}"
+                + f"（{len(ordered_seqs)} 场任9 复式）；缩小复式面后重试"
+            )
+    return total
+
+
+def count_pool_combinations(
+    by_match: dict[int, list[str]],
+    market_code: str,
+    *,
+    bankers: Sequence[int] = (),
+) -> int:
+    r"""
+    组合数（票 01/10 + WC-03 胆拖单源）：任9 胆拖子集积 / 14 场连乘 / goals4 双侧积。
+
+    pick9 = (∏_{i∈B} |P_i|) × ∑_{S⊆F\B, |S|=9-|B|} ∏_{j∈S} |P_j|；
+    ttt14 = 整体连乘；goals4 = 每场 |主档|×|客档| 之积（4 场固定，双侧齐才成形）。
+    先算后拒：超 ``MAX_MATERIALIZED_COMBINATIONS`` 抛 ``CombinationLimitExceeded``。
+    """
+    banker_set = validate_pool_bankers(by_match, market_code, bankers)
     if not by_match:
-        # 空矩阵守卫：连乘口径的空积=1 会静默物化一条零腿组合（票 01）
         raise ValueError("无已选场次，组合数为 0")
-    sizes = [len(picks) for picks in by_match.values()]
+    ordered_seqs = sorted(by_match)
     if market_code == "goals4":
         return _count_goals4(by_match)
     if market_code == "pick9":
-        if len(sizes) < PICK9_LEGS:
-            raise ValueError(f"任9 需至少 {PICK9_LEGS} 场已选（当前 {len(sizes)} 场）")
-        total = 0
-        for subset in combinations(sizes, PICK9_LEGS):
-            subtotal = 1
-            for size in subset:
-                subtotal *= size
-            total += subtotal
-            if total > MAX_MATERIALIZED_COMBINATIONS:
-                # total 是逐子集累加中途值（真实组合数 ≥ total），消息如实
-                raise CombinationLimitExceeded(
-                    f"组合数已累加至 {total} 超上限 {MAX_MATERIALIZED_COMBINATIONS}"
-                    + f"（{len(sizes)} 场任9 复式）；缩小复式面后重试"
-                )
-        return total
+        return _count_pick9_combinations(by_match, ordered_seqs, banker_set)
     total = 1
-    for size in sizes:
-        total *= size
+    for seq in ordered_seqs:
+        total *= len(by_match[seq])
         if total > MAX_MATERIALIZED_COMBINATIONS:
-            # total 是连乘中途值（真实组合数 ≥ total），消息按"已连乘至"如实
             raise CombinationLimitExceeded(
                 f"组合数已连乘至 {total} 超上限 {MAX_MATERIALIZED_COMBINATIONS}"
-                + f"（{len(sizes)} 场复式）；缩小复式面后重试"
+                + f"（{len(ordered_seqs)} 场复式）；缩小复式面后重试"
             )
     return total
 
 
 def iter_pool_selections(
-    by_match: dict[int, list[str]], market_code: str
+    by_match: dict[int, list[str]],
+    market_code: str,
+    *,
+    bankers: Sequence[int] = (),
 ) -> Iterator[list[dict[str, int | str]]]:
-    """
-    逐组合惰性产出选择行（票 01/10 单源；物化与预览摘要共用同一生成序）。
-
-    pick9 = 逐 9 场子集内连乘；ttt14 = 全部所选场整体连乘（14 腿口径）；
-    goals4 = 每场 |主档|×|客档| 配对连乘，一组合内每场两行（主档+客档）。
-    """
-    _validate_market_code(market_code)
+    """逐组合惰性产出选择行（票 01/10 + WC-03 胆拖单源；物化与预览同序）。"""
+    banker_set = validate_pool_bankers(by_match, market_code, bankers)
     seqs = list(by_match)
     if market_code == "goals4":
         sides = [_goals4_sides(by_match[s]) for s in seqs]
@@ -1035,11 +1100,18 @@ def iter_pool_selections(
                 for code in (home, away)
             ]
         return
-    subsets: Iterator[tuple[int, ...]] = (
-        combinations(seqs, PICK9_LEGS)
-        if market_code == "pick9"
-        else iter((tuple(seqs),))
-    )
+    if market_code == "pick9":
+        if banker_set:
+            float_seqs = [s for s in seqs if s not in banker_set]
+            choose_n = PICK9_LEGS - len(banker_set)
+            subsets: Iterator[tuple[int, ...]] = (
+                tuple(sorted((*banker_set, *float_sub)))
+                for float_sub in combinations(float_seqs, choose_n)
+            )
+        else:
+            subsets = combinations(seqs, PICK9_LEGS)
+    else:
+        subsets = iter((tuple(seqs),))
     for subset in subsets:
         for picks in product(*(by_match[s] for s in subset)):
             yield [
@@ -1048,10 +1120,15 @@ def iter_pool_selections(
             ]
 
 
-def pool_selections_sha256(by_match: dict[int, list[str]], market_code: str) -> str:
+def pool_selections_sha256(
+    by_match: dict[int, list[str]],
+    market_code: str,
+    *,
+    bankers: Sequence[int] = (),
+) -> str:
     """组合流的可校验摘要（票 01）：预览 ↔ 物化对账用，canon json 行拼接。"""
     digest = hashlib.sha256()
-    for selections in iter_pool_selections(by_match, market_code):
+    for selections in iter_pool_selections(by_match, market_code, bankers=bankers):
         digest.update(
             json.dumps(selections, ensure_ascii=False, separators=(",", ":")).encode()
         )
@@ -1084,16 +1161,19 @@ def materialize_combinations(
     """
     rows = conn.execute(
         """
-            SELECT match_seq, selection_code FROM pool_picks WHERE slip_id = ?
-ORDER BY
-            match_seq, selection_code
+            SELECT match_seq, selection_code, is_banker
+            FROM pool_picks WHERE slip_id = ?
+            ORDER BY match_seq, selection_code
         """,
         (slip_id,),
     ).fetchall()
     by_match = pool_pick_matrix(
         (int(row["match_seq"]), str(row["selection_code"])) for row in rows
     )
-    total = count_pool_combinations(by_match, market_code)
+    bankers = sorted(
+        {int(row["match_seq"]) for row in rows if int(row["is_banker"] or 0) == 1}
+    )
+    total = count_pool_combinations(by_match, market_code, bankers=bankers)
     conn.execute("DELETE FROM combinations WHERE slip_id = ?", (slip_id,))
     conn.executemany(
         """
@@ -1108,7 +1188,7 @@ ORDER BY
                 json.dumps(selections, ensure_ascii=False, separators=(",", ":")),
             )
             for seq, selections in enumerate(
-                iter_pool_selections(by_match, market_code)
+                iter_pool_selections(by_match, market_code, bankers=bankers)
             )
         ),
     )
@@ -1141,7 +1221,21 @@ def _slip_aggregates() -> str:
         AS pool_stake_total,
         (SELECT COUNT(*) FROM combinations c
          WHERE c.slip_id = s.id AND c.quarantine_reason IS NOT NULL)
-        AS quarantined_combinations
+        AS quarantined_combinations,
+        (SELECT COUNT(*) FROM pool_picks p WHERE p.slip_id = s.id)
+        AS pool_pick_count,
+        (SELECT c.selections FROM combinations c
+         WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
+         ORDER BY c.seq LIMIT 1)
+        AS sample_selections,
+        (SELECT st.status FROM settlements st WHERE st.slip_id = s.id)
+        AS settlement_status,
+        (SELECT st.payout FROM settlements st WHERE st.slip_id = s.id)
+        AS settlement_payout,
+        (SELECT st.profit FROM settlements st WHERE st.slip_id = s.id)
+        AS settlement_profit,
+        (SELECT st.detail FROM settlements st WHERE st.slip_id = s.id)
+        AS settlement_detail
     """
 
 
@@ -1325,12 +1419,7 @@ def record_deposit(
     note: str | None = None,
     occurred_at: str | None = None,
 ) -> sqlite3.Row:
-    """
-    Record a deposit (kind=deposit, 票 20 入金端点的领域入口)；返回新事件行。
-
-    金额必须 > 0（API 层 pydantic 先拦，这里守域不变量——CLI/脚本直调同样受约束）；
-    occurred_at 缺省取当前 UTC 时间。withdraw 不做（后续按需）。
-    """
+    """Record a deposit (kind=deposit)；返回新事件行。"""
     if not amount_cny > 0:
         raise ValueError("入金金额必须大于 0")
     with atomic(conn):
@@ -1343,6 +1432,108 @@ def record_deposit(
     if row is None:
         raise RuntimeError("deposit 落库后未找到行")
     return row
+
+
+def record_withdrawal(
+    conn: sqlite3.Connection,
+    amount_cny: float,
+    *,
+    note: str | None = None,
+    occurred_at: str | None = None,
+) -> sqlite3.Row:
+    """
+    记录一笔真金出金（kind=withdraw，WC-07 / Ex-A6）。
+
+    在写锁内核验可用余额：``amount_cny > balance`` 抛 ``InsufficientBankrollError``
+    （HTTP 422）；绝不触碰任何投注盈亏列。
+    """
+    if not amount_cny > 0:
+        raise ValueError("出金金额必须大于 0")
+    with atomic(conn):
+        current = bankroll_balance(conn) or 0.0
+        if round(amount_cny, 2) > round(current, 2):
+            raise InsufficientBankrollError(
+                f"出金金额 ¥{amount_cny:.2f} 超出当前可用真金余额 ¥{current:.2f}"
+            )
+        event_id = record_bankroll_event(
+            conn,
+            "withdraw",
+            -round(amount_cny, 2),
+            note=note,
+            occurred_at=occurred_at,
+        )
+        row = conn.execute(
+            "SELECT * FROM bankroll_events WHERE id = ?", (event_id,)
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("withdraw 落库后未找到行")
+    return row
+
+
+def cancel_bet_draft(
+    conn: sqlite3.Connection,
+    bet_id: int,
+    *,
+    reason: str | None = None,
+) -> sqlite3.Row:
+    """
+    将未锁定、未购买且 status='open' 的草稿注作废（append-only，WC-05）。
+
+    已锁定、已购买、已结算或已作废注单统一抛 ``BetCancelConflictError``（HTTP 409）。
+    """
+    clean_reason = reason.strip() if reason and reason.strip() else None
+    with atomic(conn):
+        bet = get_bet(conn, bet_id)
+        if bet is None:
+            raise LookupError(f"bet {bet_id} 不存在")
+        if (
+            bool(bet["purchased"])
+            or str(bet["decision_stage"]) != DecisionStage.DRAFT.value
+            or bet["slip_id"] is not None
+            or str(bet["status"]) != "open"
+            or bet["cancelled_at"] is not None
+        ):
+            raise BetCancelConflictError(
+                f"注单 #{bet_id} 已锁定、已结算或已作废，禁止作废"
+            )
+        at = utc_now_iso()
+        cur = conn.execute(
+            """
+            UPDATE bets
+            SET status = 'void',
+                cancelled_at = ?,
+                cancel_reason = ?,
+                payout = 0.0,
+                profit = 0.0,
+                settled_at = NULL
+            WHERE id = ?
+              AND purchased = 0
+              AND decision_stage = 'draft'
+              AND slip_id IS NULL
+              AND status = 'open'
+              AND cancelled_at IS NULL
+            """,
+            (at, clean_reason, bet_id),
+        )
+        if cur.rowcount != 1:
+            raise BetCancelConflictError(f"注单 #{bet_id} 状态已变更，无法作废")
+        updated = get_bet(conn, bet_id)
+    if updated is None:
+        raise RuntimeError("bet vanished after cancel")
+    return updated
+
+
+def open_bet_fixture_ids(conn: sqlite3.Connection) -> set[int]:
+    """所有未结且未作废注单关联的 fixture_id 集合（待出赛果扩围用，WC-05）。"""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT l.fixture_id
+        FROM bets b
+        JOIN bet_legs l ON l.bet_id = b.id
+        WHERE b.status = 'open' AND b.cancelled_at IS NULL
+        """
+    ).fetchall()
+    return {int(row[0]) for row in rows}
 
 
 def bankroll_events_for_bet(conn: sqlite3.Connection, bet_id: int) -> list[sqlite3.Row]:
@@ -1385,10 +1576,10 @@ def count_pending_pool_slips(conn: sqlite3.Connection) -> int:
 
 
 def list_pending_pool_slips(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """未结算的传统足彩池票（含期次 ID 与样本组合供区分 ttt14/pick9）。"""
+    """未结算的传统足彩池票（含期次 ID、玩法码与样本组合）。"""
     return conn.execute(
         """
-        SELECT s.id, s.mode, s.pool_period_id,
+        SELECT s.id, s.mode, s.pool_period_id, s.pool_market_code,
                (SELECT c.stake FROM combinations c
                 WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
                 ORDER BY c.seq LIMIT 1) AS stake_per_combination,
@@ -1403,17 +1594,101 @@ def list_pending_pool_slips(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def pool_picks_for_slip(conn: sqlite3.Connection, slip_id: int) -> list[sqlite3.Row]:
-    """一张池票的逐场选择行（match_seq / fixture_id / selection_code）。"""
+def pool_slips_for_period(
+    conn: sqlite3.Connection, pool_period_id: int
+) -> list[sqlite3.Row]:
+    """某期次的全部纸面池票（派彩录入/更正时幂等核对用）。"""
     return conn.execute(
         """
-        SELECT match_seq, fixture_id, selection_code
+        SELECT s.id, s.mode, s.pool_period_id, s.pool_market_code,
+               (SELECT c.stake FROM combinations c
+                WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
+                ORDER BY c.seq LIMIT 1) AS stake_per_combination,
+               (SELECT c.selections FROM combinations c
+                WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
+                ORDER BY c.seq LIMIT 1) AS sample_selections,
+               (SELECT st.detail FROM settlements st WHERE st.slip_id = s.id)
+               AS settlement_detail
+        FROM bet_slips s
+        WHERE s.pool_period_id = ?
+          AND EXISTS (SELECT 1 FROM pool_picks p WHERE p.slip_id = s.id)
+        ORDER BY s.id
+        """,
+        (pool_period_id,),
+    ).fetchall()
+
+
+def settled_pool_gross_by_period_game(
+    conn: sqlite3.Connection,
+    pool_period_id: int,
+    market_code: str,
+    *,
+    exclude_slip_id: int | None = None,
+    before_slip_id: int | None = None,
+) -> float:
+    """同 (pool_game, period) 计税组已结算池票的毛奖金合计（按票序幂等归集计税）。"""
+    rows = conn.execute(
+        """
+        SELECT s.id, st.payout, st.detail
+        FROM bet_slips s
+        JOIN settlements st ON st.slip_id = s.id
+        WHERE s.pool_period_id = ? AND s.mode = 'paper'
+        ORDER BY s.id
+        """,
+        (pool_period_id,),
+    ).fetchall()
+    total = 0.0
+    for row in rows:
+        row_id = int(row["id"])
+        if exclude_slip_id is not None and row_id == exclude_slip_id:
+            continue
+        if before_slip_id is not None and row_id >= before_slip_id:
+            continue
+        try:
+            detail = json.loads(str(row["detail"]))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(detail, dict) and detail.get("market_code") == market_code:
+            gross = detail.get("gross_payout", row["payout"])
+            if isinstance(gross, int | float):
+                total += float(gross)
+    return round(total, 2)
+
+
+def pool_picks_for_slip(conn: sqlite3.Connection, slip_id: int) -> list[sqlite3.Row]:
+    """一张池票的逐场选择行（match_seq / fixture_id / selection_code / is_banker）。"""
+    return conn.execute(
+        """
+        SELECT match_seq, fixture_id, selection_code, is_banker
         FROM pool_picks
         WHERE slip_id = ?
         ORDER BY match_seq, selection_code
         """,
         (slip_id,),
     ).fetchall()
+
+
+def pool_picks_by_slip_ids(
+    conn: sqlite3.Connection, slip_ids: Sequence[int]
+) -> dict[int, list[sqlite3.Row]]:
+    """批量读取多张池票的选择行（列表页防 N+1）。"""
+    if not slip_ids:
+        return {}
+    unique = sorted({int(sid) for sid in slip_ids})
+    marks = ",".join("?" for _ in unique)
+    rows = conn.execute(
+        f"""
+        SELECT slip_id, match_seq, fixture_id, selection_code, is_banker
+        FROM pool_picks
+        WHERE slip_id IN ({marks})
+        ORDER BY slip_id, match_seq, selection_code
+        """,  # noqa: S608
+        unique,
+    ).fetchall()
+    out: dict[int, list[sqlite3.Row]] = {}
+    for row in rows:
+        out.setdefault(int(row["slip_id"]), []).append(row)
+    return out
 
 
 _EXECUTION_RECEIPTS_DDL = """

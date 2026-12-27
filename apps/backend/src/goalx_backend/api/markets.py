@@ -15,6 +15,7 @@ from goalx_backend.api.deps import get_db
 from goalx_backend.api.fixtures import MAX_WINDOW_DAYS
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.fixtures import business_date_or_today
+from goalx_backend.data.leagues import classify_competition_liquidity_tier
 from goalx_backend.data.today import business_dates_from
 from goalx_backend.modelling.forecast import (
     forecast_matrix_from_payload,
@@ -23,6 +24,7 @@ from goalx_backend.modelling.forecast import (
 from goalx_backend.modelling.goals import (
     goals_selection_grid,
     goals_selection_rows,
+    tier_multiplier_for,
 )
 from goalx_backend.models import IsoTimestamp
 
@@ -33,17 +35,18 @@ DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 
 class GoalsSelectionView(BaseModel):
     """
-    进球类玩法一个选项：竞彩价、矩阵推导概率与模型 EV。
+    进球类玩法一个选项：竞彩价、矩阵推导概率、点估计 EV 与保守下界 EV_lower。
 
-    EV 口径 = 模型概率 × 竞彩价 − 1（进球类无欧赔共识，区别于 had 的
-    共识 EV——had 信市场，进球类只有自家模型可依，见词典 model-prob）。
-    无 Forecast 的场次 probability/ev 诚实为 null。
+    EV 口径 = 模型概率 × 竞彩价 − 1；EV_lower 扣除不确定度惩罚以屏蔽高赔尾部噪声。
+    无 Forecast 的场次 probability/p_lower/ev/ev_lower 诚实为 null。
     """
 
     code: str
     odds: float | None = None
     probability: float | None = None
+    p_lower: float | None = None
     ev: float | None = None
+    ev_lower: float | None = None
 
 
 class GoalsMarketBlock(BaseModel):
@@ -77,6 +80,8 @@ def _market_block(
     latest: dict[str, tuple[float, str]],
     sale: sqlite3.Row | None,
     matrix_payload: dict[str, Any] | None,
+    *,
+    tier_multiplier: float = 1.0,
 ) -> GoalsMarketBlock:
     """组装一个进球玩法块：批量预取的竞彩价 + 矩阵概率 + 销售/单固资格。"""
     odds = {sel: value[0] for sel, value in latest.items()}
@@ -84,7 +89,10 @@ def _market_block(
         selections = [
             GoalsSelectionView(**row)
             for row in goals_selection_rows(
-                forecast_matrix_from_payload(matrix_payload), market_code, odds
+                forecast_matrix_from_payload(matrix_payload),
+                market_code,
+                odds,
+                tier_multiplier=tier_multiplier,
             )
         ]
     else:
@@ -169,12 +177,17 @@ def get_goals_market(
         fixture_id = int(fixture["id"])
         forecast = forecasts.get(fixture_id)
         payload = json.loads(forecast["payload"]) if forecast is not None else None
+        comp_name = str(fixture["competition_name"])
+        comp_tier = str(fixture["competition_tier"])
+        tier_mult = tier_multiplier_for(
+            classify_competition_liquidity_tier(comp_name, comp_tier)
+        )
         view = GoalsFixtureView(
             fixture_id=fixture_id,
             match_code=str(fixture["match_code"]),
             business_date=str(fixture["business_date"]),
-            competition=str(fixture["competition_name"]),
-            tier=str(fixture["competition_tier"]),
+            competition=comp_name,
+            tier=comp_tier,
             home_team=str(fixture["home_team"]),
             away_team=str(fixture["away_team"]),
             kickoff_utc=str(fixture["kickoff_utc"]),
@@ -186,12 +199,14 @@ def get_goals_market(
             odds_bulk.get((fixture_id, "ttg"), {}),
             sales["ttg"].get(fixture_id),
             payload,
+            tier_multiplier=tier_mult,
         )
         view.crs = _market_block(
             "crs",
             odds_bulk.get((fixture_id, "crs"), {}),
             sales["crs"].get(fixture_id),
             payload,
+            tier_multiplier=tier_mult,
         )
         rows.append(view)
     return rows

@@ -1,36 +1,29 @@
 import type { PoolMatch, PoolSelection } from "../api/goalx";
 import { SELECTION_LABELS, SELECTIONS, shortTime, TABULAR_NUMS } from "../lib/ui";
 
-/**
- * 彩池页 14 场槽位列表（review-20260928 票 07 自 market-pool-page 拆出）：
- * 一场一行三向按钮（概率/份额/估计赔率/EV + 推荐/搏冷标记）+ 缺场空槽。
- * 判定助手（bestSelection/coldWorthySelection）与池页三向短标在此正典，
- * 页面预选与生成器区共用。
- */
+export const COLD_SHARE_MAX = 0.25;
+export const POOL_RETURN_RATE = 0.65;
+export const MAX_PICK9_BANKERS = 8;
 
-/**
- * 冷门口径常量（票 12 单源镜像：后端 data/pool.py 的 COLD_SHARE_MAX /
- * POOL_RETURN_RATE——web 不能 import python，在此定义一次供组件与 mock 共用，
- * 改口径须与后端两侧同步）。
- */
-export const COLD_SHARE_MAX = 0.25; // 冷门阈值：公众份额低于此值才算冷门
-export const POOL_RETURN_RATE = 0.65; // 彩池返奖率（估计派彩赔率 = 返奖率 ÷ 份额）
+export type PoolGame = "ttt14" | "pick9";
+export type PoolSelectionCode = "h" | "d" | "a";
 
-/** 池页三向短标（官方口径：胜/平/负，非 had 页的主胜/客胜）。 */
+/** 池页三向短标（官方口径：胜/平/负）。 */
 export const POOL_LABELS: Record<string, string> = { h: "胜", d: "平", a: "负" };
+const POOL_CODE_DIGITS: Record<PoolSelectionCode, string> = { h: "3", d: "1", a: "0" };
 
-/** 已选场条目（一场一选）：页面 picks 状态与槽位/生成器区的共享形状。 */
-export type PoolPickEntry = { match: PoolMatch; code: string };
+/** 已选场条目（支持单选 / 复式双选 / 全包 310）：页面 picks 状态与槽位/生成器区的共享形状。 */
+export type PoolPickEntry = { match: PoolMatch; codes: PoolSelectionCode[]; isBanker: boolean };
 
 /** 一场推荐向（概率最高）；无概率场返回 null。 */
-export function bestSelection(match: PoolMatch): string | null {
-	let best: string | null = null;
+export function bestSelection(match: PoolMatch): PoolSelectionCode | null {
+	let best: PoolSelectionCode | null = null;
 	let bestProb = -1;
 	for (const sel of match.selections) {
 		if (sel.prob === null || sel.prob === undefined) {
 			continue;
 		}
-		if (best === null || sel.prob > bestProb) {
+		if ((sel.code === "h" || sel.code === "d" || sel.code === "a") && (best === null || sel.prob > bestProb)) {
 			best = sel.code;
 			bestProb = sel.prob;
 		}
@@ -42,14 +35,6 @@ export function selectionOf(match: PoolMatch, code: string): PoolSelection | und
 	return match.selections.find((sel) => sel.code === code);
 }
 
-/**
- * 一场"值得搏冷"的选项（票 12 因子化口径，与后端 betting/pool_strategy.py
- * cold_candidates 的逐场判定一致——单源在后端，此处镜像）：冷选项 =
- * 份额 <25% 且 r = p/s 压过基础向（该场最高概率向）——r_s > r_基础 ⟺
- * 单处替换后整票 EV 增益为正（单腿弱负 EV 可凭连乘转正）。取 r 最高
- * （= 整票增益最大）者；基础向或冷选项缺概率/份额 → 增益不可证 → 无标记
- * （诚实降级）。无则 null。
- */
 function coldWorthySelection(match: PoolMatch): { code: string; ratio: number; baseRatio: number } | null {
 	const base = bestSelection(match);
 	if (base === null) return null;
@@ -73,21 +58,34 @@ function coldWorthySelection(match: PoolMatch): { code: string; ratio: number; b
 }
 
 export function PoolSlotList({
+	game = "pick9",
 	matches,
 	picks,
+	bankers = [],
 	emptySlots,
 	onPick,
+	onToggleBanker,
 }: {
+	game?: PoolGame;
 	matches: PoolMatch[];
-	picks: Record<number, string>;
+	picks: Record<number, PoolSelectionCode[]>;
+	bankers?: readonly number[];
 	emptySlots: number;
-	onPick: (match: PoolMatch, selection: string) => void;
+	onPick: (match: PoolMatch, selection: PoolSelectionCode) => void;
+	onToggleBanker?: (matchSeq: number) => void;
 }) {
+	const bankerSet = new Set(bankers);
 	return (
 		<section aria-label="14 场列表" data-testid="pool-slots" className="mb-8 space-y-2">
 			{matches.map((match) => {
 				const recommended = bestSelection(match);
 				const cold = coldWorthySelection(match);
+				const selectedCodes = picks[match.match_seq] ?? [];
+				const isBanker = bankerSet.has(match.match_seq);
+				const bankerCapReached = !isBanker && bankerSet.size >= MAX_PICK9_BANKERS;
+				const bankerDisabled = selectedCodes.length === 0 || bankerCapReached;
+				const duplexCode = selectedCodes.length > 1 ? selectedCodes.map((c) => POOL_CODE_DIGITS[c]).join("") : null;
+
 				return (
 					<article
 						key={match.match_seq}
@@ -96,20 +94,24 @@ export function PoolSlotList({
 					>
 						<span className="min-w-32 text-xs text-muted-foreground">
 							{String(match.match_seq).padStart(2, "0")} · {match.league}
+							{duplexCode ? (
+								<span className="ml-1.5 rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-foreground">
+									复式 {duplexCode}
+								</span>
+							) : null}
 							<br />
 							{match.home_team} vs {match.away_team}
 							<br />
-							{/* 开赛时间：shortTime 显式 Asia/Shanghai（北京口径），不随浏览器时区漂移 */}
 							{shortTime(match.kickoff_utc)}
 						</span>
-						<span className="flex flex-wrap gap-1" data-testid={`pool-pick-${match.match_seq}`}>
+						<span className="flex flex-wrap items-center gap-1" data-testid={`pool-pick-${match.match_seq}`}>
 							{SELECTIONS.map((sel) => {
 								const data = selectionOf(match, sel);
 								const prob = data?.prob ?? null;
 								const share = data?.share ?? null;
 								const odds = data?.implied_odds ?? null;
 								const ev = data?.ev ?? null;
-								const selected = picks[match.match_seq] === sel;
+								const selected = selectedCodes.includes(sel);
 								return (
 									<button
 										key={sel}
@@ -148,7 +150,7 @@ export function PoolSlotList({
 										) : null}
 										{ev !== null ? (
 											<span
-												className={`ml-1 ${ev > 0 ? "text-info font-medium" : "opacity-60"}`}
+												className={`ml-1 ${ev > 0 ? "font-medium text-info" : "opacity-60"}`}
 												title="彩池口径 EV = 概率 × 估计赔率 − 1（未建模分彩风险）"
 											>
 												EV{ev >= 0 ? "+" : ""}
@@ -167,6 +169,29 @@ export function PoolSlotList({
 									</button>
 								);
 							})}
+							{game === "pick9" && onToggleBanker ? (
+								<button
+									type="button"
+									data-testid={`pool-banker-${match.match_seq}`}
+									aria-pressed={isBanker}
+									disabled={bankerDisabled}
+									title={
+										selectedCodes.length === 0
+											? "先选该场选项再设胆"
+											: bankerCapReached
+												? `任选9场最多可设 ${MAX_PICK9_BANKERS} 胆`
+												: "设为必选胆码"
+									}
+									onClick={() => onToggleBanker(match.match_seq)}
+									className={`ml-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors disabled:opacity-35 ${
+										isBanker
+											? "border-warning bg-warning/20 text-foreground"
+											: "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+									}`}
+								>
+									胆
+								</button>
+							) : null}
 						</span>
 					</article>
 				);

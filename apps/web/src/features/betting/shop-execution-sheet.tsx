@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Smartphone } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AlertTriangle, CheckCircle2, SkipForward, Smartphone } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { type Bet, evaluateTaxCliff, fetchTaxGroupExposure, recordExecutionReceipt } from "../../api/goalx";
 import {
 	Drawer,
@@ -15,12 +15,13 @@ import {
 	bankrollKey,
 	betsKey,
 	executionReceiptsKey,
+	paperAccountKey,
 	slipsKey,
 	taxCliffKey,
 	taxGroupExposureKey,
 } from "../../lib/query-keys";
 import { computeConditionalGroupPrize } from "../../lib/tax-exposure";
-import { errorText, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
+import { errorText, parseShanghaiDateTimeLocal, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
 
 function formatMarketLabel(market: string, goalLine?: number | null): string {
 	if (market === "had") return "胜平负";
@@ -50,34 +51,87 @@ export interface ShopExecutionSheetProps {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onRecorded?: (message: string) => void;
+	/** 手机连续打票队列（WC-05 / Ex-A5）：确认或弃单后自动切至下一张，无需反复开关抽屉。 */
+	queue?: readonly Bet[] | undefined;
+	onSelectBet?: ((bet: Bet | null) => void) | undefined;
 }
 
 /**
- * 手机竖屏线下体彩店照单打票卡（Ticket 11 / D-4 / UX-3 / Rule U4）。
+ * 统一实票执行回录与手机竖屏照单打票面板（Ticket 11 + WC-05 / Ex-A5）。
  *
- * 强制放大展示官方编号、选项、倍数与金额，后端计算「最低可买赔率红线」，
- * 并支持 15 秒实票滑点回录或一键「跌破红线弃单」（零 Bankroll 改动）。
+ * 合并“回录实际条款”与“照单打票”：支持逐腿录入实票打印赔率、实票金额（¥2 偶数元）与实际成交时间，
+ * 复用服务端单源 `/api/v1/tax-cliff/evaluate` 按官方 ¥2 基础票银行家舍入计算预计派彩与最低赔率红线，
+ * 并支持手机端连续队列模式逐张处理自动切换下一张。
  */
-export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: ShopExecutionSheetProps) {
+export function ShopExecutionSheet({
+	bet,
+	open,
+	onOpenChange,
+	onRecorded,
+	queue,
+	onSelectBet,
+}: ShopExecutionSheetProps) {
 	const queryClient = useQueryClient();
-	const legOdds = bet ? bet.legs.map((leg) => leg.locked_odds) : [];
-	const decisionJointOdds = legOdds.reduce((acc, o) => acc * o, 1);
+	const lockedLegOdds = useMemo(() => (bet ? bet.legs.map((leg) => leg.locked_odds) : []), [bet]);
+	const decisionJointOdds = useMemo(() => lockedLegOdds.reduce((acc, o) => acc * o, 1), [lockedLegOdds]);
 	const conservativeProb = bet?.ev_snapshot?.prob_model ?? bet?.ev_snapshot?.prob_consensus ?? null;
 
+	const [legOddsMap, setLegOddsMap] = useState<Record<number, string>>({});
+	const [legOddsTouched, setLegOddsTouched] = useState(false);
 	const [terminalOdds, setTerminalOdds] = useState("");
 	const [printedStake, setPrintedStake] = useState("");
+	const [printedAt, setPrintedAt] = useState("");
 	const [note, setNote] = useState("");
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (bet && open) {
+			const initMap: Record<number, string> = {};
+			for (const leg of bet.legs) {
+				initMap[leg.fixture_id] = leg.locked_odds.toFixed(2);
+			}
 			const joint = bet.legs.reduce((acc, leg) => acc * leg.locked_odds, 1);
+			setLegOddsMap(initMap);
+			setLegOddsTouched(false);
 			setTerminalOdds(joint.toFixed(2));
 			setPrintedStake(String(Math.round(bet.stake)));
+			setPrintedAt("");
 			setNote("");
 			setErrorMsg(null);
 		}
 	}, [bet, open]);
+
+	const queueList = queue && queue.length > 0 ? queue : bet ? [bet] : [];
+	const queueIndex = bet ? queueList.findIndex((item) => item.id === bet.id) : -1;
+	const hasQueue = queueList.length > 1 && queueIndex >= 0;
+	const nextQueueBet = hasQueue ? (queueList[queueIndex + 1] ?? null) : null;
+
+	const parsedLegOddsList = useMemo(() => {
+		if (!bet) return [];
+		return bet.legs.map((leg) => Number(legOddsMap[leg.fixture_id] ?? ""));
+	}, [bet, legOddsMap]);
+	const allLegOddsValid = parsedLegOddsList.length > 0 && parsedLegOddsList.every((v) => Number.isFinite(v) && v > 1);
+
+	const cliffLegOdds = useMemo(() => {
+		if (!bet) return [];
+		if (bet.legs.length > 1) {
+			return legOddsTouched && allLegOddsValid ? parsedLegOddsList : lockedLegOdds;
+		}
+		const singleOdds = Number(terminalOdds);
+		if (Number.isFinite(singleOdds) && singleOdds > 1) {
+			return [singleOdds];
+		}
+		return lockedLegOdds;
+	}, [bet, legOddsTouched, allLegOddsValid, parsedLegOddsList, lockedLegOdds, terminalOdds]);
+
+	const parsedStakeNum = Number(printedStake);
+	const validEvenStake =
+		Number.isFinite(parsedStakeNum) &&
+		parsedStakeNum >= 2 &&
+		Number.isInteger(parsedStakeNum) &&
+		parsedStakeNum % 2 === 0
+			? parsedStakeNum
+			: (bet?.stake ?? 0);
 
 	const exposureQuery = useQuery({
 		queryKey: taxGroupExposureKey,
@@ -96,21 +150,33 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 
 	const cliffQuery = useQuery({
 		queryKey: taxCliffKey({
-			leg_odds: legOdds,
-			stake: bet?.stake ?? 0,
+			leg_odds: cliffLegOdds,
+			stake: validEvenStake,
 			same_group_existing_prize: sameGroupExistingPrize,
 			conservative_prob: conservativeProb,
 		}),
 		queryFn: () =>
 			evaluateTaxCliff({
-				leg_odds: legOdds,
-				stake: bet?.stake ?? 0,
+				leg_odds: cliffLegOdds,
+				stake: validEvenStake,
 				same_group_existing_prize: sameGroupExistingPrize,
 				conservative_prob: conservativeProb,
 			}),
-		enabled: Boolean(bet && open && exposureReady && legOdds.length > 0 && legOdds.every((o) => o > 1)),
+		enabled: Boolean(bet && open && exposureReady && cliffLegOdds.length > 0 && cliffLegOdds.every((o) => o > 1)),
 		staleTime: 10_000,
 	});
+
+	function handleLegOddsChange(fixtureId: number, raw: string) {
+		if (!bet) return;
+		const nextMap = { ...legOddsMap, [fixtureId]: raw };
+		setLegOddsMap(nextMap);
+		setLegOddsTouched(true);
+		const nums = bet.legs.map((leg) => Number(nextMap[leg.fixture_id] ?? ""));
+		if (nums.every((v) => Number.isFinite(v) && v > 1)) {
+			const joint = nums.reduce((acc, v) => acc * v, 1);
+			setTerminalOdds(String(Number(joint.toFixed(4))));
+		}
+	}
 
 	const receiptMutation = useMutation({
 		mutationFn: async (outcome: "purchased" | "aborted_below_floor") => {
@@ -128,27 +194,52 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 			) {
 				throw new Error("实票金额须为 ¥2 的偶数整数倍");
 			}
+			const legActualPayload: Record<string, number> = {};
+			if (outcome === "purchased" && bet.mode === "live") {
+				if (bet.legs.length > 1 && legOddsTouched) {
+					for (const leg of bet.legs) {
+						const val = Number(legOddsMap[leg.fixture_id] ?? "");
+						if (!Number.isFinite(val) || val <= 1) {
+							throw new Error(`请输入合法的单腿实票赔率（场次 #${leg.fixture_id} > 1.00）`);
+						}
+						legActualPayload[String(leg.fixture_id)] = val;
+					}
+				} else if (bet.legs.length === 1 && bet.legs[0]) {
+					legActualPayload[String(bet.legs[0].fixture_id)] = parsedOdds;
+				}
+			}
+			const parsedPrintedTime = printedAt.trim() ? parseShanghaiDateTimeLocal(printedAt.trim()) : null;
 			return recordExecutionReceipt(bet.id, {
 				outcome,
 				terminal_odds: parsedOdds,
 				walk_away_floor: cliffQuery.data?.walk_away_odds_floor ?? null,
 				printed_stake: outcome === "purchased" && bet.mode === "live" ? parsedStake : null,
-				printed_at: new Date().toISOString(),
+				printed_at: parsedPrintedTime ? parsedPrintedTime.toISOString() : new Date().toISOString(),
+				...(Object.keys(legActualPayload).length > 0 ? { leg_actual_odds: legActualPayload } : {}),
 				note: note.trim() === "" ? null : note.trim(),
 			});
 		},
 		onSuccess: (receipt) => {
 			void queryClient.invalidateQueries({ queryKey: betsKey });
 			void queryClient.invalidateQueries({ queryKey: bankrollKey });
+			void queryClient.invalidateQueries({ queryKey: paperAccountKey });
 			void queryClient.invalidateQueries({ queryKey: slipsKey });
 			void queryClient.invalidateQueries({ queryKey: executionReceiptsKey });
 			void queryClient.invalidateQueries({ queryKey: taxGroupExposureKey });
-			const msg =
+			const payoutSuffix =
+				receipt.expected_payout != null ? `，预计实票派彩 ¥${receipt.expected_payout.toFixed(2)}` : "";
+			const baseMsg =
 				receipt.outcome === "aborted_below_floor"
 					? `注 #${receipt.bet_id} 已标记跌破红线弃单（零资金扣款，纪律样本已归档）。`
-					: `注 #${receipt.bet_id} 已回录实票 @${receipt.terminal_odds.toFixed(2)}（滑点 ${receipt.slippage_odds >= 0 ? "+" : ""}${receipt.slippage_odds.toFixed(4)}）。`;
-			onRecorded?.(msg);
-			onOpenChange(false);
+					: `注 #${receipt.bet_id} 已回录实票 @${receipt.terminal_odds.toFixed(2)}（滑点 ${receipt.slippage_odds >= 0 ? "+" : ""}${receipt.slippage_odds.toFixed(4)}${payoutSuffix}）。`;
+			if (nextQueueBet && onSelectBet) {
+				onRecorded?.(`${baseMsg} 已自动切至下一张 #${nextQueueBet.id}。`);
+				onSelectBet(nextQueueBet);
+			} else {
+				onRecorded?.(baseMsg);
+				onSelectBet?.(null);
+				onOpenChange(false);
+			}
 		},
 		onError: (err) => {
 			setErrorMsg(formatApiError(err));
@@ -162,29 +253,54 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 	const oddsValid = Number.isFinite(parsedOdds) && parsedOdds > 1;
 	const belowFloor = floor !== null && oddsValid && parsedOdds < floor;
 	const slippage = oddsValid ? parsedOdds - decisionJointOdds : null;
-	const multiple = Math.max(1, Math.floor(bet.stake / 2));
+	const multiple = Math.max(1, Math.floor(validEvenStake / 2));
 	const isParlay = bet.legs.length >= 2;
 
 	return (
 		<Drawer open={open} onOpenChange={onOpenChange}>
 			<DrawerContent data-testid="shop-execution-sheet" className="mx-auto max-w-md bg-surface-1">
 				<DrawerHeader className="border-b border-border pb-3">
-					<DrawerTitle className="flex items-center gap-2 text-base">
-						<Smartphone className="size-4 text-primary" aria-hidden="true" />
-						<span>线下体彩店照单打票卡 · #{bet.id}</span>
-					</DrawerTitle>
+					<div className="flex items-center justify-between gap-2">
+						<DrawerTitle className="flex items-center gap-2 text-base">
+							<Smartphone className="size-4 text-primary" aria-hidden="true" />
+							<span>统一实票回录 / 照单打票 · #{bet.id}</span>
+						</DrawerTitle>
+						{hasQueue ? (
+							<div className="flex items-center gap-1.5">
+								<span
+									data-testid="shop-queue-progress"
+									className={`rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-foreground ${TABULAR_NUMS}`}
+								>
+									队列 {queueIndex + 1} / {queueList.length}
+								</span>
+								{nextQueueBet && onSelectBet ? (
+									<button
+										type="button"
+										data-testid="shop-queue-skip"
+										onClick={() => onSelectBet(nextQueueBet)}
+										className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+									>
+										<SkipForward className="size-3" aria-hidden="true" />
+										跳过
+									</button>
+								) : null}
+							</div>
+						) : null}
+					</div>
 					<DrawerDescription className="text-xs">
-						{bet.mode === "live" ? "真金实盘 · 出票后扣减 Bankroll" : "纸面模拟 · 仅记录影子滑点，零资金变动"}
+						{bet.mode === "live"
+							? "真金实盘 · 按实票条款记账并扣减 Bankroll（建议快照永久保留）"
+							: "纸面模拟 · 仅记录影子滑点，零真金 Bankroll 变动"}
 					</DrawerDescription>
 				</DrawerHeader>
 
 				<div className="space-y-4 overflow-y-auto p-4 text-sm">
-					{/* High-contrast oversized ticket lines */}
+					{/* High-contrast oversized ticket lines with per-leg printed odds entry */}
 					<div className="space-y-2 rounded-lg border-2 border-foreground/20 bg-card p-3">
 						<div className={`flex items-baseline justify-between border-b border-border pb-2 ${TABULAR_NUMS}`}>
 							<span className="text-base font-bold text-foreground">{isParlay ? `${bet.legs.length}串1` : "单关"}</span>
 							<span className="font-mono text-lg font-bold text-foreground">
-								{multiple} 倍 · ¥{bet.stake.toLocaleString("zh-CN")}
+								{multiple} 倍 · ¥{validEvenStake.toLocaleString("zh-CN")}
 							</span>
 						</div>
 						<ul className="space-y-2">
@@ -193,11 +309,31 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 									key={`${leg.fixture_id}-${leg.market_code}-${leg.selection_code}`}
 									className="rounded bg-surface-0 p-2.5"
 								>
-									<div className={`flex items-baseline justify-between gap-2 ${TABULAR_NUMS}`}>
+									<div className={`flex items-center justify-between gap-2 ${TABULAR_NUMS}`}>
 										<span className="font-mono text-base font-bold text-foreground">
 											{leg.match_code ?? `场次 #${leg.fixture_id}`}
 										</span>
-										<span className="font-mono text-base font-bold text-foreground">@{leg.locked_odds.toFixed(2)}</span>
+										<div className="flex items-center gap-1.5">
+											<span className="font-mono text-xs text-muted-foreground">
+												快照 @{leg.locked_odds.toFixed(2)}
+											</span>
+											{isParlay ? (
+												<input
+													type="number"
+													step="0.01"
+													min="1.01"
+													aria-label={`${leg.match_code ?? `场次 #${leg.fixture_id}`} 实票赔率`}
+													data-testid={`shop-leg-odds-${leg.fixture_id}`}
+													value={legOddsMap[leg.fixture_id] ?? ""}
+													onChange={(e) => handleLegOddsChange(leg.fixture_id, e.target.value)}
+													className={`w-20 rounded border border-border bg-card px-1.5 py-0.5 text-right font-mono text-sm font-bold text-foreground ${TABULAR_NUMS}`}
+												/>
+											) : (
+												<span className="font-mono text-base font-bold text-foreground">
+													@{leg.locked_odds.toFixed(2)}
+												</span>
+											)}
+										</div>
 									</div>
 									{leg.home_team && leg.away_team ? (
 										<p className="mt-0.5 text-sm font-semibold text-foreground">
@@ -215,6 +351,17 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 							<span>决策联合赔率</span>
 							<span className="font-mono font-medium text-foreground">@{decisionJointOdds.toFixed(4)}</span>
 						</div>
+						{cliffQuery.data ? (
+							<div
+								data-testid="shop-expected-payout"
+								className={`flex justify-between text-xs text-muted-foreground ${TABULAR_NUMS}`}
+							>
+								<span>预计实票毛派彩（¥2 基础票 ¥{cliffQuery.data.base_ticket_prize.toFixed(2)} 舍入）</span>
+								<span className="font-mono font-semibold text-foreground">
+									¥{cliffQuery.data.gross_prize.toFixed(2)}
+								</span>
+							</div>
+						) : null}
 					</div>
 
 					{/* Mandatory red-bordered Walk-Away Odds Floor */}
@@ -240,7 +387,7 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 
 					{/* 15-second receipt slippage recording */}
 					<div className="space-y-2.5 rounded-lg border border-border bg-card p-3 text-xs">
-						<p className="font-medium text-foreground">15 秒实票滑点回录</p>
+						<p className="font-medium text-foreground">实票条款与滑点回录</p>
 						<div className="grid grid-cols-2 gap-2">
 							<label className="space-y-1">
 								<span className="text-[11px] text-muted-foreground">实票{isParlay ? "联合" : ""}赔率</span>
@@ -250,12 +397,15 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 									min="1.01"
 									data-testid="shop-terminal-odds"
 									value={terminalOdds}
-									onChange={(event) => setTerminalOdds(event.target.value)}
+									onChange={(event) => {
+										setLegOddsTouched(false);
+										setTerminalOdds(event.target.value);
+									}}
 									className={`w-full rounded border border-border bg-surface-0 px-2.5 py-2 font-mono text-sm text-foreground ${TABULAR_NUMS}`}
 								/>
 							</label>
 							<label className="space-y-1">
-								<span className="text-[11px] text-muted-foreground">实票金额（¥）</span>
+								<span className="text-[11px] text-muted-foreground">实票金额（¥，偶数元）</span>
 								<input
 									type="number"
 									step="2"
@@ -268,6 +418,17 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 								/>
 							</label>
 						</div>
+
+						<label className="block space-y-1">
+							<span className="text-[11px] text-muted-foreground">实际成交时间（留空 = 当前时刻）</span>
+							<input
+								type="datetime-local"
+								data-testid="shop-printed-at"
+								value={printedAt}
+								onChange={(event) => setPrintedAt(event.target.value)}
+								className="w-full rounded border border-border bg-surface-0 px-2.5 py-1.5 text-xs text-foreground"
+							/>
+						</label>
 
 						{oddsValid ? (
 							<div

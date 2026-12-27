@@ -10,7 +10,7 @@ describe("workstation-store", () => {
 			railCollapsed: false,
 			dockOpen: true,
 			dockTab: "inspector",
-			lastFixtureId: "1",
+			lastFixtureId: null,
 			focusedFixture: null,
 			sentinelSummary: {
 				status: "pending",
@@ -18,6 +18,7 @@ describe("workstation-store", () => {
 				pendingAdjudications: null,
 			},
 			activePoolSummary: null,
+			poolLoaded: false,
 			lastDeskSearch: null,
 			lastBoardSyncedAtMs: null,
 			autoPoll30s: false,
@@ -57,10 +58,10 @@ describe("workstation-store", () => {
 
 		localStorage.setItem(key, "{corrupt");
 		const recovered = createWorkstationStore(key);
-		expect(recovered.getSnapshot().lastFixtureId).toBe("1");
+		expect(recovered.getSnapshot().lastFixtureId).toBeNull();
 
 		localStorage.setItem(key, "null");
-		expect(createWorkstationStore(key).getSnapshot().lastFixtureId).toBe("1");
+		expect(createWorkstationStore(key).getSnapshot().lastFixtureId).toBeNull();
 
 		localStorage.setItem(
 			key,
@@ -76,7 +77,7 @@ describe("workstation-store", () => {
 		expect(sanitized.getSnapshot().railCollapsed).toBe(true);
 		expect(sanitized.getSnapshot().dockOpen).toBe(false);
 		expect(sanitized.getSnapshot().dockTab).toBe("inspector");
-		expect(sanitized.getSnapshot().lastFixtureId).toBe("1");
+		expect(sanitized.getSnapshot().lastFixtureId).toBeNull();
 		expect(sanitized.getSnapshot().focusedFixture).toBeNull();
 
 		// Reject non-positive / non-integer fixture_id in persisted focusedFixture (C5)
@@ -101,25 +102,56 @@ describe("workstation-store", () => {
 		sanitized.reset();
 	});
 
-	it("handles SaleStop countdown across normal, urgent, and stopped windows", () => {
-		const normal = nextSaleStopCountdown(Date.UTC(2026, 11, 25, 10, 0, 0)); // 18:00 CST
-		expect(normal.urgent).toBe(false);
-		expect(normal.stopped).toBe(false);
-		expect(normal.label).toContain("04:00");
+	it("Ex-A1: aligns SaleStop countdown strictly with 11:30–22:00 Beijing window and earliest active fixture stop", () => {
+		// 07:30 CST (2026-12-26T23:30:00Z) -> closed morning window
+		const earlyMorning = nextSaleStopCountdown(Date.UTC(2026, 11, 26, 23, 30, 0));
+		expect(earlyMorning).toEqual({
+			label: "休市中 · 11:30 复开",
+			urgent: false,
+			stopped: true,
+		});
 
-		const urgentBoundary = nextSaleStopCountdown(Date.UTC(2026, 11, 25, 13, 30, 0)); // 21:30 CST
-		expect(urgentBoundary.urgent).toBe(true);
-		expect(urgentBoundary.label).toContain("00:30");
+		// 11:29:59 CST (2026-12-27T03:29:59Z) -> still closed
+		const preOpenBoundary = nextSaleStopCountdown(Date.UTC(2026, 11, 27, 3, 29, 59));
+		expect(preOpenBoundary).toEqual({
+			label: "休市中 · 11:30 复开",
+			urgent: false,
+			stopped: true,
+		});
 
-		const lastMinute = nextSaleStopCountdown(Date.UTC(2026, 11, 25, 13, 59, 30)); // 21:59:30 CST
-		expect(lastMinute.urgent).toBe(true);
-		expect(lastMinute.stopped).toBe(false);
-		expect(lastMinute.label).toContain("00:01");
+		// 11:30:00 CST (2026-12-27T03:30:00Z) -> opens immediately, 10:30 remaining
+		const exactOpen = nextSaleStopCountdown(Date.UTC(2026, 11, 27, 3, 30, 0));
+		expect(exactOpen).toEqual({
+			label: "停售倒计时 10:30",
+			urgent: false,
+			stopped: false,
+		});
 
-		const exactCutoff = nextSaleStopCountdown(Date.UTC(2026, 11, 25, 14, 0, 0)); // 22:00:00 CST
-		expect(exactCutoff.stopped).toBe(true);
+		// 21:45:00 CST (2026-12-27T13:45:00Z) -> 00:15 urgent
+		const urgentEvening = nextSaleStopCountdown(Date.UTC(2026, 11, 27, 13, 45, 0));
+		expect(urgentEvening).toEqual({
+			label: "停售倒计时 00:15",
+			urgent: true,
+			stopped: false,
+		});
 
-		const stopped = nextSaleStopCountdown(Date.UTC(2026, 11, 25, 14, 5, 0)); // 22:05 CST
-		expect(stopped.stopped).toBe(true);
+		// 21:45:00 CST with earliest active fixture SaleStop = 21:50:00 CST -> 00:05 urgent
+		const earlierFixtureStop = nextSaleStopCountdown(
+			Date.UTC(2026, 11, 27, 13, 45, 0),
+			Date.UTC(2026, 11, 27, 13, 50, 0),
+		);
+		expect(earlierFixtureStop).toEqual({
+			label: "停售倒计时 00:05",
+			urgent: true,
+			stopped: false,
+		});
+
+		// 22:00:00 CST (2026-12-27T14:00:00Z) -> closed for night
+		const exactCutoff = nextSaleStopCountdown(Date.UTC(2026, 11, 27, 14, 0, 0));
+		expect(exactCutoff).toEqual({
+			label: "停售中 · 次日 11:30 复开",
+			urgent: false,
+			stopped: true,
+		});
 	});
 });
