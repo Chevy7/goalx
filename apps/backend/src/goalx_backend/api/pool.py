@@ -25,6 +25,7 @@ from goalx_backend.betting.pool_strategy import (
     ColdTicketView,
     cold_variants,
     default_base_picks,
+    default_pick9_base_picks,
     target_plan,
 )
 from goalx_backend.data import pool as pool_store
@@ -327,6 +328,10 @@ def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVaria
         raise HTTPException(422, detail="生成器未接该玩法（一场一选语义）")
     pool_period_id = pool_store.pool_period_id(
         db, payload.market_code, payload.period_no
+    ) or (
+        pool_store.pool_period_id(db, zucai_official.MARKET_SFC, payload.period_no)
+        if payload.market_code == "pick9"
+        else None
     )
     if pool_period_id is None:
         raise HTTPException(
@@ -342,7 +347,11 @@ def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVaria
                 raise HTTPException(422, detail=f"unknown selection {code}")
         base_picks = {int(seq): code for seq, code in payload.base_picks.items()}
     else:
-        base_picks = default_base_picks(views)
+        base_picks = (
+            default_pick9_base_picks(views)
+            if payload.market_code == "pick9"
+            else default_base_picks(views)
+        )
         if not base_picks:
             raise HTTPException(422, detail="期次无可用概率")
     base, variants = cold_variants(views, base_picks, payload.coldness)
@@ -399,6 +408,10 @@ def build_target_plan(payload: TargetPlanPayload, db: DbDep) -> TargetPlanView:
         raise HTTPException(422, detail="任9 不支持稳档（14 全选与任9 奖金口径错配）")
     pool_period_id = pool_store.pool_period_id(
         db, payload.market_code, payload.period_no
+    ) or (
+        pool_store.pool_period_id(db, zucai_official.MARKET_SFC, payload.period_no)
+        if payload.market_code == "pick9"
+        else None
     )
     if pool_period_id is None:
         raise HTTPException(
@@ -529,6 +542,8 @@ def _merge_structured_prize_tiers(
         face_dict["source"] = payload.source
         face_dict["recorded_at"] = recorded_at
         merged[face_key] = face_dict
+        merged["source"] = payload.source
+    elif payload.source != "agent" or merged:
         merged["source"] = payload.source
     return merged or None
 

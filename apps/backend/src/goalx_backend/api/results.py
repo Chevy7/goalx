@@ -174,10 +174,11 @@ class BankrollEventView(BaseModel):
 
 
 class TradingCurvePointView(BaseModel):
-    """纯交易累计盈亏曲线节点（剔除出入金与期间成本，WC-07）。"""
+    """纯交易累计盈亏曲线节点（剔除出入金与期间成本，按计税组业务日扣税，WC-07）。"""
 
     date: str
     value: float
+    after_tax_value: float | None = None
 
 
 class FourStepAttributionView(BaseModel):
@@ -551,6 +552,7 @@ def get_bankroll(db: ReadOnlyDbDep) -> BankrollResponse:
     ]
     live_face = account_mod.live_trading_and_attribution_face(db)
     attr = live_face.attribution
+    after_by_date = dict(live_face.trading_after_tax_curve)
     return BankrollResponse(
         balance=bt_store.bankroll_balance(db),
         events=events,
@@ -558,7 +560,12 @@ def get_bankroll(db: ReadOnlyDbDep) -> BankrollResponse:
         trading_max_drawdown=live_face.trading_max_drawdown,
         trading_current_drawdown=live_face.trading_current_drawdown,
         trading_curve=[
-            TradingCurvePointView(date=d, value=v) for d, v in live_face.trading_curve
+            TradingCurvePointView(
+                date=d,
+                value=v,
+                after_tax_value=after_by_date.get(d, v),
+            )
+            for d, v in live_face.trading_curve
         ],
         attribution=FourStepAttributionView(
             theoretical_ev=attr.theoretical_ev,
@@ -658,14 +665,7 @@ def create_cost_entry(payload: CostEntryCreatePayload, db: DbDep) -> CostEntryVi
             else None,
             occurred_at=payload.occurred_at,
         )
-    row = next(
-        (
-            r
-            for r in rs_store.list_cost_entries(db, limit=10)
-            if int(r["id"]) == entry_id
-        ),
-        None,
-    )
+    row = rs_store.get_cost_entry(db, entry_id)
     if row is None:  # pragma: no cover - defensive
         raise HTTPException(status_code=500, detail="cost entry vanished after insert")
     return CostEntryView(

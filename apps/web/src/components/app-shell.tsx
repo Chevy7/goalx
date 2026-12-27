@@ -647,7 +647,21 @@ export function AppShell({
 								type="button"
 								data-testid="global-mode-toggle"
 								aria-pressed={basket.mode === "live"}
-								onClick={() => basketActions.setMode(basket.mode === "live" ? "paper" : "live")}
+								onClick={() => {
+									const nextMode = basket.mode === "live" ? "paper" : "live";
+									basketActions.setMode(nextMode);
+									if (location.pathname === "/portfolio") {
+										void navigate({
+											to: "/portfolio",
+											search: (prev) => {
+												const next = { ...(prev as Record<string, unknown>) };
+												delete next["mode"];
+												return next;
+											},
+											replace: true,
+										});
+									}
+								}}
 								className={
 									basket.mode === "live"
 										? "rounded-md border border-warning bg-card px-2 py-1 text-xs font-medium text-warning"

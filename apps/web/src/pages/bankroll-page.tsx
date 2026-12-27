@@ -518,13 +518,12 @@ export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) 
 	);
 	const tradingCurvePoints = useMemo<EquityCurvePoint[]>(() => {
 		const raw = data?.trading_curve ?? [];
-		const taxTotal = liveAttrRaw?.tax_total ?? 0;
-		return raw.map((pt, idx) => ({
+		return raw.map((pt) => ({
 			date: pt.date,
 			preTaxValue: pt.value,
-			afterTaxValue: idx === raw.length - 1 ? Number((pt.value - taxTotal).toFixed(2)) : pt.value,
+			afterTaxValue: pt.after_tax_value ?? pt.value,
 		}));
-	}, [data?.trading_curve, liveAttrRaw?.tax_total]);
+	}, [data?.trading_curve]);
 
 	function openDeposit() {
 		setMessage(null);

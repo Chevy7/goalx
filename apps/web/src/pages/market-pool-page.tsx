@@ -69,17 +69,16 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 			setBankers([]);
 		}
 		setSubmitResult(null);
-		const currentSearch = (location.search ?? {}) as Record<string, unknown>;
 		if (location.pathname === "/desk") {
 			void navigate({
 				to: "/desk",
-				search: { ...currentSearch, view: "pool", poolGame: nextGame, market: nextGame } as never,
+				search: (prev) => ({ ...prev, view: "pool", poolGame: nextGame, market: nextGame }),
 				replace: true,
 			});
 		} else if (location.pathname === "/markets/pool") {
 			void navigate({
 				to: "/markets/pool",
-				search: { ...currentSearch, poolGame: nextGame, market: nextGame } as never,
+				search: (prev) => ({ ...prev, poolGame: nextGame, market: nextGame }),
 				replace: true,
 			});
 		}
@@ -567,11 +566,12 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 
 						<PoolGenerator
 							activePeriod={activePeriod}
+							game={game}
 							pickedEntries={pickedEntries}
 							matchCount={matches.length}
 							onAdopt={adoptTicket}
 						/>
-						<PoolTargetPlanner activePeriod={activePeriod} onAdopt={adoptTicket} />
+						<PoolTargetPlanner activePeriod={activePeriod} game={game} onAdopt={adoptTicket} />
 
 						<section
 							aria-labelledby="pool-evidence-heading"

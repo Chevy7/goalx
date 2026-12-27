@@ -1188,7 +1188,7 @@ def _attach_research_full_markets_and_schedule(
         single_el = (
             bool(sale_row["single_eligible"])
             if sale_row is not None and sale_row["single_eligible"] is not None
-            else True
+            else None
         )
         mkt_pickable = (
             bool(view.match_code)

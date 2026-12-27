@@ -275,8 +275,65 @@ test("Ex-A4: CRS 3-group structured matrix, EV_lower color firewall, and Dutchin
 	expect(within(dock).getByTestId("unified-slip-legs")).toHaveTextContent("¥52");
 	expect(within(dock).getByTestId("unified-slip-legs")).toHaveTextContent("¥48");
 
-	// 预算不足边界：¥2 不足以分配 2 项 -> 禁用导入按钮
-	await user.clear(budgetInput);
-	await user.type(budgetInput, "2");
-	expect(within(dutching).getByTestId("goals-dutching-import")).toBeDisabled();
+	// 回归验证 (Correctness F1): 点击「建立投注建议」必须按逐腿配比 [52, 48] 提交（合计 ¥100 ≤ 预算，绝不退回两笔 ¥52 = ¥104）
+	const submittedStakes: number[] = [];
+	server.use(
+		http.post("*/api/v1/bets", async ({ request }) => {
+			const payload = (await request.json()) as {
+				stake: number;
+				legs: Array<{ selection_code: string; locked_odds: number }>;
+			};
+			submittedStakes.push(payload.stake);
+			return HttpResponse.json(
+				{
+					id: 700 + submittedStakes.length,
+					mode: "paper",
+					market_kind: "fixed",
+					status: "open",
+					stake: payload.stake,
+					actual_stake: null,
+					payout: null,
+					profit: null,
+					purchased: false,
+					decision_stage: "draft",
+					price_source: "system_paper",
+					strategy_version: null,
+					slip_id: null,
+					created_at: new Date().toISOString(),
+					placed_at: new Date().toISOString(),
+					locked_at: null,
+					settled_at: null,
+					cancelled_at: null,
+					cancel_reason: null,
+					legs: payload.legs.map((l, i) => ({
+						id: i + 1,
+						fixture_id: 2,
+						match_code: "周六002",
+						home_team: "利物浦",
+						away_team: "曼城",
+						market_code: "ttg",
+						selection_code: l.selection_code,
+						locked_odds: l.locked_odds,
+						actual_odds: null,
+					})),
+					review: null,
+					execution_receipt: null,
+				},
+				{ status: 201 },
+			);
+		}),
+	);
+	await waitFor(() => expect(within(dock).getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(within(dock).getByTestId("unified-slip-submit"));
+	await within(dock).findByTestId("unified-slip-notice");
+	expect(submittedStakes).toEqual([52, 48]);
+
+	// 预算不足边界：重新选两腿后输入 ¥2 不足以分配 2 项 -> 禁用导入按钮
+	await user.click(screen.getByTestId("goals-pick-2-ttg-2"));
+	await user.click(screen.getByTestId("goals-pick-2-ttg-3"));
+	const dutchingAgain = await screen.findByTestId("goals-dutching-panel");
+	const budgetAgain = within(dutchingAgain).getByTestId("goals-dutching-budget");
+	await user.clear(budgetAgain);
+	await user.type(budgetAgain, "2");
+	expect(within(dutchingAgain).getByTestId("goals-dutching-import")).toBeDisabled();
 });

@@ -82,11 +82,13 @@ function picksRecord(ticket: { picks: Record<string, string> }): Record<number, 
 
 export function PoolGenerator({
 	activePeriod,
+	game = "ttt14",
 	pickedEntries,
 	matchCount,
 	onAdopt,
 }: {
 	activePeriod: string | undefined;
+	game?: PoolGame;
 	pickedEntries: PoolPickEntry[];
 	matchCount: number;
 	onAdopt: (adopted: AdoptedPoolTicket) => void;
@@ -99,6 +101,10 @@ export function PoolGenerator({
 	});
 	const variants = generatorMutation.data;
 	const singlePicked = pickedEntries.filter((entry) => entry.codes.length === 1);
+	const gameLabel = game === "ttt14" ? "14场胜负彩" : "任选9场";
+	const canPassBasePicks =
+		(game === "ttt14" && singlePicked.length === matchCount && matchCount > 0) ||
+		(game === "pick9" && singlePicked.length === 9);
 
 	return (
 		<section
@@ -107,11 +113,15 @@ export function PoolGenerator({
 			data-testid="pool-generator"
 		>
 			<h2 id="pool-generator-heading" className="text-sm font-medium">
-				搏冷生成器（14场胜负彩单式变体）
+				搏冷生成器（{gameLabel}单式变体）
 			</h2>
 			<p className="mt-1 text-xs text-muted-foreground">
-				基础票 = 当前 14 场单选（未选满时用各场最高概率），按「单处替换的整票 EV 增益」降序贪心替换 1..N 处；冷选项 =
-				份额低于 25% 且 p/s 压过基础向。点击「采用」将自动同步玩法为 14场胜负彩（1 注 ¥2.00）。
+				基础票 ={" "}
+				{game === "ttt14"
+					? "当前 14 场单选（未选满时用各场最高概率）"
+					: "当前 9 场单选（未恰满 9 场时用前 9 高概率场）"}
+				，按「单处替换的整票 EV 增益」降序贪心替换 1..N 处；冷选项 = 份额低于 25% 且 p/s
+				压过基础向。点击「采用」将同步至当前 {gameLabel}选号（1 注 ¥2.00）。
 			</p>
 			<div className="mt-3 flex flex-wrap items-center gap-2">
 				<label className="text-xs text-muted-foreground" htmlFor="pool-coldness">
@@ -136,9 +146,9 @@ export function PoolGenerator({
 					onClick={() =>
 						generatorMutation.mutate({
 							period_no: activePeriod ?? "",
-							market_code: "ttt14",
+							market_code: game,
 							coldness,
-							...(singlePicked.length === matchCount && matchCount > 0
+							...(canPassBasePicks
 								? {
 										base_picks: Object.fromEntries(
 											singlePicked.map(({ match, codes }) => [String(match.match_seq), codes[0] ?? "h"]),
@@ -166,8 +176,8 @@ export function PoolGenerator({
 						ticket={variants.base}
 						testid="pool-variant-base"
 						onAdopt={() => {
-							onAdopt({ marketCode: "ttt14", picks: picksRecord(variants.base) });
-							setGeneratorMessage("已采用基础票（已同步为 14场胜负彩）");
+							onAdopt({ marketCode: game, picks: picksRecord(variants.base) });
+							setGeneratorMessage(`已采用基础票（已同步为 ${gameLabel}）`);
 						}}
 					/>
 					{variants.variants.map((variant) => (
@@ -177,8 +187,8 @@ export function PoolGenerator({
 							ticket={variant}
 							testid={`pool-variant-${variant.swaps.length}`}
 							onAdopt={() => {
-								onAdopt({ marketCode: "ttt14", picks: picksRecord(variant) });
-								setGeneratorMessage(`已采用变体 ${variant.swaps.length} 作为当前选择（14场胜负彩）`);
+								onAdopt({ marketCode: game, picks: picksRecord(variant) });
+								setGeneratorMessage(`已采用变体 ${variant.swaps.length} 作为当前选择（${gameLabel}）`);
 							}}
 						/>
 					))}
@@ -201,9 +211,11 @@ export function PoolGenerator({
 
 export function PoolTargetPlanner({
 	activePeriod,
+	game = "ttt14",
 	onAdopt,
 }: {
 	activePeriod: string | undefined;
+	game?: PoolGame;
 	onAdopt: (adopted: AdoptedPoolTicket) => void;
 }) {
 	const [targetAmount, setTargetAmount] = useState(10000);
@@ -211,6 +223,8 @@ export function PoolTargetPlanner({
 	const [targetMessage, setTargetMessage] = useState<string | null>(null);
 	const targetMutation = useMutation({ mutationFn: buildTargetPlan });
 	const plan = targetMutation.data;
+	const effectiveRisk: "steady" | "balanced" | "bold" =
+		game === "pick9" && targetRisk === "steady" ? "balanced" : targetRisk;
 
 	return (
 		<section
@@ -219,7 +233,7 @@ export function PoolTargetPlanner({
 			data-testid="pool-target"
 		>
 			<h2 id="pool-target-heading" className="text-sm font-medium">
-				目标金额反推
+				目标金额反推（{game === "ttt14" ? "14场胜负彩" : "任选9场"}）
 			</h2>
 			<p className="mt-1 text-xs text-muted-foreground">
 				输入目标奖金，反推推荐票面与建议注数（稳档归属
@@ -241,11 +255,13 @@ export function PoolTargetPlanner({
 				<select
 					aria-label="风险档"
 					data-testid="pool-target-risk"
-					value={targetRisk}
+					value={effectiveRisk}
 					onChange={(event) => setTargetRisk(event.target.value as "steady" | "balanced" | "bold")}
 					className="rounded-md border border-border bg-background px-2 py-1 text-sm"
 				>
-					<option value="steady">稳（14 场全稳）</option>
+					<option value="steady" disabled={game === "pick9"}>
+						稳（14 场全稳）
+					</option>
 					<option value="balanced">中（任9 + 至多 1 冷）</option>
 					<option value="bold">搏（任9 + 至多 3 冷）</option>
 				</select>
@@ -257,9 +273,9 @@ export function PoolTargetPlanner({
 					onClick={() =>
 						targetMutation.mutate({
 							period_no: activePeriod ?? "",
-							market_code: "ttt14",
+							market_code: effectiveRisk === "steady" ? "ttt14" : game,
 							target_amount: targetAmount,
-							risk: targetRisk,
+							risk: effectiveRisk,
 						})
 					}
 				>

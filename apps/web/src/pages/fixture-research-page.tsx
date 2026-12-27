@@ -896,7 +896,10 @@ export function FixtureResearchPage() {
 																	: "border-border bg-card text-foreground hover:bg-muted"
 														} disabled:cursor-not-allowed disabled:opacity-50`}
 													>
-														<span>{labelText}</span>
+														<span>
+															{labelText}
+															{positive ? " +EV" : ""}
+														</span>
 														<span className="font-mono text-[11px]">{odds ? `@${odds.toFixed(2)}` : "—"}</span>
 													</button>
 												);
@@ -943,6 +946,7 @@ export function FixtureResearchPage() {
 														} disabled:cursor-not-allowed disabled:opacity-50`}
 													>
 														{lbl} {odds ? `@${odds.toFixed(2)}` : "—"}
+														{positive ? " (+EV)" : ""}
 													</button>
 												);
 											})}

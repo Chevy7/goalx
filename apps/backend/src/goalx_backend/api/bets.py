@@ -880,9 +880,15 @@ def get_tax_group_exposure(db: ReadOnlyDbDep) -> TaxGroupExposureView:
 )
 def list_execution_receipts(db: ReadOnlyDbDep) -> list[BetExecutionReceiptView]:
     """只读返回最新 100 条 append-only 执行回执；表未建时返回空列表。"""
-    return [
-        _receipt_view(row) for row in bt_store.list_execution_receipts(db, limit=100)
-    ]
+    rows = bt_store.list_execution_receipts(db, limit=100)
+    bet_cache: dict[int, sqlite3.Row | None] = {}
+    out: list[BetExecutionReceiptView] = []
+    for row in rows:
+        bid = int(row["bet_id"])
+        if bid not in bet_cache:
+            bet_cache[bid] = bt_store.get_bet(db, bid)
+        out.append(_receipt_view(row, bet_row=bet_cache[bid]))
+    return out
 
 
 class BetCancelPayload(BaseModel):

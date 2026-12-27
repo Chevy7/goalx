@@ -64,6 +64,11 @@ test("blind review picks a card, reveals tracks, and posts the choice", async ()
 	await within(panel).findByTestId("blind-fixture-select");
 	const cardA = await within(panel).findByTestId("blind-card-甲");
 	const cardB = await within(panel).findByTestId("blind-card-乙");
+	// 回归验证 (Correctness F5): 盲评严格对比纯 ML (53%) 与纯 LLM (45%)，绝不混入 Fused (48%)
+	const combinedPreReveal = `${cardA.textContent ?? ""} ${cardB.textContent ?? ""}`;
+	expect(combinedPreReveal).toContain("53%");
+	expect(combinedPreReveal).toContain("45%");
+	expect(combinedPreReveal).not.toContain("48%");
 	// Ex-A7 真匿名断言：揭晓前甲/乙两卡绝不含任何轨道识别词样（量化模型/情报线/scout/analyst/Dixon-Coles）
 	for (const card of [cardA, cardB]) {
 		expect(card.textContent).not.toMatch(/量化模型|情报线|scout|analyst|Dixon-Coles|ML|LLM/iu);

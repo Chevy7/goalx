@@ -153,18 +153,39 @@ def _buckets_max_drawdown(buckets: list[DayBucket]) -> float:
 
 def _load_leg_meta(
     conn: sqlite3.Connection,
+    bet_ids: list[int] | None = None,
 ) -> tuple[
     dict[int, list[sqlite3.Row]],
     dict[int, fx_store.FixtureBrief],
 ]:
-    leg_rows = conn.execute(
-        """
-        SELECT bet_id, fixture_id, market_code, selection_code,
-               locked_odds, actual_odds
-        FROM bet_legs
-        ORDER BY bet_id, id
-        """
-    ).fetchall()
+    if bet_ids is not None and not bet_ids:
+        return {}, {}
+    leg_rows: list[sqlite3.Row] = []
+    if bet_ids is None:
+        leg_rows = conn.execute(
+            """
+            SELECT bet_id, fixture_id, market_code, selection_code,
+                   locked_odds, actual_odds
+            FROM bet_legs
+            ORDER BY bet_id, id
+            """
+        ).fetchall()
+    else:
+        for start in range(0, len(bet_ids), 500):
+            chunk = bet_ids[start : start + 500]
+            marks = ",".join("?" for _ in chunk)
+            leg_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT bet_id, fixture_id, market_code, selection_code,
+                           locked_odds, actual_odds
+                    FROM bet_legs
+                    WHERE bet_id IN ({marks})
+                    ORDER BY bet_id, id
+                    """,  # noqa: S608
+                    chunk,
+                ).fetchall()
+            )
     legs_by_bet: dict[int, list[sqlite3.Row]] = {}
     fids: set[int] = set()
     for leg in leg_rows:
@@ -412,7 +433,6 @@ def query_settled_history_page(
 ) -> tuple[int, list[sqlite3.Row]]:
     """与 bets_summary_filtered 完全同源口径的分页历史明细查询（WC-06 / Ex-A6）。"""
     active = filters or SummaryFilters()
-    legs_by_bet, briefs = _load_leg_meta(conn)
     candidates = conn.execute(
         """
         SELECT id, mode, purchased, decision_stage, status, settled_at,
@@ -427,6 +447,7 @@ def query_settled_history_page(
         ORDER BY settled_at DESC, id DESC
         """
     ).fetchall()
+    legs_by_bet, briefs = _load_leg_meta(conn, [int(r["id"]) for r in candidates])
     matched_ids: list[int] = []
     for row in candidates:
         bet_id = int(row["id"])

@@ -474,7 +474,7 @@ def _settle_one_pool_slip(conn: sqlite3.Connection, slip: sqlite3.Row) -> str:
     slip_id = int(slip["id"])
     period_id = int(slip["pool_period_id"])
     prior_gross = bt_store.settled_pool_gross_by_period_game(
-        conn, period_id, market_code, exclude_slip_id=slip_id
+        conn, period_id, market_code, before_slip_id=slip_id
     )
     stake_per_comb = float(slip["stake_per_combination"] or 2.0)
     outcome = settle_pool_slip(

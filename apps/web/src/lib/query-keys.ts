@@ -18,6 +18,7 @@ import type { QueryClient } from "@tanstack/react-query";
  * 失效按前缀匹配，既有 invalidation(betsKey) 已覆盖 open/summary 两面。
  */
 export const betsKey = ["bets"] as const;
+export const betsListKey = (mode?: "paper" | "live") => (mode ? (["bets", "list", mode] as const) : betsKey);
 export const openBetsKey = ["bets", "open"] as const;
 export const betsSummaryKey = ["bets", "summary"] as const;
 export const betsSummaryFilteredKey = (filters?: Record<string, unknown>) =>

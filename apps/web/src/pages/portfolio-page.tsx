@@ -101,7 +101,7 @@ export function PortfolioPage() {
 						<Link
 							key={item.tab}
 							to="/portfolio"
-							search={search.mode ? { tab: item.tab, mode: search.mode } : { tab: item.tab }}
+							search={item.tab === "history" && search.mode ? { tab: item.tab, mode: search.mode } : { tab: item.tab }}
 							aria-current={active ? "page" : undefined}
 							className={
 								active

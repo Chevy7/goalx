@@ -114,11 +114,15 @@ export function ShopExecutionSheet({
 
 	const cliffLegOdds = useMemo(() => {
 		if (!bet) return [];
-		if (bet.legs.length > 1 && legOddsTouched && allLegOddsValid) {
-			return parsedLegOddsList;
+		if (bet.legs.length > 1) {
+			return legOddsTouched && allLegOddsValid ? parsedLegOddsList : lockedLegOdds;
+		}
+		const singleOdds = Number(terminalOdds);
+		if (Number.isFinite(singleOdds) && singleOdds > 1) {
+			return [singleOdds];
 		}
 		return lockedLegOdds;
-	}, [bet, legOddsTouched, allLegOddsValid, parsedLegOddsList, lockedLegOdds]);
+	}, [bet, legOddsTouched, allLegOddsValid, parsedLegOddsList, lockedLegOdds, terminalOdds]);
 
 	const parsedStakeNum = Number(printedStake);
 	const validEvenStake =

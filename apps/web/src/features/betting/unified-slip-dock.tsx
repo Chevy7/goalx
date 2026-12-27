@@ -380,6 +380,17 @@ export function UnifiedSlipDock() {
 		staleTime: 10_000,
 	});
 
+	function resolveEffectiveUnitStake(unit: UnifiedLeg[]): number {
+		if (!effectiveParlay) {
+			const key = requestIdForLegs(unit) ?? "";
+			const override = unitStakeOverrides[key] ?? unit[0]?.stake_override;
+			if (override !== undefined && override >= 2 && override % 2 === 0) {
+				return override;
+			}
+		}
+		return stakeNum;
+	}
+
 	const submitMutation = useMutation({
 		mutationFn: async (overrideUnits?: UnifiedLeg[][]) => {
 			const targetUnits = overrideUnits ?? units;
@@ -396,9 +407,7 @@ export function UnifiedSlipDock() {
 					priceMismatchPolicy: "retain",
 					intentConflictPolicy: "hold",
 					post: (unit, idx) => {
-						const key = requestIdForLegs(unit) ?? "";
-						const unitStake =
-							!effectiveParlay && unitStakeOverrides[key] !== undefined ? unitStakeOverrides[key]! : stakeNum;
+						const unitStake = resolveEffectiveUnitStake(unit);
 						return createBet({
 							mode: basket.mode,
 							stake: unitStake,
@@ -488,8 +497,7 @@ export function UnifiedSlipDock() {
 		// Re-check simple dead-zone safety before immediate retry; if in dead zone, let TaxCliffMeter block
 		const entersDeadZone = nextUnits.some((unit, idx) => {
 			const joint = unit.reduce((acc, l) => acc * l.odds, 1);
-			const key = requestIdForLegs(unit) ?? "";
-			const st = !effectiveParlay && unitStakeOverrides[key] !== undefined ? unitStakeOverrides[key]! : stakeNum;
+			const st = resolveEffectiveUnitStake(unit);
 			const gross = (Math.round(2 * joint * 100) / 100) * Math.floor(st / 2) + (unitExposures[idx]?.existingPrize ?? 0);
 			return gross > 10_000 && gross <= 12_500;
 		});
@@ -701,7 +709,7 @@ export function UnifiedSlipDock() {
 		Boolean(pendingConflict) ||
 		legs.length === 0 ||
 		!stakeValid ||
-		duplicateFixture ||
+		(duplicateFixture && basket.slipForm === "parlay") ||
 		overStrategyCap ||
 		!exposureReady ||
 		!allEvaluated ||

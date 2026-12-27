@@ -680,6 +680,7 @@ test("WC-05 & WC-10: /portfolio?tab=lifecycle isolates paper/live ledgers, cance
 					pool_period_no: "26180",
 					pool_market_code: "pick9",
 					pool_settlement_status: "settled",
+					pool_tier_hits: { "1": 1 },
 					pool_gross_payout: 12000,
 					pool_tax_withheld: 2400,
 					pool_net_payout: 9600,
@@ -744,7 +745,9 @@ test("WC-05 & WC-10: /portfolio?tab=lifecycle isolates paper/live ledgers, cance
 
 	// 池票状态：待补官方派彩奖金 & 已结算税后净利
 	expect(screen.getByTestId("slip-pool-awaiting-payout")).toHaveTextContent("待补官方派彩奖金");
-	expect(screen.getByTestId("slip-pool-settled")).toHaveTextContent("+9596.00（已扣税 ¥2400.00）");
+	expect(screen.getByTestId("slip-pool-settled")).toHaveTextContent(
+		"+9596.00（命中 1注一等奖 · 毛奖 ¥12000.00 · 已扣税 ¥2400.00）",
+	);
 
 	// 勾选两笔纸面草稿批量锁定为同一张票据
 	await user.click(screen.getByTestId("select-bet-1"));

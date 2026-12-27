@@ -570,7 +570,7 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 							</h2>
 							<p className="mb-3 text-xs text-muted-foreground" data-testid="pool4-tier-mapping">
 								联合口径：每场配对 EV = 联合概率 × 配对估计赔率 − 1（配对份额 = 主档 × 客档，独立近似；份额无源时不出
-								EV）；票级 EV = ∏联合概率 × 返奖率/∏配对份额 − 1（整票只扣一次返奖率，票 08；跨场独立假设）。EV≤0 时建议
+								EV）；票级 EV = ∏联合概率 × 返奖率/∏配对份额 − 1（整票只扣一次返奖率；跨场独立假设）。EV≤0 时建议
 								¥0。复式（一场多配对）时不出单一票级建议，按组合数 × ¥{STAKE_PER_COMBINATION} 计金额。
 							</p>
 							{pickedMatches.length === 0 ? (

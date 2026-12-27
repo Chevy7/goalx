@@ -817,7 +817,10 @@ def list_strategy_lifecycles(
                     END
                 ) AS mean_clv
             FROM bets
-            WHERE strategy_version IS NOT NULL AND cancelled_at IS NULL
+            WHERE strategy_version IS NOT NULL
+              AND cancelled_at IS NULL
+              AND mode = 'paper'
+              AND (purchased = 1 OR decision_stage = 'locked_paper')
             GROUP BY strategy_version
         ) b ON b.strategy_version = v.label
         ORDER BY v.id ASC
@@ -847,6 +850,28 @@ def list_strategy_lifecycles(
         )
         for row in rows
     ]
+
+
+def count_independent_paper_exposures(
+    conn: sqlite3.Connection,
+    strategy_label: str | None = None,
+) -> int:
+    """已结算(won/lost)、非 void、已锁纸面注按场去重独立暴露数(CONTEXT.md)。"""
+    sql = """
+        SELECT COUNT(DISTINCT l.fixture_id) AS n
+        FROM bets b
+        JOIN bet_legs l ON l.bet_id = b.id
+        WHERE b.mode = 'paper'
+          AND b.cancelled_at IS NULL
+          AND b.status IN ('won', 'lost')
+          AND (b.purchased = 1 OR b.decision_stage = 'locked_paper')
+    """
+    params: list[object] = []
+    if strategy_label is not None:
+        sql += " AND b.strategy_version = ?"
+        params.append(strategy_label)
+    row = conn.execute(sql, params).fetchone()
+    return int(row["n"] or 0) if row is not None else 0
 
 
 BreakerStatus = Literal["ok", "tripped", "monitoring"]

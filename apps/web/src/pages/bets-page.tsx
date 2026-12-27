@@ -23,7 +23,7 @@ import { Badge } from "../components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { ShopExecutionSheet } from "../features/betting";
 import {
-	betsKey,
+	betsListKey,
 	drawResultsKey,
 	drawSyncKey,
 	invalidateSettlementViews,
@@ -238,7 +238,10 @@ export function BetsPage({
 	const [drawForm, setDrawForm] = useState<DrawForm>(EMPTY_DRAW_FORM);
 	const [preview, setPreview] = useState<Awaited<ReturnType<typeof previewDrawResults>> | null>(null);
 
-	const bets = useQuery({ queryKey: betsKey, queryFn: () => fetchBets() });
+	const bets = useQuery({
+		queryKey: betsListKey(isolatedMode),
+		queryFn: () => fetchBets(isolatedMode ? { mode: isolatedMode } : undefined),
+	});
 	// 票 10：列表面有界最新 100——未锁定建议/已锁定两段（待办集合，天然小）
 	// 改走 only_open 面（服务端不有界），已结算段留有界列表（渲染事实）
 	const openBets = useQuery({ queryKey: openBetsKey, queryFn: () => fetchBets({ only_open: true }) });
@@ -833,9 +836,29 @@ export function BetsPage({
 																	<span data-testid="slip-pool-settled">
 																		{poolNet >= 0 ? "+" : ""}
 																		{poolNet.toFixed(2)}
-																		{slip.pool_tax_withheld && slip.pool_tax_withheld > 0
-																			? `（已扣税 ¥${slip.pool_tax_withheld.toFixed(2)}）`
-																			: ""}
+																		{(() => {
+																			const tierEntries = Object.entries(slip.pool_tier_hits ?? {}).filter(
+																				([, count]) => count > 0,
+																			);
+																			const details: string[] = [];
+																			if (tierEntries.length > 0) {
+																				details.push(
+																					`命中 ${tierEntries
+																						.map(
+																							([lvl, count]) =>
+																								`${count}注${lvl === "1" ? "一等奖" : lvl === "2" ? "二等奖" : lvl}`,
+																						)
+																						.join("、")}`,
+																				);
+																			}
+																			if (typeof slip.pool_gross_payout === "number" && slip.pool_gross_payout > 0) {
+																				details.push(`毛奖 ¥${slip.pool_gross_payout.toFixed(2)}`);
+																			}
+																			if (slip.pool_tax_withheld && slip.pool_tax_withheld > 0) {
+																				details.push(`已扣税 ¥${slip.pool_tax_withheld.toFixed(2)}`);
+																			}
+																			return details.length > 0 ? `（${details.join(" · ")}）` : "";
+																		})()}
 																	</span>
 																) : slip.pool_settlement_status === "awaiting_payout_tier" ? (
 																	<span

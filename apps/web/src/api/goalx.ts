@@ -204,6 +204,19 @@ export interface BetsHistoryParams extends BetsSummaryFilters {
 	offset?: number | undefined;
 }
 
+function buildBetsFilterQuery(filters?: BetsSummaryFilters) {
+	return {
+		...(filters?.mode ? { mode: filters.mode } : {}),
+		...(filters?.start_date ? { start_date: filters.start_date } : {}),
+		...(filters?.end_date ? { end_date: filters.end_date } : {}),
+		...(filters?.competition ? { competition: filters.competition } : {}),
+		...(filters?.market_code ? { market_code: filters.market_code } : {}),
+		...(filters?.strategy_version ? { strategy_version: filters.strategy_version } : {}),
+		...(filters?.slip_form ? { slip_form: filters.slip_form } : {}),
+		...(filters?.status ? { status: filters.status } : {}),
+	};
+}
+
 /**
  * 注级全量/多维切片聚合（iterate 票 10 + WC-06 / Ex-A6）：服务端单源计算
  * 总盈亏、注金加权 ROI、最大回撤、命中率与 DecisionKey 去重 CLV。
@@ -212,16 +225,7 @@ export function fetchBetsSummary(filters?: BetsSummaryFilters): Promise<BetsSumm
 	return unwrap(
 		client.GET("/api/v1/bets/summary", {
 			params: {
-				query: {
-					...(filters?.mode ? { mode: filters.mode } : {}),
-					...(filters?.start_date ? { start_date: filters.start_date } : {}),
-					...(filters?.end_date ? { end_date: filters.end_date } : {}),
-					...(filters?.competition ? { competition: filters.competition } : {}),
-					...(filters?.market_code ? { market_code: filters.market_code } : {}),
-					...(filters?.strategy_version ? { strategy_version: filters.strategy_version } : {}),
-					...(filters?.slip_form ? { slip_form: filters.slip_form } : {}),
-					...(filters?.status ? { status: filters.status } : {}),
-				},
+				query: buildBetsFilterQuery(filters),
 			},
 		}),
 	);
@@ -233,14 +237,7 @@ export function fetchBetsHistory(params?: BetsHistoryParams): Promise<BetsHistor
 		client.GET("/api/v1/bets/history", {
 			params: {
 				query: {
-					...(params?.mode ? { mode: params.mode } : {}),
-					...(params?.start_date ? { start_date: params.start_date } : {}),
-					...(params?.end_date ? { end_date: params.end_date } : {}),
-					...(params?.competition ? { competition: params.competition } : {}),
-					...(params?.market_code ? { market_code: params.market_code } : {}),
-					...(params?.strategy_version ? { strategy_version: params.strategy_version } : {}),
-					...(params?.slip_form ? { slip_form: params.slip_form } : {}),
-					...(params?.status ? { status: params.status } : {}),
+					...buildBetsFilterQuery(params),
 					limit: params?.limit ?? 50,
 					offset: params?.offset ?? 0,
 				},

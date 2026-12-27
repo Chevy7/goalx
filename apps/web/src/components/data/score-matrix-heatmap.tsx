@@ -210,7 +210,10 @@ export function ScoreMatrixHeatmap({
 																hasOdds && quote?.odds ? ` 竞彩 @${quote.odds.toFixed(2)}` : ""
 															}`}
 														>
-															<div>{(prob * 100).toFixed(1)}</div>
+															<div>
+																{(prob * 100).toFixed(1)}
+																{positiveEdge ? "+" : ""}
+															</div>
 															{hasOdds && quote?.odds ? (
 																<div className="font-mono text-[9px] leading-tight opacity-85">
 																	@{quote.odds.toFixed(1)}

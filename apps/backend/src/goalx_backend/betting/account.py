@@ -34,6 +34,7 @@ EV retention 仪表（D-2 账面 EV÷实现 CLV，逐月+时距分层）、CLV �
 
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
 from collections.abc import Callable, Sequence
@@ -150,6 +151,7 @@ class LiveTradingSummaryFace:
     trading_current_drawdown: float
     trading_curve: list[tuple[str, float]]
     attribution: LiveAttributionFace
+    trading_after_tax_curve: list[tuple[str, float]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -288,6 +290,59 @@ def strategy_face(conn: sqlite3.Connection, strategy: str) -> StrategyFace:
     )
 
 
+def _settled_paper_pool_slips(
+    conn: sqlite3.Connection,
+) -> list[tuple[int, str, float, float, float, str | None, str, str | None]]:
+    """读取已结算纸面池票 (slip_id, status, stake, gross, profit, at, game, pno)。"""
+    rows = conn.execute(
+        """
+        SELECT s.id AS slip_id, s.pool_period_id, s.pool_market_code,
+               st.status, st.stake, st.payout, st.detail, st.computed_at AS settled_at
+        FROM bet_slips s
+        JOIN settlements st ON st.slip_id = s.id
+        WHERE st.bet_id IS NULL AND s.mode = 'paper'
+        ORDER BY st.computed_at, s.id
+        """
+    ).fetchall()
+    if not rows:
+        return []
+    pids = sorted(
+        {int(r["pool_period_id"]) for r in rows if r["pool_period_id"] is not None}
+    )
+    pmeta = pool_period_meta(conn, pids) if pids else {}
+    out: list[tuple[int, str, float, float, float, str | None, str, str | None]] = []
+    for row in rows:
+        slip_id = int(row["slip_id"])
+        status = str(row["status"])
+        stake = float(row["stake"] or 0.0)
+        detail: dict[str, object] = {}
+        if row["detail"]:
+            try:
+                parsed = json.loads(str(row["detail"]))
+                if isinstance(parsed, dict):
+                    detail = parsed
+            except json.JSONDecodeError:
+                detail = {}
+        gross_raw = detail.get("gross_payout", row["payout"])
+        gross = float(gross_raw) if isinstance(gross_raw, int | float) else 0.0
+        pre_tax_profit = 0.0 if status == "void" else round(gross - stake, 2)
+        pid = row["pool_period_id"]
+        meta = pmeta.get(int(pid)) if pid is not None else None
+        mkt = str(
+            detail.get("market_code")
+            or row["pool_market_code"]
+            or (meta[0] if meta else "")
+        ).strip()
+        pno_raw = detail.get("period_no") or (meta[1] if meta else None)
+        pno = str(pno_raw) if pno_raw else None
+        game = f"pool:{mkt}" if mkt else f"pool-slip:{slip_id}"
+        settled_at = str(row["settled_at"]) if row["settled_at"] is not None else None
+        out.append(
+            (slip_id, status, stake, gross, pre_tax_profit, settled_at, game, pno)
+        )
+    return out
+
+
 def _per_market(conn: sqlite3.Connection) -> list[dict[str, float | int | str]]:
     """分玩法盈亏：单腿注=其玩法；多腿=parlay；彩池票=pool（组合面）。"""
     rows = conn.execute(
@@ -319,6 +374,12 @@ def _per_market(conn: sqlite3.Connection) -> list[dict[str, float | int | str]]:
         bucket["profit"] = round(
             float(bucket["profit"]) + float(row["profit"] or 0.0), 2
         )
+    for _sid, _st, _sk, _gr, pre_profit, _at, _gm, _pno in _settled_paper_pool_slips(
+        conn
+    ):
+        bucket = agg.setdefault("pool", {"market": "pool", "bets_n": 0, "profit": 0.0})
+        bucket["bets_n"] = int(bucket["bets_n"]) + 1
+        bucket["profit"] = round(float(bucket["profit"]) + pre_profit, 2)
     pool_open_stake = float(pool_rows["stake"] or 0.0)
     if pool_open_stake > 0:
         agg.setdefault("pool", {"market": "pool", "bets_n": 0, "profit": 0.0})
@@ -397,7 +458,8 @@ def _settled_bet_context(conn: sqlite3.Connection) -> dict[int, _SettledBetCtx]:
         ORDER BY b.settled_at, b.id
         """
     ).fetchall()
-    if not bets:
+    pool_slips = _settled_paper_pool_slips(conn)
+    if not bets and not pool_slips:
         return {}
     legs: dict[int, set[int]] = {}
     for leg in conn.execute(
@@ -456,6 +518,26 @@ def _settled_bet_context(conn: sqlite3.Connection) -> dict[int, _SettledBetCtx]:
             game=game,
             period=period,
             fixtures=fixtures,
+        )
+    for (
+        slip_id,
+        p_status,
+        p_stake,
+        p_gross,
+        p_profit,
+        p_settled_at,
+        p_game,
+        p_period,
+    ) in pool_slips:
+        context[-slip_id] = _SettledBetCtx(
+            status=p_status,
+            stake=p_stake,
+            payout=p_gross,
+            profit=p_profit,
+            settled_at=p_settled_at,
+            game=p_game,
+            period=p_period,
+            fixtures=frozenset(),
         )
     return context
 
@@ -653,8 +735,9 @@ def live_trading_and_attribution_face(
     bet_ids = [int(r["id"]) for r in rows]
     legs_by_bet, joint_by_bet, jc_dates = _load_live_bet_legs_meta(conn, bet_ids)
 
-    daily_entries: list[tuple[str, float]] = []
+    pre_tax_entries: list[tuple[str, float]] = []
     prizes_by_group: dict[tuple[str, str], float] = {}
+    group_day: dict[tuple[str, str], str] = {}
     theoretical_ev = 0.0
     clv_total = 0.0
     clv_bets_n = 0
@@ -666,15 +749,18 @@ def live_trading_and_attribution_face(
             row["actual_stake"] if row["actual_stake"] is not None else row["stake"]
         )
         profit = float(row["profit"] or 0.0)
-        s_day = beijing_business_date(datetime.fromisoformat(str(row["settled_at"])))
-        daily_entries.append((s_day, profit))
+        fids = legs_by_bet.get(bid, set())
+        period = max((jc_dates[fid] for fid in fids if fid in jc_dates), default=None)
+        s_day = period or beijing_business_date(
+            datetime.fromisoformat(str(row["settled_at"]))
+        )
+        pre_tax_entries.append((s_day, profit))
+        gkey = ("jc", period or f"bet:{bid}")
+        prev_gday = group_day.get(gkey)
+        if prev_gday is None or s_day > prev_gday:
+            group_day[gkey] = s_day
 
         if status == "won":
-            fids = legs_by_bet.get(bid, set())
-            period = max(
-                (jc_dates[fid] for fid in fids if fid in jc_dates), default=None
-            )
-            gkey = ("jc", period or f"bet:{bid}")
             prizes_by_group[gkey] = prizes_by_group.get(gkey, 0.0) + float(
                 row["payout"] or 0.0
             )
@@ -686,8 +772,22 @@ def live_trading_and_attribution_face(
             clv_total += clv_d_row
             clv_bets_n += clv_inc
 
+    tax_by_day: dict[str, float] = {}
+    for gkey, prize in prizes_by_group.items():
+        tax_val = tax_on_prize(prize)[0]
+        if tax_val > 0 and gkey in group_day:
+            gday = group_day[gkey]
+            tax_by_day[gday] = tax_by_day.get(gday, 0.0) + tax_val
+
+    after_tax_entries: list[tuple[str, float]] = list(pre_tax_entries)
+    for gday, tax_ded in tax_by_day.items():
+        after_tax_entries.append((gday, -tax_ded))
+
     slippage_total, receipts_n = _live_slippage_summary(conn, bet_ids)
-    curve, pre_tax_net, max_dd, cur_dd = compute_trading_pnl_curve(daily_entries)
+    curve, pre_tax_net, _, _ = compute_trading_pnl_curve(pre_tax_entries)
+    after_curve, after_tax_net, max_dd, cur_dd = compute_trading_pnl_curve(
+        after_tax_entries
+    )
     tax_total = round(
         sum(tax_on_prize(prize)[0] for prize in prizes_by_group.values()), 2
     )
@@ -698,10 +798,11 @@ def live_trading_and_attribution_face(
     residual = round(realized_net_pnl - (t_ev + slip_d + clv_d - tax_total), 2) + 0.0
 
     return LiveTradingSummaryFace(
-        trading_net_pnl=pre_tax_net,
+        trading_net_pnl=after_tax_net,
         trading_max_drawdown=max_dd,
         trading_current_drawdown=cur_dd,
         trading_curve=curve,
+        trading_after_tax_curve=after_curve,
         attribution=LiveAttributionFace(
             theoretical_ev=t_ev,
             slippage_delta=slip_d,
@@ -801,7 +902,10 @@ def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
     }
     faces.extend(strategy_face(conn, name) for name in sorted(named - {AUTO_V1}))
     total_bets = sum(f.bets_n for f in faces)
-    total_profit = round(sum(f.profit_settled for f in faces), 2)
+    pool_pre_tax_profit = sum(
+        p_profit for _, _, _, _, p_profit, _, _, _ in _settled_paper_pool_slips(conn)
+    )
+    total_profit = round(sum(f.profit_settled for f in faces) + pool_pre_tax_profit, 2)
     floating_fixed, floating_pool = _floating(conn)
     settled_ctx = _settled_bet_context(conn)
     tax_total, after_tax = _after_tax(settled_ctx)

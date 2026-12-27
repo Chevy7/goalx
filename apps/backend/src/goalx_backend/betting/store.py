@@ -1624,8 +1624,9 @@ def settled_pool_gross_by_period_game(
     market_code: str,
     *,
     exclude_slip_id: int | None = None,
+    before_slip_id: int | None = None,
 ) -> float:
-    """同 (pool_game, period) 计税组已结算池票的毛奖金合计（归集计税）。"""
+    """同 (pool_game, period) 计税组已结算池票的毛奖金合计（按票序幂等归集计税）。"""
     rows = conn.execute(
         """
         SELECT s.id, st.payout, st.detail
@@ -1638,7 +1639,10 @@ def settled_pool_gross_by_period_game(
     ).fetchall()
     total = 0.0
     for row in rows:
-        if exclude_slip_id is not None and int(row["id"]) == exclude_slip_id:
+        row_id = int(row["id"])
+        if exclude_slip_id is not None and row_id == exclude_slip_id:
+            continue
+        if before_slip_id is not None and row_id >= before_slip_id:
             continue
         try:
             detail = json.loads(str(row["detail"]))

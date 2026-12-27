@@ -38,6 +38,8 @@ describe("book-devig (WC-02 / Ex-A2)", () => {
 
 	it("sorts sharp anchors first, mainstream second, soft/other third, and computes movement arrows honestly", () => {
 		expect(classifyBookGroup("srct:1x2:177", "Pinnacle")).toBe("sharp");
+		expect(classifyBookGroup("cid47", null)).toBe("sharp");
+		expect(classifyBookGroup("cid147", null)).toBe("other");
 		expect(classifyBookGroup("odds_api:bet365", "Bet365")).toBe("mainstream");
 		expect(classifyBookGroup("odds_api:softbook", null)).toBe("other");
 

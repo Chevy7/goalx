@@ -44,20 +44,17 @@ export function OpsSentinelSync() {
 
 	useEffect(() => {
 		if (poolQuery.isPending) return;
-		const first = poolQuery.data?.[0];
-		if (!first) {
+		const active = poolQuery.data?.find((p) => p.status === "on_sale");
+		if (!active) {
 			workstationActions.setActivePoolSummary(null, true);
 			return;
 		}
-		const rollover =
-			typeof (first as Record<string, unknown>)["rollover"] === "number"
-				? ((first as Record<string, unknown>)["rollover"] as number)
-				: null;
+		const rollover = active.state?.rollover_in ?? active.bonus_yuan ?? null;
 		workstationActions.setActivePoolSummary(
 			{
-				periodNo: first.period_no,
+				periodNo: active.period_no,
 				gameLabel: "14场/任9",
-				rolloverCny: rollover,
+				rolloverCny: typeof rollover === "number" && rollover > 0 ? rollover : null,
 			},
 			true,
 		);

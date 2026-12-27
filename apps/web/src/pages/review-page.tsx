@@ -205,7 +205,16 @@ function BlindReviewPanel({ initialFixtureId }: { initialFixtureId: number | nul
 		enabled: activeId !== null,
 	});
 	const queryClient = useQueryClient();
-	const [order] = useState<["ml", "llm"] | ["llm", "ml"]>(() => (Math.random() < 0.5 ? ["ml", "llm"] : ["llm", "ml"]));
+	const [sessionSalt] = useState(() => Math.floor(Math.random() * 1_000_003));
+	const order = useMemo<["ml", "llm"] | ["llm", "ml"]>(() => {
+		const key = `${cycle}:${activeId ?? 0}:${sessionSalt}`;
+		let hash = 2166136261;
+		for (let i = 0; i < key.length; i += 1) {
+			hash ^= key.charCodeAt(i);
+			hash = Math.imul(hash, 16777619);
+		}
+		return (hash >>> 0) % 2 === 0 ? ["ml", "llm"] : ["llm", "ml"];
+	}, [activeId, cycle, sessionSalt]);
 	const [result, setResult] = useState<string | null>(null);
 	const [revealed, setRevealed] = useState(false);
 	const blind = useMutation({
@@ -224,7 +233,7 @@ function BlindReviewPanel({ initialFixtureId }: { initialFixtureId: number | nul
 
 	const evidence = evidenceQuery.data;
 	const mlTrack = evidence ? (evidence.tracks["ml"] ?? null) : null;
-	const llmTrack = evidence ? (evidence.tracks["fused"] ?? evidence.tracks["llm"] ?? null) : null;
+	const llmTrack = evidence ? (evidence.tracks["llm"] ?? null) : null;
 	const pairComplete = mlTrack !== null && llmTrack !== null;
 	const intelText =
 		evidence && evidence.intels.length > 0 ? evidence.intels.map((i) => i.text).join("；") : "本场无已存证情报条目";

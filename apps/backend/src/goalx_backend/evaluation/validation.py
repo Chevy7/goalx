@@ -396,6 +396,7 @@ def validation_progress(  # noqa: PLR0913
         sentinel_detail=sentinel_detail,
     )
     paper_counts = _mode_counts(paper_rows, paper_dups)
+    independent_exposures = versioning.count_independent_paper_exposures(conn)
     return ValidationProgressView(
         conditions=conditions,
         paper=paper_counts,
@@ -406,7 +407,7 @@ def validation_progress(  # noqa: PLR0913
         clv=clv_stats,
         forward=forward,
         latest_run=latest_view,
-        independent_exposures_n=paper_counts.unique_bets,
+        independent_exposures_n=independent_exposures,
         active_stage=_resolve_active_stage(lifecycles),
         breakers=[
             CircuitBreakerView(

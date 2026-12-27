@@ -5629,13 +5629,15 @@ export interface components {
         };
         /**
          * TradingCurvePointView
-         * @description 纯交易累计盈亏曲线节点（剔除出入金与期间成本，WC-07）。
+         * @description 纯交易累计盈亏曲线节点（剔除出入金与期间成本，按计税组业务日扣税，WC-07）。
          */
         TradingCurvePointView: {
             /** Date */
             date: string;
             /** Value */
             value: number;
+            /** After Tax Value */
+            after_tax_value?: number | null;
         };
         /**
          * TrajectoryPointView

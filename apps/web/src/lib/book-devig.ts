@@ -25,7 +25,6 @@ const SHARP_PATTERNS = [
 	"104",
 	"545",
 	":3",
-	"47",
 	"pinnacle",
 	"crown",
 	"sbobet",
@@ -133,6 +132,7 @@ export function classifyBookGroup(
 		tail === "545" ||
 		tail === "3" ||
 		tail === "47" ||
+		/(?:^|[:_-]|cid)47(?:$|[^0-9])/.test(raw) ||
 		SHARP_PATTERNS.some((pat) => raw.includes(pat))
 	) {
 		return "sharp";

@@ -628,6 +628,18 @@ def cost_summary(
     return conn.execute(sql, params).fetchall()
 
 
+def get_cost_entry(conn: sqlite3.Connection, entry_id: int) -> sqlite3.Row | None:
+    """按主键读取单条 CostLedger 记录（支持补录历史日期而不受最近条数截断影响）。"""
+    return conn.execute(
+        """
+        SELECT id, occurred_at, category, units, amount_cny, note
+        FROM cost_ledger
+        WHERE id = ?
+        """,
+        (entry_id,),
+    ).fetchone()
+
+
 def list_cost_entries(
     conn: sqlite3.Connection,
     *,

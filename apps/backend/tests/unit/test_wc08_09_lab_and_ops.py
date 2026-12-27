@@ -299,6 +299,143 @@ def test_ex_a7_circuit_breaker_blocks_promotion_409_then_promotes(  # noqa: PLR0
     assert len(first_item["intels"]) >= 1
     assert first_item["final_score"] in ("2:0", "0:2")
 
+    # 5. 回归验证: 同场多注与 void 不虚增独立暴露；0暴露晋升 409；live/草稿隔离
+    conn3 = connect(db_path)
+    challenger_vid = versioning.register_version(
+        conn3,
+        estimator_version="dc-v2",
+        calibration_version="isotonic-v2",
+        params_version="kelly-v2",
+        label="auto-v3",
+        initial_state=versioning.StrategyState.CANDIDATE,
+    )
+    # 同一场 fids[0] 灌多玩法已结注 + void + live + 未锁定草稿
+    for mkt, sel in (("had", "d"), ("ttg", "2"), ("crs", "1:0")):
+        b_dup = create_bet_with_legs(
+            conn3,
+            BetDraft(
+                mode=BetMode.PAPER,
+                stake=10.0,
+                legs=[
+                    LegInput(
+                        fixture_id=fids[0],
+                        market_code=mkt,
+                        selection_code=sel,
+                        locked_odds=3.2,
+                    )
+                ],
+                strategy_version="auto-v3",
+            ),
+            price_source="system_paper",
+        )
+        s_dup = bt_store.create_slip(
+            conn3, BetMode.PAPER, placed_at="2026-10-01T12:00:00+00:00"
+        )
+        bt_store.attach_bets_to_slip(conn3, s_dup, [b_dup], "2026-10-01T12:00:00+00:00")
+        bt_store.save_settlement(
+            conn3,
+            SettlementInput(
+                bet_id=b_dup,
+                status=BetStatus.LOST,
+                stake=10.0,
+                payout=0.0,
+                profit=-10.0,
+                detail={"status": "lost"},
+            ),
+        )
+    b_void = create_bet_with_legs(
+        conn3,
+        BetDraft(
+            mode=BetMode.PAPER,
+            stake=10.0,
+            legs=[
+                LegInput(
+                    fixture_id=fids[1],
+                    market_code="had",
+                    selection_code="h",
+                    locked_odds=2.0,
+                )
+            ],
+            strategy_version="auto-v3",
+        ),
+        price_source="system_paper",
+    )
+    s_void = bt_store.create_slip(
+        conn3, BetMode.PAPER, placed_at="2026-10-01T12:00:00+00:00"
+    )
+    bt_store.attach_bets_to_slip(conn3, s_void, [b_void], "2026-10-01T12:00:00+00:00")
+    bt_store.save_settlement(
+        conn3,
+        SettlementInput(
+            bet_id=b_void,
+            status=BetStatus.VOID,
+            stake=10.0,
+            payout=10.0,
+            profit=0.0,
+            detail={"status": "void"},
+        ),
+    )
+    # live 注与未锁草稿不应进入 auto-v3 纸面统计
+    create_bet_with_legs(
+        conn3,
+        BetDraft(
+            mode=BetMode.PAPER,
+            stake=10.0,
+            legs=[
+                LegInput(
+                    fixture_id=fids[2],
+                    market_code="had",
+                    selection_code="h",
+                    locked_odds=2.0,
+                )
+            ],
+            strategy_version="auto-v3",
+        ),
+        price_source="system_paper",
+    )
+    b_live = create_bet_with_legs(
+        conn3,
+        BetDraft(
+            mode=BetMode.LIVE,
+            stake=10.0,
+            legs=[
+                LegInput(
+                    fixture_id=fids[3],
+                    market_code="had",
+                    selection_code="h",
+                    locked_odds=2.0,
+                )
+            ],
+            strategy_version="auto-v3",
+        ),
+        price_source="live_backfill",
+    )
+    bt_store.record_deposit(conn3, 100.0, note="seed")
+    s_live = bt_store.create_slip(
+        conn3, BetMode.LIVE, placed_at="2026-10-01T12:00:00+00:00"
+    )
+    bt_store.attach_bets_to_slip(conn3, s_live, [b_live], "2026-10-01T12:00:00+00:00")
+    conn3.commit()
+    conn3.close()
+
+    prog_after = client.get("/api/v1/validation/progress").json()
+    # 全站独立暴露仍为 205 场（fids[0] 复用、fids[1] void 不计入）
+    assert prog_after["independent_exposures_n"] == 205
+    v3_row = next(s for s in prog_after["strategies"] if s["label"] == "auto-v3")
+    # 仅统计已锁定的 4 笔纸面注（3 lost + 1 void），live 与未锁定草稿均被隔离
+    assert v3_row["bets_n"] == 4
+    challenger_blocked = client.post(
+        "/api/v1/validation/promote",
+        json={
+            "version_id": challenger_vid,
+            "to_state": "live-paper",
+            "reason": "尝试蹭全站205场暴露直接晋升",
+            "actor_name": "chevy",
+        },
+    )
+    assert challenger_blocked.status_code == 409
+    assert "insufficient_exposures:1/200" in challenger_blocked.json()["detail"]
+
 
 def test_ex_a8_ops_bookmaker_names_and_coalesced_manual_recovery(
     tmp_path: Path,

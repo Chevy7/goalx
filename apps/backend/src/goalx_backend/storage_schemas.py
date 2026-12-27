@@ -1010,10 +1010,29 @@ def record_domain_version(conn: sqlite3.Connection, domain: StorageDomain) -> in
     return target
 
 
+def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently add WC additive columns on pre-existing v1 workstation.sqlite DBs."""
+    specs = (
+        ("bet_slips", "pool_market_code", "TEXT"),
+        ("pool_picks", "is_banker", "INTEGER NOT NULL DEFAULT 0"),
+        ("bets", "cancelled_at", "TEXT"),
+        ("bets", "cancel_reason", "TEXT"),
+    )
+    for table, col, ddl in specs:
+        cols = {
+            str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+
 def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:
     target = DOMAIN_SCHEMA_VERSIONS[domain]
     current = read_user_version(conn)
     if current == target:
+        if domain == "workstation":
+            with conn:
+                _ensure_workstation_v1_additive_columns(conn)
         return target
     if current != 0:
         raise UnsupportedHistoricalSchemaVersionError(

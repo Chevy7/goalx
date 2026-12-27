@@ -242,28 +242,31 @@ def promote_strategy_version(
             detail=f"breaker_tripped:{first.key}: {first.detail}",
         )
 
-    if prog.independent_exposures_n < CLV_MIN_BETS:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"insufficient_exposures:{prog.independent_exposures_n}/{CLV_MIN_BETS}"
-            ),
-        )
+    if target_state in (
+        versioning.StrategyState.LIVE_PAPER,
+        versioning.StrategyState.LIVE_REAL,
+    ):
+        version_exposures = versioning.count_independent_paper_exposures(db, label)
+        if version_exposures < CLV_MIN_BETS:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(f"insufficient_exposures:{version_exposures}/{CLV_MIN_BETS}"),
+            )
 
-    required_keys = set(CORE_PROMOTION_KEYS)
-    if target_state is versioning.StrategyState.LIVE_REAL:
-        required_keys.add("full_season")
-    cond_by_key = {c.key: c for c in prog.conditions}
-    unmet = [
-        key
-        for key in required_keys
-        if not (cond_by_key.get(key) and cond_by_key[key].achieved)
-    ]
-    if unmet:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"conditions_unmet:{','.join(sorted(unmet))}",
-        )
+        required_keys = set(CORE_PROMOTION_KEYS)
+        if target_state is versioning.StrategyState.LIVE_REAL:
+            required_keys.add("full_season")
+        cond_by_key = {c.key: c for c in prog.conditions}
+        unmet = [
+            key
+            for key in required_keys
+            if not (cond_by_key.get(key) and cond_by_key[key].achieved)
+        ]
+        if unmet:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"conditions_unmet:{','.join(sorted(unmet))}",
+            )
 
     clean_actor_suffix = body.actor_name.strip().replace(":", "_")
     actor = f"human:{clean_actor_suffix}"

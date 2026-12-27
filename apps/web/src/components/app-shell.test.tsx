@@ -157,3 +157,69 @@ test("covers status bar heartbeat, urgent auto-poll, active pool pill, shortcuts
 		workstationActions.setActiveAsOf(null);
 	}
 });
+
+test("OpsSentinelSync renders 彩池休市 when only finished periods exist and shows 滚存 badge on active rollover", async () => {
+	const { HttpResponse, http } = await import("msw");
+	const { server } = await import("../mocks/server");
+	const { workstationActions } = await import("../lib/workstation-store");
+
+	server.use(
+		http.get("*/api/v1/pool/periods", () =>
+			HttpResponse.json([
+				{
+					id: 1,
+					market_code: "ttt14",
+					period_no: "26029",
+					status: "finished",
+					match_count: 14,
+					first_kickoff_utc: "2026-12-20T12:00:00Z",
+					last_kickoff_utc: "2026-12-20T20:00:00Z",
+					sales_deadline: "2026-12-20T11:30:00Z",
+					pool_regime: "dormant",
+					bonus_yuan: 0,
+					state: null,
+				},
+			]),
+		),
+	);
+
+	try {
+		const closedView = await renderAt("/desk");
+		expect(await screen.findByTestId("status-bar-pool-closed")).toHaveTextContent("彩池休市");
+		closedView.unmount();
+
+		server.use(
+			http.get("*/api/v1/pool/periods", () =>
+				HttpResponse.json([
+					{
+						id: 2,
+						market_code: "ttt14",
+						period_no: "26030",
+						status: "on_sale",
+						match_count: 14,
+						first_kickoff_utc: "2026-12-28T12:00:00Z",
+						last_kickoff_utc: "2026-12-28T20:00:00Z",
+						sales_deadline: "2026-12-28T11:30:00Z",
+						pool_regime: "active",
+						bonus_yuan: 0,
+						state: {
+							sales_amount: 42000000,
+							rollover_in: 18500000,
+							prize_tiers: null,
+							published_at: null,
+							source: "agent",
+						},
+					},
+				]),
+			),
+		);
+
+		const activeView = await renderAt("/desk");
+		const poolCapsule = await screen.findByTestId("status-bar-pool");
+		expect(poolCapsule).toHaveTextContent("26030");
+		expect(poolCapsule).toHaveTextContent("滚存");
+		activeView.unmount();
+	} finally {
+		workstationActions.setActivePoolSummary(null);
+	}
+});

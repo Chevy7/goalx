@@ -14,7 +14,7 @@ from goalx_backend.data import pool as pool_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import connect, migrate
 from goalx_backend.main import create_app
-from goalx_backend.models import DrawResultInput, MatchCodeInput, Tier
+from goalx_backend.models import DrawResultInput, MatchCodeInput, SnapshotInput, Tier
 
 
 def test_ex_a3_pool_duplex_and_pick9_banker_math() -> None:
@@ -104,6 +104,19 @@ def _seed_pool_period_with_fixtures(
                 source_match_id=src_mid,
             ),
         )
+        for sel, price in (("h", 1.80), ("d", 3.50), ("a", 4.30)):
+            fx_store.insert_odds_snapshot(
+                conn,
+                SnapshotInput(
+                    fixture_id=fid,
+                    market_code="had",
+                    selection_code=sel,
+                    source="sporttery",
+                    odds=price,
+                    captured_at="2026-12-26T10:00:00+00:00",
+                    observed_at="2026-12-26T10:00:00+00:00",
+                ),
+            )
         fids.append(fid)
         matches.append(
             pool_store.PoolMatchInput(
@@ -113,7 +126,7 @@ def _seed_pool_period_with_fixtures(
                 kickoff_utc=kickoff,
                 home_team=f"主队{period_no}_{seq}",
                 away_team=f"客队{period_no}_{seq}",
-                euro_odds=(None, None, None),
+                euro_odds=(1.85, 3.45, 4.20),
             )
         )
     pid = pool_store.upsert_pool_period(
@@ -326,3 +339,105 @@ def test_ex_a3_and_ex_a9_api_bankers_awaiting_payout_and_settlement(  # noqa: PL
     assert settled_31["pool_tax_withheld"] == 0.0
     assert settled_31["pool_net_profit"] == 4998.0
     assert "void_wildcard_slots:1" in (settled_31["pool_settlement_notes"] or [])
+
+    # --- 回归验证 (Correctness F2 & F9 + Spec a.2): 双中奖池票重放幂等与账户守恒 ---
+    pid_26032, fids_26032 = _seed_pool_period_with_fixtures(db_path, "26032")
+    pick9_9legs = [
+        {"match_seq": seq, "selection_code": "3", "fixture_id": fids_26032[seq - 1]}
+        for seq in range(1, 10)
+    ]
+    for _ in range(2):
+        r_slip = client.post(
+            "/api/v1/pool-slips",
+            json={
+                "mode": "paper",
+                "pool_period_id": pid_26032,
+                "market_code": "pick9",
+                "stake_per_combination": 2.0,
+                "picks": pick9_9legs,
+            },
+        )
+        assert r_slip.status_code == 201, r_slip.text
+
+    conn = connect(db_path)
+    for fid in fids_26032:
+        rs_store.upsert_draw_result(
+            conn,
+            DrawResultInput(
+                fixture_id=fid,
+                home_goals=2,
+                away_goals=0,
+                source="sporttery_official",
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+    # 两张票各中 ¥6,000（合计 ¥12,000 > ¥10,000，整组法定税额 ¥2,400）
+    first_post = client.post(
+        "/api/v1/pool-states",
+        json={
+            "period_no": "26032",
+            "market_code": "pick9",
+            "first_prize": 6000.0,
+            "source": "official_bulletin",
+        },
+    )
+    assert first_post.status_code == 201, first_post.text
+    conn = connect(db_path)
+    rev_count_before = int(
+        conn.execute("SELECT COUNT(*) AS n FROM settlement_revisions").fetchone()["n"]
+    )
+    conn.close()
+
+    # 幂等重放同一派彩请求：总扣税必须保持 ¥2,400（绝不翻倍成 ¥4,800），且修订表零新增
+    second_post = client.post(
+        "/api/v1/pool-states",
+        json={
+            "period_no": "26032",
+            "market_code": "pick9",
+            "first_prize": 6000.0,
+            "source": "official_bulletin",
+        },
+    )
+    assert second_post.status_code == 201, second_post.text
+    slips_26032 = [
+        s
+        for s in client.get("/api/v1/bet-slips").json()
+        if s.get("pool_period_no") == "26032"
+    ]
+    assert len(slips_26032) == 2
+    total_tax_26032 = sum(float(s["pool_tax_withheld"] or 0.0) for s in slips_26032)
+    assert total_tax_26032 == 2400.0
+    conn = connect(db_path)
+    rev_count_after = int(
+        conn.execute("SELECT COUNT(*) AS n FROM settlement_revisions").fetchone()["n"]
+    )
+    conn.close()
+    assert rev_count_after == rev_count_before
+
+    # 纸面账户守恒：已结算池票退出浮仓并进盈亏/税额，且不污染独立暴露分母
+    paper_face = client.get("/api/v1/paper-account").json()
+    assert paper_face["floating_stake_pool"] == 0.0
+    assert paper_face["independent_exposures_n"] == 0
+    assert paper_face["tax_total"] == 4800.0  # 26030 期 2400 + 26032 期 2400
+    pool_bucket = next(m for m in paper_face["per_market"] if m["market"] == "pool")
+    assert pool_bucket["bets_n"] == 4
+
+    # pick9 生成器与目标反推共享 ttt14 期次对阵，不报 404
+    cold_p9 = client.post(
+        "/api/v1/pool/cold-variants",
+        json={"period_no": "26030", "market_code": "pick9", "coldness": 2},
+    )
+    assert cold_p9.status_code == 200, cold_p9.text
+    assert len(cold_p9.json()["base"]["picks"]) == 9
+    plan_p9 = client.post(
+        "/api/v1/pool/target-plan",
+        json={
+            "period_no": "26030",
+            "market_code": "pick9",
+            "target_amount": 10000,
+            "risk": "balanced",
+        },
+    )
+    assert plan_p9.status_code == 200, plan_p9.text

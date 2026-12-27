@@ -638,3 +638,88 @@ def test_ex_a6_history_multidim_clv_withdraw_costs_4step_and_daily_tax(  # noqa:
     assert day_10["tax_deducted"] == 3000.0
     assert day_12["tax_deducted"] == 0.0
     assert day_12["after_tax_pnl"] == 300.0
+
+    # --- 4. 回归验证: 历史日期 CostLedger 补录与真金按日扣税零末日断崖 ---
+    for idx in range(12):
+        r_new = client.post(
+            "/api/v1/costs",
+            json={
+                "category": "other",
+                "amount_cny": 10.0 + idx,
+                "units": 1,
+                "note": f"recent-{idx}",
+                "occurred_at": f"2026-12-2{idx % 7}T10:00:00Z",
+            },
+        )
+        assert r_new.status_code == 201, r_new.text
+    backdated_cost = client.post(
+        "/api/v1/costs",
+        json={
+            "category": "data_subscription",
+            "amount_cny": 99.0,
+            "units": 1,
+            "note": "补录十一月账单",
+            "occurred_at": "2026-11-01T08:00:00Z",
+        },
+    )
+    assert backdated_cost.status_code == 201, backdated_cost.text
+    assert backdated_cost.json()["note"] == "补录十一月账单"
+
+    # 2026-12-10 造应税真金中奖（毛奖 ¥15,000），验证税额归属 12-10 而非末日 12-12
+    conn2 = connect(db_path)
+    bt_store.record_deposit(
+        conn2, 5000.0, note="topup", occurred_at="2026-12-09T00:00:00+00:00"
+    )
+    taxable_live = create_bet_with_legs(
+        conn2,
+        BetDraft(
+            mode=BetMode.LIVE,
+            stake=100.0,
+            legs=[
+                LegInput(
+                    fixture_id=f_epl_1,
+                    market_code="had",
+                    selection_code="h",
+                    locked_odds=150.0,
+                )
+            ],
+            strategy_version="auto-v2",
+        ),
+        placed_at="2026-12-10T12:00:00+00:00",
+        price_source="live_backfill",
+    )
+    l_slip = bt_store.create_slip(
+        conn2, BetMode.LIVE, placed_at="2026-12-10T12:01:00+00:00"
+    )
+    bt_store.attach_bets_to_slip(
+        conn2, l_slip, [taxable_live], "2026-12-10T12:01:00+00:00"
+    )
+    bt_store.save_settlement(
+        conn2,
+        SettlementInput(
+            bet_id=taxable_live,
+            status=BetStatus.WON,
+            stake=100.0,
+            payout=15000.0,
+            profit=14900.0,
+            detail={"status": "won"},
+        ),
+    )
+    conn2.execute(
+        "UPDATE bets SET settled_at = '2026-12-10T22:30:00+00:00' WHERE id = ?",
+        (taxable_live,),
+    )
+    conn2.commit()
+    conn2.close()
+
+    taxed_bank = client.get("/api/v1/bankroll").json()
+    t_curve = {pt["date"]: pt for pt in taxed_bank["trading_curve"]}
+    # 12-10 当日即扣税，且 12-12 末日税差与 12-10 恒等（零末日新增断崖）
+    tax_gap_10 = round(
+        t_curve["2026-12-10"]["value"] - t_curve["2026-12-10"]["after_tax_value"], 2
+    )
+    tax_gap_12 = round(
+        t_curve["2026-12-12"]["value"] - t_curve["2026-12-12"]["after_tax_value"], 2
+    )
+    assert tax_gap_10 > 3000.0  # (15000 + 同日既有中奖) × 20%
+    assert tax_gap_12 == tax_gap_10
