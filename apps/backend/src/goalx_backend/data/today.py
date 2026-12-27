@@ -5,14 +5,18 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
 from goalx_backend import odds_math as om
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import mapping, quote_evidence
+from goalx_backend.data import mapping, quote_evidence, sale_clock
+from goalx_backend.data.leagues import (
+    CompetitionLiquidityTier,
+    classify_competition_liquidity_tier,
+)
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
@@ -114,23 +118,66 @@ class EvIntervalView(BaseModel):
     reject_reason: str | None = None
 
 
+class SportteryVenueListing(BaseModel):
+    """竞彩固定赔率挂牌摘要（MD-04 / M-1：无竞彩挂牌时整块为 None，禁伪造哨兵）。"""
+
+    match_code: str
+    business_date: str
+    is_single: bool
+    sale_stop_utc: str
+    had_odds: SelectionTriple
+    hhad_goal_line: float | None = None
+    hhad_odds: SelectionTriple | None = None
+    jc_updated_at: str | None = None
+
+
+class PoolVenueListing(BaseModel):
+    """传统足彩奖池挂牌摘要。"""
+
+    game: Literal["ttt14", "pick9", "goals4", "htft6"]
+    period: str
+    slot_no: int
+
+
+class PolymarketVenueSummary(BaseModel):
+    """Polymarket 只读场域挂牌摘要（严格隔离非 90m_3way 语义）。"""
+
+    market_count: int
+    primary_semantics: str
+    comparable_to_90m_had: bool
+    best_outcome: Literal["h", "d", "a"] | None = None
+    best_side_label: str | None = None
+    vwap_500_price: float | None = None
+    total_top5_depth_usdc: float = 0.0
+    net_edge_500: float | None = None
+    lag_seconds: float | None = None
+    lag_status: str = "no_sharp_jump"
+    observed_at: str | None = None
+
+
 class TodayFixtureView(BaseModel):
-    """场次列表页一行：竞彩 vs 欧洲共识对照（票 22/36；票 wb-01 加业务日）。"""
+    """场次列表页一行：受控赛程母体 + 类型化场域挂牌 + 尖锐公允锚（MD-04/07）。"""
 
     fixture_id: int
-    match_code: str
+    match_code: str | None = None
     business_date: str
     competition: str
     tier: str
+    competition_liquidity_tier: CompetitionLiquidityTier = "tier1"
     home_team: str
     away_team: str
     kickoff_utc: str
-    is_single: bool
+    is_single: bool = False
     joined: bool
     jc_odds: SelectionTriple
     jc_updated_at: str | None = None
     books: int = 0
     eu_prob: SelectionTriple | None = None
+    fair_prob: SelectionTriple | None = None
+    anchor_tier: (
+        Literal["pinnacle", "crown_fallback", "sbobet_fallback", "soft_only", "none"]
+        | None
+    ) = None
     ev: SelectionTriple | None = None
     flags: list[str] = Field(default_factory=list)
     had_quote: HadQuoteStatus | None = None
@@ -138,9 +185,14 @@ class TodayFixtureView(BaseModel):
     hhad_cross_line: HhadCrossLineView | None = None
     ev_interval: EvIntervalView | None = None
     trajectory_24h: list[TrajectoryPointView] = Field(default_factory=list)
+    trajectory_selection: Literal["h", "d", "a"] = "h"
+    trajectory_market: Literal["had", "hhad"] = "had"
     lineup_value_drop_pct: float | None = None
     lineup_confirmed: bool = False
     adverse_selection_trap: bool = False
+    sporttery_listing: SportteryVenueListing | None = None
+    pool_listings: list[PoolVenueListing] = Field(default_factory=list)
+    polymarket_listing: PolymarketVenueSummary | None = None
     home_goals: int | None = None
     away_goals: int | None = None
     half_home_goals: int | None = None
@@ -176,7 +228,7 @@ def _opt_int(value: object) -> int | None:
     return None
 
 
-def _visible_result_fields(fixture: sqlite3.Row, moment: str) -> _VisibleResult:
+def visible_result_fields(fixture: sqlite3.Row, moment: str) -> _VisibleResult:
     """Project official `draw_results` strictly when visible at `moment` (PIT-safe)."""
     keys = set(fixture.keys())
     moment_dt = _parse_utc_moment(moment)
@@ -298,7 +350,7 @@ def _prefetch_window_eu_rows(
     return sid_by_fixture, prefetched, last_moves, frozen_by_fid
 
 
-def build_today_view(
+def build_today_view(  # noqa: PLR0913, PLR0915 显式受控母体窗口与过滤参数
     conn: sqlite3.Connection,
     business_date: str,
     *,
@@ -306,19 +358,26 @@ def build_today_view(
     now_iso: str | None = None,
     days: int = 1,
     duck_con: quote_evidence.DuckCon | None = None,
+    sporttery_only: bool = True,
+    utc_start: str | None = None,
+    utc_end: str | None = None,
+    competitions: list[str] | None = None,
 ) -> list[TodayFixtureView]:
     """
-    组装竞彩场次对照表（竞彩 vs 欧洲共识、EV、资格判定、books 数、调盘时点）。
+    组装受控赛程母体或竞彩场次对照表。
 
-    ``days>1`` 时覆盖 ``[business_date, business_date+days-1]`` 的业务日窗口
-    （工作台 v2 票 01），行内 ``business_date`` 标记归属日供前端按日分组。
-    ``duck_con``（票 02）：请求域 corpus 只读连接 + 每场 srct 链 sid 由本层
-    解析注入（欧赔共识/had 判定/陈盘锚三面同源同连接）；缺席 → EU 段空值，
-    JC 段不受影响。
+    ``sporttery_only=True`` 严守竞彩正式分母（六桶归因 / 晨检对账）；
+    ``sporttery_only=False`` 自 ``FROM fixtures`` 驱动纳入非国彩 ``CorpusScope`` 与
+    Polymarket 关联场次（MD-04 / Ex-2）。
     """
     moment = as_of or now_iso or utc_now_iso()
-    fixtures = fx_store.fixtures_for_business_dates(
-        conn, business_dates_from(business_date, days)
+    fixtures = fx_store.fixtures_for_board_window(
+        conn,
+        business_dates=business_dates_from(business_date, days),
+        utc_start=utc_start,
+        utc_end=utc_end,
+        competitions=competitions,
+        sporttery_only=sporttery_only,
     )
     fixture_ids = [int(f["id"]) for f in fixtures]
     joined_ids = mapping.joined_fixture_ids(conn, fixture_ids) if fixture_ids else set()
@@ -357,20 +416,56 @@ def build_today_view(
             price is not None and PRICE_BAND[0] <= price <= PRICE_BAND[1]
             for price in (jc_odds.h, jc_odds.a)
         )
-        res = _visible_result_fields(fixture, moment)
+        res = visible_result_fields(fixture, moment)
+        raw_mc = fixture["match_code"]
+        match_code_val = str(raw_mc) if raw_mc is not None else None
+        raw_bdate = fixture["business_date"]
+        ko_str = str(fixture["kickoff_utc"])
+        bdate_val = (
+            str(raw_bdate)
+            if raw_bdate is not None
+            else (fx_store.beijing_day(ko_str) or business_date)
+        )
+        is_single_val = bool(fixture["is_single"]) if raw_mc is not None else False
+        comp_name = str(fixture["competition_name"])
+        comp_tier_db = str(fixture["competition_tier"])
+        jc_upd = max((at for _, at in jc.values()), default=None)
+        sporttery_listing: SportteryVenueListing | None = None
+        if match_code_val is not None:
+            ko_dt = fx_store.kickoff_to_utc(ko_str)
+            stop_iso = (
+                datetime.fromtimestamp(
+                    sale_clock.sale_stop_ms(int(ko_dt.timestamp() * 1000.0)) / 1000.0,
+                    tz=UTC,
+                ).isoformat(timespec="seconds")
+                if ko_dt is not None
+                else ko_str
+            )
+            sporttery_listing = SportteryVenueListing(
+                match_code=match_code_val,
+                business_date=bdate_val,
+                is_single=is_single_val,
+                sale_stop_utc=stop_iso,
+                had_odds=jc_odds,
+                jc_updated_at=jc_upd,
+            )
         view = TodayFixtureView(
             fixture_id=fixture_id,
-            match_code=str(fixture["match_code"]),
-            business_date=str(fixture["business_date"]),
-            competition=str(fixture["competition_name"]),
-            tier=str(fixture["competition_tier"]),
+            match_code=match_code_val,
+            business_date=bdate_val,
+            competition=comp_name,
+            tier=comp_tier_db,
+            competition_liquidity_tier=classify_competition_liquidity_tier(
+                comp_name, comp_tier_db
+            ),
             home_team=str(fixture["home_team"]),
             away_team=str(fixture["away_team"]),
-            kickoff_utc=str(fixture["kickoff_utc"]),
-            is_single=bool(fixture["is_single"]),
+            kickoff_utc=ko_str,
+            is_single=is_single_val,
             joined=fixture_id in joined_ids,
             jc_odds=jc_odds,
-            jc_updated_at=max((at for _, at in jc.values()), default=None),
+            jc_updated_at=jc_upd,
+            sporttery_listing=sporttery_listing,
             home_goals=res.home_goals,
             away_goals=res.away_goals,
             half_home_goals=res.half_home_goals,
@@ -580,9 +675,16 @@ def _build_ev_interval(
 
 
 def _build_trajectory_24h(
-    conn: sqlite3.Connection, view: TodayFixtureView, moment: str
+    conn: sqlite3.Connection,
+    view: TodayFixtureView,
+    moment: str,
+    *,
+    selection: str = "h",
+    market_code: str = "had",
 ) -> list[TrajectoryPointView]:
-    history = fx_store.odds_history(conn, view.fixture_id, "had", source="sporttery")
+    history = fx_store.odds_history(
+        conn, view.fixture_id, market_code, source="sporttery"
+    )
     if not history:
         return []
     moment_dt = fx_store.kickoff_to_utc(moment)
@@ -592,7 +694,7 @@ def _build_trajectory_24h(
     cutoff_ts = moment_ts - 86_400.0
     points: list[TrajectoryPointView] = []
     for row in history:
-        if str(row["selection_code"]) != "h":
+        if str(row["selection_code"]) != selection:
             continue
         odds_val = float(row["odds"])
         if not math.isfinite(odds_val) or odds_val <= 1.0:
@@ -634,6 +736,9 @@ def _attach_desk_quant_views(
             jc_odds=hhad_odds,
             cross_line_window=False,
         )
+        if view.sporttery_listing is not None:
+            view.sporttery_listing.hhad_goal_line = goal_line
+            view.sporttery_listing.hhad_odds = hhad_odds
     ev_interval = _build_ev_interval(view, jc)
     if ev_interval is not None:
         view.ev_interval = ev_interval
@@ -851,7 +956,7 @@ def no_candidate_attribution(
             bucket.samples.append(
                 AttributionSample(
                     fixture_id=row.fixture_id,
-                    match_code=row.match_code,
+                    match_code=row.match_code or "",
                     home_team=row.home_team,
                     away_team=row.away_team,
                     kickoff_utc=row.kickoff_utc,
@@ -864,8 +969,8 @@ def no_candidate_attribution(
 
     # match_codes 唯一键不含 fixture 维（correctness F4）：同场同日双码
     # 双计会破坏 total 与 board_coverage(DISTINCT) 的同源对账——按
-    # fixture_id 去重，一场只进桶一次
-    deduped = {row.fixture_id: row for row in rows}
+    # fixture_id 去重，且严守竞彩正式分母（MD-04 / Ex-2 非国彩零混入）
+    deduped = {row.fixture_id: row for row in rows if row.match_code is not None}
     for row in deduped.values():
         admit(row)
     coverage = [

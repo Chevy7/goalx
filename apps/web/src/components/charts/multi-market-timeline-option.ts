@@ -17,6 +17,7 @@ export interface TimelinePointInput {
 	crown_prob?: number | null | undefined;
 	jc_prob?: number | null | undefined;
 	sharp_ah_line?: number | null | undefined;
+	polymarket_prob?: number | null | undefined;
 }
 
 export interface TimelineAnchorInput {
@@ -157,6 +158,19 @@ export function buildMultiMarketTimelineOption(
 				lineStyle: { color: palette.muted, width: 1.5 },
 				itemStyle: { color: palette.muted },
 			},
+			...(visible.some((p) => p.polymarket_prob !== null && p.polymarket_prob !== undefined)
+				? [
+						{
+							name: "Polymarket ($500 VWAP)",
+							type: "line" as const,
+							step: "end" as const,
+							showSymbol: false,
+							data: visible.map((p) => p.polymarket_prob ?? null),
+							lineStyle: { color: palette.venuePm, width: 2 },
+							itemStyle: { color: palette.venuePm },
+						},
+					]
+				: []),
 		],
 	};
 }

@@ -39,7 +39,7 @@ async function pickDefaultPairs(user: ReturnType<typeof userEvent.setup>) {
 test("goals4 period loads with joint caliber and tab active", async () => {
 	await renderAt("/markets/pool4");
 
-	expect(await screen.findByRole("heading", { name: "GoalX · 四场进球" })).toBeVisible();
+	expect(await screen.findByRole("heading", { name: "GoalX · 作战台 · 彩池构票" })).toBeVisible();
 	const select = await screen.findByTestId("pool4-period-select");
 	expect(select).toHaveValue("26226");
 	// 口径行 = 后端 caliber 原样（联合=格聚合非连乘披露）
@@ -48,8 +48,10 @@ test("goals4 period loads with joint caliber and tab active", async () => {
 	expect(caliber).toHaveTextContent("非边际连乘");
 	// desk-tabs 切面入口且当前页点亮（embedded 下不重复渲染 MarketTabs）
 	const tabs = screen.getByTestId("desk-tabs");
-	expect(within(tabs).getByRole("link", { name: "四场进球" })).toHaveAttribute("aria-current", "page");
-	expect(within(tabs).getByRole("link", { name: "14场任9" })).not.toHaveAttribute("aria-current");
+	expect(within(tabs).getByRole("link", { name: "彩池构票" })).toHaveAttribute("aria-current", "page");
+	const poolSwitch = screen.getByTestId("pool-game-switcher");
+	expect(within(poolSwitch).getByRole("link", { name: "四场进球" })).toHaveAttribute("aria-current", "page");
+	expect(within(poolSwitch).getByRole("link", { name: "14场 / 任9" })).not.toHaveAttribute("aria-current");
 	// 4 场 8 档面 + 档位概率展示（pct 一位小数口径）
 	expect((await screen.findAllByTestId("pool4-match")).length).toBe(4);
 	expect(screen.getByTestId("pool4-band-1-h2")).toHaveTextContent("2球");
@@ -236,4 +238,42 @@ test("票 05 E9：任一配对缺联合 = null——null 在前不被后到数�
 	// 全配对齐 = 数值和（对照：复活 bug 修复不误伤正常路径）
 	const full = { goals4_joint: { h0: { a0: 0.1, a1: 0.3 } } } as unknown as PoolMatch;
 	expect(matchHitProb(full, ["h0", "a0", "a1"])).toBeCloseTo(0.4);
+});
+
+test("prefill recommended picks joint best pair, and handles empty/error periods", async () => {
+	const user = userEvent.setup();
+	await renderAt("/markets/pool4");
+	await user.click(await screen.findByTestId("pool4-prefill-recommended"));
+	await waitFor(() => {
+		expect(screen.getByTestId("pool4-submit-button")).toBeEnabled();
+	});
+
+	// Fallback when goals4_joint is missing
+	server.use(
+		http.get("*/api/v1/pool/periods/:periodNo", () =>
+			HttpResponse.json({
+				...goals4PeriodDetailFixture,
+				matches: goals4PeriodDetailFixture.matches.map((m) => ({ ...m, goals4_joint: null })),
+			}),
+		),
+	);
+	await renderAt("/markets/pool4");
+	await user.click((await screen.findAllByTestId("pool4-prefill-recommended"))[0] as HTMLElement);
+
+	// Empty state
+	server.use(http.get("*/api/v1/pool/periods", () => HttpResponse.json([])));
+	const emptyView = await renderAt("/markets/pool4");
+	expect((await screen.findAllByTestId("empty-state")).length).toBeGreaterThan(0);
+	emptyView.unmount();
+
+	// Error state + retry
+	server.use(http.get("*/api/v1/pool/periods", () => HttpResponse.json({ detail: "down" }, { status: 500 })));
+	await renderAt("/markets/pool4");
+	const err = (await screen.findAllByTestId("empty-state")).find(
+		(el) => el.getAttribute("data-variant") === "backend-unavailable",
+	);
+	expect(err).toBeDefined();
+	if (err) {
+		await user.click(within(err).getByRole("button", { name: "重试" }));
+	}
 });

@@ -63,6 +63,16 @@ export const todayFixture = [
 		match_code: "周六001",
 		competition: "英超",
 		tier: "tier1",
+		competition_liquidity_tier: "tier1",
+		trajectory_selection: "h",
+		trajectory_market: "had",
+		sporttery_listing: {
+			match_code: "周六001",
+			business_date: beijingBusinessDate(Date.now()),
+			is_single: true,
+			sale_stop_utc: hoursFromNow(2.0),
+			had_odds: { h: 1.92, d: 3.55, a: 3.7 },
+		},
 		home_team: "阿森纳",
 		away_team: "切尔西",
 		business_date: beijingBusinessDate(Date.now()),
@@ -110,6 +120,16 @@ export const todayFixture = [
 		match_code: "周六002",
 		competition: "英超",
 		tier: "tier1",
+		competition_liquidity_tier: "tier1",
+		trajectory_selection: "h",
+		trajectory_market: "had",
+		sporttery_listing: {
+			match_code: "周六002",
+			business_date: beijingBusinessDate(Date.now()),
+			is_single: false,
+			sale_stop_utc: hoursFromNow(1.0),
+			had_odds: { h: 3.0, d: 3.4, a: 2.2 },
+		},
 		home_team: "利物浦",
 		away_team: "曼城",
 		business_date: beijingBusinessDate(Date.now()),
@@ -139,6 +159,16 @@ export const todayFixture = [
 		match_code: "周六003",
 		competition: "德乙",
 		tier: "tier2",
+		competition_liquidity_tier: "non_core",
+		trajectory_selection: "h",
+		trajectory_market: "had",
+		sporttery_listing: {
+			match_code: "周六003",
+			business_date: beijingBusinessDate(Date.now()),
+			is_single: true,
+			sale_stop_utc: minutesAgoIso(180),
+			had_odds: { h: 2.1, d: 3.25, a: 3.15 },
+		},
 		home_team: "A 队",
 		away_team: "B 队",
 		business_date: beijingBusinessDate(Date.now()),
@@ -168,6 +198,16 @@ export const todayFixture = [
 		match_code: "周日004",
 		competition: "西甲",
 		tier: "tier2",
+		competition_liquidity_tier: "tier1",
+		trajectory_selection: "h",
+		trajectory_market: "had",
+		sporttery_listing: {
+			match_code: "周日004",
+			business_date: beijingBusinessDate(Date.now() + 86_400_000),
+			is_single: true,
+			sale_stop_utc: hoursFromNow(25.5),
+			had_odds: { h: 2.4, d: 3.3, a: 2.8 },
+		},
 		home_team: "C 队",
 		away_team: "D 队",
 		business_date: beijingBusinessDate(Date.now() + 86_400_000),
@@ -294,6 +334,16 @@ export const poolListTodayFixture = {
 	match_code: "周四006",
 	competition: "西甲",
 	tier: "tier1",
+	competition_liquidity_tier: "tier1",
+	trajectory_selection: "h",
+	trajectory_market: "had",
+	sporttery_listing: {
+		match_code: "周四006",
+		business_date: beijingBusinessDate(Date.now()),
+		is_single: true,
+		sale_stop_utc: hoursFromNow(2.0),
+		had_odds: { h: 2.25, d: 3.25, a: 2.9 },
+	},
 	home_team: "皇家社会",
 	away_team: "伯恩茅斯",
 	business_date: beijingBusinessDate(Date.now()),
@@ -768,6 +818,7 @@ export const researchFixture = {
 	business_date: beijingBusinessDate(Date.now()),
 	competition: "英超",
 	tier: "tier1",
+	competition_liquidity_tier: "tier1",
 	home_team: "阿森纳",
 	away_team: "切尔西",
 	kickoff_utc: hoursFromNow(2.5),
@@ -2137,6 +2188,14 @@ handlers.push(
 		const body = (await request.json()) as components["schemas"]["TaxCliffRequest"];
 		return HttpResponse.json(mockEvaluateTaxCliff(body));
 	}),
+	http.get("*/api/v1/bets/tax-group-exposure", () =>
+		HttpResponse.json({
+			tax_free_threshold: 10000,
+			open_tax_group_exposure: {},
+			groups: [],
+			open_bets: [],
+		} satisfies components["schemas"]["TaxGroupExposureView"]),
+	),
 	http.post("*/api/v1/portfolio-kelly/recommend", async ({ request }) => {
 		const body = (await request.json()) as components["schemas"]["PortfolioKellyRequest"];
 		const allocations = body.tickets.map((t) => {
@@ -2198,4 +2257,27 @@ handlers.push(
 		return HttpResponse.json(rec, { status: 201 });
 	}),
 	http.get("*/api/v1/polymarket/shadow", () => HttpResponse.json([])),
+	http.get("*/api/v1/fixtures/:fixtureId/notes", () => HttpResponse.json([])),
+	http.post("*/api/v1/fixtures/:fixtureId/notes", async ({ params, request }) => {
+		const fixtureId = Number(params["fixtureId"]);
+		const body = (await request.json()) as components["schemas"]["FixtureNoteCreate"];
+		return HttpResponse.json(
+			{
+				id: 1,
+				fixture_id: fixtureId,
+				note_kind: body.note_kind,
+				body: body.body,
+				created_at: new Date().toISOString(),
+			} satisfies components["schemas"]["FixtureNoteView"],
+			{ status: 201 },
+		);
+	}),
+	http.post("*/api/v1/bets/companion-legs", async ({ request }) => {
+		const body = (await request.json()) as components["schemas"]["CompanionLegsRequest"];
+		return HttpResponse.json({
+			primary_tax_group: `jingcai:${beijingBusinessDate(Date.now())}`,
+			candidates: [],
+			empty_reason: body.stake > 0 ? "当前无满足尖锐锚与低摩擦阈值的伴侣腿" : null,
+		} satisfies components["schemas"]["CompanionLegsResponse"]);
+	}),
 );

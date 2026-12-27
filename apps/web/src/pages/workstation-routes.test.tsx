@@ -7,14 +7,22 @@ import { nextSaleStopCountdown } from "../lib/workstation-store";
 import { router } from "../router";
 
 const LEGACY_REDIRECTS: readonly { from: string; expectedPath: string; expectedSearch: Record<string, string> }[] = [
-	{ from: "/", expectedPath: "/desk", expectedSearch: { view: "triage" } },
-	{ from: "/today", expectedPath: "/desk", expectedSearch: { view: "all" } },
-	{ from: "/fixtures", expectedPath: "/desk", expectedSearch: { view: "all" } },
-	{ from: "/markets", expectedPath: "/desk", expectedSearch: { view: "had" } },
-	{ from: "/markets/had", expectedPath: "/desk", expectedSearch: { view: "had" } },
-	{ from: "/markets/goals", expectedPath: "/desk", expectedSearch: { view: "goals" } },
+	{ from: "/", expectedPath: "/desk", expectedSearch: { view: "tape" } },
+	{ from: "/today", expectedPath: "/desk", expectedSearch: { view: "tape" } },
+	{ from: "/fixtures", expectedPath: "/desk", expectedSearch: { view: "tape" } },
+	{ from: "/markets", expectedPath: "/desk", expectedSearch: { view: "tape", venue: "sporttery" } },
+	{
+		from: "/markets/had",
+		expectedPath: "/desk",
+		expectedSearch: { view: "tape", venue: "sporttery", marketGroup: "had_hhad" },
+	},
+	{
+		from: "/markets/goals",
+		expectedPath: "/desk",
+		expectedSearch: { view: "tape", venue: "sporttery", marketGroup: "goals" },
+	},
 	{ from: "/markets/pool", expectedPath: "/desk", expectedSearch: { view: "pool" } },
-	{ from: "/markets/pool4", expectedPath: "/desk", expectedSearch: { view: "pool4" } },
+	{ from: "/markets/pool4", expectedPath: "/desk", expectedSearch: { view: "pool", poolGame: "goals4" } },
 	{ from: "/bets", expectedPath: "/portfolio", expectedSearch: { tab: "lifecycle" } },
 	{ from: "/paper-account", expectedPath: "/portfolio", expectedSearch: { tab: "attribution", mode: "paper" } },
 	{ from: "/bankroll", expectedPath: "/portfolio", expectedSearch: { tab: "ledger", mode: "live" } },
@@ -64,7 +72,7 @@ describe("Workstation v3 legacy redirects & SaleStop countdown", () => {
 				from: "/fixtures",
 				search: { date: "2026-12-26", q: "Arsenal" },
 				expectedPath: "/desk",
-				expectedSearch: { view: "all", date: "2026-12-26", q: "Arsenal" },
+				expectedSearch: { view: "tape", date: "2026-12-26", q: "Arsenal" },
 			},
 			{
 				from: "/bets",
@@ -137,7 +145,7 @@ describe("Workstation v3 legacy redirects & SaleStop countdown", () => {
 	it("supports j/k quick-inspector structured focus without hijacking Enter on interactive controls (C2/D1)", async () => {
 		const { default: userEvent } = await import("@testing-library/user-event");
 		const user = userEvent.setup();
-		await router.navigate({ to: "/desk", search: { view: "all" } });
+		await router.navigate({ to: "/desk", search: { view: "tape" } });
 		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 		render(
 			<QueryClientProvider client={queryClient}>
@@ -164,5 +172,56 @@ describe("Workstation v3 legacy redirects & SaleStop countdown", () => {
 
 		await user.keyboard("k");
 		expect(screen.getByTestId("dock-focused-fixture")).toBeInTheDocument();
+	});
+
+	it("supports PitTimeMachineBar toggle/apply/exit and preserves dockTab=slip when legs are staged", async () => {
+		const { default: userEvent } = await import("@testing-library/user-event");
+		const { workstationActions, workstationStore } = await import("../lib/workstation-store");
+		const user = userEvent.setup();
+
+		basketActions.setHadLegs([
+			{
+				fixture_id: 1,
+				match_code: "周六001",
+				home_team: "阿森纳",
+				away_team: "切尔西",
+				kickoff_utc: "2026-12-26T12:00:00Z",
+				selection: "h",
+				odds: 2.1,
+				single_eligible: true,
+				request_id: "keep-slip-1",
+			},
+		]);
+		workstationActions.setDockTab("slip");
+
+		await router.navigate({ to: "/desk", search: { view: "tape" } });
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(
+			<QueryClientProvider client={queryClient}>
+				<RouterProvider router={router} />
+			</QueryClientProvider>,
+		);
+		const rows = await screen.findAllByTestId("fixtures-row");
+		for (const row of rows) row.scrollIntoView = () => {};
+
+		// Pressing j with staged legs must NOT steal dockTab away from slip
+		await user.keyboard("j");
+		expect(workstationStore.getSnapshot().dockTab).toBe("slip");
+
+		// Open PitTimeMachineBar, enter Beijing datetime and apply, then exit
+		await user.click(screen.getByTestId("pit-time-machine-toggle"));
+		const input = await screen.findByTestId("pit-datetime-input");
+		await user.clear(input);
+		await user.type(input, "2026-12-26T18:00");
+		await user.click(screen.getByTestId("pit-apply-btn"));
+		expect(await screen.findByTestId("pit-replay-banner")).toBeInTheDocument();
+		await user.click(screen.getByTestId("pit-bar-exit"));
+		expect(screen.queryByTestId("pit-replay-banner")).not.toBeInTheDocument();
+
+		// Pressing Enter on non-interactive body after focusing a row navigates to /fixtures/$id
+		await user.keyboard("j");
+		await user.keyboard("{Enter}");
+		expect(router.state.location.pathname).toMatch(/^\/fixtures\/\d+$/);
+		basketActions.clearUnifiedLegs();
 	});
 });

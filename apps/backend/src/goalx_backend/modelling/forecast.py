@@ -441,27 +441,35 @@ def latest_forecast(
 
 
 def latest_forecasts_bulk(
-    conn: sqlite3.Connection, fixture_ids: list[int], track: str = "ml"
+    conn: sqlite3.Connection,
+    fixture_ids: list[int],
+    track: str = "ml",
+    *,
+    as_of: str | None = None,
 ) -> dict[int, sqlite3.Row]:
     """
     Fixture → 最新一条 Forecast 批量窗口查（票 04 D12）。
 
     与 latest_forecast 同 (issued_at, id) 最新口径；goals 页逐场查询
-    收敛为一条。
+    收敛为一条；传入 ``as_of`` 时过滤 ``issued_at <= as_of`` 严守 PIT。
     """
     if not fixture_ids:
         return {}
     placeholders = ", ".join("?" for _ in fixture_ids)
+    asof_sql = " AND issued_at <= ?" if as_of is not None else ""
+    params: list[object] = [*fixture_ids, track]
+    if as_of is not None:
+        params.append(as_of)
     rows = conn.execute(
         f"""
         SELECT fixture_id, id, model_version, issued_at, payload FROM (
             SELECT *, ROW_NUMBER() OVER (
                 PARTITION BY fixture_id ORDER BY issued_at DESC, id DESC
             ) AS rn
-            FROM forecasts WHERE fixture_id IN ({placeholders}) AND track = ?
+            FROM forecasts WHERE fixture_id IN ({placeholders}) AND track = ?{asof_sql}
         ) WHERE rn = 1
         """,  # noqa: S608 占位符拼接
-        [*fixture_ids, track],
+        params,
     ).fetchall()
     return {int(row["fixture_id"]): row for row in rows}
 

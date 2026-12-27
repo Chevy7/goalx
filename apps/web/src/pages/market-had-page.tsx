@@ -14,14 +14,14 @@ import {
 import { MarketTabs } from "../components/market-tabs";
 import { StatusToast } from "../components/status-toast";
 import {
-	BasketBar,
-	BasketDrawer,
 	bankrollForAdvice,
 	parlayAdviceInput,
 	SlipFormChooser,
 	StakeAdviceNote,
+	UnifiedSlipDock,
 	useHadBasket,
 } from "../features/betting";
+import { basketActions } from "../lib/basket-store";
 import {
 	buildHadCombo,
 	HAD_COMBO_CONFIG,
@@ -32,6 +32,7 @@ import {
 import { bankrollKey, todayFixturesKey } from "../lib/query-keys";
 import { dayNoteOf, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
+import { workstationActions } from "../lib/workstation-store";
 
 /**
  * 票 wb-03：胜平负玩法页 `/markets/had`——玩法轴第一页。
@@ -118,17 +119,18 @@ export function MarketHadPage({ embedded = false }: { embedded?: boolean } = {})
 				),
 			),
 		);
+		basketActions.setSlipForm(comboSelected.form);
 		basket.setStake(String(combo.picks[0]?.stake ?? HAD_COMBO_CONFIG.stake.minStakeCny));
 		basket.setMessage(
 			combo.picks.length >= 2
-				? `已带入 ${combo.picks.length} 条推荐——按${comboSelected.form === "singles" ? "两笔单关" : "一注 2串1"}提交（${slipFormSummary(comboSelected)}）`
-				: `已带入 1 条推荐（建议注额 ¥${combo.picks[0]?.stake.toFixed(2)}，预期收益按 EV×注额 共识口径）`,
+				? `已带入 ${combo.picks.length} 条推荐至右侧选注坞——按${comboSelected.form === "singles" ? "两笔单关" : "一注 2串1"}提交（${slipFormSummary(comboSelected)}）`
+				: `已带入 1 条推荐至右侧选注坞（建议注额 ¥${combo.picks[0]?.stake.toFixed(2)}，预期收益按 EV×注额 共识口径）`,
 		);
-		basket.setBasketOpen(true);
+		workstationActions.setDockTab("slip");
 	}
 
 	return (
-		<PageFrame title="胜平负" embedded={embedded}>
+		<PageFrame title="胜平负" embedded={embedded} dockSlip={<UnifiedSlipDock />}>
 			<div className="pb-24">
 				{embedded ? null : <MarketTabs />}
 				<header className="mb-5">
@@ -370,14 +372,6 @@ export function MarketHadPage({ embedded = false }: { embedded?: boolean } = {})
 					</>
 				) : null}
 			</div>
-
-			{/* 底部常驻选注条 + 右侧 Drawer（复用场次页模式） */}
-			<BasketBar basket={basket} emptyHint="点推荐流赔率或“一键带入”加入；单关须单固，2串1 须不同场次" />
-			<BasketDrawer
-				basket={basket}
-				bankroll={bankrollForAdvice(bankrollQuery)}
-				emptyHint="未选择。点推荐流赔率或组合卡“一键带入”加入。"
-			/>
 		</PageFrame>
 	);
 }

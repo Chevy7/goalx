@@ -54,7 +54,7 @@ const indexRoute = createRoute({
 	path: "/",
 	validateSearch: validateEmptySearch,
 	beforeLoad: () => {
-		throw redirect({ to: "/desk", search: { view: "triage" } });
+		throw redirect({ to: "/desk", search: { view: "tape" } });
 	},
 });
 const deskRoute = createRoute({
@@ -100,7 +100,11 @@ const todayRedirect = createRoute({
 	path: "/today",
 	validateSearch: validateFixturesSearch,
 	beforeLoad: ({ search }) => {
-		throw redirect({ to: "/desk", search: { ...search, view: "all" } });
+		const { league, ...rest } = search;
+		throw redirect({
+			to: "/desk",
+			search: { ...rest, view: "tape", ...(league !== undefined ? { leagues: league } : {}) },
+		});
 	},
 });
 const fixturesRedirect = createRoute({
@@ -108,7 +112,11 @@ const fixturesRedirect = createRoute({
 	path: "/fixtures",
 	validateSearch: validateFixturesSearch,
 	beforeLoad: ({ search }) => {
-		throw redirect({ to: "/desk", search: { ...search, view: "all" } });
+		const { league, ...rest } = search;
+		throw redirect({
+			to: "/desk",
+			search: { ...rest, view: "tape", ...(league !== undefined ? { leagues: league } : {}) },
+		});
 	},
 });
 const marketsRedirect = createRoute({
@@ -116,7 +124,17 @@ const marketsRedirect = createRoute({
 	path: "/markets",
 	validateSearch: validateMarketHadSearch,
 	beforeLoad: ({ search }) => {
-		throw redirect({ to: "/desk", search: { ...search, view: "had" } });
+		const { league, ...rest } = search;
+		throw redirect({
+			to: "/desk",
+			search: {
+				...rest,
+				view: "tape",
+				venue: "sporttery",
+				marketGroup: "had_hhad",
+				...(league !== undefined ? { leagues: league } : {}),
+			},
+		});
 	},
 });
 const marketHadRedirect = createRoute({
@@ -124,7 +142,17 @@ const marketHadRedirect = createRoute({
 	path: "/markets/had",
 	validateSearch: validateMarketHadSearch,
 	beforeLoad: ({ search }) => {
-		throw redirect({ to: "/desk", search: { ...search, view: "had" } });
+		const { league, ...rest } = search;
+		throw redirect({
+			to: "/desk",
+			search: {
+				...rest,
+				view: "tape",
+				venue: "sporttery",
+				marketGroup: "had_hhad",
+				...(league !== undefined ? { leagues: league } : {}),
+			},
+		});
 	},
 });
 const marketGoalsRedirect = createRoute({
@@ -132,7 +160,10 @@ const marketGoalsRedirect = createRoute({
 	path: "/markets/goals",
 	validateSearch: validateMarketGoalsSearch,
 	beforeLoad: ({ search }) => {
-		throw redirect({ to: "/desk", search: { ...search, view: "goals" } });
+		throw redirect({
+			to: "/desk",
+			search: { ...search, view: "tape", venue: "sporttery", marketGroup: "goals" },
+		});
 	},
 });
 const marketPoolRedirect = createRoute({
@@ -140,7 +171,10 @@ const marketPoolRedirect = createRoute({
 	path: "/markets/pool",
 	validateSearch: validateMarketPoolSearch,
 	beforeLoad: ({ search }) => {
-		throw redirect({ to: "/desk", search: { ...search, view: "pool" } });
+		throw redirect({
+			to: "/desk",
+			search: { ...search, view: "pool", poolGame: "ttt14_pick9" },
+		});
 	},
 });
 const marketPool4Redirect = createRoute({
@@ -148,7 +182,10 @@ const marketPool4Redirect = createRoute({
 	path: "/markets/pool4",
 	validateSearch: validateMarketPool4Search,
 	beforeLoad: ({ search }) => {
-		throw redirect({ to: "/desk", search: { ...search, view: "pool4" } });
+		throw redirect({
+			to: "/desk",
+			search: { ...search, view: "pool", poolGame: "goals4" },
+		});
 	},
 });
 const betsRedirect = createRoute({

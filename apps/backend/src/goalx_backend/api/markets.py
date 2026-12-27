@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from datetime import date as date_
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from goalx_backend.api.deps import get_db
@@ -24,6 +24,7 @@ from goalx_backend.modelling.goals import (
     goals_selection_grid,
     goals_selection_rows,
 )
+from goalx_backend.models import IsoTimestamp
 
 router = APIRouter(prefix="/api/v1/markets", tags=["markets"])
 
@@ -108,6 +109,7 @@ def _market_block(
     "/goals",
     summary="进球玩法页读模型(ttg/crs 报价+矩阵推导概率/EV)",
     response_model=list[GoalsFixtureView],
+    responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
 )
 def get_goals_market(
     db: DbDep,
@@ -117,6 +119,9 @@ def get_goals_market(
     days: Annotated[
         int, Query(ge=1, le=MAX_WINDOW_DAYS, description="窗口天数(默认1=单日)")
     ] = 1,
+    as_of: Annotated[
+        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO);默认当前时刻")
+    ] = None,
 ) -> list[GoalsFixtureView]:
     """
     进球类玩法（总进球 ttg / 比分 crs）的场次行（票 wb-04/05）。
@@ -126,7 +131,18 @@ def get_goals_market(
     窗口（与场次列表同口径）。EV 口径为"模型×竞彩价"（进球类无欧共识），
     与 had 玩法页的共识 EV 不同源，页面须标注。
     """
-    moment = datetime.now(UTC).isoformat(timespec="seconds")
+    if as_of is not None:
+        try:
+            parsed = datetime.fromisoformat(as_of.strip().replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise HTTPException(
+                status_code=422, detail="as_of 必须包含时区信息（如 Z 或 +08:00）"
+            )
+        moment = parsed.astimezone(UTC).isoformat(timespec="seconds")
+    else:
+        moment = datetime.now(UTC).isoformat(timespec="seconds")
     fixtures = fx_store.fixtures_for_business_dates(
         db,
         business_dates_from(business_date_or_today(date), days),
@@ -135,9 +151,15 @@ def get_goals_market(
     # 窗口查）——逐场 O(场×5) 全史扫描收敛为常数条
     fixture_ids = [int(fixture["id"]) for fixture in fixtures]
     odds_bulk = fx_store.latest_odds_by_selection_bulk(
-        db, fixture_ids, ["ttg", "crs"], "sporttery"
+        db,
+        fixture_ids,
+        ["ttg", "crs"],
+        "sporttery",
+        as_of=moment if as_of is not None else None,
     )
-    forecasts = latest_forecasts_bulk(db, fixture_ids)
+    forecasts = latest_forecasts_bulk(
+        db, fixture_ids, as_of=moment if as_of is not None else None
+    )
     sales = {
         code: fx_store.latest_sale_status_asof_bulk(db, fixture_ids, code, moment)
         for code in ("ttg", "crs")

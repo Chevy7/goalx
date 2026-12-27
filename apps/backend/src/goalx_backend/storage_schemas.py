@@ -2,7 +2,7 @@
 """
 Three pure STRICT SQLite domain baseline schemas (D-6 / Ditto ADR 0024).
 
-Partitions all 152 unique GoalX domain tables cleanly by RPO:
+Partitions all 154 unique GoalX domain tables cleanly by RPO:
 - ``workstation.sqlite`` (RPO=0, ``synchronous=FULL``)
 - ``reference.sqlite`` (RPO=0, ``synchronous=FULL``; includes migrated
   ``jc_identity_adjudications`` and ``jc_srct_manual_variants``)
@@ -174,6 +174,7 @@ _WORKSTATION_TABLES_SET: frozenset[str] = frozenset(
         "edge_findings",
         "edge_observations",
         "exploration_clock_anchor",
+        "fixture_notes",
         "forecast_coverage",
         "forecast_scores",
         "forecasts",
@@ -347,6 +348,7 @@ _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS edge_findings (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            scanner TEXT NOT NULL,\n            segment_key TEXT NOT NULL,\n            metric_value REAL NOT NULL,\n            n INTEGER NOT NULL,\n            se REAL NOT NULL,\n            window TEXT NOT NULL,\n            status TEXT NOT NULL DEFAULT 'new'\n                CHECK (status IN ('new', 'promoted', 'dead')),\n            found_at TEXT NOT NULL,\n            notes TEXT,\n            UNIQUE (scanner, segment_key, window)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS edge_observations (\n            scanner TEXT NOT NULL,\n            window_key TEXT NOT NULL,\n            payload TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            PRIMARY KEY (scanner, window_key)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS exploration_clock_anchor (\n            id INTEGER PRIMARY KEY CHECK (id = 1),\n            anchor_date TEXT NOT NULL,\n            actor TEXT NOT NULL,\n            ts TEXT NOT NULL\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS fixture_notes (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL,\n        note_kind TEXT NOT NULL CHECK (note_kind IN ('prematch', 'postmatch')),\n        body TEXT NOT NULL CHECK (length(trim(body)) > 0),\n        created_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS forecast_coverage (\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            covered INTEGER NOT NULL,\n            reason TEXT,\n            detail TEXT,\n            recorded_at TEXT NOT NULL,\n            PRIMARY KEY (business_date, fixture_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS forecast_scores (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            fixture_id INTEGER NOT NULL,\n            market TEXT NOT NULL CHECK (market IN ('had','hhad','ttg','crs','hafu')),\n            month_key TEXT NOT NULL,\n            kickoff_utc TEXT NOT NULL,\n            competition TEXT NOT NULL,\n            score_version TEXT NOT NULL,\n            forecast_id INTEGER NOT NULL,\n            model_metric REAL,\n            model_logloss REAL,\n            jc_baseline_metric REAL,\n            eu_baseline_metric REAL,\n            diff_jc REAL,\n            diff_eu REAL,\n            pred_prob_outcome REAL,\n            outcome TEXT NOT NULL,\n            hhad_goal_line REAL,\n            skip_reason TEXT,\n            result_fingerprint TEXT NOT NULL,\n            scored_at TEXT NOT NULL,\n            UNIQUE (fixture_id, market, score_version)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS \"forecasts\" (\n                id INTEGER PRIMARY KEY,\n                fixture_id INTEGER NOT NULL,\n                track TEXT NOT NULL CHECK (track IN ('ml', 'llm', 'fused', 'shadow')),\n                model_version TEXT NOT NULL,\n                issued_at TEXT NOT NULL,\n                content_hash TEXT NOT NULL,\n                payload TEXT NOT NULL,\n                strategy_version_id INTEGER REFERENCES strategy_versions(id),\n                UNIQUE (fixture_id, track, content_hash)\n            ) STRICT",
@@ -378,6 +380,7 @@ _WORKSTATION_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_bet_execution_receipts_recorded_at ON bet_execution_receipts(recorded_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_client_request_id\n        ON bets(client_request_id) WHERE client_request_id IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_bets_decision_stage_status\n        ON bets (decision_stage, status)",
+    "CREATE INDEX IF NOT EXISTS idx_fixture_notes_fixture_created ON fixture_notes(fixture_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_frozen_decisions_date ON frozen_decisions (business_date)",
     "CREATE INDEX IF NOT EXISTS idx_frozen_divergences_date ON frozen_decision_divergences (business_date)",
     "CREATE INDEX IF NOT EXISTS idx_funnel_fixture_days_date ON funnel_fixture_days (business_date)",
@@ -401,6 +404,8 @@ _WORKSTATION_TRIGGER_DDL: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS contraction_transitions_no_update\n                BEFORE UPDATE ON contraction_transitions\n                BEGIN SELECT RAISE(ABORT, 'contraction_transitions is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS exploration_clock_anchor_no_delete\n                BEFORE DELETE ON exploration_clock_anchor\n                BEGIN SELECT RAISE(ABORT, 'exploration_clock_anchor is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS exploration_clock_anchor_no_update\n                BEFORE UPDATE ON exploration_clock_anchor\n                BEGIN SELECT RAISE(ABORT, 'exploration_clock_anchor is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_delete\n            BEFORE DELETE ON fixture_notes\n            BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_update\n            BEFORE UPDATE ON fixture_notes\n            BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS hypothesis_attempts_no_delete\n            BEFORE DELETE ON hypothesis_attempts\n            BEGIN SELECT RAISE(ABORT, 'hypothesis_attempts is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS hypothesis_attempts_no_update\n            BEFORE UPDATE ON hypothesis_attempts\n            BEGIN SELECT RAISE(ABORT, 'hypothesis_attempts is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS hypothesis_registry_frozen_fields\n        BEFORE UPDATE ON hypothesis_registry\n        WHEN old.h_id != new.h_id OR old.family != new.family\n          OR old.statement != new.statement OR old.judgement != new.judgement\n          OR old.data_face != new.data_face OR old.expected_n != new.expected_n\n          OR old.ledger_ref != new.ledger_ref\n          OR old.first_registered_at != new.first_registered_at\n          OR old.frozen_at != new.frozen_at\n          OR old.attempt_count > new.attempt_count\n        BEGIN SELECT RAISE(\n            ABORT, 'hypothesis_registry prereg fields are frozen (改预测=新 h_id)'); END",

@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { fetchOpsSentinel } from "../../api/goalx";
-import { opsSentinelKey } from "../../lib/query-keys";
+import { fetchOpsSentinel, fetchPoolPeriods } from "../../api/goalx";
+import { opsSentinelKey, poolPeriodsKey } from "../../lib/query-keys";
 import { workstationActions } from "../../lib/workstation-store";
 
 /**
- * Background status-bar health sync mounted in RootLayout (Rule U6).
- * Reports explicit degraded state when the sentinel endpoint is unreachable.
+ * Background status-bar health & active pool period sync mounted in RootLayout.
+ * Reports explicit degraded state when sentinel is unreachable, and hides the
+ * pool pill when no active pool period exists (never shows static "彩池待接").
  */
 export function OpsSentinelSync() {
 	const query = useQuery({
@@ -15,6 +16,12 @@ export function OpsSentinelSync() {
 		retry: false,
 		staleTime: 30_000,
 		refetchInterval: 60_000,
+	});
+	const poolQuery = useQuery({
+		queryKey: poolPeriodsKey,
+		queryFn: () => fetchPoolPeriods(),
+		retry: false,
+		staleTime: 60_000,
 	});
 
 	useEffect(() => {
@@ -34,6 +41,15 @@ export function OpsSentinelSync() {
 			});
 		}
 	}, [query.data, query.isError]);
+
+	useEffect(() => {
+		const first = poolQuery.data?.[0];
+		if (!first) {
+			workstationActions.setActivePoolSummary(null);
+			return;
+		}
+		workstationActions.setActivePoolSummary({ periodNo: first.period_no, gameLabel: "14场/任9" });
+	}, [poolQuery.data]);
 
 	return null;
 }

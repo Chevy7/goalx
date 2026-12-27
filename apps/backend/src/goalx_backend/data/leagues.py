@@ -9,6 +9,22 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
+CompetitionLiquidityTier = Literal["tier1", "corpus_secondary", "non_core"]
+
+#: 一线高流动性核心赛事（五大联赛 + 欧冠/欧罗巴；MD-07 基准 σ_p ×1.00）
+TIER1_COMPETITIONS: frozenset[str] = frozenset(
+    {"英超", "西甲", "德甲", "意甲", "法甲", "欧冠杯", "欧罗巴杯"}
+)
+
+#: 赛事流动性分层 σ_p 异方差乘数（严格单调：tier1 < corpus_secondary < non_core）
+COMPETITION_SIGMA_MULTIPLIER: dict[CompetitionLiquidityTier, float] = {
+    "tier1": 1.00,
+    "corpus_secondary": 1.25,
+    "non_core": 1.50,
+}
+
 # CorpusScope 中文联赛 ↔ fdhist 联赛码（ADR-0010：15 项中 11 项重叠，
 # 门①场次对账的重叠联赛全集）
 LEAGUE_TO_FD: dict[str, str] = {
@@ -112,3 +128,24 @@ def scope_label_of(
         return name
     canonical = RAW_LABEL_TO_SCOPE.get(name)
     return canonical if canonical is not None and canonical in scope else None
+
+
+def classify_competition_liquidity_tier(
+    competition: str, db_tier: str | None = None
+) -> CompetitionLiquidityTier:
+    """
+    Classify competition liquidity tier for heteroskedastic ``σ_p`` (MD-07 / Ex-5).
+
+    Normalized through ``JC_LEAGUE_ALIASES`` and ``scope_label_of`` so aliases like
+    ``欧冠`` / ``欧联`` / ``瑞典超`` map cleanly.
+    """
+    cleaned = competition.strip()
+    canonical = JC_LEAGUE_ALIASES.get(cleaned, cleaned)
+    scoped = scope_label_of(canonical)
+    if canonical in TIER1_COMPETITIONS or scoped in TIER1_COMPETITIONS:
+        return "tier1"
+    if db_tier == "tier1":
+        return "tier1"
+    if scoped is not None:
+        return "corpus_secondary"
+    return "non_core"

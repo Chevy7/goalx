@@ -10,7 +10,14 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from goalx_backend.betting.tax_cliff import TaxCliffEvaluation, evaluate_tax_cliff
+from goalx_backend.betting.tax_cliff import (
+    OpenLiveTaxBet,
+    TaxCliffEvaluation,
+    TaxLegRef,
+    compute_conditional_tax_group_prize,
+    evaluate_tax_cliff,
+)
+from goalx_backend.data.leagues import CompetitionLiquidityTier
 from goalx_backend.modelling.pricing_kernel import (
     DEFAULT_K_CONSERVATIVE,
     AnchorTier,
@@ -77,6 +84,7 @@ class SelectionCandidate:
     #: 竞彩让球线（如 -1.0；用于记录与展示）
     goal_line: float | None = None
     correlation_group: str | None = None
+    competition_tier: CompetitionLiquidityTier = "tier1"
 
 
 @dataclass(frozen=True)
@@ -106,7 +114,7 @@ class ParlayAdmissionDecision:
     tax_cliff: TaxCliffEvaluation | None
 
 
-def evaluate_selection_admission(
+def evaluate_selection_admission(  # noqa: C901
     candidate: SelectionCandidate,
     *,
     k: float = DEFAULT_K_CONSERVATIVE,
@@ -140,7 +148,12 @@ def evaluate_selection_admission(
         reasons.append("unconfirmed_identity")
     if quote_utc > effective_cutoff:
         reasons.append("lookahead_rejected")
-    if candidate.anchor_tier == "none" or (
+    if candidate.competition_tier == "non_core" and candidate.anchor_tier in (
+        "soft_only",
+        "none",
+    ):
+        reasons.append("non_core_missing_sharp_anchor")
+    elif candidate.anchor_tier == "none" or (
         candidate.anchor_tier == "soft_only" and not allow_soft_anchor
     ):
         reasons.append("no_sharp_anchor")
@@ -287,3 +300,143 @@ def evaluate_two_leg_parlay(  # noqa: PLR0913 显式跨阶开关与单源税阶�
         joint_odds=round(joint_odds, 4),
         tax_cliff=cliff,
     )
+
+
+# ---------------------------------------------------------------------------
+# MD-08 / Ex-6: 竞彩非单固 2串1 整票税后最优低损配腿推荐器
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CompanionPrimaryLeg:
+    """主腿输入（通常为选注坞内唯一的非单固 HAD/HHAD 腿）。"""
+
+    fixture_id: int
+    business_date: str
+    market_code: str
+    selection_code: str
+    odds: float
+    p_conservative: float
+    goal_line: float | None = None
+
+
+@dataclass(frozen=True)
+class CompanionPoolOption:
+    """在售配腿候选选项（仅限未过 SaleStop 的 HAD / HHAD）。"""
+
+    fixture_id: int
+    match_code: str
+    business_date: str
+    home_team: str
+    away_team: str
+    kickoff_utc: str
+    market_code: str
+    selection_code: str
+    odds: float
+    p_conservative: float
+    goal_line: float | None = None
+    is_single: bool = False
+    is_open: bool = True
+    adverse_selection_trap: bool = False
+    anchor_tier: AnchorTier = "pinnacle"
+    competition_tier: CompetitionLiquidityTier = "tier1"
+
+
+@dataclass(frozen=True)
+class RankedCompanionLeg:
+    """Top-K 2串1 整票税后最优低损配腿候选。"""
+
+    option: CompanionPoolOption
+    leg_friction: float
+    joint_odds: float
+    joint_p_conservative: float
+    joint_after_tax_ev_lower: float
+    tax_zone: str
+    same_group_existing_prize: float
+    joint_tax_group: str
+    shifts_tax_group: bool
+
+
+def rank_companion_legs(
+    primary: CompanionPrimaryLeg,
+    pool: list[CompanionPoolOption],
+    *,
+    stake: float,
+    mode: str = "paper",
+    open_tax_bets: list[OpenLiveTaxBet] | None = None,
+    top_k: int = 3,
+) -> list[RankedCompanionLeg]:
+    """
+    从合法在售池筛选并按整票税后保守 ``EV_lower`` 降序返回 Top-K 低损配腿。
+
+    硬排除：同场、停售/关盘、逆向选择陷阱、缺失尖锐锚（含非核心缺锚）、
+    万元死区阻断项及税后 ``EV_lower <= 0`` 组合。
+    """
+    bets = open_tax_bets or []
+    ranked: list[RankedCompanionLeg] = []
+    for opt in pool:
+        if opt.fixture_id == primary.fixture_id:
+            continue
+        if not opt.is_open or opt.adverse_selection_trap:
+            continue
+        if opt.anchor_tier == "none":
+            continue
+        if opt.anchor_tier == "soft_only":
+            continue
+        if opt.odds <= 1.0 or opt.p_conservative <= 0.0:
+            continue
+        joint_group = max(primary.business_date, opt.business_date)
+        existing = 0.0
+        if mode == "live" and bets:
+            existing = compute_conditional_tax_group_prize(
+                bets,
+                target_tax_group=joint_group,
+                draft_legs=[
+                    TaxLegRef(
+                        fixture_id=primary.fixture_id,
+                        market_code=primary.market_code,
+                        selection_code=primary.selection_code,
+                        goal_line=primary.goal_line,
+                    ),
+                    TaxLegRef(
+                        fixture_id=opt.fixture_id,
+                        market_code=opt.market_code,
+                        selection_code=opt.selection_code,
+                        goal_line=opt.goal_line,
+                    ),
+                ],
+            )
+        p_joint = max(0.0, min(1.0, primary.p_conservative * opt.p_conservative))
+        cliff = evaluate_tax_cliff(
+            [primary.odds, opt.odds],
+            stake,
+            same_group_existing_prize=existing,
+            conservative_prob=p_joint,
+        )
+        if cliff.blocked_by_default:
+            continue
+        if cliff.after_tax_ev is None or cliff.after_tax_ev <= 0.0:
+            continue
+        leg_friction = round(opt.p_conservative * opt.odds - 1.0, 4)
+        ranked.append(
+            RankedCompanionLeg(
+                option=opt,
+                leg_friction=leg_friction,
+                joint_odds=round(primary.odds * opt.odds, 4),
+                joint_p_conservative=round(p_joint, 4),
+                joint_after_tax_ev_lower=cliff.after_tax_ev,
+                tax_zone=cliff.zone,
+                same_group_existing_prize=existing,
+                joint_tax_group=joint_group,
+                shifts_tax_group=joint_group > primary.business_date,
+            )
+        )
+    ranked.sort(
+        key=lambda item: (
+            item.joint_after_tax_ev_lower,
+            item.leg_friction,
+            -item.option.odds,
+        ),
+        reverse=True,
+    )
+    return ranked[: max(1, top_k)]

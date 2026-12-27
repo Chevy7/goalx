@@ -17,6 +17,12 @@ describe("workstation-store", () => {
 				headline: "哨兵待接",
 				pendingAdjudications: null,
 			},
+			activePoolSummary: null,
+			lastDeskSearch: null,
+			lastBoardSyncedAtMs: null,
+			autoPoll30s: false,
+			nearestSaleStopMs: null,
+			activeAsOf: null,
 		});
 
 		// Runtime sentinelSummary must NOT persist to localStorage and must ignore identical updates

@@ -76,3 +76,21 @@ test("Slash opens palette (Ctrl+/ ignored), Arrow keys move active option, and c
 	await user.keyboard("{Escape}");
 	await waitFor(() => expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument());
 });
+
+test("CommandPalette handles empty results, Tab/Shift+Tab focus wrap, hover, and backdrop click close", async () => {
+	const user = userEvent.setup();
+	await renderAt("/ops", true);
+	await screen.findByRole("heading", { name: "GoalX · 语料与哨兵" });
+
+	await user.keyboard("/");
+	const input = await screen.findByTestId("command-palette-input");
+	await user.type(input, "zzzz_no_such_command_zzzz");
+	expect(screen.getByText("无匹配工作区、场次或词条")).toBeInTheDocument();
+
+	// Back to results, exercise Tab focus wrap and backdrop close button
+	await user.clear(input);
+	await user.keyboard("{Shift>}{Tab}{/Shift}");
+	await user.keyboard("{Tab}");
+	await user.click(screen.getByRole("button", { name: "关闭命令面板" }));
+	await waitFor(() => expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument());
+});

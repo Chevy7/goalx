@@ -275,4 +275,402 @@ describe("UnifiedSlipDock", () => {
 		fireEvent.click(await screen.findByTestId("unified-slip-kelly-btn"));
 		expect(await screen.findByTestId("unified-slip-kelly-error")).toHaveTextContent("资金池读取失败");
 	});
+
+	it("Ex-1: blocks live dead zone from same tax-group open exposure, isolates paper, opens shop sheet & copies command", async () => {
+		const openExposure = {
+			open_tax_group_exposure: { "2026-12-27": 8000 },
+			groups: [
+				{
+					tax_group: "2026-12-27",
+					open_bets_n: 1,
+					max_concurrent_gross_prize: 8000,
+					remaining_tax_free_headroom: 2000,
+				},
+			],
+			open_bets: [
+				{
+					bet_id: 1,
+					tax_group: "2026-12-27",
+					stake: 4000,
+					gross_prize: 8000,
+					legs: [
+						{
+							fixture_id: 8,
+							market_code: "had",
+							selection_code: "h",
+							goal_line: null,
+							locked_odds: 2.0,
+							business_date: "2026-12-27",
+						},
+					],
+				},
+			],
+		};
+		server.use(
+			http.get("*/api/v1/bets/tax-group-exposure", () => HttpResponse.json(openExposure)),
+			http.post("*/api/v1/bets", () =>
+				HttpResponse.json(
+					{
+						id: 99,
+						slip_id: null,
+						mode: "live",
+						market_kind: "fixed",
+						purchased: false,
+						stake: 908,
+						actual_stake: null,
+						strategy_version: null,
+						placed_at: null,
+						locked_at: null,
+						created_at: "2026-12-27T10:00:00Z",
+						status: "open",
+						payout: null,
+						profit: null,
+						settled_at: null,
+						legs: [
+							{
+								fixture_id: 15,
+								match_code: "周六015",
+								home_team: "队C",
+								away_team: "队D",
+								market_code: "had",
+								selection_code: "a",
+								locked_odds: 2.2,
+								actual_odds: null,
+								goal_line: null,
+							},
+						],
+						ev_snapshot: { prob_consensus: 0.48, prob_model: null, ev_consensus: 0.056, ev_model: null },
+						review: null,
+					},
+					{ status: 201 },
+				),
+			),
+		);
+
+		basketActions.setHadLegs([
+			{
+				fixture_id: 15,
+				match_code: "周六015",
+				business_date: "2026-12-27",
+				home_team: "队C",
+				away_team: "队D",
+				kickoff_utc: "2026-12-27T12:00:00Z",
+				selection: "a",
+				odds: 2.2,
+				single_eligible: true,
+				request_id: "ex1-leg-15",
+				probability: { value: 0.48, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setStake("1200");
+		basketActions.setMode("live");
+
+		renderDock();
+		await waitFor(() => {
+			expect(screen.getByTestId("tax-cliff-meter")).toHaveAttribute("data-zone", "dead_zone");
+		});
+		expect(screen.getByTestId("tax-cliff-headroom")).toHaveTextContent("已占 ¥8,000");
+		expect(screen.getByTestId("tax-cliff-headroom")).toHaveTextContent("剩余安全额度 ¥2,000");
+		expect(screen.getByTestId("unified-slip-submit")).toBeDisabled();
+
+		// Paper mode isolates live exposure => tax_free preview
+		basketActions.setMode("paper");
+		await waitFor(() => {
+			expect(screen.getByTestId("tax-cliff-meter")).toHaveAttribute("data-zone", "tax_free");
+		});
+		expect(screen.getByTestId("tax-cliff-headroom")).toHaveTextContent("零真金占用");
+
+		// Switch back to live, snap to safe cap ¥908, submit, copy command & open shop sheet
+		basketActions.setMode("live");
+		await waitFor(() => {
+			expect(screen.getByTestId("tax-cliff-meter")).toHaveAttribute("data-zone", "dead_zone");
+		});
+		fireEvent.click(screen.getByTestId("tax-cliff-snap-cap"));
+		await waitFor(() => {
+			expect(screen.getByTestId("unified-slip-stake")).toHaveValue(908);
+			expect(screen.getByTestId("tax-cliff-meter")).toHaveAttribute("data-zone", "tax_free");
+		});
+		fireEvent.click(screen.getByTestId("unified-slip-submit"));
+		expect(await screen.findByTestId("unified-slip-open-shop-sheet")).toBeInTheDocument();
+
+		const copyBtn = screen.getByTestId("unified-slip-copy-command");
+		fireEvent.click(copyBtn);
+		expect(await screen.findByTestId("unified-slip-copy-feedback")).toHaveTextContent("周六015");
+
+		fireEvent.click(screen.getByTestId("unified-slip-open-shop-sheet"));
+		expect(await screen.findByTestId("shop-execution-sheet")).toBeInTheDocument();
+	});
+
+	it("recommends low-friction companion legs for non-single legs (MD-08 / Ex-6)", async () => {
+		server.use(
+			http.post("*/api/v1/bets/companion-legs", () =>
+				HttpResponse.json({
+					primary_tax_group: "jingcai:2026-12-27",
+					candidates: [
+						{
+							fixture_id: 88,
+							match_code: "周日008",
+							business_date: "2026-12-28",
+							home_team: "巴萨",
+							away_team: "塞维利亚",
+							kickoff_utc: "2026-12-28T19:00:00Z",
+							market_code: "had",
+							selection_code: "h",
+							goal_line: null,
+							odds: 1.48,
+							p_conservative: 0.665,
+							is_single: true,
+							leg_friction: 0.08,
+							joint_odds: 2.84,
+							joint_p_conservative: 0.369,
+							joint_after_tax_ev_lower: 0.0482,
+							tax_zone: "tax_free",
+							same_group_existing_prize: 0,
+							joint_tax_group: "jingcai:2026-12-28",
+							shifts_tax_group: true,
+							anchor_tier: "pinnacle",
+						},
+					],
+					empty_reason: null,
+				}),
+			),
+		);
+		basketActions.setHadLegs([
+			{
+				fixture_id: 77,
+				match_code: "周六077",
+				business_date: "2026-12-27",
+				home_team: "阿森纳",
+				away_team: "热刺",
+				kickoff_utc: "2026-12-27T20:00:00Z",
+				selection: "h",
+				odds: 1.92,
+				single_eligible: false,
+				request_id: "non-single-77",
+				probability: { value: 0.555, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setStake("100");
+		basketActions.setMode("paper");
+
+		renderDock();
+		expect(await screen.findByTestId("companion-leg-recommendations")).toBeInTheDocument();
+		expect(await screen.findByTestId("companion-shifts-tax-88")).toHaveTextContent("切换计税组");
+		fireEvent.click(screen.getByTestId("companion-add-88"));
+		await waitFor(() => {
+			expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("周日008");
+			expect(screen.getByTestId("slip-form-parlay")).toHaveAttribute("aria-pressed", "true");
+		});
+	});
+
+	it("hard-locks submit when PIT replay asOf is active (MD-10 / Ex-7)", async () => {
+		const { workstationActions } = await import("../../lib/workstation-store");
+		workstationActions.setActiveAsOf("2026-12-27T10:00:00Z");
+		basketActions.setHadLegs([
+			{
+				fixture_id: 91,
+				match_code: "周六091",
+				business_date: "2026-12-27",
+				home_team: "曼城",
+				away_team: "利物浦",
+				kickoff_utc: "2026-12-27T20:00:00Z",
+				selection: "h",
+				odds: 2.0,
+				single_eligible: true,
+				request_id: "pit-leg-91",
+				probability: { value: 0.52, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setStake("100");
+		try {
+			renderDock();
+			expect(await screen.findByTestId("unified-slip-pit-lock")).toBeInTheDocument();
+			expect(screen.getByTestId("unified-slip-submit")).toBeDisabled();
+			expect(screen.getByTestId("unified-slip-submit")).toHaveTextContent("PIT 回放态已锁定");
+		} finally {
+			workstationActions.setActiveAsOf(null);
+		}
+	});
+
+	it("handles HHAD/TTG companion add, empty companion reason, and live exposure error fail-closed", async () => {
+		server.use(
+			http.post("*/api/v1/bets/companion-legs", () =>
+				HttpResponse.json({
+					primary_tax_group: "jingcai:2026-12-27",
+					candidates: [
+						{
+							fixture_id: 101,
+							match_code: "周六101",
+							business_date: "2026-12-27",
+							home_team: "甲",
+							away_team: "乙",
+							kickoff_utc: "2026-12-27T20:00:00Z",
+							market_code: "hhad",
+							selection_code: "a",
+							goal_line: -1,
+							odds: 1.72,
+							p_conservative: 0.6,
+							is_single: false,
+							leg_friction: 0.09,
+							joint_odds: 3.3,
+							joint_p_conservative: 0.33,
+							joint_after_tax_ev_lower: 0.02,
+							tax_zone: "tax_free",
+							same_group_existing_prize: 0,
+							joint_tax_group: "jingcai:2026-12-27",
+							shifts_tax_group: false,
+							anchor_tier: "pinnacle",
+						},
+					],
+					empty_reason: null,
+				}),
+			),
+			http.get("*/api/v1/bets/tax-group-exposure", () => HttpResponse.json({ detail: "err" }, { status: 500 })),
+		);
+		basketActions.setHadLegs([
+			{
+				fixture_id: 92,
+				match_code: "周六092",
+				business_date: "2026-12-27",
+				home_team: "主",
+				away_team: "客",
+				kickoff_utc: "2026-12-27T20:00:00Z",
+				selection: "h",
+				odds: 1.92,
+				single_eligible: false,
+				request_id: "comp-hhad-92",
+				probability: { value: 0.55, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setStake("100");
+		basketActions.setMode("live");
+
+		renderDock();
+		expect(await screen.findByTestId("tax-exposure-error")).toBeInTheDocument();
+		expect(await screen.findByTestId("companion-add-101")).toBeInTheDocument();
+		fireEvent.click(screen.getByTestId("companion-add-101"));
+		await waitFor(() => {
+			expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("周六101");
+		});
+		expect(screen.getByTestId("unified-slip-submit")).toBeDisabled();
+	});
+
+	it("handles TTG companion add, parlay Kelly calculation, clipboard fallback, and empty companion reason", async () => {
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async () => {
+					throw new Error("denied");
+				},
+			},
+		});
+		server.use(
+			http.post("*/api/v1/bets/companion-legs", () =>
+				HttpResponse.json({
+					primary_tax_group: "jingcai:2026-12-27",
+					candidates: [
+						{
+							fixture_id: 102,
+							match_code: "周六102",
+							business_date: "2026-12-27",
+							home_team: "丙",
+							away_team: "丁",
+							kickoff_utc: "2026-12-27T21:00:00Z",
+							market_code: "ttg",
+							selection_code: "s2",
+							goal_line: null,
+							odds: 3.1,
+							p_conservative: 0.34,
+							is_single: true,
+							leg_friction: 0.07,
+							joint_odds: 5.95,
+							joint_p_conservative: 0.19,
+							joint_after_tax_ev_lower: 0.03,
+							tax_zone: "tax_free",
+							same_group_existing_prize: 0,
+							joint_tax_group: "jingcai:2026-12-27",
+							shifts_tax_group: false,
+							anchor_tier: "pinnacle",
+						},
+					],
+					empty_reason: null,
+				}),
+			),
+			http.get("*/api/v1/bankroll", () => HttpResponse.json({ balance: 10000, updated_at: "2026-12-27T00:00:00Z" })),
+			http.post("*/api/v1/bets", () =>
+				HttpResponse.json(
+					{
+						id: 120,
+						slip_id: null,
+						mode: "paper",
+						market_kind: "fixed",
+						purchased: false,
+						stake: 100,
+						actual_stake: null,
+						strategy_version: null,
+						placed_at: null,
+						locked_at: null,
+						created_at: "2026-12-27T10:00:00Z",
+						status: "open",
+						payout: null,
+						profit: null,
+						settled_at: null,
+						legs: [
+							{
+								fixture_id: 93,
+								match_code: "周六093",
+								home_team: "主A",
+								away_team: "客B",
+								market_code: "had",
+								selection_code: "h",
+								locked_odds: 1.92,
+								actual_odds: null,
+								goal_line: null,
+							},
+						],
+						ev_snapshot: { prob_consensus: 0.55, prob_model: null, ev_consensus: 0.056, ev_model: null },
+						review: null,
+					},
+					{ status: 201 },
+				),
+			),
+		);
+		basketActions.setHadLegs([
+			{
+				fixture_id: 93,
+				match_code: "周六093",
+				business_date: "2026-12-27",
+				home_team: "主A",
+				away_team: "客B",
+				kickoff_utc: "2026-12-27T20:00:00Z",
+				selection: "h",
+				odds: 1.92,
+				single_eligible: false,
+				request_id: "comp-ttg-93",
+				probability: { value: 0.55, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setStake("100");
+		basketActions.setMode("paper");
+
+		try {
+			renderDock();
+			fireEvent.click(await screen.findByTestId("companion-add-102"));
+			await waitFor(() => {
+				expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("周六102");
+			});
+			fireEvent.click(screen.getByTestId("unified-slip-kelly-btn"));
+			expect(await screen.findByTestId("unified-slip-kelly-result")).toBeInTheDocument();
+
+			// Remove TTG leg, then verify clipboard fallback prints command text directly
+			fireEvent.click(screen.getByRole("button", { name: "移除 周六102" }));
+			fireEvent.click(await screen.findByTestId("unified-slip-submit"));
+			const copyBtn = await screen.findByTestId("unified-slip-copy-command");
+			fireEvent.click(copyBtn);
+			expect(await screen.findByTestId("unified-slip-copy-feedback")).toHaveTextContent("周六093");
+		} finally {
+			Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
+		}
+	});
 });

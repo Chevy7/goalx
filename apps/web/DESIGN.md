@@ -124,7 +124,7 @@ Don't:
 - Don't highlight point-positive bets with `--profit` when `EV_lower ≤ 0`, ineligible, or trapped by adverse protection.
 - Don't rely on color alone to signal profit/loss, staleness, or validation errors — always pair with signs, labels, or icons.
 - Don't render trading/order-placement controls inside read-only Polymarket orderbook views.
-Components (11): Buttons, Chips & Badges, Tables, Navigation, Quantitative Domain Visualizations, Primary Button, Outline Button, Status Pill Badge, Slate Card Surface, Compact Data Table, EV Interval Bar
+Components (14): Buttons, Chips & Badges, Tables, Navigation, Quantitative Domain Visualizations, Primary Button, Outline Button, Status Pill Badge, Slate Card Surface, Compact Data Table, EV Interval Bar, Desk Filter Ribbon, Cross-Venue Hedge Calculator, PIT Time-Machine Bar
 Map: src/styles/design-tokens/tokens-base.css
 Map: src/styles/design-tokens/tokens-semantic.css
 Map: src/styles/design-tokens/tokens-domain.css

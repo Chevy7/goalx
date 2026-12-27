@@ -30,6 +30,8 @@ export interface TaxCliffMeterProps {
 	stake: number;
 	sameGroupExistingPrize?: number;
 	conservativeProb?: number | null;
+	mode?: "paper" | "live";
+	taxGroup?: string;
 	overrideAccepted?: boolean;
 	onOverrideChange?: (accepted: boolean) => void;
 	onSnapToCap?: (cap: number) => void;
@@ -47,6 +49,8 @@ export function TaxCliffMeter({
 	stake,
 	sameGroupExistingPrize = 0,
 	conservativeProb = null,
+	mode,
+	taxGroup,
 	overrideAccepted = false,
 	onOverrideChange,
 	onSnapToCap,
@@ -176,6 +180,29 @@ export function TaxCliffMeter({
 				<span>¥10,000 免税线</span>
 				<span>¥12,500</span>
 			</div>
+
+			{mode === "live" || sameGroupExistingPrize > 0 ? (
+				<p
+					data-testid="tax-cliff-headroom"
+					className={`rounded border border-border/60 bg-surface-1 px-2 py-1 text-[11px] text-muted-foreground ${TABULAR_NUMS}`}
+				>
+					{taxGroup ? `计税组 ${taxGroup} · ` : ""}当期免税桶已占{" "}
+					<strong className="font-mono text-foreground">
+						¥{sameGroupExistingPrize.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}
+					</strong>
+					{" · "}剩余安全额度{" "}
+					<strong className="font-mono text-foreground">
+						¥{Math.max(0, 10_000 - sameGroupExistingPrize).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}
+					</strong>
+				</p>
+			) : mode === "paper" ? (
+				<p
+					data-testid="tax-cliff-headroom"
+					className="rounded border border-border/60 bg-surface-1 px-2 py-1 text-[11px] text-muted-foreground"
+				>
+					纸面模拟 · 零真金占用（等额税阶预览）
+				</p>
+			) : null}
 
 			<div className={`grid grid-cols-2 gap-1.5 rounded bg-surface-1/80 p-2 ${TABULAR_NUMS}`}>
 				<div>

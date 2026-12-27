@@ -65,12 +65,23 @@ export type FixtureDetailTab = "summary" | "odds" | "matrix" | "evidence" | "not
 
 export interface FixtureDetailSearch {
 	tab?: FixtureDetailTab;
+	asOf?: string;
+}
+
+function optionalIsoTimestamp(raw: unknown): string | undefined {
+	const value = optionalString(raw);
+	if (value === undefined) return undefined;
+	if (!/(?:Z|[+-]\d{2}:\d{2})$/u.test(value)) return undefined;
+	const parsed = new Date(value);
+	return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
 }
 
 export function validateFixtureDetailSearch(search: RawSearch): FixtureDetailSearch {
 	const out: FixtureDetailSearch = {};
 	const tab = optionalEnum(search["tab"], ["summary", "odds", "matrix", "evidence", "notes"] as const);
 	if (tab !== undefined) out.tab = tab;
+	const asOf = optionalIsoTimestamp(search["asOf"]);
+	if (asOf !== undefined) out.asOf = asOf;
 	return out;
 }
 
@@ -212,37 +223,125 @@ export function validateValidationSearch(search: RawSearch): ValidationSearch {
 	return out;
 }
 
-export type DeskView = "triage" | "all" | "had" | "goals" | "pool" | "pool4" | "polymarket";
+export type DeskView = "tape" | "triage" | "pool";
+export type DeskVenueFilter = "all" | "sporttery" | "single" | "pool_listed" | "polymarket" | "dual";
+export type DeskTierFilter = "all" | "tier1" | "corpus15";
+export type DeskMarketGroup = "had_hhad" | "goals";
+export type DeskWindowMode = "6h" | "24h" | "72h" | "day";
+export type DeskSortKey = "ev_lower" | "kickoff" | "drift" | "liquidity";
+export type DeskPoolGame = "ttt14_pick9" | "goals4";
 
 export interface DeskSearch {
 	view?: DeskView;
+	venue?: DeskVenueFilter;
+	tier?: DeskTierFilter;
+	leagues?: string;
+	marketGroup?: DeskMarketGroup;
+	window?: DeskWindowMode;
 	date?: string;
 	league?: string;
 	days?: number;
+	hideClosed?: boolean;
+	onlyEdge?: boolean;
+	sort?: DeskSortKey;
 	q?: string;
+	poolGame?: DeskPoolGame;
 	market?: MarketGoalsKind | MarketPoolKind;
 	mode?: MarketHadMode;
 	period?: string;
+	asOf?: string;
+}
+
+function optionalBoolean(raw: unknown): boolean | undefined {
+	if (typeof raw === "boolean") return raw;
+	if (raw === "true" || raw === "1") return true;
+	if (raw === "false" || raw === "0") return false;
+	return undefined;
 }
 
 export function validateDeskSearch(search: RawSearch): DeskSearch {
 	const out: DeskSearch = {};
-	const view = optionalEnum(search["view"], ["triage", "all", "had", "goals", "pool", "pool4", "polymarket"] as const);
-	if (view !== undefined) out.view = view;
+	const rawView = optionalString(search["view"]);
+	if (rawView === "tape" || rawView === "triage" || rawView === "pool") {
+		out.view = rawView;
+	} else if (rawView === "all") {
+		out.view = "tape";
+	} else if (rawView === "had") {
+		out.view = "tape";
+		out.venue = "sporttery";
+		out.marketGroup = "had_hhad";
+	} else if (rawView === "goals") {
+		out.view = "tape";
+		out.venue = "sporttery";
+		out.marketGroup = "goals";
+	} else if (rawView === "polymarket") {
+		out.view = "tape";
+		out.venue = "polymarket";
+	} else if (rawView === "pool4") {
+		out.view = "pool";
+		out.poolGame = "goals4";
+	}
+
+	const venue = optionalEnum(search["venue"], [
+		"all",
+		"sporttery",
+		"single",
+		"pool_listed",
+		"polymarket",
+		"dual",
+	] as const);
+	if (venue !== undefined) out.venue = venue;
+
+	const tier = optionalEnum(search["tier"], ["all", "tier1", "corpus15"] as const);
+	if (tier !== undefined) out.tier = tier;
+
+	const leagues = optionalString(search["leagues"]);
+	const league = optionalString(search["league"]);
+	if (leagues !== undefined) {
+		out.leagues = leagues;
+	} else if (league !== undefined) {
+		out.leagues = league;
+	}
+	if (league !== undefined) out.league = league;
+
+	const marketGroup = optionalEnum(search["marketGroup"], ["had_hhad", "goals"] as const);
+	if (marketGroup !== undefined) out.marketGroup = marketGroup;
+
+	const windowMode = optionalEnum(search["window"], ["6h", "24h", "72h", "day"] as const);
+	if (windowMode !== undefined) out.window = windowMode;
+
 	const date = optionalDate(search["date"]);
 	if (date !== undefined) out.date = date;
-	const league = optionalString(search["league"]);
-	if (league !== undefined) out.league = league;
+
 	const days = optionalPositiveInt(search["days"]);
 	if (days !== undefined && days <= 14) out.days = days;
+
+	const hideClosed = optionalBoolean(search["hideClosed"]);
+	if (hideClosed !== undefined) out.hideClosed = hideClosed;
+
+	const onlyEdge = optionalBoolean(search["onlyEdge"]);
+	if (onlyEdge !== undefined) out.onlyEdge = onlyEdge;
+
+	const sort = optionalEnum(search["sort"], ["ev_lower", "kickoff", "drift", "liquidity"] as const);
+	if (sort !== undefined) out.sort = sort;
+
 	const q = optionalString(search["q"]);
 	if (q !== undefined) out.q = q;
+
+	const poolGame = optionalEnum(search["poolGame"], ["ttt14_pick9", "goals4"] as const);
+	if (poolGame !== undefined) out.poolGame = poolGame;
+
 	const market = optionalEnum(search["market"], ["ttg", "crs", "ttt14", "pick9"] as const);
 	if (market !== undefined) out.market = market;
+
 	const mode = optionalEnum(search["mode"], ["had", "hhad", "all"] as const);
 	if (mode !== undefined) out.mode = mode;
+
 	const period = optionalString(search["period"]);
 	if (period !== undefined) out.period = period;
+
+	const asOf = optionalIsoTimestamp(search["asOf"]);
+	if (asOf !== undefined) out.asOf = asOf;
 	return out;
 }
 

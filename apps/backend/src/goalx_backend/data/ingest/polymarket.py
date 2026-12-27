@@ -23,7 +23,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import duckdb
 import httpx
@@ -1145,3 +1145,384 @@ def read_polymarket_shadow_rows(
             }
         )
     return results
+
+
+# ---------------------------------------------------------------------------
+# MD-05 / Ex-4: 同场 90m_3way 三向合成 Overround、Yes/No 等价路径与尖锐变盘时滞
+# ---------------------------------------------------------------------------
+
+LagStatus = Literal["followed", "no_sharp_jump", "unfollowed", "semantic_isolated"]
+
+
+@dataclass(frozen=True)
+class ThreeWayOverroundBand:
+    """三向买盘合成 Overround（单档名义规模，USDC）。"""
+
+    notional_usdc: float
+    overround: float | None
+    sum_vwap: float | None
+    partial_depth: bool
+    missing_outcomes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OutcomeEquivalenceQuote:
+    """单向及双选方向上 ``Yes`` vs 互补 ``No`` 等价最优路径对比。"""
+
+    outcome: MarketOutcome
+    yes_vwap_500: float | None
+    yes_full_500: bool
+    no_vwap_500: float | None
+    no_full_500: bool
+    split_others_vwap_500: float | None
+    split_others_full_500: bool
+    best_complement_route: str | None
+    complement_savings_pp: float | None
+    net_edge_500: float | None
+
+
+@dataclass(frozen=True)
+class ThreeWaySynthesisResult:
+    """同场 ``90m_3way`` 合约组合成微观结构结果。"""
+
+    comparable_to_90m_had: bool
+    primary_semantics: str
+    overround_ladder: tuple[ThreeWayOverroundBand, ...]
+    outcomes: tuple[OutcomeEquivalenceQuote, ...]
+    total_top5_depth_usdc: float
+    best_outcome: MarketOutcome | None
+    best_side_label: str | None
+    best_vwap_500: float | None
+    best_net_edge_500: float | None
+
+
+def _bids_to_synthetic_no_asks(
+    bids: Sequence[OrderbookLevel],
+) -> tuple[OrderbookLevel, ...]:
+    """在二元条件市场中，买互补 ``No`` 等价于 ``1 - Bid(Yes)`` 卖盘阶梯。"""
+    levels: list[OrderbookLevel] = []
+    for lv in bids:
+        if 0.0 < lv.price < 1.0 and lv.size_usdc > 0.0:
+            levels.append(
+                OrderbookLevel(price=round(1.0 - lv.price, 6), size_usdc=lv.size_usdc)
+            )
+    return tuple(sorted(levels, key=lambda x: x.price))
+
+
+_THREE_WAY_OUTCOME_COUNT = 3
+_MIN_SHARP_POINTS_FOR_LAG = 2
+
+
+def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
+    markets: Sequence[Mapping[str, Any]],
+    *,
+    fair_probs_90m: Mapping[str, float] | None = None,
+    notional_ladder: Sequence[float] = DEFAULT_NOTIONAL_LADDER,
+) -> ThreeWaySynthesisResult:
+    """
+    聚合同一 ``fixture_id`` 关联市场的三向买盘合成 Overround 与 ``Yes/No`` 等价成本。
+
+    凡主语义非 ``90m_3way`` 一律硬锁 ``comparable_to_90m_had=False``，
+    且 ``net_edge=None``。
+    """
+    three_way = [
+        m
+        for m in markets
+        if str(m.get("contract_semantics")) == "90m_3way"
+        and str(m.get("outcome")) in {"h", "d", "a"}
+    ]
+    if not three_way:
+        primary_sem = (
+            str(markets[0].get("contract_semantics") or "unmapped_rule")
+            if markets
+            else "unmapped_rule"
+        )
+        return ThreeWaySynthesisResult(
+            comparable_to_90m_had=False,
+            primary_semantics=primary_sem,
+            overround_ladder=(),
+            outcomes=(),
+            total_top5_depth_usdc=0.0,
+            best_outcome=None,
+            best_side_label=None,
+            best_vwap_500=None,
+            best_net_edge_500=None,
+        )
+
+    by_outcome: dict[MarketOutcome, Mapping[str, Any]] = {}
+    total_depth = 0.0
+    for m in three_way:
+        out_key = cast("MarketOutcome", str(m["outcome"]))
+        if out_key not in by_outcome:
+            by_outcome[out_key] = m
+        for lv in m.get("asks") or ():
+            total_depth += max(0.0, float(lv.size_usdc))
+
+    ladder: list[ThreeWayOverroundBand] = []
+    for notional in notional_ladder:
+        missing = tuple(o for o in ("h", "d", "a") if o not in by_outcome)
+        vwaps: list[float] = []
+        partial = bool(missing)
+        for o in ("h", "d", "a"):
+            entry = by_outcome.get(o)
+            if entry is None:
+                continue
+            fill = simulate_vwap_fill(entry.get("asks") or (), notional)
+            if not fill.fully_filled:
+                partial = True
+            if fill.vwap_price is not None:
+                vwaps.append(fill.vwap_price)
+            else:
+                partial = True
+        if len(vwaps) == _THREE_WAY_OUTCOME_COUNT:
+            sum_vwap = round(sum(vwaps), 6)
+            ladder.append(
+                ThreeWayOverroundBand(
+                    notional_usdc=float(notional),
+                    overround=round(sum_vwap - 1.0, 6),
+                    sum_vwap=sum_vwap,
+                    partial_depth=partial,
+                    missing_outcomes=missing,
+                )
+            )
+        else:
+            ladder.append(
+                ThreeWayOverroundBand(
+                    notional_usdc=float(notional),
+                    overround=None,
+                    sum_vwap=None,
+                    partial_depth=True,
+                    missing_outcomes=missing,
+                )
+            )
+
+    ref_notional = 500.0
+    label_map = {"h": "Home", "d": "Draw", "a": "Away"}
+    outcome_quotes: list[OutcomeEquivalenceQuote] = []
+    best_out: MarketOutcome | None = None
+    best_label: str | None = None
+    best_vwap: float | None = None
+    best_edge: float | None = None
+
+    for o in ("h", "d", "a"):
+        out_k = o
+        entry = by_outcome.get(out_k)
+        if entry is None:
+            continue
+        fee_rate = max(0.0, float(entry.get("fee_bps") or 0.0)) / 10_000.0
+        yes_fill = simulate_vwap_fill(entry.get("asks") or (), ref_notional)
+        no_asks = _bids_to_synthetic_no_asks(entry.get("bids") or ())
+        no_fill = simulate_vwap_fill(no_asks, ref_notional)
+        outcomes_tuple: tuple[MarketOutcome, ...] = ("h", "d", "a")
+        others: list[MarketOutcome] = [x for x in outcomes_tuple if x != o]
+        split_vwap: float | None = None
+        split_full = False
+        if all(x in by_outcome for x in others):
+            f1 = simulate_vwap_fill(
+                by_outcome[others[0]].get("asks") or (), ref_notional
+            )
+            f2 = simulate_vwap_fill(
+                by_outcome[others[1]].get("asks") or (), ref_notional
+            )
+            if f1.vwap_price is not None and f2.vwap_price is not None:
+                split_vwap = round(f1.vwap_price + f2.vwap_price, 6)
+                split_full = f1.fully_filled and f2.fully_filled
+        best_comp_route: str | None = None
+        savings_pp: float | None = None
+        if no_fill.vwap_price is not None and split_vwap is not None:
+            no_eff = no_fill.vwap_price + fee_rate
+            split_eff = split_vwap + 2.0 * fee_rate
+            diff_pp = round((split_eff - no_eff) * 100.0, 2)
+            if diff_pp > 0:
+                best_comp_route = "buy_no"
+                savings_pp = diff_pp
+            elif diff_pp < 0:
+                best_comp_route = "split"
+                savings_pp = abs(diff_pp)
+        fair_p = (
+            float(fair_probs_90m[o])
+            if fair_probs_90m is not None and o in fair_probs_90m
+            else None
+        )
+        edge = (
+            round(fair_p - (yes_fill.vwap_price + fee_rate), 6)
+            if fair_p is not None
+            and yes_fill.vwap_price is not None
+            and yes_fill.fully_filled
+            else None
+        )
+        no_edge = (
+            round((1.0 - fair_p) - (no_fill.vwap_price + fee_rate), 6)
+            if fair_p is not None
+            and no_fill.vwap_price is not None
+            and no_fill.fully_filled
+            else None
+        )
+        outcome_quotes.append(
+            OutcomeEquivalenceQuote(
+                outcome=out_k,
+                yes_vwap_500=yes_fill.vwap_price,
+                yes_full_500=yes_fill.fully_filled,
+                no_vwap_500=no_fill.vwap_price,
+                no_full_500=no_fill.fully_filled,
+                split_others_vwap_500=split_vwap,
+                split_others_full_500=split_full,
+                best_complement_route=best_comp_route,
+                complement_savings_pp=savings_pp,
+                net_edge_500=edge,
+            )
+        )
+        # Pick highest fee-adjusted fully-filled side (Yes or complementary No).
+        cand_side: tuple[float, str, float | None] | None = None
+        if edge is not None:
+            cand_side = (edge, f"{label_map[o]} Yes", yes_fill.vwap_price)
+        if no_edge is not None and (cand_side is None or no_edge > cand_side[0]):
+            cand_side = (no_edge, f"{label_map[o]} No", no_fill.vwap_price)
+        if cand_side is not None and (best_edge is None or cand_side[0] > best_edge):
+            best_edge = cand_side[0]
+            best_out = out_k
+            best_label = cand_side[1]
+            best_vwap = cand_side[2]
+        elif best_out is None and yes_fill.vwap_price is not None:
+            best_out = out_k
+            best_label = f"{label_map[o]} Yes"
+            best_vwap = yes_fill.vwap_price
+
+    return ThreeWaySynthesisResult(
+        comparable_to_90m_had=True,
+        primary_semantics="90m_3way",
+        overround_ladder=tuple(ladder),
+        outcomes=tuple(outcome_quotes),
+        total_top5_depth_usdc=round(total_depth, 2),
+        best_outcome=best_out,
+        best_side_label=best_label,
+        best_vwap_500=best_vwap,
+        best_net_edge_500=best_edge,
+    )
+
+
+def compute_sharp_lead_lag(
+    sharp_points: Sequence[tuple[datetime, float]],
+    pm_points: Sequence[tuple[datetime, float]],
+    *,
+    as_of_utc: datetime,
+    jump_threshold: float = 0.015,
+    follow_ratio: float = 0.50,
+    window_hours: float = 24.0,
+) -> tuple[float | None, LagStatus]:
+    """
+    Measure Polymarket reaction lag (seconds) after the latest Pinnacle 1X2 jump.
+
+    Strictly PIT-bounded to ``[as_of_utc - window_hours, as_of_utc]``.
+    Distinguishes ``followed``, ``no_sharp_jump``, and ``unfollowed``.
+    """
+    cutoff = _require_aware_utc(as_of_utc, "as_of_utc")
+    since = cutoff - timedelta(hours=window_hours)
+    sharp_clean = sorted(
+        (
+            (_require_aware_utc(t, "sharp_t"), float(p))
+            for t, p in sharp_points
+            if since <= _require_aware_utc(t, "sharp_t") <= cutoff and math.isfinite(p)
+        ),
+        key=lambda item: item[0],
+    )
+    if len(sharp_clean) < _MIN_SHARP_POINTS_FOR_LAG:
+        return None, "no_sharp_jump"
+
+    latest_jump: tuple[datetime, float, float] | None = None
+    for idx in range(1, len(sharp_clean)):
+        t_cur, p_cur = sharp_clean[idx]
+        _, p_prev = sharp_clean[idx - 1]
+        delta = p_cur - p_prev
+        if abs(delta) >= jump_threshold:
+            latest_jump = (t_cur, p_prev, delta)
+    if latest_jump is None:
+        return None, "no_sharp_jump"
+
+    t_sharp, _, delta = latest_jump
+    target_move = abs(delta) * follow_ratio
+    direction = 1.0 if delta > 0 else -1.0
+
+    pm_clean = sorted(
+        (
+            (_require_aware_utc(t, "pm_t"), float(p))
+            for t, p in pm_points
+            if since <= _require_aware_utc(t, "pm_t") <= cutoff and math.isfinite(p)
+        ),
+        key=lambda item: item[0],
+    )
+    if not pm_clean:
+        return None, "unfollowed"
+
+    # Baseline PM price at or immediately before t_sharp (fallback earliest post-jump).
+    pre_pts = [p for t, p in pm_clean if t <= t_sharp]
+    baseline_pm = pre_pts[-1] if pre_pts else pm_clean[0][1]
+    for t_pm, p_pm in pm_clean:
+        if t_pm < t_sharp:
+            continue
+        if (p_pm - baseline_pm) * direction >= target_move - 1e-9:
+            return round((t_pm - t_sharp).total_seconds(), 1), "followed"
+    return None, "unfollowed"
+
+
+def read_polymarket_orderbook_history(
+    duck_con: duckdb.DuckDBPyConnection | None,
+    *,
+    market_ids: Sequence[str],
+    as_of: str,
+    since_utc: str | None = None,
+) -> dict[str, list[OrderbookSnapshot]]:
+    """Read PIT-filtered historical L2 orderbook snapshots for timeline & lag."""
+    if duck_con is None or not market_ids:
+        return {}
+    as_of_iso = normalize_utc_iso(as_of, "as_of")
+    since_iso = normalize_utc_iso(since_utc, "since_utc") if since_utc else None
+    unique_ids = sorted({str(m) for m in market_ids if str(m).strip()})
+    if not unique_ids:
+        return {}
+    try:
+        existing = {
+            row[0]
+            for row in duck_con.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'main'"
+            ).fetchall()
+        }
+        if ORDERBOOK_DATASET not in existing:
+            return {}
+        params: list[object] = [unique_ids, as_of_iso]
+        since_clause = ""
+        if since_iso is not None:
+            since_clause = (
+                " AND TRY_CAST(observed_at AS TIMESTAMPTZ) >= CAST(? AS TIMESTAMPTZ)"
+            )
+            params.append(since_iso)
+        rows = duck_con.execute(
+            f"""
+            SELECT market_id, observed_at, bids_json, asks_json
+            FROM polymarket_orderbooks
+            WHERE market_id IN (SELECT unnest(?))
+              AND TRY_CAST(observed_at AS TIMESTAMPTZ) <= CAST(? AS TIMESTAMPTZ)
+              {since_clause}
+            ORDER BY market_id ASC, TRY_CAST(observed_at AS TIMESTAMPTZ) ASC
+            """,  # noqa: S608
+            params,
+        ).fetchall()
+    except duckdb.Error:
+        return {}
+    out: dict[str, list[OrderbookSnapshot]] = {}
+    for row in rows:
+        mid = str(row[0])
+        try:
+            obs_dt = datetime.fromisoformat(normalize_utc_iso(str(row[1]), "obs"))
+        except ValueError:
+            continue
+        out.setdefault(mid, []).append(
+            OrderbookSnapshot(
+                market_id=mid,
+                observed_at=obs_dt,
+                bids=_decode_levels(row[2]),
+                asks=_decode_levels(row[3]),
+            )
+        )
+    return out

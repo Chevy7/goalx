@@ -14,6 +14,7 @@ export interface DualTrajectorySparkProps {
 	points: readonly SparkPoint[];
 	width?: number;
 	height?: number;
+	selectionLabel?: string | undefined;
 }
 
 function buildStepPath(coords: readonly { x: number; y: number }[]): string {
@@ -29,7 +30,7 @@ function buildStepPath(coords: readonly { x: number; y: number }[]): string {
 	return parts.join(" ");
 }
 
-export function DualTrajectorySpark({ points, width = 84, height = 24 }: DualTrajectorySparkProps) {
+export function DualTrajectorySpark({ points, width = 84, height = 24, selectionLabel }: DualTrajectorySparkProps) {
 	const vals = points
 		.flatMap((p) => [p.sharp_prob, p.jc_prob])
 		.filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v));
@@ -73,21 +74,37 @@ export function DualTrajectorySpark({ points, width = 84, height = 24 }: DualTra
 	}
 
 	return (
-		<svg
-			data-testid="dual-trajectory-spark"
-			width={width}
-			height={height}
-			viewBox={`0 0 ${width} ${height}`}
-			role="img"
-			aria-label="24小时尖锐锚与竞彩隐含概率对比火花线"
-			className="shrink-0 overflow-visible"
-		>
-			{sharpCoords.length >= 2 ? (
-				<path d={buildStepPath(sharpCoords)} fill="none" stroke="var(--chart-1)" strokeWidth={1.5} />
+		<span className="inline-flex items-center gap-1">
+			{selectionLabel ? (
+				<span
+					data-testid="spark-direction-tag"
+					className="rounded border border-border bg-surface-1 px-1 text-[10px] font-medium text-muted-foreground"
+				>
+					{selectionLabel}
+				</span>
 			) : null}
-			{jcCoords.length >= 2 ? (
-				<path d={buildStepPath(jcCoords)} fill="none" stroke="var(--chart-2)" strokeWidth={1.5} strokeDasharray="3 2" />
-			) : null}
-		</svg>
+			<svg
+				data-testid="dual-trajectory-spark"
+				width={width}
+				height={height}
+				viewBox={`0 0 ${width} ${height}`}
+				role="img"
+				aria-label={`24小时${selectionLabel ?? "主胜"}尖锐锚与竞彩隐含概率对比火花线`}
+				className="shrink-0 overflow-visible"
+			>
+				{sharpCoords.length >= 2 ? (
+					<path d={buildStepPath(sharpCoords)} fill="none" stroke="var(--chart-1)" strokeWidth={1.5} />
+				) : null}
+				{jcCoords.length >= 2 ? (
+					<path
+						d={buildStepPath(jcCoords)}
+						fill="none"
+						stroke="var(--chart-2)"
+						strokeWidth={1.5}
+						strokeDasharray="3 2"
+					/>
+				) : null}
+			</svg>
+		</span>
 	);
 }

@@ -37,8 +37,8 @@ web
 ## Workstation v3 Shell (`4+1` Topology)
 
 - **左侧可折叠导航轨**：5 个一级工作区（`作战台 /desk`、`单场深研 /fixtures/$id`、`票据与账本 /portfolio`、`量化实验室 /lab`、`语料与哨兵 /ops`）+ 次级入口 `词典 /glossary`。窄屏（`<lg`）自动退化为底部导航栏。
-- **顶栏全局态势条**：页面标题 + 可折叠 `CaliberPill` 口径胶囊、哨兵健康灯、`SaleStop`（22:00 CST）倒计时胶囊、彩池状态胶囊、`⌘K` 命令面板、全局账本视角切换、上下文坞开关与主题切换。
-- **右侧双模上下文坞**（`xl:` 宽屏常驻，`b` 键显隐）：`速览`（配合 `j/k` 行焦点零跳转同步单场摘要）与 `选注篮`（跨路由保留草稿并直达锁单）。
+- **顶栏全局态势条**：页面标题 + 可折叠 `CaliberPill` 口径胶囊、哨兵健康灯、`SaleStop`（22:00 CST）倒计时胶囊、同步心跳读数（`r` 键立即重拍）与 `30s` 自动轮询开关、真实在售彩池期次胶囊（无在售期次自动隐藏）、`⌘K` 命令面板、全局账本视角切换、上下文坞开关与主题切换。PIT 回放态挂载全宽琥珀色警示横幅与一键退出按钮。
+- **右侧双模上下文坞**（`xl:` 宽屏常驻，`b` 键显隐）：`速览`（`FixtureInspectorDock`，鼠标单击行与 `j/k` 同步五时钟、Top-5 尖锐书、公允锚与快捷选注；非空选注篮配票时不强行抢焦）与唯一持久化 `选注篮`（`UnifiedSlipDock`，自动聚合真金同计税组在途派彩敞口、非单固 `2串1` 低摩擦伴侣腿推荐、直开手机照单卡与打票口令复制；回放态硬锁建注）。
 - **主工作面**：桌面扩展至流体 `max-w-[1680px]`，配微冷矿石板岩三阶表面（`--surface-0 / --surface-1 / --surface-2`）。
 
 ## Canonical Routes & 15 Lossless Legacy Redirects
@@ -47,14 +47,20 @@ web
 
 | 规范路由 | 工作区 | 子切面（URL 参数） |
 | --- | --- | --- |
-| `/desk` | 作战台 | `?view=triage\|all\|had\|goals\|pool\|pool4` |
-| `/fixtures/$id` | 单场深研 | `?tab=summary\|odds\|matrix\|evidence\|notes` |
+| `/desk` | 作战台 | `?view=tape\|triage\|pool&venue=all\|sporttery\|single\|pool_listed\|polymarket\|dual&tier=all\|tier1\|corpus15&leagues=...&marketGroup=had_hhad\|goals&window=6h\|24h\|72h\|day&hideClosed&onlyEdge&sort&poolGame&asOf` |
+| `/fixtures/$id` | 单场深研 | `?tab=summary\|odds\|matrix\|evidence\|notes&asOf=<ISO>`（支持键盘 `1..5` 秒切） |
 | `/portfolio` | 票据与账本 | `?tab=lifecycle\|history\|ledger\|attribution&mode=paper\|live` |
 | `/lab` | 量化实验室 | `?tab=lifecycle\|calibration\|review` |
 | `/ops` | 语料与哨兵 | `?tab=sentinel\|anchors\|adjudication` |
 | `/glossary` | 术语词典 | `?q=<term>` |
 
-全部 15 条旧路由（`/` 之外的 `/today`、`/fixtures`、`/markets`、`/markets/had`、`/markets/goals`、`/markets/pool`、`/markets/pool4`、`/bets`、`/paper-account`、`/bankroll`、`/history`、`/validation`、`/accuracy`、`/review`、`/settings`）均保留无损重定向，不丢失本地选注篮草稿或账本视角。
+全部 15 条旧路由（`/` 之外的 `/today`、`/fixtures`、`/markets`、`/markets/had`、`/markets/goals`、`/markets/pool`、`/markets/pool4`、`/bets`、`/paper-account`、`/bankroll`、`/history`、`/validation`、`/accuracy`、`/review`、`/settings`）均保留无损重定向（`all/had/goals/polymarket` 归一化至 `view=tape` 配对应 `venue`/`marketGroup`，`pool4` 映射至 `view=pool&poolGame=goals4`），不丢失本地选注篮草稿或账本视角。
+
+## Cross-Venue Fixture Universe & Read-Only Polymarket Boundary (`M-1 ~ M-4`)
+
+- **受控高信噪比母体**：`Fixture` 主盘面解耦竞彩 `MatchCode` 硬耦合，统一覆盖 `CorpusScope 15 ∪ 国彩在售（竞彩 + 传统足彩）∪ Polymarket 已确认关联赛事`；六桶归因与正式前瞻验证分母严格限定于国彩正式母体。
+- **Polymarket 严格只读**：零密钥、零钱包、零签名、零写请求，不混入国彩 `Bet` / `Bankroll` / `计税组`；提供 `90m_3way` 三向合成 Overround、`Yes/No` 等价省点、尖锐领先滞后 `lag_seconds`、多市场 `--venue-pm` 时序叠加与需显式汇率的只读跨场域对冲/锁利试算器。
+- **异方差 `σ_p` 与防假阳性防火墙**：定价核不确定度按赛事流动性层级（`Tier 1 ×1.00 / Corpus 15 ×1.25 / 非核心 ×1.50`）缩放；非核心无尖锐锚强制 `non_core_missing_sharp_anchor`（`仅观察` 中性色防火墙）。
 
 ## Evidence on Hand
 

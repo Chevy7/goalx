@@ -1,7 +1,12 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
-import { SemanticOrderbookLadder, type SemanticOrderbookMarket } from "./semantic-orderbook-ladder";
+import {
+	formatLagBadge,
+	PolymarketSynthesisPanel,
+	SemanticOrderbookLadder,
+	type SemanticOrderbookMarket,
+} from "./semantic-orderbook-ladder";
 
 const MARKET_90M: SemanticOrderbookMarket = {
 	market_id: "m1-90m",
@@ -79,4 +84,85 @@ test("to_advance ladder enforces semantic isolation lock and never subtracts 90m
 
 	expect(screen.getByTestId("semantic-lock-m2-adv")).toHaveTextContent("to_advance · 含加时点球禁止与90m胜率直比");
 	expect(screen.getByTestId("vwap-edge-m2-adv")).toHaveTextContent("—（语义隔离）");
+});
+
+test("PolymarketSynthesisPanel renders 3-way overround, partial depth, Yes/No savings, and lag badge", () => {
+	expect(formatLagBadge(undefined, "insufficient_history")).toBe("历史不足");
+	expect(formatLagBadge(null, "no_sharp_jump")).toBe("无显著跳变");
+	expect(formatLagBadge(null, "unfollowed")).toBe("尚未跟随");
+	expect(formatLagBadge(null, "semantic_isolated")).toBe("语义隔离");
+	expect(formatLagBadge(42, "followed")).toBe("尖锐领先 42s");
+	expect(formatLagBadge(-40, "pm_leads")).toBe("PM领先 40s");
+	expect(formatLagBadge(135, "sharp_leads")).toBe("尖锐领先 2m");
+	expect(formatLagBadge(5, "in_sync")).toBe("同步 (5s)");
+
+	const { unmount } = render(
+		<PolymarketSynthesisPanel
+			synthesis={{
+				comparable_to_90m_had: true,
+				primary_semantics: "90m_3way",
+				total_top5_depth_usdc: 5400,
+				lag_seconds: 135,
+				lag_status: "sharp_leads",
+				overround_ladder: [
+					{ notional_usdc: 500, overround: 0.024, sum_vwap: 1.024, partial_depth: false },
+					{ notional_usdc: 2000, overround: null, partial_depth: true, missing_outcomes: ["d"] },
+				],
+				outcomes: [
+					{
+						outcome: "h",
+						yes_vwap_500: 0.538,
+						yes_full_500: true,
+						no_vwap_500: 0.47,
+						no_full_500: true,
+						split_others_vwap_500: 0.492,
+						split_others_full_500: true,
+						best_complement_route: "buy_no",
+						complement_savings_pp: 2.2,
+						net_edge_500: 0.022,
+					},
+					{
+						outcome: "d",
+						yes_vwap_500: 0.246,
+						yes_full_500: false,
+						no_vwap_500: 0.76,
+						split_others_vwap_500: 0.78,
+						best_complement_route: "split",
+						complement_savings_pp: null,
+						net_edge_500: -0.01,
+					},
+				],
+			}}
+		/>,
+	);
+	expect(screen.getByTestId("pm-synthesis-lag")).toHaveTextContent("尖锐领先 2m");
+	expect(screen.getByTestId("pm-overround-val-500")).toHaveTextContent("2.40%");
+	expect(screen.getByTestId("pm-overround-partial-2000")).toHaveTextContent("缺 平局");
+	expect(screen.getByTestId("pm-equiv-h")).toHaveTextContent("省 2.20pp（买 No）");
+	expect(screen.getByTestId("pm-equiv-d")).toHaveTextContent("-1.00pp");
+
+	render(
+		<SemanticOrderbookLadder
+			market={{
+				...MARKET_90M,
+				market_id: "m-lag",
+				lag_seconds: 135,
+				lag_status: "sharp_leads",
+			}}
+		/>,
+	);
+	expect(screen.getByTestId("lag-badge-m-lag")).toHaveTextContent("尖锐领先 PM");
+	unmount();
+
+	render(
+		<PolymarketSynthesisPanel
+			synthesis={{
+				comparable_to_90m_had: false,
+				primary_semantics: "to_advance",
+				overround_ladder: [],
+				outcomes: [],
+			}}
+		/>,
+	);
+	expect(screen.getByTestId("pm-synthesis-semantics")).toHaveTextContent("to_advance · 语义隔离");
 });

@@ -1,21 +1,21 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { GoalsFixture, GoalsSelection } from "../api/goalx";
-import { createBet, fetchBankroll, fetchGoalsMarket } from "../api/goalx";
+import { fetchBankroll, fetchGoalsMarket } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
-import { type GoalsLeg, GoalsMarketCard, goalsLabel } from "../components/goals-ui";
-import { evClass, kickoffInfo, localTime } from "../components/had-quote-ui";
+import { GoalsMarketCard, goalsLabel } from "../components/goals-ui";
+import { evClass } from "../components/had-quote-ui";
 import { MarketTabs } from "../components/market-tabs";
 import { StatusToast } from "../components/status-toast";
-import { BasketBarView, BasketDrawerView, bankrollForAdvice, StakeAdviceNote } from "../features/betting";
-import { basketActions, basketStore, newRequestId, requestIdForLegs, useBasket } from "../lib/basket-store";
-import { submitBasketUnits } from "../lib/basket-submit";
+import { bankrollForAdvice, StakeAdviceNote, UnifiedSlipDock } from "../features/betting";
+import { basketActions, newRequestId, useBasket } from "../lib/basket-store";
 import { buildGoalsCombo, GOALS_COMBO_CONFIG, type GoalsMarket, rankGoalsFixturesForFeed } from "../lib/combo-engine";
-import { bankrollKey, goalsMarketKey, invalidateLegQuoteQueries } from "../lib/query-keys";
-import { dayNoteOf, errorText, TABULAR_NUMS } from "../lib/ui";
+import { bankrollKey, goalsMarketKey } from "../lib/query-keys";
+import { dayNoteOf, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
+import { workstationActions } from "../lib/workstation-store";
 
 /**
  * 票 wb-05：进球玩法页 `/markets/goals`——玩法轴第二页（ttg/crs）。
@@ -33,17 +33,15 @@ const GOALS_WINDOW_DAYS = 3;
 /** 选注篮上限：与引擎 top-N 一致（单关为主，一篮最多 3 注独立单关）。 */
 const MAX_GOALS_LEGS = GOALS_COMBO_CONFIG.maxPicks;
 
-export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean; asOf?: string | undefined } = {}) {
 	const goalsQuery = useQuery({
-		queryKey: goalsMarketKey(GOALS_WINDOW_DAYS),
-		queryFn: () => fetchGoalsMarket(undefined, GOALS_WINDOW_DAYS),
+		queryKey: goalsMarketKey(GOALS_WINDOW_DAYS, asOf),
+		queryFn: () => fetchGoalsMarket(undefined, GOALS_WINDOW_DAYS, asOf),
 	});
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
-	const queryClient = useQueryClient();
 	const [market, setMarket] = useState<GoalsMarket>("ttg");
 	// 票 06：篮草稿走全站单源 store（与 had 三页共用一份草稿，路由/刷新不丢）
-	const { goalsLegs: legs, stake, strategyVersion, mode, hadLegs, hadPending, goalsPending } = useBasket();
-	const [basketOpen, setBasketOpen] = useState(false);
+	const { goalsLegs: legs, goalsPending } = useBasket();
 	const [message, setMessage] = useState<string | null>(null);
 	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
 
@@ -54,26 +52,13 @@ export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {
 			? buildGoalsCombo({ rows, bankroll: bankrollQuery.data.balance ?? 0, now })
 			: null;
 
-	// 建议仓位输入（票 wb-06）：篮内为独立单关同额提交——按最高 EV 一注的口径
-	const bestLeg = legs.reduce<GoalsLeg | null>((best, leg) => {
-		if (leg.ev === null) return best;
-		if (best === null || best.ev === null || leg.ev > best.ev) return leg;
-		return best;
-	}, null);
-	const basketAdvice = {
-		mode,
-		bankroll: bankrollForAdvice(bankrollQuery),
-		ev: bestLeg?.ev ?? null,
-		odds: bestLeg?.odds ?? null,
-	} as const;
-
 	/** 选注规则：同选项再点=移除；上限=行内提示；独立单关允许同场多注。
 	 * request_id 生成于 pick（票 06）：重试同键，服务端不落双行。
 	 * 提交中篮内容冻结（correctness F1）：逐腿派发期间 pick/移除/带入
 	 * 全禁——失败处理按提交时快照留篮，中途变更会被快照覆写复活。
 	 * 预检只认 store 布尔 goalsPending（票 08 收敛，本页 isPending 是其子集）。 */
 	function pick(fixture: GoalsFixture, pickedMarket: GoalsMarket, selection: GoalsSelection) {
-		if (selection.odds === null || selection.odds === undefined || goalsPending) {
+		if (selection.odds === null || selection.odds === undefined || goalsPending || asOf) {
 			return;
 		}
 		const existing = legs.find(
@@ -93,6 +78,7 @@ export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {
 			{
 				fixture_id: fixture.fixture_id,
 				match_code: fixture.match_code,
+				business_date: fixture.business_date,
 				home_team: fixture.home_team,
 				away_team: fixture.away_team,
 				kickoff_utc: fixture.kickoff_utc,
@@ -107,24 +93,17 @@ export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {
 		setMessage(null);
 	}
 
-	function removeLeg(index: number) {
-		if (goalsPending) {
-			return; // 同 pick：飞行中锁定编辑（票 08 收敛只认 store 布尔）
-		}
-		basketActions.setGoalsLegs(legs.filter((_, i) => i !== index));
-		setMessage(null);
-	}
-
-	/** 一键带入：组合腿就地进本页选注篮（每注独立单关，注额预填）。 */
+	/** 一键带入：组合腿就地进统一选注坞（每注独立单关，注额预填）。 */
 	function applyCombo() {
 		// 全局冻结门（票 04，同 had 侧 F2）：别页/前次飞行本页 isPending 看不到
-		if (combo === null || combo.picks.length === 0 || goalsPending) {
+		if (combo === null || combo.picks.length === 0 || goalsPending || asOf) {
 			return;
 		}
 		basketActions.setGoalsLegs(
 			combo.picks.map((pickEntry) => ({
 				fixture_id: pickEntry.fixture.fixture_id,
 				match_code: pickEntry.fixture.match_code,
+				business_date: pickEntry.fixture.business_date,
 				home_team: pickEntry.fixture.home_team,
 				away_team: pickEntry.fixture.away_team,
 				kickoff_utc: pickEntry.fixture.kickoff_utc,
@@ -138,54 +117,13 @@ export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {
 		);
 		basketActions.setStake(String(combo.picks[0]?.stake ?? GOALS_COMBO_CONFIG.stake.minStakeCny));
 		setMessage(
-			`已带入 ${combo.picks.length} 条推荐——每条按独立单关提交（建议注额 ¥${combo.picks[0]?.stake.toFixed(2)}/注）`,
+			`已带入 ${combo.picks.length} 条推荐至右侧选注坞——每条按独立单关提交（建议注额 ¥${combo.picks[0]?.stake.toFixed(2)}/注）`,
 		);
-		setBasketOpen(true);
+		workstationActions.setDockTab("slip");
 	}
 
-	const createSuggestion = useMutation({
-		// 票 08：飞行状态机 withFlight 包提交 + 共享环 submitBasketUnits（409/
-		// 冲突/失败政策与 had 单源）。进球类以单关为主：每腿独立一单元一注
-		mutationFn: () =>
-			basketStore.withFlight("goals", () =>
-				submitBasketUnits({
-					client: queryClient,
-					units: legs.map((leg) => [leg]),
-					post: (unit) =>
-						createBet({
-							mode,
-							stake: Number(stake),
-							strategy_version: strategyVersion.trim() === "" ? null : strategyVersion.trim(),
-							// 单腿单元=腿键（票 06 幂等：requestIdForLegs 恒等 leg.request_id）
-							client_request_id: requestIdForLegs(unit),
-							legs: unit.map((leg) => ({
-								fixture_id: leg.fixture_id,
-								market_code: leg.market,
-								selection_code: leg.selection,
-								locked_odds: leg.odds,
-							})),
-						}),
-					infix: ([leg]) => (leg ? `（${leg.match_code} ${leg.label}）` : ""),
-					successNote: (created, labels) => `已建 ${created.length} 条单关建议（${labels.join("、")}）— 去投注页锁定`,
-					// 未提交 ≠ 失败，分开计数（correctness F3）
-					failureNote: (error, created, index) =>
-						`第 ${index + 1} 笔（${legs[index]?.match_code ?? ""} ${legs[index]?.label ?? ""}）失败：${errorText(error)}` +
-						`——成功 ${created.length} · 失败 1 · 未提交 ${legs.length - index - 1}，失败/未提交腿留篮可重试`,
-					// review P1-1：本页价格源=goals-market（推荐流/组合卡/选注按钮）
-					// ——不失效它则页面停留旧价，重选仍旧价再 409
-					invalidatePriceSource: (client, fixtureIds) => {
-						void client.invalidateQueries({ queryKey: ["goals-market"] });
-						invalidateLegQuoteQueries(client, fixtureIds);
-					},
-					replaceLegs: basketActions.replaceGoalsLegs,
-					report: setMessage,
-					closeBasket: () => setBasketOpen(false),
-				}),
-			),
-	});
-
 	return (
-		<PageFrame title="进球" embedded={embedded}>
+		<PageFrame title="进球" embedded={embedded} dockSlip={<UnifiedSlipDock />}>
 			<div className="pb-24">
 				{embedded ? null : <MarketTabs />}
 				<header className="mb-5">
@@ -427,89 +365,6 @@ export function MarketGoalsPage({ embedded = false }: { embedded?: boolean } = {
 					</>
 				) : null}
 			</div>
-
-			{/* 底部常驻选注条 + 右侧 Drawer：票 08 续作起复用参数化共享件
-			 * （手搓 ~140 行复刻删除——文案/计数/409 政策漂移面随删除消失） */}
-			<BasketBarView
-				testidPrefix="goals-basket"
-				legs={legs}
-				maxLegs={MAX_GOALS_LEGS}
-				summary={
-					legs.length > 0
-						? legs.map((leg) => `${leg.match_code} ${leg.market === "ttg" ? "总进球" : "比分"} ${leg.label}`).join("；")
-						: null
-				}
-				emptyHint='点推荐流赔率或"一键带入"加入；单关须单固'
-				countNote="独立单关"
-				crossNote={hadLegs.length > 0 ? `另有胜平负草稿 ${hadLegs.length} 腿（场次/玩法页提交）` : null}
-				onOpen={() => setBasketOpen(true)}
-			/>
-
-			<BasketDrawerView
-				testidPrefix="goals-basket"
-				open={basketOpen}
-				onOpenChange={setBasketOpen}
-				title="选注篮（独立单关）"
-				description="每条按一注独立单关提交（进球类不组串）；单关须单固（提交时以服务器为准）"
-				emptyHint='未选择。点推荐流赔率或组合卡"一键带入"加入。'
-				legs={legs}
-				legKey={(leg) => `${leg.fixture_id}-${leg.market}-${leg.selection}`}
-				renderLeg={(leg) => {
-					const countdown = kickoffInfo(leg.kickoff_utc, now); // 共享滴答钟（页面级 now）
-					return (
-						<span>
-							<span className="text-xs text-muted-foreground">{leg.match_code}</span>
-							<br />
-							{leg.home_team} vs {leg.away_team}
-							<br />
-							<span className="font-medium">
-								{leg.market === "ttg" ? "总进球" : "比分"} {leg.label}
-							</span>
-							<span className={`${TABULAR_NUMS} ml-2 text-muted-foreground`}>@{leg.odds.toFixed(2)}</span>
-							<span
-								className={`${TABULAR_NUMS} ml-2 text-xs ${countdown.urgent ? "text-warning" : "text-muted-foreground"}`}
-								data-testid="goals-basket-leg-deadline"
-							>
-								开球 {localTime(leg.kickoff_utc)} · {countdown.text}
-							</span>
-						</span>
-					);
-				}}
-				removeLabel={(leg) => `移除 ${leg.match_code} ${leg.label}`}
-				onRemove={(leg) => removeLeg(legs.indexOf(leg))}
-				form={{
-					state: {
-						mode,
-						setMode: basketActions.setMode,
-						stake,
-						setStake: basketActions.setStake,
-						strategyVersion,
-						setStrategyVersion: basketActions.setStrategyVersion,
-					},
-					stakeLabel: "每注金额(¥)",
-					stakeMin: 2,
-					disabled: goalsPending || hadPending,
-				}}
-				submit={{
-					pending: goalsPending,
-					disabled: legs.length === 0,
-					label: `建立 ${legs.length > 0 ? `${legs.length} 注` : ""}单关建议`,
-					onSubmit: () => createSuggestion.mutate(),
-				}}
-			>
-				{legs.length > 0 ? (
-					<div className="mt-3">
-						<StakeAdviceNote
-							mode={basketAdvice.mode}
-							bankroll={basketAdvice.bankroll}
-							ev={basketAdvice.ev}
-							odds={basketAdvice.odds}
-							note="篮内为独立单关同额提交——建议按最高 EV 一注的口径（模型×竞彩价，各注 EV 见列表）"
-							testid="goals-basket-stake-advice"
-						/>
-					</div>
-				) : null}
-			</BasketDrawerView>
 		</PageFrame>
 	);
 }
