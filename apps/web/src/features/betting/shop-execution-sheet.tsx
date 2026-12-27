@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Smartphone } from "lucide-react";
 import { useEffect, useState } from "react";
-import { type Bet, evaluateTaxCliff, recordExecutionReceipt } from "../../api/goalx";
+import { type Bet, evaluateTaxCliff, fetchTaxGroupExposure, recordExecutionReceipt } from "../../api/goalx";
 import {
 	Drawer,
 	DrawerClose,
@@ -11,7 +11,15 @@ import {
 	DrawerHeader,
 	DrawerTitle,
 } from "../../components/ui/drawer";
-import { bankrollKey, betsKey, executionReceiptsKey, slipsKey, taxCliffKey } from "../../lib/query-keys";
+import {
+	bankrollKey,
+	betsKey,
+	executionReceiptsKey,
+	slipsKey,
+	taxCliffKey,
+	taxGroupExposureKey,
+} from "../../lib/query-keys";
+import { computeConditionalGroupPrize } from "../../lib/tax-exposure";
 import { errorText, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
 
 function formatMarketLabel(market: string, goalLine?: number | null): string {
@@ -71,21 +79,36 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 		}
 	}, [bet, open]);
 
+	const exposureQuery = useQuery({
+		queryKey: taxGroupExposureKey,
+		queryFn: fetchTaxGroupExposure,
+		enabled: Boolean(bet && open && bet.mode === "live"),
+		staleTime: 10_000,
+	});
+	const liveOpenBets = bet?.mode === "live" ? (exposureQuery.data?.open_bets ?? []) : [];
+	const matchingOpenBet = bet ? liveOpenBets.find((item) => item.bet_id === bet.id) : undefined;
+	const targetTaxGroup = matchingOpenBet?.tax_group ?? liveOpenBets[0]?.tax_group ?? "";
+	const sameGroupExistingPrize =
+		bet && bet.mode === "live" && targetTaxGroup
+			? computeConditionalGroupPrize(liveOpenBets, targetTaxGroup, bet.legs, bet.id)
+			: 0;
+	const exposureReady = bet?.mode !== "live" || (!exposureQuery.isPending && !exposureQuery.isError);
+
 	const cliffQuery = useQuery({
 		queryKey: taxCliffKey({
 			leg_odds: legOdds,
 			stake: bet?.stake ?? 0,
-			same_group_existing_prize: 0,
+			same_group_existing_prize: sameGroupExistingPrize,
 			conservative_prob: conservativeProb,
 		}),
 		queryFn: () =>
 			evaluateTaxCliff({
 				leg_odds: legOdds,
 				stake: bet?.stake ?? 0,
-				same_group_existing_prize: 0,
+				same_group_existing_prize: sameGroupExistingPrize,
 				conservative_prob: conservativeProb,
 			}),
-		enabled: Boolean(bet && open && legOdds.length > 0 && legOdds.every((o) => o > 1)),
+		enabled: Boolean(bet && open && exposureReady && legOdds.length > 0 && legOdds.every((o) => o > 1)),
 		staleTime: 10_000,
 	});
 
@@ -119,6 +142,7 @@ export function ShopExecutionSheet({ bet, open, onOpenChange, onRecorded }: Shop
 			void queryClient.invalidateQueries({ queryKey: bankrollKey });
 			void queryClient.invalidateQueries({ queryKey: slipsKey });
 			void queryClient.invalidateQueries({ queryKey: executionReceiptsKey });
+			void queryClient.invalidateQueries({ queryKey: taxGroupExposureKey });
 			const msg =
 				receipt.outcome === "aborted_below_floor"
 					? `注 #${receipt.bet_id} 已标记跌破红线弃单（零资金扣款，纪律样本已归档）。`

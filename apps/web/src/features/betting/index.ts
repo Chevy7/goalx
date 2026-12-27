@@ -1,11 +1,4 @@
-export {
-	BasketBar,
-	BasketBarView,
-	BasketDrawer,
-	BasketDrawerView,
-	SlipFormChooser,
-	useHadBasket,
-} from "./had-basket";
+export { SlipFormChooser, useHadBasket } from "./had-basket";
 export { ShopExecutionSheet } from "./shop-execution-sheet";
 export {
 	bankrollForAdvice,

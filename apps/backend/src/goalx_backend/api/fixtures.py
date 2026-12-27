@@ -13,11 +13,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from goalx_backend import odds_math as om
-from goalx_backend.api.deps import get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.api.polymarket import (
+    PolymarketFixtureSynthesisView,
     PolymarketShadowMarketView,
+    build_fixture_synthesis_view,
     build_shadow_market_views,
 )
+from goalx_backend.betting import store as bt_store
 from goalx_backend.data import (
     corpus_duckdb,
     mapping,
@@ -26,6 +29,12 @@ from goalx_backend.data import (
     today,
 )
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import pool as pool_store
+from goalx_backend.data.ingest import polymarket as pm
+from goalx_backend.data.leagues import (
+    CompetitionLiquidityTier,
+    classify_competition_liquidity_tier,
+)
 from goalx_backend.data.quote_evidence import (
     DEFAULT_FRESHNESS_SECONDS,
     DEFAULT_PAIR_GAP_SECONDS,
@@ -34,10 +43,13 @@ from goalx_backend.data.quote_evidence import (
 from goalx_backend.data.today import (
     HadQuoteStatus,
     NoCandidateAttribution,
+    PolymarketVenueSummary,
+    PoolVenueListing,
     SelectionTriple,
     TodayFixtureView,
     build_today_view,
 )
+from goalx_backend.db import atomic
 from goalx_backend.evaluation import bucket_face, live_pricing
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.forecast import (
@@ -56,10 +68,121 @@ DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 MAX_WINDOW_DAYS = 7  # 场次列表日期窗口上限（票 wb-01：前端 3 日，留余量）
 
 
+def _resolve_as_of(as_of: str | None) -> tuple[datetime, str]:
+    """Parse optional aware ISO ``as_of`` query param (422 on naive/invalid)."""
+    if as_of is None:
+        moment = datetime.now(tz=UTC)
+        return moment, moment.isoformat(timespec="seconds")
+    try:
+        parsed = datetime.fromisoformat(as_of.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise HTTPException(
+            status_code=422, detail="as_of 必须包含时区信息（如 Z 或 +08:00）"
+        )
+    moment = parsed.astimezone(UTC)
+    return moment, moment.isoformat(timespec="seconds")
+
+
+VenueFilter = Literal["all", "sporttery", "single", "pool_listed", "polymarket", "dual"]
+DeskWindowMode = Literal["6h", "24h", "72h", "day"]
+
+
+def _attach_venue_listings(  # noqa: C901
+    db: sqlite3.Connection,
+    duck_con: quote_evidence.DuckCon | None,
+    rows: list[TodayFixtureView],
+    *,
+    moment_iso: str,
+) -> None:
+    if not rows:
+        return
+    fids = [r.fixture_id for r in rows]
+    pool_map = pool_store.pool_listings_for_fixtures(db, fids)
+    pm_raw = pm.read_polymarket_shadow_rows(duck_con, as_of=moment_iso)
+    pm_by_fid: dict[int, list[dict[str, object]]] = {}
+    for entry in pm_raw:
+        fid_raw = entry.get("fixture_id")
+        if fid_raw is not None:
+            pm_by_fid.setdefault(int(fid_raw), []).append(entry)
+    for row in rows:
+        raw_pools = pool_map.get(row.fixture_id, ())
+        if raw_pools:
+            row.pool_listings = [
+                PoolVenueListing.model_validate(item) for item in raw_pools
+            ]
+        pm_entries = pm_by_fid.get(row.fixture_id)
+        if pm_entries:
+            fair_map: dict[str, float] | None = None
+            src_prob = row.fair_prob or row.eu_prob
+            if src_prob is not None:
+                fair_map = {
+                    k: v
+                    for k, v in (
+                        ("h", src_prob.h),
+                        ("d", src_prob.d),
+                        ("a", src_prob.a),
+                    )
+                    if v is not None
+                }
+            syn = build_fixture_synthesis_view(pm_entries, fair_probs_90m=fair_map)
+            if syn is not None:
+                best_out: Literal["h", "d", "a"] | None
+                if syn.best_outcome == "h":
+                    best_out = "h"
+                elif syn.best_outcome == "d":
+                    best_out = "d"
+                elif syn.best_outcome == "a":
+                    best_out = "a"
+                else:
+                    best_out = None
+                row.polymarket_listing = PolymarketVenueSummary(
+                    market_count=syn.market_count,
+                    primary_semantics=syn.primary_semantics,
+                    comparable_to_90m_had=syn.comparable_to_90m_had,
+                    best_outcome=best_out,
+                    best_side_label=syn.best_side_label,
+                    vwap_500_price=syn.best_vwap_500,
+                    total_top5_depth_usdc=syn.total_top5_depth_usdc,
+                    net_edge_500=syn.best_net_edge_500,
+                    lag_seconds=syn.lag_seconds,
+                    lag_status=syn.lag_status,
+                    observed_at=syn.observed_at,
+                )
+
+
+def _filter_rows_by_venue(
+    rows: list[TodayFixtureView], venue: VenueFilter
+) -> list[TodayFixtureView]:
+    if venue == "all":
+        return rows
+    if venue == "sporttery":
+        return [r for r in rows if r.sporttery_listing is not None]
+    if venue == "single":
+        return [
+            r
+            for r in rows
+            if r.sporttery_listing is not None and r.sporttery_listing.is_single
+        ]
+    if venue == "pool_listed":
+        return [r for r in rows if bool(r.pool_listings)]
+    if venue == "polymarket":
+        return [r for r in rows if r.polymarket_listing is not None]
+    return [
+        r
+        for r in rows
+        if r.sporttery_listing is not None
+        and r.polymarket_listing is not None
+        and r.polymarket_listing.comparable_to_90m_had
+    ]
+
+
 @router.get(
     "/today",
-    summary="竞彩场次对照表(按业务日窗口)",
+    summary="受控全球赛程与竞彩场次对照表(支持场域/赛事/时间窗/PIT)",
     response_model=list[TodayFixtureView],
+    responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
 )
 def get_today_fixtures(
     db: DbDep,
@@ -69,20 +192,39 @@ def get_today_fixtures(
     days: Annotated[
         int, Query(ge=1, le=MAX_WINDOW_DAYS, description="窗口天数(默认1=单日)")
     ] = 1,
+    as_of: Annotated[
+        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO);默认当前时刻")
+    ] = None,
+    venue: Annotated[
+        VenueFilter,
+        Query(description="场域筛选(all/sporttery/single/pool_listed/polymarket/dual)"),
+    ] = "all",
+    leagues: Annotated[str | None, Query(description="逗号分隔规范赛事名集合")] = None,
+    window: Annotated[
+        DeskWindowMode, Query(description="时间窗(day/6h/24h/72h)")
+    ] = "day",
 ) -> list[TodayFixtureView]:
     """
-    竞彩 vs 欧洲共识对照：赔率、隐含概率、EV、books 数、调盘时点。
+    受控母体（Corpus 15 ∪ 国彩 ∪ Polymarket）跨场域对照表。
 
-    ``days>1`` 时返回 ``[date, date+days-1]`` 业务日窗口内的场次，行内
-    ``business_date`` 标记归属日（票 wb-01 场次列表 3 日化）。
-
-    duckdb+sqlite 同步查询走线程池，不阻塞事件循环（票 07①）。
+    ``days>1`` 时返回 ``[date, date+days-1]`` 业务日窗口内的场次；
+    ``window`` 为 ``6h/24h/72h`` 时按 ``[as_of, as_of+window]`` 滚动窗查询。
     """
     start = fx_store.business_date_or_today(date)
-    moment = datetime.now(tz=UTC)
-    moment_iso = moment.isoformat(timespec="seconds")
+    moment, moment_iso = _resolve_as_of(as_of)
+    utc_start: str | None = None
+    utc_end: str | None = None
+    eff_days = days
+    if window in ("6h", "24h", "72h"):
+        hours = {"6h": 6, "24h": 24, "72h": 72}[window]
+        utc_start = (moment - timedelta(hours=2)).isoformat(timespec="seconds")
+        utc_end = (moment + timedelta(hours=hours)).isoformat(timespec="seconds")
+        eff_days = max(days, 4 if hours >= 72 else 2)  # noqa: PLR2004
+    comp_list = (
+        [c.strip() for c in leagues.split(",") if c.strip()] if leagues else None
+    )
     sids, seasons = today.window_srct_sids_and_seasons(
-        db, start, days=days, as_of_iso=moment_iso
+        db, start, days=eff_days, as_of_iso=moment_iso
     )
     with (
         corpus_duckdb.reader() as duck_con,
@@ -91,23 +233,29 @@ def get_today_fixtures(
         rows = build_today_view(
             db,
             start,
+            as_of=moment_iso if as_of is not None else None,
             now_iso=moment_iso,
             days=days,
             duck_con=duck_con,
+            sporttery_only=False,
+            utc_start=utc_start,
+            utc_end=utc_end,
+            competitions=comp_list,
         )
-        # 错价桶只读标注（misprice 票 02 裁决①=c 双件，同一 now 判面归属）：
-        # 已开球行=复盘面（gold 收盘判据），未开球行=临场态投影（as-of now
-        # 判据逐步变齐，锚未到该面不标）；gold/查询缺席均降级零动作
-        bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
+        # 历史回放态（as_of is not None）跳过收盘复盘标注以防未来收盘价泄漏。
+        if as_of is None:
+            bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
         bucket_face.attach_live_faces(db, duck_con, rows, now=moment)
         live_pricing.enrich_today_fixtures_with_kernel(db, duck_con, rows, as_of=moment)
-        return rows
+        _attach_venue_listings(db, duck_con, rows, moment_iso=moment_iso)
+        return _filter_rows_by_venue(rows, venue)
 
 
 @router.get(
     "/today/attribution",
     summary="首页无候选六桶归因(按玩法/业务日,票 07)",
     response_model=NoCandidateAttribution,
+    responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
 )
 def get_no_candidate_attribution(
     db: DbDep,
@@ -120,6 +268,9 @@ def get_no_candidate_attribution(
     market_code: Annotated[
         Literal["had"], Query(description="玩法(现仅 had 有判定链,其他玩法后续)")
     ] = "had",
+    as_of: Annotated[
+        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO);默认当前时刻")
+    ] = None,
 ) -> NoCandidateAttribution:
     """
     今日"为什么没有候选"六桶归因（报告措辞桶 + 裁决原因映射表）。
@@ -139,9 +290,11 @@ def get_no_candidate_attribution(
     """
     start = fx_store.business_date_or_today(date)
     # 单一时间戳贯穿（correctness F3）：戳与行内裁决 cutoff 同刻
-    moment = datetime.now(tz=UTC).isoformat(timespec="seconds")
+    _, moment = _resolve_as_of(as_of)
     with corpus_duckdb.reader() as duck_con:
-        rows = build_today_view(db, start, days=days, as_of=moment, duck_con=duck_con)
+        rows = build_today_view(
+            db, start, days=days, as_of=moment, duck_con=duck_con, sporttery_only=True
+        )
         return today.no_candidate_attribution(
             db,
             rows,
@@ -346,13 +499,14 @@ class ModelForecastView(BaseModel):
 
 
 class MultiMarketTimelinePoint(BaseModel):
-    """单场深研室多市场去水隐含概率时序点（Ticket 16 / U3）。"""
+    """单场深研室多市场去水隐含概率时序点（Ticket 16 / MD-05 / U3）。"""
 
     captured_at: str
     pinnacle_prob: float | None = None
     crown_prob: float | None = None
     jc_prob: float | None = None
     sharp_ah_line: float | None = None
+    polymarket_prob: float | None = None
 
 
 class TimelineAnchorEvent(BaseModel):
@@ -417,19 +571,25 @@ class FixtureResearchView(BaseModel):
     """单场研究页读模型（票 wb-02）：逐书赔率 + 共识 + 模型 + 资格判定。"""
 
     fixture_id: int
-    match_code: str
+    match_code: str | None = None
     business_date: str
     competition: str
     tier: str
+    competition_liquidity_tier: CompetitionLiquidityTier = "tier1"
     home_team: str
     away_team: str
     kickoff_utc: str
-    is_single: bool
+    is_single: bool = False
     joined: bool
     jc_odds: SelectionTriple
     jc_updated_at: str | None = None
     books: list[BookQuoteView] = Field(default_factory=list)
     consensus: ConsensusView | None = None
+    fair_prob: SelectionTriple | None = None
+    anchor_tier: (
+        Literal["pinnacle", "crown_fallback", "sbobet_fallback", "soft_only", "none"]
+        | None
+    ) = None
     model: ModelForecastView | None = None
     had_quote: HadQuoteStatus | None = None
     timeline: list[MultiMarketTimelinePoint] = Field(default_factory=list)
@@ -437,6 +597,12 @@ class FixtureResearchView(BaseModel):
     kernel_lab: ScoreMatrixLabView | None = None
     half_npxg_card: HalfNpxgCardView = Field(default_factory=HalfNpxgCardView)
     polymarket_shadow: list[PolymarketShadowMarketView] = Field(default_factory=list)
+    polymarket_synthesis: PolymarketFixtureSynthesisView | None = None
+    home_goals: int | None = None
+    away_goals: int | None = None
+    half_home_goals: int | None = None
+    half_away_goals: int | None = None
+    result_void: bool | None = None
 
 
 @router.get(
@@ -445,7 +611,7 @@ class FixtureResearchView(BaseModel):
     response_model=FixtureResearchView,
     responses={404: {"description": "fixture 不存在或无竞彩销售编号"}},
 )
-def get_fixture_research(
+def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
     fixture_id: int,
     db: DbDep,
     as_of: Annotated[
@@ -464,33 +630,60 @@ def get_fixture_research(
     detail = fx_store.fixture_detail(db, fixture_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="fixture not found")
-    moment = as_of or datetime.now(UTC).isoformat(timespec="seconds")
-    jc = fx_store.latest_odds_by_selection(db, fixture_id, "had", "sporttery")
+    _, moment = _resolve_as_of(as_of)
+    jc = (
+        fx_store.latest_odds_by_selection_asof(
+            db, fixture_id, "had", "sporttery", moment
+        )
+        if as_of is not None
+        else fx_store.latest_odds_by_selection(db, fixture_id, "had", "sporttery")
+    )
     jc_odds = SelectionTriple(**{s: jc.get(s, (None,))[0] for s in SELECTIONS})
     sid = mapping.srct_sid_for_fixture_strict(db, fixture_id, as_of=moment)
     with corpus_duckdb.reader() as duck_con:
         quotes = quote_evidence.eu_book_quotes(
-            db, fixture_id, duck_con=duck_con, sid=sid
+            db,
+            fixture_id,
+            duck_con=duck_con,
+            sid=sid,
+            as_of=moment if as_of is not None else None,
         )
         book_names = quote_evidence.book_display_names(duck_con, quotes.keys())
-        # 票 07：请求域 reader（闭包复用 :370 已解析的 sid，零重复查询；
-        # eu_book_quotes 走 rows 家族外的逐书读取，原样）
+        # 票 07：请求域 reader（闭包复用已解析的 sid，零重复查询）
         verdict = bind_quote_reads(db, duck_con, lambda _fid: sid).adjudicate_had_quote(
             fixture_id, moment
         )
+    res = today.visible_result_fields(detail, moment)
+    raw_mc = detail["match_code"]
+    raw_bdate = detail["business_date"]
+    ko_str = str(detail["kickoff_utc"])
+    comp_name = str(detail["competition_name"])
+    comp_tier_db = str(detail["competition_tier"])
     view = FixtureResearchView(
         fixture_id=fixture_id,
-        match_code=str(detail["match_code"]),
-        business_date=str(detail["business_date"]),
-        competition=str(detail["competition_name"]),
-        tier=str(detail["competition_tier"]),
+        match_code=str(raw_mc) if raw_mc is not None else None,
+        business_date=(
+            str(raw_bdate)
+            if raw_bdate is not None
+            else (fx_store.beijing_day(ko_str) or moment[:10])
+        ),
+        competition=comp_name,
+        tier=comp_tier_db,
+        competition_liquidity_tier=classify_competition_liquidity_tier(
+            comp_name, comp_tier_db
+        ),
         home_team=str(detail["home_team"]),
         away_team=str(detail["away_team"]),
-        kickoff_utc=str(detail["kickoff_utc"]),
-        is_single=bool(detail["is_single"]),
+        kickoff_utc=ko_str,
+        is_single=bool(detail["is_single"]) if raw_mc is not None else False,
         joined=mapping.has_srct_link(db, fixture_id),
         jc_odds=jc_odds,
         jc_updated_at=max((at for _, at in jc.values()), default=None),
+        home_goals=res.home_goals,
+        away_goals=res.away_goals,
+        half_home_goals=res.half_home_goals,
+        half_away_goals=res.half_away_goals,
+        result_void=res.result_void,
     )
     view.had_quote = HadQuoteStatus(
         as_of=moment,
@@ -585,17 +778,84 @@ def get_fixture_research(
             ),
         )
         fair_probs: dict[str, float] | None = (
-            {
-                k: v
-                for k, v in (
-                    ("h", view.model.probability.h),
-                    ("d", view.model.probability.d),
-                    ("a", view.model.probability.a),
-                )
-                if v is not None
-            }
-            if view.model is not None
-            else kernel_had
+            kernel_had
+            if kernel_had is not None
+            else (
+                {
+                    k: v
+                    for k, v in (
+                        ("h", view.model.probability.h),
+                        ("d", view.model.probability.d),
+                        ("a", view.model.probability.a),
+                    )
+                    if v is not None
+                }
+                if view.model is not None
+                else None
+            )
+        )
+        if kernel_had is not None:
+            view.fair_prob = SelectionTriple(
+                h=round(kernel_had["h"], 4) if "h" in kernel_had else None,
+                d=round(kernel_had["d"], 4) if "d" in kernel_had else None,
+                a=round(kernel_had["a"], 4) if "a" in kernel_had else None,
+            )
+        pm_raw = pm.read_polymarket_shadow_rows(
+            duck_con, fixture_id=fixture_id, as_of=moment
+        )
+        lag_sec: float | None = None
+        lag_status = "no_sharp_jump"
+        pm_home_ids = [
+            str(r["market_id"])
+            for r in pm_raw
+            if str(r.get("contract_semantics")) == "90m_3way"
+            and r.get("outcome") == "h"
+        ]
+        if pm_home_ids:
+            moment_dt_obj = fx_store.kickoff_to_utc(moment) or datetime.now(tz=UTC)
+            pm_hist_map = pm.read_polymarket_orderbook_history(
+                duck_con,
+                market_ids=pm_home_ids,
+                as_of=moment,
+                since_utc=(moment_dt_obj - timedelta(hours=24)).isoformat(
+                    timespec="seconds"
+                ),
+            )
+            pm_pts: list[tuple[datetime, float]] = []
+            for mid in pm_home_ids:
+                for snap in pm_hist_map.get(mid, ()):
+                    fill = pm.simulate_vwap_fill(snap.asks, 500.0)
+                    if fill.vwap_price is not None:
+                        pm_pts.append((snap.observed_at, fill.vwap_price))
+            sharp_pts = [
+                (t_dt, pt.pinnacle_prob)
+                for pt in view.timeline
+                if pt.pinnacle_prob is not None
+                and (t_dt := fx_store.kickoff_to_utc(pt.captured_at)) is not None
+            ]
+            lag_sec, lag_status = pm.compute_sharp_lead_lag(
+                sharp_pts, pm_pts, as_of_utc=moment_dt_obj
+            )
+            if pm_pts:
+                pm_sorted = sorted(pm_pts, key=lambda x: x[0])
+                pm_idx = 0
+                last_pm: float | None = None
+                for i, pt in enumerate(view.timeline):
+                    pt_dt = fx_store.kickoff_to_utc(pt.captured_at)
+                    if pt_dt is None:
+                        continue
+                    while pm_idx < len(pm_sorted) and pm_sorted[pm_idx][0] <= pt_dt:
+                        last_pm = round(pm_sorted[pm_idx][1], 4)
+                        pm_idx += 1
+                    if last_pm is not None:
+                        view.timeline[i] = pt.model_copy(
+                            update={"polymarket_prob": last_pm}
+                        )
+        view.polymarket_synthesis = build_fixture_synthesis_view(
+            pm_raw,
+            fair_probs_90m=fair_probs,
+            lag_seconds=lag_sec,
+            lag_status=lag_status,
         )
         view.polymarket_shadow = build_shadow_market_views(
             duck_con,
@@ -759,3 +1019,104 @@ def _build_research_timeline(
             )
         )
     return timeline, anchors
+
+
+# ---------------------------------------------------------------------------
+# MD-03: 单场人工研判笔记 API（workstation.sqlite, RPO=0, append-only）
+# ---------------------------------------------------------------------------
+
+
+class FixtureNoteView(BaseModel):
+    """单场人工研判笔记读模型（严格只读记录，不反向参与概率/资格裁决）。"""
+
+    id: int
+    fixture_id: int
+    note_kind: Literal["prematch", "postmatch"]
+    body: str
+    created_at: str
+
+
+class FixtureNoteCreate(BaseModel):
+    """追加单场人工研判笔记输入。"""
+
+    note_kind: Literal["prematch", "postmatch"] = "prematch"
+    body: str = Field(min_length=1, max_length=4000)
+
+
+@router.get(
+    "/{fixture_id}/notes",
+    summary="单场人工研判笔记列表(支持 as_of PIT 过滤)",
+    response_model=list[FixtureNoteView],
+    responses={
+        404: {"description": "fixture 不存在"},
+        422: {"description": "as_of 缺少时区信息或格式非法"},
+    },
+)
+def get_fixture_notes(
+    fixture_id: int,
+    db: ReadOnlyDbDep,
+    as_of: Annotated[
+        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO);默认当前时刻")
+    ] = None,
+) -> list[FixtureNoteView]:
+    """返回单场 RPO=0 人工研判笔记（支持 PIT as_of 截断）。"""
+    if fx_store.get_fixture(db, fixture_id) is None:
+        raise HTTPException(status_code=404, detail="fixture not found")
+    _, cutoff_iso = _resolve_as_of(as_of)
+    rows = bt_store.list_fixture_notes(
+        db,
+        fixture_id=fixture_id,
+        as_of=cutoff_iso if as_of is not None else None,
+    )
+    return [
+        FixtureNoteView(
+            id=int(row["id"]),
+            fixture_id=int(row["fixture_id"]),
+            note_kind="postmatch"
+            if str(row["note_kind"]) == "postmatch"
+            else "prematch",
+            body=str(row["body"]),
+            created_at=str(row["created_at"]),
+        )
+        for row in rows
+    ]
+
+
+@router.post(
+    "/{fixture_id}/notes",
+    summary="追加单场人工研判笔记(RPO=0, append-only)",
+    response_model=FixtureNoteView,
+    status_code=201,
+    responses={
+        404: {"description": "fixture 不存在"},
+        422: {"description": "笔记正文为空或格式非法"},
+    },
+)
+def create_fixture_note(
+    fixture_id: int,
+    payload: FixtureNoteCreate,
+    db: DbDep,
+) -> FixtureNoteView:
+    """追加一条单场人工研判笔记（append-only，写入工作台 RPO=0 库）。"""
+    if fx_store.get_fixture(db, fixture_id) is None:
+        raise HTTPException(status_code=404, detail="fixture not found")
+    cleaned = payload.body.strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="笔记正文不能为空")
+    bt_store.ensure_fixture_notes(db)
+    created_at = datetime.now(tz=UTC).isoformat(timespec="seconds")
+    with atomic(db):
+        row = bt_store.insert_fixture_note(
+            db,
+            fixture_id=fixture_id,
+            note_kind=payload.note_kind,
+            body=cleaned,
+            created_at=created_at,
+        )
+    return FixtureNoteView(
+        id=int(row["id"]),
+        fixture_id=int(row["fixture_id"]),
+        note_kind="postmatch" if str(row["note_kind"]) == "postmatch" else "prematch",
+        body=str(row["body"]),
+        created_at=str(row["created_at"]),
+    )

@@ -5,6 +5,7 @@ import {
 	fetchBets,
 	fetchDrawResults,
 	fetchDrawSyncStatus,
+	fetchPolymarketShadow,
 	fetchSlips,
 	fetchTodayFixtures,
 	importDrawResults,
@@ -14,6 +15,7 @@ import {
 	runSettlement,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { CrossVenueHedgeCalculator } from "../components/data/cross-venue-hedge-calculator";
 import { StatusBadge } from "../components/status-badge";
 import { Badge } from "../components/ui/badge";
 import {
@@ -219,6 +221,14 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 	// 真实回录 Drawer（票 06 定稿：右侧抽屉，不用模态/行展开）
 	const [actualFor, setActualFor] = useState<number | null>(null);
 	const [shopSheetBet, setShopSheetBet] = useState<Bet | null>(null);
+	const [hedgeBet, setHedgeBet] = useState<Bet | null>(null);
+	const hedgeFixtureId = hedgeBet?.legs[0]?.fixture_id;
+	const hedgePmQuery = useQuery({
+		queryKey: ["polymarket", "shadow", hedgeFixtureId ?? 0],
+		queryFn: () => fetchPolymarketShadow(hedgeFixtureId),
+		enabled: hedgeFixtureId !== undefined,
+		staleTime: 15_000,
+	});
 	const [actualForm, setActualForm] = useState<{
 		stake: string;
 		oddsByFixture: Record<number, string>;
@@ -571,7 +581,38 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 								rows={locked}
 								timePick={(bet) => bet.locked_at ?? bet.created_at}
 								emptyText="无已锁定注——建议锁定后在这里等待开奖。"
+								actions={(bet) =>
+									bet.status === "open" && bet.legs.length === 1 && bet.legs[0]?.market_code === "had" ? (
+										<button
+											type="button"
+											data-testid={`bet-hedge-toggle-${bet.id}`}
+											onClick={() => setHedgeBet((prev) => (prev?.id === bet.id ? null : bet))}
+											className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground hover:bg-muted"
+										>
+											{hedgeBet?.id === bet.id ? "收起对冲" : "跨场域对冲试算"}
+										</button>
+									) : null
+								}
 							/>
+							{hedgeBet?.legs[0] ? (
+								<div className="mt-3" data-testid={`bet-hedge-panel-${hedgeBet.id}`}>
+									{hedgePmQuery.isPending ? (
+										<p className="text-xs text-muted-foreground">读取关联 Polymarket 深度…</p>
+									) : (
+										<CrossVenueHedgeCalculator
+											compact
+											markets={hedgePmQuery.data ?? []}
+											defaultSelection={
+												hedgeBet.legs[0].selection_code === "d" || hedgeBet.legs[0].selection_code === "a"
+													? hedgeBet.legs[0].selection_code
+													: "h"
+											}
+											defaultStakeCny={hedgeBet.stake}
+											defaultLockedOdds={hedgeBet.legs[0].locked_odds}
+										/>
+									)}
+								</div>
+							) : null}
 						</section>
 
 						<section aria-labelledby="bets-settled-heading" className="mb-8" data-testid="section-settled">

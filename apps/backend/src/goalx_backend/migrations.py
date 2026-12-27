@@ -217,6 +217,7 @@ _MAIN_TABLES: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS elo_ratings (\n            club TEXT NOT NULL,\n            country TEXT NOT NULL,\n            level INTEGER,\n            elo REAL NOT NULL,\n            valid_from TEXT NOT NULL,\n            valid_to TEXT,\n            UNIQUE (club, valid_from)\n        )",
     "CREATE TABLE IF NOT EXISTS exploration_clock_anchor (\n            id INTEGER PRIMARY KEY CHECK (id = 1),\n            anchor_date TEXT NOT NULL,\n            actor TEXT NOT NULL,\n            ts TEXT NOT NULL\n        )",
     "CREATE TABLE IF NOT EXISTS face_derive_state (\n            face TEXT PRIMARY KEY,\n            rebuilt_at TEXT NOT NULL,\n            stats TEXT NOT NULL\n        )",
+    "CREATE TABLE IF NOT EXISTS fixture_notes (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        note_kind TEXT NOT NULL CHECK (note_kind IN ('prematch', 'postmatch')),\n        body TEXT NOT NULL CHECK (length(trim(body)) > 0),\n        created_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS fixtures (\n        id INTEGER PRIMARY KEY,\n        competition_id INTEGER NOT NULL REFERENCES competitions(id),\n        kickoff_utc TEXT NOT NULL,\n        home_team_id INTEGER NOT NULL REFERENCES teams(id),\n        away_team_id INTEGER NOT NULL REFERENCES teams(id),\n        stage TEXT,\n        odds_api_event_id TEXT,\n        odds_api_sport_key TEXT,\n        join_method TEXT\n            CHECK (join_method IN ('time_window', 'manual') OR join_method IS NULL),\n        joined_at TEXT, propline_event_id TEXT, propline_sport_key TEXT,\n        UNIQUE (competition_id, kickoff_utc, home_team_id, away_team_id)\n    )",
     "CREATE TABLE IF NOT EXISTS forecast_coverage (\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            covered INTEGER NOT NULL,\n            reason TEXT,\n            detail TEXT,\n            recorded_at TEXT NOT NULL,\n            PRIMARY KEY (business_date, fixture_id)\n        )",
     "CREATE TABLE IF NOT EXISTS forecast_scores (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            market TEXT NOT NULL CHECK (market IN ('had','hhad','ttg','crs','hafu')),\n            month_key TEXT NOT NULL,\n            kickoff_utc TEXT NOT NULL,\n            competition TEXT NOT NULL,\n            score_version TEXT NOT NULL,\n            forecast_id INTEGER NOT NULL,\n            model_metric REAL,\n            model_logloss REAL,\n            jc_baseline_metric REAL,\n            eu_baseline_metric REAL,\n            diff_jc REAL,\n            diff_eu REAL,\n            pred_prob_outcome REAL,\n            outcome TEXT NOT NULL,\n            hhad_goal_line REAL,\n            skip_reason TEXT,\n            result_fingerprint TEXT NOT NULL,\n            scored_at TEXT NOT NULL,\n            UNIQUE (fixture_id, market, score_version)\n        )",
@@ -297,6 +298,7 @@ _MAIN_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_coach_change_samples_match\n        ON coach_change_samples (hist_match_id)",
     "CREATE INDEX IF NOT EXISTS idx_draw_sync_runs_time\n            ON draw_sync_runs(observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_elo_ratings_point_in_time\n        ON elo_ratings (club, valid_from)",
+    "CREATE INDEX IF NOT EXISTS idx_fixture_notes_fixture_created ON fixture_notes(fixture_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_fixtures_kickoff ON fixtures(kickoff_utc)",
     "CREATE INDEX IF NOT EXISTS idx_fixtures_propline_event\n        ON fixtures(propline_event_id)",
     "CREATE INDEX IF NOT EXISTS idx_formation_facet_coach\n        ON formation_family_facet (coach_key, season)",
@@ -358,6 +360,8 @@ _MAIN_TRIGGERS: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS draw_sync_runs_no_update\n            BEFORE UPDATE ON draw_sync_runs\n            BEGIN SELECT RAISE(ABORT, 'draw_sync_runs is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS exploration_clock_anchor_no_delete\n                BEFORE DELETE ON exploration_clock_anchor\n                BEGIN SELECT RAISE(ABORT, 'exploration_clock_anchor is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS exploration_clock_anchor_no_update\n                BEFORE UPDATE ON exploration_clock_anchor\n                BEGIN SELECT RAISE(ABORT, 'exploration_clock_anchor is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_delete\n            BEFORE DELETE ON fixture_notes\n            BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_update\n            BEFORE UPDATE ON fixture_notes\n            BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS had_quote_confirmations_no_delete\n            BEFORE DELETE ON had_quote_confirmations\n            BEGIN SELECT RAISE(ABORT, 'had_quote_confirmations is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS had_quote_confirmations_no_update\n            BEFORE UPDATE ON had_quote_confirmations\n            BEGIN SELECT RAISE(ABORT, 'had_quote_confirmations is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS hypothesis_attempts_no_delete\n            BEFORE DELETE ON hypothesis_attempts\n            BEGIN SELECT RAISE(ABORT, 'hypothesis_attempts is append-only'); END",
@@ -804,6 +808,12 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
         ).fetchone()
         is not None
     )
+    has_notes = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_notes'"
+        ).fetchone()
+        is not None
+    )
     has_sale_state_idx = (
         conn.execute(
             "SELECT 1 FROM sqlite_master "
@@ -817,6 +827,7 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
     }
     return (
         (not has_receipts)
+        or (not has_notes)
         or (not has_sale_state_idx)
         or ("contract_semantics" not in cols)
     )
@@ -825,16 +836,17 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
 def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
     """Idempotently add post-iteration v80 tables, columns, and hot-path indexes."""
     for stmt in _MAIN_TABLES:
-        if "bet_execution_receipts" in stmt:
+        if "bet_execution_receipts" in stmt or "fixture_notes" in stmt:
             conn.execute(stmt)
     for stmt in _MAIN_INDEXES:
         if (
             "bet_execution_receipts" in stmt
+            or "fixture_notes" in stmt
             or "idx_sale_statuses_state_observed" in stmt
         ):
             conn.execute(stmt)
     for stmt in _MAIN_TRIGGERS:
-        if "bet_execution_receipts" in stmt:
+        if "bet_execution_receipts" in stmt or "fixture_notes" in stmt:
             conn.execute(stmt)
     cols = {
         str(row[1])

@@ -166,11 +166,12 @@ All raw color primitives live exclusively inside four layered CSS files under `a
 
 ## Layout
 
-- **`4+1` Workstation Topology**: Five core workspaces — 作战台 `/desk` (`triage | all | had | goals | pool | pool4 | polymarket`), 单场深研 `/fixtures/$id`, 票据与账本 `/portfolio` (isolated `paper` vs `live` ledgers), 量化实验室 `/lab` (`lifecycle | calibration | review`), and 语料与哨兵 `/ops`, plus secondary `/glossary`.
-- **Legacy Redirect Compatibility**: All 16 redirect routes (15 historical routes plus `/`) preserve local basket drafts and ledger mode without loss.
-- **Desktop (`1440×900`, fluid `max-w-[1680px]`)**: Collapsible left navigation rail + high-density central workspace + persistent right dual-mode dock (`速览` & `计税组选注篮`, toggled via `b`).
-- **Mobile (`390×844`)**: Collapses to bottom navigation and compact ticket/slip sheet with zero horizontal overflow across core routes.
-- **Keyboard First**: `⌘K` / `Ctrl+K` command palette; `j` / `k` row focus syncing preview dock; `Enter` opens fixture deep dive.
+- **`4+1` Workstation Topology**: Five core workspaces — 作战台 `/desk` (converged 3-mode `tape | triage | pool` with URL-synced orthogonal `DeskFilterRibbon` and 3 dynamic Venue Lenses: `cross_venue`, `sporttery`, `polymarket`), 单场深研 `/fixtures/$id` (sticky header + URL-synced 5-panel `?tab=summary|odds|matrix|evidence|notes` with `1..5` shortcuts), 票据与账本 `/portfolio` (isolated `paper` vs `live` ledgers + lazy read-only cross-venue hedge calculator on open Jingcai singles), 量化实验室 `/lab` (`lifecycle | calibration | review`), and 语料与哨兵 `/ops`, plus secondary `/glossary`.
+- **Legacy Redirect Compatibility**: All 16 redirect routes (15 historical routes plus `/`) preserve local basket drafts and ledger mode without loss (`all/had/goals/polymarket` normalize into `view=tape`, `pool4` into `view=pool&poolGame=goals4`).
+- **Desktop (`1440×900`, fluid `max-w-[1680px]`)**: Collapsible left navigation rail + high-density central workspace + persistent right dual-mode dock (`FixtureInspectorDock` 速览 & sole `UnifiedSlipDock`, toggled via `b`; `j/k` and row clicks never steal focus from non-empty slip).
+- **Mobile (`390×844`)**: Collapses to bottom navigation and compact ticket/slip drawer with zero horizontal overflow across core routes.
+- **Keyboard First**: `⌘K` / `Ctrl+K` command palette; `j` / `k` row focus syncing preview dock; `1..5` research tabs; `r` manual board refresh (paused in PIT replay); `Enter` opens fixture deep dive.
+- **PIT Replay & Matchday Telemetry**: Global top bar displays live board sync heartbeat, `30s` auto-poll toggle, and real active pool period capsule (hidden when none); active `?asOf=` displays an amber replay banner and hard-locks slip submission and note creation.
 
 ## Elevation & Depth
 
@@ -215,7 +216,10 @@ This system is flat and relies on tonal surface layering plus hairline 1px borde
 | `DualTrajectorySpark` | [`dual-trajectory-spark.tsx`](src/components/data/dual-trajectory-spark.tsx) | Pinnacle sharp anchor vs official implied probability sparkline preserving distinct timelines |
 | `ScoreMatrixHeatmap` | [`score-matrix-heatmap.tsx`](src/components/data/score-matrix-heatmap.tsx) | 7×7 scoreline heatmap, Skellam goal-diff distribution, `ln λ` strength waterfall |
 | `MultiMarketTimelineChart` | [`multi-market-timeline-chart.tsx`](src/components/charts/multi-market-timeline-chart.tsx) | ECharts multi-market devigged probability timeline with `-75m` and `SaleStop` anchor lines |
-| `SemanticOrderbookLadder` | [`semantic-orderbook-ladder.tsx`](src/components/data/semantic-orderbook-ladder.tsx) | Read-only Polymarket L2 Top-5 depth ladder, 3-tier VWAP, `contract_semantics` lock (zero trade controls) |
+| `SemanticOrderbookLadder` | [`semantic-orderbook-ladder.tsx`](src/components/data/semantic-orderbook-ladder.tsx) | Read-only Polymarket L2 Top-5 depth ladder, 3-tier VWAP, `contract_semantics` lock, `PolymarketSynthesisPanel` 3-way overround/Yes-No savings & lag badge (zero trade controls) |
+| `DeskFilterRibbon` | [`desk-filter-ribbon.tsx`](src/components/data/desk-filter-ribbon.tsx) | Orthogonal URL-synced filter ribbon (`venue`, `tier`, bilingual multi-select `leagues` with facet counts, `marketGroup`, `window`, `hideClosed`, `onlyEdge`, `sort`, `q`) |
+| `CrossVenueHedgeCalculator` | [`cross-venue-hedge-calculator.tsx`](src/components/data/cross-venue-hedge-calculator.tsx) | Read-only L2 hedge/lock-profit calculator with hard `90m_3way` semantic lock and explicit user-entered FX rate |
+| `PitTimeMachineBar` | [`pit-time-machine-bar.tsx`](src/components/data/pit-time-machine-bar.tsx) | Collapsible Beijing-time PIT replay bar (`T-24h`, `T-75m`, `SaleStop`, `T-1m`) pairing with amber banner and hard submit lock |
 | `StrategyStateMachine` | [`strategy-state-machine.tsx`](src/components/data/strategy-state-machine.tsx) | 6-stage strategy state machine (human-gated promotion, automatic rollback circuit breakers) |
 | `PortfolioAttributionChart` | [`portfolio-attribution-chart.tsx`](src/components/charts/portfolio-attribution-chart.tsx) | ECharts 4-step after-tax profit attribution bridge (`±¥0.01` closed) and pre/post-tax equity curves |
 | `LabCalibrationCharts` | [`lab-calibration-charts.tsx`](src/components/charts/lab-calibration-charts.tsx) | ECharts reliability calibration curve and `±2SE` error-bar forest plot |

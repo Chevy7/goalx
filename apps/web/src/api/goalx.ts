@@ -64,20 +64,48 @@ async function unwrap<T>(call: Promise<FetchResult<T>>): Promise<T> {
 	return data;
 }
 
-/** 场次列表（票 wb-01）：days>1 时返回 [date, date+days-1] 业务日窗口，行内带 business_date。 */
-export function fetchTodayFixtures(date?: string, days?: number): Promise<TodayFixture[]> {
+/** 受控全球赛程与竞彩场次列表（MD-04/05/07/10）：支持场域、赛事、滚动窗与 as_of PIT。 */
+export function fetchTodayFixtures(
+	date?: string,
+	days?: number,
+	options?: {
+		asOf?: string | undefined;
+		venue?: "all" | "sporttery" | "single" | "pool_listed" | "polymarket" | "dual" | undefined;
+		leagues?: string | undefined;
+		window?: "6h" | "24h" | "72h" | "day" | undefined;
+	},
+): Promise<TodayFixture[]> {
 	return unwrap(
 		client.GET("/api/v1/fixtures/today", {
-			params: { query: { date: date ?? null, ...(days === undefined ? {} : { days }) } },
+			params: {
+				query: {
+					date: date ?? null,
+					...(days === undefined ? {} : { days }),
+					...(options?.asOf ? { as_of: options.asOf } : {}),
+					...(options?.venue ? { venue: options.venue } : {}),
+					...(options?.leagues ? { leagues: options.leagues } : {}),
+					...(options?.window ? { window: options.window } : {}),
+				},
+			},
 		}),
 	);
 }
 
-/** 首页无候选六桶归因（票 07）：桶=报告措辞，判定与 quote_evidence 裁决原因一一对应。 */
-export function fetchNoCandidateAttribution(date?: string, days?: number): Promise<NoCandidateAttribution> {
+/** 首页无候选六桶归因（票 07）：桶=报告措辞，严格限定竞彩正式母体。 */
+export function fetchNoCandidateAttribution(
+	date?: string,
+	days?: number,
+	asOf?: string,
+): Promise<NoCandidateAttribution> {
 	return unwrap(
 		client.GET("/api/v1/fixtures/today/attribution", {
-			params: { query: { date: date ?? null, ...(days === undefined ? {} : { days }) } },
+			params: {
+				query: {
+					date: date ?? null,
+					...(days === undefined ? {} : { days }),
+					...(asOf ? { as_of: asOf } : {}),
+				},
+			},
 		}),
 	);
 }
@@ -86,21 +114,29 @@ export function fetchNoCandidateAttribution(date?: string, days?: number): Promi
  * 进球玩法页读模型（票 wb-04）：ttg/crs 报价 + 矩阵推导概率 + 模型 EV。
  * EV 口径 = 模型概率 × 竞彩价 − 1（进球类无欧共识，与 had 页共识 EV 不同源）。
  */
-export function fetchGoalsMarket(date?: string, days?: number): Promise<GoalsFixture[]> {
+export function fetchGoalsMarket(date?: string, days?: number, asOf?: string): Promise<GoalsFixture[]> {
 	return unwrap(
 		client.GET("/api/v1/markets/goals", {
-			params: { query: { date: date ?? null, ...(days === undefined ? {} : { days }) } },
+			params: {
+				query: {
+					date: date ?? null,
+					...(days === undefined ? {} : { days }),
+					...(asOf ? { as_of: asOf } : {}),
+				},
+			},
 		}),
 	);
 }
 
-/** 单场研究视图（票 wb-02）：逐书赔率 + 去水共识 + 模型概率/EV + 资格判定。 */
-export async function fetchFixtureResearch(fixtureId: number): Promise<FixtureResearch> {
+/** 单场研究视图（票 wb-02 / MD-03/05/10）：支持 as_of PIT 点时回放。 */
+export async function fetchFixtureResearch(fixtureId: number, asOf?: string): Promise<FixtureResearch> {
 	const { data, error, response } = await client.GET("/api/v1/fixtures/{fixture_id}/research", {
-		params: { path: { fixture_id: fixtureId } },
+		params: {
+			path: { fixture_id: fixtureId },
+			query: asOf ? { as_of: asOf } : {},
+		},
 	});
 	if (error !== undefined || data === undefined) {
-		// 404（不存在/旧后端）与后端不可用在页面分开表述——错误携带 HTTP 状态
 		const failure = new Error(`fixture research request failed (${response.status})`) as Error & {
 			status: number;
 			payload: unknown;
@@ -110,6 +146,31 @@ export async function fetchFixtureResearch(fixtureId: number): Promise<FixtureRe
 		throw failure;
 	}
 	return data;
+}
+
+// --- MD-03: RPO=0 append-only 单场人工研判笔记 ---
+
+export type FixtureNote = Schemas["FixtureNoteView"];
+export type FixtureNoteCreateInput = Schemas["FixtureNoteCreate"];
+
+export function fetchFixtureNotes(fixtureId: number, asOf?: string): Promise<FixtureNote[]> {
+	return unwrap(
+		client.GET("/api/v1/fixtures/{fixture_id}/notes", {
+			params: {
+				path: { fixture_id: fixtureId },
+				query: asOf ? { as_of: asOf } : {},
+			},
+		}),
+	);
+}
+
+export function createFixtureNote(fixtureId: number, payload: FixtureNoteCreateInput): Promise<FixtureNote> {
+	return unwrap(
+		client.POST("/api/v1/fixtures/{fixture_id}/notes", {
+			params: { path: { fixture_id: fixtureId } },
+			body: payload,
+		}),
+	);
 }
 
 export function fetchBets(params?: { mode?: "paper" | "live"; only_open?: boolean }): Promise<Bet[]> {
@@ -384,6 +445,9 @@ export function triggerOpsTestAlert(dryRun = false): Promise<TestAlertResult> {
 
 export type TaxCliffRequest = Schemas["TaxCliffRequest"];
 export type TaxCliffEvaluation = Schemas["TaxCliffEvaluation"];
+export type TaxGroupExposure = Schemas["TaxGroupExposureView"];
+export type TaxGroupBucket = Schemas["TaxGroupBucketView"];
+export type OpenLiveTaxBet = Schemas["OpenLiveTaxBetView"];
 export type PortfolioKellyRequest = Schemas["PortfolioKellyRequest"];
 export type PortfolioKellyResponse = Schemas["PortfolioKellyResponse"];
 export type ExecutionReceipt = Schemas["BetExecutionReceiptView"];
@@ -391,6 +455,10 @@ export type ExecutionReceiptCreateInput = Schemas["ExecutionReceiptCreate"];
 
 export function evaluateTaxCliff(payload: TaxCliffRequest): Promise<TaxCliffEvaluation> {
 	return unwrap(client.POST("/api/v1/tax-cliff/evaluate", { body: payload }));
+}
+
+export function fetchTaxGroupExposure(): Promise<TaxGroupExposure> {
+	return unwrap(client.GET("/api/v1/bets/tax-group-exposure"));
 }
 
 export function recommendPortfolioKelly(payload: PortfolioKellyRequest): Promise<PortfolioKellyResponse> {
@@ -410,14 +478,27 @@ export function recordExecutionReceipt(betId: number, payload: ExecutionReceiptC
 	);
 }
 
-// --- Ticket 17: Polymarket read-only shadow tape ---
+// --- Ticket 17 / MD-05 / MD-08: Polymarket synthesis & companion leg recommender ---
 
 export type PolymarketShadowMarket = Schemas["PolymarketShadowMarketView"];
+export type PolymarketFixtureSynthesis = Schemas["PolymarketFixtureSynthesisView"];
+export type CompanionLegsRequest = Schemas["CompanionLegsRequest"];
+export type CompanionLegsResponse = Schemas["CompanionLegsResponse"];
+export type CompanionLegCandidate = Schemas["CompanionLegCandidateView"];
 
-export function fetchPolymarketShadow(fixtureId?: number): Promise<PolymarketShadowMarket[]> {
+export function fetchPolymarketShadow(fixtureId?: number, asOf?: string): Promise<PolymarketShadowMarket[]> {
 	return unwrap(
 		client.GET("/api/v1/polymarket/shadow", {
-			params: { query: { ...(fixtureId === undefined ? {} : { fixture_id: fixtureId }) } },
+			params: {
+				query: {
+					...(fixtureId === undefined ? {} : { fixture_id: fixtureId }),
+					...(asOf ? { as_of: asOf } : {}),
+				},
+			},
 		}),
 	);
+}
+
+export function recommendCompanionLegs(payload: CompanionLegsRequest): Promise<CompanionLegsResponse> {
+	return unwrap(client.POST("/api/v1/bets/companion-legs", { body: payload }));
 }

@@ -241,6 +241,9 @@ erDiagram
     face_derive_state {
         TEXT face PK
     }
+    fixture_notes {
+        INTEGER id PK
+    }
     fixtures {
         INTEGER id PK
     }
@@ -467,6 +470,7 @@ erDiagram
     divergences }|--|| fixtures : fixture_id
     draw_result_revisions }|--|| fixtures : fixture_id
     draw_results }|--|| fixtures : fixture_id
+    fixture_notes }|--|| fixtures : fixture_id
     fixtures }|--|| teams : away_team_id
     fixtures }|--|| teams : home_team_id
     fixtures }|--|| competitions : competition_id
@@ -1826,6 +1830,21 @@ append-only 触发器：`bet_execution_receipts_no_delete`、`bet_execution_rece
 <!-- schema-doc:END:table:bet_execution_receipts -->
 
 追加只读体彩实体店回执账本（`BEFORE UPDATE`/`BEFORE DELETE` 触发器封锁篡改），记录票面实际锁定赔率与计划赔率滑点（`slippage_delta`）。
+<!-- schema-doc:BEGIN:table:fixture_notes -->
+#### `fixture_notes`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `note_kind` | TEXT | NOT NULL |
+| `body` | TEXT | NOT NULL |
+| `created_at` | TEXT | NOT NULL |
+
+append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
+<!-- schema-doc:END:table:fixture_notes -->
+
+`workstation.sqlite`（RPO=0）单场人工研判笔记表（赛前/赛后 append-only，附时间戳，绝不反向参与概率或资格裁决）。
 <!-- schema-doc:BEGIN:table:bet_price_timeline -->
 #### `bet_price_timeline`
 

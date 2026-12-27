@@ -34,6 +34,7 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, Settings]:
         alert_macos_enabled=False,
         alert_smtp_host="",
         alert_smtp_to="",
+        alert_min_free_disk_gib=0.1,
     )
     app = create_app(settings)
     return TestClient(app), settings

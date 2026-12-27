@@ -180,7 +180,7 @@ function rankRadarFixtures(items: readonly TodayFixture[], now: number): TodayFi
 		const aUpcoming = kickoffInfo(a.kickoff_utc, now).passed ? 0 : 1;
 		const bUpcoming = kickoffInfo(b.kickoff_utc, now).passed ? 0 : 1;
 		if (aUpcoming !== bUpcoming) return bUpcoming - aUpcoming;
-		return a.kickoff_utc.localeCompare(b.kickoff_utc) || a.match_code.localeCompare(b.match_code);
+		return a.kickoff_utc.localeCompare(b.kickoff_utc) || (a.match_code ?? "").localeCompare(b.match_code ?? "");
 	});
 }
 
@@ -478,7 +478,11 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 
 									<Link
 										to="/desk"
-										search={activeRadarDay === today ? { view: "all" } : { view: "all", date: activeRadarDay }}
+										search={
+											activeRadarDay === today
+												? { view: "tape" }
+												: { view: "tape", window: "day", date: activeRadarDay }
+										}
 										data-testid="radar-open-all"
 										className="rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
 									>
@@ -581,7 +585,11 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 											</span>
 											<Link
 												to="/desk"
-												search={activeRadarDay === today ? { view: "all" } : { view: "all", date: activeRadarDay }}
+												search={
+													activeRadarDay === today
+														? { view: "tape" }
+														: { view: "tape", window: "day", date: activeRadarDay }
+												}
 												className="font-medium text-primary hover:underline"
 											>
 												查看全部 {activeRadarFixtures.length} 场 →

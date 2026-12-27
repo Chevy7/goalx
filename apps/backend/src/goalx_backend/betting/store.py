@@ -13,10 +13,11 @@ from typing import Any
 
 from goalx_backend.betting.snapshot import EMPTY_SNAPSHOT, BetEvSnapshot
 from goalx_backend.betting.tax import JC_GAME, TaxedBet
+from goalx_backend.betting.tax_cliff import OpenLiveTaxBet, TaxLegRef
 from goalx_backend.data import fixtures as fx
 from goalx_backend.data.pool import pool_matches_for_period
 from goalx_backend.db import atomic, table_exists, utc_now_iso
-from goalx_backend.markets import GOALS4_CODES, POOL_HAD_CODES
+from goalx_backend.markets import BASE_TICKET_YUAN, GOALS4_CODES, POOL_HAD_CODES
 from goalx_backend.models import (
     BetMode,
     DecisionStage,
@@ -24,6 +25,7 @@ from goalx_backend.models import (
     MarketKind,
     SettlementInput,
 )
+from goalx_backend.settlement import base_ticket_win_payout
 
 # 复式组合物化上限（票 07④ 人裁决②：10 万量级；14 场×3 向=478 万曾可
 # 整展开）。超限拒绝发生在任何写入之前。
@@ -270,6 +272,85 @@ def settled_purchased_for_tax(conn: sqlite3.Connection) -> list[SettledForTax]:
                 game=JC_GAME,
                 period=period,
                 period_date=period_date,
+            )
+        )
+    return out
+
+
+def open_live_fixed_bets_for_tax(conn: sqlite3.Connection) -> list[OpenLiveTaxBet]:
+    """
+    Aggregate open live fixed-odds bets by Jingcai tax group (MD-02 / Ex-1).
+
+    Tax group = max(match_code.business_date) across legs (falling back to
+    Beijing kickoff calendar date only when a leg lacks a Jingcai MatchCode).
+    Gross prize uses official ¥2 base-ticket rounding via ``base_ticket_win_payout``.
+    Paper, settled, and void/aborted bets are excluded.
+    """
+    rows = conn.execute(
+        """
+        SELECT b.id AS bet_id,
+               COALESCE(b.actual_stake, b.stake) AS stake,
+               l.fixture_id, l.market_code, l.selection_code,
+               COALESCE(l.actual_odds, l.locked_odds) AS eff_odds,
+               json_extract(l.meta, '$.goal_line') AS goal_line
+        FROM bets b
+        JOIN bet_legs l ON l.bet_id = b.id
+        WHERE b.mode = 'live'
+          AND b.status = 'open'
+          AND b.market_kind = 'fixed'
+        ORDER BY b.id, l.id
+        """
+    ).fetchall()
+    if not rows:
+        return []
+    fids = sorted({int(r["fixture_id"]) for r in rows})
+    jc_dates = fx.jingcai_business_dates(conn, fids)
+    kickoffs = fx.kickoffs_for_fixtures(conn, fids)
+    by_bet: dict[int, tuple[float, list[tuple[TaxLegRef, float]]]] = {}
+    for r in rows:
+        bid = int(r["bet_id"])
+        raw_gl = r["goal_line"]
+        gl = (
+            float(raw_gl)
+            if raw_gl is not None and not isinstance(raw_gl, bool)
+            else None
+        )
+        leg_ref = TaxLegRef(
+            fixture_id=int(r["fixture_id"]),
+            market_code=str(r["market_code"]),
+            selection_code=str(r["selection_code"]),
+            goal_line=gl,
+        )
+        odds = float(r["eff_odds"])
+        if bid not in by_bet:
+            by_bet[bid] = (float(r["stake"]), [])
+        by_bet[bid][1].append((leg_ref, odds))
+
+    out: list[OpenLiveTaxBet] = []
+    for bid, (stake, leg_pairs) in sorted(by_bet.items()):
+        if stake <= 0 or not leg_pairs:
+            continue
+        valid_odds = [odds for _, odds in leg_pairs if odds > 1.0]
+        if len(valid_odds) != len(leg_pairs):
+            continue
+        dates: list[str] = []
+        for leg_ref, _ in leg_pairs:
+            d = jc_dates.get(leg_ref.fixture_id)
+            if d is None and leg_ref.fixture_id in kickoffs:
+                d = fx.beijing_day(kickoffs[leg_ref.fixture_id])
+            if d is not None:
+                dates.append(d)
+        tax_group = max(dates) if dates else "unknown"
+        base_prize, _ = base_ticket_win_payout(valid_odds)
+        multiplier = stake / float(BASE_TICKET_YUAN)
+        gross_prize = round(float(base_prize) * multiplier, 2)
+        out.append(
+            OpenLiveTaxBet(
+                bet_id=bid,
+                tax_group=tax_group,
+                stake=round(stake, 2),
+                gross_prize=gross_prize,
+                legs=tuple(leg_ref for leg_ref, _ in leg_pairs),
             )
         )
     return out
@@ -1481,3 +1562,93 @@ def mark_bet_aborted_below_floor(
         (recorded_at, bet_id),
     )
     return cur.rowcount == 1
+
+
+# ---------------------------------------------------------------------------
+# MD-03: 单场人工研判笔记（workstation.sqlite, RPO=0, append-only, STRICT）
+# ---------------------------------------------------------------------------
+
+_FIXTURE_NOTES_DDL = """
+CREATE TABLE IF NOT EXISTS fixture_notes (
+    id INTEGER PRIMARY KEY,
+    fixture_id INTEGER NOT NULL REFERENCES fixtures(id),
+    note_kind TEXT NOT NULL CHECK (note_kind IN ('prematch', 'postmatch')),
+    body TEXT NOT NULL CHECK (length(trim(body)) > 0),
+    created_at TEXT NOT NULL
+) STRICT
+"""
+
+
+def ensure_fixture_notes(conn: sqlite3.Connection) -> None:
+    """幂等补齐运行面 ``fixture_notes`` 表、索引与 append-only 触发器。"""
+    conn.execute(_FIXTURE_NOTES_DDL)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fixture_notes_fixture_created "
+        "ON fixture_notes(fixture_id, created_at)"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_delete "
+        "BEFORE DELETE ON fixture_notes "
+        "BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END"
+    )
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS fixture_notes_no_update "
+        "BEFORE UPDATE ON fixture_notes "
+        "BEGIN SELECT RAISE(ABORT, 'fixture_notes is append-only'); END"
+    )
+
+
+def insert_fixture_note(
+    conn: sqlite3.Connection,
+    *,
+    fixture_id: int,
+    note_kind: str,
+    body: str,
+    created_at: str,
+) -> sqlite3.Row:
+    """追加一条单场人工研判笔记（RPO=0，不反向参与任何概率或资格裁决）。"""
+    cur = conn.execute(
+        """
+        INSERT INTO fixture_notes (fixture_id, note_kind, body, created_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (fixture_id, note_kind, body.strip(), created_at),
+    )
+    row = conn.execute(
+        "SELECT id, fixture_id, note_kind, body, created_at "
+        "FROM fixture_notes WHERE id = ?",
+        (_insert_id(cur),),
+    ).fetchone()
+    if row is None:  # pragma: no cover - defensive
+        raise RuntimeError("fixture note vanished after insert")
+    return row
+
+
+def list_fixture_notes(
+    conn: sqlite3.Connection,
+    *,
+    fixture_id: int,
+    as_of: str | None = None,
+) -> list[sqlite3.Row]:
+    """按创建时间倒序读取单场人工研判笔记（``as_of`` 给定时严格 PIT 过滤）。"""
+    if not table_exists(conn, "fixture_notes"):
+        return []
+    if as_of is not None:
+        return conn.execute(
+            """
+            SELECT id, fixture_id, note_kind, body, created_at
+            FROM fixture_notes
+            WHERE fixture_id = ? AND created_at <= ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (fixture_id, as_of),
+        ).fetchall()
+    return conn.execute(
+        """
+        SELECT id, fixture_id, note_kind, body, created_at
+        FROM fixture_notes
+        WHERE fixture_id = ?
+        ORDER BY created_at DESC, id DESC
+        """,
+        (fixture_id,),
+    ).fetchall()

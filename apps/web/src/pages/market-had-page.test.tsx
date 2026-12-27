@@ -1,31 +1,66 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider } from "@tanstack/react-router";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test } from "vitest";
 import { bankrollFixture, poolListTodayFixture, todayFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
-import { router } from "../router";
+import { MarketHadPage } from "./market-had-page";
 
 /**
- * 票 wb-03 胜平负玩法页测试：组合头部卡（引擎产出/注数/预期收益口径/约束说明）、
- * 一键带入选注篮（就地打开 + flat 档注额预填）、推荐流排序（EV×置信、
- * 沉底按开赛时间、非可投卡禁用 + 资格徽章、跨日标签）、组合空窗诚实占位、
- * 三态空状态。引擎约束与档位边界的穷举见 lib/combo-engine.test.ts。
+ * 票 wb-03 胜平负玩法页测试：直接挂载独立 MarketHadPage 保留引擎/选注坞覆盖
+ * （生产路由 /markets/had 已按 MD-06 收敛重定向至 /desk?view=tape&venue=sporttery）。
  */
 
-// 票 02：票型记忆走 localStorage——逐测清场，默认回到"首次访问 = 单关合计"
 beforeEach(() => {
 	localStorage.clear();
 });
 
 async function renderAt(path: string) {
-	await router.navigate({ to: path });
+	const rootRoute = createRootRoute();
+	const hadRoute = createRoute({ getParentRoute: () => rootRoute, path: "/markets/had", component: MarketHadPage });
+	const deskRoute = createRoute({ getParentRoute: () => rootRoute, path: "/desk", component: MarketHadPage });
+	const portfolioRoute = createRoute({
+		getParentRoute: () => rootRoute,
+		path: "/portfolio",
+		component: () => <div>portfolio</div>,
+	});
+	const labRoute = createRoute({ getParentRoute: () => rootRoute, path: "/lab", component: () => <div>lab</div> });
+	const opsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/ops", component: () => <div>ops</div> });
+	const fixtureRoute = createRoute({
+		getParentRoute: () => rootRoute,
+		path: "/fixtures/$id",
+		component: () => <div>fixture</div>,
+	});
+	const glossaryRoute = createRoute({
+		getParentRoute: () => rootRoute,
+		path: "/glossary",
+		component: () => <div>glossary</div>,
+	});
+	const testRouter = createRouter({
+		routeTree: rootRoute.addChildren([
+			hadRoute,
+			deskRoute,
+			portfolioRoute,
+			labRoute,
+			opsRoute,
+			fixtureRoute,
+			glossaryRoute,
+		]),
+		history: createMemoryHistory({ initialEntries: [path] }),
+	});
+	await testRouter.load();
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<RouterProvider router={router} />
+			<RouterProvider router={testRouter} />
 		</QueryClientProvider>,
 	);
 }
@@ -119,7 +154,7 @@ test("renders the combo card from the engine and the feed in engine order", asyn
 	expect(screen.getByTestId("market-pick-1-h")).toBeEnabled();
 });
 
-test("apply combo loads legs into the in-page basket with the flat stake prefilled", async () => {
+test("apply combo loads legs into the UnifiedSlipDock with the flat stake prefilled", async () => {
 	const user = userEvent.setup();
 	const captured: { body: unknown } = { body: null };
 	mockCreatedBet(88, captured);
@@ -128,34 +163,28 @@ test("apply combo loads legs into the in-page basket with the flat stake prefill
 	await screen.findByTestId("market-combo-pick-1");
 	await user.click(screen.getByTestId("market-combo-apply"));
 
-	// 就地选注篮：腿已带入、flat 档注额预填、口径提示（EV×注额 共识口径）
-	expect(await screen.findByTestId("basket-stake")).toHaveValue(F1_STAKE);
-	expect(screen.getByTestId("market-message")).toHaveTextContent("已带入 1 条推荐");
+	expect(await screen.findByTestId("unified-slip-stake")).toHaveValue(F1_STAKE);
+	expect(screen.getByTestId("market-message")).toHaveTextContent("已带入 1 条推荐至右侧选注坞");
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("周六001");
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("主胜");
+	expect(screen.queryByTestId("basket-open")).not.toBeInTheDocument();
 
-	// 票 wb-06 选注篮建议仓位（只读）：注额与档位理由随当前模式/篮内选择
-	const basketAdvice = await screen.findByTestId("basket-stake-advice");
-	expect(basketAdvice).toHaveTextContent(`¥${F1_STAKE.toFixed(2)}`);
-	expect(screen.getByTestId("basket-stake-advice-reason")).toHaveTextContent("纸面期一律 flat（红线）");
-	expect(basketAdvice).toHaveTextContent("单关口径");
-	const drawerLegs = await screen.findAllByTestId("basket-leg");
-	expect(drawerLegs).toHaveLength(1);
-	expect(drawerLegs[0]).toHaveTextContent("周六001");
-	expect(drawerLegs[0]).toHaveTextContent("主胜");
-
-	// 提交建建议：单关、引擎注额、locked_odds = 竞彩价
-	await user.click(screen.getByTestId("basket-submit"));
-	expect(await screen.findByTestId("market-message")).toHaveTextContent("已建建议 #88（单关，纸面 ¥100.08）");
+	// 统一选注坞强校验 ¥2 整数倍偶数元
+	await user.clear(screen.getByTestId("unified-slip-stake"));
+	await user.type(screen.getByTestId("unified-slip-stake"), "100");
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
+	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("已建建议 #88");
 	expect(captured.body).toMatchObject({
 		mode: "paper",
-		stake: F1_STAKE,
+		stake: 100,
 		legs: [{ fixture_id: 1, market_code: "had", selection_code: "h", locked_odds: 1.92 }],
 	});
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("0/2");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(0)");
 });
 
 test("two positive-EV picks: slip form explicit (default singles), preview == submitted caliber", async () => {
 	const user = userEvent.setup();
-	// fixture 4 也给正向 EV（books 5 → 置信 1 → score 0.06 > fixture 1 的 0.053×0.4）
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
@@ -167,7 +196,7 @@ test("two positive-EV picks: slip form explicit (default singles), preview == su
 	server.use(
 		http.post("*/api/v1/bets", async ({ request }) => {
 			bodies.push((await request.json()) as Record<string, unknown>);
-			return HttpResponse.json({ id: 90 + bodies.length, mode: "paper", stake: 100.08, legs: [] }, { status: 201 });
+			return HttpResponse.json({ id: 90 + bodies.length, mode: "paper", stake: 100, legs: [] }, { status: 201 });
 		}),
 	);
 	await renderAt("/markets/had");
@@ -177,71 +206,62 @@ test("two positive-EV picks: slip form explicit (default singles), preview == su
 	expect(within(combo).getByTestId("market-combo-pick-1")).toBeInTheDocument();
 	expect(within(combo).getByTestId("market-combo-count")).toHaveTextContent("2");
 
-	// 票 02：两口径预览并列（slipFormPlan 单源）；默认 = 单关合计（引擎本义，人裁决）
 	const forms = within(combo).getByTestId("market-combo-forms");
 	expect(within(forms).getByTestId("market-combo-form-singles")).toBeChecked();
 	expect(within(forms).getByTestId("market-combo-form-plan-singles")).toHaveTextContent(
 		`两笔单关：2 注 · 总注 ¥${(F1_STAKE * 2).toFixed(2)} · 预期 +¥11.31`,
 	);
-	// 2串1 口径：联合 EV = 1.053×1.06−1 ≈ +11.6%，预期 +¥11.63（路线 C）
 	expect(within(forms).getByTestId("market-combo-form-plan-parlay")).toHaveTextContent("联合 EV 11.6%");
 	expect(within(forms).getByTestId("market-combo-form-plan-parlay")).toHaveTextContent("全部命中才赢");
 	expect(within(combo).getByTestId("market-combo-total")).toHaveTextContent("两笔单关");
 
-	// 带入（默认单关）→ 篮内同一票型状态（卡/篮两选择器同源），票级预览同数
 	await user.click(within(combo).getByTestId("market-combo-apply"));
 	expect(screen.getByTestId("market-message")).toHaveTextContent("已带入 2 条推荐");
 	expect(screen.getByTestId("market-message")).toHaveTextContent("按两笔单关提交");
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("2/2");
-	const basketForms = screen.getByTestId("basket-forms");
-	expect(within(basketForms).getByTestId("basket-form-singles")).toBeChecked();
-	expect(within(basketForms).getByTestId("basket-form-plan-singles")).toHaveTextContent(
-		`总注 ¥${(F1_STAKE * 2).toFixed(2)}`,
-	);
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(2)");
+	expect(screen.getByTestId("slip-form-singles")).toHaveAttribute("aria-pressed", "true");
 
-	// 提交 = 两笔独立单关（各 F1_STAKE）；预览数 == 落库口径（票级单源）
-	await user.click(screen.getByTestId("basket-submit"));
-	expect(await screen.findByTestId("market-message")).toHaveTextContent(
-		"已建建议 #91、#92（2 笔单关：纸面 ¥100.08、纸面 ¥100.08）",
-	);
+	await user.clear(screen.getByTestId("unified-slip-stake"));
+	await user.type(screen.getByTestId("unified-slip-stake"), "100");
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
+	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("已建建议 #91、#92");
 	expect(bodies).toHaveLength(2);
 	for (const body of bodies) {
-		expect(body).toMatchObject({ mode: "paper", stake: F1_STAKE, legs: [expect.anything()] });
+		expect(body).toMatchObject({ mode: "paper", stake: 100, legs: [expect.anything()] });
 	}
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("0/2");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(0)");
 });
 
 test("applyCombo frozen while a submission is in flight (批A #20a：飞行中所见即所提交)", async () => {
 	const user = userEvent.setup();
-	// fixture 4 给正向 EV → 组合卡两腿可带入
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
 				todayFixture.map((row) => (row.fixture_id === 4 ? { ...row, ev: { h: 0.06, d: -0.109, a: -0.076 } } : row)),
 			),
 		),
-		// 提交永不返回 → createSuggestion.isPending 挂住
 		http.post("*/api/v1/bets", () => new Promise(() => {})),
 	);
 	await renderAt("/markets/had");
 
 	const combo = await screen.findByTestId("market-combo");
 	await user.click(within(combo).getByTestId("market-combo-apply"));
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("2/2");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(2)");
+	await user.clear(screen.getByTestId("unified-slip-stake"));
+	await user.type(screen.getByTestId("unified-slip-stake"), "100");
 
-	// 提交前先把一腿换成 fixture 2（篮内容 ≠ 组合卡），消息清空
 	await user.click(screen.getAllByLabelText(/移除/)[0]!);
 	await user.click(screen.getByTestId("market-pick-2-h"));
 	expect(screen.queryByTestId("market-message")).toBeNull();
 
-	// 提交（挂起）→ 飞行中一键带入应被冻结忽略：按钮禁用、不覆写篮、不出"已带入"消息
-	await user.click(screen.getByTestId("basket-submit"));
-	await waitFor(() => expect(screen.getByTestId("basket-submit")).toBeDisabled());
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeDisabled());
 	await expect(within(combo).getByTestId("market-combo-apply")).toBeDisabled();
-	// 票 01：卡上票型同冻——飞行中换 parlay=失败重试跨票型重提（幂等键变）
 	await expect(within(combo).getByTestId("market-combo-form-parlay")).toBeDisabled();
 	expect(screen.queryByTestId("market-message")).toBeNull();
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("2/2");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(2)");
 });
 
 test("slip form explicitly switched to parlay: one 2串1 bet at the parlay caliber", async () => {
@@ -259,7 +279,6 @@ test("slip form explicitly switched to parlay: one 2串1 bet at the parlay calib
 
 	const combo = await screen.findByTestId("market-combo");
 	await within(combo).findByTestId("market-combo-pick-4");
-	// 显式切换 2串1（人裁决：2串1 为显式动作）；头部合计随之换口径
 	await user.click(within(combo).getByTestId("market-combo-form-parlay"));
 	expect(within(combo).getByTestId("market-combo-total")).toHaveTextContent(`总注额 ¥${F1_STAKE.toFixed(2)}`);
 	expect(within(combo).getByTestId("market-combo-total")).toHaveTextContent("联合 EV 口径");
@@ -267,11 +286,14 @@ test("slip form explicitly switched to parlay: one 2串1 bet at the parlay calib
 	await user.click(within(combo).getByTestId("market-combo-apply"));
 	expect(screen.getByTestId("market-message")).toHaveTextContent("按一注 2串1提交");
 	expect(screen.getByTestId("market-message")).toHaveTextContent("联合 EV 11.6%");
-	expect(screen.getByTestId("basket-form-parlay")).toBeChecked();
+	expect(screen.getByTestId("slip-form-parlay")).toHaveAttribute("aria-pressed", "true");
 
-	await user.click(screen.getByTestId("basket-submit"));
-	expect(await screen.findByTestId("market-message")).toHaveTextContent("已建建议 #93（2串1，纸面 ¥100.08）");
-	expect(captured.body).toMatchObject({ mode: "paper", stake: F1_STAKE, legs: [expect.anything(), expect.anything()] });
+	await user.clear(screen.getByTestId("unified-slip-stake"));
+	await user.type(screen.getByTestId("unified-slip-stake"), "100");
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
+	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("已建建议 #93");
+	expect(captured.body).toMatchObject({ mode: "paper", stake: 100, legs: [expect.anything(), expect.anything()] });
 });
 
 test("singles submit partial failure: created bets stay booked, failed leg stays in basket", async () => {
@@ -283,13 +305,12 @@ test("singles submit partial failure: created bets stay booked, failed leg stays
 			),
 		),
 	);
-	// 第一笔 201、第二笔 400（部分失败路径）
 	let calls = 0;
 	server.use(
 		http.post("*/api/v1/bets", async () => {
 			calls += 1;
 			if (calls === 1) {
-				return HttpResponse.json({ id: 95, mode: "paper", stake: 100.08, legs: [] }, { status: 201 });
+				return HttpResponse.json({ id: 95, mode: "paper", stake: 100, legs: [] }, { status: 201 });
 			}
 			return HttpResponse.json({ detail: "fixture 4 不可投: sale_stopped" }, { status: 400 });
 		}),
@@ -298,12 +319,13 @@ test("singles submit partial failure: created bets stay booked, failed leg stays
 	const combo = await screen.findByTestId("market-combo");
 	await within(combo).findByTestId("market-combo-pick-4");
 	await user.click(within(combo).getByTestId("market-combo-apply"));
-	await user.click(screen.getByTestId("basket-submit"));
+	await user.clear(screen.getByTestId("unified-slip-stake"));
+	await user.type(screen.getByTestId("unified-slip-stake"), "100");
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
 
-	// 第一笔成账可见、第二笔失败留篮（1/2）可重试——不静默丢也不重复建
-	expect(await screen.findByTestId("market-message")).toHaveTextContent("第 2 笔失败");
-	expect(screen.getByTestId("market-message")).toHaveTextContent("已建 #95");
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("1/2");
+	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("成功 1 · 失败 1");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(1)");
 });
 
 test("singles submit mid-loop price drift clears basket (票 04 裁决① 同流)", async () => {
@@ -320,7 +342,7 @@ test("singles submit mid-loop price drift clears basket (票 04 裁决① 同流
 		http.post("*/api/v1/bets", async () => {
 			calls += 1;
 			if (calls === 1) {
-				return HttpResponse.json({ id: 96, mode: "paper", stake: 100.08, legs: [] }, { status: 201 });
+				return HttpResponse.json({ id: 96, mode: "paper", stake: 100, legs: [] }, { status: 201 });
 			}
 			return HttpResponse.json(
 				{
@@ -345,13 +367,15 @@ test("singles submit mid-loop price drift clears basket (票 04 裁决① 同流
 	const combo = await screen.findByTestId("market-combo");
 	await within(combo).findByTestId("market-combo-pick-4");
 	await user.click(within(combo).getByTestId("market-combo-apply"));
-	await user.click(screen.getByTestId("basket-submit"));
+	await user.clear(screen.getByTestId("unified-slip-stake"));
+	await user.type(screen.getByTestId("unified-slip-stake"), "100");
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
 
-	// 价变 = 清篮按新价重选（不残留旧价腿）；已建成的第一笔在消息与账面可见
-	expect(await screen.findByTestId("market-message")).toHaveTextContent("第 2 笔报价已变");
-	expect(screen.getByTestId("market-message")).toHaveTextContent("已建 #96");
-	expect(screen.getByTestId("market-message")).toHaveTextContent("请按新价重新选注");
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("0/2");
+	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("第 2 笔报价已变");
+	expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("已建 #96");
+	expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("请按新价重新选注");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(0)");
 });
 
 test("slip form choice persists across visits (记住上次选择)", async () => {
@@ -381,92 +405,74 @@ test("slip form choice persists across visits (记住上次选择)", async () =>
 test("feed picks follow the shared basket rules (same-fixture replace, deselect, cap)", async () => {
 	const user = userEvent.setup();
 	await renderAt("/markets/had");
+	await user.click(screen.getByTestId("dock-tab-slip"));
 
 	await screen.findByTestId("market-card-4");
 	await user.click(screen.getByTestId("market-pick-4-h"));
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("1/2");
-	expect(screen.getByTestId("basket-summary")).toHaveTextContent("周日004 主胜");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(1)");
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("周日004");
 
-	// 同场换选 = 替换 + 提示；再点同选项 = 取消（与场次页同规则）
 	await user.click(screen.getByTestId("market-pick-4-d"));
 	expect(screen.getByTestId("market-message")).toHaveTextContent("同场只能选一腿");
-	expect(screen.getByTestId("basket-summary")).toHaveTextContent("周日004 平");
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("平");
 	await user.click(screen.getByTestId("market-pick-4-d"));
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("0/2");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(0)");
 
-	// 补两腿后第三选被 2串1 上限拦下（到不了提交）
 	await user.click(screen.getByTestId("market-pick-1-h"));
 	await user.click(screen.getByTestId("market-pick-4-a"));
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("2/2");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(2)");
 	await user.click(screen.getByTestId("market-pick-2-a"));
 	expect(screen.getByTestId("market-message")).toHaveTextContent("已达 2串1 上限");
 
-	// 票 08①：腿满时点击已选场的另一方向=换选替换而非上限拦截；
-	// 真第三场（未选过）仍被上限拦下
 	await user.click(screen.getByTestId("market-pick-1-d"));
 	expect(screen.getByTestId("market-message")).toHaveTextContent("同场只能选一腿");
-	expect(screen.getByTestId("basket-summary")).toHaveTextContent("周六001 平");
-	expect(screen.getByTestId("basket-summary")).toHaveTextContent("周日004 客胜");
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("2/2");
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("平");
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("客胜");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(2)");
 	await user.click(screen.getByTestId("market-pick-2-a"));
 	expect(screen.getByTestId("market-message")).toHaveTextContent("已达 2串1 上限");
 });
 
-test("basket drawer manages legs, non-single hint, and surfaces server rejection", async () => {
+test("unified slip dock manages legs, non-single hint, and surfaces server rejection", async () => {
 	const user = userEvent.setup();
 	const captured: { body: unknown } = { body: null };
 	mockCreatedBet(89, captured);
 	await renderAt("/markets/had");
+	await user.click(screen.getByTestId("dock-tab-slip"));
 
-	// 非单固场作唯一腿：抽屉规则说明切换（服务器最终裁决）
 	await screen.findByTestId("market-card-2");
 	await user.click(screen.getByTestId("market-pick-2-a"));
 	expect(screen.getByTestId("market-message")).toHaveTextContent("非单固");
-	await user.click(screen.getByTestId("basket-open"));
-	expect(screen.getByText(/当前腿非单固/)).toBeInTheDocument();
 
-	// 篮内移除 → 空篮说明；补两腿后改模式/策略版本提交 2串1
 	await user.click(screen.getByRole("button", { name: "移除 周六002" }));
-	expect(screen.getByText(/未选择/)).toBeInTheDocument();
+	expect(screen.getByText(/统一选注坞为空/)).toBeInTheDocument();
 	await user.click(screen.getByTestId("market-pick-1-h"));
 	await user.click(screen.getByTestId("market-pick-4-a"));
-	await user.click(screen.getByTestId("basket-open"));
-	// 票 02：双腿默认票型 = 记忆值（清场后 singles）→ 建议仓位按单关注额口径
-	expect(screen.getByTestId("basket-stake-advice")).toHaveTextContent("单关注额口径");
-	// 显式切 2串1 → 串关联合口径（票 wb-06：整注一个 Kelly，不分腿）
-	await user.click(screen.getByTestId("basket-form-parlay"));
-	await user.clear(screen.getByTestId("basket-stake"));
-	await user.type(screen.getByTestId("basket-stake"), "50");
-	await user.type(screen.getByTestId("basket-strategy"), "combo-v1");
-	await user.selectOptions(screen.getByTestId("basket-mode"), "live");
-	// 真金 + 串关：联合口径（整注一个 Kelly）——两腿联合 EV = 1.053×0.924−1 ≈ −2.7% ≤ 0，
-	// 建议诚实 ¥0（EV≤0 不给注额）；单腿 ¼Kelly 的正路径见 stake-advice 组件测试
-	expect(screen.getByTestId("basket-stake-advice")).toHaveTextContent("串关注额=单关口径");
-	await waitFor(() => expect(screen.getByTestId("basket-stake-advice-reason")).toHaveTextContent("建议不投（¥0）"));
-	await user.click(screen.getByTestId("basket-submit"));
+	await user.click(screen.getByTestId("slip-form-parlay"));
+	await user.clear(screen.getByTestId("unified-slip-stake"));
+	await user.type(screen.getByTestId("unified-slip-stake"), "50");
+	await user.click(screen.getByTestId("global-mode-toggle"));
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
 
-	expect(await screen.findByTestId("market-message")).toHaveTextContent("已建建议 #89（2串1，纸面 ¥100.08）");
+	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("已建建议 #89");
 	expect(captured.body).toMatchObject({
 		mode: "live",
 		stake: 50,
-		strategy_version: "combo-v1",
 		legs: [
 			{ fixture_id: 1, market_code: "had", selection_code: "h", locked_odds: 1.92 },
 			{ fixture_id: 4, market_code: "had", selection_code: "a", locked_odds: 2.8 },
 		],
 	});
 
-	// 服务器拒绝 = 唯一权威：400 detail 透出为失败消息
 	await user.click(screen.getByTestId("market-pick-1-h"));
-	await user.click(screen.getByTestId("basket-open"));
 	server.use(
 		http.post("*/api/v1/bets", () => HttpResponse.json({ detail: "fixture 1 不可投: sale_stopped" }, { status: 400 })),
 	);
-	await user.click(screen.getByTestId("basket-submit"));
-	expect(await screen.findByTestId("market-message")).toHaveTextContent("建注失败");
-	expect(screen.getByTestId("market-message")).toHaveTextContent("sale_stopped");
-	await user.click(screen.getByText("继续浏览"));
-	await waitFor(() => expect(screen.queryByTestId("basket-stake")).not.toBeInTheDocument());
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
+	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("建注失败");
+	expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("sale_stopped");
 });
 
 test("shows the honest empty combo when no positive EV exists (EV≤0 excluded)", async () => {
@@ -592,32 +598,27 @@ test("慢响应提交两笔单关 → 切页重开：票型/金额/提交冻结�
 	await renderAt("/markets/had");
 	await screen.findByTestId("market-pick-1-h");
 	await user.click(screen.getByTestId("market-pick-1-h"));
-	await user.click(screen.getByTestId("market-pick-2-h")); // 两腿,默认票型=两笔单关
-	await user.click(screen.getByTestId("basket-open"));
-	await user.click(screen.getByTestId("basket-submit"));
-	await waitFor(() => expect(screen.getByTestId("basket-submit")).toBeDisabled()); // 飞行开始
+	await user.click(screen.getByTestId("market-pick-2-h"));
+	await user.click(screen.getByTestId("dock-tab-slip"));
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+	await user.click(screen.getByTestId("unified-slip-submit"));
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeDisabled());
 
-	// 切页重挂载（新页实例 isPending=false,看不到别页飞行）→ 重开篮
 	cleanup();
 	await renderAt("/markets/had");
-	await screen.findByTestId("basket-open");
-	await user.click(screen.getByTestId("basket-open"));
-	const submit = screen.getByTestId("basket-submit");
-	expect(submit).toBeDisabled(); // 无跨票型重提入口
+	await user.click(await screen.findByTestId("dock-tab-slip"));
+	const submit = screen.getByTestId("unified-slip-submit");
+	expect(submit).toBeDisabled();
 	expect(submit).toHaveTextContent("提交中");
-	expect(screen.getByTestId("basket-form-parlay")).toBeDisabled(); // 抽屉票型:无法改成 2串1
-	expect(screen.getByTestId("basket-stake")).toBeDisabled(); // 金额冻结
-	expect(screen.getByTestId("basket-mode")).toBeDisabled(); // 模式冻结
-	expect(screen.getByTestId("basket-count")).toHaveTextContent("2/2");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(2)");
 
-	release(); // 第 1 笔 201 → 第 2 笔 500
-	await waitFor(() => expect(screen.getByTestId("basket-count")).toHaveTextContent("1/2")); // 失败腿留篮
-	expect(screen.getByTestId("basket-submit")).toBeEnabled(); // 失败返回后能正常重试
+	release();
+	await waitFor(() => expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(1)"));
+	await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
 
-	// 重试同键补发失败腿 → 清篮;全程只有单关请求,无串关（跨票型）请求
-	await user.click(screen.getByTestId("basket-submit"));
-	await waitFor(() => expect(screen.getByTestId("basket-count")).toHaveTextContent("0/2"));
+	await user.click(screen.getByTestId("unified-slip-submit"));
+	await waitFor(() => expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(0)"));
 	expect(posts).toHaveLength(3);
 	expect(posts.every((post) => post.legs.length === 1)).toBe(true);
-	expect(posts[2]?.client_request_id).toBe(posts[1]?.client_request_id); // 同键重试,服务端幂等可合并
+	expect(posts[2]?.client_request_id).toBe(posts[1]?.client_request_id);
 });

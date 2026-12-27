@@ -79,6 +79,8 @@ class SharpTimelineTick:
     at: datetime
     kind: str  # "pinnacle_1x2" | "crown_1x2" | "pinnacle_ah" | "crown_ah"
     home_prob: float | None = None
+    draw_prob: float | None = None
+    away_prob: float | None = None
     ah_line: float | None = None
 
 
@@ -584,7 +586,11 @@ def fetch_sharp_trajectories_bulk(
                 kind = "pinnacle_1x2" if book in _PINNACLE_1X2 else "crown_1x2"
                 out.setdefault(sid, []).append(
                     SharpTimelineTick(
-                        at=eff_dt, kind=kind, home_prob=round(float(probs[0]), 4)
+                        at=eff_dt,
+                        kind=kind,
+                        home_prob=round(float(probs[0]), 4),
+                        draw_prob=round(float(probs[1]), 4),
+                        away_prob=round(float(probs[2]), 4),
                     )
                 )
         elif market == "ah" and book in _SHARP_AH_IDS:

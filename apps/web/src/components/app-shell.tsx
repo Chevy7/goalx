@@ -1,4 +1,5 @@
-import { Link, useLocation } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import {
 	BookOpen,
 	Clock,
@@ -9,6 +10,7 @@ import {
 	PanelRightClose,
 	PanelRightOpen,
 	Radar,
+	RefreshCw,
 	Search,
 	ShieldAlert,
 	Wallet,
@@ -294,15 +296,19 @@ export function AppShell({
 	caliber,
 	dockInspector,
 	dockSlip,
+	onExitAsOf,
 	children,
 }: {
 	title: string;
 	caliber?: string;
 	dockInspector?: ReactNode;
 	dockSlip?: ReactNode;
+	onExitAsOf?: (() => void) | undefined;
 	children: ReactNode;
 }) {
 	const location = useLocation();
+	const navigate = useNavigate();
+	const queryClient = useQueryClient();
 	const workstation = useWorkstation();
 	const basket = useBasket();
 	const now = useNow();
@@ -311,6 +317,41 @@ export function AppShell({
 
 	const saleStop = nextSaleStopCountdown(now);
 	const legCount = basket.hadLegs.length + basket.goalsLegs.length + basket.hhadLegs.length;
+	const activeAsOf = workstation.activeAsOf;
+	const syncAgeSec =
+		workstation.lastBoardSyncedAtMs !== null
+			? Math.max(0, Math.floor((now - workstation.lastBoardSyncedAtMs) / 1000))
+			: null;
+	const saleStopWindowUrgent =
+		workstation.nearestSaleStopMs !== null &&
+		workstation.nearestSaleStopMs > now &&
+		workstation.nearestSaleStopMs - now <= 90 * 60_000;
+
+	function triggerManualRefresh() {
+		if (activeAsOf) return;
+		void queryClient.invalidateQueries({ queryKey: ["today-fixtures"] });
+		void queryClient.invalidateQueries({ queryKey: ["fixture-research"] });
+		void queryClient.invalidateQueries({ queryKey: ["markets-goals"] });
+		void queryClient.invalidateQueries({ queryKey: ["polymarket-shadow"] });
+	}
+
+	function handleExitAsOf() {
+		if (onExitAsOf) {
+			onExitAsOf();
+			return;
+		}
+		workstationActions.setActiveAsOf(null);
+		if (location.pathname === "/desk") {
+			void navigate({
+				to: "/desk",
+				search: (prev) => {
+					const next = { ...(prev as Record<string, unknown>) };
+					delete next["asOf"];
+					return next;
+				},
+			});
+		}
+	}
 
 	useEffect(() => {
 		function onKeyDown(event: KeyboardEvent) {
@@ -326,11 +367,15 @@ export function AppShell({
 			} else if (event.key.toLowerCase() === "b" && !event.metaKey && !event.ctrlKey && !event.altKey) {
 				event.preventDefault();
 				workstationActions.toggleDock();
+			} else if (event.key.toLowerCase() === "r" && !event.metaKey && !event.ctrlKey && !event.altKey && !activeAsOf) {
+				event.preventDefault();
+				void queryClient.invalidateQueries({ queryKey: ["today-fixtures"] });
+				void queryClient.invalidateQueries({ queryKey: ["fixture-research"] });
 			}
 		}
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [cmdOpen]);
+	}, [activeAsOf, cmdOpen, queryClient]);
 
 	return (
 		<div className="flex min-h-screen bg-surface-0 text-foreground">
@@ -447,14 +492,52 @@ export function AppShell({
 								<Clock className="size-3" aria-hidden="true" />
 								<span>{saleStop.label}</span>
 							</span>
-							<Link
-								to="/desk"
-								search={{ view: "pool" }}
-								data-testid="status-bar-pool"
-								className="inline-flex items-center rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground"
+							{syncAgeSec !== null ? (
+								<button
+									type="button"
+									data-testid="status-bar-heartbeat"
+									disabled={Boolean(activeAsOf)}
+									title={activeAsOf ? "PIT 回放态已暂停刷新" : "点击或按 r 立即刷新"}
+									onClick={triggerManualRefresh}
+									className={`inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 ${TABULAR_NUMS}`}
+								>
+									<RefreshCw className="size-3" aria-hidden="true" />
+									<span>{syncAgeSec < 60 ? `同步 ${syncAgeSec}s 前` : `同步 ${Math.floor(syncAgeSec / 60)}m 前`}</span>
+								</button>
+							) : null}
+							<button
+								type="button"
+								data-testid="status-bar-auto-poll"
+								aria-pressed={workstation.autoPoll30s}
+								disabled={Boolean(activeAsOf)}
+								onClick={() => workstationActions.setAutoPoll30s(!workstation.autoPoll30s)}
+								title={
+									activeAsOf
+										? "PIT 回放态已暂停轮询"
+										: saleStopWindowUrgent
+											? "临近停售（<90m），建议开启 30s 盘面轮询"
+											: "切换 30s 自动轮询"
+								}
+								className={
+									workstation.autoPoll30s && !activeAsOf
+										? "inline-flex items-center gap-1 rounded-full border border-primary bg-primary px-2.5 py-0.5 font-medium text-primary-foreground"
+										: saleStopWindowUrgent && !activeAsOf
+											? "inline-flex items-center gap-1 rounded-full border border-warning bg-warning/10 px-2.5 py-0.5 font-medium text-warning hover:bg-warning/20"
+											: "inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+								}
 							>
-								彩池待接
-							</Link>
+								<span>{activeAsOf ? "轮询已暂停" : workstation.autoPoll30s ? "30s 轮询中" : "30s 自动轮询"}</span>
+							</button>
+							{workstation.activePoolSummary ? (
+								<Link
+									to="/desk"
+									search={{ view: "pool" }}
+									data-testid="status-bar-pool"
+									className={`inline-flex items-center rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground hover:text-foreground ${TABULAR_NUMS}`}
+								>
+									{workstation.activePoolSummary.gameLabel} {workstation.activePoolSummary.periodNo}
+								</Link>
+							) : null}
 						</div>
 
 						<div className="flex items-center gap-1.5">
@@ -498,6 +581,38 @@ export function AppShell({
 							<ThemeToggle />
 						</div>
 					</div>
+					{activeAsOf ? (
+						<div
+							data-testid="pit-replay-banner"
+							role="status"
+							className="flex flex-wrap items-center justify-between gap-2 border-t border-warning/40 bg-warning/15 px-4 py-1.5 text-xs text-foreground"
+						>
+							<span className={TABULAR_NUMS}>
+								<strong>PIT 历史回放态</strong> · 当前盘面冻结于{" "}
+								<span className="font-mono">
+									{new Date(activeAsOf).toLocaleString("zh-CN", {
+										timeZone: "Asia/Shanghai",
+										year: "numeric",
+										month: "2-digit",
+										day: "2-digit",
+										hour: "2-digit",
+										minute: "2-digit",
+										hour12: false,
+									})}{" "}
+									CST
+								</span>
+								（严格无未来泄漏，实盘与纸面建注已硬性锁定）
+							</span>
+							<button
+								type="button"
+								data-testid="pit-replay-exit"
+								onClick={handleExitAsOf}
+								className="rounded border border-warning/60 bg-card px-2 py-0.5 font-medium text-foreground hover:bg-muted"
+							>
+								退出回放回到实时
+							</button>
+						</div>
+					) : null}
 				</header>
 
 				<div className="flex min-h-0 flex-1">
@@ -573,16 +688,22 @@ export function PageFrame({
 	title,
 	embedded = false,
 	caliber,
+	dockSlip,
 	children,
 }: {
 	title: string;
 	embedded?: boolean;
 	caliber?: string;
+	dockSlip?: ReactNode;
 	children: ReactNode;
 }) {
 	if (embedded) return <>{children}</>;
 	return (
-		<AppShell title={title} {...(caliber !== undefined ? { caliber } : {})}>
+		<AppShell
+			title={title}
+			{...(caliber !== undefined ? { caliber } : {})}
+			{...(dockSlip !== undefined ? { dockSlip } : {})}
+		>
 			{children}
 		</AppShell>
 	);

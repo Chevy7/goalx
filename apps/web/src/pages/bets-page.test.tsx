@@ -559,3 +559,43 @@ test("price source dimension visible on rows (票 04 裁决②)", async () => {
 	expect(screen.getAllByTestId("price-source-system_paper")[0]).toHaveTextContent("系统纸面");
 	expect(screen.getAllByTestId("price-source-live_backfill")[0]).toHaveTextContent("真实回录");
 });
+
+test("expands and collapses cross-venue hedge calculator on open locked single HAD bet", async () => {
+	const user = userEvent.setup();
+	const lockedSingle = {
+		...betsFixture[1],
+		id: 301,
+		status: "open",
+		purchased: true,
+		payout: null,
+		profit: null,
+		settled_at: null,
+		legs: [
+			{
+				fixture_id: 1,
+				match_code: "周六001",
+				home_team: "阿森纳",
+				away_team: "切尔西",
+				market_code: "had",
+				selection_code: "h",
+				locked_odds: 2.15,
+				actual_odds: null,
+				goal_line: null,
+			},
+		],
+	};
+	server.use(
+		http.get("*/api/v1/bets", () => HttpResponse.json([lockedSingle])),
+		http.get("*/api/v1/polymarket/shadow", () => HttpResponse.json([])),
+	);
+	await renderBets();
+
+	const toggle = await screen.findByTestId("bet-hedge-toggle-301");
+	expect(toggle).toHaveTextContent("跨场域对冲试算");
+	await user.click(toggle);
+	expect(await screen.findByTestId("bet-hedge-panel-301")).toBeInTheDocument();
+	expect(toggle).toHaveTextContent("收起对冲");
+
+	await user.click(toggle);
+	expect(screen.queryByTestId("bet-hedge-panel-301")).not.toBeInTheDocument();
+});

@@ -15,6 +15,7 @@ export type ProbabilitySnapshot = {
 export type Leg = {
 	fixture_id: number;
 	match_code: string;
+	business_date?: string | null;
 	home_team: string;
 	away_team: string;
 	kickoff_utc: string;
@@ -31,6 +32,7 @@ export type Leg = {
 export type GoalsLeg = {
 	fixture_id: number;
 	match_code: string;
+	business_date?: string | null;
 	home_team: string;
 	away_team: string;
 	kickoff_utc: string;
@@ -52,6 +54,7 @@ export type FixedMarketCode = "had" | "hhad" | "ttg" | "crs";
 export type UnifiedLeg = {
 	fixture_id: number;
 	match_code: string;
+	business_date?: string | null;
 	home_team: string;
 	away_team: string;
 	kickoff_utc: string;

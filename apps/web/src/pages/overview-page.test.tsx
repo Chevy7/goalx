@@ -17,7 +17,11 @@ import { router } from "../router";
  */
 
 async function renderAt(path: string) {
-	await router.navigate({ to: path });
+	if (path === "/") {
+		await router.navigate({ to: "/desk", search: { view: "triage" } });
+	} else {
+		await router.navigate({ to: path });
+	}
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	return render(
 		<QueryClientProvider client={queryClient}>
@@ -40,6 +44,9 @@ function makeFixture(overrides: Partial<TodayFixture> & { fixture_id: number }):
 		business_date: new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10),
 		competition: "英超",
 		tier: "tier2",
+		competition_liquidity_tier: "tier1",
+		trajectory_selection: "h",
+		trajectory_market: "had",
 		home_team: "主队",
 		away_team: "客队",
 		kickoff_utc: new Date(Date.now() + 6 * 3_600_000).toISOString(),

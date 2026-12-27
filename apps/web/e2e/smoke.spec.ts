@@ -7,12 +7,12 @@ import { expectNoSeriousAxeViolations } from "./axe-baseline";
  */
 
 const ALL_ROUTES = [
-	{ path: "/desk", heading: "GoalX · 作战台" },
-	{ path: "/desk?view=all", heading: "GoalX · 场次" },
-	{ path: "/fixtures/1", heading: "GoalX · 场次研究" },
-	{ path: "/desk?view=had", heading: "GoalX · 胜平负" },
-	{ path: "/desk?view=goals", heading: "GoalX · 进球" },
-	{ path: "/desk?view=pool", heading: "GoalX · 14场任9" },
+	{ path: "/desk", heading: "GoalX · 作战台 · 盘面扫描" },
+	{ path: "/desk?view=triage", heading: "GoalX · 作战台 · 分诊归因" },
+	{ path: "/fixtures/1", heading: "GoalX · 单场深研" },
+	{ path: "/desk?view=tape&venue=sporttery&marketGroup=had_hhad", heading: "GoalX · 作战台 · 盘面扫描" },
+	{ path: "/desk?view=tape&venue=sporttery&marketGroup=goals", heading: "GoalX · 作战台 · 盘面扫描" },
+	{ path: "/desk?view=pool", heading: "GoalX · 作战台 · 彩池构票" },
 	{ path: "/portfolio?tab=lifecycle", heading: "GoalX · 投注" },
 	{ path: "/portfolio?tab=history", heading: "GoalX · 历史" },
 	{ path: "/lab?tab=lifecycle", heading: "GoalX · 验证" },
@@ -24,21 +24,21 @@ const ALL_ROUTES = [
 	{ path: "/ops", heading: "GoalX · 语料与哨兵" },
 ] as const;
 
-test("overview triage is the new home and links into fixtures", async ({ page }) => {
+test("overview triage is accessible under converged /desk and home lands on tape", async ({ page }) => {
 	await page.goto("/");
 
-	await expect(page).toHaveURL(/\/desk\?view=triage$/);
-	await expect(page.getByRole("heading", { name: "GoalX · 作战台" })).toBeVisible();
+	await expect(page).toHaveURL(/\/desk\?view=tape$/);
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 盘面扫描" })).toBeVisible();
 	await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+	await page.getByTestId("desk-tabs").getByRole("link", { name: "分诊归因" }).click();
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 分诊归因" })).toBeVisible();
 	await expect(page.getByTestId("overview-todos").or(page.getByTestId("empty-state")).first()).toBeVisible({
 		timeout: 20_000,
 	});
-	await page.getByTestId("desk-tabs").getByRole("link", { name: "全部盘面" }).click();
-	await expect(page.getByRole("heading", { name: "GoalX · 场次" })).toBeVisible();
 });
 
-test("4+1 navigation rail matches Workstation v3 IA and marks the active workspace", async ({ page }) => {
-	await page.goto("/desk?view=all");
+test("4+1 navigation rail matches Workstation v3 IA and 3-mode /desk convergence", async ({ page }) => {
+	await page.goto("/desk?view=tape");
 
 	const primary = page.getByRole("navigation", { name: "主导航" });
 	for (const label of ["作战台", "单场深研", "票据与账本", "量化实验室", "语料与哨兵"]) {
@@ -48,20 +48,16 @@ test("4+1 navigation rail matches Workstation v3 IA and marks the active workspa
 	await expect(secondary.getByRole("link", { name: "词典" })).toBeVisible();
 	await expect(primary.getByRole("link", { name: "作战台" })).toHaveAttribute("aria-current", "page");
 
-	await page.getByTestId("desk-tabs").getByRole("link", { name: "胜平负" }).click();
-	await expect(page).toHaveURL(/\/desk\?view=had$/);
-	await expect(page.getByRole("heading", { name: "GoalX · 胜平负" })).toBeVisible();
 	const tabs = page.getByTestId("desk-tabs");
-	await expect(tabs.getByRole("link", { name: "胜平负", exact: true })).toHaveAttribute("aria-current", "page");
+	await expect(tabs.getByRole("link", { name: "盘面扫描" })).toHaveAttribute("aria-current", "page");
 
-	await tabs.getByRole("link", { name: "进球", exact: true }).click();
-	await expect(page.getByRole("heading", { name: "GoalX · 进球" })).toBeVisible();
-	await expect(tabs.getByRole("link", { name: "进球", exact: true })).toHaveAttribute("aria-current", "page");
+	await page.getByTestId("market-group-goals").click();
+	await expect(page).toHaveURL(/marketGroup=goals/);
 	await expect(page.getByTestId("goals-caliber")).toContainText("比分矩阵推导");
 
-	await tabs.getByRole("link", { name: "四场进球" }).click();
-	await expect(page.getByRole("heading", { name: "GoalX · 四场进球" })).toBeVisible();
-	await expect(tabs.getByRole("link", { name: "四场进球" })).toHaveAttribute("aria-current", "page");
+	await tabs.getByRole("link", { name: "彩池构票" }).click();
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 彩池构票" })).toBeVisible();
+	await page.getByTestId("pool-game-switcher").getByRole("link", { name: "四场进球" }).click();
 	await expect(page.getByTestId("pool4-caliber")).toContainText("比分矩阵格聚合");
 
 	await primary.getByRole("link", { name: "票据与账本" }).click();
@@ -98,11 +94,11 @@ test("legacy routes redirect losslessly without dropping basket draft", async ({
 		);
 	});
 	await page.goto("/today");
-	await expect(page).toHaveURL(/\/desk\?view=all$/);
-	await expect(page.getByRole("heading", { name: "GoalX · 场次" })).toBeVisible();
+	await expect(page).toHaveURL(/\/desk\?view=tape$/);
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 盘面扫描" })).toBeVisible();
 
 	await page.goto("/markets/had");
-	await expect(page).toHaveURL(/\/desk\?view=had$/);
+	await expect(page).toHaveURL(/\/desk\?view=tape.*venue=sporttery/);
 
 	await page.goto("/bets");
 	await expect(page).toHaveURL(/\/portfolio\?tab=lifecycle$/);
@@ -118,7 +114,7 @@ test("legacy routes redirect losslessly without dropping basket draft", async ({
 
 test("Cmd+K command palette navigates to /ops and /fixtures/1", async ({ page }) => {
 	await page.goto("/desk");
-	await expect(page.getByRole("heading", { name: "GoalX · 作战台" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 盘面扫描" })).toBeVisible();
 	await page.getByTestId("cmdk-trigger").click();
 	await expect(page.getByTestId("command-palette")).toBeVisible();
 	await page.getByTestId("command-palette-input").fill("哨兵");
@@ -211,41 +207,29 @@ test("history page shows the caliber line and renders aggregation or degrades ho
 test("fixtures page renders data or degrades honestly", async ({ page }) => {
 	await page.goto("/fixtures");
 
-	await expect(page.getByRole("heading", { name: "GoalX · 场次" })).toBeVisible();
-	// 数据路径（常驻后端）或三态空状态（无数据/后端不可用）都算通过；
-	// 空窗日（wb-01：有他日数据但当日无场次，深夜常现）也是诚实态
-	await expect(
-		page
-			.getByTestId("fixtures-row")
-			.first()
-			.or(page.getByTestId("empty-state"))
-			.or(page.getByTestId("fixtures-day-empty")),
-	).toBeVisible({
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 盘面扫描" })).toBeVisible();
+	await expect(page.getByTestId("desk-filter-ribbon")).toBeVisible();
+	await expect(page.getByTestId("fixtures-row").first().or(page.getByTestId("empty-state"))).toBeVisible({
 		timeout: 20_000,
 	});
 });
 
-// 票 wb-02：研究页数据路径（逐书赔率/共识/模型）或 404/降级空状态都算通过
-// （常驻后端为旧版本无研究端点 → 404 no-data 态；新版后端含 fixture 1 时照常渲染）
 test("fixture research page renders books or degrades honestly", async ({ page }) => {
 	await page.goto("/fixtures/1");
 
-	await expect(page.getByRole("heading", { name: "GoalX · 场次研究" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 单场深研" })).toBeVisible();
 	await expect(page.getByTestId("research-page").or(page.getByTestId("empty-state")).first()).toBeVisible({
 		timeout: 20_000,
 	});
 });
 
-// 票 14 验收：证据面的诚实降级 e2e 断言——研究页数据路径下证据链区块必须出现；
-// 旧后端/不可达时整页降级空状态（明说原因，不装数据），证据链不渲染也算通过
 test("evidence chain renders on the research page or the page degrades honestly", async ({ page }) => {
-	await page.goto("/fixtures/1");
+	await page.goto("/fixtures/1?tab=evidence");
 
-	await expect(page.getByRole("heading", { name: "GoalX · 场次研究" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 单场深研" })).toBeVisible();
 	const pageData = page.getByTestId("research-page");
 	await expect(pageData.or(page.getByTestId("empty-state")).first()).toBeVisible({ timeout: 20_000 });
 	if (await pageData.isVisible()) {
-		// 新后端数据路径：证据链区块（三轨对照/情报时间线/复核结论）不空缺
 		await expect(page.getByTestId("research-chain")).toBeVisible({ timeout: 20_000 });
 	}
 });
@@ -267,32 +251,14 @@ test("review page renders queue and blind review or degrades honestly", async ({
 
 // 票 wb-03：玩法页数据路径（推荐流/组合卡）或空态（组合无正 EV 机会是诚实结果）
 // 或后端不可用降级——三者都算通过；组合空窗时推荐流照常渲染
-test("had market page renders the feed and combo or degrades honestly", async ({ page }) => {
+test("had market page redirects into converged tape sporttery lens", async ({ page }) => {
 	await page.goto("/markets/had");
 
-	await expect(page.getByRole("heading", { name: "GoalX · 胜平负" })).toBeVisible();
-	// 推荐流卡片 / 页面级空态（无数据/后端不可用）先到其一
-	await expect(
-		page
-			.getByTestId(/^market-card-/)
-			.first()
-			.or(page.getByTestId("empty-state")),
-	).toBeVisible({
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 盘面扫描" })).toBeVisible();
+	await expect(page.getByTestId("venue-chip-sporttery")).toHaveAttribute("aria-pressed", "true");
+	await expect(page.getByTestId("fixtures-row").first().or(page.getByTestId("empty-state"))).toBeVisible({
 		timeout: 20_000,
 	});
-	// 组合区在数据路径常驻：推荐腿 / 诚实占位（无正 EV / 计算中）；
-	// 降级路径（页面级 empty-state 已命中）不再要求组合区——与 goals 页同款双路径
-	await expect(page.getByTestId("market-combo").or(page.getByTestId("empty-state")).first()).toBeVisible({
-		timeout: 20_000,
-	});
-	await expect(
-		page
-			.getByTestId(/^market-combo-pick-/)
-			.first()
-			.or(page.getByTestId("market-combo-empty"))
-			.or(page.getByTestId("market-combo-pending"))
-			.or(page.getByTestId("empty-state")),
-	).toBeVisible({ timeout: 20_000 });
 });
 
 // 票 43：14场任9 页点亮——真实期次/对阵/分布（源B 同步）或后端不可用/
@@ -300,7 +266,7 @@ test("had market page renders the feed and combo or degrades honestly", async ({
 test("pool market page renders real periods or degrades honestly", async ({ page }) => {
 	await page.goto("/markets/pool");
 
-	await expect(page.getByRole("heading", { name: "GoalX · 14场任9" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 彩池构票" })).toBeVisible();
 	// 口径行常显：彩池口径（返奖率/份额）或降级态的兜底说明
 	await expect(page.getByTestId("pool-caliber")).toBeVisible();
 	// 同步状态行常显（后端不可用时也渲染"尚未同步"）
@@ -316,7 +282,11 @@ test("pool market page renders real periods or degrades honestly", async ({ page
 		await expect(page.getByTestId("pool-sales")).toBeVisible();
 		// 额度建议：奖池红线（只纸面 flat；live 档禁用占位）
 		await expect(page.getByTestId("pool-tier-mapping")).toContainText("只纸面");
-		// 提交：纸面池票（不足 9 场时 disabled + 说明）
+		// 提交：纸面池票（休眠态默认隐藏，需展开仅供份额研究）
+		const studyBtn = page.getByRole("button", { name: "展开仅供份额研究" });
+		if (await studyBtn.isVisible()) {
+			await studyBtn.click();
+		}
 		const submit = page.getByTestId("pool-submit");
 		await expect(submit).toContainText("任9");
 		// 票 14：AI 证据总结转正为证据卡区块（卡片/加载/降级三态其一，不空缺）
@@ -329,7 +299,7 @@ test("pool market page renders real periods or degrades honestly", async ({ page
 test("goals market page renders the feed and combo or degrades honestly", async ({ page }) => {
 	await page.goto("/markets/goals");
 
-	await expect(page.getByRole("heading", { name: "GoalX · 进球" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 盘面扫描" })).toBeVisible();
 	// 口径行常显（矩阵推导 + 模型×竞彩价 + 单关为主）
 	await expect(page.getByTestId("goals-caliber")).toContainText("比分矩阵推导");
 	// 推荐流卡片 / 页面级空态（无数据/后端不可用/旧后端无该端点）先到其一
@@ -391,7 +361,7 @@ test("theme toggle switches to dark and persists across reload", async ({ page }
 	// 重载保留暗色（localStorage 持久化 + main.tsx 首帧前应用）
 	await page.reload();
 	await expect(page.locator("html")).toHaveClass(/dark/);
-	await expect(page.getByRole("heading", { name: "GoalX · 作战台" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 作战台 · 盘面扫描" })).toBeVisible();
 	await expectNoSeriousAxeViolations(page);
 });
 
@@ -533,7 +503,7 @@ test("ask analyst streams AG-UI events end to end", async ({ page }) => {
 		}),
 	);
 
-	await page.goto("/fixtures/1");
+	await page.goto("/fixtures/1?tab=evidence");
 	const chain = page.getByTestId("research-chain");
 	await expect(chain).toBeVisible({ timeout: 20_000 });
 	await chain.getByTestId("chain-ask-toggle").click();
@@ -630,7 +600,14 @@ test("Rule U4: unified slip dock tax-cliff snap and mobile ShopExecutionSheet", 
 
 	// Mobile 390x844 ShopExecutionSheet check on /portfolio?tab=lifecycle
 	await page.setViewportSize({ width: 390, height: 844 });
-	await page.route("**/api/v1/bets*", async (route) =>
+	await page.route("**/api/v1/bets/tax-group-exposure", async (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({ open_tax_group_exposure: {}, groups: [], open_bets: [] }),
+		}),
+	);
+	await page.route(/\/api\/v1\/bets(\?.*)?$/, async (route) =>
 		route.fulfill({
 			status: 200,
 			contentType: "application/json",
@@ -948,8 +925,16 @@ for (const q of FOUR_QUADRANTS) {
 		await expectNoSeriousAxeViolations(page);
 
 		await page.goto("/desk?view=polymarket");
-		await expect(page.getByTestId("polymarket-shadow-caliber")).toBeVisible();
+		await expect(page.getByTestId("venue-chip-polymarket")).toHaveAttribute("aria-pressed", "true");
 		await checkNoOverflow("desk-polymarket");
 		await expectNoSeriousAxeViolations(page);
+
+		// MD-10 / Ex-7: PIT replay banner & hard exit across 4 quadrants
+		await page.goto("/desk?view=tape&asOf=2026-12-27T08:00:00Z");
+		await expect(page.getByTestId("pit-replay-banner")).toBeVisible();
+		await checkNoOverflow("desk-pit");
+		await expectNoSeriousAxeViolations(page);
+		await page.getByTestId("pit-replay-exit").click();
+		await expect(page.getByTestId("pit-replay-banner")).toBeHidden();
 	});
 }

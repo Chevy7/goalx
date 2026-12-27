@@ -64,6 +64,105 @@ class PolymarketShadowMarketView(BaseModel):
     net_edge: float | None = None
 
 
+class PolymarketThreeWayOverroundView(BaseModel):
+    """三向买盘合成 Overround 单档视图（MD-05 / Ex-4）。"""
+
+    notional_usdc: float
+    overround: float | None = None
+    sum_vwap: float | None = None
+    partial_depth: bool = False
+    missing_outcomes: list[str] = Field(default_factory=list)
+
+
+class PolymarketOutcomeEquivalenceView(BaseModel):
+    """单向及互补方向 ``Yes`` vs ``No`` 等价滑点路径对比。"""
+
+    outcome: str
+    yes_vwap_500: float | None = None
+    yes_full_500: bool = False
+    no_vwap_500: float | None = None
+    no_full_500: bool = False
+    split_others_vwap_500: float | None = None
+    split_others_full_500: bool = False
+    best_complement_route: str | None = None
+    complement_savings_pp: float | None = None
+    net_edge_500: float | None = None
+
+
+class PolymarketFixtureSynthesisView(BaseModel):
+    """单场 Polymarket 同场三向合成微观结构与尖锐变盘时滞视图。"""
+
+    comparable_to_90m_had: bool
+    primary_semantics: str
+    overround_ladder: list[PolymarketThreeWayOverroundView] = Field(
+        default_factory=list
+    )
+    outcomes: list[PolymarketOutcomeEquivalenceView] = Field(default_factory=list)
+    total_top5_depth_usdc: float = 0.0
+    best_outcome: str | None = None
+    best_side_label: str | None = None
+    best_vwap_500: float | None = None
+    best_net_edge_500: float | None = None
+    lag_seconds: float | None = None
+    lag_status: str = "no_sharp_jump"
+    observed_at: str | None = None
+    market_count: int = 0
+
+
+def build_fixture_synthesis_view(
+    raw_rows: list[dict[str, object]],
+    *,
+    fair_probs_90m: Mapping[str, float] | None = None,
+    lag_seconds: float | None = None,
+    lag_status: str = "no_sharp_jump",
+) -> PolymarketFixtureSynthesisView | None:
+    """将单场 Polymarket 原始市场列表合成为三向 Overround 与等价路径视图。"""
+    if not raw_rows:
+        return None
+    syn = pm.synthesize_90m_3way_group(raw_rows, fair_probs_90m=fair_probs_90m)
+    obs_latest = max((str(r.get("observed_at") or "") for r in raw_rows), default=None)
+    eff_lag_status = lag_status if syn.comparable_to_90m_had else "semantic_isolated"
+    eff_lag_sec = lag_seconds if syn.comparable_to_90m_had else None
+    return PolymarketFixtureSynthesisView(
+        comparable_to_90m_had=syn.comparable_to_90m_had,
+        primary_semantics=syn.primary_semantics,
+        overround_ladder=[
+            PolymarketThreeWayOverroundView(
+                notional_usdc=b.notional_usdc,
+                overround=b.overround,
+                sum_vwap=b.sum_vwap,
+                partial_depth=b.partial_depth,
+                missing_outcomes=list(b.missing_outcomes),
+            )
+            for b in syn.overround_ladder
+        ],
+        outcomes=[
+            PolymarketOutcomeEquivalenceView(
+                outcome=q.outcome,
+                yes_vwap_500=q.yes_vwap_500,
+                yes_full_500=q.yes_full_500,
+                no_vwap_500=q.no_vwap_500,
+                no_full_500=q.no_full_500,
+                split_others_vwap_500=q.split_others_vwap_500,
+                split_others_full_500=q.split_others_full_500,
+                best_complement_route=q.best_complement_route,
+                complement_savings_pp=q.complement_savings_pp,
+                net_edge_500=q.net_edge_500,
+            )
+            for q in syn.outcomes
+        ],
+        total_top5_depth_usdc=syn.total_top5_depth_usdc,
+        best_outcome=syn.best_outcome,
+        best_side_label=syn.best_side_label,
+        best_vwap_500=syn.best_vwap_500,
+        best_net_edge_500=syn.best_net_edge_500,
+        lag_seconds=eff_lag_sec,
+        lag_status=eff_lag_status,
+        observed_at=obs_latest or None,
+        market_count=len(raw_rows),
+    )
+
+
 def build_shadow_market_views(
     duck_con: duckdb.DuckDBPyConnection | None,
     *,

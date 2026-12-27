@@ -37,6 +37,7 @@ export const opsAnchorsKey = ["ops", "anchors"] as const;
 export const opsIdentityLedgerKey = ["ops", "identity-ledger"] as const;
 export const opsAdjudicationsKey = ["ops", "adjudications"] as const;
 export const executionReceiptsKey = ["bets", "execution-receipts"] as const;
+export const taxGroupExposureKey = ["bets", "tax-group-exposure"] as const;
 export const polymarketShadowKey = ["polymarket", "shadow"] as const;
 
 // ---- 带参键工厂 ----
@@ -45,20 +46,36 @@ export const polymarketShadowKey = ["polymarket", "shadow"] as const;
  * 场次对照表（GET /fixtures/today）按窗参统一键（票 07 双键合一）：
  * 单日页传 1（后端 days 缺省即 1，请求等价），多日滚动窗附起始业务日防跨日缓存串窗。
  */
-export const todayFixturesKey = (days: number, startDate?: string) =>
-	startDate === undefined ? (["today-fixtures", days] as const) : (["today-fixtures", days, startDate] as const);
+export const todayFixturesKey = (days: number, startDate?: string, asOf?: string, windowMode?: string) =>
+	asOf === undefined && windowMode === undefined
+		? startDate === undefined
+			? (["today-fixtures", days] as const)
+			: (["today-fixtures", days, startDate] as const)
+		: (["today-fixtures", days, startDate ?? null, asOf ?? null, windowMode ?? "day"] as const);
 
 /** 首页无候选六桶归因（票 07，GET /fixtures/today/attribution 按窗参）。 */
-export const attributionKey = (days: number) => ["no-candidate-attribution", days] as const;
+export const attributionKey = (days: number, asOf?: string) =>
+	asOf === undefined
+		? (["no-candidate-attribution", days] as const)
+		: (["no-candidate-attribution", days, asOf] as const);
 
 /** 进球玩法读模型（GET /markets/goals）按窗口缓存。 */
-export const goalsMarketKey = (days: number) => ["goals-market", days] as const;
+export const goalsMarketKey = (days: number, asOf?: string) =>
+	asOf === undefined ? (["goals-market", days] as const) : (["goals-market", days, asOf] as const);
 
 /** 单场证据链：null = 无活跃场次（禁用态休眠观察者，与任何数值键不撞）。 */
 export const fixtureEvidenceKey = (fixtureId: number | null) => ["fixture-evidence", fixtureId] as const;
 
 /** 单场研究视图。 */
-export const fixtureResearchKey = (fixtureId: number) => ["fixture-research", fixtureId] as const;
+export const fixtureResearchKey = (fixtureId: number, asOf?: string) =>
+	asOf === undefined ? (["fixture-research", fixtureId] as const) : (["fixture-research", fixtureId, asOf] as const);
+
+/** MD-03: 单场 RPO=0 人工研判笔记。 */
+export const fixtureNotesKey = (fixtureId: number, asOf?: string) =>
+	asOf === undefined ? (["fixture-notes", fixtureId] as const) : (["fixture-notes", fixtureId, asOf] as const);
+
+/** MD-08: 非单固 2串1 配腿推荐。 */
+export const companionLegsKey = (signature: string) => ["companion-legs", signature] as const;
 
 /** 今日场次跨窗前缀键（价变全失效用；页面消费仍走 todayFixturesKey(days)）。 */
 export const todayFixturesPrefixKey = ["today-fixtures"] as const;

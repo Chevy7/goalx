@@ -63,25 +63,16 @@ test("今日页按 sid 链接分叉：corpus 三书/改期单书/缺源空面/le
 });
 
 test("场次页与研究页：corpus 行渲染逐书三行与共识", async ({ page }) => {
-	await page.goto("/fixtures");
-	// 夹具业务日=base+3h 的北京日,深夜生成时跨到明天——切到该日 tab 再数行
-	// (默认 tab=客户端今天;correctness F2 跨午夜 flake 防护)
-	const manifestDay = manifest.business_date_today;
-	const beijingToday = new Intl.DateTimeFormat("en-CA", {
-		timeZone: "Asia/Shanghai",
-	}).format(new Date());
-	if (manifestDay !== beijingToday) {
-		await page.getByTestId(`fixtures-day-tab-${manifestDay}`).click();
-	}
-	// 该业务日三场(S1/S3/S4);改期场 S2 在再下一日,直连研究页覆盖
+	await page.goto("/desk?view=tape&venue=sporttery&window=72h");
 	await expect(page.getByTestId("fixtures-row")).toHaveCount(3);
 
 	const mainline = byScenario("mainline");
 	await page.getByTestId(`fixtures-link-${mainline.fixture_id}`).click();
-	await expect(page.getByRole("heading", { name: "GoalX · 场次研究" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "GoalX · 单场深研" })).toBeVisible();
+	await expect(page.getByTestId("research-consensus")).toContainText("家三向均价");
+	await page.getByTestId("research-tab-odds").click();
 	// corpus 三书逐书行（运行面库无任何 legacy 行——只能来自 corpus）
 	await expect(page.getByTestId("research-book-row")).toHaveCount(3);
-	await expect(page.getByTestId("research-consensus")).toContainText("家三向均价");
 });
 
 test("纸面锁定主链：价变 409 确认流 → 按服务器报价落库", async ({ request }) => {
@@ -145,11 +136,11 @@ test("纸面锁定主链：价变 409 确认流 → 按服务器报价落库", a
 test("改期与两代源研究页：单书 corpus / legacy 双书", async ({ page }) => {
 	// 改期场在明日业务日(今日列表不列),直连研究页——sid 链接仍挂 corpus 单书
 	const moved = byScenario("rescheduled");
-	await page.goto(`/fixtures/${moved.fixture_id}`);
+	await page.goto(`/fixtures/${moved.fixture_id}?tab=odds`);
 	await expect(page.getByTestId("research-book-row")).toHaveCount(1);
 
 	// 两代源:无 sid 链接 → legacy odds_snapshots 读径,双书逐行
 	const legacy = byScenario("legacy_eu");
-	await page.goto(`/fixtures/${legacy.fixture_id}`);
+	await page.goto(`/fixtures/${legacy.fixture_id}?tab=odds`);
 	await expect(page.getByTestId("research-book-row")).toHaveCount(2);
 });

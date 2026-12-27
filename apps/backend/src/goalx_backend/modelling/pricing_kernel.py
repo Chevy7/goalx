@@ -22,6 +22,10 @@ from typing import Literal
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
 
+from goalx_backend.data.leagues import (
+    COMPETITION_SIGMA_MULTIPLIER,
+    CompetitionLiquidityTier,
+)
 from goalx_backend.modelling.hhad_arms import SkellamHhadArtifact, skellam_three_way
 from goalx_backend.modelling.score_matrix import HALF_SPLIT, MATRIX_SIZE, ScoreMatrix
 from goalx_backend.odds_math import power_implied, shin_implied
@@ -150,6 +154,8 @@ class MarketQuotesBundle:
     quotes_ht_ah: tuple[BookLineQuote, ...] = ()
     quotes_ht_ou: tuple[BookLineQuote, ...] = ()
     prior_alpha_ht: float = HALF_SPLIT
+    competition_tier: CompetitionLiquidityTier = "tier1"
+    kickoff_utc: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +184,7 @@ class PricingKernelResult:
     filtered_future_quotes: int
     matrix: ScoreMatrix
     consensus_1x2: dict[str, float] | None = None
+    competition_tier: CompetitionLiquidityTier = "tier1"
 
     def hafu(self) -> dict[str, float]:
         """按定价核反解（或先验回退）的 ``alpha_ht`` 生成半全场九格视图。"""
@@ -646,12 +653,16 @@ def _fit_joint_params(
     return s_fit, tau_fit, rho_fit, fit_rmse
 
 
-def _compute_kernel_sigma(
+def _compute_kernel_sigma(  # noqa: PLR0913 显式赛事流动性分层与开球时距参数
     c_1x2: _Consensus1X2 | None,
     c_ah: Sequence[_ConsensusLine],
     c_ou: Sequence[_ConsensusLine],
     overall_tier: AnchorTier,
     fit_rmse: float,
+    *,
+    competition_tier: CompetitionLiquidityTier = "tier1",
+    kickoff_utc: datetime | None = None,
+    cutoff: datetime | None = None,
 ) -> tuple[float, float, float]:
     dispersions = ([c_1x2.dispersion] if c_1x2 is not None else []) + [
         it.dispersion for it in (*c_ah, *c_ou)
@@ -662,14 +673,24 @@ def _compute_kernel_sigma(
     mean_disp = sum(dispersions) / len(dispersions) if dispersions else 0.0
     max_age = max(ages) if ages else 0.0
     n_main_dims = int(c_1x2 is not None) + int(bool(c_ah)) + int(bool(c_ou))
-    sigma_p = _clamp(
+    horizon_add = 0.0
+    if kickoff_utc is not None and cutoff is not None:
+        ko_utc = _require_aware_utc(kickoff_utc, "kickoff_utc")
+        hours_out = max(0.0, (ko_utc - cutoff).total_seconds() / 3600.0)
+        if hours_out > 6.0:  # noqa: PLR2004
+            horizon_add = min(0.008, (hours_out - 6.0) / 48.0 * 0.008)
+    raw_sigma = (
         _TIER_SIGMA_BASE[overall_tier]
         + 0.006 * max(0, 3 - n_main_dims)
         + mean_disp
         + 0.012 * min(max_age, 360.0) / 180.0
-        + 0.8 * fit_rmse,
+        + 0.8 * fit_rmse
+        + horizon_add
+    )
+    sigma_p = _clamp(
+        raw_sigma * COMPETITION_SIGMA_MULTIPLIER[competition_tier],
         0.005,
-        0.20,
+        0.25,
     )
     return sigma_p, mean_disp, max_age
 
@@ -751,7 +772,14 @@ def solve_pricing_kernel(
     tier_ah_ou = _best_tier([it.tier for it in (*c_ah, *c_ou)])
     overall_tier = _best_tier([t for t in (tier_1x2, tier_ah_ou) if t != "none"])
     sigma_p, mean_disp, max_age = _compute_kernel_sigma(
-        c_1x2, c_ah, c_ou, overall_tier, fit_rmse
+        c_1x2,
+        c_ah,
+        c_ou,
+        overall_tier,
+        fit_rmse,
+        competition_tier=bundle.competition_tier,
+        kickoff_utc=bundle.kickoff_utc,
+        cutoff=cutoff,
     )
     return PricingKernelResult(
         fixture_key=bundle.fixture_key,
@@ -781,6 +809,7 @@ def solve_pricing_kernel(
             if c_1x2 is not None
             else None
         ),
+        competition_tier=bundle.competition_tier,
     )
 
 

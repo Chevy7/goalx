@@ -1,38 +1,28 @@
-import { Link, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { AppShell } from "../components/app-shell";
+import { PitTimeMachineBar } from "../components/data/pit-time-machine-bar";
 import { UnifiedSlipDock } from "../features/betting";
-import type { DeskView } from "../lib/route-search";
+import { FixtureInspectorDock } from "../features/desk";
+import { selectUnifiedLegs, useBasket } from "../lib/basket-store";
+import type { DeskPoolGame, DeskSearch, DeskView } from "../lib/route-search";
 import { workstationActions } from "../lib/workstation-store";
 
 const OverviewPage = lazy(() => import("./overview-page").then((m) => ({ default: m.OverviewPage })));
 const FixturesPage = lazy(() => import("./fixtures-page").then((m) => ({ default: m.FixturesPage })));
-const MarketHadPage = lazy(() => import("./market-had-page").then((m) => ({ default: m.MarketHadPage })));
-const MarketGoalsPage = lazy(() => import("./market-goals-page").then((m) => ({ default: m.MarketGoalsPage })));
 const MarketPoolPage = lazy(() => import("./market-pool-page").then((m) => ({ default: m.MarketPoolPage })));
 const MarketPool4Page = lazy(() => import("./market-pool4-page").then((m) => ({ default: m.MarketPool4Page })));
-const PolymarketShadowPage = lazy(() =>
-	import("./polymarket-shadow-page").then((m) => ({ default: m.PolymarketShadowPage })),
-);
 
 const DESK_TABS: readonly { view: DeskView; label: string }[] = [
-	{ view: "triage", label: "分诊" },
-	{ view: "all", label: "全部盘面" },
-	{ view: "had", label: "胜平负" },
-	{ view: "goals", label: "进球" },
-	{ view: "pool", label: "14场任9" },
-	{ view: "pool4", label: "四场进球" },
-	{ view: "polymarket", label: "PM影子" },
+	{ view: "tape", label: "盘面扫描" },
+	{ view: "triage", label: "分诊归因" },
+	{ view: "pool", label: "彩池构票" },
 ];
 
 const DESK_TITLES: Record<DeskView, string> = {
-	triage: "作战台",
-	all: "场次",
-	had: "胜平负",
-	goals: "进球",
-	pool: "14场任9",
-	pool4: "四场进球",
-	polymarket: "PM影子",
+	tape: "作战台 · 盘面扫描",
+	triage: "作战台 · 分诊归因",
+	pool: "作战台 · 彩池构票",
 };
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -47,20 +37,49 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Workstation v3 Desk container (/desk): unifies overview triage, 3-day tape,
- * fixed-odds markets, and pool war-room under URL-synced ?view= tabs with j/k
- * quick-inspector focus navigation.
+ * Workstation v3 Desk container (/desk) — MD-06 3-mode convergence:
+ * - tape: unified cross-venue scan (Sporttery + Pool + Polymarket + goals)
+ * - triage: candidate triage & Sporttery-only 6-bucket attribution
+ * - pool: 14场/任9 and 四场进球 sub-switcher
  */
 export function DeskPage() {
 	const search = useSearch({ from: "/desk" });
-	const view: DeskView = search.view ?? "triage";
+	const navigate = useNavigate();
+	const basket = useBasket();
+	const legCountRef = useRef(0);
+	legCountRef.current = selectUnifiedLegs(basket).length;
+
+	const view: DeskView = search.view ?? "tape";
+	const poolGame: DeskPoolGame = search.poolGame ?? "ttt14_pick9";
+	const asOf = search.asOf ?? null;
 	const focusIndexRef = useRef(-1);
+
+	useEffect(() => {
+		workstationActions.setLastDeskSearch({ ...search });
+	}, [search]);
+
+	useEffect(() => {
+		workstationActions.setActiveAsOf(asOf);
+		return () => {
+			workstationActions.setActiveAsOf(null);
+		};
+	}, [asOf]);
 
 	useEffect(() => {
 		if (view) {
 			focusIndexRef.current = -1;
 		}
 	}, [view]);
+
+	function updateAsOf(nextAsOf: string | null) {
+		const nextSearch: DeskSearch = { ...search };
+		if (nextAsOf) {
+			nextSearch.asOf = nextAsOf;
+		} else {
+			delete nextSearch.asOf;
+		}
+		void navigate({ to: "/desk", search: nextSearch });
+	}
 
 	useEffect(() => {
 		function onKeyDown(event: KeyboardEvent) {
@@ -92,10 +111,13 @@ export function DeskPage() {
 			const awayTeam = active.dataset["awayTeam"] ?? "";
 			const competition = active.dataset["competition"];
 			if (Number.isSafeInteger(fixtureId) && fixtureId > 0) {
-				workstationActions.setDockTab("inspector");
+				// Do NOT steal dockTab away from "slip" when user already has legs staged.
+				if (legCountRef.current === 0) {
+					workstationActions.setDockTab("inspector");
+				}
 				workstationActions.setFocusedFixture({
 					fixture_id: fixtureId,
-					match_code: matchCode || `#${fixtureId}`,
+					match_code: matchCode,
 					home_team: homeTeam || `场次 #${fixtureId}`,
 					away_team: awayTeam,
 					...(competition ? { competition } : {}),
@@ -112,47 +134,80 @@ export function DeskPage() {
 	return (
 		<AppShell
 			title={DESK_TITLES[view]}
-			caliber="作战台汇总可执行候选、3日盘面、胜平负/进球玩法与彩池研究；所有资格判定与 EV 计算以服务端契约输出为准，默认纸面视角。"
+			caliber="作战台统一受控全球盘面扫描、竞彩分诊归因与彩池构票；Polymarket 严格只读影子观测，所有资格判定以服务端契约输出为准。"
+			dockInspector={<FixtureInspectorDock />}
 			dockSlip={<UnifiedSlipDock />}
+			onExitAsOf={() => updateAsOf(null)}
 		>
-			<nav aria-label="作战台切面" data-testid="desk-tabs" className="mb-4 flex flex-wrap gap-1.5 text-sm">
-				{DESK_TABS.map((tab) => {
-					const active = view === tab.view;
-					return (
-						<Link
-							key={tab.view}
-							to="/desk"
-							search={{ view: tab.view }}
-							onClick={() => {
-								focusIndexRef.current = -1;
-							}}
-							aria-current={active ? "page" : undefined}
-							className={
-								active
-									? "rounded-md border border-primary bg-primary px-3 py-1 font-medium text-primary-foreground"
-									: "rounded-md border border-border bg-card px-3 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-							}
-						>
-							{tab.label}
-						</Link>
-					);
-				})}
-			</nav>
+			<div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+				<nav aria-label="作战台切面" data-testid="desk-tabs" className="flex flex-wrap gap-1.5 text-sm">
+					{DESK_TABS.map((tab) => {
+						const active = view === tab.view;
+						const nextSearch: DeskSearch = { ...search, view: tab.view };
+						return (
+							<Link
+								key={tab.view}
+								to="/desk"
+								search={nextSearch}
+								onClick={() => {
+									focusIndexRef.current = -1;
+								}}
+								aria-current={active ? "page" : undefined}
+								className={
+									active
+										? "rounded-md border border-primary bg-primary px-3 py-1 font-medium text-primary-foreground"
+										: "rounded-md border border-border bg-card px-3 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+								}
+							>
+								{tab.label}
+							</Link>
+						);
+					})}
+				</nav>
+
+				<PitTimeMachineBar asOf={asOf} onChange={updateAsOf} />
+			</div>
+
+			{view === "pool" ? (
+				<div className="mb-4 flex items-center gap-1.5 text-xs" data-testid="pool-game-switcher">
+					<Link
+						to="/desk"
+						search={{ ...search, view: "pool", poolGame: "ttt14_pick9" }}
+						aria-current={poolGame === "ttt14_pick9" ? "page" : undefined}
+						className={
+							poolGame === "ttt14_pick9"
+								? "rounded border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground"
+								: "rounded border border-border bg-card px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+						}
+					>
+						14场 / 任9
+					</Link>
+					<Link
+						to="/desk"
+						search={{ ...search, view: "pool", poolGame: "goals4" }}
+						aria-current={poolGame === "goals4" ? "page" : undefined}
+						className={
+							poolGame === "goals4"
+								? "rounded border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground"
+								: "rounded border border-border bg-card px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+						}
+					>
+						四场进球
+					</Link>
+				</div>
+			) : null}
+
 			<Suspense fallback={<div className="py-6 text-sm text-muted-foreground">视图加载中…</div>}>
 				{view === "triage" ? (
 					<OverviewPage embedded />
-				) : view === "all" ? (
-					<FixturesPage embedded />
-				) : view === "had" ? (
-					<MarketHadPage embedded />
-				) : view === "goals" ? (
-					<MarketGoalsPage embedded />
 				) : view === "pool" ? (
-					<MarketPoolPage embedded />
-				) : view === "pool4" ? (
-					<MarketPool4Page embedded />
+					poolGame === "goals4" ? (
+						<MarketPool4Page embedded />
+					) : (
+						<MarketPoolPage embedded />
+					)
 				) : (
-					<PolymarketShadowPage embedded />
+					<FixturesPage embedded />
 				)}
 			</Suspense>
 		</AppShell>

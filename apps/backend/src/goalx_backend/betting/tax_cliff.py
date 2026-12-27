@@ -20,7 +20,12 @@ from goalx_backend.betting.tax import (
     tax_on_prize,
 )
 from goalx_backend.markets import BASE_TICKET_YUAN
-from goalx_backend.settlement import base_ticket_win_payout
+from goalx_backend.settlement import (
+    LegSpec,
+    ResultFacts,
+    base_ticket_win_payout,
+    judge_leg,
+)
 
 DEAD_ZONE_UPPER_PRIZE = round(TAX_FREE_THRESHOLD / (1.0 - INCIDENTAL_TAX_RATE), 2)
 _EPS = 1e-12
@@ -93,6 +98,7 @@ def _cliff_warning_message(
     net_payout_after_tax: float,
     after_tax_ev: float | None,
     tax_free_stake_cap: float,
+    same_group_existing_prize: float = 0.0,
 ) -> str | None:
     if zone == "dead_zone":
         ev_text = (
@@ -100,8 +106,13 @@ def _cliff_warning_message(
             if after_tax_ev is not None
             else ""
         )
+        prefix = (
+            f"同计税组在途已占 ¥{same_group_existing_prize:,.0f}，本单叠加后"
+            if same_group_existing_prize > 0
+            else ""
+        )
         return (
-            f"触发 20% 全额偶然所得税（预估扣税 ¥{incremental_tax:,.2f}），"
+            f"{prefix}触发 20% 全额偶然所得税（预估扣税 ¥{incremental_tax:,.2f}），"
             f"税后实得降至 ¥{net_payout_after_tax:,.2f}{ev_text}。"
             f"默认拦截 [¥10,000.01, ¥12,500.00] 负效用死区；"
             f"建议吸附免税上限 ¥{tax_free_stake_cap:,.0f}。"
@@ -230,6 +241,7 @@ def evaluate_tax_cliff(
         net_payout_after_tax=net_payout_after_tax,
         after_tax_ev=after_tax_ev,
         tax_free_stake_cap=tax_free_stake_cap,
+        same_group_existing_prize=existing,
     )
 
     return TaxCliffEvaluation(
@@ -711,4 +723,228 @@ def concurrent_portfolio_kelly(
             stakes_by_idx,
             existing_by_corr_group,
         ),
+    )
+
+
+# ---- 同计税组在途真金敞口聚合与同场互斥去重（MD-02 / Ex-1） ----
+
+_SCORE_DETERMINED_MARKETS: frozenset[str] = frozenset({"had", "hhad", "ttg", "crs"})
+_SAMPLE_SCORELINES: tuple[ResultFacts, ...] = tuple(
+    ResultFacts(home_goals=h, away_goals=a)
+    for h, a in sorted(
+        {(h, a) for h in range(8) for a in range(8)}
+        | {
+            (6, 0),
+            (6, 3),
+            (5, 3),
+            (0, 6),
+            (3, 6),
+            (3, 5),
+            (4, 4),
+            (5, 5),
+            (10, 0),
+            (0, 10),
+        }
+    )
+)
+
+
+@dataclass(frozen=True)
+class TaxLegRef:
+    """Leg identity for same-fixture mutual-exclusion checks."""
+
+    fixture_id: int
+    market_code: str
+    selection_code: str
+    goal_line: float | None = None
+
+
+@dataclass(frozen=True)
+class OpenLiveTaxBet:
+    """Open live fixed-odds bet contributing to its Jingcai tax-group exposure."""
+
+    bet_id: int
+    tax_group: str
+    stake: float
+    gross_prize: float
+    legs: tuple[TaxLegRef, ...]
+
+
+class OpenLiveTaxLegView(BaseModel):
+    """API view of a leg belonging to an open live bet in a tax group."""
+
+    fixture_id: int
+    market_code: str
+    selection_code: str
+    goal_line: float | None = None
+
+
+class OpenLiveTaxBetView(BaseModel):
+    """API view of an open live bet used by frontend conditional tax-cliff math."""
+
+    bet_id: int
+    tax_group: str
+    stake: float
+    gross_prize: float
+    legs: list[OpenLiveTaxLegView]
+
+
+class TaxGroupBucketView(BaseModel):
+    """Per-tax-group open live exposure summary."""
+
+    tax_group: str
+    open_bets_n: int
+    conservative_gross_prize: float
+    remaining_tax_free_headroom: float
+
+
+class TaxGroupExposureView(BaseModel):
+    """All open live Jingcai tax-group exposures (paper/cancelled excluded)."""
+
+    tax_free_threshold: float
+    open_tax_group_exposure: dict[str, float]
+    groups: list[TaxGroupBucketView]
+    open_bets: list[OpenLiveTaxBetView]
+
+
+def _leg_hits_score(leg: TaxLegRef, score: ResultFacts) -> bool:
+    outcome = judge_leg(
+        LegSpec(
+            fixture_id=leg.fixture_id,
+            market_code=leg.market_code,
+            selection_code=leg.selection_code,
+            locked_odds=2.0,
+            goal_line=leg.goal_line,
+        ),
+        score,
+    )
+    return outcome.hit is True
+
+
+def are_outcomes_compatible(leg_a: TaxLegRef, leg_b: TaxLegRef) -> bool:
+    """Return False iff two legs on the same fixture can never both win in 90m."""
+    if leg_a.fixture_id != leg_b.fixture_id:
+        return True
+    if (
+        leg_a.market_code == leg_b.market_code
+        and leg_a.goal_line == leg_b.goal_line
+        and leg_a.selection_code == leg_b.selection_code
+    ):
+        return True
+    if leg_a.market_code == leg_b.market_code and leg_a.goal_line == leg_b.goal_line:
+        return False
+    if (
+        leg_a.market_code in _SCORE_DETERMINED_MARKETS
+        and leg_b.market_code in _SCORE_DETERMINED_MARKETS
+    ):
+        return any(
+            _leg_hits_score(leg_a, sc) and _leg_hits_score(leg_b, sc)
+            for sc in _SAMPLE_SCORELINES
+        )
+    return True
+
+
+def _max_concurrent_sum_for_bets(bets: list[OpenLiveTaxBet]) -> float:
+    """Compute conservative upper bound on concurrent payout with same-fixture dedup."""
+    single_by_fixture: dict[int, list[OpenLiveTaxBet]] = defaultdict(list)
+    multi_total = 0.0
+    for bet in bets:
+        if len(bet.legs) == 1:
+            single_by_fixture[bet.legs[0].fixture_id].append(bet)
+        else:
+            multi_total += bet.gross_prize
+    single_total = 0.0
+    for fix_bets in single_by_fixture.values():
+        if len(fix_bets) == 1:
+            single_total += fix_bets[0].gross_prize
+            continue
+        all_score_based = all(
+            b.legs[0].market_code in _SCORE_DETERMINED_MARKETS for b in fix_bets
+        )
+        if all_score_based:
+            best_score_prize = max(
+                sum(b.gross_prize for b in fix_bets if _leg_hits_score(b.legs[0], sc))
+                for sc in _SAMPLE_SCORELINES
+            )
+            single_total += best_score_prize
+        else:
+            single_total += sum(b.gross_prize for b in fix_bets)
+    return round(single_total + multi_total, 2)
+
+
+def compute_conditional_tax_group_prize(
+    open_bets: list[OpenLiveTaxBet],
+    *,
+    target_tax_group: str,
+    draft_legs: list[TaxLegRef] | None = None,
+    exclude_bet_id: int | None = None,
+) -> float:
+    """
+    Max concurrent gross payout already occupied in ``target_tax_group``.
+
+    When ``draft_legs`` is provided, excludes open bets whose outcomes are
+    mutually exclusive with any leg in the draft (Ex-1 boundary 1).
+    """
+    candidates = [
+        bet
+        for bet in open_bets
+        if bet.tax_group == target_tax_group
+        and (exclude_bet_id is None or bet.bet_id != exclude_bet_id)
+        and (
+            not draft_legs
+            or all(
+                are_outcomes_compatible(o_leg, d_leg)
+                for o_leg in bet.legs
+                for d_leg in draft_legs
+            )
+        )
+    ]
+    return _max_concurrent_sum_for_bets(candidates)
+
+
+def build_tax_group_exposure_view(
+    open_bets: list[OpenLiveTaxBet],
+) -> TaxGroupExposureView:
+    """Aggregate open live bets into the API exposure response payload."""
+    by_group: dict[str, list[OpenLiveTaxBet]] = defaultdict(list)
+    for bet in open_bets:
+        by_group[bet.tax_group].append(bet)
+    exposure_map: dict[str, float] = {}
+    groups: list[TaxGroupBucketView] = []
+    for tg in sorted(by_group):
+        group_bets = by_group[tg]
+        conservative = _max_concurrent_sum_for_bets(group_bets)
+        exposure_map[tg] = conservative
+        groups.append(
+            TaxGroupBucketView(
+                tax_group=tg,
+                open_bets_n=len(group_bets),
+                conservative_gross_prize=conservative,
+                remaining_tax_free_headroom=round(
+                    max(0.0, TAX_FREE_THRESHOLD - conservative), 2
+                ),
+            )
+        )
+    return TaxGroupExposureView(
+        tax_free_threshold=TAX_FREE_THRESHOLD,
+        open_tax_group_exposure=exposure_map,
+        groups=groups,
+        open_bets=[
+            OpenLiveTaxBetView(
+                bet_id=b.bet_id,
+                tax_group=b.tax_group,
+                stake=b.stake,
+                gross_prize=b.gross_prize,
+                legs=[
+                    OpenLiveTaxLegView(
+                        fixture_id=lg.fixture_id,
+                        market_code=lg.market_code,
+                        selection_code=lg.selection_code,
+                        goal_line=lg.goal_line,
+                    )
+                    for lg in b.legs
+                ],
+            )
+            for b in open_bets
+        ],
     )

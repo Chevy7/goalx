@@ -60,10 +60,20 @@ describe("route-search validators", () => {
 
 	it("validates Workstation v3 4+1 workspace search params strictly", () => {
 		expect(validateDeskSearch({ view: "had", date: "2026-12-25", days: "3", mode: "hhad" })).toEqual({
-			view: "had",
+			view: "tape",
+			venue: "sporttery",
+			marketGroup: "had_hhad",
 			date: "2026-12-25",
 			days: 3,
 			mode: "hhad",
+		});
+		expect(validateDeskSearch({ view: "pool4" })).toEqual({
+			view: "pool",
+			poolGame: "goals4",
+		});
+		expect(validateDeskSearch({ view: "polymarket" })).toEqual({
+			view: "tape",
+			venue: "polymarket",
 		});
 		expect(validateDeskSearch({ view: "invalid", days: "99", market: "bad" })).toEqual({});
 		expect(validatePortfolioSearch({ tab: "attribution", mode: "paper", range: "30d" })).toEqual({

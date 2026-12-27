@@ -30,6 +30,10 @@ from goalx_backend.data import (
     sale_clock,
     today,
 )
+from goalx_backend.data.leagues import (
+    CompetitionLiquidityTier,
+    classify_competition_liquidity_tier,
+)
 from goalx_backend.data.today import (
     EvIntervalView,
     HhadCrossLineView,
@@ -94,6 +98,7 @@ class _EvIntervalContext:
     adverse_drift: float | None
     drift_sel: str | None
     is_open: bool
+    competition_tier: CompetitionLiquidityTier = "tier1"
 
 
 def _parse_utc(raw: str | datetime) -> datetime:
@@ -123,12 +128,16 @@ def build_market_bundle(
     *,
     decision_clock: datetime,
     salestop_utc: datetime | None = None,
+    competition_tier: CompetitionLiquidityTier = "tier1",
+    kickoff_utc: datetime | None = None,
 ) -> MarketQuotesBundle:
     """Convert ``kernel_reads.KernelMarketInputs`` into a ``MarketQuotesBundle``."""
     return MarketQuotesBundle(
         fixture_key=fixture_key,
         decision_clock=decision_clock,
         salestop_utc=salestop_utc,
+        competition_tier=competition_tier,
+        kickoff_utc=kickoff_utc,
         quotes_1x2=tuple(
             Book1X2Quote(
                 bookmaker_id=q.bookmaker_id,
@@ -189,15 +198,16 @@ def _adverse_trap_from_row(row: TodayFixtureView) -> tuple[bool, float | None]:
     return is_trap, sl.drift
 
 
-def _jc_home_prob_events(
+def _jc_selection_prob_events(
     jc_history: Sequence[sqlite3.Row],
     *,
+    selection: str = "h",
     as_of_utc: datetime,
     since_utc: datetime | None = None,
 ) -> list[tuple[datetime, float]]:
     events: list[tuple[datetime, float]] = []
     for row in jc_history:
-        if str(row["selection_code"]) != "h":
+        if str(row["selection_code"]) != selection:
             continue
         odds_val = float(row["odds"])
         if not math.isfinite(odds_val) or odds_val <= 1.0:
@@ -212,19 +222,45 @@ def _jc_home_prob_events(
     return events
 
 
+def _jc_home_prob_events(
+    jc_history: Sequence[sqlite3.Row],
+    *,
+    as_of_utc: datetime,
+    since_utc: datetime | None = None,
+) -> list[tuple[datetime, float]]:
+    return _jc_selection_prob_events(
+        jc_history, selection="h", as_of_utc=as_of_utc, since_utc=since_utc
+    )
+
+
+def _sharp_tick_prob(
+    tick: kernel_reads.SharpTimelineTick, selection: str
+) -> float | None:
+    if selection == "d":
+        return tick.draw_prob
+    if selection == "a":
+        return tick.away_prob
+    return tick.home_prob
+
+
 def _merge_trajectory_24h(
     sharp_ticks: Sequence[kernel_reads.SharpTimelineTick],
     jc_history: Sequence[sqlite3.Row],
     *,
     as_of_utc: datetime,
+    selection: str = "h",
 ) -> list[TrajectoryPointView]:
     events: list[tuple[datetime, float | None, float | None]] = [
-        (tick.at, tick.home_prob, None)
+        (tick.at, sp, None)
         for tick in sharp_ticks
-        if tick.kind in ("pinnacle_1x2", "crown_1x2") and tick.home_prob is not None
+        if tick.kind in ("pinnacle_1x2", "crown_1x2")
+        and (sp := _sharp_tick_prob(tick, selection)) is not None
     ]
-    for obs_dt, prob in _jc_home_prob_events(
-        jc_history, as_of_utc=as_of_utc, since_utc=as_of_utc - timedelta(hours=24)
+    for obs_dt, prob in _jc_selection_prob_events(
+        jc_history,
+        selection=selection,
+        as_of_utc=as_of_utc,
+        since_utc=as_of_utc - timedelta(hours=24),
     ):
         events.append((obs_dt, None, prob))
     if not events:
@@ -335,6 +371,7 @@ def _best_ev_interval(
                 identity_confirmed=True,
                 sharp_prob_drift=drift_for_sel,
                 goal_line=gl,
+                competition_tier=ctx.competition_tier,
             ),
             k=DEFAULT_K_CONSERVATIVE,
         )
@@ -355,7 +392,7 @@ def _best_ev_interval(
     return best_view
 
 
-def enrich_today_fixtures_with_kernel(
+def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     conn: sqlite3.Connection,
     duck_con: kernel_reads.DuckCon | None,
     rows: list[TodayFixtureView],
@@ -403,16 +440,27 @@ def enrich_today_fixtures_with_kernel(
         if inputs is None:
             continue
         salestop_utc = _salestop_from_kickoff(row.kickoff_utc)
+        ko_utc = fx_store.kickoff_to_utc(row.kickoff_utc)
+        comp_tier = classify_competition_liquidity_tier(row.competition, row.tier)
+        row.competition_liquidity_tier = comp_tier
         kernel = solve_pricing_kernel(
             build_market_bundle(
                 str(row.fixture_id),
                 inputs,
                 decision_clock=as_of_utc,
                 salestop_utc=salestop_utc,
-            )
+                competition_tier=comp_tier,
+                kickoff_utc=ko_utc,
+            ),
+            allow_soft_fallback=True,
         )
         if kernel is None:
             continue
+        had_fair = kernel.matrix.had()
+        row.fair_prob = today.SelectionTriple(
+            **{s: round(float(had_fair[s]), 4) for s in SELECTIONS}
+        )
+        row.anchor_tier = kernel.anchor_tier
         hhad_ev = fx_store.latest_odds_evidence_asof(
             conn, row.fixture_id, "hhad", as_of_iso, source="sporttery"
         )
@@ -428,6 +476,9 @@ def enrich_today_fixtures_with_kernel(
                 hhad_odds=hhad_odds,
                 sharp_ah_line=sharp_ah_line,
             )
+            if row.hhad_cross_line is not None and row.sporttery_listing is not None:
+                row.sporttery_listing.hhad_goal_line = goal_line
+                row.sporttery_listing.hhad_odds = row.hhad_cross_line.jc_odds
         _, drift = _adverse_trap_from_row(row)
         drift_sel = row.stale_line.drift_selection if row.stale_line else None
         is_open = (
@@ -447,11 +498,41 @@ def enrich_today_fixtures_with_kernel(
                 adverse_drift=drift,
                 drift_sel=drift_sel,
                 is_open=is_open,
+                competition_tier=comp_tier,
             ),
         )
         if ev_iv is not None:
             row.ev_interval = ev_iv
             row.adverse_selection_trap = ev_iv.adverse_selection_trap
+        # MD-03 / Ex-7: 24h 双轨火花线跟随头条候选方向（无候选回退 had/h）
+        raw_sel = row.ev_interval.selection.lower() if row.ev_interval else "h"
+        if raw_sel == "d":
+            row.trajectory_selection = "d"
+            traj_sel = "d"
+        elif raw_sel == "a":
+            row.trajectory_selection = "a"
+            traj_sel = "a"
+        else:
+            row.trajectory_selection = "h"
+            traj_sel = "h"
+        raw_mkt = row.ev_interval.market_code.lower() if row.ev_interval else "had"
+        if raw_mkt == "hhad":
+            row.trajectory_market = "hhad"
+            hhad_hist = fx_store.odds_history(
+                conn, row.fixture_id, "hhad", source="sporttery"
+            )
+            row.trajectory_24h = _merge_trajectory_24h(
+                (), hhad_hist, as_of_utc=as_of_utc, selection=traj_sel
+            )
+        else:
+            row.trajectory_market = "had"
+            if traj_sel != "h":
+                row.trajectory_24h = _merge_trajectory_24h(
+                    trajs_bulk.get(sid, ()),
+                    jc_hist,
+                    as_of_utc=as_of_utc,
+                    selection=traj_sel,
+                )
 
 
 def _residual_from_deep_context(

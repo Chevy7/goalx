@@ -145,13 +145,21 @@ def _resolve_fixture(
     home: int,
     away: int,
 ) -> int:
-    """定位 fixture：source_match_id 命中优先（改期沿用原场次），否则 upsert。"""
+    """定位 fixture：source_match_id 优先，其次同对阵 ±12h 归并，否则 upsert。"""
     existing = fx_store.find_fixture_by_source_match(
         conn, "jingcai", match.source_match_id
     )
     if existing is not None:
         fixture_id = int(existing["id"])
         if str(existing["kickoff_utc"]) != match.kickoff_utc:
+            fx_store.update_fixture_kickoff(conn, fixture_id, match.kickoff_utc)
+        return fixture_id
+    compat = fx_store.find_compatible_fixture_for_teams(
+        conn, home, away, match.kickoff_utc, tolerance_hours=12.0
+    )
+    if compat is not None:
+        fixture_id = int(compat["id"])
+        if str(compat["kickoff_utc"]) != match.kickoff_utc:
             fx_store.update_fixture_kickoff(conn, fixture_id, match.kickoff_utc)
         return fixture_id
     return fx_store.upsert_fixture(conn, competition_id, match.kickoff_utc, home, away)

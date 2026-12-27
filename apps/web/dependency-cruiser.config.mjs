@@ -8,6 +8,7 @@ const workflowBarrels = ["^src/workflows/index\\.(?:ts|tsx)$", "^src/workflows/[
 // or cross-feature edge requires an explicit entry here.
 const approvedPeerFeatureDependencies = {
 	betting: [],
+	desk: ["betting"],
 	evidence: [],
 	ops: [],
 	pool: [],

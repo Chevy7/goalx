@@ -73,8 +73,13 @@ import duckdb
 from loguru import logger
 
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data.leagues import JC_LEAGUE_ALIASES, scope_label_of
+from goalx_backend.data.leagues import (
+    JC_LEAGUE_ALIASES,
+    TIER1_COMPETITIONS,
+    scope_label_of,
+)
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.models import Tier
 
 SRCT_SOURCE = "srct"
 METHOD_PRIMARY_KEY = "primary_key"
@@ -2495,6 +2500,87 @@ def confirmed_external_links(conn: sqlite3.Connection, source: str) -> dict[str,
     return {str(row["ext_id"]): str(row["sid"]) for row in rows}
 
 
+def _resolve_unique_team_id(
+    conn: sqlite3.Connection,
+    raw_name: str,
+    name_to_ids: MappingABC[str, set[int]],
+) -> int | None:
+    """Resolve team name deterministically only when uniquely matched."""
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None
+    hits = name_to_ids.get(cleaned)
+    if hits is not None and len(hits) == 1:
+        return next(iter(hits))
+    return None
+
+
+def materialize_controlled_shift_fixtures(  # noqa: C901
+    conn: sqlite3.Connection,
+    live_rows: Sequence[UniverseRow],
+    *,
+    team_aliases: MappingABC[int, set[str]] | None = None,
+    listed_polymarket_sids: Collection[str] = (),
+) -> int:
+    """
+    Materialize controlled non-Sporttery fixtures into ``fixtures`` (MD-04 / Ex-2).
+
+    Strict inclusion policy (M-1):
+    - Admits ONLY rows in ``CorpusScope 15`` (via ``scope_label_of``) OR explicitly
+      linked in ``listed_polymarket_sids``. Tail leagues (e.g. 印度超/泰乙) are skipped.
+    - Resolves both teams deterministically against existing ``teams.canonical_name``
+      and unambiguous ``team_aliases`` (no fuzzy matching).
+    - Reuses existing compatible fixtures within ``±12h`` to avoid duplicates.
+    """
+    if not live_rows:
+        return 0
+    pm_sids = {str(s).strip() for s in listed_polymarket_sids if str(s).strip()}
+    name_to_ids: dict[str, set[int]] = {}
+    for row in conn.execute("SELECT id, canonical_name FROM teams").fetchall():
+        tid = int(row["id"])
+        cname = str(row["canonical_name"]).strip()
+        if cname:
+            name_to_ids.setdefault(cname, set()).add(tid)
+        if team_aliases and tid in team_aliases:
+            for alias in team_aliases[tid]:
+                a_clean = alias.strip()
+                if a_clean:
+                    name_to_ids.setdefault(a_clean, set()).add(tid)
+
+    created = 0
+    with atomic(conn):
+        for row in live_rows:
+            scoped_league = scope_label_of(row.league) if row.league else None
+            in_pm = row.sid in pm_sids
+            if scoped_league is None and not in_pm:
+                continue
+            home_id = _resolve_unique_team_id(conn, row.home, name_to_ids)
+            away_id = _resolve_unique_team_id(conn, row.away, name_to_ids)
+            if home_id is None or away_id is None or home_id == away_id:
+                continue
+            ko_utc = (
+                row.kickoff_bj.replace(tzinfo=_BEIJING)
+                .astimezone(UTC)
+                .isoformat(timespec="seconds")
+            )
+            if (
+                fx_store.find_compatible_fixture_for_teams(
+                    conn, home_id, away_id, ko_utc, tolerance_hours=12.0
+                )
+                is not None
+            ):
+                continue
+            comp_label = scoped_league or row.league.strip()
+            if not comp_label:
+                continue
+            canonical_comp = JC_LEAGUE_ALIASES.get(comp_label, comp_label)
+            tier = Tier.TIER1 if canonical_comp in TIER1_COMPETITIONS else Tier.TIER2
+            comp_id = fx_store.upsert_competition(conn, canonical_comp, tier=tier)
+            fx_store.upsert_fixture(conn, comp_id, ko_utc, home_id, away_id)
+            created += 1
+    return created
+
+
 __all__ = [
     "META_COMPETITION_CONFLICT",
     "UNIVERSE_EMPTY_MANUAL_LIVE_ONLY",
@@ -2526,6 +2612,7 @@ __all__ = [
     "live_universe_rows",
     "load_meta",
     "load_universe",
+    "materialize_controlled_shift_fixtures",
     "normalize_instant",
     "official_finals_by_fixture",
     "research_sid_for_fixture_key",

@@ -88,3 +88,56 @@ test("keeps the theme toggle in the global status bar", async () => {
 	expect(await screen.findByRole("button", { name: "切换到暗色主题" })).toBeInTheDocument();
 	expect(screen.queryByRole("button", { name: "切换到浅色主题" })).not.toBeInTheDocument();
 });
+
+test("covers status bar heartbeat, urgent auto-poll, active pool pill, shortcuts, and PIT replay exit", async () => {
+	const { workstationActions } = await import("../lib/workstation-store");
+	const user = userEvent.setup();
+	const now = Date.now();
+	workstationActions.setBoardSyncTelemetry(now - 10_000, now + 30 * 60_000);
+	workstationActions.setActivePoolSummary({ gameLabel: "14场", periodNo: "26190" });
+	workstationActions.setAutoPoll30s(false);
+	workstationActions.setActiveAsOf(null);
+
+	try {
+		const { unmount } = await renderAt("/desk");
+		const hb = await screen.findByTestId("status-bar-heartbeat");
+		expect(hb).toHaveTextContent("同步");
+		await user.click(hb);
+
+		const pollBtn = screen.getByTestId("status-bar-auto-poll");
+		expect(pollBtn).toHaveAttribute("aria-pressed", "false");
+		expect(pollBtn).toHaveTextContent("30s 自动轮询");
+		await user.click(pollBtn);
+		expect(pollBtn).toHaveAttribute("aria-pressed", "true");
+		expect(pollBtn).toHaveTextContent("30s 轮询中");
+
+		const poolPill = screen.getByTestId("status-bar-pool");
+		expect(poolPill).toHaveTextContent(/14场/);
+
+		// Trigger global r shortcut (refresh) and / shortcut (command palette)
+		await user.keyboard("r");
+		await user.keyboard("/");
+		expect(await screen.findByTestId("command-palette")).toBeInTheDocument();
+		await user.keyboard("{Escape}");
+
+		// Older sync shows minutes label
+		workstationActions.setBoardSyncTelemetry(now - 180_000, now + 30 * 60_000);
+		expect(await screen.findByTestId("status-bar-heartbeat")).toHaveTextContent("m 前");
+
+		// PIT replay pauses poll and shows replay banner with exit button (test default fallback on /ops)
+		unmount();
+		const opsView = await renderAt("/ops");
+		workstationActions.setActiveAsOf("2026-12-27T10:00:00Z");
+		expect(await screen.findByTestId("pit-replay-banner")).toBeInTheDocument();
+		expect(screen.getByTestId("status-bar-auto-poll")).toBeDisabled();
+		expect(screen.getByTestId("status-bar-auto-poll")).toHaveTextContent("轮询已暂停");
+		await user.click(screen.getByTestId("pit-replay-exit"));
+		expect(screen.queryByTestId("pit-replay-banner")).not.toBeInTheDocument();
+		opsView.unmount();
+	} finally {
+		workstationActions.setBoardSyncTelemetry(null, null);
+		workstationActions.setActivePoolSummary(null);
+		workstationActions.setAutoPoll30s(false);
+		workstationActions.setActiveAsOf(null);
+	}
+});

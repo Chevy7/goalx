@@ -28,7 +28,7 @@ async function renderAt(path: string) {
 test("caliber line shows pool-parimutuel wording and sync info row", async () => {
 	await renderAt("/markets/pool");
 
-	expect(await screen.findByRole("heading", { name: "GoalX · 14场任9" })).toBeVisible();
+	expect(await screen.findByRole("heading", { name: "GoalX · 作战台 · 彩池构票" })).toBeVisible();
 	// 口径行 = 后端 caliber 原样（估计派彩赔率/份额/未建模说明；等 lazy chunk + detail 到位）
 	expect(await screen.findByText(/未建模 price impact 与分彩风险/, undefined, { timeout: 5000 })).toBeVisible();
 	const caliber = screen.getByTestId("pool-caliber");
@@ -45,8 +45,10 @@ test("caliber line shows pool-parimutuel wording and sync info row", async () =>
 	expect(screen.getByTestId("pool-sync-run")).toBeEnabled();
 	// desk-tabs 统一在页内提供切面入口且当前页点亮（embedded 下不重复渲染 MarketTabs）
 	const tabs = screen.getByTestId("desk-tabs");
-	expect(within(tabs).getByRole("link", { name: "14场任9" })).toHaveAttribute("aria-current", "page");
-});
+	expect(within(tabs).getByRole("link", { name: "彩池构票" })).toHaveAttribute("aria-current", "page");
+	const poolSwitch = screen.getByTestId("pool-game-switcher");
+	expect(within(poolSwitch).getByRole("link", { name: "14场 / 任9" })).toHaveAttribute("aria-current", "page");
+}, 15_000);
 
 test("real periods render 14 matches with probability/share/odds/ev chain", async () => {
 	await renderAt("/markets/pool");

@@ -1116,32 +1116,54 @@ def latest_odds_by_selection_bulk(
     fixture_ids: list[int],
     market_codes: list[str],
     source: str,
+    *,
+    as_of: str | None = None,
 ) -> dict[tuple[int, str], dict[str, tuple[float, str]]]:
     """
     (fixture, market) → 每选项最新 (odds, captured_at) 批量窗口查（票 04 D12）。
 
     与 latest_odds_by_selection 同语义（(captured_at, odds) 后行胜出）；
-    goals 页 O(场×玩法) 全史扫描收敛为一条查询。
+    传入 ``as_of`` 时改按有效观测时刻 ``<= as_of`` 严守 PIT。
     """
     if not fixture_ids or not market_codes:
         return {}
     fixture_ph = ", ".join("?" for _ in fixture_ids)
     market_ph = ", ".join("?" for _ in market_codes)
-    rows = conn.execute(
-        f"""
-            SELECT fixture_id, market_code, selection_code, odds, captured_at FROM (
-                SELECT fixture_id, market_code, selection_code, odds, captured_at,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY fixture_id, market_code, selection_code
-                        ORDER BY captured_at DESC, odds DESC
-                    ) AS rn
-                FROM odds_snapshots
-                WHERE fixture_id IN ({fixture_ph})
-                  AND market_code IN ({market_ph}) AND source = ?
-            ) WHERE rn = 1
-        """,  # noqa: S608 占位符拼接
-        [*fixture_ids, *market_codes, source],
-    ).fetchall()
+    if as_of is not None:
+        rows = conn.execute(
+            f"""
+                SELECT fixture_id, market_code, selection_code, odds,
+                    seen_at AS captured_at FROM (
+                    SELECT fixture_id, market_code, selection_code, odds,
+                        {_EFFECTIVE_SEEN_AT} AS seen_at,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY fixture_id, market_code, selection_code
+                            ORDER BY {_EFFECTIVE_SEEN_AT} DESC, odds DESC
+                        ) AS rn
+                    FROM odds_snapshots
+                    WHERE fixture_id IN ({fixture_ph})
+                      AND market_code IN ({market_ph}) AND source = ?
+                      AND {_EFFECTIVE_SEEN_AT} <= ?
+                ) WHERE rn = 1
+            """,  # noqa: S608 占位符拼接
+            [*fixture_ids, *market_codes, source, as_of],
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+                SELECT fixture_id, market_code, selection_code, odds, captured_at FROM (
+                    SELECT fixture_id, market_code, selection_code, odds, captured_at,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY fixture_id, market_code, selection_code
+                            ORDER BY captured_at DESC, odds DESC
+                        ) AS rn
+                    FROM odds_snapshots
+                    WHERE fixture_id IN ({fixture_ph})
+                      AND market_code IN ({market_ph}) AND source = ?
+                ) WHERE rn = 1
+            """,  # noqa: S608 占位符拼接
+            [*fixture_ids, *market_codes, source],
+        ).fetchall()
     latest: dict[tuple[int, str], dict[str, tuple[float, str]]] = {}
     for row in rows:
         latest.setdefault((int(row["fixture_id"]), str(row["market_code"])), {})[
@@ -1217,33 +1239,146 @@ def fixtures_for_business_date(
     return fixtures_for_business_dates(conn, [business_date])
 
 
+def find_compatible_fixture_for_teams(
+    conn: sqlite3.Connection,
+    home_team_id: int,
+    away_team_id: int,
+    kickoff_utc: str,
+    *,
+    tolerance_hours: float = 12.0,
+) -> sqlite3.Row | None:
+    """
+    Find an existing fixture matching ``(home_team_id, away_team_id)``.
+
+    Uses a ``±tolerance_hours`` window (MD-04 / Ex-2: late Sporttery MatchCode
+    attaches cleanly to a pre-existing CorpusScope/Polymarket fixture).
+    """
+    target_dt = kickoff_to_utc(kickoff_utc)
+    if target_dt is None:
+        return None
+    rows = conn.execute(
+        """
+        SELECT * FROM fixtures
+        WHERE home_team_id = ? AND away_team_id = ?
+        ORDER BY id ASC
+        """,
+        (home_team_id, away_team_id),
+    ).fetchall()
+    best: tuple[float, sqlite3.Row] | None = None
+    max_seconds = tolerance_hours * 3600.0
+    for row in rows:
+        cand_dt = kickoff_to_utc(str(row["kickoff_utc"]))
+        if cand_dt is None:
+            continue
+        diff = abs((cand_dt - target_dt).total_seconds())
+        if diff <= max_seconds and (best is None or diff < best[0]):
+            best = (diff, row)
+    return best[1] if best is not None else None
+
+
 def fixture_detail(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | None:
     """
-    One fixture joined with sales code/competition/team names (研究页输入, 票 wb-02).
+    One fixture left-joined with sales code/competition/team names (研究页输入).
 
-    与场次列表同构的对照行；无竞彩销售编号（非在售场次）返回 None。
+    MD-04: 解除对 ``match_codes`` 硬内连接，非国彩 ``CorpusScope`` 或 Polymarket
+    关联场次也可正常打开单场五联深研（无竞彩编号时 ``match_code`` 为 ``None``）。
     """
     return conn.execute(
         """
         SELECT f.*, mc.code AS match_code, mc.is_single, mc.business_date,
-c.name AS
-        competition_name, c.tier AS competition_tier,
-ht.canonical_name AS home_team,
-        at2.canonical_name AS away_team
-FROM match_codes mc
-JOIN fixtures f ON f.id
-        = mc.fixture_id
-JOIN competitions c ON c.id = f.competition_id
-JOIN teams ht ON
-        ht.id = f.home_team_id
-JOIN teams at2 ON at2.id = f.away_team_id
-WHERE
-        mc.kind = 'jingcai' AND f.id = ?
-ORDER BY mc.business_date DESC, mc.code
-LIMIT 1
+               c.name AS competition_name, c.tier AS competition_tier,
+               ht.canonical_name AS home_team, at2.canonical_name AS away_team,
+               dr.home_goals AS result_home_goals,
+               dr.away_goals AS result_away_goals,
+               dr.half_home_goals AS result_half_home_goals,
+               dr.half_away_goals AS result_half_away_goals,
+               dr.void AS result_void,
+               COALESCE(dr.first_seen_at, dr.created_at) AS result_seen_at
+        FROM fixtures f
+        JOIN competitions c ON c.id = f.competition_id
+        JOIN teams ht ON ht.id = f.home_team_id
+        JOIN teams at2 ON at2.id = f.away_team_id
+        LEFT JOIN match_codes mc ON mc.fixture_id = f.id AND mc.kind = 'jingcai'
+        LEFT JOIN draw_results dr ON dr.fixture_id = f.id
+        WHERE f.id = ?
+        ORDER BY mc.business_date DESC, mc.code
+        LIMIT 1
         """,
         (fixture_id,),
     ).fetchone()
+
+
+def fixtures_for_board_window(
+    conn: sqlite3.Connection,
+    *,
+    business_dates: Sequence[str],
+    utc_start: str | None = None,
+    utc_end: str | None = None,
+    competitions: Sequence[str] | None = None,
+    sporttery_only: bool = False,
+) -> list[sqlite3.Row]:
+    """
+    Query controlled canonical ``fixtures`` for the desk board (MD-04 / Ex-2).
+
+    - ``sporttery_only=True``: strict Sporttery denominator (matches
+      ``fixtures_for_business_dates`` / attribution parity).
+    - ``sporttery_only=False``: drives ``FROM fixtures`` with ``LEFT JOIN match_codes``
+      so non-Sporttery ``CorpusScope`` / Polymarket fixtures appear with
+      ``match_code = None`` (never fabricated sentinels).
+    """
+    if sporttery_only:
+        return fixtures_for_business_dates(conn, business_dates)
+    if not business_dates and (utc_start is None or utc_end is None):
+        return []
+    rows = conn.execute(
+        """
+        SELECT f.*, mc.code AS match_code, mc.is_single, mc.source_match_id,
+               mc.business_date AS business_date,
+               c.name AS competition_name, c.tier AS competition_tier,
+               ht.canonical_name AS home_team, at2.canonical_name AS away_team,
+               dr.home_goals AS result_home_goals,
+               dr.away_goals AS result_away_goals,
+               dr.half_home_goals AS result_half_home_goals,
+               dr.half_away_goals AS result_half_away_goals,
+               dr.void AS result_void,
+               COALESCE(dr.first_seen_at, dr.created_at) AS result_seen_at
+        FROM fixtures f
+        JOIN competitions c ON c.id = f.competition_id
+        JOIN teams ht ON ht.id = f.home_team_id
+        JOIN teams at2 ON at2.id = f.away_team_id
+        LEFT JOIN match_codes mc ON mc.fixture_id = f.id AND mc.kind = 'jingcai'
+        LEFT JOIN draw_results dr ON dr.fixture_id = f.id
+        ORDER BY f.kickoff_utc, mc.code
+        """
+    ).fetchall()
+    date_set = set(business_dates)
+    comp_set = {c.strip() for c in competitions if c.strip()} if competitions else None
+    start_dt = kickoff_to_utc(utc_start) if utc_start else None
+    end_dt = kickoff_to_utc(utc_end) if utc_end else None
+    seen_fids: set[int] = set()
+    selected: list[sqlite3.Row] = []
+    for row in rows:
+        fid = int(row["id"])
+        if comp_set is not None and str(row["competition_name"]) not in comp_set:
+            continue
+        ko_str = str(row["kickoff_utc"])
+        ko_dt = kickoff_to_utc(ko_str)
+        if start_dt is not None and end_dt is not None:
+            if ko_dt is None or not (start_dt <= ko_dt <= end_dt):
+                continue
+        else:
+            bdate = (
+                str(row["business_date"])
+                if row["business_date"] is not None
+                else beijing_day(ko_str)
+            )
+            if bdate not in date_set:
+                continue
+        if fid in seen_fids:
+            continue
+        seen_fids.add(fid)
+        selected.append(row)
+    return selected
 
 
 def fixtures_for_business_dates(

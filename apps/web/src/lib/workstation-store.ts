@@ -30,6 +30,11 @@ export interface SentinelSummary {
 	readonly pendingAdjudications: number | null;
 }
 
+export interface ActivePoolSummary {
+	readonly periodNo: string;
+	readonly gameLabel: string;
+}
+
 export interface WorkstationState {
 	readonly railCollapsed: boolean;
 	readonly dockOpen: boolean;
@@ -37,6 +42,12 @@ export interface WorkstationState {
 	readonly lastFixtureId: string;
 	readonly focusedFixture: FocusedFixtureSummary | null;
 	readonly sentinelSummary: SentinelSummary;
+	readonly activePoolSummary: ActivePoolSummary | null;
+	readonly lastDeskSearch: Record<string, unknown> | null;
+	readonly lastBoardSyncedAtMs: number | null;
+	readonly autoPoll30s: boolean;
+	readonly nearestSaleStopMs: number | null;
+	readonly activeAsOf: string | null;
 }
 
 const DEFAULT_SENTINEL: SentinelSummary = {
@@ -52,6 +63,12 @@ const DEFAULT_STATE: WorkstationState = {
 	lastFixtureId: "1",
 	focusedFixture: null,
 	sentinelSummary: DEFAULT_SENTINEL,
+	activePoolSummary: null,
+	lastDeskSearch: null,
+	lastBoardSyncedAtMs: null,
+	autoPoll30s: false,
+	nearestSaleStopMs: null,
+	activeAsOf: null,
 };
 
 function isValidFixtureSummary(raw: unknown): raw is FocusedFixtureSummary {
@@ -84,6 +101,12 @@ function loadInitial(storageKey: string): WorkstationState {
 					: DEFAULT_STATE.lastFixtureId,
 			focusedFixture: isValidFixtureSummary(obj.focusedFixture) ? obj.focusedFixture : null,
 			sentinelSummary: DEFAULT_SENTINEL,
+			activePoolSummary: null,
+			lastDeskSearch: null,
+			lastBoardSyncedAtMs: null,
+			autoPoll30s: obj.autoPoll30s === true,
+			nearestSaleStopMs: null,
+			activeAsOf: null,
 		};
 	} catch {
 		return DEFAULT_STATE;
@@ -98,7 +121,14 @@ export function createWorkstationStore(storageKey = STORAGE_KEY) {
 		state = next;
 		if (persist) {
 			try {
-				const { sentinelSummary: _omit, ...persisted } = next;
+				const {
+					sentinelSummary: _omit,
+					activePoolSummary: _omitPool,
+					lastBoardSyncedAtMs: _omitSync,
+					nearestSaleStopMs: _omitStop,
+					activeAsOf: _omitAsOf,
+					...persisted
+				} = next;
 				globalThis.localStorage?.setItem(storageKey, JSON.stringify(persisted));
 			} catch {
 				// Ignore storage failures (private mode / quota).
@@ -167,6 +197,34 @@ export function createWorkstationStore(storageKey = STORAGE_KEY) {
 			}
 			commit({ ...state, sentinelSummary }, false);
 		},
+		setActivePoolSummary(activePoolSummary: ActivePoolSummary | null): void {
+			const prev = state.activePoolSummary;
+			if (
+				prev === activePoolSummary ||
+				(prev !== null &&
+					activePoolSummary !== null &&
+					prev.periodNo === activePoolSummary.periodNo &&
+					prev.gameLabel === activePoolSummary.gameLabel)
+			) {
+				return;
+			}
+			commit({ ...state, activePoolSummary }, false);
+		},
+		setLastDeskSearch(lastDeskSearch: Record<string, unknown> | null): void {
+			commit({ ...state, lastDeskSearch });
+		},
+		setBoardSyncTelemetry(syncedAtMs: number | null, nearestSaleStopMs: number | null): void {
+			if (state.lastBoardSyncedAtMs === syncedAtMs && state.nearestSaleStopMs === nearestSaleStopMs) return;
+			commit({ ...state, lastBoardSyncedAtMs: syncedAtMs, nearestSaleStopMs }, false);
+		},
+		setAutoPoll30s(autoPoll30s: boolean): void {
+			if (state.autoPoll30s === autoPoll30s) return;
+			commit({ ...state, autoPoll30s });
+		},
+		setActiveAsOf(activeAsOf: string | null): void {
+			if (state.activeAsOf === activeAsOf) return;
+			commit({ ...state, activeAsOf }, false);
+		},
 		reset(): void {
 			state = DEFAULT_STATE;
 			try {
@@ -193,6 +251,12 @@ export const workstationActions = {
 	setLastFixtureId: (id: string): void => workstationStore.setLastFixtureId(id),
 	setFocusedFixture: (fixture: FocusedFixtureSummary | null): void => workstationStore.setFocusedFixture(fixture),
 	setSentinelSummary: (summary: SentinelSummary): void => workstationStore.setSentinelSummary(summary),
+	setActivePoolSummary: (pool: ActivePoolSummary | null): void => workstationStore.setActivePoolSummary(pool),
+	setLastDeskSearch: (search: Record<string, unknown> | null): void => workstationStore.setLastDeskSearch(search),
+	setBoardSyncTelemetry: (syncedAtMs: number | null, nearestSaleStopMs: number | null): void =>
+		workstationStore.setBoardSyncTelemetry(syncedAtMs, nearestSaleStopMs),
+	setAutoPoll30s: (enabled: boolean): void => workstationStore.setAutoPoll30s(enabled),
+	setActiveAsOf: (asOf: string | null): void => workstationStore.setActiveAsOf(asOf),
 };
 
 export interface SaleStopCountdown {

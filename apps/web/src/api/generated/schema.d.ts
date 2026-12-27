@@ -76,13 +76,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 竞彩场次对照表(按业务日窗口)
-         * @description 竞彩 vs 欧洲共识对照：赔率、隐含概率、EV、books 数、调盘时点。
+         * 受控全球赛程与竞彩场次对照表(支持场域/赛事/时间窗/PIT)
+         * @description 受控母体（Corpus 15 ∪ 国彩 ∪ Polymarket）跨场域对照表。
          *
-         *     ``days>1`` 时返回 ``[date, date+days-1]`` 业务日窗口内的场次，行内
-         *     ``business_date`` 标记归属日（票 wb-01 场次列表 3 日化）。
-         *
-         *     duckdb+sqlite 同步查询走线程池，不阻塞事件循环（票 07①）。
+         *     ``days>1`` 时返回 ``[date, date+days-1]`` 业务日窗口内的场次；
+         *     ``window`` 为 ``6h/24h/72h`` 时按 ``[as_of, as_of+window]`` 滚动窗查询。
          */
         get: operations["get_today_fixtures_api_v1_fixtures_today_get"];
         put?: never;
@@ -206,6 +204,30 @@ export interface paths {
         get: operations["get_fixture_research_api_v1_fixtures__fixture_id__research_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixtures/{fixture_id}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 单场人工研判笔记列表(支持 as_of PIT 过滤)
+         * @description 返回单场 RPO=0 人工研判笔记（支持 PIT as_of 截断）。
+         */
+        get: operations["get_fixture_notes_api_v1_fixtures__fixture_id__notes_get"];
+        put?: never;
+        /**
+         * 追加单场人工研判笔记(RPO=0, append-only)
+         * @description 追加一条单场人工研判笔记（append-only，写入工作台 RPO=0 库）。
+         */
+        post: operations["create_fixture_note_api_v1_fixtures__fixture_id__notes_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -360,6 +382,26 @@ export interface paths {
          *     原决策已落库，腿事后停售/价变不改变"该请求已建注"的事实。
          */
         post: operations["create_bet_api_v1_bets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bets/tax-group-exposure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 真金在途注按计税组聚合的保守潜在毛派彩敞口
+         * @description 返回所有 mode=live 且 status=open 固定赔率注单的计税组敞口。
+         */
+        get: operations["get_tax_group_exposure_api_v1_bets_tax_group_exposure_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -536,6 +578,26 @@ export interface paths {
         get: operations["paper_account_api_v1_paper_account_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bets/companion-legs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 非单固 2串1 整票税后最优低损配腿推荐(MD-08)
+         * @description 只读推荐与主腿组合后整票税后保守 EV_lower 最优的 Top-3 合法配腿。
+         */
+        post: operations["recommend_companion_legs_api_v1_bets_companion_legs_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2147,6 +2209,113 @@ export interface components {
             caliber: string;
         };
         /**
+         * CompanionLegCandidateView
+         * @description 单条低损配腿候选视图。
+         */
+        CompanionLegCandidateView: {
+            /** Fixture Id */
+            fixture_id: number;
+            /** Match Code */
+            match_code: string;
+            /** Business Date */
+            business_date: string;
+            /** Home Team */
+            home_team: string;
+            /** Away Team */
+            away_team: string;
+            /** Kickoff Utc */
+            kickoff_utc: string;
+            /** Market Code */
+            market_code: string;
+            /** Selection Code */
+            selection_code: string;
+            /** Goal Line */
+            goal_line?: number | null;
+            /** Odds */
+            odds: number;
+            /** P Conservative */
+            p_conservative: number;
+            /** Is Single */
+            is_single: boolean;
+            /** Leg Friction */
+            leg_friction: number;
+            /** Joint Odds */
+            joint_odds: number;
+            /** Joint P Conservative */
+            joint_p_conservative: number;
+            /** Joint After Tax Ev Lower */
+            joint_after_tax_ev_lower: number;
+            /** Tax Zone */
+            tax_zone: string;
+            /** Same Group Existing Prize */
+            same_group_existing_prize: number;
+            /** Joint Tax Group */
+            joint_tax_group: string;
+            /** Shifts Tax Group */
+            shifts_tax_group: boolean;
+            /** Anchor Tier */
+            anchor_tier: string;
+        };
+        /**
+         * CompanionLegPrimaryInput
+         * @description 主腿输入（选注坞内唯一的非单固 HAD/HHAD 腿）。
+         */
+        CompanionLegPrimaryInput: {
+            /** Fixture Id */
+            fixture_id: number;
+            /** Business Date */
+            business_date?: string | null;
+            /**
+             * Market Code
+             * @enum {string}
+             */
+            market_code: "had" | "hhad";
+            /**
+             * Selection Code
+             * @enum {string}
+             */
+            selection_code: "h" | "d" | "a";
+            /** Odds */
+            odds: number;
+            /** P Conservative */
+            p_conservative: number;
+            /** Goal Line */
+            goal_line?: number | null;
+        };
+        /**
+         * CompanionLegsRequest
+         * @description 配腿推荐请求。
+         */
+        CompanionLegsRequest: {
+            primary: components["schemas"]["CompanionLegPrimaryInput"];
+            /**
+             * Stake
+             * @default 200
+             */
+            stake: number;
+            /** @default paper */
+            mode: components["schemas"]["BetMode"];
+            /**
+             * Top K
+             * @default 3
+             */
+            top_k: number;
+            /** As Of */
+            as_of?: string | null;
+        };
+        /**
+         * CompanionLegsResponse
+         * @description Top-K 2串1 整票税后最优配腿响应。
+         */
+        CompanionLegsResponse: {
+            /** Primary Tax Group */
+            primary_tax_group: string;
+            /** Candidates */
+            candidates?: components["schemas"]["CompanionLegCandidateView"][];
+            /** Empty Reason */
+            empty_reason?: string | null;
+        };
+        /**
          * CompetitionAnchorRowView
          * @description Per-competition anchor coverage over the active fixture window.
          */
@@ -2608,6 +2777,39 @@ export interface components {
             event_triggers?: string[];
         };
         /**
+         * FixtureNoteCreate
+         * @description 追加单场人工研判笔记输入。
+         */
+        FixtureNoteCreate: {
+            /**
+             * Note Kind
+             * @default prematch
+             * @enum {string}
+             */
+            note_kind: "prematch" | "postmatch";
+            /** Body */
+            body: string;
+        };
+        /**
+         * FixtureNoteView
+         * @description 单场人工研判笔记读模型（严格只读记录，不反向参与概率/资格裁决）。
+         */
+        FixtureNoteView: {
+            /** Id */
+            id: number;
+            /** Fixture Id */
+            fixture_id: number;
+            /**
+             * Note Kind
+             * @enum {string}
+             */
+            note_kind: "prematch" | "postmatch";
+            /** Body */
+            body: string;
+            /** Created At */
+            created_at: string;
+        };
+        /**
          * FixtureResearchView
          * @description 单场研究页读模型（票 wb-02）：逐书赔率 + 共识 + 模型 + 资格判定。
          */
@@ -2615,20 +2817,29 @@ export interface components {
             /** Fixture Id */
             fixture_id: number;
             /** Match Code */
-            match_code: string;
+            match_code?: string | null;
             /** Business Date */
             business_date: string;
             /** Competition */
             competition: string;
             /** Tier */
             tier: string;
+            /**
+             * Competition Liquidity Tier
+             * @default tier1
+             * @enum {string}
+             */
+            competition_liquidity_tier: "tier1" | "corpus_secondary" | "non_core";
             /** Home Team */
             home_team: string;
             /** Away Team */
             away_team: string;
             /** Kickoff Utc */
             kickoff_utc: string;
-            /** Is Single */
+            /**
+             * Is Single
+             * @default false
+             */
             is_single: boolean;
             /** Joined */
             joined: boolean;
@@ -2638,6 +2849,9 @@ export interface components {
             /** Books */
             books?: components["schemas"]["BookQuoteView"][];
             consensus?: components["schemas"]["ConsensusView"] | null;
+            fair_prob?: components["schemas"]["SelectionTriple"] | null;
+            /** Anchor Tier */
+            anchor_tier?: ("pinnacle" | "crown_fallback" | "sbobet_fallback" | "soft_only" | "none") | null;
             model?: components["schemas"]["ModelForecastView"] | null;
             had_quote?: components["schemas"]["HadQuoteStatus"] | null;
             /** Timeline */
@@ -2648,6 +2862,17 @@ export interface components {
             half_npxg_card?: components["schemas"]["HalfNpxgCardView"];
             /** Polymarket Shadow */
             polymarket_shadow?: components["schemas"]["PolymarketShadowMarketView"][];
+            polymarket_synthesis?: components["schemas"]["PolymarketFixtureSynthesisView"] | null;
+            /** Home Goals */
+            home_goals?: number | null;
+            /** Away Goals */
+            away_goals?: number | null;
+            /** Half Home Goals */
+            half_home_goals?: number | null;
+            /** Half Away Goals */
+            half_away_goals?: number | null;
+            /** Result Void */
+            result_void?: boolean | null;
         };
         /**
          * ForwardCoverage
@@ -3251,7 +3476,7 @@ export interface components {
         };
         /**
          * MultiMarketTimelinePoint
-         * @description 单场深研室多市场去水隐含概率时序点（Ticket 16 / U3）。
+         * @description 单场深研室多市场去水隐含概率时序点（Ticket 16 / MD-05 / U3）。
          */
         MultiMarketTimelinePoint: {
             /** Captured At */
@@ -3264,6 +3489,8 @@ export interface components {
             jc_prob?: number | null;
             /** Sharp Ah Line */
             sharp_ah_line?: number | null;
+            /** Polymarket Prob */
+            polymarket_prob?: number | null;
         };
         /**
          * NoCandidateAttribution
@@ -3317,6 +3544,36 @@ export interface components {
             odds: number;
             /** Captured At */
             captured_at: string;
+        };
+        /**
+         * OpenLiveTaxBetView
+         * @description API view of an open live bet used by frontend conditional tax-cliff math.
+         */
+        OpenLiveTaxBetView: {
+            /** Bet Id */
+            bet_id: number;
+            /** Tax Group */
+            tax_group: string;
+            /** Stake */
+            stake: number;
+            /** Gross Prize */
+            gross_prize: number;
+            /** Legs */
+            legs: components["schemas"]["OpenLiveTaxLegView"][];
+        };
+        /**
+         * OpenLiveTaxLegView
+         * @description API view of a leg belonging to an open live bet in a tax group.
+         */
+        OpenLiveTaxLegView: {
+            /** Fixture Id */
+            fixture_id: number;
+            /** Market Code */
+            market_code: string;
+            /** Selection Code */
+            selection_code: string;
+            /** Goal Line */
+            goal_line?: number | null;
         };
         /**
          * OpsAlertEventView
@@ -3478,6 +3735,47 @@ export interface components {
             profit: number;
         };
         /**
+         * PolymarketFixtureSynthesisView
+         * @description 单场 Polymarket 同场三向合成微观结构与尖锐变盘时滞视图。
+         */
+        PolymarketFixtureSynthesisView: {
+            /** Comparable To 90M Had */
+            comparable_to_90m_had: boolean;
+            /** Primary Semantics */
+            primary_semantics: string;
+            /** Overround Ladder */
+            overround_ladder?: components["schemas"]["PolymarketThreeWayOverroundView"][];
+            /** Outcomes */
+            outcomes?: components["schemas"]["PolymarketOutcomeEquivalenceView"][];
+            /**
+             * Total Top5 Depth Usdc
+             * @default 0
+             */
+            total_top5_depth_usdc: number;
+            /** Best Outcome */
+            best_outcome?: string | null;
+            /** Best Side Label */
+            best_side_label?: string | null;
+            /** Best Vwap 500 */
+            best_vwap_500?: number | null;
+            /** Best Net Edge 500 */
+            best_net_edge_500?: number | null;
+            /** Lag Seconds */
+            lag_seconds?: number | null;
+            /**
+             * Lag Status
+             * @default no_sharp_jump
+             */
+            lag_status: string;
+            /** Observed At */
+            observed_at?: string | null;
+            /**
+             * Market Count
+             * @default 0
+             */
+            market_count: number;
+        };
+        /**
          * PolymarketLevelView
          * @description L2 单档买卖挂单。
          */
@@ -3486,6 +3784,41 @@ export interface components {
             price: number;
             /** Size Usdc */
             size_usdc: number;
+        };
+        /**
+         * PolymarketOutcomeEquivalenceView
+         * @description 单向及互补方向 ``Yes`` vs ``No`` 等价滑点路径对比。
+         */
+        PolymarketOutcomeEquivalenceView: {
+            /** Outcome */
+            outcome: string;
+            /** Yes Vwap 500 */
+            yes_vwap_500?: number | null;
+            /**
+             * Yes Full 500
+             * @default false
+             */
+            yes_full_500: boolean;
+            /** No Vwap 500 */
+            no_vwap_500?: number | null;
+            /**
+             * No Full 500
+             * @default false
+             */
+            no_full_500: boolean;
+            /** Split Others Vwap 500 */
+            split_others_vwap_500?: number | null;
+            /**
+             * Split Others Full 500
+             * @default false
+             */
+            split_others_full_500: boolean;
+            /** Best Complement Route */
+            best_complement_route?: string | null;
+            /** Complement Savings Pp */
+            complement_savings_pp?: number | null;
+            /** Net Edge 500 */
+            net_edge_500?: number | null;
         };
         /**
          * PolymarketShadowMarketView
@@ -3527,6 +3860,59 @@ export interface components {
             lag_seconds?: number | null;
             /** Net Edge */
             net_edge?: number | null;
+        };
+        /**
+         * PolymarketThreeWayOverroundView
+         * @description 三向买盘合成 Overround 单档视图（MD-05 / Ex-4）。
+         */
+        PolymarketThreeWayOverroundView: {
+            /** Notional Usdc */
+            notional_usdc: number;
+            /** Overround */
+            overround?: number | null;
+            /** Sum Vwap */
+            sum_vwap?: number | null;
+            /**
+             * Partial Depth
+             * @default false
+             */
+            partial_depth: boolean;
+            /** Missing Outcomes */
+            missing_outcomes?: string[];
+        };
+        /**
+         * PolymarketVenueSummary
+         * @description Polymarket 只读场域挂牌摘要（严格隔离非 90m_3way 语义）。
+         */
+        PolymarketVenueSummary: {
+            /** Market Count */
+            market_count: number;
+            /** Primary Semantics */
+            primary_semantics: string;
+            /** Comparable To 90M Had */
+            comparable_to_90m_had: boolean;
+            /** Best Outcome */
+            best_outcome?: ("h" | "d" | "a") | null;
+            /** Best Side Label */
+            best_side_label?: string | null;
+            /** Vwap 500 Price */
+            vwap_500_price?: number | null;
+            /**
+             * Total Top5 Depth Usdc
+             * @default 0
+             */
+            total_top5_depth_usdc: number;
+            /** Net Edge 500 */
+            net_edge_500?: number | null;
+            /** Lag Seconds */
+            lag_seconds?: number | null;
+            /**
+             * Lag Status
+             * @default no_sharp_jump
+             */
+            lag_status: string;
+            /** Observed At */
+            observed_at?: string | null;
         };
         /**
          * PolymarketVwapQuoteView
@@ -3821,6 +4207,21 @@ export interface components {
             last_run?: components["schemas"]["PoolSyncRunView"] | null;
             /** Period Count */
             period_count: number;
+        };
+        /**
+         * PoolVenueListing
+         * @description 传统足彩奖池挂牌摘要。
+         */
+        PoolVenueListing: {
+            /**
+             * Game
+             * @enum {string}
+             */
+            game: "ttt14" | "pick9" | "goals4" | "htft6";
+            /** Period */
+            period: string;
+            /** Slot No */
+            slot_no: number;
         };
         /**
          * PortfolioKellyRequest
@@ -4154,6 +4555,26 @@ export interface components {
             quarantined_combinations: number;
         };
         /**
+         * SportteryVenueListing
+         * @description 竞彩固定赔率挂牌摘要（MD-04 / M-1：无竞彩挂牌时整块为 None，禁伪造哨兵）。
+         */
+        SportteryVenueListing: {
+            /** Match Code */
+            match_code: string;
+            /** Business Date */
+            business_date: string;
+            /** Is Single */
+            is_single: boolean;
+            /** Sale Stop Utc */
+            sale_stop_utc: string;
+            had_odds: components["schemas"]["SelectionTriple"];
+            /** Hhad Goal Line */
+            hhad_goal_line?: number | null;
+            hhad_odds?: components["schemas"]["SelectionTriple"] | null;
+            /** Jc Updated At */
+            jc_updated_at?: string | null;
+        };
+        /**
          * StakeAdviceRequest
          * @description 建议仓位输入（票 wb-06）：串关由调用方传联合赔率/联合 EV（整注口径）。
          */
@@ -4372,6 +4793,36 @@ export interface components {
             conservative_prob?: number | null;
         };
         /**
+         * TaxGroupBucketView
+         * @description Per-tax-group open live exposure summary.
+         */
+        TaxGroupBucketView: {
+            /** Tax Group */
+            tax_group: string;
+            /** Open Bets N */
+            open_bets_n: number;
+            /** Conservative Gross Prize */
+            conservative_gross_prize: number;
+            /** Remaining Tax Free Headroom */
+            remaining_tax_free_headroom: number;
+        };
+        /**
+         * TaxGroupExposureView
+         * @description All open live Jingcai tax-group exposures (paper/cancelled excluded).
+         */
+        TaxGroupExposureView: {
+            /** Tax Free Threshold */
+            tax_free_threshold: number;
+            /** Open Tax Group Exposure */
+            open_tax_group_exposure: {
+                [key: string]: number;
+            };
+            /** Groups */
+            groups: components["schemas"]["TaxGroupBucketView"][];
+            /** Open Bets */
+            open_bets: components["schemas"]["OpenLiveTaxBetView"][];
+        };
+        /**
          * TestAlertRequest
          * @description Trigger payload for dual-channel alert self-test.
          */
@@ -4429,26 +4880,35 @@ export interface components {
         };
         /**
          * TodayFixtureView
-         * @description 场次列表页一行：竞彩 vs 欧洲共识对照（票 22/36；票 wb-01 加业务日）。
+         * @description 场次列表页一行：受控赛程母体 + 类型化场域挂牌 + 尖锐公允锚（MD-04/07）。
          */
         TodayFixtureView: {
             /** Fixture Id */
             fixture_id: number;
             /** Match Code */
-            match_code: string;
+            match_code?: string | null;
             /** Business Date */
             business_date: string;
             /** Competition */
             competition: string;
             /** Tier */
             tier: string;
+            /**
+             * Competition Liquidity Tier
+             * @default tier1
+             * @enum {string}
+             */
+            competition_liquidity_tier: "tier1" | "corpus_secondary" | "non_core";
             /** Home Team */
             home_team: string;
             /** Away Team */
             away_team: string;
             /** Kickoff Utc */
             kickoff_utc: string;
-            /** Is Single */
+            /**
+             * Is Single
+             * @default false
+             */
             is_single: boolean;
             /** Joined */
             joined: boolean;
@@ -4461,6 +4921,9 @@ export interface components {
              */
             books: number;
             eu_prob?: components["schemas"]["SelectionTriple"] | null;
+            fair_prob?: components["schemas"]["SelectionTriple"] | null;
+            /** Anchor Tier */
+            anchor_tier?: ("pinnacle" | "crown_fallback" | "sbobet_fallback" | "soft_only" | "none") | null;
             ev?: components["schemas"]["SelectionTriple"] | null;
             /** Flags */
             flags?: string[];
@@ -4470,6 +4933,18 @@ export interface components {
             ev_interval?: components["schemas"]["EvIntervalView"] | null;
             /** Trajectory 24H */
             trajectory_24h?: components["schemas"]["TrajectoryPointView"][];
+            /**
+             * Trajectory Selection
+             * @default h
+             * @enum {string}
+             */
+            trajectory_selection: "h" | "d" | "a";
+            /**
+             * Trajectory Market
+             * @default had
+             * @enum {string}
+             */
+            trajectory_market: "had" | "hhad";
             /** Lineup Value Drop Pct */
             lineup_value_drop_pct?: number | null;
             /**
@@ -4482,6 +4957,10 @@ export interface components {
              * @default false
              */
             adverse_selection_trap: boolean;
+            sporttery_listing?: components["schemas"]["SportteryVenueListing"] | null;
+            /** Pool Listings */
+            pool_listings?: components["schemas"]["PoolVenueListing"][];
+            polymarket_listing?: components["schemas"]["PolymarketVenueSummary"] | null;
             /** Home Goals */
             home_goals?: number | null;
             /** Away Goals */
@@ -4720,6 +5199,14 @@ export interface operations {
                 date?: string | null;
                 /** @description 窗口天数(默认1=单日) */
                 days?: number;
+                /** @description PIT 截止时点(带时区 ISO);默认当前时刻 */
+                as_of?: string | null;
+                /** @description 场域筛选(all/sporttery/single/pool_listed/polymarket/dual) */
+                venue?: "all" | "sporttery" | "single" | "pool_listed" | "polymarket" | "dual";
+                /** @description 逗号分隔规范赛事名集合 */
+                leagues?: string | null;
+                /** @description 时间窗(day/6h/24h/72h) */
+                window?: "6h" | "24h" | "72h" | "day";
             };
             header?: never;
             path?: never;
@@ -4736,14 +5223,12 @@ export interface operations {
                     "application/json": components["schemas"]["TodayFixtureView"][];
                 };
             };
-            /** @description Validation Error */
+            /** @description as_of 缺少时区信息或格式非法 */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -4756,6 +5241,8 @@ export interface operations {
                 days?: number;
                 /** @description 玩法(现仅 had 有判定链,其他玩法后续) */
                 market_code?: "had";
+                /** @description PIT 截止时点(带时区 ISO);默认当前时刻 */
+                as_of?: string | null;
             };
             header?: never;
             path?: never;
@@ -4772,14 +5259,12 @@ export interface operations {
                     "application/json": components["schemas"]["NoCandidateAttribution"];
                 };
             };
-            /** @description Validation Error */
+            /** @description as_of 缺少时区信息或格式非法 */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -4954,6 +5439,85 @@ export interface operations {
             };
         };
     };
+    get_fixture_notes_api_v1_fixtures__fixture_id__notes_get: {
+        parameters: {
+            query?: {
+                /** @description PIT 截止时点(带时区 ISO);默认当前时刻 */
+                as_of?: string | null;
+            };
+            header?: never;
+            path: {
+                fixture_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixtureNoteView"][];
+                };
+            };
+            /** @description fixture 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description as_of 缺少时区信息或格式非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_fixture_note_api_v1_fixtures__fixture_id__notes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fixture_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FixtureNoteCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixtureNoteView"];
+                };
+            };
+            /** @description fixture 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 笔记正文为空或格式非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_goals_market_api_v1_markets_goals_get: {
         parameters: {
             query?: {
@@ -4961,6 +5525,8 @@ export interface operations {
                 date?: string | null;
                 /** @description 窗口天数(默认1=单日) */
                 days?: number;
+                /** @description PIT 截止时点(带时区 ISO);默认当前时刻 */
+                as_of?: string | null;
             };
             header?: never;
             path?: never;
@@ -4977,14 +5543,12 @@ export interface operations {
                     "application/json": components["schemas"]["GoalsFixtureView"][];
                 };
             };
-            /** @description Validation Error */
+            /** @description as_of 缺少时区信息或格式非法 */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -5208,6 +5772,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_tax_group_exposure_api_v1_bets_tax_group_exposure_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaxGroupExposureView"];
                 };
             };
         };
@@ -5496,6 +6080,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PaperAccountView"];
+                };
+            };
+        };
+    };
+    recommend_companion_legs_api_v1_bets_companion_legs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionLegsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionLegsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -628,6 +628,51 @@ def pool_match_orders(conn: sqlite3.Connection) -> PoolOrders:
     return orders
 
 
+def pool_listings_for_fixtures(
+    conn: sqlite3.Connection, fixture_ids: Sequence[int]
+) -> dict[int, list[dict[str, object]]]:
+    """
+    Bulk fetch official pool period listings keyed by ``fixture_id`` (MD-04).
+
+    Joins via official ``infohubMatchId`` invariant (three-way euro odds NULL) so
+    legacy Aoke mids sharing the integer range never collide.
+    """
+    if not fixture_ids:
+        return {}
+    unique_ids = sorted({int(fid) for fid in fixture_ids})
+    placeholders = ", ".join("?" for _ in unique_ids)
+    out: dict[int, list[dict[str, object]]] = {}
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT mc.fixture_id, pp.market_code, pp.period_no, pm.match_seq
+        FROM match_codes mc
+        JOIN pool_matches pm ON pm.source_match_id = mc.source_match_id
+          AND pm.euro_odds_h IS NULL
+          AND pm.euro_odds_d IS NULL
+          AND pm.euro_odds_a IS NULL
+        JOIN pool_periods pp ON pp.id = pm.pool_period_id
+        WHERE mc.kind = 'jingcai'
+          AND mc.source_match_id IS NOT NULL
+          AND mc.fixture_id IN ({placeholders})
+        ORDER BY pp.period_no DESC, pm.match_seq ASC
+        """,  # noqa: S608
+        tuple(unique_ids),
+    ).fetchall()
+    for row in rows:
+        fid = int(row[0])
+        game_raw = str(row[1] or "ttt14")
+        if game_raw not in ("ttt14", "pick9", "goals4", "htft6"):
+            continue
+        out.setdefault(fid, []).append(
+            {
+                "game": game_raw,
+                "period": str(row[2]),
+                "slot_no": int(row[3]),
+            }
+        )
+    return out
+
+
 def pool_state_counts(conn: sqlite3.Connection) -> tuple[int, int]:
     """（已发布结构期数, 其中滚存携带期数）——S5 周报存量摘要。"""
     row = conn.execute(

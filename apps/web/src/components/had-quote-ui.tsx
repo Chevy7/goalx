@@ -69,7 +69,8 @@ export const REASON_LABELS: Record<string, string> = {
 /** 选注交互所需的最小结构：今日列表行与研究页视图都满足（票 wb-02 共用）。 */
 export type PickableFixture = {
 	fixture_id: number;
-	match_code: string;
+	match_code?: string | null | undefined;
+	business_date?: string | null;
 	home_team: string;
 	away_team: string;
 	kickoff_utc: string;
@@ -141,7 +142,7 @@ export function minutesAgo(iso: string | null | undefined, now: number): number 
 
 /** 可投 = 判定 valid + 在售 + 未开赛 + 未命中逆向保护拒单（单源权威）。 */
 export function isPickable(fixture: PickableFixture, now: number): boolean {
-	if (fixture.adverse_selection_trap === true) {
+	if (!fixture.match_code || fixture.adverse_selection_trap === true) {
 		return false;
 	}
 	const quote = fixture.had_quote;
@@ -181,7 +182,8 @@ export function makeLeg(
 ): Leg {
 	return {
 		fixture_id: fixture.fixture_id,
-		match_code: fixture.match_code,
+		match_code: fixture.match_code ?? `#${fixture.fixture_id}`,
+		...(fixture.business_date !== undefined ? { business_date: fixture.business_date } : {}),
 		home_team: fixture.home_team,
 		away_team: fixture.away_team,
 		kickoff_utc: fixture.kickoff_utc,
@@ -253,9 +255,9 @@ export function OddsButton({
 	return (
 		<button
 			type="button"
-			disabled={disabled || value === null || value === undefined}
+			disabled={disabled || !fixture.match_code || value === null || value === undefined}
 			data-testid={testid}
-			aria-label={`${fixture.match_code} ${SELECTION_LABELS[selection]} @${oddsText(value)}`}
+			aria-label={`${fixture.match_code ?? `#${fixture.fixture_id}`} ${SELECTION_LABELS[selection]} @${oddsText(value)}`}
 			className={`rounded-md border ${TABULAR_NUMS} transition-colors ${
 				size === "md" ? "px-3 py-1.5 text-sm" : "px-2 py-1 text-xs"
 			} ${

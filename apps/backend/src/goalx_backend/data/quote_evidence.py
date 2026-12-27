@@ -1183,14 +1183,16 @@ def eu_book_quotes(
     *,
     duck_con: DuckCon | None = None,
     sid: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, dict[str, tuple[float, str]]]:
     """
     Latest per-book quotes with capture time: ``book -> {selection: (odds, at)}``.
 
     工作台 v2 票 02（研究页逐书赔率明细）；行源/迁入同 :func:`eu_book_odds`，
-    ``(fixture, market, book, selection)`` 取最新一条。
+    ``(fixture, market, book, selection)`` 取最新一条；传入 ``as_of`` 时严守 PIT。
     """
-    rows = _eu_rows_asof(conn, fixture_id, utc_now_iso(), duck_con=duck_con, sid=sid)
+    cutoff = as_of if as_of is not None else utc_now_iso()
+    rows = _eu_rows_asof(conn, fixture_id, cutoff, duck_con=duck_con, sid=sid)
     latest: dict[str, dict[str, tuple[float, str]]] = {}
     for row in rows:
         book = str(row["source"])

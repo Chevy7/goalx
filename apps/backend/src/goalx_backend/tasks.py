@@ -1676,12 +1676,23 @@ def mapping_sync() -> dict[str, object]:
     srct_en 解饿；尾附竞彩 universe 英文可解析普查。
     """
     with task_conn() as conn, corpus_anchor() as duck_con:
+        trusted_aliases = team_align_trusted_sets(conn)
+        # 生产同步要写：当期班库/表缺席照旧建出来、读成已知空（缺省不建）
+        live_rows = _live_mapping_rows(allow_create=True)
+        controlled_created = 0
+        if live_rows:
+            pm_sids = mapping.listed_polymarket_srct_sids(conn)
+            controlled_created = mapping.materialize_controlled_shift_fixtures(
+                conn,
+                live_rows,
+                team_aliases=trusted_aliases,
+                listed_polymarket_sids=pm_sids,
+            )
         stats = mapping.sync_fixture_links(
             conn,
             duck_con,
-            team_aliases=team_align_trusted_sets(conn),
-            # 生产同步要写：当期班库/表缺席照旧建出来、读成已知空（缺省不建）
-            live_rows=_live_mapping_rows(allow_create=True),
+            team_aliases=trusted_aliases,
+            live_rows=live_rows,
             # 存量复核（批 1）：已有链行（含活窗外）每拍按当前可信别名与对阵
             # 重解析；从未链过的历史场仍冻结
             recheck_linked=True,
@@ -1693,6 +1704,7 @@ def mapping_sync() -> dict[str, object]:
         census = english_alias_census(conn)
     return {
         **stats.as_dict(),
+        "controlled_fixtures_created": controlled_created,
         "srct_aliases_added": aliases,
         "srct_en_aliases_added": en_added,
         "srct_en_raw_misses": en_raw_misses,

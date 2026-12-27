@@ -12,18 +12,21 @@ export interface ChartPalette {
 	readonly primary: string;
 	readonly secondary: string;
 	readonly muted: string;
+	readonly venuePm: string;
 }
 
 const LIGHT_FALLBACK: ChartPalette = {
 	primary: "#2563eb",
 	secondary: "#ea580c",
 	muted: "#6b7280",
+	venuePm: "#4f46e5",
 };
 
 const DARK_FALLBACK: ChartPalette = {
 	primary: "#60a5fa",
 	secondary: "#fb923c",
 	muted: "#9ca3af",
+	venuePm: "#818cf8",
 };
 
 const OKLCH_PATTERN =
@@ -86,5 +89,6 @@ export function resolveChartPalette(theme: "light" | "dark"): ChartPalette {
 		primary: readCssToken("--chart-1", fallback.primary),
 		secondary: readCssToken("--chart-2", fallback.secondary),
 		muted: readCssToken("--muted-foreground", fallback.muted),
+		venuePm: readCssToken("--venue-pm", fallback.venuePm),
 	};
 }

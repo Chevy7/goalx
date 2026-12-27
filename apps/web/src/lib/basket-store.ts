@@ -245,6 +245,51 @@ export function createBasketStore(storageKey = STORAGE_KEY) {
 			}
 			commit({ ...state, hadLegs: [], goalsLegs: [], hhadLegs: [] });
 		},
+		/** 提交路径自写（冲突恢复/失败留篮）：不受冻结门——门只挡用户编辑。 */
+		replaceUnifiedLegs(legs: UnifiedLeg[]): void {
+			const hadLegs: Leg[] = [];
+			const hhadLegs: UnifiedLeg[] = [];
+			const goalsLegs: GoalsLeg[] = [];
+			for (const leg of legs) {
+				if (leg.market === "had") {
+					const sel = leg.selection === "h" || leg.selection === "d" || leg.selection === "a" ? leg.selection : "h";
+					hadLegs.push({
+						fixture_id: leg.fixture_id,
+						match_code: leg.match_code,
+						...(leg.business_date !== undefined ? { business_date: leg.business_date } : {}),
+						home_team: leg.home_team,
+						away_team: leg.away_team,
+						kickoff_utc: leg.kickoff_utc,
+						selection: sel,
+						odds: leg.odds,
+						single_eligible: leg.single_eligible,
+						request_id: leg.request_id,
+						probability:
+							leg.probability !== null && leg.probability !== undefined
+								? { value: leg.probability, source: "today-list:eu_prob", at: null }
+								: null,
+					});
+				} else if (leg.market === "hhad") {
+					hhadLegs.push(leg);
+				} else {
+					goalsLegs.push({
+						fixture_id: leg.fixture_id,
+						match_code: leg.match_code,
+						...(leg.business_date !== undefined ? { business_date: leg.business_date } : {}),
+						home_team: leg.home_team,
+						away_team: leg.away_team,
+						kickoff_utc: leg.kickoff_utc,
+						market: leg.market,
+						selection: leg.selection,
+						label: leg.label,
+						odds: leg.odds,
+						ev: leg.probability !== null && leg.probability !== undefined ? leg.probability * leg.odds - 1 : null,
+						request_id: leg.request_id,
+					});
+				}
+			}
+			commit({ ...state, hadLegs, hhadLegs, goalsLegs });
+		},
 		/** 测试隔离（setup.ts afterEach 调默认实例；自建实例各测各清）。 */
 		reset(): void {
 			state = EMPTY;
@@ -283,6 +328,7 @@ export const basketActions = {
 	setHhadLegs: (legs: UnifiedLeg[]): void => basketStore.setHhadLegs(legs),
 	toggleHhadLeg: (leg: UnifiedLeg): void => basketStore.toggleHhadLeg(leg),
 	clearUnifiedLegs: (): void => basketStore.clearUnifiedLegs(),
+	replaceUnifiedLegs: (legs: UnifiedLeg[]): void => basketStore.replaceUnifiedLegs(legs),
 };
 
 /** 从统一视图投影当前全部固定赔率腿（had + hhad + ttg + crs）。 */
@@ -290,6 +336,7 @@ export function selectUnifiedLegs(state: Pick<BasketState, "hadLegs" | "goalsLeg
 	const hadMapped: UnifiedLeg[] = state.hadLegs.map((leg) => ({
 		fixture_id: leg.fixture_id,
 		match_code: leg.match_code,
+		...(leg.business_date !== undefined ? { business_date: leg.business_date } : {}),
 		home_team: leg.home_team,
 		away_team: leg.away_team,
 		kickoff_utc: leg.kickoff_utc,
@@ -305,6 +352,7 @@ export function selectUnifiedLegs(state: Pick<BasketState, "hadLegs" | "goalsLeg
 	const goalsMapped: UnifiedLeg[] = state.goalsLegs.map((leg) => ({
 		fixture_id: leg.fixture_id,
 		match_code: leg.match_code,
+		...(leg.business_date !== undefined ? { business_date: leg.business_date } : {}),
 		home_team: leg.home_team,
 		away_team: leg.away_team,
 		kickoff_utc: leg.kickoff_utc,
