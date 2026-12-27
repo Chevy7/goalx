@@ -15,8 +15,8 @@ async function renderAt(path: string) {
 	);
 }
 
-test("renders Workstation v3 4+1 navigation rail, status bar, dock, and glossary link", async () => {
-	await renderAt("/ops");
+test("renders Workstation v3 4+1 navigation rail, status bar, dock collapse on /ops & /lab, and glossary link", async () => {
+	const { unmount } = await renderAt("/ops");
 
 	const primary = within(await screen.findByRole("navigation", { name: "主导航" }));
 	expect(primary.getAllByRole("link").map((link) => link.textContent)).toEqual([
@@ -33,12 +33,26 @@ test("renders Workstation v3 4+1 navigation rail, status bar, dock, and glossary
 
 	expect(screen.getByTestId("status-bar-sentinel")).toBeInTheDocument();
 	expect(screen.getByTestId("status-bar-salestop")).toBeInTheDocument();
-	expect(screen.getByTestId("status-bar-pool")).toBeInTheDocument();
-	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
+	expect(await screen.findByTestId("status-bar-pool")).toBeInTheDocument();
+	// WC-01 & WC-09 / Ex-A8: /ops defaults right context-dock to collapsed on entry
+	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
 	expect(screen.getByRole("heading", { name: "GoalX · 语料与哨兵" })).toBeInTheDocument();
+	unmount();
+
+	// /desk defaults context-dock to open
+	const deskView = await renderAt("/desk");
+	await screen.findByRole("navigation", { name: "主导航" });
+	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
+	deskView.unmount();
+
+	// /lab defaults context-dock to collapsed
+	const labView = await renderAt("/lab");
+	await screen.findByRole("navigation", { name: "主导航" });
+	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
+	labView.unmount();
 });
 
-test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch, and b shortcut", async () => {
+test("supports rail collapse, dock toggle on /ops via b shortcut, caliber pill, and ledger mode switch", async () => {
 	const user = userEvent.setup();
 	await renderAt("/ops");
 
@@ -47,6 +61,10 @@ test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch,
 	await user.click(screen.getByTestId("rail-toggle"));
 	expect(screen.getByTestId("nav-rail")).toHaveAttribute("data-collapsed", "true");
 
+	// Expand dock via keyboard 'b' on /ops, switch tab, then collapse back via 'b'
+	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
+	await user.keyboard("b");
+	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
 	await user.click(screen.getByTestId("dock-tab-slip"));
 	expect(screen.getByTestId("unified-slip-dock")).toBeInTheDocument();
 
@@ -58,8 +76,6 @@ test("supports rail collapse, dock tab toggle, caliber pill, ledger mode switch,
 
 	await user.keyboard("b");
 	expect(screen.queryByTestId("context-dock")).not.toBeInTheDocument();
-	await user.keyboard("b");
-	expect(screen.getByTestId("context-dock")).toBeInTheDocument();
 });
 
 test("marks active workspace cleanly across /desk, /portfolio, /lab, and /glossary", async () => {

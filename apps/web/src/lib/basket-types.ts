@@ -43,6 +43,8 @@ export type GoalsLeg = {
 	odds: number;
 	/** 模型×竞彩价口径 EV（票 wb-06 选注篮建议仓位用；无模型场为 null）。 */
 	ev: number | null;
+	/** 逐笔独立注额覆盖（如荷兰赌配比或并发凯利分配；偶数元）。 */
+	stake_override?: number;
 	/** 腿稳定幂等键（票 06）：pick/带入时生成，重试同键；开球时间随注持久化（篮内截止展示）。 */
 	request_id: string;
 };
@@ -68,5 +70,7 @@ export type UnifiedLeg = {
 	probability?: number | null;
 	/** 概率标准误（供 Baker-McHale 并发组合凯利收缩）。 */
 	sigma_p?: number | null;
+	/** 逐笔独立注额覆盖（如荷兰赌配比或并发凯利分配；偶数元）。 */
+	stake_override?: number;
 	request_id: string;
 };

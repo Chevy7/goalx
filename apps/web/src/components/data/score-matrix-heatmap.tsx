@@ -1,7 +1,8 @@
 /**
- * ScoreMatrixHeatmap — 7×7 比分概率热力图、Skellam 整数净胜球分布柱与定价核瀑布条（Ticket 16 / U3）。
+ * ScoreMatrixHeatmap — 7×7 比分概率热力图、Skellam 整数净胜球分布柱与就地 CRS 选注探针（WC-02）。
  *
- * 纯展示原语（无 React Query，无硬编码十六进制色，仅使用 OKLCH CSS 变量 color-mix）。
+ * 纯展示原语（无 React Query，无硬编码十六进制色，仅使用 OKLCH CSS 变量 color-mix；
+ * 严守双层语义色防火墙：仅 canPickCrs && ev_lower > 0 的格允许点亮盈利色）。
  */
 
 import { useState } from "react";
@@ -12,6 +13,11 @@ export interface KernelWaterfallItem {
 	delta_s: number;
 	delta_tau: number;
 	kind: "prior" | "fundamental" | "lineup_weather" | "total";
+}
+
+export interface MatrixCrsCellQuote {
+	readonly odds: number | null;
+	readonly ev_lower: number | null;
 }
 
 export interface ScoreMatrixHeatmapProps {
@@ -25,6 +31,11 @@ export interface ScoreMatrixHeatmapProps {
 	htSource: string;
 	sigmaP: number;
 	waterfall?: readonly KernelWaterfallItem[];
+	crsQuotes?: Readonly<Record<string, MatrixCrsCellQuote>> | undefined;
+	selectedCrsCodes?: ReadonlySet<string> | undefined;
+	canPickCrs?: boolean | undefined;
+	pickDisabledReason?: string | undefined;
+	onToggleCrs?: ((code: string, quote: MatrixCrsCellQuote, prob: number) => void) | undefined;
 }
 
 const MARGIN_KEYS = ["-4", "-3", "-2", "-1", "0", "1", "2", "3", "4"] as const;
@@ -41,6 +52,11 @@ export function ScoreMatrixHeatmap({
 	htSource,
 	sigmaP,
 	waterfall = [],
+	crsQuotes,
+	selectedCrsCodes,
+	canPickCrs = false,
+	pickDisabledReason,
+	onToggleCrs,
 }: ScoreMatrixHeatmapProps) {
 	const [selected, setSelected] = useState<{ h: number; a: number } | null>(null);
 	const flatMax = Math.max(0.01, ...grid7x7.flat());
@@ -50,8 +66,10 @@ export function ScoreMatrixHeatmap({
 			? Math.round(-hhadGoalLine)
 			: null;
 
+	const selCode = selected ? `${selected.h}:${selected.a}` : null;
 	const selProb = selected ? (grid7x7[selected.h]?.[selected.a] ?? 0) : null;
 	const fairOdds = selProb !== null && selProb > 0 ? (1 / selProb).toFixed(2) : "—";
+	const selQuote = selCode && crsQuotes ? crsQuotes[selCode] : undefined;
 
 	return (
 		<div data-testid="score-matrix-lab" className="space-y-4">
@@ -95,14 +113,33 @@ export function ScoreMatrixHeatmap({
 			{/* 下部：左 7×7 热力图 + 右 Skellam 整数净胜球分布柱 */}
 			<div className="grid gap-4 lg:grid-cols-2">
 				<div className="space-y-2">
-					<div className="flex items-center justify-between text-xs text-muted-foreground">
-						<span>7×7 比分概率矩阵（行=主，列=客）</span>
+					<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+						<span>7×7 比分概率矩阵（行=主，列=客；点击挂牌格直接入篮）</span>
 						{selected && selProb !== null ? (
 							<span data-testid="matrix-selection-readout" className={`font-medium text-foreground ${TABULAR_NUMS}`}>
-								{selected.h}:{selected.a} · {(selProb * 100).toFixed(1)}% · 公允 {fairOdds}
+								{selected.h}:{selected.a} · 模型 {(selProb * 100).toFixed(1)}% · 公允 {fairOdds}
+								{selQuote?.odds ? (
+									<>
+										{" · "}竞彩 @{selQuote.odds.toFixed(2)}
+										{selQuote.ev_lower !== null ? (
+											<span
+												className={
+													canPickCrs && selQuote.ev_lower > 0
+														? "ml-1 font-semibold text-profit"
+														: "ml-1 text-muted-foreground"
+												}
+											>
+												(EV_lower {selQuote.ev_lower >= 0 ? "+" : ""}
+												{(selQuote.ev_lower * 100).toFixed(1)}%)
+											</span>
+										) : null}
+									</>
+								) : crsQuotes ? (
+									<span className="ml-1 text-muted-foreground">· 无单格挂牌</span>
+								) : null}
 							</span>
 						) : (
-							<span>悬停或点击查看</span>
+							<span>{pickDisabledReason ?? "悬停查看报价，点击挂牌格加入选注坞"}</span>
 						)}
 					</div>
 					<div className="overflow-x-auto">
@@ -124,26 +161,61 @@ export function ScoreMatrixHeatmap({
 										<tr key={`row-${h}`}>
 											<th className="p-1 font-normal text-muted-foreground">{h}</th>
 											{GOAL_LABELS.slice(0, row.length).map((a) => {
+												const code = `${h}:${a}`;
 												const prob = row[a] ?? 0;
 												const intensity = Math.round((prob / flatMax) * 35);
-												const isSel = selected?.h === h && selected?.a === a;
+												const isFocused = selected?.h === h && selected?.a === a;
+												const quote = crsQuotes?.[code];
+												const hasOdds = typeof quote?.odds === "number" && quote.odds > 1;
+												const inBasket = Boolean(selectedCrsCodes?.has(code));
+												const positiveEdge =
+													canPickCrs && hasOdds && quote?.ev_lower !== null && (quote?.ev_lower ?? 0) > 0;
+												const canToggle = Boolean(onToggleCrs && canPickCrs && hasOdds);
 												return (
-													<td key={`${h}:${a}`} className="p-0.5">
+													<td key={code} className="p-0.5">
 														<button
 															type="button"
 															data-testid={`matrix-cell-${h}-${a}`}
+															aria-pressed={inBasket}
 															onMouseEnter={() => setSelected({ h, a })}
 															onFocus={() => setSelected({ h, a })}
-															onClick={() => setSelected({ h, a })}
-															style={{
-																backgroundColor: `color-mix(in oklch, var(--chart-1) ${intensity}%, transparent)`,
+															onClick={() => {
+																setSelected({ h, a });
+																if (canToggle && quote) {
+																	onToggleCrs?.(code, quote, prob);
+																}
 															}}
-															className={`w-full rounded px-1 py-1.5 transition-colors ${
-																isSel ? "ring-1 ring-primary font-semibold" : ""
+															style={
+																inBasket
+																	? undefined
+																	: {
+																			backgroundColor: `color-mix(in oklch, var(--chart-1) ${intensity}%, transparent)`,
+																		}
+															}
+															title={
+																hasOdds && quote?.odds
+																	? `比分 ${code} · 竞彩 @${quote.odds.toFixed(2)}${!canPickCrs && pickDisabledReason ? `（${pickDisabledReason}）` : ""}`
+																	: `比分 ${code} · 概率 ${(prob * 100).toFixed(1)}%（无独立挂牌）`
+															}
+															className={`w-full rounded px-1 py-1 transition-colors ${
+																inBasket
+																	? "bg-primary font-semibold text-primary-foreground ring-1 ring-primary"
+																	: positiveEdge
+																		? "font-semibold text-profit ring-1 ring-profit/50"
+																		: isFocused
+																			? "font-semibold ring-1 ring-primary"
+																			: ""
+															} ${onToggleCrs && (!canPickCrs || !hasOdds) ? "opacity-80" : ""}`}
+															aria-label={`比分 ${code} 概率 ${(prob * 100).toFixed(1)}%${
+																hasOdds && quote?.odds ? ` 竞彩 @${quote.odds.toFixed(2)}` : ""
 															}`}
-															aria-label={`比分 ${h}:${a} 概率 ${(prob * 100).toFixed(1)}%`}
 														>
-															{(prob * 100).toFixed(1)}
+															<div>{(prob * 100).toFixed(1)}</div>
+															{hasOdds && quote?.odds ? (
+																<div className="font-mono text-[9px] leading-tight opacity-85">
+																	@{quote.odds.toFixed(1)}
+																</div>
+															) : null}
 														</button>
 													</td>
 												);

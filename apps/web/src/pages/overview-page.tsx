@@ -199,7 +199,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 	// 票 10：待办规则走 only_open 面（待办/结算判定集合，服务端不有界）；
 	// 经济面（真金 ROI/未结数、今日纸面盈亏）走 /bets/summary 全量聚合
 	const betsQuery = useQuery({ queryKey: openBetsKey, queryFn: () => fetchBets({ only_open: true }) });
-	const summaryQuery = useQuery({ queryKey: betsSummaryKey, queryFn: fetchBetsSummary });
+	const summaryQuery = useQuery({ queryKey: betsSummaryKey, queryFn: () => fetchBetsSummary() });
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: () => fetchBankroll() });
 	const drawQuery = useQuery({ queryKey: drawResultsKey, queryFn: () => fetchDrawResults() });
 	const progressQuery = useQuery({
@@ -338,11 +338,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 			key: "data-anomaly",
 			testid: "todo-data-anomaly",
 			text: `数据异常：${missing}`,
-			hint: (
-				<>
-					跑 <code>task ingest-jingcai</code> 拉取当日竞彩快照；欧赔 join 随 ingest 补齐。
-				</>
-			),
+			hint: "请前往语料与哨兵工作区同步当日竞彩盘面快照；欧赔关联随同步自动补齐。",
 		});
 	}
 
@@ -395,11 +391,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 					<EmptyState
 						variant="backend-unavailable"
 						message="总览数据加载失败。"
-						hint={
-							<>
-								用 <code>task server</code> 启动 API；首次使用先跑 <code>task ingest-jingcai</code>。
-							</>
-						}
+						hint="请确认本地 API 服务已启动，或前往语料与哨兵工作区检查连接并同步盘面。"
 						action={{ label: "重试", onClick: retryAll }}
 					/>
 				) : null}
@@ -651,13 +643,13 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 									</div>
 									{attributionQuery.data.freshness_shadow ? (
 										<p className="mt-2 text-xs text-muted-foreground" data-testid="attribution-freshness-shadow">
-											300s 双口径读数（票 08 并行测量，快照日 {attributionQuery.data.freshness_shadow_date ?? "—"}
+											300s 新鲜度双口径对照（快照日 {attributionQuery.data.freshness_shadow_date ?? "—"}
 											）：规则新鲜 {attributionQuery.data.freshness_shadow["rule_fresh"]}/
 											{attributionQuery.data.freshness_shadow["n_comparable"]} · 观测新鲜{" "}
 											{attributionQuery.data.freshness_shadow["observed_fresh"]}/
 											{attributionQuery.data.freshness_shadow["n_comparable"]} · 分歧（规则旧 /观测新）
 											{attributionQuery.data.freshness_shadow["divergent_rule_stale_observed_fresh"]}
-											——仅记录不改规则，读数与票 09 检查点对齐（11-13 首读）。
+											——仅记录不改规则。
 										</p>
 									) : null}
 									<div className="mt-2 grid gap-2 sm:grid-cols-2">

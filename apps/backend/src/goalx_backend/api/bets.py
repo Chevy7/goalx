@@ -8,11 +8,12 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.betting import account, summary
+from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.bets import (
     ActualTerms,
@@ -52,9 +53,11 @@ from goalx_backend.data import today as today_view
 from goalx_backend.data.pool import pool_period_exists
 from goalx_backend.data.quote_evidence import bind_quote_reads
 from goalx_backend.db import atomic
+from goalx_backend.evaluation import clv as clv_mod
 from goalx_backend.evaluation import live_pricing
 from goalx_backend.evaluation.bet_review import BetReviewView, review_views
 from goalx_backend.markets import (
+    BASE_TICKET_YUAN,
     LEG_MARKETS,
     LEG_SELECTIONS,
     max_parlay_legs_for_markets,
@@ -163,14 +166,16 @@ class PoolSlipCreate(BaseModel):
     # picks 上限（correctness F1）：存在性探测 IN 列表有界——>32766 去重 id
     # 超 SQLite 主机参数上限裸 500；64 覆盖 goals4 复式 4×8 极值
     picks: list[PoolPickPayload] = Field(min_length=1, max_length=64)
+    bankers: list[int] = Field(default_factory=list)
 
 
 class PoolSlipPreviewRequest(BaseModel):
-    """复式组合预览输入（票 01/10）：与创建同载荷减 mode/note/期次（只读）。"""
+    """复式组合预览输入（票 01/10 + WC-03 胆拖，只读）。"""
 
     market_code: Literal["pick9", "ttt14", "goals4"] = "pick9"
     stake_per_combination: EvenTicketYuan = 2.0
     picks: list[PoolPickPayload] = Field(min_length=1, max_length=64)
+    bankers: list[int] = Field(default_factory=list)
 
 
 class PoolSlipPreview(BaseModel):
@@ -196,6 +201,7 @@ class BetLegView(BaseModel):
     match_code: str | None = None
     home_team: str | None = None
     away_team: str | None = None
+    competition: str | None = None
 
 
 class BetEvSnapshotView(BaseModel):
@@ -227,6 +233,7 @@ class BetExecutionReceiptView(BaseModel):
     printed_stake: float | None = None
     printed_at: str | None = None
     bankroll_delta: float
+    expected_payout: float | None = None
     note: str | None = None
     recorded_at: str
 
@@ -262,6 +269,8 @@ class BetView(BaseModel):
     payout: float | None
     profit: float | None
     settled_at: str | None
+    cancelled_at: str | None = None
+    cancel_reason: str | None = None
     legs: list[BetLegView]
     review: BetReviewView | None = None
     ev_snapshot: BetEvSnapshotView | None = None
@@ -296,6 +305,18 @@ class SlipView(BaseModel):
     combination_count: int
     pool_stake_total: float
     quarantined_combinations: int
+    pool_period_id: int | None = None
+    pool_period_no: str | None = None
+    pool_market_code: str | None = None
+    pool_settlement_status: (
+        Literal["pending_results", "awaiting_payout_tier", "settled"] | None
+    ) = None
+    pool_gross_payout: float | None = None
+    pool_tax_withheld: float | None = None
+    pool_net_payout: float | None = None
+    pool_net_profit: float | None = None
+    pool_tier_hits: dict[str, int] | None = None
+    pool_settlement_notes: list[str] | None = None
 
 
 class LegQuotePayload(BaseModel):
@@ -464,7 +485,68 @@ def _ev_snapshot_view(row: sqlite3.Row) -> BetEvSnapshotView | None:
     return snapshot if any(value is not None for value in fields) else None
 
 
-def _receipt_view(row: sqlite3.Row) -> BetExecutionReceiptView:
+def _expected_payout_for_receipt(
+    row: sqlite3.Row,
+    bet_row: sqlite3.Row | None = None,
+    leg_actual_odds: Mapping[int, float] | None = None,
+) -> float | None:
+    """按官方 ¥2 基础票银行家舍入与封顶单源核算实票预计派彩（WC-05 / Ex-A5）。"""
+    if str(row["outcome"]) == "aborted_below_floor":
+        return None
+    stake_raw = row["printed_stake"]
+    if stake_raw is None and bet_row is not None:
+        stake_raw = (
+            bet_row["actual_stake"]
+            if bet_row["actual_stake"] is not None
+            else bet_row["stake"]
+        )
+    if stake_raw is None:
+        return None
+    effective_stake = float(stake_raw)
+    if effective_stake < BASE_TICKET_YUAN:
+        return None
+    multiple = round(effective_stake) // BASE_TICKET_YUAN
+    odds_list: list[float] = []
+    if bet_row is not None:
+        raw_legs: list[dict[str, object]] = json.loads(bet_row["legs"])
+        if len(raw_legs) > 1:
+            if leg_actual_odds:
+                odds_list = [
+                    float(
+                        leg_actual_odds.get(
+                            int(str(leg["fixture_id"])),
+                            float(
+                                str(
+                                    leg.get("actual_odds")
+                                    if leg.get("actual_odds") is not None
+                                    else leg["locked_odds"]
+                                )
+                            ),
+                        )
+                    )
+                    for leg in raw_legs
+                ]
+            elif any(leg.get("actual_odds") is not None for leg in raw_legs):
+                odds_list = [
+                    float(
+                        str(
+                            leg["actual_odds"]
+                            if leg.get("actual_odds") is not None
+                            else leg["locked_odds"]
+                        )
+                    )
+                    for leg in raw_legs
+                ]
+    if not odds_list:
+        odds_list = [float(row["terminal_odds"])]
+    return evaluate_tax_cliff(odds_list, multiple * BASE_TICKET_YUAN).gross_prize
+
+
+def _receipt_view(
+    row: sqlite3.Row,
+    bet_row: sqlite3.Row | None = None,
+    leg_actual_odds: Mapping[int, float] | None = None,
+) -> BetExecutionReceiptView:
     """回执行 → API 视图。"""
     outcome: Literal["purchased", "aborted_below_floor"] = (
         "aborted_below_floor"
@@ -494,6 +576,7 @@ def _receipt_view(row: sqlite3.Row) -> BetExecutionReceiptView:
         ),
         printed_at=row["printed_at"],
         bankroll_delta=float(row["bankroll_delta"]),
+        expected_payout=_expected_payout_for_receipt(row, bet_row, leg_actual_odds),
         note=row["note"],
         recorded_at=str(row["recorded_at"]),
     )
@@ -518,6 +601,7 @@ def _leg_views(
                     "match_code": brief.match_code if brief is not None else None,
                     "home_team": brief.home_team if brief is not None else None,
                     "away_team": brief.away_team if brief is not None else None,
+                    "competition": brief.competition if brief is not None else None,
                 }
             )
         )
@@ -543,6 +627,18 @@ def _bet_view(
     fixture_briefs: Mapping[int, fx_store.FixtureBrief] | None = None,
 ) -> BetView:
     """行 → API 视图。"""
+    row_dict = dict(row)
+    cancelled_at = (
+        str(row_dict["cancelled_at"])
+        if row_dict.get("cancelled_at") is not None
+        else None
+    )
+    cancel_reason = (
+        str(row_dict["cancel_reason"])
+        if row_dict.get("cancel_reason") is not None
+        else None
+    )
+    status_str = "cancelled" if cancelled_at is not None else str(row["status"])
     return BetView(
         id=int(row["id"]),
         slip_id=row["slip_id"],
@@ -558,10 +654,12 @@ def _bet_view(
         placed_at=row["placed_at"],
         locked_at=row["locked_at"],
         created_at=str(row["created_at"]),
-        status=str(row["status"]),
+        status=status_str,
         payout=row["payout"],
         profit=row["profit"],
         settled_at=row["settled_at"],
+        cancelled_at=cancelled_at,
+        cancel_reason=cancel_reason,
         legs=_leg_views(json.loads(row["legs"]), fixture_briefs),
         review=review,
         ev_snapshot=_ev_snapshot_view(row),
@@ -755,7 +853,7 @@ def list_bets(
         _bet_view(
             row,
             reviews.get(int(row["id"])),
-            _receipt_view(receipts[int(row["id"])])
+            _receipt_view(receipts[int(row["id"])], bet_row=row)
             if int(row["id"]) in receipts
             else None,
             fixture_briefs=briefs,
@@ -785,6 +883,36 @@ def list_execution_receipts(db: ReadOnlyDbDep) -> list[BetExecutionReceiptView]:
     return [
         _receipt_view(row) for row in bt_store.list_execution_receipts(db, limit=100)
     ]
+
+
+class BetCancelPayload(BaseModel):
+    """作废未锁定建议注输入（append-only，WC-05 / Ex-A5）。"""
+
+    reason: str | None = Field(default=None, max_length=300)
+
+
+@router.post(
+    "/api/v1/bets/{bet_id}/cancel",
+    summary="作废未锁定建议注(append-only; 已锁定/已结算/已作废返回 409)",
+    response_model=BetView,
+    responses={
+        404: {"description": "bet 不存在"},
+        409: {"description": "已锁定、已购、已结算或已作废，禁止作废"},
+    },
+)
+def cancel_bet(bet_id: int, payload: BetCancelPayload, db: DbDep) -> BetView:
+    """将 open 且未锁定的草稿建议置为 cancelled（不物理删除，零资金变动）。"""
+    try:
+        row = bt_store.cancel_bet_draft(db, bet_id, reason=payload.reason)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except bt_store.BetCancelConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _bet_view(
+        row,
+        review_views(db, [row]).get(bet_id),
+        fixture_briefs=_briefs_for_rows(db, [row]),
+    )
 
 
 @router.post(
@@ -835,7 +963,8 @@ def create_execution_receipt(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, sqlite3.IntegrityError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _receipt_view(row)
+    bet_row = bt_store.get_bet(db, bet_id)
+    return _receipt_view(row, bet_row=bet_row, leg_actual_odds=leg_odds or None)
 
 
 class BetsDayBucketView(BaseModel):
@@ -853,7 +982,7 @@ class BetsDayBucketView(BaseModel):
 
 
 class BetsModeSummaryView(BaseModel):
-    """一个模式（paper/live）的全量聚合行（iterate 票 10）。"""
+    """一个模式（paper/live）的全量聚合行（iterate 票 10 + WC-06）。"""
 
     mode: str
     bets_n: int
@@ -863,6 +992,11 @@ class BetsModeSummaryView(BaseModel):
     decided_n: int
     total_pnl: float
     stake_settled: float
+    roi_stake_weighted: float | None = None
+    max_drawdown: float = 0.0
+    avg_clv: float | None = None
+    clv_beat_rate: float | None = None
+    clv_n: int = 0
     sum_ev_consensus: float
     n_ev_consensus: int
     sum_ev_model: float
@@ -871,13 +1005,31 @@ class BetsModeSummaryView(BaseModel):
 
 
 class BetsSummaryView(BaseModel):
-    """全量聚合面（票 10）：两模式分列不混算，永不随列表有界截断。"""
+    """全量/多维切片聚合面（票 10 + WC-06）：两模式分列不混算，附可选过滤维。"""
 
     paper: BetsModeSummaryView
     live: BetsModeSummaryView
+    competitions: list[str] = Field(default_factory=list)
+    markets: list[str] = Field(default_factory=list)
+    strategy_versions: list[str] = Field(default_factory=list)
+    has_unversioned_strategy: bool = False
 
 
-def _mode_summary_view(face: summary.ModeSummary) -> BetsModeSummaryView:
+class BetsHistoryPageView(BaseModel):
+    """服务端分页的已结算复盘明细响应（WC-06 / Ex-A6）。"""
+
+    total: int
+    offset: int
+    limit: int
+    items: list[BetView]
+
+
+def _mode_summary_view(
+    face: summary.ModeSummary,
+    *,
+    clv_stats: tuple[float | None, float | None, int] = (None, None, 0),
+) -> BetsModeSummaryView:
+    avg_clv, clv_beat_rate, clv_n = clv_stats
     return BetsModeSummaryView(
         mode=face.mode,
         bets_n=face.bets_n,
@@ -887,6 +1039,11 @@ def _mode_summary_view(face: summary.ModeSummary) -> BetsModeSummaryView:
         decided_n=face.decided_n,
         total_pnl=face.total_pnl,
         stake_settled=face.stake_settled,
+        roi_stake_weighted=face.roi_stake_weighted,
+        max_drawdown=face.max_drawdown,
+        avg_clv=avg_clv,
+        clv_beat_rate=clv_beat_rate,
+        clv_n=clv_n,
         sum_ev_consensus=face.sum_ev_consensus,
         n_ev_consensus=face.n_ev_consensus,
         sum_ev_model=face.sum_ev_model,
@@ -910,20 +1067,99 @@ def _mode_summary_view(face: summary.ModeSummary) -> BetsModeSummaryView:
 
 @router.get(
     "/api/v1/bets/summary",
-    summary="注级全量聚合(两模式分列; totalPnl/命中率/日桶累计; 不随列表有界截断)",
+    summary="注级全量/多维切片聚合(两模式分列; ROI/最大回撤/DecisionKey去重CLV)",
     response_model=BetsSummaryView,
 )
-def get_bets_summary(db: ReadOnlyDbDep) -> BetsSummaryView:
-    """
-    复盘经济账的服务端单源（iterate 票 10）。
-
-    结算口径=已锁定且已结算；日桶=北京业务日。EV 双口径（共识/模型）给和
-    与计数，均值由消费方取口径后相除——共识优先、两口径不混算。
-    """
-    paper_face, live_face = summary.bets_summary(db)
-    return BetsSummaryView(
-        paper=_mode_summary_view(paper_face), live=_mode_summary_view(live_face)
+def get_bets_summary(  # noqa: PLR0913
+    db: ReadOnlyDbDep,
+    mode: BetMode | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    competition: str | None = None,
+    market_code: str | None = None,
+    strategy_version: str | None = None,
+    slip_form: Literal["all", "single", "parlay"] | None = None,
+    status: Literal["all", "won", "lost", "void"] | None = None,
+) -> BetsSummaryView:
+    """复盘经济账与多维切片的服务端单源（iterate 票 10 + WC-06 / Ex-A6）。"""
+    filters = summary.SummaryFilters(
+        mode=mode.value if mode is not None else None,
+        start_date=start_date,
+        end_date=end_date,
+        competition=competition,
+        market_code=market_code,
+        strategy_version=strategy_version,
+        slip_form=slip_form,
+        status=status,
     )
+    (paper_face, live_face), choices, clv_candidates = summary.bets_summary_filtered(
+        db, filters
+    )
+    paper_clv = clv_mod.clv_stats_for_settled_bets(
+        db, clv_candidates.get(BetMode.PAPER.value, ())
+    )
+    live_clv = clv_mod.clv_stats_for_settled_bets(
+        db, clv_candidates.get(BetMode.LIVE.value, ())
+    )
+    return BetsSummaryView(
+        paper=_mode_summary_view(paper_face, clv_stats=paper_clv),
+        live=_mode_summary_view(live_face, clv_stats=live_clv),
+        competitions=choices.competitions,
+        markets=choices.markets,
+        strategy_versions=choices.strategy_versions,
+        has_unversioned_strategy=choices.has_unversioned_strategy,
+    )
+
+
+@router.get(
+    "/api/v1/bets/history",
+    summary="已结算复盘分页明细(与 /bets/summary 同源多维切片; 支持 CSV 导出全量拉取)",
+    response_model=BetsHistoryPageView,
+)
+def list_bets_history(  # noqa: PLR0913
+    db: ReadOnlyDbDep,
+    mode: BetMode | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    competition: str | None = None,
+    market_code: str | None = None,
+    strategy_version: str | None = None,
+    slip_form: Literal["all", "single", "parlay"] | None = None,
+    status: Literal["all", "won", "lost", "void"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=10000)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> BetsHistoryPageView:
+    """按服务端多维切片返回已结算且已锁定/已购注单分页列表（含规范联赛名与回执）。"""
+    filters = summary.SummaryFilters(
+        mode=mode.value if mode is not None else None,
+        start_date=start_date,
+        end_date=end_date,
+        competition=competition,
+        market_code=market_code,
+        strategy_version=strategy_version,
+        slip_form=slip_form,
+        status=status,
+    )
+    total, rows = summary.query_settled_history_page(
+        db, filters, limit=limit, offset=offset
+    )
+    reviews = review_views(db, rows)
+    receipts = bt_store.execution_receipts_by_bet_ids(
+        db, (int(row["id"]) for row in rows)
+    )
+    briefs = _briefs_for_rows(db, rows)
+    items = [
+        _bet_view(
+            row,
+            reviews.get(int(row["id"])),
+            _receipt_view(receipts[int(row["id"])], bet_row=row)
+            if int(row["id"]) in receipts
+            else None,
+            fixture_briefs=briefs,
+        )
+        for row in rows
+    ]
+    return BetsHistoryPageView(total=total, offset=offset, limit=limit, items=items)
 
 
 @router.post(
@@ -1004,7 +1240,9 @@ def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
     return _slip_view(row)
 
 
-def _slip_view(row: sqlite3.Row) -> SlipView:
+def _slip_view(
+    row: sqlite3.Row, pool_info: settle_mod.PoolSlipLifecycle | None = None
+) -> SlipView:
     """票行 → API 视图。"""
     return SlipView(
         id=int(row["id"]),
@@ -1020,6 +1258,16 @@ def _slip_view(row: sqlite3.Row) -> SlipView:
         combination_count=int(row["combination_count"]),
         pool_stake_total=round(float(row["pool_stake_total"]), 2),
         quarantined_combinations=int(row["quarantined_combinations"]),
+        pool_period_id=pool_info.pool_period_id if pool_info else None,
+        pool_period_no=pool_info.pool_period_no if pool_info else None,
+        pool_market_code=pool_info.pool_market_code if pool_info else None,
+        pool_settlement_status=pool_info.pool_settlement_status if pool_info else None,
+        pool_gross_payout=pool_info.pool_gross_payout if pool_info else None,
+        pool_tax_withheld=pool_info.pool_tax_withheld if pool_info else None,
+        pool_net_payout=pool_info.pool_net_payout if pool_info else None,
+        pool_net_profit=pool_info.pool_net_profit if pool_info else None,
+        pool_tier_hits=pool_info.pool_tier_hits if pool_info else None,
+        pool_settlement_notes=pool_info.pool_settlement_notes if pool_info else None,
     )
 
 
@@ -1030,7 +1278,9 @@ def _slip_view(row: sqlite3.Row) -> SlipView:
 )
 def list_slips(db: ReadOnlyDbDep) -> list[SlipView]:
     """全部投注票及聚合（票 04 D11：最新 100——每行 6 个相关子查询）。"""
-    return [_slip_view(row) for row in bt_store.list_slips(db, limit=100)]
+    rows = bt_store.list_slips(db, limit=100)
+    pool_lifecycle = settle_mod.inspect_pool_slips_lifecycle(db, rows)
+    return [_slip_view(row, pool_lifecycle.get(int(row["id"]))) for row in rows]
 
 
 @router.post(
@@ -1065,6 +1315,7 @@ def preview_pool_slip(payload: PoolSlipPreviewRequest, db: DbDep) -> PoolSlipPre
     )
     try:
         bt_store.validate_pool_selection_codes(by_match, payload.market_code)
+        bt_store.validate_pool_bankers(by_match, payload.market_code, payload.bankers)
         bt_store.require_fixtures_exist(db, [pick.fixture_id for pick in payload.picks])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1079,7 +1330,9 @@ def preview_pool_slip(payload: PoolSlipPreviewRequest, db: DbDep) -> PoolSlipPre
             combinations_sha256=bt_store.EMPTY_SELECTIONS_SHA256,
         )
     try:
-        count = bt_store.count_pool_combinations(by_match, payload.market_code)
+        count = bt_store.count_pool_combinations(
+            by_match, payload.market_code, bankers=payload.bankers
+        )
     except bt_store.CombinationLimitExceeded as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return PoolSlipPreview(
@@ -1088,7 +1341,7 @@ def preview_pool_slip(payload: PoolSlipPreviewRequest, db: DbDep) -> PoolSlipPre
         stake_per_combination=payload.stake_per_combination,
         total_stake=round(count * payload.stake_per_combination, 2),
         combinations_sha256=bt_store.pool_selections_sha256(
-            by_match, payload.market_code
+            by_match, payload.market_code, bankers=payload.bankers
         ),
     )
 
@@ -1143,13 +1396,12 @@ def create_pool_slip(payload: PoolSlipCreate, db: DbDep) -> SlipView:
         (pick.match_seq, pick.selection_code) for pick in payload.picks
     )
     try:
-        # 预览/创建同校验（票 08）：闭集 + ttt14 14 场完备——创建不收
-        # "未选完整"票；预览端点的宽松态只在预览侧保留
         bt_store.require_pool_slip_creatable(by_match, payload.market_code)
-        # pick 的 fixture_id 须真实存在（票 08 预存注记收口：裸 FK 500 → 400）
+        banker_set = bt_store.validate_pool_bankers(
+            by_match, payload.market_code, payload.bankers
+        )
         bt_store.require_fixtures_exist(db, [pick.fixture_id for pick in payload.picks])
         if payload.pool_period_id is not None:
-            # 已指定期次 → 场次归属（票 08）：跨期 match_seq 不落库
             bt_store.validate_pool_period_ownership(
                 db, by_match, payload.pool_period_id
             )
@@ -1161,6 +1413,7 @@ def create_pool_slip(payload: PoolSlipCreate, db: DbDep) -> SlipView:
                 db,
                 payload.mode,
                 pool_period_id=payload.pool_period_id,
+                pool_market_code=payload.market_code,
                 note=payload.note,
                 source="manual",
             )
@@ -1171,6 +1424,7 @@ def create_pool_slip(payload: PoolSlipCreate, db: DbDep) -> SlipView:
                     pick.match_seq,
                     pick.selection_code,
                     fixture_id=pick.fixture_id,
+                    is_banker=pick.match_seq in banker_set,
                 )
             bt_store.materialize_combinations(
                 db,
@@ -1179,16 +1433,16 @@ def create_pool_slip(payload: PoolSlipCreate, db: DbDep) -> SlipView:
                 market_code=payload.market_code,
             )
     except bt_store.CombinationLimitExceeded as exc:
-        # 票 07④：组合数超上限=4xx 拒绝（atomic 回滚,不落半截票）。
-        # 专用异常而非裸 ValueError——同块其他来源的 ValueError 不被误标
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
-        # 票 01：任9 <9 场 / 未知 Market = 400（atomic 回滚）
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.pool_period_id is not None:
+        settle_mod.settle_pool_slips_for_period(db, payload.pool_period_id)
     row = bt_store.get_slip(db, slip)
     if row is None:
         raise HTTPException(status_code=500, detail="slip vanished after insert")
-    return _slip_view(row)
+    pool_lifecycle = settle_mod.inspect_pool_slips_lifecycle(db, [row])
+    return _slip_view(row, pool_lifecycle.get(int(row["id"])))
 
 
 class CurvePointView(BaseModel):
@@ -1242,6 +1496,17 @@ class EdgeSourceFaceView(BaseModel):
     clv_se_last50: float | None = None
 
 
+class DailyEquityPointView(BaseModel):
+    """纸面账户逐业务日净值点（税额归属计税组所属业务日，WC-07）。"""
+
+    date: str
+    pre_tax_pnl: float
+    tax_deducted: float
+    after_tax_pnl: float
+    pre_tax_equity: float
+    after_tax_equity: float
+
+
 class PaperAccountView(BaseModel):
     """纸面账户 P&L 面（票 04）：两策略分列，不混一个数字。"""
 
@@ -1266,6 +1531,7 @@ class PaperAccountView(BaseModel):
     receipts_n: int = 0
     clv_delta_total: float = 0.0
     clv_bets_n: int = 0
+    daily_equity: list[DailyEquityPointView] = []
 
 
 @router.get(
@@ -1340,6 +1606,17 @@ def paper_account(db: ReadOnlyDbDep) -> PaperAccountView:
         receipts_n=face.receipts_n,
         clv_delta_total=face.clv_delta_total,
         clv_bets_n=face.clv_bets_n,
+        daily_equity=[
+            DailyEquityPointView(
+                date=pt.date,
+                pre_tax_pnl=pt.pre_tax_pnl,
+                tax_deducted=pt.tax_deducted,
+                after_tax_pnl=pt.after_tax_pnl,
+                pre_tax_equity=pt.pre_tax_equity,
+                after_tax_equity=pt.after_tax_equity,
+            )
+            for pt in face.daily_equity
+        ],
     )
 
 

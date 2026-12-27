@@ -1,21 +1,16 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { buildTargetPlan, type ColdVariants, generateColdVariants } from "../../api/goalx";
-import { POOL_LABELS, type PoolPickEntry } from "../../components/pool-slots";
+import { POOL_LABELS, type PoolGame, type PoolPickEntry, type PoolSelectionCode } from "../../components/pool-slots";
 import { errorText, TABULAR_NUMS } from "../../lib/ui";
 
-/**
- * 彩池页两件工具（review-20260928 票 07 自 market-pool-page 拆出）：
- * - PoolGenerator：搏冷生成器（票 pool-v2/02）——基础票 + 冷度 1..N 贪心变体；
- * - PoolTargetPlanner：目标金额反推（票 pool-v2/03）——风险档票面 + 建议注数。
- * 共用 TicketRow 票行；两块各自的 mutation/消息状态收在本组件内，
- * 经 onAdopt 把采用票面回写给页面 picks；采用消息在组件本地呈现。
- */
-
-/** 反推风险档标签（票 pool-v2/03）。 */
 const RISK_LABELS: Record<string, string> = { steady: "稳", balanced: "中", bold: "搏" };
 
-/** 生成器/反推票行：替换明细 + 命中概率/估计派彩/EV + 采用。 */
+export interface AdoptedPoolTicket {
+	marketCode: PoolGame;
+	picks: Record<number, PoolSelectionCode[]>;
+}
+
 function TicketRow({
 	label,
 	ticket,
@@ -75,9 +70,14 @@ function TicketRow({
 	);
 }
 
-/** picks 字典型 → 页面 Record<number, string>（票面 str(seq) 键转数字）。 */
-function picksRecord(ticket: { picks: Record<string, string> }): Record<number, string> {
-	return Object.fromEntries(Object.entries(ticket.picks).map(([seq, code]) => [Number(seq), code]));
+function picksRecord(ticket: { picks: Record<string, string> }): Record<number, PoolSelectionCode[]> {
+	const out: Record<number, PoolSelectionCode[]> = {};
+	for (const [seq, code] of Object.entries(ticket.picks)) {
+		if (code === "h" || code === "d" || code === "a") {
+			out[Number(seq)] = [code];
+		}
+	}
+	return out;
 }
 
 export function PoolGenerator({
@@ -89,7 +89,7 @@ export function PoolGenerator({
 	activePeriod: string | undefined;
 	pickedEntries: PoolPickEntry[];
 	matchCount: number;
-	onAdopt: (picks: Record<number, string>) => void;
+	onAdopt: (adopted: AdoptedPoolTicket) => void;
 }) {
 	const [coldness, setColdness] = useState(2);
 	const [generatorMessage, setGeneratorMessage] = useState<string | null>(null);
@@ -98,6 +98,7 @@ export function PoolGenerator({
 		onSuccess: () => setGeneratorMessage(null),
 	});
 	const variants = generatorMutation.data;
+	const singlePicked = pickedEntries.filter((entry) => entry.codes.length === 1);
 
 	return (
 		<section
@@ -106,12 +107,11 @@ export function PoolGenerator({
 			data-testid="pool-generator"
 		>
 			<h2 id="pool-generator-heading" className="text-sm font-medium">
-				搏冷生成器
+				搏冷生成器（14场胜负彩单式变体）
 			</h2>
 			<p className="mt-1 text-xs text-muted-foreground">
-				基础票 = 当前全选（未选满时用各场最高概率），按「单处替换的整票 EV 增益」降序贪心替换 1..N 处； 冷选项 =
-				份额低于 25% 且 p/s（概率÷份额）压过基础向——单腿弱负 EV 可凭连乘转正。变体牺牲命中率抬估计派彩，采用前看 EV
-				与命中概率两栏。
+				基础票 = 当前 14 场单选（未选满时用各场最高概率），按「单处替换的整票 EV 增益」降序贪心替换 1..N 处；冷选项 =
+				份额低于 25% 且 p/s 压过基础向。点击「采用」将自动同步玩法为 14场胜负彩（1 注 ¥2.00）。
 			</p>
 			<div className="mt-3 flex flex-wrap items-center gap-2">
 				<label className="text-xs text-muted-foreground" htmlFor="pool-coldness">
@@ -138,10 +138,10 @@ export function PoolGenerator({
 							period_no: activePeriod ?? "",
 							market_code: "ttt14",
 							coldness,
-							...(pickedEntries.length === matchCount && matchCount > 0
+							...(singlePicked.length === matchCount && matchCount > 0
 								? {
 										base_picks: Object.fromEntries(
-											pickedEntries.map(({ match, code }) => [String(match.match_seq), code]),
+											singlePicked.map(({ match, codes }) => [String(match.match_seq), codes[0] ?? "h"]),
 										),
 									}
 								: {}),
@@ -165,6 +165,10 @@ export function PoolGenerator({
 						label={`基础票（${Object.keys(variants.base.picks).length} 场）`}
 						ticket={variants.base}
 						testid="pool-variant-base"
+						onAdopt={() => {
+							onAdopt({ marketCode: "ttt14", picks: picksRecord(variants.base) });
+							setGeneratorMessage("已采用基础票（已同步为 14场胜负彩）");
+						}}
 					/>
 					{variants.variants.map((variant) => (
 						<TicketRow
@@ -173,8 +177,8 @@ export function PoolGenerator({
 							ticket={variant}
 							testid={`pool-variant-${variant.swaps.length}`}
 							onAdopt={() => {
-								onAdopt(picksRecord(variant));
-								setGeneratorMessage(`已采用变体 ${variant.swaps.length} 作为当前选择`);
+								onAdopt({ marketCode: "ttt14", picks: picksRecord(variant) });
+								setGeneratorMessage(`已采用变体 ${variant.swaps.length} 作为当前选择（14场胜负彩）`);
 							}}
 						/>
 					))}
@@ -200,7 +204,7 @@ export function PoolTargetPlanner({
 	onAdopt,
 }: {
 	activePeriod: string | undefined;
-	onAdopt: (picks: Record<number, string>) => void;
+	onAdopt: (adopted: AdoptedPoolTicket) => void;
 }) {
 	const [targetAmount, setTargetAmount] = useState(10000);
 	const [targetRisk, setTargetRisk] = useState<"steady" | "balanced" | "bold">("balanced");
@@ -218,7 +222,8 @@ export function PoolTargetPlanner({
 				目标金额反推
 			</h2>
 			<p className="mt-1 text-xs text-muted-foreground">
-				输入目标奖金，反推推荐票面与建议注数。估计派彩随最终池变——输出是"若命中估计得 X"，不承诺达成。
+				输入目标奖金，反推推荐票面与建议注数（稳档归属
+				14场胜负彩，中/搏档归属任选9场；采用时自动同步玩法码）。估计派彩随最终池变，不承诺达成。
 			</p>
 			<div className="mt-3 flex flex-wrap items-center gap-2">
 				<label className="text-xs text-muted-foreground" htmlFor="pool-target-amount">
@@ -269,8 +274,11 @@ export function PoolTargetPlanner({
 						ticket={plan.ticket}
 						testid="pool-target-ticket"
 						onAdopt={() => {
-							onAdopt(picksRecord(plan.ticket));
-							setTargetMessage("已采用反推票面作为当前选择");
+							const adoptedGame: PoolGame = plan.risk === "steady" ? "ttt14" : "pick9";
+							onAdopt({ marketCode: adoptedGame, picks: picksRecord(plan.ticket) });
+							setTargetMessage(
+								`已采用反推票面作为当前选择（已同步为 ${adoptedGame === "ttt14" ? "14场胜负彩" : "任选9场"}）`,
+							);
 						}}
 					/>
 					<p className="text-sm" data-testid="pool-target-units">

@@ -1,12 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Download } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
+	type Bet,
 	type BetsDayBucket,
 	type BetsModeSummary,
-	fetchBets,
+	type BetsSummaryFilters,
+	fetchBetsHistory,
 	fetchBetsSummary,
-	fetchTodayFixtures,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import type { EChartsOption } from "../components/charts/echarts";
@@ -16,37 +18,13 @@ import { GlossaryTerm } from "../components/glossary-term";
 import { StatusBadge } from "../components/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { resolveChartPalette } from "../lib/oklch";
-import { betsKey, betsSummaryKey, todayFixturesKey } from "../lib/query-keys";
+import { betsHistoryKey, betsSummaryFilteredKey } from "../lib/query-keys";
 import { beijingBusinessDate, legText, pnlClass, shortTime, signedCny, stakeText, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 
-/**
- * 票 17：历史复盘页落地（票 07 定稿 = 唯一事实源）。分析优先：五指标卡 + 盈亏累计
- * 曲线 + "查看明细"同页展开，流水是下钻层不是主界面。
- * iterate 票 10：五指标与累计曲线改 `GET /bets/summary` 服务端全量聚合（永不随
- * 列表有界 100 截断）；`GET /bets` 有界列表只供明细表与二级筛选。样本口径 =
- * 已锁定（purchased）且已结算（settled_at 非空）；纸面/真金大标签常显、分别
- * 统计不混算。
- *
- * 口径红线：
- * - 页头固定一行按 07 Answer 逐字："统计已锁定且已结算的注；前瞻验证口径（含排除
- *   规则）见验证页。"两页数字不同时各自以口径标注为准；术语"前瞻纳入"由 17 号的
- *   链接占位升级为 18 号的 GlossaryTerm Popover（悬停/聚焦就地看口径）。
- * - 指标卡口径=模式+时间范围（服务端全量）；二层筛选（Competition/策略版本/
- *   结果状态）只作用于明细表——服务端无注级 competition 维度，且聚合面不得
- *   被任何有界列表静默截断（票 10 不变量）。
- * - 平均 EV（票 41）：建注时随 BetView 落注级快照（共识/模型双口径概率与
- *   EV），均值共识口径优先、两口径不混算，样本数（有快照注 / 筛选注数）注明，
- *   无快照注保持"—"兜底；平均 CLV 仍缺注级 API 字段（clv_records 已有链路，
- *   BetView 增量待后续票），按缺失显示"—"并注明口径与判读方向（CLV 正 = 买在
- *   好价）；不造假数据，聚合口径见验证页。
- * - Competition 归因取自今日列表的 competition 字段（v1 无历史 fixture 详情端点），
- *   不在今日列表的场次无法归因、仅"全部"下可见；筛选选项随数据推导，不写死。
- * - 聚合行 → 注明细的下钻本页闭环；明细 → Fixture 的最后一跳留待场次详情页
- *   （map "Not yet specified"，依赖后端赔率历史数据可用性）。
- */
-
 type Mode = "paper" | "live";
+
+const PAGE_SIZE = 50;
 
 const MODES: Array<{ key: Mode; label: string }> = [
 	{ key: "paper", label: "纸面" },
@@ -65,11 +43,22 @@ type RangeKey = (typeof RANGES)[number]["key"];
 const STATUS_OPTIONS = [
 	{ value: "won", label: "胜" },
 	{ value: "lost", label: "负" },
-	{ value: "partial", label: "部分" },
 	{ value: "void", label: "退款" },
 ] as const;
 
-/** EV 口径标签：均值展示与样本数注明共用（共识优先，模型为回退口径）。 */
+const SLIP_FORM_OPTIONS = [
+	{ value: "single", label: "单关" },
+	{ value: "parlay", label: "串关" },
+] as const;
+
+const MARKET_LABELS: Record<string, string> = {
+	had: "胜平负 (HAD)",
+	hhad: "让球胜平负 (HHAD)",
+	ttg: "总进球 (TTG)",
+	crs: "比分 (CRS)",
+	hafu: "半全场 (HAFU)",
+};
+
 export type EvCaliber = "consensus" | "model";
 
 export const EV_CALIBER_LABELS: Record<EvCaliber, string> = {
@@ -77,7 +66,6 @@ export const EV_CALIBER_LABELS: Record<EvCaliber, string> = {
 	model: "模型口径",
 };
 
-/** summary 日桶按时间范围求和后的指标面（票 10）。 */
 export type RangeMetrics = {
 	settledN: number;
 	wonN: number;
@@ -87,10 +75,51 @@ export type RangeMetrics = {
 };
 
 /**
- * 模式聚合面 × 时间范围 → 指标：日桶按北京业务日键（日粒度，≥startDay
- * 整日纳入——correctness：指标与明细表共用同一日粒度边界，不混 ms 精度）
- * 过滤求和；EV 共识口径优先、两口径不混算（票 41 口径），无快照注不入分母。
+ * 防公式注入 CSV 文本单元格转义（WC-06 / Ex-A6）：
+ * 以 `=`、`+`、`-`、`@`、`\t`、`\r` 开头的文本统一前置单引号 `'` 并按 RFC-4180 包裹双引号。
  */
+export function escapeCsvCell(raw: string): string {
+	const safe = /^[\s]*[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+	if (/[",\n\r]/.test(safe) || safe !== raw) {
+		return `"${safe.replaceAll('"', '""')}"`;
+	}
+	return safe;
+}
+
+export function buildHistoryCsv(rows: readonly Bet[]): string {
+	const header = [
+		"bet_id",
+		"mode",
+		"competition",
+		"content",
+		"stake_cny",
+		"status",
+		"profit_cny",
+		"clv",
+		"strategy_version",
+		"settled_at",
+	].join(",");
+	const lines = rows.map((bet) => {
+		const comps = [...new Set(bet.legs.map((l) => l.competition).filter((c): c is string => Boolean(c)))].join("/");
+		const stakeVal = (bet.actual_stake ?? bet.stake).toFixed(2);
+		const profitVal = bet.profit == null ? "" : bet.profit.toFixed(2);
+		const clvVal = bet.clv == null ? "" : bet.clv.toFixed(6);
+		return [
+			String(bet.id),
+			escapeCsvCell(bet.mode),
+			escapeCsvCell(comps || "—"),
+			escapeCsvCell(legText(bet)),
+			stakeVal,
+			escapeCsvCell(bet.status),
+			profitVal,
+			clvVal,
+			escapeCsvCell(bet.strategy_version ?? ""),
+			escapeCsvCell(bet.settled_at ?? ""),
+		].join(",");
+	});
+	return [header, ...lines].join("\r\n");
+}
+
 export function summarizeRange(face: BetsModeSummary, startDay: string | null): RangeMetrics {
 	const days = startDay === null ? face.days : face.days.filter((day) => day.date >= startDay);
 	const sum = (pick: (day: BetsDayBucket) => number): number => days.reduce((acc, day) => acc + pick(day), 0);
@@ -111,7 +140,6 @@ export function summarizeRange(face: BetsModeSummary, startDay: string | null): 
 	};
 }
 
-/** 日桶 → 累计曲线点（升序累计，label=月-日；与旧逐注曲线同判读）。 */
 export function buildDailyCumulativePoints(
 	days: readonly BetsDayBucket[],
 	startDay: string | null,
@@ -124,7 +152,6 @@ export function buildDailyCumulativePoints(
 	});
 }
 
-/** 数据 → option 的纯映射（use-echarts 测试约定）：折线 + 0 基准虚线 markline。 */
 export function cumulativePnlOption(
 	points: Array<{ label: string; value: number }>,
 	lineColor: string,
@@ -165,12 +192,7 @@ export function cumulativePnlOption(
 	};
 }
 
-/**
- * 累计曲线独立子组件：useECharts 的 init effect 只在挂载时跑一次（deps=[]），
- * 容器必须随组件一起挂载（数据到位、点数 ≥2 才挂），否则 init 拿不到容器。
- */
 function CumulativeChart({ points }: { points: Array<{ label: string; value: number }> }) {
-	// 票 05 E17：option 引用稳定；W0-3 Bug 5：订阅主题切换实时重读 CSS token
 	const theme = useThemeSnapshot();
 	const option = useMemo(() => {
 		const palette = resolveChartPalette(theme);
@@ -191,155 +213,192 @@ export function HistoryPage({
 	mode?: Mode;
 	onModeChange?: (mode: Mode) => void;
 } = {}) {
-	const betsQuery = useQuery({ queryKey: betsKey, queryFn: () => fetchBets() });
-	const summaryQuery = useQuery({ queryKey: betsSummaryKey, queryFn: fetchBetsSummary });
-	const todayQuery = useQuery({ queryKey: todayFixturesKey(1), queryFn: () => fetchTodayFixtures(undefined, 1) });
 	const [localMode, setLocalMode] = useState<Mode>("paper");
 	const mode = controlledMode ?? localMode;
 	const setMode = onModeChange ?? setLocalMode;
 	const [rangeKey, setRangeKey] = useState<RangeKey>("all");
 	const [competition, setCompetition] = useState("");
+	const [marketCode, setMarketCode] = useState("");
 	const [strategy, setStrategy] = useState("");
+	const [slipForm, setSlipForm] = useState("");
 	const [status, setStatus] = useState("");
 	const [detailOpen, setDetailOpen] = useState(false);
-	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
-
-	const allBets = betsQuery.data ?? [];
-	// 明细/筛选面：有界列表内已锁定且已结算的注（票 07 定稿口径；票 10 起
-	// 列表=最新 100 渲染事实，只供明细表与筛选选项，不供指标卡）
-	const modeSettled = useMemo(
-		() => allBets.filter((bet) => bet.mode === mode && bet.purchased && bet.settled_at !== null),
-		[allBets, mode],
-	);
-
-	// Competition 归因：唯一来源是今日列表的 competition 字段（v1 无历史 fixture 端点）
-	const competitionByFixture = useMemo(
-		() => new Map((todayQuery.data ?? []).map((fixture) => [fixture.fixture_id, fixture.competition])),
-		[todayQuery.data],
-	);
-	const competitionOptions = Array.from(
-		new Set(
-			modeSettled
-				.flatMap((bet) => bet.legs.map((leg) => competitionByFixture.get(leg.fixture_id)))
-				.filter((value): value is string => value !== undefined),
-		),
-	).sort();
-	const strategyValues = Array.from(new Set(modeSettled.map((bet) => bet.strategy_version)));
-	const hasUnversioned = strategyValues.includes(null);
+	const [page, setPage] = useState(0);
+	const [exporting, setExporting] = useState(false);
+	const now = useNow();
 
 	const range = RANGES.find((item) => item.key === rangeKey) ?? RANGES[3];
-	// 指标卡/曲线口径=模式+时间范围的服务端全量日桶（票 10：永不随列表有界
-	// 截断）。correctness F1：时间边界统一日粒度（北京业务日 >= startDay 整日
-	// 纳入），明细表与指标卡共用同一口径——不再一个 ms 精度一个日粒度
 	const startDay = range.days === null ? null : beijingBusinessDate(now - range.days * 86_400_000);
-	const face = summaryQuery.data?.[mode];
+	const hasSubFilter = Boolean(competition || marketCode || strategy || slipForm || status);
+
+	const summaryFilters = useMemo<BetsSummaryFilters>(
+		() => ({
+			...(startDay ? { start_date: startDay } : {}),
+			...(competition ? { competition } : {}),
+			...(marketCode ? { market_code: marketCode } : {}),
+			...(strategy ? { strategy_version: strategy === "none" ? "__null__" : strategy } : {}),
+			...(slipForm ? { slip_form: slipForm as "single" | "parlay" } : {}),
+			...(status ? { status: status as "won" | "lost" | "void" } : {}),
+		}),
+		[startDay, competition, marketCode, strategy, slipForm, status],
+	);
+
+	const summaryQuery = useQuery({
+		queryKey: betsSummaryFilteredKey(summaryFilters as Record<string, unknown>),
+		queryFn: () => fetchBetsSummary(summaryFilters),
+		placeholderData: (prev) => prev,
+	});
+
+	const historyParams = useMemo(
+		() => ({
+			...summaryFilters,
+			mode,
+			limit: PAGE_SIZE,
+			offset: page * PAGE_SIZE,
+		}),
+		[summaryFilters, mode, page],
+	);
+
+	const historyQuery = useQuery({
+		queryKey: betsHistoryKey(historyParams as Record<string, unknown>),
+		queryFn: () => fetchBetsHistory(historyParams),
+		placeholderData: (prev) => prev,
+	});
+
+	const summaryData = summaryQuery.data;
+	const face = summaryData?.[mode];
 	const metrics = useMemo(() => (face ? summarizeRange(face, startDay) : null), [face, startDay]);
-	// 票 05 E17 correctness F2：points 身份稳定——30s useNow 滴答重渲染不得
-	// 给 points 换新身份（否则图表 setOption 重置交互态）
 	const points = useMemo(() => (face ? buildDailyCumulativePoints(face.days, startDay) : []), [face, startDay]);
 
-	const filtered = useMemo(
-		() =>
-			modeSettled.filter((bet) => {
-				const settledMs = new Date(bet.settled_at ?? "").getTime();
-				if (startDay !== null && (Number.isNaN(settledMs) || beijingBusinessDate(settledMs) < startDay)) {
-					return false;
-				}
-				if (competition !== "" && !bet.legs.some((leg) => competitionByFixture.get(leg.fixture_id) === competition)) {
-					return false;
-				}
-				if (strategy !== "") {
-					const version = bet.strategy_version;
-					if (strategy === "none" ? version !== null : version !== strategy) {
-						return false;
-					}
-				}
-				if (status !== "" && bet.status !== status) {
-					return false;
-				}
-				return true;
-			}),
-		[modeSettled, startDay, competition, competitionByFixture, strategy, status],
-	);
+	const competitionOptions = summaryData?.competitions ?? [];
+	const marketOptions = summaryData?.markets ?? [];
+	const strategyOptions = summaryData?.strategy_versions ?? [];
+	const hasUnversioned = summaryData?.has_unversioned_strategy ?? false;
 
-	// 明细行按结算时点倒序（最近结算在前，与票 16 已结算段同序）
-	const filteredDesc = [...filtered].sort(
-		(a, b) => new Date(b.settled_at ?? "").getTime() - new Date(a.settled_at ?? "").getTime(),
-	);
+	const totalRows = historyQuery.data?.total ?? metrics?.settledN ?? 0;
+	const pageRows = historyQuery.data?.items ?? [];
+	const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
 
-	// ---- 五指标（模式+时间范围全量口径，服务端聚合；07 定稿：各带判读方向） ----
 	const totalPnl = metrics?.pnl ?? 0;
 	const hasPnl = (metrics?.settledN ?? 0) > 0;
 	const hitRate = metrics && metrics.decidedN > 0 ? metrics.wonN / metrics.decidedN : null;
 	const ev = metrics?.ev ?? null;
+	const stakeSettled = face?.stake_settled ?? 0;
+	const roiWeighted = face?.roi_stake_weighted ?? null;
+	const maxDrawdown = face?.max_drawdown ?? 0;
+	const avgClv = face?.avg_clv ?? null;
+	const clvBeatRate = face?.clv_beat_rate ?? null;
+	const clvN = face?.clv_n ?? 0;
 
 	function clearFilters() {
 		setRangeKey("all");
 		setCompetition("");
+		setMarketCode("");
 		setStrategy("");
+		setSlipForm("");
 		setStatus("");
+		setPage(0);
+	}
+
+	async function handleExportCsv() {
+		setExporting(true);
+		try {
+			const fullPage = await fetchBetsHistory({
+				...summaryFilters,
+				mode,
+				limit: 10000,
+				offset: 0,
+			});
+			const csv = buildHistoryCsv(fullPage.items);
+			const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
+			const url = URL.createObjectURL(blob);
+			const anchor = document.createElement("a");
+			anchor.href = url;
+			anchor.download = `goalx-history-${mode}-${beijingBusinessDate(Date.now())}.csv`;
+			document.body.appendChild(anchor);
+			anchor.click();
+			anchor.remove();
+			URL.revokeObjectURL(url);
+		} finally {
+			setExporting(false);
+		}
 	}
 
 	return (
 		<PageFrame title="历史" embedded={embedded}>
 			<div className="pb-4">
 				<header className="mb-5">
-					{/* 口径行（票 07 Answer 定稿文案，逐字）：与验证页各按口径标注，两页数字可对账 */}
 					<p data-testid="history-caliber" className="text-sm text-muted-foreground">
 						统计已锁定且已结算的注；前瞻验证口径（含排除规则）见
 						<Link to="/validation" className="text-primary underline underline-offset-2">
 							验证页
 						</Link>
 						。术语
-						{/* 票 18：链接占位升级为词典 tooltip（悬停/聚焦看"前瞻纳入"口径） */}
 						<GlossaryTerm id="forward-inclusion">"前瞻纳入"</GlossaryTerm>
 						见词典。
 					</p>
 				</header>
 
-				{/* 常驻筛选：模式（大标签常显，默认纸面，不混算）+ 时间范围——不依赖查询结果，降级态也可见 */}
-				<div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-3">
-					<fieldset className="flex gap-2">
-						<legend className="sr-only">模式</legend>
-						{MODES.map((item) => (
-							<button
-								key={item.key}
-								type="button"
-								data-testid={`mode-${item.key}`}
-								aria-pressed={mode === item.key}
-								className={`rounded-lg border px-4 py-1.5 text-base font-medium transition-colors ${
-									mode === item.key
-										? "border-primary bg-primary text-primary-foreground"
-										: "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
-								}`}
-								onClick={() => setMode(item.key)}
-							>
-								{item.label}
-							</button>
-						))}
-					</fieldset>
-					<fieldset className="flex flex-wrap gap-1">
-						<legend className="sr-only">时间范围</legend>
-						{RANGES.map((item) => (
-							<button
-								key={item.key}
-								type="button"
-								data-testid={`range-${item.key}`}
-								aria-pressed={rangeKey === item.key}
-								className={`rounded-md px-2.5 py-1 text-sm transition-colors ${
-									rangeKey === item.key
-										? "bg-primary text-primary-foreground"
-										: "text-muted-foreground hover:bg-muted hover:text-foreground"
-								}`}
-								onClick={() => setRangeKey(item.key)}
-							>
-								{item.label}
-							</button>
-						))}
-					</fieldset>
+				<div className="mb-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+					<div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+						<fieldset className="flex gap-2">
+							<legend className="sr-only">模式</legend>
+							{MODES.map((item) => (
+								<button
+									key={item.key}
+									type="button"
+									data-testid={`mode-${item.key}`}
+									aria-pressed={mode === item.key}
+									className={`rounded-lg border px-4 py-1.5 text-base font-medium transition-colors ${
+										mode === item.key
+											? "border-primary bg-primary text-primary-foreground"
+											: "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+									}`}
+									onClick={() => {
+										setMode(item.key);
+										setPage(0);
+									}}
+								>
+									{item.label}
+								</button>
+							))}
+						</fieldset>
+						<fieldset className="flex flex-wrap gap-1">
+							<legend className="sr-only">时间范围</legend>
+							{RANGES.map((item) => (
+								<button
+									key={item.key}
+									type="button"
+									data-testid={`range-${item.key}`}
+									aria-pressed={rangeKey === item.key}
+									className={`rounded-md px-2.5 py-1 text-sm transition-colors ${
+										rangeKey === item.key
+											? "bg-primary text-primary-foreground"
+											: "text-muted-foreground hover:bg-muted hover:text-foreground"
+									}`}
+									onClick={() => {
+										setRangeKey(item.key);
+										setPage(0);
+									}}
+								>
+									{item.label}
+								</button>
+							))}
+						</fieldset>
+					</div>
+					<button
+						type="button"
+						data-testid="history-export-csv"
+						disabled={exporting || (metrics?.settledN ?? 0) === 0}
+						onClick={() => void handleExportCsv()}
+						className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40"
+					>
+						<Download className="size-3.5" aria-hidden="true" />
+						{exporting ? "导出中…" : "导出当前切片 CSV"}
+					</button>
 				</div>
 
-				{summaryQuery.isPending || betsQuery.isPending ? (
+				{summaryQuery.isPending ? (
 					<div className="space-y-4" data-testid="history-loading">
 						<span className="sr-only">加载历史数据…</span>
 						<div className="h-10 animate-pulse rounded-lg bg-muted" />
@@ -351,21 +410,16 @@ export function HistoryPage({
 					<EmptyState
 						variant="backend-unavailable"
 						message="历史聚合数据加载失败。"
-						hint={
-							<>
-								用 <code>task server</code> 启动 API。
-							</>
-						}
+						hint="请稍后重试，或前往系统运维页检查服务连接。"
 						action={{ label: "重试", onClick: () => void summaryQuery.refetch() }}
 					/>
 				) : null}
 
 				{face && metrics ? (
 					<>
-						{/* 二层折叠筛选：选项随当前模式样本推导，不写死 */}
 						<details data-testid="filters-more" className="mb-6 rounded-lg border border-border px-4 py-2.5">
 							<summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground">
-								更多筛选（Competition / 策略版本 / 结果状态）
+								多维切片筛选（联赛 / 玩法 / 过关形态 / 策略版本 / 结果状态 · 全量联动指标卡与曲线）
 							</summary>
 							<div className="mt-3 flex flex-wrap items-end gap-4 pb-1 text-sm">
 								<label className="flex flex-col gap-1">
@@ -374,7 +428,10 @@ export function HistoryPage({
 										data-testid="filter-competition"
 										className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
 										value={competition}
-										onChange={(event) => setCompetition(event.target.value)}
+										onChange={(event) => {
+											setCompetition(event.target.value);
+											setPage(0);
+										}}
 									>
 										<option value="">全部</option>
 										{competitionOptions.map((value) => (
@@ -385,22 +442,60 @@ export function HistoryPage({
 									</select>
 								</label>
 								<label className="flex flex-col gap-1">
+									<span className="text-xs text-muted-foreground">玩法</span>
+									<select
+										data-testid="filter-market"
+										className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+										value={marketCode}
+										onChange={(event) => {
+											setMarketCode(event.target.value);
+											setPage(0);
+										}}
+									>
+										<option value="">全部</option>
+										{marketOptions.map((value) => (
+											<option key={value} value={value}>
+												{MARKET_LABELS[value] ?? value.toUpperCase()}
+											</option>
+										))}
+									</select>
+								</label>
+								<label className="flex flex-col gap-1">
+									<span className="text-xs text-muted-foreground">单关 / 串关</span>
+									<select
+										data-testid="filter-slip-form"
+										className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+										value={slipForm}
+										onChange={(event) => {
+											setSlipForm(event.target.value);
+											setPage(0);
+										}}
+									>
+										<option value="">全部</option>
+										{SLIP_FORM_OPTIONS.map((item) => (
+											<option key={item.value} value={item.value}>
+												{item.label}
+											</option>
+										))}
+									</select>
+								</label>
+								<label className="flex flex-col gap-1">
 									<span className="text-xs text-muted-foreground">策略版本</span>
 									<select
 										data-testid="filter-strategy"
 										className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
 										value={strategy}
-										onChange={(event) => setStrategy(event.target.value)}
+										onChange={(event) => {
+											setStrategy(event.target.value);
+											setPage(0);
+										}}
 									>
 										<option value="">全部</option>
-										{strategyValues
-											.filter((value) => value !== null)
-											.sort()
-											.map((value) => (
-												<option key={value} value={value}>
-													{value}
-												</option>
-											))}
+										{strategyOptions.map((value) => (
+											<option key={value} value={value}>
+												{value}
+											</option>
+										))}
 										{hasUnversioned ? <option value="none">未标注</option> : null}
 									</select>
 								</label>
@@ -410,7 +505,10 @@ export function HistoryPage({
 										data-testid="filter-status"
 										className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
 										value={status}
-										onChange={(event) => setStatus(event.target.value)}
+										onChange={(event) => {
+											setStatus(event.target.value);
+											setPage(0);
+										}}
 									>
 										<option value="">全部</option>
 										{STATUS_OPTIONS.map((item) => (
@@ -420,17 +518,26 @@ export function HistoryPage({
 										))}
 									</select>
 								</label>
+								{hasSubFilter || rangeKey !== "all" ? (
+									<button
+										type="button"
+										data-testid="filter-reset"
+										onClick={clearFilters}
+										className="rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+									>
+										重置筛选
+									</button>
+								) : null}
 							</div>
 						</details>
 
-						{face.settled_n === 0 ? (
+						{!hasSubFilter && rangeKey === "all" && face.settled_n === 0 ? (
 							<EmptyState
 								variant="no-data"
 								message="该模式无已结算注"
 								hint="切另一模式查看，或到投注页锁定建议后等结算。"
 							/>
-						) : metrics.settledN === 0 ? (
-							/* correctness F3：时间范围空≠模式空——零值卡片不是空态，给出范围出口 */
+						) : !hasSubFilter && metrics.settledN === 0 ? (
 							<EmptyState
 								variant="no-data"
 								message="该时间范围内无已结算注"
@@ -443,23 +550,38 @@ export function HistoryPage({
 									<h2 id="history-metrics-heading" className="mb-3 text-sm font-medium">
 										聚合指标
 										<span className="ml-2 text-xs font-normal text-muted-foreground">
-											模式+时间范围全量口径 · 二级筛选只作用于明细
+											服务端全量多维切片口径 · 指标卡 / 曲线 / 明细三处同步联动
 										</span>
 									</h2>
-									<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+									<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
 										<div className="rounded-lg border border-border p-4" data-testid="metric-pnl">
-											<p className="text-xs text-muted-foreground">总盈亏</p>
+											<p className="text-xs text-muted-foreground">总盈亏 / 最大回撤</p>
 											<p
 												className={`mt-1 text-2xl font-semibold ${TABULAR_NUMS} ${pnlClass(hasPnl ? totalPnl : null)}`}
 											>
 												{hasPnl ? signedCny(totalPnl) : "—"}
 											</p>
-											<p className="mt-2 text-xs text-muted-foreground">判读：红 = 盈 · 绿 = 亏（正负号为准）。</p>
+											<p className={`mt-2 text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+												最大回撤 ¥{maxDrawdown.toFixed(2)} · 红 = 盈 · 绿 = 亏
+											</p>
+										</div>
+										<div className="rounded-lg border border-border p-4" data-testid="metric-roi">
+											<p className="text-xs text-muted-foreground">总投入 / 注金加权 ROI</p>
+											<p
+												className={`mt-1 text-2xl font-semibold ${TABULAR_NUMS} ${
+													roiWeighted != null ? pnlClass(roiWeighted) : "text-muted-foreground"
+												}`}
+											>
+												{roiWeighted != null ? `${roiWeighted >= 0 ? "+" : ""}${(roiWeighted * 100).toFixed(1)}%` : "—"}
+											</p>
+											<p className={`mt-2 text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+												已结算总投入 ¥{stakeSettled.toFixed(2)}（退款不入 ROI 分母）
+											</p>
 										</div>
 										<div className="rounded-lg border border-border p-4" data-testid="metric-count">
 											<p className="text-xs text-muted-foreground">注数</p>
 											<p className={`mt-1 text-2xl font-semibold ${TABULAR_NUMS}`}>{metrics.settledN}</p>
-											<p className="mt-2 text-xs text-muted-foreground">当前模式与时间范围下已结算的注（全量）。</p>
+											<p className="mt-2 text-xs text-muted-foreground">当前多维筛选下已结算的注（服务端全量）。</p>
 										</div>
 										<div className="rounded-lg border border-border p-4" data-testid="metric-hitrate">
 											<p className="text-xs text-muted-foreground">命中率</p>
@@ -487,18 +609,40 @@ export function HistoryPage({
 														快照均值 {ev.count}/{metrics.settledN} 注（无快照注不计）。
 													</>
 												) : (
-													"判读：正 = 有正期望。暂无带 EV 快照的已结算注（快照随新注落库，存量注无快照不计；机会级 EV 见今日页）。"
+													"判读：正 = 有正期望。暂无带 EV 快照的已结算注（快照随新注落库，存量注无快照不计）。"
 												)}
 											</p>
 										</div>
 										<div className="rounded-lg border border-border p-4" data-testid="metric-clv">
-											<p className="text-xs text-muted-foreground">平均 CLV</p>
-											<p className={`mt-1 text-2xl font-semibold ${TABULAR_NUMS} text-muted-foreground`}>—</p>
+											<p className="text-xs text-muted-foreground">平均 CLV（去重决策）</p>
+											<p
+												className={`mt-1 text-2xl font-semibold ${TABULAR_NUMS} ${
+													avgClv !== null ? pnlClass(avgClv) : "text-muted-foreground"
+												}`}
+											>
+												{avgClv !== null ? `${avgClv >= 0 ? "+" : ""}${(avgClv * 100).toFixed(2)}%` : "—"}
+											</p>
 											<p className="mt-2 text-xs text-muted-foreground">
-												判读：正 = 买在好价（closing 优于锁定）。注级 CLV 未随 v1 API
-												提供，聚合口径见验证页；收盘基准已三级分层（
-												<GlossaryTerm id="clv-basis">基准分层</GlossaryTerm>
-												），来源随记录标注。
+												{avgClv !== null ? (
+													<>
+														判读：正 = 买在好价 · Beat Rate{" "}
+														<span className={TABULAR_NUMS}>
+															{clvBeatRate !== null ? `${(clvBeatRate * 100).toFixed(1)}%` : "—"}
+														</span>{" "}
+														· 唯一决策{" "}
+														<span className={TABULAR_NUMS}>
+															{clvN}/{metrics.settledN}
+														</span>
+														（<GlossaryTerm id="clv-basis">基准分层</GlossaryTerm>
+														）。
+													</>
+												) : (
+													<>
+														判读：正 = 买在好价。当前切片无收盘快照记录（有效样本 0/{metrics.settledN}
+														，收盘基准已三级分层 <GlossaryTerm id="clv-basis">基准分层</GlossaryTerm>
+														）。
+													</>
+												)}
 											</p>
 										</div>
 									</div>
@@ -525,9 +669,9 @@ export function HistoryPage({
 								<section aria-labelledby="history-detail-heading" data-testid="history-detail-section">
 									<div className="mb-3 flex flex-wrap items-center justify-between gap-2">
 										<h2 id="history-detail-heading" className="text-sm font-medium">
-											注明细 <span className={`${TABULAR_NUMS} text-muted-foreground`}>{filteredDesc.length}</span>
-											{betsQuery.isError ? (
-												<span className="ml-2 text-xs font-normal text-warning">明细加载失败——指标不受影响。</span>
+											注明细 <span className={`${TABULAR_NUMS} text-muted-foreground`}>{totalRows}</span>
+											{historyQuery.isError ? (
+												<span className="ml-2 text-xs font-normal text-warning">明细加载失败——聚合指标不受影响。</span>
 											) : null}
 										</h2>
 										<button
@@ -543,12 +687,12 @@ export function HistoryPage({
 									</div>
 									{detailOpen ? (
 										<div data-testid="history-detail" id="history-detail">
-											{filteredDesc.length === 0 ? (
+											{pageRows.length === 0 ? (
 												<p
 													data-testid="history-detail-empty"
 													className="rounded-lg border border-border p-4 text-sm text-muted-foreground"
 												>
-													当前筛选下（最新 100 注内）无已结算注——放宽时间范围或
+													当前筛选下无已结算注——放宽时间范围或
 													<button
 														type="button"
 														className="ml-1 text-primary underline-offset-2 hover:underline"
@@ -559,40 +703,101 @@ export function HistoryPage({
 													。
 												</p>
 											) : (
-												<div className="overflow-x-auto rounded-lg border border-border">
-													<Table data-density="compact">
-														<TableHeader>
-															<TableRow>
-																<TableHead>内容</TableHead>
-																<TableHead>注金</TableHead>
-																<TableHead>状态</TableHead>
-																<TableHead>盈亏</TableHead>
-																<TableHead>结算时点</TableHead>
-															</TableRow>
-														</TableHeader>
-														<TableBody>
-															{filteredDesc.map((bet) => (
-																<TableRow key={bet.id} data-testid="history-detail-row">
-																	<TableCell className="whitespace-nowrap">{legText(bet)}</TableCell>
-																	<TableCell className={`${TABULAR_NUMS} whitespace-nowrap`}>
-																		{stakeText(bet)}
-																	</TableCell>
-																	<TableCell>
-																		<StatusBadge status={bet.status} />
-																	</TableCell>
-																	<TableCell className={`${TABULAR_NUMS} whitespace-nowrap ${pnlClass(bet.profit)}`}>
-																		{bet.profit === null
-																			? "—"
-																			: `${bet.profit >= 0 ? "+" : ""}${bet.profit.toFixed(2)}`}
-																	</TableCell>
-																	<TableCell className={`${TABULAR_NUMS} whitespace-nowrap text-muted-foreground`}>
-																		{shortTime(bet.settled_at)}
-																	</TableCell>
+												<>
+													<div className="overflow-x-auto rounded-lg border border-border">
+														<Table data-density="compact">
+															<TableHeader>
+																<TableRow>
+																	<TableHead>内容</TableHead>
+																	<TableHead>联赛</TableHead>
+																	<TableHead>注金</TableHead>
+																	<TableHead>状态</TableHead>
+																	<TableHead>盈亏</TableHead>
+																	<TableHead>结算时点</TableHead>
+																	<TableHead>下钻</TableHead>
 																</TableRow>
-															))}
-														</TableBody>
-													</Table>
-												</div>
+															</TableHeader>
+															<TableBody>
+																{pageRows.map((bet) => {
+																	const firstFid = bet.legs[0]?.fixture_id;
+																	const comps = [
+																		...new Set(
+																			bet.legs.map((l) => l.competition).filter((c): c is string => Boolean(c)),
+																		),
+																	].join(" / ");
+																	return (
+																		<TableRow key={bet.id} data-testid="history-detail-row">
+																			<TableCell className="whitespace-nowrap">{legText(bet)}</TableCell>
+																			<TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+																				{comps || "—"}
+																			</TableCell>
+																			<TableCell className={`${TABULAR_NUMS} whitespace-nowrap`}>
+																				{stakeText(bet)}
+																			</TableCell>
+																			<TableCell>
+																				<StatusBadge status={bet.status} />
+																			</TableCell>
+																			<TableCell
+																				className={`${TABULAR_NUMS} whitespace-nowrap ${pnlClass(bet.profit)}`}
+																			>
+																				{bet.profit === null
+																					? "—"
+																					: `${bet.profit >= 0 ? "+" : ""}${bet.profit.toFixed(2)}`}
+																			</TableCell>
+																			<TableCell className={`${TABULAR_NUMS} whitespace-nowrap text-muted-foreground`}>
+																				{shortTime(bet.settled_at)}
+																			</TableCell>
+																			<TableCell className="whitespace-nowrap">
+																				{firstFid !== undefined ? (
+																					<Link
+																						to="/fixtures/$id"
+																						params={{ id: String(firstFid) }}
+																						data-testid={`history-drilldown-${bet.id}`}
+																						className="text-xs font-medium text-primary hover:underline"
+																					>
+																						单场复盘
+																					</Link>
+																				) : (
+																					"—"
+																				)}
+																			</TableCell>
+																		</TableRow>
+																	);
+																})}
+															</TableBody>
+														</Table>
+													</div>
+													{totalPages > 1 ? (
+														<div
+															data-testid="history-pagination"
+															className={`mt-3 flex items-center justify-between text-xs text-muted-foreground ${TABULAR_NUMS}`}
+														>
+															<span>
+																第 {page + 1} / {totalPages} 页 · 共 {totalRows} 注（每页 {PAGE_SIZE} 条）
+															</span>
+															<div className="flex items-center gap-2">
+																<button
+																	type="button"
+																	data-testid="history-page-prev"
+																	disabled={page === 0}
+																	onClick={() => setPage((p) => Math.max(0, p - 1))}
+																	className="rounded border border-border px-2.5 py-1 text-foreground hover:bg-muted disabled:opacity-40"
+																>
+																	上一页
+																</button>
+																<button
+																	type="button"
+																	data-testid="history-page-next"
+																	disabled={page + 1 >= totalPages}
+																	onClick={() => setPage((p) => p + 1)}
+																	className="rounded border border-border px-2.5 py-1 text-foreground hover:bg-muted disabled:opacity-40"
+																>
+																	下一页
+																</button>
+															</div>
+														</div>
+													) : null}
+												</>
 											)}
 										</div>
 									) : null}

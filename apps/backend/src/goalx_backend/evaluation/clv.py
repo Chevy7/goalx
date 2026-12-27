@@ -35,6 +35,7 @@ CLV 跟踪与收盘对账（票 32 起底座；34 口径边界、40 基准分层
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from statistics import pvariance
@@ -413,6 +414,60 @@ def closing_leg_counts(conn: sqlite3.Connection) -> dict[int, int]:
     """
     rows = conn.execute("SELECT bet_id, COUNT(*) AS n FROM clv_records GROUP BY bet_id")
     return {int(r["bet_id"]): int(r["n"]) for r in rows}
+
+
+def _ticket_clv_for_legs(
+    bet_id: int,
+    legs: Sequence[tuple[int, str, float]],
+    records: dict[tuple[int, int], sqlite3.Row],
+) -> float | None:
+    if not legs or len(legs) not in (1, 2):
+        return None
+    if not all(mkt == "had" for _, mkt, _ in legs):
+        return None
+    joint_close = 1.0
+    joint_implied = 1.0
+    for fid, _mkt, taken_odds in legs:
+        rec = records.get((bet_id, fid))
+        if rec is None or rec["close_prob"] is None or taken_odds <= 0:
+            return None
+        joint_close *= float(rec["close_prob"])
+        joint_implied *= 1.0 / float(taken_odds)
+    return joint_close - joint_implied
+
+
+def clv_stats_for_settled_bets(
+    conn: sqlite3.Connection,
+    candidates: Sequence[tuple[int, DecisionKey, Sequence[tuple[int, str, float]]]],
+) -> tuple[float | None, float | None, int]:
+    """
+    对任意已结算注切片按 ``DecisionKey`` 去重聚合票级 CLV（WC-06 / Ex-A6）。
+
+    ``candidates`` 元素为 ``(bet_id, decision_key, [(fid, market, odds), ...])``。
+    仅统计全腿均为 ``had``（单关或 2串1）且在 ``clv_records`` 中齐备收盘记录的注；
+    无收盘记录时诚实返回 ``(None, None, 0)``。
+    """
+    if not candidates:
+        return None, None, 0
+    records = _close_records(conn)
+    if not records:
+        return None, None, 0
+    seen: dict[DecisionKey, tuple[int, float]] = {}
+    for bet_id, dec_key, legs in sorted(candidates, key=lambda item: item[0]):
+        if dec_key in seen:
+            continue
+        clv_val = _ticket_clv_for_legs(bet_id, legs, records)
+        if clv_val is not None:
+            seen[dec_key] = (bet_id, clv_val)
+    if not seen:
+        return None, None, 0
+    clvs = [val for _, val in seen.values()]
+    beats = sum(1 for c in clvs if c > 0)
+    return (
+        round(sum(clvs) / len(clvs), 6),
+        round(beats / len(clvs), 6),
+        len(clvs),
+    )
 
 
 def _record_basis(record: sqlite3.Row) -> str:

@@ -19,7 +19,7 @@ import type {
 } from "../api/goalx";
 import { COLD_SHARE_MAX, POOL_RETURN_RATE } from "../components/pool-slots";
 import { beijingBusinessDate } from "../lib/ui";
-import { summarizeBets } from "./bets-summary";
+import { filterSettledHistoryBets, summarizeBets } from "./bets-summary";
 
 type StatusResponse = components["schemas"]["StatusResponse"];
 
@@ -553,6 +553,24 @@ export const paperAccountFixture = {
 	per_market: [{ market: "ttg", bets_n: 3, profit: 14992 }],
 	tax_total: 3001.2, // ¥6+¥15000 同期同游戏归集 15006 → 全额 20%
 	profit_after_tax: 11990.8,
+	daily_equity: [
+		{
+			date: "2026-11-09",
+			pre_tax_pnl: 14992,
+			tax_deducted: 3001.2,
+			after_tax_pnl: 11990.8,
+			pre_tax_equity: 15992,
+			after_tax_equity: 12990.8,
+		},
+		{
+			date: "2026-11-10",
+			pre_tax_pnl: -2,
+			tax_deducted: 0,
+			after_tax_pnl: -2,
+			pre_tax_equity: 15990,
+			after_tax_equity: 12988.8,
+		},
+	],
 };
 
 /**
@@ -561,6 +579,21 @@ export const paperAccountFixture = {
  */
 export const bankrollFixture = {
 	balance: 5004.2,
+	trading_net_pnl: 4.2,
+	trading_max_drawdown: 0,
+	trading_current_drawdown: 0,
+	trading_curve: [{ date: beijingBusinessDate(Date.now() - 2 * 86_400_000), value: 4.2 }],
+	attribution: {
+		theoretical_ev: 1.5,
+		slippage_delta: -0.4,
+		clv_delta: 0.6,
+		tax_total: 0,
+		residual: 2.5,
+		realized_net_pnl: 4.2,
+		settled_n: 1,
+		receipts_n: 1,
+		clv_bets_n: 1,
+	},
 	events: [
 		{
 			id: 2,
@@ -679,7 +712,111 @@ export const handlers = [
 		}
 		return HttpResponse.json(rows);
 	}),
-	http.get("*/api/v1/bets/summary", () => HttpResponse.json(summarizeBets(betsFixture))),
+	http.get("*/api/v1/bets/summary", ({ request }) => {
+		const sp = new URL(request.url).searchParams;
+		const compMap = new Map(todayFixture.map((f) => [f.fixture_id, f.competition]));
+		return HttpResponse.json(
+			summarizeBets(
+				betsFixture,
+				{
+					mode: (sp.get("mode") as "paper" | "live" | null) ?? undefined,
+					start_date: sp.get("start_date") ?? undefined,
+					end_date: sp.get("end_date") ?? undefined,
+					competition: sp.get("competition") ?? undefined,
+					market_code: sp.get("market_code") ?? undefined,
+					strategy_version: sp.get("strategy_version") ?? undefined,
+					slip_form: (sp.get("slip_form") as "all" | "single" | "parlay" | null) ?? undefined,
+					status: (sp.get("status") as "all" | "won" | "lost" | "void" | null) ?? undefined,
+				},
+				compMap,
+			),
+		);
+	}),
+	http.get("*/api/v1/bets/history", ({ request }) => {
+		const sp = new URL(request.url).searchParams;
+		const compMap = new Map(todayFixture.map((f) => [f.fixture_id, f.competition]));
+		const filtered = filterSettledHistoryBets(
+			betsFixture,
+			{
+				mode: (sp.get("mode") as "paper" | "live" | null) ?? undefined,
+				start_date: sp.get("start_date") ?? undefined,
+				end_date: sp.get("end_date") ?? undefined,
+				competition: sp.get("competition") ?? undefined,
+				market_code: sp.get("market_code") ?? undefined,
+				strategy_version: sp.get("strategy_version") ?? undefined,
+				slip_form: (sp.get("slip_form") as "all" | "single" | "parlay" | null) ?? undefined,
+				status: (sp.get("status") as "all" | "won" | "lost" | "void" | null) ?? undefined,
+			},
+			compMap,
+		);
+		const limit = Number(sp.get("limit") ?? 50);
+		const offset = Number(sp.get("offset") ?? 0);
+		return HttpResponse.json({
+			total: filtered.length,
+			offset,
+			limit,
+			items: filtered.slice(offset, offset + limit),
+		});
+	}),
+	http.post("*/api/v1/bets/:betId/cancel", async ({ params, request }) => {
+		const betId = Number(params["betId"]);
+		const body = (await request.json().catch(() => ({}))) as { reason?: string | null };
+		const found = betsFixture.find((b) => b.id === betId);
+		if (!found) return HttpResponse.json({ detail: `bet ${betId} 不存在` }, { status: 404 });
+		if (found.purchased || found.status !== "open") {
+			return HttpResponse.json({ detail: `注单 #${betId} 已锁定或已结算，禁止作废` }, { status: 409 });
+		}
+		return HttpResponse.json({
+			...found,
+			status: "cancelled",
+			cancelled_at: new Date().toISOString(),
+			cancel_reason: body.reason ?? null,
+		});
+	}),
+	http.get("*/api/v1/draw-results/pending", () => HttpResponse.json([])),
+	http.post("*/api/v1/bankroll/withdrawals", async ({ request }) => {
+		const body = (await request.json()) as { amount_cny?: number; note?: string | null };
+		const amount = typeof body.amount_cny === "number" ? body.amount_cny : 0;
+		if (!(amount > 0)) {
+			return HttpResponse.json({ detail: "出金金额必须大于 0" }, { status: 400 });
+		}
+		if (amount > bankrollFixture.balance) {
+			return HttpResponse.json(
+				{ detail: `出金金额 ¥${amount.toFixed(2)} 超出当前可用真金余额 ¥${bankrollFixture.balance.toFixed(2)}` },
+				{ status: 422 },
+			);
+		}
+		const balanceAfter = Number((bankrollFixture.balance - amount).toFixed(2));
+		return HttpResponse.json(
+			{
+				event: {
+					id: 100,
+					occurred_at: new Date().toISOString(),
+					kind: "withdraw",
+					amount_cny: -amount,
+					balance_after: balanceAfter,
+					bet_id: null,
+					note: body.note ?? null,
+				},
+				balance: balanceAfter,
+			},
+			{ status: 201 },
+		);
+	}),
+	http.post("*/api/v1/costs", async ({ request }) => {
+		const body = (await request.json()) as components["schemas"]["CostEntryCreatePayload"];
+		return HttpResponse.json(
+			{
+				id: 901,
+				occurred_at: body.occurred_at ?? new Date().toISOString(),
+				category: body.category,
+				units: body.units ?? 0,
+				amount_cny: body.amount_cny ?? 0,
+				note: body.note ?? null,
+			},
+			{ status: 201 },
+		);
+	}),
 	http.post("*/api/v1/bet-slips", () =>
 		HttpResponse.json(
 			{
@@ -829,21 +966,25 @@ export const researchFixture = {
 	books: [
 		{
 			book: "odds_api:avg",
+			tier_group: "other",
 			odds: { h: 1.9, d: 3.6, a: 3.8 },
 			captured_at: minutesAgoIso(4),
 		},
 		{
 			book: "odds_api:bet365",
+			tier_group: "mainstream",
 			odds: { h: 1.88, d: 3.7, a: 3.9 },
 			captured_at: minutesAgoIso(4),
 		},
 		{
 			book: "odds_api:pinnacle",
-			odds: { h: 1.6, d: 3.5, a: 4.2 },
+			tier_group: "sharp",
+			odds: { h: 1.6, d: 4.4, a: 5.4 },
 			captured_at: minutesAgoIso(4),
 		},
 		{
 			book: "odds_api:late_missing",
+			tier_group: "other",
 			odds: { h: 1.95, d: null, a: 3.75 },
 			captured_at: minutesAgoIso(4),
 		},
@@ -945,14 +1086,24 @@ function round4(value: number): number {
 	return Math.round(value * 10000) / 10000;
 }
 
+function goalsPLower(prob: number): number {
+	const se = Math.sqrt((prob * (1 - prob)) / 420);
+	return round4(Math.max(0, prob - 0.85 * se));
+}
+
 function goalsTtgBlock(model: boolean, odds: number[], sale: "on_sale" | "stopped", single: boolean | null) {
 	return {
-		selections: GOALS_TTG_PROBS.map((probability, i) => ({
-			code: String(i),
-			odds: odds[i] ?? null,
-			probability: model ? round4(probability) : null,
-			ev: model && odds[i] ? round4(probability * odds[i] - 1) : null,
-		})),
+		selections: GOALS_TTG_PROBS.map((probability, i) => {
+			const pLower = model ? goalsPLower(probability) : null;
+			return {
+				code: String(i),
+				odds: odds[i] ?? null,
+				probability: model ? round4(probability) : null,
+				ev: model && odds[i] ? round4(probability * odds[i] - 1) : null,
+				p_lower: pLower,
+				ev_lower: pLower !== null && odds[i] ? round4(pLower * odds[i] - 1) : null,
+			};
+		}),
 		single_eligible: single,
 		sale_state: sale,
 		updated_at: minutesAgoIso(8),
@@ -962,13 +1113,17 @@ function goalsTtgBlock(model: boolean, odds: number[], sale: "on_sale" | "stoppe
 function goalsCrsBlock(model: boolean, sale: "on_sale" | "stopped", single: boolean | null) {
 	return {
 		selections: CRS_CODES.map((code) => {
-			const odds = code.endsWith("_other") ? 90 : Math.round((0.75 / crsProb(code)) * 100) / 100;
-			const probability = model ? round4(crsProb(code)) : null;
+			const rawP = crsProb(code);
+			const odds = code.endsWith("_other") ? 90 : Math.round((0.75 / rawP) * 100) / 100;
+			const probability = model ? round4(rawP) : null;
+			const pLower = model ? goalsPLower(rawP) : null;
 			return {
 				code,
 				odds,
 				probability,
-				ev: model ? round4(crsProb(code) * odds - 1) : null,
+				ev: model ? round4(rawP * odds - 1) : null,
+				p_lower: pLower,
+				ev_lower: pLower !== null ? round4(pLower * odds - 1) : null,
 			};
 		}),
 		single_eligible: single,
@@ -1163,6 +1318,49 @@ export const validationProgressFixture = {
 		},
 	},
 	latest_run: backtestRunsFixture[0],
+	independent_exposures_n: 11,
+	active_stage: "live-paper",
+	breakers: [
+		{ key: "clv", label: "CLV 显著衰减 (50 注窗)", status: "monitoring", detail: "滚动窗样本累积中 (11/50 注)" },
+		{ key: "drawdown", label: "账户最大回撤 (>10%)", status: "ok", detail: "账户自高点回撤 1.2% ≤ 10% 阈值" },
+		{ key: "sentinel", label: "断点哨兵与锚点健康", status: "ok", detail: "尖锐锚周级对账正常 (1/1 轴)" },
+	],
+	strategies: [
+		{
+			version_id: 1,
+			label: "auto-v2",
+			estimator_version: "dc-v1",
+			calibration_version: "isotonic-v1",
+			params_version: "kelly-v1",
+			state: "live-paper",
+			created_at: "2026-09-01T10:00:00+00:00",
+			last_transition_at: "2026-09-05T10:00:00+00:00",
+			last_actor: "human:operator",
+			last_reason: "初始纸面准入审签",
+			bets_n: 12,
+			settled_n: 11,
+			profit_settled: -12,
+			clv_n: 11,
+			mean_clv: 0.0118,
+		},
+		{
+			version_id: 2,
+			label: "auto-v3-shadow",
+			estimator_version: "dc-xgblend-v2",
+			calibration_version: "isotonic-v1",
+			params_version: "kelly-v2",
+			state: "shadow",
+			created_at: "2026-09-10T08:00:00+00:00",
+			last_transition_at: "2026-09-10T08:00:00+00:00",
+			last_actor: "trigger:shadow-retrain",
+			last_reason: "注册",
+			bets_n: 0,
+			settled_n: 0,
+			profit_settled: 0,
+			clv_n: 0,
+			mean_clv: null,
+		},
+	],
 } as const satisfies DeepReadonly<ValidationProgress>;
 
 handlers.push(
@@ -1182,6 +1380,20 @@ handlers.push(
 	http.post("*/api/v1/bets", () => HttpResponse.json(betsFixture[1], { status: 201 })),
 	http.get("*/api/v1/backtest/runs", () => HttpResponse.json(backtestRunsFixture)),
 	http.get("*/api/v1/validation/progress", () => HttpResponse.json(validationProgressFixture)),
+	http.post("*/api/v1/validation/promote", async ({ request }) => {
+		const body = (await request.json()) as components["schemas"]["StrategyPromoteRequest"];
+		return HttpResponse.json(
+			{
+				version_id: body.version_id,
+				label: "auto-v2",
+				from_state: "candidate",
+				to_state: body.to_state,
+				actor: `human:${body.actor_name ?? "operator"}`,
+				reason: body.reason,
+			} satisfies components["schemas"]["StrategyPromoteResultView"],
+			{ status: 201 },
+		);
+	}),
 	http.get("*/api/v1/costs/summary", () =>
 		HttpResponse.json({
 			since: null,
@@ -1425,12 +1637,50 @@ export const goals4PeriodDetailFixture = {
 	share_drift: {},
 } satisfies PoolPeriodDetail;
 
-/** 池票预览/创建请求体（goals4 分支消费的最小面）。 */
+/** 池票预览/创建请求体（支持 ttt14/pick9 复式胆拖与 goals4）。 */
 type PoolSlipBody = {
 	market_code?: string;
 	stake_per_combination?: number;
 	picks: { match_seq: number; selection_code: string }[];
+	bankers?: number[];
 };
+
+function wdlPoolPreviewCount(body: PoolSlipBody): number {
+	const market = body.market_code ?? "pick9";
+	const byMatch = new Map<number, Set<string>>();
+	for (const pick of body.picks) {
+		const set = byMatch.get(pick.match_seq) ?? new Set<string>();
+		set.add(pick.selection_code);
+		byMatch.set(pick.match_seq, set);
+	}
+	if (market === "ttt14") {
+		if (byMatch.size !== 14) return 0;
+		let total = 1;
+		for (const set of byMatch.values()) total *= set.size;
+		return total;
+	}
+	if (byMatch.size < 9) return 0;
+	const bankerSet = new Set(body.bankers ?? []);
+	if (bankerSet.size > 8) return 0;
+	let bankerProd = 1;
+	for (const b of bankerSet) {
+		const set = byMatch.get(b);
+		if (!set) return 0;
+		bankerProd *= set.size;
+	}
+	const floatSizes = [...byMatch.entries()].filter(([seq]) => !bankerSet.has(seq)).map(([, set]) => set.size);
+	const chooseK = 9 - bankerSet.size;
+	let dp = new Array<number>(chooseK + 1).fill(0);
+	dp[0] = 1;
+	for (const size of floatSizes) {
+		const next = [...dp];
+		for (let c = 0; c < chooseK; c += 1) {
+			next[c + 1] = (next[c + 1] ?? 0) + (dp[c] ?? 0) * size;
+		}
+		dp = next;
+	}
+	return bankerProd * (dp[chooseK] ?? 0);
+}
 
 const goals4PreviewCount = (picks: PoolSlipBody["picks"]): number => {
 	const byMatch = new Map<number, Set<string>>();
@@ -1695,10 +1945,10 @@ handlers.push(
 	}),
 	http.post("*/api/v1/pool-slips/preview", async ({ request }) => {
 		const body = (await request.json()) as PoolSlipBody;
-		if (body.market_code === "goals4") {
-			// 与后端同口径（mock 只服务前端测试）：每场 |主档|×|客档| 积，4 场双齐
+		const market = body.market_code ?? "pick9";
+		const stake = body.stake_per_combination ?? 2;
+		if (market === "goals4") {
 			const count = goals4PreviewCount(body.picks);
-			const stake = body.stake_per_combination ?? 2;
 			return HttpResponse.json({
 				market_code: "goals4",
 				combination_count: count,
@@ -1707,27 +1957,19 @@ handlers.push(
 				combinations_sha256: "preview-goals4-fixture",
 			});
 		}
-		// 与后端任9 口径同型的最小实现（mock 只服务前端测试）：一场一选 → C(n,9)
-		const n = new Set(body.picks.map((p) => p.match_seq)).size;
-		let count = 0;
-		if (n >= 9) {
-			count = 1;
-			for (let i = 1; i <= 9; i += 1) {
-				count = (count * (n - 9 + i)) / i;
-			}
-			count = Math.round(count);
-		}
+		const count = wdlPoolPreviewCount(body);
 		return HttpResponse.json({
-			market_code: "pick9",
+			market_code: market,
 			combination_count: count,
-			stake_per_combination: 2,
-			total_stake: count * 2,
-			combinations_sha256: "preview-fixture",
+			stake_per_combination: stake,
+			total_stake: count * stake,
+			combinations_sha256: `preview-${market}-fixture`,
 		});
 	}),
 	http.post("*/api/v1/pool-slips", async ({ request }) => {
 		const body = (await request.json()) as PoolSlipBody;
-		const count = body.market_code === "goals4" ? goals4PreviewCount(body.picks) : 1;
+		const market = body.market_code ?? "pick9";
+		const count = market === "goals4" ? goals4PreviewCount(body.picks) : wdlPoolPreviewCount(body);
 		const stake = body.stake_per_combination ?? 2;
 		return HttpResponse.json(
 			{
@@ -1742,6 +1984,20 @@ handlers.push(
 				combination_count: count,
 				pool_stake_total: count * stake,
 				quarantined_combinations: 0,
+				pool_market_code: market,
+				pool_settlement_status: "pending_results",
+			},
+			{ status: 201 },
+		);
+	}),
+	http.post("*/api/v1/pool-states", async ({ request }) => {
+		const body = (await request.json()) as { period_no?: string; market_code?: string };
+		return HttpResponse.json(
+			{
+				period_no: body.period_no ?? "26999",
+				market_code: body.market_code ?? "ttt14",
+				imported: true,
+				settled_slips: 0,
 			},
 			{ status: 201 },
 		);
@@ -1902,6 +2158,9 @@ export const reviewQueueFixture = {
 			js_value: 0.072,
 			status: "open",
 			created_at: minutesAgoIso(30),
+			tracks: fixtureEvidenceFixture.tracks,
+			intels: evidenceSummaryFixture.matches[0].intels,
+			final_score: "2:1",
 		},
 	],
 } as const satisfies DeepReadonly<components["schemas"]["ReviewQueueView"]>;
@@ -1991,6 +2250,12 @@ handlers.push(
 			status: "ok",
 			degraded_reason: null,
 			checked_at: "2026-12-25T12:00:00+00:00",
+			book_columns: [
+				{ key: "cid177", raw_id: "cid177", display_name: "平博 1X2 (Pinnacle)" },
+				{ key: "cid47", raw_id: "cid47", display_name: "平博亚盘 (Pinnacle AH)" },
+				{ key: "propline", raw_id: "propline:pinnacle", display_name: "PropLine 平博直连" },
+				{ key: "jc", raw_id: "sporttery", display_name: "中国竞彩官方" },
+			],
 			weekly_axes: [
 				{
 					axis: "coverage_anchor",
@@ -2121,6 +2386,18 @@ handlers.push(
 			email_delivery: "skipped_unconfigured",
 			recorded_at: "2026-12-25T12:06:00+00:00",
 		} satisfies components["schemas"]["TestAlertResponse"]);
+	}),
+	http.post("*/api/v1/ops/recover/:action", ({ params }) => {
+		const action = (params["action"] as components["schemas"]["OpsRecoveryResultView"]["action"]) ?? "run_settlement";
+		return HttpResponse.json({
+			action,
+			status: "executed",
+			coalesced: false,
+			duration_ms: 38,
+			message: `手动恢复动作 ${action} 执行完成`,
+			ran_at: "2026-12-25T12:10:00+00:00",
+			summary: {},
+		} satisfies components["schemas"]["OpsRecoveryResultView"]);
 	}),
 );
 

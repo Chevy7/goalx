@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { fetchPaperAccount, type PaperAccount, type StrategyFace } from "../api/goalx";
+import { type DailyEquityPoint, fetchPaperAccount, type PaperAccount, type StrategyFace } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import { PortfolioAttributionChart } from "../components/charts/portfolio-attribution-chart";
 import { computeFourStepAttribution, type EquityCurvePoint } from "../components/charts/portfolio-attribution-option";
@@ -50,7 +50,7 @@ export function PaperAccountPage({ embedded = false }: { embedded?: boolean } = 
 				<EmptyState
 					variant="backend-unavailable"
 					message="连不上后端，纸面账户读取失败。"
-					hint={<>用 task server 启动 API 后重试。</>}
+					hint="请稍后重试，或前往系统运维页检查服务连接。"
 					action={{ label: "重试", onClick: () => void accountQuery.refetch() }}
 				/>
 			) : null}
@@ -60,6 +60,13 @@ export function PaperAccountPage({ embedded = false }: { embedded?: boolean } = 
 }
 
 function buildAccountEquityCurve(face: PaperAccount): EquityCurvePoint[] {
+	if (face.daily_equity && face.daily_equity.length > 0) {
+		return face.daily_equity.map((pt) => ({
+			date: pt.date,
+			preTaxValue: pt.pre_tax_equity,
+			afterTaxValue: pt.after_tax_equity,
+		}));
+	}
 	const activeStrategies = face.strategies.filter((row) => row.curve.length > 0);
 	if (activeStrategies.length === 0) return [];
 	const allDates = [...new Set(activeStrategies.flatMap((row) => row.curve.map((pt) => pt.date)))].sort();
@@ -67,7 +74,7 @@ function buildAccountEquityCurve(face: PaperAccount): EquityCurvePoint[] {
 	for (const row of activeStrategies) {
 		lastByStrategy.set(row.strategy, face.initial_bankroll);
 	}
-	const points = allDates.map((date) => {
+	return allDates.map((date) => {
 		let totalProfit = 0;
 		for (const row of activeStrategies) {
 			const hit = row.curve.find((pt) => pt.date === date);
@@ -79,13 +86,62 @@ function buildAccountEquityCurve(face: PaperAccount): EquityCurvePoint[] {
 		const preTaxValue = face.initial_bankroll + totalProfit;
 		return { date, preTaxValue, afterTaxValue: preTaxValue };
 	});
-	// Backend provides cumulative account-level tax_total (not per-day breakdown);
-	// apply it at the latest account-wide point so curves never crash a single untaxed strategy.
-	const last = points[points.length - 1];
-	if (last) {
-		last.afterTaxValue = last.preTaxValue - face.tax_total;
+}
+
+interface MonthlyEquityRow {
+	month: string;
+	activeDays: number;
+	preTaxPnl: number;
+	taxDeducted: number;
+	afterTaxPnl: number;
+	endingAfterTaxEquity: number;
+	days: DailyEquityPoint[];
+}
+
+function buildMonthlyEquityRows(face: PaperAccount, curvePoints: EquityCurvePoint[]): MonthlyEquityRow[] {
+	const daily: DailyEquityPoint[] =
+		face.daily_equity && face.daily_equity.length > 0
+			? face.daily_equity
+			: curvePoints.map((pt, idx) => {
+					const prevPre =
+						idx > 0 ? (curvePoints[idx - 1]?.preTaxValue ?? face.initial_bankroll) : face.initial_bankroll;
+					const prevAfter =
+						idx > 0 ? (curvePoints[idx - 1]?.afterTaxValue ?? face.initial_bankroll) : face.initial_bankroll;
+					const prePnl = Number((pt.preTaxValue - prevPre).toFixed(2));
+					const afterPnl = Number((pt.afterTaxValue - prevAfter).toFixed(2));
+					return {
+						date: pt.date,
+						pre_tax_pnl: prePnl,
+						tax_deducted: Number((prePnl - afterPnl).toFixed(2)),
+						after_tax_pnl: afterPnl,
+						pre_tax_equity: pt.preTaxValue,
+						after_tax_equity: pt.afterTaxValue,
+					};
+				});
+	const byMonth = new Map<string, DailyEquityPoint[]>();
+	for (const pt of daily) {
+		const month = pt.date.slice(0, 7);
+		const arr = byMonth.get(month) ?? [];
+		arr.push(pt);
+		byMonth.set(month, arr);
 	}
-	return points;
+	return [...byMonth.entries()]
+		.sort(([a], [b]) => (a < b ? 1 : -1))
+		.map(([month, days]) => {
+			const preTaxPnl = Number(days.reduce((acc, d) => acc + d.pre_tax_pnl, 0).toFixed(2));
+			const taxDeducted = Number(days.reduce((acc, d) => acc + d.tax_deducted, 0).toFixed(2));
+			const afterTaxPnl = Number(days.reduce((acc, d) => acc + d.after_tax_pnl, 0).toFixed(2));
+			const last = days[days.length - 1];
+			return {
+				month,
+				activeDays: days.length,
+				preTaxPnl,
+				taxDeducted,
+				afterTaxPnl,
+				endingAfterTaxEquity: last?.after_tax_equity ?? face.initial_bankroll,
+				days,
+			};
+		});
 }
 
 function AccountBody({ face }: { face: PaperAccount }) {
@@ -106,11 +162,12 @@ function AccountBody({ face }: { face: PaperAccount }) {
 		realizedAfterTaxPnl: face.profit_after_tax,
 	});
 	const curvePoints = buildAccountEquityCurve(face);
+	const monthlyRows = buildMonthlyEquityRows(face, curvePoints);
 	const attributionNote = [
 		receiptsN > 0 ? `滑点基于 ${receiptsN} 张已结实票回执` : "滑点待回执录入",
 		clvBetsN > 0 ? `CLV 基于 ${clvBetsN} 注收盘快照` : "CLV 待收盘快照",
 		missingEvCount > 0 ? `含 ${missingEvCount} 个缺 EV 快照策略` : "",
-		face.tax_total > 0 ? "税后净值按账户累计税额于末点扣减（无逐日税额拆分）" : "",
+		face.tax_total > 0 ? "税后净值按计税组所属业务日逐日归集扣减（无末日断崖）" : "",
 	]
 		.filter(Boolean)
 		.join(" · ");
@@ -199,25 +256,63 @@ function AccountBody({ face }: { face: PaperAccount }) {
 					curvePoints={curvePoints}
 					attributionNote={attributionNote}
 				/>
-				{face.strategies.every((row) => row.curve.length === 0) ? (
+				{monthlyRows.length === 0 ? (
 					<p className="text-sm text-muted-foreground" data-testid="paper-account-curve-empty">
 						尚无已结算注——账户停在初始 ¥{face.initial_bankroll.toFixed(0)}。
 					</p>
 				) : (
-					<ul className="space-y-3">
-						{face.strategies.map((row) =>
-							row.curve.length === 0 ? null : (
-								<li key={row.strategy} data-testid={`paper-account-curve-${row.strategy}`}>
-									<span className="text-xs text-muted-foreground">
-										{STRATEGY_LABELS[row.strategy] ?? row.strategy}：
+					<div className="space-y-2" data-testid="paper-account-monthly-summary">
+						{monthlyRows.map((mRow, idx) => (
+							<details
+								key={mRow.month}
+								open={idx === 0}
+								data-testid={`paper-account-month-${mRow.month}`}
+								className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs"
+							>
+								<summary
+									className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 font-medium ${TABULAR_NUMS}`}
+								>
+									<span>
+										{mRow.month}（{mRow.activeDays} 个结算业务日）
 									</span>
-									<span className={`${TABULAR_NUMS} ml-2 text-sm`}>
-										{row.curve.map((point) => `${point.date} ¥${point.value.toFixed(0)}`).join(" → ")}
+									<span className="flex flex-wrap items-center gap-3">
+										<span>税前 {signedCny(mRow.preTaxPnl)}</span>
+										<span className="text-muted-foreground">计税 ¥{mRow.taxDeducted.toFixed(2)}</span>
+										<span className={pnlClass(mRow.afterTaxPnl)}>税后 {signedCny(mRow.afterTaxPnl)}</span>
+										<span>月末税后净值 ¥{mRow.endingAfterTaxEquity.toFixed(2)}</span>
 									</span>
-								</li>
-							),
-						)}
-					</ul>
+								</summary>
+								<div className="mt-2.5 overflow-x-auto border-t border-border pt-2">
+									<Table data-density="compact">
+										<TableHeader>
+											<TableRow>
+												<TableHead>业务日</TableHead>
+												<TableHead>税前盈亏</TableHead>
+												<TableHead>当日计税组扣税</TableHead>
+												<TableHead>税后盈亏</TableHead>
+												<TableHead>税后累计净值</TableHead>
+											</TableRow>
+										</TableHeader>
+										<TableBody>
+											{mRow.days.map((d) => (
+												<TableRow key={d.date} data-testid={`paper-account-day-${d.date}`}>
+													<TableCell className={TABULAR_NUMS}>{d.date}</TableCell>
+													<TableCell className={`${TABULAR_NUMS} ${pnlClass(d.pre_tax_pnl)}`}>
+														{signedCny(d.pre_tax_pnl)}
+													</TableCell>
+													<TableCell className={TABULAR_NUMS}>¥{d.tax_deducted.toFixed(2)}</TableCell>
+													<TableCell className={`${TABULAR_NUMS} ${pnlClass(d.after_tax_pnl)}`}>
+														{signedCny(d.after_tax_pnl)}
+													</TableCell>
+													<TableCell className={TABULAR_NUMS}>¥{d.after_tax_equity.toFixed(2)}</TableCell>
+												</TableRow>
+											))}
+										</TableBody>
+									</Table>
+								</div>
+							</details>
+						))}
+					</div>
 				)}
 			</section>
 

@@ -1,6 +1,6 @@
 import type { GoalsFixture, GoalsSelection } from "../api/goalx";
 import type { GoalsLeg } from "../lib/basket-types";
-import { type GoalsMarket, isGoalsPickable } from "../lib/combo-engine";
+import { effectiveGoalsConservativeEv, type GoalsMarket, isGoalsPickable } from "../lib/combo-engine";
 import { TABULAR_NUMS } from "../lib/ui";
 import { evClass, evText, kickoffInfo, localTime } from "./had-quote-ui";
 
@@ -32,7 +32,50 @@ export function goalsLabel(market: GoalsMarket, code: string): string {
 
 export type { GoalsLeg };
 
-/** 选项钮：赔率 + EV 着色；无报价/不可投禁用（诚实显示网格）。 */
+type CrsGroupKey = "home" | "draw" | "away";
+
+const CRS_GROUP_META: ReadonlyArray<{ key: CrsGroupKey; title: string }> = [
+	{ key: "home", title: "主胜（含胜其他）" },
+	{ key: "draw", title: "平局（含平其他）" },
+	{ key: "away", title: "客胜（含负其他）" },
+];
+
+function parseExactCrs(code: string): [number, number] | null {
+	const parts = code.split(":");
+	if (parts.length !== 2) return null;
+	const h = Number(parts[0]);
+	const a = Number(parts[1]);
+	return Number.isInteger(h) && Number.isInteger(a) ? [h, a] : null;
+}
+
+function crsGroupOf(code: string): CrsGroupKey {
+	if (code === "h_other") return "home";
+	if (code === "d_other") return "draw";
+	if (code === "a_other") return "away";
+	const pair = parseExactCrs(code);
+	if (!pair) return "draw";
+	if (pair[0] > pair[1]) return "home";
+	if (pair[0] < pair[1]) return "away";
+	return "draw";
+}
+
+function compareCrsSelections(a: GoalsSelection, b: GoalsSelection): number {
+	const aExact = parseExactCrs(a.code);
+	const bExact = parseExactCrs(b.code);
+	if (aExact === null && bExact === null) return a.code.localeCompare(b.code);
+	if (aExact === null) return 1; // *_other 置每组末尾
+	if (bExact === null) return -1;
+	const [ah, aa] = aExact;
+	const [bh, ba] = bExact;
+	const aWinSide = Math.max(ah, aa);
+	const bWinSide = Math.max(bh, ba);
+	if (aWinSide !== bWinSide) return aWinSide - bWinSide;
+	const aLoseSide = Math.min(ah, aa);
+	const bLoseSide = Math.min(bh, ba);
+	return aLoseSide - bLoseSide;
+}
+
+/** 选项钮：赔率 + EV 着色（双层语义色防火墙：仅 pickable 且 EV_lower > 0 才亮盈利红）。 */
 export function GoalsOddsButton({
 	fixture,
 	market,
@@ -52,11 +95,30 @@ export function GoalsOddsButton({
 }) {
 	const pickable = isGoalsPickable(fixture, market, now);
 	const disabled = !pickable || selection.odds === null || selection.odds === undefined;
+	const evLower = effectiveGoalsConservativeEv(selection);
+	const passesConservativeGate = pickable && evLower !== null && evLower > 0;
+	const tailBlocked =
+		selection.ev !== null && selection.ev !== undefined && selection.ev > 0 && !passesConservativeGate;
+	const evColorClass =
+		selection.ev === null || selection.ev === undefined
+			? "text-muted-foreground"
+			: passesConservativeGate
+				? "font-medium text-profit"
+				: tailBlocked
+					? "text-muted-foreground"
+					: evClass(selection.ev);
+
 	return (
 		<button
 			type="button"
 			disabled={disabled}
 			data-testid={testid}
+			data-ev-lower-blocked={tailBlocked ? "true" : undefined}
+			title={
+				tailBlocked
+					? `保守下界 EV_lower ${evLower !== null ? `${(evLower * 100).toFixed(1)}%` : "≤ 0"}（高赔长尾方差大，已拦截盈利高亮）`
+					: undefined
+			}
 			aria-label={`${fixture.match_code} ${market === "ttg" ? "总进球" : "比分"} ${goalsLabel(
 				market,
 				selection.code,
@@ -78,13 +140,7 @@ export function GoalsOddsButton({
 		>
 			<span className="font-medium">{goalsLabel(market, selection.code)}</span>
 			<span>{selection.odds?.toFixed(2) ?? "—"}</span>
-			<span
-				className={
-					// 缺数占位用满浊灰（不带 /70 透明度）：常驻后端数据路径下 axe
-					// color-contrast 会把 2.71:1 判 serious（票 39 双跑 e2e 暴露的存量问题）
-					selection.ev === null || selection.ev === undefined ? "text-muted-foreground" : evClass(selection.ev)
-				}
-			>
+			<span className={evColorClass}>
 				{selection.ev === null || selection.ev === undefined ? "EV —" : evText(selection.ev)}
 			</span>
 		</button>
@@ -160,20 +216,53 @@ export function GoalsMarketCard({
 					"无模型覆盖——概率/EV 空缺（仅五大联赛在售场次有 Forecast）"
 				)}
 			</p>
-			<div className="flex flex-wrap gap-1.5">
-				{(block?.selections ?? []).map((selection) => (
-					<GoalsOddsButton
-						key={selection.code}
-						fixture={fixture}
-						market={market}
-						selection={selection}
-						now={now}
-						selected={selected(selection.code)}
-						onPick={onPick}
-						testid={`${pickTestidBase}-${fixture.fixture_id}-${market}-${selection.code}`}
-					/>
-				))}
-			</div>
+			{market === "crs" ? (
+				<div className="space-y-2.5" data-testid={`goals-crs-matrix-${fixture.fixture_id}`}>
+					{CRS_GROUP_META.map((group) => {
+						const groupSelections = (block?.selections ?? [])
+							.filter((s) => crsGroupOf(s.code) === group.key)
+							.sort(compareCrsSelections);
+						return (
+							<div
+								key={group.key}
+								data-testid={`goals-crs-group-${fixture.fixture_id}-${group.key}`}
+								className="rounded-md border border-border/70 bg-surface-1 p-2"
+							>
+								<p className="mb-1.5 text-[11px] font-medium text-muted-foreground">{group.title}</p>
+								<div className="flex flex-wrap gap-1.5">
+									{groupSelections.map((selection) => (
+										<GoalsOddsButton
+											key={selection.code}
+											fixture={fixture}
+											market={market}
+											selection={selection}
+											now={now}
+											selected={selected(selection.code)}
+											onPick={onPick}
+											testid={`${pickTestidBase}-${fixture.fixture_id}-${market}-${selection.code}`}
+										/>
+									))}
+								</div>
+							</div>
+						);
+					})}
+				</div>
+			) : (
+				<div className="flex flex-wrap gap-1.5">
+					{(block?.selections ?? []).map((selection) => (
+						<GoalsOddsButton
+							key={selection.code}
+							fixture={fixture}
+							market={market}
+							selection={selection}
+							now={now}
+							selected={selected(selection.code)}
+							onPick={onPick}
+							testid={`${pickTestidBase}-${fixture.fixture_id}-${market}-${selection.code}`}
+						/>
+					))}
+				</div>
+			)}
 		</article>
 	);
 }

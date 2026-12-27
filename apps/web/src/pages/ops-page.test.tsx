@@ -37,10 +37,74 @@ describe("Ops sentinel & append-only adjudication workbench (Ticket 10)", () => 
 		expect(await screen.findByTestId("ops-alert-test-result")).toHaveTextContent("macOS: dry_run");
 	});
 
-	it("renders anchor coverage matrix on /ops?tab=anchors", async () => {
+	it("renders anchor coverage matrix with resolved bookmaker display names and raw cid tooltips on /ops?tab=anchors", async () => {
 		await renderAt("/ops?tab=anchors");
-		expect(await screen.findByTestId("ops-anchors-table")).toHaveTextContent("英超");
-		expect(screen.getByTestId("ops-anchors-table")).toHaveTextContent("90.0%");
+		const table = await screen.findByTestId("ops-anchors-table");
+		expect(table).toHaveTextContent("英超");
+		expect(table).toHaveTextContent("90.0%");
+		const cid177Header = within(table).getByTestId("anchor-col-cid177");
+		expect(cid177Header).toHaveTextContent("平博 1X2 (Pinnacle)");
+		expect(cid177Header).toHaveAttribute("title", "cid177");
+		const cid47Header = within(table).getByTestId("anchor-col-cid47");
+		expect(cid47Header).toHaveTextContent("平博亚盘 (Pinnacle AH)");
+		expect(cid47Header).toHaveAttribute("title", "cid47");
+	});
+
+	it("Ex-A8: formats all /ops timestamps in Beijing +08:00, collapses right dock on /ops & /lab, and handles coalesced manual recovery", async () => {
+		const { http, HttpResponse } = await import("msw");
+		const { server } = await import("../mocks/server");
+		const user = userEvent.setup();
+
+		// 先把全局坞状态置为展开，验证进入 /ops 时右侧上下文坞默认收起（且可按需展开）
+		workstationStore.setDockOpen(true);
+		await renderAt("/ops");
+
+		const banner = await screen.findByTestId("ops-overall-banner");
+		expect(screen.getByTestId("dock-toggle")).toHaveAttribute("aria-label", "展开上下文坞");
+		// 2026-12-25T12:00:00+00:00 -> 北京时间 2026-12-25 20:00:00 +08:00，零裸 UTC Z/+00:00
+		expect(banner).toHaveTextContent("2026-12-25 20:00:00 +08:00");
+		const sentinelPanel = screen.getByTestId("ops-panel-sentinel");
+		expect(sentinelPanel.textContent).not.toContain("+00:00");
+		expect(sentinelPanel.textContent).not.toMatch(/\d{2}:\d{2}:\d{2}Z/u);
+
+		// 第一次触发：正常执行
+		await user.click(screen.getByTestId("ops-recover-sync_results"));
+		expect(await screen.findByTestId("ops-recovery-feedback")).toHaveTextContent("执行完成");
+
+		// 第二次并发冲突：服务端返回 already_running / coalesced
+		server.use(
+			http.post("*/api/v1/ops/recover/:action", ({ params }) =>
+				HttpResponse.json({
+					action: String(params["action"]),
+					status: "already_running",
+					coalesced: true,
+					duration_ms: 0,
+					message: "同名后台定时任务正在运行，本次手动触发已幂等合并",
+					ran_at: "2026-12-25T12:15:00Z",
+					summary: {},
+				}),
+			),
+		);
+		await user.click(screen.getByTestId("ops-recover-sync_results"));
+		const coalescedMsg = await screen.findByTestId("ops-recovery-feedback");
+		expect(coalescedMsg).toHaveTextContent("already_running");
+		expect(coalescedMsg).toHaveTextContent("2026-12-25 20:15:00 +08:00");
+
+		// 服务端异常 502 时诚实提示失败原因
+		server.use(
+			http.post("*/api/v1/ops/recover/:action", () =>
+				HttpResponse.json({ detail: "上游竞彩接口超时" }, { status: 502 }),
+			),
+		);
+		await user.click(screen.getByTestId("ops-recover-ingest_jingcai"));
+		await waitFor(() => expect(screen.getByTestId("ops-recovery-feedback")).toHaveTextContent("上游竞彩接口超时"));
+
+		// 导航至 /lab（等待懒加载容器挂载完成）同样默认折叠右侧上下文坞，点击顶栏按钮可按需展开
+		await router.navigate({ to: "/lab" });
+		await screen.findByTestId("lab-tabs");
+		expect(screen.getByTestId("dock-toggle")).toHaveAttribute("aria-label", "展开上下文坞");
+		await user.click(screen.getByTestId("dock-toggle"));
+		await waitFor(() => expect(screen.getByTestId("dock-toggle")).toHaveAttribute("aria-label", "收起上下文坞"));
 	});
 
 	it("renders 14-day identity ledger, submits append-only ruling, and blocks contradictory orientation", async () => {

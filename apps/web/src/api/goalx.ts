@@ -17,15 +17,22 @@ export type Slip = Schemas["SlipView"];
 export type BetsSummary = Schemas["BetsSummaryView"];
 export type BetsModeSummary = Schemas["BetsModeSummaryView"];
 export type BetsDayBucket = Schemas["BetsDayBucketView"];
+export type BetsHistoryPage = Schemas["BetsHistoryPageView"];
 export type DrawResultView = Schemas["DrawResultView"];
+export type PendingDrawFixture = Schemas["PendingDrawFixtureView"];
 export type DrawResultPreview = Schemas["DrawResultPreviewResponse"];
 export type DrawSyncStatus = Schemas["DrawSyncStatusView"];
 export type SettlementRun = Schemas["SettlementRunResponse"];
 export type Bankroll = Schemas["BankrollResponse"];
 export type BankrollEvent = Schemas["BankrollEventView"];
+export type FourStepAttribution = Schemas["FourStepAttributionView"];
 export type DepositInput = Schemas["DepositPayload"];
+export type WithdrawalInput = Schemas["WithdrawalPayload"];
 export type DepositCreated = Schemas["DepositCreatedView"];
 export type CostSummary = Schemas["CostSummaryView"];
+export type CostEntry = Schemas["CostEntryView"];
+export type CostEntryCreateInput = Schemas["CostEntryCreatePayload"];
+export type DailyEquityPoint = Schemas["DailyEquityPointView"];
 export type BetCreateInput = Schemas["BetCreate"];
 /**
  * 价变 409 载荷一腿（boundary-hardening 票 04）。契约中该 schema 内联在
@@ -181,12 +188,75 @@ export function fetchBets(params?: { mode?: "paper" | "live"; only_open?: boolea
 	);
 }
 
+export interface BetsSummaryFilters {
+	mode?: "paper" | "live" | undefined;
+	start_date?: string | undefined;
+	end_date?: string | undefined;
+	competition?: string | undefined;
+	market_code?: string | undefined;
+	strategy_version?: string | undefined;
+	slip_form?: "all" | "single" | "parlay" | undefined;
+	status?: "all" | "won" | "lost" | "void" | undefined;
+}
+
+export interface BetsHistoryParams extends BetsSummaryFilters {
+	limit?: number | undefined;
+	offset?: number | undefined;
+}
+
 /**
- * 注级全量聚合（iterate 票 10）：经济账服务端单源——totalPnl/命中率/日桶
- * 累计永不随列表有界 100 截断；history 五指标与 overview 快照卡各取所需。
+ * 注级全量/多维切片聚合（iterate 票 10 + WC-06 / Ex-A6）：服务端单源计算
+ * 总盈亏、注金加权 ROI、最大回撤、命中率与 DecisionKey 去重 CLV。
  */
-export function fetchBetsSummary(): Promise<BetsSummary> {
-	return unwrap(client.GET("/api/v1/bets/summary"));
+export function fetchBetsSummary(filters?: BetsSummaryFilters): Promise<BetsSummary> {
+	return unwrap(
+		client.GET("/api/v1/bets/summary", {
+			params: {
+				query: {
+					...(filters?.mode ? { mode: filters.mode } : {}),
+					...(filters?.start_date ? { start_date: filters.start_date } : {}),
+					...(filters?.end_date ? { end_date: filters.end_date } : {}),
+					...(filters?.competition ? { competition: filters.competition } : {}),
+					...(filters?.market_code ? { market_code: filters.market_code } : {}),
+					...(filters?.strategy_version ? { strategy_version: filters.strategy_version } : {}),
+					...(filters?.slip_form ? { slip_form: filters.slip_form } : {}),
+					...(filters?.status ? { status: filters.status } : {}),
+				},
+			},
+		}),
+	);
+}
+
+/** 已结算复盘服务端分页列表（与 /bets/summary 同源多维过滤；支持 CSV 全量导出，WC-06）。 */
+export function fetchBetsHistory(params?: BetsHistoryParams): Promise<BetsHistoryPage> {
+	return unwrap(
+		client.GET("/api/v1/bets/history", {
+			params: {
+				query: {
+					...(params?.mode ? { mode: params.mode } : {}),
+					...(params?.start_date ? { start_date: params.start_date } : {}),
+					...(params?.end_date ? { end_date: params.end_date } : {}),
+					...(params?.competition ? { competition: params.competition } : {}),
+					...(params?.market_code ? { market_code: params.market_code } : {}),
+					...(params?.strategy_version ? { strategy_version: params.strategy_version } : {}),
+					...(params?.slip_form ? { slip_form: params.slip_form } : {}),
+					...(params?.status ? { status: params.status } : {}),
+					limit: params?.limit ?? 50,
+					offset: params?.offset ?? 0,
+				},
+			},
+		}),
+	);
+}
+
+/** 作废未锁定的 open 建议草稿（append-only，已锁/已结返回 409，WC-05 / Ex-A5）。 */
+export function cancelBet(betId: number, reason?: string | null): Promise<Bet> {
+	return unwrap(
+		client.POST("/api/v1/bets/{bet_id}/cancel", {
+			params: { path: { bet_id: betId } },
+			body: { reason: reason ?? null },
+		}),
+	);
 }
 
 export function createBet(payload: BetCreateInput): Promise<Bet> {
@@ -221,6 +291,11 @@ export function fetchCostSummary(since?: string): Promise<CostSummary> {
 	);
 }
 
+/** 新增一条 CostLedger 独立成本（不混入投注盈亏与真金 Bankroll，WC-07）。 */
+export function createCostEntry(payload: CostEntryCreateInput): Promise<CostEntry> {
+	return unwrap(client.POST("/api/v1/costs", { body: payload }));
+}
+
 export function importDrawResults(payload: DrawResultImportInput): Promise<{ imported: number }> {
 	return unwrap(client.POST("/api/v1/draw-results", { body: payload }));
 }
@@ -231,6 +306,11 @@ export function fetchDrawResults(fixtureId?: number): Promise<DrawResultView[]> 
 			params: { query: fixtureId === undefined ? {} : { fixture_id: fixtureId } },
 		}),
 	);
+}
+
+/** 待出赛果与在途关联场次（近 3 日已开赛无赛果 ∪ 所有挂未结注场次，WC-05）。 */
+export function fetchPendingDrawFixtures(): Promise<PendingDrawFixture[]> {
+	return unwrap(client.GET("/api/v1/draw-results/pending"));
 }
 
 /** 赛果同步状态（票 42）：上次同步元信息 + 当前待出赛果数。 */
@@ -268,12 +348,27 @@ export function createDeposit(payload: DepositInput): Promise<DepositCreated> {
 	return unwrap(client.POST("/api/v1/bankroll/deposits", { body: payload }));
 }
 
+/** 记录真金出金（超出当前可用余额时后端返回 422，WC-07 / Ex-A6）。 */
+export function createWithdrawal(payload: WithdrawalInput): Promise<DepositCreated> {
+	return unwrap(client.POST("/api/v1/bankroll/withdrawals", { body: payload }));
+}
+
 export function fetchBacktestRuns(): Promise<BacktestRun[]> {
 	return unwrap(client.GET("/api/v1/backtest/runs"));
 }
 
+export type StrategyPromoteInput = Schemas["StrategyPromoteRequest"];
+export type StrategyPromoteResult = Schemas["StrategyPromoteResultView"];
+export type StrategyLifecycleItem = Schemas["StrategyLifecycleItemView"];
+export type CircuitBreaker = Schemas["CircuitBreakerView"];
+
 export function fetchValidationProgress(): Promise<ValidationProgress> {
 	return unwrap(client.GET("/api/v1/validation/progress"));
+}
+
+/** 人工审签策略版本晋升（强校验零活跃熔断、独立暴露与前瞻三条件，不达标返回 409，WC-08 / Ex-A7）。 */
+export function promoteStrategyVersion(payload: StrategyPromoteInput): Promise<StrategyPromoteResult> {
+	return unwrap(client.POST("/api/v1/validation/promote", { body: payload }));
 }
 
 export type PoolPeriod = Schemas["PoolPeriodView"];
@@ -337,6 +432,14 @@ export function buildTargetPlan(payload: TargetPlanInput): Promise<TargetPlan> {
 /** 触发一次彩池同步（票 43：源B 期次/对阵/人气；幂等）。 */
 export function runPoolSync(): Promise<PoolSyncStatus> {
 	return unwrap(client.POST("/api/v1/pool-sync/run"));
+}
+
+export type PoolStateImportInput = Schemas["PoolStateImportPayload"];
+export type PoolStateImportResult = Schemas["PoolStateImportView"];
+
+/** 录入官方彩池销量/滚存与奖级派彩奖金，并触发该期纸面池票自动核对结算（WC-10 / Ex-A9）。 */
+export function importPoolState(payload: PoolStateImportInput): Promise<PoolStateImportResult> {
+	return unwrap(client.POST("/api/v1/pool-states", { body: payload }));
 }
 
 export type PoolSlipCreateInput = Schemas["PoolSlipCreate"];
@@ -437,8 +540,17 @@ export function createOpsAdjudication(payload: AdjudicationCreateInput): Promise
 	return unwrap(client.POST("/api/v1/ops/adjudications", { body: payload }));
 }
 
+export type OpsRecoveryResult = Schemas["OpsRecoveryResultView"];
+export type OpsRecoveryAction = OpsRecoveryResult["action"];
+export type AnchorBookColumn = Schemas["AnchorBookColumnView"];
+
 export function triggerOpsTestAlert(dryRun = false): Promise<TestAlertResult> {
 	return unwrap(client.POST("/api/v1/ops/alerts/test", { body: { dry_run: dryRun } }));
+}
+
+/** 触发加锁幂等的哨兵台手动恢复动作（在飞冲突时返回 status="already_running", coalesced=true，WC-09 / Ex-A8）。 */
+export function triggerOpsRecovery(action: OpsRecoveryAction): Promise<OpsRecoveryResult> {
+	return unwrap(client.POST("/api/v1/ops/recover/{action}", { params: { path: { action } } }));
 }
 
 // --- Ticket 11: Tax cliff, Baker-McHale portfolio Kelly & execution receipts ---

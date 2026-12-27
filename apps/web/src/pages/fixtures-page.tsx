@@ -406,11 +406,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 							<EmptyState
 								variant="backend-unavailable"
 								message="连不上后端，盘面加载失败。"
-								hint={
-									<>
-										用 <code>task server</code> 启动 API；首次使用先跑 <code>task ingest-jingcai</code>。
-									</>
-								}
+								hint="请确认本地 API 服务已启动，或前往语料与哨兵工作区检查运行状态。"
 								action={{ label: "重试", onClick: () => void fixturesQuery.refetch() }}
 							/>
 						) : visibleFixtures.length === 0 ? (

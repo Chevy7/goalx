@@ -203,7 +203,10 @@ export function createBasketStore(storageKey = STORAGE_KEY) {
 			if (this.frozenAny()) {
 				return;
 			}
-			commit({ ...state, stake });
+			const cleanedGoals = state.goalsLegs.some((leg) => leg.stake_override !== undefined)
+				? state.goalsLegs.map(({ stake_override: _ignored, ...rest }) => rest)
+				: state.goalsLegs;
+			commit({ ...state, stake, goalsLegs: cleanedGoals });
 		},
 		setStrategyVersion(strategyVersion: string): void {
 			if (this.frozenAny()) {
@@ -284,6 +287,7 @@ export function createBasketStore(storageKey = STORAGE_KEY) {
 						label: leg.label,
 						odds: leg.odds,
 						ev: leg.probability !== null && leg.probability !== undefined ? leg.probability * leg.odds - 1 : null,
+						...(leg.stake_override !== undefined ? { stake_override: leg.stake_override } : {}),
 						request_id: leg.request_id,
 					});
 				}
@@ -366,6 +370,7 @@ export function selectUnifiedLegs(state: Pick<BasketState, "hadLegs" | "goalsLeg
 				? (leg.ev + 1) / leg.odds
 				: null,
 		sigma_p: null,
+		...(leg.stake_override !== undefined ? { stake_override: leg.stake_override } : {}),
 		request_id: leg.request_id,
 	}));
 	return [...hadMapped, ...state.hhadLegs, ...goalsMapped];

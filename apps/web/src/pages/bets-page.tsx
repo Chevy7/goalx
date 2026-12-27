@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
 	type Bet,
+	cancelBet,
 	fetchBets,
 	fetchDrawResults,
 	fetchDrawSyncStatus,
+	fetchPendingDrawFixtures,
 	fetchPolymarketShadow,
 	fetchSlips,
 	fetchTodayFixtures,
@@ -18,15 +20,6 @@ import { PageFrame } from "../components/app-shell";
 import { CrossVenueHedgeCalculator } from "../components/data/cross-venue-hedge-calculator";
 import { StatusBadge } from "../components/status-badge";
 import { Badge } from "../components/ui/badge";
-import {
-	Drawer,
-	DrawerClose,
-	DrawerContent,
-	DrawerDescription,
-	DrawerFooter,
-	DrawerHeader,
-	DrawerTitle,
-} from "../components/ui/drawer";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { ShopExecutionSheet } from "../features/betting";
 import {
@@ -35,6 +28,7 @@ import {
 	drawSyncKey,
 	invalidateSettlementViews,
 	openBetsKey,
+	pendingDrawFixturesKey,
 	slipsKey,
 	todayFixturesKey,
 } from "../lib/query-keys";
@@ -45,9 +39,7 @@ import {
 	legText,
 	localTime,
 	openBetFixtureIds,
-	parseShanghaiDateTimeLocal,
 	pnlClass,
-	SELECTION_LABELS,
 	shortTime,
 	stakeText,
 	TABULAR_NUMS,
@@ -124,12 +116,16 @@ function BetTable({
 	rows,
 	timePick,
 	actions,
+	leadingCell,
+	leadingHeader,
 	emptyText,
 }: {
 	rows: Bet[];
 	timePick: (bet: Bet) => string | null;
 	/** 操作列（仅未锁定建议段有）：渲染在行尾。 */
-	actions?: (bet: Bet) => React.ReactNode;
+	actions?: ((bet: Bet) => React.ReactNode) | undefined;
+	leadingCell?: ((bet: Bet) => React.ReactNode) | undefined;
+	leadingHeader?: React.ReactNode;
 	emptyText: string;
 }) {
 	if (rows.length === 0) {
@@ -140,6 +136,7 @@ function BetTable({
 			<Table data-density="compact">
 				<TableHeader>
 					<TableRow>
+						{leadingCell ? <TableHead className="w-8">{leadingHeader ?? null}</TableHead> : null}
 						<TableHead>#</TableHead>
 						<TableHead>模式</TableHead>
 						<TableHead>内容</TableHead>
@@ -154,6 +151,7 @@ function BetTable({
 				<TableBody>
 					{rows.map((bet) => (
 						<TableRow key={bet.id} data-testid="bet-row">
+							{leadingCell ? <TableCell>{leadingCell(bet)}</TableCell> : null}
 							<TableCell className={TABULAR_NUMS}>{bet.id}</TableCell>
 							<TableCell>
 								<ModeBadge mode={bet.mode} />
@@ -213,14 +211,22 @@ const EMPTY_DRAW_FORM: DrawForm = {
 	correctionReason: "",
 };
 
-export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
+export function BetsPage({
+	embedded = false,
+	mode: isolatedMode,
+}: {
+	embedded?: boolean;
+	mode?: "paper" | "live";
+} = {}) {
 	const queryClient = useQueryClient();
 	const [message, setMessage] = useState<string | null>(null);
 	// 已警示过的建议（票 06 规则前置：开赛 <5 分钟先警示，不阻止——再次点击继续）
 	const [warnedBets, setWarnedBets] = useState<ReadonlySet<number>>(new Set());
-	// 真实回录 Drawer（票 06 定稿：右侧抽屉，不用模态/行展开）
-	const [actualFor, setActualFor] = useState<number | null>(null);
 	const [shopSheetBet, setShopSheetBet] = useState<Bet | null>(null);
+	const [shopQueue, setShopQueue] = useState<readonly Bet[] | undefined>(undefined);
+	const [selectedBatchIds, setSelectedBatchIds] = useState<ReadonlySet<number>>(new Set());
+	const [cancelTargetId, setCancelTargetId] = useState<number | null>(null);
+	const [cancelReason, setCancelReason] = useState("");
 	const [hedgeBet, setHedgeBet] = useState<Bet | null>(null);
 	const hedgeFixtureId = hedgeBet?.legs[0]?.fixture_id;
 	const hedgePmQuery = useQuery({
@@ -229,11 +235,6 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 		enabled: hedgeFixtureId !== undefined,
 		staleTime: 15_000,
 	});
-	const [actualForm, setActualForm] = useState<{
-		stake: string;
-		oddsByFixture: Record<number, string>;
-		placedAt: string;
-	}>({ stake: "", oddsByFixture: {}, placedAt: "" });
 	const [drawForm, setDrawForm] = useState<DrawForm>(EMPTY_DRAW_FORM);
 	const [preview, setPreview] = useState<Awaited<ReturnType<typeof previewDrawResults>> | null>(null);
 
@@ -242,30 +243,53 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 	// 改走 only_open 面（服务端不有界），已结算段留有界列表（渲染事实）
 	const openBets = useQuery({ queryKey: openBetsKey, queryFn: () => fetchBets({ only_open: true }) });
 	const drawResults = useQuery({ queryKey: drawResultsKey, queryFn: () => fetchDrawResults() });
+	const pendingDraw = useQuery({ queryKey: pendingDrawFixturesKey, queryFn: fetchPendingDrawFixtures });
 	const drawSync = useQuery({ queryKey: drawSyncKey, queryFn: () => fetchDrawSyncStatus() });
 	const today = useQuery({ queryKey: todayFixturesKey(1), queryFn: () => fetchTodayFixtures(undefined, 1) });
 	const slips = useQuery({ queryKey: slipsKey, queryFn: () => fetchSlips() });
 	const now = useNow(); // 共享滴答时钟：倒计时/年龄不冻结在一次性渲染
 
-	const openRows = openBets.data ?? [];
+	const rawOpenRows = openBets.data ?? [];
+	const openRows = useMemo(
+		() => (isolatedMode ? rawOpenRows.filter((bet) => bet.mode === isolatedMode) : rawOpenRows),
+		[rawOpenRows, isolatedMode],
+	);
+	const allRowsScoped = useMemo(() => {
+		const rows = bets.data ?? [];
+		return isolatedMode ? rows.filter((bet) => bet.mode === isolatedMode) : rows;
+	}, [bets.data, isolatedMode]);
+	const slipsScoped = useMemo(() => {
+		const rows = slips.data ?? [];
+		return isolatedMode ? rows.filter((slip) => slip.mode === isolatedMode) : rows;
+	}, [slips.data, isolatedMode]);
+
 	const kickoffById = new Map((today.data ?? []).map((fixture) => [fixture.fixture_id, fixture.kickoff_utc]));
+	for (const p of pendingDraw.data ?? []) {
+		if (!kickoffById.has(p.fixture_id)) {
+			kickoffById.set(p.fixture_id, p.kickoff_utc);
+		}
+	}
 
 	function refresh() {
 		invalidateSettlementViews(queryClient);
 	}
 
-	// ---- 生命周期三段（票 06 定稿：未锁定建议 / 已锁定 / 已结算），各段倒序 ----
+	// ---- 生命周期三段（票 06 + WC-05 双账本强隔离与作废隔离），各段倒序 ----
 	const suggestions = sortByDesc(
 		openRows.filter((bet) => !bet.purchased && bet.status === "open"),
 		(bet) => bet.created_at,
 	);
 	const locked = sortByDesc(
-		openRows.filter((bet) => bet.purchased),
+		openRows.filter((bet) => bet.purchased && bet.status !== "cancelled"),
 		(bet) => bet.locked_at ?? bet.created_at,
 	);
 	const settled = sortByDesc(
-		(bets.data ?? []).filter((bet) => bet.purchased && bet.settled_at !== null),
+		allRowsScoped.filter((bet) => bet.purchased && bet.settled_at !== null && bet.status !== "cancelled"),
 		(bet) => bet.settled_at ?? bet.locked_at ?? bet.created_at,
+	);
+	const cancelledDrafts = sortByDesc(
+		allRowsScoped.filter((bet) => bet.status === "cancelled"),
+		(bet) => bet.cancelled_at ?? bet.created_at,
 	);
 
 	// ---- 规则前置（票 06 补充）：锁定时段最早开赛 <5 分钟（或已开赛）先警示 ----
@@ -287,19 +311,24 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 	// 用户确认后按服务器价落库（allow_price_update）。attempts 走 ref：
 	// onError 闭包里 mutation.variables 尚未提交本次值
 	const [priceConfirm, setPriceConfirm] = useState<{
-		betId: number;
+		betIds: number[];
 		odds: number;
 		legCount: number;
 	} | null>(null);
 	const lockPaper = useMutation({
-		mutationFn: (input: { betId: number; allowPriceUpdate: boolean }) =>
+		mutationFn: (input: { betIds: number[]; allowPriceUpdate: boolean }) =>
 			recordPurchase({
-				bet_ids: [input.betId],
+				bet_ids: input.betIds,
 				allow_price_update: input.allowPriceUpdate,
 			}),
 		onSuccess: (slip) => {
-			setMessage(`已锁定纸面票 #${slip.id}（¥${slip.stake_total.toFixed(2)}，不产生真金流水）`);
+			setMessage(
+				slip.bet_count > 1
+					? `已批量锁定 ${slip.bet_count} 笔纸面建议为票 #${slip.id}（¥${slip.stake_total.toFixed(2)}，不产生真金流水）`
+					: `已锁定纸面票 #${slip.id}（¥${slip.stake_total.toFixed(2)}，不产生真金流水）`,
+			);
 			setPriceConfirm(null);
+			setSelectedBatchIds(new Set());
 			refresh();
 		},
 		onError: (error, variables) => {
@@ -307,7 +336,7 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 			const first = quotes?.[0];
 			if (quotes !== null && first !== undefined) {
 				setPriceConfirm({
-					betId: variables.betId,
+					betIds: variables.betIds,
 					odds: first.server_odds,
 					legCount: quotes.length,
 				});
@@ -322,9 +351,9 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 		},
 	});
 
-	function lockBet(betId: number, allowPriceUpdate: boolean) {
-		setPriceConfirm(null); // 换锁另一注时清旧确认按钮（残留可点）
-		lockPaper.mutate({ betId, allowPriceUpdate });
+	function lockBets(betIds: number[], allowPriceUpdate: boolean) {
+		setPriceConfirm(null);
+		lockPaper.mutate({ betIds, allowPriceUpdate });
 	}
 
 	function handleLock(bet: Bet) {
@@ -334,64 +363,85 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 			setMessage(warning);
 			return;
 		}
-		lockBet(bet.id, false);
+		lockBets([bet.id], false);
 	}
 
-	// ---- 真实回录 Drawer（票 06：实际金额/逐腿赔率/时点 + 快照对照） ----
-	const actualBet = actualFor === null ? null : (openRows.find((bet) => bet.id === actualFor) ?? null);
-	const actualStakeValue = Number(actualForm.stake);
-	const actualStakeValid = actualForm.stake.trim() !== "" && !Number.isNaN(actualStakeValue) && actualStakeValue > 0;
-
-	const recordLive = useMutation({
-		mutationFn: (input: {
-			betId: number;
-			stake: number;
-			legOdds: Array<{ fixture_id: number; odds: number }>;
-			placedAt: string | null;
-		}) =>
-			recordPurchase({
-				bet_ids: [input.betId],
-				placed_at: input.placedAt,
-				actuals: { [String(input.betId)]: { stake: input.stake, leg_odds: input.legOdds } },
-			}),
-		onSuccess: (slip) => {
-			setMessage(`已回录真实购买票 #${slip.id}（按实际条款记账，建议快照保留）`);
-			setActualFor(null);
+	const cancelMutation = useMutation({
+		mutationFn: (input: { betId: number; reason: string }) =>
+			cancelBet(input.betId, input.reason.trim() === "" ? null : input.reason.trim()),
+		onSuccess: (cancelled) => {
+			setMessage(`已作废建议 #${cancelled.id}（保留审计留痕，零资金与分母影响）`);
+			setCancelTargetId(null);
+			setCancelReason("");
+			setSelectedBatchIds((prev) => {
+				const next = new Set(prev);
+				next.delete(cancelled.id);
+				return next;
+			});
 			refresh();
 		},
-		onError: (error) => setMessage(`回录失败：${errorText(error)}`),
+		onError: (error) => setMessage(`作废失败：${errorText(error)}`),
 	});
 
-	function openActualForm(bet: Bet) {
-		setActualFor(bet.id);
-		setActualForm({ stake: String(bet.stake), oddsByFixture: {}, placedAt: "" });
-	}
-
-	function submitActual() {
-		if (!actualBet || !actualStakeValid) {
-			return;
-		}
-		const legOdds = actualBet.legs.flatMap((leg) => {
-			const raw = actualForm.oddsByFixture[leg.fixture_id]?.trim();
-			return raw === undefined || raw === "" ? [] : [{ fixture_id: leg.fixture_id, odds: Number(raw) }];
-		});
-		const rawPlaced = actualForm.placedAt.trim();
-		const parsed = parseShanghaiDateTimeLocal(rawPlaced);
-		recordLive.mutate({
-			betId: actualBet.id,
-			stake: actualStakeValue,
-			legOdds,
-			placedAt: parsed ? parsed.toISOString() : null,
+	function toggleBatchSelect(betId: number) {
+		setSelectedBatchIds((prev) => {
+			const next = new Set(prev);
+			if (next.has(betId)) {
+				next.delete(betId);
+			} else {
+				next.add(betId);
+			}
+			return next;
 		});
 	}
 
-	// ---- 赛果同步面板（06 预裁决 = 同步优先；本票降级态 + 人工兜底通道） ----
+	// ---- 赛果同步面板（WC-05：近 3 日已开赛无赛果 ∪ 所有挂未结注场次，彻底消除跨夜场隐身） ----
 	const resultIds = new Set((drawResults.data ?? []).map((row) => row.fixture_id));
-	const openFixtureIds = openBetFixtureIds(openRows);
-	const pendingFixtures = (today.data ?? []).filter((fixture) => {
-		const kickoff = new Date(fixture.kickoff_utc).getTime();
-		return !Number.isNaN(kickoff) && kickoff <= now && !resultIds.has(fixture.fixture_id);
-	});
+	const openFixtureIds = openBetFixtureIds(rawOpenRows);
+	const pendingFixtures = useMemo(() => {
+		const byId = new Map<
+			number,
+			{
+				fixture_id: number;
+				match_code: string | null;
+				home_team: string;
+				away_team: string;
+				kickoff_utc: string;
+				has_open_bet: boolean;
+			}
+		>();
+		for (const item of pendingDraw.data ?? []) {
+			if ((item.kicked_off || item.has_open_bet) && !resultIds.has(item.fixture_id)) {
+				byId.set(item.fixture_id, {
+					fixture_id: item.fixture_id,
+					match_code: item.match_code ?? `#${item.fixture_id}`,
+					home_team: item.home_team,
+					away_team: item.away_team,
+					kickoff_utc: item.kickoff_utc,
+					has_open_bet: item.has_open_bet || openFixtureIds.has(item.fixture_id),
+				});
+			}
+		}
+		for (const fixture of today.data ?? []) {
+			const kickoff = new Date(fixture.kickoff_utc).getTime();
+			if (
+				!Number.isNaN(kickoff) &&
+				kickoff <= now &&
+				!resultIds.has(fixture.fixture_id) &&
+				!byId.has(fixture.fixture_id)
+			) {
+				byId.set(fixture.fixture_id, {
+					fixture_id: fixture.fixture_id,
+					match_code: fixture.match_code ?? null,
+					home_team: fixture.home_team,
+					away_team: fixture.away_team,
+					kickoff_utc: fixture.kickoff_utc,
+					has_open_bet: openFixtureIds.has(fixture.fixture_id),
+				});
+			}
+		}
+		return [...byId.values()];
+	}, [pendingDraw.data, today.data, now, resultIds, openFixtureIds]);
 
 	const settle = useMutation({
 		mutationFn: () => runSettlement(),
@@ -454,17 +504,30 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 		onError: (error) => setMessage(`导入失败：${errorText(error)}`),
 	});
 
-	const fixtureOptions = (today.data ?? []).map((fixture) => ({
-		value: fixture.fixture_id,
-		label: `${fixture.match_code} ${fixture.home_team} vs ${fixture.away_team}`,
-	}));
-	const staleOpenFixtureIds: number[] = Array.from(openBetFixtureIds(openRows)).filter(
-		(fixtureId) => !fixtureOptions.some((option) => option.value === fixtureId),
+	const fixtureOptionsMap = new Map<number, string>();
+	for (const fixture of today.data ?? []) {
+		fixtureOptionsMap.set(fixture.fixture_id, `${fixture.match_code} ${fixture.home_team} vs ${fixture.away_team}`);
+	}
+	for (const pendingItem of pendingDraw.data ?? []) {
+		if (!fixtureOptionsMap.has(pendingItem.fixture_id)) {
+			const code = pendingItem.match_code ?? `#${pendingItem.fixture_id}`;
+			fixtureOptionsMap.set(pendingItem.fixture_id, `${code} ${pendingItem.home_team} vs ${pendingItem.away_team}`);
+		}
+	}
+	const fixtureOptions = [...fixtureOptionsMap.entries()].map(([value, label]) => ({ value, label }));
+	const staleOpenFixtureIds: number[] = Array.from(openFixtureIds).filter(
+		(fixtureId) => !fixtureOptionsMap.has(fixtureId),
 	);
 	const openBetFixtures = staleOpenFixtureIds.map((fixtureId) => ({
 		value: fixtureId,
-		label: `#${fixtureId}（未在今日列表）`,
+		label: `#${fixtureId}（历史在途场次）`,
 	}));
+
+	const paperSuggestions = suggestions.filter((bet) => bet.mode === "paper");
+	const activeBatchIds = paperSuggestions.filter((bet) => selectedBatchIds.has(bet.id)).map((bet) => bet.id);
+	const shopQueueCandidates = suggestions.filter(
+		(bet) => bet.market_kind === "fixed" && bet.status === "open" && !bet.execution_receipt,
+	);
 
 	const existing = drawResults.data?.find((row) => row.fixture_id === Number(drawForm.fixtureId));
 	const suggestionHint = suggestions.some((bet) => bet.mode === "live")
@@ -487,10 +550,10 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 						{priceConfirm ? (
 							<button
 								type="button"
-								data-testid={`price-confirm-${priceConfirm.betId}`}
+								data-testid={`price-confirm-${priceConfirm.betIds[0] ?? 0}`}
 								className="ml-3 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground"
 								disabled={lockPaper.isPending}
-								onClick={() => lockBet(priceConfirm.betId, true)}
+								onClick={() => lockBets(priceConfirm.betIds, true)}
 							>
 								{priceConfirm.legCount > 1
 									? `按服务器新价确认锁定（${priceConfirm.legCount} 腿已变）`
@@ -503,23 +566,100 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 				{bets.isPending || openBets.isPending ? <p data-testid="bets-loading">加载投注记录…</p> : null}
 				{bets.isError || openBets.isError ? (
 					<p data-testid="bets-error" className="text-sm text-muted-foreground">
-						后端不可用 — 用 <code>task server</code> 启动 API。
+						投注服务暂时不可用，请稍后重试或前往系统运维页检查数据连接。
 					</p>
 				) : null}
 
 				{openBets.data ? (
 					<>
 						<section aria-labelledby="bets-suggestions-heading" className="mb-8" data-testid="section-suggestions">
-							<div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+							<div className="mb-3 flex flex-wrap items-center justify-between gap-2">
 								<h2 id="bets-suggestions-heading" className="text-sm font-medium">
 									未锁定建议 <span className={`${TABULAR_NUMS} text-muted-foreground`}>{suggestions.length}</span>
 								</h2>
-								<span className="text-xs text-muted-foreground">{suggestionHint}</span>
+								<div className="flex flex-wrap items-center gap-2">
+									{activeBatchIds.length > 0 ? (
+										<button
+											type="button"
+											data-testid="batch-lock-btn"
+											disabled={lockPaper.isPending}
+											onClick={() => lockBets(activeBatchIds, false)}
+											className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground disabled:opacity-40"
+										>
+											批量锁定为同一票据（{activeBatchIds.length} 笔）
+										</button>
+									) : null}
+									{shopQueueCandidates.length > 1 ? (
+										<button
+											type="button"
+											data-testid="open-shop-queue"
+											onClick={() => {
+												setShopQueue(shopQueueCandidates);
+												setShopSheetBet(shopQueueCandidates[0] ?? null);
+											}}
+											className="rounded-md border border-primary/50 bg-primary/5 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-primary/10"
+										>
+											手机连续打票队列（{shopQueueCandidates.length} 张）
+										</button>
+									) : null}
+									<span className="text-xs text-muted-foreground">{suggestionHint}</span>
+								</div>
 							</div>
+							{cancelTargetId !== null ? (
+								<div
+									data-testid="cancel-confirm-bar"
+									className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-1 px-3 py-2 text-xs"
+								>
+									<span className="font-medium text-foreground">
+										确认作废建议 #{cancelTargetId}（不可撤销，保留留痕）：
+									</span>
+									<input
+										type="text"
+										data-testid={`cancel-reason-${cancelTargetId}`}
+										placeholder="作废原因（可选）"
+										value={cancelReason}
+										onChange={(e) => setCancelReason(e.target.value)}
+										className="w-48 rounded border border-input bg-background px-2 py-1 text-xs"
+									/>
+									<button
+										type="button"
+										data-testid={`confirm-cancel-${cancelTargetId}`}
+										disabled={cancelMutation.isPending}
+										onClick={() => cancelMutation.mutate({ betId: cancelTargetId, reason: cancelReason })}
+										className="rounded bg-destructive px-2.5 py-1 text-xs font-medium text-destructive-foreground disabled:opacity-50"
+									>
+										确认作废
+									</button>
+									<button
+										type="button"
+										onClick={() => {
+											setCancelTargetId(null);
+											setCancelReason("");
+										}}
+										className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+									>
+										返回
+									</button>
+								</div>
+							) : null}
 							<BetTable
 								rows={suggestions}
 								timePick={(bet) => bet.created_at}
 								emptyText="无未锁定建议。"
+								leadingCell={
+									paperSuggestions.length > 0
+										? (bet) =>
+												bet.mode === "paper" ? (
+													<input
+														type="checkbox"
+														aria-label={`勾选建议 #${bet.id}`}
+														data-testid={`select-bet-${bet.id}`}
+														checked={selectedBatchIds.has(bet.id)}
+														onChange={() => toggleBatchSelect(bet.id)}
+													/>
+												) : null
+										: undefined
+								}
 								actions={(bet) => (
 									<span className="flex flex-wrap items-center gap-2">
 										{bet.mode === "paper" ? (
@@ -532,16 +672,7 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 											>
 												锁定纸面
 											</button>
-										) : (
-											<button
-												type="button"
-												data-testid={`open-actual-${bet.id}`}
-												className="rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-muted"
-												onClick={() => openActualForm(bet)}
-											>
-												回录实际条款
-											</button>
-										)}
+										) : null}
 										{bet.market_kind === "fixed" &&
 										bet.status === "open" &&
 										!bet.execution_receipt &&
@@ -550,11 +681,25 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 												type="button"
 												data-testid={`open-shop-sheet-${bet.id}`}
 												className="rounded-md border border-primary/50 bg-primary/5 px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-primary/10"
-												onClick={() => setShopSheetBet(bet)}
+												onClick={() => {
+													setShopQueue(undefined);
+													setShopSheetBet(bet);
+												}}
 											>
-												照单打票
+												实票回录 / 打票
 											</button>
 										) : null}
+										<button
+											type="button"
+											data-testid={`cancel-bet-${bet.id}`}
+											onClick={() => {
+												setCancelTargetId(bet.id);
+												setCancelReason("");
+											}}
+											className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+										>
+											作废
+										</button>
 									</span>
 								)}
 							/>
@@ -639,9 +784,9 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 
 						<section aria-labelledby="bets-slips-heading" className="mb-8" data-testid="section-slips">
 							<h2 id="bets-slips-heading" className="mb-3 text-sm font-medium">
-								票级状态 <span className={`${TABULAR_NUMS} text-muted-foreground`}>{slips.data?.length ?? 0}</span>
+								票级状态 <span className={`${TABULAR_NUMS} text-muted-foreground`}>{slipsScoped.length}</span>
 							</h2>
-							{slips.data && slips.data.length > 0 ? (
+							{slipsScoped.length > 0 ? (
 								<div className="overflow-x-auto rounded-lg border border-border">
 									<Table data-density="compact">
 										<TableHeader>
@@ -650,21 +795,25 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 												<TableHead>模式</TableHead>
 												<TableHead>注数</TableHead>
 												<TableHead>票金</TableHead>
-												<TableHead>票盈亏</TableHead>
+												<TableHead>票盈亏 / 奖级结算</TableHead>
 												<TableHead>回录时点</TableHead>
 											</TableRow>
 										</TableHeader>
 										<TableBody>
-											{slips.data.map((slip) => {
-												// 池票回读（报告审计票 07 案例 4）：固定票 0 组合行，
-												// 池票 bet_count/stake_total 恒 0——注数/票金读组合口径。
-												// 判别含隔离行（全隔离池票活口径=0 但非固定票，correctness F1）
+											{slipsScoped.map((slip) => {
 												const isPoolSlip = slip.combination_count > 0 || slip.quarantined_combinations > 0;
+												const poolNet = slip.pool_net_profit ?? null;
 												return (
 													<TableRow key={slip.id} data-testid="slip-row">
 														<TableCell className={TABULAR_NUMS}>{slip.id}</TableCell>
 														<TableCell>
 															<ModeBadge mode={slip.mode} />
+															{slip.pool_market_code ? (
+																<Badge variant="outline" className="ml-1 text-[10px] text-muted-foreground">
+																	{slip.pool_market_code.toUpperCase()}
+																	{slip.pool_period_no ? ` · ${slip.pool_period_no}` : ""}
+																</Badge>
+															) : null}
 														</TableCell>
 														<TableCell className={TABULAR_NUMS}>
 															{isPoolSlip ? slip.combination_count : slip.bet_count}
@@ -674,14 +823,30 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 														</TableCell>
 														<TableCell
 															className={
-																isPoolSlip
+																isPoolSlip && slip.pool_settlement_status !== "settled"
 																	? "whitespace-nowrap text-xs text-muted-foreground"
-																	: `${TABULAR_NUMS} whitespace-nowrap ${pnlClass(slip.profit_total)}`
+																	: `${TABULAR_NUMS} whitespace-nowrap ${pnlClass(isPoolSlip ? poolNet : slip.profit_total)}`
 															}
 														>
 															{isPoolSlip ? (
-																// 奖金引擎未实现：默认零不是实绩，明示待结算（票 07）
-																<span data-testid="slip-pool-pending">待结算（奖金引擎未实现）</span>
+																slip.pool_settlement_status === "settled" && poolNet !== null ? (
+																	<span data-testid="slip-pool-settled">
+																		{poolNet >= 0 ? "+" : ""}
+																		{poolNet.toFixed(2)}
+																		{slip.pool_tax_withheld && slip.pool_tax_withheld > 0
+																			? `（已扣税 ¥${slip.pool_tax_withheld.toFixed(2)}）`
+																			: ""}
+																	</span>
+																) : slip.pool_settlement_status === "awaiting_payout_tier" ? (
+																	<span
+																		data-testid="slip-pool-awaiting-payout"
+																		className="rounded bg-warning/15 px-1.5 py-0.5 text-warning"
+																	>
+																		待补官方派彩奖金
+																	</span>
+																) : (
+																	<span data-testid="slip-pool-pending">待结算（待赛果齐备）</span>
+																)
 															) : (
 																<>
 																	{slip.profit_total >= 0 ? "+" : ""}
@@ -702,6 +867,20 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 								<p className="text-sm text-muted-foreground">无回录票。</p>
 							)}
 						</section>
+						{cancelledDrafts.length > 0 ? (
+							<details className="mb-8 rounded-lg border border-border px-4 py-2.5" data-testid="section-cancelled">
+								<summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+									已作废草稿留痕（{cancelledDrafts.length} 笔 · 不入敞口与验证分母）
+								</summary>
+								<div className="mt-3">
+									<BetTable
+										rows={cancelledDrafts}
+										timePick={(bet) => bet.cancelled_at ?? bet.created_at}
+										emptyText="无已作废记录。"
+									/>
+								</div>
+							</details>
+						) : null}
 					</>
 				) : null}
 
@@ -793,7 +972,7 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 										<span className={`${TABULAR_NUMS} text-xs text-muted-foreground`}>
 											{localTime(fixture.kickoff_utc)} 开赛
 										</span>
-										{openFixtureIds.has(fixture.fixture_id) ? (
+										{fixture.has_open_bet ? (
 											<span className="rounded bg-warning/10 px-1.5 py-0.5 text-xs text-foreground">挂未结注</span>
 										) : null}
 										<button
@@ -975,139 +1154,16 @@ export function BetsPage({ embedded = false }: { embedded?: boolean } = {}) {
 				</section>
 			</div>
 
-			{/* 真实回录 Drawer（票 06 定稿：右侧抽屉 + 提交前快照对照） */}
-			<Drawer
-				open={actualFor !== null}
-				onOpenChange={(open) => setActualFor(open ? actualFor : null)}
-				swipeDirection="right"
-			>
-				<DrawerContent className="mx-0 w-full sm:max-w-md" data-testid="actual-drawer">
-					{actualBet ? (
-						<>
-							<DrawerHeader>
-								<DrawerTitle>回录实际条款</DrawerTitle>
-								<DrawerDescription>
-									建议 #{actualBet.id}（{actualBet.mode === "live" ? "真金" : "纸面"}）——建议快照保留，账务按实际条款。
-								</DrawerDescription>
-							</DrawerHeader>
-							<div className="flex-1 overflow-y-auto p-4 pt-2">
-								<div className="mb-3 flex flex-wrap items-end gap-3">
-									<label className="flex flex-col gap-1 text-xs">
-										<span className="text-muted-foreground">实际金额(¥)</span>
-										<input
-											aria-label="实际金额"
-											type="number"
-											min={1}
-											step="0.01"
-											required
-											data-testid="actual-stake"
-											className="w-28 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
-											value={actualForm.stake}
-											onChange={(event) => setActualForm({ ...actualForm, stake: event.target.value })}
-										/>
-									</label>
-									<label className="flex flex-col gap-1 text-xs">
-										<span className="text-muted-foreground">回录时点（可选）</span>
-										<input
-											aria-label="回录时点"
-											type="datetime-local"
-											data-testid="actual-placed-at"
-											className="rounded-md border border-input bg-background px-2 py-1.5 text-sm"
-											value={actualForm.placedAt}
-											onChange={(event) => setActualForm({ ...actualForm, placedAt: event.target.value })}
-										/>
-									</label>
-								</div>
-
-								<p className="mb-1.5 text-xs font-medium text-muted-foreground">逐腿实际赔率（留空按锁定赔率）</p>
-								<ul className="mb-4 space-y-2">
-									{actualBet.legs.map((leg) => (
-										<li
-											key={leg.fixture_id}
-											className="flex items-center justify-between gap-2 rounded-md border border-border p-2.5 text-sm"
-											data-testid="actual-leg"
-										>
-											<span>
-												<span className="text-xs text-muted-foreground">#{leg.fixture_id}</span>{" "}
-												{leg.market_code === "hhad" ? `让球${leg.goal_line ?? "?"} ` : ""}
-												{SELECTION_LABELS[leg.selection_code] ?? leg.selection_code}
-											</span>
-											<span className="flex items-center gap-2 text-xs">
-												<span className={`${TABULAR_NUMS} text-muted-foreground`}>
-													锁定 @{leg.locked_odds.toFixed(2)}
-												</span>
-												<input
-													aria-label={`#${leg.fixture_id} 实际赔率`}
-													type="number"
-													min={1.01}
-													step="0.01"
-													placeholder={leg.locked_odds.toFixed(2)}
-													className="w-20 rounded-md border border-input bg-background px-2 py-1 text-sm"
-													value={actualForm.oddsByFixture[leg.fixture_id] ?? ""}
-													onChange={(event) =>
-														setActualForm({
-															...actualForm,
-															oddsByFixture: {
-																...actualForm.oddsByFixture,
-																[leg.fixture_id]: event.target.value,
-															},
-														})
-													}
-												/>
-											</span>
-										</li>
-									))}
-								</ul>
-
-								{/* 提交前对照（票 06）：建议快照 vs 实际条款；金额≠建议 → 按实际条款记账提示 */}
-								<div data-testid="actual-compare" className="rounded-md border border-border bg-muted/40 p-3 text-xs">
-									<p className="mb-2 font-medium">建议快照 vs 实际条款</p>
-									<ul className="space-y-1 text-muted-foreground">
-										<li className={TABULAR_NUMS}>
-											金额 ¥{actualBet.stake.toFixed(2)} →{" "}
-											{actualStakeValid ? `¥${actualStakeValue.toFixed(2)}` : "待填写"}
-										</li>
-										{actualBet.legs.map((leg) => {
-											const raw = actualForm.oddsByFixture[leg.fixture_id]?.trim();
-											const value = raw === undefined || raw === "" ? null : Number(raw);
-											return (
-												<li key={leg.fixture_id} className={TABULAR_NUMS}>
-													#{leg.fixture_id} 赔率 {leg.locked_odds.toFixed(2)} →{" "}
-													{value !== null && !Number.isNaN(value) ? value.toFixed(2) : "按锁定价"}
-												</li>
-											);
-										})}
-									</ul>
-									{actualStakeValid && actualStakeValue !== actualBet.stake ? (
-										<p data-testid="actual-diff-note" className="mt-2 rounded bg-warning/10 px-2 py-1 text-foreground">
-											实际金额 ≠ 建议金额——按实际条款记账（真金流水按实际金额入账）。
-										</p>
-									) : null}
-								</div>
-							</div>
-							<DrawerFooter>
-								<button
-									type="button"
-									data-testid="actual-submit"
-									className="w-full rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
-									disabled={recordLive.isPending || !actualStakeValid}
-									onClick={() => submitActual()}
-								>
-									提交
-								</button>
-								<DrawerClose className="rounded-md px-1 py-0.5 text-center text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
-									取消
-								</DrawerClose>
-							</DrawerFooter>
-						</>
-					) : null}
-				</DrawerContent>
-			</Drawer>
 			<ShopExecutionSheet
 				bet={shopSheetBet}
+				queue={shopQueue}
+				onSelectBet={(next) => setShopSheetBet(next)}
 				open={shopSheetBet !== null}
 				onOpenChange={(open) => {
-					if (!open) setShopSheetBet(null);
+					if (!open) {
+						setShopSheetBet(null);
+						setShopQueue(undefined);
+					}
 				}}
 				onRecorded={(msg) => setMessage(msg)}
 			/>

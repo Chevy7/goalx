@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -115,6 +115,44 @@ class StrategyFace:
 
 
 @dataclass(frozen=True)
+class DailyEquityPoint:
+    """纸面账户逐业务日净值点（税额严格归属计税组所属业务日，WC-07 / Ex-A6）。"""
+
+    date: str
+    pre_tax_pnl: float
+    tax_deducted: float
+    after_tax_pnl: float
+    pre_tax_equity: float
+    after_tax_equity: float
+
+
+@dataclass(frozen=True)
+class LiveAttributionFace:
+    """真金实盘四步税后归因聚合（恒等式容差 ±¥0.02，WC-07 / Ex-A6）。"""
+
+    theoretical_ev: float
+    slippage_delta: float
+    clv_delta: float
+    tax_total: float
+    residual: float
+    realized_net_pnl: float
+    settled_n: int = 0
+    receipts_n: int = 0
+    clv_bets_n: int = 0
+
+
+@dataclass(frozen=True)
+class LiveTradingSummaryFace:
+    """剔除出入金与 CostLedger 的纯真金交易净值与回撤摘要（WC-07 / Ex-A6）。"""
+
+    trading_net_pnl: float
+    trading_max_drawdown: float
+    trading_current_drawdown: float
+    trading_curve: list[tuple[str, float]]
+    attribution: LiveAttributionFace
+
+
+@dataclass(frozen=True)
 class PaperAccountFace:
     """全账视图：两策略分列 + 全账合计 + 浮仓/分玩法/税后。"""
 
@@ -139,6 +177,7 @@ class PaperAccountFace:
     receipts_n: int = 0
     clv_delta_total: float = 0.0
     clv_bets_n: int = 0
+    daily_equity: list[DailyEquityPoint] = field(default_factory=list)
 
 
 def _strategy_rows(conn: sqlite3.Connection, strategy: str) -> list[sqlite3.Row]:
@@ -147,7 +186,7 @@ def _strategy_rows(conn: sqlite3.Connection, strategy: str) -> list[sqlite3.Row]
         f"""
         SELECT b.stake, b.status, b.profit, b.settled_at, b.snap_ev_model,
                (SELECT COUNT(*) FROM bet_legs l WHERE l.bet_id = b.id) AS leg_count
-        FROM bets b WHERE b.mode = 'paper' AND {where}
+        FROM bets b WHERE b.mode = 'paper' AND b.cancelled_at IS NULL AND {where}
         ORDER BY b.settled_at, b.id
         """,  # noqa: S608 — where 为二选一常量
         (strategy,) if strategy != MANUAL else (),
@@ -189,7 +228,8 @@ def _roi_per_match(conn: sqlite3.Connection, strategy: str) -> float | None:
                (SELECT GROUP_CONCAT(DISTINCT l.fixture_id) FROM bet_legs l
                 WHERE l.bet_id = b.id) AS fixtures
         FROM bets b
-        WHERE b.mode = 'paper' AND b.status != 'open' AND b.status != 'void'
+        WHERE b.mode = 'paper' AND b.cancelled_at IS NULL
+          AND b.status != 'open' AND b.status != 'void'
           AND {where}
         """,  # noqa: S608 — where 为二选一常量
         (strategy,) if strategy != MANUAL else (),
@@ -256,7 +296,7 @@ def _per_market(conn: sqlite3.Connection) -> list[dict[str, float | int | str]]:
                (SELECT COUNT(*) FROM bet_legs l WHERE l.bet_id = b.id) AS leg_count,
                (SELECT l.market_code FROM bet_legs l WHERE l.bet_id = b.id LIMIT 1)
                    AS first_market
-        FROM bets b WHERE b.mode = 'paper'
+        FROM bets b WHERE b.mode = 'paper' AND b.cancelled_at IS NULL
         """
     ).fetchall()
     pool_rows = conn.execute(
@@ -290,7 +330,7 @@ def _floating(conn: sqlite3.Connection) -> tuple[float, float]:
     fixed = conn.execute(
         """
         SELECT COALESCE(SUM(stake), 0) AS s FROM bets
-        WHERE mode = 'paper' AND status = 'open'
+        WHERE mode = 'paper' AND status = 'open' AND cancelled_at IS NULL
         """
     ).fetchone()
     pool = conn.execute(
@@ -338,6 +378,8 @@ class _SettledBetCtx:
     status: str
     stake: float
     payout: float | None
+    profit: float
+    settled_at: str | None
     # 计税组两键（同人=纸面单一纳税人假设）：游戏与期次
     game: str  # 固定="jc"；池="pool:<market>"（缺期次面="pool-slip:<id>"）
     period: str | None  # 竞彩=票内最晚编号业务日；池=期号；缺=None
@@ -345,11 +387,13 @@ class _SettledBetCtx:
 
 
 def _settled_bet_context(conn: sqlite3.Connection) -> dict[int, _SettledBetCtx]:
-    """已结算（含 void）纸面注 → {bet_id: 归集上下文}（一次查询面，只读）。"""
+    """已结算（含 void，剔除作废草稿）纸面注 → {bet_id: 归集上下文}（只读）。"""
     bets = conn.execute(
         """
-        SELECT b.id, b.status, b.stake, b.payout, b.market_kind, b.slip_id
-        FROM bets b WHERE b.mode = 'paper' AND b.status != 'open'
+        SELECT b.id, b.status, b.stake, b.payout, b.profit, b.settled_at,
+               b.market_kind, b.slip_id
+        FROM bets b
+        WHERE b.mode = 'paper' AND b.status != 'open' AND b.cancelled_at IS NULL
         ORDER BY b.settled_at, b.id
         """
     ).fetchall()
@@ -360,7 +404,7 @@ def _settled_bet_context(conn: sqlite3.Connection) -> dict[int, _SettledBetCtx]:
         """
         SELECT l.bet_id, l.fixture_id FROM bet_legs l
         JOIN bets b ON b.id = l.bet_id
-        WHERE b.mode = 'paper' AND b.status != 'open'
+        WHERE b.mode = 'paper' AND b.status != 'open' AND b.cancelled_at IS NULL
         """
     ):
         legs.setdefault(int(leg["bet_id"]), set()).add(int(leg["fixture_id"]))
@@ -405,11 +449,271 @@ def _settled_bet_context(conn: sqlite3.Connection) -> dict[int, _SettledBetCtx]:
             status=str(row["status"]),
             stake=float(row["stake"]),
             payout=None if row["payout"] is None else float(row["payout"]),
+            profit=float(row["profit"] or 0.0),
+            settled_at=(
+                str(row["settled_at"]) if row["settled_at"] is not None else None
+            ),
             game=game,
             period=period,
             fixtures=fixtures,
         )
     return context
+
+
+def _bet_business_day(bet: _SettledBetCtx) -> str | None:
+    """计税组/纸面日桶业务日：竞彩优先取最晚比赛编号业务日，否则回退结算北京业务日。"""
+    if bet.game == "jc" and bet.period is not None:
+        return bet.period
+    if bet.settled_at:
+        try:
+            return beijing_business_date(datetime.fromisoformat(bet.settled_at))
+        except ValueError:
+            return bet.settled_at[:10]
+    return None
+
+
+def _build_daily_equity(
+    ctx: dict[int, _SettledBetCtx],
+) -> list[DailyEquityPoint]:
+    """按计税组所属业务日归集税前盈亏与税额，消除末日一次性扣税断崖（WC-07）。"""
+    if not ctx:
+        return []
+    pre_tax_by_day: dict[str, float] = {}
+    group_prizes: dict[tuple[str, str], float] = {}
+    group_day: dict[tuple[str, str], str] = {}
+
+    for bet_id, bet in ctx.items():
+        day = _bet_business_day(bet)
+        if day is None:
+            continue
+        pre_tax_by_day[day] = pre_tax_by_day.get(day, 0.0) + bet.profit
+        key = (bet.game, bet.period or f"bet:{bet_id}")
+        prev_day = group_day.get(key)
+        if prev_day is None or day > prev_day:
+            group_day[key] = day
+        if bet.status == "won":
+            group_prizes[key] = group_prizes.get(key, 0.0) + float(bet.payout or 0.0)
+
+    tax_by_day: dict[str, float] = {}
+    for key, prize in group_prizes.items():
+        tax_val = tax_on_prize(prize)[0]
+        if tax_val > 0 and key in group_day:
+            gday = group_day[key]
+            tax_by_day[gday] = tax_by_day.get(gday, 0.0) + tax_val
+
+    all_days = sorted(set(pre_tax_by_day) | set(tax_by_day))
+    pre_running = INITIAL_BANKROLL
+    after_running = INITIAL_BANKROLL
+    points: list[DailyEquityPoint] = []
+    for day in all_days:
+        pre_pnl = round(pre_tax_by_day.get(day, 0.0), 2)
+        tax_ded = round(tax_by_day.get(day, 0.0), 2)
+        after_pnl = round(pre_pnl - tax_ded, 2)
+        pre_running = round(pre_running + pre_pnl, 2)
+        after_running = round(after_running + after_pnl, 2)
+        points.append(
+            DailyEquityPoint(
+                date=day,
+                pre_tax_pnl=pre_pnl,
+                tax_deducted=tax_ded,
+                after_tax_pnl=after_pnl,
+                pre_tax_equity=pre_running,
+                after_tax_equity=after_running,
+            )
+        )
+    return points
+
+
+def compute_trading_pnl_curve(
+    daily_pnls: Sequence[tuple[str, float]],
+) -> tuple[list[tuple[str, float]], float, float, float]:
+    """
+    纯交易累计净盈亏曲线与回撤（严格剔除出入金与期间成本，WC-07 / Ex-A6）。
+
+    返回 ``(curve, trading_net_pnl, max_drawdown, current_drawdown)``。
+    """
+    if not daily_pnls:
+        return [], 0.0, 0.0, 0.0
+    by_day: dict[str, float] = {}
+    for day, pnl in daily_pnls:
+        by_day[day] = by_day.get(day, 0.0) + float(pnl)
+    running = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    curve: list[tuple[str, float]] = []
+    for day in sorted(by_day):
+        running = round(running + by_day[day], 2) + 0.0
+        curve.append((day, running))
+        peak = max(peak, running)
+        max_dd = max(max_dd, peak - running)
+    cur_dd = round(max(0.0, peak - running), 2) + 0.0
+    return curve, running, round(max_dd, 2) + 0.0, cur_dd
+
+
+def _load_live_bet_legs_meta(
+    conn: sqlite3.Connection, bet_ids: list[int]
+) -> tuple[dict[int, set[int]], dict[int, float], dict[int, str]]:
+    marks = ",".join("?" for _ in bet_ids)
+    legs_by_bet: dict[int, set[int]] = {}
+    joint_by_bet: dict[int, float] = {}
+    for leg in conn.execute(
+        f"""
+        SELECT bet_id, fixture_id, COALESCE(actual_odds, locked_odds) AS eff_odds
+        FROM bet_legs WHERE bet_id IN ({marks})
+        """,  # noqa: S608
+        bet_ids,
+    ).fetchall():
+        bid = int(leg["bet_id"])
+        legs_by_bet.setdefault(bid, set()).add(int(leg["fixture_id"]))
+        joint_by_bet[bid] = joint_by_bet.get(bid, 1.0) * float(leg["eff_odds"])
+    jc_dates = jingcai_business_dates(
+        conn, sorted({fid for fids in legs_by_bet.values() for fid in fids})
+    )
+    return legs_by_bet, joint_by_bet, jc_dates
+
+
+def _live_slippage_summary(
+    conn: sqlite3.Connection, bet_ids: list[int]
+) -> tuple[float, int]:
+    if not table_exists(conn, "bet_execution_receipts"):
+        return 0.0, 0
+    marks = ",".join("?" for _ in bet_ids)
+    r_rows = conn.execute(
+        f"""
+        SELECT COALESCE(b.actual_stake, b.stake) AS eff_stake,
+               r.decision_joint_odds, r.terminal_odds, r.slippage_ev_delta
+        FROM bets b
+        JOIN bet_execution_receipts r ON r.bet_id = b.id
+        WHERE b.id IN ({marks})
+          AND b.status IN ('won', 'lost')
+          AND r.outcome = 'purchased'
+        """,  # noqa: S608
+        bet_ids,
+    ).fetchall()
+    slippage_total = 0.0
+    for r_row in r_rows:
+        stake_val = float(r_row["eff_stake"] or 0.0)
+        if r_row["slippage_ev_delta"] is not None:
+            slippage_total += float(r_row["slippage_ev_delta"]) * stake_val
+        else:
+            dec_odds = float(r_row["decision_joint_odds"] or 0.0)
+            term_odds = float(r_row["terminal_odds"] or 0.0)
+            if dec_odds > 0.0:
+                slippage_total += ((term_odds - dec_odds) / dec_odds) * stake_val
+    return slippage_total, len(r_rows)
+
+
+def _row_ev_and_clv_delta(
+    row: sqlite3.Row, eff_stake: float, joint_odds: float
+) -> tuple[float, float, int]:
+    ev_raw = (
+        row["snap_ev_consensus"]
+        if row["snap_ev_consensus"] is not None
+        else row["snap_ev_model"]
+    )
+    ev_delta = float(ev_raw) * eff_stake if ev_raw is not None else 0.0
+    if row["clv"] is not None:
+        return ev_delta, float(row["clv"]) * joint_odds * eff_stake, 1
+    return ev_delta, 0.0, 0
+
+
+def live_trading_and_attribution_face(
+    conn: sqlite3.Connection,
+) -> LiveTradingSummaryFace:
+    """真金实盘纯交易净盈亏、回撤曲线与四步税后归因瀑布（WC-07 / Ex-A6）。"""
+    rows = conn.execute(
+        """
+        SELECT b.id, b.status, b.stake, b.actual_stake, b.payout, b.profit,
+               b.settled_at, b.clv, b.snap_ev_consensus, b.snap_ev_model
+        FROM bets b
+        WHERE b.mode = 'live'
+          AND b.cancelled_at IS NULL
+          AND b.status != 'open'
+          AND b.settled_at IS NOT NULL
+          AND (b.purchased = 1 OR b.decision_stage = 'purchased_live')
+        ORDER BY b.settled_at, b.id
+        """
+    ).fetchall()
+    if not rows:
+        return LiveTradingSummaryFace(
+            trading_net_pnl=0.0,
+            trading_max_drawdown=0.0,
+            trading_current_drawdown=0.0,
+            trading_curve=[],
+            attribution=LiveAttributionFace(
+                theoretical_ev=0.0,
+                slippage_delta=0.0,
+                clv_delta=0.0,
+                tax_total=0.0,
+                residual=0.0,
+                realized_net_pnl=0.0,
+            ),
+        )
+
+    bet_ids = [int(r["id"]) for r in rows]
+    legs_by_bet, joint_by_bet, jc_dates = _load_live_bet_legs_meta(conn, bet_ids)
+
+    daily_entries: list[tuple[str, float]] = []
+    prizes_by_group: dict[tuple[str, str], float] = {}
+    theoretical_ev = 0.0
+    clv_total = 0.0
+    clv_bets_n = 0
+
+    for row in rows:
+        bid = int(row["id"])
+        status = str(row["status"])
+        eff_stake = float(
+            row["actual_stake"] if row["actual_stake"] is not None else row["stake"]
+        )
+        profit = float(row["profit"] or 0.0)
+        s_day = beijing_business_date(datetime.fromisoformat(str(row["settled_at"])))
+        daily_entries.append((s_day, profit))
+
+        if status == "won":
+            fids = legs_by_bet.get(bid, set())
+            period = max(
+                (jc_dates[fid] for fid in fids if fid in jc_dates), default=None
+            )
+            gkey = ("jc", period or f"bet:{bid}")
+            prizes_by_group[gkey] = prizes_by_group.get(gkey, 0.0) + float(
+                row["payout"] or 0.0
+            )
+        if status in ("won", "lost"):
+            ev_d, clv_d_row, clv_inc = _row_ev_and_clv_delta(
+                row, eff_stake, joint_by_bet.get(bid, 1.0)
+            )
+            theoretical_ev += ev_d
+            clv_total += clv_d_row
+            clv_bets_n += clv_inc
+
+    slippage_total, receipts_n = _live_slippage_summary(conn, bet_ids)
+    curve, pre_tax_net, max_dd, cur_dd = compute_trading_pnl_curve(daily_entries)
+    tax_total = round(
+        sum(tax_on_prize(prize)[0] for prize in prizes_by_group.values()), 2
+    )
+    realized_net_pnl = round(pre_tax_net - tax_total, 2) + 0.0
+    t_ev = round(theoretical_ev, 2) + 0.0
+    slip_d = round(slippage_total, 2) + 0.0
+    clv_d = round(clv_total, 2) + 0.0
+    residual = round(realized_net_pnl - (t_ev + slip_d + clv_d - tax_total), 2) + 0.0
+
+    return LiveTradingSummaryFace(
+        trading_net_pnl=pre_tax_net,
+        trading_max_drawdown=max_dd,
+        trading_current_drawdown=cur_dd,
+        trading_curve=curve,
+        attribution=LiveAttributionFace(
+            theoretical_ev=t_ev,
+            slippage_delta=slip_d,
+            clv_delta=clv_d,
+            tax_total=tax_total,
+            residual=residual,
+            realized_net_pnl=realized_net_pnl,
+            settled_n=len(rows),
+            receipts_n=receipts_n,
+            clv_bets_n=clv_bets_n,
+        ),
+    )
 
 
 def _slippage_and_clv_totals(
@@ -490,7 +794,8 @@ def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
         for row in conn.execute(
             """
             SELECT DISTINCT strategy_version FROM bets
-            WHERE mode = "paper" AND strategy_version IS NOT NULL
+            WHERE mode = "paper" AND cancelled_at IS NULL
+              AND strategy_version IS NOT NULL
             """
         )
     }
@@ -500,6 +805,7 @@ def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
     floating_fixed, floating_pool = _floating(conn)
     settled_ctx = _settled_bet_context(conn)
     tax_total, after_tax = _after_tax(settled_ctx)
+    daily_equity = _build_daily_equity(settled_ctx)
     # 分母收窄（票 13）：已结算、合格（非 void 退款）、按场独立的暴露数——
     # 未结注与同场多锚不虚增「样本充足」（prereg 判读规则的独立暴露语义）。
     # partial（赛果更正回待开，correctness F1）非最终结算，不入分母
@@ -530,6 +836,7 @@ def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
         receipts_n=receipts_n,
         clv_delta_total=clv_total,
         clv_bets_n=clv_bets_n,
+        daily_equity=daily_equity,
     )
 
 
@@ -601,7 +908,7 @@ def edge_source_faces(conn: sqlite3.Connection) -> list[EdgeSourceFace]:
                (SELECT GROUP_CONCAT(DISTINCT l.fixture_id) FROM bet_legs l
                 WHERE l.bet_id = b.id) AS fixtures
         FROM bets b
-        WHERE b.mode = 'paper' AND b.edge_source IS NOT NULL
+        WHERE b.mode = 'paper' AND b.cancelled_at IS NULL AND b.edge_source IS NOT NULL
         ORDER BY b.settled_at, b.id
         """
     ).fetchall()
@@ -860,7 +1167,8 @@ def probe_clv_reading(conn: sqlite3.Connection) -> ProbeClvReading:
                b.placed_at, b.created_at,
                l.fixture_id, l.locked_odds
         FROM bets b JOIN bet_legs l ON l.bet_id = b.id
-        WHERE b.mode = 'paper' AND b.strategy_version IS NOT NULL
+        WHERE b.mode = 'paper' AND b.cancelled_at IS NULL
+          AND b.strategy_version IS NOT NULL
           AND b.status != 'open'
         ORDER BY b.settled_at, b.id, l.id
         """

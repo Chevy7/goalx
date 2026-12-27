@@ -1,4 +1,4 @@
-import type { GoalsFixture, TodayFixture } from "../api/goalx";
+import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/goalx";
 import { SELECTIONS, type Selection, signedCny } from "./ui";
 
 /**
@@ -281,7 +281,7 @@ export function buildHadCombo(input: {
 
 	const notes = [
 		`排序：EV × 置信（置信 = books/${config.confidenceBooks} 截断 1），取前 ${config.maxPicks} 条`,
-		`单注注额：flat 档 = bankroll ${(config.stake.flatFraction * 100).toFixed(0)}%（区间 ${(config.stake.minFraction * 100).toFixed(0)}–${(config.stake.maxFraction * 100).toFixed(0)}%，竞彩最低 ¥${config.stake.minStakeCny}）——纸面期一律 flat，仓位细化随票 06`,
+		`单注注额：flat 档 = bankroll ${(config.stake.flatFraction * 100).toFixed(0)}%（区间 ${(config.stake.minFraction * 100).toFixed(0)}–${(config.stake.maxFraction * 100).toFixed(0)}%，竞彩最低 ¥${config.stake.minStakeCny}）——纸面模拟固定比例以保持验证指标无偏`,
 		"同场不重复；EV≤0 不入选；单关须单固（非单固场的正 EV 见下方推荐流自行研判）",
 		`串关 ≤${config.maxPicks} 腿（竞彩仅 2串1）`,
 		"预期口径随票型：单关 = EV×注额 线性合计；2串1 = 注金×联合EV（见票型区）——EV 是诊断量非机会信号，见词典",
@@ -342,24 +342,39 @@ export function isGoalsPickable(fixture: GoalsFixture, market: GoalsMarket, now:
 	return !Number.isNaN(kickoff) && kickoff > now;
 }
 
+/** 进球类推荐流排序口径：默认保守下界 ev_lower，可切换点估计 ev 对照（WC-04 / Ex-A4）。 */
+export type GoalsEvRankMode = "ev_lower" | "ev";
+
+/** 提取保守门禁 EV：服务端返回 ev_lower 字段时严格以其为准；仅旧合成桩缺该键时回退点估计。 */
+export function effectiveGoalsConservativeEv(sel: GoalsSelection): number | null {
+	if ("ev_lower" in sel && sel.ev_lower !== undefined) {
+		return sel.ev_lower;
+	}
+	return sel.ev ?? null;
+}
+
 /** 一场一个玩法里的最优选项得分（>0 才排前；无模型/无正 EV = 0）。 */
-function bestGoalsScore(fixture: GoalsFixture, market: GoalsMarket): number {
+function bestGoalsScore(fixture: GoalsFixture, market: GoalsMarket, rankMode: GoalsEvRankMode = "ev_lower"): number {
 	const block = market === "ttg" ? fixture.ttg : fixture.crs;
 	let best = 0;
 	for (const sel of block?.selections ?? []) {
-		if (sel.ev !== null && sel.ev !== undefined && sel.ev > 0) {
-			best = Math.max(best, sel.ev);
+		const val = rankMode === "ev_lower" ? effectiveGoalsConservativeEv(sel) : (sel.ev ?? null);
+		if (val !== null && val !== undefined && val > 0) {
+			best = Math.max(best, val);
 		}
 	}
 	return best;
 }
 
-/** 推荐流排序（独立于 bankroll）：两玩法最优 score 降序，无正 EV 场按开赛时间沉底。 */
-export function rankGoalsFixturesForFeed(fixtures: GoalsFixture[]): GoalsFixture[] {
+/** 推荐流排序（独立于 bankroll）：默认按保守下界 ev_lower 降序（可切点估计对照），无正值场按开赛时间沉底。 */
+export function rankGoalsFixturesForFeed(
+	fixtures: GoalsFixture[],
+	rankMode: GoalsEvRankMode = "ev_lower",
+): GoalsFixture[] {
 	return fixtures.slice().sort((a, b) => {
 		const diff =
-			Math.max(bestGoalsScore(b, "ttg"), bestGoalsScore(b, "crs")) -
-			Math.max(bestGoalsScore(a, "ttg"), bestGoalsScore(a, "crs"));
+			Math.max(bestGoalsScore(b, "ttg", rankMode), bestGoalsScore(b, "crs", rankMode)) -
+			Math.max(bestGoalsScore(a, "ttg", rankMode), bestGoalsScore(a, "crs", rankMode));
 		return diff !== 0 ? diff : kickoffMs(a) - kickoffMs(b);
 	});
 }
@@ -401,6 +416,10 @@ export function buildGoalsCombo(input: {
 				continue;
 			}
 			for (const sel of (market === "ttg" ? fixture.ttg : fixture.crs)?.selections ?? []) {
+				const evLower = effectiveGoalsConservativeEv(sel);
+				if (evLower === null || evLower <= 0) {
+					continue;
+				}
 				if (sel.ev === null || sel.ev === undefined || sel.ev <= 0) {
 					continue;
 				}
@@ -417,7 +436,7 @@ export function buildGoalsCombo(input: {
 					odds: sel.odds,
 					probability: sel.probability,
 					ev: sel.ev,
-					score: sel.ev,
+					score: evLower,
 				});
 			}
 		}
@@ -440,9 +459,9 @@ export function buildGoalsCombo(input: {
 	}
 
 	const notes = [
-		`排序：模型 EV 降序取前 ${config.maxPicks} 注（进球类无欧赔 books、模型 CI 仅 had——置信信号缺位，v1 不加权）`,
-		`单注注额：flat 档 = bankroll ${(config.stake.flatFraction * 100).toFixed(0)}%（区间 ${(config.stake.minFraction * 100).toFixed(0)}–${(config.stake.maxFraction * 100).toFixed(0)}%，竞彩最低 ¥${config.stake.minStakeCny}）——纸面期一律 flat，仓位细化随票 06`,
-		"进球类以单关为主：不组串；同场不重复；EV≤0 不入选；单关须单固",
+		`排序：保守下界 EV_lower 降序取前 ${config.maxPicks} 注（硬性要求 EV_lower > 0 阻断高赔长尾假阳性；置信信号缺位不加权）`,
+		`单注注额：flat 档 = bankroll ${(config.stake.flatFraction * 100).toFixed(0)}%（区间 ${(config.stake.minFraction * 100).toFixed(0)}–${(config.stake.maxFraction * 100).toFixed(0)}%，竞彩最低 ¥${config.stake.minStakeCny}）——纸面模拟固定比例以保持验证指标无偏`,
+		"进球类以单关为主：不组串；同场不重复；EV_lower≤0 不入选；单关须单固",
 		"预期收益 = EV × 注额（模型×竞彩价口径——概率由比分矩阵推导，非市场共识；与胜平负页的共识 EV 不同源，见词典）",
 	];
 

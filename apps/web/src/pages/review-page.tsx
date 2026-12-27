@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
 	fetchFixtureEvidence,
 	fetchReviewQueue,
@@ -14,12 +15,11 @@ import { fixtureEvidenceKey, reviewQueueKey } from "../lib/query-keys";
 import { pct, shortTime, TABULAR_NUMS } from "../lib/ui";
 
 /**
- * 票 14：复核页点亮（复核闭环人工面 + 盲评入口目的地）。
+ * 票 14 / WC-08：复核页（复核上下文就地展开 + `?fixtureId=` 深链 + 严格对称真匿名盲评）。
  *
- * - 复核队列：赛前 JS 路由 / 赛后一对一错两类 open 项，结论三分类
- *   （关键贡献/无关/误导）只进评测集（票 05 冻结），不改预测工件；
- * - 盲评：双周匿名二选一（甲/乙 = ML 摘要 vs 情报线证据卡，顺序随机）
- *   ——匿名是方法要求：选完才揭晓对应轨道；同周期同场次幂等。
+ * - 复核队列：支持行内展开查看三轨概率向量、存证情报时间线、完场官方比分与「打开单场深研」直达；
+ * - 盲评：提交前彻底隐藏一切轨道识别文案（无“量化模型/情报线/scout/analyst/ML/LLM”字样或时间指纹），
+ *   甲/乙卡片完全对称；缺任一轨时诚实禁用双侧投票；提交后才揭晓归属与推理依据。
  */
 
 const VERDICTS = [
@@ -28,16 +28,30 @@ const VERDICTS = [
 	{ value: "misleading", label: "误导" },
 ] as const;
 
-/** 双周期次标签：2026 年第 N 个双周（B1 起）。 */
 function biweekCycle(now = new Date()): string {
 	const start = Date.UTC(now.getUTCFullYear(), 0, 1);
 	const day = Math.floor((now.getTime() - start) / 86_400_000);
 	return `${now.getUTCFullYear()}-B${Math.floor(day / 14) + 1}`;
 }
 
-function QueueRow({ item }: { item: ReviewQueueItem }) {
+function parseFixtureIdSearch(rawSearch: Record<string, unknown>): number | null {
+	const raw = rawSearch["fixtureId"];
+	if (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) return raw;
+	if (typeof raw === "string" && /^[1-9]\d*$/u.test(raw.trim())) return Number(raw.trim());
+	return null;
+}
+
+function QueueRow({ item, defaultExpanded = false }: { item: ReviewQueueItem; defaultExpanded?: boolean }) {
 	const queryClient = useQueryClient();
+	const [expanded, setExpanded] = useState(defaultExpanded);
 	const [message, setMessage] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (defaultExpanded) {
+			setExpanded(true);
+		}
+	}, [defaultExpanded]);
+
 	const verdict = useMutation({
 		mutationFn: (classification: string) =>
 			submitReviewVerdict(item.id, {
@@ -49,43 +63,141 @@ function QueueRow({ item }: { item: ReviewQueueItem }) {
 		},
 		onError: () => setMessage("提交失败，稍后重试"),
 	});
+
+	const tracks = item.tracks ?? {};
+	const intels = item.intels ?? [];
+
 	return (
-		<tr data-testid="review-queue-row">
-			<td className="border-t border-border px-2 py-2">
-				{item.home_team} vs {item.away_team}
-				<span className="ml-1 text-xs text-muted-foreground">{item.competition}</span>
-			</td>
-			<td className="border-t border-border px-2 py-2 text-xs">
-				{item.route === "pre_match" ? "赛前分歧" : "赛后一对一错"}
-				{item.js_value !== null ? <span className={`${TABULAR_NUMS} ml-1`}>JS {item.js_value.toFixed(3)}</span> : null}
-			</td>
-			<td className="border-t border-border px-2 py-2 text-xs text-muted-foreground">{shortTime(item.created_at)}</td>
-			<td className="border-t border-border px-2 py-2">
-				<div className="flex flex-wrap items-center gap-1.5">
-					{VERDICTS.map((v) => (
+		<Fragment>
+			<tr data-testid="review-queue-row" data-fixture-id={item.fixture_id}>
+				<td className="border-t border-border px-2 py-2">
+					<div className="flex flex-wrap items-center gap-2">
+						<span className="font-medium">
+							{item.home_team} vs {item.away_team}
+						</span>
+						<span className="text-xs text-muted-foreground">{item.competition}</span>
+						{item.final_score ? (
+							<span className={`rounded bg-muted px-1.5 py-0.5 text-xs ${TABULAR_NUMS}`}>完场 {item.final_score}</span>
+						) : null}
+					</div>
+					<div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
 						<button
-							key={v.value}
 							type="button"
-							data-testid={`verdict-${v.value}`}
-							disabled={verdict.isPending}
-							className="rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-muted disabled:opacity-40"
-							onClick={() => verdict.mutate(v.value)}
+							aria-expanded={expanded}
+							data-testid={`review-expand-${item.id}`}
+							onClick={() => setExpanded((prev) => !prev)}
+							className="text-info underline-offset-2 hover:underline"
 						>
-							{v.label}
+							{expanded ? "收起上下文" : "展开三轨与情报"}
 						</button>
-					))}
-					{message ? <span className="text-xs text-info">{message}</span> : null}
-				</div>
-			</td>
-		</tr>
+						<Link
+							to="/fixtures/$id"
+							params={{ id: String(item.fixture_id) }}
+							data-testid={`review-open-research-${item.fixture_id}`}
+							className="text-info underline-offset-2 hover:underline"
+						>
+							打开单场深研
+						</Link>
+					</div>
+				</td>
+				<td className="border-t border-border px-2 py-2 text-xs">
+					{item.route === "pre_match" ? "赛前分歧" : "赛后一对一错"}
+					{item.js_value !== null ? (
+						<span className={`${TABULAR_NUMS} ml-1`}>JS {item.js_value.toFixed(3)}</span>
+					) : null}
+				</td>
+				<td className="border-t border-border px-2 py-2 text-xs text-muted-foreground">{shortTime(item.created_at)}</td>
+				<td className="border-t border-border px-2 py-2">
+					<div className="flex flex-wrap items-center gap-1.5">
+						{VERDICTS.map((v) => (
+							<button
+								key={v.value}
+								type="button"
+								data-testid={`verdict-${v.value}`}
+								disabled={verdict.isPending}
+								className="rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-muted disabled:opacity-40"
+								onClick={() => verdict.mutate(v.value)}
+							>
+								{v.label}
+							</button>
+						))}
+						{message ? <span className="text-xs text-info">{message}</span> : null}
+					</div>
+				</td>
+			</tr>
+			{expanded ? (
+				<tr data-testid={`review-context-${item.id}`} className="bg-surface-2/60 text-xs">
+					<td colSpan={4} className="border-t border-border px-3 py-3">
+						<div className="grid gap-3 md:grid-cols-2">
+							<div className="space-y-1.5">
+								<div className="font-medium text-foreground">
+									三轨概率对照 · 完场比分：{item.final_score ?? "未完场"}
+								</div>
+								{(
+									[
+										["ml", "ML 量化轨"],
+										["llm", "LLM 情报轨"],
+										["fused", "Fused 融合轨"],
+									] as const
+								).map(([key, label]) => {
+									const tr = tracks[key] ?? null;
+									return (
+										<div
+											key={key}
+											className="flex items-center justify-between rounded border border-border bg-card px-2 py-1"
+										>
+											<span className="text-muted-foreground">{label}</span>
+											{tr ? (
+												<span className={TABULAR_NUMS}>
+													胜 {pct(tr.h, 1)} / 平 {pct(tr.d, 1)} / 负 {pct(tr.a, 1)}
+												</span>
+											) : (
+												<span className="text-muted-foreground">未生成</span>
+											)}
+										</div>
+									);
+								})}
+							</div>
+							<div className="space-y-1.5">
+								<div className="font-medium text-foreground">存证情报时间线（{intels.length} 条）</div>
+								{intels.length === 0 ? (
+									<p className="text-muted-foreground">暂无已归档情报记录。</p>
+								) : (
+									<ul className="space-y-1">
+										{intels.map((intel) => (
+											<li
+												key={`${intel.source}-${intel.collected_at}-${intel.text.slice(0, 20)}`}
+												className="rounded border border-border bg-card px-2 py-1"
+											>
+												<div className={`text-[11px] text-muted-foreground ${TABULAR_NUMS}`}>
+													[{intel.source}] {shortTime(intel.collected_at)}
+												</div>
+												<div className="text-foreground">{intel.text}</div>
+											</li>
+										))}
+									</ul>
+								)}
+							</div>
+						</div>
+					</td>
+				</tr>
+			) : null}
+		</Fragment>
 	);
 }
 
-function BlindReviewPanel() {
+function BlindReviewPanel({ initialFixtureId }: { initialFixtureId: number | null }) {
 	const cycle = useMemo(() => biweekCycle(), []);
 	const queueQuery = useQuery({ queryKey: reviewQueueKey, queryFn: fetchReviewQueue });
 	const items = queueQuery.data?.items ?? [];
-	const [fixtureId, setFixtureId] = useState<number | null>(null);
+	const [fixtureId, setFixtureId] = useState<number | null>(initialFixtureId);
+
+	useEffect(() => {
+		if (initialFixtureId !== null) {
+			setFixtureId(initialFixtureId);
+		}
+	}, [initialFixtureId]);
+
 	const activeId = fixtureId ?? items[0]?.fixture_id ?? null;
 	const evidenceQuery = useQuery({
 		queryKey: fixtureEvidenceKey(activeId),
@@ -102,8 +214,8 @@ function BlindReviewPanel() {
 			setRevealed(true);
 			setResult(
 				res.recorded
-					? `已记录（${cycle} · 场次 ${activeId}）——两份研判的轨道已揭晓。`
-					: "本期该场次已有盲评记录（幂等吸收），轨道照常揭晓。",
+					? `已记录（${cycle} · 场次 ${activeId}）——两份研判的轨道归属已揭晓。`
+					: "本期该场次已有盲评记录（幂等吸收），轨道归属照常揭晓。",
 			);
 			void queryClient.invalidateQueries({ queryKey: fixtureEvidenceKey(activeId) });
 		},
@@ -111,8 +223,11 @@ function BlindReviewPanel() {
 	});
 
 	const evidence = evidenceQuery.data;
+	const mlTrack = evidence ? (evidence.tracks["ml"] ?? null) : null;
+	const llmTrack = evidence ? (evidence.tracks["fused"] ?? evidence.tracks["llm"] ?? null) : null;
+	const pairComplete = mlTrack !== null && llmTrack !== null;
 	const intelText =
-		evidence && evidence.intels.length > 0 ? evidence.intels.map((i) => i.text).join("；") : "（本场无已存证情报）";
+		evidence && evidence.intels.length > 0 ? evidence.intels.map((i) => i.text).join("；") : "本场无已存证情报条目";
 
 	return (
 		<section
@@ -121,17 +236,17 @@ function BlindReviewPanel() {
 			data-testid="review-blind"
 		>
 			<h2 id="review-blind-heading" className="text-sm font-medium">
-				盲评（双周匿名二选一）
+				盲评（双周严格匿名二选一）
 			</h2>
 			<p className="mt-1 text-xs text-muted-foreground">
-				两份匿名研判（一份只看量化模型、一份看情报线证据卡），选更有说服力的那份——选完揭晓对应轨道。结果只进评测集作定性参考，不作证明支柱。
-				当前周期 <span className={TABULAR_NUMS}>{cycle}</span>。
+				两份匿名预测方案按统一对称结构隐去来源与时间指纹，请选择概率分布更合理的一份；提交后揭晓归属与推理依据。结果只进评测集，当前周期{" "}
+				<span className={TABULAR_NUMS}>{cycle}</span>。
 			</p>
 			{queueQuery.isPending ? (
 				<p className="mt-3 text-xs text-muted-foreground">场次加载中…</p>
 			) : items.length === 0 && activeId === null ? (
 				<p className="mt-3 text-xs text-muted-foreground" data-testid="blind-no-fixture">
-					暂无可盲评场次——待复核队列为空；可直接在证据链区块复制场次 id 后从 URL 进入。
+					暂无可盲评场次——待复核队列为空；也可通过 URL 参数 ?fixtureId= 指定已归档场次进入。
 				</p>
 			) : (
 				<>
@@ -152,32 +267,46 @@ function BlindReviewPanel() {
 									{item.fixture_id} · {item.home_team} vs {item.away_team}
 								</option>
 							))}
+							{activeId !== null && !items.some((item) => item.fixture_id === activeId) ? (
+								<option value={activeId}>场次 #{activeId}</option>
+							) : null}
 						</select>
 					</label>
 					{evidence ? (
-						<div className="mt-3 grid gap-3 sm:grid-cols-2">
-							{order.map((side, idx) => {
-								const label = idx === 0 ? "甲" : "乙";
-								const probs =
-									side === "ml" ? evidence.tracks["ml"] : (evidence.tracks["fused"] ?? evidence.tracks["llm"]);
-								const text =
-									side === "ml"
-										? "仅量化模型（时间衰减 Dixon-Coles）历史强度推导，无情报输入。"
-										: `情报线：${intelText}`;
-								return (
-									<BlindPickCard
-										key={label}
-										label={label}
-										side={side}
-										text={text}
-										probs={probs ?? null}
-										revealed={revealed}
-										pending={blind.isPending}
-										onPick={() => blind.mutate(side)}
-									/>
-								);
-							})}
-						</div>
+						<>
+							{!pairComplete ? (
+								<p
+									role="status"
+									data-testid="blind-missing-track-guard"
+									className="mt-3 rounded-md border border-warning/40 bg-card px-3 py-2 text-xs text-warning"
+								>
+									该轨缺席，暂不可盲评：本场未齐备双轨预测产出，为防止单边泄密已禁用投票按钮。
+								</p>
+							) : null}
+							<div className="mt-3 grid gap-3 sm:grid-cols-2">
+								{order.map((side, idx) => {
+									const label = idx === 0 ? "甲" : "乙";
+									const probs = side === "ml" ? mlTrack : llmTrack;
+									const revealedDetail =
+										side === "ml"
+											? "历史强度泊松分布推导（无文本情报输入）。"
+											: `${probs?.rationale ? `${probs.rationale} · ` : ""}${intelText}`;
+									return (
+										<BlindPickCard
+											key={label}
+											label={label}
+											revealedRoleLabel={side === "ml" ? "量化模型" : "情报线证据卡"}
+											revealedDetail={revealedDetail}
+											probs={probs}
+											pairComplete={pairComplete}
+											revealed={revealed}
+											pending={blind.isPending}
+											onPick={() => blind.mutate(side)}
+										/>
+									);
+								})}
+							</div>
+						</>
 					) : evidenceQuery.isError ? (
 						<p className="mt-3 text-xs text-muted-foreground" data-testid="blind-evidence-error">
 							该场次证据不可得（后端不可达或无数据）——盲评需要两轨研判，暂不能进行。
@@ -198,18 +327,19 @@ function BlindReviewPanel() {
 
 function BlindPickCard({
 	label,
-	side,
-	text,
+	revealedRoleLabel,
+	revealedDetail,
 	probs,
+	pairComplete,
 	revealed,
 	pending,
 	onPick,
 }: {
 	label: string;
-	side: "ml" | "llm";
-	text: string;
-	/** 该轨概率产出；缺席 = null（宁缺毋假：不伪造全零分布，不可投）。 */
+	revealedRoleLabel: string;
+	revealedDetail: string;
 	probs: TrackTriple | null;
+	pairComplete: boolean;
 	revealed: boolean;
 	pending: boolean;
 	onPick: () => void;
@@ -217,28 +347,30 @@ function BlindPickCard({
 	return (
 		<div className="rounded-md border border-border p-3 text-sm" data-testid={`blind-card-${label}`}>
 			<p className="mb-1 font-medium">
-				研判 {label}
+				研判方案 {label}
 				{revealed ? (
 					<span className="ml-2 rounded bg-info/10 px-1 text-xs text-info" data-testid={`blind-reveal-${label}`}>
-						{side === "ml" ? "量化模型" : "情报线证据卡"}
+						{revealedRoleLabel}
 					</span>
 				) : null}
 			</p>
-			<p className="text-xs text-muted-foreground">{text}</p>
 			{probs === null ? (
 				<p className="mt-2 text-xs text-muted-foreground" data-testid={`blind-absent-${label}`}>
-					—（该轨无产出，不可投）
+					—（该轨缺席，无产出不可投）
 				</p>
 			) : (
-				<p className={`${TABULAR_NUMS} mt-2`}>
+				<p className={`${TABULAR_NUMS} mt-2 font-medium`}>
 					胜 {pct(probs.h)} / 平 {pct(probs.d)} / 负 {pct(probs.a)}
 				</p>
 			)}
+			<p className="mt-1.5 text-xs text-muted-foreground">
+				{revealed ? revealedDetail : "匿名三向概率方案 · 提交投票后揭晓归属轨道与依据"}
+			</p>
 			<button
 				type="button"
 				data-testid={`blind-pick-${label}`}
-				disabled={pending || revealed || probs === null}
-				className="mt-2 rounded-md border border-info px-2 py-1 text-xs text-info disabled:opacity-40"
+				disabled={!pairComplete || pending || revealed || probs === null}
+				className="mt-2.5 rounded-md border border-info px-2.5 py-1 text-xs text-info disabled:opacity-40"
 				onClick={onPick}
 			>
 				选这份
@@ -248,6 +380,10 @@ function BlindPickCard({
 }
 
 export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
+	const rawSearch = useRouterState({
+		select: (state) => (state.location.search ?? {}) as Record<string, unknown>,
+	});
+	const targetFixtureId = parseFixtureIdSearch(rawSearch);
 	const queueQuery = useQuery({ queryKey: reviewQueueKey, queryFn: fetchReviewQueue });
 	const items = queueQuery.data?.items ?? [];
 	return (
@@ -269,11 +405,7 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 						<EmptyState
 							variant="backend-unavailable"
 							message="连不上后端，复核队列加载失败。"
-							hint={
-								<>
-									用 <code>task server</code> 启动 API 后重试。
-								</>
-							}
+							hint="请检查本地工作台服务连接后重试。"
 							action={{ label: "重试", onClick: () => void queueQuery.refetch() }}
 						/>
 					) : items.length === 0 && !queueQuery.isPending ? (
@@ -296,7 +428,11 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 								</thead>
 								<tbody>
 									{items.map((item) => (
-										<QueueRow key={item.id} item={item} />
+										<QueueRow
+											key={item.id}
+											item={item}
+											defaultExpanded={targetFixtureId !== null && item.fixture_id === targetFixtureId}
+										/>
 									))}
 								</tbody>
 							</table>
@@ -304,7 +440,7 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 					)}
 				</section>
 
-				<BlindReviewPanel />
+				<BlindReviewPanel initialFixtureId={targetFixtureId} />
 			</div>
 		</PageFrame>
 	);

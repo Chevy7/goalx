@@ -24,7 +24,8 @@ export interface StrategyStateMachineProps {
 	minExposures?: number;
 	conditionsMet: number;
 	conditionsTotal: number;
-	breakers?: readonly RollbackBreaker[];
+	breakers?: readonly RollbackBreaker[] | undefined;
+	onRequestPromote?: (() => void) | undefined;
 }
 
 const DEFAULT_BREAKERS: readonly RollbackBreaker[] = [
@@ -46,6 +47,7 @@ export function StrategyStateMachine({
 	conditionsMet,
 	conditionsTotal,
 	breakers = DEFAULT_BREAKERS,
+	onRequestPromote,
 }: StrategyStateMachineProps) {
 	const currentIndex = STAGES.findIndex((s) => s.key === currentStage);
 	const sampleSufficient = independentExposuresN >= minExposures;
@@ -76,6 +78,7 @@ export function StrategyStateMachine({
 				<button
 					type="button"
 					disabled={!canPromote}
+					onClick={onRequestPromote}
 					data-testid="strategy-promote-btn"
 					className="rounded-md border border-border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
 				>

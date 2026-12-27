@@ -11,10 +11,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import deque
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from goalx_backend.betting import versioning
 from goalx_backend.betting.store import (
     count_unpurchased_open,
     dedupe_by_decision,
@@ -40,6 +41,36 @@ REVIEW_MIN_SAMPLES = 10
 REVIEW_MISLEADING_MAX = (
     0.10  # 严于 m3_report._MISLEADING_MAX_SHARE(0.20)：此处是逐条复核准入门
 )
+CORE_PROMOTION_KEYS: tuple[str, ...] = ("clv_beat", "market_skill", "review_errors")
+
+
+class CircuitBreakerView(BaseModel):
+    """自动回滚熔断器实时状态（WC-08）。"""
+
+    key: str
+    label: str
+    status: Literal["ok", "tripped", "monitoring"]
+    detail: str
+
+
+class StrategyLifecycleItemView(BaseModel):
+    """已注册策略版本的六梯状态机与实战样本摘要（WC-08）。"""
+
+    version_id: int
+    label: str
+    estimator_version: str
+    calibration_version: str
+    params_version: str
+    state: str
+    created_at: str
+    last_transition_at: str
+    last_actor: str
+    last_reason: str
+    bets_n: int
+    settled_n: int
+    profit_settled: float
+    clv_n: int
+    mean_clv: float | None = None
 
 
 class BacktestRunView(BaseModel):
@@ -101,6 +132,10 @@ class ValidationProgressView(BaseModel):
     clv: ClvReport
     forward: ForwardSkillReport
     latest_run: BacktestRunView | None = None
+    independent_exposures_n: int = 0
+    active_stage: str = "shadow"
+    breakers: list[CircuitBreakerView] = Field(default_factory=list)
+    strategies: list[StrategyLifecycleItemView] = Field(default_factory=list)
 
 
 def _run_view(row: sqlite3.Row, overall: dict[str, Any] | None) -> BacktestRunView:
@@ -241,7 +276,19 @@ def _review_condition(review_counts: dict[str, int]) -> ConditionProgress:
     )
 
 
-def validation_progress(
+def _resolve_active_stage(
+    lifecycles: list[versioning.StrategyVersionLifecycleRow],
+) -> str:
+    ladder_states = [row.state for row in lifecycles if row.state in versioning.LADDER]
+    if ladder_states:
+        highest = max(ladder_states, key=versioning.LADDER.index)
+        return highest.value
+    if lifecycles:
+        return lifecycles[-1].state.value
+    return "shadow"
+
+
+def validation_progress(  # noqa: PLR0913
     conn: sqlite3.Connection,
     *,
     research_conn: sqlite3.Connection | None = None,
@@ -249,6 +296,8 @@ def validation_progress(
     review_counts: dict[str, int] | None = None,
     duck_con: quote_evidence.DuckCon | None = None,
     asof_batch: fwd.AsOfBatch | None = None,
+    sentinel_status: versioning.BreakerStatus = "monitoring",
+    sentinel_detail: str = "",
 ) -> ValidationProgressView:
     """
     验证页主数据（票 34 边界）：
@@ -340,9 +389,16 @@ def validation_progress(
         if run_row is not None
         else None
     )
+    lifecycles = versioning.list_strategy_lifecycles(conn)
+    breakers_raw = versioning.evaluate_circuit_breakers(
+        conn,
+        sentinel_status=sentinel_status,
+        sentinel_detail=sentinel_detail,
+    )
+    paper_counts = _mode_counts(paper_rows, paper_dups)
     return ValidationProgressView(
         conditions=conditions,
-        paper=_mode_counts(paper_rows, paper_dups),
+        paper=paper_counts,
         live=_mode_counts(live_rows, live_dups),
         unpurchased_open=count_unpurchased_open(conn),
         yield_curve=_yield_curve(paper_rows if yield_mode == "paper" else live_rows),
@@ -350,4 +406,35 @@ def validation_progress(
         clv=clv_stats,
         forward=forward,
         latest_run=latest_view,
+        independent_exposures_n=paper_counts.unique_bets,
+        active_stage=_resolve_active_stage(lifecycles),
+        breakers=[
+            CircuitBreakerView(
+                key=b.key,
+                label=b.label,
+                status=b.status,
+                detail=b.detail,
+            )
+            for b in breakers_raw
+        ],
+        strategies=[
+            StrategyLifecycleItemView(
+                version_id=row.version_id,
+                label=row.label,
+                estimator_version=row.estimator_version,
+                calibration_version=row.calibration_version,
+                params_version=row.params_version,
+                state=row.state.value,
+                created_at=row.created_at,
+                last_transition_at=row.last_transition_at,
+                last_actor=row.last_actor,
+                last_reason=row.last_reason,
+                bets_n=row.bets_n,
+                settled_n=row.settled_n,
+                profit_settled=row.profit_settled,
+                clv_n=row.clv_n,
+                mean_clv=row.mean_clv,
+            )
+            for row in lifecycles
+        ],
     )

@@ -57,6 +57,12 @@ from goalx_backend.modelling.forecast import (
     latest_forecast,
     latest_forecast_asof,
 )
+from goalx_backend.modelling.goals import (
+    conservative_goals_prob_lower,
+    goals_selection_grid,
+    goals_selection_rows,
+    tier_multiplier_for,
+)
 from goalx_backend.modelling.score_matrix import HALF_SPLIT, ScoreMatrix
 from goalx_backend.models import IsoTimestamp
 
@@ -522,18 +528,23 @@ def get_had_quote_verdict(
     )
 
 
+BookGroupTier = Literal["sharp", "mainstream", "other"]
+
+
 class BookQuoteView(BaseModel):
     """
-    研究页一行：某欧赔 book 的最新三向报价。
+    研究页一行：某欧赔 book 的最新三向报价、初盘快照与书商分组。
 
     ``book`` 为快照 source 原值（``srct:<space>:<cid>`` 或 legacy
     ``odds_api:<book>``）；``name`` 为书商字典显示名（name_en，仅
     srct 源且字典有名时给，否则前端回退 cid 剥前缀展示）；
-    ``captured_at`` 取该 book 三向中最新的捕获时点。
+    ``open_odds`` 仅在该书商存在早于当前快照的历史初盘时填充，绝不伪造。
     """
 
     book: str
     odds: SelectionTriple
+    open_odds: SelectionTriple | None = None
+    tier_group: BookGroupTier = "other"
     captured_at: str | None = None
     name: str | None = None
 
@@ -613,7 +624,7 @@ class LineupPlayerView(BaseModel):
 
 
 class HalfNpxgCardView(BaseModel):
-    """半场分拆真 npxG、红牌减员分钟与首发身价卡（诚实标注 pending_75m）。"""
+    """半场分拆 npxG、红牌分钟、首发身价与赛程语境卡（诚实标缺失与 pending_75m）。"""
 
     home_h1_npxg: float | None = None
     home_h2_npxg: float | None = None
@@ -627,10 +638,47 @@ class HalfNpxgCardView(BaseModel):
     away_lineup: list[LineupPlayerView] = Field(default_factory=list)
     injuries: list[str] = Field(default_factory=list)
     weather_summary: str | None = None
+    home_rest_days: float | None = None
+    away_rest_days: float | None = None
+    motivation_note: str | None = None
+
+
+class ResearchHhadQuoteView(BaseModel):
+    """单场深研 HHAD 让球胜平负报价与保守 EV_lower 视图（WC-02）。"""
+
+    goal_line: float | None = None
+    odds: SelectionTriple
+    probability: SelectionTriple | None = None
+    ev_lower: SelectionTriple | None = None
+    single_eligible: bool | None = None
+    sale_state: str | None = None
+    pickable: bool = False
+    updated_at: str | None = None
+
+
+class ResearchGoalsSelectionView(BaseModel):
+    """单场深研 TTG / CRS 单选项报价与保守 EV_lower 视图（WC-02）。"""
+
+    code: str
+    odds: float | None = None
+    probability: float | None = None
+    p_lower: float | None = None
+    ev: float | None = None
+    ev_lower: float | None = None
+
+
+class ResearchGoalsQuoteView(BaseModel):
+    """单场深研 TTG / CRS 玩法整块报价与销售资格视图（WC-02）。"""
+
+    selections: list[ResearchGoalsSelectionView] = Field(default_factory=list)
+    single_eligible: bool | None = None
+    sale_state: str | None = None
+    pickable: bool = False
+    updated_at: str | None = None
 
 
 class FixtureResearchView(BaseModel):
-    """单场研究页读模型（票 wb-02）：逐书赔率 + 共识 + 模型 + 资格判定。"""
+    """单场研究页读模型（票 wb-02 / WC-02）：逐书赔率 + 共识 + 模型 + 全玩法选注。"""
 
     fixture_id: int
     match_code: str | None = None
@@ -654,6 +702,9 @@ class FixtureResearchView(BaseModel):
     ) = None
     model: ModelForecastView | None = None
     had_quote: HadQuoteStatus | None = None
+    hhad_quote: ResearchHhadQuoteView | None = None
+    ttg_quote: ResearchGoalsQuoteView | None = None
+    crs_quote: ResearchGoalsQuoteView | None = None
     timeline: list[MultiMarketTimelinePoint] = Field(default_factory=list)
     timeline_anchors: list[TimelineAnchorEvent] = Field(default_factory=list)
     kernel_lab: ScoreMatrixLabView | None = None
@@ -704,6 +755,13 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
     sid = mapping.srct_sid_for_fixture_strict(db, fixture_id, as_of=moment)
     with corpus_duckdb.reader() as duck_con:
         quotes = quote_evidence.eu_book_quotes(
+            db,
+            fixture_id,
+            duck_con=duck_con,
+            sid=sid,
+            as_of=moment if as_of is not None else None,
+        )
+        open_quotes = quote_evidence.eu_book_open_quotes(
             db,
             fixture_id,
             duck_con=duck_con,
@@ -767,6 +825,12 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
         BookQuoteView(
             book=book,
             odds=SelectionTriple(**{s: sels.get(s, (None,))[0] for s in SELECTIONS}),
+            open_odds=(
+                SelectionTriple(**{s: open_quotes[book].get(s) for s in SELECTIONS})
+                if book in open_quotes
+                else None
+            ),
+            tier_group=_classify_book_tier_group(book, book_names.get(book)),
             captured_at=max((at for _, at in sels.values()), default=None),
             name=book_names.get(book),
         )
@@ -925,7 +989,243 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
             as_of=moment,
             fair_probs_90m=fair_probs,
         )
+    _attach_research_full_markets_and_schedule(
+        db,
+        view,
+        detail=detail,
+        moment=moment,
+        as_of_active=as_of is not None,
+        fallback_matrix=matrix,
+    )
     return view
+
+
+_SHARP_BOOK_TOKENS = (
+    "177",
+    "104",
+    "545",
+    "47",
+    "pinnacle",
+    "crown",
+    "sbobet",
+    "betfair",
+    "平博",
+    "皇冠",
+    "利记",
+)
+_MAINSTREAM_BOOK_TOKENS = (
+    "281",
+    "bet365",
+    "williamhill",
+    "william hill",
+    "bwin",
+    "unibet",
+    "ladbrokes",
+    "interwetten",
+    "macauslot",
+    "coral",
+    "威廉",
+    "立博",
+    "澳彩",
+)
+
+
+def _classify_book_tier_group(book: str, name: str | None) -> BookGroupTier:
+    tail = book.rsplit(":", 1)[-1].strip().lower()
+    joined = f"{book} {name or ''}".lower()
+    if tail in ("177", "104", "545", "3", "47") or any(
+        tok in joined for tok in _SHARP_BOOK_TOKENS
+    ):
+        return "sharp"
+    if tail == "281" or any(tok in joined for tok in _MAINSTREAM_BOOK_TOKENS):
+        return "mainstream"
+    return "other"
+
+
+def _compute_rest_days(
+    db: sqlite3.Connection,
+    team_id: int,
+    kickoff_utc: str,
+) -> float | None:
+    ko_dt = fx_store.kickoff_to_utc(kickoff_utc)
+    if ko_dt is None:
+        return None
+    prev_str = fx_store.previous_team_kickoff_utc(db, team_id, kickoff_utc)
+    if prev_str is None:
+        return None
+    prev_dt = fx_store.kickoff_to_utc(prev_str)
+    if prev_dt is None or prev_dt >= ko_dt:
+        return None
+    return round((ko_dt - prev_dt).total_seconds() / 86400.0, 1)
+
+
+def _attach_research_full_markets_and_schedule(
+    db: sqlite3.Connection,
+    view: FixtureResearchView,
+    *,
+    detail: sqlite3.Row,
+    moment: str,
+    as_of_active: bool,
+    fallback_matrix: ScoreMatrix | None,
+) -> None:
+    """Attach HHAD/TTG/CRS quotes + EV_lower and schedule rest context (WC-02)."""
+    home_rest = _compute_rest_days(
+        db, int(detail["home_team_id"]), str(detail["kickoff_utc"])
+    )
+    away_rest = _compute_rest_days(
+        db, int(detail["away_team_id"]), str(detail["kickoff_utc"])
+    )
+    stage_raw = detail["stage"]
+    motivation = (
+        f"赛程阶段：{stage_raw}"
+        if stage_raw is not None and str(stage_raw).strip()
+        else None
+    )
+    view.half_npxg_card = view.half_npxg_card.model_copy(
+        update={
+            "home_rest_days": home_rest,
+            "away_rest_days": away_rest,
+            "motivation_note": motivation,
+        }
+    )
+
+    active_matrix = fallback_matrix
+    if view.kernel_lab is not None and (
+        view.kernel_lab.lam_home > 0 and view.kernel_lab.lam_away > 0
+    ):
+        active_matrix = ScoreMatrix.from_lambdas(
+            view.kernel_lab.lam_home,
+            view.kernel_lab.lam_away,
+            rho=view.kernel_lab.rho,
+        )
+
+    ko_dt = fx_store.kickoff_to_utc(view.kickoff_utc)
+    moment_dt = fx_store.kickoff_to_utc(moment)
+    pre_salestop = True
+    if ko_dt is not None and moment_dt is not None:
+        stop_ms = sale_clock.sale_stop_ms(int(ko_dt.timestamp() * 1000.0))
+        pre_salestop = int(moment_dt.timestamp() * 1000.0) < stop_ms
+    tier_mult = tier_multiplier_for(view.competition_liquidity_tier)
+    odds_bulk = fx_store.latest_odds_by_selection_bulk(
+        db,
+        [view.fixture_id],
+        ["hhad", "ttg", "crs"],
+        "sporttery",
+        as_of=moment if as_of_active else None,
+    )
+    sales = {
+        code: fx_store.latest_sale_status_asof(db, view.fixture_id, code, moment)
+        for code in ("hhad", "ttg", "crs")
+    }
+
+    # HHAD
+    hhad_latest = odds_bulk.get((view.fixture_id, "hhad"), {})
+    hhad_ev = fx_store.latest_odds_evidence_asof(
+        db, view.fixture_id, "hhad", moment, source="sporttery"
+    )
+    hhad_line = today.extract_goal_line(hhad_ev)
+    if hhad_latest:
+        hhad_sale = sales["hhad"]
+        sale_state = str(hhad_sale["sale_state"]) if hhad_sale is not None else None
+        single_el = (
+            bool(hhad_sale["single_eligible"])
+            if hhad_sale is not None and hhad_sale["single_eligible"] is not None
+            else None
+        )
+        hhad_pickable = (
+            bool(view.match_code)
+            and pre_salestop
+            and sale_state not in ("stopped", "closed", "suspended")
+            and hhad_line is not None
+        )
+        hhad_prob: SelectionTriple | None = None
+        hhad_ev_low: SelectionTriple | None = None
+        if (
+            active_matrix is not None
+            and hhad_line is not None
+            and float(hhad_line).is_integer()
+        ):
+            probs = active_matrix.hhad(hhad_line)
+            hhad_prob = SelectionTriple(**{s: round(probs[s], 4) for s in SELECTIONS})
+            hhad_ev_low = SelectionTriple(
+                **{
+                    s: (
+                        round(
+                            (
+                                conservative_goals_prob_lower(
+                                    probs[s], tier_multiplier=tier_mult
+                                )
+                                * hhad_latest[s][0]
+                                - 1.0
+                            ),
+                            4,
+                        )
+                        if s in hhad_latest and hhad_latest[s][0] > 1.0
+                        else None
+                    )
+                    for s in SELECTIONS
+                }
+            )
+        view.hhad_quote = ResearchHhadQuoteView(
+            goal_line=hhad_line,
+            odds=SelectionTriple(
+                **{s: hhad_latest.get(s, (None,))[0] for s in SELECTIONS}
+            ),
+            probability=hhad_prob,
+            ev_lower=hhad_ev_low,
+            single_eligible=single_el,
+            sale_state=sale_state,
+            pickable=hhad_pickable,
+            updated_at=max((at for _, at in hhad_latest.values()), default=None),
+        )
+
+    # TTG & CRS
+    for mkt_code, attr_name in (("ttg", "ttg_quote"), ("crs", "crs_quote")):
+        latest = odds_bulk.get((view.fixture_id, mkt_code), {})
+        odds_map = {sel: val[0] for sel, val in latest.items()}
+        sale_row = sales[mkt_code]
+        sale_state = str(sale_row["sale_state"]) if sale_row is not None else None
+        single_el = (
+            bool(sale_row["single_eligible"])
+            if sale_row is not None and sale_row["single_eligible"] is not None
+            else True
+        )
+        mkt_pickable = (
+            bool(view.match_code)
+            and pre_salestop
+            and sale_state not in ("stopped", "closed", "suspended")
+            and bool(odds_map)
+        )
+        if active_matrix is not None:
+            sels = [
+                ResearchGoalsSelectionView(**row)
+                for row in goals_selection_rows(
+                    active_matrix, mkt_code, odds_map, tier_multiplier=tier_mult
+                )
+            ]
+        elif odds_map:
+            sels = [
+                ResearchGoalsSelectionView(
+                    code=code,
+                    odds=odds_map.get(code),
+                    ev_lower=None,
+                )
+                for code in goals_selection_grid(mkt_code)
+            ]
+        else:
+            sels = []
+        if sels:
+            setattr(
+                view,
+                attr_name,
+                ResearchGoalsQuoteView(
+                    selections=sels,
+                    single_eligible=single_el,
+                    sale_state=sale_state,
+                    pickable=mkt_pickable,
+                    updated_at=max((at for _, at in latest.values()), default=None),
+                ),
+            )
 
 
 def _build_kernel_lab(

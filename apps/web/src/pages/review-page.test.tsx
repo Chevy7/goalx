@@ -14,7 +14,8 @@ import { router } from "../router";
  */
 
 async function renderAt(path: string) {
-	await router.navigate({ to: path });
+	router.history.push(path);
+	await router.load();
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	return render(
 		<QueryClientProvider client={queryClient}>
@@ -63,7 +64,10 @@ test("blind review picks a card, reveals tracks, and posts the choice", async ()
 	await within(panel).findByTestId("blind-fixture-select");
 	const cardA = await within(panel).findByTestId("blind-card-甲");
 	const cardB = await within(panel).findByTestId("blind-card-乙");
-	// 揭晓前不显示轨道标签
+	// Ex-A7 真匿名断言：揭晓前甲/乙两卡绝不含任何轨道识别词样（量化模型/情报线/scout/analyst/Dixon-Coles）
+	for (const card of [cardA, cardB]) {
+		expect(card.textContent).not.toMatch(/量化模型|情报线|scout|analyst|Dixon-Coles|ML|LLM/iu);
+	}
 	expect(within(cardA).queryByTestId("blind-reveal-甲")).toBeNull();
 	await userEvent.click(within(cardB).getByTestId("blind-pick-乙"));
 
@@ -79,14 +83,14 @@ test("blind review picks a card, reveals tracks, and posts the choice", async ()
 	expect(within(panel).getByTestId("blind-result")).toHaveTextContent("已记录");
 });
 
-test("blind review: absent track shows 无产出 honestly and is unpickable (批A #13 宁缺毋假)", async () => {
+test("blind review: absent track shows 缺席 honestly and disables BOTH vote buttons to prevent single-side leak (Ex-A7)", async () => {
 	const posted: number[] = [];
 	server.use(
 		http.post("*/api/v1/blind-reviews", () => {
 			posted.push(1);
 			return HttpResponse.json({ recorded: true });
 		}),
-		// fused/llm 双缺席：情报侧卡不得伪造全零分布（0% 会把"缺席=自动通过"伪装成方向性判断）
+		// fused/llm 双缺席：禁止单边可投泄密，双侧均禁用并明示“该轨缺席，暂不可盲评”
 		http.get("*/api/v1/fixtures/:id/evidence", () =>
 			HttpResponse.json({ ...fixtureEvidenceFixture, tracks: { ml: fixtureEvidenceFixture.tracks.ml } }),
 		),
@@ -95,18 +99,30 @@ test("blind review: absent track shows 无产出 honestly and is unpickable (批
 
 	const panel = await screen.findByTestId("review-blind");
 	await within(panel).findByTestId("blind-fixture-select");
+	expect(await within(panel).findByTestId("blind-missing-track-guard")).toHaveTextContent("该轨缺席，暂不可盲评");
 	const absent = await within(panel).findByTestId(/blind-absent-(甲|乙)/);
-	expect(absent).toHaveTextContent("—（该轨无产出，不可投）");
-	const label = absent.dataset["testid"]?.slice("blind-absent-".length) ?? "";
-	const pick = within(panel).getByTestId(`blind-pick-${label}`);
-	expect(pick).toBeDisabled();
-	await userEvent.click(pick);
-	// 另一侧照常可投且显真实概率
-	const other = label === "甲" ? "乙" : "甲";
-	expect(within(panel).getByTestId(`blind-card-${other}`)).toHaveTextContent(/胜 \d+%/);
-	expect(within(panel).getByTestId(`blind-pick-${other}`)).toBeEnabled();
+	expect(absent).toHaveTextContent("该轨缺席");
+	expect(within(panel).getByTestId("blind-pick-甲")).toBeDisabled();
+	expect(within(panel).getByTestId("blind-pick-乙")).toBeDisabled();
+	await userEvent.click(within(panel).getByTestId("blind-pick-甲"));
+	await userEvent.click(within(panel).getByTestId("blind-pick-乙"));
 
 	await waitFor(() => expect(posted).toHaveLength(0));
+});
+
+test("Ex-A7: queue inline context expansion and ?fixtureId= deep link show 3-track probs, intel, score, and research link", async () => {
+	await renderAt("/review?fixtureId=1");
+
+	// ?fixtureId=1 自动展开对应复核项上下文
+	const ctx = await screen.findByTestId("review-context-7");
+	expect(ctx).toHaveTextContent("完场比分：2:1");
+	expect(ctx).toHaveTextContent("ML 量化轨");
+	expect(ctx).toHaveTextContent("LLM 情报轨");
+	expect(ctx).toHaveTextContent("Fused 融合轨");
+	expect(ctx).toHaveTextContent("萨卡（腿筋）缺阵");
+
+	const researchLink = screen.getByTestId("review-open-research-1");
+	expect(researchLink).toHaveAttribute("href", "/fixtures/1");
 });
 
 test("empty queue degrades honestly and blind panel explains", async () => {

@@ -1195,12 +1195,94 @@ def eu_book_quotes(
     rows = _eu_rows_asof(conn, fixture_id, cutoff, duck_con=duck_con, sid=sid)
     latest: dict[str, dict[str, tuple[float, str]]] = {}
     for row in rows:
+        obs = effective_observed_at(row)
+        if as_of is not None and obs is not None and obs > cutoff:
+            continue
         book = str(row["source"])
         latest.setdefault(book, {})[str(row["selection_code"])] = (
             float(row["odds"]),
             str(row["captured_at"]),
         )
     return latest
+
+
+def _srct_open_quotes_from_duck(
+    duck_con: DuckCon, sid: str, cutoff: str
+) -> dict[str, dict[str, float]]:
+    try:
+        cutoff_dt = parse_ts(cutoff)
+        rows = duck_con.execute(
+            f"""
+            SELECT bookmaker_id, odds_home, odds_draw, odds_away, snap_cnt
+            FROM (
+                SELECT bookmaker_id, odds_home, odds_draw, odds_away,
+                       COUNT(*) OVER (PARTITION BY bookmaker_id) AS snap_cnt,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY bookmaker_id
+                           ORDER BY published_at ASC NULLS LAST,
+                                    observed_at ASC NULLS LAST,
+                                    source_order ASC NULLS LAST
+                       ) AS rn
+                FROM odds_change_event
+                WHERE sid = ? AND market = ? AND observed_at <= ?
+                  AND NOT {far_rows.FAR_EVENT_SQL}
+            ) ranked
+            WHERE rn = 1 AND snap_cnt >= 2
+            """,  # noqa: S608 FAR_EVENT_SQL 为模块内固定谓词常量
+            [sid, SRCT_MARKET, cutoff_dt],
+        ).fetchall()
+    except duckdb.Error:
+        return {}
+    opened: dict[str, dict[str, float]] = {}
+    for book_id, home, draw, away, _cnt in rows:
+        if home is None or draw is None or away is None:
+            continue
+        opened[f"srct:{SRCT_MARKET}:{book_id}"] = {
+            "h": float(home),
+            "d": float(draw),
+            "a": float(away),
+        }
+    return opened
+
+
+def eu_book_open_quotes(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    *,
+    duck_con: DuckCon | None = None,
+    sid: str | None = None,
+    as_of: str | None = None,
+) -> dict[str, dict[str, float]]:
+    """
+    Earliest per-book opening quotes backed by >=2 observations as-of cutoff.
+
+    WC-02: 仅当某书商在 ``as_of`` 前存在早于当前快照的历史初盘记录时才返回初盘三向，
+    单快照书商绝不伪造初盘与变赔箭头。
+    """
+    cutoff = as_of if as_of is not None else utc_now_iso()
+    if duck_con is not None and sid is not None:
+        opened = _srct_open_quotes_from_duck(duck_con, sid, cutoff)
+        if opened:
+            return opened
+
+    raw_rows = had_snapshot_rows(conn, fixture_id)
+    first_seen: dict[str, dict[str, tuple[float, str]]] = {}
+    counts: dict[str, dict[str, int]] = {}
+    for row in raw_rows:
+        obs = effective_observed_at(row)
+        if obs is not None and obs > cutoff:
+            continue
+        book = str(row["source"])
+        sel = str(row["selection_code"])
+        counts.setdefault(book, {})[sel] = counts.get(book, {}).get(sel, 0) + 1
+        if sel not in first_seen.setdefault(book, {}):
+            first_seen[book][sel] = (float(row["odds"]), str(row["captured_at"]))
+
+    result: dict[str, dict[str, float]] = {}
+    for book, sels in first_seen.items():
+        if max(counts.get(book, {}).values(), default=0) >= 2:  # noqa: PLR2004
+            result[book] = {sel: val[0] for sel, val in sels.items()}
+    return result
 
 
 def market_rows_with_competition(

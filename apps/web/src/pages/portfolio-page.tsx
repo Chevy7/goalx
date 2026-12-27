@@ -2,7 +2,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 import { AppShell } from "../components/app-shell";
 import { UnifiedSlipDock } from "../features/betting";
-import { useBasket } from "../lib/basket-store";
+import { basketActions, useBasket } from "../lib/basket-store";
 import type { PortfolioTab } from "../lib/route-search";
 
 const BetsPage = lazy(() => import("./bets-page").then((m) => ({ default: m.BetsPage })));
@@ -36,6 +36,21 @@ export function PortfolioPage() {
 	const tab: PortfolioTab = search.tab ?? "lifecycle";
 	const viewMode: "paper" | "live" = search.mode === "live" || search.mode === "paper" ? search.mode : basket.mode;
 
+	function switchLedgerMode(nextMode: "paper" | "live") {
+		basketActions.setMode(nextMode);
+		const nextTab =
+			nextMode === "paper" && tab === "ledger"
+				? "attribution"
+				: nextMode === "live" && tab === "attribution"
+					? "ledger"
+					: tab;
+		const { mode: _clearModeOverride, ...restSearch } = search;
+		void navigate({
+			to: "/portfolio",
+			search: { ...restSearch, tab: nextTab },
+		});
+	}
+
 	return (
 		<AppShell
 			title={PORTFOLIO_TITLES[tab]}
@@ -51,12 +66,7 @@ export function PortfolioPage() {
 						type="button"
 						aria-pressed={viewMode === "paper"}
 						data-testid="ledger-switch-paper"
-						onClick={() =>
-							void navigate({
-								to: "/portfolio",
-								search: { ...search, mode: "paper", tab: tab === "ledger" ? "attribution" : tab },
-							})
-						}
+						onClick={() => switchLedgerMode("paper")}
 						className={
 							viewMode === "paper"
 								? "rounded border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground"
@@ -69,12 +79,7 @@ export function PortfolioPage() {
 						type="button"
 						aria-pressed={viewMode === "live"}
 						data-testid="ledger-switch-live"
-						onClick={() =>
-							void navigate({
-								to: "/portfolio",
-								search: { ...search, mode: "live", tab: tab === "attribution" ? "ledger" : tab },
-							})
-						}
+						onClick={() => switchLedgerMode("live")}
 						className={
 							viewMode === "live"
 								? "rounded border border-warning bg-warning/10 px-2.5 py-1 font-medium text-warning"
@@ -111,14 +116,17 @@ export function PortfolioPage() {
 			</nav>
 			<Suspense fallback={<div className="py-6 text-sm text-muted-foreground">视图加载中…</div>}>
 				{tab === "lifecycle" ? (
-					<BetsPage embedded />
+					<BetsPage embedded mode={viewMode} />
 				) : tab === "history" ? (
 					<HistoryPage
 						embedded
 						mode={viewMode}
-						onModeChange={(nextMode) =>
-							void navigate({ to: "/portfolio", search: { ...search, tab: "history", mode: nextMode } })
-						}
+						onModeChange={(nextMode) => {
+							void navigate({
+								to: "/portfolio",
+								search: { ...search, tab: "history", mode: nextMode },
+							});
+						}}
 					/>
 				) : tab === "ledger" ? (
 					<BankrollPage embedded />

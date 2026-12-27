@@ -422,11 +422,11 @@ def test_goals_market_rows_shape_and_odds(demo_client: TestClient) -> None:
     ]
     assert len(first["crs"]["selections"]) == 31
     assert first["crs"]["selections"][-1]["code"] == "a_other"
-    # 竞彩价随行：demo 002 ttg s2=4.50 / crs 1:1=6.0
+    # 竞彩价随行：demo 002 ttg s2=4.80 / crs 1:1=6.0
     second = by_code["周六002"]
     ttg = {sel["code"]: sel for sel in second["ttg"]["selections"]}
     crs = {sel["code"]: sel for sel in second["crs"]["selections"]}
-    assert ttg["2"]["odds"] == 4.5
+    assert ttg["2"]["odds"] == 4.8
     assert crs["1:1"]["odds"] == 6.0
     assert second["ttg"]["updated_at"]  # 调盘时点随行
 
@@ -443,8 +443,8 @@ def test_goals_market_model_probabilities_and_ev_caliber(
     probs = [sel["probability"] for sel in row["ttg"]["selections"]]
     assert abs(sum(probs) - 1.0) < 0.01
     assert ttg["2"]["probability"] == pytest.approx(0.245, abs=1e-3)
-    # EV 口径 = 模型概率 × 竞彩价 − 1（demo s2 价 4.50 → 正 EV）
-    assert ttg["2"]["ev"] == pytest.approx(0.245 * 4.5 - 1, abs=1e-3)
+    # EV 口径 = 模型概率 × 竞彩价 − 1（demo s2 价 4.80 → 正 EV 且 EV_lower > 0）
+    assert ttg["2"]["ev"] == pytest.approx(0.245 * 4.8 - 1, abs=1e-3)
     assert ttg["2"]["ev"] > 0
     assert ttg["3"]["ev"] == pytest.approx(0.2205 * 3.4 - 1, abs=1e-3)
     assert ttg["3"]["ev"] < 0
@@ -1385,7 +1385,11 @@ def test_cost_summary_endpoint(tmp_path: Path) -> None:
 def test_bankroll_endpoint(api_client: TestClient) -> None:
     response = api_client.get("/api/v1/bankroll")
     assert response.status_code == 200
-    assert response.json() == {"balance": None, "events": []}
+    body = response.json()
+    assert body["balance"] is None
+    assert body["events"] == []
+    assert body["trading_net_pnl"] == 0.0
+    assert body["trading_curve"] == []
 
 
 def test_create_deposit_endpoint(api_client: TestClient) -> None:
@@ -1427,10 +1431,9 @@ def test_create_deposit_rejects_non_positive_amount(api_client: TestClient) -> N
             "/api/v1/bankroll/deposits", json={"amount_cny": bad_amount}
         )
         assert response.status_code == 422
-    assert api_client.get("/api/v1/bankroll").json() == {
-        "balance": None,
-        "events": [],
-    }
+    bank = api_client.get("/api/v1/bankroll").json()
+    assert bank["balance"] is None
+    assert bank["events"] == []
 
 
 def test_pool_slip_creation_and_materialization(api_client: TestClient) -> None:
@@ -1978,7 +1981,12 @@ def test_pool_state_agent_import_is_idempotent(demo_client: TestClient) -> None:
     }
     created = demo_client.post("/api/v1/pool-states", json=payload)
     assert created.status_code == 201
-    assert created.json() == {"period_no": "26999", "imported": True}
+    assert created.json() == {
+        "period_no": "26999",
+        "market_code": "ttt14",
+        "imported": True,
+        "settled_slips": 0,
+    }
     replay = demo_client.post("/api/v1/pool-states", json=payload)
     assert replay.status_code == 201
     periods = demo_client.get("/api/v1/pool/periods").json()

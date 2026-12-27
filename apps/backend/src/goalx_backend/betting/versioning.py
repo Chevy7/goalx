@@ -26,6 +26,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from enum import StrEnum
 from hashlib import sha256
 from statistics import fmean, pstdev
+from typing import Literal
 
 from goalx_backend.db import atomic, utc_now_iso
 
@@ -268,13 +269,16 @@ def transition_version(
         )
 
 
-def _is_promotion(from_state: StrategyState, to_state: StrategyState) -> bool:
+def is_promotion(from_state: StrategyState, to_state: StrategyState) -> bool:
     """梯上一步或 demoted 回梯注册=晋升（自动路径禁止的目标面）。"""
     if from_state is StrategyState.DEMOTED:
         return to_state is StrategyState.REGISTERED
     if from_state in LADDER and to_state in LADDER:
         return LADDER.index(to_state) > LADDER.index(from_state)
     return False
+
+
+_is_promotion = is_promotion
 
 
 # ---- 回滚触发器读数面（确定性代码读指标，非 agent）----
@@ -292,6 +296,7 @@ def rolling_clv_window(conn: sqlite3.Connection) -> list[float]:
         SELECT clv FROM bets
         WHERE mode = 'paper' AND strategy_version IS NOT NULL
           AND settled_at IS NOT NULL AND clv IS NOT NULL
+          AND cancelled_at IS NULL
         ORDER BY settled_at DESC, id DESC
         LIMIT ?
         """,
@@ -314,6 +319,7 @@ def rolling_clv_window_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]
         SELECT settled_at, clv FROM bets
         WHERE mode = 'paper' AND strategy_version IS NOT NULL
           AND settled_at IS NOT NULL AND clv IS NOT NULL
+          AND cancelled_at IS NULL
         ORDER BY settled_at DESC, id DESC
         LIMIT ?
         """,
@@ -349,6 +355,7 @@ def settled_live_clv_rows(
         SELECT settled_at, clv FROM bets
         WHERE mode = 'paper' AND strategy_version = ?
           AND settled_at IS NOT NULL AND clv IS NOT NULL
+          AND cancelled_at IS NULL
         ORDER BY settled_at, id
         """,
         (label,),
@@ -370,7 +377,8 @@ def settled_auto_bet_ids(
         """
         SELECT id FROM bets
         WHERE mode = 'paper' AND strategy_version IS NOT NULL
-          AND settled_at IS NOT NULL AND settled_at >= ? AND settled_at < ?
+          AND settled_at IS NOT NULL AND cancelled_at IS NULL
+          AND settled_at >= ? AND settled_at < ?
         ORDER BY id
         """,
         (ts_from, ts_to),
@@ -401,6 +409,7 @@ def bankroll_history(
         """
         SELECT profit FROM bets
         WHERE mode = 'paper' AND profit IS NOT NULL AND settled_at IS NOT NULL
+          AND cancelled_at IS NULL
         ORDER BY settled_at, id
         """
     ).fetchall()
@@ -731,3 +740,188 @@ def transition_events(
         for row in conn.execute(sql, params).fetchall()
     ]
     return events
+
+
+@dataclass(frozen=True)
+class StrategyVersionLifecycleRow:
+    """一个注册策略版本的现态、最近转移审计与纸面实战统计（WC-08）。"""
+
+    version_id: int
+    label: str
+    estimator_version: str
+    calibration_version: str
+    params_version: str
+    state: StrategyState
+    created_at: str
+    last_transition_at: str
+    last_actor: str
+    last_reason: str
+    bets_n: int
+    settled_n: int
+    profit_settled: float
+    clv_n: int
+    mean_clv: float | None
+
+
+def list_strategy_lifecycles(
+    conn: sqlite3.Connection,
+) -> list[StrategyVersionLifecycleRow]:
+    """列出全部已注册策略版本及其现态和纸面已结绩效（按 id 升序）。"""
+    rows = conn.execute(
+        """
+        SELECT
+            v.id AS version_id,
+            v.label,
+            v.estimator_version,
+            v.calibration_version,
+            v.params_version,
+            v.created_at,
+            cur.to_state AS state,
+            cur.ts AS last_transition_at,
+            cur.actor AS last_actor,
+            cur.reason AS last_reason,
+            COALESCE(b.bets_n, 0) AS bets_n,
+            COALESCE(b.settled_n, 0) AS settled_n,
+            COALESCE(b.profit_settled, 0.0) AS profit_settled,
+            COALESCE(b.clv_n, 0) AS clv_n,
+            b.mean_clv AS mean_clv
+        FROM strategy_versions v
+        JOIN version_transitions cur
+          ON cur.version_id = v.id
+         AND cur.id = (
+             SELECT MAX(t2.id) FROM version_transitions t2
+             WHERE t2.version_id = v.id
+         )
+        LEFT JOIN (
+            SELECT
+                strategy_version,
+                COUNT(*) AS bets_n,
+                SUM(
+                    CASE WHEN settled_at IS NOT NULL THEN 1 ELSE 0 END
+                ) AS settled_n,
+                SUM(
+                    CASE
+                        WHEN settled_at IS NOT NULL THEN COALESCE(profit, 0.0)
+                        ELSE 0.0
+                    END
+                ) AS profit_settled,
+                SUM(
+                    CASE
+                        WHEN settled_at IS NOT NULL AND clv IS NOT NULL THEN 1
+                        ELSE 0
+                    END
+                ) AS clv_n,
+                AVG(
+                    CASE
+                        WHEN settled_at IS NOT NULL AND clv IS NOT NULL THEN clv
+                    END
+                ) AS mean_clv
+            FROM bets
+            WHERE strategy_version IS NOT NULL AND cancelled_at IS NULL
+            GROUP BY strategy_version
+        ) b ON b.strategy_version = v.label
+        ORDER BY v.id ASC
+        """
+    ).fetchall()
+    return [
+        StrategyVersionLifecycleRow(
+            version_id=int(row["version_id"]),
+            label=str(row["label"]),
+            estimator_version=str(row["estimator_version"]),
+            calibration_version=str(row["calibration_version"]),
+            params_version=str(row["params_version"]),
+            state=StrategyState(str(row["state"])),
+            created_at=str(row["created_at"]),
+            last_transition_at=str(row["last_transition_at"]),
+            last_actor=str(row["last_actor"]),
+            last_reason=str(row["last_reason"]),
+            bets_n=int(row["bets_n"]),
+            settled_n=int(row["settled_n"]),
+            profit_settled=round(float(row["profit_settled"]), 2),
+            clv_n=int(row["clv_n"]),
+            mean_clv=(
+                round(float(row["mean_clv"]), 6)
+                if row["mean_clv"] is not None
+                else None
+            ),
+        )
+        for row in rows
+    ]
+
+
+BreakerStatus = Literal["ok", "tripped", "monitoring"]
+
+
+@dataclass(frozen=True)
+class CircuitBreakerEvaluation:
+    """回滚三熔断器的实时只读判定面（WC-08）。"""
+
+    key: str
+    label: str
+    status: BreakerStatus
+    detail: str
+
+
+def evaluate_circuit_breakers(
+    conn: sqlite3.Connection,
+    *,
+    initial_bankroll: float = 1000.0,
+    sentinel_status: BreakerStatus = "monitoring",
+    sentinel_detail: str = "",
+) -> list[CircuitBreakerEvaluation]:
+    """实时评估 CLV 衰减、最大回撤与断点哨兵三枚自动回滚熔断器。"""
+    clvs = rolling_clv_window(conn)
+    if len(clvs) < TRIGGER_A_WINDOW:
+        clv_status: BreakerStatus = "monitoring"
+        clv_detail = f"滚动窗样本累积中 ({len(clvs)}/{TRIGGER_A_WINDOW} 注)"
+    else:
+        mean_val = fmean(clvs)
+        se_val = pstdev(clvs) / (len(clvs) ** 0.5)
+        upper_2se = mean_val + TRIGGER_A_SE_GATE * se_val
+        if clv_window_fired(clvs):
+            clv_status = "tripped"
+            clv_detail = (
+                f"近 {TRIGGER_A_WINDOW} 注均值 {mean_val:+.4f}，"
+                f"2SE 上界 {upper_2se:+.4f} < 0"
+            )
+        else:
+            clv_status = "ok"
+            clv_detail = (
+                f"近 {TRIGGER_A_WINDOW} 注均值 {mean_val:+.4f}"
+                f"（2SE 上界 {upper_2se:+.4f}）"
+            )
+
+    history = bankroll_history(conn, initial_bankroll=initial_bankroll)
+    if len(history) <= 1:
+        dd_status: BreakerStatus = "monitoring"
+        dd_detail = "尚无已结算纸面盈亏样本"
+    else:
+        peak = max(history)
+        dd = (peak - history[-1]) / peak if peak > 0.0 else 0.0
+        if drawdown_fired(history):
+            dd_status = "tripped"
+            dd_detail = f"账户自高点回撤 {dd:.1%} > {TRIGGER_B_DRAWDOWN:.0%} 阈值"
+        else:
+            dd_status = "ok"
+            dd_detail = f"账户自高点回撤 {dd:.1%} ≤ {TRIGGER_B_DRAWDOWN:.0%} 阈值"
+
+    return [
+        CircuitBreakerEvaluation(
+            key="clv",
+            label="CLV 显著衰减 (50 注窗)",
+            status=clv_status,
+            detail=clv_detail,
+        ),
+        CircuitBreakerEvaluation(
+            key="drawdown",
+            label="账户最大回撤 (>10%)",
+            status=dd_status,
+            detail=dd_detail,
+        ),
+        CircuitBreakerEvaluation(
+            key="sentinel",
+            label="断点哨兵与锚点健康",
+            status=sentinel_status,
+            detail=sentinel_detail or "周级断点哨兵观测中",
+        ),
+    ]

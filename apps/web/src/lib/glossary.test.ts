@@ -11,33 +11,30 @@ import { filterGlossary, GLOSSARY, glossaryEntry } from "./glossary";
  * 票 pool-v2/01 增补搏冷价值词条（20 条），misprice-bucket-display/01
  * 增补价段 2.0–2.6 词条（21 条）。
  */
-test("all agreed entries are present with unique ids", () => {
-	expect(GLOSSARY).toHaveLength(22);
-	expect(GLOSSARY.map((entry) => entry.id)).toEqual([
-		"ev",
-		"eu-consensus",
-		"eligibility",
-		"single",
-		"books",
-		"low-confidence",
-		"price-band",
-		"misprice-buckets",
-		"paper-vs-live",
-		"pnl-roi",
-		"forward-inclusion",
-		"clv",
-		"clv-basis",
-		"skill",
-		"model-prob",
-		"book-deviation",
-		"score-matrix",
-		"kelly",
-		"stake-advice",
-		"bet-ev-snapshot",
-		"pool-ev",
-		"pool-cold-value",
-	]);
-	expect(new Set(GLOSSARY.map((entry) => entry.id)).size).toBe(GLOSSARY.length);
+test("all agreed entries are present with unique ids and v3 core terms", () => {
+	expect(GLOSSARY).toHaveLength(32);
+	const ids = GLOSSARY.map((entry) => entry.id);
+	expect(new Set(ids).size).toBe(GLOSSARY.length);
+	for (const requiredId of [
+		"ev-lower",
+		"adverse-protection",
+		"hhad-cross-line",
+		"tax-cliff",
+		"walk-away-floor",
+		"baker-mchale-kelly",
+		"skellam",
+		"sale-stop",
+		"dutching",
+		"pool-banker",
+	]) {
+		expect(ids).toContain(requiredId);
+	}
+	// WC-01: 业务主文案不得残留内部开发工单编号（如“票 39”）
+	for (const entry of GLOSSARY) {
+		for (const field of [entry.term, entry.definition, entry.direction, entry.example, entry.caution]) {
+			expect(field).not.toMatch(/票\s*\d+/u);
+		}
+	}
 });
 
 test("every entry carries the full three elements plus caution (no gaps allowed)", () => {
@@ -69,8 +66,8 @@ test("glossaryEntry resolves by id and misses cleanly", () => {
 
 test("filterGlossary matches term, alias and definition, case-insensitively", () => {
 	// 空查询 = 全部（保持原顺序）
-	expect(filterGlossary("")).toHaveLength(22);
-	expect(filterGlossary("   ")).toHaveLength(22);
+	expect(filterGlossary("")).toHaveLength(32);
+	expect(filterGlossary("   ")).toHaveLength(32);
 	// term 命中
 	expect(filterGlossary("单固").map((entry) => entry.id)).toEqual(["single"]);
 	// 别名命中（大小写不敏感）

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from goalx_backend import tasks
 from goalx_backend.api.deps import ReadOnlyDbDep, get_db
+from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting.pool_strategy import (
     COLD_CALIBER_TEXT,
     TARGET_CALIBER_TEXT,
@@ -38,10 +39,11 @@ DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 
 
 class PoolStateView(BaseModel):
-    """一期资金状态（官方销量仅 AI 代采可得，无则整体 None）。"""
+    """一期资金状态（官方销量/派彩可由人工或 AI 代采录入，无则整体 None）。"""
 
     sales_amount: float | None = None
     rollover_in: float | None = None
+    prize_tiers: dict[str, Any] | None = None
     published_at: str | None = None  # 响应模型：存量脏行不设卡（审计 B18 只改导入面）
     source: str | None = None
 
@@ -117,24 +119,31 @@ class PoolSyncStatusView(BaseModel):
 
 class PoolStateImportPayload(BaseModel):
     """
-    AI 代采入口（票 43 兜底层）：代理读官方公布销量/滚存 → 结构化提交。
+    官方销量/滚存与开奖派彩奖金录入入口（票 43 + WC-10 派彩闭环）。
 
-    字段自描述、幂等（同值重放无效果）、无鉴权（单用户既定）；
-    与自动采集的第三方源以 source 区分（本端点固定 agent）。
+    支持结构化录入 ttt14/pick9/goals4 当期一/二等奖单注官方派彩金额及无效场次标记，
+    幂等合并并记录来源与录入时刻；触发该期纸面池票自动核对结算。
     """
 
     period_no: str = Field(min_length=1)
+    market_code: Literal["ttt14", "pick9", "goals4"] = "ttt14"
     sales_amount: float | None = Field(default=None, ge=0)
     rollover_in: float | None = Field(default=None, ge=0)
+    first_prize: float | None = Field(default=None, ge=0)
+    second_prize: float | None = Field(default=None, ge=0)
+    void_match_seqs: list[int] | None = None
+    source: str = Field(default="agent", min_length=1, max_length=64)
     prize_tiers: dict[str, Any] | None = None
     published_at: IsoTimestamp | None = None
 
 
 class PoolStateImportView(BaseModel):
-    """代采导入结果。"""
+    """代采/人工派彩导入结果。"""
 
     period_no: str
+    market_code: str = "ttt14"
     imported: bool
+    settled_slips: int = 0
 
 
 def _status_for(first: str | None, last: str | None, now: str) -> str:
@@ -144,27 +153,47 @@ def _status_for(first: str | None, last: str | None, now: str) -> str:
     return "finished" if last <= now else "on_sale"
 
 
+def _parse_tiers_dict(raw: object) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return None
+
+
 def _state_view(row: sqlite3.Row | None) -> PoolStateView | None:
-    """pool_states 行 → 视图（写入方仅 AI 代采，source 固定 agent）。"""
+    """pool_states 行 → 视图。"""
     if row is None:
         return None
+    tiers = _parse_tiers_dict(row["prize_tiers"])
+    src = str(tiers.get("source")) if tiers and tiers.get("source") else "agent"
     return PoolStateView(
         sales_amount=row["sales_amount"],
         rollover_in=row["rollover_in"],
+        prize_tiers=tiers,
         published_at=row["published_at"],
-        source="agent",
+        source=src,
     )
 
 
 def _state_view_from_list(row: sqlite3.Row) -> PoolStateView | None:
-    """期次列表 JOIN 行 → 资金状态视图（无销量数据时列全 NULL）。"""
-    if row["sales_amount"] is None and row["rollover_in"] is None:
+    """期次列表 JOIN 行 → 资金状态视图（无销量且无奖级数据时列全 NULL）。"""
+    tiers = _parse_tiers_dict(row["prize_tiers"])
+    if row["sales_amount"] is None and row["rollover_in"] is None and tiers is None:
         return None
+    src = str(tiers.get("source")) if tiers and tiers.get("source") else "agent"
     return PoolStateView(
         sales_amount=row["sales_amount"],
         rollover_in=row["rollover_in"],
+        prize_tiers=tiers,
         published_at=row["sales_published_at"],
-        source="agent",
+        source=src,
     )
 
 
@@ -447,39 +476,135 @@ def _sync_status(db: sqlite3.Connection) -> PoolSyncStatusView:
     )
 
 
+_POOL_FACE_BY_MARKET = {"ttt14": "sfc", "pick9": "rj", "goals4": "jqc"}
+
+
+def _merge_structured_prize_tiers(
+    payload: PoolStateImportPayload,
+    existing_tiers: dict[str, Any] | None,
+    recorded_at: str,
+    max_match_seq: int,
+) -> dict[str, Any] | None:
+    """在写事务外校验并合并结构化奖级派彩与无效场次标记。"""
+    if (
+        payload.market_code == "ttt14"
+        and payload.first_prize is not None
+        and payload.second_prize is None
+    ):
+        raise HTTPException(
+            status_code=422, detail="14场胜负彩需同时提供一等奖与二等奖单注派彩金额"
+        )
+    if payload.void_match_seqs is not None:
+        bad = [s for s in payload.void_match_seqs if s < 1 or s > max_match_seq]
+        if bad:
+            raise HTTPException(
+                status_code=422,
+                detail=f"无效场次序号超出期次范围 1..{max_match_seq}: {bad}",
+            )
+    merged: dict[str, Any] = dict(existing_tiers) if existing_tiers else {}
+    if payload.prize_tiers is not None:
+        merged.update(payload.prize_tiers)
+    face_key = _POOL_FACE_BY_MARKET[payload.market_code]
+    has_structured = (
+        payload.first_prize is not None
+        or payload.second_prize is not None
+        or payload.void_match_seqs is not None
+    )
+    if has_structured:
+        prev_face = merged.get(face_key)
+        face_dict: dict[str, Any] = (
+            dict(prev_face) if isinstance(prev_face, dict) else {}
+        )
+        if payload.first_prize is not None:
+            tiers_list: list[dict[str, Any]] = [
+                {"level": "一等奖", "stake_amount": payload.first_prize}
+            ]
+            if payload.market_code == "ttt14" and payload.second_prize is not None:
+                tiers_list.append(
+                    {"level": "二等奖", "stake_amount": payload.second_prize}
+                )
+            face_dict["tiers"] = tiers_list
+        if payload.void_match_seqs is not None:
+            face_dict["void_match_seqs"] = sorted(set(payload.void_match_seqs))
+        face_dict["source"] = payload.source
+        face_dict["recorded_at"] = recorded_at
+        merged[face_key] = face_dict
+        merged["source"] = payload.source
+    return merged or None
+
+
 @router.post(
     "/api/v1/pool-states",
-    summary="AI 代采导入: 官方彩池销量/滚存",
+    summary="官方彩池销量/滚存与奖级派彩奖金录入(触发纸面池票自动结算)",
     status_code=201,
     response_model=PoolStateImportView,
-    responses={404: {"description": "期次不存在(先运行同步建期次)"}},
+    responses={
+        404: {"description": "期次不存在(先运行同步建期次)"},
+        422: {"description": "奖级金额或无效场次序号不合法"},
+    },
 )
 def import_pool_state(
     payload: PoolStateImportPayload, db: DbDep
 ) -> PoolStateImportView:
     """
-    彩池资金状态代采入口（票 43 兜底层；官方销量四源直接 GET 不可得）。
+    彩池资金状态与官方奖级派彩录入入口（票 43 + WC-10 派彩闭环）。
 
-    代理用浏览器读官方公布页 → 结构化 → 本端点；source 记 agent；
-    幂等：同值重放不改库，新值覆盖（状态表语义=最新公布为准）。
-    触发方式=用户命令，不做自动定时。
+    支持按期次与玩法录入当期一/二等奖单注官方派彩金额及无效场次标记，
+    幂等保存并自动结算该期赛果齐备的纸面池票。
     """
-    pool_period_id = pool_store.pool_period_id(
-        db, zucai_official.MARKET_SFC, payload.period_no
+    period_market = (
+        zucai_official.MARKET_SFC
+        if payload.market_code in ("ttt14", "pick9")
+        else payload.market_code
     )
+    pool_period_id = pool_store.pool_period_id(
+        db, period_market, payload.period_no
+    ) or pool_store.pool_period_id(db, payload.market_code, payload.period_no)
     if pool_period_id is None:
         raise HTTPException(
             status_code=404,
             detail=f"period {payload.period_no} not found; run pool-sync first",
         )
+    max_seq = 4 if payload.market_code == "goals4" else 14
+    existing_state = pool_store.pool_state_for_period(db, pool_period_id)
+    existing_tiers = (
+        _parse_tiers_dict(existing_state["prize_tiers"])
+        if existing_state is not None
+        else None
+    )
+    recorded_at = str(payload.published_at) if payload.published_at else utc_now_iso()
+    merged_tiers = _merge_structured_prize_tiers(
+        payload, existing_tiers, recorded_at, max_seq
+    )
+    effective_sales = (
+        payload.sales_amount
+        if payload.sales_amount is not None
+        else (existing_state["sales_amount"] if existing_state is not None else None)
+    )
+    effective_rollover = (
+        payload.rollover_in
+        if payload.rollover_in is not None
+        else (existing_state["rollover_in"] if existing_state is not None else None)
+    )
+    effective_published = (
+        str(payload.published_at)
+        if payload.published_at is not None
+        else (existing_state["published_at"] if existing_state is not None else None)
+    )
     pool_store.upsert_pool_state(
         db,
         pool_period_id,
-        sales_amount=payload.sales_amount,
-        rollover_in=payload.rollover_in,
-        prize_tiers=payload.prize_tiers,
-        published_at=payload.published_at,
-        source="agent",
+        sales_amount=effective_sales,
+        rollover_in=effective_rollover,
+        prize_tiers=merged_tiers,
+        published_at=effective_published,
+        source=payload.source,
     )
     db.commit()
-    return PoolStateImportView(period_no=payload.period_no, imported=True)
+    settled_slips = settle_mod.settle_pool_slips_for_period(db, pool_period_id)
+    return PoolStateImportView(
+        period_no=payload.period_no,
+        market_code=payload.market_code,
+        imported=True,
+        settled_slips=settled_slips,
+    )

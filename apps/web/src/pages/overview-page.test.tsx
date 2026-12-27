@@ -334,7 +334,7 @@ test("rule ④: after 10:00 with the whole snapshot missing, the item appears wi
 	expect(anomaly).toHaveTextContent("数据异常");
 	expect(anomaly).toHaveTextContent("当日竞彩快照缺");
 	expect(anomaly).toHaveTextContent("欧赔快照缺（0/1 接入）");
-	expect(anomaly).toHaveTextContent("task ingest-jingcai");
+	expect(anomaly).toHaveTextContent("语料与哨兵");
 	// 就地指引：无跳转动作
 	expect(within(anomaly).queryByRole("link")).not.toBeInTheDocument();
 });
@@ -496,7 +496,7 @@ test("shows the backend-unavailable state when every core endpoint fails, and re
 
 	const state = await screen.findByTestId("empty-state");
 	expect(state).toHaveAttribute("data-variant", "backend-unavailable");
-	expect(state).toHaveTextContent("task server");
+	expect(state).not.toHaveTextContent("task server");
 
 	// 恢复默认 handler 后重试 → 正常总览
 	server.resetHandlers();

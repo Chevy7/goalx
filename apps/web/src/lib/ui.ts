@@ -295,6 +295,37 @@ export function localTime(utc: string): string {
 	return bjTime(utc, "HH:mm");
 }
 
+let _bjFullFormatter: Intl.DateTimeFormat | undefined;
+
+/**
+ * ISO 时间戳 → 严格北京时间 `YYYY-MM-DD HH:mm:ss +08:00`（WC-09 / Ex-A8）。
+ * 空值或不可解析字符串诚实返回 `"—"`，绝不裸露 UTC `Z` 或 `+00:00`。
+ */
+export function formatBeijingTimestamp(iso: string | null | undefined): string {
+	if (!iso) {
+		return "—";
+	}
+	const date = new Date(iso);
+	if (Number.isNaN(date.getTime())) {
+		return "—";
+	}
+	if (_bjFullFormatter === undefined) {
+		_bjFullFormatter = new Intl.DateTimeFormat("en-CA", {
+			timeZone: "Asia/Shanghai",
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+			hour: "2-digit",
+			minute: "2-digit",
+			second: "2-digit",
+			hourCycle: "h23",
+		});
+	}
+	const parts = _bjFullFormatter.formatToParts(date);
+	const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "00";
+	return `${pick("year")}-${pick("month")}-${pick("day")} ${pick("hour")}:${pick("minute")}:${pick("second")} +08:00`;
+}
+
 const _BJ_CACHE = new Map<string, Intl.DateTimeFormat>();
 /** ISO 时刻 → 北京时区格式化（HH:mm / MM-DD HH:mm 两种形状；非法/空 → "—"）。 */
 function bjTime(iso: string | null, shape: "HH:mm" | "MM-DD HH:mm"): string {

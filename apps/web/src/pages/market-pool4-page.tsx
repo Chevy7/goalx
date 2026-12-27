@@ -5,8 +5,10 @@ import {
 	fetchBankroll,
 	fetchPoolPeriodDetail,
 	fetchPoolPeriods,
+	fetchPoolSyncStatus,
 	type PoolMatch,
 	previewPoolSlip,
+	runPoolSync,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
@@ -14,47 +16,30 @@ import { GlossaryTerm } from "../components/glossary-term";
 import { MarketTabs } from "../components/market-tabs";
 import { PoolPreviewStatus, poolPreviewBlockLabel, poolPreviewGate } from "../components/pool-preview-status";
 import { bankrollForAdvice, StakeAdviceNote } from "../features/betting";
+import { PoolPayoutEntrySection } from "../features/pool";
 import { poolTicketAdvice } from "../lib/pool-ticket-ev";
 import {
 	bankrollKey,
+	invalidatePoolViews,
 	poolPeriodDetailKeyFor,
 	poolPeriodsKeyFor,
 	poolSlipPreviewKey,
+	poolSyncStatusKey,
 	slipsKey,
 } from "../lib/query-keys";
-import { errorText, pct, TABULAR_NUMS } from "../lib/ui";
+import { errorText, pct, shortTime, TABULAR_NUMS } from "../lib/ui";
 
-/**
- * 票 10（report-audit-20261103）：四场进球（goals4）开面。
- *
- * 每场主/客各选进球档（0/1/2/3+，双侧可复式）；**同场联合 = 比分矩阵格
- * 聚合**（后端 goals4_joint，主客档相关——边际连乘口径错误，报告路线 D
- * 红线）；联合的边缘和 == 档位边际（后端一致性测试钉死）。金额/EV 用
- * 联合口径：配对份额 = 主档份额 × 客档份额（独立近似，披露）；票级
- * EV = ∏联合概率 × R/∏配对份额 − 1（票 08：整票只扣一次返奖率——
- * 配对估计赔率已含 R，串关连乘会 R⁴ 判反）。
- *
- * 红线不变：paper 池票 flat 一档；真金禁用；生成器端点对 goals4 422
- * （一场两档硬跑产废票），本页不放生成器入口。
- */
-
-/** goals4 市场码（贯通 API 查询参数）。 */
 const MARKET = "goals4";
-/** 四场进球固定场次数（与后端 GOALS4_MATCHES 单源语义一致）。 */
 const GOALS4_MATCHES = 4;
-/** 每注金额（goals4 一注 ¥2，规则价）。 */
 const STAKE_PER_COMBINATION = 2;
-/** 档位短标（h0..h3 / a0..a3 → 展示）。 */
 const BAND_LABELS = ["0球", "1球", "2球", "3+球"] as const;
 
-/** picks 状态形状：match_seq → 已选码（主/客档混装，前缀区分侧）。 */
 type Goals4Picks = Record<number, string[]>;
 
 function sideOf(code: string): "h" | "a" {
 	return code.startsWith("h") ? "h" : "a";
 }
 
-/** 一场当前已成形的配对（主档 × 客档笛卡尔积；单侧缺 = 空）。 */
 function pairsOf(picks: string[]): Array<{ home: string; away: string }> {
 	const homes = picks.filter((c) => sideOf(c) === "h").sort();
 	const aways = picks.filter((c) => sideOf(c) === "a").sort();
@@ -65,7 +50,6 @@ function selectionOf(match: PoolMatch, code: string) {
 	return match.selections.find((sel) => sel.code === code);
 }
 
-/** 一场联合命中概率（所选配对联合之和；缺联合/缺选 = null）。 */
 function pairJoint(match: PoolMatch, home: string, away: string): number | null {
 	if (!match.goals4_joint) {
 		return null;
@@ -75,9 +59,6 @@ function pairJoint(match: PoolMatch, home: string, away: string): number | null 
 	return p === undefined ? null : p;
 }
 
-/** 一场命中概率（票 05 E9）：任一配对缺联合 = null——先判全再求和，
- * 后到数值对不得把 null 累加器复活（顺序依赖曾在稀疏矩阵下显假概率）。
- * 导出供单测（null 在前的稀疏矩阵页面级难构造）。 */
 export function matchHitProb(match: PoolMatch, picks: string[]): number | null {
 	if (picks.length === 0) {
 		return null;
@@ -95,8 +76,16 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 		queryKey: poolPeriodsKeyFor(MARKET),
 		queryFn: () => fetchPoolPeriods(MARKET),
 	});
+	const syncQuery = useQuery({ queryKey: poolSyncStatusKey, queryFn: fetchPoolSyncStatus });
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
 	const queryClient = useQueryClient();
+
+	const syncMutation = useMutation({
+		mutationFn: runPoolSync,
+		onSuccess: () => {
+			invalidatePoolViews(queryClient);
+		},
+	});
 
 	const periods = periodsQuery.data ?? [];
 	const defaultPeriod = periods.find((p) => p.status === "on_sale") ?? periods[0];
@@ -111,8 +100,6 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 
 	const [picks, setPicks] = useState<Goals4Picks>({});
 	const [submitResult, setSubmitResult] = useState<string | null>(null);
-	// 期次被动漂移（非用户切换：refetch 后默认期变化）时清 picks——goals4
-	// 各期 match_seq 同为 1..4，跨期残留会是可提交的错期票（correctness I5）
 	const userPickedPeriod = useRef<string | null>(null);
 	useEffect(() => {
 		if (activePeriod !== userPickedPeriod.current) {
@@ -121,6 +108,7 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 			setSubmitResult(null);
 		}
 	}, [activePeriod]);
+
 	const submitMutation = useMutation({
 		mutationFn: createPoolSlip,
 		onSuccess: (slip) => {
@@ -134,6 +122,8 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 
 	const detail = detailQuery.data;
 	const matches = detail?.matches ?? [];
+	const isPoolActive = detail?.pool_regime === "active";
+	const lastRun = syncQuery.data?.last_run;
 
 	function toggle(matchSeq: number, code: string) {
 		setSubmitResult(null);
@@ -144,7 +134,23 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 		});
 	}
 
-	/** 按推荐预填：联合最优配对（无联合面退化为两侧边际各自最优）。 */
+	function toggleJointCell(matchSeq: number, homeCode: string, awayCode: string) {
+		setSubmitResult(null);
+		setPicks((current) => {
+			const sel = current[matchSeq] ?? [];
+			const hasBoth = sel.includes(homeCode) && sel.includes(awayCode);
+			if (hasBoth && sel.length === 2) {
+				const next = { ...current };
+				delete next[matchSeq];
+				return next;
+			}
+			const nextSet = new Set(sel);
+			nextSet.add(homeCode);
+			nextSet.add(awayCode);
+			return { ...current, [matchSeq]: [...nextSet] };
+		});
+	}
+
 	function prefillRecommended() {
 		const next: Goals4Picks = {};
 		for (const match of matches) {
@@ -179,7 +185,6 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 		setSubmitResult(null);
 	}
 
-	/** 提交/预览共用 picks 载荷（同输入同展开序，票 01/10 单源在后端）。 */
 	const picksPayload = useMemo(
 		() =>
 			matches.flatMap((m) =>
@@ -206,24 +211,20 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 		enabled: picksPayload.length > 0,
 		placeholderData: (previous) => previous,
 	});
-	// 票 07：提交门只认当前 picks 签名的预览（占位/未完成/失败不放行）
 	const previewGate = poolPreviewGate(previewQuery);
 	const comboCount = previewQuery.data?.combination_count ?? 0;
 
-	/** 每场配对面（联合概率 + 可得时的配对 EV），建议区展示。 */
 	const pickedMatches = matches.filter((m) => (picks[m.match_seq] ?? []).length > 0);
 	const complete =
 		pickedMatches.length === GOALS4_MATCHES && pickedMatches.every((m) => pairsOf(picks[m.match_seq] ?? []).length > 0);
 
-	/** 票级建议（联合口径）：每场恰一配对时才出（复式多配对无单一票级 EV）。 */
 	const singlePairs = complete
 		? pickedMatches.flatMap((m) => {
 				const [pair, ...rest] = pairsOf(picks[m.match_seq] ?? []);
 				return pair === undefined || rest.length > 0 ? [] : [{ match: m, pair }];
 			})
 		: [];
-	/** 票级建议（票 08）：∏联合概率 × R/∏配对份额 − 1——配对"赔率"已含
-	 * R，串关连乘会 R⁴ 判反（+58.69% 算成 −56.42%）；缺份额 → null 降级。 */
+
 	const adviceInput = useMemo(
 		() =>
 			singlePairs.length === GOALS4_MATCHES
@@ -245,7 +246,6 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 	);
 	const bankroll = bankrollForAdvice(bankrollQuery);
 
-	/** 票级联合命中概率（复式场按所选配对联合求和；任一场缺联合 = null）。 */
 	const ticketJointProb = useMemo(() => {
 		if (!complete) {
 			return null;
@@ -292,12 +292,34 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 					</p>
 				</header>
 
+				<section className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+					<span data-testid="pool4-sync-info">
+						{lastRun
+							? `上次同步 ${shortTime(lastRun.observed_at)}（${lastRun.source}，${lastRun.matches} 场/${lastRun.share_rows} 份额行）`
+							: "尚未同步过彩池数据"}
+					</span>
+					<button
+						type="button"
+						data-testid="pool4-sync-run"
+						className="rounded-md border border-border px-3 py-1.5 transition-colors hover:bg-muted disabled:opacity-50"
+						disabled={syncMutation.isPending}
+						onClick={() => syncMutation.mutate()}
+					>
+						{syncMutation.isPending ? "同步中…" : "立即同步"}
+					</button>
+					{syncMutation.isError ? (
+						<span className="text-destructive" data-testid="pool4-sync-error">
+							同步失败（源不可达），稍后重试
+						</span>
+					) : null}
+				</section>
+
 				{periodsQuery.isError ? (
 					<div className="mb-5">
 						<EmptyState
 							variant="backend-unavailable"
 							message="连不上后端，goals4 期次数据加载失败。"
-							hint={<>用 task server 启动 API；期次数据来自彩池同步。</>}
+							hint={<>请确认本地后端服务已启动后点击重试；期次数据来自官方彩池同步。</>}
 							action={{ label: "重试", onClick: () => void periodsQuery.refetch() }}
 						/>
 					</div>
@@ -308,7 +330,7 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 						<EmptyState
 							variant="no-data"
 							message="尚无 goals4 期次数据"
-							hint={<>goals4 期次随彩池同步累积（14场任9 页"立即同步"同源拉取）。</>}
+							hint={<>点击上方“立即同步”拉取最新四场进球期次。</>}
 						/>
 					</div>
 				) : null}
@@ -369,11 +391,46 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 							</p>
 						</section>
 
-						{/* 逐场 8 档选择面：主档组 + 客档组，双侧可复式 */}
+						<PoolPayoutEntrySection periodNo={activePeriod} marketCode="goals4" testidPrefix="pool4-payout" />
+
+						<section aria-label="奖池期望门控状态" className="mb-5">
+							{isPoolActive ? (
+								<div
+									className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm"
+									data-testid="pool4-active-banner"
+								>
+									<p className="font-medium text-warning">唤醒态 · 高滚存/派奖窗口（仅纸面模式）</p>
+									<p className={`mt-1 text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+										有效返奖率：
+										{detail?.effective_return_ratio !== null && detail?.effective_return_ratio !== undefined
+											? `${(detail.effective_return_ratio * 100).toFixed(1)}%`
+											: "—"}
+									</p>
+								</div>
+							) : (
+								<div
+									className="rounded-lg border border-border bg-surface-1 p-3 text-sm"
+									data-testid="pool4-dormant-shield"
+								>
+									<p className="font-medium text-foreground">
+										休眠态 · 本期无滚存无派奖（理论返奖率 65%），仅供纸面矩阵联合概率与份额研究
+									</p>
+								</div>
+							)}
+						</section>
+
 						<section aria-label="四场进球选择面" className="mb-8 space-y-3" data-testid="pool4-matches">
 							{matches.map((match) => {
 								const sel = picks[match.match_seq] ?? [];
 								const jointReady = match.goals4_joint !== null && match.goals4_joint !== undefined;
+								let maxJoint = 0;
+								if (match.goals4_joint) {
+									for (const row of Object.values(match.goals4_joint)) {
+										for (const val of Object.values(row)) {
+											if (val > maxJoint) maxJoint = val;
+										}
+									}
+								}
 								return (
 									<div
 										key={match.match_seq}
@@ -383,7 +440,7 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 										<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
 											<p className="text-sm font-medium">
 												{match.match_seq}. {match.home_team} vs {match.away_team}
-												<span className="ml-2 font-normal text-xs text-muted-foreground">{match.league}</span>
+												<span className="ml-2 text-xs font-normal text-muted-foreground">{match.league}</span>
 											</p>
 											{!jointReady ? (
 												<span className="text-xs text-muted-foreground" data-testid="pool4-joint-missing">
@@ -391,38 +448,104 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 												</span>
 											) : null}
 										</div>
-										<div className="grid gap-2 sm:grid-cols-2">
-											{(["h", "a"] as const).map((side) => (
-												<div key={side} className="flex flex-wrap items-center gap-1.5">
-													<span className="w-8 text-xs text-muted-foreground">{side === "h" ? "主队" : "客队"}</span>
-													{[0, 1, 2, 3].map((band) => {
-														const code = `${side}${band}`;
-														const view = selectionOf(match, code);
-														const active = sel.includes(code);
-														return (
-															<button
-																key={code}
-																type="button"
-																data-testid={`pool4-band-${match.match_seq}-${code}`}
-																aria-pressed={active}
-																className={`rounded-md border px-2.5 py-1 text-sm transition-colors ${
-																	active
-																		? "border-primary bg-primary font-medium text-primary-foreground"
-																		: "border-border text-foreground hover:bg-muted"
-																}`}
-																onClick={() => toggle(match.match_seq, code)}
-															>
-																{BAND_LABELS[band]}
-																{view?.prob !== null && view?.prob !== undefined ? (
-																	<span className={`ml-1 text-xs ${active ? "" : "text-muted-foreground"}`}>
-																		{pct(view.prob, 1)}
-																	</span>
-																) : null}
-															</button>
-														);
-													})}
+										<div className="grid gap-3 lg:grid-cols-[1fr_auto]">
+											<div className="grid gap-2 sm:grid-cols-2">
+												{(["h", "a"] as const).map((side) => (
+													<div key={side} className="flex flex-wrap items-center gap-1.5">
+														<span className="w-8 text-xs text-muted-foreground">{side === "h" ? "主队" : "客队"}</span>
+														{[0, 1, 2, 3].map((band) => {
+															const code = `${side}${band}`;
+															const view = selectionOf(match, code);
+															const active = sel.includes(code);
+															return (
+																<button
+																	key={code}
+																	type="button"
+																	data-testid={`pool4-band-${match.match_seq}-${code}`}
+																	aria-pressed={active}
+																	className={`rounded-md border px-2.5 py-1 text-sm transition-colors ${
+																		active
+																			? "border-primary bg-primary font-medium text-primary-foreground"
+																			: "border-border text-foreground hover:bg-muted"
+																	}`}
+																	onClick={() => toggle(match.match_seq, code)}
+																>
+																	{BAND_LABELS[band]}
+																	{view?.prob !== null && view?.prob !== undefined ? (
+																		<span className={`ml-1 text-xs ${active ? "" : "text-muted-foreground"}`}>
+																			{pct(view.prob, 1)}
+																		</span>
+																	) : null}
+																</button>
+															);
+														})}
+													</div>
+												))}
+											</div>
+
+											{jointReady ? (
+												<div
+													className="rounded-md border border-border/80 bg-surface-1 p-2"
+													data-testid={`pool4-heatmap-${match.match_seq}`}
+												>
+													<div className="mb-1 flex items-center justify-between text-[10px] text-muted-foreground">
+														<span>主\客 4×4 联合概率</span>
+														<span>点击格联动选档</span>
+													</div>
+													<div className="grid grid-cols-5 gap-1 text-center text-[11px]">
+														<span />
+														{BAND_LABELS.map((lbl) => (
+															<span key={`col-${lbl}`} className="text-[10px] text-muted-foreground">
+																客{lbl}
+															</span>
+														))}
+														{[0, 1, 2, 3].map((hBand) => {
+															const hCode = `h${hBand}`;
+															return [
+																<span
+																	key={`row-${hCode}`}
+																	className="flex items-center justify-end pr-1 text-[10px] text-muted-foreground"
+																>
+																	主{BAND_LABELS[hBand]}
+																</span>,
+																...[0, 1, 2, 3].map((aBand) => {
+																	const aCode = `a${aBand}`;
+																	const p = pairJoint(match, hCode, aCode);
+																	const pairSelected = sel.includes(hCode) && sel.includes(aCode);
+																	const intensity =
+																		p !== null && maxJoint > 0 ? Math.min(0.45, (p / maxJoint) * 0.42) : 0;
+																	return (
+																		<button
+																			key={`${hCode}-${aCode}`}
+																			type="button"
+																			data-testid={`pool4-cell-${match.match_seq}-${hCode}-${aCode}`}
+																			aria-pressed={pairSelected}
+																			aria-label={`第${match.match_seq}场 主${BAND_LABELS[hBand]} 客${BAND_LABELS[aBand]}`}
+																			style={
+																				!pairSelected && intensity > 0
+																					? {
+																							backgroundColor: `color-mix(in oklch, var(--chart-1) ${Math.round(
+																								intensity * 100,
+																							)}%, transparent)`,
+																						}
+																					: undefined
+																			}
+																			onClick={() => toggleJointCell(match.match_seq, hCode, aCode)}
+																			className={`rounded border px-1.5 py-1 font-mono text-[11px] transition-colors ${TABULAR_NUMS} ${
+																				pairSelected
+																					? "border-primary bg-primary font-semibold text-primary-foreground"
+																					: "border-border/70 text-foreground hover:border-foreground/40"
+																			}`}
+																		>
+																			{p === null ? "—" : pct(p, 1)}
+																		</button>
+																	);
+																}),
+															];
+														})}
+													</div>
 												</div>
-											))}
+											) : null}
 										</div>
 										{jointReady && pairsOf(sel).length > 0 ? (
 											<p className="mt-2 text-xs text-muted-foreground" data-testid="pool4-pair-joint">
@@ -441,7 +564,6 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 							})}
 						</section>
 
-						{/* 额度建议：联合口径；paper flat（奖池红线） */}
 						<section aria-labelledby="pool4-tiers-heading" className="mb-8">
 							<h2 id="pool4-tiers-heading" className="mb-2 text-sm font-medium">
 								额度建议 <span className="font-normal text-muted-foreground">纸面 flat（奖池型红线）</span>
@@ -479,7 +601,6 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 							)}
 						</section>
 
-						{/* 提交：纸面池票；真金不呈现；生成器不放行（422 护栏维持） */}
 						<section
 							aria-labelledby="pool4-submit-heading"
 							className="rounded-lg border border-border bg-card p-4"

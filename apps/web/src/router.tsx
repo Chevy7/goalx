@@ -243,8 +243,11 @@ const reviewRedirect = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/review",
 	validateSearch: validateReviewSearch,
-	beforeLoad: () => {
-		throw redirect({ to: "/lab", search: { tab: "review" } });
+	beforeLoad: ({ search }) => {
+		throw redirect({
+			to: "/lab",
+			search: search.fixtureId !== undefined ? { tab: "review", fixtureId: search.fixtureId } : { tab: "review" },
+		});
 	},
 });
 const settingsRedirect = createRoute({

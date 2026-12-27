@@ -673,4 +673,229 @@ describe("UnifiedSlipDock", () => {
 			Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
 		}
 	});
+
+	it("Ex-A1: recovers 409 price_mismatch by removing succeeded leg, retaining conflicted leg with new server odds, and retrying with same idempotency key", async () => {
+		const postedPayloads: Array<{ client_request_id: string | null; odds: number; fixture_id: number }> = [];
+		let legBFailOnce = true;
+		server.use(
+			http.post("*/api/v1/bets", async ({ request }) => {
+				const body = (await request.json()) as {
+					client_request_id: string | null;
+					stake: number;
+					legs: Array<{ fixture_id: number; market_code: string; selection_code: string; locked_odds: number }>;
+				};
+				const leg = body.legs[0]!;
+				postedPayloads.push({
+					client_request_id: body.client_request_id,
+					odds: leg.locked_odds,
+					fixture_id: leg.fixture_id,
+				});
+				if (leg.fixture_id === 202 && legBFailOnce) {
+					legBFailOnce = false;
+					return HttpResponse.json(
+						{
+							detail: {
+								message: "报价已变",
+								current_quotes: [
+									{
+										fixture_id: 202,
+										selection_code: "h",
+										server_odds: 1.78,
+										snapshot_id: 501,
+										observed_at: "2026-12-27T10:00:00Z",
+									},
+								],
+							},
+						},
+						{ status: 409 },
+					);
+				}
+				return HttpResponse.json(
+					{
+						id: leg.fixture_id === 201 ? 101 : 102,
+						slip_id: null,
+						mode: "paper",
+						market_kind: "fixed",
+						purchased: false,
+						stake: body.stake,
+						actual_stake: null,
+						strategy_version: null,
+						placed_at: null,
+						locked_at: null,
+						created_at: "2026-12-27T10:00:00Z",
+						status: "open",
+						payout: null,
+						profit: null,
+						settled_at: null,
+						legs: [
+							{
+								fixture_id: leg.fixture_id,
+								match_code: leg.fixture_id === 201 ? "周日201" : "周日202",
+								home_team: "主",
+								away_team: "客",
+								market_code: "had",
+								selection_code: "h",
+								locked_odds: leg.locked_odds,
+								actual_odds: null,
+								goal_line: null,
+							},
+						],
+						review: null,
+					},
+					{ status: 201 },
+				);
+			}),
+		);
+
+		basketActions.setHadLegs([
+			{
+				fixture_id: 201,
+				match_code: "周日201",
+				business_date: "2026-12-27",
+				home_team: "甲",
+				away_team: "乙",
+				kickoff_utc: "2026-12-27T20:00:00Z",
+				selection: "h",
+				odds: 2.0,
+				single_eligible: true,
+				request_id: "req-a-201",
+				probability: { value: 0.55, source: "today-list:eu_prob", at: null },
+			},
+			{
+				fixture_id: 202,
+				match_code: "周日202",
+				business_date: "2026-12-27",
+				home_team: "丙",
+				away_team: "丁",
+				kickoff_utc: "2026-12-27T21:00:00Z",
+				selection: "h",
+				odds: 1.9,
+				single_eligible: true,
+				request_id: "req-b-202",
+				probability: { value: 0.56, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setSlipForm("singles");
+		basketActions.setStake("100");
+
+		renderDock();
+		const submitBtn = await screen.findByTestId("unified-slip-submit");
+		await waitFor(() => expect(submitBtn).not.toBeDisabled());
+		fireEvent.click(submitBtn);
+
+		const notice = await screen.findByTestId("unified-slip-notice");
+		await waitFor(() => {
+			expect(notice).toHaveTextContent("成功 1 · 冲突 1 · 未提交 0");
+			expect(notice).toHaveTextContent("1.78");
+		});
+		// Leg A removed, Leg B retained in dock!
+		expect(screen.getByTestId("unified-slip-legs")).not.toHaveTextContent("周日201");
+		expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("周日202");
+
+		// Click retry with new price -> submits B at 1.78 keeping stable idempotency key req-b-202
+		fireEvent.click(screen.getByTestId("unified-slip-retry-new-price"));
+		await waitFor(() => {
+			expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("#102");
+		});
+		expect(postedPayloads).toEqual([
+			{ client_request_id: "req-a-201", odds: 2.0, fixture_id: 201 },
+			{ client_request_id: "req-b-202", odds: 1.9, fixture_id: 202 },
+			{ client_request_id: "req-b-202", odds: 1.78, fixture_id: 202 },
+		]);
+	});
+
+	it("Ex-A1: handles 409 intent_conflict recovery without double bet and submits 2串1 Kelly as 1 joint unit with one-click even-stake fill", async () => {
+		const capturedKelly = { tickets: [] as Array<{ leg_odds: number[] }> };
+		server.use(
+			http.get("*/api/v1/bankroll", () => HttpResponse.json({ balance: 10000, updated_at: "2026-12-27T00:00:00Z" })),
+			http.post("*/api/v1/portfolio-kelly/recommend", async ({ request }) => {
+				const body = (await request.json()) as { tickets: Array<{ leg_odds: number[] }> };
+				capturedKelly.tickets = body.tickets;
+				return HttpResponse.json({
+					bankroll: 10000,
+					total_stake: 246,
+					expected_tax: 0,
+					expected_after_tax_log_growth: 0.0021,
+					method: "exact_joint",
+					allocations: [
+						{
+							ticket_id: "parlay-1",
+							tax_group: "2026-12-27",
+							correlation_group: "201|202",
+							joint_odds: 3.6,
+							p_conservative: 0.3074,
+							effective_ev_lower: 0.1066,
+							baker_mchale_shrink: 0.96,
+							tax_free_stake_cap: 2776,
+							recommended_stake: 246,
+							merged_group_gross_prize: 885.6,
+							dead_zone_blocked: false,
+						},
+					],
+				});
+			}),
+			http.post("*/api/v1/bets", () =>
+				HttpResponse.json(
+					{
+						detail: {
+							message: "意图冲突",
+							existing_bet: { id: 101, mode: "paper", stake: 246 },
+						},
+					},
+					{ status: 409 },
+				),
+			),
+		);
+
+		basketActions.setHadLegs([
+			{
+				fixture_id: 201,
+				match_code: "周日201",
+				business_date: "2026-12-27",
+				home_team: "甲",
+				away_team: "乙",
+				kickoff_utc: "2026-12-27T20:00:00Z",
+				selection: "h",
+				odds: 2.0,
+				single_eligible: true,
+				request_id: "par-a",
+				probability: { value: 0.53, source: "today-list:eu_prob", at: null },
+			},
+			{
+				fixture_id: 202,
+				match_code: "周日202",
+				business_date: "2026-12-27",
+				home_team: "丙",
+				away_team: "丁",
+				kickoff_utc: "2026-12-27T21:00:00Z",
+				selection: "h",
+				odds: 1.8,
+				single_eligible: true,
+				request_id: "par-b",
+				probability: { value: 0.58, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setSlipForm("parlay");
+		basketActions.setStake("100");
+
+		renderDock();
+		fireEvent.click(await screen.findByTestId("unified-slip-kelly-btn"));
+		expect(await screen.findByTestId("unified-slip-kelly-result")).toHaveTextContent("¥246");
+		expect(capturedKelly.tickets).toHaveLength(1);
+		expect(capturedKelly.tickets[0]?.leg_odds).toEqual([2.0, 1.8]);
+
+		// One-click fill sets stake input to even RMB 246
+		fireEvent.click(screen.getByTestId("unified-slip-kelly-apply"));
+		await waitFor(() => {
+			expect(screen.getByTestId("unified-slip-stake")).toHaveValue(246);
+		});
+
+		// Submit hits 409 intent_conflict -> restores existing #101 and lets user clear draft safely
+		const submitBtn = screen.getByTestId("unified-slip-submit");
+		await waitFor(() => expect(submitBtn).not.toBeDisabled());
+		fireEvent.click(submitBtn);
+		expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("#101");
+		fireEvent.click(screen.getByTestId("unified-slip-restore-conflict"));
+		expect(await screen.findByText(/统一选注坞为空/)).toBeInTheDocument();
+	});
 });

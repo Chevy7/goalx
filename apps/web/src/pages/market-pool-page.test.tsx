@@ -738,3 +738,129 @@ test("submit failure reports the error honestly without crashing", async () => {
 	await userEvent.click(screen.getByTestId("pool-submit"));
 	expect(await screen.findByTestId("pool-submit-result")).toHaveTextContent("提交失败");
 });
+
+test("Ex-A3 & Ex-A9: ttt14 adoption submits 1-comb ttt14 (never 2,002 pick9), supports duplex/bankers, and records official payouts", async () => {
+	const user = userEvent.setup();
+	const postedSlips: Array<{
+		market_code?: string;
+		bankers?: number[];
+		picks?: Array<{ match_seq: number; selection_code: string }>;
+	}> = [];
+	const postedPayouts: Array<Record<string, unknown>> = [];
+	server.use(
+		http.post("*/api/v1/pool-slips", async ({ request }) => {
+			const body = (await request.json()) as (typeof postedSlips)[number];
+			postedSlips.push(body);
+			return HttpResponse.json(
+				{
+					id: 950 + postedSlips.length,
+					mode: "paper",
+					placed_at: null,
+					note: null,
+					created_at: "2026-12-27T01:00:00Z",
+					bet_count: 0,
+					stake_total: 0,
+					profit_total: 0,
+					combination_count: body.market_code === "ttt14" ? 1 : 9,
+					pool_stake_total: body.market_code === "ttt14" ? 2 : 18,
+					quarantined_combinations: 0,
+					pool_market_code: body.market_code,
+					pool_settlement_status: "pending_results",
+				},
+				{ status: 201 },
+			);
+		}),
+		http.post("*/api/v1/pool-states", async ({ request }) => {
+			postedPayouts.push((await request.json()) as Record<string, unknown>);
+			return HttpResponse.json(
+				{
+					period_no: "26999",
+					market_code: "pick9",
+					imported: true,
+					settled_slips: 1,
+				},
+				{ status: 201 },
+			);
+		}),
+	);
+
+	await renderAt("/markets/pool");
+	await screen.findByTestId("pool-slot-1");
+	await user.click(screen.getByTestId("pool-study-toggle"));
+
+	// 1. Ex-A3 主实例 1：切换至 14场胜负彩(ttt14)，生成并采用变体 -> 提交严格为 ttt14 1 注 ¥2.00
+	await user.click(screen.getByTestId("pool-mode-ttt14"));
+	await user.click(screen.getByTestId("pool-generate"));
+	await screen.findByTestId("pool-variant-1-adopt");
+	await user.click(screen.getByTestId("pool-variant-1-adopt"));
+	await waitFor(() => {
+		expect(screen.getByTestId("pool-submit")).toBeEnabled();
+		expect(screen.getByTestId("pool-submit")).toHaveTextContent("1 注 × ¥2");
+	});
+	await user.click(screen.getByTestId("pool-submit"));
+	await waitFor(() => expect(postedSlips).toHaveLength(1));
+	expect(postedSlips[0]?.market_code).toBe("ttt14");
+	expect(postedSlips[0]?.picks).toHaveLength(14);
+
+	// 2. Ex-A3 主实例 2：ttt14 第1、2场复式双选 -> 2 × 2 = 4 注
+	await user.click(screen.getByTestId("pool-pick-1-d"));
+	await user.click(screen.getByTestId("pool-pick-2-d"));
+	await waitFor(() => {
+		expect(screen.getByTestId("pool-pick-count")).toHaveTextContent("4 注");
+	});
+
+	// 3. Ex-A3 主实例 3：切至 pick9，7 胆单选 + 4 拖(含 1 双选) -> 6 注 / 9 注，最多 8 胆
+	await user.click(screen.getByTestId("pool-mode-pick9"));
+	// 清空至 11 场单选
+	await user.click(screen.getByTestId("pool-prefill-recommended"));
+	await user.click(screen.getByTestId("pool-pick-10-h"));
+	await user.click(screen.getByTestId("pool-pick-11-h"));
+	for (const seq of [1, 2, 3, 4, 5, 6, 7]) {
+		await user.click(screen.getByTestId(`pool-banker-${seq}`));
+	}
+	await waitFor(() => {
+		expect(screen.getByTestId("pool-pick-count")).toHaveTextContent("6 注");
+	});
+	// 第 8 场拖码改双选 -> 9 注
+	await user.click(screen.getByTestId("pool-pick-8-d"));
+	await waitFor(() => {
+		expect(screen.getByTestId("pool-pick-count")).toHaveTextContent("9 注");
+	});
+	// 设第 8 胆后，第 9 胆按钮禁用（最多 8 胆）
+	await user.click(screen.getByTestId("pool-banker-8"));
+	expect(screen.getByTestId("pool-banker-9")).toBeDisabled();
+
+	// 4. Ex-A9：官方奖级派彩录入表单提交并反馈自动结算结果
+	await user.click(screen.getByTestId("pool-payout-toggle"));
+	const firstPrizeInput = screen.getByTestId("pool-payout-first");
+	await user.clear(firstPrizeInput);
+	await user.type(firstPrizeInput, "12000");
+	await user.click(screen.getByTestId("pool-payout-submit"));
+	expect(await screen.findByTestId("pool-payout-feedback")).toHaveTextContent("已结算 1 张");
+	expect(postedPayouts[0]).toMatchObject({
+		period_no: "26999",
+		market_code: "pick9",
+		first_prize: 12000,
+	});
+
+	// 5. Ex-A9 ttt14 二等奖 + 无效场次序号解析 + 错误回退分支
+	await user.click(screen.getByTestId("pool-mode-ttt14"));
+	await user.type(screen.getByTestId("pool-payout-second"), "350");
+	await user.type(screen.getByTestId("pool-payout-void"), "14, 12");
+	await user.click(screen.getByTestId("pool-payout-submit"));
+	await waitFor(() =>
+		expect(postedPayouts[1]).toMatchObject({
+			period_no: "26999",
+			market_code: "ttt14",
+			first_prize: 12000,
+			second_prize: 350,
+			void_match_seqs: [14, 12],
+		}),
+	);
+
+	server.use(
+		http.post("*/api/v1/pool-states", () => HttpResponse.json({ detail: "官方公告尚未发布" }, { status: 404 })),
+	);
+	await user.click(screen.getByTestId("pool-payout-submit"));
+	expect(await screen.findByTestId("pool-payout-feedback")).toHaveTextContent("录入失败");
+}, 20_000);

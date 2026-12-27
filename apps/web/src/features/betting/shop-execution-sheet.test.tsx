@@ -127,4 +127,105 @@ describe("ShopExecutionSheet", () => {
 		fireEvent.click(screen.getByTestId("shop-confirm-purchased"));
 		expect(await screen.findByTestId("shop-receipt-error")).toHaveTextContent("已存在执行回执");
 	});
+
+	it("WC-05: supports leg-by-leg parlay printed odds with ¥2 base-ticket banker's rounding and auto-advances continuous queue", async () => {
+		const betA: Bet = {
+			...SAMPLE_BET,
+			id: 910,
+			stake: 100,
+			legs: [
+				{
+					fixture_id: 101,
+					market_code: "had",
+					selection_code: "h",
+					locked_odds: 2.0,
+					match_code: "周六001",
+					home_team: "阿森纳",
+					away_team: "布莱顿",
+				},
+				{
+					fixture_id: 104,
+					market_code: "had",
+					selection_code: "h",
+					locked_odds: 1.5,
+					match_code: "周六002",
+					home_team: "利物浦",
+					away_team: "狼队",
+				},
+			],
+		};
+		const betB: Bet = {
+			...SAMPLE_BET,
+			id: 911,
+			stake: 50,
+			legs: [
+				{
+					fixture_id: 105,
+					market_code: "had",
+					selection_code: "h",
+					locked_odds: 1.85,
+					match_code: "周六003",
+					home_team: "拜仁",
+					away_team: "多特",
+				},
+			],
+		};
+
+		const onRecorded = vi.fn();
+		const onSelectBet = vi.fn();
+		const onOpenChange = vi.fn();
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+		});
+		const { rerender } = render(
+			<QueryClientProvider client={client}>
+				<ShopExecutionSheet
+					bet={betA}
+					queue={[betA, betB]}
+					onSelectBet={onSelectBet}
+					open
+					onOpenChange={onOpenChange}
+					onRecorded={onRecorded}
+				/>
+			</QueryClientProvider>,
+		);
+
+		expect(screen.getByTestId("shop-queue-progress")).toHaveTextContent("队列 1 / 2");
+
+		// 逐腿输入 1.95 × 1.48，¥100（50 倍）：基础票 2 * 1.95 * 1.48 = 5.772 -> 5.77，50 * 5.77 = ¥288.50
+		fireEvent.change(screen.getByTestId("shop-leg-odds-101"), { target: { value: "1.95" } });
+		fireEvent.change(screen.getByTestId("shop-leg-odds-104"), { target: { value: "1.48" } });
+		expect(screen.getByTestId("shop-terminal-odds")).toHaveValue(2.886);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("shop-expected-payout")).toHaveTextContent("¥5.77");
+			expect(screen.getByTestId("shop-expected-payout")).toHaveTextContent("¥288.50");
+		});
+
+		fireEvent.click(screen.getByTestId("shop-confirm-purchased"));
+		await waitFor(() => {
+			expect(onSelectBet).toHaveBeenCalledWith(betB);
+		});
+		expect(onOpenChange).not.toHaveBeenCalledWith(false);
+		expect(onRecorded).toHaveBeenCalledWith(expect.stringContaining("已自动切至下一张 #911"));
+
+		// 队列推进到第 2 张后确认出票 -> 队列完结自动收起抽屉
+		rerender(
+			<QueryClientProvider client={client}>
+				<ShopExecutionSheet
+					bet={betB}
+					queue={[betA, betB]}
+					onSelectBet={onSelectBet}
+					open
+					onOpenChange={onOpenChange}
+					onRecorded={onRecorded}
+				/>
+			</QueryClientProvider>,
+		);
+		expect(screen.getByTestId("shop-queue-progress")).toHaveTextContent("队列 2 / 2");
+		fireEvent.click(screen.getByTestId("shop-confirm-purchased"));
+		await waitFor(() => {
+			expect(onOpenChange).toHaveBeenCalledWith(false);
+		});
+	});
 });

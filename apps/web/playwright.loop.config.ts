@@ -37,8 +37,9 @@ export default defineConfig({
 			env: {
 				...process.env,
 				GOALX_DB_PATH: dbPath,
-				// 票 07②：验证页回测读面走研究库——同样指进夹具区，不碰 repo 默认路径
+				// 票 07②：验证页回测读面与语料根目录同样指进夹具区，绝不触碰本机 ~/goalx-data
 				GOALX_RESEARCH_DB_PATH: path.join(import.meta.dirname, "test-results", "loop-e2e-research.db"),
+				GOALX_CORPUS_ROOT: path.join(import.meta.dirname, "test-results", "loop-e2e-corpus"),
 			},
 			timeout: 60_000,
 		},

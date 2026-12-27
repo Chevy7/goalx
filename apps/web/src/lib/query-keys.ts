@@ -20,7 +20,11 @@ import type { QueryClient } from "@tanstack/react-query";
 export const betsKey = ["bets"] as const;
 export const openBetsKey = ["bets", "open"] as const;
 export const betsSummaryKey = ["bets", "summary"] as const;
+export const betsSummaryFilteredKey = (filters?: Record<string, unknown>) =>
+	filters && Object.keys(filters).length > 0 ? (["bets", "summary", filters] as const) : betsSummaryKey;
+export const betsHistoryKey = (params: Record<string, unknown>) => ["bets", "history", params] as const;
 export const drawResultsKey = ["draw-results"] as const;
+export const pendingDrawFixturesKey = ["draw-results", "pending"] as const;
 export const drawSyncKey = ["draw-sync"] as const;
 export const bankrollKey = ["bankroll"] as const;
 export const paperAccountKey = ["paper-account"] as const;
@@ -162,6 +166,7 @@ export function invalidateSettlementViews(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: drawResultsKey });
 	void queryClient.invalidateQueries({ queryKey: drawSyncKey });
 	void queryClient.invalidateQueries({ queryKey: bankrollKey });
+	void queryClient.invalidateQueries({ queryKey: paperAccountKey });
 	void queryClient.invalidateQueries({ queryKey: validationProgressKey });
 	void queryClient.invalidateQueries({ queryKey: slipsKey });
 	void queryClient.invalidateQueries({ queryKey: todayFixturesPrefixKey });

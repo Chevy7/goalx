@@ -3,10 +3,16 @@ import { RouterProvider } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { expect, test } from "vitest";
-import { betsFixture, todayFixture } from "../mocks/handlers";
+import { beforeEach, expect, test } from "vitest";
+import { basketStore } from "../lib/basket-store";
+import { betsFixture, resetBetExecutionMockState, todayFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
 import { router } from "../router";
+
+beforeEach(() => {
+	basketStore.reset();
+	resetBetExecutionMockState();
+});
 
 /**
  * 票 16 投注生命周期测试：三段分组（未锁定建议/已锁定/已结算）+ 组头计数与
@@ -26,41 +32,40 @@ async function renderBets() {
 	);
 }
 
-test("groups suggestions, locked and settled with semantic status badges and recency order", async () => {
+test("groups suggestions, locked and settled with strict dual-ledger isolation and semantic status badges", async () => {
+	const user = userEvent.setup();
 	renderBets();
 
 	expect(await screen.findByTestId("section-suggestions")).toHaveTextContent("未锁定建议");
 	expect(screen.getByTestId("section-locked")).toHaveTextContent("已锁定");
 	expect(screen.getByTestId("section-settled")).toHaveTextContent("已结算");
 
-	// 未锁定建议：纸面 #1 + 真金 #3，按 created_at 倒序（#3 11:00 > #1 10:00）
-	const suggestionRows = within(screen.getByTestId("section-suggestions")).getAllByTestId("bet-row");
-	expect(suggestionRows).toHaveLength(2);
-	expect(suggestionRows[0]).toHaveTextContent("¥50.00");
-	expect(suggestionRows[1]).toHaveTextContent("¥100.00");
-
-	// 已锁定段：默认 fixture 无已锁定注 → 诚实空态
+	// 默认纸面账本（WC-05 强隔离）：仅显示纸面建议 #1（¥100.00）与纸面已结算 #2（+26.60）
+	const paperSuggestions = within(screen.getByTestId("section-suggestions")).getAllByTestId("bet-row");
+	expect(paperSuggestions).toHaveLength(1);
+	expect(paperSuggestions[0]).toHaveTextContent("¥100.00");
 	expect(screen.getByTestId("section-locked")).toHaveTextContent("无已锁定注——建议锁定后在这里等待开奖。");
 
-	// 已结算段：纸面胜（profit 红）+ 真金胜，行内模式徽章区分（票 06：行内徽章不再单独分组）
-	const settledRows = within(screen.getByTestId("section-settled")).getAllByTestId("bet-row");
-	expect(settledRows).toHaveLength(2);
-	expect(settledRows[0]).toHaveTextContent("+26.60");
-	expect(settledRows[1]).toHaveTextContent("+10.80");
-	const paperSettled = settledRows[0];
-	if (!paperSettled) {
-		throw new Error("expected a settled paper row");
-	}
+	const paperSettledRows = within(screen.getByTestId("section-settled")).getAllByTestId("bet-row");
+	expect(paperSettledRows).toHaveLength(1);
+	const paperSettled = paperSettledRows[0];
+	if (!paperSettled) throw new Error("expected a settled paper row");
 	expect(within(paperSettled).getByTestId("mode-paper")).toHaveTextContent("纸面");
 	expect(within(paperSettled).getByText("胜")).toHaveClass("bg-profit/10", "text-foreground");
 	expect(within(paperSettled).getByText("+26.60")).toHaveClass("text-profit");
 	expect(within(paperSettled).getByText("缺 closing")).toBeInTheDocument();
-	const liveSettled = settledRows[1];
-	if (!liveSettled) {
-		throw new Error("expected a settled live row");
-	}
+
+	// 切换至真金实盘账本：仅显示真金建议 #3（¥50.00）与真金已结算 #4（+10.80），不混排纸面行
+	await user.click(screen.getByTestId("ledger-switch-live"));
+	const liveSuggestions = within(await screen.findByTestId("section-suggestions")).getAllByTestId("bet-row");
+	expect(liveSuggestions).toHaveLength(1);
+	expect(liveSuggestions[0]).toHaveTextContent("¥50.00");
+
+	const liveSettledRows = within(screen.getByTestId("section-settled")).getAllByTestId("bet-row");
+	expect(liveSettledRows).toHaveLength(1);
+	const liveSettled = liveSettledRows[0];
+	if (!liveSettled) throw new Error("expected a settled live row");
 	expect(within(liveSettled).getByTestId("mode-live")).toHaveTextContent("真金");
-	// 真实回录显示建议→实际条款差异（快照保留）
 	expect(within(liveSettled).getByText("¥10.00→¥12.00")).toBeInTheDocument();
 	expect(within(liveSettled).getByText(/2\.00→1\.90/)).toBeInTheDocument();
 	expect(within(liveSettled).getByText("live 单独分组")).toBeInTheDocument();
@@ -146,58 +151,59 @@ test("warns on already-kicked-off fixtures before locking", async () => {
 	expect(screen.getByTestId("bets-message")).toHaveTextContent("锁定晚于开赛");
 });
 
-test("records a live purchase in the drawer with suggestion-vs-actual comparison", async () => {
+test("records a live purchase in the unified execution receipt sheet", async () => {
 	const user = userEvent.setup();
 	let captured: unknown = null;
 	server.use(
-		http.post("*/api/v1/bet-slips", async ({ request }) => {
+		http.post("*/api/v1/bets/:betId/execution-receipt", async ({ params, request }) => {
 			captured = await request.json();
 			return HttpResponse.json(
 				{
 					id: 9,
-					mode: "live",
-					placed_at: null,
+					bet_id: Number(params["betId"]),
+					slip_id: 9,
+					outcome: "purchased",
+					decision_joint_odds: 1.9,
+					walk_away_floor: null,
+					terminal_odds: 1.85,
+					slippage_odds: -0.05,
+					slippage_ev_delta: null,
+					printed_stake: 60,
+					printed_at: "2026-09-12T10:30:00.000Z",
+					bankroll_delta: -60,
+					expected_payout: 111,
 					note: null,
-					created_at: "2026-09-12T19:00:00+00:00",
-					bet_count: 1,
-					stake_total: 60,
-					profit_total: 0,
+					recorded_at: "2026-09-12T10:30:05.000Z",
 				},
 				{ status: 201 },
 			);
 		}),
 	);
-	renderBets();
+	await router.navigate({ to: "/portfolio", search: { tab: "lifecycle", mode: "live" } });
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={queryClient}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>,
+	);
 
-	await user.click(await screen.findByTestId("open-actual-3"));
-	const drawer = await screen.findByTestId("actual-drawer");
-	// 对照区：建议快照 vs 实际条款（默认实际=建议金额、赔率按锁定价）
-	expect(within(drawer).getByTestId("actual-compare")).toHaveTextContent("金额 ¥50.00 → ¥50.00");
-	expect(within(drawer).getByTestId("actual-compare")).toHaveTextContent("#2 赔率 1.90 → 按锁定价");
-	// 金额≠建议 → 按实际条款记账提示
-	expect(screen.queryByTestId("actual-diff-note")).not.toBeInTheDocument();
-	await user.clear(screen.getByLabelText("实际金额"));
-	await user.type(screen.getByLabelText("实际金额"), "60");
-	expect(await screen.findByTestId("actual-diff-note")).toHaveTextContent("按实际条款记账");
-	expect(within(drawer).getByTestId("actual-compare")).toHaveTextContent("金额 ¥50.00 → ¥60.00");
+	await user.click(await screen.findByTestId("open-shop-sheet-3"));
+	expect(await screen.findByTestId("shop-execution-sheet")).toBeInTheDocument();
+	await user.clear(screen.getByTestId("shop-printed-stake"));
+	await user.type(screen.getByTestId("shop-printed-stake"), "60");
+	await user.clear(screen.getByTestId("shop-terminal-odds"));
+	await user.type(screen.getByTestId("shop-terminal-odds"), "1.85");
+	await user.type(screen.getByTestId("shop-printed-at"), "2026-09-12T18:30");
+	await user.click(screen.getByTestId("shop-confirm-purchased"));
 
-	// 逐腿赔率（placeholder=锁定赔率）+ 回录时点
-	const legOdds = screen.getByLabelText("#2 实际赔率");
-	expect(legOdds).toHaveAttribute("placeholder", "1.90");
-	await user.type(legOdds, "1.85");
-	expect(within(drawer).getByTestId("actual-compare")).toHaveTextContent("#2 赔率 1.90 → 1.85");
-	await user.type(screen.getByLabelText("回录时点"), "2026-09-12T18:30");
-	await user.click(screen.getByTestId("actual-submit"));
-
-	expect(await screen.findByTestId("bets-message")).toHaveTextContent("已回录真实购买票 #9");
+	expect(await screen.findByTestId("bets-message")).toHaveTextContent("已回录实票 @1.85");
 	expect(captured).toMatchObject({
-		bet_ids: [3],
-		actuals: { "3": { stake: 60, leg_odds: [{ fixture_id: 2, odds: 1.85 }] } },
+		outcome: "purchased",
+		printed_stake: 60,
+		terminal_odds: 1.85,
+		leg_actual_odds: { "2": 1.85 },
 	});
-	const payload = captured as { placed_at: string | null };
-	expect(payload.placed_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00/);
-	// 成功后抽屉关闭
-	await waitFor(() => expect(screen.queryByTestId("actual-drawer")).not.toBeInTheDocument());
+	await waitFor(() => expect(screen.queryByTestId("shop-execution-sheet")).not.toBeInTheDocument());
 });
 
 test("imports a draw result and shows the settlement summary", async () => {
@@ -440,15 +446,22 @@ test("surfaces preview errors", async () => {
 test("surfaces live recording errors with object details", async () => {
 	const user = userEvent.setup();
 	server.use(
-		http.post("*/api/v1/bet-slips", () => HttpResponse.json({ detail: { code: "double_record" } }, { status: 400 })),
+		http.post("*/api/v1/bets/:betId/execution-receipt", () =>
+			HttpResponse.json({ detail: { code: "double_record" } }, { status: 400 }),
+		),
 	);
-	renderBets();
+	await router.navigate({ to: "/portfolio", search: { tab: "lifecycle", mode: "live" } });
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={queryClient}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>,
+	);
 
-	await user.click(await screen.findByTestId("open-actual-3"));
-	await user.click(screen.getByTestId("actual-submit"));
+	await user.click(await screen.findByTestId("open-shop-sheet-3"));
+	await user.click(screen.getByTestId("shop-confirm-purchased"));
 
-	expect(await screen.findByTestId("bets-message")).toHaveTextContent("回录失败");
-	expect(screen.getByTestId("bets-message")).toHaveTextContent("double_record");
+	expect(await screen.findByTestId("shop-receipt-error")).toHaveTextContent("double_record");
 });
 
 test("surfaces settlement errors", async () => {
@@ -552,12 +565,13 @@ test("lock price-drift 409 → confirm at server price (票 04 裁决①)", asyn
 	expect(bodies[1]?.["allow_price_update"]).toBe(true);
 });
 
-test("price source dimension visible on rows (票 04 裁决②)", async () => {
+test("price source dimension visible on rows across isolated ledgers (票 04 裁决②)", async () => {
+	const user = userEvent.setup();
 	await renderBets();
 	await screen.findByTestId("section-suggestions");
-	// mock 注 #1=paper/system_paper、#3=live/live_backfill
 	expect(screen.getAllByTestId("price-source-system_paper")[0]).toHaveTextContent("系统纸面");
-	expect(screen.getAllByTestId("price-source-live_backfill")[0]).toHaveTextContent("真实回录");
+	await user.click(screen.getByTestId("ledger-switch-live"));
+	expect((await screen.findAllByTestId("price-source-live_backfill"))[0]).toHaveTextContent("真实回录");
 });
 
 test("expands and collapses cross-venue hedge calculator on open locked single HAD bet", async () => {
@@ -598,4 +612,151 @@ test("expands and collapses cross-venue hedge calculator on open locked single H
 
 	await user.click(toggle);
 	expect(screen.queryByTestId("bet-hedge-panel-301")).not.toBeInTheDocument();
+});
+
+test("WC-05 & WC-10: /portfolio?tab=lifecycle isolates paper/live ledgers, cancels drafts, batch-locks, shows overnight pending & pool payout states", async () => {
+	const user = userEvent.setup();
+	let batchBody: unknown = null;
+	let cancelBody: unknown = null;
+	const p2 = {
+		...betsFixture[0],
+		id: 12,
+		stake: 24,
+		created_at: "2026-09-12T10:30:00+00:00",
+	};
+	server.use(
+		http.get("*/api/v1/bets", ({ request }) => {
+			const sp = new URL(request.url).searchParams;
+			const all = [...betsFixture, p2];
+			return HttpResponse.json(sp.get("only_open") === "true" ? all.filter((b) => b.status === "open") : all);
+		}),
+		http.get("*/api/v1/draw-results/pending", () =>
+			HttpResponse.json([
+				{
+					fixture_id: 88,
+					match_code: "周五012",
+					business_date: "2026-09-11",
+					competition: "西甲",
+					home_team: "皇马",
+					away_team: "塞维利亚",
+					kickoff_utc: "2026-09-11T19:00:00+00:00",
+					has_open_bet: true,
+					kicked_off: true,
+				},
+			]),
+		),
+		http.get("*/api/v1/bet-slips", () =>
+			HttpResponse.json([
+				{
+					id: 51,
+					mode: "paper",
+					placed_at: null,
+					note: null,
+					created_at: "2026-09-18T07:00:00+00:00",
+					bet_count: 0,
+					stake_total: 0,
+					profit_total: 0,
+					combination_count: 4,
+					pool_stake_total: 8,
+					quarantined_combinations: 0,
+					pool_period_id: 1,
+					pool_period_no: "26180",
+					pool_market_code: "pick9",
+					pool_settlement_status: "awaiting_payout_tier",
+				},
+				{
+					id: 52,
+					mode: "paper",
+					placed_at: null,
+					note: null,
+					created_at: "2026-09-18T08:00:00+00:00",
+					bet_count: 0,
+					stake_total: 0,
+					profit_total: 0,
+					combination_count: 2,
+					pool_stake_total: 4,
+					quarantined_combinations: 0,
+					pool_period_id: 1,
+					pool_period_no: "26180",
+					pool_market_code: "pick9",
+					pool_settlement_status: "settled",
+					pool_gross_payout: 12000,
+					pool_tax_withheld: 2400,
+					pool_net_payout: 9600,
+					pool_net_profit: 9596,
+				},
+			]),
+		),
+		http.post("*/api/v1/bet-slips", async ({ request }) => {
+			batchBody = await request.json();
+			return HttpResponse.json(
+				{
+					id: 88,
+					mode: "paper",
+					placed_at: "t",
+					note: null,
+					created_at: "t",
+					bet_count: 2,
+					stake_total: 124,
+					profit_total: 0,
+					combination_count: 0,
+					pool_stake_total: 0,
+					quarantined_combinations: 0,
+				},
+				{ status: 201 },
+			);
+		}),
+		http.post("*/api/v1/bets/:betId/cancel", async ({ params, request }) => {
+			cancelBody = { betId: Number(params["betId"]), ...((await request.json()) as Record<string, unknown>) };
+			return HttpResponse.json({
+				...betsFixture[0],
+				id: Number(params["betId"]),
+				status: "cancelled",
+				cancelled_at: "2026-09-12T12:00:00+00:00",
+				cancel_reason: "误选作废",
+			});
+		}),
+	);
+
+	await router.navigate({ to: "/portfolio", search: { tab: "lifecycle", mode: "live" } });
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={queryClient}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>,
+	);
+
+	// 真金实盘视角：严禁展示纸面建议与“锁定纸面”按钮，且合并为单一“实票回录 / 打票”入口
+	const liveSuggestions = await screen.findByTestId("section-suggestions");
+	expect(within(liveSuggestions).queryByTestId("lock-1")).not.toBeInTheDocument();
+	expect(within(liveSuggestions).queryByTestId("mode-paper")).not.toBeInTheDocument();
+	expect(within(liveSuggestions).queryByTestId("open-actual-3")).not.toBeInTheDocument();
+	expect(within(liveSuggestions).getByTestId("open-shop-sheet-3")).toHaveTextContent("实票回录 / 打票");
+
+	// 待出赛果包含跨夜场次（皇马 vs 塞维利亚 + 挂未结注）
+	expect(await screen.findByTestId("draw-pending")).toHaveTextContent("皇马 vs 塞维利亚");
+	expect(screen.getByTestId("draw-pending")).toHaveTextContent("挂未结注");
+
+	// 切换至纸面模拟盘：展示纸面建议、批量锁单、作废与池票派彩状态
+	await user.click(screen.getByTestId("ledger-switch-paper"));
+	expect(await screen.findByTestId("lock-1")).toBeInTheDocument();
+	expect(screen.queryByTestId("open-shop-sheet-3")).not.toBeInTheDocument();
+
+	// 池票状态：待补官方派彩奖金 & 已结算税后净利
+	expect(screen.getByTestId("slip-pool-awaiting-payout")).toHaveTextContent("待补官方派彩奖金");
+	expect(screen.getByTestId("slip-pool-settled")).toHaveTextContent("+9596.00（已扣税 ¥2400.00）");
+
+	// 勾选两笔纸面草稿批量锁定为同一张票据
+	await user.click(screen.getByTestId("select-bet-1"));
+	await user.click(screen.getByTestId("select-bet-12"));
+	await user.click(screen.getByTestId("batch-lock-btn"));
+	expect(await screen.findByTestId("bets-message")).toHaveTextContent("已批量锁定 2 笔纸面建议为票 #88");
+	expect(batchBody).toMatchObject({ bet_ids: [12, 1] });
+
+	// 作废未锁定建议
+	await user.click(screen.getByTestId("cancel-bet-1"));
+	await user.type(screen.getByTestId("cancel-reason-1"), "误选作废");
+	await user.click(screen.getByTestId("confirm-cancel-1"));
+	expect(await screen.findByTestId("bets-message")).toHaveTextContent("已作废建议 #1");
+	expect(cancelBody).toEqual({ betId: 1, reason: "误选作废" });
 });

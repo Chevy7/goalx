@@ -374,8 +374,8 @@ test("singles submit mid-loop price drift clears basket (票 04 裁决① 同流
 
 	expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("第 2 笔报价已变");
 	expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("已建 #96");
-	expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("请按新价重新选注");
-	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(0)");
+	expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("成功 1 · 冲突 1 · 未提交 0");
+	expect(screen.getByTestId("dock-tab-slip")).toHaveTextContent("(1)");
 });
 
 test("slip form choice persists across visits (记住上次选择)", async () => {
@@ -520,7 +520,7 @@ test("shows the backend-unavailable state with startup guidance, and retry recov
 	await renderAt("/markets/had");
 	const unavailable = await screen.findByTestId("empty-state");
 	expect(unavailable).toHaveAttribute("data-variant", "backend-unavailable");
-	expect(unavailable).toHaveTextContent("task server");
+	expect(unavailable).not.toHaveTextContent("task server");
 
 	server.use(http.get("*/api/v1/fixtures/today", () => HttpResponse.json(todayFixture)));
 	await user.click(within(unavailable).getByRole("button", { name: "重试" }));

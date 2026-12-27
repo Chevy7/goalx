@@ -277,3 +277,18 @@ test("prefill recommended picks joint best pair, and handles empty/error periods
 		await user.click(within(err).getByRole("button", { name: "重试" }));
 	}
 });
+
+test("Ex-A3: goals4 aligns sync & shield controls and 4x4 joint heatmap cell toggles home/away bands", async () => {
+	const user = userEvent.setup();
+	await renderAt("/markets/pool4");
+
+	await screen.findByTestId("pool4-band-1-h2");
+	expect(screen.getByTestId("pool4-sync-run")).toBeEnabled();
+	expect(screen.getByTestId("pool4-dormant-shield")).toBeVisible();
+
+	// 点击第 1 场 4x4 热力图格 (2, 1) -> 同步选中主 2球 (h2) 与客 1球 (a1)
+	const cell21 = screen.getByTestId("pool4-cell-1-h2-a1");
+	await user.click(cell21);
+	expect(screen.getByTestId("pool4-band-1-h2")).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByTestId("pool4-band-1-a1")).toHaveAttribute("aria-pressed", "true");
+});

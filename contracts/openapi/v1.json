@@ -1210,6 +1210,65 @@
         }
       }
     },
+    "/api/v1/bets/{bet_id}/cancel": {
+      "post": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "作废未锁定建议注(append-only; 已锁定/已结算/已作废返回 409)",
+        "description": "将 open 且未锁定的草稿建议置为 cancelled（不物理删除，零资金变动）。",
+        "operationId": "cancel_bet_api_v1_bets__bet_id__cancel_post",
+        "parameters": [
+          {
+            "name": "bet_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Bet Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BetCancelPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BetView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "bet 不存在"
+          },
+          "409": {
+            "description": "已锁定、已购、已结算或已作废，禁止作废"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/bets/{bet_id}/execution-receipt": {
       "post": {
         "tags": [
@@ -1277,9 +1336,150 @@
         "tags": [
           "bets"
         ],
-        "summary": "注级全量聚合(两模式分列; totalPnl/命中率/日桶累计; 不随列表有界截断)",
-        "description": "复盘经济账的服务端单源（iterate 票 10）。\n\n结算口径=已锁定且已结算；日桶=北京业务日。EV 双口径（共识/模型）给和\n与计数，均值由消费方取口径后相除——共识优先、两口径不混算。",
+        "summary": "注级全量/多维切片聚合(两模式分列; ROI/最大回撤/DecisionKey去重CLV)",
+        "description": "复盘经济账与多维切片的服务端单源（iterate 票 10 + WC-06 / Ex-A6）。",
         "operationId": "get_bets_summary_api_v1_bets_summary_get",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BetMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "start_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date"
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date"
+            }
+          },
+          {
+            "name": "competition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Competition"
+            }
+          },
+          {
+            "name": "market_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Market Code"
+            }
+          },
+          {
+            "name": "strategy_version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Version"
+            }
+          },
+          {
+            "name": "slip_form",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "all",
+                    "single",
+                    "parlay"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Slip Form"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "all",
+                    "won",
+                    "lost",
+                    "void"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1287,6 +1487,212 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BetsSummaryView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/bets/history": {
+      "get": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "已结算复盘分页明细(与 /bets/summary 同源多维切片; 支持 CSV 导出全量拉取)",
+        "description": "按服务端多维切片返回已结算且已锁定/已购注单分页列表（含规范联赛名与回执）。",
+        "operationId": "list_bets_history_api_v1_bets_history_get",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/BetMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "start_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start Date"
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Date"
+            }
+          },
+          {
+            "name": "competition",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Competition"
+            }
+          },
+          {
+            "name": "market_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Market Code"
+            }
+          },
+          {
+            "name": "strategy_version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strategy Version"
+            }
+          },
+          {
+            "name": "slip_form",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "all",
+                    "single",
+                    "parlay"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Slip Form"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "all",
+                    "won",
+                    "lost",
+                    "void"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BetsHistoryPageView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1816,8 +2222,8 @@
         "tags": [
           "pool"
         ],
-        "summary": "AI 代采导入: 官方彩池销量/滚存",
-        "description": "彩池资金状态代采入口（票 43 兜底层；官方销量四源直接 GET 不可得）。\n\n代理用浏览器读官方公布页 → 结构化 → 本端点；source 记 agent；\n幂等：同值重放不改库，新值覆盖（状态表语义=最新公布为准）。\n触发方式=用户命令，不做自动定时。",
+        "summary": "官方彩池销量/滚存与奖级派彩奖金录入(触发纸面池票自动结算)",
+        "description": "彩池资金状态与官方奖级派彩录入入口（票 43 + WC-10 派彩闭环）。\n\n支持按期次与玩法录入当期一/二等奖单注官方派彩金额及无效场次标记，\n幂等保存并自动结算该期赛果齐备的纸面池票。",
         "operationId": "import_pool_state_api_v1_pool_states_post",
         "requestBody": {
           "content": {
@@ -1844,14 +2250,7 @@
             "description": "期次不存在(先运行同步建期次)"
           },
           "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
+            "description": "奖级金额或无效场次序号不合法"
           }
         }
       }
@@ -2001,6 +2400,32 @@
         }
       }
     },
+    "/api/v1/draw-results/pending": {
+      "get": {
+        "tags": [
+          "results"
+        ],
+        "summary": "待出赛果与在途未结场次(近 3 日已开赛无赛果 ∪ 全部挂未结注场次)",
+        "description": "返回近 3 日已开赛待出赛果场次与全部挂未结注场次（解决跨夜场隐身，WC-05）。",
+        "operationId": "list_pending_draw_fixtures_api_v1_draw_results_pending_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PendingDrawFixtureView"
+                  },
+                  "type": "array",
+                  "title": "Response List Pending Draw Fixtures Api V1 Draw Results Pending Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/draw-sync/run": {
       "post": {
         "tags": [
@@ -2079,7 +2504,7 @@
           "results"
         ],
         "summary": "资金池状态",
-        "description": "Bankroll 余额与最近变动(仅 live 模式影响，ADR 0002)。",
+        "description": "Bankroll 余额、最近变动与纯交易净值/四步税后归因（仅 live 模式，ADR 0002）。",
         "operationId": "get_bankroll_api_v1_bankroll_get",
         "responses": {
           "200": {
@@ -2140,12 +2565,92 @@
         }
       }
     },
+    "/api/v1/bankroll/withdrawals": {
+      "post": {
+        "tags": [
+          "results"
+        ],
+        "summary": "记录出金(live 资金; 超出当前可用余额返回 422)",
+        "description": "记录一笔真金出金(kind=withdraw)；绝不触碰任何投注盈亏与回撤指标。",
+        "operationId": "create_withdrawal_api_v1_bankroll_withdrawals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositCreatedView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "出金金额非法(≤0)"
+          },
+          "422": {
+            "description": "出金金额超出当前可用真金余额"
+          }
+        }
+      }
+    },
+    "/api/v1/costs": {
+      "post": {
+        "tags": [
+          "results"
+        ],
+        "summary": "记录一条独立期间成本(CostLedger; 不混入投注盈亏与真金 Bankroll)",
+        "description": "向 CostLedger 追加数据订阅、LLM 调用、API credit 或其他独立运营成本。",
+        "operationId": "create_cost_entry_api_v1_costs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CostEntryCreatePayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostEntryView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/costs/summary": {
       "get": {
         "tags": [
           "results"
         ],
-        "summary": "期间成本摘要(金额/credits 分列)",
+        "summary": "期间成本摘要(金额/credits 分列 + 最近明细)",
         "description": "已记账成本聚合; 未记录的成本不在内, 不视为总成本已覆盖。",
         "operationId": "get_cost_summary_api_v1_costs_summary_get",
         "parameters": [
@@ -2297,6 +2802,54 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/validation/promote": {
+      "post": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "人工审签策略版本晋升（强校验零活跃熔断、独立暴露与前瞻三条件）",
+        "description": "人工审签晋升：任一熔断器 tripped 或验证条件未过均以 409 fail-closed 拒绝。",
+        "operationId": "promote_strategy_version_api_v1_validation_promote_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategyPromoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategyPromoteResultView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "策略版本不存在"
+          },
+          "409": {
+            "description": "熔断触发、验证门槛未达标或非法梯级转移"
           },
           "422": {
             "description": "Validation Error",
@@ -2857,6 +3410,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TestAlertResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ops/recover/{action}": {
+      "post": {
+        "tags": [
+          "ops"
+        ],
+        "summary": "受运行锁保护的幂等手动恢复动作（盘面拉取 / 赛果同步 / 结算批跑）",
+        "description": "Execute manual ops recovery outside DB write tx and coalesce overlaps.",
+        "operationId": "trigger_ops_recovery_api_v1_ops_recover__action__post",
+        "parameters": [
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "ingest_jingcai",
+                "sync_results",
+                "run_settlement"
+              ],
+              "type": "string",
+              "title": "Action"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsRecoveryResultView"
                 }
               }
             }
@@ -3551,6 +4152,31 @@
         "title": "AlertChannelsView",
         "description": "Readiness of local alert delivery channels."
       },
+      "AnchorBookColumnView": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "raw_id": {
+            "type": "string",
+            "title": "Raw Id"
+          },
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "raw_id",
+          "display_name"
+        ],
+        "title": "AnchorBookColumnView",
+        "description": "Anchor coverage matrix column header metadata (resolved name + raw cid)."
+      },
       "AnchorMatrixView": {
         "properties": {
           "status": {
@@ -3575,6 +4201,13 @@
           "checked_at": {
             "type": "string",
             "title": "Checked At"
+          },
+          "book_columns": {
+            "items": {
+              "$ref": "#/components/schemas/AnchorBookColumnView"
+            },
+            "type": "array",
+            "title": "Book Columns"
           },
           "weekly_axes": {
             "items": {
@@ -3895,6 +4528,31 @@
             },
             "type": "array",
             "title": "Events"
+          },
+          "trading_net_pnl": {
+            "type": "number",
+            "title": "Trading Net Pnl",
+            "default": 0.0
+          },
+          "trading_max_drawdown": {
+            "type": "number",
+            "title": "Trading Max Drawdown",
+            "default": 0.0
+          },
+          "trading_current_drawdown": {
+            "type": "number",
+            "title": "Trading Current Drawdown",
+            "default": 0.0
+          },
+          "trading_curve": {
+            "items": {
+              "$ref": "#/components/schemas/TradingCurvePointView"
+            },
+            "type": "array",
+            "title": "Trading Curve"
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/FourStepAttributionView"
           }
         },
         "type": "object",
@@ -3903,7 +4561,7 @@
           "events"
         ],
         "title": "BankrollResponse",
-        "description": "资金页数据。"
+        "description": "资金页数据（总余额与纯交易净盈亏/回撤/四步归因物理分栏，WC-07）。"
       },
       "BaselinePeriod": {
         "properties": {
@@ -4025,6 +4683,25 @@
         ],
         "title": "BaselineQualityReport",
         "description": "基准分期质检报告（契约载荷，票 06 键集冻结）。"
+      },
+      "BetCancelPayload": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "BetCancelPayload",
+        "description": "作废未锁定建议注输入（append-only，WC-05 / Ex-A5）。"
       },
       "BetCreate": {
         "properties": {
@@ -4231,6 +4908,17 @@
             "type": "number",
             "title": "Bankroll Delta"
           },
+          "expected_payout": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Payout"
+          },
           "note": {
             "anyOf": [
               {
@@ -4344,6 +5032,17 @@
               }
             ],
             "title": "Away Team"
+          },
+          "competition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Competition"
           }
         },
         "type": "object",
@@ -4524,6 +5223,28 @@
             ],
             "title": "Settled At"
           },
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled At"
+          },
+          "cancel_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancel Reason"
+          },
           "legs": {
             "items": {
               "$ref": "#/components/schemas/BetLegView"
@@ -4679,6 +5400,38 @@
         "title": "BetsDayBucketView",
         "description": "一个北京业务日的已结算聚合（按日求和可复原任意时间范围口径）。"
       },
+      "BetsHistoryPageView": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BetView"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "offset",
+          "limit",
+          "items"
+        ],
+        "title": "BetsHistoryPageView",
+        "description": "服务端分页的已结算复盘明细响应（WC-06 / Ex-A6）。"
+      },
       "BetsModeSummaryView": {
         "properties": {
           "mode": {
@@ -4712,6 +5465,49 @@
           "stake_settled": {
             "type": "number",
             "title": "Stake Settled"
+          },
+          "roi_stake_weighted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roi Stake Weighted"
+          },
+          "max_drawdown": {
+            "type": "number",
+            "title": "Max Drawdown",
+            "default": 0.0
+          },
+          "avg_clv": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Clv"
+          },
+          "clv_beat_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clv Beat Rate"
+          },
+          "clv_n": {
+            "type": "integer",
+            "title": "Clv N",
+            "default": 0
           },
           "sum_ev_consensus": {
             "type": "number",
@@ -4754,7 +5550,7 @@
           "days"
         ],
         "title": "BetsModeSummaryView",
-        "description": "一个模式（paper/live）的全量聚合行（iterate 票 10）。"
+        "description": "一个模式（paper/live）的全量聚合行（iterate 票 10 + WC-06）。"
       },
       "BetsSummaryView": {
         "properties": {
@@ -4763,6 +5559,32 @@
           },
           "live": {
             "$ref": "#/components/schemas/BetsModeSummaryView"
+          },
+          "competitions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Competitions"
+          },
+          "markets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Markets"
+          },
+          "strategy_versions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Strategy Versions"
+          },
+          "has_unversioned_strategy": {
+            "type": "boolean",
+            "title": "Has Unversioned Strategy",
+            "default": false
           }
         },
         "type": "object",
@@ -4771,7 +5593,7 @@
           "live"
         ],
         "title": "BetsSummaryView",
-        "description": "全量聚合面（票 10）：两模式分列不混算，永不随列表有界截断。"
+        "description": "全量/多维切片聚合面（票 10 + WC-06）：两模式分列不混算，附可选过滤维。"
       },
       "BlindReviewPayload": {
         "properties": {
@@ -4856,6 +5678,26 @@
           "odds": {
             "$ref": "#/components/schemas/SelectionTriple"
           },
+          "open_odds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tier_group": {
+            "type": "string",
+            "enum": [
+              "sharp",
+              "mainstream",
+              "other"
+            ],
+            "title": "Tier Group",
+            "default": "other"
+          },
           "captured_at": {
             "anyOf": [
               {
@@ -4885,7 +5727,7 @@
           "odds"
         ],
         "title": "BookQuoteView",
-        "description": "研究页一行：某欧赔 book 的最新三向报价。\n\n``book`` 为快照 source 原值（``srct:<space>:<cid>`` 或 legacy\n``odds_api:<book>``）；``name`` 为书商字典显示名（name_en，仅\nsrct 源且字典有名时给，否则前端回退 cid 剥前缀展示）；\n``captured_at`` 取该 book 三向中最新的捕获时点。"
+        "description": "研究页一行：某欧赔 book 的最新三向报价、初盘快照与书商分组。\n\n``book`` 为快照 source 原值（``srct:<space>:<cid>`` 或 legacy\n``odds_api:<book>``）；``name`` 为书商字典显示名（name_en，仅\nsrct 源且字典有名时给，否则前端回退 cid 剥前缀展示）；\n``open_odds`` 仅在该书商存在早于当前快照的历史初盘时填充，绝不伪造。"
       },
       "CalibBinView": {
         "properties": {
@@ -4915,6 +5757,40 @@
         ],
         "title": "CalibBinView",
         "description": "一个校准箱：模型最热向置信度 vs 实际命中率。"
+      },
+      "CircuitBreakerView": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "tripped",
+              "monitoring"
+            ],
+            "title": "Status"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "status",
+          "detail"
+        ],
+        "title": "CircuitBreakerView",
+        "description": "自动回滚熔断器实时状态（WC-08）。"
       },
       "ClvBasisEntry": {
         "properties": {
@@ -5684,6 +6560,106 @@
         "title": "ConsensusView",
         "description": "去水共识（Shin）与参与 book 数（口径与场次列表页一致）。\n\n``low_confidence``（票 39）：books < 阈值（默认 4，odds_math 常量）时共识\n可信度不足——展示层据此打琥珀低置信标注，不改概率本身。"
       },
+      "CostEntryCreatePayload": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "data_subscription",
+              "llm_api",
+              "odds_api_credit",
+              "other"
+            ],
+            "title": "Category"
+          },
+          "amount_cny": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Amount Cny",
+            "default": 0.0
+          },
+          "units": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Units",
+            "default": 0.0
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category"
+        ],
+        "title": "CostEntryCreatePayload",
+        "description": "新增一条独立期间成本（人民币与 API credits 分列，WC-07 / Ex-A6）。"
+      },
+      "CostEntryView": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "occurred_at": {
+            "type": "string",
+            "title": "Occurred At"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "units": {
+            "type": "number",
+            "title": "Units"
+          },
+          "amount_cny": {
+            "type": "number",
+            "title": "Amount Cny"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "occurred_at",
+          "category",
+          "units",
+          "amount_cny"
+        ],
+        "title": "CostEntryView",
+        "description": "一条 CostLedger 独立成本明细（不混入投注盈亏与真金 Bankroll，WC-07）。"
+      },
       "CostItemView": {
         "properties": {
           "category": {
@@ -5740,6 +6716,13 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/CostEntryView"
+            },
+            "type": "array",
+            "title": "Entries"
           }
         },
         "type": "object",
@@ -5813,6 +6796,45 @@
         ],
         "title": "CurvePointView",
         "description": "累计曲线一点（结算日 → 账户现值）。"
+      },
+      "DailyEquityPointView": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "title": "Date"
+          },
+          "pre_tax_pnl": {
+            "type": "number",
+            "title": "Pre Tax Pnl"
+          },
+          "tax_deducted": {
+            "type": "number",
+            "title": "Tax Deducted"
+          },
+          "after_tax_pnl": {
+            "type": "number",
+            "title": "After Tax Pnl"
+          },
+          "pre_tax_equity": {
+            "type": "number",
+            "title": "Pre Tax Equity"
+          },
+          "after_tax_equity": {
+            "type": "number",
+            "title": "After Tax Equity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "pre_tax_pnl",
+          "tax_deducted",
+          "after_tax_pnl",
+          "pre_tax_equity",
+          "after_tax_equity"
+        ],
+        "title": "DailyEquityPointView",
+        "description": "纸面账户逐业务日净值点（税额归属计税组所属业务日，WC-07）。"
       },
       "DepositCreatedView": {
         "properties": {
@@ -6916,6 +7938,36 @@
               }
             ]
           },
+          "hhad_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchHhadQuoteView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ttg_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchGoalsQuoteView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "crs_quote": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchGoalsQuoteView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timeline": {
             "items": {
               "$ref": "#/components/schemas/MultiMarketTimelinePoint"
@@ -7029,7 +8081,7 @@
           "jc_odds"
         ],
         "title": "FixtureResearchView",
-        "description": "单场研究页读模型（票 wb-02）：逐书赔率 + 共识 + 模型 + 资格判定。"
+        "description": "单场研究页读模型（票 wb-02 / WC-02）：逐书赔率 + 共识 + 模型 + 全玩法选注。"
       },
       "ForwardCoverage": {
         "properties": {
@@ -7183,6 +8235,58 @@
         "title": "ForwardSkillReport",
         "description": "前瞻 skill 分组报告（契约载荷，票 06 键集冻结）。"
       },
+      "FourStepAttributionView": {
+        "properties": {
+          "theoretical_ev": {
+            "type": "number",
+            "title": "Theoretical Ev",
+            "default": 0.0
+          },
+          "slippage_delta": {
+            "type": "number",
+            "title": "Slippage Delta",
+            "default": 0.0
+          },
+          "clv_delta": {
+            "type": "number",
+            "title": "Clv Delta",
+            "default": 0.0
+          },
+          "tax_total": {
+            "type": "number",
+            "title": "Tax Total",
+            "default": 0.0
+          },
+          "residual": {
+            "type": "number",
+            "title": "Residual",
+            "default": 0.0
+          },
+          "realized_net_pnl": {
+            "type": "number",
+            "title": "Realized Net Pnl",
+            "default": 0.0
+          },
+          "settled_n": {
+            "type": "integer",
+            "title": "Settled N",
+            "default": 0
+          },
+          "receipts_n": {
+            "type": "integer",
+            "title": "Receipts N",
+            "default": 0
+          },
+          "clv_bets_n": {
+            "type": "integer",
+            "title": "Clv Bets N",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "FourStepAttributionView",
+        "description": "真金实盘四步税后归因瀑布（理论EV + 滑点 + CLV - 税负 + 残差 == 税后净利）。"
+      },
       "GoalsFixtureView": {
         "properties": {
           "fixture_id": {
@@ -7335,6 +8439,17 @@
             ],
             "title": "Probability"
           },
+          "p_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Lower"
+          },
           "ev": {
             "anyOf": [
               {
@@ -7345,6 +8460,17 @@
               }
             ],
             "title": "Ev"
+          },
+          "ev_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ev Lower"
           }
         },
         "type": "object",
@@ -7352,7 +8478,7 @@
           "code"
         ],
         "title": "GoalsSelectionView",
-        "description": "进球类玩法一个选项：竞彩价、矩阵推导概率与模型 EV。\n\nEV 口径 = 模型概率 × 竞彩价 − 1（进球类无欧赔共识，区别于 had 的\n共识 EV——had 信市场，进球类只有自家模型可依，见词典 model-prob）。\n无 Forecast 的场次 probability/ev 诚实为 null。"
+        "description": "进球类玩法一个选项：竞彩价、矩阵推导概率、点估计 EV 与保守下界 EV_lower。\n\nEV 口径 = 模型概率 × 竞彩价 − 1；EV_lower 扣除不确定度惩罚以屏蔽高赔尾部噪声。\n无 Forecast 的场次 probability/p_lower/ev/ev_lower 诚实为 null。"
       },
       "HTTPValidationError": {
         "properties": {
@@ -7838,11 +8964,44 @@
               }
             ],
             "title": "Weather Summary"
+          },
+          "home_rest_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Rest Days"
+          },
+          "away_rest_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Rest Days"
+          },
+          "motivation_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motivation Note"
           }
         },
         "type": "object",
         "title": "HalfNpxgCardView",
-        "description": "半场分拆真 npxG、红牌减员分钟与首发身价卡（诚实标注 pending_75m）。"
+        "description": "半场分拆 npxG、红牌分钟、首发身价与赛程语境卡（诚实标缺失与 pending_75m）。"
       },
       "HhadCrossLineView": {
         "properties": {
@@ -9000,6 +10159,60 @@
         "title": "OpsFindingView",
         "description": "Active health check finding."
       },
+      "OpsRecoveryResultView": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "ingest_jingcai",
+              "sync_results",
+              "run_settlement"
+            ],
+            "title": "Action"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "executed",
+              "already_running"
+            ],
+            "title": "Status"
+          },
+          "coalesced": {
+            "type": "boolean",
+            "title": "Coalesced"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "ran_at": {
+            "type": "string",
+            "title": "Ran At"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "status",
+          "coalesced",
+          "duration_ms",
+          "message",
+          "ran_at"
+        ],
+        "title": "OpsRecoveryResultView",
+        "description": "Idempotent manual recovery action execution or coalesced status."
+      },
       "OpsSentinelView": {
         "properties": {
           "checked_at": {
@@ -9231,6 +10444,14 @@
             "type": "integer",
             "title": "Clv Bets N",
             "default": 0
+          },
+          "daily_equity": {
+            "items": {
+              "$ref": "#/components/schemas/DailyEquityPointView"
+            },
+            "type": "array",
+            "title": "Daily Equity",
+            "default": []
           }
         },
         "type": "object",
@@ -9249,6 +10470,72 @@
         ],
         "title": "PaperAccountView",
         "description": "纸面账户 P&L 面（票 04）：两策略分列，不混一个数字。"
+      },
+      "PendingDrawFixtureView": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "match_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Code"
+          },
+          "business_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Date"
+          },
+          "competition": {
+            "type": "string",
+            "title": "Competition"
+          },
+          "home_team": {
+            "type": "string",
+            "title": "Home Team"
+          },
+          "away_team": {
+            "type": "string",
+            "title": "Away Team"
+          },
+          "kickoff_utc": {
+            "type": "string",
+            "title": "Kickoff Utc"
+          },
+          "has_open_bet": {
+            "type": "boolean",
+            "title": "Has Open Bet"
+          },
+          "kicked_off": {
+            "type": "boolean",
+            "title": "Kicked Off"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "competition",
+          "home_team",
+          "away_team",
+          "kickoff_utc",
+          "has_open_bet",
+          "kicked_off"
+        ],
+        "title": "PendingDrawFixtureView",
+        "description": "待出赛果/在途关联场次视图（近 3 日已开赛无赛果 ∪ 所有挂未结注场次，WC-05）。"
       },
       "PerMarketView": {
         "properties": {
@@ -10304,6 +11591,13 @@
             "maxItems": 64,
             "minItems": 1,
             "title": "Picks"
+          },
+          "bankers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Bankers"
           }
         },
         "type": "object",
@@ -10376,6 +11670,13 @@
             "maxItems": 64,
             "minItems": 1,
             "title": "Picks"
+          },
+          "bankers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Bankers"
           }
         },
         "type": "object",
@@ -10383,7 +11684,7 @@
           "picks"
         ],
         "title": "PoolSlipPreviewRequest",
-        "description": "复式组合预览输入（票 01/10）：与创建同载荷减 mode/note/期次（只读）。"
+        "description": "复式组合预览输入（票 01/10 + WC-03 胆拖，只读）。"
       },
       "PoolStateImportPayload": {
         "properties": {
@@ -10391,6 +11692,16 @@
             "type": "string",
             "minLength": 1,
             "title": "Period No"
+          },
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9",
+              "goals4"
+            ],
+            "title": "Market Code",
+            "default": "ttt14"
           },
           "sales_amount": {
             "anyOf": [
@@ -10415,6 +11726,51 @@
               }
             ],
             "title": "Rollover In"
+          },
+          "first_prize": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Prize"
+          },
+          "second_prize": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Second Prize"
+          },
+          "void_match_seqs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Void Match Seqs"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Source",
+            "default": "agent"
           },
           "prize_tiers": {
             "anyOf": [
@@ -10445,7 +11801,7 @@
           "period_no"
         ],
         "title": "PoolStateImportPayload",
-        "description": "AI 代采入口（票 43 兜底层）：代理读官方公布销量/滚存 → 结构化提交。\n\n字段自描述、幂等（同值重放无效果）、无鉴权（单用户既定）；\n与自动采集的第三方源以 source 区分（本端点固定 agent）。"
+        "description": "官方销量/滚存与开奖派彩奖金录入入口（票 43 + WC-10 派彩闭环）。\n\n支持结构化录入 ttt14/pick9/goals4 当期一/二等奖单注官方派彩金额及无效场次标记，\n幂等合并并记录来源与录入时刻；触发该期纸面池票自动核对结算。"
       },
       "PoolStateImportView": {
         "properties": {
@@ -10453,9 +11809,19 @@
             "type": "string",
             "title": "Period No"
           },
+          "market_code": {
+            "type": "string",
+            "title": "Market Code",
+            "default": "ttt14"
+          },
           "imported": {
             "type": "boolean",
             "title": "Imported"
+          },
+          "settled_slips": {
+            "type": "integer",
+            "title": "Settled Slips",
+            "default": 0
           }
         },
         "type": "object",
@@ -10464,7 +11830,7 @@
           "imported"
         ],
         "title": "PoolStateImportView",
-        "description": "代采导入结果。"
+        "description": "代采/人工派彩导入结果。"
       },
       "PoolStateView": {
         "properties": {
@@ -10489,6 +11855,18 @@
               }
             ],
             "title": "Rollover In"
+          },
+          "prize_tiers": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prize Tiers"
           },
           "published_at": {
             "anyOf": [
@@ -10515,7 +11893,7 @@
         },
         "type": "object",
         "title": "PoolStateView",
-        "description": "一期资金状态（官方销量仅 AI 代采可得，无则整体 None）。"
+        "description": "一期资金状态（官方销量/派彩可由人工或 AI 代采录入，无则整体 None）。"
       },
       "PoolSyncRunView": {
         "properties": {
@@ -11015,6 +12393,209 @@
         "title": "RecordedView",
         "description": "落库结果（幂等语义化：recorded=false = 重复提交被吸收）。"
       },
+      "ResearchGoalsQuoteView": {
+        "properties": {
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/ResearchGoalsSelectionView"
+            },
+            "type": "array",
+            "title": "Selections"
+          },
+          "single_eligible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Single Eligible"
+          },
+          "sale_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sale State"
+          },
+          "pickable": {
+            "type": "boolean",
+            "title": "Pickable",
+            "default": false
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "title": "ResearchGoalsQuoteView",
+        "description": "单场深研 TTG / CRS 玩法整块报价与销售资格视图（WC-02）。"
+      },
+      "ResearchGoalsSelectionView": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "odds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Odds"
+          },
+          "probability": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probability"
+          },
+          "p_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Lower"
+          },
+          "ev": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ev"
+          },
+          "ev_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ev Lower"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "ResearchGoalsSelectionView",
+        "description": "单场深研 TTG / CRS 单选项报价与保守 EV_lower 视图（WC-02）。"
+      },
+      "ResearchHhadQuoteView": {
+        "properties": {
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "odds": {
+            "$ref": "#/components/schemas/SelectionTriple"
+          },
+          "probability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ev_lower": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "single_eligible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Single Eligible"
+          },
+          "sale_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sale State"
+          },
+          "pickable": {
+            "type": "boolean",
+            "title": "Pickable",
+            "default": false
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "odds"
+        ],
+        "title": "ResearchHhadQuoteView",
+        "description": "单场深研 HHAD 让球胜平负报价与保守 EV_lower 视图（WC-02）。"
+      },
       "ReviewItemView": {
         "properties": {
           "route": {
@@ -11120,6 +12701,38 @@
           "created_at": {
             "type": "string",
             "title": "Created At"
+          },
+          "tracks": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TrackTripleView"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Tracks"
+          },
+          "intels": {
+            "items": {
+              "$ref": "#/components/schemas/IntelItemView"
+            },
+            "type": "array",
+            "title": "Intels"
+          },
+          "final_score": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Score"
           }
         },
         "type": "object",
@@ -11136,7 +12749,7 @@
           "created_at"
         ],
         "title": "ReviewQueueItemView",
-        "description": "复核队列一行（含对阵信息，免前端二次取数）。"
+        "description": "复核队列一行（含对阵信息、三轨概率、存证情报与完场比分，免前端二次取数）。"
       },
       "ReviewQueueView": {
         "properties": {
@@ -11415,6 +13028,127 @@
           "quarantined_combinations": {
             "type": "integer",
             "title": "Quarantined Combinations"
+          },
+          "pool_period_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Period Id"
+          },
+          "pool_period_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Period No"
+          },
+          "pool_market_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Market Code"
+          },
+          "pool_settlement_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "pending_results",
+                  "awaiting_payout_tier",
+                  "settled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Settlement Status"
+          },
+          "pool_gross_payout": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Gross Payout"
+          },
+          "pool_tax_withheld": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Tax Withheld"
+          },
+          "pool_net_payout": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Net Payout"
+          },
+          "pool_net_profit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Net Profit"
+          },
+          "pool_tier_hits": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Tier Hits"
+          },
+          "pool_settlement_notes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Settlement Notes"
           }
         },
         "type": "object",
@@ -11772,6 +13506,178 @@
         ],
         "title": "StrategyFaceView",
         "description": "一个策略面（auto 引擎/人工，史行含已退役 v1）的账户行（票 04）。"
+      },
+      "StrategyLifecycleItemView": {
+        "properties": {
+          "version_id": {
+            "type": "integer",
+            "title": "Version Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "estimator_version": {
+            "type": "string",
+            "title": "Estimator Version"
+          },
+          "calibration_version": {
+            "type": "string",
+            "title": "Calibration Version"
+          },
+          "params_version": {
+            "type": "string",
+            "title": "Params Version"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "last_transition_at": {
+            "type": "string",
+            "title": "Last Transition At"
+          },
+          "last_actor": {
+            "type": "string",
+            "title": "Last Actor"
+          },
+          "last_reason": {
+            "type": "string",
+            "title": "Last Reason"
+          },
+          "bets_n": {
+            "type": "integer",
+            "title": "Bets N"
+          },
+          "settled_n": {
+            "type": "integer",
+            "title": "Settled N"
+          },
+          "profit_settled": {
+            "type": "number",
+            "title": "Profit Settled"
+          },
+          "clv_n": {
+            "type": "integer",
+            "title": "Clv N"
+          },
+          "mean_clv": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Clv"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version_id",
+          "label",
+          "estimator_version",
+          "calibration_version",
+          "params_version",
+          "state",
+          "created_at",
+          "last_transition_at",
+          "last_actor",
+          "last_reason",
+          "bets_n",
+          "settled_n",
+          "profit_settled",
+          "clv_n"
+        ],
+        "title": "StrategyLifecycleItemView",
+        "description": "已注册策略版本的六梯状态机与实战样本摘要（WC-08）。"
+      },
+      "StrategyPromoteRequest": {
+        "properties": {
+          "version_id": {
+            "type": "integer",
+            "title": "Version Id"
+          },
+          "to_state": {
+            "type": "string",
+            "enum": [
+              "registered",
+              "shadow",
+              "probe",
+              "candidate",
+              "live-paper",
+              "live-real"
+            ],
+            "title": "To State"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reason"
+          },
+          "actor_name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Actor Name",
+            "default": "operator"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version_id",
+          "to_state",
+          "reason"
+        ],
+        "title": "StrategyPromoteRequest",
+        "description": "人工审签策略版本晋升请求（append-only 审计账，WC-08）。"
+      },
+      "StrategyPromoteResultView": {
+        "properties": {
+          "version_id": {
+            "type": "integer",
+            "title": "Version Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "from_state": {
+            "type": "string",
+            "title": "From State"
+          },
+          "to_state": {
+            "type": "string",
+            "title": "To State"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version_id",
+          "label",
+          "from_state",
+          "to_state",
+          "actor",
+          "reason"
+        ],
+        "title": "StrategyPromoteResultView",
+        "description": "人工审签晋升落账回执。"
       },
       "TargetPlanPayload": {
         "properties": {
@@ -12599,6 +14505,25 @@
         "title": "TrackTripleView",
         "description": "一条轨道预测的三项与发出时点（llm 轨带 rationale/analyst 标记）。"
       },
+      "TradingCurvePointView": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "title": "Date"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "value"
+        ],
+        "title": "TradingCurvePointView",
+        "description": "纯交易累计盈亏曲线节点（剔除出入金与期间成本，WC-07）。"
+      },
       "TrajectoryPointView": {
         "properties": {
           "t": {
@@ -12720,6 +14645,30 @@
                 "type": "null"
               }
             ]
+          },
+          "independent_exposures_n": {
+            "type": "integer",
+            "title": "Independent Exposures N",
+            "default": 0
+          },
+          "active_stage": {
+            "type": "string",
+            "title": "Active Stage",
+            "default": "shadow"
+          },
+          "breakers": {
+            "items": {
+              "$ref": "#/components/schemas/CircuitBreakerView"
+            },
+            "type": "array",
+            "title": "Breakers"
+          },
+          "strategies": {
+            "items": {
+              "$ref": "#/components/schemas/StrategyLifecycleItemView"
+            },
+            "type": "array",
+            "title": "Strategies"
           }
         },
         "type": "object",
@@ -12877,6 +14826,46 @@
         ],
         "title": "WeeklyAnchorAxisView",
         "description": "Latest weekly anchor sentinel verdict for one axis."
+      },
+      "WithdrawalPayload": {
+        "properties": {
+          "amount_cny": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Cny",
+            "description": "出金金额(人民币, 必须 > 0 且 <= 当前余额)"
+          },
+          "occurred_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occurred At",
+            "description": "发生时点(UTC ISO); 缺省取服务器当前时间"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "amount_cny"
+        ],
+        "title": "WithdrawalPayload",
+        "description": "一笔真金出金输入（超额 422 拒绝，WC-07 / Ex-A6）。"
       },
       "YieldPoint": {
         "properties": {

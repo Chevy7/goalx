@@ -8,6 +8,8 @@ import { useSyncExternalStore } from "react";
 
 const STORAGE_KEY = "goalx:workstation";
 const SHANGHAI_OFFSET_MS = 8 * 3_600_000;
+const SALE_OPEN_HOUR_CST = 11;
+const SALE_OPEN_MINUTE_CST = 30;
 const SALE_STOP_HOUR_CST = 22;
 const URGENT_WINDOW_MS = 30 * 60_000;
 
@@ -33,16 +35,18 @@ export interface SentinelSummary {
 export interface ActivePoolSummary {
 	readonly periodNo: string;
 	readonly gameLabel: string;
+	readonly rolloverCny?: number | null;
 }
 
 export interface WorkstationState {
 	readonly railCollapsed: boolean;
 	readonly dockOpen: boolean;
 	readonly dockTab: DockTab;
-	readonly lastFixtureId: string;
+	readonly lastFixtureId: string | null;
 	readonly focusedFixture: FocusedFixtureSummary | null;
 	readonly sentinelSummary: SentinelSummary;
 	readonly activePoolSummary: ActivePoolSummary | null;
+	readonly poolLoaded: boolean;
 	readonly lastDeskSearch: Record<string, unknown> | null;
 	readonly lastBoardSyncedAtMs: number | null;
 	readonly autoPoll30s: boolean;
@@ -60,10 +64,11 @@ const DEFAULT_STATE: WorkstationState = {
 	railCollapsed: false,
 	dockOpen: true,
 	dockTab: "inspector",
-	lastFixtureId: "1",
+	lastFixtureId: null,
 	focusedFixture: null,
 	sentinelSummary: DEFAULT_SENTINEL,
 	activePoolSummary: null,
+	poolLoaded: false,
 	lastDeskSearch: null,
 	lastBoardSyncedAtMs: null,
 	autoPoll30s: false,
@@ -96,12 +101,11 @@ function loadInitial(storageKey: string): WorkstationState {
 			dockOpen: obj.dockOpen !== false,
 			dockTab: obj.dockTab === "slip" ? "slip" : "inspector",
 			lastFixtureId:
-				typeof obj.lastFixtureId === "string" && /^\d+$/u.test(obj.lastFixtureId)
-					? obj.lastFixtureId
-					: DEFAULT_STATE.lastFixtureId,
+				typeof obj.lastFixtureId === "string" && /^[1-9]\d*$/u.test(obj.lastFixtureId) ? obj.lastFixtureId : null,
 			focusedFixture: isValidFixtureSummary(obj.focusedFixture) ? obj.focusedFixture : null,
 			sentinelSummary: DEFAULT_SENTINEL,
 			activePoolSummary: null,
+			poolLoaded: false,
 			lastDeskSearch: null,
 			lastBoardSyncedAtMs: null,
 			autoPoll30s: obj.autoPoll30s === true,
@@ -124,6 +128,7 @@ export function createWorkstationStore(storageKey = STORAGE_KEY) {
 				const {
 					sentinelSummary: _omit,
 					activePoolSummary: _omitPool,
+					poolLoaded: _omitPoolLoaded,
 					lastBoardSyncedAtMs: _omitSync,
 					nearestSaleStopMs: _omitStop,
 					activeAsOf: _omitAsOf,
@@ -165,8 +170,13 @@ export function createWorkstationStore(storageKey = STORAGE_KEY) {
 			if (state.dockTab === dockTab && state.dockOpen) return;
 			commit({ ...state, dockTab, dockOpen: true });
 		},
-		setLastFixtureId(id: string): void {
-			if (!/^\d+$/u.test(id) || state.lastFixtureId === id) return;
+		setLastFixtureId(id: string | null): void {
+			if (id === null) {
+				if (state.lastFixtureId === null) return;
+				commit({ ...state, lastFixtureId: null });
+				return;
+			}
+			if (!/^[1-9]\d*$/u.test(id) || state.lastFixtureId === id) return;
 			commit({ ...state, lastFixtureId: id });
 		},
 		setFocusedFixture(focusedFixture: FocusedFixtureSummary | null): void {
@@ -197,18 +207,20 @@ export function createWorkstationStore(storageKey = STORAGE_KEY) {
 			}
 			commit({ ...state, sentinelSummary }, false);
 		},
-		setActivePoolSummary(activePoolSummary: ActivePoolSummary | null): void {
+		setActivePoolSummary(activePoolSummary: ActivePoolSummary | null, poolLoaded = true): void {
 			const prev = state.activePoolSummary;
 			if (
-				prev === activePoolSummary ||
-				(prev !== null &&
-					activePoolSummary !== null &&
-					prev.periodNo === activePoolSummary.periodNo &&
-					prev.gameLabel === activePoolSummary.gameLabel)
+				state.poolLoaded === poolLoaded &&
+				(prev === activePoolSummary ||
+					(prev !== null &&
+						activePoolSummary !== null &&
+						prev.periodNo === activePoolSummary.periodNo &&
+						prev.gameLabel === activePoolSummary.gameLabel &&
+						prev.rolloverCny === activePoolSummary.rolloverCny))
 			) {
 				return;
 			}
-			commit({ ...state, activePoolSummary }, false);
+			commit({ ...state, activePoolSummary, poolLoaded }, false);
 		},
 		setLastDeskSearch(lastDeskSearch: Record<string, unknown> | null): void {
 			commit({ ...state, lastDeskSearch });
@@ -248,10 +260,11 @@ export const workstationActions = {
 	toggleDock: (): void => workstationStore.toggleDock(),
 	setDockOpen: (open: boolean): void => workstationStore.setDockOpen(open),
 	setDockTab: (tab: DockTab): void => workstationStore.setDockTab(tab),
-	setLastFixtureId: (id: string): void => workstationStore.setLastFixtureId(id),
+	setLastFixtureId: (id: string | null): void => workstationStore.setLastFixtureId(id),
 	setFocusedFixture: (fixture: FocusedFixtureSummary | null): void => workstationStore.setFocusedFixture(fixture),
 	setSentinelSummary: (summary: SentinelSummary): void => workstationStore.setSentinelSummary(summary),
-	setActivePoolSummary: (pool: ActivePoolSummary | null): void => workstationStore.setActivePoolSummary(pool),
+	setActivePoolSummary: (pool: ActivePoolSummary | null, poolLoaded = true): void =>
+		workstationStore.setActivePoolSummary(pool, poolLoaded),
 	setLastDeskSearch: (search: Record<string, unknown> | null): void => workstationStore.setLastDeskSearch(search),
 	setBoardSyncTelemetry: (syncedAtMs: number | null, nearestSaleStopMs: number | null): void =>
 		workstationStore.setBoardSyncTelemetry(syncedAtMs, nearestSaleStopMs),
@@ -266,21 +279,32 @@ export interface SaleStopCountdown {
 }
 
 /**
- * Pure countdown to the next 22:00 Asia/Shanghai (CST) SaleStop boundary.
- * Marks urgent when less than 30 minutes remain before cutoff.
+ * Pure countdown aligned with backend ``sale_clock`` Beijing operating window (11:30–22:00 CST):
+ * - 00:00:00 <= Beijing wall clock < 11:30:00 -> "休市中 · 11:30 复开" (non-urgent)
+ * - 11:30:00 <= Beijing wall clock < 22:00:00 -> countdown to min(22:00 CST, nearestSaleStopMs)
+ * - Beijing wall clock >= 22:00:00 -> "停售中 · 次日 11:30 复开" (non-urgent)
  */
-export function nextSaleStopCountdown(nowMs: number): SaleStopCountdown {
+export function nextSaleStopCountdown(nowMs: number, nearestSaleStopMs?: number | null): SaleStopCountdown {
 	const shifted = new Date(nowMs + SHANGHAI_OFFSET_MS);
 	const year = shifted.getUTCFullYear();
 	const month = shifted.getUTCMonth();
 	const day = shifted.getUTCDate();
 	const hour = shifted.getUTCHours();
+	const minute = shifted.getUTCMinutes();
 
-	if (hour >= SALE_STOP_HOUR_CST) {
-		return { label: "停售中 · 次日复开", urgent: false, stopped: true };
+	if (hour < SALE_OPEN_HOUR_CST || (hour === SALE_OPEN_HOUR_CST && minute < SALE_OPEN_MINUTE_CST)) {
+		return { label: "休市中 · 11:30 复开", urgent: false, stopped: true };
 	}
 
-	const cutoffUtcMs = Date.UTC(year, month, day, SALE_STOP_HOUR_CST, 0, 0) - SHANGHAI_OFFSET_MS;
+	if (hour >= SALE_STOP_HOUR_CST) {
+		return { label: "停售中 · 次日 11:30 复开", urgent: false, stopped: true };
+	}
+
+	const dayCloseUtcMs = Date.UTC(year, month, day, SALE_STOP_HOUR_CST, 0, 0) - SHANGHAI_OFFSET_MS;
+	const cutoffUtcMs =
+		typeof nearestSaleStopMs === "number" && Number.isFinite(nearestSaleStopMs) && nearestSaleStopMs > nowMs
+			? Math.min(dayCloseUtcMs, nearestSaleStopMs)
+			: dayCloseUtcMs;
 	const remainingMs = Math.max(0, cutoffUtcMs - nowMs);
 	const totalMinutes = Math.ceil(remainingMs / 60_000);
 	const hours = Math.floor(totalMinutes / 60);

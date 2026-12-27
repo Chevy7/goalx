@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
+import threading
+import time
+from dataclasses import asdict
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from goalx_backend import tasks
 from goalx_backend.api.deps import (
     DbDep,
     ReadOnlyDbDep,
@@ -16,6 +22,7 @@ from goalx_backend.api.deps import (
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import jc_srct_identity, ops_sentinel
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.db import utc_now_iso
 from goalx_backend.evaluation import anchor_sentinel
 
 router = APIRouter(tags=["ops"])
@@ -174,6 +181,16 @@ class CompetitionAnchorRowView(BaseModel):
     jc_pct: float
 
 
+class AnchorBookColumnView(BaseModel):
+    """Anchor coverage matrix column header metadata (resolved name + raw cid)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    raw_id: str
+    display_name: str
+
+
 class AnchorMatrixView(BaseModel):
     """Weekly anchor sentinel axes and per-competition coverage matrix."""
 
@@ -182,6 +199,7 @@ class AnchorMatrixView(BaseModel):
     status: Literal["ok", "degraded"]
     degraded_reason: str | None
     checked_at: str
+    book_columns: list[AnchorBookColumnView] = Field(default_factory=list)
     weekly_axes: list[WeeklyAnchorAxisView]
     competitions: list[CompetitionAnchorRowView]
 
@@ -468,3 +486,173 @@ def trigger_ops_test_alert(
     settings = _request_settings(request)
     payload = ops_sentinel.dispatch_test_alert(db, settings, dry_run=body.dry_run)
     return TestAlertResponse.model_validate(payload)
+
+
+OpsRecoveryAction = Literal["ingest_jingcai", "sync_results", "run_settlement"]
+
+_RECOVERY_LOCKS_GUARD = threading.Lock()
+_RECOVERY_LOCKS: dict[str, threading.Lock] = {}
+
+_RECOVERY_WATERMARK_KEYS: dict[OpsRecoveryAction, str] = {
+    "ingest_jingcai": "manual-ingest-jingcai",
+    "sync_results": "manual-draw-sync",
+    "run_settlement": "manual-settlement",
+}
+
+_RECOVERY_SCHEDULER_OVERLAPS: dict[OpsRecoveryAction, frozenset[str]] = {
+    "ingest_jingcai": frozenset(
+        {"daily-capture", "daily-capture-window", "jingcai-snapshot"}
+    ),
+    "sync_results": frozenset({"draw-results-sync", "draw-results-sweep"}),
+    "run_settlement": frozenset({"daily-wrap", "settlement-sweep"}),
+}
+
+
+def get_recovery_lock(action: str) -> threading.Lock:
+    """Return process-wide non-blocking mutex for a manual recovery action."""
+    with _RECOVERY_LOCKS_GUARD:
+        lock = _RECOVERY_LOCKS.get(action)
+        if lock is None:
+            lock = threading.Lock()
+            _RECOVERY_LOCKS[action] = lock
+        return lock
+
+
+class OpsRecoveryResultView(BaseModel):
+    """Idempotent manual recovery action execution or coalesced status."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: OpsRecoveryAction
+    status: Literal["executed", "already_running"]
+    coalesced: bool
+    duration_ms: int
+    message: str
+    ran_at: str
+    summary: dict[str, Any] = Field(default_factory=dict)
+
+
+def _coalesced_recovery(
+    action: OpsRecoveryAction, reason: str
+) -> OpsRecoveryResultView:
+    return OpsRecoveryResultView(
+        action=action,
+        status="already_running",
+        coalesced=True,
+        duration_ms=0,
+        message=reason,
+        ran_at=utc_now_iso(),
+        summary={},
+    )
+
+
+def _execute_recovery_action(
+    action: OpsRecoveryAction, settings: Settings
+) -> tuple[str, dict[str, Any]]:
+    if action == "run_settlement":
+        stats = tasks.settlement_sweep(settings)
+        return (
+            f"结算批跑完成（已结算 {stats.get('settled', 0)} 笔）",
+            dict(stats),
+        )
+    if action == "sync_results":
+        result = tasks.draw_results_sync(settings)
+        uniform_info = result.get("uniform")
+        imported = (
+            int(uniform_info.get("imported", 0))
+            if isinstance(uniform_info, dict)
+            else 0
+        )
+        return (
+            f"官方赛果同步完成（新增导入 {imported} 场）",
+            dict(result),
+        )
+    jc_stats = tasks.jingcai_snapshot(settings)
+    summary = asdict(jc_stats)
+    return (
+        f"竞彩盘面拉取完成（{jc_stats.matches} 场 / {jc_stats.snapshots} 条快照）",
+        summary,
+    )
+
+
+@router.post(
+    "/api/v1/ops/recover/{action}",
+    summary="受运行锁保护的幂等手动恢复动作（盘面拉取 / 赛果同步 / 结算批跑）",
+    response_model=OpsRecoveryResultView,
+)
+def trigger_ops_recovery(
+    action: OpsRecoveryAction,
+    request: Request,
+) -> OpsRecoveryResultView:
+    """Execute manual ops recovery outside DB write tx and coalesce overlaps."""
+    scheduler = getattr(request.app.state, "scheduler", None)
+    active_jobs: set[str] = set(getattr(scheduler, "_active_jobs", set()) or ())
+    if active_jobs & _RECOVERY_SCHEDULER_OVERLAPS[action]:
+        return _coalesced_recovery(
+            action, "同名后台定时任务正在运行，本次手动触发已幂等合并"
+        )
+
+    proc_lock = get_recovery_lock(action)
+    if not proc_lock.acquire(blocking=False):
+        return _coalesced_recovery(action, "同项恢复动作已在执行中，本次点击已幂等合并")
+
+    settings = _request_settings(request)
+    lock_dir = settings.corpus_root / "runtime" / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / f"ops-{action}.lock"
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    flocked = False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            flocked = True
+        except BlockingIOError:
+            return _coalesced_recovery(
+                action, "检测到运行文件锁占用，本次手动触发已幂等合并"
+            )
+
+        started_iso = utc_now_iso()
+        started_mono = time.monotonic()
+        wm_key = _RECOVERY_WATERMARK_KEYS[action]
+        store = CorpusStore(settings.corpus_root)
+        try:
+            store.record_job_start(wm_key, started_at=started_iso)
+            try:
+                msg, summary = _execute_recovery_action(action, settings)
+            except Exception as exc:
+                finished_iso = utc_now_iso()
+                store.record_job_finish(
+                    wm_key,
+                    status="failed",
+                    finished_at=finished_iso,
+                    error=f"{type(exc).__name__}: {exc}"[:400],
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"恢复动作 {action} 执行失败: {exc}",
+                ) from exc
+            finished_iso = utc_now_iso()
+            duration_ms = max(0, round((time.monotonic() - started_mono) * 1000))
+            store.record_job_finish(
+                wm_key,
+                status="ok",
+                finished_at=finished_iso,
+                error=None,
+            )
+        finally:
+            store.close()
+
+        return OpsRecoveryResultView(
+            action=action,
+            status="executed",
+            coalesced=False,
+            duration_ms=duration_ms,
+            message=msg,
+            ran_at=finished_iso,
+            summary=summary,
+        )
+    finally:
+        if flocked:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+        proc_lock.release()
