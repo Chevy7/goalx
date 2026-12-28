@@ -19,8 +19,19 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import kernel_reads
 from goalx_backend.data.corpus_duckdb import corpus_duckdb_path
 from goalx_backend.data.quote_evidence import QuoteReads
+from goalx_backend.data.research_ledger import Access
 from goalx_backend.data.today import SelectionTriple, TodayFixtureView
 from goalx_backend.evaluation import corpus_pricing_confirmation, live_pricing
+
+
+def _access(mid: str, sid: str) -> Access:
+    return Access(
+        frozenset((f"jc:{mid}", f"sid:{sid}")),
+        frozenset(),
+        {},
+        frozenset(),
+        frozenset({(mid, sid)}),
+    )
 
 
 def _research_builders() -> live_pricing.ResearchViewBuilders[
@@ -429,7 +440,7 @@ def test_pricing_confirm_cli_and_salestop_pit_isolation(
             [pre_stop, pre_stop, pre_stop, pre_stop, post_stop, post_stop],
         )
         report = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
-            dcon, jc_to_sid={"jc1": "99001"}
+            dcon, jc_to_sid={"jc1": "99001"}, access=_access("jc1", "99001")
         )
     finally:
         dcon.close()
@@ -495,12 +506,13 @@ def _assert_source_only_backfill(tmp_path: Path) -> None:
             [pub_pre, obs_backfill, pub_pre, obs_backfill, pub_post, obs_backfill],
         )
         strict = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
-            hist_con, jc_to_sid={"jch1": "77001"}
+            hist_con, jc_to_sid={"jch1": "77001"}, access=_access("jch1", "77001")
         )
         assert strict["matches_loaded"] == 0
         hist_report = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
             hist_con,
             jc_to_sid={"jch1": "77001"},
+            access=_access("jch1", "77001"),
             evidence_grade=kernel_reads.EvidenceGrade.SOURCE,
         )
         from goalx_backend.data import quote_evidence

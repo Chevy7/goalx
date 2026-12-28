@@ -257,6 +257,9 @@ _SCHEMA = pa.schema(
         _f64("ah_anchor_drift"),
         _f64("ah_anchor_close_home_water"),
         _f64("ah_anchor_close_away_water"),
+        _f64("stop_ou_line"),
+        _f64("stop_ou_home_water"),
+        _f64("stop_ou_away_water"),
         _i32("ou_n_books"),
         _f64("ou_open_line_med"),
         _f64("ou_close_line_med"),
@@ -657,6 +660,32 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
             )
             out[sid_s]["features"]["ah_slice_anchor_bookmaker_id"] = bm
             out[sid_s]["features"]["ah_slice_anchor_tier"] = tier
+    return out
+
+
+def _decision_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
+    """B-only OU opening triplet from a single sharp book, never latest/close."""
+    out = _anchor_slices(con)
+    if not any(
+        row[0] == "open_at" for row in con.execute("DESCRIBE market_quote").fetchall()
+    ):
+        return out
+    rows = con.execute(f"""
+        WITH {_kickoffs_cte()}
+        SELECT m.sid, struct_pack(v1:=open_line,v2:=open_home_water,
+            v3:=open_away_water,t:=epoch_ms(open_at)) AS q
+        FROM market_quote m JOIN kickoffs k ON k.sid=m.sid
+        WHERE market='ou' AND multi='盘1' AND cid IN ('47','3','31')
+          AND epoch_ms(open_at)<=k.sale_stop_ms AND isfinite(open_at)
+          AND isfinite(open_line) AND open_line>0
+          AND isfinite(open_home_water) AND open_home_water>0
+          AND isfinite(open_away_water) AND open_away_water>0
+        QUALIFY row_number() OVER(PARTITION BY m.sid
+            ORDER BY CASE cid WHEN '47' THEN 0 WHEN '3' THEN 1 ELSE 2 END,
+            open_at DESC, observed_at ASC)=1
+    """).fetchall()  # noqa: S608 - fixed shared kickoff CTE
+    for sid, quote in rows:
+        _record_slice_pair(out, str(sid), (("stop_ou", quote),), is_1x2=False)
     return out
 
 
@@ -1405,7 +1434,7 @@ def build_match_features(
             understat_by_sid=understat_by_sid,
             srct_xg=_srct_xg_rows(duck_con),
             close1x2=close1x2,
-            slices=_anchor_slices(duck_con),
+            slices=_decision_slices(duck_con),
             ah_family=ah_family,
             ou_family=ou_family,
             phases=_phase_counts(duck_con),

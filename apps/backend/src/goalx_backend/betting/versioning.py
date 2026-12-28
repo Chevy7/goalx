@@ -363,6 +363,51 @@ def settled_live_clv_rows(
     return label, [(str(row["settled_at"]), float(row["clv"])) for row in rows]
 
 
+def live_clv_batches(
+    conn: sqlite3.Connection, label: str
+) -> list[tuple[int, str, float]]:
+    """
+    Preassign locked decisions by placement day, removing retries and splits.
+
+    Missing anchors or a shared result crossing two days invalidates this
+    stream. Never infer order or independence from the surviving CLV rows.
+    """
+    rows = conn.execute(
+        """
+        SELECT b.id, b.placed_at, b.settled_at, b.clv, l.fixture_id,
+               l.market_code,l.selection_code, l.meta
+          FROM bets b LEFT JOIN bet_legs l ON l.bet_id=b.id
+         WHERE b.mode='paper' AND b.strategy_version=?
+           AND b.decision_stage='locked_paper' AND b.cancelled_at IS NULL
+         ORDER BY b.placed_at,b.id,l.fixture_id,l.market_code,l.selection_code
+    """,
+        (label,),
+    ).fetchall()
+    by_fixture: dict[int, str] = {}
+    by_id: dict[int, list[tuple[int, str, str]]] = {}
+    batches: dict[str, int] = {}
+    details: dict[int, tuple[str, float]] = {}
+    for row in rows:
+        if any(
+            row[k] is None for k in ("fixture_id", "clv", "settled_at", "placed_at")
+        ):
+            return []
+        day = str(row["placed_at"])[:10]
+        fid = int(row["fixture_id"])
+        if by_fixture.setdefault(fid, day) != day:
+            return []
+        batches.setdefault(day, len(batches) + 1)
+        key = int(row["id"])
+        details[key] = (day, float(row["clv"]))
+        by_id.setdefault(key, []).append(
+            (fid, str(row["market_code"]), str(row["selection_code"]))
+        )
+    return [
+        (batches[day], f"{day}/{by_id[key]}", clv)
+        for key, (day, clv) in details.items()
+    ]
+
+
 def settled_auto_bet_ids(
     conn: sqlite3.Connection, *, ts_from: str, ts_to: str
 ) -> list[int]:

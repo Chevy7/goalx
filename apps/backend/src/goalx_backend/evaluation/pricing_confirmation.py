@@ -43,7 +43,7 @@ from goalx_backend.betting.tax_cliff import (
 from goalx_backend.markets import BASE_TICKET_YUAN
 from goalx_backend.settlement import base_ticket_win_payout
 
-ConfirmationVerdict = Literal["promote", "reject", "insufficient_evidence"]
+ConfirmationVerdict = Literal["reject", "insufficient_evidence", "insufficient_power"]
 PoolStatus = Literal["dormant", "active"]
 
 _EPS = 1e-12
@@ -53,7 +53,7 @@ _EPS = 1e-12
 class PreRegisteredThreshold:
     """预注册晋升门槛（封存确认窗前锁定，禁止事后调参）。"""
 
-    min_tickets: int = 5
+    min_tickets: int | None = None  # legacy diagnostic only, never a power certificate
     min_after_tax_roi: float = 0.0
     zero_dead_zone_required: bool = True
 
@@ -166,11 +166,11 @@ def _verdict_from_metrics(
 ) -> ConfirmationVerdict:
     if threshold.zero_dead_zone_required and dead_zone_entries > 0:
         return "reject"
-    if n_tickets < threshold.min_tickets:
+    if n_tickets == 0:
         return "insufficient_evidence"
-    if after_tax_roi > threshold.min_after_tax_roi:
-        return "promote"
-    return "reject"
+    # Legacy records lack an independent reservation and a pre-registered
+    # clustered power design. No caller-supplied count can replace these.
+    return "insufficient_power"
 
 
 def _is_in_dead_zone(prize: float) -> bool:
@@ -690,7 +690,7 @@ def confirm_pool_rollover_conditional_wakeup(
             raise ValueError("奖池探索折与封存确认折日期重叠，违反严格时间隔离")
         if {p.period_id for p in explore_periods} & {p.period_id for p in periods}:
             raise ValueError("奖池探索折与封存确认折存在重叠 period_id")
-    th = threshold or PreRegisteredThreshold(min_tickets=1)
+    th = threshold or PreRegisteredThreshold()
     rows: list[dict[str, Any]] = []
     taxed_bets: list[TaxedBet] = []
     for period in periods:
@@ -777,7 +777,8 @@ def run_sealed_confirmation_suite(  # noqa: PLR0913 聚合入口直收三臂封�
         "schema_version": "pricing-confirmation-v1",
         "k_conservative": k,
         "reports": reports,
-        "promoted_arms": [r["arm"] for r in reports if r["verdict"] == "promote"],
+        "promoted_arms": [],
+        "purpose": "development_only",
         "rejected_arms": [r["arm"] for r in reports if r["verdict"] == "reject"],
         "insufficient_arms": [
             r["arm"] for r in reports if r["verdict"] == "insufficient_evidence"

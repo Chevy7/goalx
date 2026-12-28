@@ -291,7 +291,9 @@ def bridge_rows_digest(bridge_path: Path) -> tuple[int, str]:
         conn.close()
 
 
-def _read_bridge_rows(bridge_path: Path) -> tuple[list[sqlite3.Row], set[str]]:
+def _read_bridge_rows(
+    bridge_path: Path, *, allowed_sids: frozenset[str] | None = None
+) -> tuple[list[sqlite3.Row], set[str]]:
     """
     同一连接、同一读事务内读目录的已链行与换向集。
 
@@ -302,15 +304,23 @@ def _read_bridge_rows(bridge_path: Path) -> tuple[list[sqlite3.Row], set[str]]:
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("BEGIN")
-        rows = conn.execute(_BRIDGE_LINKED_SQL).fetchall()
+        clause = (
+            " AND sid IN (SELECT value FROM json_each(?))"
+            if allowed_sids is not None
+            else ""
+        )
+        params = (json.dumps(sorted(allowed_sids)),) if allowed_sids is not None else ()
+        rows = conn.execute(_BRIDGE_LINKED_SQL + clause, params).fetchall()
         swapped = {
             str(row[0])
             for row in conn.execute(
                 """
                 SELECT jc_match_id FROM jc_srct_catalog
-                WHERE status = 'linked'
-                  AND json_extract(meta, '$.orientation_swap') = 1
-                """
+                WHERE status='linked'
+                  AND (? IS NULL OR sid IN (SELECT value FROM json_each(?)))
+                  AND json_extract(meta, '$.orientation_swap')=1
+            """,
+                (params * 2 if params else (None, None)),
             )
         }
     finally:
@@ -320,9 +330,12 @@ def _read_bridge_rows(bridge_path: Path) -> tuple[list[sqlite3.Row], set[str]]:
 
 def load_bridge_sets(
     bridge_path: Path,
+    *,
+    allowed_sids: frozenset[str] | None = None,
 ) -> tuple[dict[str, str], set[str], dict[str, int]]:
     """目录准入链、换向集与审计计数（同一快照；不带弱认领集的旧形状）。"""
-    links, swapped, _weak, audit = load_bridge_claims(bridge_path)
+    rows, swapped = _read_bridge_rows(bridge_path, allowed_sids=allowed_sids)
+    links, _weak, audit = _admit_bridge_rows(rows)
     return links, swapped, audit
 
 

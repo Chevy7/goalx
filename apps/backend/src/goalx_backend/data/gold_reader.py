@@ -136,6 +136,14 @@ def fetch_decade_rows(
             str(r[0]) for r in duck_con.execute("DESCRIBE match_features").fetchall()
         }
         sql = _DECADE_SQL if "salestop1x2_h" in col_names else _DECADE_SQL_LEGACY
+        # This reader feeds simulated decisions. Older archives retain their
+        # terminal prices only for explicit ex-post reports.
+        sql = sql.replace(
+            "ou_close_line_med, ou_close_over_water_med, ou_close_under_water_med",
+            "stop_ou_line, stop_ou_home_water, stop_ou_away_water"
+            if "stop_ou_line" in col_names
+            else "NULL, NULL, NULL",
+        )
         rows = duck_con.execute(sql, [leagues, end, end]).fetchall()
     except (duckdb.CatalogException, duckdb.IOException) as exc:
         logger.warning("match_features 视图不可用（先跑 gold-build + 建桥）: {}", exc)

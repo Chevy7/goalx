@@ -14,6 +14,7 @@ from loguru import logger
 
 from goalx_backend.data import jc_hhad_features, kernel_reads
 from goalx_backend.data.pit import EvidenceGrade
+from goalx_backend.data.research_ledger import Access
 from goalx_backend.evaluation.live_pricing import build_market_bundle
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.pricing_kernel import (
@@ -166,6 +167,7 @@ def run_corpus_pricing_confirmation(
     duck_con: kernel_reads.DuckCon | None,
     *,
     research_db_path: Path | None = None,
+    access: Access | None = None,
     jc_to_sid: Mapping[str, str] | None = None,
     swapped_jc_ids: AbstractSet[str] = frozenset(),
     limit: int | None = None,
@@ -174,14 +176,18 @@ def run_corpus_pricing_confirmation(
     """Compare like-for-like prices in a single declared evidence population."""
     links: Mapping[str, str]
     swapped: AbstractSet[str]
-    if jc_to_sid is not None:
-        links = jc_to_sid
+    allowed = access.development_pairs() if access else frozenset()
+    if not allowed:
+        links = {}
+        swapped = frozenset()
+    elif jc_to_sid is not None:
+        links = {mid: sid for mid, sid in jc_to_sid.items() if (mid, sid) in allowed}
         swapped = swapped_jc_ids
     elif research_db_path is not None and research_db_path.is_file():
         loaded_links, loaded_swapped, _audit = jc_hhad_features.load_bridge_sets(
-            research_db_path
+            research_db_path, allowed_sids=frozenset(sid for _, sid in allowed)
         )
-        links = loaded_links
+        links = {mid: sid for mid, sid in loaded_links.items() if (mid, sid) in allowed}
         swapped = loaded_swapped
     else:
         links = {}
@@ -217,6 +223,10 @@ def run_corpus_pricing_confirmation(
         "evidence_grade": evidence_grade.value,
         "purpose": "development_only",
         "can_promote": False,
+        "attempts_by_family": access.attempts if access else None,
+        "eligibility": "development_allow_list"
+        if allowed
+        else "no_authorized_development_set",
         "matches_requested": len(links),
         "matches_loaded": len(matches),
         "limit": limit,

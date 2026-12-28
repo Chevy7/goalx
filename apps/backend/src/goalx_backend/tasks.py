@@ -6292,24 +6292,33 @@ def core_backup(
 
 def pricing_confirm(
     *,
+    ledger_path: Path | None = None,
     out_path: Path | None = None,
     limit: int | None = None,
     settings: Settings | None = None,
     source_clock_research: bool = False,
 ) -> dict[str, Any]:
     """Report single-grade pricing diagnostics, never economic promotion."""
+    from goalx_backend.data.research_ledger import ledger  # noqa: PLC0415
     from goalx_backend.evaluation import corpus_pricing_confirmation  # noqa: PLC0415
 
+    access = None
+    if ledger_path is not None:
+        with ledger(ledger_path, readonly=True) as store:
+            access = store.access()
     resolved = settings if settings is not None else get_settings()
     db_path = corpus_duckdb.corpus_duckdb_path(resolved.corpus_root)
     duck_con = (
-        duckdb.connect(str(db_path), read_only=True) if db_path.is_file() else None
+        duckdb.connect(str(db_path), read_only=True)
+        if access and access.matches and db_path.is_file()
+        else None
     )
     if duck_con is not None:
         duck_limits.apply_build_limits(duck_con)
     try:
         report = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
             duck_con,
+            access=access,
             research_db_path=resolved.research_db_path,
             limit=limit,
             evidence_grade=(
