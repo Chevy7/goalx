@@ -173,3 +173,26 @@ def test_server_reloads_legs_and_ignores_client_estimates(tmp_path, monkeypatch)
         assert client.post(kelly, json={"tickets": [draft, draft]}).status_code == 409
         one = client.post(kelly, json={"tickets": [draft | {"legs": refs[:1]}]})
         assert one.json()["allocations"][0]["p_conservative"] == pytest.approx(0.45)
+
+
+@pytest.mark.usefixtures("official_page")
+def test_development_replay_locks_before_grading_and_drops_bad_companion(db):
+    from goalx_backend.evaluation.cash_replay import lock
+    from goalx_backend.settlement import ResultFacts
+
+    first = _item(db, 1, AT, 2.0, p=0.545)
+    second = _item(db, 2, AT, 2.0, p=0.8777 / 2 + 0.03)
+    assert first.value.ev_lower == pytest.approx(0.03)
+    assert second.value.ev_lower == pytest.approx(-0.1223)
+    assert pytest.approx(-0.095969) == 1.03 * 0.8777 - 1
+    with pytest.raises(ValueError, match="ev_lower_non_positive"):
+        lock("bad", [first, second], AT, 2, EMPTY, STRESS)
+    order = lock("x", [first, _item(db, 2, AT)], AT, 2, EMPTY, STRESS)
+    win = ResultFacts(home_goals=2, away_goals=0)
+    void = replace(win, void=True)
+    with pytest.raises(ValueError, match="unresolved"):
+        order.grade({1: win}, AT.date(), "r1")
+    hit = order.grade({1: win, 2: void}, AT.date(), "r2")
+    assert hit.prize == 4.0
+    assert hit.exposure.tax_group == "jc:2026-10-17"
+    assert order.grade({1: void, 2: void}, AT.date(), "r3").refund
