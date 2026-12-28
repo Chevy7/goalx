@@ -49,7 +49,7 @@ def protocol():
         false_alarm=0.025,
         policy_tested=INPUT.policy,
         annual_target=20000,
-        bankroll=100,
+        bankroll=200,
         benchmark="equal daily",
         settlement="v1",
         anomaly="stop",
@@ -223,3 +223,24 @@ def test_complete_60_week_report_cannot_be_read_as_an_execution_receipt(tmp_path
     assert obj["candidate"]["net"] == 40
     assert len(obj["candidate"]["tax_periods"]) == 60
     assert obj == report(p)
+
+
+def test_separate_losses_are_not_released_capital_or_extra_decisions(tmp_path):
+    from dataclasses import replace
+
+    from goalx_backend.evaluation.cash_replay import Receipt, cashflow
+    from goalx_backend.evaluation.exposure import Exposure
+
+    first = Receipt("a", Exposure(DAYS[0], ("0",), "jc:x", 2), DAYS[0], 0, 0.3, "v")
+    second = Receipt("b", Exposure(DAYS[1], ("1",), "jc:y", 2), DAYS[1], 0, 0.1, "v")
+    p = tmp_path / "claims.sqlite"
+    plan = protocol().model_copy(update={"bankroll": 4.0})
+    prepare(p, plan)
+    freeze(p, plan)
+    rows = (first, second)
+    with pytest.raises(ValueError, match="capital limit"):
+        run_once(p, plan, INPUT, lambda: Replay(DAYS, rows, rows))
+    assert cashflow(rows, DAYS)["required_capital"] == pytest.approx(4.4)
+    split = cashflow([first, replace(first, order="c")], DAYS)
+    assert split["exposure"]["tickets"] == 2
+    assert split["decisions"] == 1

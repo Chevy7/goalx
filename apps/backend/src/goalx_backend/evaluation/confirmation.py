@@ -165,10 +165,10 @@ def _evaluate(plan: Protocol, data: Replay) -> dict[str, Any]:
         if any("fixture:" + x not in scope for x in r.exposure.events):
             raise ValueError("unregistered event")
     candidate, control = data.reports()
-    if max(candidate["peak_locked"], control["peak_locked"]) > plan.bankroll:
+    if max(candidate["required_capital"], control["required_capital"]) > plan.bankroll:
         raise ValueError("capital limit")
     small = (
-        candidate["exposure"]["tickets"] < plan.min_tickets
+        candidate["decisions"] < plan.min_tickets
         or candidate["inference"]["clusters"] < plan.min_clusters
     )
     targets = {

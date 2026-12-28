@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import IntEnum
 from typing import Any, Literal
 
@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 
 from goalx_backend.data.pit import EvidenceGrade, utc_time
 from goalx_backend.data.research_ledger import Access
+from goalx_backend.evaluation.exposure import Exposure, clusters
 
 type Triple = tuple[float, float, float]
 type Array = NDArray[np.float64]
@@ -170,15 +171,13 @@ def _metrics(p: Array, y: Array) -> Report:
 
 
 def _blocks(keys: Sequence[Key], loss: Array) -> Report:
-    # Distinct beats of a fixture receive the same draw as its first week.
-    weeks: dict[str, tuple[int, int]] = {}
-    for k in sorted(keys, key=lambda k: k.cut):
-        weeks.setdefault(k.sid, k.cut.isocalendar()[:2])
-    group = {w: i for i, w in enumerate(sorted(set(weeks.values())))}
-    order = [group[weeks[k.sid]] for k in keys]
-    totals = np.bincount(order, weights=loss)
-    counts = np.bincount(order)
-    n = len(group)
+    # Folds and weeks use UTC. Shared fixtures connect all of their weeks.
+    panel = [Exposure(k.cut.astimezone(UTC).date(), (k.sid,), k.sid, 1.0) for k in keys]
+    blocks = clusters(panel)
+    blocks.sort(key=lambda group: min(panel[i].day for i in group))
+    totals = np.asarray([sum(loss[i] for i in group) for group in blocks])
+    counts = np.asarray([len(group) for group in blocks])
+    n = len(blocks)
     if n <= 1:
         return {"clusters": n, "interval": None, "upper": None}
     rng = np.random.default_rng(120928)

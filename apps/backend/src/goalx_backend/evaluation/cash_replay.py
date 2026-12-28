@@ -190,12 +190,17 @@ def _history(
     realized: dict[date, float] = defaultdict(float)
     holds: dict[date, float] = defaultdict(float)
     releases: dict[date, float] = defaultdict(float)
+    fees: dict[date, float] = defaultdict(float)
+    paid_fees: dict[date, float] = defaultdict(float)
     for r, y in zip(rows, values, strict=True):
+        fees[r.exposure.day] += r.fee
+        paid_fees[r.paid] += r.fee
+        # On a paid day the fee is included in realized net, after all purchases.
         realized[r.paid] += y
         holds[r.exposure.day] += r.exposure.stake
         releases[r.paid] += r.exposure.stake
     years = {day.year: 0.0 for day in days}
-    running = peak = drawdown = locked = capital = 0.0
+    running = peak = drawdown = locked = capital = required = outstanding_fees = 0.0
     twelve_months = {}
     window = 0.0
     dates = sorted(set(days) | realized.keys())
@@ -204,6 +209,9 @@ def _history(
         years[d.year] = round(years.get(d.year, 0.0) + realized[d], 2)
         locked += holds[d]
         capital = max(capital, locked)
+        outstanding_fees += fees[d]
+        required = max(required, locked + outstanding_fees - running)
+        outstanding_fees -= paid_fees[d]
         locked -= releases[d]
         running += realized[d]
         peak = max(peak, running)
@@ -226,6 +234,7 @@ def _history(
         "loss_years": [y for y, n in years.items() if n < 0],
         "max_drawdown": round(drawdown, 2),
         "peak_locked": capital,
+        "required_capital": round(required, 2),
         "rolling_12m": twelve_months,
     }
 
@@ -263,6 +272,13 @@ def _report(rows: Sequence[Receipt], days: Sequence[date]) -> dict[str, Any]:
         "selected_days": len({t.day for t in tickets}),
         "regimes": dict(Counter(r.regime for r in rows)),
         "ordered": len(rows),
+        "decisions": len(
+            {
+                (r.exposure.tax_group, tuple(sorted(r.exposure.events)))
+                for r in rows
+                if r.cost
+            }
+        ),
         "refunds": sum(r.refund for r in rows),
         "fees": round(sum(r.fee for r in rows), 2),
         "turnover": turnover,

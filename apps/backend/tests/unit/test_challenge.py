@@ -214,3 +214,17 @@ def test_future_versions_cannot_enter_the_quote_panel_or_change_an_earlier_pick(
         design.groups([key(0), replace(key(1), sid="0")])
     with pytest.raises(PermissionError):
         design.phase(T + timedelta(days=8))
+
+
+def test_transitive_week_overlap_and_identical_instants():
+    from datetime import timezone
+
+    sunday = T + timedelta(days=3, hours=18)
+    a = replace(key(0), cut=sunday)
+    b = replace(key(1), cut=sunday.astimezone(timezone(timedelta(hours=8))))
+    across = replace(key(0), cut=sunday + timedelta(days=9))
+    other = replace(key(8), cut=across.cut)
+    keys = [a, b, across, other]
+    report = paired(keys, [BASE] * 4, [BASE] * 4, [0] * 4)
+    assert report["overall"]["clusters"] == 1
+    assert paired([a, b], [BASE] * 2, [BASE] * 2, [1, 2])["overall"]["clusters"] == 1

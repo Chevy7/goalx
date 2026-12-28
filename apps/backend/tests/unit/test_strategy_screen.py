@@ -24,7 +24,7 @@ def test_same_line_move_is_not_clv_and_missing_is_not_zero():
         end,
         T + timedelta(minutes=31),
         2.0,
-        (("P", 0.02), ("I", 0.04)),
+        (("177", 0.02), ("545", 0.04)),
         True,
         0.35,
         True,
@@ -35,6 +35,9 @@ def test_same_line_move_is_not_clv_and_missing_is_not_zero():
     assert one["loss_delta"] > 0
     assert one["provenance"] == {"multi_sharp": 1}
     assert one["decision"] == "insufficient_power"
+    for alias in ("srct:1x2:177", "pinnacle", "unknown"):
+        proxy = replace(tape, changes=(("177", 0.02), (alias, 0.02)))
+        assert proxy.provenance() == "isolated"
     moved = replace(end, contract=replace(C, market="hhad", line=-1))
     for bad in (
         moved,

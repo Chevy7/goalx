@@ -728,3 +728,24 @@ def test_engine_gate_full_triple_no_cross_estimator_leak(
     assert versioning.engine_gate(
         db, estimator_version="E1", calibration_version="C", params_version="P"
     ).allowed
+
+
+def test_beijing_placement_batches_are_independent_of_timestamp_spelling():
+    from goalx_backend.betting.versioning import live_clv_batches
+
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+         create table bets(id,mode,placed_at,settled_at,clv,strategy_version,
+             decision_stage, cancelled_at,price_source);
+         create table bet_legs(bet_id,fixture_id,market_code,selection_code,meta);
+         insert into bet_legs values (1,42,'had','h',null),(2,42,'had','h',null);
+         insert into bets values
+          (1,'paper','2026-12-20T16:15:00Z','x',0.01,'v','locked_paper',null,null),
+          (2,'paper','2026-12-21T00:15:00+08:00','x',0.01,'v','locked_paper',null,null);
+        """)
+        a, b = live_clv_batches(db, "v")
+        assert a == b
+        assert a[1].startswith("2026-12-21/")
+        db.execute("update bets set placed_at='2026-12-21' where id=1")
+        assert live_clv_batches(db, "v") == []

@@ -12,9 +12,11 @@ from typing import Any, Literal
 
 from goalx_backend.evaluation.block_power import infer
 from goalx_backend.evaluation.exposure import Exposure
+from goalx_backend.modelling.pricing_kernel import SHARP_1X2_WEIGHTS
 
 _MIN_MOVE = 0.01
 _POWER = 0.8
+_MAX_SIZE = 0.05
 _BOOKS = 2
 
 
@@ -79,10 +81,16 @@ class Tape:
             return "official_changed"
         if not self.changes:
             return "missing_history"
-        moves = [delta for _, delta in self.changes]
-        if min(moves) <= -_MIN_MOVE:
-            return "adverse_or_split"
-        if len({b for b, v in self.changes if v >= _MIN_MOVE}) >= _BOOKS:
+        owners = set()
+        for book, delta in self.changes:
+            known = SHARP_1X2_WEIGHTS.get(book.strip().lower())
+            if not known:
+                continue
+            if delta <= -_MIN_MOVE:
+                return "adverse_or_split"
+            if delta >= _MIN_MOVE:
+                owners.add(known[0])
+        if len(owners) >= _BOOKS:
             return "multi_sharp"
         return "isolated"
 
@@ -100,13 +108,14 @@ def _decision(move: dict[str, Any], clv: dict[str, Any], missing: int) -> str:
         return "unavailable"
     if any(r["power"] is None or r["power"] < _POWER for r in (move, clv)):
         return "insufficient_power"
+    if any(r["size"] is None or r["size"] > _MAX_SIZE for r in (move, clv)):
+        return "size_unverified"
     if missing:
         return "missing_anchors"
     if max(r["interval"][1] for r in (move, clv)) < 0:
         return "stop"
-    if min(r["interval"][0] for r in (move, clv)) > 0:
-        return "eligible_for_replay"
-    return "inconclusive"
+    supported = min(r["interval"][0] for r in (move, clv)) > 0
+    return "eligible_for_replay" if supported else "inconclusive"
 
 
 def screen(tapes: Sequence[Tape]) -> dict[str, Any]:

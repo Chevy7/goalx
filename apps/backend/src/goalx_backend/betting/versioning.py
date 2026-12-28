@@ -28,6 +28,8 @@ from hashlib import sha256
 from statistics import fmean, pstdev
 from typing import Literal
 
+from goalx_backend.data.pit import utc_time
+from goalx_backend.data.sale_clock import BEIJING
 from goalx_backend.db import atomic, utc_now_iso
 
 
@@ -379,7 +381,9 @@ def live_clv_batches(
           FROM bets b LEFT JOIN bet_legs l ON l.bet_id=b.id
          WHERE b.mode='paper' AND b.strategy_version=?
            AND b.decision_stage='locked_paper' AND b.cancelled_at IS NULL
-         ORDER BY b.placed_at,b.id,l.fixture_id,l.market_code,l.selection_code
+           AND b.price_source IS NOT 'manual_research'
+         ORDER BY julianday(b.placed_at),b.id,l.fixture_id,
+                  l.market_code,l.selection_code
     """,
         (label,),
     ).fetchall()
@@ -392,7 +396,10 @@ def live_clv_batches(
             row[k] is None for k in ("fixture_id", "clv", "settled_at", "placed_at")
         ):
             return []
-        day = str(row["placed_at"])[:10]
+        at = utc_time(row["placed_at"])
+        if at is None:
+            return []
+        day = at.astimezone(BEIJING).date().isoformat()
         fid = int(row["fixture_id"])
         if by_fixture.setdefault(fid, day) != day:
             return []

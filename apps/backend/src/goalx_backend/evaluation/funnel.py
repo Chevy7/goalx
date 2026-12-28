@@ -172,6 +172,10 @@ def develop(
         stage.check([t.exposure for t in tapes])
         first = discovery.screen(tapes)
         result["prices"] = first
+        if stage.hypothesis == "move" and any(
+            t.provenance() != "multi_sharp" for t in tapes
+        ):
+            return {**result, "status": "provenance_unverified"}
         if first["decision"] != "eligible_for_replay":
             return {**result, "status": first["decision"]}
     replay = outcomes()
