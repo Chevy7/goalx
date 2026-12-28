@@ -5514,6 +5514,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     intake = reports.add_parser("register", help="导入已接触的隔离资料")
     for path_arg in ("journal", "database", "attempts", "edge", "menu"):
         intake.add_argument("--" + path_arg, type=Path, required=True)
+    capacity = reports.add_parser("menu-capacity", help="仅已登记的开发菜单，不读赛果")
+    capacity.add_argument("--journal", type=Path, required=True)
+    capacity.add_argument("--menu", type=Path, required=True)
     backup_ledger = reports.add_parser("ledger-backup", help="新建接触账的独立副本")
     backup_ledger.add_argument("--journal", type=Path, required=True)
     backup_ledger.add_argument("--out", type=Path, required=True)
@@ -5705,6 +5708,11 @@ def _cmd_quant_audit(args: argparse.Namespace) -> None:
             edge=args.edge,
             menu=args.menu,
         )
+    elif args.report == "menu-capacity":
+        from goalx_backend.evaluation import menu_capacity  # noqa: PLC0415
+
+        with research_ledger.ledger(args.journal, readonly=True) as journal:
+            report = menu_capacity.audit(args.menu, journal.access())
     elif args.report == "ledger-backup":
         report = {"sha256": research_ledger.backup(args.journal, args.out)}
     elif args.report == "inventory":
