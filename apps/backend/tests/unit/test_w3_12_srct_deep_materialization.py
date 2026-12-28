@@ -204,6 +204,7 @@ def test_dedupe_multi_red_union_npxg_clamp_and_zero_preservation() -> None:
     assert full["npxg_clamped"] is True
     # Union of reds at 30' and 50' => 90 - 30 = 60 (<= 90, NOT 100!)
     assert full["away_red_minutes"] == 60
+    assert [x["away_red_minutes"] for x in parsed["half_stats"]] == [60, 15, 45]
     assert full["half_sum_mismatch"] is True
     # Zero values preserved (no `or` falsy drop)
     assert parsed["lineups"][0]["expected_value"] == 0.0
@@ -570,3 +571,72 @@ def test_reconcile_fail_closed_and_detail_retirement_toggle() -> None:
     assert srct.DETAIL_DATASET in srct_night._full_probe_datasets(
         include_legacy_detail=True
     )
+
+
+def test_unknown_event_source_is_not_zero_and_open_play_is_separate() -> None:
+    raw = {
+        "techStat": {
+            "itemList": [
+                {
+                    "kind": "XGOPEN_PLAY",
+                    "home": {"value": 1.35},
+                    "away": {"value": 0.0},
+                },
+                {"kind": "XG", "home": {"value": 1.65}, "away": {"value": 1.22}},
+                {"kind": "XGNON_PENALTY", "home": {"value": 1.19}},
+            ]
+        }
+    }
+
+    def row(**extra):
+        return srct_deep.parse_stats_deep(_stats_html({**raw, **extra}), sid="1")[
+            "half_stats"
+        ][0]
+
+    for missing in (
+        row(),
+        row(goalList=[]),
+        row(events={}),
+        row(events=[{"side": "home", "kind": "red"}]),
+    ):
+        assert missing["home_xg_open_play"] == 1.35
+        assert missing["away_xg_open_play"] == 0.0
+        assert missing["home_npxg_source"] == "native"
+        assert missing["home_npxg"] == 1.19
+        assert missing["away_npxg"] is None
+        assert missing["home_red_minutes"] is None
+    complete = row(events={"eventList": []})
+    assert complete["home_red_minutes"] == 0
+    assert complete["away_npxg_source"] == "estimated"
+    assert complete["away_npxg"] == 1.22
+
+
+def test_half_read_versions_unknown_and_unioned_minutes() -> None:
+    from datetime import UTC, datetime
+
+    from goalx_backend.data.kernel_reads import _rolling_prior_half_npxg
+
+    cut = datetime(2026, 10, 29, tzinfo=UTC)
+    with duckdb.connect() as con:
+        con.execute("""create table fixture_universe AS select '1' sid,
+        timestamp '2026-10-23 19:00:00' kickoff,'H'
+        as home,'A' as away;
+        create table srct_half_stats(sid varchar,period varchar,has_xg boolean,
+        home_npxg double,away_npxg double,home_red_minutes int,
+        away_red_minutes int,fetched_at varchar);
+        insert into srct_half_stats values
+        ('1','first_half',true, 8,4,0,0,'2026-10-23T17:00:00Z'),
+        ('1','first_half',true,1,2,15,0,'2026-10-24T17:00:00Z'),
+        ('1','second_half',true,3,2,45,NULL,'2026-10-24T17:00:00Z'),
+        ('1','second_half',true,7,2,0,0,'2026-10-29T00:00:01Z'),
+        ('1','full',true,4,4,60,0,'2026-10-24T17:00:00Z')""")
+        values = _rolling_prior_half_npxg(
+            con,
+            {"fixture_universe", "srct_half_stats"},
+            target_sid="2",
+            home_names=["H"],
+            away_names=["A"],
+            kickoff_utc=cut,
+            as_of_utc=cut,
+        )
+        assert values == (1, 3, 2, 2, 60, None)

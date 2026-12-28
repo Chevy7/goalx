@@ -307,9 +307,10 @@ def forecast_daily(business_date: str | None = None) -> dict[str, int]:
     """每日在售竞彩场次 ML Forecast 生成（幂等，票 27；五大附 xG blend 票 47）。"""
     settings = get_settings()
     resolved = business_date or fx_store.beijing_business_date()
-    with task_conn() as conn:
+    with task_conn() as conn, corpus_duckdb.reader(settings) as process_con:
         stats = generate_forecasts(
             conn,
+            process_con=process_con,
             business_date=resolved,
             models_dir=str(settings.models_dir),
         )

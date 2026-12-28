@@ -3640,16 +3640,10 @@ export interface components {
             away_h1_npxg?: number | null;
             /** Away H2 Npxg */
             away_h2_npxg?: number | null;
-            /**
-             * Home Red Minutes
-             * @default 0
-             */
-            home_red_minutes: number;
-            /**
-             * Away Red Minutes
-             * @default 0
-             */
-            away_red_minutes: number;
+            /** Home Red Minutes */
+            home_red_minutes?: number | null;
+            /** Away Red Minutes */
+            away_red_minutes?: number | null;
             /** Lineup Value Drop Pct */
             lineup_value_drop_pct?: number | null;
             /**

@@ -1039,12 +1039,16 @@ export function FixtureResearchPage() {
 											<p className="text-muted-foreground">
 												主：H1 {data.half_npxg_card?.home_h1_npxg?.toFixed(2) ?? "—"} / H2{" "}
 												{data.half_npxg_card?.home_h2_npxg?.toFixed(2) ?? "—"} · 红牌{" "}
-												{data.half_npxg_card?.home_red_minutes ?? 0}m
+												{data.half_npxg_card?.home_red_minutes == null
+													? "未知"
+													: `${data.half_npxg_card.home_red_minutes}m`}
 											</p>
 											<p className="text-muted-foreground">
 												客：H1 {data.half_npxg_card?.away_h1_npxg?.toFixed(2) ?? "—"} / H2{" "}
 												{data.half_npxg_card?.away_h2_npxg?.toFixed(2) ?? "—"} · 红牌{" "}
-												{data.half_npxg_card?.away_red_minutes ?? 0}m
+												{data.half_npxg_card?.away_red_minutes == null
+													? "未知"
+													: `${data.half_npxg_card.away_red_minutes}m`}
 											</p>
 										</div>
 										<div className="rounded border border-border bg-surface-1 p-2.5">

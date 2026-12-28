@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -97,7 +98,9 @@ def _seed_understat(db, league: str, teams: list[str], rounds: int = 8) -> None:
                     "match_id": f"{league}-{_r}-{i}",
                     "league": league,
                     "season": "2025",
-                    "datetime_utc": f"2025-10-{day:02d}T15:00:00",
+                    "datetime_utc": (
+                        datetime.now(UTC) - timedelta(days=2 * rounds - day)
+                    ).isoformat(timespec="seconds"),
                     "home_team_id": f"{league}h{i}",
                     "home_team": home,
                     "away_team_id": f"{league}a{i}",
@@ -325,3 +328,36 @@ def test_generate_forecasts_xg_title_unresolved_falls_back(db, tmp_path) -> None
     payload = json.loads(row["payload"])
     assert payload["xg_blend"] is None
     assert row["model_version"].startswith("dc-")
+
+
+def test_fallback_keeps_outage_and_draws_both_sides() -> None:
+    from datetime import date
+
+    from goalx_backend.modelling.process_form import prepare
+    from goalx_backend.modelling.xg_dc import XGRow
+
+    goal = _artifact({"A": (0.3, 0.0), "B": (0.0, 0.1)}, rho=-0.05)
+    proc = _artifact({"A": (0.6, -0.2), "B": (0.0, 0.1)}, rho=0.0)
+    run = dcm.TrainingRun(base=goal, bootstrap=[goal, goal])
+    row = XGRow("2026-10-31", "A", "B", 1.0, 1.0)
+    played = [(f"2026-11-{d:02d}", "A", "B") for d in range(1, 8)]
+
+    def build(cut: date):
+        view = prepare([row], [], played, cut).for_match("A", "B")
+        return fc.build_forecast_payload(
+            run,
+            fd_competition="E0",
+            home_model_team="A",
+            away_model_team="B",
+            xg_side=fc.XGSide(proc, "A", "B", view, (proc, goal)),
+        )
+
+    fresh = build(date(2026, 10, 31))
+    assert fresh["ci_effective_samples"] == 2
+    assert fresh["bootstrap_lambda"][0] != fresh["bootstrap_lambda"][1]
+    stale = build(date(2026, 12, 26))
+    assert stale["xg_blend"] is None
+    assert stale["matrix"] == [list(r) for r in goal.predict("A", "B").grid]
+    assert stale["xg_cutoff_date"] == "2026-10-31"
+    assert stale["xg_degradation_reason"] == "understat_stale_56d_missing_7"
+    assert stale["xg_sources"]["A"]["understat"]["missing"] == 7

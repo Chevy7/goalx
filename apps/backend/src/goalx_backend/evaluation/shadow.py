@@ -35,6 +35,7 @@ from typing import Any
 
 from goalx_backend.betting import auto_strategy, probes, versioning
 from goalx_backend.config import get_settings
+from goalx_backend.data import corpus_duckdb
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.evaluation import contraction, quality_gate
@@ -418,14 +419,16 @@ def run_shadow_retrain_beat(
     else:
         version_id = existing
         outcome = "no_change"
-    stats = fc.generate_forecasts(
-        conn,
-        business_date=run_date,
-        models_dir=str(challenger_models_dir),
-        track="shadow",
-        fixture_ids=tuple(traffic),
-        strategy_version_id=version_id,
-    )
+    with corpus_duckdb.reader() as process_con:
+        stats = fc.generate_forecasts(
+            conn,
+            business_date=run_date,
+            models_dir=str(challenger_models_dir),
+            track="shadow",
+            process_con=process_con,
+            fixture_ids=tuple(traffic),
+            strategy_version_id=version_id,
+        )
     _record_event(
         conn,
         period=period,

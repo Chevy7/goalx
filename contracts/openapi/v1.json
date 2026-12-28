@@ -9166,14 +9166,26 @@
             "title": "Away H2 Npxg"
           },
           "home_red_minutes": {
-            "type": "integer",
-            "title": "Home Red Minutes",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Red Minutes"
           },
           "away_red_minutes": {
-            "type": "integer",
-            "title": "Away Red Minutes",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Red Minutes"
           },
           "lineup_value_drop_pct": {
             "anyOf": [

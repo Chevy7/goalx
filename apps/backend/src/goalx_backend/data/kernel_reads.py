@@ -30,6 +30,7 @@ DuckCon = duckdb.DuckDBPyConnection
 
 _BEIJING = timezone(timedelta(hours=8))
 _MIN_WATER = 0.01
+_HALVES = 2
 _MIN_OVERROUND = 0.95
 _MAX_OVERROUND = 1.25
 _PINNACLE_1X2 = frozenset({"177", "srct:1x2:177", "pinnacle"})
@@ -107,8 +108,8 @@ class DeepMatchContext:
     home_h2_npxg: float | None = None
     away_h1_npxg: float | None = None
     away_h2_npxg: float | None = None
-    home_red_minutes: int = 0
-    away_red_minutes: int = 0
+    home_red_minutes: int | None = None
+    away_red_minutes: int | None = None
     lineup_value_drop_pct: float | None = None
     lineup_status: str = "pending_75m"  # "confirmed" | "expected" | "pending_75m"
     home_lineup: tuple[LineupEntry, ...] = ()
@@ -602,16 +603,19 @@ def _append_team_half_sample(
     h2_list: list[float],
     period: str,
     val: float | None,
-    red_min: int,
-) -> int:
-    if val is None:
-        return 0
-    if period == "first_half" and len(h1_list) < _MAX_PRIOR_MATCHES:
-        h1_list.append(val)
-        return red_min
-    if period == "second_half" and len(h2_list) < _MAX_PRIOR_MATCHES:
-        h2_list.append(val)
-    return 0
+    red_min: int | None,
+    red: list[int | None],
+) -> None:
+    values = h1_list if period == "first_half" else h2_list
+    if val is not None and len(values) < _MAX_PRIOR_MATCHES:
+        values.append(val)
+        red.append(red_min)
+
+
+def _red_total(values: list[int | None]) -> int | None:
+    if not values or None in values:
+        return None
+    return sum(x for x in values if x is not None)
 
 
 def _rolling_prior_half_npxg(
@@ -623,28 +627,36 @@ def _rolling_prior_half_npxg(
     away_names: Iterable[str],
     kickoff_utc: datetime,
     as_of_utc: datetime,
-) -> tuple[float | None, float | None, float | None, float | None, int, int]:
+) -> tuple[
+    float | None, float | None, float | None, float | None, int | None, int | None
+]:
     """Compute rolling prior-match H1/H2 npxG & red minutes (zero target leak)."""
     if "srct_half_stats" not in views or "fixture_universe" not in views:
-        return None, None, None, None, 0, 0
+        return None, None, None, None, None, None
     names_h = {n.strip() for n in home_names if n and n.strip()}
     names_a = {n.strip() for n in away_names if n and n.strip()}
     all_names = sorted(names_h | names_a)
     if not all_names:
-        return None, None, None, None, 0, 0
+        return None, None, None, None, None, None
     rows = duck_con.execute(
         """
         SELECT h.sid, h.period, h.home_npxg, h.away_npxg,
                h.home_red_minutes, h.away_red_minutes, h.fetched_at,
                f.home, f.away,
-               epoch_ms(f.kickoff AT TIME ZONE 'Asia/Shanghai') AS ko_ms
+               epoch_ms(f.kickoff AT TIME ZONE 'Asia/Shanghai') AS ko_ms,
+               count(distinct h.period) filter (h.period!='full')
+                 over(partition by h.sid, try_cast(h.fetched_at AS TIMESTAMPTZ))
         FROM srct_half_stats h
         JOIN fixture_universe f ON f.sid = h.sid
-        WHERE h.period IN ('first_half', 'second_half')
-          AND h.has_xg = TRUE
+        WHERE h.period IN ('first_half', 'second_half','full')
           AND (f.home IN (SELECT unnest(?)) OR f.away IN (SELECT unnest(?)))
           AND epoch_ms(f.kickoff AT TIME ZONE 'Asia/Shanghai') < ?
           AND try_cast(h.fetched_at AS TIMESTAMPTZ) <= ?
+        QUALIFY dense_rank() OVER (PARTITION BY h.sid
+             ORDER BY try_cast(h.fetched_at AS TIMESTAMPTZ) DESC)=1
+            AND count(*) OVER (PARTITION BY h.sid,h.period,
+             try_cast(h.fetched_at AS TIMESTAMPTZ))=1
+            AND h.period != 'full' AND h.has_xg = TRUE
         ORDER BY ko_ms DESC, h.sid, h.period
         LIMIT 200
         """,
@@ -655,8 +667,8 @@ def _rolling_prior_half_npxg(
     h2_home: list[float] = []
     h1_away: list[float] = []
     h2_away: list[float] = []
-    red_home = 0
-    red_away = 0
+    red_home: list[int | None] = []
+    red_away: list[int | None] = []
     for row in rows:
         if target_sid is not None and str(row[0]) == target_sid:
             continue
@@ -665,17 +677,27 @@ def _rolling_prior_half_npxg(
             continue
         period = str(row[1])
         hx, ax = _safe_float(row[2]), _safe_float(row[3])
-        hr, ar = int(row[4] or 0), int(row[5] or 0)
+        hr, ar = (row[4], row[5]) if row[10] == _HALVES else (None, None)
         f_home, f_away = str(row[7] or "").strip(), str(row[8] or "").strip()
         if f_home in names_h or f_away in names_h:
             is_h = f_home in names_h
-            red_home += _append_team_half_sample(
-                h1_home, h2_home, period, hx if is_h else ax, hr if is_h else ar
+            _append_team_half_sample(
+                h1_home,
+                h2_home,
+                period,
+                hx if is_h else ax,
+                hr if is_h else ar,
+                red_home,
             )
         if f_home in names_a or f_away in names_a:
             is_h = f_home in names_a
-            red_away += _append_team_half_sample(
-                h1_away, h2_away, period, hx if is_h else ax, hr if is_h else ar
+            _append_team_half_sample(
+                h1_away,
+                h2_away,
+                period,
+                hx if is_h else ax,
+                hr if is_h else ar,
+                red_away,
             )
 
     def _mean(xs: list[float]) -> float | None:
@@ -686,8 +708,8 @@ def _rolling_prior_half_npxg(
         _mean(h2_home),
         _mean(h1_away),
         _mean(h2_away),
-        red_home,
-        red_away,
+        _red_total(red_home),
+        _red_total(red_away),
     )
 
 
@@ -1092,3 +1114,73 @@ __all__ = [
     "hk_water_to_decimal",
     "srct_ah_line_to_kernel",
 ]
+
+
+@dataclass(frozen=True)
+class DeepProcess:
+    day: str
+    home: str
+    away: str
+    home_npxg: float
+    away_npxg: float
+    home_xgot: float | None
+    away_xgot: float | None
+    origin: str
+
+
+def read_deep_process(con: DuckCon, league: str, at: datetime) -> list[DeepProcess]:
+    """Read current v3. Fetch time alone cannot prove historical publication."""
+    if not {"fixture_universe", "srct_half_stats"} <= _available_views(con):
+        return []
+    try:
+        rows = con.execute(
+            """
+            WITH versions AS (
+              SELECT (f.kickoff AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'UTC' AS ko,
+                     f.home,f.away,h.*,try_cast(h.fetched_at AS TIMESTAMPTZ) AS seen
+              FROM srct_half_stats h JOIN fixture_universe f ON h.sid=f.sid
+              WHERE h.period='full' AND f.league=? AND seen<=?
+              QUALIFY dense_rank() over(partition by h.sid
+                 order by try_cast(h.fetched_at AS TIMESTAMPTZ) desc)=1
+                 AND count(*) over(partition by h.sid,
+                  try_cast(h.fetched_at AS TIMESTAMPTZ))=1
+            )
+            SELECT cast(ko as date),home,away,home_npxg,away_npxg,home_xgot,away_xgot,
+                   home_npxg_source,away_npxg_source
+            FROM versions
+            WHERE timestamp_provenance='raw_artifacts'
+              AND seen >= (ko AT TIME ZONE 'UTC') + interval '90 minutes'
+              AND NOT half_sum_mismatch AND NOT npxg_clamped
+              AND home_npxg_source IN ('native','estimated')
+              AND away_npxg_source IN ('native','estimated')
+            QUALIFY count(*) over(partition by cast(ko as date),home,away)=1
+            ORDER BY ko,home,away
+        """,
+            [league, at],
+        ).fetchall()
+    except duckdb.BinderException:  # An older schema is insufficient provenance.
+        return []
+    data = []
+    for day, h, a, hx, ax, hot, aot, hs, asrc in rows:
+        if (
+            hx is None
+            or ax is None
+            or any(
+                v is not None and (v < 0 or not math.isfinite(v))
+                for v in (hx, ax, hot, aot)
+            )
+        ):
+            continue
+        data.append(
+            DeepProcess(
+                str(day),
+                str(h),
+                str(a),
+                hx,
+                ax,
+                hot,
+                aot,
+                hs if hs == asrc else "mixed",
+            )
+        )
+    return data

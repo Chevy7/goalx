@@ -634,8 +634,8 @@ class HalfNpxgCardView(BaseModel):
     home_h2_npxg: float | None = None
     away_h1_npxg: float | None = None
     away_h2_npxg: float | None = None
-    home_red_minutes: int = 0
-    away_red_minutes: int = 0
+    home_red_minutes: int | None = None
+    away_red_minutes: int | None = None
     lineup_value_drop_pct: float | None = None
     lineup_status: Literal["confirmed", "expected", "pending_75m"] = "pending_75m"
     home_lineup: list[LineupPlayerView] = Field(default_factory=list)
