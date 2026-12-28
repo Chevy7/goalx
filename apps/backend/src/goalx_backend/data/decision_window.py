@@ -79,15 +79,18 @@ def official_face(
         or (listing.home, listing.away) != (detail["home_team"], detail["away_team"])
     ):
         return None
+    statuses = fixtures.sale_statuses_asof(conn, [fid], cut.isoformat())
     markets: dict[str, jc_menu.MarketMenu] = {}
     for code, market in menu.markets.items():
         play = listing.plays.get(code)
         if not play or not _valid_play(market, play, page.digest):
             continue
-        stopped = fixtures.latest_sale_status_asof(conn, fid, code, cut.isoformat())
         state = market.sale_state if listing.on_sale else "unknown"
-        if stopped is not None and stopped["sale_state"] != "on_sale":
-            state = str(stopped["sale_state"])
+        for status in (statuses.get((fid, code)), statuses.get((fid, None))):
+            if status is not None and status["sale_state"] != "on_sale":
+                state = str(status["sale_state"])
+                if state == "stopped":
+                    break
         markets[code] = replace(market, sale_state=state)
     return OfficialFace(
         page,

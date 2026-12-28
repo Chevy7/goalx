@@ -20,7 +20,7 @@ from goalx_backend.main import create_app
 from goalx_backend.modelling.forecast import content_hash, insert_forecast
 from goalx_backend.modelling.score_matrix import matrix_from_lambdas
 
-NOW = datetime.now(UTC)
+NOW = datetime.now(UTC).replace(microsecond=0)
 KICKOFF = NOW + timedelta(hours=26)
 BUSINESS_DATE = beijing_business_date(NOW)
 
@@ -45,6 +45,15 @@ def _payload() -> dict[str, object]:
                             "matchDate": kickoff_bj.date().isoformat(),
                             "matchTime": kickoff_bj.time().strftime("%H:%M:%S"),
                             "bettingSingle": 1,
+                            "sellStatus": "1",
+                            "poolList": [
+                                {
+                                    "poolCode": "HAD",
+                                    "single": 1,
+                                    "allUp": 1,
+                                    "poolStatus": "Selling",
+                                }
+                            ],
                             "had": {
                                 "a": "1.30",
                                 "d": "5.00",
@@ -78,7 +87,12 @@ def api_client(tmp_path: Path) -> Iterator[TestClient]:
     migrate(conn)
     from goalx_backend.data.ingest import sporttery
 
-    sporttery.store_matches(conn, sporttery.parse_matches(_payload()))  # type: ignore[arg-type]
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=_payload()))
+    ) as source:
+        sporttery.capture_jingcai(
+            conn, Settings(), source, raw_root=tmp_path / "observations", now=NOW
+        )
     conn.close()
     with _make_client(db_path) as client:
         yield client
@@ -911,7 +925,6 @@ def _had_leg_payload(fixture_id: int, selection: str) -> dict[str, object]:
     }
 
 
-@pytest.mark.usefixtures("official_page")
 def test_slip_record_purchase_flow(api_client: TestClient) -> None:
     fixture_id = _fixture_id(api_client)
     bet_id = api_client.post(
@@ -928,9 +941,8 @@ def test_slip_record_purchase_flow(api_client: TestClient) -> None:
     assert bets[0]["purchased"] is True
     assert bets[0]["slip_id"] == slip.json()["id"]
     assert bets[0]["locked_at"] is not None
-    assert (
-        bets[0]["review"]["forward"] == "missing_closing"
-    )  # 无 closing 证据, 诚实缺失
+    assert bets[0]["price_source"] == "manual_research"  # 生命周期用例未指定估值版本
+    assert bets[0]["review"]["forward"] == "excluded_price_source"
 
     missing = api_client.post("/api/v1/bet-slips", json={"bet_ids": [999]})
     assert missing.status_code == 404
@@ -1176,6 +1188,7 @@ def test_timestamp_fields_reject_non_iso(api_client: TestClient) -> None:
     assert bad_draw.status_code == 422
 
 
+@pytest.mark.usefixtures("official_page")
 def test_lock_revalidates_sale_stop(tmp_path: Path) -> None:
     """票 36 验收 2：提交时服务端重新校验停售，不仅禁用按钮。"""
     from goalx_backend.data import fixtures as fx_store
@@ -1310,6 +1323,7 @@ def test_draw_result_preview_is_readonly(api_client: TestClient) -> None:
     )
 
 
+@pytest.mark.usefixtures("official_page")
 def test_live_recording_with_actual_terms(demo_client: TestClient) -> None:
     """票 36 真实回录：实际条款结算、建议快照保留、账务一致。"""
     single_ok, _, _ = _demo_ids(demo_client)

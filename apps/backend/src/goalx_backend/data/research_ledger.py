@@ -257,6 +257,13 @@ class SampleTouchLedger(HypothesisTrialRegistry):
             frozenset(grants),
         )
 
+    def reveal_count(self) -> int:
+        """Count all consumed confirmations, including interrupted ones."""
+        row = self.connection.execute(
+            "SELECT COUNT(*) FROM evidence WHERE type='reveal'"
+        ).fetchone()
+        return int(row[0])
+
     def record(self, action: Action, key: str) -> Entry | None:
         """Read one authorization or terminal result without touching a label."""
         row = self.connection.execute(

@@ -222,14 +222,13 @@ def baseline_probs_asof(
     """
     row = conn.execute(
         """
-        WITH anchor AS (
+        SELECT prices,anchor_label FROM market_baseline_snapshots
+        JOIN (
           SELECT business_date,anchor_label,cutoff_at FROM market_baseline_snapshots
           WHERE fixture_id=? AND market='had' AND cutoff_at<=?
             AND source IN ('jc_official','eu_consensus')
           ORDER BY cutoff_at DESC,id DESC LIMIT 1
-        )
-        SELECT prices,anchor_label FROM market_baseline_snapshots
-        JOIN anchor USING (business_date,anchor_label,cutoff_at)
+        ) AS anchor USING (business_date,anchor_label,cutoff_at)
         WHERE fixture_id=? AND market='had' AND source=?
         """,
         (fixture_id, as_of, fixture_id, source),

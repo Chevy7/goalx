@@ -154,9 +154,9 @@ def seed_gold_league(*, rounds: int = 14) -> list[dict]:
             }
             if era2_week:
                 row |= {
-                    "close1x2_h": 1.95,
-                    "close1x2_d": 3.40,
-                    "close1x2_a": 3.90,
+                    "salestop1x2_h": 1.95,
+                    "salestop1x2_d": 3.40,
+                    "salestop1x2_a": 3.90,
                 }
             else:
                 row |= {"psc_home": 2.30, "psc_draw": 3.30, "psc_away": 3.10}

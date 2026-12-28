@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
+from goalx_backend.data.jc_srct_identity import catalog_direct_pairs
 from goalx_backend.data.research_ledger import Entry, ledger
 
 
@@ -64,11 +65,7 @@ def _history(database: Path) -> tuple[list[Entry], dict[str, int]]:
                 (f"jc:{mid}", f"sid:{sid}"),
                 fp,
             )
-            for mid, sid in conn.execute("""SELECT jc_match_id,sid FROM jc_srct_catalog
-             WHERE status='linked' AND strict=1 AND sid IN (
-               SELECT match_key FROM backtest_predictions WHERE run_id IN (20,21,22,23)
-             ) AND NOT coalesce(json_extract(meta,'$.orientation_swap'),0)
-             AND score_check!='mismatch'""")
+            for mid, sid in catalog_direct_pairs(conn, list(by_match))
         ]
     counts = Counter({"run_union": len(by_match)})
     for sid, runs in by_match.items():
@@ -163,9 +160,7 @@ def register_baseline(
                 ),
             }
         )
-        reveals = store.connection.execute(
-            "SELECT COUNT(*) FROM evidence WHERE type='reveal'"
-        ).fetchone()[0]
+        reveals = store.reveal_count()
         return {
             "counts": counts,
             "attempts_by_family": store.counts(),

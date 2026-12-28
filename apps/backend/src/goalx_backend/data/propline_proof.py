@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from goalx_backend.data import fixtures, identity_exclusions, observations
+from goalx_backend.modelling import team_align
 
 VERSION = "propline_h2h_v2"
 WINDOW = timedelta(minutes=20)
@@ -209,12 +210,11 @@ def independent_names(conn: sqlite3.Connection) -> dict[int, set[str]]:
         (tid, _normalize_name(alias))
         for tid, alias, _ in identity_exclusions.excluded_aliases(conn)
     }
-    for tid, alias in conn.execute(
-        "SELECT team_id, alias FROM team_aliases WHERE source='manual'"
-    ):
-        name = _normalize_name(alias)
-        if name and (tid, name) not in blocked:
-            owners.setdefault(name, set()).add(tid)
+    for tid, aliases in team_align.trusted_alias_sets(conn).items():
+        for alias in aliases:
+            name = _normalize_name(alias)
+            if name and (tid, name) not in blocked:
+                owners.setdefault(name, set()).add(tid)
     result: dict[int, set[str]] = {}
     for name, tids in owners.items():
         if len(tids) == 1:

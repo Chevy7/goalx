@@ -680,13 +680,13 @@ def seed_duck(
         "CREATE TABLE odds_change_event"
         " (sid VARCHAR, bookmaker_id VARCHAR, market VARCHAR,"
         " published_at TIMESTAMPTZ, odds_home DOUBLE, odds_draw DOUBLE,"
-        " odds_away DOUBLE, kickoff TIMESTAMP)"
+        " odds_away DOUBLE, kickoff TIMESTAMP, observed_at TIMESTAMPTZ)"
     )
     for published, h, d, a in events:
         # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
         con.execute(
             "INSERT INTO odds_change_event VALUES"
-            " (?, ?, '1x2', ?::TIMESTAMPTZ, ?, ?, ?, ?::TIMESTAMP)",
+            " (?, ?, '1x2', ?::TIMESTAMPTZ, ?, ?, ?, ?::TIMESTAMP, ?::TIMESTAMPTZ)",
             [
                 sid,
                 quote_evidence.SRCT_PINNACLE_BOOK,
@@ -695,6 +695,7 @@ def seed_duck(
                 d,
                 a,
                 kickoff_bj,
+                published,  # synthetic feed is received immediately
             ],
         )
     return con

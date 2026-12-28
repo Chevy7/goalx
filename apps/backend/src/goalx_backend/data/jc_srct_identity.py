@@ -3513,6 +3513,22 @@ def catalog_evidence(rconn: sqlite3.Connection) -> dict[str, CatalogEvidence]:
     return out
 
 
+def catalog_direct_pairs(
+    conn: sqlite3.Connection, sids: list[str]
+) -> list[tuple[str, str]]:
+    """Exact development aliases in scope, excluding conflicts and reversed events."""
+    rows = conn.execute(
+        """
+        SELECT jc_match_id,sid FROM jc_srct_catalog
+        WHERE status='linked' AND strict=1 AND sid IN (SELECT value FROM json_each(?))
+          AND NOT coalesce(json_extract(meta,'$.orientation_swap'),0)
+          AND score_check!='mismatch'
+    """,
+        (json.dumps(sids),),
+    )
+    return [(str(mid), str(sid)) for mid, sid in rows]
+
+
 def catalog_strict_links(rconn: sqlite3.Connection) -> dict[str, str]:
     """v2 面 strict 已链行（官方 ID → 源T sid）；严格消费面的单一出处之一。"""
     return {

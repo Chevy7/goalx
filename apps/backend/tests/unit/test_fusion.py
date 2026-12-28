@@ -147,9 +147,9 @@ def _gold_rows(seed: int, count: int) -> list[dict[str, Any]]:
                 "stage": "常规轮",
                 "era": "trajectory",
                 "admin_excluded": False,
-                "close1x2_h": 2.0 + (i % 5) * 0.1,
-                "close1x2_d": 3.4,
-                "close1x2_a": 3.8,
+                "salestop1x2_h": 2.0 + (i % 5) * 0.1,
+                "salestop1x2_d": 3.4,
+                "salestop1x2_a": 3.8,
                 "version": "gold-test",
             }
         )
@@ -235,7 +235,7 @@ def test_engine_fusion_weekly_log_keeps_zero_alpha_weeks(gold_env):
     """票 12 修订 1（人裁 A）：weekly_log 的 α=0 周包含性。
 
     票 12 首跑证实的存储缺口＝聚合面不落逐周行则 α 轨迹不可重算——
-    持久化面必须完整保留非存活（α=0）周。合成手法=oracle 赔率（收盘
+    持久化面必须完整保留非存活（α=0）周。仅在合成夹具上造 oracle 售前赔率（
     按实际赛果给价 → fair 侧近完美预测，模型侧掺入必降 log-score）→
     暖机周网格 argmax 确定性落在 α=0.0。
     """
@@ -246,11 +246,23 @@ def test_engine_fusion_weekly_log_keeps_zero_alpha_weeks(gold_env):
         for row in _gold_rows(seed, 160):
             hg, ag = int(row["home_goals"]), int(row["away_goals"])
             if hg > ag:
-                row["close1x2_h"], row["close1x2_d"], row["close1x2_a"] = 1.2, 6.0, 8.0
+                row["salestop1x2_h"], row["salestop1x2_d"], row["salestop1x2_a"] = (
+                    1.2,
+                    6.0,
+                    8.0,
+                )
             elif hg == ag:
-                row["close1x2_h"], row["close1x2_d"], row["close1x2_a"] = 6.0, 1.25, 6.0
+                row["salestop1x2_h"], row["salestop1x2_d"], row["salestop1x2_a"] = (
+                    6.0,
+                    1.25,
+                    6.0,
+                )
             else:
-                row["close1x2_h"], row["close1x2_d"], row["close1x2_a"] = 8.0, 6.0, 1.2
+                row["salestop1x2_h"], row["salestop1x2_d"], row["salestop1x2_a"] = (
+                    8.0,
+                    6.0,
+                    1.2,
+                )
             rows.append(row)
     with gold_env(rows) as (face, duck_con, store):
         result = bt.run_backtest(

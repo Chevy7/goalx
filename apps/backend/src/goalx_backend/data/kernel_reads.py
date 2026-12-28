@@ -1045,7 +1045,9 @@ def read_deep_process(con: DuckCon, league: str, at: datetime) -> list[DeepProce
     try:
         rows = con.execute(
             """
-            WITH versions AS (
+            SELECT cast(ko as date),home,away,home_npxg,away_npxg,home_xgot,away_xgot,
+                   home_npxg_source,away_npxg_source
+            FROM (
               SELECT (f.kickoff AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'UTC' AS ko,
                      f.home,f.away,h.*,try_cast(h.fetched_at AS TIMESTAMPTZ) AS seen
               FROM srct_half_stats h JOIN fixture_universe f ON h.sid=f.sid
@@ -1054,10 +1056,7 @@ def read_deep_process(con: DuckCon, league: str, at: datetime) -> list[DeepProce
                  order by try_cast(h.fetched_at AS TIMESTAMPTZ) desc)=1
                  AND count(*) over(partition by h.sid,
                   try_cast(h.fetched_at AS TIMESTAMPTZ))=1
-            )
-            SELECT cast(ko as date),home,away,home_npxg,away_npxg,home_xgot,away_xgot,
-                   home_npxg_source,away_npxg_source
-            FROM versions
+            ) AS versions
             WHERE timestamp_provenance='raw_artifacts'
               AND seen >= (ko AT TIME ZONE 'UTC') + interval '90 minutes'
               AND NOT half_sum_mismatch AND NOT npxg_clamped

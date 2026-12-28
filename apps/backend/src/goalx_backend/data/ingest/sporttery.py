@@ -12,8 +12,7 @@ sporttery 竞彩采集（票 19；票 35 补观测证据）：getMatchCalculator
   observed_at 不可证明，不倒填。
 
 销售状态（票 35，had 部分被票 38 细化，见下节）：
-- 计算器端点只返回在售场次，payload 缺 sellStatus 字段时按 on_sale 记录
-  （端点语义，非伪造）；出现但值未知 → unknown，保守不进正式候选；
+- 仅明确的 sellStatus=1 证明当拍在售。缺字段、未知值均记 unknown。
 - 原票 35 口径：had 块 single 优先，缺失时比赛级 bettingSingle=0 →
   无单关（False），否则未知（None）。
 

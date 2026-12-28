@@ -148,8 +148,7 @@ def get_goals_market(
         db,
         business_dates_from(business_date_or_today(date), days),
     )
-    # 票 04 D12：一次取齐（odds/forecast 各一条窗口查 + 每玩法一条销售
-    # 窗口查）——逐场 O(场×5) 全史扫描收敛为常数条
+    # 玩法共享报价、预测、销售窗和官方回执，按同一时点关联。
     fixture_ids = [int(fixture["id"]) for fixture in fixtures]
     odds_bulk = fx_store.latest_odds_by_selection_bulk(
         db,
@@ -161,10 +160,7 @@ def get_goals_market(
     forecasts = latest_forecasts_bulk(
         db, fixture_ids, as_of=moment if as_of is not None else None
     )
-    sales = {
-        code: fx_store.latest_sale_status_asof_bulk(db, fixture_ids, code, moment)
-        for code in ("ttg", "crs")
-    }
+    sales = fx_store.sale_statuses_asof(db, fixture_ids, moment)
     values = decision.by_fixture(
         decision.read_book(db, datetime.fromisoformat(moment), fixture_ids)
     )
@@ -191,14 +187,14 @@ def get_goals_market(
         view.ttg = _market_block(
             "ttg",
             odds_bulk.get((fixture_id, "ttg"), {}),
-            sales["ttg"].get(fixture_id),
+            sales.get((fixture_id, "ttg"), sales.get((fixture_id, None))),
             payload,
             valuations=view.valuations,
         )
         view.crs = _market_block(
             "crs",
             odds_bulk.get((fixture_id, "crs"), {}),
-            sales["crs"].get(fixture_id),
+            sales.get((fixture_id, "crs"), sales.get((fixture_id, None))),
             payload,
             valuations=view.valuations,
         )

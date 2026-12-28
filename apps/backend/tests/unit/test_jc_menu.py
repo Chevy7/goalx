@@ -1828,3 +1828,26 @@ def test_fixed_anchor_uses_published_menu_and_honors_removal(db, tmp_path):
     for at, expected in ((now, 100.0), (later, 0.0)):
         matrix = ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=at)
         assert matrix["competitions"][0]["jc_pct"] == expected
+
+
+def test_match_stop_supersedes_a_still_fresh_play(db, tmp_path):
+    from goalx_backend.data import decision_supply, decision_window
+
+    now = T0 + timedelta(hours=2)
+    _capture(db, tmp_path, _switched_payload("101", formulas={"had": ["2x1"]}), now)
+    fid = _fixture_id(db, "101")
+    later = now + timedelta(seconds=15)
+    db.execute(
+        """INSERT INTO sale_statuses(fixture_id,market_code,sale_state,
+        observed_at,created_at) VALUES (?,NULL,'stopped',?,?)""",
+        (fid, later.isoformat(), later.isoformat()),
+    )
+    db.commit()
+    page = decision_supply.menu_receipt(db, later)
+    assert page
+    before = decision_window.official_face(db, page, fid, now)
+    after = decision_window.official_face(db, page, fid, later)
+    assert before is not None
+    assert after is not None
+    assert before.menu.markets["had"].sale_state == "on_sale"
+    assert after.menu.markets["had"].sale_state == "stopped"

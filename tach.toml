@@ -48,7 +48,7 @@ depends_on = ["goalx_backend.db"]
 
 [[modules]]
 path = "goalx_backend.data.propline_proof"
-depends_on = ["goalx_backend.data.fixtures", "goalx_backend.data.identity_exclusions", "goalx_backend.data.observations"]
+depends_on = ["goalx_backend.data.fixtures", "goalx_backend.data.identity_exclusions", "goalx_backend.data.observations", "goalx_backend.modelling.team_align"]
 
 [[modules]]
 path = "goalx_backend.data.decision_supply"

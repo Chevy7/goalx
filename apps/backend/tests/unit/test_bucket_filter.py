@@ -97,9 +97,9 @@ def _gold_rows(seed: int, count: int) -> list[dict[str, Any]]:
                 "stage": "常规轮",
                 "era": "trajectory",
                 "admin_excluded": False,
-                "close1x2_h": 2.0 + (i % 5) * 0.1,
-                "close1x2_d": 3.4,
-                "close1x2_a": 3.8,
+                "salestop1x2_h": 2.0 + (i % 5) * 0.1,
+                "salestop1x2_d": 3.4,
+                "salestop1x2_a": 3.8,
                 "version": "gold-test",
             }
         )
