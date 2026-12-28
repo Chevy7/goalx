@@ -20,7 +20,7 @@ type Report = dict[str, Any]
 _DEVIATION = 0.005
 _MIN_WEEKS = 30
 _MAX_ECE = 0.03
-_NON_INFERIOR = 0.001
+NON_INFERIOR = 0.001
 _FAMILY = 32
 _LOW_SLOPE = 0.5
 _HIGH_SLOPE = 1.5
@@ -272,7 +272,7 @@ def paired(
         bound is not None
         and bound < 0
         and blocks["upper"] is not None
-        and blocks["upper"] <= _NON_INFERIOR
+        and blocks["upper"] <= NON_INFERIOR
         and report["ece"] <= _MAX_ECE
         and _LOW_SLOPE <= report["slope"] <= _HIGH_SLOPE
     )

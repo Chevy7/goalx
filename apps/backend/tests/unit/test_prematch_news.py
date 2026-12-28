@@ -252,3 +252,14 @@ def test_fotmob_raw_replay_and_interleaved_single_match_limits(tmp_path):
             )
     finally:
         store.close()
+
+
+def test_shock_requires_the_same_confirmed_sheet_and_earlier_frequent_starters():
+    history = [_version(i, day=-i, people=_people(2.0)) for i in (10, 20, 30)]
+    match = _version(55)
+    keeper = match.players[0].model_copy(update={"stable_id": "tm:25"})
+    lost = match.model_copy(update={"players": (keeper, *match.players[1:])})
+    assert news.shock(lost, history, CUT) == pytest.approx((0.5, 1, 0, 0.5, 0, 0))
+    assert news.shock(lost, history, CUT - timedelta(seconds=1)) is None
+    assert news.shock(_version(21, predicted=True), history, CUT) is None
+    assert news.shock(match, history[:1], CUT) is None

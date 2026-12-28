@@ -256,28 +256,29 @@ def current(
     return _resolve(_read(con, sids, cut, limits))
 
 
-def _regular(players: list[Player]) -> float | None:
+def _regular(players: list[Player]) -> tuple[Player, ...] | None:
     freq = Counter(p.stable_id for p in players)
     regular = {k for k, n in freq.most_common(_XI) if n >= _MIN_STARTS}
     if len(regular) != _XI:
         return None
     if len(freq) > _XI and freq.most_common()[_XI][1] == freq.most_common()[_XI - 1][1]:
         return None
-    values = {p.stable_id: p.value for p in players if p.stable_id in regular}
-    if any(v is None for v in values.values()):
+    group = {p.stable_id: p for p in players if p.stable_id in regular}
+    if any(p.value is None for p in group.values()):
         return None
-    return sum(v for v in values.values() if v is not None)
+    return tuple(group.values())
 
 
-def drop(sheet: Sheet, history: Sequence[Sheet], cut: datetime) -> float | None:
-    """Percent lost against frequent starters in the two clubs' prior 90 days."""
+def _reference(
+    sheet: Sheet, history: Sequence[Sheet], cut: datetime
+) -> dict[str, tuple[Player, ...]] | None:
     if (
         not sheet.confirmed
         or sheet.received > cut
         or any(p.value is None for p in sheet.players)
     ):
         return None
-    combined = 0.0
+    refs = {}
     previous = _resolve(
         s
         for s in history
@@ -292,9 +293,50 @@ def drop(sheet: Sheet, history: Sequence[Sheet], cut: datetime) -> float | None:
         if sum(bool(s) for s in squads) < _MIN_GAMES:
             return None
         base = _regular([p for squad in squads for p in squad])
-        if base is None or base <= 0:
+        if not base or _value(base) <= 0:
             return None
-        combined += base
+        refs[team] = base
+    return refs
+
+
+def _value(players: Sequence[Player]) -> float:
+    return sum(p.value for p in players if p.value is not None)
+
+
+def shock(
+    sheet: Sheet, history: Sequence[Sheet], cut: datetime
+) -> tuple[float, ...] | None:
+    """Per side: value loss, missing keeper and top outfield absence."""
+    refs = _reference(sheet, history, cut)
+    if not refs:
+        return None
+    features = []
+    for side in ("home", "away"):
+        xi = [p for p in sheet.players if p.side == side]
+        base = refs[xi[0].team]
+        keepers = [p for p in base if p.role in _KEEPER]
+        if len(keepers) != 1:
+            return None
+        field = [p for p in base if p.role not in _KEEPER]
+        best = max(p.value or 0.0 for p in field)
+        leaders = [p for p in field if p.value == best]
+        active = {p.stable_id for p in xi}
+        features.extend(
+            (
+                1 - _value(xi) / _value(base),
+                float(keepers[0].stable_id not in active),
+                sum(p.stable_id not in active for p in leaders) / len(leaders),
+            )
+        )
+    return tuple(features)
+
+
+def drop(sheet: Sheet, history: Sequence[Sheet], cut: datetime) -> float | None:
+    """Percent lost against frequent starters in the two clubs' prior 90 days."""
+    refs = _reference(sheet, history, cut)
+    if refs is None:
+        return None
+    combined = sum(_value(xi) for xi in refs.values())
     strength = sum(p.value for p in sheet.players if p.value is not None)
     return round(max(0.0, 1 - strength / combined) * 100, 3)
 

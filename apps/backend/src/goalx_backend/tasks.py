@@ -169,12 +169,9 @@ from goalx_backend.evaluation.replay_clock import sale_stop_ms
 from goalx_backend.llm.client import ModelTier, Purpose, glm_chat
 from goalx_backend.llm.collect import collect_pool_intel
 from goalx_backend.llm.collect import stats_dict as intel_stats_dict
-from goalx_backend.llm.fusion import fusion_stats_dict, fusion_sweep
-from goalx_backend.llm.gate import gate_stats_dict, gate_sweep
 from goalx_backend.llm.m3_report import m3_protocol_report
 from goalx_backend.llm.okooo_formation import collect_injury_intel, injury_stats_dict
 from goalx_backend.llm.review import enqueue_post_settle
-from goalx_backend.llm.scout import scout_stats_dict, scout_sweep
 from goalx_backend.llm.sina_intel import collect_sina_injury_intel, sina_stats_dict
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS, train_competition
@@ -2206,13 +2203,8 @@ def intel_collection() -> dict[str, object]:
 
 
 def scout_line() -> dict[str, object]:
-    """Scout 线（票 10/11）：GLM 三项概率 → gate JS 散度路由 → analyst 复核。"""
-    settings = get_settings()
-    with task_conn() as conn:
-        scout = scout_stats_dict(scout_sweep(conn, settings))
-        gate = gate_stats_dict(gate_sweep(conn, settings))
-        fused = fusion_stats_dict(fusion_sweep(conn, settings))
-    return {**scout, "gate": gate, "fusion": fused}
+    """Retired probability sweep. Structured evidence comes from the news jobs."""
+    return {"status": "observer_only", "calls": 0, "fusion": "retired"}
 
 
 _CONTROL_CATEGORY = "m3_control"
