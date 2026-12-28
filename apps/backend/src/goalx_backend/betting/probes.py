@@ -368,6 +368,7 @@ def backfill_bet_clv(
         FROM bets b JOIN bet_legs l ON l.bet_id = b.id
         WHERE b.mode = 'paper' AND b.status IN ('won', 'lost', 'void')
           AND b.clv IS NULL AND b.strategy_version IS NOT NULL
+          AND b.price_source IS NOT 'manual_research' AND b.cancelled_at IS NULL
         ORDER BY b.settled_at DESC, b.id DESC, l.id
         LIMIT ?
         """,

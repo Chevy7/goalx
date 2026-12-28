@@ -293,18 +293,7 @@ def rolling_clv_window(conn: sqlite3.Connection) -> list[float]:
     读数面与 daily-wrap 回填的 ``bets.clv`` 同源（v46 列）：未结算/非
     auto/live 模式行不进窗；不足窗=如实返回短表（由谓词判不足）。
     """
-    rows = conn.execute(
-        """
-        SELECT clv FROM bets
-        WHERE mode = 'paper' AND strategy_version IS NOT NULL
-          AND settled_at IS NOT NULL AND clv IS NOT NULL
-          AND cancelled_at IS NULL
-        ORDER BY settled_at DESC, id DESC
-        LIMIT ?
-        """,
-        (TRIGGER_A_WINDOW,),
-    ).fetchall()
-    return [float(row["clv"]) for row in reversed(rows)]
+    return [clv for _, clv in rolling_clv_window_rows(conn)]
 
 
 def rolling_clv_window_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]:
@@ -320,6 +309,7 @@ def rolling_clv_window_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]
         """
         SELECT settled_at, clv FROM bets
         WHERE mode = 'paper' AND strategy_version IS NOT NULL
+          AND price_source IS NOT 'manual_research'
           AND settled_at IS NOT NULL AND clv IS NOT NULL
           AND cancelled_at IS NULL
         ORDER BY settled_at DESC, id DESC
@@ -356,6 +346,7 @@ def settled_live_clv_rows(
         """
         SELECT settled_at, clv FROM bets
         WHERE mode = 'paper' AND strategy_version = ?
+          AND price_source IS NOT 'manual_research'
           AND settled_at IS NOT NULL AND clv IS NOT NULL
           AND cancelled_at IS NULL
         ORDER BY settled_at, id
@@ -429,6 +420,7 @@ def settled_auto_bet_ids(
         """
         SELECT id FROM bets
         WHERE mode = 'paper' AND strategy_version IS NOT NULL
+          AND price_source IS NOT 'manual_research'
           AND settled_at IS NOT NULL AND cancelled_at IS NULL
           AND settled_at >= ? AND settled_at < ?
         ORDER BY id
@@ -461,6 +453,7 @@ def bankroll_history(
         """
         SELECT profit FROM bets
         WHERE mode = 'paper' AND profit IS NOT NULL AND settled_at IS NOT NULL
+          AND price_source IS NOT 'manual_research'
           AND cancelled_at IS NULL
         ORDER BY settled_at, id
         """
@@ -872,6 +865,7 @@ def list_strategy_lifecycles(
             WHERE strategy_version IS NOT NULL
               AND cancelled_at IS NULL
               AND mode = 'paper'
+              AND price_source IS NOT 'manual_research'
               AND (purchased = 1 OR decision_stage = 'locked_paper')
             GROUP BY strategy_version
         ) b ON b.strategy_version = v.label
@@ -914,6 +908,7 @@ def count_independent_paper_exposures(
         FROM bets b
         JOIN bet_legs l ON l.bet_id = b.id
         WHERE b.mode = 'paper'
+          AND b.price_source IS NOT 'manual_research'
           AND b.cancelled_at IS NULL
           AND b.status IN ('won', 'lost')
           AND (b.purchased = 1 OR b.decision_stage = 'locked_paper')

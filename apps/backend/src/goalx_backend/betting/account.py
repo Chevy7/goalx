@@ -182,8 +182,15 @@ class PaperAccountFace:
     daily_equity: list[DailyEquityPoint] = field(default_factory=list)
 
 
+def _paper_attribution(strategy: str) -> str:
+    """Keep manual prices in the account even if a client supplied a strategy label."""
+    if strategy == MANUAL:
+        return "(strategy_version IS NULL OR price_source IS 'manual_research')"
+    return "strategy_version = ? AND price_source IS NOT 'manual_research'"
+
+
 def _strategy_rows(conn: sqlite3.Connection, strategy: str) -> list[sqlite3.Row]:
-    where = "strategy_version = ?" if strategy != MANUAL else "strategy_version IS NULL"
+    where = _paper_attribution(strategy)
     return conn.execute(
         f"""
         SELECT b.stake, b.status, b.profit, b.settled_at, b.snap_ev_model,
@@ -223,7 +230,7 @@ def _roi_per_match(conn: sqlite3.Connection, strategy: str) -> float | None:
 
     void 不入分母（同等注口径）；多腿跨场串关不属按场口径。
     """
-    where = "strategy_version = ?" if strategy != MANUAL else "strategy_version IS NULL"
+    where = _paper_attribution(strategy)
     rows = conn.execute(
         f"""
         SELECT b.stake, b.profit,
@@ -897,6 +904,7 @@ def paper_account_face(conn: sqlite3.Connection) -> PaperAccountFace:
             SELECT DISTINCT strategy_version FROM bets
             WHERE mode = "paper" AND cancelled_at IS NULL
               AND strategy_version IS NOT NULL
+              AND price_source IS NOT 'manual_research'
             """
         )
     }
@@ -1273,6 +1281,7 @@ def probe_clv_reading(conn: sqlite3.Connection) -> ProbeClvReading:
         FROM bets b JOIN bet_legs l ON l.bet_id = b.id
         WHERE b.mode = 'paper' AND b.cancelled_at IS NULL
           AND b.strategy_version IS NOT NULL
+          AND b.price_source IS NOT 'manual_research'
           AND b.status != 'open'
         ORDER BY b.settled_at, b.id, l.id
         """
