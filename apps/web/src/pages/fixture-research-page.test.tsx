@@ -85,11 +85,15 @@ test("renders summary tab with consensus, model diagnostic without jargon, Polym
 	expect(within(consensus).getByTestId("consensus-low-confidence")).toHaveTextContent("共识低置信");
 
 	const model = screen.getByTestId("research-model");
-	expect(within(model).getByTestId("model-diagnostic-badge")).toHaveTextContent("参考诊断");
+	expect(within(model).getByTestId("model-diagnostic-badge")).toHaveTextContent("参考诊断（不驱动准入）");
 	expect(model).not.toHaveTextContent("E-18");
 	expect(model).toHaveTextContent("主胜 58.0%");
-	expect(within(model).getByText("主胜 +11.4%")).toHaveClass("text-profit");
-	expect(within(model).getByText("客胜 -33.4%")).toHaveClass("text-loss");
+	for (const value of ["主胜 +11.4%", "客胜 -33.4%"]) {
+		const diagnostic = within(model).getByText(value);
+		expect(diagnostic).toHaveClass("text-muted-foreground");
+		expect(diagnostic).not.toHaveClass("text-profit");
+		expect(diagnostic).not.toHaveClass("text-loss");
+	}
 
 	expect(screen.getByTestId("cross-venue-hedge-calc")).toBeInTheDocument();
 	expect(screen.getByRole("navigation", { name: "返回" })).toHaveTextContent("返回作战台");

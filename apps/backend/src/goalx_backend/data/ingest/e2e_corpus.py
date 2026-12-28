@@ -8,17 +8,15 @@ corpus.duckdb→sid 映射→欧共识→报价资格→纸面锁定），替代
 - S1 主链正例（sid 链接 + 三书 corpus 价）：轨迹含同发布时刻不同记录、
   A→B→A 回摆、晚到行（发布早观测晚——admission 以 observed_at 为准）；
   JC 价新鲜 → 今日页共识 + 纸面锁定 + 价变 409 全链可跑。
-- S2 改期：corpus 日页摄于改期前（开球=今晚），运行面 fixture 已改明
-  晚——sid 链接按 id 不按日，共识仍挂上。
+- S2 改期：corpus 日页摄于改期前，运行面改期一天。sid 关联仍可读到共识。
 - S3 缺源：无 sid 无任何欧赔（JC 有价）→ 欧共识面诚实为空。
 - S4 两代数据源：无 sid，legacy odds_snapshots 欧赔行 → legacy 读径与
   S1 的 corpus 读径同页共存。
 
 页时间相对 ``base``（北京钟面分钟粒度，与真实源同精度）；collect 单拍
 浅深（日页+1x2 轨迹）。重跑语义：语料树侧幂等（ingest/silver 重建）；
-运行面侧为**增量再 seed**——kickoff=当次 base+3h，重跑新建当班四场、
-旧场留库成历史行（不清理）；e2e 每轮由 global-setup 清库重建，单测用
-tmp 目录，二者均一轮一库。
+运行面侧为**增量再 seed**——开球至少晚于当次 base 三小时，避开前夜已停售的凌晨场。
+e2e 每轮由 global-setup 清库重建，单测用 tmp 目录，二者均一轮一库。
 cid/书名全假占位（代称红线，同 test_ingest_srct_odds 先例）。
 """
 
@@ -37,9 +35,9 @@ from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct, srct_odds
+from goalx_backend.data.ingest import sporttery, srct, srct_odds
 from goalx_backend.db import connect
-from goalx_backend.models import MatchCodeInput, SaleStatusInput, SnapshotInput, Tier
+from goalx_backend.models import SnapshotInput
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 # sid 域（源T）与书商 cid 全假占位
@@ -226,6 +224,16 @@ def _settings_with_endpoints(settings: Settings) -> Settings:
     )
 
 
+def _match_code(ko_bj: datetime, code: str) -> str:
+    return f"周{'一二三四五六日'[ko_bj.weekday()]}{code}"
+
+
+def _kickoff(base_bj: datetime) -> datetime:
+    """At least three hours ahead, on a sale day whose close is still ahead."""
+    ko = base_bj + timedelta(hours=3)
+    return max(ko, ko.replace(hour=12, minute=0, second=0, microsecond=0))
+
+
 def build_corpus(settings: Settings, *, base: datetime | None = None) -> dict[str, Any]:
     """
     生成 corpus 侧：浅深单拍 → bookmakers+odds silver → duckdb 视图。
@@ -234,7 +242,7 @@ def build_corpus(settings: Settings, *, base: datetime | None = None) -> dict[st
     """
     moment = base or datetime.now(UTC)
     base_bj = moment.astimezone(BEIJING)
-    kickoff_bj = base_bj + timedelta(hours=3)
+    kickoff_bj = _kickoff(base_bj)
     gen_settings = _settings_with_endpoints(settings)
     store = CorpusStore(gen_settings.corpus_root)
     try:
@@ -256,7 +264,7 @@ def build_corpus(settings: Settings, *, base: datetime | None = None) -> dict[st
         "day": f"{kickoff_bj:%Y-%m-%d}",
         "sids": [SID_MAIN, SID_MOVED],
         "kickoff_utc": _iso(kickoff_bj),
-        "base_utc": _iso(moment),
+        "base_utc": moment.astimezone(UTC).isoformat(),
     }
 
 
@@ -266,20 +274,17 @@ def seed_running_db(
     """
     运行面四场（JC 价 + 售卖态 + sid 链接 + legacy 欧赔）。
 
-    S1 今晚开球（链接 91001）；S2 明晚开球（链接 91002，corpus 日页摄
-    于改期前）；S3 今晚（无链接无欧赔）；S4 今晚（无链接，legacy 双书）。
+    S1 最近一班（链接 91001），S2 延后一天开球（链接 91002，旧日页）。
+    S3 与 S4 同 S1，分别无欧赔及有 legacy 双书。
     """
     moment = base or datetime.now(UTC)
     base_bj = moment.astimezone(BEIJING)
-    kickoff_bj = base_bj + timedelta(hours=3)
+    kickoff_bj = _kickoff(base_bj)
     # JC 价观察偏移取小值:报价资格 freshness=300s,e2e 在生成后数分钟内跑
     observed = _iso(moment - timedelta(seconds=15))
     conn = connect(settings.db_path)
     fixtures_meta: list[dict[str, Any]] = []
     try:
-        competition = fx_store.upsert_competition(
-            conn, "英超", tier=Tier.TIER1, odds_api_sport_key="soccer_epl"
-        )
         spec = [
             ("001", "主队甲", "客队乙", kickoff_bj, SID_MAIN, "mainline"),
             (
@@ -293,50 +298,62 @@ def seed_running_db(
             ("003", "主队戊", "客队己", kickoff_bj, None, "no_source"),
             ("004", "主队庚", "客队辛", kickoff_bj, None, "legacy_eu"),
         ]
-        for code, home, away, ko_bj, sid, scenario in spec:
-            home_id = fx_store.upsert_team(conn, home)
-            away_id = fx_store.upsert_team(conn, away)
+        # Seed through the same parser and publication path as the real menu.
+        updated = base_bj - timedelta(seconds=15)
+        days: dict[str, list[dict[str, object]]] = {}
+        for code, home, away, ko_bj, _, _ in spec:
+            day = ko_bj.date().isoformat()
+            days.setdefault(day, []).append(
+                {
+                    "matchId": FIXTURE_SOURCE_PREFIX + code,
+                    "matchNumStr": _match_code(ko_bj, code),
+                    "leagueAbbName": "英超",
+                    "homeTeamAllName": home,
+                    "awayTeamAllName": away,
+                    "matchDate": day,
+                    "matchTime": ko_bj.strftime("%H:%M:%S"),
+                    "bettingSingle": 1,
+                    "sellStatus": "1",
+                    "poolList": [
+                        {
+                            "poolCode": "HAD",
+                            "single": 1,
+                            "allUp": 1,
+                            "poolStatus": "Selling",
+                        }
+                    ],
+                    "had": {
+                        **{k: str(v) for k, v in JC_HAD.items()},
+                        "single": "1",
+                        "updateDate": updated.date().isoformat(),
+                        "updateTime": updated.strftime("%H:%M:%S"),
+                    },
+                }
+            )
+        payload = {
+            "errorCode": "0",
+            "value": {
+                "matchInfoList": [
+                    {"businessDate": day, "subMatchList": matches}
+                    for day, matches in days.items()
+                ]
+            },
+        }
+        with httpx.Client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+        ) as source:
+            sporttery.capture_jingcai(
+                conn,
+                settings,
+                source,
+                raw_root=Path(settings.corpus_root) / "observations",
+                now=moment,
+            )
+        ids = fx_store.jingcai_fixture_ids_by_match_id(conn)
+        for code, _, _, ko_bj, sid, scenario in spec:
             ko_utc = ko_bj.astimezone(UTC)
-            fixture_id = fx_store.upsert_fixture(
-                conn, competition, _iso(ko_utc), home_id, away_id
-            )
-            weekday = "一二三四五六日"[ko_bj.weekday()]
-            full_code = f"周{weekday}{code}"
-            fx_store.upsert_match_code(
-                conn,
-                MatchCodeInput(
-                    fixture_id=fixture_id,
-                    kind="jingcai",
-                    business_date=f"{ko_bj:%Y-%m-%d}",
-                    code=full_code,
-                    source_match_id=f"e2e-corpus-{code}",
-                    is_single=True,
-                ),
-            )
-            for selection, odds in JC_HAD.items():
-                fx_store.insert_odds_snapshot(
-                    conn,
-                    SnapshotInput(
-                        fixture_id=fixture_id,
-                        market_code="had",
-                        selection_code=selection,
-                        source="sporttery",
-                        odds=odds,
-                        captured_at=observed,
-                        observed_at=observed,
-                        source_updated_at=observed,
-                    ),
-                )
-            fx_store.append_sale_status(
-                conn,
-                SaleStatusInput(
-                    fixture_id=fixture_id,
-                    market_code="had",
-                    sale_state="on_sale",
-                    single_eligible=True,
-                    observed_at=observed,
-                ),
-            )
+            full_code = _match_code(ko_bj, code)
+            fixture_id = ids[FIXTURE_SOURCE_PREFIX + code]
             if sid is not None:
                 mapping.link_fixture_sid(conn, fixture_id, sid, method="manual")
             fixtures_meta.append(
@@ -384,7 +401,7 @@ def build(settings: Settings, *, base: datetime | None = None) -> dict[str, Any]
         # corpus 行 observed=采集墙钟，恒晚于生成锚点；admission 以
         # observed_at≤as_of 为准——慢机上采集行晚于锚点即被 as-of 丢行
         # （CI eu_no_quote 翻车）。base_utc 改为生成完成后盖戳。
-        manifest["base_utc"] = _iso(datetime.now(UTC))
+        manifest["base_utc"] = datetime.now(UTC).isoformat()
     manifest["db_path"] = str(settings.db_path)
     manifest_path = Path(settings.db_path).parent / MANIFEST_NAME
     manifest_path.parent.mkdir(parents=True, exist_ok=True)

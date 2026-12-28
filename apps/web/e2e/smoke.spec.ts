@@ -564,6 +564,37 @@ test("Rule U4: unified slip dock tax-cliff snap and mobile ShopExecutionSheet", 
 		},
 		{ had: mockSelection(101, "had", "h", 1.66), hhad: mockSelection(104, "hhad", "h", 2.42, -1) },
 	);
+	const taxCliff = (isDead: boolean) => ({
+		joint_odds: 4.0172,
+		base_ticket_prize: 8.03,
+		gross_prize: isDead ? 10439 : 9989.32,
+		same_group_existing_prize: 0,
+		combined_gross_prize: isDead ? 10439 : 9989.32,
+		tax_free_threshold: 10000,
+		dead_zone_upper_prize: 12500,
+		tax_free_stake_cap: 2488,
+		zone: isDead ? "dead_zone" : "tax_free",
+		estimated_tax: isDead ? 2087.8 : 0,
+		combined_net_payout: isDead ? 8351.2 : 9989.32,
+		net_payout_after_tax: isDead ? 8351.2 : 9989.32,
+		pre_tax_ev: 0.084,
+		after_tax_ev: isDead ? -0.132 : 0.084,
+		blocked_by_default: isDead,
+		allow_cross_cliff_override: false,
+		walk_away_odds_floor: isDead ? 4.63 : 3.71,
+		warning_message: isDead ? "触发 20% 全额偶然所得税，建议吸附免税上限 ¥2,488。" : null,
+		cap_notes: [],
+	});
+	// The shop sheet prices printed odds independently of the slip's versioned decision.
+	await page.route("**/api/v1/tax-cliff/evaluate", async (route) => {
+		expect(route.request().postDataJSON()).toMatchObject({
+			stake: 2488,
+			leg_odds: [2.42, 1.66],
+			conservative_prob: 0.27,
+			same_group_existing_prize: 0,
+		});
+		return route.fulfill({ json: taxCliff(false) });
+	});
 	await page.route("**/api/v1/bets/ticket-valuation", async (route) => {
 		const body = route.request().postDataJSON() as { stake: number; legs: { valuation_id: string }[] };
 		const isDead = body.stake > 2488;
@@ -575,27 +606,7 @@ test("Rule U4: unified slip dock tax-cliff snap and mobile ShopExecutionSheet", 
 				p_lower: 0.27,
 				after_tax_lower: isDead ? -0.132 : 0.084,
 				reasons: isDead ? ["tax_exposure_blocked"] : [],
-				cliff: {
-					joint_odds: 4.0172,
-					base_ticket_prize: 8.03,
-					gross_prize: isDead ? 10439 : 9989.32,
-					same_group_existing_prize: 0,
-					combined_gross_prize: isDead ? 10439 : 9989.32,
-					tax_free_threshold: 10000,
-					dead_zone_upper_prize: 12500,
-					tax_free_stake_cap: 2488,
-					zone: isDead ? "dead_zone" : "tax_free",
-					estimated_tax: isDead ? 2087.8 : 0,
-					combined_net_payout: isDead ? 8351.2 : 9989.32,
-					net_payout_after_tax: isDead ? 8351.2 : 9989.32,
-					pre_tax_ev: 0.084,
-					after_tax_ev: isDead ? -0.132 : 0.084,
-					blocked_by_default: isDead,
-					allow_cross_cliff_override: false,
-					walk_away_odds_floor: isDead ? 4.63 : 3.71,
-					warning_message: isDead ? "触发 20% 全额偶然所得税，建议吸附免税上限 ¥2,488。" : null,
-					cap_notes: [],
-				},
+				cliff: taxCliff(isDead),
 			}),
 		});
 	});

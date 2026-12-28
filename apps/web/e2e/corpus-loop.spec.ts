@@ -102,7 +102,7 @@ test("纸面锁定主链：价变 409 确认流 → 按服务器报价落库", a
 	const serverOdds = conflict.current_quotes.find((q) => q.fixture_id === mainline.fixture_id)?.server_odds;
 	expect(serverOdds).toBeCloseTo(jcH, 2);
 
-	// 按服务器报价重提 → 建议成立（票 04:价绑服务器报价+system_paper 分类）
+	// 同价重提仍保存快照。缺校准和估值版本时只记手工研究，不能计入正式纸面。
 	const created = await request.post("/api/v1/bets", {
 		data: {
 			mode: "paper",
@@ -129,8 +129,9 @@ test("纸面锁定主链：价变 409 确认流 → 按服务器报价落库", a
 		legs: Array<{ locked_odds: number; snapshot_id: number | null }>;
 	}>;
 	const stored = bets.find((b) => b.id === bet.id);
-	expect(stored?.price_source).toBe("system_paper");
-	expect(stored?.legs[0]?.snapshot_id).not.toBeNull();
+	expect(bet.price_source).toBe("manual_research");
+	expect(stored?.price_source).toBe("manual_research");
+	expect(stored?.legs[0]?.snapshot_id).toBeGreaterThan(0);
 	expect(stored?.legs[0]?.locked_odds).toBeCloseTo(jcH, 2);
 });
 

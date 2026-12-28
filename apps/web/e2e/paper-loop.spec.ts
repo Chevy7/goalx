@@ -135,6 +135,16 @@ test("had 单固纸面闭环：建议→锁定→(资金变化 0)", async ({ pag
 	expect(await again.text()).toContain("不能再次回录");
 
 	await expect(page.getByTestId("section-locked")).toContainText("已锁定 1");
+	// A priced single retains its official snapshot and enters formal paper statistics.
+	const lockedBets = await page.request.get("/api/v1/bets");
+	expect(lockedBets.ok()).toBe(true);
+	expect(await lockedBets.json()).toContainEqual(
+		expect.objectContaining({
+			id: 1,
+			price_source: "system_paper",
+			legs: [expect.objectContaining({ snapshot_id: expect.any(Number) })],
+		}),
+	);
 
 	// 真实资金变化 0：bankroll 无事件（浏览器 + API + DB 三方一致）
 	await page.goto("/bankroll");
