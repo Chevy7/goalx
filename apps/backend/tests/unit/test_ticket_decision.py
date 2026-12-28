@@ -30,6 +30,7 @@ def _item(conn, fid, at, odds=2.25, *, p=0.48):
     part.prices["h"] = odds
     est = Estimate(p, 0.02, p - 0.02)
     v = Priced(
+        status="priced",
         fixture_id=fid,
         market_code="hhad",
         selection_code="h",

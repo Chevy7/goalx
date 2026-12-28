@@ -388,7 +388,7 @@ def _capture_pipeline(
     fetched = fetch_calculator(settings, client)
     # observed_at = 收到响应的时间（审计批B #1）：戳取在 fetch 返回之后，
     # 预盖章会让 25s 超时窗内的网络耗时从观测时序里消失
-    observed = (now or datetime.now(UTC)).isoformat(timespec="seconds")
+    observed = (now or datetime.now(UTC)).astimezone(UTC).isoformat()
     matches = parse_matches(fetched.payload)
     parlay_formulas = jc_calculator.parse_parlay_formulas(fetched.payload)
     sha, raw_ref = (

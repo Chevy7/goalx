@@ -1773,3 +1773,26 @@ def test_official_page_play_permissions_and_early_close_are_independent(db, tmp_
     assert "pool_status_not_selling" in book[fid, "hhad", "h"].value.reasons
     assert "sale_status_unknown" in book[fid, "ttg", "2"].value.reasons
     assert "decision_past_salestop" in book[fid, "crs", "2:1"].value.reasons
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_tick_menu_conflict_and_next_microsecond(db, tmp_path, reverse):
+    from goalx_backend.data.decision_supply import menu_receipt
+
+    t = T0 + timedelta(hours=2, microseconds=123)
+    a = _switched_payload("101")
+    b = _switched_payload("101", had=("2.11", "3.20", "3.40"))
+    if reverse:
+        a, b = b, a
+    _capture(db, tmp_path, a, t)
+    _capture(db, tmp_path, a, t)
+    assert menu_receipt(db, t)
+    _capture(db, tmp_path, b, t)
+    assert menu_receipt(db, t) is None
+    later = t + timedelta(microseconds=1)
+    page = _capture(db, tmp_path, a, later)
+    assert menu_receipt(db, t) is None
+    actual = menu_receipt(db, later)
+    assert actual is not None
+    assert actual.oid == page
+    assert actual.seen == later

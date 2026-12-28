@@ -381,7 +381,11 @@ class _Frame:
         if fail or est is None:
             return Entry(
                 Unpriced.model_validate(
-                    {**common, "reasons": (*reasons, fail or "invalid_estimate")}
+                    {
+                        **common,
+                        "status": "unpriced",
+                        "reasons": (*reasons, fail or "invalid_estimate"),
+                    }
                 ),
                 face,
                 proof,
@@ -392,6 +396,7 @@ class _Frame:
             CanonicalSelectionValuation.model_validate(
                 {
                     **common,
+                    "status": "priced",
                     "quoted_odds": price,
                     "p_hat": est.point,
                     "sigma_p": est.sigma,

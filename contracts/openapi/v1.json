@@ -5932,8 +5932,7 @@
           "status": {
             "type": "string",
             "const": "priced",
-            "title": "Status",
-            "default": "priced"
+            "title": "Status"
           },
           "identifiable": {
             "type": "boolean",
@@ -6012,6 +6011,7 @@
           "reference_anchor_at_utc",
           "effective_salestop_utc",
           "reasons",
+          "status",
           "quoted_odds",
           "p_hat",
           "sigma_p",
@@ -15117,8 +15117,7 @@
           "status": {
             "type": "string",
             "const": "unpriced",
-            "title": "Status",
-            "default": "unpriced"
+            "title": "Status"
           }
         },
         "additionalProperties": false,
@@ -15141,7 +15140,8 @@
           "quote_confirmed_at_utc",
           "reference_anchor_at_utc",
           "effective_salestop_utc",
-          "reasons"
+          "reasons",
+          "status"
         ],
         "title": "Unpriced",
         "description": "Abstention retains the evidence identity and cannot be used as a zero price."

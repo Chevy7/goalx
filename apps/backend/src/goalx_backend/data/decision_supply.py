@@ -445,7 +445,7 @@ def menu_receipt(conn: sqlite3.Connection, cut: datetime) -> Official | None:
     """Latest whole response. An incomplete new page never borrows the last listing."""
     if pit.utc_time(cut) is None:
         return None
-    row = conn.execute(
+    rows = conn.execute(
         """
         SELECT o.id,o.observed_at AS seen,a.observed_at AS ready,o.raw_sha256,
                a.summary,a.raw_sha256 AS checksum
@@ -453,11 +453,30 @@ def menu_receipt(conn: sqlite3.Connection, cut: datetime) -> Official | None:
           ON o.id=CAST(a.endpoint AS INTEGER)
         WHERE a.source=? AND a.parse_version=? AND o.source='sporttery'
           AND a.observed_at BETWEEN ? AND ?
-        ORDER BY o.observed_at DESC,o.id DESC LIMIT 1
+        ORDER BY o.observed_at DESC,o.id DESC
     """,
         (_ACK, _VERSION, _iso(cut - OFFICIAL_AGE), _iso(cut)),
-    ).fetchone()
-    if row is None or not row["summary"] or _sum(row["summary"]) != row["checksum"]:
+    )
+    newest: Official | None = None
+    for row in rows:
+        seen = pit.utc_time(row["seen"])
+        if seen is None:
+            return None
+        if newest is not None and newest.seen > seen:
+            continue
+        menu = _parse_receipt(row, cut)
+        if menu is None:
+            return None
+        if newest is None or seen > newest.seen:
+            newest = menu
+        elif newest.digest != menu.digest or newest.listings != menu.listings:
+            # A storage ID cannot establish ordering within one source tick.
+            return None
+    return newest
+
+
+def _parse_receipt(row: sqlite3.Row, cut: datetime) -> Official | None:
+    if not row["summary"] or _sum(row["summary"]) != row["checksum"]:
         return None
     try:
         menu = Official.model_validate_json(row["summary"])

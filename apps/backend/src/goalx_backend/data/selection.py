@@ -49,13 +49,13 @@ class _Identity(BaseModel):
 class Unpriced(_Identity):
     """Abstention retains the evidence identity and cannot be used as a zero price."""
 
-    status: Literal["unpriced"] = "unpriced"
+    status: Literal["unpriced"]
 
 
 class CanonicalSelectionValuation(_Identity):
     """The only priced, versioned fixed-odds selection consumed by the application."""
 
-    status: Literal["priced"] = "priced"
+    status: Literal["priced"]
     identifiable: Literal[True] = True
     quoted_odds: float = Field(gt=1)
     p_hat: float = Field(gt=0, lt=1)

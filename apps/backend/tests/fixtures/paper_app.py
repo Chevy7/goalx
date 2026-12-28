@@ -74,6 +74,7 @@ def _book(
         stop = page.stop(market)
         version = f"demo-{fid}-{market}-{code}-{odds}"
         v = Priced(
+            status="priced",
             fixture_id=fid,
             market_code=market,
             selection_code=code,
