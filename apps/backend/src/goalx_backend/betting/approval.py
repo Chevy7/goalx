@@ -31,6 +31,7 @@ class Approval:
 
     legs: list[LegInput]
     revision: int | None
+    proofs: tuple[saleable.DecisionEvidence, ...] = ()
 
 
 def revalue(
@@ -79,6 +80,7 @@ def revalue(
             for leg, entry in zip(legs, entries, strict=True)
         ],
         revision,
+        tuple(e.proof for e in entries),
     )
 
 
@@ -96,21 +98,27 @@ def check_menu(
     menus: dict[int, jc_menu.AnchorMenu] = {}
     proofs: dict[int, saleable.DecisionEvidence] = {}
     requests: list[saleable.LegRequest] = []
-    for leg in approved.legs:
+    versioned = approved.revision is not None
+    if versioned and len(approved.proofs) != len(approved.legs):
+        raise RepriceRequired("missing_evidence")
+    for i, leg in enumerate(approved.legs):
         fid = leg.fixture_id
         face = official_face(conn, page, fid, at)
         if not face or not (part := face.menu.market(leg.market_code)):
             raise RepriceRequired("sale_status_unknown")
-        if not manual_price and part.prices.get(leg.selection_code) != leg.locked_odds:
+        if (versioned or not manual_price or leg.recheck_price) and part.prices.get(
+            leg.selection_code
+        ) != leg.locked_odds:
             raise RepriceRequired("quote_changed")
         menus[fid] = face.menu
         requests.append(
             saleable.LegRequest(fid, leg.market_code, leg.selection_code, leg.goal_line)
         )
+        original = approved.proofs[i] if versioned else None
         proofs[fid] = saleable.DecisionEvidence(
             int(face.stop(leg.market_code).timestamp() * 1000),
-            None,
-            None,
+            original.reference_ms if original else None,
+            original.adverse if original else None,
             int(page.ready.timestamp() * 1000),
             int(page.seen.timestamp() * 1000),
             part.last_seen_at,
@@ -118,7 +126,9 @@ def check_menu(
     verdict = saleable.admit_ticket(
         beat, requests, menus, saleable.STRICT, proofs=proofs
     )
-    # This gate validates sale only. Versioned recommendations already passed revalue().
-    problems = set(verdict.problems) - {"adverse_risk_unknown", "reference_unknown"}
+    problems = set(verdict.problems)
+    if not versioned:
+        # Manual scenarios never contribute a new formal decision.
+        problems.difference_update({"adverse_risk_unknown", "reference_unknown"})
     if problems:
         raise RepriceRequired(",".join(sorted(problems)))

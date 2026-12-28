@@ -624,7 +624,8 @@ def official_paper_decision_legs(
 def add_leg(conn: sqlite3.Connection, bet_id: int, leg: LegInput) -> int:
     """Append one leg to a bet (锁定下注时赔率与让球线)。"""
     details = leg.model_dump(
-        include={"goal_line", "valuation_id", "valuation_receipt"}, exclude_none=True
+        include={"goal_line", "valuation_id", "valuation_receipt", "recheck_price"},
+        exclude_none=True,
     )
     meta = json.dumps(details) if details else None
     cur = conn.execute(
@@ -706,6 +707,7 @@ def list_bets(
             l.locked_odds, 'actual_odds', l.actual_odds,
 'snapshot_id', l.snapshot_id,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
+'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta, '$.goal_line')))
 FROM
             bet_legs l WHERE l.bet_id = b.id) AS legs
@@ -736,6 +738,7 @@ def get_bet(conn: sqlite3.Connection, bet_id: int) -> sqlite3.Row | None:
             'locked_odds', l.locked_odds, 'actual_odds', l.actual_odds,
 'snapshot_id', l.snapshot_id,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
+'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta,
             '$.goal_line')))
 FROM bet_legs l WHERE l.bet_id = b.id) AS legs

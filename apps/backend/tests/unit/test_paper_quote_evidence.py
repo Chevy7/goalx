@@ -77,14 +77,14 @@ def _refresh_price(conn: sqlite3.Connection, fixture_id: int, odds: float) -> in
 
 
 @pytest.mark.usefixtures("official_page")
-def test_paper_price_match_binds_system_paper(tmp_path: Path) -> None:
-    """价一致 → system_paper 标签 + 腿级快照身份落库（验收①）。"""
+def test_unversioned_price_match_is_bound_but_excluded(tmp_path: Path) -> None:
+    """同价保留快照。新票须另有估值凭证才进入正式纸面。"""
     client, conn, fixture_id = _client(tmp_path)
     try:
         created = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5))
         assert created.status_code == 201, created.text
         bet = created.json()
-        assert bet["price_source"] == "system_paper"
+        assert bet["price_source"] == "manual_research"
         assert bet["legs"][0]["snapshot_id"] is not None
         # 身份键真实指向 sporttery 快照行
         row = conn.execute(
@@ -100,7 +100,7 @@ def test_paper_price_match_binds_system_paper(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("official_page")
 def test_paper_price_mismatch_409_then_confirm_new_price(tmp_path: Path) -> None:
-    """验收②：提交时报价已变 → 409 返回新价；按新价重提 → system_paper。"""
+    """验收②：提交时报价已变 → 409 返回新价；按新价重提仍须估值凭证。"""
     client, conn, fixture_id = _client(tmp_path)
     try:
         stale = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5))
@@ -116,7 +116,7 @@ def test_paper_price_mismatch_409_then_confirm_new_price(tmp_path: Path) -> None
 
         confirmed = client.post("/api/v1/bets", json=_had_leg(fixture_id, 5.8))
         assert confirmed.status_code == 201
-        assert confirmed.json()["price_source"] == "system_paper"
+        assert confirmed.json()["price_source"] == "manual_research"
         assert confirmed.json()["legs"][0]["snapshot_id"] == new_sid
     finally:
         client.__exit__(None, None, None)
@@ -215,7 +215,11 @@ def test_lock_drift_409_then_confirm_updates_leg(tmp_path: Path) -> None:
         row = conn.execute(
             "SELECT price_source FROM bets WHERE id = ?", (bet_id,)
         ).fetchone()
-        assert row["price_source"] == "system_paper"
+        assert row["price_source"] == "manual_research"
+        assert (
+            client.get("/api/v1/bets").json()[0]["review"]["forward"]
+            == "excluded_price_source"
+        )
     finally:
         client.__exit__(None, None, None)
         conn.close()
@@ -255,6 +259,11 @@ def test_review_forward_gates_on_price_source(tmp_path: Path) -> None:
         system_id = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5)).json()[
             "id"
         ]
+        # 已归档正式成员维持原标签。
+        conn.execute(
+            "UPDATE bets SET price_source='system_paper' WHERE id=?", (system_id,)
+        )
+        conn.commit()
         # 历史形态：抹掉标签模拟 v35 前存量注
         legacy_id = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5)).json()[
             "id"

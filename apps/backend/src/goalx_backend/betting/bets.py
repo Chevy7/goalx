@@ -203,7 +203,7 @@ def resolve_paper_price(
 
     返回 ``(腿(绑定后), price_source, 价变腿)``：
 
-    - 全腿 had 且三向可绑且客户端价==服务器价 → system_paper，腿带
+    - 全腿 had 有估值版本且三向可绑且同价 → system_paper 候选，腿带
       snapshot_id（身份落库）；
     - 任一价变 → 价变腿列表非空（调用方未显式走手工假设时须 409）；
     - 任一腿不可绑（非 had 市场 / 无报价 / 三向不齐）→ manual_research
@@ -235,9 +235,12 @@ def resolve_paper_price(
                     observed_at=row.observed_at,
                 )
             )
+    if all_bound and not mismatches and all(leg.valuation_id is None for leg in legs):
+        # Same-price manual records keep drift protection without entering validation.
+        bound = [leg.model_copy(update={"recheck_price": True}) for leg in bound]
     source = (
         PRICE_SOURCE_SYSTEM_PAPER
-        if all_bound and not mismatches
+        if all_bound and not mismatches and all(leg.valuation_id for leg in legs)
         else PRICE_SOURCE_MANUAL_RESEARCH
     )
     return bound, source, mismatches
@@ -679,6 +682,7 @@ def _bet_legs(bet: sqlite3.Row) -> list[LegInput]:
             locked_odds=float(leg["locked_odds"]),
             goal_line=leg["goal_line"],
             valuation_id=leg.get("valuation_id"),
+            recheck_price=leg.get("recheck_price"),
         )
         for leg in json.loads(bet["legs"])
     ]
@@ -690,7 +694,7 @@ def _rebind_paper_legs(
     """
     锁定时价重验落库（票 04；调用方已在同票事务内）。
 
-    仅 system_paper 注重验：价变未确认 raise PriceMismatchError（整票
+    系统估值与跟价研究注均重验，价变未确认 raise PriceMismatchError（整票
     回滚）；确认则 locked_odds/snapshot_id 刷新为决策时点服务器价；
     价格一致也刷新快照身份（锁定时点才是决策时点）。手工研究假设/
     历史未分类自定价，不重验不改写。
@@ -700,9 +704,11 @@ def _rebind_paper_legs(
     （未确认=未决策，预注册 §8）。
     """
     for bet in bets:
-        if bet["price_source"] != PRICE_SOURCE_SYSTEM_PAPER:
-            continue
         legs = _bet_legs(bet)
+        if bet["price_source"] != PRICE_SOURCE_SYSTEM_PAPER and not all(
+            leg.recheck_price for leg in legs
+        ):
+            continue
         decision_at = utc_now_iso()
         rebound = rebind_paper_price(
             conn, legs, allow_update=allow_price_update, moment=decision_at

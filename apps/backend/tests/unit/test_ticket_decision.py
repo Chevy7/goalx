@@ -197,3 +197,35 @@ def test_development_replay_locks_before_grading_and_drops_bad_companion(db):
     assert hit.prize == 4.0
     assert hit.exposure.tax_group == "jc:2026-10-17"
     assert order.grade({1: void, 2: void}, AT.date(), "r3").refund
+
+
+@pytest.mark.usefixtures("official_page")
+def test_submission_rechecks_reference_age_after_revalue(db, monkeypatch):
+    from goalx_backend.models import LegInput
+
+    active = datetime.now(UTC)
+    e = _item(db, 1, active)
+    expiry = active + timedelta(minutes=30, milliseconds=1)
+    monkeypatch.setattr(
+        decision, "read_book", lambda *args, **kw: {(1, "hhad", "h"): e}
+    )
+    leg = LegInput(
+        fixture_id=1,
+        market_code="hhad",
+        selection_code="h",
+        goal_line=-1,
+        valuation_id="v-1",
+        locked_odds=2.25,
+    )
+    checked = approval.revalue(db, [leg], 2, active)
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return expiry
+
+    monkeypatch.setattr(approval, "datetime", Later)
+    fresh = _item(db, 1, expiry)
+    monkeypatch.setattr(approval, "official_face", lambda *args: fresh.face)
+    with pytest.raises(approval.RepriceRequired, match="reference_stale"):
+        approval.check_menu(db, checked)
