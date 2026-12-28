@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
 
-from goalx_backend.data.research_ledger import Access
+from goalx_backend.data.research_ledger import Access, Entry
 from goalx_backend.evaluation import discovery
 from goalx_backend.evaluation.cash_replay import Receipt, cashflow
+from goalx_backend.evaluation.exposure import Exposure
 
 type Hypothesis = Literal["move", "hhad", "lineup", "pool", "joint"]
 type Report = dict[str, Any]
@@ -26,7 +29,72 @@ class Stage:
     hypothesis: Hypothesis
     origin: str
     population: tuple[str, ...]
+    version: str
+    design: str
+    policy: Literal["strict_change_5m", "confirmed_menu_5m"]
     equivalence_approval: str | None = None
+
+    @property
+    def trial(self) -> str:
+        """Identical family spelling to the registered design."""
+        name = {"joint": "double", "hhad": "integer"}.get(
+            self.hypothesis, self.hypothesis
+        )
+        return f"{self.version}:E:{name}"
+
+    @property
+    def binding(self) -> Entry:
+        """Changing the reader's data, keys or policy requires a distinct trial."""
+        raw = json.dumps(
+            [
+                self.trial,
+                self.hypothesis,
+                self.policy,
+                self.design,
+                self.origin,
+                sorted(self.population),
+            ]
+        )
+        return Entry(
+            "scope", self.trial, "E", (), hashlib.sha256(raw.encode()).hexdigest()
+        )
+
+    def authorize(self, access: Access) -> bool:
+        """Check exact trial membership and, when needed, signed payment equivalence."""
+        access.require_development(self.population, origin=self.origin)
+        claims = {
+            ("trial", self.trial, "E", self.design),
+            ("scope", self.trial, "E", self.binding.origin),
+        }
+        if self.design not in access.origins or not claims <= access.grants:
+            raise PermissionError("unregistered experiment or changed population")
+        if self.hypothesis not in ("pool", "joint"):
+            return True
+        if not self.equivalence_approval:
+            return False
+        signature = (
+            "approval",
+            "payment:" + self.binding.origin,
+            self.hypothesis,
+            self.equivalence_approval,
+        )
+        if signature not in access.grants:
+            raise PermissionError("missing payment approval")
+        return True
+
+    def check(
+        self, exposures: Sequence[Exposure], days: Sequence[date] | None = None
+    ) -> None:
+        """Reject returned fixtures and dates outside the approved population."""
+        allowed = set(self.population)
+        scoped_days = {k for k in allowed if k.startswith("day:")}
+        if days is not None and {f"day:{d}" for d in days} != scoped_days:
+            raise PermissionError("wrong calendar")
+        for x in exposures:
+            if f"day:{x.day}" not in allowed or any(
+                "fixture:" + k not in allowed for k in x.events
+            ):
+                raise PermissionError("unexpected exposure")
 
 
 @dataclass(frozen=True)
@@ -90,33 +158,25 @@ def develop(
     outcomes: Callable[[], Replay],
 ) -> Report:
     """Only the registered reader of a passing family may materialize the cash stage."""
-    access.require_development(stage.population, origin=stage.origin)
-    if stage.hypothesis not in (
-        "move",
-        "hhad",
-        "lineup",
-        "pool",
-        "joint",
-    ) or not access.attempts.get("E"):
-        raise PermissionError("unregistered experiment")
+    qualified = stage.authorize(access)
     result: Report = {
         "hypothesis": stage.hypothesis,
         "nominate": False,
         "budget": 0,
         "attempts": dict(access.attempts),
     }
-    if stage.hypothesis in ("pool", "joint"):
-        if (
-            not stage.equivalence_approval
-            or stage.equivalence_approval not in access.origins
-        ):
-            return {**result, "status": "payment_study_only"}
-    else:
-        first = discovery.screen(prices())
+    if not qualified:
+        return {**result, "status": "payment_study_only"}
+    if stage.hypothesis not in ("pool", "joint"):
+        tapes = prices()
+        stage.check([t.exposure for t in tapes])
+        first = discovery.screen(tapes)
         result["prices"] = first
         if first["decision"] != "eligible_for_replay":
             return {**result, "status": first["decision"]}
-    candidate, control = outcomes().reports()
+    replay = outcomes()
+    stage.check([r.exposure for r in (*replay.candidate, *replay.control)], replay.days)
+    candidate, control = replay.reports()
     status = verdict(candidate, control, target=LOW_TARGET)
     return {
         **result,

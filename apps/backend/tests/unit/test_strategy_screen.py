@@ -161,13 +161,23 @@ def test_development_gate_runs_before_data_and_cluster_before_nomination():
     def results():
         pytest.fail("no closing evidence")
 
+    one = Stage("move", "v", ("day:x",), "a", "spec", "strict_change_5m")
     evidence = Access(
-        frozenset({"day:x"}), frozenset({"day:y"}), {"E": 5}, frozenset({"v"})
+        frozenset({"day:x"}),
+        frozenset({"day:y"}),
+        {"E": 5},
+        frozenset({"v", "spec"}),
+        grants=frozenset(
+            {
+                ("trial", one.trial, "E", one.design),
+                ("scope", one.trial, "E", one.binding.origin),
+            }
+        ),
     )
     with pytest.raises(PermissionError):
-        develop(evidence, Stage("move", "v", ("day:y",)), read, results)
+        develop(evidence, replace(one, population=("day:y",)), read, results)
     assert not seen
-    summary = develop(evidence, Stage("move", "v", ("day:x",)), read, results)
+    summary = develop(evidence, one, read, results)
     assert summary["status"] == "unavailable"
     assert not summary["nominate"]
     assert seen == ["opened"]
@@ -201,16 +211,71 @@ def test_same_day_baseline_and_approval_gate():
     a = Receipt("a", X, D, 10.0, 0.0, "r")
     with pytest.raises(ValueError, match="budget"):
         Replay((D,), (a,), ()).reports()
-    evidence = Access(
-        frozenset({"day:x"}), frozenset(), {"E": 5}, frozenset({"v", "signed"})
+    first = Stage(
+        "pool", "v", (f"day:{D}", "fixture:42"), "a", "spec", "strict_change_5m"
     )
-    first = Stage("pool", "v", ("day:x",))
+    evidence = Access(
+        frozenset(first.population),
+        frozenset(),
+        {"E": 5},
+        frozenset({"v", "spec", "signed"}),
+        grants=frozenset(
+            {
+                ("trial", first.trial, "E", "spec"),
+                ("scope", first.trial, "E", first.binding.origin),
+                ("approval", "payment:" + first.binding.origin, "pool", "signed"),
+            }
+        ),
+    )
 
     def denied():
         pytest.fail("payment evidence not approved")
 
     assert develop(evidence, first, denied, denied)["status"] == "payment_study_only"
+    with pytest.raises(PermissionError, match="payment approval"):
+        develop(evidence, replace(first, equivalence_approval="v"), denied, denied)
     second = replace(first, equivalence_approval="signed")
+    with pytest.raises(PermissionError, match="changed population"):
+        develop(evidence, replace(second, policy="confirmed_menu_5m"), denied, denied)
+    with pytest.raises(PermissionError, match="calendar"):
+        develop(
+            evidence,
+            second,
+            denied,
+            lambda: Replay((D + timedelta(days=1),), (a,), (a,)),
+        )
+    mismatch = replace(a, exposure=replace(X, events=("5",)))
+    with pytest.raises(PermissionError, match="exposure"):
+        develop(evidence, second, denied, lambda: Replay((D,), (mismatch,), (a,)))
     result = develop(evidence, second, denied, lambda: Replay((D,), (a,), (a,)))
     assert result["status"] == "insufficient_power"
     assert not result["nominate"]
+
+
+def test_regular_menu_cannot_sign_equivalent_payment_study():
+    from goalx_backend.data.research_ledger import Access
+    from goalx_backend.evaluation.funnel import Stage, develop
+
+    a = Access(frozenset({"day:x"}), frozenset(), {"E": 1}, frozenset({"menu"}))
+    seen = []
+
+    def read():
+        seen.append(True)
+        raise AssertionError("applicant has no approval")
+
+    with pytest.raises(PermissionError):
+        develop(
+            a,
+            Stage(
+                "pool",
+                "menu",
+                ("day:x",),
+                "a",
+                "menu",
+                "strict_change_5m",
+                equivalence_approval="menu",
+            ),
+            read,
+            read,
+        )
+    assert not seen

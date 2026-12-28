@@ -40,6 +40,7 @@ type Action = Literal[
     "reveal",
     "coverage",
     "approval",
+    "scope",
     "freeze",
     "report",
 ]
@@ -134,6 +135,8 @@ class Access:
     origins: frozenset[str]
     matches: frozenset[tuple[str, str]] = frozenset()
 
+    grants: frozenset[tuple[str, str, str, str]] = frozenset()
+
     def status(self, key: str) -> Status:
         """Report unknown or reserved history without claiming independence."""
         if key in self.reserved:
@@ -211,11 +214,14 @@ class SampleTouchLedger(HypothesisTrialRegistry):
         reserved: set[str] = set()
         origins: set[str] = set()
         matches: set[tuple[str, str]] = set()
-        for action, entities, origin in self.connection.execute(
-            "SELECT type,entities,origin FROM evidence"
+        grants: set[tuple[str, str, str, str]] = set()
+        for action, event, family, entities, origin in self.connection.execute(
+            "SELECT type,event,family,entities,origin FROM evidence"
         ):
             keys = json.loads(entities)
-            if action == "manifest":
+            if action in {"trial", "scope", "approval"}:
+                grants.add((action, event, family, origin))
+            elif action == "manifest":
                 origins.add(origin)
             elif action == "alias":
                 matches.update(
@@ -248,6 +254,7 @@ class SampleTouchLedger(HypothesisTrialRegistry):
             self.counts(),
             frozenset(origins),
             frozenset(matches),
+            frozenset(grants),
         )
 
     def record(self, action: Action, key: str) -> Entry | None:
