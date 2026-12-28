@@ -31,32 +31,25 @@ uv run --no-sync python -m goalx_backend.cli polymarket-shadow           # Polym
 uv run --no-sync python -m goalx_backend.cli fotmob-sync                 # FotMob 预测首发/伤停/xG 同步
 uv run --no-sync python -m goalx_backend.cli weather-sync                # 赛前 Open-Meteo 天气同步
 uv run --no-sync python -m goalx_backend.cli gold-build                  # Gold 特征面重建（4GB DuckDB 帽）
-uv run --no-sync python -m goalx_backend.cli pricing-confirm --out <p>   # 十年封存 SaleStop 前 PricingKernel 验证
+uv run --no-sync python -m goalx_backend.cli pricing-confirm --ledger "$JOURNAL" --out "$REPORT"   # 已登记开发集
 ```
 
 **停泊与门控项**：`understat-sync` 默认停泊（`resume=False`）；`okooo_formation` 与 `news_pit_beat` 由配置旗标门控。启动时 `EmbeddedScheduler` 自动将异常退出遗留的 `running` 水位恢复为 `interrupted`。
 
 **readyz 职责边界**：只证业务库存在可读 + schema 版本与部署迁移链一致（低/高都 503 拒服务）；不做 corpus 扫描、研究库或数据新鲜度检查——那由晨检（`uv run --no-sync python -m goalx_backend.cli morning-check` 十七项；09:05 由本机侧自动化定时执行，非 deployment，不入库）与页面降级表达。`/healthz` 只证进程活着并带运行指纹（git_sha/dirty/schema）。
 
-重启顺序：先启 Prefect server（serve-schedules 自带），再启 API server；两者无依赖也可并行。Mac 睡眠会暂停进程，漏跑窗口如实计入分母（协议允许）；长期无人值守时改 `caffeinate -s task serve-schedules` 或迁 launchd/远端，flow 与 deployment 不用动。
+内嵌调度器随工作站进程启动。启用新版排班须核对运行指纹和任务水位。机器睡眠、任务让位或停机造成的漏拍按应到日历记录。计划维护前保留当前指纹、数据备份和恢复依据，确保没有第二个调度实例。
 
-**看门狗在岗（launchd `com.goalx.watchdog`，每 30 分钟）**：栈全死、或**恰好只缺调度进程**（prefect server 与 API 在役）时自动 `task serve-schedules` 拉起并落账 `.scratch/watchdog.log`（晨检第 31 项读 24h 拉起次数）。
+## 2. 定时调度（Asia/Shanghai）
 
-- **计划内停栈先建维护标记**：`touch .scratch/watchdog.hold`。标记在看门狗不拉起（两种形态都管），晨检第 31 项会点名提醒（栈还在役时亮黄；全停一直停到 09:05 晨检，该项本来就是红）；做完 `rm` 掉——残留的标记会让下一次夜间单死复现 2026-11-23 的断档（调度进程单死 2h50m、漏 7 拍）。
-- **临时换栈（杀旧 → 起新）不必建标记**：调度进程入口自带单实例闸（`.scratch/serve.lock`）。看门狗抢在空档里先拉起时，人手那一下会以「serve 已在役」退出，不会出两个 Runner——看到这条报错，确认在役的 serve 是你要的那一版即可。
-- **以非默认面启动的 serve**（`--only 子集` / `GOALX_SRCT_NIGHT_OFF`）若死亡，看门狗按默认面拉起（不回放原启动面）。跑这类面期间请建维护标记。
-
-## 2. 定时调度（默认服务 32 个 deployment，Asia/Shanghai）
-
-全量装配 38 项（手写组合 10 + 注册表 28），默认服务 32 项，其余 6 项默认停用（`eu-odds-closing` 欧赔聚合 / `srcb-collect` 源B——2026-09-25/26 裁决，国际赔率与欧指时序全走源T；`auto-paper-day` / `auto-paper-evening` / `weekly-agent`——2026-11-21 起须显式恢复；`clubelo-sync`——2026-11-23 停排，源 API 全网不可达、票 74 已判终局，Elo 唯一通路为票 78 `elo_self`；均保留 `--only` 显式注册入口）。清单由 `datasets.py` 注册表推导（`RESUME_DEPLOYMENTS`），不再手抄；停排面在 serve 重启后才从 Prefect 的注册清单里消失。
-
-**下两表只列早期上线的一面**（手写 6/10、注册表 13/28），不是完整清单，勿据此数总数；完整清单以代码为准：`uv run --no-sync python -c "from goalx_backend import schedules; print('\n'.join(sorted(schedules.build_deployments())))"`。
+默认任务由后端内嵌调度器运行。下表为部分任务，完整装配和启用状态以 `schedules.py` 和 `datasets.py` 为准。只查看启用项可运行 `uv run --no-sync python -c "from goalx_backend.schedules import select_jobs; print([(job.key, job.cron) for job in select_jobs()])"`。列出排班不能证明成功发布。
 
 组合任务（`schedules.py` 手写装配）：
 
 | deployment | cron | 内容 | 成本 |
 |---|---|---|---|
 | daily-capture/protocol-v1 | `0 10,19 * * *` | 竞彩快照 → DC 预测 → 新鲜度双口径影子快照（欧赔聚合段已于 2026-09-25 撤除） | 0 |
+| baseline-freeze | `33 12,16,21 * * *` | 冻结 12:30、16:30、21:00 两侧基准，截止最多延长 30 分钟，单侧缺失保留 | 0 |
 | daily-capture/protocol-v1-window | `30 12,16 * * *` | 可购窗观测（on_sale 快照，计算器端点 1 请求/次） | 0 |
 | draw-results-sync/protocol-v1 | `*/30 0-5,18-23 * * *` | 赛果自动同步（官方 uniform 主链）；无待出赛果零成本跳过 | 0 |
 | draw-results-sync/protocol-v1-sweep | `0 8 * * *` | 同上，早场补扫收尾 | 0 |
@@ -73,25 +66,42 @@ uv run --no-sync python -m goalx_backend.cli pricing-confirm --out <p>   # 十�
 | official-reconcile | `30 8 * * *` | 赛果日终审计（双参照源，不落事实；pending_manual 告警） | 0 |
 | understat-sync | `20 9 * * *` | Understat xG 特征（五大当前季） | 0 |
 | clubelo-sync | `10 9 * * *` | Clubelo Elo 每日快照（单请求全量）——**默认停排**（2026-11-23：`api.clubelo.com` 全网不可达，票 74 终局；接口恢复后翻回 `resume=True`） | 0 |
-| odds-anchor-dense | `*/5 * * * *` | 双锚临场采样（零候选零请求；开售轮询带除外） | 0 |
+| odds-anchor-dense | `*/5 * * * *` | 检查停售、开售与决策前后拍，满足在售和时段条件才取官方整页 | 官方请求预算 |
 | track2-snapshots | `*/10 * * * *` | track2 时点采样（开球前 24h/12h，零候选零请求） | 0 |
 | anchor-sentinel-capture | `2-59/30 * * * *` | 欧赔哨兵抓取（propline 仅 pinnacle，票 34）：每小时 :02/:32，错开 daily-capture 10:00/12:30/16:30/19:00 等整半点大拍——同秒起跑曾撞对方持有的写锁、报 `database is locked`（2026-11-22/27 共 7 拍）；这一拍的落库等写锁最长 90 秒 | PropLine 请求额度 |
 | intel-collect | `40 10,22 * * *` | 情报采集（内部推导 + 伤停源） | 0 |
-| scout-line | `50 10,22 * * *` | scout（GLM）读情报出三项 → forecasts(track=llm) | GLM 订阅额度 |
-| srct-shift | `*/30 8-23,0 * * *` | 源T 当期采集四类快照（在售清单发现+开售/每日/临场，快照键幂等，夜间让位） | 语料请求预算 |
+| scout-line | 默认停排 | 旧扫盘入口停用，任务不发付费推理请求 | 0 |
+| srct-shift | `*/15 * * * *` | 每刻钟检查到期拍，先在售主线，再按余量取其他档位和临场资料。每轮共用请求及速率上限 | 语料请求预算 |
 | srct-remat | `10 8 * * *` | 源T silver 增量物化（rowid 水位+触及分区重写；护栏命中自动全量兜底） | 0 |
 | gold-rebuild | `40 8 * * *` | market_quote 保鲜 + gold 全量重算（赶在 09:05 晨检 gold 新鲜度检查之前）。market/gold 两重段各起 spawn 子进程 + duckdb 资源帽（BuildGuards，见 CONTEXT.md）；余量不足/子进程硬死/撞锁 → deferred 让位明日自愈（2026-11-06 内存收口，全链 38min→~6min） | 0 |
 | jc-silver-rebuild | `40 3 * * 2` | 五玩法 Silver 周重建（续修批 2d）：新 Bronze 进 `jc_sp_change_event`，spawn 子进程 + 同一把 silver_build_lock/内存护栏；发布账带逐玩法待同步场数与 Bronze 锚（具体 ID 清单见身份日账），让位/失败留账（手动路径仍走 `jc-silver`）。**开球覆写降级时让位不发布**（语料桥缺席 / 全集读不出、读空而库里有依赖它的链）：发布账 `deferred`、note `kickoff overrides degraded: <原因>`，银层与 `_meta` 不动，输入恢复后的下一次重建照常；手动路径 `jc-silver` 同样拒绝构建，`--allow-degraded-kickoff` 显式越过才按台账开球构建（越过的产物在 `_meta.json` 里带 `kickoff_overrides_degraded` 自称降级，下一次健康重建后消失）。HHAD Gold 随 `identity-reconcile` 每拍重建（同批桥版本） | 0 |
 
-全部 flow 幂等、append-only（快照重复即去重计数）。Prefect UI：http://127.0.0.1:4201 。频率调整只改 `schedules.py`（组合任务）或 `datasets.py`（注册表任务）的 cron。
+频率由 `schedules.py`（组合任务）或 `datasets.py`（注册表任务）的 cron 确定。行情内容去重，新的观测与发布凭证逐次记录。
 
 **M3 degraded 语义**：daily-wrap 内 M3 评测是独立异常边界——报告读 corpus 追加窗口可撞并发读 EOFError（写完重读正常，非永久损坏），降级只标记 `m3.degraded` 进返回体，不拖其后的冻结对账/CLV/账本回填/账务核查；**失败不得记成通过**。freshness_shadow 同款边界（挂采集流后拍快照，影子失败不拖采集）。
 
 ## 3. 手工 CLI 命令
 
+### 量化研究与独立窗
+
+研究命令以隔离副本为输入。首次用 `quant-audit register --help` 核对接触账、历史隔离库、尝试清单、既有研究和菜单路径。`register` 会写接触账，`ledger-backup` 将账复制到新路径。不要用空账替换在用账。下列命令读取已登记资料。
+
+```bash
+uv run --no-sync python -m goalx_backend.cli quant-audit inventory --root "$SNAPSHOT_ROOT"
+uv run --no-sync python -m goalx_backend.cli quant-audit queue --database "$ARCHIVE_DB"
+uv run --no-sync python -m goalx_backend.cli quant-audit menu-capacity --journal "$JOURNAL" --menu "$MENU"
+uv run --no-sync python -m goalx_backend.cli pricing-confirm --ledger "$JOURNAL" --source-clock-research
+```
+
+- `pricing-confirm` 只做开发诊断。显式开启源时钟选项所得为 B 级。外盘签认先用 `propline-verify-bind --fixture <id> --event <id>` 预览，核对双方独立来源。写绑定还须 `--apply --by` 与 `--evidence`。回补与当时已发布分表。
+- 观察 `srct-shift` 时核对日历、逐拍尝试、原件收讫、身份与发布，再查 `/api/v1/ops/anchors` 及基准冻结的缺失计数。固定基准和实用决策拍分开。晚跑、设备休眠、额度或解析失败留在应到分母。调度成功只证明任务返回。
+- 资格由登记的试验、政策和冻结清单共同限定。每次读入的非空暴露须匹配销售日、比赛和 `opportunity:YYYY-MM-DD:<fixture>`。确认前用周与比赛的最大匹配检查申报簇数的上限。功效、联合依赖、实际费用和受理凭证各自核验。
+- `evaluation.confirmation` 是受控调用入口。操作人先独立核验 G1 主机与身份、G2 准入政策、G3 唯一候选及窗口、开发和功效凭据，再检查代码、环境、工件、原件与程序版本。账内引用不代替外部核验。没有合格候选就保持封存。读取授权在回调前消耗，故障后只能查已有报告和事故记录，不得用旧账重跑。没有自动签批、策略晋级或真金执行。
+
+
 **统一从仓库根目录跑**（`db_path=data/goalx.db`、`observations_dir=data/observations` 都是相对 cwd 的路径，从子目录跑会静默空跑/建错库）；或直接用 Taskfile 包装的同名 task。完整命令清单由 `datasets.py` 注册表推导，`uv run --no-sync python -m goalx_backend.cli --help` 为准（本节只列常用）。
 
-**启动与迁移**（拉新代码后）：**建维护标记（§1，免得看门狗在空档里把旧栈拉起来）并按 PID 停掉旧调度栈** → `task db-migrate`（schema 到迁移链末版，readyz 低/高都拒服务）→ 按既有重启方式起新 serve 栈（自运行库 v73 起**先停后迁**：旧代码的链同步在已迁移的库上只换指向不动确认时刻、也不播版本事件——新代码会在下一拍识别这类行并按当前证据重新起算确认，但直接按此序就没有这个窗口；**按 PID 直杀全栈再起新栈**——`pkill task` 包装进程会留孤儿 Runner 抢 Prefect 领活，曾致多栈并存；新栈若报「serve 已在役」是单实例闸拦下了重复启动，见 §1）→ 重启后复核恰好一棵进程树（`pgrep -f goalx_backend.schedules` 全树列表）。计划内停机超过几分钟的，先建维护标记（§1）。
+**迁移和启用分开验收**。需要迁移时，先验证备份、停止旧实例和其他写入，按已有部署流程迁移至目标版本，随后核对 `/readyz`、运行指纹和下一次自然发布。代码合并本身不会启动迁移、补跑或切换。
 
 采集与同步（与 flow 同一实现，共享证据契约）：
 
@@ -214,7 +224,7 @@ uv run --no-sync python -m goalx_backend.cli identity-adjudicate --apply --subje
 
 | 症状 | 原因与处置 |
 |---|---|
-| 定时任务 0 触发 | serve 单进程无 scheduler。必须 `task serve-schedules`（server+serve 两进程）。 |
+| 定时任务 0 触发 | 检查工作站进程、内嵌调度器是否启用、最近触发与让位记录、机器休眠区间。 |
 | CLI 空跑（如 reprocess 全 0） | 从子目录跑了；`data/` 路径相对 cwd。从仓库根跑。 |
 | API 500 `no such table` | 拉新代码后没迁移；`task db-migrate`。 |
 | 欧赔采集抛 CreditBudgetExceeded | 日/月 credit 护栏生效，属预期；等窗口或核对 `cost_ledger`。 |
@@ -251,5 +261,5 @@ uv run --no-sync python -m goalx_backend.cli identity-adjudicate --apply --subje
 ## 10. 验收与监控
 
 - 合格销售日按 run-protocol-v1 口径累计，人工介入记录在 [plans/goalx-quant/run37-report.md](plans/goalx-quant/run37-report.md)。
-- 日常看三处：Prefect UI（run 成功/失败）、验证页（前瞻 skill 曲线）、资金页（真金流水）。
+- 日常看三处：运维页（任务水位、失败和逐拍覆盖）、验证页（前瞻 skill 曲线）、资金页（真金流水）。
 - 改口径前先读协议 v1："启动后不因结果改口径"。
