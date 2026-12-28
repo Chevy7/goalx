@@ -228,14 +228,14 @@ def _live_duck(quotes: list[_Quote]) -> duckdb.DuckDBPyConnection:
             sid VARCHAR, market VARCHAR, bookmaker_id VARCHAR,
             published_at TIMESTAMPTZ, source_order INTEGER,
             odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
-            kickoff TIMESTAMPTZ
+            kickoff TIMESTAMPTZ, observed_at TIMESTAMPTZ
         )
         """
     )
     for order, q in enumerate(quotes):
         # kickoff=Silver 行自带的冗余开球列（读侧远期行隔离按它判）
         con.execute(
-            "INSERT INTO odds_change_event VALUES (?, '1x2', ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO odds_change_event VALUES (?, '1x2', ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 "1234567",
                 quote_evidence.SRCT_PINNACLE_BOOK,
@@ -243,6 +243,7 @@ def _live_duck(quotes: list[_Quote]) -> duckdb.DuckDBPyConnection:
                 order,
                 *q.triplet,
                 NOW,
+                q.at,  # receipt in this synchronous fixture
             ),
         )
     return con

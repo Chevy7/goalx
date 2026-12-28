@@ -731,8 +731,10 @@ def understat_training_rows(
         FROM understat_matches
         WHERE league = ? AND is_result = 1
           AND npxg_home IS NOT NULL AND npxg_away IS NOT NULL
-          AND datetime_utc < ?
+          AND julianday(datetime_utc) < julianday(?)
+          AND julianday(observed_at) <= julianday(?)
+          AND julianday(first_seen_at) <= julianday(?)
         ORDER BY datetime_utc
         """,
-        (league, through_iso),
+        (league, through_iso, through_iso, through_iso),
     ).fetchall()

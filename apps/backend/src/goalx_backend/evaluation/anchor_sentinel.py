@@ -144,7 +144,9 @@ def make_srct_reader(conn: sqlite3.Connection, duck_con: DuckCon) -> SrctReader:
             str(row["home_name"]),
             str(row["away_name"]),
             str(row["kickoff_utc"]),
-            sid=mapping.srct_sid_for_fixture_strict(conn, int(row["id"])),
+            sid=mapping.srct_sid_for_fixture_strict(
+                conn, int(row["id"]), as_of=str(row["kickoff_utc"])
+            ),
         )
 
     return read
@@ -309,6 +311,7 @@ def compute_week(
     iso_week: int,
     *,
     srct_reader: SrctReader,
+    raw_root: Path | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """
@@ -324,7 +327,7 @@ def compute_week(
         fid = int(row["id"])
         srct_legs[fid] = srct_reader(row)
         pl_legs[fid] = quote_evidence.propline_pinnacle_closing_triplet(
-            conn, fid, str(row["kickoff_utc"])
+            conn, fid, str(row["kickoff_utc"]), raw_root=raw_root
         )
     anchor_present = [fid for fid, leg in srct_legs.items() if leg is not None]
     pairs: list[

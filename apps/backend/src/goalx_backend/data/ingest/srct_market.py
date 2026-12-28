@@ -217,7 +217,7 @@ def _latest_phase(observed_at: int | None, kickoff_ms: int | None) -> str | None
     return "inplay" if observed_at >= kickoff_ms else "pre"
 
 
-def _quote_row(
+def quote_row(
     market: str,
     book: dict[str, object],
     bronze: dict[str, object],
@@ -369,7 +369,7 @@ def build_market_quotes(
                     out.append(
                         season,
                         competition,
-                        _quote_row(market, book, bronze, kickoff_ms, report),
+                        quote_row(market, book, bronze, kickoff_ms, report),
                     )
                     seen_books.add((market, str(book.get("cid"))))
                     if market == MARKET_AH:

@@ -10,15 +10,8 @@ Forecast 生成与内容哈希存证（票 27，ADR 0001/0006；票 47 xG blend 
   百分位区间随 payload 落库（样本数=工件数，alpha 参数化）；
 - 玩法概率推导视图即时计算（视图态不落库，ADR 0006）；
 - 无映射/无模型场次进跳过清单（明确可查）；
-- **xG blend（票 45 实证裁决，票 47 接线）**：五大联赛（understat 覆盖域）
-  上把 goal-DC 工件与 as-of 当日的 xG 版 DC（understat npxG 拟合）做
-  had 线性池 50/50（XG_BLEND_WEIGHT）——矩阵层实现为两网格的算术混合
-  （had 池精确等于实证口径；crs/ttg/hafu 由混合网格推导，保持全玩法
-  一致）。xG 侧无数据/队名解析不到 → 纯 goal-DC（payload.xg_blend=None），
-  model_version 前缀区分（dc- / dc-xgblend-）。CI 口径 = goal bootstrap
-  样本与 xG 点估计逐样本池化（ci_method 注明——低估 xG 侧参数不确定度，
-  诚实标注不冒充）。票 34 前瞻冻结口径不变：评分读赛前最新 Forecast，
-  模型迭代经 model_version 可追溯。
+- xG 工件按联赛、赛季和可见对照窗对齐，逐队按天数与缺场降权。
+  在对数强度空间融合。CI 只保留比分工件和按周重拟合的 xG 工件均可用的样本。
 """
 
 from __future__ import annotations
@@ -27,14 +20,15 @@ import hashlib
 import json
 import math
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import kernel_reads
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import utc_now_iso
-from goalx_backend.modelling import team_align
+from goalx_backend.modelling import process_form, team_align
 from goalx_backend.modelling.dc_model import (
     DCArtifact,
     TrainingRun,
@@ -126,6 +120,41 @@ class XGSide:
     artifact: DCArtifact
     home_title: str
     away_title: str
+    freshness: process_form.Freshness | None = None
+    bootstrap: tuple[DCArtifact, ...] = ()
+    support: tuple[int, int, int] = (0, 0, 0)
+
+
+@dataclass(frozen=True)
+class _ProcessPack:
+    model: DCArtifact
+    index: NameIndex
+    titles: list[str]
+    panel: process_form.Panel
+    bootstrap: tuple[DCArtifact, ...]
+
+
+def _paired_samples(
+    run: TrainingRun, home: str, away: str, xg: XGSide, weight: float, size: int
+) -> tuple[list[list[float]], list[dict[str, float]]]:
+    draws = []
+    probs = []
+    for goal, process in zip(run.bootstrap, xg.bootstrap, strict=False):
+        try:
+            lh, la = goal.lambdas(home, away)
+            xh, xa = process.lambdas(xg.home_title, xg.away_title)
+            pair = [lh**weight * xh ** (1 - weight), la**weight * xa ** (1 - weight)]
+            matrix = ScoreMatrix.from_lambdas(
+                pair[0],
+                pair[1],
+                rho=goal.rho * weight + process.rho * (1 - weight),
+                size=size,
+            )
+        except (KeyError, ValueError):
+            continue
+        draws.append(pair)
+        probs.append(matrix.had())
+    return draws, probs
 
 
 def build_forecast_payload(
@@ -146,17 +175,19 @@ def build_forecast_payload(
     lam_home, lam_away = run.base.lambdas(home_model_team, away_model_team)
     matrix = run.base.predict(home_model_team, away_model_team)
     rho = run.base.rho
-    bootstrap_lambda, had_samples = bootstrap_distribution(
-        run, home_model_team, away_model_team
-    )
+    freshness = xg_side.freshness if xg_side else None
     xg_blend_meta: dict[str, Any] | None = None
-    if xg_side is not None:
+    if xg_side is None or (freshness and freshness.weight == 0):
+        bootstrap_lambda, had_samples = bootstrap_distribution(
+            run, home_model_team, away_model_team
+        )
+    else:
         xg_lam_home, xg_lam_away = xg_side.artifact.lambdas(
             xg_side.home_title, xg_side.away_title
         )
         if min(lam_home, lam_away, xg_lam_home, xg_lam_away) <= 0.0:
             raise ValueError("对数强度融合要求 λ 严格为正")
-        weight = XG_BLEND_WEIGHT
+        weight = 1 - (1 - XG_BLEND_WEIGHT) * (freshness.weight if freshness else 1.0)
         lam_home = math.exp(
             weight * math.log(lam_home) + (1.0 - weight) * math.log(xg_lam_home)
         )
@@ -166,21 +197,16 @@ def build_forecast_payload(
         rho = weight * rho + (1.0 - weight) * xg_side.artifact.rho
         grid_size = len(matrix.grid)
         matrix = ScoreMatrix.from_lambdas(lam_home, lam_away, rho=rho, size=grid_size)
-        log_xg_h = math.log(xg_lam_home)
-        log_xg_a = math.log(xg_lam_away)
-        bootstrap_lambda = [
-            [
-                math.exp(weight * math.log(lh) + (1.0 - weight) * log_xg_h),
-                math.exp(weight * math.log(la) + (1.0 - weight) * log_xg_a),
-            ]
-            for lh, la in bootstrap_lambda
-        ]
-        had_samples = [
-            ScoreMatrix.from_lambdas(lh_b, la_b, rho=rho, size=grid_size).had()
-            for lh_b, la_b in bootstrap_lambda
-        ]
+        bootstrap_lambda, had_samples = _paired_samples(
+            run, home_model_team, away_model_team, xg_side, weight, grid_size
+        )
         xg_blend_meta = {
-            "weight_goal_side": XG_BLEND_WEIGHT,
+            "weight_goal_side": weight,
+            "xg_bootstrap_refits": len(xg_side.bootstrap),
+            "xg_resampling": "iso_week",
+            "deep_switched": xg_side.support[0],
+            "deep_with_xgot": xg_side.support[1],
+            "deep_uncalibrated": xg_side.support[2],
             "xg_model_fingerprint": xg_side.artifact.data_fingerprint,
             "xg_matches": xg_side.artifact.n_matches,
             "xg_as_of": xg_side.artifact.as_of,
@@ -207,6 +233,17 @@ def build_forecast_payload(
         "ci_nominal_level": 1.0 - CI_ALPHA if had_ci is not None else None,
         "ci_effective_samples": len(had_samples),
         "xg_blend": xg_blend_meta,
+        "xg_cutoff_date": freshness.cutoff
+        if freshness
+        else xg_side.artifact.as_of
+        if xg_side
+        else None,
+        "xg_degradation_reason": freshness.reason
+        if freshness
+        else None
+        if xg_side
+        else "no_resolved_process",
+        "xg_sources": asdict(freshness)["teams"] if freshness else {},
     }
 
 
@@ -509,6 +546,7 @@ def generate_forecasts(
     *,
     business_date: str,
     models_dir: str,
+    process_con: kernel_reads.DuckCon | None = None,
     track: str = "ml",
     fixture_ids: tuple[int, ...] | None = None,
     strategy_version_id: int | None = None,
@@ -552,6 +590,7 @@ def generate_forecasts(
         business_date=business_date,
         models_dir=models_dir,
         fixture_ids=fixture_ids,
+        process_con=process_con,
     )
     # 写锁内只做落库：INSERT 隐式开事务并持锁到 commit，慢计算必须全部在前
     _write_forecasts(
@@ -565,6 +604,7 @@ def _compute_forecasts(
     conn: sqlite3.Connection,
     *,
     business_date: str,
+    process_con: kernel_reads.DuckCon | None,
     models_dir: str,
     fixture_ids: tuple[int, ...] | None,
 ) -> tuple[ForecastStats, list[_PendingForecast]]:
@@ -576,7 +616,7 @@ def _compute_forecasts(
     """
     stats = ForecastStats()
     run_cache: dict[str, TrainingRun | None] = {}
-    xg_cache: dict[str, tuple[DCArtifact, NameIndex, list[str]] | None] = {}
+    xg_cache: dict[str, _ProcessPack | None] = {}
     now_iso = datetime.now(UTC).isoformat(timespec="seconds")
     scope: frozenset[int] | None = (
         frozenset(fixture_ids) if fixture_ids is not None else None
@@ -609,7 +649,9 @@ def _compute_forecasts(
             skip(fixture, "no_model")
             continue
         if fd_competition not in xg_cache:
-            xg_cache[fd_competition] = _fit_league_xg(conn, fd_competition, now_iso)
+            xg_cache[fd_competition] = _fit_league_xg(
+                conn, fd_competition, now_iso, len(run.bootstrap), process_con
+            )
         home_model, away_model = _resolve_model_teams(conn, run, fixture)
         if home_model is None or away_model is None:
             skip(
@@ -638,7 +680,10 @@ def _compute_forecasts(
         )
         pending.append(
             _PendingForecast(
-                fixture_id=fixture_id, run=run, xg_side=xg_side, payload=payload
+                fixture_id=fixture_id,
+                run=run,
+                xg_side=xg_side if payload["xg_blend"] else None,
+                payload=payload,
             )
         )
     return stats, pending
@@ -744,7 +789,7 @@ def _first_xg_position(index: NameIndex, names: list[str]) -> int | None:
 
 
 def _resolve_xg_side(
-    xg_pack: tuple[DCArtifact, NameIndex, list[str]] | None,
+    xg_pack: _ProcessPack | None,
     home_names: list[str],
     away_names: list[str],
     stats: ForecastStats,
@@ -757,20 +802,73 @@ def _resolve_xg_side(
     """
     if xg_pack is None:
         return None
-    artifact, index, titles = xg_pack
+    index, titles = xg_pack.index, xg_pack.titles
     home_pos = _first_xg_position(index, home_names)
     away_pos = _first_xg_position(index, away_names)
-    if home_pos is None or away_pos is None:
+    if home_pos is None or away_pos is None or home_pos == away_pos:
         stats.xg_unresolved += 1
         return None
     return XGSide(
-        artifact=artifact, home_title=titles[home_pos], away_title=titles[away_pos]
+        artifact=xg_pack.model,
+        home_title=titles[home_pos],
+        away_title=titles[away_pos],
+        freshness=xg_pack.panel.for_match(titles[home_pos], titles[away_pos]),
+        bootstrap=xg_pack.bootstrap,
+        support=(
+            xg_pack.panel.switched,
+            xg_pack.panel.with_xgot,
+            xg_pack.panel.unscaled,
+        ),
     )
 
 
+def _process_panel(
+    conn: sqlite3.Connection,
+    code: str,
+    at: datetime,
+    rows: list[XGRow],
+    con: kernel_reads.DuckCon | None,
+) -> process_form.Panel:
+    titles = {row.home_team for row in rows} | {row.away_team for row in rows}
+    # Accept exact names or independently curated, unambiguous groups only.
+    candidates = {title: {title} for title in titles}
+    aliases = team_align.trusted_alias_sets(conn)
+    for tid, canonical in fx_store.team_canonical_names(conn).items():
+        names = aliases.get(tid, set()) | {canonical}
+        for name in names:
+            candidates.setdefault(name, set()).update(names & titles)
+    index = {k: next(iter(v)) for k, v in candidates.items() if len(v) == 1}
+    league = next(k for k, v in FD_LEAGUE_MAP.items() if v == code)
+    data = kernel_reads.read_deep_process(con, league, at) if con is not None else []
+    deep = [
+        process_form.ProcessGame(
+            XGRow(d.day, index[d.home], index[d.away], d.home_npxg, d.away_npxg),
+            d.home_xgot,
+            d.away_xgot,
+            d.origin,
+        )
+        for d in data
+        if d.home in index and d.away in index and index[d.home] != index[d.away]
+    ]
+    played = []
+    for match in rs_store.hist_rows_through(conn, code, at.date().isoformat()):
+        home, away = match["home_team"], match["away_team"]
+        if match["fthg"] is None or match["ftag"] is None:
+            continue
+        if home in index or away in index:
+            played.append(
+                (str(match["match_date"]), index.get(home, home), index.get(away, away))
+            )
+    return process_form.prepare(rows, deep, played, at.date())
+
+
 def _fit_league_xg(
-    conn: sqlite3.Connection, fd_competition: str, now_iso: str
-) -> tuple[DCArtifact, NameIndex, list[str]] | None:
+    conn: sqlite3.Connection,
+    fd_competition: str,
+    now_iso: str,
+    n_boot: int,
+    process_con: kernel_reads.DuckCon | None,
+) -> _ProcessPack | None:
     """
     拟合该联赛的 xG 版 DC（as-of 当日）+ 队名解析索引（title → 位置）。
 
@@ -793,13 +891,22 @@ def _fit_league_xg(
         )
         for row in rows
     ]
+    panel = _process_panel(
+        conn, fd_competition, datetime.fromisoformat(now_iso), xg_rows, process_con
+    )
+    xg_rows = panel.rows
     try:
         artifact = fit_xg_dc(xg_rows, competition=f"xg-{fd_competition}")
     except ValueError:
         return None
     titles = sorted({r.home_team for r in xg_rows} | {r.away_team for r in xg_rows})
     index = NameIndex.build({title: pos for pos, title in enumerate(titles)})
-    return artifact, index, titles
+    samples = (
+        process_form.week_bootstrap(xg_rows, f"xg-{fd_competition}", n_boot)
+        if any(c["combined"].weight for c in panel.clocks.values())
+        else ()
+    )
+    return _ProcessPack(artifact, index, titles, panel, samples)
 
 
 def forecast_matrix_from_payload(payload: dict[str, Any]) -> ScoreMatrix:

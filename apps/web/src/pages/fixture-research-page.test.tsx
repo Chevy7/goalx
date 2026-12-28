@@ -6,6 +6,7 @@ import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
 import { fixtureEvidenceFixture, researchFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
+import { mockSelection } from "../mocks/valuations";
 import { router } from "../router";
 
 const chartMock = { setOption: vi.fn(), dispose: vi.fn(), resize: vi.fn() };
@@ -84,11 +85,15 @@ test("renders summary tab with consensus, model diagnostic without jargon, Polym
 	expect(within(consensus).getByTestId("consensus-low-confidence")).toHaveTextContent("共识低置信");
 
 	const model = screen.getByTestId("research-model");
-	expect(within(model).getByTestId("model-diagnostic-badge")).toHaveTextContent("参考诊断");
+	expect(within(model).getByTestId("model-diagnostic-badge")).toHaveTextContent("参考诊断（不驱动准入）");
 	expect(model).not.toHaveTextContent("E-18");
 	expect(model).toHaveTextContent("主胜 58.0%");
-	expect(within(model).getByText("主胜 +11.4%")).toHaveClass("text-profit");
-	expect(within(model).getByText("客胜 -33.4%")).toHaveClass("text-loss");
+	for (const value of ["主胜 +11.4%", "客胜 -33.4%"]) {
+		const diagnostic = within(model).getByText(value);
+		expect(diagnostic).toHaveClass("text-muted-foreground");
+		expect(diagnostic).not.toHaveClass("text-profit");
+		expect(diagnostic).not.toHaveClass("text-loss");
+	}
 
 	expect(screen.getByTestId("cross-venue-hedge-calc")).toBeInTheDocument();
 	expect(screen.getByRole("navigation", { name: "返回" })).toHaveTextContent("返回作战台");
@@ -193,6 +198,11 @@ test("evidence chain renders sparse data honestly: missing tracks, no intels, de
 });
 
 test("picks into the UnifiedSlipDock and creates a suggestion in place", async () => {
+	server.use(
+		http.get("*/api/v1/fixtures/:id/research", () =>
+			HttpResponse.json({ ...researchFixture, valuations: [mockSelection(1, "had", "h", 1.92, null, 0.053)] }),
+		),
+	);
 	const user = userEvent.setup();
 	const captured: { body: unknown } = { body: null };
 	mockCreatedBet(88, captured);
@@ -555,11 +565,16 @@ test("Ex-A2: de-vigs 90% soft book without false ↑ warning, marks incomplete b
 						captured_at: "2026-12-27T08:01:00Z",
 					},
 				],
+				valuations: [
+					mockSelection(1, "hhad", "h", 2.25, -1, 0.0125),
+					mockSelection(1, "ttg", "2", 3.4, null, 0.03),
+					mockSelection(1, "crs", "2:1", 8.5, null, 0.02),
+				],
 				hhad_quote: {
 					goal_line: -1,
-					odds: { h: 3.4, d: 3.55, a: 1.82 },
-					probability: { h: 0.34, d: 0.25, a: 0.41 },
-					ev_lower: { h: 0.06, d: -0.15, a: -0.28 },
+					odds: { h: 2.25, d: 3.55, a: 1.82 },
+					probability: { h: 0.48, d: 0.25, a: 0.27 },
+					ev_lower: { h: 0.0125, d: -0.15, a: -0.28 },
 					single_eligible: true,
 					sale_state: "on_sale",
 					pickable: true,
@@ -631,11 +646,21 @@ test("Ex-A2: de-vigs 90% soft book without false ↑ warning, marks incomplete b
 	// Switch to matrix tab and click 2:1 cell -> adds CRS 2:1 @8.50 leg directly to UnifiedSlipDock!
 	await user.click(screen.getByTestId("research-tab-matrix"));
 	const cell21 = await screen.findByTestId("matrix-cell-2-1");
-	await user.click(cell21);
-	// Also test HHAD, TTG, and CRS "other" strips + toggling off 2:1
 	await user.click(screen.getByTestId("pick-hhad-h"));
+	expect(screen.getByTestId("pick-hhad-h")).toHaveAttribute(
+		"title",
+		"点估 48.00% · σ 2.00pp · 下界 45.00% · EV下界 +1.25%",
+	);
+	await user.click(screen.getByTestId("dock-tab-slip"));
+	expect(await screen.findByTestId("unified-slip-legs")).toHaveTextContent(
+		"点估 48.00% · σ 2.00pp · 下界 45.00% · EV下界 +1.25%",
+	);
+	await user.click(screen.getByTestId("unified-slip-kelly-btn"));
+	expect(await screen.findByTestId("unified-slip-kelly-result")).toHaveTextContent("¥100");
+	await user.click(cell21);
+	// Also test TTG and negative CRS abstention.
 	await user.click(screen.getByTestId("pick-ttg-2"));
-	await user.click(screen.getByTestId("pick-crs-h_other"));
+	expect(screen.getByTestId("pick-crs-h_other")).toBeDisabled();
 	await user.click(screen.getByTestId("dock-tab-slip"));
 	const dockLegs = await screen.findByTestId("unified-slip-legs");
 	expect(dockLegs).toHaveTextContent("CRS");
@@ -644,5 +669,5 @@ test("Ex-A2: de-vigs 90% soft book without false ↑ warning, marks incomplete b
 	expect(dockLegs).toHaveTextContent("总进球 2球");
 	// Toggle off 2:1 cell and h_other
 	await user.click(cell21);
-	await user.click(screen.getByTestId("pick-crs-h_other"));
+	expect(screen.getByTestId("pick-crs-h_other")).toBeDisabled();
 });

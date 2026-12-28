@@ -218,7 +218,7 @@ def test_anchor_asof_and_closing_triplets_isolate_far_rows() -> None:
         ) == (2.0, 3.2, 3.6)
         assert quote_evidence.srct_anchor_triplets_at_cutoffs(
             con, [(SID, (KICKOFF - timedelta(hours=1), KICKOFF))]
-        ) == [[(2.0, 3.2, 3.6), (2.0, 3.2, 3.6)]]
+        ) == [[None, (2.0, 3.2, 3.6)]]  # 第一切点尚未收到
     assert ledger.by_sid == {SID: 2}
 
 

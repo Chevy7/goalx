@@ -20,6 +20,7 @@ import {
 } from "../lib/combo-engine";
 import { allocateDutchingStakes } from "../lib/dutching";
 import { bankrollKey, goalsMarketKey } from "../lib/query-keys";
+import { eligible, selectionSnapshot } from "../lib/selection-valuation";
 import { dayNoteOf, signedCny, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 import { workstationActions } from "../lib/workstation-store";
@@ -104,6 +105,11 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 			setMessage(null);
 			return;
 		}
+		const valuation = selectionSnapshot(fixture, pickedMarket, selection.code, selection.odds);
+		if (fixture.valuations !== undefined && (!valuation || !eligible(valuation, now))) {
+			setMessage("该选项缺少可执行估值，请刷新核价");
+			return;
+		}
 		const allSameFixtureMarket =
 			legs.length > 0 && legs.every((leg) => leg.fixture_id === fixture.fixture_id && leg.market === pickedMarket);
 		const cap = allSameFixtureMarket ? MAX_SAME_FIXTURE_DUTCHING_LEGS : MAX_GOALS_LEGS;
@@ -124,7 +130,8 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 				selection: selection.code,
 				label: goalsLabel(pickedMarket, selection.code),
 				odds: selection.odds,
-				ev: selection.ev ?? null,
+				ev: valuation?.ev_lower ?? selection.ev ?? null,
+				valuation,
 				request_id: newRequestId(),
 			},
 		]);
@@ -172,6 +179,7 @@ export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean
 				label: goalsLabel(pickEntry.market, pickEntry.selection),
 				odds: pickEntry.odds,
 				ev: pickEntry.ev,
+				valuation: selectionSnapshot(pickEntry.fixture, pickEntry.market, pickEntry.selection, pickEntry.odds),
 				request_id: newRequestId(),
 			})),
 		);

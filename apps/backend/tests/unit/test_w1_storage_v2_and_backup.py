@@ -141,7 +141,12 @@ def _make_archive_with_timestamp(
     profile: storage_backup.BackupProfile = "core",
 ) -> Path:
     receipt = storage_backup.backup_workstation(
-        layout, profile=profile, backup_dir=backup_dir, force=True
+        # 先保留全部测试输入。写入时的例行轮换不能抢先修剪 GFS 的样本。
+        layout,
+        profile=profile,
+        backup_dir=backup_dir,
+        force=True,
+        policy=storage_backup.BackupPolicy(gfs_daily_keep=21),
     )
     src_archive = Path(str(receipt["archive_path"]))
     src_checksum = Path(str(receipt["checksum_path"]))
@@ -460,6 +465,7 @@ def test_backup_dedup_space_breaker_config_error_and_gfs(tmp_path: Path) -> None
     for weeks_ago in (4, 5, 6):
         _make_archive_with_timestamp(layout, gfs_dir, base - timedelta(weeks=weeks_ago))
 
+    assert len(list(gfs_dir.glob("goalx-core-*.tar.gz"))) == 18
     pruned, retained_count, _total_bytes = storage_backup.prune_backups(
         gfs_dir,
         "core",

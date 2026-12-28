@@ -9,14 +9,14 @@ BASE_TICKET_YUAN = 2
 MARKET_MAX_PARLAY_LEGS: dict[str, int] = {
     "crs": 4,
     "ttg": 6,
-    "hafu": 6,
+    "hafu": 4,
     "had": 8,
     "hhad": 8,
 }
 
 
 def max_parlay_legs_for_markets(markets: Iterable[str]) -> int:
-    """组合串关最高腿数 = 票内各玩法上限的最小值（crs≤4, ttg/hafu≤6, had/hhad≤8）。"""
+    """组合串关最高腿数 = 票内各玩法上限的最小值（crs/hafu≤4, ttg≤6, had/hhad≤8）。"""
     caps = [MARKET_MAX_PARLAY_LEGS.get(m, 8) for m in markets]
     return min(caps) if caps else 8
 

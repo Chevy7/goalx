@@ -62,7 +62,7 @@ def _match(
     match_id: str,
     markets: dict[str, object],
     *,
-    sell_status: int | None = None,
+    sell_status: int | None = 1,
     single: int | None = None,
     betting_single: int = 0,
     teams: tuple[str, str] | None = None,
@@ -887,7 +887,7 @@ def _switched_payload(
     match_id: str,
     *,
     all_up: int = 1,
-    sell_status: int | None = None,
+    sell_status: int | None = 1,
     formulas: dict[str, list[str]] | None = None,
     had: tuple[str, str, str] = ("2.10", "3.20", "3.40"),
     update: str = "20:00:00",
@@ -1095,7 +1095,7 @@ def test_single_switch_falls_back_to_raw_without_market_row(db, tmp_path: Path) 
     had = menu.market("had")
     assert had is not None
     assert had.single_eligible is False  # 原文 poolList：had 单关关
-    assert had.sale_state == "on_sale"  # 挂单自身 sellStatus 缺失=端点在售
+    assert had.sale_state == "on_sale"  # 挂单自身明确在售
 
 
 def test_single_switch_takes_the_newer_evidence(db, tmp_path: Path) -> None:
@@ -1688,7 +1688,9 @@ def test_confirmation_link_joins_same_beat_prices_without_raw(
 def test_confirmation_menu_does_not_touch_raw(db, tmp_path: Path) -> None:
     """原文整份不可得（目录不存在）时，确认关联读口照常给出同拍价。"""
     _capture(db, tmp_path, _switched_payload("101", update="20:00:00"), T0)
-    obs = db.execute("SELECT MAX(id) FROM quote_observations").fetchone()[0]
+    obs = db.execute(
+        "SELECT MAX(id) FROM quote_observations WHERE source='sporttery'"
+    ).fetchone()[0]
     fid = _fixture_id(db, "101")
     assert jc_menu.menu_at_anchor(db, tmp_path / "gone", fid, _ms(T0 + MIN)) is None
     confirmed = jc_menu.confirmed_menu(db, int(obs), fid)
@@ -1701,7 +1703,11 @@ def test_confirmation_menu_does_not_touch_raw(db, tmp_path: Path) -> None:
 def test_confirmation_menu_flags_ambiguous_natural_key(db, tmp_path: Path) -> None:
     """自然键歧义（同价钟下同一选项两个价）fail-closed：该玩法不进菜单并计数。"""
     _capture(db, tmp_path, _switched_payload("101", update="20:00:00"), T0)
-    obs = int(db.execute("SELECT MAX(id) FROM quote_observations").fetchone()[0])
+    obs = int(
+        db.execute(
+            "SELECT MAX(id) FROM quote_observations WHERE source='sporttery'"
+        ).fetchone()[0]
+    )
     fid = _fixture_id(db, "101")
     # 手工塞一行同自然键前缀、不同价的快照（现实中未观测到，防御）
     db.execute(
@@ -1721,3 +1727,127 @@ def test_confirmation_menu_flags_ambiguous_natural_key(db, tmp_path: Path) -> No
     assert "had" not in confirmed.markets
     assert confirmed.skipped == {"ambiguous_natural_key": 1}
     assert confirmed.market("ttg") is not None  # 其余玩法照常
+
+
+def test_v7_ticket_reader_uses_one_published_page_and_actual_clocks(db, tmp_path):
+    from goalx_backend.betting import decision
+    from goalx_backend.data import decision_supply
+    from goalx_backend.data.selection import Unpriced
+
+    now = T0 + timedelta(hours=2)
+    payload = _switched_payload("101", formulas={"had": ["2x1", "4x1"]})
+    oid = _capture(db, tmp_path, payload, now)
+    fid = _fixture_id(db, "101")
+    page = decision_supply.menu_receipt(db, now)
+    assert page
+    assert page.oid == oid
+    assert page.seen == now
+    book = decision.read_book(db, now)
+    assert len(book) == 54
+    assert all(isinstance(item.value, Unpriced) for item in book.values())
+    v = book[fid, "had", "h"].value
+    assert v.quote_published_at_utc == now == v.quote_confirmed_at_utc
+    assert v.ticket_accepted_at_utc is None
+    assert "missing_reference" in v.reasons
+    assert not decision.read_book(db, now - timedelta(seconds=1))
+    assert decision.read_book(db, now + MIN)
+    assert not decision.read_book(db, now + MIN + timedelta(seconds=1))
+    _capture(db, tmp_path, _payload(), now + timedelta(seconds=1))
+    assert not decision.read_book(db, now + timedelta(seconds=2))
+    assert decision.read_book(db, now)[fid, "had", "h"].value == v
+
+
+def test_official_page_play_permissions_and_early_close_are_independent(db, tmp_path):
+    from goalx_backend.betting import decision
+
+    now = T0 + timedelta(hours=2)
+    payload = _switched_payload("101", formulas={"had": ["2x1", "4x1"]})
+    plays = payload["value"]["matchInfoList"][0]["subMatchList"][0]["poolList"]
+    plays[1]["poolStatus"] = "Suspended"
+    del plays[2]["poolStatus"]
+    plays[3].update(poolCloseDate="2026-10-17", poolCloseTime="20:00:00")
+    _capture(db, tmp_path, payload, now)
+    fid = _fixture_id(db, "101")
+    book = decision.read_book(db, now)
+    assert not book[fid, "had", "h"].value.reasons[0].startswith("sale")
+    assert "pool_status_not_selling" in book[fid, "hhad", "h"].value.reasons
+    assert "sale_status_unknown" in book[fid, "ttg", "2"].value.reasons
+    assert "decision_past_salestop" in book[fid, "crs", "2:1"].value.reasons
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_tick_menu_conflict_and_next_microsecond(db, tmp_path, reverse):
+    from goalx_backend.data.decision_supply import menu_receipt
+
+    t = T0 + timedelta(hours=2, microseconds=123)
+    a = _switched_payload("101")
+    b = _switched_payload("101", had=("2.11", "3.20", "3.40"))
+    if reverse:
+        a, b = b, a
+    _capture(db, tmp_path, a, t)
+    _capture(db, tmp_path, a, t)
+    assert menu_receipt(db, t)
+    _capture(db, tmp_path, b, t)
+    assert menu_receipt(db, t) is None
+    later = t + timedelta(microseconds=1)
+    page = _capture(db, tmp_path, a, later)
+    assert menu_receipt(db, t) is None
+    actual = menu_receipt(db, later)
+    assert actual is not None
+    assert actual.oid == page
+    assert actual.seen == later
+
+
+def test_fixed_anchor_uses_published_menu_and_honors_removal(db, tmp_path):
+    import json
+
+    from goalx_backend.data import ops_sentinel
+    from goalx_backend.evaluation import baseline_freeze as bf
+
+    now = T0 + timedelta(hours=2)
+    oid = _capture(
+        db, tmp_path, _switched_payload("101", formulas={"had": ["2x1"]}), now
+    )
+    later = now + timedelta(seconds=2)
+    _capture(db, tmp_path, _payload(), later)
+    stats = bf.freeze_anchor_baselines(
+        db, anchor_label="16:30", business_date="2026-10-17", cutoff_at=now.isoformat()
+    )
+    assert stats.jc_frozen == 1
+    record = db.execute(
+        "SELECT evidence FROM market_baseline_snapshots WHERE source='jc_official'"
+    ).fetchone()
+    assert json.loads(record[0])["observation_id"] == oid
+    stats = bf.freeze_anchor_baselines(
+        db,
+        anchor_label="21:00",
+        business_date="2026-10-17",
+        cutoff_at=later.isoformat(),
+    )
+    assert stats.jc_absent == 1
+    for at, expected in ((now, 100.0), (later, 0.0)):
+        matrix = ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=at)
+        assert matrix["competitions"][0]["jc_pct"] == expected
+
+
+def test_match_stop_supersedes_a_still_fresh_play(db, tmp_path):
+    from goalx_backend.data import decision_supply, decision_window
+
+    now = T0 + timedelta(hours=2)
+    _capture(db, tmp_path, _switched_payload("101", formulas={"had": ["2x1"]}), now)
+    fid = _fixture_id(db, "101")
+    later = now + timedelta(seconds=15)
+    db.execute(
+        """INSERT INTO sale_statuses(fixture_id,market_code,sale_state,
+        observed_at,created_at) VALUES (?,NULL,'stopped',?,?)""",
+        (fid, later.isoformat(), later.isoformat()),
+    )
+    db.commit()
+    page = decision_supply.menu_receipt(db, later)
+    assert page
+    before = decision_window.official_face(db, page, fid, now)
+    after = decision_window.official_face(db, page, fid, later)
+    assert before is not None
+    assert after is not None
+    assert before.menu.markets["had"].sale_state == "on_sale"
+    assert after.menu.markets["had"].sale_state == "stopped"

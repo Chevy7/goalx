@@ -1,4 +1,5 @@
 import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/goalx";
+import { eligible, selectionSnapshot } from "./selection-valuation";
 import { SELECTIONS, type Selection, signedCny } from "./ui";
 
 /**
@@ -251,8 +252,10 @@ export function buildHadCombo(input: {
 			continue;
 		}
 		for (const selection of SELECTIONS) {
-			const ev = fixture.ev?.[selection];
 			const odds = fixture.jc_odds?.[selection];
+			const v = selectionSnapshot(fixture, "had", selection, odds ?? 0);
+			if (fixture.valuations !== undefined && (!v || !eligible(v, Date.now()) || !v.single_eligible)) continue;
+			const ev = v?.ev_lower ?? fixture.ev?.[selection];
 			if (ev === null || ev === undefined || ev <= 0) {
 				continue;
 			}
@@ -299,7 +302,9 @@ export function buildHadCombo(input: {
 // ---- 进球类（ttg/crs）组合引擎（票 wb-05：参数化复用 had 引擎骨架）----
 
 /** 进球类玩法编码（ttg=总进球 / crs=比分）。 */
-export type GoalsMarket = "ttg" | "crs";
+import type { GoalsMarket } from "./basket-types";
+
+export type { GoalsMarket };
 
 /** 进球类引擎配置：单关为主（不组串）、top-N 独立单关、flat 注额同 had 档。 */
 export const GOALS_COMBO_CONFIG = {
@@ -416,7 +421,9 @@ export function buildGoalsCombo(input: {
 				continue;
 			}
 			for (const sel of (market === "ttg" ? fixture.ttg : fixture.crs)?.selections ?? []) {
-				const evLower = effectiveGoalsConservativeEv(sel);
+				const v = selectionSnapshot(fixture, market, sel.code, sel.odds ?? 0);
+				if (fixture.valuations !== undefined && (!v || !eligible(v, now) || !v.single_eligible)) continue;
+				const evLower = v?.ev_lower ?? effectiveGoalsConservativeEv(sel);
 				if (evLower === null || evLower <= 0) {
 					continue;
 				}
@@ -435,7 +442,7 @@ export function buildGoalsCombo(input: {
 					selection: sel.code,
 					odds: sel.odds,
 					probability: sel.probability,
-					ev: sel.ev,
+					ev: v?.ev_lower ?? sel.ev,
 					score: evLower,
 				});
 			}

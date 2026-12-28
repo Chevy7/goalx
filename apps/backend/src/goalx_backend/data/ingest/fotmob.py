@@ -27,8 +27,9 @@ import pyarrow as pa
 from loguru import logger
 
 from goalx_backend.config import Settings
-from goalx_backend.data import silver
+from goalx_backend.data import news, pit, silver
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.ingest import team_news
 from goalx_backend.db import utc_now_iso
 
 FOTMOB_PROVIDER = "fotmob"
@@ -37,12 +38,14 @@ EXPECTED_LINEUPS_DATASET = "fotmob_expected_lineups"
 INJURIES_DATASET = "fotmob_injuries"
 XG_DATASET = "fotmob_xg"
 FOTMOB_BRONZE_VERSION = "fotmob_match_details_v1"
-FOTMOB_SILVER_VERSION = "fotmob_silver_v1"
+FOTMOB_SILVER_VERSION = "fotmob_silver_v2"
 
 _EXPECTED_LINEUPS_SCHEMA = pa.schema(
     [
         pa.field("match_id", pa.string()),
         pa.field("sid", pa.string()),
+        pa.field("snapshot_bucket", pa.string()),
+        pa.field("content_hash", pa.string()),
         pa.field("side", pa.string()),
         pa.field("player_id", pa.string()),
         pa.field("player_name", pa.string()),
@@ -58,6 +61,8 @@ _INJURIES_SCHEMA = pa.schema(
     [
         pa.field("match_id", pa.string()),
         pa.field("sid", pa.string()),
+        pa.field("snapshot_bucket", pa.string()),
+        pa.field("content_hash", pa.string()),
         pa.field("side", pa.string()),
         pa.field("player_id", pa.string()),
         pa.field("player_name", pa.string()),
@@ -72,6 +77,8 @@ _XG_SCHEMA = pa.schema(
     [
         pa.field("match_id", pa.string()),
         pa.field("sid", pa.string()),
+        pa.field("snapshot_bucket", pa.string()),
+        pa.field("content_hash", pa.string()),
         pa.field("home_xg", pa.float64()),
         pa.field("away_xg", pa.float64()),
         pa.field("home_xgot", pa.float64()),
@@ -132,6 +139,8 @@ def _extract_side_lineup(
                 "side": side,
                 "player_id": str(pid) if pid is not None else None,
                 "player_name": str(name) if name is not None else None,
+                "team_id": str(block.get("id") or block.get("teamId") or ""),
+                "expected_value": silver.to_float(p.get("marketValue")),
                 "is_predicted": bool(pred_flag)
                 if pred_flag is not None
                 else is_predicted,
@@ -159,6 +168,7 @@ def _extract_side_lineup(
                 "side": side,
                 "player_id": str(pid) if pid is not None else None,
                 "player_name": str(name) if name is not None else None,
+                "state": inj.get("status"),
                 "reason": str(reason) if reason is not None else None,
                 "expected_return": (
                     str(expected_return) if expected_return is not None else None
@@ -268,6 +278,9 @@ def parse_match_details(
     return {
         "match_id": match_id,
         "sid": sid,
+        "official": lineup_root.get("confirmed") is True
+        or all(b.get("isPredicted") is False for b in (home_block, away_block)),
+        "kickoff": _as_dict(decoded.get("general")).get("matchTimeUTC"),
         "expected_lineups": h_lu + a_lu,
         "injuries": h_inj + a_inj,
         "xg": [xg_row] if xg_row is not None else [],
@@ -285,13 +298,17 @@ class FotmobCollectStats:
     failed: dict[str, str] = field(default_factory=dict)
 
 
-def collect_match_details(
+def collect_match_details(  # noqa: PLR0913 - transport, clock and independent identity inputs
     store: CorpusStore,
     settings: Settings,
     client: httpx.Client,
     match_ids: Sequence[str],
     *,
     sid_map: Mapping[str, str] | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    resolve: team_news.Resolve | None = None,
+    kickoff: datetime | None = None,
+    refresh: bool = False,
     min_interval_seconds: float = 1.5,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> FotmobCollectStats:
@@ -301,8 +318,10 @@ def collect_match_details(
         stats.stopped = "disabled"
         return stats
     base = settings.fotmob_base_url.rstrip("/")
-    for match_id in match_ids:
-        if store.has(FOTMOB_PROVIDER, MATCH_DETAILS_DATASET, match_id):
+    versions = store.raw_fetched_at_map(FOTMOB_PROVIDER, MATCH_DETAILS_DATASET)
+    covered = {k.rsplit("--", 1)[0] for k in versions if "--" in k}
+    for match_id in dict.fromkeys(match_ids):
+        if not refresh and f"{match_id}--{news.bucket(clock())}" in covered:
             stats.cached += 1
             continue
         if stats.requested > 0 and min_interval_seconds > 0:
@@ -329,13 +348,12 @@ def collect_match_details(
             stats.failed[match_id] = f"{type(exc).__name__}: {exc}"[:120]
             logger.warning("fotmob fetch failed for {}: {}", match_id, exc)
             continue
+        received = clock()
+        key = team_news.raw_key(match_id, received, body)
         raw_ref = store.ingest_raw(
-            FOTMOB_PROVIDER, MATCH_DETAILS_DATASET, match_id, body, ext=".json"
+            FOTMOB_PROVIDER, MATCH_DETAILS_DATASET, key, body, ext=".json"
         )
-        observed_at = (
-            store.raw_fetched_at(FOTMOB_PROVIDER, MATCH_DETAILS_DATASET, match_id)
-            or utc_now_iso()
-        )
+        observed_at = received.isoformat()
         sid = sid_map.get(match_id) if sid_map else None
         try:
             payload = parse_match_details(
@@ -345,6 +363,23 @@ def collect_match_details(
             stats.failed[match_id] = f"{type(exc).__name__}: {exc}"[:120]
             logger.warning("fotmob parse failed for {}: {}", match_id, exc)
             continue
+        if sid:
+            ctx = team_news.Context(
+                sid,
+                kickoff or pit.utc_time(payload["kickoff"]),
+                received,
+                raw_ref.sha256,
+                "fotmob",
+            )
+            ids = [
+                p["player_id"]
+                for p in payload["expected_lineups"]
+                if p.get("player_id")
+            ]
+            sheet = team_news.normalize(
+                ctx, payload, resolve(ids, received) if resolve else {}
+            )
+            news.publish(store, sheet, clock=clock)
         store.append_bronze(
             FOTMOB_PROVIDER,
             MATCH_DETAILS_DATASET,
@@ -353,6 +388,7 @@ def collect_match_details(
                     "provider": FOTMOB_PROVIDER,
                     "dataset": MATCH_DETAILS_DATASET,
                     "sid": sid,
+                    "raw_key": key,
                     "fetched_at": observed_at,
                     "parser_version": FOTMOB_BRONZE_VERSION,
                     "raw_sha": raw_ref.sha256,
@@ -404,7 +440,7 @@ def _bronze_sid_map(store: CorpusStore) -> dict[str, str]:
         mid = payload.get("match_id")
         sid = payload.get("sid")
         if mid is not None and sid is not None and str(sid):
-            resolved[str(mid)] = str(sid)
+            resolved[str(row.get("raw_key") or mid)] = str(sid)
     return resolved
 
 
@@ -425,20 +461,21 @@ def build_fotmob_silver(
 
     if raw_dir.is_dir():
         for path in sorted(raw_dir.glob("*.json.gz")):
-            match_id = path.name.removesuffix(".json.gz")
+            key = path.name.removesuffix(".json.gz")
+            match_id = key.split("--", 1)[0]
             report.files_scanned += 1
-            observed_at, provenance = _resolve_raw_ts(store, match_id, path)
+            observed_at, provenance = _resolve_raw_ts(store, key, path)
             if provenance == "raw_mtime":
                 report.raw_mtime_fallbacks += 1
             try:
                 body = store.read_raw(
-                    FOTMOB_PROVIDER, MATCH_DETAILS_DATASET, match_id, ext=".json"
+                    FOTMOB_PROVIDER, MATCH_DETAILS_DATASET, key, ext=".json"
                 )
             except (OSError, EOFError, zlib.error) as exc:
                 store.quarantine_raw(
                     FOTMOB_PROVIDER,
                     MATCH_DETAILS_DATASET,
-                    match_id,
+                    key,
                     ext=".json",
                     reason=f"fotmob: {type(exc).__name__}: {exc}",
                 )
@@ -448,7 +485,9 @@ def build_fotmob_silver(
                 parsed = parse_match_details(
                     body,
                     match_id=match_id,
-                    sid=known_sids.get(match_id),
+                    sid=known_sids.get(key)
+                    if "--" in key
+                    else known_sids.get(match_id),
                     observed_at=observed_at,
                     timestamp_provenance=provenance,
                 )
@@ -456,6 +495,10 @@ def build_fotmob_silver(
                 logger.warning("fotmob replay parse failed for {}: {}", match_id, exc)
                 report.failed_ids.append(match_id)
                 continue
+            digest = store.raw_sha(FOTMOB_PROVIDER, MATCH_DETAILS_DATASET, key)
+            for row in parsed["expected_lineups"] + parsed["injuries"] + parsed["xg"]:
+                row["snapshot_bucket"] = key.split("--")[1] if "--" in key else None
+                row["content_hash"] = digest
             lineup_rows.extend(parsed["expected_lineups"])
             injury_rows.extend(parsed["injuries"])
             xg_rows.extend(parsed["xg"])

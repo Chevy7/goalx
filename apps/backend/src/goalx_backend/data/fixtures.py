@@ -1042,37 +1042,41 @@ def latest_match_sale_state_asof(
     ).fetchone()
 
 
+def sale_statuses_asof(
+    conn: sqlite3.Connection, fixture_ids: Sequence[int], as_of: str
+) -> dict[tuple[int, str | None], sqlite3.Row]:
+    """Latest status per market and for the whole event, all on the same cut."""
+    if not fixture_ids:
+        return {}
+    rows = conn.execute(
+        """
+        SELECT * FROM (
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY fixture_id,market_code
+                ORDER BY observed_at DESC,id DESC
+            ) AS rn
+            FROM sale_statuses
+            WHERE fixture_id IN (SELECT value FROM json_each(?)) AND observed_at <= ?
+        ) WHERE rn=1
+    """,
+        (json.dumps(list(fixture_ids)), as_of),
+    )
+    return {(int(row["fixture_id"]), row["market_code"]): row for row in rows}
+
+
 def latest_sale_status_asof_bulk(
     conn: sqlite3.Connection,
     fixture_ids: list[int],
     market_code: str,
     as_of: str,
 ) -> dict[int, sqlite3.Row]:
-    """
-    Fixture → as_of 时点最新销售状态（票 04 D12 批量窗口查）。
-
-    与 latest_sale_status_asof 同语义（市场级优先 / observed_at<=as_of /
-    observed_at、id 决胜）；单市场口径——双玩法页各查一条仍为常数条。
-    """
-    if not fixture_ids:
-        return {}
-    placeholders = ", ".join("?" for _ in fixture_ids)
-    rows = conn.execute(
-        f"""
-            SELECT * FROM (
-                SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY fixture_id
-                    ORDER BY (market_code = ?) DESC, observed_at DESC, id DESC
-                ) AS rn
-                FROM sale_statuses
-                WHERE fixture_id IN ({placeholders})
-                  AND observed_at <= ?
-                  AND (market_code = ? OR market_code IS NULL)
-            ) WHERE rn = 1
-        """,  # noqa: S608 占位符拼接
-        [market_code, *fixture_ids, as_of, market_code],
-    ).fetchall()
-    return {int(row["fixture_id"]): row for row in rows}
+    """Use the same market-first fallback as latest_sale_status_asof."""
+    rows = sale_statuses_asof(conn, fixture_ids, as_of)
+    return {
+        fid: row
+        for fid in fixture_ids
+        if (row := rows.get((fid, market_code), rows.get((fid, None)))) is not None
+    }
 
 
 def insert_odds_snapshot(conn: sqlite3.Connection, snap: SnapshotInput) -> int | None:

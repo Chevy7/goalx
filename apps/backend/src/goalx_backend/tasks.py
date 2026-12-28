@@ -79,6 +79,7 @@ from goalx_backend.data import (
     reconcile,
     srct_tenure_reconcile,
     srct_tenure_silver,
+    tm_player_identity,
     today,
 )
 from goalx_backend.data import fixtures as fx_store
@@ -168,12 +169,9 @@ from goalx_backend.evaluation.replay_clock import sale_stop_ms
 from goalx_backend.llm.client import ModelTier, Purpose, glm_chat
 from goalx_backend.llm.collect import collect_pool_intel
 from goalx_backend.llm.collect import stats_dict as intel_stats_dict
-from goalx_backend.llm.fusion import fusion_stats_dict, fusion_sweep
-from goalx_backend.llm.gate import gate_stats_dict, gate_sweep
 from goalx_backend.llm.m3_report import m3_protocol_report
 from goalx_backend.llm.okooo_formation import collect_injury_intel, injury_stats_dict
 from goalx_backend.llm.review import enqueue_post_settle
-from goalx_backend.llm.scout import scout_stats_dict, scout_sweep
 from goalx_backend.llm.sina_intel import collect_sina_injury_intel, sina_stats_dict
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS, train_competition
@@ -307,9 +305,10 @@ def forecast_daily(business_date: str | None = None) -> dict[str, int]:
     """每日在售竞彩场次 ML Forecast 生成（幂等，票 27；五大附 xG blend 票 47）。"""
     settings = get_settings()
     resolved = business_date or fx_store.beijing_business_date()
-    with task_conn() as conn:
+    with task_conn() as conn, corpus_duckdb.reader(settings) as process_con:
         stats = generate_forecasts(
             conn,
+            process_con=process_con,
             business_date=resolved,
             models_dir=str(settings.models_dir),
         )
@@ -573,6 +572,20 @@ def srct_night_run(  # noqa: PLR0913 运行旋钮+测试注入口，cli/flow 共
         store.close()
 
 
+def _linked_players(path: Path, pids: list[str], at: datetime) -> dict[str, str]:
+    if not pids or not path.is_file():
+        return {}
+    try:
+        conn = connect(path, readonly=True)
+        try:
+            return tm_player_identity.verified_starters(conn, pids, at.isoformat())
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.warning("starter identity unavailable: {}", exc)
+        return {}
+
+
 def srct_shift_run(
     *,
     request_cap: int | None = None,
@@ -601,13 +614,13 @@ def srct_shift_run(
     effective_polymarket: frozenset[str] = listed_polymarket_sids
     prematch_degraded: str | None = None
     try:
-        with task_conn() as conn:
+        with task_conn(resolved) as conn:
             prematch = srct_prematch.jc_prematch_candidates(conn, now)
     except (sqlite3.Error, ValueError) as exc:  # I3：坏 kickoff 串只降级本相位
         prematch_degraded = f"{type(exc).__name__}: {exc}"[:120]
         logger.warning("prematch 候选解析降级（{}）：本轮赛前拍让位", exc)
     try:
-        with task_conn() as conn:
+        with task_conn(resolved) as conn:
             listed_sporttery = srct_prematch.jc_listed_sporttery_sids(conn, now)
             if not effective_polymarket:
                 effective_polymarket = mapping.listed_polymarket_srct_sids(conn)
@@ -620,6 +633,11 @@ def srct_shift_run(
                 if client is not None
                 else stack.enter_context(httpx.Client(verify=browser_ssl_context()))
             )
+            decision_conn = None
+            try:
+                decision_conn = stack.enter_context(task_conn(resolved))
+            except sqlite3.Error as exc:
+                prematch_degraded = f"decision supply unavailable: {exc}"[:120]
             stats = srct_shift.run_shift(
                 store,
                 resolved,
@@ -631,6 +649,10 @@ def srct_shift_run(
                 enforce_window=False,
                 now_fn=lambda: now,
                 prematch_candidates=prematch,
+                decision_conn=decision_conn,
+                resolve_players=lambda pids, at: _linked_players(
+                    resolved.research_db_path, pids, at
+                ),
                 listed_sporttery_sids=listed_sporttery,
                 listed_pool_sids=listed_pool_sids,
                 listed_polymarket_sids=effective_polymarket,
@@ -2181,13 +2203,8 @@ def intel_collection() -> dict[str, object]:
 
 
 def scout_line() -> dict[str, object]:
-    """Scout 线（票 10/11）：GLM 三项概率 → gate JS 散度路由 → analyst 复核。"""
-    settings = get_settings()
-    with task_conn() as conn:
-        scout = scout_stats_dict(scout_sweep(conn, settings))
-        gate = gate_stats_dict(gate_sweep(conn, settings))
-        fused = fusion_stats_dict(fusion_sweep(conn, settings))
-    return {**scout, "gate": gate, "fusion": fused}
+    """Retired probability sweep. Structured evidence comes from the news jobs."""
+    return {"status": "observer_only", "calls": 0, "fusion": "retired"}
 
 
 _CONTROL_CATEGORY = "m3_control"
@@ -2655,7 +2672,7 @@ def anchor_sentinel_capture(
             resolved,
             run_client,
             raw_root=resolved.observations_dir,
-            now=moment,
+            now=now,
             sport_keys=sports,
             books=(propline.SENTINEL_BOOK,),
             skip_commenced=True,
@@ -2738,7 +2755,12 @@ def anchor_sentinel_weekly(
                     }
                 srct_reader = anchor_sentinel.make_srct_reader(conn, duck_con)
             report = anchor_sentinel.compute_week(
-                conn, iso_year, iso_week, srct_reader=srct_reader, now=now
+                conn,
+                iso_year,
+                iso_week,
+                srct_reader=srct_reader,
+                now=now,
+                raw_root=resolved.observations_dir,
             )
         finally:
             if duck_con is not None:
@@ -6144,7 +6166,9 @@ def fotmob_sync(
     sid_map: dict[str, str] = {}
     try:
         with task_conn() as conn:
-            sid_map = mapping.confirmed_external_links(conn, "fotmob")
+            sid_map = mapping.confirmed_external_links(
+                conn, "fotmob", at=datetime.now(UTC)
+            )
     except sqlite3.Error as exc:
         logger.warning("fotmob link lookup degraded: {}", exc)
     try:
@@ -6292,25 +6316,40 @@ def core_backup(
 
 def pricing_confirm(
     *,
+    ledger_path: Path | None = None,
     out_path: Path | None = None,
     limit: int | None = None,
     settings: Settings | None = None,
+    source_clock_research: bool = False,
 ) -> dict[str, Any]:
-    """Run sealed 10-year pre-``SaleStop`` PricingKernel confirmation report."""
+    """Report single-grade pricing diagnostics, never economic promotion."""
+    from goalx_backend.data.research_ledger import ledger  # noqa: PLC0415
     from goalx_backend.evaluation import corpus_pricing_confirmation  # noqa: PLC0415
 
+    access = None
+    if ledger_path is not None:
+        with ledger(ledger_path, readonly=True) as store:
+            access = store.access()
     resolved = settings if settings is not None else get_settings()
     db_path = corpus_duckdb.corpus_duckdb_path(resolved.corpus_root)
     duck_con = (
-        duckdb.connect(str(db_path), read_only=True) if db_path.is_file() else None
+        duckdb.connect(str(db_path), read_only=True)
+        if access and access.matches and db_path.is_file()
+        else None
     )
     if duck_con is not None:
         duck_limits.apply_build_limits(duck_con)
     try:
         report = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
             duck_con,
+            access=access,
             research_db_path=resolved.research_db_path,
             limit=limit,
+            evidence_grade=(
+                corpus_pricing_confirmation.EvidenceGrade.SOURCE
+                if source_clock_research
+                else corpus_pricing_confirmation.EvidenceGrade.STRICT
+            ),
         )
     finally:
         if duck_con is not None:

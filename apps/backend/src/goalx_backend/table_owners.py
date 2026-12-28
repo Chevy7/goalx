@@ -28,6 +28,8 @@ OWNERS: dict[str, set[str]] = {
         # duckdb 表函数（非 sqlite 表）：语料 parquet 读归 data 域
         # （gold_repair 差分读 gold parquet；corpus_duckdb 建视图同族）
         "read_parquet",
+        "json_each",  # SQLite table-valued parameter expansion in data readers
+        "evidence",  # separate append-only research ledger
         "odds_snapshots",
         "sale_statuses",
         # 票 08：新鲜度双口径影子测量（data/quote_evidence.py）
@@ -104,6 +106,7 @@ OWNERS: dict[str, set[str]] = {
         "srct_half_stats",
         "srct_match_events",
         "srct_lineups_deep",
+        "prematch_news",
         "srct_injuries_deep",
         "srct_player_ratings",
         "srct_day_halftime",

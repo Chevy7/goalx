@@ -217,6 +217,7 @@ def test_place_single_zero_stake_rejected(db: sqlite3.Connection) -> None:
 # ---- 锚整跑（隔离库 + 冻结时钟，现役路径=auto-v2）----
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_anchor_run_places_flat_singles_and_idempotent_rerun(
     db: sqlite3.Connection,
 ) -> None:
@@ -270,6 +271,7 @@ def test_anchor_run_places_flat_singles_and_idempotent_rerun(
     assert run_row["zero_note"] is None
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_gate_rejection_recorded_via_place(db: sqlite3.Connection, monkeypatch) -> None:
     """闸门拒绝路径（票验收）：资格闸抛 → 该注弃置并计入 gate_rejected。"""
     f1 = _seed_fixture(db, "己", code="周一001")
@@ -308,6 +310,7 @@ def test_gate_rejection_recorded_via_place(db: sqlite3.Connection, monkeypatch) 
     )
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_price_drift_skips_bet(db: sqlite3.Connection) -> None:
     fixture = _seed_fixture(db, "壬", code="周三001")
     _seed_on_sale(db, fixture)
@@ -432,6 +435,7 @@ def test_record_anchor_run_zero_note_inference(db: sqlite3.Connection) -> None:
 # ---- 版本闸 e2e（票 01 消费端最小接线，改挂 v2）----
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_shadow_version_refused_and_live_paper_places(db: sqlite3.Connection) -> None:
     """
     vision-build 票 01 e2e（v2 宿主）：shadow 态版本被引擎拒单且留痕；
@@ -545,6 +549,7 @@ def test_dependency_version_change_refuses_registered_live_triple(
 # ---- sizing 面（票 12 税感知帽，v2 守卫宿主）----
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_live_paper_singles_walk_tax_free_sizing(db: sqlite3.Connection) -> None:
     """
     票 12 参数层接线 e2e（v2 宿主）：live-paper 下单走 sizing 面
@@ -577,6 +582,7 @@ def test_live_paper_singles_walk_tax_free_sizing(db: sqlite3.Connection) -> None
 # ---- 候选面守卫（correctness F4/票 14，共享件经 v2 路径）----
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_kickoff_within_guard_window_excluded(db: sqlite3.Connection) -> None:
     """可购窗口预筛（prereg 近似口径）：开球早于锚+缓冲+前置→排除留痕。"""
     competition = fx_store.upsert_competition(db, "英超", tier=Tier.TIER1)
@@ -607,6 +613,7 @@ def test_kickoff_within_guard_window_excluded(db: sqlite3.Connection) -> None:
     assert stats["bets"] == 0
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_hhad_mixed_or_bad_line_excluded_not_crash(db: sqlite3.Connection) -> None:
     """correctness F4：goal_line 非数值/混线——场排除（不绑错线不炸锚）。"""
     f_ok = _seed_fixture(db, "子", code="周六009")
@@ -637,6 +644,7 @@ def test_hhad_mixed_or_bad_line_excluded_not_crash(db: sqlite3.Connection) -> No
     assert f_bad not in {int(r["fixture_id"]) for r in rows}  # 混线/坏线场被排除
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_prescreen_rejects_stopped_or_non_single_market(db: sqlite3.Connection) -> None:
     """票 14 反例转正：had 在售但 ttg 停售且不允许单关 → ttg 拒（玩法级预筛）。
 

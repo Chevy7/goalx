@@ -423,6 +423,9 @@ class LegInput(BaseModel):
     locked_odds: float = Field(gt=0, allow_inf_nan=False)
     snapshot_id: int | None = None
     goal_line: float | None = None
+    valuation_id: str | None = None
+    valuation_receipt: str | None = None
+    recheck_price: bool | None = None
 
 
 class SettlementInput(BaseModel):

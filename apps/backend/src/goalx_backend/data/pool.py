@@ -902,6 +902,8 @@ class PoolMatchView(BaseModel):
     away_team: str
     fixture_id: int | None = None  # 映射到的竞彩场次（无则 None）
     selections: list[PoolSelectionView]
+    probability_version: str | None = None
+    probability_identified: bool = False
     # goals4 同场档位联合（票 10）：joint["h{i}"]["a{j}"]=P(主 i 档且客 j 档)，
     # 比分矩阵格聚合——主客档相关，不得按边际连乘（路线 D 红线）；
     # 边缘和 == selections 档位概率。非 goals4 / 无预测恒 None。

@@ -7,12 +7,19 @@ playwright 侧跑同一生成器（CLI e2e-corpus）,口径单一。
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from goalx_backend.config import Settings
-from goalx_backend.data import corpus_duckdb, mapping, quote_evidence
+from goalx_backend.data import (
+    corpus_duckdb,
+    decision_supply,
+    decision_window,
+    mapping,
+    quote_evidence,
+)
 from goalx_backend.data.ingest import e2e_corpus
 from goalx_backend.data.today import build_today_view
 from goalx_backend.db import connect, migrate
@@ -90,6 +97,30 @@ def test_running_db_scenarios_and_adjudication(built) -> None:
             s3 = int(by_scenario["no_source"]["fixture_id"])
             s3_verdict = quote_evidence.adjudicate_had_quote(conn, s3, moment)
             assert s3_verdict.eu_books == 0
+    finally:
+        conn.close()
+
+
+def test_corpus_midnight_menu_is_published_and_not_already_closed(
+    tmp_path: Path,
+) -> None:
+    settings = _fixture_settings(tmp_path)
+    # 23:15 Beijing. A kickoff three hours later would already be off sale.
+    cut = datetime(2026, 12, 25, 15, 15, 0, 543210, tzinfo=UTC)
+    conn = connect(settings.db_path)
+    try:
+        migrate(conn)
+        seeded = e2e_corpus.seed_running_db(settings, base=cut)
+        fid = seeded["fixtures"][0]["fixture_id"]
+        assert (
+            decision_supply.menu_receipt(conn, cut - timedelta(microseconds=1)) is None
+        )
+        page = decision_supply.menu_receipt(conn, cut)
+        assert page is not None
+        face = decision_window.official_face(conn, page, fid, cut)
+        assert face is not None
+        assert face.stop("had") > cut
+        assert face.menu.markets["had"].prices == e2e_corpus.JC_HAD
     finally:
         conn.close()
 

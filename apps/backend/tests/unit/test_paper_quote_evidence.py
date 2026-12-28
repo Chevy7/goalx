@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from goalx_backend.config import Settings
@@ -75,14 +76,15 @@ def _refresh_price(conn: sqlite3.Connection, fixture_id: int, odds: float) -> in
     return h_sid
 
 
-def test_paper_price_match_binds_system_paper(tmp_path: Path) -> None:
-    """价一致 → system_paper 标签 + 腿级快照身份落库（验收①）。"""
+@pytest.mark.usefixtures("official_page")
+def test_unversioned_price_match_is_bound_but_excluded(tmp_path: Path) -> None:
+    """同价保留快照。新票须另有估值凭证才进入正式纸面。"""
     client, conn, fixture_id = _client(tmp_path)
     try:
         created = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5))
         assert created.status_code == 201, created.text
         bet = created.json()
-        assert bet["price_source"] == "system_paper"
+        assert bet["price_source"] == "manual_research"
         assert bet["legs"][0]["snapshot_id"] is not None
         # 身份键真实指向 sporttery 快照行
         row = conn.execute(
@@ -96,8 +98,9 @@ def test_paper_price_match_binds_system_paper(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_paper_price_mismatch_409_then_confirm_new_price(tmp_path: Path) -> None:
-    """验收②：提交时报价已变 → 409 返回新价；按新价重提 → system_paper。"""
+    """验收②：提交时报价已变 → 409 返回新价；按新价重提仍须估值凭证。"""
     client, conn, fixture_id = _client(tmp_path)
     try:
         stale = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5))
@@ -113,13 +116,14 @@ def test_paper_price_mismatch_409_then_confirm_new_price(tmp_path: Path) -> None
 
         confirmed = client.post("/api/v1/bets", json=_had_leg(fixture_id, 5.8))
         assert confirmed.status_code == 201
-        assert confirmed.json()["price_source"] == "system_paper"
+        assert confirmed.json()["price_source"] == "manual_research"
         assert confirmed.json()["legs"][0]["snapshot_id"] == new_sid
     finally:
         client.__exit__(None, None, None)
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_manual_price_channel_labels_research(tmp_path: Path) -> None:
     """显式手工价通道（裁决① 的研究出口）：客户端价保留,manual_research。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -137,6 +141,7 @@ def test_manual_price_channel_labels_research(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_unquotable_and_non_had_label_manual_research(tmp_path: Path) -> None:
     """报价不可得（非 had 市场）→ manual_research,不拒建不虚标。"""
     client, _conn, fixture_id = _client(tmp_path)
@@ -145,6 +150,7 @@ def test_unquotable_and_non_had_label_manual_research(tmp_path: Path) -> None:
             "/api/v1/bets",
             json={
                 "mode": "paper",
+                "allow_manual_price": True,
                 "stake": 2,
                 "legs": [
                     {
@@ -164,6 +170,7 @@ def test_unquotable_and_non_had_label_manual_research(tmp_path: Path) -> None:
         _conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_live_label_and_no_tightening(tmp_path: Path) -> None:
     """live 一律 live_backfill：客户端价不做系统约束（不变量：live 不收紧）。"""
     client, _conn, fixture_id = _client(tmp_path)
@@ -178,6 +185,7 @@ def test_live_label_and_no_tightening(tmp_path: Path) -> None:
         _conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_lock_drift_409_then_confirm_updates_leg(tmp_path: Path) -> None:
     """锁定时价重验：价变 409；确认后 locked_odds/快照身份刷新为决策价。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -207,12 +215,17 @@ def test_lock_drift_409_then_confirm_updates_leg(tmp_path: Path) -> None:
         row = conn.execute(
             "SELECT price_source FROM bets WHERE id = ?", (bet_id,)
         ).fetchone()
-        assert row["price_source"] == "system_paper"
+        assert row["price_source"] == "manual_research"
+        assert (
+            client.get("/api/v1/bets").json()[0]["review"]["forward"]
+            == "excluded_price_source"
+        )
     finally:
         client.__exit__(None, None, None)
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_lock_manual_research_not_reverified(tmp_path: Path) -> None:
     """manual_research 锁定不重验不改写（类③自定价；改写反而破坏假设记录）。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -233,6 +246,7 @@ def test_lock_manual_research_not_reverified(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_review_forward_gates_on_price_source(tmp_path: Path) -> None:
     """验收④：仅 system_paper 进正式面——manual_research/历史 NULL 均
     excluded_price_source（裁决③：历史不回溯打标）。"""
@@ -245,6 +259,11 @@ def test_review_forward_gates_on_price_source(tmp_path: Path) -> None:
         system_id = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5)).json()[
             "id"
         ]
+        # 已归档正式成员维持原标签。
+        conn.execute(
+            "UPDATE bets SET price_source='system_paper' WHERE id=?", (system_id,)
+        )
+        conn.commit()
         # 历史形态：抹掉标签模拟 v35 前存量注
         legacy_id = client.post("/api/v1/bets", json=_had_leg(fixture_id, 6.5)).json()[
             "id"

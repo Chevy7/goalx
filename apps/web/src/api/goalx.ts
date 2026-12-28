@@ -552,6 +552,14 @@ export function triggerOpsRecovery(action: OpsRecoveryAction): Promise<OpsRecove
 
 // --- Ticket 11: Tax cliff, Baker-McHale portfolio Kelly & execution receipts ---
 
+export type SelectionValuation = Schemas["Selection"];
+export type PricedSelection = Schemas["CanonicalSelectionValuation"];
+export type LegRef = Schemas["LegRef"];
+export type TicketValuation = Schemas["Joint"];
+export function quoteTicket(payload: Schemas["TicketQuoteRequest"]): Promise<TicketValuation> {
+	return unwrap(client.POST("/api/v1/bets/ticket-valuation", { body: payload }));
+}
+
 export type TaxCliffRequest = Schemas["TaxCliffRequest"];
 export type TaxCliffEvaluation = Schemas["TaxCliffEvaluation"];
 export type TaxGroupExposure = Schemas["TaxGroupExposureView"];

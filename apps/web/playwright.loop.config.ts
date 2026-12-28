@@ -30,7 +30,7 @@ export default defineConfig({
 	globalSetup: "./e2e/loop-global-setup",
 	webServer: [
 		{
-			command: `uv run --no-sync python -m goalx_backend.server goalx_backend.main:app --interface asgi --host 127.0.0.1 --port ${backendPort}`,
+			command: `uv run --no-sync python -m goalx_backend.server apps.backend.tests.fixtures.paper_app:app --interface asgi --host 127.0.0.1 --port ${backendPort}`,
 			url: `http://127.0.0.1:${backendPort}/healthz`,
 			reuseExistingServer: false,
 			cwd: repoRoot,

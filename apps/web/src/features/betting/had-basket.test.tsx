@@ -7,6 +7,7 @@ import type { TodayFixture } from "../../api/goalx";
 import type { PickableFixture } from "../../components/had-quote-ui";
 import { basketStore } from "../../lib/basket-store";
 import { server } from "../../mocks/server";
+import { mockSelection } from "../../mocks/valuations";
 import { useHadBasket } from "./had-basket";
 
 /**
@@ -52,7 +53,7 @@ beforeEach(() => {
 	basketStore.reset();
 });
 
-test("pick 落入篮时概率快照；EV 只读快照不查当前页（票 06 验收 1）", () => {
+test("pick 落入篮时概率快照；旧共识快照不可充当准入 EV（票 06 验收 1）", () => {
 	const { wrapper } = withClient();
 	const researchConsensus = { h: 0.53, d: 0.27, a: 0.22 };
 	const { result } = renderHook(
@@ -72,7 +73,7 @@ test("pick 落入篮时概率快照；EV 只读快照不查当前页（票 06 �
 	expect(leg?.probability).toEqual({ value: 0.53, source: "research:consensus", at: null });
 	// 修复前：研究页对每腿用当前场概率（B 场被 A 场 0.53 算成 +59%）
 	if (leg === undefined) throw new Error("leg missing");
-	expect(result.current.legEv(leg)).toBeCloseTo(0.53 * 1.92 - 1, 10);
+	expect(result.current.legEv(leg)).toBeNull();
 
 	// 切到"另一场研究页"（hook 重建、共识截然不同）：既有腿 EV 不漂移
 	const otherPage = renderHook(
@@ -85,7 +86,7 @@ test("pick 落入篮时概率快照；EV 只读快照不查当前页（票 06 �
 		{ wrapper },
 	);
 	if (leg === undefined) throw new Error("leg missing");
-	expect(otherPage.result.current.legEv(leg)).toBeCloseTo(0.53 * 1.92 - 1, 10);
+	expect(otherPage.result.current.legEv(leg)).toBeNull();
 });
 
 test("缺省快照来源=今日列表 eu_prob；时点=欧赔观测钟；无共识=依据缺失 null（票 06 验收 2）", () => {
@@ -146,7 +147,7 @@ test("缺省快照来源=今日列表 eu_prob；时点=欧赔观测钟；无共�
 		at: new Date(new Date("2026-11-07T09:00:00+00:00").getTime() - EU_AGE_SECONDS * 1000).toISOString(),
 	});
 	if (snapLeg === undefined || bareLeg === undefined) throw new Error("legs missing");
-	expect(result.current.legEv(snapLeg)).toBeCloseTo(0.5 * 1.92 - 1, 10);
+	expect(result.current.legEv(snapLeg)).toBeNull();
 	expect(bareLeg.probability).toBeNull();
 	expect(result.current.legEv(bareLeg)).toBeNull(); // 不冒充
 });
@@ -181,7 +182,7 @@ test("提交飞行中，别页编辑被门拦下；settle 后清腿落库（票 
 	const { wrapper } = withClient();
 	const pageA = renderHook(() => useHadBasket(Date.now(), []), { wrapper });
 	act(() => {
-		pageA.result.current.pick(PICKABLE, "h", 1.92);
+		pageA.result.current.pick({ ...PICKABLE, valuations: [mockSelection(1, "had", "h", 1.92)] }, "h", 1.92);
 	});
 	expect(pageA.result.current.legs).toHaveLength(1);
 
@@ -228,7 +229,7 @@ test("跨页飞行中同场换选：编辑被门拦且不报「已替换」（�
 	const { wrapper } = withClient();
 	const pageA = renderHook(() => useHadBasket(Date.now(), []), { wrapper });
 	act(() => {
-		pageA.result.current.pick(PICKABLE, "h", 1.92);
+		pageA.result.current.pick({ ...PICKABLE, valuations: [mockSelection(1, "had", "h", 1.92)] }, "h", 1.92);
 	});
 
 	// 别页提交挂起 → 全局 hadPending

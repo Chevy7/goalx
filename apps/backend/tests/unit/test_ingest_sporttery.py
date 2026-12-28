@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import sqlite3
+from copy import deepcopy
 from datetime import UTC, datetime
 
 import httpx
@@ -25,6 +26,7 @@ SAMPLE = {
                 "subMatchList": [
                     {
                         "matchId": 2041430,
+                        "sellStatus": "1",
                         "matchNumStr": "周六026",
                         "leagueAbbName": "荷甲",
                         "leagueAllName": "荷兰甲级联赛",
@@ -186,8 +188,16 @@ def test_capture_records_observation_and_reparse(tmp_path, db) -> None:
     )
     assert second.snapshots == 0
     assert second.duplicate_snapshots == stats.snapshots
-    count = db.execute("SELECT COUNT(*) AS n FROM quote_observations").fetchone()["n"]
+    count = db.execute(
+        "SELECT COUNT(*) AS n FROM quote_observations WHERE source='sporttery'"
+    ).fetchone()["n"]
     assert count == 2
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM quote_observations WHERE source='sporttery-published'"
+        ).fetchone()[0]
+        == 2
+    )
     # 密钥/请求参数不落证据文件
     assert "apiKey" not in raw.decode()
 
@@ -782,19 +792,20 @@ def test_probe_poll_before_open_keeps_polling_no_anchor(db, tmp_path) -> None:
     assert fx_store.sale_window_anchor(db, "2026-09-12") is None
 
 
-def test_probe_poll_field_absent_means_on_sale(db, tmp_path) -> None:
-    """correctness F4 隐性契约钉住：端点语义=字段缺席按 on_sale 记
-    （SAMPLE 原样即无 sellStatus 键）——带内字段缺席首拍即锚。"""
+def test_probe_poll_field_absent_is_unknown(db, tmp_path) -> None:
+    """Missing sellStatus cannot establish an opening anchor."""
+    unknown = deepcopy(SAMPLE)
+    del unknown["value"]["matchInfoList"][0]["subMatchList"][0]["sellStatus"]
     calls: list[str] = []
     sporttery.probe_sale_stops(
         db,
         Settings(),
-        _probe_client(SAMPLE, calls),
+        _probe_client(unknown, calls),
         raw_root=tmp_path,
         now=datetime(2026, 9, 12, 3, 5, tzinfo=UTC),
     )
     assert calls
-    assert fx_store.sale_window_anchor(db, "2026-09-12") == "2026-09-12T03:05:00+00:00"
+    assert fx_store.sale_window_anchor(db, "2026-09-12") is None
 
 
 def test_probe_poll_band_boundaries(db, tmp_path) -> None:
@@ -1253,7 +1264,7 @@ def test_parse_parlay_formulas() -> None:
 
 def test_parse_version_bumped_for_pool_switches() -> None:
     """解析版本随新增字段递增（重解析历史证据以本版本为准）。"""
-    assert sporttery.PARSE_VERSION == "sporttery_calculator_v6"
+    assert sporttery.PARSE_VERSION == "sporttery_calculator_v7"
 
 
 # --- quant-data-repair 票 03 第三批 C4：同拍确认关联（quote_confirmations，v77）---

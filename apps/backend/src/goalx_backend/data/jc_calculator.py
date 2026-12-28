@@ -49,7 +49,7 @@ POOL_CODES = JC_POOL_MARKETS
 # v5（edge-audit 票 14）：hhad/hafu 市场行落库（玩法资格链前向数据面）。
 # v6（quant-data-repair 票 03）：玩法级过关/单关开关与状态（poolList）+ 过关公式
 # （allUpList）；v5 及以前的原行没有这些字段，重解析历史证据以本版本为准。
-PARSE_VERSION = "sporttery_calculator_v6"  # v4=票09 sellStatus 语义修正
+PARSE_VERSION = "sporttery_calculator_v7"  # v7 缺状态不推定在售，保留玩法截止
 
 # sellStatus 原始值 → 内部状态（票 09 语义修正，2026-10-29 考据实证）：
 # 计算器端点只列在售场次（49 份 raw×845 行 matchStatus 全='Selling'）；
@@ -122,6 +122,7 @@ class PoolSwitches:
     betting_single: bool | None
     #: ``poolStatus``（归档恒 ``Selling``）
     status: str | None
+    closes_at: str | None = None
 
 
 #: ``poolStatus`` 的在售字面值；其它取值按不在售处理（消费方 fail-closed）
@@ -151,7 +152,7 @@ class ParsedMatch:
     def sale_state(self) -> str:
         """销售状态（端点只列在售场次；1=在售、2=未开售，未列出值保守 unknown）。"""
         if self.sell_status_raw is None:
-            return "on_sale"
+            return "unknown"
         return SELL_STATUS_MAP.get(self.sell_status_raw, "unknown")
 
     def had_single_eligible(self) -> bool | None:
@@ -264,7 +265,7 @@ def _add_price(prices: dict[str, float], selection: str, value: object) -> None:
         odds = float(str(value))
     except ValueError:
         return
-    if odds > 1.0:
+    if 1.0 < odds < float("inf"):
         prices[selection] = odds
 
 
@@ -273,6 +274,8 @@ _POOL_SWITCH_CODES = frozenset((*GOALS_MARKETS, "had", "hhad", "hafu"))
 
 def _flag_of(value: object) -> bool | None:
     """开关原值（int/str 的 1/0）→ bool；缺失或未知取值 → None（不伪造）。"""
+    if type(value) not in (int, str):
+        return None
     if value in (1, "1"):
         return True
     if value in (0, "0"):
@@ -289,20 +292,31 @@ def _parse_pool_switches(sub_match: dict[str, Any]) -> dict[str, PoolSwitches]:
     ——那边由本结果导出，两处不会漂。
     """
     out: dict[str, PoolSwitches] = {}
+    ambiguous: set[str] = set()
     pools: list[dict[str, Any]] = sub_match.get("poolList") or []
     for pool in pools:
         code = str(pool.get("poolCode", "")).lower()
         if code not in _POOL_SWITCH_CODES:
             continue
+        if code in out:
+            ambiguous.add(code)
         status_raw = pool.get("poolStatus")
+        close_date, close_time = pool.get("poolCloseDate"), pool.get("poolCloseTime")
+        close: str | None = None
+        if close_date or close_time:
+            try:
+                close = _cst_to_utc(str(close_date), str(close_time))
+            except ValueError:
+                continue
         out[code] = PoolSwitches(
             all_up=_flag_of(pool.get("allUp")),
             single=_flag_of(pool.get("single")),
             betting_all_up=_flag_of(pool.get("bettingAllup")),
             betting_single=_flag_of(pool.get("bettingSingle")),
             status=str(status_raw) if status_raw is not None else None,
+            closes_at=close,
         )
-    return out
+    return {k: v for k, v in out.items() if k not in ambiguous}
 
 
 def parse_parlay_formulas(payload: dict[str, Any]) -> dict[str, frozenset[str]] | None:

@@ -1,6 +1,9 @@
 """
 源T 当期班（票 65）：竞彩在售 + 当日完赛场次的盘前四类拍。
 
+在售决策拍另按停售前时间桶优先刷新，按实际接收、原件回读和身份复核登记。
+该阶段复用当期班预算；既有 @close 仅供归档，不能替代决策拍。
+
 替代已停的源B 双拍与欧赔聚合的实时职能（collection-spec §二）。四类拍：
 
 - **开售拍（open）**：sid 首次出现在在售清单 → 拉 1x2d（顺带取联赛/主客/
@@ -57,8 +60,9 @@ from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 
 from goalx_backend.config import Settings
+from goalx_backend.data import decision_supply
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct
+from goalx_backend.data.ingest import srct, srct_decision, team_news
 from goalx_backend.data.ingest.shell import DESKTOP_UA
 from goalx_backend.rate_limit import (
     PRIORITY_LIVE,
@@ -113,6 +117,7 @@ class ShiftStats:
     gap_status: str = (
         ""  # ok(...) / valid_zero_coded_matches(...) / source_payload_invalid
     )
+    decisions: dict[str, int] = field(default_factory=dict)
     requests: int = 0
     raw_new: int = 0
     parsed_ok: int = 0
@@ -468,6 +473,7 @@ def _beat_fetchers(
 ) -> dict[str, Callable[[str], bytes]]:
     """拍端点集：数据集 → 抓取函数（收口口径与夜班同端点同头）。"""
     return {
+        srct.STATS_DATASET: lambda sid: srct.fetch_stats_page(client, settings, sid),
         srct.ODDS_DATASET: lambda sid: srct.fetch_odds_js(client, settings, sid),
         srct.ASIANODDS_DATASET: lambda sid: srct.fetch_asianodds_page(
             client, settings, sid
@@ -875,6 +881,9 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     budget: srct.NightBudget | None = None,
     enforce_window: bool = False,
     prematch_candidates: Sequence[tuple[str, datetime]] | None = None,
+    decision_conn: sqlite3.Connection | None = None,
+    receipt_clock: Callable[[], datetime] | None = None,
+    resolve_players: team_news.Resolve | None = None,
     listed_sporttery_sids: frozenset[str] = frozenset(),
     listed_pool_sids: frozenset[str] = frozenset(),
     listed_polymarket_sids: frozenset[str] = frozenset(),
@@ -893,6 +902,16 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     if not settings.srct_basid_url:
         msg = "srct_basid_url 未配置（当期班入口，票 65 实测真值见 .env）"
         raise RuntimeError(msg)
+    if decision_conn is not None and budget is None:
+        # 15 分钟一班；减去下一班切换和读面发布裕量。网络耗时另受逐请求超时约束。
+        left = (
+            (15 - now.minute % 15) * 60
+            - now.second
+            - decision_supply.RESERVE.total_seconds()
+        )
+        request_cap = min(
+            request_cap, max(1, int(left * srct.RATE_LIMIT_PER_MINUTE / 60))
+        )
     budget = budget if budget is not None else srct.NightBudget(request_cap=request_cap)
     limiter = rate_limiter if rate_limiter is not None else default_limiter()
     bucket = (
@@ -902,6 +921,38 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     )
     jitter_rng = random.Random() if rng is None else rng  # noqa: S311 抖动非加密用途
     fetchers = _beat_fetchers(client, settings)
+    # JC 先于宽域入口与冷历史；用同一个额度和限流器，@close 只留后验用途。
+    if decision_conn is not None:
+        collector = srct_decision.Collector(
+            decision_conn,
+            store,
+            fetchers,
+            limiter,
+            bucket,
+            budget,
+            sleeper,
+            receipt_clock or (lambda: datetime.now(UTC)),
+            parse_match_time,
+        )
+        try:
+            stats.decisions = collector.run(
+                decision_supply.calendar(decision_conn, now)
+            )
+            if budget.failure_streak < budget.failure_streak_cap:
+                auxiliary = decision_supply.calendar(decision_conn, now, auxiliary=True)
+                stats.decisions.update(collector.run_news(auxiliary, resolve_players))
+                if budget.failure_streak < budget.failure_streak_cap and auxiliary:
+                    stats.decisions["fotmob_news"] = collector.supplement(
+                        auxiliary, client, settings
+                    )
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            stats.failed["decision_supply"] = str(exc)[:120]
+        stats.requests += collector.attempts
+        stats.raw_new += collector.raw_new
+        stats.parsed_ok += collector.raw_new
+        if budget.failure_streak >= budget.failure_streak_cap:
+            stats.stopped = "circuit"
+            return stats
     # 范围重评（零网络）先于建档快照：改写后的 in_scope 当拍即生效；放在
     # 入口清单拉取之前——完场行救回不依赖当期班页可达
     reclass = reclassify_scope(

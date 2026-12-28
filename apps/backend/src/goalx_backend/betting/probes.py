@@ -66,13 +66,11 @@ class AutoV2Params:
     """
     auto-v2 探针口径（prereg 修订⑤冻结）。
 
-    校准 ¥6/晚=平注 ¥2×top-3；三条件探针各 ¥2 熄灯待扫描器晋升；
-    池面 ¥20/晚测量帽。可购判定=锚时在售且开球晚于锚+sale_buffer 缓冲
-    +kickoff_guard 开球前置（JC 逐场停售时刻不可查的近似：停售≈开球，
-    凌晨场有高估风险，台账可见；在售/单关按玩法行分别判——票 14 起
-    market_eligibility_problem 单源）。改参数=升版本（prereg C 节纪律）。
+    仅消费完整菜单、已校准且整票税后为正的候选。
+    原版本的估计器指纹、阈值与审批不得静默继承。
     """
 
+    valuation_policy: str = "m1-joint-v1:strict_change_5m:v7"
     single_markets: tuple[str, ...] = ("had", "hhad", "crs", "ttg")
     parlay_markets: tuple[str, ...] = ()
     top_singles: int = 3
@@ -370,6 +368,7 @@ def backfill_bet_clv(
         FROM bets b JOIN bet_legs l ON l.bet_id = b.id
         WHERE b.mode = 'paper' AND b.status IN ('won', 'lost', 'void')
           AND b.clv IS NULL AND b.strategy_version IS NOT NULL
+          AND b.price_source IS NOT 'manual_research' AND b.cancelled_at IS NULL
         ORDER BY b.settled_at DESC, b.id DESC, l.id
         LIMIT ?
         """,

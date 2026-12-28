@@ -582,7 +582,9 @@ def test_kernel_reads_qualify_skips_invalid_latest_tick_and_filters_sharp_books(
                 line DOUBLE,
                 home_water DOUBLE,
                 away_water DOUBLE,
-                season VARCHAR
+                season VARCHAR,
+            published_read_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at),
+            identity_confirmed_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at)
             )
             """
         )

@@ -26,6 +26,7 @@ from goalx_backend.betting.pool_strategy import (
     cold_variants,
     default_base_picks,
     default_pick9_base_picks,
+    market_views,
     target_plan,
 )
 from goalx_backend.data import pool as pool_store
@@ -83,7 +84,7 @@ class PoolPeriodDetailView(BaseModel):
 
 
 CALIBER_TEXT = (
-    "概率 = 模型（映射场次有赛前 Forecast 时）或期次页三向欧指去水；"
+    "有可识别市场估值时共享比分矩阵概率。旧模型与欧指仅作诊断，未认证派彩不得自动出单。"
     "份额 = 实测人气（源B 停采前存量）或 JC 官方赔率去水隐含投影（P0，"
     "share_source=projected 标注，非实测；官方仅开奖后 published 数据）；"
     "估计派彩赔率 = 返奖率 65% ÷ 份额（抽水折算）；"
@@ -256,7 +257,7 @@ def get_pool_period(
         raise HTTPException(status_code=404, detail=f"period {period_no} not found")
     now = utc_now_iso()
     deadline = pool_store.pool_period_deadline(db, pool_period_id)
-    views = pool_store.match_views(db, pool_period_id, now)
+    views = market_views(db, pool_period_id, now)
     state_row = pool_store.pool_state_for_period(db, pool_period_id)
     state = _state_view(state_row)
     bonus_yuan = (
@@ -337,7 +338,7 @@ def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVaria
         raise HTTPException(
             status_code=404, detail=f"period {payload.period_no} not found"
         )
-    views = pool_store.match_views(db, pool_period_id, utc_now_iso())
+    views = market_views(db, pool_period_id, utc_now_iso())
     by_seq = {v.match_seq: v for v in views}
     if payload.base_picks is not None:
         for seq_str, code in payload.base_picks.items():
@@ -417,7 +418,7 @@ def build_target_plan(payload: TargetPlanPayload, db: DbDep) -> TargetPlanView:
         raise HTTPException(
             status_code=404, detail=f"period {payload.period_no} not found"
         )
-    views = pool_store.match_views(db, pool_period_id, utc_now_iso())
+    views = market_views(db, pool_period_id, utc_now_iso())
     try:
         ticket, per_unit, units, reached, note = target_plan(
             views, target_amount=payload.target_amount, risk=payload.risk

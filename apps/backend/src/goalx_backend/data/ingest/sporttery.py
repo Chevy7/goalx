@@ -12,8 +12,7 @@ sporttery 竞彩采集（票 19；票 35 补观测证据）：getMatchCalculator
   observed_at 不可证明，不倒填。
 
 销售状态（票 35，had 部分被票 38 细化，见下节）：
-- 计算器端点只返回在售场次，payload 缺 sellStatus 字段时按 on_sale 记录
-  （端点语义，非伪造）；出现但值未知 → unknown，保守不进正式候选；
+- 仅明确的 sellStatus=1 证明当拍在售。缺字段、未知值均记 unknown。
 - 原票 35 口径：had 块 single 优先，缺失时比赛级 bettingSingle=0 →
   无单关（False），否则未知（None）。
 
@@ -45,8 +44,14 @@ from typing import Any
 import httpx
 
 from goalx_backend.config import Settings
+from goalx_backend.data import (
+    decision_supply,
+    jc_calculator,
+    mapping,
+    observations,
+    price_ledger,
+)
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import jc_calculator, mapping, observations, price_ledger
 from goalx_backend.data.ingest.shell import SPORTTERY_CALC_UA
 from goalx_backend.data.jc_calculator import (
     CST,
@@ -382,7 +387,7 @@ def _capture_pipeline(
     fetched = fetch_calculator(settings, client)
     # observed_at = 收到响应的时间（审计批B #1）：戳取在 fetch 返回之后，
     # 预盖章会让 25s 超时窗内的网络耗时从观测时序里消失
-    observed = (now or datetime.now(UTC)).isoformat(timespec="seconds")
+    observed = (now or datetime.now(UTC)).astimezone(UTC).isoformat()
     matches = parse_matches(fetched.payload)
     parlay_formulas = jc_calculator.parse_parlay_formulas(fetched.payload)
     sha, raw_ref = (
@@ -410,6 +415,10 @@ def _capture_pipeline(
         observation_id=observation_id,
         parlay_formulas=parlay_formulas,
     )
+    if raw_ref is not None:
+        decision_supply.acknowledge_menu(
+            conn, observation_id, matches, lambda: now or datetime.now(UTC)
+        )
     return stats, matches, observation_id
 
 
@@ -524,10 +533,14 @@ def probe_sale_stops(
         )
     ]
     probe = SaleStopProbe(candidates=len(candidates))
-    if not candidates and not _sale_open_poll_due(conn, moment):
+    if (
+        not candidates
+        and not _sale_open_poll_due(conn, moment)
+        and not (window_ids and decision_supply.due_official(moment))
+    ):
         return probe
     stats, matches, observation_id = _capture_pipeline(
-        conn, settings, client, raw_root=raw_root, now=moment
+        conn, settings, client, raw_root=raw_root, now=now
     )
     probe.captured = stats
     probe.observation_id = observation_id

@@ -94,9 +94,11 @@ from goalx_backend.data.leagues import (
 )
 from goalx_backend.data.results import UNDERSTAT_LEAGUES
 from goalx_backend.data.sale_clock import (
+    BEIJING,
     INPLAY_LEAD_MS,
     SALE_DAY_CLOSE,
     SALE_DAY_OPEN,
+    sale_stop_ms,
 )
 from goalx_backend.data.silver import (
     dataset_digest,
@@ -112,7 +114,7 @@ from goalx_backend.odds_math import shin_implied
 # v3（srct-identity-repair 批 3）：配对身份面语义变更——understat 主源补
 # 真名走名字身份轮（≥5 票双语映射、禁比分+日期兜底），fdhist 兜底遇已知
 # 双方名冲突拒配；错配行（审计 427+2/4+行政误排）随之修正或隔离
-GOLD_VERSION = "gold_features_v4"
+GOLD_VERSION = "gold_features_v5"
 
 # ---- 时代分层常量（spec 实现决策：集中一处，下游只读 era 字段）----
 # 定义落零依赖叶子 data/leagues.py（票 13：evaluation 下层经叶子引，本模块
@@ -255,6 +257,9 @@ _SCHEMA = pa.schema(
         _f64("ah_anchor_drift"),
         _f64("ah_anchor_close_home_water"),
         _f64("ah_anchor_close_away_water"),
+        _f64("stop_ou_line"),
+        _f64("stop_ou_home_water"),
+        _f64("stop_ou_away_water"),
         _i32("ou_n_books"),
         _f64("ou_open_line_med"),
         _f64("ou_close_line_med"),
@@ -594,8 +599,9 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
     """
     锚轨迹临场切片（全时代；1x2 锚轨迹 2023/24 起、早时代自然为空）。
 
-    1x2 cid177 与 AH 尖锐级联锚（``47 -> 3 -> 31``，严禁 ``cid8``），开球前
-    1h/24h 时点的末价（arg_max ≤ 界点——时点报价语义，含等于；同刻并列按
+    1x2 cid177 与 AH 尖锐级联锚（47 → 3 → 31，禁用 8），B 级源端时钟。
+    1X2 取停售前 1h。AH 取开球前 1h 与停售较早者。长窗均为开球前 24h。
+    末价（arg_max ≤ 界点，含等于。同刻并列按
     source_order 决胜）。条目 = {"features": 特征列, "pit": 最大 published_at}。
     """
     anchor_scope = _ANCHOR_SCOPE_SQL
@@ -618,7 +624,8 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
                                    v3 := e.away_water, t := epoch_ms(e.published_at)),
                        struct_pack(t := epoch_ms(e.published_at), o := e.source_order))
                    FILTER (WHERE epoch_ms(e.published_at)
-                               <= kickoffs.kickoff_ms - {SLICE_1H_MS}) AS q1h_ah,
+                               <= LEAST(kickoffs.sale_stop_ms,
+                                  kickoffs.kickoff_ms - {SLICE_1H_MS})) AS q1h_ah,
                arg_max(struct_pack(v1 := e.line, v2 := e.home_water,
                                    v3 := e.away_water, t := epoch_ms(e.published_at)),
                        struct_pack(t := epoch_ms(e.published_at), o := e.source_order))
@@ -653,6 +660,32 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
             )
             out[sid_s]["features"]["ah_slice_anchor_bookmaker_id"] = bm
             out[sid_s]["features"]["ah_slice_anchor_tier"] = tier
+    return out
+
+
+def _decision_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
+    """B-only OU opening triplet from a single sharp book, never latest/close."""
+    out = _anchor_slices(con)
+    if not any(
+        row[0] == "open_at" for row in con.execute("DESCRIBE market_quote").fetchall()
+    ):
+        return out
+    rows = con.execute(f"""
+        WITH {_kickoffs_cte()}
+        SELECT m.sid, struct_pack(v1:=open_line,v2:=open_home_water,
+            v3:=open_away_water,t:=epoch_ms(open_at)) AS q
+        FROM market_quote m JOIN kickoffs k ON k.sid=m.sid
+        WHERE market='ou' AND multi='盘1' AND cid IN ('47','3','31')
+          AND epoch_ms(open_at)<=k.sale_stop_ms AND isfinite(open_at)
+          AND isfinite(open_line) AND open_line>0
+          AND isfinite(open_home_water) AND open_home_water>0
+          AND isfinite(open_away_water) AND open_away_water>0
+        QUALIFY row_number() OVER(PARTITION BY m.sid
+            ORDER BY CASE cid WHEN '47' THEN 0 WHEN '3' THEN 1 ELSE 2 END,
+            open_at DESC, observed_at ASC)=1
+    """).fetchall()  # noqa: S608 - fixed shared kickoff CTE
+    for sid, quote in rows:
+        _record_slice_pair(out, str(sid), (("stop_ou", quote),), is_1x2=False)
     return out
 
 
@@ -1292,6 +1325,11 @@ def _assemble_row(f: dict[str, Any], src: _Sources) -> dict[str, Any]:
         row["xg_source"] = "srct"
     row.update(src.fd_by_sid.get(sid, {}))
     row["pit_max_ms"] = _attach_trajectory(row, src)
+    # close_* and phase counts are post-cutoff diagnostics only. Suppress
+    # terminal Asian features altogether for matches sold the previous night.
+    kickoff_ms = int(f["kickoff"].replace(tzinfo=BEIJING).timestamp() * 1000)
+    if sale_stop_ms(kickoff_ms) < kickoff_ms - INPLAY_LEAD_MS:
+        return row
     if sid in src.ah_family:
         row.update({f"ah_{k}": v for k, v in src.ah_family[sid].items()})
     if sid in src.ou_family:
@@ -1396,7 +1434,7 @@ def build_match_features(
             understat_by_sid=understat_by_sid,
             srct_xg=_srct_xg_rows(duck_con),
             close1x2=close1x2,
-            slices=_anchor_slices(duck_con),
+            slices=_decision_slices(duck_con),
             ah_family=ah_family,
             ou_family=ou_family,
             phases=_phase_counts(duck_con),

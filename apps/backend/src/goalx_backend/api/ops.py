@@ -175,6 +175,8 @@ class CompetitionAnchorRowView(BaseModel):
 
     competition: str
     fixtures_n: int
+    identity_linked_n: int
+    cid177_quoted_n: int
     cid177_pct: float
     cid47_pct: float
     propline_pct: float

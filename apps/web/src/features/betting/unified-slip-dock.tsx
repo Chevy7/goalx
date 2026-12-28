@@ -7,9 +7,10 @@ import {
 	type CompanionLegCandidate,
 	type CurrentQuote,
 	createBet,
-	evaluateTaxCliff,
 	fetchBankroll,
+	fetchFixtureResearch,
 	fetchTaxGroupExposure,
+	quoteTicket,
 	recommendCompanionLegs,
 	recommendPortfolioKelly,
 	type TaxCliffEvaluation,
@@ -30,9 +31,15 @@ import {
 	companionLegsKey,
 	invalidateLegQuoteQueries,
 	portfolioKellyKey,
-	taxCliffKey,
 	taxGroupExposureKey,
 } from "../../lib/query-keys";
+import {
+	eligible,
+	formatValuation,
+	legReference,
+	selectionSnapshot,
+	ticketReferences,
+} from "../../lib/selection-valuation";
 import {
 	areTaxLegsCompatible,
 	computeConditionalGroupPrize,
@@ -42,6 +49,7 @@ import {
 	unifiedLegsToTaxRefs,
 } from "../../lib/tax-exposure";
 import { type ExistingBetSummary, errorText, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
+import { useNow } from "../../lib/use-now";
 import { useWorkstation } from "../../lib/workstation-store";
 import { ShopExecutionSheet } from "./shop-execution-sheet";
 import { TaxCliffMeter } from "./tax-cliff-meter";
@@ -68,38 +76,6 @@ export function toDiscreteEvenStake(raw: number): number | null {
 	if (!Number.isFinite(raw) || raw < 2) return null;
 	const even = Math.floor(raw / 2) * 2;
 	return even >= 2 ? even : null;
-}
-
-function jointConservativeProb(legs: UnifiedLeg[], isParlay: boolean): number | null {
-	if (legs.length === 0) return null;
-	if (!isParlay) {
-		return legs[0]?.probability ?? null;
-	}
-	let product = 1;
-	for (const leg of legs) {
-		if (leg.probability === null || leg.probability === undefined || leg.probability <= 0) {
-			return null;
-		}
-		product *= leg.probability;
-	}
-	return product;
-}
-
-function jointSigmaP(legs: UnifiedLeg[]): number {
-	if (legs.length === 0) return 0.015;
-	if (legs.length === 1) return legs[0]?.sigma_p ?? 0.015;
-	let sumSq = 0;
-	for (let i = 0; i < legs.length; i += 1) {
-		const sigmaI = legs[i]?.sigma_p ?? 0.015;
-		let otherProd = 1;
-		for (let j = 0; j < legs.length; j += 1) {
-			if (i !== j) {
-				otherProd *= legs[j]?.probability ?? 0.5;
-			}
-		}
-		sumSq += (otherProd * sigmaI) ** 2;
-	}
-	return Math.min(0.5, Math.sqrt(sumSq));
 }
 
 function formatApiDetail(error: unknown): string {
@@ -158,17 +134,6 @@ function computeUnitExistingPrize(params: {
 	return { taxGroup, existingPrize: Math.round(existing * 100) / 100 };
 }
 
-function computeWalkAwayFloorFromProb(
-	prob: number | null,
-	zone: TaxCliffEvaluation["zone"] | undefined,
-): number | null {
-	if (prob === null || !Number.isFinite(prob) || prob <= 0) return null;
-	if (zone === "dead_zone" || zone === "above_cliff") {
-		return Number((1 / (prob * 0.8)).toFixed(2));
-	}
-	return Number((1 / prob).toFixed(2));
-}
-
 function applyQuotesToLegs(legs: readonly UnifiedLeg[], quotes: readonly CurrentQuote[]): UnifiedLeg[] {
 	return legs.map((leg) => {
 		const hit = quotes.find(
@@ -210,6 +175,7 @@ export function UnifiedSlipDock() {
 	const [shopOpen, setShopOpen] = useState(false);
 	const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
+	const now = useNow();
 	const multiLeg = legs.length >= 2;
 	const duplicateFixture = multiLeg && hasDuplicateFixtures(legs);
 	const parlayCap = maxParlayCap(legs);
@@ -252,27 +218,24 @@ export function UnifiedSlipDock() {
 	);
 
 	// Evaluate EVERY unit (prevents Leg 2+ in singles mode from sneaking into the dead zone).
+	const references = units.map((unit) => ticketReferences(unit, now));
+	const needsValuation = references.some((refs) => refs === null);
 	const unitCliffQueries = useQueries({
 		queries: units.map((unit, idx) => {
-			const unitOdds = unit.map((leg) => leg.odds);
-			const unitProb = jointConservativeProb(unit, unit.length >= 2);
-			const existingPrize = unitExposures[idx]?.existingPrize ?? 0;
-			const effStake = unitStakes[idx] ?? 0;
+			const refs = references[idx];
+			const ticket_id = requestIdForLegs(unit) ?? "single";
+			const stake = unitStakes[idx] ?? 0;
 			return {
-				queryKey: taxCliffKey({
-					leg_odds: unitOdds,
-					stake: effStake,
-					same_group_existing_prize: existingPrize,
-					conservative_prob: unitProb,
-				}),
-				queryFn: () =>
-					evaluateTaxCliff({
-						leg_odds: unitOdds,
-						stake: effStake,
-						same_group_existing_prize: existingPrize,
-						conservative_prob: unitProb,
-					}),
-				enabled: exposureReady && stakeQueryVal !== null && unitOdds.length > 0 && unitOdds.every((o) => o > 1),
+				queryKey: ["ticket-valuation", ticket_id, refs, stake, basket.mode, unitExposures[idx]?.existingPrize],
+				queryFn: async () => {
+					if (!refs) throw new Error("请先重新估值");
+					const q = await quoteTicket({ ticket_id, legs: refs, stake, mode: basket.mode });
+					if (q.valuation_ids.length !== refs.length || refs.some((ref, i) => ref.valuation_id !== q.valuation_ids[i]))
+						throw new Error("报价版本已变");
+					return { ...q.cliff, after_tax_ev: q.after_tax_lower, p_lower: q.p_lower, reasons: q.reasons };
+				},
+				enabled: !activeAsOf && !!refs && exposureReady && stakeValid && stake >= 2,
+				retry: false,
 				staleTime: 10_000,
 			};
 		}),
@@ -294,7 +257,7 @@ export function UnifiedSlipDock() {
 	}
 	const displayUnit = units[displayUnitIdx] ?? [];
 	const displayLegOdds = displayUnit.map((leg) => leg.odds);
-	const displayConsProb = jointConservativeProb(displayUnit, displayUnit.length >= 2);
+	const displayQuote = unitCliffQueries[displayUnitIdx]?.data;
 	const displayExposure = unitExposures[displayUnitIdx] ?? {
 		taxGroup: taxGroupForLegs(displayUnit),
 		existingPrize: 0,
@@ -307,70 +270,19 @@ export function UnifiedSlipDock() {
 		enabled: kellyRequested && legs.length > 0,
 	});
 
-	const kellyTickets = (() => {
-		if (effectiveParlay) {
-			const jointProb = jointConservativeProb(legs, true);
-			if (jointProb === null || jointProb <= 0 || jointProb >= 1) return [];
-			const taxGroup = taxGroupForLegs(legs);
-			const existingPrize =
-				basket.mode === "live" ? computeConditionalGroupPrize(liveOpenBets, taxGroup, unifiedLegsToTaxRefs(legs)) : 0;
-			return [
-				{
-					ticket_id: requestIdForLegs(legs) ?? "parlay",
-					tax_group: taxGroup,
-					correlation_group: legs
-						.map((l) => `${l.fixture_id}:${l.market}:${l.selection}`)
-						.sort()
-						.join("|"),
-					leg_odds: legs.map((l) => l.odds),
-					p_hat: jointProb,
-					sigma_p: jointSigmaP(legs),
-					existing_group_prize: existingPrize,
-				},
-			];
-		}
-		return legs
-			.filter(
-				(leg) =>
-					leg.probability !== null && leg.probability !== undefined && leg.probability > 0 && leg.probability < 1,
-			)
-			.map((leg) => {
-				const taxGroup = taxGroupForLegs([leg]);
-				const existingPrize =
-					basket.mode === "live"
-						? computeConditionalGroupPrize(liveOpenBets, taxGroup, unifiedLegsToTaxRefs([leg]))
-						: 0;
-				return {
-					ticket_id: leg.request_id,
-					tax_group: taxGroup,
-					correlation_group: `${leg.fixture_id}:${leg.market}:${leg.selection}`,
-					leg_odds: [leg.odds],
-					p_hat: leg.probability as number,
-					sigma_p: leg.sigma_p ?? 0.015,
-					existing_group_prize: existingPrize,
-				};
+	const kellyTickets = needsValuation
+		? []
+		: units.flatMap((unit, idx) => {
+				const refs = references[idx];
+				return refs ? [{ ticket_id: requestIdForLegs(unit) ?? "single", legs: refs }] : [];
 			});
-	})();
-
 	const bankrollBalance = bankrollQuery.data?.balance ?? 0;
-	const kellySignature = `${bankrollBalance}:${kellyTickets
-		.map(
-			(t) =>
-				`${t.ticket_id}@${t.tax_group}:${t.correlation_group}:${t.leg_odds.join("x")}:${t.p_hat}:${t.sigma_p}:${t.existing_group_prize}`,
-		)
-		.join("|")}`;
-
+	const kellySignature = JSON.stringify([bankrollBalance, kellyTickets, basket.mode, unitExposures]);
 	const kellyQuery = useQuery({
 		queryKey: portfolioKellyKey(kellySignature),
-		queryFn: () =>
-			recommendPortfolioKelly({
-				bankroll: bankrollBalance,
-				tickets: kellyTickets,
-				kelly_fraction: 0.25,
-				max_single_fraction: 0.05,
-				k_conservative: 1.0,
-			}),
+		queryFn: () => recommendPortfolioKelly({ tickets: kellyTickets, mode: basket.mode }),
 		enabled:
+			!activeAsOf &&
 			exposureReady &&
 			kellyRequested &&
 			kellyTickets.length > 0 &&
@@ -378,6 +290,7 @@ export function UnifiedSlipDock() {
 			!bankrollQuery.isError &&
 			bankrollBalance > 0,
 		staleTime: 10_000,
+		retry: false,
 	});
 
 	function resolveEffectiveUnitStake(unit: UnifiedLeg[]): number {
@@ -392,14 +305,11 @@ export function UnifiedSlipDock() {
 	}
 
 	const submitMutation = useMutation({
-		mutationFn: async (overrideUnits?: UnifiedLeg[][]) => {
-			const targetUnits = overrideUnits ?? units;
-			if (targetUnits.length === 0) throw new Error("选注篮为空");
-			const snapshotFloors = targetUnits.map((unit, idx) => {
-				const prob = jointConservativeProb(unit, unit.length >= 2);
-				const qData = overrideUnits ? undefined : unitCliffQueries[idx]?.data;
-				return qData?.walk_away_odds_floor ?? computeWalkAwayFloorFromProb(prob, qData?.zone);
-			});
+		mutationFn: async () => {
+			const targetUnits = units;
+			if (!targetUnits.length || needsValuation || targetUnits.some((unit) => !ticketReferences(unit, Date.now())))
+				throw new Error("请先重新估值");
+			const snapshotFloors = unitCliffQueries.map((q) => q.data?.walk_away_odds_floor ?? null);
 			await basketStore.withFlight("had", () =>
 				submitBasketUnits({
 					client: queryClient,
@@ -418,6 +328,7 @@ export function UnifiedSlipDock() {
 								market_code: leg.market,
 								selection_code: leg.selection,
 								locked_odds: leg.odds,
+								valuation_id: leg.valuation?.valuation_id ?? null,
 								goal_line: leg.goal_line ?? null,
 							})),
 						}).then((bet) => {
@@ -488,23 +399,26 @@ export function UnifiedSlipDock() {
 		},
 	});
 
-	function handleRetryWithNewPrice() {
-		if (!pendingPriceQuotes || legs.length === 0) return;
-		const updatedLegs = applyQuotesToLegs(legs, pendingPriceQuotes);
-		basketActions.replaceUnifiedLegs(updatedLegs);
-		setPendingPriceQuotes(null);
-		const nextUnits: UnifiedLeg[][] = effectiveParlay ? [updatedLegs] : updatedLegs.map((l) => [l]);
-		// Re-check simple dead-zone safety before immediate retry; if in dead zone, let TaxCliffMeter block
-		const entersDeadZone = nextUnits.some((unit, idx) => {
-			const joint = unit.reduce((acc, l) => acc * l.odds, 1);
-			const st = resolveEffectiveUnitStake(unit);
-			const gross = (Math.round(2 * joint * 100) / 100) * Math.floor(st / 2) + (unitExposures[idx]?.existingPrize ?? 0);
-			return gross > 10_000 && gross <= 12_500;
-		});
-		if (!entersDeadZone) {
-			submitMutation.mutate(nextUnits);
-		}
-	}
+	const refresh = useMutation({
+		mutationFn: async () =>
+			basketStore.withFlight("had", async () => {
+				const expected = pendingPriceQuotes ? applyQuotesToLegs(legs, pendingPriceQuotes) : legs;
+				const ids = [...new Set(expected.map((leg) => leg.fixture_id))];
+				const pages = await Promise.all(ids.map((id) => fetchFixtureResearch(id)));
+				const next = expected.map((leg) => {
+					const page = pages.find((p) => p.fixture_id === leg.fixture_id);
+					const v = page && selectionSnapshot(page, leg.market, leg.selection, leg.odds, leg.goal_line);
+					if (!v || !eligible(v, Date.now())) throw new Error("原选项、价格或证据已失效，请返回盘口重新选择");
+					return { ...leg, valuation: v, single_eligible: v.single_eligible };
+				});
+				basketActions.replaceUnifiedLegs(next);
+				setPendingPriceQuotes(null);
+				setOverrideAccepted(false);
+				setUnitStakeOverrides({});
+				setKellyRequested(false);
+				await queryClient.invalidateQueries({ queryKey: ["ticket-valuation"] });
+			}),
+	});
 
 	function handleRestoreExistingConflict() {
 		if (!pendingConflict) return;
@@ -571,13 +485,14 @@ export function UnifiedSlipDock() {
 		}
 	}
 
-	const isFrozen = submitMutation.isPending || basket.hadPending || basket.goalsPending;
+	const isFrozen = refresh.isPending || submitMutation.isPending || basket.hadPending || basket.goalsPending;
 
 	// Fail closed: require exposure (in live mode) and EVERY unit evaluated cleanly before enabling submit.
 	const allEvaluated =
 		exposureReady &&
 		units.length > 0 &&
-		unitCliffQueries.every((q) => !q.isPending && !q.isError && q.data !== undefined);
+		!needsValuation &&
+		unitCliffQueries.every((q) => !q.isPending && !q.isError && q.data?.reasons.length === 0);
 	const anyDeadZone = unitCliffQueries.some((q) => q.data?.zone === "dead_zone");
 	const anyForbiddenAbove = unitCliffQueries.some(
 		(q) => q.data?.zone === "above_cliff" && !q.data.allow_cross_cliff_override,
@@ -587,40 +502,21 @@ export function UnifiedSlipDock() {
 	);
 
 	const primaryLeg = legs.length === 1 ? legs[0] : undefined;
-	const primaryMarket =
-		primaryLeg && (primaryLeg.market === "had" || primaryLeg.market === "hhad") ? primaryLeg.market : null;
-	const primarySelection =
-		primaryLeg && (primaryLeg.selection === "h" || primaryLeg.selection === "d" || primaryLeg.selection === "a")
-			? primaryLeg.selection
-			: null;
+	const primary = primaryLeg && legReference(primaryLeg, now);
 	const wantsCompanion = Boolean(
 		!activeAsOf &&
 			primaryLeg &&
-			primaryMarket &&
-			primarySelection &&
+			primary &&
 			(primaryLeg.single_eligible === false || basket.slipForm === "parlay") &&
-			primaryLeg.probability !== null &&
-			primaryLeg.probability !== undefined &&
-			primaryLeg.probability > 0 &&
-			primaryLeg.odds > 1 &&
 			stakeValid,
 	);
-	const companionSignature = primaryLeg
-		? `${primaryLeg.fixture_id}:${primaryLeg.market}:${primaryLeg.selection}:${primaryLeg.goal_line ?? ""}:${primaryLeg.odds}:${primaryLeg.probability ?? ""}:${stakeNum}:${basket.mode}`
-		: "";
+	const companionSignature = JSON.stringify([primary, stakeNum, basket.mode]);
 	const companionQuery = useQuery({
 		queryKey: companionLegsKey(companionSignature),
 		queryFn: () => {
-			if (!primaryLeg || !primaryMarket || !primarySelection) throw new Error("missing primary leg");
+			if (!primary) throw new Error("请先重新估值");
 			return recommendCompanionLegs({
-				primary: {
-					fixture_id: primaryLeg.fixture_id,
-					market_code: primaryMarket,
-					selection_code: primarySelection,
-					goal_line: primaryLeg.goal_line ?? null,
-					odds: primaryLeg.odds,
-					p_conservative: primaryLeg.probability as number,
-				},
+				primary,
 				stake: stakeNum,
 				mode: basket.mode,
 				top_k: 3,
@@ -652,11 +548,7 @@ export function UnifiedSlipDock() {
 						odds: cand.odds,
 						single_eligible: cand.is_single,
 						request_id: reqId,
-						probability: {
-							value: cand.p_conservative,
-							source: "today-list:eu_prob",
-							at: null,
-						},
+						valuation: cand.valuation,
 					},
 				]);
 			}
@@ -674,8 +566,7 @@ export function UnifiedSlipDock() {
 				label: `让球${(cand.goal_line ?? 0) > 0 ? `+${cand.goal_line}` : (cand.goal_line ?? 0)} ${selLabel}`,
 				odds: cand.odds,
 				single_eligible: cand.is_single,
-				probability: cand.p_conservative,
-				sigma_p: null,
+				valuation: cand.valuation,
 				request_id: reqId,
 			});
 		} else if (cand.market_code === "ttg" || cand.market_code === "crs") {
@@ -692,7 +583,8 @@ export function UnifiedSlipDock() {
 					selection: cand.selection_code,
 					label: `${cand.market_code.toUpperCase()} ${cand.selection_code}`,
 					odds: cand.odds,
-					ev: cand.joint_after_tax_ev_lower,
+					ev: cand.valuation.ev_lower,
+					valuation: cand.valuation,
 					request_id: reqId,
 				},
 			]);
@@ -816,12 +708,43 @@ export function UnifiedSlipDock() {
 									<p className="mt-0.5 truncate text-foreground">
 										{leg.home_team} vs {leg.away_team} · {leg.label}
 										{leg.goal_line !== null && leg.goal_line !== undefined ? ` (${leg.goal_line})` : ""}
+										{leg.valuation && legReference(leg, now) ? (
+											<span className="block text-muted-foreground">{formatValuation(leg.valuation)}</span>
+										) : null}
 									</p>
 								</li>
 							);
 						})}
 					</ul>
 
+					{needsValuation || unitCliffQueries.some((q) => q.isError) ? (
+						<div role="status" className="space-y-1 text-warning">
+							<p>
+								估值缺失或已过期，已保留原选项和报价。
+								{unitCliffQueries.some((q) => q.isError) ? (
+									<span data-testid="tax-cliff-error">整票核价失败</span>
+								) : null}
+							</p>
+							{!pendingPriceQuotes ? (
+								<button
+									type="button"
+									disabled={isFrozen || !!activeAsOf}
+									className="underline"
+									onClick={() => refresh.mutate()}
+								>
+									重新估值
+								</button>
+							) : null}
+						</div>
+					) : null}
+					{refresh.isError ? <p role="alert">{formatApiDetail(refresh.error)}</p> : null}
+					{unitCliffQueries.map((q, i) =>
+						q.data?.reasons.length ? (
+							<p key={units[i]?.[0]?.request_id} className="text-warning">
+								整票未通过 · {q.data.reasons.join(" / ")}
+							</p>
+						) : null,
+					)}
 					{multiLeg ? (
 						<fieldset className="grid grid-cols-2 gap-1" aria-label="票型选择">
 							<button
@@ -896,7 +819,8 @@ export function UnifiedSlipDock() {
 						legOdds={displayLegOdds}
 						stake={displayStake}
 						sameGroupExistingPrize={displayExposure.existingPrize}
-						conservativeProb={displayConsProb}
+						authoritative={displayQuote ?? null}
+						conservativeProb={displayQuote?.p_lower ?? null}
 						mode={basket.mode}
 						taxGroup={displayExposure.taxGroup}
 						overrideAccepted={overrideAccepted}
@@ -922,7 +846,7 @@ export function UnifiedSlipDock() {
 						</div>
 						{kellyRequested ? (
 							kellyTickets.length === 0 ? (
-								<p className="text-[11px] text-muted-foreground">缺少入篮概率快照，暂无法求解并发凯利。</p>
+								<p className="text-[11px] text-muted-foreground">请先重新估值，再试算凯利。</p>
 							) : bankrollQuery.isPending ? (
 								<p className="text-[11px] text-muted-foreground">读取资金池…</p>
 							) : bankrollQuery.isError ? (
@@ -933,6 +857,8 @@ export function UnifiedSlipDock() {
 								<p data-testid="unified-slip-kelly-unfunded" className="text-[11px] text-muted-foreground">
 									资金池尚未入金（余额 ¥0），暂不给出凯利注额。
 								</p>
+							) : kellyQuery.isError ? (
+								<p className="text-destructive">{formatApiDetail(kellyQuery.error)}</p>
 							) : kellyQuery.isPending ? (
 								<p className="text-[11px] text-muted-foreground">求解中…</p>
 							) : kellyQuery.data ? (
@@ -1064,7 +990,7 @@ export function UnifiedSlipDock() {
 						type="button"
 						data-testid="unified-slip-submit"
 						disabled={cannotSubmit}
-						onClick={() => submitMutation.mutate(undefined)}
+						onClick={() => submitMutation.mutate()}
 						className="w-full rounded-md bg-primary px-3 py-1.5 text-center text-xs font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
 					>
 						{activeAsOf ? "PIT 回放态已锁定" : isFrozen ? "提交中…" : "建立投注建议"}
@@ -1084,10 +1010,10 @@ export function UnifiedSlipDock() {
 							type="button"
 							data-testid="unified-slip-retry-new-price"
 							disabled={isFrozen}
-							onClick={handleRetryWithNewPrice}
+							onClick={() => refresh.mutate()}
 							className="w-full rounded border border-primary bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
 						>
-							按新价重试（保留原幂等键）
+							按新价重新估值（保留原幂等键）
 						</button>
 					) : null}
 					{pendingConflict ? (

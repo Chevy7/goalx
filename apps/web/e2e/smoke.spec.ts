@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { mockSelection } from "../src/mocks/valuations";
 import { expectNoSeriousAxeViolations } from "./axe-baseline";
 
 /**
@@ -517,76 +518,95 @@ test("ask analyst streams AG-UI events end to end", async ({ page }) => {
 });
 
 test("Rule U4: unified slip dock tax-cliff snap and mobile ShopExecutionSheet", async ({ page }) => {
-	await page.addInitScript(() => {
-		window.localStorage.setItem(
-			"goalx:basket",
-			JSON.stringify({
-				hadLegs: [
-					{
-						fixture_id: 101,
-						match_code: "周三001",
-						home_team: "阿森纳",
-						away_team: "拜仁",
-						kickoff_utc: "2026-12-26T20:00:00Z",
-						selection: "h",
-						odds: 1.66,
-						single_eligible: true,
-						request_id: "e2e-had-101",
-						probability: { value: 0.62, source: "today-list:eu_prob", at: null },
-					},
-				],
-				goalsLegs: [],
-				hhadLegs: [
-					{
-						fixture_id: 104,
-						match_code: "周三004",
-						home_team: "巴萨",
-						away_team: "皇马",
-						kickoff_utc: "2026-12-26T22:00:00Z",
-						market: "hhad",
-						selection: "h",
-						goal_line: -1,
-						label: "让球胜",
-						odds: 2.42,
-						single_eligible: true,
-						probability: 0.44,
-						sigma_p: 0.015,
-						request_id: "e2e-hhad-104",
-					},
-				],
-				slipForm: "parlay",
-				stake: "2600",
-				strategyVersion: "",
-				mode: "paper",
-			}),
-		);
+	await page.addInitScript(
+		({ had, hhad }) => {
+			window.localStorage.setItem(
+				"goalx:basket",
+				JSON.stringify({
+					hadLegs: [
+						{
+							fixture_id: 101,
+							match_code: "周三001",
+							home_team: "阿森纳",
+							away_team: "拜仁",
+							kickoff_utc: "2026-12-26T20:00:00Z",
+							selection: "h",
+							odds: 1.66,
+							single_eligible: true,
+							request_id: "e2e-had-101",
+							valuation: had,
+						},
+					],
+					goalsLegs: [],
+					hhadLegs: [
+						{
+							fixture_id: 104,
+							match_code: "周三004",
+							home_team: "巴萨",
+							away_team: "皇马",
+							kickoff_utc: "2026-12-26T22:00:00Z",
+							market: "hhad",
+							selection: "h",
+							goal_line: -1,
+							label: "让球胜",
+							odds: 2.42,
+							single_eligible: true,
+							valuation: hhad,
+							request_id: "e2e-hhad-104",
+						},
+					],
+					slipForm: "parlay",
+					stake: "2600",
+					strategyVersion: "",
+					mode: "paper",
+				}),
+			);
+		},
+		{ had: mockSelection(101, "had", "h", 1.66), hhad: mockSelection(104, "hhad", "h", 2.42, -1) },
+	);
+	const taxCliff = (isDead: boolean) => ({
+		joint_odds: 4.0172,
+		base_ticket_prize: 8.03,
+		gross_prize: isDead ? 10439 : 9989.32,
+		same_group_existing_prize: 0,
+		combined_gross_prize: isDead ? 10439 : 9989.32,
+		tax_free_threshold: 10000,
+		dead_zone_upper_prize: 12500,
+		tax_free_stake_cap: 2488,
+		zone: isDead ? "dead_zone" : "tax_free",
+		estimated_tax: isDead ? 2087.8 : 0,
+		combined_net_payout: isDead ? 8351.2 : 9989.32,
+		net_payout_after_tax: isDead ? 8351.2 : 9989.32,
+		pre_tax_ev: 0.084,
+		after_tax_ev: isDead ? -0.132 : 0.084,
+		blocked_by_default: isDead,
+		allow_cross_cliff_override: false,
+		walk_away_odds_floor: isDead ? 4.63 : 3.71,
+		warning_message: isDead ? "触发 20% 全额偶然所得税，建议吸附免税上限 ¥2,488。" : null,
+		cap_notes: [],
 	});
+	// The shop sheet prices printed odds independently of the slip's versioned decision.
 	await page.route("**/api/v1/tax-cliff/evaluate", async (route) => {
-		const body = route.request().postDataJSON() as { stake: number };
+		expect(route.request().postDataJSON()).toMatchObject({
+			stake: 2488,
+			leg_odds: [2.42, 1.66],
+			conservative_prob: 0.27,
+			same_group_existing_prize: 0,
+		});
+		return route.fulfill({ json: taxCliff(false) });
+	});
+	await page.route("**/api/v1/bets/ticket-valuation", async (route) => {
+		const body = route.request().postDataJSON() as { stake: number; legs: { valuation_id: string }[] };
 		const isDead = body.stake > 2488;
 		return route.fulfill({
 			status: 200,
 			contentType: "application/json",
 			body: JSON.stringify({
-				joint_odds: 4.0172,
-				base_ticket_prize: 8.03,
-				gross_prize: isDead ? 10439 : 9989.32,
-				same_group_existing_prize: 0,
-				combined_gross_prize: isDead ? 10439 : 9989.32,
-				tax_free_threshold: 10000,
-				dead_zone_upper_prize: 12500,
-				tax_free_stake_cap: 2488,
-				zone: isDead ? "dead_zone" : "tax_free",
-				estimated_tax: isDead ? 2087.8 : 0,
-				combined_net_payout: isDead ? 8351.2 : 9989.32,
-				net_payout_after_tax: isDead ? 8351.2 : 9989.32,
-				pre_tax_ev: 0.084,
-				after_tax_ev: isDead ? -0.132 : 0.084,
-				blocked_by_default: isDead,
-				allow_cross_cliff_override: false,
-				walk_away_odds_floor: isDead ? 4.63 : 3.71,
-				warning_message: isDead ? "触发 20% 全额偶然所得税，建议吸附免税上限 ¥2,488。" : null,
-				cap_notes: [],
+				valuation_ids: body.legs.map((leg) => leg.valuation_id),
+				p_lower: 0.27,
+				after_tax_lower: isDead ? -0.132 : 0.084,
+				reasons: isDead ? ["tax_exposure_blocked"] : [],
+				cliff: taxCliff(isDead),
 			}),
 		});
 	});

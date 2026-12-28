@@ -44,6 +44,7 @@ import type {
 	DeskVenueFilter,
 	DeskWindowMode,
 } from "../lib/route-search";
+import { eligible, formatValuation, selectionSnapshot } from "../lib/selection-valuation";
 import {
 	beijingBusinessDate,
 	formatFixtureScore,
@@ -748,7 +749,9 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																						eligible: canPick && !isTrap && evInt?.eligible === true,
 																						evLower: evInt?.ev_lower ?? -1,
 																						adverseSelectionTrap: isTrap || evInt?.adverse_selection_trap === true,
-																					}) && sel === evInt?.selection
+																					}) &&
+																					evInt?.market_code === "had" &&
+																					sel === evInt.selection.toLowerCase()
 																				}
 																			/>
 																		))
@@ -775,11 +778,20 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																							</span>
 																						);
 																					}
+																					const valuation = selectionSnapshot(
+																						fixture,
+																						"hhad",
+																						selKey,
+																						oddVal,
+																						hhad.goal_line,
+																					);
+																					if (!valuation || !eligible(valuation, now)) return null;
 																					const reqId = `hhad-${fixture.fixture_id}-${hhad.goal_line}-${selKey}`;
 																					const active = basketState.hhadLegs.some((leg) => leg.request_id === reqId);
 																					return (
 																						<button
 																							type="button"
+																							title={formatValuation(valuation)}
 																							data-testid={`hhad-quick-pick-${fixture.fixture_id}`}
 																							aria-pressed={active}
 																							onClick={(event) => {
@@ -796,17 +808,8 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																									goal_line: hhad.goal_line,
 																									label: `让球${hhad.goal_line > 0 ? `+${hhad.goal_line}` : hhad.goal_line} ${hhad.best_selection}`,
 																									odds: oddVal,
-																									single_eligible: fixture.is_single,
-																									probability:
-																										hhad.ev_lower !== null && hhad.ev_lower !== undefined
-																											? Math.max(0, Math.min(1, (hhad.ev_lower + 1) / oddVal))
-																											: hhad.p_point !== null && hhad.p_point !== undefined
-																												? Math.max(
-																														0,
-																														Math.min(1, hhad.p_point - 1.5 * (hhad.sigma_p ?? 0)),
-																													)
-																												: null,
-																									sigma_p: hhad.sigma_p ?? null,
+																									single_eligible: valuation.single_eligible,
+																									valuation,
 																									request_id: reqId,
 																								});
 																							}}

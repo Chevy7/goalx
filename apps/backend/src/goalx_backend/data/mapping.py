@@ -181,24 +181,28 @@ def identity_of(row: sqlite3.Row | None, as_of: str | None) -> SrctIdentity:
         return SrctIdentity(STATE_UNLINKED, reason="withdrawn")
     if str(row["status"]) == STATUS_AMBIGUOUS:
         return SrctIdentity(STATE_AMBIGUOUS, reason="ambiguous_candidates")
-    confirmed_at = row["confirmed_at"]
-    if confirmed_at is not None and (as_of is None or str(confirmed_at) <= as_of):
-        return SrctIdentity(
-            STATE_CONFIRMED,
-            sid=str(row["source_match_id"]),
-            confirmed_at=str(confirmed_at),
-        )
     meta = load_meta(row["meta"])
-    if meta.get("score_check") == "mismatch":
+    if meta.get("score_check") == "mismatch" and row["method"] != METHOD_MANUAL:
         return SrctIdentity(STATE_REJECTED, reason="score_mismatch")
+    reason = "unverified_alias"
     if has_kickoff_conflict(meta):
         reason = "kickoff_conflict"
     elif META_COMPETITION_CONFLICT in meta:
         reason = META_COMPETITION_CONFLICT
-    elif str(row["method"]) == METHOD_KICKOFF_EXACT:
+    elif str(row["method"]) == METHOD_KICKOFF_EXACT and not row["evidence"]:
         reason = "single_side"
-    else:
-        reason = "unverified_alias"
+    elif (
+        row["confirmed_at"]
+        and row["source_match_id"]
+        and str(row["status"]) == STATUS_LINKED
+    ):
+        confirmed_at = str(row["confirmed_at"])
+        if as_of is None or _iso(confirmed_at) <= _iso(as_of):
+            return SrctIdentity(
+                STATE_CONFIRMED,
+                sid=str(row["source_match_id"]),
+                confirmed_at=confirmed_at,
+            )
     return SrctIdentity(STATE_CANDIDATE, reason=reason)
 
 
@@ -517,7 +521,7 @@ def _prior_link(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | None
     """该场 srct 链的当前行（无行=None）。"""
     return conn.execute(
         """
-        SELECT source_match_id, method, status, meta, confirmed_at, evidence
+        SELECT source_match_id, method, status, meta, confirmed_at, evidence, mapped_at
         FROM source_match_links
         WHERE fixture_id = ? AND source = ?
         """,
@@ -791,6 +795,7 @@ def _unversioned_links(conn: sqlite3.Connection) -> set[int]:
 #: 链 meta 里确认所依据的身份事实（``identity_facts`` 的 JSON 形）；没有这个键=
 #: 无从证明事实未变（本键上线前的旧链），确认按当前证据重核
 CONFIRMED_FACTS = "confirmed_facts"
+_FULL_FACTS = 7
 
 #: 确认事实的旧形状长度：赛事两列入事实之前落的链只存前五项（源侧主客与开球
 #: + 运行面主客名）
@@ -1561,7 +1566,9 @@ def srct_identity(
         (fixture_id, SRCT_SOURCE, moment),
     ).fetchone()
     row: sqlite3.Row | None = current
-    if changed_after is not None:
+    if changed_after is not None or (
+        current is not None and _iso(current["mapped_at"]) > moment
+    ):
         # as_of 之后有过版本变化 → 复原 as_of 当时有效的版本（事件表不携
         # meta：比分冲突标签只对当前面有意义，as-of 一律按候选）
         row = conn.execute(
@@ -2036,6 +2043,45 @@ def source_identity_rows(
     return out
 
 
+def decision_teams(
+    conn: sqlite3.Connection, fixture_id: int
+) -> tuple[str, str, str] | None:
+    """Read a certified pair only while both sides and competition agree."""
+    row = _prior_link(conn, fixture_id)
+    if row is None or identity_of(row, None).sid is None:
+        return None
+    meta = load_meta(row["meta"])
+    facts = meta.get(CONFIRMED_FACTS)
+    if (
+        not isinstance(facts, list)
+        or len(facts) != _FULL_FACTS
+        or meta.get("score_check") == "mismatch"
+        or not all(isinstance(x, str) and x for x in facts)
+    ):
+        return None
+    home, away, kickoff, official_home, official_away, league, source_league = facts
+    matches = conn.execute(
+        """
+        SELECT ht.canonical_name,at.canonical_name,c.name,f.kickoff_utc
+        FROM fixtures f JOIN competitions c ON f.competition_id=c.id
+        JOIN teams ht ON ht.id=f.home_team_id JOIN teams at ON at.id=f.away_team_id
+        WHERE f.id=? AND NOT EXISTS (
+         SELECT 1 FROM source_match_links WHERE fixture_id<>?
+         AND source=? AND source_match_id=? AND confirmed_at IS NOT NULL)
+    """,
+        (fixture_id, fixture_id, SRCT_SOURCE, row["source_match_id"]),
+    ).fetchone()
+    if (
+        matches is None
+        or tuple(matches[:3]) != (official_home, official_away, league)
+        or competition_verdict(league, source_league) != "same"
+        or home == away
+        or fx_store.beijing_naive(matches[3]).isoformat() != kickoff
+    ):
+        return None
+    return home, away, source_league
+
+
 def identity_versions(
     conn: sqlite3.Connection, fixture_ids: Collection[int]
 ) -> dict[int, tuple[str | None, str | None]]:
@@ -2481,23 +2527,33 @@ def listed_polymarket_srct_sids(conn: sqlite3.Connection) -> frozenset[str]:
     return frozenset(str(row["sid"]) for row in rows if row["sid"])
 
 
-def confirmed_external_links(conn: sqlite3.Connection, source: str) -> dict[str, str]:
+def confirmed_external_links(
+    conn: sqlite3.Connection, source: str, *, at: datetime | None = None
+) -> dict[str, str]:
     """Return confirmed ``external_match_id -> srct_sid`` for a secondary source."""
     rows = conn.execute(
         """
         SELECT ext.source_match_id AS ext_id, sr.source_match_id AS sid
         FROM source_match_links ext
         JOIN source_match_links sr ON sr.fixture_id = ext.fixture_id
+        JOIN fixtures f ON f.id=ext.fixture_id
         WHERE ext.source = ?
+          AND (? IS NULL OR (julianday(ext.confirmed_at)<=julianday(?)
+               AND julianday(sr.confirmed_at)<=julianday(?)
+               AND julianday(f.kickoff_utc)>julianday(?)
+               AND julianday(f.kickoff_utc)<=julianday(?,'+2 days')) )
           AND ext.status = 'linked' AND ext.confirmed_at IS NOT NULL
           AND ext.source_match_id IS NOT NULL
           AND sr.source = 'srct'
           AND sr.status = 'linked' AND sr.confirmed_at IS NOT NULL
           AND sr.source_match_id IS NOT NULL
         """,
-        (source,),
+        (source, *([at.isoformat() if at else None] * 5)),
     ).fetchall()
-    return {str(row["ext_id"]): str(row["sid"]) for row in rows}
+    links: dict[str, set[str]] = {}
+    for row in rows:
+        links.setdefault(str(row["ext_id"]), set()).add(str(row["sid"]))
+    return {mid: next(iter(sids)) for mid, sids in links.items() if len(sids) == 1}
 
 
 def _resolve_unique_team_id(

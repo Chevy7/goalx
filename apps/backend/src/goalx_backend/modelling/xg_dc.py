@@ -26,6 +26,8 @@ import math
 from dataclasses import dataclass, replace
 from datetime import date
 
+import numpy as np
+from numpy.typing import NDArray
 from scipy.optimize import minimize
 
 from goalx_backend.modelling.dc_model import DCArtifact
@@ -121,27 +123,45 @@ def fit_xg_dc(
         _ETA_BOUNDS,
     ]
 
-    def neg_log_likelihood(free: list[float]) -> float:
-        attack0, defence0 = _expand(teams, free[:-2])
-        gamma, eta = free[-2], free[-1]
-        total = 0.0
-        for row, weight in zip(rows, weights, strict=True):
-            lam_home = math.exp(
-                gamma + eta + attack0[row.home_team] + defence0[row.away_team]
+    # A whole-week refit needs two Poisson terms per game. Reuse the indices
+    # and analytic score to avoid another pass per team at every L-BFGS step.
+    pos = {name: i for i, name in enumerate(teams)}
+    h = np.array([pos[r.home_team] for r in rows])
+    a = np.array([pos[r.away_team] for r in rows])
+    atk, defn = np.r_[h, a], np.r_[a, h]
+    y = np.array([r.xg_home for r in rows] + [r.xg_away for r in rows])
+    w = np.tile(weights, 2)
+    const = w @ np.array([math.lgamma(z + 1.0) for z in y])
+
+    def neg_log_likelihood(
+        free: NDArray[np.float64],
+    ) -> tuple[float, NDArray[np.float64]]:
+        attack = free[:n_free]
+        defence = free[n_free:-2]
+        log_rate = (
+            free[-2]
+            + np.append(attack, -attack.sum())[atk]
+            + np.append(defence, -defence.sum())[defn]
+        )
+        log_rate[: len(rows)] += free[-1]
+        rate = np.exp(log_rate)
+        residual = w * (rate - y)
+        grad_a = np.bincount(atk, residual, minlength=len(teams))
+        grad_d = np.bincount(defn, residual, minlength=len(teams))
+        grad = np.concatenate(
+            (
+                grad_a[:-1] - grad_a[-1],
+                grad_d[:-1] - grad_d[-1],
+                [residual.sum(), residual[: len(rows)].sum()],
             )
-            lam_away = math.exp(
-                gamma + attack0[row.away_team] + defence0[row.home_team]
-            )
-            for goals, lam in ((row.xg_home, lam_home), (row.xg_away, lam_away)):
-                total -= weight * (
-                    goals * math.log(lam) - lam - math.lgamma(goals + 1.0)
-                )
-        return total
+        )
+        return float(const + w @ (rate - y * log_rate)), grad
 
     result = minimize(
         neg_log_likelihood,
         x0,
         method="L-BFGS-B",
+        jac=True,
         bounds=bounds,
         options={"maxiter": 200},
     )

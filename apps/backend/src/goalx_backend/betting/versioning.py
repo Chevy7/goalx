@@ -28,6 +28,8 @@ from hashlib import sha256
 from statistics import fmean, pstdev
 from typing import Literal
 
+from goalx_backend.data.pit import utc_time
+from goalx_backend.data.sale_clock import BEIJING
 from goalx_backend.db import atomic, utc_now_iso
 
 
@@ -291,18 +293,7 @@ def rolling_clv_window(conn: sqlite3.Connection) -> list[float]:
     读数面与 daily-wrap 回填的 ``bets.clv`` 同源（v46 列）：未结算/非
     auto/live 模式行不进窗；不足窗=如实返回短表（由谓词判不足）。
     """
-    rows = conn.execute(
-        """
-        SELECT clv FROM bets
-        WHERE mode = 'paper' AND strategy_version IS NOT NULL
-          AND settled_at IS NOT NULL AND clv IS NOT NULL
-          AND cancelled_at IS NULL
-        ORDER BY settled_at DESC, id DESC
-        LIMIT ?
-        """,
-        (TRIGGER_A_WINDOW,),
-    ).fetchall()
-    return [float(row["clv"]) for row in reversed(rows)]
+    return [clv for _, clv in rolling_clv_window_rows(conn)]
 
 
 def rolling_clv_window_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]:
@@ -318,6 +309,7 @@ def rolling_clv_window_rows(conn: sqlite3.Connection) -> list[tuple[str, float]]
         """
         SELECT settled_at, clv FROM bets
         WHERE mode = 'paper' AND strategy_version IS NOT NULL
+          AND price_source IS NOT 'manual_research'
           AND settled_at IS NOT NULL AND clv IS NOT NULL
           AND cancelled_at IS NULL
         ORDER BY settled_at DESC, id DESC
@@ -354,6 +346,7 @@ def settled_live_clv_rows(
         """
         SELECT settled_at, clv FROM bets
         WHERE mode = 'paper' AND strategy_version = ?
+          AND price_source IS NOT 'manual_research'
           AND settled_at IS NOT NULL AND clv IS NOT NULL
           AND cancelled_at IS NULL
         ORDER BY settled_at, id
@@ -361,6 +354,56 @@ def settled_live_clv_rows(
         (label,),
     ).fetchall()
     return label, [(str(row["settled_at"]), float(row["clv"])) for row in rows]
+
+
+def live_clv_batches(
+    conn: sqlite3.Connection, label: str
+) -> list[tuple[int, str, float]]:
+    """
+    Preassign locked decisions by placement day, removing retries and splits.
+
+    Missing anchors or a shared result crossing two days invalidates this
+    stream. Never infer order or independence from the surviving CLV rows.
+    """
+    rows = conn.execute(
+        """
+        SELECT b.id, b.placed_at, b.settled_at, b.clv, l.fixture_id,
+               l.market_code,l.selection_code, l.meta
+          FROM bets b LEFT JOIN bet_legs l ON l.bet_id=b.id
+         WHERE b.mode='paper' AND b.strategy_version=?
+           AND b.decision_stage='locked_paper' AND b.cancelled_at IS NULL
+           AND b.price_source IS NOT 'manual_research'
+         ORDER BY julianday(b.placed_at),b.id,l.fixture_id,
+                  l.market_code,l.selection_code
+    """,
+        (label,),
+    ).fetchall()
+    by_fixture: dict[int, str] = {}
+    by_id: dict[int, list[tuple[int, str, str]]] = {}
+    batches: dict[str, int] = {}
+    details: dict[int, tuple[str, float]] = {}
+    for row in rows:
+        if any(
+            row[k] is None for k in ("fixture_id", "clv", "settled_at", "placed_at")
+        ):
+            return []
+        at = utc_time(row["placed_at"])
+        if at is None:
+            return []
+        day = at.astimezone(BEIJING).date().isoformat()
+        fid = int(row["fixture_id"])
+        if by_fixture.setdefault(fid, day) != day:
+            return []
+        batches.setdefault(day, len(batches) + 1)
+        key = int(row["id"])
+        details[key] = (day, float(row["clv"]))
+        by_id.setdefault(key, []).append(
+            (fid, str(row["market_code"]), str(row["selection_code"]))
+        )
+    return [
+        (batches[day], f"{day}/{by_id[key]}", clv)
+        for key, (day, clv) in details.items()
+    ]
 
 
 def settled_auto_bet_ids(
@@ -377,6 +420,7 @@ def settled_auto_bet_ids(
         """
         SELECT id FROM bets
         WHERE mode = 'paper' AND strategy_version IS NOT NULL
+          AND price_source IS NOT 'manual_research'
           AND settled_at IS NOT NULL AND cancelled_at IS NULL
           AND settled_at >= ? AND settled_at < ?
         ORDER BY id
@@ -409,6 +453,7 @@ def bankroll_history(
         """
         SELECT profit FROM bets
         WHERE mode = 'paper' AND profit IS NOT NULL AND settled_at IS NOT NULL
+          AND price_source IS NOT 'manual_research'
           AND cancelled_at IS NULL
         ORDER BY settled_at, id
         """
@@ -820,6 +865,7 @@ def list_strategy_lifecycles(
             WHERE strategy_version IS NOT NULL
               AND cancelled_at IS NULL
               AND mode = 'paper'
+              AND price_source IS NOT 'manual_research'
               AND (purchased = 1 OR decision_stage = 'locked_paper')
             GROUP BY strategy_version
         ) b ON b.strategy_version = v.label
@@ -862,6 +908,7 @@ def count_independent_paper_exposures(
         FROM bets b
         JOIN bet_legs l ON l.bet_id = b.id
         WHERE b.mode = 'paper'
+          AND b.price_source IS NOT 'manual_research'
           AND b.cancelled_at IS NULL
           AND b.status IN ('won', 'lost')
           AND (b.purchased = 1 OR b.decision_stage = 'locked_paper')

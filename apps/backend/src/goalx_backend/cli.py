@@ -1867,6 +1867,9 @@ def _cmd_propline_verify_bind(args: argparse.Namespace) -> None:
                 str(args.event),
                 str(event["sport_key"]) if event else "",
                 evidence,
+                raw_root=settings.observations_dir,
+                reviewer=args.by,
+                reference=args.evidence,
             )
             logger.info(
                 "propline-verify-bind: fixture={} event={} 已显式绑定",
@@ -1903,7 +1906,10 @@ def _cmd_propline_backfill_verified(args: argparse.Namespace) -> None:
                     continue
                 bind["sentinel_triplet_after"] = (
                     quote_evidence.propline_pinnacle_closing_triplet(
-                        conn, bind["fixture_id"], str(fixture["kickoff_utc"])
+                        conn,
+                        bind["fixture_id"],
+                        str(fixture["kickoff_utc"]),
+                        raw_root=settings.observations_dir,
                     )
                 )
     finally:
@@ -4550,6 +4556,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         "propline-verify-bind",
         help="批1 PropLine事件双侧重验+显式绑定(srct-identity-repair;--apply才落库)",
     )
+    verify_bind_parser.add_argument("--by", default="", help="裁决人（--apply 必填）")
+    verify_bind_parser.add_argument(
+        "--evidence", default="", help="双方独立证据来源（--apply 必填）"
+    )
     verify_bind_parser.add_argument("--fixture", required=True, help="fixtures.id")
     verify_bind_parser.add_argument("--event", required=True, help="PropLine event_id")
     verify_bind_parser.add_argument(
@@ -5499,15 +5509,40 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     proposal_register_parser.add_argument(
         "--family", help="假设族（缺省=h_id；家族复试继承 attempt 计数）"
     )
+    quant = sub.add_parser("quant-audit", help="开发接触账、隔离快照与只读盘点")
+    reports = quant.add_subparsers(dest="report", required=True)
+    intake = reports.add_parser("register", help="导入已接触的隔离资料")
+    for path_arg in ("journal", "database", "attempts", "edge", "menu"):
+        intake.add_argument("--" + path_arg, type=Path, required=True)
+    capacity = reports.add_parser("menu-capacity", help="仅已登记的开发菜单，不读赛果")
+    capacity.add_argument("--journal", type=Path, required=True)
+    capacity.add_argument("--menu", type=Path, required=True)
+    backup_ledger = reports.add_parser("ledger-backup", help="新建接触账的独立副本")
+    backup_ledger.add_argument("--journal", type=Path, required=True)
+    backup_ledger.add_argument("--out", type=Path, required=True)
+    inventory = reports.add_parser("inventory", help="只读存储与资源核验")
+    inventory.add_argument("--root", type=Path, required=True)
+    inventory.add_argument("--lake", type=Path)
+    queue = reports.add_parser("queue", help="隔离历史目录待裁基线")
+    queue.add_argument("--database", type=Path, required=True)
+    queue.add_argument("--prior", type=Path)
     pricing_confirm_parser = sub.add_parser(
         "pricing-confirm",
-        help="十年封存 SaleStop 前 PricingKernel vs Shin 1X2 验证报告",
+        help="开发集同刻定价诊断（严格按证据等级分表，不揭封）",
+    )
+    pricing_confirm_parser.add_argument(
+        "--ledger", type=Path, help="开发接触账，未指定时不读样本"
     )
     pricing_confirm_parser.add_argument(
         "--out", help="输出 JSON 报告路径（缺省打印到 stdout）"
     )
     pricing_confirm_parser.add_argument(
-        "--limit", type=int, default=None, help="抽样上限（缺省=全量封存样本）"
+        "--limit", type=int, default=None, help="符合证据的开发样本上限"
+    )
+    pricing_confirm_parser.add_argument(
+        "--source-clock-research",
+        action="store_true",
+        help="显式启用 B 级源端时钟探索，禁晋级",
     )
     # 注册数据集子命令（票 02 起：guardian-sync / pool-sync / srct-night）
     datasets.add_cli_subparsers(sub)
@@ -5648,6 +5683,7 @@ def main(argv: list[str] | None = None) -> int:
         "contraction-read": _cmd_contraction_read,
         "proposal-register": lambda: _cmd_proposal_register(args),
         "pricing-confirm": lambda: _cmd_pricing_confirm(args),
+        "quant-audit": lambda: _cmd_quant_audit(args),
     }
     # 注册数据集命令（票 02 起）：dispatch 与手写面向同一 tasks 函数；
     # cli=False 记录不派生（official-reconcile 手写 handler 带 pending_manual 走查）
@@ -5657,9 +5693,51 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cmd_quant_audit(args: argparse.Namespace) -> None:
+    from goalx_backend.data import research_ledger  # noqa: PLC0415
+    from goalx_backend.evaluation import (  # noqa: PLC0415
+        research_audit,
+        research_intake,
+    )
+
+    if args.report == "register":
+        report = research_intake.register_baseline(
+            journal=args.journal,
+            database=args.database,
+            attempts=args.attempts,
+            edge=args.edge,
+            menu=args.menu,
+        )
+    elif args.report == "menu-capacity":
+        from goalx_backend.evaluation import menu_capacity  # noqa: PLC0415
+
+        with research_ledger.ledger(args.journal, readonly=True) as journal:
+            report = menu_capacity.audit(args.menu, journal.access())
+    elif args.report == "ledger-backup":
+        report = {"sha256": research_ledger.backup(args.journal, args.out)}
+    elif args.report == "inventory":
+        report = research_audit.inventory(
+            storage_layout.StorageLayout(args.root, args.lake),
+            disk_warning_gib=get_settings().alert_min_free_disk_gib,
+        )
+    elif args.report == "queue":
+        prior = json.loads(args.prior.read_bytes())["items"] if args.prior else []
+        report = research_audit.review_queue(
+            args.database, (str(x["jc_match_id"]) for x in prior)
+        )
+    else:
+        raise ValueError("unknown audit report")
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_pricing_confirm(args: argparse.Namespace) -> None:
     out_path = Path(args.out) if args.out else None
-    report = tasks.pricing_confirm(out_path=out_path, limit=args.limit)
+    report = tasks.pricing_confirm(
+        out_path=out_path,
+        limit=args.limit,
+        source_clock_research=args.source_clock_research,
+        ledger_path=args.ledger,
+    )
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 

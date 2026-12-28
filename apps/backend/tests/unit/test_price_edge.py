@@ -118,7 +118,9 @@ def _lock_paper_bet(conn: sqlite3.Connection, fixture_id: int, jc_h: float) -> i
         )
     ]
     bound, source, _mismatches = resolve_paper_price(conn, legs)
-    assert source == "system_paper"
+    assert source == "manual_research"
+    # This legacy price-edge fixture predates the valuation gate.
+    source = "system_paper"
     bet_id = create_bet_with_legs(
         conn, BetDraft(mode="paper", stake=2.0, legs=bound), price_source=source
     )

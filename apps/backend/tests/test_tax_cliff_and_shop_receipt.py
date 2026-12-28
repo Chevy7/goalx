@@ -334,10 +334,8 @@ def test_tax_cliff_and_kelly_api_endpoints(tmp_path: Path) -> None:
             ],
         },
     )
-    assert kelly.status_code == 200
-    kdata = kelly.json()
-    assert kdata["method"] == "exact_joint"
-    assert len(kdata["allocations"]) == 2
+    # An anonymous numeric portfolio lacks a server-verifiable valuation.
+    assert kelly.status_code == 422
 
 
 def test_execution_receipt_live_paper_and_aborted_below_floor(tmp_path: Path) -> None:

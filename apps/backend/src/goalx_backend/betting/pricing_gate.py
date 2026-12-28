@@ -142,6 +142,8 @@ def evaluate_selection_admission(  # noqa: C901
         candidate.p_point, candidate.sigma_p, candidate.odds, k=k
     )
 
+    if candidate.salestop_utc is not None and decision_utc >= candidate.salestop_utc:
+        reasons.append("decision_past_salestop")
     if not candidate.is_open:
         reasons.append("market_suspended")
     if not candidate.identity_confirmed:
@@ -232,7 +234,7 @@ def _parlay_structure_reasons(
         for r in res.reason_codes:
             if r != "ev_lower_non_positive":
                 _append_unique(reasons, f"{label}:{r}")
-        if res.ev_lower < min_leg_ev_lower:
+        if res.ev_lower <= max(0.0, min_leg_ev_lower):
             reasons.append(f"{label}:ev_below_floor")
     return reasons
 
@@ -245,14 +247,14 @@ def evaluate_two_leg_parlay(  # noqa: PLR0913 显式跨阶开关与单源税阶�
     same_group_existing_prize: float = 0.0,
     k: float = DEFAULT_K_CONSERVATIVE,
     max_sharp_age_minutes: float = DEFAULT_MAX_SHARP_AGE_MINUTES,
-    min_leg_ev_lower: float = -0.02,
+    min_leg_ev_lower: float = 0.0,
     allow_cross_cliff_override: bool = False,
 ) -> ParlayAdmissionDecision:
     """
     同锚低抽水二串一整票税后准入（复用 ``evaluate_tax_cliff`` 单源）。
 
-    两腿须共享同一决策锚、来自不同赛事且无强相关同组风险；每腿允许近零
-    边际（默认 ``>= -0.02``），但联合税后 ``EV_lower`` 必须严格为正且绝不
+    两腿须共享同一决策锚、来自不同赛事且无强相关同组风险。每腿及
+    联合税后 ``EV_lower`` 必须严格为正且绝不
     落入 ``[¥10,000.01, ¥12,500.00]`` 税阶死区。跨 ``¥12,500`` 需显式授权。
     """
     if not math.isfinite(stake) or stake < 0.0:
@@ -265,13 +267,9 @@ def evaluate_two_leg_parlay(  # noqa: PLR0913 显式跨阶开关与单源税阶�
     )
     reasons = _parlay_structure_reasons(leg_a, leg_b, res_a, res_b, min_leg_ev_lower)
 
-    p_hat_joint, sigma_joint = joint_parlay_uncertainty(
-        leg_a.p_point, leg_a.sigma_p, leg_b.p_point, leg_b.sigma_p
-    )
+    p_joint = res_a.p_conservative * res_b.p_conservative
     joint_odds = leg_a.odds * leg_b.odds
-    p_joint, _, ev_lo_joint = compute_ev_lower(
-        p_hat_joint, sigma_joint, joint_odds, k=k
-    )
+    ev_lo_joint = p_joint * joint_odds - 1.0
     cliff: TaxCliffEvaluation | None = None
     if stake > 0.0:
         cliff = evaluate_tax_cliff(
@@ -383,7 +381,13 @@ def rank_companion_legs(
             continue
         if opt.anchor_tier == "soft_only":
             continue
-        if opt.odds <= 1.0 or opt.p_conservative <= 0.0:
+        if (
+            opt.odds <= 1.0
+            or not 0.0 < opt.p_conservative <= 1.0
+            or not 0.0 < primary.p_conservative <= 1.0
+            or opt.odds * opt.p_conservative <= 1.0
+            or primary.odds * primary.p_conservative <= 1.0
+        ):
             continue
         joint_group = max(primary.business_date, opt.business_date)
         existing = 0.0

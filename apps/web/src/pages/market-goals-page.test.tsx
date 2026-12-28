@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 import { basketStore } from "../lib/basket-store";
 import { bankrollFixture, goalsMarketFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
+import { mockSelection } from "../mocks/valuations";
 import { router } from "../router";
 
 /**
@@ -218,6 +219,7 @@ test("Ex-A4: CRS 3-group structured matrix, EV_lower color firewall, and Dutchin
 					row.fixture_id === 2
 						? {
 								...row,
+								valuations: [mockSelection(2, "ttg", "2", 3.4), mockSelection(2, "ttg", "3", 3.8)],
 								ttg: {
 									...row.ttg,
 									selections: row.ttg.selections.map((sel) => {

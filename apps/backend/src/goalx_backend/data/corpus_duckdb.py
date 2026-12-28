@@ -23,6 +23,7 @@ import duckdb
 from loguru import logger
 
 from goalx_backend.config import Settings, get_settings
+from goalx_backend.data import news
 from goalx_backend.data.corpus_store import GOLD_DATASET, GOLD_PROVIDER, CorpusStore
 from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
@@ -106,6 +107,7 @@ _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
         fotmob.FOTMOB_PROVIDER,
         fotmob.EXPECTED_LINEUPS_DATASET,
     ),
+    (news.DATASET, news.PROVIDER, news.DATASET),
     (fotmob.INJURIES_DATASET, fotmob.FOTMOB_PROVIDER, fotmob.INJURIES_DATASET),
     (fotmob.XG_DATASET, fotmob.FOTMOB_PROVIDER, fotmob.XG_DATASET),
     (

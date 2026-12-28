@@ -272,7 +272,7 @@ def test_ex5_heteroskedastic_sigma_and_non_core_anchor_gate() -> None:
 
 
 def test_ex6_companion_leg_recommender() -> None:
-    """Ex-6: Ranks X (+4.85%) #1, excludes adverse trap Z and negative EV Y."""
+    """A near-zero negative leg is excluded even with a profitable joint estimate."""
     primary = CompanionPrimaryLeg(
         fixture_id=11,
         business_date="2026-12-27",
@@ -322,11 +322,15 @@ def test_ex6_companion_leg_recommender() -> None:
         ),
     ]
     ranked = rank_companion_legs(primary, pool, stake=200.0, mode="paper")
+    assert ranked == []
+    from dataclasses import replace
+
+    ranked = rank_companion_legs(
+        primary, [replace(pool[0], p_conservative=0.69)], stake=200.0, mode="paper"
+    )
     assert len(ranked) == 1
     assert ranked[0].option.fixture_id == 14
-    # Discrete ¥2 ticket rounding: 1.92 * 1.48 * 2 = 5.6832 -> ¥5.68/¥2 ticket
-    # => 0.555 * 0.665 * (5.68 / 2) - 1 = 0.0482
-    assert round(ranked[0].joint_after_tax_ev_lower, 4) == 0.0482
+    assert ranked[0].joint_after_tax_ev_lower == round(0.555 * 0.69 * (5.68 / 2) - 1, 4)
     assert ranked[0].shifts_tax_group is False
 
 
@@ -500,6 +504,5 @@ def test_review_regressions_pm_split_partial_and_companion_asof(
                 "top_k": 3,
             },
         )
-        assert resp.status_code == 200
-        assert resp.json()["primary_tax_group"] == "2026-11-01"
-        assert resp.json()["candidates"] == []
+        # Unversioned client price/probability cannot authorize a primary leg.
+        assert resp.status_code == 422

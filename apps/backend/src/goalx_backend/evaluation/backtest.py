@@ -77,6 +77,7 @@ from goalx_backend.data.jc_hhad_features import (
 # 联赛映射/era 常量经零依赖叶子引（corpus_gate/gold 传递依赖 data.ingest，
 # 分层执法 evaluation 不可达——见 data/leagues.py 模块注释）
 from goalx_backend.data.leagues import ERA_TRAJECTORY, LEAGUE_TO_FD
+from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.sale_clock import BEIJING, INPLAY_LEAD_MS, sale_stop_ms
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS, TTG_SELECTIONS
@@ -253,7 +254,7 @@ class GoldMatch:
     # 场次级滞后面（票 02）；ou_line 供 market-λ 联合约束
     anchor_odds: tuple[float | None, float | None, float | None]  # cid177 锚收盘
     cons_probs: tuple[float | None, float | None, float | None]  # 多书中位数归一
-    ou_line: float | None = None  # OU 收盘中位线（market-λ 联合约束）
+    ou_line: float | None = None  # 仅用独立的决策切片（market-λ 联合约束）
     ou_over_water: float | None = None
     ou_under_water: float | None = None
     # W0-3 Bug 4：停售锚（SaleStop ≤ 22:00 CST）决策时点欧赔 + era1 开盘 PSH
@@ -420,7 +421,7 @@ def decision_fair_probs_from_gold(
 
     - ``psc``/``avgc`` 显式诊断选择器仍按原义透传；
     - ``era2`` 优先消费 ``salestop1x2_*`` / ``salestop1x2_cons_*``；若未物化且
-      **非**跨日凌晨场（``kickoff - 1h ≤ sale_stop_ms``）才回退 ``close1x2_*``；
+      当时没有可核锚点，保持缺失，不借赛前收盘价；
       跨日场缺 ``salestop1x2_*`` 宁返回 ``None`` 亦不泄漏盘后收盘价；
     - ``era1`` 跨日凌晨场禁用次日凌晨 ``PSC/AvgC`` 收盘，改取 ``PSH`` 开盘锚。
     """
@@ -434,8 +435,7 @@ def decision_fair_probs_from_gold(
             result = (dict(zip(SELECTIONS, probs, strict=True)), "salestop_anchor")
         elif (stop_cons := _valid_probs(match.salestop_cons_probs)) is not None:
             result = (dict(zip(SELECTIONS, stop_cons, strict=True)), "salestop_cons")
-        elif not overnight:
-            result = fair_probs_from_gold(match, fair_source="auto")
+
     elif overnight:
         if (psh := _valid_odds(match.psh_odds)) is not None:
             probs = om.shin_implied(psh)
@@ -606,10 +606,10 @@ def fetch_decade_matches(
             ou_line,
             ou_over_water,
             ou_under_water,
-            ah_line_drift,
-            ou_line_drift,
-            ah_n_pre,
-            ah_home_water,
+            _ah_line_drift,
+            _ou_line_drift,
+            _ah_n_pre,
+            _ah_home_water,
             q1h_h,
             q1h_d,
             q1h_a,
@@ -640,13 +640,9 @@ def fetch_decade_matches(
         stop_anchor = (stop_h, stop_d, stop_a)
         stop_cons = (stop_cons_h, stop_cons_d, stop_cons_a)
         overnight = _is_overnight_salestop_cut(str(kickoff_iso))
-        # W0-3 Bug 4：late_move 锚定 ≤ SaleStop，凌晨场绝不引用 22:00 后收盘价
-        if _valid_odds(stop_anchor) is not None:
-            move_ref: Odds3 = stop_anchor
-        elif overnight:
-            move_ref = (None, None, None)
-        else:
-            move_ref = close
+        # Gold carries terminal (post-decision) Asian lines, not a SaleStop
+        # observation. They remain available for ex-post attribution only.
+        move_ref: Odds3 = stop_anchor
         lag_rows.append(
             LagRow(
                 sid=str(sid),
@@ -686,21 +682,14 @@ def fetch_decade_matches(
                 salestop_anchor_odds=stop_anchor,
                 salestop_cons_probs=stop_cons,
                 kickoff_iso=str(kickoff_iso),
-                ou_line=float(ou_line) if ou_line is not None else None,
-                ou_over_water=(
-                    float(ou_over_water) if ou_over_water is not None else None
-                ),
-                ou_under_water=(
-                    float(ou_under_water) if ou_under_water is not None else None
-                ),
+                ou_line=_f(ou_line),
+                ou_over_water=_f(ou_over_water),
+                ou_under_water=_f(ou_under_water),
                 features=FeatureTuple(
-                    ah_line_drift=_f(ah_line_drift),
-                    ou_line_drift=_f(ou_line_drift),
-                    ah_phase_pre=_f(ah_n_pre),
-                    late_move_h=_late_move((q1h_h, q1h_d, q1h_a), move_ref),
+                    late_move_h=None
+                    if overnight
+                    else _late_move((q1h_h, q1h_d, q1h_a), move_ref),
                     late_move24_h=_late_move((q24h_h, q24h_d, q24h_a), move_ref),
-                    ah_home_water=_f(ah_home_water),
-                    ou_over_water=_f(ou_over_water),
                 ),
                 jc=None if jc_face is None else jc_face.get(str(sid)),
             )
@@ -1200,10 +1189,16 @@ def _record_week_predictions(
         # W0-3 Bug 4：决策时点定价/特征/选注统一使用 ≤ SaleStop 基准，
         # 与收盘 CLV 基准（fair_probs_from_gold）严格分离。
         fair = decision_fair_probs_from_gold(match, fair_source=params.fair_source)
-        if fair is None:
+        if fair is None or fair[1] == "psh_overnight":
             skip("no_fair_baseline")
             continue
-        fair_probs, fair_source = fair
+        fair_probs, source = fair
+        # Existing SQLite CHECK records the provider family. Record the
+        # decision clock in run_params and never mislabel PSH as a close.
+        fair_source = {
+            "salestop_anchor": "traj_anchor",
+            "salestop_cons": "traj_cons",
+        }.get(source, source)
         fingerprint, window_end = _provenance(model)
         predicted = _model_probs(match, model, fair_probs)
         if predicted is None:
@@ -1216,11 +1211,12 @@ def _record_week_predictions(
         ftr = _ftr(match.fthg, match.ftag)
         conn.execute(
             """
-            INSERT OR IGNORE INTO backtest_predictions
+            INSERT INTO backtest_predictions
             (run_id, match_key, competition, season, match_date,
              home_team, away_team, era, ftr, had_probs, fair_probs,
              fair_source, model_fingerprint, train_window_end)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id,match_key) DO NOTHING
             """,
             (
                 run_id,
@@ -2157,7 +2153,10 @@ def _walk_competition(  # noqa: PLR0913 walk 入口面：联赛行集+参数+结
             continue
         # 截止时刻的折成员快照（元组=与后续推进隔离）
         fold = _Fold(run_id, competition, week_key, cutoff, tuple(members))
-        if len(pool) < params.min_train_matches:
+        # GBM consumes only market-qualified, PIT-valid rows. Its replay
+        # membership must refer to exactly the sample used for this decision.
+        n_effective = len(fold.members)
+        if n_effective < params.min_train_matches:
             result.skipped["thin_train_weeks"] = (
                 result.skipped.get("thin_train_weeks", 0) + 1
             )
@@ -2167,7 +2166,7 @@ def _walk_competition(  # noqa: PLR0913 walk 入口面：联赛行集+参数+结
                 fold,
                 status="thin_train",
                 reason=(
-                    f"训练池 {len(pool)} 行 < min_train_matches"
+                    f"训练池 {n_effective} 行 < min_train_matches"
                     f" {params.min_train_matches}"
                 ),
             )
@@ -2300,6 +2299,15 @@ def run_backtest(
     run_params = asdict(params) | {
         # 票 34：合成价实验明确标注，不得称真实陈盘回放；实现/依赖版本入档
         "price_model": "simulated_jc",
+        "trajectory_clock": "source_published_by_sale_stop",
+        "evidence_grade": (
+            EvidenceGrade.BENCHMARK.value
+            if params.fair_source != "auto"
+            or params.jc_features == "on"
+            or any(m.era != ERA_TRAJECTORY for m in matches)
+            else EvidenceGrade.SOURCE.value
+        ),
+        "can_promote": False,
         "versions": implementation_versions(),
         "data_source": "gold/match_features",
         "gold_view": view_status,

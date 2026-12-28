@@ -48,7 +48,13 @@ from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from goalx_backend import odds_math as om
-from goalx_backend.data import far_rows, mapping, quote_evidence
+from goalx_backend.data import (
+    decision_supply,
+    decision_window,
+    far_rows,
+    mapping,
+    quote_evidence,
+)
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
@@ -119,14 +125,18 @@ def _insert_snapshot(  # noqa: PLR0913 证据列随 source 解释累加（observ
     observed_at: dict[str, str] | None,
     sale_state: str | None,
     evidence: dict[str, Any] | None = None,
-) -> bool:
-    """write-once 落一行基准；UNIQUE 吸收返回 False。"""
+) -> bool | None:
+    """Write once. A duplicate is False, a different cut for this anchor is absent."""
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO market_baseline_snapshots
         (business_date, fixture_id, anchor_label, cutoff_at, source, market,
          prices, observed_at, sale_state, created_at, evidence)
-        VALUES (?, ?, ?, ?, ?, 'had', ?, ?, ?, ?, ?)
+        SELECT ?, ?, ?, ?, ?, 'had', ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM market_baseline_snapshots WHERE business_date=?
+          AND fixture_id=? AND anchor_label=? AND market='had' AND cutoff_at<>?
+        )
         """,
         (
             stats.business_date,
@@ -147,9 +157,20 @@ def _insert_snapshot(  # noqa: PLR0913 证据列随 source 解释累加（observ
                 if evidence is not None
                 else None
             ),
+            stats.business_date,
+            fixture_id,
+            stats.anchor_label,
+            cutoff_at,
         ),
     )
-    return cur.rowcount > 0
+    if cur.rowcount:
+        return True
+    existing = conn.execute(
+        """SELECT 1 FROM market_baseline_snapshots WHERE business_date=?
+           AND fixture_id=? AND anchor_label=? AND market='had' AND source=?""",
+        (stats.business_date, fixture_id, stats.anchor_label, source),
+    ).fetchone()
+    return False if existing else None
 
 
 #: ``evidence`` 列的形状版本（结构变了换号，读口按号解释）
@@ -197,9 +218,21 @@ def baseline_probs_asof(
 
     prices 按 source 解释：jc_official=原始 SP（归一化由评分侧确定性派生，
     与冻结语义一致）；eu_consensus=Shin 概率。取该场 cutoff_at ≤ as_of 的
-    最新锚行；无行/缺腿 → None（评分侧记 unknown 差值，不删行）。
+    最新一次冻结截止，只在该拍查找两侧。缺一侧则该侧为 None。
     """
-    row = _snapshot_row(conn, fixture_id, source, as_of)
+    row = conn.execute(
+        """
+        SELECT prices,anchor_label FROM market_baseline_snapshots
+        JOIN (
+          SELECT business_date,anchor_label,cutoff_at FROM market_baseline_snapshots
+          WHERE fixture_id=? AND market='had' AND cutoff_at<=?
+            AND source IN ('jc_official','eu_consensus')
+          ORDER BY cutoff_at DESC,id DESC LIMIT 1
+        ) AS anchor USING (business_date,anchor_label,cutoff_at)
+        WHERE fixture_id=? AND market='had' AND source=?
+        """,
+        (fixture_id, as_of, fixture_id, source),
+    ).fetchone()
     if row is None:
         return None
     prices = json.loads(str(row["prices"]))
@@ -220,6 +253,56 @@ def baseline_probs_asof(
     return str(row["anchor_label"]), probs
 
 
+def _intraday_rows(
+    page: decision_supply.Page | None,
+) -> list[quote_evidence.SnapshotRow]:
+    """Store the original update separately. An unstated source time stays empty."""
+    if page is None:
+        return []
+    return quote_evidence.rows_of_books(
+        {
+            p.bookmaker: (
+                *p.values,
+                p.moved.isoformat() if p.moved else "",
+                page.received.astimezone(UTC).isoformat(),
+            )
+            for p in page.prices
+        }
+    )
+
+
+def _official_input(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    cut: str,
+    window: decision_window.DecisionWindow | None,
+) -> tuple[str | None, dict[str, tuple[float, str]], dict[str, Any] | None]:
+    if window is None:
+        row = fx_store.latest_sale_status_asof(conn, fixture_id, "had", cut)
+        return (
+            str(row["sale_state"]) if row is not None else None,
+            fx_store.latest_odds_by_selection_asof(
+                conn, fixture_id, "had", "sporttery", cut
+            ),
+            None,
+        )
+    face = window.faces.get(fixture_id)
+    if not face or not (market := face.menu.market("had")):
+        return None, {}, None
+    page = face.page
+    return (
+        market.sale_state,
+        {s: (price, page.seen.isoformat()) for s, price in market.prices.items()},
+        {
+            "observation_id": page.oid,
+            "digest": page.digest,
+            "ready": page.ready.isoformat(),
+            "match_id": face.menu.match_id,
+            "source_change_ms": market.published_at,
+        },
+    )
+
+
 def freeze_anchor_baselines(
     conn: sqlite3.Connection,
     *,
@@ -238,8 +321,8 @@ def freeze_anchor_baselines(
     版本」，如实记录，重放时按读数时刻另标晚读。
 
     纯读无采集副作用：cutoff_at 由调用方给（定拍任务=当下；补跑=显式），
-    欧赔行源走 corpus 批量预取（duck_con 缺席降级 legacy 行源，通常为空
-    → eu_absent 计数，不阻断 JC 面）。sale_state 附锚时最新观测（可缺），
+    启用逐拍记录后，两侧均取当时已发布的整页。仅旧锚使用 corpus 批量预取或
+    历史快照。sale_state 附锚时最新观测（可缺），
     供评分/策略侧按可购过滤，不在本层裁决。
     """
     if anchor_label not in ANCHOR_LABELS:
@@ -260,6 +343,9 @@ def freeze_anchor_baselines(
         fid: identity.sid for fid, identity in identity_by_fixture.items()
     }
     # 读数期间的远期行隔离记账（读口默认隔离，这里接住随证据落账）
+    window = decision_window.read_window(
+        conn, set(sid_by_fixture), datetime.fromisoformat(cutoff_at)
+    )
     with far_rows.isolation_ledger() as isolation:
         prefetched = (
             quote_evidence.srct_snapshot_rows_bulk(
@@ -267,17 +353,13 @@ def freeze_anchor_baselines(
                 sorted({s for s in sid_by_fixture.values() if s}),
                 cutoff_at,
             )
-            if duck_con is not None
+            if window is None and duck_con is not None
             else {}
         )
     stats.isolated_far = isolation.rows
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
-        sale_row = fx_store.latest_sale_status_asof(conn, fixture_id, "had", cutoff_at)
-        sale_state = str(sale_row["sale_state"]) if sale_row is not None else None
-        jc = fx_store.latest_odds_by_selection_asof(
-            conn, fixture_id, "had", "sporttery", cutoff_at
-        )
+        sale_state, jc, receipt = _official_input(conn, fixture_id, cutoff_at, window)
         if all(sel in jc for sel in SELECTIONS):
             frozen = _insert_snapshot(
                 conn,
@@ -287,20 +369,31 @@ def freeze_anchor_baselines(
                 source="jc_official",
                 prices={sel: jc[sel][0] for sel in SELECTIONS},
                 observed_at={sel: jc[sel][1] for sel in SELECTIONS},
+                evidence=receipt,
                 sale_state=sale_state,
             )
-            if frozen:
-                stats.jc_frozen += 1
-            else:
-                stats.duplicates += 1
         else:
-            stats.jc_absent += 1
+            frozen = None
+        stats.jc_absent += int(frozen is None)
+        stats.jc_frozen += int(frozen is True)
+        stats.duplicates += int(frozen is False)
         sid = sid_by_fixture[fixture_id]
+        page = window.pages.get(fixture_id, {}).get("1x2") if window else None
         rows = prefetched.get(sid) if sid is not None else None
+        if window is not None:
+            rows = _intraday_rows(page)
         probs = quote_evidence.eu_consensus_asof(
             conn, fixture_id, cutoff_at, duck_con=duck_con, sid=sid, rows=rows
         )
         if probs is not None:
+            evidence = eu_evidence(
+                identity_by_fixture[fixture_id],
+                rows,
+                silver_built_at if window is None else None,
+                isolated_far=(isolation.by_sid.get(sid, 0) if sid is not None else 0),
+            )
+            if page and evidence:
+                evidence["intraday"] = page.model_dump(mode="json", exclude={"prices"})
             frozen = _insert_snapshot(
                 conn,
                 stats,
@@ -310,21 +403,13 @@ def freeze_anchor_baselines(
                 prices=probs,
                 observed_at=None,  # 共识是派生态：窗口=cutoff_at，无逐源时刻可记
                 sale_state=sale_state,
-                evidence=eu_evidence(
-                    identity_by_fixture[fixture_id],
-                    rows,
-                    silver_built_at,
-                    isolated_far=(
-                        isolation.by_sid.get(sid, 0) if sid is not None else 0
-                    ),
-                ),
+                evidence=evidence,
             )
-            if frozen:
-                stats.eu_frozen += 1
-            else:
-                stats.duplicates += 1
         else:
-            stats.eu_absent += 1
+            frozen = None
+        stats.eu_absent += int(frozen is None)
+        stats.eu_frozen += int(frozen is True)
+        stats.duplicates += int(frozen is False)
     conn.commit()
     return stats
 
@@ -367,7 +452,7 @@ def _same(probs: dict[str, float] | None, frozen: dict[str, Any]) -> bool | None
 def _snapshot_row(
     conn: sqlite3.Connection, fixture_id: int, source: str, as_of: str
 ) -> sqlite3.Row | None:
-    """as_of 前最近锚的冻结行（与 ``baseline_probs_asof`` 同一取法）。"""
+    """按来源复现单条冻结记录，不参与评分时的跨来源配对。"""
     return conn.execute(
         """
         SELECT * FROM market_baseline_snapshots

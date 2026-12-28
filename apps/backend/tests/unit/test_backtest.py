@@ -59,6 +59,9 @@ def _gold_row(
         "psc_home": psc[0] if psc else None,
         "psc_draw": psc[1] if psc else None,
         "psc_away": psc[2] if psc else None,
+        "salestop1x2_h": 2.05 if anchor else None,
+        "salestop1x2_d": 3.35 if anchor else None,
+        "salestop1x2_a": 3.75 if anchor else None,
         "close1x2_h": anchor[0] if anchor else None,
         "close1x2_d": anchor[1] if anchor else None,
         "close1x2_a": anchor[2] if anchor else None,
@@ -555,6 +558,14 @@ def test_run_backtest_replay_deterministic(gold_env) -> None:
         assert bt.run_summary(face, first.run_id) == bt.run_summary(face, second.run_id)
 
 
+def test_missing_daytime_stop_never_uses_final_price() -> None:
+    match = _gold_match(
+        era=gold_mod.ERA_TRAJECTORY, anchor_odds=ERA2_ANCHOR, cons_probs=ERA2_CONS
+    )
+    assert bt.fair_probs_from_gold(match) is not None
+    assert bt.decision_fair_probs_from_gold(match) is None
+
+
 def test_fair_probs_nan_odds_is_no_baseline() -> None:
     """correctness F1 回归：NaN 收盘价=无基准（否定式比较放行 NaN 会炸 Shin）。"""
     nan = float("nan")
@@ -679,9 +690,11 @@ def _unlock_rows() -> list[dict]:
     """票 23 解锁面：seed_rows 全行配 OU 半线+水位（market-λ 可用）。"""
     rows = seed_rows()
     for row in rows:
-        row["ou_close_line_med"] = 2.5
-        row["ou_close_over_water_med"] = 0.92
-        row["ou_close_under_water_med"] = 0.96
+        row["stop_ou_line"] = 2.5
+        row["stop_ou_home_water"] = 0.92
+        row["stop_ou_away_water"] = 0.96
+        # Terminal price is deliberately unusable for the market-side fit.
+        row["ou_close_line_med"] = 5.0
     return rows
 
 

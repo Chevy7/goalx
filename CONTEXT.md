@@ -108,7 +108,7 @@ _Avoid_: Pick
 _Avoid_: Ticket（与 MatchCode 混淆）
 
 **SlipForm**:
-一张 BetSlip 的落注形态（票型）：独立单关（singles，每注独立结算、预期为 EV×注额 线性合计）或一注串关（parlay，联合 EV = Π(1+EV)−1，全中才赢）。选择显式、默认记忆上次（首次单关）；预览与提交同口径。
+一张 BetSlip 的落注形态。单关（singles）每注独立结算。串关（parlay）按整票计算联合概率、依赖压力、费用和同计税组的增量税后净额。独立假设下的各腿概率乘积只作点估计。预览与提交复用服务端估值版本，最终锁定前复检当前菜单与证据时效。
 _Avoid_: TicketType, PlayType
 
 **Combination**:
@@ -134,7 +134,7 @@ _Avoid_: Payout（单独使用）
 _Avoid_: Balance, 余额
 
 **IndependentExposure / 独立暴露**:
-sample_sufficient 的分母单位：已结算（won/lost；赛果更正回待开的 partial 不算）、非 void、按场去重后的暴露数——同场多注只计一场（edge-audit 票 13；未结算与场内重复注不虚增样本）。
+历史 `sample_sufficient` 按已结算且有效的比赛去重。整票研究还须按同场、跨周、同期计税与共同风险关联归并。组合数、最大不共腿票数、实际执行决策、暴露周和独立簇分别报告。无下注日留在机会日历，未知执行保留缺失。
 _Avoid_: 注数（作样本充分性分母时）
 
 **计税组**:

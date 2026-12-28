@@ -361,8 +361,6 @@ test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/h
 			label: "主胜",
 			odds: 2.0,
 			single_eligible: true,
-			probability: 0.5,
-			sigma_p: null,
 			request_id: "u-had",
 		},
 		{
@@ -377,8 +375,6 @@ test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/h
 			label: "无效项回落",
 			odds: 2.5,
 			single_eligible: false,
-			probability: null,
-			sigma_p: null,
 			request_id: "u-had-fallback",
 		},
 		{
@@ -393,8 +389,6 @@ test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/h
 			label: "让球负",
 			odds: 1.85,
 			single_eligible: true,
-			probability: 0.55,
-			sigma_p: 0.015,
 			request_id: "u-hhad",
 		},
 		{
@@ -409,8 +403,6 @@ test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/h
 			label: "总进球2",
 			odds: 3.4,
 			single_eligible: true,
-			probability: 0.3,
-			sigma_p: null,
 			request_id: "u-ttg",
 		},
 		{
@@ -424,8 +416,6 @@ test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/h
 			label: "1:0",
 			odds: 6.5,
 			single_eligible: true,
-			probability: null,
-			sigma_p: null,
 			request_id: "u-crs",
 		},
 	]);
@@ -461,8 +451,6 @@ test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/h
 		label: "让球负",
 		odds: 1.85,
 		single_eligible: true,
-		probability: 0.55,
-		sigma_p: 0.015,
 		request_id: "u-hhad",
 	});
 	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(1);
@@ -478,8 +466,6 @@ test("replaceUnifiedLegs, removeUnifiedLeg, and withFreshRequestIds handle had/h
 		label: "让球负",
 		odds: 1.85,
 		single_eligible: true,
-		probability: 0.55,
-		sigma_p: 0.015,
 		request_id: "u-hhad",
 	});
 	expect(basketStore.getSnapshot().hhadLegs).toHaveLength(0);

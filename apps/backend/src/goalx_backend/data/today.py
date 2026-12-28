@@ -17,6 +17,7 @@ from goalx_backend.data.leagues import (
     CompetitionLiquidityTier,
     classify_competition_liquidity_tier,
 )
+from goalx_backend.data.selection import Selection
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
@@ -183,6 +184,7 @@ class TodayFixtureView(BaseModel):
     had_quote: HadQuoteStatus | None = None
     stale_line: StaleLineView | None = None
     hhad_cross_line: HhadCrossLineView | None = None
+    valuations: list[Selection] = Field(default_factory=list)
     ev_interval: EvIntervalView | None = None
     trajectory_24h: list[TrajectoryPointView] = Field(default_factory=list)
     trajectory_selection: Literal["h", "d", "a"] = "h"
@@ -544,14 +546,11 @@ def build_today_view(  # noqa: PLR0913, PLR0915 显式受控母体窗口与过�
         # （前端与 few_books 合并为一个显示位；阈值待人追认，见 odds_math）。
         if view.books and om.consensus_low_confidence(view.books):
             view.flags.append(LOW_CONFIDENCE_FLAG)
-        _attach_desk_quant_views(conn, view, jc, moment)
+        _attach_desk_quant_views(conn, view, moment)
         rows.append(view)
     return rows
 
 
-_DESK_K_CONSERVATIVE = 1.5
-_ADVERSE_DRIFT_THRESHOLD = 0.03
-_ADVERSE_STALE_MINUTES = 15
 _SPARK_MAX_POINTS = 16
 
 
@@ -605,75 +604,6 @@ def extract_goal_line(ev_rows: dict[str, sqlite3.Row]) -> float | None:
     return next(iter(lines)) if len(lines) == 1 else None
 
 
-def _estimate_sigma(view: TodayFixtureView) -> float:
-    base = 0.014 if view.books >= 4 else 0.028  # noqa: PLR2004
-    eu_age_s = view.had_quote.eu_age_seconds if view.had_quote is not None else None
-    age_add = (
-        min(0.03, max(0.0, eu_age_s) / 3600.0 * 0.008)
-        if eu_age_s is not None
-        else 0.005
-    )
-    return round(min(0.15, base + age_add), 4)
-
-
-def _build_ev_interval(
-    view: TodayFixtureView, jc: dict[str, tuple[float, str]]
-) -> EvIntervalView | None:
-    if view.eu_prob is None or view.ev is None:
-        return None
-    sigma_p = _estimate_sigma(view)
-    scored: list[tuple[float, str, float, float, float]] = []
-    for s in SELECTIONS:
-        ev_pt = getattr(view.ev, s)
-        p_pt = getattr(view.eu_prob, s)
-        if ev_pt is None or p_pt is None or s not in jc or jc[s][0] <= 1.0:
-            continue
-        odds = float(jc[s][0])
-        p_cons = max(0.0, float(p_pt) - _DESK_K_CONSERVATIVE * sigma_p)
-        p_up = min(1.0, float(p_pt) + _DESK_K_CONSERVATIVE * sigma_p)
-        ev_lo = p_cons * odds - 1.0
-        ev_hi = p_up * odds - 1.0
-        scored.append((ev_lo, s, float(ev_pt), ev_lo, ev_hi))
-    if not scored:
-        return None
-    # 按保守下界 EV_lower 最大选取头条选项（Rule U2 / Spec §03）
-    _, best_sel, ev_pt, ev_lo, ev_hi = max(scored, key=lambda it: it[0])
-    stale = view.stale_line
-    trap = (
-        stale is not None
-        and stale.drift_selection == best_sel
-        and stale.drift is not None
-        and stale.drift <= -_ADVERSE_DRIFT_THRESHOLD
-        and stale.minutes_since_move >= _ADVERSE_STALE_MINUTES
-    )
-    eligible = (
-        view.had_quote is not None
-        and view.had_quote.status == "valid"
-        and view.had_quote.sale_state == "on_sale"
-        and not trap
-    )
-    reason = (
-        "adverse_selection_stale_trap"
-        if trap
-        else (
-            view.had_quote.reasons[0]
-            if view.had_quote is not None and view.had_quote.reasons
-            else None
-        )
-    )
-    return EvIntervalView(
-        selection=best_sel,
-        market_code="had",
-        ev_point=round(ev_pt, 4),
-        ev_lower=round(ev_lo, 4),
-        ev_upper=round(ev_hi, 4),
-        sigma_p=sigma_p,
-        eligible=eligible,
-        adverse_selection_trap=trap,
-        reject_reason=reason,
-    )
-
-
 def _build_trajectory_24h(
     conn: sqlite3.Connection,
     view: TodayFixtureView,
@@ -717,7 +647,6 @@ def _build_trajectory_24h(
 def _attach_desk_quant_views(
     conn: sqlite3.Connection,
     view: TodayFixtureView,
-    jc: dict[str, tuple[float, str]],
     moment: str,
 ) -> None:
     hhad_ev = fx_store.latest_odds_evidence_asof(
@@ -739,10 +668,6 @@ def _attach_desk_quant_views(
         if view.sporttery_listing is not None:
             view.sporttery_listing.hhad_goal_line = goal_line
             view.sporttery_listing.hhad_odds = hhad_odds
-    ev_interval = _build_ev_interval(view, jc)
-    if ev_interval is not None:
-        view.ev_interval = ev_interval
-        view.adverse_selection_trap = ev_interval.adverse_selection_trap
     view.trajectory_24h = _build_trajectory_24h(conn, view, moment)
 
 

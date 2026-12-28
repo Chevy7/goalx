@@ -22,15 +22,15 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
 import duckdb
 from loguru import logger
 
 from goalx_backend import odds_math as om
-from goalx_backend.data import far_rows
+from goalx_backend.data import far_rows, propline_proof
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
@@ -252,8 +252,11 @@ def srct_snapshot_rows_asof(
         floor = cutoff - timedelta(seconds=max_age_seconds)
         age_clause = "AND observed_at >= ?"
         age_param = [floor]
-    base = f"sid = ? AND market = ? AND observed_at {compare} ? {age_clause}"
-    params = [sid, SRCT_MARKET, cutoff, *age_param]
+    base = (
+        f"sid = ? AND market = ? AND observed_at {compare} ? {age_clause}"
+        f" AND (published_at IS NULL OR published_at {compare} ?)"
+    )
+    params = [sid, SRCT_MARKET, cutoff, *age_param, cutoff]
     try:
         rows = duck_con.execute(
             f"""
@@ -395,6 +398,11 @@ _PINNED_OCE_COLUMNS: tuple[str, ...] = (
     "kickoff",
     "published_at",
     "observed_at",
+    "published_read_at",
+    "available_upper_at",
+    "identity_confirmed_at",
+    "revoked_at",
+    "quarantined",
     "source_order",
     "odds_home",
     "odds_draw",
@@ -557,14 +565,16 @@ def srct_anchor_triplets_at_cutoffs(
     duck_con: DuckCon,
     requests: list[tuple[str, tuple[datetime, ...]]],
     *,
+    source_clock_research: bool = False,
     seasons: Sequence[str] | None = None,
 ) -> list[list[tuple[float, float, float] | None]]:
     """
     源T 1x2 锚书三向多切点批查（misprice 票 03 临场态投影读口）。
 
     逐请求条目 (sid, 切点元组) 取 ``published_at`` ≤ 各切点的锚书（cid177）
-    末价三向（并列按 source_order 决胜，与 gold ``_anchor_slices`` 同语义
-    ——决策侧复用判据的单一出处）；返回按请求序对齐的三向列表，无价切点
+    末价三向（并列按 source_order 决胜）。默认还要求本机已收讫，
+    显式源端研究才可对照 gold B 级切片。两者均非 A 级完整凭证。
+    返回按请求序对齐的三向列表，无价切点
     None。同 sid 多条（共享链不同开球时刻——correctness F1）逐条各窗，
     不合并。查询异常降级为逐请求空列表（调用面让位，序对齐不变）。远期行
     读侧隔离（:mod:`goalx_backend.data.far_rows`），逐请求记到 sid 名下。
@@ -584,7 +594,9 @@ def srct_anchor_triplets_at_cutoffs(
         " struct_pack(t := epoch_ms(e.published_at), o := e.source_order))"
     )
     selects = ", ".join(
-        f"{arg_max_expr} FILTER (WHERE epoch_ms(e.published_at) <= b.c{i}) AS q{i}"
+        f"{arg_max_expr} FILTER (WHERE e.published_at <= b.c{i} "
+        + ("" if source_clock_research else f"AND e.observed_at <= b.c{i}")
+        + f") AS q{i}"
         for i in range(arity)
     )
     season_list = sorted({str(s) for s in seasons if s}) if seasons else []
@@ -594,7 +606,7 @@ def srct_anchor_triplets_at_cutoffs(
     for rid, (sid, cuts) in enumerate(requests):
         params.append(rid)
         params.append(sid)
-        params.extend(int(cut.timestamp() * 1000) for cut in cuts)
+        params.extend(cuts)
     params.extend((SRCT_MARKET, SRCT_PINNACLE_BOOK))
     if use_season:
         params.append(season_list)
@@ -716,6 +728,7 @@ def srct_snapshot_rows_at_cutoffs(
                 ) cut ON cut.sid = e.sid
                 WHERE e.market = ?
                   AND e.observed_at <= cut.cutoff_ts
+                  AND (e.published_at IS NULL OR e.published_at <= cut.cutoff_ts)
                   {floor_clause}
                   {season_clause}
                   AND NOT {far_rows.FAR_EVENT_SQL}
@@ -733,6 +746,7 @@ def srct_snapshot_rows_at_cutoffs(
             ) cut ON cut.sid = e.sid
             WHERE e.market = ?
               AND e.observed_at <= cut.cutoff_ts
+                  AND (e.published_at IS NULL OR e.published_at <= cut.cutoff_ts)
               {floor_clause}
               {season_clause}
               AND {far_rows.FAR_EVENT_SQL}
@@ -796,9 +810,10 @@ def srct_snapshot_rows_bulk(
     use_season = bool(season_list) and _oce_has_season(duck_con)
     season_clause = "AND season IN (SELECT unnest(?))" if use_season else ""
     base = (
-        f"sid IN (SELECT unnest(?)) AND market = ? AND observed_at <= ? {season_clause}"
+        "sid IN (SELECT unnest(?)) AND market = ? AND observed_at <= ? "
+        f"AND (published_at IS NULL OR published_at <= ?) {season_clause}"
     )
-    params: list[object] = [sids, SRCT_MARKET, cutoff]
+    params: list[object] = [sids, SRCT_MARKET, cutoff, cutoff]
     if use_season:
         params.append(season_list)
     try:
@@ -1225,11 +1240,12 @@ def _srct_open_quotes_from_duck(
                        ) AS rn
                 FROM odds_change_event
                 WHERE sid = ? AND market = ? AND observed_at <= ?
+                  AND (published_at IS NULL OR published_at <= ?)
                   AND NOT {far_rows.FAR_EVENT_SQL}
             ) ranked
             WHERE rn = 1 AND snap_cnt >= 2
             """,  # noqa: S608 FAR_EVENT_SQL 为模块内固定谓词常量
-            [sid, SRCT_MARKET, cutoff_dt],
+            [sid, SRCT_MARKET, cutoff_dt, cutoff_dt],
         ).fetchall()
     except duckdb.Error:
         return {}
@@ -2050,8 +2066,8 @@ def _srct_pinnacle_asof(
         )
     if sid is None:
         return None
-    base = "sid = ? AND bookmaker_id = ? AND published_at <= ?"
-    params: list[object] = [sid, SRCT_PINNACLE_BOOK, cutoff]
+    base = "sid = ? AND bookmaker_id = ? AND published_at <= ? AND observed_at <= ?"
+    params: list[object] = [sid, SRCT_PINNACLE_BOOK, cutoff, cutoff]
     event = con.execute(
         f"""
         SELECT odds_home, odds_draw, odds_away FROM odds_change_event
@@ -2073,51 +2089,14 @@ PROPLINE_PINNACLE_SOURCE = "propline:pinnacle"
 
 
 def propline_pinnacle_closing_triplet(
-    conn: sqlite3.Connection, fixture_id: int, kickoff_utc: str
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    kickoff_utc: str,
+    *,
+    raw_root: Path | None = None,
 ) -> tuple[float, float, float] | None:
-    """
-    propline:pinnacle 资格收盘三元组（票 34 断点哨兵第二源腿）。
-
-    资格线=captured_at < kickoff（哨兵的「收盘」=开球前最后一拍，与生产
-    srct published_at ≤ kickoff 末笔同构；免费层无历史端点，断采窗口永久
-    缺——覆盖轴显形不静默）。取每选项末笔；三向不全=None（快照三向才
-    完整=既有裁决，采集侧保证同拍三向，读侧再守一道）。odds_snapshots
-    属主查询（ADR-0008）。排除名单 (fixture, source) 对整体不可消费
-    （批 0 止损：错绑事件写入的快照不得进哨兵腿）；**批 3 起已定点解除
-    的对改走行级隔离**——错绑时代的快照行（v70 种子集）逐行排除，
-    正确重绑（683467）的归档回填行拿新 id 天然在隔离集外，可入哨兵腿。
-    """
-    if (fixture_id, PROPLINE_PINNACLE_SOURCE) in ix_store.excluded_fixture_sources(
-        conn
-    ):
-        return None
-    rescoped = (
-        fixture_id,
-        PROPLINE_PINNACLE_SOURCE,
-    ) in ix_store.rescinded_fixture_sources(conn)
-    rows = conn.execute(
-        """
-        SELECT selection_code, odds FROM odds_snapshots
-        WHERE fixture_id = ? AND market_code = 'had'
-          AND source = ? AND captured_at < ?
-          AND id NOT IN (SELECT snapshot_id FROM quote_snapshot_exclusions)
-        ORDER BY captured_at
-        """
-        if rescoped
-        else """
-        SELECT selection_code, odds FROM odds_snapshots
-        WHERE fixture_id = ? AND market_code = 'had'
-          AND source = ? AND captured_at < ?
-        ORDER BY captured_at
-        """,
-        (fixture_id, PROPLINE_PINNACLE_SOURCE, kickoff_utc),
-    ).fetchall()
-    latest: dict[str, float] = {}
-    for row in rows:
-        latest[str(row["selection_code"])] = float(row["odds"])
-    if set(latest) != {"h", "d", "a"}:
-        return None
-    return latest["h"], latest["d"], latest["a"]
+    """同一归档观测的最后完整组，仅限断点诊断。"""
+    return propline_proof.closing(conn, fixture_id, kickoff_utc, raw_root)
 
 
 def assert_odds_change_event_view(con: duckdb.DuckDBPyConnection) -> None:

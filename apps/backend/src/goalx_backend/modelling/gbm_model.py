@@ -37,6 +37,7 @@ from goalx_backend.data.jc_hhad_features import JC_HHAD_FEATURE_KEYS
 from goalx_backend.markets import SELECTIONS
 
 GBM_SEED = 20261015
+_GBM_EPS = 1e-7
 MIN_GBM_SAMPLES = 2  # 训练最少样本
 # 历史固定超参（G3 原判读形态=轴心值；fit 缺省路径逐字节同旧）
 DEFAULT_LEARNING_RATE = 0.05
@@ -100,7 +101,19 @@ class GBMArtifact:
                 for name in self.feature_names
             ]
         ).T
-        probs = self.booster.predict(row, num_iteration=-1)[0]
+        raw = np.asarray(self.booster.predict(row, num_iteration=-1)[0], dtype=float)
+        if (
+            not np.all(np.isfinite(raw))
+            or np.any(raw < 0.0)
+            or not np.isclose(raw.sum(), 1.0)
+        ):
+            raise ValueError("invalid GBM probability vector")
+        # Classification-only guard for absent classes. Do not touch score tails.
+        probs = (
+            (1.0 - len(SELECTIONS) * _GBM_EPS) * raw + _GBM_EPS
+            if raw.min() < _GBM_EPS
+            else raw
+        )
         return dict(zip(SELECTIONS, (float(p) for p in probs), strict=True))
 
 

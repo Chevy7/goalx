@@ -464,13 +464,15 @@ def test_sealed_confirmation_suite_and_disjoint_folds(tmp_path: Path) -> None:
     r_hhad, r_kelly, r_pool = suite["reports"]
     assert r_hhad["filtered_future"] == 1
     assert r_hhad["dead_zone_entries"] == 0
-    assert r_hhad["verdict"] == "promote"
+    assert r_hhad["verdict"] == "insufficient_power"
     assert r_kelly["point_ev_tail_admitted"] == 1
     assert r_kelly["ev_lower_tail_admitted"] == 0
     assert r_kelly["dead_zone_entries"] == 0
-    assert r_kelly["verdict"] == "promote"
+    assert r_kelly["verdict"] == "insufficient_power"
     assert r_pool["dormant_periods"] == 1
     assert r_pool["active_periods"] == 1
+    assert r_pool["verdict"] == "insufficient_power"
+    assert suite["promoted_arms"] == []
     assert r_pool["prize_gross_yuan"] > 10_000.0
     assert r_pool["tax_yuan"] == round(r_pool["prize_gross_yuan"] * 0.20, 2)
     assert (tmp_path / "pricing-confirmation-v1.json").exists()
@@ -741,3 +743,13 @@ def test_review_regressions_pool_self_dilution_and_zero_shares() -> None:
     )
     with pytest.raises(ValueError, match="naive datetime"):
         confirm_hhad_cross_line_and_2leg([naive_row])
+
+
+def test_non_book_quotes_never_reach_soft_fallback() -> None:
+    bundle = MarketQuotesBundle(
+        fixture_key="isolated",
+        decision_clock=_DECISION,
+        quotes_1x2=(Book1X2Quote("polymarket:90m", 1.9, 3.4, 4.1, _PRE),),
+        quotes_ah=(BookLineQuote("PropLine", -0.5, 1.9, 1.9, _PRE),),
+    )
+    assert solve_pricing_kernel(bundle, allow_soft_fallback=True) is None

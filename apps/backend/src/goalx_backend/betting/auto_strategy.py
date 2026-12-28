@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Protocol
 
-from goalx_backend.betting import pool_strategy, versioning
+from goalx_backend.betting import approval, decision, pool_strategy, ticket, versioning
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.bets import (
     BetDraft,
@@ -55,8 +55,8 @@ from goalx_backend.betting.bets import (
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
-from goalx_backend.data.pool import PoolMatchView
 from goalx_backend.data.quote_evidence import QuoteReads
+from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.db import atomic
 from goalx_backend.modelling import dc_model
 from goalx_backend.modelling.calibration import CALIBRATION_KINDS
@@ -131,6 +131,7 @@ class Pick:
     prob: float
     odds: float
     kickoff_utc: str
+    valuation_id: str | None = None
 
     @property
     def ev(self) -> float:
@@ -155,8 +156,50 @@ def anchor_candidates(
     anchor_at: datetime,
     params: CandidateScope,
 ) -> tuple[list[Pick], list[Pick], dict[str, int]]:
+    """Current runner and replay. Only a complete, certified ticket may enter."""
+    book = decision.read_book(conn, anchor_at)
+    exposure = ticket.Exposure.read(conn, BetMode.PAPER)
+    singles: list[Pick] = []
+    reasons: dict[str, int] = {}
+    if not book:
+        reasons["verified_menu_missing"] = 1
+    for item in book.values():
+        v = item.value
+        if v.market_code not in params.single_markets:
+            continue
+        if not isinstance(v, Priced):
+            reason = v.reasons[-1]
+            reasons[reason] = reasons.get(reason, 0) + 1
+            continue
+        result = ticket.evaluate([item], anchor_at, 2.0, exposure)
+        if result.reasons:
+            reason = result.reasons[0]
+            reasons[reason] = reasons.get(reason, 0) + 1
+            continue
+        singles.append(
+            Pick(
+                v.fixture_id,
+                item.face.listing.code,
+                v.market_code,
+                v.selection_code,
+                v.goal_line,
+                v.p_lower,
+                v.quoted_odds,
+                item.face.listing.kickoff.isoformat(),
+                v.valuation_id,
+            )
+        )
+    return singles, [], reasons
+
+
+def archived_candidates(
+    conn: sqlite3.Connection,
+    *,
+    anchor_at: datetime,
+    params: CandidateScope,
+) -> tuple[list[Pick], list[Pick], dict[str, int]]:
     """
-    锚时点候选面：返回（单关候选, 串关候选, 排除账）。
+    旧版本重现专用。禁止供给当前探针。
 
     候选价=锚时 as-of 的 sporttery 有效观测价（与基准冻结同准入语义：
     观测时刻未知不进锚）；hhad 仅整数线（prereg）。
@@ -372,7 +415,16 @@ def _verified_leg(
         locked_odds=pick.odds,
         snapshot_id=int(row["id"]),
         goal_line=pick.goal_line,
+        valuation_id=pick.valuation_id,
     )
+
+
+def _auto_approval(
+    conn: sqlite3.Connection, legs: list[LegInput], stake: float
+) -> approval.Approval:
+    if not all(leg.valuation_id for leg in legs):
+        raise ValueError("automatic decisions require versioned valuations")
+    return approval.revalue(conn, legs, stake, datetime.now(UTC))
 
 
 def _place(  # noqa: PLR0913 - 内部落注透传参数
@@ -403,14 +455,18 @@ def _place(  # noqa: PLR0913 - 内部落注透传参数
         # （market_eligibility_problem）——原「仅 had/hhad 在场才验」跳过
         # 了纯 ttg/crs 注。与预筛同源，前向生效（历史注不追溯改判）。
         validate_selections(conn, legs, reads=reads)
-        create_bet_with_legs(
-            conn,
-            draft,
-            reads=reads,
-            price_source=PRICE_SOURCE_SYSTEM_PAPER,
-            decision_stage=DecisionStage.LOCKED_PAPER,
-            placed_at=placed_at,
-        )
+        checked = _auto_approval(conn, legs, stake)
+        draft.legs = checked.legs
+        with atomic(conn):
+            approval.check_menu(conn, checked)
+            create_bet_with_legs(
+                conn,
+                draft,
+                reads=reads,
+                price_source=PRICE_SOURCE_SYSTEM_PAPER,
+                decision_stage=DecisionStage.LOCKED_PAPER,
+                placed_at=placed_at,
+            )
         return True
     except IntentConflictError:
         # correctness F5：同键异意图=键复用异常（并发窗/账基变动）——
@@ -442,9 +498,7 @@ def place_pool_slips(
     shortcut: 帽按票粒度扣减（现结构每票恰 1 组合）；多组合复式票
     到来时须按物化后总额对账帽，升级=物化后回扣。
 
-    shortcut: 池面 v2 反火锅结构（修订②③）未实现——本版 ttt14=全稳
-    底注、pick9=贪心 9 场、goals4=联合边际 argmax，各 1 组合 ¥2；
-    升级=prereg v2 结构票。
+    只物化已冻结的单组合计划。旧 argmax 与开奖后才有销量的最新状态表不再产票。
     """
     now_iso = run_at.astimezone(UTC).isoformat()
     placed = skipped = 0
@@ -473,7 +527,7 @@ def place_pool_slips(
                     BetMode.PAPER,
                     pool_period_id=period_id,
                     placed_at=now_iso,
-                    note=f"{source} 期次一票（既有策略底注）",
+                    note=f"{source} 期次一票（已冻结的售前计划）",
                     source=source,
                 )
                 for match_seq, codes in picks.items():
@@ -516,50 +570,60 @@ def _period_slip_exists(conn: sqlite3.Connection, period_id: int, source: str) -
     return row is not None
 
 
+@dataclass(frozen=True)
+class PoolPlan:
+    """A single approved paper combination, immutable from pre-sale to dispatch."""
+
+    period_id: int
+    market: str
+    decision: datetime
+    expires: datetime
+    campaign_version: str
+    share_version: str
+    payout_version: str
+    net_lower: float
+    picks: tuple[tuple[int, str, str], ...]  # seq, selection, probability version
+
+
+# No pool campaign currently has approved pre-sale share and payout evidence.
+# Never generate a plan from the settlement state or the post-period winner count.
+_APPROVED_POOL_PLANS: tuple[PoolPlan, ...] = ()
+
+
 def _pool_picks(
     conn: sqlite3.Connection, period_id: int, market: str, now_iso: str
 ) -> dict[int, list[str]]:
-    views = pool_store.match_views(conn, period_id, now_iso)
-    base = pool_strategy.default_base_picks(views)
-    if market == "goals4":
-        return _goals4_argmax_picks(views)
-    if market == "pick9":
-        top9 = sorted(
-            base,
-            key=lambda seq: (
-                -max(
-                    (s.prob or 0.0)
-                    for v in views
-                    if v.match_seq == seq
-                    for s in v.selections
-                )
-            ),
-        )[:9]
-        return {seq: [base[seq]] for seq in top9}
-    return {seq: [code] for seq, code in base.items()}
-
-
-def _goals4_argmax_picks(views: list[PoolMatchView]) -> dict[int, list[str]]:
-    """
-    goals4：各场主档/客档各自 argmax（双侧码——单侧缺选组合不成形）。
-
-    correctness F3：store._goals4_sides 要求每场主客两码齐；边际=联合
-    求和（data/pool 注释：主客档相关不得连乘）。
-    """
-    picks: dict[int, list[str]] = {}
-    for view in views:
-        joint: dict[str, dict[str, float]] = view.goals4_joint or {}
-        if not joint:
-            continue
-        home_marg = {code: sum(row.values()) for code, row in joint.items()}
-        away_marg: dict[str, float] = {}
-        for row in joint.values():
-            for away_code, prob in row.items():
-                away_marg[away_code] = away_marg.get(away_code, 0.0) + prob
-        best_home = max(home_marg, key=lambda code: home_marg[code])
-        best_away = max(away_marg, key=lambda code: away_marg[code])
-        picks[int(view.match_seq)] = [best_home, best_away]
-    return picks
+    at = _parse_utc(now_iso)
+    deadline = _parse_utc(pool_store.pool_period_deadline(conn, period_id) or "")
+    if not at or not deadline or at >= deadline or market not in {"ttt14", "pick9"}:
+        return {}
+    plans = [
+        p
+        for p in _APPROVED_POOL_PLANS
+        if (p.period_id, p.market) == (period_id, market)
+        and p.decision <= at < p.expires <= deadline
+    ]
+    if len(plans) != 1:
+        return {}
+    plan = plans[0]
+    if not (
+        plan.campaign_version
+        and plan.share_version
+        and plan.payout_version
+        and math.isfinite(plan.net_lower)
+        and plan.net_lower > 0
+    ):
+        return {}
+    views = pool_strategy.market_views(conn, period_id, now_iso)
+    versions = {
+        v.match_seq: v.probability_version for v in views if v.probability_identified
+    }
+    picks = {
+        seq: [code]
+        for seq, code, version in plan.picks
+        if version and versions.get(seq) == version
+    }
+    return picks if len(picks) == len(plan.picks) else {}
 
 
 def record_anchor_run(

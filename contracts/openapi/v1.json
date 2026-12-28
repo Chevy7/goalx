@@ -915,7 +915,7 @@
           "bets"
         ],
         "summary": "Baker-McHale 并发组合凯利(只读): 同场同向合并 + 独立票联合期望税后效用",
-        "description": "返回严守免税上限与离散 ¥2 倍数的并发组合凯利建议配额。",
+        "description": "由服务端复核整票、资金和已有敞口，拒绝无版本草稿。",
         "operationId": "portfolio_kelly_recommend_api_v1_portfolio_kelly_recommend_post",
         "requestBody": {
           "content": {
@@ -937,6 +937,54 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "报价、资金或敞口需重新核对"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/bets/ticket-valuation": {
+      "post": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "整票报价和增量税费",
+        "description": "同一整票、同一注额一次估值，保留拒绝原因。",
+        "operationId": "ticket_valuation_api_v1_bets_ticket_valuation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketQuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Joint"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "报价或版本已过期"
           },
           "422": {
             "description": "Validation Error",
@@ -1954,7 +2002,7 @@
           "bets"
         ],
         "summary": "非单固 2串1 整票税后最优低损配腿推荐(MD-08)",
-        "description": "只读推荐与主腿组合后整票税后保守 EV_lower 最优的 Top-3 合法配腿。",
+        "description": "全页同拍重取，客户端只持价格与版本指针。",
         "operationId": "recommend_companion_legs_api_v1_bets_companion_legs_post",
         "requestBody": {
           "content": {
@@ -1976,6 +2024,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "主腿需重新估值"
           },
           "422": {
             "description": "Validation Error",
@@ -5758,6 +5809,223 @@
         "title": "CalibBinView",
         "description": "一个校准箱：模型最热向置信度 vs 实际命中率。"
       },
+      "CanonicalSelectionValuation": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "market_code": {
+            "$ref": "#/components/schemas/Market"
+          },
+          "selection_code": {
+            "type": "string",
+            "title": "Selection Code"
+          },
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "valuation_id": {
+            "type": "string",
+            "title": "Valuation Id"
+          },
+          "quote_version": {
+            "type": "string",
+            "title": "Quote Version"
+          },
+          "calibration_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calibration Version"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version"
+          },
+          "evidence_grade": {
+            "$ref": "#/components/schemas/EvidenceGrade"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "data_version": {
+            "type": "string",
+            "title": "Data Version"
+          },
+          "decision_cutoff_utc": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Decision Cutoff Utc"
+          },
+          "quote_published_at_utc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Published At Utc"
+          },
+          "local_received_at_utc": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Local Received At Utc"
+          },
+          "quote_confirmed_at_utc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Confirmed At Utc"
+          },
+          "reference_anchor_at_utc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Anchor At Utc"
+          },
+          "ticket_accepted_at_utc": {
+            "type": "null",
+            "title": "Ticket Accepted At Utc"
+          },
+          "effective_salestop_utc": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Effective Salestop Utc"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "status": {
+            "type": "string",
+            "const": "priced",
+            "title": "Status"
+          },
+          "identifiable": {
+            "type": "boolean",
+            "const": true,
+            "title": "Identifiable",
+            "default": true
+          },
+          "quoted_odds": {
+            "type": "number",
+            "exclusiveMinimum": 1.0,
+            "title": "Quoted Odds"
+          },
+          "p_hat": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "P Hat"
+          },
+          "sigma_p": {
+            "type": "number",
+            "maximum": 0.5,
+            "minimum": 0.0,
+            "title": "Sigma P"
+          },
+          "p_feasible_min": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "P Feasible Min"
+          },
+          "p_lower": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "P Lower"
+          },
+          "ev_point": {
+            "type": "number",
+            "title": "Ev Point"
+          },
+          "ev_lower": {
+            "type": "number",
+            "title": "Ev Lower"
+          },
+          "ev_upper": {
+            "type": "number",
+            "title": "Ev Upper"
+          },
+          "single_eligible": {
+            "type": "boolean",
+            "title": "Single Eligible"
+          },
+          "parlay_eligible": {
+            "type": "boolean",
+            "title": "Parlay Eligible"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "market_code",
+          "selection_code",
+          "goal_line",
+          "valuation_id",
+          "quote_version",
+          "calibration_version",
+          "policy_version",
+          "evidence_grade",
+          "model_version",
+          "data_version",
+          "decision_cutoff_utc",
+          "quote_published_at_utc",
+          "local_received_at_utc",
+          "quote_confirmed_at_utc",
+          "reference_anchor_at_utc",
+          "effective_salestop_utc",
+          "reasons",
+          "status",
+          "quoted_odds",
+          "p_hat",
+          "sigma_p",
+          "p_feasible_min",
+          "p_lower",
+          "ev_point",
+          "ev_lower",
+          "ev_upper",
+          "single_eligible",
+          "parlay_eligible"
+        ],
+        "title": "CanonicalSelectionValuation",
+        "description": "The only priced, versioned fixed-odds selection consumed by the application."
+      },
       "CircuitBreakerView": {
         "properties": {
           "key": {
@@ -6202,6 +6470,12 @@
       },
       "CompanionLegCandidateView": {
         "properties": {
+          "valuation": {
+            "$ref": "#/components/schemas/CanonicalSelectionValuation"
+          },
+          "joint": {
+            "$ref": "#/components/schemas/Joint"
+          },
           "fixture_id": {
             "type": "integer",
             "title": "Fixture Id"
@@ -6296,6 +6570,8 @@
         },
         "type": "object",
         "required": [
+          "valuation",
+          "joint",
           "fixture_id",
           "match_code",
           "business_date",
@@ -6320,78 +6596,10 @@
         "title": "CompanionLegCandidateView",
         "description": "单条低损配腿候选视图。"
       },
-      "CompanionLegPrimaryInput": {
-        "properties": {
-          "fixture_id": {
-            "type": "integer",
-            "title": "Fixture Id"
-          },
-          "business_date": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Business Date"
-          },
-          "market_code": {
-            "type": "string",
-            "enum": [
-              "had",
-              "hhad"
-            ],
-            "title": "Market Code"
-          },
-          "selection_code": {
-            "type": "string",
-            "enum": [
-              "h",
-              "d",
-              "a"
-            ],
-            "title": "Selection Code"
-          },
-          "odds": {
-            "type": "number",
-            "exclusiveMinimum": 1.0,
-            "title": "Odds"
-          },
-          "p_conservative": {
-            "type": "number",
-            "exclusiveMaximum": 1.0,
-            "exclusiveMinimum": 0.0,
-            "title": "P Conservative"
-          },
-          "goal_line": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Goal Line"
-          }
-        },
-        "type": "object",
-        "required": [
-          "fixture_id",
-          "market_code",
-          "selection_code",
-          "odds",
-          "p_conservative"
-        ],
-        "title": "CompanionLegPrimaryInput",
-        "description": "主腿输入（选注坞内唯一的非单固 HAD/HHAD 腿）。"
-      },
       "CompanionLegsRequest": {
         "properties": {
           "primary": {
-            "$ref": "#/components/schemas/CompanionLegPrimaryInput"
+            "$ref": "#/components/schemas/LegRef"
           },
           "stake": {
             "type": "number",
@@ -6411,17 +6619,6 @@
             "minimum": 1.0,
             "title": "Top K",
             "default": 3
-          },
-          "as_of": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "As Of"
           }
         },
         "type": "object",
@@ -6433,6 +6630,9 @@
       },
       "CompanionLegsResponse": {
         "properties": {
+          "primary": {
+            "$ref": "#/components/schemas/CanonicalSelectionValuation"
+          },
           "primary_tax_group": {
             "type": "string",
             "title": "Primary Tax Group"
@@ -6458,6 +6658,7 @@
         },
         "type": "object",
         "required": [
+          "primary",
           "primary_tax_group"
         ],
         "title": "CompanionLegsResponse",
@@ -6472,6 +6673,14 @@
           "fixtures_n": {
             "type": "integer",
             "title": "Fixtures N"
+          },
+          "identity_linked_n": {
+            "type": "integer",
+            "title": "Identity Linked N"
+          },
+          "cid177_quoted_n": {
+            "type": "integer",
+            "title": "Cid177 Quoted N"
           },
           "cid177_pct": {
             "type": "number",
@@ -6495,6 +6704,8 @@
         "required": [
           "competition",
           "fixtures_n",
+          "identity_linked_n",
+          "cid177_quoted_n",
           "cid177_pct",
           "cid47_pct",
           "propline_pct",
@@ -6970,6 +7181,33 @@
         "type": "object",
         "title": "DivergenceView",
         "description": "ML×LLM 分歧读数：JS 散度 + 是否已路由复核（pre_match 项存在）。"
+      },
+      "Draft": {
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Ticket Id"
+          },
+          "legs": {
+            "items": {
+              "$ref": "#/components/schemas/LegRef"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Legs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "legs"
+        ],
+        "title": "Draft",
+        "description": "Refuse anonymous or legacy numeric inputs to the recommendation endpoint."
       },
       "DrawResultChangeView": {
         "properties": {
@@ -7478,6 +7716,17 @@
         "title": "EvIntervalView",
         "description": "不确定度收缩区间 [EV_lower, EV_upper]（Rule U2 双层语义色防火墙权威源）。"
       },
+      "EvidenceGrade": {
+        "type": "string",
+        "enum": [
+          "A_STRICT_LIVE_PIT",
+          "B_SOURCE_CLOCK_RESEARCH",
+          "C_POST_CUTOFF_BENCHMARK",
+          "D_QUARANTINED"
+        ],
+        "title": "EvidenceGrade",
+        "description": "Only A can support a live decision. B requires explicit source-clock research."
+      },
       "EvidenceMatchView": {
         "properties": {
           "match_seq": {
@@ -7948,6 +8197,13 @@
               }
             ]
           },
+          "valuations": {
+            "items": {
+              "$ref": "#/components/schemas/Selection"
+            },
+            "type": "array",
+            "title": "Valuations"
+          },
           "ttg_quote": {
             "anyOf": [
               {
@@ -8320,6 +8576,13 @@
           "kickoff_utc": {
             "type": "string",
             "title": "Kickoff Utc"
+          },
+          "valuations": {
+            "items": {
+              "$ref": "#/components/schemas/Selection"
+            },
+            "type": "array",
+            "title": "Valuations"
           },
           "ttg": {
             "$ref": "#/components/schemas/GoalsMarketBlock"
@@ -8903,14 +9166,26 @@
             "title": "Away H2 Npxg"
           },
           "home_red_minutes": {
-            "type": "integer",
-            "title": "Home Red Minutes",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Red Minutes"
           },
           "away_red_minutes": {
-            "type": "integer",
-            "title": "Away Red Minutes",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Red Minutes"
           },
           "lineup_value_drop_pct": {
             "anyOf": [
@@ -9325,6 +9600,85 @@
         "title": "IntelQuality",
         "description": "情报质量列（报告列不设门槛）。"
       },
+      "Joint": {
+        "properties": {
+          "valuation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Valuation Ids"
+          },
+          "p_hat": {
+            "type": "number",
+            "title": "P Hat"
+          },
+          "sigma_p": {
+            "type": "number",
+            "title": "Sigma P"
+          },
+          "p_lower": {
+            "type": "number",
+            "title": "P Lower"
+          },
+          "dependence_low": {
+            "type": "number",
+            "title": "Dependence Low"
+          },
+          "dependence_high": {
+            "type": "number",
+            "title": "Dependence High"
+          },
+          "dependence_assumption": {
+            "type": "string",
+            "title": "Dependence Assumption"
+          },
+          "tax_group": {
+            "type": "string",
+            "title": "Tax Group"
+          },
+          "cliff": {
+            "$ref": "#/components/schemas/TaxCliffEvaluation"
+          },
+          "after_tax_lower": {
+            "type": "number",
+            "title": "After Tax Lower"
+          },
+          "fee_yuan": {
+            "type": "number",
+            "title": "Fee Yuan"
+          },
+          "rule_version": {
+            "type": "string",
+            "title": "Rule Version"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          }
+        },
+        "type": "object",
+        "required": [
+          "valuation_ids",
+          "p_hat",
+          "sigma_p",
+          "p_lower",
+          "dependence_low",
+          "dependence_high",
+          "dependence_assumption",
+          "tax_group",
+          "cliff",
+          "after_tax_lower",
+          "fee_yuan",
+          "rule_version",
+          "reasons"
+        ],
+        "title": "Joint",
+        "description": "Conditional independence point model with conservative dependence sensitivity."
+      },
       "KernelWaterfallStep": {
         "properties": {
           "label": {
@@ -9379,6 +9733,19 @@
             "exclusiveMinimum": 0.0,
             "title": "Locked Odds"
           },
+          "valuation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuation Id"
+          },
           "goal_line": {
             "anyOf": [
               {
@@ -9400,6 +9767,57 @@
         ],
         "title": "LegPayload",
         "description": "一腿输入（市场/选项按 markets 闭集拒收，审计批B #7）。"
+      },
+      "LegRef": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Fixture Id"
+          },
+          "market_code": {
+            "$ref": "#/components/schemas/Market"
+          },
+          "selection_code": {
+            "type": "string",
+            "maxLength": 16,
+            "minLength": 1,
+            "title": "Selection Code"
+          },
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "valuation_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Valuation Id"
+          },
+          "quoted_odds": {
+            "type": "number",
+            "exclusiveMinimum": 1.0,
+            "title": "Quoted Odds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "market_code",
+          "selection_code",
+          "valuation_id",
+          "quoted_odds"
+        ],
+        "title": "LegRef",
+        "description": "Identifiers for server revaluation. No client probability can authorize a bet."
       },
       "LineupPlayerView": {
         "properties": {
@@ -9538,6 +9956,16 @@
         ],
         "title": "ManualJoinPayload",
         "description": "人工映射输入（时间窗 join 残余补齐，票 20）。"
+      },
+      "Market": {
+        "type": "string",
+        "enum": [
+          "had",
+          "hhad",
+          "ttg",
+          "crs",
+          "hafu"
+        ]
       },
       "MarketRowView": {
         "properties": {
@@ -11186,6 +11614,22 @@
             "type": "array",
             "title": "Selections"
           },
+          "probability_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probability Version"
+          },
+          "probability_identified": {
+            "type": "boolean",
+            "title": "Probability Identified",
+            "default": false
+          },
           "goals4_joint": {
             "anyOf": [
               {
@@ -11998,50 +12442,27 @@
       },
       "PortfolioKellyRequest": {
         "properties": {
-          "bankroll": {
-            "type": "number",
-            "maximum": 1000000000.0,
-            "exclusiveMinimum": 0.0,
-            "title": "Bankroll"
+          "mode": {
+            "$ref": "#/components/schemas/BetMode",
+            "default": "live"
           },
           "tickets": {
             "items": {
-              "$ref": "#/components/schemas/PortfolioTicketInput"
+              "$ref": "#/components/schemas/Draft"
             },
             "type": "array",
             "maxItems": 24,
             "minItems": 1,
             "title": "Tickets"
-          },
-          "kelly_fraction": {
-            "type": "number",
-            "maximum": 1.0,
-            "exclusiveMinimum": 0.0,
-            "title": "Kelly Fraction",
-            "default": 0.25
-          },
-          "max_single_fraction": {
-            "type": "number",
-            "maximum": 0.25,
-            "exclusiveMinimum": 0.0,
-            "title": "Max Single Fraction",
-            "default": 0.05
-          },
-          "k_conservative": {
-            "type": "number",
-            "maximum": 3.0,
-            "minimum": 0.0,
-            "title": "K Conservative",
-            "default": 1.0
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "bankroll",
           "tickets"
         ],
         "title": "PortfolioKellyRequest",
-        "description": "Baker-McHale 并发组合凯利求解请求。"
+        "description": "The client can identify tickets, never supply wealth, probabilities or taxes."
       },
       "PortfolioKellyResponse": {
         "properties": {
@@ -12152,67 +12573,6 @@
         ],
         "title": "PortfolioTicketAllocation",
         "description": "单张候选票的税后并发组合凯利配额结果。"
-      },
-      "PortfolioTicketInput": {
-        "properties": {
-          "ticket_id": {
-            "type": "string",
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Ticket Id"
-          },
-          "tax_group": {
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Tax Group"
-          },
-          "correlation_group": {
-            "type": "string",
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Correlation Group"
-          },
-          "leg_odds": {
-            "items": {
-              "type": "number"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "minItems": 1,
-            "title": "Leg Odds"
-          },
-          "p_hat": {
-            "type": "number",
-            "exclusiveMaximum": 1.0,
-            "exclusiveMinimum": 0.0,
-            "title": "P Hat"
-          },
-          "sigma_p": {
-            "type": "number",
-            "maximum": 0.5,
-            "minimum": 0.0,
-            "title": "Sigma P",
-            "default": 0.0
-          },
-          "existing_group_prize": {
-            "type": "number",
-            "maximum": 1000000000.0,
-            "minimum": 0.0,
-            "title": "Existing Group Prize",
-            "default": 0.0
-          }
-        },
-        "type": "object",
-        "required": [
-          "ticket_id",
-          "tax_group",
-          "correlation_group",
-          "leg_odds",
-          "p_hat"
-        ],
-        "title": "PortfolioTicketInput",
-        "description": "Baker-McHale 并发组合凯利单张候选票。"
       },
       "PublicationItemView": {
         "properties": {
@@ -12847,6 +13207,23 @@
         ],
         "title": "ScoreMatrixLabView",
         "description": "单场深研室 7×7 ScoreMatrix、Skellam 净胜球分布与瀑布拆解视图。"
+      },
+      "Selection": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CanonicalSelectionValuation"
+          },
+          {
+            "$ref": "#/components/schemas/Unpriced"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "status",
+          "mapping": {
+            "priced": "#/components/schemas/CanonicalSelectionValuation",
+            "unpriced": "#/components/schemas/Unpriced"
+          }
+        }
       },
       "SelectionTriple": {
         "properties": {
@@ -14069,6 +14446,45 @@
         "title": "TestAlertResponse",
         "description": "Result of dual-channel self-test alert dispatch."
       },
+      "TicketQuoteRequest": {
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Ticket Id"
+          },
+          "legs": {
+            "items": {
+              "$ref": "#/components/schemas/LegRef"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Legs"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/BetMode",
+            "default": "live"
+          },
+          "stake": {
+            "type": "number",
+            "multipleOf": 2.0,
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Stake"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "legs",
+          "stake"
+        ],
+        "title": "TicketQuoteRequest",
+        "description": "One exact stake for the authoritative joint price."
+      },
       "TierStatus": {
         "properties": {
           "checks": {
@@ -14294,6 +14710,13 @@
                 "type": "null"
               }
             ]
+          },
+          "valuations": {
+            "items": {
+              "$ref": "#/components/schemas/Selection"
+            },
+            "type": "array",
+            "title": "Valuations"
           },
           "ev_interval": {
             "anyOf": [
@@ -14570,6 +14993,158 @@
         ],
         "title": "TrajectoryPointView",
         "description": "24h 双线火花线单点（尖锐锚 vs 竞彩隐含概率）。"
+      },
+      "Unpriced": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "market_code": {
+            "$ref": "#/components/schemas/Market"
+          },
+          "selection_code": {
+            "type": "string",
+            "title": "Selection Code"
+          },
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "valuation_id": {
+            "type": "string",
+            "title": "Valuation Id"
+          },
+          "quote_version": {
+            "type": "string",
+            "title": "Quote Version"
+          },
+          "calibration_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calibration Version"
+          },
+          "policy_version": {
+            "type": "string",
+            "title": "Policy Version"
+          },
+          "evidence_grade": {
+            "$ref": "#/components/schemas/EvidenceGrade"
+          },
+          "model_version": {
+            "type": "string",
+            "title": "Model Version"
+          },
+          "data_version": {
+            "type": "string",
+            "title": "Data Version"
+          },
+          "decision_cutoff_utc": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Decision Cutoff Utc"
+          },
+          "quote_published_at_utc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Published At Utc"
+          },
+          "local_received_at_utc": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Local Received At Utc"
+          },
+          "quote_confirmed_at_utc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Confirmed At Utc"
+          },
+          "reference_anchor_at_utc": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Anchor At Utc"
+          },
+          "ticket_accepted_at_utc": {
+            "type": "null",
+            "title": "Ticket Accepted At Utc"
+          },
+          "effective_salestop_utc": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Effective Salestop Utc"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "status": {
+            "type": "string",
+            "const": "unpriced",
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "market_code",
+          "selection_code",
+          "goal_line",
+          "valuation_id",
+          "quote_version",
+          "calibration_version",
+          "policy_version",
+          "evidence_grade",
+          "model_version",
+          "data_version",
+          "decision_cutoff_utc",
+          "quote_published_at_utc",
+          "local_received_at_utc",
+          "quote_confirmed_at_utc",
+          "reference_anchor_at_utc",
+          "effective_salestop_utc",
+          "reasons",
+          "status"
+        ],
+        "title": "Unpriced",
+        "description": "Abstention retains the evidence identity and cannot be used as a zero price."
       },
       "ValidationError": {
         "properties": {

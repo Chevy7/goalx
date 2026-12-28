@@ -728,3 +728,72 @@ def test_engine_gate_full_triple_no_cross_estimator_leak(
     assert versioning.engine_gate(
         db, estimator_version="E1", calibration_version="C", params_version="P"
     ).allowed
+
+
+def test_beijing_placement_batches_are_independent_of_timestamp_spelling():
+    from goalx_backend.betting.versioning import live_clv_batches
+
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+         create table bets(id,mode,placed_at,settled_at,clv,strategy_version,
+             decision_stage, cancelled_at,price_source);
+         create table bet_legs(bet_id,fixture_id,market_code,selection_code,meta);
+         insert into bet_legs values (1,42,'had','h',null),(2,42,'had','h',null);
+         insert into bets values
+          (1,'paper','2026-12-20T16:15:00Z','x',0.01,'v','locked_paper',null,null),
+          (2,'paper','2026-12-21T00:15:00+08:00','x',0.01,'v','locked_paper',null,null);
+        """)
+        a, b = live_clv_batches(db, "v")
+        assert a == b
+        assert a[1].startswith("2026-12-21/")
+        db.execute("update bets set placed_at='2026-12-21' where id=1")
+        assert live_clv_batches(db, "v") == []
+
+
+def test_manual_quote_never_joins_formal_strategy_or_breakers(db):
+    from goalx_backend.betting import account, probes
+    from goalx_backend.data import fixtures
+
+    _promote_to(db, _register(db), StrategyState.LIVE_PAPER)
+    league = fixtures.upsert_competition(db, "英超")
+    home = fixtures.upsert_team(db, "home")
+    t = "2026-11-01T10:00:00+00:00"
+    for n, (kind, profit, clv) in enumerate(
+        (
+            (None, 1.0, 0.01),
+            ("system_paper", 2.0, 0.02),
+            ("manual_research", -2.0, -0.7),
+            ("manual_research", -2.0, None),
+        )
+    ):
+        away = fixtures.upsert_team(db, "away" + str(n))
+        fid = fixtures.upsert_fixture(db, league, t, home, away)
+        oid = db.execute(
+            """INSERT INTO bets(mode,market_kind,stake,created_at,
+            placed_at,status,profit,settled_at,strategy_version,clv,price_source,
+            purchased,decision_stage) VALUES ('paper','fixed',2,?,?,'won',?,?,
+            'auto-v1',?,?,1,'locked_paper')""",
+            (t, t, profit, t, clv, kind),
+        ).lastrowid
+        db.execute(
+            """INSERT INTO bet_legs
+           (bet_id,fixture_id,market_code,selection_code,locked_odds)
+           VALUES (?,?,'had','h',2.0)""",
+            (oid, fid),
+        )
+    db.commit()
+    expected = [(t, 0.01), (t, 0.02)]
+    assert versioning.rolling_clv_window(db) == [0.01, 0.02]
+    assert versioning.rolling_clv_window_rows(db) == expected
+    assert versioning.settled_live_clv_rows(db) == ("auto-v1", expected)
+    assert len(versioning.settled_auto_bet_ids(db, ts_from="2026", ts_to="2027")) == 2
+    assert versioning.bankroll_history(db, initial_bankroll=10) == [10, 11, 13]
+    assert versioning.count_independent_paper_exposures(db) == 2
+    strategy = next(
+        s for s in versioning.list_strategy_lifecycles(db) if s.label == "auto-v1"
+    )
+    assert (strategy.bets_n, strategy.clv_n, strategy.profit_settled) == (2, 2, 3)
+    assert probes.backfill_bet_clv(db, None)["skipped_no_anchor"] == 0
+    assert account.strategy_face(db, "auto-v1").bets_n == 2
+    assert account.strategy_face(db, account.MANUAL).bets_n == 2

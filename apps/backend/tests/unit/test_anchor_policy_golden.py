@@ -6,7 +6,7 @@ cutoff 含端；NULL 三元组剔除）存在多份实现，本文件在共享 f
    cutoff 边界；
 2. srct_anchor_triplets_at_cutoffs（arg_max）与 gold._anchor_slices 同规则
    （key=(published_ms, source_order)，NULL published 行永不入选）。
-行为零变化：任何既有不一致都应让本测试红并停下报告，不静默改任何一边。
+仅限 B 级源端研究对齐 gold，常规读口还要满足接收时钟。
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ LATE_MS = int(datetime(2026, 11, 4, 5, 50, tzinfo=UTC).timestamp() * 1000)  # 13
 def _row(
     book: str = "177",
     pub_ms: int | None = TIE_MS,
-    obs_ms: int = 1_000,
+    obs_ms: int = TIE_MS + 1_000,
     order: int = 0,
     home: float = 2.5,
 ) -> dict[str, object]:
@@ -114,8 +114,8 @@ def test_mirror_tie_broken_by_source_order_desc() -> None:
 def test_mirror_tie_broken_by_observed_desc() -> None:
     """ROW_NUMBER 中键：同 published 且同 source_order 不可能（源页行序唯一），
     observed 层与 arg_max 族的关键差 = ROW_NUMBER 含 observed DESC。"""
-    early = _row(pub_ms=TIE_MS, obs_ms=1_000, order=0, home=2.5)
-    late = _row(pub_ms=TIE_MS, obs_ms=2_000, order=0, home=2.4)
+    early = _row(pub_ms=TIE_MS, obs_ms=TIE_MS + 1_000, order=0, home=2.5)
+    late = _row(pub_ms=TIE_MS, obs_ms=TIE_MS + 2_000, order=0, home=2.4)
     assert _mirror([early, late])["177"][0] == pytest.approx(2.4)
 
 
@@ -205,7 +205,10 @@ def test_anchor_triplets_tie_null_and_cutoff_boundaries(duck_path: str) -> None:
             datetime(2026, 11, 4, 5, 0, tzinfo=UTC),  # 并列后、晚行前
             datetime(2026, 11, 4, 3, 0, tzinfo=UTC),  # 全部 published 之前 → NULL
         )
-        got = qe.srct_anchor_triplets_at_cutoffs(con, [(SID, cuts)])
+        assert qe.srct_anchor_triplets_at_cutoffs(con, [(SID, cuts)]) == [[None] * 3]
+        got = qe.srct_anchor_triplets_at_cutoffs(
+            con, [(SID, cuts)], source_clock_research=True
+        )
     finally:
         con.close()
     assert got == [
@@ -224,7 +227,13 @@ def test_gold_slices_agree_with_triplets_across_regimes(duck_path: str) -> None:
         slices = _anchor_slices(con)
         cut_1h = datetime(2026, 11, 5, 18, 0, tzinfo=UTC)  # kickoff−1h
         cut_24h = datetime(2026, 11, 4, 19, 0, tzinfo=UTC)  # kickoff−24h
-        triplets = qe.srct_anchor_triplets_at_cutoffs(con, [(SID, (cut_1h, cut_24h))])
+        cuts = [(SID, (cut_1h, cut_24h))]
+        assert qe.srct_anchor_triplets_at_cutoffs(con, cuts) == [
+            [(2.2, 3.1, 3.2), None]
+        ]
+        triplets = qe.srct_anchor_triplets_at_cutoffs(
+            con, cuts, source_clock_research=True
+        )
     finally:
         con.close()
     features = slices[SID]["features"]

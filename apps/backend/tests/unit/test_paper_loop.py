@@ -149,6 +149,7 @@ def test_create_bet_rejects_same_fixture_parlay(db: sqlite3.Connection) -> None:
         create_bet_with_legs(db, draft)
 
 
+@pytest.mark.usefixtures("official_page")
 def test_paper_full_loop(
     db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
