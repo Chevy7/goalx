@@ -32,7 +32,16 @@ CREATE TRIGGER IF NOT EXISTS immutable_delete BEFORE DELETE ON evidence
 BEGIN SELECT RAISE(ABORT,'immutable evidence'); END;
 """
 type Action = Literal[
-    "touch", "reserve", "alias", "trial", "manifest", "reveal", "coverage"
+    "touch",
+    "reserve",
+    "alias",
+    "trial",
+    "manifest",
+    "reveal",
+    "coverage",
+    "approval",
+    "freeze",
+    "report",
 ]
 
 
@@ -239,6 +248,18 @@ class SampleTouchLedger(HypothesisTrialRegistry):
             self.counts(),
             frozenset(origins),
             frozenset(matches),
+        )
+
+    def record(self, action: Action, key: str) -> Entry | None:
+        """Read one authorization or terminal result without touching a label."""
+        row = self.connection.execute(
+            "SELECT family,entities,origin FROM evidence WHERE type=? AND event=?",
+            (action, key),
+        ).fetchone()
+        return (
+            Entry(action, key, row[0], tuple(json.loads(row[1])), row[2])
+            if row
+            else None
         )
 
     def reserve(self, key: str, ids: tuple[str, ...], *, history_receipt: str) -> None:
