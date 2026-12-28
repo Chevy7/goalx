@@ -94,9 +94,11 @@ from goalx_backend.data.leagues import (
 )
 from goalx_backend.data.results import UNDERSTAT_LEAGUES
 from goalx_backend.data.sale_clock import (
+    BEIJING,
     INPLAY_LEAD_MS,
     SALE_DAY_CLOSE,
     SALE_DAY_OPEN,
+    sale_stop_ms,
 )
 from goalx_backend.data.silver import (
     dataset_digest,
@@ -112,7 +114,7 @@ from goalx_backend.odds_math import shin_implied
 # v3（srct-identity-repair 批 3）：配对身份面语义变更——understat 主源补
 # 真名走名字身份轮（≥5 票双语映射、禁比分+日期兜底），fdhist 兜底遇已知
 # 双方名冲突拒配；错配行（审计 427+2/4+行政误排）随之修正或隔离
-GOLD_VERSION = "gold_features_v4"
+GOLD_VERSION = "gold_features_v5"
 
 # ---- 时代分层常量（spec 实现决策：集中一处，下游只读 era 字段）----
 # 定义落零依赖叶子 data/leagues.py（票 13：evaluation 下层经叶子引，本模块
@@ -594,8 +596,9 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
     """
     锚轨迹临场切片（全时代；1x2 锚轨迹 2023/24 起、早时代自然为空）。
 
-    1x2 cid177 与 AH 尖锐级联锚（``47 -> 3 -> 31``，严禁 ``cid8``），开球前
-    1h/24h 时点的末价（arg_max ≤ 界点——时点报价语义，含等于；同刻并列按
+    1x2 cid177 与 AH 尖锐级联锚（47 → 3 → 31，禁用 8），B 级源端时钟。
+    1X2 取停售前 1h。AH 取开球前 1h 与停售较早者。长窗均为开球前 24h。
+    末价（arg_max ≤ 界点，含等于。同刻并列按
     source_order 决胜）。条目 = {"features": 特征列, "pit": 最大 published_at}。
     """
     anchor_scope = _ANCHOR_SCOPE_SQL
@@ -618,7 +621,8 @@ def _anchor_slices(con: DuckCon) -> dict[str, dict[str, Any]]:
                                    v3 := e.away_water, t := epoch_ms(e.published_at)),
                        struct_pack(t := epoch_ms(e.published_at), o := e.source_order))
                    FILTER (WHERE epoch_ms(e.published_at)
-                               <= kickoffs.kickoff_ms - {SLICE_1H_MS}) AS q1h_ah,
+                               <= LEAST(kickoffs.sale_stop_ms,
+                                  kickoffs.kickoff_ms - {SLICE_1H_MS})) AS q1h_ah,
                arg_max(struct_pack(v1 := e.line, v2 := e.home_water,
                                    v3 := e.away_water, t := epoch_ms(e.published_at)),
                        struct_pack(t := epoch_ms(e.published_at), o := e.source_order))
@@ -1292,6 +1296,11 @@ def _assemble_row(f: dict[str, Any], src: _Sources) -> dict[str, Any]:
         row["xg_source"] = "srct"
     row.update(src.fd_by_sid.get(sid, {}))
     row["pit_max_ms"] = _attach_trajectory(row, src)
+    # close_* and phase counts are post-cutoff diagnostics only. Suppress
+    # terminal Asian features altogether for matches sold the previous night.
+    kickoff_ms = int(f["kickoff"].replace(tzinfo=BEIJING).timestamp() * 1000)
+    if sale_stop_ms(kickoff_ms) < kickoff_ms - INPLAY_LEAD_MS:
+        return row
     if sid in src.ah_family:
         row.update({f"ah_{k}": v for k, v in src.ah_family[sid].items()})
     if sid in src.ou_family:

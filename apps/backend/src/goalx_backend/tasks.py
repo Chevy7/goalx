@@ -6295,8 +6295,9 @@ def pricing_confirm(
     out_path: Path | None = None,
     limit: int | None = None,
     settings: Settings | None = None,
+    source_clock_research: bool = False,
 ) -> dict[str, Any]:
-    """Run sealed 10-year pre-``SaleStop`` PricingKernel confirmation report."""
+    """Report single-grade pricing diagnostics, never economic promotion."""
     from goalx_backend.evaluation import corpus_pricing_confirmation  # noqa: PLC0415
 
     resolved = settings if settings is not None else get_settings()
@@ -6311,6 +6312,11 @@ def pricing_confirm(
             duck_con,
             research_db_path=resolved.research_db_path,
             limit=limit,
+            evidence_grade=(
+                corpus_pricing_confirmation.EvidenceGrade.SOURCE
+                if source_clock_research
+                else corpus_pricing_confirmation.EvidenceGrade.STRICT
+            ),
         )
     finally:
         if duck_con is not None:

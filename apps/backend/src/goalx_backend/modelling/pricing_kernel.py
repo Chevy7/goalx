@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -27,6 +27,16 @@ from goalx_backend.data.leagues import (
     CompetitionLiquidityTier,
 )
 from goalx_backend.modelling.hhad_arms import SkellamHhadArtifact, skellam_three_way
+from goalx_backend.modelling.identification import (
+    FIT_DOMAIN,
+    MAX_RHO,
+    MIN_RATE,
+    Constraint,
+    Identification,
+    IdentificationPolicy,
+    Market,
+    MarketIdentifiabilityVerdict,
+)
 from goalx_backend.modelling.score_matrix import HALF_SPLIT, MATRIX_SIZE, ScoreMatrix
 from goalx_backend.odds_math import power_implied, shin_implied
 
@@ -90,9 +100,11 @@ MAX_DELTA_TAU = 0.30
 ALPHA_HT_BOUNDS: tuple[float, float] = (0.35, 0.55)
 DEFAULT_K_CONSERVATIVE = 1.5
 
-_MIN_LAMBDA = 0.05
-_MAX_RHO_ABS = 0.25
-_AGE_DECAY_MINUTES = 180.0
+_MIN_LAMBDA = MIN_RATE
+_MAX_RHO_ABS = MAX_RHO
+_AGE_DECAY_MINUTES = 15.0
+_LINE_DECAY = 0.5
+_RHO_PENALTY = 0.025
 _EPS = 1e-12
 _QUARTER_LINE_TOL = 1e-6
 
@@ -142,6 +154,31 @@ class FundamentalResidualInput:
 
 
 @dataclass(frozen=True)
+class RhoPrior:
+    """One frozen league x total-goals bin from the training period."""
+
+    league: str
+    min_total: float
+    max_total: float
+    rho: float
+    available_at: datetime
+    version: str
+
+    def at(self, league: str | None, total: float, cut: datetime) -> float:
+        """Fail closed if the artifact cannot be used for this fixture."""
+        if (
+            not self.version
+            or not self.league
+            or self.league != league
+            or _require_aware_utc(self.available_at, "prior.available_at") > cut
+            or not self.min_total <= total < self.max_total
+            or not abs(self.rho) <= MAX_RHO
+        ):
+            raise ValueError("wrong league, time or total bin for rho prior")
+        return self.rho
+
+
+@dataclass(frozen=True)
 class MarketQuotesBundle:
     """单场截至决策锚的原始多市场报价包。"""
 
@@ -156,6 +193,11 @@ class MarketQuotesBundle:
     prior_alpha_ht: float = HALF_SPLIT
     competition_tier: CompetitionLiquidityTier = "tier1"
     kickoff_utc: datetime | None = None
+    league: str | None = None
+    prior: RhoPrior | None = None
+    identification_policy: IdentificationPolicy = field(
+        default_factory=IdentificationPolicy
+    )
 
 
 @dataclass(frozen=True)
@@ -185,6 +227,19 @@ class PricingKernelResult:
     matrix: ScoreMatrix
     consensus_1x2: dict[str, float] | None = None
     competition_tier: CompetitionLiquidityTier = "tier1"
+
+    identification: Identification | None = None
+    rho_prior_version: str | None = None
+
+    def verdict(
+        self, market: Market, selection: str, goal_line: float | None = None
+    ) -> MarketIdentifiabilityVerdict:
+        """A diagnostic matrix can exist even when no selection is admissible."""
+        if self.identification is None or self.anchor_tier in {"none", "soft_only"}:
+            return MarketIdentifiabilityVerdict(
+                False, "unverified_anchor", 0, None, 0.0, 1.0, 0, "none"
+            )
+        return self.identification.check(market, selection, goal_line)
 
     def hafu(self) -> dict[str, float]:
         """按定价核反解（或先验回退）的 ``alpha_ht`` 生成半全场九格视图。"""
@@ -370,7 +425,7 @@ def _build_1x2_consensus(
         if classified is None:
             continue
         tier, base_w = classified
-        book_key = q.bookmaker_id.strip().lower()
+        book_key = q.bookmaker_id.strip().lower() if tier == "soft_only" else tier
         prev = latest_by_book.get(book_key)
         if prev is not None and obs <= prev[0]:
             continue
@@ -431,12 +486,22 @@ def _aggregate_lines(
     # 维度级尖锐优先：只要该维度存在任何尖锐报价，一律剔除全部软书商报价
     has_sharp = any(tier != "soft_only" for _, tier, _, _ in latest_by_key.values())
     by_line: dict[float, list[tuple[AnchorTier, float, float, float]]] = {}
-    for (_book, line_key), (obs, tier, base_w, prob_a) in latest_by_key.items():
+    main: dict[str, tuple[float, float, float]] = {}
+    for (book, line), (obs, _tier, _base, prob) in latest_by_key.items():
+        key = (abs(prob - 0.5), -obs.timestamp(), line)
+        main[book] = min(key, main.get(book, key))
+    for (book, line_key), (obs, tier, base_w, prob_a) in latest_by_key.items():
         if has_sharp and tier == "soft_only":
             continue
         age_min = (cutoff - obs).total_seconds() / 60.0
         by_line.setdefault(line_key, []).append(
-            (tier, age_min, _age_weight(age_min, base_w), prob_a)
+            (
+                tier,
+                age_min,
+                _age_weight(age_min, base_w)
+                * math.exp(-abs(line_key - main[book][2]) / _LINE_DECAY),
+                prob_a,
+            )
         )
     out: list[_ConsensusLine] = []
     for line_key in sorted(by_line):
@@ -470,6 +535,7 @@ def _build_line_consensus(
     cutoff: datetime,
     *,
     allow_soft_fallback: bool,
+    max_age: float,
 ) -> tuple[list[_ConsensusLine], int]:
     filtered_future = 0
     latest_by_key: dict[
@@ -481,7 +547,10 @@ def _build_line_consensus(
             filtered_future += 1
             continue
         if not (
-            math.isfinite(q.line)
+            (cutoff - obs).total_seconds() <= 60 * max_age
+            and math.isfinite(q.line)
+            and abs(q.line) < MATRIX_SIZE - 1
+            and abs(q.line * 4 - round(q.line * 4)) < _QUARTER_LINE_TOL
             and _is_valid_odds(q.side_a_odds)
             and _is_valid_odds(q.side_b_odds)
         ):
@@ -493,7 +562,10 @@ def _build_line_consensus(
             continue
         tier, base_w = classified
         line_key = round(q.line, 4)
-        dedup_key = (q.bookmaker_id.strip().lower(), line_key)
+        dedup_key = (
+            q.bookmaker_id.strip().lower() if tier == "soft_only" else str(tier),
+            line_key,
+        )
         prev = latest_by_key.get(dedup_key)
         if prev is not None and obs <= prev[0]:
             continue
@@ -543,9 +615,15 @@ def _invert_alpha_ht(
         )
         loss = 0.0
         for item in ht_ah:
-            loss += 1.2 * (_ah_fair_home_prob(mat, item.line) - item.prob_a) ** 2
+            loss += (
+                item.total_weight
+                * (_ah_fair_home_prob(mat, item.line) - item.prob_a) ** 2
+            )
         for item in ht_ou:
-            loss += 1.2 * (_ou_fair_over_prob(mat, item.line) - item.prob_a) ** 2
+            loss += (
+                item.total_weight
+                * (_ou_fair_over_prob(mat, item.line) - item.prob_a) ** 2
+            )
         return loss
 
     res = minimize_scalar(
@@ -605,13 +683,17 @@ def _market_residual_loss(
     loss = 0.0
     if c_1x2 is not None:
         had = mat.had()
-        loss += (had["h"] - c_1x2.probs[0]) ** 2
-        loss += (had["d"] - c_1x2.probs[1]) ** 2
-        loss += (had["a"] - c_1x2.probs[2]) ** 2
+        loss += c_1x2.total_weight * sum(
+            (had[k] - p) ** 2 for k, p in zip(("h", "d", "a"), c_1x2.probs, strict=True)
+        )
     for item in c_ah:
-        loss += 1.2 * (_ah_fair_home_prob(mat, item.line) - item.prob_a) ** 2
+        loss += (
+            item.total_weight * (_ah_fair_home_prob(mat, item.line) - item.prob_a) ** 2
+        )
     for item in c_ou:
-        loss += 1.2 * (_ou_fair_over_prob(mat, item.line) - item.prob_a) ** 2
+        loss += (
+            item.total_weight * (_ou_fair_over_prob(mat, item.line) - item.prob_a) ** 2
+        )
     return loss
 
 
@@ -619,10 +701,13 @@ def _fit_joint_params(
     c_1x2: _Consensus1X2 | None,
     c_ah: Sequence[_ConsensusLine],
     c_ou: Sequence[_ConsensusLine],
-) -> tuple[float, float, float, float]:
+    rho_prior: float,
+) -> tuple[float, float, float, float, bool]:
     """联合 NLS 反解 ``(s, τ, ρ, fit_rmse)``（RMSE 按无罚项市场残差计算）。"""
     x0 = np.array(_initial_params(c_1x2, c_ah, c_ou), dtype=float)
-    n_obs = (3 if c_1x2 is not None else 0) + len(c_ah) + len(c_ou)
+    n_obs = (3 * c_1x2.total_weight if c_1x2 is not None else 0) + sum(
+        q.total_weight for q in (*c_ah, *c_ou)
+    )
 
     def objective(x: np.ndarray) -> float:
         s_val, tau_val, rho_val = float(x[0]), float(x[1]), float(x[2])
@@ -634,13 +719,13 @@ def _fit_joint_params(
         rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
         return _market_residual_loss(
             s_val, tau_val, rho_clamped, c_1x2, c_ah, c_ou
-        ) + 1e-3 * (rho_clamped**2)
+        ) + _RHO_PENALTY * ((rho_clamped - rho_prior) ** 2)
 
     res = minimize(
         objective,
         x0,
         method="L-BFGS-B",
-        bounds=[(-4.5, 4.5), (0.6, 7.0), (-_MAX_RHO_ABS, _MAX_RHO_ABS)],
+        bounds=FIT_DOMAIN,
         options={"ftol": 1e-12, "maxiter": 300},
     )
     s_fit, tau_fit, rho_fit = float(res.x[0]), float(res.x[1]), float(res.x[2])
@@ -649,8 +734,14 @@ def _fit_joint_params(
     r_lo, r_hi = _dc_rho_bounds(lam_h_raw, lam_a_raw)
     rho_fit = _clamp(rho_fit, r_lo, r_hi)
     raw_loss = _market_residual_loss(s_fit, tau_fit, rho_fit, c_1x2, c_ah, c_ou)
-    fit_rmse = math.sqrt(max(0.0, raw_loss) / max(1, n_obs))
-    return s_fit, tau_fit, rho_fit, fit_rmse
+    fit_rmse = math.sqrt(max(0.0, raw_loss) / max(_EPS, n_obs))
+    return (
+        s_fit,
+        tau_fit,
+        rho_fit,
+        fit_rmse,
+        bool(res.success) and min(tau_fit + s_fit, tau_fit - s_fit) >= 2 * _MIN_LAMBDA,
+    )
 
 
 def _compute_kernel_sigma(  # noqa: PLR0913 显式赛事流动性分层与开球时距参数
@@ -716,16 +807,28 @@ def solve_pricing_kernel(
         bundle.quotes_1x2, cutoff, allow_soft_fallback=allow_soft_fallback
     )
     c_ah, f_ah = _build_line_consensus(
-        bundle.quotes_ah, cutoff, allow_soft_fallback=allow_soft_fallback
+        bundle.quotes_ah,
+        cutoff,
+        allow_soft_fallback=allow_soft_fallback,
+        max_age=bundle.identification_policy.max_age_minutes,
     )
     c_ou, f_ou = _build_line_consensus(
-        bundle.quotes_ou, cutoff, allow_soft_fallback=allow_soft_fallback
+        bundle.quotes_ou,
+        cutoff,
+        allow_soft_fallback=allow_soft_fallback,
+        max_age=bundle.identification_policy.max_age_minutes,
     )
     c_ht_ah, f_ht_ah = _build_line_consensus(
-        bundle.quotes_ht_ah, cutoff, allow_soft_fallback=allow_soft_fallback
+        bundle.quotes_ht_ah,
+        cutoff,
+        allow_soft_fallback=allow_soft_fallback,
+        max_age=bundle.identification_policy.max_age_minutes,
     )
     c_ht_ou, f_ht_ou = _build_line_consensus(
-        bundle.quotes_ht_ou, cutoff, allow_soft_fallback=allow_soft_fallback
+        bundle.quotes_ht_ou,
+        cutoff,
+        allow_soft_fallback=allow_soft_fallback,
+        max_age=bundle.identification_policy.max_age_minutes,
     )
     filtered_future = (
         (c_1x2.filtered_future if c_1x2 is not None else 0)
@@ -749,7 +852,21 @@ def solve_pricing_kernel(
     if c_1x2 is None and not c_ah and not c_ou:
         return None
 
-    s_fit, tau_fit, rho_fit, fit_rmse = _fit_joint_params(c_1x2, c_ah, c_ou)
+    prior = bundle.prior
+    rho0 = (
+        prior.at(bundle.league, _initial_params(c_1x2, c_ah, c_ou)[1], cutoff)
+        if prior
+        else 0.0
+    )
+    s_fit, tau_fit, rho_fit, fit_rmse, converged = _fit_joint_params(
+        c_1x2, c_ah, c_ou, rho0
+    )
+    if (
+        residual is not None
+        and residual.source == "weather"
+        and any(q.tier != "soft_only" for q in c_ou)
+    ):
+        residual = replace(residual, delta_tau=0.0)
     # 施加有界参数空间残差后再生成单一 canonical ScoreMatrix
     lam_h, lam_a, rho_final, applied_ds, applied_dt = _apply_parameter_residual(
         s_fit, tau_fit, rho_fit, residual
@@ -781,7 +898,29 @@ def solve_pricing_kernel(
         kickoff_utc=bundle.kickoff_utc,
         cutoff=cutoff,
     )
+    constraints: list[Constraint] = []
+    if c_1x2 is not None:
+        constraints.extend(
+            [
+                Constraint("home", 0.0, c_1x2.probs[0]),
+                Constraint("away", 0.0, c_1x2.probs[2]),
+            ]
+        )
+    constraints.extend(Constraint("ah", q.line, q.prob_a) for q in c_ah)
+    constraints.extend(Constraint("ou", q.line, q.prob_a) for q in c_ou)
     return PricingKernelResult(
+        identification=Identification(
+            tuple(constraints),
+            lam_h,
+            lam_a,
+            rho_final,
+            round(alpha_ht, 6) if ht_source == "market" else None,
+            fit_rmse,
+            max_age,
+            converged,
+            bundle.identification_policy,
+        ),
+        rho_prior_version=prior.version if prior else None,
         fixture_key=bundle.fixture_key,
         effective_cutoff=cutoff,
         # 由最终截断后 (lam_h, lam_a) 回导，保证 s/tau 与 λ 恒自洽

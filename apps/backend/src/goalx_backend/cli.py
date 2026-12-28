@@ -5501,13 +5501,18 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     pricing_confirm_parser = sub.add_parser(
         "pricing-confirm",
-        help="十年封存 SaleStop 前 PricingKernel vs Shin 1X2 验证报告",
+        help="开发集同刻定价诊断（严格按证据等级分表，不揭封）",
     )
     pricing_confirm_parser.add_argument(
         "--out", help="输出 JSON 报告路径（缺省打印到 stdout）"
     )
     pricing_confirm_parser.add_argument(
-        "--limit", type=int, default=None, help="抽样上限（缺省=全量封存样本）"
+        "--limit", type=int, default=None, help="符合证据的开发样本上限"
+    )
+    pricing_confirm_parser.add_argument(
+        "--source-clock-research",
+        action="store_true",
+        help="显式启用 B 级源端时钟探索，禁晋级",
     )
     # 注册数据集子命令（票 02 起：guardian-sync / pool-sync / srct-night）
     datasets.add_cli_subparsers(sub)
@@ -5659,7 +5664,11 @@ def main(argv: list[str] | None = None) -> int:
 
 def _cmd_pricing_confirm(args: argparse.Namespace) -> None:
     out_path = Path(args.out) if args.out else None
-    report = tasks.pricing_confirm(out_path=out_path, limit=args.limit)
+    report = tasks.pricing_confirm(
+        out_path=out_path,
+        limit=args.limit,
+        source_clock_research=args.source_clock_research,
+    )
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 

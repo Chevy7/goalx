@@ -50,14 +50,18 @@ def _create_synthetic_duckdb(path: Path) -> duckdb.DuckDBPyConnection:
             published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,
             kickoff TIMESTAMPTZ, source_order INT,
             odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
-            line DOUBLE, home_water DOUBLE, away_water DOUBLE, status VARCHAR
+            line DOUBLE, home_water DOUBLE, away_water DOUBLE, status VARCHAR,
+            published_read_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at),
+            identity_confirmed_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at)
         );
         CREATE TABLE market_quote (
             sid VARCHAR, market VARCHAR, cid VARCHAR, bookmaker_id VARCHAR,
             observed_at TIMESTAMPTZ, open_at TIMESTAMPTZ, latest_phase VARCHAR,
             open_line DOUBLE, open_home_water DOUBLE, open_away_water DOUBLE,
             latest_line DOUBLE, latest_home_water DOUBLE, latest_away_water DOUBLE,
-            close_line DOUBLE, close_home_water DOUBLE, close_away_water DOUBLE
+            close_line DOUBLE, close_home_water DOUBLE, close_away_water DOUBLE,
+            published_read_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at),
+            identity_confirmed_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at)
         );
         CREATE TABLE fixture_universe (
             sid VARCHAR, league VARCHAR, kickoff TIMESTAMP,
@@ -66,7 +70,9 @@ def _create_synthetic_duckdb(path: Path) -> duckdb.DuckDBPyConnection:
         CREATE TABLE jc_sp_change_event (
             match_id VARCHAR, playtype VARCHAR, goal_line DOUBLE,
             published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ, source_order INT,
-            odds_h DOUBLE, odds_d DOUBLE, odds_a DOUBLE
+            odds_h DOUBLE, odds_d DOUBLE, odds_a DOUBLE,
+            published_read_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at),
+            identity_confirmed_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at)
         );
         CREATE TABLE srct_half_stats (
             sid VARCHAR, period VARCHAR, has_xg BOOLEAN,
@@ -431,7 +437,8 @@ def test_pricing_confirm_cli_and_salestop_pit_isolation(
     assert report["matches_loaded"] == 1
     assert report["splits"]["2025"]["kernel_had"]["n"] == 1
     assert report["splits"]["2025"]["shin_1x2_had"]["n"] == 1
-    assert report["splits"]["2025"]["kernel_hhad"]["n"] == 1
+    assert report["splits"]["2025"]["kernel_hhad"]["n"] == 0  # no AH comparator
+    assert report["splits"]["2025"]["sharp_ah_hhad"]["n"] == 0
     # Pre-stop home odds 1.80 wins 2-0 -> log_loss << 1.0 (post-stop 9.99 ignored).
     assert report["splits"]["2025"]["kernel_had"]["log_loss"] < 1.0
     assert report["splits"]["2025"]["pit_provenance"] == {
@@ -439,6 +446,24 @@ def test_pricing_confirm_cli_and_salestop_pit_isolation(
         "historical_published_cut": 0,
     }
 
+    _assert_source_only_backfill(tmp_path)
+
+    out_file = tmp_path / "reports" / "confirm.json"
+    monkeypatch.setattr(
+        tasks,
+        "get_settings",
+        lambda: Settings(
+            _env_file=None,
+            corpus_root=corpus_root,
+            research_db_path=tmp_path / "missing_research.db",
+        ),
+    )
+    assert cli.main(["pricing-confirm", "--out", str(out_file), "--limit", "5"]) == 0
+    assert out_file.is_file()
+    assert "splits" in json.loads(out_file.read_text(encoding="utf-8"))
+
+
+def _assert_source_only_backfill(tmp_path: Path) -> None:
     # Historical backfill match: published_at <= salestop < observed_at.
     hist_con = _create_synthetic_duckdb(tmp_path / "hist_confirm.duckdb")
     try:
@@ -469,8 +494,14 @@ def test_pricing_confirm_cli_and_salestop_pit_isolation(
             """,
             [pub_pre, obs_backfill, pub_pre, obs_backfill, pub_post, obs_backfill],
         )
-        hist_report = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
+        strict = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
             hist_con, jc_to_sid={"jch1": "77001"}
+        )
+        assert strict["matches_loaded"] == 0
+        hist_report = corpus_pricing_confirmation.run_corpus_pricing_confirmation(
+            hist_con,
+            jc_to_sid={"jch1": "77001"},
+            evidence_grade=kernel_reads.EvidenceGrade.SOURCE,
         )
         from goalx_backend.data import quote_evidence
 
@@ -485,24 +516,10 @@ def test_pricing_confirm_cli_and_salestop_pit_isolation(
         hist_con.close()
 
     assert hist_report["splits"]["2016-2024"]["shin_1x2_had"]["n"] == 1
-    assert hist_report["splits"]["2016-2024"]["kernel_hhad"]["n"] == 1
+    assert hist_report["evidence_grade"] == "B_SOURCE_CLOCK_RESEARCH"
+    assert hist_report["splits"]["2016-2024"]["kernel_hhad"]["n"] == 0
     assert hist_report["splits"]["2016-2024"]["kernel_had"]["log_loss"] < 1.0
     assert hist_report["splits"]["2016-2024"]["pit_provenance"] == {
         "live_observed_pit": 0,
         "historical_published_cut": 1,
     }
-
-    out_file = tmp_path / "reports" / "confirm.json"
-    monkeypatch.setattr(
-        tasks,
-        "get_settings",
-        lambda: Settings(
-            _env_file=None,
-            corpus_root=corpus_root,
-            research_db_path=tmp_path / "missing_research.db",
-        ),
-    )
-    assert cli.main(["pricing-confirm", "--out", str(out_file), "--limit", "5"]) == 0
-    assert out_file.is_file()
-    parsed = json.loads(out_file.read_text(encoding="utf-8"))
-    assert "splits" in parsed

@@ -127,7 +127,10 @@ def _books_from_event_rows(
     best: dict[str, dict[str, object]] = {}
     for row in rows:
         observed_ms = cast("int | None", row["observed_at"])
-        if observed_ms is None:
+        published_ms = cast("int | None", row["published_at"])
+        if observed_ms is None or (
+            published_ms is not None and published_ms > observed_ms
+        ):
             continue
         if (
             floor is not None

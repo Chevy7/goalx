@@ -404,8 +404,19 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         return
     as_of_utc = _parse_utc(as_of)
     as_of_iso = as_of_utc.isoformat(timespec="seconds")
-    resolver = mapping.confirmed_sid_resolver(conn, as_of=as_of_iso)
-    sid_by_fx = {row.fixture_id: resolver(row.fixture_id) for row in rows}
+    sid_by_fx: dict[int, str | None] = {}
+    cuts: dict[str, datetime] = {}
+    for row in rows:
+        stop = _salestop_from_kickoff(row.kickoff_utc)
+        if stop is None:
+            continue
+        cut = min(as_of_utc, stop)
+        sid = mapping.srct_sid_for_fixture_strict(
+            conn, row.fixture_id, as_of=cut.isoformat()
+        )
+        sid_by_fx[row.fixture_id] = sid
+        if sid:
+            cuts[sid] = min(cut, cuts.get(sid, cut))
     sids = sorted({s for s in sid_by_fx.values() if s})
     if not sids:
         return
@@ -414,7 +425,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         [row.kickoff_utc for row in rows], as_of_iso=as_of_iso
     )
     markets_bulk = kernel_reads.fetch_kernel_market_inputs_bulk(
-        duck_con, sids, as_of_utc=as_of_utc, seasons=seasons
+        duck_con, sids, as_of_utc=as_of_utc, seasons=seasons, cutoff_by_sid=cuts
     )
     trajs_bulk = kernel_reads.fetch_sharp_trajectories_bulk(
         duck_con,
@@ -422,6 +433,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         as_of_utc=as_of_utc,
         since_utc=as_of_utc - timedelta(hours=24),
         seasons=seasons,
+        cutoff_by_sid=cuts,
     )
     confirmed_sids = kernel_reads.fetch_lineup_confirmed_sids_bulk(
         duck_con, sids, as_of_utc=as_of_utc
@@ -434,7 +446,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
             row.lineup_confirmed = True
         jc_hist = fx_store.odds_history(conn, row.fixture_id, "had", source="sporttery")
         row.trajectory_24h = _merge_trajectory_24h(
-            trajs_bulk.get(sid, ()), jc_hist, as_of_utc=as_of_utc
+            trajs_bulk.get(sid, ()), jc_hist, as_of_utc=cuts[sid]
         )
         inputs = markets_bulk.get(sid)
         if inputs is None:
@@ -687,7 +699,10 @@ def enrich_fixture_research_with_kernel[
     builders: ResearchViewBuilders[TLab, TStep, TTimeline, TAnchor, TCard, TLineup],
 ) -> dict[str, float] | None:
     """Populate PricingKernel lab, half npxG card, and multi-market timeline."""
-    as_of_utc = _parse_utc(as_of)
+    salestop_utc = _salestop_from_kickoff(view.kickoff_utc)
+    if salestop_utc is None:
+        return None
+    as_of_utc = min(_parse_utc(as_of), salestop_utc)
     as_of_iso = as_of_utc.isoformat(timespec="seconds")
     ko_utc = fx_store.kickoff_to_utc(view.kickoff_utc) or as_of_utc
     ctx = kernel_reads.fetch_deep_match_context(
@@ -753,7 +768,6 @@ def enrich_fixture_research_with_kernel[
     ).get(sid)
     if inputs is None:
         return None
-    salestop_utc = _salestop_from_kickoff(view.kickoff_utc)
     kernel = solve_pricing_kernel(
         build_market_bundle(
             str(view.fixture_id),

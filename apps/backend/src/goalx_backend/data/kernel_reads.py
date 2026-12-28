@@ -22,7 +22,8 @@ from datetime import UTC, datetime, timedelta, timezone
 import duckdb
 
 from goalx_backend import odds_math as om
-from goalx_backend.data import far_rows, sale_clock
+from goalx_backend.data import far_rows, pit, sale_clock
+from goalx_backend.data.pit import EvidenceGrade
 
 DuckCon = duckdb.DuckDBPyConnection
 
@@ -50,6 +51,7 @@ class Raw1X2Quote:
     draw_odds: float
     away_odds: float
     observed_at: datetime
+    source_published_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,7 @@ class RawLineQuote:
     side_a_odds: float
     side_b_odds: float
     observed_at: datetime
+    source_published_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,7 @@ class KernelMarketInputs:
     quotes_1x2: tuple[Raw1X2Quote, ...] = ()
     quotes_ah: tuple[RawLineQuote, ...] = ()
     quotes_ou: tuple[RawLineQuote, ...] = ()
+    evidence_grade: EvidenceGrade = EvidenceGrade.QUARANTINED
 
 
 @dataclass(frozen=True)
@@ -129,7 +133,7 @@ class SealedConfirmationMatch:
     jc_had_odds: tuple[float, float, float] | None = None
     jc_hhad_goal_line: float | None = None
     jc_hhad_odds: tuple[float, float, float] | None = None
-    pit_provenance: str = "live_observed_pit"
+    evidence_grade: EvidenceGrade = EvidenceGrade.QUARANTINED
 
 
 def _safe_float(raw: object) -> float | None:
@@ -259,40 +263,53 @@ def _season_filter_clause(
     return _table_season_filter_clause(duck_con, "odds_change_event", seasons)
 
 
-def _merge_line_quotes(
-    primary: Mapping[tuple[str, float], RawLineQuote],
-    secondary: Mapping[tuple[str, float], RawLineQuote],
-    *,
-    prefer_secondary_on_tie: bool = False,
-) -> dict[tuple[str, float], RawLineQuote]:
-    merged = dict(primary)
-    for k, v in secondary.items():
-        prev = merged.get(k)
-        is_fresher = prev is None or (
-            v.observed_at >= prev.observed_at
-            if prefer_secondary_on_tie
-            else v.observed_at > prev.observed_at
+@dataclass(slots=True)
+class _Collected:
+    one: list[Raw1X2Quote] = field(default_factory=list)
+    ah: dict[tuple[str, float], RawLineQuote] = field(default_factory=dict)
+    ou: dict[tuple[str, float], RawLineQuote] = field(default_factory=dict)
+
+    def add_line(
+        self,
+        book: str,
+        market: str,
+        prices: Sequence[object],
+        at: datetime,
+        source_at: datetime | None,
+    ) -> None:
+        raw_line, h, a = prices
+        line = (
+            srct_ah_line_to_kernel(raw_line)
+            if market == "ah"
+            else _safe_float(raw_line)
         )
-        if is_fresher:
-            merged[k] = v
-    return merged
+        side_a, side_b = hk_water_to_decimal(h), hk_water_to_decimal(a)
+        if (
+            line is None
+            or side_a is None
+            or side_b is None
+            or not _valid_two_way_decimal(side_a, side_b)
+        ):
+            return
+        bucket = self.ah if market == "ah" else self.ou
+        key = (book, round(line, 4))
+        previous = bucket.get(key)
+        if previous is None or at > previous.observed_at:
+            bucket[key] = RawLineQuote(book, line, side_a, side_b, at, source_at)
 
 
 def _load_oce_1x2_and_ah(
     duck_con: DuckCon,
-    sid_list: list[str],
-    cutoff_ms: int,
-    q1x2_by_sid: dict[str, list[Raw1X2Quote]],
-    qah_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]],
-    qou_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]],
-    *,
-    seasons: Sequence[str] | None = None,
+    cuts: Mapping[str, datetime],
+    result: dict[str, _Collected],
+    grade: EvidenceGrade,
+    seasons: Sequence[str] | None,
 ) -> None:
     season_clause, season_params = _season_filter_clause(duck_con, seasons)
+    eligible = pit.cutoff_sql(duck_con, "odds_change_event", grade)
     params: list[object] = [
-        sid_list,
-        cutoff_ms,
-        cutoff_ms,
+        list(cuts),
+        list(cuts.values()),
         *season_params,
         _VALID_HAD_LINE_MIN,
         _VALID_HAD_LINE_MIN,
@@ -307,13 +324,12 @@ def _load_oce_1x2_and_ah(
         SELECT sid, bookmaker_id, market,
                COALESCE(epoch_ms(published_at), epoch_ms(observed_at)) AS eff_ms,
                odds_home, odds_draw, odds_away,
-               line, home_water, away_water
-        FROM odds_change_event
-        WHERE sid IN (SELECT unnest(?))
-          AND market IN ('1x2', 'ah', 'ou')
+               line, home_water, away_water, observed_at, published_at
+        FROM odds_change_event p
+        JOIN (SELECT unnest(?) AS event_id, unnest(?) AS t) cut ON p.sid = cut.event_id
+        WHERE market IN ('1x2', 'ah', 'ou')
           AND NOT {far_rows.FAR_EVENT_SQL}
-          AND epoch_ms(observed_at) <= ?
-          AND (published_at IS NULL OR epoch_ms(published_at) <= ?)
+          AND {eligible}
           {season_clause}
           AND (
               (
@@ -358,127 +374,91 @@ def _load_oce_1x2_and_ah(
                     WHEN market = 'ou' THEN round(CAST(line AS DOUBLE), 4)
                     ELSE 0.0
                 END
-            ORDER BY eff_ms DESC, source_order DESC
+            ORDER BY eff_ms DESC, observed_at DESC, source_order DESC
         ) = 1
         ORDER BY sid, market, bookmaker_id, eff_ms DESC, source_order DESC, line ASC
         """,  # noqa: S608 constant clauses only; values parameterized
         params,
     ).fetchall()
-    seen_1x2: set[tuple[str, str]] = set()
     for row in rows:
-        sid = str(row[0])
-        book = str(row[1])
-        market = str(row[2])
-        eff_dt = _ms_to_utc(row[3])
-        if eff_dt is None:
+        sid, book, market = str(row[0]), str(row[1]), str(row[2])
+        source = pit.utc_time(row[11])
+        at = source if grade == EvidenceGrade.SOURCE else pit.utc_time(row[10])
+        if at is None:
             continue
+        target = result.setdefault(sid, _Collected())
         if market == "1x2":
-            key = (sid, book)
-            if key in seen_1x2:
-                continue
-            oh, od, oa = _safe_float(row[4]), _safe_float(row[5]), _safe_float(row[6])
-            if (
-                oh is not None
-                and od is not None
-                and oa is not None
-                and min(oh, od, oa) > _VALID_HAD_LINE_MIN
-            ):
-                seen_1x2.add(key)
-                q1x2_by_sid.setdefault(sid, []).append(
-                    Raw1X2Quote(book, oh, od, oa, eff_dt)
+            target.one.append(
+                Raw1X2Quote(
+                    book, float(row[4]), float(row[5]), float(row[6]), at, source
                 )
-        else:
-            k_line = (
-                srct_ah_line_to_kernel(row[7])
-                if market == "ah"
-                else _safe_float(row[7])
             )
-            d_h = hk_water_to_decimal(row[8])
-            d_a = hk_water_to_decimal(row[9])
-            if (
-                k_line is not None
-                and d_h is not None
-                and d_a is not None
-                and _valid_two_way_decimal(d_h, d_a)
-            ):
-                b_key = (book, round(k_line, 4))
-                target = qah_by_sid if market == "ah" else qou_by_sid
-                bucket = target.setdefault(sid, {})
-                if b_key not in bucket:
-                    bucket[b_key] = RawLineQuote(book, k_line, d_h, d_a, eff_dt)
+        else:
+            target.add_line(book, market, row[7:10], at, source)
 
 
 def _load_market_quotes_ah_ou(
     duck_con: DuckCon,
-    sid_list: list[str],
-    cutoff_ms: int,
-    qah_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]],
-    qou_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]],
-    *,
-    seasons: Sequence[str] | None = None,
+    cuts: Mapping[str, datetime],
+    result: dict[str, _Collected],
+    grade: EvidenceGrade,
+    seasons: Sequence[str] | None,
 ) -> None:
-    """Strictly read pre-cutoff ``latest_*`` or ``open_*``; NEVER ``close_*``."""
+    """In B only open_* has a certified source time. A needs the actual page."""
     season_clause, season_params = _table_season_filter_clause(
         duck_con, "market_quote", seasons
     )
+    eligible = pit.cutoff_sql(duck_con, "market_quote", grade)
     rows = duck_con.execute(
         f"""
-        SELECT sid, market, bookmaker_id,
-               epoch_ms(observed_at) AS obs_ms,
-               epoch_ms(open_at) AS open_ms,
-               COALESCE(latest_phase, 'pre') AS phase,
+        SELECT sid, market, bookmaker_id, observed_at, open_at, latest_phase,
                latest_line, latest_home_water, latest_away_water,
                open_line, open_home_water, open_away_water
-        FROM market_quote
-        WHERE sid IN (SELECT unnest(?))
-          AND market IN ('ah', 'ou')
+        FROM market_quote p
+        JOIN (SELECT unnest(?) AS event_id, unnest(?) AS t) cut ON p.sid = cut.event_id
+        WHERE market IN ('ah', 'ou') AND {eligible}
           {season_clause}
-          AND (
-              (epoch_ms(observed_at) <= ? AND COALESCE(latest_phase, 'pre') != 'inplay')
-              OR (open_at IS NOT NULL AND epoch_ms(open_at) <= ?)
-          )
-        ORDER BY sid, market, bookmaker_id, obs_ms DESC
-        """,  # noqa: S608 constant clauses only; values parameterized
-        [sid_list, *season_params, cutoff_ms, cutoff_ms],
+        ORDER BY sid, market, bookmaker_id, observed_at DESC, open_at DESC
+        """,  # noqa: S608 fixed predicates, parameterized cutoffs
+        [list(cuts), list(cuts.values()), *season_params],
     ).fetchall()
     for row in rows:
-        sid = str(row[0])
-        market = str(row[1])
-        book = str(row[2])
-        obs_ms = int(row[3]) if row[3] is not None else None
-        open_ms = int(row[4]) if row[4] is not None else None
-        phase = str(row[5])
-        use_latest = obs_ms is not None and obs_ms <= cutoff_ms and phase != "inplay"
-        if use_latest:
-            eff_dt = _ms_to_utc(obs_ms)
-            raw_line, raw_a, raw_b = row[6], row[7], row[8]
-        elif open_ms is not None and open_ms <= cutoff_ms:
-            eff_dt = _ms_to_utc(open_ms)
-            raw_line, raw_a, raw_b = row[9], row[10], row[11]
-        else:
+        sid, market, book = str(row[0]), str(row[1]), str(row[2])
+        research = grade == EvidenceGrade.SOURCE
+        if not research and row[5] != "pre":
             continue
-        if eff_dt is None:
-            continue
-        k_line = (
-            srct_ah_line_to_kernel(raw_line)
-            if market == "ah"
-            else _safe_float(raw_line)
+        at = pit.utc_time(row[4] if research else row[3])
+        if at is not None:
+            result.setdefault(sid, _Collected()).add_line(
+                book,
+                market,
+                row[9:12] if research else row[6:9],
+                at,
+                at if research else None,
+            )
+
+
+def _markets_at(
+    duck_con: DuckCon,
+    cuts: Mapping[str, datetime],
+    grade: EvidenceGrade,
+    seasons: Sequence[str] | None = None,
+) -> dict[str, KernelMarketInputs]:
+    if any(pit.utc_time(t) is None for t in cuts.values()):
+        raise ValueError("aware decision cutoffs required")
+    views = _available_views(duck_con)
+    result: dict[str, _Collected] = {}
+    if "odds_change_event" in views:
+        _load_oce_1x2_and_ah(duck_con, cuts, result, grade, seasons)
+    if "market_quote" in views:
+        _load_market_quotes_ah_ou(duck_con, cuts, result, grade, seasons)
+    return {
+        sid: KernelMarketInputs(
+            tuple(v.one), tuple(v.ah.values()), tuple(v.ou.values()), grade
         )
-        d_a = hk_water_to_decimal(raw_a)
-        d_b = hk_water_to_decimal(raw_b)
-        if (
-            k_line is None
-            or d_a is None
-            or d_b is None
-            or not _valid_two_way_decimal(d_a, d_b)
-        ):
-            continue
-        target = qah_by_sid if market == "ah" else qou_by_sid
-        bucket = target.setdefault(sid, {})
-        b_key = (book, round(k_line, 4))
-        prev = bucket.get(b_key)
-        if prev is None or eff_dt > prev.observed_at:
-            bucket[b_key] = RawLineQuote(book, k_line, d_a, d_b, eff_dt)
+        for sid, v in result.items()
+        if v.one or v.ah or v.ou
+    }
 
 
 def fetch_kernel_market_inputs_bulk(
@@ -487,41 +467,17 @@ def fetch_kernel_market_inputs_bulk(
     *,
     as_of_utc: datetime,
     seasons: Sequence[str] | None = None,
+    cutoff_by_sid: Mapping[str, datetime] | None = None,
+    evidence_grade: EvidenceGrade = EvidenceGrade.STRICT,
 ) -> dict[str, KernelMarketInputs]:
-    """Batch-fetch strict-PIT 1X2/AH/OU quotes for multiple Source T sids."""
-    if duck_con is None or not sids:
-        return {}
-    sid_list = sorted({str(s) for s in sids if s})
-    if not sid_list:
-        return {}
-    views = _available_views(duck_con)
-    cutoff_ms = _utc_to_ms(as_of_utc)
-    q1x2_by_sid: dict[str, list[Raw1X2Quote]] = {}
-    qah_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]] = {}
-    qou_by_sid: dict[str, dict[tuple[str, float], RawLineQuote]] = {}
-    if "odds_change_event" in views:
-        _load_oce_1x2_and_ah(
-            duck_con,
-            sid_list,
-            cutoff_ms,
-            q1x2_by_sid,
-            qah_by_sid,
-            qou_by_sid,
-            seasons=seasons,
-        )
-    if "market_quote" in views:
-        _load_market_quotes_ah_ou(
-            duck_con, sid_list, cutoff_ms, qah_by_sid, qou_by_sid, seasons=seasons
-        )
-    all_sids = set(q1x2_by_sid) | set(qah_by_sid) | set(qou_by_sid)
-    return {
-        sid: KernelMarketInputs(
-            quotes_1x2=tuple(q1x2_by_sid.get(sid, ())),
-            quotes_ah=tuple(qah_by_sid.get(sid, {}).values()),
-            quotes_ou=tuple(qou_by_sid.get(sid, {}).values()),
-        )
-        for sid in all_sids
+    """Latest eligible per-line quotes on the declared clock, prior to any top-k."""
+    cuts = {
+        sid: min(as_of_utc, (cutoff_by_sid or {}).get(sid, as_of_utc))
+        for sid in sorted(set(filter(None, sids)))
     }
+    if duck_con is None or not cuts:
+        return {}
+    return _markets_at(duck_con, cuts, evidence_grade, seasons)
 
 
 def fetch_sharp_trajectories_bulk(
@@ -530,26 +486,25 @@ def fetch_sharp_trajectories_bulk(
     *,
     as_of_utc: datetime,
     since_utc: datetime | None = None,
+    cutoff_by_sid: Mapping[str, datetime] | None = None,
     seasons: Sequence[str] | None = None,
 ) -> dict[str, list[SharpTimelineTick]]:
     """Fetch pre-cutoff Pinnacle/Crown 1X2 Shin home prob & AH line ticks."""
-    if duck_con is None or not sids:
+    if duck_con is None or not sids or pit.utc_time(as_of_utc) is None:
         return {}
-    views = _available_views(duck_con)
-    if "odds_change_event" not in views:
+    if "odds_change_event" not in _available_views(duck_con):
         return {}
     sid_list = sorted({str(s) for s in sids if s})
     if not sid_list:
         return {}
-    cutoff_ms = _utc_to_ms(as_of_utc)
+    eligible = pit.cutoff_sql(duck_con, "odds_change_event", EvidenceGrade.STRICT)
     since_ms = _utc_to_ms(since_utc) if since_utc is not None else 0
     sharp_books = sorted(_SHARP_1X2_IDS | _SHARP_AH_IDS)
     season_clause, season_params = _season_filter_clause(duck_con, seasons)
     params: list[object] = [
         sid_list,
+        [min(as_of_utc, (cutoff_by_sid or {}).get(sid, as_of_utc)) for sid in sid_list],
         sharp_books,
-        cutoff_ms,
-        cutoff_ms,
         since_ms,
         *season_params,
     ]
@@ -558,13 +513,12 @@ def fetch_sharp_trajectories_bulk(
         SELECT sid, bookmaker_id, market,
                COALESCE(epoch_ms(published_at), epoch_ms(observed_at)) AS eff_ms,
                odds_home, odds_draw, odds_away, line
-        FROM odds_change_event
-        WHERE sid IN (SELECT unnest(?))
-          AND market IN ('1x2', 'ah')
+        FROM odds_change_event p
+        JOIN (SELECT unnest(?) AS event_id, unnest(?) AS t) cut ON p.sid = cut.event_id
+        WHERE market IN ('1x2', 'ah')
           AND lower(trim(CAST(bookmaker_id AS VARCHAR))) IN (SELECT unnest(?))
           AND NOT {far_rows.FAR_EVENT_SQL}
-          AND epoch_ms(observed_at) <= ?
-          AND (published_at IS NULL OR epoch_ms(published_at) <= ?)
+          AND {eligible}
           AND COALESCE(epoch_ms(published_at), epoch_ms(observed_at)) >= ?
           {season_clause}
         ORDER BY sid, eff_ms ASC, source_order ASC
@@ -650,10 +604,11 @@ def _rolling_prior_half_npxg(
           AND h.has_xg = TRUE
           AND (f.home IN (SELECT unnest(?)) OR f.away IN (SELECT unnest(?)))
           AND epoch_ms(f.kickoff AT TIME ZONE 'Asia/Shanghai') < ?
-        ORDER BY ko_ms DESC
+          AND try_cast(h.fetched_at AS TIMESTAMPTZ) <= ?
+        ORDER BY ko_ms DESC, h.sid, h.period
         LIMIT 200
         """,
-        [all_names, all_names, _utc_to_ms(kickoff_utc)],
+        [all_names, all_names, _utc_to_ms(min(kickoff_utc, as_of_utc)), as_of_utc],
     ).fetchall()
 
     h1_home: list[float] = []
@@ -926,53 +881,37 @@ def fetch_deep_match_context(
 
 
 def _fetch_jc_pre_stop_quotes(
-    duck_con: DuckCon,
-    jc_ids: list[str],
-    salestop_by_jc: dict[str, datetime],
+    duck_con: DuckCon, cuts: Mapping[str, datetime], grade: EvidenceGrade
 ) -> tuple[
     dict[str, tuple[float, float, float]],
     dict[str, tuple[float, tuple[float, float, float]]],
-    set[str],
 ]:
     had_out: dict[str, tuple[float, float, float]] = {}
     hhad_out: dict[str, tuple[float, tuple[float, float, float]]] = {}
-    hist_mids: set[str] = set()
+    eligible = pit.cutoff_sql(duck_con, "jc_sp_change_event", grade)
     rows = duck_con.execute(
-        """
-        SELECT match_id, playtype, goal_line,
-               epoch_ms(published_at) AS pub_ms,
-               epoch_ms(observed_at) AS obs_ms,
-               odds_h, odds_d, odds_a
-        FROM jc_sp_change_event
-        WHERE match_id IN (SELECT unnest(?))
-          AND playtype IN ('had', 'hhad')
-        ORDER BY match_id, playtype, pub_ms DESC, source_order DESC
-        """,
-        [jc_ids],
+        f"""
+        SELECT match_id, playtype, goal_line, odds_h, odds_d, odds_a
+        FROM jc_sp_change_event p
+        JOIN (SELECT unnest(?) AS event_id, unnest(?) AS t) cut ON match_id=cut.event_id
+        WHERE playtype IN ('had','hhad') AND {eligible}
+        QUALIFY row_number() OVER (
+            PARTITION BY match_id,playtype
+            ORDER BY published_at DESC NULLS LAST, observed_at DESC, source_order DESC
+        )=1
+        """,  # noqa: S608 fixed predicate, values parameterized
+        [list(cuts), list(cuts.values())],
     ).fetchall()
-    for mid_raw, playtype, gl_raw, pub_ms, obs_ms, oh, od, oa in rows:
+    for mid_raw, playtype, gl_raw, oh, od, oa in rows:
         mid = str(mid_raw)
-        stop_dt = salestop_by_jc.get(mid)
-        if stop_dt is None:
-            continue
-        stop_ms = _utc_to_ms(stop_dt)
-        if pub_ms is None or int(pub_ms) > stop_ms:
-            continue
         h, d, a = _safe_float(oh), _safe_float(od), _safe_float(oa)
         if h is None or d is None or a is None or min(h, d, a) <= _VALID_HAD_LINE_MIN:
             continue
-        is_hist = obs_ms is None or int(obs_ms) > stop_ms
-        if str(playtype) == "had" and mid not in had_out:
+        if playtype == "had":
             had_out[mid] = (h, d, a)
-            if is_hist:
-                hist_mids.add(mid)
-        elif str(playtype) == "hhad" and mid not in hhad_out:
-            gl = _safe_float(gl_raw)
-            if gl is not None:
-                hhad_out[mid] = (gl, (h, d, a))
-                if is_hist:
-                    hist_mids.add(mid)
-    return had_out, hhad_out, hist_mids
+        elif (gl := _safe_float(gl_raw)) is not None and gl.is_integer():
+            hhad_out[mid] = (gl, (h, d, a))
+    return had_out, hhad_out
 
 
 def _load_fixture_meta_by_sid(
@@ -998,167 +937,6 @@ def _load_fixture_meta_by_sid(
         stop_utc = datetime.fromtimestamp(stop_ms / _MS_PER_SECOND, tz=UTC)
         fx_by_sid[str(sid_raw)] = (ko_utc, stop_utc, int(hg), int(ag))
     return fx_by_sid
-
-
-def _load_oce_rows_by_cut(
-    duck_con: DuckCon,
-    sid_list: list[str],
-    stop_ms_list: list[int],
-) -> tuple[
-    dict[
-        str,
-        tuple[
-            list[Raw1X2Quote],
-            dict[tuple[str, float], RawLineQuote],
-            dict[tuple[str, float], RawLineQuote],
-        ],
-    ],
-    set[str],
-]:
-    rows = duck_con.execute(
-        f"""
-        SELECT e.sid, e.bookmaker_id, e.market,
-               COALESCE(epoch_ms(e.published_at), epoch_ms(e.observed_at)) AS eff_ms,
-               epoch_ms(e.observed_at) AS obs_ms,
-               cut.stop_ms,
-               e.odds_home, e.odds_draw, e.odds_away,
-               e.line, e.home_water, e.away_water
-        FROM odds_change_event e
-        JOIN (SELECT unnest(?) AS sid, unnest(?) AS stop_ms) cut ON cut.sid = e.sid
-        WHERE e.market IN ('1x2', 'ah', 'ou')
-          AND NOT {far_rows.FAR_EVENT_SQL}
-          AND (
-              (e.published_at IS NOT NULL AND epoch_ms(e.published_at) <= cut.stop_ms)
-              OR (e.published_at IS NULL AND epoch_ms(e.observed_at) <= cut.stop_ms)
-          )
-        QUALIFY ROW_NUMBER() OVER (
-            PARTITION BY e.sid, e.market, e.bookmaker_id,
-                         CASE WHEN e.market IN ('ah', 'ou') THEN e.line ELSE NULL END
-            ORDER BY eff_ms DESC, e.source_order DESC
-        ) = 1
-        """,  # noqa: S608 constant FAR_EVENT_SQL fragment
-        [sid_list, stop_ms_list],
-    ).fetchall()
-    q1x2: dict[str, list[Raw1X2Quote]] = {}
-    qah: dict[str, dict[tuple[str, float], RawLineQuote]] = {}
-    qou: dict[str, dict[tuple[str, float], RawLineQuote]] = {}
-    hist_sids: set[str] = set()
-    for row in rows:
-        sid, book, market = str(row[0]), str(row[1]), str(row[2])
-        eff_dt = _ms_to_utc(row[3])
-        if eff_dt is None:
-            continue
-        obs_ms = int(row[4]) if row[4] is not None else None
-        stop_ms = int(row[5])
-        is_hist = obs_ms is None or obs_ms > stop_ms
-        if market == "1x2":
-            oh, od, oa = _safe_float(row[6]), _safe_float(row[7]), _safe_float(row[8])
-            if (
-                oh is not None
-                and od is not None
-                and oa is not None
-                and min(oh, od, oa) > _VALID_HAD_LINE_MIN
-            ):
-                q1x2.setdefault(sid, []).append(Raw1X2Quote(book, oh, od, oa, eff_dt))
-                if is_hist:
-                    hist_sids.add(sid)
-        else:
-            k_line = (
-                srct_ah_line_to_kernel(row[9])
-                if market == "ah"
-                else _safe_float(row[9])
-            )
-            d_h, d_a = hk_water_to_decimal(row[10]), hk_water_to_decimal(row[11])
-            if (
-                k_line is not None
-                and d_h is not None
-                and d_a is not None
-                and _valid_two_way_decimal(d_h, d_a)
-            ):
-                target = qah if market == "ah" else qou
-                target.setdefault(sid, {})[(book, round(k_line, 4))] = RawLineQuote(
-                    book, k_line, d_h, d_a, eff_dt
-                )
-                if is_hist:
-                    hist_sids.add(sid)
-    all_sids = set(q1x2) | set(qah) | set(qou)
-    return (
-        {
-            sid: (q1x2.get(sid, []), qah.get(sid, {}), qou.get(sid, {}))
-            for sid in all_sids
-        },
-        hist_sids,
-    )
-
-
-def _load_mq_rows_by_cut(
-    duck_con: DuckCon,
-    sid_list: list[str],
-    stop_ms_list: list[int],
-) -> tuple[
-    dict[str, dict[tuple[str, float], RawLineQuote]],
-    dict[str, dict[tuple[str, float], RawLineQuote]],
-]:
-    rows = duck_con.execute(
-        """
-        SELECT mq.sid, mq.market, mq.bookmaker_id,
-               epoch_ms(mq.observed_at) AS obs_ms,
-               epoch_ms(mq.open_at) AS open_ms,
-               COALESCE(mq.latest_phase, 'pre') AS phase,
-               mq.latest_line, mq.latest_home_water, mq.latest_away_water,
-               mq.open_line, mq.open_home_water, mq.open_away_water,
-               cut.stop_ms
-        FROM market_quote mq
-        JOIN (SELECT unnest(?) AS sid, unnest(?) AS stop_ms) cut ON cut.sid = mq.sid
-        WHERE mq.market IN ('ah', 'ou')
-          AND (
-              (epoch_ms(mq.observed_at) <= cut.stop_ms
-               AND COALESCE(mq.latest_phase, 'pre') != 'inplay')
-              OR (mq.open_at IS NOT NULL AND epoch_ms(mq.open_at) <= cut.stop_ms)
-          )
-        ORDER BY mq.sid, mq.market, mq.bookmaker_id, obs_ms DESC
-        """,
-        [sid_list, stop_ms_list],
-    ).fetchall()
-    qah: dict[str, dict[tuple[str, float], RawLineQuote]] = {}
-    qou: dict[str, dict[tuple[str, float], RawLineQuote]] = {}
-    for row in rows:
-        sid, market, book = str(row[0]), str(row[1]), str(row[2])
-        obs_ms = int(row[3]) if row[3] is not None else None
-        open_ms = int(row[4]) if row[4] is not None else None
-        phase = str(row[5])
-        stop_ms = int(row[12])
-        use_latest = obs_ms is not None and obs_ms <= stop_ms and phase != "inplay"
-        if use_latest:
-            eff_dt = _ms_to_utc(obs_ms)
-            raw_line, raw_a, raw_b = row[6], row[7], row[8]
-        elif open_ms is not None and open_ms <= stop_ms:
-            eff_dt = _ms_to_utc(open_ms)
-            raw_line, raw_a, raw_b = row[9], row[10], row[11]
-        else:
-            continue
-        if eff_dt is None:
-            continue
-        k_line = (
-            srct_ah_line_to_kernel(raw_line)
-            if market == "ah"
-            else _safe_float(raw_line)
-        )
-        d_a, d_b = hk_water_to_decimal(raw_a), hk_water_to_decimal(raw_b)
-        if (
-            k_line is None
-            or d_a is None
-            or d_b is None
-            or not _valid_two_way_decimal(d_a, d_b)
-        ):
-            continue
-        target = qah if market == "ah" else qou
-        bucket = target.setdefault(sid, {})
-        b_key = (book, round(k_line, 4))
-        prev = bucket.get(b_key)
-        if prev is None or eff_dt > prev.observed_at:
-            bucket[b_key] = RawLineQuote(book, k_line, d_a, d_b, eff_dt)
-    return qah, qou
 
 
 def fetch_lineup_confirmed_sids_bulk(
@@ -1204,6 +982,7 @@ def fetch_sealed_confirmation_inputs(
     jc_to_sid: Mapping[str, str],
     swapped_jc_ids: AbstractSet[str] = frozenset(),
     limit: int | None = None,
+    evidence_grade: EvidenceGrade = EvidenceGrade.STRICT,
 ) -> list[SealedConfirmationMatch]:
     """Load finished matches strictly sliced at pre-``SaleStop`` in bulk SQL."""
     if duck_con is None or not jc_to_sid:
@@ -1216,8 +995,6 @@ def fetch_sealed_confirmation_inputs(
         for mid, sid in sorted(jc_to_sid.items())
         if mid not in swapped_jc_ids and sid
     ]
-    if limit is not None and limit > 0:
-        clean_pairs = clean_pairs[:limit]
     if not clean_pairs:
         return []
     fx_by_sid = _load_fixture_meta_by_sid(
@@ -1227,50 +1004,19 @@ def fetch_sealed_confirmation_inputs(
     if not active_pairs:
         return []
     salestop_by_jc = {mid: fx_by_sid[sid][1] for mid, sid in active_pairs}
-    had_by_jc, hhad_by_jc, hist_mids = _fetch_jc_pre_stop_quotes(
-        duck_con, [m for m, _ in active_pairs], salestop_by_jc
+    had_by_jc, hhad_by_jc = _fetch_jc_pre_stop_quotes(
+        duck_con, salestop_by_jc, evidence_grade
     )
-    # Vectorized per-sid SaleStop cut (2 bulk scans instead of N scans).
-    cut_by_sid: dict[str, int] = {}
-    for _mid, sid in active_pairs:
-        stop_ms = _utc_to_ms(fx_by_sid[sid][1])
-        prev_ms = cut_by_sid.get(sid)
-        cut_by_sid[sid] = stop_ms if prev_ms is None else min(prev_ms, stop_ms)
-    cut_sids = sorted(cut_by_sid)
-    cut_stops = [cut_by_sid[s] for s in cut_sids]
-
-    oce_by_sid, hist_sids = (
-        _load_oce_rows_by_cut(duck_con, cut_sids, cut_stops)
-        if "odds_change_event" in views
-        else ({}, set())
+    markets = _markets_at(
+        duck_con, {sid: fx_by_sid[sid][1] for _, sid in active_pairs}, evidence_grade
     )
-    mq_ah_by_sid, mq_ou_by_sid = (
-        _load_mq_rows_by_cut(duck_con, cut_sids, cut_stops)
-        if "market_quote" in views
-        else ({}, {})
-    )
-
     out: list[SealedConfirmationMatch] = []
     for mid, sid in active_pairs:
         ko_utc, stop_utc, hg, ag = fx_by_sid[sid]
-        q1x2, oce_ah, oce_ou = oce_by_sid.get(sid, ([], {}, {}))
-        merged_ah = _merge_line_quotes(
-            oce_ah, mq_ah_by_sid.get(sid, {}), prefer_secondary_on_tie=False
-        )
-        merged_ou = _merge_line_quotes(
-            mq_ou_by_sid.get(sid, {}), oce_ou, prefer_secondary_on_tie=True
-        )
-        market_inputs = KernelMarketInputs(
-            quotes_1x2=tuple(q1x2),
-            quotes_ah=tuple(merged_ah.values()),
-            quotes_ou=tuple(merged_ou.values()),
-        )
+        market_inputs = markets.get(sid)
         hhad_pair = hhad_by_jc.get(mid)
-        provenance = (
-            "historical_published_cut"
-            if (mid in hist_mids or sid in hist_sids)
-            else "live_observed_pit"
-        )
+        if market_inputs is None or (hhad_pair is None and mid not in had_by_jc):
+            continue
         out.append(
             SealedConfirmationMatch(
                 jc_match_id=mid,
@@ -1284,10 +1030,10 @@ def fetch_sealed_confirmation_inputs(
                 jc_had_odds=had_by_jc.get(mid),
                 jc_hhad_goal_line=hhad_pair[0] if hhad_pair is not None else None,
                 jc_hhad_odds=hhad_pair[1] if hhad_pair is not None else None,
-                pit_provenance=provenance,
+                evidence_grade=evidence_grade,
             )
         )
-    return out
+    return out[:limit] if limit is not None and limit > 0 else out
 
 
 __all__ = [

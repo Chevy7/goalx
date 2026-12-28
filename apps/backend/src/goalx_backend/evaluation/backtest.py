@@ -420,7 +420,7 @@ def decision_fair_probs_from_gold(
 
     - ``psc``/``avgc`` 显式诊断选择器仍按原义透传；
     - ``era2`` 优先消费 ``salestop1x2_*`` / ``salestop1x2_cons_*``；若未物化且
-      **非**跨日凌晨场（``kickoff - 1h ≤ sale_stop_ms``）才回退 ``close1x2_*``；
+      当时没有可核锚点，保持缺失，不借赛前收盘价；
       跨日场缺 ``salestop1x2_*`` 宁返回 ``None`` 亦不泄漏盘后收盘价；
     - ``era1`` 跨日凌晨场禁用次日凌晨 ``PSC/AvgC`` 收盘，改取 ``PSH`` 开盘锚。
     """
@@ -434,8 +434,7 @@ def decision_fair_probs_from_gold(
             result = (dict(zip(SELECTIONS, probs, strict=True)), "salestop_anchor")
         elif (stop_cons := _valid_probs(match.salestop_cons_probs)) is not None:
             result = (dict(zip(SELECTIONS, stop_cons, strict=True)), "salestop_cons")
-        elif not overnight:
-            result = fair_probs_from_gold(match, fair_source="auto")
+
     elif overnight:
         if (psh := _valid_odds(match.psh_odds)) is not None:
             probs = om.shin_implied(psh)
@@ -603,13 +602,13 @@ def fetch_decade_matches(
             ftag,
             era,
             *odds_cols,
-            ou_line,
-            ou_over_water,
-            ou_under_water,
-            ah_line_drift,
-            ou_line_drift,
-            ah_n_pre,
-            ah_home_water,
+            _ou_line,
+            _ou_over_water,
+            _ou_under_water,
+            _ah_line_drift,
+            _ou_line_drift,
+            _ah_n_pre,
+            _ah_home_water,
             q1h_h,
             q1h_d,
             q1h_a,
@@ -640,13 +639,9 @@ def fetch_decade_matches(
         stop_anchor = (stop_h, stop_d, stop_a)
         stop_cons = (stop_cons_h, stop_cons_d, stop_cons_a)
         overnight = _is_overnight_salestop_cut(str(kickoff_iso))
-        # W0-3 Bug 4：late_move 锚定 ≤ SaleStop，凌晨场绝不引用 22:00 后收盘价
-        if _valid_odds(stop_anchor) is not None:
-            move_ref: Odds3 = stop_anchor
-        elif overnight:
-            move_ref = (None, None, None)
-        else:
-            move_ref = close
+        # Gold carries terminal (post-decision) Asian lines, not a SaleStop
+        # observation. They remain available for ex-post attribution only.
+        move_ref: Odds3 = stop_anchor
         lag_rows.append(
             LagRow(
                 sid=str(sid),
@@ -686,21 +681,14 @@ def fetch_decade_matches(
                 salestop_anchor_odds=stop_anchor,
                 salestop_cons_probs=stop_cons,
                 kickoff_iso=str(kickoff_iso),
-                ou_line=float(ou_line) if ou_line is not None else None,
-                ou_over_water=(
-                    float(ou_over_water) if ou_over_water is not None else None
-                ),
-                ou_under_water=(
-                    float(ou_under_water) if ou_under_water is not None else None
-                ),
+                ou_line=None,
+                ou_over_water=None,
+                ou_under_water=None,
                 features=FeatureTuple(
-                    ah_line_drift=_f(ah_line_drift),
-                    ou_line_drift=_f(ou_line_drift),
-                    ah_phase_pre=_f(ah_n_pre),
-                    late_move_h=_late_move((q1h_h, q1h_d, q1h_a), move_ref),
+                    late_move_h=None
+                    if overnight
+                    else _late_move((q1h_h, q1h_d, q1h_a), move_ref),
                     late_move24_h=_late_move((q24h_h, q24h_d, q24h_a), move_ref),
-                    ah_home_water=_f(ah_home_water),
-                    ou_over_water=_f(ou_over_water),
                 ),
                 jc=None if jc_face is None else jc_face.get(str(sid)),
             )
