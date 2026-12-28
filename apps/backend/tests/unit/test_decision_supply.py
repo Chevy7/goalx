@@ -427,3 +427,37 @@ def test_damaged_withdrawal_blocks_preceding_version_for_that_market(db, tmp_pat
     )
     assert set(ds.latest(db, {fid: CUT})[fid]) == {"ah", "ou"}
     assert ds.latest(db, {fid: BEAT})[fid]["1x2"] == old
+
+
+def test_anchor_retry_cannot_splice_a_different_cut(db, tmp_path):
+    from goalx_backend.evaluation import baseline_freeze as bf
+
+    fid = _board(db)
+    at = BEAT + timedelta(hours=2, minutes=15)
+    _had_receipt(db, tmp_path, at)
+
+    def run(t):
+        return bf.freeze_anchor_baselines(
+            db,
+            anchor_label="21:00",
+            business_date="2026-11-20",
+            cutoff_at=t.isoformat(),
+        )
+
+    assert run(at).jc_frozen == 1
+    later = at + timedelta(minutes=1)
+    plan = ds.calendar(db, at + timedelta(minutes=15))[0]
+    page = ds.Page(
+        target=plan,
+        market="1x2",
+        requested=later,
+        received=later,
+        published=later,
+        digest="a" * 64,
+        ref="t",
+        prices=(ds.Price(bookmaker="srct:1x2:177", values=(2.1, 3.5, 4.0)),),
+    )
+    assert ds.publish(db, page, lambda: later)
+    assert ds.latest(db, {fid: later})
+    assert run(later).eu_frozen == 0
+    assert bf.baseline_probs_asof(db, fid, "eu_consensus", later.isoformat()) is None

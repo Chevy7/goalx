@@ -575,10 +575,7 @@ def test_signoff_rechecks_current_version_and_occupancy(
     )
 
 
-def test_rebuilt_ids_do_not_grant_or_block_content(raw_root: Path) -> None:
-    from goalx_backend.data import quote_evidence
-
-    conn = _seed_run_db()
+def _pinnacle_event() -> dict[str, object]:
     event = _event(683467, "AS Monaco", "AJ Auxerre")
     event["bookmakers"] = [
         {
@@ -595,6 +592,14 @@ def test_rebuilt_ids_do_not_grant_or_block_content(raw_root: Path) -> None:
             ],
         }
     ]
+    return event
+
+
+def test_rebuilt_ids_do_not_grant_or_block_content(raw_root: Path) -> None:
+    from goalx_backend.data import quote_evidence
+
+    conn = _seed_run_db()
+    event = _pinnacle_event()
     ts = "2026-11-21T05:30:00+00:00"
     _seed_observation(conn, raw_root, _raw_body(event), ts)
     signed = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
@@ -637,3 +642,60 @@ def test_rebuilt_ids_do_not_grant_or_block_content(raw_root: Path) -> None:
         "UPDATE fixtures SET kickoff_utc='2026-11-22T19:45:00+00:00' WHERE id=722"
     )
     assert read() is None
+
+
+def test_sentinel_counts_only_signed_visible_live_group(raw_root, monkeypatch):
+    from datetime import datetime
+
+    from goalx_backend.data import fixtures, ops_sentinel
+
+    conn = _seed_run_db()
+    sport = "soccer_france_ligue_one"
+    event = _pinnacle_event()
+    before = "2026-11-21T05:30:00+00:00"
+    signed_at = "2026-11-21T05:31:00.000001+00:00"
+    first = "2026-11-21T05:31:00+00:00"
+    at = "2026-11-21T05:32:00+00:00"
+    _seed_observation(conn, raw_root, _raw_body(event), before)
+    signed = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
+    propline.bind_verified(
+        conn,
+        722,
+        "683467",
+        sport,
+        signed,
+        raw_root=raw_root,
+        reviewer="r",
+        reference="match-list",
+        now=signed_at,
+    )
+
+    def publish(stamp):
+        _seed_observation(conn, raw_root, _raw_body(event), stamp)
+        oid = conn.execute("SELECT MAX(id) FROM quote_observations").fetchone()[0]
+        data = propline.parse_events(
+            sport, [event], observed_at=stamp, observation_id=oid
+        )
+        monkeypatch.setattr(fixtures, "utc_now_iso", lambda: stamp)
+        assert propline.store_events(conn, data, raw_root=raw_root).snapshots == 3
+
+    def coverage(t):
+        matrix = ops_sentinel.anchor_coverage_matrix(
+            conn, weekly_axes=[], now=datetime.fromisoformat(t)
+        )
+        return matrix["competitions"][0]["propline_pct"]
+
+    publish(first)
+    assert coverage(first) == 0
+    publish(at)
+    assert coverage(at) == 100
+    conn.execute(
+        """INSERT INTO quote_snapshot_exclusions(
+        snapshot_id,fixture_id,source,reason,evidence_ref,created_at)
+        SELECT id+10000,722,source,'identity_conflict',
+            'group:'||json_extract(meta,'$.group'),?
+        FROM odds_snapshots WHERE observed_at=? LIMIT 1""",
+        (at, at),
+    )
+    conn.commit()
+    assert coverage(at) == 0

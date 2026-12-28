@@ -32,6 +32,7 @@ from goalx_backend.data import (
     jc_srct_identity,
     ops_alerts,
     pool,
+    propline_proof,
 )
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
@@ -442,6 +443,20 @@ def _pct(numerator: int, denominator: int) -> float:
     return round((numerator / denominator) * 100.0, 1) if denominator > 0 else 0.0
 
 
+def _verify_sentinel_groups(
+    conn: sqlite3.Connection, sources: dict[int, set[str]], cutoff: str
+) -> None:
+    pp = {fid for fid, books in sources.items() if "propline:pinnacle" in books}
+    if pp:
+        verified = (
+            propline_proof.covered_at(conn, pp, datetime.fromisoformat(cutoff))
+            if table_exists(conn, "propline_verified_binds")
+            else set()
+        )
+        for fid in pp - verified:
+            sources[fid].discard("propline:pinnacle")
+
+
 def _window_anchor_sources(
     conn: sqlite3.Connection,
     start_iso: str,
@@ -487,6 +502,7 @@ def _window_anchor_sources(
         )
         for row in groups:
             sources[int(row["fixture_id"])].add(str(row["source"]))
+    _verify_sentinel_groups(conn, sources, cutoff)
     linked = set()
     if table_exists(conn, "source_match_links"):
         linked = {

@@ -407,16 +407,65 @@ def closing(
         "propline:pinnacle",
     ) in identity_exclusions.excluded_fixture_sources(conn):
         return None
+    return _last_group(conn, row, signed, ko, root=root)
+
+
+def covered_at(
+    conn: sqlite3.Connection, candidates: set[int], cut: datetime
+) -> set[int]:
+    """Only live releases with a currently valid sign-off already visible at cut."""
+    if not candidates:
+        return set()
+    names = independent_names(conn)
+    blocked = identity_exclusions.excluded_fixture_sources(conn)
+    covered = set()
+    for fid in candidates:
+        row = fixture(conn, fid)
+        if row is None or (fid, "propline:pinnacle") in blocked:
+            continue
+        signed = approval(conn, row, names)
+        ko = fixtures.kickoff_to_utc(row["kickoff_utc"])
+        if signed is None or ko is None:
+            continue
+        verified = stamp(signed["verified_at"])
+        if verified and verified <= cut and _last_group(conn, row, signed, ko, cut=cut):
+            covered.add(fid)
+    return covered
+
+
+def _live_at(snap: sqlite3.Row, cut: datetime) -> bool:
+    if snap["purpose"] != "live_capture" or snap["observation_purpose"] != "live":
+        return False
+    return all(
+        (t := stamp(snap[field])) is not None and t <= cut
+        for field in ("seen", "created_at", "observation_created")
+    )
+
+
+def _last_group(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    signed: dict[str, Any],
+    ko: datetime,
+    *,
+    root: Path | None = None,
+    cut: datetime | None = None,
+) -> tuple[float, float, float] | None:
+    fid = int(row["id"])
     groups: dict[datetime, list[sqlite3.Row]] = {}
     for snap in conn.execute(
         """
-       SELECT s.*,o.raw_sha256,o.raw_ref,o.observed_at AS seen FROM odds_snapshots s
+       SELECT s.*,o.raw_sha256,o.raw_ref,o.observed_at AS seen,
+              o.created_at AS observation_created,o.purpose AS observation_purpose
+       FROM odds_snapshots s
        JOIN quote_observations o ON o.id=s.observation_id AND o.source='propline'
        WHERE s.fixture_id=? AND s.market_code='had' AND s.source='propline:pinnacle'
          AND o.endpoint=? AND s.meta IS NOT NULL
     """,
         (fid, f"/sports/{row['sport']}/odds"),
     ):
+        if cut is not None and not _live_at(snap, cut):
+            continue
         seen = stamp(snap["seen"])
         source = stamp(snap["source_updated_at"])
         if (

@@ -423,3 +423,20 @@ def test_naive_beijing_kickoff_scores(db: sqlite3.Connection) -> None:
     stats = accuracy.score_settled_fixtures(db, now_iso=_AS_OF)
     assert stats.skipped_no_forecast == 0
     assert stats.scored == 5
+
+
+def test_no_cross_cut_pair_even_for_legacy_anchor_label(db):
+    fid = _seed_fixture(db, fid_tag="retry", result=_RESULT_1_0)
+    _seed_baseline(db, fid, source="jc_official", prices={"h": 2, "d": 3, "a": 4})
+    db.execute(
+        """INSERT INTO market_baseline_snapshots
+      (business_date,fixture_id,anchor_label,cutoff_at,source,market,prices,created_at)
+      VALUES ('2026-11-02',?,'12:30','2026-11-02T04:31:00+00:00','eu_consensus',
+              'had','{"h":0.5,"d":0.25,"a":0.25}','2026-11-02T04:31:00+00:00')""",
+        (fid,),
+    )
+    db.commit()
+    accuracy.score_settled_fixtures(db, now_iso=_AS_OF)
+    row = _rows(db, fid)["had"]
+    assert row["eu_baseline_metric"] is not None
+    assert row["jc_baseline_metric"] is None
