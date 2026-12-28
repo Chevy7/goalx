@@ -45,8 +45,14 @@ from typing import Any
 import httpx
 
 from goalx_backend.config import Settings
+from goalx_backend.data import (
+    decision_supply,
+    jc_calculator,
+    mapping,
+    observations,
+    price_ledger,
+)
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import jc_calculator, mapping, observations, price_ledger
 from goalx_backend.data.ingest.shell import SPORTTERY_CALC_UA
 from goalx_backend.data.jc_calculator import (
     CST,
@@ -410,6 +416,10 @@ def _capture_pipeline(
         observation_id=observation_id,
         parlay_formulas=parlay_formulas,
     )
+    if raw_ref is not None:
+        decision_supply.acknowledge_menu(
+            conn, observation_id, matches, lambda: now or datetime.now(UTC)
+        )
     return stats, matches, observation_id
 
 
@@ -524,10 +534,14 @@ def probe_sale_stops(
         )
     ]
     probe = SaleStopProbe(candidates=len(candidates))
-    if not candidates and not _sale_open_poll_due(conn, moment):
+    if (
+        not candidates
+        and not _sale_open_poll_due(conn, moment)
+        and not (window_ids and decision_supply.due_official(moment))
+    ):
         return probe
     stats, matches, observation_id = _capture_pipeline(
-        conn, settings, client, raw_root=raw_root, now=moment
+        conn, settings, client, raw_root=raw_root, now=now
     )
     probe.captured = stats
     probe.observation_id = observation_id

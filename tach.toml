@@ -51,6 +51,10 @@ path = "goalx_backend.data.propline_proof"
 depends_on = ["goalx_backend.data.fixtures", "goalx_backend.data.identity_exclusions", "goalx_backend.data.observations"]
 
 [[modules]]
+path = "goalx_backend.data.decision_supply"
+depends_on = ["goalx_backend.data.mapping", "goalx_backend.data.fixtures", "goalx_backend.data.sale_clock", "goalx_backend.data.pit", "goalx_backend.db", "goalx_backend.models", "goalx_backend.data.jc_calculator"]
+
+[[modules]]
 path = "goalx_backend.data"
 depends_on = []
 
@@ -148,7 +152,7 @@ depends_on = ["goalx_backend.data.jc_srct_identity", "goalx_backend.data.identit
 
 [[modules]]
 path = "goalx_backend.data.ingest"
-depends_on = ["goalx_backend.settlement", "goalx_backend.data.pool", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.mapping", "goalx_backend.data.quote_evidence", "goalx_backend.models", "goalx_backend.modelling.team_align", "goalx_backend.rate_limit", "goalx_backend.data.observations", "goalx_backend.data.reconcile", "goalx_backend.modelling.elo", "goalx_backend.data.identity_exclusions", "goalx_backend.db", "goalx_backend.modelling", "goalx_backend.data.leagues", "goalx_backend.data.fixtures", "goalx_backend.data.duck_limits", "goalx_backend.data.silver", "goalx_backend.data.results", "goalx_backend.config", "goalx_backend.data.read_manifest", "goalx_backend.data.jc_calculator", "goalx_backend.data.far_rows", "goalx_backend.betting", "goalx_backend.markets", "goalx_backend.data.price_ledger", "goalx_backend.data.propline_proof"]
+depends_on = ["goalx_backend.settlement", "goalx_backend.data.pool", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.mapping", "goalx_backend.data.quote_evidence", "goalx_backend.models", "goalx_backend.modelling.team_align", "goalx_backend.rate_limit", "goalx_backend.data.observations", "goalx_backend.data.reconcile", "goalx_backend.modelling.elo", "goalx_backend.data.identity_exclusions", "goalx_backend.db", "goalx_backend.modelling", "goalx_backend.data.leagues", "goalx_backend.data.fixtures", "goalx_backend.data.duck_limits", "goalx_backend.data.silver", "goalx_backend.data.results", "goalx_backend.config", "goalx_backend.data.read_manifest", "goalx_backend.data.jc_calculator", "goalx_backend.data.far_rows", "goalx_backend.betting", "goalx_backend.markets", "goalx_backend.data.price_ledger", "goalx_backend.data.propline_proof", "goalx_backend.data.decision_supply"]
 
 [[modules]]
 path = "goalx_backend.data.ingest.coverage_reads"
@@ -196,7 +200,7 @@ depends_on = ["goalx_backend.data.leagues", "goalx_backend.data.corpus_store", "
 
 [[modules]]
 path = "goalx_backend.data.kernel_reads"
-depends_on = ["goalx_backend.data.far_rows", "goalx_backend.data.sale_clock", "goalx_backend.odds_math", "goalx_backend.data.pit"]
+depends_on = ["goalx_backend.data.far_rows", "goalx_backend.data.sale_clock", "goalx_backend.odds_math", "goalx_backend.data.pit", "goalx_backend.data.decision_supply"]
 
 [[modules]]
 path = "goalx_backend.data.leagues"

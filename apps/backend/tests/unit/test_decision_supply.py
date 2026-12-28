@@ -1,0 +1,210 @@
+"""Ex-Q5. Recovery and decision publication run on an isolated board."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+
+from goalx_backend.data import decision_supply as ds
+from goalx_backend.data import fixtures, kernel_reads, mapping
+from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.ingest import srct, srct_decision, srct_shift
+from goalx_backend.rate_limit import default_limiter
+
+KICKOFF = datetime(2026, 11, 20, 20, tzinfo=UTC)
+BEAT = KICKOFF - timedelta(hours=9, minutes=15)  # 18:45 北京
+CUT = BEAT + timedelta(minutes=15)
+SID = "3004001"
+
+
+def _board(db):
+    league = fixtures.upsert_competition(db, "英超")
+    home, away = fixtures.upsert_team(db, "主队"), fixtures.upsert_team(db, "客队")
+    fid = fixtures.upsert_fixture(db, league, KICKOFF.isoformat(), home, away)
+    db.execute(
+        """INSERT INTO match_codes(fixture_id,kind,business_date,code,source_match_id)
+        VALUES (?,'jingcai','2026-11-20','周五001','1234')""",
+        (fid,),
+    )
+    mapping.link_fixture_sid(
+        db,
+        fid,
+        SID,
+        method="primary_key",
+        meta={
+            mapping.CONFIRMED_FACTS: [
+                "主队",
+                "客队",
+                "2026-11-21T04:00:00",
+                "主队",
+                "客队",
+                "英超",
+                "英超",
+            ]
+        },
+        now=(BEAT - timedelta(hours=4)).isoformat(),
+    )
+    db.commit()
+    return fid
+
+
+def _one(sid=SID):
+    return (
+        f'var ScheduleID={sid};var MatchTime="2026,11-1,20,20,00,00";'
+        'var hometeam_cn="主队";var guestteam_cn="客队";var matchname_cn="英超";'
+        'game=Array("177|100|book|2.3|3|4|x|x|x|x|2.5|3.5|3|x|x|x|x|x|x|x|2026,11-1,20,10,00,00|");'
+        'gameDetail=Array("100^4.00|2.00|2.00|11-20 18:20|1|1|1|2026;");'
+    ).encode()
+
+
+def _lines(market):
+    title = "亚指指数" if market == "ah" else "大小指数"
+    html = title
+    for i, line in enumerate(("半球", "一球") if market == "ah" else ("2.5", "3"), 1):
+        html += (
+            f"<tr><td>x</td><td>source</td><td>盘{i}</td>"
+            f"<td>0.8</td><td>{line}</td><td>0.8</td>"
+            f"<td>0.90</td><td>{line}</td><td>0.86</td>"
+            f"<td>0.7</td><td>{line}</td><td>0.7</td>"
+            f"<td><a href=/changeDetail/test.aspx?id={SID}&companyID=47>x</a></td></tr>"
+        )
+    return html.encode()
+
+
+def _collect(db, store, now, *, cap=600, fail=False, body=None, blocking=False):
+    def one(sid):
+        assert not db.in_transaction
+        if fail:
+            raise httpx.ReadTimeout("isolated")
+        return _one(sid) if body is None else body
+
+    feeds = {
+        srct.ODDS_DATASET: one,
+        srct.ASIANODDS_DATASET: lambda _: _lines("ah"),
+        srct.OVERDOWN_DATASET: lambda _: _lines("ou"),
+    }
+    limiter = default_limiter()
+    if blocking:
+        for _ in range(srct.RATE_LIMIT_PER_MINUTE):
+            limiter.hit(srct.REQUEST_WINDOW)
+    return srct_decision.Collector(
+        db,
+        store,
+        feeds,
+        limiter,
+        None,
+        srct.NightBudget(request_cap=cap),
+        lambda _: None,
+        lambda: now,
+        srct_shift.parse_match_time,
+    )
+
+
+def test_daytime_and_official_targets_before_stop():
+    ko = KICKOFF.replace(hour=8)
+    planned = ds.cuts(ko)
+    assert ko - timedelta(minutes=90) in planned
+    assert max(planned) == ko - timedelta(minutes=65)
+    assert ds.due_cut(ko, ko - timedelta(minutes=45)) is None
+    assert ds.due_cut(ko, ko - timedelta(minutes=20)) is None
+    assert ds.due_official(CUT - timedelta(minutes=5))
+    assert ds.due_official(CUT + timedelta(minutes=5))
+
+
+def test_repeated_same_content_gives_new_observation_and_no_new_price_change(
+    db, tmp_path
+):
+    fid = _board(db)
+    store = CorpusStore(tmp_path)
+    try:
+        store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            srct_shift.close_key(SID, srct.ODDS_DATASET),
+            b"afternoon",
+        )
+        for index, at in enumerate((BEAT, BEAT + timedelta(hours=3))):
+            plans = ds.calendar(db, at)
+            collector = _collect(db, store, at)
+            result = collector.run(plans)
+            assert result == {"expected": 3, "published": 3}
+            assert collector.raw_new == (3 if not index else 0)
+            retry = _collect(db, store, at)
+            assert retry.run(plans)["already_published"] == 3
+            assert retry.attempts == 0
+            read = at + timedelta(minutes=5)
+            market = kernel_reads.decision_market_inputs(db, {fid: read})[fid]
+            current = market.quotes_1x2[0]
+            assert current.home_odds == 2.5
+            assert current.observed_at == at
+            assert current.source_published_at == BEAT.replace(minute=0)
+            assert len(market.quotes_ou) == len(market.quotes_ah) == 2
+            assert market.quotes_ah[0].side_a_odds == 1.90
+            assert read - current.observed_at < timedelta(minutes=30)
+        assert not ds.latest(db, {fid: at + timedelta(minutes=30, seconds=1)})
+        assert not ds.latest(db, {fid: BEAT - timedelta(seconds=1)})
+        db.execute(
+            "UPDATE fixtures SET kickoff_utc=? WHERE id=?",
+            ((KICKOFF + timedelta(hours=1)).isoformat(), fid),
+        )
+        assert not ds.latest(db, {fid: CUT})
+    finally:
+        store.close()
+
+
+def test_budget_timeout_restart_and_withdrawal(db, tmp_path):
+    fid = _board(db)
+    store = CorpusStore(tmp_path)
+    plans = ds.calendar(db, BEAT)
+    try:
+        locked = _collect(db, store, BEAT, blocking=True)
+        assert locked.run(plans)["quota_or_deadline"] == 1
+        assert locked.attempts == 0
+        assert _collect(db, store, BEAT, fail=True).run(plans)["ReadTimeout"] == 1
+        bad = _collect(db, store, BEAT, body=_one("499"))
+        assert bad.run(plans)["changed_fixture"] == 1
+        assert not ds.latest(db, {fid: CUT})
+        worker = _collect(db, store, BEAT, cap=2)
+        assert worker.run(plans)["published"] == 1
+        assert worker.attempts == 1
+        assert set(ds.latest(db, {fid: CUT})[fid]) == {"1x2"}
+        retry = _collect(db, store, BEAT)
+        assert retry.run(plans)["published"] == 2
+        future = BEAT + timedelta(minutes=30)
+        no_price = _one().replace(b"2.5|3.5|3", b"0|3.5|3")
+        assert (
+            _collect(db, store, future, body=no_price).run(ds.calendar(db, future))[
+                "withdrawn"
+            ]
+            == 1
+        )
+        assert not kernel_reads.decision_market_inputs(db, {fid: future})[
+            fid
+        ].quotes_1x2
+    finally:
+        store.close()
+
+
+def test_late_activation_does_not_advance_or_rewrite_previous_page(db):
+    fid = _board(db)
+    plan = ds.calendar(db, BEAT)[0]
+    page = ds.Page(
+        target=plan,
+        market="1x2",
+        requested=BEAT,
+        received=BEAT,
+        published=BEAT,
+        digest="1" * 64,
+        ref="test",
+        prices=(),
+    )
+    assert not ds.publish(db, page, lambda: CUT + timedelta(seconds=1))
+    assert not ds.latest(db, {fid: CUT})
+    assert not ds.published_keys(db, CUT)
+    assert ds.publish(db, page, lambda: CUT - timedelta(seconds=10))
+    assert not ds.latest(db, {fid: CUT - timedelta(seconds=11)})
+    assert not ds.latest(db, {fid: CUT})[fid]["1x2"].prices
+    with pytest.raises(ValueError, match="aware"):
+        ds.cuts(datetime(2026, 1, 1))

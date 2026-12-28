@@ -400,7 +400,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     as_of: datetime | str,
 ) -> None:
     """Enrich ``TodayFixtureView`` rows with PricingKernel and 24h trajectory."""
-    if duck_con is None or not rows:
+    if not rows:
         return
     as_of_utc = _parse_utc(as_of)
     as_of_iso = as_of_utc.isoformat(timespec="seconds")
@@ -427,6 +427,9 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     markets_bulk = kernel_reads.fetch_kernel_market_inputs_bulk(
         duck_con, sids, as_of_utc=as_of_utc, seasons=seasons, cutoff_by_sid=cuts
     )
+    intraday = kernel_reads.decision_market_inputs(
+        conn, {fid: cuts[s] for fid, s in sid_by_fx.items() if s}
+    )
     trajs_bulk = kernel_reads.fetch_sharp_trajectories_bulk(
         duck_con,
         sids,
@@ -448,7 +451,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         row.trajectory_24h = _merge_trajectory_24h(
             trajs_bulk.get(sid, ()), jc_hist, as_of_utc=cuts[sid]
         )
-        inputs = markets_bulk.get(sid)
+        inputs = intraday.get(row.fixture_id, markets_bulk.get(sid))
         if inputs is None:
             continue
         salestop_utc = _salestop_from_kickoff(row.kickoff_utc)
@@ -752,7 +755,11 @@ def enrich_fixture_research_with_kernel[
                 kind="injury_alert",
             )
         )
-    if duck_con is None or sid is None:
+    if (
+        sid is None
+        or mapping.srct_sid_for_fixture_strict(conn, view.fixture_id, as_of=as_of_iso)
+        != sid
+    ):
         return None
     sharp_ticks = kernel_reads.fetch_sharp_trajectories_bulk(
         duck_con, [sid], as_of_utc=as_of_utc
@@ -763,9 +770,13 @@ def enrich_fixture_research_with_kernel[
     )
     if merged_tl:
         view.timeline = merged_tl
-    inputs = kernel_reads.fetch_kernel_market_inputs_bulk(
-        duck_con, [sid], as_of_utc=as_of_utc
-    ).get(sid)
+    inputs = kernel_reads.decision_market_inputs(
+        conn, {view.fixture_id: as_of_utc}
+    ).get(view.fixture_id)
+    if inputs is None:
+        inputs = kernel_reads.fetch_kernel_market_inputs_bulk(
+            duck_con, [sid], as_of_utc=as_of_utc
+        ).get(sid)
     if inputs is None:
         return None
     kernel = solve_pricing_kernel(

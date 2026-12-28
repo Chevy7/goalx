@@ -186,8 +186,16 @@ def test_capture_records_observation_and_reparse(tmp_path, db) -> None:
     )
     assert second.snapshots == 0
     assert second.duplicate_snapshots == stats.snapshots
-    count = db.execute("SELECT COUNT(*) AS n FROM quote_observations").fetchone()["n"]
+    count = db.execute(
+        "SELECT COUNT(*) AS n FROM quote_observations WHERE source='sporttery'"
+    ).fetchone()["n"]
     assert count == 2
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM quote_observations WHERE source='sporttery-published'"
+        ).fetchone()[0]
+        == 2
+    )
     # 密钥/请求参数不落证据文件
     assert "apiKey" not in raw.decode()
 

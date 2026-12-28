@@ -465,7 +465,7 @@ def test_market_selection_matches_latest_bronze_rows_oracle(tmp_path: Path) -> N
                 oracle.append(
                     season,
                     competition,
-                    srct_market._quote_row(
+                    srct_market.quote_row(
                         market, book, bronze, kickoff_ms, oracle_report
                     ),
                 )

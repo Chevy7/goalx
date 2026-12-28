@@ -795,6 +795,7 @@ def _unversioned_links(conn: sqlite3.Connection) -> set[int]:
 #: 链 meta 里确认所依据的身份事实（``identity_facts`` 的 JSON 形）；没有这个键=
 #: 无从证明事实未变（本键上线前的旧链），确认按当前证据重核
 CONFIRMED_FACTS = "confirmed_facts"
+_FULL_FACTS = 7
 
 #: 确认事实的旧形状长度：赛事两列入事实之前落的链只存前五项（源侧主客与开球
 #: + 运行面主客名）
@@ -2040,6 +2041,45 @@ def source_identity_rows(
                 (row.home, row.away, row.kickoff_bj.isoformat()) if row else None
             )
     return out
+
+
+def decision_teams(
+    conn: sqlite3.Connection, fixture_id: int
+) -> tuple[str, str, str] | None:
+    """Read a certified pair only while both sides and competition agree."""
+    row = _prior_link(conn, fixture_id)
+    if row is None or identity_of(row, None).sid is None:
+        return None
+    meta = load_meta(row["meta"])
+    facts = meta.get(CONFIRMED_FACTS)
+    if (
+        not isinstance(facts, list)
+        or len(facts) != _FULL_FACTS
+        or meta.get("score_check") == "mismatch"
+        or not all(isinstance(x, str) and x for x in facts)
+    ):
+        return None
+    home, away, kickoff, official_home, official_away, league, source_league = facts
+    matches = conn.execute(
+        """
+        SELECT ht.canonical_name,at.canonical_name,c.name,f.kickoff_utc
+        FROM fixtures f JOIN competitions c ON f.competition_id=c.id
+        JOIN teams ht ON ht.id=f.home_team_id JOIN teams at ON at.id=f.away_team_id
+        WHERE f.id=? AND NOT EXISTS (
+         SELECT 1 FROM source_match_links WHERE fixture_id<>?
+         AND source=? AND source_match_id=? AND confirmed_at IS NOT NULL)
+    """,
+        (fixture_id, fixture_id, SRCT_SOURCE, row["source_match_id"]),
+    ).fetchone()
+    if (
+        matches is None
+        or tuple(matches[:3]) != (official_home, official_away, league)
+        or competition_verdict(league, source_league) != "same"
+        or home == away
+        or fx_store.beijing_naive(matches[3]).isoformat() != kickoff
+    ):
+        return None
+    return home, away, source_league
 
 
 def identity_versions(

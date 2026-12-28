@@ -601,13 +601,13 @@ def srct_shift_run(
     effective_polymarket: frozenset[str] = listed_polymarket_sids
     prematch_degraded: str | None = None
     try:
-        with task_conn() as conn:
+        with task_conn(resolved) as conn:
             prematch = srct_prematch.jc_prematch_candidates(conn, now)
     except (sqlite3.Error, ValueError) as exc:  # I3：坏 kickoff 串只降级本相位
         prematch_degraded = f"{type(exc).__name__}: {exc}"[:120]
         logger.warning("prematch 候选解析降级（{}）：本轮赛前拍让位", exc)
     try:
-        with task_conn() as conn:
+        with task_conn(resolved) as conn:
             listed_sporttery = srct_prematch.jc_listed_sporttery_sids(conn, now)
             if not effective_polymarket:
                 effective_polymarket = mapping.listed_polymarket_srct_sids(conn)
@@ -620,6 +620,11 @@ def srct_shift_run(
                 if client is not None
                 else stack.enter_context(httpx.Client(verify=browser_ssl_context()))
             )
+            decision_conn = None
+            try:
+                decision_conn = stack.enter_context(task_conn(resolved))
+            except sqlite3.Error as exc:
+                prematch_degraded = f"decision supply unavailable: {exc}"[:120]
             stats = srct_shift.run_shift(
                 store,
                 resolved,
@@ -631,6 +636,7 @@ def srct_shift_run(
                 enforce_window=False,
                 now_fn=lambda: now,
                 prematch_candidates=prematch,
+                decision_conn=decision_conn,
                 listed_sporttery_sids=listed_sporttery,
                 listed_pool_sids=listed_pool_sids,
                 listed_polymarket_sids=effective_polymarket,

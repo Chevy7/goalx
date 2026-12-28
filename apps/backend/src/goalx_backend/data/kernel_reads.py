@@ -14,6 +14,7 @@ domain conversion invariants:
 from __future__ import annotations
 
 import math
+import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import duckdb
 
 from goalx_backend import odds_math as om
-from goalx_backend.data import far_rows, pit, sale_clock
+from goalx_backend.data import decision_supply, far_rows, pit, sale_clock
 from goalx_backend.data.pit import EvidenceGrade
 
 DuckCon = duckdb.DuckDBPyConnection
@@ -478,6 +479,38 @@ def fetch_kernel_market_inputs_bulk(
     if duck_con is None or not cuts:
         return {}
     return _markets_at(duck_con, cuts, evidence_grade, seasons)
+
+
+def decision_market_inputs(
+    conn: sqlite3.Connection, cuts: dict[int, datetime]
+) -> dict[int, KernelMarketInputs]:
+    """Read current intraday quotes without splicing older prices."""
+    result: dict[int, KernelMarketInputs] = {}
+    for fid, pages in decision_supply.latest(conn, cuts).items():
+        collected = _Collected()
+        for market, page in pages.items():
+            for price in page.prices:
+                if market == "1x2":
+                    collected.one.append(
+                        Raw1X2Quote(
+                            price.bookmaker, *price.values, page.received, price.moved
+                        )
+                    )
+                else:
+                    collected.add_line(
+                        price.bookmaker,
+                        market,
+                        price.values,
+                        page.received,
+                        price.moved,
+                    )
+        result[fid] = KernelMarketInputs(
+            tuple(collected.one),
+            tuple(collected.ah.values()),
+            tuple(collected.ou.values()),
+            EvidenceGrade.STRICT,
+        )
+    return result
 
 
 def fetch_sharp_trajectories_bulk(

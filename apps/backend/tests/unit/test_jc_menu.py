@@ -1688,7 +1688,9 @@ def test_confirmation_link_joins_same_beat_prices_without_raw(
 def test_confirmation_menu_does_not_touch_raw(db, tmp_path: Path) -> None:
     """原文整份不可得（目录不存在）时，确认关联读口照常给出同拍价。"""
     _capture(db, tmp_path, _switched_payload("101", update="20:00:00"), T0)
-    obs = db.execute("SELECT MAX(id) FROM quote_observations").fetchone()[0]
+    obs = db.execute(
+        "SELECT MAX(id) FROM quote_observations WHERE source='sporttery'"
+    ).fetchone()[0]
     fid = _fixture_id(db, "101")
     assert jc_menu.menu_at_anchor(db, tmp_path / "gone", fid, _ms(T0 + MIN)) is None
     confirmed = jc_menu.confirmed_menu(db, int(obs), fid)
@@ -1701,7 +1703,11 @@ def test_confirmation_menu_does_not_touch_raw(db, tmp_path: Path) -> None:
 def test_confirmation_menu_flags_ambiguous_natural_key(db, tmp_path: Path) -> None:
     """自然键歧义（同价钟下同一选项两个价）fail-closed：该玩法不进菜单并计数。"""
     _capture(db, tmp_path, _switched_payload("101", update="20:00:00"), T0)
-    obs = int(db.execute("SELECT MAX(id) FROM quote_observations").fetchone()[0])
+    obs = int(
+        db.execute(
+            "SELECT MAX(id) FROM quote_observations WHERE source='sporttery'"
+        ).fetchone()[0]
+    )
     fid = _fixture_id(db, "101")
     # 手工塞一行同自然键前缀、不同价的快照（现实中未观测到，防御）
     db.execute(
