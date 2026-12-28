@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
 from typing import Any
 
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.models import (
     MatchCodeInput,
     ObservationInput,
@@ -1806,3 +1806,74 @@ def sale_stop_probe_candidates(
         if int(row["id"]) in linked:
             out.append(row)
     return out
+
+
+def jingcai_fixture_teams_by_jc_id(
+    conn: sqlite3.Connection,
+) -> dict[str, tuple[str, str]]:
+    """Return run-face Jingcai `{source_match_id: (home_name, away_name)}`."""
+    if not (
+        table_exists(conn, "match_codes")
+        and table_exists(conn, "fixtures")
+        and table_exists(conn, "teams")
+    ):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT m.source_match_id,
+               th.canonical_name AS home_name,
+               ta.canonical_name AS away_name
+        FROM match_codes m
+        JOIN fixtures f ON f.id = m.fixture_id
+        JOIN teams th ON th.id = f.home_team_id
+        JOIN teams ta ON ta.id = f.away_team_id
+        WHERE m.kind = 'jingcai' AND m.source_match_id IS NOT NULL
+        ORDER BY m.id
+        """
+    ).fetchall()
+    return {
+        str(row["source_match_id"]): (str(row["home_name"]), str(row["away_name"]))
+        for row in rows
+    }
+
+
+def jingcai_uniform_scores_by_jc_id(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return non-void settled uniform Jingcai-frame `{match_id: 'H:A'}` scores."""
+    if not table_exists(conn, "uniform_result_observations"):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT match_id, home_goals, away_goals
+        FROM uniform_result_observations
+        WHERE result_status = '2'
+          AND void_flag = 0
+          AND home_goals IS NOT NULL
+          AND away_goals IS NOT NULL
+        ORDER BY id
+        """
+    ).fetchall()
+    return {
+        str(row["match_id"]): f"{int(row['home_goals'])}:{int(row['away_goals'])}"
+        for row in rows
+    }
+
+
+def jingcai_official_scores_by_jc_id(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return official Jingcai-frame scores (`draw_results` overriding `uniform`)."""
+    scores = jingcai_uniform_scores_by_jc_id(conn)
+    if table_exists(conn, "match_codes") and table_exists(conn, "draw_results"):
+        rows = conn.execute(
+            """
+            SELECT m.source_match_id, d.home_goals, d.away_goals
+            FROM match_codes m
+            JOIN draw_results d ON d.fixture_id = m.fixture_id
+            WHERE m.kind = 'jingcai'
+              AND m.source_match_id IS NOT NULL
+              AND d.void = 0
+            """
+        ).fetchall()
+        for row in rows:
+            scores[str(row["source_match_id"])] = (
+                f"{int(row['home_goals'])}:{int(row['away_goals'])}"
+            )
+    return scores

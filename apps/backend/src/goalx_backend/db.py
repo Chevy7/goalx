@@ -44,6 +44,13 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def readonly_sqlite_uri(db_path: str | Path) -> str:
+    """Encode a filesystem path as a strict read-only SQLite file: URI."""
+    resolved = Path(db_path).resolve()
+    quoted = quote(resolved.as_posix(), safe="/:")
+    return f"file:{quoted}?mode=ro"
+
+
 def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Connection:
     """
     Open a goalx database connection with WAL and foreign keys on.
@@ -54,8 +61,7 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
     # check_same_thread=False：连接按请求/任务独占，ASGI 测试线程与
     # Prefect worker 都可能跨线程使用自己的连接（WAL 支持单写多读）。
     if readonly:
-        quoted = quote(resolved.resolve().as_posix(), safe="/:")
-        uri = f"file:{quoted}?mode=ro"
+        uri = readonly_sqlite_uri(resolved)
         conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA query_only=ON")

@@ -25,6 +25,7 @@ T_BUILD = "2026-11-26T05:15:35+00:00"
 class _Report:  # day_catalog 桩（重活不打）
     rows = 0
     day_pages = 0
+    degraded: str | None = None
 
 
 class _Duck:

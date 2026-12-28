@@ -87,7 +87,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any, cast
@@ -2622,23 +2622,163 @@ def _resolved_pool_order(
     return str(raw) if raw is not None else None
 
 
+def day_catalog_scores_by_sid(
+    store: CorpusStore, sids: Collection[str]
+) -> dict[str, tuple[int, int]]:
+    """无锁读取银层 day_catalog Parquet 中指定 sid 集的完场比分。"""
+    parquet_path = store.silver_path("srct", "day_catalog") / "data.parquet"
+    return silver.read_parquet_sid_scores(parquet_path, sids)
+
+
+def _live_score_evaluation(
+    row: sqlite3.Row,
+    meta: Mapping[str, Any],
+    *,
+    score_override: str | None,
+    srct_scores: Mapping[str, tuple[int, int]] | None,
+) -> tuple[str | None, bool, str | None]:
+    raw_check = str(row["score_check"]) if row["score_check"] is not None else None
+    score_reversed = bool(meta.get("score_reversed"))
+    srct_raw = meta.get("srct_score")
+    sid = str(row["sid"]) if row["sid"] is not None else None
+    if srct_raw is None and sid and srct_scores and sid in srct_scores:
+        hg, ag = srct_scores[sid]
+        srct_raw = f"{hg}:{ag}"
+    srct_str = str(srct_raw) if srct_raw is not None else None
+    if (
+        str(row["status"]) == STATUS_LINKED
+        and (raw_check or "") not in ("ok", "mismatch")
+        and score_override
+        and srct_str
+    ):
+        ovr = _parse_score_pair(score_override)
+        sp = _parse_score_pair(srct_str)
+        if ovr is not None and sp is not None:
+            swapped = bool(meta.get("orientation_swap"))
+            expected = (sp[1], sp[0]) if swapped else sp
+            if ovr == expected:
+                raw_check = "ok"
+            else:
+                raw_check = "mismatch"
+                mirrored = (sp if swapped else (sp[1], sp[0])) == ovr
+                if mirrored:
+                    score_reversed = True
+    return raw_check, score_reversed, srct_str
+
+
 def _is_reviewable_catalog_row(
-    row: sqlite3.Row, meta: Mapping[str, Any], pool_order: str | None
+    row: sqlite3.Row,
+    meta: Mapping[str, Any],
+    pool_order: str | None,
+    *,
+    effective_score_check: str | None = None,
+    effective_score_reversed: bool = False,
+    live_name_reversed: bool = False,
 ) -> bool:
     status = str(row["status"])
     if status in (STATUS_AMBIGUOUS, STATUS_MISS):
         return True
     if row["strict"] == 0:
         return True
-    if str(row["score_check"] or "") == "mismatch":
+    check_val = (
+        effective_score_check
+        if effective_score_check is not None
+        else str(row["score_check"] or "")
+    )
+    if check_val == "mismatch":
         return True
-    if pool_order == "reversed":
+    if pool_order == "reversed" or live_name_reversed:
         return True
     return bool(
-        meta.get("score_reversed")
+        effective_score_reversed
+        or meta.get("score_reversed")
         or meta.get("orientation_conflict")
         or meta.get("orientation_swap")
     )
+
+
+def _resolve_live_order_signals(
+    row: sqlite3.Row,
+    *,
+    subject: str,
+    pool_order: str | None,
+    pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None,
+    pool_order_resolver: Callable[[str, str, Sequence[tuple[str, str]]], str] | None,
+    live_fixtures: Mapping[str, tuple[str, str]] | None,
+) -> tuple[str | None, bool]:
+    live_pair = live_fixtures.get(subject) if live_fixtures else None
+    if live_pair is None or pool_order_resolver is None:
+        return pool_order, False
+    resolved_pool = pool_order
+    if resolved_pool is None and pool_orders and subject in pool_orders:
+        verdict = pool_order_resolver(live_pair[0], live_pair[1], pool_orders[subject])
+        if verdict != "absent":
+            resolved_pool = verdict
+    live_name_reversed = bool(
+        str(row["status"]) == STATUS_LINKED
+        and row["home_srct"] is not None
+        and row["away_srct"] is not None
+        and pool_order_resolver(
+            live_pair[0],
+            live_pair[1],
+            [(str(row["home_srct"]), str(row["away_srct"]))],
+        )
+        == "reversed"
+    )
+    return resolved_pool, live_name_reversed
+
+
+def _append_open_sale_reversed_items(
+    items: list[dict[str, Any]],
+    *,
+    limit: int,
+    active_by_kind: Mapping[str, Mapping[str, sqlite3.Row]],
+    pool_orders: Mapping[str, Sequence[tuple[str, str]]] | None,
+    pool_order_resolver: Callable[[str, str, Sequence[tuple[str, str]]], str] | None,
+    unseen_live: Mapping[str, tuple[str, str]],
+    official_scores: Mapping[str, str] | None,
+) -> int:
+    if not (unseen_live and pool_orders and pool_order_resolver is not None):
+        return 0
+    extra_unruled = 0
+    for subject, (home_fx, away_fx) in sorted(unseen_live.items(), reverse=True):
+        pairs = pool_orders.get(subject, ())
+        if not pairs or pool_order_resolver(home_fx, away_fx, pairs) != "reversed":
+            continue
+        active_rulings = _active_rulings_for_subject(active_by_kind, subject)
+        if not active_rulings:
+            extra_unruled += 1
+        if len(items) >= limit:
+            continue
+        items.append(
+            {
+                "jc_match_id": subject,
+                "sid": None,
+                "league_jc": "",
+                "league_srct": "",
+                "season": "",
+                "home_jc": home_fx,
+                "away_jc": away_fx,
+                "home_srct": None,
+                "away_srct": None,
+                "last_change_date": "",
+                "kickoff_date": None,
+                "status": "open_sale",
+                "cause": "pool_order_reversed",
+                "score_check": None,
+                "strict": None,
+                "pool_order": "reversed",
+                "score_reversed": False,
+                "orientation_swap": False,
+                "orientation_conflict": False,
+                "jc_score": official_scores.get(subject) if official_scores else None,
+                "srct_score": None,
+                "orientation_confirm_blocked": False,
+                "orientation_block_reason": None,
+                "active_rulings": active_rulings,
+            }
+        )
+    return extra_unruled
 
 
 def list_adjudication_queue(
@@ -2649,6 +2789,8 @@ def list_adjudication_queue(
     official_scores: Mapping[str, str] | None = None,
     pool_order_resolver: Callable[[str, str, Sequence[tuple[str, str]]], str]
     | None = None,
+    live_fixtures: Mapping[str, tuple[str, str]] | None = None,
+    srct_scores: Mapping[str, tuple[int, int]] | None = None,
 ) -> tuple[list[dict[str, Any]], bool, int, int]:
     """Return (items, catalog_present, catalog_total_rows, total_unruled)."""
     if not table_exists(rconn, "jc_srct_catalog"):
@@ -2671,23 +2813,43 @@ def list_adjudication_queue(
     ).fetchall()
     items: list[dict[str, Any]] = []
     total_unruled = 0
+    seen_subjects: set[str] = set()
     for row in rows:
         subject = str(row["jc_match_id"])
+        seen_subjects.add(subject)
         meta = _safe_meta_dict(row["meta"])
-        pool_order = _resolved_pool_order(row, meta, pool_orders, pool_order_resolver)
-        if not _is_reviewable_catalog_row(row, meta, pool_order):
+        pool_order, live_name_reversed = _resolve_live_order_signals(
+            row,
+            subject=subject,
+            pool_order=_resolved_pool_order(
+                row, meta, pool_orders, pool_order_resolver
+            ),
+            pool_orders=pool_orders,
+            pool_order_resolver=pool_order_resolver,
+            live_fixtures=live_fixtures,
+        )
+        score_override = official_scores.get(subject) if official_scores else None
+        eff_check, eff_reversed, srct_score = _live_score_evaluation(
+            row, meta, score_override=score_override, srct_scores=srct_scores
+        )
+        if not _is_reviewable_catalog_row(
+            row,
+            meta,
+            pool_order,
+            effective_score_check=eff_check,
+            effective_score_reversed=eff_reversed,
+            live_name_reversed=live_name_reversed,
+        ):
             continue
         active_rulings = _active_rulings_for_subject(active_by_kind, subject)
         if not active_rulings:
             total_unruled += 1
         if len(items) >= limit:
             continue
-        score_override = official_scores.get(subject) if official_scores else None
         blocked, block_reason = _check_orientation_contradiction_row(
             row, score_override=score_override, pool_order=pool_order
         )
         jc_score = score_override or meta.get("jc_score") or meta.get("score")
-        srct_score = meta.get("srct_score")
         items.append(
             {
                 "jc_match_id": subject,
@@ -2697,33 +2859,47 @@ def list_adjudication_queue(
                 "season": str(row["season"]),
                 "home_jc": str(row["home_jc"]),
                 "away_jc": str(row["away_jc"]),
-                "home_srct": str(row["home_srct"])
-                if row["home_srct"] is not None
-                else None,
-                "away_srct": str(row["away_srct"])
-                if row["away_srct"] is not None
-                else None,
+                "home_srct": (
+                    str(row["home_srct"]) if row["home_srct"] is not None else None
+                ),
+                "away_srct": (
+                    str(row["away_srct"]) if row["away_srct"] is not None else None
+                ),
                 "last_change_date": str(row["last_change_date"]),
-                "kickoff_date": str(row["kickoff_date"])
-                if row["kickoff_date"] is not None
-                else None,
+                "kickoff_date": (
+                    str(row["kickoff_date"])
+                    if row["kickoff_date"] is not None
+                    else None
+                ),
                 "status": str(row["status"]),
                 "cause": str(row["cause"]) if row["cause"] is not None else None,
-                "score_check": str(row["score_check"])
-                if row["score_check"] is not None
-                else None,
+                "score_check": eff_check,
                 "strict": bool(row["strict"]) if row["strict"] is not None else None,
                 "pool_order": pool_order,
-                "score_reversed": bool(meta.get("score_reversed")),
+                "score_reversed": eff_reversed,
                 "orientation_swap": bool(meta.get("orientation_swap")),
                 "orientation_conflict": bool(meta.get("orientation_conflict")),
                 "jc_score": str(jc_score) if jc_score is not None else None,
-                "srct_score": str(srct_score) if srct_score is not None else None,
+                "srct_score": srct_score,
                 "orientation_confirm_blocked": blocked,
                 "orientation_block_reason": block_reason,
                 "active_rulings": active_rulings,
             }
         )
+    unseen_live = (
+        {k: v for k, v in live_fixtures.items() if k not in seen_subjects}
+        if live_fixtures
+        else {}
+    )
+    total_unruled += _append_open_sale_reversed_items(
+        items,
+        limit=limit,
+        active_by_kind=active_by_kind,
+        pool_orders=pool_orders,
+        pool_order_resolver=pool_order_resolver,
+        unseen_live=unseen_live,
+        official_scores=official_scores,
+    )
     return items, True, catalog_total_rows, total_unruled
 
 

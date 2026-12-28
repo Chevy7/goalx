@@ -21,7 +21,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
@@ -266,6 +266,31 @@ def read_dataset_meta(root: Path) -> dict[str, object]:
     if not isinstance(meta, dict):
         return {}
     return {str(key): value for key, value in meta.items()}
+
+
+def read_parquet_sid_scores(
+    parquet_path: Path, sids: Collection[str]
+) -> dict[str, tuple[int, int]]:
+    """无锁点查单文件 Parquet 中指定 sid 集的非空 (home_goals, away_goals)。"""
+    target = sorted({str(s) for s in sids if s})
+    if not target or not parquet_path.is_file():
+        return {}
+    try:
+        table = pq.read_table(
+            parquet_path,
+            columns=["sid", "home_goals", "away_goals"],
+            filters=[("sid", "in", target)],
+        )
+    except (OSError, pa.ArrowInvalid):
+        return {}
+    out: dict[str, tuple[int, int]] = {}
+    for row in table.to_pylist():
+        sid = row.get("sid")
+        hg = row.get("home_goals")
+        ag = row.get("away_goals")
+        if sid is not None and hg is not None and ag is not None:
+            out[str(sid)] = (int(hg), int(ag))
+    return out
 
 
 def dataset_digest(root: Path) -> str:

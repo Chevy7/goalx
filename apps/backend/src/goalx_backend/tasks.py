@@ -135,6 +135,7 @@ from goalx_backend.db import (
     connect_research,
     current_version,
     migrate,
+    readonly_sqlite_uri,
     utc_now_iso,
 )
 from goalx_backend.evaluation import (
@@ -3194,6 +3195,7 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
             "day_catalog": {
                 "rows": catalog_report.rows,
                 "day_pages": catalog_report.day_pages,
+                "degraded": catalog_report.degraded,
             },
             "duckdb_views": duckdb_note,
             "hhad_gold": hhad_report,
@@ -3692,7 +3694,7 @@ def identity_adjudication_queue(
     *, research_db: str = "", settings: Settings | None = None
 ) -> dict[str, Any]:
     """
-    待裁队列（``identity-adjudicate --queue``）：足彩名单序取自运行库。
+    待裁队列（``identity-adjudicate --queue``）：足彩名单序与在售场信息取自运行库。
 
     名单序（运行库 ``pool_matches`` 按竞彩 matchId 列主客）= 竞彩赔率/赛果
     帧序，是方向裁决的第一来源；队列本体在研究库。运行库走只读连接——
@@ -3703,12 +3705,37 @@ def identity_adjudication_queue(
     conn = connect(resolved.db_path, readonly=True)
     try:
         pool_orders = pool_store.pool_match_orders(conn)
+        live_fixtures = fx_store.jingcai_fixture_teams_by_jc_id(conn)
+        uniform_scores = fx_store.jingcai_uniform_scores_by_jc_id(conn)
     finally:
         conn.close()
     rconn = connect_research(research_db or resolved.research_db_path)
+    store = CorpusStore(resolved.corpus_root)
     try:
-        return identity_repair.adjudication_queue(rconn, pool_orders=pool_orders)
+        sids: list[str] = []
+        if live_fixtures and jc_srct_identity.table_exists(rconn, "jc_srct_catalog"):
+            sids = [
+                str(row[0])
+                for row in rconn.execute(
+                    """
+                    SELECT DISTINCT sid FROM jc_srct_catalog
+                    WHERE status = 'linked' AND sid IS NOT NULL
+                      AND jc_match_id IN (SELECT value FROM json_each(?))
+                    """,
+                    (json.dumps(sorted(live_fixtures.keys())),),
+                ).fetchall()
+                if row[0] is not None
+            ]
+        srct_scores = jc_srct_identity.day_catalog_scores_by_sid(store, sids)
+        return identity_repair.adjudication_queue(
+            rconn,
+            pool_orders=pool_orders,
+            live_fixtures=live_fixtures,
+            uniform_scores=uniform_scores,
+            srct_scores=srct_scores,
+        )
     finally:
+        store.close()
         rconn.close()
 
 
@@ -3723,7 +3750,7 @@ def identity_closure(*, now: datetime | None = None) -> dict[str, Any]:
 
 def _snapshot_db(source: Path, target: Path) -> None:
     """SQLite 一致性快照（backup API；源只读，目标落临时目录）。"""
-    src = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    src = sqlite3.connect(readonly_sqlite_uri(source), uri=True)
     try:
         dst = sqlite3.connect(target)
         try:

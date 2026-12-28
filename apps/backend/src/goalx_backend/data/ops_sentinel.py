@@ -17,6 +17,7 @@ Missing or empty surfaces report explicit ``degraded`` status (`空≠无`, D-1)
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 from collections import defaultdict
@@ -27,6 +28,7 @@ from typing import Any
 from goalx_backend.config import Settings
 from goalx_backend.data import (
     decision_window,
+    fixtures,
     identity_ledger,
     identity_repair,
     jc_srct_identity,
@@ -200,25 +202,30 @@ def pool_orders_if_present(conn: sqlite3.Connection) -> pool.PoolOrders:
 
 
 def official_scores_by_jc_id(conn: sqlite3.Connection) -> dict[str, str]:
-    """Return official non-void scores keyed by Jingcai `source_match_id`."""
-    if not (table_exists(conn, "match_codes") and table_exists(conn, "draw_results")):
+    """Return official non-void Jingcai scores (`draw_results` + `uniform`)."""
+    return fixtures.jingcai_official_scores_by_jc_id(conn)
+
+
+def _live_catalog_srct_scores(
+    rconn: sqlite3.Connection,
+    live_fixtures: dict[str, tuple[str, str]],
+    store: CorpusStore | None,
+) -> dict[str, tuple[int, int]]:
+    if store is None or not live_fixtures or not table_exists(rconn, "jc_srct_catalog"):
         return {}
-    rows = conn.execute(
-        """
-        SELECT m.source_match_id, d.home_goals, d.away_goals
-        FROM match_codes m
-        JOIN draw_results d ON d.fixture_id = m.fixture_id
-        WHERE m.kind = 'jingcai'
-          AND m.source_match_id IS NOT NULL
-          AND d.void = 0
-        """
-    ).fetchall()
-    return {
-        str(
-            row["source_match_id"]
-        ): f"{int(row['home_goals'])}:{int(row['away_goals'])}"
-        for row in rows
-    }
+    sids = [
+        str(row[0])
+        for row in rconn.execute(
+            """
+            SELECT DISTINCT sid FROM jc_srct_catalog
+            WHERE status = 'linked' AND sid IS NOT NULL
+              AND jc_match_id IN (SELECT value FROM json_each(?))
+            """,
+            (json.dumps(sorted(live_fixtures.keys())),),
+        ).fetchall()
+        if row[0] is not None
+    ]
+    return jc_srct_identity.day_catalog_scores_by_sid(store, sids)
 
 
 def resolve_pool_order_for_subject(
@@ -242,11 +249,17 @@ def resolve_pool_order_for_subject(
 
 
 def adjudication_queue_snapshot(
-    conn: sqlite3.Connection, rconn: sqlite3.Connection, *, limit: int = 100
+    conn: sqlite3.Connection,
+    rconn: sqlite3.Connection,
+    *,
+    limit: int = 100,
+    store: CorpusStore | None = None,
 ) -> dict[str, Any]:
     """Build /api/v1/ops/adjudications payload backed by real pool orders & scores."""
     pool_orders = pool_orders_if_present(conn)
     official_scores = official_scores_by_jc_id(conn)
+    live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
+    srct_scores = _live_catalog_srct_scores(rconn, live_fixtures, store)
     items, catalog_present, _total_rows, _total_unruled = (
         jc_srct_identity.list_adjudication_queue(
             rconn,
@@ -254,6 +267,8 @@ def adjudication_queue_snapshot(
             pool_orders=pool_orders,
             official_scores=official_scores,
             pool_order_resolver=identity_repair.pool_order_verdict,
+            live_fixtures=live_fixtures,
+            srct_scores=srct_scores,
         )
     )
     history = jc_srct_identity.list_adjudication_history(rconn, limit=limit)
@@ -382,6 +397,8 @@ def ops_sentinel_snapshot(
 
     pool_orders = pool_orders_if_present(conn)
     official_scores = official_scores_by_jc_id(conn)
+    live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
+    srct_scores = _live_catalog_srct_scores(rconn, live_fixtures, store)
     _queue_items, catalog_present, catalog_total_rows, total_unruled = (
         jc_srct_identity.list_adjudication_queue(
             rconn,
@@ -389,6 +406,8 @@ def ops_sentinel_snapshot(
             pool_orders=pool_orders,
             official_scores=official_scores,
             pool_order_resolver=identity_repair.pool_order_verdict,
+            live_fixtures=live_fixtures,
+            srct_scores=srct_scores,
         )
     )
     if catalog_present:

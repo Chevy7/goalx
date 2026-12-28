@@ -45,11 +45,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Literal, NamedTuple, cast
-from urllib.parse import quote
 
 import psutil
 
-from goalx_backend.db import table_exists, utc_now_iso
+from goalx_backend.db import readonly_sqlite_uri, table_exists, utc_now_iso
 
 # checkpoint 表：本模块自持（语料树独立 SQLite，不进运行面 migrations）
 _RAW_ARTIFACTS_SQL = """
@@ -1128,7 +1127,7 @@ class CorpusStore:
         """Read-only checkpoint query with busy_timeout; returns None if absent."""
         if not self.checkpoint_path.exists():
             return None
-        uri = f"file:{quote(str(self.checkpoint_path))}?mode=ro"
+        uri = readonly_sqlite_uri(self.checkpoint_path)
         try:
             conn = sqlite3.connect(uri, uri=True)
         except sqlite3.Error:
@@ -1887,6 +1886,37 @@ class CorpusStore:
             "SELECT * FROM srct_shift_matches WHERE in_scope=0"
         )
         return [dict(row) for row in rows]
+
+    def shift_scope_supply_if_present(
+        self, *, since_iso: str
+    ) -> dict[str, object] | None:
+        """只读点查当期班 in_scope 供给水位（不建库不建表；缺席返回 None）。"""
+        rows = self._query_checkpoint_if_present(
+            "srct_shift_matches",
+            """
+            SELECT
+                COUNT(*) AS total_rows,
+                COALESCE(
+                    SUM(CASE WHEN in_scope = 1 AND first_seen_at >= ?
+                        THEN 1 ELSE 0 END),
+                    0
+                ) AS in_scope_new,
+                COALESCE(
+                    SUM(CASE WHEN in_scope = 0 AND first_seen_at >= ?
+                        THEN 1 ELSE 0 END),
+                    0
+                ) AS out_scope_new,
+                MAX(
+                    CASE WHEN in_scope = 1 THEN first_seen_at END
+                ) AS latest_in_scope_at,
+                MAX(COALESCE(last_beat_at, first_seen_at)) AS latest_beat_at
+            FROM srct_shift_matches
+            """,
+            (since_iso, since_iso),
+        )
+        if not rows:
+            return None
+        return rows[0]
 
     def shift_matches_missing_capture_reason(self) -> list[dict[str, object]]:
         """已入范围但缺 capture_reason 的存量行（升级幂等回填入口）。"""

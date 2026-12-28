@@ -1,356 +1,394 @@
 {
-	"schemaVersion": 2,
-	"generatedAt": "2026-12-27T07:17:05+08:00",
-	"title": "Design System: GoalX Workstation v3",
-	"extensions": {
-		"colorMeta": {
-			"primary": {
-				"role": "primary",
-				"displayName": "Ink Slate Primary",
-				"canonical": "oklch(0.205 0 0)",
-				"tonalRamp": [
-					"oklch(0.145 0 0)",
-					"oklch(0.205 0 0)",
-					"oklch(0.269 0 0)",
-					"oklch(0.47 0 0)",
-					"oklch(0.556 0 0)",
-					"oklch(0.708 0 0)",
-					"oklch(0.922 0 0)",
-					"oklch(0.985 0 0)"
-				]
-			},
-			"primary-dark": {
-				"role": "primary",
-				"displayName": "Primary (Dark Mode)",
-				"canonical": "oklch(0.922 0 0)",
-				"tonalRamp": [
-					"oklch(0.145 0 0)",
-					"oklch(0.205 0 0)",
-					"oklch(0.269 0 0)",
-					"oklch(0.47 0 0)",
-					"oklch(0.556 0 0)",
-					"oklch(0.708 0 0)",
-					"oklch(0.922 0 0)",
-					"oklch(0.985 0 0)"
-				]
-			},
-			"surface-0": {
-				"role": "neutral",
-				"displayName": "Mineral Slate Canvas",
-				"canonical": "oklch(0.972 0.006 255)",
-				"tonalRamp": [
-					"oklch(0.148 0.012 260)",
-					"oklch(0.185 0.013 260)",
-					"oklch(0.215 0.014 260)",
-					"oklch(0.47 0.012 255)",
-					"oklch(0.708 0.01 255)",
-					"oklch(0.892 0.012 255)",
-					"oklch(0.946 0.009 255)",
-					"oklch(0.972 0.006 255)"
-				]
-			},
-			"surface-1": {
-				"role": "neutral",
-				"displayName": "Primary Card & Table Surface",
-				"canonical": "oklch(1 0 0)",
-				"tonalRamp": [
-					"oklch(0.145 0 0)",
-					"oklch(0.205 0 0)",
-					"oklch(0.269 0 0)",
-					"oklch(0.47 0 0)",
-					"oklch(0.556 0 0)",
-					"oklch(0.708 0 0)",
-					"oklch(0.97 0 0)",
-					"oklch(1 0 0)"
-				]
-			},
-			"surface-2": {
-				"role": "neutral",
-				"displayName": "Overlay & Dock Surface",
-				"canonical": "oklch(0.946 0.009 255)",
-				"tonalRamp": [
-					"oklch(0.148 0.012 260)",
-					"oklch(0.185 0.013 260)",
-					"oklch(0.215 0.014 260)",
-					"oklch(0.47 0.012 255)",
-					"oklch(0.708 0.01 255)",
-					"oklch(0.892 0.012 255)",
-					"oklch(0.946 0.009 255)",
-					"oklch(0.972 0.006 255)"
-				]
-			},
-			"profit-red": {
-				"role": "secondary",
-				"displayName": "Profit Red (CN Up / Destructive)",
-				"canonical": "oklch(0.535 0.235 27.325)",
-				"tonalRamp": [
-					"oklch(0.22 0.09 27.325)",
-					"oklch(0.32 0.14 27.325)",
-					"oklch(0.43 0.19 27.325)",
-					"oklch(0.535 0.235 27.325)",
-					"oklch(0.62 0.21 24.5)",
-					"oklch(0.704 0.191 22.216)",
-					"oklch(0.83 0.1 22.216)",
-					"oklch(0.94 0.035 22.216)"
-				]
-			},
-			"loss-green": {
-				"role": "secondary",
-				"displayName": "Loss Green (CN Down / Success)",
-				"canonical": "oklch(0.527 0.154 150.069)",
-				"tonalRamp": [
-					"oklch(0.22 0.06 150.069)",
-					"oklch(0.32 0.09 150.069)",
-					"oklch(0.42 0.125 150.069)",
-					"oklch(0.527 0.154 150.069)",
-					"oklch(0.627 0.194 149.214)",
-					"oklch(0.792 0.155 152.935)",
-					"oklch(0.88 0.08 152.935)",
-					"oklch(0.95 0.03 152.935)"
-				]
-			},
-			"warning-amber": {
-				"role": "secondary",
-				"displayName": "Warning Amber (Tax Cliff / Closing)",
-				"canonical": "oklch(0.505 0.163 48.998)",
-				"tonalRamp": [
-					"oklch(0.24 0.07 48.998)",
-					"oklch(0.34 0.11 48.998)",
-					"oklch(0.42 0.14 48.998)",
-					"oklch(0.505 0.163 48.998)",
-					"oklch(0.65 0.18 65)",
-					"oklch(0.828 0.189 84.429)",
-					"oklch(0.9 0.1 84.429)",
-					"oklch(0.96 0.035 84.429)"
-				]
-			},
-			"info-blue": {
-				"role": "secondary",
-				"displayName": "Info Blue (Sale Open)",
-				"canonical": "oklch(0.488 0.217 264.376)",
-				"tonalRamp": [
-					"oklch(0.2 0.08 264.376)",
-					"oklch(0.3 0.13 264.376)",
-					"oklch(0.4 0.18 264.376)",
-					"oklch(0.488 0.217 264.376)",
-					"oklch(0.546 0.245 262.881)",
-					"oklch(0.707 0.165 254.624)",
-					"oklch(0.84 0.09 254.624)",
-					"oklch(0.94 0.03 254.624)"
-				]
-			},
-			"venue-polymarket": {
-				"role": "secondary",
-				"displayName": "Polymarket Venue Indigo",
-				"canonical": "oklch(0.49 0.15 275)",
-				"tonalRamp": [
-					"oklch(0.21 0.06 275)",
-					"oklch(0.3 0.09 275)",
-					"oklch(0.4 0.125 275)",
-					"oklch(0.49 0.15 275)",
-					"oklch(0.58 0.145 275)",
-					"oklch(0.68 0.14 275)",
-					"oklch(0.83 0.075 275)",
-					"oklch(0.94 0.025 275)"
-				]
-			},
-			"chart-blue": {
-				"role": "tertiary",
-				"displayName": "Chart Series 1 (Blue)",
-				"canonical": "oklch(0.546 0.245 262.881)",
-				"tonalRamp": [
-					"oklch(0.22 0.09 262.881)",
-					"oklch(0.34 0.145 262.881)",
-					"oklch(0.44 0.2 262.881)",
-					"oklch(0.546 0.245 262.881)",
-					"oklch(0.64 0.2 258)",
-					"oklch(0.707 0.165 254.624)",
-					"oklch(0.84 0.085 254.624)",
-					"oklch(0.94 0.03 254.624)"
-				]
-			},
-			"chart-orange": {
-				"role": "tertiary",
-				"displayName": "Chart Series 2 (Orange)",
-				"canonical": "oklch(0.646 0.222 41.116)",
-				"tonalRamp": [
-					"oklch(0.24 0.08 41.116)",
-					"oklch(0.36 0.13 41.116)",
-					"oklch(0.5 0.18 41.116)",
-					"oklch(0.646 0.222 41.116)",
-					"oklch(0.7 0.2 48)",
-					"oklch(0.75 0.183 55.934)",
-					"oklch(0.86 0.09 55.934)",
-					"oklch(0.95 0.03 55.934)"
-				]
-			},
-			"chart-teal": {
-				"role": "tertiary",
-				"displayName": "Chart Series 3 (Teal)",
-				"canonical": "oklch(0.6 0.118 184.704)",
-				"tonalRamp": [
-					"oklch(0.24 0.045 184.704)",
-					"oklch(0.36 0.07 184.704)",
-					"oklch(0.48 0.095 184.704)",
-					"oklch(0.6 0.118 184.704)",
-					"oklch(0.7 0.135 183)",
-					"oklch(0.777 0.152 181.912)",
-					"oklch(0.88 0.075 181.912)",
-					"oklch(0.95 0.025 181.912)"
-				]
-			},
-			"chart-violet": {
-				"role": "tertiary",
-				"displayName": "Chart Series 4 (Violet)",
-				"canonical": "oklch(0.541 0.281 293.009)",
-				"tonalRamp": [
-					"oklch(0.22 0.1 293.009)",
-					"oklch(0.34 0.16 293.009)",
-					"oklch(0.44 0.22 293.009)",
-					"oklch(0.541 0.281 293.009)",
-					"oklch(0.62 0.23 293.3)",
-					"oklch(0.702 0.183 293.541)",
-					"oklch(0.84 0.095 293.541)",
-					"oklch(0.94 0.03 293.541)"
-				]
-			}
-		},
-		"typographyMeta": {
-			"headline": {
-				"displayName": "Headline",
-				"purpose": "Workspace page headers and primary dialog titles."
-			},
-			"title": {
-				"displayName": "Title",
-				"purpose": "Section headers, fixture matchups, and card titles."
-			},
-			"body": {
-				"displayName": "Body",
-				"purpose": "Standard readable copy and default table cells (13px in compact triage density)."
-			},
-			"label": {
-				"displayName": "Label",
-				"purpose": "Pills, status capsules, axis ticks, and tabular numeric metadata."
-			}
-		},
-		"shadows": [
-			{
-				"name": "focus-ring",
-				"value": "0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent)",
-				"purpose": "Keyboard focus indicator only; surfaces remain flat at rest."
-			}
-		],
-		"motion": [
-			{
-				"name": "ease-standard",
-				"value": "cubic-bezier(0.4, 0, 0.2, 1)",
-				"purpose": "Crisp color and focus transitions on buttons, badges, and table rows."
-			}
-		],
-		"breakpoints": [
-			{ "name": "sm", "value": "640px" },
-			{ "name": "md", "value": "768px" },
-			{ "name": "lg", "value": "1024px" },
-			{ "name": "xl", "value": "1280px" }
-		]
-	},
-	"components": [
-		{
-			"name": "Primary Button",
-			"kind": "button",
-			"refersTo": "button-primary",
-			"description": "High-contrast primary workstation action.",
-			"html": "<button type=\"button\" class=\"ds-btn-primary\">Lock Paper Ticket</button>",
-			"css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 10px; border-radius: var(--radius, 8px); border: 1px solid transparent; background: var(--primary, oklch(0.205 0 0)); color: var(--primary-foreground, oklch(0.985 0 0)); font-size: 14px; font-weight: 500; cursor: pointer; transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1), transform 100ms ease; } .ds-btn-primary:hover { opacity: 0.85; } .ds-btn-primary:active { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); }"
-		},
-		{
-			"name": "Outline Button",
-			"kind": "button",
-			"refersTo": "button-outline",
-			"description": "Neutral bordered control for secondary toolbar actions.",
-			"html": "<button type=\"button\" class=\"ds-btn-outline\">Toggle Dock</button>",
-			"css": ".ds-btn-outline { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 10px; border-radius: var(--radius, 8px); border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--background, oklch(0.972 0.006 255)); color: var(--foreground, oklch(0.145 0 0)); font-size: 14px; font-weight: 500; cursor: pointer; transition: background 150ms cubic-bezier(0.4, 0, 0.2, 1); } .ds-btn-outline:hover { background: var(--muted, oklch(0.946 0.009 255)); } .ds-btn-outline:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); }"
-		},
-		{
-			"name": "Status Pill Badge",
-			"kind": "chip",
-			"refersTo": "badge-pill",
-			"description": "Compact pill badge for SaleStop status, caliber, and venue tags.",
-			"html": "<span class=\"ds-badge-pill\">SaleStop 22:00 CST</span>",
-			"css": ".ds-badge-pill { display: inline-flex; align-items: center; height: 20px; padding: 2px 8px; border-radius: 20.8px; border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--secondary, oklch(0.946 0.009 255)); color: var(--secondary-foreground, oklch(0.205 0 0)); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }"
-		},
-		{
-			"name": "Slate Card Surface",
-			"kind": "card",
-			"refersTo": "card-surface",
-			"description": "Flat mineral-slate content container with 1px hairline border.",
-			"html": "<section class=\"ds-card-surface\"><div class=\"ds-card-title\">Paper Ledger</div><div class=\"ds-card-metric\">+¥1,240.00</div></section>",
-			"css": ".ds-card-surface { background: var(--card, oklch(1 0 0)); color: var(--card-foreground, oklch(0.145 0 0)); border: 1px solid var(--border, oklch(0.892 0.012 255)); border-radius: var(--radius, 8px); padding: 16px; } .ds-card-title { font-size: 12px; font-weight: 500; color: var(--muted-foreground, oklch(0.47 0 0)); } .ds-card-metric { margin-top: 4px; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--profit, oklch(0.535 0.235 27.325)); }"
-		},
-		{
-			"name": "Compact Data Table",
-			"kind": "custom",
-			"description": "High-density triage table row with tabular numeric alignment.",
-			"html": "<table class=\"ds-table-compact\"><thead><tr><th>Match</th><th class=\"num\">Odds</th><th class=\"num\">EV_lower</th></tr></thead><tbody><tr><td>ARS vs MCI</td><td class=\"num\">2.18</td><td class=\"num ev-pos\">+4.2%</td></tr></tbody></table>",
-			"css": ".ds-table-compact { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface-1, oklch(1 0 0)); color: var(--foreground, oklch(0.145 0 0)); } .ds-table-compact th, .ds-table-compact td { padding: 6px 8px; border-bottom: 1px solid var(--border, oklch(0.892 0.012 255)); text-align: left; white-space: nowrap; } .ds-table-compact th { font-weight: 500; background: var(--surface-2, oklch(0.946 0.009 255)); } .ds-table-compact tr:hover td { background: var(--muted, oklch(0.946 0.009 255)); } .ds-table-compact .num { text-align: right; font-variant-numeric: tabular-nums; } .ds-table-compact .ev-pos { color: var(--profit, oklch(0.535 0.235 27.325)); font-weight: 600; }"
-		},
-		{
-			"name": "EV Interval Bar",
-			"kind": "custom",
-			"description": "Confidence interval bar anchored at 0% enforcing the dual-layer semantic color firewall.",
-			"html": "<div class=\"ds-ev-bar\"><span class=\"ds-ev-zero\"></span><span class=\"ds-ev-range\"></span><span class=\"ds-ev-label\">+4.2%</span></div>",
-			"css": ".ds-ev-bar { position: relative; display: flex; align-items: center; gap: 8px; width: 180px; height: 20px; } .ds-ev-zero { position: absolute; left: 45%; top: 2px; bottom: 2px; width: 1px; background: var(--border, oklch(0.892 0.012 255)); } .ds-ev-range { position: relative; margin-left: 48%; width: 32%; height: 6px; border-radius: 3px; background: var(--ev-positive, oklch(0.535 0.235 27.325)); } .ds-ev-label { margin-left: auto; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ev-positive, oklch(0.535 0.235 27.325)); }"
-		}
-	],
-	"narrative": {
-		"northStar": "The Quantitative Slate Desk",
-		"overview": "GoalX Workstation v3 is a high-density, local-first quantitative sports lottery analysis and dual-ledger workstation built on pure OKLCH cool mineral-slate surfaces. The interface prioritizes precision, honest temporal labeling, traceable rejection reasons, and keyboard-first ergonomics over decorative flourish.\n\nEvery visual decision serves a calm, analytical reading rhythm: flat three-tier mineral-slate planes separate navigation, primary tables, and contextual overlays without heavy drop shadows, while a strict dual-layer color firewall keeps profit/loss signals isolated from chart series and unconfirmed estimates.",
-		"keyCharacteristics": [
-			"Pure OKLCH four-layer token hierarchy enforced mechanically by tooling/quality/frontend_gates.mjs.",
-			"Flat three-tier cool mineral-slate surfaces (--surface-0, --surface-1, --surface-2) calibrated for both light and dark modes.",
-			"Dual-layer semantic color firewall following CN money-layer convention (red-profit / green-loss paired with explicit +/- signs).",
-			"Keyboard-first 4+1 workstation topology (Cmd+K palette, j/k triage focus, Enter deep dive) with zero mobile horizontal overflow.",
-			"Real-time OKLCH-to-RGB Canvas/ECharts bridging for theme switching without visual flicker."
-		],
-		"rules": [
-			{
-				"name": "The Four-Layer OKLCH Token Boundary Rule",
-				"body": "Raw color literals are forbidden outside src/styles/design-tokens/*.css (and the runtime Canvas converter src/lib/oklch.ts).",
-				"section": "colors"
-			},
-			{
-				"name": "The Dual-Layer Semantic Color Firewall Rule",
-				"body": "Profit emphasis (--profit / --ev-positive) is strictly reserved for eligible options with EV_lower > 0 and no adverse-protection trap.",
-				"section": "colors"
-			},
-			{
-				"name": "The Honest Timezone Rule",
-				"body": "User-facing business times and SaleStop cutoffs render in Asia/Shanghai (+08:00); cross-venue snapshots explicitly carry a UTC label.",
-				"section": "typography"
-			},
-			{
-				"name": "The Color-Plus-Sign Rule",
-				"body": "Never encode profit, loss, eligibility, or warning state by color alone; pair semantic color with explicit +/- signs, text labels, or icons.",
-				"section": "typography"
-			},
-			{
-				"name": "The Tonal-Layering-Over-Shadow Rule",
-				"body": "Surfaces remain flat at rest using tonal contrast and 1px hairlines; elevation rings appear exclusively for keyboard focus and floating overlays.",
-				"section": "elevation"
-			}
-		],
-		"dos": [
-			"Do declare all colors as OKLCH tokens inside src/styles/design-tokens/*.css and bridge Canvas/ECharts via src/lib/oklch.ts.",
-			"Do preserve strict FSD layering enforced by dependency-cruiser.config.mjs and task web-arch.",
-			"Do keep all 22 routes 100% lazy-loaded with validateSearch guarded by apps/web/scripts/audit-route-manifest.mjs.",
-			"Do satisfy build budgets (initial JS gzip <= 300 KiB, initial CSS gzip <= 120 KiB, single chunk raw <= 500 KiB, core fonts raw <= 300 KiB).",
-			"Do maintain Vitest branch coverage >= 85% and Playwright 4-quadrant axe zero-serious-violation gates."
-		],
-		"donts": [
-			"Don't introduce raw hex/rgb/hsl/oklch color literals outside src/styles/design-tokens/ (or src/lib/oklch.ts).",
-			"Don't highlight point-positive bets with --profit when EV_lower <= 0, ineligible, or trapped by adverse protection.",
-			"Don't rely on color alone to signal profit/loss, staleness, or validation errors — always pair with signs, labels, or icons.",
-			"Don't render trading/order-placement controls inside read-only Polymarket orderbook views."
-		]
-	}
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-27T17:52:06+08:00",
+  "title": "Design System: GoalX Workstation v3",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Ink Slate Primary",
+        "canonical": "oklch(0.205 0 0)",
+        "tonalRamp": [
+          "oklch(0.145 0 0)",
+          "oklch(0.205 0 0)",
+          "oklch(0.269 0 0)",
+          "oklch(0.47 0 0)",
+          "oklch(0.556 0 0)",
+          "oklch(0.708 0 0)",
+          "oklch(0.922 0 0)",
+          "oklch(0.985 0 0)"
+        ]
+      },
+      "primary-dark": {
+        "role": "primary",
+        "displayName": "Primary (Dark Mode)",
+        "canonical": "oklch(0.922 0 0)",
+        "tonalRamp": [
+          "oklch(0.145 0 0)",
+          "oklch(0.205 0 0)",
+          "oklch(0.269 0 0)",
+          "oklch(0.47 0 0)",
+          "oklch(0.556 0 0)",
+          "oklch(0.708 0 0)",
+          "oklch(0.922 0 0)",
+          "oklch(0.985 0 0)"
+        ]
+      },
+      "surface-0": {
+        "role": "neutral",
+        "displayName": "Mineral Slate Canvas",
+        "canonical": "oklch(0.972 0.006 255)",
+        "tonalRamp": [
+          "oklch(0.148 0.012 260)",
+          "oklch(0.185 0.013 260)",
+          "oklch(0.215 0.014 260)",
+          "oklch(0.47 0.012 255)",
+          "oklch(0.708 0.01 255)",
+          "oklch(0.892 0.012 255)",
+          "oklch(0.946 0.009 255)",
+          "oklch(0.972 0.006 255)"
+        ]
+      },
+      "surface-1": {
+        "role": "neutral",
+        "displayName": "Primary Card & Table Surface",
+        "canonical": "oklch(1 0 0)",
+        "tonalRamp": [
+          "oklch(0.145 0 0)",
+          "oklch(0.205 0 0)",
+          "oklch(0.269 0 0)",
+          "oklch(0.47 0 0)",
+          "oklch(0.556 0 0)",
+          "oklch(0.708 0 0)",
+          "oklch(0.97 0 0)",
+          "oklch(1 0 0)"
+        ]
+      },
+      "surface-2": {
+        "role": "neutral",
+        "displayName": "Overlay & Dock Surface",
+        "canonical": "oklch(0.946 0.009 255)",
+        "tonalRamp": [
+          "oklch(0.148 0.012 260)",
+          "oklch(0.185 0.013 260)",
+          "oklch(0.215 0.014 260)",
+          "oklch(0.47 0.012 255)",
+          "oklch(0.708 0.01 255)",
+          "oklch(0.892 0.012 255)",
+          "oklch(0.946 0.009 255)",
+          "oklch(0.972 0.006 255)"
+        ]
+      },
+      "profit-red": {
+        "role": "secondary",
+        "displayName": "Profit Red (CN Up / Destructive)",
+        "canonical": "oklch(0.535 0.235 27.325)",
+        "tonalRamp": [
+          "oklch(0.22 0.09 27.325)",
+          "oklch(0.32 0.14 27.325)",
+          "oklch(0.43 0.19 27.325)",
+          "oklch(0.535 0.235 27.325)",
+          "oklch(0.62 0.21 24.5)",
+          "oklch(0.704 0.191 22.216)",
+          "oklch(0.83 0.1 22.216)",
+          "oklch(0.94 0.035 22.216)"
+        ]
+      },
+      "loss-green": {
+        "role": "secondary",
+        "displayName": "Loss Green (CN Down / Success)",
+        "canonical": "oklch(0.527 0.154 150.069)",
+        "tonalRamp": [
+          "oklch(0.22 0.06 150.069)",
+          "oklch(0.32 0.09 150.069)",
+          "oklch(0.42 0.125 150.069)",
+          "oklch(0.527 0.154 150.069)",
+          "oklch(0.627 0.194 149.214)",
+          "oklch(0.792 0.155 152.935)",
+          "oklch(0.88 0.08 152.935)",
+          "oklch(0.95 0.03 152.935)"
+        ]
+      },
+      "warning-amber": {
+        "role": "secondary",
+        "displayName": "Warning Amber (Tax Cliff / Closing)",
+        "canonical": "oklch(0.505 0.163 48.998)",
+        "tonalRamp": [
+          "oklch(0.24 0.07 48.998)",
+          "oklch(0.34 0.11 48.998)",
+          "oklch(0.42 0.14 48.998)",
+          "oklch(0.505 0.163 48.998)",
+          "oklch(0.65 0.18 65)",
+          "oklch(0.828 0.189 84.429)",
+          "oklch(0.9 0.1 84.429)",
+          "oklch(0.96 0.035 84.429)"
+        ]
+      },
+      "info-blue": {
+        "role": "secondary",
+        "displayName": "Info Blue (Sale Open)",
+        "canonical": "oklch(0.488 0.217 264.376)",
+        "tonalRamp": [
+          "oklch(0.2 0.08 264.376)",
+          "oklch(0.3 0.13 264.376)",
+          "oklch(0.4 0.18 264.376)",
+          "oklch(0.488 0.217 264.376)",
+          "oklch(0.546 0.245 262.881)",
+          "oklch(0.707 0.165 254.624)",
+          "oklch(0.84 0.09 254.624)",
+          "oklch(0.94 0.03 254.624)"
+        ]
+      },
+      "venue-polymarket": {
+        "role": "secondary",
+        "displayName": "Polymarket Venue Indigo",
+        "canonical": "oklch(0.49 0.15 275)",
+        "tonalRamp": [
+          "oklch(0.21 0.06 275)",
+          "oklch(0.3 0.09 275)",
+          "oklch(0.4 0.125 275)",
+          "oklch(0.49 0.15 275)",
+          "oklch(0.58 0.145 275)",
+          "oklch(0.68 0.14 275)",
+          "oklch(0.83 0.075 275)",
+          "oklch(0.94 0.025 275)"
+        ]
+      },
+      "chart-blue": {
+        "role": "tertiary",
+        "displayName": "Chart Series 1 (Blue)",
+        "canonical": "oklch(0.546 0.245 262.881)",
+        "tonalRamp": [
+          "oklch(0.22 0.09 262.881)",
+          "oklch(0.34 0.145 262.881)",
+          "oklch(0.44 0.2 262.881)",
+          "oklch(0.546 0.245 262.881)",
+          "oklch(0.64 0.2 258)",
+          "oklch(0.707 0.165 254.624)",
+          "oklch(0.84 0.085 254.624)",
+          "oklch(0.94 0.03 254.624)"
+        ]
+      },
+      "chart-orange": {
+        "role": "tertiary",
+        "displayName": "Chart Series 2 (Orange)",
+        "canonical": "oklch(0.646 0.222 41.116)",
+        "tonalRamp": [
+          "oklch(0.24 0.08 41.116)",
+          "oklch(0.36 0.13 41.116)",
+          "oklch(0.5 0.18 41.116)",
+          "oklch(0.646 0.222 41.116)",
+          "oklch(0.7 0.2 48)",
+          "oklch(0.75 0.183 55.934)",
+          "oklch(0.86 0.09 55.934)",
+          "oklch(0.95 0.03 55.934)"
+        ]
+      },
+      "chart-teal": {
+        "role": "tertiary",
+        "displayName": "Chart Series 3 (Teal)",
+        "canonical": "oklch(0.6 0.118 184.704)",
+        "tonalRamp": [
+          "oklch(0.24 0.045 184.704)",
+          "oklch(0.36 0.07 184.704)",
+          "oklch(0.48 0.095 184.704)",
+          "oklch(0.6 0.118 184.704)",
+          "oklch(0.7 0.135 183)",
+          "oklch(0.777 0.152 181.912)",
+          "oklch(0.88 0.075 181.912)",
+          "oklch(0.95 0.025 181.912)"
+        ]
+      },
+      "chart-violet": {
+        "role": "tertiary",
+        "displayName": "Chart Series 4 (Violet)",
+        "canonical": "oklch(0.541 0.281 293.009)",
+        "tonalRamp": [
+          "oklch(0.22 0.1 293.009)",
+          "oklch(0.34 0.16 293.009)",
+          "oklch(0.44 0.22 293.009)",
+          "oklch(0.541 0.281 293.009)",
+          "oklch(0.62 0.23 293.3)",
+          "oklch(0.702 0.183 293.541)",
+          "oklch(0.84 0.095 293.541)",
+          "oklch(0.94 0.03 293.541)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Workspace page headers and primary dialog titles."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section headers, fixture matchups, and card titles."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Standard readable copy and default table cells (13px in compact triage density)."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Pills, status capsules, axis ticks, and tabular numeric metadata."
+      }
+    },
+    "shadows": [
+      {
+        "name": "focus-ring",
+        "value": "0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent)",
+        "purpose": "Keyboard focus indicator only; surfaces remain flat at rest."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-standard",
+        "value": "cubic-bezier(0.4, 0, 0.2, 1)",
+        "purpose": "Crisp color and focus transitions on buttons, badges, and table rows."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast primary workstation action.",
+      "html": "<button type=\"button\" class=\"ds-btn-primary\">Lock Paper Ticket</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 10px; border-radius: var(--radius, 8px); border: 1px solid transparent; background: var(--primary, oklch(0.205 0 0)); color: var(--primary-foreground, oklch(0.985 0 0)); font-size: 14px; font-weight: 500; cursor: pointer; transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1), transform 100ms ease; } .ds-btn-primary:hover { opacity: 0.85; } .ds-btn-primary:active { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); }"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Neutral bordered control for secondary toolbar actions.",
+      "html": "<button type=\"button\" class=\"ds-btn-outline\">Toggle Dock</button>",
+      "css": ".ds-btn-outline { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 10px; border-radius: var(--radius, 8px); border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--background, oklch(0.972 0.006 255)); color: var(--foreground, oklch(0.145 0 0)); font-size: 14px; font-weight: 500; cursor: pointer; transition: background 150ms cubic-bezier(0.4, 0, 0.2, 1); } .ds-btn-outline:hover { background: var(--muted, oklch(0.946 0.009 255)); } .ds-btn-outline:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); }"
+    },
+    {
+      "name": "Status Pill Badge",
+      "kind": "chip",
+      "refersTo": "badge-pill",
+      "description": "Compact pill badge for SaleStop status, caliber, and venue tags.",
+      "html": "<span class=\"ds-badge-pill\">SaleStop 22:00 CST</span>",
+      "css": ".ds-badge-pill { display: inline-flex; align-items: center; height: 20px; padding: 2px 8px; border-radius: 20.8px; border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--secondary, oklch(0.946 0.009 255)); color: var(--secondary-foreground, oklch(0.205 0 0)); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }"
+    },
+    {
+      "name": "Slate Card Surface",
+      "kind": "card",
+      "refersTo": "card-surface",
+      "description": "Flat mineral-slate content container with 1px hairline border.",
+      "html": "<section class=\"ds-card-surface\"><div class=\"ds-card-title\">Paper Ledger</div><div class=\"ds-card-metric\">+¥1,240.00</div></section>",
+      "css": ".ds-card-surface { background: var(--card, oklch(1 0 0)); color: var(--card-foreground, oklch(0.145 0 0)); border: 1px solid var(--border, oklch(0.892 0.012 255)); border-radius: var(--radius, 8px); padding: 16px; } .ds-card-title { font-size: 12px; font-weight: 500; color: var(--muted-foreground, oklch(0.47 0 0)); } .ds-card-metric { margin-top: 4px; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--profit, oklch(0.535 0.235 27.325)); }"
+    },
+    {
+      "name": "Compact Data Table",
+      "kind": "custom",
+      "description": "High-density triage table row with tabular numeric alignment.",
+      "html": "<table class=\"ds-table-compact\"><thead><tr><th>Match</th><th class=\"num\">Odds</th><th class=\"num\">EV_lower</th></tr></thead><tbody><tr><td>ARS vs MCI</td><td class=\"num\">2.18</td><td class=\"num ev-pos\">+4.2%</td></tr></tbody></table>",
+      "css": ".ds-table-compact { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface-1, oklch(1 0 0)); color: var(--foreground, oklch(0.145 0 0)); } .ds-table-compact th, .ds-table-compact td { padding: 6px 8px; border-bottom: 1px solid var(--border, oklch(0.892 0.012 255)); text-align: left; white-space: nowrap; } .ds-table-compact th { font-weight: 500; background: var(--surface-2, oklch(0.946 0.009 255)); } .ds-table-compact tr:hover td { background: var(--muted, oklch(0.946 0.009 255)); } .ds-table-compact .num { text-align: right; font-variant-numeric: tabular-nums; } .ds-table-compact .ev-pos { color: var(--profit, oklch(0.535 0.235 27.325)); font-weight: 600; }"
+    },
+    {
+      "name": "EV Interval Bar",
+      "kind": "custom",
+      "description": "Confidence interval bar anchored at 0% enforcing the dual-layer semantic color firewall.",
+      "html": "<div class=\"ds-ev-bar\"><span class=\"ds-ev-zero\"></span><span class=\"ds-ev-range\"></span><span class=\"ds-ev-label\">+4.2%</span></div>",
+      "css": ".ds-ev-bar { position: relative; display: flex; align-items: center; gap: 8px; width: 180px; height: 20px; } .ds-ev-zero { position: absolute; left: 45%; top: 2px; bottom: 2px; width: 1px; background: var(--border, oklch(0.892 0.012 255)); } .ds-ev-range { position: relative; margin-left: 48%; width: 32%; height: 6px; border-radius: 3px; background: var(--ev-positive, oklch(0.535 0.235 27.325)); } .ds-ev-label { margin-left: auto; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ev-positive, oklch(0.535 0.235 27.325)); }"
+    },
+    {
+      "name": "Desk Filter Ribbon",
+      "kind": "nav",
+      "description": "Orthogonal URL-synced filter ribbon for /desk tape with venue chips, tier chips, competition facets, and rolling window.",
+      "html": "<div class=\"ds-ribbon\"><button type=\"button\" class=\"ds-ribbon-chip ds-ribbon-chip-active\">双场可对标</button><button type=\"button\" class=\"ds-ribbon-chip\">国彩</button><button type=\"button\" class=\"ds-ribbon-chip\">Polymarket</button><span class=\"ds-ribbon-count\">12 场 · +3 Edge</span></div>",
+      "css": ".ds-ribbon { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-radius: var(--radius, 8px); border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--surface-1, oklch(1 0 0)); } .ds-ribbon-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 6.4px; border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--surface-0, oklch(0.972 0.006 255)); color: var(--foreground, oklch(0.145 0 0)); font-size: 12px; font-weight: 500; cursor: pointer; transition: background 150ms cubic-bezier(0.4, 0, 0.2, 1), transform 100ms ease; } .ds-ribbon-chip:hover { background: var(--surface-2, oklch(0.946 0.009 255)); } .ds-ribbon-chip:active { transform: translateY(1px); } .ds-ribbon-chip:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); } .ds-ribbon-chip-active { background: var(--primary, oklch(0.205 0 0)); border-color: var(--primary, oklch(0.205 0 0)); color: var(--primary-foreground, oklch(0.985 0 0)); } .ds-ribbon-chip-active:hover { background: var(--primary, oklch(0.205 0 0)); opacity: 0.9; } .ds-ribbon-count { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted-foreground, oklch(0.47 0 0)); }"
+    },
+    {
+      "name": "Cross-Venue Hedge Calculator",
+      "kind": "card",
+      "description": "Read-only L2 cross-venue hedge and lock-profit calculator with hard 90m_3way semantic lock and explicit user-entered FX rate.",
+      "html": "<section class=\"ds-hedge-card\"><div class=\"ds-hedge-head\"><span class=\"ds-hedge-title\">跨场域对冲 / 锁利计算器（只读试算）</span><span class=\"ds-hedge-tag\">零签名 · 不下单</span></div><div class=\"ds-hedge-row\"><label class=\"ds-hedge-field\"><span class=\"ds-hedge-label\">竞彩本金 (¥)</span><input type=\"text\" class=\"ds-hedge-input\" value=\"1000\" readonly /></label><label class=\"ds-hedge-field\"><span class=\"ds-hedge-label\">参考汇率 (CNY/USDC)</span><input type=\"text\" class=\"ds-hedge-input\" value=\"7.20\" readonly /></label></div></section>",
+      "css": ".ds-hedge-card { background: var(--surface-1, oklch(1 0 0)); color: var(--foreground, oklch(0.145 0 0)); border: 1px solid var(--border, oklch(0.892 0.012 255)); border-radius: var(--radius, 8px); padding: 12px; font-size: 12px; } .ds-hedge-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .ds-hedge-title { font-weight: 500; } .ds-hedge-tag { padding: 2px 6px; border-radius: 4.8px; border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--surface-0, oklch(0.972 0.006 255)); color: var(--muted-foreground, oklch(0.47 0 0)); font-size: 11px; } .ds-hedge-row { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .ds-hedge-field { display: flex; flex-direction: column; gap: 4px; } .ds-hedge-label { font-size: 11px; color: var(--muted-foreground, oklch(0.47 0 0)); } .ds-hedge-input { height: 28px; padding: 0 8px; border-radius: 4.8px; border: 1px solid var(--border, oklch(0.892 0.012 255)); background: var(--card, oklch(1 0 0)); color: var(--foreground, oklch(0.145 0 0)); font-size: 12px; font-variant-numeric: tabular-nums; transition: border-color 150ms cubic-bezier(0.4, 0, 0.2, 1); } .ds-hedge-input:hover { border-color: var(--muted-foreground, oklch(0.47 0 0)); } .ds-hedge-input:active { border-color: var(--primary, oklch(0.205 0 0)); } .ds-hedge-input:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); }"
+    },
+    {
+      "name": "PIT Time-Machine Bar",
+      "kind": "custom",
+      "description": "Collapsible Beijing-time PIT replay bar (T-24h, T-75m, SaleStop 22:00, T-1m) pairing with amber replay banner and hard submit lock.",
+      "html": "<div class=\"ds-pit-bar\"><button type=\"button\" class=\"ds-pit-toggle\"><svg class=\"ds-pit-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/><path d=\"M12 7v5l4 2\"/></svg><span>时间机器（PIT 回放）</span><span class=\"ds-pit-stamp\">已冻结 2026-12-27 22:00 CST</span></button><button type=\"button\" class=\"ds-pit-exit\">退出回放回到实时</button></div>",
+      "css": ".ds-pit-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-radius: var(--radius, 8px); border: 1px solid oklch(0.505 0.163 48.998 / 60%); background: oklch(0.505 0.163 48.998 / 10%); color: var(--foreground, oklch(0.145 0 0)); font-size: 12px; } .ds-pit-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: none; background: transparent; color: var(--foreground, oklch(0.145 0 0)); font-size: 12px; font-weight: 500; cursor: pointer; } .ds-pit-toggle:hover { opacity: 0.85; } .ds-pit-toggle:active { transform: translateY(1px); } .ds-pit-toggle:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); border-radius: 4px; } .ds-pit-icon { width: 14px; height: 14px; flex-shrink: 0; } .ds-pit-stamp { padding: 2px 6px; border-radius: 4px; background: oklch(0.505 0.163 48.998 / 20%); font-size: 10px; font-variant-numeric: tabular-nums; } .ds-pit-exit { height: 24px; padding: 0 8px; border-radius: 4.8px; border: 1px solid oklch(0.505 0.163 48.998 / 60%); background: var(--card, oklch(1 0 0)); color: var(--foreground, oklch(0.145 0 0)); font-size: 12px; font-weight: 500; cursor: pointer; transition: background 150ms cubic-bezier(0.4, 0, 0.2, 1), transform 100ms ease; } .ds-pit-exit:hover { background: var(--muted, oklch(0.946 0.009 255)); } .ds-pit-exit:active { transform: translateY(1px); } .ds-pit-exit:focus-visible { outline: none; box-shadow: 0 0 0 3px oklch(0.708 0 0 / 50%); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quantitative Slate Desk",
+    "overview": "GoalX Workstation v3 is a high-density, local-first quantitative sports lottery analysis and dual-ledger workstation built on pure OKLCH cool mineral-slate surfaces. The interface prioritizes precision, honest temporal labeling, traceable rejection reasons, and keyboard-first ergonomics over decorative flourish.\n\nEvery visual decision serves a calm, analytical reading rhythm: flat three-tier mineral-slate planes separate navigation, primary tables, and contextual overlays without heavy drop shadows, while a strict dual-layer color firewall keeps profit/loss signals isolated from chart series and unconfirmed estimates.",
+    "keyCharacteristics": [
+      "Pure OKLCH four-layer token hierarchy enforced mechanically by tooling/quality/frontend_gates.mjs.",
+      "Flat three-tier cool mineral-slate surfaces (--surface-0, --surface-1, --surface-2) calibrated for both light and dark modes.",
+      "Dual-layer semantic color firewall following CN money-layer convention (red-profit / green-loss paired with explicit +/- signs).",
+      "Keyboard-first 4+1 workstation topology (Cmd+K palette, j/k triage focus, Enter deep dive) with zero mobile horizontal overflow.",
+      "Real-time OKLCH-to-RGB Canvas/ECharts bridging for theme switching without visual flicker."
+    ],
+    "rules": [
+      {
+        "name": "The Four-Layer OKLCH Token Boundary Rule",
+        "body": "Raw color literals are forbidden outside src/styles/design-tokens/*.css (and the runtime Canvas converter src/lib/oklch.ts).",
+        "section": "colors"
+      },
+      {
+        "name": "The Dual-Layer Semantic Color Firewall Rule",
+        "body": "Profit emphasis (--profit / --ev-positive) is strictly reserved for eligible options with EV_lower > 0 and no adverse-protection trap.",
+        "section": "colors"
+      },
+      {
+        "name": "The Honest Timezone Rule",
+        "body": "User-facing business times and SaleStop cutoffs render in Asia/Shanghai (+08:00); cross-venue snapshots explicitly carry a UTC label.",
+        "section": "typography"
+      },
+      {
+        "name": "The Color-Plus-Sign Rule",
+        "body": "Never encode profit, loss, eligibility, or warning state by color alone; pair semantic color with explicit +/- signs, text labels, or icons.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tonal-Layering-Over-Shadow Rule",
+        "body": "Surfaces remain flat at rest using tonal contrast and 1px hairlines; elevation rings appear exclusively for keyboard focus and floating overlays.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do declare all colors as OKLCH tokens inside src/styles/design-tokens/*.css and bridge Canvas/ECharts via src/lib/oklch.ts.",
+      "Do preserve strict FSD layering enforced by dependency-cruiser.config.mjs and task web-arch.",
+      "Do keep all 22 routes 100% lazy-loaded with validateSearch guarded by apps/web/scripts/audit-route-manifest.mjs.",
+      "Do satisfy build budgets (initial JS gzip <= 300 KiB, initial CSS gzip <= 120 KiB, single chunk raw <= 500 KiB, core fonts raw <= 300 KiB).",
+      "Do maintain Vitest branch coverage >= 85% and Playwright 4-quadrant axe zero-serious-violation gates."
+    ],
+    "donts": [
+      "Don't introduce raw hex/rgb/hsl/oklch color literals outside src/styles/design-tokens/ (or src/lib/oklch.ts).",
+      "Don't highlight point-positive bets with --profit when EV_lower <= 0, ineligible, or trapped by adverse protection.",
+      "Don't rely on color alone to signal profit/loss, staleness, or validation errors — always pair with signs, labels, or icons.",
+      "Don't render trading/order-placement controls inside read-only Polymarket orderbook views."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "5d2e6cfd2831a9be7680827f8e4b9ce9f733ac44db8507ebd80fdca9f2be3f45"
+  }
 }

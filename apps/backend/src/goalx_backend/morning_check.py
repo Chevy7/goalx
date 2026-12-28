@@ -308,13 +308,41 @@ def check_ledger(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
     )
 
 
+_INTERNATIONAL_BREAK_MONTHS: frozenset[int] = frozenset({3, 6, 9, 11})
+_SCOPE_DROUGHT_DEGRADED_HOURS: float = 48.0
+
+
 def check_corpus(store: CorpusStore, *, now: datetime) -> CheckItem:
-    """项 6 语料新鲜：raw_artifacts 最新 fetched_at 36h 内。"""
+    """项 6 语料新鲜与 scope 供给面：raw 36h 新鲜门 + 当期班 in_scope 供给可见性。"""
     latest = store.latest_raw_fetched_at()
     age = _age_hours(latest, now)
-    return CheckItem(
-        "corpus", _verdict(age, green=_CORPUS_FRESH_HOURS), f"最新工件={latest}"
+    base_status = _verdict(age, green=_CORPUS_FRESH_HOURS)
+    if base_status != OK:
+        return CheckItem("corpus", base_status, f"最新工件={latest}")
+
+    since_24h = (now - timedelta(hours=24)).isoformat(timespec="seconds")
+    supply = store.shift_scope_supply_if_present(since_iso=since_24h)
+    if supply is None or int(cast("int", supply.get("total_rows") or 0)) == 0:
+        return CheckItem("corpus", OK, f"最新工件={latest}")
+
+    in_scope_new = int(cast("int", supply.get("in_scope_new") or 0))
+    latest_in_scope = supply.get("latest_in_scope_at")
+    latest_in_scope_str = str(latest_in_scope) if latest_in_scope else None
+    in_scope_age = _age_hours(latest_in_scope_str, now)
+    detail = (
+        f"最新工件={latest}; in_scope近24h新建={in_scope_new}, "
+        f"最新in_scope={latest_in_scope_str}"
     )
+    if in_scope_new == 0 and (
+        in_scope_age is None or in_scope_age > _SCOPE_DROUGHT_DEGRADED_HOURS
+    ):
+        note = (
+            "scope 间歇（国际比赛周预期）"
+            if now.month in _INTERNATIONAL_BREAK_MONTHS
+            else "scope 供给间歇"
+        )
+        return CheckItem("corpus", DEGRADED, f"{note}; {detail}")
+    return CheckItem("corpus", OK, detail)
 
 
 def check_gold_freshness(store: CorpusStore, *, now: datetime) -> CheckItem:
@@ -1347,7 +1375,9 @@ def check_supply_chain(
     bridge: dict[str, object] = {}
     if research_db_path.exists():
         rconn = sqlite3.connect(
-            f"file:{research_db_path}?mode=ro", uri=True, check_same_thread=False
+            db_mod.readonly_sqlite_uri(research_db_path),
+            uri=True,
+            check_same_thread=False,
         )
         rconn.row_factory = sqlite3.Row
         try:

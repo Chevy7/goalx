@@ -336,6 +336,7 @@ class SilverCatalogReport:
     multi_appearance_sids: int = 0
     seasons: dict[str, int] = field(default_factory=dict)
     built_at: str = ""
+    degraded: str | None = None
 
 
 def catalog_rows(
@@ -415,6 +416,20 @@ def build_day_catalog(store: CorpusStore) -> SilverCatalogReport:
         )
         report.seasons[season] = report.seasons.get(season, 0) + 1
     root = store.silver_path(srct.SRCT_PROVIDER, CATALOG_DATASET)
+    if not rows and (root / "data.parquet").is_file():
+        existing_meta = silver.read_dataset_meta(root)
+        raw_existing_rows = existing_meta.get("rows")
+        existing_rows = (
+            raw_existing_rows
+            if isinstance(raw_existing_rows, int)
+            and not isinstance(raw_existing_rows, bool)
+            else 0
+        )
+        if existing_rows > 0:
+            report.degraded = (
+                f"raw_day_catalog_empty_preserved_existing(rows={existing_rows})"
+            )
+            return report
     silver.write_dataset_file(root, rows, _CATALOG_SCHEMA)
     silver.write_dataset_meta(
         root,
