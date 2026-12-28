@@ -21,7 +21,9 @@ ADR-0008：本表 SQL 归本模块单一出处。
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from dataclasses import dataclass
 
 # 别名读口统一过滤条件（team_aliases 以别名 ta 引用时内联；值全字面量）
 ALIAS_FILTER_SQL = """
@@ -77,6 +79,59 @@ def rescinded_fixture_sources(conn: sqlite3.Connection) -> set[tuple[int, str]]:
         (int(row["fixture_id"]), str(row["source"]))
         for row in conn.execute("SELECT fixture_id, source FROM quote_source_rescinds")
     }
+
+
+_DIGEST_LEN = 64
+
+
+@dataclass(frozen=True)
+class QuoteBlocks:
+    """Stable content/event exclusions and unresolved legacy row IDs."""
+
+    groups: frozenset[str]
+    events: frozenset[str]
+    rows: frozenset[int]
+    legacy: frozenset[int]
+
+    def covers(self, row: sqlite3.Row) -> bool:
+        """A rebuilt catalog can reuse row IDs. It cannot change signed content."""
+        try:
+            meta = json.loads(row["meta"] or "{}")
+        except ValueError:
+            meta = None
+        if isinstance(meta, dict):
+            if meta.get("group") and str(meta["group"]) in self.groups:
+                return True
+            if meta.get("event_id") and str(meta["event_id"]) in self.events:
+                return True
+            if meta.get("group") and meta.get("event_id"):
+                return row["id"] in self.rows
+        return row["id"] in self.legacy
+
+
+def quote_blocks(conn: sqlite3.Connection, fid: int, source: str) -> QuoteBlocks:
+    """Resolve a reviewed exclusion by group hash or wrong-event reason first."""
+    groups = set()
+    events = set()
+    rows = set()
+    legacy = set()
+    for sid, reason, ref in conn.execute(
+        "SELECT snapshot_id,reason,evidence_ref FROM quote_snapshot_exclusions "
+        "WHERE fixture_id=? AND source=?",
+        (fid, source),
+    ):
+        legacy.add(sid)
+        group = ref.removeprefix("group:")
+        event = reason.removeprefix("wrong_event_")
+        if len(group) == _DIGEST_LEN and all(c in "0123456789abcdef" for c in group):
+            groups.add(group)
+        elif reason.startswith("wrong_event_") and event.isdecimal():
+            events.add(event)
+        else:
+            rows.add(sid)
+    return QuoteBlocks(
+        frozenset(groups), frozenset(events), frozenset(rows), frozenset(legacy)
+    )
 
 
 def excluded_quote_snapshots(conn: sqlite3.Connection) -> set[int]:

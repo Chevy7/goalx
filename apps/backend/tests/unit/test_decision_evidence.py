@@ -109,3 +109,30 @@ def test_open_is_not_latest_and_as_of_is_per_game() -> None:
             kernel_reads.fetch_kernel_market_inputs_bulk(
                 con, all_sids, as_of_utc=T, evidence_grade=EvidenceGrade.BENCHMARK
             )
+
+
+def test_pin_cannot_strip_upper_bound_even_with_subsecond_lag():
+    from goalx_backend.data import pit, quote_evidence
+
+    with duckdb.connect() as con:
+        con.execute("""
+            create table odds_change_event(sid varchar, published_at timestamptz,
+            observed_at timestamptz,published_read_at timestamptz,
+            identity_confirmed_at timestamptz,available_upper_at timestamptz)""")
+        con.execute(
+            "insert into odds_change_event values ('a',?,?,?,?,?)",
+            [T, T, T, T, T + timedelta(milliseconds=500)],
+        )
+
+        def visible(t):
+            where = pit.cutoff_sql(con, "odds_change_event", EvidenceGrade.STRICT)
+            return con.execute(
+                "select count(*) from odds_change_event p, "
+                f"(select ?::timestamptz t) cut where {where}",
+                [t],
+            ).fetchone()
+
+        assert visible(T) == (0,)
+        with quote_evidence.pinned_odds_change_events(con, ["a"]):
+            assert visible(T) == (0,)
+            assert visible(T + MIN) == (1,)

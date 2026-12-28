@@ -37,6 +37,7 @@ def _version(tag: int, *, people=None, predicted=False, day=0, minutes=0):
         source="srct",
         digest=f"{tag:064x}",
         received=at,
+        readable_at=at,
         players=_people() if people is None else people,
         official=not predicted,
         kickoff=CUT + timedelta(hours=1, days=day),
@@ -62,6 +63,10 @@ def test_latest_complete_revisions_and_one_reader(tmp_path):
                 f"create view prematch_news as select * from '{root}/**/*.parquet'"
             )
             assert con.execute("select count(*) from prematch_news").fetchone() == (3,)
+            filled = news.current(con, ["sid0"], CUT + timedelta(minutes=2))["sid0"]
+            prior = [_version(i, day=-i) for i in (10, 20, 30)]
+            assert news.shock(filled, prior, CUT) is None
+            assert news.shock(filled, prior, CUT + timedelta(minutes=1)) is not None
             for delta, expected in [(-120, False), (-4, False), (0, False), (1, True)]:
                 time = CUT + timedelta(minutes=delta)
                 actual = kernel_reads.fetch_lineup_confirmed_sids_bulk(
@@ -263,3 +268,16 @@ def test_shock_requires_the_same_confirmed_sheet_and_earlier_frequent_starters()
     assert news.shock(lost, history, CUT - timedelta(seconds=1)) is None
     assert news.shock(_version(21, predicted=True), history, CUT) is None
     assert news.shock(match, history[:1], CUT) is None
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [b'"confirmed":true,"isPredicted":true', b'"confirmed":false,"isPredicted":false'],
+)
+def test_conflicting_prediction_flags_cannot_qualify(flags):
+    from goalx_backend.data.ingest import srct_deep
+
+    result = srct_deep.parse_stats_deep(
+        b'var jsonData = {"lineup":{' + flags + b"}}", sid="4"
+    )
+    assert not result["official"]

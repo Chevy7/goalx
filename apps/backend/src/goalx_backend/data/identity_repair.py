@@ -79,23 +79,15 @@ def _wrong_price_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
         rescoped = (fixture_id, source) in rescinds
         rows = conn.execute(
             """
-            SELECT s.id, s.observation_id, s.selection_code, s.odds,
-                   s.captured_at, s.observed_at
-            FROM odds_snapshots s
-            JOIN quote_snapshot_exclusions x ON x.snapshot_id = s.id
-            WHERE s.fixture_id = ? AND s.source = ?
-            ORDER BY s.observation_id, s.id
-            """
-            if rescoped
-            else """
-            SELECT id, observation_id, selection_code, odds, captured_at,
-                   observed_at
+            SELECT id,observation_id,selection_code,odds,captured_at,observed_at,meta
             FROM odds_snapshots
-            WHERE fixture_id = ? AND source = ?
-            ORDER BY observation_id, id
+            WHERE fixture_id=? AND source=? ORDER BY observation_id,id
             """,
             (fixture_id, source),
         ).fetchall()
+        if rescoped:
+            blocks = ix_store.quote_blocks(conn, fixture_id, source)
+            rows = [row for row in rows if blocks.covers(row)]
         observations: dict[int, dict[str, Any]] = {}
         unattributed = 0
         for row in rows:

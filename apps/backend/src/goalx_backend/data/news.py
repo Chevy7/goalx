@@ -116,6 +116,16 @@ class Sheet(_Record):
     official: bool
     players: tuple[Player, ...]
     absences: tuple[Absence, ...] = ()
+    readable_at: AwareDatetime | None = None
+
+    def visible(self, cut: datetime) -> bool:
+        """A sheet can cross folds only with its verified publication receipt."""
+        return bool(
+            self.readable_at
+            and self.kickoff
+            and self.received <= self.readable_at <= cut
+            and self.readable_at < self.kickoff
+        )
 
     @property
     def confirmed(self) -> bool:
@@ -165,7 +175,7 @@ def publish(store: CorpusStore, sheet: Sheet, *, clock: Callable[[], datetime]) 
     target = store.silver_path(PROVIDER, DATASET) / key
     if (target / "data.parquet").exists():
         return
-    payload = sheet.model_dump_json()
+    payload = sheet.model_dump_json(exclude={"readable_at"})
     # Staging is outside the glob of acknowledged receipts.
     staged = store.silver_path(PROVIDER, "news_staged") / key
     silver.write_dataset_file(
@@ -220,7 +230,7 @@ def _read(
         ) or sheet.received > ready:
             raise ValueError("inconsistent team sheet")
         if sheet.kickoff is None or ready < sheet.kickoff:
-            out.append(sheet)
+            out.append(sheet.model_copy(update={"readable_at": ready}))
     return out
 
 
@@ -274,7 +284,7 @@ def _reference(
 ) -> dict[str, tuple[Player, ...]] | None:
     if (
         not sheet.confirmed
-        or sheet.received > cut
+        or not sheet.visible(cut)
         or any(p.value is None for p in sheet.players)
     ):
         return None
@@ -282,7 +292,7 @@ def _reference(
     previous = _resolve(
         s
         for s in history
-        if s.received <= cut and s.source == sheet.source and s.sid != sheet.sid
+        if s.visible(cut) and s.source == sheet.source and s.sid != sheet.sid
     )
     for team in {p.team for p in sheet.players}:
         squads = [

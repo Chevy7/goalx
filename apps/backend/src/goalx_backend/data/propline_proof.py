@@ -436,4 +436,8 @@ def closing(
                 groups.setdefault(seen, []).append(snap)
     if not groups:
         return None
-    return _certified_triplet(groups[max(groups)], signed, root)
+    current = groups[max(groups)]
+    blocks = identity_exclusions.quote_blocks(conn, fid, "propline:pinnacle")
+    if any(blocks.covers(r) for r in current):
+        return None
+    return _certified_triplet(current, signed, root)

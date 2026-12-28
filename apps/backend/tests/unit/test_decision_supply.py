@@ -258,3 +258,14 @@ def test_warmup_capture_uses_spare_quota_and_bound_players(db, tmp_path):
         )
     finally:
         store.close()
+
+
+def test_auxiliary_before_final_daytime_stop(db):
+    fid = _board(db)
+    ko = KICKOFF.replace(hour=8)
+    db.execute("update fixtures set kickoff_utc=? where id=?", (ko.isoformat(), fid))
+    db.commit()
+    at = ko - timedelta(minutes=75)
+    plans = ds.calendar(db, at, auxiliary=True)
+    assert len(plans) == 1
+    assert plans[0].cutoff == ko - timedelta(minutes=65)

@@ -123,6 +123,9 @@ def due_cut(kickoff: datetime, now: datetime) -> datetime | None:
 def _auxiliary_cut(ko: datetime, now: datetime) -> datetime | None:
     # Quarter-hour trigger. A warm-up revision can document late availability,
     # it never extends a betting cut or replaces a missing pre-cut roster.
+    final = max(cuts(ko), default=None)
+    if final and now < final and _slot(final - timedelta(seconds=1)) == _slot(now):
+        return final
     if any(_slot(ko - timedelta(minutes=m)) == _slot(now) for m in (1080, 60, 45, 15)):
         return min(ko, _slot(now) + timedelta(minutes=_INTERVAL_MINUTES))
     return None

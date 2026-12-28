@@ -503,7 +503,11 @@ def _extract_side_lineups(
                     "position": str(
                         _first_present(p, "position", "role", "usualPosition") or ""
                     ),
-                    "is_predicted": p.get("isPredicted", block.get("isPredicted")),
+                    "is_predicted": True
+                    if block.get("isPredicted") is True
+                    or block.get("confirmed") is False
+                    or p.get("confirmed") is False
+                    else p.get("isPredicted", block.get("isPredicted")),
                     "player_id": str(pid) if pid is not None else None,
                     "player_name": str(name) if name is not None else None,
                     "age": _to_int(p.get("age")),
@@ -913,8 +917,12 @@ def parse_stats_deep(
     )
     return {
         "half_stats": half_stats,
-        "official": lineup_root.get("confirmed") is True
-        or lineup_root.get("isPredicted") is False,
+        "official": (
+            lineup_root.get("confirmed") is True
+            or lineup_root.get("isPredicted") is False
+        )
+        and lineup_root.get("confirmed", True) is True
+        and lineup_root.get("isPredicted", False) is False,
         "events": events,
         "lineups": lineups,
         "injuries": injuries,

@@ -621,6 +621,14 @@ def test_rebuilt_ids_do_not_grant_or_block_content(raw_root: Path) -> None:
         )
 
     assert read() == (1.95, 3.5, 3.8)
+    # A signed group exclusion survives renumbering, unlike stale catalog IDs.
+    conn.execute("""INSERT INTO quote_snapshot_exclusions(
+        snapshot_id,fixture_id,source,reason,evidence_ref,created_at)
+        SELECT id+10000,722,source,'identity_conflict',
+            'group:'||json_extract(meta,'$.group'),'now'
+        FROM odds_snapshots LIMIT 1""")
+    conn.commit()
+    assert read() is None
     # 同价重收，先验当前三向，再改版，旧批准即时失效。
     _seed_observation(conn, raw_root, _raw_body(event), "2026-11-21T05:31:00+00:00")
     assert propline.backfill_verified_binds(conn, raw_root=raw_root)["snapshots"] == 3

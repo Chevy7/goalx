@@ -399,6 +399,7 @@ _PINNED_OCE_COLUMNS: tuple[str, ...] = (
     "published_at",
     "observed_at",
     "published_read_at",
+    "available_upper_at",
     "identity_confirmed_at",
     "revoked_at",
     "quarantined",
