@@ -270,9 +270,7 @@ def test_sentinel_triplet_none_for_excluded_fixture(db) -> None:
     )
 
 
-def test_sentinel_row_scoped_backfill_flows_and_wrong_rows_isolated(db) -> None:
-    """批 3 承接：解除对上正确重绑（回填）行供数、错价行隔离——同场
-    双源新旧行并存时哨兵只读隔离集外行。"""
+def test_sentinel_backfill_label_without_verified_raw_is_quarantined(db) -> None:
     seed_fixture_722(db, event_id="683467")
     seed_wrong_snapshots(db, observations=1)
     # 回填形态：正确事件 683467 的行（新 id，拍在隔离行之后、开球前）
@@ -295,18 +293,23 @@ def test_sentinel_row_scoped_backfill_flows_and_wrong_rows_isolated(db) -> None:
             (sel, WRONG_SOURCE, odds),
         )
     db.commit()
-    assert quote_evidence.propline_pinnacle_closing_triplet(
-        db, 722, "2026-11-21T19:45:00+00:00"
-    ) == (1.95, 3.50, 3.80)
+    assert (
+        quote_evidence.propline_pinnacle_closing_triplet(
+            db, 722, "2026-11-21T19:45:00+00:00"
+        )
+        is None
+    )
 
 
-def test_sentinel_triplet_still_works_when_not_excluded(db) -> None:
-    # 对照面：未进排除名单的场次（fid≠722）读口不受影响
+def test_sentinel_changed_fixture_id_cannot_revive_wrong_price(db) -> None:
     seed_fixture_722(db, event_id=None, fid=888)
     seed_wrong_snapshots(db, observations=1, fid=888)
-    assert quote_evidence.propline_pinnacle_closing_triplet(
-        db, 888, "2026-11-21T19:45:00+00:00"
-    ) == (2.08, 3.90, 3.40)
+    assert (
+        quote_evidence.propline_pinnacle_closing_triplet(
+            db, 888, "2026-11-21T19:45:00+00:00"
+        )
+        is None
+    )
 
 
 def test_store_events_write_guard(db) -> None:

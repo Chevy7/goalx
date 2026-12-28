@@ -27,7 +27,8 @@ def _seed_run_db() -> sqlite3.Connection:
     conn = db.connect(":memory:")
     db.migrate(conn)
     conn.execute(
-        "INSERT INTO competitions (id, name, created_at) VALUES (1, '法甲', 't')"
+        "INSERT INTO competitions (id,name,created_at,odds_api_sport_key) "
+        "VALUES (1,'法甲','t','soccer_france_ligue_one')"
     )
     conn.execute(
         "INSERT INTO teams (id, canonical_name, created_at)"
@@ -37,12 +38,12 @@ def _seed_run_db() -> sqlite3.Connection:
         "INSERT INTO fixtures (id, competition_id, kickoff_utc, home_team_id,"
         " away_team_id) VALUES (722, 1, '2026-11-21T19:45:00+00:00', 129, 402)"
     )
-    # 双侧英文别名：与事件原件名精确等值（odds_api / srct_en 两源）
+    # 双侧英文别名：与事件原件名精确等值（人工独立确认）
     conn.executemany(
         "INSERT INTO team_aliases (team_id, source, alias) VALUES (?, ?, ?)",
         [
-            (129, "odds_api", "AS Monaco"),
-            (402, "srct_en", "AJ Auxerre"),
+            (129, "manual", "AS Monaco"),
+            (402, "manual", "AJ Auxerre"),
         ],
     )
     conn.commit()
@@ -204,6 +205,9 @@ def test_bind_verified_writes_binding_and_audit(raw_root: Path) -> None:
         "683467",
         "soccer_france_ligue_one",
         evidence,
+        reviewer="test",
+        reference="manual-list",
+        raw_root=raw_root,
         now="2026-11-21T06:00:00+00:00",
     )
 
@@ -239,7 +243,15 @@ def test_bind_verified_refuses_unpassed_and_clobber(raw_root: Path) -> None:
     )
     good = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
     propline.bind_verified(
-        conn, 722, "683467", "soccer_france_ligue_one", good, now="t"
+        conn,
+        722,
+        "683467",
+        "soccer_france_ligue_one",
+        good,
+        reviewer="test",
+        reference="manual-list",
+        raw_root=raw_root,
+        now="2026-11-21T07:00:00+00:00",
     )
     # 已绑别的场次：拒绝静默改写（不同对阵避开 fixtures 自然键唯一约束）
     conn.execute(
@@ -254,7 +266,15 @@ def test_bind_verified_refuses_unpassed_and_clobber(raw_root: Path) -> None:
     conn.commit()
     with pytest.raises(ValueError, match="已绑定"):
         propline.bind_verified(
-            conn, 723, "683467", "soccer_france_ligue_one", good, now="t"
+            conn,
+            723,
+            "683467",
+            "soccer_france_ligue_one",
+            good,
+            reviewer="test",
+            reference="manual-list",
+            raw_root=raw_root,
+            now="2026-11-21T07:00:00+00:00",
         )
 
 
@@ -268,10 +288,26 @@ def test_bind_verified_idempotent_same_event(raw_root: Path) -> None:
     )
     evidence = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
     propline.bind_verified(
-        conn, 722, "683467", "soccer_france_ligue_one", evidence, now="t1"
+        conn,
+        722,
+        "683467",
+        "soccer_france_ligue_one",
+        evidence,
+        reviewer="test",
+        reference="manual-list",
+        raw_root=raw_root,
+        now="2026-11-21T07:00:00+00:00",
     )
     propline.bind_verified(
-        conn, 722, "683467", "soccer_france_ligue_one", evidence, now="t2"
+        conn,
+        722,
+        "683467",
+        "soccer_france_ligue_one",
+        evidence,
+        reviewer="test",
+        reference="manual-list",
+        raw_root=raw_root,
+        now="2026-11-21T07:00:00+00:00",
     )  # 幂等：同对重复绑定不炸不再落审计行
 
     count = conn.execute("SELECT COUNT(*) FROM propline_verified_binds").fetchone()[0]
@@ -305,12 +341,10 @@ def test_verified_binds_table_append_only(raw_root: Path) -> None:
         )
 
 
-def test_store_events_verified_binding_all_books_flow(
+def test_store_events_caller_without_raw_cannot_invent_books(
     raw_root: Path,
 ) -> None:
-    """批 3 承接：显式绑定后正确事件的全书价（含哨兵书 pinnacle）入库
-    ——v70 已把 (722, propline:pinnacle) 收窄为行级隔离（写口重开），
-    旧错价行的防护在读侧行级排除（见 test_identity_stoploss 承接测试）。"""
+    """单凭 fixture 存量绑定和手工合成的三向不能造出归档观测。"""
     from goalx_backend.data.ingest.oddsapi import ParsedEvent
     from goalx_backend.models import SnapshotPurpose
 
@@ -347,7 +381,7 @@ def test_store_events_verified_binding_all_books_flow(
             "SELECT DISTINCT source FROM odds_snapshots WHERE fixture_id = 722"
         )
     }
-    assert sources == {"propline:pinnacle", "propline:betfair_ex_uk"}
+    assert not sources
     assert stats.events == 1
 
 
@@ -407,15 +441,6 @@ def test_backfill_verified_binds_replays_archive_into_sentinel(
         " VALUES ('had', ?, ?)",
         [("h", "胜"), ("d", "平"), ("a", "负")],
     )
-    conn.execute(
-        "UPDATE fixtures SET propline_event_id = '683467',"
-        " propline_sport_key = 'soccer_france_ligue_one' WHERE id = 722"
-    )
-    conn.execute(
-        "INSERT INTO propline_verified_binds (fixture_id, event_id, sport_key,"
-        " verified_at, evidence) VALUES (722, '683467',"
-        " 'soccer_france_ligue_one', 't', '{\"passed\": true}')"
-    )
     # 归档观测两拍：raw 同时含错绑 683463 与正确 683467（生产形态）；
     # 首拍只含 683463（应被跳过）
     event_ok = {
@@ -433,11 +458,10 @@ def test_backfill_verified_binds_replays_archive_into_sentinel(
                         "key": "h2h",
                         "outcomes": [
                             # american 赔率（票 50 解析口径）：+95/+250/+280
-                            # → decimal 1.95/3.5/3.8；side=回填直读字段
-                            # （生产 payload 形状，名字短形不影响回填）
-                            {"name": "Monaco", "price": 95, "side": "home"},
+                            # → decimal 1.95/3.5/3.8；side 与全名一致
+                            {"name": "AS Monaco", "price": 95, "side": "home"},
                             {"name": "Draw", "price": 250, "side": "draw"},
-                            {"name": "Auxerre", "price": 280, "side": "away"},
+                            {"name": "AJ Auxerre", "price": 280, "side": "away"},
                         ],
                     },
                 ],
@@ -461,6 +485,17 @@ def test_backfill_verified_binds_replays_archive_into_sentinel(
     _seed_observation(conn, raw_root, four_event_raw, "2026-11-21T06:00:00+00:00")
     conn.commit()
 
+    approval = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
+    propline.bind_verified(
+        conn,
+        722,
+        "683467",
+        "soccer_france_ligue_one",
+        approval,
+        raw_root=raw_root,
+        reviewer="test",
+        reference="manual-list",
+    )
     dry = propline.backfill_verified_binds(conn, raw_root=raw_root, apply=False)
     assert dry["snapshots"] == 0  # dry-run 零写入
     assert dry["binds"][0]["observations_with_event"] == 1
@@ -479,10 +514,118 @@ def test_backfill_verified_binds_replays_archive_into_sentinel(
     assert "srct-identity-batch3" in str(meta)
     # 哨兵第二源腿自此可读（captured < kickoff），值来自回填行
     triplet = quote_evidence.propline_pinnacle_closing_triplet(
-        conn, 722, "2026-11-21T19:45:00+00:00"
+        conn, 722, "2026-11-21T19:45:00+00:00", raw_root=raw_root
     )
     assert triplet == (1.95, 3.5, 3.8)
     # 幂等：重放零新行（唯一键吸收）
     again = propline.backfill_verified_binds(conn, raw_root=raw_root, apply=True)
     assert again["snapshots"] == 0
     assert again["duplicate_snapshots"] == 3
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["hash", "wrong_sport", "alias", "race", "competing_unpriced", "spoof", "rebind"],
+)
+def test_signoff_rechecks_current_version_and_occupancy(
+    raw_root: Path, change: str
+) -> None:
+    conn = _seed_run_db()
+    event = _event(683467, "AS Monaco", "AJ Auxerre")
+    ts = "2026-11-21T05:30:00+00:00"
+    _seed_observation(conn, raw_root, _raw_body(event), ts)
+    signed = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
+    assert signed["passed"]
+    sport = "soccer_france_ligue_one"
+    if change == "hash":
+        next(raw_root.rglob("*.gz")).write_bytes(b"bad")
+    elif change == "wrong_sport":
+        sport = "soccer_epl"
+    elif change == "alias":
+        conn.execute("UPDATE team_aliases SET source='odds_api' WHERE team_id=129")
+    elif change == "race":
+        _seed_observation(conn, raw_root, _raw_body(event), "2026-11-21T06:00:00+00:00")
+    elif change == "competing_unpriced":
+        _seed_observation(
+            conn,
+            raw_root,
+            _raw_body(event, dict(event, id=109)),
+            "2026-11-21T06:00:00+00:00",
+        )
+    elif change == "rebind":
+        conn.execute("""INSERT INTO fixtures(id,competition_id,kickoff_utc,home_team_id,
+            away_team_id,propline_event_id)
+            VALUES (724,1,'2026-11-23T19:45:00+00:00',402,129,'683467')""")
+    else:
+        signed = {"passed": True}
+    conn.commit()
+    with pytest.raises(ValueError):
+        propline.bind_verified(
+            conn,
+            722,
+            "683467",
+            sport,
+            signed,
+            raw_root=raw_root,
+            reviewer="r",
+            reference="match-list",
+        )
+    assert (
+        conn.execute("SELECT COUNT(*) FROM propline_verified_binds").fetchone()[0] == 0
+    )
+
+
+def test_rebuilt_ids_do_not_grant_or_block_content(raw_root: Path) -> None:
+    from goalx_backend.data import quote_evidence
+
+    conn = _seed_run_db()
+    event = _event(683467, "AS Monaco", "AJ Auxerre")
+    event["bookmakers"] = [
+        {
+            "key": "pinnacle",
+            "markets": [
+                {
+                    "key": "h2h",
+                    "outcomes": [
+                        {"name": "AS Monaco", "side": "home", "price": 95},
+                        {"name": "Draw", "side": "draw", "price": 250},
+                        {"name": "AJ Auxerre", "side": "away", "price": 280},
+                    ],
+                }
+            ],
+        }
+    ]
+    ts = "2026-11-21T05:30:00+00:00"
+    _seed_observation(conn, raw_root, _raw_body(event), ts)
+    signed = propline.verify_event_pair(conn, 722, "683467", raw_root=raw_root)
+    propline.bind_verified(
+        conn,
+        722,
+        "683467",
+        "soccer_france_ligue_one",
+        signed,
+        raw_root=raw_root,
+        reviewer="r",
+        reference="match-list",
+    )
+    assert propline.backfill_verified_binds(conn, raw_root=raw_root)["snapshots"] == 3
+    conn.execute("""INSERT INTO quote_snapshot_exclusions(
+        snapshot_id,fixture_id,source,reason,evidence_ref,created_at)
+        SELECT id,722,source,'wrong_event_683463','previous catalog' ,'then'
+        FROM odds_snapshots""")
+    conn.commit()
+
+    def read():
+        return quote_evidence.propline_pinnacle_closing_triplet(
+            conn, 722, "2026-11-21T19:45:00+00:00", raw_root=raw_root
+        )
+
+    assert read() == (1.95, 3.5, 3.8)
+    # 同价重收，先验当前三向，再改版，旧批准即时失效。
+    _seed_observation(conn, raw_root, _raw_body(event), "2026-11-21T05:31:00+00:00")
+    assert propline.backfill_verified_binds(conn, raw_root=raw_root)["snapshots"] == 3
+    assert read() == (1.95, 3.5, 3.8)
+    conn.execute(
+        "UPDATE fixtures SET kickoff_utc='2026-11-22T19:45:00+00:00' WHERE id=722"
+    )
+    assert read() is None

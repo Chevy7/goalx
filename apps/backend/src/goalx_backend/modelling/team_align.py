@@ -416,7 +416,9 @@ def trusted_alias_sets(conn: sqlite3.Connection) -> dict[int, set[str]]:
     """
     out: dict[int, set[str]] = {}
     for row in conn.execute(
-        "SELECT team_id, alias FROM team_aliases WHERE source = 'manual'"
+        f"""SELECT ta.team_id, ta.alias FROM team_aliases ta
+        WHERE ta.source='manual' AND {ix_store.ALIAS_FILTER_SQL}
+        """  # noqa: S608 过滤片段只由模块常量提供
     ):
         out.setdefault(int(row["team_id"]), set()).add(str(row["alias"]))
     return out

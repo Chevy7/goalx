@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime
+
 import httpx
 import pytest
 
 from goalx_backend.config import Settings
+from goalx_backend.data import observations
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.ingest import propline, sporttery
 
@@ -46,7 +50,7 @@ EVENTS = [
                     }
                 ],
             },
-            {  # smarkets：a+d 已定，Sabah Baku 由消去法定 h
+            {  # smarkets：a+d 已定，Sabah Baku 不可独立确认
                 "key": "smarkets",
                 "markets": [
                     {
@@ -94,17 +98,17 @@ def test_normalize_name_strips_club_tokens_and_accents() -> None:
 def test_parse_events_maps_prices_and_drops_unmappable_books() -> None:
     (event,) = propline.parse_events("soccer_uefa_champions_league", EVENTS)
     assert event.books["pinnacle"] == {"h": 3.61, "d": 3.74, "a": 1.9709}
-    assert event.books["smarkets"] == {"h": 3.55, "d": 3.7, "a": 1.9524}
+    assert "smarkets" not in event.books
     assert "betus" not in event.books  # 两名皆不可判
     assert "onexbet" not in event.books  # 缺 Draw
-    # ISO 源时间含微秒 → 秒级；sport_key 回显别名
-    assert event.last_update_utc == "2026-09-21T05:22:18+00:00"
+    # ISO 源时间保留微秒；sport_key 回显别名
+    assert event.last_update_utc == "2026-09-21T05:22:18.570206+00:00"
     assert event.sport_key == "soccer_uefa_champions_league"
 
 
 def test_parse_events_missing_last_update_is_none() -> None:
     stripped = [dict(EVENTS[0], last_update=None)]
-    (no_ts,) = propline.parse_events("soccer_epl", stripped)
+    (no_ts,) = propline.parse_events("soccer_uefa_champions_league", stripped)
     assert no_ts.last_update_utc is None
 
 
@@ -169,35 +173,43 @@ def seed_jingcai(db) -> int:
         " WHERE id = ?",
         (row["competition_id"],),
     )
+    for field, name in (
+        ("home_team_id", "FC Sabah"),
+        ("away_team_id", "Slavia Prague"),
+    ):
+        tid = db.execute("SELECT home_team_id, away_team_id FROM fixtures").fetchone()[
+            field
+        ]
+        db.execute(
+            "INSERT INTO team_aliases(team_id,source,alias) VALUES (?,'manual',?)",
+            (tid, name),
+        )
     db.commit()
     return int(row["id"])
 
 
-def test_join_writes_propline_columns_and_keeps_oddsapi_free(db) -> None:
+def test_join_reports_candidates_without_learning_or_binding(db) -> None:
     fixture = seed_jingcai(db)
     events = propline.parse_events("soccer_uefa_champions_league", EVENTS)
     report = propline.join_fixtures(db, events)
-    assert report.joined == 1
-    row = db.execute("SELECT * FROM fixtures WHERE id = ?", (fixture,)).fetchone()
-    assert row["propline_event_id"] == "212101"
-    assert row["propline_sport_key"] == "soccer_uefa_champions_league"
-    # 互备独立性：oddsapi join 列不受影响
-    assert row["odds_api_event_id"] is None
-    # join 命中回填 propline 侧别名（源标签区分 provenance）
-    aliases = {
-        str(r["source"])
-        for r in db.execute("SELECT DISTINCT source FROM team_aliases").fetchall()
-    }
-    assert "propline" in aliases
-    # 入库快照 source 带书商标签
-    stats = propline.store_events(db, events)
-    assert stats.snapshots == 6  # 2 books × (h,d,a)
-    sources = {
-        str(r["source"])
-        for r in db.execute("SELECT DISTINCT source FROM odds_snapshots").fetchall()
-    }
-    # 竞彩种子自身带 sporttery 快照；此处只验 propline 侧
-    assert {"propline:pinnacle", "propline:smarkets"} <= sources
+    assert report.joined == 0
+    assert report.unmatched[0]["reason"] == "review_required"
+    row = db.execute("SELECT * FROM fixtures WHERE id=?", (fixture,)).fetchone()
+    assert row["propline_event_id"] is row["odds_api_event_id"] is None
+    assert not db.execute(
+        "SELECT 1 FROM team_aliases WHERE source='propline'"
+    ).fetchall()
+    unpriced = dict(EVENTS[0], id="other", bookmakers=[])
+    for page in ([*EVENTS, unpriced], [unpriced, *EVENTS]):
+        report = propline.join_fixtures(
+            db, propline.parse_events("soccer_uefa_champions_league", page)
+        )
+        assert report.unmatched[0]["reason"] == "ambiguous_time_window"
+    db.execute("DELETE FROM team_aliases WHERE source='manual' AND alias='FC Sabah'")
+    assert (
+        propline.join_fixtures(db, events).unmatched[0]["reason"]
+        == "missing_independent_alias"
+    )
 
 
 def test_join_rejects_home_away_swap(db) -> None:
@@ -307,20 +319,49 @@ def test_provider_daily_limit_raises_budget_exceeded(db) -> None:
         propline.fetch_and_store_odds(db, Settings(propline_api_key="k"), client)
 
 
-def test_fetch_and_store_end_to_end(db) -> None:
-    seed_jingcai(db)
+def test_fetch_and_store_end_to_end(db, tmp_path) -> None:
+    fid = seed_jingcai(db)
+    events = [dict(EVENTS[0], last_update="2026-09-12T05:22:18.570206Z")]
+    sport = "soccer_uefa_champions_league"
+    now = datetime.fromisoformat("2026-09-12T06:00:00+00:00")
+    sha, ref = observations.save_raw(tmp_path, "propline", json.dumps(events).encode())
+    db.execute(
+        """INSERT INTO quote_observations(
+        source,purpose,observed_at,parse_version,endpoint,raw_sha256,raw_ref,created_at)
+        VALUES ('propline','live',?,'propline_h2h_v2',?,?,?,?)""",
+        (now.isoformat(), f"/sports/{sport}/odds", sha, ref, now.isoformat()),
+    )
+    db.commit()
+    approval = propline.verify_event_pair(db, fid, "212101", raw_root=tmp_path)
+    propline.bind_verified(
+        db,
+        fid,
+        "212101",
+        sport,
+        approval,
+        raw_root=tmp_path,
+        reviewer="test",
+        reference="manual",
+        now=now.isoformat(),
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers.get("X-API-Key") == "k"
         assert "markets=h2h" in str(request.url)
-        return httpx.Response(200, json=EVENTS, headers={"X-Daily-Remaining": "900"})
+        return httpx.Response(200, json=events, headers={"X-Daily-Remaining": "900"})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    stats = propline.fetch_and_store_odds(db, Settings(propline_api_key="k"), client)
+    stats = propline.fetch_and_store_odds(
+        db,
+        Settings(propline_api_key="k"),
+        client,
+        raw_root=tmp_path,
+        now=now.replace(minute=1),
+    )
     assert stats.requests_used == 1
     assert stats.ingest.credits_used == 1
     assert stats.ingest.events == 1
-    assert stats.ingest.snapshots == 6  # join 后 2 books × 3 向
+    assert stats.ingest.snapshots == 3  # 双侧均可确认的一书三向
     assert stats.daily_remaining == 900
     # 观测证据行落在 propline 源
     obs = db.execute(
@@ -328,14 +369,14 @@ def test_fetch_and_store_end_to_end(db) -> None:
     ).fetchone()
     assert obs["source"] == "propline"
     assert obs["endpoint"] == "/sports/soccer_uefa_champions_league/odds"
-    assert obs["parse_version"] == "propline_h2h_v1"
-    # captured_at = 源 last_update（票 35 三时间语义）
+    assert obs["parse_version"] == "propline_h2h_v2"
+    # captured_at = 本机收到时刻（票 35 三时间语义）
     snap = db.execute(
         "SELECT captured_at, source_updated_at FROM odds_snapshots"
         " WHERE source = 'propline:pinnacle'"
     ).fetchone()
-    assert snap["captured_at"] == "2026-09-21T05:22:18+00:00"
-    assert snap["source_updated_at"] == "2026-09-21T05:22:18+00:00"
+    assert snap["captured_at"] == "2026-09-12T06:01:00.000000+00:00"
+    assert snap["source_updated_at"] == "2026-09-12T05:22:18.570206+00:00"
 
 
 # —— 票 03 缺账：事件零完整书被静默丢（API 改版候选）+ 票 06 manual 入口 ——
@@ -367,3 +408,47 @@ def test_propline_capture_cli_registered() -> None:
 
     subcommands = build_parser().parse_known_args(["propline-capture"])[0].command
     assert subcommands == "propline-capture"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "two_markets",
+        "two_books",
+        "version",
+        "side",
+        "missing",
+        "period",
+        "suspended",
+        "boolean",
+        "bad",
+        "zero",
+        "nan",
+    ],
+)
+def test_no_cross_version_or_side_elimination(case) -> None:
+    from copy import deepcopy
+
+    event = deepcopy(EVENTS[0])
+    book = event["bookmakers"][0]
+    market = book["markets"][0]
+    line = market["outcomes"][0]
+    if case == "two_markets":
+        book["markets"].append(market)
+    elif case == "two_books":
+        event["bookmakers"].append(book)
+    elif case == "version":
+        line["book_version"] = 123
+    elif case == "side":
+        line["side"] = "away"
+    elif case == "missing":
+        line["name"] = ""
+    elif case == "period":
+        market["period"] = "first_half"
+    elif case == "suspended":
+        market["suspended_at"] = "2026-10-01"
+    else:
+        line["price"] = {"boolean": True, "bad": "100", "nan": float("nan"), "zero": 0}[
+            case
+        ]
+    assert "pinnacle" not in propline._outcome_prices(event)

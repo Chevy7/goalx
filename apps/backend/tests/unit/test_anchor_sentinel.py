@@ -8,6 +8,7 @@ srct_pinnacle_closing_triplet 同一语义，只读）。
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -21,10 +22,11 @@ import pytest
 
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import observations
 from goalx_backend.data.fixtures import Tier
+from goalx_backend.data.ingest import propline
 from goalx_backend.db import connect, migrate
 from goalx_backend.evaluation import anchor_sentinel
-from goalx_backend.models import SnapshotInput, SnapshotPurpose
 
 CST_OFFSET = timedelta(hours=8)
 
@@ -60,6 +62,50 @@ def seed_jc_fixture(
     return fid
 
 
+_ROOT = Path()  # 每例由 _archive 切到独立临时目录
+
+
+@pytest.fixture(autouse=True)
+def _archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(globals(), "_ROOT", tmp_path / "observations")
+
+
+def _approve(db: sqlite3.Connection, fid: int, event: dict, seen: str) -> int:
+    """合成周也经原件、独立别名及人工审批，不靠写入散价制造对照。"""
+    db.execute("UPDATE competitions SET odds_api_sport_key='soccer_epl'")
+    row = db.execute("SELECT * FROM fixtures WHERE id=?", (fid,)).fetchone()
+    for key in ("home_team", "away_team"):
+        db.execute(
+            "INSERT OR IGNORE INTO team_aliases(team_id,source,alias) "
+            "VALUES (?,'manual',?)",
+            (row[f"{key}_id"], event[key]),
+        )
+    sha, ref = observations.save_raw(_ROOT, "propline", json.dumps([event]).encode())
+    cursor = db.execute(
+        """INSERT INTO quote_observations(
+      source,purpose,observed_at,parse_version,endpoint,raw_sha256,raw_ref,created_at)
+      VALUES ('propline','live',?,'propline_h2h_v2','/sports/soccer_epl/odds',?,?,?)""",
+        (seen, sha, ref, seen),
+    )
+    db.commit()
+    if not row["propline_sport_key"]:
+        eid = event["id"]
+        signed = propline.verify_event_pair(db, fid, eid, raw_root=_ROOT)
+        propline.bind_verified(
+            db,
+            fid,
+            eid,
+            "soccer_epl",
+            signed,
+            raw_root=_ROOT,
+            reviewer="test",
+            reference="fixture",
+            now=seen,
+        )
+    assert cursor.lastrowid
+    return cursor.lastrowid
+
+
 def seed_triplet(
     db: sqlite3.Connection,
     fid: int,
@@ -67,21 +113,38 @@ def seed_triplet(
     triplet: tuple[float, float, float],
     captured_at: str,
 ) -> None:
-    """三向快照入库（had h/d/a）。"""
-    for selection, odds in zip(("h", "d", "a"), triplet, strict=True):
-        fx_store.insert_odds_snapshot(
-            db,
-            SnapshotInput(
-                fixture_id=fid,
-                market_code="had",
-                selection_code=selection,
-                source=source,
-                odds=odds,
-                captured_at=captured_at,
-                purpose=SnapshotPurpose.LIVE_CAPTURE,
-            ),
-        )
-    db.commit()
+    assert source == "propline:pinnacle"
+    row = db.execute("SELECT * FROM fixtures WHERE id=?", (fid,)).fetchone()
+    home, away = f"home {row['home_team_id']}", f"away {row['away_team_id']}"
+    event = {
+        "id": str(fid),
+        "sport_key": "soccer_epl",
+        "commence_time": row["kickoff_utc"],
+        "home_team": home,
+        "away_team": away,
+        "last_update": captured_at,
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": name, "price": 100 * (price - 1)}
+                            for name, price in zip(
+                                (home, "Draw", away), triplet, strict=True
+                            )
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    oid = _approve(db, fid, event, captured_at)
+    events = propline.parse_events(
+        "soccer_epl", [event], observed_at=captured_at, observation_id=oid
+    )
+    propline.store_events(db, events, raw_root=_ROOT)
 
 
 # 设计稿 §四：配对键=JC fixture（FD 11 联赛 ∩ JC 宇宙），周=ISO 周（北京墙钟）。
@@ -463,6 +526,7 @@ def test_capture_face_requests_pinnacle_filter_and_stores(
         "UPDATE competitions SET odds_api_sport_key = 'soccer_epl' WHERE name = '英超'"
     )
     db.commit()
+    _approve(db, fid, PINNACLE_ONLY_EVENT, kickoff_from_now(-1))
     requests: list[str] = []
     client = _sentinel_capture_client([PINNACLE_ONLY_EVENT], captured_requests=requests)
     stats = propline.fetch_and_store_odds(
@@ -473,6 +537,7 @@ def test_capture_face_requests_pinnacle_filter_and_stores(
         books=("pinnacle",),
         skip_commenced=True,
         now=_NOW,
+        raw_root=_ROOT,
     )
     assert stats.requests_used == 1
     assert requests == [
@@ -555,6 +620,7 @@ def test_capture_task_wires_sentinel_face(tmp_path: Path) -> None:
             " WHERE name = '英超'"
         )
         face.commit()
+        _approve(face, fid, PINNACLE_ONLY_EVENT, kickoff_from_now(-1))
     finally:
         face.close()
     requests: list[str] = []
@@ -619,6 +685,7 @@ def test_capture_task_waits_out_a_held_write_lock(
             " WHERE name = '英超'"
         )
         face.commit()
+        _approve(face, fid, PINNACLE_ONLY_EVENT, kickoff_from_now(-1))
     finally:
         face.close()
     # 按比例缩时：缺省等待 5 秒 vs 大拍持锁 >5 秒 → 0.2 秒 vs 1 秒（免得真等）
@@ -846,7 +913,7 @@ def _bridge_backed_db(tmp_path: Path, *, with_view: bool) -> tuple[Settings, obj
             CREATE TABLE odds_change_event (
                 sid VARCHAR, bookmaker_id VARCHAR, published_at TIMESTAMP,
                 odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
-                kickoff TIMESTAMP
+                kickoff TIMESTAMP, observed_at TIMESTAMP
             )
             """
         )
@@ -855,7 +922,7 @@ def _bridge_backed_db(tmp_path: Path, *, with_view: bool) -> tuple[Settings, obj
             bridge.execute(
                 "INSERT INTO odds_change_event VALUES (?, 'srct:1x2:177',"
                 " TIMESTAMP '2026-11-02 10:00:00', 2.5, 3.3, 2.8,"
-                " TIMESTAMP '2026-11-02 12:00:00')",
+                " TIMESTAMP '2026-11-02 12:00:00', TIMESTAMP '2026-11-02 10:01:00')",
                 [f"s{i}"],
             )
     return settings, bridge

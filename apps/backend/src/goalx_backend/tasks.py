@@ -2655,7 +2655,7 @@ def anchor_sentinel_capture(
             resolved,
             run_client,
             raw_root=resolved.observations_dir,
-            now=moment,
+            now=now,
             sport_keys=sports,
             books=(propline.SENTINEL_BOOK,),
             skip_commenced=True,
@@ -2738,7 +2738,12 @@ def anchor_sentinel_weekly(
                     }
                 srct_reader = anchor_sentinel.make_srct_reader(conn, duck_con)
             report = anchor_sentinel.compute_week(
-                conn, iso_year, iso_week, srct_reader=srct_reader, now=now
+                conn,
+                iso_year,
+                iso_week,
+                srct_reader=srct_reader,
+                now=now,
+                raw_root=resolved.observations_dir,
             )
         finally:
             if duck_con is not None:

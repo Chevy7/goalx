@@ -7,8 +7,7 @@ API；join 列独立（fixtures.propline_event_id），一场竞彩可同时挂�
 实测差异（2026-09-21 票 50 验收，对照 the-odds-api）：
 - 价格为美式赔率（``oddsFormat=decimal`` 被忽略）→ american_to_decimal；
 - outcome 队名不归一到事件 home/away（冷门队各书拼写不同，如 FC Sabah /
-  Sabah FK / Sabah Baku）→ Draw 精确 + 归一化等值 + 消去法（两非平局
-  之一已定则余者定），仍不可判则整书丢弃（票 35 纪律：宁缺勿错配）；
+  Sabah FK / Sabah Baku）→ 双侧各自归一化，明确方向须一致；
 - 事件 last_update 为 ISO 字符串（非 unix 秒）；
 - sport key 接受 the-odds-api 别名并原样回显 → 直接用
   competitions.odds_api_sport_key 请求，join 命名空间天然对齐；无对应
@@ -18,15 +17,13 @@ API；join 列独立（fixtures.propline_event_id），一场竞彩可同时挂�
   X-Daily-Remaining 低于余量阈值即停（省出安全边际）。
 
 时间语义沿用票 35：observed_at = 本机收到响应时间；source_updated_at =
-事件 last_update（源自报）；captured_at 对新行 = 源时间（未知时 =
-observed_at，此时报价只观察不进正式候选）。同公司完整三向才可比较。
+事件 last_update（源自报）；新行按收到时刻分组，哨兵只读同观测的完整三向。
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -38,6 +35,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import observations
+from goalx_backend.data import propline_proof as proof
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.ingest.oddsapi import (
     JoinReport,
@@ -46,8 +44,7 @@ from goalx_backend.data.ingest.oddsapi import (
     day_start_utc,
 )
 from goalx_backend.data.leagues import LEAGUE_TO_FD
-from goalx_backend.db import utc_now_iso
-from goalx_backend.modelling import team_align
+from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.models import (
     ObservationInput,
     ObservationPurpose,
@@ -55,31 +52,14 @@ from goalx_backend.models import (
     SnapshotPurpose,
 )
 
-PARSE_VERSION = "propline_h2h_v1"
+PARSE_VERSION = proof.VERSION
 ALLOWED_MARKETS = ("h2h",)
 COST_CATEGORY = "propline_request"
 JOIN_WINDOW_MINUTES = 20
+american_to_decimal = proof.american_to_decimal
+_normalize_name = proof._normalize_name
+_outcome_prices = proof.outcome_prices
 
-# 队名归一化时剥离的通用俱乐部词（纯语法归一，不做模糊打分）
-CLUB_TOKENS = frozenset(
-    [
-        "fc",
-        "cf",
-        "afc",
-        "fk",
-        "sc",
-        "ac",
-        "bk",
-        "sk",
-        "cd",
-        "ca",
-        "sd",
-        "ud",
-        "us",
-        "ss",
-        "if",
-    ]
-)
 
 _HTTP_NOT_FOUND = 404
 _HTTP_TOO_MANY_REQUESTS = 429
@@ -89,133 +69,6 @@ class ProplineBudgetExceeded(RuntimeError):
     """Raised when the PropLine daily request guard would blow the budget."""
 
 
-def american_to_decimal(price: float) -> float | None:
-    """美式赔率 → 小数赔率；0/非法返回 None（无价不伪造）。"""
-    if price > 0:
-        return round(1 + price / 100, 4)
-    if price < 0:
-        return round(1 + 100 / abs(price), 4)
-    return None
-
-
-def _normalize_name(name: str) -> str:
-    """队名归一：剥音符、casefold、去通用俱乐部词（FC Sabah → sabah）。"""
-    folded = (
-        unicodedata.normalize("NFKD", name)
-        .encode("ascii", "ignore")
-        .decode()
-        .casefold()
-    )
-    return " ".join(t for t in folded.split() if t not in CLUB_TOKENS)
-
-
-def _as_dict(value: object) -> dict[str, object]:
-    """JSON 值窄化（非 dict 视为空——防御坏行，jc_srct_identity 同则）。"""
-    if isinstance(value, dict):
-        return cast("dict[str, object]", value)
-    return {}
-
-
-def _get_str(holder: dict[str, object], key: str) -> str:
-    """嵌套字段 → str（None/缺省 → 空串）。"""
-    value = holder.get(key)
-    return value if isinstance(value, str) else ""
-
-
-def _get_scalar(holder: dict[str, object], key: str) -> str:
-    """嵌套字段 → 标量串（str/int/float；事件 id 是 int——None/缺省空串）。"""
-    value = holder.get(key)
-    if isinstance(value, (str, int, float)):
-        return str(value)
-    return ""
-
-
-def _iso_to_seconds(value: object) -> str | None:
-    """PropLine ISO 时间戳（含微秒/Z）→ 秒级 ISO UTC；缺失/非法返回 None。"""
-    if not isinstance(value, str):
-        return None
-    try:
-        return (
-            datetime.fromisoformat(value).astimezone(UTC).isoformat(timespec="seconds")
-        )
-    except ValueError:
-        return None
-
-
-def _outcome_role(name_n: str, home_n: str, away_n: str) -> str | None:
-    """归一化 outcome 名 → "h"/"d"/"a"；不可判返回 None（含空名守卫）。"""
-    if name_n == "draw":
-        return "d"
-    if name_n == home_n and name_n != away_n:
-        return "h"
-    if name_n == away_n and name_n != home_n:
-        return "a"
-    return None
-
-
-def _finalize_book(
-    prices: dict[str, float], unassigned: list[float], conflict: bool
-) -> dict[str, float] | None:
-    """消去法补侧 + 三向完整性裁决；不完整/歧义返回 None。"""
-    if not conflict and len(unassigned) == 1:
-        missing = {"h", "a"} - prices.keys()
-        if "d" in prices and len(missing) == 1:
-            prices[missing.pop()] = unassigned[0]
-            unassigned.clear()
-    if prices.keys() == {"h", "d", "a"} and not unassigned and not conflict:
-        return prices
-    return None
-
-
-def _book_prices(
-    bookmaker: dict[str, Any], home_n: str, away_n: str
-) -> dict[str, float] | None:
-    """
-    一个 bookmaker 的 h2h → {h/d/a}；三向不全或映射歧义返回 None。
-
-    映射规则（票 50）：``Draw``（casefold 等值）→ d；outcome 名与事件
-    home/away 精确或归一化等值 → h/a；两非平局之一已定且仅剩一个未定
-    → 消去法定另一侧（h2h 只有两队，结构性安全）；同名两 outcome 映射
-    到同一侧（归一化冲突）或两侧均无法判定 → 整书丢弃（票 35 纪律）。
-    """
-    prices: dict[str, float] = {}
-    unassigned: list[float] = []
-    conflict = False
-    for market in bookmaker.get("markets", []):
-        if market.get("key") != "h2h":
-            continue
-        for outcome in market.get("outcomes", []):
-            price = american_to_decimal(outcome.get("price"))
-            if price is None or price <= 1:
-                continue
-            role = _outcome_role(
-                _normalize_name(str(outcome.get("name", ""))), home_n, away_n
-            )
-            if role is None:
-                unassigned.append(price)
-                continue
-            if role in prices:
-                conflict = True  # 两 outcome 映到同一侧：整书不可信
-                break
-            prices[role] = price
-        if conflict:
-            break
-    return _finalize_book(prices, unassigned, conflict)
-
-
-def _outcome_prices(event: dict[str, Any]) -> dict[str, dict[str, float]]:
-    """h2h 报价 → book -> {h/d/a}；只保留三向完整且映射无歧义的 book。"""
-    books: dict[str, dict[str, float]] = {}
-    home = str(event.get("home_team", ""))
-    away = str(event.get("away_team", ""))
-    home_n, away_n = _normalize_name(home), _normalize_name(away)
-    for bookmaker in event.get("bookmakers", []):
-        prices = _book_prices(bookmaker, home_n, away_n)
-        if prices is not None:
-            books[str(bookmaker["key"])] = prices
-    return books
-
-
 def parse_events(
     sport_key: str,
     events: list[dict[str, Any]],
@@ -223,21 +76,24 @@ def parse_events(
     observed_at: str | None = None,
     observation_id: int | None = None,
 ) -> list[ParsedEvent]:
-    """把 PropLine /odds 响应解析为 ParsedEvent 列表（纯函数）。"""
+    """保留无价竞争对象。运动、时区、双方或事件缺失不得绑定。"""
     parsed: list[ParsedEvent] = []
-    for event in events:
-        books = _outcome_prices(event)
-        if not books:
+    for event in proof.items(events):
+        eid = proof.scalar(event, "id")
+        stamp = proof.stamp(event.get("commence_time"))
+        fields = proof.signature(event)
+        if not eid or stamp is None or fields["sport_key"] != sport_key:
             continue
+        source = proof.stamp(event.get("last_update"))
         parsed.append(
             ParsedEvent(
-                event_id=str(event["id"]),
-                sport_key=str(event.get("sport_key", sport_key)),
-                home_team=str(event["home_team"]),
-                away_team=str(event["away_team"]),
-                commence_utc=str(event["commence_time"]),
-                books=books,
-                last_update_utc=_iso_to_seconds(event.get("last_update")),
+                event_id=eid,
+                sport_key=sport_key,
+                home_team=fields["home_team"],
+                away_team=fields["away_team"],
+                commence_utc=fields["commence_time"],
+                books=_outcome_prices(event),
+                last_update_utc=source.isoformat() if source else None,
                 observed_at=observed_at,
                 observation_id=observation_id,
             )
@@ -381,7 +237,7 @@ def _fetch_sport_odds(
     sport_key: str,
     *,
     raw_root: Path | None,
-    now: datetime,
+    now: datetime | None,
     books: tuple[str, ...] | None = None,
 ) -> FetchSportResult:
     """
@@ -402,6 +258,7 @@ def _fetch_sport_odds(
         headers={"X-API-Key": settings.propline_api_key},
         timeout=25.0,
     )
+    observed = (now or datetime.now(UTC)).isoformat()
     code = _error_code(response)
     if response.status_code == _HTTP_NOT_FOUND and code == "unknown_sport":
         record_request(conn, f"sport={sport_key} unavailable")
@@ -417,7 +274,6 @@ def _fetch_sport_odds(
     result = FetchSportResult(remaining=_remaining(response))
     raw_events = response.json()
     result.raw_events = len(raw_events)
-    observed = now.isoformat(timespec="seconds")
     sha, raw_ref = (
         observations.save_raw(raw_root, "propline", response.content)
         if raw_root
@@ -457,120 +313,32 @@ def _remaining(response: httpx.Response) -> int | None:
     return int(value)
 
 
-def store_events(
-    conn: sqlite3.Connection,
-    events: list[ParsedEvent],
-    *,
-    purpose: SnapshotPurpose = SnapshotPurpose.LIVE_CAPTURE,
-    meta: dict[str, str] | None = None,
-) -> OddsIngestStats:
-    """
-    PropLine 快照 append-only 入库（只写已 join 的 fixture；镜像票 35 语义）。
-
-    排除名单 (fixture, propline:book) 对零写入（批 0 止损写侧闸——错绑
-    解绑后本无路径再写，防手工重绑等旁路回灌）。
-    """
-    stats = OddsIngestStats(events=len(events))
-    excluded_sources = ix_store.excluded_fixture_sources(conn)
-    by_event = {event.event_id: event for event in events}
-    joined_fixtures = conn.execute(
-        "SELECT id, propline_event_id FROM fixtures WHERE propline_event_id IS NOT NULL"
-    ).fetchall()
-    for row in joined_fixtures:
-        event = by_event.get(str(row["propline_event_id"]))
-        if event is None:
-            continue
-        captured = event.last_update_utc or event.observed_at
-        for book, prices in event.books.items():
-            if (int(row["id"]), f"propline:{book}") in excluded_sources:
-                continue
-            for selection, odds in prices.items():
-                snapshot_id = fx_store.insert_odds_snapshot(
-                    conn,
-                    SnapshotInput(
-                        fixture_id=int(row["id"]),
-                        market_code="had",
-                        selection_code=selection,
-                        source=f"propline:{book}",
-                        odds=odds,
-                        captured_at=captured or utc_now_iso(),
-                        observed_at=event.observed_at,
-                        source_updated_at=event.last_update_utc,
-                        observation_id=event.observation_id,
-                        purpose=purpose,
-                        meta=meta,
-                    ),
-                )
-                if snapshot_id is None:
-                    stats.duplicate_snapshots += 1
-                else:
-                    stats.snapshots += 1
-    conn.commit()
-    return stats
-
-
 def _event_commence_utc(event: ParsedEvent) -> datetime:
-    """事件的 kickoff datetime（PropLine 返回 ISO UTC）。"""
     return datetime.fromisoformat(event.commence_utc)
 
 
-# ---------------------------------------------------------------------------
-# 批 1（srct-identity-repair）：双侧重验 + 显式绑定通道
-#
-
-
-@dataclass(frozen=True)
-class _RawEventEvidence:
-    """归档 raw 里一次事件观测的身份面（不依赖书价解析存活）。"""
-
-    home_team: str
-    away_team: str
-    commence_utc: str
-    sport_key: str
-    raw_sha256: str
-    observed_at: str
-
-
-def _archived_event_evidence(
-    conn: sqlite3.Connection, event_id: str, *, raw_root: Path
-) -> list[_RawEventEvidence]:
-    """
-    quote_observations(source='propline') 的归档 raw → 事件身份观测集。
-
-    逐观测读 raw 重解析（零网络）：身份验证不信任任何中间态，证据回到
-    原件字节。raw 文件缺席（observations_dir 不可写日的 None ref/清理）
-    如实跳过——证据面只有实读到的观测。
-    """
-    out: list[_RawEventEvidence] = []
-    rows = conn.execute(
+def _index(conn: sqlite3.Connection, sport: str) -> list[sqlite3.Row]:
+    return conn.execute(
         """
-        SELECT raw_sha256, raw_ref, observed_at FROM quote_observations
-        WHERE source = 'propline' AND raw_ref IS NOT NULL ORDER BY id
-        """
+        SELECT id,raw_ref,raw_sha256,observed_at,created_at,parse_version,endpoint
+        FROM quote_observations WHERE source='propline' AND endpoint=? ORDER BY id
+    """,
+        (f"/sports/{sport}/odds",),
     ).fetchall()
-    for row in rows:
-        try:
-            body = observations.read_raw(raw_root, str(row["raw_ref"]))
-            events = json.loads(body)
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            continue
-        if not isinstance(events, list):
-            continue
-        for item in cast("list[object]", events):
-            event = _as_dict(item)
-            if not event or _get_scalar(event, "id") != event_id:
-                continue
-            out.append(
-                _RawEventEvidence(
-                    home_team=_get_str(event, "home_team"),
-                    away_team=_get_str(event, "away_team"),
-                    commence_utc=_get_str(event, "commence_time"),
-                    sport_key=_get_str(event, "sport_key"),
-                    raw_sha256=str(row["raw_sha256"]),
-                    observed_at=str(row["observed_at"]),
-                )
-            )
-    return out
+
+
+def _head(rows: list[sqlite3.Row]) -> str:
+    return proof.fingerprint([list(row) for row in rows])
+
+
+def _free(conn: sqlite3.Connection, fixture_id: int, event_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM fixtures WHERE id<>? AND propline_event_id=?",
+            (fixture_id, event_id),
+        ).fetchone()
+        is None
+    )
 
 
 def verify_event_pair(
@@ -580,390 +348,386 @@ def verify_event_pair(
     *,
     raw_root: Path | None,
 ) -> dict[str, Any]:
-    """
-    批 1 双侧重验：归档 raw 事件证据 × fixture 三关核对（只读，不绑定）。
-
-    三关=双侧队名同向（走 ``team_align.english_aliases_for_team``，批 0
-    污染别名排除天然生效）+ 开球时间窗（JOIN_WINDOW_MINUTES 同口径）。
-    多次观测的身份面必须稳定（home/away/commence 逐观测一致）——证据
-    自相矛盾即不过。返回证据 dict（``passed`` 为真才可走 ``bind_verified``）。
-    """
-    fixture = conn.execute(
-        """
-        SELECT kickoff_utc, home_team_id, away_team_id FROM fixtures
-        WHERE id = ?
-        """,
-        (fixture_id,),
-    ).fetchone()
-    checks: dict[str, bool] = {
-        "fixture_found": fixture is not None,
+    """只读重验。当前人工别名是审签输入，不能回填成历史生效凭证。"""
+    row = proof.fixture(conn, fixture_id)
+    checks = {
+        "fixture_found": row is not None,
         "event_found": False,
-        "evidence_stable": False,
-        "home_match": False,
-        "away_match": False,
-        "kickoff_within_window": False,
+        "archive_intact": True,
+        "unique": True,
     }
     result: dict[str, Any] = {
         "fixture_id": fixture_id,
         "event_id": event_id,
         "checks": checks,
+        "version": PARSE_VERSION,
         "evidence_observations": 0,
         "passed": False,
         "event": None,
     }
-    if fixture is None or raw_root is None:
+    if row is None or raw_root is None:
         return result
-    evidence = _archived_event_evidence(conn, event_id, raw_root=raw_root)
-    checks["event_found"] = bool(evidence)
-    result["evidence_observations"] = len(evidence)
-    if not evidence:
-        return result
-    latest = max(evidence, key=lambda e: e.observed_at)
-    checks["evidence_stable"] = (
-        all(
-            (
-                e.home_team,
-                e.away_team,
-                e.commence_utc,
+    sc = proof.scope(row, proof.independent_names(conn))
+    result["scope"] = sc
+    rows = _index(conn, row["sport"])
+    result["index"] = _head(rows)
+    checks["vacant"] = _free(conn, fixture_id, event_id) and row[
+        "propline_event_id"
+    ] in (None, event_id)
+    checks["permitted"] = proof.permitted(conn, fixture_id, event_id)
+    evidence: list[dict[str, Any]] = []
+    for obs in rows:
+        page = proof.archive(raw_root, obs)
+        if page is None or proof.stamp(obs["observed_at"]) is None:
+            checks["archive_intact"] = False
+            continue
+        for item in page:
+            if proof.scalar(item, "id") != event_id:
+                if all(proof.checks(sc, item).values()):
+                    checks["unique"] = False
+                continue
+            if proof.unique(page, sc, event_id) is None:
+                checks["unique"] = False
+            evidence.append(
+                {
+                    "raw_sha256": obs["raw_sha256"],
+                    "observed_at": obs["observed_at"],
+                    "event": proof.signature(item),
+                }
             )
-            == (latest.home_team, latest.away_team, latest.commence_utc)
-            for e in evidence
-        )
-        and bool(latest.home_team)
-        and bool(latest.away_team)
-    )
-    result["event"] = {
-        "home_team": latest.home_team,
-        "away_team": latest.away_team,
-        "commence_utc": latest.commence_utc,
-        "sport_key": latest.sport_key,
-        "raw_sha256": latest.raw_sha256,
-        "first_observed_at": min(e.observed_at for e in evidence),
-        "last_observed_at": latest.observed_at,
-    }
-    # 全源别名口（批 0 排除守卫生效）；归一后空串一律剔除——中文名与
-    # 非英文事件名归一都是空串，空串等空串会假命中（correctness F2）
-    home_names = {
-        name
-        for name in (
-            _normalize_name(n)
-            for n in team_align.aliases_for_team(conn, int(fixture["home_team_id"]))
-        )
-        if name
-    }
-    away_names = {
-        name
-        for name in (
-            _normalize_name(n)
-            for n in team_align.aliases_for_team(conn, int(fixture["away_team_id"]))
-        )
-        if name
-    }
-    # F2：中文名经 ascii 归一成空串——空串绝不参与等值（否则双侧空串假命中）
-    home_match_name = _normalize_name(latest.home_team)
-    away_match_name = _normalize_name(latest.away_team)
-    checks["home_match"] = bool(home_match_name) and home_match_name in home_names
-    checks["away_match"] = bool(away_match_name) and away_match_name in away_names
-    try:
-        commence = datetime.fromisoformat(latest.commence_utc.replace("Z", "+00:00"))
-        # kickoff 双模读口：v2=UTC aware；v1 legacy=北京墙钟 naive（真转换）
-        kickoff = fx_store.kickoff_to_utc(str(fixture["kickoff_utc"]))
-        if kickoff is None:
-            raise ValueError(fixture["kickoff_utc"])
-        delta = abs((commence - kickoff).total_seconds()) / 60.0
-        checks["kickoff_within_window"] = delta <= JOIN_WINDOW_MINUTES
-        result["kickoff_delta_minutes"] = round(delta, 3)
-    except (ValueError, TypeError):
-        checks["kickoff_within_window"] = False
+    if evidence:
+        checks["event_found"] = True
+        result["event"] = event = evidence[-1]["event"]
+        checks["evidence_stable"] = all(e["event"] == event for e in evidence)
+        checks.update(proof.checks(sc, event))
+        result["evidence_hash"] = proof.fingerprint(evidence)
+        result["evidence_observations"] = len(evidence)
+        result["observations"] = [
+            {k: v for k, v in e.items() if k != "event"} for e in evidence
+        ]
     result["passed"] = all(checks.values())
     return result
 
 
-def bind_verified(
+def bind_verified(  # noqa: PLR0913
     conn: sqlite3.Connection,
     fixture_id: int,
     event_id: str,
     sport_key: str,
     evidence: dict[str, Any],
     *,
+    raw_root: Path | None = None,
+    reviewer: str = "",
+    reference: str = "",
     now: str | None = None,
 ) -> None:
-    """
-    显式绑定（批 1 重验通过后的人裁级动作）：写 fixtures 两侧列 + 审计账。
-
-    前置=``verify_event_pair`` 的 ``passed`` 证据原样入账（不接受调用方
-    改写）；已绑不同事件拒绝静默改写；同对幂等。identity_exclusions 的
-    propline_binding 排除不动——自动 join 对该对仍禁（显式通道单点放行，
-    批 0 止损口径不松）。
-    """
+    """重验原件在锁外进行，绑定、复核可变水位和登记为同一原子动作。"""
     if not evidence.get("passed"):
-        raise ValueError("双侧重验未通过，拒绝绑定（evidence.passed=False）")
-    current = conn.execute(
-        "SELECT propline_event_id FROM fixtures WHERE id = ?", (fixture_id,)
-    ).fetchone()
-    if current is None:
-        raise ValueError(f"fixture {fixture_id} 不存在")
-    bound = current["propline_event_id"]
-    if bound is not None and str(bound) != event_id:
-        raise ValueError(f"fixture {fixture_id} 已绑定事件 {bound}，拒绝改写")
-    verified_at = now or utc_now_iso()
-    conn.execute(
-        """
-        UPDATE fixtures SET propline_event_id = ?, propline_sport_key = ?
-        WHERE id = ?
-        """,
-        (event_id, sport_key, fixture_id),
+        raise ValueError("双侧重验未通过")
+    fresh = verify_event_pair(conn, fixture_id, event_id, raw_root=raw_root)
+    verified_at = now or datetime.now(UTC).isoformat()
+    when = proof.stamp(verified_at)
+    with atomic(conn):
+        row = proof.fixture(conn, fixture_id)
+        if (
+            row is None
+            or row["propline_event_id"] not in (None, event_id)
+            or not _free(conn, fixture_id, event_id)
+        ):
+            raise ValueError("比赛或事件已绑定，拒绝改写")
+        if (
+            fresh != evidence
+            or not fresh["passed"]
+            or sport_key != row["sport"]
+            or not reviewer.strip()
+            or not reference.strip()
+            or when is None
+            or not proof.permitted(conn, fixture_id, event_id)
+            or any(
+                datetime.fromisoformat(e["observed_at"]) > when
+                for e in fresh["observations"]
+            )
+            or _head(_index(conn, sport_key)) != fresh["index"]
+            or proof.scope(row, proof.independent_names(conn)) != fresh["scope"]
+        ):
+            raise ValueError("审批信息、原件、双方或事件版本不符")
+        document = json.dumps(
+            {**fresh, "reviewer": reviewer.strip(), "reference": reference.strip()},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        old = conn.execute(
+            "SELECT evidence FROM propline_verified_binds "
+            "WHERE fixture_id=? AND event_id=?",
+            (fixture_id, event_id),
+        ).fetchone()
+        if old:
+            if (
+                old["evidence"] != document
+                or row["propline_event_id"] != event_id
+                or row["propline_sport_key"] != sport_key
+            ):
+                raise ValueError("旧审批已变，需另行复核")
+            return
+        conn.execute(
+            "UPDATE fixtures SET propline_event_id=?,propline_sport_key=? WHERE id=?",
+            (event_id, sport_key, fixture_id),
+        )
+        conn.execute(
+            """INSERT INTO propline_verified_binds
+              (fixture_id,event_id,sport_key,verified_at,evidence)
+                        VALUES (?,?,?,?,?)""",
+            (fixture_id, event_id, sport_key, verified_at, document),
+        )
+
+
+def _replay(
+    obs: sqlite3.Row, page: list[dict[str, object]], approved: dict[str, Any]
+) -> ParsedEvent | None:
+    item = proof.unique(page, approved["scope"], approved["event_id"])
+    if item is None or proof.signature(item) != approved["event"]:
+        return None
+    sport = approved["scope"]["sport_key"]
+    if obs["endpoint"] != f"/sports/{sport}/odds":
+        return None
+    parsed = parse_events(
+        sport, [item], observed_at=obs["observed_at"], observation_id=obs["id"]
     )
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO propline_verified_binds (
-            fixture_id, event_id, sport_key, verified_at, evidence)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (
-            fixture_id,
-            event_id,
-            sport_key,
-            verified_at,
-            json.dumps(evidence, ensure_ascii=False, sort_keys=True),
-        ),
-    )
-    conn.commit()
+    if not parsed:
+        return None
+    event = parsed[0]
+    seen = proof.stamp(event.observed_at)
+    moved = proof.stamp(event.last_update_utc)
+    kickoff = fx_store.kickoff_to_utc(approved["scope"]["kickoff_utc"])
+    if (
+        seen is None
+        or moved is None
+        or kickoff is None
+        or moved > seen
+        or not event.books
+        or seen >= min(kickoff, _event_commence_utc(event))
+    ):
+        return None
+    return event
 
 
-_SIDE_TO_SELECTION = {"home": "h", "away": "a", "draw": "d"}
-
-
-def _bound_event_books_by_side(event: dict[str, Any]) -> dict[str, dict[str, float]]:
-    """
-    绑定事件的逐书三向（回填专用）：outcome ``side`` 字段直读。
-
-    生产 ``_book_prices`` 按 outcome 名与事件主客名推导（票 35 纪律），
-    遇短名（"Monaco" vs "AS Monaco"）整书丢弃——哨兵只采到了名字全等
-    的事件。回填的事件身份已由批 1 双侧重验钉死（绑定事件），``side``
-    是源侧显式声明，直读不做名字推导；三向不全的书不入。
-    """
-    books: dict[str, dict[str, float]] = {}
-    for bookmaker in event.get("bookmakers", []):
-        prices: dict[str, float] = {}
-        for market in bookmaker.get("markets", []):
-            if market.get("key") != "h2h":
+def _publish(
+    conn: sqlite3.Connection,
+    obs: sqlite3.Row,
+    events: list[tuple[dict[str, Any], ParsedEvent]],
+    stats: OddsIngestStats,
+    *,
+    purpose: SnapshotPurpose,
+    meta: dict[str, str] | None,
+) -> None:
+    with atomic(conn):
+        names = proof.independent_names(conn)
+        blocked = ix_store.excluded_fixture_sources(conn)
+        current = conn.execute(
+            "SELECT * FROM quote_observations WHERE id=? AND source='propline'",
+            (obs["id"],),
+        ).fetchone()
+        if current is None or any(current[k] != obs[k] for k in tuple(obs.keys())):
+            return
+        for signed, event in events:
+            fid = signed["fixture_id"]
+            row = proof.fixture(conn, fid)
+            if row is None or proof.approval(conn, row, names) != signed:
                 continue
-            for outcome in market.get("outcomes", []):
-                price = american_to_decimal(outcome.get("price"))
-                side = _SIDE_TO_SELECTION.get(str(outcome.get("side")))
-                if price is None or price <= 1 or side is None:
+            for book, prices in event.books.items():
+                source = f"propline:{book}"
+                if (fid, source) in blocked:
                     continue
-                prices[side] = price
-        if len(prices) == len(_SIDE_TO_SELECTION):
-            books[str(bookmaker["key"])] = prices
-    return books
+                evidence = proof.receipt(
+                    signed, obs["raw_sha256"], obs["observed_at"], book, prices
+                )
+                for selection, odds in prices.items():
+                    sid = fx_store.insert_odds_snapshot(
+                        conn,
+                        SnapshotInput(
+                            fixture_id=fid,
+                            market_code="had",
+                            selection_code=selection,
+                            source=source,
+                            odds=odds,
+                            captured_at=datetime.fromisoformat(obs["observed_at"])
+                            .astimezone(UTC)
+                            .isoformat(timespec="microseconds"),
+                            observed_at=obs["observed_at"],
+                            source_updated_at=event.last_update_utc,
+                            observation_id=obs["id"],
+                            purpose=purpose,
+                            meta={**(meta or {}), **evidence},
+                        ),
+                    )
+                    if sid is None:
+                        stats.duplicate_snapshots += 1
+                    else:
+                        stats.snapshots += 1
+
+
+def store_events(
+    conn: sqlite3.Connection,
+    events: list[ParsedEvent],
+    *,
+    raw_root: Path | None = None,
+    purpose: SnapshotPurpose = SnapshotPurpose.LIVE_CAPTURE,
+    meta: dict[str, str] | None = None,
+) -> OddsIngestStats:
+    """在线与回补都按归档原文重验。调用方的对象不能创造价格或跳过竞争事件。"""
+    stats = OddsIngestStats(events=len(events))
+    if raw_root is None or not events:
+        return stats
+    names = proof.independent_names(conn)
+    for oid in {e.observation_id for e in events if e.observation_id is not None}:
+        obs = conn.execute(
+            "SELECT * FROM quote_observations WHERE id=? AND source='propline'", (oid,)
+        ).fetchone()
+        if obs is None or not (page := proof.archive(raw_root, obs)):
+            continue
+        accepted: list[tuple[dict[str, Any], ParsedEvent]] = []
+        for event in events:
+            if event.observation_id != oid:
+                continue
+            match = conn.execute(
+                "SELECT fixture_id FROM propline_verified_binds "
+                "WHERE event_id=? AND sport_key=?",
+                (event.event_id, event.sport_key),
+            ).fetchall()
+            if (
+                len(match) != 1
+                or (row := proof.fixture(conn, match[0]["fixture_id"])) is None
+            ):
+                continue
+            signed = proof.approval(conn, row, names)
+            if signed is not None and _replay(obs, page, signed) == event:
+                accepted.append((signed, event))
+        if accepted:
+            _publish(conn, obs, accepted, stats, purpose=purpose, meta=meta)
+    return stats
 
 
 def backfill_verified_binds(
-    conn: sqlite3.Connection,
-    *,
-    raw_root: Path,
-    apply: bool = True,
+    conn: sqlite3.Connection, *, raw_root: Path, apply: bool = True
 ) -> dict[str, Any]:
-    """
-    批 3 承接（srct-identity-repair）：显式验证绑定的归档事件回填入哨兵面。
-
-    逐绑定（``propline_verified_binds``）重读归档 raw（零网络）抽取绑定
-    事件的逐书价，经 ``store_events`` 落 odds_snapshots——v70 定点解除后
-    写口对该对重开，正确重绑（683467）的行拿新 id 天然在错价行级隔离集
-    之外，哨兵第二源腿自此可读到合格收盘。raw 缺席/解析失败如实计数
-    （failed），不硬凑；``apply=False`` 只读盘点。
-    """
-    binds = conn.execute(
-        """
-        SELECT b.fixture_id, b.event_id, b.sport_key, f.propline_event_id
-        FROM propline_verified_binds b
-        JOIN fixtures f ON f.id = b.fixture_id
-        ORDER BY b.fixture_id
-        """
-    ).fetchall()
-    # 归档观测清单一次取齐（逐绑定复用——回填零网络，只读 sqlite）
-    obs_rows = conn.execute(
-        """
-        SELECT id, raw_ref, observed_at, endpoint FROM quote_observations
-        WHERE source = 'propline' AND raw_ref IS NOT NULL ORDER BY id
-        """
-    ).fetchall()
+    """只处理当前仍有效的签认。逐观测回填只供事后诊断。"""
     report: dict[str, Any] = {"binds": [], "snapshots": 0, "duplicate_snapshots": 0}
-    for row in binds:
+    names = proof.independent_names(conn)
+    for fid, eid, sport in conn.execute(
+        "SELECT fixture_id,event_id,sport_key FROM propline_verified_binds "
+        "ORDER BY fixture_id"
+    ):
+        row = proof.fixture(conn, fid)
+        signed = proof.approval(conn, row, names) if row is not None else None
         entry: dict[str, Any] = {
-            "fixture_id": int(row["fixture_id"]),
-            "event_id": str(row["event_id"]),
-            "binding_current": str(row["propline_event_id"] or "")
-            == str(row["event_id"]),
+            "fixture_id": fid,
+            "event_id": eid,
+            "binding_current": signed is not None and signed["event_id"] == eid,
             "observations_scanned": 0,
             "observations_with_event": 0,
             "raw_unreadable": 0,
             "events": [],
         }
-        events: list[ParsedEvent] = []
-        for obs in obs_rows:
+        report["binds"].append(entry)
+        if not entry["binding_current"] or signed is None:
+            continue
+        stats = OddsIngestStats()
+        for obs in _index(conn, sport):
             entry["observations_scanned"] += 1
-            try:
-                body = observations.read_raw(raw_root, str(obs["raw_ref"]))
-                raw_events = json.loads(body)
-            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            page = proof.archive(raw_root, obs)
+            if page is None:
                 entry["raw_unreadable"] += 1
                 continue
-            if not isinstance(raw_events, list):
-                continue
-            matched = [
-                e
-                for e in cast("list[dict[str, Any]]", raw_events)
-                if str(e.get("id")) == str(row["event_id"])
-            ]
-            if not matched:
-                continue
-            books = _bound_event_books_by_side(matched[0])
-            if not books:
+            event = _replay(obs, page, signed)
+            if event is None:
                 continue
             entry["observations_with_event"] += 1
-            events.append(
-                ParsedEvent(
-                    event_id=str(row["event_id"]),
-                    sport_key=str(row["sport_key"]),
-                    home_team=str(matched[0].get("home_team") or ""),
-                    away_team=str(matched[0].get("away_team") or ""),
-                    commence_utc=str(matched[0].get("commence_time") or ""),
-                    books=books,
-                    last_update_utc=_iso_to_seconds(matched[0].get("last_update")),
-                    observed_at=str(obs["observed_at"]),
-                    observation_id=int(obs["id"]),
-                )
+            entry["events"].append(
+                {"observed_at": event.observed_at, "books": sorted(event.books)}
             )
-        entry["events"] = [
-            {"observed_at": e.observed_at, "books": sorted(e.books)} for e in events
-        ]
-        if apply and events and entry["binding_current"]:
-            # store_events 按 event_id 收敛同 id 事件——回填=同一事件的
-            # 多次历史观测，逐观测落库（每次一行三向）
-            meta = {
-                "backfill": "srct-identity-batch3",
-                "bind": f"{row['fixture_id']}:{row['event_id']}",
-            }
-            for event in events:
-                stored = store_events(conn, [event], meta=meta)
-                entry["snapshots"] = entry.get("snapshots", 0) + stored.snapshots
-                entry["duplicate_snapshots"] = (
-                    entry.get("duplicate_snapshots", 0) + stored.duplicate_snapshots
+            if apply:
+                _publish(
+                    conn,
+                    obs,
+                    [(signed, event)],
+                    stats,
+                    purpose=SnapshotPurpose.CLOSING,
+                    meta={"backfill": "srct-identity-batch3", "bind": f"{fid}:{eid}"},
                 )
-                report["snapshots"] += stored.snapshots
-                report["duplicate_snapshots"] += stored.duplicate_snapshots
-        report["binds"].append(entry)
+        entry.update(
+            snapshots=stats.snapshots, duplicate_snapshots=stats.duplicate_snapshots
+        )
+        report["snapshots"] += stats.snapshots
+        report["duplicate_snapshots"] += stats.duplicate_snapshots
     return report
 
 
-def join_fixtures(conn: sqlite3.Connection, events: list[ParsedEvent]) -> JoinReport:
-    """
-    联赛 + 开球时间窗冷启动 join（镜像 oddsapi.join_fixtures，落 propline 列）。
+def _match_reason(
+    sc: dict[str, Any], events: list[ParsedEvent]
+) -> tuple[str, list[str]]:
+    kickoff = fx_store.kickoff_to_utc(sc["kickoff_utc"])
+    if kickoff is None:
+        return "kickoff_unknown", []
+    candidates = [
+        e
+        for e in events
+        if e.sport_key == sc["sport_key"]
+        and abs(_event_commence_utc(e) - kickoff) <= proof.WINDOW
+    ]
+    aligned = [
+        e.event_id
+        for e in candidates
+        if _normalize_name(e.home_team) in sc["home_names"]
+        and _normalize_name(e.away_team) in sc["away_names"]
+    ]
+    if len(aligned) > 1:
+        return "ambiguous_time_window", aligned
+    if aligned:
+        return "review_required", aligned
+    if any(
+        _normalize_name(e.home_team) in sc["away_names"]
+        and _normalize_name(e.away_team) in sc["home_names"]
+        for e in candidates
+    ):
+        return "team_swap_mismatch", []
+    if not candidates:
+        return "no_event_in_window", []
+    return (
+        "team_name_conflict"
+        if sc["home_names"] and sc["away_names"]
+        else "missing_independent_alias"
+    ), []
 
-    时间匹配仅是候选：已知主客队英文名时交叉核对，主客互换/冲突/歧义
-    一律拒绝，留待人工映射。排除名单 (fixture, event) 对禁重绑（批 0
-    止损：错绑对解绑后时间窗冷启动会原样复发，须显式挡下）。
-    """
+
+def join_fixtures(conn: sqlite3.Connection, events: list[ParsedEvent]) -> JoinReport:
+    """独立标注完成前只列候选，严禁自动绑定或从待审关系回学别名。"""
     report = JoinReport()
-    excluded_pairs = ix_store.excluded_propline_bindings(conn)
-    rows = conn.execute(
+    if not events:
+        return report
+    names = proof.independent_names(conn)
+    for row in conn.execute(
         """
-        SELECT f.id, f.kickoff_utc, f.propline_event_id, f.home_team_id,
-               f.away_team_id, c.odds_api_sport_key, c.tier
-        FROM fixtures f
-        JOIN match_codes mc ON mc.fixture_id = f.id AND mc.kind = 'jingcai'
-        JOIN competitions c ON c.id = f.competition_id
-        WHERE f.propline_event_id IS NULL AND c.odds_api_sport_key IS NOT NULL
-        """
-    ).fetchall()
-    by_sport: dict[str, list[ParsedEvent]] = {}
-    for event in events:
-        by_sport.setdefault(event.sport_key, []).append(event)
-    used_events = {
-        str(row["propline_event_id"])
-        for row in conn.execute(
-            "SELECT propline_event_id FROM fixtures WHERE propline_event_id IS NOT NULL"
-        ).fetchall()
-    }
-    for row in rows:
-        sport_key = str(row["odds_api_sport_key"])
-        is_tier1 = row["tier"] == "tier1"
-        if is_tier1:
-            report.tier1_total += 1
-        kickoff = datetime.fromisoformat(str(row["kickoff_utc"]))
-        window = timedelta(minutes=JOIN_WINDOW_MINUTES)
-        sport_events = by_sport.get(sport_key, [])
-        in_window = sorted(
-            (
-                event
-                for event in sport_events
-                if abs(_event_commence_utc(event) - kickoff) <= window
-            ),
-            key=lambda e: abs(_event_commence_utc(e) - kickoff),
-        )
-        candidates = [
-            event
-            for event in in_window
-            if event.event_id not in used_events
-            and (int(row["id"]), event.event_id) not in excluded_pairs
-        ]
-        if not candidates:
-            reason = "no_free_event_in_window" if in_window else "no_event_in_window"
-            report.unmatched.append({"fixture_id": str(row["id"]), "reason": reason})
-            continue
-        home_aliases = team_align.english_aliases_for_team(
-            conn, int(row["home_team_id"])
-        )
-        away_aliases = team_align.english_aliases_for_team(
-            conn, int(row["away_team_id"])
-        )
-        if home_aliases and away_aliases:
-            matching = [
-                e
-                for e in candidates
-                if e.home_team in home_aliases and e.away_team in away_aliases
-            ]
-            swapped = [
-                e
-                for e in candidates
-                if e.home_team in away_aliases and e.away_team in home_aliases
-            ]
-            if not matching:
-                reason = "team_swap_mismatch" if swapped else "team_name_conflict"
-                report.unmatched.append(
-                    {"fixture_id": str(row["id"]), "reason": reason}
-                )
-                continue
-            candidates = matching
-        best = candidates[0]
-        ambiguous = len(candidates) > 1 and _event_commence_utc(
-            candidates[1]
-        ) == _event_commence_utc(best)
-        if ambiguous:
-            report.unmatched.append(
-                {"fixture_id": str(row["id"]), "reason": "ambiguous_time_window"}
-            )
-            continue
-        conn.execute(
-            """
-            UPDATE fixtures SET propline_event_id = ?, propline_sport_key = ?
-            WHERE id = ?
-            """,
-            (best.event_id, best.sport_key, int(row["id"])),
-        )
-        used_events.add(best.event_id)
-        for team_id, alias in (
-            (int(row["home_team_id"]), best.home_team),
-            (int(row["away_team_id"]), best.away_team),
+        SELECT f.*,c.odds_api_sport_key AS sport,c.tier FROM fixtures f
+        JOIN competitions c ON c.id=f.competition_id WHERE f.propline_event_id IS NULL
+        AND c.odds_api_sport_key=? AND EXISTS (
+            SELECT 1 FROM match_codes mc WHERE mc.fixture_id=f.id AND mc.kind='jingcai')
+    """,
+        (events[0].sport_key,),
+    ):
+        report.tier1_total += int(row["tier"] == "tier1")
+        reason, candidates = _match_reason(proof.scope(row, names), events)
+        if any(
+            not _free(conn, row["id"], eid) or not proof.permitted(conn, row["id"], eid)
+            for eid in candidates
         ):
-            team_align.record_propline_alias(conn, team_id, alias)
-        report.joined += 1
-        if is_tier1:
-            report.tier1_joined += 1
-    conn.commit()
+            reason = "occupied_or_excluded"
+        report.unmatched.append(
+            {
+                "fixture_id": str(row["id"]),
+                "reason": reason,
+                "candidates": ",".join(sorted(candidates)),
+            }
+        )
     return report
 
 
@@ -1025,15 +789,16 @@ def fetch_and_store_odds(  # noqa: PLR0913 哨兵窄化旋钮+测试注入口，
             client,
             sport_key,
             raw_root=raw_root,
-            now=moment,
+            now=now,
             books=books,
         )
         stats.requests_used += 1
         stats.daily_remaining = result.remaining
         if result.unavailable:
             stats.unavailable_sports.append(sport_key)
-        stats.ingest.events += len(result.events)
-        stats.skipped_no_books += result.raw_events - len(result.events)
+        priced = sum(bool(e.books) for e in result.events)
+        stats.ingest.events += priced
+        stats.skipped_no_books += result.raw_events - priced
         join_report = join_fixtures(conn, result.events)
         stats.unmatched += len(join_report.unmatched)
         storable = result.events
@@ -1042,7 +807,7 @@ def fetch_and_store_odds(  # noqa: PLR0913 哨兵窄化旋钮+测试注入口，
                 event for event in result.events if _event_commence_utc(event) > moment
             ]
             stats.post_commence += len(result.events) - len(storable)
-        stored = store_events(conn, storable)
+        stored = store_events(conn, storable, raw_root=raw_root)
         stats.ingest.snapshots += stored.snapshots
         stats.ingest.duplicate_snapshots += stored.duplicate_snapshots
     stats.ingest.credits_used = stats.requests_used

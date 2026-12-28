@@ -181,24 +181,28 @@ def identity_of(row: sqlite3.Row | None, as_of: str | None) -> SrctIdentity:
         return SrctIdentity(STATE_UNLINKED, reason="withdrawn")
     if str(row["status"]) == STATUS_AMBIGUOUS:
         return SrctIdentity(STATE_AMBIGUOUS, reason="ambiguous_candidates")
-    confirmed_at = row["confirmed_at"]
-    if confirmed_at is not None and (as_of is None or str(confirmed_at) <= as_of):
-        return SrctIdentity(
-            STATE_CONFIRMED,
-            sid=str(row["source_match_id"]),
-            confirmed_at=str(confirmed_at),
-        )
     meta = load_meta(row["meta"])
-    if meta.get("score_check") == "mismatch":
+    if meta.get("score_check") == "mismatch" and row["method"] != METHOD_MANUAL:
         return SrctIdentity(STATE_REJECTED, reason="score_mismatch")
+    reason = "unverified_alias"
     if has_kickoff_conflict(meta):
         reason = "kickoff_conflict"
     elif META_COMPETITION_CONFLICT in meta:
         reason = META_COMPETITION_CONFLICT
-    elif str(row["method"]) == METHOD_KICKOFF_EXACT:
+    elif str(row["method"]) == METHOD_KICKOFF_EXACT and not row["evidence"]:
         reason = "single_side"
-    else:
-        reason = "unverified_alias"
+    elif (
+        row["confirmed_at"]
+        and row["source_match_id"]
+        and str(row["status"]) == STATUS_LINKED
+    ):
+        confirmed_at = str(row["confirmed_at"])
+        if as_of is None or _iso(confirmed_at) <= _iso(as_of):
+            return SrctIdentity(
+                STATE_CONFIRMED,
+                sid=str(row["source_match_id"]),
+                confirmed_at=confirmed_at,
+            )
     return SrctIdentity(STATE_CANDIDATE, reason=reason)
 
 
@@ -517,7 +521,7 @@ def _prior_link(conn: sqlite3.Connection, fixture_id: int) -> sqlite3.Row | None
     """该场 srct 链的当前行（无行=None）。"""
     return conn.execute(
         """
-        SELECT source_match_id, method, status, meta, confirmed_at, evidence
+        SELECT source_match_id, method, status, meta, confirmed_at, evidence, mapped_at
         FROM source_match_links
         WHERE fixture_id = ? AND source = ?
         """,
@@ -1561,7 +1565,9 @@ def srct_identity(
         (fixture_id, SRCT_SOURCE, moment),
     ).fetchone()
     row: sqlite3.Row | None = current
-    if changed_after is not None:
+    if changed_after is not None or (
+        current is not None and _iso(current["mapped_at"]) > moment
+    ):
         # as_of 之后有过版本变化 → 复原 as_of 当时有效的版本（事件表不携
         # meta：比分冲突标签只对当前面有意义，as-of 一律按候选）
         row = conn.execute(

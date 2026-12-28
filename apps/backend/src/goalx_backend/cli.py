@@ -1867,6 +1867,9 @@ def _cmd_propline_verify_bind(args: argparse.Namespace) -> None:
                 str(args.event),
                 str(event["sport_key"]) if event else "",
                 evidence,
+                raw_root=settings.observations_dir,
+                reviewer=args.by,
+                reference=args.evidence,
             )
             logger.info(
                 "propline-verify-bind: fixture={} event={} 已显式绑定",
@@ -1903,7 +1906,10 @@ def _cmd_propline_backfill_verified(args: argparse.Namespace) -> None:
                     continue
                 bind["sentinel_triplet_after"] = (
                     quote_evidence.propline_pinnacle_closing_triplet(
-                        conn, bind["fixture_id"], str(fixture["kickoff_utc"])
+                        conn,
+                        bind["fixture_id"],
+                        str(fixture["kickoff_utc"]),
+                        raw_root=settings.observations_dir,
                     )
                 )
     finally:
@@ -4549,6 +4555,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     verify_bind_parser = sub.add_parser(
         "propline-verify-bind",
         help="批1 PropLine事件双侧重验+显式绑定(srct-identity-repair;--apply才落库)",
+    )
+    verify_bind_parser.add_argument("--by", default="", help="裁决人（--apply 必填）")
+    verify_bind_parser.add_argument(
+        "--evidence", default="", help="双方独立证据来源（--apply 必填）"
     )
     verify_bind_parser.add_argument("--fixture", required=True, help="fixtures.id")
     verify_bind_parser.add_argument("--event", required=True, help="PropLine event_id")

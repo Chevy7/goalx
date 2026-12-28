@@ -22,15 +22,15 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
 import duckdb
 from loguru import logger
 
 from goalx_backend import odds_math as om
-from goalx_backend.data import far_rows
+from goalx_backend.data import far_rows, propline_proof
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.db import utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
@@ -2088,51 +2088,14 @@ PROPLINE_PINNACLE_SOURCE = "propline:pinnacle"
 
 
 def propline_pinnacle_closing_triplet(
-    conn: sqlite3.Connection, fixture_id: int, kickoff_utc: str
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    kickoff_utc: str,
+    *,
+    raw_root: Path | None = None,
 ) -> tuple[float, float, float] | None:
-    """
-    propline:pinnacle 资格收盘三元组（票 34 断点哨兵第二源腿）。
-
-    资格线=captured_at < kickoff（哨兵的「收盘」=开球前最后一拍，与生产
-    srct published_at ≤ kickoff 末笔同构；免费层无历史端点，断采窗口永久
-    缺——覆盖轴显形不静默）。取每选项末笔；三向不全=None（快照三向才
-    完整=既有裁决，采集侧保证同拍三向，读侧再守一道）。odds_snapshots
-    属主查询（ADR-0008）。排除名单 (fixture, source) 对整体不可消费
-    （批 0 止损：错绑事件写入的快照不得进哨兵腿）；**批 3 起已定点解除
-    的对改走行级隔离**——错绑时代的快照行（v70 种子集）逐行排除，
-    正确重绑（683467）的归档回填行拿新 id 天然在隔离集外，可入哨兵腿。
-    """
-    if (fixture_id, PROPLINE_PINNACLE_SOURCE) in ix_store.excluded_fixture_sources(
-        conn
-    ):
-        return None
-    rescoped = (
-        fixture_id,
-        PROPLINE_PINNACLE_SOURCE,
-    ) in ix_store.rescinded_fixture_sources(conn)
-    rows = conn.execute(
-        """
-        SELECT selection_code, odds FROM odds_snapshots
-        WHERE fixture_id = ? AND market_code = 'had'
-          AND source = ? AND captured_at < ?
-          AND id NOT IN (SELECT snapshot_id FROM quote_snapshot_exclusions)
-        ORDER BY captured_at
-        """
-        if rescoped
-        else """
-        SELECT selection_code, odds FROM odds_snapshots
-        WHERE fixture_id = ? AND market_code = 'had'
-          AND source = ? AND captured_at < ?
-        ORDER BY captured_at
-        """,
-        (fixture_id, PROPLINE_PINNACLE_SOURCE, kickoff_utc),
-    ).fetchall()
-    latest: dict[str, float] = {}
-    for row in rows:
-        latest[str(row["selection_code"])] = float(row["odds"])
-    if set(latest) != {"h", "d", "a"}:
-        return None
-    return latest["h"], latest["d"], latest["a"]
+    """同一归档观测的最后完整组，仅限断点诊断。"""
+    return propline_proof.closing(conn, fixture_id, kickoff_utc, raw_root)
 
 
 def assert_odds_change_event_view(con: duckdb.DuckDBPyConnection) -> None:
