@@ -3154,6 +3154,11 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
                     **bridge_state,
                     **publications.io_counts(reads, new),
                     "next_run_at": _next_run(_IDENTITY_RECONCILE_CRON),
+                    **(
+                        {"day_catalog_degraded": catalog_report.degraded}
+                        if catalog_report.degraded
+                        else {}
+                    ),
                 },
                 backlog={
                     "linked": build_report.get("linked"),
@@ -3706,26 +3711,13 @@ def identity_adjudication_queue(
     try:
         pool_orders = pool_store.pool_match_orders(conn)
         live_fixtures = fx_store.jingcai_fixture_teams_by_jc_id(conn)
-        uniform_scores = fx_store.jingcai_uniform_scores_by_jc_id(conn)
+        uniform_scores = rs.uniform_score_strings_by_jc_id(conn)
     finally:
         conn.close()
     rconn = connect_research(research_db or resolved.research_db_path)
     store = CorpusStore(resolved.corpus_root)
     try:
-        sids: list[str] = []
-        if live_fixtures and jc_srct_identity.table_exists(rconn, "jc_srct_catalog"):
-            sids = [
-                str(row[0])
-                for row in rconn.execute(
-                    """
-                    SELECT DISTINCT sid FROM jc_srct_catalog
-                    WHERE status = 'linked' AND sid IS NOT NULL
-                      AND jc_match_id IN (SELECT value FROM json_each(?))
-                    """,
-                    (json.dumps(sorted(live_fixtures.keys())),),
-                ).fetchall()
-                if row[0] is not None
-            ]
+        sids = jc_srct_identity.pending_live_score_sids(rconn, uniform_scores.keys())
         srct_scores = jc_srct_identity.day_catalog_scores_by_sid(store, sids)
         return identity_repair.adjudication_queue(
             rconn,

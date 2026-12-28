@@ -268,6 +268,16 @@ def read_dataset_meta(root: Path) -> dict[str, object]:
     return {str(key): value for key, value in meta.items()}
 
 
+def parquet_num_rows(parquet_path: Path) -> int:
+    """无锁读取单文件 Parquet footer 总行数（缺席或损坏返回 0）。"""
+    if not parquet_path.is_file():
+        return 0
+    try:
+        return int(pq.read_metadata(parquet_path).num_rows)
+    except (OSError, pa.ArrowInvalid):
+        return 0
+
+
 def read_parquet_sid_scores(
     parquet_path: Path, sids: Collection[str]
 ) -> dict[str, tuple[int, int]]:

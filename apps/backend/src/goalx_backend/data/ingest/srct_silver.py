@@ -423,7 +423,8 @@ def build_day_catalog(store: CorpusStore) -> SilverCatalogReport:
             raw_existing_rows
             if isinstance(raw_existing_rows, int)
             and not isinstance(raw_existing_rows, bool)
-            else 0
+            and raw_existing_rows > 0
+            else silver.parquet_num_rows(root / "data.parquet")
         )
         if existing_rows > 0:
             report.degraded = (

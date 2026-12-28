@@ -17,7 +17,6 @@ Missing or empty surfaces report explicit ``degraded`` status (`空≠无`, D-1)
 
 from __future__ import annotations
 
-import json
 import shutil
 import sqlite3
 from collections import defaultdict
@@ -35,6 +34,7 @@ from goalx_backend.data import (
     ops_alerts,
     pool,
     propline_proof,
+    results,
 )
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
@@ -202,29 +202,18 @@ def pool_orders_if_present(conn: sqlite3.Connection) -> pool.PoolOrders:
 
 
 def official_scores_by_jc_id(conn: sqlite3.Connection) -> dict[str, str]:
-    """Return official non-void Jingcai scores (`draw_results` + `uniform`)."""
-    return fixtures.jingcai_official_scores_by_jc_id(conn)
+    """Return official non-void `draw_results` scores keyed by Jingcai match ID."""
+    return results.draw_result_scores_by_jc_id(conn)
 
 
 def _live_catalog_srct_scores(
     rconn: sqlite3.Connection,
-    live_fixtures: dict[str, tuple[str, str]],
+    uniform_scores: dict[str, str],
     store: CorpusStore | None,
 ) -> dict[str, tuple[int, int]]:
-    if store is None or not live_fixtures or not table_exists(rconn, "jc_srct_catalog"):
+    if store is None or not uniform_scores:
         return {}
-    sids = [
-        str(row[0])
-        for row in rconn.execute(
-            """
-            SELECT DISTINCT sid FROM jc_srct_catalog
-            WHERE status = 'linked' AND sid IS NOT NULL
-              AND jc_match_id IN (SELECT value FROM json_each(?))
-            """,
-            (json.dumps(sorted(live_fixtures.keys())),),
-        ).fetchall()
-        if row[0] is not None
-    ]
+    sids = jc_srct_identity.pending_live_score_sids(rconn, uniform_scores.keys())
     return jc_srct_identity.day_catalog_scores_by_sid(store, sids)
 
 
@@ -258,14 +247,16 @@ def adjudication_queue_snapshot(
     """Build /api/v1/ops/adjudications payload backed by real pool orders & scores."""
     pool_orders = pool_orders_if_present(conn)
     official_scores = official_scores_by_jc_id(conn)
+    uniform_scores = results.uniform_score_strings_by_jc_id(conn)
     live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
-    srct_scores = _live_catalog_srct_scores(rconn, live_fixtures, store)
+    srct_scores = _live_catalog_srct_scores(rconn, uniform_scores, store)
     items, catalog_present, _total_rows, _total_unruled = (
         jc_srct_identity.list_adjudication_queue(
             rconn,
             limit=limit,
             pool_orders=pool_orders,
             official_scores=official_scores,
+            uniform_scores=uniform_scores,
             pool_order_resolver=identity_repair.pool_order_verdict,
             live_fixtures=live_fixtures,
             srct_scores=srct_scores,
@@ -397,14 +388,16 @@ def ops_sentinel_snapshot(
 
     pool_orders = pool_orders_if_present(conn)
     official_scores = official_scores_by_jc_id(conn)
+    uniform_scores = results.uniform_score_strings_by_jc_id(conn)
     live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
-    srct_scores = _live_catalog_srct_scores(rconn, live_fixtures, store)
+    srct_scores = _live_catalog_srct_scores(rconn, uniform_scores, store)
     _queue_items, catalog_present, catalog_total_rows, total_unruled = (
         jc_srct_identity.list_adjudication_queue(
             rconn,
             limit=0,
             pool_orders=pool_orders,
             official_scores=official_scores,
+            uniform_scores=uniform_scores,
             pool_order_resolver=identity_repair.pool_order_verdict,
             live_fixtures=live_fixtures,
             srct_scores=srct_scores,

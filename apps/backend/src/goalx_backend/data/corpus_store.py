@@ -50,6 +50,18 @@ import psutil
 
 from goalx_backend.db import readonly_sqlite_uri, table_exists, utc_now_iso
 
+
+@dataclass(frozen=True, slots=True)
+class ShiftScopeSupply:
+    """当期班 srct_shift_matches 的 in_scope 供给水位只读快照。"""
+
+    total_rows: int
+    in_scope_new: int
+    out_scope_new: int
+    latest_in_scope_at: str | None
+    latest_beat_at: str | None
+
+
 # checkpoint 表：本模块自持（语料树独立 SQLite，不进运行面 migrations）
 _RAW_ARTIFACTS_SQL = """
 CREATE TABLE IF NOT EXISTS raw_artifacts (
@@ -1889,34 +1901,63 @@ class CorpusStore:
 
     def shift_scope_supply_if_present(
         self, *, since_iso: str
-    ) -> dict[str, object] | None:
-        """只读点查当期班 in_scope 供给水位（不建库不建表；缺席返回 None）。"""
-        rows = self._query_checkpoint_if_present(
-            "srct_shift_matches",
-            """
-            SELECT
-                COUNT(*) AS total_rows,
-                COALESCE(
-                    SUM(CASE WHEN in_scope = 1 AND first_seen_at >= ?
-                        THEN 1 ELSE 0 END),
-                    0
-                ) AS in_scope_new,
-                COALESCE(
-                    SUM(CASE WHEN in_scope = 0 AND first_seen_at >= ?
-                        THEN 1 ELSE 0 END),
-                    0
-                ) AS out_scope_new,
-                MAX(
-                    CASE WHEN in_scope = 1 THEN first_seen_at END
-                ) AS latest_in_scope_at,
-                MAX(COALESCE(last_beat_at, first_seen_at)) AS latest_beat_at
-            FROM srct_shift_matches
-            """,
-            (since_iso, since_iso),
-        )
-        if not rows:
+    ) -> ShiftScopeSupply | None:
+        """
+        只读点查当期班 in_scope 供给水位（库文件或表缺席返回 None；损坏上抛）。
+
+        错误语义同 ``shift_matches_if_present``：仅连接失败或表未建返回 None，
+        已建表上的读取/DatabaseError 损坏照常上抛，不静默折成空健康态。
+        """
+        if not self.checkpoint_path.exists():
             return None
-        return rows[0]
+        try:
+            conn = sqlite3.connect(readonly_sqlite_uri(self.checkpoint_path), uri=True)
+        except sqlite3.OperationalError:
+            return None
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 15000")
+            if not table_exists(conn, "srct_shift_matches"):
+                return None
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_rows,
+                    COALESCE(
+                        SUM(CASE WHEN in_scope = 1 AND first_seen_at >= ?
+                            THEN 1 ELSE 0 END),
+                        0
+                    ) AS in_scope_new,
+                    COALESCE(
+                        SUM(CASE WHEN in_scope = 0 AND first_seen_at >= ?
+                            THEN 1 ELSE 0 END),
+                        0
+                    ) AS out_scope_new,
+                    MAX(
+                        CASE WHEN in_scope = 1 THEN first_seen_at END
+                    ) AS latest_in_scope_at,
+                    MAX(COALESCE(last_beat_at, first_seen_at)) AS latest_beat_at
+                FROM srct_shift_matches
+                """,
+                (since_iso, since_iso),
+            ).fetchone()
+            if row is None:
+                return None
+            return ShiftScopeSupply(
+                total_rows=int(row["total_rows"] or 0),
+                in_scope_new=int(row["in_scope_new"] or 0),
+                out_scope_new=int(row["out_scope_new"] or 0),
+                latest_in_scope_at=(
+                    str(row["latest_in_scope_at"])
+                    if row["latest_in_scope_at"]
+                    else None
+                ),
+                latest_beat_at=(
+                    str(row["latest_beat_at"]) if row["latest_beat_at"] else None
+                ),
+            )
+        finally:
+            conn.close()
 
     def shift_matches_missing_capture_reason(self) -> list[dict[str, object]]:
         """已入范围但缺 capture_reason 的存量行（升级幂等回填入口）。"""

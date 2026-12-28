@@ -232,7 +232,7 @@ depends_on = ["goalx_backend.data.corpus_store", "goalx_backend.db", "goalx_back
 
 [[modules]]
 path = "goalx_backend.data.ops_sentinel"
-depends_on = ["goalx_backend.config", "goalx_backend.db", "goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.identity_ledger", "goalx_backend.data.identity_repair", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_alerts", "goalx_backend.data.pool", "goalx_backend.data.publications", "goalx_backend.data.decision_window", "goalx_backend.data.propline_proof"]
+depends_on = ["goalx_backend.config", "goalx_backend.db", "goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.identity_ledger", "goalx_backend.data.identity_repair", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_alerts", "goalx_backend.data.pool", "goalx_backend.data.publications", "goalx_backend.data.results", "goalx_backend.data.decision_window", "goalx_backend.data.propline_proof"]
 
 [[modules]]
 path = "goalx_backend.data.pedigree"

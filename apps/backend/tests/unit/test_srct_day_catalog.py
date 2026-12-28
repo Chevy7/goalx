@@ -376,3 +376,11 @@ def test_build_day_catalog_preserves_existing_silver_on_empty_raw(
     )
     assert (root / "data.parquet").read_bytes() == parquet_before
     assert (root / "_meta.json").read_bytes() == meta_before
+
+    # F7：即便 _meta.json 缺失或损坏，仍回退读取 Parquet footer 行数守住好银层
+    (root / "_meta.json").unlink()
+    fallback_report = srct_silver.build_day_catalog(store)
+    assert (
+        fallback_report.degraded == "raw_day_catalog_empty_preserved_existing(rows=1)"
+    )
+    assert (root / "data.parquet").read_bytes() == parquet_before

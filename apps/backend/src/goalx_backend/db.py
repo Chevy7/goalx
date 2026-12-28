@@ -8,7 +8,6 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote
 
 from loguru import logger
 
@@ -21,7 +20,11 @@ from goalx_backend.migrations import (
     ensure_v80_post_iteration_schema,
     v80_post_iteration_needs_upgrade,
 )
-from goalx_backend.storage_layout import StorageDomain, synchronous_mode
+from goalx_backend.storage_layout import (
+    StorageDomain,
+    readonly_sqlite_uri,
+    synchronous_mode,
+)
 
 SQLITE_BUSY_TIMEOUT_MS = 15_000
 
@@ -42,13 +45,6 @@ class UnsupportedHistoricalSchemaVersionError(RuntimeError):
 def utc_now_iso() -> str:
     """Current UTC time as a second-precision ISO-8601 string."""
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def readonly_sqlite_uri(db_path: str | Path) -> str:
-    """Encode a filesystem path as a strict read-only SQLite file: URI."""
-    resolved = Path(db_path).resolve()
-    quoted = quote(resolved.as_posix(), safe="/:")
-    return f"file:{quoted}?mode=ro"
 
 
 def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Connection:
@@ -173,9 +169,8 @@ def connect_research(
     """
     resolved = Path(db_path) if db_path else get_settings().research_db_path
     if readonly:
-        quoted = quote(resolved.resolve().as_posix(), safe="/:")
         conn = sqlite3.connect(
-            f"file:{quoted}?mode=ro", uri=True, check_same_thread=False
+            readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
         )
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
@@ -209,9 +204,8 @@ def connect_domain(
     """Open a five-domain SQLite connection with domain-appropriate durability."""
     resolved = Path(db_path)
     if readonly:
-        quoted = quote(resolved.resolve().as_posix(), safe="/:")
         conn = sqlite3.connect(
-            f"file:{quoted}?mode=ro", uri=True, check_same_thread=False
+            readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
         )
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")

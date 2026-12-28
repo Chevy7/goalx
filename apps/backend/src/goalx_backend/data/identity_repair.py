@@ -1003,8 +1003,8 @@ def live_frame_candidates(
     linked_by_jc = _linked_catalog_by_jc_id(rconn, live_fixtures.keys())
     candidates: list[dict[str, Any]] = []
     for jc_id, fixture_pair in sorted(live_fixtures.items()):
-        if _direction_is_decided(resolved_active, jc_id) or _is_decided(
-            resolved_active, jc_id, "settlement_conflict"
+        if _direction_is_decided(resolved_active, jc_id) or (
+            jc_id in resolved_active.get("settlement_conflict", ())
         ):
             continue
         item = _evaluate_live_frame_item(

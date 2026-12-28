@@ -63,13 +63,19 @@ def remove_sqlite_artifacts(path: Path) -> None:
         path.with_name(f"{path.name}{suffix}").unlink(missing_ok=True)
 
 
+def readonly_sqlite_uri(path: str | Path) -> str:
+    """Encode a filesystem path as a strict read-only SQLite ``file:`` URI."""
+    resolved = Path(path).resolve()
+    quoted = quote(resolved.as_posix(), safe="/:")
+    return f"file:{quoted}?mode=ro"
+
+
 def open_readonly_sqlite(
     path: Path, *, timeout_seconds: float = 30.0
 ) -> sqlite3.Connection:
     """Open an existing SQLite database strictly read-only via URI mode."""
-    quoted = quote(path.resolve().as_posix(), safe="/:")
     conn = sqlite3.connect(
-        f"file:{quoted}?mode=ro",
+        readonly_sqlite_uri(path),
         uri=True,
         check_same_thread=False,
         timeout=timeout_seconds,
