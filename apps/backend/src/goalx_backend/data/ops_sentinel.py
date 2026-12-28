@@ -26,6 +26,7 @@ from typing import Any
 
 from goalx_backend.config import Settings
 from goalx_backend.data import (
+    decision_window,
     identity_ledger,
     identity_repair,
     jc_srct_identity,
@@ -442,7 +443,11 @@ def _pct(numerator: int, denominator: int) -> float:
 
 
 def _window_anchor_sources(
-    conn: sqlite3.Connection, start_iso: str, end_iso: str, cutoff: str
+    conn: sqlite3.Connection,
+    start_iso: str,
+    end_iso: str,
+    cutoff: str,
+    window: decision_window.DecisionWindow | None,
 ) -> tuple[dict[int, set[str]], set[int]]:
     """Measured complete snapshots, never a proxy for the scheduled PIT funnel."""
     sources: dict[int, set[str]] = defaultdict(set)
@@ -456,6 +461,7 @@ def _window_anchor_sources(
            JOIN quote_observations r ON r.id=o.observation_id
            WHERE f.kickoff_utc BETWEEN ? AND ? AND o.purpose='live_capture'
              AND r.purpose='live' AND r.raw_sha256!=''
+             AND (? OR o.source='propline:pinnacle')
              AND julianday(o.created_at)<=julianday(?)
              AND julianday(r.created_at)<=julianday(?)
              AND julianday(r.observed_at)<=julianday(?)
@@ -477,7 +483,7 @@ def _window_anchor_sources(
                OR (o.market_code='ah' AND o.source='srct:ah:47'
                    AND COUNT(*)=2 AND SUM(o.selection_code='d')=0))
            """,
-            (start_iso, end_iso, cutoff, cutoff, cutoff, cutoff),
+            (start_iso, end_iso, window is None, cutoff, cutoff, cutoff, cutoff),
         )
         for row in groups:
             sources[int(row["fixture_id"])].add(str(row["source"]))
@@ -497,6 +503,17 @@ def _window_anchor_sources(
                 (cutoff, cutoff, start_iso, end_iso),
             )
         }
+    if window is not None:
+        for fid, pages in window.pages.items():
+            for market, page in pages.items():
+                sources[fid].update(
+                    quote.bookmaker
+                    for quote in page.prices
+                    if quote.bookmaker.startswith(f"srct:{market}:")
+                )
+        for fid, face in window.faces.items():
+            if face.menu.market("had") is not None:
+                sources[fid].add("sporttery")
     return sources, linked
 
 
@@ -508,8 +525,8 @@ def anchor_coverage_matrix(
     days: int = 3,
 ) -> dict[str, Any]:
     """Build per-competition sharp anchor coverage over recent/upcoming window."""
-    current = now or datetime.now(UTC)
-    checked_at = current.isoformat(timespec="seconds") if now else utc_now_iso()
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    checked_at = current.isoformat()
     columns = anchor_book_columns()
     if not (table_exists(conn, "fixtures") and table_exists(conn, "competitions")):
         return {
@@ -542,8 +559,13 @@ def anchor_coverage_matrix(
             "competitions": [],
         }
 
+    window = (
+        decision_window.read_window(conn, {int(f["id"]) for f in fixtures}, current)
+        if table_exists(conn, "quote_observations")
+        else None
+    )
     sources_by_fixture, linked_sids = _window_anchor_sources(
-        conn, start_iso, end_iso, checked_at
+        conn, start_iso, end_iso, current.isoformat(), window
     )
 
     grouped: dict[str, dict[str, int]] = defaultdict(

@@ -299,6 +299,51 @@ def publish(
     return True
 
 
+def instrumented(conn: sqlite3.Connection, cut: datetime) -> bool:
+    """Use the source/time index. Missing or failed polls never opt back into legacy."""
+    return (
+        conn.execute(
+            """SELECT 1 FROM quote_observations WHERE source IN (?,?,?)
+           AND observed_at<=? LIMIT 1""",
+            (_LOG, _LIVE, _ACK, _iso(cut)),
+        ).fetchone()
+        is not None
+    )
+
+
+def _checked_page(row: sqlite3.Row) -> Page | None:
+    if not row["summary"] or _sum(row["summary"]) != row["raw_sha256"]:
+        return None
+    try:
+        page = Page.model_validate_json(row["summary"])
+    except ValidationError:
+        return None
+    if (
+        row["observed_at"] != _iso(page.received)
+        or row["endpoint"] != page.target.key(page.market)
+        or not page.requested <= page.received <= page.published < page.target.cutoff
+    ):
+        return None
+    return page
+
+
+def _damaged_scope(
+    row: sqlite3.Row, cuts: dict[int, datetime]
+) -> tuple[int, Market] | None:
+    """Use the independent poll key to isolate an unreadable update."""
+    endpoint = str(row["endpoint"])
+    try:
+        fid = int(endpoint.partition(":")[0])
+    except ValueError:
+        return None
+    at = cuts.get(fid)
+    if at and _iso(at - MAX_QUOTE_AGE) <= row["observed_at"] <= _iso(at):
+        for market in MARKETS:
+            if endpoint.endswith(":" + market):
+                return fid, market
+    return None
+
+
 def latest(
     conn: sqlite3.Connection, cut_by_fixture: dict[int, datetime]
 ) -> dict[int, dict[Market, Page]]:
@@ -318,21 +363,21 @@ def latest(
         (_LIVE, _VERSION, _iso(start), _iso(end)),
     )
     for row in rows:
-        if not row["summary"] or _sum(row["summary"]) != row["raw_sha256"]:
-            continue
-        try:
-            page = Page.model_validate_json(row["summary"])
-        except ValidationError:
+        page = _checked_page(row)
+        if page is None:
+            # A newer unreadable observation may itself be the withdrawal.
+            if scope := _damaged_scope(row, cut_by_fixture):
+                fid, market = scope
+                prior = result.get(fid, {}).get(market)
+                if not prior or _iso(prior.received) <= row["observed_at"]:
+                    ties.add(scope)
             continue
         plan = page.target
         at = cut_by_fixture.get(plan.fid)
         if (
             at is None
             or at - page.received > MAX_QUOTE_AGE
-            or row["observed_at"] != _iso(page.received)
-            or row["endpoint"] != plan.key(page.market)
-            or not page.requested <= page.received <= page.published <= at
-            or page.published >= plan.cutoff
+            or page.published > at
             or plan.confirmed_at is None
             or not valid_identity(conn, plan, at)
         ):
@@ -342,7 +387,7 @@ def latest(
         if prev.received == page.received and prev.prices != page.prices:
             ties.add((plan.fid, page.market))
     for fid, market in ties:
-        result[fid].pop(market, None)
+        result.get(fid, {}).pop(market, None)
     return result
 
 

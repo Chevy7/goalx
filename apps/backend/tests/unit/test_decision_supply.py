@@ -269,3 +269,161 @@ def test_auxiliary_before_final_daytime_stop(db):
     plans = ds.calendar(db, at, auxiliary=True)
     assert len(plans) == 1
     assert plans[0].cutoff == ko - timedelta(minutes=65)
+
+
+def _had_receipt(db, path, at):
+    from goalx_backend.config import Settings
+    from goalx_backend.data.ingest import sporttery
+
+    date = "2026-11-20"
+    match = {
+        "matchId": 1234,
+        "sellStatus": "1",
+        "matchNumStr": "周五001",
+        "leagueAbbName": "英超",
+        "leagueAllName": "英超",
+        "homeTeamAllName": "主队",
+        "awayTeamAllName": "客队",
+        "matchDate": "2026-11-21",
+        "matchTime": "04:00:00",
+        "bettingSingle": 0,
+        "had": {
+            "h": "2.30",
+            "d": "3.30",
+            "a": "3.00",
+            "updateDate": date,
+            "updateTime": "20:55:00",
+        },
+        "poolList": [
+            {
+                "poolCode": "HAD",
+                "single": 0,
+                "allUp": 1,
+                "bettingAllup": 1,
+                "poolStatus": "Selling",
+            }
+        ],
+    }
+    payload = {
+        "errorCode": "0",
+        "value": {"matchInfoList": [{"businessDate": date, "subMatchList": [match]}]},
+    }
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    ) as client:
+        sporttery.capture_jingcai(db, Settings(), client, raw_root=path, now=at)
+
+
+def test_current_window_and_fixed_anchor_use_the_same_receipt(db, tmp_path):
+    import json
+
+    from goalx_backend.data import ops_sentinel
+    from goalx_backend.evaluation import baseline_freeze as bf
+
+    fid = _board(db)
+    at = BEAT + timedelta(hours=2)
+    cut = at + timedelta(minutes=15)
+    store = CorpusStore(tmp_path)
+    try:
+        assert _collect(db, store, at).run(ds.calendar(db, at))["published"] == 3
+    finally:
+        store.close()
+    _had_receipt(db, tmp_path, cut - timedelta(minutes=5))
+    matrix = ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=cut)
+    row = matrix["competitions"][0]
+    assert row["cid177_quoted_n"] == 1
+    assert row["cid47_pct"] == 100.0
+    stats = bf.freeze_anchor_baselines(
+        db, anchor_label="21:00", business_date="2026-11-20", cutoff_at=cut.isoformat()
+    )
+    assert stats.jc_frozen == stats.eu_frozen == 1
+    assert row["jc_pct"] == 100.0
+    assert (
+        db.execute(
+            "SELECT count(distinct cutoff_at) FROM market_baseline_snapshots"
+        ).fetchone()[0]
+        == 1
+    )
+    record = db.execute(
+        "SELECT evidence FROM market_baseline_snapshots WHERE source='eu_consensus'"
+    ).fetchone()
+    evidence = json.loads(record[0])
+    page = ds.latest(db, {fid: cut})[fid]["1x2"]
+    assert evidence["intraday"]["digest"] == page.digest
+    assert datetime.fromisoformat(evidence["intraday"]["published"]) == page.published
+    assert evidence["silver_built_at"] is None
+    later = cut + timedelta(minutes=16)
+    expired = ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=later)
+    assert expired["competitions"][0]["cid177_pct"] == 0
+    audit = bf.replay_eu_consensus(db, fid, later.isoformat())
+    assert audit is not None
+    assert audit["recorded_match"] is True
+
+
+def test_withdrawal_supersedes_old_complete_quotes(db, tmp_path):
+    from goalx_backend.data import ops_sentinel
+    from goalx_backend.evaluation import baseline_freeze as bf
+
+    fid = _board(db)
+    at = BEAT + timedelta(hours=2)
+    stamp = (at - timedelta(seconds=10)).isoformat()
+    oid = db.execute(
+        """INSERT INTO quote_observations
+          (source,observed_at,parse_version,raw_sha256,created_at)
+          VALUES('srct',?,'v1',?,?)""",
+        (stamp, "1" * 64, stamp),
+    ).lastrowid
+    db.executemany(
+        """INSERT INTO odds_snapshots
+          (fixture_id,market_code,selection_code,source,odds,
+           observed_at,captured_at,created_at,observation_id)
+          VALUES (?,'had',?,'srct:1x2:177',?,?,?,?,?)""",
+        [
+            (fid, sel, odd, stamp, stamp, stamp, oid)
+            for sel, odd in zip("hda", (2.1, 3.1, 4.1), strict=True)
+        ],
+    )
+    db.commit()
+    assert (
+        ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=at)["competitions"][
+            0
+        ]["cid177_quoted_n"]
+        == 1
+    )
+    store = CorpusStore(tmp_path)
+    try:
+        no_price = _one().replace(b"2.5|3.5|3", b"0|3.5|3")
+        assert (
+            _collect(db, store, at, body=no_price).run(ds.calendar(db, at))["withdrawn"]
+            == 1
+        )
+    finally:
+        store.close()
+    cut = at + timedelta(minutes=15)
+    matrix = ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=cut)
+    assert matrix["competitions"][0]["cid177_quoted_n"] == 0
+    stats = bf.freeze_anchor_baselines(
+        db, anchor_label="21:00", business_date="2026-11-20", cutoff_at=cut.isoformat()
+    )
+    assert stats.eu_absent == 1
+
+
+def test_damaged_withdrawal_blocks_preceding_version_for_that_market(db, tmp_path):
+    fid = _board(db)
+    store = CorpusStore(tmp_path)
+    try:
+        assert _collect(db, store, BEAT).run(ds.calendar(db, BEAT))["published"] == 3
+    finally:
+        store.close()
+    old = ds.latest(db, {fid: CUT})[fid]["1x2"]
+    later = BEAT + timedelta(minutes=2)
+    db.execute(
+        """INSERT INTO quote_observations
+      (source,observed_at,parse_version,raw_sha256,created_at,endpoint,summary)
+      SELECT source,?,parse_version,raw_sha256,created_at,endpoint,NULL
+      FROM quote_observations
+      WHERE source='srct-decision' AND endpoint=?""",
+        (later.isoformat(timespec="microseconds"), old.target.key("1x2")),
+    )
+    assert set(ds.latest(db, {fid: CUT})[fid]) == {"ah", "ou"}
+    assert ds.latest(db, {fid: BEAT})[fid]["1x2"] == old

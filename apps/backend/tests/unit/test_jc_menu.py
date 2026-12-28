@@ -1796,3 +1796,35 @@ def test_same_tick_menu_conflict_and_next_microsecond(db, tmp_path, reverse):
     assert actual is not None
     assert actual.oid == page
     assert actual.seen == later
+
+
+def test_fixed_anchor_uses_published_menu_and_honors_removal(db, tmp_path):
+    import json
+
+    from goalx_backend.data import ops_sentinel
+    from goalx_backend.evaluation import baseline_freeze as bf
+
+    now = T0 + timedelta(hours=2)
+    oid = _capture(
+        db, tmp_path, _switched_payload("101", formulas={"had": ["2x1"]}), now
+    )
+    later = now + timedelta(seconds=2)
+    _capture(db, tmp_path, _payload(), later)
+    stats = bf.freeze_anchor_baselines(
+        db, anchor_label="16:30", business_date="2026-10-17", cutoff_at=now.isoformat()
+    )
+    assert stats.jc_frozen == 1
+    record = db.execute(
+        "SELECT evidence FROM market_baseline_snapshots WHERE source='jc_official'"
+    ).fetchone()
+    assert json.loads(record[0])["observation_id"] == oid
+    stats = bf.freeze_anchor_baselines(
+        db,
+        anchor_label="21:00",
+        business_date="2026-10-17",
+        cutoff_at=later.isoformat(),
+    )
+    assert stats.jc_absent == 1
+    for at, expected in ((now, 100.0), (later, 0.0)):
+        matrix = ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=at)
+        assert matrix["competitions"][0]["jc_pct"] == expected
