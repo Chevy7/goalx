@@ -448,12 +448,13 @@ def test_pricing_confirm_cli_and_salestop_pit_isolation(
         dcon.close()
 
     assert report["matches_loaded"] == 1
-    assert report["splits"]["2025"]["kernel_had"]["n"] == 1
-    assert report["splits"]["2025"]["shin_1x2_had"]["n"] == 1
+    assert report["splits"]["2025"]["diagnostic_had"]["n"] == 1
+    assert report["splits"]["2025"]["kernel_had"]["n"] == 0
+    assert report["splits"]["2025"]["shin_1x2_had"]["n"] == 0
     assert report["splits"]["2025"]["kernel_hhad"]["n"] == 0  # no AH comparator
     assert report["splits"]["2025"]["sharp_ah_hhad"]["n"] == 0
     # Pre-stop home odds 1.80 wins 2-0 -> log_loss << 1.0 (post-stop 9.99 ignored).
-    assert report["splits"]["2025"]["kernel_had"]["log_loss"] < 1.0
+    assert report["splits"]["2025"]["diagnostic_had"]["log_loss"] < 1.0
     assert report["splits"]["2025"]["pit_provenance"] == {
         "live_observed_pit": 1,
         "historical_published_cut": 0,
@@ -529,10 +530,11 @@ def _assert_source_only_backfill(tmp_path: Path) -> None:
     finally:
         hist_con.close()
 
-    assert hist_report["splits"]["2016-2024"]["shin_1x2_had"]["n"] == 1
+    assert hist_report["splits"]["2016-2024"]["shin_1x2_had"]["n"] == 0
+    assert hist_report["splits"]["2016-2024"]["diagnostic_had"]["n"] == 1
     assert hist_report["evidence_grade"] == "B_SOURCE_CLOCK_RESEARCH"
     assert hist_report["splits"]["2016-2024"]["kernel_hhad"]["n"] == 0
-    assert hist_report["splits"]["2016-2024"]["kernel_had"]["log_loss"] < 1.0
+    assert hist_report["splits"]["2016-2024"]["diagnostic_had"]["log_loss"] < 1.0
     assert hist_report["splits"]["2016-2024"]["pit_provenance"] == {
         "live_observed_pit": 0,
         "historical_published_cut": 1,

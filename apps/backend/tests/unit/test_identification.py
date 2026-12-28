@@ -177,3 +177,19 @@ def test_five_marginals_one_covariance_and_closed_calibration_clock() -> None:
             )
             is None
         )
+
+
+def test_market_distributions_reprice_complete_matrix_without_certifying() -> None:
+    from goalx_backend.modelling.score_challenge import refit
+
+    result = _fit(_coherent())
+    assert result.identification
+    for model in ("skellam", "shared", "sarmanov"):
+        fitted = refit(result, model)
+        assert fitted
+        grid = fitted.matrix
+        assert sum(sum(r) for r in grid.grid) == pytest.approx(1.0)
+        assert min(min(r) for r in grid.grid) >= 0.0
+        assert grid.had()["h"] == pytest.approx(grid.hhad(-1)["h"] + grid.hhad(-1)["d"])
+        assert abs(grid.had()["h"] - result.matrix.had()["h"]) < 0.025
+    assert refit(replace(result, identification=None), "shared") is None

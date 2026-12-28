@@ -150,12 +150,16 @@ def _evaluate_match(
     if kernel.consensus_1x2 is not None and match.jc_had_odds is not None:
         had_out = _outcome_index(match.home_goals, match.away_goals)
         k, c = kernel.matrix.had(), kernel.consensus_1x2
-        metrics["kernel_had"].add((k["h"], k["d"], k["a"]), had_out)
-        metrics["shin_1x2_had"].add((c["h"], c["d"], c["a"]), had_out)
+        metrics["diagnostic_had"].add((k["h"], k["d"], k["a"]), had_out)
+        if all(kernel.verdict("had", code).identifiable for code in SELECTIONS):
+            metrics["kernel_had"].add((k["h"], k["d"], k["a"]), had_out)
+            metrics["shin_1x2_had"].add((c["h"], c["d"], c["a"]), had_out)
     gl = match.jc_hhad_goal_line
     if gl is not None:
         baseline = hhad_benchmark(match.market_inputs.quotes_ah, gl)
-        if baseline is None:
+        if baseline is None or not all(
+            kernel.verdict("hhad", code, gl).identifiable for code in SELECTIONS
+        ):
             return
         outcome = _hhad_outcome_index(match.home_goals, match.away_goals, gl)
         h, d, a = (float(kernel.matrix.hhad(gl)[s]) for s in SELECTIONS)
@@ -202,6 +206,7 @@ def run_corpus_pricing_confirmation(
     )
     splits: dict[str, dict[str, _MarketAccum]] = {
         name: {
+            "diagnostic_had": _MarketAccum(),
             "kernel_had": _MarketAccum(),
             "shin_1x2_had": _MarketAccum(),
             "kernel_hhad": _MarketAccum(),
