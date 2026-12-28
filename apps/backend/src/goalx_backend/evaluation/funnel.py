@@ -22,6 +22,15 @@ LOW_TARGET = 20000
 HIGH_TARGET = 80000
 
 
+def registered(scope: set[str], exposure: Exposure) -> bool:
+    """A known game cannot be moved to any other approved sales day."""
+    day = exposure.day
+    return f"day:{day}" in scope and all(
+        f"fixture:{event}" in scope and f"opportunity:{day}:{event}" in scope
+        for event in exposure.events
+    )
+
+
 @dataclass(frozen=True)
 class Stage:
     """Exact source manifest and keys before any file, cache or label is opened."""
@@ -91,9 +100,7 @@ class Stage:
         if days is not None and {f"day:{d}" for d in days} != scoped_days:
             raise PermissionError("wrong calendar")
         for x in exposures:
-            if f"day:{x.day}" not in allowed or any(
-                "fixture:" + k not in allowed for k in x.events
-            ):
+            if not registered(allowed, x):
                 raise PermissionError("unexpected exposure")
 
 

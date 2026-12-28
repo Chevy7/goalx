@@ -30,8 +30,10 @@ INPUT = Inputs(
     generation="v1",
 )
 DAYS = tuple(D + timedelta(weeks=n) for n in range(60))
-SCOPE = tuple("day:" + d.isoformat() for d in DAYS) + tuple(
-    f"fixture:{n}" for n in range(60)
+SCOPE = (
+    tuple("day:" + d.isoformat() for d in DAYS)
+    + tuple(f"fixture:{n}" for n in range(60))
+    + tuple(f"opportunity:{day}:{n}" for n, day in enumerate(DAYS))
 )
 
 
@@ -65,11 +67,11 @@ def prepare(p: Path, plan: Protocol, *, signed=True):
     with ledger(p, create=True) as store:
         store.append(
             [
-                Entry("coverage", "all", "all", SCOPE, H),
+                Entry("coverage", "all", "all", plan.keys, H),
                 Entry("manifest", "v1", "all", (), H),
             ]
         )
-        store.reserve(plan.reservation, SCOPE, history_receipt="all")
+        store.reserve(plan.reservation, plan.keys, history_receipt="all")
         if signed:
             store.append(
                 [
@@ -121,7 +123,7 @@ def test_preflight_human_review_and_post_freeze_alias_leak(tmp_path):
     with ledger(p) as store:
         store.append(
             [
-                Entry("alias", "m", "all", (SCOPE[-1], "jc:5"), H),
+                Entry("alias", "m", "all", ("fixture:59", "jc:5"), H),
                 Entry("touch", "dev", "all", ("jc:5",), H),
             ]
         )
@@ -244,3 +246,43 @@ def test_separate_losses_are_not_released_capital_or_extra_decisions(tmp_path):
     split = cashflow([first, replace(first, order="c")], DAYS)
     assert split["exposure"]["tickets"] == 2
     assert split["decisions"] == 1
+
+
+@pytest.mark.parametrize("count", [0, 1, 34])
+def test_insufficient_fixture_capacity_cannot_consume_confirmation(tmp_path, count):
+    p = tmp_path / "preflight.sqlite"
+    good = protocol()
+    keys = SCOPE[: len(DAYS)] + tuple(f"fixture:{i}" for i in range(count))
+    if count:
+        keys += tuple(f"opportunity:{day}:{n % count}" for n, day in enumerate(DAYS))
+    plan = good.model_copy(update={"keys": keys})
+    prepare(p, plan)
+    with pytest.raises(ValidationError, match="independent exposure"):
+        freeze(p, plan)
+    with ledger(p, readonly=True) as journal:
+        assert journal.record("freeze", "quant-credibility-20261227") is None
+        assert journal.access().status(keys[0]) == Status.RESERVED
+
+
+def test_early_fixtures_do_not_fabricate_later_coverage():
+    # 60 games and 60 weeks. All but one game appear only in the first week.
+    keys = (
+        SCOPE[: 2 * len(DAYS)]
+        + tuple(f"opportunity:{DAYS[0]}:{i}" for i in range(len(DAYS)))
+        + tuple(f"opportunity:{day}:0" for day in DAYS[1:])
+    )
+    with pytest.raises(ValidationError, match="independent exposure"):
+        Protocol.model_validate({**protocol().model_dump(), "keys": keys})
+
+
+def test_approved_days_and_fixtures_cannot_be_crossed(tmp_path):
+    from goalx_backend.evaluation.cash_replay import Receipt
+    from goalx_backend.evaluation.exposure import Exposure
+
+    p = tmp_path / "cross.sqlite"
+    good = protocol()
+    prepare(p, good)
+    freeze(p, good)
+    wrong = Receipt("b", Exposure(DAYS[0], ("1",), "jc:x", 2), DAYS[0], 1, 0, "v")
+    with pytest.raises(ValueError, match="unregistered event"):
+        run_once(p, good, INPUT, lambda: Replay(DAYS, (wrong,), (wrong,)))

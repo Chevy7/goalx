@@ -206,8 +206,8 @@ def test_capped_pool_groups_conflicting_tax_interpretations_and_calendar():
     assert list(history["rolling_12m"].values())[-1] == -4
 
 
-def test_same_day_baseline_and_approval_gate():
-    from goalx_backend.data.research_ledger import Access
+def test_same_day_baseline_and_approval_gate(tmp_path):
+    from goalx_backend.data.research_ledger import Entry, ledger
     from goalx_backend.evaluation.cash_replay import Receipt
     from goalx_backend.evaluation.funnel import Replay, Stage, develop
 
@@ -215,21 +215,41 @@ def test_same_day_baseline_and_approval_gate():
     with pytest.raises(ValueError, match="budget"):
         Replay((D,), (a,), ()).reports()
     first = Stage(
-        "pool", "v", (f"day:{D}", "fixture:42"), "a", "spec", "strict_change_5m"
+        "pool",
+        "v",
+        (f"day:{D}", "fixture:42", f"opportunity:{D}:42"),
+        "a",
+        "spec",
+        "strict_change_5m",
     )
-    evidence = Access(
-        frozenset(first.population),
-        frozenset(),
-        {"E": 5},
-        frozenset({"v", "spec", "signed"}),
-        grants=frozenset(
-            {
-                ("trial", first.trial, "E", "spec"),
-                ("scope", first.trial, "E", first.binding.origin),
-                ("approval", "payment:" + first.binding.origin, "pool", "signed"),
-            }
+    path = tmp_path / "scope.sqlite"
+    with ledger(path, create=True) as journal:
+        journal.append(
+            [
+                Entry("manifest", "v", "E", (), "v"),
+                Entry("manifest", "design", "E", (), "spec"),
+                Entry("touch", "a", "E", first.population, "v"),
+                Entry("trial", first.trial, "E", (), "spec"),
+                first.binding,
+                Entry(
+                    "approval", "payment:" + first.binding.origin, "pool", (), "signed"
+                ),
+            ]
+        )
+    with ledger(path, readonly=True) as journal:
+        evidence = journal.access()
+    other = D + timedelta(days=1)
+    joined = replace(
+        first,
+        population=(
+            *first.population,
+            f"day:{other}",
+            "fixture:43",
+            f"opportunity:{other}:43",
         ),
     )
+    with pytest.raises(PermissionError, match="exposure"):
+        joined.check([replace(X, day=other)])
 
     def denied():
         pytest.fail("payment evidence not approved")

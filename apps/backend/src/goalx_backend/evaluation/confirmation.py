@@ -16,11 +16,14 @@ from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import maximum_bipartite_matching
 
 from goalx_backend.data.research_ledger import Entry, SampleTouchLedger, Status, ledger
 from goalx_backend.evaluation.block_power import MIN_CLUSTERS
-from goalx_backend.evaluation.funnel import Replay, verdict
+from goalx_backend.evaluation.funnel import Replay, registered, verdict
 
 type Hash = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
 type Name = Annotated[str, Field(min_length=1)]
@@ -51,6 +54,41 @@ class Inputs(_Frozen):
     manifest: Hash
     inputs: Hash
     generation: Name
+
+
+def _cluster_ceiling(days: tuple[date, ...], keys: tuple[str, ...]) -> int:
+    """
+    Each independent cluster needs a distinct fixture and a distinct week.
+
+    A sparse matching bounds the count even when many games occur in one week
+    and one game reappears across many weeks. Tax and campaign links may lower it.
+    """
+    scope = set(keys)
+    calendar = {str(d): d.isocalendar()[:2] for d in days}
+    weeks = {w: i for i, w in enumerate(sorted(set(calendar.values())))}
+    events: dict[str, int] = {}
+    rows, cols = [], []
+    for key in keys:
+        if not key.startswith("opportunity:"):
+            continue
+        day, _, game = key.removeprefix("opportunity:").partition(":")
+        if (
+            day not in calendar
+            or not game.strip()
+            or game.strip() != game
+            or f"fixture:{game}" not in scope
+        ):
+            raise ValueError("invalid independent exposure key")
+        rows.append(weeks[calendar[day]])
+        cols.append(events.setdefault(game, len(events)))
+    if not rows:
+        return 0
+    matrix = csr_matrix(
+        (np.ones(len(rows), dtype=bool), (rows, cols)), shape=(len(weeks), len(events))
+    )
+    return int(
+        np.count_nonzero(maximum_bipartite_matching(matrix, perm_type="column") >= 0)
+    )
 
 
 class Protocol(_Frozen):
@@ -100,7 +138,7 @@ class Protocol(_Frozen):
         if (
             self.expected_tickets < self.min_tickets
             or not self.min_clusters <= self.expected_clusters <= self.expected_tickets
-            or self.expected_clusters > len({d.isocalendar()[:2] for d in self.days})
+            or self.expected_clusters > _cluster_ceiling(self.days, self.keys)
         ):
             raise ValueError("insufficient independent exposure")
         return self
@@ -162,7 +200,7 @@ def _evaluate(plan: Protocol, data: Replay) -> dict[str, Any]:
         raise ValueError("different opportunity calendar")
     scope = set(plan.keys)
     for r in (*data.candidate, *data.control):
-        if any("fixture:" + x not in scope for x in r.exposure.events):
+        if not registered(scope, r.exposure):
             raise ValueError("unregistered event")
     candidate, control = data.reports()
     if max(candidate["required_capital"], control["required_capital"]) > plan.bankroll:
