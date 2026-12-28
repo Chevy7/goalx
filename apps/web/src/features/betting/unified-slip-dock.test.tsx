@@ -3,8 +3,11 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import type { LegRef } from "../../api/goalx";
 import { basketActions, removeUnifiedLeg } from "../../lib/basket-store";
+import { mockEvaluateTaxCliff } from "../../mocks/handlers";
 import { server } from "../../mocks/server";
+import { demoProbability, mockSelection } from "../../mocks/valuations";
 import { UnifiedSlipDock } from "./unified-slip-dock";
 
 function renderDock() {
@@ -30,6 +33,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 1,
+				valuation: mockSelection(1, "had", "h", 1.66, null),
 				match_code: "周三001",
 				home_team: "阿森纳",
 				away_team: "拜仁",
@@ -44,6 +48,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHhadLegs([
 			{
 				fixture_id: 4,
+				valuation: mockSelection(4, "hhad", "h", 2.42, -1),
 				match_code: "周三004",
 				home_team: "巴萨",
 				away_team: "皇马",
@@ -54,8 +59,7 @@ describe("UnifiedSlipDock", () => {
 				label: "让球胜",
 				odds: 2.42,
 				single_eligible: true,
-				probability: 0.44,
-				sigma_p: 0.015,
+
 				request_id: "leg-hhad-4",
 			},
 		]);
@@ -94,6 +98,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 7,
+				valuation: mockSelection(7, "had", "h", 2.0, null),
 				match_code: "周三007",
 				home_team: "国米",
 				away_team: "尤文",
@@ -108,6 +113,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setGoalsLegs([
 			{
 				fixture_id: 7,
+				valuation: mockSelection(7, "ttg", "s2", 3.4, null),
 				match_code: "周三007",
 				home_team: "国米",
 				away_team: "尤文",
@@ -140,6 +146,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHhadLegs([
 			{
 				fixture_id: 21,
+				valuation: mockSelection(21, "hhad", "h", 5.0, -1, 0.75),
 				match_code: "周四001",
 				home_team: "利物浦",
 				away_team: "热刺",
@@ -150,12 +157,12 @@ describe("UnifiedSlipDock", () => {
 				label: "让球胜",
 				odds: 5.0,
 				single_eligible: true,
-				probability: 0.35,
-				sigma_p: 0.01,
+
 				request_id: "hhad-21",
 			},
 			{
 				fixture_id: 22,
+				valuation: mockSelection(22, "hhad", "a", 2.1, 1),
 				match_code: "周四002",
 				home_team: "曼城",
 				away_team: "切尔西",
@@ -166,14 +173,14 @@ describe("UnifiedSlipDock", () => {
 				label: "让球负",
 				odds: 2.1,
 				single_eligible: true,
-				probability: 0.5,
-				sigma_p: 0.01,
+
 				request_id: "hhad-22",
 			},
 		]);
 		basketActions.setGoalsLegs([
 			{
 				fixture_id: 23,
+				valuation: mockSelection(23, "crs", "1:0", 6.5, null),
 				match_code: "周四003",
 				home_team: "米兰",
 				away_team: "罗马",
@@ -202,8 +209,9 @@ describe("UnifiedSlipDock", () => {
 		const submitBtn = screen.getByTestId("unified-slip-submit");
 		expect(submitBtn).toBeDisabled();
 		fireEvent.click(screen.getByTestId("tax-cliff-override-checkbox"));
-		expect(submitBtn).not.toBeDisabled();
-
+		expect(submitBtn).toBeDisabled();
+		basketActions.setStake("100");
+		await waitFor(() => expect(submitBtn).toBeEnabled());
 		fireEvent.click(submitBtn);
 		expect(await screen.findByTestId("unified-slip-notice")).toHaveTextContent("服务器拒绝建注");
 	});
@@ -212,6 +220,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 31,
+				valuation: mockSelection(31, "had", "h", 1.66, null),
 				match_code: "周五001",
 				home_team: "阿森纳",
 				away_team: "热刺",
@@ -224,6 +233,7 @@ describe("UnifiedSlipDock", () => {
 			},
 			{
 				fixture_id: 32,
+				valuation: mockSelection(32, "had", "d", 3.5, null),
 				match_code: "周五002",
 				home_team: "巴萨",
 				away_team: "塞维利亚",
@@ -245,7 +255,9 @@ describe("UnifiedSlipDock", () => {
 		expect(screen.getByTestId("unified-slip-submit")).toBeDisabled();
 
 		// Error state must also fail closed (never unlock submit).
-		server.use(http.post("*/api/v1/tax-cliff/evaluate", () => HttpResponse.json({ detail: "boom" }, { status: 500 })));
+		server.use(
+			http.post("*/api/v1/bets/ticket-valuation", () => HttpResponse.json({ detail: "boom" }, { status: 500 })),
+		);
 		basketActions.setStake("200");
 		await waitFor(() => {
 			expect(screen.getByTestId("tax-cliff-error")).toBeInTheDocument();
@@ -257,6 +269,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 41,
+				valuation: mockSelection(41, "had", "h", 2.2, null),
 				match_code: "周六001",
 				home_team: "利物浦",
 				away_team: "曼城",
@@ -308,6 +321,23 @@ describe("UnifiedSlipDock", () => {
 		};
 		server.use(
 			http.get("*/api/v1/bets/tax-group-exposure", () => HttpResponse.json(openExposure)),
+			http.post("*/api/v1/bets/ticket-valuation", async ({ request }) => {
+				const { legs, stake, mode } = (await request.json()) as { legs: LegRef[]; stake: number; mode: string };
+				const p = demoProbability(legs);
+				const cliff = mockEvaluateTaxCliff({
+					leg_odds: legs.map((l) => l.quoted_odds),
+					stake,
+					same_group_existing_prize: mode === "live" ? 8000 : 0,
+					conservative_prob: p,
+				});
+				return HttpResponse.json({
+					valuation_ids: legs.map((l) => l.valuation_id),
+					cliff,
+					p_lower: p,
+					after_tax_lower: cliff.after_tax_ev,
+					reasons: cliff.zone === "tax_free" ? [] : ["tax_exposure_blocked"],
+				});
+			}),
 			http.post("*/api/v1/bets", () =>
 				HttpResponse.json(
 					{
@@ -350,6 +380,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 15,
+				valuation: mockSelection(15, "had", "a", 2.2, null),
 				match_code: "周六015",
 				business_date: "2026-12-27",
 				home_team: "队C",
@@ -409,6 +440,7 @@ describe("UnifiedSlipDock", () => {
 					candidates: [
 						{
 							fixture_id: 88,
+							valuation: mockSelection(88, "had", "h", 1.48, null),
 							match_code: "周日008",
 							business_date: "2026-12-28",
 							home_team: "巴萨",
@@ -438,6 +470,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 77,
+				valuation: mockSelection(77, "had", "h", 1.92, null),
 				match_code: "周六077",
 				business_date: "2026-12-27",
 				home_team: "阿森纳",
@@ -469,6 +502,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 91,
+				valuation: mockSelection(91, "had", "h", 2.0, null),
 				match_code: "周六091",
 				business_date: "2026-12-27",
 				home_team: "曼城",
@@ -500,6 +534,7 @@ describe("UnifiedSlipDock", () => {
 					candidates: [
 						{
 							fixture_id: 101,
+							valuation: mockSelection(101, "hhad", "a", 1.72, -1),
 							match_code: "周六101",
 							business_date: "2026-12-27",
 							home_team: "甲",
@@ -530,6 +565,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 92,
+				valuation: mockSelection(92, "had", "h", 1.92, null),
 				match_code: "周六092",
 				business_date: "2026-12-27",
 				home_team: "主",
@@ -572,6 +608,7 @@ describe("UnifiedSlipDock", () => {
 					candidates: [
 						{
 							fixture_id: 102,
+							valuation: mockSelection(102, "ttg", "s2", 3.1, null),
 							match_code: "周六102",
 							business_date: "2026-12-27",
 							home_team: "丙",
@@ -639,6 +676,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 93,
+				valuation: mockSelection(93, "had", "h", 1.92, null),
 				match_code: "周六093",
 				business_date: "2026-12-27",
 				home_team: "主A",
@@ -750,6 +788,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 201,
+				valuation: mockSelection(201, "had", "h", 2.0, null),
 				match_code: "周日201",
 				business_date: "2026-12-27",
 				home_team: "甲",
@@ -763,6 +802,7 @@ describe("UnifiedSlipDock", () => {
 			},
 			{
 				fixture_id: 202,
+				valuation: mockSelection(202, "had", "h", 1.9, null),
 				match_code: "周日202",
 				business_date: "2026-12-27",
 				home_team: "丙",
@@ -792,8 +832,17 @@ describe("UnifiedSlipDock", () => {
 		expect(screen.getByTestId("unified-slip-legs")).not.toHaveTextContent("周日201");
 		expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("周日202");
 
-		// Click retry with new price -> submits B at 1.78 keeping stable idempotency key req-b-202
+		// Accept a new verified price, then explicitly confirm submission under the same request id.
+		server.use(
+			http.get("*/api/v1/fixtures/202/research", () =>
+				HttpResponse.json({ fixture_id: 202, valuations: [mockSelection(202, "had", "h", 1.78)] }),
+			),
+		);
 		fireEvent.click(screen.getByTestId("unified-slip-retry-new-price"));
+		await waitFor(() => expect(screen.queryByTestId("unified-slip-retry-new-price")).not.toBeInTheDocument());
+		expect(postedPayloads).toHaveLength(2);
+		await waitFor(() => expect(screen.getByTestId("unified-slip-submit")).toBeEnabled());
+		fireEvent.click(screen.getByTestId("unified-slip-submit"));
 		await waitFor(() => {
 			expect(screen.getByTestId("unified-slip-notice")).toHaveTextContent("#102");
 		});
@@ -805,11 +854,11 @@ describe("UnifiedSlipDock", () => {
 	});
 
 	it("Ex-A1: handles 409 intent_conflict recovery without double bet and submits 2串1 Kelly as 1 joint unit with one-click even-stake fill", async () => {
-		const capturedKelly = { tickets: [] as Array<{ leg_odds: number[] }> };
+		const capturedKelly = { tickets: [] as Array<{ legs: LegRef[] }> };
 		server.use(
 			http.get("*/api/v1/bankroll", () => HttpResponse.json({ balance: 10000, updated_at: "2026-12-27T00:00:00Z" })),
 			http.post("*/api/v1/portfolio-kelly/recommend", async ({ request }) => {
-				const body = (await request.json()) as { tickets: Array<{ leg_odds: number[] }> };
+				const body = (await request.json()) as { tickets: Array<{ legs: LegRef[] }> };
 				capturedKelly.tickets = body.tickets;
 				return HttpResponse.json({
 					bankroll: 10000,
@@ -850,6 +899,7 @@ describe("UnifiedSlipDock", () => {
 		basketActions.setHadLegs([
 			{
 				fixture_id: 201,
+				valuation: mockSelection(201, "had", "h", 2.0, null),
 				match_code: "周日201",
 				business_date: "2026-12-27",
 				home_team: "甲",
@@ -863,6 +913,7 @@ describe("UnifiedSlipDock", () => {
 			},
 			{
 				fixture_id: 202,
+				valuation: mockSelection(202, "had", "h", 1.8, null),
 				match_code: "周日202",
 				business_date: "2026-12-27",
 				home_team: "丙",
@@ -882,7 +933,7 @@ describe("UnifiedSlipDock", () => {
 		fireEvent.click(await screen.findByTestId("unified-slip-kelly-btn"));
 		expect(await screen.findByTestId("unified-slip-kelly-result")).toHaveTextContent("¥246");
 		expect(capturedKelly.tickets).toHaveLength(1);
-		expect(capturedKelly.tickets[0]?.leg_odds).toEqual([2.0, 1.8]);
+		expect(capturedKelly.tickets[0]?.legs.map((l) => l.quoted_odds)).toEqual([2.0, 1.8]);
 
 		// One-click fill sets stake input to even RMB 246
 		fireEvent.click(screen.getByTestId("unified-slip-kelly-apply"));
@@ -898,4 +949,35 @@ describe("UnifiedSlipDock", () => {
 		fireEvent.click(screen.getByTestId("unified-slip-restore-conflict"));
 		expect(await screen.findByText(/统一选注坞为空/)).toBeInTheDocument();
 	});
+});
+
+it("keeps a legacy draft without inferring a price, requires explicit revaluation", async () => {
+	basketActions.setHadLegs([
+		{
+			fixture_id: 1,
+			match_code: "早001",
+			home_team: "A",
+			away_team: "B",
+			kickoff_utc: "2099-12-26T10:10:00Z",
+			selection: "h",
+			odds: 1.92,
+			single_eligible: true,
+			request_id: "old",
+			probability: { value: 0.99, source: "today-list:eu_prob", at: null },
+		},
+	]);
+	basketActions.setStake("100");
+	renderDock();
+	const submit = await screen.findByTestId("unified-slip-submit");
+	expect(submit).toBeDisabled();
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("@1.92");
+	await waitFor(() => expect(screen.getByText("重新估值")).toBeEnabled());
+	server.use(
+		http.get("*/api/v1/fixtures/1/research", () =>
+			HttpResponse.json({ fixture_id: 1, valuations: [mockSelection(1, "had", "h", 1.92)] }),
+		),
+	);
+	fireEvent.click(screen.getByText("重新估值"));
+	await waitFor(() => expect(submit).toBeEnabled());
+	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("EV下界 +5.00%");
 });

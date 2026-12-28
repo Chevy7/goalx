@@ -12,18 +12,16 @@ from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import connect, migrate
 from goalx_backend.main import create_app
-from goalx_backend.modelling.goals import conservative_goals_prob_lower, goals_ev_lower
+from goalx_backend.modelling.calibrated import Estimate
 from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.models import MatchCodeInput, Tier
 
 
 def test_ex_a4_conservative_tail_penalty_blocks_longshot_noise() -> None:
     """Ex-A4: CRS 4:2 @80.00 with p=0.015 has point EV +20% but EV_lower < 0."""
-    p_low = conservative_goals_prob_lower(0.015, tier_multiplier=1.0)
-    assert 0.007 <= p_low <= 0.009
-    ev_low = goals_ev_lower(0.015, 80.0, tier_multiplier=1.0)
-    assert ev_low is not None
-    assert ev_low < -0.25
+    envelope = Estimate(0.015, 0.005, 0.010)
+    assert envelope.lower == 0.0075
+    assert envelope.lower * 80 - 1 < -0.25
 
 
 def test_research_exposes_hhad_ttg_crs_quotes_book_structure_and_rest_days(  # noqa: PLR0915
@@ -192,21 +190,23 @@ def test_research_exposes_hhad_ttg_crs_quotes_book_structure_and_rest_days(  # n
         assert body["hhad_quote"] is not None
         assert body["hhad_quote"]["goal_line"] == -1.0
         assert body["hhad_quote"]["odds"]["h"] == 3.40
-        assert body["hhad_quote"]["ev_lower"]["h"] is not None
+        assert body["hhad_quote"]["ev_lower"] is None
+        assert body["hhad_quote"]["pickable"] is False
+        assert body["valuations"] == []
 
         assert body["ttg_quote"] is not None
         ttg_by_code = {s["code"]: s for s in body["ttg_quote"]["selections"]}
         assert ttg_by_code["2"]["odds"] == 3.40
-        assert ttg_by_code["2"]["ev_lower"] is not None
+        assert ttg_by_code["2"]["ev_lower"] is None
 
         assert body["crs_quote"] is not None
         crs_by_code = {s["code"]: s for s in body["crs_quote"]["selections"]}
         assert crs_by_code["2:1"]["odds"] == 8.50
-        assert crs_by_code["2:1"]["ev_lower"] is not None
+        assert crs_by_code["2:1"]["ev_lower"] is None
         # Long-shot 4:2 @80.00 tail guard
         assert crs_by_code["4:2"]["ev"] is not None
-        assert crs_by_code["4:2"]["ev_lower"] is not None
-        assert crs_by_code["4:2"]["ev_lower"] < crs_by_code["4:2"]["ev"]
+        assert crs_by_code["4:2"]["ev_lower"] is None
+        assert crs_by_code["4:2"]["ev"] is not None
 
         # Honest schedule context: home had fixture 4.0 days ago, away had none
         assert body["half_npxg_card"]["home_rest_days"] == 4.0
@@ -222,4 +222,4 @@ def test_research_exposes_hhad_ttg_crs_quotes_book_structure_and_rest_days(  # n
         assert len(g_rows) == 1
         g_crs = {s["code"]: s for s in g_rows[0]["crs"]["selections"]}
         assert g_crs["2:1"]["ev_lower"] == crs_by_code["2:1"]["ev_lower"]
-        assert g_crs["4:2"]["p_lower"] is not None
+        assert g_crs["4:2"]["p_lower"] is None

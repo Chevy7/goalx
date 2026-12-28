@@ -14,7 +14,6 @@ import { GlossaryTerm } from "../components/glossary-term";
 import {
 	EligibilityBadge,
 	euObservedAt,
-	evClass,
 	evText,
 	isPickable,
 	kickoffInfo,
@@ -38,6 +37,7 @@ import {
 } from "../lib/book-devig";
 import { fixtureNotesKey, fixtureResearchKey } from "../lib/query-keys";
 import type { DeskSearch, FixtureDetailTab } from "../lib/route-search";
+import { eligible, formatValuation, selectionSnapshot } from "../lib/selection-valuation";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 import { useWorkstation, workstationActions } from "../lib/workstation-store";
@@ -221,6 +221,8 @@ export function FixtureResearchPage() {
 			);
 			return;
 		}
+		const valuation = selectionSnapshot(data, market, code, odds);
+		if (data.valuations !== undefined && (!valuation || !eligible(valuation, now))) return;
 		basketActions.setGoalsLegs([
 			...rawBasket.goalsLegs,
 			{
@@ -234,7 +236,8 @@ export function FixtureResearchPage() {
 				selection: code,
 				label,
 				odds,
-				ev: evValue,
+				ev: valuation?.ev_lower ?? evValue,
+				valuation,
 				request_id: newRequestId(),
 			},
 		]);
@@ -244,7 +247,8 @@ export function FixtureResearchPage() {
 		if (!data?.hhad_quote || asOf) return;
 		const line = data.hhad_quote.goal_line ?? 0;
 		const lineText = line > 0 ? `+${line}` : String(line);
-		const prob = data.hhad_quote.probability?.[sel] ?? null;
+		const valuation = selectionSnapshot(data, "hhad", sel, odds, data.hhad_quote.goal_line);
+		if (!valuation || !eligible(valuation, now)) return;
 		const reqId = `research-hhad-${data.fixture_id}-${sel}-${line}`;
 		basketActions.toggleHhadLeg({
 			fixture_id: data.fixture_id,
@@ -258,9 +262,8 @@ export function FixtureResearchPage() {
 			goal_line: data.hhad_quote.goal_line ?? null,
 			label: `让球${lineText} ${SELECTION_LABELS[sel]}`,
 			odds,
-			single_eligible: data.hhad_quote.single_eligible ?? false,
-			probability: prob,
-			sigma_p: data.kernel_lab?.sigma_p ?? null,
+			single_eligible: valuation.single_eligible,
+			valuation,
 			request_id: reqId,
 		});
 	}
@@ -272,9 +275,27 @@ export function FixtureResearchPage() {
 	const selectedCrsCodes = new Set(
 		rawBasket.goalsLegs.filter((l) => l.fixture_id === fixtureId && l.market === "crs").map((l) => l.selection),
 	);
-	const canPickCrs = Boolean(data && !asOf && (data.crs_quote?.pickable ?? canPick));
-	const canPickTtg = Boolean(data && !asOf && (data.ttg_quote?.pickable ?? canPick));
-	const canPickHhad = Boolean(data && !asOf && (data.hhad_quote?.pickable ?? canPick));
+	const canPickCrs = Boolean(
+		data &&
+			!asOf &&
+			(data.valuations === undefined
+				? data.crs_quote?.pickable === true
+				: data.valuations.some((v) => v.market_code === "crs" && eligible(v, now))),
+	);
+	const canPickTtg = Boolean(
+		data &&
+			!asOf &&
+			(data.valuations === undefined
+				? data.ttg_quote?.pickable === true
+				: data.valuations.some((v) => v.market_code === "ttg" && eligible(v, now))),
+	);
+	const canPickHhad = Boolean(
+		data &&
+			!asOf &&
+			(data.valuations === undefined
+				? data.hhad_quote?.pickable === true
+				: data.valuations.some((v) => v.market_code === "hhad" && eligible(v, now))),
+	);
 
 	const jcHadDevig = data ? computeBookDevig(data.jc_odds, null) : null;
 	const jcHhadDevig = data?.hhad_quote ? computeBookDevig(data.hhad_quote.odds, null) : null;
@@ -498,7 +519,7 @@ export function FixtureResearchPage() {
 																		—
 																	</span>
 																) : (
-																	<span key={sel} className={`mr-1.5 ${evClass(value)}`}>
+																	<span key={sel} className={`mr-1.5 text-muted-foreground`}>
 																		{SELECTION_LABELS[sel]} {evText(value)}
 																	</span>
 																);
@@ -822,18 +843,24 @@ export function FixtureResearchPage() {
 										<div className="grid grid-cols-3 gap-2">
 											{SELECTIONS.map((sel) => {
 												const odds = data.hhad_quote?.odds[sel] ?? null;
-												const evLow = data.hhad_quote?.ev_lower?.[sel] ?? null;
+
 												const inBasket = rawBasket.hhadLegs.some(
 													(l) => l.fixture_id === data.fixture_id && l.selection === sel,
 												);
-												const positive = canPickHhad && evLow !== null && evLow > 0;
+												const row = selectionSnapshot(data, "hhad", sel, odds ?? 0, data.hhad_quote?.goal_line);
+												const evLow =
+													row?.ev_lower ??
+													(data.valuations === undefined ? (data.hhad_quote?.ev_lower?.[sel] ?? null) : null);
+												const allowed = canPickHhad && (data.valuations === undefined || (!!row && eligible(row, now)));
+												const positive = allowed && evLow !== null && evLow > 0;
 												return (
 													<button
 														key={sel}
 														type="button"
+														title={row ? formatValuation(row) : undefined}
 														data-testid={`pick-hhad-${sel}`}
 														aria-pressed={inBasket}
-														disabled={!canPickHhad || odds === null || odds <= 1}
+														disabled={!allowed || odds === null || odds <= 1}
 														onClick={() => odds !== null && toggleResearchHhadLeg(sel, odds)}
 														className={`flex items-center justify-between rounded border px-2.5 py-1.5 ${TABULAR_NUMS} ${
 															inBasket
@@ -846,7 +873,7 @@ export function FixtureResearchPage() {
 														<span>让{SELECTION_LABELS[sel]}</span>
 														<span className="font-mono">
 															{odds ? `@${odds.toFixed(2)}` : "—"}
-															{evLow !== null ? ` (${evLow >= 0 ? "+" : ""}${(evLow * 100).toFixed(1)}%)` : ""}
+															{evLow !== null ? ` (${evLow >= 0 ? "+" : ""}${(evLow * 100).toFixed(2)}%)` : ""}
 														</span>
 													</button>
 												);
@@ -869,15 +896,18 @@ export function FixtureResearchPage() {
 												const inBasket = rawBasket.goalsLegs.some(
 													(l) => l.fixture_id === data.fixture_id && l.market === "ttg" && l.selection === sel.code,
 												);
-												const positive = canPickTtg && evLow !== null && evLow > 0;
+												const row = selectionSnapshot(data, "ttg", sel.code, odds ?? 0);
+												const allowed = canPickTtg && (data.valuations === undefined || (!!row && eligible(row, now)));
+												const positive = allowed && evLow !== null && evLow > 0;
 												const labelText = sel.code === "7" ? "7+球" : `${sel.code}球`;
 												return (
 													<button
 														key={sel.code}
 														type="button"
+														title={row ? formatValuation(row) : undefined}
 														data-testid={`pick-ttg-${sel.code}`}
 														aria-pressed={inBasket}
-														disabled={!canPickTtg || odds === null || odds <= 1}
+														disabled={!allowed || odds === null || odds <= 1}
 														onClick={() =>
 															odds !== null &&
 															toggleResearchGoalsLeg({
@@ -918,15 +948,18 @@ export function FixtureResearchPage() {
 												const odds = s.odds ?? null;
 												const evLow = s.ev_lower ?? null;
 												const inBasket = selectedCrsCodes.has(s.code);
-												const positive = canPickCrs && evLow !== null && evLow > 0;
+												const row = selectionSnapshot(data, "crs", s.code, odds ?? 0);
+												const allowed = canPickCrs && (data.valuations === undefined || (!!row && eligible(row, now)));
+												const positive = allowed && evLow !== null && evLow > 0;
 												const lbl = CRS_OTHER_LABELS[s.code] ?? s.code;
 												return (
 													<button
 														key={s.code}
 														type="button"
+														title={row ? formatValuation(row) : undefined}
 														data-testid={`pick-crs-${s.code}`}
 														aria-pressed={inBasket}
-														disabled={!canPickCrs || odds === null || odds <= 1}
+														disabled={!allowed || odds === null || odds <= 1}
 														onClick={() =>
 															odds !== null &&
 															toggleResearchGoalsLeg({

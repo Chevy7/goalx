@@ -15,8 +15,8 @@ import { basketActions, basketStore, requestIdForLegs, useBasket } from "../../l
 import { submitBasketUnits } from "../../lib/basket-submit";
 import { type SlipForm, type SlipFormPlan, slipFormSummary } from "../../lib/combo-engine";
 import { invalidateLegQuoteQueries } from "../../lib/query-keys";
+import { eligible, selectionSnapshot } from "../../lib/selection-valuation";
 import { errorText, TABULAR_NUMS } from "../../lib/ui";
-import { parlayAdviceInput } from "./stake-advice";
 
 const SLIP_FORM_STORAGE_KEY = "goalx:slip-form";
 
@@ -62,7 +62,7 @@ export function useHadBasket(now: number, fixtures: TodayFixture[], probabilityA
 			const row = fixtures.find((item) => item.fixture_id === fixture.fixture_id);
 			return row ? todayProbabilitySnapshot(row, selection) : null;
 		});
-	const legEv = (leg: Leg): number | null => (leg.probability != null ? leg.probability.value * leg.odds - 1 : null);
+	const legEv = (leg: Leg): number | null => leg.valuation?.ev_lower ?? null;
 	const multiLeg = legs.length >= 2;
 	const firstLeg = legs[0];
 	const basketAdvice =
@@ -74,11 +74,12 @@ export function useHadBasket(now: number, fixtures: TodayFixture[], probabilityA
 				}
 			: multiLeg
 				? {
-						...parlayAdviceInput(legs.map((leg) => ({ ev: legEv(leg), odds: leg.odds }))),
-						note: "串关注额=单关口径：联合 EV/联合赔率整注计算（腿间独立性假设），不分腿",
+						ev: null,
+						odds: combinedOdds,
+						note: "串关税后下界见整票核价",
 					}
 				: legs.length === 1 && legs[0] !== undefined
-					? { ev: legEv(legs[0]), odds: legs[0].odds, note: "单关口径：共识 EV（欧共识×竞彩价−1）" }
+					? { ev: legEv(legs[0]), odds: legs[0].odds, note: "单关税前下界" }
 					: null;
 
 	const planTicketLegs =
@@ -86,7 +87,8 @@ export function useHadBasket(now: number, fixtures: TodayFixture[], probabilityA
 	const planMissingEv = legs.length > 0 && legs.some((leg) => legEv(leg) === null);
 
 	function pick(fixture: PickableFixture, selection: Selection, odds: number) {
-		if (!isPickable(fixture, now) || hadPending) {
+		const v = selectionSnapshot(fixture, "had", selection, odds);
+		if (!isPickable(fixture, now) || hadPending || (fixture.valuations !== undefined && (!v || !eligible(v, now)))) {
 			return;
 		}
 		const existing = legs.find((leg) => leg.fixture_id === fixture.fixture_id);
@@ -128,6 +130,7 @@ export function useHadBasket(now: number, fixtures: TodayFixture[], probabilityA
 
 	const createSuggestion = useMutation({
 		mutationFn: () => {
+			if (legs.some((leg) => !leg.valuation || !eligible(leg.valuation, now))) throw new Error("请先重新估值");
 			const strategy = strategyVersion.trim() === "" ? null : strategyVersion.trim();
 			const post = (betLegs: Leg[]) =>
 				createBet({
@@ -140,6 +143,7 @@ export function useHadBasket(now: number, fixtures: TodayFixture[], probabilityA
 						market_code: "had",
 						selection_code: leg.selection,
 						locked_odds: leg.odds,
+						valuation_id: leg.valuation?.valuation_id ?? null,
 					})),
 				});
 			const singles = slipForm === "singles" && legs.length >= 2;

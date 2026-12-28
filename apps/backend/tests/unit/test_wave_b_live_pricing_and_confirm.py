@@ -285,7 +285,8 @@ def test_non_big5_live_pricing_research_and_pit_sentinels(
         assert row.hhad_cross_line.sharp_ah_line == -0.75
         assert row.hhad_cross_line.goal_line == -1.0
         assert row.lineup_confirmed is True
-        assert row.ev_interval is not None
+        assert row.ev_interval is None  # No published official page or certified cell.
+        assert row.valuations == []
         assert len(row.trajectory_24h) >= 1
 
         view = _make_research_view(fx_id, kickoff)

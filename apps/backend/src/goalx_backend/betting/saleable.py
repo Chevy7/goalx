@@ -93,6 +93,12 @@ KNOWN_UNSALEABLE_PROBLEMS = frozenset(
         PARLAY_FORMULA_NOT_ALLOWED,
         POOL_STATUS_NOT_SELLING,
         SAME_FIXTURE_LEGS,
+        "decision_past_salestop",
+        "stale_source_change",
+        "stale_confirmation",
+        "reference_stale",
+        "adverse_selection_stale_trap",
+        "future_evidence",
     }
 )
 
@@ -118,6 +124,27 @@ class SalePolicy:
     version: str
     max_source_age_seconds: float
     require_local_visibility: bool = True
+    decision: bool = False
+    use_confirmation: bool = False
+
+
+STRICT = SalePolicy("strict_change_5m", 300.0, decision=True)
+CHALLENGER = SalePolicy(
+    "confirmed_menu_5m", 300.0, decision=True, use_confirmation=True
+)
+
+
+@dataclass(frozen=True)
+class DecisionEvidence:
+    """Clock proof for one market. None is distinct from a negative observation."""
+
+    stop_ms: int
+    reference_ms: int | None
+    adverse: bool | None
+    ready_ms: int
+    received_ms: int
+    confirmed_ms: int | None
+    ticket_accepted_ms: None = None
 
 
 #: 缺省政策：价龄阈值沿用现行 HAD 深链口径（quote_evidence.DEFAULT_FRESHNESS_SECONDS）。
@@ -301,8 +328,14 @@ def _age_problems(
     """价龄（按源时钟）：缺源时钟=未知；超政策阈值=已知不可售。"""
     if market.published_at is None:
         return (SOURCE_TIME_UNKNOWN,)
-    if anchor_ms - market.published_at > policy.max_source_age_seconds * _MS_PER_SECOND:
-        return (STALE_SOURCE,)
+    if market.published_at > anchor_ms:
+        return ("future_evidence",)
+    if (
+        not policy.use_confirmation
+        and anchor_ms - market.published_at
+        > policy.max_source_age_seconds * _MS_PER_SECOND
+    ):
+        return ("stale_source_change" if policy.decision else STALE_SOURCE,)
     return ()
 
 
@@ -337,6 +370,12 @@ def leg_problem(
             _age_problems(market, anchor_ms, policy),
             _evidence_problems(market, policy),
             _pool_status_problems(market),
+            (SALE_STATUS_UNKNOWN,)
+            if policy.decision and market.pool_status is None
+            else (),
+            (GOAL_LINE_MISMATCH,)
+            if policy.decision and leg.market_code == "hhad" and leg.goal_line is None
+            else (),
         )
         for code in group
     )
@@ -417,7 +456,7 @@ def _parlay_formula_problems(
     leg: LegRequest, menu: AnchorMenu | None, leg_count: int
 ) -> tuple[str, ...]:
     """
-    该腿的过关公式证据（组合许可）：腿数 ≤ 该腿玩法公式表的最大串关数。
+    该腿的过关公式证据（组合许可）：公式表明列该串法，且未越静态上限。
 
     缺菜单/缺玩法已由腿级问题具名，这里不重复；公式证据缺席=未知（不猜）。
     """
@@ -430,7 +469,9 @@ def _parlay_formula_problems(
     limit = parlay_max_legs(menu.parlay_formulas, leg.market_code) if menu else None
     if limit is None:
         return (PARLAY_FORMULA_UNKNOWN,)
-    if leg_count > min(limit, physical_cap):
+    if not menu or f"{leg_count}x1" not in (menu.parlay_formulas or {}).get(
+        leg.market_code, frozenset()
+    ):
         return (PARLAY_FORMULA_NOT_ALLOWED,)
     return ()
 
@@ -472,11 +513,70 @@ def _evidence(leg: LegRequest, menu: AnchorMenu | None) -> LegEvidence:
     )
 
 
+def clock_problems(
+    anchor_ms: int, market: MarketMenu, proof: DecisionEvidence | None
+) -> tuple[str, ...]:
+    """Require fresh positive confirmation and reference under both named policies."""
+    if proof is None:
+        return ("decision_evidence_unknown",)
+    out: list[str] = []
+    if anchor_ms >= proof.stop_ms:
+        out.append("decision_past_salestop")
+    if (
+        not proof.received_ms <= proof.ready_ms <= anchor_ms
+        or market.last_seen_at != proof.received_ms
+        or (market.published_at is not None and market.published_at > proof.received_ms)
+    ):
+        out.append("future_evidence")
+    if proof.confirmed_ms is None or proof.confirmed_ms != proof.received_ms:
+        out.append("confirmation_unknown")
+    elif anchor_ms - proof.confirmed_ms > 300_000:  # noqa: PLR2004
+        out.append("stale_confirmation")
+    if proof.reference_ms is None:
+        out.append("reference_unknown")
+    elif not 0 <= anchor_ms - proof.reference_ms <= 1_800_000:  # noqa: PLR2004
+        out.append("reference_stale")
+    if proof.adverse is None:
+        out.append("adverse_risk_unknown")
+    elif proof.adverse:
+        out.append("adverse_selection_stale_trap")
+    return tuple(out)
+
+
+def _decision_problems(
+    anchor_ms: int,
+    legs: Sequence[LegRequest],
+    picked: Sequence[AnchorMenu | None],
+    proofs: Mapping[int, DecisionEvidence] | None,
+) -> set[str]:
+    problems: set[str] = set()
+    mixed = len({leg.market_code for leg in legs}) > 1
+    for leg, menu in zip(legs, picked, strict=True):
+        if menu is None:
+            continue
+        if menu.fixture_id != leg.fixture_id:
+            problems.add("fixture_mismatch")
+        market = menu.market(leg.market_code)
+        if market:
+            problems.update(
+                clock_problems(anchor_ms, market, (proofs or {}).get(leg.fixture_id))
+            )
+            if any(not math.isfinite(v) or v <= 1 for v in market.prices.values()):
+                problems.add(GRID_INCOMPLETE)
+        if mixed and f"{len(legs)}x1" not in (menu.parlay_formulas or {}).get(
+            "mix", frozenset()
+        ):
+            problems.add("mixed_formula_unknown")
+    return problems
+
+
 def admit_ticket(
     anchor_ms: int,
     legs: Sequence[LegRequest],
     menus: Mapping[int, AnchorMenu | None],
     policy: SalePolicy = DEFAULT_POLICY,
+    *,
+    proofs: Mapping[int, DecisionEvidence] | None = None,
 ) -> TicketVerdict:
     """
     整票同锚准入：各腿必须都由同一个锚（``anchor_ms``）的菜单判。
@@ -498,6 +598,11 @@ def admit_ticket(
     problems = tuple(
         sorted(
             set(_ticket_problems(legs, picked, anchor_ms))
+            | (
+                _decision_problems(anchor_ms, legs, picked, proofs)
+                if policy.decision
+                else set()
+            )
             | {code for verdict in verdicts for code in verdict.problems}
         )
     )

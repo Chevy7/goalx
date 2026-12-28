@@ -291,3 +291,8 @@ def trigger_sqls(conn: sqlite3.Connection, names: tuple[str, ...]) -> dict[str, 
         if row is not None:
             originals[name] = str(row[0])
     return originals
+
+
+def read_revision(conn: sqlite3.Connection) -> int:
+    """Detect external commits on the same connection across read and write phases."""
+    return int(conn.execute("PRAGMA data_version").fetchone()[0])

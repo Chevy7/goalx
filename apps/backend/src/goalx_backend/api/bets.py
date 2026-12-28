@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from goalx_backend.api.deps import ReadOnlyDbDep, get_db
-from goalx_backend.betting import account, summary
+from goalx_backend.betting import account, approval, decision, summary, ticket
 from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.bets import (
@@ -23,6 +23,7 @@ from goalx_backend.betting.bets import (
     IntentConflictError,
     PriceMismatchError,
     ReceiptConflictError,
+    check_parlay_legs,
     create_bet_with_legs,
     intent_fingerprint,
     record_execution_receipt,
@@ -31,30 +32,23 @@ from goalx_backend.betting.bets import (
     resolve_paper_price,
     validate_selections,
 )
-from goalx_backend.betting.pricing_gate import (
-    CompanionPoolOption,
-    CompanionPrimaryLeg,
-    rank_companion_legs,
-)
 from goalx_backend.betting.staking import StakeSuggestion, suggest_stake
 from goalx_backend.betting.tax_cliff import (
-    PortfolioKellyRequest,
     PortfolioKellyResponse,
     TaxCliffEvaluation,
     TaxCliffRequest,
     TaxGroupExposureView,
     build_tax_group_exposure_view,
-    concurrent_portfolio_kelly,
     evaluate_tax_cliff,
 )
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import today as today_view
 from goalx_backend.data.pool import pool_period_exists
 from goalx_backend.data.quote_evidence import bind_quote_reads
+from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
+from goalx_backend.data.selection import LegRef
 from goalx_backend.db import atomic
 from goalx_backend.evaluation import clv as clv_mod
-from goalx_backend.evaluation import live_pricing
 from goalx_backend.evaluation.bet_review import BetReviewView, review_views
 from goalx_backend.markets import (
     BASE_TICKET_YUAN,
@@ -85,6 +79,7 @@ class LegPayload(BaseModel):
     market_code: str
     selection_code: str
     locked_odds: float = Field(gt=0)
+    valuation_id: str | None = Field(default=None, min_length=1, max_length=128)
     goal_line: float | None = None
 
     @field_validator("market_code")
@@ -456,16 +451,40 @@ def tax_cliff_evaluate(payload: TaxCliffRequest) -> TaxCliffEvaluation:
     "/api/v1/portfolio-kelly/recommend",
     summary="Baker-McHale 并发组合凯利(只读): 同场同向合并 + 独立票联合期望税后效用",
     response_model=PortfolioKellyResponse,
+    responses={409: {"description": "报价、资金或敞口需重新核对"}},
 )
-def portfolio_kelly_recommend(payload: PortfolioKellyRequest) -> PortfolioKellyResponse:
-    """返回严守免税上限与离散 ¥2 倍数的并发组合凯利建议配额。"""
-    return concurrent_portfolio_kelly(
-        bankroll=payload.bankroll,
-        tickets=payload.tickets,
-        kelly_fraction=payload.kelly_fraction,
-        max_single_fraction=payload.max_single_fraction,
-        k_conservative=payload.k_conservative,
-    )
+def portfolio_kelly_recommend(
+    payload: ticket.PortfolioKellyRequest, db: ReadOnlyDbDep
+) -> PortfolioKellyResponse:
+    """由服务端复核整票、资金和已有敞口，拒绝无版本草稿。"""
+    try:
+        return ticket.recommend(db, payload, datetime.now(UTC))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/bets/ticket-valuation",
+    summary="整票报价和增量税费",
+    response_model=ticket.Joint,
+    responses={409: {"description": "报价或版本已过期"}},
+)
+def ticket_valuation(
+    payload: ticket.TicketQuoteRequest, db: ReadOnlyDbDep
+) -> ticket.Joint:
+    """同一整票、同一注额一次估值，保留拒绝原因。"""
+    at = datetime.now(UTC)
+    book = decision.read_book(db, at, [leg.fixture_id for leg in payload.legs])
+    try:
+        entries = ticket.resolve(book, payload)
+        return ticket.evaluate(
+            entries,
+            at,
+            payload.stake,
+            ticket.Exposure.read(db, payload.mode),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _ev_snapshot_view(row: sqlite3.Row) -> BetEvSnapshotView | None:
@@ -715,6 +734,7 @@ def _persist_new_bet(
                 db, as_of=datetime.now(UTC).isoformat(timespec="seconds")
             ),
         )
+        check_parlay_legs(legs)
         validate_selections(db, legs, reads=reads)
         if payload.mode is BetMode.LIVE:
             # live 回录独立路径：按实际条款结算，不要求等于系统报价
@@ -726,19 +746,29 @@ def _persist_new_bet(
             if mismatches:
                 # 显式手工价通道：客户端价保留，类标签③
                 price_source = "manual_research"
-        return create_bet_with_legs(
-            db,
-            BetDraft(
-                mode=payload.mode,
-                stake=payload.stake,
-                legs=bound,
-                strategy_version=payload.strategy_version,
-                client_request_id=payload.client_request_id,
-                intent_fingerprint=fingerprint,
-            ),
-            reads=reads,
-            price_source=price_source,
+        checked = approval.revalue(
+            db, bound, payload.stake, datetime.now(UTC), mode=payload.mode
         )
+        with atomic(db):
+            approval.check_menu(
+                db,
+                checked,
+                manual_price=bool(payload.allow_manual_price)
+                or payload.mode is BetMode.LIVE,
+            )
+            return create_bet_with_legs(
+                db,
+                BetDraft(
+                    mode=payload.mode,
+                    stake=payload.stake,
+                    legs=checked.legs,
+                    strategy_version=payload.strategy_version,
+                    client_request_id=payload.client_request_id,
+                    intent_fingerprint=fingerprint,
+                ),
+                reads=reads,
+                price_source=price_source,
+            )
 
 
 @router.post(
@@ -786,6 +816,7 @@ def create_bet(payload: BetCreate, db: DbDep) -> BetView:
             selection_code=leg.selection_code,
             locked_odds=leg.locked_odds,
             goal_line=leg.goal_line,
+            valuation_id=leg.valuation_id,
         )
         for leg in payload.legs
     ]
@@ -804,6 +835,10 @@ def create_bet(payload: BetCreate, db: DbDep) -> BetView:
         bet_id = _persist_new_bet(db, payload, legs, fingerprint)
     except IntentConflictError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except approval.RepriceRequired as exc:
+        raise HTTPException(
+            status_code=409, detail={"message": str(exc), "current_quotes": []}
+        ) from exc
     except PriceMismatchError as exc:
         raise HTTPException(
             status_code=409,
@@ -1226,6 +1261,10 @@ def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
                     ),
                 ),
             )
+    except approval.RepriceRequired as exc:
+        raise HTTPException(
+            status_code=409, detail={"message": str(exc), "current_quotes": []}
+        ) from exc
     except PriceMismatchError as exc:
         raise HTTPException(
             status_code=409,
@@ -1631,30 +1670,20 @@ def paper_account(db: ReadOnlyDbDep) -> PaperAccountView:
 # ---------------------------------------------------------------------------
 
 
-class CompanionLegPrimaryInput(BaseModel):
-    """主腿输入（选注坞内唯一的非单固 HAD/HHAD 腿）。"""
-
-    fixture_id: int
-    business_date: str | None = None
-    market_code: Literal["had", "hhad"]
-    selection_code: Literal["h", "d", "a"]
-    odds: float = Field(gt=1.0)
-    p_conservative: float = Field(gt=0.0, lt=1.0)
-    goal_line: float | None = None
-
-
 class CompanionLegsRequest(BaseModel):
     """配腿推荐请求。"""
 
-    primary: CompanionLegPrimaryInput
+    primary: LegRef
     stake: EvenTicketYuan = 200.0
     mode: BetMode = BetMode.PAPER
     top_k: int = Field(default=3, ge=1, le=5)
-    as_of: IsoTimestamp | None = None
 
 
 class CompanionLegCandidateView(BaseModel):
     """单条低损配腿候选视图。"""
+
+    valuation: Priced
+    joint: ticket.Joint
 
     fixture_id: int
     match_code: str
@@ -1682,6 +1711,7 @@ class CompanionLegCandidateView(BaseModel):
 class CompanionLegsResponse(BaseModel):
     """Top-K 2串1 整票税后最优配腿响应。"""
 
+    primary: Priced
     primary_tax_group: str
     candidates: list[CompanionLegCandidateView] = Field(default_factory=list)
     empty_reason: str | None = None
@@ -1691,154 +1721,71 @@ class CompanionLegsResponse(BaseModel):
     "/api/v1/bets/companion-legs",
     summary="非单固 2串1 整票税后最优低损配腿推荐(MD-08)",
     response_model=CompanionLegsResponse,
+    responses={409: {"description": "主腿需重新估值"}},
 )
-def recommend_companion_legs(  # noqa: C901, PLR0912, PLR0915
+def recommend_companion_legs(
     payload: CompanionLegsRequest,
-    db: DbDep,
+    db: ReadOnlyDbDep,
 ) -> CompanionLegsResponse:
-    """只读推荐与主腿组合后整票税后保守 EV_lower 最优的 Top-3 合法配腿。"""
-    moment_dt = (
-        datetime.fromisoformat(payload.as_of.replace("Z", "+00:00")).astimezone(UTC)
-        if payload.as_of is not None
-        else datetime.now(tz=UTC)
-    )
-    moment_iso = moment_dt.isoformat(timespec="seconds")
-    start_bdate = (
-        fx_store.beijing_day(moment_iso)
-        if payload.as_of is not None
-        else fx_store.business_date_or_today(None)
-    )
-    with corpus_duckdb.reader() as duck_con:
-        rows = today_view.build_today_view(
-            db,
-            start_bdate,
-            days=3,
-            as_of=moment_iso,
-            duck_con=duck_con,
-            sporttery_only=True,
-        )
-        live_pricing.enrich_today_fixtures_with_kernel(
-            db, duck_con, rows, as_of=moment_dt
-        )
-    primary_bdate = payload.primary.business_date
-    if not primary_bdate:
-        matched = next(
-            (r for r in rows if r.fixture_id == payload.primary.fixture_id), None
-        )
-        primary_bdate = matched.business_date if matched is not None else start_bdate
-
-    pool: list[CompanionPoolOption] = []
-    for row in rows:
-        if row.fixture_id == payload.primary.fixture_id:
-            continue
-        if row.sporttery_listing is None or row.match_code is None:
-            continue
-        ko_dt = fx_store.kickoff_to_utc(row.kickoff_utc)
-        if ko_dt is None or ko_dt <= moment_dt:
-            continue
-        sale_stop_str = row.sporttery_listing.sale_stop_utc
-        if sale_stop_str is not None:
-            stop_dt = fx_store.kickoff_to_utc(sale_stop_str)
-            if stop_dt is not None and stop_dt <= moment_dt:
-                continue
-        if row.had_quote is None:
-            continue
-        if row.had_quote.status != "valid" or row.had_quote.sale_state != "on_sale":
-            continue
-        if row.ev_interval is None:
-            continue
-        ev_iv = row.ev_interval
+    """全页同拍重取，客户端只持价格与版本指针。"""
+    at = datetime.now(UTC)
+    book = decision.read_book(db, at)
+    main = decision.resolve(book, payload.primary)
+    if not main or not isinstance(main.value, Priced):
+        raise HTTPException(status_code=409, detail="revaluation_required")
+    group = main.face.listing.business_date
+    exposure = ticket.Exposure.read(db, payload.mode)
+    views: list[CompanionLegCandidateView] = []
+    for other in book.values():
+        v = other.value
         if (
-            ev_iv.reject_reason is not None
-            and ev_iv.reject_reason != "ev_lower_non_positive"
+            not isinstance(v, Priced)
+            or v.fixture_id == main.value.fixture_id
+            or v.reasons
+            or not v.parlay_eligible
         ):
             continue
-        # Only expose the fixture's valid sharp-anchored HAD/HHAD options
-        cand_mkt = ev_iv.market_code.lower()
-        cand_sel = ev_iv.selection.lower()
-        if cand_mkt not in ("had", "hhad") or cand_sel not in ("h", "d", "a"):
+        result = ticket.evaluate([main, other], at, payload.stake, exposure)
+        if result.reasons:
             continue
-        if cand_mkt == "had":
-            raw_odds = getattr(row.jc_odds, cand_sel, None)
-            goal_line = None
-        else:
-            hh = row.hhad_cross_line
-            raw_odds = getattr(hh.jc_odds, cand_sel, None) if hh is not None else None
-            goal_line = hh.goal_line if hh is not None else None
-        if raw_odds is None or raw_odds <= 1.0:
-            continue
-        p_cons = max(0.0, min(1.0, (ev_iv.ev_lower + 1.0) / raw_odds))
-        anchor = row.anchor_tier or "none"
-        pool.append(
-            CompanionPoolOption(
-                fixture_id=row.fixture_id,
-                match_code=row.match_code,
-                business_date=row.business_date,
-                home_team=row.home_team,
-                away_team=row.away_team,
-                kickoff_utc=row.kickoff_utc,
-                market_code=cand_mkt,
-                selection_code=cand_sel,
-                odds=float(raw_odds),
-                p_conservative=p_cons,
-                goal_line=goal_line,
-                is_single=row.is_single,
-                is_open=True,
-                adverse_selection_trap=row.adverse_selection_trap,
-                anchor_tier=anchor,
-                competition_tier=row.competition_liquidity_tier,
+        listing = other.face.listing
+        views.append(
+            CompanionLegCandidateView(
+                valuation=v,
+                joint=result,
+                fixture_id=v.fixture_id,
+                match_code=listing.code,
+                business_date=listing.business_date,
+                home_team=listing.home,
+                away_team=listing.away,
+                kickoff_utc=listing.kickoff.isoformat(),
+                market_code=v.market_code,
+                selection_code=v.selection_code,
+                goal_line=v.goal_line,
+                odds=v.quoted_odds,
+                p_conservative=v.p_lower,
+                is_single=v.single_eligible,
+                leg_friction=v.ev_lower,
+                joint_odds=result.cliff.joint_odds,
+                joint_p_conservative=result.p_lower,
+                joint_after_tax_ev_lower=result.after_tax_lower,
+                tax_zone=result.cliff.zone,
+                same_group_existing_prize=result.cliff.same_group_existing_prize,
+                joint_tax_group=result.tax_group,
+                shifts_tax_group=result.tax_group > group,
+                anchor_tier=v.evidence_grade,
             )
         )
-
-    open_bets = (
-        bt_store.open_live_fixed_bets_for_tax(db)
-        if payload.mode == BetMode.LIVE
-        else []
-    )
-    ranked = rank_companion_legs(
-        CompanionPrimaryLeg(
-            fixture_id=payload.primary.fixture_id,
-            business_date=primary_bdate,
-            market_code=payload.primary.market_code,
-            selection_code=payload.primary.selection_code,
-            odds=payload.primary.odds,
-            p_conservative=payload.primary.p_conservative,
-            goal_line=payload.primary.goal_line,
-        ),
-        pool,
-        stake=float(payload.stake),
-        mode=payload.mode.value,
-        open_tax_bets=open_bets,
-        top_k=payload.top_k,
-    )
-    views = [
-        CompanionLegCandidateView(
-            fixture_id=item.option.fixture_id,
-            match_code=item.option.match_code,
-            business_date=item.option.business_date,
-            home_team=item.option.home_team,
-            away_team=item.option.away_team,
-            kickoff_utc=item.option.kickoff_utc,
-            market_code=item.option.market_code,
-            selection_code=item.option.selection_code,
-            goal_line=item.option.goal_line,
-            odds=item.option.odds,
-            p_conservative=round(item.option.p_conservative, 4),
-            is_single=item.option.is_single,
-            leg_friction=item.leg_friction,
-            joint_odds=item.joint_odds,
-            joint_p_conservative=item.joint_p_conservative,
-            joint_after_tax_ev_lower=item.joint_after_tax_ev_lower,
-            tax_zone=item.tax_zone,
-            same_group_existing_prize=item.same_group_existing_prize,
-            joint_tax_group=item.joint_tax_group,
-            shifts_tax_group=item.shifts_tax_group,
-            anchor_tier=item.option.anchor_tier,
+    views.sort(
+        key=lambda row: (
+            -row.joint_after_tax_ev_lower,
+            -row.leg_friction,
+            row.fixture_id,
         )
-        for item in ranked
-    ]
+    )
     return CompanionLegsResponse(
-        primary_tax_group=primary_bdate,
-        candidates=views,
-        empty_reason=(None if views else "当前在售池无正期望配腿，建议等待临场或放弃"),
+        primary=main.value,
+        primary_tax_group=group,
+        candidates=views[: payload.top_k],
+        empty_reason=None if views else "无通过整票准入与依赖检验的配腿",
     )

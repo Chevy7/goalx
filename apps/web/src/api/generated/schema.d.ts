@@ -335,9 +335,29 @@ export interface paths {
         put?: never;
         /**
          * Baker-McHale 并发组合凯利(只读): 同场同向合并 + 独立票联合期望税后效用
-         * @description 返回严守免税上限与离散 ¥2 倍数的并发组合凯利建议配额。
+         * @description 由服务端复核整票、资金和已有敞口，拒绝无版本草稿。
          */
         post: operations["portfolio_kelly_recommend_api_v1_portfolio_kelly_recommend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bets/ticket-valuation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 整票报价和增量税费
+         * @description 同一整票、同一注额一次估值，保留拒绝原因。
+         */
+        post: operations["ticket_valuation_api_v1_bets_ticket_valuation_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -632,7 +652,7 @@ export interface paths {
         put?: never;
         /**
          * 非单固 2串1 整票税后最优低损配腿推荐(MD-08)
-         * @description 只读推荐与主腿组合后整票税后保守 EV_lower 最优的 Top-3 合法配腿。
+         * @description 全页同拍重取，客户端只持价格与版本指针。
          */
         post: operations["recommend_companion_legs_api_v1_bets_companion_legs_post"];
         delete?: never;
@@ -2259,6 +2279,88 @@ export interface components {
             hit_rate: number;
         };
         /**
+         * CanonicalSelectionValuation
+         * @description The only priced, versioned fixed-odds selection consumed by the application.
+         */
+        CanonicalSelectionValuation: {
+            /** Fixture Id */
+            fixture_id: number;
+            market_code: components["schemas"]["Market"];
+            /** Selection Code */
+            selection_code: string;
+            /** Goal Line */
+            goal_line: number | null;
+            /** Valuation Id */
+            valuation_id: string;
+            /** Quote Version */
+            quote_version: string;
+            /** Calibration Version */
+            calibration_version: string | null;
+            /** Policy Version */
+            policy_version: string;
+            evidence_grade: components["schemas"]["EvidenceGrade"];
+            /** Model Version */
+            model_version: string;
+            /** Data Version */
+            data_version: string;
+            /**
+             * Decision Cutoff Utc
+             * Format: date-time
+             */
+            decision_cutoff_utc: string;
+            /** Quote Published At Utc */
+            quote_published_at_utc: string | null;
+            /**
+             * Local Received At Utc
+             * Format: date-time
+             */
+            local_received_at_utc: string;
+            /** Quote Confirmed At Utc */
+            quote_confirmed_at_utc: string | null;
+            /** Reference Anchor At Utc */
+            reference_anchor_at_utc: string | null;
+            /** Ticket Accepted At Utc */
+            ticket_accepted_at_utc?: null;
+            /**
+             * Effective Salestop Utc
+             * Format: date-time
+             */
+            effective_salestop_utc: string;
+            /** Reasons */
+            reasons: string[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "priced";
+            /**
+             * Identifiable
+             * @default true
+             * @constant
+             */
+            identifiable: true;
+            /** Quoted Odds */
+            quoted_odds: number;
+            /** P Hat */
+            p_hat: number;
+            /** Sigma P */
+            sigma_p: number;
+            /** P Feasible Min */
+            p_feasible_min: number;
+            /** P Lower */
+            p_lower: number;
+            /** Ev Point */
+            ev_point: number;
+            /** Ev Lower */
+            ev_lower: number;
+            /** Ev Upper */
+            ev_upper: number;
+            /** Single Eligible */
+            single_eligible: boolean;
+            /** Parlay Eligible */
+            parlay_eligible: boolean;
+        };
+        /**
          * CircuitBreakerView
          * @description 自动回滚熔断器实时状态（WC-08）。
          */
@@ -2462,6 +2564,8 @@ export interface components {
          * @description 单条低损配腿候选视图。
          */
         CompanionLegCandidateView: {
+            valuation: components["schemas"]["CanonicalSelectionValuation"];
+            joint: components["schemas"]["Joint"];
             /** Fixture Id */
             fixture_id: number;
             /** Match Code */
@@ -2506,37 +2610,11 @@ export interface components {
             anchor_tier: string;
         };
         /**
-         * CompanionLegPrimaryInput
-         * @description 主腿输入（选注坞内唯一的非单固 HAD/HHAD 腿）。
-         */
-        CompanionLegPrimaryInput: {
-            /** Fixture Id */
-            fixture_id: number;
-            /** Business Date */
-            business_date?: string | null;
-            /**
-             * Market Code
-             * @enum {string}
-             */
-            market_code: "had" | "hhad";
-            /**
-             * Selection Code
-             * @enum {string}
-             */
-            selection_code: "h" | "d" | "a";
-            /** Odds */
-            odds: number;
-            /** P Conservative */
-            p_conservative: number;
-            /** Goal Line */
-            goal_line?: number | null;
-        };
-        /**
          * CompanionLegsRequest
          * @description 配腿推荐请求。
          */
         CompanionLegsRequest: {
-            primary: components["schemas"]["CompanionLegPrimaryInput"];
+            primary: components["schemas"]["LegRef"];
             /**
              * Stake
              * @default 200
@@ -2549,14 +2627,13 @@ export interface components {
              * @default 3
              */
             top_k: number;
-            /** As Of */
-            as_of?: string | null;
         };
         /**
          * CompanionLegsResponse
          * @description Top-K 2串1 整票税后最优配腿响应。
          */
         CompanionLegsResponse: {
+            primary: components["schemas"]["CanonicalSelectionValuation"];
             /** Primary Tax Group */
             primary_tax_group: string;
             /** Candidates */
@@ -2573,6 +2650,10 @@ export interface components {
             competition: string;
             /** Fixtures N */
             fixtures_n: number;
+            /** Identity Linked N */
+            identity_linked_n: number;
+            /** Cid177 Quoted N */
+            cid177_quoted_n: number;
             /** Cid177 Pct */
             cid177_pct: number;
             /** Cid47 Pct */
@@ -2793,6 +2874,16 @@ export interface components {
             routed: boolean;
         };
         /**
+         * Draft
+         * @description Refuse anonymous or legacy numeric inputs to the recommendation endpoint.
+         */
+        Draft: {
+            /** Ticket Id */
+            ticket_id: string;
+            /** Legs */
+            legs: components["schemas"]["LegRef"][];
+        };
+        /**
          * DrawResultChangeView
          * @description 预览里一条结果变化。
          */
@@ -2992,6 +3083,12 @@ export interface components {
             reject_reason?: string | null;
         };
         /**
+         * EvidenceGrade
+         * @description Only A can support a live decision. B requires explicit source-clock research.
+         * @enum {string}
+         */
+        EvidenceGrade: "A_STRICT_LIVE_PIT" | "B_SOURCE_CLOCK_RESEARCH" | "C_POST_CUTOFF_BENCHMARK" | "D_QUARANTINED";
+        /**
          * EvidenceMatchView
          * @description 彩池证据卡一行（一场）。
          *
@@ -3167,6 +3264,8 @@ export interface components {
             model?: components["schemas"]["ModelForecastView"] | null;
             had_quote?: components["schemas"]["HadQuoteStatus"] | null;
             hhad_quote?: components["schemas"]["ResearchHhadQuoteView"] | null;
+            /** Valuations */
+            valuations?: components["schemas"]["Selection"][];
             ttg_quote?: components["schemas"]["ResearchGoalsQuoteView"] | null;
             crs_quote?: components["schemas"]["ResearchGoalsQuoteView"] | null;
             /** Timeline */
@@ -3378,6 +3477,8 @@ export interface components {
             away_team: string;
             /** Kickoff Utc */
             kickoff_utc: string;
+            /** Valuations */
+            valuations?: components["schemas"]["Selection"][];
             ttg?: components["schemas"]["GoalsMarketBlock"];
             crs?: components["schemas"]["GoalsMarketBlock"];
             /** Model Version */
@@ -3684,6 +3785,37 @@ export interface components {
             avg_sources: number | null;
         };
         /**
+         * Joint
+         * @description Conditional independence point model with conservative dependence sensitivity.
+         */
+        Joint: {
+            /** Valuation Ids */
+            valuation_ids: string[];
+            /** P Hat */
+            p_hat: number;
+            /** Sigma P */
+            sigma_p: number;
+            /** P Lower */
+            p_lower: number;
+            /** Dependence Low */
+            dependence_low: number;
+            /** Dependence High */
+            dependence_high: number;
+            /** Dependence Assumption */
+            dependence_assumption: string;
+            /** Tax Group */
+            tax_group: string;
+            cliff: components["schemas"]["TaxCliffEvaluation"];
+            /** After Tax Lower */
+            after_tax_lower: number;
+            /** Fee Yuan */
+            fee_yuan: number;
+            /** Rule Version */
+            rule_version: string;
+            /** Reasons */
+            reasons: string[];
+        };
+        /**
          * KernelWaterfallStep
          * @description 定价核对数强度瀑布拆解单步。
          */
@@ -3713,8 +3845,27 @@ export interface components {
             selection_code: string;
             /** Locked Odds */
             locked_odds: number;
+            /** Valuation Id */
+            valuation_id?: string | null;
             /** Goal Line */
             goal_line?: number | null;
+        };
+        /**
+         * LegRef
+         * @description Identifiers for server revaluation. No client probability can authorize a bet.
+         */
+        LegRef: {
+            /** Fixture Id */
+            fixture_id: number;
+            market_code: components["schemas"]["Market"];
+            /** Selection Code */
+            selection_code: string;
+            /** Goal Line */
+            goal_line?: number | null;
+            /** Valuation Id */
+            valuation_id: string;
+            /** Quoted Odds */
+            quoted_odds: number;
         };
         /**
          * LineupPlayerView
@@ -3768,6 +3919,8 @@ export interface components {
             /** Sport Key */
             sport_key: string;
         };
+        /** @enum {string} */
+        Market: "had" | "hhad" | "ttg" | "crs" | "hafu";
         /**
          * MarketRowView
          * @description 月×玩法×联赛 一行（competition=None 为该月该玩法总体行）。
@@ -4387,6 +4540,13 @@ export interface components {
             fixture_id?: number | null;
             /** Selections */
             selections: components["schemas"]["PoolSelectionView"][];
+            /** Probability Version */
+            probability_version?: string | null;
+            /**
+             * Probability Identified
+             * @default false
+             */
+            probability_identified: boolean;
             /** Goals4 Joint */
             goals4_joint?: {
                 [key: string]: {
@@ -4692,28 +4852,13 @@ export interface components {
         };
         /**
          * PortfolioKellyRequest
-         * @description Baker-McHale 并发组合凯利求解请求。
+         * @description The client can identify tickets, never supply wealth, probabilities or taxes.
          */
         PortfolioKellyRequest: {
-            /** Bankroll */
-            bankroll: number;
+            /** @default live */
+            mode: components["schemas"]["BetMode"];
             /** Tickets */
-            tickets: components["schemas"]["PortfolioTicketInput"][];
-            /**
-             * Kelly Fraction
-             * @default 0.25
-             */
-            kelly_fraction: number;
-            /**
-             * Max Single Fraction
-             * @default 0.05
-             */
-            max_single_fraction: number;
-            /**
-             * K Conservative
-             * @default 1
-             */
-            k_conservative: number;
+            tickets: components["schemas"]["Draft"][];
         };
         /**
          * PortfolioKellyResponse
@@ -4763,32 +4908,6 @@ export interface components {
             merged_group_gross_prize: number;
             /** Dead Zone Blocked */
             dead_zone_blocked: boolean;
-        };
-        /**
-         * PortfolioTicketInput
-         * @description Baker-McHale 并发组合凯利单张候选票。
-         */
-        PortfolioTicketInput: {
-            /** Ticket Id */
-            ticket_id: string;
-            /** Tax Group */
-            tax_group: string;
-            /** Correlation Group */
-            correlation_group: string;
-            /** Leg Odds */
-            leg_odds: number[];
-            /** P Hat */
-            p_hat: number;
-            /**
-             * Sigma P
-             * @default 0
-             */
-            sigma_p: number;
-            /**
-             * Existing Group Prize
-             * @default 0
-             */
-            existing_group_prize: number;
         };
         /**
          * PublicationItemView
@@ -5016,6 +5135,7 @@ export interface components {
             /** Waterfall */
             waterfall?: components["schemas"]["KernelWaterfallStep"][];
         };
+        Selection: components["schemas"]["CanonicalSelectionValuation"] | components["schemas"]["Unpriced"];
         /**
          * SelectionTriple
          * @description 主/平/客三元组（赔率、概率或 EV）。
@@ -5480,6 +5600,20 @@ export interface components {
             recorded_at: string;
         };
         /**
+         * TicketQuoteRequest
+         * @description One exact stake for the authoritative joint price.
+         */
+        TicketQuoteRequest: {
+            /** Ticket Id */
+            ticket_id: string;
+            /** Legs */
+            legs: components["schemas"]["LegRef"][];
+            /** @default live */
+            mode: components["schemas"]["BetMode"];
+            /** Stake */
+            stake: number;
+        };
+        /**
          * TierStatus
          * @description 一档达标状态行（阈值冻结，票 05）。
          */
@@ -5560,6 +5694,8 @@ export interface components {
             had_quote?: components["schemas"]["HadQuoteStatus"] | null;
             stale_line?: components["schemas"]["StaleLineView"] | null;
             hhad_cross_line?: components["schemas"]["HhadCrossLineView"] | null;
+            /** Valuations */
+            valuations?: components["schemas"]["Selection"][];
             ev_interval?: components["schemas"]["EvIntervalView"] | null;
             /** Trajectory 24H */
             trajectory_24h?: components["schemas"]["TrajectoryPointView"][];
@@ -5650,6 +5786,62 @@ export interface components {
             sharp_prob?: number | null;
             /** Jc Prob */
             jc_prob?: number | null;
+        };
+        /**
+         * Unpriced
+         * @description Abstention retains the evidence identity and cannot be used as a zero price.
+         */
+        Unpriced: {
+            /** Fixture Id */
+            fixture_id: number;
+            market_code: components["schemas"]["Market"];
+            /** Selection Code */
+            selection_code: string;
+            /** Goal Line */
+            goal_line: number | null;
+            /** Valuation Id */
+            valuation_id: string;
+            /** Quote Version */
+            quote_version: string;
+            /** Calibration Version */
+            calibration_version: string | null;
+            /** Policy Version */
+            policy_version: string;
+            evidence_grade: components["schemas"]["EvidenceGrade"];
+            /** Model Version */
+            model_version: string;
+            /** Data Version */
+            data_version: string;
+            /**
+             * Decision Cutoff Utc
+             * Format: date-time
+             */
+            decision_cutoff_utc: string;
+            /** Quote Published At Utc */
+            quote_published_at_utc: string | null;
+            /**
+             * Local Received At Utc
+             * Format: date-time
+             */
+            local_received_at_utc: string;
+            /** Quote Confirmed At Utc */
+            quote_confirmed_at_utc: string | null;
+            /** Reference Anchor At Utc */
+            reference_anchor_at_utc: string | null;
+            /** Ticket Accepted At Utc */
+            ticket_accepted_at_utc?: null;
+            /**
+             * Effective Salestop Utc
+             * Format: date-time
+             */
+            effective_salestop_utc: string;
+            /** Reasons */
+            reasons: string[];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            status: "unpriced";
         };
         /** ValidationError */
         ValidationError: {
@@ -6334,6 +6526,53 @@ export interface operations {
                     "application/json": components["schemas"]["PortfolioKellyResponse"];
                 };
             };
+            /** @description 报价、资金或敞口需重新核对 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ticket_valuation_api_v1_bets_ticket_valuation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TicketQuoteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Joint"];
+                };
+            };
+            /** @description 报价或版本已过期 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -6886,6 +7125,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CompanionLegsResponse"];
                 };
+            };
+            /** @description 主腿需重新估值 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -12,6 +12,7 @@ import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test } from "vitest";
 import { bankrollFixture, poolListTodayFixture, todayFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
+import { mockSelection } from "../mocks/valuations";
 import { MarketHadPage } from "./market-had-page";
 
 /**
@@ -23,6 +24,19 @@ beforeEach(() => {
 	localStorage.clear();
 });
 
+const authorizedRows = todayFixture.map((row) =>
+	row.fixture_id === 1
+		? { ...row, valuations: [mockSelection(1, "had", "h", 1.92, null, 0.053)] }
+		: row.fixture_id === 2
+			? {
+					...row,
+					valuations: [
+						mockSelection(2, "had", "h", 3.0, null, 0.05, false),
+						mockSelection(2, "had", "a", 2.2, null, 0.05, false),
+					],
+				}
+			: row,
+);
 async function renderAt(path: string) {
 	const rootRoute = createRootRoute();
 	const hadRoute = createRoute({ getParentRoute: () => rootRoute, path: "/markets/had", component: MarketHadPage });
@@ -155,6 +169,7 @@ test("renders the combo card from the engine and the feed in engine order", asyn
 });
 
 test("apply combo loads legs into the UnifiedSlipDock with the flat stake prefilled", async () => {
+	server.use(http.get("*/api/v1/fixtures/today", () => HttpResponse.json(authorizedRows)));
 	const user = userEvent.setup();
 	const captured: { body: unknown } = { body: null };
 	mockCreatedBet(88, captured);
@@ -188,7 +203,15 @@ test("two positive-EV picks: slip form explicit (default singles), preview == su
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
-				todayFixture.map((row) => (row.fixture_id === 4 ? { ...row, ev: { h: 0.06, d: -0.109, a: -0.076 } } : row)),
+				authorizedRows.map((row) =>
+					row.fixture_id === 4
+						? {
+								...row,
+								valuations: [mockSelection(4, "had", "h", 2.4, null, 0.06)],
+								ev: { h: 0.06, d: -0.109, a: -0.076 },
+							}
+						: row,
+				),
 			),
 		),
 	);
@@ -238,7 +261,15 @@ test("applyCombo frozen while a submission is in flight (批A #20a：飞行中�
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
-				todayFixture.map((row) => (row.fixture_id === 4 ? { ...row, ev: { h: 0.06, d: -0.109, a: -0.076 } } : row)),
+				authorizedRows.map((row) =>
+					row.fixture_id === 4
+						? {
+								...row,
+								valuations: [mockSelection(4, "had", "h", 2.4, null, 0.06)],
+								ev: { h: 0.06, d: -0.109, a: -0.076 },
+							}
+						: row,
+				),
 			),
 		),
 		http.post("*/api/v1/bets", () => new Promise(() => {})),
@@ -269,7 +300,15 @@ test("slip form explicitly switched to parlay: one 2串1 bet at the parlay calib
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
-				todayFixture.map((row) => (row.fixture_id === 4 ? { ...row, ev: { h: 0.06, d: -0.109, a: -0.076 } } : row)),
+				authorizedRows.map((row) =>
+					row.fixture_id === 4
+						? {
+								...row,
+								valuations: [mockSelection(4, "had", "h", 2.4, null, 0.06)],
+								ev: { h: 0.06, d: -0.109, a: -0.076 },
+							}
+						: row,
+				),
 			),
 		),
 	);
@@ -301,7 +340,15 @@ test("singles submit partial failure: created bets stay booked, failed leg stays
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
-				todayFixture.map((row) => (row.fixture_id === 4 ? { ...row, ev: { h: 0.06, d: -0.109, a: -0.076 } } : row)),
+				authorizedRows.map((row) =>
+					row.fixture_id === 4
+						? {
+								...row,
+								valuations: [mockSelection(4, "had", "h", 2.4, null, 0.06)],
+								ev: { h: 0.06, d: -0.109, a: -0.076 },
+							}
+						: row,
+				),
 			),
 		),
 	);
@@ -333,7 +380,15 @@ test("singles submit mid-loop price drift clears basket (票 04 裁决① 同流
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
-				todayFixture.map((row) => (row.fixture_id === 4 ? { ...row, ev: { h: 0.06, d: -0.109, a: -0.076 } } : row)),
+				authorizedRows.map((row) =>
+					row.fixture_id === 4
+						? {
+								...row,
+								valuations: [mockSelection(4, "had", "h", 2.4, null, 0.06)],
+								ev: { h: 0.06, d: -0.109, a: -0.076 },
+							}
+						: row,
+				),
 			),
 		),
 	);
@@ -383,7 +438,15 @@ test("slip form choice persists across visits (记住上次选择)", async () =>
 	server.use(
 		http.get("*/api/v1/fixtures/today", () =>
 			HttpResponse.json(
-				todayFixture.map((row) => (row.fixture_id === 4 ? { ...row, ev: { h: 0.06, d: -0.109, a: -0.076 } } : row)),
+				authorizedRows.map((row) =>
+					row.fixture_id === 4
+						? {
+								...row,
+								valuations: [mockSelection(4, "had", "h", 2.4, null, 0.06)],
+								ev: { h: 0.06, d: -0.109, a: -0.076 },
+							}
+						: row,
+				),
 			),
 		),
 	);
@@ -434,6 +497,13 @@ test("feed picks follow the shared basket rules (same-fixture replace, deselect,
 });
 
 test("unified slip dock manages legs, non-single hint, and surfaces server rejection", async () => {
+	server.use(
+		http.get("*/api/v1/fixtures/today", () =>
+			HttpResponse.json(
+				authorizedRows.map((r) => (r.fixture_id === 4 ? { ...r, valuations: [mockSelection(4, "had", "a", 2.8)] } : r)),
+			),
+		),
+	);
 	const user = userEvent.setup();
 	const captured: { body: unknown } = { body: null };
 	mockCreatedBet(89, captured);
@@ -578,6 +648,7 @@ test("stale line read-only field renders per fixture (票 48)", async () => {
 // ---- 票 01：同篮跨页提交防重入（评审 A 动态探针回归）----
 
 test("慢响应提交两笔单关 → 切页重开：票型/金额/提交冻结，只落原两笔，失败腿同键可重试", async () => {
+	server.use(http.get("*/api/v1/fixtures/today", () => HttpResponse.json(authorizedRows)));
 	const user = userEvent.setup();
 	// 逐笔慢响应：第 1 笔 201、第 2 笔 500、同键重试 201
 	const posts: { legs: { fixture_id: number }[]; client_request_id: string | null }[] = [];

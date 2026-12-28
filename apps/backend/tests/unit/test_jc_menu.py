@@ -62,7 +62,7 @@ def _match(
     match_id: str,
     markets: dict[str, object],
     *,
-    sell_status: int | None = None,
+    sell_status: int | None = 1,
     single: int | None = None,
     betting_single: int = 0,
     teams: tuple[str, str] | None = None,
@@ -887,7 +887,7 @@ def _switched_payload(
     match_id: str,
     *,
     all_up: int = 1,
-    sell_status: int | None = None,
+    sell_status: int | None = 1,
     formulas: dict[str, list[str]] | None = None,
     had: tuple[str, str, str] = ("2.10", "3.20", "3.40"),
     update: str = "20:00:00",
@@ -1095,7 +1095,7 @@ def test_single_switch_falls_back_to_raw_without_market_row(db, tmp_path: Path) 
     had = menu.market("had")
     assert had is not None
     assert had.single_eligible is False  # 原文 poolList：had 单关关
-    assert had.sale_state == "on_sale"  # 挂单自身 sellStatus 缺失=端点在售
+    assert had.sale_state == "on_sale"  # 挂单自身明确在售
 
 
 def test_single_switch_takes_the_newer_evidence(db, tmp_path: Path) -> None:
@@ -1727,3 +1727,49 @@ def test_confirmation_menu_flags_ambiguous_natural_key(db, tmp_path: Path) -> No
     assert "had" not in confirmed.markets
     assert confirmed.skipped == {"ambiguous_natural_key": 1}
     assert confirmed.market("ttg") is not None  # 其余玩法照常
+
+
+def test_v7_ticket_reader_uses_one_published_page_and_actual_clocks(db, tmp_path):
+    from goalx_backend.betting import decision
+    from goalx_backend.data import decision_supply
+    from goalx_backend.data.selection import Unpriced
+
+    now = T0 + timedelta(hours=2)
+    payload = _switched_payload("101", formulas={"had": ["2x1", "4x1"]})
+    oid = _capture(db, tmp_path, payload, now)
+    fid = _fixture_id(db, "101")
+    page = decision_supply.menu_receipt(db, now)
+    assert page
+    assert page.oid == oid
+    assert page.seen == now
+    book = decision.read_book(db, now)
+    assert len(book) == 54
+    assert all(isinstance(item.value, Unpriced) for item in book.values())
+    v = book[fid, "had", "h"].value
+    assert v.quote_published_at_utc == now == v.quote_confirmed_at_utc
+    assert v.ticket_accepted_at_utc is None
+    assert "missing_reference" in v.reasons
+    assert not decision.read_book(db, now - timedelta(seconds=1))
+    assert decision.read_book(db, now + MIN)
+    assert not decision.read_book(db, now + MIN + timedelta(seconds=1))
+    _capture(db, tmp_path, _payload(), now + timedelta(seconds=1))
+    assert not decision.read_book(db, now + timedelta(seconds=2))
+    assert decision.read_book(db, now)[fid, "had", "h"].value == v
+
+
+def test_official_page_play_permissions_and_early_close_are_independent(db, tmp_path):
+    from goalx_backend.betting import decision
+
+    now = T0 + timedelta(hours=2)
+    payload = _switched_payload("101", formulas={"had": ["2x1", "4x1"]})
+    plays = payload["value"]["matchInfoList"][0]["subMatchList"][0]["poolList"]
+    plays[1]["poolStatus"] = "Suspended"
+    del plays[2]["poolStatus"]
+    plays[3].update(poolCloseDate="2026-10-17", poolCloseTime="20:00:00")
+    _capture(db, tmp_path, payload, now)
+    fid = _fixture_id(db, "101")
+    book = decision.read_book(db, now)
+    assert not book[fid, "had", "h"].value.reasons[0].startswith("sale")
+    assert "pool_status_not_selling" in book[fid, "hhad", "h"].value.reasons
+    assert "sale_status_unknown" in book[fid, "ttg", "2"].value.reasons
+    assert "decision_past_salestop" in book[fid, "crs", "2:1"].value.reasons

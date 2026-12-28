@@ -6,9 +6,11 @@ import hashlib
 import json
 import math
 import sqlite3
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
+from goalx_backend.betting import approval
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.snapshot import build_ev_snapshot
 from goalx_backend.data import fixtures as fx_store
@@ -301,7 +303,7 @@ def _validate_labels(price_source: str | None, edge_source: str | None) -> None:
         raise ValueError(f"未知 edge_source: {edge_source}")
 
 
-def _check_parlay_legs(legs: list[LegInput]) -> None:
+def check_parlay_legs(legs: list[LegInput]) -> None:
     """校验无同场串关且未超分玩法腿数上限（W0-3 Bug 4）。"""
     seen: set[int] = set()
     for leg in legs:
@@ -364,7 +366,7 @@ def create_bet_with_legs(
         )
         if existing is not None:
             return existing
-    _check_parlay_legs(draft.legs)
+    check_parlay_legs(draft.legs)
     with atomic(conn):
         discovery_at = utc_now_iso()
         snapshot = build_ev_snapshot(
@@ -676,6 +678,7 @@ def _bet_legs(bet: sqlite3.Row) -> list[LegInput]:
             selection_code=str(leg["selection_code"]),
             locked_odds=float(leg["locked_odds"]),
             goal_line=leg["goal_line"],
+            valuation_id=leg.get("valuation_id"),
         )
         for leg in json.loads(bet["legs"])
     ]
@@ -748,6 +751,26 @@ def _record_confirm_stages(
             )
 
 
+def _check_lock(
+    conn: sqlite3.Connection,
+    bets: list[sqlite3.Row],
+    verified: dict[int, approval.Approval],
+    allow_price_update: bool,
+) -> None:
+    for bet in bets:
+        checked = verified[int(bet["id"])]
+        if checked.revision is None and allow_price_update:
+            current = bt_store.get_bet(conn, int(bet["id"]))
+            if current is None:
+                raise ValueError("bet disappeared")
+            checked = approval.Approval(_bet_legs(current), None)
+        approval.check_menu(
+            conn,
+            checked,
+            manual_price=bet["price_source"] == PRICE_SOURCE_MANUAL_RESEARCH,
+        )
+
+
 def record_purchase(
     conn: sqlite3.Connection,
     bet_ids: list[int],
@@ -770,6 +793,14 @@ def record_purchase(
     if not bet_ids or len(set(bet_ids)) != len(bet_ids):
         raise ValueError("bet_ids 必须非空且不能重复")
     terms = actuals or {}
+    initial = _load_purchasable_bets(conn, bet_ids)
+    verified = {
+        int(bet["id"]): approval.revalue(
+            conn, _bet_legs(bet), float(bet["stake"]), datetime.now(UTC)
+        )
+        for bet in initial
+        if bet["mode"] == "paper" and not terms
+    }
     with atomic(conn):
         at = placed_at or utc_now_iso()
         bets = _load_purchasable_bets(conn, bet_ids)
@@ -795,6 +826,7 @@ def record_purchase(
                     reads=reads if reads is not None else _legacy_reads(conn),
                 )
             _rebind_paper_legs(conn, bets, allow_price_update)
+            _check_lock(conn, bets, verified, allow_price_update)
             _record_confirm_stages(conn, bets, confirm_at=utc_now_iso())
         slip = bt_store.create_slip(conn, mode, placed_at=at)
         bt_store.attach_bets_to_slip(conn, slip, bet_ids, at)

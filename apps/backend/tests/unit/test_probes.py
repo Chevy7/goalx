@@ -204,6 +204,7 @@ def _make_v2_live(db: sqlite3.Connection) -> None:
     _make_engine_live(db, params=probes.AUTO_V2_PARAMS, label=probes.AUTO_V2)
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_calibration_probe_labels_and_flat_stake(db: sqlite3.Connection) -> None:
     fixtures = [
         _seed_fixture(db, tag, code=f"周日00{i}")
@@ -237,6 +238,7 @@ def test_calibration_probe_labels_and_flat_stake(db: sqlite3.Connection) -> None
     assert len(_v2_rows(db)) == 3
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_calibration_probe_had_face_reaches_clv_coverage(
     db: sqlite3.Connection,
 ) -> None:
@@ -257,6 +259,7 @@ def test_calibration_probe_had_face_reaches_clv_coverage(
     assert rows[0]["edge_source"] == "calibration_probe"
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_calibration_probe_reserves_had_clv_slot(db: sqlite3.Connection) -> None:
     """had 保底槽：crs/ttg 长票霸榜时末槽让位最优 had 单关（CLV 不断流）。
 
@@ -292,6 +295,7 @@ def test_calibration_probe_reserves_had_clv_slot(db: sqlite3.Connection) -> None
     assert all(row["stake"] == 2.0 for row in rows)
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_calibration_probe_no_had_candidate_no_slot(db: sqlite3.Connection) -> None:
     """无正 EV had 候选：保底槽不硬凑（诚实零 had，CLV 缺省如实）。"""
     fixture = _seed_fixture(db, "辰", code="周日009")
@@ -309,6 +313,7 @@ def test_calibration_probe_no_had_candidate_no_slot(db: sqlite3.Connection) -> N
     assert rows[0]["market_code"] == "ttg"
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_backfill_clv_fixture_row_absent_degrades(
     db: sqlite3.Connection, monkeypatch
 ) -> None:
@@ -336,6 +341,7 @@ def test_backfill_clv_fixture_row_absent_degrades(
     assert all(row["clv"] is None for row in _v2_rows(db))
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_calibration_probe_stake_pressed_into_tax_free_cap(
     db: sqlite3.Connection,
 ) -> None:
@@ -367,6 +373,7 @@ def test_calibration_probe_stake_pressed_into_tax_free_cap(
     assert tax_free_stake_cap(6000.0) == 0.0
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_zero_signal_day_ledger(db: sqlite3.Connection) -> None:
     """无候选日：台账留痕 no_candidates，熄灯探针在 detail_json 可见。"""
     import json
@@ -407,6 +414,7 @@ def _settle_bets(db: sqlite3.Connection, fixtures: list[int]) -> None:
     run_settlement(db)
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_backfill_clv_single_had(db: sqlite3.Connection, monkeypatch) -> None:
     fixture = _seed_fixture(db, "己", code="周三001")
     _seed_on_sale(db, fixture)
@@ -442,6 +450,7 @@ def test_backfill_clv_single_had(db: sqlite3.Connection, monkeypatch) -> None:
     assert again["filled"] == 0
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_backfill_clv_skips_non_had_and_missing_anchor(
     db: sqlite3.Connection, monkeypatch
 ) -> None:
@@ -629,6 +638,7 @@ def test_pool_stake_today_filters_business_date(db: sqlite3.Connection) -> None:
 # ---- 分来源账户面 ----
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_edge_source_faces_pnl_and_clv_rolling(
     db: sqlite3.Connection, monkeypatch
 ) -> None:
@@ -718,6 +728,7 @@ def test_migration_v46_idempotent(db: sqlite3.Connection) -> None:
     assert "strategy" in run_cols  # 台账引擎分账行（correctness F2）
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_cutover_day_ledger_rows_per_engine(db: sqlite3.Connection) -> None:
     """correctness F2：换栈日 v1/v2 同日同锚——台账分行不混账。
 
@@ -753,6 +764,7 @@ def test_cutover_day_ledger_rows_per_engine(db: sqlite3.Connection) -> None:
     assert "probe_stale_line" in v2_detail  # v2 统计不被 v1 行吞没
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_backfill_clv_bad_selection_code_degrades(
     db: sqlite3.Connection, monkeypatch
 ) -> None:
@@ -783,6 +795,7 @@ def test_backfill_clv_bad_selection_code_degrades(
     assert filled == {"filled": 0, "skipped_non_had": 1, "skipped_no_anchor": 0}
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_calibration_probe_sparse_night_appends_had(db: sqlite3.Connection) -> None:
     """不满员+场外有正 EV had：补位不降级既有 EV 信号（稀疏夜规则）。"""
     f_crs = _seed_fixture(db, "未", code="周一012")

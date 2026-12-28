@@ -13,18 +13,17 @@ from pydantic import BaseModel, Field
 
 from goalx_backend.api.deps import get_db
 from goalx_backend.api.fixtures import MAX_WINDOW_DAYS
+from goalx_backend.betting import decision
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.fixtures import business_date_or_today
-from goalx_backend.data.leagues import classify_competition_liquidity_tier
+from goalx_backend.data.selection import Selection
 from goalx_backend.data.today import business_dates_from
 from goalx_backend.modelling.forecast import (
     forecast_matrix_from_payload,
     latest_forecasts_bulk,
 )
 from goalx_backend.modelling.goals import (
-    goals_selection_grid,
     goals_selection_rows,
-    tier_multiplier_for,
 )
 from goalx_backend.models import IsoTimestamp
 
@@ -69,6 +68,7 @@ class GoalsFixtureView(BaseModel):
     home_team: str
     away_team: str
     kickoff_utc: str
+    valuations: list[Selection] = Field(default_factory=list)
     ttg: GoalsMarketBlock = Field(default_factory=GoalsMarketBlock)
     crs: GoalsMarketBlock = Field(default_factory=GoalsMarketBlock)
     model_version: str | None = None
@@ -81,26 +81,19 @@ def _market_block(
     sale: sqlite3.Row | None,
     matrix_payload: dict[str, Any] | None,
     *,
-    tier_multiplier: float = 1.0,
+    valuations: list[Selection],
 ) -> GoalsMarketBlock:
     """组装一个进球玩法块：批量预取的竞彩价 + 矩阵概率 + 销售/单固资格。"""
     odds = {sel: value[0] for sel, value in latest.items()}
-    if matrix_payload is not None:
-        selections = [
-            GoalsSelectionView(**row)
-            for row in goals_selection_rows(
-                forecast_matrix_from_payload(matrix_payload),
-                market_code,
-                odds,
-                tier_multiplier=tier_multiplier,
-            )
-        ]
-    else:
-        # 无 Forecast：完整网格照常返回，概率/EV 诚实置空（不伪造）
-        selections = [
-            GoalsSelectionView(code=code, odds=odds.get(code))
-            for code in goals_selection_grid(market_code)
-        ]
+    selections = [
+        GoalsSelectionView(**row)
+        for row in goals_selection_rows(
+            forecast_matrix_from_payload(matrix_payload) if matrix_payload else None,
+            market_code,
+            odds,
+            valuations=valuations,
+        )
+    ]
     block = GoalsMarketBlock(
         selections=selections,
         updated_at=max((at for _, at in latest.values()), default=None),
@@ -172,6 +165,9 @@ def get_goals_market(
         code: fx_store.latest_sale_status_asof_bulk(db, fixture_ids, code, moment)
         for code in ("ttg", "crs")
     }
+    values = decision.by_fixture(
+        decision.read_book(db, datetime.fromisoformat(moment), fixture_ids)
+    )
     rows: list[GoalsFixtureView] = []
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
@@ -179,10 +175,8 @@ def get_goals_market(
         payload = json.loads(forecast["payload"]) if forecast is not None else None
         comp_name = str(fixture["competition_name"])
         comp_tier = str(fixture["competition_tier"])
-        tier_mult = tier_multiplier_for(
-            classify_competition_liquidity_tier(comp_name, comp_tier)
-        )
         view = GoalsFixtureView(
+            valuations=values.get(fixture_id, []),
             fixture_id=fixture_id,
             match_code=str(fixture["match_code"]),
             business_date=str(fixture["business_date"]),
@@ -199,14 +193,14 @@ def get_goals_market(
             odds_bulk.get((fixture_id, "ttg"), {}),
             sales["ttg"].get(fixture_id),
             payload,
-            tier_multiplier=tier_mult,
+            valuations=view.valuations,
         )
         view.crs = _market_block(
             "crs",
             odds_bulk.get((fixture_id, "crs"), {}),
             sales["crs"].get(fixture_id),
             payload,
-            tier_multiplier=tier_mult,
+            valuations=view.valuations,
         )
         rows.append(view)
     return rows

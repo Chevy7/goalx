@@ -423,6 +423,12 @@ def test_policies_are_pure_data() -> None:
 def test_problem_codes_are_stable_and_classified() -> None:
     """问题码是模块常量；已知不可售集合只含确定项，未知类不含其中任一。"""
     assert _known_codes() == {
+        "stale_source_change",
+        "future_evidence",
+        "adverse_selection_stale_trap",
+        "decision_past_salestop",
+        "stale_confirmation",
+        "reference_stale",
         saleable.SELECTION_MISSING,
         saleable.GOAL_LINE_MISMATCH,
         saleable.GRID_INCOMPLETE,
@@ -436,6 +442,12 @@ def test_problem_codes_are_stable_and_classified() -> None:
         saleable.POOL_STATUS_NOT_SELLING,
     }
     unknown_codes = {
+        "decision_evidence_unknown",
+        "confirmation_unknown",
+        "reference_unknown",
+        "adverse_risk_unknown",
+        "fixture_mismatch",
+        "mixed_formula_unknown",
         saleable.MENU_MISSING,
         saleable.MARKET_MISSING,
         saleable.SALE_STATUS_UNKNOWN,
@@ -447,7 +459,7 @@ def test_problem_codes_are_stable_and_classified() -> None:
         saleable.PARLAY_FORMULA_UNKNOWN,
     }
     assert not unknown_codes & _known_codes()
-    assert len(unknown_codes | _known_codes()) == 20  # 词表无重复串
+    assert len(unknown_codes | _known_codes()) == 32  # 词表无重复串
 
 
 def test_empty_ticket_is_rejected() -> None:
@@ -576,3 +588,86 @@ def test_cross_ticket_tax_group() -> None:
     with_refund = tax.after_tax_totals(t.taxed_bet() for t in (first, refunded))
     assert with_refund.refund == 2000.0
     assert with_refund.net_after_tax == 4000.0  # 6000 − 0 − 2000（退款票不进成本）
+
+
+def test_five_clocks_two_policies_and_exact_formula_membership():
+    def menu(fid, names, age=3600):
+        part = _market(
+            "had",
+            state="on_sale",
+            single=True,
+            parlay=True,
+            pool_status="Selling",
+            published_ms=ANCHOR - age * 1000,
+        )
+        return replace(
+            _menu(fid, replace(part, last_seen_at=ANCHOR - 300000)),
+            parlay_formulas={"had": frozenset(names)},
+        )
+
+    menus = {i: menu(i, ["2x1", "4x1"]) for i in range(1, 4)}
+    legs = [saleable.LegRequest(i, "had", "h") for i in menus]
+    proof = saleable.DecisionEvidence(
+        ANCHOR + 1,
+        ANCHOR - 1800000,
+        False,
+        ANCHOR - 10000,
+        ANCHOR - 300000,
+        ANCHOR - 300000,
+    )
+
+    def result(policy, *, n=2, first=proof):
+        return saleable.admit_ticket(
+            ANCHOR, legs[:n], menus, policy, proofs={1: first, 2: proof, 3: proof}
+        )
+
+    assert result(saleable.STRICT).problems == ("stale_source_change",)
+    assert result(saleable.CHALLENGER).eligibility == "saleable"
+    assert result(saleable.CHALLENGER, n=3).problems == ("parlay_formula_not_allowed",)
+    for first, problem in (
+        (replace(proof, stop_ms=ANCHOR), "decision_past_salestop"),
+        (replace(proof, reference_ms=ANCHOR - 1800001), "reference_stale"),
+        (replace(proof, reference_ms=ANCHOR + 1), "reference_stale"),
+        (replace(proof, ready_ms=ANCHOR + 1), "future_evidence"),
+        (replace(proof, adverse=None), "adverse_risk_unknown"),
+        (replace(proof, adverse=True), "adverse_selection_stale_trap"),
+    ):
+        assert problem in result(saleable.CHALLENGER, first=first).problems
+    menus[1] = menu(1, [], 300)
+    assert result(saleable.STRICT, n=1).eligibility == "saleable"
+    menus[1] = replace(
+        menus[1],
+        markets={
+            "had": replace(
+                menus[1].markets["had"],
+                last_seen_at=ANCHOR - 300001,
+                published_at=ANCHOR - 300001,
+            )
+        },
+    )
+    assert (
+        "stale_confirmation"
+        in result(
+            saleable.CHALLENGER,
+            n=1,
+            first=replace(
+                proof, received_ms=ANCHOR - 300001, confirmed_ms=ANCHOR - 300001
+            ),
+        ).problems
+    )
+
+
+def test_hafu_cap_rejects_fifth_despite_permissive_dynamic_table():
+    legs = [saleable.LegRequest(i, "hafu", "hh") for i in range(5)]
+    menus = {
+        i: replace(
+            _menu(i, _market("hafu", parlay=True, pool_status="Selling")),
+            parlay_formulas={"hafu": frozenset({"4x1", "5x1"})},
+        )
+        for i in range(5)
+    }
+    assert saleable.admit_ticket(ANCHOR, legs[:4], menus).eligibility == "saleable"
+    assert (
+        saleable.PARLAY_FORMULA_NOT_ALLOWED
+        in saleable.admit_ticket(ANCHOR, legs, menus).problems
+    )

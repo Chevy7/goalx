@@ -426,7 +426,7 @@ function AnchorsPanel() {
 
 			<div className="rounded-md border border-border bg-card">
 				<div className="flex items-center justify-between border-b border-border px-3 py-2">
-					<h3 className="text-sm font-medium">分赛事尖锐锚覆盖率（近 4 日窗）</h3>
+					<h3 className="text-sm font-medium">分赛事完整报价（近 4 日窗）</h3>
 					<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
 						检测时刻 {formatBeijingTimestamp(data.checked_at)} · {data.competitions.length} 项
 					</span>
@@ -440,6 +440,7 @@ function AnchorsPanel() {
 								<TableRow>
 									<TableHead>赛事</TableHead>
 									<TableHead className="text-right">场次</TableHead>
+									<TableHead className="text-right">源 T 已确认</TableHead>
 									{(data.book_columns && data.book_columns.length > 0
 										? data.book_columns
 										: FALLBACK_ANCHOR_COLUMNS
@@ -460,7 +461,12 @@ function AnchorsPanel() {
 									<TableRow key={row.competition}>
 										<TableCell>{row.competition}</TableCell>
 										<TableCell className={`text-right ${TABULAR_NUMS}`}>{row.fixtures_n}</TableCell>
-										<TableCell className={`text-right ${TABULAR_NUMS}`}>{row.cid177_pct.toFixed(1)}%</TableCell>
+										<TableCell className={`text-right ${TABULAR_NUMS}`}>
+											{row.identity_linked_n} / {row.fixtures_n}
+										</TableCell>
+										<TableCell className={`text-right ${TABULAR_NUMS}`}>
+											{row.cid177_quoted_n} / {row.fixtures_n} · {row.cid177_pct.toFixed(1)}%
+										</TableCell>
 										<TableCell className={`text-right ${TABULAR_NUMS}`}>{row.cid47_pct.toFixed(1)}%</TableCell>
 										<TableCell className={`text-right ${TABULAR_NUMS}`}>{row.propline_pct.toFixed(1)}%</TableCell>
 										<TableCell className={`text-right ${TABULAR_NUMS}`}>{row.jc_pct.toFixed(1)}%</TableCell>

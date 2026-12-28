@@ -99,16 +99,12 @@ function loadInitial(storageKey: string): BasketState {
 			hadLegs: Array.isArray(parsed.hadLegs) ? parsed.hadLegs.filter(isPersistableLeg).map(sanitizeSnapshot) : [],
 			goalsLegs: Array.isArray(parsed.goalsLegs) ? parsed.goalsLegs.filter(isPersistableLeg) : [],
 			hhadLegs: Array.isArray(parsed.hhadLegs)
-				? (parsed.hhadLegs.filter(isPersistableLeg) as UnifiedLeg[]).map((leg) => ({
-						...leg,
-						probability:
-							typeof leg.probability === "number" &&
-							Number.isFinite(leg.probability) &&
-							leg.probability >= 0 &&
-							leg.probability <= 1
-								? leg.probability
-								: null,
-					}))
+				? parsed.hhadLegs
+						.filter(isPersistableLeg)
+						.map((item: UnifiedLeg & { probability?: unknown; sigma_p?: unknown }) => {
+							const { probability: _legacy, sigma_p: _old, ...leg } = item;
+							return leg;
+						})
 				: [],
 			slipForm: parsed.slipForm === "parlay" ? "parlay" : "singles",
 			stake: typeof parsed.stake === "string" ? parsed.stake : EMPTY.stake,
@@ -267,10 +263,8 @@ export function createBasketStore(storageKey = STORAGE_KEY) {
 						odds: leg.odds,
 						single_eligible: leg.single_eligible,
 						request_id: leg.request_id,
-						probability:
-							leg.probability !== null && leg.probability !== undefined
-								? { value: leg.probability, source: "today-list:eu_prob", at: null }
-								: null,
+						valuation: leg.valuation ?? null,
+						probability: null,
 					});
 				} else if (leg.market === "hhad") {
 					hhadLegs.push(leg);
@@ -286,7 +280,8 @@ export function createBasketStore(storageKey = STORAGE_KEY) {
 						selection: leg.selection,
 						label: leg.label,
 						odds: leg.odds,
-						ev: leg.probability !== null && leg.probability !== undefined ? leg.probability * leg.odds - 1 : null,
+						ev: leg.valuation?.ev_lower ?? null,
+						valuation: leg.valuation ?? null,
 						...(leg.stake_override !== undefined ? { stake_override: leg.stake_override } : {}),
 						request_id: leg.request_id,
 					});
@@ -349,8 +344,7 @@ export function selectUnifiedLegs(state: Pick<BasketState, "hadLegs" | "goalsLeg
 		label: `胜平负 ${SELECTION_LABELS[leg.selection]}`,
 		odds: leg.odds,
 		single_eligible: leg.single_eligible,
-		probability: leg.probability?.value ?? null,
-		sigma_p: null,
+		valuation: leg.valuation ?? null,
 		request_id: leg.request_id,
 	}));
 	const goalsMapped: UnifiedLeg[] = state.goalsLegs.map((leg) => ({
@@ -364,12 +358,8 @@ export function selectUnifiedLegs(state: Pick<BasketState, "hadLegs" | "goalsLeg
 		selection: leg.selection,
 		label: leg.label,
 		odds: leg.odds,
-		single_eligible: true,
-		probability:
-			leg.ev !== null && leg.odds > 0 && (leg.ev + 1) / leg.odds >= 0 && (leg.ev + 1) / leg.odds <= 1
-				? (leg.ev + 1) / leg.odds
-				: null,
-		sigma_p: null,
+		single_eligible: leg.valuation?.single_eligible ?? null,
+		valuation: leg.valuation ?? null,
 		...(leg.stake_override !== undefined ? { stake_override: leg.stake_override } : {}),
 		request_id: leg.request_id,
 	}));

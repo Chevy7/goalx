@@ -17,17 +17,25 @@ PoolMatchView/PoolSelectionView，票 08 与装配同住所），api/pool.py 只
 
 from __future__ import annotations
 
+import hashlib
 import math
+import sqlite3
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
 
+from goalx_backend.betting import decision
 from goalx_backend.betting.store import PICK9_LEGS
+from goalx_backend.data import decision_supply, kernel_reads, pool
+from goalx_backend.data.pit import utc_time
 from goalx_backend.data.pool import (
     COLD_SHARE_MAX,
     POOL_RETURN_RATE,
     PoolMatchView,
 )
+from goalx_backend.modelling import calibrated
+from goalx_backend.modelling.pricing_kernel import solve_pricing_kernel
 
 STAKE_PER_UNIT = 2.0  # 任9/14场 每注 ¥2
 # 任9 固定腿数单源在 store（票 01：组合展开与选场决策同口径）
@@ -51,6 +59,52 @@ TARGET_CALIBER_TEXT = (
     '实际派彩随最终池变，输出是"若命中估计得 X"，不承诺目标达成；'
     "份额可为 JC 隐含投影 P0（非实测），估计派彩不确定性随之放大。"
 )
+
+
+def market_views(
+    conn: sqlite3.Connection, period_id: int, now: str
+) -> list[PoolMatchView]:
+    """Share identifiable probabilities. Keep pool payouts separate."""
+    rows = pool.match_views(conn, period_id, now)
+    at = datetime.fromisoformat(now)
+    fids = {r.fixture_id for r in rows if r.fixture_id}
+    pages = decision_supply.latest(conn, dict.fromkeys(fids, at))
+    inputs = kernel_reads.from_pages(pages)
+    for row in rows:
+        fid = row.fixture_id
+        if (
+            not fid
+            or fid not in inputs
+            or {s.code for s in row.selections} != {"h", "d", "a"}
+        ):
+            continue
+        kickoff = next(iter(pages[fid].values())).target.kickoff
+        if (
+            row.kickoff_utc != kickoff.isoformat()
+            and utc_time(row.kickoff_utc) != kickoff
+        ):
+            continue
+        k = solve_pricing_kernel(
+            decision.build_market_bundle(
+                str(fid), inputs[fid], decision_clock=at, kickoff_utc=kickoff
+            )
+        )
+        if not k or not all(
+            k.verdict("had", s.code).identifiable for s in row.selections
+        ):
+            continue
+        identity = "|".join(p.model_dump_json() for _, p in sorted(pages[fid].items()))
+        row.probability_version = (
+            calibrated.MODEL + ":" + hashlib.sha256(identity.encode()).hexdigest()
+        )
+        row.probability_identified = True
+        for option in row.selections:
+            option.prob = k.matrix.had()[option.code]
+            option.prob_source = "joint_market"
+            option.ev = (
+                pool.parimutuel_ev(option.prob, option.share) if option.share else None
+            )
+    return rows
 
 
 class ColdSwapView(BaseModel):

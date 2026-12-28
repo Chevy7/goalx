@@ -1004,6 +1004,7 @@ def _auto_key(report: cr.CutoverReport) -> cr.KeyResult:
     return key
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_auto_v2_candidates_and_legs_are_replayed_at_the_anchor(tmp_path: Path) -> None:
     """策略查询的 auto-v2 部分：按锚时点重跑候选面与选票——候选数、排除账、
     成注腿（选项/价格）逐值对平。一笔晚到的报价（观测时刻记在锚前、决策之后
@@ -1052,6 +1053,7 @@ def test_auto_v2_candidates_and_legs_are_replayed_at_the_anchor(tmp_path: Path) 
     assert key.recorded["legs"][untouched] == key.recomputed["legs"][untouched]
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_retired_engine_and_gate_refused_anchor_runs_are_named(tmp_path: Path) -> None:
     """已退役引擎的史行、版本闸当时拒单的锚（没执行查询）：不可重跑，具名无法
     复算；同一份报告里正常跑过的锚照常对平。"""
@@ -1091,6 +1093,7 @@ def test_retired_engine_and_gate_refused_anchor_runs_are_named(tmp_path: Path) -
     )
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_a_picked_leg_without_a_placed_bet_is_not_adjudicated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1119,6 +1122,7 @@ def test_a_picked_leg_without_a_placed_bet_is_not_adjudicated(
     assert "999|ttg" in str(key.reason)
 
 
+@pytest.mark.usefixtures("archived_probe_inputs")
 def test_a_layer_that_crashes_is_a_named_gap_not_a_lost_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

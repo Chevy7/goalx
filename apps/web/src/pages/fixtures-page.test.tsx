@@ -9,6 +9,7 @@ import { basketActions } from "../lib/basket-store";
 import { workstationActions } from "../lib/workstation-store";
 import { todayFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
+import { mockSelection } from "../mocks/valuations";
 import { router } from "../router";
 
 function todayBd(): string {
@@ -213,16 +214,17 @@ test("MD-06 / MD-09: sporttery lens renders HHAD cross-line cell, stale drift ce
 	const user = userEvent.setup();
 	const hhadFixture: TodayFixture = {
 		...todayFixture[0],
-		fixture_id: 77,
+		fixture_id: 1,
+		valuations: [mockSelection(1, "hhad", "h", 2.25, -1, 0.0125)],
 		hhad_cross_line: {
 			goal_line: -1,
 			sharp_ah_line: -0.75,
 			cross_line_window: true,
 			best_selection: "H",
-			jc_odds: { h: 3.1, d: 3.4, a: 2.0 },
-			p_point: 0.36,
-			sigma_p: 0.015,
-			ev_lower: 0.04,
+			jc_odds: { h: 2.25, d: 3.4, a: 2.0 },
+			p_point: 0.48,
+			sigma_p: 0.02,
+			ev_lower: 0.0125,
 		},
 		trajectory_24h: [
 			{ t: "2026-12-27T01:00:00Z", sharp_prob: 0.5, jc_prob: 0.48 },
@@ -233,12 +235,22 @@ test("MD-06 / MD-09: sporttery lens renders HHAD cross-line cell, stale drift ce
 	server.use(http.get("*/api/v1/fixtures/today", () => HttpResponse.json([hhadFixture])));
 
 	await renderAt("/desk?view=tape&venue=sporttery");
-	expect(await screen.findByTestId("hhad-cell-77")).toBeInTheDocument();
-	expect(screen.getByTestId("stale-drift-cell-77")).toBeInTheDocument();
+	expect(await screen.findByTestId("hhad-cell-1")).toBeInTheDocument();
+	expect(screen.getByTestId("stale-drift-cell-1")).toBeInTheDocument();
 	expect(screen.getByTestId("spark-direction-tag")).toHaveTextContent("客");
 
-	await user.click(screen.getByTestId("hhad-quick-pick-77"));
-	expect(screen.getByTestId("hhad-quick-pick-77")).toHaveAttribute("aria-pressed", "true");
+	await user.click(screen.getByTestId("hhad-quick-pick-1"));
+	expect(screen.getByTestId("hhad-quick-pick-1")).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByTestId("hhad-quick-pick-1")).toHaveAttribute(
+		"title",
+		"点估 48.00% · σ 2.00pp · 下界 45.00% · EV下界 +1.25%",
+	);
+	await user.click(screen.getByTestId("dock-tab-slip"));
+	expect(await screen.findByTestId("unified-slip-legs")).toHaveTextContent(
+		"点估 48.00% · σ 2.00pp · 下界 45.00% · EV下界 +1.25%",
+	);
+	await user.click(screen.getByTestId("unified-slip-kelly-btn"));
+	expect(await screen.findByTestId("unified-slip-kelly-result")).toHaveTextContent("¥100");
 });
 
 test("MD-10 / Ex-7: ?asOf= disables all pick buttons on /desk?view=tape", async () => {

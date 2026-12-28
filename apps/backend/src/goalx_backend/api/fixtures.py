@@ -20,6 +20,7 @@ from goalx_backend.api.polymarket import (
     build_fixture_synthesis_view,
     build_shadow_market_views,
 )
+from goalx_backend.betting import decision
 from goalx_backend.betting import store as bt_store
 from goalx_backend.data import (
     corpus_duckdb,
@@ -40,6 +41,12 @@ from goalx_backend.data.quote_evidence import (
     DEFAULT_PAIR_GAP_SECONDS,
     bind_quote_reads,
 )
+from goalx_backend.data.selection import (
+    CanonicalSelectionValuation as Priced,
+)
+from goalx_backend.data.selection import (
+    Selection,
+)
 from goalx_backend.data.today import (
     HadQuoteStatus,
     NoCandidateAttribution,
@@ -58,10 +65,7 @@ from goalx_backend.modelling.forecast import (
     latest_forecast_asof,
 )
 from goalx_backend.modelling.goals import (
-    conservative_goals_prob_lower,
-    goals_selection_grid,
     goals_selection_rows,
-    tier_multiplier_for,
 )
 from goalx_backend.modelling.score_matrix import HALF_SPLIT, ScoreMatrix
 from goalx_backend.models import IsoTimestamp
@@ -703,6 +707,7 @@ class FixtureResearchView(BaseModel):
     model: ModelForecastView | None = None
     had_quote: HadQuoteStatus | None = None
     hhad_quote: ResearchHhadQuoteView | None = None
+    valuations: list[Selection] = Field(default_factory=list)
     ttg_quote: ResearchGoalsQuoteView | None = None
     crs_quote: ResearchGoalsQuoteView | None = None
     timeline: list[MultiMarketTimelinePoint] = Field(default_factory=list)
@@ -1101,11 +1106,16 @@ def _attach_research_full_markets_and_schedule(
 
     ko_dt = fx_store.kickoff_to_utc(view.kickoff_utc)
     moment_dt = fx_store.kickoff_to_utc(moment)
-    pre_salestop = True
+    pre_salestop = False
     if ko_dt is not None and moment_dt is not None:
         stop_ms = sale_clock.sale_stop_ms(int(ko_dt.timestamp() * 1000.0))
         pre_salestop = int(moment_dt.timestamp() * 1000.0) < stop_ms
-    tier_mult = tier_multiplier_for(view.competition_liquidity_tier)
+    if moment_dt is not None:
+        view.valuations = [
+            e.value
+            for e in decision.read_book(db, moment_dt, [view.fixture_id]).values()
+        ]
+    priced = [v for v in view.valuations if isinstance(v, Priced)]
     odds_bulk = fx_store.latest_odds_by_selection_bulk(
         db,
         [view.fixture_id],
@@ -1135,7 +1145,11 @@ def _attach_research_full_markets_and_schedule(
         hhad_pickable = (
             bool(view.match_code)
             and pre_salestop
-            and sale_state not in ("stopped", "closed", "suspended")
+            and sale_state == "on_sale"
+            and any(
+                not v.reasons and v.market_code == "hhad" and v.goal_line == hhad_line
+                for v in priced
+            )
             and hhad_line is not None
         )
         hhad_prob: SelectionTriple | None = None
@@ -1147,25 +1161,17 @@ def _attach_research_full_markets_and_schedule(
         ):
             probs = active_matrix.hhad(hhad_line)
             hhad_prob = SelectionTriple(**{s: round(probs[s], 4) for s in SELECTIONS})
-            hhad_ev_low = SelectionTriple(
-                **{
-                    s: (
-                        round(
-                            (
-                                conservative_goals_prob_lower(
-                                    probs[s], tier_multiplier=tier_mult
-                                )
-                                * hhad_latest[s][0]
-                                - 1.0
-                            ),
-                            4,
-                        )
-                        if s in hhad_latest and hhad_latest[s][0] > 1.0
-                        else None
-                    )
-                    for s in SELECTIONS
-                }
-            )
+        vals = {
+            v.selection_code: v
+            for v in priced
+            if v.market_code == "hhad"
+            and v.goal_line == hhad_line
+            and v.selection_code in hhad_latest
+            and hhad_latest[v.selection_code][0] == v.quoted_odds
+        }
+        if vals:
+            hhad_ev_low = SelectionTriple(**{s: v.ev_lower for s, v in vals.items()})
+            hhad_prob = SelectionTriple(**{s: v.p_hat for s, v in vals.items()})
         view.hhad_quote = ResearchHhadQuoteView(
             goal_line=hhad_line,
             odds=SelectionTriple(
@@ -1193,27 +1199,20 @@ def _attach_research_full_markets_and_schedule(
         mkt_pickable = (
             bool(view.match_code)
             and pre_salestop
-            and sale_state not in ("stopped", "closed", "suspended")
+            and sale_state == "on_sale"
+            and any(not v.reasons and v.market_code == mkt_code for v in priced)
             and bool(odds_map)
         )
-        if active_matrix is not None:
-            sels = [
+        sels = (
+            [
                 ResearchGoalsSelectionView(**row)
                 for row in goals_selection_rows(
-                    active_matrix, mkt_code, odds_map, tier_multiplier=tier_mult
+                    active_matrix, mkt_code, odds_map, valuations=view.valuations
                 )
             ]
-        elif odds_map:
-            sels = [
-                ResearchGoalsSelectionView(
-                    code=code,
-                    odds=odds_map.get(code),
-                    ev_lower=None,
-                )
-                for code in goals_selection_grid(mkt_code)
-            ]
-        else:
-            sels = []
+            if active_matrix or odds_map
+            else []
+        )
         if sels:
             setattr(
                 view,

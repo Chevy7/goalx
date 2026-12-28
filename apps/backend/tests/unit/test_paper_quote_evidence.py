@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from goalx_backend.config import Settings
@@ -75,6 +76,7 @@ def _refresh_price(conn: sqlite3.Connection, fixture_id: int, odds: float) -> in
     return h_sid
 
 
+@pytest.mark.usefixtures("official_page")
 def test_paper_price_match_binds_system_paper(tmp_path: Path) -> None:
     """价一致 → system_paper 标签 + 腿级快照身份落库（验收①）。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -96,6 +98,7 @@ def test_paper_price_match_binds_system_paper(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_paper_price_mismatch_409_then_confirm_new_price(tmp_path: Path) -> None:
     """验收②：提交时报价已变 → 409 返回新价；按新价重提 → system_paper。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -120,6 +123,7 @@ def test_paper_price_mismatch_409_then_confirm_new_price(tmp_path: Path) -> None
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_manual_price_channel_labels_research(tmp_path: Path) -> None:
     """显式手工价通道（裁决① 的研究出口）：客户端价保留,manual_research。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -137,6 +141,7 @@ def test_manual_price_channel_labels_research(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_unquotable_and_non_had_label_manual_research(tmp_path: Path) -> None:
     """报价不可得（非 had 市场）→ manual_research,不拒建不虚标。"""
     client, _conn, fixture_id = _client(tmp_path)
@@ -145,6 +150,7 @@ def test_unquotable_and_non_had_label_manual_research(tmp_path: Path) -> None:
             "/api/v1/bets",
             json={
                 "mode": "paper",
+                "allow_manual_price": True,
                 "stake": 2,
                 "legs": [
                     {
@@ -164,6 +170,7 @@ def test_unquotable_and_non_had_label_manual_research(tmp_path: Path) -> None:
         _conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_live_label_and_no_tightening(tmp_path: Path) -> None:
     """live 一律 live_backfill：客户端价不做系统约束（不变量：live 不收紧）。"""
     client, _conn, fixture_id = _client(tmp_path)
@@ -178,6 +185,7 @@ def test_live_label_and_no_tightening(tmp_path: Path) -> None:
         _conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_lock_drift_409_then_confirm_updates_leg(tmp_path: Path) -> None:
     """锁定时价重验：价变 409；确认后 locked_odds/快照身份刷新为决策价。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -213,6 +221,7 @@ def test_lock_drift_409_then_confirm_updates_leg(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_lock_manual_research_not_reverified(tmp_path: Path) -> None:
     """manual_research 锁定不重验不改写（类③自定价；改写反而破坏假设记录）。"""
     client, conn, fixture_id = _client(tmp_path)
@@ -233,6 +242,7 @@ def test_lock_manual_research_not_reverified(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_review_forward_gates_on_price_source(tmp_path: Path) -> None:
     """验收④：仅 system_paper 进正式面——manual_research/历史 NULL 均
     excluded_price_source（裁决③：历史不回溯打标）。"""

@@ -25,7 +25,7 @@ Every pricing, backtest, evaluation, and betting change in GoalX must prove zero
 ## Chinese Sports Lottery discrete ticket invariants
 
 - **Stake domain**: integer even RMB only (`¥2 × multiple`, multiple ≥ 1). Round payout on the single `¥2` base ticket *before* multiplying by `multiple`.
-- **Per-play parlay leg caps**: `crs ≤ 4`, `ttg / hafu ≤ 6`, `had / hhad ≤ 8`.
+- **Per-play parlay leg caps**: `crs / hafu ≤ 4`, `ttg ≤ 6`, `had / hhad ≤ 8`.
 - **Single-ticket payout caps**: enforce the 200,000 / 500,000 / 1,000,000 RMB tier limits based on leg count.
 - **No synthetic rounding drift**: validate base-ticket payout caps against the official rule before summing across ticket groups.
 

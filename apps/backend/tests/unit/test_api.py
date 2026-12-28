@@ -578,6 +578,7 @@ def test_stake_advice_validates_inputs(demo_client: TestClient) -> None:
     )
 
 
+@pytest.mark.usefixtures("official_page")
 def test_bet_create_list_and_same_fixture_rejected(api_client: TestClient) -> None:
     fixture_id = _fixture_id(api_client)
     create = api_client.post(
@@ -632,6 +633,7 @@ def test_bet_create_list_and_same_fixture_rejected(api_client: TestClient) -> No
     assert len(listing.json()) == 1
 
 
+@pytest.mark.usefixtures("official_page")
 def test_bet_create_idempotent_client_request_id(demo_client: TestClient) -> None:
     """票 06/09：同 client_request_id 同意图重复提交回带既有注（201 同体），
     不落双行；意图指纹随行落库（腿序无关、价不计入）。"""
@@ -703,6 +705,7 @@ def test_bet_fingerprint_mixed_goal_line_no_crash(demo_client: TestClient) -> No
     assert "重复出现在串关中" in response.json()["detail"]
 
 
+@pytest.mark.usefixtures("official_page")
 def test_bet_replay_intent_conflict_rejected(demo_client: TestClient) -> None:
     """票 09：同键异意图（改模式/改金额/换腿）→ 409 带原注摘要，不静默
     回旧、不落第二行——响应丢失后改单重提的反模式钉死。"""
@@ -756,6 +759,7 @@ def test_bet_replay_intent_conflict_rejected(demo_client: TestClient) -> None:
     assert len(rows) == 2  # 每键恰一行
 
 
+@pytest.mark.usefixtures("official_page")
 def test_bet_replay_short_circuits_before_eligibility(demo_client: TestClient) -> None:
     """票 06 correctness F6b（票 09 收窄后）：同键**同意图**重放在资格校验
     之前短路——原决策已落库，腿事后已开赛不改变"该请求已建注"的事实。
@@ -826,6 +830,7 @@ def test_attribution_marks_degraded_corpus_reader(
     assert payload["corpus_reader"] == "degraded"
 
 
+@pytest.mark.usefixtures("official_page")
 def test_bet_creation_eligibility_rules(demo_client: TestClient) -> None:
     """票 36 选择入口：单固校验、串关共同可购买、停售/开赛拒绝（服务端）。"""
     single_ok, parlay_ok, stopped = _demo_ids(demo_client)
@@ -906,6 +911,7 @@ def _had_leg_payload(fixture_id: int, selection: str) -> dict[str, object]:
     }
 
 
+@pytest.mark.usefixtures("official_page")
 def test_slip_record_purchase_flow(api_client: TestClient) -> None:
     fixture_id = _fixture_id(api_client)
     bet_id = api_client.post(
@@ -930,6 +936,7 @@ def test_slip_record_purchase_flow(api_client: TestClient) -> None:
     assert missing.status_code == 404
 
 
+@pytest.mark.usefixtures("official_page")
 def test_slip_sum_fields_rounded_to_cents(api_client: TestClient) -> None:
     """批A #19：SUM 聚合字段统一 round 到分——28.10+35.95+35.95 的浮点尾数
     （100.00000000000001）不外漏（stake/profit 此前只对 pool 字段 round）。"""
@@ -1004,6 +1011,7 @@ def test_slip_view_rounds_float_tails_on_all_sum_fields() -> None:
     assert view.pool_stake_total == 8.0
 
 
+@pytest.mark.usefixtures("official_page")
 def test_paper_slip_with_actuals_rejected(api_client: TestClient) -> None:
     """票 01（报告一案例 1）：system_paper 6.5 锁票传 actual 99 → 400，
     票/绑定/actual 列零部分写入；99 无法以 system_paper 身份进价格链。"""

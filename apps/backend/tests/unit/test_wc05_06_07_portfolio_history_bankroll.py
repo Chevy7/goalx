@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from goalx_backend.betting import account as account_mod
@@ -80,6 +81,7 @@ def _seed_fixture(
     return fid
 
 
+@pytest.mark.usefixtures("official_page")
 def test_ex_a5_cancel_draft_batch_lock_banker_rounding_receipt_and_overnight_pending(
     tmp_path: Path,
 ) -> None:

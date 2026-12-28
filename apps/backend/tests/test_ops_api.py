@@ -180,9 +180,10 @@ def test_anchors_degraded_on_empty_and_populated_with_fixture(tmp_path: Path) ->
     body = res.json()
     assert body["status"] == "ok"
     assert body["competitions"][0]["competition"] == "英超"
-    assert body["competitions"][0]["cid177_pct"] == 100.0
+    # A lone home price is not a same-observation three-way market.
+    assert body["competitions"][0]["cid177_pct"] == 0.0
     assert body["competitions"][0]["cid47_pct"] == 0.0
-    assert body["competitions"][0]["jc_pct"] == 100.0
+    assert body["competitions"][0]["jc_pct"] == 0.0
 
     # Add a second fixture with ONLY an ambiguous link and no srct:1x2:177 snapshot
     conn = connect(settings.db_path)
@@ -210,7 +211,7 @@ def test_anchors_degraded_on_empty_and_populated_with_fixture(tmp_path: Path) ->
     conn.commit()
     conn.close()
     res2 = client.get("/api/v1/ops/anchors")
-    assert res2.json()["competitions"][0]["cid177_pct"] == 50.0
+    assert res2.json()["competitions"][0]["cid177_pct"] == 0.0
 
 
 def test_identity_ledger_degraded_empty_and_counts_green_days(tmp_path: Path) -> None:

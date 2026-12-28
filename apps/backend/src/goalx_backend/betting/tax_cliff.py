@@ -275,6 +275,7 @@ class PortfolioTicketInput(BaseModel):
     correlation_group: str = Field(min_length=1, max_length=120)
     leg_odds: list[float] = Field(min_length=1, max_length=8)
     p_hat: float = Field(gt=0.0, lt=1.0)
+    p_lower: float | None = Field(default=None, ge=0.0, le=1.0)
     sigma_p: float = Field(default=0.0, ge=0.0, le=0.5)
     existing_group_prize: float = Field(default=0.0, ge=0.0, le=1e9)
 
@@ -282,16 +283,6 @@ class PortfolioTicketInput(BaseModel):
     @classmethod
     def _check_odds(cls, value: list[float]) -> list[float]:
         return _validate_leg_odds(value)
-
-
-class PortfolioKellyRequest(BaseModel):
-    """Baker-McHale 并发组合凯利求解请求。"""
-
-    bankroll: float = Field(gt=0.0, le=1e9)
-    tickets: list[PortfolioTicketInput] = Field(min_length=1, max_length=24)
-    kelly_fraction: float = Field(default=0.25, gt=0.0, le=1.0)
-    max_single_fraction: float = Field(default=0.05, gt=0.0, le=0.25)
-    k_conservative: float = Field(default=1.0, ge=0.0, le=3.0)
 
 
 class PortfolioTicketAllocation(BaseModel):
@@ -642,8 +633,14 @@ def concurrent_portfolio_kelly(
         j_odds = math.prod(ticket.leg_odds)
         base_dec, _ = base_ticket_win_payout(ticket.leg_odds)
         base_prize = float(base_dec)
-        p_cons = max(0.0, ticket.p_hat - k_conservative * ticket.sigma_p)
-        shrink = _baker_mchale_shrink(ticket.p_hat, ticket.sigma_p)
+        if ticket.p_lower is None:
+            p_cons = max(0.0, ticket.p_hat - k_conservative * ticket.sigma_p)
+            shrink = _baker_mchale_shrink(ticket.p_hat, ticket.sigma_p)
+        else:
+            if ticket.p_lower > ticket.p_hat:
+                raise ValueError("p_lower exceeds p_hat")
+            p_cons, shrink = ticket.p_lower, 1.0
+            j_odds = base_prize / BASE_TICKET_YUAN
         ev_lower = p_cons * j_odds - 1.0
         tf_cap = _safe_tax_free_stake_cap(
             joint_odds=j_odds,

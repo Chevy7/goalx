@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from goalx_backend.betting import store as bt_store
@@ -77,6 +78,7 @@ def _refresh_price(conn: sqlite3.Connection, fixture_id: int, odds: float) -> No
     conn.commit()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_paper_create_records_discovery(tmp_path: Path) -> None:
     """建注即落发现价行：承载价 + 建注绑定身份（system/manual 同记）。"""
     client, conn, fixture_id = _setup(tmp_path)
@@ -95,6 +97,7 @@ def test_paper_create_records_discovery(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_live_create_records_no_discovery(tmp_path: Path) -> None:
     """live 回录是事后记账：不落发现价（预注册 §3 live 只记票面价）。"""
     client, conn, fixture_id = _setup(tmp_path)
@@ -109,6 +112,7 @@ def test_live_create_records_no_discovery(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_replay_same_request_id_no_duplicate_timeline(tmp_path: Path) -> None:
     """幂等重放回带既有注：时间线不落双行（UNIQUE + 短路双防线）。"""
     client, conn, fixture_id = _setup(tmp_path)
@@ -128,6 +132,7 @@ def test_replay_same_request_id_no_duplicate_timeline(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_lock_records_decision_and_confirm(tmp_path: Path) -> None:
     """锁定（价未变）：decision=重绑服务器价，confirm=终态价，两者恒等。"""
     client, conn, fixture_id = _setup(tmp_path)
@@ -147,6 +152,7 @@ def test_lock_records_decision_and_confirm(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_lock_price_change_409_leaves_no_rows_then_confirm_records(
     tmp_path: Path,
 ) -> None:
@@ -173,6 +179,7 @@ def test_lock_price_change_409_leaves_no_rows_then_confirm_records(
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_manual_bet_lock_confirm_only(tmp_path: Path) -> None:
     """manual_research 锁定：只落 confirm（客户端价），无 decision 行。"""
     client, conn, fixture_id = _setup(tmp_path)
@@ -194,6 +201,7 @@ def test_manual_bet_lock_confirm_only(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_live_actuals_record_ticket_stage(tmp_path: Path) -> None:
     """live 实际条款回录落票面价行（人工录入无快照身份，NULL 诚实）。"""
     client, conn, fixture_id = _setup(tmp_path)
@@ -224,6 +232,7 @@ def test_live_actuals_record_ticket_stage(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_actuals_duplicate_fixture_rejected(tmp_path: Path) -> None:
     """correctness F1：同一 fixture 两条实际赔率（后写覆盖 actual_odds、
     首写进时间线）会让两份账分裂——fail-loud 拒收整票。"""
@@ -255,6 +264,7 @@ def test_actuals_duplicate_fixture_rejected(tmp_path: Path) -> None:
         conn.close()
 
 
+@pytest.mark.usefixtures("official_page")
 def test_ticket_stage_uses_server_clock_not_placed_at(tmp_path: Path) -> None:
     """correctness F3：placed_at 客户端可回填——票面价 recorded_at 恒服务器时钟。"""
     client, conn, fixture_id = _setup(tmp_path)

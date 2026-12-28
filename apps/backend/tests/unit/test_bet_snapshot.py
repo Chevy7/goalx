@@ -271,6 +271,7 @@ def _demo_ids(demo_client: TestClient) -> list[int]:
     return [int(row["fixture_id"]) for row in today.json()]
 
 
+@pytest.mark.usefixtures("official_page")
 def test_api_bet_view_ev_snapshot_dual_caliber(demo_client: TestClient) -> None:
     """BetView 快照字段：单关（001）共识口径可算、模型缺失 None。"""
     single_ok, _parlay_ok, _stopped = _demo_ids(demo_client)
@@ -302,6 +303,7 @@ def test_api_bet_view_ev_snapshot_dual_caliber(demo_client: TestClient) -> None:
     assert listing[0]["ev_snapshot"] == snapshot
 
 
+@pytest.mark.usefixtures("official_page")
 def test_api_bet_view_parlay_both_calibers(tmp_path: Path) -> None:
     """串关（001 h × 002 h）双口径齐备：001 补种 Forecast 后联合概率/联合赔率。"""
     db_path = tmp_path / "bet-snapshot-parlay.db"
@@ -356,6 +358,7 @@ def test_api_bet_view_parlay_both_calibers(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.usefixtures("official_page")
 def test_api_bet_view_legacy_and_out_of_scope_null(demo_client: TestClient) -> None:
     """存量形状：SQL 直插旧注（无快照）与 hhad 腿注 → ev_snapshot 为 null。
 
@@ -367,6 +370,7 @@ def test_api_bet_view_legacy_and_out_of_scope_null(demo_client: TestClient) -> N
         "/api/v1/bets",
         json={
             "mode": "paper",
+            "allow_manual_price": True,
             "stake": 10.0,
             "legs": [
                 {

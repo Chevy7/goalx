@@ -342,7 +342,7 @@ def test_staking_and_tax_cap_snap_to_even_yuan() -> None:
 def test_parlay_leg_caps_enforced(tmp_path: Path) -> None:
     assert MARKET_MAX_PARLAY_LEGS["crs"] == 4
     assert MARKET_MAX_PARLAY_LEGS["ttg"] == 6
-    assert MARKET_MAX_PARLAY_LEGS["hafu"] == 6
+    assert MARKET_MAX_PARLAY_LEGS["hafu"] == 4
     assert MARKET_MAX_PARLAY_LEGS["had"] == 8
     assert max_parlay_legs_for_markets(["had", "crs"]) == 4
     assert max_parlay_legs_for_markets(["had", "ttg"]) == 6

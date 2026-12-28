@@ -1464,6 +1464,7 @@ const poolMatchFixture = (seq: number, home: string, away: string, league: strin
 	const [probH, probD, probA] = seq === 2 || seq === 5 ? [0.48, 0.22, 0.34] : [0.45, 0.27, 0.33];
 	const source = seq % 3 === 2 ? "model" : "euro_devig";
 	return {
+		probability_identified: false,
 		match_seq: seq,
 		source_match_id: String(1331800 + seq),
 		league,
@@ -1607,6 +1608,7 @@ export const goals4PeriodDetailFixture = {
 			["卡利亚里", "维罗纳"],
 		] as [string, string][]
 	).map(([home, away], i) => ({
+		probability_identified: false,
 		match_seq: i + 1,
 		source_match_id: `204244${i + 1}`,
 		league: "意甲",
@@ -2271,6 +2273,8 @@ handlers.push(
 				{
 					competition: "英超",
 					fixtures_n: 10,
+					identity_linked_n: 10,
+					cid177_quoted_n: 10,
 					cid177_pct: 100.0,
 					cid47_pct: 90.0,
 					propline_pct: 80.0,
@@ -2409,7 +2413,8 @@ export function resetBetExecutionMockState(): void {
 	executionReceiptsState = [];
 }
 
-function mockEvaluateTaxCliff(
+import { demoProbability } from "./valuations";
+export function mockEvaluateTaxCliff(
 	body: components["schemas"]["TaxCliffRequest"],
 ): components["schemas"]["TaxCliffEvaluation"] {
 	const jointOdds = body.leg_odds.reduce((acc, o) => acc * o, 1);
@@ -2473,22 +2478,48 @@ handlers.push(
 			open_bets: [],
 		} satisfies components["schemas"]["TaxGroupExposureView"]),
 	),
+	http.post("*/api/v1/bets/ticket-valuation", async ({ request }) => {
+		const { legs, stake, mode } = (await request.json()) as components["schemas"]["TicketQuoteRequest"];
+		const p = demoProbability(legs);
+		if (p === null) return HttpResponse.json({ detail: "估值版本已过期" }, { status: 409 });
+		const cliff = mockEvaluateTaxCliff({
+			leg_odds: legs.map((l) => l.quoted_odds),
+			stake,
+			same_group_existing_prize: 0,
+			conservative_prob: p,
+		});
+		return HttpResponse.json({
+			valuation_ids: legs.map((l) => l.valuation_id),
+			cliff,
+			p_lower: p,
+			p_hat: p,
+			sigma_p: 0,
+			after_tax_lower: cliff.after_tax_ev ?? -1,
+			dependence_low: 0,
+			dependence_high: 0,
+			dependence_assumption: "synthetic",
+			rule_version: "test",
+			fee_yuan: 0,
+			tax_group: mode,
+			reasons: cliff.zone !== "tax_free" ? ["tax_exposure_blocked"] : [],
+		} satisfies components["schemas"]["Joint"]);
+	}),
 	http.post("*/api/v1/portfolio-kelly/recommend", async ({ request }) => {
 		const body = (await request.json()) as components["schemas"]["PortfolioKellyRequest"];
 		const allocations = body.tickets.map((t) => {
-			const jOdds = t.leg_odds.reduce((acc, o) => acc * o, 1);
-			const pCons = Math.max(0, t.p_hat - (body.k_conservative ?? 1) * (t.sigma_p ?? 0));
+			const jOdds = t.legs.reduce((acc, o) => acc * o.quoted_odds, 1);
+			const pCons = demoProbability(t.legs) ?? 0;
 			const evLower = pCons * jOdds - 1;
 			const cap = Math.floor(Math.floor(10_000 / jOdds) / 2) * 2;
-			const stake = evLower > 0 ? Math.min(cap, Math.floor(Math.floor(body.bankroll * 0.02) / 2) * 2) : 0;
+			const stake = evLower > 0 ? Math.min(cap, Math.floor(Math.floor(5004.2 * 0.02) / 2) * 2) : 0;
 			return {
 				ticket_id: t.ticket_id,
-				tax_group: t.tax_group,
-				correlation_group: t.correlation_group,
+				tax_group: "mock",
+				correlation_group: t.ticket_id,
 				joint_odds: Number(jOdds.toFixed(4)),
 				p_conservative: Number(pCons.toFixed(4)),
 				effective_ev_lower: Number(evLower.toFixed(4)),
-				baker_mchale_shrink: 0.96,
+				baker_mchale_shrink: 1,
 				tax_free_stake_cap: cap,
 				recommended_stake: stake,
 				merged_group_gross_prize: Number((stake * jOdds).toFixed(2)),
@@ -2497,7 +2528,7 @@ handlers.push(
 		});
 		const totalStake = allocations.reduce((acc, a) => acc + a.recommended_stake, 0);
 		return HttpResponse.json({
-			bankroll: body.bankroll,
+			bankroll: 5004.2,
 			total_stake: totalStake,
 			expected_tax: 0,
 			expected_after_tax_log_growth: 0.0021,
@@ -2549,12 +2580,5 @@ handlers.push(
 			{ status: 201 },
 		);
 	}),
-	http.post("*/api/v1/bets/companion-legs", async ({ request }) => {
-		const body = (await request.json()) as components["schemas"]["CompanionLegsRequest"];
-		return HttpResponse.json({
-			primary_tax_group: `jingcai:${beijingBusinessDate(Date.now())}`,
-			candidates: [],
-			empty_reason: body.stake > 0 ? "当前无满足尖锐锚与低摩擦阈值的伴侣腿" : null,
-		} satisfies components["schemas"]["CompanionLegsResponse"]);
-	}),
+	http.post("*/api/v1/bets/companion-legs", () => HttpResponse.json({ detail: "估值版本已过期" }, { status: 409 })),
 );

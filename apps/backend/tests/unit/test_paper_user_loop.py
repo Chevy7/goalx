@@ -154,6 +154,7 @@ def test_record_purchase_rejects_unknown_actual_leg(
         )
 
 
+@pytest.mark.usefixtures("official_page")
 def test_preview_draw_result_change(db: sqlite3.Connection, demo) -> None:
     single_ok, _, _ = ids(demo)
     bet = create_bet_with_legs(
@@ -185,6 +186,7 @@ def test_preview_draw_result_change(db: sqlite3.Connection, demo) -> None:
     assert bt_store.get_bet(db, bet)["payout"] == 650.0
 
 
+@pytest.mark.usefixtures("official_page")
 def test_preview_correction_covers_all_parlay_legs(
     db: sqlite3.Connection, demo
 ) -> None:
@@ -198,6 +200,7 @@ def test_preview_correction_covers_all_parlay_legs(
             stake=10,
             legs=[_had_leg(single_ok, odds=2.0), _had_leg(parlay_ok, odds=3.0)],
         ),  # type: ignore[arg-type]
+        price_source="manual_research",
     )
     record_purchase(db, [bet])
     import_draw_results(

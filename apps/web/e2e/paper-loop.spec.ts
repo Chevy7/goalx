@@ -91,6 +91,7 @@ test("作战台盘面扫描（MD-06）：正交过滤带 + 场域透镜切换 + 
 	await page.getByTestId("pick-2-a").click();
 	await page.getByTestId("dock-tab-slip").click();
 	await expect(page.getByTestId("unified-slip-legs")).toContainText("周六002");
+	await expect(page.getByTestId("unified-slip-submit")).toBeDisabled();
 });
 
 test("场次行点进研究页：五联面板逐书赔率与共识可见，可返回", async ({ page }) => {
@@ -375,7 +376,10 @@ test("票 06：选注草稿全站持久 + 一成一败重试同键不落双行",
 	await page.getByTestId("pick-1-h").click();
 	await page.getByTestId("dock-tab-slip").click();
 	await expect(page.getByTestId("unified-slip-legs")).toContainText("周六001");
-	await page.getByTestId("pick-2-a").click();
+	// Fixture 2 HAD is parlay-only. Use its single-eligible TTG price to exercise partial success.
+	await page.goto("/markets/goals");
+	await page.getByTestId("goals-pick-2-ttg-2").click();
+	await page.getByTestId("dock-tab-slip").click();
 	await expect(page.getByTestId("unified-slip-legs")).toContainText("周六002");
 	await page.goto("/fixtures/1");
 	await page.getByTestId("dock-tab-slip").click();
@@ -391,11 +395,10 @@ test("票 06：选注草稿全站持久 + 一成一败重试同键不落双行",
 			betPosts.push(request.postDataJSON() as Record<string, unknown>);
 		}
 	});
-	let interceptedOnce = false;
+
 	await page.route("**/api/v1/bets", async (route) => {
 		const body = route.request().postDataJSON() as { legs?: Array<{ fixture_id: number }> };
-		if (!interceptedOnce && body.legs?.[0]?.fixture_id === 2) {
-			interceptedOnce = true;
+		if (body.legs?.[0]?.fixture_id === 2) {
 			await route.fulfill({
 				status: 400,
 				contentType: "application/json",
@@ -534,5 +537,7 @@ test("跨页构票遇价变 409：研究页就地刷新按新价重提（报告�
 	await expect(page.getByTestId("pick-2-a")).toContainText(newPrice.toFixed(2));
 
 	await page.getByTestId("unified-slip-retry-new-price").click();
+	await expect(page.getByTestId("unified-slip-retry-new-price")).toBeHidden();
+	await page.getByTestId("unified-slip-submit").click();
 	await expect(page.getByTestId("unified-slip-notice")).toContainText("已建建议");
 });

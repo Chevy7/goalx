@@ -442,37 +442,62 @@ def _pct(numerator: int, denominator: int) -> float:
 
 
 def _window_anchor_sources(
-    conn: sqlite3.Connection, start_iso: str, end_iso: str
+    conn: sqlite3.Connection, start_iso: str, end_iso: str, cutoff: str
 ) -> tuple[dict[int, set[str]], set[int]]:
-    sources_by_fixture: dict[int, set[str]] = defaultdict(set)
-    if table_exists(conn, "odds_snapshots"):
-        snap_rows = conn.execute(
+    """Measured complete snapshots, never a proxy for the scheduled PIT funnel."""
+    sources: dict[int, set[str]] = defaultdict(set)
+    if table_exists(conn, "odds_snapshots") and table_exists(
+        conn, "quote_observations"
+    ):
+        groups = conn.execute(
             """
-            SELECT DISTINCT o.fixture_id, o.source
-            FROM odds_snapshots o
-            JOIN fixtures f ON f.id = o.fixture_id
-            WHERE f.kickoff_utc >= ? AND f.kickoff_utc <= ?
-            """,
-            (start_iso, end_iso),
-        ).fetchall()
-        for row in snap_rows:
-            sources_by_fixture[int(row["fixture_id"])].add(str(row["source"]).lower())
-
-    linked_sids: set[int] = set()
+           SELECT o.fixture_id,o.source,o.market_code,o.observation_id
+           FROM odds_snapshots o JOIN fixtures f ON f.id=o.fixture_id
+           JOIN quote_observations r ON r.id=o.observation_id
+           WHERE f.kickoff_utc BETWEEN ? AND ? AND o.purpose='live_capture'
+             AND r.purpose='live' AND r.raw_sha256!=''
+             AND julianday(o.created_at)<=julianday(?)
+             AND julianday(r.created_at)<=julianday(?)
+             AND julianday(r.observed_at)<=julianday(?)
+             AND julianday(o.observed_at)=julianday(r.observed_at)
+             AND (o.source_updated_at IS NULL
+                  OR julianday(o.source_updated_at)<=julianday(?))
+             AND ((o.source='srct:1x2:177' AND r.source='srct')
+                OR (o.source='srct:ah:47' AND r.source='srct')
+                OR (o.source='propline:pinnacle' AND r.source='propline'
+                    AND f.propline_event_id IS NOT NULL)
+                OR (o.source='sporttery' AND r.source='sporttery'))
+           GROUP BY o.fixture_id,o.source,o.market_code,o.observation_id,o.captured_at,
+                    json_extract(CASE WHEN json_valid(o.meta)
+                                 THEN o.meta END,'$.goal_line')
+           HAVING MIN(o.odds)>1 AND MAX(o.odds)<1e308
+              AND COUNT(*)=COUNT(DISTINCT o.selection_code)
+              AND SUM(o.selection_code IN ('h','d','a'))=COUNT(*)
+              AND ((o.market_code='had' AND o.source!='srct:ah:47' AND COUNT(*)=3)
+               OR (o.market_code='ah' AND o.source='srct:ah:47'
+                   AND COUNT(*)=2 AND SUM(o.selection_code='d')=0))
+           """,
+            (start_iso, end_iso, cutoff, cutoff, cutoff, cutoff),
+        )
+        for row in groups:
+            sources[int(row["fixture_id"])].add(str(row["source"]))
+    linked = set()
     if table_exists(conn, "source_match_links"):
-        link_rows = conn.execute(
-            """
-            SELECT DISTINCT l.fixture_id
-            FROM source_match_links l
-            JOIN fixtures f ON f.id = l.fixture_id
-            WHERE l.source = 'srct'
-              AND l.status = 'linked'
-              AND f.kickoff_utc >= ? AND f.kickoff_utc <= ?
-            """,
-            (start_iso, end_iso),
-        ).fetchall()
-        linked_sids = {int(row["fixture_id"]) for row in link_rows}
-    return sources_by_fixture, linked_sids
+        linked = {
+            int(row[0])
+            for row in conn.execute(
+                """
+          SELECT l.fixture_id FROM source_match_links l
+          JOIN fixtures f ON f.id=l.fixture_id
+          WHERE l.source='srct' AND l.status='linked' AND l.source_match_id IS NOT NULL
+            AND julianday(l.confirmed_at)<=julianday(?)
+            AND julianday(l.mapped_at)<=julianday(?)
+            AND f.kickoff_utc BETWEEN ? AND ?
+        """,
+                (cutoff, cutoff, start_iso, end_iso),
+            )
+        }
+    return sources, linked
 
 
 def anchor_coverage_matrix(
@@ -517,10 +542,12 @@ def anchor_coverage_matrix(
             "competitions": [],
         }
 
-    sources_by_fixture, linked_sids = _window_anchor_sources(conn, start_iso, end_iso)
+    sources_by_fixture, linked_sids = _window_anchor_sources(
+        conn, start_iso, end_iso, checked_at
+    )
 
     grouped: dict[str, dict[str, int]] = defaultdict(
-        lambda: {"n": 0, "cid177": 0, "cid47": 0, "propline": 0, "jc": 0}
+        lambda: {"n": 0, "linked": 0, "cid177": 0, "cid47": 0, "propline": 0, "jc": 0}
     )
     for row in fixtures:
         fid = int(row["id"])
@@ -528,11 +555,13 @@ def anchor_coverage_matrix(
         bucket = grouped[comp]
         bucket["n"] += 1
         srcs = sources_by_fixture.get(fid, set())
-        if fid in linked_sids or "srct:1x2:177" in srcs:
+        if fid in linked_sids:
+            bucket["linked"] += 1
+        if fid in linked_sids and "srct:1x2:177" in srcs:
             bucket["cid177"] += 1
-        if "srct:ah:47" in srcs:
+        if fid in linked_sids and "srct:ah:47" in srcs:
             bucket["cid47"] += 1
-        if "propline:pinnacle" in srcs or any(s.startswith("propline:") for s in srcs):
+        if "propline:pinnacle" in srcs:
             bucket["propline"] += 1
         if "sporttery" in srcs:
             bucket["jc"] += 1
@@ -541,6 +570,8 @@ def anchor_coverage_matrix(
         {
             "competition": comp,
             "fixtures_n": counts["n"],
+            "identity_linked_n": counts["linked"],
+            "cid177_quoted_n": counts["cid177"],
             "cid177_pct": _pct(counts["cid177"], counts["n"]),
             "cid47_pct": _pct(counts["cid47"], counts["n"]),
             "propline_pct": _pct(counts["propline"], counts["n"]),
@@ -548,9 +579,10 @@ def anchor_coverage_matrix(
         }
         for comp, counts in sorted(grouped.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
     ]
+    empty_anchor = bool(linked_sids) and not any(c["cid177"] for c in grouped.values())
     return {
-        "status": "ok",
-        "degraded_reason": None,
+        "status": "degraded" if empty_anchor else "ok",
+        "degraded_reason": "cid177_no_complete_quotes" if empty_anchor else None,
         "checked_at": checked_at,
         "book_columns": columns,
         "weekly_axes": weekly_axes,

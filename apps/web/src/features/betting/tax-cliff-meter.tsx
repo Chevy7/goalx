@@ -27,6 +27,7 @@ function formatEv(value: number | null | undefined): string {
 
 export interface TaxCliffMeterProps {
 	legOdds: number[];
+	authoritative?: TaxCliffEvaluation | null;
 	stake: number;
 	sameGroupExistingPrize?: number;
 	conservativeProb?: number | null;
@@ -52,6 +53,7 @@ export function TaxCliffMeter({
 	mode,
 	taxGroup,
 	overrideAccepted = false,
+	authoritative,
 	onOverrideChange,
 	onSnapToCap,
 	compact = false,
@@ -75,7 +77,7 @@ export function TaxCliffMeter({
 				same_group_existing_prize: sameGroupExistingPrize,
 				conservative_prob: conservativeProb ?? null,
 			}),
-		enabled,
+		enabled: enabled && authoritative === undefined,
 		staleTime: 10_000,
 	});
 
@@ -94,7 +96,8 @@ export function TaxCliffMeter({
 		);
 	}
 
-	if (query.isPending) {
+	if (authoritative === null) return <p className="text-muted-foreground">待整票核价</p>;
+	if (!authoritative && query.isPending) {
 		return (
 			<div
 				data-testid="tax-cliff-loading"
@@ -105,7 +108,8 @@ export function TaxCliffMeter({
 		);
 	}
 
-	if (query.isError || !query.data) {
+	const data = authoritative ?? query.data;
+	if ((!authoritative && query.isError) || !data) {
 		return (
 			<div
 				data-testid="tax-cliff-error"
@@ -116,7 +120,6 @@ export function TaxCliffMeter({
 		);
 	}
 
-	const data = query.data;
 	const pointerPct = clampPointer(data.combined_gross_prize);
 	const isDead = data.zone === "dead_zone";
 	const isAbove = data.zone === "above_cliff";

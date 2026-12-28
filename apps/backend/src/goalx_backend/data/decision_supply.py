@@ -329,6 +329,34 @@ def latest(
     return result
 
 
+class Play(_Record):
+    """Per-play facts on the received page, separate from older deduplicated rows."""
+
+    change: AwareDatetime | None
+    closes: AwareDatetime | None
+    status: str | None
+    single: bool | None
+    parlay: bool | None
+    prices: dict[str, FiniteFloat]
+    line: str | None
+
+
+def _plays(match: jc_calculator.ParsedMatch) -> dict[str, Play]:
+    return {
+        q.market_code: Play(
+            change=pit.utc_time(q.captured_at),
+            closes=pit.utc_time(sw.closes_at),
+            status=sw.status,
+            single=sw.single,
+            parlay=sw.all_up,
+            prices=q.prices,
+            line=q.goal_line,
+        )
+        for q in match.markets
+        if (sw := match.pool_switches.get(q.market_code)) is not None
+    }
+
+
 class Listing(_Record):
     """Original kickoff and explicit listing state from this page."""
 
@@ -338,6 +366,7 @@ class Listing(_Record):
     on_sale: bool
     home: str
     away: str
+    plays: dict[str, Play] = {}
 
 
 class Official(_Record):
@@ -382,6 +411,7 @@ def acknowledge_menu(
                 on_sale=m.sell_status_raw == "1",
                 home=m.home_team,
                 away=m.away_team,
+                plays=_plays(m),
             )
     with atomic(conn):
         at = clock()

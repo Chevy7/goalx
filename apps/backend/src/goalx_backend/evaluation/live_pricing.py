@@ -15,11 +15,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from goalx_backend.betting.pricing_gate import (
-    SelectionCandidate,
-    compute_ev_lower,
-    evaluate_selection_admission,
-)
+from goalx_backend.betting import decision
+from goalx_backend.betting.decision import build_market_bundle
 from goalx_backend.data import (
     fixtures as fx_store,
 )
@@ -34,6 +31,12 @@ from goalx_backend.data.leagues import (
     CompetitionLiquidityTier,
     classify_competition_liquidity_tier,
 )
+from goalx_backend.data.selection import (
+    CanonicalSelectionValuation as Priced,
+)
+from goalx_backend.data.selection import (
+    Selection,
+)
 from goalx_backend.data.today import (
     EvIntervalView,
     HhadCrossLineView,
@@ -42,13 +45,8 @@ from goalx_backend.data.today import (
 )
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling.pricing_kernel import (
-    DEFAULT_K_CONSERVATIVE,
-    Book1X2Quote,
-    BookLineQuote,
     FundamentalResidualInput,
-    MarketQuotesBundle,
     PricingKernelResult,
-    market_sigma,
     solve_pricing_kernel,
 )
 
@@ -58,14 +56,13 @@ _TRAJECTORY_MAX_POINTS = 48
 _RESEARCH_TIMELINE_MAX_POINTS = 120
 _WEATHER_RAIN_TAU_DELTA = -0.08
 _WEATHER_WIND_TAU_DELTA = -0.05
-_ADVERSE_DRIFT_THRESHOLD = 0.03
-_ADVERSE_MIN_STALE_MINUTES = 15
 
 
 class ResearchViewTarget[TLab, TTimeline, TAnchor, TCard](Protocol):
     """Structural contract for ``api.fixtures.FixtureResearchView``."""
 
     fixture_id: int
+    competition_liquidity_tier: CompetitionLiquidityTier
     home_team: str
     away_team: str
     kickoff_utc: str
@@ -85,20 +82,6 @@ class ResearchViewBuilders[TLab, TStep, TTimeline, TAnchor, TCard, TLineup]:
     anchor: Callable[..., TAnchor]
     half_card: Callable[..., TCard]
     lineup: Callable[..., TLineup]
-
-
-@dataclass(frozen=True)
-class _EvIntervalContext:
-    fixture_id: int
-    as_of_utc: datetime
-    salestop_utc: datetime | None
-    had_odds: dict[str, float | None]
-    hhad_goal_line: float | None
-    hhad_odds: dict[str, tuple[float, str]]
-    adverse_drift: float | None
-    drift_sel: str | None
-    is_open: bool
-    competition_tier: CompetitionLiquidityTier = "tier1"
 
 
 def _parse_utc(raw: str | datetime) -> datetime:
@@ -122,55 +105,6 @@ def _salestop_from_kickoff(kickoff_utc: str) -> datetime | None:
     return datetime.fromtimestamp(stop_ms / 1000.0, tz=UTC)
 
 
-def build_market_bundle(
-    fixture_key: str,
-    inputs: kernel_reads.KernelMarketInputs,
-    *,
-    decision_clock: datetime,
-    salestop_utc: datetime | None = None,
-    competition_tier: CompetitionLiquidityTier = "tier1",
-    kickoff_utc: datetime | None = None,
-) -> MarketQuotesBundle:
-    """Convert ``kernel_reads.KernelMarketInputs`` into a ``MarketQuotesBundle``."""
-    return MarketQuotesBundle(
-        fixture_key=fixture_key,
-        decision_clock=decision_clock,
-        salestop_utc=salestop_utc,
-        competition_tier=competition_tier,
-        kickoff_utc=kickoff_utc,
-        quotes_1x2=tuple(
-            Book1X2Quote(
-                bookmaker_id=q.bookmaker_id,
-                home_odds=q.home_odds,
-                draw_odds=q.draw_odds,
-                away_odds=q.away_odds,
-                observed_at=q.observed_at,
-            )
-            for q in inputs.quotes_1x2
-        ),
-        quotes_ah=tuple(
-            BookLineQuote(
-                bookmaker_id=q.bookmaker_id,
-                line=q.line,
-                side_a_odds=q.side_a_odds,
-                side_b_odds=q.side_b_odds,
-                observed_at=q.observed_at,
-            )
-            for q in inputs.quotes_ah
-        ),
-        quotes_ou=tuple(
-            BookLineQuote(
-                bookmaker_id=q.bookmaker_id,
-                line=q.line,
-                side_a_odds=q.side_a_odds,
-                side_b_odds=q.side_b_odds,
-                observed_at=q.observed_at,
-            )
-            for q in inputs.quotes_ou
-        ),
-    )
-
-
 def _sharp_ah_reference_line(
     inputs: kernel_reads.KernelMarketInputs,
 ) -> float | None:
@@ -185,17 +119,6 @@ def _sharp_ah_reference_line(
         all_lines = sorted(q.line for q in inputs.quotes_ah)
         return round(all_lines[len(all_lines) // 2], 2)
     return None
-
-
-def _adverse_trap_from_row(row: TodayFixtureView) -> tuple[bool, float | None]:
-    sl = row.stale_line
-    if sl is None or sl.drift is None:
-        return False, None
-    is_trap = (
-        sl.drift <= -_ADVERSE_DRIFT_THRESHOLD
-        and sl.minutes_since_move >= _ADVERSE_MIN_STALE_MINUTES
-    )
-    return is_trap, sl.drift
 
 
 def _jc_selection_prob_events(
@@ -288,108 +211,84 @@ def _best_hhad_cross_line(
     goal_line: float,
     hhad_odds: dict[str, tuple[float, str]],
     sharp_ah_line: float | None,
-) -> HhadCrossLineView | None:
-    probs = kernel.matrix.hhad(goal_line)
-    sigma = market_sigma(kernel.sigma_p, "hhad")
+    valuations: list[Selection],
+) -> HhadCrossLineView:
     triple = today.SelectionTriple(
         **{s: hhad_odds.get(s, (None,))[0] for s in SELECTIONS}
     )
-    best_sel: str | None = None
-    best_ev_lo: float | None = None
-    best_ev_hi: float | None = None
-    best_p: float | None = None
-    for sel in SELECTIONS:
-        entry = hhad_odds.get(sel)
-        if entry is None or entry[0] <= 1.0:
-            continue
-        p_pt = float(probs[sel])
-        _, _, ev_lo = compute_ev_lower(p_pt, sigma, entry[0], k=DEFAULT_K_CONSERVATIVE)
-        ev_hi = min(1.0, p_pt + DEFAULT_K_CONSERVATIVE * sigma) * entry[0] - 1.0
-        if best_ev_lo is None or ev_lo > best_ev_lo:
-            best_sel = sel
-            best_ev_lo = ev_lo
-            best_ev_hi = ev_hi
-            best_p = p_pt
-    cross_window = (
-        sharp_ah_line is not None
-        and best_ev_lo is not None
-        and best_ev_lo > 0.0
-        and _CROSS_LINE_DIFF_MIN
-        <= abs(sharp_ah_line - goal_line)
-        <= _CROSS_LINE_DIFF_MAX
+    best = max(
+        (
+            v
+            for v in valuations
+            if isinstance(v, Priced)
+            and v.market_code == "hhad"
+            and v.goal_line == goal_line
+            and v.selection_code in hhad_odds
+            and hhad_odds[v.selection_code][0] == v.quoted_odds
+        ),
+        key=lambda v: (not v.reasons, v.ev_lower),
+        default=None,
     )
     return HhadCrossLineView(
         goal_line=goal_line,
         jc_odds=triple,
         sharp_ah_line=sharp_ah_line,
         sharp_anchor_tier=kernel.anchor_tier,
-        cross_line_window=cross_window,
-        best_selection=best_sel.upper() if best_sel is not None else None,
-        p_point=round(best_p, 4) if best_p is not None else None,
-        sigma_p=round(sigma, 4),
-        ev_lower=round(best_ev_lo, 4) if best_ev_lo is not None else None,
-        ev_upper=round(best_ev_hi, 4) if best_ev_hi is not None else None,
+        cross_line_window=bool(
+            best
+            and not best.reasons
+            and sharp_ah_line is not None
+            and _CROSS_LINE_DIFF_MIN
+            <= abs(sharp_ah_line - goal_line)
+            <= _CROSS_LINE_DIFF_MAX
+        ),
+        best_selection=best.selection_code.upper() if best else None,
+        p_point=best.p_hat if best else None,
+        sigma_p=best.sigma_p if best else None,
+        ev_lower=best.ev_lower if best else None,
+        ev_upper=best.ev_upper if best else None,
     )
 
 
-def _best_ev_interval(
-    kernel: PricingKernelResult,
-    ctx: _EvIntervalContext,
-) -> EvIntervalView | None:
-    best_view: EvIntervalView | None = None
-    candidates: list[tuple[str, str, float, float, float | None]] = []
-    had_probs = kernel.matrix.had()
-    for sel in SELECTIONS:
-        odds_val = ctx.had_odds.get(sel)
-        if odds_val is not None and odds_val > 1.0:
-            candidates.append(("had", sel, odds_val, float(had_probs[sel]), None))
-    if ctx.hhad_goal_line is not None:
-        hhad_probs = kernel.matrix.hhad(ctx.hhad_goal_line)
-        for sel in SELECTIONS:
-            entry = ctx.hhad_odds.get(sel)
-            if entry is not None and entry[0] > 1.0:
-                candidates.append(
-                    ("hhad", sel, entry[0], float(hhad_probs[sel]), ctx.hhad_goal_line)
-                )
-    for market_code, sel, odds_val, p_pt, gl in candidates:
-        sigma = market_sigma(kernel.sigma_p, market_code)
-        drift_for_sel = ctx.adverse_drift if ctx.drift_sel == sel else None
-        decision = evaluate_selection_admission(
-            SelectionCandidate(
-                fixture_id=str(ctx.fixture_id),
-                market_code=market_code,
-                selection_code=sel,
-                odds=odds_val,
-                p_point=p_pt,
-                sigma_p=sigma,
-                decision_clock=ctx.as_of_utc,
-                quote_observed_at=kernel.effective_cutoff,
-                salestop_utc=ctx.salestop_utc,
-                sharp_quote_age_minutes=kernel.max_quote_age_minutes,
-                anchor_tier=kernel.anchor_tier,
-                is_open=ctx.is_open,
-                identity_confirmed=True,
-                sharp_prob_drift=drift_for_sel,
-                goal_line=gl,
-                competition_tier=ctx.competition_tier,
-            ),
-            k=DEFAULT_K_CONSERVATIVE,
+def _attach_valuations(row: TodayFixtureView, values: list[Selection]) -> None:
+    row.valuations = values
+    # Consensus/model marks remain in the diagnostic views, never the decision EV.
+    current = {"h": row.jc_odds.h, "d": row.jc_odds.d, "a": row.jc_odds.a}
+    had = {
+        v.selection_code: v.ev_lower
+        for v in values
+        if isinstance(v, Priced)
+        and v.market_code == "had"
+        and v.goal_line is None
+        and v.quoted_odds == current.get(v.selection_code)
+    }
+    row.ev = (
+        today.SelectionTriple(**{s: had.get(s) for s in SELECTIONS}) if had else None
+    )
+    row.ev_interval = None
+    best = max(
+        (
+            v
+            for v in values
+            if isinstance(v, Priced) and v.market_code in {"had", "hhad"}
+        ),
+        key=lambda v: (not v.reasons, v.ev_lower),
+        default=None,
+    )
+    if best:
+        trap = "adverse_selection_stale_trap" in best.reasons
+        row.ev_interval = EvIntervalView(
+            selection=best.selection_code,
+            market_code=best.market_code,
+            ev_point=best.ev_point,
+            ev_lower=best.ev_lower,
+            ev_upper=best.ev_upper,
+            sigma_p=best.sigma_p,
+            eligible=not best.reasons,
+            adverse_selection_trap=trap,
+            reject_reason=best.reasons[0] if best.reasons else None,
         )
-        ev_upper = min(1.0, p_pt + DEFAULT_K_CONSERVATIVE * sigma) * odds_val - 1.0
-        view = EvIntervalView(
-            selection=sel,
-            market_code=market_code,
-            ev_point=round(decision.ev_point, 4),
-            ev_lower=round(decision.ev_lower, 4),
-            ev_upper=round(ev_upper, 4),
-            sigma_p=round(sigma, 4),
-            eligible=decision.admitted,
-            adverse_selection_trap=decision.adverse_selection_flag,
-            reject_reason=(decision.reason_codes[0] if decision.reason_codes else None),
-        )
-        if best_view is None or view.ev_lower > best_view.ev_lower:
-            best_view = view
-    return best_view
+        row.adverse_selection_trap = trap
 
 
 def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
@@ -404,6 +303,11 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         return
     as_of_utc = _parse_utc(as_of)
     as_of_iso = as_of_utc.isoformat(timespec="seconds")
+    values = decision.by_fixture(
+        decision.read_book(conn, as_of_utc, [row.fixture_id for row in rows])
+    )
+    for row in rows:
+        _attach_valuations(row, values.get(row.fixture_id, []))
     sid_by_fx: dict[int, str | None] = {}
     cuts: dict[str, datetime] = {}
     for row in rows:
@@ -490,35 +394,11 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                 goal_line=goal_line,
                 hhad_odds=hhad_odds,
                 sharp_ah_line=sharp_ah_line,
+                valuations=row.valuations,
             )
             if row.hhad_cross_line is not None and row.sporttery_listing is not None:
                 row.sporttery_listing.hhad_goal_line = goal_line
                 row.sporttery_listing.hhad_odds = row.hhad_cross_line.jc_odds
-        _, drift = _adverse_trap_from_row(row)
-        drift_sel = row.stale_line.drift_selection if row.stale_line else None
-        is_open = (
-            row.had_quote.sale_state == "on_sale"
-            if row.had_quote is not None and row.had_quote.sale_state is not None
-            else True
-        )
-        ev_iv = _best_ev_interval(
-            kernel,
-            _EvIntervalContext(
-                fixture_id=row.fixture_id,
-                as_of_utc=as_of_utc,
-                salestop_utc=salestop_utc,
-                had_odds={"h": row.jc_odds.h, "d": row.jc_odds.d, "a": row.jc_odds.a},
-                hhad_goal_line=goal_line,
-                hhad_odds=hhad_odds,
-                adverse_drift=drift,
-                drift_sel=drift_sel,
-                is_open=is_open,
-                competition_tier=comp_tier,
-            ),
-        )
-        if ev_iv is not None:
-            row.ev_interval = ev_iv
-            row.adverse_selection_trap = ev_iv.adverse_selection_trap
         # MD-03 / Ex-7: 24h 双轨火花线跟随头条候选方向（无候选回退 had/h）
         raw_sel = row.ev_interval.selection.lower() if row.ev_interval else "h"
         if raw_sel == "d":
@@ -785,8 +665,10 @@ def enrich_fixture_research_with_kernel[
             inputs,
             decision_clock=as_of_utc,
             salestop_utc=salestop_utc,
+            competition_tier=view.competition_liquidity_tier,
+            kickoff_utc=ko_utc,
         ),
-        residual=_residual_from_deep_context(ctx),
+        allow_soft_fallback=True,
     )
     if kernel is None:
         return None

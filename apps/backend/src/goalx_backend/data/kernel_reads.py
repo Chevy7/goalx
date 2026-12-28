@@ -485,8 +485,15 @@ def decision_market_inputs(
     conn: sqlite3.Connection, cuts: dict[int, datetime]
 ) -> dict[int, KernelMarketInputs]:
     """Read current intraday quotes without splicing older prices."""
+    return from_pages(decision_supply.latest(conn, cuts))
+
+
+def from_pages(
+    receipts: dict[int, dict[decision_supply.Market, decision_supply.Page]],
+) -> dict[int, KernelMarketInputs]:
+    """Reuse exactly the source versions used by the decision reader."""
     result: dict[int, KernelMarketInputs] = {}
-    for fid, pages in decision_supply.latest(conn, cuts).items():
+    for fid, pages in receipts.items():
         collected = _Collected()
         for market, page in pages.items():
             for price in page.prices:

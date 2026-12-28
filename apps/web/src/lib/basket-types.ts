@@ -1,4 +1,6 @@
-import type { GoalsMarket } from "./combo-engine";
+import type { PricedSelection } from "../api/goalx";
+export type GoalsMarket = "ttg" | "crs";
+
 import type { Selection } from "./ui";
 
 /** 入篮时概率快照（报告审计票 06 人裁决）：fixture 身份在腿上，值+来源+
@@ -12,7 +14,10 @@ export type ProbabilitySnapshot = {
 	at: string | null;
 };
 
-export type Leg = {
+/** Immutable server snapshot. Missing on historical drafts until explicitly revalued. */
+type Valued = { valuation?: PricedSelection | null };
+
+export type Leg = Valued & {
 	fixture_id: number;
 	match_code: string;
 	business_date?: string | null;
@@ -29,7 +34,7 @@ export type Leg = {
 };
 
 /** 进球类选注篮一注（独立单关，非串关腿）。 */
-export type GoalsLeg = {
+export type GoalsLeg = Valued & {
 	fixture_id: number;
 	match_code: string;
 	business_date?: string | null;
@@ -53,7 +58,7 @@ export type GoalsLeg = {
 export type FixedMarketCode = "had" | "hhad" | "ttg" | "crs";
 
 /** 统一持久化选注坞单腿模型（合并 had / hhad / ttg / crs）。 */
-export type UnifiedLeg = {
+export type UnifiedLeg = Valued & {
 	fixture_id: number;
 	match_code: string;
 	business_date?: string | null;
@@ -66,10 +71,6 @@ export type UnifiedLeg = {
 	label: string;
 	odds: number;
 	single_eligible: boolean | null;
-	/** 保守概率估计（或入篮快照概率），用于税阶评估与赔率红线计算。 */
-	probability?: number | null;
-	/** 概率标准误（供 Baker-McHale 并发组合凯利收缩）。 */
-	sigma_p?: number | null;
 	/** 逐笔独立注额覆盖（如荷兰赌配比或并发凯利分配；偶数元）。 */
 	stake_override?: number;
 	request_id: string;

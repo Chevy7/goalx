@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.identification import Constraint, IdentificationPolicy
 from goalx_backend.modelling.pricing_kernel import (
     Book1X2Quote,
@@ -130,3 +131,49 @@ def test_integer_push_is_not_hhad_draw_or_quarter_line_profit() -> None:
     assert (win[1, 0], push[1, 0]) == (0.0, 1.0)
     win, push = Constraint("ah", -0.75, 0.5).payouts
     assert (win[1, 0], push[1, 0]) == (0.5, 0.5)
+
+
+def test_five_marginals_one_covariance_and_closed_calibration_clock() -> None:
+    kernel = _fit(_coherent())
+    for market, code, line in (
+        ("had", "h", None),
+        ("hhad", "h", -1),
+        ("ttg", "2", None),
+        ("crs", "1:0", None),
+        ("hafu", "ha", None),
+    ):
+        key = calibrated.Bucket.of(market, 2.25, "sharp", 1, ("ou", "ah"))
+        cell = calibrated.Cell(
+            "synthetic-v1",
+            calibrated.MODEL,
+            "strict",
+            key,
+            RECENT,
+            T + timedelta(hours=1),
+            0.003,
+            (
+                (0.01, 0.0, 0.0, 0.0),
+                (0.0, 0.01, 0.0, 0.0),
+                (0.0, 0.0, 0.001, 0.0),
+                (0.0, 0.0, 0.0, 0.01),
+            ),
+            True,
+        )
+        assert cell.applicable(key, "strict", T)
+        assert not cell.applicable(key, "strict", cell.available)
+        assert not cell.applicable(key, "strict", cell.expires)
+        assert not cell.applicable(key, "other", T)
+        assert not replace(cell, validated=False).applicable(key, "strict", T)
+        assert not cell.applicable(replace(key, tier="soft"), "strict", T)
+        p = calibrated.projection(kernel.matrix, kernel.alpha_ht, market, line)[code]
+        est = calibrated.estimate(kernel, cell, code, line, p * 0.99)
+        assert est
+        assert est.point == p
+        assert est.sigma >= cell.floor
+        assert est.lower == max(0, min(p * 0.99, p - 1.5 * est.sigma))
+        assert (
+            calibrated.estimate(
+                kernel, replace(cell, shocks=((12.0, 0.0, 0.0, 0.0),)), code, line, p
+            )
+            is None
+        )

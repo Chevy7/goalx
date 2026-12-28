@@ -285,3 +285,26 @@ def interleaved_materialize(
         return cast("dict[str, Any]", outcome["report"])
 
     return run
+
+
+@pytest.fixture
+def official_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A complete on-sale page for pre-v7 lifecycle tests. Real ticket gates run."""
+    from apps.backend.tests.fixtures.decision_pages import face, receipt
+
+    from goalx_backend.betting import approval
+
+    monkeypatch.setattr(approval, "menu_receipt", receipt)
+    monkeypatch.setattr(approval, "official_face", face)
+
+
+@pytest.fixture
+def archived_probe_inputs(monkeypatch: pytest.MonkeyPatch, official_page: None) -> None:
+    """Test pre-certification snapshots with their historical candidate set."""
+    from goalx_backend.betting import approval
+    from goalx_backend.betting import auto_strategy as au
+
+    monkeypatch.setattr(au, "anchor_candidates", au.archived_candidates)
+    monkeypatch.setattr(
+        au, "_auto_approval", lambda _db, legs, _stake: approval.Approval(legs, None)
+    )

@@ -13,6 +13,8 @@ import { Badge } from "./ui/badge";
  * 并加 feed 态——非可投场按钮禁用 + 资格徽章说明原因。
  */
 
+import { eligible, formatValuation, type SelectionBook, selectionSnapshot } from "../lib/selection-valuation";
+
 export type { Selection };
 export { SELECTIONS };
 
@@ -67,7 +69,7 @@ export const REASON_LABELS: Record<string, string> = {
 };
 
 /** 选注交互所需的最小结构：今日列表行与研究页视图都满足（票 wb-02 共用）。 */
-export type PickableFixture = {
+export type PickableFixture = SelectionBook & {
 	fixture_id: number;
 	match_code?: string | null | undefined;
 	business_date?: string | null;
@@ -145,6 +147,12 @@ export function isPickable(fixture: PickableFixture, now: number): boolean {
 	if (!fixture.match_code || fixture.adverse_selection_trap === true) {
 		return false;
 	}
+	if (fixture.valuations !== undefined) {
+		return (
+			Date.parse(fixture.kickoff_utc) > now &&
+			fixture.valuations.some((v) => v.market_code === "had" && eligible(v, now))
+		);
+	}
 	const quote = fixture.had_quote;
 	if (quote?.status !== "valid" || quote.sale_state !== "on_sale") {
 		return false;
@@ -158,7 +166,11 @@ export function isTradableCrossLine(fixture: TodayFixture, now: number): boolean
 	if (fixture.hhad_cross_line?.cross_line_window !== true || fixture.adverse_selection_trap === true) {
 		return false;
 	}
-	if (fixture.had_quote?.sale_state === "stopped" || formatFixtureScore(fixture) !== null) {
+	const hhad = fixture.hhad_cross_line;
+	const sel = hhad.best_selection?.toLowerCase();
+	if (sel !== "h" && sel !== "d" && sel !== "a") return false;
+	const v = selectionSnapshot(fixture, "hhad", sel, hhad.jc_odds?.[sel] ?? 0, hhad.goal_line);
+	if (!v || !eligible(v, now) || formatFixtureScore(fixture) !== null) {
 		return false;
 	}
 	const kickoff = new Date(fixture.kickoff_utc).getTime();
@@ -180,7 +192,9 @@ export function makeLeg(
 	odds: number,
 	probability?: ProbabilitySnapshot | null,
 ): Leg {
+	const valuation = selectionSnapshot(fixture, "had", selection, odds);
 	return {
+		valuation,
 		fixture_id: fixture.fixture_id,
 		match_code: fixture.match_code ?? `#${fixture.fixture_id}`,
 		...(fixture.business_date !== undefined ? { business_date: fixture.business_date } : {}),
@@ -189,9 +203,9 @@ export function makeLeg(
 		kickoff_utc: fixture.kickoff_utc,
 		selection,
 		odds,
-		single_eligible: fixture.had_quote?.single_eligible ?? null,
+		single_eligible: valuation?.single_eligible ?? fixture.had_quote?.single_eligible ?? null,
 		request_id: newRequestId(),
-		probability: probability ?? null,
+		probability: fixture.valuations === undefined ? (probability ?? null) : null,
 	};
 }
 
@@ -252,10 +266,13 @@ export function OddsButton({
 	testid: string;
 	size?: "sm" | "md";
 }) {
+	const v = selectionSnapshot(fixture, "had", selection, value ?? 0);
+	const allowed = fixture.valuations === undefined || (v && eligible(v, Date.now()));
 	return (
 		<button
 			type="button"
-			disabled={disabled || !fixture.match_code || value === null || value === undefined}
+			disabled={disabled || !fixture.match_code || value === null || value === undefined || !allowed}
+			title={v ? formatValuation(v) : undefined}
 			data-testid={testid}
 			aria-label={`${fixture.match_code ?? `#${fixture.fixture_id}`} ${SELECTION_LABELS[selection]} @${oddsText(value)}`}
 			className={`rounded-md border ${TABULAR_NUMS} transition-colors ${
@@ -314,7 +331,8 @@ export function EligibleCard({
 		evInt?.eligible === true &&
 		!evInt.adverse_selection_trap &&
 		evInt.ev_lower > 0 &&
-		evInt.selection === sel;
+		evInt.market_code === "had" &&
+		evInt.selection.toLowerCase() === sel;
 	const selected = (sel: Selection) =>
 		legs.some((leg) => leg.fixture_id === fixture.fixture_id && leg.selection === sel);
 	return (
