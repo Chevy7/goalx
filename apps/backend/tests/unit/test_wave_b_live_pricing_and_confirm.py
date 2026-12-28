@@ -284,7 +284,8 @@ def test_non_big5_live_pricing_research_and_pit_sentinels(
         assert row.hhad_cross_line is not None
         assert row.hhad_cross_line.sharp_ah_line == -0.75
         assert row.hhad_cross_line.goal_line == -1.0
-        assert row.lineup_confirmed is True
+        # One legacy starter and a request timestamp prove neither condition.
+        assert row.lineup_confirmed is False
         assert row.ev_interval is None  # No published official page or certified cell.
         assert row.valuations == []
         assert len(row.trajectory_24h) >= 1
@@ -298,8 +299,8 @@ def test_non_big5_live_pricing_research_and_pit_sentinels(
         assert view.kernel_lab.lam_home > view.kernel_lab.lam_away
         assert view.half_npxg_card.home_h1_npxg == pytest.approx(0.85)
         assert view.half_npxg_card.home_h2_npxg == pytest.approx(1.15)
-        assert view.half_npxg_card.lineup_status == "confirmed"
-        assert view.half_npxg_card.weather_summary is not None
+        assert view.half_npxg_card.lineup_status == "pending_75m"
+        assert view.half_npxg_card.weather_summary is None
         assert any(pt.pinnacle_prob is not None for pt in view.timeline)
 
         base_lab = view.kernel_lab.model_dump()

@@ -1165,3 +1165,21 @@ def run_bridge(
     result = build_bridge(fixtures, games, club_names=load_club_names(conn))
     run_id = persist_bridge(conn, result, parse_version=parse_version)
     return result, run_id
+
+
+def verified_starters(
+    conn: sqlite3.Connection, pids: list[str], at: str
+) -> dict[str, str]:
+    """Use only unambiguous date-of-birth links already known at roster capture."""
+    if not pids:
+        return {}
+    rows = conn.execute(
+        """
+       SELECT srct_pid,tm_player_id FROM tm_player_links
+       WHERE dob_verified=1 AND julianday(created_at)<=julianday(?)
+        AND srct_pid IN (SELECT value FROM json_each(?))
+    """,
+        (at, json.dumps(pids)),
+    ).fetchall()
+    counts = Counter(str(row[1]) for row in rows)
+    return {str(pid): f"tm:{tm}" for pid, tm in rows if counts[str(tm)] == 1}

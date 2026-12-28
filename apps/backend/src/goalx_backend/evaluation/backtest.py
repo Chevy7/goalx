@@ -2153,7 +2153,10 @@ def _walk_competition(  # noqa: PLR0913 walk 入口面：联赛行集+参数+结
             continue
         # 截止时刻的折成员快照（元组=与后续推进隔离）
         fold = _Fold(run_id, competition, week_key, cutoff, tuple(members))
-        if len(pool) < params.min_train_matches:
+        # GBM consumes only market-qualified, PIT-valid rows. Its replay
+        # membership must refer to exactly the sample used for this decision.
+        n_effective = len(fold.members)
+        if n_effective < params.min_train_matches:
             result.skipped["thin_train_weeks"] = (
                 result.skipped.get("thin_train_weeks", 0) + 1
             )
@@ -2163,7 +2166,7 @@ def _walk_competition(  # noqa: PLR0913 walk 入口面：联赛行集+参数+结
                 fold,
                 status="thin_train",
                 reason=(
-                    f"训练池 {len(pool)} 行 < min_train_matches"
+                    f"训练池 {n_effective} 行 < min_train_matches"
                     f" {params.min_train_matches}"
                 ),
             )

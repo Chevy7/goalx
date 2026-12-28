@@ -16,9 +16,11 @@ from typing import cast
 import httpx
 from limits.strategies import MovingWindowRateLimiter
 
+from goalx_backend.config import Settings
 from goalx_backend.data import decision_supply as supply
+from goalx_backend.data import mapping
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct, srct_market, srct_odds
+from goalx_backend.data.ingest import fotmob, srct, srct_market, srct_odds, team_news
 from goalx_backend.rate_limit import PRIORITY_LIVE, PriorityTokenBucket
 
 _DATASETS: dict[supply.Market, str] = {
@@ -240,6 +242,93 @@ class Collector:
             OSError,
         ) as exc:
             return type(exc).__name__
+
+    def run_news(
+        self, plans: list[supply.Target], resolve: team_news.Resolve | None
+    ) -> dict[str, int]:
+        """Only spend spare slots after the price queue. Never move a sales cut."""
+        counts: Counter[str] = Counter()
+        for plan in sorted(plans, key=lambda t: (t.cutoff, t.fid)):
+            if not plan.sid or not supply.valid_identity(self.conn, plan, self.clock()):
+                counts["news_unbound"] += 1
+                continue
+            if self.conn.in_transaction:
+                raise RuntimeError("network inside write transaction")
+            if not self._allow(plan.cutoff - supply.RESERVE):
+                counts["news_late_or_quota"] += 1
+                continue
+            self.budget.charge()
+            self.attempts += 1
+            try:
+                body = self.fetchers[srct.STATS_DATASET](plan.sid)
+                seen = self.clock()
+                if seen >= plan.kickoff or not supply.valid_identity(
+                    self.conn, plan, seen
+                ):
+                    raise ValueError("expired or changed news identity")
+                ctx = team_news.Context(
+                    plan.sid,
+                    plan.kickoff,
+                    seen,
+                    hashlib.sha256(body).hexdigest(),
+                    "srct",
+                )
+                sheet = team_news.capture_srct(
+                    self.store, ctx, body, resolve, self.clock
+                )
+                counts["news_confirmed" if sheet.confirmed else "news_incomplete"] += 1
+                self.raw_new += 1
+            except (
+                httpx.HTTPError,
+                srct.SrctContentError,
+                ValueError,
+                OSError,
+                sqlite3.Error,
+            ):
+                counts["news_failed"] += 1
+                try:
+                    self.budget.note(True)
+                except srct.CircuitOpen:
+                    break
+            else:
+                self.budget.note(False)
+        return dict(counts)
+
+    def supplement(
+        self, plans: list[supply.Target], client: httpx.Client, settings: Settings
+    ) -> int:
+        """Use remaining budget on linked FotMob revisions. Respect rate-limit stops."""
+        if not plans or not settings.fotmob_enabled or self.conn.in_transaction:
+            return 0
+        links = mapping.confirmed_external_links(self.conn, "fotmob", at=self.clock())
+        reverse = {sid: mid for mid, sid in links.items()}
+        counts = Counter(links.values())
+        fetched = 0
+        for plan in plans:
+            if (
+                not plan.sid
+                or counts[plan.sid] != 1
+                or not supply.valid_identity(self.conn, plan, self.clock())
+            ):
+                continue
+            if not self._allow(plan.cutoff - supply.RESERVE):
+                break
+            self.budget.charge()
+            self.attempts += 1
+            result = fotmob.collect_match_details(
+                self.store,
+                settings,
+                client,
+                [reverse[plan.sid]],
+                sid_map=links,
+                clock=self.clock,
+                kickoff=plan.kickoff,
+                refresh=True,
+            )
+            fetched += result.fetched
+            if result.stopped:
+                break
+        return fetched
 
     def run(self, plans: list[supply.Target]) -> dict[str, int]:
         """Exhaust main 1X2 first, then AH and OU, including empty and failed keys."""

@@ -2527,23 +2527,33 @@ def listed_polymarket_srct_sids(conn: sqlite3.Connection) -> frozenset[str]:
     return frozenset(str(row["sid"]) for row in rows if row["sid"])
 
 
-def confirmed_external_links(conn: sqlite3.Connection, source: str) -> dict[str, str]:
+def confirmed_external_links(
+    conn: sqlite3.Connection, source: str, *, at: datetime | None = None
+) -> dict[str, str]:
     """Return confirmed ``external_match_id -> srct_sid`` for a secondary source."""
     rows = conn.execute(
         """
         SELECT ext.source_match_id AS ext_id, sr.source_match_id AS sid
         FROM source_match_links ext
         JOIN source_match_links sr ON sr.fixture_id = ext.fixture_id
+        JOIN fixtures f ON f.id=ext.fixture_id
         WHERE ext.source = ?
+          AND (? IS NULL OR (julianday(ext.confirmed_at)<=julianday(?)
+               AND julianday(sr.confirmed_at)<=julianday(?)
+               AND julianday(f.kickoff_utc)>julianday(?)
+               AND julianday(f.kickoff_utc)<=julianday(?,'+2 days')) )
           AND ext.status = 'linked' AND ext.confirmed_at IS NOT NULL
           AND ext.source_match_id IS NOT NULL
           AND sr.source = 'srct'
           AND sr.status = 'linked' AND sr.confirmed_at IS NOT NULL
           AND sr.source_match_id IS NOT NULL
         """,
-        (source,),
+        (source, *([at.isoformat() if at else None] * 5)),
     ).fetchall()
-    return {str(row["ext_id"]): str(row["sid"]) for row in rows}
+    links: dict[str, set[str]] = {}
+    for row in rows:
+        links.setdefault(str(row["ext_id"]), set()).add(str(row["sid"]))
+    return {mid: next(iter(sids)) for mid, sids in links.items() if len(sids) == 1}
 
 
 def _resolve_unique_team_id(

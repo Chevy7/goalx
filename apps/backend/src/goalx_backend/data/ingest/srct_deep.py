@@ -153,6 +153,8 @@ _LINEUPS_SCHEMA = pa.schema(
         pa.field("team_id", pa.string()),
         pa.field("formation", pa.string()),
         pa.field("is_starter", pa.bool_()),
+        pa.field("position", pa.string()),
+        pa.field("is_predicted", pa.bool_()),
         pa.field("player_id", pa.string()),
         pa.field("player_name", pa.string()),
         pa.field("age", pa.int16()),
@@ -498,6 +500,10 @@ def _extract_side_lineups(
                     "team_id": str(team_id) if team_id is not None else None,
                     "formation": str(formation) if formation is not None else None,
                     "is_starter": is_starter,
+                    "position": str(
+                        _first_present(p, "position", "role", "usualPosition") or ""
+                    ),
+                    "is_predicted": p.get("isPredicted", block.get("isPredicted")),
                     "player_id": str(pid) if pid is not None else None,
                     "player_name": str(name) if name is not None else None,
                     "age": _to_int(p.get("age")),
@@ -521,6 +527,7 @@ def _extract_side_lineups(
                 "side": side,
                 "player_id": str(pid) if pid is not None else None,
                 "player_name": str(name) if name is not None else None,
+                "state": inj.get("status"),
                 "reason": str(reason) if reason is not None else "",
                 "expected_return": str(ret) if ret is not None else None,
             }
@@ -906,6 +913,8 @@ def parse_stats_deep(
     )
     return {
         "half_stats": half_stats,
+        "official": lineup_root.get("confirmed") is True
+        or lineup_root.get("isPredicted") is False,
         "events": events,
         "lineups": lineups,
         "injuries": injuries,

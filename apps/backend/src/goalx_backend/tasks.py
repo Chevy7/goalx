@@ -79,6 +79,7 @@ from goalx_backend.data import (
     reconcile,
     srct_tenure_reconcile,
     srct_tenure_silver,
+    tm_player_identity,
     today,
 )
 from goalx_backend.data import fixtures as fx_store
@@ -574,6 +575,20 @@ def srct_night_run(  # noqa: PLR0913 运行旋钮+测试注入口，cli/flow 共
         store.close()
 
 
+def _linked_players(path: Path, pids: list[str], at: datetime) -> dict[str, str]:
+    if not pids or not path.is_file():
+        return {}
+    try:
+        conn = connect(path, readonly=True)
+        try:
+            return tm_player_identity.verified_starters(conn, pids, at.isoformat())
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.warning("starter identity unavailable: {}", exc)
+        return {}
+
+
 def srct_shift_run(
     *,
     request_cap: int | None = None,
@@ -638,6 +653,9 @@ def srct_shift_run(
                 now_fn=lambda: now,
                 prematch_candidates=prematch,
                 decision_conn=decision_conn,
+                resolve_players=lambda pids, at: _linked_players(
+                    resolved.research_db_path, pids, at
+                ),
                 listed_sporttery_sids=listed_sporttery,
                 listed_pool_sids=listed_pool_sids,
                 listed_polymarket_sids=effective_polymarket,
@@ -6156,7 +6174,9 @@ def fotmob_sync(
     sid_map: dict[str, str] = {}
     try:
         with task_conn() as conn:
-            sid_map = mapping.confirmed_external_links(conn, "fotmob")
+            sid_map = mapping.confirmed_external_links(
+                conn, "fotmob", at=datetime.now(UTC)
+            )
     except sqlite3.Error as exc:
         logger.warning("fotmob link lookup degraded: {}", exc)
     try:

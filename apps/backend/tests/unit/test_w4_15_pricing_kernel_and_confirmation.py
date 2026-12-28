@@ -743,3 +743,13 @@ def test_review_regressions_pool_self_dilution_and_zero_shares() -> None:
     )
     with pytest.raises(ValueError, match="naive datetime"):
         confirm_hhad_cross_line_and_2leg([naive_row])
+
+
+def test_non_book_quotes_never_reach_soft_fallback() -> None:
+    bundle = MarketQuotesBundle(
+        fixture_key="isolated",
+        decision_clock=_DECISION,
+        quotes_1x2=(Book1X2Quote("polymarket:90m", 1.9, 3.4, 4.1, _PRE),),
+        quotes_ah=(BookLineQuote("PropLine", -0.5, 1.9, 1.9, _PRE),),
+    )
+    assert solve_pricing_kernel(bundle, allow_soft_fallback=True) is None

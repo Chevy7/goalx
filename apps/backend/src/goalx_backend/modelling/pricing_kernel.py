@@ -295,8 +295,7 @@ def _classify_bookmaker(
         return table[key]
     if key in SOFT_BOOKMAKER_IDS:
         return ("soft_only", 0.35) if allow_soft_fallback else None
-    if allow_soft_fallback:
-        return ("soft_only", 0.35)
+    # Only the explicit bookmaker registry can enter consensus, even in research.
     return None
 
 

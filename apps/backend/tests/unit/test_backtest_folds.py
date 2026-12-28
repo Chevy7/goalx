@@ -655,9 +655,14 @@ def test_gbm_folds_track_sample_members_not_walk_pool(gold_env) -> None:
                 label="gbm",
             ).run_id,
         )
+        # Week 34 has nine games but only eight usable fair prices.
+        assert gbm[3]["n_train"] == 8
+        assert gbm[3]["status"] == "thin_train"
+        assert gbm[3]["members_ref"]
+        assert "8" in gbm[3]["reason"]
         gbm_members = {str(f["week_key"]): bt.read_fold_members(store, f) for f in gbm}
         dc_members = {str(f["week_key"]): bt.read_fold_members(store, f) for f in dc}
-    assert [f["status"] for f in gbm] == ["thin_train"] * 3 + ["fit"] * 3
+    assert [f["status"] for f in gbm] == ["thin_train"] * 4 + ["fit"] * 2
     assert gbm[0]["feature_version"] != dc[0]["feature_version"]
     for fold, dc_fold in zip(gbm, dc, strict=True):
         week = str(fold["week_key"])

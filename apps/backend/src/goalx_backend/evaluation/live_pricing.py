@@ -307,6 +307,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         decision.read_book(conn, as_of_utc, [row.fixture_id for row in rows])
     )
     for row in rows:
+        row.lineup_confirmed = False
         _attach_valuations(row, values.get(row.fixture_id, []))
     sid_by_fx: dict[int, str | None] = {}
     cuts: dict[str, datetime] = {}
@@ -342,8 +343,13 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         seasons=seasons,
         cutoff_by_sid=cuts,
     )
+    times = {
+        s: fx_store.kickoff_to_utc(r.kickoff_utc)
+        for r in rows
+        if (s := sid_by_fx.get(r.fixture_id))
+    }
     confirmed_sids = kernel_reads.fetch_lineup_confirmed_sids_bulk(
-        duck_con, sids, as_of_utc=as_of_utc
+        duck_con, sids, as_of_utc=as_of_utc, cutoff_by_sid=cuts, kickoff_by_sid=times
     )
     for row in rows:
         sid = sid_by_fx.get(row.fixture_id)

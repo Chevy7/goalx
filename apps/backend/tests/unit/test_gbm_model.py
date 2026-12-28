@@ -141,6 +141,9 @@ def _gold_rows(seed: int, count: int) -> list[dict[str, Any]]:
                 "stage": "常规轮",
                 "era": "trajectory",
                 "admin_excluded": False,
+                "salestop1x2_h": 2.0 + (i % 5) * 0.1,
+                "salestop1x2_d": 3.4,
+                "salestop1x2_a": 3.8,
                 "close1x2_h": 2.0 + (i % 5) * 0.1,
                 "close1x2_d": 3.4,
                 "close1x2_a": 3.8,
@@ -613,3 +616,15 @@ def test_engine_invalid_tuning_fails_loud(gold_env):
                 ),
                 label="bad-tuning",
             )
+
+
+def test_classification_underflow_is_guarded() -> None:
+    from goalx_backend.modelling.gbm_model import GBMArtifact
+
+    class Booster:
+        def predict(self, *args, **kwargs):
+            return [[1e-15, 0.4, 0.6]]
+
+    predicted = GBMArtifact(Booster(), ("lag",), "2026-01-01", "digest").predict({})
+    assert min(predicted.values()) >= 1e-7
+    assert sum(predicted.values()) == pytest.approx(1.0)

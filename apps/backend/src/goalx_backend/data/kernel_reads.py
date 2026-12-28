@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import duckdb
 
 from goalx_backend import odds_math as om
-from goalx_backend.data import decision_supply, far_rows, pit, sale_clock
+from goalx_backend.data import decision_supply, far_rows, news, pit, sale_clock
 from goalx_backend.data.pit import EvidenceGrade
 
 DuckCon = duckdb.DuckDBPyConnection
@@ -713,124 +713,19 @@ def _rolling_prior_half_npxg(
     )
 
 
-def _route_side(
-    home_l: list[LineupEntry],
-    away_l: list[LineupEntry],
-    side: object,
-    entry: LineupEntry,
-) -> None:
-    tag = str(side).lower()
-    if tag in ("home", "h"):
-        home_l.append(entry)
-    elif tag in ("away", "a", "guest"):
-        away_l.append(entry)
-
-
-def _read_lineups_srct(
-    duck_con: DuckCon, sid: str, as_of_utc: datetime
-) -> tuple[list[LineupEntry], list[LineupEntry]]:
-    home_l: list[LineupEntry] = []
-    away_l: list[LineupEntry] = []
-    rows = duck_con.execute(
-        "SELECT side, player_name, expected_value, is_starter, fetched_at "
-        "FROM srct_lineups_deep WHERE sid = ?",
-        [sid],
-    ).fetchall()
-    for side, name, val, is_starter, fetched_raw in rows:
-        fetched = _parse_iso_utc(fetched_raw)
-        if fetched is None or fetched > as_of_utc:
-            continue
-        _route_side(
-            home_l,
-            away_l,
-            side,
-            LineupEntry(
-                name=str(name or ""),
-                expected_value_eur=_safe_float(val),
-                is_starter=bool(is_starter),
-            ),
+def _roster(sheet: news.Sheet | None, side: str) -> tuple[LineupEntry, ...]:
+    if sheet is None:
+        return ()
+    return tuple(
+        LineupEntry(
+            name=p.name,
+            position=p.role or None,
+            expected_value_eur=p.value,
+            is_starter=True,
         )
-    return home_l, away_l
-
-
-def _read_lineups_fotmob(
-    duck_con: DuckCon, sid: str, as_of_utc: datetime
-) -> tuple[str, list[LineupEntry], list[LineupEntry]]:
-    home_l: list[LineupEntry] = []
-    away_l: list[LineupEntry] = []
-    any_confirmed = False
-    rows = duck_con.execute(
-        "SELECT side, player_name, position, is_predicted, observed_at "
-        "FROM fotmob_expected_lineups WHERE sid = ?",
-        [sid],
-    ).fetchall()
-    for side, name, pos, is_pred, obs_raw in rows:
-        obs = _parse_iso_utc(obs_raw)
-        if obs is None or obs > as_of_utc:
-            continue
-        if not is_pred:
-            any_confirmed = True
-        _route_side(
-            home_l,
-            away_l,
-            side,
-            LineupEntry(
-                name=str(name or ""),
-                position=str(pos) if pos is not None else None,
-                is_starter=True,
-            ),
-        )
-    if not home_l and not away_l:
-        return "pending_75m", home_l, away_l
-    return ("confirmed" if any_confirmed else "expected"), home_l, away_l
-
-
-def _read_injuries_rows(
-    rows: Sequence[tuple[object, object, object, object]], as_of_utc: datetime
-) -> list[str]:
-    out: list[str] = []
-    for side, name, reason, ts_raw in rows:
-        ts = _parse_iso_utc(ts_raw)
-        if ts is None or ts > as_of_utc:
-            continue
-        out.append(f"{side}:{name}" + (f" ({reason})" if reason else ""))
-    return out
-
-
-def _fetch_lineups_and_injuries(
-    duck_con: DuckCon,
-    views: set[str],
-    *,
-    sid: str | None,
-    as_of_utc: datetime,
-) -> tuple[str, tuple[LineupEntry, ...], tuple[LineupEntry, ...], tuple[str, ...]]:
-    if sid is None:
-        return "pending_75m", (), (), ()
-    status = "pending_75m"
-    home_l: list[LineupEntry] = []
-    away_l: list[LineupEntry] = []
-    if "srct_lineups_deep" in views:
-        home_l, away_l = _read_lineups_srct(duck_con, sid, as_of_utc)
-        if home_l or away_l:
-            status = "confirmed"
-    if status == "pending_75m" and "fotmob_expected_lineups" in views:
-        status, home_l, away_l = _read_lineups_fotmob(duck_con, sid, as_of_utc)
-    injuries: list[str] = []
-    if "srct_injuries_deep" in views:
-        rows = duck_con.execute(
-            "SELECT side, player_name, reason, fetched_at "
-            "FROM srct_injuries_deep WHERE sid = ?",
-            [sid],
-        ).fetchall()
-        injuries = _read_injuries_rows(rows, as_of_utc)
-    if not injuries and "fotmob_injuries" in views:
-        rows = duck_con.execute(
-            "SELECT side, player_name, reason, observed_at "
-            "FROM fotmob_injuries WHERE sid = ?",
-            [sid],
-        ).fetchall()
-        injuries = _read_injuries_rows(rows, as_of_utc)
-    return status, tuple(home_l), tuple(away_l), tuple(injuries)
+        for p in sheet.players
+        if p.side == side
+    )
 
 
 def _format_weather_row(
@@ -867,28 +762,35 @@ def _fetch_prematch_weather(
 ) -> tuple[str | None, float | None, float | None]:
     if "prematch_weather_forecast" not in views:
         return None, None, None
-    cutoff = min(as_of_utc, kickoff_utc)
-    rows = duck_con.execute(
-        """
-        SELECT stadium_name, temperature_c, effective_precipitation_mm,
-               effective_wind_gusts_kmh, roof_type, forecast_issued_at,
-               is_prematch_safe
+    cutoff = min(kickoff_utc, as_of_utc)
+    try:
+        rows = duck_con.execute(
+            """
+        SELECT stadium_name,temperature_c,effective_precipitation_mm,
+               effective_wind_gusts_kmh,roof_type
         FROM prematch_weather_forecast
-        WHERE fixture_key = ?
+        WHERE fixture_key=? AND is_prematch_safe AND observation_kind='forecast'
+          AND try_cast(valid_at AS TIMESTAMPTZ)=?
+          AND try_cast(model_run_at AS TIMESTAMPTZ)
+                <=try_cast(forecast_issued_at AS TIMESTAMPTZ)
+          AND try_cast(forecast_issued_at AS TIMESTAMPTZ)
+                <=try_cast(local_received_at AS TIMESTAMPTZ)
+          AND try_cast(local_received_at AS TIMESTAMPTZ)
+                <=try_cast(published_at AS TIMESTAMPTZ)
+          AND try_cast(published_at AS TIMESTAMPTZ)<=?
+          AND try_cast(published_at AS TIMESTAMPTZ)<?
+          AND content_hash IS NOT NULL
+        QUALIFY dense_rank() OVER (ORDER BY
+           try_cast(forecast_issued_at AS TIMESTAMPTZ) DESC,
+           try_cast(local_received_at AS TIMESTAMPTZ) DESC)=1
         """,
-        [fixture_key],
-    ).fetchall()
-    best: tuple[datetime, str, float | None, float | None] | None = None
-    for stadium, temp, eff_rain, eff_wind, roof, issued_raw, safe in rows:
-        issued = _parse_iso_utc(issued_raw) if safe else None
-        if issued is None or issued > cutoff:
-            continue
-        summary, rain_f, wind_f = _format_weather_row(
-            stadium, temp, eff_rain, eff_wind, roof
-        )
-        if summary and (best is None or issued > best[0]):
-            best = (issued, summary, rain_f, wind_f)
-    return (best[1], best[2], best[3]) if best is not None else (None, None, None)
+            [fixture_key, kickoff_utc, cutoff, kickoff_utc],
+        ).fetchall()
+    except duckdb.BinderException:
+        return None, None, None
+    if len(rows) != 1:
+        return None, None, None
+    return _format_weather_row(*rows[0])
 
 
 def fetch_deep_match_context(
@@ -914,8 +816,25 @@ def fetch_deep_match_context(
         kickoff_utc=kickoff_utc,
         as_of_utc=as_of_utc,
     )
-    status, home_l, away_l, injuries = _fetch_lineups_and_injuries(
-        duck_con, views, sid=sid, as_of_utc=as_of_utc
+    cut = min(kickoff_utc, as_of_utc)
+    sheet = (
+        news.current(duck_con, [sid], cut).get(sid)
+        if sid and news.DATASET in views
+        else None
+    )
+    if sheet is not None and sheet.kickoff != kickoff_utc:
+        sheet = None
+    status = (
+        ("confirmed" if sheet.confirmed else "expected") if sheet else "pending_75m"
+    )
+    injuries = (
+        tuple(
+            f"{p.team}:{p.name} ({p.reason})"
+            for p in sheet.absences
+            if p.state != "recovered"
+        )
+        if sheet
+        else ()
     )
     weather_summary, eff_rain, eff_wind = _fetch_prematch_weather(
         duck_con,
@@ -931,10 +850,10 @@ def fetch_deep_match_context(
         away_h2_npxg=h2_a,
         home_red_minutes=red_h,
         away_red_minutes=red_a,
-        lineup_value_drop_pct=None,
+        lineup_value_drop_pct=news.value_drop(duck_con, sheet, cut) if sheet else None,
         lineup_status=status,
-        home_lineup=home_l,
-        away_lineup=away_l,
+        home_lineup=_roster(sheet, "home"),
+        away_lineup=_roster(sheet, "away"),
         injuries=injuries,
         weather_summary=weather_summary,
         effective_precipitation_mm=eff_rain,
@@ -1006,6 +925,8 @@ def fetch_lineup_confirmed_sids_bulk(
     sids: Sequence[str],
     *,
     as_of_utc: datetime,
+    cutoff_by_sid: Mapping[str, datetime] | None = None,
+    kickoff_by_sid: Mapping[str, datetime | None] | None = None,
 ) -> set[str]:
     """Return subset of ``sids`` with confirmed pre-cutoff lineups."""
     if duck_con is None or not sids:
@@ -1014,27 +935,16 @@ def fetch_lineup_confirmed_sids_bulk(
     if not sid_list:
         return set()
     views = _available_views(duck_con)
-    confirmed: set[str] = set()
-    if "srct_lineups_deep" in views:
-        rows = duck_con.execute(
-            "SELECT sid, fetched_at FROM srct_lineups_deep "
-            "WHERE sid IN (SELECT unnest(?))",
-            [sid_list],
-        ).fetchall()
-        for sid_raw, fetched_raw in rows:
-            ts = _parse_iso_utc(fetched_raw)
-            if ts is not None and ts <= as_of_utc:
-                confirmed.add(str(sid_raw))
-    if "fotmob_expected_lineups" in views:
-        rows = duck_con.execute(
-            "SELECT sid, observed_at FROM fotmob_expected_lineups "
-            "WHERE sid IN (SELECT unnest(?)) AND NOT is_predicted",
-            [sid_list],
-        ).fetchall()
-        for sid_raw, obs_raw in rows:
-            ts = _parse_iso_utc(obs_raw)
-            if ts is not None and ts <= as_of_utc:
-                confirmed.add(str(sid_raw))
+    if news.DATASET not in views:
+        return set()
+    confirmed = {
+        s
+        for s, item in news.current(
+            duck_con, sid_list, as_of_utc, cutoff_by_sid
+        ).items()
+        if item.confirmed
+        and (kickoff_by_sid is None or item.kickoff == kickoff_by_sid.get(s))
+    }
     return confirmed
 
 

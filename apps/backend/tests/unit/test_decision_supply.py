@@ -208,3 +208,53 @@ def test_late_activation_does_not_advance_or_rewrite_previous_page(db):
     assert not ds.latest(db, {fid: CUT})[fid]["1x2"].prices
     with pytest.raises(ValueError, match="aware"):
         ds.cuts(datetime(2026, 1, 1))
+
+
+def test_warmup_capture_uses_spare_quota_and_bound_players(db, tmp_path):
+    import json
+
+    from goalx_backend.data import news
+
+    _board(db)
+    store = CorpusStore(tmp_path)
+
+    def side(t):
+        return {
+            "teamId": t,
+            "starters": [
+                {
+                    "id": t * 20 + i,
+                    "name": f"p{i}",
+                    "position": "GK" if i == 0 else "CB",
+                }
+                for i in range(11)
+            ],
+        }
+
+    body = (
+        "var jsonData = "
+        + json.dumps({"lineup": {"confirmed": True, "home": side(1), "away": side(2)}})
+    ).encode()
+    at = KICKOFF - timedelta(hours=1)
+
+    def stats(_):
+        assert not db.in_transaction
+        return body
+
+    try:
+        plans = ds.calendar(db, at, auxiliary=True)
+        assert len(plans) == 1
+        assert ds.calendar(db, at) == []
+        for cap, expected in [(1, 0), (4, 1)]:
+            worker = _collect(db, store, at, cap=cap)
+            worker.fetchers = {srct.STATS_DATASET: stats}
+            result = worker.run_news(plans, lambda ids, _: {p: "tm:" + p for p in ids})
+            assert result.get("news_confirmed", 0) == expected
+            assert worker.attempts == expected
+            assert worker.budget.requests == expected
+        assert (
+            len(list(store.silver_path(news.PROVIDER, news.DATASET).rglob("*.parquet")))
+            == 1
+        )
+    finally:
+        store.close()

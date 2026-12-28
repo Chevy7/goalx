@@ -120,20 +120,34 @@ def due_cut(kickoff: datetime, now: datetime) -> datetime | None:
     )
 
 
-def calendar(conn: sqlite3.Connection, now: datetime) -> list[Target]:
+def _auxiliary_cut(ko: datetime, now: datetime) -> datetime | None:
+    # Quarter-hour trigger. A warm-up revision can document late availability,
+    # it never extends a betting cut or replaces a missing pre-cut roster.
+    if any(_slot(ko - timedelta(minutes=m)) == _slot(now) for m in (1080, 60, 45, 15)):
+        return min(ko, _slot(now) + timedelta(minutes=_INTERVAL_MINUTES))
+    return None
+
+
+def calendar(
+    conn: sqlite3.Connection, now: datetime, *, auxiliary: bool = False
+) -> list[Target]:
     """Expected board from MatchCode independently of the available source pages."""
     now = now.astimezone(UTC)
     rows = fixtures.jc_board_rows_in_horizon(
         conn,
-        business_dates=(fixtures.beijing_business_date(now),),
+        business_dates=tuple(
+            fixtures.beijing_business_date(now + timedelta(days=d))
+            for d in ((-1, 0, 1) if auxiliary else (0,))
+        ),
         kickoff_from_iso=now.isoformat(),
         kickoff_to_iso=(now + timedelta(days=1)).isoformat(),
     )
+    get_cut = _auxiliary_cut if auxiliary else due_cut
     plans: dict[int, Target] = {}
     for row in rows:
         fid = int(row["fid"])
         ko = fixtures.kickoff_to_utc(row["kickoff"])
-        if ko is None or not (cut := due_cut(ko, now)):
+        if ko is None or not (cut := get_cut(ko, now)):
             continue
         identity = mapping.srct_identity(conn, fid, as_of=now.isoformat())
         status = fixtures.latest_match_sale_state_asof(conn, fid, now.isoformat())

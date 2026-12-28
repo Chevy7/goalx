@@ -62,7 +62,7 @@ from loguru import logger
 from goalx_backend.config import Settings
 from goalx_backend.data import decision_supply
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import srct, srct_decision
+from goalx_backend.data.ingest import srct, srct_decision, team_news
 from goalx_backend.data.ingest.shell import DESKTOP_UA
 from goalx_backend.rate_limit import (
     PRIORITY_LIVE,
@@ -473,6 +473,7 @@ def _beat_fetchers(
 ) -> dict[str, Callable[[str], bytes]]:
     """拍端点集：数据集 → 抓取函数（收口口径与夜班同端点同头）。"""
     return {
+        srct.STATS_DATASET: lambda sid: srct.fetch_stats_page(client, settings, sid),
         srct.ODDS_DATASET: lambda sid: srct.fetch_odds_js(client, settings, sid),
         srct.ASIANODDS_DATASET: lambda sid: srct.fetch_asianodds_page(
             client, settings, sid
@@ -882,6 +883,7 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     prematch_candidates: Sequence[tuple[str, datetime]] | None = None,
     decision_conn: sqlite3.Connection | None = None,
     receipt_clock: Callable[[], datetime] | None = None,
+    resolve_players: team_news.Resolve | None = None,
     listed_sporttery_sids: frozenset[str] = frozenset(),
     listed_pool_sids: frozenset[str] = frozenset(),
     listed_polymarket_sids: frozenset[str] = frozenset(),
@@ -936,6 +938,13 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
             stats.decisions = collector.run(
                 decision_supply.calendar(decision_conn, now)
             )
+            if budget.failure_streak < budget.failure_streak_cap:
+                auxiliary = decision_supply.calendar(decision_conn, now, auxiliary=True)
+                stats.decisions.update(collector.run_news(auxiliary, resolve_players))
+                if budget.failure_streak < budget.failure_streak_cap and auxiliary:
+                    stats.decisions["fotmob_news"] = collector.supplement(
+                        auxiliary, client, settings
+                    )
         except (sqlite3.Error, OSError, ValueError) as exc:
             stats.failed["decision_supply"] = str(exc)[:120]
         stats.requests += collector.attempts

@@ -104,6 +104,7 @@ OWNERS: dict[str, set[str]] = {
         "srct_half_stats",
         "srct_match_events",
         "srct_lineups_deep",
+        "prematch_news",
         "srct_injuries_deep",
         "srct_player_ratings",
         "srct_day_halftime",
