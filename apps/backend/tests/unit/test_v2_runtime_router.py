@@ -363,6 +363,10 @@ def test_v2_lockfree_reader_and_scheduler_do_not_poison_wal_across_subprocesses(
         # Simulate an active ReadOnlyDbDep request holding v2 attached WAL locks.
         ro_conn = db.connect(layout.workstation_db_path, readonly=True)
         try:
+            shm_path = layout.catalog_db_path.with_name(
+                f"{layout.catalog_db_path.name}-shm"
+            )
+            shm_ino_before = shm_path.stat().st_ino if shm_path.exists() else None
             with corpus_duckdb.reader(settings) as duck_con:
                 assert duck_con is not None
                 assert duck_con.execute(
@@ -388,6 +392,16 @@ def test_v2_lockfree_reader_and_scheduler_do_not_poison_wal_across_subprocesses(
                 ],
                 check=True,
                 timeout=15,
+            )
+            # The already-open ReadOnlyDbDep connection and SHM inode must stay valid.
+            if shm_ino_before is not None:
+                assert shm_path.exists()
+                assert shm_path.stat().st_ino == shm_ino_before
+            assert (
+                ro_conn.execute(
+                    "SELECT COUNT(*) FROM catalog.dataset_watermarks"
+                ).fetchone()[0]
+                == 2
             )
         finally:
             ro_conn.close()

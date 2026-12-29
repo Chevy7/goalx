@@ -18,6 +18,7 @@ import fcntl
 import os
 import signal
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -237,6 +238,7 @@ class EmbeddedScheduler:
         self._jobs = list(jobs)
         self._jobs_by_key = {job.key: job for job in self._jobs}
         self._store = store
+        self._store_lock = threading.Lock()
         self._owns_executor = executor is None
         self._executor = (
             executor if executor is not None else BoundedSubprocessExecutor()
@@ -270,12 +272,13 @@ class EmbeddedScheduler:
             close_fn()
 
     def _safe_record_start(self, job_key: str, *, started_at: str) -> None:
-        try:
-            self._store.record_job_start(job_key, started_at=started_at)
-        except sqlite3.Error as exc:
-            logger.warning("watermark start write failed for {}: {}", job_key, exc)
-        finally:
-            self._close_store()
+        with self._store_lock:
+            try:
+                self._store.record_job_start(job_key, started_at=started_at)
+            except sqlite3.Error as exc:
+                logger.warning("watermark start write failed for {}: {}", job_key, exc)
+            finally:
+                self._close_store()
 
     def _safe_record_finish(
         self,
@@ -286,18 +289,19 @@ class EmbeddedScheduler:
         error: str | None = None,
         missed_runs_delta: int = 0,
     ) -> None:
-        try:
-            self._store.record_job_finish(
-                job_key,
-                status=status,
-                finished_at=finished_at,
-                error=error,
-                missed_runs_delta=missed_runs_delta,
-            )
-        except sqlite3.Error as exc:
-            logger.warning("watermark finish write failed for {}: {}", job_key, exc)
-        finally:
-            self._close_store()
+        with self._store_lock:
+            try:
+                self._store.record_job_finish(
+                    job_key,
+                    status=status,
+                    finished_at=finished_at,
+                    error=error,
+                    missed_runs_delta=missed_runs_delta,
+                )
+            except sqlite3.Error as exc:
+                logger.warning("watermark finish write failed for {}: {}", job_key, exc)
+            finally:
+                self._close_store()
 
     async def execute_job(
         self,
@@ -360,13 +364,16 @@ class EmbeddedScheduler:
         """Compare watermarks against recent cron fire times and run missed jobs."""
         async with self._catchup_lock:
             now = self._now_fn()
-            try:
-                watermarks = self._store.list_watermarks()
-            except sqlite3.Error as exc:
-                logger.warning("scheduler catchup skipped (watermark read): {}", exc)
-                return []
-            finally:
-                self._close_store()
+            with self._store_lock:
+                try:
+                    watermarks = self._store.list_watermarks()
+                except sqlite3.Error as exc:
+                    logger.warning(
+                        "scheduler catchup skipped (watermark read): {}", exc
+                    )
+                    return []
+                finally:
+                    self._close_store()
             missed = detect_missed_jobs(
                 now, self._jobs, watermarks, lookback_hours=lookback_hours
             )
@@ -433,20 +440,21 @@ class EmbeddedScheduler:
         self._heartbeat_at = self._started_at
         self._last_wall = now
         self._last_mono = self._monotonic_fn()
-        try:
-            recovered = self._store.recover_orphaned_running_watermarks(
-                recovered_at=self._started_at
-            )
-            if recovered:
-                logger.warning(
-                    "recovered {} orphaned running watermark(s): {}",
-                    len(recovered),
-                    recovered,
+        with self._store_lock:
+            try:
+                recovered = self._store.recover_orphaned_running_watermarks(
+                    recovered_at=self._started_at
                 )
-        except sqlite3.Error as exc:
-            logger.warning("orphan watermark recovery skipped: {}", exc)
-        finally:
-            self._close_store()
+                if recovered:
+                    logger.warning(
+                        "recovered {} orphaned running watermark(s): {}",
+                        len(recovered),
+                        recovered,
+                    )
+            except sqlite3.Error as exc:
+                logger.warning("orphan watermark recovery skipped: {}", exc)
+            finally:
+                self._close_store()
         self._scheduler.start()
         self._running = True
         if self._auto_catchup:
