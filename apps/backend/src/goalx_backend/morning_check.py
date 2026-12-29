@@ -1381,12 +1381,7 @@ def check_supply_chain(
     """
     bridge: dict[str, object] = {}
     if research_db_path.exists():
-        rconn = sqlite3.connect(
-            db_mod.readonly_sqlite_uri(research_db_path),
-            uri=True,
-            check_same_thread=False,
-        )
-        rconn.row_factory = sqlite3.Row
+        rconn = db_mod.connect_research(research_db_path, readonly=True)
         try:
             bridge = jc_srct_identity.catalog_state(rconn)
         finally:

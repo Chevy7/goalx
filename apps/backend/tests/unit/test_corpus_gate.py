@@ -648,7 +648,7 @@ def test_gate3_xg_same_day_same_score_no_key_collapse() -> None:
 
     con = duckdb.connect()
     try:
-        con.execute("CREATE SCHEMA goalx")
+        con.execute("CREATE SCHEMA goalx_catalog")
         con.execute(
             "CREATE TABLE fixture_universe (sid VARCHAR, league VARCHAR, "
             "kickoff TIMESTAMP, home_goals INT, away_goals INT)"
@@ -658,7 +658,8 @@ def test_gate3_xg_same_day_same_score_no_key_collapse() -> None:
             "xg_home DOUBLE, xg_away DOUBLE)"
         )
         con.execute(
-            "CREATE TABLE goalx.understat_matches (league VARCHAR, season VARCHAR, "
+            "CREATE TABLE goalx_catalog.understat_matches ("
+            "league VARCHAR, season VARCHAR, "
             "datetime_utc TIMESTAMP, goals_home INT, goals_away INT, "
             "npxg_home DOUBLE, npxg_away DOUBLE)"
         )
@@ -674,7 +675,7 @@ def test_gate3_xg_same_day_same_score_no_key_collapse() -> None:
         )
         # 两行 understat 同联赛同日同比分（元组键撞车）：一行≈语料，一行远端
         con.execute(
-            "INSERT INTO goalx.understat_matches VALUES "
+            "INSERT INTO goalx_catalog.understat_matches VALUES "
             "('epl', '2025', TIMESTAMP '2025-10-02 12:00:00', 2, 1, 1.0, 1.0), "
             "('epl', '2025', TIMESTAMP '2025-10-02 12:00:00', 2, 1, 5.0, 5.0)"
         )

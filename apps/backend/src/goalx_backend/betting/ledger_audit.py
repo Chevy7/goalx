@@ -8,7 +8,7 @@ from typing import Any
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.settle import evaluate_bet
 from goalx_backend.data.results import draw_result_revisions_history
-from goalx_backend.db import current_version
+from goalx_backend.db import current_version, table_exists
 
 REVISION_SCHEMA_VERSION = 4
 
@@ -82,7 +82,9 @@ def audit_ledger(conn: sqlite3.Connection) -> dict[str, Any]:
             {"kind": "unsupported_pool_finalization", "settlement": dict(row)}
         )
     history: dict[str, object] = {}
-    if current_version(conn) >= REVISION_SCHEMA_VERSION:
+    if current_version(conn) >= REVISION_SCHEMA_VERSION or table_exists(
+        conn, "settlement_revisions"
+    ):
         # draw_result_revisions 归 data（ADR-0008，读经归属包函数）；
         # settlement_revisions 是 betting 自有表，包内字面量 SQL 合法
         history["draw_result_revisions"] = [
@@ -134,3 +136,65 @@ def _bet_issues(
         ):
             issues.append("settlement_differs_from_current_rules_or_result")
     return issues
+
+
+def live_governance_snapshot(conn: sqlite3.Connection) -> dict[str, object]:
+    """Read-only governance seal snapshot (bankroll, live bets, candidates)."""
+    tables_present = {
+        name: table_exists(conn, name)
+        for name in (
+            "bankroll_events",
+            "bets",
+            "strategy_versions",
+            "version_transitions",
+        )
+    }
+    balance = 0.0
+    event_count = 0
+    if tables_present["bankroll_events"]:
+        event_count = int(
+            conn.execute("SELECT COUNT(*) FROM bankroll_events").fetchone()[0]
+        )
+        latest = conn.execute(
+            "SELECT balance_after FROM bankroll_events ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if latest is not None:
+            balance = float(latest["balance_after"])
+    live_bet_count = 0
+    if tables_present["bets"]:
+        live_bet_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM bets "
+                "WHERE mode = 'live' OR decision_stage = 'purchased_live'"
+            ).fetchone()[0]
+        )
+    nominated: list[dict[str, object]] = []
+    if tables_present["strategy_versions"] and tables_present["version_transitions"]:
+        rows = conn.execute(
+            """
+            SELECT sv.id, sv.label, vt.to_state AS state, vt.ts
+            FROM strategy_versions sv
+            JOIN version_transitions vt
+              ON vt.id = (
+                  SELECT MAX(id) FROM version_transitions WHERE version_id = sv.id
+              )
+            WHERE vt.to_state IN ('candidate', 'live-real')
+            ORDER BY sv.id
+            """
+        ).fetchall()
+        nominated = [
+            {
+                "version_id": int(r["id"]),
+                "label": str(r["label"]),
+                "state": str(r["state"]),
+                "ts": str(r["ts"]),
+            }
+            for r in rows
+        ]
+    return {
+        "tables_present": tables_present,
+        "live_bankroll_cny": round(balance, 2),
+        "bankroll_event_count": event_count,
+        "live_bet_count": live_bet_count,
+        "nominated_candidates": nominated,
+    }

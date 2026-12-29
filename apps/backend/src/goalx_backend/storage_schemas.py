@@ -18,12 +18,13 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Final
 
-from goalx_backend.db import UnsupportedHistoricalSchemaVersionError, connect_domain
 from goalx_backend.storage_layout import (
     ALL_STORAGE_DOMAINS,
     StorageDomain,
     StorageLayout,
+    UnsupportedHistoricalSchemaVersionError,
 )
+from goalx_backend.storage_layout import open_domain_sqlite as connect_domain
 
 WORKSTATION_SCHEMA_VERSION: Final[int] = 1
 REFERENCE_SCHEMA_VERSION: Final[int] = 1

@@ -374,6 +374,13 @@ def _solve(
     )
 
 
+def solve_kernel(
+    fid: int, pages: Pages, face: OfficialFace, cut: datetime
+) -> PricingKernelResult | None:
+    """Solve pricing kernel for a fixture's reference pages at ``cut``."""
+    return _solve(fid, pages, face, cut)
+
+
 def read_book(
     conn: sqlite3.Connection,
     cut: datetime,

@@ -203,7 +203,12 @@ from goalx_backend.storage_backup import (
     backup_legacy_active_dbs,
     backup_workstation,
 )
-from goalx_backend.storage_layout import CORE_BACKUP_DOMAINS, StorageLayout
+from goalx_backend.storage_layout import (
+    ALL_STORAGE_DOMAINS,
+    CORE_BACKUP_DOMAINS,
+    StorageLayout,
+    infer_domain_layout,
+)
 
 
 @contextmanager
@@ -3778,6 +3783,29 @@ def _link_rows(
     }
 
 
+def _snapshot_storage(resolved: Settings, tmp_dir: Path) -> tuple[Path, Path]:
+    """Snapshot legacy dual-DB or v2 three-domain layout into ``tmp_dir``."""
+    inferred = infer_domain_layout(resolved.db_path) or infer_domain_layout(
+        resolved.research_db_path
+    )
+    if inferred is not None:
+        _dom, layout = inferred
+        snap = StorageLayout(
+            state_root=tmp_dir / "v2_state", lake_root=resolved.corpus_root
+        )
+        snap.ensure_dirs()
+        for dom in ALL_STORAGE_DOMAINS:
+            src_path = layout.db_path(dom)
+            if src_path.is_file():
+                _snapshot_db(src_path, snap.db_path(dom))
+        return snap.workstation_db_path, snap.catalog_db_path
+    run_copy = tmp_dir / "run.db"
+    research_copy = tmp_dir / "research.db"
+    _snapshot_db(resolved.db_path, run_copy)
+    _snapshot_db(resolved.research_db_path, research_copy)
+    return run_copy, research_copy
+
+
 def _recompute_in_snapshot(resolved: Settings, store: CorpusStore) -> dict[str, Any]:
     """
     同一份库快照上的「已发布结果」与「强制全量复算」（生产库零写入，语料树只读）。
@@ -3787,10 +3815,7 @@ def _recompute_in_snapshot(resolved: Settings, store: CorpusStore) -> dict[str, 
     当成差异，``--isolate`` 还会把它隔离掉。当期班 live 行同样在复算开始前取。
     """
     with tempfile.TemporaryDirectory(prefix="goalx-identity-recompute-") as tmp:
-        run_copy = Path(tmp) / "run.db"
-        research_copy = Path(tmp) / "research.db"
-        _snapshot_db(resolved.db_path, run_copy)
-        _snapshot_db(resolved.research_db_path, research_copy)
+        run_copy, research_copy = _snapshot_storage(resolved, Path(tmp))
         # 只读复算：缺省不建——checkpoint 库或当期班表缺席即当期班未知（sync
         # 记降级），语料树里不留任何东西
         live_rows = _live_mapping_rows(resolved.corpus_root)
@@ -4574,9 +4599,22 @@ def _rerun_backtest(
 ) -> isolated_recompute.BacktestRecompute | None:
     """研究库备份到临时目录，在副本上同入口整跑；备份/重跑出错只具名缺口。"""
     with tempfile.TemporaryDirectory(prefix="cutover-backtest-", dir=work_dir) as tmp:
-        copy = Path(tmp) / "research.db"
         try:
-            _snapshot_db(settings.research_db_path, copy)
+            inferred = infer_domain_layout(settings.research_db_path)
+            if inferred is not None:
+                _dom, layout = inferred
+                snap = StorageLayout(
+                    state_root=Path(tmp) / "v2_state", lake_root=settings.corpus_root
+                )
+                snap.ensure_dirs()
+                for dom in ("catalog", "reference"):
+                    src_path = layout.db_path(dom)
+                    if src_path.is_file():
+                        _snapshot_db(src_path, snap.db_path(dom))
+                copy = snap.catalog_db_path
+            else:
+                copy = Path(tmp) / "research.db"
+                _snapshot_db(settings.research_db_path, copy)
             return isolated_recompute.rerun_backtest(
                 copy,
                 duck_con=duck_con,

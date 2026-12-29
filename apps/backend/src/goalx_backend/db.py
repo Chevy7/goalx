@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -21,25 +22,53 @@ from goalx_backend.migrations import (
     v80_post_iteration_needs_upgrade,
 )
 from goalx_backend.storage_layout import (
+    ALL_STORAGE_DOMAINS,
     StorageDomain,
+    StorageLayout,
+    UnsupportedHistoricalSchemaVersionError,
+    infer_domain_layout,
+    open_domain_sqlite,
+    quote_ident,
     readonly_sqlite_uri,
     synchronous_mode,
 )
+from goalx_backend.storage_schemas import (
+    DOMAIN_SCHEMA_VERSIONS,
+    init_storage_v2,
+    migrate_catalog,
+    migrate_reference,
+    migrate_workstation,
+    read_user_version,
+)
+
+__all__ = [
+    "SQLITE_BUSY_TIMEOUT_MS",
+    "UnsupportedHistoricalSchemaVersionError",
+    "atomic",
+    "connect",
+    "connect_catalog",
+    "connect_domain",
+    "connect_reference",
+    "connect_research",
+    "connect_workstation",
+    "current_version",
+    "migrate",
+    "migrate_research",
+    "open_checkpoint_sqlite",
+    "read_revision",
+    "readonly_sqlite_uri",
+    "resolve_checkpoint_db_path",
+    "table_exists",
+    "table_sql",
+    "trigger_sqls",
+    "utc_now_iso",
+    "verify_storage_ready",
+]
 
 SQLITE_BUSY_TIMEOUT_MS = 15_000
-
-
-class UnsupportedHistoricalSchemaVersionError(RuntimeError):
-    """Raised when an existing SQLite DB is at a retired pre-baseline version."""
-
-    def __init__(self, *, current_version: int, required_version: int) -> None:
-        self.current_version = current_version
-        self.required_version = required_version
-        super().__init__(
-            f"Unsupported historical SQLite schema version ({current_version}); "
-            f"required baseline version is v{required_version} "
-            "(only fresh v0 or baseline+ versions may open; run migrate-storage-v2)"
-        )
+_VERIFIED_V2_LOCK = threading.Lock()
+_VERIFIED_V2_DOMAINS: set[tuple[StorageDomain, Path, int, int, int, int]] = set()
+_MAX_VERIFIED_V2_ENTRIES = 64
 
 
 def utc_now_iso() -> str:
@@ -47,13 +76,147 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _attached_schemas(conn: sqlite3.Connection) -> list[str]:
+    return [
+        str(row[1])
+        for row in conn.execute("PRAGMA database_list").fetchall()
+        if str(row[1]) != "temp"
+    ]
+
+
+def _v2_connection_domain(conn: sqlite3.Connection) -> StorageDomain | None:
+    """Resolve the v2 domain of ``main`` from ``PRAGMA database_list``."""
+    db_rows = conn.execute("PRAGMA database_list").fetchall()
+    main_file = ""
+    schemas: set[str] = set()
+    for row in db_rows:
+        name = str(row[1])
+        if name == "temp":
+            continue
+        schemas.add(name)
+        if name == "main":
+            main_file = str(row[2] or "")
+    if main_file:
+        inferred = infer_domain_layout(main_file)
+        if inferred is not None:
+            return inferred[0]
+    if "catalog" in schemas:
+        return "workstation"
+    if "reference" in schemas:
+        return "catalog"
+    return None
+
+
+def _domain_cache_key(
+    domain: StorageDomain, resolved: Path
+) -> tuple[StorageDomain, Path, int, int, int, int]:
+    st = resolved.stat()
+    return (domain, resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _peer_domains(primary: StorageDomain) -> tuple[StorageDomain, ...]:
+    if primary == "workstation":
+        return ("reference", "catalog")
+    if primary == "catalog":
+        return ("reference",)
+    return ()
+
+
+def _ensure_v2_domain_migrated(domain: StorageDomain, db_path: Path) -> None:
+    resolved = db_path.resolve(strict=False)
+    with _VERIFIED_V2_LOCK:
+        if resolved.is_file() and _domain_cache_key(domain, resolved) in (
+            _VERIFIED_V2_DOMAINS
+        ):
+            return
+        c = open_domain_sqlite(domain, resolved, readonly=False)
+        try:
+            if domain == "workstation":
+                migrate_workstation(c)
+            elif domain == "reference":
+                migrate_reference(c)
+            else:
+                migrate_catalog(c)
+        finally:
+            c.close()
+        if len(_VERIFIED_V2_DOMAINS) >= _MAX_VERIFIED_V2_ENTRIES:
+            _VERIFIED_V2_DOMAINS.clear()
+        _VERIFIED_V2_DOMAINS.add(_domain_cache_key(domain, resolved))
+
+
+def _ensure_v2_layout_ready(
+    primary: StorageDomain, peers: tuple[StorageDomain, ...], layout: StorageLayout
+) -> None:
+    if primary == "workstation" and any(
+        not layout.db_path(dom).is_file() for dom in ALL_STORAGE_DOMAINS
+    ):
+        with _VERIFIED_V2_LOCK:
+            init_storage_v2(layout)
+            if len(_VERIFIED_V2_DOMAINS) >= _MAX_VERIFIED_V2_ENTRIES:
+                _VERIFIED_V2_DOMAINS.clear()
+            for dom in ALL_STORAGE_DOMAINS:
+                p = layout.db_path(dom).resolve(strict=False)
+                _VERIFIED_V2_DOMAINS.add(_domain_cache_key(dom, p))
+        return
+    _ensure_v2_domain_migrated(primary, layout.db_path(primary))
+    for peer in peers:
+        _ensure_v2_domain_migrated(peer, layout.db_path(peer))
+
+
+def _connect_v2_attached(
+    primary: StorageDomain,
+    layout: StorageLayout,
+    *,
+    readonly: bool,
+) -> sqlite3.Connection:
+    peers = _peer_domains(primary)
+    primary_path = layout.db_path(primary)
+    if not readonly:
+        _ensure_v2_layout_ready(primary, peers, layout)
+    conn = open_domain_sqlite(primary, primary_path, readonly=readonly)
+    try:
+        for peer in peers:
+            peer_path = layout.db_path(peer)
+            if readonly:
+                if not peer_path.is_file():
+                    raise sqlite3.OperationalError(
+                        f"missing v2 attached database: {peer_path}"
+                    )
+                attach_target = readonly_sqlite_uri(peer_path)
+            else:
+                attach_target = str(peer_path.resolve())
+            conn.execute(f"ATTACH DATABASE ? AS {quote_ident(peer)}", (attach_target,))
+            if not readonly:
+                conn.execute(
+                    f"PRAGMA {quote_ident(peer)}.synchronous={synchronous_mode(peer)}"
+                )
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Connection:
     """
     Open a goalx database connection with WAL and foreign keys on.
 
-    readonly 以 URI 模式打开（不建目录、不写 WAL），调用方需已 migrate。
+    v2 五域布局路径（``<state_root>/workstation/workstation.sqlite`` 等）自动按
+    域 ``ATTACH`` 关联库；旧单库路径保持原行为。readonly 以 URI 模式打开。
     """
-    resolved = Path(db_path) if db_path else get_settings().db_path
+    if db_path:
+        resolved = Path(db_path)
+        inferred = infer_domain_layout(resolved)
+    else:
+        settings = get_settings()
+        resolved = settings.db_path
+        inferred = infer_domain_layout(resolved)
+        if settings.storage_mode == "v2" and inferred is None:
+            raise RuntimeError(
+                f"GOALX_STORAGE_MODE=v2 requires a canonical v2 db_path, got {resolved}"
+            )
+    if inferred is not None:
+        primary_domain, layout = inferred
+        return _connect_v2_attached(primary_domain, layout, readonly=readonly)
     # check_same_thread=False：连接按请求/任务独占，ASGI 测试线程与
     # Prefect worker 都可能跨线程使用自己的连接（WAL 支持单写多读）。
     if readonly:
@@ -72,9 +235,11 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
 
 
 def table_exists(conn: sqlite3.Connection, name: str) -> bool:
-    """表存在探测（sqlite_master 系统目录查询归 infra，票 07②）。"""
+    """表存在探测（覆盖 main 与已 ATTACH 域库，排除 temp）。"""
     hit = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", (name,)
+        "SELECT 1 FROM pragma_table_list "
+        "WHERE schema != 'temp' AND type = 'table' AND name = ?",
+        (name,),
     ).fetchone()
     return hit is not None
 
@@ -94,6 +259,15 @@ def current_version(conn: sqlite3.Connection) -> int:
 
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply pending migrations in order; return the resulting version."""
+    v2_domain = _v2_connection_domain(conn)
+    if v2_domain == "workstation":
+        return migrate_workstation(conn)
+    if v2_domain == "reference":
+        return migrate_reference(conn)
+    if v2_domain == "catalog":
+        raise RuntimeError(
+            "db.migrate() cannot run on v2 catalog.sqlite; use migrate_research()"
+        )
     version = _apply_chain(conn, MIGRATIONS)
     if version >= CURRENT_SCHEMA_VERSION and v80_post_iteration_needs_upgrade(conn):
         with atomic(conn):
@@ -112,6 +286,11 @@ def migrate_research(conn: sqlite3.Connection) -> int:
     correctness F9 注记）。研究库无部署方迁移步骤，免一个运维前置
     （运行面库迁移由部署方/CLI 执行的既有约定不变）。
     """
+    v2_domain = _v2_connection_domain(conn)
+    if v2_domain == "catalog":
+        return migrate_catalog(conn)
+    if v2_domain is not None:
+        raise RuntimeError(f"db.migrate_research() cannot run on v2 {v2_domain}.sqlite")
     return _apply_chain(conn, RESEARCH_MIGRATIONS)
 
 
@@ -162,12 +341,24 @@ def connect_research(
     """
     打开研究库连接（WAL + 自动迁移，票 07②；支持 readonly=True）。
 
-    全新库并发首开（如前端首屏两个请求各开一连接）时，journal_mode
-    切换可能瞬时报 database is locked（correctness F2）——短退避重试，
-    另一连接通常已把模式置为 WAL；迁移记账 OR IGNORE + CREATE 幂等使
-    双开最终一致。
+    v2 五域路径（``<state_root>/catalog/catalog.sqlite``）自动按 ``catalog`` 为主、
+    ``reference`` 为只读/关联域 ``ATTACH``，使目录与人工裁决同连接可达。
     """
-    resolved = Path(db_path) if db_path else get_settings().research_db_path
+    if db_path:
+        resolved = Path(db_path)
+        inferred = infer_domain_layout(resolved)
+    else:
+        settings = get_settings()
+        resolved = settings.research_db_path
+        inferred = infer_domain_layout(resolved)
+        if settings.storage_mode == "v2" and inferred is None:
+            raise RuntimeError(
+                "GOALX_STORAGE_MODE=v2 requires a canonical v2 research_db_path, "
+                f"got {resolved}"
+            )
+    if inferred is not None:
+        primary_domain, layout = inferred
+        return _connect_v2_attached(primary_domain, layout, readonly=readonly)
     if readonly:
         conn = sqlite3.connect(
             readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
@@ -202,32 +393,7 @@ def connect_domain(
     readonly: bool = False,
 ) -> sqlite3.Connection:
     """Open a five-domain SQLite connection with domain-appropriate durability."""
-    resolved = Path(db_path)
-    if readonly:
-        conn = sqlite3.connect(
-            readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA query_only=ON")
-        conn.execute("PRAGMA foreign_keys=ON")
-        return conn
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(resolved, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-    _wal_attempts = 3
-    for attempt in range(_wal_attempts):
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            break
-        except sqlite3.OperationalError:
-            if attempt == _wal_attempts - 1:
-                logger.warning("域库 {} WAL 设置让位（并发首开）：{}", domain, resolved)
-            time.sleep(0.1)
-    conn.execute(f"PRAGMA synchronous={synchronous_mode(domain)}")
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    return open_domain_sqlite(domain, db_path, readonly=readonly)
 
 
 def connect_workstation(
@@ -273,26 +439,113 @@ def atomic(conn: sqlite3.Connection) -> Generator[None]:
 
 
 def table_sql(conn: sqlite3.Connection, name: str) -> str | None:
-    """系统目录里的建表原文（不存在=None）。目录读取归 infra 本职。"""
-    row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name = ?", (name,)
-    ).fetchone()
-    return str(row[0]) if row is not None else None
-
-
-def trigger_sqls(conn: sqlite3.Connection, names: tuple[str, ...]) -> dict[str, str]:
-    """按名取触发器建文原文（供一次性修正摘防线后按原文重建）。"""
-    originals: dict[str, str] = {}
-    for name in names:
+    """系统目录里的建表原文（覆盖 main 与已 ATTACH 域库，不存在=None）。"""
+    for schema in _attached_schemas(conn):
         row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name = ?",
+            f"SELECT sql FROM {quote_ident(schema)}.sqlite_master "  # noqa: S608
+            "WHERE type='table' AND name = ?",
             (name,),
         ).fetchone()
         if row is not None:
-            originals[name] = str(row[0])
+            return str(row[0])
+    return None
+
+
+def trigger_sqls(conn: sqlite3.Connection, names: tuple[str, ...]) -> dict[str, str]:
+    """按名取触发器建文原文（覆盖 main 与已 ATTACH 域库）。"""
+    originals: dict[str, str] = {}
+    schemas = _attached_schemas(conn)
+    for name in names:
+        for schema in schemas:
+            row = conn.execute(
+                f"SELECT sql FROM {quote_ident(schema)}.sqlite_master "  # noqa: S608
+                "WHERE type='trigger' AND name = ?",
+                (name,),
+            ).fetchone()
+            if row is not None:
+                originals[name] = str(row[0])
+                break
     return originals
 
 
 def read_revision(conn: sqlite3.Connection) -> int:
     """Detect external commits on the same connection across read and write phases."""
     return int(conn.execute("PRAGMA data_version").fetchone()[0])
+
+
+def verify_storage_ready(db_path: str | Path) -> int:
+    """Verify legacy DB or all three v2 domain DBs are readable and at version."""
+    inferred = infer_domain_layout(db_path)
+    if get_settings().storage_mode == "v2" and inferred is None:
+        raise RuntimeError(
+            f"GOALX_STORAGE_MODE=v2 requires canonical v2 db_path, got {db_path}"
+        )
+    if inferred is not None:
+        _dom, layout = inferred
+        for dom in ALL_STORAGE_DOMAINS:
+            target = layout.db_path(dom)
+            expected = DOMAIN_SCHEMA_VERSIONS[dom]
+            c = connect_domain(dom, target, readonly=True)
+            try:
+                uv = read_user_version(c)
+                sv = current_version(c)
+            finally:
+                c.close()
+            if uv != expected or sv != expected:
+                raise RuntimeError(
+                    f"{dom}.sqlite schema mismatch: "
+                    f"user_version={uv} migrations={sv} expected={expected}"
+                )
+        return DOMAIN_SCHEMA_VERSIONS["workstation"]
+    expected = MIGRATIONS[-1][0]
+    conn = connect(db_path, readonly=True)
+    try:
+        version = current_version(conn)
+    finally:
+        conn.close()
+    if version != expected:
+        raise RuntimeError(
+            f"schema 版本不一致: db={version} deployed={expected}——先跑迁移"
+        )
+    return version
+
+
+def resolve_checkpoint_db_path(corpus_root: Path) -> Path:
+    """Resolve CorpusStore checkpoint SQLite path (v2 ``catalog.sqlite`` or legacy)."""
+    settings = get_settings()
+    if Path(corpus_root).expanduser().resolve(
+        strict=False
+    ) == settings.corpus_root.expanduser().resolve(strict=False):
+        inferred = infer_domain_layout(settings.db_path) or infer_domain_layout(
+            settings.research_db_path
+        )
+        if inferred is not None:
+            return inferred[1].catalog_db_path
+    return Path(corpus_root) / "checkpoint.db"
+
+
+def open_checkpoint_sqlite(checkpoint_path: Path) -> tuple[sqlite3.Connection, bool]:
+    """Open checkpoint DB; returns ``(conn, is_v2_catalog)``."""
+    inferred = infer_domain_layout(checkpoint_path)
+    if inferred is not None and inferred[0] == "catalog":
+        conn = connect_catalog(checkpoint_path, readonly=False)
+        try:
+            migrate_catalog(conn)
+        except BaseException:
+            conn.close()
+            raise
+        return conn, True
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(checkpoint_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+    for attempt in range(3):
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            break
+        except sqlite3.OperationalError:
+            if attempt == 2:  # noqa: PLR2004
+                conn.close()
+                raise
+            time.sleep(0.1)
+    return conn, False

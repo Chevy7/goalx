@@ -344,8 +344,7 @@ def rerun_backtest(
     重跑抛错不吞：记在 ``error``，重算侧留空，由判定层如实记无法复算。
     """
     started = time.perf_counter()
-    prod = sqlite3.connect(research_copy)
-    prod.row_factory = sqlite3.Row
+    prod = connect_research(research_copy, readonly=True)
     try:
         run = latest_done_run(prod)
         if run is None:

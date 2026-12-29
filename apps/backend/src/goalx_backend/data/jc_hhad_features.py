@@ -45,7 +45,7 @@ from typing import Any
 import duckdb
 
 from goalx_backend.data import read_manifest
-from goalx_backend.db import readonly_sqlite_uri
+from goalx_backend.db import connect_research
 from goalx_backend.odds_math import normalized_implied
 
 # 特征列名唯一落点（gbm_model.JC_GBM_FEATURES 同源引用；run params 记录）
@@ -281,8 +281,7 @@ def bridge_rows_digest(bridge_path: Path) -> tuple[int, str]:
     被重建（:mod:`goalx_backend.data.read_manifest`）。行序按 jc_match_id 定，
     同一版目录必同摘要。
     """
-    conn = sqlite3.connect(readonly_sqlite_uri(bridge_path), uri=True)
-    conn.row_factory = sqlite3.Row
+    conn = connect_research(bridge_path, readonly=True)
     try:
         conn.execute("BEGIN")
         return read_manifest.rows_digest(
@@ -301,8 +300,7 @@ def _read_bridge_rows(
     分两个连接读，目录在两次读之间重建提交时，行会被纳入而不翻、或被翻而
     刚失去标记——准入集与换向集必须出自同一份快照。
     """
-    conn = sqlite3.connect(readonly_sqlite_uri(bridge_path), uri=True)
-    conn.row_factory = sqlite3.Row
+    conn = connect_research(bridge_path, readonly=True)
     try:
         conn.execute("BEGIN")
         clause = (

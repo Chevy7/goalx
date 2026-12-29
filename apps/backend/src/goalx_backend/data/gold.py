@@ -941,7 +941,7 @@ def fetch_understat(
         SELECT league, strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
                home_team, away_team, goals_home, goals_away, xg_home, xg_away,
                match_id, home_team_id, away_team_id
-        FROM goalx.understat_matches
+        FROM goalx_catalog.understat_matches
         WHERE league IN ({codes}) AND CAST(season AS INTEGER) >= {UNDERSTAT_SEASON_MIN}
           AND xg_home IS NOT NULL AND xg_away IS NOT NULL
           AND goals_home IS NOT NULL AND goals_away IS NOT NULL

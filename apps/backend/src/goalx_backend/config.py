@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -48,6 +49,7 @@ class Settings(BaseSettings):
     corpus_root: Path = Path.home() / "goalx-data"
     # 五域存储根与备份策略（D-6；与 legacy db_path / research_db_path 并存兼容）
     state_root: Path = Path("data")
+    storage_mode: Literal["auto", "legacy", "v2"] = "auto"
     backup_dir: Path | None = None
     backup_enabled_dbs: str = ""
     backup_max_dir_bytes: int = 500 * 1024 * 1024  # 500 MiB

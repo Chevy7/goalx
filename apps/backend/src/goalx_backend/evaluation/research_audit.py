@@ -18,7 +18,7 @@ from goalx_backend.data.ingest.srct_remat import (
 )
 from goalx_backend.db import utc_now_iso
 from goalx_backend.evaluation.research_intake import digest
-from goalx_backend.storage_layout import StorageLayout
+from goalx_backend.storage_layout import StorageLayout, infer_domain_layout
 
 
 def review_queue(backup: Path, previous: Iterable[str] = ()) -> dict[str, object]:
@@ -31,6 +31,15 @@ def review_queue(backup: Path, previous: Iterable[str] = ()) -> dict[str, object
         )
     ) as con:
         con.row_factory = sqlite3.Row
+        inferred = infer_domain_layout(backup)
+        if inferred is not None and inferred[0] == "catalog":
+            ref_path = inferred[1].reference_db_path
+            if not ref_path.is_file() or Path(str(ref_path) + "-wal").exists():
+                raise ValueError("isolated closed reference.sqlite backup required")
+            con.execute(
+                "ATTACH DATABASE ? AS reference",
+                (ref_path.resolve().as_uri() + "?mode=ro&immutable=1",),
+            )
         rows, present, total, n = jc_srct_identity.list_adjudication_queue(
             con, limit=1_000_000
         )

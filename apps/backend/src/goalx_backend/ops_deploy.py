@@ -28,6 +28,8 @@ class MacOSDeployConfig:
     port: int = 8000
     label: str = DEFAULT_LAUNCHAGENT_LABEL
     db_path: Path | None = None
+    research_db_path: Path | None = None
+    storage_mode: str | None = None
     corpus_root: Path | None = None
     scheduler_only: str | None = None
     web_dist_dir: Path | None = None
@@ -47,6 +49,10 @@ def render_launchagent_plist(cfg: MacOSDeployConfig) -> bytes:
     }
     if cfg.db_path is not None:
         env["GOALX_DB_PATH"] = str(cfg.db_path)
+    if cfg.research_db_path is not None:
+        env["GOALX_RESEARCH_DB_PATH"] = str(cfg.research_db_path)
+    if cfg.storage_mode:
+        env["GOALX_STORAGE_MODE"] = cfg.storage_mode
     if cfg.corpus_root is not None:
         env["GOALX_CORPUS_ROOT"] = str(cfg.corpus_root)
     if cfg.scheduler_only:
@@ -100,6 +106,18 @@ def run_precheck(cfg: MacOSDeployConfig) -> dict[str, object]:
     db_readable = resolved_db is None or (
         resolved_db.is_file() and os.access(resolved_db, os.R_OK)
     )
+    resolved_research_db = (
+        None
+        if cfg.research_db_path is None
+        else (
+            cfg.research_db_path
+            if cfg.research_db_path.is_absolute()
+            else cfg.repo_root / cfg.research_db_path
+        )
+    )
+    research_db_readable = resolved_research_db is None or (
+        resolved_research_db.is_file() and os.access(resolved_research_db, os.R_OK)
+    )
     resolved_web_dist = (
         None
         if cfg.web_dist_dir is None
@@ -118,6 +136,7 @@ def run_precheck(cfg: MacOSDeployConfig) -> dict[str, object]:
         "plist_parent_ready": cfg.plist_path.parent.exists()
         or cfg.plist_path.parent.parent.exists(),
         "db_readable": db_readable,
+        "research_db_readable": research_db_readable,
         "web_dist_ready": web_dist_ready,
         "legacy_prefect_4201_stopped": not _port_open("127.0.0.1", 4201),
     }
