@@ -35,6 +35,7 @@ from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_market, srct_silver
 from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, RAW_LABEL_TO_SCOPE
+from goalx_backend.db import readonly_sqlite_uri
 
 # pyright: reportUnknownMemberType=false, reportUnknownArgumentType=false
 # （duckdb 无 stub，同 srct_odds/srct_silver 先例）
@@ -298,7 +299,7 @@ def load_quote_markets(
 
 def open_checkpoint_readonly(store: CorpusStore) -> sqlite3.Connection:
     """Checkpoint 库只读连接（query_only；不走 CorpusStore 的读写连接与建表）。"""
-    conn = sqlite3.connect(f"file:{store.checkpoint_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(readonly_sqlite_uri(store.checkpoint_path), uri=True)
     conn.execute("PRAGMA query_only = ON")
     return conn
 

@@ -350,3 +350,37 @@ def test_reparse_unexpected_parser_error_is_not_swallowed(
     )
     with pytest.raises(RuntimeError, match="parser regression"):
         srct.reparse_day_pages(store)
+
+
+def test_build_day_catalog_preserves_existing_silver_on_empty_raw(
+    store: CorpusStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """票 12：raw 日页短暂读空时保留既有非空银层 day_catalog 并报 degraded。"""
+    _ingest_day(
+        store,
+        "2026-04-18",
+        _page(_row("601", "瑞典超", "18日20:00", "哈马比", 3, 1, "埃尔夫斯堡")),
+    )
+    built = srct_silver.build_day_catalog(store)
+    assert built.rows == 1
+    assert built.degraded is None
+    root = store.silver_path("srct", srct_silver.CATALOG_DATASET)
+    parquet_before = (root / "data.parquet").read_bytes()
+    meta_before = (root / "_meta.json").read_bytes()
+
+    monkeypatch.setattr(store, "raw_keys", lambda *_a, **_kw: [])
+    degraded_report = srct_silver.build_day_catalog(store)
+    assert degraded_report.rows == 0
+    assert (
+        degraded_report.degraded == "raw_day_catalog_empty_preserved_existing(rows=1)"
+    )
+    assert (root / "data.parquet").read_bytes() == parquet_before
+    assert (root / "_meta.json").read_bytes() == meta_before
+
+    # F7：即便 _meta.json 缺失或损坏，仍回退读取 Parquet footer 行数守住好银层
+    (root / "_meta.json").unlink()
+    fallback_report = srct_silver.build_day_catalog(store)
+    assert (
+        fallback_report.degraded == "raw_day_catalog_empty_preserved_existing(rows=1)"
+    )
+    assert (root / "data.parquet").read_bytes() == parquet_before

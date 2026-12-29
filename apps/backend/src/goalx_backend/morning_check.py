@@ -308,13 +308,48 @@ def check_ledger(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
     )
 
 
+_INTERNATIONAL_BREAK_MONTHS: frozenset[int] = frozenset({3, 6, 9, 11})
+_SCOPE_DROUGHT_DEGRADED_HOURS: float = 48.0
+
+
 def check_corpus(store: CorpusStore, *, now: datetime) -> CheckItem:
-    """项 6 语料新鲜：raw_artifacts 最新 fetched_at 36h 内。"""
+    """项 6 语料新鲜与 scope 供给面：raw 36h 新鲜门 + 当期班活体与 in_scope 可见性。"""
+    now_utc = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
     latest = store.latest_raw_fetched_at()
-    age = _age_hours(latest, now)
-    return CheckItem(
-        "corpus", _verdict(age, green=_CORPUS_FRESH_HOURS), f"最新工件={latest}"
+    age = _age_hours(latest, now_utc)
+    base_status = _verdict(age, green=_CORPUS_FRESH_HOURS)
+    if base_status != OK:
+        return CheckItem("corpus", base_status, f"最新工件={latest}")
+
+    since_24h = (now_utc - timedelta(hours=24)).isoformat(timespec="seconds")
+    supply = store.shift_scope_supply_if_present(since_iso=since_24h)
+    if supply is None or supply.total_rows == 0:
+        return CheckItem("corpus", OK, f"最新工件={latest}")
+
+    beat_age = _age_hours(supply.latest_beat_at, now_utc)
+    detail = (
+        f"最新工件={latest}; in_scope近24h新建={supply.in_scope_new}, "
+        f"最新in_scope={supply.latest_in_scope_at}, 最近拍={supply.latest_beat_at}"
     )
+    if (
+        supply.in_scope_new == 0
+        and supply.out_scope_new == 0
+        and (beat_age is None or beat_age > _CORPUS_FRESH_HOURS)
+    ):
+        return CheckItem("corpus", FAIL, f"srct-shift 停摆; {detail}")
+
+    in_scope_age = _age_hours(supply.latest_in_scope_at, now_utc)
+    if supply.in_scope_new == 0 and (
+        in_scope_age is None or in_scope_age > _SCOPE_DROUGHT_DEGRADED_HOURS
+    ):
+        beijing_month = now_utc.astimezone(fx_store.CST).month
+        note = (
+            "scope 间歇（国际比赛周预期）"
+            if beijing_month in _INTERNATIONAL_BREAK_MONTHS
+            else "scope 供给间歇"
+        )
+        return CheckItem("corpus", DEGRADED, f"{note}; {detail}")
+    return CheckItem("corpus", OK, detail)
 
 
 def check_gold_freshness(store: CorpusStore, *, now: datetime) -> CheckItem:
@@ -1347,7 +1382,9 @@ def check_supply_chain(
     bridge: dict[str, object] = {}
     if research_db_path.exists():
         rconn = sqlite3.connect(
-            f"file:{research_db_path}?mode=ro", uri=True, check_same_thread=False
+            db_mod.readonly_sqlite_uri(research_db_path),
+            uri=True,
+            check_same_thread=False,
         )
         rconn.row_factory = sqlite3.Row
         try:

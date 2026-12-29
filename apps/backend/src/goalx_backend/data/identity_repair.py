@@ -18,7 +18,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -865,8 +865,168 @@ def _cross_label_item(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _parse_goal_pair(raw: object) -> tuple[int, int] | None:
+    if not isinstance(raw, str) or ":" not in raw:
+        return None
+    parts = raw.strip().split(":")
+    if len(parts) != 2:  # noqa: PLR2004
+        return None
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+
+def _linked_catalog_by_jc_id(
+    rconn: sqlite3.Connection, jc_ids: Iterable[str]
+) -> dict[str, sqlite3.Row]:
+    if not table_exists(rconn, "jc_srct_catalog"):
+        return {}
+    keys_json = json.dumps(sorted(jc_ids))
+    return {
+        str(row["jc_match_id"]): row
+        for row in rconn.execute(
+            """
+            SELECT jc_match_id, sid, home_jc, away_jc, home_srct, away_srct, meta
+            FROM jc_srct_catalog
+            WHERE status = 'linked'
+              AND jc_match_id IN (SELECT value FROM json_each(?))
+            """,
+            (keys_json,),
+        )
+    }
+
+
+def _evaluate_live_frame_item(
+    jc_id: str,
+    fixture_pair: tuple[str, str],
+    *,
+    cat: sqlite3.Row | None,
+    pool_orders: PoolOrders | None,
+    uniform_scores: Mapping[str, str] | None,
+    srct_scores: Mapping[str, tuple[int, int]] | None,
+) -> dict[str, Any] | None:
+    home_fx, away_fx = fixture_pair
+    pairs = pool_orders.get(jc_id, ()) if pool_orders else ()
+    pool_verdict = pool_order_verdict(home_fx, away_fx, pairs)
+    meta: dict[str, Any] = (
+        json.loads(str(cat["meta"]) or "{}") if cat is not None else {}
+    )
+    sid = str(cat["sid"]) if cat is not None and cat["sid"] is not None else None
+    home_srct = (
+        str(cat["home_srct"])
+        if cat is not None and cat["home_srct"] is not None
+        else None
+    )
+    away_srct = (
+        str(cat["away_srct"])
+        if cat is not None and cat["away_srct"] is not None
+        else None
+    )
+    srct_name_rev = bool(
+        cat is not None
+        and home_srct
+        and away_srct
+        and (
+            pool_order_verdict(home_fx, away_fx, [(home_srct, away_srct)]) == _REVERSED
+            or bool(meta.get("orientation_swap"))
+        )
+    )
+    u_raw = uniform_scores.get(jc_id) if uniform_scores else None
+    u_pair = _parse_goal_pair(u_raw)
+    srct_pair = (
+        srct_scores[sid]
+        if sid and srct_scores and sid in srct_scores
+        else _parse_goal_pair(meta.get("srct_score"))
+    )
+    mirrored = False
+    if cat is not None and u_pair is not None and srct_pair is not None:
+        swapped = bool(meta.get("orientation_swap"))
+        expected = (srct_pair[1], srct_pair[0]) if swapped else srct_pair
+        counter = srct_pair if swapped else (srct_pair[1], srct_pair[0])
+        mirrored = u_pair != expected and u_pair == counter
+
+    signals = [
+        sig
+        for flag, sig in (
+            (pool_verdict == _REVERSED, "pool_order_reversed"),
+            (srct_name_rev, "srct_name_reversed"),
+            (mirrored, "uniform_srct_score_mirrored"),
+        )
+        if flag
+    ]
+    if not signals:
+        return None
+    return {
+        "subject": jc_id,
+        "sid": sid,
+        "home_fixture": home_fx,
+        "away_fixture": away_fx,
+        "home_srct": home_srct,
+        "away_srct": away_srct,
+        "uniform_score": u_raw,
+        "srct_score": (
+            f"{srct_pair[0]}:{srct_pair[1]}" if srct_pair is not None else None
+        ),
+        "pool_order": pool_verdict,
+        "mirrored_score": mirrored,
+        "signals": signals,
+        "evidence": (
+            "live_frame_guard: 运行面 fixtures/uniform/pool_matches"
+            " × 研究面 jc_srct_catalog 方向与镜像只读核对"
+        ),
+    }
+
+
+def live_frame_candidates(
+    rconn: sqlite3.Connection,
+    live_fixtures: Mapping[str, tuple[str, str]],
+    *,
+    pool_orders: PoolOrders | None = None,
+    uniform_scores: Mapping[str, str] | None = None,
+    srct_scores: Mapping[str, tuple[int, int]] | None = None,
+    active: ActiveByKind | None = None,
+) -> list[dict[str, Any]]:
+    """
+    实盘护栏（04-live-frame-guard）：运行面在售场消费研究面源T链接与足彩名单序。
+
+    只读出证进人工通道，零自动换向、不动定价与结算：
+    1. 开售首见比对 ``fixtures`` 主客 vs ``pool_matches`` 名单序；
+    2. 在售场比对 ``fixtures`` 主客 vs ``jc_srct_catalog`` 源T 名字序；
+    3. 完场后比对 ``uniform``（竞彩帧）vs 源T goals 是否镜像。
+    """
+    if not live_fixtures:
+        return []
+    resolved_active = (
+        active if active is not None else jsi.load_active_adjudications_by_kind(rconn)
+    )
+    linked_by_jc = _linked_catalog_by_jc_id(rconn, live_fixtures.keys())
+    candidates: list[dict[str, Any]] = []
+    for jc_id, fixture_pair in sorted(live_fixtures.items()):
+        if _direction_is_decided(resolved_active, jc_id) or (
+            jc_id in resolved_active.get("settlement_conflict", ())
+        ):
+            continue
+        item = _evaluate_live_frame_item(
+            jc_id,
+            fixture_pair,
+            cat=linked_by_jc.get(jc_id),
+            pool_orders=pool_orders,
+            uniform_scores=uniform_scores,
+            srct_scores=srct_scores,
+        )
+        if item is not None:
+            candidates.append(item)
+    return candidates
+
+
 def adjudication_queue(
-    rconn: sqlite3.Connection, pool_orders: PoolOrders | None = None
+    rconn: sqlite3.Connection,
+    pool_orders: PoolOrders | None = None,
+    *,
+    live_fixtures: Mapping[str, tuple[str, str]] | None = None,
+    uniform_scores: Mapping[str, str] | None = None,
+    srct_scores: Mapping[str, tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """
     待人工裁决队列（批 5 结案材料组件；发布负责人=用户）。
@@ -996,4 +1156,13 @@ def adjudication_queue(
             _orientation_conflict(row, active, pool_orders)
             for row in _orientation_conflict_rows(rconn)
         ]
+    if live_fixtures is not None:
+        queue["live_frame_candidates"] = live_frame_candidates(
+            rconn,
+            live_fixtures,
+            pool_orders=pool_orders,
+            uniform_scores=uniform_scores,
+            srct_scores=srct_scores,
+            active=active,
+        )
     return queue

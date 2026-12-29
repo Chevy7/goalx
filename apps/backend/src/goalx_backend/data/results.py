@@ -738,3 +738,171 @@ def understat_training_rows(
         """,
         (league, through_iso, through_iso, through_iso),
     ).fetchall()
+
+
+_UNIFORM_HAD_LETTER: dict[str, str] = {"h": "H", "d": "D", "a": "A"}
+
+
+@dataclass
+class UniformObservation:
+    """一条官方赛果观测（解析后的形状；信任边界单一判定谓词）。"""
+
+    match_id: int
+    match_num_str: str
+    match_date: str
+    league_id: int | None
+    league_name: str
+    result_status: str
+    pool_status: str
+    full_raw: str
+    half_raw: str
+    home_goals: int | None
+    away_goals: int | None
+    half_home_goals: int | None
+    half_away_goals: int | None
+    win_flag: str
+    odds_h: str
+    odds_d: str
+    odds_a: str
+    goal_line: str
+    betting_single: int | None
+    fixture_id: int | None = None
+    business_date: str | None = None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> UniformObservation:
+        """库内观测行 → 观测对象（对账复用拒因/终态判定，逻辑单源）。"""
+        return cls(
+            match_id=int(row["match_id"]),
+            match_num_str=str(row["match_num_str"]),
+            match_date=str(row["match_date"]),
+            league_id=int(row["league_id"]) if row["league_id"] is not None else None,
+            league_name=str(row["league_name"] or ""),
+            result_status=str(row["result_status"]),
+            pool_status=str(row["pool_status"] or ""),
+            full_raw=str(row["full_score_raw"] or ""),
+            half_raw=str(row["half_score_raw"] or ""),
+            home_goals=(
+                int(row["home_goals"]) if row["home_goals"] is not None else None
+            ),
+            away_goals=(
+                int(row["away_goals"]) if row["away_goals"] is not None else None
+            ),
+            half_home_goals=(
+                int(row["half_home_goals"])
+                if row["half_home_goals"] is not None
+                else None
+            ),
+            half_away_goals=(
+                int(row["half_away_goals"])
+                if row["half_away_goals"] is not None
+                else None
+            ),
+            win_flag=str(row["win_flag"] or ""),
+            odds_h=str(row["odds_h"] or ""),
+            odds_d=str(row["odds_d"] or ""),
+            odds_a=str(row["odds_a"] or ""),
+            goal_line=str(row["goal_line"] or ""),
+            betting_single=(
+                int(row["betting_single"])
+                if row["betting_single"] is not None
+                else None
+            ),
+            fixture_id=(
+                int(row["fixture_id"]) if row["fixture_id"] is not None else None
+            ),
+            business_date=str(row["business_date"]) if row["business_date"] else None,
+        )
+
+    @property
+    def void(self) -> bool:
+        """官方取消/无效场次（投注退款口径 → DrawResult.void 同义）。"""
+        return self.pool_status == "Refund" or self.result_status == "0"
+
+    @property
+    def void_reason(self) -> str | None:
+        """官方 void 判定的人读理由（进对账清单 detail）。"""
+        if self.pool_status == "Refund":
+            return "官方无效场次(Refund)"
+        if self.result_status == "0":
+            return "官方取消"
+        return None
+
+    @property
+    def final(self) -> bool:
+        """完场且全场比分为数字（可作对账参照）。"""
+        return self.result_status == "2" and self.home_goals is not None
+
+    @property
+    def reject_reason(self) -> str | None:
+        """fail-closed 拒因（有拒因的行不进对账，直接待人工）。"""
+        if self.result_status not in {"0", "1", "2"}:
+            return f"unknown_result_status:{self.result_status}"
+        if self.final and self.win_flag in _UNIFORM_HAD_LETTER.values():
+            home, away = self.home_goals or 0, self.away_goals or 0
+            expected = _UNIFORM_HAD_LETTER[
+                "h" if home > away else "a" if home < away else "d"
+            ]
+            if expected != self.win_flag:
+                return "win_flag_inconsistent"
+        if self.result_status == "2" and not self.void and self.home_goals is None:
+            return f"unparseable_score:{self.full_raw}"
+        return None
+
+
+def uniform_final_scores(conn: sqlite3.Connection) -> dict[int, tuple[int, int]]:
+    """
+    官方 uniform 完场比分映射（match_id → 主客，信任边界单源解析）。
+
+    隔离行（winFlag 不自洽）、后续或同场 Refund/取消 void 行以及重复观测
+    比分冲突一律 fail-closed 整场剔除。
+    """
+    if not table_exists(conn, "uniform_result_observations"):
+        return {}
+    rows = conn.execute(
+        "SELECT * FROM uniform_result_observations ORDER BY id"
+    ).fetchall()
+    seen: dict[int, tuple[int, int]] = {}
+    excluded: set[int] = set()
+    for row in rows:
+        obs = UniformObservation.from_row(row)
+        mid = obs.match_id
+        if obs.void or obs.reject_reason is not None:
+            excluded.add(mid)
+            continue
+        if not obs.final or obs.home_goals is None or obs.away_goals is None:
+            continue
+        score = (obs.home_goals, obs.away_goals)
+        if mid in seen and seen[mid] != score:
+            excluded.add(mid)
+        seen[mid] = score
+    return {mid: score for mid, score in seen.items() if mid not in excluded}
+
+
+def uniform_score_strings_by_jc_id(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return validated non-void uniform Jingcai-frame `{match_id: 'H:A'}` scores."""
+    return {
+        str(mid): f"{hg}:{ag}" for mid, (hg, ag) in uniform_final_scores(conn).items()
+    }
+
+
+def draw_result_scores_by_jc_id(conn: sqlite3.Connection) -> dict[str, str]:
+    """Return official non-void `draw_results` scores keyed by Jingcai match ID."""
+    if not (table_exists(conn, "match_codes") and table_exists(conn, "draw_results")):
+        return {}
+    rows = conn.execute(
+        """
+        SELECT m.source_match_id, d.home_goals, d.away_goals
+        FROM match_codes m
+        JOIN draw_results d ON d.fixture_id = m.fixture_id
+        WHERE m.kind = 'jingcai'
+          AND m.source_match_id IS NOT NULL
+          AND d.void = 0
+        """
+    ).fetchall()
+    return {
+        str(
+            row["source_match_id"]
+        ): f"{int(row['home_goals'])}:{int(row['away_goals'])}"
+        for row in rows
+    }

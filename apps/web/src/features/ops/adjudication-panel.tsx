@@ -106,10 +106,7 @@ export function AdjudicationPanel() {
 	function openRow(item: AdjudicationQueueItem) {
 		setSelectedId(item.jc_match_id);
 		setFeedback(null);
-		if (item.pool_order === "reversed" || item.score_reversed || item.orientation_swap) {
-			setKind("catalog_orientation");
-			setDecision("confirm");
-		} else if (item.status === "linked") {
+		if (item.status === "linked") {
 			setKind("catalog_orientation");
 			setDecision("confirm");
 		} else {

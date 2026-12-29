@@ -8,7 +8,6 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote
 
 from loguru import logger
 
@@ -21,7 +20,11 @@ from goalx_backend.migrations import (
     ensure_v80_post_iteration_schema,
     v80_post_iteration_needs_upgrade,
 )
-from goalx_backend.storage_layout import StorageDomain, synchronous_mode
+from goalx_backend.storage_layout import (
+    StorageDomain,
+    readonly_sqlite_uri,
+    synchronous_mode,
+)
 
 SQLITE_BUSY_TIMEOUT_MS = 15_000
 
@@ -54,8 +57,7 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
     # check_same_thread=False：连接按请求/任务独占，ASGI 测试线程与
     # Prefect worker 都可能跨线程使用自己的连接（WAL 支持单写多读）。
     if readonly:
-        quoted = quote(resolved.resolve().as_posix(), safe="/:")
-        uri = f"file:{quoted}?mode=ro"
+        uri = readonly_sqlite_uri(resolved)
         conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
         conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA query_only=ON")
@@ -167,9 +169,8 @@ def connect_research(
     """
     resolved = Path(db_path) if db_path else get_settings().research_db_path
     if readonly:
-        quoted = quote(resolved.resolve().as_posix(), safe="/:")
         conn = sqlite3.connect(
-            f"file:{quoted}?mode=ro", uri=True, check_same_thread=False
+            readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
         )
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
@@ -203,9 +204,8 @@ def connect_domain(
     """Open a five-domain SQLite connection with domain-appropriate durability."""
     resolved = Path(db_path)
     if readonly:
-        quoted = quote(resolved.resolve().as_posix(), safe="/:")
         conn = sqlite3.connect(
-            f"file:{quoted}?mode=ro", uri=True, check_same_thread=False
+            readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
         )
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -90,24 +91,31 @@ def test_ex_a5_cancel_draft_batch_lock_banker_rounding_receipt_and_overnight_pen
     conn = connect(db_path)
     migrate(conn)
 
+    now_utc = datetime.now(UTC).replace(microsecond=0)
+    overnight_ko = now_utc - timedelta(days=2)
+    overnight_placed = (overnight_ko - timedelta(hours=6)).isoformat()
+    future_date = (now_utc + timedelta(days=1)).date().isoformat()
+    f1_ko = (now_utc + timedelta(days=1, hours=2)).isoformat()
+    f2_ko = (now_utc + timedelta(days=1, hours=4)).isoformat()
+
     # 昨日凌晨跨夜已开赛场（无赛果）+ 今日两场未开赛场
     f_overnight = _seed_fixture(
         conn,
         competition_name="西甲",
         home="皇马",
         away="塞维利亚",
-        business_date="2026-12-26",
+        business_date=overnight_ko.date().isoformat(),
         code="周五012",
-        kickoff_utc="2026-12-26T18:30:00+00:00",
+        kickoff_utc=overnight_ko.isoformat(),
     )
     f1 = _seed_fixture(
         conn,
         competition_name="英超",
         home="阿森纳",
         away="布莱顿",
-        business_date="2026-12-27",
+        business_date=future_date,
         code="周六001",
-        kickoff_utc="2026-12-28T15:00:00+00:00",
+        kickoff_utc=f1_ko,
         odds_h=2.0,
     )
     f2 = _seed_fixture(
@@ -115,9 +123,9 @@ def test_ex_a5_cancel_draft_batch_lock_banker_rounding_receipt_and_overnight_pen
         competition_name="英超",
         home="利物浦",
         away="狼队",
-        business_date="2026-12-27",
+        business_date=future_date,
         code="周六002",
-        kickoff_utc="2026-12-28T17:30:00+00:00",
+        kickoff_utc=f2_ko,
         odds_h=1.5,
     )
 
@@ -152,13 +160,13 @@ def test_ex_a5_cancel_draft_batch_lock_banker_rounding_receipt_and_overnight_pen
                 )
             ],
         ),
-        placed_at="2026-12-26T12:00:00+00:00",
+        placed_at=overnight_placed,
     )
     overnight_slip = bt_store.create_slip(
-        conn, BetMode.PAPER, placed_at="2026-12-26T12:00:00+00:00"
+        conn, BetMode.PAPER, placed_at=overnight_placed
     )
     bt_store.attach_bets_to_slip(
-        conn, overnight_slip, [overnight_bet], "2026-12-26T12:00:00+00:00"
+        conn, overnight_slip, [overnight_bet], overnight_placed
     )
 
     # 另两笔未开赛纸面草稿供批量锁单测试

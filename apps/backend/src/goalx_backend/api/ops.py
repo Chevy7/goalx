@@ -413,12 +413,20 @@ def get_ops_identity_ledger(
     response_model=AdjudicationQueueView,
 )
 def get_ops_adjudications(
+    request: Request,
     db: ReadOnlyDbDep,
     rdb: ReadOnlyResearchDbDep,
     limit: int = Query(default=100, ge=1, le=300),
 ) -> AdjudicationQueueView:
     """List reviewable identity conflicts side-by-side plus immutable ruling history."""
-    payload = ops_sentinel.adjudication_queue_snapshot(db, rdb, limit=limit)
+    settings = _request_settings(request)
+    store = CorpusStore(settings.corpus_root)
+    try:
+        payload = ops_sentinel.adjudication_queue_snapshot(
+            db, rdb, limit=limit, store=store
+        )
+    finally:
+        store.close()
     return AdjudicationQueueView.model_validate(payload)
 
 

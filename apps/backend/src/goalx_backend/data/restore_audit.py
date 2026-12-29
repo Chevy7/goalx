@@ -31,7 +31,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import silver as silver_mod
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import jc_silver, srct
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import readonly_sqlite_uri, utc_now_iso
 
 #: 审计冻结基线（audit-features §2/§4，2026-11-21 冻结切片）
 AUDIT_XI_BRONZE_COMPLETE = 44_023
@@ -201,7 +201,7 @@ def _understat_face(conn: sqlite3.Connection) -> dict[str, Any]:
 def build_restore_audit(settings: Settings) -> dict[str, Any]:
     """批 4 恢复对账证据件（只读复算；恢复前后各跑一次即前后差）。"""
     store = CorpusStore(settings.corpus_root)
-    conn = sqlite3.connect(f"file:{settings.db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(readonly_sqlite_uri(settings.db_path), uri=True)
     conn.row_factory = sqlite3.Row
     try:
         bridge = settings.corpus_root / "duckdb" / "corpus.duckdb"
