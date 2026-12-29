@@ -744,6 +744,7 @@ def srct_remat_run(
         inputs={
             "mode": report.mode,
             "built_at": report.built_at,
+            "repaired_raw": report.repaired_raw,
             "next_run_at": _next_run(_SRCT_REMAT_CRON),
         },
         reads=reads,
@@ -1051,7 +1052,7 @@ def _remat_counts(report: srct_remat.RematReport) -> tuple[int | None, int | Non
     """
     if report.busy:
         return None, None
-    reads = sum(report.new_raw.values())
+    reads = sum(report.new_raw.values()) + sum(report.repaired_raw.values())
     return reads, 0 if report.mode == "skip" else None
 
 
@@ -1761,11 +1762,21 @@ def _srct_en_alias_pairs(
     misses = 0
     try:
         for row in mapping.linked_sid_teams(conn, skip):
-            try:
-                body = store.read_raw(
-                    srct.SRCT_PROVIDER, srct.ODDS_DATASET, row.sid, ext=".js"
-                )
-            except (OSError, EOFError, zlib.error):
+            body: bytes | None = None
+            for candidate_key in (row.sid, srct_shift.open_key(row.sid)):
+                try:
+                    body = store.read_raw(
+                        srct.SRCT_PROVIDER,
+                        srct.ODDS_DATASET,
+                        candidate_key,
+                        ext=".js",
+                    )
+                    break
+                except FileNotFoundError:
+                    continue
+                except (OSError, EOFError, zlib.error):
+                    break
+            if body is None:
                 misses += 1
                 continue
             home_en, away_en = srct.parse_odds_page_names(body)

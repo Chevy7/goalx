@@ -302,7 +302,9 @@ CREATE TABLE IF NOT EXISTS srct_remat_state (
     watermark TEXT NOT NULL,
     last_rowid INTEGER NOT NULL,
     bronze_sid_counts TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    pending_repairs TEXT NOT NULL DEFAULT '[]',
+    repair_seq INTEGER NOT NULL DEFAULT 0
 )
 """
 # remat 互斥锁（odds-read-switch 票 03 correctness F1）：单行持锁——拍后
@@ -343,6 +345,55 @@ def _ensure_takeovers_token_column(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE srct_remat_lock_takeovers ADD COLUMN new_holder_run_token TEXT"
         )
+
+
+def _ensure_remat_state_repair_columns(conn: sqlite3.Connection) -> None:
+    """幂等补齐 srct_remat_state 的 pending_repairs / repair_seq 列（老库升级）。"""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(srct_remat_state)")}
+    if "pending_repairs" not in cols:
+        conn.execute(
+            "ALTER TABLE srct_remat_state "
+            "ADD COLUMN pending_repairs TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "repair_seq" not in cols:
+        conn.execute(
+            "ALTER TABLE srct_remat_state "
+            "ADD COLUMN repair_seq INTEGER NOT NULL DEFAULT 0"
+        )
+
+
+def _parse_pending_repairs(raw: object) -> list[dict[str, object]]:
+    """边界单次解析 srct_remat_state.pending_repairs JSON 列表。"""
+    if raw is None or raw == "":
+        return []
+    parsed = json.loads(str(raw))
+    if not isinstance(parsed, list):
+        msg = "srct_remat_state.pending_repairs must decode to a JSON list"
+        raise ValueError(msg)
+    out: list[dict[str, object]] = []
+    for item in parsed:
+        if not isinstance(item, Mapping):
+            continue
+        seq_raw = item.get("seq")
+        provider = item.get("provider")
+        dataset = item.get("dataset")
+        key = item.get("key")
+        if (
+            isinstance(seq_raw, int)
+            and not isinstance(seq_raw, bool)
+            and isinstance(provider, str)
+            and isinstance(dataset, str)
+            and isinstance(key, str)
+        ):
+            out.append(
+                {
+                    "seq": seq_raw,
+                    "provider": provider,
+                    "dataset": dataset,
+                    "key": key,
+                }
+            )
+    return out
 
 
 # U11 票 13 lottery.gov.cn 公告列表页周拍（薄面）：逐拍摘要（news_pit_beats
@@ -482,6 +533,7 @@ def _create_checkpoint_tables(conn: sqlite3.Connection) -> None:
     _ensure_jc_settle_columns(conn)
     _ensure_remat_token_column(conn)
     _ensure_takeovers_token_column(conn)
+    _ensure_remat_state_repair_columns(conn)
     conn.commit()
 
 
@@ -988,7 +1040,12 @@ class CorpusStore:
         return self.root / "bronze" / provider / f"{dataset}.ndjson.gz"
 
     def append_bronze(
-        self, provider: str, dataset: str, rows: list[dict[str, object]]
+        self,
+        provider: str,
+        dataset: str,
+        rows: list[dict[str, object]],
+        *,
+        attested_repair_key: str | None = None,
     ) -> int:
         """
         Bronze NDJSON(gzip) 追加一批信封行；返回写入行数。
@@ -997,12 +1054,15 @@ class CorpusStore:
         重物化时按 parser_version 取最新行，归 silver 层）。gzip 追加 =
         新起 member，读取侧透明拼接。
 
-        防撕裂加固（W0-2 规则 R1）：先在内存把整批完整 gzip member 压完，
-        拿 flock 后记录文件原长度，单次写完 + flush + fsync；盘写失败时
-        立即 ftruncate 回原长度并 fsync，杜绝半截 member 残留盘上。
+        ``attested_repair_key`` 非空时，先校验 ``raw_artifacts`` 原件存在并预记
+        ``pending_repairs``（覆盖 fsync 后进程硬死窗口），再于 ``bronze_sids``
+        更新的同一 SQLite 事务内原子刷新补写序号（根除追加成功但未记补写账的夹缝）。
         """
         if not rows:
             return 0
+        pre_seq: int | None = None
+        if attested_repair_key is not None:
+            pre_seq = self.record_bronze_repair(provider, dataset, attested_repair_key)
         payload_bytes = "".join(
             json.dumps(row, ensure_ascii=False) + "\n" for row in rows
         ).encode("utf-8")
@@ -1037,33 +1097,58 @@ class CorpusStore:
             for row in rows
             if row.get("sid") is not None and row.get("parser_version") is not None
         ]
-        if index_rows:
-            conn = self._checkpoint()
-            conn.executemany(
-                "INSERT OR REPLACE INTO bronze_sids VALUES (?, ?, ?, ?)",
+        if index_rows or attested_repair_key is not None:
+            self._commit_bronze_index_and_repair(
+                provider,
+                dataset,
                 index_rows,
+                attested_repair_key=attested_repair_key,
+                pre_seq=pre_seq,
             )
-            anchor = self.bronze_anchor(provider, dataset)
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO bronze_sid_backfill
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    provider,
-                    dataset,
-                    -1,  # 行数由重扫维护；自写路径 anchor 同步防误扫
-                    anchor,
-                    utc_now_iso(),
-                ),
-            )
-            conn.commit()
-            self._bronze_sid_anchor_cache[(provider, dataset)] = anchor
-            for _, _, sid, version in index_rows:
-                cached = self._bronze_sid_cache.get((provider, dataset, version))
-                if cached is not None:
-                    cached.add(sid)
         return len(rows)
+
+    def _commit_bronze_index_and_repair(
+        self,
+        provider: str,
+        dataset: str,
+        index_rows: list[tuple[str, str, str, str]],
+        *,
+        attested_repair_key: str | None,
+        pre_seq: int | None,
+    ) -> None:
+        conn = self._checkpoint()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            anchor: str | None = None
+            if index_rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO bronze_sids VALUES (?, ?, ?, ?)",
+                    index_rows,
+                )
+                anchor = self.bronze_anchor(provider, dataset)
+                conn.execute(
+                    "INSERT OR REPLACE INTO bronze_sid_backfill VALUES (?, ?, ?, ?, ?)",
+                    (provider, dataset, -1, anchor, utc_now_iso()),
+                )
+            if attested_repair_key is not None:
+                self._refresh_pending_repair_in_txn(
+                    conn,
+                    provider=provider,
+                    dataset=dataset,
+                    key=attested_repair_key,
+                    replace_seq=pre_seq,
+                )
+            conn.commit()
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise
+        if anchor is not None:
+            self._bronze_sid_anchor_cache[(provider, dataset)] = anchor
+        for _, _, sid, version in index_rows:
+            cached = self._bronze_sid_cache.get((provider, dataset, version))
+            if cached is not None:
+                cached.add(sid)
 
     def clear_raw_artifact(self, provider: str, dataset: str, key: str) -> None:
         """清除单个 raw 工件的 checkpoint 缓存登记（允许后续受控重抓）。"""
@@ -2158,24 +2243,166 @@ class CorpusStore:
         )
         return str(row[0]) if row and row[0] else None
 
-    def upsert_remat_state(
-        self, watermark: str, last_rowid: int, bronze_sid_counts: str
-    ) -> None:
-        """覆写增量物化状态（单行；仅在整轮成功后调用——失败不推进水位）。"""
-        self._checkpoint().execute(
-            """
-            INSERT INTO srct_remat_state
-                (id, watermark, last_rowid, bronze_sid_counts, updated_at)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                watermark=excluded.watermark,
-                last_rowid=excluded.last_rowid,
-                bronze_sid_counts=excluded.bronze_sid_counts,
-                updated_at=excluded.updated_at
-            """,
-            (watermark, last_rowid, bronze_sid_counts, utc_now_iso()),
+    @staticmethod
+    def extract_pending_repairs(
+        state: Mapping[str, object] | None,
+        *,
+        provider: str,
+        datasets: tuple[str, ...],
+    ) -> tuple[dict[str, list[str]], int]:
+        """
+        从 remat_state 快照提取待增量消化的本地 raw→bronze 补写键及消费序号。
+
+        仅纳入已登记在 ``datasets`` 的条目；``consumed_seq`` 取快照时刻的
+        ``repair_seq``，保证运行期间并发追加的更高序号补写不会被尾步覆盖丢失。
+        """
+        if state is None:
+            return {}, 0
+        raw_seq = state.get("repair_seq", 0)
+        consumed_seq = (
+            int(raw_seq)
+            if isinstance(raw_seq, int) and not isinstance(raw_seq, bool)
+            else 0
         )
-        self._checkpoint().commit()
+        wanted = frozenset(datasets)
+        grouped: dict[str, list[str]] = {}
+        seen: set[tuple[str, str]] = set()
+        for item in _parse_pending_repairs(state.get("pending_repairs")):
+            if item["provider"] != provider:
+                continue
+            ds = str(item["dataset"])
+            key = str(item["key"])
+            if ds in wanted and (ds, key) not in seen:
+                seen.add((ds, key))
+                grouped.setdefault(ds, []).append(key)
+        return grouped, consumed_seq
+
+    @staticmethod
+    def _refresh_pending_repair_in_txn(
+        conn: sqlite3.Connection,
+        *,
+        provider: str,
+        dataset: str,
+        key: str,
+        replace_seq: int | None = None,
+    ) -> int | None:
+        """在调用方已持有的写事务内写入/刷新一条 pending_repairs 序号。"""
+        row = conn.execute(
+            "SELECT pending_repairs, repair_seq FROM srct_remat_state WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        items = [
+            item
+            for item in _parse_pending_repairs(row["pending_repairs"])
+            if replace_seq is None or int(cast("int", item["seq"])) != replace_seq
+        ]
+        next_seq = int(row["repair_seq"] or 0) + 1
+        items.append(
+            {
+                "seq": next_seq,
+                "provider": provider,
+                "dataset": dataset,
+                "key": key,
+            }
+        )
+        conn.execute(
+            "UPDATE srct_remat_state SET pending_repairs = ?, repair_seq = ? "
+            "WHERE id = 1",
+            (json.dumps(items, ensure_ascii=False), next_seq),
+        )
+        return next_seq
+
+    def record_bronze_repair(self, provider: str, dataset: str, key: str) -> int | None:
+        """
+        登记一次有 raw_artifacts 原件佐证的本地 Bronze 补写（如 @open 扩围补写）。
+
+        前置不变量：``raw_artifacts`` 必须已存在 ``(provider, dataset, key)``，
+        严禁无 raw 原件佐证的外部写入借此绕过 srct-remat 计数护栏。尚无
+        ``srct_remat_state``（首轮全量前）时零动作返回 ``None``。
+        """
+        if not self.has(provider, dataset, key):
+            msg = (
+                "record_bronze_repair requires existing raw_artifacts row: "
+                f"{provider}/{dataset}/{key}"
+            )
+            raise ValueError(msg)
+        conn = self._checkpoint()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            next_seq = self._refresh_pending_repair_in_txn(
+                conn, provider=provider, dataset=dataset, key=key
+            )
+            if next_seq is None:
+                conn.rollback()
+                return None
+            conn.commit()
+            return next_seq
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise
+
+    def upsert_remat_state(
+        self,
+        watermark: str,
+        last_rowid: int,
+        bronze_sid_counts: str,
+        *,
+        consumed_repair_seq: int | None = None,
+    ) -> None:
+        """
+        覆写增量物化状态（单行；仅在整轮成功后调用——失败不推进水位）。
+
+        ``consumed_repair_seq`` 非空时仅裁剪 ``seq <= consumed_repair_seq`` 的已消化
+        补写项，保留本轮运行期间并发追加的新补写项供下一轮增量触及。
+        """
+        conn = self._checkpoint()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT pending_repairs, repair_seq FROM srct_remat_state WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                remaining_json = "[]"
+                cur_seq = 0
+            else:
+                cur_seq = int(row["repair_seq"] or 0)
+                cutoff = cur_seq if consumed_repair_seq is None else consumed_repair_seq
+                remaining = [
+                    item
+                    for item in _parse_pending_repairs(row["pending_repairs"])
+                    if int(cast("int", item["seq"])) > cutoff
+                ]
+                remaining_json = json.dumps(remaining, ensure_ascii=False)
+            conn.execute(
+                """
+                INSERT INTO srct_remat_state
+                    (id, watermark, last_rowid, bronze_sid_counts, updated_at,
+                     pending_repairs, repair_seq)
+                VALUES (1, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    watermark=excluded.watermark,
+                    last_rowid=excluded.last_rowid,
+                    bronze_sid_counts=excluded.bronze_sid_counts,
+                    updated_at=excluded.updated_at,
+                    pending_repairs=excluded.pending_repairs,
+                    repair_seq=excluded.repair_seq
+                """,
+                (
+                    watermark,
+                    last_rowid,
+                    bronze_sid_counts,
+                    utc_now_iso(),
+                    remaining_json,
+                    cur_seq,
+                ),
+            )
+            conn.commit()
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise
 
     def try_acquire_remat_lock(
         self, *, stale_after_seconds: float, run_token: str
