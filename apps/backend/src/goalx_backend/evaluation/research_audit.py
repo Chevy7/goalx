@@ -12,7 +12,10 @@ from pathlib import Path
 import psutil
 
 from goalx_backend.data import jc_srct_identity
-from goalx_backend.data.ingest.srct_remat import FULL_REMAT_MIN_HEADROOM_BYTES
+from goalx_backend.data.ingest.srct_remat import (
+    FULL_REMAT_MIN_FREE_DISK_BYTES,
+    FULL_REMAT_MIN_HEADROOM_BYTES,
+)
 from goalx_backend.db import utc_now_iso
 from goalx_backend.evaluation.research_intake import digest
 from goalx_backend.storage_layout import StorageLayout
@@ -163,7 +166,11 @@ def inventory(
         "available_memory_bytes": memory,
         "free_swap_bytes": swap,
         "full_remat_min_bytes": FULL_REMAT_MIN_HEADROOM_BYTES,
-        "full_remat_resource_ok": memory + swap >= FULL_REMAT_MIN_HEADROOM_BYTES,
+        "full_remat_min_free_disk_bytes": FULL_REMAT_MIN_FREE_DISK_BYTES,
+        "full_remat_resource_ok": (
+            memory + swap >= FULL_REMAT_MIN_HEADROOM_BYTES
+            and disk >= FULL_REMAT_MIN_FREE_DISK_BYTES
+        ),
         "publication_recovery": "unverified",
         "items": entries,
     }

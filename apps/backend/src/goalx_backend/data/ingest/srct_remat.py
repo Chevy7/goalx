@@ -301,7 +301,35 @@ def _merged_meta_or_none(
     return meta, live_only, shift_rows_all
 
 
-def _run_odds_face(
+def _build_full_odds_with_heal(store: CorpusStore, report: RematReport) -> None:
+    """执行全量 bookmaker+odds 物化；首轮若撞损坏 Bronze 则自愈后重试一次。"""
+    report.mode = "full"
+    for attempt in range(2):
+        try:
+            report.bookmaker = asdict(srct_odds.build_bookmakers(store))
+            report.odds = asdict(srct_odds.build_odds_change_events(store))
+            return
+        except (
+            EOFError,
+            OSError,
+            zlib.error,
+            UnicodeDecodeError,
+            ValueError,
+        ) as exc:
+            if attempt == 0 and _try_heal_srct_bronze(store, report, srct.ODDS_FAMILY):
+                continue
+            logger.warning("srct-remat odds 全量降级：{}", exc)
+            report.degraded.append(f"odds_full: {type(exc).__name__}")
+            report.mode = "degraded"
+            return
+        except Exception as exc:
+            logger.warning("srct-remat odds 全量降级：{}", exc)
+            report.degraded.append(f"odds_full: {type(exc).__name__}")
+            report.mode = "degraded"
+            return
+
+
+def _run_odds_face(  # noqa: PLR0913
     store: CorpusStore,
     report: RematReport,
     new_raw: dict[str, list[RawArtifact]],
@@ -310,6 +338,10 @@ def _run_odds_face(
     shift_rows_all: dict[str, dict[str, object]],
     *,
     repaired_keys: Mapping[str, Sequence[str]] | None = None,
+    full: bool = False,
+    allow_full: bool = True,
+    headroom_fn: Callable[[], int] | None = None,
+    disk_free_fn: Callable[[Path], int] | None = None,
 ) -> None:
     """Odds 面（增量主路径 / 全量兜底 / 零新工件跳过）分派。"""
     day_new = bool(new_raw.get(srct.DAY_DATASET))
@@ -318,80 +350,61 @@ def _run_odds_face(
         for dataset in srct.ODDS_FAMILY
     )
     if report.guard_reason:
-        report.mode = "full"
-        for attempt in range(2):
-            try:
-                report.bookmaker = asdict(srct_odds.build_bookmakers(store))
-                report.odds = asdict(srct_odds.build_odds_change_events(store))
-                break
-            except (
-                EOFError,
-                OSError,
-                zlib.error,
-                UnicodeDecodeError,
-                ValueError,
-            ) as exc:
-                if attempt == 0 and _try_heal_srct_bronze(
-                    store, report, srct.ODDS_FAMILY
-                ):
-                    continue
-                logger.warning("srct-remat odds 全量降级：{}", exc)
-                report.degraded.append(f"odds_full: {type(exc).__name__}")
-                report.mode = "degraded"
-                break
-            except Exception as exc:
-                logger.warning("srct-remat odds 全量降级：{}", exc)
-                report.degraded.append(f"odds_full: {type(exc).__name__}")
-                report.mode = "degraded"
-                break
-    elif odds_new or day_new:
-        report.mode = "incremental"
-        _run_incremental_odds(
+        _build_full_odds_with_heal(store, report)
+        return
+    if not (odds_new or day_new):
+        return
+    report.mode = "incremental"
+    _run_incremental_odds(
+        store,
+        report,
+        new_raw,
+        meta,
+        live_sids=live_sids,
+        shift_rows=shift_rows_all,
+        repaired_keys=repaired_keys,
+    )
+    if not (
+        any(d.startswith("odds_incremental:") for d in report.degraded)
+        and _try_heal_srct_bronze(store, report, (srct.DAY_DATASET, *srct.ODDS_FAMILY))
+    ):
+        return
+    # 自愈会清空 bronze_sids 索引表：先触发重扫回填，再按真实计数判护栏
+    for dataset in srct.ODDS_FAMILY:
+        store.bronze_sids(srct.SRCT_PROVIDER, dataset, srct.BRONZE_VERSIONS[dataset])
+    report.degraded = [
+        d for d in report.degraded if not d.startswith("odds_incremental:")
+    ]
+    state = store.remat_state()
+    recorded: dict[str, dict[str, object]] = (
+        json.loads(str(state["bronze_sid_counts"])) if state else {}
+    )
+    post_heal_guard = _count_guard_reason(
+        store, new_raw, recorded, repaired_keys=repaired_keys
+    )
+    if post_heal_guard:
+        report.guard_reason = post_heal_guard
+        if _should_defer_guard_full(
             store,
             report,
-            new_raw,
-            meta,
-            live_sids=live_sids,
-            shift_rows=shift_rows_all,
-            repaired_keys=repaired_keys,
-        )
-        if any(
-            d.startswith("odds_incremental:") for d in report.degraded
-        ) and _try_heal_srct_bronze(
-            store, report, (srct.DAY_DATASET, *srct.ODDS_FAMILY)
+            full=full,
+            allow_full=allow_full,
+            headroom_fn=headroom_fn,
+            disk_free_fn=disk_free_fn,
         ):
-            # 自愈成功后当轮重试一次；若自愈导致计数变化须升级全量
-            report.degraded = [
-                d for d in report.degraded if not d.startswith("odds_incremental:")
-            ]
-            state = store.remat_state()
-            recorded: dict[str, dict[str, object]] = (
-                json.loads(str(state["bronze_sid_counts"])) if state else {}
-            )
-            post_heal_guard = _count_guard_reason(
-                store, new_raw, recorded, repaired_keys=repaired_keys
-            )
-            if post_heal_guard:
-                report.guard_reason = post_heal_guard
-                report.mode = "full"
-                try:
-                    report.bookmaker = asdict(srct_odds.build_bookmakers(store))
-                    report.odds = asdict(srct_odds.build_odds_change_events(store))
-                except Exception as exc:
-                    logger.warning("srct-remat odds 自愈后全量降级：{}", exc)
-                    report.degraded.append(f"odds_full: {type(exc).__name__}")
-                    report.mode = "degraded"
-            else:
-                report.mode = "incremental"
-                _run_incremental_odds(
-                    store,
-                    report,
-                    new_raw,
-                    meta,
-                    live_sids=live_sids,
-                    shift_rows=shift_rows_all,
-                    repaired_keys=repaired_keys,
-                )
+            return
+        _build_full_odds_with_heal(store, report)
+        return
+    report.mode = "incremental"
+    _run_incremental_odds(
+        store,
+        report,
+        new_raw,
+        meta,
+        live_sids=live_sids,
+        shift_rows=shift_rows_all,
+        repaired_keys=repaired_keys,
+    )
 
 
 def _run_incremental_odds(
@@ -605,6 +618,37 @@ def _deferred_low_headroom(
     return True
 
 
+def _should_defer_guard_full(
+    store: CorpusStore,
+    report: RematReport,
+    *,
+    full: bool,
+    allow_full: bool,
+    headroom_fn: Callable[[], int] | None,
+    disk_free_fn: Callable[[Path], int] | None,
+) -> bool:
+    """护栏升级全量前的统一让位门禁（拍后钩子禁全量 + 内存/磁盘余量熔断）。"""
+    if not report.guard_reason:
+        return False
+    if not allow_full:
+        report.mode = "deferred"
+        report.degraded.append(
+            f"{FULL_DEFERRED_POST_BEAT_PREFIX} {report.guard_reason}"
+        )
+        logger.warning(
+            "srct-remat 拍后增量让位（需全量，留待定时 srct-remat 子进程执行）：{}",
+            report.guard_reason,
+        )
+        return True
+    return _deferred_low_headroom(
+        store,
+        report,
+        full=full,
+        headroom_fn=headroom_fn,
+        disk_free_fn=disk_free_fn,
+    )
+
+
 def run_remat(
     store: CorpusStore,
     *,
@@ -796,20 +840,11 @@ def _run_remat_locked(
         repaired_keys=repaired_keys,
     ):
         return report
-    if not allow_full and report.guard_reason:
-        report.mode = "deferred"
-        report.degraded.append(
-            f"{FULL_DEFERRED_POST_BEAT_PREFIX} {report.guard_reason}"
-        )
-        logger.warning(
-            "srct-remat 拍后增量让位（需全量，留待定时 srct-remat 子进程执行）：{}",
-            report.guard_reason,
-        )
-        return report
-    if _deferred_low_headroom(
+    if _should_defer_guard_full(
         store,
         report,
         full=full,
+        allow_full=allow_full,
         headroom_fn=headroom_fn,
         disk_free_fn=disk_free_fn,
     ):
@@ -848,11 +883,18 @@ def _run_remat_locked(
         set(live_only),
         shift_rows_all,
         repaired_keys=repaired_keys,
+        full=full,
+        allow_full=allow_full,
+        headroom_fn=headroom_fn,
+        disk_free_fn=disk_free_fn,
     )
-    if report.degraded:
-        logger.warning(
-            "srct-remat 有降级面 {}：水位不推进（下轮重做）", report.degraded
-        )
+    if report.mode == "deferred" or report.degraded:
+        if report.degraded:
+            logger.warning(
+                "srct-remat 未推进水位（mode={}，明细={}）",
+                report.mode,
+                report.degraded,
+            )
         return report
     counts: dict[str, dict[str, object]] = {
         dataset: {

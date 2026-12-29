@@ -125,6 +125,10 @@ def test_inventory_counts_symlinks_as_unverified_without_mutation(
         StorageLayout(tmp_path), disk_warning_gib=25.0, active=[raw / "a"]
     )
     assert result["publication_recovery"] == "unverified"
+    assert (
+        result["full_remat_min_free_disk_bytes"]
+        == research_audit.FULL_REMAT_MIN_FREE_DISK_BYTES
+    )
     assert (raw / "a").read_bytes() == b"fixed"
     assert not (tmp_path / "workstation").exists()
 

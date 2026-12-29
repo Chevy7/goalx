@@ -984,9 +984,17 @@ def test_srct_en_alias_pairs_bad_archive_and_shape_drift(db, tmp_path) -> None:
     mapping.link_fixture_sid(db, linked, "2789205", method=mapping.METHOD_MANUAL)
     db.commit()
     store = CorpusStore(tmp_path)
-    # 截断 gz：EOFError 非 OSError 子类，必须计数不炸拍
-    store.raw_path("srct", ODDS_DATASET, "2789205", ext=".js").parent.mkdir(
-        parents=True, exist_ok=True
+    # 截断裸 gz 且 @open 完好在档：裸档损坏必须如实计 misses=1，不得静默绕过坏档
+    from goalx_backend.data.ingest import srct_shift
+
+    valid_open = (
+        '\ufeffvar matchname="EPL";\n'
+        'var hometeam="Nottingham Forest";\n'
+        'var guestteam="Chelsea";\n'
+        'var game=Array("");'
+    ).encode("utf-8")
+    store.ingest_raw(
+        "srct", ODDS_DATASET, srct_shift.open_key("2789205"), valid_open, ext=".js"
     )
     store.raw_path("srct", ODDS_DATASET, "2789205", ext=".js").write_bytes(
         gzip_mod.compress(b"var hometeam=")[:-4]

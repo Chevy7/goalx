@@ -14,6 +14,7 @@ collect_day 攒 raw+bronze，再走 run_remat 全链。核心断言面：
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -1430,3 +1431,117 @@ def test_guard_full_defers_on_low_free_disk_and_explicit_full_bypasses(
         assert ok.degraded == []
     finally:
         store2.close()
+
+
+def test_incremental_post_heal_guard_honors_allow_full_and_disk_breaker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1 回归：增量自愈后触发全量护栏时，须遵守 allow_full=False 与 10GiB 磁盘门禁。"""
+    store, _ = _seed_two_partitions(tmp_path)
+    try:
+        # 先塞一条未走 bronze 的旧 raw 并推过水位，再追加新拍并注入损坏尾触发自愈
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90077@open", _ODDS_JS, ext=".js"
+        )
+        assert srct_remat.run_remat(store).mode == "incremental"
+        state_before = store.remat_state()
+        assert state_before is not None
+
+        store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            "90001@daily-2025-10-04-am",
+            _ODDS_JS_BEAT,
+            ext=".js",
+        )
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.ODDS_DATASET,
+                    "sid": "90001",
+                    "fetched_at": "2025-10-04T02:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+                    "raw_sha": "a" * 64,
+                    "payload": srct.parse_odds_page(_ODDS_JS_BEAT),
+                }
+            ],
+        )
+        path = store.bronze_path(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
+        with path.open("ab") as stream:
+            stream.write(
+                bytes.fromhex("1f8b08080000000002ff") + path.name.encode() + b"\0"
+            )
+
+        def _forbid_full(*_args: object, **_kwargs: object) -> object:
+            raise AssertionError("unguarded post-heal full build must not execute")
+
+        monkeypatch.setattr(srct_remat.srct_odds, "build_bookmakers", _forbid_full)
+        # 1) 拍后钩子 allow_full=False：补无证 90078@open 使自愈后计数增量超新工件
+        store.raw_path(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90078@open", ext=".js"
+        ).write_bytes(
+            store.raw_path(
+                srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90077@open", ext=".js"
+            ).read_bytes()
+        )
+        post_beat = srct_remat.run_remat(store, allow_full=False)
+        assert post_beat.mode == "deferred"
+        assert any(
+            d.startswith(srct_remat.FULL_DEFERRED_POST_BEAT_PREFIX)
+            for d in post_beat.degraded
+        )
+        assert store.remat_state() == state_before
+
+        # 2) 定时班 allow_full=True 但磁盘 < 10GiB：同样必须 deferred
+        low_disk = srct_remat.run_remat(
+            store, allow_full=True, disk_free_fn=lambda _p: 4 * 1024**3
+        )
+        assert low_disk.mode == "deferred"
+        assert low_disk.degraded == ["full_deferred_low_disk: 4.0GiB"]
+        assert store.remat_state() == state_before
+    finally:
+        store.close()
+
+
+def test_atomic_repair_open_bronze_prevents_retry_omission(
+    tmp_path: Path,
+) -> None:
+    """F2 回归：_repair_open_bronze 原子提交 bronze_sids 与 pending_repairs。"""
+    from goalx_backend.data.ingest import srct_shift
+
+    store, _ = _seed_two_partitions(tmp_path)
+    try:
+        cup_odds = _ODDS_JS.replace(b"\xe8\x8b\xb1\xe8\xb6\x85", "友谊赛".encode())
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90076@open", cup_odds, ext=".js"
+        )
+        store.upsert_shift_match(
+            {
+                "sid": "90076",
+                "league": "友谊赛",
+                "home": "甲",
+                "away": "乙",
+                "kickoff_utc": "2025-10-06T12:00:00+00:00",
+                "in_scope": 0,
+                "capture_reason": "",
+                "beats": 1,
+                "last_beat_at": "2025-10-03T01:00:00+00:00",
+            }
+        )
+        srct_remat.run_remat(store)
+
+        # 模拟 _repair_open_bronze 完成但 set_shift_scope 前中断：次轮重跑返回 skipped
+        assert (
+            srct_shift._repair_open_bronze(store, "90076", srct_shift.ShiftStats())
+            == "appended"
+        )
+        state = store.remat_state()
+        assert state is not None
+        parsed = json.loads(str(state["pending_repairs"]))
+        assert len(parsed) == 1  # pre_seq 被同事务原子替换，无膨胀
+        assert parsed[0]["key"] == "90076@open"
+    finally:
+        store.close()

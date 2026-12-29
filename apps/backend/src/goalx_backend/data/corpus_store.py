@@ -1040,7 +1040,12 @@ class CorpusStore:
         return self.root / "bronze" / provider / f"{dataset}.ndjson.gz"
 
     def append_bronze(
-        self, provider: str, dataset: str, rows: list[dict[str, object]]
+        self,
+        provider: str,
+        dataset: str,
+        rows: list[dict[str, object]],
+        *,
+        attested_repair_key: str | None = None,
     ) -> int:
         """
         Bronze NDJSON(gzip) 追加一批信封行；返回写入行数。
@@ -1049,12 +1054,15 @@ class CorpusStore:
         重物化时按 parser_version 取最新行，归 silver 层）。gzip 追加 =
         新起 member，读取侧透明拼接。
 
-        防撕裂加固（W0-2 规则 R1）：先在内存把整批完整 gzip member 压完，
-        拿 flock 后记录文件原长度，单次写完 + flush + fsync；盘写失败时
-        立即 ftruncate 回原长度并 fsync，杜绝半截 member 残留盘上。
+        ``attested_repair_key`` 非空时，先校验 ``raw_artifacts`` 原件存在并预记
+        ``pending_repairs``（覆盖 fsync 后进程硬死窗口），再于 ``bronze_sids``
+        更新的同一 SQLite 事务内原子刷新补写序号（根除追加成功但未记补写账的夹缝）。
         """
         if not rows:
             return 0
+        pre_seq: int | None = None
+        if attested_repair_key is not None:
+            pre_seq = self.record_bronze_repair(provider, dataset, attested_repair_key)
         payload_bytes = "".join(
             json.dumps(row, ensure_ascii=False) + "\n" for row in rows
         ).encode("utf-8")
@@ -1089,33 +1097,58 @@ class CorpusStore:
             for row in rows
             if row.get("sid") is not None and row.get("parser_version") is not None
         ]
-        if index_rows:
-            conn = self._checkpoint()
-            conn.executemany(
-                "INSERT OR REPLACE INTO bronze_sids VALUES (?, ?, ?, ?)",
+        if index_rows or attested_repair_key is not None:
+            self._commit_bronze_index_and_repair(
+                provider,
+                dataset,
                 index_rows,
+                attested_repair_key=attested_repair_key,
+                pre_seq=pre_seq,
             )
-            anchor = self.bronze_anchor(provider, dataset)
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO bronze_sid_backfill
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    provider,
-                    dataset,
-                    -1,  # 行数由重扫维护；自写路径 anchor 同步防误扫
-                    anchor,
-                    utc_now_iso(),
-                ),
-            )
-            conn.commit()
-            self._bronze_sid_anchor_cache[(provider, dataset)] = anchor
-            for _, _, sid, version in index_rows:
-                cached = self._bronze_sid_cache.get((provider, dataset, version))
-                if cached is not None:
-                    cached.add(sid)
         return len(rows)
+
+    def _commit_bronze_index_and_repair(
+        self,
+        provider: str,
+        dataset: str,
+        index_rows: list[tuple[str, str, str, str]],
+        *,
+        attested_repair_key: str | None,
+        pre_seq: int | None,
+    ) -> None:
+        conn = self._checkpoint()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            anchor: str | None = None
+            if index_rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO bronze_sids VALUES (?, ?, ?, ?)",
+                    index_rows,
+                )
+                anchor = self.bronze_anchor(provider, dataset)
+                conn.execute(
+                    "INSERT OR REPLACE INTO bronze_sid_backfill VALUES (?, ?, ?, ?, ?)",
+                    (provider, dataset, -1, anchor, utc_now_iso()),
+                )
+            if attested_repair_key is not None:
+                self._refresh_pending_repair_in_txn(
+                    conn,
+                    provider=provider,
+                    dataset=dataset,
+                    key=attested_repair_key,
+                    replace_seq=pre_seq,
+                )
+            conn.commit()
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise
+        if anchor is not None:
+            self._bronze_sid_anchor_cache[(provider, dataset)] = anchor
+        for _, _, sid, version in index_rows:
+            cached = self._bronze_sid_cache.get((provider, dataset, version))
+            if cached is not None:
+                cached.add(sid)
 
     def clear_raw_artifact(self, provider: str, dataset: str, key: str) -> None:
         """清除单个 raw 工件的 checkpoint 缓存登记（允许后续受控重抓）。"""
@@ -2244,6 +2277,42 @@ class CorpusStore:
                 grouped.setdefault(ds, []).append(key)
         return grouped, consumed_seq
 
+    @staticmethod
+    def _refresh_pending_repair_in_txn(
+        conn: sqlite3.Connection,
+        *,
+        provider: str,
+        dataset: str,
+        key: str,
+        replace_seq: int | None = None,
+    ) -> int | None:
+        """在调用方已持有的写事务内写入/刷新一条 pending_repairs 序号。"""
+        row = conn.execute(
+            "SELECT pending_repairs, repair_seq FROM srct_remat_state WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        items = [
+            item
+            for item in _parse_pending_repairs(row["pending_repairs"])
+            if replace_seq is None or int(cast("int", item["seq"])) != replace_seq
+        ]
+        next_seq = int(row["repair_seq"] or 0) + 1
+        items.append(
+            {
+                "seq": next_seq,
+                "provider": provider,
+                "dataset": dataset,
+                "key": key,
+            }
+        )
+        conn.execute(
+            "UPDATE srct_remat_state SET pending_repairs = ?, repair_seq = ? "
+            "WHERE id = 1",
+            (json.dumps(items, ensure_ascii=False), next_seq),
+        )
+        return next_seq
+
     def record_bronze_repair(self, provider: str, dataset: str, key: str) -> int | None:
         """
         登记一次有 raw_artifacts 原件佐证的本地 Bronze 补写（如 @open 扩围补写）。
@@ -2261,27 +2330,12 @@ class CorpusStore:
         conn = self._checkpoint()
         conn.execute("BEGIN IMMEDIATE")
         try:
-            row = conn.execute(
-                "SELECT pending_repairs, repair_seq FROM srct_remat_state WHERE id = 1"
-            ).fetchone()
-            if row is None:
+            next_seq = self._refresh_pending_repair_in_txn(
+                conn, provider=provider, dataset=dataset, key=key
+            )
+            if next_seq is None:
                 conn.rollback()
                 return None
-            items = _parse_pending_repairs(row["pending_repairs"])
-            next_seq = int(row["repair_seq"] or 0) + 1
-            items.append(
-                {
-                    "seq": next_seq,
-                    "provider": provider,
-                    "dataset": dataset,
-                    "key": key,
-                }
-            )
-            conn.execute(
-                "UPDATE srct_remat_state SET pending_repairs = ?, repair_seq = ? "
-                "WHERE id = 1",
-                (json.dumps(items, ensure_ascii=False), next_seq),
-            )
             conn.commit()
             return next_seq
         except BaseException:

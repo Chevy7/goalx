@@ -544,7 +544,7 @@ def _run_beat(  # noqa: PLR0913 同 collect_day 接缝集（防封/预算/统计
     return payload
 
 
-def _append_beat_bronze(
+def _append_beat_bronze(  # noqa: PLR0913
     store: CorpusStore,
     sid: str,
     dataset: str,
@@ -553,6 +553,7 @@ def _append_beat_bronze(
     stats: ShiftStats,
     *,
     fetched_at: str,
+    attested_repair_key: str | None = None,
 ) -> None:
     """
     拍快照进 bronze（行 sid=裸 sid；raw_sha 回指拍键工件）。
@@ -575,6 +576,7 @@ def _append_beat_bronze(
                 "payload": payload,
             }
         ],
+        attested_repair_key=attested_repair_key,
     )
     stats.parsed_ok += 1
 
@@ -629,8 +631,8 @@ def _repair_open_bronze(store: CorpusStore, sid: str, stats: ShiftStats) -> _Ope
         payload,
         stats,
         fetched_at=fetched_at or srct.utc_now_iso(),
+        attested_repair_key=key,
     )
-    store.record_bronze_repair(srct.SRCT_PROVIDER, srct.ODDS_DATASET, key)
     stats.bronze_repaired += 1
     return "appended"
 
