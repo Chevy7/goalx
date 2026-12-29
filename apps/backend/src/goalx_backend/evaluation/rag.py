@@ -55,6 +55,7 @@ from loguru import logger
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.evaluation import lessons
+from goalx_backend.storage_layout import infer_domain_layout
 
 #: 命名空间①：卫报语料（v0 篇级 chunk——item_id=文章 sid，全文一条向量；
 #: 段级 chunk 后置留缝：届时 item_id 形如 ``{sid}#p{n}``，表结构不变）
@@ -343,20 +344,27 @@ def embed_pending(
 
 def connect_rag(db_path: str | Path) -> duckdb.DuckDBPyConnection:
     """
-    RAG 检索侧 DuckDB 连接：内存 duck + 主库只读 ATTACH。
+    RAG 检索侧 DuckDB 连接：内存 duck + 语料向量库只读 ATTACH。
 
-    别名 ``goalx`` 与 ``goalx_workstation`` 与 corpus_duckdb 桥同惯例
-    （表名字面量钉死，ADR-0008 静态审可见；v2 下 ``rag_embeddings`` 落
-    ``workstation.sqlite``）。调用方负责 close()。
+    v2 五域布局下只 ATTACH ``catalog.sqlite`` 为 ``goalx_catalog``（避免与
+    RPO=0 ``workstation.sqlite`` / ``reference.sqlite`` 发生双 libsqlite3
+    POSIX fcntl 锁互扰）；旧单库路径保留 ``goalx`` 与 ``goalx_catalog``
+    双别名只读挂载。调用方负责 close()。
     """
     con = duckdb.connect()
-    face = Path(db_path).resolve().as_posix().replace("'", "''")
+    inferred = infer_domain_layout(db_path)
     try:
-        con.execute(
-            # 路径来自调用方 Settings/测试 tmp，非用户输入（corpus_duckdb 先例）
-            f"ATTACH '{face}' AS goalx (TYPE sqlite, READ_ONLY)"
-        )
-        con.execute(f"ATTACH '{face}' AS goalx_workstation (TYPE sqlite, READ_ONLY)")
+        if inferred is not None:
+            _dom, layout = inferred
+            cat_face = layout.catalog_db_path.resolve().as_posix().replace("'", "''")
+            con.execute(
+                # 路径来自调用方 Settings/测试 tmp，非用户输入（corpus_duckdb 先例）
+                f"ATTACH '{cat_face}' AS goalx_catalog (TYPE sqlite, READ_ONLY)"
+            )
+        else:
+            face = Path(db_path).resolve().as_posix().replace("'", "''")
+            con.execute(f"ATTACH '{face}' AS goalx (TYPE sqlite, READ_ONLY)")
+            con.execute(f"ATTACH '{face}' AS goalx_catalog (TYPE sqlite, READ_ONLY)")
     except BaseException:
         # ATTACH 失败不留孤儿连接（correctness F6）
         con.close()
@@ -394,7 +402,7 @@ def search(
         f"""
         SELECT item_id, array_cosine_similarity(
             CAST(vec AS FLOAT[{dim}]), CAST(? AS FLOAT[{dim}])) AS score
-        FROM goalx_workstation.rag_embeddings
+        FROM goalx_catalog.rag_embeddings
         WHERE namespace = ? AND model_id = ?
         {ids_filter}ORDER BY score DESC, item_id ASC
         LIMIT ?
@@ -569,7 +577,7 @@ class LessonDeduper:
         """教训索引非空才值得嵌入查询（空索引=未回填，先查后嵌零成本降级）。"""
         row = self.duck_con.execute(
             """
-            SELECT 1 FROM goalx_workstation.rag_embeddings
+            SELECT 1 FROM goalx_catalog.rag_embeddings
             WHERE namespace = ? AND model_id = ? LIMIT 1
             """,
             [NAMESPACE_LESSON, self.embedder.model_id],

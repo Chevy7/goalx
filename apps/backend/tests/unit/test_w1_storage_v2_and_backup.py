@@ -207,6 +207,8 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     assert "jc_srct_manual_variants" in r
     assert "jc_identity_adjudications" not in c
     assert "dataset_watermarks" in c
+    assert "rag_embeddings" in c
+    assert "rag_embeddings" not in w
 
     for domain in ALL_STORAGE_DOMAINS:
         conn = db.connect_domain(domain, layout.db_path(domain))
@@ -232,6 +234,35 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
             )
     finally:
         ref_conn.close()
+
+
+def test_catalog_v1_additive_creates_strict_rag_embeddings(tmp_path: Path) -> None:
+    """Pre-existing v1 catalog.sqlite missing rag_embeddings upgrades idempotently."""
+    layout = StorageLayout(state_root=tmp_path / "state")
+    schemas.init_storage_v2(layout)
+    cat_conn = db.connect_catalog(layout.catalog_db_path)
+    try:
+        cat_conn.execute("DROP TABLE rag_embeddings")
+        cat_conn.commit()
+        assert schemas.migrate_catalog(cat_conn) == 1
+        assert schemas.migrate_catalog(cat_conn) == 1
+        cat_tables = {
+            str(r[0])
+            for r in cat_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        cat_indexes = {
+            str(r[0])
+            for r in cat_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
+        assert "rag_embeddings" in cat_tables
+        assert "ix_rag_embeddings_ns_model" in cat_indexes
+        assert schemas.verify_strict_tables(cat_conn) == []
+    finally:
+        cat_conn.close()
 
     # Retired/future versions fail closed.
     bad_conn = sqlite3.connect(":memory:")

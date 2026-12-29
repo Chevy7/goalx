@@ -305,12 +305,14 @@ def test_v2_corpus_store_duckdb_and_core_backup(
             )
             assert (
                 con.execute(
-                    "SELECT COUNT(*) FROM goalx_workstation.rag_embeddings"
+                    "SELECT COUNT(*) FROM goalx_catalog.rag_embeddings"
                 ).fetchone()[0]
                 == 1
             )
         finally:
             con.close()
+
+    _assert_rag_only_in_catalog(layout)
 
     rag_con = rag.connect_rag(layout.workstation_db_path)
     try:
@@ -424,3 +426,217 @@ def test_v2_lockfree_reader_and_scheduler_do_not_poison_wal_across_subprocesses(
         assert store._conn is None
     finally:
         store.close()
+
+
+def _assert_rag_only_in_catalog(layout: StorageLayout) -> None:
+    ws_check = db.connect_domain(
+        "workstation", layout.workstation_db_path, readonly=True
+    )
+    cat_check = db.connect_domain("catalog", layout.catalog_db_path, readonly=True)
+    try:
+        ws_tbls = {
+            str(r[0])
+            for r in ws_check.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        cat_tbls = {
+            str(r[0])
+            for r in cat_check.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        assert "rag_embeddings" not in ws_tbls
+        assert "rag_embeddings" in cat_tbls
+    finally:
+        ws_check.close()
+        cat_check.close()
+
+
+def _seed_pre_relocation_workstation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> StorageLayout:
+    layout = StorageLayout(state_root=tmp_path / "state", lake_root=tmp_path / "lake")
+    storage_schemas.init_storage_v2(layout)
+    settings = Settings(
+        storage_mode="v2",
+        db_path=layout.workstation_db_path,
+        research_db_path=layout.catalog_db_path,
+        corpus_root=layout.lake_root,
+    )
+    monkeypatch.setattr(db, "get_settings", lambda: settings)
+
+    # Simulate pre-relocation v1: rag_embeddings in workstation, absent in catalog.
+    ws_conn = db.connect_domain("workstation", layout.workstation_db_path)
+    try:
+        ws_conn.execute(
+            "CREATE TABLE rag_embeddings ("
+            "namespace TEXT NOT NULL, item_id TEXT NOT NULL, model_id TEXT NOT NULL, "
+            "dim INTEGER NOT NULL, vec TEXT NOT NULL, content_hash TEXT NOT NULL, "
+            "embedded_at TEXT NOT NULL, PRIMARY KEY (namespace, item_id, model_id)"
+            ") STRICT"
+        )
+        ws_conn.execute(
+            "CREATE INDEX ix_rag_embeddings_ns_model "
+            "ON rag_embeddings (namespace, model_id)"
+        )
+        ws_conn.execute(
+            "INSERT INTO bets (id, mode, market_kind, stake, created_at) "
+            "VALUES (42, 'paper', 'fixed', 10.0, '2026-12-29T00:00:00+00:00')"
+        )
+        ws_conn.execute(
+            "INSERT INTO anchor_sentinel_weekly "
+            "(id, iso_year, iso_week, axis, status, n_fixtures, metrics_json, "
+            "computed_at) VALUES (7, 2026, 52, 'had', 'ok', 10, '{}', "
+            "'2026-12-29T00:00:00+00:00')"
+        )
+        ws_conn.executemany(
+            "INSERT INTO rag_embeddings "
+            "(namespace, item_id, model_id, dim, vec, content_hash, embedded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "lesson",
+                    "L-01",
+                    "m1",
+                    2,
+                    "[1.0,0.0]",
+                    "h1",
+                    "2026-12-26T00:00:00+00:00",
+                ),
+                (
+                    "guardian_article",
+                    "g-99",
+                    "m1",
+                    2,
+                    "[0.0,1.0]",
+                    "h2",
+                    "2026-12-27T00:00:00+00:00",
+                ),
+            ],
+        )
+        ws_conn.commit()
+    finally:
+        ws_conn.close()
+
+    cat_conn = db.connect_domain("catalog", layout.catalog_db_path)
+    try:
+        cat_conn.execute("DROP TABLE rag_embeddings")
+        cat_conn.commit()
+    finally:
+        cat_conn.close()
+    return layout
+
+
+def test_relocate_rag_embeddings_low_peak_spool_and_idempotency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Relocation compacts workstation, populates catalog, and is idempotent."""
+    import fcntl
+
+    layout = _seed_pre_relocation_workstation(tmp_path, monkeypatch)
+
+    dry = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=True)
+    assert dry["status"] == "dry_run"
+    assert dry["workstation_has_rag_embeddings"] is True
+    assert dry["workstation_rag_rows"] == 2
+    assert dry["catalog_rag_rows"] == 0
+    assert dry["would_fail_active_lock"] is False
+
+    lock_file = layout.runtime_dir / "watchdog.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with lock_file.open("w", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(storage_migration_v2.ActiveLockError):
+            storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+
+    res = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+    assert res["status"] == "completed"
+    assert res["relocated_rows"] == 2
+    assert res["catalog_rag_rows"] == 2
+    assert not (layout.catalog_dir / ".rag_embeddings_spool.jsonl.gz").exists()
+    assert not (layout.catalog_dir / ".rag_embeddings_spool.meta.json").exists()
+
+    _assert_rag_only_in_catalog(layout)
+    ws_after = db.connect_domain(
+        "workstation", layout.workstation_db_path, readonly=True
+    )
+    try:
+        assert ws_after.execute("SELECT COUNT(*) FROM bets").fetchone()[0] == 1
+        seq = ws_after.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'anchor_sentinel_weekly'"
+        ).fetchone()
+        assert seq is not None
+        assert int(seq[0]) >= 7
+        assert storage_schemas.verify_strict_tables(ws_after) == []
+    finally:
+        ws_after.close()
+
+    attached = db.connect(layout.workstation_db_path, readonly=True)
+    try:
+        assert (
+            rag.pending_count(
+                attached, namespace="lesson", items=[("L-01", "x")], model_id="m1"
+            )
+            == 1
+        )
+    finally:
+        attached.close()
+
+    rag_con = rag.connect_rag(layout.workstation_db_path)
+    try:
+        hits = rag.search(
+            rag_con, namespace="lesson", model_id="m1", query_vec=[1.0, 0.0], top_k=1
+        )
+        assert [h.item_id for h in hits] == ["L-01"]
+    finally:
+        rag_con.close()
+
+    noop = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+    assert noop["status"] == "noop_already_relocated"
+    assert noop["catalog_rag_rows"] == 2
+
+
+def test_relocate_rag_embeddings_resumes_from_verified_spool(tmp_path: Path) -> None:
+    """Crash-resume imports pending verified spool after workstation compaction."""
+    import gzip
+    import hashlib
+    import json
+
+    layout = StorageLayout(state_root=tmp_path / "state", lake_root=tmp_path / "lake")
+    storage_schemas.init_storage_v2(layout)
+    spool = layout.catalog_dir / ".rag_embeddings_spool.jsonl.gz"
+    meta = layout.catalog_dir / ".rag_embeddings_spool.meta.json"
+    line = (
+        json.dumps(
+            [
+                "lesson",
+                "L-02",
+                "m1",
+                2,
+                "[0.5,0.5]",
+                "h3",
+                "2026-12-28T00:00:00+00:00",
+            ],
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
+    with gzip.open(spool, "wt", encoding="utf-8") as handle:
+        handle.write(line)
+    meta.write_text(
+        json.dumps({"rows": 1, "sha256": hashlib.sha256(line.encode()).hexdigest()}),
+        encoding="utf-8",
+    )
+
+    resumed = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+    assert resumed["status"] == "completed"
+    assert resumed["relocated_rows"] == 1
+    assert resumed["catalog_rag_rows"] == 1
+    assert not spool.exists()
+    assert not meta.exists()
+
+    with sqlite3.connect(layout.catalog_db_path) as check:
+        assert check.execute(
+            "SELECT item_id FROM rag_embeddings WHERE item_id = 'L-02'"
+        ).fetchone() == ("L-02",)
