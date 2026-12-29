@@ -36,6 +36,7 @@ def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
     monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 1 << 40)
+    monkeypatch.setattr(srct_remat, "disk_free_bytes", lambda _p: 1 << 40)
 
 
 _ODDS_JS = (
@@ -1150,3 +1151,282 @@ def test_run_remat_post_beat_defers_full_guard_without_rebuilding(
         )
     finally:
         store.close()
+
+
+def test_reclassify_scope_open_bronze_repair_runs_incremental_not_full(
+    tmp_path: Path,
+) -> None:
+    """动态扩围补写 @open Bronze（无新 raw 行）走秒级分区增量且逐字节等价全量。"""
+    from goalx_backend.data.ingest import srct_shift
+
+    store, _ = _seed_two_partitions(tmp_path)
+    try:
+        # 先以 in_scope=0 建档落 @open raw（不落 bronze），推水位使 rowid<=last_rowid
+        cup_odds = _ODDS_JS.replace(b"\xe8\x8b\xb1\xe8\xb6\x85", "友谊赛".encode())
+        store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            "90088@open",
+            cup_odds,
+            ext=".js",
+        )
+        store.upsert_shift_match(
+            {
+                "sid": "90088",
+                "league": "友谊赛",
+                "home": "甲",
+                "away": "乙",
+                "kickoff_utc": "2025-10-05T11:00:00+00:00",
+                "in_scope": 0,
+                "capture_reason": "",
+                "beats": 1,
+                "last_beat_at": "2025-10-03T01:00:00+00:00",
+            }
+        )
+        advance = srct_remat.run_remat(store)
+        assert advance.mode == "incremental"
+        la_liga_before = _tree_face(store)[
+            "season=2025-26/competition=西甲/data.parquet"
+        ]
+
+        # 随后竞彩挂牌：reclassify_scope 复用既有 @open raw 补写 bronze（0 新 raw 行）
+        reclass = srct_shift.reclassify_scope(
+            store,
+            srct_shift.ShiftStats(),
+            listed_sporttery_sids=frozenset({"90088"}),
+        )
+        assert reclass == srct_shift.ScopeReclass(
+            reclassified=1, bronze_backfilled=1, raw_missing=0
+        )
+
+        # 拍后增量钩子（allow_full=False）直接增量消化，不退化为 deferred/full
+        report = srct_remat.run_remat(store, allow_full=False)
+        assert report.mode == "incremental"
+        assert report.guard_reason == ""
+        assert report.new_raw == {}
+        assert report.repaired_raw == {srct.ODDS_DATASET: 1}
+        assert "season=2025-26/competition=友谊赛" in report.affected_partitions
+        # 无关西甲分区零改写
+        assert (
+            _tree_face(store)["season=2025-26/competition=西甲/data.parquet"]
+            == la_liga_before
+        )
+        assert {r["sid"] for r in _rows_of(store, "2025-26", "友谊赛")} == {"90088"}
+
+        # 字节级等价全量 + 次轮幂等 skip
+        inc_digests = _tree_face_digests(store)
+        srct_odds.build_odds_change_events(store)
+        assert _tree_face_digests(store) == inc_digests
+        assert srct_remat.run_remat(store, allow_full=False).mode == "skip"
+    finally:
+        store.close()
+
+
+def test_reclassify_scope_mixed_with_other_partition_beat_touches_both(
+    tmp_path: Path,
+) -> None:
+    """同窗既有 sid 新拍（英超）+ 旧 raw 扩围补写（友谊赛）：两分区均须增量重写。"""
+    from goalx_backend.data.ingest import srct_shift
+
+    store, _ = _seed_two_partitions(tmp_path)
+    try:
+        cup_odds = _ODDS_JS.replace(b"\xe8\x8b\xb1\xe8\xb6\x85", "友谊赛".encode())
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90089@open", cup_odds, ext=".js"
+        )
+        store.upsert_shift_match(
+            {
+                "sid": "90089",
+                "league": "友谊赛",
+                "home": "丙",
+                "away": "丁",
+                "kickoff_utc": "2025-10-06T11:00:00+00:00",
+                "in_scope": 0,
+                "capture_reason": "",
+                "beats": 1,
+                "last_beat_at": "2025-10-03T01:00:00+00:00",
+            }
+        )
+        srct_remat.run_remat(store)  # 推过 90089@open 的 raw rowid
+
+        # 同窗混合：1) 90089 扩围补 bronze；2) 既有英超 90001 来一拍 @daily
+        srct_shift.reclassify_scope(
+            store,
+            srct_shift.ShiftStats(),
+            listed_sporttery_sids=frozenset({"90089"}),
+        )
+        store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            "90001@daily-2025-10-03-am",
+            _ODDS_JS_BEAT,
+            ext=".js",
+        )
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.ODDS_DATASET,
+                    "sid": "90001",
+                    "fetched_at": "2025-10-03T02:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+                    "raw_sha": "e" * 64,
+                    "payload": srct.parse_odds_page(_ODDS_JS_BEAT),
+                }
+            ],
+        )
+
+        report = srct_remat.run_remat(store, allow_full=False)
+        assert report.mode == "incremental"
+        assert "season=2025-26/competition=英超" in report.affected_partitions
+        assert "season=2025-26/competition=友谊赛" in report.affected_partitions
+        assert {r["sid"] for r in _rows_of(store, "2025-26", "友谊赛")} == {"90089"}
+        inc_digests = _tree_face_digests(store)
+        srct_odds.build_odds_change_events(store)
+        assert _tree_face_digests(store) == inc_digests
+    finally:
+        store.close()
+
+
+def test_repair_key_dedup_and_unattested_guard_and_concurrent_seq(
+    tmp_path: Path,
+) -> None:
+    """同键 new_raw∪repaired 不双计（不掩盖无证追加）；缺 raw 拒登；并发高 seq 保留。"""
+    from goalx_backend.data.ingest import srct_shift
+
+    store, _ = _seed_two_partitions(tmp_path)
+    try:
+        # 1. 无 raw_artifacts 原件时拒绝登记 repair（fail-closed）
+        with pytest.raises(ValueError, match="raw_artifacts"):
+            store.record_bronze_repair(
+                srct.SRCT_PROVIDER, srct.ODDS_DATASET, "no-such-sid@open"
+            )
+
+        # 2. 同窗同键（rowid > last_rowid 且经 reclassify_scope 补写）只计 1 个解释键；
+        # 若同时混入无证直写 90098，计数增量 2 > 解释键 1，护栏仍必命中全量
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90097@open", _ODDS_JS, ext=".js"
+        )
+        store.upsert_shift_match(
+            {
+                "sid": "90097",
+                "league": "友谊赛",
+                "home": "戊",
+                "away": "己",
+                "kickoff_utc": "2025-10-06T12:00:00+00:00",
+                "in_scope": 0,
+                "capture_reason": "",
+                "beats": 1,
+                "last_beat_at": "2025-10-03T01:00:00+00:00",
+            }
+        )
+        srct_shift.reclassify_scope(
+            store,
+            srct_shift.ShiftStats(),
+            listed_sporttery_sids=frozenset({"90097"}),
+        )
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.ODDS_DATASET,
+            [
+                {
+                    "provider": srct.SRCT_PROVIDER,
+                    "dataset": srct.ODDS_DATASET,
+                    "sid": "90098",
+                    "fetched_at": "2025-10-03T03:00:00+00:00",
+                    "parser_version": srct.BRONZE_VERSIONS[srct.ODDS_DATASET],
+                    "raw_sha": "f" * 64,
+                    "payload": srct.parse_odds_page(_ODDS_JS),
+                }
+            ],
+        )
+        report = srct_remat.run_remat(store)
+        assert report.mode == "full"
+        assert "超新工件" in report.guard_reason
+
+        # 3. 运行中并发追加的高 seq 补写在 consumed_repair_seq 裁剪后原样保留
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90096@open", _ODDS_JS, ext=".js"
+        )
+        seq1 = store.record_bronze_repair(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90097@open"
+        )
+        seq2 = store.record_bronze_repair(
+            srct.SRCT_PROVIDER, srct.ODDS_DATASET, "90096@open"
+        )
+        assert seq1 is not None
+        assert seq2 is not None
+        assert seq2 > seq1
+        state_now = store.remat_state()
+        assert state_now is not None
+        store.upsert_remat_state(
+            str(state_now["watermark"]),
+            int(state_now["last_rowid"]),
+            str(state_now["bronze_sid_counts"]),
+            consumed_repair_seq=seq1,
+        )
+        remaining, latest_seq = CorpusStore.extract_pending_repairs(
+            store.remat_state(),
+            provider=srct.SRCT_PROVIDER,
+            datasets=srct_remat.REMAT_DATASETS,
+        )
+        assert remaining == {srct.ODDS_DATASET: ["90096@open"]}
+        assert latest_seq == seq2
+    finally:
+        store.close()
+
+
+def test_guard_full_defers_on_low_free_disk_and_explicit_full_bypasses(
+    tmp_path: Path,
+) -> None:
+    """单盘磁盘护栏：无人值守全量 <10GiB 推迟；探测 OSError fail-open；--full 不拦。"""
+    settings = _settings(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    routes = _routes_for("2025-10-01", "90001", "英超")
+    _collect(store, settings, routes, "2025-10-01")
+    try:
+        deferred = srct_remat.run_remat(store, disk_free_fn=lambda _p: 4 * 1024**3)
+        assert deferred.mode == "deferred"
+        assert deferred.degraded == ["full_deferred_low_disk: 4.0GiB"]
+        assert store.remat_state() is None
+
+        # --full 人工维护显式放行
+        forced = srct_remat.run_remat(
+            store, full=True, disk_free_fn=lambda _p: 4 * 1024**3
+        )
+        assert forced.mode == "full"
+        assert store.remat_state() is not None
+    finally:
+        store.close()
+
+    # 磁盘探测 OSError → fail-open 照走全量
+    store2 = CorpusStore(tmp_path / "corpus2")
+    _collect(
+        store2,
+        Settings(
+            corpus_root=tmp_path / "corpus2",
+            db_path=tmp_path / "goalx2.db",
+            srct_day_url="https://srct.test/over/{date}.htm",
+            srct_odds_url="https://srct.test/odds/{sid}.js",
+            srct_odds_referer="https://srct.test/oddslist/{sid}.htm",
+            srct_asianodds_url="https://srct.test/asian/{sid}",
+            srct_overdown_url="https://srct.test/overdown/{sid}",
+            srct_detail_url="https://srct.test/detail/{sid}cn.htm",
+            srct_analysis_url="https://srct.test/analysis/{sid}cn.htm",
+            srct_stats_url="https://srct.test/shijian/{sid}.htm",
+        ),
+        routes,
+        "2025-10-01",
+    )
+    try:
+
+        def _disk_boom(_p: Path) -> int:
+            raise OSError("statvfs failed")
+
+        ok = srct_remat.run_remat(store2, disk_free_fn=_disk_boom)
+        assert ok.mode == "full"
+        assert ok.degraded == []
+    finally:
+        store2.close()

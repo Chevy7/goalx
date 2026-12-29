@@ -630,6 +630,7 @@ def _repair_open_bronze(store: CorpusStore, sid: str, stats: ShiftStats) -> _Ope
         stats,
         fetched_at=fetched_at or srct.utc_now_iso(),
     )
+    store.record_bronze_repair(srct.SRCT_PROVIDER, srct.ODDS_DATASET, key)
     stats.bronze_repaired += 1
     return "appended"
 

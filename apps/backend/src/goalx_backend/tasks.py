@@ -1761,11 +1761,21 @@ def _srct_en_alias_pairs(
     misses = 0
     try:
         for row in mapping.linked_sid_teams(conn, skip):
-            try:
-                body = store.read_raw(
-                    srct.SRCT_PROVIDER, srct.ODDS_DATASET, row.sid, ext=".js"
-                )
-            except (OSError, EOFError, zlib.error):
+            body: bytes | None = None
+            for candidate_key in (row.sid, srct_shift.open_key(row.sid)):
+                try:
+                    body = store.read_raw(
+                        srct.SRCT_PROVIDER,
+                        srct.ODDS_DATASET,
+                        candidate_key,
+                        ext=".js",
+                    )
+                    break
+                except FileNotFoundError:
+                    continue
+                except (OSError, EOFError, zlib.error):
+                    break
+            if body is None:
                 misses += 1
                 continue
             home_en, away_en = srct.parse_odds_page_names(body)

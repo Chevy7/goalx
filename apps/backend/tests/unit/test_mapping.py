@@ -940,6 +940,38 @@ def test_srct_en_alias_pairs_from_raw(db, tmp_path) -> None:
     store.close()
 
 
+def test_srct_en_alias_pairs_falls_back_to_open_key_prematch(db, tmp_path) -> None:
+    """ADR-0013 §2：赛前在售场尚无夜班裸 sid 页时，零网络回退读取 {sid}@open 归档页。"""
+    from goalx_backend.data.corpus_store import CorpusStore
+    from goalx_backend.data.ingest import srct_shift
+    from goalx_backend.data.ingest.srct import ODDS_DATASET
+    from goalx_backend.tasks import _srct_en_alias_pairs
+
+    store = CorpusStore(tmp_path)
+    body = (
+        '\ufeffvar matchname="Australia A-League";\n'
+        'var hometeam="Melbourne Victory";\n'
+        'var guestteam="Wellington Phoenix";\n'
+        'var game=Array("");'
+    ).encode("utf-8")
+    linked = seed_fixture(db, home="墨尔本胜利", away="惠灵顿凤凰")
+    mapping.link_fixture_sid(db, linked, "3041423", method=mapping.METHOD_MANUAL)
+    db.commit()
+
+    store.ingest_raw(
+        "srct", ODDS_DATASET, srct_shift.open_key("3041423"), body, ext=".js"
+    )
+    pairs, misses = _srct_en_alias_pairs(db, corpus_root=tmp_path)
+    assert misses == 0
+    home_id = fx_store.find_team_by_name(db, "墨尔本胜利")["id"]
+    away_id = fx_store.find_team_by_name(db, "惠灵顿凤凰")["id"]
+    assert set(pairs) == {
+        (home_id, "Melbourne Victory"),
+        (away_id, "Wellington Phoenix"),
+    }
+    store.close()
+
+
 def test_srct_en_alias_pairs_bad_archive_and_shape_drift(db, tmp_path) -> None:
     """坏档与形态漂移不抛错只计数（correctness F1/F5）。"""
     import gzip as gzip_mod

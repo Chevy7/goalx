@@ -400,7 +400,7 @@ def _select_gfs_keep_names(
         day_key = stamp_dt.strftime("%Y%m%d")
         iso = stamp_dt.isocalendar()
         week_key = f"{iso.year}-W{iso.week:02d}"
-        if idx < floor:
+        if idx == 0:
             keep_names.add(path.name)
             kept_days.add(day_key)
             kept_weeks.add(week_key)
@@ -414,6 +414,11 @@ def _select_gfs_keep_names(
             keep = True
         if keep:
             keep_names.add(path.name)
+    if len(keep_names) < floor:
+        for _stamp_dt, path in archives:
+            keep_names.add(path.name)
+            if len(keep_names) >= floor:
+                break
     return keep_names
 
 

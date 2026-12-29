@@ -566,7 +566,7 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS srct_night_summaries (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    night_date TEXT NOT NULL,\n    started_at TEXT NOT NULL,\n    ended_at TEXT NOT NULL,\n    stop_reason TEXT NOT NULL,\n    dates_attempted INTEGER NOT NULL,\n    dates_done INTEGER NOT NULL,\n    dates_not_found INTEGER NOT NULL,\n    pending_before INTEGER NOT NULL,\n    pending_after INTEGER NOT NULL,\n    requests INTEGER NOT NULL,\n    raw_new INTEGER NOT NULL,\n    parsed_ok INTEGER NOT NULL,\n    bronze_repaired INTEGER NOT NULL,\n    xg_matches INTEGER NOT NULL,\n    parse_failed_count INTEGER NOT NULL,\n    failed_count INTEGER NOT NULL,\n    failed_json TEXT NOT NULL,\n    budget_cap INTEGER NOT NULL\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_remat_lock (\n    id INTEGER PRIMARY KEY CHECK (id = 1),\n    holder_pid INTEGER NOT NULL,\n    started_at TEXT NOT NULL,\n    run_token TEXT\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_remat_lock_takeovers (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    taken_at TEXT NOT NULL,\n    new_holder_pid INTEGER NOT NULL,\n    new_holder_run_token TEXT,\n    old_holder_pid INTEGER,\n    old_started_at TEXT,\n    old_run_token TEXT,\n    reason TEXT NOT NULL\n) STRICT",
-    "CREATE TABLE IF NOT EXISTS srct_remat_state (\n    id INTEGER PRIMARY KEY CHECK (id = 1),\n    watermark TEXT NOT NULL,\n    last_rowid INTEGER NOT NULL,\n    bronze_sid_counts TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n) STRICT",
+    "CREATE TABLE IF NOT EXISTS srct_remat_state (\n    id INTEGER PRIMARY KEY CHECK (id = 1),\n    watermark TEXT NOT NULL,\n    last_rowid INTEGER NOT NULL,\n    bronze_sid_counts TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    pending_repairs TEXT NOT NULL DEFAULT '[]',\n    repair_seq INTEGER NOT NULL DEFAULT 0\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_season_depth (\n    season TEXT PRIMARY KEY,\n    depth TEXT NOT NULL,\n    probed_at TEXT NOT NULL\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_season_probe_months (\n    season TEXT NOT NULL,\n    month TEXT NOT NULL,\n    PRIMARY KEY (season, month)\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_shift_matches (\n    sid TEXT PRIMARY KEY,\n    league TEXT NOT NULL DEFAULT '',\n    home TEXT NOT NULL DEFAULT '',\n    away TEXT NOT NULL DEFAULT '',\n    kickoff_utc TEXT,\n    in_scope INTEGER NOT NULL DEFAULT 0,\n    capture_reason TEXT NOT NULL DEFAULT '',\n    first_seen_at TEXT NOT NULL,\n    beats INTEGER NOT NULL DEFAULT 0,\n    last_beat_at TEXT\n) STRICT",
@@ -1026,6 +1026,20 @@ def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
 
+def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently add additive columns on pre-existing v1 catalog.sqlite DBs."""
+    specs = (
+        ("srct_remat_state", "pending_repairs", "TEXT NOT NULL DEFAULT '[]'"),
+        ("srct_remat_state", "repair_seq", "INTEGER NOT NULL DEFAULT 0"),
+    )
+    for table, col, ddl in specs:
+        cols = {
+            str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if cols and col not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+
 def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:
     target = DOMAIN_SCHEMA_VERSIONS[domain]
     current = read_user_version(conn)
@@ -1033,6 +1047,9 @@ def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:
         if domain == "workstation":
             with conn:
                 _ensure_workstation_v1_additive_columns(conn)
+        elif domain == "catalog":
+            with conn:
+                _ensure_catalog_v1_additive_columns(conn)
         return target
     if current != 0:
         raise UnsupportedHistoricalSchemaVersionError(

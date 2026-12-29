@@ -806,3 +806,68 @@ def test_migrate_upgrades_pre_iteration_v80_idempotently(tmp_path: Path) -> None
         assert db.migrate(conn) == 80
     finally:
         conn.close()
+
+
+def test_gfs_prunes_intraday_duplicates_and_upgrades_v1_catalog_remat_state(
+    tmp_path: Path,
+) -> None:
+    """Intra-day duplicate backups prune when older days exist; Day-1 keeps floor=2."""
+    layout, sources = _seed_legacy_stack(tmp_path)
+    mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
+
+    # Day-1 only: two intra-day backups both survive to honor min_keep_archives=2.
+    day1_dir = tmp_path / "day1_gfs"
+    day1_dir.mkdir()
+    _make_archive_with_timestamp(
+        layout, day1_dir, datetime(2026, 12, 29, 2, 51, 0, tzinfo=UTC)
+    )
+    _make_archive_with_timestamp(
+        layout, day1_dir, datetime(2026, 12, 29, 3, 6, 0, tzinfo=UTC)
+    )
+    pruned_d1, kept_d1, _ = storage_backup.prune_backups(
+        day1_dir,
+        "core",
+        storage_backup.BackupPolicy(min_keep_archives=2),
+    )
+    assert pruned_d1 == ()
+    assert kept_d1 == 2
+
+    # Once prior distinct days exist, older same-day duplicate is pruned cleanly.
+    seed_dir = tmp_path / "seed_gfs"
+    seed_dir.mkdir()
+    for extra_dt in (
+        datetime(2026, 12, 27, 15, 45, 0, tzinfo=UTC),
+        datetime(2026, 12, 26, 15, 45, 0, tzinfo=UTC),
+    ):
+        built = _make_archive_with_timestamp(layout, seed_dir, extra_dt)
+        built_sha = built.with_name(f"{built.name}.sha256")
+        built.rename(day1_dir / built.name)
+        built_sha.rename(day1_dir / built_sha.name)
+    pruned_multi, kept_multi, _ = storage_backup.prune_backups(
+        day1_dir,
+        "core",
+        storage_backup.BackupPolicy(min_keep_archives=2),
+    )
+    assert len(pruned_multi) == 1
+    assert "20261229T025100000000Z" in pruned_multi[0]
+    assert kept_multi == 3
+
+    # Pre-existing v1 catalog.sqlite auto-adds pending_repairs / repair_seq columns.
+    old_cat = sqlite3.connect(tmp_path / "old_catalog.sqlite")
+    try:
+        old_cat.execute(
+            "CREATE TABLE srct_remat_state ("
+            "id INTEGER PRIMARY KEY CHECK (id = 1), "
+            "watermark TEXT NOT NULL, last_rowid INTEGER NOT NULL, "
+            "bronze_sid_counts TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT"
+        )
+        old_cat.execute("PRAGMA user_version = 1")
+        old_cat.commit()
+        assert schemas.migrate_catalog(old_cat) == 1
+        cols = {
+            str(r[1])
+            for r in old_cat.execute("PRAGMA table_info(srct_remat_state)").fetchall()
+        }
+        assert {"pending_repairs", "repair_seq"} <= cols
+    finally:
+        old_cat.close()
