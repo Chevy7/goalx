@@ -48,7 +48,13 @@ from typing import IO, Any, Literal, NamedTuple, cast
 
 import psutil
 
-from goalx_backend.db import readonly_sqlite_uri, table_exists, utc_now_iso
+from goalx_backend.db import (
+    open_checkpoint_sqlite,
+    readonly_sqlite_uri,
+    resolve_checkpoint_db_path,
+    table_exists,
+    utc_now_iso,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,8 +739,11 @@ def _parse_utc_ts(value: str) -> float:
 class CorpusStore:
     """语料树句柄：目录树 + raw 落盘 + checkpoint。"""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, checkpoint_path: Path | None = None) -> None:
         self.root = Path(root)
+        self._explicit_checkpoint_path = (
+            Path(checkpoint_path) if checkpoint_path is not None else None
+        )
         self._conn: sqlite3.Connection | None = None
         self._bronze_sid_cache: dict[tuple[str, str, str], set[str]] = {}
         # 缓存就位时的文件身份锚（size:mtime）——命中时复核，外部替换
@@ -743,33 +752,24 @@ class CorpusStore:
 
     @property
     def checkpoint_path(self) -> Path:
-        """Checkpoint SQLite 路径（树根独立文件）。"""
-        return self.root / "checkpoint.db"
+        """Checkpoint SQLite 路径（v2 路由 catalog.sqlite，否则 checkpoint.db）。"""
+        if self._explicit_checkpoint_path is not None:
+            return self._explicit_checkpoint_path
+        return resolve_checkpoint_db_path(self.root)
 
     def ensure_tree(self) -> None:
         """建目录树与 checkpoint 表（幂等）。"""
         for sub in _TREE_SUBDIRS:
             (self.root / sub).mkdir(parents=True, exist_ok=True)
-        _create_checkpoint_tables(self._checkpoint())
+        self._checkpoint()
 
     def _checkpoint(self) -> sqlite3.Connection:
         # WAL + busy_timeout：支持 srct-night 与 24/7 srct-shift 并发短事务不撞锁
         if self._conn is None:
             self.root.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(self.checkpoint_path, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout=15000")
-            for attempt in range(3):
-                try:
-                    conn.execute("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError:
-                    if attempt == 2:  # noqa: PLR2004
-                        raise
-                    import time  # noqa: PLC0415
-
-                    time.sleep(0.1)
-            _create_checkpoint_tables(conn)
+            conn, is_v2_catalog = open_checkpoint_sqlite(self.checkpoint_path)
+            if not is_v2_catalog:
+                _create_checkpoint_tables(conn)
             self._conn = conn
         return self._conn
 

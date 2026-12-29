@@ -1,0 +1,290 @@
+"""Tests for Ticket 03 five-domain v2 runtime ATTACH router and DuckDB bridge."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import polars as pl
+import pytest
+from fastapi.testclient import TestClient
+
+from goalx_backend import db, storage_migration_v2, storage_schemas, tasks
+from goalx_backend.betting.ledger_audit import audit_ledger
+from goalx_backend.config import Settings
+from goalx_backend.data import corpus_duckdb, corpus_store
+from goalx_backend.data.ingest import srct, srct_silver
+from goalx_backend.main import create_app
+from goalx_backend.storage_layout import (
+    ALL_STORAGE_DOMAINS,
+    CORE_BACKUP_DOMAINS,
+    StorageLayout,
+    infer_domain_layout,
+)
+
+
+def _build_v2_fixture(tmp_path: Path) -> tuple[StorageLayout, Settings]:
+    """Build a legacy 3-DB stack, migrate it to v2 STRICT, and return Settings."""
+    legacy_ops = tmp_path / "legacy-goalx.db"
+    legacy_res = tmp_path / "legacy-research.db"
+    corpus_root = tmp_path / "lake"
+    state_root = tmp_path / "state"
+
+    ops_conn = db.connect(legacy_ops)
+    assert db.migrate(ops_conn) == 80
+    ops_conn.execute(
+        "INSERT INTO competitions (id, name, tier, odds_api_sport_key, created_at) "
+        "VALUES (1, '英超', 'tier1', 'soccer_epl', '2026-12-25T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO teams (id, canonical_name, created_at) "
+        "VALUES (1, '阿森纳', '2026-12-25T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO teams (id, canonical_name, created_at) "
+        "VALUES (2, '切尔西', '2026-12-25T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO fixtures (id, competition_id, kickoff_utc, home_team_id, "
+        "away_team_id) VALUES (10, 1, '2026-12-29T15:00:00+00:00', 1, 2)"
+    )
+    ops_conn.execute(
+        "INSERT INTO hist_matches (id, competition, season, match_date, home_team, "
+        "away_team, fthg, ftag, ftr) "
+        "VALUES (1, 'E0', '2025-26', '2026-01-10', 'Arsenal', 'Chelsea', 2, 1, 'H')"
+    )
+    ops_conn.execute(
+        "INSERT INTO understat_matches (id, match_id, league, season, datetime_utc, "
+        "home_team_id, home_team, away_team_id, away_team, is_result, goals_home, "
+        "goals_away, xg_home, xg_away, first_seen_at, observed_at) "
+        "VALUES (1, 'u1', 'EPL', '2025', '2026-01-10T15:00:00+00:00', "
+        "'1', 'Arsenal', '2', 'Chelsea', 1, 2, 1, 1.8, 0.9, "
+        "'2026-01-11T00:00:00+00:00', '2026-01-11T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO prematch_standings (sid, league, season, kickoff, team_id, "
+        "team_name, pts_home_pre, pts_away_pre, pts_total_pre, played_pre, "
+        "matchday_index, rank_total_pre, tie_flag, snapshot_observed_at, rebuilt_at) "
+        "VALUES ('555001', 'EPL', '2025', '2026-12-29T15:00:00+00:00', '1', 'Arsenal', "
+        "12, 11, 23, 10, 10, 1, 0, '2026-12-28T00:00:00+00:00', "
+        "'2026-12-28T00:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO face_derive_state (face, rebuilt_at, stats) "
+        "VALUES ('prematch_standings', '2026-12-28T00:00:00+00:00', '{\"rows\":1}')"
+    )
+    ops_conn.execute(
+        "INSERT INTO bets (id, mode, market_kind, stake, created_at) "
+        "VALUES (1, 'paper', 'fixed', 10.0, '2026-12-25T02:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO settlements (id, bet_id, status, stake, payout, profit, "
+        "detail, computed_at) VALUES (1, 1, 'won', 10.0, 20.0, 10.0, '{}', "
+        "'2026-12-26T02:00:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO settlement_revisions (id, settlement_id, previous, replacement, "
+        "reason, recorded_at) VALUES (1, 1, '{}', '{}', 'init', "
+        "'2026-12-26T02:05:00+00:00')"
+    )
+    ops_conn.commit()
+    ops_conn.close()
+
+    res_conn = db.connect_research(legacy_res)
+    res_conn.execute(
+        "INSERT INTO jc_srct_catalog (jc_match_id, sid, league_jc, league_srct, "
+        "season, home_jc, away_jc, home_srct, away_srct, last_change_date, "
+        "kickoff_date, method, tier, status, cause, score_check, strict, meta, "
+        "built_at) "
+        "VALUES ('900001', '555001', '英超', 'EPL', '2025-26', '阿森纳', '切尔西', "
+        "'阿森纳', '切尔西', '2026-12-28', '2026-12-29', 'exact', 'tier1', 'linked', "
+        "'exact', 'match', 1, '{}', '2026-12-25T00:00:00+00:00')"
+    )
+    res_conn.execute(
+        "INSERT INTO jc_identity_adjudications (id, subject, kind, decision, sid, "
+        "reason, evidence_ref, decided_by, decided_at, supersedes) "
+        "VALUES (1, '900001', 'catalog_orientation', 'confirm', '555001', "
+        "'verified', 'ref:1', 'owner', '2026-12-25T01:00:00+00:00', NULL)"
+    )
+    res_conn.commit()
+    res_conn.close()
+
+    legacy_store = corpus_store.CorpusStore(corpus_root)
+    legacy_store.ensure_tree()
+    legacy_store.close()
+
+    parquet_dir = corpus_store.CorpusStore.silver_dir(
+        corpus_root, srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET
+    )
+    parquet_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "sid": ["555001"],
+            "league": ["EPL"],
+            "home_goals": [2],
+            "away_goals": [1],
+        }
+    ).write_parquet(parquet_dir / "part-0.parquet")
+
+    layout = StorageLayout(state_root=state_root, lake_root=corpus_root)
+    sources = storage_migration_v2.LegacySources(
+        ops_db_path=legacy_ops,
+        research_db_path=legacy_res,
+        checkpoint_db_path=corpus_root / "checkpoint.db",
+    )
+    report = storage_migration_v2.migrate_storage_v2(layout, sources, dry_run=False)
+    assert report["status"] == "completed"
+
+    settings = Settings(
+        state_root=state_root,
+        db_path=layout.workstation_db_path,
+        research_db_path=layout.catalog_db_path,
+        corpus_root=corpus_root,
+        backup_dir=state_root / "backups" / "workstation",
+        backup_min_free_bytes=1024,
+    )
+    return layout, settings
+
+
+def test_infer_domain_layout_only_matches_canonical_v2_paths(tmp_path: Path) -> None:
+    layout = StorageLayout(state_root=tmp_path / "data")
+    assert infer_domain_layout(tmp_path / "goalx.db") is None
+    assert infer_domain_layout(tmp_path / "workstation.sqlite") is None
+    assert infer_domain_layout(layout.workstation_db_path) == ("workstation", layout)
+    assert infer_domain_layout(layout.reference_db_path) == ("reference", layout)
+    assert infer_domain_layout(layout.catalog_db_path) == ("catalog", layout)
+
+
+def test_v2_attach_router_and_readonly_isolation(tmp_path: Path) -> None:
+    layout, _settings = _build_v2_fixture(tmp_path)
+
+    conn = db.connect(layout.workstation_db_path)
+    try:
+        assert db.table_exists(conn, "bets") is True
+        assert db.table_exists(conn, "fixtures") is True
+        assert db.table_exists(conn, "jc_srct_catalog") is True
+        assert db.table_exists(conn, "nonexistent_table_xyz") is False
+        assert db.table_sql(conn, "fixtures") is not None
+        assert db.trigger_sqls(conn, ("settlement_revisions_no_delete",))
+        assert db.migrate(conn) == storage_schemas.WORKSTATION_SCHEMA_VERSION
+        # Attached domain synchronous modes: reference=FULL (2), catalog=NORMAL (1)
+        assert conn.execute("PRAGMA main.synchronous").fetchone()[0] == 2
+        assert conn.execute("PRAGMA reference.synchronous").fetchone()[0] == 2
+        assert conn.execute("PRAGMA catalog.synchronous").fetchone()[0] == 1
+        audit = audit_ledger(conn)
+        assert audit["schema_version"] == 1
+        assert len(audit["revision_history"]["settlement_revisions"]) == 1
+    finally:
+        conn.close()
+
+    ro = db.connect(layout.workstation_db_path, readonly=True)
+    try:
+        assert ro.execute("SELECT COUNT(*) FROM fixtures").fetchone()[0] == 1
+        assert ro.execute("SELECT COUNT(*) FROM jc_srct_catalog").fetchone()[0] == 1
+        with pytest.raises(sqlite3.OperationalError):
+            ro.execute(
+                "INSERT INTO fixture_notes (fixture_id, note_kind, body, created_at) "
+                "VALUES (10, 'prematch', 'blocked', '2026-12-29T00:00:00+00:00')"
+            )
+        with pytest.raises(sqlite3.OperationalError):
+            ro.execute(
+                "INSERT INTO teams (id, canonical_name, created_at) "
+                "VALUES (99, 'Blocked', '2026-12-29T00:00:00+00:00')"
+            )
+        with pytest.raises(sqlite3.OperationalError):
+            ro.execute(
+                "DELETE FROM face_derive_state WHERE face = 'prematch_standings'"
+            )
+    finally:
+        ro.close()
+
+    rconn = db.connect_research(layout.catalog_db_path, readonly=True)
+    try:
+        joined = rconn.execute(
+            "SELECT c.jc_match_id, a.decision FROM jc_srct_catalog c "
+            "JOIN jc_identity_adjudications a ON a.subject = c.jc_match_id"
+        ).fetchone()
+        assert joined is not None
+        assert joined["decision"] == "confirm"
+    finally:
+        rconn.close()
+
+
+def test_v2_fastapi_probes_and_endpoints(tmp_path: Path) -> None:
+    layout, settings = _build_v2_fixture(tmp_path)
+    app = create_app(settings)
+    with TestClient(app) as client:
+        hz = client.get("/healthz")
+        assert hz.status_code == 200
+        assert hz.json()["schema_version"] == "1"
+
+        rz = client.get("/readyz")
+        assert rz.status_code == 200
+        assert rz.json() == {"status": "ready", "schema_version": "1"}
+
+        sent = client.get("/api/v1/ops/sentinel")
+        assert sent.status_code == 200
+
+        today = client.get("/api/v1/fixtures/today")
+        assert today.status_code == 200
+
+    # Removing catalog.sqlite must make /readyz fail closed (503).
+    backup_cat = tmp_path / "catalog.bak"
+    layout.catalog_db_path.replace(backup_cat)
+    try:
+        with TestClient(create_app(settings)) as client:
+            rz_fail = client.get("/readyz")
+            assert rz_fail.status_code == 503
+    finally:
+        backup_cat.replace(layout.catalog_db_path)
+
+
+def test_v2_corpus_store_duckdb_and_core_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout, settings = _build_v2_fixture(tmp_path)
+    monkeypatch.setattr(db, "get_settings", lambda: settings)
+
+    store = corpus_store.CorpusStore(settings.corpus_root)
+    try:
+        assert store.checkpoint_path == layout.catalog_db_path
+        store.ensure_tree()
+        cat_conn = db.connect_catalog(layout.catalog_db_path, readonly=True)
+        try:
+            assert storage_schemas.verify_strict_tables(cat_conn) == []
+        finally:
+            cat_conn.close()
+
+        corpus_duckdb.build_corpus_duckdb(store)
+    finally:
+        store.close()
+
+    for con in (
+        corpus_duckdb.connect(settings),
+        corpus_duckdb.connect_lockfree(settings),
+    ):
+        try:
+            assert (
+                con.execute("SELECT COUNT(*) FROM goalx.hist_matches").fetchone()[0]
+                == 1
+            )
+            assert con.execute("SELECT COUNT(*) FROM goalx.fixtures").fetchone()[0] == 1
+            assert (
+                con.execute(
+                    "SELECT COUNT(*) FROM goalx_catalog.understat_matches"
+                ).fetchone()[0]
+                == 1
+            )
+            assert (
+                con.execute(
+                    "SELECT COUNT(*) FROM goalx_catalog.prematch_standings"
+                ).fetchone()[0]
+                == 1
+            )
+        finally:
+            con.close()
+
+    receipt = tasks.core_backup(settings=settings, force=True)
+    assert receipt["status"] == "completed"
+    assert receipt["included_dbs"] == list(CORE_BACKUP_DOMAINS)
+    assert set(ALL_STORAGE_DOMAINS) == {"workstation", "reference", "catalog"}

@@ -14,11 +14,14 @@ from __future__ import annotations
 import fcntl
 import os
 import sqlite3
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 from urllib.parse import quote
+
+from loguru import logger
 
 if TYPE_CHECKING:
     from goalx_backend.config import Settings
@@ -43,6 +46,19 @@ _DB_FILENAMES: Final[dict[StorageDomain, str]] = {
 }
 _SQLITE_LOCK_TIMEOUT_SECONDS: Final[float] = 0.05
 _SQLITE_BUSY_TIMEOUT_MS: Final[int] = 15_000
+
+
+class UnsupportedHistoricalSchemaVersionError(RuntimeError):
+    """Raised when an existing SQLite DB is at a retired pre-baseline version."""
+
+    def __init__(self, *, current_version: int, required_version: int) -> None:
+        self.current_version = current_version
+        self.required_version = required_version
+        super().__init__(
+            f"Unsupported historical SQLite schema version ({current_version}); "
+            f"required baseline version is v{required_version} "
+            "(only fresh v0 or baseline+ versions may open; run migrate-storage-v2)"
+        )
 
 
 def synchronous_mode(domain: StorageDomain) -> SynchronousMode:
@@ -84,6 +100,63 @@ def open_readonly_sqlite(
     conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA query_only=ON")
     return conn
+
+
+def _writable_sqlite_uri(path: Path) -> str:
+    """Encode a filesystem path as a SQLite ``file:`` URI for ATTACH compatibility."""
+    resolved = path.resolve(strict=False)
+    quoted = quote(resolved.as_posix(), safe="/:")
+    return f"file:{quoted}"
+
+
+def open_domain_sqlite(
+    domain: StorageDomain,
+    db_path: str | Path,
+    *,
+    readonly: bool = False,
+) -> sqlite3.Connection:
+    """Open a five-domain SQLite connection with domain-appropriate durability."""
+    resolved = Path(db_path)
+    if readonly:
+        conn = sqlite3.connect(
+            readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    # Open writable v2 connections as file: URIs so peer ATTACH calls can use
+    # strict ``?mode=ro`` URIs when needed without SQLite ignoring URI parameters.
+    conn = sqlite3.connect(
+        _writable_sqlite_uri(resolved), uri=True, check_same_thread=False
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
+    _wal_attempts = 3
+    for attempt in range(_wal_attempts):
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            break
+        except sqlite3.OperationalError:
+            if attempt == _wal_attempts - 1:
+                logger.warning("域库 {} WAL 设置让位（并发首开）：{}", domain, resolved)
+            time.sleep(0.1)
+    conn.execute(f"PRAGMA synchronous={synchronous_mode(domain)}")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def infer_domain_layout(
+    db_path: str | Path,
+) -> tuple[StorageDomain, StorageLayout] | None:
+    """Infer ``(domain, StorageLayout)`` only for canonical v2 DB file paths."""
+    resolved = Path(db_path).expanduser().resolve(strict=False)
+    for domain, filename in _DB_FILENAMES.items():
+        if resolved.name == filename and resolved.parent.name == domain:
+            return domain, StorageLayout(state_root=resolved.parent.parent)
+    return None
 
 
 def _probe_flock_held(path: Path) -> bool:

@@ -227,7 +227,7 @@ def standings_sids(duck_con: duckdb.DuckDBPyConnection) -> set[str]:
     return {
         str(sid)
         for (sid,) in _rows(
-            duck_con, "SELECT DISTINCT sid FROM goalx.prematch_standings"
+            duck_con, "SELECT DISTINCT sid FROM goalx_catalog.prematch_standings"
         )
     }
 
@@ -236,7 +236,8 @@ def standings_state(duck_con: duckdb.DuckDBPyConnection) -> dict[str, Any] | Non
     """运行面记下的最近一次积分榜派生现态（face_derive_state.stats；从未派生=None）。"""
     rows = _rows(
         duck_con,
-        "SELECT stats FROM goalx.face_derive_state WHERE face = 'prematch_standings'",
+        "SELECT stats FROM goalx_catalog.face_derive_state "
+        "WHERE face = 'prematch_standings'",
     )
     if not rows or rows[0][0] is None:
         return None

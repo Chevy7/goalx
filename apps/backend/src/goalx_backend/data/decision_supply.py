@@ -539,3 +539,59 @@ def _parse_receipt(row: sqlite3.Row, cut: datetime) -> Official | None:
     ):
         return None
     return menu
+
+
+def forward_decision_cuts(
+    conn: sqlite3.Connection, *, since_utc: str | None = None
+) -> tuple[list[datetime], int]:
+    """Return distinct ``sporttery-published`` cuts and ``srct-decision`` count."""
+    if since_utc is not None:
+        rows = conn.execute(
+            """
+            SELECT observed_at, summary, raw_sha256
+            FROM quote_observations
+            WHERE source = ? AND parse_version = ? AND observed_at >= ?
+            ORDER BY observed_at ASC, id ASC
+            """,
+            (_ACK, _VERSION, since_utc),
+        ).fetchall()
+        srct_count = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM quote_observations
+                WHERE source = ? AND parse_version = ? AND observed_at >= ?
+                """,
+                (_LIVE, _VERSION, since_utc),
+            ).fetchone()[0]
+        )
+    else:
+        rows = conn.execute(
+            """
+            SELECT observed_at, summary, raw_sha256
+            FROM quote_observations
+            WHERE source = ? AND parse_version = ?
+            ORDER BY observed_at ASC, id ASC
+            """,
+            (_ACK, _VERSION),
+        ).fetchall()
+        srct_count = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM quote_observations
+                WHERE source = ? AND parse_version = ?
+                """,
+                (_LIVE, _VERSION),
+            ).fetchone()[0]
+        )
+    cuts_seen: dict[str, datetime] = {}
+    for row in rows:
+        summary = row["summary"]
+        if not summary or _sum(str(summary)) != row["raw_sha256"]:
+            continue
+        try:
+            menu = Official.model_validate_json(summary)
+        except ValidationError:
+            continue
+        key = _iso(menu.ready)
+        cuts_seen.setdefault(key, menu.ready)
+    return [cuts_seen[k] for k in sorted(cuts_seen)], srct_count

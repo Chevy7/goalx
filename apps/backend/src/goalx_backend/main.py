@@ -26,8 +26,7 @@ from goalx_backend.api import validation as validation_api
 from goalx_backend.config import Environment, Settings, get_settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
-from goalx_backend.db import current_version as db_current_version
-from goalx_backend.migrations import MIGRATIONS
+from goalx_backend.db import verify_storage_ready
 from goalx_backend.run_fingerprint import process_face
 from goalx_backend.schedules import (
     EmbeddedScheduler,
@@ -250,20 +249,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         都不可服务）。不做 corpus 扫描/研究库/数据新鲜度——那由晨检与页面
         降级表达。
         """
-        expected = MIGRATIONS[-1][0]
         try:
-            conn = db_connect(resolved.db_path, readonly=True)
-            try:
-                version = db_current_version(conn)
-            finally:
-                conn.close()
+            version = verify_storage_ready(resolved.db_path)
         except (sqlite3.Error, OSError) as exc:
             raise HTTPException(status_code=503, detail=f"业务库不可读: {exc}") from exc
-        if version != expected:
-            raise HTTPException(
-                status_code=503,
-                detail=f"schema 版本不一致: db={version} deployed={expected}——先跑迁移",
-            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         return {"status": "ready", "schema_version": str(version)}
 
     @app.get(

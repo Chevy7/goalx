@@ -851,7 +851,7 @@ def gate3_xg_understat(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
         f"""
         SELECT league, strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
                goals_home, goals_away, npxg_home, npxg_away
-        FROM goalx.understat_matches
+        FROM goalx_catalog.understat_matches
         WHERE league IN ({understat_codes}) AND CAST(season AS INTEGER) >= {season_min}
           AND npxg_home IS NOT NULL AND npxg_away IS NOT NULL
           AND goals_home IS NOT NULL AND goals_away IS NOT NULL

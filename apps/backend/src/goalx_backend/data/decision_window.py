@@ -130,3 +130,25 @@ def read_window(
             ):
                 faces[fid] = face
     return DecisionWindow(pages, faces)
+
+
+def forward_grade_a_window_facts(
+    conn: sqlite3.Connection, *, since_utc: str | None = None
+) -> dict[str, object]:
+    """Read forward ``sporttery-published`` cuts and ``DecisionWindow`` snapshots."""
+    cuts, srct_decision_count = supply.forward_decision_cuts(conn, since_utc=since_utc)
+    windows: list[tuple[datetime, DecisionWindow]] = []
+    index = fixtures.jingcai_fixture_ids_by_match_id(conn)
+    for cut in cuts:
+        official = supply.menu_receipt(conn, cut)
+        if official is None or not official.listings:
+            continue
+        fids = {fid for mid in official.listings if (fid := index.get(mid)) is not None}
+        window = read_window(conn, fids, cut)
+        if window is not None:
+            windows.append((cut, window))
+    return {
+        "official_cuts": len(cuts),
+        "srct_decision_observations": srct_decision_count,
+        "windows": windows,
+    }

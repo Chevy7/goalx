@@ -1538,7 +1538,12 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
         log_dir=Path(args.log_dir).expanduser() if args.log_dir else None,
         host=args.host,
         port=args.port,
-        db_path=settings.db_path,
+        db_path=Path(args.db_path) if args.db_path else settings.db_path,
+        research_db_path=(
+            Path(args.research_db_path)
+            if args.research_db_path
+            else settings.research_db_path
+        ),
         corpus_root=settings.corpus_root,
         scheduler_only=args.only,
         web_dist_dir=web_dist_dir,
@@ -4402,6 +4407,8 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     deploy_parser.add_argument("--host", default="127.0.0.1")
     deploy_parser.add_argument("--port", type=int, default=8000)
     deploy_parser.add_argument("--log-dir", default=None)
+    deploy_parser.add_argument("--db-path", default=None)
+    deploy_parser.add_argument("--research-db-path", default=None)
     deploy_parser.add_argument("--only", default=None)
     deploy_parser.add_argument("--web-dist", default=None)
     deploy_parser.add_argument("--load", action="store_true")
@@ -5526,6 +5533,11 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     queue = reports.add_parser("queue", help="隔离历史目录待裁基线")
     queue.add_argument("--database", type=Path, required=True)
     queue.add_argument("--prior", type=Path)
+    reopen = reports.add_parser(
+        "reopen-gate", help="四重前瞻重开门禁只读核验（不接触留出确认窗）"
+    )
+    reopen.add_argument("--since-utc", default=None, help="前瞻起算 UTC ISO 时刻")
+    reopen.add_argument("--out", type=Path, default=None, help="可选 JSON 报告落盘路径")
     pricing_confirm_parser = sub.add_parser(
         "pricing-confirm",
         help="开发集同刻定价诊断（严格按证据等级分表，不揭封）",
@@ -5725,6 +5737,16 @@ def _cmd_quant_audit(args: argparse.Namespace) -> None:
         report = research_audit.review_queue(
             args.database, (str(x["jc_match_id"]) for x in prior)
         )
+    elif args.report == "reopen-gate":
+        from goalx_backend.evaluation import reopen_gate  # noqa: PLC0415
+
+        report = reopen_gate.evaluate_reopen_gate(since_utc=args.since_utc)
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
     else:
         raise ValueError("unknown audit report")
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")

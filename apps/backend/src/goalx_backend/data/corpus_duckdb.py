@@ -40,11 +40,14 @@ from goalx_backend.data.ingest import (
     srct_silver,
     weather,
 )
+from goalx_backend.storage_layout import infer_domain_layout
 
 CORPUS_DUCKDB_NAME = "corpus.duckdb"
 # 源T 1x2d 百家行主锚（bookmaker 字典 space=1x2；消费方 evaluation/clv）
 # 运行面 ATTACH 别名（infra 常量，非表名）
 RUNNING_FACE_ALIAS = "goalx"
+CATALOG_FACE_ALIAS = "goalx_catalog"
+WORKSTATION_FACE_ALIAS = "goalx_workstation"
 # 银层视图清单（视图名, 语料树 silver 相对路径；随数据集逐张扩：
 # 538 静态表+odds/字典=切片 15/16，四件套齐）
 _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
@@ -241,12 +244,36 @@ def build_corpus_duckdb(store: CorpusStore) -> Path:
 
 
 def _attach_running_face(con: duckdb.DuckDBPyConnection, settings: Settings) -> None:
-    """Attach the SQLite running face read-only as `goalx`."""
-    face = _sql_literal(settings.db_path.resolve().as_posix())
+    """Attach read-only SQLite faces (`goalx`, `goalx_catalog`, optional ws)."""
+    inferred = infer_domain_layout(settings.db_path)
+    if inferred is None:
+        face = _sql_literal(settings.db_path.resolve().as_posix())
+        con.execute(
+            f"""ATTACH IF NOT EXISTS '{face}'
+            AS {RUNNING_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
+        )
+        con.execute(
+            f"""ATTACH IF NOT EXISTS '{face}'
+            AS {CATALOG_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
+        )
+        return
+    _dom, layout = inferred
+    ref_face = _sql_literal(layout.reference_db_path.resolve().as_posix())
+    cat_face = _sql_literal(layout.catalog_db_path.resolve().as_posix())
     con.execute(
-        f"""ATTACH IF NOT EXISTS '{face}'
+        f"""ATTACH IF NOT EXISTS '{ref_face}'
         AS {RUNNING_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
     )
+    con.execute(
+        f"""ATTACH IF NOT EXISTS '{cat_face}'
+        AS {CATALOG_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
+    )
+    if layout.workstation_db_path.is_file():
+        ws_face = _sql_literal(layout.workstation_db_path.resolve().as_posix())
+        con.execute(
+            f"""ATTACH IF NOT EXISTS '{ws_face}'
+            AS {WORKSTATION_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
+        )
 
 
 def connect(settings: Settings) -> duckdb.DuckDBPyConnection:
