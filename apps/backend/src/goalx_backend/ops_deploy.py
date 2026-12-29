@@ -29,6 +29,7 @@ class MacOSDeployConfig:
     label: str = DEFAULT_LAUNCHAGENT_LABEL
     db_path: Path | None = None
     research_db_path: Path | None = None
+    storage_mode: str | None = None
     corpus_root: Path | None = None
     scheduler_only: str | None = None
     web_dist_dir: Path | None = None
@@ -50,6 +51,8 @@ def render_launchagent_plist(cfg: MacOSDeployConfig) -> bytes:
         env["GOALX_DB_PATH"] = str(cfg.db_path)
     if cfg.research_db_path is not None:
         env["GOALX_RESEARCH_DB_PATH"] = str(cfg.research_db_path)
+    if cfg.storage_mode:
+        env["GOALX_STORAGE_MODE"] = cfg.storage_mode
     if cfg.corpus_root is not None:
         env["GOALX_CORPUS_ROOT"] = str(cfg.corpus_root)
     if cfg.scheduler_only:

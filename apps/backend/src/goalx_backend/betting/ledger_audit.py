@@ -140,9 +140,18 @@ def _bet_issues(
 
 def live_governance_snapshot(conn: sqlite3.Connection) -> dict[str, object]:
     """Read-only governance seal snapshot (bankroll, live bets, candidates)."""
+    tables_present = {
+        name: table_exists(conn, name)
+        for name in (
+            "bankroll_events",
+            "bets",
+            "strategy_versions",
+            "version_transitions",
+        )
+    }
     balance = 0.0
     event_count = 0
-    if table_exists(conn, "bankroll_events"):
+    if tables_present["bankroll_events"]:
         event_count = int(
             conn.execute("SELECT COUNT(*) FROM bankroll_events").fetchone()[0]
         )
@@ -152,7 +161,7 @@ def live_governance_snapshot(conn: sqlite3.Connection) -> dict[str, object]:
         if latest is not None:
             balance = float(latest["balance_after"])
     live_bet_count = 0
-    if table_exists(conn, "bets"):
+    if tables_present["bets"]:
         live_bet_count = int(
             conn.execute(
                 "SELECT COUNT(*) FROM bets "
@@ -160,9 +169,7 @@ def live_governance_snapshot(conn: sqlite3.Connection) -> dict[str, object]:
             ).fetchone()[0]
         )
     nominated: list[dict[str, object]] = []
-    if table_exists(conn, "strategy_versions") and table_exists(
-        conn, "version_transitions"
-    ):
+    if tables_present["strategy_versions"] and tables_present["version_transitions"]:
         rows = conn.execute(
             """
             SELECT sv.id, sv.label, vt.to_state AS state, vt.ts
@@ -185,6 +192,7 @@ def live_governance_snapshot(conn: sqlite3.Connection) -> dict[str, object]:
             for r in rows
         ]
     return {
+        "tables_present": tables_present,
         "live_bankroll_cny": round(balance, 2),
         "bankroll_event_count": event_count,
         "live_bet_count": live_bet_count,

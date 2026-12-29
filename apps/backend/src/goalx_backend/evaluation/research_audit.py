@@ -34,11 +34,12 @@ def review_queue(backup: Path, previous: Iterable[str] = ()) -> dict[str, object
         inferred = infer_domain_layout(backup)
         if inferred is not None and inferred[0] == "catalog":
             ref_path = inferred[1].reference_db_path
-            if ref_path.is_file() and not Path(str(ref_path) + "-wal").exists():
-                con.execute(
-                    "ATTACH DATABASE ? AS reference",
-                    (ref_path.resolve().as_uri() + "?mode=ro&immutable=1",),
-                )
+            if not ref_path.is_file() or Path(str(ref_path) + "-wal").exists():
+                raise ValueError("isolated closed reference.sqlite backup required")
+            con.execute(
+                "ATTACH DATABASE ? AS reference",
+                (ref_path.resolve().as_uri() + "?mode=ro&immutable=1",),
+            )
         rows, present, total, n = jc_srct_identity.list_adjudication_queue(
             con, limit=1_000_000
         )

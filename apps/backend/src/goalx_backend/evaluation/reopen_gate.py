@@ -24,6 +24,7 @@ from typing import Any, cast
 from goalx_backend.betting import decision, ledger_audit, saleable
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
+    decision_supply,
     decision_window,
     identity_ledger,
     jc_srct_identity,
@@ -101,12 +102,7 @@ def _build_had_evidence(
                 previous_pages=prior_pages,
                 prior_listing=prior_listing,
             )
-            vals = [
-                ref.adverse("had", code, play, market.goal_line)
-                for code in ("h", "d", "a")
-                if code in play.prices
-            ]
-            adverse = None if (not vals or any(v is None for v in vals)) else any(vals)
+            adverse = ref.adverse("had", "h", play, market.goal_line)
     return saleable.DecisionEvidence(
         stop_ms=stop_ms,
         reference_ms=ref_ms,
@@ -118,9 +114,10 @@ def _build_had_evidence(
 
 
 def _evaluate_policy_supply(
-    conn: sqlite3.Connection,
     windows: list[tuple[datetime, decision_window.DecisionWindow]],
     policy: saleable.SalePolicy,
+    *,
+    prior_windows: dict[datetime, decision_window.DecisionWindow | None],
 ) -> dict[str, Any]:
     admitted_edges: set[tuple[str, str]] = set()
     iso_weeks: set[str] = set()
@@ -131,9 +128,7 @@ def _evaluate_policy_supply(
         fids = sorted(window.faces)
         if len(fids) < 2:  # noqa: PLR2004
             continue
-        prior_window = decision_window.read_window(
-            conn, set(fids), cut - _ADVERSE_LOOKBACK
-        )
+        prior_window = prior_windows.get(cut)
         week = _iso_week_of_cut(cut)
         cut_ms = _ms(cut)
         proofs: dict[int, saleable.DecisionEvidence] = {}
@@ -236,6 +231,44 @@ def _build_supply_and_policy_gates(
     *,
     effective_since: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not table_exists(conn, "quote_observations"):
+        empty_supply: dict[str, Any] = {
+            "policy": SEALED_G2_POLICY,
+            "admitted_pairs": 0,
+            "disjoint_tickets": 0,
+            "iso_weeks": [],
+            "iso_week_count": 0,
+            "stale_source_change_rejections": 0,
+            "stale_confirmation_rejections": 0,
+        }
+        return (
+            {
+                "passed": False,
+                "since_utc": effective_since,
+                "official_cuts": 0,
+                "srct_decision_observations": 0,
+                "windows_reconstructed": 0,
+                "min_iso_weeks": MIN_FORWARD_GRADE_A_ISO_WEEKS,
+                "min_disjoint_tickets": MIN_FORWARD_GRADE_A_DISJOINT_TICKETS,
+                "strict_supply": empty_supply,
+                "blockers": ["missing_table:quote_observations"],
+            },
+            {
+                "passed": False,
+                "sealed_policy": SEALED_G2_POLICY,
+                "challenger_policy": CHALLENGER_G2_POLICY,
+                "challenger_spec_alias": CHALLENGER_SPEC_ALIAS,
+                "strict": empty_supply,
+                "challenger": {**empty_supply, "policy": CHALLENGER_G2_POLICY},
+                "adverse_selection_diff": None,
+                "blockers": [
+                    "gate_2_not_passed",
+                    "missing_table:quote_observations",
+                    "paired_clv_adverse_selection_unevaluated",
+                    "human_g2_readjudication_pending",
+                ],
+            },
+        )
     window_facts = decision_window.forward_grade_a_window_facts(
         conn, since_utc=effective_since
     )
@@ -243,8 +276,19 @@ def _build_supply_and_policy_gates(
         "list[tuple[datetime, decision_window.DecisionWindow]]",
         window_facts["windows"],
     )
-    strict_supply = _evaluate_policy_supply(conn, windows, saleable.STRICT)
-    challenger_supply = _evaluate_policy_supply(conn, windows, saleable.CHALLENGER)
+    prior_windows = {
+        cut: decision_window.read_window(
+            conn, set(window.faces), cut - _ADVERSE_LOOKBACK
+        )
+        for cut, window in windows
+        if len(window.faces) >= 2  # noqa: PLR2004
+    }
+    strict_supply = _evaluate_policy_supply(
+        windows, saleable.STRICT, prior_windows=prior_windows
+    )
+    challenger_supply = _evaluate_policy_supply(
+        windows, saleable.CHALLENGER, prior_windows=prior_windows
+    )
 
     g2_blockers: list[str] = []
     if strict_supply["iso_week_count"] < MIN_FORWARD_GRADE_A_ISO_WEEKS:
@@ -269,6 +313,7 @@ def _build_supply_and_policy_gates(
         "blockers": g2_blockers,
     }
 
+    adverse_selection_diff: float | None = None
     g3_blockers: list[str] = []
     if not gate_2["passed"]:
         g3_blockers.append("gate_2_not_passed")
@@ -277,6 +322,9 @@ def _build_supply_and_policy_gates(
             f"challenger_disjoint_tickets={challenger_supply['disjoint_tickets']}"
             f"<{MIN_FORWARD_GRADE_A_DISJOINT_TICKETS}"
         )
+    if adverse_selection_diff is None:
+        g3_blockers.append("paired_clv_adverse_selection_unevaluated")
+        g3_blockers.append("human_g2_readjudication_pending")
     gate_3 = {
         "passed": not g3_blockers,
         "sealed_policy": SEALED_G2_POLICY,
@@ -284,10 +332,87 @@ def _build_supply_and_policy_gates(
         "challenger_spec_alias": CHALLENGER_SPEC_ALIAS,
         "strict": strict_supply,
         "challenger": challenger_supply,
-        "adverse_selection_diff": None,
+        "adverse_selection_diff": adverse_selection_diff,
         "blockers": g3_blockers,
     }
     return gate_2, gate_3
+
+
+def _build_gate_4_governance(
+    conn: sqlite3.Connection,
+    *,
+    gate_1_passed: bool,
+    gate_2_passed: bool,
+    gate_3_passed: bool,
+) -> tuple[dict[str, Any], bool, float]:
+    gov = ledger_audit.live_governance_snapshot(conn)
+    raw_tables = gov.get("tables_present")
+    tables_present = (
+        dict(cast("dict[str, bool]", raw_tables))
+        if isinstance(raw_tables, dict)
+        else {}
+    )
+    has_contraction = table_exists(conn, "contraction_transitions")
+    tables_present["contraction_transitions"] = has_contraction
+    missing_tables = sorted(name for name, ok in tables_present.items() if not ok)
+
+    live_bankroll = _as_float(gov["live_bankroll_cny"])
+    live_bets = _as_int(gov["live_bet_count"])
+    raw_nominated = gov["nominated_candidates"]
+    nominated = (
+        list(cast("list[dict[str, object]]", raw_nominated))
+        if isinstance(raw_nominated, list)
+        else []
+    )
+    contraction_level = (
+        contraction.current_level(conn).value if has_contraction else None
+    )
+    invariants_intact = not missing_tables and live_bankroll == 0.0 and live_bets == 0
+
+    quality_gate_passed = 0
+    if len(nominated) == 1 and table_exists(conn, "quality_gate_events"):
+        vid = _as_int(nominated[0].get("version_id"))
+        quality_gate_passed = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM quality_gate_events "
+                "WHERE challenger_version_id = ? AND passed = 1",
+                (vid,),
+            ).fetchone()[0]
+        )
+
+    five_arm_attested = False
+    g4_blockers = [f"missing_governance_table:{name}" for name in missing_tables]
+    if not missing_tables and (live_bankroll != 0.0 or live_bets != 0):
+        g4_blockers.append(
+            f"governance_seal_breach:bankroll={live_bankroll},live_bets={live_bets}"
+        )
+    if not gate_1_passed:
+        g4_blockers.append("gate_1_not_passed")
+    if not gate_2_passed:
+        g4_blockers.append("gate_2_not_passed")
+    if not gate_3_passed:
+        g4_blockers.append("gate_3_not_passed")
+    if len(nominated) != 1:
+        g4_blockers.append(f"nominated_candidates={len(nominated)}!=1")
+    elif quality_gate_passed < 1:
+        g4_blockers.append("candidate_quality_gate_unpassed")
+    if not five_arm_attested:
+        g4_blockers.append("dev_five_arm_challenge_and_tax_bootstrap_unattested")
+
+    gate_4: dict[str, Any] = {
+        "passed": not g4_blockers,
+        "tables_present": tables_present,
+        "live_bankroll_cny": live_bankroll,
+        "bankroll_event_count": gov["bankroll_event_count"],
+        "live_bet_count": live_bets,
+        "contraction_level": contraction_level,
+        "nominated_candidates": nominated,
+        "quality_gate_passed_count": quality_gate_passed,
+        "five_arm_and_tax_bootstrap_attested": five_arm_attested,
+        "invariants_intact": invariants_intact,
+        "blockers": g4_blockers,
+    }
+    return gate_4, invariants_intact, live_bankroll
 
 
 def evaluate_reopen_gate(
@@ -299,9 +424,16 @@ def evaluate_reopen_gate(
     """Evaluate all four Ticket-05 reopen hard gates strictly read-only."""
     resolved = settings if settings is not None else get_settings()
     resolved_now = now.astimezone(UTC) if now is not None else datetime.now(UTC)
-    store = CorpusStore(resolved.corpus_root)
-    storage_mode = (
-        "v2" if infer_domain_layout(resolved.db_path) is not None else "legacy"
+    inferred = infer_domain_layout(resolved.db_path)
+    store = CorpusStore(
+        resolved.corpus_root,
+        checkpoint_path=inferred[1].catalog_db_path if inferred is not None else None,
+    )
+    storage_mode = "v2" if inferred is not None else "legacy"
+    normalized_since = (
+        decision_supply.normalize_since_utc(since_utc)
+        if since_utc is not None
+        else None
     )
 
     conn = connect(resolved.db_path, readonly=True)
@@ -319,8 +451,8 @@ def evaluate_reopen_gate(
 
         win_start = identity_ledger.observation_window_start(store.root)
         effective_since = (
-            since_utc
-            if since_utc is not None
+            normalized_since
+            if normalized_since is not None
             else (
                 identity_ledger.day_bounds_utc(win_start)[0]
                 if win_start is not None
@@ -330,46 +462,12 @@ def evaluate_reopen_gate(
         gate_2, gate_3 = _build_supply_and_policy_gates(
             conn, effective_since=effective_since
         )
-
-        gov = ledger_audit.live_governance_snapshot(conn)
-        live_bankroll = _as_float(gov["live_bankroll_cny"])
-        live_bets = _as_int(gov["live_bet_count"])
-        raw_nominated = gov["nominated_candidates"]
-        nominated = (
-            list(cast("list[object]", raw_nominated))
-            if isinstance(raw_nominated, list)
-            else []
+        gate_4, invariants_intact, live_bankroll = _build_gate_4_governance(
+            conn,
+            gate_1_passed=bool(gate_1["passed"]),
+            gate_2_passed=bool(gate_2["passed"]),
+            gate_3_passed=bool(gate_3["passed"]),
         )
-        contraction_level = (
-            contraction.current_level(conn).value
-            if table_exists(conn, "contraction_transitions")
-            else None
-        )
-        invariants_intact = live_bankroll == 0.0 and live_bets == 0
-
-        g4_blockers: list[str] = []
-        if not invariants_intact:
-            g4_blockers.append(
-                f"governance_seal_breach:bankroll={live_bankroll},live_bets={live_bets}"
-            )
-        if not gate_1["passed"]:
-            g4_blockers.append("gate_1_not_passed")
-        if not gate_2["passed"]:
-            g4_blockers.append("gate_2_not_passed")
-        if not gate_3["passed"]:
-            g4_blockers.append("gate_3_not_passed")
-        if len(nominated) != 1:
-            g4_blockers.append(f"nominated_candidates={len(nominated)}!=1")
-        gate_4 = {
-            "passed": not g4_blockers,
-            "live_bankroll_cny": live_bankroll,
-            "bankroll_event_count": gov["bankroll_event_count"],
-            "live_bet_count": live_bets,
-            "contraction_level": contraction_level,
-            "nominated_candidates": nominated,
-            "invariants_intact": invariants_intact,
-            "blockers": g4_blockers,
-        }
 
         all_gates: dict[str, dict[str, Any]] = {
             "gate_1_identity_closure": gate_1,
@@ -380,7 +478,12 @@ def evaluate_reopen_gate(
         top_blockers = [
             f"{name}:{b}" for name, gate in all_gates.items() for b in gate["blockers"]
         ]
-        fingerprint = build_run_fingerprint(conn=conn, store=store)
+        try:
+            fingerprint: dict[str, Any] | None = build_run_fingerprint(
+                conn=conn, store=store
+            )
+        except sqlite3.Error:
+            fingerprint = None
     finally:
         rconn.close()
         conn.close()

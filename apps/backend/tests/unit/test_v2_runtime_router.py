@@ -14,6 +14,7 @@ from goalx_backend.betting.ledger_audit import audit_ledger
 from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb, corpus_store
 from goalx_backend.data.ingest import srct, srct_silver
+from goalx_backend.evaluation import rag, research_audit
 from goalx_backend.main import create_app
 from goalx_backend.storage_layout import (
     ALL_STORAGE_DOMAINS,
@@ -86,6 +87,11 @@ def _build_v2_fixture(tmp_path: Path) -> tuple[StorageLayout, Settings]:
         "INSERT INTO settlement_revisions (id, settlement_id, previous, replacement, "
         "reason, recorded_at) VALUES (1, 1, '{}', '{}', 'init', "
         "'2026-12-26T02:05:00+00:00')"
+    )
+    ops_conn.execute(
+        "INSERT INTO rag_embeddings (namespace, item_id, model_id, dim, vec, "
+        "content_hash, embedded_at) VALUES ('lesson', 'L-01', 'm1', 2, '[1.0, 0.0]', "
+        "'h1', '2026-12-26T00:00:00+00:00')"
     )
     ops_conn.commit()
     ops_conn.close()
@@ -206,8 +212,24 @@ def test_v2_attach_router_and_readonly_isolation(tmp_path: Path) -> None:
         ).fetchone()
         assert joined is not None
         assert joined["decision"] == "confirm"
+        with pytest.raises(RuntimeError, match="migrate_research"):
+            db.migrate(rconn)
     finally:
         rconn.close()
+
+
+def test_v2_missing_reference_fails_closed(tmp_path: Path) -> None:
+    layout, _settings = _build_v2_fixture(tmp_path)
+    # Missing reference.sqlite must fail closed on catalog open and review_queue.
+    ref_bak = tmp_path / "reference.bak"
+    layout.reference_db_path.replace(ref_bak)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="missing v2 attached"):
+            db.connect_research(layout.catalog_db_path, readonly=True)
+        with pytest.raises(ValueError, match=r"reference\.sqlite"):
+            research_audit.review_queue(layout.catalog_db_path)
+    finally:
+        ref_bak.replace(layout.reference_db_path)
 
 
 def test_v2_fastapi_probes_and_endpoints(tmp_path: Path) -> None:
@@ -281,8 +303,35 @@ def test_v2_corpus_store_duckdb_and_core_backup(
                 ).fetchone()[0]
                 == 1
             )
+            assert (
+                con.execute(
+                    "SELECT COUNT(*) FROM goalx_workstation.rag_embeddings"
+                ).fetchone()[0]
+                == 1
+            )
         finally:
             con.close()
+
+    rag_con = rag.connect_rag(layout.workstation_db_path)
+    try:
+        hits = rag.search(
+            rag_con,
+            namespace="lesson",
+            model_id="m1",
+            query_vec=[1.0, 0.0],
+            top_k=1,
+        )
+        assert len(hits) == 1
+        assert hits[0].item_id == "L-01"
+    finally:
+        rag_con.close()
+
+    # Explicit GOALX_STORAGE_MODE=v2 fails closed on legacy db_path.
+    v2_env_bad = Settings(storage_mode="v2", db_path=tmp_path / "goalx.db")
+    monkeypatch.setattr(db, "get_settings", lambda: v2_env_bad)
+    with pytest.raises(RuntimeError, match="GOALX_STORAGE_MODE=v2"):
+        db.verify_storage_ready(tmp_path / "goalx.db")
+    monkeypatch.setattr(db, "get_settings", lambda: settings)
 
     receipt = tasks.core_backup(settings=settings, force=True)
     assert receipt["status"] == "completed"

@@ -244,35 +244,26 @@ def build_corpus_duckdb(store: CorpusStore) -> Path:
 
 
 def _attach_running_face(con: duckdb.DuckDBPyConnection, settings: Settings) -> None:
-    """Attach read-only SQLite faces (`goalx`, `goalx_catalog`, optional ws)."""
+    """Attach read-only SQLite faces (`goalx`, `goalx_catalog`, `goalx_workstation`)."""
     inferred = infer_domain_layout(settings.db_path)
     if inferred is None:
         face = _sql_literal(settings.db_path.resolve().as_posix())
-        con.execute(
-            f"""ATTACH IF NOT EXISTS '{face}'
-            AS {RUNNING_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
-        )
-        con.execute(
-            f"""ATTACH IF NOT EXISTS '{face}'
-            AS {CATALOG_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
-        )
+        for alias in (RUNNING_FACE_ALIAS, CATALOG_FACE_ALIAS, WORKSTATION_FACE_ALIAS):
+            con.execute(
+                f"""ATTACH IF NOT EXISTS '{face}'
+                AS {alias} (TYPE sqlite, READ_ONLY)"""
+            )
         return
     _dom, layout = inferred
-    ref_face = _sql_literal(layout.reference_db_path.resolve().as_posix())
-    cat_face = _sql_literal(layout.catalog_db_path.resolve().as_posix())
-    con.execute(
-        f"""ATTACH IF NOT EXISTS '{ref_face}'
-        AS {RUNNING_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
-    )
-    con.execute(
-        f"""ATTACH IF NOT EXISTS '{cat_face}'
-        AS {CATALOG_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
-    )
-    if layout.workstation_db_path.is_file():
-        ws_face = _sql_literal(layout.workstation_db_path.resolve().as_posix())
+    for alias, path in (
+        (RUNNING_FACE_ALIAS, layout.reference_db_path),
+        (CATALOG_FACE_ALIAS, layout.catalog_db_path),
+        (WORKSTATION_FACE_ALIAS, layout.workstation_db_path),
+    ):
+        sql_path = _sql_literal(path.resolve().as_posix())
         con.execute(
-            f"""ATTACH IF NOT EXISTS '{ws_face}'
-            AS {WORKSTATION_FACE_ALIAS} (TYPE sqlite, READ_ONLY)"""
+            f"""ATTACH IF NOT EXISTS '{sql_path}'
+            AS {alias} (TYPE sqlite, READ_ONLY)"""
         )
 
 

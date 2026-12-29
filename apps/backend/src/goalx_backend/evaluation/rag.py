@@ -345,17 +345,18 @@ def connect_rag(db_path: str | Path) -> duckdb.DuckDBPyConnection:
     """
     RAG 检索侧 DuckDB 连接：内存 duck + 主库只读 ATTACH。
 
-    别名 ``goalx`` 与 corpus_duckdb 桥同惯例（表名字面量钉死，ADR-0008
-    静态审可见）。也可直接复用语料桥连接（corpus_duckdb.connect 已带
-    同名 ATTACH）。调用方负责 close()。
+    别名 ``goalx`` 与 ``goalx_workstation`` 与 corpus_duckdb 桥同惯例
+    （表名字面量钉死，ADR-0008 静态审可见；v2 下 ``rag_embeddings`` 落
+    ``workstation.sqlite``）。调用方负责 close()。
     """
     con = duckdb.connect()
-    face = Path(db_path).resolve().as_posix()
+    face = Path(db_path).resolve().as_posix().replace("'", "''")
     try:
         con.execute(
             # 路径来自调用方 Settings/测试 tmp，非用户输入（corpus_duckdb 先例）
             f"ATTACH '{face}' AS goalx (TYPE sqlite, READ_ONLY)"
         )
+        con.execute(f"ATTACH '{face}' AS goalx_workstation (TYPE sqlite, READ_ONLY)")
     except BaseException:
         # ATTACH 失败不留孤儿连接（correctness F6）
         con.close()
@@ -393,7 +394,7 @@ def search(
         f"""
         SELECT item_id, array_cosine_similarity(
             CAST(vec AS FLOAT[{dim}]), CAST(? AS FLOAT[{dim}])) AS score
-        FROM goalx.rag_embeddings
+        FROM goalx_workstation.rag_embeddings
         WHERE namespace = ? AND model_id = ?
         {ids_filter}ORDER BY score DESC, item_id ASC
         LIMIT ?
@@ -568,7 +569,7 @@ class LessonDeduper:
         """教训索引非空才值得嵌入查询（空索引=未回填，先查后嵌零成本降级）。"""
         row = self.duck_con.execute(
             """
-            SELECT 1 FROM goalx.rag_embeddings
+            SELECT 1 FROM goalx_workstation.rag_embeddings
             WHERE namespace = ? AND model_id = ? LIMIT 1
             """,
             [NAMESPACE_LESSON, self.embedder.model_id],

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -65,7 +66,9 @@ __all__ = [
 ]
 
 SQLITE_BUSY_TIMEOUT_MS = 15_000
-_VERIFIED_V2_DOMAINS: set[tuple[StorageDomain, Path, int]] = set()
+_VERIFIED_V2_LOCK = threading.Lock()
+_VERIFIED_V2_DOMAINS: set[tuple[StorageDomain, Path, int, int, int, int]] = set()
+_MAX_VERIFIED_V2_ENTRIES = 64
 
 
 def utc_now_iso() -> str:
@@ -81,12 +84,34 @@ def _attached_schemas(conn: sqlite3.Connection) -> list[str]:
     ]
 
 
-def _is_v2_connection(conn: sqlite3.Connection) -> bool:
-    schemas = _attached_schemas(conn)
-    if any(schema in {"reference", "catalog"} for schema in schemas):
-        return True
-    uv = read_user_version(conn)
-    return uv == DOMAIN_SCHEMA_VERSIONS["workstation"] and current_version(conn) == uv
+def _v2_connection_domain(conn: sqlite3.Connection) -> StorageDomain | None:
+    """Resolve the v2 domain of ``main`` from ``PRAGMA database_list``."""
+    db_rows = conn.execute("PRAGMA database_list").fetchall()
+    main_file = ""
+    schemas: set[str] = set()
+    for row in db_rows:
+        name = str(row[1])
+        if name == "temp":
+            continue
+        schemas.add(name)
+        if name == "main":
+            main_file = str(row[2] or "")
+    if main_file:
+        inferred = infer_domain_layout(main_file)
+        if inferred is not None:
+            return inferred[0]
+    if "catalog" in schemas:
+        return "workstation"
+    if "reference" in schemas:
+        return "catalog"
+    return None
+
+
+def _domain_cache_key(
+    domain: StorageDomain, resolved: Path
+) -> tuple[StorageDomain, Path, int, int, int, int]:
+    st = resolved.stat()
+    return (domain, resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def _peer_domains(primary: StorageDomain) -> tuple[StorageDomain, ...]:
@@ -99,21 +124,24 @@ def _peer_domains(primary: StorageDomain) -> tuple[StorageDomain, ...]:
 
 def _ensure_v2_domain_migrated(domain: StorageDomain, db_path: Path) -> None:
     resolved = db_path.resolve(strict=False)
-    if resolved.is_file():
-        key = (domain, resolved, resolved.stat().st_ino)
-        if key in _VERIFIED_V2_DOMAINS:
+    with _VERIFIED_V2_LOCK:
+        if resolved.is_file() and _domain_cache_key(domain, resolved) in (
+            _VERIFIED_V2_DOMAINS
+        ):
             return
-    c = open_domain_sqlite(domain, resolved, readonly=False)
-    try:
-        if domain == "workstation":
-            migrate_workstation(c)
-        elif domain == "reference":
-            migrate_reference(c)
-        else:
-            migrate_catalog(c)
-    finally:
-        c.close()
-    _VERIFIED_V2_DOMAINS.add((domain, resolved, resolved.stat().st_ino))
+        c = open_domain_sqlite(domain, resolved, readonly=False)
+        try:
+            if domain == "workstation":
+                migrate_workstation(c)
+            elif domain == "reference":
+                migrate_reference(c)
+            else:
+                migrate_catalog(c)
+        finally:
+            c.close()
+        if len(_VERIFIED_V2_DOMAINS) >= _MAX_VERIFIED_V2_ENTRIES:
+            _VERIFIED_V2_DOMAINS.clear()
+        _VERIFIED_V2_DOMAINS.add(_domain_cache_key(domain, resolved))
 
 
 def _ensure_v2_layout_ready(
@@ -122,10 +150,13 @@ def _ensure_v2_layout_ready(
     if primary == "workstation" and any(
         not layout.db_path(dom).is_file() for dom in ALL_STORAGE_DOMAINS
     ):
-        init_storage_v2(layout)
-        for dom in ALL_STORAGE_DOMAINS:
-            p = layout.db_path(dom).resolve(strict=False)
-            _VERIFIED_V2_DOMAINS.add((dom, p, p.stat().st_ino))
+        with _VERIFIED_V2_LOCK:
+            init_storage_v2(layout)
+            if len(_VERIFIED_V2_DOMAINS) >= _MAX_VERIFIED_V2_ENTRIES:
+                _VERIFIED_V2_DOMAINS.clear()
+            for dom in ALL_STORAGE_DOMAINS:
+                p = layout.db_path(dom).resolve(strict=False)
+                _VERIFIED_V2_DOMAINS.add(_domain_cache_key(dom, p))
         return
     _ensure_v2_domain_migrated(primary, layout.db_path(primary))
     for peer in peers:
@@ -147,12 +178,10 @@ def _connect_v2_attached(
         for peer in peers:
             peer_path = layout.db_path(peer)
             if readonly:
-                if primary == "workstation" and not peer_path.is_file():
+                if not peer_path.is_file():
                     raise sqlite3.OperationalError(
                         f"missing v2 attached database: {peer_path}"
                     )
-                if not peer_path.is_file():
-                    continue
                 attach_target = readonly_sqlite_uri(peer_path)
             else:
                 attach_target = str(peer_path.resolve())
@@ -174,8 +203,17 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
     v2 五域布局路径（``<state_root>/workstation/workstation.sqlite`` 等）自动按
     域 ``ATTACH`` 关联库；旧单库路径保持原行为。readonly 以 URI 模式打开。
     """
-    resolved = Path(db_path) if db_path else get_settings().db_path
-    inferred = infer_domain_layout(resolved)
+    if db_path:
+        resolved = Path(db_path)
+        inferred = infer_domain_layout(resolved)
+    else:
+        settings = get_settings()
+        resolved = settings.db_path
+        inferred = infer_domain_layout(resolved)
+        if settings.storage_mode == "v2" and inferred is None:
+            raise RuntimeError(
+                f"GOALX_STORAGE_MODE=v2 requires a canonical v2 db_path, got {resolved}"
+            )
     if inferred is not None:
         primary_domain, layout = inferred
         return _connect_v2_attached(primary_domain, layout, readonly=readonly)
@@ -221,8 +259,15 @@ def current_version(conn: sqlite3.Connection) -> int:
 
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply pending migrations in order; return the resulting version."""
-    if _is_v2_connection(conn):
+    v2_domain = _v2_connection_domain(conn)
+    if v2_domain == "workstation":
         return migrate_workstation(conn)
+    if v2_domain == "reference":
+        return migrate_reference(conn)
+    if v2_domain == "catalog":
+        raise RuntimeError(
+            "db.migrate() cannot run on v2 catalog.sqlite; use migrate_research()"
+        )
     version = _apply_chain(conn, MIGRATIONS)
     if version >= CURRENT_SCHEMA_VERSION and v80_post_iteration_needs_upgrade(conn):
         with atomic(conn):
@@ -241,8 +286,11 @@ def migrate_research(conn: sqlite3.Connection) -> int:
     correctness F9 注记）。研究库无部署方迁移步骤，免一个运维前置
     （运行面库迁移由部署方/CLI 执行的既有约定不变）。
     """
-    if _is_v2_connection(conn):
+    v2_domain = _v2_connection_domain(conn)
+    if v2_domain == "catalog":
         return migrate_catalog(conn)
+    if v2_domain is not None:
+        raise RuntimeError(f"db.migrate_research() cannot run on v2 {v2_domain}.sqlite")
     return _apply_chain(conn, RESEARCH_MIGRATIONS)
 
 
@@ -296,8 +344,18 @@ def connect_research(
     v2 五域路径（``<state_root>/catalog/catalog.sqlite``）自动按 ``catalog`` 为主、
     ``reference`` 为只读/关联域 ``ATTACH``，使目录与人工裁决同连接可达。
     """
-    resolved = Path(db_path) if db_path else get_settings().research_db_path
-    inferred = infer_domain_layout(resolved)
+    if db_path:
+        resolved = Path(db_path)
+        inferred = infer_domain_layout(resolved)
+    else:
+        settings = get_settings()
+        resolved = settings.research_db_path
+        inferred = infer_domain_layout(resolved)
+        if settings.storage_mode == "v2" and inferred is None:
+            raise RuntimeError(
+                "GOALX_STORAGE_MODE=v2 requires a canonical v2 research_db_path, "
+                f"got {resolved}"
+            )
     if inferred is not None:
         primary_domain, layout = inferred
         return _connect_v2_attached(primary_domain, layout, readonly=readonly)
@@ -418,6 +476,10 @@ def read_revision(conn: sqlite3.Connection) -> int:
 def verify_storage_ready(db_path: str | Path) -> int:
     """Verify legacy DB or all three v2 domain DBs are readable and at version."""
     inferred = infer_domain_layout(db_path)
+    if get_settings().storage_mode == "v2" and inferred is None:
+        raise RuntimeError(
+            f"GOALX_STORAGE_MODE=v2 requires canonical v2 db_path, got {db_path}"
+        )
     if inferred is not None:
         _dom, layout = inferred
         for dom in ALL_STORAGE_DOMAINS:

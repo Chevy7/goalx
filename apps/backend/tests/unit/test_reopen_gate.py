@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from goalx_backend import cli, db, storage_schemas
 from goalx_backend.betting import saleable
 from goalx_backend.config import Settings
@@ -51,6 +53,37 @@ def test_reopen_gate_baseline_day_zero(tmp_path: Path) -> None:
     assert any("consecutive_green=0<7" in b for b in report["blockers"])
     assert any("iso_weeks=0<8" in b for b in report["blockers"])
     assert any("disjoint_tickets=0<50" in b for b in report["blockers"])
+    assert any(
+        "paired_clv_adverse_selection_unevaluated" in b for b in report["blockers"]
+    )
+    assert any(
+        "dev_five_arm_challenge_and_tax_bootstrap_unattested" in b
+        for b in report["blockers"]
+    )
+
+
+def test_reopen_gate_missing_governance_tables_fails_closed(tmp_path: Path) -> None:
+    state_root = tmp_path / "empty_state"
+    corpus_root = tmp_path / "empty_lake"
+    legacy_db = state_root / "goalx.db"
+    legacy_res = state_root / "goalx-research.db"
+    state_root.mkdir(parents=True, exist_ok=True)
+    db.connect(legacy_db).close()
+    db.connect_research(legacy_res).close()
+    settings = Settings(
+        state_root=state_root,
+        db_path=legacy_db,
+        research_db_path=legacy_res,
+        corpus_root=corpus_root,
+    )
+    report = reopen_gate.evaluate_reopen_gate(
+        settings=settings, now=datetime(2026, 12, 29, 12, 0, tzinfo=UTC)
+    )
+    assert report["invariants_intact"] is False
+    assert any(
+        "missing_governance_table:bankroll_events" in b for b in report["blockers"]
+    )
+    assert any("missing_governance_table:bets" in b for b in report["blockers"])
 
 
 def test_reopen_gate_detects_live_bankroll_breach(tmp_path: Path) -> None:
@@ -199,9 +232,6 @@ def test_reopen_gate_supply_counts_policy_difference(tmp_path: Path) -> None:
     with (
         closing(db.connect(layout.workstation_db_path, readonly=True)) as ro_conn,
         patch.object(
-            reopen_gate.decision_window, "read_window", return_value=synthetic_window
-        ),
-        patch.object(
             reopen_gate,
             "_build_had_evidence",
             return_value=saleable.DecisionEvidence(
@@ -214,11 +244,16 @@ def test_reopen_gate_supply_counts_policy_difference(tmp_path: Path) -> None:
             ),
         ),
     ):
+        assert ro_conn is not None
         strict_res = reopen_gate._evaluate_policy_supply(
-            ro_conn, [(base_cut, synthetic_window)], saleable.STRICT
+            [(base_cut, synthetic_window)],
+            saleable.STRICT,
+            prior_windows={base_cut: synthetic_window},
         )
         challenger_res = reopen_gate._evaluate_policy_supply(
-            ro_conn, [(base_cut, synthetic_window)], saleable.CHALLENGER
+            [(base_cut, synthetic_window)],
+            saleable.CHALLENGER,
+            prior_windows={base_cut: synthetic_window},
         )
     assert strict_res["disjoint_tickets"] == 0
     assert strict_res["stale_source_change_rejections"] == 1
@@ -231,3 +266,19 @@ def test_reopen_gate_supply_counts_policy_difference(tmp_path: Path) -> None:
     payload = json.loads(out_file.read_text(encoding="utf-8"))
     assert payload["storage_mode"] == "v2"
     assert payload["reopen_ready"] is False
+
+
+def test_reopen_gate_rejects_naive_and_normalizes_since_utc(tmp_path: Path) -> None:
+    _layout, settings = _seed_v2_settings(tmp_path)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        reopen_gate.evaluate_reopen_gate(
+            settings=settings, since_utc="2026-12-29T10:00:00"
+        )
+    assert (
+        supply.normalize_since_utc("2026-12-29T18:00:00+08:00")
+        == "2026-12-29T10:00:00+00:00"
+    )
+    assert (
+        supply.normalize_since_utc("2026-12-29T10:00:00Z")
+        == "2026-12-29T10:00:00+00:00"
+    )

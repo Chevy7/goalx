@@ -1953,15 +1953,15 @@ class CorpusStore:
         记进告警。不在这里吞——本模块不记日志，吞掉后「库坏了 / 被锁」与
         「库不在」在告警里就分不出来了。
         """
-        # 路径经 as_uri 百分号编码：URI 里裸的 ? # % 会被当成查询串/片段/转义，
-        # mode 参数被吃掉时缺省的建库旗就回来了（会在错的路径上建出空库）
-        uri = f"{self.checkpoint_path.resolve().as_uri()}?mode=rw"
+        if not self.checkpoint_path.is_file():
+            return None
         try:
-            conn = sqlite3.connect(uri, uri=True)
+            conn = sqlite3.connect(readonly_sqlite_uri(self.checkpoint_path), uri=True)
         except sqlite3.OperationalError:
             return None
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout = 15000")
             if not table_exists(conn, "srct_shift_matches"):
                 return None
             return _shift_rows(conn)

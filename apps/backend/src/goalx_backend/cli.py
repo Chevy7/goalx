@@ -1544,6 +1544,7 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
             if args.research_db_path
             else settings.research_db_path
         ),
+        storage_mode=args.storage_mode or settings.storage_mode,
         corpus_root=settings.corpus_root,
         scheduler_only=args.only,
         web_dist_dir=web_dist_dir,
@@ -4409,6 +4410,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     deploy_parser.add_argument("--log-dir", default=None)
     deploy_parser.add_argument("--db-path", default=None)
     deploy_parser.add_argument("--research-db-path", default=None)
+    deploy_parser.add_argument(
+        "--storage-mode", choices=("auto", "legacy", "v2"), default=None
+    )
     deploy_parser.add_argument("--only", default=None)
     deploy_parser.add_argument("--web-dist", default=None)
     deploy_parser.add_argument("--load", action="store_true")

@@ -541,11 +541,23 @@ def _parse_receipt(row: sqlite3.Row, cut: datetime) -> Official | None:
     return menu
 
 
+def normalize_since_utc(since_utc: str) -> str:
+    """Validate and normalize an ISO-8601 aware timestamp to UTC for SQLite bounds."""
+    parsed = datetime.fromisoformat(since_utc)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"since_utc must be timezone-aware ISO-8601: {since_utc!r}")
+    utc_dt = parsed.astimezone(UTC)
+    return utc_dt.isoformat(
+        timespec="seconds" if utc_dt.microsecond == 0 else "microseconds"
+    )
+
+
 def forward_decision_cuts(
     conn: sqlite3.Connection, *, since_utc: str | None = None
 ) -> tuple[list[datetime], int]:
     """Return distinct ``sporttery-published`` cuts and ``srct-decision`` count."""
     if since_utc is not None:
+        normalized_since = normalize_since_utc(since_utc)
         rows = conn.execute(
             """
             SELECT observed_at, summary, raw_sha256
@@ -553,7 +565,7 @@ def forward_decision_cuts(
             WHERE source = ? AND parse_version = ? AND observed_at >= ?
             ORDER BY observed_at ASC, id ASC
             """,
-            (_ACK, _VERSION, since_utc),
+            (_ACK, _VERSION, normalized_since),
         ).fetchall()
         srct_count = int(
             conn.execute(
@@ -561,7 +573,7 @@ def forward_decision_cuts(
                 SELECT COUNT(*) FROM quote_observations
                 WHERE source = ? AND parse_version = ? AND observed_at >= ?
                 """,
-                (_LIVE, _VERSION, since_utc),
+                (_LIVE, _VERSION, normalized_since),
             ).fetchone()[0]
         )
     else:
