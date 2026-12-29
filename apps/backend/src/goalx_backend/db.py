@@ -222,15 +222,25 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
     if readonly:
         uri = readonly_sqlite_uri(resolved)
         conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
-        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA query_only=ON")
+        try:
+            conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA query_only=ON")
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+        except BaseException:
+            conn.close()
+            raise
     else:
         resolved.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(resolved, check_same_thread=False)
-        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode=WAL")
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+        except BaseException:
+            conn.close()
+            raise
     return conn
 
 
@@ -537,15 +547,19 @@ def open_checkpoint_sqlite(checkpoint_path: Path) -> tuple[sqlite3.Connection, b
         return conn, True
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(checkpoint_path, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
-    for attempt in range(3):
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            break
-        except sqlite3.OperationalError:
-            if attempt == 2:  # noqa: PLR2004
-                conn.close()
-                raise
-            time.sleep(0.1)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+        for attempt in range(3):
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" not in msg and "busy" not in msg) or attempt == 2:  # noqa: PLR2004
+                    raise
+                time.sleep(0.1)
+    except BaseException:
+        conn.close()
+        raise
     return conn, False

@@ -283,7 +283,7 @@ def test_v2_corpus_store_duckdb_and_core_backup(
 
     for con in (
         corpus_duckdb.connect(settings),
-        corpus_duckdb.connect_lockfree(settings),
+        corpus_duckdb.connect_lockfree(settings, attach_sqlite=True),
     ):
         try:
             assert (
@@ -337,3 +337,76 @@ def test_v2_corpus_store_duckdb_and_core_backup(
     assert receipt["status"] == "completed"
     assert receipt["included_dbs"] == list(CORE_BACKUP_DOMAINS)
     assert set(ALL_STORAGE_DOMAINS) == {"workstation", "reference", "catalog"}
+
+
+def test_v2_lockfree_reader_and_scheduler_do_not_poison_wal_across_subprocesses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lock-free Parquet reader + scheduler must not cancel WAL fcntl locks."""
+    import subprocess
+    import sys
+
+    from goalx_backend import schedules
+
+    layout, settings = _build_v2_fixture(tmp_path)
+    monkeypatch.setattr(db, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        corpus_store, "resolve_checkpoint_db_path", lambda _r: layout.catalog_db_path
+    )
+
+    store = corpus_store.CorpusStore(settings.corpus_root)
+    try:
+        sched = schedules.EmbeddedScheduler([], store, auto_catchup=False)
+        sched._safe_record_start("job-a", started_at="2026-12-29T14:00:00+00:00")
+        assert store._conn is None
+
+        # Simulate an active ReadOnlyDbDep request holding v2 attached WAL locks.
+        ro_conn = db.connect(layout.workstation_db_path, readonly=True)
+        try:
+            with corpus_duckdb.reader(settings) as duck_con:
+                assert duck_con is not None
+                assert duck_con.execute(
+                    f"SELECT count(*) FROM {srct_silver.FIXTURE_DATASET}"
+                ).fetchone() == (1,)
+                assert corpus_duckdb.hist_matches_count(duck_con) is None
+
+            # Simulate an external CLI process writing and closing catalog.sqlite.
+            cat_path = layout.catalog_db_path.resolve().as_posix()
+            subprocess.run(  # noqa: S603
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import sqlite3; "
+                        f"c = sqlite3.connect({cat_path!r}); "
+                        'c.execute("INSERT INTO dataset_watermarks '
+                        "(job_key, last_started_at, last_status, updated_at) "
+                        "VALUES ('cli-job', '2026-12-29T14:01:00+00:00', 'ok', "
+                        "'2026-12-29T14:01:00+00:00')\"); "
+                        "c.commit(); c.close()"
+                    ),
+                ],
+                check=True,
+                timeout=15,
+            )
+        finally:
+            ro_conn.close()
+
+        # Parent process fresh reads and scheduler finish writes MUST succeed.
+        fresh_ro = db.connect(layout.workstation_db_path, readonly=True)
+        try:
+            cnt = fresh_ro.execute(
+                "SELECT COUNT(*) FROM catalog.dataset_watermarks"
+            ).fetchone()[0]
+            assert cnt == 2
+        finally:
+            fresh_ro.close()
+
+        sched._safe_record_finish(
+            "job-a",
+            status="ok",
+            finished_at="2026-12-29T14:02:00+00:00",
+        )
+        assert store._conn is None
+    finally:
+        store.close()

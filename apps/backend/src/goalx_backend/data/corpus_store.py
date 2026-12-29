@@ -2881,6 +2881,14 @@ class CorpusStore:
         )
         conn.commit()
 
+    def __enter__(self) -> CorpusStore:
+        """进入上下文时返回句柄（退出自动关闭 checkpoint 连接）。"""
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """退出上下文时关闭 checkpoint 连接。"""
+        self.close()
+
     def close(self) -> None:
         """关 checkpoint 连接（树文件保留）。"""
         if self._conn is not None:

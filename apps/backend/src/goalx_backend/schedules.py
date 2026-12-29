@@ -264,11 +264,18 @@ class EmbeddedScheduler:
         self._last_wakeup_jump_seconds: float | None = None
         self._running = False
 
+    def _close_store(self) -> None:
+        close_fn = getattr(self._store, "close", None)
+        if callable(close_fn):
+            close_fn()
+
     def _safe_record_start(self, job_key: str, *, started_at: str) -> None:
         try:
             self._store.record_job_start(job_key, started_at=started_at)
         except sqlite3.Error as exc:
             logger.warning("watermark start write failed for {}: {}", job_key, exc)
+        finally:
+            self._close_store()
 
     def _safe_record_finish(
         self,
@@ -289,6 +296,8 @@ class EmbeddedScheduler:
             )
         except sqlite3.Error as exc:
             logger.warning("watermark finish write failed for {}: {}", job_key, exc)
+        finally:
+            self._close_store()
 
     async def execute_job(
         self,
@@ -356,6 +365,8 @@ class EmbeddedScheduler:
             except sqlite3.Error as exc:
                 logger.warning("scheduler catchup skipped (watermark read): {}", exc)
                 return []
+            finally:
+                self._close_store()
             missed = detect_missed_jobs(
                 now, self._jobs, watermarks, lookback_hours=lookback_hours
             )
@@ -434,6 +445,8 @@ class EmbeddedScheduler:
                 )
         except sqlite3.Error as exc:
             logger.warning("orphan watermark recovery skipped: {}", exc)
+        finally:
+            self._close_store()
         self._scheduler.start()
         self._running = True
         if self._auto_catchup:

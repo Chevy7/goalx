@@ -187,7 +187,16 @@ def test_lockfree_reader_succeeds_under_cross_process_duckdb_write_lock(
         with pytest.raises(duckdb.IOException):
             corpus_duckdb.connect(settings)
         # Lock-free :memory: Parquet reader MUST succeed immediately and stay read-only.
+        # Default lock-free reader serves Parquet views without attaching SQLite
+        # (prevents dual-libsqlite3 POSIX fcntl lock cancellation in-process).
         with corpus_duckdb.reader(settings) as con:
+            assert con is not None
+            assert con.execute(
+                f"SELECT count(*) FROM {srct_silver.FIXTURE_DATASET}"
+            ).fetchone() == (2,)
+            assert corpus_duckdb.hist_matches_count(con) is None
+        # Explicit attach_sqlite=True keeps cross-face CLI read-only ATTACH working.
+        with corpus_duckdb.reader(settings, attach_sqlite=True) as con:
             assert con is not None
             row = con.execute(
                 f"SELECT count(*) FROM {srct_silver.FIXTURE_DATASET}"

@@ -144,7 +144,7 @@ def srct_coach_agreement(
         "corpus_available": False,
         "method": _METHOD_NOTE,
     }
-    with corpus_duckdb.reader(settings or get_settings()) as con:
+    with corpus_duckdb.reader(settings or get_settings(), attach_sqlite=True) as con:
         if con is None:
             return report
         raw_rows = con.execute(
