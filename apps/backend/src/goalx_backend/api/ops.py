@@ -403,7 +403,10 @@ def get_ops_identity_ledger(
     """Return 14-day identity daily ledger grid and 7-day closure status."""
     settings = _request_settings(request)
     store = CorpusStore(settings.corpus_root)
-    payload = ops_sentinel.identity_ledger_window(store, days=days)
+    try:
+        payload = ops_sentinel.identity_ledger_window(store, days=days)
+    finally:
+        store.close()
     return IdentityLedgerWindowView.model_validate(payload)
 
 

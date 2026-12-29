@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 # 测试不继承本地部署配置（票 37：本地 .env 冻结的采集范围会改变采集行为）
 os.environ["GOALX_ODDS_API_SPORT_SCOPE"] = ""
+os.environ["GOALX_STORAGE_MODE"] = "auto"
 
 # 测试隔离默认约束（report-audit-20261104 票 10①）：Settings 的存储路径
 # 默认值整体钉进会话临时目录——部分构造（只传 db_path）不再把研究库/

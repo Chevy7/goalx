@@ -284,12 +284,17 @@ def connect(settings: Settings) -> duckdb.DuckDBPyConnection:
     return con
 
 
-def connect_lockfree(settings: Settings) -> duckdb.DuckDBPyConnection:
+def connect_lockfree(
+    settings: Settings, *, attach_sqlite: bool = False
+) -> duckdb.DuckDBPyConnection:
     """
-    无锁只读连接：`:memory:` 直挂已发布 Silver/Gold Parquet 视图 + 只读 goalx。
+    无锁只读连接：`:memory:` 直挂已发布 Silver/Gold Parquet 视图（按需挂 SQLite）。
 
     永不打开磁盘上的持久化 `corpus.duckdb` 或 `checkpoint.db` 文件，避免与
-    `build_corpus_duckdb` / 08:10 remat / 夜班写入争抢锁。若语料树内无任何已发布
+    `build_corpus_duckdb` / 08:10 remat / 夜班写入争抢锁。默认 ``attach_sqlite=False``：
+    不经 DuckDB ``sqlite_scanner`` 打开 SQLite，杜绝双 ``libsqlite3`` 在 ``close()``
+    时互相清除 POSIX ``fcntl`` WAL 锁导致 ``disk I/O error``；
+    仅独立 CLI 跨面对账显式传 ``attach_sqlite=True``。若语料树内无任何已发布
     Parquet，抛 `FileNotFoundError` 供 `reader()` 降级为 `None`（且不在空语料根下建
     tmp/）。调用方负责 close()。
     """
@@ -308,7 +313,8 @@ def connect_lockfree(settings: Settings) -> duckdb.DuckDBPyConnection:
             raise FileNotFoundError(
                 f"no published silver/gold parquet under {settings.corpus_root}"
             )
-        _attach_running_face(con, settings)
+        if attach_sqlite:
+            _attach_running_face(con, settings)
     except BaseException:
         con.close()
         raise
@@ -317,17 +323,23 @@ def connect_lockfree(settings: Settings) -> duckdb.DuckDBPyConnection:
 
 @contextmanager
 def reader(
-    settings: Settings | None = None,
+    settings: Settings | None = None, *, attach_sqlite: bool = False
 ) -> Generator[duckdb.DuckDBPyConnection | None]:
     """
     请求域无锁只读连接：`:memory:` 直读已发布 Parquet 视图，缺席降级 None。
 
     不打开持久化 `corpus.duckdb`，因此不会与 `build_corpus_duckdb` / 08:10
-    remat 互相阻塞；按请求开合，不缓存进程级连接。
+    remat 互相阻塞；按请求开合，不缓存进程级连接。默认不 ATTACH SQLite
+    （仅显式 ``attach_sqlite=True`` 的独立 CLI 跨面对账才挂只读 SQLite 面）。
     """
     con: duckdb.DuckDBPyConnection | None
     try:
-        con = connect_lockfree(settings or get_settings())
+        resolved = settings or get_settings()
+        con = (
+            connect_lockfree(resolved, attach_sqlite=True)
+            if attach_sqlite
+            else connect_lockfree(resolved)
+        )
     except (duckdb.Error, OSError) as exc:
         logger.warning("corpus reader degraded: {}", exc)
         con = None

@@ -96,9 +96,13 @@ def open_readonly_sqlite(
         check_same_thread=False,
         timeout=timeout_seconds,
     )
-    conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
-    conn.execute("PRAGMA query_only=ON")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA query_only=ON")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -121,10 +125,14 @@ def open_domain_sqlite(
         conn = sqlite3.connect(
             readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
         )
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA query_only=ON")
-        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA foreign_keys=ON")
+        except BaseException:
+            conn.close()
+            raise
         return conn
     resolved.parent.mkdir(parents=True, exist_ok=True)
     # Open writable v2 connections as file: URIs so peer ATTACH calls can use
@@ -132,19 +140,28 @@ def open_domain_sqlite(
     conn = sqlite3.connect(
         _writable_sqlite_uri(resolved), uri=True, check_same_thread=False
     )
-    conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
-    _wal_attempts = 3
-    for attempt in range(_wal_attempts):
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            break
-        except sqlite3.OperationalError:
-            if attempt == _wal_attempts - 1:
-                logger.warning("域库 {} WAL 设置让位（并发首开）：{}", domain, resolved)
-            time.sleep(0.1)
-    conn.execute(f"PRAGMA synchronous={synchronous_mode(domain)}")
-    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
+        _wal_attempts = 3
+        for attempt in range(_wal_attempts):
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if "locked" not in msg and "busy" not in msg:
+                    raise
+                if attempt == _wal_attempts - 1:
+                    logger.warning(
+                        "域库 {} WAL 设置让位（并发首开）：{}", domain, resolved
+                    )
+                time.sleep(0.1)
+        conn.execute(f"PRAGMA synchronous={synchronous_mode(domain)}")
+        conn.execute("PRAGMA foreign_keys=ON")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
