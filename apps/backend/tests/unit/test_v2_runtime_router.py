@@ -264,8 +264,17 @@ def test_v2_fastapi_probes_and_endpoints(tmp_path: Path) -> None:
 def test_v2_corpus_store_duckdb_and_core_backup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from types import SimpleNamespace
+
+    from goalx_backend import storage_backup
+
     layout, settings = _build_v2_fixture(tmp_path)
     monkeypatch.setattr(db, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        storage_backup.shutil,
+        "disk_usage",
+        lambda _p: SimpleNamespace(total=10**12, used=0, free=10**12),
+    )
 
     store = corpus_store.CorpusStore(settings.corpus_root)
     try:
@@ -533,24 +542,35 @@ def test_relocate_rag_embeddings_low_peak_spool_and_idempotency(
 ) -> None:
     """Relocation compacts workstation, populates catalog, and is idempotent."""
     import fcntl
+    from types import SimpleNamespace
 
     layout = _seed_pre_relocation_workstation(tmp_path, monkeypatch)
+    big_disk = lambda _p: SimpleNamespace(total=10**12, used=0, free=10**12)  # noqa: E731
 
-    dry = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=True)
-    assert dry["status"] == "dry_run"
-    assert dry["workstation_has_rag_embeddings"] is True
-    assert dry["workstation_rag_rows"] == 2
-    assert dry["catalog_rag_rows"] == 0
-    assert dry["would_fail_active_lock"] is False
+    dry = storage_migration_v2.relocate_rag_embeddings(
+        layout, dry_run=True, disk_usage_fn=big_disk
+    )
+    assert (
+        dry["status"],
+        dry["workstation_has_rag_embeddings"],
+        dry["workstation_rag_rows"],
+        dry["catalog_rag_rows"],
+        dry["would_fail_active_lock"],
+        dry["would_fail_low_disk"],
+    ) == ("dry_run", True, 2, 0, False, False)
 
     lock_file = layout.runtime_dir / "watchdog.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     with lock_file.open("w", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         with pytest.raises(storage_migration_v2.ActiveLockError):
-            storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+            storage_migration_v2.relocate_rag_embeddings(
+                layout, dry_run=False, disk_usage_fn=big_disk
+            )
 
-    res = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+    res = storage_migration_v2.relocate_rag_embeddings(
+        layout, dry_run=False, disk_usage_fn=big_disk
+    )
     assert res["status"] == "completed"
     assert res["relocated_rows"] == 2
     assert res["catalog_rag_rows"] == 2
@@ -592,17 +612,27 @@ def test_relocate_rag_embeddings_low_peak_spool_and_idempotency(
     finally:
         rag_con.close()
 
-    noop = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+    noop = storage_migration_v2.relocate_rag_embeddings(
+        layout, dry_run=False, disk_usage_fn=big_disk
+    )
     assert noop["status"] == "noop_already_relocated"
     assert noop["catalog_rag_rows"] == 2
 
 
-def test_relocate_rag_embeddings_resumes_from_verified_spool(tmp_path: Path) -> None:
+def test_relocate_rag_embeddings_resumes_from_verified_spool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Crash-resume imports pending verified spool after workstation compaction."""
     import gzip
     import hashlib
     import json
+    from types import SimpleNamespace
 
+    monkeypatch.setattr(
+        storage_migration_v2.shutil,
+        "disk_usage",
+        lambda _p: SimpleNamespace(total=10**12, used=0, free=10**12),
+    )
     layout = StorageLayout(state_root=tmp_path / "state", lake_root=tmp_path / "lake")
     storage_schemas.init_storage_v2(layout)
     spool = layout.catalog_dir / ".rag_embeddings_spool.jsonl.gz"
@@ -625,10 +655,21 @@ def test_relocate_rag_embeddings_resumes_from_verified_spool(tmp_path: Path) -> 
     with gzip.open(spool, "wt", encoding="utf-8") as handle:
         handle.write(line)
     meta.write_text(
+        json.dumps({"rows": 1, "sha256": "0" * 64}),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        storage_migration_v2.StorageMigrationError, match="checksum mismatch"
+    ):
+        storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
+    assert spool.exists()
+    with sqlite3.connect(layout.catalog_db_path) as check:
+        assert check.execute("SELECT COUNT(*) FROM rag_embeddings").fetchone() == (0,)
+
+    meta.write_text(
         json.dumps({"rows": 1, "sha256": hashlib.sha256(line.encode()).hexdigest()}),
         encoding="utf-8",
     )
-
     resumed = storage_migration_v2.relocate_rag_embeddings(layout, dry_run=False)
     assert resumed["status"] == "completed"
     assert resumed["relocated_rows"] == 1
@@ -640,3 +681,91 @@ def test_relocate_rag_embeddings_resumes_from_verified_spool(tmp_path: Path) -> 
         assert check.execute(
             "SELECT item_id FROM rag_embeddings WHERE item_id = 'L-02'"
         ).fetchone() == ("L-02",)
+
+
+def test_relocate_rag_embeddings_guards_and_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Version mismatch, extra columns, and low disk fail closed; CLI round-trips."""
+    import json
+    from types import SimpleNamespace
+
+    from goalx_backend import cli
+
+    layout = _seed_pre_relocation_workstation(tmp_path, monkeypatch)
+    big_disk = lambda _p: SimpleNamespace(total=10**12, used=0, free=10**12)  # noqa: E731
+    tiny_disk = lambda _p: SimpleNamespace(total=10**12, used=10**12 - 1024, free=1024)  # noqa: E731
+
+    # Low disk fails closed before creating spool.
+    with pytest.raises(
+        storage_migration_v2.StorageMigrationError, match="Insufficient free disk"
+    ):
+        storage_migration_v2.relocate_rag_embeddings(
+            layout, dry_run=False, disk_usage_fn=tiny_disk
+        )
+    assert not (layout.catalog_dir / ".rag_embeddings_spool.jsonl.gz").exists()
+
+    # Future user_version fails closed without modifying workstation.sqlite.
+    with sqlite3.connect(layout.workstation_db_path) as conn:
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    with pytest.raises(
+        storage_migration_v2.StorageMigrationError, match="user_version=2"
+    ):
+        storage_migration_v2.relocate_rag_embeddings(
+            layout, dry_run=False, disk_usage_fn=big_disk
+        )
+    with sqlite3.connect(layout.workstation_db_path) as conn:
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute("ALTER TABLE bets ADD COLUMN extra_unmapped TEXT")
+        conn.commit()
+
+    # Unexpected column on workstation table fails closed without silently dropping it.
+    with pytest.raises(
+        storage_migration_v2.StorageMigrationError, match="extra_unmapped"
+    ):
+        storage_migration_v2.relocate_rag_embeddings(
+            layout, dry_run=False, disk_usage_fn=big_disk
+        )
+
+    # Clean fixture round-trips through CLI --dry-run and --yes.
+    cli_layout = _seed_pre_relocation_workstation(tmp_path / "cli", monkeypatch)
+    monkeypatch.setattr(storage_migration_v2.shutil, "disk_usage", big_disk)
+    monkeypatch.setattr(
+        storage_migration_v2,
+        "probe_active_locks",
+        lambda *_a, **_kw: [],
+    )
+    assert (
+        cli.main(
+            [
+                "ops",
+                "relocate-rag-embeddings",
+                "--state-root",
+                str(cli_layout.state_root),
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    dry_out = json.loads(capsys.readouterr().out)
+    assert dry_out["status"] == "dry_run"
+    assert dry_out["would_fail_low_disk"] is False
+
+    assert (
+        cli.main(
+            [
+                "ops",
+                "relocate-rag-embeddings",
+                "--state-root",
+                str(cli_layout.state_root),
+                "--yes",
+            ]
+        )
+        == 0
+    )
+    yes_out = json.loads(capsys.readouterr().out)
+    assert yes_out["status"] == "completed"
+    assert yes_out["relocated_rows"] == 2
