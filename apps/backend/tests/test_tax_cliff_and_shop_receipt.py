@@ -210,7 +210,7 @@ def test_portfolio_kelly_merges_same_direction_and_respects_cliff() -> None:
             ),
         ],
     )
-    assert resp.method == "exact_joint"
+    assert resp.method == "exact_state_tree"
     for alloc in resp.allocations:
         assert alloc.dead_zone_blocked is False
         assert alloc.recommended_stake % 2 == 0
@@ -257,9 +257,12 @@ def test_portfolio_kelly_shrinks_high_uncertainty_and_handles_neg_ev() -> None:
             )
         ],
     )
+    # Single-haircut discipline (Ex-V4-8): no double Baker-McHale shrinkage cliff.
+    assert high_sigma.allocations[0].baker_mchale_shrink == 1.0
+    assert low_sigma.allocations[0].baker_mchale_shrink == 1.0
     assert (
-        high_sigma.allocations[0].baker_mchale_shrink
-        < low_sigma.allocations[0].baker_mchale_shrink
+        high_sigma.allocations[0].p_conservative
+        < low_sigma.allocations[0].p_conservative
     )
     assert (
         high_sigma.allocations[0].recommended_stake
@@ -527,7 +530,8 @@ def test_portfolio_kelly_includes_existing_prize_and_overflow_budget() -> None:
             for i in range(12)
         ],
     )
-    assert resp.method == "exact_top10_plus_individual"
+    # 12 independent binary tickets = 2^12 = 4096 exact state-tree states.
+    assert resp.method == "exact_state_tree"
     assert resp.total_stake < resp.bankroll
     g0 = next(a for a in resp.allocations if a.ticket_id == "g0")
     assert g0.merged_group_gross_prize <= 10_000.0

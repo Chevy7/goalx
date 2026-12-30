@@ -7,8 +7,12 @@
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import math
+import random
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -19,7 +23,12 @@ from goalx_backend.betting.tax import (
     TAX_FREE_THRESHOLD,
     tax_on_prize,
 )
-from goalx_backend.markets import BASE_TICKET_YUAN
+from goalx_backend.markets import BASE_TICKET_YUAN, single_ticket_payout_cap
+from goalx_backend.modelling.score_matrix import (
+    HALF_SPLIT,
+    ScoreMatrix,
+    matrix_from_lambdas,
+)
 from goalx_backend.settlement import (
     LegSpec,
     ResultFacts,
@@ -29,10 +38,62 @@ from goalx_backend.settlement import (
 
 DEAD_ZONE_UPPER_PRIZE = round(TAX_FREE_THRESHOLD / (1.0 - INCIDENTAL_TAX_RATE), 2)
 _EPS = 1e-12
-_MAX_EXACT_JOINT_GROUPS = 10
+_MAX_EXACT_STATES = 4096
 _MAX_COORDINATE_PASSES = 6
+_DEFAULT_MC_SAMPLES = 8192
+_DEFAULT_MC_SEED = 20261230
+_IPF_ITERS = 80
+_IPF_TOL = 1e-9
+_MIN_HAFU_CELL_PROB = 1e-12
+_SCORE_DETERMINED_MARKETS: frozenset[str] = frozenset({"had", "hhad", "ttg", "crs"})
+_HAFU_MARKETS: frozenset[str] = frozenset({"hafu", "htft6"})
+_SAMPLE_SCORELINES: tuple[ResultFacts, ...] = tuple(
+    ResultFacts(home_goals=h, away_goals=a)
+    for h, a in sorted(
+        {(h, a) for h in range(8) for a in range(8)}
+        | {
+            (6, 0),
+            (6, 3),
+            (5, 3),
+            (0, 6),
+            (3, 6),
+            (3, 5),
+            (4, 4),
+            (5, 5),
+            (10, 0),
+            (0, 10),
+        }
+    )
+)
 
 TaxZone = Literal["tax_free", "dead_zone", "above_cliff"]
+PortfolioKellyMethod = Literal[
+    "exact_joint",
+    "exact_top10_plus_individual",
+    "exact_state_tree",
+    "stratified_mc",
+]
+
+
+@dataclass(frozen=True)
+class TaxLegRef:
+    """Leg identity for same-fixture mutual-exclusion checks."""
+
+    fixture_id: int
+    market_code: str
+    selection_code: str
+    goal_line: float | None = None
+
+
+@dataclass(frozen=True)
+class OpenLiveTaxBet:
+    """Open live fixed-odds bet contributing to its Jingcai tax-group exposure."""
+
+    bet_id: int
+    tax_group: str
+    stake: float
+    gross_prize: float
+    legs: tuple[TaxLegRef, ...]
 
 
 def _floor_even_yuan(value: float) -> float:
@@ -268,7 +329,7 @@ def evaluate_tax_cliff(
 
 
 class PortfolioTicketInput(BaseModel):
-    """Baker-McHale 并发组合凯利单张候选票。"""
+    """并发组合凯利单张候选票（支持可选腿描述以启用互斥赛果状态树）。"""
 
     ticket_id: str = Field(min_length=1, max_length=120)
     tax_group: str = Field(min_length=1, max_length=64)
@@ -278,6 +339,8 @@ class PortfolioTicketInput(BaseModel):
     p_lower: float | None = Field(default=None, ge=0.0, le=1.0)
     sigma_p: float = Field(default=0.0, ge=0.0, le=0.5)
     existing_group_prize: float = Field(default=0.0, ge=0.0, le=1e9)
+    legs: tuple[TaxLegRef, ...] = ()
+    leg_probs: tuple[float, ...] = ()
 
     @field_validator("leg_odds")
     @classmethod
@@ -308,463 +371,1043 @@ class PortfolioKellyResponse(BaseModel):
     total_stake: float
     expected_tax: float
     expected_after_tax_log_growth: float
-    method: Literal["exact_joint", "exact_top10_plus_individual"]
+    method: PortfolioKellyMethod
+    mc_std_error: float | None = None
     allocations: list[PortfolioTicketAllocation]
 
 
-def _baker_mchale_shrink(p_hat: float, sigma_p: float) -> float:
-    """Baker-McHale (2013) 概率不确定性收缩系数。"""
-    if sigma_p <= 0.0:
-        return 1.0
-    denom = max(p_hat * (1.0 - p_hat), 1e-6)
-    return 1.0 / (1.0 + (sigma_p * sigma_p) / denom)
+def _leg_hits_score(leg: TaxLegRef, score: ResultFacts) -> bool:
+    outcome = judge_leg(
+        LegSpec(
+            fixture_id=leg.fixture_id,
+            market_code=leg.market_code,
+            selection_code=leg.selection_code,
+            locked_odds=2.0,
+            goal_line=leg.goal_line,
+        ),
+        score,
+    )
+    return outcome.hit is True
 
 
-def _eval_mask_state(
-    mask: int,
-    group_probs: list[float],
-    group_prizes: list[float],
-    group_tax_groups: list[str],
-    existing_by_tax_group: dict[str, float],
-    base_wealth: float,
-    bankroll: float,
-) -> tuple[float, float] | None:
-    """单个联合命中掩码状态下的 (概率加权税额, 概率加权对数增长)。"""
-    state_prob = 1.0
-    tax_group_gross: dict[str, float] = defaultdict(float, existing_by_tax_group)
-    for bit in range(len(group_probs)):
-        if mask & (1 << bit):
-            state_prob *= group_probs[bit]
-            tax_group_gross[group_tax_groups[bit]] += group_prizes[bit]
-        else:
-            state_prob *= 1.0 - group_probs[bit]
-    if state_prob <= 0.0:
-        return 0.0, 0.0
-    state_tax = 0.0
-    state_net_prize = 0.0
-    for tg, g_gross in tax_group_gross.items():
-        t_amt, net_amt = tax_on_prize(g_gross)
-        ex_tax, ex_net = tax_on_prize(existing_by_tax_group.get(tg, 0.0))
-        state_tax += max(0.0, t_amt - ex_tax)
-        state_net_prize += net_amt - ex_net
-    final_wealth = base_wealth + state_net_prize
-    if final_wealth <= 0.0:
+def _official_payout_cap_stake(n_legs: int, base_ticket_prize: float) -> float | None:
+    """官方过关单票奖金封顶对应的最大偶数元注额（单关无过关封顶返回 None）。"""
+    cap = single_ticket_payout_cap(n_legs)
+    if cap is None or base_ticket_prize <= 0.0:
         return None
-    return state_prob * state_tax, state_prob * math.log(final_wealth / bankroll)
+    return _floor_even_yuan((float(cap) / base_ticket_prize) * float(BASE_TICKET_YUAN))
 
 
-def _group_expected_metrics(
-    *,
-    bankroll: float,
-    stakes_by_idx: dict[int, float],
-    ticket_meta: dict[int, tuple[float, float, float, float, str, str]],
-    joint_groups: list[tuple[str, list[int]]],
-    all_total_stake: float,
-    existing_by_tax_group: dict[str, float] | None = None,
-) -> tuple[float, float]:
-    """在独立相关性组联合分布下计算期望税负与期望税后对数资金增长率。"""
-    if not joint_groups:
-        return 0.0, 0.0
-    base_wealth = bankroll - all_total_stake
-    if base_wealth <= 0.0:
-        return float("inf"), float("-inf")
-    existing_map = existing_by_tax_group or {}
-    group_probs = [
-        min(ticket_meta[idx][1] for idx in members) for _, members in joint_groups
-    ]
-    group_prizes = [
-        sum(
-            (stakes_by_idx.get(idx, 0.0) / float(BASE_TICKET_YUAN))
-            * ticket_meta[idx][0]
-            for idx in members
-        )
-        for _, members in joint_groups
-    ]
-    group_tax_groups = [tg for tg, _ in joint_groups]
-
-    expected_tax = 0.0
-    expected_log_growth = 0.0
-    for mask in range(1 << len(joint_groups)):
-        res = _eval_mask_state(
-            mask,
-            group_probs,
-            group_prizes,
-            group_tax_groups,
-            existing_map,
-            base_wealth,
-            bankroll,
-        )
-        if res is None:
-            return float("inf"), float("-inf")
-        expected_tax += res[0]
-        expected_log_growth += res[1]
-    return expected_tax, expected_log_growth
+def _above_cliff_min_even_stake(
+    base_ticket_prize: float,
+    same_group_existing_prize: float,
+) -> float:
+    """跨过 (¥10,000, ¥12,500] 死区所需的最小偶数元注额。"""
+    remaining = DEAD_ZONE_UPPER_PRIZE - max(0.0, same_group_existing_prize)
+    if remaining <= 0.0 or base_ticket_prize <= 0.0:
+        return float(BASE_TICKET_YUAN)
+    raw_mult = math.floor(remaining / base_ticket_prize + _EPS) + 1
+    stake = max(BASE_TICKET_YUAN, raw_mult * BASE_TICKET_YUAN)
+    while (
+        (stake / BASE_TICKET_YUAN) * base_ticket_prize + same_group_existing_prize
+    ) <= (DEAD_ZONE_UPPER_PRIZE + _EPS):
+        stake += BASE_TICKET_YUAN
+    return float(stake)
 
 
-def _candidate_grid(cap: float, target: float) -> list[float]:
-    """生成包含 0、target 附近与 cap 的有界偶数元候选网格。"""
-    vals: set[float] = {0.0}
-    hi = _floor_even_yuan(cap)
-    if hi >= BASE_TICKET_YUAN:
-        vals.add(hi)
-    tgt = _floor_even_yuan(min(max(0.0, target), hi))
-    if tgt >= BASE_TICKET_YUAN:
-        vals.add(tgt)
+def _add_fractional_steps(vals: set[float], lo: float, hi: float) -> None:
+    span = hi - lo
     for frac in (0.1, 0.25, 0.4, 0.5, 0.65, 0.8, 0.9, 1.0):
-        step = _floor_even_yuan(hi * frac)
-        if step >= BASE_TICKET_YUAN:
+        step = _floor_even_yuan(lo + span * frac)
+        if lo <= step <= hi:
             vals.add(step)
-    return sorted(vals)
 
 
-def _best_stake_for_ticket(
-    state: _PortfolioState,
+def _above_cliff_candidates(pt: _PreparedTicket) -> set[float]:
+    if not (pt.ev_after > 0.0 and pt.j_after > 1.0):
+        return set()
+    lo2 = _floor_even_yuan(pt.band2_lo)
+    hi2 = _floor_even_yuan(pt.band2_hi)
+    if hi2 < lo2 or lo2 < BASE_TICKET_YUAN:
+        return set()
+    vals: set[float] = {lo2, hi2}
+    if lo2 + BASE_TICKET_YUAN <= hi2:
+        vals.add(lo2 + BASE_TICKET_YUAN)
+    if hi2 - BASE_TICKET_YUAN >= lo2:
+        vals.add(hi2 - BASE_TICKET_YUAN)
+    _add_fractional_steps(vals, lo2, hi2)
+    for center in (pt.taxed_opt, pt.taxed_full_opt):
+        for delta in (-BASE_TICKET_YUAN, 0, BASE_TICKET_YUAN):
+            cand = _floor_even_yuan(center + delta)
+            if lo2 <= cand <= hi2:
+                vals.add(cand)
+    return vals
+
+
+def _two_band_candidate_grid(
+    pt: _PreparedTicket,
     *,
-    idx: int,
-    eff_cap: float,
+    existing_prize: float,
+    band1_hi: float,
+) -> list[float]:
+    """生成免税带 [0, band1_hi] + 跨税阶带 [band2_lo, band2_hi] 双带偶数元网格。"""
+    vals: set[float] = {0.0}
+    hi1 = _floor_even_yuan(band1_hi)
+    if hi1 >= BASE_TICKET_YUAN:
+        vals.add(hi1)
+        if hi1 - BASE_TICKET_YUAN >= BASE_TICKET_YUAN:
+            vals.add(hi1 - BASE_TICKET_YUAN)
+        _add_fractional_steps(vals, float(BASE_TICKET_YUAN), hi1)
+    vals.update(_above_cliff_candidates(pt))
+    if existing_prize > _EPS:
+        return sorted(vals)
+    return sorted(
+        s
+        for s in vals
+        if s == 0.0
+        or not (
+            TAX_FREE_THRESHOLD + _EPS
+            < (s / float(BASE_TICKET_YUAN)) * pt.base_prize
+            <= DEAD_ZONE_UPPER_PRIZE + _EPS
+        )
+    )
+
+
+def _ipf_update_bit(
+    weights: list[float],
+    valid_masks: list[int],
+    bit_idx: int,
     target: float,
 ) -> float:
-    """在离散偶数元候选网格上为单票选取最大化期望税后对数增长的注额。"""
-    current_total = sum(state.stakes_by_idx.values())
-    best_stake = state.stakes_by_idx[idx]
-    _, best_growth = _group_expected_metrics(
-        bankroll=state.bankroll,
-        stakes_by_idx=state.stakes_by_idx,
-        ticket_meta=state.ticket_meta,
-        joint_groups=state.joint_groups,
-        all_total_stake=current_total,
-        existing_by_tax_group=state.existing_by_tax_group,
+    bit = 1 << bit_idx
+    hit_sum = sum(w for w, m in zip(weights, valid_masks, strict=True) if m & bit)
+    miss_sum = sum(
+        w for w, m in zip(weights, valid_masks, strict=True) if not (m & bit)
     )
-    old = state.stakes_by_idx[idx]
-    for cand in _candidate_grid(eff_cap, target):
-        if cand == old:
-            continue
-        next_total = current_total - old + cand
-        if next_total >= state.bankroll:
-            continue
-        state.stakes_by_idx[idx] = cand
-        _, cand_growth = _group_expected_metrics(
-            bankroll=state.bankroll,
-            stakes_by_idx=state.stakes_by_idx,
-            ticket_meta=state.ticket_meta,
-            joint_groups=state.joint_groups,
-            all_total_stake=next_total,
-            existing_by_tax_group=state.existing_by_tax_group,
+    total = hit_sum + miss_sum
+    if total <= 0.0:
+        return 0.0
+    err = abs(hit_sum / total - target)
+    if target <= _EPS:
+        for i, m in enumerate(valid_masks):
+            if m & bit:
+                weights[i] = 0.0
+    elif target >= 1.0 - _EPS:
+        for i, m in enumerate(valid_masks):
+            if not (m & bit):
+                weights[i] = 0.0
+    elif hit_sum > 0.0 and miss_sum > 0.0:
+        scale_hit = target / hit_sum
+        scale_miss = (1.0 - target) / miss_sum
+        for i, m in enumerate(valid_masks):
+            weights[i] *= scale_hit if (m & bit) else scale_miss
+    return err
+
+
+def _ipf_fit_masks(
+    valid_masks: list[int],
+    target_probs: dict[int, float],
+) -> list[tuple[float, int]]:
+    """Max-entropy IPF fitting known leg marginals over physically realizable masks."""
+    if not valid_masks:
+        return [(1.0, 0)]
+    weights = [1.0] * len(valid_masks)
+    for _ in range(_IPF_ITERS):
+        max_err = max(
+            (
+                _ipf_update_bit(weights, valid_masks, b, t)
+                for b, t in target_probs.items()
+            ),
+            default=0.0,
         )
-        if cand_growth > best_growth + _EPS:
-            best_growth = cand_growth
-            best_stake = cand
-    state.stakes_by_idx[idx] = old
-    return best_stake
+        if max_err < _IPF_TOL:
+            break
+    total_w = sum(weights)
+    if total_w <= 0.0:
+        return [(1.0 / len(valid_masks), m) for m in valid_masks]
+    return [
+        (w / total_w, m) for w, m in zip(weights, valid_masks, strict=True) if w > _EPS
+    ]
+
+
+def _score_hit_bitmask(legs: list[TaxLegRef], facts: ResultFacts) -> int:
+    mask = 0
+    for bit_idx, lg in enumerate(legs):
+        if _leg_hits_score(lg, facts):
+            mask |= 1 << bit_idx
+    return mask
+
+
+def _matrix_hafu_states(
+    legs: list[TaxLegRef],
+    matrix: ScoreMatrix,
+    alpha_ht: float,
+) -> dict[int, float]:
+    size = len(matrix.grid)
+    half = matrix_from_lambdas(
+        matrix.lam_home * alpha_ht, matrix.lam_away * alpha_ht, size=size
+    )
+    second = matrix_from_lambdas(
+        matrix.lam_home * (1.0 - alpha_ht),
+        matrix.lam_away * (1.0 - alpha_ht),
+        size=size,
+    )
+    probs_by_mask: dict[int, float] = defaultdict(float)
+    for h1 in range(size):
+        for a1 in range(size):
+            ph = half[h1][a1]
+            if ph < _MIN_HAFU_CELL_PROB:
+                continue
+            for h2 in range(size):
+                for a2 in range(size):
+                    ps = second[h2][a2]
+                    if ps < _MIN_HAFU_CELL_PROB:
+                        continue
+                    facts = ResultFacts(
+                        home_goals=h1 + h2,
+                        away_goals=a1 + a2,
+                        half_home_goals=h1,
+                        half_away_goals=a1,
+                    )
+                    probs_by_mask[_score_hit_bitmask(legs, facts)] += ph * ps
+    return probs_by_mask
+
+
+def _matrix_fixture_states(
+    legs: list[TaxLegRef],
+    matrix: ScoreMatrix,
+    alpha_ht: float,
+) -> list[tuple[float, int]]:
+    """Coalesce a ScoreMatrix (or H1xH2 grid for hafu) by leg-hit bitmask."""
+    if any(lg.market_code in _HAFU_MARKETS for lg in legs):
+        probs_by_mask = _matrix_hafu_states(legs, matrix, alpha_ht)
+    else:
+        probs_by_mask = defaultdict(float)
+        size = len(matrix.grid)
+        for h in range(size):
+            for a in range(size):
+                p = matrix.grid[h][a]
+                if p > 0.0:
+                    facts = ResultFacts(home_goals=h, away_goals=a)
+                    probs_by_mask[_score_hit_bitmask(legs, facts)] += p
+    total = sum(probs_by_mask.values())
+    if total <= 0.0:
+        return [(1.0, 0)]
+    return [(p / total, m) for m, p in sorted(probs_by_mask.items()) if p > 0.0]
+
+
+def _independent_leg_states(
+    n_legs: int,
+    target_probs: dict[int, float],
+) -> list[tuple[float, int]]:
+    states: dict[int, float] = {0: 1.0}
+    for bit_idx in range(n_legs):
+        p = min(1.0, max(0.0, target_probs.get(bit_idx, 0.5)))
+        bit = 1 << bit_idx
+        nxt: dict[int, float] = defaultdict(float)
+        for m, pr in states.items():
+            if p > 0.0:
+                nxt[m | bit] += pr * p
+            if p < 1.0:
+                nxt[m] += pr * (1.0 - p)
+        states = dict(nxt)
+    return [(pr, m) for m, pr in sorted(states.items()) if pr > _EPS]
+
+
+def _mutually_exclusive_states(
+    n_legs: int,
+    target_probs: dict[int, float],
+) -> list[tuple[float, int]]:
+    known_sum = sum(target_probs.get(i, 0.0) for i in range(n_legs))
+    unknown_idxs = [i for i in range(n_legs) if i not in target_probs]
+    out_pairs: list[tuple[float, int]] = []
+    if known_sum <= 1.0 + _EPS:
+        rem = max(0.0, 1.0 - known_sum)
+        out_pairs.extend(
+            (target_probs[i], 1 << i)
+            for i in range(n_legs)
+            if i in target_probs and target_probs[i] > _EPS
+        )
+        if unknown_idxs and rem > _EPS:
+            share = (0.5 * rem) / len(unknown_idxs)
+            out_pairs.extend((share, 1 << i) for i in unknown_idxs if share > _EPS)
+            out_pairs.append((0.5 * rem, 0))
+        elif rem > _EPS:
+            out_pairs.append((rem, 0))
+    else:
+        out_pairs.extend(
+            (target_probs.get(i, 0.0) / known_sum, 1 << i)
+            for i in range(n_legs)
+            if target_probs.get(i, 0.0) > _EPS
+        )
+    total = sum(p for p, _ in out_pairs)
+    return [(p / total, m) for p, m in out_pairs] if total > 0.0 else [(1.0, 0)]
+
+
+def _synthetic_fixture_states(
+    legs: list[TaxLegRef],
+    target_probs: dict[int, float],
+) -> list[tuple[float, int]]:
+    """Build atomic states from realizable scorelines when no ScoreMatrix is given."""
+    n_legs = len(legs)
+    if n_legs == 1:
+        p = min(1.0, max(0.0, target_probs.get(0, 0.5)))
+        return [(pr, m) for pr, m in ((p, 1), (1.0 - p, 0)) if pr > _EPS]
+    if not all(lg.market_code in _SCORE_DETERMINED_MARKETS for lg in legs):
+        return _independent_leg_states(n_legs, target_probs)
+    valid_masks = sorted({_score_hit_bitmask(legs, sc) for sc in _SAMPLE_SCORELINES})
+    if all(m.bit_count() <= 1 for m in valid_masks):
+        return _mutually_exclusive_states(n_legs, target_probs)
+    return _ipf_fit_masks(valid_masks, target_probs)
+
+
+@dataclass(frozen=True)
+class _PreparedTicket:
+    """Precomputed single-haircut calibration & two-band bounds for one ticket."""
+
+    idx: int
+    ticket: PortfolioTicketInput
+    base_prize: float
+    j_odds: float
+    j_after: float
+    p_cons: float
+    ev_lower: float
+    ev_after: float
+    shrink: float
+    tf_cap: float
+    legal_cap: float
+    band1_hi: float
+    band2_lo: float
+    band2_hi: float
+    taxed_opt: float
+    taxed_full_opt: float
+
+
+@dataclass(frozen=True)
+class _AtomicFactor:
+    """Independent factor (fixture or synthetic correlation node) with atomic states."""
+
+    states: tuple[tuple[float, int], ...]  # (prob, hit_bitmask)
 
 
 @dataclass
-class _PortfolioState:
-    """并发组合凯利求解内部可变状态。"""
+class _StateTree:
+    """Flattened joint outcome distribution (exact or deterministic stratified MC)."""
 
-    bankroll: float
-    tickets: list[PortfolioTicketInput]
-    stakes_by_idx: dict[int, float]
-    ticket_meta: dict[int, tuple[float, float, float, float, str, str]]
-    joint_odds_map: dict[int, float]
-    individual_caps: dict[int, float]
-    target_stakes: dict[int, float]
-    group_members: dict[tuple[str, str], list[int]]
-    joint_groups: list[tuple[str, list[int]]]
-    existing_by_tax_group: dict[str, float]
+    method: PortfolioKellyMethod
+    mc_std_error: float | None
+    tg_names: list[str]
+    probs: list[float]
+    # ticket_hit_states[idx] -> list of state indices where ticket idx hits
+    ticket_hit_states: dict[int, list[int]]
+    # open_gross_by_state[s] -> list of open gross prizes aligned with tg_names
+    open_gross_by_state: list[list[float]]
+    # baseline_tax_by_state[s] -> list of open taxes aligned with tg_names
+    baseline_tax_by_state: list[list[float]]
+    # baseline_net_by_state[s] -> sum of open nets across tax groups
+    baseline_net_by_state: list[float]
+    # ticket_tg_idx[idx] -> integer index into tg_names
+    ticket_tg_idx: dict[int, int]
+    # factor_probs_sum & exact/sampled marker
+    existing_scalar_by_tg: list[float]
 
 
-def _optimize_joint_groups(state: _PortfolioState) -> None:
-    """坐标上升求解联合分布下的最优离散偶数元注额。"""
-    joint_indices = [i for _, members in state.joint_groups for i in members]
-    for _pass in range(_MAX_COORDINATE_PASSES):
-        improved = False
-        for idx in joint_indices:
-            g_key = (state.tickets[idx].tax_group, state.tickets[idx].correlation_group)
-            members = state.group_members[g_key]
-            other_prize = max(
-                state.tickets[i].existing_group_prize for i in members
-            ) + sum(
-                (state.stakes_by_idx[s] / float(BASE_TICKET_YUAN))
-                * state.ticket_meta[s][0]
-                for s in members
-                if s != idx
+def _canonical_leg_key(leg: TaxLegRef) -> tuple[str, str, float | None]:
+    return (leg.market_code, leg.selection_code, leg.goal_line)
+
+
+def _sample_stratified_states(
+    factors: list[_AtomicFactor],
+    mc_samples: int,
+    mc_seed: int,
+) -> list[tuple[float, tuple[int, ...]]]:
+    """Deterministic fixed-seed stratified Monte Carlo over factor state tuples."""
+    n_samples = max(256, mc_samples)
+    rng = random.Random(mc_seed)  # noqa: S311 - deterministic MC simulation seed
+    order = sorted(
+        range(len(factors)), key=lambda i: len(factors[i].states), reverse=True
+    )
+    first_idx = order[0]
+    first_states = factors[first_idx].states
+
+    # Proportional stratified allocation for the largest factor.
+    first_draws: list[int] = []
+    remainders: list[tuple[float, int]] = []
+    for mask_pos, (prob, _mask) in enumerate(first_states):
+        exact = prob * n_samples
+        count = math.floor(exact)
+        first_draws.extend([mask_pos] * count)
+        remainders.append((exact - count, mask_pos))
+    deficit = n_samples - len(first_draws)
+    for _, mask_pos in sorted(remainders, reverse=True)[:deficit]:
+        first_draws.append(mask_pos)
+    rng.shuffle(first_draws)
+
+    cdfs: list[list[float]] = []
+    for f in factors:
+        acc = 0.0
+        cdf: list[float] = []
+        for prob, _ in f.states:
+            acc += prob
+            cdf.append(acc)
+        cdf[-1] = 1.0
+        cdfs.append(cdf)
+
+    w = 1.0 / float(n_samples)
+    joint_masks: dict[tuple[int, ...], float] = defaultdict(float)
+    n_factors = len(factors)
+    for s_i in range(n_samples):
+        masks = [0] * n_factors
+        for f_idx in order:
+            if f_idx == first_idx:
+                chosen = first_draws[s_i]
+            else:
+                chosen = bisect.bisect_left(cdfs[f_idx], rng.random())
+                if chosen >= len(factors[f_idx].states):
+                    chosen = len(factors[f_idx].states) - 1
+            masks[f_idx] = factors[f_idx].states[chosen][1]
+        joint_masks[tuple(masks)] += w
+    return [(prob, m_tuple) for m_tuple, prob in joint_masks.items()]
+
+
+def _register_ticket_legs(
+    *,
+    prepared: dict[int, _PreparedTicket],
+    active_ids: list[int],
+    register_leg: dict[int, dict[tuple[str, str, float | None], int]],
+    fixture_legs: dict[int, list[TaxLegRef]],
+    fixture_target_probs: dict[int, dict[int, float]],
+) -> tuple[dict[int, dict[int, int]], dict[tuple[str, str], list[int]]]:
+    synthetic_groups: dict[tuple[str, str], list[int]] = defaultdict(list)
+    ticket_reqs_by_fixture: dict[int, dict[int, int]] = defaultdict(dict)
+    for idx in active_ids:
+        pt = prepared[idx]
+        if not pt.ticket.legs:
+            synthetic_groups[(pt.ticket.tax_group, pt.ticket.correlation_group)].append(
+                idx
             )
-            rem_cap = _safe_tax_free_stake_cap(
-                joint_odds=state.joint_odds_map[idx],
-                base_ticket_prize=state.ticket_meta[idx][0],
-                same_group_existing_prize=other_prize,
-            )
-            eff_cap = min(rem_cap, state.target_stakes[idx], state.individual_caps[idx])
-            if eff_cap < BASE_TICKET_YUAN:
-                if state.stakes_by_idx[idx] != 0.0:
-                    state.stakes_by_idx[idx] = 0.0
-                    improved = True
-                continue
-            chosen = _best_stake_for_ticket(
-                state,
-                idx=idx,
-                eff_cap=eff_cap,
-                target=state.target_stakes[idx],
-            )
-            if chosen != state.stakes_by_idx[idx]:
-                state.stakes_by_idx[idx] = chosen
-                improved = True
-        if not improved:
-            break
+            continue
+        has_leg_probs = len(pt.ticket.leg_probs) == len(pt.ticket.legs)
+        for pos, lg in enumerate(pt.ticket.legs):
+            f_map = register_leg[lg.fixture_id]
+            key = _canonical_leg_key(lg)
+            if key not in f_map:
+                f_map[key] = len(f_map)
+                fixture_legs.setdefault(lg.fixture_id, []).append(lg)
+            bit_idx = f_map[key]
+            prev = ticket_reqs_by_fixture[idx].get(lg.fixture_id, 0)
+            ticket_reqs_by_fixture[idx][lg.fixture_id] = prev | (1 << bit_idx)
+            if len(pt.ticket.legs) == 1:
+                fixture_target_probs[lg.fixture_id].setdefault(bit_idx, pt.p_cons)
+            elif has_leg_probs:
+                fixture_target_probs[lg.fixture_id].setdefault(
+                    bit_idx, min(1.0, max(0.0, pt.ticket.leg_probs[pos]))
+                )
+    return ticket_reqs_by_fixture, dict(synthetic_groups)
 
 
-def _existing_prize_maps(
-    tickets: list[PortfolioTicketInput],
-) -> tuple[dict[str, float], dict[tuple[str, str], float]]:
-    """按计税组与相关性组聚合既有在途最高奖金。"""
-    by_tax: dict[str, float] = defaultdict(float)
-    by_corr: dict[tuple[str, str], float] = defaultdict(float)
-    for ticket in tickets:
-        by_tax[ticket.tax_group] = max(
-            by_tax[ticket.tax_group], ticket.existing_group_prize
+def _collect_factors_and_reqs(
+    *,
+    prepared: dict[int, _PreparedTicket],
+    active_ids: list[int],
+    active_open: list[OpenLiveTaxBet],
+    score_matrices: Mapping[int, ScoreMatrix] | None,
+    half_splits: Mapping[int, float] | None,
+) -> tuple[
+    list[_AtomicFactor],
+    dict[int, list[tuple[int, int]]],
+    list[list[tuple[int, int]]],
+    dict[tuple[str, str], list[int]],
+]:
+    fixture_legs: dict[int, list[TaxLegRef]] = {}
+    fixture_leg_map: dict[int, dict[tuple[str, str, float | None], int]] = defaultdict(
+        dict
+    )
+    fixture_target_probs: dict[int, dict[int, float]] = defaultdict(dict)
+    ticket_reqs_by_fixture, synthetic_groups = _register_ticket_legs(
+        prepared=prepared,
+        active_ids=active_ids,
+        register_leg=fixture_leg_map,
+        fixture_legs=fixture_legs,
+        fixture_target_probs=fixture_target_probs,
+    )
+
+    open_reqs_by_fixture: dict[int, dict[int, int]] = defaultdict(dict)
+    for b_idx, ob in enumerate(active_open):
+        for lg in ob.legs:
+            f_map = fixture_leg_map[lg.fixture_id]
+            key = _canonical_leg_key(lg)
+            if key not in f_map:
+                f_map[key] = len(f_map)
+                fixture_legs.setdefault(lg.fixture_id, []).append(lg)
+            bit_idx = f_map[key]
+            prev = open_reqs_by_fixture[b_idx].get(lg.fixture_id, 0)
+            open_reqs_by_fixture[b_idx][lg.fixture_id] = prev | (1 << bit_idx)
+
+    matrices = score_matrices or {}
+    splits = half_splits or {}
+    factors: list[_AtomicFactor] = []
+    fixture_to_factor: dict[int, int] = {}
+    for fid in sorted(fixture_legs):
+        legs_f = fixture_legs[fid]
+        states_f = (
+            _matrix_fixture_states(legs_f, matrices[fid], splits.get(fid, HALF_SPLIT))
+            if fid in matrices
+            else _synthetic_fixture_states(legs_f, fixture_target_probs[fid])
         )
-        c_key = (ticket.tax_group, ticket.correlation_group)
-        by_corr[c_key] = max(by_corr[c_key], ticket.existing_group_prize)
-    return dict(by_tax), dict(by_corr)
+        fixture_to_factor[fid] = len(factors)
+        factors.append(_AtomicFactor(states=tuple(states_f)))
+
+    ticket_reqs: dict[int, list[tuple[int, int]]] = {
+        idx: [
+            (fixture_to_factor[fid], req_mask)
+            for fid, req_mask in ticket_reqs_by_fixture[idx].items()
+        ]
+        for idx in active_ids
+        if prepared[idx].ticket.legs
+    }
+    for g_key in sorted(synthetic_groups):
+        members = synthetic_groups[g_key]
+        p_group = min(prepared[m].p_cons for m in members)
+        f_idx = len(factors)
+        g_states = tuple(
+            (pr, m) for pr, m in ((p_group, 1), (1.0 - p_group, 0)) if pr > _EPS
+        )
+        factors.append(_AtomicFactor(states=g_states or ((1.0, 0),)))
+        for m in members:
+            ticket_reqs[m] = [(f_idx, 1)]
+    open_reqs = [
+        [
+            (fixture_to_factor[fid], req_mask)
+            for fid, req_mask in open_reqs_by_fixture[b_idx].items()
+        ]
+        for b_idx in range(len(active_open))
+    ]
+    return factors, ticket_reqs, open_reqs, synthetic_groups
 
 
-def _seed_overflow_groups(
-    overflow_groups: list[tuple[tuple[str, str], list[int]]],
-    state: _PortfolioState,
-) -> None:
-    """将超出 10 组精确联合上限的溢出组按剩余预算与免税硬帽贪心分配。"""
-    allocated_total = 0.0
-    for _, members in overflow_groups:
-        used_prize = max(state.tickets[i].existing_group_prize for i in members)
-        for i in sorted(
-            members, key=lambda idx: state.ticket_meta[idx][2], reverse=True
-        ):
-            rem_bankroll = _floor_even_yuan(
-                max(0.0, state.bankroll - allocated_total - 2.0)
+def _expand_joint_states(
+    factors: list[_AtomicFactor], mc_samples: int, mc_seed: int
+) -> tuple[PortfolioKellyMethod, list[tuple[float, tuple[int, ...]]]]:
+    if not factors:
+        return "exact_state_tree", [(1.0, ())]
+    if math.prod(len(f.states) for f in factors) <= _MAX_EXACT_STATES:
+        raw_joint = [
+            (math.prod(c[0] for c in combo), tuple(c[1] for c in combo))
+            for combo in itertools.product(*(f.states for f in factors))
+        ]
+        return "exact_state_tree", [item for item in raw_joint if item[0] > 0.0]
+    return "stratified_mc", _sample_stratified_states(factors, mc_samples, mc_seed)
+
+
+def _build_state_tree(
+    *,
+    prepared: dict[int, _PreparedTicket],
+    active_ids: list[int],
+    open_bets: Sequence[OpenLiveTaxBet],
+    score_matrices: Mapping[int, ScoreMatrix] | None,
+    half_splits: Mapping[int, float] | None,
+    mc_samples: int,
+    mc_seed: int,
+) -> tuple[_StateTree, dict[tuple[str, str], list[int]]]:
+    """Build connected-component atomic outcome state-tree for active tickets & bets."""
+    active_tgs = sorted({prepared[i].ticket.tax_group for i in active_ids})
+    tg_to_idx = {tg: i for i, tg in enumerate(active_tgs)}
+    active_open = [
+        b
+        for b in open_bets
+        if b.tax_group in tg_to_idx and b.gross_prize > 0.0 and b.legs
+    ]
+    factors, ticket_reqs, open_reqs, synthetic_groups = _collect_factors_and_reqs(
+        prepared=prepared,
+        active_ids=active_ids,
+        active_open=active_open,
+        score_matrices=score_matrices,
+        half_splits=half_splits,
+    )
+    method, raw_joint = _expand_joint_states(factors, mc_samples, mc_seed)
+
+    existing_scalar = [0.0] * len(active_tgs)
+    for idx in active_ids:
+        pt = prepared[idx]
+        t_i = tg_to_idx[pt.ticket.tax_group]
+        existing_scalar[t_i] = max(existing_scalar[t_i], pt.ticket.existing_group_prize)
+
+    probs: list[float] = []
+    ticket_hit_states: dict[int, list[int]] = {idx: [] for idx in active_ids}
+    open_gross_by_state: list[list[float]] = []
+    baseline_tax_by_state: list[list[float]] = []
+    baseline_net_by_state: list[float] = []
+    for s_idx, (prob, m_tuple) in enumerate(raw_joint):
+        probs.append(prob)
+        for idx in active_ids:
+            if all((m_tuple[fi] & req) == req for fi, req in ticket_reqs[idx]):
+                ticket_hit_states[idx].append(s_idx)
+        og = list(existing_scalar)
+        for b_idx, ob in enumerate(active_open):
+            if all((m_tuple[fi] & req) == req for fi, req in open_reqs[b_idx]):
+                og[tg_to_idx[ob.tax_group]] += ob.gross_prize
+        taxes_nets = [tax_on_prize(g_val) for g_val in og]
+        open_gross_by_state.append(og)
+        baseline_tax_by_state.append([t for t, _ in taxes_nets])
+        baseline_net_by_state.append(sum(n for _, n in taxes_nets))
+
+    tree = _StateTree(
+        method=method,
+        mc_std_error=None,
+        tg_names=active_tgs,
+        probs=probs,
+        ticket_hit_states=ticket_hit_states,
+        open_gross_by_state=open_gross_by_state,
+        baseline_tax_by_state=baseline_tax_by_state,
+        baseline_net_by_state=baseline_net_by_state,
+        ticket_tg_idx={
+            idx: tg_to_idx[prepared[idx].ticket.tax_group] for idx in active_ids
+        },
+        existing_scalar_by_tg=existing_scalar,
+    )
+    return tree, synthetic_groups
+
+
+def _evaluate_tree_metrics(
+    *,
+    tree: _StateTree,
+    bankroll: float,
+    stakes_by_idx: dict[int, float],
+    prepared: dict[int, _PreparedTicket],
+    active_ids: list[int],
+) -> tuple[float, float, float | None]:
+    """Compute (expected_tax, expected_after_tax_log_growth, mc_std_error)."""
+    n_states = len(tree.probs)
+    n_tg = len(tree.tg_names)
+    total_stake = sum(stakes_by_idx.values())
+    base_wealth = bankroll - total_stake
+    if base_wealth <= 0.0:
+        return float("inf"), float("-inf"), None
+
+    gross_matrix = [list(row) for row in tree.open_gross_by_state]
+    for idx in active_ids:
+        stake = stakes_by_idx.get(idx, 0.0)
+        if stake <= 0.0:
+            continue
+        prize = (stake / float(BASE_TICKET_YUAN)) * prepared[idx].base_prize
+        tg_i = tree.ticket_tg_idx[idx]
+        for s_idx in tree.ticket_hit_states[idx]:
+            gross_matrix[s_idx][tg_i] += prize
+
+    exp_tax = 0.0
+    exp_tax_sq = 0.0
+    exp_growth = 0.0
+    for s_idx in range(n_states):
+        prob = tree.probs[s_idx]
+        og = gross_matrix[s_idx]
+        bt = tree.baseline_tax_by_state[s_idx]
+        state_tax = 0.0
+        state_net = 0.0
+        for tg_i in range(n_tg):
+            t_amt, n_amt = tax_on_prize(og[tg_i])
+            ex_t = bt[tg_i]
+            ex_n = tree.open_gross_by_state[s_idx][tg_i] - ex_t
+            state_tax += max(0.0, t_amt - ex_t)
+            state_net += n_amt - ex_n
+        final_w = base_wealth + state_net
+        if final_w <= 0.0:
+            return float("inf"), float("-inf"), None
+        exp_tax += prob * state_tax
+        exp_tax_sq += prob * state_tax * state_tax
+        exp_growth += prob * math.log(final_w / bankroll)
+
+    mc_err: float | None = None
+    if tree.method == "stratified_mc":
+        var = max(0.0, exp_tax_sq - exp_tax * exp_tax)
+        mc_err = round(math.sqrt(var / float(max(1, n_states))), 4)
+    return exp_tax, exp_growth, mc_err
+
+
+def _other_state_baselines(
+    *,
+    idx: int,
+    tree: _StateTree,
+    stakes_by_idx: dict[int, float],
+    prepared: dict[int, _PreparedTicket],
+    active_ids: list[int],
+) -> tuple[float, list[float], list[float], list[float]]:
+    n_states = len(tree.probs)
+    n_tg = len(tree.tg_names)
+    tg_i = tree.ticket_tg_idx[idx]
+    other_total = sum(v for k, v in stakes_by_idx.items() if k != idx)
+    other_gross_tg = [row[tg_i] for row in tree.open_gross_by_state]
+    other_gross_all = [list(row) for row in tree.open_gross_by_state]
+    for other_id in active_ids:
+        st = stakes_by_idx.get(other_id, 0.0) if other_id != idx else 0.0
+        if st <= 0.0:
+            continue
+        pr = (st / float(BASE_TICKET_YUAN)) * prepared[other_id].base_prize
+        o_tg = tree.ticket_tg_idx[other_id]
+        for s_idx in tree.ticket_hit_states[other_id]:
+            other_gross_all[s_idx][o_tg] += pr
+            if o_tg == tg_i:
+                other_gross_tg[s_idx] += pr
+    other_net_total: list[float] = []
+    other_net_tg: list[float] = []
+    for s_idx in range(n_states):
+        bt = tree.baseline_tax_by_state[s_idx]
+        diffs = [
+            tax_on_prize(other_gross_all[s_idx][t])[1]
+            - (tree.open_gross_by_state[s_idx][t] - bt[t])
+            for t in range(n_tg)
+        ]
+        other_net_total.append(sum(diffs))
+        other_net_tg.append(diffs[tg_i])
+    return other_total, other_gross_tg, other_net_total, other_net_tg
+
+
+def _optimize_ticket_stake(
+    *,
+    idx: int,
+    tree: _StateTree,
+    bankroll: float,
+    stakes_by_idx: dict[int, float],
+    prepared: dict[int, _PreparedTicket],
+    active_ids: list[int],
+    candidates: list[float],
+) -> float:
+    """Fast exact single-coordinate optimization using precomputed other-ticket sums."""
+    n_states = len(tree.probs)
+    pt = prepared[idx]
+    tg_i = tree.ticket_tg_idx[idx]
+    other_total, other_gross_tg, other_net_total, other_net_tg = _other_state_baselines(
+        idx=idx,
+        tree=tree,
+        stakes_by_idx=stakes_by_idx,
+        prepared=prepared,
+        active_ids=active_ids,
+    )
+    probs = tree.probs
+    hit_indices = tree.ticket_hit_states[idx]
+    hit_set = set(hit_indices)
+    miss_indices = [s for s in range(n_states) if s not in hit_set]
+    baseline_tax_tg = [row[tg_i] for row in tree.baseline_tax_by_state]
+    open_gross_tg = [row[tg_i] for row in tree.open_gross_by_state]
+
+    def _eval_cand(cand: float) -> float:
+        base_w = bankroll - other_total - cand
+        if base_w <= 0.0:
+            return float("-inf")
+        prize = (cand / float(BASE_TICKET_YUAN)) * pt.base_prize
+        g = 0.0
+        for s_idx in miss_indices:
+            fw = base_w + other_net_total[s_idx]
+            if fw <= 0.0:
+                return float("-inf")
+            g += probs[s_idx] * math.log(fw / bankroll)
+        for s_idx in hit_indices:
+            n_amt = tax_on_prize(other_gross_tg[s_idx] + prize)[1]
+            ex_n = open_gross_tg[s_idx] - baseline_tax_tg[s_idx]
+            fw = (
+                base_w + (other_net_total[s_idx] - other_net_tg[s_idx]) + (n_amt - ex_n)
             )
-            rem_cap = _safe_tax_free_stake_cap(
-                joint_odds=state.joint_odds_map[i],
-                base_ticket_prize=state.ticket_meta[i][0],
-                same_group_existing_prize=used_prize,
-            )
-            chosen = min(
-                state.target_stakes[i], rem_cap, state.individual_caps[i], rem_bankroll
-            )
-            state.stakes_by_idx[i] = chosen
-            allocated_total += chosen
-            used_prize += (chosen / float(BASE_TICKET_YUAN)) * state.ticket_meta[i][0]
+            if fw <= 0.0:
+                return float("-inf")
+            g += probs[s_idx] * math.log(fw / bankroll)
+        return g
+
+    best_stake = stakes_by_idx[idx]
+    best_growth = _eval_cand(best_stake)
+    for cand in candidates:
+        if cand == best_stake or other_total + cand >= bankroll:
+            continue
+        cg = _eval_cand(cand)
+        if cg > best_growth + _EPS:
+            best_growth = cg
+            best_stake = cand
+    return best_stake
 
 
 def _build_portfolio_allocations(
+    *,
     tickets: list[PortfolioTicketInput],
-    ticket_meta: dict[int, tuple[float, float, float, float, str, str]],
-    joint_odds_map: dict[int, float],
+    prepared: dict[int, _PreparedTicket],
     stakes_by_idx: dict[int, float],
-    existing_by_corr_group: dict[tuple[str, str], float],
+    tree: _StateTree,
+    open_bets: Sequence[OpenLiveTaxBet],
 ) -> list[PortfolioTicketAllocation]:
-    """构造单票并发凯利结果明细（合并同相关性组最高奖金）。"""
-    merged_prize_by_group: dict[tuple[str, str], float] = defaultdict(float)
-    for idx, ticket in enumerate(tickets):
-        key = (ticket.tax_group, ticket.correlation_group)
-        merged_prize_by_group[key] += (
-            stakes_by_idx[idx] / float(BASE_TICKET_YUAN)
-        ) * ticket_meta[idx][0]
+    """构造单票并发凯利结果明细（按状态树实际命中联合毛奖判定死区）。"""
+    n_states = len(tree.probs)
+    gross_by_state_tg = [list(row) for row in tree.open_gross_by_state]
+    for idx, stake in stakes_by_idx.items():
+        if stake <= 0.0 or idx not in tree.ticket_hit_states:
+            continue
+        prize = (stake / float(BASE_TICKET_YUAN)) * prepared[idx].base_prize
+        tg_i = tree.ticket_tg_idx[idx]
+        for s_idx in tree.ticket_hit_states[idx]:
+            gross_by_state_tg[s_idx][tg_i] += prize
 
     allocations: list[PortfolioTicketAllocation] = []
     for idx, ticket in enumerate(tickets):
-        c_key = (ticket_meta[idx][4], ticket_meta[idx][5])
-        merged_gross = round(
-            merged_prize_by_group[c_key] + existing_by_corr_group.get(c_key, 0.0), 2
-        )
+        pt = prepared[idx]
+        stake = stakes_by_idx[idx]
+        if (
+            stake > 0.0
+            and idx in tree.ticket_hit_states
+            and tree.ticket_hit_states[idx]
+        ):
+            tg_i = tree.ticket_tg_idx[idx]
+            hit_prizes = [
+                gross_by_state_tg[s_idx][tg_i] for s_idx in tree.ticket_hit_states[idx]
+            ]
+            max_gross = round(max(hit_prizes), 2)
+            min_gross = round(min(hit_prizes), 2)
+            dead_blocked = (
+                TAX_FREE_THRESHOLD + _EPS < min_gross <= DEAD_ZONE_UPPER_PRIZE + _EPS
+            )
+        elif n_states > 0 and stake > 0.0:
+            own_gross = round((stake / float(BASE_TICKET_YUAN)) * pt.base_prize, 2)
+            max_gross = own_gross
+            dead_blocked = (
+                TAX_FREE_THRESHOLD + _EPS < own_gross <= DEAD_ZONE_UPPER_PRIZE + _EPS
+            )
+        else:
+            max_gross = round(ticket.existing_group_prize, 2)
+            dead_blocked = False
+
+        if open_bets and ticket.legs:
+            eff_existing = compute_conditional_tax_group_prize(
+                list(open_bets),
+                target_tax_group=ticket.tax_group,
+                draft_legs=list(ticket.legs),
+            )
+            tf_cap = _safe_tax_free_stake_cap(
+                joint_odds=pt.j_odds,
+                base_ticket_prize=pt.base_prize,
+                same_group_existing_prize=eff_existing,
+            )
+        else:
+            tf_cap = pt.tf_cap
+
         allocations.append(
             PortfolioTicketAllocation(
                 ticket_id=ticket.ticket_id,
-                tax_group=ticket_meta[idx][4],
-                correlation_group=ticket_meta[idx][5],
-                joint_odds=round(joint_odds_map[idx], 4),
-                p_conservative=round(ticket_meta[idx][1], 4),
-                effective_ev_lower=round(ticket_meta[idx][2], 4),
-                baker_mchale_shrink=round(ticket_meta[idx][3], 4),
-                tax_free_stake_cap=_safe_tax_free_stake_cap(
-                    joint_odds=joint_odds_map[idx],
-                    base_ticket_prize=ticket_meta[idx][0],
-                    same_group_existing_prize=existing_by_corr_group.get(c_key, 0.0),
-                ),
-                recommended_stake=round(stakes_by_idx[idx], 2),
-                merged_group_gross_prize=merged_gross,
-                dead_zone_blocked=(
-                    TAX_FREE_THRESHOLD + _EPS
-                    < merged_gross
-                    <= DEAD_ZONE_UPPER_PRIZE + _EPS
-                ),
+                tax_group=ticket.tax_group,
+                correlation_group=ticket.correlation_group,
+                joint_odds=round(pt.j_odds, 4),
+                p_conservative=round(pt.p_cons, 4),
+                effective_ev_lower=round(pt.ev_lower, 4),
+                baker_mchale_shrink=round(pt.shrink, 4),
+                tax_free_stake_cap=tf_cap,
+                recommended_stake=round(stake, 2),
+                merged_group_gross_prize=max_gross,
+                dead_zone_blocked=dead_blocked,
             )
         )
     return allocations
 
 
-def concurrent_portfolio_kelly(
+def _prepare_ticket(
+    idx: int,
+    ticket: PortfolioTicketInput,
+    *,
+    bankroll: float,
+    kelly_fraction: float,
+    max_single_cny: float,
+    k_conservative: float,
+) -> _PreparedTicket:
+    """Single-haircut calibrated ticket parameters & two-band stake bounds."""
+    base_dec, _ = base_ticket_win_payout(ticket.leg_odds)
+    base_prize = float(base_dec)
+    if ticket.p_lower is None:
+        p_cons = max(0.0, ticket.p_hat - k_conservative * ticket.sigma_p)
+    else:
+        if ticket.p_lower > ticket.p_hat:
+            raise ValueError("p_lower exceeds p_hat")
+        p_cons = ticket.p_lower
+    shrink = 1.0
+    j_odds = base_prize / float(BASE_TICKET_YUAN)
+    j_after = j_odds * (1.0 - INCIDENTAL_TAX_RATE)
+    ev_lower = p_cons * j_odds - 1.0
+    ev_after = p_cons * j_after - 1.0
+
+    tf_cap = _safe_tax_free_stake_cap(
+        joint_odds=j_odds,
+        base_ticket_prize=base_prize,
+        same_group_existing_prize=ticket.existing_group_prize,
+    )
+    official_cap = _official_payout_cap_stake(len(ticket.leg_odds), base_prize)
+    legal_cap = min(
+        max_single_cny, _floor_even_yuan(max(0.0, bankroll - float(BASE_TICKET_YUAN)))
+    )
+    if official_cap is not None:
+        legal_cap = min(legal_cap, official_cap)
+
+    if ev_lower > 0.0 and p_cons > 0.0:
+        raw_tf = bankroll * (ev_lower / (j_odds - 1.0)) * kelly_fraction
+        band1_hi = min(_floor_even_yuan(raw_tf), tf_cap, legal_cap)
+    else:
+        band1_hi = 0.0
+
+    band2_lo = _above_cliff_min_even_stake(base_prize, ticket.existing_group_prize)
+    if ev_after > 0.0 and j_after > 1.0 and p_cons > 0.0:
+        taxed_full = bankroll * (ev_after / (j_after - 1.0))
+        taxed_opt = taxed_full * kelly_fraction
+        band2_hi = min(_floor_even_yuan(taxed_opt), legal_cap)
+    else:
+        taxed_full = 0.0
+        taxed_opt = 0.0
+        band2_hi = 0.0
+
+    return _PreparedTicket(
+        idx=idx,
+        ticket=ticket,
+        base_prize=base_prize,
+        j_odds=j_odds,
+        j_after=j_after,
+        p_cons=p_cons,
+        ev_lower=ev_lower,
+        ev_after=ev_after,
+        shrink=shrink,
+        tf_cap=tf_cap,
+        legal_cap=legal_cap,
+        band1_hi=band1_hi,
+        band2_lo=band2_lo,
+        band2_hi=band2_hi,
+        taxed_opt=_floor_even_yuan(taxed_opt),
+        taxed_full_opt=_floor_even_yuan(taxed_full),
+    )
+
+
+def concurrent_portfolio_kelly(  # noqa: PLR0913 - keyword-only public solver API
     *,
     bankroll: float,
     tickets: list[PortfolioTicketInput],
     kelly_fraction: float = 0.25,
     max_single_fraction: float = 0.05,
     k_conservative: float = 1.0,
+    open_bets: Sequence[OpenLiveTaxBet] = (),
+    score_matrices: Mapping[int, ScoreMatrix] | None = None,
+    half_splits: Mapping[int, float] | None = None,
+    mc_samples: int = _DEFAULT_MC_SAMPLES,
+    mc_seed: int = _DEFAULT_MC_SEED,
 ) -> PortfolioKellyResponse:
     """
-    Baker-McHale 并发组合凯利求解。
+    离散赛果状态树并发组合凯利求解（Ex-V4-8 / 2024 年第 12 号公告）。
 
-    同 (tax_group, correlation_group) 100% 合并扣减 ¥10,000 免税额度；
-    跨独立组按联合命中概率精确最大化期望税后对数资金增长率。
+    - 单一保守概率口径（无 Baker-McHale 二次收缩断崖）与 ¥2 基础票官方舍入赔率；
+    - 按底层比赛构造互斥原子赛果状态树（同场互斥零虚构税、同场相容精确合并）；
+    - 双带偶数元全局寻优覆盖免税带与跨过 (¥10,000, ¥12,500] 死区的税后高收益带。
     """
     if bankroll <= 0.0:
         raise ValueError("bankroll 须 > 0")
     if not tickets:
         raise ValueError("tickets 不能为空")
 
-    ticket_meta: dict[int, tuple[float, float, float, float, str, str]] = {}
-    joint_odds_map: dict[int, float] = {}
-    individual_caps: dict[int, float] = {}
-    target_stakes: dict[int, float] = {}
-    group_members: dict[tuple[str, str], list[int]] = defaultdict(list)
-
     max_single_cny = _floor_even_yuan(bankroll * max_single_fraction)
-    for idx, ticket in enumerate(tickets):
-        j_odds = math.prod(ticket.leg_odds)
-        base_dec, _ = base_ticket_win_payout(ticket.leg_odds)
-        base_prize = float(base_dec)
-        if ticket.p_lower is None:
-            p_cons = max(0.0, ticket.p_hat - k_conservative * ticket.sigma_p)
-            shrink = _baker_mchale_shrink(ticket.p_hat, ticket.sigma_p)
-        else:
-            if ticket.p_lower > ticket.p_hat:
-                raise ValueError("p_lower exceeds p_hat")
-            p_cons, shrink = ticket.p_lower, 1.0
-            j_odds = base_prize / BASE_TICKET_YUAN
-        ev_lower = p_cons * j_odds - 1.0
-        tf_cap = _safe_tax_free_stake_cap(
-            joint_odds=j_odds,
-            base_ticket_prize=base_prize,
-            same_group_existing_prize=ticket.existing_group_prize,
+    prepared: dict[int, _PreparedTicket] = {
+        idx: _prepare_ticket(
+            idx,
+            ticket,
+            bankroll=bankroll,
+            kelly_fraction=kelly_fraction,
+            max_single_cny=max_single_cny,
+            k_conservative=k_conservative,
         )
-        ticket_meta[idx] = (
-            base_prize,
-            p_cons,
-            ev_lower,
-            shrink,
-            ticket.tax_group,
-            ticket.correlation_group,
-        )
-        joint_odds_map[idx] = j_odds
-        individual_caps[idx] = min(tf_cap, max_single_cny)
-        if ev_lower > 0.0 and p_cons > 0.0:
-            raw_stake = bankroll * (ev_lower / (j_odds - 1.0)) * kelly_fraction * shrink
-            target_stakes[idx] = min(_floor_even_yuan(raw_stake), individual_caps[idx])
-            group_members[(ticket.tax_group, ticket.correlation_group)].append(idx)
-        else:
-            target_stakes[idx] = 0.0
+        for idx, ticket in enumerate(tickets)
+    }
 
-    ranked_groups = sorted(
-        group_members.items(),
-        key=lambda item: max(ticket_meta[i][2] for i in item[1]),
+    active_ids = sorted(
+        (
+            idx
+            for idx, pt in prepared.items()
+            if pt.band1_hi >= BASE_TICKET_YUAN or pt.band2_hi >= pt.band2_lo
+        ),
+        key=lambda i: prepared[i].ev_lower,
         reverse=True,
     )
-    method: Literal["exact_joint", "exact_top10_plus_individual"] = (
-        "exact_joint"
-        if len(ranked_groups) <= _MAX_EXACT_JOINT_GROUPS
-        else "exact_top10_plus_individual"
+    tree, synthetic_groups = _build_state_tree(
+        prepared=prepared,
+        active_ids=active_ids,
+        open_bets=open_bets,
+        score_matrices=score_matrices,
+        half_splits=half_splits,
+        mc_samples=mc_samples,
+        mc_seed=mc_seed,
     )
-    joint_groups = [
-        (key[0], members) for key, members in ranked_groups[:_MAX_EXACT_JOINT_GROUPS]
-    ]
-    existing_by_tax_group, existing_by_corr_group = _existing_prize_maps(tickets)
     stakes_by_idx: dict[int, float] = dict.fromkeys(range(len(tickets)), 0.0)
-    state = _PortfolioState(
-        bankroll=bankroll,
-        tickets=tickets,
-        stakes_by_idx=stakes_by_idx,
-        ticket_meta=ticket_meta,
-        joint_odds_map=joint_odds_map,
-        individual_caps=individual_caps,
-        target_stakes=target_stakes,
-        group_members=group_members,
-        joint_groups=joint_groups,
-        existing_by_tax_group=existing_by_tax_group,
-    )
-    _seed_overflow_groups(ranked_groups[_MAX_EXACT_JOINT_GROUPS:], state)
-    _optimize_joint_groups(state)
+
+    for _pass in range(_MAX_COORDINATE_PASSES):
+        improved = False
+        for idx in active_ids:
+            pt = prepared[idx]
+            band1_hi = pt.band1_hi
+            existing_eff = pt.ticket.existing_group_prize
+            if not pt.ticket.legs:
+                g_key = (pt.ticket.tax_group, pt.ticket.correlation_group)
+                members = synthetic_groups.get(g_key, ())
+                if len(members) > 1:
+                    sibling_prize = sum(
+                        (stakes_by_idx[m] / float(BASE_TICKET_YUAN))
+                        * prepared[m].base_prize
+                        for m in members
+                        if m != idx
+                    )
+                    existing_eff = (
+                        max(prepared[m].ticket.existing_group_prize for m in members)
+                        + sibling_prize
+                    )
+                    rem_cap = _safe_tax_free_stake_cap(
+                        joint_odds=pt.j_odds,
+                        base_ticket_prize=pt.base_prize,
+                        same_group_existing_prize=existing_eff,
+                    )
+                    band1_hi = min(band1_hi, rem_cap)
+            candidates = _two_band_candidate_grid(
+                pt,
+                existing_prize=existing_eff,
+                band1_hi=band1_hi,
+            )
+            chosen = _optimize_ticket_stake(
+                idx=idx,
+                tree=tree,
+                bankroll=bankroll,
+                stakes_by_idx=stakes_by_idx,
+                prepared=prepared,
+                active_ids=active_ids,
+                candidates=candidates,
+            )
+            if chosen != stakes_by_idx[idx]:
+                stakes_by_idx[idx] = chosen
+                improved = True
+        if not improved:
+            break
 
     total_stake = round(sum(stakes_by_idx.values()), 2)
-    expected_tax, expected_log_growth = _group_expected_metrics(
+    exp_tax, exp_growth, mc_err = _evaluate_tree_metrics(
+        tree=tree,
         bankroll=bankroll,
         stakes_by_idx=stakes_by_idx,
-        ticket_meta=ticket_meta,
-        joint_groups=joint_groups,
-        all_total_stake=total_stake,
-        existing_by_tax_group=existing_by_tax_group,
+        prepared=prepared,
+        active_ids=active_ids,
     )
-    expected_tax = expected_tax if math.isfinite(expected_tax) else 0.0
-    expected_log_growth = (
-        expected_log_growth if math.isfinite(expected_log_growth) else 0.0
-    )
+    exp_tax = exp_tax if math.isfinite(exp_tax) else 0.0
+    exp_growth = exp_growth if math.isfinite(exp_growth) else 0.0
+
     return PortfolioKellyResponse(
         bankroll=round(bankroll, 2),
         total_stake=total_stake,
-        expected_tax=round(expected_tax, 2),
-        expected_after_tax_log_growth=round(expected_log_growth, 6),
-        method=method,
+        expected_tax=round(exp_tax, 2),
+        expected_after_tax_log_growth=round(exp_growth, 6),
+        method=tree.method,
+        mc_std_error=mc_err,
         allocations=_build_portfolio_allocations(
-            tickets,
-            ticket_meta,
-            joint_odds_map,
-            stakes_by_idx,
-            existing_by_corr_group,
+            tickets=tickets,
+            prepared=prepared,
+            stakes_by_idx=stakes_by_idx,
+            tree=tree,
+            open_bets=open_bets,
         ),
     )
 
 
 # ---- 同计税组在途真金敞口聚合与同场互斥去重（MD-02 / Ex-1） ----
-
-_SCORE_DETERMINED_MARKETS: frozenset[str] = frozenset({"had", "hhad", "ttg", "crs"})
-_SAMPLE_SCORELINES: tuple[ResultFacts, ...] = tuple(
-    ResultFacts(home_goals=h, away_goals=a)
-    for h, a in sorted(
-        {(h, a) for h in range(8) for a in range(8)}
-        | {
-            (6, 0),
-            (6, 3),
-            (5, 3),
-            (0, 6),
-            (3, 6),
-            (3, 5),
-            (4, 4),
-            (5, 5),
-            (10, 0),
-            (0, 10),
-        }
-    )
-)
-
-
-@dataclass(frozen=True)
-class TaxLegRef:
-    """Leg identity for same-fixture mutual-exclusion checks."""
-
-    fixture_id: int
-    market_code: str
-    selection_code: str
-    goal_line: float | None = None
-
-
-@dataclass(frozen=True)
-class OpenLiveTaxBet:
-    """Open live fixed-odds bet contributing to its Jingcai tax-group exposure."""
-
-    bet_id: int
-    tax_group: str
-    stake: float
-    gross_prize: float
-    legs: tuple[TaxLegRef, ...]
 
 
 class OpenLiveTaxLegView(BaseModel):
@@ -802,20 +1445,6 @@ class TaxGroupExposureView(BaseModel):
     open_tax_group_exposure: dict[str, float]
     groups: list[TaxGroupBucketView]
     open_bets: list[OpenLiveTaxBetView]
-
-
-def _leg_hits_score(leg: TaxLegRef, score: ResultFacts) -> bool:
-    outcome = judge_leg(
-        LegSpec(
-            fixture_id=leg.fixture_id,
-            market_code=leg.market_code,
-            selection_code=leg.selection_code,
-            locked_odds=2.0,
-            goal_line=leg.goal_line,
-        ),
-        score,
-    )
-    return outcome.hit is True
 
 
 def are_outcomes_compatible(leg_a: TaxLegRef, leg_b: TaxLegRef) -> bool:
