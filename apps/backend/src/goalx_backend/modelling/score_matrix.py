@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import exp, factorial
+from math import exp, factorial, isfinite, lgamma, log, log1p
 
 from goalx_backend.markets import CRS_EXACT_SCORES
 
@@ -85,6 +85,80 @@ def matrix_from_lambdas(
     return tuple(tuple(cell / total for cell in row) for row in grid)
 
 
+def _log1p_over_x(x: float) -> float:
+    """Numerically exact ``log(1 + x) / x`` near ``x = 0``."""
+    if abs(x) < 1e-8:  # noqa: PLR2004
+        return 1.0 - x * (0.5 - x * (1.0 / 3.0 - 0.25 * x))
+    return log1p(x) / x
+
+
+def overdispersed_matrix_from_lambdas(
+    lam_home: float,
+    lam_away: float,
+    *,
+    rho: float = 0.0,
+    overdispersion: float = 0.0,
+    gamma_diag: float = 0.0,
+    size: int = MATRIX_SIZE,
+) -> Grid:
+    """
+    Gamma 混合双变量负二项过离散比分矩阵 + 高平局对角膨胀扩展核。
+
+    - ``overdispersion == 0`` 且 ``gamma_diag == 0`` 时严格退化为
+      :func:`matrix_from_lambdas`；
+    - ``overdispersion = kappa >= 0`` 为共享 Gamma 潜变量方差（``r = 1 / kappa``），
+      ``gamma_diag >= 0`` 仅对 ``h == a >= 2`` 的高比分平局格乘以 ``1 + gamma_diag``；
+    - 采用 ``sum_{j<k} log1p(j * kappa)`` 避免 ``kappa -> 0+`` 时的伽玛函数相消误差。
+    """
+    if lam_home <= 0.0 or lam_away <= 0.0:
+        raise ValueError(f"λ 必须为正: {lam_home}, {lam_away}")
+    if not isfinite(overdispersion) or overdispersion < 0.0:
+        raise ValueError(f"overdispersion 必须为非负有限数: {overdispersion}")
+    if not isfinite(gamma_diag) or gamma_diag < 0.0:
+        raise ValueError(f"gamma_diag 必须为非负有限数: {gamma_diag}")
+    if overdispersion == 0.0 and gamma_diag == 0.0:
+        return matrix_from_lambdas(lam_home, lam_away, rho=rho, size=size)
+
+    lam_sum = lam_home + lam_away
+    log_h = log(lam_home)
+    log_a = log(lam_away)
+    log_denom = log1p(overdispersion * lam_sum)
+    log_base = -lam_sum * _log1p_over_x(overdispersion * lam_sum)
+    log_fact = [lgamma(k + 1) for k in range(size)]
+    max_total = 2 * (size - 1)
+    log_rising = [0.0] * (max_total + 1)
+    for k in range(1, max_total + 1):
+        log_rising[k] = log_rising[k - 1] + log1p((k - 1) * overdispersion)
+
+    grid: list[tuple[float, ...]] = []
+    total = 0.0
+    for h in range(size):
+        row: list[float] = []
+        for a in range(size):
+            k = h + a
+            log_pmf = (
+                log_base
+                + log_rising[k]
+                - k * log_denom
+                + h * log_h
+                + a * log_a
+                - log_fact[h]
+                - log_fact[a]
+            )
+            diag_mult = (1.0 + gamma_diag) if (h == a and h >= 2) else 1.0  # noqa: PLR2004
+            cell = exp(log_pmf) * _dc_tau(h, a, lam_home, lam_away, rho) * diag_mult
+            if cell < 0.0:
+                raise ValueError(
+                    f"tau 修正产生负概率(rho={rho} 超出合理范围, 格 {h}:{a})"
+                )
+            row.append(cell)
+            total += cell
+        grid.append(tuple(row))
+    if total <= 0.0:
+        raise ValueError("矩阵全零, 无法归一化")
+    return tuple(tuple(cell / total for cell in row) for row in grid)
+
+
 def _outcome_sign(h: int, a: int) -> str:
     """胜平负符号（接受让球线平移后的比较）。"""
     if h > a:
@@ -116,6 +190,31 @@ class ScoreMatrix:
         """Construct from Poisson intensities (see :func:`matrix_from_lambdas`)."""
         return cls(
             matrix_from_lambdas(lam_home, lam_away, rho=rho, size=size),
+            lam_home=lam_home,
+            lam_away=lam_away,
+        )
+
+    @classmethod
+    def from_overdispersed(
+        cls,
+        lam_home: float,
+        lam_away: float,
+        *,
+        rho: float = 0.0,
+        overdispersion: float = 0.0,
+        gamma_diag: float = 0.0,
+        size: int = MATRIX_SIZE,
+    ) -> ScoreMatrix:
+        """Construct from Gamma-mixed bivariate NB + high-draw diagonal inflation."""
+        return cls(
+            overdispersed_matrix_from_lambdas(
+                lam_home,
+                lam_away,
+                rho=rho,
+                overdispersion=overdispersion,
+                gamma_diag=gamma_diag,
+                size=size,
+            ),
             lam_home=lam_home,
             lam_away=lam_away,
         )

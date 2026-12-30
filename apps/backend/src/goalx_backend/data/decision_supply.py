@@ -22,8 +22,10 @@ from goalx_backend.data import fixtures, jc_calculator, mapping, pit, sale_clock
 from goalx_backend.db import atomic
 from goalx_backend.models import ObservationInput
 
-type Market = Literal["1x2", "ah", "ou"]
-MARKETS: tuple[Market, ...] = ("1x2", "ah", "ou")
+type FtMarket = Literal["1x2", "ah", "ou"]
+type Market = Literal["1x2", "ah", "ou", "ht_ah", "ht_ou"]
+MARKETS: tuple[FtMarket, ...] = ("1x2", "ah", "ou")
+ALL_MARKETS: tuple[Market, ...] = ("1x2", "ah", "ou", "ht_ah", "ht_ou")
 _VERSION = "decision-page-v1"
 _LIVE = "srct-decision"
 _LOG = "decision-attempt"
@@ -338,7 +340,7 @@ def _damaged_scope(
         return None
     at = cuts.get(fid)
     if at and _iso(at - MAX_QUOTE_AGE) <= row["observed_at"] <= _iso(at):
-        for market in MARKETS:
+        for market in ALL_MARKETS:
             if endpoint.endswith(":" + market):
                 return fid, market
     return None

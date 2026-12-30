@@ -91,6 +91,26 @@ def build_market_bundle(
             )
             for q in inputs.quotes_ou
         ),
+        quotes_ht_ah=tuple(
+            BookLineQuote(
+                bookmaker_id=q.bookmaker_id,
+                line=q.line,
+                side_a_odds=q.side_a_odds,
+                side_b_odds=q.side_b_odds,
+                observed_at=q.observed_at,
+            )
+            for q in inputs.quotes_ht_ah
+        ),
+        quotes_ht_ou=tuple(
+            BookLineQuote(
+                bookmaker_id=q.bookmaker_id,
+                line=q.line,
+                side_a_odds=q.side_a_odds,
+                side_b_odds=q.side_b_odds,
+                observed_at=q.observed_at,
+            )
+            for q in inputs.quotes_ht_ou
+        ),
     )
 
 

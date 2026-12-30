@@ -23,7 +23,7 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import fotmob, srct, srct_market, srct_odds, team_news
 from goalx_backend.rate_limit import PRIORITY_LIVE, PriorityTokenBucket
 
-_DATASETS: dict[supply.Market, str] = {
+_DATASETS: dict[supply.FtMarket, str] = {
     "1x2": srct.ODDS_DATASET,
     "ah": srct.ASIANODDS_DATASET,
     "ou": srct.OVERDOWN_DATASET,
@@ -63,7 +63,7 @@ def _main(payload: dict[str, object], seen: datetime) -> tuple[supply.Price, ...
 
 
 def _lines(
-    payload: dict[str, object], market: supply.Market, seen: datetime, ko: datetime
+    payload: dict[str, object], market: supply.FtMarket, seen: datetime, ko: datetime
 ) -> tuple[supply.Price, ...]:
     books = cast("list[dict[str,object]]", payload.get("books", []))
     report = srct_market.SilverMarketReport()
@@ -95,7 +95,7 @@ def _lines(
     return tuple(p for p in result.values() if p is not None)
 
 
-def _outcome(market: supply.Market, prices: tuple[supply.Price, ...]) -> str:
+def _outcome(market: supply.FtMarket, prices: tuple[supply.Price, ...]) -> str:
     if not prices:
         return "withdrawn"
     if any(p.bookmaker.endswith(":" + _ANCHORS[market]) for p in prices):
@@ -178,7 +178,7 @@ class Collector:
         return digest, f"{srct.SRCT_PROVIDER}/{dataset}/{key}{ext}"
 
     def _take(  # noqa: PLR0911 逐处返回首失原因
-        self, plan: supply.Target, market: supply.Market
+        self, plan: supply.Target, market: supply.FtMarket
     ) -> str:
         dataset = _DATASETS[market]
         sid = plan.sid
@@ -231,7 +231,7 @@ class Collector:
             return "late_or_invalidated"
         return _outcome(market, prices)
 
-    def _attempt(self, plan: supply.Target, market: supply.Market) -> str:
+    def _attempt(self, plan: supply.Target, market: supply.FtMarket) -> str:
         try:
             return self._take(plan, market)
         except (
