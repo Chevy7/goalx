@@ -167,7 +167,12 @@ function ChainBody({ data }: { data: FixtureEvidence }) {
 				>
 					{askOpen ? "收起追问" : "追问 analyst"}
 				</button>
-				<Link to="/review" className="text-info underline-offset-2 hover:underline" data-testid="chain-blind-entry">
+				<Link
+					to="/lab"
+					search={{ tab: "review" }}
+					className="text-info underline-offset-2 hover:underline"
+					data-testid="chain-blind-entry"
+				>
 					盲评入口 → 双周匿名二选一（复核页）
 				</Link>
 			</p>

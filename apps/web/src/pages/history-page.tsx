@@ -331,7 +331,7 @@ export function HistoryPage({
 				<header className="mb-5">
 					<p data-testid="history-caliber" className="text-sm text-muted-foreground">
 						统计已锁定且已结算的注；前瞻验证口径（含排除规则）见
-						<Link to="/validation" className="text-primary underline underline-offset-2">
+						<Link to="/lab" search={{ tab: "lifecycle" }} className="text-primary underline underline-offset-2">
 							验证页
 						</Link>
 						。术语

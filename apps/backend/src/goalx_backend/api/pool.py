@@ -12,7 +12,7 @@ import json
 import sqlite3
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from httpx import HTTPError
 from pydantic import BaseModel, Field
 
@@ -184,8 +184,30 @@ def _state_view(row: sqlite3.Row | None) -> PoolStateView | None:
     )
 
 
-def _state_view_from_list(row: sqlite3.Row) -> PoolStateView | None:
-    """期次列表 JOIN 行 → 资金状态视图（无销量且无奖级数据时列全 NULL）。"""
+def _state_view_from_list(
+    row: sqlite3.Row, *, summary_only: bool = False
+) -> PoolStateView | None:
+    """期次列表 JOIN 行 → 资金状态视图（summary_only 跳过 prize_tiers 展开）。"""
+    if summary_only:
+        has_state = bool(row["has_state_row"])
+        raw_src = row["state_source"]
+        if not has_state and row["sales_amount"] is None and row["rollover_in"] is None:
+            return None
+        if (
+            row["sales_amount"] is None
+            and row["rollover_in"] is None
+            and raw_src is None
+            and row["bonus_yuan_raw"] is None
+        ):
+            return None
+        src = str(raw_src) if raw_src else "agent"
+        return PoolStateView(
+            sales_amount=row["sales_amount"],
+            rollover_in=row["rollover_in"],
+            prize_tiers=None,
+            published_at=row["sales_published_at"],
+            source=src,
+        )
     tiers = _parse_tiers_dict(row["prize_tiers"])
     if row["sales_amount"] is None and row["rollover_in"] is None and tiers is None:
         return None
@@ -199,20 +221,44 @@ def _state_view_from_list(row: sqlite3.Row) -> PoolStateView | None:
     )
 
 
+def _bonus_from_list_row(row: sqlite3.Row, *, summary_only: bool) -> float:
+    if not summary_only:
+        return pool_store.extract_bonus_yuan(row["prize_tiers"])
+    raw = row["bonus_yuan_raw"]
+    if isinstance(raw, int | float) and not isinstance(raw, bool) and raw >= 0:
+        return float(raw)
+    return 0.0
+
+
 @router.get(
     "/api/v1/pool/periods",
     summary="彩池期次列表(传统足彩)",
     response_model=list[PoolPeriodView],
 )
 def list_pool_periods(
-    db: ReadOnlyDbDep, market_code: str = "ttt14"
+    db: ReadOnlyDbDep,
+    market_code: str = "ttt14",
+    limit: Annotated[int | None, Query(ge=1, le=500)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    status: Annotated[Literal["on_sale", "finished", "unknown"] | None, Query()] = None,
+    summary_only: bool = False,
+    q: Annotated[str | None, Query(description="期号子串检索")] = None,
 ) -> list[PoolPeriodView]:
-    """已采集期次（期次/对阵来自体彩官方源同步；销量列无官方直接源）。"""
+    """已采集期次（支持分页、状态过滤、轻量摘要与期号检索；缺省保持全量兼容）。"""
     now = utc_now_iso()
     periods: list[PoolPeriodView] = []
-    for row in pool_store.list_pool_periods(db, market_code):
-        state = _state_view_from_list(row)
-        bonus_yuan = pool_store.extract_bonus_yuan(row["prize_tiers"])
+    for row in pool_store.list_pool_periods(
+        db,
+        market_code,
+        limit=limit,
+        offset=offset,
+        status=status,
+        summary_only=summary_only,
+        q=q,
+        now_iso=now,
+    ):
+        state = _state_view_from_list(row, summary_only=summary_only)
+        bonus_yuan = _bonus_from_list_row(row, summary_only=summary_only)
         regime, eff_ratio = evaluate_pool_regime(
             state.sales_amount if state is not None else None,
             state.rollover_in if state is not None else None,

@@ -374,13 +374,33 @@ export type PoolMatch = Schemas["PoolMatchView"];
 export type PoolSelection = Schemas["PoolSelectionView"];
 export type PoolSyncStatus = Schemas["PoolSyncStatusView"];
 
+export interface PoolPeriodsParams {
+	market_code?: string | undefined;
+	limit?: number | undefined;
+	offset?: number | undefined;
+	status?: "on_sale" | "finished" | "unknown" | undefined;
+	summary_only?: boolean | undefined;
+	q?: string | undefined;
+}
+
 /**
- * 彩池期次列表（票 43）：期次/对阵/分布来自源B 同步；销量列仅 AI 代采可得。
+ * 彩池期次列表（票 43）：期次/对阵/分布来自源B 同步；支持分页、状态过滤、轻量摘要与期号检索。
  */
-export function fetchPoolPeriods(marketCode?: string): Promise<PoolPeriod[]> {
+export function fetchPoolPeriods(marketCodeOrParams?: string | PoolPeriodsParams): Promise<PoolPeriod[]> {
+	const params =
+		typeof marketCodeOrParams === "string" ? { market_code: marketCodeOrParams } : (marketCodeOrParams ?? {});
 	return unwrap(
 		client.GET("/api/v1/pool/periods", {
-			params: { query: { ...(marketCode === undefined ? {} : { market_code: marketCode }) } },
+			params: {
+				query: {
+					...(params.market_code === undefined ? {} : { market_code: params.market_code }),
+					...(params.limit === undefined ? {} : { limit: params.limit }),
+					...(params.offset === undefined ? {} : { offset: params.offset }),
+					...(params.status === undefined ? {} : { status: params.status }),
+					...(params.summary_only === undefined ? {} : { summary_only: params.summary_only }),
+					...(params.q === undefined ? {} : { q: params.q }),
+				},
+			},
 		}),
 	);
 }

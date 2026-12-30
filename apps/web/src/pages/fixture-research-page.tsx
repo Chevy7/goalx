@@ -36,7 +36,7 @@ import {
 	sortBooksByGroup,
 } from "../lib/book-devig";
 import { fixtureNotesKey, fixtureResearchKey } from "../lib/query-keys";
-import type { DeskSearch, FixtureDetailTab } from "../lib/route-search";
+import { type DeskSearch, type FixtureDetailTab, sanitizeDeskSearchForView } from "../lib/route-search";
 import { eligible, formatValuation, selectionSnapshot } from "../lib/selection-valuation";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
@@ -189,7 +189,9 @@ export function FixtureResearchPage() {
 
 	const kickoff = data ? kickoffInfo(data.kickoff_utc, asOf ? new Date(asOf).getTime() : now) : undefined;
 	const jcAge = data ? minutesAgo(data.jc_updated_at, asOf ? new Date(asOf).getTime() : now) : null;
-	const backSearch: DeskSearch = (workstation.lastDeskSearch as DeskSearch | null) ?? { view: "tape" };
+	const backSearch: DeskSearch = sanitizeDeskSearchForView(
+		(workstation.lastDeskSearch as DeskSearch | null) ?? { view: "tape" },
+	);
 
 	function updateAsOf(nextAsOf: string | null) {
 		const next: { tab?: FixtureDetailTab; asOf?: string } = { ...search };

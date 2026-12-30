@@ -228,11 +228,11 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 
 	const leaguesParam = serializeLeaguesParam(leaguesList);
 	const fixturesQuery = useQuery({
-		queryKey: todayFixturesKey(requestDays, requestStart, asOf, { windowMode, venue, leagues: leaguesParam }),
+		queryKey: todayFixturesKey(requestDays, requestStart, asOf, { windowMode, leagues: leaguesParam }),
 		queryFn: () =>
 			fetchTodayFixtures(requestStart, requestDays, {
 				asOf,
-				venue,
+				venue: "all",
 				leagues: leaguesParam,
 				window: windowMode,
 			}),
@@ -273,6 +273,8 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 	);
 
 	const lens = resolveVenueLens(venue);
+	const isDualDock = !workstation.railCollapsed && workstation.dockOpen;
+	const secondaryColClass = isDualDock ? "hidden 2xl:table-cell" : "hidden xl:table-cell";
 	const basket = useHadBasket(now, fixtures);
 	const { legs, message, pick } = basket;
 	const focusedFixtureId = workstation.focusedFixture?.fixture_id ?? null;
@@ -425,21 +427,27 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 								}
 							/>
 						) : (
-							<div className="overflow-x-auto rounded-lg border border-border" data-testid={`tape-lens-${lens}`}>
+							<div
+								className="overflow-x-auto rounded-lg border border-border"
+								data-testid={`tape-lens-${lens}`}
+								data-dual-dock={isDualDock ? "true" : "false"}
+							>
 								<Table data-density="compact">
 									{lens === "cross_venue" ? (
 										<>
 											<TableHeader>
 												<TableRow>
 													<TableHead>开球 / 赛事</TableHead>
-													<TableHead>场域</TableHead>
+													<TableHead className={secondaryColClass}>场域</TableHead>
 													<TableHead>对阵</TableHead>
-													<TableHead>
+													<TableHead className={isDualDock ? "hidden" : undefined}>
 														<GlossaryTerm id="eu-consensus">统一公允锚</GlossaryTerm>
 													</TableHead>
-													<TableHead>国彩最优 / 快选</TableHead>
-													<TableHead>PM $500 VWAP / 净边际</TableHead>
-													<TableHead>24h 剪刀差 / 陈盘</TableHead>
+													<TableHead className="sticky right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border)]">
+														国彩最优 / 快选
+													</TableHead>
+													<TableHead className={secondaryColClass}>PM $500 VWAP / 净边际</TableHead>
+													<TableHead className={secondaryColClass}>24h 剪刀差 / 陈盘</TableHead>
 												</TableRow>
 											</TableHeader>
 											<TableBody>
@@ -484,7 +492,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	</span>
 																</div>
 															</TableCell>
-															<TableCell>
+															<TableCell className={secondaryColClass}>
 																<VenueBadges fixture={fixture} />
 															</TableCell>
 															<TableCell className="whitespace-nowrap font-medium">
@@ -506,10 +514,10 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	</span>
 																) : null}
 															</TableCell>
-															<TableCell>
+															<TableCell className={isDualDock ? "hidden" : undefined}>
 																<FairProbCell fixture={fixture} />
 															</TableCell>
-															<TableCell>
+															<TableCell className="sticky right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border)]">
 																{fixture.sporttery_listing ? (
 																	<div className="space-y-1">
 																		<div className="flex gap-1">
@@ -543,7 +551,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	<span className="text-xs text-muted-foreground">非国彩场</span>
 																)}
 															</TableCell>
-															<TableCell className={`text-xs ${TABULAR_NUMS}`}>
+															<TableCell className={`${secondaryColClass} text-xs ${TABULAR_NUMS}`}>
 																{pm ? (
 																	<div className="space-y-0.5">
 																		<div className="flex items-center gap-1.5">
@@ -586,7 +594,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	<span className="text-muted-foreground">—</span>
 																)}
 															</TableCell>
-															<TableCell>
+															<TableCell className={secondaryColClass}>
 																<div className="flex items-center gap-2">
 																	<DualTrajectorySpark
 																		points={fixture.trajectory_24h ?? []}
@@ -605,21 +613,23 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 											<TableHeader>
 												<TableRow>
 													<TableHead>时间 / 赛事</TableHead>
-													<TableHead>编号</TableHead>
+													<TableHead className={secondaryColClass}>编号</TableHead>
 													<TableHead>对阵</TableHead>
 													<TableHead>
 														<GlossaryTerm id="eligibility">资格</GlossaryTerm>
 													</TableHead>
-													<TableHead>竞彩 H/D/A</TableHead>
-													<TableHead>统一公允锚</TableHead>
-													<TableHead>
+													<TableHead className="sticky right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border)]">
+														竞彩 H/D/A
+													</TableHead>
+													<TableHead className={secondaryColClass}>统一公允锚</TableHead>
+													<TableHead className={secondaryColClass}>
 														<GlossaryTerm id="ev">EV H/D/A</GlossaryTerm>
 													</TableHead>
 													<TableHead>HHAD 跨线</TableHead>
-													<TableHead>EV_lower 区间</TableHead>
-													<TableHead>陈盘 / 尖锐漂移</TableHead>
-													<TableHead>24h 轨迹</TableHead>
-													<TableHead className="text-center">
+													<TableHead className={secondaryColClass}>EV_lower 区间</TableHead>
+													<TableHead className={secondaryColClass}>陈盘 / 尖锐漂移</TableHead>
+													<TableHead className={secondaryColClass}>24h 轨迹</TableHead>
+													<TableHead className={`${secondaryColClass} text-center`}>
 														<GlossaryTerm id="books">books</GlossaryTerm>
 													</TableHead>
 												</TableRow>
@@ -668,7 +678,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	)}
 																</span>
 															</TableCell>
-															<TableCell className="whitespace-nowrap">
+															<TableCell className={`${secondaryColClass} whitespace-nowrap`}>
 																{fixture.match_code ?? "—"}
 																{(fixture.flags ?? [])
 																	.filter((flag) => Object.hasOwn(FLAG_GLOSSARY, flag) && flag !== "low_confidence")
@@ -717,7 +727,7 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	) : null}
 																</div>
 															</TableCell>
-															<TableCell>
+															<TableCell className="sticky right-0 z-10 bg-card shadow-[-1px_0_0_0_var(--border)]">
 																<span className="flex gap-1">
 																	{SELECTIONS.map((sel) => (
 																		<OddsButton
@@ -735,10 +745,13 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	))}
 																</span>
 															</TableCell>
-															<TableCell>
+															<TableCell className={secondaryColClass}>
 																<FairProbCell fixture={fixture} />
 															</TableCell>
-															<TableCell className={`${TABULAR_NUMS} whitespace-nowrap`} data-testid="ev-cell">
+															<TableCell
+																className={`${secondaryColClass} ${TABULAR_NUMS} whitespace-nowrap`}
+																data-testid="ev-cell"
+															>
 																{fixture.ev
 																	? SELECTIONS.map((sel) => (
 																			<EvSpan
@@ -829,7 +842,10 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	<span className="text-muted-foreground">—</span>
 																)}
 															</TableCell>
-															<TableCell data-testid={`ev-interval-cell-${fixture.fixture_id}`}>
+															<TableCell
+																className={secondaryColClass}
+																data-testid={`ev-interval-cell-${fixture.fixture_id}`}
+															>
 																{evInt ? (
 																	<EvIntervalBar
 																		compact
@@ -843,16 +859,18 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																	<span className="text-xs text-muted-foreground">—</span>
 																)}
 															</TableCell>
-															<TableCell>
+															<TableCell className={secondaryColClass}>
 																<StaleDriftCell fixture={fixture} />
 															</TableCell>
-															<TableCell>
+															<TableCell className={secondaryColClass}>
 																<DualTrajectorySpark
 																	points={fixture.trajectory_24h ?? []}
 																	selectionLabel={sparkLabel}
 																/>
 															</TableCell>
-															<TableCell className={`${TABULAR_NUMS} text-center`}>{fixture.books ?? "—"}</TableCell>
+															<TableCell className={`${secondaryColClass} ${TABULAR_NUMS} text-center`}>
+																{fixture.books ?? "—"}
+															</TableCell>
 														</TableRow>
 													);
 												})}

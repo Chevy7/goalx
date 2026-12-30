@@ -32,13 +32,14 @@ import {
 	bankrollKey,
 	invalidatePoolViews,
 	poolPeriodDetailKey,
-	poolPeriodsKey,
+	poolPeriodsKeyFor,
 	poolSlipPreviewKey,
 	poolSyncStatusKey,
 	slipsKey,
 } from "../lib/query-keys";
 import { errorText, shortTime, TABULAR_NUMS } from "../lib/ui";
 
+const POOL_PERIOD_PAGE_SIZE = 50;
 const POOL_SLOTS = 14;
 const PICK9 = 9;
 const HAD_TO_POOL_CODE: Record<PoolSelectionCode, string> = { h: "3", d: "1", a: "0" };
@@ -84,7 +85,25 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 		}
 	}
 
-	const periodsQuery = useQuery({ queryKey: poolPeriodsKey, queryFn: () => fetchPoolPeriods() });
+	const [periodQueryText, setPeriodQueryText] = useState("");
+	const [periodPage, setPeriodPage] = useState(0);
+	const normalizedPeriodQuery = periodQueryText.trim();
+	const periodsQuery = useQuery({
+		queryKey: poolPeriodsKeyFor("ttt14", {
+			limit: POOL_PERIOD_PAGE_SIZE,
+			offset: periodPage * POOL_PERIOD_PAGE_SIZE,
+			summaryOnly: true,
+			...(normalizedPeriodQuery ? { q: normalizedPeriodQuery } : {}),
+		}),
+		queryFn: () =>
+			fetchPoolPeriods({
+				market_code: "ttt14",
+				limit: POOL_PERIOD_PAGE_SIZE,
+				offset: periodPage * POOL_PERIOD_PAGE_SIZE,
+				summary_only: true,
+				...(normalizedPeriodQuery ? { q: normalizedPeriodQuery } : {}),
+			}),
+	});
 	const syncQuery = useQuery({ queryKey: poolSyncStatusKey, queryFn: fetchPoolSyncStatus });
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
 	const queryClient = useQueryClient();
@@ -93,7 +112,10 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 	const defaultPeriod = periods.find((p) => p.status === "on_sale") ?? periods[0];
 	const [period, setPeriod] = useState<string | null>(null);
 	const activePeriod =
-		period !== null && periods.some((p) => p.period_no === period) ? period : defaultPeriod?.period_no;
+		period !== null && (normalizedPeriodQuery === "" || periods.some((p) => p.period_no === period))
+			? period
+			: defaultPeriod?.period_no;
+	const hasNextPeriodPage = periods.length >= POOL_PERIOD_PAGE_SIZE;
 	const detailQuery = useQuery({
 		queryKey: poolPeriodDetailKey(activePeriod),
 		queryFn: () => fetchPoolPeriodDetail(activePeriod ?? ""),
@@ -380,7 +402,11 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 					</div>
 				) : null}
 
-				{!periodsQuery.isError && periodsQuery.isSuccess && periods.length === 0 ? (
+				{!periodsQuery.isError &&
+				periodsQuery.isSuccess &&
+				periods.length === 0 &&
+				!normalizedPeriodQuery &&
+				periodPage === 0 ? (
 					<div className="mb-5">
 						<EmptyState
 							variant="no-data"
@@ -390,7 +416,7 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 					</div>
 				) : null}
 
-				{periods.length > 0 ? (
+				{periods.length > 0 || normalizedPeriodQuery || periodPage > 0 ? (
 					<>
 						<section aria-labelledby="pool-period-heading" className="mb-5">
 							<div className="flex flex-wrap items-end justify-between gap-3">
@@ -400,7 +426,19 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 										（真实期次，当前玩法：{game === "ttt14" ? "14场胜负彩" : "任选9场"}）
 									</span>
 								</h2>
-								<div className="flex items-center gap-2">
+								<div className="flex flex-wrap items-center gap-2">
+									<input
+										type="search"
+										data-testid="pool-period-search"
+										aria-label="检索期号"
+										placeholder="搜索期号（如 24001）"
+										value={periodQueryText}
+										onChange={(event) => {
+											setPeriodQueryText(event.target.value);
+											setPeriodPage(0);
+										}}
+										className="w-40 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+									/>
 									<label className="flex items-center gap-2 text-xs">
 										<span className="text-muted-foreground">期次</span>
 										<select
@@ -414,14 +452,41 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 												setSubmitResult(null);
 											}}
 										>
-											{periods.map((p) => (
+											{periods.slice(0, POOL_PERIOD_PAGE_SIZE).map((p) => (
 												<option key={p.period_no} value={p.period_no}>
 													{p.period_no}
 													{p.status === "finished" ? "（已开赛）" : ""} · {p.match_count} 场
 												</option>
 											))}
+											{activePeriod &&
+											!periods.slice(0, POOL_PERIOD_PAGE_SIZE).some((p) => p.period_no === activePeriod) ? (
+												<option value={activePeriod}>{activePeriod}</option>
+											) : null}
 										</select>
 									</label>
+									{periodPage > 0 || hasNextPeriodPage ? (
+										<div className="flex items-center gap-1 text-xs">
+											<button
+												type="button"
+												data-testid="pool-period-prev"
+												disabled={periodPage === 0}
+												onClick={() => setPeriodPage((p) => Math.max(0, p - 1))}
+												className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+											>
+												上一页
+											</button>
+											<span className={`px-1 text-muted-foreground ${TABULAR_NUMS}`}>第 {periodPage + 1} 页</span>
+											<button
+												type="button"
+												data-testid="pool-period-next"
+												disabled={!hasNextPeriodPage}
+												onClick={() => setPeriodPage((p) => p + 1)}
+												className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+											>
+												下一页
+											</button>
+										</div>
+									) : null}
 									<button
 										type="button"
 										data-testid="pool-prefill-recommended"

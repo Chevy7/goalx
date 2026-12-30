@@ -67,7 +67,8 @@ type TodoItem = {
 	urgent?: { text: string; tone: boolean } | undefined;
 	/** 就地指引（可含命令），不做跳转。 */
 	hint?: ReactNode | undefined;
-	to?: "/fixtures" | "/bets";
+	to?: "/desk" | "/portfolio" | "/lab" | "/ops";
+	search?: Record<string, unknown> | undefined;
 	actionLabel?: string;
 };
 
@@ -94,7 +95,11 @@ function TodoRow({ item }: { item: TodoItem }) {
 			) : null}
 			{item.hint ? <span className="w-full text-xs text-muted-foreground">{item.hint}</span> : null}
 			{item.to && item.actionLabel ? (
-				<Link to={item.to} className="ml-auto text-xs text-primary underline-offset-2 hover:underline">
+				<Link
+					to={item.to}
+					{...(item.search !== undefined ? { search: item.search as never } : {})}
+					className="ml-auto text-xs text-primary underline-offset-2 hover:underline"
+				>
 					{item.actionLabel} →
 				</Link>
 			) : null}
@@ -190,10 +195,10 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const yesterday = addDays(today, -1);
 	const tomorrow = addDays(today, 1);
 
-	// 单一 4 日滚动盘面查询（昨天/今天/明天/后天）：避免双请求撕裂，首屏直出近 3 日雷达且切"全部盘面"0ms 命中
+	// 与盘面 Scanning 视图对齐默认 24h 窗口查询键：切换 /desk?view=triage <-> tape 零重拉共享缓存
 	const boardQuery = useQuery({
-		queryKey: todayFixturesKey(4, yesterday),
-		queryFn: () => fetchTodayFixtures(yesterday, 4),
+		queryKey: todayFixturesKey(3, undefined, undefined, { windowMode: "24h" }),
+		queryFn: () => fetchTodayFixtures(undefined, 3, { window: "24h" }),
 		staleTime: 20_000,
 	});
 	// 票 10：待办规则走 only_open 面（待办/结算判定集合，服务端不有界）；
@@ -281,7 +286,8 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 						: minutes < 120
 							? { text: `最早开赛 ${minutes} 分钟后`, tone: true }
 							: { text: `最早开赛 ${Math.floor(minutes / 60)} 小时后`, tone: false },
-			to: "/fixtures",
+			to: "/desk",
+			search: { view: "tape" },
 			actionLabel: "去场次",
 		});
 	}
@@ -302,7 +308,8 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 			key: "pending-results",
 			testid: "todo-pending-results",
 			text: `待录赛果 ${pendingResultCount} 场（已开赛、挂未结注、无开奖）`,
-			to: "/bets",
+			to: "/portfolio",
+			search: { tab: "lifecycle" },
 			actionLabel: "去投注页录入",
 		});
 	}
@@ -316,7 +323,8 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 			key: "settleable",
 			testid: "todo-settleable",
 			text: `可结算 ${settleableCount} 注`,
-			to: "/bets",
+			to: "/portfolio",
+			search: { tab: "lifecycle" },
 			actionLabel: "批跑可落定，去投注页",
 		});
 	}
@@ -692,7 +700,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 											variant="not-available"
 											message="尚未入金——真金余额与真金盈亏将在这里出现。"
 											hint="到资金页记录第一笔入金即可开始真金口径。"
-											action={{ label: "去资金页", to: "/bankroll" }}
+											action={{ label: "去资金页", to: "/portfolio", search: { tab: "ledger", mode: "live" } }}
 										/>
 									) : (
 										<div className="grid gap-6 sm:grid-cols-2">
@@ -734,7 +742,8 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 								</div>
 
 								<Link
-									to="/fixtures"
+									to="/desk"
+									search={{ view: "tape" }}
 									className="rounded-lg border border-border p-4 transition-colors hover:bg-muted"
 									data-testid="card-pickable"
 								>
@@ -758,7 +767,7 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 									) : (paperFace?.bets_n ?? 0) === 0 ? (
 										<p className="text-sm text-muted-foreground" data-testid="paper-guide">
 											还没有纸面记录——
-											<Link to="/fixtures" className="text-primary underline underline-offset-2">
+											<Link to="/desk" search={{ view: "tape" }} className="text-primary underline underline-offset-2">
 												从场次页建第一笔建议
 											</Link>
 											，模拟收益会在这里累积。
@@ -783,7 +792,8 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 
 						{progressQuery.data ? (
 							<Link
-								to="/validation"
+								to="/lab"
+								search={{ tab: "lifecycle" }}
 								className="block rounded-lg px-1 py-2 transition-colors hover:bg-muted"
 								data-testid="overview-validation"
 							>

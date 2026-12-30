@@ -12,6 +12,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from goalx_backend.api import accuracy as accuracy_api
 from goalx_backend.api import bets as bets_api
@@ -44,6 +46,28 @@ OPENAPI_DESCRIPTION = (
 _RESERVED_NON_SPA_PREFIXES: frozenset[str] = frozenset(
     {"api", "assets", "healthz", "readyz", "docs", "redoc", "openapi.json"}
 )
+
+
+class _SSEExemptGZipMiddleware:
+    """Apply GZip (>= 1 KiB) while bypassing SSE endpoints and event streams."""
+
+    def __init__(self, app: ASGIApp, *, minimum_size: int = 1024) -> None:
+        self._app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            path = str(scope.get("path", ""))
+            headers = scope.get("headers") or ()
+            accept = ""
+            for key, value in headers:
+                if key.lower() == b"accept":
+                    accept = value.decode("latin-1").lower()
+                    break
+            if path.endswith("/ask") or "text/event-stream" in accept:
+                await self._app(scope, receive, send)
+                return
+        await self._gzip(scope, receive, send)
 
 
 def _is_forbidden_spa_path(rel_path: str) -> bool:
@@ -213,6 +237,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved
     app.state.runtime_face = runtime_face
+    app.add_middleware(_SSEExemptGZipMiddleware, minimum_size=1024)
 
     @app.get("/healthz", tags=["system"], summary="Liveness probe")
     async def health_check() -> dict[str, str]:

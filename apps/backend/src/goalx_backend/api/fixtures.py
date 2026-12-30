@@ -256,6 +256,87 @@ def _filter_rows_by_venue(
     ]
 
 
+def _live_today_cache_key(
+    db: sqlite3.Connection,
+    settings: Settings,
+    *,
+    start: str,
+    days: int,
+    window: DeskWindowMode,
+    normalized_leagues: tuple[str, ...],
+    include_all_markets: bool,
+) -> today.LiveTodayCacheKey:
+    return today.LiveTodayCacheKey(
+        namespace=(
+            f"{settings.db_path.resolve(strict=False)}|"
+            f"{settings.corpus_root.resolve(strict=False)}"
+        ),
+        target_date=start,
+        days=days,
+        window=window,
+        normalized_leagues=normalized_leagues,
+        include_all_markets=include_all_markets,
+        sporttery_snapshot_wm=(
+            f"{fx_store.sporttery_snapshot_watermark(db)}|{pool_store.pool_watermark(db)}"
+        ),
+        srct_shift_wm=corpus_store.srct_shift_watermark(settings.corpus_root),
+        corpus_pub_gen=(
+            f"{today.publications_watermark(db)}|"
+            f"{corpus_duckdb.corpus_fs_generation(settings.corpus_root)}"
+        ),
+        identity_confirm_wm=(
+            f"{mapping.identity_link_watermark(db)}|"
+            f"{team_align.team_aliases_watermark(db)}|"
+            f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
+        ),
+        valuation_artifact_ver=f"{calibrated.MODEL}|{saleable.STRICT.version}|none",
+    )
+
+
+def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
+    db: sqlite3.Connection,
+    settings: Settings,
+    *,
+    start: str,
+    days: int,
+    eff_days: int,
+    moment: datetime,
+    moment_iso: str,
+    as_of: str | None,
+    utc_start: str | None,
+    utc_end: str | None,
+    comp_list: list[str] | None,
+    include_all_markets: bool,
+) -> list[TodayFixtureView]:
+    sids, seasons = today.window_srct_sids_and_seasons(
+        db, start, days=eff_days, as_of_iso=moment_iso
+    )
+    with (
+        corpus_duckdb.reader(settings) as duck_con,
+        quote_evidence.pinned_odds_change_events(duck_con, sids, seasons=seasons),
+    ):
+        rows = build_today_view(
+            db,
+            start,
+            as_of=moment_iso if as_of is not None else None,
+            now_iso=moment_iso,
+            days=days,
+            duck_con=duck_con,
+            sporttery_only=False,
+            utc_start=utc_start,
+            utc_end=utc_end,
+            competitions=comp_list,
+        )
+        # 历史回放态（as_of is not None）跳过收盘复盘标注以防未来收盘价泄漏。
+        if as_of is None:
+            bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
+        bucket_face.attach_live_faces(db, duck_con, rows, now=moment)
+        live_pricing.enrich_today_fixtures_with_kernel(db, duck_con, rows, as_of=moment)
+        _attach_venue_listings(db, duck_con, rows, moment_iso=moment_iso)
+        today.slim_today_valuations(rows, include_all_markets=include_all_markets)
+        return rows
+
+
 @router.get(
     "/today",
     summary="受控全球赛程与竞彩场次对照表(支持场域/赛事/时间窗/PIT)",
@@ -312,64 +393,33 @@ def get_today_fixtures(  # noqa: PLR0913
     normalized_leagues = tuple(sorted(set(comp_list))) if comp_list else ()
 
     def _build_pre_venue() -> list[TodayFixtureView]:
-        sids, seasons = today.window_srct_sids_and_seasons(
-            db, start, days=eff_days, as_of_iso=moment_iso
+        return _build_today_pre_venue(
+            db,
+            settings,
+            start=start,
+            days=days,
+            eff_days=eff_days,
+            moment=moment,
+            moment_iso=moment_iso,
+            as_of=as_of,
+            utc_start=utc_start,
+            utc_end=utc_end,
+            comp_list=comp_list,
+            include_all_markets=include_all_markets,
         )
-        with (
-            corpus_duckdb.reader(settings) as duck_con,
-            quote_evidence.pinned_odds_change_events(duck_con, sids, seasons=seasons),
-        ):
-            rows = build_today_view(
-                db,
-                start,
-                as_of=moment_iso if as_of is not None else None,
-                now_iso=moment_iso,
-                days=days,
-                duck_con=duck_con,
-                sporttery_only=False,
-                utc_start=utc_start,
-                utc_end=utc_end,
-                competitions=comp_list,
-            )
-            # 历史回放态（as_of is not None）跳过收盘复盘标注以防未来收盘价泄漏。
-            if as_of is None:
-                bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
-            bucket_face.attach_live_faces(db, duck_con, rows, now=moment)
-            live_pricing.enrich_today_fixtures_with_kernel(
-                db, duck_con, rows, as_of=moment
-            )
-            _attach_venue_listings(db, duck_con, rows, moment_iso=moment_iso)
-            today.slim_today_valuations(rows, include_all_markets=include_all_markets)
-            return rows
 
     # Strict PIT bypass: never read or write the live snapshot cache when as_of is set.
     if as_of is not None:
         return _filter_rows_by_venue(_build_pre_venue(), venue)
 
-    cache_key = today.LiveTodayCacheKey(
-        namespace=(
-            f"{settings.db_path.resolve(strict=False)}|"
-            f"{settings.corpus_root.resolve(strict=False)}"
-        ),
-        target_date=start,
+    cache_key = _live_today_cache_key(
+        db,
+        settings,
+        start=start,
         days=days,
         window=window,
         normalized_leagues=normalized_leagues,
         include_all_markets=include_all_markets,
-        sporttery_snapshot_wm=(
-            f"{fx_store.sporttery_snapshot_watermark(db)}|{pool_store.pool_watermark(db)}"
-        ),
-        srct_shift_wm=corpus_store.srct_shift_watermark(settings.corpus_root),
-        corpus_pub_gen=(
-            f"{today.publications_watermark(db)}|"
-            f"{corpus_duckdb.corpus_fs_generation(settings.corpus_root)}"
-        ),
-        identity_confirm_wm=(
-            f"{mapping.identity_link_watermark(db)}|"
-            f"{team_align.team_aliases_watermark(db)}|"
-            f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
-        ),
-        valuation_artifact_ver=f"{calibrated.MODEL}|{saleable.STRICT.version}|none",
     )
     rows = today.cached_live_today_rows(
         cache_key,
@@ -386,6 +436,7 @@ def get_today_fixtures(  # noqa: PLR0913
     responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
 )
 def get_no_candidate_attribution(
+    request: Request,
     db: DbDep,
     date: Annotated[
         date_ | None, Query(description="起始业务日(北京日期, 默认今天)")
@@ -416,10 +467,55 @@ def get_no_candidate_attribution(
     窗口日求和）。corpus_reader=degraded 表示 EU 读面缺席（锁占/库缺），
     此时 eu_cut 桶可能混入读面缺席而非真断供——对账先看该字段。
     """
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
     start = fx_store.business_date_or_today(date)
     # 单一时间戳贯穿（correctness F3）：戳与行内裁决 cutoff 同刻
-    _, moment = _resolve_as_of(as_of)
-    with corpus_duckdb.reader() as duck_con:
+    moment_dt, moment = _resolve_as_of(as_of)
+    if as_of is None:
+        cache_key = _live_today_cache_key(
+            db,
+            settings,
+            start=start,
+            days=days,
+            window="day",
+            normalized_leagues=(),
+            include_all_markets=False,
+        )
+        cached_rows = today.cached_live_today_rows(
+            cache_key,
+            lambda: _build_today_pre_venue(
+                db,
+                settings,
+                start=start,
+                days=days,
+                eff_days=days,
+                moment=moment_dt,
+                moment_iso=moment,
+                as_of=None,
+                utc_start=None,
+                utc_end=None,
+                comp_list=None,
+                include_all_markets=False,
+            ),
+            ttl_seconds=300.0,
+        )
+        date_set = set(today.business_dates_from(start, days))
+        sporttery_rows = [
+            r
+            for r in cached_rows
+            if r.sporttery_listing is not None and r.business_date in date_set
+        ]
+        with corpus_duckdb.reader(settings) as duck_con:
+            return today.no_candidate_attribution(
+                db,
+                sporttery_rows,
+                start,
+                as_of=moment,
+                market_code=market_code,
+                days=days,
+                corpus_reader="ok" if duck_con is not None else "degraded",
+            )
+    with corpus_duckdb.reader(settings) as duck_con:
         rows = build_today_view(
             db, start, days=days, as_of=moment, duck_con=duck_con, sporttery_only=True
         )
