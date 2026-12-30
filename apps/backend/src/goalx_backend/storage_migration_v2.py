@@ -13,11 +13,16 @@ Legacy source databases are never modified or deleted.
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import json
 import os
+import shutil
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from goalx_backend.db import connect_domain
 from goalx_backend.storage_layout import (
@@ -30,8 +35,13 @@ from goalx_backend.storage_layout import (
     remove_sqlite_artifacts,
 )
 from goalx_backend.storage_schemas import (
+    CATALOG_SCHEMA_VERSION,
+    DOMAIN_TABLES,
+    WORKSTATION_SCHEMA_VERSION,
     apply_domain_indexes_and_triggers,
     apply_domain_tables,
+    migrate_catalog,
+    read_user_version,
     record_domain_version,
     table_domain,
     verify_strict_tables,
@@ -53,6 +63,14 @@ _STRICT_SAFE_TYPES: Final[frozenset[str]] = frozenset(
     {"INTEGER", "REAL", "TEXT", "BLOB"}
 )
 _COPY_BATCH_SIZE: Final[int] = 500
+_RAG_IMPORT_BATCH_SIZE: Final[int] = 2000
+_RAG_SPOOL_FILENAME: Final[str] = ".rag_embeddings_spool.jsonl.gz"
+_RAG_SPOOL_TMP_FILENAME: Final[str] = ".rag_embeddings_spool.tmp.jsonl.gz"
+_RAG_SPOOL_META_FILENAME: Final[str] = ".rag_embeddings_spool.meta.json"
+_RAG_SPOOL_META_TMP_FILENAME: Final[str] = ".rag_embeddings_spool.tmp.meta.json"
+_WORKSTATION_COMPACT_TMP_FILENAME: Final[str] = ".workstation.sqlite.compact"
+_RAG_MIN_FREE_BYTES: Final[int] = 128 * 1024 * 1024
+_RAG_ROW_COLUMNS: Final[int] = 7
 
 
 class StorageMigrationError(RuntimeError):
@@ -605,3 +623,574 @@ def migrate_storage_v2(
     return _execute_migration(
         layout, existing_sources, copy_plan, dedup_decisions, force=force
     )
+
+
+def _read_rag_spool_meta(meta_path: Path) -> tuple[int, str] | None:
+    if not meta_path.is_file():
+        return None
+    try:
+        loaded: object = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    rows = loaded.get("rows")
+    sha256 = loaded.get("sha256")
+    if (
+        isinstance(rows, bool)
+        or not isinstance(rows, int)
+        or rows < 0
+        or not isinstance(sha256, str)
+        or len(sha256) != 64  # noqa: PLR2004
+    ):
+        return None
+    return rows, sha256
+
+
+def _parse_rag_spool_line(line: str) -> tuple[str, str, str, int, str, str, str]:
+    loaded: object = json.loads(line)
+    if not isinstance(loaded, list) or len(loaded) != _RAG_ROW_COLUMNS:
+        raise StorageMigrationError("Malformed rag_embeddings spool line")
+    ns, item_id, model_id, dim, vec, content_hash, embedded_at = loaded
+    if (
+        not isinstance(ns, str)
+        or not isinstance(item_id, str)
+        or not isinstance(model_id, str)
+        or isinstance(dim, bool)
+        or not isinstance(dim, int)
+        or not isinstance(vec, str)
+        or not isinstance(content_hash, str)
+        or not isinstance(embedded_at, str)
+    ):
+        raise StorageMigrationError("Invalid field type in rag_embeddings spool line")
+    return (ns, item_id, model_id, dim, vec, content_hash, embedded_at)
+
+
+def _verify_rag_spool(spool_path: Path) -> tuple[int, str]:
+    hasher = hashlib.sha256()
+    count = 0
+    try:
+        with gzip.open(spool_path, "rt", encoding="utf-8") as handle:
+            for line in handle:
+                _parse_rag_spool_line(line)
+                hasher.update(line.encode("utf-8"))
+                count += 1
+    except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise StorageMigrationError(
+            f"rag_embeddings spool verification failed: {exc}"
+        ) from exc
+    return count, hasher.hexdigest()
+
+
+def _fsync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _spool_rag_embeddings_from_workstation(
+    workstation_db_path: Path,
+    spool_path: Path,
+    meta_path: Path,
+) -> tuple[int, str]:
+    """Stream ``workstation.rag_embeddings`` into a verified gzipped JSONL spool."""
+    existing_meta = _read_rag_spool_meta(meta_path)
+    if spool_path.is_file() and existing_meta is not None:
+        try:
+            verified_rows, verified_sha = _verify_rag_spool(spool_path)
+        except StorageMigrationError:
+            verified_rows, verified_sha = -1, ""
+        if (verified_rows, verified_sha) == existing_meta:
+            return existing_meta
+
+    spool_tmp = spool_path.with_name(_RAG_SPOOL_TMP_FILENAME)
+    meta_tmp = meta_path.with_name(_RAG_SPOOL_META_TMP_FILENAME)
+    spool_tmp.unlink(missing_ok=True)
+    meta_tmp.unlink(missing_ok=True)
+
+    ws_conn = open_readonly_sqlite(workstation_db_path, timeout_seconds=1.0)
+    hasher = hashlib.sha256()
+    src_rows = 0
+    try:
+        _check_integrity(ws_conn, "workstation", workstation_db_path)
+        with (
+            spool_tmp.open("wb") as raw_out,
+            gzip.GzipFile(fileobj=raw_out, mode="wb", compresslevel=6) as gz_out,
+        ):
+            for row in ws_conn.execute(
+                "SELECT namespace, item_id, model_id, dim, vec, "
+                "content_hash, embedded_at FROM rag_embeddings "
+                "ORDER BY namespace, item_id, model_id"
+            ):
+                line = (
+                    json.dumps(
+                        [
+                            str(row[0]),
+                            str(row[1]),
+                            str(row[2]),
+                            int(row[3]),
+                            str(row[4]),
+                            str(row[5]),
+                            str(row[6]),
+                        ],
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    + "\n"
+                )
+                encoded = line.encode("utf-8")
+                gz_out.write(encoded)
+                hasher.update(encoded)
+                src_rows += 1
+            gz_out.flush()
+            raw_out.flush()
+            os.fsync(raw_out.fileno())
+    except BaseException:
+        spool_tmp.unlink(missing_ok=True)
+        meta_tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        ws_conn.close()
+
+    src_sha256 = hasher.hexdigest()
+    try:
+        verify_rows, verify_sha256 = _verify_rag_spool(spool_tmp)
+        if verify_rows != src_rows or verify_sha256 != src_sha256:
+            raise StorageMigrationError(
+                "rag_embeddings spool checksum mismatch: "
+                f"src=({src_rows}, {src_sha256}) "
+                f"verify=({verify_rows}, {verify_sha256})"
+            )
+        meta_payload = json.dumps(
+            {"rows": src_rows, "sha256": src_sha256},
+            ensure_ascii=False,
+            indent=2,
+        )
+        with meta_tmp.open("w", encoding="utf-8") as meta_out:
+            meta_out.write(meta_payload + "\n")
+            meta_out.flush()
+            os.fsync(meta_out.fileno())
+        spool_tmp.replace(spool_path)
+        meta_tmp.replace(meta_path)
+        _fsync_dir(spool_path.parent)
+    except BaseException:
+        spool_tmp.unlink(missing_ok=True)
+        meta_tmp.unlink(missing_ok=True)
+        raise
+    return src_rows, src_sha256
+
+
+def _preserve_sqlite_sequence(
+    src_ws: sqlite3.Connection, dst_ws: sqlite3.Connection
+) -> None:
+    has_src_seq = src_ws.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+    ).fetchone()
+    has_dst_seq = dst_ws.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+    ).fetchone()
+    if has_src_seq is None or has_dst_seq is None:
+        return
+    allowed = DOMAIN_TABLES["workstation"]
+    for row in src_ws.execute("SELECT name, seq FROM sqlite_sequence"):
+        name = str(row[0])
+        src_seq = int(row[1])
+        if name == "rag_embeddings" or name not in allowed:
+            continue
+        existing = dst_ws.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name = ?", (name,)
+        ).fetchone()
+        if existing is None:
+            dst_ws.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)",
+                (name, src_seq),
+            )
+        elif src_seq > int(existing[0]):
+            dst_ws.execute(
+                "UPDATE sqlite_sequence SET seq = ? WHERE name = ?",
+                (src_seq, name),
+            )
+
+
+def _verify_compacted_workstation(
+    dst_ws: sqlite3.Connection,
+    staged_ws: Path,
+    expected_counts: dict[str, int],
+) -> None:
+    non_strict = verify_strict_tables(dst_ws)
+    if non_strict:
+        raise StorageMigrationError(
+            f"compacted workstation.sqlite has non-STRICT table(s): {non_strict}"
+        )
+    _check_integrity(dst_ws, "workstation", staged_ws)
+    fk_errors = dst_ws.execute("PRAGMA foreign_key_check").fetchall()
+    if fk_errors:
+        raise StorageMigrationError(
+            f"compacted workstation.sqlite failed foreign_key_check: {fk_errors[:5]}"
+        )
+    if "rag_embeddings" in _list_user_tables(dst_ws):
+        raise StorageMigrationError(
+            "compacted workstation.sqlite unexpectedly retained rag_embeddings"
+        )
+    for table, expected in expected_counts.items():
+        actual = _table_row_count(dst_ws, table)
+        if actual != expected:
+            raise StorageMigrationError(
+                f"Row-count mismatch on compacted workstation.{table}: "
+                f"expected={expected} actual={actual}"
+            )
+
+
+def _verify_source_workstation_schema(
+    src_ws: sqlite3.Connection,
+    dst_ws: sqlite3.Connection,
+    src_tables: list[str],
+) -> None:
+    """Fail closed before replacing RPO=0 workstation if version/columns diverge."""
+    src_uv = read_user_version(src_ws)
+    if src_uv != WORKSTATION_SCHEMA_VERSION:
+        raise StorageMigrationError(
+            f"Unsupported workstation user_version={src_uv}; "
+            f"expected {WORKSTATION_SCHEMA_VERSION}"
+        )
+    unknown = [t for t in src_tables if t not in DOMAIN_TABLES["workstation"]]
+    if unknown:
+        raise UnmappedTableError(
+            f"workstation.sqlite contains unexpected table(s): {', '.join(unknown)}"
+        )
+    for table in src_tables:
+        src_col_names = [c for c, _ in _table_columns(src_ws, table)]
+        dst_col_set = {c for c, _ in _table_columns(dst_ws, table)}
+        missing = [c for c in src_col_names if c not in dst_col_set]
+        if missing:
+            raise StorageMigrationError(
+                f"workstation.{table} has unmapped column(s) not in STRICT v1 "
+                f"target: {missing}"
+            )
+
+
+def _compact_workstation_without_rag(workstation_db_path: Path) -> dict[str, int]:
+    """Rebuild ``workstation.sqlite`` without ``rag_embeddings`` and swap atomically."""
+    staged_ws = workstation_db_path.with_name(_WORKSTATION_COMPACT_TMP_FILENAME)
+    remove_sqlite_artifacts(staged_ws)
+    src_ws = open_readonly_sqlite(workstation_db_path, timeout_seconds=1.0)
+    dst_ws = connect_domain("workstation", staged_ws)
+    try:
+        src_tables = [t for t in _list_user_tables(src_ws) if t != "rag_embeddings"]
+        expected_counts: dict[str, int] = {}
+        dst_ws.execute("PRAGMA foreign_keys=OFF")
+        dst_ws.execute("BEGIN IMMEDIATE")
+        apply_domain_tables(dst_ws, "workstation")
+        _verify_source_workstation_schema(src_ws, dst_ws, src_tables)
+        for table in src_tables:
+            expected_counts[table] = _copy_table_rows(src_ws, dst_ws, table)
+        has_src_migrations = src_ws.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if has_src_migrations is not None:
+            _copy_table_rows(src_ws, dst_ws, "schema_migrations", ignore_existing=True)
+        _preserve_sqlite_sequence(src_ws, dst_ws)
+        apply_domain_indexes_and_triggers(dst_ws, "workstation")
+        record_domain_version(dst_ws, "workstation")
+        dst_ws.commit()
+        dst_ws.execute("PRAGMA foreign_keys=ON")
+
+        _verify_compacted_workstation(dst_ws, staged_ws, expected_counts)
+        dst_ws.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        dst_ws.execute("PRAGMA journal_mode=DELETE")
+    except BaseException:
+        dst_ws.close()
+        src_ws.close()
+        remove_sqlite_artifacts(staged_ws)
+        raise
+    else:
+        dst_ws.close()
+        src_ws.close()
+
+    staged_ws.replace(workstation_db_path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        workstation_db_path.with_name(f"{workstation_db_path.name}{suffix}").unlink(
+            missing_ok=True
+        )
+    remove_sqlite_artifacts(staged_ws)
+    _fsync_dir(workstation_db_path.parent)
+    return expected_counts
+
+
+def _flush_rag_catalog_batch(
+    cat_conn: sqlite3.Connection,
+    batch: list[tuple[str, str, str, int, str, str, str]],
+) -> None:
+    cat_conn.execute("BEGIN IMMEDIATE")
+    try:
+        cat_conn.executemany(
+            "INSERT INTO rag_embeddings "
+            "(namespace, item_id, model_id, dim, vec, content_hash, embedded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (namespace, item_id, model_id) DO UPDATE SET "
+            "dim = excluded.dim, vec = excluded.vec, "
+            "content_hash = excluded.content_hash, embedded_at = excluded.embedded_at",
+            batch,
+        )
+        cat_conn.commit()
+    except BaseException:
+        cat_conn.rollback()
+        raise
+    cat_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    batch.clear()
+
+
+def _import_rag_spool_into_catalog(
+    catalog_db_path: Path,
+    spool_path: Path,
+    meta_path: Path,
+) -> int:
+    meta = _read_rag_spool_meta(meta_path)
+    if meta is None:
+        raise StorageMigrationError(
+            f"Missing or invalid rag_embeddings spool metadata: {meta_path}"
+        )
+    expected_rows, expected_sha256 = meta
+    # Verify spool checksum before committing any batch into catalog.sqlite.
+    pre_rows, pre_sha256 = _verify_rag_spool(spool_path)
+    if (pre_rows, pre_sha256) != (expected_rows, expected_sha256):
+        raise StorageMigrationError(
+            "rag_embeddings spool checksum mismatch before catalog import: "
+            f"expected=({expected_rows}, {expected_sha256}) "
+            f"actual=({pre_rows}, {pre_sha256})"
+        )
+    cat_conn = connect_domain("catalog", catalog_db_path)
+    hasher = hashlib.sha256()
+    imported = 0
+    batch: list[tuple[str, str, str, int, str, str, str]] = []
+    try:
+        migrate_catalog(cat_conn)
+        with gzip.open(spool_path, "rt", encoding="utf-8") as handle:
+            for line in handle:
+                batch.append(_parse_rag_spool_line(line))
+                hasher.update(line.encode("utf-8"))
+                imported += 1
+                if len(batch) >= _RAG_IMPORT_BATCH_SIZE:
+                    _flush_rag_catalog_batch(cat_conn, batch)
+        if batch:
+            _flush_rag_catalog_batch(cat_conn, batch)
+
+        actual_sha256 = hasher.hexdigest()
+        if imported != expected_rows or actual_sha256 != expected_sha256:
+            raise StorageMigrationError(
+                "rag_embeddings spool import verification mismatch: "
+                f"expected=({expected_rows}, {expected_sha256}) "
+                f"actual=({imported}, {actual_sha256})"
+            )
+        cat_total = _table_row_count(cat_conn, "rag_embeddings")
+        if cat_total < expected_rows:
+            raise StorageMigrationError(
+                f"catalog.rag_embeddings row count {cat_total} "
+                f"< expected {expected_rows}"
+            )
+        non_strict = verify_strict_tables(cat_conn)
+        if non_strict:
+            raise StorageMigrationError(
+                f"catalog.sqlite has non-STRICT table(s): {non_strict}"
+            )
+        quick = cat_conn.execute("PRAGMA quick_check").fetchall()
+        quick_res = "\n".join(str(r[0]) for r in quick)
+        if quick_res != "ok":
+            raise StorageMigrationError(
+                f"catalog.sqlite failed PRAGMA quick_check: {quick_res}"
+            )
+        cat_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return cat_total
+    finally:
+        cat_conn.close()
+
+
+def _inspect_rag_relocation_state(
+    layout: StorageLayout,
+) -> tuple[bool, int, int, int, int]:
+    ws_conn = open_readonly_sqlite(layout.workstation_db_path, timeout_seconds=1.0)
+    try:
+        ws_uv = read_user_version(ws_conn)
+        ws_tables = _list_user_tables(ws_conn)
+        ws_has_rag = "rag_embeddings" in ws_tables
+        ws_rag_rows = _table_row_count(ws_conn, "rag_embeddings") if ws_has_rag else 0
+    finally:
+        ws_conn.close()
+
+    cat_conn = open_readonly_sqlite(layout.catalog_db_path, timeout_seconds=1.0)
+    try:
+        cat_uv = read_user_version(cat_conn)
+        cat_tables = _list_user_tables(cat_conn)
+        cat_rag_rows = (
+            _table_row_count(cat_conn, "rag_embeddings")
+            if "rag_embeddings" in cat_tables
+            else 0
+        )
+    finally:
+        cat_conn.close()
+    return ws_has_rag, ws_rag_rows, cat_rag_rows, ws_uv, cat_uv
+
+
+def _required_rag_relocation_free_bytes(
+    *, ws_has_rag: bool, ws_bytes_before: int, spool_path: Path
+) -> int:
+    if ws_has_rag:
+        return max(_RAG_MIN_FREE_BYTES, ws_bytes_before // 2 + _RAG_MIN_FREE_BYTES)
+    if spool_path.is_file():
+        return max(_RAG_MIN_FREE_BYTES, spool_path.stat().st_size * 3)
+    return 0
+
+
+def _validate_rag_relocation_preconditions(
+    *,
+    held_locks: list[str],
+    ws_uv: int,
+    cat_uv: int,
+    low_disk: bool,
+    free_bytes: int,
+    required_free_bytes: int,
+) -> None:
+    if held_locks:
+        raise ActiveLockError(
+            "Cannot relocate rag_embeddings while active lock(s) are held: "
+            f"{', '.join(held_locks)}"
+        )
+    if ws_uv != WORKSTATION_SCHEMA_VERSION:
+        raise StorageMigrationError(
+            f"Unsupported workstation user_version={ws_uv}; "
+            f"expected {WORKSTATION_SCHEMA_VERSION}"
+        )
+    if cat_uv != CATALOG_SCHEMA_VERSION:
+        raise StorageMigrationError(
+            f"Unsupported catalog user_version={cat_uv}; "
+            f"expected {CATALOG_SCHEMA_VERSION}"
+        )
+    if low_disk:
+        raise StorageMigrationError(
+            "Insufficient free disk space for rag_embeddings relocation: "
+            f"free={free_bytes} required={required_free_bytes}"
+        )
+
+
+def relocate_rag_embeddings(
+    layout: StorageLayout,
+    *,
+    dry_run: bool = True,
+    repo_root: Path | None = None,
+    disk_usage_fn: Callable[[Path], Any] | None = None,
+) -> dict[str, object]:
+    """
+    Crash-resumably move ``rag_embeddings`` from ``workstation`` to ``catalog``.
+
+    Low-peak spool order keeps extra disk usage bounded by the compressed spool
+    (``< 680 MiB`` for ~1.6 GiB table):
+    1. Stream ``workstation.rag_embeddings`` into a verified ``.jsonl.gz`` spool.
+    2. Build & verify a fresh compact STRICT ``workstation.sqlite`` without
+       ``rag_embeddings`` and swap it in to free space BEFORE ``catalog`` grows.
+    3. Import the spool into ``catalog.sqlite`` in 2,000-row batches with
+       ``PRAGMA wal_checkpoint(TRUNCATE)`` after each batch, verify, then clean up.
+    """
+    ws_path = layout.workstation_db_path
+    cat_path = layout.catalog_db_path
+    if not ws_path.is_file() or not cat_path.is_file():
+        missing = ws_path if not ws_path.is_file() else cat_path
+        raise StorageMigrationError(f"Missing required DB: {missing}")
+
+    lock_targets: list[tuple[str, Path]] = [
+        ("workstation", ws_path),
+        ("catalog", cat_path),
+    ]
+    if layout.reference_db_path.is_file():
+        lock_targets.append(("reference", layout.reference_db_path))
+    held_locks = probe_active_locks(layout, lock_targets, repo_root=repo_root)
+    spool_path = layout.catalog_dir / _RAG_SPOOL_FILENAME
+    meta_path = layout.catalog_dir / _RAG_SPOOL_META_FILENAME
+
+    ws_bytes_before = ws_path.stat().st_size
+    cat_bytes_before = cat_path.stat().st_size
+    ws_has_rag, ws_rag_rows, cat_rag_rows, ws_uv, cat_uv = (
+        _inspect_rag_relocation_state(layout)
+    )
+    resolved_disk_usage = disk_usage_fn or shutil.disk_usage
+    free_bytes = int(resolved_disk_usage(layout.catalog_dir).free)
+    required_free_bytes = _required_rag_relocation_free_bytes(
+        ws_has_rag=ws_has_rag,
+        ws_bytes_before=ws_bytes_before,
+        spool_path=spool_path,
+    )
+    low_disk = required_free_bytes > 0 and free_bytes < required_free_bytes
+
+    if dry_run:
+        return {
+            "status": "dry_run",
+            "state_root": str(layout.state_root),
+            "held_locks": held_locks,
+            "would_fail_active_lock": bool(held_locks),
+            "workstation_user_version": ws_uv,
+            "catalog_user_version": cat_uv,
+            "workstation_has_rag_embeddings": ws_has_rag,
+            "workstation_rag_rows": ws_rag_rows,
+            "catalog_rag_rows": cat_rag_rows,
+            "pending_spool": spool_path.is_file(),
+            "workstation_bytes": ws_bytes_before,
+            "catalog_bytes": cat_bytes_before,
+            "free_bytes": free_bytes,
+            "required_free_bytes": required_free_bytes,
+            "would_fail_low_disk": low_disk,
+        }
+
+    _validate_rag_relocation_preconditions(
+        held_locks=held_locks,
+        ws_uv=ws_uv,
+        cat_uv=cat_uv,
+        low_disk=low_disk,
+        free_bytes=free_bytes,
+        required_free_bytes=required_free_bytes,
+    )
+
+    if not ws_has_rag and not spool_path.is_file():
+        upgrade_conn = connect_domain("catalog", cat_path)
+        try:
+            migrate_catalog(upgrade_conn)
+        finally:
+            upgrade_conn.close()
+        return {
+            "status": "noop_already_relocated",
+            "state_root": str(layout.state_root),
+            "workstation_bytes": ws_bytes_before,
+            "catalog_bytes": cat_path.stat().st_size,
+            "catalog_rag_rows": cat_rag_rows,
+        }
+
+    relocated_rows = 0
+    if ws_has_rag:
+        relocated_rows, _sha = _spool_rag_embeddings_from_workstation(
+            ws_path, spool_path, meta_path
+        )
+        _compact_workstation_without_rag(ws_path)
+    else:
+        meta = _read_rag_spool_meta(meta_path)
+        if meta is None:
+            raise StorageMigrationError(
+                f"Pending spool {spool_path} is missing valid metadata {meta_path}"
+            )
+        relocated_rows = meta[0]
+
+    cat_total = _import_rag_spool_into_catalog(cat_path, spool_path, meta_path)
+    spool_path.unlink(missing_ok=True)
+    meta_path.unlink(missing_ok=True)
+    _fsync_dir(spool_path.parent)
+
+    return {
+        "status": "completed",
+        "state_root": str(layout.state_root),
+        "relocated_rows": relocated_rows,
+        "catalog_rag_rows": cat_total,
+        "workstation_bytes_before": ws_bytes_before,
+        "workstation_bytes_after": ws_path.stat().st_size,
+        "catalog_bytes_before": cat_bytes_before,
+        "catalog_bytes_after": cat_path.stat().st_size,
+    }

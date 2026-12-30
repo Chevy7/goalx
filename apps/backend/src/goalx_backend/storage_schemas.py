@@ -192,7 +192,6 @@ _WORKSTATION_TABLES_SET: frozenset[str] = frozenset(
         "pool_picks",
         "quality_gate_events",
         "quality_gate_specs",
-        "rag_embeddings",
         "rescan_signal_events",
         "review_items",
         "settlement_revisions",
@@ -290,6 +289,7 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "public_shares",
         "quote_confirmations",
         "quote_observations",
+        "rag_embeddings",
         "raw_artifacts",
         "sale_statuses",
         "source_coverage",
@@ -322,6 +322,23 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "understat_matches",
         "understat_sync_runs",
     }
+)
+
+_RAG_EMBEDDINGS_TABLE_DDL: Final[str] = (
+    "CREATE TABLE IF NOT EXISTS rag_embeddings (\n"
+    "            namespace TEXT NOT NULL,\n"
+    "            item_id TEXT NOT NULL,\n"
+    "            model_id TEXT NOT NULL,\n"
+    "            dim INTEGER NOT NULL,\n"
+    "            vec TEXT NOT NULL,\n"
+    "            content_hash TEXT NOT NULL,\n"
+    "            embedded_at TEXT NOT NULL,\n"
+    "            PRIMARY KEY (namespace, item_id, model_id)\n"
+    "        ) STRICT"
+)
+_RAG_EMBEDDINGS_INDEX_DDL: Final[str] = (
+    "CREATE INDEX IF NOT EXISTS ix_rag_embeddings_ns_model\n"
+    "            ON rag_embeddings (namespace, model_id)"
 )
 
 DOMAIN_TABLES: Final[dict[StorageDomain, frozenset[str]]] = {
@@ -366,7 +383,6 @@ _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS pool_picks (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER NOT NULL REFERENCES bet_slips(id),\n        match_seq INTEGER NOT NULL,\n        fixture_id INTEGER,\n        selection_code TEXT NOT NULL,\n        is_banker INTEGER NOT NULL DEFAULT 0 CHECK (is_banker IN (0, 1)),\n        UNIQUE (slip_id, match_seq, selection_code)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS quality_gate_events (\n            id INTEGER PRIMARY KEY,\n            challenger_version_id INTEGER NOT NULL REFERENCES strategy_versions(id),\n            champion_version_id INTEGER REFERENCES strategy_versions(id),\n            metric_name TEXT NOT NULL,\n            champion_run_id INTEGER NOT NULL,\n            challenger_run_id INTEGER NOT NULL,\n            window_era TEXT NOT NULL,\n            n_paired INTEGER NOT NULL,\n            metric_champion REAL,\n            metric_challenger REAL,\n            diff REAL,\n            dm_stat REAL,\n            p_one_sided REAL,\n            passed INTEGER NOT NULL CHECK (passed IN (0, 1)),\n            hang_reason TEXT NOT NULL,\n            detail TEXT NOT NULL,\n            ts TEXT NOT NULL, n_champion_window INTEGER, n_challenger_window INTEGER, paired_ratio REAL,\n            UNIQUE (challenger_version_id, champion_run_id, challenger_run_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS quality_gate_specs (\n            id INTEGER PRIMARY KEY,\n            challenger_version_id INTEGER NOT NULL REFERENCES strategy_versions(id),\n            metric_name TEXT NOT NULL,\n            alpha REAL NOT NULL,\n            min_paired INTEGER NOT NULL,\n            window_era TEXT NOT NULL,\n            frozen_at TEXT NOT NULL,\n            UNIQUE (challenger_version_id)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS rag_embeddings (\n            namespace TEXT NOT NULL,\n            item_id TEXT NOT NULL,\n            model_id TEXT NOT NULL,\n            dim INTEGER NOT NULL,\n            vec TEXT NOT NULL,\n            content_hash TEXT NOT NULL,\n            embedded_at TEXT NOT NULL,\n            PRIMARY KEY (namespace, item_id, model_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS rescan_signal_events (\n            id INTEGER PRIMARY KEY,\n            signal TEXT NOT NULL CHECK (\n                signal IN ('odds_psi', 'jc_rules', 'league_mix', 'quarterly_sweep')),\n            period TEXT NOT NULL,\n            status TEXT NOT NULL CHECK (\n                status IN ('ok', 'fired', 'insufficient', 'unwired')),\n            detail TEXT NOT NULL,\n            evaluated_at TEXT NOT NULL,\n            UNIQUE (signal, period)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS review_items (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            route TEXT NOT NULL CHECK (route IN ('pre_match', 'post_settle')),\n            js_value REAL,\n            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),\n            verdict TEXT\n                CHECK (verdict IN ('key_contribution', 'irrelevant', 'misleading')\n                       OR verdict IS NULL),\n            note TEXT,\n            created_at TEXT NOT NULL,\n            decided_at TEXT,\n            UNIQUE (fixture_id, route)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS settlement_revisions (\n            id INTEGER PRIMARY KEY,\n            settlement_id INTEGER NOT NULL REFERENCES settlements(id),\n            previous TEXT,\n            replacement TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            recorded_at TEXT NOT NULL\n        ) STRICT",
@@ -392,7 +408,6 @@ _WORKSTATION_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_hypothesis_attempts\n            ON hypothesis_attempts (h_id, id)",
     "CREATE INDEX IF NOT EXISTS ix_llm_proposal_costs_pid\n        ON llm_proposal_costs (proposal_id)",
     "CREATE INDEX IF NOT EXISTS ix_quality_gate_events_ts\n            ON quality_gate_events (ts)",
-    "CREATE INDEX IF NOT EXISTS ix_rag_embeddings_ns_model\n            ON rag_embeddings (namespace, model_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_shadow_retrain_skip_absorb\n            ON shadow_retrain_events (period, reason, outcome)\n            WHERE challenger_version_id IS NULL",
     "CREATE INDEX IF NOT EXISTS ix_version_transitions\n            ON version_transitions (version_id, id)",
 )
@@ -554,6 +569,7 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS public_shares (\n        id INTEGER PRIMARY KEY,\n        pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),\n        match_seq INTEGER NOT NULL,\n        selection_code TEXT NOT NULL,\n        share REAL NOT NULL,\n        origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published')),\n        source TEXT NOT NULL,\n        captured_at TEXT NOT NULL, meta TEXT,\n        UNIQUE (pool_period_id, match_seq, selection_code, origin, source, captured_at)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_confirmations (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            observation_id INTEGER NOT NULL REFERENCES quote_observations(id),\n            fixture_id INTEGER NOT NULL,\n            match_id TEXT NOT NULL,\n            business_date TEXT NOT NULL,\n            sale_state TEXT NOT NULL,\n            blocks TEXT NOT NULL,\n            switches TEXT,\n            formulas_sha256 TEXT,\n            created_at TEXT NOT NULL,\n            UNIQUE (observation_id, fixture_id, match_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_observations (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            purpose TEXT NOT NULL DEFAULT 'live'\n                CHECK (purpose IN ('live', 'historical')),\n            observed_at TEXT NOT NULL,\n            source_updated_at TEXT,\n            snapshot_at TEXT,\n            endpoint TEXT,\n            parse_version TEXT NOT NULL,\n            raw_sha256 TEXT NOT NULL,\n            raw_ref TEXT,\n            summary TEXT,\n            created_at TEXT NOT NULL\n        ) STRICT",
+    _RAG_EMBEDDINGS_TABLE_DDL,
     "CREATE TABLE IF NOT EXISTS raw_artifacts (\n    provider TEXT NOT NULL,\n    dataset TEXT NOT NULL,\n    key TEXT NOT NULL,\n    sha256 TEXT NOT NULL,\n    path TEXT NOT NULL,\n    byte_size INTEGER NOT NULL,\n    fetched_at TEXT NOT NULL,\n    PRIMARY KEY (provider, dataset, key)\n) STRICT",
     "CREATE TABLE IF NOT EXISTS \"sale_statuses\" (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            market_code TEXT,\n            sale_state TEXT NOT NULL\n                CHECK (sale_state IN ('on_sale', 'not_on_sale', 'stopped', 'unknown')),\n            single_eligible INTEGER,\n            observed_at TEXT NOT NULL,\n            source_updated_at TEXT,\n            observation_id INTEGER REFERENCES quote_observations(id),\n            created_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS \"source_coverage\" (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            coverage_date TEXT NOT NULL,\n            league_key TEXT NOT NULL DEFAULT '',\n            league_name TEXT,\n            match_count INTEGER NOT NULL DEFAULT 0,\n            coverage_status TEXT NOT NULL\n                CHECK (\n                    coverage_status IN\n                        ('covered', 'fetched_empty', 'fetch_failed', 'not_covered',\n                         'source_offline')\n                ),\n            observed_at TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            updated_at TEXT NOT NULL,\n            UNIQUE (source, coverage_date, league_key)\n        ) STRICT",
@@ -624,6 +640,7 @@ _CATALOG_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_tm_coach_tenures_club\n        ON tm_coach_tenures (club_tm_id, date_from)",
     "CREATE INDEX IF NOT EXISTS idx_understat_matches_lookup\n            ON understat_matches(league, season, datetime_utc)",
     "CREATE INDEX IF NOT EXISTS idx_understat_sync_runs_time\n            ON understat_sync_runs(observed_at)",
+    _RAG_EMBEDDINGS_INDEX_DDL,
 )
 _CATALOG_TRIGGER_DDL: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS backtest_folds_no_delete\n            BEFORE DELETE ON backtest_folds\n            BEGIN SELECT RAISE(ABORT, 'backtest_folds is append-only'); END",
@@ -1028,7 +1045,7 @@ def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
 
 
 def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
-    """Idempotently add additive columns on pre-existing v1 catalog.sqlite DBs."""
+    """Idempotently add additive columns/tables on pre-existing v1 catalog.sqlite."""
     specs = (
         ("srct_remat_state", "pending_repairs", "TEXT NOT NULL DEFAULT '[]'"),
         ("srct_remat_state", "repair_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -1039,6 +1056,8 @@ def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
         }
         if cols and col not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    conn.execute(_RAG_EMBEDDINGS_TABLE_DDL)
+    conn.execute(_RAG_EMBEDDINGS_INDEX_DDL)
 
 
 def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:

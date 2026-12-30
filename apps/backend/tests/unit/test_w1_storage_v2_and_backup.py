@@ -147,6 +147,7 @@ def _make_archive_with_timestamp(
         backup_dir=backup_dir,
         force=True,
         policy=storage_backup.BackupPolicy(gfs_daily_keep=21),
+        disk_usage_fn=lambda _p: _FakeDiskUsage(10**12, 0, 10**12),
     )
     src_archive = Path(str(receipt["archive_path"]))
     src_checksum = Path(str(receipt["checksum_path"]))
@@ -207,6 +208,8 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     assert "jc_srct_manual_variants" in r
     assert "jc_identity_adjudications" not in c
     assert "dataset_watermarks" in c
+    assert "rag_embeddings" in c
+    assert "rag_embeddings" not in w
 
     for domain in ALL_STORAGE_DOMAINS:
         conn = db.connect_domain(domain, layout.db_path(domain))
@@ -252,6 +255,35 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     with pytest.raises(db.UnsupportedHistoricalSchemaVersionError):
         db.migrate(legacy_conn)
     legacy_conn.close()
+
+
+def test_catalog_v1_additive_creates_strict_rag_embeddings(tmp_path: Path) -> None:
+    """Pre-existing v1 catalog.sqlite missing rag_embeddings upgrades idempotently."""
+    layout = StorageLayout(state_root=tmp_path / "state")
+    schemas.init_storage_v2(layout)
+    cat_conn = db.connect_catalog(layout.catalog_db_path)
+    try:
+        cat_conn.execute("DROP TABLE rag_embeddings")
+        cat_conn.commit()
+        assert schemas.migrate_catalog(cat_conn) == 1
+        assert schemas.migrate_catalog(cat_conn) == 1
+        cat_tables = {
+            str(r[0])
+            for r in cat_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        cat_indexes = {
+            str(r[0])
+            for r in cat_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
+        assert "rag_embeddings" in cat_tables
+        assert "ix_rag_embeddings_ns_model" in cat_indexes
+        assert schemas.verify_strict_tables(cat_conn) == []
+    finally:
+        cat_conn.close()
 
 
 def _assert_migrated_domain_rows(layout: StorageLayout) -> None:
@@ -416,7 +448,10 @@ def test_backup_dedup_space_breaker_config_error_and_gfs(tmp_path: Path) -> None
 
     # Skip-if-unchanged produces zero new archive files.
     second = storage_backup.backup_workstation(
-        layout, profile="core", backup_dir=backup_dir
+        layout,
+        profile="core",
+        backup_dir=backup_dir,
+        disk_usage_fn=lambda _p: _FakeDiskUsage(10**12, 0, 10**12),
     )
     assert second["status"] == "skipped_unchanged"
     assert second["skipped_unchanged"] is True
@@ -493,7 +528,11 @@ def test_backup_dedup_space_breaker_config_error_and_gfs(tmp_path: Path) -> None
 def test_restore_integrity_tar_safety_lock_guard_and_untouched(tmp_path: Path) -> None:
     layout, sources = _seed_legacy_stack(tmp_path)
     mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
-    receipt = storage_backup.backup_workstation(layout, profile="core")
+    receipt = storage_backup.backup_workstation(
+        layout,
+        profile="core",
+        disk_usage_fn=lambda _p: _FakeDiskUsage(10**12, 0, 10**12),
+    )
     archive = Path(str(receipt["archive_path"]))
 
     # Tampered checksum rejected.
@@ -546,6 +585,11 @@ def test_core_backup_task_schedule_and_cli_roundtrip(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        storage_backup.shutil,
+        "disk_usage",
+        lambda _p: _FakeDiskUsage(10**12, 0, 10**12),
+    )
     # Isolate repo_root lock check to tmp_path so tests do not collide with a
     # live workstation `.scratch/serve.lock` on the host machine.
     real_check_locks = mig_v2.check_active_locks
@@ -597,6 +641,8 @@ def test_core_backup_task_schedule_and_cli_roundtrip(
                 str(layout.state_root),
                 "--profile",
                 "core",
+                "--min-free-bytes",
+                "1",
             ]
         )
         == 0
@@ -613,6 +659,7 @@ def test_core_backup_task_schedule_and_cli_roundtrip(
     migrated_settings = Settings(
         state_root=layout.state_root,
         corpus_root=layout.lake_dir,
+        backup_min_free_bytes=1,
     )
     assert tasks.core_backup(migrated_settings)["status"] == "skipped_unchanged"
     # Use Callable annotation check cleanly.
@@ -693,8 +740,14 @@ def test_review_blocker_regressions(tmp_path: Path) -> None:
 
 def test_core_backup_snapshots_active_legacy_db_over_stale_v2_clone(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Active legacy goalx.db newer than frozen v2 clone MUST be backed up."""
+    monkeypatch.setattr(
+        storage_backup.shutil,
+        "disk_usage",
+        lambda _p: _FakeDiskUsage(10**12, 0, 10**12),
+    )
     state_root = tmp_path / "data"
     state_root.mkdir()
     legacy_ops = state_root / "goalx.db"

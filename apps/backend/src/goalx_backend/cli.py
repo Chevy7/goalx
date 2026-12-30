@@ -145,7 +145,15 @@ from goalx_backend.data.ingest import (
 )
 from goalx_backend.data.ingest import guardian_silver as gs
 from goalx_backend.data.ingest.shell import browser_ssl_context
-from goalx_backend.db import atomic, connect, connect_research, migrate, table_exists
+from goalx_backend.db import (
+    atomic,
+    connect,
+    connect_catalog,
+    connect_research,
+    migrate,
+    migrate_catalog,
+    table_exists,
+)
 from goalx_backend.evaluation import backtest as bt
 from goalx_backend.evaluation import (
     baseline,
@@ -1716,11 +1724,47 @@ def _cmd_ops_verify_backup(args: argparse.Namespace) -> None:
     sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
+def _cmd_ops_relocate_rag_embeddings(args: argparse.Namespace) -> None:
+    """Stop-service low-peak spool relocation of rag_embeddings to catalog.sqlite."""
+    settings = get_settings()
+    state_root = Path(args.state_root) if args.state_root else settings.state_root
+    layout = storage_layout.StorageLayout(
+        state_root=state_root,
+        lake_root=settings.corpus_root,
+        backup_dir=settings.backup_dir,
+    )
+    repo_root = Path(__file__).resolve().parents[4]
+    dry_run = not bool(args.yes)
+    try:
+        report = storage_migration_v2.relocate_rag_embeddings(
+            layout,
+            dry_run=dry_run,
+            repo_root=repo_root,
+        )
+    except (
+        storage_migration_v2.StorageMigrationError,
+        OSError,
+        sqlite3.Error,
+        ValueError,
+    ) as exc:
+        sys.stdout.write(
+            json.dumps(
+                {"status": "failed", "error": str(exc)},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+        raise SystemExit(1) from exc
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+
 def _cmd_ops(args: argparse.Namespace) -> None:
     """Dispatch ``ops`` subcommands explicitly."""
     handlers = {
         "deploy-macos": _cmd_ops_deploy_macos,
         "migrate-storage-v2": _cmd_migrate_storage_v2,
+        "relocate-rag-embeddings": _cmd_ops_relocate_rag_embeddings,
         "backup-core": _cmd_ops_backup_core,
         "restore-core": _cmd_ops_restore_core,
         "verify-backup": _cmd_ops_verify_backup,
@@ -2526,9 +2570,17 @@ def _cmd_rag_embed(args: argparse.Namespace) -> None:
     """
     settings = get_settings()
     store = CorpusStore(settings.corpus_root)
-    conn = connect(settings.db_path)
+    inferred = storage_layout.infer_domain_layout(settings.db_path)
+    if inferred is not None:
+        _dom, layout = inferred
+        conn = connect_catalog(layout.catalog_db_path)
+    else:
+        conn = connect(settings.db_path)
     try:
-        migrate(conn)
+        if inferred is not None:
+            migrate_catalog(conn)
+        else:
+            migrate(conn)
         if args.namespace == "guardian":
             embedder = rag.FastembedEmbedder(
                 model_name=rag.GUARDIAN_MODEL, dim=rag.GUARDIAN_DIM
@@ -4429,6 +4481,19 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         help="D-6: 停服迁移旧三库至五域三纯净 STRICT SQLite 基线",
     )
     _add_migrate_storage_v2_args(ops_migrate_parser)
+
+    ops_relocate_rag = ops_sub.add_parser(
+        "relocate-rag-embeddings",
+        help="停服低峰值迁出 rag_embeddings 至 catalog 并压缩 workstation",
+    )
+    ops_relocate_rag.add_argument("--state-root", default=None)
+    relocate_mode = ops_relocate_rag.add_mutually_exclusive_group()
+    relocate_mode.add_argument(
+        "--dry-run", action="store_true", help="仅检查并输出迁出计划"
+    )
+    relocate_mode.add_argument(
+        "--yes", action="store_true", help="确认停服执行低峰值迁出"
+    )
 
     backup_parser = ops_sub.add_parser(
         "backup-core",
