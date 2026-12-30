@@ -133,14 +133,15 @@ export function PoolSlotList({
 										)}
 										{share !== null ? (
 											<span
-												className="ml-1 opacity-70"
+												className={`ml-1 ${data?.share_source === "diagnostic_proxy_share" ? "text-warning" : "opacity-70"}`}
 												title={
-													data?.share_source === "projected"
-														? "公众份额=JC 赔率隐含投影（P0，非实测人气）"
+													data?.share_source === "diagnostic_proxy_share"
+														? "诊断代理份额（diagnostic_proxy_share）：JC 赔率去水隐含代理，非实测公众注数"
 														: "公众份额（实测人气分布）"
 												}
 											>
-												份{(share * 100).toFixed(0)}%{data?.share_source === "projected" ? "投" : ""}
+												份{(share * 100).toFixed(0)}%
+												{data?.share_source === "diagnostic_proxy_share" ? "·诊断代理" : ""}
 											</span>
 										) : null}
 										{odds !== null ? (

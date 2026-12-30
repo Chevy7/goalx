@@ -1,5 +1,13 @@
 /** 彩池返奖率（镜像后端 data.pool.POOL_RETURN_RATE，口径同源）。 */
 export const POOL_RETURN_RATE = 0.65;
+/** 官方当期奖池计提比例（64% 当期 + 1% 调节基金）。 */
+export const POOL_CURRENT_PRIZE_RATE = 0.64;
+export const TTT14_TIER1_SHARE = 0.7;
+export const TTT14_TIER2_SHARE = 0.3;
+export const POOL_UNIT_BASE_CAP = 5_000_000;
+export const POOL_TAX_THRESHOLD = 10_000;
+export const POOL_TAX_RATE = 0.2;
+export const DIAGNOSTIC_PROXY_SHARE = "diagnostic_proxy_share";
 
 /**
  * 彩池票级 EV（报告审计票 08，人裁决：修公式 + 维持降级口径）：
