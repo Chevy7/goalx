@@ -18,14 +18,17 @@ from scipy.optimize import minimize_scalar
 from scipy.special import logsumexp
 
 from goalx_backend import odds_math
-from goalx_backend.modelling.pricing_kernel import SHARP_1X2_WEIGHTS
+from goalx_backend.modelling.pricing_kernel import (
+    COPY_CORR_THRESHOLD,
+    SHARP_1X2_WEIGHTS,
+)
 
 type Triple = tuple[float, float, float]
 type Segment = tuple[str, str, str]
 _MIN_TRAIN = 100
 _MIN_BOOK = 30
 _OUTCOMES = 3
-_COPY_CORR = 0.985
+_COPY_CORR = COPY_CORR_THRESHOLD
 _BANDS = (2.0, 4.0, 8.0)
 _SHARP = frozenset(("pinnacle", "crown_fallback", "sbobet_fallback"))
 
