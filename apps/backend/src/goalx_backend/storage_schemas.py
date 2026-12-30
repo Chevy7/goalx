@@ -1108,8 +1108,19 @@ def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
     conn.execute(_SRCT_PLAYER_IMPACT_TABLE_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL)
-    conn.execute(_POOL_MATCHES_SOURCE_INDEX_DDL)
-    conn.execute(_RAW_ARTIFACTS_FETCHED_AT_INDEX_DDL)
+    for tbl, idx_ddl in (
+        ("pool_matches", _POOL_MATCHES_SOURCE_INDEX_DDL),
+        ("raw_artifacts", _RAW_ARTIFACTS_FETCHED_AT_INDEX_DDL),
+    ):
+        has_tbl = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (tbl,),
+            ).fetchone()
+            is not None
+        )
+        if has_tbl:
+            conn.execute(idx_ddl)
 
 
 def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:
