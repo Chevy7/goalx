@@ -312,6 +312,7 @@ _MAIN_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_observations_source_time\n            ON quote_observations(source, observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_ops_alert_events_fp_id\n        ON ops_alert_events (fingerprint, id)",
     "CREATE INDEX IF NOT EXISTS idx_pool_matches ON pool_matches(pool_period_id)",
+    "CREATE INDEX IF NOT EXISTS idx_pool_matches_source_match_id ON pool_matches(source_match_id) WHERE source_match_id IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_pool_sync_runs_time\n            ON pool_sync_runs(observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_prematch_standings_cell\n        ON prematch_standings (league, season, matchday_index)",
     "CREATE INDEX IF NOT EXISTS idx_prematch_standings_season_team\n        ON prematch_standings (season, team_name)",
@@ -831,6 +832,13 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
         ).fetchone()
         is not None
     )
+    has_pool_source_idx = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='index' AND name='idx_pool_matches_source_match_id'"
+        ).fetchone()
+        is not None
+    )
     cols = {
         str(row[1])
         for row in conn.execute("PRAGMA table_info(source_match_links)").fetchall()
@@ -849,6 +857,7 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
         or (not has_notes)
         or (not has_player_impact)
         or (not has_sale_state_idx)
+        or (not has_pool_source_idx)
         or ("contract_semantics" not in cols)
         or ("pool_market_code" not in slip_cols)
         or ("is_banker" not in pick_cols)
@@ -878,6 +887,7 @@ def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
             or "fixture_notes" in stmt
             or "srct_player_impact" in stmt
             or "idx_sale_statuses_state_observed" in stmt
+            or "idx_pool_matches_source_match_id" in stmt
         ):
             conn.execute(stmt)
     for stmt in _MAIN_TRIGGERS:

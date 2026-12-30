@@ -806,41 +806,69 @@ def pool_listings_for_fixtures(
     Bulk fetch official pool period listings keyed by ``fixture_id`` (MD-04).
 
     Joins via official ``infohubMatchId`` invariant (three-way euro odds NULL) so
-    legacy Aoke mids sharing the integer range never collide.
+    legacy Aoke mids sharing the integer range never collide. Uses a two-step
+    lookup across attached ``reference.match_codes`` and ``catalog.pool_matches``
+    so SQLite does not build a transient automatic covering index on every call.
     """
     if not fixture_ids:
         return {}
     unique_ids = sorted({int(fid) for fid in fixture_ids})
-    placeholders = ", ".join("?" for _ in unique_ids)
-    out: dict[int, list[dict[str, object]]] = {}
-    rows = conn.execute(
+    fid_placeholders = ", ".join("?" for _ in unique_ids)
+    mc_rows = conn.execute(
         f"""
-        SELECT DISTINCT mc.fixture_id, pp.market_code, pp.period_no, pm.match_seq
-        FROM match_codes mc
-        JOIN pool_matches pm ON pm.source_match_id = mc.source_match_id
-          AND pm.euro_odds_h IS NULL
-          AND pm.euro_odds_d IS NULL
-          AND pm.euro_odds_a IS NULL
-        JOIN pool_periods pp ON pp.id = pm.pool_period_id
-        WHERE mc.kind = 'jingcai'
-          AND mc.source_match_id IS NOT NULL
-          AND mc.fixture_id IN ({placeholders})
-        ORDER BY pp.period_no DESC, pm.match_seq ASC
+        SELECT fixture_id, source_match_id
+        FROM match_codes
+        WHERE kind = 'jingcai'
+          AND source_match_id IS NOT NULL
+          AND fixture_id IN ({fid_placeholders})
         """,  # noqa: S608
         tuple(unique_ids),
     ).fetchall()
-    for row in rows:
+    if not mc_rows:
+        return {}
+    sid_to_fids: dict[str, list[int]] = {}
+    for row in mc_rows:
+        sid = str(row[1])
         fid = int(row[0])
+        fids_for_sid = sid_to_fids.setdefault(sid, [])
+        if fid not in fids_for_sid:
+            fids_for_sid.append(fid)
+    unique_sids = sorted(sid_to_fids)
+    sid_placeholders = ", ".join("?" for _ in unique_sids)
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT pm.source_match_id, pp.market_code, pp.period_no, pm.match_seq
+        FROM pool_matches pm
+        JOIN pool_periods pp ON pp.id = pm.pool_period_id
+        WHERE pm.source_match_id IN ({sid_placeholders})
+          AND pm.euro_odds_h IS NULL
+          AND pm.euro_odds_d IS NULL
+          AND pm.euro_odds_a IS NULL
+        ORDER BY pp.period_no DESC, pm.match_seq ASC
+        """,  # noqa: S608
+        tuple(unique_sids),
+    ).fetchall()
+    out: dict[int, list[dict[str, object]]] = {}
+    seen: set[tuple[int, str, str, int]] = set()
+    for row in rows:
+        sid = str(row[0])
         game_raw = str(row[1] or "ttt14")
         if game_raw not in ("ttt14", "pick9", "goals4", "htft6"):
             continue
-        out.setdefault(fid, []).append(
-            {
-                "game": game_raw,
-                "period": str(row[2]),
-                "slot_no": int(row[3]),
-            }
-        )
+        period = str(row[2])
+        slot_no = int(row[3])
+        for fid in sid_to_fids.get(sid, ()):
+            key = (fid, game_raw, period, slot_no)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.setdefault(fid, []).append(
+                {
+                    "game": game_raw,
+                    "period": period,
+                    "slot_no": slot_no,
+                }
+            )
     return out
 
 

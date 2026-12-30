@@ -1921,28 +1921,50 @@ def jingcai_fixture_teams_by_jc_id(
     }
 
 
+def _tail_watermark(
+    conn: sqlite3.Connection,
+    table: str,
+    sql: str,
+    prefix: str,
+    empty: str,
+) -> str | None:
+    if not table_exists(conn, table):
+        return None
+    row = conn.execute(sql).fetchone()
+    if row is None:
+        return f"{prefix}:{empty}"
+    return f"{prefix}:" + ":".join(str(col) for col in row)
+
+
 def sporttery_snapshot_watermark(conn: sqlite3.Connection) -> str:
     """Return a compact watermark string across fixture/quote/result tables."""
     parts: list[str] = []
-    if table_exists(conn, "odds_snapshots"):
-        r = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
-            "COALESCE(MAX(observed_at), ''), COALESCE(MAX(captured_at), '') "
-            "FROM odds_snapshots"
-        ).fetchone()
-        parts.append(f"os:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
-    if table_exists(conn, "sale_statuses"):
-        r = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(observed_at), '') "
-            "FROM sale_statuses"
-        ).fetchone()
-        parts.append(f"ss:{r[0]}:{r[1]}:{r[2]}")
-    if table_exists(conn, "quote_observations"):
-        r = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(observed_at), '') "
-            "FROM quote_observations"
-        ).fetchone()
-        parts.append(f"qo:{r[0]}:{r[1]}:{r[2]}")
+    for table, sql, prefix, empty in (
+        (
+            "odds_snapshots",
+            "SELECT id, COALESCE(observed_at, ''), COALESCE(captured_at, '') "
+            "FROM odds_snapshots ORDER BY id DESC LIMIT 1",
+            "os",
+            "0::",
+        ),
+        (
+            "sale_statuses",
+            "SELECT id, COALESCE(observed_at, ''), COALESCE(sale_state, '') "
+            "FROM sale_statuses ORDER BY id DESC LIMIT 1",
+            "ss",
+            "0::",
+        ),
+        (
+            "quote_observations",
+            "SELECT id, COALESCE(observed_at, '') "
+            "FROM quote_observations ORDER BY id DESC LIMIT 1",
+            "qo",
+            "0:",
+        ),
+    ):
+        wm = _tail_watermark(conn, table, sql, prefix, empty)
+        if wm is not None:
+            parts.append(wm)
     if table_exists(conn, "fixtures"):
         r = conn.execute(
             "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), ''), "

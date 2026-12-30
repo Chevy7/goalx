@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from goalx_backend.api import accuracy as accuracy_api
@@ -96,6 +98,16 @@ def _safe_static_file(root: Path, rel_path: str) -> Path | None:
     return candidate
 
 
+class _ImmutableStaticFiles(StaticFiles):
+    """Serve Vite content-hashed `/assets/*` bundles with immutable long-term cache."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 def _mount_web_dist(app: FastAPI, dist_dir: Path) -> None:
     """Mount built SPA assets and catch-all fallback after all API routers."""
     root = dist_dir.resolve()
@@ -105,7 +117,9 @@ def _mount_web_dist(app: FastAPI, dist_dir: Path) -> None:
         return
     assets_dir = root / "assets"
     if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="web-assets")
+        app.mount(
+            "/assets", _ImmutableStaticFiles(directory=assets_dir), name="web-assets"
+        )
 
     @app.api_route(
         "/{full_path:path}",
@@ -131,6 +145,18 @@ class StatusResponse(BaseModel):
     app_name: str
     app_version: str
     environment: Environment
+
+
+def _startup_prewarm(resolved: Settings) -> None:
+    """Best-effort daemon prewarm for homepage and sentinel read caches."""
+    try:
+        fixtures_api.prewarm_live_today_cache(resolved)
+    except Exception as exc:
+        logger.warning("startup prewarm live today cache skipped: {}", exc)
+    try:
+        ops_api.prewarm_ops_sentinel_cache(resolved)
+    except Exception as exc:
+        logger.warning("startup prewarm ops sentinel cache skipped: {}", exc)
 
 
 async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None]:
@@ -159,6 +185,12 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
             scheduler = EmbeddedScheduler(selected, store)
             scheduler.start()
             app.state.scheduler = scheduler
+            threading.Thread(
+                target=_startup_prewarm,
+                args=(resolved,),
+                name="goalx-startup-prewarm",
+                daemon=True,
+            ).start()
         yield
     finally:
         if scheduler is not None:

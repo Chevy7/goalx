@@ -374,6 +374,14 @@ _SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL: Final[str] = (
     "CREATE INDEX IF NOT EXISTS idx_srct_player_impact_team_kickoff\n"
     "    ON srct_player_impact (team_name, kickoff_utc)"
 )
+_POOL_MATCHES_SOURCE_INDEX_DDL: Final[str] = (
+    "CREATE INDEX IF NOT EXISTS idx_pool_matches_source_match_id\n"
+    "    ON pool_matches(source_match_id) WHERE source_match_id IS NOT NULL"
+)
+_RAW_ARTIFACTS_FETCHED_AT_INDEX_DDL: Final[str] = (
+    "CREATE INDEX IF NOT EXISTS idx_raw_artifacts_fetched_at\n"
+    "    ON raw_artifacts(fetched_at)"
+)
 
 DOMAIN_TABLES: Final[dict[StorageDomain, frozenset[str]]] = {
     "workstation": _WORKSTATION_TABLES_SET,
@@ -660,6 +668,8 @@ _CATALOG_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_observations_source_time\n            ON quote_observations(source, observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_ops_alert_events_fp_id\n        ON ops_alert_events (fingerprint, id)",
     "CREATE INDEX IF NOT EXISTS idx_pool_matches ON pool_matches(pool_period_id)",
+    _POOL_MATCHES_SOURCE_INDEX_DDL,
+    _RAW_ARTIFACTS_FETCHED_AT_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_pool_sync_runs_time\n            ON pool_sync_runs(observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_prematch_standings_cell\n        ON prematch_standings (league, season, matchday_index)",
     "CREATE INDEX IF NOT EXISTS idx_prematch_standings_season_team\n        ON prematch_standings (season, team_name)",
@@ -1098,6 +1108,8 @@ def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
     conn.execute(_SRCT_PLAYER_IMPACT_TABLE_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL)
+    conn.execute(_POOL_MATCHES_SOURCE_INDEX_DDL)
+    conn.execute(_RAW_ARTIFACTS_FETCHED_AT_INDEX_DDL)
 
 
 def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:

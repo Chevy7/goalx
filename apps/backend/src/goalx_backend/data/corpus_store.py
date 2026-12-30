@@ -99,7 +99,9 @@ def srct_shift_watermark(corpus_root: Path) -> str:
             r = conn.execute(
                 "SELECT COUNT(*), COALESCE(MAX(fetched_at), '') FROM raw_artifacts"
             ).fetchone()
-            parts.append(f"ra:{r[0]}:{r[1]}")
+            cnt = int(r[0]) if r is not None else 0
+            max_fetched = str(r[1]) if r is not None else ""
+            parts.append(f"ra:{cnt}:{max_fetched}")
         return "|".join(parts)
     except sqlite3.Error:
         return "unavailable"
@@ -580,6 +582,10 @@ def _create_checkpoint_tables(conn: sqlite3.Connection) -> None:
     _ensure_remat_token_column(conn)
     _ensure_takeovers_token_column(conn)
     _ensure_remat_state_repair_columns(conn)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_raw_artifacts_fetched_at "
+        "ON raw_artifacts(fetched_at)"
+    )
     conn.commit()
 
 
