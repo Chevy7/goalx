@@ -970,8 +970,10 @@ export function UnifiedSlipDock() {
 									))}
 								</ul>
 							) : (
-								<p className="text-[11px] text-muted-foreground">
-									{companionQuery.data?.empty_reason ?? "当前暂无满足尖锐锚与摩擦阈值的伴侣腿。"}
+								<p data-testid="companion-empty-reason" className="text-[11px] text-muted-foreground">
+									{companionQuery.data?.empty_reason === "no_positive_companion_leg"
+										? "当前暂无满足双正边（EV_lower > 0）与整票准入条件的伴侣腿。"
+										: (companionQuery.data?.empty_reason ?? "当前暂无满足尖锐锚与摩擦阈值的伴侣腿。")}
 								</p>
 							)}
 						</div>

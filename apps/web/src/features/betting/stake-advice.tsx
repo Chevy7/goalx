@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchStakeAdvice, type StakeAdviceInput } from "../../api/goalx";
 import { GlossaryTerm } from "../../components/glossary-term";
+import { jointParlayUncertainty } from "../../lib/parlay-uncertainty";
 import { stakeAdviceKey } from "../../lib/query-keys";
 import { TABULAR_NUMS } from "../../lib/ui";
 
@@ -19,11 +20,31 @@ import { TABULAR_NUMS } from "../../lib/ui";
 export type AdviceLeg = {
 	ev: number | null | undefined;
 	odds: number;
+	pHat?: number | null | undefined;
+	sigmaP?: number | null | undefined;
 };
 
-/** 串关联合输入：联合赔率 = Π odds，联合 EV = Π(1+ev) − 1（腿间独立性假设）。 */
+/** 串关联合输入：联合赔率 = Π odds；有 (pHat, sigmaP) 时走 `jointParlayUncertainty` 单次扣减下界。 */
 export function parlayAdviceInput(legs: AdviceLeg[]): { ev: number | null; odds: number } {
 	const odds = legs.reduce((acc, leg) => acc * leg.odds, 1);
+	if (
+		legs.length > 0 &&
+		legs.every(
+			(leg) =>
+				leg.pHat !== null &&
+				leg.pHat !== undefined &&
+				leg.sigmaP !== null &&
+				leg.sigmaP !== undefined &&
+				Number.isFinite(leg.pHat) &&
+				Number.isFinite(leg.sigmaP),
+		)
+	) {
+		const est = jointParlayUncertainty(
+			legs.map((leg) => leg.pHat as number),
+			legs.map((leg) => leg.sigmaP as number),
+		);
+		return { ev: est.pJointLower * odds - 1, odds };
+	}
 	let ev: number | null = 1;
 	for (const leg of legs) {
 		if (leg.ev === null || leg.ev === undefined) {

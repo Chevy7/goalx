@@ -1,4 +1,5 @@
 import type { LegRef, PricedSelection } from "../api/goalx";
+import { jointParlayUncertainty } from "../lib/parlay-uncertainty";
 
 // Synthetic prices for UI interaction tests. The mock exchange only resolves references it issued.
 const book = new Map<string, PricedSelection>();
@@ -61,7 +62,9 @@ export function mockSelection(
 }
 
 export function demoProbability(legs: LegRef[]): number | null {
-	let p = 1;
+	if (legs.length === 0) return null;
+	const probs: number[] = [];
+	const sigmas: number[] = [];
 	for (const leg of legs) {
 		const v = book.get(leg.valuation_id);
 		if (
@@ -73,7 +76,8 @@ export function demoProbability(legs: LegRef[]): number | null {
 			v.goal_line !== (leg.goal_line ?? null)
 		)
 			return null;
-		p *= v.p_lower;
+		probs.push(v.p_hat);
+		sigmas.push(v.sigma_p);
 	}
-	return p;
+	return jointParlayUncertainty(probs, sigmas).pJointLower;
 }

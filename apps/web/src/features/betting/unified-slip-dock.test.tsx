@@ -712,6 +712,42 @@ describe("UnifiedSlipDock", () => {
 		}
 	});
 
+	it("renders explicit label for no_positive_companion_leg empty_reason (G4 lock)", async () => {
+		server.use(
+			http.post("*/api/v1/bets/companion-legs", () =>
+				HttpResponse.json({
+					primary: mockSelection(78, "had", "h", 2.0, null, 0.08, false),
+					primary_tax_group: "jingcai:2026-12-30",
+					candidates: [],
+					empty_reason: "no_positive_companion_leg",
+				}),
+			),
+		);
+		basketActions.setHadLegs([
+			{
+				fixture_id: 78,
+				valuation: mockSelection(78, "had", "h", 2.0, null, 0.08, false),
+				match_code: "周三078",
+				business_date: "2026-12-30",
+				home_team: "甲",
+				away_team: "乙",
+				kickoff_utc: "2026-12-30T20:00:00Z",
+				selection: "h",
+				odds: 2.0,
+				single_eligible: false,
+				request_id: "non-single-78",
+				probability: { value: 0.57, source: "today-list:eu_prob", at: null },
+			},
+		]);
+		basketActions.setStake("100");
+		basketActions.setMode("paper");
+
+		renderDock();
+		expect(await screen.findByTestId("companion-empty-reason")).toHaveTextContent(
+			"当前暂无满足双正边（EV_lower > 0）与整票准入条件的伴侣腿。",
+		);
+	});
+
 	it("Ex-A1: recovers 409 price_mismatch by removing succeeded leg, retaining conflicted leg with new server odds, and retrying with same idempotency key", async () => {
 		const postedPayloads: Array<{ client_request_id: string | null; odds: number; fixture_id: number }> = [];
 		let legBFailOnce = true;

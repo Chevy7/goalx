@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -74,19 +75,24 @@ def test_ex_q3_joint_sign_single_haircut_exposure_and_fee(db):
     assert item.value.ev_point == pytest.approx(0.08)
     negative = [_item(db, i, AT, 2.10, p=0.50) for i in (1, 2)]
     quote = ticket.evaluate(negative, AT, 2, EMPTY, costs=STRESS)
-    assert quote.p_lower == pytest.approx(0.47**2)
-    assert set(quote.reasons) == {"ev_lower_non_positive", "after_tax_ev_non_positive"}
+    expected_neg_lower = 0.50 * 0.50 - 1.5 * math.hypot(0.50 * 0.02, 0.50 * 0.02)
+    assert quote.p_lower == pytest.approx(expected_neg_lower)
+    assert set(quote.reasons) == {"ev_lower_non_positive"}
     pair = [item, _item(db, 2, AT)]
     joint = ticket.evaluate(pair, AT, 2, EMPTY, costs=STRESS)
+    expected_pair_lower = 0.48 * 0.48 - 1.5 * math.hypot(0.48 * 0.02, 0.48 * 0.02)
     assert not joint.reasons
-    assert joint.p_lower == pytest.approx(0.45**2)
+    assert joint.p_lower == pytest.approx(expected_pair_lower)
+    assert joint.p_lower > 0.45**2
     assert joint.after_tax_lower == pytest.approx(
         joint.p_lower * joint.cliff.base_ticket_prize / 2 - 1
     )
-    assert "dependence_unverified" in ticket.evaluate(pair, AT, 2, EMPTY).reasons
+    default_joint = ticket.evaluate(pair, AT, 2, EMPTY)
+    assert not default_joint.reasons
+    assert default_joint.p_lower == pytest.approx(expected_pair_lower)
     for costs in (
-        replace(STRESS, fee_yuan=0.1),
-        replace(STRESS, dependence_radius=0.01),
+        replace(STRESS, fee_yuan=0.15),
+        replace(STRESS, dependence_radius=0.015),
     ):
         assert (
             "after_tax_ev_non_positive"
@@ -164,7 +170,8 @@ def test_server_reloads_legs_and_ignores_client_estimates(tmp_path, monkeypatch)
         allocation = client.post(kelly, json=req)
         assert allocation.status_code == 200, allocation.text
         alloc = allocation.json()["allocations"][0]
-        assert alloc["p_conservative"] == pytest.approx(0.45**2)
+        expected_pair_lower = 0.48 * 0.48 - 1.5 * math.hypot(0.48 * 0.02, 0.48 * 0.02)
+        assert alloc["p_conservative"] == pytest.approx(expected_pair_lower, abs=1e-4)
         assert alloc["baker_mchale_shrink"] == 1
         assert alloc["recommended_stake"] > 0
         assert alloc["recommended_stake"] % 2 == 0

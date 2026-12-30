@@ -1,4 +1,5 @@
 import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/goalx";
+import { jointParlayUncertainty } from "./parlay-uncertainty";
 import { eligible, selectionSnapshot } from "./selection-valuation";
 import { SELECTIONS, type Selection, signedCny } from "./ui";
 
@@ -116,7 +117,10 @@ export type SlipFormPlan = {
  *   Π(1+EV)−1（腿间独立假设下期望按联合概率连乘，报告路线 C），预期 =
  *   注金 × 联合EV，所选场次全部命中才赢。
  */
-export function slipFormPlan(legs: Array<{ ev: number; stake: number }>, form: SlipForm): SlipFormPlan {
+export function slipFormPlan(
+	legs: Array<{ ev: number; stake: number; pHat?: number; sigmaP?: number; odds?: number }>,
+	form: SlipForm,
+): SlipFormPlan {
 	if (legs.length === 0) {
 		throw new Error("slipFormPlan 需至少一腿");
 	}
@@ -136,7 +140,25 @@ export function slipFormPlan(legs: Array<{ ev: number; stake: number }>, form: S
 		throw new Error("slipFormPlan 需至少一腿");
 	}
 	const stake = first.stake;
-	const jointEv = legs.reduce((acc, leg) => acc * (1 + leg.ev), 1) - 1;
+	const hasUncertainty = legs.every(
+		(leg) =>
+			leg.pHat !== undefined &&
+			leg.sigmaP !== undefined &&
+			leg.odds !== undefined &&
+			Number.isFinite(leg.pHat) &&
+			Number.isFinite(leg.sigmaP) &&
+			Number.isFinite(leg.odds),
+	);
+	const jointEv = hasUncertainty
+		? (() => {
+				const est = jointParlayUncertainty(
+					legs.map((leg) => leg.pHat as number),
+					legs.map((leg) => leg.sigmaP as number),
+				);
+				const jointOdds = legs.reduce((acc, leg) => acc * (leg.odds as number), 1);
+				return est.pJointLower * jointOdds - 1;
+			})()
+		: legs.reduce((acc, leg) => acc * (1 + leg.ev), 1) - 1;
 	return {
 		form,
 		bets: 1,
