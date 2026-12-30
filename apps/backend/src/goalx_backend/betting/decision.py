@@ -322,6 +322,7 @@ class _Frame:
     cells: Calibration
     policy: saleable.SalePolicy
     version: str
+    loaded_calibration: calibrated.LoadedCalibration | None = None
 
     def project(self, market: Market, code: str) -> Entry:
         """Resolve one selection from current proof, including explicit abstention."""
@@ -358,9 +359,14 @@ class _Frame:
             else None
         )
         anchor = self.reference.anchor
+        has_calibration = bool(self.cells) or (
+            self.loaded_calibration is not None
+            and self.loaded_calibration.status == "ok"
+            and self.loaded_calibration.artifact is not None
+        )
         risk = (
             self.reference.adverse(market, code, play, part.goal_line)
-            if self.cells
+            if has_calibration
             else None
         )
         proof = saleable.DecisionEvidence(
@@ -459,6 +465,34 @@ class _Frame:
             self.reference,
         )
 
+    def _estimate_from_loaded(
+        self,
+        k: PricingKernelResult,
+        bucket: calibrated.Bucket,
+        verdict_policy: str,
+        code: str,
+        line: float | None,
+        feasible_min: float,
+    ) -> tuple[calibrated.Estimate | None, str | None, str | None]:
+        loaded = self.loaded_calibration
+        if loaded is not None and loaded.status == "version_mismatch":
+            return None, None, "calibration_version_mismatch"
+        if loaded is None or loaded.status != "ok" or loaded.artifact is None:
+            return None, None, "calibration_missing"
+        artifact = loaded.artifact
+        if (
+            artifact.model_version != calibrated.MODEL
+            or artifact.policy_version != verdict_policy
+        ):
+            return None, None, "calibration_version_mismatch"
+        resolved, resolve_err = artifact.resolve(bucket, verdict_policy, self.cut)
+        if resolved is None:
+            return None, None, resolve_err or "calibration_missing"
+        est = calibrated.estimate(k, resolved.cell, code, line, feasible_min)
+        if est is None:
+            return None, None, "invalid_estimate"
+        return est, artifact.artifact_version, None
+
     def _estimate(
         self, market: Market, code: str, price: float, line: float | None
     ) -> tuple[calibrated.Estimate | None, str | None, str | None]:
@@ -475,6 +509,10 @@ class _Frame:
             (self.face.listing.kickoff - self.cut).total_seconds() / 3600,
             k.market_dims,
         )
+        if self.loaded_calibration is not None:
+            return self._estimate_from_loaded(
+                k, bucket, verdict.policy_version, code, line, verdict.p_feasible_min
+            )
         cell = self.cells.get(bucket)
         if not cell or not cell.applicable(bucket, verdict.policy_version, self.cut):
             return None, None, "calibration_missing"
@@ -515,6 +553,7 @@ def read_book(
     fids: Iterable[int] | None = None,
     *,
     cells: Calibration | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
     policy: saleable.SalePolicy = saleable.STRICT,
 ) -> Book:
     """Share verified receipts. No calibration is promoted by default."""
@@ -529,9 +568,16 @@ def read_book(
         fids = [index[mid] for mid in page.listings if mid in index]
     ids = set(fids)
     prior_cut = cut - _LOOKBACK
+    has_calibration = bool(cells) or (
+        loaded_calibration is not None
+        and loaded_calibration.status == "ok"
+        and loaded_calibration.artifact is not None
+    )
     current = supply.latest(conn, dict.fromkeys(ids, cut))
-    previous = supply.latest(conn, dict.fromkeys(ids, prior_cut)) if cells else {}
-    prior = supply.menu_receipt(conn, prior_cut) if cells else None
+    previous = (
+        supply.latest(conn, dict.fromkeys(ids, prior_cut)) if has_calibration else {}
+    )
+    prior = supply.menu_receipt(conn, prior_cut) if has_calibration else None
     out: Book = {}
     for fid in ids:
         if not (face := official_face(conn, page, fid, cut)):
@@ -552,7 +598,9 @@ def read_book(
             prev,
             old,
         )
-        frame = _Frame(fid, cut, face, ref, cells or {}, policy, ref.version)
+        frame = _Frame(
+            fid, cut, face, ref, cells or {}, policy, ref.version, loaded_calibration
+        )
         for market in _MARKETS:
             if face.menu.grid_complete(market):
                 for code in face.menu.markets[market].prices:

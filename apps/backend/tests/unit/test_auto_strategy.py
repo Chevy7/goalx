@@ -509,7 +509,7 @@ def test_dependency_version_change_refuses_registered_live_triple(
     三元组 UNIQUE 全维匹配）对旧注册值 fail-closed 拒单，部署后须
     version-register+promote 才放行。
     """
-    from goalx_backend.modelling import dc_model
+    from goalx_backend.modelling import calibrated
 
     _make_v2_live(db)  # 注册当前环境三元组并升 live-paper
     assert (
@@ -523,9 +523,9 @@ def test_dependency_version_change_refuses_registered_live_triple(
         is None  # 环境未变：注册值精确匹配，放行
     )
 
-    original = dc_model.implementation_versions
+    original = calibrated.implementation_versions
     monkeypatch.setattr(
-        dc_model,
+        calibrated,
         "implementation_versions",
         lambda: {**original(), "scipy": "9.9.9"},
     )

@@ -299,6 +299,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     *,
     as_of: datetime | str,
     include_unknown: bool = False,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> None:
     """Enrich ``TodayFixtureView`` rows with PricingKernel and 24h trajectory."""
     if not rows:
@@ -306,7 +307,11 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     as_of_utc = _parse_utc(as_of)
     as_of_iso = as_of_utc.isoformat(timespec="seconds")
     fids = [row.fixture_id for row in rows]
-    book = decision.read_book(conn, as_of_utc, fids)
+    book = (
+        decision.read_book(conn, as_of_utc, fids, loaded_calibration=loaded_calibration)
+        if loaded_calibration is not None
+        else decision.read_book(conn, as_of_utc, fids)
+    )
     values = decision.by_fixture(book)
     ref_by_fid: dict[int, decision.Reference] = {}
     for (fid, _mkt, _sel), entry in book.items():

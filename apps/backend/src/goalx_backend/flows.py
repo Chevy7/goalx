@@ -29,7 +29,6 @@ from goalx_backend.betting.ledger_audit import audit_ledger
 from goalx_backend.config import get_settings
 from goalx_backend.data import price_ledger
 from goalx_backend.evaluation import clv as clv_mod
-from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS
 
 
 def jingcai_snapshot_flow() -> dict[str, object]:
@@ -64,29 +63,47 @@ def fd_history_import_flow() -> dict[str, int]:
 
 
 def weekly_train_flow(
-    competitions: tuple[str, ...] = TIER1_COMPETITIONS,
+    competitions: tuple[str, ...] = (),
 ) -> dict[str, int]:
-    """DC 分池周训练（基准 + bootstrap CI 工件，票 26）。"""
-    return tasks.weekly_train(competitions)
+    """Retired legacy 6-league DC weekly train flow (superseded by M0/M1 OOF)."""
+    logger.info(
+        "weekly_train_flow retired (legacy 6-league DC superseded by M0/M1); "
+        "requested={}",
+        competitions,
+    )
+    return {}
 
 
 def weekly_refresh_flow() -> dict[str, object]:
     """
-    周刷新（票 54）：fdhist 幂等重导（新赛果/新季行落库）→ DC 周训练。
+    周刷新（票 54 / v4-t06 退役旧 6 联赛 DC 周训练）：fdhist 幂等重导。
 
-    2026-09-22 实证：工件停在 9-18 而 2627 数据 9-20 落库——训练域吃不到
-    新季导致升班马 no_mapping、预测覆盖受损。定拍周一 06:10（fd.co.uk
-    周末赛果数日滞后，周一导入已含上周场次）。训练域 = 五大 + N1
-    （与 data/models 现役工件池一致）。
+    旧版 6 联赛 ``dc_model.TIER1_COMPETITIONS`` 训练链已随统一 ``M0/M1``
+    折外校准流水线退役，不再在调度面训练静态 6 联赛工件。
     """
     import_stats = fd_history_import_flow()
-    matches = weekly_train_flow((*TIER1_COMPETITIONS, "N1"))
-    return {"import": import_stats, "trained": matches}
+    return {
+        "import": import_stats,
+        "trained": {},
+        "status": "retired_legacy_6league",
+    }
 
 
 def forecast_daily_flow(business_date: str | None = None) -> dict[str, int]:
-    """每日在售竞彩场次 ML Forecast 生成（幂等，跳过清单入日志，票 27）。"""
-    return tasks.forecast_daily(business_date)
+    """Retired legacy 6-league daily forecast flow (superseded by M0/M1/M2)."""
+    logger.info(
+        "forecast_daily_flow retired (legacy 6-league forecast superseded by M0/M1); "
+        "business_date={}",
+        business_date,
+    )
+    return {
+        "generated": 0,
+        "duplicates": 0,
+        "xg_blended": 0,
+        "xg_unresolved": 0,
+        "skipped": 0,
+        "covered": 0,
+    }
 
 
 def auto_paper_flow() -> dict[str, int]:
@@ -127,7 +144,7 @@ def daily_capture_flow() -> dict[str, object]:
     语料层（票 65/67）。
     """
     jingcai = jingcai_snapshot_flow()
-    forecast = forecast_daily_flow()
+    forecast: dict[str, object] = {"status": "retired_legacy_6league", "generated": 0}
     # 票 08：新鲜度双口径影子拍挂采集后（correctness F1：观测口径要量
     # "价久未变但刚确认过"，必须紧跟竞彩采集拍（10:00/12:30/16:30/19:00
     # 定拍）——23:30 wrap 拍的观测龄恒 4h+ 会把双口径读成常数；日拍
