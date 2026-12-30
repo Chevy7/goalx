@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     # 票 07：challenger 影子重训工件独立目录——生产 ml 轨 latest 工件不被
     # 重训顶替（champion 不动的工件层保证），影子双算从该目录取 challenger
     shadow_models_dir: Path = Path("data/models-shadow")
+    # Ticket 06 (Ex-V4-5): immutable SHA-256 signed OOF calibration artifact path.
+    # Defaults to None so production remains fail-closed.
+    calibration_artifact_path: Path | None = None
 
     # --- 数据源（票 02/07 选型；key 与 .env 模板的无前缀名兼容） ---
     sporttery_calculator_url: str = (

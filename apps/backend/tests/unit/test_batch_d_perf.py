@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from starlette.requests import Request
 
 from goalx_backend.api import markets as markets_api
 from goalx_backend.betting import store as bt
@@ -110,8 +112,15 @@ def test_goals_market_query_count_is_constant(tmp_path: Path) -> None:
     seed_demo(conn)
     statements: list[str] = []
     conn.set_trace_callback(statements.append)
+    req = Request(
+        {
+            "type": "http",
+            "headers": [],
+            "app": SimpleNamespace(state=SimpleNamespace(settings=None)),
+        }
+    )
     try:
-        rows = markets_api.get_goals_market(conn)
+        rows = markets_api.get_goals_market(req, conn)
     finally:
         conn.set_trace_callback(None)
     conn.close()

@@ -58,7 +58,7 @@ from goalx_backend.data import pool as pool_store
 from goalx_backend.data.quote_evidence import QuoteReads
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.db import atomic
-from goalx_backend.modelling import dc_model
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.calibration import CALIBRATION_KINDS
 from goalx_backend.modelling.forecast import (
     forecast_matrix_from_payload,
@@ -734,16 +734,12 @@ def engine_version_triple(params: object) -> tuple[str, str, str]:
     """
     引擎消费身份三元组（correctness F2）：注册与下注闸共用同一推导。
 
-    - estimator：modelling 实现版本规范串（dc 工件 schema + 关键依赖
-      版本，``dc_model.implementation_versions()`` 排序键值拼接）；
-    - calibration：校准口径族（``CALIBRATION_KINDS``——口径集变化=换版本）；
-    - params：参数指纹（``versioning.params_fingerprint``）。
-
-    全维匹配防「同参数指纹不同估计器的未过梯版本借旧版本 live 放行」。
+    Ticket 06：与旧版 6 联赛 ``dc_model`` 解耦，estimator 绑定统一
+    ``M1`` 联合定价核主版本、校准工件 schema 与数值依赖版本。
     """
     estimator = ";".join(
         f"{key}={value}"
-        for key, value in sorted(dc_model.implementation_versions().items())
+        for key, value in sorted(calibrated.implementation_versions().items())
     )
     calibration = "+".join(CALIBRATION_KINDS)
     return estimator, calibration, versioning.params_fingerprint(params)

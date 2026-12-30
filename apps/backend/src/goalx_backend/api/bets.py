@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from goalx_backend.api.deps import ReadOnlyDbDep, get_db
@@ -41,6 +41,7 @@ from goalx_backend.betting.tax_cliff import (
     build_tax_group_exposure_view,
     evaluate_tax_cliff,
 )
+from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.pool import pool_period_exists
@@ -454,11 +455,27 @@ def tax_cliff_evaluate(payload: TaxCliffRequest) -> TaxCliffEvaluation:
     responses={409: {"description": "报价、资金或敞口需重新核对"}},
 )
 def portfolio_kelly_recommend(
-    payload: ticket.PortfolioKellyRequest, db: ReadOnlyDbDep
+    request: Request, payload: ticket.PortfolioKellyRequest, db: ReadOnlyDbDep
 ) -> PortfolioKellyResponse:
     """由服务端复核整票、资金和已有敞口，拒绝无版本草稿。"""
+    from goalx_backend.modelling import calibrated  # noqa: PLC0415
+
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    loaded_cal = (
+        calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path, expected_model=calibrated.MODEL
+        )
+        if settings.calibration_artifact_path is not None
+        else None
+    )
     try:
-        return ticket.recommend(db, payload, datetime.now(UTC))
+        return (
+            ticket.recommend(
+                db, payload, datetime.now(UTC), loaded_calibration=loaded_cal
+            )
+            if loaded_cal is not None
+            else ticket.recommend(db, payload, datetime.now(UTC))
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -470,11 +487,26 @@ def portfolio_kelly_recommend(
     responses={409: {"description": "报价或版本已过期"}},
 )
 def ticket_valuation(
-    payload: ticket.TicketQuoteRequest, db: ReadOnlyDbDep
+    request: Request, payload: ticket.TicketQuoteRequest, db: ReadOnlyDbDep
 ) -> ticket.Joint:
     """同一整票、同一注额一次估值，保留拒绝原因。"""
+    from goalx_backend.modelling import calibrated  # noqa: PLC0415
+
     at = datetime.now(UTC)
-    book = decision.read_book(db, at, [leg.fixture_id for leg in payload.legs])
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    loaded_cal = (
+        calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path, expected_model=calibrated.MODEL
+        )
+        if settings.calibration_artifact_path is not None
+        else None
+    )
+    fids = [leg.fixture_id for leg in payload.legs]
+    book = (
+        decision.read_book(db, at, fids, loaded_calibration=loaded_cal)
+        if loaded_cal is not None
+        else decision.read_book(db, at, fids)
+    )
     try:
         entries = ticket.resolve(book, payload)
         return ticket.evaluate(
@@ -1724,12 +1756,27 @@ class CompanionLegsResponse(BaseModel):
     responses={409: {"description": "主腿需重新估值"}},
 )
 def recommend_companion_legs(
+    request: Request,
     payload: CompanionLegsRequest,
     db: ReadOnlyDbDep,
 ) -> CompanionLegsResponse:
     """全页同拍重取，客户端只持价格与版本指针。"""
+    from goalx_backend.modelling import calibrated  # noqa: PLC0415
+
     at = datetime.now(UTC)
-    book = decision.read_book(db, at)
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    loaded_cal = (
+        calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path, expected_model=calibrated.MODEL
+        )
+        if settings.calibration_artifact_path is not None
+        else None
+    )
+    book = (
+        decision.read_book(db, at, loaded_calibration=loaded_cal)
+        if loaded_cal is not None
+        else decision.read_book(db, at)
+    )
     main = decision.resolve(book, payload.primary)
     if not main or not isinstance(main.value, Priced):
         raise HTTPException(status_code=409, detail="revaluation_required")

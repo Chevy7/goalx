@@ -16,6 +16,7 @@ from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.data.selection import LegRef
 from goalx_backend.markets import BASE_TICKET_YUAN
+from goalx_backend.modelling import calibrated
 from goalx_backend.models import BetMode
 
 _MAX_LEGS = 2
@@ -246,6 +247,7 @@ def recommend(
     at: datetime,
     *,
     costs: Costs | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> tax.PortfolioKellyResponse:
     """Revalue every member and check shared fixtures before discrete allocation."""
     costs = costs or decision_costs()
@@ -254,7 +256,11 @@ def recommend(
         {d.ticket_id for d in request.tickets}
     ) != len(request.tickets):
         raise ValueError("shared_fixture_or_duplicate_ticket")
-    book = decision.read_book(conn, at, all_legs)
+    book = (
+        decision.read_book(conn, at, all_legs, loaded_calibration=loaded_calibration)
+        if loaded_calibration is not None
+        else decision.read_book(conn, at, all_legs)
+    )
     exposure = Exposure.read(conn, request.mode)
     inputs: list[tax.PortfolioTicketInput] = []
     for draft in request.tickets:

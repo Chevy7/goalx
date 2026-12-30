@@ -289,7 +289,12 @@ def _live_today_cache_key(
             f"{team_align.team_aliases_watermark(db)}|"
             f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
         ),
-        valuation_artifact_ver=f"{calibrated.MODEL}|{saleable.STRICT.version}|none",
+        valuation_artifact_ver=(
+            f"{calibrated.MODEL}|{saleable.STRICT.version}|"
+            + calibrated.active_calibration_version_tag(
+                settings.calibration_artifact_path, expected_model=calibrated.MODEL
+            )
+        ),
     )
 
 
@@ -331,7 +336,17 @@ def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
         if as_of is None:
             bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
         bucket_face.attach_live_faces(db, duck_con, rows, now=moment)
-        live_pricing.enrich_today_fixtures_with_kernel(db, duck_con, rows, as_of=moment)
+        if settings.calibration_artifact_path is not None:
+            loaded_cal = calibrated.load_calibration_artifact(
+                settings.calibration_artifact_path, expected_model=calibrated.MODEL
+            )
+            live_pricing.enrich_today_fixtures_with_kernel(
+                db, duck_con, rows, as_of=moment, loaded_calibration=loaded_cal
+            )
+        else:
+            live_pricing.enrich_today_fixtures_with_kernel(
+                db, duck_con, rows, as_of=moment
+            )
         _attach_venue_listings(db, duck_con, rows, moment_iso=moment_iso)
         today.slim_today_valuations(rows, include_all_markets=include_all_markets)
         return rows
@@ -882,6 +897,7 @@ class FixtureResearchView(BaseModel):
     responses={404: {"description": "fixture 不存在或无竞彩销售编号"}},
 )
 def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
+    request: Request,
     fixture_id: int,
     db: DbDep,
     as_of: Annotated[
@@ -900,6 +916,7 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
     detail = fx_store.fixture_detail(db, fixture_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="fixture not found")
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
     _, moment = _resolve_as_of(as_of)
     jc = (
         fx_store.latest_odds_by_selection_asof(
@@ -1156,6 +1173,13 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
         moment=moment,
         as_of_active=as_of is not None,
         fallback_matrix=matrix,
+        loaded_calibration=(
+            calibrated.load_calibration_artifact(
+                settings.calibration_artifact_path, expected_model=calibrated.MODEL
+            )
+            if settings.calibration_artifact_path is not None
+            else None
+        ),
     )
     return view
 
@@ -1227,6 +1251,7 @@ def _attach_research_full_markets_and_schedule(
     moment: str,
     as_of_active: bool,
     fallback_matrix: ScoreMatrix | None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> None:
     """Attach HHAD/TTG/CRS quotes + EV_lower and schedule rest context (WC-02)."""
     home_rest = _compute_rest_days(
@@ -1266,10 +1291,14 @@ def _attach_research_full_markets_and_schedule(
         stop_ms = sale_clock.sale_stop_ms(int(ko_dt.timestamp() * 1000.0))
         pre_salestop = int(moment_dt.timestamp() * 1000.0) < stop_ms
     if moment_dt is not None:
-        view.valuations = [
-            e.value
-            for e in decision.read_book(db, moment_dt, [view.fixture_id]).values()
-        ]
+        book = (
+            decision.read_book(
+                db, moment_dt, [view.fixture_id], loaded_calibration=loaded_calibration
+            )
+            if loaded_calibration is not None
+            else decision.read_book(db, moment_dt, [view.fixture_id])
+        )
+        view.valuations = [e.value for e in book.values()]
     priced = [v for v in view.valuations if isinstance(v, Priced)]
     odds_bulk = fx_store.latest_odds_by_selection_bulk(
         db,
