@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from collections import defaultdict
+import threading
+from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -348,6 +349,185 @@ def _read_watermarks(
     ]
 
 
+_SENTINEL_CACHE_MAXSIZE = 16
+_SENTINEL_CACHE_LOCK = threading.Lock()
+_SENTINEL_ADJUDICATION_CACHE: OrderedDict[tuple[str, ...], tuple[bool, int, int]] = (
+    OrderedDict()
+)
+
+
+def reset_sentinel_cache() -> None:
+    """Clear cached slow-moving sentinel adjudication counts."""
+    with _SENTINEL_CACHE_LOCK:
+        _SENTINEL_ADJUDICATION_CACHE.clear()
+
+
+def _research_db_path(rconn: sqlite3.Connection, fallback: Path) -> str:
+    try:
+        rows = rconn.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if str(row[1]) == "main" and row[2]:
+                return str(Path(str(row[2])).resolve(strict=False))
+    except sqlite3.Error:
+        pass
+    return str(fallback.resolve(strict=False))
+
+
+def _day_catalog_watermark(store: CorpusStore) -> str:
+    parquet_path = store.silver_path("srct", "day_catalog") / "data.parquet"
+    try:
+        st = parquet_path.stat()
+    except OSError:
+        return "missing"
+    return f"dc:{st.st_mtime_ns}:{st.st_size}"
+
+
+def _research_adjudication_watermarks(rconn: sqlite3.Connection) -> list[str]:
+    parts: list[str] = []
+    if table_exists(rconn, "jc_srct_catalog"):
+        r = rconn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM jc_srct_catalog"
+        ).fetchone()
+        parts.append(f"cat:{r[0]}:{r[1]}")
+    else:
+        parts.append("cat:missing")
+    if table_exists(rconn, "jc_srct_catalog_state"):
+        r = rconn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(input_fingerprint), ''), "
+            "COALESCE(MAX(last_build_at), '') FROM jc_srct_catalog_state"
+        ).fetchone()
+        parts.append(f"catst:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("catst:missing")
+    if table_exists(rconn, "jc_identity_adjudications"):
+        r = rconn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM jc_identity_adjudications"
+        ).fetchone()
+        parts.append(f"adj:{r[0]}:{r[1]}")
+    else:
+        parts.append("adj:missing")
+    return parts
+
+
+def _runtime_match_watermarks(conn: sqlite3.Connection) -> list[str]:
+    parts: list[str] = []
+    if table_exists(conn, "pool_matches"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM pool_matches"
+        ).fetchone()
+        parts.append(f"pm:{r[0]}:{r[1]}")
+    else:
+        parts.append("pm:missing")
+    if table_exists(conn, "fixtures"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM fixtures"
+        ).fetchone()
+        parts.append(f"fx:{r[0]}:{r[1]}")
+    else:
+        parts.append("fx:missing")
+    if table_exists(conn, "match_codes"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM match_codes"
+        ).fetchone()
+        parts.append(f"mc:{r[0]}:{r[1]}")
+    else:
+        parts.append("mc:missing")
+    if table_exists(conn, "source_match_links"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            "COALESCE(MAX(confirmed_at), ''), COALESCE(MAX(mapped_at), '') "
+            "FROM source_match_links"
+        ).fetchone()
+        parts.append(f"sml:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
+    else:
+        parts.append("sml:missing")
+    return parts
+
+
+def _runtime_result_watermarks(conn: sqlite3.Connection) -> list[str]:
+    parts: list[str] = []
+    if table_exists(conn, "draw_results"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(created_at), '') "
+            "FROM draw_results"
+        ).fetchone()
+        parts.append(f"dr:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("dr:missing")
+    if table_exists(conn, "draw_result_revisions"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(recorded_at), '') "
+            "FROM draw_result_revisions"
+        ).fetchone()
+        parts.append(f"drr:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("drr:missing")
+    if table_exists(conn, "uniform_result_observations"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(observed_at), '') "
+            "FROM uniform_result_observations"
+        ).fetchone()
+        parts.append(f"uro:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("uro:missing")
+    return parts
+
+
+def _sentinel_adjudication_watermark(
+    conn: sqlite3.Connection,
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    settings: Settings,
+) -> tuple[str, ...]:
+    """Composite watermark across catalog, adjudications, runtime & day_catalog."""
+    return (
+        _research_db_path(rconn, settings.research_db_path),
+        *_research_adjudication_watermarks(rconn),
+        *_runtime_match_watermarks(conn),
+        *_runtime_result_watermarks(conn),
+        _day_catalog_watermark(store),
+    )
+
+
+def _cached_adjudication_counts(
+    conn: sqlite3.Connection,
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    settings: Settings,
+) -> tuple[bool, int, int]:
+    key = _sentinel_adjudication_watermark(conn, rconn, store, settings)
+    with _SENTINEL_CACHE_LOCK:
+        hit = _SENTINEL_ADJUDICATION_CACHE.get(key)
+        if hit is not None:
+            _SENTINEL_ADJUDICATION_CACHE.move_to_end(key)
+            return hit
+
+    pool_orders = pool_orders_if_present(conn)
+    official_scores = official_scores_by_jc_id(conn)
+    uniform_scores = results.uniform_score_strings_by_jc_id(conn)
+    live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
+    srct_scores = _live_catalog_srct_scores(rconn, uniform_scores, store)
+    _queue_items, catalog_present, catalog_total_rows, total_unruled = (
+        jc_srct_identity.list_adjudication_queue(
+            rconn,
+            limit=0,
+            pool_orders=pool_orders,
+            official_scores=official_scores,
+            uniform_scores=uniform_scores,
+            pool_order_resolver=identity_repair.pool_order_verdict,
+            live_fixtures=live_fixtures,
+            srct_scores=srct_scores,
+        )
+    )
+    value = (catalog_present, catalog_total_rows, total_unruled)
+    with _SENTINEL_CACHE_LOCK:
+        _SENTINEL_ADJUDICATION_CACHE[key] = value
+        _SENTINEL_ADJUDICATION_CACHE.move_to_end(key)
+        while len(_SENTINEL_ADJUDICATION_CACHE) > _SENTINEL_CACHE_MAXSIZE:
+            _SENTINEL_ADJUDICATION_CACHE.popitem(last=False)
+    return value
+
+
 def ops_sentinel_snapshot(
     conn: sqlite3.Connection,
     rconn: sqlite3.Connection,
@@ -386,22 +566,8 @@ def ops_sentinel_snapshot(
         for f in findings_raw
     ]
 
-    pool_orders = pool_orders_if_present(conn)
-    official_scores = official_scores_by_jc_id(conn)
-    uniform_scores = results.uniform_score_strings_by_jc_id(conn)
-    live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
-    srct_scores = _live_catalog_srct_scores(rconn, uniform_scores, store)
-    _queue_items, catalog_present, catalog_total_rows, total_unruled = (
-        jc_srct_identity.list_adjudication_queue(
-            rconn,
-            limit=0,
-            pool_orders=pool_orders,
-            official_scores=official_scores,
-            uniform_scores=uniform_scores,
-            pool_order_resolver=identity_repair.pool_order_verdict,
-            live_fixtures=live_fixtures,
-            srct_scores=srct_scores,
-        )
+    catalog_present, catalog_total_rows, total_unruled = _cached_adjudication_counts(
+        conn, rconn, store, settings
     )
     if catalog_present:
         pending_adjudications: int | None = total_unruled

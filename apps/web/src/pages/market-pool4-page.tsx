@@ -29,6 +29,7 @@ import {
 } from "../lib/query-keys";
 import { errorText, pct, shortTime, TABULAR_NUMS } from "../lib/ui";
 
+const POOL4_PERIOD_PAGE_SIZE = 50;
 const MARKET = "goals4";
 const GOALS4_MATCHES = 4;
 const STAKE_PER_COMBINATION = 2;
@@ -72,9 +73,24 @@ export function matchHitProb(match: PoolMatch, picks: string[]): number | null {
 }
 
 export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {}) {
+	const [periodQueryText, setPeriodQueryText] = useState("");
+	const [periodPage, setPeriodPage] = useState(0);
+	const normalizedPeriodQuery = periodQueryText.trim();
 	const periodsQuery = useQuery({
-		queryKey: poolPeriodsKeyFor(MARKET),
-		queryFn: () => fetchPoolPeriods(MARKET),
+		queryKey: poolPeriodsKeyFor(MARKET, {
+			limit: POOL4_PERIOD_PAGE_SIZE,
+			offset: periodPage * POOL4_PERIOD_PAGE_SIZE,
+			summaryOnly: true,
+			...(normalizedPeriodQuery ? { q: normalizedPeriodQuery } : {}),
+		}),
+		queryFn: () =>
+			fetchPoolPeriods({
+				market_code: MARKET,
+				limit: POOL4_PERIOD_PAGE_SIZE,
+				offset: periodPage * POOL4_PERIOD_PAGE_SIZE,
+				summary_only: true,
+				...(normalizedPeriodQuery ? { q: normalizedPeriodQuery } : {}),
+			}),
 	});
 	const syncQuery = useQuery({ queryKey: poolSyncStatusKey, queryFn: fetchPoolSyncStatus });
 	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
@@ -91,7 +107,10 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 	const defaultPeriod = periods.find((p) => p.status === "on_sale") ?? periods[0];
 	const [period, setPeriod] = useState<string | null>(null);
 	const activePeriod =
-		period !== null && periods.some((p) => p.period_no === period) ? period : defaultPeriod?.period_no;
+		period !== null && (normalizedPeriodQuery === "" || periods.some((p) => p.period_no === period))
+			? period
+			: defaultPeriod?.period_no;
+	const hasNextPeriodPage = periods.length >= POOL4_PERIOD_PAGE_SIZE;
 	const detailQuery = useQuery({
 		queryKey: poolPeriodDetailKeyFor(MARKET, activePeriod),
 		queryFn: () => fetchPoolPeriodDetail(activePeriod ?? "", MARKET),
@@ -325,7 +344,11 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 					</div>
 				) : null}
 
-				{!periodsQuery.isError && periodsQuery.isSuccess && periods.length === 0 ? (
+				{!periodsQuery.isError &&
+				periodsQuery.isSuccess &&
+				periods.length === 0 &&
+				!normalizedPeriodQuery &&
+				periodPage === 0 ? (
 					<div className="mb-5">
 						<EmptyState
 							variant="no-data"
@@ -335,7 +358,7 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 					</div>
 				) : null}
 
-				{periods.length > 0 ? (
+				{periods.length > 0 || normalizedPeriodQuery || periodPage > 0 ? (
 					<>
 						<section aria-labelledby="pool4-period-heading" className="mb-5">
 							<div className="flex flex-wrap items-end justify-between gap-3">
@@ -345,7 +368,19 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 										（四场进球，4 场固定，每场主/客各一档）
 									</span>
 								</h2>
-								<div className="flex items-center gap-2">
+								<div className="flex flex-wrap items-center gap-2">
+									<input
+										type="search"
+										data-testid="pool4-period-search"
+										aria-label="检索期号"
+										placeholder="搜索期号（如 24001）"
+										value={periodQueryText}
+										onChange={(event) => {
+											setPeriodQueryText(event.target.value);
+											setPeriodPage(0);
+										}}
+										className="w-40 rounded-md border border-input bg-background px-2 py-1.5 text-sm"
+									/>
 									<label className="flex items-center gap-2 text-xs">
 										<span className="text-muted-foreground">期次</span>
 										<select
@@ -358,14 +393,41 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 												setSubmitResult(null);
 											}}
 										>
-											{periods.map((p) => (
+											{periods.slice(0, POOL4_PERIOD_PAGE_SIZE).map((p) => (
 												<option key={p.period_no} value={p.period_no}>
 													{p.period_no}
 													{p.status === "finished" ? "（已开赛）" : ""} · {p.match_count} 场
 												</option>
 											))}
+											{activePeriod &&
+											!periods.slice(0, POOL4_PERIOD_PAGE_SIZE).some((p) => p.period_no === activePeriod) ? (
+												<option value={activePeriod}>{activePeriod}</option>
+											) : null}
 										</select>
 									</label>
+									{periodPage > 0 || hasNextPeriodPage ? (
+										<div className="flex items-center gap-1 text-xs">
+											<button
+												type="button"
+												data-testid="pool4-period-prev"
+												disabled={periodPage === 0}
+												onClick={() => setPeriodPage((p) => Math.max(0, p - 1))}
+												className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+											>
+												上一页
+											</button>
+											<span className={`px-1 text-muted-foreground ${TABULAR_NUMS}`}>第 {periodPage + 1} 页</span>
+											<button
+												type="button"
+												data-testid="pool4-period-next"
+												disabled={!hasNextPeriodPage}
+												onClick={() => setPeriodPage((p) => p + 1)}
+												className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+											>
+												下一页
+											</button>
+										</div>
+									) : null}
 									<button
 										type="button"
 										data-testid="pool4-prefill-recommended"

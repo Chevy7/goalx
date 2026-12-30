@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { fetchOpsSentinel, fetchPoolPeriods } from "../../api/goalx";
-import { opsSentinelKey, poolPeriodsKey } from "../../lib/query-keys";
+import { activePoolSummaryKey, opsSentinelKey } from "../../lib/query-keys";
 import { workstationActions } from "../../lib/workstation-store";
 
 /**
@@ -18,8 +18,8 @@ export function OpsSentinelSync() {
 		refetchInterval: 60_000,
 	});
 	const poolQuery = useQuery({
-		queryKey: poolPeriodsKey,
-		queryFn: () => fetchPoolPeriods(),
+		queryKey: activePoolSummaryKey,
+		queryFn: () => fetchPoolPeriods({ status: "on_sale", limit: 1, summary_only: true }),
 		retry: false,
 		staleTime: 60_000,
 	});

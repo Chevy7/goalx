@@ -20,6 +20,7 @@ import { useEffect, useState } from "react";
 import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
 import { basketActions, useBasket } from "../lib/basket-store";
 import { polymarketShadowKey, todayFixturesPrefixKey } from "../lib/query-keys";
+import { type DeskSearch, sanitizeDeskSearchForView } from "../lib/route-search";
 import { TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 import { nextSaleStopCountdown, useWorkstation, workstationActions } from "../lib/workstation-store";
@@ -446,13 +447,19 @@ export function AppShell({
 			return;
 		}
 		workstationActions.setActiveAsOf(null);
+		if (workstation.lastDeskSearch !== null) {
+			const raw = Object.fromEntries(
+				Object.entries(workstation.lastDeskSearch).filter(([key]) => key !== "asOf"),
+			) as DeskSearch;
+			workstationActions.setLastDeskSearch({ ...sanitizeDeskSearchForView(raw) });
+		}
 		if (location.pathname === "/desk") {
 			void navigate({
 				to: "/desk",
 				search: (prev) => {
-					const next = { ...(prev as Record<string, unknown>) };
-					delete next["asOf"];
-					return next;
+					const raw = { ...(prev as Record<string, unknown>) };
+					delete raw["asOf"];
+					return sanitizeDeskSearchForView(raw as DeskSearch);
 				},
 			});
 		}

@@ -5,7 +5,7 @@ import { PitTimeMachineBar } from "../components/data/pit-time-machine-bar";
 import { UnifiedSlipDock } from "../features/betting";
 import { FixtureInspectorDock } from "../features/desk";
 import { selectUnifiedLegs, useBasket } from "../lib/basket-store";
-import type { DeskPoolGame, DeskSearch, DeskView } from "../lib/route-search";
+import { type DeskPoolGame, type DeskSearch, type DeskView, sanitizeDeskSearchForView } from "../lib/route-search";
 import { workstationActions } from "../lib/workstation-store";
 
 const OverviewPage = lazy(() => import("./overview-page").then((m) => ({ default: m.OverviewPage })));
@@ -55,8 +55,8 @@ export function DeskPage() {
 	const focusIndexRef = useRef(-1);
 
 	useEffect(() => {
-		workstationActions.setLastDeskSearch({ ...search });
-	}, [search]);
+		workstationActions.setLastDeskSearch({ ...sanitizeDeskSearchForView(search, view) });
+	}, [search, view]);
 
 	useEffect(() => {
 		workstationActions.setActiveAsOf(asOf);
@@ -72,12 +72,14 @@ export function DeskPage() {
 	}, [view]);
 
 	function updateAsOf(nextAsOf: string | null) {
-		const nextSearch: DeskSearch = { ...search };
+		const base: DeskSearch = { ...search };
 		if (nextAsOf) {
-			nextSearch.asOf = nextAsOf;
+			base.asOf = nextAsOf;
 		} else {
-			delete nextSearch.asOf;
+			delete base.asOf;
 		}
+		const nextSearch = sanitizeDeskSearchForView(base, view);
+		workstationActions.setLastDeskSearch({ ...nextSearch });
 		void navigate({ to: "/desk", search: nextSearch });
 	}
 
@@ -143,7 +145,7 @@ export function DeskPage() {
 				<nav aria-label="作战台切面" data-testid="desk-tabs" className="flex flex-wrap gap-1.5 text-sm">
 					{DESK_TABS.map((tab) => {
 						const active = view === tab.view;
-						const nextSearch: DeskSearch = { ...search, view: tab.view };
+						const nextSearch = sanitizeDeskSearchForView(search, tab.view);
 						return (
 							<Link
 								key={tab.view}
@@ -172,7 +174,10 @@ export function DeskPage() {
 				<div className="mb-4 flex items-center gap-1.5 text-xs" data-testid="pool-game-switcher">
 					<Link
 						to="/desk"
-						search={{ ...search, view: "pool", poolGame: poolGame === "goals4" ? "ttt14_pick9" : poolGame }}
+						search={sanitizeDeskSearchForView(
+							{ ...search, poolGame: poolGame === "goals4" ? "ttt14_pick9" : poolGame },
+							"pool",
+						)}
 						aria-current={poolGame !== "goals4" ? "page" : undefined}
 						className={
 							poolGame !== "goals4"
@@ -184,7 +189,7 @@ export function DeskPage() {
 					</Link>
 					<Link
 						to="/desk"
-						search={{ ...search, view: "pool", poolGame: "goals4" }}
+						search={sanitizeDeskSearchForView({ ...search, poolGame: "goals4" }, "pool")}
 						aria-current={poolGame === "goals4" ? "page" : undefined}
 						className={
 							poolGame === "goals4"

@@ -670,7 +670,7 @@ export interface paths {
         };
         /**
          * 彩池期次列表(传统足彩)
-         * @description 已采集期次（期次/对阵来自体彩官方源同步；销量列无官方直接源）。
+         * @description 已采集期次（支持分页、状态过滤、轻量摘要与期号检索；缺省保持全量兼容）。
          */
         get: operations["list_pool_periods_api_v1_pool_periods_get"];
         put?: never;
@@ -7198,6 +7198,12 @@ export interface operations {
         parameters: {
             query?: {
                 market_code?: string;
+                limit?: number | null;
+                offset?: number;
+                status?: ("on_sale" | "finished" | "unknown") | null;
+                summary_only?: boolean;
+                /** @description 期号子串检索 */
+                q?: string | null;
             };
             header?: never;
             path?: never;

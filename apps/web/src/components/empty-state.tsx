@@ -13,7 +13,9 @@ import { Button, buttonVariants } from "./ui/button";
 export type EmptyStateVariant = "no-data" | "backend-unavailable" | "not-available";
 
 /** 动作二选一：页内回调（刷新/重试）或站内跳转。 */
-export type EmptyStateAction = { label: string; onClick: () => void } | { label: string; to: AppRoute };
+export type EmptyStateAction =
+	| { label: string; onClick: () => void }
+	| { label: string; to: AppRoute; search?: Record<string, unknown> | undefined };
 
 type EmptyStateProps = {
 	variant: EmptyStateVariant;
@@ -37,7 +39,11 @@ export function EmptyState({ variant, message, hint, action }: EmptyStateProps) 
 			{action ? (
 				<div className="mt-4 flex justify-center">
 					{"to" in action ? (
-						<Link to={action.to} className={buttonVariants({ variant: "outline", size: "sm" })}>
+						<Link
+							to={action.to}
+							{...(action.search !== undefined ? { search: action.search as never } : {})}
+							className={buttonVariants({ variant: "outline", size: "sm" })}
+						>
 							{action.label}
 						</Link>
 					) : (

@@ -351,6 +351,43 @@ export function validateDeskSearch(search: RawSearch): DeskSearch {
 	return out;
 }
 
+/**
+ * Sanitize DeskSearch keys so view-specific query params never leak across
+ * `/desk` tabs or back from `/fixtures/$id`.
+ */
+export function sanitizeDeskSearchForView(search: DeskSearch, targetView?: DeskView): DeskSearch {
+	const view: DeskView = targetView ?? search.view ?? "tape";
+	const out: DeskSearch = { view };
+	if (search.asOf !== undefined) out.asOf = search.asOf;
+
+	if (view === "pool") {
+		if (search.poolGame !== undefined) out.poolGame = search.poolGame;
+		if (search.market === "ttt14" || search.market === "pick9") out.market = search.market;
+		if (search.period !== undefined) out.period = search.period;
+		return out;
+	}
+
+	if (view === "triage") {
+		return out;
+	}
+
+	if (search.venue !== undefined) out.venue = search.venue;
+	if (search.tier !== undefined) out.tier = search.tier;
+	if (search.leagues !== undefined) out.leagues = search.leagues;
+	if (search.league !== undefined) out.league = search.league;
+	if (search.marketGroup !== undefined) out.marketGroup = search.marketGroup;
+	if (search.window !== undefined) out.window = search.window;
+	if (search.date !== undefined) out.date = search.date;
+	if (search.days !== undefined) out.days = search.days;
+	if (search.hideClosed !== undefined) out.hideClosed = search.hideClosed;
+	if (search.onlyEdge !== undefined) out.onlyEdge = search.onlyEdge;
+	if (search.sort !== undefined) out.sort = search.sort;
+	if (search.q !== undefined) out.q = search.q;
+	if (search.mode !== undefined) out.mode = search.mode;
+	if (search.market === "ttg" || search.market === "crs") out.market = search.market;
+	return out;
+}
+
 export type PortfolioTab = "lifecycle" | "history" | "ledger" | "attribution";
 
 export interface PortfolioSearch {

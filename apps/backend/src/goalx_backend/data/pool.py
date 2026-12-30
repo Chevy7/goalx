@@ -392,30 +392,104 @@ def pool_period_deadline(conn: sqlite3.Connection, pool_period_id: int) -> str |
 # --- 读路径（API 视图组装） ---
 
 
-def list_pool_periods(
-    conn: sqlite3.Connection, market_code: str = "ttt14"
+def _escape_like(raw: str) -> str:
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def list_pool_periods(  # noqa: PLR0913 - 期次列表过滤/分页/轻量摘要读口
+    conn: sqlite3.Connection,
+    market_code: str = "ttt14",
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    status: str | None = None,
+    summary_only: bool = False,
+    q: str | None = None,
+    now_iso: str | None = None,
 ) -> list[sqlite3.Row]:
-    """期次列表（含场次数/最新份额快照时点/资金状态/开赛窗口）。"""
-    return conn.execute(
-        """
+    """期次列表（CTE 预聚合场次数/份额时点/开赛窗口，支持分页、状态与期号检索）。"""
+    where_clauses = ["p.market_code = ?"]
+    params: list[object] = [market_code]
+
+    if q is not None and q.strip():
+        where_clauses.append("p.period_no LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(q.strip())}%")
+
+    if status == "unknown":
+        where_clauses.append("(ma.last_kickoff IS NULL OR ma.last_kickoff = '')")
+    elif status == "finished":
+        cutoff = now_iso or utc_now_iso()
+        where_clauses.append(
+            "ma.last_kickoff IS NOT NULL AND ma.last_kickoff != '' "
+            "AND ma.last_kickoff <= ?"
+        )
+        params.append(cutoff)
+    elif status == "on_sale":
+        cutoff = now_iso or utc_now_iso()
+        where_clauses.append(
+            "ma.last_kickoff IS NOT NULL AND ma.last_kickoff != '' "
+            "AND ma.last_kickoff > ?"
+        )
+        params.append(cutoff)
+
+    if summary_only:
+        state_select = (
+            "st.sales_amount, st.rollover_in, NULL AS prize_tiers, "
+            "json_extract("
+            "  CASE WHEN json_valid(st.prize_tiers) THEN st.prize_tiers END, "
+            "  '$.bonus_yuan'"
+            ") AS bonus_yuan_raw, "
+            "json_extract("
+            "  CASE WHEN json_valid(st.prize_tiers) THEN st.prize_tiers END, "
+            "  '$.source'"
+            ") AS state_source, "
+            "CASE WHEN st.pool_period_id IS NOT NULL "
+            "THEN 1 ELSE 0 END AS has_state_row"
+        )
+    else:
+        state_select = (
+            "st.sales_amount, st.rollover_in, st.prize_tiers, "
+            "NULL AS bonus_yuan_raw, NULL AS state_source, "
+            "CASE WHEN st.pool_period_id IS NOT NULL "
+            "THEN 1 ELSE 0 END AS has_state_row"
+        )
+
+    sql = f"""
+        WITH match_agg AS (
+            SELECT pool_period_id,
+                   COUNT(*) AS match_count,
+                   MIN(kickoff_utc) AS first_kickoff,
+                   MAX(kickoff_utc) AS last_kickoff
+            FROM pool_matches
+            GROUP BY pool_period_id
+        ),
+        share_agg AS (
+            SELECT pool_period_id,
+                   MAX(captured_at) AS shares_captured_at
+            FROM public_shares
+            GROUP BY pool_period_id
+        )
         SELECT p.id, p.period_no, p.sales_deadline,
-               (SELECT COUNT(*) FROM pool_matches m WHERE m.pool_period_id = p.id)
-                   AS match_count,
-               (SELECT MAX(captured_at) FROM public_shares s
-                 WHERE s.pool_period_id = p.id) AS shares_captured_at,
-               st.sales_amount, st.rollover_in, st.prize_tiers,
+               COALESCE(ma.match_count, 0) AS match_count,
+               sa.shares_captured_at,
+               {state_select},
                st.published_at AS sales_published_at,
-               (SELECT MIN(kickoff_utc) FROM pool_matches m
-                 WHERE m.pool_period_id = p.id) AS first_kickoff,
-               (SELECT MAX(kickoff_utc) FROM pool_matches m
-                 WHERE m.pool_period_id = p.id) AS last_kickoff
+               ma.first_kickoff,
+               ma.last_kickoff
         FROM pool_periods p
+        LEFT JOIN match_agg ma ON ma.pool_period_id = p.id
+        LEFT JOIN share_agg sa ON sa.pool_period_id = p.id
         LEFT JOIN pool_states st ON st.pool_period_id = p.id
-        WHERE p.market_code = ?
+        WHERE {" AND ".join(where_clauses)}
         ORDER BY p.period_no DESC
-        """,
-        (market_code,),
-    ).fetchall()
+    """  # noqa: S608 - 仅静态 SQL 片段与参数化占位符
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([limit, max(0, offset)])
+    elif offset > 0:
+        sql += " LIMIT -1 OFFSET ?"
+        params.append(offset)
+    return conn.execute(sql, tuple(params)).fetchall()
 
 
 def pool_matches_for_period(
