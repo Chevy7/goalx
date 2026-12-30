@@ -5141,7 +5141,9 @@ export interface components {
              * Method
              * @enum {string}
              */
-            method: "exact_joint" | "exact_top10_plus_individual";
+            method: "exact_joint" | "exact_top10_plus_individual" | "exact_state_tree" | "stratified_mc";
+            /** Mc Std Error */
+            mc_std_error?: number | null;
             /** Allocations */
             allocations: components["schemas"]["PortfolioTicketAllocation"][];
         };

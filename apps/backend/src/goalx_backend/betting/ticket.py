@@ -10,7 +10,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from goalx_backend.betting import decision, saleable, store
+from goalx_backend.betting import account, decision, saleable, store
 from goalx_backend.betting import tax_cliff as tax
 from goalx_backend.betting.pricing_gate import (
     DEFAULT_K_CONSERVATIVE,
@@ -21,6 +21,7 @@ from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.data.selection import LegRef
 from goalx_backend.markets import BASE_TICKET_YUAN
 from goalx_backend.modelling import calibrated
+from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.models import BetMode
 
 _MAX_LEGS = 2
@@ -246,33 +247,63 @@ def resolve(book: decision.Book, draft: Draft) -> list[decision.Entry]:
     return result
 
 
-def recommend(
-    conn: sqlite3.Connection,
-    request: PortfolioKellyRequest,
-    at: datetime,
+_MULTI_LEG_FIXTURE_THRESHOLD = 2
+
+
+def _available_balance(conn: sqlite3.Connection, mode: BetMode) -> float | None:
+    if mode is BetMode.LIVE:
+        return store.bankroll_balance(conn)
+    live_balance = store.bankroll_balance(conn)
+    if live_balance is not None and live_balance >= BASE_TICKET_YUAN:
+        return live_balance
+    return account.paper_account_face(conn).bankroll_now
+
+
+def _validate_portfolio_result(
+    result: tax.PortfolioKellyResponse, balance: float
+) -> None:
+    if result.total_stake > balance:
+        raise ValueError("insufficient_funds")
+    if result.total_stake > 0.0 and result.expected_after_tax_log_growth <= 0.0:
+        raise ValueError("non_positive_portfolio_utility")
+    for allocation in result.allocations:
+        if allocation.recommended_stake <= 0.0:
+            continue
+        if (
+            allocation.recommended_stake < BASE_TICKET_YUAN
+            or not float(allocation.recommended_stake).is_integer()
+            or int(allocation.recommended_stake) % BASE_TICKET_YUAN != 0
+        ):
+            raise ValueError("invalid_stake_increment")
+        if allocation.dead_zone_blocked:
+            raise ValueError("dead_zone_allocation_blocked")
+
+
+def _build_portfolio_inputs(
     *,
-    costs: Costs | None = None,
-    loaded_calibration: calibrated.LoadedCalibration | None = None,
-) -> tax.PortfolioKellyResponse:
-    """Revalue every member and check shared fixtures before discrete allocation."""
-    costs = costs or decision_costs()
-    all_legs = [leg.fixture_id for draft in request.tickets for leg in draft.legs]
-    if len(set(all_legs)) != len(all_legs) or len(
-        {d.ticket_id for d in request.tickets}
-    ) != len(request.tickets):
-        raise ValueError("shared_fixture_or_duplicate_ticket")
-    book = (
-        decision.read_book(conn, at, all_legs, loaded_calibration=loaded_calibration)
-        if loaded_calibration is not None
-        else decision.read_book(conn, at, all_legs)
-    )
-    exposure = Exposure.read(conn, request.mode)
+    request: PortfolioKellyRequest,
+    book: decision.Book,
+    at: datetime,
+    exposure: Exposure,
+    costs: Costs,
+) -> tuple[list[tax.PortfolioTicketInput], dict[int, ScoreMatrix]]:
     inputs: list[tax.PortfolioTicketInput] = []
+    leg_keys_by_fixture: dict[int, set[tuple[str, str, float | None]]] = {}
+    candidate_matrices: dict[int, ScoreMatrix] = {}
     for draft in request.tickets:
         items = resolve(book, draft)
         joint = evaluate(items, at, BASE_TICKET_YUAN, exposure, costs=costs)
         if joint.reasons:
             raise ValueError(",".join(joint.reasons))
+        priced_items = [e for e in items if isinstance(e.value, Priced)]
+        for e in priced_items:
+            v = e.value
+            if isinstance(v, Priced):
+                leg_keys_by_fixture.setdefault(v.fixture_id, set()).add(
+                    (v.market_code, v.selection_code, v.goal_line)
+                )
+                if e.reference and e.reference.kernel is not None:
+                    candidate_matrices[v.fixture_id] = e.reference.kernel.matrix
         inputs.append(
             tax.PortfolioTicketInput(
                 ticket_id=draft.ticket_id,
@@ -282,34 +313,73 @@ def recommend(
                 p_hat=joint.p_hat,
                 sigma_p=joint.sigma_p,
                 p_lower=joint.p_lower,
-                existing_group_prize=joint.cliff.same_group_existing_prize,
+                existing_group_prize=0.0
+                if exposure.open_bets
+                else joint.cliff.same_group_existing_prize,
+                legs=tuple(
+                    tax.TaxLegRef(
+                        fixture_id=e.value.fixture_id,
+                        market_code=e.value.market_code,
+                        selection_code=e.value.selection_code,
+                        goal_line=e.value.goal_line,
+                    )
+                    for e in items
+                ),
+                leg_probs=tuple(
+                    e.value.p_lower for e in priced_items if isinstance(e.value, Priced)
+                ),
             )
         )
-    balance = store.bankroll_balance(conn)
-    if not balance or balance < BASE_TICKET_YUAN:
+    for bet in exposure.open_bets:
+        for leg in bet.legs:
+            leg_keys_by_fixture.setdefault(leg.fixture_id, set()).add(
+                (leg.market_code, leg.selection_code, leg.goal_line)
+            )
+    score_matrices = {
+        fid: mat
+        for fid, mat in candidate_matrices.items()
+        if len(leg_keys_by_fixture.get(fid, ())) >= _MULTI_LEG_FIXTURE_THRESHOLD
+    }
+    return inputs, score_matrices
+
+
+def recommend(
+    conn: sqlite3.Connection,
+    request: PortfolioKellyRequest,
+    at: datetime,
+    *,
+    costs: Costs | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
+) -> tax.PortfolioKellyResponse:
+    """Revalue every member and optimize via the discrete outcome state-tree."""
+    costs = costs or decision_costs()
+    if len({d.ticket_id for d in request.tickets}) != len(request.tickets):
+        raise ValueError("duplicate_ticket")
+    for draft in request.tickets:
+        if len({leg.fixture_id for leg in draft.legs}) != len(draft.legs):
+            raise ValueError("SAME_FIXTURE_LEGS")
+    all_legs = sorted(
+        {leg.fixture_id for draft in request.tickets for leg in draft.legs}
+    )
+    book = (
+        decision.read_book(conn, at, all_legs, loaded_calibration=loaded_calibration)
+        if loaded_calibration is not None
+        else decision.read_book(conn, at, all_legs)
+    )
+    exposure = Exposure.read(conn, request.mode)
+    inputs, score_matrices = _build_portfolio_inputs(
+        request=request, book=book, at=at, exposure=exposure, costs=costs
+    )
+    balance = _available_balance(conn, request.mode)
+    if balance is None or balance < BASE_TICKET_YUAN:
         raise ValueError("available_balance_missing")
     if costs.fee_yuan:
         raise ValueError("nonzero_fees_require_allocation_model")
-    result = tax.concurrent_portfolio_kelly(bankroll=balance, tickets=inputs)
-    if result.total_stake > balance:
-        raise ValueError("insufficient_funds")
-    totals: dict[str, float] = {}
-    for item, allocation in zip(inputs, result.allocations, strict=True):
-        if allocation.recommended_stake <= 0:
-            continue
-        cliff = tax.evaluate_tax_cliff(
-            item.leg_odds,
-            allocation.recommended_stake,
-            same_group_existing_prize=totals.get(
-                item.tax_group, item.existing_group_prize
-            ),
-            conservative_prob=item.p_lower,
-        )
-        if (
-            cliff.zone != "tax_free"
-            or not cliff.after_tax_ev
-            or cliff.after_tax_ev <= 0
-        ):
-            raise ValueError("portfolio_tax_exposure")
-        totals[item.tax_group] = cliff.combined_gross_prize
+    result = tax.concurrent_portfolio_kelly(
+        bankroll=balance,
+        tickets=inputs,
+        open_bets=exposure.open_bets,
+        score_matrices=score_matrices or None,
+    )
+    _validate_portfolio_result(result, balance)
     return result

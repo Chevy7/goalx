@@ -13212,9 +13212,22 @@
             "type": "string",
             "enum": [
               "exact_joint",
-              "exact_top10_plus_individual"
+              "exact_top10_plus_individual",
+              "exact_state_tree",
+              "stratified_mc"
             ],
             "title": "Method"
+          },
+          "mc_std_error": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mc Std Error"
           },
           "allocations": {
             "items": {

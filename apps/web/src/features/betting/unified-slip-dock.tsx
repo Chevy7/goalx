@@ -889,7 +889,14 @@ export function UnifiedSlipDock() {
 									) : null}
 									<div className="flex items-center justify-between gap-2">
 										<span className="text-muted-foreground">
-											方法：{kellyQuery.data.method === "exact_joint" ? "精确联合分布" : "前10联合+逐组封顶"}
+											方法：
+											{kellyQuery.data.method === "exact_state_tree"
+												? "精确赛果状态树"
+												: kellyQuery.data.method === "stratified_mc"
+													? "分层蒙特卡洛"
+													: kellyQuery.data.method === "exact_joint"
+														? "精确联合分布"
+														: "前10联合+逐组封顶"}
 										</span>
 										<button
 											type="button"
