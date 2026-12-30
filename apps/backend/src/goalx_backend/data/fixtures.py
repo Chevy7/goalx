@@ -1200,6 +1200,90 @@ def latest_odds_evidence_asof(
     return latest
 
 
+def latest_odds_evidence_asof_bulk(
+    conn: sqlite3.Connection,
+    fixture_ids: Sequence[int],
+    market_codes: Sequence[str],
+    as_of: str,
+    *,
+    source: str = "sporttery",
+) -> dict[tuple[int, str], dict[str, sqlite3.Row]]:
+    """Batch ``latest_odds_evidence_asof`` keyed by ``(fixture_id, market)``."""
+    ids = sorted({int(fid) for fid in fixture_ids})
+    mkts = sorted({str(m) for m in market_codes})
+    if not ids or not mkts:
+        return {}
+    fixture_ph = ", ".join("?" for _ in ids)
+    market_ph = ", ".join("?" for _ in mkts)
+    rows = conn.execute(
+        f"""
+        SELECT id, fixture_id, market_code, selection_code, odds, meta, seen_at FROM (
+            SELECT id, fixture_id, market_code, selection_code, odds, meta,
+                {_EFFECTIVE_SEEN_AT} AS seen_at,
+                ROW_NUMBER() OVER (
+                    PARTITION BY fixture_id, market_code, selection_code
+                    ORDER BY {_EFFECTIVE_SEEN_AT} DESC, odds DESC
+                ) AS rn
+            FROM odds_snapshots
+            WHERE fixture_id IN ({fixture_ph})
+              AND market_code IN ({market_ph})
+              AND source = ?
+              AND {_EFFECTIVE_SEEN_AT} <= ?
+        ) WHERE rn = 1
+        """,  # noqa: S608 — seen 为常量表达式，占位符定宽构造，值全参数化
+        [*ids, *mkts, source, as_of],
+    ).fetchall()
+    out: dict[tuple[int, str], dict[str, sqlite3.Row]] = {}
+    for row in rows:
+        out.setdefault((int(row["fixture_id"]), str(row["market_code"])), {})[
+            str(row["selection_code"])
+        ] = row
+    return out
+
+
+def odds_history_bulk(
+    conn: sqlite3.Connection,
+    fixture_ids: Sequence[int],
+    market_codes: Sequence[str],
+    *,
+    source: str | None = None,
+) -> dict[tuple[int, str], list[sqlite3.Row]]:
+    """Batch append-only odds timeline keyed by ``(fixture_id, market_code)``."""
+    ids = sorted({int(fid) for fid in fixture_ids})
+    mkts = sorted({str(m) for m in market_codes})
+    if not ids or not mkts:
+        return {}
+    fixture_ph = ", ".join("?" for _ in ids)
+    market_ph = ", ".join("?" for _ in mkts)
+    if source is not None:
+        rows = conn.execute(
+            f"""
+            SELECT * FROM odds_snapshots
+            WHERE fixture_id IN ({fixture_ph})
+              AND market_code IN ({market_ph})
+              AND source = ?
+            ORDER BY fixture_id, market_code, captured_at, id
+            """,  # noqa: S608 — 占位符定宽构造，值全参数化
+            [*ids, *mkts, source],
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""
+            SELECT * FROM odds_snapshots
+            WHERE fixture_id IN ({fixture_ph})
+              AND market_code IN ({market_ph})
+            ORDER BY fixture_id, market_code, captured_at, id
+            """,  # noqa: S608 — 占位符定宽构造，值全参数化
+            [*ids, *mkts],
+        ).fetchall()
+    out: dict[tuple[int, str], list[sqlite3.Row]] = {}
+    for row in rows:
+        out.setdefault((int(row["fixture_id"]), str(row["market_code"])), []).append(
+            row
+        )
+    return out
+
+
 def latest_odds_by_selection_bulk(
     conn: sqlite3.Connection,
     fixture_ids: list[int],
@@ -1835,3 +1919,60 @@ def jingcai_fixture_teams_by_jc_id(
         str(row["source_match_id"]): (str(row["home_name"]), str(row["away_name"]))
         for row in rows
     }
+
+
+def sporttery_snapshot_watermark(conn: sqlite3.Connection) -> str:
+    """Return a compact watermark string across fixture/quote/result tables."""
+    parts: list[str] = []
+    if table_exists(conn, "odds_snapshots"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            "COALESCE(MAX(observed_at), ''), COALESCE(MAX(captured_at), '') "
+            "FROM odds_snapshots"
+        ).fetchone()
+        parts.append(f"os:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
+    if table_exists(conn, "sale_statuses"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(observed_at), '') "
+            "FROM sale_statuses"
+        ).fetchone()
+        parts.append(f"ss:{r[0]}:{r[1]}:{r[2]}")
+    if table_exists(conn, "quote_observations"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(observed_at), '') "
+            "FROM quote_observations"
+        ).fetchone()
+        parts.append(f"qo:{r[0]}:{r[1]}:{r[2]}")
+    if table_exists(conn, "fixtures"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), ''), "
+            "COALESCE(MAX(joined_at), ''), "
+            "COALESCE(SUM(CASE WHEN odds_api_event_id IS NOT NULL "
+            "THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(COALESCE(length(odds_api_event_id), 0) + "
+            "COALESCE(length(join_method), 0) + "
+            "COALESCE(length(propline_event_id), 0)), 0) "
+            "FROM fixtures"
+        ).fetchone()
+        parts.append(f"fx:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}:{r[5]}")
+    if table_exists(conn, "match_codes"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            "COALESCE(SUM(COALESCE(is_single, 0)), 0) FROM match_codes"
+        ).fetchone()
+        parts.append(f"mc:{r[0]}:{r[1]}:{r[2]}")
+    if table_exists(conn, "draw_results"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(created_at), ''), "
+            "COALESCE(MAX(first_seen_at), ''), "
+            "COALESCE(SUM(home_goals + away_goals), 0), "
+            "COALESCE(SUM(void), 0) FROM draw_results"
+        ).fetchone()
+        parts.append(f"dr:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}:{r[5]}")
+    if table_exists(conn, "draw_result_revisions"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(recorded_at), '') "
+            "FROM draw_result_revisions"
+        ).fetchone()
+        parts.append(f"drr:{r[0]}:{r[1]}:{r[2]}")
+    return "|".join(parts)

@@ -56,7 +56,7 @@ from loguru import logger
 
 from goalx_backend.data import publications, silver
 from goalx_backend.data.corpus_store import CorpusStore, RawArtifact
-from goalx_backend.data.ingest import srct, srct_odds, srct_silver
+from goalx_backend.data.ingest import srct, srct_market, srct_odds, srct_silver
 from goalx_backend.db import utc_now_iso
 
 # 全量物化内存余量下限（票 13）：16GB+6GB swap 常驻栈 ~4.5GB 的机器上，
@@ -129,6 +129,7 @@ class RematReport:
     fixture: dict[str, object] = field(default_factory=dict)  # 全量报告/空=跳过
     xg: dict[str, object] = field(default_factory=dict)
     odds: dict[str, object] = field(default_factory=dict)
+    market_quote: dict[str, object] = field(default_factory=dict)
     bookmaker: dict[str, object] = field(default_factory=dict)  # 仅全量路径
     degraded: list[str] = field(default_factory=list)  # 失败面留痕（不打断）
     healed_bronze: dict[str, dict[str, object]] = field(default_factory=dict)
@@ -494,6 +495,28 @@ def _run_incremental_odds(
             store, ledgers=ledgers, clean_stale=False, write_meta=False, meta=meta
         )
         _prune_drained_partitions(store, partitions, odds_report.partition_keys)
+        # Ticket 11 Fix E: targeted live market_quote refresh for touched partitions.
+        market_touched = (
+            {
+                art.key.split("@", 1)[0]
+                for dataset in (srct.ASIANODDS_DATASET, srct.OVERDOWN_DATASET)
+                for art in new_raw.get(dataset, [])
+            }
+            | {
+                key.split("@", 1)[0]
+                for dataset in (srct.ASIANODDS_DATASET, srct.OVERDOWN_DATASET)
+                for key in (repaired_keys or {}).get(dataset, ())
+            }
+            | day_sids
+        )
+        if market_touched:
+            market_partitions = {_partition_of(sid, meta) for sid in market_touched}
+            if day_sids or (market_touched & live_sids):
+                market_partitions.add(_UNKNOWN_PARTITION)
+            mq_report = srct_market.refresh_market_quotes_for_partitions(
+                store, market_partitions, meta=meta
+            )
+            report.market_quote = asdict(mq_report)
     except Exception as exc:
         logger.warning("srct-remat odds 增量降级：{}", exc)
         report.degraded.append(f"odds_incremental: {type(exc).__name__}")

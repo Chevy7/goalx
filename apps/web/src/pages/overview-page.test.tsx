@@ -142,13 +142,16 @@ test("default snapshot: todo rules ①③ fire, four cards render, validation li
 	expect(unlocked).toHaveTextContent("未锁定建议 2 条");
 	// 最早开赛 = fixture 2（+1.5h <2h）→ 琥珀紧迫倒计时；动作去场次
 	expect(within(unlocked).getByText(/最早开赛 \d+ 分钟后/)).toHaveClass("text-warning");
-	expect(within(unlocked).getByRole("link", { name: /去场次/ })).toHaveAttribute("href", "/fixtures");
+	expect(within(unlocked).getByRole("link", { name: /去场次/ })).toHaveAttribute("href", "/desk?view=tape");
 
 	// 规则③：建议 #1（未结）的腿 fixture 1 已有开奖 → 可结算 1 注；#3 腿 fixture 2 无开奖不算
 	const settleable = within(todos).getByTestId("todo-settleable");
 	expect(settleable).toHaveTextContent("可结算 1 注");
 	expect(settleable).toHaveTextContent("批跑可落定");
-	expect(within(settleable).getByRole("link", { name: /去投注页/ })).toHaveAttribute("href", "/bets");
+	expect(within(settleable).getByRole("link", { name: /去投注页/ })).toHaveAttribute(
+		"href",
+		"/portfolio?tab=lifecycle",
+	);
 
 	// 规则②：无已开赛挂注场次 → 不触发；规则④：竞彩/欧赔快照齐全 → 不触发
 	expect(screen.queryByTestId("todo-pending-results")).not.toBeInTheDocument();
@@ -204,7 +207,10 @@ test("rule ②: kicked-off fixture with an open bet and no result asks for resul
 	const pending = await screen.findByTestId("todo-pending-results");
 	expect(pending).toHaveTextContent("待录赛果 1 场");
 	expect(pending).toHaveTextContent("已开赛、挂未结注、无开奖");
-	expect(within(pending).getByRole("link", { name: /去投注页录入/ })).toHaveAttribute("href", "/bets");
+	expect(within(pending).getByRole("link", { name: /去投注页录入/ })).toHaveAttribute(
+		"href",
+		"/portfolio?tab=lifecycle",
+	);
 	// 无建议/可结算/数据异常
 	expect(screen.queryByTestId("todo-unlocked")).not.toBeInTheDocument();
 	expect(screen.queryByTestId("todo-settleable")).not.toBeInTheDocument();
@@ -349,7 +355,7 @@ test("no todos and no paper records: the card says 今日无事 and guides the f
 	const paperZone = screen.getByTestId("overview-paper-zone");
 	const guide = within(paperZone).getByTestId("paper-guide");
 	expect(guide).toHaveTextContent("还没有纸面记录");
-	expect(within(guide).getByRole("link", { name: "从场次页建第一笔建议" })).toHaveAttribute("href", "/fixtures");
+	expect(within(guide).getByRole("link", { name: "从场次页建第一笔建议" })).toHaveAttribute("href", "/desk?view=tape");
 });
 
 test("correctness F2：/bets/summary 单独失败时真金卡诚实降级，不把 0 当事实渲染", async () => {
@@ -375,7 +381,10 @@ test("no deposits yet: the live zone shows the deposit onboarding empty state", 
 	expect(state).toHaveAttribute("data-variant", "not-available");
 	expect(state).toHaveTextContent("尚未入金");
 	expect(state).toHaveTextContent("到资金页记录第一笔入金");
-	expect(within(state).getByRole("link", { name: "去资金页" })).toHaveAttribute("href", "/bankroll");
+	expect(within(state).getByRole("link", { name: "去资金页" })).toHaveAttribute(
+		"href",
+		"/portfolio?tab=ledger&mode=live",
+	);
 	expect(within(liveZone).queryByTestId("card-balance")).not.toBeInTheDocument();
 });
 
@@ -621,8 +630,9 @@ test("近 3 日盘面速览：单次 4 日请求合并首屏、跨零点回落�
 		http.get("*/api/v1/fixtures/today", ({ request }) => {
 			fixturesCalls += 1;
 			const url = new URL(request.url);
-			expect(url.searchParams.get("days")).toBe("4");
-			expect(url.searchParams.get("date")).toBe(yesterday);
+			expect(url.searchParams.get("days")).toBe("3");
+			expect(url.searchParams.get("window")).toBe("24h");
+			expect(url.searchParams.get("date")).toBeNull();
 			const yesterdayRows = Array.from({ length: 9 }, (_, idx) =>
 				makeFixture({
 					fixture_id: 301 + idx,

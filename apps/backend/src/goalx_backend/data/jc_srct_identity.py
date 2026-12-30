@@ -90,6 +90,7 @@ import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 import duckdb
@@ -97,7 +98,11 @@ from loguru import logger
 
 from goalx_backend.data import mapping, silver
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.leagues import RAW_LABEL_TO_SCOPE
+from goalx_backend.data.leagues import (
+    JC_LEAGUE_TO_CATALOG,
+    RAW_LABEL_TO_SCOPE,
+    league_targets,
+)
 
 # 站内中文名规范化（剥「(中)」场地标记 + 受控别名）的属主是 srct_identity；
 # 本模块只读复用，不另立一份（两处口径分叉=身份判定的隐性裂缝）
@@ -159,96 +164,8 @@ JC_LEAGUE_TO_SCOPE: dict[str, str] = {
     "欧罗巴": "欧罗巴杯",
 }
 
-#: v2（批 1）：JC 联赛名 → 源T 日页赛事标签改名词表。JC 121 联赛中 66 个
-#: 与目录标签直名相同（不在表内原样精确匹配）；下列 39 个经 JC 队名在候选
-#: 标签下的出现计数实证（批 1 报告附底稿）。多目标元组 = 源T 按洲际/半季
-#: 拆分而 JC 归一售卖（世预赛按洲、墨超按秋/春/附）。女足/次级标签绝不
-#: 前缀并入（spec story 3：瑞典女超/瑞典甲与瑞典超各归各）。
-JC_LEAGUE_TO_CATALOG: dict[str, tuple[str, ...]] = {
-    # —— 15 项 CorpusScope 内的两个跨源词形（v1 同款）——
-    "瑞超": ("瑞典超",),  # 审计根因：日页标签「瑞典超」，scope 清单字面「瑞超」
-    "欧冠": ("欧冠杯",),
-    "欧罗巴": ("欧罗巴杯",),
-    # —— 高量缺口联赛（队名重叠 ≥8 实证）——
-    "日职": ("日职联",),  # 审计三钉 2033323/24/25 ↔ 2701852/2701847/2701849
-    "美职": ("美职业", "美职业附"),
-    "巴甲": ("巴西甲",),
-    "墨超": ("墨西联秋", "墨西联春", "墨西联附"),
-    "沙职": ("沙特联",),
-    "圣保罗锦": ("巴圣锦标", "巴圣锦标附"),
-    # v10 LLM 映射普查实证的同赛事双译名/半季拆分（ambiguous×候选联赛
-    # 计数=证据；智利甲半季拆分同墨超先例；「附」=季后赛标签族）。
-    # 词表批 2（残池处置普查）：**多目标条目必须含原名**——显式条目会
-    # 取代 identity 缺省映射，漏写原名会把源侧平名行挤出联赛门
-    # （批 1 自伤实录：智利甲/亚冠精英/解放者杯 143 行卡死，普查回收）。
-    "解放者杯": ("解放者杯", "自由杯"),  # 平名 198 行 + 自由杯 n=188
-    "澳超": ("澳超", "澳洲甲", "澳洲甲附"),  # 平名 191 链行（探测器 1122 补身份）
-    "智利甲": ("智利甲", "智利甲春", "智利甲秋", "智利甲附"),  # 平名 2178 行
-    "亚冠精英": ("亚冠精英", "亚冠杯"),  # 平名 305 行
-    "国冠杯": ("国际冠军杯",),  # n=38
-    "公开赛杯": ("美公开赛",),  # n=28
-    "欧协联": ("欧协联", "欧会杯"),  # n=24+平名 6 链行（探测器 2026-11-22 补身份标签）
-    "中北美冠": ("美冠杯",),  # n=20
-    "荷乙": ("荷乙", "荷乙附"),  # n=19
-    "苏足总杯": ("苏总杯",),  # n=19
-    "比甲": ("比甲", "比甲附"),  # n=14
-    "女欧洲杯": ("女欧国杯",),  # n=14
-    "联合会杯": ("洲际杯",),  # n=12
-    "荷甲": ("荷甲", "荷甲附"),  # n=9
-    "欧超杯": ("欧超杯", "超霸杯"),  # n=9+平名 2 链行（探测器 2026-11-22 补身份标签）
-    "葡萄牙杯": ("葡杯",),  # n=8
-    "东亚锦": ("东亚杯",),  # n=8
-    "英甲": ("英甲", "英甲附"),  # n=5（附拆分同族收尾）
-    # 词表批 2 新对（残池处置普查证据；源侧行数复核入注）
-    "日乙": ("日职乙", "日职乙附"),  # n=4（源 21 行）
-    "韩职": ("韩K联", "韩K联冠", "韩K联降"),  # 冠/降附 n=4+4（源 156/155）
-    "澳杯": ("澳足总",),  # n=9（源 2793 行）
-    "澳大利亚杯": ("澳足总",),  # n=3
-    "英社区盾": ("英社盾",),  # n=5（源 11 行）
-    "俄罗斯杯": ("俄杯",),  # n=4（源 1365 行）
-    "英乙": ("英乙", "英乙附"),  # n=3
-    "东南亚锦": ("东南锦",),  # n=3（源 162 行）
-    "优胜者杯": ("南美超杯",),  # n=4（源 22 行）
-    "国际赛": ("国际友谊", "FIFA系列赛"),  # n=3（源 33 行）
-    "法乙": ("法乙", "法乙升", "法乙附"),  # n=2+2
-    "德乙": ("德乙", "德乙降"),  # n=2
-    # —— 杯赛词形差——
-    "英联赛杯": ("英联杯",),
-    "日联赛杯": ("日联杯",),
-    "日天皇杯": ("日皇杯",),
-    "意大利杯": ("意杯",),
-    "西国王杯": ("西杯",),
-    "葡联赛杯": ("葡联杯",),
-    "法联赛杯": ("法联杯",),
-    "苏联赛杯": ("苏联杯",),
-    "英锦标赛": ("英锦赛",),
-    "俱世界杯": ("世俱杯",),
-    "金杯赛": ("美金杯",),
-    "俱乐部杯": ("南球杯", "自由杯"),  # JC 归一售卖的洲际俱乐部杯两线
-    "俱乐部赛": ("球会友谊",),
-    # —— 国家队面（队名跨赛事重叠无判别力，映射=目录的洲际拆分标签并集；
-    #     联赛门只做候选收窄，身份键仍是双名+日）——
-    "世预赛": (
-        "亚洲预选",
-        "北美预选",
-        "南美预选",
-        "欧洲预选",
-        "非洲预选",
-        "大洋预选",
-        "沙世亚预",
-        "沙世欧预",
-        "沙世非预",
-    ),
-    "欧预赛": ("欧洲预选",),
-    "欧锦赛21": ("欧青U21", "欧青U21外"),
-    "亚洲杯23": ("亚青U23", "亚洲杯U23"),
-    "世界杯20": ("世青杯",),
-}
-
-
-def league_targets(league_jc: str) -> tuple[str, ...]:
-    """JC 联赛名 → 目录标签元组（不在改名词表=直名精确匹配单元素）。"""
-    return JC_LEAGUE_TO_CATALOG.get(league_jc, (league_jc,))
+#: v2（批 1）：JC 联赛名 → 源T 日页赛事标签改名词表（单点真源在
+#: ``goalx_backend.data.leagues``，本模块再导出保持公共面不变）。
 
 
 #: 赛事族关系：同一赛事的另一个名字/词形
@@ -4299,6 +4216,30 @@ def league_free_census_summary(census: list[dict[str, Any]]) -> dict[str, Any]:
         for tag in row["risks"]:
             by_risks[str(tag)] += 1
     return {"rows": len(census), "by_verdict": by_verdict, "by_risks": by_risks}
+
+
+def adjudication_watermark(research_db_path: Path) -> str:
+    """Read-only watermark across `jc_identity_adjudications` in research DB."""
+    if not research_db_path.exists():
+        return "missing"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(
+            f"{research_db_path.resolve().as_uri()}?mode=ro",
+            uri=True,
+            timeout=5.0,
+        )
+        if not table_exists(conn, "jc_identity_adjudications"):
+            return "missing"
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM jc_identity_adjudications"
+        ).fetchone()
+        return f"adj:{r[0]}:{r[1]}"
+    except sqlite3.Error:
+        return "unavailable"
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 __all__ = [

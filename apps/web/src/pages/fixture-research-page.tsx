@@ -12,6 +12,7 @@ import { PolymarketSynthesisPanel, SemanticOrderbookLadder } from "../components
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
+	DiagnosticBadge,
 	EligibilityBadge,
 	euObservedAt,
 	evText,
@@ -36,8 +37,16 @@ import {
 	sortBooksByGroup,
 } from "../lib/book-devig";
 import { fixtureNotesKey, fixtureResearchKey } from "../lib/query-keys";
-import type { DeskSearch, FixtureDetailTab } from "../lib/route-search";
-import { eligible, formatValuation, selectionSnapshot } from "../lib/selection-valuation";
+import { type DeskSearch, type FixtureDetailTab, sanitizeDeskSearchForView } from "../lib/route-search";
+import {
+	blockingReasonLabel,
+	eligible,
+	formatDiagnosticDelta,
+	formatDiagnosticReference,
+	formatValuation,
+	selectionSnapshot,
+	unpricedDiagnosticReference,
+} from "../lib/selection-valuation";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
 import { useWorkstation, workstationActions } from "../lib/workstation-store";
@@ -189,7 +198,9 @@ export function FixtureResearchPage() {
 
 	const kickoff = data ? kickoffInfo(data.kickoff_utc, asOf ? new Date(asOf).getTime() : now) : undefined;
 	const jcAge = data ? minutesAgo(data.jc_updated_at, asOf ? new Date(asOf).getTime() : now) : null;
-	const backSearch: DeskSearch = (workstation.lastDeskSearch as DeskSearch | null) ?? { view: "tape" };
+	const backSearch: DeskSearch = sanitizeDeskSearchForView(
+		(workstation.lastDeskSearch as DeskSearch | null) ?? { view: "tape" },
+	);
 
 	function updateAsOf(nextAsOf: string | null) {
 		const next: { tab?: FixtureDetailTab; asOf?: string } = { ...search };
@@ -848,6 +859,9 @@ export function FixtureResearchPage() {
 													(l) => l.fixture_id === data.fixture_id && l.selection === sel,
 												);
 												const row = selectionSnapshot(data, "hhad", sel, odds ?? 0, data.hhad_quote?.goal_line);
+												const diag = !row
+													? unpricedDiagnosticReference(data, "hhad", sel, data.hhad_quote?.goal_line)
+													: null;
 												const evLow =
 													row?.ev_lower ??
 													(data.valuations === undefined ? (data.hhad_quote?.ev_lower?.[sel] ?? null) : null);
@@ -857,8 +871,9 @@ export function FixtureResearchPage() {
 													<button
 														key={sel}
 														type="button"
-														title={row ? formatValuation(row) : undefined}
+														title={row ? formatValuation(row) : diag ? formatDiagnosticReference(diag) : undefined}
 														data-testid={`pick-hhad-${sel}`}
+														data-diagnostic-only={diag ? "true" : undefined}
 														aria-pressed={inBasket}
 														disabled={!allowed || odds === null || odds <= 1}
 														onClick={() => odds !== null && toggleResearchHhadLeg(sel, odds)}
@@ -867,13 +882,22 @@ export function FixtureResearchPage() {
 																? "border-primary bg-primary text-primary-foreground"
 																: positive
 																	? "border-profit/50 bg-card font-medium text-profit hover:bg-muted"
-																	: "border-border bg-card text-foreground hover:bg-muted"
+																	: diag
+																		? "border-border bg-surface-2 text-muted-foreground"
+																		: "border-border bg-card text-foreground hover:bg-muted"
 														} disabled:cursor-not-allowed disabled:opacity-50`}
 													>
-														<span>让{SELECTION_LABELS[sel]}</span>
+														<span className="flex items-center gap-1">
+															<span>让{SELECTION_LABELS[sel]}</span>
+															{diag ? <DiagnosticBadge reference={diag} /> : null}
+														</span>
 														<span className="font-mono">
 															{odds ? `@${odds.toFixed(2)}` : "—"}
-															{evLow !== null ? ` (${evLow >= 0 ? "+" : ""}${(evLow * 100).toFixed(2)}%)` : ""}
+															{evLow !== null
+																? ` (${evLow >= 0 ? "+" : ""}${(evLow * 100).toFixed(2)}%)`
+																: diag
+																	? ` (${formatDiagnosticDelta(diag.raw_price_delta_pct)})`
+																	: ""}
 														</span>
 													</button>
 												);
@@ -897,6 +921,7 @@ export function FixtureResearchPage() {
 													(l) => l.fixture_id === data.fixture_id && l.market === "ttg" && l.selection === sel.code,
 												);
 												const row = selectionSnapshot(data, "ttg", sel.code, odds ?? 0);
+												const diag = !row ? unpricedDiagnosticReference(data, "ttg", sel.code) : null;
 												const allowed = canPickTtg && (data.valuations === undefined || (!!row && eligible(row, now)));
 												const positive = allowed && evLow !== null && evLow > 0;
 												const labelText = sel.code === "7" ? "7+球" : `${sel.code}球`;
@@ -904,8 +929,9 @@ export function FixtureResearchPage() {
 													<button
 														key={sel.code}
 														type="button"
-														title={row ? formatValuation(row) : undefined}
+														title={row ? formatValuation(row) : diag ? formatDiagnosticReference(diag) : undefined}
 														data-testid={`pick-ttg-${sel.code}`}
+														data-diagnostic-only={diag ? "true" : undefined}
 														aria-pressed={inBasket}
 														disabled={!allowed || odds === null || odds <= 1}
 														onClick={() =>
@@ -923,7 +949,9 @@ export function FixtureResearchPage() {
 																? "border-primary bg-primary text-primary-foreground"
 																: positive
 																	? "border-profit/50 bg-card font-medium text-profit hover:bg-muted"
-																	: "border-border bg-card text-foreground hover:bg-muted"
+																	: diag
+																		? "border-border bg-surface-2 text-muted-foreground"
+																		: "border-border bg-card text-foreground hover:bg-muted"
 														} disabled:cursor-not-allowed disabled:opacity-50`}
 													>
 														<span>
@@ -931,6 +959,11 @@ export function FixtureResearchPage() {
 															{positive ? " +EV" : ""}
 														</span>
 														<span className="font-mono text-[11px]">{odds ? `@${odds.toFixed(2)}` : "—"}</span>
+														{diag ? (
+															<span className="mt-0.5 rounded border border-border bg-surface-2 px-1 text-[9px] text-muted-foreground">
+																{blockingReasonLabel(diag.blocking_reason_code)}
+															</span>
+														) : null}
 													</button>
 												);
 											})}
@@ -949,6 +982,7 @@ export function FixtureResearchPage() {
 												const evLow = s.ev_lower ?? null;
 												const inBasket = selectedCrsCodes.has(s.code);
 												const row = selectionSnapshot(data, "crs", s.code, odds ?? 0);
+												const diag = !row ? unpricedDiagnosticReference(data, "crs", s.code) : null;
 												const allowed = canPickCrs && (data.valuations === undefined || (!!row && eligible(row, now)));
 												const positive = allowed && evLow !== null && evLow > 0;
 												const lbl = CRS_OTHER_LABELS[s.code] ?? s.code;
@@ -956,8 +990,9 @@ export function FixtureResearchPage() {
 													<button
 														key={s.code}
 														type="button"
-														title={row ? formatValuation(row) : undefined}
+														title={row ? formatValuation(row) : diag ? formatDiagnosticReference(diag) : undefined}
 														data-testid={`pick-crs-${s.code}`}
+														data-diagnostic-only={diag ? "true" : undefined}
 														aria-pressed={inBasket}
 														disabled={!allowed || odds === null || odds <= 1}
 														onClick={() =>
@@ -975,11 +1010,13 @@ export function FixtureResearchPage() {
 																? "border-primary bg-primary text-primary-foreground"
 																: positive
 																	? "border-profit/50 bg-card font-medium text-profit hover:bg-muted"
-																	: "border-border bg-card text-foreground hover:bg-muted"
+																	: diag
+																		? "border-border bg-surface-2 text-muted-foreground"
+																		: "border-border bg-card text-foreground hover:bg-muted"
 														} disabled:cursor-not-allowed disabled:opacity-50`}
 													>
 														{lbl} {odds ? `@${odds.toFixed(2)}` : "—"}
-														{positive ? " (+EV)" : ""}
+														{positive ? " (+EV)" : diag ? ` · ${blockingReasonLabel(diag.blocking_reason_code)}` : ""}
 													</button>
 												);
 											})}

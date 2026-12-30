@@ -2,13 +2,15 @@
 import { act, type RenderResult, render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EChartsOption } from "./echarts";
+import { ensureEChartsRegistered } from "./echarts";
 import { useECharts } from "./use-echarts";
 
 const initMock = vi.fn();
+const useMock = vi.fn();
 
 vi.mock("echarts/core", () => ({
 	init: (...args: unknown[]) => initMock(...args),
-	use: vi.fn(),
+	use: (...args: unknown[]) => useMock(...args),
 }));
 
 const chartMock = {
@@ -105,6 +107,44 @@ describe("useECharts", () => {
 
 		expect(ResizeObserverMock.instances[0]?.disconnect).toHaveBeenCalledTimes(1);
 		expect(chartMock.dispose).toHaveBeenCalledTimes(1);
+	});
+
+	it("ensureEChartsRegistered 仅在显式调用时幂等注册全部 7 项扩展，且早于 init", async () => {
+		vi.resetModules();
+		useMock.mockClear();
+		initMock.mockClear();
+		const fresh = await import("./echarts");
+		// 不依赖顶层导入副作用
+		expect(useMock).not.toHaveBeenCalled();
+		fresh.ensureEChartsRegistered();
+		fresh.ensureEChartsRegistered();
+		expect(useMock).toHaveBeenCalledTimes(1);
+		const registeredArg = useMock.mock.calls[0]?.[0];
+		expect(Array.isArray(registeredArg)).toBe(true);
+		expect(registeredArg).toHaveLength(7);
+
+		// 验证 fresh useECharts 在 init 之前调用 ensureEChartsRegistered
+		vi.resetModules();
+		useMock.mockClear();
+		initMock.mockClear();
+		const freshHook = await import("./use-echarts");
+		const FreshChart = () => {
+			const ref = freshHook.useECharts(baseOption);
+			return <div ref={ref} data-testid="fresh-chart" />;
+		};
+		render(<FreshChart />);
+		expect(useMock).toHaveBeenCalledTimes(1);
+		expect(initMock).toHaveBeenCalledTimes(1);
+		expect(useMock.mock.invocationCallOrder[0]).toBeLessThan(initMock.mock.invocationCallOrder[0] ?? 0);
+	});
+
+	it("ensureEChartsRegistered 在重复调用时保持幂等", () => {
+		useMock.mockClear();
+		ensureEChartsRegistered();
+		const callsAfterFirst = useMock.mock.calls.length;
+		ensureEChartsRegistered();
+		expect(useMock.mock.calls.length).toBe(callsAfterFirst);
+		expect(callsAfterFirst).toBeLessThanOrEqual(1);
 	});
 
 	it("ref 未挂载容器时不 init", () => {

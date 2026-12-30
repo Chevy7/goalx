@@ -10,11 +10,15 @@ from numpy.typing import NDArray
 from scipy.optimize import least_squares
 from scipy.special import gammaln
 
-from goalx_backend.modelling.identification import MAX_TOTAL, MIN_RATE
+from goalx_backend.modelling.identification import MAX_TOTAL, MIN_RATE, Identification
 from goalx_backend.modelling.pricing_kernel import PricingKernelResult
-from goalx_backend.modelling.score_matrix import MATRIX_SIZE, ScoreMatrix
+from goalx_backend.modelling.score_matrix import (
+    MATRIX_SIZE,
+    ScoreMatrix,
+    overdispersed_matrix_from_lambdas,
+)
 
-type Family = Literal["shared", "skellam", "sarmanov"]
+type Family = Literal["shared", "skellam", "sarmanov", "overdispersed"]
 type Array = NDArray[np.float64]
 _N = np.arange(MATRIX_SIZE)
 _LOG_FACTORIAL = gammaln(_N + 1)
@@ -69,7 +73,14 @@ def _joint(family: Family, h: float, a: float, dependence: float) -> Array:
     return weights / weights.sum()
 
 
-def refit(base: PricingKernelResult, family: Family) -> Alternative | None:
+def refit(
+    base: PricingKernelResult,
+    family: Family,
+    *,
+    prior_kappa: float = 0.0,
+    prior_gamma_diag: float = 0.0,
+    prior_weight: float = 0.15,
+) -> Alternative | None:
     """Match exactly the same observed 1X2 components and AH/OU lines as DC."""
     fit = base.identification
     if not fit or not fit.converged or not fit.constraints:
@@ -77,6 +88,17 @@ def refit(base: PricingKernelResult, family: Family) -> Alternative | None:
     win = np.stack([c.payouts[0].ravel() for c in fit.constraints])
     push = np.stack([c.payouts[1].ravel() for c in fit.constraints])
     prices = np.asarray([c.price for c in fit.constraints])
+
+    if family == "overdispersed":
+        return _refit_overdispersed(
+            fit,
+            win,
+            push,
+            prices,
+            prior_kappa=prior_kappa,
+            prior_gamma_diag=prior_gamma_diag,
+            prior_weight=prior_weight,
+        )
 
     def residual(params: Array) -> Array:
         h, a = params[:2]
@@ -103,3 +125,66 @@ def refit(base: PricingKernelResult, family: Family) -> Alternative | None:
         lam_away=float(a),
     )
     return Alternative(matrix, float(np.abs(result.fun).max()))
+
+
+def _refit_overdispersed(
+    fit: Identification,
+    win: Array,
+    push: Array,
+    prices: Array,
+    *,
+    prior_kappa: float,
+    prior_gamma_diag: float,
+    prior_weight: float,
+) -> Alternative | None:
+    pw = max(0.0, float(prior_weight))
+    sqrt_pw = float(np.sqrt(pw))
+    pk = max(0.0, float(prior_kappa))
+    pg = max(0.0, float(prior_gamma_diag))
+    rho_fixed = float(fit.rho)
+
+    def _safe_grid(h: float, a: float, kappa: float, g_diag: float) -> Array:
+        # Clamp rho inside the feasible DC domain for candidate (h, a)
+        r_lo = max(-0.25, -0.99 / max(h, 1e-9), -0.99 / max(a, 1e-9))
+        r_hi = min(0.25, 0.99 / max(h * a, 1e-9))
+        r_clamped = min(r_hi, max(r_lo, rho_fixed)) if r_lo < r_hi else 0.0
+        return np.asarray(
+            overdispersed_matrix_from_lambdas(
+                h, a, rho=r_clamped, overdispersion=kappa, gamma_diag=g_diag
+            )
+        )
+
+    def residual(params: Array) -> Array:
+        h, a, kappa, g_diag = (
+            float(params[0]),
+            float(params[1]),
+            float(params[2]),
+            float(params[3]),
+        )
+        g = _safe_grid(h, a, kappa, g_diag).ravel()
+        mkt_err = win @ g / np.maximum(1.0 - push @ g, 1e-12) - prices
+        if pw <= 0.0:
+            return mkt_err
+        reg = np.array([sqrt_pw * (kappa - pk), sqrt_pw * (g_diag - pg)])
+        return np.concatenate((mkt_err, reg))
+
+    lower = [MIN_RATE, MIN_RATE, 0.0, 0.0]
+    upper = [MAX_TOTAL, MAX_TOTAL, 0.8, 0.8]
+    start = [fit.home, fit.away, pk, pg]
+    result = least_squares(
+        residual, np.clip(start, lower, upper), bounds=(lower, upper), max_nfev=80
+    )
+    if not result.success or not np.all(np.isfinite(result.fun)):
+        return None
+    h, a, kappa, g_diag = (float(v) for v in result.x)
+    grid_arr = _safe_grid(h, a, kappa, g_diag)
+    g_flat = grid_arr.ravel()
+    worst = float(
+        np.abs(win @ g_flat / np.maximum(1.0 - push @ g_flat, 1e-12) - prices).max()
+    )
+    matrix = ScoreMatrix(
+        tuple(tuple(float(c) for c in r) for r in grid_arr),
+        lam_home=h,
+        lam_away=a,
+    )
+    return Alternative(matrix, worst)

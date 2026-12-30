@@ -11,6 +11,7 @@ import {
 	fetchBetsSummary,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { ChartErrorBoundary } from "../components/charts/chart-error-boundary";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
@@ -330,7 +331,7 @@ export function HistoryPage({
 				<header className="mb-5">
 					<p data-testid="history-caliber" className="text-sm text-muted-foreground">
 						统计已锁定且已结算的注；前瞻验证口径（含排除规则）见
-						<Link to="/validation" className="text-primary underline underline-offset-2">
+						<Link to="/lab" search={{ tab: "lifecycle" }} className="text-primary underline underline-offset-2">
 							验证页
 						</Link>
 						。术语
@@ -661,7 +662,13 @@ export function HistoryPage({
 												有结算的业务日不足 2 天（曲线按日桶），待数据积累。
 											</p>
 										) : (
-											<CumulativeChart points={points} />
+											<ChartErrorBoundary
+												label="盈亏累计曲线"
+												className="h-64 w-full"
+												resetKeys={[mode, rangeKey, points.length, points[0]?.label, points[points.length - 1]?.label]}
+											>
+												<CumulativeChart points={points} />
+											</ChartErrorBoundary>
 										)}
 									</div>
 								</section>

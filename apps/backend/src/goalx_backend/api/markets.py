@@ -8,16 +8,18 @@ from datetime import UTC, datetime
 from datetime import date as date_
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from goalx_backend.api.deps import get_db
 from goalx_backend.api.fixtures import MAX_WINDOW_DAYS
 from goalx_backend.betting import decision
+from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.fixtures import business_date_or_today
 from goalx_backend.data.selection import Selection
 from goalx_backend.data.today import business_dates_from
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.forecast import (
     forecast_matrix_from_payload,
     latest_forecasts_bulk,
@@ -113,6 +115,7 @@ def _market_block(
     responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
 )
 def get_goals_market(
+    request: Request,
     db: DbDep,
     date: Annotated[
         date_ | None, Query(description="起始业务日(北京日期, 默认今天)")
@@ -160,10 +163,26 @@ def get_goals_market(
     forecasts = latest_forecasts_bulk(
         db, fixture_ids, as_of=moment if as_of is not None else None
     )
-    sales = fx_store.sale_statuses_asof(db, fixture_ids, moment)
-    values = decision.by_fixture(
-        decision.read_book(db, datetime.fromisoformat(moment), fixture_ids)
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    loaded_cal = (
+        calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path, expected_model=calibrated.MODEL
+        )
+        if settings.calibration_artifact_path is not None
+        else None
     )
+    sales = fx_store.sale_statuses_asof(db, fixture_ids, moment)
+    book = (
+        decision.read_book(
+            db,
+            datetime.fromisoformat(moment),
+            fixture_ids,
+            loaded_calibration=loaded_cal,
+        )
+        if loaded_cal is not None
+        else decision.read_book(db, datetime.fromisoformat(moment), fixture_ids)
+    )
+    values = decision.by_fixture(book)
     rows: list[GoalsFixtureView] = []
     for fixture in fixtures:
         fixture_id = int(fixture["id"])

@@ -75,11 +75,32 @@ from loguru import logger
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.leagues import (
     JC_LEAGUE_ALIASES,
+    JC_LEAGUE_TO_CATALOG,
     TIER1_COMPETITIONS,
     scope_label_of,
 )
-from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.db import atomic, table_exists, utc_now_iso
 from goalx_backend.models import Tier
+
+
+def identity_link_watermark(conn: sqlite3.Connection) -> str:
+    """Return a compact watermark across `source_match_links` & its event ledger."""
+    parts: list[str] = []
+    if table_exists(conn, "source_match_links"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(confirmed_at), ''), "
+            "COALESCE(MAX(mapped_at), ''), COALESCE(MAX(source_match_id), '') "
+            "FROM source_match_links"
+        ).fetchone()
+        parts.append(f"sml:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}")
+    if table_exists(conn, "source_match_link_events"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(recorded_at), '') "
+            "FROM source_match_link_events"
+        ).fetchone()
+        parts.append(f"smle:{r[0]}:{r[1]}:{r[2]}")
+    return "|".join(parts)
+
 
 SRCT_SOURCE = "srct"
 METHOD_PRIMARY_KEY = "primary_key"
@@ -808,19 +829,28 @@ def competition_verdict(
     """
     两侧赛事标签是否指向同一赛事（运行面赛事门，ADR-0012 2026-11-30 修订）。
 
-    ``same``：归一后同一赛事，佐证；``conflict``：都归一得出、却是两个不同赛事
-    （同日跨赛事同名对的形态——已证错链：联赛杯场对上同对阵的联赛场）——不
-    确认；``unknown``：任一侧标签缺失，或源侧标签不在可解释的范围（scope 外
-    联赛没有登记词形）——赛事**不否决**：标签缺席不得把按名字能确认的场打回。
-    运行面标签取竞彩联赛名（``competitions.name``），经
-    :data:`leagues.JC_LEAGUE_ALIASES` 归一；源侧取 fixture_universe / 当期班的
-    联赛标签，经 :func:`leagues.scope_label_of`（日页原标签 → scope 名）归一。
+    ``same``：归一后同一赛事，或命中 ``JC_LEAGUE_TO_CATALOG`` 词表/精确相等；
+    ``conflict``：都归一得出、却是两个不同赛事；``unknown``：任一侧缺失或源侧
+    不在已登记可解释范围（不否决）。
     """
-    source_key = scope_label_of(source_league) if source_league else None
-    if source_key is None or not runtime_league:
+    if not runtime_league or not source_league:
         return "unknown"
-    runtime_key = JC_LEAGUE_ALIASES.get(runtime_league, runtime_league)
-    return "same" if runtime_key == source_key else "conflict"
+    runtime_clean = runtime_league.strip()
+    source_clean = source_league.strip()
+    if not runtime_clean or not source_clean:
+        return "unknown"
+    runtime_key = JC_LEAGUE_ALIASES.get(runtime_clean, runtime_clean)
+    source_key = scope_label_of(source_clean)
+    if source_key is not None:
+        return "same" if runtime_key == source_key else "conflict"
+    if runtime_key == source_clean:
+        return "same"
+    targets = JC_LEAGUE_TO_CATALOG.get(runtime_clean) or JC_LEAGUE_TO_CATALOG.get(
+        runtime_key
+    )
+    if targets is not None and source_clean in targets:
+        return "same"
+    return "unknown"
 
 
 def identity_facts(
@@ -1166,6 +1196,7 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
     *,
     live_unknown: bool,
     live_window: frozenset[str],
+    scan_window: frozenset[str] = frozenset(),
     row: sqlite3.Row,
     home_variants: tuple[str, ...],
     away_variants: tuple[str, ...],
@@ -1202,6 +1233,15 @@ def _sync_one_fixture(  # noqa: PLR0913 分发接缝集随 manual/universe/live 
             _sync_live_fallback(
                 conn, live_index, row, home_variants, away_variants, stats, stamp
             )
+    elif (
+        live_unknown
+        and str(row["business_date"] or "") in scan_window
+        and is_live_shift_link(conn, fixture_id)
+    ):
+        # Ticket 11 Fix F: preserve confirmed live_shift links on +2d on-sale fixtures
+        # when draw_results_sync runs with live_rows=None before day pages materialize.
+        if stats.degraded is None:
+            stats.degraded = "live_rows unavailable"
     else:
         stats.unmapped += 1
         _withdraw_unresolvable(conn, fixture_id, stamp)
@@ -1387,6 +1427,7 @@ def sync_fixture_links(  # noqa: PLR0913 注入口=链解析所需全部输入�
             live_index,
             live_unknown=live_unknown,
             live_window=live_window,
+            scan_window=scan_window,
             row=row,
             home_variants=home_variants,
             away_variants=away_variants,
@@ -2043,6 +2084,30 @@ def source_identity_rows(
     return out
 
 
+def is_live_shift_link(conn: sqlite3.Connection, fixture_id: int) -> bool:
+    """Return True if the fixture has a confirmed ``origin='live_shift'`` link."""
+    row = _prior_link(conn, fixture_id)
+    if row is None or row["confirmed_at"] is None or row["status"] != STATUS_LINKED:
+        return False
+    return load_meta(row["meta"]).get("origin") == ORIGIN_LIVE_SHIFT
+
+
+def _kickoff_matches_confirmed_fact(
+    fixture_kickoff_utc: str, fact_kickoff: str, *, is_live_shift: bool
+) -> bool:
+    fixture_bj = fx_store.beijing_naive(fixture_kickoff_utc)
+    if not is_live_shift:
+        return fixture_bj.isoformat() == fact_kickoff
+    try:
+        fact_dt = datetime.fromisoformat(fact_kickoff)
+    except ValueError:
+        return False
+    fact_bj = (
+        fx_store.beijing_naive(fact_kickoff) if fact_dt.tzinfo is not None else fact_dt
+    )
+    return abs((fixture_bj - fact_bj).total_seconds()) <= LIVE_KICKOFF_MAX_DRIFT_SECONDS
+
+
 def decision_teams(
     conn: sqlite3.Connection, fixture_id: int
 ) -> tuple[str, str, str] | None:
@@ -2076,7 +2141,11 @@ def decision_teams(
         or tuple(matches[:3]) != (official_home, official_away, league)
         or competition_verdict(league, source_league) != "same"
         or home == away
-        or fx_store.beijing_naive(matches[3]).isoformat() != kickoff
+        or not _kickoff_matches_confirmed_fact(
+            matches[3],
+            kickoff,
+            is_live_shift=meta.get("origin") == ORIGIN_LIVE_SHIFT,
+        )
     ):
         return None
     return home, away, source_league

@@ -5,6 +5,11 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import threading
+import time
+from collections import Counter, OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple
 
@@ -17,8 +22,14 @@ from goalx_backend.data.leagues import (
     CompetitionLiquidityTier,
     classify_competition_liquidity_tier,
 )
-from goalx_backend.data.selection import Selection
-from goalx_backend.db import utc_now_iso
+from goalx_backend.data.selection import (
+    CanonicalSelectionValuation as Priced,
+)
+from goalx_backend.data.selection import (
+    Selection,
+    Unpriced,
+)
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
 EV_FLAG_THRESHOLD = 0.05  # 今日页 EV 偏差标记阈值（票 08 report 口径）
@@ -156,6 +167,26 @@ class PolymarketVenueSummary(BaseModel):
     observed_at: str | None = None
 
 
+class MarketIdentifiabilitySummary(BaseModel):
+    """五玩法可识别性布尔摘要（列表默认瘦身模式使用）。"""
+
+    had: bool = False
+    hhad: bool = False
+    ttg: bool = False
+    crs: bool = False
+    hafu: bool = False
+
+
+class GoalsMarketSummary(BaseModel):
+    """进球相关玩法（ttg/crs/hafu）摘要统计（替代列表内展开全量明细）。"""
+
+    priced_count: int = 0
+    best_ev_lower: float | None = None
+    best_market_code: Literal["ttg", "crs", "hafu"] | None = None
+    best_selection_code: str | None = None
+    unpriced_reason_counts: dict[str, int] = Field(default_factory=dict)
+
+
 class TodayFixtureView(BaseModel):
     """场次列表页一行：受控赛程母体 + 类型化场域挂牌 + 尖锐公允锚（MD-04/07）。"""
 
@@ -185,6 +216,8 @@ class TodayFixtureView(BaseModel):
     stale_line: StaleLineView | None = None
     hhad_cross_line: HhadCrossLineView | None = None
     valuations: list[Selection] = Field(default_factory=list)
+    market_identifiability: MarketIdentifiabilitySummary | None = None
+    goals_market_summary: GoalsMarketSummary | None = None
     ev_interval: EvIntervalView | None = None
     trajectory_24h: list[TrajectoryPointView] = Field(default_factory=list)
     trajectory_selection: Literal["h", "d", "a"] = "h"
@@ -200,6 +233,188 @@ class TodayFixtureView(BaseModel):
     half_home_goals: int | None = None
     half_away_goals: int | None = None
     result_void: bool | None = None
+
+
+_GOALS_MARKETS: tuple[Literal["ttg", "crs", "hafu"], ...] = ("ttg", "crs", "hafu")
+_LIST_MARKETS: frozenset[str] = frozenset({"had", "hhad"})
+
+
+def _summarize_market_identifiability(
+    valuations: list[Selection],
+) -> MarketIdentifiabilitySummary:
+    flags: dict[str, bool] = {
+        "had": False,
+        "hhad": False,
+        "ttg": False,
+        "crs": False,
+        "hafu": False,
+    }
+    for v in valuations:
+        mkt = v.market_code
+        if mkt not in flags or flags[mkt]:
+            continue
+        if isinstance(v, Priced) or (
+            isinstance(v, Unpriced) and "calibration_missing" in v.reasons
+        ):
+            flags[mkt] = True
+    return MarketIdentifiabilitySummary(**flags)
+
+
+def _summarize_goals_markets(valuations: list[Selection]) -> GoalsMarketSummary:
+    priced_goals: list[Priced] = []
+    reason_counts: Counter[str] = Counter()
+    for v in valuations:
+        if v.market_code not in _GOALS_MARKETS:
+            continue
+        if isinstance(v, Priced):
+            priced_goals.append(v)
+        elif isinstance(v, Unpriced):
+            primary = v.reasons[-1] if v.reasons else "unknown"
+            reason_counts[primary] += 1
+    best = max(
+        priced_goals,
+        key=lambda item: (not item.reasons, item.ev_lower),
+        default=None,
+    )
+    best_mkt: Literal["ttg", "crs", "hafu"] | None = None
+    if best is not None:
+        if best.market_code == "ttg":
+            best_mkt = "ttg"
+        elif best.market_code == "crs":
+            best_mkt = "crs"
+        elif best.market_code == "hafu":
+            best_mkt = "hafu"
+    return GoalsMarketSummary(
+        priced_count=len(priced_goals),
+        best_ev_lower=best.ev_lower if best is not None else None,
+        best_market_code=best_mkt,
+        best_selection_code=best.selection_code if best is not None else None,
+        unpriced_reason_counts=dict(sorted(reason_counts.items())),
+    )
+
+
+def slim_today_valuations(
+    rows: list[TodayFixtureView], *, include_all_markets: bool
+) -> None:
+    """Attach compact market summaries and optionally keep only `had`/`hhad` items."""
+    for row in rows:
+        full_vals = row.valuations
+        if full_vals:
+            row.market_identifiability = _summarize_market_identifiability(full_vals)
+            row.goals_market_summary = _summarize_goals_markets(full_vals)
+        else:
+            row.market_identifiability = MarketIdentifiabilitySummary()
+            row.goals_market_summary = GoalsMarketSummary()
+        if not include_all_markets:
+            row.valuations = [v for v in full_vals if v.market_code in _LIST_MARKETS]
+
+
+def publications_watermark(conn: sqlite3.Connection) -> str:
+    """Return a compact watermark across `build_publications`."""
+    if not table_exists(conn, "build_publications"):
+        return "missing"
+    r = conn.execute(
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(ran_at), '') "
+        "FROM build_publications"
+    ).fetchone()
+    return f"bp:{r[0]}:{r[1]}:{r[2]}"
+
+
+@dataclass(frozen=True, slots=True)
+class LiveTodayCacheKey:
+    """Composite-watermark key for real-time (`as_of is None`) `/fixtures/today`."""
+
+    namespace: str
+    target_date: str
+    days: int
+    window: str
+    normalized_leagues: tuple[str, ...]
+    include_all_markets: bool
+    sporttery_snapshot_wm: str
+    srct_shift_wm: str
+    corpus_pub_gen: str
+    identity_confirm_wm: str
+    valuation_artifact_ver: str
+
+
+@dataclass(slots=True)
+class _InflightFlight:
+    event: threading.Event
+    error: BaseException | None = None
+
+
+_LIVE_CACHE_MAXSIZE = 32
+_LIVE_CACHE_LOCK = threading.Lock()
+_LIVE_CACHE_ENTRIES: OrderedDict[
+    LiveTodayCacheKey, tuple[float, list[TodayFixtureView]]
+] = OrderedDict()
+_LIVE_CACHE_INFLIGHT: dict[LiveTodayCacheKey, _InflightFlight] = {}
+
+
+def reset_live_today_cache() -> None:
+    """Clear all cached live `/fixtures/today` snapshots."""
+    with _LIVE_CACHE_LOCK:
+        _LIVE_CACHE_ENTRIES.clear()
+        _LIVE_CACHE_INFLIGHT.clear()
+
+
+def _live_cache_get_unlocked(
+    key: LiveTodayCacheKey, ttl_seconds: float
+) -> list[TodayFixtureView] | None:
+    hit = _LIVE_CACHE_ENTRIES.get(key)
+    if hit is None:
+        return None
+    created_at, stored = hit
+    if (time.monotonic() - created_at) <= ttl_seconds:
+        _LIVE_CACHE_ENTRIES.move_to_end(key)
+        return [item.model_copy(deep=True) for item in stored]
+    _LIVE_CACHE_ENTRIES.pop(key, None)
+    return None
+
+
+def cached_live_today_rows(
+    key: LiveTodayCacheKey,
+    builder: Callable[[], list[TodayFixtureView]],
+    *,
+    ttl_seconds: float = 30.0,
+) -> list[TodayFixtureView]:
+    """Thread-safe LRU snapshot cache with single-flight cold-miss coalescing."""
+    while True:
+        with _LIVE_CACHE_LOCK:
+            cached = _live_cache_get_unlocked(key, ttl_seconds)
+            if cached is not None:
+                return cached
+            flight = _LIVE_CACHE_INFLIGHT.get(key)
+            if flight is None:
+                flight = _InflightFlight(event=threading.Event())
+                _LIVE_CACHE_INFLIGHT[key] = flight
+                is_leader = True
+            else:
+                is_leader = False
+        if not is_leader:
+            if flight.event.wait(timeout=30.0) and flight.error is not None:
+                raise flight.error
+            with _LIVE_CACHE_LOCK:
+                cached = _live_cache_get_unlocked(key, ttl_seconds)
+                if cached is not None:
+                    return cached
+            continue
+        try:
+            built = builder()
+            frozen_copy = [item.model_copy(deep=True) for item in built]
+            with _LIVE_CACHE_LOCK:
+                _LIVE_CACHE_ENTRIES[key] = (time.monotonic(), frozen_copy)
+                _LIVE_CACHE_ENTRIES.move_to_end(key)
+                while len(_LIVE_CACHE_ENTRIES) > _LIVE_CACHE_MAXSIZE:
+                    _LIVE_CACHE_ENTRIES.popitem(last=False)
+            return [item.model_copy(deep=True) for item in frozen_copy]
+        except BaseException as exc:
+            flight.error = exc
+            raise
+        finally:
+            with _LIVE_CACHE_LOCK:
+                _LIVE_CACHE_INFLIGHT.pop(key, None)
+                flight.event.set()
 
 
 class _VisibleResult(NamedTuple):
@@ -277,6 +492,7 @@ def window_srct_sids_and_seasons(
     *,
     days: int = 1,
     as_of_iso: str | None = None,
+    include_unknown: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Return confirmed ``(sids, seasons)`` in ``[business_date, +days)``."""
     fixtures = fx_store.fixtures_for_business_dates(
@@ -284,7 +500,7 @@ def window_srct_sids_and_seasons(
     )
     if not fixtures:
         return [], quote_evidence.candidate_seasons_for_kickoffs(
-            (), as_of_iso=as_of_iso
+            (), as_of_iso=as_of_iso, include_unknown=include_unknown
         )
     fixture_ids = sorted({int(f["id"]) for f in fixtures})
     sids_set = set(mapping.srct_sids_for_fixtures(conn, fixture_ids).values())
@@ -295,7 +511,9 @@ def window_srct_sids_and_seasons(
             if resolved:
                 sids_set.add(resolved)
     seasons = quote_evidence.candidate_seasons_for_kickoffs(
-        [str(f["kickoff_utc"]) for f in fixtures], as_of_iso=as_of_iso
+        [str(f["kickoff_utc"]) for f in fixtures],
+        as_of_iso=as_of_iso,
+        include_unknown=include_unknown,
     )
     return sorted(sids_set), seasons
 
@@ -305,6 +523,8 @@ def _prefetch_window_eu_rows(
     fixtures: list[sqlite3.Row],
     moment: str,
     duck_con: quote_evidence.DuckCon | None,
+    *,
+    include_unknown: bool = False,
 ) -> tuple[
     dict[int, str | None],
     dict[str, list[quote_evidence.SnapshotRow]],
@@ -316,7 +536,9 @@ def _prefetch_window_eu_rows(
     sid_by_fixture = {fid: resolver(fid) for fid in fixture_ids}
     unique_sids = sorted({s for s in sid_by_fixture.values() if s})
     seasons = quote_evidence.candidate_seasons_for_kickoffs(
-        [str(f["kickoff_utc"]) for f in fixtures], as_of_iso=moment
+        [str(f["kickoff_utc"]) for f in fixtures],
+        as_of_iso=moment,
+        include_unknown=include_unknown,
     )
     last_moves = quote_evidence.jc_last_move_map_asof(conn, fixture_ids, moment)
     freeze_items: list[tuple[int, str, str]] = [
@@ -364,6 +586,7 @@ def build_today_view(  # noqa: PLR0913, PLR0915 显式受控母体窗口与过�
     utc_start: str | None = None,
     utc_end: str | None = None,
     competitions: list[str] | None = None,
+    include_unknown: bool = False,
 ) -> list[TodayFixtureView]:
     """
     组装受控赛程母体或竞彩场次对照表。
@@ -383,20 +606,37 @@ def build_today_view(  # noqa: PLR0913, PLR0915 显式受控母体窗口与过�
     )
     fixture_ids = [int(f["id"]) for f in fixtures]
     joined_ids = mapping.joined_fixture_ids(conn, fixture_ids) if fixture_ids else set()
+    had_bulk = (
+        fx_store.latest_odds_by_selection_bulk(
+            conn,
+            fixture_ids,
+            ["had"],
+            "sporttery",
+            as_of=moment if as_of is not None else None,
+        )
+        if fixture_ids
+        else {}
+    )
+    hhad_ev_bulk = (
+        fx_store.latest_odds_evidence_asof_bulk(
+            conn, fixture_ids, ["hhad"], moment, source="sporttery"
+        )
+        if fixture_ids
+        else {}
+    )
+    had_hist_bulk = (
+        fx_store.odds_history_bulk(conn, fixture_ids, ["had"], source="sporttery")
+        if fixture_ids
+        else {}
+    )
     sid_by_fixture, prefetched, last_moves, frozen_by_fid = _prefetch_window_eu_rows(
-        conn, fixtures, moment, duck_con
+        conn, fixtures, moment, duck_con, include_unknown=include_unknown
     )
     sale_anchor = fx_store.sale_window_anchor_for(conn, moment)
     rows: list[TodayFixtureView] = []
     for fixture in fixtures:
         fixture_id = int(fixture["id"])
-        jc = (
-            fx_store.latest_odds_by_selection_asof(
-                conn, fixture_id, "had", "sporttery", moment
-            )
-            if as_of is not None
-            else fx_store.latest_odds_by_selection(conn, fixture_id, "had", "sporttery")
-        )
+        jc = had_bulk.get((fixture_id, "had"), {})
         sid = sid_by_fixture[fixture_id]
         has_corpus_sid = sid is not None and duck_con is not None
         eu_rows = (
@@ -546,7 +786,13 @@ def build_today_view(  # noqa: PLR0913, PLR0915 显式受控母体窗口与过�
         # （前端与 few_books 合并为一个显示位；阈值待人追认，见 odds_math）。
         if view.books and om.consensus_low_confidence(view.books):
             view.flags.append(LOW_CONFIDENCE_FLAG)
-        _attach_desk_quant_views(conn, view, moment)
+        _attach_desk_quant_views(
+            conn,
+            view,
+            moment,
+            hhad_ev_override=hhad_ev_bulk.get((fixture_id, "hhad"), {}),
+            had_history_override=had_hist_bulk.get((fixture_id, "had"), []),
+        )
         rows.append(view)
     return rows
 
@@ -611,9 +857,14 @@ def _build_trajectory_24h(
     *,
     selection: str = "h",
     market_code: str = "had",
+    history_override: list[sqlite3.Row] | None = None,
 ) -> list[TrajectoryPointView]:
-    history = fx_store.odds_history(
-        conn, view.fixture_id, market_code, source="sporttery"
+    history = (
+        history_override
+        if history_override is not None
+        else fx_store.odds_history(
+            conn, view.fixture_id, market_code, source="sporttery"
+        )
     )
     if not history:
         return []
@@ -648,9 +899,16 @@ def _attach_desk_quant_views(
     conn: sqlite3.Connection,
     view: TodayFixtureView,
     moment: str,
+    *,
+    hhad_ev_override: dict[str, sqlite3.Row] | None = None,
+    had_history_override: list[sqlite3.Row] | None = None,
 ) -> None:
-    hhad_ev = fx_store.latest_odds_evidence_asof(
-        conn, view.fixture_id, "hhad", moment, source="sporttery"
+    hhad_ev = (
+        hhad_ev_override
+        if hhad_ev_override is not None
+        else fx_store.latest_odds_evidence_asof(
+            conn, view.fixture_id, "hhad", moment, source="sporttery"
+        )
     )
     goal_line = extract_goal_line(hhad_ev)
     if hhad_ev and goal_line is not None:
@@ -668,7 +926,9 @@ def _attach_desk_quant_views(
         if view.sporttery_listing is not None:
             view.sporttery_listing.hhad_goal_line = goal_line
             view.sporttery_listing.hhad_odds = hhad_odds
-    view.trajectory_24h = _build_trajectory_24h(conn, view, moment)
+    view.trajectory_24h = _build_trajectory_24h(
+        conn, view, moment, history_override=had_history_override
+    )
 
 
 def board_coverage(conn: sqlite3.Connection, business_date: str) -> tuple[int, int]:

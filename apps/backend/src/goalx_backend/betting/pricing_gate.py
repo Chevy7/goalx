@@ -7,8 +7,10 @@ EV_lower 收缩准入、陈旧死水盘逆向拦截与同锚二串一门禁（Ti
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal, NamedTuple, overload
 
 from goalx_backend.betting.tax_cliff import (
     OpenLiveTaxBet,
@@ -25,6 +27,19 @@ from goalx_backend.modelling.pricing_kernel import (
 
 DEFAULT_MAX_SHARP_AGE_MINUTES = 30.0
 DEFAULT_ADVERSE_DRIFT_THRESHOLD = 0.03
+CompanionMode = Literal["strict_dual_positive", "bounded_friction"]
+DEFAULT_COMPANION_MODE: CompanionMode = "strict_dual_positive"
+DEFAULT_BOUNDED_FRICTION_EPSILON_MAX = 0.02
+DEFAULT_BOUNDED_FRICTION_MIN_JOINT_EV = 0.015
+NO_POSITIVE_COMPANION_REASON = "no_positive_companion_leg"
+
+
+class JointParlayEstimate(NamedTuple):
+    """多腿串关联合点估计、联合不确定度与单次扣减保守下界。"""
+
+    p_joint: float
+    sigma_joint: float
+    p_joint_lower: float
 
 
 def _require_aware_utc(dt: datetime, label: str) -> datetime:
@@ -33,13 +48,115 @@ def _require_aware_utc(dt: datetime, label: str) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _compute_joint_parlay(
+    probs: Sequence[float],
+    sigmas: Sequence[float],
+    *,
+    rho_stress: float,
+    k: float,
+) -> JointParlayEstimate:
+    m = len(probs)
+    if m == 0:
+        raise ValueError("串关至少包含 1 腿")
+    if len(sigmas) != m:
+        raise ValueError(f"probs 与 sigmas 长度不一致: {m} vs {len(sigmas)}")
+    if not math.isfinite(rho_stress) or not 0.0 <= rho_stress <= 1.0:
+        raise ValueError(f"rho_stress 须在 [0.0, 1.0] 内，收到 {rho_stress}")
+    if not math.isfinite(k) or k < 0.0:
+        raise ValueError(f"k 须为非负有限数，收到 {k}")
+    ps: list[float] = []
+    ss: list[float] = []
+    for p_raw, s_raw in zip(probs, sigmas, strict=True):
+        if not (math.isfinite(p_raw) and math.isfinite(s_raw)):
+            raise ValueError("probs / sigmas 必须为有限数")
+        if not 0.0 <= p_raw <= 1.0:
+            raise ValueError(f"单腿概率须在 [0.0, 1.0] 内，收到 {p_raw}")
+        if s_raw < 0.0:
+            raise ValueError(f"sigma 须为非负有限数，收到 {s_raw}")
+        ps.append(float(p_raw))
+        ss.append(float(s_raw))
+
+    p_joint = math.prod(ps)
+    sens = [math.prod(ps[j] for j in range(m) if j != i) * ss[i] for i in range(m)]
+    var_diag = sum(s * s for s in sens)
+    var_cross = (
+        2.0
+        * rho_stress
+        * sum(sens[i] * sens[j] for i in range(m) for j in range(i + 1, m))
+        if rho_stress > 0.0 and m > 1
+        else 0.0
+    )
+    sigma_joint = math.sqrt(var_diag + var_cross)
+    p_joint_lower = max(0.0, min(p_joint, p_joint - k * sigma_joint))
+    return JointParlayEstimate(
+        p_joint=p_joint,
+        sigma_joint=sigma_joint,
+        p_joint_lower=p_joint_lower,
+    )
+
+
+@overload
 def joint_parlay_uncertainty(
-    p_a: float, sigma_a: float, p_b: float, sigma_b: float
-) -> tuple[float, float]:
-    """二串一独立腿联合点估计与一阶误差传播 ``(p_joint, sigma_joint)`` 单源定义。"""
-    p_joint = p_a * p_b
-    sigma_joint = math.hypot(p_b * max(0.0, sigma_a), p_a * max(0.0, sigma_b))
-    return p_joint, sigma_joint
+    p_a: Sequence[float],
+    sigma_a: Sequence[float],
+    /,
+    *,
+    rho_stress: float = 0.0,
+    k: float = DEFAULT_K_CONSERVATIVE,
+) -> JointParlayEstimate: ...
+
+
+@overload
+def joint_parlay_uncertainty(
+    p_a: float,
+    sigma_a: float,
+    p_b: float,
+    sigma_b: float,
+    /,
+    *,
+    rho_stress: float = 0.0,
+    k: float = DEFAULT_K_CONSERVATIVE,
+) -> tuple[float, float]: ...
+
+
+def joint_parlay_uncertainty(
+    p_a: Sequence[float] | float,
+    sigma_a: Sequence[float] | float,
+    p_b: float | None = None,
+    sigma_b: float | None = None,
+    *,
+    rho_stress: float = 0.0,
+    k: float = DEFAULT_K_CONSERVATIVE,
+) -> JointParlayEstimate | tuple[float, float]:
+    """
+    串关联合点估计、一阶误差传播标准差（含跨场正相关压力）与单次扣减下界单源定义。
+
+    - 泛化调用 ``joint_parlay_uncertainty(probs, sigmas, rho_stress=..., k=...)``
+      支持任意 ``m >= 1`` 腿，返回 ``JointParlayEstimate``；
+    - 兼容旧 2 腿位置参数调用 ``joint_parlay_uncertainty(p_a, sigma_a, p_b, sigma_b)``，
+      返回 ``(p_joint, sigma_joint)``。
+    """
+    if isinstance(p_a, Sequence) and not isinstance(p_a, (str, bytes)):
+        if not isinstance(sigma_a, Sequence) or isinstance(sigma_a, (str, bytes)):
+            raise ValueError("泛化调用时 sigmas 须为序列")
+        return _compute_joint_parlay(p_a, sigma_a, rho_stress=rho_stress, k=k)
+    if (
+        p_b is None
+        or sigma_b is None
+        or isinstance(p_a, Sequence)
+        or isinstance(sigma_a, Sequence)
+    ):
+        raise ValueError(
+            "joint_parlay_uncertainty 须传 (probs, sigmas) 或 "
+            "(p_a, sigma_a, p_b, sigma_b)"
+        )
+    est = _compute_joint_parlay(
+        [float(p_a), float(p_b)],
+        [float(sigma_a), float(sigma_b)],
+        rho_stress=rho_stress,
+        k=k,
+    )
+    return est.p_joint, est.sigma_joint
 
 
 def compute_ev_lower(
@@ -52,9 +169,11 @@ def compute_ev_lower(
     """返回 ``(p_conservative, ev_point, ev_lower)``。"""
     if not (math.isfinite(prob) and math.isfinite(sigma_p) and math.isfinite(odds)):
         raise ValueError("prob / sigma_p / odds 必须为有限数")
+    if sigma_p < 0.0:
+        raise ValueError(f"sigma_p 须为非负有限数，收到 {sigma_p}")
     if odds <= 1.0:
         raise ValueError(f"十进制赔率须 > 1.0，收到 {odds}")
-    p_cons = max(0.0, min(1.0, prob - max(0.0, k) * max(0.0, sigma_p)))
+    p_cons = max(0.0, min(1.0, prob - max(0.0, k) * sigma_p))
     ev_point = prob * odds - 1.0
     ev_lower = p_cons * odds - 1.0
     return p_cons, ev_point, ev_lower
@@ -246,12 +365,13 @@ def evaluate_two_leg_parlay(  # noqa: PLR0913 显式跨阶开关与单源税阶�
     stake: float,
     same_group_existing_prize: float = 0.0,
     k: float = DEFAULT_K_CONSERVATIVE,
+    rho_stress: float = 0.0,
     max_sharp_age_minutes: float = DEFAULT_MAX_SHARP_AGE_MINUTES,
     min_leg_ev_lower: float = 0.0,
     allow_cross_cliff_override: bool = False,
 ) -> ParlayAdmissionDecision:
     """
-    同锚低抽水二串一整票税后准入（复用 ``evaluate_tax_cliff`` 单源）。
+    同锚低抽水二串一整票税后准入（复用联合不确定度与税阶悬崖单源）。
 
     两腿须共享同一决策锚、来自不同赛事且无强相关同组风险。每腿及
     联合税后 ``EV_lower`` 必须严格为正且绝不
@@ -267,7 +387,13 @@ def evaluate_two_leg_parlay(  # noqa: PLR0913 显式跨阶开关与单源税阶�
     )
     reasons = _parlay_structure_reasons(leg_a, leg_b, res_a, res_b, min_leg_ev_lower)
 
-    p_joint = res_a.p_conservative * res_b.p_conservative
+    est = joint_parlay_uncertainty(
+        [leg_a.p_point, leg_b.p_point],
+        [leg_a.sigma_p, leg_b.sigma_p],
+        rho_stress=rho_stress,
+        k=k,
+    )
+    p_joint = est.p_joint_lower
     joint_odds = leg_a.odds * leg_b.odds
     ev_lo_joint = p_joint * joint_odds - 1.0
     cliff: TaxCliffEvaluation | None = None
@@ -316,6 +442,8 @@ class CompanionPrimaryLeg:
     odds: float
     p_conservative: float
     goal_line: float | None = None
+    p_hat: float | None = None
+    sigma_p: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -333,6 +461,8 @@ class CompanionPoolOption:
     odds: float
     p_conservative: float
     goal_line: float | None = None
+    p_hat: float | None = None
+    sigma_p: float = 0.0
     is_single: bool = False
     is_open: bool = True
     adverse_selection_trap: bool = False
@@ -355,7 +485,133 @@ class RankedCompanionLeg:
     shifts_tax_group: bool
 
 
-def rank_companion_legs(
+def _resolve_companion_leg(
+    p_conservative: float,
+    p_hat: float | None,
+    sigma_p: float,
+    k: float,
+) -> tuple[float, float, float] | None:
+    if not (math.isfinite(p_conservative) and math.isfinite(sigma_p)):
+        return None
+    if sigma_p < 0.0:
+        raise ValueError(f"sigma_p 须为非负有限数，收到 {sigma_p}")
+    sigma = sigma_p
+    if p_hat is not None:
+        if not math.isfinite(p_hat) or not 0.0 < p_hat <= 1.0:
+            return None
+        p_h = p_hat
+        p_c = max(0.0, min(p_conservative, p_h - max(0.0, k) * sigma))
+    else:
+        if not 0.0 < p_conservative <= 1.0:
+            return None
+        p_h = min(1.0, p_conservative + max(0.0, k) * sigma)
+        p_c = p_conservative
+    if p_c <= 0.0:
+        return None
+    return p_h, sigma, p_c
+
+
+def _companion_ev_admitted(
+    opt_ev_lower: float,
+    *,
+    companion_mode: CompanionMode,
+    epsilon_max: float,
+) -> bool:
+    if companion_mode == "strict_dual_positive":
+        return opt_ev_lower > 0.0
+    return opt_ev_lower >= -epsilon_max
+
+
+def _score_companion_option(  # noqa: PLR0913 - 传递已校验的配腿策略参数
+    primary: CompanionPrimaryLeg,
+    pri_dist: tuple[float, float, float],
+    opt: CompanionPoolOption,
+    *,
+    stake: float,
+    mode: str,
+    bets: list[OpenLiveTaxBet],
+    companion_mode: CompanionMode,
+    epsilon_max: float,
+    min_joint_ev_lower: float,
+    rho_stress: float,
+    k: float,
+) -> RankedCompanionLeg | None:
+    if (
+        opt.fixture_id == primary.fixture_id
+        or not opt.is_open
+        or opt.adverse_selection_trap
+        or opt.anchor_tier in ("none", "soft_only")
+        or opt.odds <= 1.0
+    ):
+        return None
+    opt_dist = _resolve_companion_leg(opt.p_conservative, opt.p_hat, opt.sigma_p, k)
+    if opt_dist is None:
+        return None
+    opt_p_hat, opt_sigma, opt_p_cons = opt_dist
+    opt_ev_lower = opt.odds * opt_p_cons - 1.0
+    if not _companion_ev_admitted(
+        opt_ev_lower, companion_mode=companion_mode, epsilon_max=epsilon_max
+    ):
+        return None
+    pri_p_hat, pri_sigma, _ = pri_dist
+    joint_group = max(primary.business_date, opt.business_date)
+    existing = (
+        compute_conditional_tax_group_prize(
+            bets,
+            target_tax_group=joint_group,
+            draft_legs=[
+                TaxLegRef(
+                    fixture_id=primary.fixture_id,
+                    market_code=primary.market_code,
+                    selection_code=primary.selection_code,
+                    goal_line=primary.goal_line,
+                ),
+                TaxLegRef(
+                    fixture_id=opt.fixture_id,
+                    market_code=opt.market_code,
+                    selection_code=opt.selection_code,
+                    goal_line=opt.goal_line,
+                ),
+            ],
+        )
+        if mode == "live" and bets
+        else 0.0
+    )
+    est = joint_parlay_uncertainty(
+        [pri_p_hat, opt_p_hat],
+        [pri_sigma, opt_sigma],
+        rho_stress=rho_stress,
+        k=k,
+    )
+    cliff = evaluate_tax_cliff(
+        [primary.odds, opt.odds],
+        stake,
+        same_group_existing_prize=existing,
+        conservative_prob=est.p_joint_lower,
+    )
+    if cliff.blocked_by_default or cliff.after_tax_ev is None:
+        return None
+    min_req = (
+        min_joint_ev_lower
+        if companion_mode == "bounded_friction" and opt_ev_lower <= 0.0
+        else 0.0
+    )
+    if cliff.after_tax_ev < min_req if min_req > 0.0 else cliff.after_tax_ev <= 0.0:
+        return None
+    return RankedCompanionLeg(
+        option=opt,
+        leg_friction=round(opt_ev_lower, 4),
+        joint_odds=round(primary.odds * opt.odds, 4),
+        joint_p_conservative=round(est.p_joint_lower, 6),
+        joint_after_tax_ev_lower=cliff.after_tax_ev,
+        tax_zone=cliff.zone,
+        same_group_existing_prize=existing,
+        joint_tax_group=joint_group,
+        shifts_tax_group=joint_group > primary.business_date,
+    )
+
+
+def rank_companion_legs(  # noqa: PLR0913 - 显式双模式策略参数与统一不确定度传播
     primary: CompanionPrimaryLeg,
     pool: list[CompanionPoolOption],
     *,
@@ -363,78 +619,51 @@ def rank_companion_legs(
     mode: str = "paper",
     open_tax_bets: list[OpenLiveTaxBet] | None = None,
     top_k: int = 3,
+    companion_mode: CompanionMode = DEFAULT_COMPANION_MODE,
+    epsilon_max: float = DEFAULT_BOUNDED_FRICTION_EPSILON_MAX,
+    min_joint_ev_lower: float = DEFAULT_BOUNDED_FRICTION_MIN_JOINT_EV,
+    rho_stress: float = 0.0,
+    k: float = DEFAULT_K_CONSERVATIVE,
 ) -> list[RankedCompanionLeg]:
     """
     从合法在售池筛选并按整票税后保守 ``EV_lower`` 降序返回 Top-K 低损配腿。
 
-    硬排除：同场、停售/关盘、逆向选择陷阱、缺失尖锐锚（含非核心缺锚）、
-    万元死区阻断项及税后 ``EV_lower <= 0`` 组合。
+    - ``strict_dual_positive``（生产与纸面默认）：主副腿均须独立 ``EV_lower > 0``，
+      且经 ``joint_parlay_uncertainty`` 合成的整票税后 ``EV_lower > 0``；
+    - ``bounded_friction``（仅限离线开发集研究对比，灰区 G4）：副腿允许
+      ``-epsilon_max <= EV_lower <= 0``（仍禁逆向急跌陷阱与缺尖锐锚），但整票税后
+      联合 ``EV_lower`` 须达到 ``min_joint_ev_lower > 0``。
     """
+    if companion_mode not in ("strict_dual_positive", "bounded_friction"):
+        raise ValueError(f"非法 companion_mode: {companion_mode}")
+    if not math.isfinite(epsilon_max) or epsilon_max < 0.0:
+        raise ValueError(f"epsilon_max 须为非负有限数，收到 {epsilon_max}")
+    if not math.isfinite(min_joint_ev_lower) or min_joint_ev_lower <= 0.0:
+        raise ValueError(f"min_joint_ev_lower 须为正有限数，收到 {min_joint_ev_lower}")
+    pri_dist = _resolve_companion_leg(
+        primary.p_conservative, primary.p_hat, primary.sigma_p, k
+    )
+    if pri_dist is None or primary.odds <= 1.0 or primary.odds * pri_dist[2] <= 1.0:
+        return []
+
     bets = open_tax_bets or []
     ranked: list[RankedCompanionLeg] = []
     for opt in pool:
-        if opt.fixture_id == primary.fixture_id:
-            continue
-        if not opt.is_open or opt.adverse_selection_trap:
-            continue
-        if opt.anchor_tier == "none":
-            continue
-        if opt.anchor_tier == "soft_only":
-            continue
-        if (
-            opt.odds <= 1.0
-            or not 0.0 < opt.p_conservative <= 1.0
-            or not 0.0 < primary.p_conservative <= 1.0
-            or opt.odds * opt.p_conservative <= 1.0
-            or primary.odds * primary.p_conservative <= 1.0
-        ):
-            continue
-        joint_group = max(primary.business_date, opt.business_date)
-        existing = 0.0
-        if mode == "live" and bets:
-            existing = compute_conditional_tax_group_prize(
-                bets,
-                target_tax_group=joint_group,
-                draft_legs=[
-                    TaxLegRef(
-                        fixture_id=primary.fixture_id,
-                        market_code=primary.market_code,
-                        selection_code=primary.selection_code,
-                        goal_line=primary.goal_line,
-                    ),
-                    TaxLegRef(
-                        fixture_id=opt.fixture_id,
-                        market_code=opt.market_code,
-                        selection_code=opt.selection_code,
-                        goal_line=opt.goal_line,
-                    ),
-                ],
-            )
-        p_joint = max(0.0, min(1.0, primary.p_conservative * opt.p_conservative))
-        cliff = evaluate_tax_cliff(
-            [primary.odds, opt.odds],
-            stake,
-            same_group_existing_prize=existing,
-            conservative_prob=p_joint,
+        item = _score_companion_option(
+            primary,
+            pri_dist,
+            opt,
+            stake=stake,
+            mode=mode,
+            bets=bets,
+            companion_mode=companion_mode,
+            epsilon_max=epsilon_max,
+            min_joint_ev_lower=min_joint_ev_lower,
+            rho_stress=rho_stress,
+            k=k,
         )
-        if cliff.blocked_by_default:
-            continue
-        if cliff.after_tax_ev is None or cliff.after_tax_ev <= 0.0:
-            continue
-        leg_friction = round(opt.p_conservative * opt.odds - 1.0, 4)
-        ranked.append(
-            RankedCompanionLeg(
-                option=opt,
-                leg_friction=leg_friction,
-                joint_odds=round(primary.odds * opt.odds, 4),
-                joint_p_conservative=round(p_joint, 4),
-                joint_after_tax_ev_lower=cliff.after_tax_ev,
-                tax_zone=cliff.zone,
-                same_group_existing_prize=existing,
-                joint_tax_group=joint_group,
-                shifts_tax_group=joint_group > primary.business_date,
-            )
-        )
+        if item is not None:
+            ranked.append(item)
     ranked.sort(
         key=lambda item: (
             item.joint_after_tax_ev_lower,

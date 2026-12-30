@@ -367,19 +367,39 @@ def candidate_seasons_for_kickoffs(
     kickoff_isos: Iterable[str],
     *,
     as_of_iso: str | None = None,
+    include_unknown: bool = False,
 ) -> list[str]:
-    """Compute Hive ``season`` partition keys covering kickoffs (plus ``_unknown``)."""
-    seasons: set[str] = {"_unknown"}
-    samples: list[str] = list(kickoff_isos)
-    if as_of_iso:
-        samples.append(as_of_iso)
-    for raw in samples:
+    """
+    Compute Hive ``season`` partition keys covering kickoffs.
+
+    Excludes ``_unknown`` by default when all target kickoffs parse validly;
+    includes ``_unknown`` when ``include_unknown=True``, when a target kickoff
+    is missing/unparseable, or when no valid season can be inferred.
+    """
+    seasons: set[str] = {"_unknown"} if include_unknown else set()
+    kickoff_list = list(kickoff_isos)
+    needs_unknown = False
+    for raw in kickoff_list:
+        if not raw:
+            needs_unknown = True
+            continue
         try:
             dt = parse_ts(raw)
         except ValueError:
+            needs_unknown = True
             continue
         for delta_days in (-30, 0, 30):
             seasons.add(_season_for_dt(dt + timedelta(days=delta_days)))
+    if as_of_iso:
+        try:
+            as_of_dt = parse_ts(as_of_iso)
+        except ValueError:
+            needs_unknown = True
+        else:
+            for delta_days in (-30, 0, 30):
+                seasons.add(_season_for_dt(as_of_dt + timedelta(days=delta_days)))
+    if needs_unknown or not seasons:
+        seasons.add("_unknown")
     return sorted(seasons)
 
 

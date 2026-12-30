@@ -1,9 +1,18 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider } from "@tanstack/react-router";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	Outlet,
+	RouterProvider,
+	useLocation,
+} from "@tanstack/react-router";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { router } from "../router";
+import { AppShell } from "./app-shell";
 
 async function renderAt(path: string) {
 	await router.navigate({ to: path });
@@ -221,5 +230,85 @@ test("OpsSentinelSync renders 彩池休市 when only finished periods exist and 
 		activeView.unmount();
 	} finally {
 		workstationActions.setActivePoolSummary(null);
+	}
+});
+
+test("Layer 1 ErrorBoundary isolates main view crashes while keeping rail, header, and dock interactive and resets on route change", async () => {
+	const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+	const user = userEvent.setup();
+	let shouldThrow = true;
+
+	function CrashingChild() {
+		const loc = useLocation();
+		if (shouldThrow) {
+			throw new Error("boom-subview");
+		}
+		return <div data-testid="recovered-subview">已恢复视图 {loc.searchStr}</div>;
+	}
+
+	try {
+		const rootRoute = createRootRoute({
+			component: () => (
+				<AppShell title="测试工作区" dockSlip={<div data-testid="dock-slip-live">选注坞正常可用</div>}>
+					<Outlet />
+				</AppShell>
+			),
+		});
+		const portfolioRoute = createRoute({
+			getParentRoute: () => rootRoute,
+			path: "/portfolio",
+			validateSearch: (search: Record<string, unknown>) => ({
+				tab: typeof search["tab"] === "string" ? search["tab"] : undefined,
+			}),
+			component: CrashingChild,
+		});
+		const deskRoute = createRoute({
+			getParentRoute: () => rootRoute,
+			path: "/desk",
+			component: () => <div data-testid="desk-landing">作战台首页</div>,
+		});
+		const testRouter = createRouter({
+			routeTree: rootRoute.addChildren([portfolioRoute, deskRoute]),
+			history: createMemoryHistory({ initialEntries: ["/portfolio?tab=ledger"] }),
+		});
+		await testRouter.load();
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(
+			<QueryClientProvider client={queryClient}>
+				<RouterProvider router={testRouter} />
+			</QueryClientProvider>,
+		);
+
+		const alert = await screen.findByTestId("shell-error-boundary");
+		expect(alert).toHaveAttribute("role", "alert");
+		expect(alert).toHaveTextContent("boom-subview");
+
+		// Left rail, header, and right dock remain mounted and interactive outside ErrorBoundary
+		expect(screen.getByTestId("nav-rail")).toBeInTheDocument();
+		expect(screen.getByTestId("global-mode-toggle")).toBeEnabled();
+		await user.click(screen.getByTestId("global-mode-toggle"));
+		expect(screen.getByTestId("global-mode-toggle")).toHaveTextContent("真金实盘");
+
+		await user.click(screen.getByTestId("dock-tab-slip"));
+		expect(screen.getByTestId("dock-slip-live")).toBeInTheDocument();
+
+		// Retry button recovers when fault clears
+		expect(screen.getByRole("link", { name: "返回作战台" })).toHaveAttribute("href", expect.stringContaining("/desk"));
+		shouldThrow = false;
+		await user.click(screen.getByRole("button", { name: "重试当前视图" }));
+		expect(screen.queryByTestId("shell-error-boundary")).not.toBeInTheDocument();
+		expect(screen.getByTestId("recovered-subview")).toBeInTheDocument();
+
+		// Auto-reset on route/search change (query param change triggers resetKeys)
+		shouldThrow = true;
+		await testRouter.navigate({ to: "/portfolio", search: { tab: "attribution" } });
+		expect(await screen.findByTestId("shell-error-boundary")).toBeInTheDocument();
+
+		shouldThrow = false;
+		await testRouter.navigate({ to: "/portfolio", search: { tab: "history" } });
+		expect(await screen.findByTestId("recovered-subview")).toBeInTheDocument();
+		expect(screen.queryByTestId("shell-error-boundary")).not.toBeInTheDocument();
+	} finally {
+		consoleErrorSpy.mockRestore();
 	}
 });

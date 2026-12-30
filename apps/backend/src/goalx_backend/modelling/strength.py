@@ -26,7 +26,11 @@ type Rates = tuple[float, float]
 _MAX_DRAWS = 64
 _MIN_WEEKS = 4
 _TEAM_VAR = 0.08
+_PROMOTED_VAR = 0.14
+_PROMOTED_PRIOR = -0.18
 _HOME_VAR = 0.01
+_GLOBAL_HFA_PRIOR = 0.15
+_GLOBAL_HFA_STEP = 0.0025
 _WEEK = 7 * 86400
 
 
@@ -42,6 +46,11 @@ class Environment(_Record):
     tempo: float = Field(gt=0, le=5)
     drift: float = Field(gt=0, le=0.1)
     level: float | None = Field(default=None, ge=-1, le=1)
+    promoted_prior: float = Field(default=_PROMOTED_PRIOR, ge=-1.0, le=0.0)
+    promoted_var: float = Field(default=_PROMOTED_VAR, gt=0.0, le=0.40)
+    hfa_prior: float | None = Field(default=None, ge=-0.25, le=0.50)
+    hfa_decay: float = Field(default=0.75, gt=0.0, le=1.0)
+    hfa_pool_weight: float = Field(default=6.0, ge=0.0, le=100.0)
 
 
 class Club(_Record):
@@ -123,19 +132,38 @@ class _State:
     season: str = ""
     club: Club | None = None
 
-    def evolve(self, env: Environment, c: Club, g: Fixture) -> _State:
+    def evolve(
+        self,
+        env: Environment,
+        c: Club,
+        g: Fixture,
+        *,
+        from_env: Environment | None = None,
+    ) -> _State:
         elapsed = (g.kickoff - self.last).total_seconds() if self.last else 0
         moved = self.club is not None and self.club.division != c.division
         reset = moved or bool(self.season and self.season != g.season)
         revised = self.club is not None and c.revision != self.club.revision
         noise = env.drift * elapsed / (_WEEK * 4) + 0.04 * reset + 0.025 * revised
         retain = math.exp(-noise / _TEAM_VAR / 2)
-        # Pool toward a weaker newcomer prior only at entry, not every week.
-        prior = -0.10 if c.promoted and (self.club is None or moved) else 0
+        lower_arrival = (
+            moved
+            and from_env is not None
+            and env.level is not None
+            and from_env.level is not None
+            and env.level > from_env.level
+        )
+        promoted_entry = (self.club is None and c.promoted) or (
+            moved and (c.promoted or lower_arrival)
+        )
+        # Pool toward a competition-calibrated weaker newcomer prior only at entry.
+        prior = env.promoted_prior if promoted_entry else 0.0
+        base_var = max(self.var, env.promoted_var) if promoted_entry else self.var
+        cap_var = 0.30 if promoted_entry else 0.22
         return _State(
             retain * self.attack + prior,
             retain * self.concede - prior,
-            min(self.var + noise, 0.22),
+            min(base_var + noise, cap_var),
             g.kickoff,
             g.season,
             c,
@@ -143,9 +171,45 @@ class _State:
 
 
 @dataclass
+class _HFAState:
+    effect: float = _GLOBAL_HFA_PRIOR
+    count: float = 0.0
+    season: str = ""
+
+
+@dataclass
 class _Filter:
     teams: dict[str, _State] = field(default_factory=dict)
-    venue: dict[str, float] = field(default_factory=dict)
+    venue: dict[str, _HFAState] = field(default_factory=dict)
+    global_hfa: float = _GLOBAL_HFA_PRIOR
+
+    def hfa(
+        self,
+        league: str,
+        env: Mapping[str, Environment],
+        *,
+        season: str | None = None,
+    ) -> float:
+        """Dynamic per-competition HFA with seasonal decay & global partial pooling."""
+        cfg = env.get(league)
+        prior = (
+            cfg.hfa_prior
+            if cfg is not None and cfg.hfa_prior is not None
+            else self.global_hfa
+        )
+        decay = cfg.hfa_decay if cfg is not None else 0.75
+        pool_w = cfg.hfa_pool_weight if cfg is not None else 6.0
+        state = self.venue.get(league)
+        if state is None:
+            return prior
+        eff = state.effect
+        cnt = state.count
+        if season and state.season and state.season != season:
+            eff = prior + decay * (eff - prior)
+            cnt = decay * cnt
+        if cnt + pool_w <= 0:
+            return prior
+        return min(0.5, max(-0.25, (cnt * eff + pool_w * prior) / (cnt + pool_w)))
 
     def forecast(
         self, g: Fixture, env: Mapping[str, Environment]
@@ -156,9 +220,14 @@ class _Filter:
             if home.level is None or away.level is None:
                 raise ValueError("missing common scale")
             delta = home.level - away.level
-        h = self.teams.get(g.home.team, _State()).evolve(home, g.home, g)
-        a = self.teams.get(g.away.team, _State()).evolve(away, g.away, g)
+        prev_h = self.teams.get(g.home.team, _State())
+        prev_a = self.teams.get(g.away.team, _State())
+        from_h = env.get(prev_h.club.division) if prev_h.club is not None else None
+        from_a = env.get(prev_a.club.division) if prev_a.club is not None else None
+        h = prev_h.evolve(home, g.home, g, from_env=from_h)
+        a = prev_a.evolve(away, g.away, g, from_env=from_a)
         tempo = env[g.league].tempo
+        hfa_val = self.hfa(g.league, env, season=g.season)
 
         def rate(z: float) -> float:
             return max(0.08, min(5.0, tempo * math.exp(max(-5.0, min(z, 5.0)))))
@@ -167,7 +236,7 @@ class _Filter:
             h,
             a,
             (
-                rate(h.attack + a.concede + delta + self.venue.get(g.league, 0.15)),
+                rate(h.attack + a.concede + delta + hfa_val),
                 rate(a.attack + h.concede - delta),
             ),
         )
@@ -184,8 +253,21 @@ class _Filter:
             s.concede += s.var * con
             s.var /= 1 + w * (x + z) * s.var / 2
             self.teams[c.team] = s
-        bias = self.venue.get(g.league, 0.15) + _HOME_VAR * home
-        self.venue[g.league] = min(0.5, max(-0.25, bias))
+        cfg = env[g.league]
+        prior = cfg.hfa_prior if cfg.hfa_prior is not None else self.global_hfa
+        state = self.venue.get(g.league)
+        if state is None:
+            eff, cnt = prior, 0.0
+        elif state.season and state.season != g.season:
+            eff = prior + cfg.hfa_decay * (state.effect - prior)
+            cnt = cfg.hfa_decay * state.count
+        else:
+            eff, cnt = state.effect, state.count
+        bias = min(0.5, max(-0.25, eff + _HOME_VAR * home))
+        self.venue[g.league] = _HFAState(effect=bias, count=cnt + w, season=g.season)
+        self.global_hfa = min(
+            0.5, max(-0.25, self.global_hfa + _GLOBAL_HFA_STEP * home)
+        )
 
 
 @dataclass(frozen=True)

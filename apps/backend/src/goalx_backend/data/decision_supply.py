@@ -22,8 +22,10 @@ from goalx_backend.data import fixtures, jc_calculator, mapping, pit, sale_clock
 from goalx_backend.db import atomic
 from goalx_backend.models import ObservationInput
 
-type Market = Literal["1x2", "ah", "ou"]
-MARKETS: tuple[Market, ...] = ("1x2", "ah", "ou")
+type FtMarket = Literal["1x2", "ah", "ou"]
+type Market = Literal["1x2", "ah", "ou", "ht_ah", "ht_ou"]
+MARKETS: tuple[FtMarket, ...] = ("1x2", "ah", "ou")
+ALL_MARKETS: tuple[Market, ...] = ("1x2", "ah", "ou", "ht_ah", "ht_ou")
 _VERSION = "decision-page-v1"
 _LIVE = "srct-decision"
 _LOG = "decision-attempt"
@@ -140,10 +142,10 @@ def calendar(
         conn,
         business_dates=tuple(
             fixtures.beijing_business_date(now + timedelta(days=d))
-            for d in ((-1, 0, 1) if auxiliary else (0,))
+            for d in ((-1, 0, 1, 2) if auxiliary else (0, 1, 2))
         ),
         kickoff_from_iso=now.isoformat(),
-        kickoff_to_iso=(now + timedelta(days=1)).isoformat(),
+        kickoff_to_iso=(now + timedelta(days=3)).isoformat(),
     )
     get_cut = _auxiliary_cut if auxiliary else due_cut
     plans: dict[int, Target] = {}
@@ -338,7 +340,7 @@ def _damaged_scope(
         return None
     at = cuts.get(fid)
     if at and _iso(at - MAX_QUOTE_AGE) <= row["observed_at"] <= _iso(at):
-        for market in MARKETS:
+        for market in ALL_MARKETS:
             if endpoint.endswith(":" + market):
                 return fid, market
     return None
@@ -387,6 +389,74 @@ def latest(
         if prev.received == page.received and prev.prices != page.prices:
             ties.add((plan.fid, page.market))
     for fid, market in ties:
+        result.get(fid, {}).pop(market, None)
+    return result
+
+
+def _damaged_market_scope(endpoint: str, fids: set[int]) -> tuple[int, Market] | None:
+    try:
+        fid = int(endpoint.partition(":")[0])
+    except ValueError:
+        return None
+    if fid not in fids:
+        return None
+    for market in ALL_MARKETS:
+        if endpoint.endswith(":" + market):
+            return fid, market
+    return None
+
+
+def latest_receipts_asof(
+    conn: sqlite3.Connection,
+    fids: set[int],
+    as_of: datetime,
+    *,
+    lookback: timedelta = timedelta(days=3),
+) -> dict[int, dict[Market, Page]]:
+    """
+    Latest valid ``srct-decision`` receipt per ``(fid, market)`` up to ``as_of``.
+
+    Unlike :func:`latest`, this reader does NOT drop pages older than
+    ``MAX_QUOTE_AGE`` relative to wall-clock ``as_of``; callers inspect
+    ``page.received`` explicitly to distinguish fresh vs. stale receipts
+    (Ticket 11 Fix C). Explicit withdrawals and newer damaged rows still
+    suppress older complete pages for the same ``(fid, market)``.
+    """
+    if not fids or pit.utc_time(as_of) is None:
+        return {}
+    start = as_of - lookback
+    result: dict[int, dict[Market, Page]] = {}
+    blocked: set[tuple[int, Market]] = set()
+    rows = conn.execute(
+        """
+        SELECT observed_at,raw_sha256,summary,endpoint,raw_ref FROM quote_observations
+        WHERE source=? AND parse_version=? AND observed_at BETWEEN ? AND ?
+        ORDER BY observed_at DESC,id DESC
+        """,
+        (_LIVE, _VERSION, _iso(start), _iso(as_of)),
+    )
+    for row in rows:
+        page = _checked_page(row)
+        if page is None:
+            scope = _damaged_market_scope(str(row["endpoint"]), fids)
+            if scope is not None:
+                prior = result.get(scope[0], {}).get(scope[1])
+                if not prior or _iso(prior.received) <= row["observed_at"]:
+                    blocked.add(scope)
+            continue
+        plan = page.target
+        if (
+            plan.fid not in fids
+            or page.published > as_of
+            or plan.confirmed_at is None
+            or not valid_identity(conn, plan, as_of)
+        ):
+            continue
+        group = result.setdefault(plan.fid, {})
+        prev = group.setdefault(page.market, page)
+        if prev.received == page.received and prev.prices != page.prices:
+            blocked.add((plan.fid, page.market))
+    for fid, market in blocked:
         result.get(fid, {}).pop(market, None)
     return result
 

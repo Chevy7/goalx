@@ -15,8 +15,13 @@ corpus.duckdb 本体只读打开同样拒绝（消费侧任何写路径被拒）
 
 from __future__ import annotations
 
+import hashlib
+import os
+import queue
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
@@ -164,8 +169,153 @@ def _escape_glob(path_str: str) -> str:
     return path_str.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]")
 
 
-def _available_view_globs_for_root(root: Path) -> list[tuple[str, str]]:
-    """Return `(view_name, parquet_glob)` without opening `checkpoint.db`."""
+_READER_POOL_MAXSIZE = 4
+
+
+@dataclass
+class _PooledReader:
+    con: duckdb.DuckDBPyConnection
+    fingerprint: tuple[object, ...]
+    root: Path
+
+
+_pool_lock = threading.Lock()
+_reader_pools: dict[Path, queue.LifoQueue[_PooledReader]] = {}
+
+
+def _safe_entry_stat(entry: os.DirEntry[str]) -> os.stat_result | None:
+    try:
+        return entry.stat(follow_symlinks=False)
+    except OSError:
+        return None
+
+
+def _scan_top_level_entries(
+    dataset_dir: Path,
+) -> (
+    tuple[
+        bool, tuple[int, int] | None, tuple[int, int, int], list[tuple[str, int, str]]
+    ]
+    | None
+):
+    has_parquet = False
+    meta_sig: tuple[int, int] | None = None
+    direct_pq_count = 0
+    direct_pq_mtime = 0
+    direct_pq_size = 0
+    subdirs: list[tuple[str, int, str]] = []
+    try:
+        with os.scandir(dataset_dir) as it:
+            for entry in it:
+                name = entry.name
+                st = _safe_entry_stat(entry)
+                if st is None:
+                    continue
+                if name == "_meta.json":
+                    meta_sig = (st.st_mtime_ns, st.st_size)
+                elif name.endswith(".parquet") and entry.is_file(follow_symlinks=False):
+                    has_parquet = True
+                    direct_pq_count += 1
+                    direct_pq_mtime = max(direct_pq_mtime, st.st_mtime_ns)
+                    direct_pq_size += st.st_size
+                elif not name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                    subdirs.append((name, st.st_mtime_ns, entry.path))
+    except OSError:
+        return None
+    return (
+        has_parquet,
+        meta_sig,
+        (direct_pq_count, direct_pq_mtime, direct_pq_size),
+        subdirs,
+    )
+
+
+def _scan_dir_parquet_sig(
+    dir_path: str,
+) -> tuple[bool, bool, tuple[int, int, int], list[tuple[str, int, str]]]:
+    """Scan one partition directory for direct parquet stats and child dirs."""
+    has_parquet = False
+    pq_count = 0
+    pq_mtime = 0
+    pq_size = 0
+    child_dirs: list[tuple[str, int, str]] = []
+    try:
+        with os.scandir(dir_path) as it:
+            for entry in it:
+                name = entry.name
+                st = _safe_entry_stat(entry)
+                if st is None:
+                    continue
+                if name.endswith(".parquet") and entry.is_file(follow_symlinks=False):
+                    has_parquet = True
+                    pq_count += 1
+                    pq_mtime = max(pq_mtime, st.st_mtime_ns)
+                    pq_size += st.st_size
+                elif not name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                    child_dirs.append((name, st.st_mtime_ns, entry.path))
+    except OSError:
+        return False, False, (0, 0, 0), []
+    return has_parquet, bool(child_dirs), (pq_count, pq_mtime, pq_size), child_dirs
+
+
+def _scan_dataset_generation(
+    dataset_dir: Path,
+) -> tuple[bool, tuple[object, ...]]:
+    """Fast 2-level os.scandir fingerprint for one dataset directory."""
+    try:
+        root_stat = dataset_dir.stat()
+    except OSError:
+        return False, ()
+    if not dataset_dir.is_dir():
+        return False, ()
+    top = _scan_top_level_entries(dataset_dir)
+    if top is None:
+        return False, ()
+    has_parquet, meta_sig, direct_sig, subdirs = top
+    subdirs.sort(key=lambda item: item[0])
+    nested_unknown = False
+    sub1_sigs: list[
+        tuple[
+            str,
+            int,
+            tuple[int, int, int],
+            tuple[tuple[str, int, tuple[int, int, int]], ...],
+        ]
+    ] = []
+    for sub1_name, sub1_mtime, sub1_path in subdirs:
+        s1_has_pq, _s1_has_children, s1_pq_sig, sub2_dirs = _scan_dir_parquet_sig(
+            sub1_path
+        )
+        if s1_has_pq:
+            has_parquet = True
+        sub2_dirs.sort(key=lambda item: item[0])
+        sub2_sigs: list[tuple[str, int, tuple[int, int, int]]] = []
+        for sub2_name, sub2_mtime, sub2_path in sub2_dirs:
+            s2_has_pq, s2_has_children, s2_pq_sig, _sub3_dirs = _scan_dir_parquet_sig(
+                sub2_path
+            )
+            if s2_has_pq:
+                has_parquet = True
+            elif s2_has_children:
+                nested_unknown = True
+            sub2_sigs.append((sub2_name, sub2_mtime, s2_pq_sig))
+        sub1_sigs.append((sub1_name, sub1_mtime, s1_pq_sig, tuple(sub2_sigs)))
+    if not has_parquet and nested_unknown:
+        has_parquet = next(dataset_dir.rglob("*.parquet"), None) is not None
+    sig: tuple[object, ...] = (
+        root_stat.st_mtime_ns,
+        meta_sig,
+        direct_sig,
+        tuple(sub1_sigs),
+    )
+    return has_parquet, sig
+
+
+def _inspect_corpus_views(
+    root: Path,
+) -> tuple[tuple[object, ...], list[tuple[str, str]]]:
+    """Compute generation fingerprint and available `(view_name, glob)` pairs."""
+    fp_parts: list[object] = []
     available: list[tuple[str, str]] = []
     for view, provider, dataset in _ALL_VIEWS:
         dataset_dir = (
@@ -173,13 +323,88 @@ def _available_view_globs_for_root(root: Path) -> list[tuple[str, str]]:
             if provider == GOLD_PROVIDER
             else CorpusStore.silver_dir(root, provider, dataset)
         )
-        if (
-            not dataset_dir.is_dir()
-            or next(dataset_dir.rglob("*.parquet"), None) is None
-        ):
-            continue
-        glob = _escape_glob(dataset_dir.as_posix()) + "/**/*.parquet"
-        available.append((view, glob))
+        has_pq, sig = _scan_dataset_generation(dataset_dir)
+        fp_parts.append((view, has_pq, sig))
+        if has_pq:
+            glob = _escape_glob(dataset_dir.as_posix()) + "/**/*.parquet"
+            available.append((view, glob))
+    return tuple(fp_parts), available
+
+
+def corpus_fs_generation(root: Path) -> str:
+    """Return a compact sub-ms SHA-256 generation digest for published Parquet views."""
+    resolved = Path(root).expanduser().resolve(strict=False)
+    fp, _available = _inspect_corpus_views(resolved)
+    return hashlib.sha256(repr(fp).encode()).hexdigest()[:16]
+
+
+def _get_reader_pool(root: Path) -> queue.LifoQueue[_PooledReader]:
+    with _pool_lock:
+        pool = _reader_pools.get(root)
+        if pool is None:
+            pool = queue.LifoQueue(maxsize=_READER_POOL_MAXSIZE)
+            _reader_pools[root] = pool
+        return pool
+
+
+def _cleanup_temp_objects(con: duckdb.DuckDBPyConnection) -> bool:
+    """Drop lingering `temp.main.*` tables/views before returning a connection."""
+    try:
+        rows = con.execute(
+            "SELECT table_name, table_type FROM information_schema.tables "
+            "WHERE table_catalog = 'temp' AND table_schema = 'main'"
+        ).fetchall()
+        for name, ttype in rows:
+            quoted = '"' + str(name).replace('"', '""') + '"'
+            if str(ttype).upper() == "VIEW":
+                con.execute(f"DROP VIEW IF EXISTS temp.main.{quoted}")
+            else:
+                con.execute(f"DROP TABLE IF EXISTS temp.main.{quoted}")
+    except duckdb.Error as exc:
+        logger.warning("corpus pool temp cleanup failed, discarding conn: {}", exc)
+        return False
+    return True
+
+
+def _create_pooled_reader(
+    root: Path,
+    fingerprint: tuple[object, ...],
+    available: list[tuple[str, str]],
+) -> _PooledReader:
+    con = duckdb.connect(":memory:")
+    try:
+        apply_resource_limits(con, root / "tmp")
+        created = _register_parquet_views(
+            con, drop_missing=True, available_globs=available
+        )
+        if created == 0:
+            raise FileNotFoundError(f"no published silver/gold parquet under {root}")
+    except BaseException:
+        con.close()
+        raise
+    return _PooledReader(con=con, fingerprint=fingerprint, root=root)
+
+
+def reset_reader_pool() -> None:
+    """Drain and close all pooled DuckDB reader connections."""
+    with _pool_lock:
+        pools = list(_reader_pools.values())
+        _reader_pools.clear()
+    for pool in pools:
+        while True:
+            try:
+                entry = pool.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                entry.con.close()
+            except duckdb.Error:
+                pass
+
+
+def _available_view_globs_for_root(root: Path) -> list[tuple[str, str]]:
+    """Return `(view_name, parquet_glob)` without opening `checkpoint.db`."""
+    _fp, available = _inspect_corpus_views(root)
     return available
 
 
@@ -321,33 +546,97 @@ def connect_lockfree(
     return con
 
 
+def _safe_close(con: duckdb.DuckDBPyConnection) -> None:
+    try:
+        con.close()
+    except duckdb.Error:
+        pass
+
+
+def _checkout_pooled_reader(
+    root: Path,
+    fp: tuple[object, ...],
+    available: list[tuple[str, str]],
+) -> tuple[_PooledReader, queue.LifoQueue[_PooledReader]]:
+    pool = _get_reader_pool(root)
+    try:
+        candidate = pool.get_nowait()
+    except queue.Empty:
+        candidate = None
+    if candidate is not None:
+        if candidate.fingerprint == fp:
+            return candidate, pool
+        try:
+            created = _register_parquet_views(
+                candidate.con,
+                drop_missing=True,
+                available_globs=available,
+            )
+            if created > 0:
+                candidate.fingerprint = fp
+                return candidate, pool
+        except duckdb.Error as exc:
+            logger.warning("corpus pool refresh failed, rebuilding: {}", exc)
+        _safe_close(candidate.con)
+    return _create_pooled_reader(root, fp, available), pool
+
+
+def _checkin_pooled_reader(
+    entry: _PooledReader, pool: queue.LifoQueue[_PooledReader] | None
+) -> None:
+    if _cleanup_temp_objects(entry.con) and pool is not None:
+        try:
+            pool.put_nowait(entry)
+        except queue.Full:
+            _safe_close(entry.con)
+    else:
+        _safe_close(entry.con)
+
+
 @contextmanager
 def reader(
     settings: Settings | None = None, *, attach_sqlite: bool = False
 ) -> Generator[duckdb.DuckDBPyConnection | None]:
     """
-    请求域无锁只读连接：`:memory:` 直读已发布 Parquet 视图，缺席降级 None。
+    请求域无锁只读连接：池化 `:memory:` 直读已发布 Parquet 视图，缺席降级 None。
 
     不打开持久化 `corpus.duckdb`，因此不会与 `build_corpus_duckdb` / 08:10
-    remat 互相阻塞；按请求开合，不缓存进程级连接。默认不 ATTACH SQLite
-    （仅显式 ``attach_sqlite=True`` 的独立 CLI 跨面对账才挂只读 SQLite 面）。
+    remat 互相阻塞。默认走有界进程内连接池（按数据集 1 级扫描指纹按需刷新
+    视图，归还时清理 `temp.main.*`）；显式 ``attach_sqlite=True`` 始终走非
+    池化独享连接，避免双 `libsqlite3` 干扰。
     """
-    con: duckdb.DuckDBPyConnection | None
+    if attach_sqlite:
+        con: duckdb.DuckDBPyConnection | None
+        try:
+            con = connect_lockfree(settings or get_settings(), attach_sqlite=True)
+        except (duckdb.Error, OSError) as exc:
+            logger.warning("corpus reader degraded: {}", exc)
+            con = None
+        try:
+            yield con
+        finally:
+            if con is not None:
+                _safe_close(con)
+        return
+
+    entry: _PooledReader | None = None
+    pool: queue.LifoQueue[_PooledReader] | None = None
     try:
         resolved = settings or get_settings()
-        con = (
-            connect_lockfree(resolved, attach_sqlite=True)
-            if attach_sqlite
-            else connect_lockfree(resolved)
-        )
+        root = resolved.corpus_root.expanduser().resolve(strict=False)
+        fp, available = _inspect_corpus_views(root)
+        if available:
+            entry, pool = _checkout_pooled_reader(root, fp, available)
     except (duckdb.Error, OSError) as exc:
         logger.warning("corpus reader degraded: {}", exc)
-        con = None
+        if entry is not None:
+            _safe_close(entry.con)
+        entry = None
     try:
-        yield con
+        yield entry.con if entry is not None else None
     finally:
-        if con is not None:
-            con.close()
+        if entry is not None:
+            _checkin_pooled_reader(entry, pool)
 
 
 def hist_matches_count(con: duckdb.DuckDBPyConnection) -> int | None:

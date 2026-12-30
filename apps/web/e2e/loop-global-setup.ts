@@ -17,7 +17,7 @@ export default function globalSetup(): void {
 	rmSync(corpusRoot, { recursive: true, force: true });
 	execSync("uv run --no-sync python -m goalx_backend.cli migrate", {
 		cwd: path.resolve(import.meta.dirname, "../../.."),
-		env: { ...process.env, GOALX_DB_PATH: dbPath },
+		env: { ...process.env, GOALX_STORAGE_MODE: "legacy", GOALX_DB_PATH: dbPath },
 		encoding: "utf8",
 		stdio: "pipe",
 	});

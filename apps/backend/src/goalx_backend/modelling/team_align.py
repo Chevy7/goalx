@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import results as rs_store
-from goalx_backend.db import atomic
+from goalx_backend.db import atomic, table_exists
 
 # identity 票 02：align-report 辅线守门阈值——覆盖率低于此值报 degraded
 # （起步 0.95，达标后收紧）
@@ -696,3 +696,15 @@ def english_aliases_for_team(conn: sqlite3.Connection, team_id: int) -> set[str]
             (team_id,),
         )
     }
+
+
+def team_aliases_watermark(conn: sqlite3.Connection) -> str:
+    """Return a compact watermark across `team_aliases` incl. in-place edits."""
+    if not table_exists(conn, "team_aliases"):
+        return "missing"
+    r = conn.execute(
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(team_id), 0), "
+        "COALESCE(SUM(length(alias) + length(source)), 0), "
+        "COALESCE(MIN(alias), ''), COALESCE(MAX(alias), '') FROM team_aliases"
+    ).fetchone()
+    return f"ta:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}:{r[5]}"

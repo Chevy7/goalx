@@ -603,11 +603,6 @@ def _evaluate_pool_period(
         rollover_threshold=period.rollover_wakeup_threshold,
         base_ratio=period.base_prize_pool_ratio,
     )
-    total_pool = (
-        period.total_pool_sales_yuan * period.base_prize_pool_ratio
-        + period.rollover_yuan
-        + period.bonus_yuan
-    )
     eff_return_ratio = eff_ratio_opt if eff_ratio_opt is not None else 0.0
     if regime != "active":
         return _empty_pool_row(period, "dormant", eff_return_ratio)
@@ -619,18 +614,31 @@ def _evaluate_pool_period(
         period.overdispersion_kappa,
         universe_size=period.universe_size,
     )
+    from goalx_backend.betting.pool_strategy import (  # noqa: PLC0415
+        POOL_UNIT_BASE_CAP,
+        expected_diluted_tier_payout,
+    )
+
     n_public_tickets = period.total_pool_sales_yuan / float(BASE_TICKET_YUAN)
     max_combos = int(period.budget_yuan // period.stake_per_combo)
-    my_units = period.stake_per_combo / float(BASE_TICKET_YUAN)
+    my_units = max(1, round(period.stake_per_combo / float(BASE_TICKET_YUAN)))
+    base_fund = (
+        period.total_pool_sales_yuan * period.base_prize_pool_ratio
+        + period.rollover_yuan
+    )
 
     scored: list[tuple[float, int]] = []
     for idx, (p_true, q_share) in enumerate(zip(period.true_probs, q_adj, strict=True)):
-        # 含自身注额入池稀释项：total_pool * m_c / (N * q_c + m_c)
-        diluted_prize = (total_pool * my_units) / (
-            n_public_tickets * q_share + my_units
+        # 泊松分奖稀释 + 单注 ¥5M 基本奖金封顶 + 超 ¥10,000 扣 20% 税（无 Jensen 偏差）
+        expected_net_if_hit = expected_diluted_tier_payout(
+            n_public_tickets * q_share,
+            my_units,
+            base_fund,
+            POOL_UNIT_BASE_CAP,
+            fund_bonus=period.bonus_yuan,
+            apply_tax=True,
         )
-        _, net_if_hit = tax_on_prize(diluted_prize)
-        ev_yuan = p_true * net_if_hit - period.stake_per_combo
+        ev_yuan = p_true * expected_net_if_hit - period.stake_per_combo
         if ev_yuan > 0.0:
             scored.append((ev_yuan, idx))
     scored.sort(reverse=True)
@@ -643,10 +651,10 @@ def _evaluate_pool_period(
         and period.winning_combo_index in selected
     ):
         win_idx = period.winning_combo_index
-        gross_prize = round(
-            (total_pool * my_units) / (n_public_tickets * q_adj[win_idx] + my_units),
-            2,
-        )
+        denom = n_public_tickets * q_adj[win_idx] + my_units
+        base_unit = min(POOL_UNIT_BASE_CAP, base_fund / denom)
+        bonus_unit = period.bonus_yuan / denom if period.bonus_yuan > 0.0 else 0.0
+        gross_prize = round(my_units * (base_unit + bonus_unit), 2)
     tax, net_prize = tax_on_prize(gross_prize)
     bet = (
         TaxedBet(

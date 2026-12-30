@@ -1550,12 +1550,13 @@ export const poolPeriodDetailFixture = {
 	state: null,
 	shares_captured_at: "2026-09-18T06:30:00Z",
 	caliber:
-		"概率 = 模型（映射场次有赛前 Forecast 时）或期次页三向欧指去水；份额 = 实测人气（源B 停采前存量）或 JC 官方赔率去水隐含投影（P0，share_source=projected 标注，非实测；官方仅开奖后 published 数据）；估计派彩赔率 = 返奖率 65% ÷ 份额（抽水折算）；EV = 概率 × 估计赔率 − 1（缺份额不可算），份额为投影时 EV 门槛不放宽、读数自带投影不确定性，未建模 price impact 与分彩风险。",
+		"概率 = 模型（映射场次有赛前 Forecast 时）或期次页三向欧指去水；份额 = 实测人气（源B 停采前存量）或 JC 官方赔率去水隐含代理（share_source=diagnostic_proxy_share 标注，非实测；官方仅开奖后 published 数据）；估计派彩赔率 = 返奖率 65% ÷ 份额（抽水折算）；EV = 概率 × 估计赔率 − 1（缺份额不可算），份额为代理时 EV 门槛不放宽、读数自带投影不确定性，未建模 price impact 与分彩风险。",
 	pool_regime: "dormant",
 	effective_return_ratio: null,
 	bonus_yuan: null,
 	share_snapshot_count: 1,
 	share_drift: {},
+	state_is_pre_sale_safe: false,
 } satisfies PoolPeriodDetail;
 
 // --- 票 10：goals4 四场进球 mock 面（联合=格聚合可验） ---
@@ -1637,6 +1638,7 @@ export const goals4PeriodDetailFixture = {
 	bonus_yuan: null,
 	share_snapshot_count: 0,
 	share_drift: {},
+	state_is_pre_sale_safe: false,
 } satisfies PoolPeriodDetail;
 
 /** 池票预览/创建请求体（支持 ttt14/pick9 复式胆拖与 goals4）。 */
@@ -1845,6 +1847,9 @@ handlers.push(
 				hit_prob: Number(prob.toFixed(6)),
 				est_odds: Number(odds.toFixed(2)),
 				ev: Number((prob * odds - 1).toFixed(4)),
+				share_source: "measured",
+				valuation_model: "legacy_heuristic",
+				actuarial: null,
 			};
 		};
 		const variants = [];
@@ -1862,6 +1867,59 @@ handlers.push(
 			base: ticket(basePicks, []),
 			variants,
 			caliber: COLD_CALIBER_TEXT,
+		});
+	}),
+	http.post("*/api/v1/pool/evaluate-slip", async ({ request }) => {
+		const body = (await request.json()) as {
+			market_code?: "ttt14" | "pick9";
+			picks?: Record<string, string[]>;
+			estimated_sales_amount?: number;
+			rollover_in?: number;
+			bonus_1?: number;
+			multiple?: number;
+		};
+		const game = body.market_code ?? "ttt14";
+		const sales = body.estimated_sales_amount ?? 40_000_000;
+		const rollover = body.rollover_in ?? 0;
+		const bonus1 = body.bonus_1 ?? 0;
+		const multiple = body.multiple ?? 1;
+		const picks = body.picks ?? {};
+		const combos =
+			game === "ttt14"
+				? Object.values(picks).reduce((acc, codes) => acc * Math.max(1, codes.length), 1)
+				: Math.max(1, Object.values(picks).length - 8);
+		const stake = combos * multiple * 2;
+		const fund1Base = (game === "ttt14" ? 0.448 : 0.64) * sales + rollover;
+		const fund2Base = game === "ttt14" ? 0.192 * sales : 0;
+		const boost = (rollover + bonus1) / Math.max(1, sales);
+		const tier1Exp = stake * (0.25 + 0.5 * boost);
+		const tier2Exp = game === "ttt14" ? stake * 0.12 : 0;
+		const preTax = tier1Exp + tier2Exp;
+		return HttpResponse.json({
+			game,
+			valuation_model: "actuarial",
+			estimation_method: combos > 5000 ? "importance_sampling" : "exact",
+			share_source: "measured",
+			combination_count: combos,
+			multiple,
+			stake,
+			fund_1_base: fund1Base,
+			fund_1_bonus: bonus1,
+			fund_2_base: fund2Base,
+			fund_2_bonus: 0,
+			tier1_hit_prob: 0.0001,
+			tier2_only_hit_prob: game === "ttt14" ? 0.002 : 0,
+			tier1_expected_payout: Number(tier1Exp.toFixed(4)),
+			tier2_expected_payout: Number(tier2Exp.toFixed(4)),
+			expected_pre_tax_return: Number(preTax.toFixed(4)),
+			expected_tax_withheld: 0,
+			expected_after_tax_return: Number(preTax.toFixed(4)),
+			roi: Number(((preTax - stake) / Math.max(1, stake)).toFixed(6)),
+			downside_quantiles: { p05: 0, p25: 0, p50: 0, p75: 0, p95: 0 },
+			ev_sensitivity_low: null,
+			ev_sensitivity_high: null,
+			tier1_states_evaluated: combos,
+			tier2_states_evaluated: game === "ttt14" ? combos * 28 : 0,
 		});
 	}),
 	http.post("*/api/v1/pool-sync/run", () => HttpResponse.json(poolSyncStatusFixture)),
@@ -1901,6 +1959,9 @@ handlers.push(
 				hit_prob: Number(prob.toFixed(6)),
 				est_odds: Number(odds.toFixed(2)),
 				ev: Number((prob * odds - 1).toFixed(4)),
+				share_source: "measured",
+				valuation_model: "legacy_heuristic",
+				actuarial: null,
 			};
 		};
 		if (risk === "steady") {

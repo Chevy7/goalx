@@ -34,7 +34,7 @@ from pydantic import BaseModel
 
 from goalx_backend import odds_math as om
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
 if TYPE_CHECKING:  # 仅类型标注（本模块与 modelling 有局部导入环）
@@ -48,6 +48,10 @@ _WDL_TO_HAD = {"3": "h", "1": "d", "0": "a"}
 _HAD_TO_WDL = {v: k for k, v in _WDL_TO_HAD.items()}
 # 传统足彩规则返奖率（研究 03 §0：64% 当期 + 1% 调节基金）
 POOL_RETURN_RATE = 0.65
+# 代理公众份额（JC 去水隐含）默认相对不确定度（±15% 敏感性区间）
+PROXY_SHARE_UNCERTAINTY = 0.15
+# 共享代理标记字面量：严禁冒充实测公众份额
+DIAGNOSTIC_PROXY_SHARE = "diagnostic_proxy_share"
 # 冷门阈值：公众份额 < 25% 计冷选项（v2 判定/生成器口径，前端同值镜像；
 # evaluation/pool_replay 复验同源引用——单一正典在数据域，api 层再分发）
 COLD_SHARE_MAX = 0.25
@@ -95,6 +99,23 @@ class PoolSyncStats:
     # 预期当期面空的缺账（ingest-orchestration 票 02；防断供 4 个月重演）。
     # 元素=玩法码（sfc/jqc）或面哨兵 "sfc_last_draw"（票 03：上期彩果面）
     empty_markets: list[str] = field(default_factory=list)
+
+
+def pool_watermark(conn: sqlite3.Connection) -> str:
+    """Return a compact watermark string across pool period/match tables."""
+    parts: list[str] = []
+    if table_exists(conn, "pool_periods"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(sales_deadline), '') "
+            "FROM pool_periods"
+        ).fetchone()
+        parts.append(f"pp:{r[0]}:{r[1]}:{r[2]}")
+    if table_exists(conn, "pool_matches"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM pool_matches"
+        ).fetchone()
+        parts.append(f"pm:{r[0]}:{r[1]}")
+    return "|".join(parts)
 
 
 # --- 写路径（ingest / AI 代采） ---
@@ -375,30 +396,104 @@ def pool_period_deadline(conn: sqlite3.Connection, pool_period_id: int) -> str |
 # --- 读路径（API 视图组装） ---
 
 
-def list_pool_periods(
-    conn: sqlite3.Connection, market_code: str = "ttt14"
+def _escape_like(raw: str) -> str:
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def list_pool_periods(  # noqa: PLR0913 - 期次列表过滤/分页/轻量摘要读口
+    conn: sqlite3.Connection,
+    market_code: str = "ttt14",
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    status: str | None = None,
+    summary_only: bool = False,
+    q: str | None = None,
+    now_iso: str | None = None,
 ) -> list[sqlite3.Row]:
-    """期次列表（含场次数/最新份额快照时点/资金状态/开赛窗口）。"""
-    return conn.execute(
-        """
+    """期次列表（CTE 预聚合场次数/份额时点/开赛窗口，支持分页、状态与期号检索）。"""
+    where_clauses = ["p.market_code = ?"]
+    params: list[object] = [market_code]
+
+    if q is not None and q.strip():
+        where_clauses.append("p.period_no LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(q.strip())}%")
+
+    if status == "unknown":
+        where_clauses.append("(ma.last_kickoff IS NULL OR ma.last_kickoff = '')")
+    elif status == "finished":
+        cutoff = now_iso or utc_now_iso()
+        where_clauses.append(
+            "ma.last_kickoff IS NOT NULL AND ma.last_kickoff != '' "
+            "AND ma.last_kickoff <= ?"
+        )
+        params.append(cutoff)
+    elif status == "on_sale":
+        cutoff = now_iso or utc_now_iso()
+        where_clauses.append(
+            "ma.last_kickoff IS NOT NULL AND ma.last_kickoff != '' "
+            "AND ma.last_kickoff > ?"
+        )
+        params.append(cutoff)
+
+    if summary_only:
+        state_select = (
+            "st.sales_amount, st.rollover_in, NULL AS prize_tiers, "
+            "json_extract("
+            "  CASE WHEN json_valid(st.prize_tiers) THEN st.prize_tiers END, "
+            "  '$.bonus_yuan'"
+            ") AS bonus_yuan_raw, "
+            "json_extract("
+            "  CASE WHEN json_valid(st.prize_tiers) THEN st.prize_tiers END, "
+            "  '$.source'"
+            ") AS state_source, "
+            "CASE WHEN st.pool_period_id IS NOT NULL "
+            "THEN 1 ELSE 0 END AS has_state_row"
+        )
+    else:
+        state_select = (
+            "st.sales_amount, st.rollover_in, st.prize_tiers, "
+            "NULL AS bonus_yuan_raw, NULL AS state_source, "
+            "CASE WHEN st.pool_period_id IS NOT NULL "
+            "THEN 1 ELSE 0 END AS has_state_row"
+        )
+
+    sql = f"""
+        WITH match_agg AS (
+            SELECT pool_period_id,
+                   COUNT(*) AS match_count,
+                   MIN(kickoff_utc) AS first_kickoff,
+                   MAX(kickoff_utc) AS last_kickoff
+            FROM pool_matches
+            GROUP BY pool_period_id
+        ),
+        share_agg AS (
+            SELECT pool_period_id,
+                   MAX(captured_at) AS shares_captured_at
+            FROM public_shares
+            GROUP BY pool_period_id
+        )
         SELECT p.id, p.period_no, p.sales_deadline,
-               (SELECT COUNT(*) FROM pool_matches m WHERE m.pool_period_id = p.id)
-                   AS match_count,
-               (SELECT MAX(captured_at) FROM public_shares s
-                 WHERE s.pool_period_id = p.id) AS shares_captured_at,
-               st.sales_amount, st.rollover_in, st.prize_tiers,
+               COALESCE(ma.match_count, 0) AS match_count,
+               sa.shares_captured_at,
+               {state_select},
                st.published_at AS sales_published_at,
-               (SELECT MIN(kickoff_utc) FROM pool_matches m
-                 WHERE m.pool_period_id = p.id) AS first_kickoff,
-               (SELECT MAX(kickoff_utc) FROM pool_matches m
-                 WHERE m.pool_period_id = p.id) AS last_kickoff
+               ma.first_kickoff,
+               ma.last_kickoff
         FROM pool_periods p
+        LEFT JOIN match_agg ma ON ma.pool_period_id = p.id
+        LEFT JOIN share_agg sa ON sa.pool_period_id = p.id
         LEFT JOIN pool_states st ON st.pool_period_id = p.id
-        WHERE p.market_code = ?
+        WHERE {" AND ".join(where_clauses)}
         ORDER BY p.period_no DESC
-        """,
-        (market_code,),
-    ).fetchall()
+    """  # noqa: S608 - 仅静态 SQL 片段与参数化占位符
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([limit, max(0, offset)])
+    elif offset > 0:
+        sql += " LIMIT -1 OFFSET ?"
+        params.append(offset)
+    return conn.execute(sql, tuple(params)).fetchall()
 
 
 def pool_matches_for_period(
@@ -416,38 +511,114 @@ def pool_matches_for_period(
 
 
 def latest_shares_for_period(
-    conn: sqlite3.Connection, pool_period_id: int
+    conn: sqlite3.Connection,
+    pool_period_id: int,
+    *,
+    cutoff_utc: str | None = None,
 ) -> dict[int, dict[str, float]]:
-    """每场最新一版估计份额（官方池码 → 份额）。"""
+    """
+    每场最新一版估计份额（官方池码 → 份额）。
+
+    传入 ``cutoff_utc`` 时严格按 UTC-aware ``datetime`` 过滤
+    ``captured_at <= cutoff_utc``，消除非零时区偏移与赛后/停售后快照泄漏。
+    """
+    if cutoff_utc is None:
+        rows = conn.execute(
+            """
+            SELECT s.match_seq, s.selection_code, s.share
+            FROM public_shares s
+            JOIN (
+                SELECT match_seq, MAX(captured_at) AS latest
+                FROM public_shares
+                WHERE pool_period_id = ? AND origin = 'estimated'
+                GROUP BY match_seq
+            ) latest ON latest.match_seq = s.match_seq AND latest.latest = s.captured_at
+            WHERE s.pool_period_id = ? AND s.origin = 'estimated'
+            """,
+            (pool_period_id, pool_period_id),
+        ).fetchall()
+        out: dict[int, dict[str, float]] = {}
+        for row in rows:
+            out.setdefault(int(row["match_seq"]), {})[str(row["selection_code"])] = (
+                float(row["share"])
+            )
+        return out
+
+    cutoff_dt = _parse_utc_dt(cutoff_utc)
+    if cutoff_dt is None:
+        return {}
     rows = conn.execute(
         """
-        SELECT s.match_seq, s.selection_code, s.share
-        FROM public_shares s
-        JOIN (
-            SELECT match_seq, MAX(captured_at) AS latest
-            FROM public_shares
-            WHERE pool_period_id = ? AND origin = 'estimated'
-            GROUP BY match_seq
-        ) latest ON latest.match_seq = s.match_seq AND latest.latest = s.captured_at
-        WHERE s.pool_period_id = ? AND s.origin = 'estimated'
+        SELECT match_seq, selection_code, share, captured_at
+        FROM public_shares
+        WHERE pool_period_id = ? AND origin = 'estimated'
         """,
-        (pool_period_id, pool_period_id),
+        (pool_period_id,),
     ).fetchall()
-    out: dict[int, dict[str, float]] = {}
+    latest_ts: dict[int, datetime] = {}
+    out_pit: dict[int, dict[str, float]] = {}
     for row in rows:
-        out.setdefault(int(row["match_seq"]), {})[str(row["selection_code"])] = float(
-            row["share"]
-        )
-    return out
+        obs_dt = _parse_utc_dt(str(row["captured_at"]))
+        if obs_dt is None or obs_dt > cutoff_dt:
+            continue
+        seq = int(row["match_seq"])
+        prev = latest_ts.get(seq)
+        if prev is None or obs_dt > prev:
+            latest_ts[seq] = obs_dt
+            out_pit[seq] = {str(row["selection_code"]): float(row["share"])}
+        elif obs_dt == prev:
+            out_pit[seq][str(row["selection_code"])] = float(row["share"])
+    return out_pit
+
+
+def is_pool_state_visible_asof(row: sqlite3.Row, cutoff_utc: str) -> bool:
+    """
+    判定 ``pool_states`` 行在售前 ``cutoff_utc`` 时点是否合法可见（严格 PIT）。
+
+    - ``published_at`` 存在：须可解析为 UTC-aware 且 ``<= cutoff_utc``；
+    # 仅日精度 published_date（北京日历日）：仅在严格早于截止北京日历日时可见
+    # （当日开奖时刻未知，默认屏蔽以防开奖后销量/pool_after 泄漏）；
+    - 两者皆空：售前口径 fail-closed 屏蔽。
+    """
+    cutoff_dt = _parse_utc_dt(cutoff_utc)
+    if cutoff_dt is None:
+        return False
+    pub_at = row["published_at"]
+    if pub_at is not None and str(pub_at).strip():
+        pub_dt = _parse_utc_dt(str(pub_at))
+        return pub_dt is not None and pub_dt <= cutoff_dt
+    pub_date_raw = (
+        row["published_date"] if "published_date" in row.keys() else None  # noqa: SIM118
+    )
+    if pub_date_raw is not None and str(pub_date_raw).strip():
+        try:
+            pub_date = datetime.fromisoformat(str(pub_date_raw).strip()).date()
+        except ValueError:
+            return False
+        return pub_date < cutoff_dt.astimezone(CST).date()
+    return False
 
 
 def pool_state_for_period(
-    conn: sqlite3.Connection, pool_period_id: int
+    conn: sqlite3.Connection,
+    pool_period_id: int,
+    *,
+    cutoff_utc: str | None = None,
 ) -> sqlite3.Row | None:
-    """一期资金状态（无 AI 代采/官方数据时 None）。"""
-    return conn.execute(
+    """
+    一期资金状态（无 AI 代采/官方数据时 None）。
+
+    传入 ``cutoff_utc`` 时屏蔽一切发布于截止时刻之后的开奖后行
+    （防止官方 ``sales_amount`` 与 ``pool_after`` 误入售前估值）。
+    """
+    row = conn.execute(
         "SELECT * FROM pool_states WHERE pool_period_id = ?", (pool_period_id,)
     ).fetchone()
+    if row is None:
+        return None
+    if cutoff_utc is not None and not is_pool_state_visible_asof(row, cutoff_utc):
+        return None
+    return row
 
 
 def pool_period_with_state(
@@ -885,8 +1056,12 @@ class PoolSelectionView(BaseModel):
     label: str
     prob: float | None = None  # 概率（ttt14: 模型/欧指去水；goals4: 仅模型档位边际）
     prob_source: str  # model | euro_devig | none
-    share: float | None = None  # 公众份额（实测=源B 存量；缺位时投影 P0 填充）
-    share_source: str = "none"  # measured | projected | none（票 07：投影不冒充实测）
+    share: float | None = None  # 公众份额（实测=源B 存量；缺位时用去水代理）
+    # measured | diagnostic_proxy_share | none（严禁代理份额冒充实测）
+    share_source: str = "none"
+    share_uncertainty: float | None = None  # 代理份额相对不确定度（实测为 None）
+    share_low: float | None = None  # 份额敏感性下界（代理份额附带）
+    share_high: float | None = None  # 份额敏感性上界（代理份额附带）
     implied_odds: float | None = None  # 估计派彩赔率 = 返奖率/share
     ev: float | None = None  # p × 估计赔率 − 1（缺份额 None）
 
@@ -992,9 +1167,21 @@ def _wdl_selection_views(
         share_source = (
             "measured"
             if code in shares_seq
-            else "projected"
+            else DIAGNOSTIC_PROXY_SHARE
             if share is not None
             else "none"
+        )
+        is_proxy = share_source == DIAGNOSTIC_PROXY_SHARE and share is not None
+        share_uncertainty = PROXY_SHARE_UNCERTAINTY if is_proxy else None
+        share_low = (
+            round(max(1e-6, share * (1.0 - PROXY_SHARE_UNCERTAINTY)), 4)
+            if is_proxy
+            else None
+        )
+        share_high = (
+            round(min(1.0, share * (1.0 + PROXY_SHARE_UNCERTAINTY)), 4)
+            if is_proxy
+            else None
         )
         implied = parimutuel_odds(share) if share else None
         ev = (
@@ -1010,6 +1197,9 @@ def _wdl_selection_views(
                 prob_source=source,
                 share=round(share, 4) if share is not None else None,
                 share_source=share_source,
+                share_uncertainty=share_uncertainty,
+                share_low=share_low,
+                share_high=share_high,
                 implied_odds=round(implied, 2) if implied else None,
                 ev=round(ev, 4) if ev is not None else None,
             )
@@ -1057,21 +1247,36 @@ def _goals4_selection_views(
     return selection_views
 
 
+def effective_presale_cutoff(now_iso: str, sales_deadline: str | None) -> str:
+    """售前观测截止时刻 = min(now, sales_deadline)（无法解析时保守保留 now）。"""
+    if sales_deadline is None:
+        return now_iso
+    now_dt = _parse_utc_dt(now_iso)
+    dl_dt = _parse_utc_dt(sales_deadline)
+    if now_dt is not None and dl_dt is not None and dl_dt < now_dt:
+        return sales_deadline
+    return now_iso
+
+
 def match_views(
     conn: sqlite3.Connection, pool_period_id: int, now: str
 ) -> list[PoolMatchView]:
     """期次 → 选择档视图列表（ttt14 三向 / goals4 进球档；详情与生成器共用）。"""
     market_code = market_code_for_period(conn, pool_period_id)
-    shares = latest_shares_for_period(conn, pool_period_id)
+    deadline = pool_period_deadline(conn, pool_period_id)
+    cutoff_utc = effective_presale_cutoff(now, deadline)
+    shares = latest_shares_for_period(conn, pool_period_id, cutoff_utc=cutoff_utc)
     views: list[PoolMatchView] = []
     for row, fixture_id in match_rows_with_fixture_ids(conn, pool_period_id):
         seq = int(row["match_seq"])
         shares_seq = shares.get(seq, {})
         goals4_joint: dict[str, dict[str, float]] | None = None
         if market_code == "goals4":
-            selection_views = _goals4_selection_views(conn, fixture_id, shares_seq, now)
+            selection_views = _goals4_selection_views(
+                conn, fixture_id, shares_seq, cutoff_utc
+            )
             if fixture_id is not None:
-                joint = model_goals4_joint_for_fixture(conn, fixture_id, now)
+                joint = model_goals4_joint_for_fixture(conn, fixture_id, cutoff_utc)
                 if joint is not None:
                     goals4_joint = {
                         h: {a: round(p, 6) for a, p in row.items()}
@@ -1079,7 +1284,7 @@ def match_views(
                     }
         else:
             selection_views = _wdl_selection_views(
-                conn, row, fixture_id, shares_seq, now
+                conn, row, fixture_id, shares_seq, cutoff_utc
             )
         views.append(
             PoolMatchView(
@@ -1124,6 +1329,42 @@ def extract_bonus_yuan(prize_tiers_raw: object) -> float:
         if isinstance(val, int | float) and not isinstance(val, bool) and val >= 0:
             return float(val)
     return 0.0
+
+
+def extract_bonus_split(prize_tiers_raw: object) -> dict[str, float | None]:
+    """安全提取专项派奖的一/二等奖分拆金额与独立封顶。"""
+    out: dict[str, float | None] = {
+        "bonus_1": 0.0,
+        "bonus_2": 0.0,
+        "bonus_1_cap": None,
+        "bonus_2_cap": None,
+    }
+    if prize_tiers_raw is None:
+        return out
+    data: object = prize_tiers_raw
+    if isinstance(prize_tiers_raw, str):
+        try:
+            data = json.loads(prize_tiers_raw)
+        except json.JSONDecodeError:
+            return out
+    if not isinstance(data, Mapping):
+        return out
+    for key, cap_key in (("bonus_1", "bonus_1_cap"), ("bonus_2", "bonus_2_cap")):
+        val = data.get(key)
+        if isinstance(val, int | float) and not isinstance(val, bool) and val >= 0:
+            out[key] = float(val)
+        cap_val = data.get(cap_key)
+        if (
+            isinstance(cap_val, int | float)
+            and not isinstance(cap_val, bool)
+            and cap_val > 0
+        ):
+            out[cap_key] = float(cap_val)
+    if (out["bonus_1"] or 0.0) == 0.0 and (out["bonus_2"] or 0.0) == 0.0:
+        total = data.get("bonus_yuan")
+        if isinstance(total, int | float) and not isinstance(total, bool) and total > 0:
+            out["bonus_1"] = float(total)
+    return out
 
 
 def public_share_snapshot_count(

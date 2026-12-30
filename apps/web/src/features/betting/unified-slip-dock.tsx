@@ -889,7 +889,14 @@ export function UnifiedSlipDock() {
 									) : null}
 									<div className="flex items-center justify-between gap-2">
 										<span className="text-muted-foreground">
-											方法：{kellyQuery.data.method === "exact_joint" ? "精确联合分布" : "前10联合+逐组封顶"}
+											方法：
+											{kellyQuery.data.method === "exact_state_tree"
+												? "精确赛果状态树"
+												: kellyQuery.data.method === "stratified_mc"
+													? "分层蒙特卡洛"
+													: kellyQuery.data.method === "exact_joint"
+														? "精确联合分布"
+														: "前10联合+逐组封顶"}
 										</span>
 										<button
 											type="button"
@@ -970,8 +977,10 @@ export function UnifiedSlipDock() {
 									))}
 								</ul>
 							) : (
-								<p className="text-[11px] text-muted-foreground">
-									{companionQuery.data?.empty_reason ?? "当前暂无满足尖锐锚与摩擦阈值的伴侣腿。"}
+								<p data-testid="companion-empty-reason" className="text-[11px] text-muted-foreground">
+									{companionQuery.data?.empty_reason === "no_positive_companion_leg"
+										? "当前暂无满足双正边（EV_lower > 0）与整票准入条件的伴侣腿。"
+										: (companionQuery.data?.empty_reason ?? "当前暂无满足尖锐锚与摩擦阈值的伴侣腿。")}
 								</p>
 							)}
 						</div>

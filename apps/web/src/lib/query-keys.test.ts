@@ -69,13 +69,13 @@ describe("query-keys 注册表（票 07）", () => {
 		expect(poolPeriodDetailKey("2026-095").slice(0, prefix.length)).toEqual(prefix);
 	});
 
-	it("todayFixturesKey 双键合一：1 日与 3 日是两把键、与 goals 窗不撞，且区分 venue/leagues", () => {
+	it("todayFixturesKey 双键合一：1 日与 3 日是两把键、与 goals 窗不撞，且忽略 venue 并区分 leagues", () => {
 		expect(todayFixturesKey(3)).not.toEqual(goalsMarketKey(3));
-		expect(todayFixturesKey(3, undefined, undefined, { windowMode: "24h", venue: "dual" })).not.toEqual(
-			todayFixturesKey(3, undefined, undefined, { windowMode: "24h", venue: "all" }),
+		expect(todayFixturesKey(3, undefined, undefined, { windowMode: "24h" })).not.toEqual(
+			todayFixturesKey(3, undefined, undefined, { windowMode: "72h" }),
 		);
-		expect(todayFixturesKey(3, undefined, undefined, { windowMode: "24h", venue: "all", leagues: "英超" })).not.toEqual(
-			todayFixturesKey(3, undefined, undefined, { windowMode: "24h", venue: "all", leagues: "西甲" }),
+		expect(todayFixturesKey(3, undefined, undefined, { windowMode: "24h", leagues: "英超" })).not.toEqual(
+			todayFixturesKey(3, undefined, undefined, { windowMode: "24h", leagues: "西甲" }),
 		);
 	});
 

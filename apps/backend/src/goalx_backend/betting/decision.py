@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import sqlite3
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ from goalx_backend.data.leagues import (
 from goalx_backend.data.pit import EvidenceGrade, utc_time
 from goalx_backend.data.selection import (
     CanonicalSelectionValuation,
+    DiagnosticMarketReference,
     LegRef,
     Market,
     Selection,
@@ -32,6 +34,8 @@ from goalx_backend.data.selection import (
 )
 from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.pricing_kernel import (
+    SHARP_1X2_WEIGHTS,
+    SHARP_AH_OU_WEIGHTS,
     Book1X2Quote,
     BookLineQuote,
     MarketQuotesBundle,
@@ -91,6 +95,26 @@ def build_market_bundle(
             )
             for q in inputs.quotes_ou
         ),
+        quotes_ht_ah=tuple(
+            BookLineQuote(
+                bookmaker_id=q.bookmaker_id,
+                line=q.line,
+                side_a_odds=q.side_a_odds,
+                side_b_odds=q.side_b_odds,
+                observed_at=q.observed_at,
+            )
+            for q in inputs.quotes_ht_ah
+        ),
+        quotes_ht_ou=tuple(
+            BookLineQuote(
+                bookmaker_id=q.bookmaker_id,
+                line=q.line,
+                side_a_odds=q.side_a_odds,
+                side_b_odds=q.side_b_odds,
+                observed_at=q.observed_at,
+            )
+            for q in inputs.quotes_ht_ou
+        ),
     )
 
 
@@ -100,6 +124,96 @@ def _ms(at: datetime) -> int:
 
 def _hash(*parts: object) -> str:
     return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+def _sharp_book_family(bookmaker_id: str, *, is_1x2: bool) -> str | None:
+    table = SHARP_1X2_WEIGHTS if is_1x2 else SHARP_AH_OU_WEIGHTS
+    key = bookmaker_id.strip().lower()
+    hit = table.get(key) or table.get(key.rsplit(":", 1)[-1])
+    return hit[0] if hit is not None else None
+
+
+def anchor_book_count_from_pages(pages: Pages) -> int:
+    """Count distinct valid sharp/anchor bookmaker families across reference pages."""
+    families: set[str] = set()
+    for code, page in pages.items():
+        is_1x2 = code == "1x2"
+        for p in page.prices:
+            if is_1x2:
+                valid = all(math.isfinite(v) and v > 1.0 for v in p.values)
+            else:
+                valid = (
+                    math.isfinite(p.values[0])
+                    and math.isfinite(p.values[1])
+                    and p.values[1] > 0.0
+                    and math.isfinite(p.values[2])
+                    and p.values[2] > 0.0
+                )
+            if not valid:
+                continue
+            family = _sharp_book_family(p.bookmaker, is_1x2=is_1x2)
+            if family is not None:
+                families.add(family)
+    return len(families)
+
+
+def anchor_book_count_from_inputs(inputs: kernel_reads.KernelMarketInputs) -> int:
+    """Count distinct valid sharp/anchor bookmaker families in kernel market inputs."""
+    families: set[str] = set()
+    for q1 in inputs.quotes_1x2:
+        if all(
+            math.isfinite(v) and v > 1.0
+            for v in (q1.home_odds, q1.draw_odds, q1.away_odds)
+        ):
+            family = _sharp_book_family(q1.bookmaker_id, is_1x2=True)
+            if family is not None:
+                families.add(family)
+    for q2 in (
+        *inputs.quotes_ah,
+        *inputs.quotes_ou,
+        *inputs.quotes_ht_ah,
+        *inputs.quotes_ht_ou,
+    ):
+        if (
+            math.isfinite(q2.line)
+            and math.isfinite(q2.side_a_odds)
+            and q2.side_a_odds > 1.0
+            and math.isfinite(q2.side_b_odds)
+            and q2.side_b_odds > 1.0
+        ):
+            family = _sharp_book_family(q2.bookmaker_id, is_1x2=False)
+            if family is not None:
+                families.add(family)
+    return len(families)
+
+
+def build_diagnostic_reference(
+    *,
+    kernel: PricingKernelResult | None,
+    market: Market,
+    code: str,
+    price: float | None,
+    goal_line: float | None,
+    anchor_book_count: int,
+    blocking_reason_code: str,
+) -> DiagnosticMarketReference:
+    """Derive a read-only grayscale diagnostic reference (never actionable)."""
+    prob_point: float | None = None
+    delta_pct: float | None = None
+    if kernel is not None:
+        raw_prob = calibrated.projection(
+            kernel.matrix, kernel.alpha_ht, market, goal_line
+        ).get(code)
+        if raw_prob is not None and math.isfinite(raw_prob) and 0.0 < raw_prob < 1.0:
+            prob_point = round(float(raw_prob), 6)
+            if price is not None and math.isfinite(price) and price > 1.0:
+                delta_pct = round(prob_point * price - 1.0, 6)
+    return DiagnosticMarketReference(
+        consensus_prob_point=prob_point,
+        raw_price_delta_pct=delta_pct,
+        anchor_book_count=max(0, int(anchor_book_count)),
+        blocking_reason_code=blocking_reason_code or "unpriced",
+    )
 
 
 def _bookset(pages: Pages) -> set[tuple[str, str, float | None]]:
@@ -173,6 +287,7 @@ class Entry:
     value: Selection
     face: OfficialFace
     proof: saleable.DecisionEvidence
+    reference: Reference | None = None
 
     def leg(self) -> saleable.LegRequest:
         """Freeze identity and line, never a client-selected price."""
@@ -207,6 +322,7 @@ class _Frame:
     cells: Calibration
     policy: saleable.SalePolicy
     version: str
+    loaded_calibration: calibrated.LoadedCalibration | None = None
 
     def project(self, market: Market, code: str) -> Entry:
         """Resolve one selection from current proof, including explicit abstention."""
@@ -243,9 +359,14 @@ class _Frame:
             else None
         )
         anchor = self.reference.anchor
+        has_calibration = bool(self.cells) or (
+            self.loaded_calibration is not None
+            and self.loaded_calibration.status == "ok"
+            and self.loaded_calibration.artifact is not None
+        )
         risk = (
             self.reference.adverse(market, code, play, part.goal_line)
-            if self.cells
+            if has_calibration
             else None
         )
         proof = saleable.DecisionEvidence(
@@ -296,16 +417,28 @@ class _Frame:
             effective_salestop_utc=stop,
         )
         if fail or est is None:
+            blocking = fail or (reasons[0] if reasons else "unpriced")
+            diag_ref = build_diagnostic_reference(
+                kernel=kernel,
+                market=market,
+                code=code,
+                price=price,
+                goal_line=part.goal_line,
+                anchor_book_count=anchor_book_count_from_pages(self.reference.pages),
+                blocking_reason_code=blocking,
+            )
             return Entry(
                 Unpriced.model_validate(
                     {
                         **common,
                         "status": "unpriced",
                         "reasons": (*reasons, fail or "invalid_estimate"),
+                        "diagnostic_reference": diag_ref,
                     }
                 ),
                 face,
                 proof,
+                self.reference,
             )
         if est.lower * price <= 1:
             reasons.append("ev_lower_non_positive")
@@ -329,7 +462,36 @@ class _Frame:
             ),
             face,
             proof,
+            self.reference,
         )
+
+    def _estimate_from_loaded(
+        self,
+        k: PricingKernelResult,
+        bucket: calibrated.Bucket,
+        verdict_policy: str,
+        code: str,
+        line: float | None,
+        feasible_min: float,
+    ) -> tuple[calibrated.Estimate | None, str | None, str | None]:
+        loaded = self.loaded_calibration
+        if loaded is not None and loaded.status == "version_mismatch":
+            return None, None, "calibration_version_mismatch"
+        if loaded is None or loaded.status != "ok" or loaded.artifact is None:
+            return None, None, "calibration_missing"
+        artifact = loaded.artifact
+        if (
+            artifact.model_version != calibrated.MODEL
+            or artifact.policy_version != verdict_policy
+        ):
+            return None, None, "calibration_version_mismatch"
+        resolved, resolve_err = artifact.resolve(bucket, verdict_policy, self.cut)
+        if resolved is None:
+            return None, None, resolve_err or "calibration_missing"
+        est = calibrated.estimate(k, resolved.cell, code, line, feasible_min)
+        if est is None:
+            return None, None, "invalid_estimate"
+        return est, artifact.artifact_version, None
 
     def _estimate(
         self, market: Market, code: str, price: float, line: float | None
@@ -347,6 +509,10 @@ class _Frame:
             (self.face.listing.kickoff - self.cut).total_seconds() / 3600,
             k.market_dims,
         )
+        if self.loaded_calibration is not None:
+            return self._estimate_from_loaded(
+                k, bucket, verdict.policy_version, code, line, verdict.p_feasible_min
+            )
         cell = self.cells.get(bucket)
         if not cell or not cell.applicable(bucket, verdict.policy_version, self.cut):
             return None, None, "calibration_missing"
@@ -387,6 +553,7 @@ def read_book(
     fids: Iterable[int] | None = None,
     *,
     cells: Calibration | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
     policy: saleable.SalePolicy = saleable.STRICT,
 ) -> Book:
     """Share verified receipts. No calibration is promoted by default."""
@@ -401,9 +568,16 @@ def read_book(
         fids = [index[mid] for mid in page.listings if mid in index]
     ids = set(fids)
     prior_cut = cut - _LOOKBACK
+    has_calibration = bool(cells) or (
+        loaded_calibration is not None
+        and loaded_calibration.status == "ok"
+        and loaded_calibration.artifact is not None
+    )
     current = supply.latest(conn, dict.fromkeys(ids, cut))
-    previous = supply.latest(conn, dict.fromkeys(ids, prior_cut)) if cells else {}
-    prior = supply.menu_receipt(conn, prior_cut) if cells else None
+    previous = (
+        supply.latest(conn, dict.fromkeys(ids, prior_cut)) if has_calibration else {}
+    )
+    prior = supply.menu_receipt(conn, prior_cut) if has_calibration else None
     out: Book = {}
     for fid in ids:
         if not (face := official_face(conn, page, fid, cut)):
@@ -424,7 +598,9 @@ def read_book(
             prev,
             old,
         )
-        frame = _Frame(fid, cut, face, ref, cells or {}, policy, ref.version)
+        frame = _Frame(
+            fid, cut, face, ref, cells or {}, policy, ref.version, loaded_calibration
+        )
         for market in _MARKETS:
             if face.menu.grid_complete(market):
                 for code in face.menu.markets[market].prices:

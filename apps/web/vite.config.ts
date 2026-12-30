@@ -23,7 +23,12 @@ export default defineConfig(({ mode }) => {
 							{ name: "echarts-zrender", test: /node_modules\/zrender\//, priority: 30 },
 							{
 								name: "echarts-core",
-								test: /node_modules\/echarts\/lib\/(?:core|util|model|view|data|coord|component|chart)\//,
+								test: /node_modules\/echarts\/lib\/(?:core|util|model|view|data)\//,
+								priority: 22,
+							},
+							{
+								name: "echarts-components",
+								test: /node_modules\/echarts\/lib\/(?:coord|component|chart|renderer)\//,
 								priority: 20,
 							},
 							{ name: "echarts-misc", test: /node_modules\/echarts\//, priority: 10 },
@@ -34,6 +39,14 @@ export default defineConfig(({ mode }) => {
 			},
 		},
 		server: {
+			proxy: {
+				"/api": {
+					target: apiTarget,
+					changeOrigin: true,
+				},
+			},
+		},
+		preview: {
 			proxy: {
 				"/api": {
 					target: apiTarget,

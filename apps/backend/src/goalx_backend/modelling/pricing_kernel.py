@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
@@ -28,9 +28,11 @@ from goalx_backend.data.leagues import (
 )
 from goalx_backend.modelling.hhad_arms import SkellamHhadArtifact, skellam_three_way
 from goalx_backend.modelling.identification import (
-    FIT_DOMAIN,
     MAX_RHO,
+    MAX_SPREAD,
+    MAX_TOTAL,
     MIN_RATE,
+    MIN_TOTAL,
     Constraint,
     Identification,
     IdentificationPolicy,
@@ -58,25 +60,39 @@ SHARP_1X2_WEIGHTS: dict[str, tuple[AnchorTier, float]] = {
     "sbobet": ("sbobet_fallback", 0.65),
 }
 
-#: AH / OU 尖锐书商优先级与权重（亚盘/大小球空间）
+#: AH / OU / HT-AH / HT-OU 尖锐书商优先级与权重（亚盘/大小球/半场盘空间）
 SHARP_AH_OU_WEIGHTS: dict[str, tuple[AnchorTier, float]] = {
     "47": ("pinnacle", 1.0),
     "srct:ah:47": ("pinnacle", 1.0),
     "srct:ou:47": ("pinnacle", 1.0),
+    "srct:ht_ah:47": ("pinnacle", 1.0),
+    "srct:ht_ou:47": ("pinnacle", 1.0),
     "pinnacle": ("pinnacle", 1.0),
     "3": ("crown_fallback", 0.70),
     "srct:ah:3": ("crown_fallback", 0.70),
     "srct:ou:3": ("crown_fallback", 0.70),
+    "srct:ht_ah:3": ("crown_fallback", 0.70),
+    "srct:ht_ou:3": ("crown_fallback", 0.70),
     "crown": ("crown_fallback", 0.70),
     "31": ("sbobet_fallback", 0.65),
     "srct:ah:31": ("sbobet_fallback", 0.65),
     "srct:ou:31": ("sbobet_fallback", 0.65),
+    "srct:ht_ah:31": ("sbobet_fallback", 0.65),
+    "srct:ht_ou:31": ("sbobet_fallback", 0.65),
     "sbobet": ("sbobet_fallback", 0.65),
 }
 
 #: 软书商标识集合（严禁晋升为尖锐锚）
 SOFT_BOOKMAKER_IDS: frozenset[str] = frozenset(
-    {"8", "srct:ah:8", "srct:ou:8", "srct:1x2:8", "bet365"}
+    {
+        "8",
+        "srct:ah:8",
+        "srct:ou:8",
+        "srct:ht_ah:8",
+        "srct:ht_ou:8",
+        "srct:1x2:8",
+        "bet365",
+    }
 )
 
 _TIER_RANK: dict[AnchorTier, int] = {
@@ -93,14 +109,26 @@ _TIER_SIGMA_BASE: dict[AnchorTier, float] = {
     "soft_only": 0.045,
     "none": 0.120,
 }
+_TIER_FAMILY_WEIGHT: dict[AnchorTier, float] = {
+    "pinnacle": 1.0,
+    "crown_fallback": 0.70,
+    "sbobet_fallback": 0.65,
+    "soft_only": 0.35,
+    "none": 0.0,
+}
 
 #: 强正则化残差硬帽（单位：进球预期差 s / 总进球预期 τ）
 MAX_DELTA_S = 0.25
 MAX_DELTA_TAU = 0.30
 ALPHA_HT_BOUNDS: tuple[float, float] = (0.35, 0.55)
 DEFAULT_K_CONSERVATIVE = 1.5
+COPY_CORR_THRESHOLD = 0.985
+SINGLE_ANCHOR_DISPERSION_PRIOR = 0.018
+_DISPERSION_PRIOR_DF = 2.0
 
 _MIN_LAMBDA = MIN_RATE
+_LOG_MIN_LAMBDA = math.log(_MIN_LAMBDA)
+_LOG_MAX_LAMBDA = math.log(MAX_TOTAL)
 _MAX_RHO_ABS = MAX_RHO
 _AGE_DECAY_MINUTES = 15.0
 _LINE_DECAY = 0.5
@@ -198,6 +226,7 @@ class MarketQuotesBundle:
     identification_policy: IdentificationPolicy = field(
         default_factory=IdentificationPolicy
     )
+    correlations: Mapping[tuple[str, str], float] | None = None
 
 
 @dataclass(frozen=True)
@@ -230,6 +259,7 @@ class PricingKernelResult:
 
     identification: Identification | None = None
     rho_prior_version: str | None = None
+    n_eff: float = 0.0
 
     def verdict(
         self, market: Market, selection: str, goal_line: float | None = None
@@ -377,6 +407,96 @@ def _ou_fair_over_prob(matrix: ScoreMatrix, line: float) -> float:
     return 0.5 if denom <= _MIN_DENOM else over / denom
 
 
+def _pair_corr(
+    a: str,
+    b: str,
+    correlations: Mapping[tuple[str, str], float] | None,
+) -> float:
+    if not correlations:
+        return 0.0
+    a_low = a.strip().lower()
+    b_low = b.strip().lower()
+    for (ka, kb), val in correlations.items():
+        kl_a = ka.strip().lower()
+        kl_b = kb.strip().lower()
+        if (kl_a == a_low and kl_b == b_low) or (kl_a == b_low and kl_b == a_low):
+            return float(val)
+    return 0.0
+
+
+def _dedup_independent_owners(
+    weighted_owners: Sequence[tuple[str, float]],
+    correlations: Mapping[tuple[str, str], float] | None,
+) -> list[tuple[str, float]]:
+    dedup: dict[str, float] = {}
+    for owner, weight in weighted_owners:
+        if not math.isfinite(weight) or weight <= 0.0:
+            continue
+        key = owner.strip().lower()
+        prev = dedup.get(key)
+        if prev is None or weight > prev:
+            dedup[key] = float(weight)
+    kept: list[tuple[str, float]] = []
+    for owner, weight in sorted(dedup.items(), key=lambda kv: (-kv[1], kv[0])):
+        if any(
+            _pair_corr(owner, prev_owner, correlations) >= COPY_CORR_THRESHOLD
+            for prev_owner, _ in kept
+        ):
+            continue
+        kept.append((owner, weight))
+    return kept
+
+
+def effective_independent_count(
+    weighted_owners: Sequence[tuple[str, float]],
+    *,
+    correlations: Mapping[tuple[str, str], float] | None = None,
+) -> float:
+    """
+    计算去重及高相关跟风抑制后的有效独立书商数 ``n_eff``。
+
+    - 同源书商别名折叠为单一所有者（取最大权重）；
+    - 若与已保留的更高权重书商残差相关性 ``rho >= 0.985``，视为跟风复制体剔除；
+    - 对保留集合按 Kish / 相关性校正公式计算 ``(sum w)^2 / (w^T R w)``。
+    """
+    kept = _dedup_independent_owners(weighted_owners, correlations)
+    if not kept:
+        return 0.0
+    sum_w = sum(w for _, w in kept)
+    if sum_w <= _EPS:
+        return 0.0
+    denom = sum(
+        wi
+        * wj
+        * (1.0 if i == j else _clamp(_pair_corr(oi, oj, correlations), 0.0, 1.0))
+        for i, (oi, wi) in enumerate(kept)
+        for j, (oj, wj) in enumerate(kept)
+    )
+    return 1.0 if denom <= _EPS else max(1.0, (sum_w * sum_w) / denom)
+
+
+def empirical_bayes_dispersion(
+    n_eff: float,
+    sample_var: float,
+    *,
+    prior_sigma: float = SINGLE_ANCHOR_DISPERSION_PRIOR,
+    prior_df: float = _DISPERSION_PRIOR_DF,
+) -> float:
+    """
+    分层经验贝叶斯跨书商离散度估计（消除单书商 ``dispersion = 0`` 悖论）。
+
+    ``n_eff <= 1`` 时返回单锚先验地板 ``prior_sigma > 0``；随多家独立尖锐锚
+    一致印证（``n_eff > 1`` 且 ``sample_var`` 小），平滑向样本离散度收敛。
+    """
+    df = max(0.0, float(n_eff) - 1.0)
+    s2 = (
+        max(0.0, float(sample_var)) if (df > 0.0 and math.isfinite(sample_var)) else 0.0
+    )
+    num = prior_df * (prior_sigma**2) + df * s2
+    den = prior_df + df
+    return math.sqrt(max(0.0, num / max(_EPS, den)))
+
+
 @dataclass(frozen=True)
 class _Consensus1X2:
     probs: tuple[float, float, float]
@@ -385,6 +505,7 @@ class _Consensus1X2:
     max_age_minutes: float
     total_weight: float
     filtered_future: int
+    n_eff: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -395,6 +516,7 @@ class _ConsensusLine:
     dispersion: float
     max_age_minutes: float
     total_weight: float
+    n_eff: float = 1.0
 
 
 def _build_1x2_consensus(
@@ -402,6 +524,7 @@ def _build_1x2_consensus(
     cutoff: datetime,
     *,
     allow_soft_fallback: bool,
+    correlations: Mapping[tuple[str, str], float] | None = None,
 ) -> _Consensus1X2 | None:
     filtered_future = 0
     latest_by_book: dict[
@@ -439,52 +562,60 @@ def _build_1x2_consensus(
 
     all_entries = [
         (
+            book_key,
             tier,
             (cutoff - obs).total_seconds() / 60.0,
             _age_weight((cutoff - obs).total_seconds() / 60.0, base_w),
             probs,
         )
-        for obs, tier, base_w, probs in latest_by_book.values()
+        for book_key, (obs, tier, base_w, probs) in latest_by_book.items()
     ]
-    sharp_items = [it for it in all_entries if it[0] != "soft_only"]
+    sharp_items = [it for it in all_entries if it[1] != "soft_only"]
     chosen = sharp_items if sharp_items else all_entries
     if not chosen:
         return None
-    total_w = sum(item[2] for item in chosen)
+    total_w = sum(item[3] for item in chosen)
     if total_w <= _EPS:
         return None
     # 对数概率空间加权共识
     log_means = [
-        sum(item[2] * math.log(max(item[3][idx], 1e-12)) for item in chosen) / total_w
+        sum(item[3] * math.log(max(item[4][idx], 1e-12)) for item in chosen) / total_w
         for idx in range(3)
     ]
     max_log = max(log_means)
     exps = [math.exp(v - max_log) for v in log_means]
     scale = sum(exps)
     probs = (exps[0] / scale, exps[1] / scale, exps[2] / scale)
-    dispersion = 0.0
-    if len(chosen) >= 2:  # noqa: PLR2004
+    n_eff = effective_independent_count(
+        [(item[0], item[3]) for item in chosen], correlations=correlations
+    )
+    sample_var = 0.0
+    if len(chosen) >= 2 and n_eff > 1.0 + _EPS:  # noqa: PLR2004
         sq = sum(
-            (item[3][idx] - probs[idx]) ** 2 for item in chosen for idx in range(3)
+            (item[4][idx] - probs[idx]) ** 2 for item in chosen for idx in range(3)
         )
-        dispersion = math.sqrt(sq / (len(chosen) * 3))
+        sample_var = sq / ((len(chosen) - 1) * 3)
+    dispersion = empirical_bayes_dispersion(n_eff, sample_var)
     return _Consensus1X2(
         probs=probs,
-        tier=_best_tier([item[0] for item in chosen]),
+        tier=_best_tier([item[1] for item in chosen]),
         dispersion=dispersion,
-        max_age_minutes=max(item[1] for item in chosen),
+        max_age_minutes=max(item[2] for item in chosen),
         total_weight=total_w,
         filtered_future=filtered_future,
+        n_eff=n_eff,
     )
 
 
 def _aggregate_lines(
     latest_by_key: dict[tuple[str, float], tuple[datetime, AnchorTier, float, float]],
     cutoff: datetime,
+    *,
+    correlations: Mapping[tuple[str, str], float] | None = None,
 ) -> list[_ConsensusLine]:
     # 维度级尖锐优先：只要该维度存在任何尖锐报价，一律剔除全部软书商报价
     has_sharp = any(tier != "soft_only" for _, tier, _, _ in latest_by_key.values())
-    by_line: dict[float, list[tuple[AnchorTier, float, float, float]]] = {}
+    by_line: dict[float, list[tuple[str, AnchorTier, float, float, float]]] = {}
     main: dict[str, tuple[float, float, float]] = {}
     for (book, line), (obs, _tier, _base, prob) in latest_by_key.items():
         key = (abs(prob - 0.5), -obs.timestamp(), line)
@@ -495,6 +626,7 @@ def _aggregate_lines(
         age_min = (cutoff - obs).total_seconds() / 60.0
         by_line.setdefault(line_key, []).append(
             (
+                book,
                 tier,
                 age_min,
                 _age_weight(age_min, base_w)
@@ -505,25 +637,30 @@ def _aggregate_lines(
     out: list[_ConsensusLine] = []
     for line_key in sorted(by_line):
         chosen = by_line[line_key]
-        total_w = sum(it[2] for it in chosen)
+        total_w = sum(it[3] for it in chosen)
         if total_w <= _EPS:
             continue
         # 对数几率空间加权共识
-        mean_logit = sum(it[2] * _logit(it[3]) for it in chosen) / total_w
+        mean_logit = sum(it[3] * _logit(it[4]) for it in chosen) / total_w
         prob_a = _sigmoid(mean_logit)
-        dispersion = (
-            math.sqrt(sum((it[3] - prob_a) ** 2 for it in chosen) / len(chosen))
-            if len(chosen) >= 2  # noqa: PLR2004
+        n_eff = effective_independent_count(
+            [(it[0], it[3]) for it in chosen], correlations=correlations
+        )
+        sample_var = (
+            sum((it[4] - prob_a) ** 2 for it in chosen) / (len(chosen) - 1)
+            if (len(chosen) >= 2 and n_eff > 1.0 + _EPS)  # noqa: PLR2004
             else 0.0
         )
+        dispersion = empirical_bayes_dispersion(n_eff, sample_var)
         out.append(
             _ConsensusLine(
                 line=line_key,
                 prob_a=prob_a,
-                tier=_best_tier([it[0] for it in chosen]),
+                tier=_best_tier([it[1] for it in chosen]),
                 dispersion=dispersion,
-                max_age_minutes=max(it[1] for it in chosen),
+                max_age_minutes=max(it[2] for it in chosen),
                 total_weight=total_w,
+                n_eff=n_eff,
             )
         )
     return out
@@ -535,6 +672,7 @@ def _build_line_consensus(
     *,
     allow_soft_fallback: bool,
     max_age: float,
+    correlations: Mapping[tuple[str, str], float] | None = None,
 ) -> tuple[list[_ConsensusLine], int]:
     filtered_future = 0
     latest_by_key: dict[
@@ -570,7 +708,10 @@ def _build_line_consensus(
             continue
         prob_a = power_implied((q.side_a_odds, q.side_b_odds))[0]
         latest_by_key[dedup_key] = (obs, tier, base_w, prob_a)
-    return _aggregate_lines(latest_by_key, cutoff), filtered_future
+    return (
+        _aggregate_lines(latest_by_key, cutoff, correlations=correlations),
+        filtered_future,
+    )
 
 
 def _initial_params(
@@ -596,6 +737,43 @@ def _initial_params(
     return s0, tau0, 0.0
 
 
+def _kl_categorical(target: Sequence[float], pred: Sequence[float]) -> float:
+    """广义多分类 KL 散度 ``D_KL(target || pred)``（对低概率尾部对称敏感）。"""
+    total = 0.0
+    for p_raw, q_raw in zip(target, pred, strict=True):
+        p = _clamp(p_raw, _EPS, 1.0)
+        q = _clamp(q_raw, _EPS, 1.0)
+        total += p * math.log(p / q)
+    return max(0.0, total)
+
+
+def _kl_bernoulli(target_a: float, pred_a: float) -> float:
+    """二项盘线 Bernoulli KL 散度 ``D_KL(p || q)``。"""
+    p = _clamp(target_a, _EPS, 1.0 - _EPS)
+    q = _clamp(pred_a, _EPS, 1.0 - _EPS)
+    return max(0.0, p * math.log(p / q) + (1.0 - p) * math.log((1.0 - p) / (1.0 - q)))
+
+
+def _line_family_kl(
+    items: Sequence[_ConsensusLine],
+    prob_fn: Callable[[float], float],
+) -> float:
+    """按市场族归一化的 freshness × line-distance 加权 Bernoulli KL 散度。"""
+    if not items:
+        return 0.0
+    sum_w = sum(it.total_weight for it in items)
+    if sum_w <= _EPS:
+        return 0.0
+    best_tier = _best_tier([it.tier for it in items])
+    min_age = min(it.max_age_minutes for it in items)
+    family_w = _age_weight(min_age, _TIER_FAMILY_WEIGHT[best_tier])
+    weighted = sum(
+        (it.total_weight / sum_w) * _kl_bernoulli(it.prob_a, prob_fn(it.line))
+        for it in items
+    )
+    return family_w * weighted
+
+
 def _invert_alpha_ht(
     lam_h: float,
     lam_a: float,
@@ -612,18 +790,9 @@ def _invert_alpha_ht(
             max(_MIN_LAMBDA, lam_a * alpha),
             size=MATRIX_SIZE,
         )
-        loss = 0.0
-        for item in ht_ah:
-            loss += (
-                item.total_weight
-                * (_ah_fair_home_prob(mat, item.line) - item.prob_a) ** 2
-            )
-        for item in ht_ou:
-            loss += (
-                item.total_weight
-                * (_ou_fair_over_prob(mat, item.line) - item.prob_a) ** 2
-            )
-        return loss
+        return _line_family_kl(
+            ht_ah, lambda line: _ah_fair_home_prob(mat, line)
+        ) + _line_family_kl(ht_ou, lambda line: _ou_fair_over_prob(mat, line))
 
     res = minimize_scalar(
         objective,
@@ -641,7 +810,10 @@ def _apply_parameter_residual(
     residual: FundamentalResidualInput | None,
 ) -> tuple[float, float, float, float, float]:
     """
-    在 ``(s, τ, ρ)`` 对数强度参数空间施加有界残差（严禁概率空间线性混合）。
+    在对数强度空间 ``(eta_H, eta_A) = (ln lam_H, ln lam_A)`` 施加有界残差。
+
+    - ``d_eta_H = 0.5 * (dt + ds)``，``d_eta_A = 0.5 * (dt - ds)``；
+    - ``lam_H = exp(eta_H)``, ``lam_A = exp(eta_A) > 0``（无硬截断折点）。
 
     返回 ``(lam_h, lam_a, rho_clamped, applied_delta_s, applied_delta_tau)``。
     """
@@ -657,13 +829,37 @@ def _apply_parameter_residual(
         )
         ds = _clamp(raw_ds, -MAX_DELTA_S, MAX_DELTA_S)
         dt = _clamp(raw_dt, -MAX_DELTA_TAU, MAX_DELTA_TAU)
-    s_final = s + ds
-    tau_final = max(0.6, tau + dt)
-    lam_h = max(_MIN_LAMBDA, 0.5 * (tau_final + s_final))
-    lam_a = max(_MIN_LAMBDA, 0.5 * (tau_final - s_final))
+    eta_h = math.log(max(_MIN_LAMBDA, 0.5 * (tau + s))) + 0.5 * (dt + ds)
+    eta_a = math.log(max(_MIN_LAMBDA, 0.5 * (tau - s))) + 0.5 * (dt - ds)
+    lam_h = math.exp(eta_h)
+    lam_a = math.exp(eta_a)
     rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
     rho_final = _clamp(rho, rho_lo, rho_hi)
     return lam_h, lam_a, rho_final, ds, dt
+
+
+def _market_kl_loss(
+    s_val: float,
+    tau_val: float,
+    rho_val: float,
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+) -> float:
+    """市场族归一化（1X2 / AH / OU）freshness × main-line-distance 加权广义 KL 损失。"""
+    lam_h = max(_MIN_LAMBDA, 0.5 * (tau_val + s_val))
+    lam_a = max(_MIN_LAMBDA, 0.5 * (tau_val - s_val))
+    rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
+    rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
+    mat = ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_clamped, size=MATRIX_SIZE)
+    loss = 0.0
+    if c_1x2 is not None:
+        had = mat.had()
+        fw_1x2 = _age_weight(c_1x2.max_age_minutes, _TIER_FAMILY_WEIGHT[c_1x2.tier])
+        loss += fw_1x2 * _kl_categorical(c_1x2.probs, (had["h"], had["d"], had["a"]))
+    loss += _line_family_kl(c_ah, lambda line: _ah_fair_home_prob(mat, line))
+    loss += _line_family_kl(c_ou, lambda line: _ou_fair_over_prob(mat, line))
+    return loss
 
 
 def _market_residual_loss(
@@ -702,36 +898,67 @@ def _fit_joint_params(
     c_ou: Sequence[_ConsensusLine],
     rho_prior: float,
 ) -> tuple[float, float, float, float, bool]:
-    """联合 NLS 反解 ``(s, τ, ρ, fit_rmse)``（RMSE 按无罚项市场残差计算）。"""
-    x0 = np.array(_initial_params(c_1x2, c_ah, c_ou), dtype=float)
+    """在对数强度空间 ``(eta_H, eta_A, ρ)`` 联合反解并导出 ``(s, τ, ρ, fit_rmse)``。"""
+    s0, tau0, rho0 = _initial_params(c_1x2, c_ah, c_ou)
+    x0 = np.array(
+        [
+            _clamp(
+                math.log(max(_MIN_LAMBDA, 0.5 * (tau0 + s0))),
+                _LOG_MIN_LAMBDA,
+                _LOG_MAX_LAMBDA,
+            ),
+            _clamp(
+                math.log(max(_MIN_LAMBDA, 0.5 * (tau0 - s0))),
+                _LOG_MIN_LAMBDA,
+                _LOG_MAX_LAMBDA,
+            ),
+            rho0,
+        ],
+        dtype=float,
+    )
     n_obs = (3 * c_1x2.total_weight if c_1x2 is not None else 0) + sum(
         q.total_weight for q in (*c_ah, *c_ou)
     )
+    log_bounds = (
+        (_LOG_MIN_LAMBDA, _LOG_MAX_LAMBDA),
+        (_LOG_MIN_LAMBDA, _LOG_MAX_LAMBDA),
+        (-_MAX_RHO_ABS, _MAX_RHO_ABS),
+    )
 
     def objective(x: np.ndarray) -> float:
-        s_val, tau_val, rho_val = float(x[0]), float(x[1]), float(x[2])
-        lam_h = 0.5 * (tau_val + s_val)
-        lam_a = 0.5 * (tau_val - s_val)
-        if lam_h <= _MIN_LAMBDA or lam_a <= _MIN_LAMBDA:
-            return 1e6 + abs(lam_h - _MIN_LAMBDA) + abs(lam_a - _MIN_LAMBDA)
+        lam_h = math.exp(float(x[0]))
+        lam_a = math.exp(float(x[1]))
+        rho_val = float(x[2])
+        tau_val = lam_h + lam_a
+        s_val = lam_h - lam_a
+        penalty = 0.0
+        if tau_val < MIN_TOTAL:
+            penalty += (MIN_TOTAL - tau_val) ** 2
+        elif tau_val > MAX_TOTAL:
+            penalty += (tau_val - MAX_TOTAL) ** 2
+        if abs(s_val) > MAX_SPREAD:
+            penalty += (abs(s_val) - MAX_SPREAD) ** 2
         rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
         rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
-        return _market_residual_loss(
-            s_val, tau_val, rho_clamped, c_1x2, c_ah, c_ou
-        ) + _RHO_PENALTY * ((rho_clamped - rho_prior) ** 2)
+        return (
+            _market_kl_loss(s_val, tau_val, rho_clamped, c_1x2, c_ah, c_ou)
+            + _RHO_PENALTY * ((rho_clamped - rho_prior) ** 2)
+            + 10.0 * penalty
+        )
 
     res = minimize(
         objective,
         x0,
         method="L-BFGS-B",
-        bounds=FIT_DOMAIN,
+        bounds=log_bounds,
         options={"ftol": 1e-12, "maxiter": 300},
     )
-    s_fit, tau_fit, rho_fit = float(res.x[0]), float(res.x[1]), float(res.x[2])
-    lam_h_raw = max(_MIN_LAMBDA, 0.5 * (tau_fit + s_fit))
-    lam_a_raw = max(_MIN_LAMBDA, 0.5 * (tau_fit - s_fit))
+    lam_h_raw = math.exp(float(res.x[0]))
+    lam_a_raw = math.exp(float(res.x[1]))
+    s_fit = lam_h_raw - lam_a_raw
+    tau_fit = lam_h_raw + lam_a_raw
     r_lo, r_hi = _dc_rho_bounds(lam_h_raw, lam_a_raw)
-    rho_fit = _clamp(rho_fit, r_lo, r_hi)
+    rho_fit = _clamp(float(res.x[2]), r_lo, r_hi)
     raw_loss = _market_residual_loss(s_fit, tau_fit, rho_fit, c_1x2, c_ah, c_ou)
     fit_rmse = math.sqrt(max(0.0, raw_loss) / max(_EPS, n_obs))
     return (
@@ -739,7 +966,7 @@ def _fit_joint_params(
         tau_fit,
         rho_fit,
         fit_rmse,
-        bool(res.success) and min(tau_fit + s_fit, tau_fit - s_fit) >= 2 * _MIN_LAMBDA,
+        bool(res.success) and min(lam_h_raw, lam_a_raw) >= _MIN_LAMBDA,
     )
 
 
@@ -803,31 +1030,38 @@ def solve_pricing_kernel(
         else decision_utc
     )
     c_1x2 = _build_1x2_consensus(
-        bundle.quotes_1x2, cutoff, allow_soft_fallback=allow_soft_fallback
+        bundle.quotes_1x2,
+        cutoff,
+        allow_soft_fallback=allow_soft_fallback,
+        correlations=bundle.correlations,
     )
     c_ah, f_ah = _build_line_consensus(
         bundle.quotes_ah,
         cutoff,
         allow_soft_fallback=allow_soft_fallback,
         max_age=bundle.identification_policy.max_age_minutes,
+        correlations=bundle.correlations,
     )
     c_ou, f_ou = _build_line_consensus(
         bundle.quotes_ou,
         cutoff,
         allow_soft_fallback=allow_soft_fallback,
         max_age=bundle.identification_policy.max_age_minutes,
+        correlations=bundle.correlations,
     )
     c_ht_ah, f_ht_ah = _build_line_consensus(
         bundle.quotes_ht_ah,
         cutoff,
         allow_soft_fallback=allow_soft_fallback,
         max_age=bundle.identification_policy.max_age_minutes,
+        correlations=bundle.correlations,
     )
     c_ht_ou, f_ht_ou = _build_line_consensus(
         bundle.quotes_ht_ou,
         cutoff,
         allow_soft_fallback=allow_soft_fallback,
         max_age=bundle.identification_policy.max_age_minutes,
+        correlations=bundle.correlations,
     )
     filtered_future = (
         (c_1x2.filtered_future if c_1x2 is not None else 0)
@@ -847,6 +1081,11 @@ def solve_pricing_kernel(
             c_1x2 = None
         c_ah = [it for it in c_ah if it.tier != "soft_only"]
         c_ou = [it for it in c_ou if it.tier != "soft_only"]
+
+    # 半场锚硬门禁：无新鲜尖锐半场锚时一律剥离软书商 HT 报价
+    # （含 allow_soft_fallback=True）；软书商 HT 严禁解锁 HAFU 可识别性。
+    c_ht_ah = [it for it in c_ht_ah if it.tier != "soft_only"]
+    c_ht_ou = [it for it in c_ht_ou if it.tier != "soft_only"]
 
     if c_1x2 is None and not c_ah and not c_ou:
         return None
@@ -907,6 +1146,10 @@ def solve_pricing_kernel(
         )
     constraints.extend(Constraint("ah", q.line, q.prob_a) for q in c_ah)
     constraints.extend(Constraint("ou", q.line, q.prob_a) for q in c_ou)
+    n_eff_vals = ([c_1x2.n_eff] if c_1x2 is not None else []) + [
+        it.n_eff for it in (*c_ah, *c_ou)
+    ]
+    n_eff = max(n_eff_vals) if n_eff_vals else 0.0
     return PricingKernelResult(
         identification=Identification(
             tuple(constraints),
@@ -920,6 +1163,7 @@ def solve_pricing_kernel(
             bundle.identification_policy,
         ),
         rho_prior_version=prior.version if prior else None,
+        n_eff=round(n_eff, 6),
         fixture_key=bundle.fixture_key,
         effective_cutoff=cutoff,
         # 由最终截断后 (lam_h, lam_a) 回导，保证 s/tau 与 λ 恒自洽

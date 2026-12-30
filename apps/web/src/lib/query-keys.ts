@@ -36,6 +36,7 @@ export const slipsKey = ["slips"] as const;
 export const costsKey = ["costs"] as const;
 export const reviewQueueKey = ["review-queue"] as const;
 export const poolPeriodsKey = ["pool-periods"] as const;
+export const activePoolSummaryKey = ["pool-periods", "active-summary"] as const;
 export const poolSyncStatusKey = ["pool-sync-status"] as const;
 export const opsSentinelKey = ["ops", "sentinel"] as const;
 export const opsAnchorsKey = ["ops", "anchors"] as const;
@@ -53,7 +54,6 @@ export const polymarketShadowKey = ["polymarket", "shadow"] as const;
  */
 export interface TodayFixturesFilterKey {
 	windowMode?: string | undefined;
-	venue?: string | undefined;
 	leagues?: string | undefined;
 }
 
@@ -68,7 +68,6 @@ export const todayFixturesKey = (days: number, startDate?: string, asOf?: string
 				startDate ?? null,
 				asOf ?? null,
 				filters?.windowMode ?? "day",
-				filters?.venue ?? "all",
 				filters?.leagues ?? null,
 			] as const);
 
@@ -120,7 +119,16 @@ export const poolPeriodDetailKey = (periodNo?: string) =>
  * market_code，裸 periodNo 会让两玩法共享缓存互相涂抹。前缀仍落在
  * poolPeriodsKey/poolPeriodDetailKey() 之下，池同步失效两键全覆盖。
  */
-export const poolPeriodsKeyFor = (marketCode: string) => ["pool-periods", marketCode] as const;
+export interface PoolPeriodsKeyParams {
+	limit?: number | undefined;
+	offset?: number | undefined;
+	status?: string | undefined;
+	q?: string | undefined;
+	summaryOnly?: boolean | undefined;
+}
+
+export const poolPeriodsKeyFor = (marketCode: string, params?: PoolPeriodsKeyParams) =>
+	params === undefined ? (["pool-periods", marketCode] as const) : (["pool-periods", marketCode, params] as const);
 export const poolPeriodDetailKeyFor = (marketCode: string, periodNo?: string) =>
 	periodNo === undefined
 		? (["pool-period-detail", marketCode] as const)

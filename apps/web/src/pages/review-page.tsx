@@ -186,17 +186,44 @@ function QueueRow({ item, defaultExpanded = false }: { item: ReviewQueueItem; de
 	);
 }
 
+const REVIEW_PAGE_SIZE = 20;
+
 function BlindReviewPanel({ initialFixtureId }: { initialFixtureId: number | null }) {
 	const cycle = useMemo(() => biweekCycle(), []);
 	const queueQuery = useQuery({ queryKey: reviewQueueKey, queryFn: fetchReviewQueue });
 	const items = queueQuery.data?.items ?? [];
 	const [fixtureId, setFixtureId] = useState<number | null>(initialFixtureId);
+	const [blindQuery, setBlindQuery] = useState("");
+	const [blindPage, setBlindPage] = useState(0);
+
+	const normBlindQuery = blindQuery.trim().toLowerCase();
+	const filteredBlindItems = useMemo(
+		() =>
+			normBlindQuery
+				? items.filter((item) =>
+						`${item.fixture_id} ${item.home_team} ${item.away_team} ${item.competition ?? ""} ${item.route}`
+							.toLowerCase()
+							.includes(normBlindQuery),
+					)
+				: items,
+		[items, normBlindQuery],
+	);
+	const blindTotalPages = Math.max(1, Math.ceil(filteredBlindItems.length / REVIEW_PAGE_SIZE));
+	const safeBlindPage = Math.min(blindPage, blindTotalPages - 1);
+	const pagedBlindItems = filteredBlindItems.slice(
+		safeBlindPage * REVIEW_PAGE_SIZE,
+		(safeBlindPage + 1) * REVIEW_PAGE_SIZE,
+	);
 
 	useEffect(() => {
 		if (initialFixtureId !== null) {
 			setFixtureId(initialFixtureId);
+			const idx = items.findIndex((item) => item.fixture_id === initialFixtureId);
+			if (idx >= 0) {
+				setBlindPage(Math.floor(idx / REVIEW_PAGE_SIZE));
+			}
 		}
-	}, [initialFixtureId]);
+	}, [initialFixtureId, items]);
 
 	const activeId = fixtureId ?? items[0]?.fixture_id ?? null;
 	const evidenceQuery = useQuery({
@@ -259,28 +286,67 @@ function BlindReviewPanel({ initialFixtureId }: { initialFixtureId: number | nul
 				</p>
 			) : (
 				<>
-					<label className="mt-3 flex items-center gap-2 text-xs">
-						<span className="text-muted-foreground">场次</span>
-						<select
-							data-testid="blind-fixture-select"
-							className="rounded-md border border-input bg-background px-2 py-1 text-sm"
-							value={activeId ?? ""}
+					<div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+						<input
+							type="search"
+							data-testid="blind-fixture-search"
+							aria-label="搜索盲评场次"
+							placeholder="搜索场次 ID / 队名"
+							value={blindQuery}
 							onChange={(event) => {
-								setFixtureId(Number(event.target.value));
-								setRevealed(false);
-								setResult(null);
+								setBlindQuery(event.target.value);
+								setBlindPage(0);
 							}}
-						>
-							{items.map((item) => (
-								<option key={item.fixture_id} value={item.fixture_id}>
-									{item.fixture_id} · {item.home_team} vs {item.away_team}
-								</option>
-							))}
-							{activeId !== null && !items.some((item) => item.fixture_id === activeId) ? (
-								<option value={activeId}>场次 #{activeId}</option>
-							) : null}
-						</select>
-					</label>
+							className="w-40 rounded-md border border-input bg-background px-2 py-1 text-sm"
+						/>
+						<label className="flex items-center gap-2">
+							<span className="text-muted-foreground">场次</span>
+							<select
+								data-testid="blind-fixture-select"
+								className="rounded-md border border-input bg-background px-2 py-1 text-sm"
+								value={activeId ?? ""}
+								onChange={(event) => {
+									setFixtureId(Number(event.target.value));
+									setRevealed(false);
+									setResult(null);
+								}}
+							>
+								{pagedBlindItems.map((item) => (
+									<option key={item.fixture_id} value={item.fixture_id}>
+										{item.fixture_id} · {item.home_team} vs {item.away_team}
+									</option>
+								))}
+								{activeId !== null && !pagedBlindItems.some((item) => item.fixture_id === activeId) ? (
+									<option value={activeId}>场次 #{activeId}</option>
+								) : null}
+							</select>
+						</label>
+						{blindTotalPages > 1 ? (
+							<div className="flex items-center gap-1">
+								<button
+									type="button"
+									data-testid="blind-page-prev"
+									disabled={safeBlindPage === 0}
+									onClick={() => setBlindPage((p) => Math.max(0, p - 1))}
+									className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+								>
+									上一页
+								</button>
+								<span className={`px-1 text-muted-foreground ${TABULAR_NUMS}`}>
+									{safeBlindPage + 1} / {blindTotalPages}
+								</span>
+								<button
+									type="button"
+									data-testid="blind-page-next"
+									disabled={safeBlindPage + 1 >= blindTotalPages}
+									onClick={() => setBlindPage((p) => Math.min(blindTotalPages - 1, p + 1))}
+									className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+								>
+									下一页
+								</button>
+							</div>
+						) : null}
+					</div>
 					{evidence ? (
 						<>
 							{!pairComplete ? (
@@ -395,6 +461,33 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 	const targetFixtureId = parseFixtureIdSearch(rawSearch);
 	const queueQuery = useQuery({ queryKey: reviewQueueKey, queryFn: fetchReviewQueue });
 	const items = queueQuery.data?.items ?? [];
+	const [queueSearch, setQueueSearch] = useState("");
+	const [queuePage, setQueuePage] = useState(0);
+
+	const normQueueSearch = queueSearch.trim().toLowerCase();
+	const filteredItems = useMemo(
+		() =>
+			normQueueSearch
+				? items.filter((item) =>
+						`${item.fixture_id} ${item.home_team} ${item.away_team} ${item.competition ?? ""} ${item.route}`
+							.toLowerCase()
+							.includes(normQueueSearch),
+					)
+				: items,
+		[items, normQueueSearch],
+	);
+	const queueTotalPages = Math.max(1, Math.ceil(filteredItems.length / REVIEW_PAGE_SIZE));
+	const safeQueuePage = Math.min(queuePage, queueTotalPages - 1);
+	const pagedItems = filteredItems.slice(safeQueuePage * REVIEW_PAGE_SIZE, (safeQueuePage + 1) * REVIEW_PAGE_SIZE);
+
+	useEffect(() => {
+		if (targetFixtureId === null) return;
+		const idx = items.findIndex((item) => item.fixture_id === targetFixtureId);
+		if (idx >= 0) {
+			setQueuePage(Math.floor(idx / REVIEW_PAGE_SIZE));
+		}
+	}, [items, targetFixtureId]);
+
 	return (
 		<PageFrame title="复核" embedded={embedded}>
 			<div className="space-y-6 pb-24">
@@ -404,12 +497,28 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 				</p>
 
 				<section aria-labelledby="review-queue-heading" data-testid="review-queue">
-					<h2 id="review-queue-heading" className="mb-2 text-sm font-medium">
-						待复核队列{" "}
-						<span className="font-normal text-muted-foreground">
-							{queueQuery.isPending ? "加载中…" : `${items.length} 项 open`}
-						</span>
-					</h2>
+					<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+						<h2 id="review-queue-heading" className="text-sm font-medium">
+							待复核队列{" "}
+							<span className="font-normal text-muted-foreground">
+								{queueQuery.isPending ? "加载中…" : `${filteredItems.length}/${items.length} 项 open`}
+							</span>
+						</h2>
+						{items.length > 0 ? (
+							<input
+								type="search"
+								data-testid="review-queue-search"
+								aria-label="搜索复核队列"
+								placeholder="搜索场次 ID / 队名"
+								value={queueSearch}
+								onChange={(event) => {
+									setQueueSearch(event.target.value);
+									setQueuePage(0);
+								}}
+								className="w-44 rounded-md border border-input bg-background px-2 py-1 text-xs"
+							/>
+						) : null}
+					</div>
 					{queueQuery.isError ? (
 						<EmptyState
 							variant="backend-unavailable"
@@ -417,12 +526,14 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 							hint="请检查本地工作台服务连接后重试。"
 							action={{ label: "重试", onClick: () => void queueQuery.refetch() }}
 						/>
-					) : items.length === 0 && !queueQuery.isPending ? (
+					) : filteredItems.length === 0 && !queueQuery.isPending ? (
 						<p
 							className="rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground"
 							data-testid="review-queue-empty"
 						>
-							暂无待复核项——gate 未路由显著分歧（JS≤0.06），赛后亦无一单一错场次。
+							{normQueueSearch
+								? "无匹配待复核项。"
+								: "暂无待复核项——gate 未路由显著分歧（JS≤0.06），赛后亦无一单一错场次。"}
 						</p>
 					) : (
 						<div className="overflow-x-auto rounded-lg border border-border">
@@ -436,7 +547,7 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 									</tr>
 								</thead>
 								<tbody>
-									{items.map((item) => (
+									{pagedItems.map((item) => (
 										<QueueRow
 											key={item.id}
 											item={item}
@@ -445,6 +556,31 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 									))}
 								</tbody>
 							</table>
+							{queueTotalPages > 1 ? (
+								<div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2 text-xs">
+									<button
+										type="button"
+										data-testid="review-queue-prev"
+										disabled={safeQueuePage === 0}
+										onClick={() => setQueuePage((p) => Math.max(0, p - 1))}
+										className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+									>
+										上一页
+									</button>
+									<span className={`text-muted-foreground ${TABULAR_NUMS}`}>
+										{safeQueuePage + 1} / {queueTotalPages}
+									</span>
+									<button
+										type="button"
+										data-testid="review-queue-next"
+										disabled={safeQueuePage + 1 >= queueTotalPages}
+										onClick={() => setQueuePage((p) => Math.min(queueTotalPages - 1, p + 1))}
+										className="rounded border border-border px-2 py-1 hover:bg-muted disabled:opacity-40"
+									>
+										下一页
+									</button>
+								</div>
+							) : null}
 						</div>
 					)}
 				</section>

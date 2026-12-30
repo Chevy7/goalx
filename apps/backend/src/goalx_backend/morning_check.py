@@ -620,7 +620,7 @@ def check_alias_coverage(conn: sqlite3.Connection, *, business_date: str) -> Che
         return CheckItem(
             "alias_coverage",
             DEGRADED,
-            "覆盖账无行（forecast_daily 未落账或库早于 v42）",
+            "覆盖账无行（统一 M0/M1 语料覆盖账未落账或库早于 v42）",
         )
     names = forecast.no_mapping_fixtures(conn, business_date=latest)
     if names:

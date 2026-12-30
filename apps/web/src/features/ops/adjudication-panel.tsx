@@ -52,10 +52,16 @@ function extractErrorMessage(err: unknown): string {
  * rulings both client-side and via server 409 guard, and never renders edit/delete
  * actions on historical rows.
  */
+const ADJUDICATION_PAGE_SIZE = 20;
+
 export function AdjudicationPanel() {
 	const queryClient = useQueryClient();
 	const query = useQuery({ queryKey: opsAdjudicationsKey, queryFn: () => fetchOpsAdjudications(100) });
 
+	const [queueQuery, setQueueQuery] = useState("");
+	const [queuePage, setQueuePage] = useState(0);
+	const [historyQuery, setHistoryQuery] = useState("");
+	const [historyPage, setHistoryPage] = useState(0);
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [kind, setKind] = useState<AdjudicationCreateInput["kind"]>("catalog_orientation");
 	const [decision, setDecision] = useState<AdjudicationCreateInput["decision"]>("confirm");
@@ -93,6 +99,36 @@ export function AdjudicationPanel() {
 	}
 
 	const data = query.data;
+	const normQueueQuery = queueQuery.trim().toLowerCase();
+	const filteredQueue = normQueueQuery
+		? data.items.filter((item) =>
+				`${item.jc_match_id} ${item.sid ?? ""} ${item.league_jc} ${item.home_jc} ${item.away_jc} ${item.home_srct ?? ""} ${item.away_srct ?? ""} ${item.status}`
+					.toLowerCase()
+					.includes(normQueueQuery),
+			)
+		: data.items;
+	const queueTotalPages = Math.max(1, Math.ceil(filteredQueue.length / ADJUDICATION_PAGE_SIZE));
+	const safeQueuePage = Math.min(queuePage, queueTotalPages - 1);
+	const pagedQueue = filteredQueue.slice(
+		safeQueuePage * ADJUDICATION_PAGE_SIZE,
+		(safeQueuePage + 1) * ADJUDICATION_PAGE_SIZE,
+	);
+
+	const normHistoryQuery = historyQuery.trim().toLowerCase();
+	const filteredHistory = normHistoryQuery
+		? data.history.filter((row) =>
+				`${row.id} ${row.subject} ${row.kind} ${row.decision} ${row.reason} ${row.evidence_ref} ${row.decided_by}`
+					.toLowerCase()
+					.includes(normHistoryQuery),
+			)
+		: data.history;
+	const historyTotalPages = Math.max(1, Math.ceil(filteredHistory.length / ADJUDICATION_PAGE_SIZE));
+	const safeHistoryPage = Math.min(historyPage, historyTotalPages - 1);
+	const pagedHistory = filteredHistory.slice(
+		safeHistoryPage * ADJUDICATION_PAGE_SIZE,
+		(safeHistoryPage + 1) * ADJUDICATION_PAGE_SIZE,
+	);
+
 	const selected = selectedId ? (data.items.find((item) => item.jc_match_id === selectedId) ?? null) : null;
 	const isOrientationUnlinked =
 		selected !== null && kind === "catalog_orientation" && decision === "confirm" && selected.status !== "linked";
@@ -164,114 +200,159 @@ export function AdjudicationPanel() {
 			) : null}
 
 			<div className="rounded-md border border-border bg-card">
-				<div className="flex items-center justify-between border-b border-border px-3 py-2">
+				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
 					<h3 className="text-sm font-medium text-foreground">待核队列（运行面 / 竞彩 vs 源T 并排比对）</h3>
-					<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>{data.items.length} 条</span>
+					<div className="flex items-center gap-2">
+						<input
+							type="search"
+							data-testid="adjudication-queue-search"
+							aria-label="搜索待核队列"
+							placeholder="搜索队名/ID/联赛"
+							value={queueQuery}
+							onChange={(event) => {
+								setQueueQuery(event.target.value);
+								setQueuePage(0);
+							}}
+							className="w-44 rounded-md border border-input bg-background px-2 py-1 text-xs"
+						/>
+						<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+							{filteredQueue.length}/{data.items.length} 条
+						</span>
+					</div>
 				</div>
-				{data.items.length === 0 ? (
+				{filteredQueue.length === 0 ? (
 					<div className="p-4">
 						<EmptyState
 							variant="no-data"
-							message="当前无待裁身份冲突"
+							message={normQueueQuery ? "无匹配待裁身份记录" : "当前无待裁身份冲突"}
 							hint="仅展示未链、非 strict 或存在换向/比分分歧的行。"
 						/>
 					</div>
 				) : (
-					<div className="overflow-x-auto">
-						<Table data-density="compact" data-testid="adjudication-queue-table">
-							<TableHeader>
-								<TableRow>
-									<TableHead>MatchID / 联赛</TableHead>
-									<TableHead>竞彩主客</TableHead>
-									<TableHead>源T 主客 / SID</TableHead>
-									<TableHead>比分与状态</TableHead>
-									<TableHead>标签</TableHead>
-									<TableHead className="text-right">操作</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{data.items.map((item) => {
-									const isSelected = selected?.jc_match_id === item.jc_match_id;
-									return (
-										<TableRow
-											key={item.jc_match_id}
-											data-testid={`adj-row-${item.jc_match_id}`}
-											className={isSelected ? "bg-accent/50" : undefined}
-										>
-											<TableCell className={TABULAR_NUMS}>
-												<div className="font-medium">{item.jc_match_id}</div>
-												<div className="text-xs text-muted-foreground">
-													{item.league_jc} · {item.last_change_date}
-												</div>
-											</TableCell>
-											<TableCell>
-												<div>
-													{item.home_jc} vs {item.away_jc}
-												</div>
-												{item.jc_score ? (
-													<div className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>官方 {item.jc_score}</div>
-												) : null}
-											</TableCell>
-											<TableCell>
-												{item.home_srct || item.away_srct ? (
-													<div>
-														{item.home_srct ?? "—"} vs {item.away_srct ?? "—"}
+					<>
+						<div className="overflow-x-auto">
+							<Table data-density="compact" data-testid="adjudication-queue-table">
+								<TableHeader>
+									<TableRow>
+										<TableHead>MatchID / 联赛</TableHead>
+										<TableHead>竞彩主客</TableHead>
+										<TableHead>源T 主客 / SID</TableHead>
+										<TableHead>比分与状态</TableHead>
+										<TableHead>标签</TableHead>
+										<TableHead className="text-right">操作</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{pagedQueue.map((item) => {
+										const isSelected = selected?.jc_match_id === item.jc_match_id;
+										return (
+											<TableRow
+												key={item.jc_match_id}
+												data-testid={`adj-row-${item.jc_match_id}`}
+												className={isSelected ? "bg-accent/50" : undefined}
+											>
+												<TableCell className={TABULAR_NUMS}>
+													<div className="font-medium">{item.jc_match_id}</div>
+													<div className="text-xs text-muted-foreground">
+														{item.league_jc} · {item.last_change_date}
 													</div>
-												) : (
-													<span className="text-muted-foreground">未链</span>
-												)}
-												<div className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
-													{item.sid ?? "无 sid"} · {item.league_srct}
-												</div>
-											</TableCell>
-											<TableCell>
-												<div className="text-xs">{item.status}</div>
-												<div className="text-xs text-muted-foreground">
-													{item.score_check ?? "—"}
-													{item.srct_score ? ` (${item.srct_score})` : ""}
-												</div>
-											</TableCell>
-											<TableCell>
-												<div className="flex flex-wrap gap-1">
-													{item.pool_order === "reversed" ? (
-														<Badge variant="outline" className="text-warning">
-															pool_order=reversed
-														</Badge>
+												</TableCell>
+												<TableCell>
+													<div>
+														{item.home_jc} vs {item.away_jc}
+													</div>
+													{item.jc_score ? (
+														<div className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>官方 {item.jc_score}</div>
 													) : null}
-													{item.score_reversed ? (
-														<Badge variant="outline" className="text-warning">
-															score_reversed
-														</Badge>
-													) : null}
-													{item.orientation_confirm_blocked ? (
-														<Badge variant="outline" className="text-destructive">
-															禁矛盾换向
-														</Badge>
-													) : null}
-													{Object.entries(item.active_rulings).map(([rKind, rVal]) => (
-														<Badge key={rKind} variant="secondary">
-															已裁:{rVal.decision}
-														</Badge>
-													))}
-												</div>
-											</TableCell>
-											<TableCell className="text-right">
-												<Button
-													type="button"
-													size="sm"
-													variant="outline"
-													data-testid={`adj-select-${item.jc_match_id}`}
-													onClick={() => openRow(item)}
-												>
-													裁决
-												</Button>
-											</TableCell>
-										</TableRow>
-									);
-								})}
-							</TableBody>
-						</Table>
-					</div>
+												</TableCell>
+												<TableCell>
+													{item.home_srct || item.away_srct ? (
+														<div>
+															{item.home_srct ?? "—"} vs {item.away_srct ?? "—"}
+														</div>
+													) : (
+														<span className="text-muted-foreground">未链</span>
+													)}
+													<div className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+														{item.sid ?? "无 sid"} · {item.league_srct}
+													</div>
+												</TableCell>
+												<TableCell>
+													<div className="text-xs">{item.status}</div>
+													<div className="text-xs text-muted-foreground">
+														{item.score_check ?? "—"}
+														{item.srct_score ? ` (${item.srct_score})` : ""}
+													</div>
+												</TableCell>
+												<TableCell>
+													<div className="flex flex-wrap gap-1">
+														{item.pool_order === "reversed" ? (
+															<Badge variant="outline" className="text-warning">
+																pool_order=reversed
+															</Badge>
+														) : null}
+														{item.score_reversed ? (
+															<Badge variant="outline" className="text-warning">
+																score_reversed
+															</Badge>
+														) : null}
+														{item.orientation_confirm_blocked ? (
+															<Badge variant="outline" className="text-destructive">
+																禁矛盾换向
+															</Badge>
+														) : null}
+														{Object.entries(item.active_rulings).map(([rKind, rVal]) => (
+															<Badge key={rKind} variant="secondary">
+																已裁:{rVal.decision}
+															</Badge>
+														))}
+													</div>
+												</TableCell>
+												<TableCell className="text-right">
+													<Button
+														type="button"
+														size="sm"
+														variant="outline"
+														data-testid={`adj-select-${item.jc_match_id}`}
+														onClick={() => openRow(item)}
+													>
+														裁决
+													</Button>
+												</TableCell>
+											</TableRow>
+										);
+									})}
+								</TableBody>
+							</Table>
+						</div>
+						{queueTotalPages > 1 ? (
+							<div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2 text-xs">
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									data-testid="adj-queue-prev"
+									disabled={safeQueuePage === 0}
+									onClick={() => setQueuePage((p) => Math.max(0, p - 1))}
+								>
+									上一页
+								</Button>
+								<span className={`text-muted-foreground ${TABULAR_NUMS}`}>
+									{safeQueuePage + 1} / {queueTotalPages}
+								</span>
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									data-testid="adj-queue-next"
+									disabled={safeQueuePage + 1 >= queueTotalPages}
+									onClick={() => setQueuePage((p) => Math.min(queueTotalPages - 1, p + 1))}
+								>
+									下一页
+								</Button>
+							</div>
+						) : null}
+					</>
 				)}
 			</div>
 
@@ -399,53 +480,100 @@ export function AdjudicationPanel() {
 			) : null}
 
 			<div className="rounded-md border border-border bg-card">
-				<div className="flex items-center justify-between border-b border-border px-3 py-2">
+				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
 					<h3 className="text-sm font-medium text-foreground">人工裁决账（append-only · 仅可追加不可删改）</h3>
-					<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>{data.history.length} 条</span>
-				</div>
-				{data.history.length === 0 ? (
-					<p className="p-4 text-xs text-muted-foreground">暂无历史裁决记录。</p>
-				) : (
-					<div className="overflow-x-auto">
-						<Table data-density="compact" data-testid="adjudication-history-table">
-							<TableHeader>
-								<TableRow>
-									<TableHead>ID</TableHead>
-									<TableHead>对象 / 类型</TableHead>
-									<TableHead>结论</TableHead>
-									<TableHead>理由与出处</TableHead>
-									<TableHead>裁决人 / 时点</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{data.history.map((row) => (
-									<TableRow key={row.id}>
-										<TableCell className={TABULAR_NUMS}>
-											#{row.id}
-											{row.supersedes ? (
-												<span className="ml-1 text-[11px] text-muted-foreground">→ #{row.supersedes}</span>
-											) : null}
-										</TableCell>
-										<TableCell className={TABULAR_NUMS}>
-											<div>{row.subject}</div>
-											<div className="text-xs text-muted-foreground">{row.kind}</div>
-										</TableCell>
-										<TableCell>
-											<Badge variant="outline">{row.decision}</Badge>
-										</TableCell>
-										<TableCell>
-											<div>{row.reason}</div>
-											<div className="text-xs text-muted-foreground">{row.evidence_ref}</div>
-										</TableCell>
-										<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
-											<div>{row.decided_by}</div>
-											<div>{formatBeijingTimestamp(row.decided_at)}</div>
-										</TableCell>
-									</TableRow>
-								))}
-							</TableBody>
-						</Table>
+					<div className="flex items-center gap-2">
+						<input
+							type="search"
+							data-testid="adjudication-history-search"
+							aria-label="搜索历史裁决"
+							placeholder="搜索对象/理由/裁决人"
+							value={historyQuery}
+							onChange={(event) => {
+								setHistoryQuery(event.target.value);
+								setHistoryPage(0);
+							}}
+							className="w-44 rounded-md border border-input bg-background px-2 py-1 text-xs"
+						/>
+						<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+							{filteredHistory.length}/{data.history.length} 条
+						</span>
 					</div>
+				</div>
+				{filteredHistory.length === 0 ? (
+					<p className="p-4 text-xs text-muted-foreground">
+						{normHistoryQuery ? "无匹配历史裁决记录。" : "暂无历史裁决记录。"}
+					</p>
+				) : (
+					<>
+						<div className="overflow-x-auto">
+							<Table data-density="compact" data-testid="adjudication-history-table">
+								<TableHeader>
+									<TableRow>
+										<TableHead>ID</TableHead>
+										<TableHead>对象 / 类型</TableHead>
+										<TableHead>结论</TableHead>
+										<TableHead>理由与出处</TableHead>
+										<TableHead>裁决人 / 时点</TableHead>
+									</TableRow>
+								</TableHeader>
+								<TableBody>
+									{pagedHistory.map((row) => (
+										<TableRow key={row.id}>
+											<TableCell className={TABULAR_NUMS}>
+												#{row.id}
+												{row.supersedes ? (
+													<span className="ml-1 text-[11px] text-muted-foreground">→ #{row.supersedes}</span>
+												) : null}
+											</TableCell>
+											<TableCell className={TABULAR_NUMS}>
+												<div>{row.subject}</div>
+												<div className="text-xs text-muted-foreground">{row.kind}</div>
+											</TableCell>
+											<TableCell>
+												<Badge variant="outline">{row.decision}</Badge>
+											</TableCell>
+											<TableCell>
+												<div>{row.reason}</div>
+												<div className="text-xs text-muted-foreground">{row.evidence_ref}</div>
+											</TableCell>
+											<TableCell className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+												<div>{row.decided_by}</div>
+												<div>{formatBeijingTimestamp(row.decided_at)}</div>
+											</TableCell>
+										</TableRow>
+									))}
+								</TableBody>
+							</Table>
+						</div>
+						{historyTotalPages > 1 ? (
+							<div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2 text-xs">
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									data-testid="adj-history-prev"
+									disabled={safeHistoryPage === 0}
+									onClick={() => setHistoryPage((p) => Math.max(0, p - 1))}
+								>
+									上一页
+								</Button>
+								<span className={`text-muted-foreground ${TABULAR_NUMS}`}>
+									{safeHistoryPage + 1} / {historyTotalPages}
+								</span>
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									data-testid="adj-history-next"
+									disabled={safeHistoryPage + 1 >= historyTotalPages}
+									onClick={() => setHistoryPage((p) => Math.min(historyTotalPages - 1, p + 1))}
+								>
+									下一页
+								</Button>
+							</div>
+						) : null}
+					</>
 				)}
 			</div>
 		</div>

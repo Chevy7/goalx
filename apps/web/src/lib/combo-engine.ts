@@ -1,4 +1,5 @@
 import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/goalx";
+import { jointParlayUncertainty } from "./parlay-uncertainty";
 import { eligible, selectionSnapshot } from "./selection-valuation";
 import { SELECTIONS, type Selection, signedCny } from "./ui";
 
@@ -91,6 +92,8 @@ export type ComboResult = {
  */
 export type SlipForm = "singles" | "parlay";
 
+export type JointEvMethod = "joint_uncertainty" | "point_estimate_fallback";
+
 export type SlipFormPlan = {
 	form: SlipForm;
 	/** 注数（singles = 腿数；parlay = 1）。 */
@@ -101,6 +104,8 @@ export type SlipFormPlan = {
 	expectedProfit: number;
 	/** 联合 EV = Π(1+EV)−1（路线 C，两腿 = (1+EV₁)(1+EV₂)−1）；singles = null。 */
 	jointEv: number | null;
+	/** 联合 EV 计算口径标记（singles = null），避免旧兜底误作不确定度传播结果。 */
+	jointEvMethod: JointEvMethod | null;
 	/** 命中条件（人话，带入/提交两处同文案）。 */
 	hitCondition: string;
 };
@@ -116,7 +121,10 @@ export type SlipFormPlan = {
  *   Π(1+EV)−1（腿间独立假设下期望按联合概率连乘，报告路线 C），预期 =
  *   注金 × 联合EV，所选场次全部命中才赢。
  */
-export function slipFormPlan(legs: Array<{ ev: number; stake: number }>, form: SlipForm): SlipFormPlan {
+export function slipFormPlan(
+	legs: Array<{ ev: number; stake: number; pHat?: number; sigmaP?: number; odds?: number }>,
+	form: SlipForm,
+): SlipFormPlan {
 	if (legs.length === 0) {
 		throw new Error("slipFormPlan 需至少一腿");
 	}
@@ -128,6 +136,7 @@ export function slipFormPlan(legs: Array<{ ev: number; stake: number }>, form: S
 			totalStake: Math.round(totalStake * 100) / 100,
 			expectedProfit: Math.round(legs.reduce((sum, leg) => sum + leg.ev * leg.stake, 0) * 100) / 100,
 			jointEv: null,
+			jointEvMethod: null,
 			hitCondition: legs.length === 1 ? "该场命中即赢" : "每场独立结算，一场命中该注即赢",
 		};
 	}
@@ -136,13 +145,33 @@ export function slipFormPlan(legs: Array<{ ev: number; stake: number }>, form: S
 		throw new Error("slipFormPlan 需至少一腿");
 	}
 	const stake = first.stake;
-	const jointEv = legs.reduce((acc, leg) => acc * (1 + leg.ev), 1) - 1;
+	const hasUncertainty = legs.every(
+		(leg) =>
+			leg.pHat !== undefined &&
+			leg.sigmaP !== undefined &&
+			leg.odds !== undefined &&
+			Number.isFinite(leg.pHat) &&
+			Number.isFinite(leg.sigmaP) &&
+			Number.isFinite(leg.odds),
+	);
+	const jointEvMethod: JointEvMethod = hasUncertainty ? "joint_uncertainty" : "point_estimate_fallback";
+	const jointEv = hasUncertainty
+		? (() => {
+				const est = jointParlayUncertainty(
+					legs.map((leg) => leg.pHat as number),
+					legs.map((leg) => leg.sigmaP as number),
+				);
+				const jointOdds = legs.reduce((acc, leg) => acc * (leg.odds as number), 1);
+				return est.pJointLower * jointOdds - 1;
+			})()
+		: legs.reduce((acc, leg) => acc * (1 + leg.ev), 1) - 1;
 	return {
 		form,
 		bets: 1,
 		totalStake: Math.round(stake * 100) / 100,
 		expectedProfit: Math.round(stake * jointEv * 100) / 100,
 		jointEv: Math.round(jointEv * 10000) / 10000,
+		jointEvMethod,
 		hitCondition: legs.length === 1 ? "该场命中即赢" : `所选 ${legs.length} 场全部命中才赢`,
 	};
 }

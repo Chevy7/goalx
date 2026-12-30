@@ -440,6 +440,7 @@ describe("slipFormPlan 两口径黄金样例（票 02）", () => {
 		expect(plan.totalStake).toBe(40);
 		expect(plan.expectedProfit).toBe(3);
 		expect(plan.jointEv).toBeNull();
+		expect(plan.jointEvMethod).toBeNull();
 		expect(plan.hitCondition).toContain("每场独立结算");
 		expect(slipFormSummary(plan)).toContain("2 注 · 总注 ¥40.00 · 预期 +¥3.00");
 	});
@@ -449,9 +450,21 @@ describe("slipFormPlan 两口径黄金样例（票 02）", () => {
 		expect(plan.bets).toBe(1);
 		expect(plan.totalStake).toBe(20);
 		expect(plan.jointEv).toBeCloseTo(0.155, 4);
+		expect(plan.jointEvMethod).toBe("point_estimate_fallback");
 		expect(plan.expectedProfit).toBeCloseTo(3.1, 2);
 		expect(plan.hitCondition).toContain("全部命中");
 		expect(slipFormSummary(plan)).toContain("注金 ¥20.00 · 联合 EV 15.5% · 预期 +¥3.10");
+	});
+
+	test("parlay 传入不确定度参数时标记 joint_uncertainty", () => {
+		const plan = slipFormPlan(
+			[
+				{ ev: 0.05, stake: 20, pHat: 0.52, sigmaP: 0.02, odds: 2.08 },
+				{ ev: 0.05, stake: 20, pHat: 0.52, sigmaP: 0.02, odds: 2.08 },
+			],
+			"parlay",
+		);
+		expect(plan.jointEvMethod).toBe("joint_uncertainty");
 	});
 
 	test("单腿两票型同数（口径差只在多腿）；空腿 fail-closed", () => {

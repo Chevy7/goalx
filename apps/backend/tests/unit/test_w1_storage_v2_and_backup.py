@@ -194,14 +194,14 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     # Idempotent re-init.
     assert schemas.init_storage_v2(layout) == versions
 
-    # Disjoint partition covers all 154 unique domain tables.
+    # Disjoint partition covers all 155 unique domain tables.
     w = schemas.DOMAIN_TABLES["workstation"]
     r = schemas.DOMAIN_TABLES["reference"]
     c = schemas.DOMAIN_TABLES["catalog"]
     assert w.isdisjoint(r)
     assert w.isdisjoint(c)
     assert r.isdisjoint(c)
-    assert len(w | r | c) == 154
+    assert len(w | r | c) == 155
     assert "bet_execution_receipts" in w
     assert "fixture_notes" in w
     assert "jc_identity_adjudications" in r
@@ -210,6 +210,7 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     assert "dataset_watermarks" in c
     assert "rag_embeddings" in c
     assert "rag_embeddings" not in w
+    assert "srct_player_impact" in c
 
     for domain in ALL_STORAGE_DOMAINS:
         conn = db.connect_domain(domain, layout.db_path(domain))

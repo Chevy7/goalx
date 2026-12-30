@@ -12,6 +12,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
 
+from goalx_backend.betting.pool_strategy import (
+    POOL_UNIT_BASE_CAP,
+    expected_diluted_tier_payout,
+)
 from goalx_backend.betting.probes import AUTO_V2_PARAMS
 from goalx_backend.data.sale_clock import BEIJING
 from goalx_backend.evaluation.cash_replay import Receipt
@@ -19,6 +23,7 @@ from goalx_backend.evaluation.exposure import Exposure
 from goalx_backend.markets import BASE_TICKET_YUAN
 
 type Game = Literal["ttt14", "pick9"]
+type ShareSource = Literal["measured", "diagnostic_proxy_share", "none"]
 _COUNT = {"ttt14": 14, "pick9": 9}
 
 
@@ -30,6 +35,7 @@ class Bid:
     period: str
     risk: Exposure
     units: int
+    share_source: ShareSource = "measured"
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,17 @@ class Offer:
     public_share: float
     forecast_sales: int
     forecast_pool: int
+    share_source: ShareSource = "measured"
+    unit_cap: float = POOL_UNIT_BASE_CAP
+    bonus_1: float = 0.0
+    bonus_1_cap: float | None = None
+    second_tier_fund: float = 0.0
+    second_tier_prob: float = 0.0
+    second_tier_share: float = 0.0
+    second_tier_bonus: float = 0.0
+    second_tier_bonus_cap: float | None = None
+    existing_group_gross: float = 0.0
+    overdispersion_alpha: float = 0.0
 
     def select(self, *, units: int) -> Bid | None:
         """A payment screen. Only inputs available by the declared time are accepted."""
@@ -61,15 +78,42 @@ class Offer:
             or not 0 < self.probability <= 1
             or self.forecast_sales <= 0
             or self.forecast_pool <= 0
+            or self.unit_cap <= 0
             or type(units) is not int
             or not 0 < cost <= AUTO_V2_PARAMS.pool_daily_cap
         ):
             return None
-        rivals = self.forecast_sales / BASE_TICKET_YUAN * self.public_share
+        m_total = self.forecast_sales / BASE_TICKET_YUAN
+        ev_t1 = self.probability * expected_diluted_tier_payout(
+            m_total * self.public_share,
+            units,
+            float(self.forecast_pool),
+            self.unit_cap,
+            fund_bonus=self.bonus_1,
+            cap_bonus=self.bonus_1_cap,
+            overdispersion_alpha=self.overdispersion_alpha,
+            existing_group_gross=self.existing_group_gross,
+            apply_tax=True,
+        )
+        ev_t2 = 0.0
         if (
-            self.probability * math.floor(self.forecast_pool / (rivals + units))
-            <= BASE_TICKET_YUAN
+            self.game == "ttt14"
+            and self.second_tier_prob > 0.0
+            and (self.second_tier_fund > 0.0 or self.second_tier_bonus > 0.0)
+            and self.second_tier_share >= 0.0
         ):
+            ev_t2 = self.second_tier_prob * expected_diluted_tier_payout(
+                m_total * self.second_tier_share,
+                units,
+                self.second_tier_fund,
+                self.unit_cap,
+                fund_bonus=self.second_tier_bonus,
+                cap_bonus=self.second_tier_bonus_cap,
+                overdispersion_alpha=self.overdispersion_alpha,
+                existing_group_gross=self.existing_group_gross,
+                apply_tax=True,
+            )
+        if ev_t1 + ev_t2 <= cost:
             return None
         return Bid(
             self.game,
@@ -82,6 +126,7 @@ class Offer:
                 self.campaign,
             ),
             units,
+            self.share_source,
         )
 
 

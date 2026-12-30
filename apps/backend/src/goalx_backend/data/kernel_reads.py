@@ -75,6 +75,8 @@ class KernelMarketInputs:
     quotes_1x2: tuple[Raw1X2Quote, ...] = ()
     quotes_ah: tuple[RawLineQuote, ...] = ()
     quotes_ou: tuple[RawLineQuote, ...] = ()
+    quotes_ht_ah: tuple[RawLineQuote, ...] = ()
+    quotes_ht_ou: tuple[RawLineQuote, ...] = ()
     evidence_grade: EvidenceGrade = EvidenceGrade.QUARANTINED
 
 
@@ -270,6 +272,8 @@ class _Collected:
     one: list[Raw1X2Quote] = field(default_factory=list)
     ah: dict[tuple[str, float], RawLineQuote] = field(default_factory=dict)
     ou: dict[tuple[str, float], RawLineQuote] = field(default_factory=dict)
+    ht_ah: dict[tuple[str, float], RawLineQuote] = field(default_factory=dict)
+    ht_ou: dict[tuple[str, float], RawLineQuote] = field(default_factory=dict)
 
     def add_line(
         self,
@@ -282,9 +286,11 @@ class _Collected:
         raw_line, h, a = prices
         line = (
             srct_ah_line_to_kernel(raw_line)
-            if market == "ah"
+            if market in {"ah", "ht_ah"}
             else _safe_float(raw_line)
         )
+        if market in {"ou", "ht_ou"} and line is not None and line <= 0.0:
+            return
         side_a, side_b = hk_water_to_decimal(h), hk_water_to_decimal(a)
         if (
             line is None
@@ -293,7 +299,15 @@ class _Collected:
             or not _valid_two_way_decimal(side_a, side_b)
         ):
             return
-        bucket = self.ah if market == "ah" else self.ou
+        buckets = {
+            "ah": self.ah,
+            "ou": self.ou,
+            "ht_ah": self.ht_ah,
+            "ht_ou": self.ht_ou,
+        }
+        bucket = buckets.get(market)
+        if bucket is None:
+            return
         key = (book, round(line, 4))
         previous = bucket.get(key)
         if previous is None or at > previous.observed_at:
@@ -329,7 +343,7 @@ def _load_oce_1x2_and_ah(
                line, home_water, away_water, observed_at, published_at
         FROM odds_change_event p
         JOIN (SELECT unnest(?) AS event_id, unnest(?) AS t) cut ON p.sid = cut.event_id
-        WHERE market IN ('1x2', 'ah', 'ou')
+        WHERE market IN ('1x2', 'ah', 'ou', 'ht_ah', 'ht_ou')
           AND NOT {far_rows.FAR_EVENT_SQL}
           AND {eligible}
           {season_clause}
@@ -347,11 +361,12 @@ def _load_oce_1x2_and_ah(
                   AND CAST(odds_away AS DOUBLE) > ?
               )
               OR (
-                  market IN ('ah', 'ou')
+                  market IN ('ah', 'ou', 'ht_ah', 'ht_ou')
                   AND line IS NOT NULL
                   AND home_water IS NOT NULL
                   AND away_water IS NOT NULL
                   AND isfinite(CAST(line AS DOUBLE))
+                  AND (market NOT IN ('ou', 'ht_ou') OR CAST(line AS DOUBLE) > 0.0)
                   AND isfinite(CAST(home_water AS DOUBLE))
                   AND isfinite(CAST(away_water AS DOUBLE))
                   AND CAST(home_water AS DOUBLE) > ?
@@ -365,7 +380,7 @@ def _load_oce_1x2_and_ah(
         QUALIFY ROW_NUMBER() OVER (
             PARTITION BY sid, market, bookmaker_id,
                 CASE
-                    WHEN market = 'ah' THEN round(
+                    WHEN market IN ('ah', 'ht_ah') THEN round(
                         CASE
                             WHEN CAST(line AS DOUBLE) != 0.0
                             THEN -CAST(line AS DOUBLE)
@@ -373,7 +388,7 @@ def _load_oce_1x2_and_ah(
                         END,
                         4
                     )
-                    WHEN market = 'ou' THEN round(CAST(line AS DOUBLE), 4)
+                    WHEN market IN ('ou', 'ht_ou') THEN round(CAST(line AS DOUBLE), 4)
                     ELSE 0.0
                 END
             ORDER BY eff_ms DESC, observed_at DESC, source_order DESC
@@ -418,7 +433,7 @@ def _load_market_quotes_ah_ou(
                open_line, open_home_water, open_away_water
         FROM market_quote p
         JOIN (SELECT unnest(?) AS event_id, unnest(?) AS t) cut ON p.sid = cut.event_id
-        WHERE market IN ('ah', 'ou') AND {eligible}
+        WHERE market IN ('ah', 'ou', 'ht_ah', 'ht_ou') AND {eligible}
           {season_clause}
         ORDER BY sid, market, bookmaker_id, observed_at DESC, open_at DESC
         """,  # noqa: S608 fixed predicates, parameterized cutoffs
@@ -456,10 +471,15 @@ def _markets_at(
         _load_market_quotes_ah_ou(duck_con, cuts, result, grade, seasons)
     return {
         sid: KernelMarketInputs(
-            tuple(v.one), tuple(v.ah.values()), tuple(v.ou.values()), grade
+            tuple(v.one),
+            tuple(v.ah.values()),
+            tuple(v.ou.values()),
+            tuple(v.ht_ah.values()),
+            tuple(v.ht_ou.values()),
+            grade,
         )
         for sid, v in result.items()
-        if v.one or v.ah or v.ou
+        if v.one or v.ah or v.ou or v.ht_ah or v.ht_ou
     }
 
 
@@ -516,6 +536,8 @@ def from_pages(
             tuple(collected.one),
             tuple(collected.ah.values()),
             tuple(collected.ou.values()),
+            tuple(collected.ht_ah.values()),
+            tuple(collected.ht_ou.values()),
             EvidenceGrade.STRICT,
         )
     return result

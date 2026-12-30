@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from collections import defaultdict
+import threading
+from collections import OrderedDict, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from goalx_backend.config import Settings
 from goalx_backend.data import (
+    decision_supply,
     decision_window,
     fixtures,
     identity_ledger,
@@ -39,6 +41,7 @@ from goalx_backend.data import (
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
 from goalx_backend.db import table_exists, utc_now_iso
+from goalx_backend.modelling import team_align
 
 ANCHOR_BOOK_DICTIONARY: dict[str, str] = {
     "cid177": "平博 1X2 (Pinnacle)",
@@ -348,6 +351,193 @@ def _read_watermarks(
     ]
 
 
+_SENTINEL_CACHE_MAXSIZE = 16
+_SENTINEL_CACHE_LOCK = threading.Lock()
+_SENTINEL_ADJUDICATION_CACHE: OrderedDict[tuple[str, ...], tuple[bool, int, int]] = (
+    OrderedDict()
+)
+
+
+def reset_sentinel_cache() -> None:
+    """Clear cached slow-moving sentinel adjudication counts."""
+    with _SENTINEL_CACHE_LOCK:
+        _SENTINEL_ADJUDICATION_CACHE.clear()
+
+
+def _research_db_path(rconn: sqlite3.Connection, fallback: Path) -> str:
+    try:
+        rows = rconn.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if str(row[1]) == "main" and row[2]:
+                return str(Path(str(row[2])).resolve(strict=False))
+    except sqlite3.Error:
+        pass
+    return str(fallback.resolve(strict=False))
+
+
+def _day_catalog_watermark(store: CorpusStore) -> str:
+    parquet_path = store.silver_path("srct", "day_catalog") / "data.parquet"
+    try:
+        st = parquet_path.stat()
+    except OSError:
+        return "missing"
+    return f"dc:{st.st_mtime_ns}:{st.st_size}"
+
+
+def _research_adjudication_watermarks(rconn: sqlite3.Connection) -> list[str]:
+    parts: list[str] = []
+    if table_exists(rconn, "jc_srct_catalog"):
+        r = rconn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM jc_srct_catalog"
+        ).fetchone()
+        parts.append(f"cat:{r[0]}:{r[1]}")
+    else:
+        parts.append("cat:missing")
+    if table_exists(rconn, "jc_srct_catalog_state"):
+        r = rconn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(input_fingerprint), ''), "
+            "COALESCE(MAX(last_build_at), '') FROM jc_srct_catalog_state"
+        ).fetchone()
+        parts.append(f"catst:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("catst:missing")
+    if table_exists(rconn, "jc_identity_adjudications"):
+        r = rconn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(decided_at), ''), "
+            "COALESCE(SUM(length(decision) + length(COALESCE(sid, ''))), 0) "
+            "FROM jc_identity_adjudications"
+        ).fetchone()
+        parts.append(f"adj:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
+    else:
+        parts.append("adj:missing")
+    return parts
+
+
+def _runtime_match_watermarks(conn: sqlite3.Connection) -> list[str]:
+    parts: list[str] = []
+    if table_exists(conn, "pool_matches"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), ''), "
+            "COALESCE(SUM(length(home_team) + length(away_team)), 0) FROM pool_matches"
+        ).fetchone()
+        parts.append(f"pm:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
+    else:
+        parts.append("pm:missing")
+    if table_exists(conn, "fixtures"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), ''), "
+            "COALESCE(SUM(home_team_id + away_team_id + competition_id), 0) "
+            "FROM fixtures"
+        ).fetchone()
+        parts.append(f"fx:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
+    else:
+        parts.append("fx:missing")
+    if table_exists(conn, "match_codes"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM match_codes"
+        ).fetchone()
+        parts.append(f"mc:{r[0]}:{r[1]}")
+    else:
+        parts.append("mc:missing")
+    if table_exists(conn, "source_match_links"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), "
+            "COALESCE(MAX(confirmed_at), ''), COALESCE(MAX(mapped_at), ''), "
+            "COALESCE(SUM(CASE WHEN status = 'linked' THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(length(COALESCE(source_match_id, ''))), 0) "
+            "FROM source_match_links"
+        ).fetchone()
+        parts.append(f"sml:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}:{r[5]}")
+    else:
+        parts.append("sml:missing")
+    parts.append(team_align.team_aliases_watermark(conn))
+    return parts
+
+
+def _runtime_result_watermarks(conn: sqlite3.Connection) -> list[str]:
+    parts: list[str] = []
+    if table_exists(conn, "draw_results"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(created_at), '') "
+            "FROM draw_results"
+        ).fetchone()
+        parts.append(f"dr:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("dr:missing")
+    if table_exists(conn, "draw_result_revisions"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(recorded_at), '') "
+            "FROM draw_result_revisions"
+        ).fetchone()
+        parts.append(f"drr:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("drr:missing")
+    if table_exists(conn, "uniform_result_observations"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(observed_at), '') "
+            "FROM uniform_result_observations"
+        ).fetchone()
+        parts.append(f"uro:{r[0]}:{r[1]}:{r[2]}")
+    else:
+        parts.append("uro:missing")
+    return parts
+
+
+def _sentinel_adjudication_watermark(
+    conn: sqlite3.Connection,
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    settings: Settings,
+) -> tuple[str, ...]:
+    """Composite watermark across catalog, adjudications, runtime & day_catalog."""
+    return (
+        _research_db_path(rconn, settings.research_db_path),
+        *_research_adjudication_watermarks(rconn),
+        *_runtime_match_watermarks(conn),
+        *_runtime_result_watermarks(conn),
+        _day_catalog_watermark(store),
+    )
+
+
+def _cached_adjudication_counts(
+    conn: sqlite3.Connection,
+    rconn: sqlite3.Connection,
+    store: CorpusStore,
+    settings: Settings,
+) -> tuple[bool, int, int]:
+    key = _sentinel_adjudication_watermark(conn, rconn, store, settings)
+    with _SENTINEL_CACHE_LOCK:
+        hit = _SENTINEL_ADJUDICATION_CACHE.get(key)
+        if hit is not None:
+            _SENTINEL_ADJUDICATION_CACHE.move_to_end(key)
+            return hit
+
+    pool_orders = pool_orders_if_present(conn)
+    official_scores = official_scores_by_jc_id(conn)
+    uniform_scores = results.uniform_score_strings_by_jc_id(conn)
+    live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
+    srct_scores = _live_catalog_srct_scores(rconn, uniform_scores, store)
+    _queue_items, catalog_present, catalog_total_rows, total_unruled = (
+        jc_srct_identity.list_adjudication_queue(
+            rconn,
+            limit=0,
+            pool_orders=pool_orders,
+            official_scores=official_scores,
+            uniform_scores=uniform_scores,
+            pool_order_resolver=identity_repair.pool_order_verdict,
+            live_fixtures=live_fixtures,
+            srct_scores=srct_scores,
+        )
+    )
+    value = (catalog_present, catalog_total_rows, total_unruled)
+    with _SENTINEL_CACHE_LOCK:
+        _SENTINEL_ADJUDICATION_CACHE[key] = value
+        _SENTINEL_ADJUDICATION_CACHE.move_to_end(key)
+        while len(_SENTINEL_ADJUDICATION_CACHE) > _SENTINEL_CACHE_MAXSIZE:
+            _SENTINEL_ADJUDICATION_CACHE.popitem(last=False)
+    return value
+
+
 def ops_sentinel_snapshot(
     conn: sqlite3.Connection,
     rconn: sqlite3.Connection,
@@ -386,22 +576,8 @@ def ops_sentinel_snapshot(
         for f in findings_raw
     ]
 
-    pool_orders = pool_orders_if_present(conn)
-    official_scores = official_scores_by_jc_id(conn)
-    uniform_scores = results.uniform_score_strings_by_jc_id(conn)
-    live_fixtures = fixtures.jingcai_fixture_teams_by_jc_id(conn)
-    srct_scores = _live_catalog_srct_scores(rconn, uniform_scores, store)
-    _queue_items, catalog_present, catalog_total_rows, total_unruled = (
-        jc_srct_identity.list_adjudication_queue(
-            rconn,
-            limit=0,
-            pool_orders=pool_orders,
-            official_scores=official_scores,
-            uniform_scores=uniform_scores,
-            pool_order_resolver=identity_repair.pool_order_verdict,
-            live_fixtures=live_fixtures,
-            srct_scores=srct_scores,
-        )
+    catalog_present, catalog_total_rows, total_unruled = _cached_adjudication_counts(
+        conn, rconn, store, settings
     )
     if catalog_present:
         pending_adjudications: int | None = total_unruled
@@ -469,21 +645,71 @@ def _verify_sentinel_groups(
             sources[fid].discard("propline:pinnacle")
 
 
-def _window_anchor_sources(
+def _merge_decision_receipts(
+    sources: dict[int, set[str]],
+    receipt_age_s: dict[int, float],
+    snap_obs_dt: dict[tuple[int, str], datetime],
+    receipts: dict[int, dict[decision_supply.Market, decision_supply.Page]],
+    now_dt: datetime,
+) -> None:
+    """Merge latest valid receipts while honoring explicit withdrawals."""
+    for fid, pages in receipts.items():
+        for market, page in pages.items():
+            if market == "1x2":
+                page_books = {
+                    q.bookmaker
+                    for q in page.prices
+                    if q.bookmaker.startswith("srct:1x2:")
+                }
+                snap_dt = snap_obs_dt.get((fid, "srct:1x2:177"))
+                if "srct:1x2:177" in page_books:
+                    sources[fid].add("srct:1x2:177")
+                    receipt_age_s[fid] = max(
+                        0.0, (now_dt - page.received).total_seconds()
+                    )
+                elif snap_dt is None or page.received >= snap_dt:
+                    sources[fid].discard("srct:1x2:177")
+                    receipt_age_s.pop(fid, None)
+            elif market == "ah" and any(
+                q.bookmaker == "srct:ah:47" for q in page.prices
+            ):
+                sources[fid].add("srct:ah:47")
+
+
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return (
+        parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    )
+
+
+def _window_anchor_sources(  # noqa: C901, PLR0912 read-only aggregator
     conn: sqlite3.Connection,
     start_iso: str,
     end_iso: str,
     cutoff: str,
     window: decision_window.DecisionWindow | None,
-) -> tuple[dict[int, set[str]], set[int]]:
-    """Measured complete snapshots, never a proxy for the scheduled PIT funnel."""
+    *,
+    receipts: dict[int, dict[decision_supply.Market, decision_supply.Page]]
+    | None = None,
+    now_dt: datetime | None = None,
+) -> tuple[dict[int, set[str]], set[int], dict[int, float]]:
+    """Measured complete snapshots & latest decision receipts with explicit age."""
     sources: dict[int, set[str]] = defaultdict(set)
+    receipt_age_s: dict[int, float] = {}
+    snap_obs_dt: dict[tuple[int, str], datetime] = {}
     if table_exists(conn, "odds_snapshots") and table_exists(
         conn, "quote_observations"
     ):
         groups = conn.execute(
             """
-           SELECT o.fixture_id,o.source,o.market_code,o.observation_id
+           SELECT o.fixture_id,o.source,o.market_code,o.observation_id,
+                  MAX(r.observed_at) AS obs_at
            FROM odds_snapshots o JOIN fixtures f ON f.id=o.fixture_id
            JOIN quote_observations r ON r.id=o.observation_id
            WHERE f.kickoff_utc BETWEEN ? AND ? AND o.purpose='live_capture'
@@ -513,7 +739,14 @@ def _window_anchor_sources(
             (start_iso, end_iso, window is None, cutoff, cutoff, cutoff, cutoff),
         )
         for row in groups:
-            sources[int(row["fixture_id"])].add(str(row["source"]))
+            fid = int(row["fixture_id"])
+            src = str(row["source"])
+            sources[fid].add(src)
+            obs_dt = _parse_iso_utc(row["obs_at"])
+            if obs_dt is not None:
+                prev = snap_obs_dt.get((fid, src))
+                if prev is None or obs_dt > prev:
+                    snap_obs_dt[(fid, src)] = obs_dt
     _verify_sentinel_groups(conn, sources, cutoff)
     linked = set()
     if table_exists(conn, "source_match_links"):
@@ -534,33 +767,64 @@ def _window_anchor_sources(
     if window is not None:
         for fid, pages in window.pages.items():
             for market, page in pages.items():
-                sources[fid].update(
+                bookmakers = {
                     quote.bookmaker
                     for quote in page.prices
                     if quote.bookmaker.startswith(f"srct:{market}:")
-                )
+                }
+                sources[fid].update(bookmakers)
+                if "srct:1x2:177" in bookmakers and now_dt is not None:
+                    receipt_age_s[fid] = max(
+                        0.0, (now_dt - page.received).total_seconds()
+                    )
         for fid, face in window.faces.items():
             if face.menu.market("had") is not None:
                 sources[fid].add("sporttery")
-    return sources, linked
+    if receipts is not None and now_dt is not None:
+        _merge_decision_receipts(sources, receipt_age_s, snap_obs_dt, receipts, now_dt)
+    if now_dt is not None:
+        for (fid, src), obs_dt in snap_obs_dt.items():
+            if src == "srct:1x2:177" and src in sources[fid]:
+                receipt_age_s.setdefault(
+                    fid, max(0.0, (now_dt - obs_dt).total_seconds())
+                )
+    return sources, linked, receipt_age_s
 
 
-def anchor_coverage_matrix(
+def _anchor_matrix_status(
+    *, has_linked: bool, total_cid177: int, total_stale: int, max_age_s: int
+) -> tuple[str, str | None]:
+    if has_linked and total_cid177 == 0:
+        return "degraded", "cid177_no_complete_quotes"
+    if total_cid177 > 0 and total_stale == total_cid177:
+        return (
+            "degraded",
+            f"cid177_quotes_stale ({total_stale}/{total_cid177} >{max_age_s}s)",
+        )
+    return "ok", None
+
+
+def anchor_coverage_matrix_detailed(  # noqa: C901
     conn: sqlite3.Connection,
     *,
     weekly_axes: list[dict[str, Any]],
     now: datetime | None = None,
     days: int = 3,
 ) -> dict[str, Any]:
-    """Build per-competition sharp anchor coverage over recent/upcoming window."""
+    """Build per-competition sharp anchor coverage with explicit staleness metrics."""
     current = (now or datetime.now(UTC)).astimezone(UTC)
     checked_at = current.isoformat()
     columns = anchor_book_columns()
+    max_age_s = int(decision_supply.MAX_QUOTE_AGE.total_seconds())
     if not (table_exists(conn, "fixtures") and table_exists(conn, "competitions")):
         return {
             "status": "degraded",
             "degraded_reason": "fixtures_table_missing",
             "checked_at": checked_at,
+            "evaluation_mode": "latest_due_cut_and_receipt",
+            "max_quote_age_seconds": max_age_s,
+            "cid177_fresh_n": 0,
+            "cid177_stale_n": 0,
             "book_columns": columns,
             "weekly_axes": weekly_axes,
             "competitions": [],
@@ -568,7 +832,7 @@ def anchor_coverage_matrix(
 
     start_iso = (current - timedelta(days=1)).isoformat(timespec="seconds")
     end_iso = (current + timedelta(days=days)).isoformat(timespec="seconds")
-    fixtures = conn.execute(
+    fixtures_rows = conn.execute(
         """
         SELECT f.id, c.name AS competition
         FROM fixtures f
@@ -577,29 +841,53 @@ def anchor_coverage_matrix(
         """,
         (start_iso, end_iso),
     ).fetchall()
-    if not fixtures:
+    if not fixtures_rows:
         return {
             "status": "degraded",
             "degraded_reason": "no_fixtures_in_window",
             "checked_at": checked_at,
+            "evaluation_mode": "latest_due_cut_and_receipt",
+            "max_quote_age_seconds": max_age_s,
+            "cid177_fresh_n": 0,
+            "cid177_stale_n": 0,
             "book_columns": columns,
             "weekly_axes": weekly_axes,
             "competitions": [],
         }
 
-    window = (
-        decision_window.read_window(conn, {int(f["id"]) for f in fixtures}, current)
-        if table_exists(conn, "quote_observations")
+    fids = {int(f["id"]) for f in fixtures_rows}
+    has_obs = table_exists(conn, "quote_observations")
+    window = decision_window.read_window(conn, fids, current) if has_obs else None
+    receipts = (
+        decision_supply.latest_receipts_asof(conn, fids, current)
+        if has_obs and window is not None
         else None
     )
-    sources_by_fixture, linked_sids = _window_anchor_sources(
-        conn, start_iso, end_iso, current.isoformat(), window
+    sources_by_fixture, linked_sids, receipt_age_s = _window_anchor_sources(
+        conn,
+        start_iso,
+        end_iso,
+        current.isoformat(),
+        window,
+        receipts=receipts,
+        now_dt=current,
     )
 
-    grouped: dict[str, dict[str, int]] = defaultdict(
-        lambda: {"n": 0, "linked": 0, "cid177": 0, "cid47": 0, "propline": 0, "jc": 0}
+    grouped: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {
+            "n": 0,
+            "linked": 0,
+            "cid177": 0,
+            "cid177_stale": 0,
+            "cid47": 0,
+            "propline": 0,
+            "jc": 0,
+            "ages": [],
+        }
     )
-    for row in fixtures:
+    total_cid177 = 0
+    total_stale = 0
+    for row in fixtures_rows:
         fid = int(row["id"])
         comp = str(row["competition"] or "未知")
         bucket = grouped[comp]
@@ -609,6 +897,13 @@ def anchor_coverage_matrix(
             bucket["linked"] += 1
         if fid in linked_sids and "srct:1x2:177" in srcs:
             bucket["cid177"] += 1
+            total_cid177 += 1
+            age = receipt_age_s.get(fid)
+            if age is not None:
+                bucket["ages"].append(age)
+                if age > max_age_s:
+                    bucket["cid177_stale"] += 1
+                    total_stale += 1
         if fid in linked_sids and "srct:ah:47" in srcs:
             bucket["cid47"] += 1
         if "propline:pinnacle" in srcs:
@@ -623,20 +918,67 @@ def anchor_coverage_matrix(
             "identity_linked_n": counts["linked"],
             "cid177_quoted_n": counts["cid177"],
             "cid177_pct": _pct(counts["cid177"], counts["n"]),
+            "cid177_stale_n": counts["cid177_stale"],
+            "cid177_stale_pct": _pct(counts["cid177_stale"], counts["cid177"]),
+            "latest_receipt_age_s": round(max(counts["ages"]), 1)
+            if counts["ages"]
+            else None,
             "cid47_pct": _pct(counts["cid47"], counts["n"]),
             "propline_pct": _pct(counts["propline"], counts["n"]),
             "jc_pct": _pct(counts["jc"], counts["n"]),
         }
         for comp, counts in sorted(grouped.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
     ]
-    empty_anchor = bool(linked_sids) and not any(c["cid177"] for c in grouped.values())
+    status_str, reason = _anchor_matrix_status(
+        has_linked=bool(linked_sids),
+        total_cid177=total_cid177,
+        total_stale=total_stale,
+        max_age_s=max_age_s,
+    )
     return {
-        "status": "degraded" if empty_anchor else "ok",
-        "degraded_reason": "cid177_no_complete_quotes" if empty_anchor else None,
+        "status": status_str,
+        "degraded_reason": reason,
         "checked_at": checked_at,
+        "evaluation_mode": "latest_due_cut_and_receipt",
+        "max_quote_age_seconds": max_age_s,
+        "cid177_fresh_n": total_cid177 - total_stale,
+        "cid177_stale_n": total_stale,
         "book_columns": columns,
         "weekly_axes": weekly_axes,
         "competitions": competitions,
+    }
+
+
+def anchor_coverage_matrix(
+    conn: sqlite3.Connection,
+    *,
+    weekly_axes: list[dict[str, Any]],
+    now: datetime | None = None,
+    days: int = 3,
+) -> dict[str, Any]:
+    """OpenAPI-compatible anchor coverage matrix with explicit staleness reason."""
+    detail = anchor_coverage_matrix_detailed(
+        conn, weekly_axes=weekly_axes, now=now, days=days
+    )
+    row_keys = (
+        "competition",
+        "fixtures_n",
+        "identity_linked_n",
+        "cid177_quoted_n",
+        "cid177_pct",
+        "cid47_pct",
+        "propline_pct",
+        "jc_pct",
+    )
+    return {
+        "status": detail["status"],
+        "degraded_reason": detail["degraded_reason"],
+        "checked_at": detail["checked_at"],
+        "book_columns": detail["book_columns"],
+        "weekly_axes": detail["weekly_axes"],
+        "competitions": [
+            {k: row[k] for k in row_keys} for row in detail["competitions"]
+        ],
     }
 
 

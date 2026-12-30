@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from datetime import date as date_
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from goalx_backend import odds_math as om
@@ -20,10 +20,13 @@ from goalx_backend.api.polymarket import (
     build_fixture_synthesis_view,
     build_shadow_market_views,
 )
-from goalx_backend.betting import decision
+from goalx_backend.betting import decision, saleable
 from goalx_backend.betting import store as bt_store
+from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
     corpus_duckdb,
+    corpus_store,
+    jc_srct_identity,
     mapping,
     quote_evidence,
     sale_clock,
@@ -59,6 +62,7 @@ from goalx_backend.data.today import (
 from goalx_backend.db import atomic
 from goalx_backend.evaluation import bucket_face, live_pricing
 from goalx_backend.markets import SELECTIONS
+from goalx_backend.modelling import calibrated, team_align
 from goalx_backend.modelling.forecast import (
     forecast_matrix_from_payload,
     latest_forecast,
@@ -110,7 +114,9 @@ def _attach_venue_listings(  # noqa: C901, PLR0912
         return
     fids = [r.fixture_id for r in rows]
     pool_map = pool_store.pool_listings_for_fixtures(db, fids)
-    pm_raw = pm.read_polymarket_shadow_rows(duck_con, as_of=moment_iso)
+    pm_raw = pm.read_polymarket_shadow_rows(
+        duck_con, fixture_ids=fids, as_of=moment_iso
+    )
     pm_by_fid: dict[int, list[dict[str, object]]] = {}
     all_pm_home_ids: list[str] = []
     for entry in pm_raw:
@@ -250,56 +256,68 @@ def _filter_rows_by_venue(
     ]
 
 
-@router.get(
-    "/today",
-    summary="受控全球赛程与竞彩场次对照表(支持场域/赛事/时间窗/PIT)",
-    response_model=list[TodayFixtureView],
-    responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
-)
-def get_today_fixtures(
-    db: DbDep,
-    date: Annotated[
-        date_ | None, Query(description="起始业务日(北京日期, 默认今天)")
-    ] = None,
-    days: Annotated[
-        int, Query(ge=1, le=MAX_WINDOW_DAYS, description="窗口天数(默认1=单日)")
-    ] = 1,
-    as_of: Annotated[
-        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO);默认当前时刻")
-    ] = None,
-    venue: Annotated[
-        VenueFilter,
-        Query(description="场域筛选(all/sporttery/single/pool_listed/polymarket/dual)"),
-    ] = "all",
-    leagues: Annotated[str | None, Query(description="逗号分隔规范赛事名集合")] = None,
-    window: Annotated[
-        DeskWindowMode, Query(description="时间窗(day/6h/24h/72h)")
-    ] = "day",
-) -> list[TodayFixtureView]:
-    """
-    受控母体（Corpus 15 ∪ 国彩 ∪ Polymarket）跨场域对照表。
-
-    ``days>1`` 时返回 ``[date, date+days-1]`` 业务日窗口内的场次；
-    ``window`` 为 ``6h/24h/72h`` 时按 ``[as_of, as_of+window]`` 滚动窗查询。
-    """
-    start = fx_store.business_date_or_today(date)
-    moment, moment_iso = _resolve_as_of(as_of)
-    utc_start: str | None = None
-    utc_end: str | None = None
-    eff_days = days
-    if window in ("6h", "24h", "72h"):
-        hours = {"6h": 6, "24h": 24, "72h": 72}[window]
-        utc_start = (moment - timedelta(hours=2)).isoformat(timespec="seconds")
-        utc_end = (moment + timedelta(hours=hours)).isoformat(timespec="seconds")
-        eff_days = max(days, 4 if hours >= 72 else 2)  # noqa: PLR2004
-    comp_list = (
-        [c.strip() for c in leagues.split(",") if c.strip()] if leagues else None
+def _live_today_cache_key(
+    db: sqlite3.Connection,
+    settings: Settings,
+    *,
+    start: str,
+    days: int,
+    window: DeskWindowMode,
+    normalized_leagues: tuple[str, ...],
+    include_all_markets: bool,
+) -> today.LiveTodayCacheKey:
+    return today.LiveTodayCacheKey(
+        namespace=(
+            f"{settings.db_path.resolve(strict=False)}|"
+            f"{settings.corpus_root.resolve(strict=False)}"
+        ),
+        target_date=start,
+        days=days,
+        window=window,
+        normalized_leagues=normalized_leagues,
+        include_all_markets=include_all_markets,
+        sporttery_snapshot_wm=(
+            f"{fx_store.sporttery_snapshot_watermark(db)}|{pool_store.pool_watermark(db)}"
+        ),
+        srct_shift_wm=corpus_store.srct_shift_watermark(settings.corpus_root),
+        corpus_pub_gen=(
+            f"{today.publications_watermark(db)}|"
+            f"{corpus_duckdb.corpus_fs_generation(settings.corpus_root)}"
+        ),
+        identity_confirm_wm=(
+            f"{mapping.identity_link_watermark(db)}|"
+            f"{team_align.team_aliases_watermark(db)}|"
+            f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
+        ),
+        valuation_artifact_ver=(
+            f"{calibrated.MODEL}|{saleable.STRICT.version}|"
+            + calibrated.active_calibration_version_tag(
+                settings.calibration_artifact_path, expected_model=calibrated.MODEL
+            )
+        ),
     )
+
+
+def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
+    db: sqlite3.Connection,
+    settings: Settings,
+    *,
+    start: str,
+    days: int,
+    eff_days: int,
+    moment: datetime,
+    moment_iso: str,
+    as_of: str | None,
+    utc_start: str | None,
+    utc_end: str | None,
+    comp_list: list[str] | None,
+    include_all_markets: bool,
+) -> list[TodayFixtureView]:
     sids, seasons = today.window_srct_sids_and_seasons(
         db, start, days=eff_days, as_of_iso=moment_iso
     )
     with (
-        corpus_duckdb.reader() as duck_con,
+        corpus_duckdb.reader(settings) as duck_con,
         quote_evidence.pinned_odds_change_events(duck_con, sids, seasons=seasons),
     ):
         rows = build_today_view(
@@ -318,9 +336,112 @@ def get_today_fixtures(
         if as_of is None:
             bucket_face.attach_review_faces(db, duck_con, rows, now=moment)
         bucket_face.attach_live_faces(db, duck_con, rows, now=moment)
-        live_pricing.enrich_today_fixtures_with_kernel(db, duck_con, rows, as_of=moment)
+        if settings.calibration_artifact_path is not None:
+            loaded_cal = calibrated.load_calibration_artifact(
+                settings.calibration_artifact_path, expected_model=calibrated.MODEL
+            )
+            live_pricing.enrich_today_fixtures_with_kernel(
+                db, duck_con, rows, as_of=moment, loaded_calibration=loaded_cal
+            )
+        else:
+            live_pricing.enrich_today_fixtures_with_kernel(
+                db, duck_con, rows, as_of=moment
+            )
         _attach_venue_listings(db, duck_con, rows, moment_iso=moment_iso)
-        return _filter_rows_by_venue(rows, venue)
+        today.slim_today_valuations(rows, include_all_markets=include_all_markets)
+        return rows
+
+
+@router.get(
+    "/today",
+    summary="受控全球赛程与竞彩场次对照表(支持场域/赛事/时间窗/PIT)",
+    response_model=list[TodayFixtureView],
+    responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
+)
+def get_today_fixtures(  # noqa: PLR0913
+    request: Request,
+    db: DbDep,
+    date: Annotated[
+        date_ | None, Query(description="起始业务日(北京日期, 默认今天)")
+    ] = None,
+    days: Annotated[
+        int, Query(ge=1, le=MAX_WINDOW_DAYS, description="窗口天数(默认1=单日)")
+    ] = 1,
+    as_of: Annotated[
+        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO);默认当前时刻")
+    ] = None,
+    venue: Annotated[
+        VenueFilter,
+        Query(description="场域筛选(all/sporttery/single/pool_listed/polymarket/dual)"),
+    ] = "all",
+    leagues: Annotated[str | None, Query(description="逗号分隔规范赛事名集合")] = None,
+    window: Annotated[
+        DeskWindowMode, Query(description="时间窗(day/6h/24h/72h)")
+    ] = "day",
+    include_all_markets: Annotated[
+        bool,
+        Query(
+            description="是否返回全部 54 个选项明细(默认 false 仅返回 had/hhad 与摘要)"
+        ),
+    ] = False,
+) -> list[TodayFixtureView]:
+    """
+    受控母体（Corpus 15 ∪ 国彩 ∪ Polymarket）跨场域对照表。
+
+    ``days>1`` 时返回 ``[date, date+days-1]`` 业务日窗口内的场次；
+    ``window`` 为 ``6h/24h/72h`` 时按 ``[as_of, as_of+window]`` 滚动窗查询。
+    """
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    start = fx_store.business_date_or_today(date)
+    moment, moment_iso = _resolve_as_of(as_of)
+    utc_start: str | None = None
+    utc_end: str | None = None
+    eff_days = days
+    if window in ("6h", "24h", "72h"):
+        hours = {"6h": 6, "24h": 24, "72h": 72}[window]
+        utc_start = (moment - timedelta(hours=2)).isoformat(timespec="seconds")
+        utc_end = (moment + timedelta(hours=hours)).isoformat(timespec="seconds")
+        eff_days = max(days, 4 if hours >= 72 else 2)  # noqa: PLR2004
+    comp_list = (
+        [c.strip() for c in leagues.split(",") if c.strip()] if leagues else None
+    )
+    normalized_leagues = tuple(sorted(set(comp_list))) if comp_list else ()
+
+    def _build_pre_venue() -> list[TodayFixtureView]:
+        return _build_today_pre_venue(
+            db,
+            settings,
+            start=start,
+            days=days,
+            eff_days=eff_days,
+            moment=moment,
+            moment_iso=moment_iso,
+            as_of=as_of,
+            utc_start=utc_start,
+            utc_end=utc_end,
+            comp_list=comp_list,
+            include_all_markets=include_all_markets,
+        )
+
+    # Strict PIT bypass: never read or write the live snapshot cache when as_of is set.
+    if as_of is not None:
+        return _filter_rows_by_venue(_build_pre_venue(), venue)
+
+    cache_key = _live_today_cache_key(
+        db,
+        settings,
+        start=start,
+        days=days,
+        window=window,
+        normalized_leagues=normalized_leagues,
+        include_all_markets=include_all_markets,
+    )
+    rows = today.cached_live_today_rows(
+        cache_key,
+        _build_pre_venue,
+        ttl_seconds=300.0 if window == "day" else 30.0,
+    )
+    return _filter_rows_by_venue(rows, venue)
 
 
 @router.get(
@@ -330,6 +451,7 @@ def get_today_fixtures(
     responses={422: {"description": "as_of 缺少时区信息或格式非法"}},
 )
 def get_no_candidate_attribution(
+    request: Request,
     db: DbDep,
     date: Annotated[
         date_ | None, Query(description="起始业务日(北京日期, 默认今天)")
@@ -360,10 +482,55 @@ def get_no_candidate_attribution(
     窗口日求和）。corpus_reader=degraded 表示 EU 读面缺席（锁占/库缺），
     此时 eu_cut 桶可能混入读面缺席而非真断供——对账先看该字段。
     """
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
     start = fx_store.business_date_or_today(date)
     # 单一时间戳贯穿（correctness F3）：戳与行内裁决 cutoff 同刻
-    _, moment = _resolve_as_of(as_of)
-    with corpus_duckdb.reader() as duck_con:
+    moment_dt, moment = _resolve_as_of(as_of)
+    if as_of is None:
+        cache_key = _live_today_cache_key(
+            db,
+            settings,
+            start=start,
+            days=days,
+            window="day",
+            normalized_leagues=(),
+            include_all_markets=False,
+        )
+        cached_rows = today.cached_live_today_rows(
+            cache_key,
+            lambda: _build_today_pre_venue(
+                db,
+                settings,
+                start=start,
+                days=days,
+                eff_days=days,
+                moment=moment_dt,
+                moment_iso=moment,
+                as_of=None,
+                utc_start=None,
+                utc_end=None,
+                comp_list=None,
+                include_all_markets=False,
+            ),
+            ttl_seconds=300.0,
+        )
+        date_set = set(today.business_dates_from(start, days))
+        sporttery_rows = [
+            r
+            for r in cached_rows
+            if r.sporttery_listing is not None and r.business_date in date_set
+        ]
+        with corpus_duckdb.reader(settings) as duck_con:
+            return today.no_candidate_attribution(
+                db,
+                sporttery_rows,
+                start,
+                as_of=moment,
+                market_code=market_code,
+                days=days,
+                corpus_reader="ok" if duck_con is not None else "degraded",
+            )
+    with corpus_duckdb.reader(settings) as duck_con:
         rows = build_today_view(
             db, start, days=days, as_of=moment, duck_con=duck_con, sporttery_only=True
         )
@@ -730,6 +897,7 @@ class FixtureResearchView(BaseModel):
     responses={404: {"description": "fixture 不存在或无竞彩销售编号"}},
 )
 def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
+    request: Request,
     fixture_id: int,
     db: DbDep,
     as_of: Annotated[
@@ -748,6 +916,7 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
     detail = fx_store.fixture_detail(db, fixture_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="fixture not found")
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
     _, moment = _resolve_as_of(as_of)
     jc = (
         fx_store.latest_odds_by_selection_asof(
@@ -778,121 +947,124 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
         verdict = bind_quote_reads(db, duck_con, lambda _fid: sid).adjudicate_had_quote(
             fixture_id, moment
         )
-    res = today.visible_result_fields(detail, moment)
-    raw_mc = detail["match_code"]
-    raw_bdate = detail["business_date"]
-    ko_str = str(detail["kickoff_utc"])
-    comp_name = str(detail["competition_name"])
-    comp_tier_db = str(detail["competition_tier"])
-    view = FixtureResearchView(
-        fixture_id=fixture_id,
-        match_code=str(raw_mc) if raw_mc is not None else None,
-        business_date=(
-            str(raw_bdate)
-            if raw_bdate is not None
-            else (fx_store.beijing_day(ko_str) or moment[:10])
-        ),
-        competition=comp_name,
-        tier=comp_tier_db,
-        competition_liquidity_tier=classify_competition_liquidity_tier(
-            comp_name, comp_tier_db
-        ),
-        home_team=str(detail["home_team"]),
-        away_team=str(detail["away_team"]),
-        kickoff_utc=ko_str,
-        is_single=bool(detail["is_single"]) if raw_mc is not None else False,
-        joined=mapping.has_srct_link(db, fixture_id),
-        jc_odds=jc_odds,
-        jc_updated_at=max((at for _, at in jc.values()), default=None),
-        home_goals=res.home_goals,
-        away_goals=res.away_goals,
-        half_home_goals=res.half_home_goals,
-        half_away_goals=res.half_away_goals,
-        result_void=res.result_void,
-    )
-    view.had_quote = HadQuoteStatus(
-        as_of=moment,
-        status=verdict.status,
-        reasons=verdict.reasons,
-        sale_state=verdict.sale_state,
-        single_eligible=verdict.single_eligible,
-        jc_source_updated_at=verdict.jc_source_updated_at,
-        jc_age_seconds=verdict.jc_age_seconds,
-        jc_observed_at=verdict.jc_observed_at,
-        jc_observed_age_seconds=verdict.jc_observed_age_seconds,
-        sale_observed_at=verdict.sale_observed_at,
-        sale_age_seconds=verdict.sale_age_seconds,
-        eu_age_seconds=verdict.eu_age_seconds,
-        pair_gap_seconds=verdict.pair_gap_seconds,
-        eu_books=verdict.eu_books,
-    )
-    view.books = [
-        BookQuoteView(
-            book=book,
-            odds=SelectionTriple(**{s: sels.get(s, (None,))[0] for s in SELECTIONS}),
-            open_odds=(
-                SelectionTriple(**{s: open_quotes[book].get(s) for s in SELECTIONS})
-                if book in open_quotes
-                else None
+        res = today.visible_result_fields(detail, moment)
+        raw_mc = detail["match_code"]
+        raw_bdate = detail["business_date"]
+        ko_str = str(detail["kickoff_utc"])
+        comp_name = str(detail["competition_name"])
+        comp_tier_db = str(detail["competition_tier"])
+        view = FixtureResearchView(
+            fixture_id=fixture_id,
+            match_code=str(raw_mc) if raw_mc is not None else None,
+            business_date=(
+                str(raw_bdate)
+                if raw_bdate is not None
+                else (fx_store.beijing_day(ko_str) or moment[:10])
             ),
-            tier_group=_classify_book_tier_group(book, book_names.get(book)),
-            captured_at=max((at for _, at in sels.values()), default=None),
-            name=book_names.get(book),
-        )
-        for book, sels in sorted(quotes.items())
-    ]
-    by_selection: dict[str, dict[str, float]] = {s: {} for s in SELECTIONS}
-    for book, sels in quotes.items():
-        for sel, (odds, _) in sels.items():
-            if sel in by_selection:
-                by_selection[sel][book] = odds
-    # 共识→Shin 装配单一正典在 odds_math.consensus_probs（与今日列表页同源）
-    assembled = om.consensus_probs(by_selection, SELECTIONS)
-    if assembled is not None:
-        books, probs = assembled
-        view.consensus = ConsensusView(
-            books=books,
-            low_confidence=om.consensus_low_confidence(books),
-            probability=SelectionTriple(
-                **{s: round(p, 4) for s, p in zip(SELECTIONS, probs, strict=True)}
+            competition=comp_name,
+            tier=comp_tier_db,
+            competition_liquidity_tier=classify_competition_liquidity_tier(
+                comp_name, comp_tier_db
             ),
+            home_team=str(detail["home_team"]),
+            away_team=str(detail["away_team"]),
+            kickoff_utc=ko_str,
+            is_single=bool(detail["is_single"]) if raw_mc is not None else False,
+            joined=mapping.has_srct_link(db, fixture_id),
+            jc_odds=jc_odds,
+            jc_updated_at=max((at for _, at in jc.values()), default=None),
+            home_goals=res.home_goals,
+            away_goals=res.away_goals,
+            half_home_goals=res.half_home_goals,
+            half_away_goals=res.half_away_goals,
+            result_void=res.result_void,
         )
-    forecast = (
-        latest_forecast_asof(db, fixture_id, moment)
-        if as_of is not None
-        else latest_forecast(db, fixture_id)
-    )
-    matrix: ScoreMatrix | None = None
-    if forecast is not None:
-        payload = json.loads(forecast["payload"])
-        matrix = forecast_matrix_from_payload(payload)
-        had = matrix.had()
-        view.model = ModelForecastView(
-            model_version=str(forecast["model_version"]),
-            issued_at=str(forecast["issued_at"]),
-            probability=SelectionTriple(**{s: round(had[s], 4) for s in SELECTIONS}),
-            ev=SelectionTriple(
-                **{
-                    s: round(om.expected_value(had[s], jc[s][0]), 4)
-                    if s in jc and jc[s][0]
+        view.had_quote = HadQuoteStatus(
+            as_of=moment,
+            status=verdict.status,
+            reasons=verdict.reasons,
+            sale_state=verdict.sale_state,
+            single_eligible=verdict.single_eligible,
+            jc_source_updated_at=verdict.jc_source_updated_at,
+            jc_age_seconds=verdict.jc_age_seconds,
+            jc_observed_at=verdict.jc_observed_at,
+            jc_observed_age_seconds=verdict.jc_observed_age_seconds,
+            sale_observed_at=verdict.sale_observed_at,
+            sale_age_seconds=verdict.sale_age_seconds,
+            eu_age_seconds=verdict.eu_age_seconds,
+            pair_gap_seconds=verdict.pair_gap_seconds,
+            eu_books=verdict.eu_books,
+        )
+        view.books = [
+            BookQuoteView(
+                book=book,
+                odds=SelectionTriple(
+                    **{s: sels.get(s, (None,))[0] for s in SELECTIONS}
+                ),
+                open_odds=(
+                    SelectionTriple(**{s: open_quotes[book].get(s) for s in SELECTIONS})
+                    if book in open_quotes
                     else None
-                    for s in SELECTIONS
-                }
-            ),
+                ),
+                tier_group=_classify_book_tier_group(book, book_names.get(book)),
+                captured_at=max((at for _, at in sels.values()), default=None),
+                name=book_names.get(book),
+            )
+            for book, sels in sorted(quotes.items())
+        ]
+        by_selection: dict[str, dict[str, float]] = {s: {} for s in SELECTIONS}
+        for book, sels in quotes.items():
+            for sel, (odds, _) in sels.items():
+                if sel in by_selection:
+                    by_selection[sel][book] = odds
+        # 共识→Shin 装配单一正典在 odds_math.consensus_probs（与今日列表页同源）
+        assembled = om.consensus_probs(by_selection, SELECTIONS)
+        if assembled is not None:
+            books, probs = assembled
+            view.consensus = ConsensusView(
+                books=books,
+                low_confidence=om.consensus_low_confidence(books),
+                probability=SelectionTriple(
+                    **{s: round(p, 4) for s, p in zip(SELECTIONS, probs, strict=True)}
+                ),
+            )
+        forecast = (
+            latest_forecast_asof(db, fixture_id, moment)
+            if as_of is not None
+            else latest_forecast(db, fixture_id)
         )
-        hhad_ev = fx_store.latest_odds_evidence_asof(
-            db, fixture_id, "hhad", moment, source="sporttery"
+        matrix: ScoreMatrix | None = None
+        if forecast is not None:
+            payload = json.loads(forecast["payload"])
+            matrix = forecast_matrix_from_payload(payload)
+            had = matrix.had()
+            view.model = ModelForecastView(
+                model_version=str(forecast["model_version"]),
+                issued_at=str(forecast["issued_at"]),
+                probability=SelectionTriple(
+                    **{s: round(had[s], 4) for s in SELECTIONS}
+                ),
+                ev=SelectionTriple(
+                    **{
+                        s: round(om.expected_value(had[s], jc[s][0]), 4)
+                        if s in jc and jc[s][0]
+                        else None
+                        for s in SELECTIONS
+                    }
+                ),
+            )
+            hhad_ev = fx_store.latest_odds_evidence_asof(
+                db, fixture_id, "hhad", moment, source="sporttery"
+            )
+            view.kernel_lab = _build_kernel_lab(
+                matrix,
+                payload,
+                view.consensus,
+                hhad_goal_line=today.extract_goal_line(hhad_ev),
+            )
+        view.timeline, view.timeline_anchors = _build_research_timeline(
+            db, fixture_id, str(detail["kickoff_utc"]), moment, view.books
         )
-        view.kernel_lab = _build_kernel_lab(
-            matrix,
-            payload,
-            view.consensus,
-            hhad_goal_line=today.extract_goal_line(hhad_ev),
-        )
-    view.timeline, view.timeline_anchors = _build_research_timeline(
-        db, fixture_id, str(detail["kickoff_utc"]), moment, view.books
-    )
-    with corpus_duckdb.reader() as duck_con:
         kernel_had = live_pricing.enrich_fixture_research_with_kernel(
             db,
             duck_con,
@@ -1001,6 +1173,13 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
         moment=moment,
         as_of_active=as_of is not None,
         fallback_matrix=matrix,
+        loaded_calibration=(
+            calibrated.load_calibration_artifact(
+                settings.calibration_artifact_path, expected_model=calibrated.MODEL
+            )
+            if settings.calibration_artifact_path is not None
+            else None
+        ),
     )
     return view
 
@@ -1072,6 +1251,7 @@ def _attach_research_full_markets_and_schedule(
     moment: str,
     as_of_active: bool,
     fallback_matrix: ScoreMatrix | None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> None:
     """Attach HHAD/TTG/CRS quotes + EV_lower and schedule rest context (WC-02)."""
     home_rest = _compute_rest_days(
@@ -1111,10 +1291,14 @@ def _attach_research_full_markets_and_schedule(
         stop_ms = sale_clock.sale_stop_ms(int(ko_dt.timestamp() * 1000.0))
         pre_salestop = int(moment_dt.timestamp() * 1000.0) < stop_ms
     if moment_dt is not None:
-        view.valuations = [
-            e.value
-            for e in decision.read_book(db, moment_dt, [view.fixture_id]).values()
-        ]
+        book = (
+            decision.read_book(
+                db, moment_dt, [view.fixture_id], loaded_calibration=loaded_calibration
+            )
+            if loaded_calibration is not None
+            else decision.read_book(db, moment_dt, [view.fixture_id])
+        )
+        view.valuations = [e.value for e in book.values()]
     priced = [v for v in view.valuations if isinstance(v, Priced)]
     odds_bulk = fx_store.latest_odds_by_selection_bulk(
         db,

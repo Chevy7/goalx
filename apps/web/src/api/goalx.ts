@@ -374,13 +374,33 @@ export type PoolMatch = Schemas["PoolMatchView"];
 export type PoolSelection = Schemas["PoolSelectionView"];
 export type PoolSyncStatus = Schemas["PoolSyncStatusView"];
 
+export interface PoolPeriodsParams {
+	market_code?: string | undefined;
+	limit?: number | undefined;
+	offset?: number | undefined;
+	status?: "on_sale" | "finished" | "unknown" | undefined;
+	summary_only?: boolean | undefined;
+	q?: string | undefined;
+}
+
 /**
- * 彩池期次列表（票 43）：期次/对阵/分布来自源B 同步；销量列仅 AI 代采可得。
+ * 彩池期次列表（票 43）：期次/对阵/分布来自源B 同步；支持分页、状态过滤、轻量摘要与期号检索。
  */
-export function fetchPoolPeriods(marketCode?: string): Promise<PoolPeriod[]> {
+export function fetchPoolPeriods(marketCodeOrParams?: string | PoolPeriodsParams): Promise<PoolPeriod[]> {
+	const params =
+		typeof marketCodeOrParams === "string" ? { market_code: marketCodeOrParams } : (marketCodeOrParams ?? {});
 	return unwrap(
 		client.GET("/api/v1/pool/periods", {
-			params: { query: { ...(marketCode === undefined ? {} : { market_code: marketCode }) } },
+			params: {
+				query: {
+					...(params.market_code === undefined ? {} : { market_code: params.market_code }),
+					...(params.limit === undefined ? {} : { limit: params.limit }),
+					...(params.offset === undefined ? {} : { offset: params.offset }),
+					...(params.status === undefined ? {} : { status: params.status }),
+					...(params.summary_only === undefined ? {} : { summary_only: params.summary_only }),
+					...(params.q === undefined ? {} : { q: params.q }),
+				},
+			},
 		}),
 	);
 }
@@ -404,7 +424,14 @@ export function fetchPoolSyncStatus(): Promise<PoolSyncStatus> {
 	return unwrap(client.GET("/api/v1/pool-sync/status"));
 }
 
-type ColdVariantsInput = Schemas["ColdVariantsPayload"];
+type PoolActuarialOptionalDefaults = "overdispersion_alpha" | "multiple" | "existing_group_gross";
+type WithOptionalPoolDefaults<T extends Record<PoolActuarialOptionalDefaults, unknown>> = Omit<
+	T,
+	PoolActuarialOptionalDefaults
+> &
+	Partial<Pick<T, PoolActuarialOptionalDefaults>>;
+
+type ColdVariantsInput = WithOptionalPoolDefaults<Schemas["ColdVariantsPayload"]>;
 export type ColdVariants = Schemas["ColdVariantsView"];
 
 /**
@@ -412,10 +439,14 @@ export type ColdVariants = Schemas["ColdVariantsView"];
  * 贪心替换 1..N 处冷门；估值口径与期次详情一致。
  */
 export function generateColdVariants(payload: ColdVariantsInput): Promise<ColdVariants> {
-	return unwrap(client.POST("/api/v1/pool/cold-variants", { body: payload }));
+	return unwrap(
+		client.POST("/api/v1/pool/cold-variants", {
+			body: { overdispersion_alpha: 0, multiple: 1, existing_group_gross: 0, ...payload },
+		}),
+	);
 }
 
-type TargetPlanInput = Schemas["TargetPlanPayload"];
+type TargetPlanInput = WithOptionalPoolDefaults<Schemas["TargetPlanPayload"]>;
 export type TargetPlan = Schemas["TargetPlanView"];
 
 /**
@@ -423,7 +454,26 @@ export type TargetPlan = Schemas["TargetPlanView"];
  * 估计口径不承诺目标达成（实际派彩随最终池变）。
  */
 export function buildTargetPlan(payload: TargetPlanInput): Promise<TargetPlan> {
-	return unwrap(client.POST("/api/v1/pool/target-plan", { body: payload }));
+	return unwrap(
+		client.POST("/api/v1/pool/target-plan", {
+			body: { overdispersion_alpha: 0, multiple: 1, existing_group_gross: 0, ...payload },
+		}),
+	);
+}
+
+export type PoolSlipEvaluateInput = WithOptionalPoolDefaults<Schemas["PoolSlipEvaluatePayload"]>;
+export type PoolActuarialValuation = Schemas["PoolActuarialValuation"];
+
+/**
+ * 传统足彩单式/复式整票精算估值（Ex-V4-9）：泊松/负二项分奖稀释、¥5M 封顶、
+ * ttt14 精确二等奖、复式自稀释及同奖期计税组 20% 扣税。
+ */
+export function evaluatePoolSlipActuarial(payload: PoolSlipEvaluateInput): Promise<PoolActuarialValuation> {
+	return unwrap(
+		client.POST("/api/v1/pool/evaluate-slip", {
+			body: { overdispersion_alpha: 0, multiple: 1, existing_group_gross: 0, ...payload },
+		}),
+	);
 }
 
 /** 触发一次彩池同步（票 43：源B 期次/对阵/人气；幂等）。 */

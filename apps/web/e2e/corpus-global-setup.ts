@@ -21,6 +21,7 @@ export default function globalSetup(): void {
 	rmSync(corpusRootPath, { recursive: true, force: true });
 	const env = {
 		...process.env,
+		GOALX_STORAGE_MODE: "legacy",
 		GOALX_DB_PATH: corpusDbPath,
 		GOALX_CORPUS_ROOT: corpusRootPath,
 	};

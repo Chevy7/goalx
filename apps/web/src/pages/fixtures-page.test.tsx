@@ -389,3 +389,57 @@ test("MD-06: sporttery lens renders flags, adverse trap, lineup badge, and non-t
 	expect(screen.getByText("逆向保护拒单")).toBeInTheDocument();
 	expect(screen.getByText("已出首发")).toBeInTheDocument();
 });
+
+test("G5 Option A: Unpriced diagnostic_reference renders grayscale blocking badge with disabled picks", async () => {
+	const clock = new Date().toISOString();
+	const diagRow: TodayFixture = {
+		...todayFixture[0],
+		fixture_id: 909,
+		ev: null,
+		ev_interval: null,
+		valuations: [
+			{
+				status: "unpriced",
+				fixture_id: 909,
+				market_code: "had",
+				selection_code: "h",
+				goal_line: null,
+				valuation_id: "diag-909-h",
+				quote_version: "q1",
+				calibration_version: null,
+				policy_version: "strict_change_5m",
+				evidence_grade: "A_STRICT_LIVE_PIT",
+				model_version: "m1-joint-v1",
+				data_version: "d1",
+				decision_cutoff_utc: clock,
+				quote_published_at_utc: clock,
+				local_received_at_utc: clock,
+				quote_confirmed_at_utc: clock,
+				reference_anchor_at_utc: clock,
+				effective_salestop_utc: "2099-12-30T10:00:00Z",
+				reasons: ["calibration_missing"],
+				diagnostic_reference: {
+					scope: "diagnostic_only_never_actionable",
+					consensus_prob_point: 0.54,
+					raw_price_delta_pct: 0.048,
+					anchor_book_count: 2,
+					blocking_reason_code: "calibration_missing",
+				},
+			},
+		],
+	};
+	server.use(http.get("*/api/v1/fixtures/today", () => HttpResponse.json([diagRow])));
+	await renderAt("/desk?view=tape&venue=sporttery&hideClosed=false");
+	const diagEv = await screen.findByTestId("diag-ev-cell-909");
+	expect(diagEv).toHaveTextContent("+4.8%");
+	expect(diagEv).toHaveClass("bg-surface-2", "border-border", "text-muted-foreground");
+	const diagInterval = screen.getByTestId("diag-interval-cell-909");
+	expect(diagInterval).toHaveTextContent("54.0%");
+	expect(diagInterval).toHaveTextContent("2锚");
+	expect(screen.getByTestId("diag-blocking-badge-909")).toHaveTextContent("待校准认证");
+	expect(screen.getByTestId("pick-909-h")).toBeDisabled();
+	const row = diagEv.closest("tr") as HTMLElement;
+	expect(row.querySelector(".text-profit")).toBeNull();
+	expect(row.querySelector(".bg-profit")).toBeNull();
+	expect(row.querySelector(".border-profit")).toBeNull();
+});

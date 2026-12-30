@@ -5607,6 +5607,11 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
     )
     reopen.add_argument("--since-utc", default=None, help="前瞻起算 UTC ISO 时刻")
     reopen.add_argument("--out", type=Path, default=None, help="可选 JSON 报告落盘路径")
+    cid177 = reports.add_parser(
+        "cid177-diagnosis", help="在售 cid177 尖锐锚五环只读断供诊断"
+    )
+    cid177.add_argument("--days", type=int, default=3, help="在售前瞻天数（缺省 3）")
+    cid177.add_argument("--out", type=Path, default=None, help="可选 JSON 报告落盘路径")
     pricing_confirm_parser = sub.add_parser(
         "pricing-confirm",
         help="开发集同刻定价诊断（严格按证据等级分表，不揭封）",
@@ -5810,6 +5815,31 @@ def _cmd_quant_audit(args: argparse.Namespace) -> None:
         from goalx_backend.evaluation import reopen_gate  # noqa: PLC0415
 
         report = reopen_gate.evaluate_reopen_gate(since_utc=args.since_utc)
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+    elif args.report == "cid177-diagnosis":
+        from goalx_backend.data import cid177_diagnosis  # noqa: PLC0415
+
+        settings = get_settings()
+        inferred = storage_layout.infer_domain_layout(settings.db_path)
+        conn = connect(settings.db_path, readonly=True)
+        store = CorpusStore(
+            settings.corpus_root,
+            checkpoint_path=inferred[1].catalog_db_path
+            if inferred is not None
+            else None,
+        )
+        try:
+            report = cid177_diagnosis.diagnose_onsale_cid177(
+                conn, store=store, days=args.days
+            )
+        finally:
+            store.close()
+            conn.close()
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(

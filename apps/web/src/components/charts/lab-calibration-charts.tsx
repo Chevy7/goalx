@@ -4,6 +4,7 @@
  */
 
 import { useMemo } from "react";
+import { ChartErrorBoundary } from "./chart-error-boundary";
 import {
 	buildCalibrationReliabilityOption,
 	buildForestPlotOption,
@@ -65,7 +66,13 @@ export function LabCalibrationCharts({
 						暂无校准分箱样本
 					</div>
 				) : (
-					<ReliabilityCanvas bins={bins} />
+					<ChartErrorBoundary
+						label="校准可靠性曲线"
+						className="h-48 w-full"
+						resetKeys={[calibrationLabel, bins.length, bins[0]?.mean_conf, bins[bins.length - 1]?.mean_conf]}
+					>
+						<ReliabilityCanvas bins={bins} />
+					</ChartErrorBoundary>
 				)}
 			</div>
 
@@ -79,7 +86,13 @@ export function LabCalibrationCharts({
 						暂无可对比基准切片
 					</div>
 				) : (
-					<ForestCanvas slices={slices} />
+					<ChartErrorBoundary
+						label="模型基准森林图"
+						className="h-52 w-full"
+						resetKeys={[slices.length, slices[0]?.label, slices[slices.length - 1]?.label]}
+					>
+						<ForestCanvas slices={slices} />
+					</ChartErrorBoundary>
 				)}
 			</div>
 		</div>

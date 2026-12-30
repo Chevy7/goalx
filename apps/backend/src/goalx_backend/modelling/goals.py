@@ -44,28 +44,41 @@ def goals_selection_rows(
 ) -> list[dict[str, Any]]:
     """Overlay only price-matched certified selections on the diagnostic grid."""
     probs = goals_probabilities(matrix, market_code) if matrix else {}
-    priced = {
-        v.selection_code: v
-        for v in valuations
-        if isinstance(v, CanonicalSelectionValuation) and v.market_code == market_code
+    by_code: dict[str, Selection] = {
+        v.selection_code: v for v in valuations if v.market_code == market_code
     }
     rows: list[dict[str, Any]] = []
     for code in goals_selection_grid(market_code):
         price = odds.get(code)
-        v = priced.get(code)
-        if v and v.quoted_odds != price:
-            v = None
-        p = v.p_hat if v else probs.get(code)
+        entry = by_code.get(code)
+        if entry is not None:
+            if (
+                isinstance(entry, CanonicalSelectionValuation)
+                and entry.quoted_odds == price
+            ):
+                p: float | None = entry.p_hat
+                p_lower: float | None = entry.p_lower
+                ev_lower: float | None = entry.ev_lower
+            else:
+                # Fail closed: explicit Unpriced or price-drifted selection never
+                # falls back to legacy forecast probabilities.
+                p = None
+                p_lower = None
+                ev_lower = None
+        else:
+            p = probs.get(code)
+            p_lower = None
+            ev_lower = None
         rows.append(
             {
                 "code": code,
                 "odds": price,
                 "probability": p,
-                "p_lower": v.p_lower if v else None,
+                "p_lower": p_lower,
                 "ev": p * price - 1
                 if price is not None and price > 1 and p is not None
                 else None,
-                "ev_lower": v.ev_lower if v else None,
+                "ev_lower": ev_lower,
             }
         )
     return rows

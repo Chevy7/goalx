@@ -864,3 +864,74 @@ test("Ex-A3 & Ex-A9: ttt14 adoption submits 1-comb ttt14 (never 2,002 pick9), su
 	await user.click(screen.getByTestId("pool-payout-submit"));
 	expect(await screen.findByTestId("pool-payout-feedback")).toHaveTextContent("录入失败");
 }, 20_000);
+
+test("Ex-V4-9: diagnostic_proxy_share badge and actuarial evaluation panel display sensitivity and tiers", async () => {
+	const user = userEvent.setup();
+	server.use(
+		http.get("*/api/v1/pool/periods/:periodNo", () =>
+			HttpResponse.json({
+				...poolPeriodDetailFixture,
+				matches: poolPeriodDetailFixture.matches.map((match) => ({
+					...match,
+					selections: match.selections.map((sel) => ({
+						...sel,
+						share_source: "diagnostic_proxy_share",
+						share_uncertainty: 0.15,
+					})),
+				})),
+			}),
+		),
+		http.post("*/api/v1/pool/evaluate-slip", () =>
+			HttpResponse.json({
+				game: "ttt14",
+				valuation_model: "actuarial",
+				estimation_method: "exact",
+				share_source: "diagnostic_proxy_share",
+				combination_count: 2,
+				multiple: 1,
+				stake: 4,
+				fund_1_base: 52_920_000,
+				fund_1_bonus: 10_000_000,
+				fund_2_base: 7_680_000,
+				fund_2_bonus: 0,
+				tier1_hit_prob: 0.0001,
+				tier2_only_hit_prob: 0.002,
+				tier1_expected_payout: 3.1,
+				tier2_expected_payout: 1.4,
+				expected_pre_tax_return: 4.5,
+				expected_tax_withheld: 0.6,
+				expected_after_tax_return: 3.9,
+				roi: -0.025,
+				downside_quantiles: { p05: 0, p25: 0, p50: 0, p75: 0, p95: 0 },
+				ev_sensitivity_low: -0.18,
+				ev_sensitivity_high: 0.14,
+				tier1_states_evaluated: 2,
+				tier2_states_evaluated: 54,
+			}),
+		),
+	);
+	await renderAt("/markets/pool");
+	await screen.findByTestId("pool-slot-1");
+
+	// Proxy badge visible
+	expect(screen.getByTestId("pool-proxy-share-badge")).toHaveTextContent("diagnostic_proxy_share");
+	expect(screen.getByTestId("pool-pick-1-h")).toHaveTextContent("诊断代理");
+
+	// Switch to ttt14, fill 14 matches + duplex on match 1, evaluate
+	await user.click(screen.getByTestId("pool-mode-ttt14"));
+	await user.click(screen.getByTestId("pool-prefill-recommended"));
+	await user.click(screen.getByTestId("pool-pick-1-d"));
+	await user.clear(screen.getByTestId("pool-actuarial-rollover"));
+	await user.type(screen.getByTestId("pool-actuarial-rollover"), "35000000");
+	await user.clear(screen.getByTestId("pool-actuarial-bonus1"));
+	await user.type(screen.getByTestId("pool-actuarial-bonus1"), "10000000");
+	await user.click(screen.getByTestId("pool-actuarial-eval"));
+
+	const result = await screen.findByTestId("pool-actuarial-result");
+	expect(result).toHaveTextContent("一等期望 ¥3.10");
+	expect(result).toHaveTextContent("二等期望 ¥1.40");
+	expect(result).toHaveTextContent("期望扣税 ¥0.60");
+	expect(result).toHaveTextContent("税后净期望 ¥3.90");
+	expect(result).toHaveTextContent("diagnostic_proxy_share");
+	expect(result).toHaveTextContent("-18.0% ~ 14.0%");
+});
