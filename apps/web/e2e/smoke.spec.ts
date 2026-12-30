@@ -1,6 +1,27 @@
-import { expect, test } from "@playwright/test";
+import { test as base, expect } from "@playwright/test";
 import { mockSelection } from "../src/mocks/valuations";
 import { expectNoSeriousAxeViolations } from "./axe-baseline";
+
+/**
+ * Ticket v4-01: zero-tolerance pageerror fixture attached to every smoke test
+ * so any uncaught production bundle / ECharts constructor error fails immediately.
+ */
+const test = base.extend<{ _noPageErrors: undefined }>({
+	_noPageErrors: [
+		async ({ page }, use) => {
+			const errors: Error[] = [];
+			const onPageError = (error: Error) => errors.push(error);
+			page.on("pageerror", onPageError);
+			await use(undefined);
+			page.off("pageerror", onPageError);
+			expect(
+				errors.map((err) => `${err.name}: ${err.message}`),
+				"uncaught pageerror(s) detected in production build",
+			).toEqual([]);
+		},
+		{ auto: true },
+	],
+});
 
 /**
  * 票 13 IA 落地后的 smoke：导航/占位路由/主题切换 + 每页 axe 基调。
@@ -960,3 +981,353 @@ for (const q of FOUR_QUADRANTS) {
 		await expect(page.getByTestId("pit-replay-banner")).toBeHidden();
 	});
 }
+
+test("production dist mounts ECharts canvases across all 6 chart tabs with zero errors", async ({ page }) => {
+	const now = Date.now();
+	const nowIso = new Date(now).toISOString();
+	const d1 = new Date(now - 2 * 86_400_000).toISOString();
+	const d2 = new Date(now - 86_400_000).toISOString();
+
+	await page.route("**/api/v1/fixtures/1/research", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				fixture_id: 1,
+				match_code: "周六001",
+				business_date: "2026-12-30",
+				competition: "英超",
+				tier: "tier1",
+				home_team: "阿森纳",
+				away_team: "切尔西",
+				kickoff_utc: new Date(now + 4 * 3600_000).toISOString(),
+				is_single: true,
+				joined: false,
+				jc_odds: { h: 1.9, d: 3.5, a: 3.8 },
+				jc_updated_at: nowIso,
+				books: [],
+				had_quote: null,
+				timeline: [
+					{ captured_at: d1, pinnacle_prob: 0.51, crown_prob: 0.5, jc_prob: 0.48 },
+					{ captured_at: d2, pinnacle_prob: 0.54, crown_prob: 0.53, jc_prob: 0.5 },
+				],
+				timeline_anchors: [{ at: d2, label: "-75m 首发", kind: "lineup_75m" }],
+			}),
+		}),
+	);
+	await page.route("**/api/v1/bankroll", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				balance: 50200,
+				deposited_total: 50000,
+				withdrawn_total: 0,
+				net_settled_profit: 200,
+				trading_net_pnl: 200,
+				trading_max_drawdown: 50,
+				trading_current_drawdown: 0,
+				events: [
+					{
+						id: 1,
+						occurred_at: d1,
+						kind: "deposit",
+						amount_cny: 50000,
+						balance_after: 50000,
+						bet_id: null,
+						note: "初始入金",
+					},
+					{
+						id: 2,
+						occurred_at: d2,
+						kind: "bet_payout",
+						amount_cny: 200,
+						balance_after: 50200,
+						bet_id: 11,
+						note: "派奖",
+					},
+				],
+				trading_curve: [
+					{ date: "2026-12-28", value: 0, after_tax_value: 0 },
+					{ date: "2026-12-29", value: 200, after_tax_value: 200 },
+				],
+				attribution: {
+					theoretical_ev: 120,
+					slippage_delta: -10,
+					clv_delta: 30,
+					tax_total: 0,
+					realized_net_pnl: 200,
+					settled_n: 2,
+					receipts_n: 2,
+					clv_bets_n: 2,
+				},
+			}),
+		}),
+	);
+	await page.route("**/api/v1/costs/summary", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({ since: null, total_cny: 0, credits_used: 0, items: [] }),
+		}),
+	);
+	await page.route("**/api/v1/bets/summary*", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				paper: {
+					mode: "paper",
+					bets_n: 2,
+					open_n: 0,
+					settled_n: 2,
+					won_n: 1,
+					decided_n: 2,
+					total_pnl: 150,
+					stake_settled: 200,
+					roi_stake_weighted: 0.75,
+					max_drawdown: 50,
+					avg_clv: 0.015,
+					clv_beat_rate: 1,
+					clv_n: 2,
+					sum_ev_consensus: 0.1,
+					n_ev_consensus: 2,
+					sum_ev_model: 0.12,
+					n_ev_model: 2,
+					days: [
+						{
+							date: "2026-12-28",
+							settled_n: 1,
+							won_n: 0,
+							decided_n: 1,
+							pnl: -50,
+							sum_ev_consensus: 0.04,
+							n_ev_consensus: 1,
+							sum_ev_model: 0.05,
+							n_ev_model: 1,
+						},
+						{
+							date: "2026-12-29",
+							settled_n: 1,
+							won_n: 1,
+							decided_n: 1,
+							pnl: 200,
+							sum_ev_consensus: 0.06,
+							n_ev_consensus: 1,
+							sum_ev_model: 0.07,
+							n_ev_model: 1,
+						},
+					],
+				},
+				live: {
+					mode: "live",
+					bets_n: 0,
+					open_n: 0,
+					settled_n: 0,
+					won_n: 0,
+					decided_n: 0,
+					total_pnl: 0,
+					stake_settled: 0,
+					roi_stake_weighted: null,
+					max_drawdown: 0,
+					avg_clv: null,
+					clv_beat_rate: null,
+					clv_n: 0,
+					sum_ev_consensus: 0,
+					n_ev_consensus: 0,
+					sum_ev_model: 0,
+					n_ev_model: 0,
+					days: [],
+				},
+				competitions: ["英超"],
+				markets: ["had"],
+				strategy_versions: ["auto-v1"],
+				has_unversioned_strategy: false,
+			}),
+		}),
+	);
+	await page.route("**/api/v1/bets/history*", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({ total: 0, limit: 50, offset: 0, items: [] }),
+		}),
+	);
+	await page.route("**/api/v1/paper-account", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				initial_bankroll: 1000,
+				bankroll_now: 1200,
+				total_profit_settled: 200,
+				profit_after_tax: 200,
+				tax_total: 0,
+				floating_stake_fixed: 0,
+				floating_stake_pool: 0,
+				independent_exposures_n: 2,
+				sample_sufficient: false,
+				strategies: [
+					{
+						strategy: "auto-v1",
+						bets_n: 2,
+						settled_n: 2,
+						open_n: 0,
+						stake_settled: 200,
+						profit_settled: 200,
+						realized_roi: 1,
+						realized_roi_per_match: 1,
+						mean_decision_ev: 0.05,
+						ev_realization_gap: 0.95,
+						max_drawdown: 50,
+						curve: [
+							{ date: "2026-12-28", value: 950 },
+							{ date: "2026-12-29", value: 1200 },
+						],
+					},
+				],
+				per_market: [{ market: "had", bets_n: 2, profit: 200 }],
+			}),
+		}),
+	);
+	await page.route("**/api/v1/validation/progress", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				yield_curve_mode: "paper",
+				yield_curve: [
+					{ index: 1, cumulative_yield: -0.05, rolling_yield: -0.05 },
+					{ index: 2, cumulative_yield: 0.08, rolling_yield: 0.08 },
+				],
+				conditions: [
+					{ key: "clv_beat", label: "CLV beat", current: "50%", target: "≥60%", achieved: false },
+					{ key: "market_skill", label: "前瞻 skill", current: "0", target: "≥0", achieved: false },
+					{ key: "review_errors", label: "复核零系统错", current: "0", target: "0", achieved: false },
+				],
+				paper: { bets: 2, unique_bets: 2, legs: 2, fixtures: 2, staked: 200, profit: 150 },
+				live: { bets: 0, unique_bets: 0, legs: 0, fixtures: 0, staked: 0, profit: 0 },
+				unpurchased_open: 0,
+				latest_run: null,
+				clv: {
+					singles: {
+						paper: { n_bets: 2, beat_rate: 0.5, avg_clv: 0.01 },
+						live: { n_bets: 0, beat_rate: null, avg_clv: null },
+					},
+					parlay2: {
+						paper: { n_bets: 0, beat_rate: null, avg_clv: null },
+						live: { n_bets: 0, beat_rate: null, avg_clv: null },
+					},
+					independence_assumed: true,
+					close_basis_note: "pinnacle 主锚",
+					by_close_basis: {},
+					denominator: {
+						settled_bets: 2,
+						legs: 2,
+						no_close_bets: 0,
+						unsupported_bets: 0,
+						raw_bets: 2,
+						reconciled_bets: 2,
+						unique_bets: 2,
+						deduped_duplicates: 0,
+						fixtures: 2,
+					},
+					by_minutes_bucket_single: {},
+					regression: { n: 2, slope: null, r_squared: null, note: "singles only" },
+				},
+				forward: {
+					rule: "latest_forecast_before_kickoff_v1",
+					track: "ml",
+					coverage: { settled_fixtures: 2, no_forecast: 0, post_kickoff_only: 0, no_market_baseline: 0, scored: 2 },
+					groups: {},
+				},
+			}),
+		}),
+	);
+	await page.route("**/api/v1/backtest/runs", (route) =>
+		route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+	);
+	await page.route("**/api/v1/polymarket/shadow", (route) =>
+		route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+	);
+	await page.route("**/api/v1/accuracy/report", (route) =>
+		route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				reading_rule: "n>=1800 且 |差|>2SE 才可定论",
+				months: [
+					{
+						coverage: {
+							month: "2026-12",
+							covered: 120,
+							total: 140,
+							not_fd_league: 10,
+							no_model: 5,
+							no_mapping: 5,
+							unknown: 0,
+						},
+						rows: [
+							{
+								month: "2026-12",
+								market: "had",
+								competition: null,
+								n: 120,
+								skipped: 0,
+								model_metric: 0.201,
+								model_logloss: 0.98,
+								jc_baseline: 0.21,
+								eu_baseline: 0.205,
+								diff_jc: -0.009,
+								diff_jc_se: 0.004,
+								diff_eu: -0.004,
+								diff_eu_se: 0.003,
+								verdict_ready: false,
+								cum_n_baseline: 120,
+								calibration: [
+									{ bin_index: 1, hit_rate: 0.3, mean_conf: 0.32, count: 40 },
+									{ bin_index: 2, hit_rate: 0.62, mean_conf: 0.6, count: 80 },
+								],
+							},
+						],
+					},
+				],
+			}),
+		}),
+	);
+
+	// 4+1 canonical route check (nav + heading) before walking all 6 chart tabs
+	for (const canonical of ["/desk", "/fixtures/1", "/portfolio", "/lab", "/ops"]) {
+		await page.goto(canonical);
+		await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+		await expect(page.getByTestId("shell-error-boundary")).toHaveCount(0);
+	}
+
+	const chartTabs: ReadonlyArray<{ path: string; testIds: readonly string[] }> = [
+		{ path: "/fixtures/1?tab=odds", testIds: ["multi-market-timeline-chart"] },
+		{
+			path: "/portfolio?tab=ledger",
+			testIds: ["balance-curve", "portfolio-attribution-waterfall", "portfolio-equity-curve"],
+		},
+		{ path: "/portfolio?tab=history", testIds: ["history-chart"] },
+		{ path: "/portfolio?tab=attribution", testIds: ["portfolio-attribution-waterfall", "portfolio-equity-curve"] },
+		{ path: "/lab?tab=lifecycle", testIds: ["yield-curve"] },
+		{ path: "/lab?tab=calibration", testIds: ["lab-reliability-chart", "lab-forest-chart"] },
+	];
+
+	for (const tab of chartTabs) {
+		await page.goto(tab.path);
+		await expect(page.getByTestId("shell-error-boundary"), `${tab.path} shell boundary`).toHaveCount(0);
+		await expect(page.getByTestId("chart-error-boundary"), `${tab.path} chart boundary`).toHaveCount(0);
+		for (const testId of tab.testIds) {
+			const container = page.getByTestId(testId);
+			await expect(container, `${tab.path} -> ${testId}`).toBeVisible({ timeout: 15_000 });
+			const canvas = container.locator("canvas").first();
+			await expect(canvas, `${tab.path} -> ${testId} canvas`).toBeVisible({ timeout: 15_000 });
+			const box = await canvas.boundingBox();
+			expect(box, `${tab.path} -> ${testId} canvas bbox`).not.toBeNull();
+			expect(box?.width ?? 0, `${tab.path} -> ${testId} canvas width`).toBeGreaterThan(0);
+			expect(box?.height ?? 0, `${tab.path} -> ${testId} canvas height`).toBeGreaterThan(0);
+		}
+	}
+});

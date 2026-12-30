@@ -5,6 +5,7 @@
 
 import { useMemo } from "react";
 import { TABULAR_NUMS } from "../../lib/ui";
+import { ChartErrorBoundary } from "./chart-error-boundary";
 import {
 	buildAttributionWaterfallOption,
 	buildDualEquityCurveOption,
@@ -61,7 +62,19 @@ export function PortfolioAttributionChart({
 						闭合误差 ¥{Math.abs(attribution.closureError).toFixed(2)}
 					</span>
 				</div>
-				<WaterfallCanvas attribution={attribution} />
+				<ChartErrorBoundary
+					label="四步税后利润归因瀑布"
+					className="h-52 w-full"
+					resetKeys={[
+						attribution.theoreticalEv,
+						attribution.slippageDelta,
+						attribution.clvAdjustment,
+						attribution.taxDeducted,
+						attribution.realizedAfterTaxPnl,
+					]}
+				>
+					<WaterfallCanvas attribution={attribution} />
+				</ChartErrorBoundary>
 				{attributionNote ? (
 					<p className="mt-1 text-[11px] text-muted-foreground" data-testid="attribution-caveat-note">
 						{attributionNote}
@@ -82,7 +95,13 @@ export function PortfolioAttributionChart({
 						尚无已结算日净值点
 					</div>
 				) : (
-					<EquityCurveCanvas curvePoints={curvePoints} />
+					<ChartErrorBoundary
+						label="累计净值曲线"
+						className="h-52 w-full"
+						resetKeys={[curvePoints.length, curvePoints[0]?.date, curvePoints[curvePoints.length - 1]?.date]}
+					>
+						<EquityCurveCanvas curvePoints={curvePoints} />
+					</ChartErrorBoundary>
 				)}
 			</div>
 		</div>
