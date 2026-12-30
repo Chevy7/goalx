@@ -223,6 +223,18 @@
               "title": "Window"
             },
             "description": "时间窗(day/6h/24h/72h)"
+          },
+          {
+            "name": "include_all_markets",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "是否返回全部 54 个选项明细(默认 false 仅返回 had/hhad 与摘要)",
+              "default": false,
+              "title": "Include All Markets"
+            },
+            "description": "是否返回全部 54 个选项明细(默认 false 仅返回 had/hhad 与摘要)"
           }
         ],
         "responses": {
@@ -8674,6 +8686,63 @@
         "title": "GoalsMarketBlock",
         "description": "一场比赛一个进球玩法（ttg/crs）的选项网格与销售/单固资格。"
       },
+      "GoalsMarketSummary": {
+        "properties": {
+          "priced_count": {
+            "type": "integer",
+            "title": "Priced Count",
+            "default": 0
+          },
+          "best_ev_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Ev Lower"
+          },
+          "best_market_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "ttg",
+                  "crs",
+                  "hafu"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Market Code"
+          },
+          "best_selection_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Selection Code"
+          },
+          "unpriced_reason_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Unpriced Reason Counts"
+          }
+        },
+        "type": "object",
+        "title": "GoalsMarketSummary",
+        "description": "进球相关玩法（ttg/crs/hafu）摘要统计（替代列表内展开全量明细）。"
+      },
       "GoalsSelectionView": {
         "properties": {
           "code": {
@@ -9966,6 +10035,38 @@
           "crs",
           "hafu"
         ]
+      },
+      "MarketIdentifiabilitySummary": {
+        "properties": {
+          "had": {
+            "type": "boolean",
+            "title": "Had",
+            "default": false
+          },
+          "hhad": {
+            "type": "boolean",
+            "title": "Hhad",
+            "default": false
+          },
+          "ttg": {
+            "type": "boolean",
+            "title": "Ttg",
+            "default": false
+          },
+          "crs": {
+            "type": "boolean",
+            "title": "Crs",
+            "default": false
+          },
+          "hafu": {
+            "type": "boolean",
+            "title": "Hafu",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "MarketIdentifiabilitySummary",
+        "description": "五玩法可识别性布尔摘要（列表默认瘦身模式使用）。"
       },
       "MarketRowView": {
         "properties": {
@@ -14717,6 +14818,26 @@
             },
             "type": "array",
             "title": "Valuations"
+          },
+          "market_identifiability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketIdentifiabilitySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "goals_market_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GoalsMarketSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "ev_interval": {
             "anyOf": [

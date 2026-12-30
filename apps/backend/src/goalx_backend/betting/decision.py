@@ -173,6 +173,7 @@ class Entry:
     value: Selection
     face: OfficialFace
     proof: saleable.DecisionEvidence
+    reference: Reference | None = None
 
     def leg(self) -> saleable.LegRequest:
         """Freeze identity and line, never a client-selected price."""
@@ -306,6 +307,7 @@ class _Frame:
                 ),
                 face,
                 proof,
+                self.reference,
             )
         if est.lower * price <= 1:
             reasons.append("ev_lower_non_positive")
@@ -329,6 +331,7 @@ class _Frame:
             ),
             face,
             proof,
+            self.reference,
         )
 
     def _estimate(

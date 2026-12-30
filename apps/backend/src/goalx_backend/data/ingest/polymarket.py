@@ -1030,16 +1030,28 @@ def _decode_levels(raw: object) -> tuple[OrderbookLevel, ...]:
 
 
 def _load_latest_orderbooks(
-    duck_con: duckdb.DuckDBPyConnection, *, as_of_utc: str | None
+    duck_con: duckdb.DuckDBPyConnection,
+    *,
+    as_of_utc: str | None,
+    market_ids: Sequence[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
+    if market_ids is not None and len(market_ids) == 0:
+        return {}
     books_by_id: dict[str, dict[str, Any]] = {}
     try:
-        b_where = (
-            "WHERE TRY_CAST(observed_at AS TIMESTAMPTZ) <= CAST(? AS TIMESTAMPTZ)"
-            if as_of_utc is not None
-            else ""
-        )
-        b_params: list[object] = [as_of_utc] if as_of_utc is not None else []
+        where_parts: list[str] = []
+        b_params: list[object] = []
+        if market_ids is not None:
+            unique_mids = sorted({str(m) for m in market_ids})
+            placeholders = ", ".join("?" for _ in unique_mids)
+            where_parts.append(f"market_id IN ({placeholders})")
+            b_params.extend(unique_mids)
+        if as_of_utc is not None:
+            where_parts.append(
+                "TRY_CAST(observed_at AS TIMESTAMPTZ) <= CAST(? AS TIMESTAMPTZ)"
+            )
+            b_params.append(as_of_utc)
+        b_where = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
         for row in duck_con.execute(
             f"""
             SELECT market_id, observed_at, bids_json, asks_json
@@ -1066,10 +1078,13 @@ def read_polymarket_shadow_rows(
     duck_con: duckdb.DuckDBPyConnection | None,
     *,
     fixture_id: int | None = None,
+    fixture_ids: Sequence[int] | None = None,
     as_of: str | None = None,
 ) -> list[dict[str, Any]]:
     """无锁读取最新 Polymarket 目录与 L2 五档快照（缺视图/文件时诚实返回空）。"""
     if duck_con is None:
+        return []
+    if fixture_ids is not None and len(fixture_ids) == 0:
         return []
     as_of_utc = normalize_utc_iso(as_of, "as_of") if as_of is not None else None
     try:
@@ -1087,6 +1102,11 @@ def read_polymarket_shadow_rows(
         if fixture_id is not None:
             where_parts.append("fixture_id = ?")
             params.append(fixture_id)
+        if fixture_ids is not None:
+            unique_fids = sorted({int(fid) for fid in fixture_ids})
+            placeholders = ", ".join("?" for _ in unique_fids)
+            where_parts.append(f"fixture_id IN ({placeholders})")
+            params.extend(unique_fids)
         if as_of_utc is not None:
             where_parts.append(
                 "TRY_CAST(observed_at AS TIMESTAMPTZ) <= CAST(? AS TIMESTAMPTZ)"
@@ -1113,8 +1133,11 @@ def read_polymarket_shadow_rows(
     if not market_rows:
         return []
 
+    matched_market_ids = [str(row[0]) for row in market_rows]
     books_by_id = (
-        _load_latest_orderbooks(duck_con, as_of_utc=as_of_utc)
+        _load_latest_orderbooks(
+            duck_con, as_of_utc=as_of_utc, market_ids=matched_market_ids
+        )
         if ORDERBOOK_DATASET in existing
         else {}
     )

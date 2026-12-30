@@ -3501,6 +3501,27 @@ export interface components {
             updated_at?: string | null;
         };
         /**
+         * GoalsMarketSummary
+         * @description 进球相关玩法（ttg/crs/hafu）摘要统计（替代列表内展开全量明细）。
+         */
+        GoalsMarketSummary: {
+            /**
+             * Priced Count
+             * @default 0
+             */
+            priced_count: number;
+            /** Best Ev Lower */
+            best_ev_lower?: number | null;
+            /** Best Market Code */
+            best_market_code?: ("ttg" | "crs" | "hafu") | null;
+            /** Best Selection Code */
+            best_selection_code?: string | null;
+            /** Unpriced Reason Counts */
+            unpriced_reason_counts?: {
+                [key: string]: number;
+            };
+        };
+        /**
          * GoalsSelectionView
          * @description 进球类玩法一个选项：竞彩价、矩阵推导概率、点估计 EV 与保守下界 EV_lower。
          *
@@ -3915,6 +3936,37 @@ export interface components {
         };
         /** @enum {string} */
         Market: "had" | "hhad" | "ttg" | "crs" | "hafu";
+        /**
+         * MarketIdentifiabilitySummary
+         * @description 五玩法可识别性布尔摘要（列表默认瘦身模式使用）。
+         */
+        MarketIdentifiabilitySummary: {
+            /**
+             * Had
+             * @default false
+             */
+            had: boolean;
+            /**
+             * Hhad
+             * @default false
+             */
+            hhad: boolean;
+            /**
+             * Ttg
+             * @default false
+             */
+            ttg: boolean;
+            /**
+             * Crs
+             * @default false
+             */
+            crs: boolean;
+            /**
+             * Hafu
+             * @default false
+             */
+            hafu: boolean;
+        };
         /**
          * MarketRowView
          * @description 月×玩法×联赛 一行（competition=None 为该月该玩法总体行）。
@@ -5690,6 +5742,8 @@ export interface components {
             hhad_cross_line?: components["schemas"]["HhadCrossLineView"] | null;
             /** Valuations */
             valuations?: components["schemas"]["Selection"][];
+            market_identifiability?: components["schemas"]["MarketIdentifiabilitySummary"] | null;
+            goals_market_summary?: components["schemas"]["GoalsMarketSummary"] | null;
             ev_interval?: components["schemas"]["EvIntervalView"] | null;
             /** Trajectory 24H */
             trajectory_24h?: components["schemas"]["TrajectoryPointView"][];
@@ -6067,6 +6121,8 @@ export interface operations {
                 leagues?: string | null;
                 /** @description 时间窗(day/6h/24h/72h) */
                 window?: "6h" | "24h" | "72h" | "day";
+                /** @description 是否返回全部 54 个选项明细(默认 false 仅返回 had/hhad 与摘要) */
+                include_all_markets?: boolean;
             };
             header?: never;
             path?: never;

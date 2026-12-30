@@ -34,7 +34,7 @@ from pydantic import BaseModel
 
 from goalx_backend import odds_math as om
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
 if TYPE_CHECKING:  # 仅类型标注（本模块与 modelling 有局部导入环）
@@ -95,6 +95,23 @@ class PoolSyncStats:
     # 预期当期面空的缺账（ingest-orchestration 票 02；防断供 4 个月重演）。
     # 元素=玩法码（sfc/jqc）或面哨兵 "sfc_last_draw"（票 03：上期彩果面）
     empty_markets: list[str] = field(default_factory=list)
+
+
+def pool_watermark(conn: sqlite3.Connection) -> str:
+    """Return a compact watermark string across pool period/match tables."""
+    parts: list[str] = []
+    if table_exists(conn, "pool_periods"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(sales_deadline), '') "
+            "FROM pool_periods"
+        ).fetchone()
+        parts.append(f"pp:{r[0]}:{r[1]}:{r[2]}")
+    if table_exists(conn, "pool_matches"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM pool_matches"
+        ).fetchone()
+        parts.append(f"pm:{r[0]}:{r[1]}")
+    return "|".join(parts)
 
 
 # --- 写路径（ingest / AI 代采） ---

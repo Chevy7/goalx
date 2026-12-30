@@ -78,8 +78,28 @@ from goalx_backend.data.leagues import (
     TIER1_COMPETITIONS,
     scope_label_of,
 )
-from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.db import atomic, table_exists, utc_now_iso
 from goalx_backend.models import Tier
+
+
+def identity_link_watermark(conn: sqlite3.Connection) -> str:
+    """Return a compact watermark across `source_match_links` & its event ledger."""
+    parts: list[str] = []
+    if table_exists(conn, "source_match_links"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(confirmed_at), ''), "
+            "COALESCE(MAX(mapped_at), ''), COALESCE(MAX(source_match_id), '') "
+            "FROM source_match_links"
+        ).fetchone()
+        parts.append(f"sml:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}")
+    if table_exists(conn, "source_match_link_events"):
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(recorded_at), '') "
+            "FROM source_match_link_events"
+        ).fetchone()
+        parts.append(f"smle:{r[0]}:{r[1]}:{r[2]}")
+    return "|".join(parts)
+
 
 SRCT_SOURCE = "srct"
 METHOD_PRIMARY_KEY = "primary_key"

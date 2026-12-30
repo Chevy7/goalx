@@ -68,6 +68,46 @@ class ShiftScopeSupply:
     latest_beat_at: str | None
 
 
+def srct_shift_watermark(corpus_root: Path) -> str:
+    """Read-only watermark over shift match & raw artifact tables."""
+    ckpt_path = resolve_checkpoint_db_path(corpus_root)
+    if not ckpt_path.exists():
+        return "missing"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(
+            f"{ckpt_path.resolve().as_uri()}?mode=ro",
+            uri=True,
+            timeout=5.0,
+        )
+        parts: list[str] = []
+        if table_exists(conn, "srct_shift_matches"):
+            r = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(last_beat_at), ''), "
+                "COALESCE(MAX(first_seen_at), ''), COALESCE(SUM(beats), 0) "
+                "FROM srct_shift_matches"
+            ).fetchone()
+            parts.append(f"ss:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
+        if table_exists(conn, "jc_shift_matches"):
+            r = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(last_seen_at), ''), "
+                "COALESCE(MAX(first_seen_at), ''), COALESCE(SUM(beats), 0), "
+                "COALESCE(SUM(finalized), 0) FROM jc_shift_matches"
+            ).fetchone()
+            parts.append(f"js:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}")
+        if table_exists(conn, "raw_artifacts"):
+            r = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(fetched_at), '') FROM raw_artifacts"
+            ).fetchone()
+            parts.append(f"ra:{r[0]}:{r[1]}")
+        return "|".join(parts)
+    except sqlite3.Error:
+        return "unavailable"
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 # checkpoint 表：本模块自持（语料树独立 SQLite，不进运行面 migrations）
 _RAW_ARTIFACTS_SQL = """
 CREATE TABLE IF NOT EXISTS raw_artifacts (

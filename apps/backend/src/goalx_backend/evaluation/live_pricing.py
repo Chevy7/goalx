@@ -297,15 +297,20 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     rows: list[TodayFixtureView],
     *,
     as_of: datetime | str,
+    include_unknown: bool = False,
 ) -> None:
     """Enrich ``TodayFixtureView`` rows with PricingKernel and 24h trajectory."""
     if not rows:
         return
     as_of_utc = _parse_utc(as_of)
     as_of_iso = as_of_utc.isoformat(timespec="seconds")
-    values = decision.by_fixture(
-        decision.read_book(conn, as_of_utc, [row.fixture_id for row in rows])
-    )
+    fids = [row.fixture_id for row in rows]
+    book = decision.read_book(conn, as_of_utc, fids)
+    values = decision.by_fixture(book)
+    ref_by_fid: dict[int, decision.Reference] = {}
+    for (fid, _mkt, _sel), entry in book.items():
+        if entry.reference is not None and fid not in ref_by_fid:
+            ref_by_fid[fid] = entry.reference
     for row in rows:
         row.lineup_confirmed = False
         _attach_valuations(row, values.get(row.fixture_id, []))
@@ -327,13 +332,30 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         return
 
     seasons = quote_evidence.candidate_seasons_for_kickoffs(
-        [row.kickoff_utc for row in rows], as_of_iso=as_of_iso
+        [row.kickoff_utc for row in rows],
+        as_of_iso=as_of_iso,
+        include_unknown=include_unknown,
     )
     markets_bulk = kernel_reads.fetch_kernel_market_inputs_bulk(
         duck_con, sids, as_of_utc=as_of_utc, seasons=seasons, cutoff_by_sid=cuts
     )
-    intraday = kernel_reads.decision_market_inputs(
-        conn, {fid: cuts[s] for fid, s in sid_by_fx.items() if s}
+    # Reuse decision.read_book's Reference.kernel & Reference.pages instead of
+    # re-calling decision_supply.latest and re-solving a 3rd time.
+    missing_decision_cuts = {
+        fid: cuts[s]
+        for fid, s in sid_by_fx.items()
+        if s and (fid not in ref_by_fid or ref_by_fid[fid].kernel is None)
+    }
+    intraday = (
+        kernel_reads.decision_market_inputs(conn, missing_decision_cuts)
+        if missing_decision_cuts
+        else {}
+    )
+    hist_bulk = fx_store.odds_history_bulk(
+        conn, fids, ["had", "hhad"], source="sporttery"
+    )
+    hhad_ev_bulk = fx_store.latest_odds_evidence_asof_bulk(
+        conn, fids, ["hhad"], as_of_iso, source="sporttery"
     )
     trajs_bulk = kernel_reads.fetch_sharp_trajectories_bulk(
         duck_con,
@@ -357,43 +379,54 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
             continue
         if sid in confirmed_sids:
             row.lineup_confirmed = True
-        jc_hist = fx_store.odds_history(conn, row.fixture_id, "had", source="sporttery")
+        jc_hist = hist_bulk.get((row.fixture_id, "had"), [])
         row.trajectory_24h = _merge_trajectory_24h(
             trajs_bulk.get(sid, ()), jc_hist, as_of_utc=cuts[sid]
         )
-        inputs = intraday.get(row.fixture_id, markets_bulk.get(sid))
-        if inputs is None:
-            continue
-        salestop_utc = _salestop_from_kickoff(row.kickoff_utc)
-        ko_utc = fx_store.kickoff_to_utc(row.kickoff_utc)
+        ref = ref_by_fid.get(row.fixture_id)
+        reused_kernel = ref.kernel if ref is not None else None
+        if ref is not None and reused_kernel is not None:
+            inputs = (
+                kernel_reads.from_pages({row.fixture_id: ref.pages}).get(row.fixture_id)
+                if ref.pages
+                else None
+            ) or markets_bulk.get(sid)
+            kernel = reused_kernel
+        else:
+            inputs = intraday.get(row.fixture_id, markets_bulk.get(sid))
+            if inputs is None:
+                continue
+            salestop_utc = _salestop_from_kickoff(row.kickoff_utc)
+            ko_utc = fx_store.kickoff_to_utc(row.kickoff_utc)
+            comp_tier = classify_competition_liquidity_tier(row.competition, row.tier)
+            row.competition_liquidity_tier = comp_tier
+            kernel = solve_pricing_kernel(
+                build_market_bundle(
+                    str(row.fixture_id),
+                    inputs,
+                    decision_clock=as_of_utc,
+                    salestop_utc=salestop_utc,
+                    competition_tier=comp_tier,
+                    kickoff_utc=ko_utc,
+                ),
+                allow_soft_fallback=True,
+            )
+            if kernel is None:
+                continue
         comp_tier = classify_competition_liquidity_tier(row.competition, row.tier)
         row.competition_liquidity_tier = comp_tier
-        kernel = solve_pricing_kernel(
-            build_market_bundle(
-                str(row.fixture_id),
-                inputs,
-                decision_clock=as_of_utc,
-                salestop_utc=salestop_utc,
-                competition_tier=comp_tier,
-                kickoff_utc=ko_utc,
-            ),
-            allow_soft_fallback=True,
-        )
-        if kernel is None:
-            continue
         had_fair = kernel.matrix.had()
         row.fair_prob = today.SelectionTriple(
             **{s: round(float(had_fair[s]), 4) for s in SELECTIONS}
         )
         row.anchor_tier = kernel.anchor_tier
-        hhad_ev = fx_store.latest_odds_evidence_asof(
-            conn, row.fixture_id, "hhad", as_of_iso, source="sporttery"
-        )
-        hhad_odds = fx_store.latest_odds_by_selection_asof(
-            conn, row.fixture_id, "hhad", "sporttery", as_of_iso
-        )
+        hhad_ev = hhad_ev_bulk.get((row.fixture_id, "hhad"), {})
+        hhad_odds = {
+            sel: (float(ev_row["odds"]), str(ev_row["seen_at"]))
+            for sel, ev_row in hhad_ev.items()
+        }
         goal_line = today.extract_goal_line(hhad_ev)
-        sharp_ah_line = _sharp_ah_reference_line(inputs)
+        sharp_ah_line = _sharp_ah_reference_line(inputs) if inputs is not None else None
         if goal_line is not None and hhad_odds:
             row.hhad_cross_line = _best_hhad_cross_line(
                 kernel,
@@ -419,9 +452,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         raw_mkt = row.ev_interval.market_code.lower() if row.ev_interval else "had"
         if raw_mkt == "hhad":
             row.trajectory_market = "hhad"
-            hhad_hist = fx_store.odds_history(
-                conn, row.fixture_id, "hhad", source="sporttery"
-            )
+            hhad_hist = hist_bulk.get((row.fixture_id, "hhad"), [])
             row.trajectory_24h = _merge_trajectory_24h(
                 (), hhad_hist, as_of_utc=as_of_utc, selection=traj_sel
             )

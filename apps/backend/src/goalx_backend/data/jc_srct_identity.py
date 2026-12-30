@@ -90,6 +90,7 @@ import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 import duckdb
@@ -4299,6 +4300,30 @@ def league_free_census_summary(census: list[dict[str, Any]]) -> dict[str, Any]:
         for tag in row["risks"]:
             by_risks[str(tag)] += 1
     return {"rows": len(census), "by_verdict": by_verdict, "by_risks": by_risks}
+
+
+def adjudication_watermark(research_db_path: Path) -> str:
+    """Read-only watermark across `jc_identity_adjudications` in research DB."""
+    if not research_db_path.exists():
+        return "missing"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(
+            f"{research_db_path.resolve().as_uri()}?mode=ro",
+            uri=True,
+            timeout=5.0,
+        )
+        if not table_exists(conn, "jc_identity_adjudications"):
+            return "missing"
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM jc_identity_adjudications"
+        ).fetchone()
+        return f"adj:{r[0]}:{r[1]}"
+    except sqlite3.Error:
+        return "unavailable"
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 __all__ = [
