@@ -12,6 +12,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from goalx_backend.betting import decision, saleable, store
 from goalx_backend.betting import tax_cliff as tax
+from goalx_backend.betting.pricing_gate import (
+    DEFAULT_K_CONSERVATIVE,
+    joint_parlay_uncertainty,
+)
 from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.data.selection import LegRef
@@ -66,27 +70,28 @@ class Joint(BaseModel):
 
 @dataclass(frozen=True)
 class Costs:
-    """Execution assumptions. An unidentified dependence range blocks recommendation."""
+    """Execution assumptions for single-haircut joint parlay evaluation."""
 
     fee_yuan: float = 0.0
-    dependence_radius: float | None = None
-    version: str = "fixed-2yuan-v1"
+    dependence_radius: float = 0.0
+    rho_stress: float = 0.0
+    version: str = "fixed-2yuan-v2"
 
     def __post_init__(self) -> None:
-        """Reject a risk range outside probability support."""
+        """Reject invalid fees or out-of-range dependence stress parameters."""
         if (
             self.fee_yuan < 0
             or not math.isfinite(self.fee_yuan)
-            or (
-                self.dependence_radius is not None
-                and not 0 <= self.dependence_radius <= 1
-            )
+            or not math.isfinite(self.dependence_radius)
+            or not 0 <= self.dependence_radius <= 1
+            or not math.isfinite(self.rho_stress)
+            or not 0 <= self.rho_stress <= 1
         ):
             raise ValueError("invalid cost assumptions")
 
 
 def decision_costs() -> Costs:
-    """No independent-game assumption has been approved for production."""
+    """Unified single-haircut parlay uncertainty defaults (no double penalty)."""
     return Costs()
 
 
@@ -185,21 +190,21 @@ def evaluate(
             for leg in legs
         ],
     )
-    point = math.prod(v.p_hat for v in values)
-    # Descriptive parameter uncertainty, never a second haircut.
-    sigma = math.hypot(*(v.sigma_p * point / v.p_hat for v in values))
-    joint = math.prod(v.p_lower for v in values)
-    radius = costs.dependence_radius if len(items) > 1 else 0.0
-    if radius is None:
-        reasons.add("dependence_unverified")
-    low = max(
-        0.0,
-        sum(v.p_lower for v in values) + 1 - len(values),
-        joint - (radius if radius is not None else 1.0),
+    est = joint_parlay_uncertainty(
+        [v.p_hat for v in values],
+        [v.sigma_p for v in values],
+        rho_stress=costs.rho_stress,
+        k=DEFAULT_K_CONSERVATIVE,
     )
-    high = min(
-        *(v.p_lower for v in values), joint + (radius if radius is not None else 1.0)
-    )
+    point = est.p_joint
+    sigma = est.sigma_joint
+    if len(items) == 1:
+        low = min(values[0].p_lower, est.p_joint_lower)
+        high = low
+    else:
+        radius = costs.dependence_radius
+        low = max(0.0, min(point, est.p_joint_lower - radius))
+        high = min(*(v.p_hat for v in values), 1.0, est.p_joint_lower + radius)
     cliff = tax.evaluate_tax_cliff(
         [v.quoted_odds for v in values],
         stake,
@@ -220,7 +225,7 @@ def evaluate(
         dependence_high=high,
         dependence_assumption="single"
         if len(items) == 1
-        else "conditional independence, absolute joint probability stress",
+        else "joint_parlay_uncertainty, delta-method correlation stress",
         tax_group=group,
         cliff=cliff,
         after_tax_lower=net,

@@ -1830,9 +1830,13 @@ def recommend_companion_legs(
             row.fixture_id,
         )
     )
+    from goalx_backend.betting.pricing_gate import (  # noqa: PLC0415
+        NO_POSITIVE_COMPANION_REASON,
+    )
+
     return CompanionLegsResponse(
         primary=main.value,
         primary_tax_group=group,
         candidates=views[: payload.top_k],
-        empty_reason=None if views else "无通过整票准入与依赖检验的配腿",
+        empty_reason=None if views else NO_POSITIVE_COMPANION_REASON,
     )

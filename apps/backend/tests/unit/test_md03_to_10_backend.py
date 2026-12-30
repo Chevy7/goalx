@@ -333,6 +333,19 @@ def test_ex6_companion_leg_recommender() -> None:
     assert ranked[0].joint_after_tax_ev_lower == round(0.555 * 0.69 * (5.68 / 2) - 1, 4)
     assert ranked[0].shifts_tax_group is False
 
+    # With explicit (p_hat, sigma_p), joint_parlay_uncertainty avoids double penalty
+    import math
+
+    pri_u = replace(primary, p_hat=0.585, sigma_p=0.02)
+    opt_u = replace(pool[0], p_conservative=0.69, p_hat=0.72, sigma_p=0.02)
+    ranked_u = rank_companion_legs(pri_u, [opt_u], stake=200.0, mode="paper")
+    assert len(ranked_u) == 1
+    expected_joint = 0.585 * 0.72 - 1.5 * math.hypot(0.72 * 0.02, 0.585 * 0.02)
+    assert math.isclose(
+        ranked_u[0].joint_p_conservative, round(expected_joint, 6), abs_tol=1e-6
+    )
+    assert ranked_u[0].joint_p_conservative > 0.555 * 0.69
+
 
 def test_md03_notes_and_ex7_pit_sentinel(tmp_path: Path) -> None:
     """MD-03 RPO=0 notes append-only + Ex-7 PIT sentinel hides data at as_of + 1s."""
