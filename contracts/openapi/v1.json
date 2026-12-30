@@ -2311,6 +2311,44 @@
         }
       }
     },
+    "/api/v1/pool/evaluate-slip": {
+      "post": {
+        "tags": [
+          "pool"
+        ],
+        "summary": "传统足彩单式/复式整票精算估值(Ex-V4-9)",
+        "description": "对单式/复式 ``ttt14`` 或 ``pick9`` 票面执行售前 PIT 精算估值。",
+        "operationId": "evaluate_pool_slip_api_v1_pool_evaluate_slip_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolSlipEvaluatePayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolActuarialValuation"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "期次不存在"
+          },
+          "422": {
+            "description": "缺少估计销量或选号非法"
+          }
+        }
+      }
+    },
     "/api/v1/pool-sync/run": {
       "post": {
         "tags": [
@@ -6477,6 +6515,35 @@
               }
             ],
             "title": "Ev"
+          },
+          "share_source": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "diagnostic_proxy_share",
+              "none"
+            ],
+            "title": "Share Source",
+            "default": "none"
+          },
+          "valuation_model": {
+            "type": "string",
+            "enum": [
+              "actuarial",
+              "legacy_heuristic"
+            ],
+            "title": "Valuation Model",
+            "default": "legacy_heuristic"
+          },
+          "actuarial": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PoolActuarialValuation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -6484,10 +6551,100 @@
           "picks"
         ],
         "title": "ColdTicketView",
-        "description": "一张票的估值：命中概率 / 估计派彩赔率 / EV。"
+        "description": "一张票的估值：命中概率 / 估计派彩赔率 / EV（精算或旧启发式显式标明）。"
       },
       "ColdVariantsPayload": {
         "properties": {
+          "estimated_sales_amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Sales Amount"
+          },
+          "rollover_in": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollover In"
+          },
+          "bonus_1": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1"
+          },
+          "bonus_2": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2"
+          },
+          "bonus_1_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1 Cap"
+          },
+          "bonus_2_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2 Cap"
+          },
+          "overdispersion_alpha": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Overdispersion Alpha",
+            "default": 0.0
+          },
+          "multiple": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Multiple",
+            "default": 1
+          },
+          "existing_group_gross": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Existing Group Gross",
+            "default": 0.0
+          },
           "period_no": {
             "type": "string",
             "minLength": 1,
@@ -11794,6 +11951,167 @@
         "title": "PolymarketVwapQuoteView",
         "description": "指定名义规模吃单 VWAP 滑点试算（含单源扣费净边际）。"
       },
+      "PoolActuarialValuation": {
+        "properties": {
+          "game": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Game"
+          },
+          "valuation_model": {
+            "type": "string",
+            "enum": [
+              "actuarial",
+              "legacy_heuristic"
+            ],
+            "title": "Valuation Model",
+            "default": "actuarial"
+          },
+          "estimation_method": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "importance_sampling"
+            ],
+            "title": "Estimation Method",
+            "default": "exact"
+          },
+          "share_source": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "diagnostic_proxy_share",
+              "none"
+            ],
+            "title": "Share Source",
+            "default": "none"
+          },
+          "combination_count": {
+            "type": "integer",
+            "title": "Combination Count"
+          },
+          "multiple": {
+            "type": "integer",
+            "title": "Multiple"
+          },
+          "stake": {
+            "type": "number",
+            "title": "Stake"
+          },
+          "fund_1_base": {
+            "type": "number",
+            "title": "Fund 1 Base"
+          },
+          "fund_1_bonus": {
+            "type": "number",
+            "title": "Fund 1 Bonus"
+          },
+          "fund_2_base": {
+            "type": "number",
+            "title": "Fund 2 Base"
+          },
+          "fund_2_bonus": {
+            "type": "number",
+            "title": "Fund 2 Bonus"
+          },
+          "tier1_hit_prob": {
+            "type": "number",
+            "title": "Tier1 Hit Prob"
+          },
+          "tier2_only_hit_prob": {
+            "type": "number",
+            "title": "Tier2 Only Hit Prob"
+          },
+          "tier1_expected_payout": {
+            "type": "number",
+            "title": "Tier1 Expected Payout"
+          },
+          "tier2_expected_payout": {
+            "type": "number",
+            "title": "Tier2 Expected Payout"
+          },
+          "expected_pre_tax_return": {
+            "type": "number",
+            "title": "Expected Pre Tax Return"
+          },
+          "expected_tax_withheld": {
+            "type": "number",
+            "title": "Expected Tax Withheld"
+          },
+          "expected_after_tax_return": {
+            "type": "number",
+            "title": "Expected After Tax Return"
+          },
+          "roi": {
+            "type": "number",
+            "title": "Roi"
+          },
+          "downside_quantiles": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Downside Quantiles"
+          },
+          "ev_sensitivity_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ev Sensitivity Low"
+          },
+          "ev_sensitivity_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ev Sensitivity High"
+          },
+          "tier1_states_evaluated": {
+            "type": "integer",
+            "title": "Tier1 States Evaluated",
+            "default": 0
+          },
+          "tier2_states_evaluated": {
+            "type": "integer",
+            "title": "Tier2 States Evaluated",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "game",
+          "combination_count",
+          "multiple",
+          "stake",
+          "fund_1_base",
+          "fund_1_bonus",
+          "fund_2_base",
+          "fund_2_bonus",
+          "tier1_hit_prob",
+          "tier2_only_hit_prob",
+          "tier1_expected_payout",
+          "tier2_expected_payout",
+          "expected_pre_tax_return",
+          "expected_tax_withheld",
+          "expected_after_tax_return",
+          "roi",
+          "downside_quantiles"
+        ],
+        "title": "PoolActuarialValuation",
+        "description": "单式/复式传统足彩整票精算估值结果。"
+      },
       "PoolMatchView": {
         "properties": {
           "match_seq": {
@@ -11989,6 +12307,11 @@
             },
             "type": "object",
             "title": "Share Drift"
+          },
+          "state_is_pre_sale_safe": {
+            "type": "boolean",
+            "title": "State Is Pre Sale Safe",
+            "default": false
           }
         },
         "type": "object",
@@ -12181,6 +12504,39 @@
             "title": "Share Source",
             "default": "none"
           },
+          "share_uncertainty": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Uncertainty"
+          },
+          "share_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Low"
+          },
+          "share_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share High"
+          },
           "implied_odds": {
             "anyOf": [
               {
@@ -12282,6 +12638,145 @@
         ],
         "title": "PoolSlipCreate",
         "description": "创建池票（任9/14 场/goals4 复式）；market_code 为票级 Market 口径（票 01/10）。\n\nmarket_code=pick9：组合 = 全部 9 场子集 × 各子集内逐场 picks 之积\n（需 ≥9 场）；ttt14：整体所选场连乘（14 腿不动）；goals4：4 场固定、\n每场主/客档各一选（复式=|主档|×|客档| 积，票 10）。缺省 pick9——\n任9 页是默认池票 UI；期次承载赛程，Market 归票不归期次。"
+      },
+      "PoolSlipEvaluatePayload": {
+        "properties": {
+          "estimated_sales_amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Sales Amount"
+          },
+          "rollover_in": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollover In"
+          },
+          "bonus_1": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1"
+          },
+          "bonus_2": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2"
+          },
+          "bonus_1_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1 Cap"
+          },
+          "bonus_2_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2 Cap"
+          },
+          "overdispersion_alpha": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Overdispersion Alpha",
+            "default": 0.0
+          },
+          "multiple": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Multiple",
+            "default": 1
+          },
+          "existing_group_gross": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Existing Group Gross",
+            "default": 0.0
+          },
+          "period_no": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Period No"
+          },
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Market Code",
+            "default": "ttt14"
+          },
+          "picks": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Picks"
+          },
+          "bankers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bankers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period_no",
+          "picks"
+        ],
+        "title": "PoolSlipEvaluatePayload",
+        "description": "单式/复式传统足彩整票精算估值入参。"
       },
       "PoolSlipPreview": {
         "properties": {
@@ -14289,6 +14784,96 @@
       },
       "TargetPlanPayload": {
         "properties": {
+          "estimated_sales_amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Sales Amount"
+          },
+          "rollover_in": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollover In"
+          },
+          "bonus_1": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1"
+          },
+          "bonus_2": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2"
+          },
+          "bonus_1_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1 Cap"
+          },
+          "bonus_2_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2 Cap"
+          },
+          "overdispersion_alpha": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Overdispersion Alpha",
+            "default": 0.0
+          },
+          "multiple": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Multiple",
+            "default": 1
+          },
+          "existing_group_gross": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Existing Group Gross",
+            "default": 0.0
+          },
           "period_no": {
             "type": "string",
             "minLength": 1,

@@ -82,7 +82,9 @@ def test_projected_shares_fill_wdl(db: sqlite3.Connection) -> None:
     for sel, prob in zip(("h", "d", "a"), implied, strict=True):
         view = by_code[sel]
         assert view.share == round(prob, 4)
-        assert view.share_source == "projected"
+        assert view.share_source == "diagnostic_proxy_share"
+        assert view.share_uncertainty is not None
+        assert view.share_uncertainty > 0
         assert view.implied_odds == round(pool_store.POOL_RETURN_RATE / prob, 2)
         # prob=欧指去水（shin），EV 链随投影份额恢复可算
         devig = om.shin_implied((2.1, 3.4, 3.6))
@@ -132,7 +134,7 @@ def test_projection_is_point_in_time(db: sqlite3.Connection) -> None:
     assert all(s.share is None for s in early[0].selections)
     assert all(s.share_source == "none" for s in early[0].selections)
     later = pool_store.match_views(db, pid, _AS_OF)  # 08:00 已可见
-    assert all(s.share_source == "projected" for s in later[0].selections)
+    assert all(s.share_source == "diagnostic_proxy_share" for s in later[0].selections)
 
 
 def test_ticket_valuation_restored_by_projection(db: sqlite3.Connection) -> None:

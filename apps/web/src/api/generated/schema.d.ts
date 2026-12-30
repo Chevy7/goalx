@@ -743,6 +743,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pool/evaluate-slip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 传统足彩单式/复式整票精算估值(Ex-V4-9)
+         * @description 对单式/复式 ``ttt14`` 或 ``pick9`` 票面执行售前 PIT 精算估值。
+         */
+        post: operations["evaluate_pool_slip_api_v1_pool_evaluate_slip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pool-sync/run": {
         parameters: {
             query?: never;
@@ -2505,7 +2525,7 @@ export interface components {
         };
         /**
          * ColdTicketView
-         * @description 一张票的估值：命中概率 / 估计派彩赔率 / EV。
+         * @description 一张票的估值：命中概率 / 估计派彩赔率 / EV（精算或旧启发式显式标明）。
          */
         ColdTicketView: {
             /** Picks */
@@ -2523,12 +2543,52 @@ export interface components {
             est_odds?: number | null;
             /** Ev */
             ev?: number | null;
+            /**
+             * Share Source
+             * @default none
+             * @enum {string}
+             */
+            share_source: "measured" | "diagnostic_proxy_share" | "none";
+            /**
+             * Valuation Model
+             * @default legacy_heuristic
+             * @enum {string}
+             */
+            valuation_model: "actuarial" | "legacy_heuristic";
+            actuarial?: components["schemas"]["PoolActuarialValuation"] | null;
         };
         /**
          * ColdVariantsPayload
          * @description 生成器入参：基础票缺省 = 各场最高概率向。
          */
         ColdVariantsPayload: {
+            /** Estimated Sales Amount */
+            estimated_sales_amount?: number | null;
+            /** Rollover In */
+            rollover_in?: number | null;
+            /** Bonus 1 */
+            bonus_1?: number | null;
+            /** Bonus 2 */
+            bonus_2?: number | null;
+            /** Bonus 1 Cap */
+            bonus_1_cap?: number | null;
+            /** Bonus 2 Cap */
+            bonus_2_cap?: number | null;
+            /**
+             * Overdispersion Alpha
+             * @default 0
+             */
+            overdispersion_alpha: number;
+            /**
+             * Multiple
+             * @default 1
+             */
+            multiple: number;
+            /**
+             * Existing Group Gross
+             * @default 0
+             */
+            existing_group_gross: number;
             /** Period No */
             period_no: string;
             /**
@@ -4589,6 +4649,83 @@ export interface components {
             net_edge?: number | null;
         };
         /**
+         * PoolActuarialValuation
+         * @description 单式/复式传统足彩整票精算估值结果。
+         */
+        PoolActuarialValuation: {
+            /**
+             * Game
+             * @enum {string}
+             */
+            game: "ttt14" | "pick9";
+            /**
+             * Valuation Model
+             * @default actuarial
+             * @enum {string}
+             */
+            valuation_model: "actuarial" | "legacy_heuristic";
+            /**
+             * Estimation Method
+             * @default exact
+             * @enum {string}
+             */
+            estimation_method: "exact" | "importance_sampling";
+            /**
+             * Share Source
+             * @default none
+             * @enum {string}
+             */
+            share_source: "measured" | "diagnostic_proxy_share" | "none";
+            /** Combination Count */
+            combination_count: number;
+            /** Multiple */
+            multiple: number;
+            /** Stake */
+            stake: number;
+            /** Fund 1 Base */
+            fund_1_base: number;
+            /** Fund 1 Bonus */
+            fund_1_bonus: number;
+            /** Fund 2 Base */
+            fund_2_base: number;
+            /** Fund 2 Bonus */
+            fund_2_bonus: number;
+            /** Tier1 Hit Prob */
+            tier1_hit_prob: number;
+            /** Tier2 Only Hit Prob */
+            tier2_only_hit_prob: number;
+            /** Tier1 Expected Payout */
+            tier1_expected_payout: number;
+            /** Tier2 Expected Payout */
+            tier2_expected_payout: number;
+            /** Expected Pre Tax Return */
+            expected_pre_tax_return: number;
+            /** Expected Tax Withheld */
+            expected_tax_withheld: number;
+            /** Expected After Tax Return */
+            expected_after_tax_return: number;
+            /** Roi */
+            roi: number;
+            /** Downside Quantiles */
+            downside_quantiles: {
+                [key: string]: number;
+            };
+            /** Ev Sensitivity Low */
+            ev_sensitivity_low?: number | null;
+            /** Ev Sensitivity High */
+            ev_sensitivity_high?: number | null;
+            /**
+             * Tier1 States Evaluated
+             * @default 0
+             */
+            tier1_states_evaluated: number;
+            /**
+             * Tier2 States Evaluated
+             * @default 0
+             */
+            tier2_states_evaluated: number;
+        };
+        /**
          * PoolMatchView
          * @description 一期一场对阵。
          */
@@ -4662,6 +4799,11 @@ export interface components {
                     [key: string]: number;
                 };
             };
+            /**
+             * State Is Pre Sale Safe
+             * @default false
+             */
+            state_is_pre_sale_safe: boolean;
         };
         /**
          * PoolPeriodView
@@ -4726,6 +4868,12 @@ export interface components {
              * @default none
              */
             share_source: string;
+            /** Share Uncertainty */
+            share_uncertainty?: number | null;
+            /** Share Low */
+            share_low?: number | null;
+            /** Share High */
+            share_high?: number | null;
             /** Implied Odds */
             implied_odds?: number | null;
             /** Ev */
@@ -4761,6 +4909,53 @@ export interface components {
             picks: components["schemas"]["PoolPickPayload"][];
             /** Bankers */
             bankers?: number[];
+        };
+        /**
+         * PoolSlipEvaluatePayload
+         * @description 单式/复式传统足彩整票精算估值入参。
+         */
+        PoolSlipEvaluatePayload: {
+            /** Estimated Sales Amount */
+            estimated_sales_amount?: number | null;
+            /** Rollover In */
+            rollover_in?: number | null;
+            /** Bonus 1 */
+            bonus_1?: number | null;
+            /** Bonus 2 */
+            bonus_2?: number | null;
+            /** Bonus 1 Cap */
+            bonus_1_cap?: number | null;
+            /** Bonus 2 Cap */
+            bonus_2_cap?: number | null;
+            /**
+             * Overdispersion Alpha
+             * @default 0
+             */
+            overdispersion_alpha: number;
+            /**
+             * Multiple
+             * @default 1
+             */
+            multiple: number;
+            /**
+             * Existing Group Gross
+             * @default 0
+             */
+            existing_group_gross: number;
+            /** Period No */
+            period_no: string;
+            /**
+             * Market Code
+             * @default ttt14
+             * @enum {string}
+             */
+            market_code: "ttt14" | "pick9";
+            /** Picks */
+            picks: {
+                [key: string]: string[];
+            };
+            /** Bankers */
+            bankers?: number[] | null;
         };
         /**
          * PoolSlipPreview
@@ -5507,6 +5702,33 @@ export interface components {
          * @description 反推入参：风险档 steady=14场全稳/balanced=任9+至多1冷/bold=任9+至多3冷。
          */
         TargetPlanPayload: {
+            /** Estimated Sales Amount */
+            estimated_sales_amount?: number | null;
+            /** Rollover In */
+            rollover_in?: number | null;
+            /** Bonus 1 */
+            bonus_1?: number | null;
+            /** Bonus 2 */
+            bonus_2?: number | null;
+            /** Bonus 1 Cap */
+            bonus_1_cap?: number | null;
+            /** Bonus 2 Cap */
+            bonus_2_cap?: number | null;
+            /**
+             * Overdispersion Alpha
+             * @default 0
+             */
+            overdispersion_alpha: number;
+            /**
+             * Multiple
+             * @default 1
+             */
+            multiple: number;
+            /**
+             * Existing Group Gross
+             * @default 0
+             */
+            existing_group_gross: number;
             /** Period No */
             period_no: string;
             /**
@@ -7363,6 +7585,44 @@ export interface operations {
                 content?: never;
             };
             /** @description 期次无可选概率 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    evaluate_pool_slip_api_v1_pool_evaluate_slip_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PoolSlipEvaluatePayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolActuarialValuation"];
+                };
+            };
+            /** @description 期次不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 缺少估计销量或选号非法 */
             422: {
                 headers: {
                     [name: string]: unknown;

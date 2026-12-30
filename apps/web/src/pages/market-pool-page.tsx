@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	createPoolSlip,
+	evaluatePoolSlipActuarial,
 	fetchBankroll,
 	fetchPoolPeriodDetail,
 	fetchPoolPeriods,
@@ -159,6 +160,14 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 	const detail = detailQuery.data;
 	const matches = detail?.matches ?? [];
 	const isPoolActive = detail?.pool_regime === "active";
+	const hasProxyShare = useMemo(
+		() => matches.some((m) => m.selections.some((s) => s.share_source === "diagnostic_proxy_share")),
+		[matches],
+	);
+	const [estSalesYuan, setEstSalesYuan] = useState("40000000");
+	const [estRolloverYuan, setEstRolloverYuan] = useState("0");
+	const [estBonus1Yuan, setEstBonus1Yuan] = useState("0");
+	const actuarialMutation = useMutation({ mutationFn: evaluatePoolSlipActuarial });
 
 	const effectiveBankers = useMemo(
 		() => (game === "pick9" ? bankers.filter((seq) => (picks[seq]?.length ?? 0) > 0) : []),
@@ -591,6 +600,126 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 							onPick={(match, selection) => pick(match.match_seq, selection)}
 							onToggleBanker={toggleBanker}
 						/>
+
+						{hasProxyShare ? (
+							<div
+								className="mb-4 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+								data-testid="pool-proxy-share-badge"
+							>
+								诊断代理份额（diagnostic_proxy_share）：当前部分或全部场次缺实测公众注数，使用竞彩去水隐含概率作为代理并附敏感性区间，严禁冒充实测份额。
+							</div>
+						) : null}
+
+						<section
+							aria-labelledby="pool-actuarial-heading"
+							className="mb-8 rounded-lg border border-border bg-card p-4"
+							data-testid="pool-actuarial-panel"
+						>
+							<h2 id="pool-actuarial-heading" className="text-sm font-medium">
+								奖池精算估值（单式/复式 · 泊松稀释 · ¥500万封顶 · 20% 扣税）
+							</h2>
+							<p className="mt-1 text-xs text-muted-foreground">
+								售前严格屏蔽开奖后官方销量与
+								pool_after；请填入当期预计销量、已知滚存转入与派奖金额评估当前选号（含复式自稀释与 ttt14 二等奖）。
+							</p>
+							<div className="mt-3 flex flex-wrap items-end gap-2 text-xs">
+								<label className="flex flex-col gap-1">
+									<span className="text-muted-foreground">预计销量（¥）</span>
+									<input
+										type="number"
+										data-testid="pool-actuarial-sales"
+										value={estSalesYuan}
+										onChange={(e) => setEstSalesYuan(e.target.value)}
+										className="w-32 rounded border border-input bg-background px-2 py-1 text-sm"
+									/>
+								</label>
+								<label className="flex flex-col gap-1">
+									<span className="text-muted-foreground">滚存转入（¥）</span>
+									<input
+										type="number"
+										data-testid="pool-actuarial-rollover"
+										value={estRolloverYuan}
+										onChange={(e) => setEstRolloverYuan(e.target.value)}
+										className="w-32 rounded border border-input bg-background px-2 py-1 text-sm"
+									/>
+								</label>
+								<label className="flex flex-col gap-1">
+									<span className="text-muted-foreground">一等派奖（¥）</span>
+									<input
+										type="number"
+										data-testid="pool-actuarial-bonus1"
+										value={estBonus1Yuan}
+										onChange={(e) => setEstBonus1Yuan(e.target.value)}
+										className="w-32 rounded border border-input bg-background px-2 py-1 text-sm"
+									/>
+								</label>
+								<button
+									type="button"
+									data-testid="pool-actuarial-eval"
+									disabled={!activePeriod || !slotsSatisfied || actuarialMutation.isPending}
+									onClick={() => {
+										const sales = Number(estSalesYuan);
+										const rollover = Number(estRolloverYuan) || 0;
+										const bonus1 = Number(estBonus1Yuan) || 0;
+										if (!Number.isFinite(sales) || sales <= 0 || !activePeriod) return;
+										const picksMap: Record<string, string[]> = {};
+										for (const { match, codes } of pickedEntries) {
+											picksMap[String(match.match_seq)] = codes.map((c) => HAD_TO_POOL_CODE[c]);
+										}
+										actuarialMutation.mutate({
+											period_no: activePeriod,
+											market_code: game,
+											picks: picksMap,
+											...(effectiveBankers.length > 0 ? { bankers: effectiveBankers } : {}),
+											estimated_sales_amount: sales,
+											rollover_in: rollover,
+											bonus_1: bonus1,
+										});
+									}}
+									className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
+								>
+									{actuarialMutation.isPending ? "精算中…" : "执行精算估值"}
+								</button>
+							</div>
+							{actuarialMutation.isError ? (
+								<p className="mt-2 text-xs text-destructive" data-testid="pool-actuarial-error">
+									精算失败：{errorText(actuarialMutation.error)}
+								</p>
+							) : null}
+							{actuarialMutation.data ? (
+								<div
+									className={`mt-3 grid gap-2 rounded-md border border-border bg-surface-1 p-3 text-xs sm:grid-cols-3 ${TABULAR_NUMS}`}
+									data-testid="pool-actuarial-result"
+								>
+									<div>
+										本金 ¥{actuarialMutation.data.stake.toFixed(2)}（{actuarialMutation.data.combination_count} 注）
+									</div>
+									<div>一等期望 ¥{actuarialMutation.data.tier1_expected_payout.toFixed(2)}</div>
+									<div>
+										{actuarialMutation.data.game === "ttt14"
+											? `二等期望 ¥${actuarialMutation.data.tier2_expected_payout.toFixed(2)}`
+											: "任9 无二等奖"}
+									</div>
+									<div>税前期望 ¥{actuarialMutation.data.expected_pre_tax_return.toFixed(2)}</div>
+									<div>期望扣税 ¥{actuarialMutation.data.expected_tax_withheld.toFixed(2)}</div>
+									<div className={actuarialMutation.data.roi > 0 ? "font-medium text-info" : ""}>
+										税后净期望 ¥{actuarialMutation.data.expected_after_tax_return.toFixed(2)}（ROI{" "}
+										{(actuarialMutation.data.roi * 100).toFixed(2)}%）
+									</div>
+									{actuarialMutation.data.share_source === "diagnostic_proxy_share" ? (
+										<div className="sm:col-span-3 text-warning">
+											份额来源：diagnostic_proxy_share
+											{actuarialMutation.data.ev_sensitivity_low !== null &&
+											actuarialMutation.data.ev_sensitivity_low !== undefined &&
+											actuarialMutation.data.ev_sensitivity_high !== null &&
+											actuarialMutation.data.ev_sensitivity_high !== undefined
+												? `（敏感性区间 ${(actuarialMutation.data.ev_sensitivity_low * 100).toFixed(1)}% ~ ${(actuarialMutation.data.ev_sensitivity_high * 100).toFixed(1)}%）`
+												: ""}
+										</div>
+									) : null}
+								</div>
+							) : null}
+						</section>
 
 						<section aria-labelledby="pool-tiers-heading" className="mb-8">
 							<h2 id="pool-tiers-heading" className="mb-2 text-sm font-medium">

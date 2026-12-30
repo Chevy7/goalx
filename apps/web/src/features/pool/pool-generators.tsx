@@ -56,6 +56,21 @@ function TicketRow({
 					{(ticket.ev * 100).toFixed(0)}%
 				</span>
 			) : null}
+			{ticket.share_source === "diagnostic_proxy_share" ? (
+				<span
+					className="rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning"
+					title="使用竞彩去水隐含概率作为公众份额代理，严禁冒充实测注数"
+				>
+					diagnostic_proxy_share
+				</span>
+			) : null}
+			{ticket.actuarial ? (
+				<span className={`text-xs text-muted-foreground ${TABULAR_NUMS}`}>
+					一等 ¥{ticket.actuarial.tier1_expected_payout.toFixed(2)}
+					{ticket.actuarial.game === "ttt14" ? ` · 二等 ¥${ticket.actuarial.tier2_expected_payout.toFixed(2)}` : ""} ·
+					税后期望 ¥{ticket.actuarial.expected_after_tax_return.toFixed(2)}
+				</span>
+			) : null}
 			{onAdopt ? (
 				<button
 					type="button"

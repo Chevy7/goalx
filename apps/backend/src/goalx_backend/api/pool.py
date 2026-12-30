@@ -23,9 +23,12 @@ from goalx_backend.betting.pool_strategy import (
     COLD_CALIBER_TEXT,
     TARGET_CALIBER_TEXT,
     ColdTicketView,
+    PoolActuarialParams,
+    PoolActuarialValuation,
     cold_variants,
     default_base_picks,
     default_pick9_base_picks,
+    evaluate_pool_slip_actuarial,
     market_views,
     target_plan,
 )
@@ -81,15 +84,18 @@ class PoolPeriodDetailView(BaseModel):
     bonus_yuan: float | None = None
     share_snapshot_count: int = 0
     share_drift: dict[str, dict[str, float]] = Field(default_factory=dict)
+    state_is_pre_sale_safe: bool = False
 
 
 CALIBER_TEXT = (
     "有可识别市场估值时共享比分矩阵概率。旧模型与欧指仅作诊断，未认证派彩不得自动出单。"
-    "份额 = 实测人气（源B 停采前存量）或 JC 官方赔率去水隐含投影（P0，"
-    "share_source=projected 标注，非实测；官方仅开奖后 published 数据）；"
-    "估计派彩赔率 = 返奖率 65% ÷ 份额（抽水折算）；"
-    "EV = 概率 × 估计赔率 − 1（缺份额不可算），份额为投影时 EV 门槛不放宽、"
-    "读数自带投影不确定性，未建模 price impact 与分彩风险。"
+    "份额 = 实测人气（源B 停采前存量）或 JC 官方赔率去水隐含代理（"
+    "share_source=diagnostic_proxy_share 显式标注并附敏感性区间，严禁冒充实测）；"
+    "官方计提返奖率 64% 当期奖池 + 1% 调节基金"
+    "（ttt14 一/二等 70%/30%，pick9 单设一等），"
+    "售前估值严禁读取开奖后才公布的官方销量/pool_after，提供估计销量/滚存/派奖后启用"
+    "泊松-负二项分奖稀释、单注 ¥5,000,000 封顶、ttt14 二等奖权益、复式自稀释及 "
+    "20% 偶然所得税精算模型。"
 )
 CALIBER_TEXT_GOALS4 = (
     "四场进球每场主/客各选一档（0/1/2/3+球）；档位概率 = 模型边际，"
@@ -319,6 +325,12 @@ def get_pool_period(
     drift_by_seq = pool_store.public_share_drift_by_match(
         db, pool_period_id, cutoff_utc=deadline
     )
+    cutoff = pool_store.effective_presale_cutoff(now, deadline)
+    state_is_pre_sale_safe = (
+        pool_store.is_pool_state_visible_asof(state_row, cutoff)
+        if state_row is not None
+        else False
+    )
     return PoolPeriodDetailView(
         period_no=period_no,
         pool_period_id=pool_period_id,
@@ -334,13 +346,71 @@ def get_pool_period(
             db, pool_period_id, cutoff_utc=deadline
         ),
         share_drift={str(seq): d for seq, d in drift_by_seq.items()},
+        state_is_pre_sale_safe=state_is_pre_sale_safe,
     )
 
 
 # ---- 搏冷生成器（票 pool-v2/02）：策略在 betting/pool_strategy，此处只留端点 ----
 
 
-class ColdVariantsPayload(BaseModel):
+class _PoolActuarialInputMixin(BaseModel):
+    """可选售前精算入参（显式值优先于 PIT 可见 pool_states 行）。"""
+
+    estimated_sales_amount: float | None = Field(default=None, gt=0)
+    rollover_in: float | None = Field(default=None, ge=0)
+    bonus_1: float | None = Field(default=None, ge=0)
+    bonus_2: float | None = Field(default=None, ge=0)
+    bonus_1_cap: float | None = Field(default=None, gt=0)
+    bonus_2_cap: float | None = Field(default=None, gt=0)
+    overdispersion_alpha: float = Field(default=0.0, ge=0)
+    multiple: int = Field(default=1, ge=1)
+    existing_group_gross: float = Field(default=0.0, ge=0)
+
+
+def _resolve_actuarial_params(
+    db: sqlite3.Connection,
+    pool_period_id: int,
+    payload: _PoolActuarialInputMixin,
+    *,
+    now: str,
+) -> PoolActuarialParams | None:
+    deadline = pool_store.pool_period_deadline(db, pool_period_id)
+    cutoff = pool_store.effective_presale_cutoff(now, deadline)
+    pit_state = pool_store.pool_state_for_period(db, pool_period_id, cutoff_utc=cutoff)
+    sales = payload.estimated_sales_amount
+    rollover = payload.rollover_in
+    bonus_1 = payload.bonus_1
+    bonus_2 = payload.bonus_2
+    bonus_1_cap = payload.bonus_1_cap
+    bonus_2_cap = payload.bonus_2_cap
+    if pit_state is not None:
+        if sales is None and pit_state["sales_amount"] is not None:
+            sales = float(pit_state["sales_amount"])
+        if rollover is None and pit_state["rollover_in"] is not None:
+            rollover = float(pit_state["rollover_in"])
+        split = pool_store.extract_bonus_split(pit_state["prize_tiers"])
+        if bonus_1 is None:
+            bonus_1 = float(split["bonus_1"] or 0.0)
+        if bonus_2 is None:
+            bonus_2 = float(split["bonus_2"] or 0.0)
+        if bonus_1_cap is None:
+            bonus_1_cap = split["bonus_1_cap"]
+        if bonus_2_cap is None:
+            bonus_2_cap = split["bonus_2_cap"]
+    if sales is None or sales <= 0.0:
+        return None
+    return PoolActuarialParams(
+        sales_amount=sales,
+        rollover_in=float(rollover or 0.0),
+        bonus_1=float(bonus_1 or 0.0),
+        bonus_2=float(bonus_2 or 0.0),
+        bonus_1_cap=bonus_1_cap,
+        bonus_2_cap=bonus_2_cap,
+        overdispersion_alpha=payload.overdispersion_alpha,
+    )
+
+
+class ColdVariantsPayload(_PoolActuarialInputMixin):
     """生成器入参：基础票缺省 = 各场最高概率向。"""
 
     period_no: str = Field(min_length=1)
@@ -384,7 +454,9 @@ def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVaria
         raise HTTPException(
             status_code=404, detail=f"period {payload.period_no} not found"
         )
-    views = market_views(db, pool_period_id, utc_now_iso())
+    now = utc_now_iso()
+    views = market_views(db, pool_period_id, now)
+    pool_params = _resolve_actuarial_params(db, pool_period_id, payload, now=now)
     by_seq = {v.match_seq: v for v in views}
     if payload.base_picks is not None:
         for seq_str, code in payload.base_picks.items():
@@ -401,7 +473,18 @@ def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVaria
         )
         if not base_picks:
             raise HTTPException(422, detail="期次无可用概率")
-    base, variants = cold_variants(views, base_picks, payload.coldness)
+    game_code: Literal["ttt14", "pick9"] = (
+        "pick9" if payload.market_code == "pick9" else "ttt14"
+    )
+    base, variants = cold_variants(
+        views,
+        base_picks,
+        payload.coldness,
+        game=game_code,
+        pool_params=pool_params,
+        multiple=payload.multiple,
+        existing_group_gross=payload.existing_group_gross,
+    )
     return ColdVariantsView(
         period_no=payload.period_no,
         base=base,
@@ -413,7 +496,7 @@ def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVaria
 # ---- 目标金额反推（票 pool-v2/03）：策略在 betting/pool_strategy ----
 
 
-class TargetPlanPayload(BaseModel):
+class TargetPlanPayload(_PoolActuarialInputMixin):
     """反推入参：风险档 steady=14场全稳/balanced=任9+至多1冷/bold=任9+至多3冷。"""
 
     period_no: str = Field(min_length=1)
@@ -464,10 +547,16 @@ def build_target_plan(payload: TargetPlanPayload, db: DbDep) -> TargetPlanView:
         raise HTTPException(
             status_code=404, detail=f"period {payload.period_no} not found"
         )
-    views = market_views(db, pool_period_id, utc_now_iso())
+    now = utc_now_iso()
+    views = market_views(db, pool_period_id, now)
+    pool_params = _resolve_actuarial_params(db, pool_period_id, payload, now=now)
     try:
         ticket, per_unit, units, reached, note = target_plan(
-            views, target_amount=payload.target_amount, risk=payload.risk
+            views,
+            target_amount=payload.target_amount,
+            risk=payload.risk,
+            pool_params=pool_params,
+            existing_group_gross=payload.existing_group_gross,
         )
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
@@ -481,6 +570,80 @@ def build_target_plan(payload: TargetPlanPayload, db: DbDep) -> TargetPlanView:
         note=note,
         caliber=TARGET_CALIBER_TEXT,
     )
+
+
+_POOL_DIGIT_TO_HAD = {"3": "h", "1": "d", "0": "a", "h": "h", "d": "d", "a": "a"}
+
+
+class PoolSlipEvaluatePayload(_PoolActuarialInputMixin):
+    """单式/复式传统足彩整票精算估值入参。"""
+
+    period_no: str = Field(min_length=1)
+    market_code: Literal["ttt14", "pick9"] = "ttt14"
+    picks: dict[str, list[str]]
+    bankers: list[int] | None = None
+
+
+@router.post(
+    "/api/v1/pool/evaluate-slip",
+    summary="传统足彩单式/复式整票精算估值(Ex-V4-9)",
+    response_model=PoolActuarialValuation,
+    responses={
+        404: {"description": "期次不存在"},
+        422: {"description": "缺少估计销量或选号非法"},
+    },
+)
+def evaluate_pool_slip(
+    payload: PoolSlipEvaluatePayload, db: ReadOnlyDbDep
+) -> PoolActuarialValuation:
+    """对单式/复式 ``ttt14`` 或 ``pick9`` 票面执行售前 PIT 精算估值。"""
+    pool_period_id = pool_store.pool_period_id(
+        db, payload.market_code, payload.period_no
+    ) or (
+        pool_store.pool_period_id(db, zucai_official.MARKET_SFC, payload.period_no)
+        if payload.market_code == "pick9"
+        else None
+    )
+    if pool_period_id is None:
+        raise HTTPException(
+            status_code=404, detail=f"period {payload.period_no} not found"
+        )
+    now = utc_now_iso()
+    pool_params = _resolve_actuarial_params(db, pool_period_id, payload, now=now)
+    if pool_params is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "缺少售前可见或显式传入的 estimated_sales_amount"
+                "（开奖后销量已严格屏蔽）"
+            ),
+        )
+    norm_picks: dict[int, list[str]] = {}
+    for seq_str, raw_codes in payload.picks.items():
+        if not seq_str.isdigit():
+            raise HTTPException(status_code=422, detail=f"invalid match_seq: {seq_str}")
+        mapped: list[str] = []
+        for code in raw_codes:
+            had = _POOL_DIGIT_TO_HAD.get(code)
+            if had is None:
+                raise HTTPException(
+                    status_code=422, detail=f"invalid selection code: {code}"
+                )
+            mapped.append(had)
+        norm_picks[int(seq_str)] = mapped
+    views = market_views(db, pool_period_id, now)
+    try:
+        return evaluate_pool_slip_actuarial(
+            norm_picks,
+            views,
+            game=payload.market_code,
+            params=pool_params,
+            multiple=payload.multiple,
+            bankers=payload.bankers,
+            existing_group_gross=payload.existing_group_gross,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post(
