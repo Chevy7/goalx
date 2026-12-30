@@ -11,6 +11,7 @@ import {
 	fetchBetsSummary,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { ChartErrorBoundary } from "../components/charts/chart-error-boundary";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
@@ -661,7 +662,13 @@ export function HistoryPage({
 												有结算的业务日不足 2 天（曲线按日桶），待数据积累。
 											</p>
 										) : (
-											<CumulativeChart points={points} />
+											<ChartErrorBoundary
+												label="盈亏累计曲线"
+												className="h-64 w-full"
+												resetKeys={[mode, rangeKey, points.length, points[0]?.label, points[points.length - 1]?.label]}
+											>
+												<CumulativeChart points={points} />
+											</ChartErrorBoundary>
 										)}
 									</div>
 								</section>

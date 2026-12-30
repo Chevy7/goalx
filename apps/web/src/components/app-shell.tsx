@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
+import { ErrorBoundary, type FallbackProps } from "react-error-boundary";
 import { basketActions, useBasket } from "../lib/basket-store";
 import { polymarketShadowKey, todayFixturesPrefixKey } from "../lib/query-keys";
 import { TABULAR_NUMS } from "../lib/ui";
@@ -25,7 +26,45 @@ import { nextSaleStopCountdown, useWorkstation, workstationActions } from "../li
 import { CaliberPill } from "./caliber-pill";
 import { CommandPalette } from "./command-palette";
 import { ThemeToggle } from "./theme-toggle";
+import { Button, buttonVariants } from "./ui/button";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from "./ui/drawer";
+
+function shellErrorSummary(error: unknown): string {
+	if (error instanceof Error && error.message.trim().length > 0) {
+		return error.message;
+	}
+	if (typeof error === "string" && error.trim().length > 0) {
+		return error;
+	}
+	return "未知渲染错误";
+}
+
+function ShellViewFallback({ error, resetErrorBoundary }: FallbackProps) {
+	return (
+		<div
+			role="alert"
+			data-testid="shell-error-boundary"
+			className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-lg border border-warning/40 bg-surface-2 px-6 py-8 text-center"
+		>
+			<p className="text-sm font-semibold text-foreground">当前视图渲染异常</p>
+			<p className="max-w-lg break-words text-xs text-muted-foreground">{shellErrorSummary(error)}</p>
+			<p className="text-xs text-muted-foreground">左侧导航、顶部状态栏与右侧选注坞仍可正常使用。</p>
+			<div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+				<Button type="button" variant="outline" size="sm" onClick={() => resetErrorBoundary()}>
+					重试当前视图
+				</Button>
+				<Link
+					to="/desk"
+					search={{ view: "tape" }}
+					onClick={() => resetErrorBoundary()}
+					className={buttonVariants({ variant: "default", size: "sm" })}
+				>
+					返回作战台
+				</Link>
+			</div>
+		</div>
+	);
+}
 
 function isEditableTarget(target: EventTarget | null): boolean {
 	if (!(target instanceof HTMLElement)) return false;
@@ -738,7 +777,12 @@ export function AppShell({
 								</button>
 							</div>
 						) : null}
-						{children}
+						<ErrorBoundary
+							resetKeys={[location.pathname, location.searchStr ?? JSON.stringify(location.search)]}
+							fallbackRender={(props) => <ShellViewFallback {...props} />}
+						>
+							{children}
+						</ErrorBoundary>
 					</main>
 					{effectiveDockOpen ? (
 						<DockPanel dockInspector={dockInspector} dockSlip={dockSlip} legCount={legCount} />
