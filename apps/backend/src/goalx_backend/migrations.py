@@ -273,6 +273,7 @@ _MAIN_TABLES: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS srcb_change_runs (\n            id INTEGER PRIMARY KEY,\n            observed_at TEXT NOT NULL,\n            mids TEXT NOT NULL,\n            pids TEXT NOT NULL,\n            requests INTEGER NOT NULL,\n            rows_added INTEGER NOT NULL,\n            rows_absorbed INTEGER NOT NULL,\n            failed TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        )",
     "CREATE TABLE IF NOT EXISTS srct_club_seasons (\n            league_id INTEGER NOT NULL,\n            season TEXT NOT NULL,\n            team_id INTEGER NOT NULL,\n            team_name_cn TEXT NOT NULL,\n            team_name_tw TEXT NOT NULL,\n            team_name_en TEXT NOT NULL,\n            league_name_cn TEXT NOT NULL,\n            league_name_en TEXT NOT NULL,\n            source_key TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            materialized_at TEXT NOT NULL,\n            UNIQUE (league_id, season, team_id)\n        )",
     "CREATE TABLE IF NOT EXISTS srct_coach_tenures (\n            id INTEGER PRIMARY KEY,\n            coach_id INTEGER NOT NULL,\n            coach_key TEXT NOT NULL,\n            coach_name_cn TEXT,\n            coach_name_tw TEXT,\n            coach_name_en TEXT,\n            team_id INTEGER NOT NULL,\n            team_name_cn TEXT NOT NULL,\n            team_name_en TEXT NOT NULL,\n            date_from TEXT NOT NULL,\n            date_to TEXT,\n            role TEXT,\n            games INTEGER,\n            wins INTEGER,\n            draws INTEGER,\n            losses INTEGER,\n            parse_version TEXT NOT NULL,\n            materialized_at TEXT NOT NULL,\n            UNIQUE (coach_id, team_id, date_from)\n        )",
+    "CREATE TABLE IF NOT EXISTS srct_player_impact (\n            sid TEXT NOT NULL,\n            player_id TEXT NOT NULL,\n            team_name TEXT NOT NULL,\n            side TEXT NOT NULL CHECK (side IN ('home', 'away')),\n            position TEXT NOT NULL DEFAULT '',\n            kickoff_utc TEXT NOT NULL,\n            minutes_played INTEGER NOT NULL CHECK (minutes_played >= 0 AND minutes_played <= 120),\n            started INTEGER NOT NULL CHECK (started IN (0, 1)),\n            on_pitch_net_npxg_per90 REAL NOT NULL,\n            on_pitch_net_goals_per90 REAL NOT NULL,\n            rolling_90d_matches INTEGER NOT NULL CHECK (rolling_90d_matches >= 0),\n            rolling_90d_minutes INTEGER NOT NULL CHECK (rolling_90d_minutes >= 0),\n            rolling_90d_starter_minutes INTEGER NOT NULL CHECK (rolling_90d_starter_minutes >= 0),\n            rolling_90d_starter_share REAL NOT NULL CHECK (rolling_90d_starter_share >= 0 AND rolling_90d_starter_share <= 1),\n            impact_score REAL NOT NULL,\n            impact_uncertainty REAL NOT NULL CHECK (impact_uncertainty >= 0),\n            rookie_or_unknown_prior INTEGER NOT NULL CHECK (rookie_or_unknown_prior IN (0, 1)),\n            red_minutes_exposed INTEGER NOT NULL CHECK (red_minutes_exposed >= 0),\n            source_version TEXT NOT NULL,\n            materialized_at TEXT NOT NULL,\n            PRIMARY KEY (sid, player_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS strategy_versions (\n            id INTEGER PRIMARY KEY,\n            estimator_version TEXT NOT NULL,\n            calibration_version TEXT NOT NULL,\n            params_version TEXT NOT NULL,\n            label TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            UNIQUE (estimator_version, calibration_version, params_version)\n        )",
     "CREATE TABLE IF NOT EXISTS team_alias_freeze (\n            id INTEGER PRIMARY KEY,\n            tag TEXT NOT NULL,\n            team_id INTEGER NOT NULL,\n            alias TEXT NOT NULL,\n            source TEXT NOT NULL,\n            frozen_at TEXT NOT NULL\n        )",
     "CREATE TABLE IF NOT EXISTS team_aliases (\n        id INTEGER PRIMARY KEY,\n        team_id INTEGER NOT NULL REFERENCES teams(id),\n        source TEXT NOT NULL,\n        alias TEXT NOT NULL,\n        UNIQUE (source, alias)\n    )",
@@ -337,6 +338,8 @@ _MAIN_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_llm_proposal_costs_pid\n        ON llm_proposal_costs (proposal_id)",
     "CREATE INDEX IF NOT EXISTS ix_quality_gate_events_ts\n            ON quality_gate_events (ts)",
     "CREATE INDEX IF NOT EXISTS ix_rag_embeddings_ns_model\n            ON rag_embeddings (namespace, model_id)",
+    "CREATE INDEX IF NOT EXISTS idx_srct_player_impact_player_kickoff\n            ON srct_player_impact (player_id, kickoff_utc)",
+    "CREATE INDEX IF NOT EXISTS idx_srct_player_impact_team_kickoff\n            ON srct_player_impact (team_name, kickoff_utc)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_shadow_retrain_skip_absorb\n            ON shadow_retrain_events (period, reason, outcome)\n            WHERE challenger_version_id IS NULL",
     "CREATE INDEX IF NOT EXISTS ix_version_transitions\n            ON version_transitions (version_id, id)",
 )
@@ -814,6 +817,13 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
         ).fetchone()
         is not None
     )
+    has_player_impact = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='table' AND name='srct_player_impact'"
+        ).fetchone()
+        is not None
+    )
     has_sale_state_idx = (
         conn.execute(
             "SELECT 1 FROM sqlite_master "
@@ -837,6 +847,7 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
     return (
         (not has_receipts)
         or (not has_notes)
+        or (not has_player_impact)
         or (not has_sale_state_idx)
         or ("contract_semantics" not in cols)
         or ("pool_market_code" not in slip_cols)
@@ -855,12 +866,17 @@ def _ensure_column(conn: sqlite3.Connection, table: str, col: str, ddl: str) -> 
 def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
     """Idempotently add post-iteration v80 tables, columns, and hot-path indexes."""
     for stmt in _MAIN_TABLES:
-        if "bet_execution_receipts" in stmt or "fixture_notes" in stmt:
+        if (
+            "bet_execution_receipts" in stmt
+            or "fixture_notes" in stmt
+            or "srct_player_impact" in stmt
+        ):
             conn.execute(stmt)
     for stmt in _MAIN_INDEXES:
         if (
             "bet_execution_receipts" in stmt
             or "fixture_notes" in stmt
+            or "srct_player_impact" in stmt
             or "idx_sale_statuses_state_observed" in stmt
         ):
             conn.execute(stmt)

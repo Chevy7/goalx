@@ -31,10 +31,26 @@ def raw_key(identifier: str, at: datetime, body: bytes) -> str:
     return f"{identifier}--{news.bucket(at)}--{hashlib.sha256(body).hexdigest()}"
 
 
+def _native_srct_stable_id(pid: str) -> str | None:
+    cleaned = pid.strip()
+    if cleaned.isdigit() and int(cleaned) > 0:
+        return f"srct:{cleaned}"
+    return None
+
+
 def normalize(
-    ctx: Context, payload: Mapping[str, Any], links: Mapping[str, str]
+    ctx: Context,
+    payload: Mapping[str, Any],
+    links: Mapping[str, str],
+    *,
+    allow_srct_native: bool = False,
 ) -> news.Sheet:
-    """Provider keys are never guessed from player text or a shirt number."""
+    """
+    Provider keys are never guessed from player text or a shirt number.
+
+    When ``allow_srct_native=True`` and ``ctx.source == "srct"``, validated positive
+    numeric Source T player IDs fall back to ``srct:{pid}`` for APAC / non-TM leagues.
+    """
     players = []
     injuries = []
     official = payload.get("official") is True
@@ -44,6 +60,9 @@ def normalize(
         if person.get("is_predicted") is True:
             official = False
         pid = str(person.get("player_id") or "").strip()
+        stable_id = links.get(pid)
+        if stable_id is None and allow_srct_native and ctx.source == "srct":
+            stable_id = _native_srct_stable_id(pid)
         players.append(
             news.Player(
                 team=str(person.get("team_id") or ""),
@@ -51,7 +70,7 @@ def normalize(
                 role=str(person.get("position") or "").strip().upper(),
                 side=person["side"],
                 raw_id=pid,
-                stable_id=links.get(pid),
+                stable_id=stable_id,
                 value=person.get("expected_value"),
             )
         )
@@ -88,6 +107,8 @@ def capture_srct(
     body: bytes,
     resolve: Resolve | None,
     clock: Callable[[], datetime],
+    *,
+    allow_srct_native: bool = False,
 ) -> news.Sheet:
     """Dedicated keys keep pre-match versions out of post-match stat materialization."""
     key = raw_key(ctx.sid, ctx.received, body)
@@ -101,6 +122,6 @@ def capture_srct(
     )
     ids = [str(p["player_id"]) for p in payload["lineups"] if p.get("player_id")]
     links = resolve(ids, ctx.received) if resolve else {}
-    sheet = normalize(ctx, payload, links)
+    sheet = normalize(ctx, payload, links, allow_srct_native=allow_srct_native)
     news.publish(store, sheet, clock=clock)
     return sheet
