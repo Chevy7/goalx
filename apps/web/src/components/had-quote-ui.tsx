@@ -13,7 +13,17 @@ import { Badge } from "./ui/badge";
  * 并加 feed 态——非可投场按钮禁用 + 资格徽章说明原因。
  */
 
-import { eligible, formatValuation, type SelectionBook, selectionSnapshot } from "../lib/selection-valuation";
+import {
+	blockingReasonLabel,
+	type DiagnosticMarketReference,
+	eligible,
+	formatDiagnosticDelta,
+	formatDiagnosticReference,
+	formatValuation,
+	type SelectionBook,
+	selectionSnapshot,
+	unpricedDiagnosticReference,
+} from "../lib/selection-valuation";
 
 export type { Selection };
 export { SELECTIONS };
@@ -246,6 +256,19 @@ export function EligibilityBadge({ quote }: { quote: HadQuoteStatus | null | und
 	);
 }
 
+export function DiagnosticBadge({ reference, testid }: { reference: DiagnosticMarketReference; testid?: string }) {
+	return (
+		<span
+			data-testid={testid ?? "diagnostic-blocking-badge"}
+			data-blocking-reason={reference.blocking_reason_code}
+			title={formatDiagnosticReference(reference)}
+			className="inline-flex w-fit items-center rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+		>
+			{blockingReasonLabel(reference.blocking_reason_code)}
+		</span>
+	);
+}
+
 export function OddsButton({
 	fixture,
 	selection,
@@ -267,21 +290,23 @@ export function OddsButton({
 	size?: "sm" | "md";
 }) {
 	const v = selectionSnapshot(fixture, "had", selection, value ?? 0);
+	const diag = !v ? unpricedDiagnosticReference(fixture, "had", selection) : null;
 	const allowed = fixture.valuations === undefined || (v && eligible(v, Date.now()));
 	return (
 		<button
 			type="button"
 			disabled={disabled || !fixture.match_code || value === null || value === undefined || !allowed}
-			title={v ? formatValuation(v) : undefined}
+			title={v ? formatValuation(v) : diag ? formatDiagnosticReference(diag) : undefined}
 			data-testid={testid}
+			data-diagnostic-only={diag ? "true" : undefined}
 			aria-label={`${fixture.match_code ?? `#${fixture.fixture_id}`} ${SELECTION_LABELS[selection]} @${oddsText(value)}`}
 			className={`rounded-md border ${TABULAR_NUMS} transition-colors ${
 				size === "md" ? "px-3 py-1.5 text-sm" : "px-2 py-1 text-xs"
 			} ${
 				selected
 					? "border-primary bg-primary text-primary-foreground"
-					: disabled
-						? "border-transparent text-muted-foreground/40"
+					: disabled || !allowed
+						? "border-border bg-surface-2 text-muted-foreground"
 						: "border-border hover:bg-muted"
 			}`}
 			onClick={() => {
@@ -335,6 +360,11 @@ export function EligibleCard({
 		evInt.selection.toLowerCase() === sel;
 	const selected = (sel: Selection) =>
 		legs.some((leg) => leg.fixture_id === fixture.fixture_id && leg.selection === sel);
+	const hadDiagnostics = SELECTIONS.map((sel) => ({
+		sel,
+		ref: unpricedDiagnosticReference(fixture, "had", sel),
+	})).filter((entry): entry is { sel: Selection; ref: DiagnosticMarketReference } => entry.ref !== null);
+	const primaryDiagnostic = hadDiagnostics[0]?.ref ?? null;
 	return (
 		<article
 			className="rounded-lg border border-border bg-card p-4"
@@ -354,6 +384,9 @@ export function EligibleCard({
 				<span className="flex items-center gap-2">
 					{/* 推荐流含非可投场：徽章说明原因（可投场不重复徽章——区块即过滤结果的约束保留） */}
 					{pickable ? null : <EligibilityBadge quote={fixture.had_quote} />}
+					{!pickable && primaryDiagnostic ? (
+						<DiagnosticBadge reference={primaryDiagnostic} testid={`diag-badge-${fixture.fixture_id}`} />
+					) : null}
 					{fixture.adverse_selection_trap === true ? (
 						<span className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] font-medium text-warning">
 							逆向保护拒单
@@ -371,22 +404,39 @@ export function EligibleCard({
 				<span className="ml-2 text-xs font-normal text-muted-foreground">{fixture.match_code}</span>
 			</p>
 			<div className="mb-3 flex flex-wrap items-baseline gap-2 text-xs">
-				<span className="text-muted-foreground">EV</span>
-				{SELECTIONS.map((sel) => {
-					const value = fixture.ev?.[sel];
-					return value === null || value === undefined ? (
-						<span key={sel} className={`${TABULAR_NUMS} text-muted-foreground`}>
-							{SELECTION_LABELS[sel]} —
-						</span>
-					) : (
-						<span
-							key={sel}
-							className={`${TABULAR_NUMS} ${value > 0.002 && !allowPositiveFor(sel) ? "text-muted-foreground" : evClass(value)}`}
-						>
-							{SELECTION_LABELS[sel]} {evText(value)}
-						</span>
-					);
-				})}
+				<span className="text-muted-foreground">{fixture.ev ? "EV" : primaryDiagnostic ? "诊断参考" : "EV"}</span>
+				{fixture.ev
+					? SELECTIONS.map((sel) => {
+							const value = fixture.ev?.[sel];
+							return value === null || value === undefined ? (
+								<span key={sel} className={`${TABULAR_NUMS} text-muted-foreground`}>
+									{SELECTION_LABELS[sel]} —
+								</span>
+							) : (
+								<span
+									key={sel}
+									className={`${TABULAR_NUMS} ${value > 0.002 && !allowPositiveFor(sel) ? "text-muted-foreground" : evClass(value)}`}
+								>
+									{SELECTION_LABELS[sel]} {evText(value)}
+								</span>
+							);
+						})
+					: primaryDiagnostic
+						? hadDiagnostics.map(({ sel, ref }) => (
+								<span
+									key={sel}
+									data-testid={`diag-ref-${fixture.fixture_id}-${sel}`}
+									title={formatDiagnosticReference(ref)}
+									className={`rounded border border-border bg-surface-2 px-1 py-0.5 ${TABULAR_NUMS} text-muted-foreground`}
+								>
+									{SELECTION_LABELS[sel]} {formatDiagnosticDelta(ref.raw_price_delta_pct)}
+								</span>
+							))
+						: SELECTIONS.map((sel) => (
+								<span key={sel} className={`${TABULAR_NUMS} text-muted-foreground`}>
+									{SELECTION_LABELS[sel]} —
+								</span>
+							))}
 				{(fixture.flags ?? [])
 					.filter((flag) => flag in FLAG_LABELS)
 					// 票 39：低置信（<4）覆盖 few_books（<3）区间——两标并打时只显示

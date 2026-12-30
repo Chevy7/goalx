@@ -84,3 +84,59 @@ export function ticketReferences(legs: UnifiedLeg[], now: number): LegRef[] | nu
 export function formatValuation(v: PricedSelection): string {
 	return `点估 ${(100 * v.p_hat).toFixed(2)}% · σ ${(100 * v.sigma_p).toFixed(2)}pp · 下界 ${(100 * v.p_lower).toFixed(2)}% · EV下界 ${v.ev_lower > 0 ? "+" : ""}${(100 * v.ev_lower).toFixed(2)}%`;
 }
+
+// --- G5 = Option A: strictly read-only diagnostic references on Unpriced only ---
+// Never imported by basket-add, slip submission, or Kelly sizing code paths.
+
+export type UnpricedSelection = Extract<SelectionValuation, { status: "unpriced" }>;
+export type DiagnosticMarketReference = NonNullable<UnpricedSelection["diagnostic_reference"]>;
+
+export const DIAGNOSTIC_BLOCKING_LABELS: Record<string, string> = {
+	calibration_missing: "待校准认证",
+	missing_reference: "缺尖锐锚",
+	unverified_anchor: "缺尖锐锚",
+	missing_official_receipt: "待官方回执",
+	unidentifiable_for_market: "不可识别",
+	wide_interval: "不可识别",
+	half_anchor_missing: "不可识别",
+	invalid_estimate: "不可识别",
+};
+
+export function blockingReasonLabel(code: string): string {
+	return DIAGNOSTIC_BLOCKING_LABELS[code] ?? "待校准认证";
+}
+
+export function unpricedDiagnosticReference(
+	book: SelectionBook,
+	market: UnifiedLeg["market"],
+	selection: string,
+	goal_line: number | null = null,
+): DiagnosticMarketReference | null {
+	const expectedLine = goal_line ?? null;
+	const hits = book.valuations?.filter(
+		(v): v is UnpricedSelection =>
+			v?.status === "unpriced" &&
+			v.fixture_id === book.fixture_id &&
+			v.market_code === market &&
+			v.selection_code === selection &&
+			v.goal_line === expectedLine &&
+			v.diagnostic_reference?.scope === "diagnostic_only_never_actionable",
+	);
+	return hits?.length === 1 ? (hits[0]?.diagnostic_reference ?? null) : null;
+}
+
+export function formatDiagnosticDelta(delta: number | null | undefined): string {
+	if (delta === null || delta === undefined || !Number.isFinite(delta)) return "—";
+	return `${delta >= 0 ? "+" : ""}${(100 * delta).toFixed(1)}%`;
+}
+
+export function formatDiagnosticReference(ref: DiagnosticMarketReference): string {
+	const prob =
+		ref.consensus_prob_point !== null &&
+		ref.consensus_prob_point !== undefined &&
+		Number.isFinite(ref.consensus_prob_point)
+			? `${(100 * ref.consensus_prob_point).toFixed(1)}%`
+			: "—";
+	const delta = formatDiagnosticDelta(ref.raw_price_delta_pct);
+	return `只读诊断（不可下单） · 共识 ${prob} · 参考价差 ${delta} · ${ref.anchor_book_count} 锚 · ${blockingReasonLabel(ref.blocking_reason_code)}`;
+}

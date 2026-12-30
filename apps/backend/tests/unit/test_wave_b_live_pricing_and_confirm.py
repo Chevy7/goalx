@@ -287,7 +287,18 @@ def test_non_big5_live_pricing_research_and_pit_sentinels(
         # One legacy starter and a request timestamp prove neither condition.
         assert row.lineup_confirmed is False
         assert row.ev_interval is None  # No published official page or certified cell.
-        assert row.valuations == []
+        assert row.valuations
+        from goalx_backend.data.selection import Unpriced
+
+        assert all(isinstance(v, Unpriced) for v in row.valuations)
+        assert all(
+            isinstance(v, Unpriced)
+            and v.diagnostic_reference is not None
+            and v.diagnostic_reference.scope == "diagnostic_only_never_actionable"
+            and v.diagnostic_reference.blocking_reason_code
+            == "missing_official_receipt"
+            for v in row.valuations
+        )
         assert len(row.trajectory_24h) >= 1
 
         view = _make_research_view(fx_id, kickoff)

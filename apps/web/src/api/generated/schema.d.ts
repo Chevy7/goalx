@@ -2842,6 +2842,29 @@ export interface components {
             note?: string | null;
         };
         /**
+         * DiagnosticMarketReference
+         * @description Read-only diagnostic consensus reference attached exclusively to Unpriced.
+         */
+        DiagnosticMarketReference: {
+            /**
+             * Scope
+             * @default diagnostic_only_never_actionable
+             * @constant
+             */
+            scope: "diagnostic_only_never_actionable";
+            /** Consensus Prob Point */
+            consensus_prob_point?: number | null;
+            /** Raw Price Delta Pct */
+            raw_price_delta_pct?: number | null;
+            /**
+             * Anchor Book Count
+             * @default 0
+             */
+            anchor_book_count: number;
+            /** Blocking Reason Code */
+            blocking_reason_code: string;
+        };
+        /**
          * DiskStatusView
          * @description CorpusStore disk free-space check.
          */
@@ -5890,6 +5913,7 @@ export interface components {
              * @enum {string}
              */
             status: "unpriced";
+            diagnostic_reference?: components["schemas"]["DiagnosticMarketReference"] | null;
         };
         /** ValidationError */
         ValidationError: {
