@@ -93,7 +93,7 @@ CLOSING_LATE_LEAD = timedelta(hours=2)
 _BA_SOCCER_RE = re.compile(r'var Ba_Soccer="([^"]*)"')
 # MatchTime 形态 'YYYY,MM-k,D,H,M,S'（JS Date 参数串；第二段 0-based 月编码）
 _MATCH_TIME_RE = re.compile(
-    r"^(\d{4}),(\d{1,2})-(\d{1,2}),(\d{1,2}),(\d{2}),(\d{2}),(\d{2})$"
+    r"^(\d{4}),(\d{1,2})-(\d{1,2}),(\d{1,2}),(\d{1,2}),(\d{1,2}),(\d{1,2})$"
 )
 
 
@@ -160,7 +160,7 @@ def parse_basid(body: bytes) -> list[str]:
 # 一律正则非位提取，不做位置假设。
 _JC_CODE_RE = re.compile(r"^周[一二三四五六日]\d{3}$")
 _BF_MIN_FIELDS = 8  # 行最小字段数（sid/色彩/联赛/队名/时间骨架）
-_JS_DATE_RE = re.compile(r"^(\d{4}),(\d{1,2}),(\d{1,2}),(\d{2}),(\d{2}),(\d{2})$")
+_JS_DATE_RE = re.compile(r"^(\d{4}),(\d{1,2}),(\d{1,2}),(\d{1,2}),(\d{1,2}),(\d{1,2})$")
 # 等源T 视界：只对临开球 ≤36h 的 JC 在售场做补缺——当日 bfdata 覆盖
 # 当晚+次日凌晨场，更远的场等它的"当日"到了自然可见（文件只出当日）
 GAP_HORIZON = timedelta(hours=36)
@@ -298,7 +298,7 @@ def _live_root(settings: Settings) -> str | None:
     return None
 
 
-def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统计一路传参）
+def _fill_gap_sids(  # noqa: C901, PLR0913 同 run_shift 接缝集（闸门/预算/统计一路传参）
     store: CorpusStore,
     settings: Settings,
     client: httpx.Client,
@@ -401,8 +401,20 @@ def _fill_gap_sids(  # noqa: PLR0913 同 run_shift 接缝集（闸门/预算/统
                     wait.kickoff.astimezone(BEIJING).isoformat(timespec="minutes"),
                 )
             continue  # 无候选=明日场等它的"当日"到（视界内自愈）
-        if matched.sid in sids or matched.sid in known:
-            continue  # Ba_Soccer 已有/已建档
+        if matched.sid in sids:
+            continue  # Ba_Soccer 已有
+        existing = known.get(matched.sid)
+        if existing is not None:
+            if not existing.get("in_scope"):
+                _repair_open_bronze(store, matched.sid, stats)
+                store.set_shift_scope(
+                    matched.sid, 1, capture_reason=CAPTURE_REASON_SPORTTERY
+                )
+                refreshed = store.shift_match(matched.sid)
+                if refreshed is not None:
+                    known[matched.sid] = refreshed
+                out.append(matched.sid)
+            continue
         out.append(matched.sid)
         logger.info(
             "srct shift 补缺：{} {} vs {} → sid {}（Ba_Soccer 缺）",
@@ -1041,7 +1053,25 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
         stats.failed["gap_fill"] = f"{type(exc).__name__}: {exc}"[:120]
         logger.warning("srct shift 发现面补缺降级（{}）", exc)
         gap_sids = []
-    for sid in [*sids, *gap_sids]:
+    seen_sids = set(sids) | set(gap_sids)
+    # Ticket 11 Fix D: re-advance unfinished in-scope known SIDs absent from BaSID.js
+    # (e.g. bfdata_ut.js gap-filled rows) so they reach @daily/@close/@cid47.
+    pending_known_sids: list[str] = []
+    for sid, krow in known.items():
+        if sid in seen_sids or not krow.get("in_scope"):
+            continue
+        ko_raw = krow.get("kickoff_utc")
+        if not isinstance(ko_raw, str) or not ko_raw:
+            continue
+        try:
+            ko_dt = datetime.fromisoformat(ko_raw)
+        except ValueError:
+            continue
+        if ko_dt.tzinfo is None:
+            ko_dt = ko_dt.replace(tzinfo=UTC)
+        if ko_dt > now and not store.has(srct.SRCT_PROVIDER, srct.ODDS_DATASET, sid):
+            pending_known_sids.append(sid)
+    for sid in [*sids, *gap_sids, *sorted(pending_known_sids)]:
         row = known.get(sid)
         try:
             row = _advance_sid(

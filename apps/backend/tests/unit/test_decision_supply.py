@@ -354,7 +354,17 @@ def test_current_window_and_fixed_anchor_use_the_same_receipt(db, tmp_path):
     assert evidence["silver_built_at"] is None
     later = cut + timedelta(minutes=16)
     expired = ops_sentinel.anchor_coverage_matrix(db, weekly_axes=[], now=later)
-    assert expired["competitions"][0]["cid177_pct"] == 0
+    # Ticket 11 Fix C: evaluates against latest due cut / receipt and reports
+    # staleness explicitly instead of dropping to 0% after a 30m wall-clock cliff.
+    assert expired["competitions"][0]["cid177_pct"] == 100.0
+    assert expired["status"] == "degraded"
+    assert expired["degraded_reason"] is not None
+    assert "cid177_quotes_stale" in expired["degraded_reason"]
+    expired_detail = ops_sentinel.anchor_coverage_matrix_detailed(
+        db, weekly_axes=[], now=later
+    )
+    assert expired_detail["cid177_stale_n"] == 1
+    assert expired_detail["cid177_fresh_n"] == 0
     audit = bf.replay_eu_consensus(db, fid, later.isoformat())
     assert audit is not None
     assert audit["recorded_match"] is True

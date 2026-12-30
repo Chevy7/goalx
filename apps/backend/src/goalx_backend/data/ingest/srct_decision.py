@@ -203,9 +203,19 @@ class Collector:
         payload = srct.endpoint_wiring(dataset)[1](body)
         if market == "1x2":
             meta = cast("dict[str,object]", payload.get("meta") or {})
+            parsed_ko = self.parse_kickoff(meta.get("match_time"))
+            max_drift = (
+                mapping.LIVE_KICKOFF_MAX_DRIFT_SECONDS
+                if mapping.is_live_shift_link(self.conn, plan.fid)
+                else 0
+            )
+            ko_ok = (
+                parsed_ko is not None
+                and abs((parsed_ko - plan.kickoff).total_seconds()) <= max_drift
+            )
             if (
                 str(meta.get("schedule_id")) != sid
-                or self.parse_kickoff(meta.get("match_time")) != plan.kickoff
+                or not ko_ok
                 or tuple(meta.get(k) for k in ("home", "away", "league")) != plan.teams
             ):
                 return "changed_fixture"

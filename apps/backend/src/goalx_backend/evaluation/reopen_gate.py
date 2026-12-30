@@ -462,6 +462,23 @@ def evaluate_reopen_gate(
         gate_2, gate_3 = _build_supply_and_policy_gates(
             conn, effective_since=effective_since
         )
+        catalog_conn: sqlite3.Connection | None = None
+        if inferred is not None and inferred[1].catalog_db_path.is_file():
+            try:
+                catalog_conn = connect(inferred[1].catalog_db_path, readonly=True)
+            except sqlite3.Error:
+                catalog_conn = None
+        try:
+            pre_salestop_supply_split = (
+                decision_window.collect_pre_salestop_supply_split(
+                    conn,
+                    catalog_conn=catalog_conn,
+                    since_utc=effective_since,
+                )
+            )
+        finally:
+            if catalog_conn is not None:
+                catalog_conn.close()
         gate_4, invariants_intact, live_bankroll = _build_gate_4_governance(
             conn,
             gate_1_passed=bool(gate_1["passed"]),
@@ -498,6 +515,7 @@ def evaluate_reopen_gate(
         "live_bankroll_cny": live_bankroll,
         "reopen_ready": all(g["passed"] for g in all_gates.values()),
         "gates": all_gates,
+        "pre_salestop_supply_split": pre_salestop_supply_split,
         "blockers": top_blockers,
         "run_fingerprint": fingerprint,
     }

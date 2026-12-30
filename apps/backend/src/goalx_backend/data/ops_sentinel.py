@@ -27,6 +27,7 @@ from typing import Any
 
 from goalx_backend.config import Settings
 from goalx_backend.data import (
+    decision_supply,
     decision_window,
     fixtures,
     identity_ledger,
@@ -635,21 +636,71 @@ def _verify_sentinel_groups(
             sources[fid].discard("propline:pinnacle")
 
 
-def _window_anchor_sources(
+def _merge_decision_receipts(
+    sources: dict[int, set[str]],
+    receipt_age_s: dict[int, float],
+    snap_obs_dt: dict[tuple[int, str], datetime],
+    receipts: dict[int, dict[decision_supply.Market, decision_supply.Page]],
+    now_dt: datetime,
+) -> None:
+    """Merge latest valid receipts while honoring explicit withdrawals."""
+    for fid, pages in receipts.items():
+        for market, page in pages.items():
+            if market == "1x2":
+                page_books = {
+                    q.bookmaker
+                    for q in page.prices
+                    if q.bookmaker.startswith("srct:1x2:")
+                }
+                snap_dt = snap_obs_dt.get((fid, "srct:1x2:177"))
+                if "srct:1x2:177" in page_books:
+                    sources[fid].add("srct:1x2:177")
+                    receipt_age_s[fid] = max(
+                        0.0, (now_dt - page.received).total_seconds()
+                    )
+                elif snap_dt is None or page.received >= snap_dt:
+                    sources[fid].discard("srct:1x2:177")
+                    receipt_age_s.pop(fid, None)
+            elif market == "ah" and any(
+                q.bookmaker == "srct:ah:47" for q in page.prices
+            ):
+                sources[fid].add("srct:ah:47")
+
+
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return (
+        parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    )
+
+
+def _window_anchor_sources(  # noqa: C901, PLR0912 read-only aggregator
     conn: sqlite3.Connection,
     start_iso: str,
     end_iso: str,
     cutoff: str,
     window: decision_window.DecisionWindow | None,
-) -> tuple[dict[int, set[str]], set[int]]:
-    """Measured complete snapshots, never a proxy for the scheduled PIT funnel."""
+    *,
+    receipts: dict[int, dict[decision_supply.Market, decision_supply.Page]]
+    | None = None,
+    now_dt: datetime | None = None,
+) -> tuple[dict[int, set[str]], set[int], dict[int, float]]:
+    """Measured complete snapshots & latest decision receipts with explicit age."""
     sources: dict[int, set[str]] = defaultdict(set)
+    receipt_age_s: dict[int, float] = {}
+    snap_obs_dt: dict[tuple[int, str], datetime] = {}
     if table_exists(conn, "odds_snapshots") and table_exists(
         conn, "quote_observations"
     ):
         groups = conn.execute(
             """
-           SELECT o.fixture_id,o.source,o.market_code,o.observation_id
+           SELECT o.fixture_id,o.source,o.market_code,o.observation_id,
+                  MAX(r.observed_at) AS obs_at
            FROM odds_snapshots o JOIN fixtures f ON f.id=o.fixture_id
            JOIN quote_observations r ON r.id=o.observation_id
            WHERE f.kickoff_utc BETWEEN ? AND ? AND o.purpose='live_capture'
@@ -679,7 +730,14 @@ def _window_anchor_sources(
             (start_iso, end_iso, window is None, cutoff, cutoff, cutoff, cutoff),
         )
         for row in groups:
-            sources[int(row["fixture_id"])].add(str(row["source"]))
+            fid = int(row["fixture_id"])
+            src = str(row["source"])
+            sources[fid].add(src)
+            obs_dt = _parse_iso_utc(row["obs_at"])
+            if obs_dt is not None:
+                prev = snap_obs_dt.get((fid, src))
+                if prev is None or obs_dt > prev:
+                    snap_obs_dt[(fid, src)] = obs_dt
     _verify_sentinel_groups(conn, sources, cutoff)
     linked = set()
     if table_exists(conn, "source_match_links"):
@@ -700,33 +758,64 @@ def _window_anchor_sources(
     if window is not None:
         for fid, pages in window.pages.items():
             for market, page in pages.items():
-                sources[fid].update(
+                bookmakers = {
                     quote.bookmaker
                     for quote in page.prices
                     if quote.bookmaker.startswith(f"srct:{market}:")
-                )
+                }
+                sources[fid].update(bookmakers)
+                if "srct:1x2:177" in bookmakers and now_dt is not None:
+                    receipt_age_s[fid] = max(
+                        0.0, (now_dt - page.received).total_seconds()
+                    )
         for fid, face in window.faces.items():
             if face.menu.market("had") is not None:
                 sources[fid].add("sporttery")
-    return sources, linked
+    if receipts is not None and now_dt is not None:
+        _merge_decision_receipts(sources, receipt_age_s, snap_obs_dt, receipts, now_dt)
+    if now_dt is not None:
+        for (fid, src), obs_dt in snap_obs_dt.items():
+            if src == "srct:1x2:177" and src in sources[fid]:
+                receipt_age_s.setdefault(
+                    fid, max(0.0, (now_dt - obs_dt).total_seconds())
+                )
+    return sources, linked, receipt_age_s
 
 
-def anchor_coverage_matrix(
+def _anchor_matrix_status(
+    *, has_linked: bool, total_cid177: int, total_stale: int, max_age_s: int
+) -> tuple[str, str | None]:
+    if has_linked and total_cid177 == 0:
+        return "degraded", "cid177_no_complete_quotes"
+    if total_cid177 > 0 and total_stale == total_cid177:
+        return (
+            "degraded",
+            f"cid177_quotes_stale ({total_stale}/{total_cid177} >{max_age_s}s)",
+        )
+    return "ok", None
+
+
+def anchor_coverage_matrix_detailed(  # noqa: C901
     conn: sqlite3.Connection,
     *,
     weekly_axes: list[dict[str, Any]],
     now: datetime | None = None,
     days: int = 3,
 ) -> dict[str, Any]:
-    """Build per-competition sharp anchor coverage over recent/upcoming window."""
+    """Build per-competition sharp anchor coverage with explicit staleness metrics."""
     current = (now or datetime.now(UTC)).astimezone(UTC)
     checked_at = current.isoformat()
     columns = anchor_book_columns()
+    max_age_s = int(decision_supply.MAX_QUOTE_AGE.total_seconds())
     if not (table_exists(conn, "fixtures") and table_exists(conn, "competitions")):
         return {
             "status": "degraded",
             "degraded_reason": "fixtures_table_missing",
             "checked_at": checked_at,
+            "evaluation_mode": "latest_due_cut_and_receipt",
+            "max_quote_age_seconds": max_age_s,
+            "cid177_fresh_n": 0,
+            "cid177_stale_n": 0,
             "book_columns": columns,
             "weekly_axes": weekly_axes,
             "competitions": [],
@@ -734,7 +823,7 @@ def anchor_coverage_matrix(
 
     start_iso = (current - timedelta(days=1)).isoformat(timespec="seconds")
     end_iso = (current + timedelta(days=days)).isoformat(timespec="seconds")
-    fixtures = conn.execute(
+    fixtures_rows = conn.execute(
         """
         SELECT f.id, c.name AS competition
         FROM fixtures f
@@ -743,29 +832,53 @@ def anchor_coverage_matrix(
         """,
         (start_iso, end_iso),
     ).fetchall()
-    if not fixtures:
+    if not fixtures_rows:
         return {
             "status": "degraded",
             "degraded_reason": "no_fixtures_in_window",
             "checked_at": checked_at,
+            "evaluation_mode": "latest_due_cut_and_receipt",
+            "max_quote_age_seconds": max_age_s,
+            "cid177_fresh_n": 0,
+            "cid177_stale_n": 0,
             "book_columns": columns,
             "weekly_axes": weekly_axes,
             "competitions": [],
         }
 
-    window = (
-        decision_window.read_window(conn, {int(f["id"]) for f in fixtures}, current)
-        if table_exists(conn, "quote_observations")
+    fids = {int(f["id"]) for f in fixtures_rows}
+    has_obs = table_exists(conn, "quote_observations")
+    window = decision_window.read_window(conn, fids, current) if has_obs else None
+    receipts = (
+        decision_supply.latest_receipts_asof(conn, fids, current)
+        if has_obs and window is not None
         else None
     )
-    sources_by_fixture, linked_sids = _window_anchor_sources(
-        conn, start_iso, end_iso, current.isoformat(), window
+    sources_by_fixture, linked_sids, receipt_age_s = _window_anchor_sources(
+        conn,
+        start_iso,
+        end_iso,
+        current.isoformat(),
+        window,
+        receipts=receipts,
+        now_dt=current,
     )
 
-    grouped: dict[str, dict[str, int]] = defaultdict(
-        lambda: {"n": 0, "linked": 0, "cid177": 0, "cid47": 0, "propline": 0, "jc": 0}
+    grouped: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {
+            "n": 0,
+            "linked": 0,
+            "cid177": 0,
+            "cid177_stale": 0,
+            "cid47": 0,
+            "propline": 0,
+            "jc": 0,
+            "ages": [],
+        }
     )
-    for row in fixtures:
+    total_cid177 = 0
+    total_stale = 0
+    for row in fixtures_rows:
         fid = int(row["id"])
         comp = str(row["competition"] or "未知")
         bucket = grouped[comp]
@@ -775,6 +888,13 @@ def anchor_coverage_matrix(
             bucket["linked"] += 1
         if fid in linked_sids and "srct:1x2:177" in srcs:
             bucket["cid177"] += 1
+            total_cid177 += 1
+            age = receipt_age_s.get(fid)
+            if age is not None:
+                bucket["ages"].append(age)
+                if age > max_age_s:
+                    bucket["cid177_stale"] += 1
+                    total_stale += 1
         if fid in linked_sids and "srct:ah:47" in srcs:
             bucket["cid47"] += 1
         if "propline:pinnacle" in srcs:
@@ -789,20 +909,67 @@ def anchor_coverage_matrix(
             "identity_linked_n": counts["linked"],
             "cid177_quoted_n": counts["cid177"],
             "cid177_pct": _pct(counts["cid177"], counts["n"]),
+            "cid177_stale_n": counts["cid177_stale"],
+            "cid177_stale_pct": _pct(counts["cid177_stale"], counts["cid177"]),
+            "latest_receipt_age_s": round(max(counts["ages"]), 1)
+            if counts["ages"]
+            else None,
             "cid47_pct": _pct(counts["cid47"], counts["n"]),
             "propline_pct": _pct(counts["propline"], counts["n"]),
             "jc_pct": _pct(counts["jc"], counts["n"]),
         }
         for comp, counts in sorted(grouped.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
     ]
-    empty_anchor = bool(linked_sids) and not any(c["cid177"] for c in grouped.values())
+    status_str, reason = _anchor_matrix_status(
+        has_linked=bool(linked_sids),
+        total_cid177=total_cid177,
+        total_stale=total_stale,
+        max_age_s=max_age_s,
+    )
     return {
-        "status": "degraded" if empty_anchor else "ok",
-        "degraded_reason": "cid177_no_complete_quotes" if empty_anchor else None,
+        "status": status_str,
+        "degraded_reason": reason,
         "checked_at": checked_at,
+        "evaluation_mode": "latest_due_cut_and_receipt",
+        "max_quote_age_seconds": max_age_s,
+        "cid177_fresh_n": total_cid177 - total_stale,
+        "cid177_stale_n": total_stale,
         "book_columns": columns,
         "weekly_axes": weekly_axes,
         "competitions": competitions,
+    }
+
+
+def anchor_coverage_matrix(
+    conn: sqlite3.Connection,
+    *,
+    weekly_axes: list[dict[str, Any]],
+    now: datetime | None = None,
+    days: int = 3,
+) -> dict[str, Any]:
+    """OpenAPI-compatible anchor coverage matrix with explicit staleness reason."""
+    detail = anchor_coverage_matrix_detailed(
+        conn, weekly_axes=weekly_axes, now=now, days=days
+    )
+    row_keys = (
+        "competition",
+        "fixtures_n",
+        "identity_linked_n",
+        "cid177_quoted_n",
+        "cid177_pct",
+        "cid47_pct",
+        "propline_pct",
+        "jc_pct",
+    )
+    return {
+        "status": detail["status"],
+        "degraded_reason": detail["degraded_reason"],
+        "checked_at": detail["checked_at"],
+        "book_columns": detail["book_columns"],
+        "weekly_axes": detail["weekly_axes"],
+        "competitions": [
+            {k: row[k] for k in row_keys} for row in detail["competitions"]
+        ],
     }
 
 

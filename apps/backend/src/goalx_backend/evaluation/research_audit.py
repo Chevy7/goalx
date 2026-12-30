@@ -108,6 +108,78 @@ def _size(root: Path) -> tuple[int | None, int | None]:
     return total, count
 
 
+def _dedup_dir_bytes(path: Path, seen_roots: list[Path]) -> int:
+    resolved = path.resolve()
+    if any(resolved == prev or resolved.is_relative_to(prev) for prev in seen_roots):
+        return 0
+    size, _ = _size(path)
+    if size is None:
+        return 0
+    seen_roots.append(resolved)
+    return size
+
+
+def _compute_volume_attribution(
+    layout: StorageLayout,
+    old_obs: Path,
+    usage: shutil._ntuple_diskusage,
+    disk_warning_gib: float,
+) -> dict[str, object]:
+    """Read-only, deduplicated byte breakdown across GoalX five domains and volume."""
+    backups_root = (
+        layout.backup_dir
+        if layout.backup_dir is not None
+        else layout.state_root / "backups"
+    )
+    raw_domains: list[tuple[str, Path]] = [
+        ("workstation", layout.workstation_dir),
+        ("reference", layout.reference_dir),
+        ("catalog", layout.catalog_dir),
+        ("lake/raw", layout.lake_dir / "raw"),
+        ("lake/bronze", layout.lake_dir / "bronze"),
+        ("runtime", layout.runtime_dir),
+        ("backups", backups_root),
+    ]
+    seen_roots: list[Path] = []
+    domain_bytes = {
+        label: _dedup_dir_bytes(path, seen_roots) for label, path in raw_domains
+    }
+    domain_bytes["lake/silver+gold"] = _dedup_dir_bytes(
+        layout.lake_dir / "silver", seen_roots
+    ) + _dedup_dir_bytes(layout.lake_dir / "gold", seen_roots)
+    if old_obs.is_dir():
+        domain_bytes["legacy_observations"] = _dedup_dir_bytes(old_obs, seen_roots)
+
+    goalx_total = sum(domain_bytes.values())
+    same_device_lake = True
+    try:
+        if layout.lake_dir.exists():
+            same_device_lake = (
+                layout.state_root.stat().st_dev == layout.lake_dir.stat().st_dev
+            )
+    except OSError:
+        same_device_lake = True
+    non_goalx_used = max(0, usage.used - goalx_total) if same_device_lake else None
+    alert_threshold_bytes = int(disk_warning_gib * 1024**3)
+    return {
+        "volume_total_bytes": usage.total,
+        "volume_used_bytes": usage.used,
+        "volume_free_bytes": usage.free,
+        "same_device_lake": same_device_lake,
+        "domain_bytes": domain_bytes,
+        "goalx_total_bytes": goalx_total,
+        "non_goalx_volume_used_bytes": non_goalx_used,
+        "full_remat_breaker_bytes": FULL_REMAT_MIN_FREE_DISK_BYTES,
+        "full_remat_breaker_headroom_bytes": (
+            usage.free - FULL_REMAT_MIN_FREE_DISK_BYTES
+        ),
+        "alert_threshold_bytes": alert_threshold_bytes,
+        "alert_headroom_bytes": usage.free - alert_threshold_bytes,
+        "read_only": True,
+        "auto_delete": False,
+    }
+
+
 def inventory(
     layout: StorageLayout, *, disk_warning_gib: float, active: Iterable[Path] = ()
 ) -> dict[str, object]:
@@ -164,14 +236,19 @@ def inventory(
     old = layout.state_root / "observations"
     if old.is_dir():
         entries.append(item(old, "rpo0", "validate raw sha256 against receipt"))
-    disk = shutil.disk_usage(layout.state_root).free
+    usage = shutil.disk_usage(layout.state_root)
+    disk = usage.free
     memory = psutil.virtual_memory().available
     swap = psutil.swap_memory().free
+    volume_attribution = _compute_volume_attribution(
+        layout, old, usage, disk_warning_gib
+    )
+    alert_threshold_bytes = int(disk_warning_gib * 1024**3)
     return {
         "checked_at": utc_now_iso(),
         "free_disk_bytes": disk,
         "disk_warning_gib": disk_warning_gib,
-        "below_warning": disk < disk_warning_gib * 1024**3,
+        "below_warning": disk < alert_threshold_bytes,
         "available_memory_bytes": memory,
         "free_swap_bytes": swap,
         "full_remat_min_bytes": FULL_REMAT_MIN_HEADROOM_BYTES,
@@ -181,5 +258,6 @@ def inventory(
             and disk >= FULL_REMAT_MIN_FREE_DISK_BYTES
         ),
         "publication_recovery": "unverified",
+        "volume_attribution": volume_attribution,
         "items": entries,
     }
