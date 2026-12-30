@@ -37,6 +37,7 @@ _NPXG_WEIGHT: Final[float] = 0.65
 _GOALS_WEIGHT: Final[float] = 0.35
 _RED_DISCOUNT: Final[float] = 0.5
 _XI: Final[int] = 11
+_MATCH_COMPLETION_BUFFER: Final[timedelta] = timedelta(minutes=120)
 
 
 @dataclass(frozen=True)
@@ -673,7 +674,9 @@ def query_lineup_replacement_delta(
     )
     if not sheet.confirmed or not sheet.visible(effective_cut) or sheet.kickoff is None:
         return None
-    history_end = min(effective_cut, sheet.kickoff).astimezone(UTC)
+    history_end = (
+        min(effective_cut, sheet.kickoff).astimezone(UTC) - _MATCH_COMPLETION_BUFFER
+    )
     history_start = history_end - timedelta(days=lookback_days)
     home_squad = [p for p in sheet.players if p.side == "home"]
     away_squad = [p for p in sheet.players if p.side == "away"]

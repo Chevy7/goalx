@@ -523,3 +523,101 @@ def test_m4_replacement_delta_rookie_flag_and_salestop_mask(tmp_path: Path) -> N
     finally:
         duck_con.close()
         cat_conn.close()
+
+
+def test_query_lineup_replacement_delta_enforces_120m_completion_buffer(
+    tmp_path: Path,
+) -> None:
+    """In-progress match kicking off at cut-30m must not leak into features."""
+    ko = datetime(2026, 8, 29, 10, 0, tzinfo=UTC)
+    cut = ko - timedelta(minutes=45)
+    salestop = ko - timedelta(minutes=30)
+    cat_conn = _open_catalog(tmp_path)
+    duck_con = _create_deep_silver_duck()
+    try:
+        for idx, day in enumerate((1, 8, 15)):
+            _seed_match(
+                duck_con,
+                f"hist-{idx}",
+                f"2026-08-{day:02d} 18:00:00",
+                "川崎前锋",
+                "大阪樱花",
+                3,
+                0,
+                3.0,
+                0.4,
+            )
+        player_impact.materialize_player_impact(duck_con, cat_conn)
+
+        home_pids_missing_star = [pid for pid, _ in _home_xi()[:-1]] + ["999"]
+        away_pids = [pid for pid, _ in _away_xi()]
+        sheet = _make_native_srct_sheet(
+            "m-buf",
+            home_pids_missing_star,
+            away_pids,
+            ko,
+            received=ko - timedelta(minutes=55),
+            readable_at=ko - timedelta(minutes=50),
+        )
+        baseline = player_impact.query_lineup_replacement_delta(
+            cat_conn, sheet, cutoff_utc=cut, effective_salestop_utc=salestop
+        )
+        assert baseline is not None
+
+        # Sentinel match kicked off at cut - 30m (still in progress at cut!)
+        sentinel_ko = cut - timedelta(minutes=30)
+        cat_conn.execute(
+            """
+            INSERT INTO srct_player_impact (
+                sid, player_id, team_name, side, position, kickoff_utc,
+                minutes_played, started, on_pitch_net_npxg_per90,
+                on_pitch_net_goals_per90, rolling_90d_matches,
+                rolling_90d_minutes, rolling_90d_starter_minutes,
+                rolling_90d_starter_share, impact_score, impact_uncertainty,
+                rookie_or_unknown_prior, red_minutes_exposed,
+                source_version, materialized_at
+            ) VALUES (
+                'sentinel-30m', '999', '川崎前锋', 'home', 'FW', ?,
+                90, 1, 99.0, 99.0, 0, 0, 0, 0.0, 0.0, 0.45, 1, 0,
+                'srct_player_impact_v1', ?
+            )
+            """,
+            (sentinel_ko.isoformat(), cut.isoformat()),
+        )
+        cat_conn.commit()
+
+        after_sentinel = player_impact.query_lineup_replacement_delta(
+            cat_conn, sheet, cutoff_utc=cut, effective_salestop_utc=salestop
+        )
+        assert after_sentinel == baseline
+
+        # Completed match kicking off at cut - 121m IS visible.
+        completed_ko = cut - timedelta(minutes=121)
+        cat_conn.execute(
+            """
+            INSERT INTO srct_player_impact (
+                sid, player_id, team_name, side, position, kickoff_utc,
+                minutes_played, started, on_pitch_net_npxg_per90,
+                on_pitch_net_goals_per90, rolling_90d_matches,
+                rolling_90d_minutes, rolling_90d_starter_minutes,
+                rolling_90d_starter_share, impact_score, impact_uncertainty,
+                rookie_or_unknown_prior, red_minutes_exposed,
+                source_version, materialized_at
+            ) VALUES (
+                'completed-121m', '999', '川崎前锋', 'home', 'FW', ?,
+                90, 1, 5.0, 5.0, 0, 0, 0, 0.0, 0.0, 0.45, 1, 0,
+                'srct_player_impact_v1', ?
+            )
+            """,
+            (completed_ko.isoformat(), cut.isoformat()),
+        )
+        cat_conn.commit()
+
+        after_completed = player_impact.query_lineup_replacement_delta(
+            cat_conn, sheet, cutoff_utc=cut, effective_salestop_utc=salestop
+        )
+        assert after_completed is not None
+        assert after_completed.home_delta > baseline.home_delta
+    finally:
+        duck_con.close()
+        cat_conn.close()

@@ -699,10 +699,12 @@ def english_aliases_for_team(conn: sqlite3.Connection, team_id: int) -> set[str]
 
 
 def team_aliases_watermark(conn: sqlite3.Connection) -> str:
-    """Return a compact watermark across `team_aliases`."""
+    """Return a compact watermark across `team_aliases` incl. in-place edits."""
     if not table_exists(conn, "team_aliases"):
         return "missing"
     r = conn.execute(
-        "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM team_aliases"
+        "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(team_id), 0), "
+        "COALESCE(SUM(length(alias) + length(source)), 0), "
+        "COALESCE(MIN(alias), ''), COALESCE(MAX(alias), '') FROM team_aliases"
     ).fetchone()
-    return f"ta:{r[0]}:{r[1]}"
+    return f"ta:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}:{r[5]}"

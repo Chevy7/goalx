@@ -243,6 +243,15 @@ def test_gzip_compresses_large_json_and_exempts_sse_endpoints(tmp_path: Path) ->
     assert resp_sse.headers.get("content-encoding") is None
     assert "text/event-stream" in resp_sse.headers.get("content-type", "")
 
+    # Non-/ask SSE route with Accept: */* + gzip is never compressed
+    resp_sse_any = client.get(
+        "/api/v1/test-stream",
+        headers={"Accept": "*/*", "Accept-Encoding": "gzip"},
+    )
+    assert resp_sse_any.status_code == 200
+    assert resp_sse_any.headers.get("content-encoding") is None
+    assert "text/event-stream" in resp_sse_any.headers.get("content-type", "")
+
     # Request with Accept: text/event-stream on a /ask path is bypassed pre-GZip
     resp_accept = client.get(
         "/api/v1/pool/periods",
@@ -345,6 +354,92 @@ def test_ops_sentinel_watermark_cache_hit_and_invalidation(
     assert r5.json()["overall_status"] == "alert"
     assert r5.json()["pending_adjudications"] == 0
     assert calls == 3
+
+
+def test_ops_sentinel_watermark_detects_inplace_updates(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from goalx_backend.data import jc_srct_identity, ops_sentinel
+
+    client, settings = _make_app_client(tmp_path)
+    ops_sentinel.reset_sentinel_cache()
+
+    calls = 0
+    real_queue = jc_srct_identity.list_adjudication_queue
+
+    def _counting_queue(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_queue(*args, **kwargs)
+
+    monkeypatch.setattr(jc_srct_identity, "list_adjudication_queue", _counting_queue)
+
+    assert client.get("/api/v1/ops/sentinel").status_code == 200
+    assert calls == 1
+
+    # Insert & in-place UPDATE team_aliases alias string.
+    from goalx_backend.data import fixtures as fx_store
+
+    conn = connect(settings.db_path)
+    team_id = fx_store.upsert_team(conn, "阿森纳")
+    conn.execute(
+        "INSERT INTO team_aliases (team_id, source, alias) VALUES (?, 'manual', 'ARS')",
+        (team_id,),
+    )
+    conn.commit()
+    conn.close()
+    assert client.get("/api/v1/ops/sentinel").status_code == 200
+    assert calls == 2
+
+    conn = connect(settings.db_path)
+    conn.execute(
+        "UPDATE team_aliases SET alias = 'Arsenal' WHERE team_id = ?", (team_id,)
+    )
+    conn.commit()
+    conn.close()
+    assert client.get("/api/v1/ops/sentinel").status_code == 200
+    assert calls == 3
+
+    # Insert & in-place UPDATE fixtures kickoff_utc.
+    comp_id = fx_store.upsert_competition(conn_tmp := connect(settings.db_path), "英超")
+    away_id = fx_store.upsert_team(conn_tmp, "切尔西")
+    fx_id = fx_store.upsert_fixture(
+        conn_tmp, comp_id, "2026-12-30T15:00:00+00:00", team_id, away_id
+    )
+    conn_tmp.execute(
+        """
+        INSERT INTO source_match_links (
+            fixture_id, source, source_match_id, status, method,
+            confirmed_at, mapped_at
+        ) VALUES (?, 'srct', '12345', 'linked', 'manual',
+                  '2026-12-29T10:00:00+00:00', '2026-12-29T10:00:00+00:00')
+        """,
+        (fx_id,),
+    )
+    conn_tmp.commit()
+    conn_tmp.close()
+    assert client.get("/api/v1/ops/sentinel").status_code == 200
+    assert calls == 4
+
+    conn = connect(settings.db_path)
+    conn.execute(
+        "UPDATE source_match_links SET source_match_id = '999999' WHERE fixture_id = ?",
+        (fx_id,),
+    )
+    conn.commit()
+    conn.close()
+    assert client.get("/api/v1/ops/sentinel").status_code == 200
+    assert calls == 5
+
+    conn = connect(settings.db_path)
+    conn.execute(
+        "UPDATE fixtures SET kickoff_utc = '2026-12-30T18:00:00+00:00' WHERE id = ?",
+        (fx_id,),
+    )
+    conn.commit()
+    conn.close()
+    assert client.get("/api/v1/ops/sentinel").status_code == 200
+    assert calls == 6
 
 
 def test_attribution_reuses_live_today_cache(tmp_path: Path, monkeypatch) -> None:

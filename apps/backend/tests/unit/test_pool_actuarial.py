@@ -858,3 +858,125 @@ def test_api_pool_evaluate_slip_and_pit_block(tmp_path: object) -> None:
     assert cv.status_code == 200, cv.text
     assert cv.json()["base"]["valuation_model"] == "actuarial"
     assert cv.json()["base"]["actuarial"] is not None
+
+
+def test_simultaneous_tier1_tier2_bimodal_tax_cliff_no_jensen_bias() -> None:
+    """Bimodal (K_1, K_2) tax cliff must integrate jointly, zero Jensen bias."""
+    from goalx_backend.betting.pool_strategy import (
+        PoolActuarialParams,
+        _eval_simultaneous_tier1_tier2,
+        _eval_state_combined,
+        _negbin_dist_points,
+    )
+
+    # Bimodal tier-1 distribution: 50% ¥0 + 50% ¥4,000.
+    # (a) existing = ¥10,000.00 (untaxed!) -> g1=¥4,000 triggers full cliff tax:
+    #     0.5*0 + 0.5*(0.20*14,000) = ¥1,400 tax, ¥600 net incremental.
+    t1_pre, t2_pre, cond_tax, cond_after = _eval_simultaneous_tier1_tier2(
+        [(0.5, 0.0), (0.5, 4_000.0)],
+        [(1.0, 0.0)],
+        existing_group_gross=10_000.0,
+    )
+    assert t1_pre == pytest.approx(2_000.0)
+    assert t2_pre == pytest.approx(0.0)
+    assert cond_tax == pytest.approx(1_400.0)
+    assert cond_after == pytest.approx(600.0)
+
+    # (b) existing = ¥10,000.01 (already taxed!) -> incremental 20% only on g1:
+    #     0.5*0 + 0.5*(0.80*4,000) = ¥1,600 net incremental.
+    _, _, tax_inc, after_inc = _eval_simultaneous_tier1_tier2(
+        [(0.5, 0.0), (0.5, 4_000.0)],
+        [(1.0, 0.0)],
+        existing_group_gross=10_000.01,
+    )
+    assert tax_inc == pytest.approx(400.0, abs=0.01)
+    assert after_inc == pytest.approx(1_600.0, abs=0.01)
+
+    # Straddling ¥10,000 from below: E[G1]=¥5,500 (naive tax=¥0, net=¥5,500)
+    # vs exact 0.5*¥0 + 0.5*(0.8*¥11,000) = ¥4,400.
+    t1_b, _, tax_b, after_b = _eval_simultaneous_tier1_tier2(
+        [(0.5, 0.0), (0.5, 11_000.0)],
+        [(1.0, 0.0)],
+        existing_group_gross=0.0,
+    )
+    assert t1_b == pytest.approx(5_500.0)
+    assert tax_b == pytest.approx(1_100.0)
+    assert after_b == pytest.approx(4_400.0)
+
+    # Compare _eval_state_combined against brute-force double loop on Poisson PMFs.
+    params = PoolActuarialParams(sales_amount=20_000_000.0, rollover_in=0.0)
+    funds = (15_000.0, 0.0, 8_000.0, 0.0)
+    lam_1, lam_2 = 1.2, 2.5
+    p1 = _negbin_dist_points(lam_1, 1, funds[0], params.base_cap, 0.0, None, 0.0)
+    p2 = _negbin_dist_points(lam_2, 2, funds[2], params.base_cap, 0.0, None, 0.0)
+    ref_tax = 0.0
+    ref_net = 0.0
+    for w1, g1 in p1:
+        for w2, g2 in p2:
+            tot = g1 + g2
+            tx = 0.20 * tot if tot > 10_000.0 else 0.0
+            ref_tax += w1 * w2 * tx
+            ref_net += w1 * w2 * (tot - tx)
+    _, _, got_tax, got_net, _ = _eval_state_combined(
+        p_state=1.0,
+        lam_1=lam_1,
+        lam_2=lam_2,
+        n_self_1=1,
+        n_self_2=2,
+        funds=funds,
+        params=params,
+        existing_group_gross=0.0,
+    )
+    assert got_tax == pytest.approx(ref_tax, abs=1e-6)
+    assert got_net == pytest.approx(ref_net, abs=1e-6)
+
+
+def test_compound_pick9_exact_union_prob_and_joint_tax_cliff() -> None:
+    """Compound pick9 sums simultaneously winning subsets before ¥10k tax cliff."""
+    from goalx_backend.betting.pool_strategy import (
+        PoolActuarialParams,
+        _run_pick9_actuarial,
+        evaluate_pool_slip_actuarial,
+    )
+
+    # 10 matches, 1 pick each -> C(10, 9) = 10 overlapping 9-match subsets.
+    # Each subset alone wins ~¥2,000 (tax-free), while hitting ALL 10 wins
+    # 10 * ~¥2,000 = ~¥20,000 (> ¥10,000 -> 20% tax!).
+    p_each = 0.60
+    s_each = 0.50
+    views = _make_14_match_views(
+        probs=[(p_each, 0.25, 0.15)] * 14,
+        shares=[(s_each, 0.25, 0.25)] * 14,
+    )
+    picks = {i: ["h"] for i in range(1, 11)}
+    # M = 15_000_000, s_sub = 0.5^9 = 1/512 -> lam ≈ 29,297
+    # Fund = 0.64 * 30M + 30M = 49.2M
+    # -> single subset gross ≈ ¥1,679 (<< ¥10,000 tax-free threshold!)
+    # -> all-10-hit gross ≈ 10 * ¥1,679 = ¥16,790 (>> ¥10,000 -> 20% tax!)
+    params = PoolActuarialParams(sales_amount=30_000_000.0, rollover_in=30_000_000.0)
+    res = evaluate_pool_slip_actuarial(
+        picks, views, game="pick9", params=params, multiple=1
+    )
+    expected_exact_prob = (p_each**10) + 10.0 * (p_each**9) * (1.0 - p_each)
+    assert res.combination_count == 10
+    assert res.estimation_method == "exact"
+    assert res.tier1_hit_prob == pytest.approx(expected_exact_prob, rel=1e-9)
+    assert res.tier1_hit_prob < min(1.0, 10.0 * (p_each**9))
+    assert res.expected_tax_withheld > 0.0
+    assert res.expected_after_tax_return < res.expected_pre_tax_return
+
+    # Atom weights sum exactly to tier1_hit_prob (disjoint partition).
+    probs_map = {i: {"h": p_each, "d": 0.25, "a": 0.15} for i in range(1, 11)}
+    shares_map = {i: {"h": s_each, "d": 0.25, "a": 0.25} for i in range(1, 11)}
+    out = _run_pick9_actuarial(
+        dict.fromkeys(range(1, 11), ("h",)),
+        list(range(1, 11)),
+        probs_map,
+        shares_map,
+        params,
+        1,
+        None,
+        0.0,
+        20261230,
+    )
+    assert sum(w for _, w in out[6]) == pytest.approx(expected_exact_prob, rel=1e-9)

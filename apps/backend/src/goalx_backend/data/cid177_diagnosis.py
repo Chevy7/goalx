@@ -39,7 +39,6 @@ PRIMARY_ANCHOR_BOOK = f"srct:1x2:{PRIMARY_ANCHOR_CID}"
 PROPLINE_SENTINEL_BOOK = "propline:pinnacle"
 MAX_OVERLAP_MAE_PP = 0.5
 _MIN_DECIMAL_ODDS = 1.0
-_RAW_CID_RE_TEMPLATE = r'(?:^|["\'\s]){}|'
 
 
 @dataclass(frozen=True)

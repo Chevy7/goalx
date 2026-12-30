@@ -112,3 +112,75 @@ def test_goals_selection_rows_ev_caliber() -> None:
 def test_goals_probabilities_rejects_non_goals_market() -> None:
     with pytest.raises(ValueError, match="非进球类玩法"):
         goals_probabilities(MATRIX, "hafu")
+
+
+def test_goals_selection_rows_does_not_fallback_when_unpriced_or_drifted() -> None:
+    """Explicit Unpriced or price-drifted selections never use legacy forecasts."""
+    from datetime import UTC, datetime
+
+    from goalx_backend.data.pit import EvidenceGrade
+    from goalx_backend.data.selection import CanonicalSelectionValuation, Unpriced
+
+    now = datetime(2026, 12, 30, 10, 0, tzinfo=UTC)
+    common = {
+        "fixture_id": 1,
+        "market_code": "ttg",
+        "goal_line": None,
+        "valuation_id": "v1",
+        "quote_version": "q1",
+        "policy_version": "p1",
+        "model_version": "m1",
+        "data_version": "d1",
+        "evidence_grade": EvidenceGrade.STRICT,
+        "decision_cutoff_utc": now,
+        "quote_published_at_utc": now,
+        "local_received_at_utc": now,
+        "quote_confirmed_at_utc": now,
+        "reference_anchor_at_utc": now,
+        "effective_salestop_utc": now,
+    }
+    unpriced = Unpriced(
+        **common,
+        selection_code="2",
+        calibration_version=None,
+        status="unpriced",
+        reasons=("calibration_missing",),
+    )
+    drifted = CanonicalSelectionValuation(
+        **common,
+        selection_code="3",
+        calibration_version="c1",
+        status="priced",
+        quoted_odds=3.6,
+        p_hat=0.30,
+        sigma_p=0.02,
+        p_feasible_min=0.27,
+        p_lower=0.27,
+        ev_point=0.08,
+        ev_lower=-0.028,
+        ev_upper=0.188,
+        single_eligible=True,
+        parlay_eligible=True,
+        reasons=(),
+    )
+    rows = {
+        r["code"]: r
+        for r in goals_selection_rows(
+            MATRIX,
+            "ttg",
+            {"2": 4.5, "3": 3.4, "4": 5.5},
+            valuations=(unpriced, drifted),
+        )
+    }
+    assert rows["2"]["probability"] is None
+    assert rows["2"]["p_lower"] is None
+    assert rows["2"]["ev"] is None
+    assert rows["2"]["ev_lower"] is None
+    assert rows["3"]["probability"] is None
+    assert rows["3"]["p_lower"] is None
+    assert rows["3"]["ev"] is None
+    assert rows["3"]["ev_lower"] is None
+    # Absent valuation retains diagnostic matrix projection with null lower bounds.
+    assert rows["4"]["probability"] == pytest.approx(MATRIX.ttg()["4"])
+    assert rows["4"]["p_lower"] is None
+    assert rows["4"]["ev_lower"] is None

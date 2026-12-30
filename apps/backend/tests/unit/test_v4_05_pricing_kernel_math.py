@@ -676,3 +676,18 @@ def test_ht_ah_ht_ou_duckdb_and_pages_data_wiring() -> None:
     bundle = build_market_bundle("1", page_in, decision_clock=_DECISION)
     assert len(bundle.quotes_ht_ah) == 1
     assert len(bundle.quotes_ht_ou) == 1
+
+
+def test_effective_independent_count_case_insensitive_correlation_keys() -> None:
+    """Mixed-case correlation keys suppress copycats matched on lowercased owners."""
+    n_eff = effective_independent_count(
+        [("pinnacle", 1.0), ("crown", 0.70)],
+        correlations={("Pinnacle", "Crown"): 0.99},
+    )
+    assert n_eff == pytest.approx(1.0)
+    # Reversed order also matches case-insensitively.
+    n_eff_rev = effective_independent_count(
+        [("pinnacle", 1.0), ("crown", 0.70)],
+        correlations={("CROWN", "pInNaClE"): 0.99},
+    )
+    assert n_eff_rev == pytest.approx(1.0)

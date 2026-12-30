@@ -337,12 +337,18 @@ class LiveTodayCacheKey:
     valuation_artifact_ver: str
 
 
+@dataclass(slots=True)
+class _InflightFlight:
+    event: threading.Event
+    error: BaseException | None = None
+
+
 _LIVE_CACHE_MAXSIZE = 32
 _LIVE_CACHE_LOCK = threading.Lock()
 _LIVE_CACHE_ENTRIES: OrderedDict[
     LiveTodayCacheKey, tuple[float, list[TodayFixtureView]]
 ] = OrderedDict()
-_LIVE_CACHE_INFLIGHT: dict[LiveTodayCacheKey, threading.Event] = {}
+_LIVE_CACHE_INFLIGHT: dict[LiveTodayCacheKey, _InflightFlight] = {}
 
 
 def reset_live_today_cache() -> None:
@@ -350,6 +356,20 @@ def reset_live_today_cache() -> None:
     with _LIVE_CACHE_LOCK:
         _LIVE_CACHE_ENTRIES.clear()
         _LIVE_CACHE_INFLIGHT.clear()
+
+
+def _live_cache_get_unlocked(
+    key: LiveTodayCacheKey, ttl_seconds: float
+) -> list[TodayFixtureView] | None:
+    hit = _LIVE_CACHE_ENTRIES.get(key)
+    if hit is None:
+        return None
+    created_at, stored = hit
+    if (time.monotonic() - created_at) <= ttl_seconds:
+        _LIVE_CACHE_ENTRIES.move_to_end(key)
+        return [item.model_copy(deep=True) for item in stored]
+    _LIVE_CACHE_ENTRIES.pop(key, None)
+    return None
 
 
 def cached_live_today_rows(
@@ -361,30 +381,23 @@ def cached_live_today_rows(
     """Thread-safe LRU snapshot cache with single-flight cold-miss coalescing."""
     while True:
         with _LIVE_CACHE_LOCK:
-            hit = _LIVE_CACHE_ENTRIES.get(key)
-            if hit is not None:
-                created_at, stored = hit
-                if (time.monotonic() - created_at) <= ttl_seconds:
-                    _LIVE_CACHE_ENTRIES.move_to_end(key)
-                    return [item.model_copy(deep=True) for item in stored]
-                _LIVE_CACHE_ENTRIES.pop(key, None)
-            inflight = _LIVE_CACHE_INFLIGHT.get(key)
-            if inflight is None:
-                ev = threading.Event()
-                _LIVE_CACHE_INFLIGHT[key] = ev
+            cached = _live_cache_get_unlocked(key, ttl_seconds)
+            if cached is not None:
+                return cached
+            flight = _LIVE_CACHE_INFLIGHT.get(key)
+            if flight is None:
+                flight = _InflightFlight(event=threading.Event())
+                _LIVE_CACHE_INFLIGHT[key] = flight
                 is_leader = True
             else:
-                ev = inflight
                 is_leader = False
         if not is_leader:
-            ev.wait(timeout=30.0)
+            if flight.event.wait(timeout=30.0) and flight.error is not None:
+                raise flight.error
             with _LIVE_CACHE_LOCK:
-                hit = _LIVE_CACHE_ENTRIES.get(key)
-                if hit is not None:
-                    created_at, stored = hit
-                    if (time.monotonic() - created_at) <= ttl_seconds:
-                        _LIVE_CACHE_ENTRIES.move_to_end(key)
-                        return [item.model_copy(deep=True) for item in stored]
+                cached = _live_cache_get_unlocked(key, ttl_seconds)
+                if cached is not None:
+                    return cached
             continue
         try:
             built = builder()
@@ -395,10 +408,13 @@ def cached_live_today_rows(
                 while len(_LIVE_CACHE_ENTRIES) > _LIVE_CACHE_MAXSIZE:
                     _LIVE_CACHE_ENTRIES.popitem(last=False)
             return [item.model_copy(deep=True) for item in frozen_copy]
+        except BaseException as exc:
+            flight.error = exc
+            raise
         finally:
             with _LIVE_CACHE_LOCK:
                 _LIVE_CACHE_INFLIGHT.pop(key, None)
-                ev.set()
+                flight.event.set()
 
 
 class _VisibleResult(NamedTuple):

@@ -40,10 +40,13 @@ export function jointParlayUncertainty(
 			throw new Error("probs / sigmas 必须为有限数");
 		}
 		if (p < 0 || p > 1) {
-			throw new Error(`单腿概率须在 [0, 1] 内，收到 ${p}`);
+			throw new RangeError(`单腿概率须在 [0, 1] 内，收到 ${p}`);
+		}
+		if (s < 0) {
+			throw new RangeError(`sigma 须为非负有限数，收到 ${s}`);
 		}
 		ps.push(p);
-		ss.push(Math.max(0, s));
+		ss.push(s);
 	}
 
 	let pJoint = 1;

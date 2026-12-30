@@ -22,6 +22,7 @@ import itertools
 import math
 import random
 import sqlite3
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Literal
@@ -30,7 +31,11 @@ from pydantic import BaseModel, Field, model_validator
 
 from goalx_backend.betting import decision
 from goalx_backend.betting.store import PICK9_LEGS
-from goalx_backend.betting.tax import TAX_FREE_THRESHOLD, tax_on_prize
+from goalx_backend.betting.tax import (
+    INCIDENTAL_TAX_RATE,
+    TAX_FREE_THRESHOLD,
+    tax_on_prize,
+)
 from goalx_backend.data import decision_supply, kernel_reads, pool
 from goalx_backend.data.pit import utc_time
 from goalx_backend.data.pool import (
@@ -622,6 +627,166 @@ def _weighted_quantiles(
     return result
 
 
+def _poisson_dist_points(
+    lam_others: float,
+    n_self: int,
+    fund_base: float,
+    cap_base: float,
+    fund_bonus: float,
+    cap_bonus: float | None,
+) -> list[tuple[float, float]]:
+    """返回归一化 `(weight, gross_pre_tax)` 泊松稀释离散分布点。"""
+    if n_self <= 0 or (fund_base <= 0.0 and fund_bonus <= 0.0):
+        return [(1.0, 0.0)]
+    if lam_others <= 0.0:
+        return [
+            (
+                1.0,
+                _tier_gross_payout(
+                    float(n_self), n_self, fund_base, cap_base, fund_bonus, cap_bonus
+                ),
+            )
+        ]
+    sd = math.sqrt(lam_others)
+    min_denom = max(float(n_self), n_self + lam_others - 8.0 * sd)
+    cap_binds = (fund_base / min_denom >= cap_base) or (
+        fund_bonus > 0.0
+        and cap_bonus is not None
+        and fund_bonus / min_denom >= cap_bonus
+    )
+    max_gross = _tier_gross_payout(
+        min_denom, n_self, fund_base, cap_base, fund_bonus, cap_bonus
+    )
+    min_gross = _tier_gross_payout(
+        n_self + lam_others + 8.0 * sd,
+        n_self,
+        fund_base,
+        cap_base,
+        fund_bonus,
+        cap_bonus,
+    )
+    cliff_straddle = min_gross <= TAX_FREE_THRESHOLD <= max_gross
+    limit = (
+        _POISSON_CAP_EXACT_LIMIT
+        if (cap_binds or cliff_straddle)
+        else _POISSON_EXACT_LIMIT
+    )
+    if lam_others <= limit:
+        lo = max(0, int(lam_others - 10.0 * sd))
+        hi = max(80, math.ceil(lam_others + 10.0 * sd))
+        log_lam = math.log(lam_others)
+        pts: list[tuple[float, float]] = []
+        w_sum = 0.0
+        for k in range(lo, hi + 1):
+            lp = -lam_others + k * log_lam - math.lgamma(k + 1)
+            if lp < _LOG_UNDERFLOW:
+                continue
+            w = math.exp(lp)
+            g = _tier_gross_payout(
+                n_self + k, n_self, fund_base, cap_base, fund_bonus, cap_bonus
+            )
+            pts.append((w, g))
+            w_sum += w
+        if w_sum > 0.0:
+            return [(w / w_sum, g) for w, g in pts]
+    pts_gh: list[tuple[float, float]] = []
+    for node, weight in zip(_GH15_NODES, _GH15_WEIGHTS, strict=True):
+        k = max(0.0, lam_others + _SQRT2 * sd * node)
+        g = _tier_gross_payout(
+            n_self + k, n_self, fund_base, cap_base, fund_bonus, cap_bonus
+        )
+        pts_gh.append((weight * _INV_SQRT_PI, g))
+    return pts_gh
+
+
+def _negbin_dist_points(
+    lam_others: float,
+    n_self: int,
+    fund_base: float,
+    cap_base: float,
+    fund_bonus: float,
+    cap_bonus: float | None,
+    overdispersion_alpha: float,
+) -> list[tuple[float, float]]:
+    """返回归一化 `(weight, gross_pre_tax)` 负二项稀释离散分布点。"""
+    if lam_others <= 0.0 or overdispersion_alpha <= 0.0:
+        return _poisson_dist_points(
+            lam_others, n_self, fund_base, cap_base, fund_bonus, cap_bonus
+        )
+    r = 1.0 / overdispersion_alpha
+    sd = math.sqrt(lam_others + overdispersion_alpha * lam_others * lam_others)
+    hi_est = max(80, math.ceil(lam_others + 14.0 * sd))
+    if sd <= _NEGBIN_EXACT_STD_LIMIT and hi_est <= _NEGBIN_EXACT_K_LIMIT:
+        p = r / (r + lam_others)
+        log_p = math.log(p)
+        log_q = math.log1p(-p)
+        lg_r = math.lgamma(r)
+        lo = max(0, int(lam_others - 10.0 * sd))
+        pts: list[tuple[float, float]] = []
+        w_sum = 0.0
+        for k in range(lo, hi_est + 1):
+            lp = math.lgamma(k + r) - lg_r - math.lgamma(k + 1) + r * log_p + k * log_q
+            if lp < _LOG_UNDERFLOW:
+                continue
+            w = math.exp(lp)
+            g = _tier_gross_payout(
+                n_self + k, n_self, fund_base, cap_base, fund_bonus, cap_bonus
+            )
+            pts.append((w, g))
+            w_sum += w
+        if w_sum > 0.0:
+            return [(w / w_sum, g) for w, g in pts]
+    sigma = math.sqrt(math.log1p(overdispersion_alpha))
+    mu = -0.5 * sigma * sigma
+    merged: list[tuple[float, float]] = []
+    for node, weight in zip(_GH15_NODES, _GH15_WEIGHTS, strict=True):
+        xi = math.exp(mu + _SQRT2 * sigma * node)
+        mix_w = weight * _INV_SQRT_PI
+        for wp, gp in _poisson_dist_points(
+            lam_others * xi, n_self, fund_base, cap_base, fund_bonus, cap_bonus
+        ):
+            merged.append((mix_w * wp, gp))
+    return merged
+
+
+def _eval_simultaneous_tier1_tier2(
+    t1_pts: list[tuple[float, float]],
+    t2_pts: list[tuple[float, float]],
+    existing_group_gross: float,
+) -> tuple[float, float, float, float]:
+    """
+    在 `(K_1, K_2)` 联合分布上精确积分 20% 偶然所得税悬崖（零 Jensen 偏差）。
+
+    利用二等奖按金额排序的后缀和，单次复杂度 `O(N1 * log N2)`。
+    """
+    t2_sorted = sorted(t2_pts, key=lambda item: item[1])
+    g2_vals = [g for _, g in t2_sorted]
+    n2 = len(t2_sorted)
+    tail_w = [0.0] * (n2 + 1)
+    tail_wg = [0.0] * (n2 + 1)
+    for i in range(n2 - 1, -1, -1):
+        w2, g2 = t2_sorted[i]
+        tail_w[i] = tail_w[i + 1] + w2
+        tail_wg[i] = tail_wg[i + 1] + w2 * g2
+    e_t1_pre = sum(w1 * g1 for w1, g1 in t1_pts)
+    e_t2_pre = tail_wg[0]
+    tax_before, _ = tax_on_prize(existing_group_gross)
+    cond_tax = 0.0
+    for w1, g1 in t1_pts:
+        base = existing_group_gross + g1
+        if base > TAX_FREE_THRESHOLD:
+            tax_1 = INCIDENTAL_TAX_RATE * base - tax_before
+            cond_tax += w1 * (tax_1 + INCIDENTAL_TAX_RATE * e_t2_pre)
+        else:
+            cutoff = TAX_FREE_THRESHOLD - base
+            idx = bisect_right(g2_vals, cutoff)
+            # base <= TAX_FREE_THRESHOLD => tax_before == 0.0
+            t2_tax_and_base = INCIDENTAL_TAX_RATE * (base * tail_w[idx] + tail_wg[idx])
+            cond_tax += w1 * t2_tax_and_base
+    cond_after = e_t1_pre + e_t2_pre - cond_tax
+    return e_t1_pre, e_t2_pre, cond_tax, cond_after
+
+
 def _eval_state_combined(  # noqa: PLR0913
     *,
     p_state: float,
@@ -662,7 +827,7 @@ def _eval_state_combined(  # noqa: PLR0913
             apply_tax=True,
         )
     else:
-        e_t1_pre, _, _ = _negbin_expectation_triple(
+        t1_pts = _negbin_dist_points(
             lam_1,
             n_self_1,
             f1b,
@@ -670,40 +835,19 @@ def _eval_state_combined(  # noqa: PLR0913
             f1x,
             params.bonus_1_cap,
             params.overdispersion_alpha,
-            existing_group_gross,
-            apply_tax=False,
         )
-        # Both tiers win simultaneously in a duplex 1st-tier state.
-        if e_t1_pre + existing_group_gross > TAX_FREE_THRESHOLD:
-            e_t2_pre, _, _ = _negbin_expectation_triple(
-                lam_2,
-                n_self_2,
-                f2b,
-                params.base_cap,
-                f2x,
-                params.bonus_2_cap,
-                params.overdispersion_alpha,
-                existing_group_gross,
-                apply_tax=False,
-            )
-            cond_tax, cond_after = _tax_incremental(
-                e_t1_pre + e_t2_pre, existing_group_gross
-            )
-        else:
-            e_t2_pre, cond_after, cond_tax = _negbin_expectation_triple(
-                lam_2,
-                n_self_2,
-                f2b,
-                params.base_cap,
-                f2x,
-                params.bonus_2_cap,
-                params.overdispersion_alpha,
-                existing_group_gross + e_t1_pre,
-                apply_tax=True,
-            )
-            tax_1, net_1 = _tax_incremental(e_t1_pre, existing_group_gross)
-            cond_after += net_1
-            cond_tax += tax_1
+        t2_pts = _negbin_dist_points(
+            lam_2,
+            n_self_2,
+            f2b,
+            params.base_cap,
+            f2x,
+            params.bonus_2_cap,
+            params.overdispersion_alpha,
+        )
+        e_t1_pre, e_t2_pre, cond_tax, cond_after = _eval_simultaneous_tier1_tier2(
+            t1_pts, t2_pts, existing_group_gross
+        )
     return (
         p_state * e_t1_pre,
         p_state * e_t2_pre,
@@ -850,6 +994,60 @@ def _run_ttt14_actuarial(  # noqa: C901, PLR0912, PLR0913, PLR0915
     )
 
 
+_PICK9_MAX_EXACT_SUBSETS_PER_STATE = 250
+
+
+def _pick9_win_dp(p_nb: Sequence[float], need: int) -> list[list[float]]:
+    """Backward DP: `dp[i][r]` = prob that >= r of `p_nb[i:]` hit."""
+    u = len(p_nb)
+    dp = [[0.0] * (need + 1) for _ in range(u + 1)]
+    for i in range(u + 1):
+        dp[i][0] = 1.0
+    for i in range(u - 1, -1, -1):
+        pi = p_nb[i]
+        for r in range(1, need + 1):
+            dp[i][r] = pi * dp[i + 1][r - 1] + (1.0 - pi) * dp[i + 1][r]
+    return dp
+
+
+def _count_pick9_win_states(
+    picks_norm: dict[int, tuple[str, ...]],
+    banker_set: Sequence[int],
+    non_bankers: Sequence[int],
+    need: int,
+) -> int:
+    u = len(non_bankers)
+    b_mult = math.prod(len(picks_norm[b]) for b in banker_set) if banker_set else 1
+    dp = [0] * (u + 1)
+    dp[0] = 1
+    for s in non_bankers:
+        deg = len(picks_norm[s])
+        for c in range(u, 0, -1):
+            dp[c] += dp[c - 1] * deg
+    return b_mult * sum(dp[need:])
+
+
+def _sample_pick9_hit_indices(
+    rng: random.Random,
+    p_nb: Sequence[float],
+    dp: list[list[float]],
+    need: int,
+) -> list[int]:
+    """Sample a non-banker hit subset conditioned on at least `need` hits."""
+    hits: list[int] = []
+    rem = need
+    u = len(p_nb)
+    for i in range(u):
+        total = dp[i][rem]
+        p_hit_branch = p_nb[i] * dp[i + 1][max(0, rem - 1)]
+        if total <= 0.0:
+            break
+        if rng.random() * total <= p_hit_branch:
+            hits.append(i)
+            rem = max(0, rem - 1)
+    return hits
+
+
 def _run_pick9_actuarial(  # noqa: C901, PLR0912, PLR0913, PLR0915
     picks_norm: dict[int, tuple[str, ...]],
     seqs: list[int],
@@ -883,6 +1081,7 @@ def _run_pick9_actuarial(  # noqa: C901, PLR0912, PLR0913, PLR0915
     ]
     total_combos = sum(math.prod(len(picks_norm[s]) for s in sub) for sub in subsets)
     funds = _pool_funds("pick9", params)
+    f1b, f1x, _, _ = funds
     m_total = params.sales_amount / STAKE_PER_UNIT
     t1_pre = 0.0
     tax_exp = 0.0
@@ -909,6 +1108,54 @@ def _run_pick9_actuarial(  # noqa: C901, PLR0912, PLR0913, PLR0915
         after_exp += da
         atoms.append((cond_a, p_w))
 
+    def _accum_joint_state(
+        p_w: float,
+        outcome_map: dict[int, str],
+        hit_nb_seqs: Sequence[int],
+        rng_opt: random.Random | None,
+    ) -> None:
+        nonlocal t1_pre, tax_exp, after_exp
+        n_win_subs = math.comb(len(hit_nb_seqs), need)
+        if n_win_subs == 1:
+            sub = sorted([*banker_set, *hit_nb_seqs])
+            _accum_sub(p_w, sub, [outcome_map[s] for s in sub], multiple)
+            return
+        if rng_opt is not None and n_win_subs > _PICK9_MAX_EXACT_SUBSETS_PER_STATE:
+            chosen_combs = [
+                tuple(sorted(rng_opt.sample(list(hit_nb_seqs), need)))
+                for _ in range(_PICK9_MAX_EXACT_SUBSETS_PER_STATE)
+            ]
+            scale = n_win_subs / float(_PICK9_MAX_EXACT_SUBSETS_PER_STATE)
+        else:
+            chosen_combs = list(itertools.combinations(hit_nb_seqs, need))
+            scale = 1.0
+        b_share = (
+            math.prod(shares[b][outcome_map[b]] for b in banker_set)
+            if banker_set
+            else 1.0
+        )
+        total_gross = 0.0
+        for comb in chosen_combs:
+            s1 = b_share * math.prod(shares[s][outcome_map[s]] for s in comb)
+            g_sub, _, _ = _negbin_expectation_triple(
+                m_total * s1,
+                multiple,
+                f1b,
+                params.base_cap,
+                f1x,
+                params.bonus_1_cap,
+                params.overdispersion_alpha,
+                existing_group_gross,
+                apply_tax=False,
+            )
+            total_gross += g_sub
+        total_gross *= scale
+        cond_tax, cond_after = _tax_incremental(total_gross, existing_group_gross)
+        t1_pre += p_w * total_gross
+        tax_exp += p_w * cond_tax
+        after_exp += p_w * cond_after
+        atoms.append((cond_after, p_w))
+
     if len(subsets) == 1:
         sub = subsets[0]
         hit_prob = math.prod(sum(probs[s][c] for c in picks_norm[s]) for s in sub)
@@ -927,32 +1174,81 @@ def _run_pick9_actuarial(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 _accum_sub(w_each, sub, outcome, multiple)
                 n_t1_eval += 1
     else:
-        # Compound pick9 across multiple 9-match subsets: aggregate per-subset
-        method = "exact" if total_combos <= EXACT_COMBO_LIMIT else "importance_sampling"
-        sub_probs = [
-            math.prod(sum(probs[s][c] for c in picks_norm[s]) for s in sub)
-            for sub in subsets
-        ]
-        if method == "exact":
-            for sub in subsets:
-                for combo in itertools.product(*(picks_norm[s] for s in sub)):
-                    p_w = math.prod(probs[sub[i]][combo[i]] for i in range(9))
-                    _accum_sub(p_w, sub, combo, multiple)
-                    n_t1_eval += 1
-        else:
+        # Exact disjoint state partition across compound pick9 (no double-counted
+        # hit probability or independent tax-free thresholds per winning subset).
+        p_bankers = (
+            math.prod(sum(probs[b][c] for c in picks_norm[b]) for b in banker_set)
+            if banker_set
+            else 1.0
+        )
+        p_nb = [sum(probs[s][c] for c in picks_norm[s]) for s in non_bankers]
+        dp = _pick9_win_dp(p_nb, need)
+        hit_prob = p_bankers * dp[0][need]
+        u = len(non_bankers)
+        total_win_states = _count_pick9_win_states(
+            picks_norm, banker_set, non_bankers, need
+        )
+        if total_win_states <= EXACT_COMBO_LIMIT and hit_prob > 0.0:
+            method = "exact"
+            banker_products = (
+                list(itertools.product(*(picks_norm[b] for b in banker_set)))
+                if banker_set
+                else [()]
+            )
+            for b_combo in banker_products:
+                p_bc = (
+                    math.prod(
+                        probs[b][code]
+                        for b, code in zip(banker_set, b_combo, strict=True)
+                    )
+                    if banker_set
+                    else 1.0
+                )
+                base_map = dict(zip(banker_set, b_combo, strict=True))
+                for r in range(need, u + 1):
+                    for hit_idxs in itertools.combinations(range(u), r):
+                        hit_set = set(hit_idxs)
+                        p_miss = math.prod(
+                            1.0 - p_nb[j] for j in range(u) if j not in hit_set
+                        )
+                        if p_miss <= 0.0 and any(j not in hit_set for j in range(u)):
+                            continue
+                        hit_nb_seqs = [non_bankers[i] for i in hit_idxs]
+                        for nb_combo in itertools.product(
+                            *(picks_norm[s] for s in hit_nb_seqs)
+                        ):
+                            p_w = (
+                                p_bc
+                                * p_miss
+                                * math.prod(
+                                    probs[s][code]
+                                    for s, code in zip(
+                                        hit_nb_seqs, nb_combo, strict=True
+                                    )
+                                )
+                            )
+                            outcome_map = {
+                                **base_map,
+                                **dict(zip(hit_nb_seqs, nb_combo, strict=True)),
+                            }
+                            _accum_joint_state(p_w, outcome_map, hit_nb_seqs, None)
+                            n_t1_eval += 1
+        elif hit_prob > 0.0:
+            method = "importance_sampling"
             rng = random.Random(seed)  # noqa: S311 - 确定性蒙特卡洛采样
-            total_sp = sum(sub_probs)
-            if total_sp > 0.0:
-                sw = {str(i): sub_probs[i] for i in range(len(subsets))}
-                w_each = total_sp / _IS_SAMPLES_PER_TIER
-                for _ in range(_IS_SAMPLES_PER_TIER):
-                    idx = int(_sample_code(rng, list(sw), sw))
-                    sub = subsets[idx]
-                    outcome = [_sample_code(rng, picks_norm[s], probs[s]) for s in sub]
-                    _accum_sub(w_each, sub, outcome, multiple)
-                    n_t1_eval += 1
-        # Union hit probability (upper-bounded by 1.0)
-        hit_prob = min(1.0, sum(sub_probs))
+            w_each = hit_prob / _IS_SAMPLES_PER_TIER
+            for _ in range(_IS_SAMPLES_PER_TIER):
+                outcome_map = {
+                    b: _sample_code(rng, picks_norm[b], probs[b]) for b in banker_set
+                }
+                hit_idxs = _sample_pick9_hit_indices(rng, p_nb, dp, need)
+                hit_nb_seqs = [non_bankers[i] for i in hit_idxs]
+                for s in hit_nb_seqs:
+                    outcome_map[s] = _sample_code(rng, picks_norm[s], probs[s])
+                _accum_joint_state(w_each, outcome_map, hit_nb_seqs, rng)
+                n_t1_eval += 1
+        else:
+            method = "exact"
 
     return (
         hit_prob,

@@ -414,10 +414,13 @@ def _pair_corr(
 ) -> float:
     if not correlations:
         return 0.0
-    if (a, b) in correlations:
-        return float(correlations[(a, b)])
-    if (b, a) in correlations:
-        return float(correlations[(b, a)])
+    a_low = a.strip().lower()
+    b_low = b.strip().lower()
+    for (ka, kb), val in correlations.items():
+        kl_a = ka.strip().lower()
+        kl_b = kb.strip().lower()
+        if (kl_a == a_low and kl_b == b_low) or (kl_a == b_low and kl_b == a_low):
+            return float(val)
     return 0.0
 
 

@@ -40,6 +40,7 @@ describe("EvIntervalBar (Rule U2 semantic color firewall)", () => {
 		expect(blockingReasonLabel("unidentifiable_for_market")).toBe("不可识别");
 		expect(blockingReasonLabel("wide_interval")).toBe("不可识别");
 		expect(blockingReasonLabel("half_anchor_missing")).toBe("不可识别");
+		expect(blockingReasonLabel("unknown_future_code")).toBe("暂不可交易");
 		render(<EvIntervalBar evPoint={0.09} evLower={0.04} evUpper={0.14} eligible={false} />);
 		const root = screen.getByTestId("ev-interval-bar");
 		expect(root.dataset["qualifiedPositive"]).toBe("false");

@@ -197,6 +197,10 @@ def test_joint_parlay_uncertainty_validation_errors() -> None:
         joint_parlay_uncertainty([0.5, 0.5], [0.02])
     with pytest.raises(ValueError, match="rho_stress"):
         joint_parlay_uncertainty([0.5, 0.5], [0.02, 0.02], rho_stress=-0.1)
+    with pytest.raises(ValueError, match="sigma"):
+        joint_parlay_uncertainty([0.5, 0.5], [-0.01, 0.02])
+    with pytest.raises(ValueError, match="sigma_p"):
+        compute_ev_lower(0.5, -0.01, 2.0)
     with pytest.raises(ValueError, match="rho_stress"):
         joint_parlay_uncertainty([0.5, 0.5], [0.02, 0.02], rho_stress=1.1)
 

@@ -69,4 +69,9 @@ describe("jointParlayUncertainty (Ex-V4-7 single-haircut parity)", () => {
 		]);
 		expect(demoP).toBeCloseTo(0.265225 - 1.5 * Math.hypot(0.515 * 0.02, 0.515 * 0.02), 6);
 	});
+
+	test("rejects negative sigma with RangeError instead of clamping", () => {
+		expect(() => jointParlayUncertainty([0.5, 0.5], [-0.01, 0.02])).toThrow(RangeError);
+		expect(() => jointParlayUncertainty([0.5], [-0.001])).toThrow(RangeError);
+	});
 });

@@ -413,7 +413,7 @@ def _make_oof_samples(
                 1.10,
                 0.08,
                 outcome_code="h",
-                offset_days=int(i * 2.3),
+                offset_days=int(i * 1.7),
             )
         )
     # Sparse 8-match child bucket: same market/band/tier/horizon but missing "ou"
@@ -568,7 +568,7 @@ def test_oof_pipeline_shrinkage_audit_and_artifact_signing(  # noqa: PLR0915
     from goalx_backend.evaluation.oof_calibration import run_oof_calibration_pipeline
 
     base = datetime(2025, 1, 1, tzinfo=UTC)
-    sids, samples = _make_oof_samples(base, n_main=120, n_sparse=8, n_top_sparse=6)
+    sids, samples = _make_oof_samples(base, n_main=160, n_sparse=8, n_top_sparse=6)
     _, design, access = _make_design_and_access(sids)
     available = base + timedelta(days=360)
     expires = base + timedelta(days=440)
@@ -1068,3 +1068,75 @@ def test_pool_views_handle_apac_without_fd_league_skip(db) -> None:
     assert all(p is not None and 0.0 < p < 1.0 for p in probs)
     assert sum(p for p in probs if p is not None) == pytest.approx(1.0, abs=1e-3)
     assert all(s.prob_source == "euro_devig" for s in views[0].selections)
+
+
+def test_oof_pipeline_dedups_by_sample_key_and_no_synthetic_fitted_until(
+    monkeypatch,
+) -> None:
+    """Same sid across distinct markets is retained; no cut-1us fabrication."""
+    from goalx_backend.data.pit import EvidenceGrade
+    from goalx_backend.evaluation import oof_calibration
+    from goalx_backend.evaluation.challenge import Key, Trial
+
+    base = datetime(2025, 1, 1, tzinfo=UTC)
+    sids, samples = _make_oof_samples(base, n_main=30, n_sparse=0, n_top_sparse=0)
+    # Add a second market (hhad) sharing the exact same sid as a late `had` sample
+    base_sample = next(s for s in reversed(samples) if s.trial.key.market == "had")
+    extra_key = Key(
+        base_sample.trial.key.sid,
+        base_sample.trial.key.version,
+        base_sample.trial.key.cut,
+        "hhad",
+        -1,
+        base_sample.trial.key.benchmark,
+        base_sample.trial.key.quote,
+        EvidenceGrade.STRICT,
+    )
+    extra_bucket = calibrated.Bucket.of("hhad", 3.40, "tier1", 1.5, ("ah", "ou"))
+    samples.append(
+        replace(
+            base_sample,
+            trial=Trial(
+                extra_key, base_sample.trial.features_at, base_sample.trial.ready
+            ),
+            bucket=extra_bucket,
+            market_group="hhad",
+            line=-1,
+        )
+    )
+    _, design, access = _make_design_and_access(sids)
+    captured_obs: list = []
+    real_fit = oof_calibration.fit_hierarchical_cells
+
+    def _spy_fit(obs, **kwargs):
+        captured_obs.extend(obs)
+        return real_fit(obs, **kwargs)
+
+    monkeypatch.setattr(oof_calibration, "fit_hierarchical_cells", _spy_fit)
+
+    res = oof_calibration.run_oof_calibration_pipeline(
+        samples,
+        design=design,
+        access=access,
+        origin="manifest-dev-v1",
+        policy_version="strict_change_5m",
+        touch_registration_id="touch-dev-dedup",
+        available=base + timedelta(days=360),
+        expires=base + timedelta(days=440),
+        min_matches=5,
+        min_weeks=2,
+        n_folds=3,
+    )
+    # Fold-0 synthetic `cut - 1us` timestamps must never appear.
+    assert captured_obs
+    for obs in captured_obs:
+        assert obs.fitted_until < obs.trial.key.cut
+        assert obs.fitted_until != obs.trial.key.cut - timedelta(microseconds=1)
+    # Both markets for the shared sid must be preserved in fit observations.
+    shared_markets = {
+        obs.trial.key.market
+        for obs in captured_obs
+        if obs.trial.key.sid == base_sample.trial.key.sid
+    }
+    assert shared_markets == {"had", "hhad"}
+    assert res.artifact is not None

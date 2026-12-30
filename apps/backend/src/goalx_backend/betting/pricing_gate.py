@@ -71,8 +71,10 @@ def _compute_joint_parlay(
             raise ValueError("probs / sigmas 必须为有限数")
         if not 0.0 <= p_raw <= 1.0:
             raise ValueError(f"单腿概率须在 [0.0, 1.0] 内，收到 {p_raw}")
+        if s_raw < 0.0:
+            raise ValueError(f"sigma 须为非负有限数，收到 {s_raw}")
         ps.append(float(p_raw))
-        ss.append(max(0.0, float(s_raw)))
+        ss.append(float(s_raw))
 
     p_joint = math.prod(ps)
     sens = [math.prod(ps[j] for j in range(m) if j != i) * ss[i] for i in range(m)]
@@ -167,9 +169,11 @@ def compute_ev_lower(
     """返回 ``(p_conservative, ev_point, ev_lower)``。"""
     if not (math.isfinite(prob) and math.isfinite(sigma_p) and math.isfinite(odds)):
         raise ValueError("prob / sigma_p / odds 必须为有限数")
+    if sigma_p < 0.0:
+        raise ValueError(f"sigma_p 须为非负有限数，收到 {sigma_p}")
     if odds <= 1.0:
         raise ValueError(f"十进制赔率须 > 1.0，收到 {odds}")
-    p_cons = max(0.0, min(1.0, prob - max(0.0, k) * max(0.0, sigma_p)))
+    p_cons = max(0.0, min(1.0, prob - max(0.0, k) * sigma_p))
     ev_point = prob * odds - 1.0
     ev_lower = p_cons * odds - 1.0
     return p_cons, ev_point, ev_lower
@@ -489,7 +493,9 @@ def _resolve_companion_leg(
 ) -> tuple[float, float, float] | None:
     if not (math.isfinite(p_conservative) and math.isfinite(sigma_p)):
         return None
-    sigma = max(0.0, sigma_p)
+    if sigma_p < 0.0:
+        raise ValueError(f"sigma_p 须为非负有限数，收到 {sigma_p}")
+    sigma = sigma_p
     if p_hat is not None:
         if not math.isfinite(p_hat) or not 0.0 < p_hat <= 1.0:
             return None

@@ -41,6 +41,7 @@ from goalx_backend.data import (
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
 from goalx_backend.db import table_exists, utc_now_iso
+from goalx_backend.modelling import team_align
 
 ANCHOR_BOOK_DICTIONARY: dict[str, str] = {
     "cid177": "平博 1X2 (Pinnacle)",
@@ -402,9 +403,11 @@ def _research_adjudication_watermarks(rconn: sqlite3.Connection) -> list[str]:
         parts.append("catst:missing")
     if table_exists(rconn, "jc_identity_adjudications"):
         r = rconn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM jc_identity_adjudications"
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(decided_at), ''), "
+            "COALESCE(SUM(length(decision) + length(COALESCE(sid, ''))), 0) "
+            "FROM jc_identity_adjudications"
         ).fetchone()
-        parts.append(f"adj:{r[0]}:{r[1]}")
+        parts.append(f"adj:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
     else:
         parts.append("adj:missing")
     return parts
@@ -414,16 +417,19 @@ def _runtime_match_watermarks(conn: sqlite3.Connection) -> list[str]:
     parts: list[str] = []
     if table_exists(conn, "pool_matches"):
         r = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM pool_matches"
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), ''), "
+            "COALESCE(SUM(length(home_team) + length(away_team)), 0) FROM pool_matches"
         ).fetchone()
-        parts.append(f"pm:{r[0]}:{r[1]}")
+        parts.append(f"pm:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
     else:
         parts.append("pm:missing")
     if table_exists(conn, "fixtures"):
         r = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM fixtures"
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), ''), "
+            "COALESCE(SUM(home_team_id + away_team_id + competition_id), 0) "
+            "FROM fixtures"
         ).fetchone()
-        parts.append(f"fx:{r[0]}:{r[1]}")
+        parts.append(f"fx:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
     else:
         parts.append("fx:missing")
     if table_exists(conn, "match_codes"):
@@ -436,12 +442,15 @@ def _runtime_match_watermarks(conn: sqlite3.Connection) -> list[str]:
     if table_exists(conn, "source_match_links"):
         r = conn.execute(
             "SELECT COUNT(*), COALESCE(MAX(id), 0), "
-            "COALESCE(MAX(confirmed_at), ''), COALESCE(MAX(mapped_at), '') "
+            "COALESCE(MAX(confirmed_at), ''), COALESCE(MAX(mapped_at), ''), "
+            "COALESCE(SUM(CASE WHEN status = 'linked' THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(length(COALESCE(source_match_id, ''))), 0) "
             "FROM source_match_links"
         ).fetchone()
-        parts.append(f"sml:{r[0]}:{r[1]}:{r[2]}:{r[3]}")
+        parts.append(f"sml:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}:{r[5]}")
     else:
         parts.append("sml:missing")
+    parts.append(team_align.team_aliases_watermark(conn))
     return parts
 
 

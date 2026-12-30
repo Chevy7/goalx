@@ -25,6 +25,9 @@ export default defineConfig({
 		// 必须先构建真实生产产物再 preview：deep-ci.yml 在全新检出下直接跑 task web-e2e，
 		// 不前置 task web-build；以此拦截任何 Rolldown/Vite 摇树与分块加载回归（Ticket v4-01）。
 		command: `pnpm run build && pnpm exec vite preview --host 127.0.0.1 --port ${webPort} --strictPort`,
+		env: {
+			VITE_DEV_API_TARGET: process.env["E2E_SMOKE_API_TARGET"] ?? "http://127.0.0.1:5197",
+		},
 		url: `http://127.0.0.1:${webPort}`,
 		reuseExistingServer: false,
 		timeout: 120_000,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
@@ -353,44 +353,28 @@ def run_oof_calibration_pipeline(  # noqa: PLR0913 - explicit pipeline contract
     if not folds:
         raise ValueError("insufficient strictly-purged forward folds")
 
-    # Fit 5D bucket cells on authorized rows strictly settled before ``available``
-    # (rolling OOF fold scores strictly enforce ``train_settled_max < val_start``).
-    all_obs_for_fit: list[Observation] = list(oof_obs)
-    seen_sids = {o.trial.key.sid for o in oof_obs}
-    for s in ordered:
-        if s.trial.key.sid in seen_sids:
+    # Fit 5D bucket cells strictly on genuinely out-of-fold observations whose
+    # `fitted_until = train_settled_max < val_start <= cut`. Never fabricate
+    # synthetic `fitted_until` timestamps for fold-0 training-only rows.
+    deduped_obs: list[Observation] = []
+    seen_keys: set[tuple[str, str, int | None, calibrated.Bucket]] = set()
+    for obs in oof_obs:
+        if not (obs.fitted_until < obs.trial.key.cut):
             continue
-        all_obs_for_fit.append(
-            Observation(
-                trial=s.trial,
-                fitted_until=s.trial.key.cut - timedelta(microseconds=1),
-                group=s.bucket,
-                policy=s.policy,
-                model=s.model,
-                probability=_clip_prob(s.probability),
-                hit=s.hit,
-                delta=s.delta_log,
-            )
+        obs_key = (
+            obs.trial.key.sid,
+            obs.trial.key.market,
+            obs.trial.key.line,
+            obs.group,
         )
-    clean_obs = [
-        o
-        if o.fitted_until < o.trial.key.cut
-        else Observation(
-            trial=o.trial,
-            fitted_until=o.trial.key.cut - timedelta(microseconds=1),
-            group=o.group,
-            policy=o.policy,
-            model=o.model,
-            probability=o.probability,
-            hit=o.hit,
-            delta=o.delta,
-        )
-        for o in all_obs_for_fit
-    ]
+        if obs_key in seen_keys:
+            continue
+        seen_keys.add(obs_key)
+        deduped_obs.append(obs)
 
     provisional_version = f"{version_prefix}:{MODEL}:{train_start[:10]}"
     raw_cells, insufficient = fit_hierarchical_cells(
-        clean_obs,
+        deduped_obs,
         version=provisional_version,
         policy=policy_version,
         available=available,

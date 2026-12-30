@@ -809,3 +809,98 @@ def test_live_pricing_reuses_read_book_kernel_at_most_one_solve_per_cut(  # noqa
     assert latest_calls == 0  # did NOT re-call decision_supply.latest!
     assert row.fair_prob is not None
     assert row.anchor_tier == solved_kernel.anchor_tier
+
+
+def test_reader_pool_detects_two_level_hive_parquet_update_without_meta_rewrite(
+    tmp_path: Path,
+) -> None:
+    """In-place update in season={s}/competition={c}/part-*.parquet bumps gen."""
+    corpus_root = tmp_path / "corpus"
+    store = CorpusStore(corpus_root)
+    ds_dir = store.silver_path(srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET)
+    part_dir = ds_dir / "season=2025-2026" / "competition=EPL"
+    part_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = ds_dir / "_meta.json"
+    meta_path.write_text('{"v": 1}', encoding="utf-8")
+    pq_path = part_dir / "part-0.parquet"
+    pl.DataFrame({"match_id": [1, 2], "home_goals": [1, 0]}).write_parquet(pq_path)
+
+    settings = Settings(
+        _env_file=None, db_path=tmp_path / "ref.sqlite", corpus_root=corpus_root
+    )
+    corpus_duckdb.reset_reader_pool()
+    try:
+        with corpus_duckdb.reader(settings) as con1:
+            assert con1 is not None
+            assert con1.execute("SELECT count(*) FROM fixture_universe").fetchone() == (
+                2,
+            )
+        fp1 = corpus_duckdb.corpus_fs_generation(corpus_root)
+        meta_mtime_before = meta_path.stat().st_mtime_ns
+
+        time.sleep(0.02)
+        pl.DataFrame(
+            {"match_id": [1, 2, 3, 4], "home_goals": [1, 0, 2, 1]}
+        ).write_parquet(pq_path)
+        assert meta_path.stat().st_mtime_ns == meta_mtime_before
+        fp2 = corpus_duckdb.corpus_fs_generation(corpus_root)
+        assert fp2 != fp1
+
+        with corpus_duckdb.reader(settings) as con2:
+            assert con2 is not None
+            assert con2.execute("SELECT count(*) FROM fixture_universe").fetchone() == (
+                4,
+            )
+    finally:
+        corpus_duckdb.reset_reader_pool()
+
+
+def test_single_flight_live_cache_propagates_leader_exception() -> None:
+    """Four concurrent callers sharing a failing leader all raise with 1 call."""
+    import pytest
+
+    from goalx_backend.data import today
+
+    today.reset_live_today_cache()
+    calls = 0
+    calls_lock = threading.Lock()
+    entered = threading.Event()
+    release = threading.Event()
+
+    def failing_builder():
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        entered.set()
+        release.wait(timeout=5)
+        raise RuntimeError("boom-single-flight")
+
+    key = today.LiveTodayCacheKey(
+        namespace="err",
+        target_date="2026-12-27",
+        days=1,
+        window="day",
+        normalized_leagues=(),
+        include_all_markets=False,
+        sporttery_snapshot_wm="os:1",
+        srct_shift_wm="ss:1",
+        corpus_pub_gen="bp:1|fs1",
+        identity_confirm_wm="sml:1",
+        valuation_artifact_ver="v1",
+    )
+
+    try:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = [
+                ex.submit(today.cached_live_today_rows, key, failing_builder)
+                for _ in range(4)
+            ]
+            assert entered.wait(timeout=5)
+            time.sleep(0.05)
+            release.set()
+            for fut in futs:
+                with pytest.raises(RuntimeError, match="boom-single-flight"):
+                    fut.result(timeout=5)
+        assert calls == 1
+    finally:
+        today.reset_live_today_cache()

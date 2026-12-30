@@ -103,7 +103,7 @@ export const DIAGNOSTIC_BLOCKING_LABELS: Record<string, string> = {
 };
 
 export function blockingReasonLabel(code: string): string {
-	return DIAGNOSTIC_BLOCKING_LABELS[code] ?? "待校准认证";
+	return DIAGNOSTIC_BLOCKING_LABELS[code] ?? "暂不可交易";
 }
 
 export function unpricedDiagnosticReference(

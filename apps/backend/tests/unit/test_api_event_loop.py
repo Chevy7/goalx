@@ -78,7 +78,9 @@ async def test_today_page_does_not_block_event_loop(
         fixtures_api.bucket_face, "attach_live_faces", lambda *a, **k: None
     )
     monkeypatch.setattr(
-        fixtures_api.corpus_duckdb, "reader", lambda: contextlib.nullcontext(None)
+        fixtures_api.corpus_duckdb,
+        "reader",
+        lambda *args, **kwargs: contextlib.nullcontext(None),
     )
     latency = await _run(_app(tmp_path), "/api/v1/fixtures/today")
     assert latency < PROBE_BOUND_SECONDS, (

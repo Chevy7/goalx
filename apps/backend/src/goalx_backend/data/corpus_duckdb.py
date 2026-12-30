@@ -183,23 +183,6 @@ _pool_lock = threading.Lock()
 _reader_pools: dict[Path, queue.LifoQueue[_PooledReader]] = {}
 
 
-def _peek_subdir_has_parquet(sub_path: str) -> tuple[bool, bool]:
-    """Return `(found_parquet, has_nested_dir)` for a single 1st-level subdir."""
-    nested = False
-    try:
-        with os.scandir(sub_path) as sub_it:
-            for sub_entry in sub_it:
-                if sub_entry.name.endswith(".parquet"):
-                    return True, False
-                if not sub_entry.name.startswith(".") and sub_entry.is_dir(
-                    follow_symlinks=False
-                ):
-                    nested = True
-    except OSError:
-        return False, False
-    return False, nested
-
-
 def _safe_entry_stat(entry: os.DirEntry[str]) -> os.stat_result | None:
     try:
         return entry.stat(follow_symlinks=False)
@@ -247,10 +230,38 @@ def _scan_top_level_entries(
     )
 
 
+def _scan_dir_parquet_sig(
+    dir_path: str,
+) -> tuple[bool, bool, tuple[int, int, int], list[tuple[str, int, str]]]:
+    """Scan one partition directory for direct parquet stats and child dirs."""
+    has_parquet = False
+    pq_count = 0
+    pq_mtime = 0
+    pq_size = 0
+    child_dirs: list[tuple[str, int, str]] = []
+    try:
+        with os.scandir(dir_path) as it:
+            for entry in it:
+                name = entry.name
+                st = _safe_entry_stat(entry)
+                if st is None:
+                    continue
+                if name.endswith(".parquet") and entry.is_file(follow_symlinks=False):
+                    has_parquet = True
+                    pq_count += 1
+                    pq_mtime = max(pq_mtime, st.st_mtime_ns)
+                    pq_size += st.st_size
+                elif not name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                    child_dirs.append((name, st.st_mtime_ns, entry.path))
+    except OSError:
+        return False, False, (0, 0, 0), []
+    return has_parquet, bool(child_dirs), (pq_count, pq_mtime, pq_size), child_dirs
+
+
 def _scan_dataset_generation(
     dataset_dir: Path,
 ) -> tuple[bool, tuple[object, ...]]:
-    """Fast 1-level os.scandir fingerprint for one dataset directory."""
+    """Fast 2-level os.scandir fingerprint for one dataset directory."""
     try:
         root_stat = dataset_dir.stat()
     except OSError:
@@ -261,22 +272,41 @@ def _scan_dataset_generation(
     if top is None:
         return False, ()
     has_parquet, meta_sig, direct_sig, subdirs = top
-    if not has_parquet:
-        nested_unknown = False
-        for _name, _mtime, sub_path in subdirs:
-            found, nested = _peek_subdir_has_parquet(sub_path)
-            if found:
-                has_parquet = True
-                break
-            nested_unknown = nested_unknown or nested
-        if not has_parquet and nested_unknown:
-            has_parquet = next(dataset_dir.rglob("*.parquet"), None) is not None
     subdirs.sort(key=lambda item: item[0])
+    nested_unknown = False
+    sub1_sigs: list[
+        tuple[
+            str,
+            int,
+            tuple[int, int, int],
+            tuple[tuple[str, int, tuple[int, int, int]], ...],
+        ]
+    ] = []
+    for sub1_name, sub1_mtime, sub1_path in subdirs:
+        s1_has_pq, _s1_has_children, s1_pq_sig, sub2_dirs = _scan_dir_parquet_sig(
+            sub1_path
+        )
+        if s1_has_pq:
+            has_parquet = True
+        sub2_dirs.sort(key=lambda item: item[0])
+        sub2_sigs: list[tuple[str, int, tuple[int, int, int]]] = []
+        for sub2_name, sub2_mtime, sub2_path in sub2_dirs:
+            s2_has_pq, s2_has_children, s2_pq_sig, _sub3_dirs = _scan_dir_parquet_sig(
+                sub2_path
+            )
+            if s2_has_pq:
+                has_parquet = True
+            elif s2_has_children:
+                nested_unknown = True
+            sub2_sigs.append((sub2_name, sub2_mtime, s2_pq_sig))
+        sub1_sigs.append((sub1_name, sub1_mtime, s1_pq_sig, tuple(sub2_sigs)))
+    if not has_parquet and nested_unknown:
+        has_parquet = next(dataset_dir.rglob("*.parquet"), None) is not None
     sig: tuple[object, ...] = (
         root_stat.st_mtime_ns,
         meta_sig,
         direct_sig,
-        tuple((name, mtime) for name, mtime, _ in subdirs),
+        tuple(sub1_sigs),
     )
     return has_parquet, sig
 
