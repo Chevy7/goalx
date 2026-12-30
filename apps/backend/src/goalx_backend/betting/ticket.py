@@ -10,7 +10,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from goalx_backend.betting import account, decision, saleable, store
+from goalx_backend.betting import decision, saleable, store
 from goalx_backend.betting import tax_cliff as tax
 from goalx_backend.betting.pricing_gate import (
     DEFAULT_K_CONSERVATIVE,
@@ -256,6 +256,8 @@ def _available_balance(conn: sqlite3.Connection, mode: BetMode) -> float | None:
     live_balance = store.bankroll_balance(conn)
     if live_balance is not None and live_balance >= BASE_TICKET_YUAN:
         return live_balance
+    from goalx_backend.betting import account  # noqa: PLC0415
+
     return account.paper_account_face(conn).bankroll_now
 
 
