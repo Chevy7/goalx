@@ -14,6 +14,7 @@ import {
 	type ValidationProgress,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { ChartErrorBoundary } from "../components/charts/chart-error-boundary";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { type StrategyStage, StrategyStateMachine } from "../components/data/strategy-state-machine";
@@ -827,7 +828,13 @@ export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}
 										已结算注不足 2，曲线待积累。
 									</p>
 								) : (
-									<YieldChart points={curve} />
+									<ChartErrorBoundary
+										label="前瞻收益曲线"
+										className="h-64 w-full"
+										resetKeys={[data.yield_curve_mode, curve.length, curve[0]?.index, curve[curve.length - 1]?.index]}
+									>
+										<YieldChart points={curve} />
+									</ChartErrorBoundary>
 								)}
 							</div>
 						</section>

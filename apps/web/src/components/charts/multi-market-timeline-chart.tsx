@@ -3,6 +3,7 @@
  */
 
 import { useMemo } from "react";
+import { ChartErrorBoundary } from "./chart-error-boundary";
 import {
 	buildMultiMarketTimelineOption,
 	type TimelineAnchorInput,
@@ -17,7 +18,7 @@ export interface MultiMarketTimelineChartProps {
 	window: TimelineWindow;
 }
 
-export function MultiMarketTimelineChart({ points, anchors, window }: MultiMarketTimelineChartProps) {
+function TimelineCanvas({ points, anchors, window }: MultiMarketTimelineChartProps) {
 	const theme = useThemeSnapshot();
 	const option = useMemo(
 		() => buildMultiMarketTimelineOption(points, anchors, window, theme),
@@ -25,6 +26,18 @@ export function MultiMarketTimelineChart({ points, anchors, window }: MultiMarke
 	);
 	const ref = useECharts(option);
 
+	return (
+		<div
+			ref={ref}
+			data-testid="multi-market-timeline-chart"
+			className="h-56 w-full"
+			role="img"
+			aria-label="多市场去水隐含概率时序叠加图"
+		/>
+	);
+}
+
+export function MultiMarketTimelineChart({ points, anchors, window }: MultiMarketTimelineChartProps) {
 	if (points.length === 0) {
 		return (
 			<div
@@ -37,12 +50,12 @@ export function MultiMarketTimelineChart({ points, anchors, window }: MultiMarke
 	}
 
 	return (
-		<div
-			ref={ref}
-			data-testid="multi-market-timeline-chart"
+		<ChartErrorBoundary
+			label="多市场时序轨迹"
 			className="h-56 w-full"
-			role="img"
-			aria-label="多市场去水隐含概率时序叠加图"
-		/>
+			resetKeys={[window, points.length, points[0]?.captured_at, points[points.length - 1]?.captured_at]}
+		>
+			<TimelineCanvas points={points} anchors={anchors} window={window} />
+		</ChartErrorBoundary>
 	);
 }

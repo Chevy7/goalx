@@ -14,6 +14,7 @@ import {
 	type WithdrawalInput,
 } from "../api/goalx";
 import { PageFrame } from "../components/app-shell";
+import { ChartErrorBoundary } from "../components/charts/chart-error-boundary";
 import type { EChartsOption } from "../components/charts/echarts";
 import { PortfolioAttributionChart } from "../components/charts/portfolio-attribution-chart";
 import { computeFourStepAttribution, type EquityCurvePoint } from "../components/charts/portfolio-attribution-option";
@@ -622,7 +623,13 @@ export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) 
 						{points.length >= 2 ? (
 							<div className="mt-4 rounded-lg border border-border bg-card p-4">
 								<p className="mb-2 text-xs text-muted-foreground">近 30 天余额</p>
-								<BalanceChart points={points} />
+								<ChartErrorBoundary
+									label="近 30 天余额曲线"
+									className="h-32 w-full"
+									resetKeys={[points.length, points[0]?.date, points[points.length - 1]?.date]}
+								>
+									<BalanceChart points={points} />
+								</ChartErrorBoundary>
 							</div>
 						) : events.length > 0 ? (
 							<p data-testid="balance-curve-empty" className="mt-3 text-xs text-muted-foreground">

@@ -5,7 +5,7 @@
  */
 import { type RefObject, useEffect, useRef, useSyncExternalStore } from "react";
 import { THEME_CHANGE_EVENT, type Theme } from "../../lib/theme";
-import { type ECharts, type EChartsOption, echarts } from "./echarts";
+import { type ECharts, type EChartsOption, echarts, ensureEChartsRegistered } from "./echarts";
 
 function readDomTheme(): Theme {
 	if (typeof document === "undefined") {
@@ -44,6 +44,7 @@ export function useECharts(option: EChartsOption): RefObject<HTMLDivElement | nu
 		if (!container) {
 			return;
 		}
+		ensureEChartsRegistered();
 		const chart = echarts.init(container);
 		chartRef.current = chart;
 		const observer = new ResizeObserver(() => chart.resize());
