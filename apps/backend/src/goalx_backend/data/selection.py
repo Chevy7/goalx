@@ -46,10 +46,24 @@ class _Identity(BaseModel):
     reasons: tuple[str, ...]
 
 
+class DiagnosticMarketReference(BaseModel):
+    """Read-only diagnostic consensus reference attached exclusively to Unpriced."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    scope: Literal["diagnostic_only_never_actionable"] = (
+        "diagnostic_only_never_actionable"
+    )
+    consensus_prob_point: float | None = Field(default=None, gt=0, lt=1)
+    raw_price_delta_pct: float | None = None
+    anchor_book_count: int = Field(default=0, ge=0)
+    blocking_reason_code: str = Field(min_length=1)
+
+
 class Unpriced(_Identity):
     """Abstention retains the evidence identity and cannot be used as a zero price."""
 
     status: Literal["unpriced"]
+    diagnostic_reference: DiagnosticMarketReference | None = None
 
 
 class CanonicalSelectionValuation(_Identity):

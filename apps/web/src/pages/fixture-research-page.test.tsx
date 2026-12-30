@@ -671,3 +671,89 @@ test("Ex-A2: de-vigs 90% soft book without false ↑ warning, marks incomplete b
 	await user.click(cell21);
 	expect(screen.getByTestId("pick-crs-h_other")).toBeDisabled();
 });
+
+test("G5 Option A: research matrix strips display grayscale diagnostic reference and keep Unpriced disabled", async () => {
+	const user = userEvent.setup();
+	const clock = "2026-12-30T08:00:00Z";
+	const unpriced = (
+		market_code: "hhad" | "ttg" | "crs",
+		selection_code: string,
+		goal_line: number | null,
+		code: string,
+	) => ({
+		status: "unpriced" as const,
+		fixture_id: 1,
+		market_code,
+		selection_code,
+		goal_line,
+		valuation_id: `diag-${market_code}-${selection_code}`,
+		quote_version: "q1",
+		calibration_version: null,
+		policy_version: "strict_change_5m",
+		evidence_grade: "A_STRICT_LIVE_PIT" as const,
+		model_version: "m1-joint-v1",
+		data_version: "d1",
+		decision_cutoff_utc: clock,
+		quote_published_at_utc: clock,
+		local_received_at_utc: clock,
+		quote_confirmed_at_utc: clock,
+		reference_anchor_at_utc: clock,
+		effective_salestop_utc: "2099-12-30T10:00:00Z",
+		reasons: [code],
+		diagnostic_reference: {
+			scope: "diagnostic_only_never_actionable" as const,
+			consensus_prob_point: 0.41,
+			raw_price_delta_pct: 0.06,
+			anchor_book_count: 2,
+			blocking_reason_code: code,
+		},
+	});
+	server.use(
+		http.get("*/api/v1/fixtures/1/research", () =>
+			HttpResponse.json({
+				...researchFixture,
+				hhad_quote: {
+					goal_line: -1,
+					single_eligible: true,
+					pickable: true,
+					odds: { h: 2.25, d: 3.4, a: 2.6 },
+					ev_lower: { h: 0.05, d: -0.02, a: -0.03 },
+				},
+				ttg_quote: {
+					pickable: true,
+					selections: [{ code: "2", odds: 3.5, ev_lower: 0.05 }],
+				},
+				crs_quote: {
+					pickable: true,
+					selections: [{ code: "h_other", odds: 15.0, ev_lower: 0.08 }],
+				},
+				valuations: [
+					unpriced("hhad", "h", -1, "calibration_missing"),
+					unpriced("ttg", "2", null, "missing_reference"),
+					unpriced("crs", "h_other", null, "unidentifiable_for_market"),
+				],
+			}),
+		),
+	);
+	await renderAt("/fixtures/1?tab=matrix");
+	const hhadBtn = await screen.findByTestId("pick-hhad-h");
+	expect(hhadBtn).toBeDisabled();
+	expect(hhadBtn).toHaveAttribute("data-diagnostic-only", "true");
+	expect(hhadBtn).toHaveTextContent("待校准认证");
+	expect(hhadBtn).toHaveTextContent("+6.0%");
+	expect(hhadBtn.className).not.toContain("profit");
+
+	const ttgBtn = screen.getByTestId("pick-ttg-2");
+	expect(ttgBtn).toBeDisabled();
+	expect(ttgBtn).toHaveTextContent("缺尖锐锚");
+	expect(ttgBtn.className).not.toContain("profit");
+
+	const crsBtn = screen.getByTestId("pick-crs-h_other");
+	expect(crsBtn).toBeDisabled();
+	expect(crsBtn).toHaveTextContent("不可识别");
+	expect(crsBtn.className).not.toContain("profit");
+
+	await user.click(hhadBtn);
+	await user.click(screen.getByTestId("dock-tab-slip"));
+	expect(await screen.findByText(/统一选注坞为空/)).toBeInTheDocument();
+});

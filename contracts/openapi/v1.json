@@ -7195,6 +7195,58 @@
         "title": "DepositPayload",
         "description": "一笔入金输入。"
       },
+      "DiagnosticMarketReference": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "const": "diagnostic_only_never_actionable",
+            "title": "Scope",
+            "default": "diagnostic_only_never_actionable"
+          },
+          "consensus_prob_point": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consensus Prob Point"
+          },
+          "raw_price_delta_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Price Delta Pct"
+          },
+          "anchor_book_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Anchor Book Count",
+            "default": 0
+          },
+          "blocking_reason_code": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Blocking Reason Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "blocking_reason_code"
+        ],
+        "title": "DiagnosticMarketReference",
+        "description": "Read-only diagnostic consensus reference attached exclusively to Unpriced."
+      },
       "DiskStatusView": {
         "properties": {
           "path": {
@@ -15317,6 +15369,16 @@
             "type": "string",
             "const": "unpriced",
             "title": "Status"
+          },
+          "diagnostic_reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosticMarketReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

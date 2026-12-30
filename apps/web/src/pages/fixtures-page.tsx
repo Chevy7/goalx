@@ -10,6 +10,7 @@ import { formatLagBadge } from "../components/data/semantic-orderbook-ladder";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
+	DiagnosticBadge,
 	EligibilityBadge,
 	evClass,
 	evText,
@@ -44,7 +45,15 @@ import type {
 	DeskVenueFilter,
 	DeskWindowMode,
 } from "../lib/route-search";
-import { eligible, formatValuation, selectionSnapshot } from "../lib/selection-valuation";
+import {
+	type DiagnosticMarketReference,
+	eligible,
+	formatDiagnosticDelta,
+	formatDiagnosticReference,
+	formatValuation,
+	selectionSnapshot,
+	unpricedDiagnosticReference,
+} from "../lib/selection-valuation";
 import {
 	beijingBusinessDate,
 	formatFixtureScore,
@@ -768,7 +777,32 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																				}
 																			/>
 																		))
-																	: "—"}
+																	: (() => {
+																			const diagRefs = SELECTIONS.map((sel) => ({
+																				sel,
+																				ref: unpricedDiagnosticReference(fixture, "had", sel),
+																			})).filter(
+																				(
+																					entry,
+																				): entry is {
+																					sel: (typeof SELECTIONS)[number];
+																					ref: DiagnosticMarketReference;
+																				} => entry.ref !== null,
+																			);
+																			if (diagRefs.length === 0) return "—";
+																			return (
+																				<span
+																					data-testid={`diag-ev-cell-${fixture.fixture_id}`}
+																					className="inline-flex items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+																				>
+																					{diagRefs.map(({ sel, ref }) => (
+																						<span key={sel} title={formatDiagnosticReference(ref)}>
+																							{formatDiagnosticDelta(ref.raw_price_delta_pct)}
+																						</span>
+																					))}
+																				</span>
+																			);
+																		})()}
 															</TableCell>
 															<TableCell
 																className={`${TABULAR_NUMS} whitespace-nowrap text-xs`}
@@ -856,7 +890,32 @@ export function FixturesPage({ embedded = false }: { embedded?: boolean } = {}) 
 																		adverseSelectionTrap={evInt.adverse_selection_trap}
 																	/>
 																) : (
-																	<span className="text-xs text-muted-foreground">—</span>
+																	(() => {
+																		const diag =
+																			unpricedDiagnosticReference(fixture, "had", "h") ??
+																			unpricedDiagnosticReference(fixture, "had", "d") ??
+																			unpricedDiagnosticReference(fixture, "had", "a") ??
+																			(hhad ? unpricedDiagnosticReference(fixture, "hhad", "h", hhad.goal_line) : null);
+																		if (!diag) return <span className="text-xs text-muted-foreground">—</span>;
+																		const probText =
+																			diag.consensus_prob_point !== null && diag.consensus_prob_point !== undefined
+																				? `${(diag.consensus_prob_point * 100).toFixed(1)}%`
+																				: "—";
+																		return (
+																			<div
+																				data-testid={`diag-interval-cell-${fixture.fixture_id}`}
+																				title={formatDiagnosticReference(diag)}
+																				className={`flex flex-wrap items-center gap-1 rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted-foreground ${TABULAR_NUMS}`}
+																			>
+																				<DiagnosticBadge
+																					reference={diag}
+																					testid={`diag-blocking-badge-${fixture.fixture_id}`}
+																				/>
+																				<span>{probText}</span>
+																				<span>{diag.anchor_book_count}锚</span>
+																			</div>
+																		);
+																	})()
 																)}
 															</TableCell>
 															<TableCell className={secondaryColClass}>

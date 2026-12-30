@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
-from goalx_backend.betting import decision
+from goalx_backend.betting import decision, saleable
 from goalx_backend.betting.decision import build_market_bundle
 from goalx_backend.data import (
     fixtures as fx_store,
@@ -31,11 +31,14 @@ from goalx_backend.data.leagues import (
     CompetitionLiquidityTier,
     classify_competition_liquidity_tier,
 )
+from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.selection import (
     CanonicalSelectionValuation as Priced,
 )
 from goalx_backend.data.selection import (
+    Market,
     Selection,
+    Unpriced,
 )
 from goalx_backend.data.today import (
     EvIntervalView,
@@ -44,8 +47,8 @@ from goalx_backend.data.today import (
     TrajectoryPointView,
 )
 from goalx_backend.markets import SELECTIONS
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.pricing_kernel import (
-    FundamentalResidualInput,
     PricingKernelResult,
     solve_pricing_kernel,
 )
@@ -54,8 +57,6 @@ _CROSS_LINE_DIFF_MIN = 0.15
 _CROSS_LINE_DIFF_MAX = 0.85
 _TRAJECTORY_MAX_POINTS = 48
 _RESEARCH_TIMELINE_MAX_POINTS = 120
-_WEATHER_RAIN_TAU_DELTA = -0.08
-_WEATHER_WIND_TAU_DELTA = -0.05
 
 
 class ResearchViewTarget[TLab, TTimeline, TAnchor, TCard](Protocol):
@@ -427,6 +428,16 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         }
         goal_line = today.extract_goal_line(hhad_ev)
         sharp_ah_line = _sharp_ah_reference_line(inputs) if inputs is not None else None
+        _attach_diagnostic_references(
+            row,
+            kernel=kernel,
+            ref=ref,
+            inputs=inputs,
+            hhad_goal_line=goal_line,
+            hhad_odds=hhad_odds,
+            as_of_utc=as_of_utc,
+            salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+        )
         if goal_line is not None and hhad_odds:
             row.hhad_cross_line = _best_hhad_cross_line(
                 kernel,
@@ -467,25 +478,130 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                 )
 
 
-def _residual_from_deep_context(
-    ctx: kernel_reads.DeepMatchContext,
-) -> FundamentalResidualInput:
-    delta_tau = 0.0
-    if (
-        ctx.effective_precipitation_mm is not None
-        and ctx.effective_precipitation_mm >= 2.0  # noqa: PLR2004
-    ):
-        delta_tau += _WEATHER_RAIN_TAU_DELTA
-    if (
-        ctx.effective_wind_gusts_kmh is not None
-        and ctx.effective_wind_gusts_kmh >= 35.0  # noqa: PLR2004
-    ):
-        delta_tau += _WEATHER_WIND_TAU_DELTA
-    return FundamentalResidualInput(
-        delta_s=0.0,
-        delta_tau=delta_tau,
-        source="weather" if delta_tau != 0.0 else "none",
+def _backfill_existing_diagnostics(
+    row: TodayFixtureView,
+    *,
+    kernel: PricingKernelResult,
+    hhad_goal_line: float | None,
+    hhad_odds: dict[str, tuple[float, str]],
+    had_prices: dict[str, float | None],
+    anchor_books: int,
+) -> None:
+    updated: list[Selection] = []
+    for val in row.valuations:
+        if isinstance(val, Unpriced) and val.diagnostic_reference is None:
+            price: float | None = None
+            if val.market_code == "had":
+                price = had_prices.get(val.selection_code)
+            elif val.market_code == "hhad" and val.goal_line == hhad_goal_line:
+                pair = hhad_odds.get(val.selection_code)
+                price = pair[0] if pair is not None else None
+            diag = decision.build_diagnostic_reference(
+                kernel=kernel,
+                market=val.market_code,
+                code=val.selection_code,
+                price=price,
+                goal_line=val.goal_line,
+                anchor_book_count=anchor_books,
+                blocking_reason_code=val.reasons[-1] if val.reasons else "unpriced",
+            )
+            updated.append(val.model_copy(update={"diagnostic_reference": diag}))
+        else:
+            updated.append(val)
+    row.valuations = updated
+
+
+def _attach_diagnostic_references(  # noqa: PLR0913 - explicit diagnostic context
+    row: TodayFixtureView,
+    *,
+    kernel: PricingKernelResult,
+    ref: decision.Reference | None,
+    inputs: kernel_reads.KernelMarketInputs | None,
+    hhad_goal_line: float | None,
+    hhad_odds: dict[str, tuple[float, str]],
+    as_of_utc: datetime,
+    salestop_utc: datetime | None,
+) -> None:
+    """Attach read-only ``DiagnosticMarketReference`` exclusively to ``Unpriced``."""
+    anchor_books = (
+        decision.anchor_book_count_from_pages(ref.pages)
+        if ref is not None and ref.pages
+        else (
+            decision.anchor_book_count_from_inputs(inputs) if inputs is not None else 0
+        )
     )
+    had_prices: dict[str, float | None] = {
+        "h": row.jc_odds.h,
+        "d": row.jc_odds.d,
+        "a": row.jc_odds.a,
+    }
+    if row.valuations:
+        _backfill_existing_diagnostics(
+            row,
+            kernel=kernel,
+            hhad_goal_line=hhad_goal_line,
+            hhad_odds=hhad_odds,
+            had_prices=had_prices,
+            anchor_books=anchor_books,
+        )
+        return
+
+    # Fallback when decision.read_book has no quote_observations receipt yet:
+    # synthesize strictly Unpriced diagnostic rows so the desk stays observable
+    # without masquerading as certified valuations or executable EV.
+    fallback_rows: list[Selection] = []
+    reason = "missing_official_receipt"
+    effective_stop = salestop_utc if salestop_utc is not None else as_of_utc
+
+    def _append_diag(
+        market: Market, code: str, goal_line: float | None, price: float
+    ) -> None:
+        diag = decision.build_diagnostic_reference(
+            kernel=kernel,
+            market=market,
+            code=code,
+            price=price,
+            goal_line=goal_line,
+            anchor_book_count=anchor_books,
+            blocking_reason_code=reason,
+        )
+        fallback_rows.append(
+            Unpriced(
+                status="unpriced",
+                fixture_id=row.fixture_id,
+                market_code=market,
+                selection_code=code,
+                goal_line=goal_line,
+                valuation_id=(
+                    f"diag:{row.fixture_id}:{market}:{code}:{goal_line}:{price}"
+                ),
+                quote_version="diagnostic-fallback",
+                calibration_version=None,
+                policy_version=saleable.STRICT.version,
+                evidence_grade=EvidenceGrade.QUARANTINED,
+                model_version=calibrated.MODEL,
+                data_version="diagnostic-fallback",
+                decision_cutoff_utc=as_of_utc,
+                quote_published_at_utc=None,
+                local_received_at_utc=as_of_utc,
+                quote_confirmed_at_utc=None,
+                reference_anchor_at_utc=None,
+                effective_salestop_utc=effective_stop,
+                reasons=(reason,),
+                diagnostic_reference=diag,
+            )
+        )
+
+    for sel in SELECTIONS:
+        odd = had_prices.get(sel)
+        if odd is not None and math.isfinite(odd) and odd > 1.0:
+            _append_diag("had", sel, None, odd)
+    if hhad_goal_line is not None and hhad_odds:
+        for sel in SELECTIONS:
+            pair = hhad_odds.get(sel)
+            if pair is not None and math.isfinite(pair[0]) and pair[0] > 1.0:
+                _append_diag("hhad", sel, hhad_goal_line, pair[0])
+    row.valuations = fallback_rows
 
 
 def _timeline_events(

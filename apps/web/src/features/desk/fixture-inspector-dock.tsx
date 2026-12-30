@@ -10,9 +10,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { fetchFixtureResearch } from "../../api/goalx";
-import { EligibilityBadge, isPickable, OddsButton, oddsText, SELECTIONS } from "../../components/had-quote-ui";
+import {
+	DiagnosticBadge,
+	EligibilityBadge,
+	isPickable,
+	OddsButton,
+	oddsText,
+	SELECTIONS,
+} from "../../components/had-quote-ui";
 import { useHadBasket } from "../../features/betting";
 import { fixtureResearchKey } from "../../lib/query-keys";
+import {
+	type DiagnosticMarketReference,
+	formatDiagnosticDelta,
+	formatDiagnosticReference,
+	unpricedDiagnosticReference,
+} from "../../lib/selection-valuation";
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
 import { useNow } from "../../lib/use-now";
 import { useWorkstation } from "../../lib/workstation-store";
@@ -119,6 +132,39 @@ export function FixtureInspectorDock() {
 								{SELECTIONS.map((sel) => `${SELECTION_LABELS[sel]} ${pct(data.fair_prob?.[sel], 1)}`).join(" · ")}
 							</p>
 						) : null}
+						{(() => {
+							const hadDiags = SELECTIONS.map((sel) => ({
+								sel,
+								ref: unpricedDiagnosticReference(data, "had", sel),
+							})).filter(
+								(entry): entry is { sel: (typeof SELECTIONS)[number]; ref: DiagnosticMarketReference } =>
+									entry.ref !== null,
+							);
+							const primaryDiag = hadDiags[0]?.ref ?? null;
+							if (!primaryDiag) return null;
+							return (
+								<div
+									data-testid="inspector-diagnostic-ref"
+									className={`space-y-1 rounded border border-border bg-surface-2 p-2 text-[11px] text-muted-foreground ${TABULAR_NUMS}`}
+								>
+									<div className="flex items-center justify-between gap-1">
+										<DiagnosticBadge reference={primaryDiag} testid="inspector-blocking-badge" />
+										<span>{primaryDiag.anchor_book_count} 锚 · 只读诊断</span>
+									</div>
+									<div className="flex flex-wrap gap-1.5">
+										{hadDiags.map(({ sel, ref }) => (
+											<span key={sel} title={formatDiagnosticReference(ref)}>
+												{SELECTION_LABELS[sel]}{" "}
+												{ref.consensus_prob_point !== null && ref.consensus_prob_point !== undefined
+													? `${(ref.consensus_prob_point * 100).toFixed(1)}%`
+													: "—"}{" "}
+												({formatDiagnosticDelta(ref.raw_price_delta_pct)})
+											</span>
+										))}
+									</div>
+								</div>
+							);
+						})()}
 						<div className="flex gap-1.5">
 							{SELECTIONS.map((sel) => (
 								<OddsButton

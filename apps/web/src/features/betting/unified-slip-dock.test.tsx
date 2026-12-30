@@ -981,3 +981,69 @@ it("keeps a legacy draft without inferring a price, requires explicit revaluatio
 	await waitFor(() => expect(submit).toBeEnabled());
 	expect(screen.getByTestId("unified-slip-legs")).toHaveTextContent("EV下界 +5.00%");
 });
+
+it("refuses Unpriced valuations carrying diagnostic_reference and blocks submit/Kelly", async () => {
+	const clock = "2026-12-30T08:00:00Z";
+	basketActions.setHadLegs([
+		{
+			fixture_id: 1,
+			match_code: "早001",
+			home_team: "A",
+			away_team: "B",
+			kickoff_utc: "2099-12-26T10:10:00Z",
+			selection: "h",
+			odds: 1.92,
+			single_eligible: true,
+			request_id: "unpriced-diag",
+			probability: null,
+		},
+	]);
+	basketActions.setStake("100");
+	renderDock();
+	const submit = await screen.findByTestId("unified-slip-submit");
+	expect(submit).toBeDisabled();
+	server.use(
+		http.get("*/api/v1/fixtures/1/research", () =>
+			HttpResponse.json({
+				fixture_id: 1,
+				valuations: [
+					{
+						status: "unpriced",
+						fixture_id: 1,
+						market_code: "had",
+						selection_code: "h",
+						goal_line: null,
+						valuation_id: "diag-1",
+						quote_version: "q1",
+						calibration_version: null,
+						policy_version: "strict_change_5m",
+						evidence_grade: "A_STRICT_LIVE_PIT",
+						model_version: "m1-joint-v1",
+						data_version: "d1",
+						decision_cutoff_utc: clock,
+						quote_published_at_utc: clock,
+						local_received_at_utc: clock,
+						quote_confirmed_at_utc: clock,
+						reference_anchor_at_utc: clock,
+						effective_salestop_utc: "2099-12-26T10:10:00Z",
+						reasons: ["calibration_missing"],
+						diagnostic_reference: {
+							scope: "diagnostic_only_never_actionable",
+							consensus_prob_point: 0.56,
+							raw_price_delta_pct: 0.0752,
+							anchor_book_count: 2,
+							blocking_reason_code: "calibration_missing",
+						},
+					},
+				],
+			}),
+		),
+	);
+	await waitFor(() => expect(screen.getByText("重新估值")).toBeEnabled());
+	fireEvent.click(screen.getByText("重新估值"));
+	await waitFor(() => expect(submit).toBeDisabled());
+	fireEvent.click(screen.getByTestId("unified-slip-kelly-btn"));
+	expect(await screen.findByText("请先重新估值，再试算凯利。")).toBeInTheDocument();
+	expect(screen.queryByTestId("unified-slip-kelly-result")).not.toBeInTheDocument();
+	expect(screen.getByTestId("unified-slip-legs")).not.toHaveTextContent("+7.5%");
+});
