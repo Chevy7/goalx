@@ -21,7 +21,8 @@ import {
 } from "./lib/route-search";
 
 const OpsSentinelSync = lazy(() => import("./features/ops").then((m) => ({ default: m.OpsSentinelSync })));
-const DeskPage = lazy(() => import("./pages/desk-page").then((m) => ({ default: m.DeskPage })));
+const loadDeskPage = () => import("./pages/desk-page");
+const DeskPage = lazy(() => loadDeskPage().then((m) => ({ default: m.DeskPage })));
 const FixtureResearchPage = lazy(() =>
 	import("./pages/fixture-research-page").then((m) => ({ default: m.FixtureResearchPage })),
 );
@@ -54,6 +55,7 @@ const indexRoute = createRoute({
 	path: "/",
 	validateSearch: validateEmptySearch,
 	beforeLoad: () => {
+		void loadDeskPage().catch(() => {});
 		throw redirect({ to: "/desk", search: { view: "tape" } });
 	},
 });

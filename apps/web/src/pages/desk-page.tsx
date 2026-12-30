@@ -7,9 +7,9 @@ import { FixtureInspectorDock } from "../features/desk";
 import { selectUnifiedLegs, useBasket } from "../lib/basket-store";
 import { type DeskPoolGame, type DeskSearch, type DeskView, sanitizeDeskSearchForView } from "../lib/route-search";
 import { workstationActions } from "../lib/workstation-store";
+import { FixturesPage } from "./fixtures-page";
 
 const OverviewPage = lazy(() => import("./overview-page").then((m) => ({ default: m.OverviewPage })));
-const FixturesPage = lazy(() => import("./fixtures-page").then((m) => ({ default: m.FixturesPage })));
 const MarketPoolPage = lazy(() => import("./market-pool-page").then((m) => ({ default: m.MarketPoolPage })));
 const MarketPool4Page = lazy(() => import("./market-pool4-page").then((m) => ({ default: m.MarketPool4Page })));
 

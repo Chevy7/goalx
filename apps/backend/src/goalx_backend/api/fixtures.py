@@ -60,6 +60,7 @@ from goalx_backend.data.today import (
     build_today_view,
 )
 from goalx_backend.db import atomic
+from goalx_backend.db import connect as db_connect
 from goalx_backend.evaluation import bucket_face, live_pricing
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling import calibrated, team_align
@@ -360,7 +361,7 @@ def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
 )
 def get_today_fixtures(  # noqa: PLR0913
     request: Request,
-    db: DbDep,
+    db: ReadOnlyDbDep,
     date: Annotated[
         date_ | None, Query(description="起始业务日(北京日期, 默认今天)")
     ] = None,
@@ -439,9 +440,48 @@ def get_today_fixtures(  # noqa: PLR0913
     rows = today.cached_live_today_rows(
         cache_key,
         _build_pre_venue,
-        ttl_seconds=300.0 if window == "day" else 30.0,
+        ttl_seconds=300.0 if window == "day" else 60.0,
     )
     return _filter_rows_by_venue(rows, venue)
+
+
+def prewarm_live_today_cache(settings: Settings) -> None:
+    """Populate the default homepage `/fixtures/today` cache entry using readonly DB."""
+    start = fx_store.business_date_or_today(None)
+    moment, moment_iso = _resolve_as_of(None)
+    utc_start = (moment - timedelta(hours=2)).isoformat(timespec="seconds")
+    utc_end = (moment + timedelta(hours=24)).isoformat(timespec="seconds")
+    conn = db_connect(settings.db_path, readonly=True)
+    try:
+        cache_key = _live_today_cache_key(
+            conn,
+            settings,
+            start=start,
+            days=3,
+            window="24h",
+            normalized_leagues=(),
+            include_all_markets=False,
+        )
+        today.cached_live_today_rows(
+            cache_key,
+            lambda: _build_today_pre_venue(
+                conn,
+                settings,
+                start=start,
+                days=3,
+                eff_days=3,
+                moment=moment,
+                moment_iso=moment_iso,
+                as_of=None,
+                utc_start=utc_start,
+                utc_end=utc_end,
+                comp_list=None,
+                include_all_markets=False,
+            ),
+            ttl_seconds=60.0,
+        )
+    finally:
+        conn.close()
 
 
 @router.get(
@@ -452,7 +492,7 @@ def get_today_fixtures(  # noqa: PLR0913
 )
 def get_no_candidate_attribution(
     request: Request,
-    db: DbDep,
+    db: ReadOnlyDbDep,
     date: Annotated[
         date_ | None, Query(description="起始业务日(北京日期, 默认今天)")
     ] = None,

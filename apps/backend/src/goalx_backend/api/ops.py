@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import sqlite3
 import threading
 import time
 from dataclasses import asdict
@@ -22,7 +23,8 @@ from goalx_backend.api.deps import (
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import jc_srct_identity, ops_sentinel
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import connect as db_connect
+from goalx_backend.db import connect_research, utc_now_iso
 from goalx_backend.evaluation import anchor_sentinel
 
 router = APIRouter(tags=["ops"])
@@ -371,6 +373,31 @@ def get_ops_sentinel(
     finally:
         store.close()
     return OpsSentinelView.model_validate(payload)
+
+
+def prewarm_ops_sentinel_cache(settings: Settings) -> None:
+    """Populate slow-moving `/ops/sentinel` adjudication counts via readonly DBs."""
+    conn: sqlite3.Connection | None = None
+    rconn: sqlite3.Connection | None = None
+    store: CorpusStore | None = None
+    try:
+        conn = db_connect(settings.db_path, readonly=True)
+        if settings.research_db_path.exists():
+            rconn = connect_research(settings.research_db_path, readonly=True)
+        store = CorpusStore(settings.corpus_root)
+        ops_sentinel.ops_sentinel_snapshot(
+            conn,
+            rconn if rconn is not None else conn,
+            store,
+            settings,
+        )
+    finally:
+        if store is not None:
+            store.close()
+        if rconn is not None:
+            rconn.close()
+        if conn is not None:
+            conn.close()
 
 
 @router.get(

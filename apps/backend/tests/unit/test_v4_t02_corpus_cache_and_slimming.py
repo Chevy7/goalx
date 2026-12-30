@@ -904,3 +904,299 @@ def test_single_flight_live_cache_propagates_leader_exception() -> None:
         assert calls == 1
     finally:
         today.reset_live_today_cache()
+
+
+def test_pool_listings_two_step_lookup_and_source_match_id_index(
+    tmp_path: Path,
+) -> None:
+    """pool_listings_for_fixtures deduplicates/orders and uses the new index."""
+    from goalx_backend import db as db_mod
+    from goalx_backend import migrations, storage_schemas
+    from goalx_backend.data import pool as pool_store
+    from goalx_backend.storage_layout import StorageLayout
+
+    # 1) Legacy v80 migration path
+    legacy_path = tmp_path / "legacy.db"
+    conn = db_mod.connect(legacy_path)
+    try:
+        db_mod.migrate(conn)
+        conn.execute("DROP INDEX IF EXISTS idx_pool_matches_source_match_id")
+        conn.commit()
+        assert migrations.v80_post_iteration_needs_upgrade(conn) is True
+        migrations.ensure_v80_post_iteration_schema(conn)
+        conn.commit()
+        assert migrations.v80_post_iteration_needs_upgrade(conn) is False
+        plan = " ".join(
+            str(tuple(r))
+            for r in conn.execute(
+                "EXPLAIN QUERY PLAN "
+                "SELECT pm.source_match_id, pp.market_code, pp.period_no, pm.match_seq "
+                "FROM pool_matches pm "
+                "JOIN pool_periods pp ON pp.id = pm.pool_period_id "
+                "WHERE pm.source_match_id IN ('2043770') "
+                "AND pm.euro_odds_h IS NULL AND pm.euro_odds_d IS NULL "
+                "AND pm.euro_odds_a IS NULL"
+            ).fetchall()
+        )
+        assert "idx_pool_matches_source_match_id" in plan
+    finally:
+        conn.close()
+
+    # 2) v2 storage_schemas path + multi-period ordering/dedup/Aoke exclusion
+    layout = StorageLayout(state_root=tmp_path / "v2")
+    storage_schemas.init_storage_v2(layout)
+    v2_conn = db_mod.connect(layout.workstation_db_path)
+    try:
+        assert any(
+            "idx_pool_matches_source_match_id" in ddl
+            for ddl in storage_schemas._CATALOG_INDEX_DDL
+        )
+        from goalx_backend.data import fixtures as fx_store
+
+        comp_id = fx_store.upsert_competition(v2_conn, "英超")
+        h_id = fx_store.upsert_team(v2_conn, "主队A")
+        a_id = fx_store.upsert_team(v2_conn, "客队A")
+        fid = fx_store.upsert_fixture(
+            v2_conn, comp_id, "2026-12-30T19:00:00+00:00", h_id, a_id
+        )
+        v2_conn.execute(
+            "INSERT INTO match_codes (fixture_id, kind, business_date, code, "
+            "source_match_id) VALUES "
+            "(?, 'jingcai', '2026-12-30', '周三001', '2043770')",
+            (fid,),
+        )
+        # Newer period + older period + Aoke collision (non-null euro_odds_h)
+        v2_conn.execute(
+            "INSERT INTO pool_periods (market_code, period_no) "
+            "VALUES ('ttt14', '26199')"
+        )
+        p_old = int(v2_conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        v2_conn.execute(
+            "INSERT INTO pool_periods (market_code, period_no) "
+            "VALUES ('ttt14', '26200')"
+        )
+        p_new = int(v2_conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        v2_conn.execute(
+            "INSERT INTO pool_periods (market_code, period_no) "
+            "VALUES ('ttt14', '26201')"
+        )
+        p_aoke = int(v2_conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        v2_conn.execute(
+            "INSERT INTO pool_matches (pool_period_id, match_seq, source_match_id, "
+            "kickoff_utc, home_team, away_team) VALUES "
+            "(?, 5, '2043770', '2026-12-30T19:00:00+00:00', '主队A', '客队A'), "
+            "(?, 2, '2043770', '2026-12-30T19:00:00+00:00', '主队A', '客队A')",
+            (p_old, p_new),
+        )
+        v2_conn.execute(
+            "INSERT INTO pool_matches (pool_period_id, match_seq, source_match_id, "
+            "kickoff_utc, home_team, away_team, euro_odds_h) VALUES "
+            "(?, 1, '2043770', '2026-12-30T19:00:00+00:00', '主队A', '客队A', 1.85)",
+            (p_aoke,),
+        )
+        v2_conn.commit()
+        listings = pool_store.pool_listings_for_fixtures(v2_conn, [fid, 999999])
+        assert listings == {
+            fid: [
+                {"game": "ttt14", "period": "26200", "slot_no": 2},
+                {"game": "ttt14", "period": "26199", "slot_no": 5},
+            ]
+        }
+        plan_v2 = " ".join(
+            str(tuple(r))
+            for r in v2_conn.execute(
+                "EXPLAIN QUERY PLAN "
+                "SELECT pm.source_match_id, pp.market_code, pp.period_no, pm.match_seq "
+                "FROM pool_matches pm "
+                "JOIN pool_periods pp ON pp.id = pm.pool_period_id "
+                "WHERE pm.source_match_id IN ('2043770') "
+                "AND pm.euro_odds_h IS NULL AND pm.euro_odds_d IS NULL "
+                "AND pm.euro_odds_a IS NULL"
+            ).fetchall()
+        )
+        assert "idx_pool_matches_source_match_id" in plan_v2
+    finally:
+        v2_conn.close()
+
+
+def test_sporttery_snapshot_watermark_uses_pk_tail_and_updates(tmp_path: Path) -> None:
+    """Watermark tracks inserts on odds_snapshots/sale_statuses/quote_observations."""
+    from goalx_backend import db as db_mod
+    from goalx_backend.data import fixtures as fx_store
+
+    db_path = tmp_path / "wm.db"
+    conn = db_mod.connect(db_path)
+    try:
+        db_mod.migrate(conn)
+        comp_id = fx_store.upsert_competition(conn, "英超")
+        h_id = fx_store.upsert_team(conn, "H")
+        a_id = fx_store.upsert_team(conn, "A")
+        fid = fx_store.upsert_fixture(
+            conn, comp_id, "2026-12-30T19:00:00+00:00", h_id, a_id
+        )
+        conn.commit()
+
+        wm0 = fx_store.sporttery_snapshot_watermark(conn)
+        assert "os:0::" in wm0
+        assert "ss:0::" in wm0
+        assert "qo:0:" in wm0
+
+        t1 = "2026-12-30T08:00:00+00:00"
+        conn.execute(
+            "INSERT INTO odds_snapshots (fixture_id, market_code, selection_code, "
+            "source, odds, captured_at, observed_at, created_at) "
+            "VALUES (?, 'had', 'h', 'sporttery', 1.85, ?, ?, ?)",
+            (fid, t1, t1, t1),
+        )
+        wm1 = fx_store.sporttery_snapshot_watermark(conn)
+        assert wm1 != wm0
+
+        conn.execute(
+            "INSERT INTO sale_statuses (fixture_id, market_code, sale_state, "
+            "observed_at, created_at) VALUES (?, 'had', 'on_sale', ?, ?)",
+            (fid, t1, t1),
+        )
+        wm2 = fx_store.sporttery_snapshot_watermark(conn)
+        assert wm2 != wm1
+
+        conn.execute(
+            "INSERT INTO quote_observations (source, observed_at, parse_version, "
+            "raw_sha256, created_at) VALUES ('sporttery', ?, 'v1', 'abc', ?)",
+            (t1, t1),
+        )
+        wm3 = fx_store.sporttery_snapshot_watermark(conn)
+        assert wm3 != wm2
+
+        for sql in (
+            (
+                "SELECT id, COALESCE(observed_at, ''), COALESCE(captured_at, '') "
+                "FROM odds_snapshots ORDER BY id DESC LIMIT 1"
+            ),
+            (
+                "SELECT id, COALESCE(observed_at, ''), COALESCE(sale_state, '') "
+                "FROM sale_statuses ORDER BY id DESC LIMIT 1"
+            ),
+            (
+                "SELECT id, COALESCE(observed_at, '') "
+                "FROM quote_observations ORDER BY id DESC LIMIT 1"
+            ),
+        ):
+            plan = " ".join(
+                str(tuple(r))
+                for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall()
+            )
+            # SQLite prints `SCAN <table>` for a rowid B-tree reverse walk with
+            # `ORDER BY id DESC LIMIT 1`; verify no sort B-tree is materialized.
+            assert "USE TEMP B-TREE" not in plan
+            assert "ORDER BY" not in plan
+    finally:
+        conn.close()
+
+
+def test_srct_shift_watermark_tracks_raw_artifacts_insert_replace_delete(
+    tmp_path: Path,
+) -> None:
+    """srct_shift_watermark tracks insert, non-tail upsert, replace, and delete."""
+    from goalx_backend.data import corpus_store as cs_mod
+
+    corpus_root = tmp_path / "corpus_ra"
+    store = CorpusStore(corpus_root)
+    try:
+        ckpt = store._checkpoint()
+        wm0 = cs_mod.srct_shift_watermark(corpus_root)
+        assert "ra:0:" in wm0
+
+        ckpt.execute(
+            "INSERT INTO raw_artifacts (provider, dataset, key, sha256, path, "
+            "byte_size, fetched_at) VALUES "
+            "('srct', 'odds', 'k1', 'h1', 'p1', 10, '2026-12-30T08:00:00+00:00'), "
+            "('srct', 'odds', 'k2', 'h2', 'p2', 10, '2026-12-30T08:01:00+00:00')"
+        )
+        ckpt.commit()
+        wm1 = cs_mod.srct_shift_watermark(corpus_root)
+        assert wm1 != wm0
+        assert "ra:2:2026-12-30T08:01:00+00:00" in wm1
+
+        # Non-tail in-place ON CONFLICT DO UPDATE (same shape as CorpusStore.ingest_raw)
+        ckpt.execute(
+            "INSERT INTO raw_artifacts (provider, dataset, key, sha256, path, "
+            "byte_size, fetched_at) VALUES "
+            "('srct', 'odds', 'k1', 'h1b', 'p1', 12, '2026-12-30T08:05:00+00:00') "
+            "ON CONFLICT(provider, dataset, key) DO UPDATE SET "
+            "sha256=excluded.sha256, path=excluded.path, "
+            "byte_size=excluded.byte_size, fetched_at=excluded.fetched_at"
+        )
+        ckpt.commit()
+        wm2 = cs_mod.srct_shift_watermark(corpus_root)
+        assert wm2 != wm1
+        assert "ra:2:2026-12-30T08:05:00+00:00" in wm2
+
+        ckpt.execute(
+            "INSERT OR REPLACE INTO raw_artifacts (provider, dataset, key, sha256, "
+            "path, byte_size, fetched_at) VALUES "
+            "('srct', 'odds', 'k1', 'h1c', 'p1', 14, '2026-12-30T08:10:00+00:00')"
+        )
+        ckpt.commit()
+        wm3 = cs_mod.srct_shift_watermark(corpus_root)
+        assert wm3 != wm2
+        assert "ra:2:2026-12-30T08:10:00+00:00" in wm3
+
+        ckpt.execute(
+            "DELETE FROM raw_artifacts WHERE provider='srct' AND dataset='odds'"
+        )
+        ckpt.commit()
+        wm4 = cs_mod.srct_shift_watermark(corpus_root)
+        assert wm4 != wm3
+        assert "ra:0:" in wm4
+
+        plan = " ".join(
+            str(tuple(r))
+            for r in ckpt.execute(
+                "EXPLAIN QUERY PLAN "
+                "SELECT COUNT(*), COALESCE(MAX(fetched_at), '') FROM raw_artifacts"
+            ).fetchall()
+        )
+        assert "idx_raw_artifacts_fetched_at" in plan
+    finally:
+        store.close()
+
+
+def test_spa_assets_immutable_cache_and_index_no_cache(tmp_path: Path) -> None:
+    """/assets/* bundles carry immutable cache headers while / stays no-cache."""
+    from fastapi.testclient import TestClient
+
+    from goalx_backend import db as db_mod
+    from goalx_backend.main import create_app
+
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        "<html><body>ok</body></html>", encoding="utf-8"
+    )
+    (assets_dir / "index-abc123.js").write_text("console.log('ok');", encoding="utf-8")
+
+    db_path = tmp_path / "app.db"
+    conn = db_mod.connect(db_path)
+    db_mod.migrate(conn)
+    conn.close()
+
+    settings = Settings(
+        _env_file=None,
+        db_path=db_path,
+        corpus_root=tmp_path / "corpus",
+        web_dist_dir=dist_dir,
+        enable_embedded_scheduler=False,
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        r_index = client.get("/")
+        assert r_index.status_code == 200
+        assert r_index.headers.get("cache-control") == "no-cache"
+
+        r_asset = client.get("/assets/index-abc123.js")
+        assert r_asset.status_code == 200
+        assert (
+            r_asset.headers.get("cache-control")
+            == "public, max-age=31536000, immutable"
+        )
