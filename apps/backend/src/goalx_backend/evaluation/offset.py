@@ -8,13 +8,15 @@ fallback. A development signal still needs matrix, tail and calibration review.
 from __future__ import annotations
 
 import math
+import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 
 import numpy as np
 from scipy.special import softmax
 
-from goalx_backend.data import news
+from goalx_backend.data import news, player_impact
 from goalx_backend.data.research_ledger import Access
 from goalx_backend.evaluation.challenge import (
     NON_INFERIOR,
@@ -48,6 +50,7 @@ class Sample:
     features: tuple[float, ...]
     news_delta: tuple[float, ...] | None
     result: int
+    lineup_delta: player_impact.LineupReplacementDelta | None = None
 
 
 def _probs(grid: ScoreMatrix, line: int | None) -> Triple:
@@ -121,6 +124,28 @@ def sample(
     ):
         shock = news.shock(sheet, history, trial.features_at)
     return Sample(trial, base, raw, features, shock, result)
+
+
+def attach_player_impact(
+    row: Sample,
+    sheet: news.Sheet | None,
+    impact_conn: sqlite3.Connection,
+    *,
+    effective_salestop: datetime | None = None,
+) -> Sample:
+    """Attach PIT-clean Source T ``srct_player_impact`` delta to an M4 sample."""
+    if sheet is None or sheet.sid != row.trial.key.sid:
+        return row
+    delta = player_impact.query_lineup_replacement_delta(
+        impact_conn,
+        sheet,
+        row.trial.features_at,
+        effective_salestop_utc=effective_salestop,
+    )
+    if delta is None:
+        return replace(row, lineup_delta=None)
+    news_delta = row.news_delta if row.news_delta is not None else delta.as_features()
+    return replace(row, news_delta=news_delta, lineup_delta=delta)
 
 
 def _inputs(rows: Sequence[Sample], full: bool) -> tuple[Array, Array]:

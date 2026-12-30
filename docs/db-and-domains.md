@@ -54,6 +54,7 @@
 | `cost_ledger` | 成本台账 | category+note 是口径维度（llm_call 的 note=model/surface/purpose） | append |
 | `srct_coach_tenures` | 源T 教练任期 silver（票 09） | coach_id=playerInfo id（钉①）；coach_key=英文名优先缺则 id（钉②）；coachCount 竞赛分行折总分行；表内容=语料确定性投影 | 幂等（DELETE+INSERT 全量重建） |
 | `srct_club_seasons` | 源T 逐季队籍枚举 silver（票 09） | matchResult arrTeam=当季全枚举，按构造完整（无 TM 现役名单快照缺口） | 幂等（DELETE+INSERT 全量重建） |
+| `srct_player_impact` | 源T 球员在场冲击 catalog（v4 票 07） | 零赔率独立特征：仅消费源 T 深度阵容/换人（含 `changePlayer.offPlayer.id`）/红牌/运动战 `npxG`，严格前向累积近 90 天先发权重、岭回归正则化净攻防贡献与新秀不确定标记，支撑 M4 `T-60m` 正式首发替换冲击 | 可重建（`catalog` 域 upsert） |
 | `prematch_standings` | 赛前积分榜派生面（edge-deep 票 12 / E-48 H13） | 内容 PIT：特征值=fixture_universe 已结算赛果确定性重建（12h 赛日窗，构造性永不前视）；match_analysis 快照只作构建期 cross-validation（逐格 ≥0.90，fail→quarantine 记 face_derive_state）；observed_at 不作准入键仅随行 audit；首版准入=票 29 点名联赛集 2023-24 起 | 幂等（DELETE+INSERT 全量重建） |
 
 ### modelling 域
@@ -406,6 +407,9 @@ erDiagram
     }
     srct_coach_tenures {
         INTEGER id PK
+    }
+    srct_player_impact {
+        TEXT sid PK
     }
     strategy_versions {
         INTEGER id PK
@@ -1533,6 +1537,35 @@ NULL 不写假 0（F2/F3/F6）。
 
 唯一键 `UNIQUE(`coach_id`, `team_id`, `date_from`)`
 <!-- schema-doc:END:table:srct_coach_tenures -->
+
+<!-- schema-doc:BEGIN:table:srct_player_impact -->
+#### `srct_player_impact`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `sid` | TEXT | PK，NOT NULL |
+| `player_id` | TEXT | PK，NOT NULL |
+| `team_name` | TEXT | NOT NULL |
+| `side` | TEXT | NOT NULL |
+| `position` | TEXT | NOT NULL，DEFAULT '' |
+| `kickoff_utc` | TEXT | NOT NULL |
+| `minutes_played` | INTEGER | NOT NULL |
+| `started` | INTEGER | NOT NULL |
+| `on_pitch_net_npxg_per90` | REAL | NOT NULL |
+| `on_pitch_net_goals_per90` | REAL | NOT NULL |
+| `rolling_90d_matches` | INTEGER | NOT NULL |
+| `rolling_90d_minutes` | INTEGER | NOT NULL |
+| `rolling_90d_starter_minutes` | INTEGER | NOT NULL |
+| `rolling_90d_starter_share` | REAL | NOT NULL |
+| `impact_score` | REAL | NOT NULL |
+| `impact_uncertainty` | REAL | NOT NULL |
+| `rookie_or_unknown_prior` | INTEGER | NOT NULL |
+| `red_minutes_exposed` | INTEGER | NOT NULL |
+| `source_version` | TEXT | NOT NULL |
+| `materialized_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`sid`, `player_id`)`
+<!-- schema-doc:END:table:srct_player_impact -->
 <!-- schema-doc:BEGIN:table:srct_club_seasons -->
 #### `srct_club_seasons`
 

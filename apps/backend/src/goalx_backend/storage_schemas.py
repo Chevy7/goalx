@@ -2,7 +2,7 @@
 """
 Three pure STRICT SQLite domain baseline schemas (D-6 / Ditto ADR 0024).
 
-Partitions all 154 unique GoalX domain tables cleanly by RPO:
+Partitions all 155 unique GoalX domain tables cleanly by RPO:
 - ``workstation.sqlite`` (RPO=0, ``synchronous=FULL``)
 - ``reference.sqlite`` (RPO=0, ``synchronous=FULL``; includes migrated
   ``jc_identity_adjudications`` and ``jc_srct_manual_variants``)
@@ -301,6 +301,7 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "srct_deep_backfill_days",
         "srct_live_sid_partitions",
         "srct_night_summaries",
+        "srct_player_impact",
         "srct_remat_lock",
         "srct_remat_lock_takeovers",
         "srct_remat_state",
@@ -339,6 +340,39 @@ _RAG_EMBEDDINGS_TABLE_DDL: Final[str] = (
 _RAG_EMBEDDINGS_INDEX_DDL: Final[str] = (
     "CREATE INDEX IF NOT EXISTS ix_rag_embeddings_ns_model\n"
     "            ON rag_embeddings (namespace, model_id)"
+)
+_SRCT_PLAYER_IMPACT_TABLE_DDL: Final[str] = (
+    "CREATE TABLE IF NOT EXISTS srct_player_impact (\n"
+    "    sid TEXT NOT NULL,\n"
+    "    player_id TEXT NOT NULL,\n"
+    "    team_name TEXT NOT NULL,\n"
+    "    side TEXT NOT NULL CHECK (side IN ('home', 'away')),\n"
+    "    position TEXT NOT NULL DEFAULT '',\n"
+    "    kickoff_utc TEXT NOT NULL,\n"
+    "    minutes_played INTEGER NOT NULL CHECK (minutes_played >= 0 AND minutes_played <= 120),\n"
+    "    started INTEGER NOT NULL CHECK (started IN (0, 1)),\n"
+    "    on_pitch_net_npxg_per90 REAL NOT NULL,\n"
+    "    on_pitch_net_goals_per90 REAL NOT NULL,\n"
+    "    rolling_90d_matches INTEGER NOT NULL CHECK (rolling_90d_matches >= 0),\n"
+    "    rolling_90d_minutes INTEGER NOT NULL CHECK (rolling_90d_minutes >= 0),\n"
+    "    rolling_90d_starter_minutes INTEGER NOT NULL CHECK (rolling_90d_starter_minutes >= 0),\n"
+    "    rolling_90d_starter_share REAL NOT NULL CHECK (rolling_90d_starter_share >= 0 AND rolling_90d_starter_share <= 1),\n"
+    "    impact_score REAL NOT NULL,\n"
+    "    impact_uncertainty REAL NOT NULL CHECK (impact_uncertainty >= 0),\n"
+    "    rookie_or_unknown_prior INTEGER NOT NULL CHECK (rookie_or_unknown_prior IN (0, 1)),\n"
+    "    red_minutes_exposed INTEGER NOT NULL CHECK (red_minutes_exposed >= 0),\n"
+    "    source_version TEXT NOT NULL,\n"
+    "    materialized_at TEXT NOT NULL,\n"
+    "    PRIMARY KEY (sid, player_id)\n"
+    ") STRICT"
+)
+_SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL: Final[str] = (
+    "CREATE INDEX IF NOT EXISTS idx_srct_player_impact_player_kickoff\n"
+    "    ON srct_player_impact (player_id, kickoff_utc)"
+)
+_SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL: Final[str] = (
+    "CREATE INDEX IF NOT EXISTS idx_srct_player_impact_team_kickoff\n"
+    "    ON srct_player_impact (team_name, kickoff_utc)"
 )
 
 DOMAIN_TABLES: Final[dict[StorageDomain, frozenset[str]]] = {
@@ -581,6 +615,7 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS srct_deep_backfill_days (\n    day TEXT PRIMARY KEY,\n    endpoints TEXT NOT NULL,\n    recorded_at TEXT NOT NULL\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_live_sid_partitions (\n    sid TEXT PRIMARY KEY,\n    season TEXT NOT NULL,\n    competition TEXT NOT NULL,\n    emitted_at TEXT NOT NULL\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_night_summaries (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    night_date TEXT NOT NULL,\n    started_at TEXT NOT NULL,\n    ended_at TEXT NOT NULL,\n    stop_reason TEXT NOT NULL,\n    dates_attempted INTEGER NOT NULL,\n    dates_done INTEGER NOT NULL,\n    dates_not_found INTEGER NOT NULL,\n    pending_before INTEGER NOT NULL,\n    pending_after INTEGER NOT NULL,\n    requests INTEGER NOT NULL,\n    raw_new INTEGER NOT NULL,\n    parsed_ok INTEGER NOT NULL,\n    bronze_repaired INTEGER NOT NULL,\n    xg_matches INTEGER NOT NULL,\n    parse_failed_count INTEGER NOT NULL,\n    failed_count INTEGER NOT NULL,\n    failed_json TEXT NOT NULL,\n    budget_cap INTEGER NOT NULL\n) STRICT",
+    _SRCT_PLAYER_IMPACT_TABLE_DDL,
     "CREATE TABLE IF NOT EXISTS srct_remat_lock (\n    id INTEGER PRIMARY KEY CHECK (id = 1),\n    holder_pid INTEGER NOT NULL,\n    started_at TEXT NOT NULL,\n    run_token TEXT\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_remat_lock_takeovers (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    taken_at TEXT NOT NULL,\n    new_holder_pid INTEGER NOT NULL,\n    new_holder_run_token TEXT,\n    old_holder_pid INTEGER,\n    old_started_at TEXT,\n    old_run_token TEXT,\n    reason TEXT NOT NULL\n) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_remat_state (\n    id INTEGER PRIMARY KEY CHECK (id = 1),\n    watermark TEXT NOT NULL,\n    last_rowid INTEGER NOT NULL,\n    bronze_sid_counts TEXT NOT NULL,\n    updated_at TEXT NOT NULL,\n    pending_repairs TEXT NOT NULL DEFAULT '[]',\n    repair_seq INTEGER NOT NULL DEFAULT 0\n) STRICT",
@@ -637,6 +672,8 @@ _CATALOG_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_srcb_change_rows_lookup\n            ON srcb_change_rows(mid, pid, minutes_before)",
     "CREATE INDEX IF NOT EXISTS idx_srct_coach_tenures_key\n        ON srct_coach_tenures (coach_key)",
     "CREATE INDEX IF NOT EXISTS idx_srct_coach_tenures_team\n        ON srct_coach_tenures (team_id, date_from)",
+    _SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL,
+    _SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_tm_coach_tenures_club\n        ON tm_coach_tenures (club_tm_id, date_from)",
     "CREATE INDEX IF NOT EXISTS idx_understat_matches_lookup\n            ON understat_matches(league, season, datetime_utc)",
     "CREATE INDEX IF NOT EXISTS idx_understat_sync_runs_time\n            ON understat_sync_runs(observed_at)",
@@ -1058,6 +1095,9 @@ def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
     conn.execute(_RAG_EMBEDDINGS_TABLE_DDL)
     conn.execute(_RAG_EMBEDDINGS_INDEX_DDL)
+    conn.execute(_SRCT_PLAYER_IMPACT_TABLE_DDL)
+    conn.execute(_SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL)
+    conn.execute(_SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL)
 
 
 def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:

@@ -293,3 +293,118 @@ def test_elo_stale_reason_tracks_universe_digest(tmp_path, db) -> None:
         assert elo_silver.elo_stale_reason(store) is None  # 不给连接=只比完赛语料
     finally:
         store.close()
+
+
+def test_compute_elo_promoted_prior_and_dynamic_competition_hfa() -> None:
+    """Ex-V4-6: promoted club receives negative offset & per-league HFA pools cups."""
+    matches = [
+        elo.EloMatch(
+            home=f"SH{i % 4}",
+            away=f"SH{(i + 1) % 4}",
+            home_goals=3,
+            away_goals=0,
+            kickoff=date(2025, 8, 1 + i),
+            seq=f"sh-{i}",
+            league="英超",
+            season="2025",
+        )
+        for i in range(16)
+    ] + [
+        elo.EloMatch(
+            home=f"WH{i % 4}",
+            away=f"WH{(i + 1) % 4}",
+            home_goals=0,
+            away_goals=3,
+            kickoff=date(2025, 8, 1 + i),
+            seq=f"wh-{i}",
+            league="弱主联赛",
+            season="2025",
+        )
+        for i in range(16)
+    ]
+    # Add a low-sample cup match with 1 fluke away blowout.
+    matches.append(
+        elo.EloMatch(
+            home="CupH",
+            away="CupA",
+            home_goals=0,
+            away_goals=4,
+            kickoff=date(2025, 8, 20),
+            seq="cup-1",
+            league="小杯赛",
+            season="2025",
+        )
+    )
+    # Add a newly promoted club entering 英超 and a non-promoted debut peer.
+    matches.append(
+        elo.EloMatch(
+            home="PromotedFC",
+            away="ReturnerFC",
+            home_goals=1,
+            away_goals=1,
+            kickoff=date(2025, 8, 25),
+            seq="promo-1",
+            league="英超",
+            season="2025",
+            home_promoted=True,
+        )
+    )
+    # Same league in next season -> seasonal decay shrinks HFA back toward global prior.
+    matches.append(
+        elo.EloMatch(
+            home="SH0",
+            away="SH1",
+            home_goals=1,
+            away_goals=0,
+            kickoff=date(2026, 8, 5),
+            seq="sh-next",
+            league="英超",
+            season="2026",
+        )
+    )
+    params = elo.EloParams(
+        promoted_offset=-120.0,
+        competition_promoted_offsets=(("英超", -140.0),),
+        hfa_pool_weight=10.0,
+        hfa_decay=0.70,
+    )
+    pres = elo.compute_elo(matches, params)
+    by_seq = {p.seq: p for p in pres}
+
+    # Promoted newcomer gets competition-calibrated negative offset (1500 - 140 = 1360).
+    assert by_seq["promo-1"].elo_home_pre == 1360.0
+    assert by_seq["promo-1"].elo_away_pre == 1500.0
+
+    # Dynamic per-competition HFA diverges cleanly across leagues.
+    hfa_sh_last = by_seq["sh-15"].hfa_pre
+    hfa_wh_last = by_seq["wh-15"].hfa_pre
+    hfa_cup = by_seq["cup-1"].hfa_pre
+    assert hfa_sh_last > params.hfa > hfa_wh_last
+    # Zero-sample cup pools tightly toward global neutral HFA prior.
+    assert hfa_wh_last < hfa_cup < hfa_sh_last
+    # Seasonal decay moves 英超 HFA closer to global prior on new season opener.
+    assert by_seq["sh-next"].hfa_pre < hfa_sh_last
+
+
+def test_elo_silver_detects_promoted_teams_across_seasons(db, tmp_path) -> None:
+    """elo_silver marks newly entering clubs in a subsequent season as promoted."""
+    store = CorpusStore(tmp_path / "corpus")
+    store.ensure_tree()
+    duck_con = duck_universe(
+        [
+            # Season 2025: established clubs A, B, C, D.
+            ("s1", "英超", "2025-08-10 20:00:00", "A", "B", 2, 0),
+            ("s2", "英超", "2025-08-17 20:00:00", "C", "D", 1, 1),
+            ("s3", "英超", "2025-08-24 20:00:00", "A", "C", 1, 0),
+            # Season 2026: brand new club 升班马 enters 英超 (never seen in 2025).
+            ("s4", "英超", "2026-08-10 20:00:00", "升班马", "A", 0, 2),
+        ]
+    )
+    report = elo_silver.build_elo_self(store, db, duck_con)
+    assert report.degraded is None
+    table = pq.read_table(
+        store.root / "silver" / "elo" / "elo_self" / "all" / "data.parquet"
+    )
+    rows = {r["sid"]: r for r in table.to_pylist()}
+    assert rows["s4"]["elo_home_pre"] < 1500.0
+    store.close()

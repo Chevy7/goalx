@@ -124,14 +124,55 @@ def _hist_bridge_rows(rows: list[sqlite3.Row]) -> list[elo.BridgeRow]:
 
 def _corpus_matches(
     rows: list[mapping.UniverseResultRow],
+    *,
+    warmup_teams: frozenset[str] = frozenset(),
 ) -> tuple[list[elo.EloMatch], list[elo.BridgeRow]]:
-    """Universe 赛果行 → Elo 输入 + 桥投票行（无比分行两用皆跳过）。"""
+    """Universe 赛果行 → Elo 输入 + 桥投票行（按赛事跨季识别新升班马）。"""
+    valid = sorted(
+        (r for r in rows if r.home_goals is not None and r.away_goals is not None),
+        key=lambda r: (r.kickoff_bj.date(), r.sid, r.home, r.away),
+    )
+    first_season: dict[str, int] = {}
+    seen_in_league: dict[str, set[str]] = {}
+    prior_season_seen: dict[str, set[str]] = {}
+    current_season_seen: dict[tuple[str, int], set[str]] = {}
+    last_season_for_league: dict[str, int] = {}
     matches: list[elo.EloMatch] = []
     bridge: list[elo.BridgeRow] = []
-    for row in rows:
+    for row in valid:
         if row.home_goals is None or row.away_goals is None:
             continue
         day = row.kickoff_bj.date()
+        season = _season_of(day)
+        league = row.league
+        if league not in first_season:
+            first_season[league] = season
+            seen_in_league[league] = set()
+            prior_season_seen[league] = set()
+        prev_s = last_season_for_league.get(league)
+        if prev_s is not None and season > prev_s:
+            prior_season_seen[league].update(
+                current_season_seen.get((league, prev_s), set())
+            )
+        last_season_for_league[league] = max(prev_s or season, season)
+        has_prior_season = season > first_season[league]
+        prior_teams = prior_season_seen[league]
+        home_promoted = (
+            has_prior_season
+            and row.home not in prior_teams
+            and row.home not in seen_in_league[league]
+            and row.home not in warmup_teams
+        )
+        away_promoted = (
+            has_prior_season
+            and row.away not in prior_teams
+            and row.away not in seen_in_league[league]
+            and row.away not in warmup_teams
+        )
+        current_season_seen.setdefault((league, season), set()).update(
+            (row.home, row.away)
+        )
+        seen_in_league[league].update((row.home, row.away))
         matches.append(
             elo.EloMatch(
                 home=row.home,
@@ -140,11 +181,15 @@ def _corpus_matches(
                 away_goals=row.away_goals,
                 kickoff=day,
                 seq=row.sid,
+                league=league,
+                season=str(season),
+                home_promoted=home_promoted,
+                away_promoted=away_promoted,
             )
         )
         bridge.append(
             elo.BridgeRow(
-                league=row.league,
+                league=league,
                 day=day,
                 home=row.home,
                 away=row.away,
@@ -179,7 +224,7 @@ def _season_rps_report(
         pre = pre_by_sid.get(row.sid)
         if pre is None:
             continue
-        e_home = elo.expected_score(pre.elo_home_pre, pre.elo_away_pre, params.hfa)
+        e_home = elo.expected_score(pre.elo_home_pre, pre.elo_away_pre, pre.hfa_pre)
         probs = elo.one_x_two_probs(e_home, params.draw_nu)
         outcome = (
             0
@@ -276,6 +321,10 @@ def build_elo_self(
             "k_base": elo.DEFAULT_PARAMS.k_base,
             "hfa": elo.DEFAULT_PARAMS.hfa,
             "draw_nu": elo.DEFAULT_PARAMS.draw_nu,
+            "promoted_offset": elo.DEFAULT_PARAMS.promoted_offset,
+            "hfa_k": elo.DEFAULT_PARAMS.hfa_k,
+            "hfa_decay": elo.DEFAULT_PARAMS.hfa_decay,
+            "hfa_pool_weight": elo.DEFAULT_PARAMS.hfa_pool_weight,
         },
     )
     corpus_rows = mapping.load_universe_results(duck_con)
@@ -300,8 +349,7 @@ def build_elo_self(
     ]
     report.warmup_rows = len(warmup)
     report.overlap_rows = len(overlap)
-    corpus_matches, corpus_bridge = _corpus_matches(corpus_rows)
-    report.corpus_rows = len(corpus_matches)
+    _, corpus_bridge = _corpus_matches(corpus_rows)
     mapping_names, bridge_report = elo.build_name_bridge(
         _hist_bridge_rows(overlap), corpus_bridge
     )
@@ -310,6 +358,10 @@ def build_elo_self(
         _warmup_matches(warmup), date.max, elo.DEFAULT_PARAMS
     )
     initial = elo.transfer_state(warmup_state, mapping_names)
+    corpus_matches, _ = _corpus_matches(
+        corpus_rows, warmup_teams=frozenset(initial.keys())
+    )
+    report.corpus_rows = len(corpus_matches)
     pres = elo.compute_elo(corpus_matches, elo.DEFAULT_PARAMS, initial=initial)
     report.season_rps = _season_rps_report(corpus_rows, pres, elo.DEFAULT_PARAMS)
     row_by_sid = {row.sid: row for row in corpus_rows}

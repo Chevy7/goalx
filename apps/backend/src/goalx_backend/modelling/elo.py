@@ -33,18 +33,29 @@ from datetime import date
 BASE_RATING = 1500.0
 K_BASE = 20.0
 HFA = 80.0
+PROMOTED_OFFSET = -100.0
+HFA_K = 16.0
+HFA_DECAY = 0.75
+HFA_POOL_WEIGHT = 10.0
+_HFA_MIN = -120.0
+_HFA_MAX = 220.0
 DRAW_NU = 0.55  # 1X2 报告近似的平局宽度（Davidson 族）
-ELO_VERSION = "elo_algo_v1"
+ELO_VERSION = "elo_algo_v2"
 
 
 @dataclass(frozen=True)
 class EloParams:
-    """v1 参数束（版本戳随行落 silver，参数变更须递增 ELO_VERSION）。"""
+    """Elo 参数束（版本戳随行落 silver，参数变更须递增 ELO_VERSION）。"""
 
     base: float = BASE_RATING
     k_base: float = K_BASE
     hfa: float = HFA
     draw_nu: float = DRAW_NU
+    promoted_offset: float = PROMOTED_OFFSET
+    competition_promoted_offsets: tuple[tuple[str, float], ...] = ()
+    hfa_k: float = HFA_K
+    hfa_decay: float = HFA_DECAY
+    hfa_pool_weight: float = HFA_POOL_WEIGHT
 
 
 DEFAULT_PARAMS = EloParams()
@@ -60,11 +71,15 @@ class EloMatch:
     away_goals: int
     kickoff: date  # 日粒度（fd 侧只有日期；同日内并列由 (home,away,seq) 决）
     seq: str = ""
+    league: str = ""
+    season: str = ""
+    home_promoted: bool = False
+    away_promoted: bool = False
 
 
 @dataclass(frozen=True)
 class EloPre:
-    """一场比赛的赛前双方 Elo（PIT：不含本场及之后的任何信息）。"""
+    """一场比赛的赛前双方 Elo 与动态赛事主场优势（PIT：不含本场及之后信息）。"""
 
     home: str
     away: str
@@ -72,6 +87,53 @@ class EloPre:
     seq: str
     elo_home_pre: float
     elo_away_pre: float
+    hfa_pre: float = HFA
+
+
+def _clamp_hfa(value: float) -> float:
+    return min(_HFA_MAX, max(_HFA_MIN, value))
+
+
+def _promoted_prior(league: str, params: EloParams) -> float:
+    offset_map = dict(params.competition_promoted_offsets)
+    offset = offset_map.get(league, params.promoted_offset)
+    return params.base + min(0.0, offset)
+
+
+def _initial_rating(
+    state: Mapping[str, float],
+    team: str,
+    *,
+    league: str,
+    promoted: bool,
+    params: EloParams,
+) -> float:
+    if team in state:
+        return state[team]
+    return _promoted_prior(league, params) if promoted else params.base
+
+
+def _pooled_league_hfa(
+    league_hfa: Mapping[str, tuple[float, float, str]],
+    league: str,
+    season: str,
+    global_hfa: float,
+    params: EloParams,
+) -> tuple[float, float, float]:
+    """Return `(pooled_hfa_pre, decayed_effect, decayed_count)` for one league."""
+    if not league:
+        return params.hfa, params.hfa, 0.0
+    entry = league_hfa.get(league)
+    if entry is None:
+        return _clamp_hfa(global_hfa), global_hfa, 0.0
+    eff, cnt, prev_season = entry
+    if prev_season and season and prev_season != season:
+        eff = global_hfa + params.hfa_decay * (eff - global_hfa)
+        cnt = params.hfa_decay * cnt
+    pool_w = max(0.0, params.hfa_pool_weight)
+    denom = cnt + pool_w
+    pooled = global_hfa if denom <= 0 else (cnt * eff + pool_w * global_hfa) / denom
+    return _clamp_hfa(pooled), eff, cnt
 
 
 def expected_score(elo_home: float, elo_away: float, hfa: float = HFA) -> float:
@@ -106,16 +168,34 @@ def compute_elo(
     initial: Mapping[str, float] | None = None,
 ) -> list[EloPre]:
     """
-    时间序折叠：逐场赛前 Elo（PIT 天然正确——pre 值只由排序更早的比赛决定）。
+    时间序折叠：逐场赛前 Elo 与动态分赛事 HFA（PIT 天然正确）。
 
     initial 注入起始状态（era 搬运用：英文空间热身末态 → 中文名空间起点）；
-    首见队 base。返回按确定性时间序对齐的 EloPre 列表。
+    首见队普通取 base、升班马取赛事校准负向先验；有 league 的比赛启用
+    按赛事指数平滑演化且向全局中性先验部分池化的动态 HFA。
     """
     state: dict[str, float] = dict(initial or {})
+    league_hfa: dict[str, tuple[float, float, str]] = {}
+    global_hfa = params.hfa
     out: list[EloPre] = []
     for match in sort_matches(matches):
-        home_pre = state.get(match.home, params.base)
-        away_pre = state.get(match.away, params.base)
+        home_pre = _initial_rating(
+            state,
+            match.home,
+            league=match.league,
+            promoted=match.home_promoted,
+            params=params,
+        )
+        away_pre = _initial_rating(
+            state,
+            match.away,
+            league=match.league,
+            promoted=match.away_promoted,
+            params=params,
+        )
+        hfa_pre, eff, cnt = _pooled_league_hfa(
+            league_hfa, match.league, match.season, global_hfa, params
+        )
         out.append(
             EloPre(
                 home=match.home,
@@ -124,19 +204,23 @@ def compute_elo(
                 seq=match.seq,
                 elo_home_pre=home_pre,
                 elo_away_pre=away_pre,
+                hfa_pre=hfa_pre,
             )
         )
-        e_home = expected_score(home_pre, away_pre, params.hfa)
+        e_home = expected_score(home_pre, away_pre, hfa_pre)
         actual = (
             1.0
             if match.home_goals > match.away_goals
             else (0.5 if match.home_goals == match.away_goals else 0.0)
         )
-        delta = k_factor(match.home_goals - match.away_goals, params.k_base) * (
-            actual - e_home
-        )
+        residual = actual - e_home
+        delta = k_factor(match.home_goals - match.away_goals, params.k_base) * residual
         state[match.home] = home_pre + delta
         state[match.away] = away_pre - delta
+        if match.league:
+            new_eff = _clamp_hfa(eff + params.hfa_k * residual)
+            league_hfa[match.league] = (new_eff, cnt + 1.0, match.season)
+            global_hfa = _clamp_hfa(global_hfa + (params.hfa_k * 0.15) * residual)
     return out
 
 
@@ -144,6 +228,8 @@ def ratings_asof(
     matches: Iterable[EloMatch],
     asof: date,
     params: EloParams = DEFAULT_PARAMS,
+    *,
+    initial: Mapping[str, float] | None = None,
 ) -> dict[str, float]:
     """
     as-of 日末评级（PIT 查询面）：只折叠 kickoff < asof 的比赛。
@@ -151,21 +237,41 @@ def ratings_asof(
     防前视由构造保证——同日比赛不计（评级供 asof 当日赛前使用）。
     """
     prior = [m for m in matches if m.kickoff < asof]
-    state: dict[str, float] = {}
+    state: dict[str, float] = dict(initial or {})
+    league_hfa: dict[str, tuple[float, float, str]] = {}
+    global_hfa = params.hfa
     for match in sort_matches(prior):
-        home_pre = state.get(match.home, params.base)
-        away_pre = state.get(match.away, params.base)
-        e_home = expected_score(home_pre, away_pre, params.hfa)
+        home_pre = _initial_rating(
+            state,
+            match.home,
+            league=match.league,
+            promoted=match.home_promoted,
+            params=params,
+        )
+        away_pre = _initial_rating(
+            state,
+            match.away,
+            league=match.league,
+            promoted=match.away_promoted,
+            params=params,
+        )
+        hfa_pre, eff, cnt = _pooled_league_hfa(
+            league_hfa, match.league, match.season, global_hfa, params
+        )
+        e_home = expected_score(home_pre, away_pre, hfa_pre)
         actual = (
             1.0
             if match.home_goals > match.away_goals
             else (0.5 if match.home_goals == match.away_goals else 0.0)
         )
-        delta = k_factor(match.home_goals - match.away_goals, params.k_base) * (
-            actual - e_home
-        )
+        residual = actual - e_home
+        delta = k_factor(match.home_goals - match.away_goals, params.k_base) * residual
         state[match.home] = home_pre + delta
         state[match.away] = away_pre - delta
+        if match.league:
+            new_eff = _clamp_hfa(eff + params.hfa_k * residual)
+            league_hfa[match.league] = (new_eff, cnt + 1.0, match.season)
+            global_hfa = _clamp_hfa(global_hfa + (params.hfa_k * 0.15) * residual)
     return state
 
 

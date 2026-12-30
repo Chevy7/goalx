@@ -118,12 +118,15 @@ class Sheet(_Record):
     absences: tuple[Absence, ...] = ()
     readable_at: AwareDatetime | None = None
 
-    def visible(self, cut: datetime) -> bool:
+    def visible(
+        self, cut: datetime, *, effective_salestop: datetime | None = None
+    ) -> bool:
         """A sheet can cross folds only with its verified publication receipt."""
+        limit = min(cut, effective_salestop) if effective_salestop is not None else cut
         return bool(
             self.readable_at
             and self.kickoff
-            and self.received <= self.readable_at <= cut
+            and self.received <= self.readable_at <= limit
             and self.readable_at < self.kickoff
         )
 

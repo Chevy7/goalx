@@ -146,3 +146,206 @@ def test_frozen_offset_copy_out_of_sample_and_consistency():
     )
     with pytest.raises(ValueError):
         project(matrix, (-0.1, 0.8, 0.3), None)
+
+
+def test_promoted_newcomer_prior_and_lower_division_arrival():
+    """Ex-V4-6: newly promoted club gets calibrated negative prior & higher variance."""
+    envs = {
+        "TOP": Environment(tempo=1.35, drift=0.01, level=0.2, promoted_prior=-0.22),
+        "TIER2": Environment(tempo=1.20, drift=0.01, level=-0.3),
+        "TOP_MILD": Environment(
+            tempo=1.35, drift=0.01, level=0.2, promoted_prior=-0.12
+        ),
+    }
+    returner = Club(team="Mid", division="TOP")
+    newcomer = Club(team="Rookie", division="TOP", promoted=True)
+    lower_club = Club(team="Climber", division="TIER2")
+    climbed = Club(team="Climber", division="TOP", promoted=True)
+
+    # Train Climber briefly in tier 2 so it arrives from a lower division.
+    t2_rows = [
+        Completed(
+            game=Fixture(
+                sid=f"t2-{i}",
+                home=lower_club,
+                away=Club(team="T2Opp", division="TIER2"),
+                league="TIER2",
+                season="24",
+                kickoff=T + D * i,
+            ),
+            goals=(1, 1),
+            released=T + D * (i + 1),
+        )
+        for i in range(0, 21, 7)
+    ]
+    model = fit(t2_rows, envs, T + 30 * D)
+
+    # Compare newcomer vs non-promoted returner in the same top-flight fixture.
+    vs_mid = Fixture(
+        sid="p-mid",
+        home=returner,
+        away=Club(team="Peer", division="TOP"),
+        league="TOP",
+        season="25",
+        kickoff=T + 40 * D,
+    )
+    vs_new = Fixture(
+        sid="p-new",
+        home=newcomer,
+        away=Club(team="Peer", division="TOP"),
+        league="TOP",
+        season="25",
+        kickoff=T + 40 * D,
+    )
+    vs_climber = Fixture(
+        sid="p-climb",
+        home=climbed,
+        away=Club(team="Peer", division="TOP"),
+        league="TOP",
+        season="25",
+        kickoff=T + 40 * D,
+    )
+    pred_mid = model.predict(vs_mid)
+    pred_new = model.predict(vs_new)
+    pred_climber = model.predict(vs_climber)
+
+    # Newcomer scores fewer goals, concedes more, and has strictly higher variance.
+    assert pred_new.home < pred_mid.home
+    assert pred_new.away > pred_mid.away
+    assert pred_new.variance > pred_mid.variance
+    assert pred_new.home / pred_mid.home == pytest.approx(
+        0.8025, rel=0.01
+    )  # exp(-0.22)
+
+    # Competition-calibrated offset: steeper league prior produces larger penalty.
+    pred_mild = model.predict(
+        Fixture(
+            sid="p-mild",
+            home=Club(team="RookieMild", division="TOP_MILD", promoted=True),
+            away=Club(team="PeerMild", division="TOP_MILD"),
+            league="TOP_MILD",
+            season="25",
+            kickoff=T + 40 * D,
+        )
+    )
+    assert pred_new.home < pred_mild.home
+
+    # Club arriving from lower division gets negative prior + elevated variance.
+    assert pred_climber.home < pred_mid.home
+    assert pred_climber.away > pred_mid.away
+    assert pred_climber.variance > pred_mid.variance
+
+
+def test_dynamic_per_competition_hfa_and_cup_partial_pooling():
+    """Ex-V4-6: per-Competition HFA evolves dynamically & pools low-sample cups."""
+    envs = {
+        "STRONG_HFA": Environment(
+            tempo=1.30, drift=0.01, hfa_decay=0.70, hfa_pool_weight=4.0
+        ),
+        "WEAK_HFA": Environment(
+            tempo=1.30, drift=0.01, hfa_decay=0.70, hfa_pool_weight=4.0
+        ),
+        "NEW_CUP": Environment(
+            tempo=1.30, drift=0.01, hfa_decay=0.70, hfa_pool_weight=6.0
+        ),
+    }
+    rows: list[Completed] = []
+    # 20 home-dominant fixtures in STRONG_HFA vs 20 away-heavy fixtures in WEAK_HFA.
+    for i in range(20):
+        sh_h = Club(team=f"SH{i % 4}", division="STRONG_HFA")
+        sh_a = Club(team=f"SH{(i + 1) % 4}", division="STRONG_HFA")
+        rows.append(
+            Completed(
+                game=Fixture(
+                    sid=f"sh-{i}",
+                    home=sh_h,
+                    away=sh_a,
+                    league="STRONG_HFA",
+                    season="24",
+                    kickoff=T + D * i,
+                ),
+                goals=(3, 0),
+                released=T + D * (i + 1),
+            )
+        )
+        wh_h = Club(team=f"WH{i % 4}", division="WEAK_HFA")
+        wh_a = Club(team=f"WH{(i + 1) % 4}", division="WEAK_HFA")
+        rows.append(
+            Completed(
+                game=Fixture(
+                    sid=f"wh-{i}",
+                    home=wh_h,
+                    away=wh_a,
+                    league="WEAK_HFA",
+                    season="24",
+                    kickoff=T + D * i,
+                ),
+                goals=(0, 3),
+                released=T + D * (i + 1),
+            )
+        )
+    # One fluke away win in NEW_CUP should be heavily pooled toward the global prior.
+    rows.append(
+        Completed(
+            game=Fixture(
+                sid="cup-0",
+                home=Club(team="CH", division="NEW_CUP"),
+                away=Club(team="CA", division="NEW_CUP"),
+                league="NEW_CUP",
+                season="24",
+                kickoff=T + 15 * D,
+            ),
+            goals=(0, 4),
+            released=T + 16 * D,
+        )
+    )
+    model = fit(rows, envs, T + 30 * D)
+    hfa_strong = model.central.hfa("STRONG_HFA", envs)
+    hfa_weak = model.central.hfa("WEAK_HFA", envs)
+    hfa_cup = model.central.hfa("NEW_CUP", envs)
+    global_hfa = model.central.global_hfa
+
+    # Per-competition HFA diverges based on competition history.
+    assert hfa_strong > global_hfa > hfa_weak
+    # Low-sample cup is heavily shrunk toward global neutral HFA prior.
+    assert hfa_weak < hfa_cup < hfa_strong
+    assert abs(hfa_cup - global_hfa) < abs(hfa_weak - global_hfa)
+
+    # Zero-sample unseen league returns global prior, not static +0.15.
+    envs_zero = {**envs, "ZERO_CUP": Environment(tempo=1.30, drift=0.01)}
+    rows_strong_only = [r for r in rows if r.game.league == "STRONG_HFA"]
+    model_strong = fit(rows_strong_only, envs_zero, T + 30 * D)
+    assert model_strong.central.hfa("ZERO_CUP", envs_zero) == pytest.approx(
+        model_strong.central.global_hfa
+    )
+    assert model_strong.central.global_hfa > 0.15
+
+    # Seasonal decay shrinks STRONG_HFA toward global prior in the next season.
+    next_season_game = Fixture(
+        sid="sh-next",
+        home=Club(team="NewSH1", division="STRONG_HFA"),
+        away=Club(team="NewSH2", division="STRONG_HFA"),
+        league="STRONG_HFA",
+        season="25",
+        kickoff=T + 60 * D,
+    )
+    next_pred = model_strong.predict(next_season_game)
+    same_season_pred = model_strong.predict(
+        next_season_game.model_copy(update={"sid": "sh-same", "season": "24"})
+    )
+    assert next_pred.home < same_season_pred.home
+    # Summer window variance jump preserved for returning clubs across season roll.
+    returning_next = Fixture(
+        sid="sh-ret-next",
+        home=Club(team="SH0", division="STRONG_HFA"),
+        away=Club(team="SH1", division="STRONG_HFA"),
+        league="STRONG_HFA",
+        season="25",
+        kickoff=T + 60 * D,
+    )
+    assert (
+        model_strong.predict(returning_next).variance
+        > model_strong.predict(
+            returning_next.model_copy(update={"sid": "sh-ret-same", "season": "24"})
+        ).variance
+    )
