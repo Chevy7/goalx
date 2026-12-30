@@ -264,6 +264,8 @@ def _stage_latest_books(
     store: CorpusStore,
     market: str,
     dataset: str,
+    *,
+    target_sids: set[str] | None = None,
 ) -> None:
     """
     选轨暂存：每 sid 取 parser_version 匹配的**最后一行**（后行胜出）的 books。
@@ -276,9 +278,26 @@ def _stage_latest_books(
     """
     insert = "INSERT INTO temp.staged VALUES (?, ?, ?, ?)"
     batch: list[tuple[str, str, str, str | None]] = []
-    for envelope in silver.iter_latest_bronze_envelopes(
-        store, srct.SRCT_PROVIDER, dataset, srct.BRONZE_VERSIONS[dataset]
-    ):
+    if target_sids is not None:
+        version = srct.BRONZE_VERSIONS[dataset]
+        ledger = silver.latest_bronze_ledger_filtered(
+            store, srct.SRCT_PROVIDER, dataset, version, target_sids
+        )
+        envelopes = (
+            (
+                row
+                for _sid, row in silver.iter_selected_rows(
+                    store, srct.SRCT_PROVIDER, dataset, ledger
+                )
+            )
+            if ledger
+            else iter(())
+        )
+    else:
+        envelopes = silver.iter_latest_bronze_envelopes(
+            store, srct.SRCT_PROVIDER, dataset, srct.BRONZE_VERSIONS[dataset]
+        )
+    for envelope in envelopes:
         payload = envelope.get("payload")
         books = payload.get("books") if isinstance(payload, dict) else None
         batch.append(
@@ -302,18 +321,66 @@ def build_market_quotes(
     """
     重物化 silver market_quote（幂等；asian_odds+over_down bronze 当前版本）。
 
-    选轨有界化（gold-rebuild 内存收口票 04）：旧版 latest_bronze_rows 全表
-    装 Python dict（2026-11-06 实测 ~3.2GB，随语料无界增长）改为两遍法选轨
-    （账本+流式载荷）+ books 入 duckdb 会话暂存表 temp.staged（超
-    memory_limit 自动外排 spill，duck_limits 同口径）。emit 仍走 _quote_row
-    + StreamingPartitions（writer 不换 → 输出字节级一致，零 digest 漂移）；
-    emit 序由引擎 ORDER BY 保证（kickoff 升序、孤儿末块、AH 先 OU 后、
-    books 数组序——同 srct_odds 排序契约）。temp.* 前缀=会话级暂存表，
-    非本仓归属表（ADR-0008 归属闸的跨库/非归属域引用类别，同 goalx.*），
-    表名一律字面量。
+    Ticket 11 Fix E：使用 ``fixture_rows_with_live(store)`` 合并当期班元数据，
+    使未完赛在售场拿到有效 ``season`` / ``kickoff`` 与 ``latest_phase="pre"``
+    （避免落入 ``_unknown`` + ``latest_phase=None`` 被 ``kernel_reads`` 丢弃）。
     """
+    return _build_market_quotes(
+        store,
+        meta={str(r["sid"]): r for r in srct_silver.fixture_rows_with_live(store)},
+        chunk_rows=chunk_rows,
+        clean_stale=True,
+        write_meta=True,
+    )
+
+
+def refresh_market_quotes_for_partitions(
+    store: CorpusStore,
+    partitions: set[tuple[str, str]],
+    *,
+    meta: dict[str, dict[str, object]] | None = None,
+    chunk_rows: int = srct_odds.STREAM_CHUNK_ROWS,
+) -> SilverMarketReport:
+    """Targeted live refresh of ``market_quote`` for affected partitions."""
+    if not partitions:
+        return SilverMarketReport(built_at=utc_now_iso())
+    resolved_meta = (
+        meta
+        if meta is not None
+        else {str(r["sid"]): r for r in srct_silver.fixture_rows_with_live(store)}
+    )
+
+    def _part_of(sid: str) -> tuple[str, str]:
+        _ko, season, comp = _kickoff_ms(resolved_meta, sid)
+        return (season, comp)
+
+    target_sids: set[str] = set()
+    for dataset in (srct.ASIANODDS_DATASET, srct.OVERDOWN_DATASET):
+        version = srct.BRONZE_VERSIONS[dataset]
+        bronze_set = store.bronze_sids(srct.SRCT_PROVIDER, dataset, version)
+        target_sids.update(sid for sid in bronze_set if _part_of(sid) in partitions)
+    if not target_sids:
+        return SilverMarketReport(built_at=utc_now_iso())
+    return _build_market_quotes(
+        store,
+        meta=resolved_meta,
+        chunk_rows=chunk_rows,
+        target_sids=target_sids,
+        clean_stale=False,
+        write_meta=False,
+    )
+
+
+def _build_market_quotes(
+    store: CorpusStore,
+    *,
+    meta: dict[str, dict[str, object]],
+    chunk_rows: int,
+    target_sids: set[str] | None = None,
+    clean_stale: bool = True,
+    write_meta: bool = True,
+) -> SilverMarketReport:
     report = SilverMarketReport(built_at=utc_now_iso())
-    meta = {str(r["sid"]): r for r in srct_silver.fixture_rows(store)[0]}
     root = store.silver_path(srct.SRCT_PROVIDER, MARKET_DATASET)
     out = srct_odds.StreamingPartitions(root, _QUOTE_SCHEMA, chunk_rows)
     con = duckdb.connect()
@@ -326,7 +393,7 @@ def build_market_quotes(
             (MARKET_AH, srct.ASIANODDS_DATASET),
             (MARKET_OU, srct.OVERDOWN_DATASET),
         ):
-            _stage_latest_books(con, store, market, dataset)
+            _stage_latest_books(con, store, market, dataset, target_sids=target_sids)
         selected_sids = {
             str(r[0])
             for r in con.execute("SELECT DISTINCT sid FROM temp.staged").fetchall()
@@ -383,21 +450,22 @@ def build_market_quotes(
         con.close()
     report.books_ah = sum(1 for m, _ in seen_books if m == MARKET_AH)
     report.books_ou = sum(1 for m, _ in seen_books if m == MARKET_OU)
-    report.partitions, report.stale_partitions_removed = out.close()
-    silver.write_dataset_meta(
-        root,
-        {
-            "silver_version": MARKET_SILVER_VERSION,
-            "bronze_versions": {
-                "asian_odds": srct.BRONZE_VERSIONS[srct.ASIANODDS_DATASET],
-                "over_down": srct.BRONZE_VERSIONS[srct.OVERDOWN_DATASET],
+    report.partitions, report.stale_partitions_removed = out.close(prune=clean_stale)
+    if write_meta:
+        silver.write_dataset_meta(
+            root,
+            {
+                "silver_version": MARKET_SILVER_VERSION,
+                "bronze_versions": {
+                    "asian_odds": srct.BRONZE_VERSIONS[srct.ASIANODDS_DATASET],
+                    "over_down": srct.BRONZE_VERSIONS[srct.OVERDOWN_DATASET],
+                },
+                "built_at": report.built_at,
+                "quotes_ah": report.quotes_ah,
+                "quotes_ou": report.quotes_ou,
+                "orphan_sids": report.orphan_sids,
             },
-            "built_at": report.built_at,
-            "quotes_ah": report.quotes_ah,
-            "quotes_ou": report.quotes_ou,
-            "orphan_sids": report.orphan_sids,
-        },
-    )
+        )
     return report
 
 

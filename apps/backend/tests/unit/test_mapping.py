@@ -1360,8 +1360,14 @@ def test_empty_universe_with_live_rows_keeps_syncing_on_every_beat(db) -> None:
         ("英超", None, "unknown"),
         ("", "英超", "unknown"),  # 运行面标签缺失
         (None, "英超", "unknown"),
-        ("巴甲", "巴西甲", "unknown"),  # 源侧 scope 外、没有登记词形=不可比
-        ("英联赛杯", "英联杯", "unknown"),
+        (
+            "巴甲",
+            "巴西甲",
+            "same",
+        ),  # Ticket 11 Fix B：命中 JC_LEAGUE_TO_CATALOG 单点真源
+        ("英联赛杯", "英联杯", "same"),  # Ticket 11 Fix B：命中 JC_LEAGUE_TO_CATALOG
+        ("未知联赛A", "未知联赛B", "unknown"),  # 未登记且不在 scope=不可比
+        ("巴甲", "未知联赛B", "unknown"),
     ],
 )
 def test_competition_verdict(
