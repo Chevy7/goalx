@@ -35,6 +35,7 @@ export default defineConfig({
 			cwd: repoRoot,
 			env: {
 				...process.env,
+				GOALX_STORAGE_MODE: "legacy",
 				GOALX_DB_PATH: dbPath,
 				// 票 07②：验证页回测读面走研究库——同样指进夹具区，不碰 repo 默认路径
 				GOALX_RESEARCH_DB_PATH: path.join(import.meta.dirname, "test-results", "corpus-e2e-research.db"),

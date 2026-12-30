@@ -1945,10 +1945,16 @@ def sporttery_snapshot_watermark(conn: sqlite3.Connection) -> str:
         parts.append(f"qo:{r[0]}:{r[1]}:{r[2]}")
     if table_exists(conn, "fixtures"):
         r = conn.execute(
-            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), '') "
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(kickoff_utc), ''), "
+            "COALESCE(MAX(joined_at), ''), "
+            "COALESCE(SUM(CASE WHEN odds_api_event_id IS NOT NULL "
+            "THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(COALESCE(length(odds_api_event_id), 0) + "
+            "COALESCE(length(join_method), 0) + "
+            "COALESCE(length(propline_event_id), 0)), 0) "
             "FROM fixtures"
         ).fetchone()
-        parts.append(f"fx:{r[0]}:{r[1]}:{r[2]}")
+        parts.append(f"fx:{r[0]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}:{r[5]}")
     if table_exists(conn, "match_codes"):
         r = conn.execute(
             "SELECT COUNT(*), COALESCE(MAX(id), 0), "

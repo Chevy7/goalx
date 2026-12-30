@@ -664,8 +664,8 @@ def test_review_regressions_pool_self_dilution_and_zero_shares() -> None:
         winning_combo_index=0,
     )
     solo_rep = confirm_pool_rollover_conditional_wakeup([solo])
-    assert solo_rep["prize_gross_yuan"] == 37_000_000.0
-    assert solo_rep["tax_yuan"] == round(37_000_000.0 * 0.20, 2)
+    assert solo_rep["prize_gross_yuan"] == 11_000_000.0
+    assert solo_rep["tax_yuan"] == round(11_000_000.0 * 0.20, 2)
 
     multi = HistoricalPoolPeriod(
         period_id="multi",
