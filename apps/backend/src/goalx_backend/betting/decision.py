@@ -10,7 +10,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from goalx_backend.betting import saleable
-from goalx_backend.betting.pricing_gate import DEFAULT_ADVERSE_DRIFT_THRESHOLD
+from goalx_backend.betting.pricing_gate import (
+    DEFAULT_ADVERSE_DRIFT_THRESHOLD,
+    DEFAULT_ADVERSE_VELOCITY_THRESHOLD_PP_PER_15M,
+    DEFAULT_STEAM_LAG_MIN_SYNC_SHARP,
+    DEFAULT_STEAM_LAG_MIN_VELOCITY_PP_PER_15M,
+    STEAM_LAG_MAX_ODDS,
+    STEAM_LAG_MIN_ODDS,
+)
 from goalx_backend.data import (
     decision_supply as supply,
 )
@@ -251,6 +258,42 @@ class Reference:
         """Latest actual market receipt, never the decision time."""
         return max((p.received for p in self.pages.values() if p.prices), default=None)
 
+    def sharp_velocity(self, market: Market, code: str) -> float | None:
+        """Return Ticket-02 sharp 15m velocity (pp/15m) for aligned 1X2 selections."""
+        if (
+            self.kernel is None
+            or self.kernel.nowcast is None
+            or market != "had"
+            or code not in ("h", "d", "a")
+        ):
+            return None
+        return self.kernel.nowcast.sharp_velocity_pp_per_15m.get(f"1x2_{code}")
+
+    def positive_steam_lag(
+        self, market: Market, code: str, play: supply.Play, price: float
+    ) -> bool:
+        """True when synchronous sharp books steam favorably and JC lags."""
+        if self.kernel is None or self.kernel.nowcast is None:
+            return False
+        if self.prior_listing is not None:
+            old = self.prior_listing.plays.get(market)
+            if (
+                old is not None
+                and old.line == play.line
+                and code in old.prices
+                and play.prices[code] < old.prices[code]
+            ):
+                return False
+        vel = self.sharp_velocity(market, code)
+        return (
+            self.kernel.nowcast.synchronous_sharp_count
+            >= DEFAULT_STEAM_LAG_MIN_SYNC_SHARP
+            and vel is not None
+            and math.isfinite(vel)
+            and vel >= DEFAULT_STEAM_LAG_MIN_VELOCITY_PP_PER_15M
+            and STEAM_LAG_MIN_ODDS <= price <= STEAM_LAG_MAX_ODDS
+        )
+
     def adverse(
         self, market: Market, code: str, play: supply.Play, line: float | None
     ) -> bool | None:
@@ -274,10 +317,14 @@ class Reference:
         before, after = p
         if before is None or after is None:
             return None
-        return (
-            after - before <= -DEFAULT_ADVERSE_DRIFT_THRESHOLD
-            and play.prices[code] <= old.prices[code]
+        vel = self.sharp_velocity(market, code)
+        adverse_drift = after - before <= -DEFAULT_ADVERSE_DRIFT_THRESHOLD
+        adverse_vel = (
+            vel is not None
+            and math.isfinite(vel)
+            and vel <= -DEFAULT_ADVERSE_VELOCITY_THRESHOLD_PP_PER_15M
         )
+        return (adverse_drift or adverse_vel) and play.prices[code] <= old.prices[code]
 
 
 @dataclass(frozen=True)
@@ -369,6 +416,15 @@ class _Frame:
             if has_calibration
             else None
         )
+        vel = self.reference.sharp_velocity(market, code)
+        sync_count = (
+            kernel.nowcast.synchronous_sharp_count
+            if kernel is not None and kernel.nowcast is not None
+            else 0
+        )
+        steam_lag = risk is False and self.reference.positive_steam_lag(
+            market, code, play, price
+        )
         proof = saleable.DecisionEvidence(
             _ms(stop),
             _ms(anchor) if anchor else None,
@@ -376,6 +432,9 @@ class _Frame:
             _ms(face.page.ready),
             _ms(face.page.seen),
             _ms(confirmed) if confirmed else None,
+            synchronous_sharp_count=sync_count,
+            sharp_velocity_pp_per_15m=vel,
+            positive_steam_lag=steam_lag,
         )
         leg = saleable.LegRequest(self.fid, market, code, part.goal_line)
         reasons = list(saleable.leg_problem(face.menu, leg, _ms(self.cut), self.policy))
