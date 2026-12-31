@@ -403,6 +403,16 @@ def test_low_disk_and_timeout_return_structured_degraded(tmp_path: Path) -> None
     store = CorpusStore(settings.corpus_root)
     t0 = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 
+    fake_usage = type("_FakeUsage", (), {"free": 12 * 1024**3})()
+    with patch(
+        "goalx_backend.data.ingest.polymarket.shutil.disk_usage",
+        return_value=fake_usage,
+    ):
+        assert (
+            pm._default_disk_free_bytes(tmp_path / "nonexistent" / "nested")
+            == 12 * 1024**3
+        )
+
     # First write one valid shard under healthy disk
     pm.record_polymarket_snapshots(
         store,

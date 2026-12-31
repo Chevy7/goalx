@@ -27,6 +27,11 @@ from goalx_backend.llm.event_trigger import (
 from goalx_backend.main import create_app
 
 
+@pytest.fixture(autouse=True)
+def _pin_polymarket_disk_headroom(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pm, "_default_disk_free_bytes", lambda _p: 1 << 40)
+
+
 def _make_settings(tmp_path: Path) -> Settings:
     return Settings(
         db_path=tmp_path / "goalx.db",

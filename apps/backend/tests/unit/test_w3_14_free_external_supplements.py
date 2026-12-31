@@ -16,7 +16,12 @@ from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.ingest import fdhist, fotmob, weather
+from goalx_backend.data.ingest import fdhist, fotmob, polymarket, weather
+
+
+@pytest.fixture(autouse=True)
+def _pin_polymarket_disk_headroom(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(polymarket, "_default_disk_free_bytes", lambda _p: 1 << 40)
 
 
 def _fotmob_payload() -> bytes:
@@ -360,7 +365,6 @@ def test_wave_a_external_sync_wrappers(
     from contextlib import contextmanager
 
     from goalx_backend import tasks
-    from goalx_backend.data.ingest import polymarket
 
     @contextmanager
     def _fake_conn():

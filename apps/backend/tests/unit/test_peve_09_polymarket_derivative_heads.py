@@ -21,6 +21,11 @@ from goalx_backend.modelling import strength
 from goalx_backend.modelling.score_matrix import ScoreMatrix
 
 
+@pytest.fixture(autouse=True)
+def _pin_polymarket_disk_headroom(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pm, "_default_disk_free_bytes", lambda _p: 1 << 40)
+
+
 def test_derivative_module_has_zero_sql_network_or_wallet_imports() -> None:
     """R6 / safety invariant: pure modelling module with zero I/O or wallet imports."""
     source_path = Path(pmd.__file__)
