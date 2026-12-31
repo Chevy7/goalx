@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -188,3 +190,104 @@ def _refit_overdispersed(
         lam_away=a,
     )
     return Alternative(matrix, worst)
+
+
+@dataclass(frozen=True)
+class DeepHandicapSample:
+    """Historical HHAD sample for paired decoupled-overdispersion evaluation."""
+
+    lam_home: float
+    lam_away: float
+    rho: float
+    goal_line: float
+    outcome: Literal["h", "d", "a"]
+
+
+@dataclass(frozen=True)
+class DeepHandicapComparison:
+    """Paired OOF log-loss comparison on deep-handicap (``|s| > 1.0``) HHAD lines."""
+
+    sample_count: int
+    skipped_shallow_count: int
+    kappa_pace: float
+    kappa_ind: float
+    baseline_log_loss: float
+    candidate_log_loss: float
+    mean_delta_log_loss: float
+    paired_std_error: float | None
+
+
+def compare_deep_handicap_dispersion(
+    samples: Sequence[DeepHandicapSample],
+    *,
+    kappa_pace: float,
+    kappa_ind: float,
+    min_abs_supremacy: float = 1.0,
+    gamma_diag: float = 0.0,
+) -> DeepHandicapComparison:
+    """Compare paired HHAD log-loss for ``(kappa_pace, 0)`` vs decoupled NB."""
+    if not math.isfinite(kappa_pace) or kappa_pace < 0.0:
+        raise ValueError(f"kappa_pace must be finite and >= 0: {kappa_pace}")
+    if not math.isfinite(kappa_ind) or kappa_ind < 0.0:
+        raise ValueError(f"kappa_ind must be finite and >= 0: {kappa_ind}")
+    if not math.isfinite(gamma_diag) or gamma_diag < 0.0:
+        raise ValueError(f"gamma_diag must be finite and >= 0: {gamma_diag}")
+    if not math.isfinite(min_abs_supremacy) or min_abs_supremacy < 0.0:
+        raise ValueError(
+            f"min_abs_supremacy must be finite and >= 0: {min_abs_supremacy}"
+        )
+
+    base_losses: list[float] = []
+    cand_losses: list[float] = []
+    skipped = 0
+    for sample in samples:
+        if abs(sample.lam_home - sample.lam_away) <= min_abs_supremacy:
+            skipped += 1
+            continue
+        if not float(sample.goal_line).is_integer():
+            raise ValueError(f"HHAD goal_line must be an integer: {sample.goal_line}")
+        base_mat = ScoreMatrix.from_overdispersed(
+            sample.lam_home,
+            sample.lam_away,
+            rho=sample.rho,
+            overdispersion=kappa_pace,
+            independent_overdispersion=0.0,
+            gamma_diag=gamma_diag,
+        )
+        cand_mat = ScoreMatrix.from_overdispersed(
+            sample.lam_home,
+            sample.lam_away,
+            rho=sample.rho,
+            overdispersion=kappa_pace,
+            independent_overdispersion=kappa_ind,
+            gamma_diag=gamma_diag,
+        )
+        p_base = max(1e-15, base_mat.hhad(sample.goal_line)[sample.outcome])
+        p_cand = max(1e-15, cand_mat.hhad(sample.goal_line)[sample.outcome])
+        base_losses.append(-math.log(p_base))
+        cand_losses.append(-math.log(p_cand))
+
+    n = len(base_losses)
+    if n == 0:
+        raise ValueError(
+            "no deep handicap samples satisfy |lam_home - lam_away| > min_abs_supremacy"
+        )
+    base_mean = sum(base_losses) / n
+    cand_mean = sum(cand_losses) / n
+    deltas = [c - b for b, c in zip(base_losses, cand_losses, strict=True)]
+    mean_delta = sum(deltas) / n
+    paired_se = (
+        math.sqrt(sum((d - mean_delta) ** 2 for d in deltas) / (n - 1) / n)
+        if n >= 2  # noqa: PLR2004
+        else None
+    )
+    return DeepHandicapComparison(
+        sample_count=n,
+        skipped_shallow_count=skipped,
+        kappa_pace=kappa_pace,
+        kappa_ind=kappa_ind,
+        baseline_log_loss=base_mean,
+        candidate_log_loss=cand_mean,
+        mean_delta_log_loss=mean_delta,
+        paired_std_error=paired_se,
+    )
