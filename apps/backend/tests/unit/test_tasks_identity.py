@@ -153,7 +153,7 @@ def test_identity_reconcile_records_bridge_and_hhad_gold(tmp_path, monkeypatch) 
         "face_version": "jc_srct_catalog_v8",
         "built_at": T_BUILD,
         "last_run_at": T_BUILD,
-        "next_run_at": "next:15 8,13 * * *",  # 下一可运行时点随账留痕
+        "next_run_at": "next:15 13 * * *",  # 下一可运行时点随账留痕
         # 读/新增计数随账（票 06）：noop=零写入；桩报告不带 jc_rows，读数如实未知
         "reads": None,
         "new": 0,

@@ -222,7 +222,7 @@ def corpus_anchor(
 _SENTINEL_BUSY_TIMEOUT_MS = 90_000
 
 
-_IDENTITY_RECONCILE_CRON = "15 8,13 * * *"
+_IDENTITY_RECONCILE_CRON = "15 13 * * *"
 
 
 def _next_run(cron: str) -> str | None:

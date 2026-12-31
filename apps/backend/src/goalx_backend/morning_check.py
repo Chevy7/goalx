@@ -1521,18 +1521,28 @@ def check_calibration_artifact(settings: Settings, *, now: datetime) -> CheckIte
         now=now,
     )
     if health.status == "healthy":
+        remaining = (
+            f"{health.remaining_hours:.1f}"
+            if health.remaining_hours is not None
+            else "unknown"
+        )
         return CheckItem(
             "calibration_artifact",
             OK,
             f"status=healthy version={health.artifact_version} "
-            f"remaining_hours={health.remaining_hours:.1f} diagnostic_only=False",
+            f"remaining_hours={remaining} diagnostic_only=False",
         )
     if health.status == "expiring_soon":
+        remaining = (
+            f"{health.remaining_hours:.1f}"
+            if health.remaining_hours is not None
+            else "unknown"
+        )
         return CheckItem(
             "calibration_artifact",
             DEGRADED,
             f"status=expiring_soon version={health.artifact_version} "
-            f"remaining_hours={health.remaining_hours:.1f} "
+            f"remaining_hours={remaining} "
             f"expires_at={health.expires_at} diagnostic_only=False",
         )
     if health.status == "missing":

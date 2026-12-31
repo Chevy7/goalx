@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
 from typing import cast
@@ -864,7 +864,9 @@ def player_impact_remat_run(
                     "matches_processed": 0,
                     "rows_written": 0,
                 }
-            catalog_conn = pkg_attr("connect", connect)(resolved.db_path)
+            catalog_conn = pkg_attr("connect", connect)(
+                resolved.db_path, writable_peers=True
+            )
             try:
                 migrate(catalog_conn)
                 res = player_impact.materialize_player_impact(
@@ -1019,6 +1021,27 @@ def _defer_morning_lock_busy(
         blocked.add(stage_name)
 
 
+def _morning_materialize_mode(
+    stages: Mapping[str, Mapping[str, object]],
+    *,
+    lock_busy: str | None,
+    deferred_upstream: Mapping[str, str],
+    failed_stages: Sequence[str],
+) -> str:
+    """Resolve honest terminal mode for ``morning_materialize_run``."""
+    if failed_stages or any(
+        str(res.get("mode") or "") == "failed" for res in stages.values()
+    ):
+        return "failed"
+    if (
+        lock_busy
+        or deferred_upstream
+        or any(_stage_deferred_upstream(res) for res in stages.values())
+    ):
+        return "deferred"
+    return "completed"
+
+
 def morning_materialize_run(
     *,
     settings: Settings | None = None,
@@ -1118,8 +1141,14 @@ def morning_materialize_run(
         observe = {"mode": "failed", "error": err}
     stages["identity-observe"] = observe
 
+    mode = _morning_materialize_mode(
+        stages,
+        lock_busy=lock_busy,
+        deferred_upstream=deferred_upstream,
+        failed_stages=failed_stages,
+    )
     return {
-        "mode": "deferred" if lock_busy or deferred_upstream else "completed",
+        "mode": mode,
         "lock_busy": lock_busy,
         "deferred_upstream": deferred_upstream,
         "failed_stages": failed_stages,

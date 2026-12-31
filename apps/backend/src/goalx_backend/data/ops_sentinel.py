@@ -574,6 +574,11 @@ def _record_calibration_health(
             }
         )
     elif cal_health.status == "expiring_soon":
+        remaining_text = (
+            f"{cal_health.remaining_hours:.1f} 小时"
+            if cal_health.remaining_hours is not None
+            else "未知时间"
+        )
         findings.append(
             {
                 "fingerprint": "calibration_artifact_expiring_soon",
@@ -581,7 +586,7 @@ def _record_calibration_health(
                 "title": "GoalX 折外校准工件即将过期",
                 "body": (
                     f"工件 {cal_health.artifact_version} 仅剩 "
-                    f"{cal_health.remaining_hours:.1f} 小时到期"
+                    f"{remaining_text}到期"
                     f"（{cal_health.expires_at}）。"
                 ),
             }

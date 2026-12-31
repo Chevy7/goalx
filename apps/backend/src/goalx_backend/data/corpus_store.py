@@ -1095,14 +1095,15 @@ class CorpusStore:
     @staticmethod
     def _bronze_utc_month(fetched_at: object) -> str:
         """Resolve UTC ``YYYY-MM`` shard key from envelope ``fetched_at``."""
-        if isinstance(fetched_at, str) and fetched_at:
-            try:
-                dt = datetime.fromisoformat(fetched_at)
-                dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-                return dt.strftime("%Y-%m")
-            except ValueError:
-                pass
-        return datetime.now(UTC).strftime("%Y-%m")
+        if not isinstance(fetched_at, str) or not fetched_at.strip():
+            msg = (
+                "Bronze monthly shard requires non-empty ISO timestamp "
+                f"'fetched_at', got {fetched_at!r}"
+            )
+            raise ValueError(msg)
+        dt = datetime.fromisoformat(fetched_at)
+        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+        return dt.strftime("%Y-%m")
 
     def _bronze_shard_paths(self, provider: str, dataset: str) -> list[Path]:
         """Return chronologically sorted monthly shard files for ``dataset``."""

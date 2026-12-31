@@ -1667,6 +1667,18 @@ def _resolve_by_snapshot_id(
     )
 
 
+def has_snapshot_table(conn: sqlite3.Connection) -> bool:
+    """Return True when ``odds_snapshots`` table exists in ``conn``."""
+    return table_exists(conn, "odds_snapshots")
+
+
+def has_any_snapshot(conn: sqlite3.Connection) -> bool:
+    """Return True when ``odds_snapshots`` exists and contains at least one row."""
+    if not has_snapshot_table(conn):
+        return False
+    return conn.execute("SELECT 1 FROM odds_snapshots LIMIT 1").fetchone() is not None
+
+
 def resolve_quote_evidence(  # noqa: PLR0913
     conn: sqlite3.Connection,
     *,
