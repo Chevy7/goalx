@@ -1382,20 +1382,20 @@ def test_repair_key_dedup_and_unattested_guard_and_concurrent_seq(
 def test_guard_full_defers_on_low_free_disk_and_explicit_full_bypasses(
     tmp_path: Path,
 ) -> None:
-    """单盘磁盘护栏：无人值守全量 <10GiB 推迟；探测 OSError fail-open；--full 不拦。"""
+    """单盘磁盘护栏：无人值守全量 <2GiB 推迟；探测 OSError fail-open；--full 不拦。"""
     settings = _settings(tmp_path)
     store = CorpusStore(settings.corpus_root)
     routes = _routes_for("2025-10-01", "90001", "英超")
     _collect(store, settings, routes, "2025-10-01")
     try:
-        deferred = srct_remat.run_remat(store, disk_free_fn=lambda _p: 4 * 1024**3)
+        deferred = srct_remat.run_remat(store, disk_free_fn=lambda _p: 1 * 1024**3)
         assert deferred.mode == "deferred"
-        assert deferred.degraded == ["full_deferred_low_disk: 4.0GiB"]
+        assert deferred.degraded == ["full_deferred_low_disk: 1.0GiB"]
         assert store.remat_state() is None
 
         # --full 人工维护显式放行
         forced = srct_remat.run_remat(
-            store, full=True, disk_free_fn=lambda _p: 4 * 1024**3
+            store, full=True, disk_free_fn=lambda _p: 1 * 1024**3
         )
         assert forced.mode == "full"
         assert store.remat_state() is not None
@@ -1436,7 +1436,7 @@ def test_guard_full_defers_on_low_free_disk_and_explicit_full_bypasses(
 def test_incremental_post_heal_guard_honors_allow_full_and_disk_breaker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F1 回归：增量自愈后触发全量护栏时，须遵守 allow_full=False 与 10GiB 磁盘门禁。"""
+    """F1 回归：增量自愈后触发全量护栏时，须遵守 allow_full=False 与 2GiB 磁盘门禁。"""
     store, _ = _seed_two_partitions(tmp_path)
     try:
         # 先塞一条未走 bronze 的旧 raw 并推过水位，再追加新拍并注入损坏尾触发自愈
@@ -1495,12 +1495,12 @@ def test_incremental_post_heal_guard_honors_allow_full_and_disk_breaker(
         )
         assert store.remat_state() == state_before
 
-        # 2) 定时班 allow_full=True 但磁盘 < 10GiB：同样必须 deferred
+        # 2) 定时班 allow_full=True 但磁盘 < 2GiB：同样必须 deferred
         low_disk = srct_remat.run_remat(
-            store, allow_full=True, disk_free_fn=lambda _p: 4 * 1024**3
+            store, allow_full=True, disk_free_fn=lambda _p: 1 * 1024**3
         )
         assert low_disk.mode == "deferred"
-        assert low_disk.degraded == ["full_deferred_low_disk: 4.0GiB"]
+        assert low_disk.degraded == ["full_deferred_low_disk: 1.0GiB"]
         assert store.remat_state() == state_before
     finally:
         store.close()

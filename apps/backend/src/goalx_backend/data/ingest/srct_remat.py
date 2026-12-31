@@ -65,8 +65,8 @@ from goalx_backend.db import utc_now_iso
 # 显式人值守不拦。低于即 deferred 降级（水位不推下轮重做），人按停栈
 # 安静全量口径处理。
 FULL_REMAT_MIN_HEADROOM_BYTES = 4 * 1024**3
-# 单盘无外置 SSD 下的全量 srct_odds_spill 临时分桶磁盘余量下限（10 GiB）
-FULL_REMAT_MIN_FREE_DISK_BYTES = 10 * 1024**3
+# 单盘无外置 SSD 下的全量 srct_odds_spill 临时分桶磁盘余量下限（2 GiB）
+FULL_REMAT_MIN_FREE_DISK_BYTES = 2 * 1024**3
 FULL_DEFERRED_POST_BEAT_PREFIX = "full_deferred_post_beat:"
 
 
