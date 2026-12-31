@@ -78,6 +78,7 @@ _RECORD_NAMES = (
     "shadow-retrain",
     "core-backup",
     "srct-deep-silver",
+    "player-impact-remat",
     "polymarket-shadow",
     "fotmob-sync",
     "weather-sync",
@@ -125,9 +126,9 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["scout-line"].cron == "50 10,22 * * *"
     assert by_name["srct-shift"].cron == "*/15 * * * *"
     assert by_name["srct-remat"].cron == "10 8 * * *"
-    # 批 4/5：08:15（remat 后）收昨夜页+13:15 收午间开售波；观测面 08:50
-    # （gold 08:40 后、晨检 09:05 前）落当日证据件
-    assert by_name["identity-reconcile"].cron == "15 8,13 * * *"
+    # 批 4/5：早间拍并入 08:05 morning-materialize；13:15 保留午间开售波；
+    # 观测面 08:50（standalone cron 保留，resume=False）
+    assert by_name["identity-reconcile"].cron == "15 13 * * *"
     assert by_name["identity-observe"].cron == "50 8 * * *"
     # 票 08：周一 08:05（srct-shift 08:00 拍尾后、remat 08:10 前，夜窗外）
     assert by_name["srct-tenure-sync"].cron == "5 8 * * 1"
@@ -168,6 +169,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "monthly-read",
         "shadow-retrain",
         "srct-deep-silver",
+        "player-impact-remat",
         "polymarket-shadow",
         "fotmob-sync",
         "weather-sync",
@@ -194,7 +196,12 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "srcb-collect",
         "eu-odds-closing",
         "scout-line",
+        "srct-remat",
+        "identity-observe",
+        "gold-rebuild",
         "weekly-agent",
+        "srct-deep-silver",
+        "player-impact-remat",
     )
 
 
@@ -216,6 +223,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
     组合面 7 个在前、注册面 17 个在后——serve 独立注册各面，键序非契约）。"""
     deps = schedules.build_deployments()
     assert tuple(deps) == (
+        "morning-materialize",
         "daily-capture",
         "daily-capture-window",
         "daily-capture-window-evening",
@@ -236,6 +244,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         assert dep.timezone == "Asia/Shanghai"
         crons[name] = dep.cron
     assert crons == {
+        "morning-materialize": "5 8 * * *",
         "daily-capture": "0 10,19 * * *",
         "daily-capture-window": "30 12,16 * * *",
         "daily-capture-window-evening": "0 21 * * *",
@@ -254,7 +263,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "srct-shift": "*/15 * * * *",
         "srct-pre-salestop-fastlane": "*/5 * * * *",
         "srct-remat": "10 8 * * *",
-        "identity-reconcile": "15 8,13 * * *",
+        "identity-reconcile": "15 13 * * *",
         "identity-observe": "50 8 * * *",
         "srct-tenure-sync": "5 8 * * 1",
         "gold-rebuild": "40 8 * * *",
@@ -280,6 +289,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "shadow-retrain": "35 10 * * *",
         "core-backup": "45 23 * * *",
         "srct-deep-silver": "55 8 * * *",
+        "player-impact-remat": "5 8 * * *",
         "polymarket-shadow": "*/15 * * * *",
         "fotmob-sync": "25 11,17,21 * * *",
         "weather-sync": "20 11,17,21 * * *",
@@ -302,6 +312,7 @@ def test_resume_derivation() -> None:
     装配漏进清单即红（2026-10-31 daily-capture-window 实证漏法）。
     """
     assert set(schedules.RESUME_DEPLOYMENTS) == {
+        "morning-materialize",
         "daily-capture",
         "daily-capture-window",
         "daily-capture-window-evening",

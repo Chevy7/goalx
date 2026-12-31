@@ -47,6 +47,8 @@ __all__ = [
     "HHAD_GOLD_DATASET",
     "IDENTITY_DATASET",
     "JC_SILVER_DATASET",
+    "PLAYER_IMPACT_DATASET",
+    "SRCT_DEEP_SILVER_DATASET",
     "SRCT_REMAT_DATASET",
     "STATUS_BUILT",
     "STATUS_DEFERRED",
@@ -79,6 +81,8 @@ NEW_KEY = "new"
 JC_SILVER_DATASET = "jc_sp_change_event"
 HHAD_GOLD_DATASET = GOLD_JC_HHAD_DATASET
 IDENTITY_DATASET = "jc_srct_catalog"
+PLAYER_IMPACT_DATASET = "srct_player_impact"
+SRCT_DEEP_SILVER_DATASET = "srct_deep_silver"
 SRCT_REMAT_DATASET = "srct_silver_remat"
 
 #: Understat 供给的联赛（scope 名）；影响面=这些联赛自最后成功日后的完场。

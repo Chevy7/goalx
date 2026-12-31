@@ -303,8 +303,8 @@ def test_runs_of_day_judges_by_outcome_not_mere_evidence() -> None:
 
 
 def test_runs_of_day_requires_the_last_planned_tick() -> None:
-    """quant-data-repair 票 06：08:15 与 13:15 是两个计划实例——早拍跑成而末拍
-    没跑/只让位=少一拍，不绿；末拍跑成（不论早拍如何）才算跑过。"""
+    """identity-reconcile 保留 13:15 午间单拍（早间已并入 08:05 morning-materialize）：
+    早间跑完而 13:15 末拍没跑/只让位=不绿；末拍建成才算跑过；更晚补跑算可核恢复。"""
     early, final = "2026-11-25T00:18:00+00:00", "2026-11-25T05:18:00+00:00"
     deferred_late = "2026-11-25T05:20:00+00:00"
 
@@ -322,7 +322,7 @@ def test_runs_of_day_requires_the_last_planned_tick() -> None:
 
     only_early = reconcile([(early, "built")])
     assert (only_early["outcome"], only_early["succeeded"]) == ("missed", False)
-    assert [t["outcome"] for t in only_early["ticks"]] == ["built", "missed"]
+    assert [t["outcome"] for t in only_early["ticks"]] == ["missed"]
     let_go = reconcile([(early, "built"), (deferred_late, "deferred")])
     assert (let_go["outcome"], let_go["succeeded"]) == ("deferred", False)
     both = reconcile([(early, "built"), (final, "built")])
@@ -1601,10 +1601,7 @@ def test_success_zero_new_requires_a_positive_read_count() -> None:
         0,
         False,
     )
-    assert [t["category"] for t in reconcile["ticks"]] == [
-        "success_zero_new",
-        "success_zero_new",
-    ]
+    assert [t["category"] for t in reconcile["ticks"]] == ["success_zero_new"]
     assert reconcile["attempts"] == [
         {"ran_at": IDENTITY_EARLY, "status": "built", "reads": 74_207, "new": 0},
         {"ran_at": IDENTITY_FINAL, "status": "built", "reads": 74_207, "new": 0},
@@ -1675,15 +1672,6 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
     reconcile = _run_row(runs, "identity-reconcile")
     assert reconcile["ticks"] == [
         {
-            "at": "2026-11-25T00:15:00+00:00",
-            "ran_at": "2026-11-25T00:18:00+00:00",  # 建成的那次（让位的不算）
-            "outcome": "built",
-            "category": "built_with_new",
-            "reads": 10,
-            "new": 3,
-            "reads_unknown": False,
-        },
-        {
             "at": "2026-11-25T05:15:00+00:00",
             "ran_at": IDENTITY_FINAL,
             "outcome": "built",
@@ -1694,7 +1682,7 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
         },
     ]
     assert (reconcile["category"], reconcile["reads"], reconcile["new"]) == (
-        "built_with_new",  # 两拍合计新增 3
+        "built_with_new",  # 全天 attempts 合计新增 3
         20,
         3,
     )
@@ -1729,7 +1717,7 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
 
 
 def test_recovered_run_keeps_its_category_and_names_the_recovering_tick() -> None:
-    """可核恢复：早拍失败、末拍建成——定拍类别仍是 recovered；末拍自己带读/新增。"""
+    """可核恢复：午间 13:15 拍先失败、后补跑建成——定拍类别仍是 recovered。"""
     runs = identity_ledger.runs_of_day(
         evidence={},
         day=DAY,
@@ -1737,7 +1725,7 @@ def test_recovered_run_keeps_its_category_and_names_the_recovering_tick() -> Non
         end=END,
         attempts={
             "identity-reconcile": [
-                ("2026-11-25T00:16:00+00:00", "failed"),
+                ("2026-11-25T05:16:00+00:00", "failed"),
                 (IDENTITY_FINAL, "built", 5, 0),
             ]
         },
@@ -1748,7 +1736,7 @@ def test_recovered_run_keeps_its_category_and_names_the_recovering_tick() -> Non
         "recovered",
         True,
     )
-    assert [t["category"] for t in row["ticks"]] == ["failed", "success_zero_new"]
+    assert [t["category"] for t in row["ticks"]] == ["success_zero_new"]
     assert (row["reads"], row["new"]) == (5, 0)
 
 

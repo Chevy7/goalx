@@ -777,7 +777,6 @@ def test_runs_of_day_reads_counts_from_publication_rows(tmp_path) -> None:
         3,
     )
     assert [(t["category"], t["reads"], t["new"]) for t in reconcile["ticks"]] == [
-        ("built_with_new", 74_000, 3),
         ("success_zero_new", 74_000, 0),
     ]
     assert runs["missed"] == ["srct-night", "draw-results-sync"]
