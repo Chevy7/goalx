@@ -373,6 +373,70 @@ def test_deploy_macos_waits_for_bootout_teardown_and_retries_transient_io_error(
     assert sleeps == []
 
 
+def test_deploy_macos_bootout_timeout_and_slow_shutdown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from goalx_backend import ops_deploy
+
+    plist_path = tmp_path / "LaunchAgents" / "org.goalx.workstation.plist"
+    cfg = MacOSDeployConfig(
+        repo_root=REPO_ROOT,
+        python_executable=tmp_path / "python3",
+        plist_path=plist_path,
+        log_dir=tmp_path / "logs",
+        port=8000,
+    )
+    cfg.python_executable.write_text("#!/bin/sh\n")
+
+    calls: list[list[str]] = []
+    clock_now = [0.0]
+
+    def fake_sleep_advancing(seconds: float) -> None:
+        clock_now[0] += seconds
+
+    # Graceful shutdown taking ~9s (within server's 12s budget) still loads cleanly.
+    def fake_launchctl_slow_shutdown(args: list[str]) -> tuple[int, str]:
+        calls.append(args)
+        if args[0] == "bootout":
+            return 0, ""
+        if args[0] == "print":
+            if clock_now[0] < 9.0:
+                return 0, "state = running"
+            return 113, "Could not find service in domain"
+        if args[0] == "bootstrap":
+            return 0, ""
+        raise AssertionError(f"unexpected launchctl call: {args}")
+
+    monkeypatch.setattr(ops_deploy, "_run_launchctl", fake_launchctl_slow_shutdown)
+    monkeypatch.setattr(ops_deploy.time, "sleep", fake_sleep_advancing)
+    monkeypatch.setattr(ops_deploy.time, "monotonic", lambda: clock_now[0])
+    res_slow = deploy_macos(cfg, mode="install", load=True)
+    assert res_slow["ok"] is True
+    assert res_slow["loaded"] is True
+    assert calls[-1][0] == "bootstrap"
+    assert 9.0 <= clock_now[0] <= 9.2
+
+    # If service never unloads within bootout timeout, fail clearly without bootstrap.
+    calls.clear()
+    clock_now[0] = 0.0
+
+    def fake_launchctl_stuck(args: list[str]) -> tuple[int, str]:
+        calls.append(args)
+        if args[0] == "bootout":
+            return 0, ""
+        if args[0] == "print":
+            return 0, "state = running"
+        raise AssertionError(f"unexpected launchctl call: {args}")
+
+    monkeypatch.setattr(ops_deploy, "_run_launchctl", fake_launchctl_stuck)
+    res_stuck = deploy_macos(cfg, mode="install", load=True)
+    assert res_stuck["ok"] is False
+    assert res_stuck["loaded"] is False
+    assert "timed out waiting for launchd service" in str(res_stuck["launchctl"])
+    assert all(c[0] != "bootstrap" for c in calls)
+
+
 async def _asgi_get(app: object, raw_path: str) -> tuple[int, bytes]:
     from collections.abc import Awaitable, Callable
     from typing import cast
