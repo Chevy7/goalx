@@ -2642,4 +2642,11 @@ handlers.push(
 		);
 	}),
 	http.post("*/api/v1/bets/companion-legs", () => HttpResponse.json({ detail: "估值版本已过期" }, { status: 409 })),
+	http.post("*/api/v1/bets/parlay-optimize", () =>
+		HttpResponse.json({
+			matched_parlays: [],
+			cross_pool_checks: [],
+			tax_exposure_used: {},
+		}),
+	),
 );

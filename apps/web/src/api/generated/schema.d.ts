@@ -661,6 +661,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bets/parlay-optimize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 竞彩跨池占优比价与全局 2串1 最大权图匹配(只读)
+         * @description 纯计算接口：不修改数据库；live 模式自动合并服务端在途计税组敞口。
+         */
+        post: operations["parlay_optimize_api_v1_bets_parlay_optimize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pool/periods": {
         parameters: {
             query?: never;
@@ -2847,6 +2867,88 @@ export interface components {
             unknown: number;
         };
         /**
+         * CrossPoolCheckInput
+         * @description 同场 HAD vs HHAD(±1) 跨池确定性占优比价输入。
+         */
+        CrossPoolCheckInput: {
+            /** Fixture Id */
+            fixture_id: number;
+            /**
+             * Goal Line
+             * @enum {integer}
+             */
+            goal_line: -1 | 1;
+            /**
+             * Direct Side
+             * @default h
+             * @enum {string}
+             */
+            direct_side: "h" | "a";
+            /** Had Odds */
+            had_odds: {
+                [key: string]: number;
+            };
+            /** Hhad Odds */
+            hhad_odds: {
+                [key: string]: number;
+            };
+            /** Budget Yuan */
+            budget_yuan: number;
+            /**
+             * Same Group Existing Prize
+             * @default 0
+             */
+            same_group_existing_prize: number;
+            /** Business Date */
+            business_date?: string | null;
+        };
+        /**
+         * CrossPoolDominanceView
+         * @description 同场跨池占优比价视图。
+         */
+        CrossPoolDominanceView: {
+            /** Fixture Id */
+            fixture_id: number;
+            /**
+             * Goal Line
+             * @enum {integer}
+             */
+            goal_line: -1 | 1;
+            /** Event Key */
+            event_key: string;
+            /** Budget Yuan */
+            budget_yuan: number;
+            /**
+             * Direct Market
+             * @enum {string}
+             */
+            direct_market: "had" | "hhad";
+            /**
+             * Direct Selection
+             * @enum {string}
+             */
+            direct_selection: "h" | "a";
+            /** Direct Odds */
+            direct_odds: number;
+            /**
+             * Recommended Route
+             * @enum {string}
+             */
+            recommended_route: "direct" | "dominant_synthetic_route";
+            /** Has Dominant Synthetic */
+            has_dominant_synthetic: boolean;
+            /** Direct Net Payout */
+            direct_net_payout: number;
+            /** Synthetic Worst Branch Net Payout */
+            synthetic_worst_branch_net_payout: number;
+            /** Synthetic Best Branch Net Payout */
+            synthetic_best_branch_net_payout: number;
+            /** Synthetic Splits */
+            synthetic_splits: components["schemas"]["SyntheticSplitLegView"][];
+            /** Advantage Yuan */
+            advantage_yuan: number;
+        };
+        /**
          * CurvePointView
          * @description 累计曲线一点（结算日 → 账户现值）。
          */
@@ -4093,6 +4195,45 @@ export interface components {
             calibration: components["schemas"]["CalibBinView"][];
         };
         /**
+         * MatchedParlayView
+         * @description 全局 2串1 匹配结果视图。
+         */
+        MatchedParlayView: {
+            /** Leg A Ref */
+            leg_a_ref: string;
+            /** Leg B Ref */
+            leg_b_ref: string;
+            /** Joint Tax Group */
+            joint_tax_group: string;
+            /** Shifts Tax Group */
+            shifts_tax_group: boolean;
+            /** Sequential Hedgeable */
+            sequential_hedgeable: boolean;
+            /** Leg2 Lock Profit Max No Price */
+            leg2_lock_profit_max_no_price?: number | null;
+            /** Signal Ttl Seconds */
+            signal_ttl_seconds: number;
+            /** Walk Away Joint Odds Floor */
+            walk_away_joint_odds_floor: number;
+            /** Expected After Tax Log Utility Gain */
+            expected_after_tax_log_utility_gain: number;
+            /** Joint Odds */
+            joint_odds: number;
+            /** P Joint Lower */
+            p_joint_lower: number;
+            /** After Tax Ev Lower */
+            after_tax_ev_lower: number;
+            /**
+             * Tax Zone
+             * @enum {string}
+             */
+            tax_zone: "tax_free" | "dead_zone" | "above_cliff";
+            /** Same Group Existing Prize */
+            same_group_existing_prize: number;
+            /** Stake Yuan */
+            stake_yuan: number;
+        };
+        /**
          * ModeCounts
          * @description 一个 mode 的注/腿/场次计数（唯一 Bet 为验证分母，票 34）。
          */
@@ -4411,6 +4552,111 @@ export interface components {
              * @default []
              */
             daily_equity: components["schemas"]["DailyEquityPointView"][];
+        };
+        /**
+         * ParlayLegNodePayload
+         * @description 全局 2串1 图匹配候选腿输入。
+         */
+        ParlayLegNodePayload: {
+            /** Leg Ref */
+            leg_ref: string;
+            /** Fixture Id */
+            fixture_id: number;
+            /** Business Date */
+            business_date: string;
+            /** Home Team */
+            home_team: string;
+            /** Away Team */
+            away_team: string;
+            /** Kickoff Utc */
+            kickoff_utc: string;
+            /** Menu Batch Id */
+            menu_batch_id: string;
+            /** Market Code */
+            market_code: string;
+            /** Selection Code */
+            selection_code: string;
+            /** Odds */
+            odds: number;
+            /** P Hat */
+            p_hat: number;
+            /** Sigma P */
+            sigma_p: number;
+            /** Goal Line */
+            goal_line?: number | null;
+            /** Correlation Group */
+            correlation_group?: string | null;
+            /**
+             * Sharp Velocity Pp Per 15M
+             * @default 0
+             */
+            sharp_velocity_pp_per_15m: number;
+            /**
+             * Is Open
+             * @default true
+             */
+            is_open: boolean;
+            /**
+             * Parlay Eligible
+             * @default true
+             */
+            parlay_eligible: boolean;
+            /**
+             * Adverse Selection Trap
+             * @default false
+             */
+            adverse_selection_trap: boolean;
+            /**
+             * Anchor Tier
+             * @default pinnacle
+             * @enum {string}
+             */
+            anchor_tier: "pinnacle" | "crown_fallback" | "sbobet_fallback" | "soft_only" | "none";
+        };
+        /**
+         * ParlayOptimizeRequest
+         * @description 跨池占优与全局 2串1 图匹配只读请求。
+         */
+        ParlayOptimizeRequest: {
+            /** @default paper */
+            mode: components["schemas"]["BetMode"];
+            /**
+             * Stake Yuan
+             * @default 100
+             */
+            stake_yuan: number;
+            /**
+             * Bankroll Yuan
+             * @default 10000
+             */
+            bankroll_yuan: number;
+            /**
+             * Rho Stress
+             * @default 0
+             */
+            rho_stress: number;
+            /** Legs */
+            legs?: components["schemas"]["ParlayLegNodePayload"][];
+            /** Cross Pool Inputs */
+            cross_pool_inputs?: components["schemas"]["CrossPoolCheckInput"][];
+            /** Existing Prize By Tax Group */
+            existing_prize_by_tax_group?: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * ParlayOptimizeResponse
+         * @description 只读全局 2串1 图匹配与跨池占优比价响应。
+         */
+        ParlayOptimizeResponse: {
+            /** Matched Parlays */
+            matched_parlays?: components["schemas"]["MatchedParlayView"][];
+            /** Cross Pool Checks */
+            cross_pool_checks?: components["schemas"]["CrossPoolDominanceView"][];
+            /** Tax Exposure Used */
+            tax_exposure_used?: {
+                [key: string]: number;
+            };
         };
         /**
          * PendingDrawFixtureView
@@ -5698,6 +5944,30 @@ export interface components {
             actor: string;
             /** Reason */
             reason: string;
+        };
+        /**
+         * SyntheticSplitLegView
+         * @description 跨池荷兰赌合成路线单票分拆视图。
+         */
+        SyntheticSplitLegView: {
+            /**
+             * Market Code
+             * @enum {string}
+             */
+            market_code: "had" | "hhad";
+            /**
+             * Selection Code
+             * @enum {string}
+             */
+            selection_code: "h" | "d" | "a";
+            /** Goal Line */
+            goal_line?: number | null;
+            /** Odds */
+            odds: number;
+            /** Stake Yuan */
+            stake_yuan: number;
+            /** Net Payout After Tax */
+            net_payout_after_tax: number;
         };
         /**
          * TargetPlanPayload
@@ -7430,6 +7700,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    parlay_optimize_api_v1_bets_parlay_optimize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ParlayOptimizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParlayOptimizeResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

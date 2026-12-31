@@ -669,3 +669,15 @@ export function fetchPolymarketShadow(fixtureId?: number, asOf?: string): Promis
 export function recommendCompanionLegs(payload: CompanionLegsRequest): Promise<CompanionLegsResponse> {
 	return unwrap(client.POST("/api/v1/bets/companion-legs", { body: payload }));
 }
+
+// --- PEVE-05 / Ex-E5: Cross-pool dominance & global 2x1 parlay optimization ---
+
+export type ParlayOptimizeRequest = Schemas["ParlayOptimizeRequest"];
+export type ParlayOptimizeResponse = Schemas["ParlayOptimizeResponse"];
+export type MatchedParlay = Schemas["MatchedParlayView"];
+export type CrossPoolDominance = Schemas["CrossPoolDominanceView"];
+export type SyntheticSplitLeg = Schemas["SyntheticSplitLegView"];
+
+export function optimizeParlays(payload: ParlayOptimizeRequest): Promise<ParlayOptimizeResponse> {
+	return unwrap(client.POST("/api/v1/bets/parlay-optimize", { body: payload }));
+}

@@ -1,4 +1,5 @@
 export { SlipFormChooser, useHadBasket } from "./had-basket";
+export { ParlayOptimizeHints } from "./parlay-optimize-hints";
 export { ShopExecutionSheet } from "./shop-execution-sheet";
 export {
 	bankrollForAdvice,

@@ -95,6 +95,9 @@ export const fixtureNotesKey = (fixtureId: number, asOf?: string) =>
 /** MD-08: 非单固 2串1 配腿推荐。 */
 export const companionLegsKey = (signature: string) => ["companion-legs", signature] as const;
 
+/** PEVE-05: 跨池占优与全局 2串1 图匹配。 */
+export const parlayOptimizeKey = (signature: string) => ["parlay-optimize", signature] as const;
+
 /** 今日场次跨窗前缀键（价变全失效用；页面消费仍走 todayFixturesKey(days)）。 */
 export const todayFixturesPrefixKey = ["today-fixtures"] as const;
 
