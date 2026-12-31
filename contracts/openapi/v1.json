@@ -2349,6 +2349,44 @@
         }
       }
     },
+    "/api/v1/pool/optimize-wheel": {
+      "post": {
+        "tags": [
+          "pool"
+        ],
+        "summary": "传统足彩排平 30 标注、任九 2,002 反拥挤选场与税后缩水票包优化(Ex-E7)",
+        "description": "返回单场量化排平与选场骨架及税后缩水票包。\n\n包括 ``30`` 排平 / 虚热鬼场标注、``pick9`` ``2,002`` 反拥挤选场骨架\n及在同 ``(game, period_no)`` ``计税组`` 合并计税下最大化对数效用的缩水票包。",
+        "operationId": "optimize_pool_wheel_api_v1_pool_optimize_wheel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolOptimizeWheelPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolOptimizeWheelView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "期次不存在"
+          },
+          "422": {
+            "description": "缺少估计销量、预算非偶数元或期次数据不足"
+          }
+        }
+      }
+    },
     "/api/v1/pool-sync/run": {
       "post": {
         "tags": [
@@ -3824,6 +3862,156 @@
         ],
         "title": "ActualTerms",
         "description": "一注的实际执行条款；结算按实际条款，原建议快照保留可追溯。"
+      },
+      "ActuarialWheelPlanView": {
+        "properties": {
+          "game": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Game"
+          },
+          "budget_yuan": {
+            "type": "number",
+            "title": "Budget Yuan"
+          },
+          "total_units": {
+            "type": "integer",
+            "title": "Total Units"
+          },
+          "total_stake": {
+            "type": "number",
+            "title": "Total Stake"
+          },
+          "min_hamming_constraint": {
+            "type": "integer",
+            "title": "Min Hamming Constraint"
+          },
+          "min_pairwise_hamming": {
+            "type": "integer",
+            "title": "Min Pairwise Hamming"
+          },
+          "hotpot_min_pre_tax_multiple": {
+            "type": "number",
+            "title": "Hotpot Min Pre Tax Multiple"
+          },
+          "hotpot_filtered_count": {
+            "type": "integer",
+            "title": "Hotpot Filtered Count"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/WheelTicketView"
+            },
+            "type": "array",
+            "title": "Tickets"
+          },
+          "expected_pre_tax_return": {
+            "type": "number",
+            "title": "Expected Pre Tax Return"
+          },
+          "expected_tax_withheld": {
+            "type": "number",
+            "title": "Expected Tax Withheld"
+          },
+          "expected_after_tax_return": {
+            "type": "number",
+            "title": "Expected After Tax Return"
+          },
+          "roi": {
+            "type": "number",
+            "title": "Roi"
+          },
+          "expected_log_utility": {
+            "type": "number",
+            "title": "Expected Log Utility"
+          },
+          "baseline_compound_log_utility": {
+            "type": "number",
+            "title": "Baseline Compound Log Utility"
+          },
+          "baseline_compound_after_tax_return": {
+            "type": "number",
+            "title": "Baseline Compound After Tax Return"
+          },
+          "baseline_compound_stake": {
+            "type": "number",
+            "title": "Baseline Compound Stake"
+          },
+          "log_utility_gain_vs_compound": {
+            "type": "number",
+            "title": "Log Utility Gain Vs Compound"
+          },
+          "positive_ev": {
+            "type": "boolean",
+            "title": "Positive Ev"
+          },
+          "advisory_only_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advisory Only Warning"
+          },
+          "share_source": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "structural_p1",
+              "diagnostic_proxy_share",
+              "none"
+            ],
+            "title": "Share Source",
+            "default": "none"
+          },
+          "estimation_method": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "importance_sampling"
+            ],
+            "title": "Estimation Method",
+            "default": "exact"
+          },
+          "skeleton_match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Skeleton Match Seqs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "game",
+          "budget_yuan",
+          "total_units",
+          "total_stake",
+          "min_hamming_constraint",
+          "min_pairwise_hamming",
+          "hotpot_min_pre_tax_multiple",
+          "hotpot_filtered_count",
+          "tickets",
+          "expected_pre_tax_return",
+          "expected_tax_withheld",
+          "expected_after_tax_return",
+          "roi",
+          "expected_log_utility",
+          "baseline_compound_log_utility",
+          "baseline_compound_after_tax_return",
+          "baseline_compound_stake",
+          "log_utility_gain_vs_compound",
+          "positive_ev",
+          "skeleton_match_seqs"
+        ],
+        "title": "ActuarialWheelPlanView",
+        "description": "税后负二项对数效用缩水票包优化方案。"
       },
       "AdjudicationCreateRequest": {
         "properties": {
@@ -6520,6 +6708,7 @@
             "type": "string",
             "enum": [
               "measured",
+              "structural_p1",
               "diagnostic_proxy_share",
               "none"
             ],
@@ -10520,6 +10709,137 @@
         "title": "MarketRowView",
         "description": "月×玩法×联赛 一行（competition=None 为该月该玩法总体行）。"
       },
+      "MatchTacticalAnnotation": {
+        "properties": {
+          "match_seq": {
+            "type": "integer",
+            "title": "Match Seq"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "anti_draw_split_30",
+              "anti_draw_shield",
+              "neutral"
+            ],
+            "title": "Verdict"
+          },
+          "recommended_double_codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Double Codes"
+          },
+          "recommended_digit_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Digit Code"
+          },
+          "p_h": {
+            "type": "number",
+            "title": "P H"
+          },
+          "p_d": {
+            "type": "number",
+            "title": "P D"
+          },
+          "p_a": {
+            "type": "number",
+            "title": "P A"
+          },
+          "s_h": {
+            "type": "number",
+            "title": "S H"
+          },
+          "s_d": {
+            "type": "number",
+            "title": "S D"
+          },
+          "s_a": {
+            "type": "number",
+            "title": "S A"
+          },
+          "r_h": {
+            "type": "number",
+            "title": "R H"
+          },
+          "r_d": {
+            "type": "number",
+            "title": "R D"
+          },
+          "r_a": {
+            "type": "number",
+            "title": "R A"
+          },
+          "draw_overbuy_pp": {
+            "type": "number",
+            "title": "Draw Overbuy Pp"
+          },
+          "expected_total_goals": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Total Goals"
+          },
+          "is_ghost_favorite": {
+            "type": "boolean",
+            "title": "Is Ghost Favorite",
+            "default": false
+          },
+          "selection_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Prob"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "match_seq",
+          "verdict",
+          "p_h",
+          "p_d",
+          "p_a",
+          "s_h",
+          "s_d",
+          "s_a",
+          "r_h",
+          "r_d",
+          "r_a",
+          "draw_overbuy_pp",
+          "reason"
+        ],
+        "title": "MatchTacticalAnnotation",
+        "description": "单场彩池量化博弈标注（排平 30 / 反排平护盾 / 虚热豪门鬼场）。"
+      },
       "ModeCounts": {
         "properties": {
           "bets": {
@@ -11377,6 +11697,172 @@
         "title": "PerMarketView",
         "description": "分玩法盈亏一行（已结算）。"
       },
+      "Pick9CandidateSummary": {
+        "properties": {
+          "match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Match Seqs"
+          },
+          "picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Picks"
+          },
+          "hit_prob": {
+            "type": "number",
+            "title": "Hit Prob"
+          },
+          "value_ratio": {
+            "type": "number",
+            "title": "Value Ratio"
+          },
+          "crowding_score": {
+            "type": "number",
+            "title": "Crowding Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "match_seqs",
+          "picks",
+          "hit_prob",
+          "value_ratio",
+          "crowding_score"
+        ],
+        "title": "Pick9CandidateSummary",
+        "description": "任九 2,002 子集评分前列骨架摘要。"
+      },
+      "Pick9OffensiveSkeleton": {
+        "properties": {
+          "upset_match_seq": {
+            "type": "integer",
+            "title": "Upset Match Seq"
+          },
+          "upset_code": {
+            "type": "string",
+            "title": "Upset Code"
+          },
+          "upset_value_ratio": {
+            "type": "number",
+            "title": "Upset Value Ratio"
+          },
+          "match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Match Seqs"
+          },
+          "picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Picks"
+          },
+          "hit_prob": {
+            "type": "number",
+            "title": "Hit Prob"
+          },
+          "value_ratio": {
+            "type": "number",
+            "title": "Value Ratio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "upset_match_seq",
+          "upset_code",
+          "upset_value_ratio",
+          "match_seqs",
+          "picks",
+          "hit_prob",
+          "value_ratio"
+        ],
+        "title": "Pick9OffensiveSkeleton",
+        "description": "可选单场反杀虚热豪门冷门进攻骨架（仅在 r_cold > 1.25 时输出）。"
+      },
+      "Pick9SubsetSkeletonView": {
+        "properties": {
+          "evaluated_subsets": {
+            "type": "integer",
+            "title": "Evaluated Subsets"
+          },
+          "elapsed_ms": {
+            "type": "number",
+            "title": "Elapsed Ms"
+          },
+          "ghost_favorite_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Ghost Favorite Seqs"
+          },
+          "steady_match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Steady Match Seqs"
+          },
+          "steady_picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Steady Picks"
+          },
+          "steady_hit_prob": {
+            "type": "number",
+            "title": "Steady Hit Prob"
+          },
+          "steady_value_ratio": {
+            "type": "number",
+            "title": "Steady Value Ratio"
+          },
+          "steady_crowding_score": {
+            "type": "number",
+            "title": "Steady Crowding Score"
+          },
+          "top_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Pick9CandidateSummary"
+            },
+            "type": "array",
+            "title": "Top Candidates"
+          },
+          "offensive_skeleton": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pick9OffensiveSkeleton"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "evaluated_subsets",
+          "elapsed_ms",
+          "ghost_favorite_seqs",
+          "steady_match_seqs",
+          "steady_picks",
+          "steady_hit_prob",
+          "steady_value_ratio",
+          "steady_crowding_score",
+          "top_candidates"
+        ],
+        "title": "Pick9SubsetSkeletonView",
+        "description": "任选九 C(14, 9) = 2,002 反拥挤穷举评分结果。"
+      },
       "PolymarketFixtureSynthesisView": {
         "properties": {
           "comparable_to_90m_had": {
@@ -11983,6 +12469,7 @@
             "type": "string",
             "enum": [
               "measured",
+              "structural_p1",
               "diagnostic_proxy_share",
               "none"
             ],
@@ -12208,6 +12695,200 @@
         ],
         "title": "PoolMatchView",
         "description": "一期一场对阵。"
+      },
+      "PoolOptimizeWheelPayload": {
+        "properties": {
+          "estimated_sales_amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Sales Amount"
+          },
+          "rollover_in": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollover In"
+          },
+          "bonus_1": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1"
+          },
+          "bonus_2": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2"
+          },
+          "bonus_1_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1 Cap"
+          },
+          "bonus_2_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2 Cap"
+          },
+          "overdispersion_alpha": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Overdispersion Alpha",
+            "default": 0.0
+          },
+          "multiple": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Multiple",
+            "default": 1
+          },
+          "existing_group_gross": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Existing Group Gross",
+            "default": 0.0
+          },
+          "period_no": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Period No"
+          },
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Market Code",
+            "default": "pick9"
+          },
+          "budget_yuan": {
+            "type": "number",
+            "minimum": 2.0,
+            "title": "Budget Yuan"
+          },
+          "min_hamming_distance": {
+            "type": "integer",
+            "maximum": 9.0,
+            "minimum": 1.0,
+            "title": "Min Hamming Distance",
+            "default": 2
+          },
+          "hotpot_min_pre_tax_multiple": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Hotpot Min Pre Tax Multiple",
+            "default": 15.0
+          },
+          "bankroll_reference": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Bankroll Reference",
+            "default": 10000.0
+          },
+          "include_offensive_upset": {
+            "type": "boolean",
+            "title": "Include Offensive Upset",
+            "default": false
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "default": 20261231
+          }
+        },
+        "type": "object",
+        "required": [
+          "period_no",
+          "budget_yuan"
+        ],
+        "title": "PoolOptimizeWheelPayload",
+        "description": "税后负二项对数效用缩水票包优化入参（Ticket 07 / Ex-E7）。"
+      },
+      "PoolOptimizeWheelView": {
+        "properties": {
+          "period_no": {
+            "type": "string",
+            "title": "Period No"
+          },
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Market Code"
+          },
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/MatchTacticalAnnotation"
+            },
+            "type": "array",
+            "title": "Annotations"
+          },
+          "pick9_skeleton": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pick9SubsetSkeletonView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wheel": {
+            "$ref": "#/components/schemas/ActuarialWheelPlanView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period_no",
+          "market_code",
+          "annotations",
+          "wheel"
+        ],
+        "title": "PoolOptimizeWheelView",
+        "description": "彩池排平 30 战术标注、任九 2,002 反拥挤骨架与缩水旋转票包响应。"
       },
       "PoolPeriodDetailView": {
         "properties": {
@@ -16271,6 +16952,43 @@
         ],
         "title": "WeeklyAnchorAxisView",
         "description": "Latest weekly anchor sentinel verdict for one axis."
+      },
+      "WheelTicketView": {
+        "properties": {
+          "picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Picks"
+          },
+          "multiple": {
+            "type": "integer",
+            "title": "Multiple",
+            "default": 1
+          },
+          "stake": {
+            "type": "number",
+            "title": "Stake"
+          },
+          "hit_prob": {
+            "type": "number",
+            "title": "Hit Prob"
+          },
+          "expected_unit_pre_tax_payout": {
+            "type": "number",
+            "title": "Expected Unit Pre Tax Payout"
+          }
+        },
+        "type": "object",
+        "required": [
+          "picks",
+          "stake",
+          "hit_prob",
+          "expected_unit_pre_tax_payout"
+        ],
+        "title": "WheelTicketView",
+        "description": "缩水旋转票包内的单张票面摘要。"
       },
       "WithdrawalPayload": {
         "properties": {

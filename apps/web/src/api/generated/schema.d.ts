@@ -763,6 +763,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pool/optimize-wheel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 传统足彩排平 30 标注、任九 2,002 反拥挤选场与税后缩水票包优化(Ex-E7)
+         * @description 返回单场量化排平与选场骨架及税后缩水票包。
+         *
+         *     包括 ``30`` 排平 / 虚热鬼场标注、``pick9`` ``2,002`` 反拥挤选场骨架
+         *     及在同 ``(game, period_no)`` ``计税组`` 合并计税下最大化对数效用的缩水票包。
+         */
+        post: operations["optimize_pool_wheel_api_v1_pool_optimize_wheel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pool-sync/run": {
         parameters: {
             query?: never;
@@ -1548,6 +1571,69 @@ export interface components {
             stake: number;
             /** Leg Odds */
             leg_odds?: components["schemas"]["ActualLegOdds"][];
+        };
+        /**
+         * ActuarialWheelPlanView
+         * @description 税后负二项对数效用缩水票包优化方案。
+         */
+        ActuarialWheelPlanView: {
+            /**
+             * Game
+             * @enum {string}
+             */
+            game: "ttt14" | "pick9";
+            /** Budget Yuan */
+            budget_yuan: number;
+            /** Total Units */
+            total_units: number;
+            /** Total Stake */
+            total_stake: number;
+            /** Min Hamming Constraint */
+            min_hamming_constraint: number;
+            /** Min Pairwise Hamming */
+            min_pairwise_hamming: number;
+            /** Hotpot Min Pre Tax Multiple */
+            hotpot_min_pre_tax_multiple: number;
+            /** Hotpot Filtered Count */
+            hotpot_filtered_count: number;
+            /** Tickets */
+            tickets: components["schemas"]["WheelTicketView"][];
+            /** Expected Pre Tax Return */
+            expected_pre_tax_return: number;
+            /** Expected Tax Withheld */
+            expected_tax_withheld: number;
+            /** Expected After Tax Return */
+            expected_after_tax_return: number;
+            /** Roi */
+            roi: number;
+            /** Expected Log Utility */
+            expected_log_utility: number;
+            /** Baseline Compound Log Utility */
+            baseline_compound_log_utility: number;
+            /** Baseline Compound After Tax Return */
+            baseline_compound_after_tax_return: number;
+            /** Baseline Compound Stake */
+            baseline_compound_stake: number;
+            /** Log Utility Gain Vs Compound */
+            log_utility_gain_vs_compound: number;
+            /** Positive Ev */
+            positive_ev: boolean;
+            /** Advisory Only Warning */
+            advisory_only_warning?: string | null;
+            /**
+             * Share Source
+             * @default none
+             * @enum {string}
+             */
+            share_source: "measured" | "structural_p1" | "diagnostic_proxy_share" | "none";
+            /**
+             * Estimation Method
+             * @default exact
+             * @enum {string}
+             */
+            estimation_method: "exact" | "importance_sampling";
+            /** Skeleton Match Seqs */
+            skeleton_match_seqs: number[];
         };
         /**
          * AdjudicationCreateRequest
@@ -2548,7 +2634,7 @@ export interface components {
              * @default none
              * @enum {string}
              */
-            share_source: "measured" | "diagnostic_proxy_share" | "none";
+            share_source: "measured" | "structural_p1" | "diagnostic_proxy_share" | "none";
             /**
              * Valuation Model
              * @default legacy_heuristic
@@ -4093,6 +4179,54 @@ export interface components {
             calibration: components["schemas"]["CalibBinView"][];
         };
         /**
+         * MatchTacticalAnnotation
+         * @description 单场彩池量化博弈标注（排平 30 / 反排平护盾 / 虚热豪门鬼场）。
+         */
+        MatchTacticalAnnotation: {
+            /** Match Seq */
+            match_seq: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "anti_draw_split_30" | "anti_draw_shield" | "neutral";
+            /** Recommended Double Codes */
+            recommended_double_codes?: string[] | null;
+            /** Recommended Digit Code */
+            recommended_digit_code?: string | null;
+            /** P H */
+            p_h: number;
+            /** P D */
+            p_d: number;
+            /** P A */
+            p_a: number;
+            /** S H */
+            s_h: number;
+            /** S D */
+            s_d: number;
+            /** S A */
+            s_a: number;
+            /** R H */
+            r_h: number;
+            /** R D */
+            r_d: number;
+            /** R A */
+            r_a: number;
+            /** Draw Overbuy Pp */
+            draw_overbuy_pp: number;
+            /** Expected Total Goals */
+            expected_total_goals?: number | null;
+            /**
+             * Is Ghost Favorite
+             * @default false
+             */
+            is_ghost_favorite: boolean;
+            /** Selection Prob */
+            selection_prob?: number | null;
+            /** Reason */
+            reason: string;
+        };
+        /**
          * ModeCounts
          * @description 一个 mode 的注/腿/场次计数（唯一 Bet 为验证分母，票 34）。
          */
@@ -4449,6 +4583,73 @@ export interface components {
             profit: number;
         };
         /**
+         * Pick9CandidateSummary
+         * @description 任九 2,002 子集评分前列骨架摘要。
+         */
+        Pick9CandidateSummary: {
+            /** Match Seqs */
+            match_seqs: number[];
+            /** Picks */
+            picks: {
+                [key: string]: string;
+            };
+            /** Hit Prob */
+            hit_prob: number;
+            /** Value Ratio */
+            value_ratio: number;
+            /** Crowding Score */
+            crowding_score: number;
+        };
+        /**
+         * Pick9OffensiveSkeleton
+         * @description 可选单场反杀虚热豪门冷门进攻骨架（仅在 r_cold > 1.25 时输出）。
+         */
+        Pick9OffensiveSkeleton: {
+            /** Upset Match Seq */
+            upset_match_seq: number;
+            /** Upset Code */
+            upset_code: string;
+            /** Upset Value Ratio */
+            upset_value_ratio: number;
+            /** Match Seqs */
+            match_seqs: number[];
+            /** Picks */
+            picks: {
+                [key: string]: string;
+            };
+            /** Hit Prob */
+            hit_prob: number;
+            /** Value Ratio */
+            value_ratio: number;
+        };
+        /**
+         * Pick9SubsetSkeletonView
+         * @description 任选九 C(14, 9) = 2,002 反拥挤穷举评分结果。
+         */
+        Pick9SubsetSkeletonView: {
+            /** Evaluated Subsets */
+            evaluated_subsets: number;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Ghost Favorite Seqs */
+            ghost_favorite_seqs: number[];
+            /** Steady Match Seqs */
+            steady_match_seqs: number[];
+            /** Steady Picks */
+            steady_picks: {
+                [key: string]: string;
+            };
+            /** Steady Hit Prob */
+            steady_hit_prob: number;
+            /** Steady Value Ratio */
+            steady_value_ratio: number;
+            /** Steady Crowding Score */
+            steady_crowding_score: number;
+            /** Top Candidates */
+            top_candidates: components["schemas"]["Pick9CandidateSummary"][];
+            offensive_skeleton?: components["schemas"]["Pick9OffensiveSkeleton"] | null;
+        };
+        /**
          * PolymarketFixtureSynthesisView
          * @description 单场 Polymarket 同场三向合成微观结构与尖锐变盘时滞视图。
          */
@@ -4675,7 +4876,7 @@ export interface components {
              * @default none
              * @enum {string}
              */
-            share_source: "measured" | "diagnostic_proxy_share" | "none";
+            share_source: "measured" | "structural_p1" | "diagnostic_proxy_share" | "none";
             /** Combination Count */
             combination_count: number;
             /** Multiple */
@@ -4759,6 +4960,91 @@ export interface components {
                     [key: string]: number;
                 };
             } | null;
+        };
+        /**
+         * PoolOptimizeWheelPayload
+         * @description 税后负二项对数效用缩水票包优化入参（Ticket 07 / Ex-E7）。
+         */
+        PoolOptimizeWheelPayload: {
+            /** Estimated Sales Amount */
+            estimated_sales_amount?: number | null;
+            /** Rollover In */
+            rollover_in?: number | null;
+            /** Bonus 1 */
+            bonus_1?: number | null;
+            /** Bonus 2 */
+            bonus_2?: number | null;
+            /** Bonus 1 Cap */
+            bonus_1_cap?: number | null;
+            /** Bonus 2 Cap */
+            bonus_2_cap?: number | null;
+            /**
+             * Overdispersion Alpha
+             * @default 0
+             */
+            overdispersion_alpha: number;
+            /**
+             * Multiple
+             * @default 1
+             */
+            multiple: number;
+            /**
+             * Existing Group Gross
+             * @default 0
+             */
+            existing_group_gross: number;
+            /** Period No */
+            period_no: string;
+            /**
+             * Market Code
+             * @default pick9
+             * @enum {string}
+             */
+            market_code: "ttt14" | "pick9";
+            /** Budget Yuan */
+            budget_yuan: number;
+            /**
+             * Min Hamming Distance
+             * @default 2
+             */
+            min_hamming_distance: number;
+            /**
+             * Hotpot Min Pre Tax Multiple
+             * @default 15
+             */
+            hotpot_min_pre_tax_multiple: number;
+            /**
+             * Bankroll Reference
+             * @default 10000
+             */
+            bankroll_reference: number;
+            /**
+             * Include Offensive Upset
+             * @default false
+             */
+            include_offensive_upset: boolean;
+            /**
+             * Seed
+             * @default 20261231
+             */
+            seed: number;
+        };
+        /**
+         * PoolOptimizeWheelView
+         * @description 彩池排平 30 战术标注、任九 2,002 反拥挤骨架与缩水旋转票包响应。
+         */
+        PoolOptimizeWheelView: {
+            /** Period No */
+            period_no: string;
+            /**
+             * Market Code
+             * @enum {string}
+             */
+            market_code: "ttt14" | "pick9";
+            /** Annotations */
+            annotations: components["schemas"]["MatchTacticalAnnotation"][];
+            pick9_skeleton?: components["schemas"]["Pick9SubsetSkeletonView"] | null;
+            wheel: components["schemas"]["ActuarialWheelPlanView"];
         };
         /**
          * PoolPeriodDetailView
@@ -6241,6 +6527,27 @@ export interface components {
             computed_at: string;
         };
         /**
+         * WheelTicketView
+         * @description 缩水旋转票包内的单张票面摘要。
+         */
+        WheelTicketView: {
+            /** Picks */
+            picks: {
+                [key: string]: string;
+            };
+            /**
+             * Multiple
+             * @default 1
+             */
+            multiple: number;
+            /** Stake */
+            stake: number;
+            /** Hit Prob */
+            hit_prob: number;
+            /** Expected Unit Pre Tax Payout */
+            expected_unit_pre_tax_payout: number;
+        };
+        /**
          * WithdrawalPayload
          * @description 一笔真金出金输入（超额 422 拒绝，WC-07 / Ex-A6）。
          */
@@ -7625,6 +7932,44 @@ export interface operations {
                 content?: never;
             };
             /** @description 缺少估计销量或选号非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    optimize_pool_wheel_api_v1_pool_optimize_wheel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PoolOptimizeWheelPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolOptimizeWheelView"];
+                };
+            };
+            /** @description 期次不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 缺少估计销量、预算非偶数元或期次数据不足 */
             422: {
                 headers: {
                     [name: string]: unknown;

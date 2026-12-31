@@ -1922,6 +1922,153 @@ handlers.push(
 			tier2_states_evaluated: game === "ttt14" ? combos * 28 : 0,
 		});
 	}),
+	http.post("*/api/v1/pool/optimize-wheel", async ({ request }) => {
+		const body = (await request.json()) as {
+			period_no?: string;
+			market_code?: "ttt14" | "pick9";
+			budget_yuan?: number;
+			min_hamming_distance?: number;
+			hotpot_min_pre_tax_multiple?: number;
+			rollover_in?: number;
+		};
+		const game = body.market_code ?? "pick9";
+		const budget = body.budget_yuan ?? 64;
+		const minH = body.min_hamming_distance ?? 2;
+		const rollover = body.rollover_in ?? 0;
+		const positiveEv = rollover > 0;
+		return HttpResponse.json({
+			period_no: body.period_no ?? "26999",
+			market_code: game,
+			annotations: [
+				{
+					match_seq: 1,
+					verdict: "neutral",
+					recommended_double_codes: null,
+					recommended_digit_code: null,
+					p_h: 0.14,
+					p_d: 0.18,
+					p_a: 0.68,
+					s_h: 0.06,
+					s_d: 0.08,
+					s_a: 0.86,
+					r_h: 2.333,
+					r_d: 2.25,
+					r_a: 0.791,
+					draw_overbuy_pp: -0.1,
+					expected_total_goals: 2.9,
+					is_ghost_favorite: true,
+					selection_prob: 0.93,
+					reason: "虚热鬼场(a: p=68%/s=86%, r=0.79)",
+				},
+				{
+					match_seq: 3,
+					verdict: "anti_draw_split_30",
+					recommended_double_codes: ["h", "a"],
+					recommended_digit_code: "30",
+					p_h: 0.41,
+					p_d: 0.21,
+					p_a: 0.38,
+					s_h: 0.35,
+					s_d: 0.32,
+					s_a: 0.33,
+					r_h: 1.171,
+					r_d: 0.656,
+					r_a: 1.152,
+					draw_overbuy_pp: 0.11,
+					expected_total_goals: 3.25,
+					is_ghost_favorite: false,
+					selection_prob: 0.56,
+					reason: "开放低平局且散户防平超买，建议排平 30",
+				},
+			],
+			pick9_skeleton:
+				game === "pick9"
+					? {
+							evaluated_subsets: 2002,
+							elapsed_ms: 1.8,
+							ghost_favorite_seqs: [1],
+							steady_match_seqs: [2, 3, 4, 5, 6, 8, 9, 10, 12],
+							steady_picks: {
+								"2": "h",
+								"3": "h",
+								"4": "h",
+								"5": "h",
+								"6": "h",
+								"8": "h",
+								"9": "h",
+								"10": "h",
+								"12": "h",
+							},
+							steady_hit_prob: 0.0021,
+							steady_value_ratio: 2.45,
+							steady_crowding_score: 3.12,
+							top_candidates: [],
+							offensive_skeleton: {
+								upset_match_seq: 1,
+								upset_code: "h",
+								upset_value_ratio: 2.333,
+								match_seqs: [1, 2, 3, 4, 5, 6, 8, 9, 10],
+								picks: {
+									"1": "h",
+									"2": "h",
+									"3": "h",
+									"4": "h",
+									"5": "h",
+									"6": "h",
+									"8": "h",
+									"9": "h",
+									"10": "h",
+								},
+								hit_prob: 0.0005,
+								value_ratio: 3.1,
+							},
+						}
+					: null,
+			wheel: {
+				game,
+				budget_yuan: budget,
+				total_units: Math.floor(budget / 2),
+				total_stake: Math.floor(budget / 2) * 2,
+				min_hamming_constraint: minH,
+				min_pairwise_hamming: minH,
+				hotpot_min_pre_tax_multiple: body.hotpot_min_pre_tax_multiple ?? 15,
+				hotpot_filtered_count: 4,
+				tickets: [
+					{
+						picks: {
+							"2": "h",
+							"3": "a",
+							"4": "h",
+							"5": "h",
+							"6": "h",
+							"8": "h",
+							"9": "h",
+							"10": "h",
+							"12": "h",
+						},
+						multiple: 1,
+						stake: 2,
+						hit_prob: 0.0009,
+						expected_unit_pre_tax_payout: 28000,
+					},
+				],
+				expected_pre_tax_return: positiveEv ? 140 : 40,
+				expected_tax_withheld: positiveEv ? 22 : 2,
+				expected_after_tax_return: positiveEv ? 118 : 38,
+				roi: positiveEv ? 0.84 : -0.406,
+				expected_log_utility: positiveEv ? 0.004 : -0.002,
+				baseline_compound_log_utility: positiveEv ? 0.002 : -0.003,
+				baseline_compound_after_tax_return: positiveEv ? 92 : 30,
+				baseline_compound_stake: budget,
+				log_utility_gain_vs_compound: positiveEv ? 0.002 : 0.001,
+				positive_ev: positiveEv,
+				advisory_only_warning: positiveEv ? null : "本期税后负期望（仅限探针/观望）",
+				share_source: "measured",
+				estimation_method: "exact",
+				skeleton_match_seqs: [2, 3, 4, 5, 6, 8, 9, 10, 12],
+			},
+		});
+	}),
 	http.post("*/api/v1/pool-sync/run", () => HttpResponse.json(poolSyncStatusFixture)),
 	http.post("*/api/v1/pool/target-plan", async ({ request }) => {
 		const body = (await request.json()) as { risk?: string; target_amount?: number };

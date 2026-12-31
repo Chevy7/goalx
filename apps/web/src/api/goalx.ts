@@ -476,6 +476,39 @@ export function evaluatePoolSlipActuarial(payload: PoolSlipEvaluateInput): Promi
 	);
 }
 
+type PoolWheelOptionalDefaults =
+	| PoolActuarialOptionalDefaults
+	| "min_hamming_distance"
+	| "hotpot_min_pre_tax_multiple"
+	| "bankroll_reference"
+	| "include_offensive_upset"
+	| "seed";
+export type PoolOptimizeWheelInput = Omit<Schemas["PoolOptimizeWheelPayload"], PoolWheelOptionalDefaults> &
+	Partial<Pick<Schemas["PoolOptimizeWheelPayload"], PoolWheelOptionalDefaults>>;
+export type PoolOptimizeWheelResult = Schemas["PoolOptimizeWheelView"];
+export type MatchTacticalAnnotation = Schemas["MatchTacticalAnnotation"];
+
+/**
+ * 彩池排平 30 战术标注、任九 2,002 反拥挤选场与税后负二项缩水票包优化（Ticket 07 / Ex-E7）。
+ */
+export function optimizePoolWheel(payload: PoolOptimizeWheelInput): Promise<PoolOptimizeWheelResult> {
+	return unwrap(
+		client.POST("/api/v1/pool/optimize-wheel", {
+			body: {
+				overdispersion_alpha: 0,
+				multiple: 1,
+				existing_group_gross: 0,
+				min_hamming_distance: 2,
+				hotpot_min_pre_tax_multiple: 15,
+				bankroll_reference: 10000,
+				include_offensive_upset: false,
+				seed: 20261231,
+				...payload,
+			},
+		}),
+	);
+}
+
 /** 触发一次彩池同步（票 43：源B 期次/对阵/人气；幂等）。 */
 export function runPoolSync(): Promise<PoolSyncStatus> {
 	return unwrap(client.POST("/api/v1/pool-sync/run"));

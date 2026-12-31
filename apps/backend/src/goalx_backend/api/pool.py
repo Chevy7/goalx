@@ -22,14 +22,20 @@ from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting.pool_strategy import (
     COLD_CALIBER_TEXT,
     TARGET_CALIBER_TEXT,
+    ActuarialWheelPlanView,
     ColdTicketView,
+    MatchTacticalAnnotation,
+    Pick9SubsetSkeletonView,
     PoolActuarialParams,
     PoolActuarialValuation,
+    annotate_pool_matches,
     cold_variants,
     default_base_picks,
     default_pick9_base_picks,
     evaluate_pool_slip_actuarial,
     market_views,
+    optimize_pool_actuarial_wheel,
+    rank_pick9_subsets_2002,
     target_plan,
 )
 from goalx_backend.data import pool as pool_store
@@ -644,6 +650,108 @@ def evaluate_pool_slip(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class PoolOptimizeWheelPayload(_PoolActuarialInputMixin):
+    """税后负二项对数效用缩水票包优化入参（Ticket 07 / Ex-E7）。"""
+
+    period_no: str = Field(min_length=1)
+    market_code: Literal["ttt14", "pick9"] = "pick9"
+    budget_yuan: float = Field(ge=2.0)
+    min_hamming_distance: int = Field(default=2, ge=1, le=9)
+    hotpot_min_pre_tax_multiple: float = Field(default=15.0, ge=0.0)
+    bankroll_reference: float = Field(default=10_000.0, gt=0.0)
+    include_offensive_upset: bool = False
+    seed: int = 20261231
+
+
+class PoolOptimizeWheelView(BaseModel):
+    """彩池排平 30 战术标注、任九 2,002 反拥挤骨架与缩水旋转票包响应。"""
+
+    period_no: str
+    market_code: Literal["ttt14", "pick9"]
+    annotations: list[MatchTacticalAnnotation]
+    pick9_skeleton: Pick9SubsetSkeletonView | None = None
+    wheel: ActuarialWheelPlanView
+
+
+@router.post(
+    "/api/v1/pool/optimize-wheel",
+    summary="传统足彩排平 30 标注、任九 2,002 反拥挤选场与税后缩水票包优化(Ex-E7)",
+    response_model=PoolOptimizeWheelView,
+    responses={
+        404: {"description": "期次不存在"},
+        422: {"description": "缺少估计销量、预算非偶数元或期次数据不足"},
+    },
+)
+def optimize_pool_wheel(
+    payload: PoolOptimizeWheelPayload, db: ReadOnlyDbDep
+) -> PoolOptimizeWheelView:
+    """
+    返回单场量化排平与选场骨架及税后缩水票包。
+
+    包括 ``30`` 排平 / 虚热鬼场标注、``pick9`` ``2,002`` 反拥挤选场骨架
+    及在同 ``(game, period_no)`` ``计税组`` 合并计税下最大化对数效用的缩水票包。
+    """
+    pool_period_id = pool_store.pool_period_id(
+        db, payload.market_code, payload.period_no
+    ) or (
+        pool_store.pool_period_id(db, zucai_official.MARKET_SFC, payload.period_no)
+        if payload.market_code == "pick9"
+        else None
+    )
+    if pool_period_id is None:
+        raise HTTPException(
+            status_code=404, detail=f"period {payload.period_no} not found"
+        )
+    now = utc_now_iso()
+    pool_params = _resolve_actuarial_params(db, pool_period_id, payload, now=now)
+    if pool_params is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "缺少售前可见或显式传入的 estimated_sales_amount"
+                "（开奖后销量已严格屏蔽）"
+            ),
+        )
+    views = market_views(db, pool_period_id, now)
+    annotations = annotate_pool_matches(views)
+    pick9_skeleton: Pick9SubsetSkeletonView | None = None
+    candidate_seqs: list[int] | None = None
+    if payload.market_code == "pick9" and len(views) == 14:  # noqa: PLR2004
+        try:
+            pick9_skeleton = rank_pick9_subsets_2002(views)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if (
+            payload.include_offensive_upset
+            and pick9_skeleton.offensive_skeleton is not None
+        ):
+            candidate_seqs = pick9_skeleton.offensive_skeleton.match_seqs
+        else:
+            candidate_seqs = pick9_skeleton.steady_match_seqs
+    try:
+        wheel = optimize_pool_actuarial_wheel(
+            views,
+            game=payload.market_code,
+            params=pool_params,
+            budget_yuan=payload.budget_yuan,
+            candidate_seqs=candidate_seqs,
+            min_hamming_distance=payload.min_hamming_distance,
+            hotpot_min_pre_tax_multiple=payload.hotpot_min_pre_tax_multiple,
+            bankroll_reference=payload.bankroll_reference,
+            existing_group_gross=payload.existing_group_gross,
+            seed=payload.seed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return PoolOptimizeWheelView(
+        period_no=payload.period_no,
+        market_code=payload.market_code,
+        annotations=annotations,
+        pick9_skeleton=pick9_skeleton,
+        wheel=wheel,
+    )
 
 
 @router.post(

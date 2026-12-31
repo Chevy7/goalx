@@ -1,4 +1,4 @@
-import type { PoolMatch, PoolSelection } from "../api/goalx";
+import type { MatchTacticalAnnotation, PoolMatch, PoolSelection } from "../api/goalx";
 import { SELECTION_LABELS, SELECTIONS, shortTime, TABULAR_NUMS } from "../lib/ui";
 
 export const COLD_SHARE_MAX = 0.25;
@@ -63,6 +63,7 @@ export function PoolSlotList({
 	picks,
 	bankers = [],
 	emptySlots,
+	annotationsBySeq,
 	onPick,
 	onToggleBanker,
 }: {
@@ -71,6 +72,7 @@ export function PoolSlotList({
 	picks: Record<number, PoolSelectionCode[]>;
 	bankers?: readonly number[];
 	emptySlots: number;
+	annotationsBySeq?: ReadonlyMap<number, MatchTacticalAnnotation> | undefined;
 	onPick: (match: PoolMatch, selection: PoolSelectionCode) => void;
 	onToggleBanker?: (matchSeq: number) => void;
 }) {
@@ -85,6 +87,7 @@ export function PoolSlotList({
 				const bankerCapReached = !isBanker && bankerSet.size >= MAX_PICK9_BANKERS;
 				const bankerDisabled = selectedCodes.length === 0 || bankerCapReached;
 				const duplexCode = selectedCodes.length > 1 ? selectedCodes.map((c) => POOL_CODE_DIGITS[c]).join("") : null;
+				const annotation = annotationsBySeq?.get(match.match_seq);
 
 				return (
 					<article
@@ -97,6 +100,33 @@ export function PoolSlotList({
 							{duplexCode ? (
 								<span className="ml-1.5 rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-foreground">
 									复式 {duplexCode}
+								</span>
+							) : null}
+							{annotation?.verdict === "anti_draw_split_30" ? (
+								<span
+									data-testid={`pool-badge-split30-${match.match_seq}`}
+									title={annotation.reason}
+									className="ml-1.5 rounded border border-info/40 bg-info/10 px-1 py-0.5 text-[10px] font-medium text-info"
+								>
+									排平 30
+								</span>
+							) : null}
+							{annotation?.verdict === "anti_draw_shield" ? (
+								<span
+									data-testid={`pool-badge-shield-${match.match_seq}`}
+									title={annotation.reason}
+									className="ml-1.5 rounded border border-border bg-muted px-1 py-0.5 text-[10px] text-foreground"
+								>
+									防平护盾
+								</span>
+							) : null}
+							{annotation?.is_ghost_favorite ? (
+								<span
+									data-testid={`pool-badge-ghost-${match.match_seq}`}
+									title={annotation.reason}
+									className="ml-1.5 rounded border border-destructive/40 bg-destructive/10 px-1 py-0.5 text-[10px] font-medium text-destructive"
+								>
+									虚热鬼场
 								</span>
 							) : null}
 							<br />
