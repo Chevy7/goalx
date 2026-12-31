@@ -24,6 +24,7 @@ pool_sync_runs 全部 SQL（ADR 0008：他包不走裸 SQL）。
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -52,6 +53,11 @@ POOL_RETURN_RATE = 0.65
 PROXY_SHARE_UNCERTAINTY = 0.15
 # 共享代理标记字面量：严禁冒充实测公众份额
 DIAGNOSTIC_PROXY_SHARE = "diagnostic_proxy_share"
+# 实测赛前公众份额来源标签 / 通过 E-47 门控的 P1 结构份额来源标签
+MEASURED_SHARE_SOURCE = "measured"
+STRUCTURAL_P1_SHARE_SOURCE = "structural_p1"
+# 赛前公众份额固定采集拍点（距 sales_deadline 提前分钟数）：T-24h/T-6h/T-2h/T-30m
+PUBLIC_SHARE_BEAT_LEADS_MINUTES: tuple[int, ...] = (1440, 360, 120, 30)
 # 冷门阈值：公众份额 < 25% 计冷选项（v2 判定/生成器口径，前端同值镜像；
 # evaluation/pool_replay 复验同源引用——单一正典在数据域，api 层再分发）
 COLD_SHARE_MAX = 0.25
@@ -173,6 +179,154 @@ def replace_pool_matches(
         ],
     )
     return len(matches)
+
+
+def planned_public_share_beats(
+    sales_deadline_utc: str,
+    *,
+    leads_minutes: Sequence[int] = PUBLIC_SHARE_BEAT_LEADS_MINUTES,
+) -> list[str]:
+    """Return pre-deadline UTC ISO beat timestamps for public-share capture."""
+    deadline_dt = _parse_utc_dt(sales_deadline_utc)
+    if deadline_dt is None:
+        raise ValueError(
+            "sales_deadline_utc must be a valid timezone-aware ISO timestamp"
+        )
+    out: list[str] = []
+    for lead in leads_minutes:
+        if isinstance(lead, bool) or lead <= 0:
+            raise ValueError(f"lead minutes must be positive, got {lead!r}")
+        beat_dt = deadline_dt - timedelta(minutes=int(lead))
+        out.append(beat_dt.isoformat(timespec="seconds"))
+    return out
+
+
+def _canonical_utc_iso(dt: datetime) -> str:
+    if dt.microsecond == 0:
+        return dt.isoformat(timespec="seconds")
+    return dt.isoformat()
+
+
+def _validate_sales_progress(sales_progress_yuan: float | None) -> float | None:
+    if sales_progress_yuan is None:
+        return None
+    if (
+        isinstance(sales_progress_yuan, bool)
+        or not math.isfinite(sales_progress_yuan)
+        or sales_progress_yuan < 0.0
+    ):
+        msg = (
+            f"sales_progress_yuan must be finite and >= 0, got {sales_progress_yuan!r}"
+        )
+        raise ValueError(msg)
+    return float(sales_progress_yuan)
+
+
+def _build_measured_share_params(
+    pool_period_id: int,
+    rows: Sequence[PoolShareInput],
+    *,
+    source: str,
+    captured_at: str,
+    digest: str,
+    progress_val: float | None,
+) -> list[tuple[object, ...]]:
+    params: list[tuple[object, ...]] = []
+    for row in rows:
+        meta_obj: dict[str, object] = {"raw_sha256": digest}
+        if row.votes is not None:
+            meta_obj["votes"] = row.votes
+        if progress_val is not None:
+            meta_obj["sales_progress_yuan"] = progress_val
+        meta_json = json.dumps(meta_obj, ensure_ascii=False)
+        for code in POOL_WDL_CODES:
+            if code not in row.shares:
+                continue
+            share_val = row.shares[code]
+            if (
+                isinstance(share_val, bool)
+                or not math.isfinite(share_val)
+                or not (0.0 <= share_val <= 1.0)
+            ):
+                raise ValueError(
+                    f"match_seq={row.match_seq} code={code} share out of [0, 1]:"
+                    f" {share_val!r}"
+                )
+            params.append(
+                (
+                    pool_period_id,
+                    row.match_seq,
+                    code,
+                    float(share_val),
+                    MEASURED_SHARE_SOURCE,
+                    source,
+                    captured_at,
+                    meta_json,
+                )
+            )
+    return params
+
+
+def ingest_measured_public_shares(
+    conn: sqlite3.Connection,
+    pool_period_id: int,
+    rows: Sequence[PoolShareInput],
+    *,
+    source: str,
+    captured_at: str,
+    raw_payload_sha256: str,
+    sales_progress_yuan: float | None = None,
+) -> int:
+    """
+    写入经时点与原文哈希校验的赛前实测公众份额（``origin='measured'``）。
+
+    硬守卫（Ex-E6）：
+    - 期次必须存在且具有可解析的 UTC-aware ``sales_deadline``；
+    - ``captured_at`` 必须为 UTC-aware ISO 且严格满足 ``<= sales_deadline``；
+    - ``source`` 与 ``raw_payload_sha256`` 必须非空；
+    - 拒绝一切晚到/缺时点快照，严禁污染 ``origin='measured'``。
+    """
+    clean_source = source.strip()
+    if not clean_source:
+        raise ValueError("source must be a non-empty string")
+    digest = raw_payload_sha256.strip()
+    if not digest:
+        raise ValueError("raw_payload_sha256 must be a non-empty string")
+    captured_dt = _parse_utc_dt(captured_at)
+    if captured_dt is None:
+        raise ValueError("captured_at must be a valid timezone-aware ISO timestamp")
+    deadline_raw = pool_period_deadline(conn, pool_period_id)
+    deadline_dt = _parse_utc_dt(deadline_raw)
+    if deadline_dt is None:
+        raise ValueError(
+            f"pool_period_id={pool_period_id} is missing a valid sales_deadline"
+        )
+    if captured_dt > deadline_dt:
+        raise ValueError(
+            f"captured_at={captured_at!r} exceeds sales_deadline={deadline_raw!r};"
+            " post-deadline snapshots cannot enter origin='measured'"
+        )
+    progress_val = _validate_sales_progress(sales_progress_yuan)
+    params = _build_measured_share_params(
+        pool_period_id,
+        rows,
+        source=clean_source,
+        captured_at=_canonical_utc_iso(captured_dt),
+        digest=digest,
+        progress_val=progress_val,
+    )
+    if not params:
+        return 0
+    conn.executemany(
+        """
+        INSERT INTO public_shares
+        (pool_period_id, match_seq, selection_code, share, origin, source,
+         captured_at, meta)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        params,
+    )
+    return len(params)
 
 
 def insert_public_shares(
@@ -510,6 +664,10 @@ def pool_matches_for_period(
     ).fetchall()
 
 
+def _origin_rank(origin: str) -> int:
+    return 1 if origin == MEASURED_SHARE_SOURCE else 0
+
+
 def latest_shares_for_period(
     conn: sqlite3.Connection,
     pool_period_id: int,
@@ -517,58 +675,63 @@ def latest_shares_for_period(
     cutoff_utc: str | None = None,
 ) -> dict[int, dict[str, float]]:
     """
-    每场最新一版估计份额（官方池码 → 份额）。
+    每场最新一版赛前可用份额（官方池码 → 份额）。
 
-    传入 ``cutoff_utc`` 时严格按 UTC-aware ``datetime`` 过滤
-    ``captured_at <= cutoff_utc``，消除非零时区偏移与赛后/停售后快照泄漏。
+    读取 ``origin IN ('measured', 'estimated')``，严格受
+    ``min(cutoff_utc, sales_deadline)`` 约束（当 ``sales_deadline`` 存在时），
+    并按 ``match_seq`` 优先选取 ``'measured'`` 覆盖遗留 ``'estimated'``。
     """
-    if cutoff_utc is None:
-        rows = conn.execute(
-            """
-            SELECT s.match_seq, s.selection_code, s.share
-            FROM public_shares s
-            JOIN (
-                SELECT match_seq, MAX(captured_at) AS latest
-                FROM public_shares
-                WHERE pool_period_id = ? AND origin = 'estimated'
-                GROUP BY match_seq
-            ) latest ON latest.match_seq = s.match_seq AND latest.latest = s.captured_at
-            WHERE s.pool_period_id = ? AND s.origin = 'estimated'
-            """,
-            (pool_period_id, pool_period_id),
-        ).fetchall()
-        out: dict[int, dict[str, float]] = {}
-        for row in rows:
-            out.setdefault(int(row["match_seq"]), {})[str(row["selection_code"])] = (
-                float(row["share"])
-            )
-        return out
+    deadline_raw = pool_period_deadline(conn, pool_period_id)
+    deadline_dt = _parse_utc_dt(deadline_raw)
+    if cutoff_utc is not None:
+        cutoff_dt = _parse_utc_dt(effective_presale_cutoff(cutoff_utc, deadline_raw))
+        if cutoff_dt is None:
+            return {}
+    else:
+        cutoff_dt = deadline_dt
 
-    cutoff_dt = _parse_utc_dt(cutoff_utc)
-    if cutoff_dt is None:
-        return {}
     rows = conn.execute(
         """
-        SELECT match_seq, selection_code, share, captured_at
+        SELECT match_seq, selection_code, share, origin, captured_at
         FROM public_shares
-        WHERE pool_period_id = ? AND origin = 'estimated'
+        WHERE pool_period_id = ? AND origin IN ('measured', 'estimated')
         """,
         (pool_period_id,),
     ).fetchall()
-    latest_ts: dict[int, datetime] = {}
-    out_pit: dict[int, dict[str, float]] = {}
+    best_key: dict[int, tuple[int, datetime | None, str]] = {}
+    out: dict[int, dict[str, float]] = {}
     for row in rows:
-        obs_dt = _parse_utc_dt(str(row["captured_at"]))
-        if obs_dt is None or obs_dt > cutoff_dt:
+        captured_raw = str(row["captured_at"])
+        obs_dt = _parse_utc_dt(captured_raw)
+        if cutoff_dt is not None and (obs_dt is None or obs_dt > cutoff_dt):
             continue
         seq = int(row["match_seq"])
-        prev = latest_ts.get(seq)
-        if prev is None or obs_dt > prev:
-            latest_ts[seq] = obs_dt
-            out_pit[seq] = {str(row["selection_code"]): float(row["share"])}
-        elif obs_dt == prev:
-            out_pit[seq][str(row["selection_code"])] = float(row["share"])
-    return out_pit
+        rank = _origin_rank(str(row["origin"]))
+        prev = best_key.get(seq)
+        # Rank measured > estimated, then newest timestamp (UTC-aware when available).
+        same_origin_newer = (
+            prev is not None
+            and rank == prev[0]
+            and (
+                (obs_dt is not None and prev[1] is not None and obs_dt > prev[1])
+                or (obs_dt is not None and prev[1] is None)
+                or (obs_dt is None and prev[1] is None and captured_raw > prev[2])
+            )
+        )
+        same_slot = (
+            prev is not None
+            and rank == prev[0]
+            and (
+                (obs_dt is not None and prev[1] is not None and obs_dt == prev[1])
+                or (obs_dt is None and prev[1] is None and captured_raw == prev[2])
+            )
+        )
+        if prev is None or rank > prev[0] or same_origin_newer:
+            best_key[seq] = (rank, obs_dt, captured_raw)
+            out[seq] = {str(row["selection_code"]): float(row["share"])}
+        elif same_slot:
+            out[seq][str(row["selection_code"])] = float(row["share"])
+    return out
 
 
 def is_pool_state_visible_asof(row: sqlite3.Row, cutoff_utc: str) -> bool:

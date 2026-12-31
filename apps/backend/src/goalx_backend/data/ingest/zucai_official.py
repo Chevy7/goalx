@@ -39,6 +39,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -773,4 +774,34 @@ def _archive_goals4_evidence(
             indent=1,
         ),
         encoding="utf-8",
+    )
+
+
+def planned_public_share_beats(sales_deadline_utc: str) -> list[str]:
+    """返回赛前公众份额固定采集拍点（T-24h / T-6h / T-2h / T-30m UTC ISO）。"""
+    return pool_store.planned_public_share_beats(sales_deadline_utc)
+
+
+def ingest_public_share_snapshot(
+    conn: sqlite3.Connection,
+    pool_period_id: int,
+    rows: list[pool_store.PoolShareInput],
+    *,
+    raw_payload: bytes,
+    source: str,
+    captured_at: str,
+    sales_progress_yuan: float | None = None,
+) -> int:
+    """计算原文 SHA-256 并委托仓储写入 ``origin='measured'`` 赛前份额快照。"""
+    if not raw_payload:
+        raise ValueError("raw_payload must be non-empty bytes")
+    digest = hashlib.sha256(raw_payload).hexdigest()
+    return pool_store.ingest_measured_public_shares(
+        conn,
+        pool_period_id,
+        rows,
+        source=source,
+        captured_at=captured_at,
+        raw_payload_sha256=digest,
+        sales_progress_yuan=sales_progress_yuan,
     )
