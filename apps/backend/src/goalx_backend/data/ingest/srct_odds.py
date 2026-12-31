@@ -268,6 +268,7 @@ _ODDS_SCHEMA = pa.schema(
         pa.field("minute", pa.int16()),
         pa.field("score", pa.string()),
         pa.field("status", pa.string()),  # 即/封（源页字样，非成交证据）
+        pa.field("first_materialized_at", pa.string()),  # UTC ISO 首次入银物化戳
     ]
 )
 
@@ -578,7 +579,15 @@ class StreamingPartitions:
     与一次写形 builder 同语义。
     """
 
-    def __init__(self, root: Path, schema: pa.Schema, chunk_rows: int) -> None:
+    def __init__(
+        self,
+        root: Path,
+        schema: pa.Schema,
+        chunk_rows: int,
+        *,
+        first_materialized_at: str | None = None,
+        stamp_key_columns: tuple[str, ...] = (),
+    ) -> None:
         self._root = root
         self._schema = schema
         self._chunk = max(1, chunk_rows)
@@ -590,6 +599,31 @@ class StreamingPartitions:
         # 实写分区键（"season/competition"）：增量收尾定向清理的判据面
         # （触及集内零行分区应消失=全量语义；票 11）
         self.written_keys: set[str] = set()
+        self._first_materialized_at = first_materialized_at
+        self._stamp_key_columns = stamp_key_columns
+        self._existing_stamps: dict[Path, dict[tuple[object, ...], str]] = {}
+
+    def _stamp_row(self, part: Path, row: dict[str, object]) -> None:
+        if self._first_materialized_at is None:
+            return
+        if row.get(silver.FIRST_MATERIALIZED_AT_COL) is not None:
+            return
+        existing = self._existing_stamps.get(part)
+        if existing is None:
+            existing = silver.read_first_materialized_map(
+                part / "data.parquet", self._stamp_key_columns
+            )
+            self._existing_stamps[part] = existing
+        if self._stamp_key_columns:
+            key = tuple(
+                silver.normalize_bitemporal_key_value(row.get(col))
+                for col in self._stamp_key_columns
+            )
+            row[silver.FIRST_MATERIALIZED_AT_COL] = existing.get(
+                key, self._first_materialized_at
+            )
+        else:
+            row[silver.FIRST_MATERIALIZED_AT_COL] = self._first_materialized_at
 
     def append(self, season: str, competition: str, row: dict[str, object]) -> None:
         """一行入缓冲（达 chunk_rows 落一行组；分区参数见类注释）。"""
@@ -599,6 +633,7 @@ class StreamingPartitions:
             part = self._root / f"season={season}" / f"competition={competition}"
             self._part_cache[key] = part
             self.written_keys.add(f"{season}/{competition}")
+        self._stamp_row(part, row)
         buffer = self._buffers.setdefault(part, [])
         buffer.append(row)
         self._total_buffered += 1
@@ -1008,6 +1043,7 @@ def kept_1x2_event_rows(
                     "minute": None,
                     "score": None,
                     "status": None,
+                    "first_materialized_at": None,
                 }
             )
         report.events_1x2 += len(kept)
@@ -1123,6 +1159,7 @@ def _emit_ah_events(
                 "minute": rec.minute,
                 "score": rec.score,
                 "status": rec.status,
+                "first_materialized_at": None,
             },
         )
         kept_meta.append((LEGACY_AH_ANCHOR_ID, rec.published_ms or 0))
@@ -1244,6 +1281,7 @@ def _emit_matrix_events(
                     "minute": rec.minute,
                     "score": rec.score,
                     "status": rec.status,
+                    "first_materialized_at": None,
                 },
             )
             kept_meta.append((bookmaker_id, rec.published_ms or 0))
@@ -1480,7 +1518,19 @@ def build_odds_change_events(
         meta = {str(r["sid"]): r for r in srct_silver.fixture_rows_with_live(store)}
     ledgers = _resolve_ledgers(store, ledgers)
     root = store.silver_path(srct.SRCT_PROVIDER, ODDS_DATASET)
-    out = StreamingPartitions(root, _ODDS_SCHEMA, chunk_rows)
+    out = StreamingPartitions(
+        root,
+        _ODDS_SCHEMA,
+        chunk_rows,
+        first_materialized_at=report.built_at,
+        stamp_key_columns=(
+            "sid",
+            "bookmaker_id",
+            "market",
+            "published_at",
+            "source_order",
+        ),
+    )
     tracker = _EmitTracker()
 
     def _sid_sort_key(sid: str) -> tuple[bool, datetime, str]:

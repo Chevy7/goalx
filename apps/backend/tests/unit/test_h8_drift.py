@@ -497,10 +497,10 @@ def test_weekly_task_defers_without_corpus_bridge(
     finally:
         face.close()
 
-    def _broken_connect(_settings: object) -> Any:
+    def _broken_connect(_settings: object, **_kwargs: object) -> Any:
         raise OSError("corpus duckdb 缺席")
 
-    monkeypatch.setattr(corpus_duckdb, "connect", _broken_connect)
+    monkeypatch.setattr(corpus_duckdb, "connect_lockfree", _broken_connect)
     payload = tasks.h8_drift_weekly(
         iso_year=2026,
         iso_week=46,
