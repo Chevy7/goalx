@@ -1296,12 +1296,7 @@ def _kalman_deadband_filter(
     sync_pos = 0
     sync_neg = 0
     for series in fam_stats.values():
-        if len(series) >= 2:  # noqa: PLR2004
-            delta = series[-1][1] - series[0][1]
-        elif series[0][0] > t0:
-            delta = series[0][1] - p0
-        else:
-            delta = 0.0
+        delta = series[-1][1] - series[0][1] if len(series) >= 2 else 0.0  # noqa: PLR2004
         if delta >= _NOWCAST_SYNC_MIN_PP:
             sync_pos += 1
         elif delta <= -_NOWCAST_SYNC_MIN_PP:

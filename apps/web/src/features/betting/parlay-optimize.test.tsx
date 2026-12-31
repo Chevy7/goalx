@@ -29,9 +29,14 @@ function renderWithQuery(node: React.ReactElement) {
 
 describe("PEVE-05 parlay optimize hints", () => {
 	it("renders cross-pool dominance, tax-shift badge, sequential hedge price, and TTL inside UnifiedSlipDock", async () => {
+		let capturedLegs: Array<{ anchor_tier: string; adverse_selection_trap: boolean }> = [];
 		server.use(
-			http.post("*/api/v1/bets/parlay-optimize", () =>
-				HttpResponse.json({
+			http.post("*/api/v1/bets/parlay-optimize", async ({ request }) => {
+				const body = (await request.json()) as {
+					legs: Array<{ anchor_tier: string; adverse_selection_trap: boolean }>;
+				};
+				capturedLegs = body.legs;
+				return HttpResponse.json({
 					tax_exposure_used: { "2026-12-26": 9200, "2026-12-27": 0 },
 					cross_pool_checks: [
 						{
@@ -87,8 +92,8 @@ describe("PEVE-05 parlay optimize hints", () => {
 							stake_yuan: 300,
 						},
 					],
-				}),
-			),
+				});
+			}),
 		);
 
 		basketActions.setHadLegs([
@@ -135,6 +140,9 @@ describe("PEVE-05 parlay optimize hints", () => {
 		expect(screen.getByTestId("parlay-shifts-tax-badge")).toHaveTextContent("移税至 2026-12-27");
 		expect(screen.getByTestId("parlay-sequential-hedge")).toHaveTextContent("0.750");
 		expect(screen.getByTestId("parlay-signal-ttl")).toHaveTextContent("TTL 7m30s");
+		expect(capturedLegs).toHaveLength(2);
+		expect(capturedLegs.every((leg) => leg.anchor_tier === "none")).toBe(true);
+		expect(capturedLegs.every((leg) => leg.adverse_selection_trap === false)).toBe(true);
 	});
 
 	it("shows direct route preferred when synthetic split does not dominate", async () => {

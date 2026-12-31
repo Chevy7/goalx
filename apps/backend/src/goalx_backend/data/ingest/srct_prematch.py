@@ -97,9 +97,9 @@ def prematch_key(sid: str, lead_minutes: int, kickoff: datetime) -> str:
     return f"{sid}{PREMATCH_KEY_INFIX}{lead_minutes}-{stamp}"
 
 
-def _as_utc(moment: datetime) -> datetime:
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=UTC)
+def _require_aware_utc(moment: datetime, field: str) -> datetime:
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"{field} 必须为带时区 datetime")
     return moment.astimezone(UTC)
 
 
@@ -111,7 +111,9 @@ def pre_salestop_lineup_feasible(kickoff_utc: datetime, salestop_utc: datetime) 
     20:30 CST 英超早场）返回 True；凌晨 03:00 CST 夜场（停售在昨夜 22:00 CST）
     严禁伪造停售前首发可用性。
     """
-    gap = _as_utc(kickoff_utc) - _as_utc(salestop_utc)
+    gap = _require_aware_utc(kickoff_utc, "kickoff_utc") - _require_aware_utc(
+        salestop_utc, "salestop_utc"
+    )
     return timedelta(0) < gap <= timedelta(minutes=PRE_SALESTOP_MAX_GAP_MINUTES)
 
 
@@ -124,10 +126,11 @@ def pre_salestop_prematch_schedule(
     拍点取 ``min(kickoff - lead, salestop - 5m)``（``lead`` ∈ ``(75, 45, 20)``），
     确保全部拍点严格早于 ``salestop_utc``；不可达场次返回空元组。
     """
-    if not pre_salestop_lineup_feasible(kickoff_utc, salestop_utc):
+    kickoff = _require_aware_utc(kickoff_utc, "kickoff_utc")
+    salestop = _require_aware_utc(salestop_utc, "salestop_utc")
+    if not pre_salestop_lineup_feasible(kickoff, salestop):
         return ()
-    kickoff = _as_utc(kickoff_utc)
-    cap = _as_utc(salestop_utc) - timedelta(minutes=PRE_SALESTOP_BUFFER_MINUTES)
+    cap = salestop - timedelta(minutes=PRE_SALESTOP_BUFFER_MINUTES)
     return tuple(
         (lead, min(kickoff - timedelta(minutes=lead), cap)) for lead in PREMATCH_LEADS
     )
@@ -143,16 +146,18 @@ def due_pre_salestop_prematch_lead(
     尚未到达首档但已落入标准拍窗且严格早于 ``salestop_utc`` 时回退
     ``due_prematch_lead``。
     """
-    schedule = pre_salestop_prematch_schedule(kickoff_utc, salestop_utc)
+    kickoff = _require_aware_utc(kickoff_utc, "kickoff_utc")
+    salestop = _require_aware_utc(salestop_utc, "salestop_utc")
+    now = _require_aware_utc(now_utc, "now_utc")
+    schedule = pre_salestop_prematch_schedule(kickoff, salestop)
     if not schedule:
         return None
-    now = _as_utc(now_utc)
-    if now >= _as_utc(salestop_utc):
+    if now >= salestop:
         return None
     reached = [lead for lead, target in schedule if target <= now]
     if reached:
         return min(reached)
-    return due_prematch_lead(kickoff_utc, now)
+    return due_prematch_lead(kickoff, now)
 
 
 def due_prematch_lead(kickoff: datetime, now: datetime) -> int | None:

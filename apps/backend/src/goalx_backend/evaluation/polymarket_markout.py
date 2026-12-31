@@ -714,12 +714,12 @@ def replay_maker_taker_markout(
         ctx,
         kickoff_utc=ko_utc,
         trades=clean_trades,
-        sharp_points=clean_sharp,
+        sharp_points=pre_ko_sharp,
         cfg=cfg,
     )
     taker_fills = _run_taker_replay(
         ctx,
-        sharp_points=clean_sharp,
+        sharp_points=pre_ko_sharp,
         cfg=cfg,
     )
     all_fills = sorted(

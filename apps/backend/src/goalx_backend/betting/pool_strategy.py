@@ -2360,11 +2360,62 @@ def _log_utility(
     return math.log(max(ratio, 1e-12))
 
 
-def _integrate_points_with_log_u(  # noqa: C901, PLR0915
+def _condense_dist_points(
+    pts: Sequence[tuple[float, float]],
+    *,
+    max_bins: int = 32,
+) -> list[tuple[float, float]]:
+    """
+    Mass-preserving condensation of a discrete ``(weight, gross)`` distribution.
+
+    Spikes with mass ``>= 1 / max_bins`` stay intact at their exact payout value
+    so tax-cliff mass is never dropped or smeared; remaining mass is grouped into
+    contiguous payout-ordered bins preserving exact total mass and ``E[G]``.
+    """
+    total_w = sum(w for w, _ in pts if w > 0.0)
+    if total_w <= 0.0:
+        return []
+    if len(pts) <= max_bins:
+        return [(w / total_w, g) for w, g in pts if w > 0.0]
+
+    ordered = sorted(((w / total_w, g) for w, g in pts if w > 0.0), key=lambda x: x[1])
+    spike_thresh = 1.0 / float(max_bins)
+    spikes: list[tuple[float, float]] = []
+    tail: list[tuple[float, float]] = []
+    for w, g in ordered:
+        if w >= spike_thresh:
+            spikes.append((w, g))
+        else:
+            tail.append((w, g))
+    if not tail:
+        return spikes
+    tail_mass = sum(w for w, _ in tail)
+    rem_bins = max(4, max_bins - len(spikes))
+    bin_cap = tail_mass / float(rem_bins)
+    bins: list[tuple[float, float]] = []
+    acc_w = 0.0
+    acc_wg = 0.0
+    for w, g in tail:
+        if acc_w > 0.0 and acc_w + w > bin_cap and len(bins) < rem_bins - 1:
+            bins.append((acc_w, acc_wg / acc_w))
+            acc_w = 0.0
+            acc_wg = 0.0
+        acc_w += w
+        acc_wg += w * g
+    if acc_w > 0.0:
+        bins.append((acc_w, acc_wg / acc_w))
+    combined = sorted([*spikes, *bins], key=lambda x: x[1])
+    norm = sum(w for w, _ in combined)
+    return [(w / norm, g) for w, g in combined]
+
+
+def _integrate_points_with_log_u(  # noqa: C901, PLR0912, PLR0915
     pts_list: Sequence[list[tuple[float, float]]],
     existing_group_gross: float,
     total_stake: float,
     bankroll_ref: float,
+    *,
+    seed: int = 20261231,
 ) -> tuple[float, float, float, float]:
     """
     在多个同时命中票/奖级的离散毛奖分布点上合并计税与对数效用。
@@ -2389,16 +2440,9 @@ def _integrate_points_with_log_u(  # noqa: C901, PLR0915
         return e_pre, e_tax, e_net, e_lu
     if k == _PAIR_COUNT:
         pts_a, pts_b = pts_list[0], pts_list[1]
-        # Compress dense distributions gently only if product exceeds threshold
         if len(pts_a) * len(pts_b) > _MAX_PAIR_PRODUCT_POINTS:
-            step_a = max(1, len(pts_a) // 32)
-            step_b = max(1, len(pts_b) // 32)
-            pts_a = pts_a[::step_a]
-            pts_b = pts_b[::step_b]
-            wa = sum(w for w, _ in pts_a)
-            wb = sum(w for w, _ in pts_b)
-            pts_a = [(w / wa, g) for w, g in pts_a]
-            pts_b = [(w / wb, g) for w, g in pts_b]
+            pts_a = _condense_dist_points(pts_a, max_bins=32)
+            pts_b = _condense_dist_points(pts_b, max_bins=32)
         e_pre = 0.0
         e_tax = 0.0
         e_net = 0.0
@@ -2414,38 +2458,54 @@ def _integrate_points_with_log_u(  # noqa: C901, PLR0915
                 e_lu += w * _log_utility(n_inc, total_stake, bankroll_ref)
         return e_pre, e_tax, e_net, e_lu
 
-    # >= 3 simultaneously winning entries: deterministic stratified quantile sum
-    # preserves joint tax aggregation with bounded O(Q) cost.
-    means_and_pts: list[tuple[list[float], list[float]]] = []
+    # >= 3 simultaneously winning entries: exact discrete convolution when small,
+    # otherwise deterministic seeded independent Monte Carlo convolution (unbiased
+    # variance & > ¥10,000 tax cliff expectation, never comonotonic pairing).
+    prod_size = math.prod(len(p) for p in pts_list)
+    if prod_size <= _MAX_PAIR_PRODUCT_POINTS:
+        acc_dist: list[tuple[float, float]] = [(1.0, 0.0)]
+        for pts in pts_list:
+            next_map: dict[float, float] = {}
+            for wa, ga in acc_dist:
+                for wb, gb in pts:
+                    g_sum = round(ga + gb, 6)
+                    next_map[g_sum] = next_map.get(g_sum, 0.0) + wa * wb
+            acc_dist = [(w, g) for g, w in next_map.items() if w > 0.0]
+        return _integrate_points_with_log_u(
+            [acc_dist], existing_group_gross, total_stake, bankroll_ref, seed=seed
+        )
+
+    cdfs: list[tuple[list[float], list[float]]] = []
     for pts in pts_list:
         sorted_p = sorted(pts, key=lambda x: x[1])
+        total_w = sum(w for w, _ in sorted_p)
         cdf: list[float] = []
         vals: list[float] = []
         acc = 0.0
         for w, g in sorted_p:
-            acc += w
+            acc += w / total_w
             cdf.append(acc)
             vals.append(g)
-        means_and_pts.append((cdf, vals))
-    n_q = 25
+        cdfs.append((cdf, vals))
+    rng = random.Random(seed)  # noqa: S311 - 确定性独立蒙特卡洛卷积
+    n_mc = 1_024
+    w_mc = 1.0 / float(n_mc)
     e_pre = 0.0
     e_tax = 0.0
     e_net = 0.0
     e_lu = 0.0
-    for qi in range(n_q):
-        q = (qi + 0.5) / float(n_q)
+    for _ in range(n_mc):
         g_sum = 0.0
-        for cdf, vals in means_and_pts:
-            idx = bisect_right(cdf, q)
+        for cdf, vals in cdfs:
+            idx = bisect_right(cdf, rng.random())
             if idx >= len(vals):
                 idx = len(vals) - 1
             g_sum += vals[idx]
         t_inc, n_inc = _tax_incremental(g_sum, existing_group_gross)
-        w = 1.0 / float(n_q)
-        e_pre += w * g_sum
-        e_tax += w * t_inc
-        e_net += w * n_inc
-        e_lu += w * _log_utility(n_inc, total_stake, bankroll_ref)
+        e_pre += w_mc * g_sum
+        e_tax += w_mc * t_inc
+        e_net += w_mc * n_inc
+        e_lu += w_mc * _log_utility(n_inc, total_stake, bankroll_ref)
     return e_pre, e_tax, e_net, e_lu
 
 
@@ -2558,7 +2618,11 @@ def _eval_pick9_overlapping_wheel(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 if (win_mask >> ti) & 1
             ]
             gp, tx, nt, lu = _integrate_points_with_log_u(
-                pts_list, existing_group_gross, total_stake, bankroll_reference
+                pts_list,
+                existing_group_gross,
+                total_stake,
+                bankroll_reference,
+                seed=seed,
             )
             e_pre += p_w * gp
             e_tax += p_w * tx
@@ -2772,7 +2836,11 @@ def evaluate_wheel_joint_actuarial(  # noqa: C901, PLR0912, PLR0913, PLR0915
                     )
                 )
             gp, tx, nt, lu = _integrate_points_with_log_u(
-                pts_list, existing_group_gross, total_stake, bankroll_reference
+                pts_list,
+                existing_group_gross,
+                total_stake,
+                bankroll_reference,
+                seed=seed,
             )
             hit_mass += p_w
             e_pre += p_w * gp
@@ -2970,8 +3038,10 @@ def optimize_pool_actuarial_wheel(  # noqa: C901, PLR0912, PLR0913, PLR0915
     raw_candidates = _generate_candidate_tickets(
         seqs, probs, shares, ann_by_seq, max_pool=max(max_candidate_pool, max_units * 8)
     )
-    surviving: list[tuple[dict[int, str], float, float, float]] = []
-    # (ticket, hit_prob, E[unit_pre_tax | hit], exact marginal log-utility gain)
+    surviving: list[
+        tuple[dict[int, str], float, float, float, list[tuple[float, float]]]
+    ] = []
+    # (ticket, hit_prob, E[unit_pre_tax | hit], exact marginal log-utility gain, t1_pts)
     hotpot_filtered = 0
     zero_lu = _log_utility(0.0, budget_yuan, bankroll_reference)
     for cand in raw_candidates:
@@ -2994,7 +3064,7 @@ def optimize_pool_actuarial_wheel(  # noqa: C901, PLR0912, PLR0913, PLR0915
             continue
         # Exact (Jensen-free) marginal contribution to after-tax log-utility
         gain_score = p_w * (cond_lu - zero_lu)
-        surviving.append((cand, p_w, unit_pre, gain_score))
+        surviving.append((cand, p_w, unit_pre, gain_score, t1_pts))
 
     if not surviving:
         return ActuarialWheelPlanView(
@@ -3026,26 +3096,83 @@ def optimize_pool_actuarial_wheel(  # noqa: C901, PLR0912, PLR0913, PLR0915
     # Sort descending by marginal log-utility contribution
     surviving.sort(key=lambda item: item[3], reverse=True)
 
-    # Step 1: Greedy packing respecting pairwise Hamming distance constraint
-    selected_idx: list[int] = []
-    for idx, (cand, _pw, _upre, _g) in enumerate(surviving):
-        if len(selected_idx) >= max_units:
-            break
-        if all(
-            _ticket_hamming_distance(cand, surviving[si][0], seqs)
-            >= min_hamming_distance
-            for si in selected_idx
-        ):
-            selected_idx.append(idx)
+    # Joint tax-aggregated evaluator cache keyed by selected index subset.
+    # For single-skeleton pick9 tickets (pairwise disjoint outcomes), summing
+    # cached per-ticket NegBin tax-adjusted log-utilities on stake 2 * len(wheel)
+    # is mathematically identical to evaluate_wheel_joint_actuarial and O(n).
+    # For ttt14 (overlapping T1+T2 / T2+T2 states), call the full joint evaluator.
+    joint_cache: dict[frozenset[int], float] = {}
+    disjoint_gain_cache: dict[tuple[int, int], float] = {}
 
-    # Step 2: Deterministic seeded Simulated Annealing swap refinement
-    # (for ttt14 we also run joint evaluator on candidate swaps with modest cap)
+    def _joint_lu(indices: Sequence[int]) -> float:
+        key = frozenset(indices)
+        cached = joint_cache.get(key)
+        if cached is not None:
+            return cached
+        if game == "pick9":
+            n_units = len(indices)
+            stake = float(n_units) * STAKE_PER_UNIT
+            z_lu = _log_utility(0.0, stake, bankroll_reference)
+            total_lu = z_lu
+            for idx in indices:
+                g_key = (idx, n_units)
+                gain = disjoint_gain_cache.get(g_key)
+                if gain is None:
+                    _cand, p_w, _upre, _gs, t1_pts = surviving[idx]
+                    _gp, _tx, _nt, c_lu = _integrate_points_with_log_u(
+                        [t1_pts], existing_group_gross, stake, bankroll_reference
+                    )
+                    gain = p_w * (c_lu - z_lu)
+                    disjoint_gain_cache[g_key] = gain
+                total_lu += gain
+            joint_cache[key] = total_lu
+            return total_lu
+        val = evaluate_wheel_joint_actuarial(
+            [surviving[i][0] for i in indices],
+            views,
+            game=game,
+            params=params,
+            bankroll_reference=bankroll_reference,
+            existing_group_gross=existing_group_gross,
+            seed=seed,
+        ).expected_log_utility
+        joint_cache[key] = val
+        return val
+
+    # Step 1: Greedy packing respecting Hamming distance + joint tax objective
+    selected_idx: list[int] = []
+    shortlist_k = 6 if game == "ttt14" else 8
+    for _slot in range(max_units):
+        feasible = [
+            idx
+            for idx, (cand, _pw, _upre, _g, _pts) in enumerate(surviving)
+            if idx not in selected_idx
+            and all(
+                _ticket_hamming_distance(cand, surviving[si][0], seqs)
+                >= min_hamming_distance
+                for si in selected_idx
+            )
+        ]
+        if not feasible:
+            break
+        if not selected_idx:
+            selected_idx.append(feasible[0])
+            continue
+        shortlist = feasible[:shortlist_k]
+        best_next = max(shortlist, key=lambda idx: _joint_lu([*selected_idx, idx]))
+        selected_idx.append(best_next)
+
+    # Step 2: Deterministic seeded Simulated Annealing swap refinement directly
+    # maximizing joint tax-aggregated expected log-utility on stake 2 * len(wheel).
     rng = random.Random(seed)  # noqa: S311 - 确定性模拟退火
     selected_set = set(selected_idx)
     unselected_pool = [i for i in range(len(surviving)) if i not in selected_set]
     if selected_idx and unselected_pool:
-        cur_score = sum(surviving[i][3] for i in selected_idx)
-        n_iters = min(200, max(40, len(unselected_pool) * 2))
+        cur_score = _joint_lu(selected_idx)
+        best_idx = list(selected_idx)
+        best_score = cur_score
+        iter_cap = 32 if game == "ttt14" else 64
+        n_iters = min(iter_cap, max(16, len(unselected_pool)))
         t_start = max(abs(cur_score) * 0.05, 1e-6)
         for step in range(n_iters):
             pos_out = rng.randrange(len(selected_idx))
@@ -3060,13 +3187,19 @@ def optimize_pool_actuarial_wheel(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 if j != pos_out
             ):
                 continue
-            cand_score = cur_score - surviving[idx_out][3] + surviving[idx_in][3]
+            cand_indices = list(selected_idx)
+            cand_indices[pos_out] = idx_in
+            cand_score = _joint_lu(cand_indices)
             delta = cand_score - cur_score
             temp = t_start * (1.0 - float(step) / float(n_iters)) + 1e-9
             if delta > 0.0 or rng.random() < math.exp(max(-50.0, delta / temp)):
                 selected_idx[pos_out] = idx_in
                 unselected_pool[pos_in] = idx_out
                 cur_score = cand_score
+                if cur_score > best_score:
+                    best_idx = list(selected_idx)
+                    best_score = cur_score
+        selected_idx = best_idx
 
     # Evaluate final selected wheel with FULL joint tax aggregation
     chosen_tickets = [surviving[i][0] for i in selected_idx]

@@ -1,70 +1,7 @@
+import type { ThreeVenueRouting } from "../../api/goalx";
 import { TABULAR_NUMS } from "../../lib/ui";
 
-export interface SelectionTripleInput {
-	h?: number | null | undefined;
-	d?: number | null | undefined;
-	a?: number | null | undefined;
-}
-
-export interface JingcaiRoutingCardInput {
-	listed: boolean;
-	sale_state?: string | null | undefined;
-	is_single?: boolean | undefined;
-	business_date?: string | null | undefined;
-	had_odds?: SelectionTripleInput | null | undefined;
-	hhad_goal_line?: number | null | undefined;
-	hhad_odds?: SelectionTripleInput | null | undefined;
-	best_ev_lower?: number | null | undefined;
-	best_selection?: string | null | undefined;
-	cross_pool_route?: string | null | undefined;
-	cross_pool_advantage_yuan?: number | null | undefined;
-	parlay_advice?: string | null | undefined;
-	note: string;
-}
-
-export interface PoolRoutingCardInput {
-	listed?: boolean | undefined;
-	games?: readonly string[] | undefined;
-	period_no?: string | null | undefined;
-	match_seq?: number | null | undefined;
-	share_source?: string | null | undefined;
-	p_over_s?: SelectionTripleInput | null | undefined;
-	anti_draw_verdict?: string | null | undefined;
-	recommended_digit_code?: string | null | undefined;
-	is_ghost_favorite?: boolean | undefined;
-	advice?: string | null | undefined;
-	note: string;
-}
-
-export interface PolymarketRoutingCardInput {
-	listed: boolean;
-	market_count: number;
-	primary_semantics?: string | null | undefined;
-	comparable_to_90m_had: boolean;
-	best_channel?: string | null | undefined;
-	best_vwap_500?: number | null | undefined;
-	net_edge_500?: number | null | undefined;
-	lag_seconds?: number | null | undefined;
-	lag_status: string;
-	maker_status: string;
-	merge_arb_edge?: number | null | undefined;
-	note: string;
-}
-
-export interface ThreeVenueRoutingInput {
-	fixture_id: number;
-	match_code?: string | null | undefined;
-	home_team: string;
-	away_team: string;
-	competition: string;
-	kickoff_utc: string;
-	as_of: string;
-	recommended_primary_venue: string;
-	summary_reason: string;
-	jingcai: JingcaiRoutingCardInput;
-	pool: PoolRoutingCardInput;
-	polymarket: PolymarketRoutingCardInput;
-}
+type SelectionTripleInput = NonNullable<ThreeVenueRouting["jingcai"]["had_odds"]>;
 
 const VENUE_LABELS: Record<string, string> = {
 	jingcai: "竞彩固定赔率",
@@ -114,7 +51,7 @@ export function ThreeVenueRoutingCard({
 	routing,
 	compact = false,
 }: {
-	routing: ThreeVenueRoutingInput | null | undefined;
+	routing: ThreeVenueRouting | null | undefined;
 	compact?: boolean | undefined;
 }) {
 	if (!routing) {
@@ -135,6 +72,10 @@ export function ThreeVenueRoutingCard({
 	const antiDrawLabel = routing.pool.anti_draw_verdict
 		? (ANTI_DRAW_LABELS[routing.pool.anti_draw_verdict] ?? routing.pool.anti_draw_verdict)
 		: null;
+	const hasPositiveCrossPoolAdvantage =
+		routing.jingcai.cross_pool_advantage_yuan !== null &&
+		routing.jingcai.cross_pool_advantage_yuan !== undefined &&
+		routing.jingcai.cross_pool_advantage_yuan > 0;
 
 	return (
 		<section
@@ -172,7 +113,7 @@ export function ThreeVenueRoutingCard({
 						<span
 							className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
 								routing.jingcai.sale_state === "on_sale"
-									? "border border-positive/40 bg-positive/10 text-positive"
+									? "border border-sale-open/40 bg-sale-open/10 text-sale-open"
 									: "border border-border bg-surface-2 text-muted-foreground"
 							}`}
 						>
@@ -186,7 +127,10 @@ export function ThreeVenueRoutingCard({
 								{routing.jingcai.is_single ? " · 单关" : " · 非单固"}
 							</p>
 							{routing.jingcai.cross_pool_route === "dominant_synthetic_route" ? (
-								<p className="font-medium text-positive" data-testid="routing-cross-pool-badge">
+								<p
+									className={hasPositiveCrossPoolAdvantage ? "font-medium text-profit" : "font-medium text-foreground"}
+									data-testid="routing-cross-pool-badge"
+								>
 									跨池合成占优 +{routing.jingcai.cross_pool_advantage_yuan?.toFixed(2) ?? "—"} 元/百元
 								</p>
 							) : null}
@@ -220,7 +164,7 @@ export function ThreeVenueRoutingCard({
 										data-testid="routing-pool-antidraw"
 										className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
 											routing.pool.anti_draw_verdict === "anti_draw_split_30"
-												? "border border-positive/40 bg-positive/10 text-positive"
+												? "border border-info/40 bg-info/10 text-info"
 												: routing.pool.anti_draw_verdict === "anti_draw_shield"
 													? "border border-warning/40 bg-warning/10 text-warning"
 													: "border border-border bg-surface-2 text-muted-foreground"
@@ -286,7 +230,7 @@ export function ThreeVenueRoutingCard({
 							{routing.polymarket.merge_arb_edge !== null &&
 							routing.polymarket.merge_arb_edge !== undefined &&
 							routing.polymarket.merge_arb_edge > 0 ? (
-								<p className="font-medium text-positive" data-testid="routing-pm-merge-arb">
+								<p className="font-medium text-profit" data-testid="routing-pm-merge-arb">
 									三向合并套利 {fmtSignedPp(routing.polymarket.merge_arb_edge)}
 								</p>
 							) : null}

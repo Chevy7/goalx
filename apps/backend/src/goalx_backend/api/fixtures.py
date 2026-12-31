@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from datetime import date as date_
 from typing import Annotated, Literal
@@ -1023,7 +1024,7 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
     )
     jc_odds = SelectionTriple(**{s: jc.get(s, (None,))[0] for s in SELECTIONS})
     sid = mapping.srct_sid_for_fixture_strict(db, fixture_id, as_of=moment)
-    with corpus_duckdb.reader() as duck_con:
+    with corpus_duckdb.reader(settings) as duck_con:
         quotes = quote_evidence.eu_book_quotes(
             db,
             fixture_id,
@@ -1161,20 +1162,22 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
         view.timeline, view.timeline_anchors = _build_research_timeline(
             db, fixture_id, str(detail["kickoff_utc"]), moment, view.books
         )
-        kernel_had = live_pricing.enrich_fixture_research_with_kernel(
-            db,
-            duck_con,
-            view,
-            sid=sid,
-            as_of=moment,
-            builders=live_pricing.ResearchViewBuilders(
-                lab=ScoreMatrixLabView,
-                step=KernelWaterfallStep,
-                timeline=MultiMarketTimelinePoint,
-                anchor=TimelineAnchorEvent,
-                half_card=HalfNpxgCardView,
-                lineup=LineupPlayerView,
-            ),
+        kernel_had, kernel_matrix, _kernel_tau, _kernel_vel = (
+            live_pricing.solve_fixture_research_kernel(
+                db,
+                duck_con,
+                view,
+                sid=sid,
+                as_of=moment,
+                builders=live_pricing.ResearchViewBuilders(
+                    lab=ScoreMatrixLabView,
+                    step=KernelWaterfallStep,
+                    timeline=MultiMarketTimelinePoint,
+                    anchor=TimelineAnchorEvent,
+                    half_card=HalfNpxgCardView,
+                    lineup=LineupPlayerView,
+                ),
+            )
         )
         fair_probs: dict[str, float] | None = (
             kernel_had
@@ -1261,6 +1264,7 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
             fixture_id=fixture_id,
             as_of=moment,
             fair_probs_90m=fair_probs,
+            score_matrix=kernel_matrix,
         )
     _attach_research_full_markets_and_schedule(
         db,
@@ -1930,6 +1934,8 @@ def _build_pool_routing_card(
     db: sqlite3.Connection,
     fixture_id: int,
     moment: str,
+    *,
+    expected_total_goals: float | None = None,
 ) -> PoolRoutingCardView:
     listings = pool_store.pool_listings_for_fixtures(db, [fixture_id]).get(
         fixture_id, []
@@ -1996,7 +2002,10 @@ def _build_pool_routing_card(
             note="公众份额或概率尚未齐备，待实测或 P1 结构份额到位后再作排平判定",
         )
     ann = pool_strategy.classify_anti_draw_split(
-        probs_map, shares_map, match_seq=match_seq
+        probs_map,
+        shares_map,
+        match_seq=match_seq,
+        expected_total_goals=expected_total_goals,
     )
     return PoolRoutingCardView(
         listed=True,
@@ -2015,12 +2024,37 @@ def _build_pool_routing_card(
     )
 
 
+_VELOCITY_PULL_THRESHOLD_PP = 1.2
+
+
+def _resolve_maker_status(
+    kickoff_utc: str,
+    moment_dt: datetime,
+    max_abs_velocity_pp_per_15m: float | None,
+) -> str:
+    has_velocity_pull = (
+        max_abs_velocity_pp_per_15m is not None
+        and max_abs_velocity_pp_per_15m >= _VELOCITY_PULL_THRESHOLD_PP
+    )
+    ko_dt = fx_store.kickoff_to_utc(kickoff_utc)
+    if ko_dt is not None:
+        mins_to_ko = (ko_dt - moment_dt).total_seconds() / 60.0
+        if 55.0 <= mins_to_ko <= 80.0:  # noqa: PLR2004
+            return "lineup_window_pull"
+        if mins_to_ko < 0.0:
+            return "unavailable"
+    return "velocity_pull" if has_velocity_pull else "active_quoting"
+
+
 def _build_polymarket_routing_card(
     duck_con: quote_evidence.DuckCon | None,
     fixture_id: int,
     kickoff_utc: str,
     moment: str,
     moment_dt: datetime,
+    *,
+    fair_probs_90m: Mapping[str, float] | None = None,
+    max_abs_velocity_pp_per_15m: float | None = None,
 ) -> PolymarketRoutingCardView:
     raw_rows = pm.read_polymarket_shadow_rows(
         duck_con, fixture_id=fixture_id, as_of=moment
@@ -2032,7 +2066,7 @@ def _build_polymarket_routing_card(
             maker_status="unavailable",
             note="本场尚无已录制 Polymarket 合约快照",
         )
-    syn = pm.synthesize_90m_3way_group(raw_rows)
+    syn = pm.synthesize_90m_3way_group(raw_rows, fair_probs_90m=fair_probs_90m)
     merge_edge: float | None = None
     ref_notional = 500.0
     notional_tol = 0.01
@@ -2043,17 +2077,9 @@ def _build_polymarket_routing_card(
         ):
             merge_edge = band.merge_arb_edge
             break
-    ko_dt = fx_store.kickoff_to_utc(kickoff_utc)
-    if ko_dt is not None:
-        mins_to_ko = (ko_dt - moment_dt).total_seconds() / 60.0
-        if 55.0 <= mins_to_ko <= 80.0:  # noqa: PLR2004
-            maker_status = "lineup_window_pull"
-        elif mins_to_ko < 0.0:
-            maker_status = "unavailable"
-        else:
-            maker_status = "active_quoting"
-    else:
-        maker_status = "active_quoting"
+    maker_status = _resolve_maker_status(
+        kickoff_utc, moment_dt, max_abs_velocity_pp_per_15m
+    )
 
     if not syn.comparable_to_90m_had:
         note = f"非 90m_3way（{syn.primary_semantics}）已按语义锁隔离"
@@ -2105,11 +2131,33 @@ def get_fixture_venue_routing(
     moment_dt, moment = _resolve_as_of(as_of)
     ko_str = str(detail["kickoff_utc"])
     jingcai = _build_jingcai_routing_card(db, fixture_id, detail, moment)
-    pool_card = _build_pool_routing_card(db, fixture_id, moment)
+    sid = mapping.srct_sid_for_fixture_strict(db, fixture_id, as_of=moment)
+    comp_tier = classify_competition_liquidity_tier(str(detail["competition_name"]))
     with corpus_duckdb.reader(settings) as duck_con:
-        pm_card = _build_polymarket_routing_card(
-            duck_con, fixture_id, ko_str, moment, moment_dt
+        kernel_had, kernel_matrix, kernel_tau, kernel_vel = (
+            live_pricing.solve_fixture_routing_kernel(
+                db,
+                duck_con,
+                fixture_id=fixture_id,
+                sid=sid,
+                kickoff_utc=ko_str,
+                competition_tier=comp_tier,
+                as_of=moment_dt,
+            )
         )
+        sharp_had = kernel_had if kernel_matrix is not None else None
+        pm_card = _build_polymarket_routing_card(
+            duck_con,
+            fixture_id,
+            ko_str,
+            moment,
+            moment_dt,
+            fair_probs_90m=sharp_had,
+            max_abs_velocity_pp_per_15m=kernel_vel,
+        )
+    pool_card = _build_pool_routing_card(
+        db, fixture_id, moment, expected_total_goals=kernel_tau
+    )
 
     primary: Literal["jingcai", "pool", "polymarket", "none"] = "none"
     reason = "三大场域暂无明显可执行正边际信号，保持观望"

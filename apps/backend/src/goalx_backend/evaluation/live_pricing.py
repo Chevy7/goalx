@@ -52,6 +52,7 @@ from goalx_backend.modelling.pricing_kernel import (
     PricingKernelResult,
     solve_pricing_kernel,
 )
+from goalx_backend.modelling.score_matrix import ScoreMatrix
 
 _CROSS_LINE_DIFF_MIN = 0.15
 _CROSS_LINE_DIFF_MAX = 0.85
@@ -723,7 +724,94 @@ def _build_kernel_lab_view[TLab, TStep](
     )
 
 
-def enrich_fixture_research_with_kernel[
+def _solve_kernel_for_fixture(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    duck_con: kernel_reads.DuckCon | None,
+    *,
+    fixture_id: int,
+    sid: str | None,
+    kickoff_utc: str,
+    competition_tier: CompetitionLiquidityTier,
+    as_of_utc: datetime,
+    salestop_utc: datetime,
+) -> PricingKernelResult | None:
+    if (
+        sid is None
+        or mapping.srct_sid_for_fixture_strict(
+            conn, fixture_id, as_of=as_of_utc.isoformat(timespec="seconds")
+        )
+        != sid
+    ):
+        return None
+    ko_utc = fx_store.kickoff_to_utc(kickoff_utc) or as_of_utc
+    inputs = kernel_reads.decision_market_inputs(conn, {fixture_id: as_of_utc}).get(
+        fixture_id
+    )
+    if inputs is None:
+        inputs = kernel_reads.fetch_kernel_market_inputs_bulk(
+            duck_con, [sid], as_of_utc=as_of_utc
+        ).get(sid)
+    if inputs is None:
+        return None
+    return solve_pricing_kernel(
+        build_market_bundle(
+            str(fixture_id),
+            inputs,
+            decision_clock=as_of_utc,
+            salestop_utc=salestop_utc,
+            competition_tier=competition_tier,
+            kickoff_utc=ko_utc,
+        ),
+        allow_soft_fallback=True,
+    )
+
+
+def _unpack_kernel_outputs(
+    kernel: PricingKernelResult | None,
+) -> tuple[dict[str, float] | None, ScoreMatrix | None, float | None, float | None]:
+    if kernel is None:
+        return None, None, None, None
+    had_probs = dict(kernel.matrix.had())
+    sharp_matrix = (
+        kernel.matrix if kernel.anchor_tier not in {"none", "soft_only"} else None
+    )
+    max_vel = (
+        kernel.nowcast.max_abs_velocity_pp_per_15m
+        if kernel.nowcast is not None
+        else None
+    )
+    return had_probs, sharp_matrix, kernel.tau, max_vel
+
+
+def solve_fixture_routing_kernel(
+    conn: sqlite3.Connection,
+    duck_con: kernel_reads.DuckCon | None,
+    *,
+    fixture_id: int,
+    sid: str | None,
+    kickoff_utc: str,
+    competition_tier: CompetitionLiquidityTier,
+    as_of: datetime | str,
+) -> tuple[dict[str, float] | None, ScoreMatrix | None, float | None, float | None]:
+    """Solve PIT PricingKernel for venue routing without deep context enrichment."""
+    salestop_utc = _salestop_from_kickoff(kickoff_utc)
+    if salestop_utc is None:
+        return None, None, None, None
+    as_of_utc = min(_parse_utc(as_of), salestop_utc)
+    kernel = _solve_kernel_for_fixture(
+        conn,
+        duck_con,
+        fixture_id=fixture_id,
+        sid=sid,
+        kickoff_utc=kickoff_utc,
+        competition_tier=competition_tier,
+        as_of_utc=as_of_utc,
+        salestop_utc=salestop_utc,
+    )
+    return _unpack_kernel_outputs(kernel)
+
+
+def solve_fixture_research_kernel[
     TLab,
     TStep,
     TTimeline,
@@ -738,11 +826,11 @@ def enrich_fixture_research_with_kernel[
     sid: str | None,
     as_of: datetime | str,
     builders: ResearchViewBuilders[TLab, TStep, TTimeline, TAnchor, TCard, TLineup],
-) -> dict[str, float] | None:
-    """Populate PricingKernel lab, half npxG card, and multi-market timeline."""
+) -> tuple[dict[str, float] | None, ScoreMatrix | None, float | None, float | None]:
+    """Populate PricingKernel lab and return (had, sharp_matrix, tau, max_velocity)."""
     salestop_utc = _salestop_from_kickoff(view.kickoff_utc)
     if salestop_utc is None:
-        return None
+        return None, None, None, None
     as_of_utc = min(_parse_utc(as_of), salestop_utc)
     as_of_iso = as_of_utc.isoformat(timespec="seconds")
     ko_utc = fx_store.kickoff_to_utc(view.kickoff_utc) or as_of_utc
@@ -798,7 +886,7 @@ def enrich_fixture_research_with_kernel[
         or mapping.srct_sid_for_fixture_strict(conn, view.fixture_id, as_of=as_of_iso)
         != sid
     ):
-        return None
+        return None, None, None, None
     sharp_ticks = kernel_reads.fetch_sharp_trajectories_bulk(
         duck_con, [sid], as_of_utc=as_of_utc
     ).get(sid, ())
@@ -808,28 +896,18 @@ def enrich_fixture_research_with_kernel[
     )
     if merged_tl:
         view.timeline = merged_tl
-    inputs = kernel_reads.decision_market_inputs(
-        conn, {view.fixture_id: as_of_utc}
-    ).get(view.fixture_id)
-    if inputs is None:
-        inputs = kernel_reads.fetch_kernel_market_inputs_bulk(
-            duck_con, [sid], as_of_utc=as_of_utc
-        ).get(sid)
-    if inputs is None:
-        return None
-    kernel = solve_pricing_kernel(
-        build_market_bundle(
-            str(view.fixture_id),
-            inputs,
-            decision_clock=as_of_utc,
-            salestop_utc=salestop_utc,
-            competition_tier=view.competition_liquidity_tier,
-            kickoff_utc=ko_utc,
-        ),
-        allow_soft_fallback=True,
+    kernel = _solve_kernel_for_fixture(
+        conn,
+        duck_con,
+        fixture_id=view.fixture_id,
+        sid=sid,
+        kickoff_utc=view.kickoff_utc,
+        competition_tier=view.competition_liquidity_tier,
+        as_of_utc=as_of_utc,
+        salestop_utc=salestop_utc,
     )
     if kernel is None:
-        return None
+        return None, None, None, None
     hhad_ev = fx_store.latest_odds_evidence_asof(
         conn, view.fixture_id, "hhad", as_of_iso, source="sporttery"
     )
@@ -839,7 +917,30 @@ def enrich_fixture_research_with_kernel[
         lab_cls=builders.lab,
         step_cls=builders.step,
     )
-    return dict(kernel.matrix.had())
+    return _unpack_kernel_outputs(kernel)
+
+
+def enrich_fixture_research_with_kernel[
+    TLab,
+    TStep,
+    TTimeline,
+    TAnchor,
+    TCard,
+    TLineup,
+](
+    conn: sqlite3.Connection,
+    duck_con: kernel_reads.DuckCon | None,
+    view: ResearchViewTarget[TLab, TTimeline, TAnchor, TCard],
+    *,
+    sid: str | None,
+    as_of: datetime | str,
+    builders: ResearchViewBuilders[TLab, TStep, TTimeline, TAnchor, TCard, TLineup],
+) -> dict[str, float] | None:
+    """Backward-compatible wrapper returning only the solved HAD probabilities."""
+    had_probs, _matrix, _tau, _vel = solve_fixture_research_kernel(
+        conn, duck_con, view, sid=sid, as_of=as_of, builders=builders
+    )
+    return had_probs
 
 
 __all__ = [
@@ -848,4 +949,6 @@ __all__ = [
     "build_market_bundle",
     "enrich_fixture_research_with_kernel",
     "enrich_today_fixtures_with_kernel",
+    "solve_fixture_research_kernel",
+    "solve_fixture_routing_kernel",
 ]

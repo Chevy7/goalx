@@ -511,3 +511,122 @@ def test_optimize_wheel_api_route_and_validation(
     assert body["wheel"]["total_stake"] <= 64.0
     assert body["wheel"]["min_pairwise_hamming"] >= 2
     assert body["wheel"]["positive_ev"] is True
+
+
+def test_integrate_pair_peaked_condensation_preserves_spikes_vs_exact() -> None:
+    """k==2 condensation for len=60 peaked distributions must never drop spikes."""
+    # Exact spike of mass 0.50 at ¥12,000 sits at odd index 1 (dropped by stride).
+    pts_a = [
+        (0.50, 12_000.0) if i == 1 else (0.50 / 59.0, 100.0 + float(i))
+        for i in range(60)
+    ]
+    pts_b = [
+        (0.45, 9_500.0) if i == 3 else (0.55 / 59.0, 200.0 + float(i))
+        for i in range(60)
+    ]
+    # Exact ground-truth product
+    ex_pre = ex_tax = ex_net = 0.0
+    for wa, ga in pts_a:
+        for wb, gb in pts_b:
+            w = wa * wb
+            g = ga + gb
+            tax = 0.20 * g if g > 10_000.0 else 0.0
+            ex_pre += w * g
+            ex_tax += w * tax
+            ex_net += w * (g - tax)
+
+    got_pre, got_tax, got_net, _got_lu = ps._integrate_points_with_log_u(
+        [pts_a, pts_b], 0.0, 4.0, 10_000.0
+    )
+    assert got_pre == pytest.approx(ex_pre, rel=1e-3)
+    assert got_tax == pytest.approx(ex_tax, rel=1e-3)
+    assert got_net == pytest.approx(ex_net, rel=1e-3)
+
+
+def test_integrate_triple_independent_near_tax_cliff_vs_exact() -> None:
+    """k>=3 integration near ¥10,000 cliff reflects independence, not comonotonic."""
+    # Each entry: 70% at ¥2,000, 30% at ¥4,000.
+    # Independent: P(all 3 high = ¥12,000 > ¥10k) = 0.3^3 = 0.027 -> E[tax] = 64.8.
+    # Comonotonic pairing produces P(¥12,000) = 0.30 -> E[tax] = 720 (11x bias!).
+    dist = [(0.70, 2_000.0), (0.30, 4_000.0)]
+    ex_pre = ex_tax = ex_net = 0.0
+    for w1, g1 in dist:
+        for w2, g2 in dist:
+            for w3, g3 in dist:
+                w = w1 * w2 * w3
+                g = g1 + g2 + g3
+                tax = 0.20 * g if g > 10_000.0 else 0.0
+                ex_pre += w * g
+                ex_tax += w * tax
+                ex_net += w * (g - tax)
+
+    got_pre, got_tax, got_net, _got_lu = ps._integrate_points_with_log_u(
+        [dist, dist, dist], 0.0, 6.0, 10_000.0
+    )
+    assert got_pre == pytest.approx(ex_pre, rel=0.05)
+    assert got_tax == pytest.approx(ex_tax, abs=25.0)
+    assert got_net == pytest.approx(ex_net, rel=0.05)
+
+
+def test_wheel_optimizer_penalizes_colliding_t2_tax_cliff_vs_additive_greedy() -> None:
+    """Joint SA/greedy wheel scoring must beat or match additive greedy under tax."""
+    # Match slate crafted so two Hamming-2 tickets can collide on a T2+T2 state
+    # whose combined gross crosses the ¥10,000 cliff, whereas spreading picks avoids it.
+    views = [
+        _mk_match(seq, (0.62, 0.22, 0.16), (0.54, 0.24, 0.22)) for seq in range(1, 15)
+    ]
+    params = ps.PoolActuarialParams(
+        sales_amount=800_000.0,
+        rollover_in=400_000.0,
+        overdispersion_alpha=0.1,
+    )
+    plan = ps.optimize_pool_actuarial_wheel(
+        views,
+        game="ttt14",
+        params=params,
+        budget_yuan=8.0,
+        min_hamming_distance=2,
+        hotpot_min_pre_tax_multiple=1.0,
+        bankroll_reference=10_000.0,
+        existing_group_gross=8_000.0,
+        seed=20261231,
+    )
+    # Construct pure additive greedy baseline on the same surviving pool
+    seqs = sorted(v.match_seq for v in views)
+    probs, shares, _ = ps._extract_match_dists(views, seqs)
+    f1b, f1x, _, _ = ps._pool_funds("ttt14", params)
+    m_total = params.sales_amount / ps.STAKE_PER_UNIT
+    zero_lu = ps._log_utility(0.0, 8.0, 10_000.0)
+    raw = ps._generate_candidate_tickets(seqs, probs, shares, {}, max_pool=256)
+    scored: list[tuple[dict[int, str], float]] = []
+    for cand in raw:
+        p_w = math.prod(probs[s][cand[s]] for s in seqs)
+        s1 = math.prod(shares[s][cand[s]] for s in seqs)
+        pts = ps._negbin_dist_points(
+            m_total * s1, 1, f1b, params.base_cap, f1x, params.bonus_1_cap, 0.1
+        )
+        upre, _tx, _nt, clu = ps._integrate_points_with_log_u(
+            [pts], 8_000.0, 8.0, 10_000.0
+        )
+        if upre >= 2.0:
+            scored.append((cand, p_w * (clu - zero_lu)))
+    scored.sort(key=lambda item: item[1], reverse=True)
+    greedy_tickets: list[dict[int, str]] = []
+    for cand, _ in scored:
+        if len(greedy_tickets) >= 4:
+            break
+        if all(
+            ps._ticket_hamming_distance(cand, gt, seqs) >= 2 for gt in greedy_tickets
+        ):
+            greedy_tickets.append(cand)
+    greedy_eval = ps.evaluate_wheel_joint_actuarial(
+        greedy_tickets,
+        views,
+        game="ttt14",
+        params=params,
+        bankroll_reference=10_000.0,
+        existing_group_gross=8_000.0,
+        seed=20261231,
+    )
+    assert plan.total_units >= 1
+    assert plan.expected_log_utility >= greedy_eval.expected_log_utility - 1e-10
