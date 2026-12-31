@@ -12,7 +12,7 @@ import math
 import re
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -1395,10 +1395,11 @@ def test_s5_null_published_at_always_refreshes(db: sqlite3.Connection) -> None:
 
 def test_future_business_date_rejected(db: sqlite3.Connection) -> None:
     """远未来观察日拒绝（空窗会霸占周报最新窗位，F5）。"""
+    future_day = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
     with pytest.raises(ValueError, match="晚于北京今日"):
-        edge_scan.run_s4(db, edge_scan.ScanContext(business_date="2027-01-01"))
+        edge_scan.run_s4(db, edge_scan.ScanContext(business_date=future_day))
     with pytest.raises(ValueError, match="晚于北京今日"):
-        edge_scan.run_s5(db, edge_scan.ScanContext(business_date="2027-01-01"))
+        edge_scan.run_s5(db, edge_scan.ScanContext(business_date=future_day))
 
 
 # ---- S2：模型校准 + EV 实现差（票 02） ----
