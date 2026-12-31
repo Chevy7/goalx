@@ -673,6 +673,25 @@ def srct_shift_run(
     # 会降级空转。各自降级不拖垮拍班本体（同 wrap 流降级哲学）
     # 票 03 C5：EOFError=无锁读者撞拍班并发追加撕裂的 gzip member——
     # remat 全量 3h 不许被它整个炸掉，降级+下轮重试
+    _run_srct_shift_post_beat(resolved, payload)
+    return payload
+
+
+def _run_srct_shift_post_beat(resolved: Settings, payload: dict[str, object]) -> None:
+    if (
+        mapping_sync is _DEFAULT_MAPPING_SYNC
+        and srct_remat_run is _DEFAULT_SRCT_REMAT_RUN
+    ):
+        try:
+            payload.update(
+                _run_segment_in_child(_srct_shift_post_beat_worker, resolved)
+            )
+        except BrokenProcessPool as exc:
+            note = f"post_beat_child_lost: {exc}"
+            logger.warning("post-beat subprocess failed: {}", note)
+            payload["mapping_sync"] = {"degraded": note}
+            payload["remat"] = {"degraded": note}
+        return
     try:
         payload["mapping_sync"] = mapping_sync()
     except (sqlite3.Error, duckdb.Error, OSError, EOFError) as exc:
@@ -683,7 +702,30 @@ def srct_shift_run(
     except (sqlite3.Error, duckdb.Error, OSError, EOFError) as exc:
         logger.warning("post-beat remat degraded: {}", exc)
         payload["remat"] = {"degraded": str(exc)}
-    return payload
+
+
+def _srct_shift_post_beat_worker(settings: Settings) -> dict[str, object]:
+    """Run post-beat mapping_sync + incremental remat in an isolated spawn child."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 32768
+    desired = target if hard == resource.RLIM_INFINITY else min(target, hard)
+    if desired > soft:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (desired, hard))
+        except (ValueError, OSError):
+            pass
+    out: dict[str, object] = {}
+    try:
+        out["mapping_sync"] = mapping_sync(settings=settings)
+    except (sqlite3.Error, duckdb.Error, OSError, EOFError) as exc:
+        logger.warning("post-beat mapping sync degraded: {}", exc)
+        out["mapping_sync"] = {"degraded": str(exc)}
+    try:
+        out["remat"] = srct_remat_run(allow_full=False, settings=settings)
+    except (sqlite3.Error, duckdb.Error, OSError, EOFError) as exc:
+        logger.warning("post-beat remat degraded: {}", exc)
+        out["remat"] = {"degraded": str(exc)}
+    return out
 
 
 _SRCT_REMAT_CRON = "10 8 * * *"
@@ -756,6 +798,9 @@ def srct_remat_run(
         new=new,
     )
     return asdict(report)
+
+
+_DEFAULT_SRCT_REMAT_RUN = srct_remat_run
 
 
 def settlement_sweep(settings: Settings | None = None) -> dict[str, int]:
@@ -1694,7 +1739,7 @@ def corpus_anchor(
             con.close()
 
 
-def mapping_sync() -> dict[str, object]:
+def mapping_sync(*, settings: Settings | None = None) -> dict[str, object]:
     """
     跨源映射同步（票 77）：链物化 + kickoff 校准 + 别名补源。
 
@@ -1710,10 +1755,13 @@ def mapping_sync() -> dict[str, object]:
     取源T英文名 → srct_en 别名（队级幂等门兜常态成本）；clubelo 桥以
     srct_en 解饿；尾附竞彩 universe 英文可解析普查。
     """
-    with task_conn() as conn, corpus_anchor() as duck_con:
+    conn_cm = task_conn(settings) if settings is not None else task_conn()
+    anchor_cm = corpus_anchor(settings) if settings is not None else corpus_anchor()
+    corpus_root = settings.corpus_root if settings is not None else None
+    with conn_cm as conn, anchor_cm as duck_con:
         trusted_aliases = team_align_trusted_sets(conn)
         # 生产同步要写：当期班库/表缺席照旧建出来、读成已知空（缺省不建）
-        live_rows = _live_mapping_rows(allow_create=True)
+        live_rows = _live_mapping_rows(corpus_root=corpus_root, allow_create=True)
         controlled_created = 0
         if live_rows:
             pm_sids = mapping.listed_polymarket_srct_sids(conn)
@@ -1733,7 +1781,7 @@ def mapping_sync() -> dict[str, object]:
             recheck_linked=True,
         )
         aliases = record_srct_aliases(conn, stats.srct_alias_pairs)
-        en_pairs, en_raw_misses = _srct_en_alias_pairs(conn)
+        en_pairs, en_raw_misses = _srct_en_alias_pairs(conn, corpus_root=corpus_root)
         en_added, en_conflicts = record_srct_en_aliases(conn, en_pairs)
         clubelo_report = sync_clubelo_aliases(conn, clubelo.distinct_clubs(conn))
         census = english_alias_census(conn)
@@ -1747,6 +1795,9 @@ def mapping_sync() -> dict[str, object]:
         "clubelo": clubelo_report.as_dict(),
         "english_alias_census": census,
     }
+
+
+_DEFAULT_MAPPING_SYNC = mapping_sync
 
 
 def _srct_en_alias_pairs(

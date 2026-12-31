@@ -147,6 +147,71 @@ class StatusResponse(BaseModel):
     environment: Environment
 
 
+class _BackgroundPrewarmer:
+    """Coalesce startup & post-job read-cache prewarm onto at most one thread."""
+
+    def __init__(self, resolved: Settings) -> None:
+        self._resolved = resolved
+        self._lock = threading.Lock()
+        self._active = False
+        self._pending = False
+        self._stopped = False
+        self._thread: threading.Thread | None = None
+
+    def trigger(self, job_key: str) -> None:
+        if job_key == "stack-watchdog":
+            return
+        with self._lock:
+            if self._stopped:
+                return
+            if self._active:
+                self._pending = True
+                return
+            self._active = True
+            self._pending = False
+            thread = threading.Thread(
+                target=self._run_loop,
+                name="goalx-cache-prewarm",
+                daemon=True,
+            )
+            self._thread = thread
+        try:
+            thread.start()
+        except BaseException:
+            with self._lock:
+                self._active = False
+                self._pending = False
+                if self._thread is thread:
+                    self._thread = None
+            raise
+
+    def stop(self, *, timeout: float = 2.0) -> None:
+        with self._lock:
+            self._stopped = True
+            self._pending = False
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+
+    def _run_loop(self) -> None:
+        try:
+            while True:
+                with self._lock:
+                    if self._stopped:
+                        return
+                _startup_prewarm(self._resolved)
+                with self._lock:
+                    if self._stopped or not self._pending:
+                        return
+                    self._pending = False
+        finally:
+            with self._lock:
+                self._active = False
+                self._pending = False
+                if self._thread is threading.current_thread():
+                    self._thread = None
+
+
 def _startup_prewarm(resolved: Settings) -> None:
     """Best-effort daemon prewarm for homepage and sentinel read caches."""
     try:
@@ -169,6 +234,7 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
     )
     log_startup_fingerprint()
     scheduler: EmbeddedScheduler | None = None
+    prewarmer: _BackgroundPrewarmer | None = None
     store: CorpusStore | None = None
     lock_acquired = False
     app.state.scheduler = None
@@ -183,16 +249,15 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
             store = CorpusStore(resolved.corpus_root)
             selected = select_jobs(resolved.scheduler_only)
             scheduler = EmbeddedScheduler(selected, store)
+            prewarmer = _BackgroundPrewarmer(resolved)
+            scheduler.set_post_job_hook(prewarmer.trigger)
             scheduler.start()
             app.state.scheduler = scheduler
-            threading.Thread(
-                target=_startup_prewarm,
-                args=(resolved,),
-                name="goalx-startup-prewarm",
-                daemon=True,
-            ).start()
+            prewarmer.trigger("startup")
         yield
     finally:
+        if prewarmer is not None:
+            prewarmer.stop()
         if scheduler is not None:
             await scheduler.stop()
         if store is not None:

@@ -111,6 +111,9 @@ _HEAVY_DATASETS: frozenset[str] = frozenset(
         "identity-reconcile",
         "shadow-retrain",
         "weekly-agent",
+        "fotmob-sync",
+        "polymarket-shadow",
+        "weather-sync",
     }
 )
 # PIT intraday/high-frequency observation jobs must NOT stampede on startup/wakeup.

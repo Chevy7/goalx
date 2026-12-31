@@ -206,6 +206,8 @@ def test_deploy_macos_plist_and_cli_lifecycle(
     env = parsed["EnvironmentVariables"]
     assert env["GOALX_ENABLE_EMBEDDED_SCHEDULER"] == "1"
     assert all("PREFECT" not in key for key in env)
+    assert parsed["SoftResourceLimits"] == {"NumberOfFiles": 32768}
+    assert parsed["HardResourceLimits"] == {"NumberOfFiles": 61440}
 
     pre = deploy_macos(cfg, mode="precheck")
     assert pre["mode"] == "precheck"
@@ -503,6 +505,14 @@ def test_plist_env_activates_settings_and_lifespan_starts_resume_only(
     jobs = datasets.build_scheduled_jobs()
     assert jobs["srct-night"].heavy is False
     assert jobs["srct-remat"].heavy is True
+    assert jobs["fotmob-sync"].heavy is True
+    assert jobs["polymarket-shadow"].heavy is True
+    assert jobs["weather-sync"].heavy is True
+
+    all_jobs = schedules.build_jobs()
+    assert all_jobs["daily-wrap"].heavy is True
+    assert all_jobs["draw-results-sync"].heavy is True
+    assert all_jobs["draw-results-sweep"].heavy is True
 
     # select_jobs(None) must ONLY return RESUME_DEPLOYMENTS (no DEAD jobs!)
     default_keys = {j.key for j in schedules.select_jobs(None)}
@@ -556,9 +566,120 @@ class _NoopScheduler:
         self.store = store
         self.started = False
         self.stopped = False
+        self.post_job_hook: object = None
+
+    def set_post_job_hook(self, hook: object) -> None:
+        self.post_job_hook = hook
 
     def start(self) -> None:
         self.started = True
 
     async def stop(self) -> None:
         self.stopped = True
+
+
+def test_ensure_open_file_limit_and_post_job_hook(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import resource
+
+    from goalx_backend import subprocess_pool
+
+    applied: list[tuple[int, int]] = []
+    monkeypatch.setattr(resource, "getrlimit", lambda _res: (256, 61440))
+    monkeypatch.setattr(
+        resource, "setrlimit", lambda _res, limits: applied.append(limits)
+    )
+    assert server.ensure_open_file_limit(32768) == (32768, 61440)
+    assert subprocess_pool.ensure_open_file_limit(32768) == (32768, 61440)
+    assert applied == [(32768, 61440), (32768, 61440)]
+
+    # Hard cap smaller than target clamps cleanly.
+    applied.clear()
+    monkeypatch.setattr(resource, "getrlimit", lambda _res: (256, 4096))
+    assert server.ensure_open_file_limit(32768) == (4096, 4096)
+    assert applied == [(4096, 4096)]
+
+    # Post-job hook fires on success and swallows hook exceptions.
+    store = CorpusStore(tmp_path / "hook_corpus")
+    seen: list[str] = []
+    try:
+        job = ScheduledJob(
+            key="hook-job",
+            name="protocol-v1",
+            job_name="hook-job",
+            cron="0 10 * * *",
+            timezone="Asia/Shanghai",
+            func=lambda: {"ok": True},
+            entrypoint=f"{__name__}:_sample_pid_job",
+        )
+        sched = schedules.EmbeddedScheduler([job], store, auto_catchup=False)
+
+        def _hook(key: str) -> None:
+            seen.append(key)
+            raise RuntimeError("boom")
+
+        sched.set_post_job_hook(_hook)
+        assert asyncio.run(sched.execute_job(job)) is True
+        assert seen == ["hook-job"]
+    finally:
+        store.close()
+
+
+def test_background_prewarmer_coalesces_skips_watchdog_and_rolls_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from goalx_backend import main as main_mod
+    from goalx_backend.config import Settings
+
+    settings = Settings(
+        _env_file=None,
+        db_path=tmp_path / "p.db",
+        corpus_root=tmp_path / "corpus",
+        enable_embedded_scheduler=False,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def _fake_prewarm(_cfg: Settings) -> None:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        release.wait(timeout=5.0)
+
+    monkeypatch.setattr(main_mod, "_startup_prewarm", _fake_prewarm)
+    pw = main_mod._BackgroundPrewarmer(settings)
+    pw.trigger("stack-watchdog")
+    assert calls == 0
+
+    pw.trigger("srct-shift")
+    assert entered.wait(timeout=5.0)
+    pw.trigger("polymarket-shadow")
+    pw.trigger("fotmob-sync")
+    release.set()
+    pw.stop(timeout=5.0)
+    # stop() suppresses queued pending run after active call finishes.
+    assert calls == 1
+
+    # Thread.start() failure rolls back _active so subsequent trigger works.
+    pw2 = main_mod._BackgroundPrewarmer(settings)
+    orig_start = threading.Thread.start
+    fail_once = [True]
+
+    def _flaky_start(self: threading.Thread) -> None:
+        if fail_once[0]:
+            fail_once[0] = False
+            raise RuntimeError("can't start new thread")
+        orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", _flaky_start)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        pw2.trigger("srct-shift")
+    assert pw2._active is False
+    monkeypatch.setattr(threading.Thread, "start", orig_start)
+    pw2.trigger("srct-shift")
+    pw2.stop(timeout=5.0)
+    assert calls == 2

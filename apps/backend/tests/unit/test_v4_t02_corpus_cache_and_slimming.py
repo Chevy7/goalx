@@ -1200,3 +1200,351 @@ def test_spa_assets_immutable_cache_and_index_no_cache(tmp_path: Path) -> None:
             r_asset.headers.get("cache-control")
             == "public, max-age=31536000, immutable"
         )
+
+
+def test_live_today_cache_swr_serves_stale_immediately_and_refreshes_async(  # noqa: PLR0915
+    monkeypatch,
+) -> None:
+    """Same-key SWR serves stale immediately, coalesces refresh, and honors reset."""
+    from goalx_backend.data import today
+
+    today.reset_live_today_cache()
+    now = [100.0]
+    monkeypatch.setattr(today.time, "monotonic", lambda: now[0])
+
+    def _row(home: str) -> list[today.TodayFixtureView]:
+        return [
+            today.TodayFixtureView(
+                fixture_id=1,
+                match_code="周日001",
+                business_date="2026-12-27",
+                competition="英超",
+                tier="tier1",
+                home_team=home,
+                away_team="Away",
+                kickoff_utc="2026-12-27T15:00:00+00:00",
+                joined=True,
+                jc_odds=today.SelectionTriple(h=2.0, d=3.2, a=3.5),
+            )
+        ]
+
+    key = today.LiveTodayCacheKey(
+        namespace="swr",
+        target_date="2026-12-27",
+        days=1,
+        window="24h",
+        normalized_leagues=(),
+        include_all_markets=False,
+        sporttery_snapshot_wm="os:1",
+        srct_shift_wm="ss:1",
+        corpus_pub_gen="bp:1|fs1",
+        identity_confirm_wm="sml:1",
+        valuation_artifact_ver="v1",
+    )
+
+    started = threading.Event()
+    release = threading.Event()
+    bg_calls = 0
+    bg_lock = threading.Lock()
+
+    def _async_builder() -> list[today.TodayFixtureView]:
+        nonlocal bg_calls
+        with bg_lock:
+            bg_calls += 1
+            count = bg_calls
+        started.set()
+        release.wait(timeout=5.0)
+        return _row(f"Refreshed-{count}")
+
+    try:
+        # 1) Populate fresh entry at t=100.0
+        first = today.cached_live_today_rows(
+            key,
+            lambda: _row("Initial"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        assert first[0].home_team == "Initial"
+
+        # 2) Fresh hit at t=150.0 (age=50 <= 60)
+        now[0] = 150.0
+        fresh = today.cached_live_today_rows(
+            key,
+            lambda: _row("Unexpected"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        assert fresh[0].home_team == "Initial"
+        assert bg_calls == 0
+
+        # 3) SWR hit at t=200.0 (age=100 in (60, 960]): immediate stale + 1 bg refresh
+        now[0] = 200.0
+        stale1 = today.cached_live_today_rows(
+            key,
+            lambda: _row("SyncFallback"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        stale2 = today.cached_live_today_rows(
+            key,
+            lambda: _row("SyncFallback"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        assert stale1[0].home_team == "Initial"
+        assert stale2[0].home_team == "Initial"
+        assert started.wait(timeout=5.0)
+        release.set()
+
+        # Wait briefly for bg refresh thread to store Refreshed-1
+        deadline = threading.Event()
+        for _ in range(50):
+            with today._LIVE_CACHE_LOCK:
+                if key not in today._LIVE_CACHE_SWR_INFLIGHT:
+                    break
+            deadline.wait(0.01)
+        assert bg_calls == 1
+        refreshed = today.cached_live_today_rows(
+            key,
+            lambda: _row("Unexpected"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        assert refreshed[0].home_team == "Refreshed-1"
+
+        # 4) Hard expiry past ttl + stale_ttl runs sync builder
+        now[0] = 1200.0
+        hard = today.cached_live_today_rows(
+            key,
+            lambda: _row("Rebuilt"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        assert hard[0].home_team == "Rebuilt"
+
+        # 5) reset_live_today_cache bumps epoch so in-flight SWR cannot repopulate
+        started.clear()
+        release.clear()
+        now[0] = 1300.0
+        _ = today.cached_live_today_rows(
+            key,
+            lambda: _row("Unexpected"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        assert started.wait(timeout=5.0)
+        today.reset_live_today_cache()
+        release.set()
+        for _ in range(50):
+            with today._LIVE_CACHE_LOCK:
+                if not today._LIVE_CACHE_SWR_INFLIGHT:
+                    break
+            deadline.wait(0.01)
+        after_reset = today.cached_live_today_rows(
+            key,
+            lambda: _row("FreshAfterReset"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_async_builder,
+        )
+        assert after_reset[0].home_team == "FreshAfterReset"
+    finally:
+        release.set()
+        today.reset_live_today_cache()
+
+
+def test_today_endpoint_swr_uses_isolated_readonly_db_after_request_closes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Endpoint SWR thread opens its own readonly DB after request closes."""
+    from fastapi.testclient import TestClient
+
+    from goalx_backend.api import fixtures as api_fixtures
+    from goalx_backend.data import today
+    from goalx_backend.db import connect, connect_research, migrate, migrate_research
+    from goalx_backend.main import create_app
+
+    db_path = tmp_path / "swr_api.db"
+    research_db_path = tmp_path / "swr_research.db"
+    corpus_root = tmp_path / "corpus"
+    corpus_root.mkdir()
+    conn = connect(db_path)
+    migrate(conn)
+    conn.close()
+    rconn = connect_research(research_db_path)
+    migrate_research(rconn)
+    rconn.close()
+
+    settings = Settings(
+        _env_file=None,
+        db_path=db_path,
+        research_db_path=research_db_path,
+        corpus_root=corpus_root,
+        enable_embedded_scheduler=False,
+    )
+    now = [500.0]
+    monkeypatch.setattr(today.time, "monotonic", lambda: now[0])
+    seen_threads: list[int] = []
+    done = threading.Event()
+    orig_build = api_fixtures._build_today_pre_venue
+
+    def _tracking_build(*args, **kwargs):
+        seen_threads.append(threading.get_ident())
+        out = orig_build(*args, **kwargs)
+        if len(seen_threads) >= 2:
+            done.set()
+        return out
+
+    monkeypatch.setattr(api_fixtures, "_build_today_pre_venue", _tracking_build)
+    today.reset_live_today_cache()
+    corpus_duckdb.reset_reader_pool()
+    app = create_app(settings)
+    app.state.settings = settings
+    try:
+        with TestClient(app) as client:
+            r1 = client.get("/api/v1/fixtures/today?date=2026-12-27&days=1&window=24h")
+            assert r1.status_code == 200
+            # Advance past 60s TTL but well inside 60+900s SWR window
+            now[0] = 620.0
+            r2 = client.get("/api/v1/fixtures/today?date=2026-12-27&days=1&window=24h")
+            assert r2.status_code == 200
+            assert done.wait(timeout=5.0)
+            for _ in range(50):
+                with today._LIVE_CACHE_LOCK:
+                    if not today._LIVE_CACHE_SWR_INFLIGHT:
+                        break
+                threading.Event().wait(0.01)
+            assert len(seen_threads) == 2
+            assert seen_threads[0] != seen_threads[1]
+    finally:
+        today.reset_live_today_cache()
+        corpus_duckdb.reset_reader_pool()
+
+
+def test_swr_failure_isolation_backoff_and_thread_start_rollback(  # noqa: PLR0915
+    monkeypatch,
+) -> None:
+    """SWR failures never poison sync callers, respect backoff, and roll back."""
+    from goalx_backend.data import today
+
+    today.reset_live_today_cache()
+    now = [100.0]
+    monkeypatch.setattr(today.time, "monotonic", lambda: now[0])
+
+    def _row(home: str) -> list[today.TodayFixtureView]:
+        return [
+            today.TodayFixtureView(
+                fixture_id=1,
+                match_code="周日001",
+                business_date="2026-12-27",
+                competition="英超",
+                tier="tier1",
+                home_team=home,
+                away_team="Away",
+                kickoff_utc="2026-12-27T15:00:00+00:00",
+                joined=True,
+                jc_odds=today.SelectionTriple(h=2.0, d=3.2, a=3.5),
+            )
+        ]
+
+    key = today.LiveTodayCacheKey(
+        namespace="swr-err",
+        target_date="2026-12-27",
+        days=1,
+        window="24h",
+        normalized_leagues=(),
+        include_all_markets=False,
+        sporttery_snapshot_wm="os:1",
+        srct_shift_wm="ss:1",
+        corpus_pub_gen="bp:1|fs1",
+        identity_confirm_wm="sml:1",
+        valuation_artifact_ver="v1",
+    )
+
+    fail_started = threading.Event()
+    fail_release = threading.Event()
+    fail_calls = 0
+
+    def _failing_async() -> list[today.TodayFixtureView]:
+        nonlocal fail_calls
+        fail_calls += 1
+        fail_started.set()
+        fail_release.wait(timeout=5.0)
+        raise RuntimeError("transient db error")
+
+    try:
+        today.cached_live_today_rows(key, lambda: _row("Seed"), ttl_seconds=60.0)
+        now[0] = 200.0
+        # 1) SWR caller starts failing background refresh and gets stale immediately.
+        stale = today.cached_live_today_rows(
+            key,
+            lambda: _row("Sync"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_failing_async,
+        )
+        assert stale[0].home_team == "Seed"
+        assert fail_started.wait(timeout=5.0)
+
+        # 2) Sync caller (stale_ttl=0) MUST NOT inherit the SWR thread's failure.
+        sync_val = today.cached_live_today_rows(
+            key,
+            lambda: _row("SyncWon"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=0.0,
+        )
+        assert sync_val[0].home_team == "SyncWon"
+        fail_release.set()
+        for _ in range(50):
+            with today._LIVE_CACHE_LOCK:
+                if not today._LIVE_CACHE_SWR_INFLIGHT:
+                    break
+            threading.Event().wait(0.01)
+        assert fail_calls == 1
+
+        # 3) Backoff prevents spawning a new SWR thread inside the 15s cooldown.
+        # Put a stale entry directly and verify 205.0 < 215.0 skips spawning.
+        with today._LIVE_CACHE_LOCK:
+            today._LIVE_CACHE_ENTRIES[key] = (100.0, _row("StaleSeed"))
+        now[0] = 205.0
+        again = today.cached_live_today_rows(
+            key,
+            lambda: _row("Unused"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=_failing_async,
+        )
+        assert again[0].home_team == "StaleSeed"
+        assert fail_calls == 1
+
+        # Also verify the failing SWR did NOT pop or overwrite when sync won earlier.
+        # 4) Thread.start() failure rolls back _LIVE_CACHE_SWR_INFLIGHT cleanly.
+        today.reset_live_today_cache()
+        now[0] = 300.0
+        today.cached_live_today_rows(key, lambda: _row("Seed2"), ttl_seconds=60.0)
+        now[0] = 400.0
+
+        def _boom_start(_self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Thread, "start", _boom_start)
+        rolled_back = today.cached_live_today_rows(
+            key,
+            lambda: _row("Unused"),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=900.0,
+            async_builder=lambda: _row("Never"),
+        )
+        assert rolled_back[0].home_team == "Seed2"
+        with today._LIVE_CACHE_LOCK:
+            assert key not in today._LIVE_CACHE_SWR_INFLIGHT
+    finally:
+        fail_release.set()
+        today.reset_live_today_cache()

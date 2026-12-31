@@ -17,7 +17,7 @@ overrides:
   fast-uri: "3.1.9"
   hono: "^4.13.28"
   ip-address: "10.7.4"
-  js-yaml: "4.3.2"
+  js-yaml: "4.3.3"
   "minimatch@>=11.0.0 <11.0.25": "^11.0.25"
   parse5: "^8.1.1"
   postcss-selector-parser: "^7.2.1"

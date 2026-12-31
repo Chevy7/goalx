@@ -85,6 +85,7 @@ def build_jobs() -> dict[str, ScheduledJob]:
             timezone="Asia/Shanghai",
             func=draw_results_sync_flow,
             entrypoint="goalx_backend.flows:draw_results_sync_flow",
+            heavy=True,
             catchup=False,
         ),
         "draw-results-sweep": ScheduledJob(
@@ -95,6 +96,7 @@ def build_jobs() -> dict[str, ScheduledJob]:
             timezone="Asia/Shanghai",
             func=draw_results_sync_flow,
             entrypoint="goalx_backend.flows:draw_results_sync_flow",
+            heavy=True,
         ),
         "weekly-refresh": ScheduledJob(
             key="weekly-refresh",
@@ -114,6 +116,7 @@ def build_jobs() -> dict[str, ScheduledJob]:
             timezone="Asia/Shanghai",
             func=daily_wrap_flow,
             entrypoint="goalx_backend.flows:daily_wrap_flow",
+            heavy=True,
         ),
         "baseline-freeze": ScheduledJob(
             key="baseline-freeze",
@@ -265,6 +268,11 @@ class EmbeddedScheduler:
         self._last_catchup_jobs: tuple[str, ...] = ()
         self._last_wakeup_jump_seconds: float | None = None
         self._running = False
+        self._post_job_hook: Callable[[str], None] | None = None
+
+    def set_post_job_hook(self, hook: Callable[[str], None] | None) -> None:
+        """Register an optional best-effort callback invoked after a job succeeds."""
+        self._post_job_hook = hook
 
     def _close_store(self) -> None:
         close_fn = getattr(self._store, "close", None)
@@ -354,6 +362,11 @@ class EmbeddedScheduler:
                     error=None,
                     missed_runs_delta=missed_runs_delta,
                 )
+                if self._post_job_hook is not None:
+                    try:
+                        self._post_job_hook(job.key)
+                    except Exception as exc:
+                        logger.warning("post-job hook failed for {}: {}", job.key, exc)
                 return True
         finally:
             self._active_jobs.discard(job.key)

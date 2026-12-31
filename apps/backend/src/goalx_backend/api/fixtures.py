@@ -353,6 +353,51 @@ def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
         return rows
 
 
+def _rolling_window_bounds(
+    moment: datetime, window: DeskWindowMode, days: int
+) -> tuple[str | None, str | None, int]:
+    if window in ("6h", "24h", "72h"):
+        hours = {"6h": 6, "24h": 24, "72h": 72}[window]
+        return (
+            (moment - timedelta(hours=2)).isoformat(timespec="seconds"),
+            (moment + timedelta(hours=hours)).isoformat(timespec="seconds"),
+            max(days, 4 if hours >= 72 else 2),  # noqa: PLR2004
+        )
+    return None, None, days
+
+
+def _build_today_pre_venue_isolated(
+    settings: Settings,
+    *,
+    start: str,
+    days: int,
+    window: DeskWindowMode,
+    comp_list: list[str] | None,
+    include_all_markets: bool,
+) -> list[TodayFixtureView]:
+    """Open a fresh readonly DB connection for background SWR refresh threads."""
+    now_moment, now_iso = _resolve_as_of(None)
+    utc_start, utc_end, eff_days = _rolling_window_bounds(now_moment, window, days)
+    conn = db_connect(settings.db_path, readonly=True)
+    try:
+        return _build_today_pre_venue(
+            conn,
+            settings,
+            start=start,
+            days=days,
+            eff_days=eff_days,
+            moment=now_moment,
+            moment_iso=now_iso,
+            as_of=None,
+            utc_start=utc_start,
+            utc_end=utc_end,
+            comp_list=comp_list,
+            include_all_markets=include_all_markets,
+        )
+    finally:
+        conn.close()
+
+
 @router.get(
     "/today",
     summary="受控全球赛程与竞彩场次对照表(支持场域/赛事/时间窗/PIT)",
@@ -395,14 +440,7 @@ def get_today_fixtures(  # noqa: PLR0913
     settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
     start = fx_store.business_date_or_today(date)
     moment, moment_iso = _resolve_as_of(as_of)
-    utc_start: str | None = None
-    utc_end: str | None = None
-    eff_days = days
-    if window in ("6h", "24h", "72h"):
-        hours = {"6h": 6, "24h": 24, "72h": 72}[window]
-        utc_start = (moment - timedelta(hours=2)).isoformat(timespec="seconds")
-        utc_end = (moment + timedelta(hours=hours)).isoformat(timespec="seconds")
-        eff_days = max(days, 4 if hours >= 72 else 2)  # noqa: PLR2004
+    utc_start, utc_end, eff_days = _rolling_window_bounds(moment, window, days)
     comp_list = (
         [c.strip() for c in leagues.split(",") if c.strip()] if leagues else None
     )
@@ -441,6 +479,15 @@ def get_today_fixtures(  # noqa: PLR0913
         cache_key,
         _build_pre_venue,
         ttl_seconds=300.0 if window == "day" else 60.0,
+        stale_ttl_seconds=900.0,
+        async_builder=lambda: _build_today_pre_venue_isolated(
+            settings,
+            start=start,
+            days=days,
+            window=window,
+            comp_list=comp_list,
+            include_all_markets=include_all_markets,
+        ),
     )
     return _filter_rows_by_venue(rows, venue)
 
@@ -449,8 +496,7 @@ def prewarm_live_today_cache(settings: Settings) -> None:
     """Populate the default homepage `/fixtures/today` cache entry using readonly DB."""
     start = fx_store.business_date_or_today(None)
     moment, moment_iso = _resolve_as_of(None)
-    utc_start = (moment - timedelta(hours=2)).isoformat(timespec="seconds")
-    utc_end = (moment + timedelta(hours=24)).isoformat(timespec="seconds")
+    utc_start, utc_end, eff_days = _rolling_window_bounds(moment, "24h", 3)
     conn = db_connect(settings.db_path, readonly=True)
     try:
         cache_key = _live_today_cache_key(
@@ -469,7 +515,7 @@ def prewarm_live_today_cache(settings: Settings) -> None:
                 settings,
                 start=start,
                 days=3,
-                eff_days=3,
+                eff_days=eff_days,
                 moment=moment,
                 moment_iso=moment_iso,
                 as_of=None,
@@ -479,6 +525,7 @@ def prewarm_live_today_cache(settings: Settings) -> None:
                 include_all_markets=False,
             ),
             ttl_seconds=60.0,
+            stale_ttl_seconds=0.0,
         )
     finally:
         conn.close()
@@ -553,6 +600,15 @@ def get_no_candidate_attribution(
                 include_all_markets=False,
             ),
             ttl_seconds=300.0,
+            stale_ttl_seconds=300.0,
+            async_builder=lambda: _build_today_pre_venue_isolated(
+                settings,
+                start=start,
+                days=days,
+                window="day",
+                comp_list=None,
+                include_all_markets=False,
+            ),
         )
         date_set = set(today.business_dates_from(start, days))
         sporttery_rows = [
