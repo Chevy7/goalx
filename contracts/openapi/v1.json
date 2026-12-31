@@ -12396,6 +12396,99 @@
         "title": "Pick9SubsetSkeletonView",
         "description": "任选九 C(14, 9) = 2,002 反拥挤穷举评分结果。"
       },
+      "PolymarketDiagnosticReferenceView": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "m2_monte_carlo"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "team": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team"
+          },
+          "competition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Competition"
+          },
+          "prob_point": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prob Point"
+          },
+          "ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci Low"
+          },
+          "ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci High"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs",
+            "default": 0
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "default": 0
+          },
+          "scoring_eligible": {
+            "type": "boolean",
+            "title": "Scoring Eligible",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "PolymarketDiagnosticReferenceView",
+        "description": "只读长期盘蒙特卡洛诊断参考（G2 选项 A：不入影子胜率/Markout 分母）。"
+      },
       "PolymarketFixtureSynthesisView": {
         "properties": {
           "comparable_to_90m_had": {
@@ -12741,6 +12834,70 @@
               }
             ],
             "title": "Net Edge"
+          },
+          "derivative_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Derivative Line"
+          },
+          "push_rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Rule"
+          },
+          "fair_contract_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fair Contract Prob"
+          },
+          "fair_prob_ci": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fair Prob Ci"
+          },
+          "scoring_eligible": {
+            "type": "boolean",
+            "title": "Scoring Eligible",
+            "default": false
+          },
+          "diagnostic_reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketDiagnosticReferenceView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -12753,7 +12910,7 @@
           "observed_at"
         ],
         "title": "PolymarketShadowMarketView",
-        "description": "Polymarket 只读影子市场视图（含硬性合约结算语义锁）。"
+        "description": "Polymarket 只读影子市场视图（含硬性合约结算语义锁与衍生盘定价头）。"
       },
       "PolymarketThreeWayOverroundView": {
         "properties": {

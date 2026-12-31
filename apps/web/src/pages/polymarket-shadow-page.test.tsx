@@ -48,6 +48,7 @@ test("renders recorded shadow ladders read-only with semantic isolation lock", a
 			fair_prob_90m: null,
 			lag_seconds: null,
 			net_edge: null,
+			scoring_eligible: false,
 		},
 	];
 	server.use(http.get("*/api/v1/polymarket/shadow", () => HttpResponse.json(sample)));

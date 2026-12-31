@@ -376,7 +376,7 @@ depends_on = []
 
 [[modules]]
 path = "goalx_backend.modelling"
-depends_on = ["goalx_backend.data.jc_hhad_features", "goalx_backend.data.leagues", "goalx_backend.modelling.team_align", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.markets", "goalx_backend.data.hygiene", "goalx_backend.data.selection", "goalx_backend.data.kernel_reads"]
+depends_on = ["goalx_backend.data.jc_hhad_features", "goalx_backend.data.leagues", "goalx_backend.modelling.strength", "goalx_backend.modelling.team_align", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.markets", "goalx_backend.data.hygiene", "goalx_backend.data.selection", "goalx_backend.data.kernel_reads"]
 
 [[modules]]
 path = "goalx_backend.modelling.elo"

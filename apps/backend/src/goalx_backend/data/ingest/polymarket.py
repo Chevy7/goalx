@@ -1727,11 +1727,16 @@ def read_polymarket_shadow_rows(
             base_params.append(as_of_utc)
         base_where = f"WHERE {' AND '.join(base_parts)}" if base_parts else ""
         fixture_where = f"WHERE {' AND '.join(fixture_parts)}" if fixture_parts else ""
+        market_cols = _table_columns(duck_con, MARKETS_DATASET)
+        has_rules_text = "rules_text" in market_cols
+        rules_select = "rules_text" if has_rules_text else "NULL AS rules_text"
+        rules_latest = "b.rules_text" if has_rules_text else "NULL AS rules_text"
         market_rows = duck_con.execute(
             f"""
             WITH base AS (
                 SELECT market_id, fixture_id, outcome, title, rules_hash,
                        contract_semantics, postponement_clause, fee_bps, observed_at,
+                       {rules_select},
                        TRY_CAST(observed_at AS TIMESTAMPTZ) AS obs_ts
                 FROM polymarket_markets
                 {base_where}
@@ -1759,6 +1764,7 @@ def read_polymarket_shadow_rows(
                        b.postponement_clause,
                        b.fee_bps,
                        b.observed_at,
+                       {rules_latest},
                        b.obs_ts
                 FROM base b
                 JOIN bindings bn ON bn.market_id = b.market_id
@@ -1770,7 +1776,8 @@ def read_polymarket_shadow_rows(
                 ) = 1
             )
             SELECT market_id, fixture_id, outcome, title, rules_hash,
-                   contract_semantics, postponement_clause, fee_bps, observed_at
+                   contract_semantics, postponement_clause, fee_bps, observed_at,
+                   rules_text
             FROM latest
             {fixture_where}
             ORDER BY obs_ts DESC NULLS LAST, market_id ASC
@@ -1814,6 +1821,7 @@ def read_polymarket_shadow_rows(
                 "postponement_clause": str(row[6]) if row[6] is not None else None,
                 "fee_bps": float(row[7] or 0.0),
                 "observed_at": book["observed_at"] if book is not None else str(row[8]),
+                "rules_text": str(row[9] or "") if row[9] is not None else "",
                 "bids": bids,
                 "asks": asks,
                 "no_bids": no_bids,
