@@ -289,6 +289,27 @@ class Model:
         return Prediction(x, y, 2 * (h.var + a.var) + _HOME_VAR, pairs)
 
 
+class OnlineFilter:
+    """Odds-blind, forward-only M2 filter for sequential pre-match rate emission."""
+
+    def __init__(self) -> None:
+        self._inner = _Filter()
+
+    def forecast(self, game: Fixture, divisions: Mapping[str, Environment]) -> Rates:
+        """Emit pre-match expected ``(home_goals, away_goals)`` without mutating."""
+        return self._inner.forecast(game, divisions)[2]
+
+    def update(
+        self,
+        game: Fixture,
+        divisions: Mapping[str, Environment],
+        target: Rates,
+        weight: int = 1,
+    ) -> None:
+        """Apply one Fisher scoring step strictly after emitting ``forecast``."""
+        self._inner.update(game, divisions, target, weight)
+
+
 def fit(
     rows: Sequence[Completed],
     divisions: Mapping[str, Environment],
