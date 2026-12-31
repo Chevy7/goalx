@@ -9,6 +9,7 @@ lazy and shared by selections. Unresolved cells widen bounds, never shrink them.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Literal
@@ -20,6 +21,7 @@ from goalx_backend.modelling.score_matrix import MATRIX_SIZE, ScoreMatrix
 
 MIN_RATE = 0.05
 MAX_RHO = 0.25
+MAX_KAPPA = 0.35
 MAX_SPREAD = 4.5
 MIN_TOTAL = 0.6
 MAX_TOTAL = 7.0
@@ -35,6 +37,15 @@ _DIFF_FLAT = _DIFF.ravel()
 _CODES = np.where(_DIFF > 0, "h", np.where(_DIFF < 0, "a", "d"))
 _K = np.arange(MATRIX_SIZE)
 _FACTORIAL = np.array([math.factorial(i) for i in range(MATRIX_SIZE)])
+_LOG_FACT = np.array([math.lgamma(i + 1) for i in range(MATRIX_SIZE)])
+_LOG_FACT_2D = _LOG_FACT[:, None] + _LOG_FACT[None, :]
+_TOTAL_2D = _H + _A
+_DC_MASK_NEG = np.zeros((MATRIX_SIZE, MATRIX_SIZE), dtype=float)
+_DC_MASK_NEG[0, 0] = -1.0
+_DC_MASK_NEG[1, 1] = -1.0
+_DC_MASK_POS = np.zeros((MATRIX_SIZE, MATRIX_SIZE), dtype=float)
+_DC_MASK_POS[0, 1] = 1.0
+_DC_MASK_POS[1, 0] = 1.0
 type Market = Literal["had", "hhad", "ttg", "crs", "hafu"]
 
 
@@ -130,6 +141,74 @@ def _expectations(x: np.ndarray, payoff: np.ndarray, y: np.ndarray) -> np.ndarra
     return np.einsum("ij,jk,ik->i", x, payoff, y)
 
 
+def _log1p_over_x_arr(x: np.ndarray) -> np.ndarray:
+    small = np.abs(x) < 1e-8  # noqa: PLR2004
+    safe = np.where(small, 1.0, x)
+    exact = np.log1p(x) / safe
+    poly = 1.0 - x * (0.5 - x * (1.0 / 3.0 - 0.25 * x))
+    return np.where(small, poly, exact)
+
+
+def _nb_log_coeff(kappa: float) -> np.ndarray:
+    max_total = 2 * (MATRIX_SIZE - 1)
+    log_rising = np.zeros(max_total + 1, dtype=float)
+    for k in range(1, max_total + 1):
+        log_rising[k] = log_rising[k - 1] + math.log1p((k - 1) * kappa)
+    return log_rising[_TOTAL_2D] - _LOG_FACT_2D
+
+
+def _nb_unnorm_bounds(
+    h: np.ndarray,
+    a: np.ndarray,
+    side: float,
+    kappa: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Conservative cellwise bounds on unnormalized NB weights and DC terms."""
+    h0 = h
+    h1 = h + side
+    a0 = a
+    a1 = a + side
+    s0 = h0 + a0
+    s1 = h1 + a1
+    log_c = _nb_log_coeff(kappa)
+    log_base_min = -s1 * _log1p_over_x_arr(kappa * s1)
+    log_base_max = -s0 * _log1p_over_x_arr(kappa * s0)
+    log_denom_min = np.log1p(kappa * s0)
+    log_denom_max = np.log1p(kappa * s1)
+    log_h0 = np.log(h0)[:, None, None]
+    log_h1 = np.log(h1)[:, None, None]
+    log_a0 = np.log(a0)[:, None, None]
+    log_a1 = np.log(a1)[:, None, None]
+    w_lo = np.exp(
+        log_base_min[:, None, None]
+        + log_c[None, :, :]
+        - log_denom_max[:, None, None] * _TOTAL_2D[None, :, :]
+        + log_h0 * _H[None, :, :]
+        + log_a0 * _A[None, :, :]
+    )
+    w_hi = np.exp(
+        log_base_max[:, None, None]
+        + log_c[None, :, :]
+        - log_denom_min[:, None, None] * _TOTAL_2D[None, :, :]
+        + log_h1 * _H[None, :, :]
+        + log_a1 * _A[None, :, :]
+    )
+    n = len(h)
+    d_lo = np.zeros((n, MATRIX_SIZE, MATRIX_SIZE), dtype=float)
+    d_hi = np.zeros((n, MATRIX_SIZE, MATRIX_SIZE), dtype=float)
+    # (0,0): -lam_h*lam_a*w, (1,1): -w  (non-positive)
+    d_lo[:, 0, 0] = -w_hi[:, 0, 0] * h1 * a1
+    d_hi[:, 0, 0] = -w_lo[:, 0, 0] * h0 * a0
+    d_lo[:, 1, 1] = -w_hi[:, 1, 1]
+    d_hi[:, 1, 1] = -w_lo[:, 1, 1]
+    # (0,1): +lam_h*w, (1,0): +lam_a*w  (non-negative)
+    d_lo[:, 0, 1] = w_lo[:, 0, 1] * h0
+    d_hi[:, 0, 1] = w_hi[:, 0, 1] * h1
+    d_lo[:, 1, 0] = w_lo[:, 1, 0] * a0
+    d_hi[:, 1, 0] = w_hi[:, 1, 0] * a1
+    return w_lo, w_hi, d_lo, d_hi
+
+
 @dataclass(frozen=True)
 class _Cells:
     h: np.ndarray
@@ -137,8 +216,34 @@ class _Cells:
     side: float
     low: np.ndarray
     high: np.ndarray
+    overdispersion: float = 0.0
 
     def bounds(self, mask: np.ndarray) -> tuple[float, float]:
+        if self.overdispersion > 0.0:
+            w_lo, w_hi, d_lo, d_hi = _nb_unnorm_bounds(
+                self.h, self.a, self.side, self.overdispersion
+            )
+            r0 = self.low[:, None, None]
+            r1 = self.high[:, None, None]
+            rc00 = r0 * d_lo
+            rc01 = r0 * d_hi
+            rc10 = r1 * d_lo
+            rc11 = r1 * d_hi
+            dc_min = np.minimum(np.minimum(rc00, rc01), np.minimum(rc10, rc11))
+            dc_max = np.maximum(np.maximum(rc00, rc01), np.maximum(rc10, rc11))
+            u_lo = np.maximum(0.0, w_lo + dc_min)
+            u_hi = np.maximum(0.0, w_hi + dc_max)
+            comp = 1.0 - mask
+            num_lo = np.einsum("ijk,jk->i", u_lo, mask)
+            num_hi = np.einsum("ijk,jk->i", u_hi, mask)
+            comp_lo = np.einsum("ijk,jk->i", u_lo, comp)
+            comp_hi = np.einsum("ijk,jk->i", u_hi, comp)
+            denom_lo = np.maximum(num_lo + comp_hi, _EPS)
+            denom_hi = np.maximum(num_hi + comp_lo, _EPS)
+            return (
+                max(0.0, float((num_lo / denom_lo).min()) - _EPS),
+                min(1.0, float((num_hi / denom_hi).max()) + _EPS),
+            )
         # The four low-score corrections are a single scalar u times
         # (-1,+1,+1,-1). No DC normalization uncertainty remains.
         h0, h1 = _mass_range(self.h, self.h + self.side)
@@ -216,6 +321,68 @@ def _prune(
     return _Cells(h[keep], a[keep], side, lower[keep], upper[keep])
 
 
+def _prune_nb(
+    h: np.ndarray,
+    a: np.ndarray,
+    side: float,
+    quotes: tuple[Constraint, ...],
+    tol: float,
+    kappa: float,
+) -> _Cells:
+    """Conservative pruning of rate boxes for fixed NB overdispersion ``kappa``."""
+    keep = (
+        (h + a <= MAX_TOTAL + _EPS)
+        & (h + a + 2 * side >= MIN_TOTAL - _EPS)
+        & (np.abs(h - a) <= MAX_SPREAD + side + _EPS)
+    )
+    h = h[keep]
+    a = a[keep]
+    if not len(h):
+        return _Cells(h, a, side, np.empty(0), np.empty(0), overdispersion=kappa)
+    w_lo, w_hi, d_lo, d_hi = _nb_unnorm_bounds(h, a, side, kappa)
+    # Superset of valid DC rho values across the box [h, h+side] x [a, a+side].
+    r_lo = np.maximum(
+        -MAX_RHO,
+        np.maximum(-0.99 / np.maximum(h, _EPS), -0.99 / np.maximum(a, _EPS)),
+    )
+    r_hi = np.minimum(MAX_RHO, 0.99 / np.maximum(h * a, _EPS))
+    alive = r_lo <= r_hi + _EPS
+    for quote in quotes:
+        wins, pushes = quote.payouts
+        for sign in (1, -1):
+            price = max(0.0, min(1.0, quote.price - sign * tol))
+            q_mat = sign * (price - (wins + price * pushes))
+            q_pos = np.maximum(q_mat, 0.0)
+            q_neg = np.minimum(q_mat, 0.0)
+            base_lo = np.einsum("ijk,jk->i", w_lo, q_pos) + np.einsum(
+                "ijk,jk->i", w_hi, q_neg
+            )
+            c_lo = np.einsum("ijk,jk->i", d_lo, q_pos) + np.einsum(
+                "ijk,jk->i", d_hi, q_neg
+            )
+            c_hi = np.einsum("ijk,jk->i", d_hi, q_pos) + np.einsum(
+                "ijk,jk->i", d_lo, q_neg
+            )
+            min_rc = np.minimum(
+                np.minimum(r_lo * c_lo, r_lo * c_hi),
+                np.minimum(r_hi * c_lo, r_hi * c_hi),
+            )
+            alive &= base_lo + min_rc <= _EPS
+            pos_base = base_lo > _EPS
+            # Strictly positive c: rho * c_hi <= -base_lo -> rho <= -base_lo/c_hi
+            pos_c = pos_base & (c_lo > _EPS)
+            r_hi = np.where(
+                pos_c, np.minimum(r_hi, -base_lo / np.maximum(c_hi, _EPS)), r_hi
+            )
+            # Strictly negative c: rho * c_lo <= -base_lo -> rho >= -base_lo/c_lo
+            neg_c = pos_base & (c_hi < -_EPS)
+            r_lo = np.where(
+                neg_c, np.maximum(r_lo, -base_lo / np.minimum(c_lo, -_EPS)), r_lo
+            )
+            alive &= r_lo <= r_hi + _EPS
+    return _Cells(h[alive], a[alive], side, r_lo[alive], r_hi[alive], kappa)
+
+
 def _target(market: Market, code: str, line: float | None) -> np.ndarray | None:
     if market in {"had", "hhad"} and code in ("h", "d", "a"):
         if market == "hhad" and (line is None or not float(line).is_integer()):
@@ -235,6 +402,23 @@ def _target(market: Market, code: str, line: float | None) -> np.ndarray | None:
     return None
 
 
+def _finite_diff_row(
+    fn: Callable[[np.ndarray], np.ndarray],
+    x: np.ndarray,
+    idx: int,
+    delta: float,
+    bounds: tuple[float, float] | None,
+    p0: np.ndarray,
+) -> np.ndarray:
+    step = np.zeros_like(x)
+    step[idx] = delta
+    if bounds is not None and x[idx] - delta < bounds[0]:
+        return (fn(x + step) - p0) / delta
+    if bounds is not None and x[idx] + delta > bounds[1]:
+        return (p0 - fn(x - step)) / delta
+    return (fn(x + step) - fn(x - step)) / (2 * delta)
+
+
 @dataclass(frozen=True)
 class Identification:
     """One shared set of quote constraints per fixture and decision."""
@@ -248,25 +432,65 @@ class Identification:
     age: float
     converged: bool
     policy: IdentificationPolicy
+    overdispersion: float = 0.0
+    free_overdispersion: bool = False
+
+    def _nb_jacobian_singular(self) -> np.ndarray:
+        def nb_prices(x: np.ndarray) -> np.ndarray:
+            kappa_val = float(x[3]) if self.free_overdispersion else self.overdispersion
+            grid = np.asarray(
+                ScoreMatrix.from_overdispersed(
+                    float(x[0]),
+                    float(x[1]),
+                    rho=float(x[2]),
+                    overdispersion=max(0.0, kappa_val),
+                ).grid
+            )
+            return np.array([q.implied(grid) for q in self.constraints])
+
+        x = (
+            np.array((self.home, self.away, self.rho, self.overdispersion))
+            if self.free_overdispersion
+            else np.array((self.home, self.away, self.rho))
+        )
+        delta = 1e-6
+        p0 = nb_prices(x)
+        param_bounds: list[tuple[float, float] | None] = [
+            None,
+            None,
+            (-MAX_RHO, MAX_RHO),
+        ]
+        if self.free_overdispersion:
+            param_bounds.append((0.0, MAX_KAPPA))
+        rows = [
+            _finite_diff_row(nb_prices, x, idx, delta, bnd, p0)
+            for idx, bnd in enumerate(param_bounds)
+        ]
+        return np.linalg.svd(np.array(rows), compute_uv=False)
 
     @cached_property
     def jacobian(self) -> tuple[int, float | None]:
         """Independent fair prices only. No third WDL probability or prior."""
-
-        def prices(x: np.ndarray) -> np.ndarray:
-            grid = np.asarray(ScoreMatrix.from_lambdas(x[0], x[1], rho=x[2]).grid)
-            return np.array([q.implied(grid) for q in self.constraints])
-
-        x = np.array((self.home, self.away, self.rho))
-        delta = 1e-6
         try:
-            j = np.array(
-                [
-                    (prices(x + d) - prices(x - d)) / (2 * delta)
-                    for d in np.eye(3) * delta
-                ]
-            )
-            singular = np.linalg.svd(j, compute_uv=False)
+            if self.overdispersion == 0.0 and not self.free_overdispersion:
+
+                def prices(x: np.ndarray) -> np.ndarray:
+                    grid = np.asarray(
+                        ScoreMatrix.from_lambdas(x[0], x[1], rho=x[2]).grid
+                    )
+                    return np.array([q.implied(grid) for q in self.constraints])
+
+                x = np.array((self.home, self.away, self.rho))
+                delta = 1e-6
+                j = np.array(
+                    [
+                        (prices(x + d) - prices(x - d)) / (2 * delta)
+                        for d in np.eye(3) * delta
+                    ]
+                )
+                singular = np.linalg.svd(j, compute_uv=False)
+            else:
+                singular = self._nb_jacobian_singular()
         except (ValueError, np.linalg.LinAlgError):
             return 0, None
         significant = singular[singular > self.policy.rank_tolerance]
@@ -276,9 +500,19 @@ class Identification:
 
     @cached_property
     def _errors(self) -> tuple[float, ...]:
-        grid = np.asarray(
-            ScoreMatrix.from_lambdas(self.home, self.away, rho=self.rho).grid
-        )
+        if self.overdispersion > 0.0:
+            grid = np.asarray(
+                ScoreMatrix.from_overdispersed(
+                    self.home,
+                    self.away,
+                    rho=self.rho,
+                    overdispersion=self.overdispersion,
+                ).grid
+            )
+        else:
+            grid = np.asarray(
+                ScoreMatrix.from_lambdas(self.home, self.away, rho=self.rho).grid
+            )
         return tuple(abs(q.price - q.implied(grid)) for q in self.constraints)
 
     @cached_property
@@ -293,13 +527,25 @@ class Identification:
             if remaining < 0:
                 return None
             side /= 2
-            cells = _prune(
-                np.tile(h, 4) + np.repeat([0.0, 0.0, side, side], len(h)),
-                np.tile(a, 4) + np.repeat([0.0, side, 0.0, side], len(a)),
-                side,
-                self.constraints,
-                self.policy.tolerance,
-            )
+            hs = np.tile(h, 4) + np.repeat([0.0, 0.0, side, side], len(h))
+            as_ = np.tile(a, 4) + np.repeat([0.0, side, 0.0, side], len(a))
+            if self.overdispersion > 0.0:
+                cells = _prune_nb(
+                    hs,
+                    as_,
+                    side,
+                    self.constraints,
+                    self.policy.tolerance,
+                    self.overdispersion,
+                )
+            else:
+                cells = _prune(
+                    hs,
+                    as_,
+                    side,
+                    self.constraints,
+                    self.policy.tolerance,
+                )
             h, a = cells.h, cells.a
             if not len(h):
                 return None
