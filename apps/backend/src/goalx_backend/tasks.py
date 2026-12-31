@@ -2933,6 +2933,7 @@ def anchor_sentinel_weekly(
         # 桥连接活到 compute 结束（独立复核 F1：srct 腿闭包在 compute 期逐场
         # 查询，提前 close=逐场降级 None=整周假 1b alert）
         duck_con = None
+        srct_line_reader: anchor_sentinel.SrctLineReader | None = None
         try:
             if srct_reader is None:
                 try:
@@ -2949,11 +2950,13 @@ def anchor_sentinel_weekly(
                         "iso_week": iso_week,
                     }
                 srct_reader = anchor_sentinel.make_srct_reader(conn, duck_con)
+                srct_line_reader = anchor_sentinel.make_srct_line_reader(conn, duck_con)
             report = anchor_sentinel.compute_week(
                 conn,
                 iso_year,
                 iso_week,
                 srct_reader=srct_reader,
+                srct_line_reader=srct_line_reader,
                 now=now,
                 raw_root=resolved.observations_dir,
             )

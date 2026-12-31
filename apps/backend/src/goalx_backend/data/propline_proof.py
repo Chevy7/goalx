@@ -8,17 +8,42 @@ import math
 import sqlite3
 import unicodedata
 import zlib
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from goalx_backend.data import fixtures, identity_exclusions, observations
 from goalx_backend.modelling import team_align
 
 VERSION = "propline_h2h_v2"
+LINE_PARSER_VERSION = "propline_lines_v1"
 WINDOW = timedelta(minutes=20)
 _SIDE_COUNT = 3
+_TWO_WAY_COUNT = 2
 _MAX_PRICE = 1_000_000_000
+_LINE_EPS = 1e-9
+LineMarket = Literal["ah", "ou"]
+
+
+@dataclass(frozen=True)
+class LineQuote:
+    """Certified two-way PropLine main-line quote (unified GoalX sign convention)."""
+
+    market: LineMarket
+    line: float
+    side_a_odds: float
+    side_b_odds: float
+
+
+def _canonical_line(value: float) -> float:
+    return 0.0 if value == 0.0 else float(value)
+
+
+def _line_str(value: float) -> str:
+    return f"{_canonical_line(value):.6f}".rstrip("0").rstrip(".") or "0"
+
+
 CLUB_TOKENS = frozenset(
     [
         "fc",
@@ -172,6 +197,157 @@ def outcome_prices(event: dict[str, Any]) -> dict[str, dict[str, float]]:
             prices = _line_prices(markets[0], home, away)
             if prices is not None:
                 books[key] = prices
+    return books
+
+
+def _valid_book_version(outcome: dict[str, object]) -> object | None:
+    bv = outcome.get("book_version")
+    if bv is None or isinstance(bv, bool):
+        return None
+    if isinstance(bv, str):
+        return bv if bv.strip() else None
+    if isinstance(bv, int):
+        return bv
+    return None
+
+
+def _finite_point(outcome: dict[str, object]) -> float | None:
+    raw = outcome.get("point")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    return _canonical_line(val) if math.isfinite(val) else None
+
+
+def _two_way_decimal_price(outcome: dict[str, object]) -> float | None:
+    value = outcome.get("price")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or abs(value) > _MAX_PRICE
+    ):
+        return None
+    price = american_to_decimal(value)
+    if price is None or not math.isfinite(price) or price <= 1.0:
+        return None
+    return price
+
+
+def _market_header_ok(market: dict[str, object]) -> bool:
+    return (
+        _active(market)
+        and market.get("period") in (None, "full_time", "full_game", "90")
+        and market.get("line_type") in (None, "main")
+        and market.get("team") is None
+    )
+
+
+def _spreads_quote(  # noqa: PLR0911
+    market: dict[str, object], home: str, away: str
+) -> LineQuote | None:
+    outcomes = items(market.get("outcomes"))
+    if len(outcomes) != _TWO_WAY_COUNT or not _market_header_ok(market):
+        return None
+    bv0 = _valid_book_version(outcomes[0])
+    if bv0 is None or _valid_book_version(outcomes[1]) != bv0:
+        return None
+    roles = {home: "home", away: "away"}
+    parsed: dict[str, tuple[float, float]] = {}
+    for outcome in outcomes:
+        role = roles.get(_normalize_name(_get_str(outcome, "name")))
+        if (
+            role is None
+            or role in parsed
+            or outcome.get("side", role) != role
+            or not _active(outcome)
+        ):
+            return None
+        point = _finite_point(outcome)
+        price = _two_way_decimal_price(outcome)
+        if point is None or price is None:
+            return None
+        parsed[role] = (point, price)
+    if set(parsed) != {"home", "away"}:
+        return None
+    pt_home, odds_home = parsed["home"]
+    pt_away, odds_away = parsed["away"]
+    if abs(pt_home + pt_away) > _LINE_EPS:
+        return None
+    return LineQuote(
+        market="ah",
+        line=_canonical_line(pt_home),
+        side_a_odds=odds_home,
+        side_b_odds=odds_away,
+    )
+
+
+def _totals_quote(market: dict[str, object]) -> LineQuote | None:  # noqa: PLR0911
+    outcomes = items(market.get("outcomes"))
+    if len(outcomes) != _TWO_WAY_COUNT or not _market_header_ok(market):
+        return None
+    bv0 = _valid_book_version(outcomes[0])
+    if bv0 is None or _valid_book_version(outcomes[1]) != bv0:
+        return None
+    parsed: dict[str, tuple[float, float]] = {}
+    for outcome in outcomes:
+        role = _normalize_name(_get_str(outcome, "name"))
+        if (
+            role not in ("over", "under")
+            or role in parsed
+            or outcome.get("side", role) != role
+            or not _active(outcome)
+        ):
+            return None
+        point = _finite_point(outcome)
+        price = _two_way_decimal_price(outcome)
+        if point is None or point <= 0.0 or price is None:
+            return None
+        parsed[role] = (point, price)
+    if set(parsed) != {"over", "under"}:
+        return None
+    pt_over, odds_over = parsed["over"]
+    pt_under, odds_under = parsed["under"]
+    if abs(pt_over - pt_under) > _LINE_EPS:
+        return None
+    return LineQuote(
+        market="ou",
+        line=_canonical_line(pt_over),
+        side_a_odds=odds_over,
+        side_b_odds=odds_under,
+    )
+
+
+def line_quotes(event: dict[str, Any]) -> dict[str, dict[LineMarket, LineQuote]]:
+    """Parse certified main-line ``spreads`` (AH) and ``totals`` (OU) per book."""
+    home, away = (
+        _normalize_name(_get_str(event, key)) for key in ("home_team", "away_team")
+    )
+    if not _active(event) or len({"", home, away}) != _TWO_WAY_COUNT + 1:
+        return {}
+    books: dict[str, dict[LineMarket, LineQuote]] = {}
+    seen: set[str] = set()
+    for book in items(event.get("bookmakers")):
+        key = _get_str(book, "key").strip().casefold()
+        if not key or key in seen:
+            books.pop(key, None)
+            continue
+        seen.add(key)
+        if not _active(book):
+            continue
+        all_markets = items(book.get("markets"))
+        book_lines: dict[LineMarket, LineQuote] = {}
+        spreads = [m for m in all_markets if m.get("key") == "spreads"]
+        if len(spreads) == 1:
+            quote = _spreads_quote(spreads[0], home, away)
+            if quote is not None:
+                book_lines["ah"] = quote
+        totals = [m for m in all_markets if m.get("key") == "totals"]
+        if len(totals) == 1:
+            quote = _totals_quote(totals[0])
+            if quote is not None:
+                book_lines["ou"] = quote
+        if book_lines:
+            books[key] = book_lines
     return books
 
 
@@ -356,6 +532,32 @@ def receipt(
     return {**fields, "group": fingerprint([fields, prices])}
 
 
+def line_receipt(
+    verified: dict[str, Any],
+    raw_sha: str,
+    seen: str,
+    book: str,
+    quote: LineQuote,
+) -> dict[str, str]:
+    """Content-addressed receipt for certified AH/OU line pairs."""
+    fields = {
+        "parser": LINE_PARSER_VERSION,
+        "raw_sha256": raw_sha,
+        "seen": seen,
+        "book": book,
+        "event_id": verified["event_id"],
+        "approval": fingerprint(verified),
+        "market": quote.market,
+        "line": _line_str(quote.line),
+    }
+    return {
+        **fields,
+        "group": fingerprint(
+            [fields, _canonical_line(quote.line), quote.side_a_odds, quote.side_b_odds]
+        ),
+    }
+
+
 def _certified_triplet(
     rows: list[sqlite3.Row], verified: dict[str, Any], root: Path | None
 ) -> tuple[float, float, float] | None:
@@ -393,6 +595,82 @@ def _certified_triplet(
     return prices["h"], prices["d"], prices["a"]
 
 
+def _parse_line_from_meta(raw_meta: str | None, market: LineMarket) -> float | None:
+    try:
+        meta = _as_dict(json.loads(raw_meta or "{}"))
+        raw_line = meta.get("line")
+        line_val = float(raw_line) if isinstance(raw_line, (str, int, float)) else None
+    except ValueError:
+        return None
+    if line_val is None or not math.isfinite(line_val):
+        return None
+    if market == "ou" and line_val <= 0.0:
+        return None
+    return _canonical_line(line_val)
+
+
+def _rows_match_proof(
+    rows: list[sqlite3.Row],
+    first: sqlite3.Row,
+    expected_proof: dict[str, str],
+) -> bool:
+    for row in rows:
+        try:
+            meta = _as_dict(json.loads(row["meta"] or "{}"))
+        except ValueError:
+            return False
+        if (
+            row["observed_at"] != first["seen"]
+            or row["observation_id"] != first["observation_id"]
+            or row["source_updated_at"] != first["source_updated_at"]
+            or not expected_proof.items() <= meta.items()
+        ):
+            return False
+    return True
+
+
+def _certified_line(
+    rows: list[sqlite3.Row],
+    verified: dict[str, Any],
+    market: LineMarket,
+    root: Path | None,
+) -> LineQuote | None:
+    if len(rows) != _TWO_WAY_COUNT:
+        return None
+    expected_sels = ("h", "a") if market == "ah" else ("over", "under")
+    by_sel = {str(r["selection_code"]): float(r["odds"]) for r in rows}
+    if set(by_sel) != set(expected_sels) or not all(
+        math.isfinite(v) and v > 1.0 for v in by_sel.values()
+    ):
+        return None
+    first = rows[0]
+    line_val = _parse_line_from_meta(first["meta"], market)
+    if line_val is None:
+        return None
+    quote = LineQuote(
+        market=market,
+        line=line_val,
+        side_a_odds=by_sel[expected_sels[0]],
+        side_b_odds=by_sel[expected_sels[1]],
+    )
+    expected_proof = line_receipt(
+        verified, first["raw_sha256"], first["seen"], "pinnacle", quote
+    )
+    if not _rows_match_proof(rows, first, expected_proof):
+        return None
+    if root is not None:
+        event = unique(
+            archive(root, first) or [], verified["scope"], verified["event_id"]
+        )
+        if (
+            event is None
+            or signature(event) != verified["event"]
+            or line_quotes(event).get("pinnacle", {}).get(market) != quote
+        ):
+            return None
+    return quote
+
+
 def closing(
     conn: sqlite3.Connection, fid: int, kickoff: str, root: Path | None
 ) -> tuple[float, float, float] | None:
@@ -408,6 +686,101 @@ def closing(
     ) in identity_exclusions.excluded_fixture_sources(conn):
         return None
     return _last_group(conn, row, signed, ko, root=root)
+
+
+def asof_triplet(
+    conn: sqlite3.Connection,
+    fid: int,
+    as_of: datetime,
+    *,
+    max_age_seconds: float | None = 3600.0,
+    root: Path | None = None,
+) -> tuple[float, float, float] | None:
+    """Return certified pre-cutoff ``propline:pinnacle`` 1X2 triplet for diagnostics."""
+    row = fixture(conn, fid)
+    if row is None:
+        return None
+    ko = fixtures.kickoff_to_utc(row["kickoff_utc"])
+    if ko is None:
+        return None
+    signed = approval(conn, row, independent_names(conn))
+    if signed is None or (
+        fid,
+        "propline:pinnacle",
+    ) in identity_exclusions.excluded_fixture_sources(conn):
+        return None
+    verified = stamp(signed["verified_at"])
+    as_of_utc = as_of.astimezone(UTC) if as_of.tzinfo else as_of.replace(tzinfo=UTC)
+    if verified is None or verified > as_of_utc:
+        return None
+    return _last_group(
+        conn,
+        row,
+        signed,
+        ko,
+        root=root,
+        as_of=as_of_utc,
+        max_age_seconds=max_age_seconds,
+    )
+
+
+def closing_line(
+    conn: sqlite3.Connection,
+    fid: int,
+    kickoff: str,
+    market: LineMarket,
+    root: Path | None = None,
+) -> LineQuote | None:
+    """Certified pre-kickoff ``propline:pinnacle`` AH/OU closing quote for sentinel."""
+    if market not in ("ah", "ou"):
+        return None
+    row = fixture(conn, fid)
+    ko = fixtures.kickoff_to_utc(kickoff)
+    if row is None or ko is None or ko != fixtures.kickoff_to_utc(row["kickoff_utc"]):
+        return None
+    signed = approval(conn, row, independent_names(conn))
+    if signed is None or (
+        fid,
+        "propline:pinnacle",
+    ) in identity_exclusions.excluded_fixture_sources(conn):
+        return None
+    groups: dict[datetime, list[sqlite3.Row]] = {}
+    for snap in conn.execute(
+        """
+        SELECT s.*, o.raw_sha256, o.raw_ref, o.observed_at AS seen,
+               o.created_at AS observation_created, o.purpose AS observation_purpose
+        FROM odds_snapshots s
+        JOIN quote_observations o ON o.id = s.observation_id AND o.source = 'propline'
+        WHERE s.fixture_id = ? AND s.market_code = ? AND s.source = 'propline:pinnacle'
+          AND o.endpoint = ? AND s.meta IS NOT NULL
+        """,
+        (int(row["id"]), market, f"/sports/{row['sport']}/odds"),
+    ):
+        seen = stamp(snap["seen"])
+        source = stamp(snap["source_updated_at"])
+        if (
+            seen is not None
+            and source is not None
+            and source <= seen < ko
+            and stamp(snap["captured_at"]) == seen
+        ):
+            try:
+                meta = _as_dict(json.loads(snap["meta"]))
+            except ValueError:
+                continue
+            if (
+                meta.get("event_id") == signed["event_id"]
+                and meta.get("parser") == LINE_PARSER_VERSION
+                and meta.get("market") == market
+            ):
+                groups.setdefault(seen, []).append(snap)
+    if not groups:
+        return None
+    current = groups[max(groups)]
+    blocks = identity_exclusions.quote_blocks(conn, fid, "propline:pinnacle")
+    if any(blocks.covers(r) for r in current):
+        return None
+    return _certified_line(current, signed, market, root)
 
 
 def covered_at(
@@ -442,7 +815,31 @@ def _live_at(snap: sqlite3.Row, cut: datetime) -> bool:
     )
 
 
-def _last_group(
+def _snap_seen_in_window(
+    snap: sqlite3.Row,
+    ko: datetime,
+    *,
+    as_of: datetime | None,
+    max_age_seconds: float | None,
+) -> datetime | None:
+    seen = stamp(snap["seen"])
+    source = stamp(snap["source_updated_at"])
+    if seen is None or source is None:
+        return None
+    if as_of is not None:
+        if seen > as_of:
+            return None
+        if (
+            max_age_seconds is not None
+            and (as_of - seen).total_seconds() > max_age_seconds
+        ):
+            return None
+    if source <= seen < ko and stamp(snap["captured_at"]) == seen:
+        return seen
+    return None
+
+
+def _last_group(  # noqa: PLR0913
     conn: sqlite3.Connection,
     row: sqlite3.Row,
     signed: dict[str, Any],
@@ -450,6 +847,8 @@ def _last_group(
     *,
     root: Path | None = None,
     cut: datetime | None = None,
+    as_of: datetime | None = None,
+    max_age_seconds: float | None = None,
 ) -> tuple[float, float, float] | None:
     fid = int(row["id"])
     groups: dict[datetime, list[sqlite3.Row]] = {}
@@ -466,23 +865,17 @@ def _last_group(
     ):
         if cut is not None and not _live_at(snap, cut):
             continue
-        seen = stamp(snap["seen"])
-        source = stamp(snap["source_updated_at"])
-        if (
-            seen is not None
-            and source is not None
-            and source <= seen < ko
-            and stamp(snap["captured_at"]) == seen
-        ):
-            try:
-                meta = _as_dict(json.loads(snap["meta"]))
-            except ValueError:
-                continue
-            if (
-                meta.get("event_id") == signed["event_id"]
-                and meta.get("parser") == VERSION
-            ):
-                groups.setdefault(seen, []).append(snap)
+        seen = _snap_seen_in_window(
+            snap, ko, as_of=as_of, max_age_seconds=max_age_seconds
+        )
+        if seen is None:
+            continue
+        try:
+            meta = _as_dict(json.loads(snap["meta"]))
+        except ValueError:
+            continue
+        if meta.get("event_id") == signed["event_id"] and meta.get("parser") == VERSION:
+            groups.setdefault(seen, []).append(snap)
     if not groups:
         return None
     current = groups[max(groups)]

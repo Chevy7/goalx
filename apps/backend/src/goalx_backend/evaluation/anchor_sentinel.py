@@ -64,6 +64,16 @@ AXES: tuple[str, ...] = (
     AXIS_DEV_ODDS,
     AXIS_DEV_PROB,
 )
+AXIS_COVERAGE_SECOND_AH = "coverage_second_ah"
+AXIS_COVERAGE_SECOND_OU = "coverage_second_ou"
+AXIS_DEV_PROB_AH = "dev_prob_ah"
+AXIS_DEV_PROB_OU = "dev_prob_ou"
+LINE_AXES: tuple[str, ...] = (
+    AXIS_COVERAGE_SECOND_AH,
+    AXIS_COVERAGE_SECOND_OU,
+    AXIS_DEV_PROB_AH,
+    AXIS_DEV_PROB_OU,
+)
 
 #: 第二源腿的快照源标签（单一事实源在 quote_evidence 读侧；采集面
 #: anchor-sentinel-capture 的 pinnacle-only 写入与之对齐）
@@ -71,6 +81,10 @@ PROPLINE_PINNACLE_SOURCE = quote_evidence.PROPLINE_PINNACLE_SOURCE
 
 #: srct 腿注入缝：fixture 行 → 资格收盘三元组（None=无资格收盘）
 SrctReader = Callable[[sqlite3.Row], tuple[float, float, float] | None]
+SrctLineReader = Callable[
+    [sqlite3.Row, quote_evidence.LineMarket], quote_evidence.LineQuote | None
+]
+_LINE_MATCH_EPS = 1e-6
 
 #: corpus.duckdb 只读连接（corpus_anchor 同款；duckdb 无官方 stub，clv 同例）
 DuckCon = duckdb.DuckDBPyConnection
@@ -144,6 +158,28 @@ def make_srct_reader(conn: sqlite3.Connection, duck_con: DuckCon) -> SrctReader:
             str(row["home_name"]),
             str(row["away_name"]),
             str(row["kickoff_utc"]),
+            sid=mapping.srct_sid_for_fixture_strict(
+                conn, int(row["id"]), as_of=str(row["kickoff_utc"])
+            ),
+        )
+
+    return read
+
+
+def make_srct_line_reader(
+    conn: sqlite3.Connection, duck_con: DuckCon
+) -> SrctLineReader:
+    """Production Source T ``cid47`` AH/OU closing quote reader (read-only)."""
+
+    def read(
+        row: sqlite3.Row, market: quote_evidence.LineMarket
+    ) -> quote_evidence.LineQuote | None:
+        return quote_evidence.srct_pinnacle_line_closing(
+            duck_con,
+            str(row["home_name"]),
+            str(row["away_name"]),
+            str(row["kickoff_utc"]),
+            market=market,
             sid=mapping.srct_sid_for_fixture_strict(
                 conn, int(row["id"]), as_of=str(row["kickoff_utc"])
             ),
@@ -305,19 +341,84 @@ def _deviation_verdicts(
     return odds, prob
 
 
+def _line_verdicts(
+    market: quote_evidence.LineMarket,
+    rows: list[sqlite3.Row],
+    srct_quotes: dict[int, quote_evidence.LineQuote | None],
+    pl_quotes: dict[int, quote_evidence.LineQuote | None],
+) -> tuple[AxisVerdict, AxisVerdict]:
+    """AH/OU sentinel pair: coverage vs cid47 + same-line power-devig & mismatch."""
+    cov_axis = AXIS_COVERAGE_SECOND_AH if market == "ah" else AXIS_COVERAGE_SECOND_OU
+    prob_axis = AXIS_DEV_PROB_AH if market == "ah" else AXIS_DEV_PROB_OU
+    anchor_fids = [fid for fid, q in srct_quotes.items() if q is not None]
+    same_line_dps: list[float] = []
+    line_mismatches: list[dict[str, Any]] = []
+    n_pairs = 0
+    for row in rows:
+        fid = int(row["id"])
+        srct_q = srct_quotes.get(fid)
+        pl_q = pl_quotes.get(fid)
+        if srct_q is None or pl_q is None:
+            continue
+        n_pairs += 1
+        if abs(srct_q.line - pl_q.line) > _LINE_MATCH_EPS:
+            line_mismatches.append(
+                {
+                    "fixture_id": fid,
+                    "competition": str(row["competition_name"]),
+                    "kickoff_utc": str(row["kickoff_utc"]),
+                    "srct_line": srct_q.line,
+                    "pl_line": pl_q.line,
+                    "line_mismatch": True,
+                }
+            )
+            continue
+        p_srct = om.power_implied((srct_q.side_a_odds, srct_q.side_b_odds))[0]
+        p_pl = om.power_implied((pl_q.side_a_odds, pl_q.side_b_odds))[0]
+        same_line_dps.append(abs(p_srct - p_pl))
+
+    cov_verdict = _coverage_verdict(cov_axis, n_pairs, len(anchor_fids))
+    week_mean = None if not same_line_dps else mean(same_line_dps)
+    if line_mismatches:
+        prob_status = "alert"
+    elif n_pairs < MIN_N_FIXTURES or week_mean is None:
+        prob_status = "insufficient"
+    elif week_mean > DEV_PROB_ALERT:
+        prob_status = "alert"
+    elif week_mean > DEV_PROB_WARN:
+        prob_status = "warn"
+    else:
+        prob_status = "ok"
+    prob_verdict = AxisVerdict(
+        prob_axis,
+        prob_status,
+        n_pairs,
+        {
+            "mean": None if week_mean is None else _round(week_mean),
+            "p95": None if not same_line_dps else _round(_p95(same_line_dps)),
+            "n_same_line": len(same_line_dps),
+            "line_mismatch_count": len(line_mismatches),
+            "line_mismatches": line_mismatches[:5],
+        },
+    )
+    return cov_verdict, prob_verdict
+
+
 def compute_week(
     conn: sqlite3.Connection,
     iso_year: int,
     iso_week: int,
     *,
     srct_reader: SrctReader,
+    srct_line_reader: SrctLineReader | None = None,
     raw_root: Path | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """
     周级对账：三轴计算 + append-only 留痕（幂等=重跑追加行，读取最新行胜出）。
 
-    生产第一锚零改动：srct 腿经注入 reader 只读消费（make_srct_reader）。
+    生产第一锚零改动：srct 腿经注入 reader 只读消费（make_srct_reader）；
+    提供 ``srct_line_reader`` 时同步写入 AH/OU 四轴。
     """
     computed_at = (now or datetime.now(UTC)).isoformat(timespec="seconds")
     fixtures = week_fixtures(conn, iso_year, iso_week)
@@ -351,6 +452,22 @@ def compute_week(
     ]
     prev_median = _prev_week_odds_median(conn, iso_year, iso_week)
     verdicts.extend(_deviation_verdicts(pairs, prev_median))
+    if srct_line_reader is not None:
+        for market in ("ah", "ou"):
+            srct_q_map = {
+                int(row["id"]): srct_line_reader(row, market) for row in fixtures
+            }
+            pl_q_map = {
+                int(row["id"]): quote_evidence.propline_pinnacle_closing_line(
+                    conn,
+                    int(row["id"]),
+                    str(row["kickoff_utc"]),
+                    market=market,
+                    raw_root=raw_root,
+                )
+                for row in fixtures
+            }
+            verdicts.extend(_line_verdicts(market, fixtures, srct_q_map, pl_q_map))
     with db_mod.atomic(conn):
         for verdict in verdicts:
             conn.execute(
@@ -389,7 +506,7 @@ def latest_week_face(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     if not db_mod.table_exists(conn, "anchor_sentinel_weekly"):
         return {}
     face: dict[str, dict[str, Any]] = {}
-    for axis in AXES:
+    for axis in (*AXES, *LINE_AXES):
         row = conn.execute(
             """
             SELECT iso_year, iso_week, status, n_fixtures, metrics_json,
@@ -419,6 +536,10 @@ _AXIS_LABELS: dict[str, str] = {
     AXIS_COVERAGE_ANCHOR: "1b 锚供给轴·第一锚（分母=fixture 侧）",
     AXIS_DEV_ODDS: "2 发散轴·赔率域（median 相对偏差）",
     AXIS_DEV_PROB: "3 发散轴·概率域（mean |Δp|）",
+    AXIS_COVERAGE_SECOND_AH: "4a 覆盖轴·AH 第二源（分母=cid47 资格场）",
+    AXIS_COVERAGE_SECOND_OU: "4b 覆盖轴·OU 第二源（分母=cid47 资格场）",
+    AXIS_DEV_PROB_AH: "5a 发散轴·AH 同线去水概率（mean |Δp| / 盘线错位）",
+    AXIS_DEV_PROB_OU: "5b 发散轴·OU 同线去水概率（mean |Δp| / 盘线错位）",
 }
 
 
@@ -427,7 +548,12 @@ def _axis_line(axis: str, face: dict[str, Any]) -> str:
     status = str(face["status"])
     n = int(face["n_fixtures"])
     metrics: dict[str, Any] = face["metrics"]
-    if axis in (AXIS_COVERAGE_SECOND, AXIS_COVERAGE_ANCHOR):
+    if axis in (
+        AXIS_COVERAGE_SECOND,
+        AXIS_COVERAGE_ANCHOR,
+        AXIS_COVERAGE_SECOND_AH,
+        AXIS_COVERAGE_SECOND_OU,
+    ):
         rate = metrics.get("rate")
         value = "" if rate is None else f" rate={rate:.3f}"
         return f"- {axis}={status}{value}(n={n}) · {_AXIS_LABELS[axis]}"
@@ -444,6 +570,12 @@ def _axis_line(axis: str, face: dict[str, Any]) -> str:
             f"- {axis}={status}{value}(n={n}, outcomes="
             f"{metrics.get('n_outcomes', 0)}){persist_note} · {_AXIS_LABELS[axis]}"
         )
+    if axis in (AXIS_DEV_PROB_AH, AXIS_DEV_PROB_OU):
+        m = metrics.get("mean")
+        value = "" if m is None else f" mean={m:.4f}"
+        mm = int(metrics.get("line_mismatch_count", 0))
+        mm_note = f" line_mismatch={mm}" if mm > 0 else ""
+        return f"- {axis}={status}{value}{mm_note}(n={n}) · {_AXIS_LABELS[axis]}"
     m = metrics.get("mean")
     value = "" if m is None else f" mean={m:.4f}"
     return (

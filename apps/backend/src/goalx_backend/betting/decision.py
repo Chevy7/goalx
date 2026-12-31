@@ -194,7 +194,7 @@ def anchor_book_count_from_inputs(inputs: kernel_reads.KernelMarketInputs) -> in
     return len(families)
 
 
-def build_diagnostic_reference(
+def build_diagnostic_reference(  # noqa: PLR0913
     *,
     kernel: PricingKernelResult | None,
     market: Market,
@@ -203,6 +203,8 @@ def build_diagnostic_reference(
     goal_line: float | None,
     anchor_book_count: int,
     blocking_reason_code: str,
+    reference_source: str | None = None,
+    outage_alert: bool = False,
 ) -> DiagnosticMarketReference:
     """Derive a read-only grayscale diagnostic reference (never actionable)."""
     prob_point: float | None = None
@@ -220,6 +222,8 @@ def build_diagnostic_reference(
         raw_price_delta_pct=delta_pct,
         anchor_book_count=max(0, int(anchor_book_count)),
         blocking_reason_code=blocking_reason_code or "unpriced",
+        reference_source=reference_source,
+        outage_alert=outage_alert,
     )
 
 
