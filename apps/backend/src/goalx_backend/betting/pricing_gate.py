@@ -39,6 +39,98 @@ DEFAULT_BOUNDED_FRICTION_EPSILON_MAX = 0.02
 DEFAULT_BOUNDED_FRICTION_MIN_JOINT_EV = 0.015
 NO_POSITIVE_COMPANION_REASON = "no_positive_companion_leg"
 
+#: 跨腿共模估计误差分层正相关压力下限（Ticket 09 / Ex-A9）
+DEFAULT_RHO_STRESS_BASE_CROSS_MATCH = 0.03
+DEFAULT_RHO_STRESS_SAME_COMP_DATE = 0.08
+DEFAULT_RHO_STRESS_SAME_CALIBRATION_CELL = 0.08
+DEFAULT_RHO_STRESS_SAME_STADIUM_CLUSTER = 0.08
+DEFAULT_RHO_STRESS_MULTI_FACTOR_FLOOR = 0.10
+
+
+@dataclass(frozen=True)
+class ParlayLegCorrelationMeta:
+    """串关腿的共模估计误差与场次聚类元数据。"""
+
+    fixture_id: int
+    competition: str
+    business_date: str
+    calibration_cell_key: str | None = None
+    stadium_cluster: str | None = None
+
+
+def _validate_rho_stress(rho_stress: float) -> float:
+    if not math.isfinite(rho_stress) or not 0.0 <= rho_stress <= 1.0:
+        raise ValueError(f"rho_stress 须在 [0.0, 1.0] 内，收到 {rho_stress}")
+    return float(rho_stress)
+
+
+def _norm_key(value: str | None) -> str:
+    return value.strip().lower() if value else ""
+
+
+def resolve_common_mode_rho_stress(
+    meta_a: ParlayLegCorrelationMeta | None,
+    meta_b: ParlayLegCorrelationMeta | None,
+    *,
+    explicit_rho_stress: float = 0.0,
+) -> float:
+    """
+    解析两腿跨场共模估计误差相关压力下限，并与显式 ``rho_stress`` 取 ``max``。
+
+    - 任一元数据缺失时返回 ``explicit_rho_stress``（兼容既有调用）；
+    - 两腿均提供元数据时：跨场基础底 ``0.03``，同赛事同日 / 同校准单元格 /
+      同球场聚类任一命中提升至 ``0.08``，命中两项及以上取上确界 ``0.10``；
+    - 绝不向下稀释调用方显式传入的更高 ``rho_stress``。
+    """
+    base = _validate_rho_stress(explicit_rho_stress)
+    if meta_a is None or meta_b is None:
+        return base
+
+    floor = DEFAULT_RHO_STRESS_BASE_CROSS_MATCH
+    elevated = 0
+
+    comp_a = _norm_key(meta_a.competition)
+    comp_b = _norm_key(meta_b.competition)
+    date_a = _norm_key(meta_a.business_date)
+    date_b = _norm_key(meta_b.business_date)
+    if comp_a and comp_a == comp_b and date_a and date_a == date_b:
+        floor = max(floor, DEFAULT_RHO_STRESS_SAME_COMP_DATE)
+        elevated += 1
+
+    cell_a = _norm_key(meta_a.calibration_cell_key)
+    cell_b = _norm_key(meta_b.calibration_cell_key)
+    if cell_a and cell_a == cell_b:
+        floor = max(floor, DEFAULT_RHO_STRESS_SAME_CALIBRATION_CELL)
+        elevated += 1
+
+    stad_a = _norm_key(meta_a.stadium_cluster)
+    stad_b = _norm_key(meta_b.stadium_cluster)
+    if stad_a and stad_a == stad_b:
+        floor = max(floor, DEFAULT_RHO_STRESS_SAME_STADIUM_CLUSTER)
+        elevated += 1
+
+    if elevated >= 2:  # noqa: PLR2004
+        floor = max(floor, DEFAULT_RHO_STRESS_MULTI_FACTOR_FLOOR)
+    return max(base, floor)
+
+
+def resolve_max_pairwise_rho_stress(
+    metas: Sequence[ParlayLegCorrelationMeta | None],
+    *,
+    explicit_rho_stress: float = 0.0,
+) -> float:
+    """多腿串关取全部腿对共模相关压力上确界，并与显式 ``rho_stress`` 取 ``max``。"""
+    resolved = _validate_rho_stress(explicit_rho_stress)
+    for i in range(len(metas)):
+        for j in range(i + 1, len(metas)):
+            resolved = max(
+                resolved,
+                resolve_common_mode_rho_stress(
+                    metas[i], metas[j], explicit_rho_stress=resolved
+                ),
+            )
+    return resolved
+
 
 class JointParlayEstimate(NamedTuple):
     """多腿串关联合点估计、联合不确定度与单次扣减保守下界。"""
@@ -218,6 +310,8 @@ class SelectionCandidate:
     confirmed_age_seconds: float | None = None
     #: 启用 confirmed_menu_5m 非对称滞后准入政策（默认 False 保持 strict 兼容）
     use_confirmed_menu_policy: bool = False
+    #: 跨腿共模估计误差相关性分层元数据（可选，缺省保持既有行为）
+    correlation_meta: ParlayLegCorrelationMeta | None = None
 
 
 @dataclass(frozen=True)
@@ -502,10 +596,15 @@ def evaluate_two_leg_parlay(  # noqa: PLR0913 显式跨阶开关与单源税阶�
     )
     reasons = _parlay_structure_reasons(leg_a, leg_b, res_a, res_b, min_leg_ev_lower)
 
+    eff_rho_stress = resolve_common_mode_rho_stress(
+        leg_a.correlation_meta,
+        leg_b.correlation_meta,
+        explicit_rho_stress=rho_stress,
+    )
     est = joint_parlay_uncertainty(
         [leg_a.p_point, leg_b.p_point],
         [leg_a.sigma_p, leg_b.sigma_p],
-        rho_stress=rho_stress,
+        rho_stress=eff_rho_stress,
         k=k,
     )
     p_joint = est.p_joint_lower
@@ -559,6 +658,7 @@ class CompanionPrimaryLeg:
     goal_line: float | None = None
     p_hat: float | None = None
     sigma_p: float = 0.0
+    correlation_meta: ParlayLegCorrelationMeta | None = None
 
 
 @dataclass(frozen=True)
@@ -583,6 +683,7 @@ class CompanionPoolOption:
     adverse_selection_trap: bool = False
     anchor_tier: AnchorTier = "pinnacle"
     competition_tier: CompetitionLiquidityTier = "tier1"
+    correlation_meta: ParlayLegCorrelationMeta | None = None
 
 
 @dataclass(frozen=True)
@@ -692,10 +793,15 @@ def _score_companion_option(  # noqa: PLR0913 - 传递已校验的配腿策略�
         if mode == "live" and bets
         else 0.0
     )
+    eff_rho_stress = resolve_common_mode_rho_stress(
+        primary.correlation_meta,
+        opt.correlation_meta,
+        explicit_rho_stress=rho_stress,
+    )
     est = joint_parlay_uncertainty(
         [pri_p_hat, opt_p_hat],
         [pri_sigma, opt_sigma],
-        rho_stress=rho_stress,
+        rho_stress=eff_rho_stress,
         k=k,
     )
     cliff = evaluate_tax_cliff(
