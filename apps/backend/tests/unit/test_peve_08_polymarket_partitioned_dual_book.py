@@ -35,7 +35,7 @@ def _ok_disk(_path: Path) -> int:
 
 
 def _low_disk(_path: Path) -> int:
-    return 5 * 1024**3
+    return 1 * 1024**3
 
 
 def _make_90m_market(
@@ -57,7 +57,7 @@ def _make_90m_market(
 
 def test_silver_version_and_zero_write_safety_invariants() -> None:
     assert pm.POLYMARKET_SILVER_VERSION == "polymarket_v2"
-    assert pm.MIN_FREE_DISK_BYTES == 10 * 1024**3
+    assert pm.MIN_FREE_DISK_BYTES == 2 * 1024**3
 
     source_path = Path(pm.__file__)
     text = source_path.read_text(encoding="utf-8")

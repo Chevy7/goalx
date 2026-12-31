@@ -661,13 +661,13 @@ def test_ex_e3_low_disk_circuit_breaker_defers_full_remat(
     try:
 
         def _forbid(*_args: object, **_kwargs: object) -> object:
-            raise AssertionError("full remat must not execute below 10 GiB free disk")
+            raise AssertionError("full remat must not execute below 2 GiB free disk")
 
         monkeypatch.setattr(srct_remat.srct_odds, "build_odds_change_events", _forbid)
         report = srct_remat.run_remat(
             store,
             headroom_fn=lambda: srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES + 1024,
-            disk_free_fn=lambda _p: int(9.5 * 1024**3),
+            disk_free_fn=lambda _p: int(1.5 * 1024**3),
         )
         assert report.mode == "deferred"
         assert any(

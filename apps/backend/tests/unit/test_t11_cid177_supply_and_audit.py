@@ -785,7 +785,7 @@ def test_read_only_disk_byte_attribution_deduplicates_nested_paths(
     assert attr["goalx_total_bytes"] == 36500
     assert (
         attr["full_remat_breaker_headroom_bytes"]
-        == attr["volume_free_bytes"] - 10 * 1024**3
+        == attr["volume_free_bytes"] - 2 * 1024**3
     )
     assert attr["alert_headroom_bytes"] == attr["volume_free_bytes"] - 15 * 1024**3
     assert attr["non_goalx_volume_used_bytes"] == max(
