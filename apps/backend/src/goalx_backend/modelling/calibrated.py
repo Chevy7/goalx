@@ -573,7 +573,10 @@ def active_calibration_version_tag(
 
 
 def projection(
-    matrix: ScoreMatrix, split: float, market: Market, line: float | None
+    matrix: ScoreMatrix,
+    split: float | tuple[float, float],
+    market: Market,
+    line: float | None,
 ) -> dict[str, float]:
     """Read a legal marginal without substituting one market for another."""
     if market == "hhad":
@@ -619,7 +622,12 @@ def estimate(
 ) -> Estimate | None:
     """Propagate covariance with log-intensity central perturbations of ScoreMatrix."""
     market = cell.bucket.market
-    p = projection(kernel.matrix, kernel.alpha_ht, market, line).get(code)
+    base_split: float | tuple[float, float] = (
+        kernel.alpha_ht
+        if kernel.alpha_ht_home == kernel.alpha_ht_away
+        else (kernel.alpha_ht_home, kernel.alpha_ht_away)
+    )
+    p = projection(kernel.matrix, base_split, market, line).get(code)
     if p is None or not 0 < p < 1 or not 0 <= feasible_min <= p:
         return None
     variance = 0.0
@@ -630,13 +638,21 @@ def estimate(
         for sign in (-1, 1):
             h = kernel.lam_home * math.exp(sign * d_eta_h)
             a = kernel.lam_away * math.exp(sign * d_eta_a)
-            rho, split = kernel.rho + sign * dr, kernel.alpha_ht + sign * ds
+            rho = kernel.rho + sign * dr
+            if kernel.alpha_ht_home == kernel.alpha_ht_away:
+                split: float | tuple[float, float] = kernel.alpha_ht + sign * ds
+                split_ok = 0 < split < 1
+            else:
+                sh = kernel.alpha_ht_home + sign * ds
+                sa = kernel.alpha_ht_away + sign * ds
+                split = (sh, sa)
+                split_ok = 0 < sh < 1 and 0 < sa < 1
             if (
                 not math.isfinite(h)
                 or not math.isfinite(a)
                 or min(h, a) <= 0
                 or max(h, a) > _MAX_PERTURBED_RATE
-                or not 0 < split < 1
+                or not split_ok
                 or min(1 - h * a * rho, 1 + h * rho, 1 + a * rho, 1 - rho) < 0
             ):
                 return None
