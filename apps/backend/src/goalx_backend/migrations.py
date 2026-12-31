@@ -890,6 +890,19 @@ def _ensure_column(conn: sqlite3.Connection, table: str, col: str, ddl: str) -> 
         conn.execute(ddl)
 
 
+def _ensure_evidence_columns(conn: sqlite3.Connection) -> None:
+    for table in ("bet_legs", "bet_price_timeline"):
+        if conn.execute(f"PRAGMA table_info({table})").fetchone() is None:
+            continue
+        for col in ("observation_sha256", "quote_source", "quote_observed_at"):
+            _ensure_column(
+                conn,
+                table,
+                col,
+                f"ALTER TABLE {table} ADD COLUMN {col} TEXT",
+            )
+
+
 def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
     """Idempotently add post-iteration v80 tables, columns, and hot-path indexes."""
     for stmt in _MAIN_TABLES:
@@ -936,14 +949,7 @@ def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
     _ensure_column(
         conn, "bets", "cancel_reason", "ALTER TABLE bets ADD COLUMN cancel_reason TEXT"
     )
-    for table in ("bet_legs", "bet_price_timeline"):
-        for col in ("observation_sha256", "quote_source", "quote_observed_at"):
-            _ensure_column(
-                conn,
-                table,
-                col,
-                f"ALTER TABLE {table} ADD COLUMN {col} TEXT",
-            )
+    _ensure_evidence_columns(conn)
     public_shares_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='public_shares'"
     ).fetchone()

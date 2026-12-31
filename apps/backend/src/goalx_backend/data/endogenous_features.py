@@ -489,6 +489,28 @@ def _load_discipline_counts(
     return penalties, reds
 
 
+_COMPLETED_MATCH_QUERIES: tuple[tuple[str, str], ...] = (
+    (
+        "fixture_universe",
+        """
+        SELECT sid, league, kickoff, home, away
+        FROM fixture_universe
+        WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+        ORDER BY kickoff, sid
+        """,
+    ),
+    (
+        "apac_fixture_universe",
+        """
+        SELECT sid, league, kickoff, home, away
+        FROM apac_fixture_universe
+        WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+        ORDER BY kickoff, sid
+        """,
+    ),
+)
+
+
 def load_completed_match_records(
     duck_con: duckdb.DuckDBPyConnection,
 ) -> list[CompletedMatchRecord]:
@@ -496,17 +518,10 @@ def load_completed_match_records(
     referees = _load_referees(duck_con)
     penalties, reds = _load_discipline_counts(duck_con)
     by_sid: dict[str, CompletedMatchRecord] = {}
-    for view_name in ("fixture_universe", "apac_fixture_universe"):
+    for view_name, query in _COMPLETED_MATCH_QUERIES:
         if not _table_exists(duck_con, view_name):
             continue
-        rows = duck_con.execute(
-            f"""
-            SELECT sid, league, kickoff, home, away
-            FROM {view_name}
-            WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
-            ORDER BY kickoff, sid
-            """  # noqa: S608 - literal view name
-        ).fetchall()
+        rows = duck_con.execute(query).fetchall()
         for sid, league, kickoff, home, away in rows:
             sid_s = str(sid)
             if sid_s in by_sid:

@@ -1215,7 +1215,9 @@ def identity_recompute_audit(
     through_day = identity_ledger.previous_day(resolved_now)
     store = CorpusStore(resolved.corpus_root)
     try:
-        snapshot = _recompute_in_snapshot(resolved, store)
+        snapshot = pkg_attr("_recompute_in_snapshot", _recompute_in_snapshot)(
+            resolved, store
+        )
     finally:
         store.close()
     published_links: dict[int, tuple[str | None, str, str | None]] = snapshot[

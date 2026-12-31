@@ -86,6 +86,8 @@ OWNERS: dict[str, set[str]] = {
         "srct_deep_backfill_days",
         # 票 55/56 切片 14/15：corpus.duckdb 银层四视图（data 包建视图并查询）
         "fixture_universe",
+        # Ticket 06: APAC 独立完场深度视图（不混入欧洲 15 赛分母）
+        "apac_fixture_universe",
         # quant-data-repair 票 04：源T 盘口与分析页银层视图（已持有项盘点只读）
         "market_quote",
         "match_analysis",

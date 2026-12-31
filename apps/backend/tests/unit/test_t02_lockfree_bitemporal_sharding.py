@@ -105,6 +105,7 @@ def _writer_loop(
             )
             part_dir = pm_root / f"obs_date={ts.strftime('%Y-%m-%d')}"
             part_dir.mkdir(parents=True, exist_ok=True)
+            tmp_part = part_dir / f".part-{i}.parquet.tmp"
             pl.DataFrame(
                 {
                     "market_id": [f"m-{i}"],
@@ -113,7 +114,8 @@ def _writer_loop(
                     "title": [f"Match {i}"],
                     "observed_at": [ts.isoformat(timespec="seconds")],
                 }
-            ).write_parquet(part_dir / f"part-{i}.parquet")
+            ).write_parquet(tmp_part)
+            tmp_part.replace(part_dir / f"part-{i}.parquet")
             if not had_pm:
                 corpus_duckdb.maybe_init_persistent_views(
                     store,
@@ -129,13 +131,15 @@ def _writer_loop(
                 weather.WEATHER_PROVIDER, weather.FORECAST_DATASET
             )
             wx_root.mkdir(parents=True, exist_ok=True)
+            tmp_wx = wx_root / f".data-{i}.parquet.tmp"
             pl.DataFrame(
                 {
                     "fixture_key": [f"fx-{j}" for j in range(i + 1)],
                     "kickoff_utc": [kickoff] * (i + 1),
                     "effective_precipitation_mm": [0.5] * (i + 1),
                 }
-            ).write_parquet(wx_root / "data.parquet")
+            ).write_parquet(tmp_wx)
+            tmp_wx.replace(wx_root / "data.parquet")
             if not had_wx:
                 corpus_duckdb.maybe_init_persistent_views(
                     store,
