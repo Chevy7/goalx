@@ -64,6 +64,30 @@ CORPUS_SCOPE_LEAGUES: tuple[str, ...] = (
     "欧罗巴杯",
 )
 
+# 亚太与黄金早场在售窗核心赛事（独立于静态 15 项欧洲 CorpusScope，绝不污染
+# 历史回测分母与 11 项 fdhist 门①对账）。
+APAC_EARLY_WINDOW_LEAGUES: tuple[str, ...] = (
+    "日职联",
+    "日职乙",
+    "韩K联",
+    "澳超",
+    "亚冠精英",
+)
+LIVE_EXTENDED_SCOPE_LEAGUES: tuple[str, ...] = (
+    CORPUS_SCOPE_LEAGUES + APAC_EARLY_WINDOW_LEAGUES
+)
+APAC_RAW_LABELS: dict[str, str] = {
+    "日职": "日职联",
+    "日乙": "日职乙",
+    "日职乙附": "日职乙",
+    "韩职": "韩K联",
+    "韩K联冠": "韩K联",
+    "韩K联降": "韩K联",
+    "澳洲甲": "澳超",
+    "澳洲甲附": "澳超",
+    "亚冠杯": "亚冠精英",
+}
+
 # CorpusScope 名 ↔ 源T 日页**原始赛事标签**（已确认的同赛事字面差；续修
 # 批 2）。日页解析按原始标签过滤后归一为 scope 名——fixture_universe.league
 # 恒为 scope 名（与 fdhist/竞彩侧规范名一致）；day_catalog 不经此过滤，
@@ -212,14 +236,27 @@ def scope_label_of(
     return canonical if canonical is not None and canonical in scope else None
 
 
+def apac_early_label_of(league: str) -> str | None:
+    """
+    亚太早场在售窗原始赛事标签 → 规范赛事名；不在扩围清单=None。
+
+    仅覆盖男足主力早场及已登记的源T/竞彩字面变体，绝不通过前缀模糊并入女足或杯赛。
+    """
+    name = league.strip()
+    if name in APAC_EARLY_WINDOW_LEAGUES:
+        return name
+    return APAC_RAW_LABELS.get(name)
+
+
 def classify_competition_liquidity_tier(
     competition: str, db_tier: str | None = None
 ) -> CompetitionLiquidityTier:
     """
     Classify competition liquidity tier for heteroskedastic ``σ_p`` (MD-07 / Ex-5).
 
-    Normalized through ``JC_LEAGUE_ALIASES`` and ``scope_label_of`` so aliases like
-    ``欧冠`` / ``欧联`` / ``瑞典超`` map cleanly.
+    Normalized through ``JC_LEAGUE_ALIASES``, ``scope_label_of``, and
+    ``apac_early_label_of`` so aliases like ``欧冠`` / ``欧联`` / ``瑞典超`` /
+    ``日职`` / ``澳洲甲`` map cleanly.
     """
     cleaned = competition.strip()
     canonical = JC_LEAGUE_ALIASES.get(cleaned, cleaned)
@@ -228,6 +265,6 @@ def classify_competition_liquidity_tier(
         return "tier1"
     if db_tier == "tier1":
         return "tier1"
-    if scoped is not None:
+    if scoped is not None or apac_early_label_of(canonical) is not None:
         return "corpus_secondary"
     return "non_core"

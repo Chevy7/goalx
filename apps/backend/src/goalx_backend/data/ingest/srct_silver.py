@@ -36,6 +36,7 @@ import pyarrow as pa
 from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct
+from goalx_backend.data.leagues import apac_early_label_of
 from goalx_backend.db import utc_now_iso
 
 SILVER_VERSION = "silver_fixture_v1"
@@ -138,9 +139,10 @@ def _live_league(label: str) -> str:
     """
     当期班原标签 → 分区名。
 
-    范围同义原标签（如「瑞典超」）归一到赛事名，免得 odds 分区因标签同义词裂开。
+    范围同义原标签（如「瑞典超」）与亚太早场原标签（如「澳洲甲」「韩职」）
+    归一到规范赛事名，免得 odds/xg 分区因标签同义词裂开。
     """
-    return srct.scope_label(label) or label or "live"
+    return srct.scope_label(label) or apac_early_label_of(label) or label or "live"
 
 
 def shift_live_rows(store: CorpusStore) -> list[dict[str, object]]:
@@ -548,7 +550,7 @@ def build_xg_observations(store: CorpusStore) -> SilverXgReport:
         srct.STATS_DATASET,
         srct.BRONZE_VERSIONS[srct.STATS_DATASET],
     )
-    meta = {str(r["sid"]): r for r in fixture_rows(store)[0]}
+    meta, _ = merged_odds_meta(store)
     rows: list[dict[str, object]] = []
     unknown: list[dict[str, object]] = []
     for sid, bronze in sorted(latest.items()):

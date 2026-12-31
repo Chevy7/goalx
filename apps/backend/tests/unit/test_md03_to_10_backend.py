@@ -224,7 +224,8 @@ def test_ex5_heteroskedastic_sigma_and_non_core_anchor_gate() -> None:
     assert classify_competition_liquidity_tier("欧冠") == "tier1"
     assert classify_competition_liquidity_tier("英冠") == "corpus_secondary"
     assert classify_competition_liquidity_tier("瑞典超") == "corpus_secondary"
-    assert classify_competition_liquidity_tier("日职") == "non_core"
+    assert classify_competition_liquidity_tier("日职") == "corpus_secondary"
+    assert classify_competition_liquidity_tier("泰乙") == "non_core"
 
     quotes = (
         Book1X2Quote(
