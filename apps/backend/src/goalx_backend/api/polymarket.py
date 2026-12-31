@@ -21,6 +21,7 @@ from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb
 from goalx_backend.data.ingest import polymarket as pm
 from goalx_backend.evaluation import polymarket_markout as pmm
+from goalx_backend.evaluation import polymarket_replay as pmr
 from goalx_backend.modelling import polymarket_derivatives as pmd
 from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.models import IsoTimestamp
@@ -146,7 +147,7 @@ def build_fixture_synthesis_view(
     """将单场 Polymarket 原始市场列表合成为三向 Overround 与等价路径视图。"""
     if not raw_rows:
         return None
-    syn = pm.synthesize_90m_3way_group(raw_rows, fair_probs_90m=fair_probs_90m)
+    syn = pmr.synthesize_90m_3way_group(raw_rows, fair_probs_90m=fair_probs_90m)
     obs_latest = max((str(r.get("observed_at") or "") for r in raw_rows), default=None)
     eff_lag_status = lag_status if syn.comparable_to_90m_had else "semantic_isolated"
     eff_lag_sec = lag_seconds if syn.comparable_to_90m_had else None
@@ -211,7 +212,7 @@ def _build_3way_shadow_view(
     ladder: list[PolymarketVwapQuoteView] = []
     edge_500: float | None = None
     for notional in pm.DEFAULT_NOTIONAL_LADDER:
-        fill = pm.simulate_vwap_fill(asks, notional)
+        fill = pmr.simulate_vwap_fill(asks, notional)
         quote_edge = (
             round(fair_prob - (fill.vwap_price + fee_rate), 6)
             if fair_prob is not None and fill.vwap_price is not None
@@ -296,7 +297,7 @@ def _build_derivative_ladder(
     ladder: list[PolymarketVwapQuoteView] = []
     edge_500: float | None = None
     for notional in pm.DEFAULT_NOTIONAL_LADDER:
-        fill = pm.simulate_vwap_fill(asks, notional)
+        fill = pmr.simulate_vwap_fill(asks, notional)
         quote_edge: float | None = None
         if can_score and fill.vwap_price is not None:
             priced = pmd.price_polymarket_derivative(
