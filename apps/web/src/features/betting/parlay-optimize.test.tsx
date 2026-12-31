@@ -7,7 +7,7 @@ import type { Bet } from "../../api/goalx";
 import { basketActions } from "../../lib/basket-store";
 import { server } from "../../mocks/server";
 import { mockSelection } from "../../mocks/valuations";
-import { ParlayOptimizeHints } from "./parlay-optimize-hints";
+import { formatSignalTtl, MatchedParlaySummaryStrip, ParlayOptimizeHints } from "./parlay-optimize-hints";
 import { ShopExecutionSheet } from "./shop-execution-sheet";
 import { UnifiedSlipDock } from "./unified-slip-dock";
 
@@ -236,5 +236,70 @@ describe("PEVE-05 parlay optimize hints", () => {
 		expect(await screen.findByTestId("shop-shifts-tax-badge")).toHaveTextContent("移税至 2026-12-27");
 		expect(screen.getByTestId("shop-signal-ttl")).toHaveTextContent("TTL 5m");
 		expect(screen.getByTestId("shop-sequential-hedge")).toHaveTextContent("0.750");
+	});
+
+	it("formats TTL edge cases and renders empty/non-positive/partial states cleanly", () => {
+		expect(formatSignalTtl(45)).toBe("45s");
+		expect(formatSignalTtl(120)).toBe("2m");
+		expect(formatSignalTtl(125)).toBe("2m5s");
+
+		const { container: emptyContainer } = render(<ParlayOptimizeHints crossPoolChecks={[]} matchedParlays={[]} />);
+		expect(emptyContainer.querySelector("[data-testid='parlay-optimize-hints']")).toBeNull();
+
+		const { container: emptyStrip } = render(<MatchedParlaySummaryStrip />);
+		expect(emptyStrip.querySelector("[data-testid='shop-parlay-optimize-strip']")).toBeNull();
+
+		render(
+			<>
+				<ParlayOptimizeHints
+					crossPoolChecks={[
+						{
+							fixture_id: 201,
+							goal_line: -1,
+							event_key: "home_win",
+							budget_yuan: 100,
+							direct_market: "had",
+							direct_selection: "h",
+							direct_odds: 1.8,
+							recommended_route: "dominant_synthetic_route",
+							has_dominant_synthetic: true,
+							direct_net_payout: 180,
+							synthetic_worst_branch_net_payout: 180,
+							synthetic_best_branch_net_payout: 185,
+							synthetic_splits: [],
+							advantage_yuan: 0,
+						},
+					]}
+					matchedParlays={[
+						{
+							leg_a_ref: "a1",
+							leg_b_ref: "b1",
+							joint_tax_group: "2026-12-26",
+							shifts_tax_group: false,
+							sequential_hedgeable: false,
+							leg2_lock_profit_max_no_price: null,
+							signal_ttl_seconds: 45,
+							walk_away_joint_odds_floor: 4.1,
+							expected_after_tax_log_utility_gain: -0.001,
+							joint_odds: 3.9,
+							p_joint_lower: 0.24,
+							after_tax_ev_lower: -0.064,
+							tax_zone: "tax_free",
+							same_group_existing_prize: 0,
+							stake_yuan: 200,
+						},
+					]}
+				/>
+				<MatchedParlaySummaryStrip shiftsTaxGroup={true} signalTtlSeconds={45} />
+			</>,
+		);
+
+		expect(screen.getByTestId("cross-pool-dominance-hint")).toHaveTextContent("+¥0.00");
+		expect(screen.queryByTestId("parlay-shifts-tax-badge")).not.toBeInTheDocument();
+		expect(screen.queryByTestId("parlay-sequential-hedge")).not.toBeInTheDocument();
+		expect(screen.getByTestId("parlay-signal-ttl")).toHaveTextContent("TTL 45s");
+		expect(screen.getByTestId("shop-shifts-tax-badge")).toHaveTextContent("移税至 次日计税组");
+		expect(screen.getByTestId("shop-signal-ttl")).toHaveTextContent("TTL 45s");
+		expect(screen.queryByTestId("shop-sequential-hedge")).not.toBeInTheDocument();
 	});
 });

@@ -220,3 +220,200 @@ test("PolymarketMarkoutLabPanel renders honest insufficient_tape state without f
 
 	expect(screen.getByTestId("markout-lab-insufficient")).toHaveTextContent("绝不造假成交");
 });
+
+test("ThreeVenueRoutingCard covers compact mode, velocity_pull, anti_draw_shield, neutral, and fallback labels", () => {
+	const { rerender } = render(
+		<ThreeVenueRoutingCard
+			compact={true}
+			routing={{
+				fixture_id: 44,
+				match_code: "周四003",
+				home_team: "国米",
+				away_team: "米兰",
+				competition: "意甲",
+				kickoff_utc: "2026-12-31T20:00:00+00:00",
+				as_of: "2026-12-31T18:00:00+00:00",
+				recommended_primary_venue: "polymarket",
+				summary_reason: "急跌撤单中",
+				jingcai: {
+					listed: true,
+					is_single: false,
+					cross_pool_route: "dominant_synthetic_route",
+					cross_pool_advantage_yuan: 6.5,
+					had_odds: { h: 2.1, d: null, a: 3.3 },
+					note: "仅备忘",
+				},
+				pool: {
+					listed: true,
+					share_source: "fallback",
+					anti_draw_verdict: "anti_draw_shield",
+					is_ghost_favorite: false,
+					note: "护盾备忘",
+				},
+				polymarket: {
+					listed: true,
+					market_count: 1,
+					comparable_to_90m_had: true,
+					net_edge_500: -0.012,
+					lag_status: "pending",
+					maker_status: "velocity_pull",
+					merge_arb_edge: 0,
+					note: "波动过大",
+				},
+			}}
+		/>,
+	);
+
+	expect(screen.getByTestId("routing-primary-venue")).toHaveTextContent("Polymarket");
+	expect(screen.getByTestId("routing-cross-pool-badge")).toHaveClass("text-profit");
+	expect(screen.getByTestId("routing-card-jingcai")).toHaveTextContent("2.10 / — / 3.30");
+	expect(screen.getByTestId("routing-pool-antidraw")).toHaveTextContent("反排平护盾");
+	expect(screen.getByTestId("routing-pool-antidraw")).toHaveClass("text-warning");
+	expect(screen.getByTestId("routing-pm-maker-status")).toHaveTextContent("急跌自动撤单");
+	expect(screen.getByTestId("routing-pm-maker-status")).toHaveClass("text-warning");
+	expect(screen.queryByTestId("routing-pm-merge-arb")).not.toBeInTheDocument();
+
+	rerender(
+		<ThreeVenueRoutingCard
+			routing={{
+				fixture_id: 45,
+				match_code: "周四004",
+				home_team: "巴萨",
+				away_team: "塞维利亚",
+				competition: "西甲",
+				kickoff_utc: "2026-12-31T20:00:00+00:00",
+				as_of: "2026-12-31T18:00:00+00:00",
+				recommended_primary_venue: "none",
+				summary_reason: "",
+				jingcai: {
+					listed: false,
+					sale_state: "custom_state",
+					is_single: false,
+					note: "暂未开盘",
+				},
+				pool: {
+					listed: true,
+					games: ["sfc"],
+					period_no: "26191",
+					anti_draw_verdict: "neutral",
+					is_ghost_favorite: false,
+					note: "中性",
+				},
+				polymarket: {
+					listed: true,
+					market_count: 2,
+					comparable_to_90m_had: false,
+					net_edge_500: null,
+					lag_status: "unknown",
+					maker_status: "active_quoting",
+					note: "正常报价",
+				},
+			}}
+		/>,
+	);
+
+	expect(screen.getByTestId("routing-primary-venue")).toHaveTextContent("暂无优先场域");
+	expect(screen.getByTestId("routing-pool-antidraw")).toHaveTextContent("中性");
+	expect(screen.getByTestId("routing-pm-maker-status")).toHaveTextContent("可被动挂单");
+});
+
+test("PolymarketMarkoutLabPanel covers error, loading, empty fills, non-sniped row, and missing metrics", () => {
+	const { rerender } = render(<PolymarketMarkoutLabPanel report={null} isError={true} />);
+	expect(screen.getByTestId("markout-lab-error")).toBeInTheDocument();
+
+	rerender(<PolymarketMarkoutLabPanel report={null} isPending={true} />);
+	expect(screen.getByTestId("markout-lab-loading")).toBeInTheDocument();
+
+	rerender(
+		<PolymarketMarkoutLabPanel
+			report={{
+				status: "insufficient_tape",
+				market_id: null,
+				as_of: "2026-12-31T10:00:00+00:00",
+				cancel_latency_seconds: 2.0,
+				reaction_delay_seconds: 2.0,
+				maker: {
+					mode: "maker",
+					fill_count: 0,
+					sniped_fills: 0,
+					turnover_usdc: 0,
+					cumulative_markout_10s_usdc: 0,
+					cumulative_markout_60s_usdc: 0,
+					cumulative_markout_close_usdc: 0,
+				},
+				taker: {
+					mode: "taker",
+					fill_count: 0,
+					sniped_fills: 0,
+					turnover_usdc: 0,
+					cumulative_markout_10s_usdc: 0,
+					cumulative_markout_60s_usdc: 0,
+					cumulative_markout_close_usdc: 0,
+				},
+				auto_pull_counts: {},
+				fills: [],
+				note: "",
+			}}
+		/>,
+	);
+	expect(screen.getByTestId("markout-lab-insufficient")).toHaveTextContent("尚无足够录制磁带执行因果 Markout 回放。");
+
+	rerender(
+		<PolymarketMarkoutLabPanel
+			report={{
+				status: "simulated",
+				market_id: "mkt-empty-fills",
+				as_of: "2026-12-31T19:00:00+00:00",
+				cancel_latency_seconds: 2.0,
+				reaction_delay_seconds: 3.0,
+				recorded_frame_count: 5,
+				recorded_trade_count: 0,
+				maker: {
+					mode: "maker",
+					fill_count: 0,
+					sniped_fills: 0,
+					turnover_usdc: 0,
+					mean_markout_10s: null,
+					cumulative_markout_10s_usdc: Number.NaN,
+					mean_markout_60s: null,
+					cumulative_markout_60s_usdc: 0,
+					mean_markout_close: null,
+					cumulative_markout_close_usdc: 0,
+				},
+				taker: {
+					mode: "taker",
+					fill_count: 1,
+					sniped_fills: 0,
+					turnover_usdc: 50,
+					mean_markout_10s: 0,
+					cumulative_markout_10s_usdc: 0,
+					mean_markout_60s: -0.01,
+					cumulative_markout_60s_usdc: -0.5,
+					mean_markout_close: 0.02,
+					cumulative_markout_close_usdc: 1.0,
+				},
+				auto_pull_counts: {},
+				fills: [
+					{
+						mode: "taker",
+						market_id: "mkt-empty-fills",
+						side: "sell",
+						filled_at: "2026-12-31T18:00:00+00:00",
+						fill_price: 0.55,
+						size_usdc: 50,
+						fee_cost: 0,
+						markout_10s: null,
+						markout_60s: null,
+						markout_close: null,
+						sniped: false,
+						trigger_reason: "sharp_lag_capture",
+						trade_id: null,
+					},
+				],
+				note: "",
+			}}
+		/>,
+	);
+	expect(screen.getByTestId("markout-summary-maker")).toHaveTextContent("—");
+	expect(screen.getByTestId("markout-fill-row")).toHaveTextContent("sharp_lag_capture");
+});
